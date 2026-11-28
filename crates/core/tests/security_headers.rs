@@ -1,9 +1,8 @@
 //! 画面の応答のヘッダの要求値の語の試験（TASK-772 1/6）。
-//! 根拠: CSRF-28・CSRF-29・CSRF-31・CSRF-32・UISF-10。
+//! 根拠: CSRF-28・CSRF-29・CSRF-31・CSRF-32。型の制約（Default なし等）は src の doctest（compile_fail）で確かめる。
 
 use fandhe_auth_core::security_headers::{
-    ContentTypeOptions, CspDirective, CspSource, FrameOptions, ReferrerPolicy, ScreenScripting,
-    StyleSrcMode,
+    ContentTypeOptions, CspDirective, CspSource, FrameOptions, ReferrerPolicy,
 };
 
 #[test]
@@ -22,7 +21,6 @@ fn source_tokens_match_requirements() {
     assert_eq!(CspSource::None.token(), "'none'");
     assert_eq!(CspSource::SelfOrigin.token(), "'self'");
     assert_eq!(CspSource::WasmUnsafeEval.token(), "'wasm-unsafe-eval'");
-    assert_eq!(CspSource::UnsafeInline.token(), "'unsafe-inline'");
 }
 
 #[test]
@@ -30,15 +28,7 @@ fn auxiliary_header_values_are_fixed() {
     assert_eq!(FrameOptions::Deny.value(), "DENY");
     assert_eq!(FrameOptions::HEADER_NAME, "X-Frame-Options");
     assert_eq!(ContentTypeOptions::Nosniff.value(), "nosniff");
+    assert_eq!(ContentTypeOptions::HEADER_NAME, "X-Content-Type-Options");
     assert_eq!(ReferrerPolicy::NoReferrer.value(), "no-referrer");
-}
-
-#[test]
-fn style_mode_and_scripting_are_explicit_choices() {
-    // UISF-10・CSRF-30: Default は実装しない。2 値が区別できることだけを確かめる。
-    assert_ne!(StyleSrcMode::SelfOnly, StyleSrcMode::InterimUnsafeInline);
-    assert_ne!(
-        ScreenScripting::Standard,
-        ScreenScripting::LoadsWebAuthnWasm
-    );
+    assert_eq!(ReferrerPolicy::HEADER_NAME, "Referrer-Policy");
 }

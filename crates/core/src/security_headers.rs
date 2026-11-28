@@ -5,24 +5,88 @@
 //! 付与の実行は Hub の担当で、CSP・フレーム・補助ヘッダは `ASCR-3`・`ASCR-4`、
 //! キャッシュのヘッダは `ARUN-48` で引く。Hub の値・本文は写さない。
 //!
-//! 根拠: `UISF-10`・`UISF-22`・`UISF-23`・`UISF-36`、
+//! 根拠: `UISF-10`・`UISF-22`・`UISF-36`、
 //! `CSRF-28`・`CSRF-29`・`CSRF-30`・`CSRF-31`・`CSRF-32`・`CSRF-51`。
 //!
-//! ステータス: `UISF-10`・`UISF-22`・`UISF-36` は検討中。`UISF-23` は確定だが、確定の範囲は
-//! 旧構成の PoC-9 の範囲で、新しい構成では確かめていない（`Q-2026-10-30-4`）。ここで確定と読まない（ACPT-7）。
+//! ステータス: `UISF-10`・`UISF-22`・`UISF-36`・`CSRF-30`・`CSRF-31`・`CSRF-32`・`CSRF-51` は検討中。`CSRF-28`・`CSRF-29` は確定だが、
+//! 確定の範囲は旧構成の PoC-12 の範囲（原文で確かめること）で、新しい構成では確かめていない。ここで確定と読まない（ACPT-7）。
 //! 型の名前は spec 上の仮称で、確定は人が行う。
 //!
 //! 検証を外す設定・feature は作らない（`CSRF-7`・`DPOL-30`）。型にも「付けない」「緩める」値を置かない。
 //! 外からの文字列をヘッダの値に入れる口も置かない。値は列挙型の固定の語だけから作る。
+//! `style-src` の暫定の許可（`CSRF-30`）は、この PR では型に置かない。#3772（TASK-531 3/8）で入れる。
+//! 公開の列挙型は `#[non_exhaustive]` だが、列挙子を足すには spec の変更が先に要る（`LIB-22`）。
 //!
 //! 現状は 1/6（#5804）の骨組みで、公開のコンストラクタは無い。必須の指令の検査は #5805、
 //! wasm の画面の例外は #5806、フレーム・補助ヘッダの規則は #5807 で足す。
-//! `CSRF-24` のキャッシュのヘッダは `ResponsePolicy`（仮称。`TASK-530`）が持ち、
-//! `UISF-36` の確認で併せて引く扱いは #5807 で決める。
+//! `CSRF-24` のキャッシュのヘッダは、spec では仮称 `ResponsePolicy`（`CSRF-24` の 2026-10-30 の追記）が持つ。
+//! `SecurityHeaders` に入れるかは #5807 で人が決める。
+//!
+//! # 型の制約の確認
+//!
+//! 次の `compile_fail` は陽性対照で、期待のエラーコードで落ちる。直後の通る例が陰性対照で、
+//! 同じ形が書けること（落ちる理由が別の誤りでないこと）を確かめる。
+//!
+//! `StyleSrcMode` は `Default` を持たない（`UISF-10`）。
+//!
+//! ```compile_fail,E0599
+//! use fandhe_auth_core::security_headers::StyleSrcMode;
+//! let _ = StyleSrcMode::default();
+//! ```
+//!
+//! ```
+//! use fandhe_auth_core::security_headers::StyleSrcMode;
+//! let _ = StyleSrcMode::SelfOnly;
+//! ```
+//!
+//! `ScreenScripting` は `Default` を持たない（`CSRF-29`）。
+//!
+//! ```compile_fail,E0599
+//! use fandhe_auth_core::security_headers::ScreenScripting;
+//! let _ = ScreenScripting::default();
+//! ```
+//!
+//! ```
+//! use fandhe_auth_core::security_headers::ScreenScripting;
+//! let _ = ScreenScripting::Standard;
+//! ```
+//!
+//! `SecurityHeaders` は外から作れない（フィールドが private）。
+//!
+//! ```compile_fail,E0451
+//! use fandhe_auth_core::security_headers::{ContentTypeOptions, FrameOptions, ReferrerPolicy, SecurityHeaders};
+//! let _ = SecurityHeaders {
+//!     frame_options: FrameOptions::Deny,
+//!     content_type_options: ContentTypeOptions::Nosniff,
+//!     referrer_policy: ReferrerPolicy::NoReferrer,
+//! };
+//! ```
+//!
+//! ```
+//! use fandhe_auth_core::security_headers::SecurityHeaders;
+//! fn _takes(h: &SecurityHeaders) -> &str { h.frame_options().value() }
+//! ```
+//!
+//! 文字列から値を作る口が無い（`CspSource` に `From<&str>`・`new` が無い）。
+//!
+//! ```compile_fail,E0277
+//! use fandhe_auth_core::security_headers::CspSource;
+//! let _ = CspSource::from("'self'");
+//! ```
+//!
+//! ```compile_fail,E0599
+//! use fandhe_auth_core::security_headers::CspSource;
+//! let _ = CspSource::new("'self'");
+//! ```
+//!
+//! ```
+//! use fandhe_auth_core::security_headers::CspSource;
+//! let _ = CspSource::SelfOrigin.token();
+//! ```
 
 /// 画面がブラウザ側の WebAuthn の wasm を読むか。
 ///
-/// 例外を足してよいのは wasm を読む画面だけ（`CSRF-29`・`UISF-23`・`UISF-36`）。判定は #5806 で作る。
+/// 例外を足してよいのは wasm を読む画面だけ（`CSRF-29`・`UISF-10`・`UISF-36`）。判定は #5806 で作る。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ScreenScripting {
@@ -78,8 +142,6 @@ pub enum CspSource {
     SelfOrigin,
     /// `'wasm-unsafe-eval'`。wasm を読む画面だけ（`CSRF-29`）。
     WasmUnsafeEval,
-    /// `'unsafe-inline'`。`style-src` の暫定に限る（`CSRF-30`）。`script-src` には使わない。
-    UnsafeInline,
 }
 
 impl CspSource {
@@ -90,21 +152,18 @@ impl CspSource {
             Self::None => "'none'",
             Self::SelfOrigin => "'self'",
             Self::WasmUnsafeEval => "'wasm-unsafe-eval'",
-            Self::UnsafeInline => "'unsafe-inline'",
         }
     }
 }
 
 /// `style-src` の構成。組込み先が明示して選ぶ（`Default` は実装しない）。
 ///
-/// `'unsafe-inline'` を外す時期は値の決定で人が行う（`UISF-10`・`CSRF-30` は検討中）。
+/// 暫定の許可（`CSRF-30`）は #3772（TASK-531 3/8）で入れる。ここには置かない。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum StyleSrcMode {
     /// `'self'` だけ。`UISF-10` の厳格な構成。
     SelfOnly,
-    /// `'self'` に `'unsafe-inline'` を足す暫定。builder の提供まで（`CSRF-30`）。
-    InterimUnsafeInline,
 }
 
 /// CSP の指令と値の組の入れ物。必須の指令の組み立てと検査は #5805 で足す。
@@ -224,6 +283,6 @@ impl SecurityHeaders {
     }
 }
 
-// TODO(#5805): 必須の指令の組み立てと、欠けたときの検査（UISF-22）。SecurityHeaders を作る関数もここで足す。
-// TODO(#5806): wasm を読む画面だけの例外（UISF-23・CSRF-29）。
+// TODO(#5805): 必須の指令の組み立てと、欠けたときの検査（UISF-10・UISF-36・CSRF-28・CSRF-51）。SecurityHeaders を作る関数もここで足す。
+// TODO(#5806): wasm を読む画面だけの例外（UISF-10・UISF-36・CSRF-29）。
 // TODO(#5807): フレームのヘッダとその他のヘッダの規則（UISF-36）。
