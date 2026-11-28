@@ -10,7 +10,8 @@
 //!
 //! ステータス: `UISF-10`・`UISF-22`・`UISF-36`・`CSRF-30`・`CSRF-31`・`CSRF-32`・`CSRF-51` は検討中。`CSRF-28`・`CSRF-29` は確定だが、
 //! 確定の範囲は旧構成の PoC-12 の SSR の画面の範囲で、新しい構成では確かめていない。
-//! `UISF-23` も確定だが、範囲は旧構成の PoC-9 の承認画面の範囲で、新しい構成では確かめていない（`Q-2026-10-30-4`）。
+//! `UISF-23` も確定だが、範囲は「PoC-9 の承認画面のスクリプトと CSP の設定（PoC のパラメータ）の範囲」で、
+//! 新しい構成では確かめていない（`D-2026-10-30-2`・`Q-2026-10-30-4`）。
 //! ここで確定と読まない（ACPT-7）。
 //! 型の名前は spec 上の仮称で、確定は人が行う。
 //!
@@ -18,8 +19,8 @@
 //! 外からの文字列をヘッダの値に入れる口も置かない。値は列挙型の固定の語だけから作る。
 //! `style-src` の暫定の許可（`CSRF-30`）は型に置かない。置くかどうかは #3772（TASK-531 3/8）で人が決める
 //! （`CSRF-30`・`TASK-532` の 2026-10-27 の追記〔`D-2026-10-27-2`〕を参照）。
-//! 公開の列挙型は `#[non_exhaustive]` を付ける（`LIB-22`）。列挙子は `CSRF-28`〜`CSRF-32` の値に限り、
-//! 足すには spec の変更が先に要る。
+//! `'unsafe-inline'` は、#3772 で人が決めるまで足さない。
+//! 公開の列挙型は `#[non_exhaustive]` を付ける（`LIB-22`）。列挙子は `CSRF-28`〜`CSRF-32` の値に限る。
 //!
 //! 現状は 1/6（#5804）の骨組みで、公開のコンストラクタは無い。必須の指令の検査は #5805、
 //! wasm の画面の例外は #5806、フレーム・補助ヘッダの規則は #5807 で足す。
@@ -28,9 +29,11 @@
 //!
 //! # 型の制約の確認
 //!
-//! 各 `compile_fail` は陽性対照で、直後の通る例が陰性対照である。stable の rustdoc は
-//! `compile_fail,E....` のコードを照合しない（照合は nightly だけ）。コードは期待の記録にとどまり、
-//! 検出力は、陽性対照が落ちて同じ形の陰性対照が通るという対の差から来る。
+//! 各 `compile_fail` は陽性対照で、直後の通る例が陰性対照である。`SecurityHeaders` の対は同じ形の式で、
+//! 他の対の通る例は、同じ型・import が使えること（落ちる理由が型名や import の誤りでないこと）を示す。
+//! stable の rustdoc は `compile_fail,E....` のコードを照合しない（照合は nightly だけ）。
+//! コードは期待の記録にとどまり、検出力は、陽性対照が落ちて陰性対照が通るという対の差から来る。
+//! 限界: 欄の名前を変えると、陽性対照は別のエラー（E0615）で落ちるので、見かけ上は通り続ける。
 //!
 //! `StyleSrcMode` は `Default` を持たない。設計の選択で、組込み先が明示して選ばせる。
 //!
@@ -56,7 +59,8 @@
 //! let _ = ScreenScripting::Standard;
 //! ```
 //!
-//! `SecurityHeaders` のフィールドは private で、外から直接読めない（読み出しは同名のメソッド）。
+//! `SecurityHeaders` は、外から欄を読み書きできず、作った後に方針（特に `csp`）を差し替えられない
+//! 形にする（`CSRF-29`）。欄は private で、読み出しは同名のメソッドだけにする。
 //!
 //! ```compile_fail,E0616
 //! use fandhe_auth_core::security_headers::{FrameOptions, SecurityHeaders};
@@ -68,11 +72,26 @@
 //! fn _f(h: &SecurityHeaders) -> FrameOptions { h.frame_options() }
 //! ```
 //!
+//! ```compile_fail,E0616
+//! use fandhe_auth_core::security_headers::{ContentSecurityPolicy, SecurityHeaders};
+//! fn _f(h: &SecurityHeaders) -> &ContentSecurityPolicy { &h.csp }
+//! ```
+//!
+//! ```
+//! use fandhe_auth_core::security_headers::{ContentSecurityPolicy, SecurityHeaders};
+//! fn _f(h: &SecurityHeaders) -> &ContentSecurityPolicy { h.csp() }
+//! ```
+//!
 //! 文字列から `CspSource` を作る口として、`From<&str>` と `new` が無いことを確かめる（試した範囲はこの 2 つ）。
 //!
 //! ```compile_fail,E0277
 //! use fandhe_auth_core::security_headers::CspSource;
 //! let _ = CspSource::from("'self'");
+//! ```
+//!
+//! ```
+//! use fandhe_auth_core::security_headers::CspSource;
+//! let _ = CspSource::from(CspSource::SelfOrigin);
 //! ```
 //!
 //! ```compile_fail,E0599
@@ -286,5 +305,5 @@ impl SecurityHeaders {
 }
 
 // TODO(#5805): 必須の指令の組み立てと、欠けたときの検査（UISF-10・UISF-36・CSRF-28・CSRF-51）。SecurityHeaders を作る関数もここで足す。
-// TODO(#5806): wasm を読む画面だけの例外（UISF-10・UISF-36・CSRF-29）。UISF-23 の承認画面の connect-src と CSRF-29 の記述が食い違う（人が決める）。
+// TODO(#5806): wasm を読む画面だけの例外（UISF-10・UISF-36・CSRF-29）。UISF-23 の確定の範囲（PoC-9。CSP は PoC のパラメータ）では承認画面に connect-src 'self' がある。CSRF-29 は wasm の画面にだけ足すので、承認画面の扱いを #5806 の前に人が決める。
 // TODO(#5807): フレームのヘッダとその他のヘッダの規則（UISF-36）。
