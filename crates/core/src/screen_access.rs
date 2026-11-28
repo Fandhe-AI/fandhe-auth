@@ -1,8 +1,8 @@
-//! 画面ごとの到達の規則の型（TASK-770 の 1/8。骨組みのみ）。
+//! 画面ごとの到達の規則の型と、到達の条件の検査関数（TASK-770 の 1/8・2/8）。
 //!
 //! 責務表の区分は「画面」（`D-2026-11-21-7`）。利用者ごとに変わる画面は、認証セッションが
 //! 有効なときだけ描画に進み、他の状態はログインの誘導へ送る（`UISF-1`・`SESS-44`）。
-//! 本モジュールは、その判定の意味を表す型だけを持つ。
+//! 本モジュールは、その判定の意味を表す型と、規則と状態から判定の意味を返す関数を持つ。
 //!
 //! 画面の描画・稼働、状態コードと `Location` の出力、文言は組込み先（Hub の `ASCR`）が行う。
 //! 本体は判定の意味だけを返す（`A-2026-10-30-11`・`D-2026-10-30-1`・`LIB-3`）。
@@ -14,9 +14,11 @@
 //! 同名の Cookie が 2 つある要求は、値が有効でも「セッション値なし」として扱う
 //! （`SESS-4`。fail-closed）。
 //!
-//! ステータス: `UISF-1` は確定の範囲つきで、根拠は旧構成の PoC の証拠である
-//! （`Q-2026-10-30-4` の暫定の扱い）。PoC の絶対期限切れは `SESS-4`（`UISF-1`）の
-//! 確定の範囲に含む。24 時間・無操作の期限と新しい `sid` の経路は `SESS-21`（検討中）。
+//! ステータス: `UISF-1` の確定の範囲は PoC-12 の SSR の 3 画面 x 5 状態の応答の検査で、
+//! ブラウザの描画の確認ではない。根拠は旧構成の PoC の証拠で、新しい構成での確認は
+//! `PoC-15` または Hub の `PoC-38` 以降（`D-2026-10-30-2`。`Q-2026-10-30-4` の暫定の扱いで、決定ではない）。
+//! PoC の絶対期限切れは `SESS-4`・`SESS-44` の確定の範囲に含み、24 時間・無操作の期限と
+//! 新しい `sid` の経路は `SESS-21`（検討中）。
 //!
 //! 到達の条件の検査関数 [`ScreenAccessRule::decide`] は #5787（2/8）で実装済み。
 //!
@@ -85,8 +87,9 @@ impl ScreenAccessRule {
     ///   [`AccessDecision::Render`]、他の 4 状態は [`AccessDecision::RedirectToLogin`]。
     /// - [`ScreenAccessRule::SessionNotRequired`]: 常に [`AccessDecision::Render`]。
     ///
-    /// 同じ入力には同じ出力を返す純粋関数で、時刻・乱数・I/O を読まない（`DPOL-1`・`DPOL-3`）。
-    /// 判定を外す引数・設定は持たない（`DPOL-28`）。`SessionState` の知らない列挙子は
+    /// 同じ入力には同じ出力を返す純粋関数で、時刻・乱数・I/O を読まない（`DPOL-1`）。
+    /// 入力は規則と状態の 2 つだけで、全 10 通りは判定表の試験が持つ。
+    /// 判定を外す feature・`cfg`・環境変数は持たない（`DPOL-28`。走査は CI）。`SessionState` の知らない列挙子は
     /// `is_valid()` が `false` になり、`RedirectToLogin` へ倒れる（fail-closed）。
     ///
     /// 返すのは判定の意味だけで、状態コード・`Location`・描画の実行は Hub が行う
@@ -235,29 +238,17 @@ mod tests {
         }
     }
 
-    // UISF-3（この段の範囲）: 返す結果は Render とログインの誘導だけで、登録の入口へ送る結果は出ない。
-    // 登録の入口は招待の受け取りだけという規則は #5789、導線の走査は #5790、画面は Hub の ASCR-65。
+    // 列挙子の追加のガード（UISF-3 を満たした根拠ではない）。AccessDecision に列挙子を足すと、
+    // この match が（同じ crate 内では wildcard なしで網羅を強いられ）コンパイルできなくなり、
+    // 足した者に UISF-3（登録の入口へ送る結果を持たない）の見直しを促す。
+    // UISF-3 本体は #5789・#5790 と Hub の ASCR-65 に残る。
     #[test]
-    fn uisf_3_non_render_destination_is_login_only() {
+    fn access_decision_variants_are_reviewed_when_added() {
         for rule in ALL_RULES {
             for s in ALL_STATES {
-                let d = rule.decide(s);
-                assert!(
-                    matches!(d, AccessDecision::Render | AccessDecision::RedirectToLogin),
-                    "{rule:?} {s:?}"
-                );
-            }
-        }
-    }
-
-    // DPOL-3: 同じ入力は同じ出力。const の文脈でも評価できる（DPOL-1）。
-    #[test]
-    fn dpol_3_decide_is_deterministic() {
-        const D: AccessDecision = ScreenAccessRule::RequiresSession.decide(SessionState::Expired);
-        assert_eq!(D, AccessDecision::RedirectToLogin);
-        for rule in ALL_RULES {
-            for s in ALL_STATES {
-                assert_eq!(rule.decide(s), rule.decide(s));
+                match rule.decide(s) {
+                    AccessDecision::Render | AccessDecision::RedirectToLogin => {}
+                }
             }
         }
     }
