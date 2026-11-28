@@ -5,17 +5,21 @@
 //! 付与の実行は Hub の担当で、CSP・フレーム・補助ヘッダは `ASCR-3`・`ASCR-4`、
 //! キャッシュのヘッダは `ARUN-48` で引く。Hub の値・本文は写さない。
 //!
-//! 根拠: `UISF-10`・`UISF-22`・`UISF-36`、
+//! 根拠: `UISF-10`・`UISF-22`・`UISF-23`・`UISF-36`、
 //! `CSRF-28`・`CSRF-29`・`CSRF-30`・`CSRF-31`・`CSRF-32`・`CSRF-51`。
 //!
 //! ステータス: `UISF-10`・`UISF-22`・`UISF-36`・`CSRF-30`・`CSRF-31`・`CSRF-32`・`CSRF-51` は検討中。`CSRF-28`・`CSRF-29` は確定だが、
-//! 確定の範囲は旧構成の PoC-12 の範囲（原文で確かめること）で、新しい構成では確かめていない。ここで確定と読まない（ACPT-7）。
+//! 確定の範囲は旧構成の PoC-12 の SSR の画面の範囲で、新しい構成では確かめていない。
+//! `UISF-23` も確定だが、範囲は旧構成の PoC-9 の承認画面の範囲で、新しい構成では確かめていない（`Q-2026-10-30-4`）。
+//! ここで確定と読まない（ACPT-7）。
 //! 型の名前は spec 上の仮称で、確定は人が行う。
 //!
 //! 検証を外す設定・feature は作らない（`CSRF-7`・`DPOL-30`）。型にも「付けない」「緩める」値を置かない。
 //! 外からの文字列をヘッダの値に入れる口も置かない。値は列挙型の固定の語だけから作る。
-//! `style-src` の暫定の許可（`CSRF-30`）は、この PR では型に置かない。#3772（TASK-531 3/8）で入れる。
-//! 公開の列挙型は `#[non_exhaustive]` だが、列挙子を足すには spec の変更が先に要る（`LIB-22`）。
+//! `style-src` の暫定の許可（`CSRF-30`）は型に置かない。置くかどうかは #3772（TASK-531 3/8）で人が決める
+//! （`CSRF-30`・`TASK-532` の 2026-10-27 の追記〔`D-2026-10-27-2`〕を参照）。
+//! 公開の列挙型は `#[non_exhaustive]` を付ける（`LIB-22`）。列挙子は `CSRF-28`〜`CSRF-32` の値に限り、
+//! 足すには spec の変更が先に要る。
 //!
 //! 現状は 1/6（#5804）の骨組みで、公開のコンストラクタは無い。必須の指令の検査は #5805、
 //! wasm の画面の例外は #5806、フレーム・補助ヘッダの規則は #5807 で足す。
@@ -24,10 +28,11 @@
 //!
 //! # 型の制約の確認
 //!
-//! 次の `compile_fail` は陽性対照で、期待のエラーコードで落ちる。直後の通る例が陰性対照で、
-//! 同じ形が書けること（落ちる理由が別の誤りでないこと）を確かめる。
+//! 各 `compile_fail` は陽性対照で、直後の通る例が陰性対照である。stable の rustdoc は
+//! `compile_fail,E....` のコードを照合しない（照合は nightly だけ）。コードは期待の記録にとどまり、
+//! 検出力は、陽性対照が落ちて同じ形の陰性対照が通るという対の差から来る。
 //!
-//! `StyleSrcMode` は `Default` を持たない（`UISF-10`）。
+//! `StyleSrcMode` は `Default` を持たない。設計の選択で、組込み先が明示して選ばせる。
 //!
 //! ```compile_fail,E0599
 //! use fandhe_auth_core::security_headers::StyleSrcMode;
@@ -39,7 +44,7 @@
 //! let _ = StyleSrcMode::SelfOnly;
 //! ```
 //!
-//! `ScreenScripting` は `Default` を持たない（`CSRF-29`）。
+//! `ScreenScripting` は `Default` を持たない。設計の選択で、wasm の例外（`CSRF-29`）を暗黙にしない。
 //!
 //! ```compile_fail,E0599
 //! use fandhe_auth_core::security_headers::ScreenScripting;
@@ -51,23 +56,19 @@
 //! let _ = ScreenScripting::Standard;
 //! ```
 //!
-//! `SecurityHeaders` は外から作れない（フィールドが private）。
+//! `SecurityHeaders` のフィールドは private で、外から直接読めない（読み出しは同名のメソッド）。
 //!
-//! ```compile_fail,E0451
-//! use fandhe_auth_core::security_headers::{ContentTypeOptions, FrameOptions, ReferrerPolicy, SecurityHeaders};
-//! let _ = SecurityHeaders {
-//!     frame_options: FrameOptions::Deny,
-//!     content_type_options: ContentTypeOptions::Nosniff,
-//!     referrer_policy: ReferrerPolicy::NoReferrer,
-//! };
+//! ```compile_fail,E0616
+//! use fandhe_auth_core::security_headers::{FrameOptions, SecurityHeaders};
+//! fn _f(h: &SecurityHeaders) -> FrameOptions { h.frame_options }
 //! ```
 //!
 //! ```
-//! use fandhe_auth_core::security_headers::SecurityHeaders;
-//! fn _takes(h: &SecurityHeaders) -> &str { h.frame_options().value() }
+//! use fandhe_auth_core::security_headers::{FrameOptions, SecurityHeaders};
+//! fn _f(h: &SecurityHeaders) -> FrameOptions { h.frame_options() }
 //! ```
 //!
-//! 文字列から値を作る口が無い（`CspSource` に `From<&str>`・`new` が無い）。
+//! 文字列から `CspSource` を作る口として、`From<&str>` と `new` が無いことを確かめる（試した範囲はこの 2 つ）。
 //!
 //! ```compile_fail,E0277
 //! use fandhe_auth_core::security_headers::CspSource;
@@ -158,7 +159,8 @@ impl CspSource {
 
 /// `style-src` の構成。組込み先が明示して選ぶ（`Default` は実装しない）。
 ///
-/// 暫定の許可（`CSRF-30`）は #3772（TASK-531 3/8）で入れる。ここには置かない。
+/// 暫定の許可（`CSRF-30`）は置かない。置くかどうかは #3772（TASK-531 3/8）で人が決める
+/// （`CSRF-30`・`TASK-532` の 2026-10-27 の追記を参照）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum StyleSrcMode {
@@ -284,5 +286,5 @@ impl SecurityHeaders {
 }
 
 // TODO(#5805): 必須の指令の組み立てと、欠けたときの検査（UISF-10・UISF-36・CSRF-28・CSRF-51）。SecurityHeaders を作る関数もここで足す。
-// TODO(#5806): wasm を読む画面だけの例外（UISF-10・UISF-36・CSRF-29）。
+// TODO(#5806): wasm を読む画面だけの例外（UISF-10・UISF-36・CSRF-29）。UISF-23 の承認画面の connect-src と CSRF-29 の記述が食い違う（人が決める）。
 // TODO(#5807): フレームのヘッダとその他のヘッダの規則（UISF-36）。

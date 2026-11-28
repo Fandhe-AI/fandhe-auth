@@ -1,5 +1,5 @@
 //! 画面の応答のヘッダの要求値の語の試験（TASK-772 1/6）。
-//! 根拠: CSRF-28・CSRF-29・CSRF-31・CSRF-32。型の制約（Default なし等）は src の doctest（compile_fail）で確かめる。
+//! 根拠: CSRF-28・CSRF-29・CSRF-31・CSRF-32。型の制約（Default なし等）は src の module doc の doctest（compile_fail と通る例の対）で確かめる。
 
 use fandhe_auth_core::security_headers::{
     ContentTypeOptions, CspDirective, CspSource, FrameOptions, ReferrerPolicy,
