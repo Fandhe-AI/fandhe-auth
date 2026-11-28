@@ -219,4 +219,56 @@ printf 'w.yml\te\t1\t1\tabc\ta|[b](u)<i>`c`\tsuccess\t100\t100\t107\n' > "${ct_i
 # shellcheck disable=SC2016 # 同上
 ct_run "summary: escapes markdown characters in job names" 0 '| w.yml / e | a\|\[b\](u)\<i\>\`c\` | 1 / 0 |' summary "${ct_in}/esc.tsv"
 
+# ジョブ名の制御文字（NUL・ESC・DEL・VT を含む 0x00-0x1f と 0x7f）は rows が空白にし、列を壊さない
+ct_ctl="$(printf '{"jobs":[{"run_id":1,"run_attempt":1,"head_sha":"abc","name":"a\\u0000b\\u001bc\\u007fd\\u000be","conclusion":"success","created_at":"2026-01-01T00:00:00Z","started_at":"2026-01-01T00:00:01Z","completed_at":"2026-01-01T00:00:02Z"}]}' | "${HOOK_BASH}" "${ct}" rows --workflow w.yml --event e 2>&1)" || true
+case "${ct_ctl}" in
+  *$'\t'"a b c d e"$'\t'*) pass "ci-timing: rows replaces control characters in job names" ;;
+  *) fail "ci-timing: rows replaces control characters in job names" "$(printf '%s' "${ct_ctl}" | od -c | head -5)" ;;
+esac
+
+# \ を含むジョブ名は、JSON → rows → summary を通して、awk の実装（gawk・mawk・gawk --posix）によらず同じ結果になる。
+# 素の awk を PATH の先頭の偽物で差し替えて流す。JSON の "a\\[b\\](u)" は a\[b\](u)、"x\\" は x\ で、
+# Markdown には一致した文字の前に \ を 1 つ足した a\\\[b\\\](u)・x\\ が出る。
+cat > "${ct_in}/bs.json" << 'EOF'
+{"jobs":[
+{"run_id":1,"run_attempt":1,"head_sha":"abc","name":"a\\[b\\](u)","conclusion":"success","created_at":"2026-01-01T00:00:00Z","started_at":"2026-01-01T00:00:01Z","completed_at":"2026-01-01T00:00:08Z"},
+{"run_id":1,"run_attempt":1,"head_sha":"abc","name":"x\\","conclusion":"success","created_at":"2026-01-01T00:00:00Z","started_at":"2026-01-01T00:00:01Z","completed_at":"2026-01-01T00:00:08Z"}
+]}
+EOF
+ct_bs_rows="$("${HOOK_BASH}" "${ct}" rows --workflow w.yml --event e "${ct_in}/bs.json" 2>&1)" || true
+printf '%s\n' "${ct_bs_rows}" > "${ct_in}/bs.tsv"
+ct_awk_n=0
+for ct_awk in gawk mawk "gawk --posix" awk; do
+  ct_awk_cmd="${ct_awk%% *}"
+  command -v "${ct_awk_cmd}" > /dev/null 2>&1 || continue
+  ct_awk_n=$((ct_awk_n + 1))
+  ct_awk_bin="${work_dir}/ct-awk-${ct_awk_n}"
+  mkdir -p "${ct_awk_bin}"
+  printf '#!/bin/sh\nexec %s "$@"\n' "$(command -v "${ct_awk_cmd}")${ct_awk#"${ct_awk_cmd}"}" > "${ct_awk_bin}/awk"
+  chmod +x "${ct_awk_bin}/awk"
+  ct_bs_out="$(PATH="${ct_awk_bin}:${PATH}" "${HOOK_BASH}" "${ct}" summary "${ct_in}/bs.tsv" 2>&1 < /dev/null)" || true
+  case "${ct_bs_out}" in
+    *'| w.yml / e | a\\\[b\\\](u) | 1 / 0 |'*'| w.yml / e | x\\ | 1 / 0 |'*) pass "ci-timing: summary escapes backslashes the same under awk '${ct_awk}'" ;;
+    *) fail "ci-timing: summary escapes backslashes the same under awk '${ct_awk}'" "${ct_bs_out}" ;;
+  esac
+done
+if [ "${ct_awk_n}" -eq 0 ]; then
+  fail "ci-timing: an awk implementation is available for the backslash test" "no awk found"
+fi
+
+# CDPATH が偽の scripts を持つディレクトリを指しても、DIR の解決は自分の scripts/ を選ぶ（unset CDPATH の回帰）。
+# 偽の lib.sh は読まれれば目印を作る。相対パス（./ なし）で起動しないと CDPATH が効かず偽の合格になる。
+ct_cd_root="${work_dir}/ct-cdpath-repo"
+ct_cd_decoy="${work_dir}/ct-cdpath-decoy"
+mkdir -p "${ct_cd_root}" "${ct_cd_decoy}/scripts"
+cp -R "${HOOKS_DIR}/.." "${ct_cd_root}/scripts"
+printf 'touch "%s/decoy-lib-read"\nexit 77\n' "${ct_cd_decoy}" > "${ct_cd_decoy}/scripts/lib.sh"
+ct_cd_rc=0
+ct_cd_out="$(cd "${ct_cd_root}" && CDPATH="${ct_cd_decoy}" "${HOOK_BASH}" scripts/ci-timing.sh summary "${ct_in}/one.tsv" 2>&1 < /dev/null)" || ct_cd_rc=$?
+if [ "${ct_cd_rc}" -eq 0 ] && [ ! -e "${ct_cd_decoy}/decoy-lib-read" ] && [[ "${ct_cd_out}" == *"| w.yml / e | j | 1 / 0 |"* ]]; then
+  pass "ci-timing: a CDPATH decoy does not displace scripts/lib.sh"
+else
+  fail "ci-timing: a CDPATH decoy does not displace scripts/lib.sh" "rc=${ct_cd_rc} decoy-read=$([ -e "${ct_cd_decoy}/decoy-lib-read" ] && echo yes || echo no): ${ct_cd_out}"
+fi
+
 finish "part 13"

@@ -26,13 +26,13 @@ source "${DIR}/lib.sh"
 cd "${ROOT_DIR}"
 
 # 時刻は jq の fromdateiso8601 で秒にする（macOS の date -d を使わない）。可変の値は --arg で渡し、フィルタは固定の文字列にする。
-# タブ・改行は空白に置き換え、列を壊さない。欠けた時刻は "-"。
+# ジョブ名の制御文字（タブ・CR・LF・NUL・DEL を含む 0x00-0x1f と 0x7f）は空白に置き換え、列を壊さない。欠けた時刻は "-"。
 # shellcheck disable=SC2016 # jq のプログラムで、シェルに展開させない
 ROWS_FILTER='
 def ts: if . == null then "-" else (fromdateiso8601 | tostring) end;
 .jobs[] | [
   $wf, $ev, (.run_id | tostring), (.run_attempt | tostring), (.head_sha[0:12]),
-  (.name | gsub("[\t\r\n]"; " ")), (.conclusion // "-"),
+  (.name | gsub("[\\x00-\\x1f\\x7f]"; " ")), (.conclusion // "-"),
   (.created_at | ts), (.started_at | ts), (.completed_at | ts)
 ] | @tsv'
 
@@ -187,7 +187,7 @@ function sortarr(a, n,   i, j, v) {
 }
 function pct(a, n, p,   k) { k = int((p * n + 99) / 100); if (k < 1) k = 1; return a[k] }
 function unesc(s) { gsub(/\\\\/, "\\", s); return s }
-function esc(s) { gsub(/\\/, "\\\\", s); gsub(/[][|<>`]/, "\\\\&", s); return s }
+function esc(s) { gsub(/[][\\|<>`]/, "\\\\&", s); return s }
 {
   if (NF != 10) bad("column count")
   for (i = 8; i <= 10; i++) if ($i !~ /^([0-9]+|-)$/) bad("epoch")

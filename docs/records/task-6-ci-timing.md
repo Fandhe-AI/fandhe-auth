@@ -24,12 +24,12 @@ spec の本文は写さない。
 | `workflow`・`event` | 系統 |
 | `run_id`・`run_attempt` | 実行の識別（attempt は jobs API の既定の最新） |
 | `head_sha` | 先頭 12 文字 |
-| `job_name` | タブ・改行は空白に置換 |
+| `job_name` | 制御文字（0x00-0x1f・0x7f。タブ・CR・LF を含む）は空白に置換 |
 | `conclusion` | 未完了は `-` |
 | `created_epoch`・`started_epoch`・`completed_epoch` | UTC の秒。欠けは `-` |
 
 runner の名前・group・step・URL・ブランチ名と、jobs API の `labels` の欄は出さない（ジョブ名に含まれる matrix の値は出る）。
-Markdown へ出すとき、ジョブ名など外から来た文字列は `\`・`|`・`[`・`]`・`<`・`>`・`` ` `` を `\` で逃がす（先に `\` を逃がす）。TSV の `@tsv` が二重にした `\` は、集計の前に元へ戻す。
+Markdown へ出すとき、ジョブ名など外から来た文字列は `\`・`|`・`[`・`]`・`<`・`>`・`` ` `` を、一致した文字の前に `\` を 1 つ足して逃がす（`\` も同じ 1 回の置換で扱う。awk の実装によって結果が変わらない）。TSV の `@tsv` が二重にした `\` は、集計の前に元へ戻す。
 
 集計（`scripts/ci-timing.sh summary`。Markdown。単位は整数の秒）:
 
