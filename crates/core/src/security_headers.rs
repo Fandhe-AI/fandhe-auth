@@ -60,7 +60,7 @@
 //! ```
 //!
 //! `SecurityHeaders` は、外から欄を読み書きできず、作った後に方針（特に `csp`）を差し替えられない
-//! 形にする（`CSRF-29`）。欄は private で、読み出しは同名のメソッドだけにする。
+//! 形にする（`CSRF-28`・`CSRF-29`・`CSRF-51`）。欄は private で、読み出しは同名のメソッドだけにする。
 //!
 //! ```compile_fail,E0616
 //! use fandhe_auth_core::security_headers::{FrameOptions, SecurityHeaders};
@@ -80,6 +80,39 @@
 //! ```
 //! use fandhe_auth_core::security_headers::{ContentSecurityPolicy, SecurityHeaders};
 //! fn _f(h: &SecurityHeaders) -> &ContentSecurityPolicy { h.csp() }
+//! ```
+//!
+//! 検査を通らずに作れない形にするため、`SecurityHeaders`・`ContentSecurityPolicy` は `Default` を持たず、
+//! `ContentSecurityPolicy` の指令の欄も読み出しだけにする。陰性対照は同じ形の関連関数・メソッドの呼び出し。
+//!
+//! ```compile_fail,E0599
+//! use fandhe_auth_core::security_headers::SecurityHeaders;
+//! let _ = SecurityHeaders::default();
+//! ```
+//!
+//! ```
+//! use fandhe_auth_core::security_headers::SecurityHeaders;
+//! fn _f(h: &SecurityHeaders) -> SecurityHeaders { SecurityHeaders::clone(h) }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! use fandhe_auth_core::security_headers::ContentSecurityPolicy;
+//! let _ = ContentSecurityPolicy::default();
+//! ```
+//!
+//! ```
+//! use fandhe_auth_core::security_headers::ContentSecurityPolicy;
+//! fn _f(p: &ContentSecurityPolicy) -> ContentSecurityPolicy { ContentSecurityPolicy::clone(p) }
+//! ```
+//!
+//! ```compile_fail,E0616
+//! use fandhe_auth_core::security_headers::ContentSecurityPolicy;
+//! fn _f(p: &ContentSecurityPolicy) -> usize { p.directives.len() }
+//! ```
+//!
+//! ```
+//! use fandhe_auth_core::security_headers::ContentSecurityPolicy;
+//! fn _f(p: &ContentSecurityPolicy) -> usize { p.directives().len() }
 //! ```
 //!
 //! 文字列から `CspSource` を作る口として、`From<&str>` と `new` が無いことを確かめる（試した範囲はこの 2 つ）。
