@@ -90,13 +90,32 @@
 //! let _ = DeclaredEnvironment::from("x");
 //! ```
 //!
-//! crate の外から検査していない `String` で作る口は無い。次の 2 つは対で、陰性対照は同じ型の
-//! 公開の関連関数を同じ形で参照する（綴り・import の誤りで落ちていないことの確認）。
+//! crate の外から `DeclaredEnvironment` を作る口が無いことを、次の 4 つの形で確かめた
+//! （`from_unverified_declaration`・`From<String>`・`FromStr`・`Default`）。ほかの形は試験していない。
+//! 各 compile_fail の落ちる理由のうち、import・型名の誤りは、直後の陽性対照（通る doctest）で確かめる。
+//! 関数名・trait の有無は、口を一時的に足す変異（足すと FAILED になる）で確かめた。
 //!
 //! ```compile_fail
 //! use fandhe_auth_core::approval_summary::DeclaredEnvironment;
 //! let _ = DeclaredEnvironment::from_unverified_declaration(String::new());
 //! ```
+//!
+//! ```compile_fail
+//! use fandhe_auth_core::approval_summary::DeclaredEnvironment;
+//! let _ = DeclaredEnvironment::from(String::new());
+//! ```
+//!
+//! ```compile_fail
+//! use fandhe_auth_core::approval_summary::DeclaredEnvironment;
+//! let _ = "x".parse::<DeclaredEnvironment>();
+//! ```
+//!
+//! ```compile_fail
+//! use fandhe_auth_core::approval_summary::DeclaredEnvironment;
+//! let _ = DeclaredEnvironment::default();
+//! ```
+//!
+//! 陽性対照（上の 4 件が import・型名の誤りで落ちていないことの確認。同じ型の公開の関連関数を参照する）:
 //!
 //! ```
 //! use fandhe_auth_core::approval_summary::DeclaredEnvironment;
@@ -223,6 +242,9 @@ impl DeclaredEnvironment {
     /// （検査済みの型の口を #3871 で足すまで、crate の外から作れない）。
     /// 型は「検証されていない申告」であることを示すだけで、安全な文字だけを持つことを示さない。
     // TODO(#3871): `AgentEnv` の検査済みの型を受ける公開の口を足し、この試験用の口は置き換える。
+    // 公開の口を足すと、`ApprovalSummary::new` の client_name・client_id・scopes（生の `String`。
+    // client_id は攻撃者が選べる値。`LGUI-14`）も、検査なしで外から入るようになる。そのため、
+    // #5841 の検査を先に入れるか、同時に入れる。
     #[cfg(test)]
     pub(crate) fn from_unverified_declaration(text: String) -> Self {
         Self(text)
@@ -294,7 +316,8 @@ impl ApprovalSummary {
     /// 骨組みのコンストラクタ。
     ///
     /// 検査済みの型の口を #3871（`TASK-412`）で足すまで、crate の外は [`DeclaredEnvironment`] を作れない
-    /// ので、この関数も crate の外からは呼べない。検査していない値を要約に入れないため（`DGRT-33`）。
+    /// ので、この関数も crate の外からは呼べない。申告した環境の、検査していない値を入れないため
+    /// （`DGRT-33`）。他の欄（client_name・client_id・scopes）の検査はこの関数に無く、`TODO(#5841)`。
     // TODO(#5841): 値の検査と、要求の記録（`DGRT-3`・`DGRT-4`）からの組み立てを足す。
     pub fn new(
         client_name: String,
