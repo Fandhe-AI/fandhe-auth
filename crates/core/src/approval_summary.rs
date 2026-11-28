@@ -21,10 +21,10 @@
 //! 5. 申告した環境の検査（HTML の特殊文字は文字列のまま受ける・制御文字・双方向制御・ゼロ幅・BOM と
 //!    長さ超過は拒否する、という `DGRT-33` の規則）は、本体の `AgentEnv`（`TASK-412`・#3871）が
 //!    行う。長さの上限の値は `DGRT-21`（`DeviceGrantPolicy`・`TASK-417`）の側に残る。
-//!    **現状は未検査の値を受ける**: この module は検査も上限の型も持たず、
-//!    [`DeclaredEnvironment::from_unverified_declaration`] は受けた `String` をそのまま保つ。
-//!    検査の前に呼ぶと、制御文字・双方向制御・長すぎる値も要約に入る。追跡の中身は、#3871 で
-//!    この引数を `AgentEnv` の検査済みの型に替え、`String` の口をなくすこと（`TODO(#3871)`）。
+//!    **検査済みの型の口を #3871 で足すまで、crate の外から [`DeclaredEnvironment`]（したがって
+//!    [`ApprovalSummary`]）を作れない**: この module は検査も上限の型も持たず、検査していない
+//!    `String` が要約に入る経路を閉じるために、作る口を crate の中の試験だけに限る。
+//!    追跡の中身は、#3871 で `AgentEnv` の検査済みの型を受ける公開の口を足すこと（`TODO(#3871)`）。
 //! 6. 要約は出力専用で、承認・拒否の能力を持たない。確認の手順の判定は `DVUI-12`・`DVUI-13`・
 //!    `DVUI-15`・`HAPR-3` が正本で、画面は結果を受けるだけ（`UISF-14`）。
 //! 7. ユーザーコードを URL に含む案内の項目を持たない（`UISF-13`・`DGRT-2`）。ユーザーコードを
@@ -52,8 +52,9 @@
 //!
 //! ```compile_fail,E0277
 //! use fandhe_auth_core::approval_summary::{DeclaredEnvironment, StartSource};
-//! let d = DeclaredEnvironment::from_unverified_declaration("x".to_string());
-//! let _ = StartSource::from(d);
+//! fn f(d: DeclaredEnvironment) {
+//!     let _ = StartSource::from(d);
+//! }
 //! ```
 //!
 //! 観測から申告への変換も無い（送信元）。
@@ -77,8 +78,9 @@
 //!
 //! ```compile_fail,E0277
 //! use fandhe_auth_core::approval_summary::DeclaredEnvironment;
-//! let d = DeclaredEnvironment::from_unverified_declaration("x".to_string());
-//! let _ = format!("{}", d);
+//! fn f(d: DeclaredEnvironment) {
+//!     let _ = format!("{}", d);
+//! }
 //! ```
 //!
 //! 検査を通さない `From<&str>` を持たない。
@@ -86,6 +88,19 @@
 //! ```compile_fail,E0277
 //! use fandhe_auth_core::approval_summary::DeclaredEnvironment;
 //! let _ = DeclaredEnvironment::from("x");
+//! ```
+//!
+//! crate の外から検査していない `String` で作る口は無い。次の 2 つは対で、陰性対照は同じ型の
+//! 公開の関連関数を同じ形で参照する（綴り・import の誤りで落ちていないことの確認）。
+//!
+//! ```compile_fail
+//! use fandhe_auth_core::approval_summary::DeclaredEnvironment;
+//! let _ = DeclaredEnvironment::from_unverified_declaration(String::new());
+//! ```
+//!
+//! ```
+//! use fandhe_auth_core::approval_summary::DeclaredEnvironment;
+//! let _: fn(&DeclaredEnvironment) -> &str = DeclaredEnvironment::as_unescaped_text;
 //! ```
 //!
 //! `#[non_exhaustive]` のため、wildcard なしの網羅的な match は通らない。
@@ -104,18 +119,19 @@
 //! ```
 //!
 //! 陽性対照（上の各 `compile_fail` が、型名・列挙子の綴りや import の誤りで落ちていないことの確認）。
-//! 同じ型・列挙子・関数に触れ、変換と `Display` だけを除いている:
+//! 同じ型・列挙子・関数に触れ、変換と `Display` だけを除いている。申告した環境は crate の外から
+//! 作れないので、値は引数で受ける。組み立ての確認は crate の中の試験に置く:
 //!
 //! ```
 //! use std::net::{IpAddr, Ipv4Addr};
 //! use fandhe_auth_core::approval_summary::*;
-//! let d = DeclaredEnvironment::from_unverified_declaration("env".to_string());
-//! let s = StartSource::from_observed_peer(IpAddr::V4(Ipv4Addr::LOCALHOST));
-//! let t = StartedAt::from_unix_millis_utc(0);
-//! // `Debug` はある（`Display` だけが無い）。値は出ない。
-//! assert_eq!(format!("{d:?}"), "DeclaredEnvironment(..)");
-//! assert_eq!(s.addr(), IpAddr::V4(Ipv4Addr::LOCALHOST));
-//! assert_eq!(t.unix_millis_utc(), 0);
+//! fn g(d: &DeclaredEnvironment, s: StartSource, t: StartedAt, a: &ApprovalSummary) -> (String, IpAddr, i64, String) {
+//!     // `Debug` はある（`Display` だけが無い）。値は出ない。
+//!     (format!("{d:?}"), s.addr(), t.unix_millis_utc(), a.client_id().to_string())
+//! }
+//! let _ = g;
+//! let _ = StartSource::from_observed_peer(IpAddr::V4(Ipv4Addr::LOCALHOST));
+//! let _ = StartedAt::from_unix_millis_utc(0);
 //! // 列挙子に触れる。wildcard を付ければ通る（`#[non_exhaustive]`）。
 //! fn f(i: SummaryItem) -> u8 {
 //!     match i {
@@ -129,16 +145,10 @@
 //! }
 //! let got: Vec<u8> = SummaryItem::ALL.iter().map(|i| f(*i)).collect();
 //! assert_eq!(got, [0, 1, 2, 3, 4]);
-//! let summary = ApprovalSummary::new(
-//!     "client".to_string(),
-//!     "client-id".to_string(),
-//!     vec!["read".to_string()],
-//!     d,
-//!     t,
-//!     s,
-//! );
-//! assert_eq!(summary.client_id(), "client-id");
-//! assert_eq!(summary.declared_environment().as_unescaped_text(), "env");
+//! fn h(s: &ApprovalSummary) -> &str {
+//!     s.client_id()
+//! }
+//! let _ = h;
 //! ```
 
 use std::net::IpAddr;
@@ -205,14 +215,16 @@ pub enum Provenance {
 pub struct DeclaredEnvironment(String);
 
 impl DeclaredEnvironment {
-    /// 申告の値を、検査せずにそのまま保って作る。
+    /// 申告の値を、検査せずにそのまま保って作る。crate の中の試験だけが使う。
     ///
     /// この関数は何も保証しない。制御文字・双方向制御・ゼロ幅・BOM の拒否（`DGRT-33`）と長さの
-    /// 上限（`DGRT-21`）は行わない。**現状は未検査の値を受ける**: 検査は本体の `AgentEnv`
-    /// （`TASK-412`・#3871）が行うが、まだ無い。検査の前に呼ぶと、検査していない値も要約に入る。
+    /// 上限（`DGRT-21`）は行わない。検査は本体の `AgentEnv`（`TASK-412`・#3871）が行うが、まだ無い。
+    /// 検査していない `String` が要約に入る経路を閉じるため、公開せず試験にだけ限る
+    /// （検査済みの型の口を #3871 で足すまで、crate の外から作れない）。
     /// 型は「検証されていない申告」であることを示すだけで、安全な文字だけを持つことを示さない。
-    // TODO(#3871): 引数を `AgentEnv` の検査済みの型に替え、`String` の口をなくす。
-    pub fn from_unverified_declaration(text: String) -> Self {
+    // TODO(#3871): `AgentEnv` の検査済みの型を受ける公開の口を足し、この試験用の口は置き換える。
+    #[cfg(test)]
+    pub(crate) fn from_unverified_declaration(text: String) -> Self {
         Self(text)
     }
 
@@ -280,6 +292,9 @@ pub struct ApprovalSummary {
 
 impl ApprovalSummary {
     /// 骨組みのコンストラクタ。
+    ///
+    /// 検査済みの型の口を #3871（`TASK-412`）で足すまで、crate の外は [`DeclaredEnvironment`] を作れない
+    /// ので、この関数も crate の外からは呼べない。検査していない値を要約に入れないため（`DGRT-33`）。
     // TODO(#5841): 値の検査と、要求の記録（`DGRT-3`・`DGRT-4`）からの組み立てを足す。
     pub fn new(
         client_name: String,
@@ -359,6 +374,30 @@ mod tests {
         assert_eq!(
             SummaryItem::StartSource.provenance(),
             Provenance::ServerObserved
+        );
+    }
+
+    #[test]
+    fn summary_holds_assembled_values() {
+        // 組み立ての確認（doctest は申告した環境を作れないので、ここに置く）。
+        let d = DeclaredEnvironment::from_unverified_declaration("env".to_string());
+        let s = ApprovalSummary::new(
+            "client".to_string(),
+            "client-id".to_string(),
+            vec!["read".to_string()],
+            d,
+            StartedAt::from_unix_millis_utc(0),
+            StartSource::from_observed_peer(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+        );
+        assert_eq!(s.client_name(), "client");
+        assert_eq!(s.client_id(), "client-id");
+        assert_eq!(s.scopes(), ["read".to_string()]);
+        assert_eq!(s.declared_environment().as_unescaped_text(), "env");
+        assert_eq!(s.started_at().unix_millis_utc(), 0);
+        assert_eq!(s.start_source().addr(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+        assert_eq!(
+            format!("{:?}", s.declared_environment()),
+            "DeclaredEnvironment(..)"
         );
     }
 
