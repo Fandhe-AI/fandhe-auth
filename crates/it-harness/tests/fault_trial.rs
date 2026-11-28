@@ -3,12 +3,16 @@
 //! （上流は 127.0.0.1 の echo。`tests/support/upstream.rs`）。この試験が使い方の見本（`docs/harness/fault-injection.md`）。
 //!
 //! - 主試験 `small_fault_trial_writes_baseline_and_fault_records` は `make test` で流れ、記録の本文を出さない。
+//!   `/bin/kill` が無い環境では SIGTERM の段を飛ばし、期待件数を 13 に下げる（前例は `fault_instance.rs`。
+//!   飛ばしたことは件数だけが示し、結果は成功のまま。この飛ばしは `make test` の側だけ）。
 //! - 本文を出す `print_checked_fault_record_bodies` は `#[ignore]`。`make fault-trial`（`scripts/fault-trial.sh`）が
 //!   `--ignored --exact` で選んだときだけ流れ、行ごとの許可リストを通った本文だけを固定の開始行・終了行で挟んで出す
-//!   （通らなければ出さず失敗する。fail-closed。SECR-11・SECR-23・SECR-26）。
+//!   （通らなければ出さず失敗する。fail-closed。SECR-11・SECR-23・SECR-26）。この試験は `/bin/kill` が無い環境
+//!   （Unix）では 8 種を通せないので、飛ばさず失敗する（利用者の決定。8 種すべてを通した記録だけを出す）。
 //! - 遅れ・ずれ・状態コードは試験の中だけの仮の値で、要件の値ではない（THRT-29・A-2026-10-28-1）。
 //! - 記録は事実の出力で、合否の判定でも spec の「確定」でもない。stub の合格を実物の合格に数えない（A-2026-10-28-9・ACPT-7）。
-//! - Docker の有無・OS で実行時に飛ばす分岐は作らない。Unix 以外ではインスタンスの停止の 2 段が `cfg` で消える（DPOL-30〜32）。
+//! - Docker の有無で飛ばす分岐は作らない。Unix 以外ではインスタンスの停止の 2 段が `cfg` で消える。
+//!   実行時の分岐は `/bin/kill` の有無だけで、注入・検証を外す feature・環境変数は作らない（DPOL-30〜32）。
 
 use std::cell::RefCell;
 use std::io::{Read, Write};
@@ -88,7 +92,8 @@ fn clock_skew() -> FaultKind {
     FaultKind::clock_skew(1_500).unwrap()
 }
 
-/// 試験対象の往復の代わり。プロキシ越しに 1 往復して、そのまま返ったか（遮断の効きを確かめる）。
+/// 試験対象の往復の代わり。プロキシ越しに 1 往復して、そのまま返ったか。
+/// 見本では結果を使わず捨てる（遮断の効きの判定は人が行う。ここで合否を決めない）。
 fn echoes(port: u16) -> bool {
     let Ok(mut s) = TcpStream::connect_timeout(
         &SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
@@ -120,12 +125,12 @@ struct Observation {
     ports: Vec<String>,
 }
 
-/// 1 つのシナリオ。モードを見ない。注入は `inject` に宣言した段だけを通して行う（見本）。
 /// `InstanceFaultHandle::sigterm` が使う `/bin/kill` の有無（`fault_instance.rs` と同じ確認）。
 fn sigterm_available() -> bool {
     cfg!(unix) && Path::new("/bin/kill").exists()
 }
 
+/// 1 つのシナリオ。モードを見ない。注入は `inject` に宣言した段だけを通して行う（見本）。
 fn scenario(
     tl: FaultTimeline,
     upstream_port: u16,
@@ -251,8 +256,15 @@ fn run_trial() -> Trial {
     let files = pair.write_new(&dir).expect("write records");
     let baseline_body = std::fs::read_to_string(&files.0).expect("read baseline");
     let fault_body = std::fs::read_to_string(&files.1).expect("read fault");
-    assert_eq!(baseline_body, pair.baseline().to_string());
-    assert_eq!(fault_body, pair.fault().to_string());
+    // 不一致のとき本文を出さない固定の文言にする（SECR-23・SECR-26）。
+    assert!(
+        baseline_body == pair.baseline().to_string(),
+        "baseline file differs from the record"
+    );
+    assert!(
+        fault_body == pair.fault().to_string(),
+        "fault file differs from the record"
+    );
     let mut forbidden_ports: Vec<String> = observed.into_iter().flat_map(|o| o.ports).collect();
     forbidden_ports.push(up.port().to_string());
     Trial {
@@ -358,6 +370,7 @@ fn printable_body<'a>(text: &'a str, forbidden_ports: &[String]) -> Result<&'a s
         }
     }
     // 陰性の照合。待ち受けポート・上流のポート（5 桁以上。試験中の経過の ms と取り違えない）を数値として含まない。
+    // 4 桁以下のポートは見ない（限界。docs/harness/fault-injection.md）。
     for tok in text.split([' ', '\n', '=']) {
         if tok.len() >= 5 && forbidden_ports.iter().any(|p| p == tok) {
             return Err("body contains a port".to_owned());
@@ -405,7 +418,8 @@ fn small_fault_trial_writes_baseline_and_fault_records() {
     assert!(b.events().is_empty());
     assert_eq!(b.unreleased_count(), 0);
 
-    // 注入あり: 件数が期待どおり・未解除 0 件・8 種（Unix 以外は 6 種）の名前が 1 回以上出る。
+    // 注入あり: 件数が期待どおり・未解除 0 件・8 種の名前が 1 回以上出る
+    // （Unix 以外は停止の 2 種が、`/bin/kill` が無い環境は SIGTERM の 1 種が出ない。期待は `sigterm_available` で分ける）。
     assert!(trial.fault_body.contains("run_mode: fault\n"));
     assert_eq!(f.events().len(), expected_events);
     assert!(
@@ -473,9 +487,14 @@ fn printable_body_rejects_unexpected_content() {
 
 /// 本文を出す試験。照合を通った本文だけを、固定の開始行・終了行で挟んで 1 区画で出す（基準線、注入ありの順）。
 /// `make fault-trial` が `--ignored --exact` で選ぶ。通常は流れない。
+/// Unix で `/bin/kill` が無ければ 8 種を通せないので、飛ばさず失敗する（主試験とは違う。利用者の決定）。
 #[test]
 #[ignore = "prints the checked record bodies; run via make fault-trial"]
 fn print_checked_fault_record_bodies() {
+    assert!(
+        !cfg!(unix) || sigterm_available(),
+        "/bin/kill is required to run all eight fault kinds; no record is printed"
+    );
     let trial = run_trial();
     let b = printable_body(&trial.baseline_body, &trial.forbidden_ports)
         .expect("baseline body")
