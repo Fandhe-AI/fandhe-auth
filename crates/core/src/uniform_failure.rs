@@ -17,12 +17,16 @@
 //! 状態: 型の名前は仮称で、対象の行はすべて検討中である（ACPT-7）。この型があることは
 //! 各行を満たしたことを意味しない。
 //!
-//! 後続: 表示の鍵の決定は #5812、各画面への適用は #5813〜#5816、文言の走査は #5817、
+//! 表示の鍵: [`FailureMessageKey`] は「理由の軸」で 1 種類の表示を指す意味だけを持つ（#5812）。
+//! 文言の本文は本体に置かない（ログインの失敗の文言は Hub の `ASCR-27`。画面ごとの持ち主は未決）。鍵は復旧への導線の出し分けに使える
+//! 情報を運ばない（`UISF-26`）。画面（場面）の軸を鍵に持たせるか、`UISF-33` の上限後の表示を
+//! 同じ型に含めるかは〔提案〕・未決で、#5813〜#5816 で人が決める。
+//!
+//! 後続: 各画面への適用は #5813〜#5816、文言の走査は #5817、
 //! 応答時間の確かめ方は #5818（許容値は測って決める。`THRT-29`）、試験の仕様は #5819、結線は #5820。
 
 use core::fmt;
 
-// TODO(#5812): 表示の種類（鍵）を 1 種類として決める。文言の本文は Hub の `ASCR-27` が持つ。
 // TODO(#5813): 各画面の内部の理由の型から、理由を捨てて畳む変換を足す（理由を保つ向きは作らない）。
 
 /// 失敗の一様な表示を表す値。
@@ -69,6 +73,77 @@ impl UniformFailure {
     pub const fn new() -> Self {
         Self { _private: () }
     }
+
+    /// 表示の鍵を返す。鍵を作る唯一の公開の道で、引数は `self` だけ（理由を受け取る口が無い。`UISF-4`）。
+    ///
+    /// ```
+    /// // 陽性対照: 以下の compile_fail と同じパスが解決できる
+    /// let _ = fandhe_auth_core::uniform_failure::UniformFailure::new().message_key();
+    /// ```
+    ///
+    /// ```compile_fail
+    /// // UISF-4: 理由を受け取る口が無い
+    /// let _ = fandhe_auth_core::uniform_failure::UniformFailure::new().message_key("expired");
+    /// ```
+    pub const fn message_key(self) -> FailureMessageKey {
+        FailureMessageKey { _private: () }
+    }
+}
+
+/// 失敗の表示の鍵（仮称）。本体は文言を持たない。画面ごとの文言の持ち主と引き方は未決
+/// （#5813〜#5816 で人が決める。ログインの失敗の文言は Hub の `ASCR-27`。`UISF-29`）。
+///
+/// 値は 1 種類で、理由・ハンドルの有無などを運ばない ZST である。したがって鍵の値から
+/// 復旧への導線を出し分けることはできず、Hub も出し分けてはならない（`UISF-26`・`UISF-4`）。
+/// 導線を常に表示することは画面の試験の対象で、本体の型では確かめられない（Hub の画面試験。#5819）。
+/// 軸は「理由」で、画面の軸は持たない（未決。#5813〜#5816 で人が決める。`UISF-30`〜`UISF-33`）。
+///
+/// `Default` を付けないのは、作る道を [`UniformFailure::message_key`] の 1 つに保つため。
+/// 単一の列挙子の enum にしないのは、後で軸を足す余地を非公開の欄で残すため。
+/// 非公開の欄で外からの構築を禁じているため `#[non_exhaustive]` は付けない（`LIB-22`）。
+///
+/// ```
+/// // 陽性対照
+/// let _ = fandhe_auth_core::uniform_failure::UniformFailure::new().message_key();
+/// ```
+///
+/// ```compile_fail
+/// // UISF-4: struct literal で作れない
+/// let _ = fandhe_auth_core::uniform_failure::FailureMessageKey { _private: () };
+/// ```
+///
+/// ```compile_fail
+/// // UISF-4: 理由の値からの変換が無い
+/// let _ = fandhe_auth_core::uniform_failure::FailureMessageKey::from("expired");
+/// ```
+///
+/// ```compile_fail
+/// // UISF-4: 文字列から作れない
+/// let _ = "x".parse::<fandhe_auth_core::uniform_failure::FailureMessageKey>();
+/// ```
+///
+/// ```compile_fail
+/// // UISF-4: 文言は Hub が持つため Display が無い
+/// let k = fandhe_auth_core::uniform_failure::UniformFailure::new().message_key();
+/// let _ = format!("{}", k);
+/// ```
+///
+/// ```compile_fail
+/// // UISF-4: 作る道を 1 つに保つため Default が無い
+/// let _ = fandhe_auth_core::uniform_failure::FailureMessageKey::default();
+/// ```
+#[must_use]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FailureMessageKey {
+    // 外から struct literal で作れないようにする。理由を隠し持たない ZST のまま保つ。
+    _private: (),
+}
+
+impl fmt::Debug for FailureMessageKey {
+    /// 固定の文字列だけを書く（`SECR-11` に倣う）。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("FailureMessageKey")
+    }
 }
 
 impl fmt::Debug for UniformFailure {
@@ -80,9 +155,10 @@ impl fmt::Debug for UniformFailure {
 
 #[cfg(test)]
 mod tests {
-    use super::UniformFailure;
+    use super::{FailureMessageKey, UniformFailure};
     use core::hash::{Hash, Hasher};
     use std::collections::hash_map::DefaultHasher;
+    use std::collections::{HashMap, HashSet};
 
     fn hash_of(v: &UniformFailure) -> u64 {
         let mut h = DefaultHasher::new();
@@ -111,5 +187,142 @@ mod tests {
     #[test]
     fn uisf_4_carries_no_payload() {
         assert_eq!(core::mem::size_of::<UniformFailure>(), 0);
+    }
+
+    // 試験用の仮の理由の列挙（行ごと）。本物の理由の型と畳む変換は各画面の実装で置き換える。
+    // TODO(#5813): 本物の理由の型ができたら置き換える（UISF-31・UISF-32・UISF-34）。
+    #[derive(Clone, Copy)]
+    enum LoginReason {
+        Unregistered,
+        Revoked,
+        PasskeyFailed,
+    }
+    #[derive(Clone, Copy)]
+    enum InviteReason {
+        Used,
+        Expired,
+        Unknown,
+        Malformed,
+        OtherBrowser,
+        LinkMismatch,
+    }
+    #[derive(Clone, Copy)]
+    enum RecoveryReason {
+        RegisteredWrong,
+        UnregisteredWrong,
+        Malformed,
+        Used,
+    }
+    #[derive(Clone, Copy)]
+    enum ReinviteReason {
+        Used,
+        Expired,
+        OtherBrowser,
+        Superseded,
+    }
+
+    // 理由を捨てて畳む（試験用）。本体の公開の口は理由を受け取らない（message_key は self だけ）ため、
+    // この関数は本体の変換ではなく試験側の仮の畳みである。理由で分岐する構築は本体の公開 API では
+    // 書けず、それを防ぐのは size_of == 0 の試験と各 compile_fail の doctest である（本体の試験は
+    // この関数の検出力を持たない）。本物の理由の型と畳む変換は #5813 で置き換える。
+    fn fold<T>(_reason: T) -> UniformFailure {
+        UniformFailure::new()
+    }
+
+    fn keys<T: Copy>(reasons: &[T]) -> HashSet<FailureMessageKey> {
+        reasons.iter().map(|r| fold(*r).message_key()).collect()
+    }
+
+    // 試験用の Hub の代わりの文言の表。鍵で引く（引数を捨てない）。spec の文言案・ASCR-27 は写さない。
+    // 表は正規の鍵 1 つだけを持つため、鍵の Eq/Hash が値によって割れると引けずに落ちる。
+    fn stub_text_table() -> HashMap<FailureMessageKey, &'static str> {
+        HashMap::from([(
+            UniformFailure::new().message_key(),
+            "test-only-uniform-failure-text",
+        )])
+    }
+
+    // UISF-4・UISF-31・UISF-32・UISF-34: 行ごとに、理由によらず鍵が 1 種類（行をまたいで比べない）
+    // 型の形の確認。落ちる変更: 鍵の Eq/Hash を値ごとに割れる手書きの実装にする。
+    // 理由を運ぶ欄を足す変更の検出は size_of == 0（uisf_26_key_carries_no_payload）と compile_fail の doctest。
+    #[test]
+    fn uisf_4_message_key_is_single_per_reason_set() {
+        use InviteReason as I;
+        use LoginReason as L;
+        use RecoveryReason as R;
+        use ReinviteReason as N;
+        assert_eq!(
+            keys(&[L::Unregistered, L::Revoked, L::PasskeyFailed]).len(),
+            1
+        );
+        assert_eq!(
+            keys(&[
+                I::Used,
+                I::Expired,
+                I::Unknown,
+                I::Malformed,
+                I::OtherBrowser,
+                I::LinkMismatch
+            ])
+            .len(),
+            1
+        );
+        assert_eq!(
+            keys(&[
+                R::RegisteredWrong,
+                R::UnregisteredWrong,
+                R::Malformed,
+                R::Used
+            ])
+            .len(),
+            1
+        );
+        assert_eq!(
+            keys(&[N::Used, N::Expired, N::OtherBrowser, N::Superseded]).len(),
+            1
+        );
+    }
+
+    // UISF-29: 理由の組の鍵で表を引くと、全員が同じ 1 つの文言に当たる（表に無い鍵は 0 件）。
+    // 型の形の確認で、文言の本物の試験ではない（文言は Hub の試験: ログインは ASCR-27。#5813 で理由の型と置き換える）。
+    #[test]
+    fn uisf_29_text_lookup_yields_one_text_per_reason_set() {
+        let table = stub_text_table();
+        let texts: HashSet<&str> = [
+            LoginReason::Unregistered,
+            LoginReason::Revoked,
+            LoginReason::PasskeyFailed,
+        ]
+        .iter()
+        .map(|r| {
+            *table
+                .get(&fold(*r).message_key())
+                .expect("every key must hit the single table entry")
+        })
+        .collect();
+        assert_eq!(texts.len(), 1);
+    }
+
+    // UISF-26: 導線の出し分けに使える欄を鍵が運ばない（size_of == 0）。落ちる変更: ハンドルの有無などの欄を足す。
+    // 導線が常に表示されることは本体の型では確かめられず、Hub の画面試験（#5819）で確かめる。
+    #[test]
+    fn uisf_26_key_carries_no_payload() {
+        assert_eq!(core::mem::size_of::<FailureMessageKey>(), 0);
+        let a = UniformFailure::new().message_key();
+        let b = UniformFailure::new().message_key();
+        assert_eq!(a, b);
+        let mut ha = DefaultHasher::new();
+        a.hash(&mut ha);
+        let mut hb = DefaultHasher::new();
+        b.hash(&mut hb);
+        assert_eq!(ha.finish(), hb.finish());
+    }
+
+    // UISF-4・SECR-11: Debug は固定の文字列だけ
+    #[test]
+    fn uisf_4_message_key_debug_is_fixed() {
+        let k = UniformFailure::new().message_key();
+        assert_eq!(format!("{k:?}"), "FailureMessageKey");
+        assert_eq!(format!("{k:#?}"), "FailureMessageKey");
     }
 }
