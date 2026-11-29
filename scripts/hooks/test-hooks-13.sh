@@ -147,7 +147,7 @@ case "${FAKE_GH_MODE}" in
   ok)
     case "$*" in
       *"/jobs"*) cat "${FAKE_GH_JOBS}" ;;
-      *) echo '{"workflow_runs":[{"id":7,"conclusion":"success"},{"id":8,"conclusion":"cancelled"}]}' ;;
+      *) echo '{"workflow_runs":[{"id":7,"conclusion":"success","run_started_at":"'"${FAKE_GH_STARTED:-2026-01-01T00:00:00Z}"'"},{"id":8,"conclusion":"cancelled"}]}' ;;
     esac
     ;;
 esac
@@ -174,6 +174,24 @@ if [ "${ct_runs_calls}" = "1" ] && [ "${ct_jobs_calls}" = "1" ]; then
   pass "ci-timing: fetch reads runs once and jobs of success/failure runs only"
 else
   fail "ci-timing: fetch reads runs once and jobs of success/failure runs only" "runs=${ct_runs_calls} jobs=${ct_jobs_calls}"
+fi
+# 「失敗したジョブだけ再実行」の attempt が引き継いだジョブ（run_started_at より前に完了）は数えない。
+# jobs.json では build（00:08:30）・skipped（00:07:00）・未完了の pending が残り、tab name（00:01:10）・cancelled（00:00:06）が落ちる。
+ct_run "rows: --since drops jobs completed before the attempt started" 0 "" rows --workflow ci.yml --event push --since 2026-01-01T00:05:00Z "${ct_in}/jobs.json"
+ct_since_rows="${ct_out}"
+if [ "$(printf '%s\n' "${ct_since_rows}" | wc -l | tr -d ' ')" = "3" ] && [[ "${ct_since_rows}" == *$'\t'"build"$'\t'* ]] && [[ "${ct_since_rows}" == *"pending"* ]] && [[ "${ct_since_rows}" == *"skipped"* ]] && [[ "${ct_since_rows}" != *"tab name"* ]] && [[ "${ct_since_rows}" != *"cancelled"* ]]; then
+  pass "ci-timing: rows --since keeps only jobs of the attempt (and unfinished ones)"
+else
+  fail "ci-timing: rows --since keeps only jobs of the attempt (and unfinished ones)" "${ct_since_rows}"
+fi
+ct_run "rows: invalid --since is exit 2" 2 "invalid --since" rows --since yesterday "${ct_in}/jobs.json"
+# fetch は実行の run_started_at を --since として使う。壁時計は引き継いだジョブの created を含まない。
+: > "${ct_log}"
+ct_out="$(PATH="${ct_bin}:${PATH}" FAKE_GH_MODE=ok FAKE_GH_STARTED=2026-01-01T00:05:00Z FAKE_GH_LOG="${ct_log}" FAKE_GH_JOBS="${ct_in}/jobs.json" "${HOOK_BASH}" "${ct}" fetch --workflow ci.yml --event push 2>/dev/null < /dev/null)" || true
+if [[ "${ct_out}" == *$'\t'"build"$'\t'* ]] && [[ "${ct_out}" != *"tab name"* ]] && [[ "${ct_out}" != *"cancelled"* ]]; then
+  pass "ci-timing: fetch does not count jobs carried over from an earlier attempt"
+else
+  fail "ci-timing: fetch does not count jobs carried over from an earlier attempt" "${ct_out}"
 fi
 # gh api の -f・-F は POST に変わる。GET だけを使う回帰（gh repo view・graphql は POST /graphql なので同じく検出する）
 ct_re='(^| )(-[fFX]|--method|--input|--field|--raw-field|(-H|--header)[ =]?X-HTTP-Method-Override|repo view|api graphql)'

@@ -34,6 +34,8 @@ Markdown へ出すとき、ジョブ名など外から来た文字列は `\`・`
 集計（`scripts/ci-timing.sh summary`。Markdown。単位は整数の秒）:
 
 - 対象: 実行は `success`・`failure` だけを取る（それ以外は件数を stderr に出して除く）。
+  「失敗したジョブだけ再実行」の attempt では、jobs API の既定（`filter=latest`）が前の attempt から引き継いだジョブも、元の時刻のまま新しい `run_attempt` で返す。
+  `fetch` は実行の `run_started_at`（その attempt の開始）より前に完了したジョブを行にしない（件数にも出さない）ため、壁時計に再実行を待った時間は入らず、合計に走っていないジョブは入らない。`rows --since <時刻>` で同じ除外を手元の JSON に掛けられる。
   ジョブは `conclusion` が `success`・`failure` で、時刻が数値かつ created <= started <= completed のものだけを集計し、他は除外の件数に数える（時間は `-`）。
 - ジョブごと（系統 × ジョブ名）: 件数（集計 / 除外）、実行 = `completed - started`、待ち = `started - created` の中央値・p90・最大。
 - 実行ごと（系統）: 壁時計 = 集計したジョブの `max(completed) - min(created)`、ジョブの実行時間の合計。それぞれ中央値・p90・最大。両方を出し、どちらで「1 回あたり」と読むかは決めない。

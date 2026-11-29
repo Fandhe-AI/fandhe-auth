@@ -8,7 +8,7 @@
 # 使い方:
 #   scripts/ci-timing.sh report
 #   scripts/ci-timing.sh fetch --workflow <file> --event <event> [--branch <name>] [--limit <1..100>]
-#   scripts/ci-timing.sh rows [--workflow <file>] [--event <event>] [FILE]   jobs API の JSON（{"jobs":[...]}）を行の TSV にする（オフライン）
+#   scripts/ci-timing.sh rows [--workflow <file>] [--event <event>] [--since <UTC time>] [FILE]   jobs API の JSON（{"jobs":[...]}）を行の TSV にする（オフライン）
 #   scripts/ci-timing.sh summary [FILE]                                       行の TSV を集計して Markdown で出す
 # 終了コード: 0 = 成功、2 = 誤用、または取得・検査ができない（0 件の取得も 2。空の記録を成功にしない）。
 #   report は 0 件の系統も「0 runs」と記録して最後まで出し、全系統が空、または ci.yml・ai-review.yml の系統が空なら 2 を返す。
@@ -28,16 +28,21 @@ cd "${ROOT_DIR}"
 # 時刻は jq の fromdateiso8601 で秒にする（macOS の date -d を使わない）。可変の値は --arg で渡し、フィルタは固定の文字列にする。
 # ジョブ名の制御文字（タブ・CR・LF・NUL・DEL を含む 0x00-0x1f と 0x7f）は空白に置き換え、列を壊さない。欠けた時刻は "-"。
 # shellcheck disable=SC2016 # jq のプログラムで、シェルに展開させない
+# --arg since が空でなければ、その attempt の開始（run_started_at）より前に完了したジョブは数えない。
+# 「失敗したジョブだけ再実行」の attempt では、jobs API の既定（filter=latest）が前の attempt から引き継いだジョブも
+# 新しい run_attempt のまま元の時刻で返す。それを数えると壁時計に人が再実行を待った時間が入り、合計に走っていないジョブが入る。
 ROWS_FILTER='
 def ts: if . == null then "-" else (fromdateiso8601 | tostring) end;
-.jobs[] | [
+.jobs[]
+| select($since == "" or .completed_at == null or ((.completed_at | fromdateiso8601) >= ($since | fromdateiso8601)))
+| [
   $wf, $ev, (.run_id | tostring), (.run_attempt | tostring), (.head_sha[0:12]),
   (.name | gsub("[\\x00-\\x1f\\x7f]"; " ")), (.conclusion // "-"),
   (.created_at | ts), (.started_at | ts), (.completed_at | ts)
 ] | @tsv'
 
 usage() {
-  echo "usage: ci-timing.sh report | fetch --workflow F --event E [--branch B] [--limit N] | rows [--workflow F] [--event E] [FILE] | summary [FILE]" >&2
+  echo "usage: ci-timing.sh report | fetch --workflow F --event E [--branch B] [--limit N] | rows [--workflow F] [--event E] [--since T] [FILE] | summary [FILE]" >&2
   exit 2
 }
 
@@ -68,6 +73,14 @@ check_name() {
   esac
 }
 
+# 時刻は API の形（YYYY-MM-DDTHH:MM:SSZ）だけを受ける。
+check_since() {
+  case "$1" in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;;
+    *) die "invalid --since" ;;
+  esac
+}
+
 check_limit() {
   case "$1" in
     '' | *[!0-9]* | 0*) die "invalid --limit (1..100)" ;;
@@ -79,6 +92,7 @@ OPT_WF="-"
 OPT_EV="-"
 OPT_BRANCH=""
 OPT_LIMIT=30
+OPT_SINCE=""
 OPT_FILE=""
 
 # parse_opts <許可する名前（workflow event branch limit file）> "$@"
@@ -87,7 +101,7 @@ parse_opts() {
   shift
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      --workflow | --event | --branch | --limit)
+      --workflow | --event | --branch | --limit | --since)
         [ "$#" -ge 2 ] || die "missing value for $1"
         case " ${allowed} " in *" ${1#--} "*) ;; *) die "unknown option: $1" ;; esac
         case "$1" in
@@ -107,6 +121,10 @@ parse_opts() {
           --limit)
             check_limit "$2"
             OPT_LIMIT="$2"
+            ;;
+          --since)
+            check_since "$2"
+            OPT_SINCE="$2"
             ;;
         esac
         shift 2
@@ -130,16 +148,16 @@ parse_opts() {
 rows_from() {
   require_cmd jq || exit 2
   if [ -n "${OPT_FILE}" ]; then
-    jq -r --arg wf "${OPT_WF}" --arg ev "${OPT_EV}" "${ROWS_FILTER}" "${OPT_FILE}" || die "cannot parse the jobs JSON"
+    jq -r --arg wf "${OPT_WF}" --arg ev "${OPT_EV}" --arg since "${OPT_SINCE}" "${ROWS_FILTER}" "${OPT_FILE}" || die "cannot parse the jobs JSON"
   else
-    jq -r --arg wf "${OPT_WF}" --arg ev "${OPT_EV}" "${ROWS_FILTER}" || die "cannot parse the jobs JSON"
+    jq -r --arg wf "${OPT_WF}" --arg ev "${OPT_EV}" --arg since "${OPT_SINCE}" "${ROWS_FILTER}" || die "cannot parse the jobs JSON"
   fi
 }
 
 # fetch_rows: 完了した実行ごとの jobs を読んで行の TSV を出す。対象の実行が 0 件なら 3（呼び出し側が扱いを決める）。
 # GET だけを使う（gh api の -f・-F・-X・--input は渡さない。-f は POST に変わる）。
 fetch_rows() {
-  local runs_json jobs_json ids id total kept query
+  local runs_json jobs_json ids id since tok total kept query
   require_cmd gh || exit 2
   require_cmd jq || exit 2
   if [ "${OPT_WF}" = "-" ] || [ "${OPT_EV}" = "-" ]; then
@@ -154,22 +172,27 @@ fetch_rows() {
   new_tmp
   jobs_json="${NEW_TMP}"
   gh api "repos/{owner}/{repo}/actions/workflows/${OPT_WF}/runs?${query}" > "${runs_json}" 2> /dev/null || die "gh api failed (runs)"
-  ids="$(jq -r '.workflow_runs[] | select(.conclusion == "success" or .conclusion == "failure") | .id | tostring' "${runs_json}")" || die "cannot parse the runs JSON"
+  ids="$(jq -r '.workflow_runs[] | select(.conclusion == "success" or .conclusion == "failure") | "\(.id)@\(.run_started_at // "")"' "${runs_json}")" || die "cannot parse the runs JSON"
   total="$(jq -r '.workflow_runs | length' "${runs_json}")" || die "cannot parse the runs JSON"
   kept=0
-  for id in ${ids}; do
+  for tok in ${ids}; do
     kept=$((kept + 1))
   done
   echo "ci-timing: ${OPT_WF} ${OPT_EV}: ${total} completed run(s), $((total - kept)) not success/failure (excluded)" >&2
   if [ "${kept}" -eq 0 ]; then
     return 3
   fi
-  for id in ${ids}; do
+  for tok in ${ids}; do
+    id="${tok%%@*}"
+    since="${tok#*@}"
     case "${id}" in '' | *[!0-9]*) die "unexpected run id" ;; esac
+    # その attempt の開始が分からない実行は、引き継いだジョブを除けないので失敗にする。
+    check_since "${since}"
+    # attempt ごとの jobs API でも引き継いだジョブが返るかは仕様から確かめられないため、時刻で除く。
     gh api "repos/{owner}/{repo}/actions/runs/${id}/jobs?per_page=100" > "${jobs_json}" 2> /dev/null || die "gh api failed (jobs)"
     # 1 ページ（100 件）に収まらない実行は、静かに欠落させず失敗にする。
     jq -e '(.total_count // 0) <= (.jobs | length)' "${jobs_json}" > /dev/null || die "jobs exceed one page (per_page=100); not supported"
-    jq -r --arg wf "${OPT_WF}" --arg ev "${OPT_EV}" "${ROWS_FILTER}" "${jobs_json}" || die "cannot parse the jobs JSON"
+    jq -r --arg wf "${OPT_WF}" --arg ev "${OPT_EV}" --arg since "${since}" "${ROWS_FILTER}" "${jobs_json}" || die "cannot parse the jobs JSON"
   done
 }
 
@@ -325,7 +348,7 @@ case "${sub}" in
     exit "${rc}"
     ;;
   rows)
-    parse_opts "workflow event file" "$@"
+    parse_opts "workflow event since file" "$@"
     rows_from
     ;;
   summary)
