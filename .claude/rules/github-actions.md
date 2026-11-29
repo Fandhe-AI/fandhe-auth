@@ -175,7 +175,7 @@ fork PR で実行されない根拠（Fandhe-AI/actions の `latest` タグ = `1
       - 未解決のレビュースレッドが 0
       - `security-auditor` の高・中が 0（AI の監査の結果で、安全の確定ではない。CG-2・TASK-83）
     - 条件の追加（2026-11-28。PR #6183 への codex の P1〔2 巡〕を受けて、利用者が足した）: 元の 3 つに加えて、マージの直前に main が読んで確かめ、すべて満たす。ほかの規約のマージの条件を置き換えない
-      - (a) repo 単位の ruleset の enforcement が active で、bypass が空であること
+      - (a) `rules/branches/main` に出る repo 単位の ruleset のすべてについて、enforcement が active で、bypass_actors が空の配列 `[]` であること。bypass_actors は、API の応答で `[]` のときだけ条件を満たす。null・キーの欠け（権限で伏せられた可能性を含む）は、確かめられない条件として停止の規則に当てる（2026-11-29。利用者が決めた）
       - (b) required の各 (integration_id, context) について、その App が head に出した最新の check-run が completed で、conclusion が success であること。integration_id が数値で登録されていない context があれば、確かめられない条件として扱う（下の停止の規則に当たる）
       - (c) OPEN で、mergeable が MERGEABLE であること
       - (d) head に対する cursor[bot] のレビューに CHANGES_REQUESTED が 0 であること。件数は問わない。Bugbot は指摘が無いときはレビューを付けず check-run だけを出す（main が #6178〜#6180 で観察した）。「レビュー 1 件以上」を求めない差は、利用者が決めた
@@ -187,7 +187,7 @@ fork PR で実行されない根拠（Fandhe-AI/actions の `latest` タグ = `1
       - 次のどれかに当たれば、手でマージせず利用者に聞く
         - マージの直前に view の段（base が main・draft でない・OPEN）を確かめ直し、合わない
         - neutral・skipped の結論がある（成功に数えない）
-        - 確かめられない条件がある（取得の失敗を含む。例: (h) の bypass_actors が null・キーの欠け）
+        - 確かめられない条件がある（取得の失敗を含む。例: (a)・(h) の bypass_actors が null・キーの欠け）
     - 手順: `gh pr merge <n> --squash --match-head-commit <sha>` で行う。`<sha>` は、元の 3 つと (a)〜(h) をすべて確かめた head の SHA とする。確認の出力を読んでから、別のコマンドでマージする
     - 範囲の外（改めて利用者に聞く）: CI の権限や例外の承認が要る PR（例: ジョブを足すのに `ci-complete` に入れないもの）・ruleset の変更。秘密値の漏れや検出の弱体化に当たる指摘は、上書きせずに直す
     - 未定（決めるのは利用者）: この (a)〜(h) と停止の規則を、2026-11-19 の承認による手動マージにも当てるか
