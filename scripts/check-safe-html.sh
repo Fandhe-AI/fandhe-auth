@@ -36,7 +36,8 @@
 #       対象は小文字のタグ名の表（TAGS。`<` または `</` の直後）、同じ行で `"` の後ろにある大小文字を問わないタグ名、`<!doctype`・`<!--`。
 #       文字エスケープの `<`（`\x3c`・`\u{3c}` の形。0 埋めを含む）も同じ H3 で数える。
 #       取り込み: 本番メンバーの全 `*.rs`（`build.rs`・tests/ を含む）の `include!`・`include_str!`・`include_bytes!`・`env!`・`option_env!`・`#[path` の出現と、
-#       本番メンバーの下の `*.html`・`*.htm`・`*.xhtml`（大小文字を問わない）の追跡ファイルは、SafeHtml を通さない HTML の入口として H3 に数える
+#       本番メンバーの下の `*.html`・`*.htm`・`*.xhtml`（大小文字を問わない）の追跡ファイルは、SafeHtml を通さない HTML の入口として H3 に数える。
+#       取り込みの計数は試験の範囲を除き（範囲の中は参考の `T:H3i`）、コメント行（`//` で始まる行）は除かない
 #       除外: コメント行（`//` で始まる行）、同じ行の 1 行の `html_literal!("…")`（左が行頭・空白・`(`・`,`・`=`・`{`・`;`・`[`・`&`・`|` のもの。
 #       `xhtml_literal!`・`évil` のような非 ASCII のバイトが左のもの・`evil::` の接頭辞は除かない。`r"`・`r#"`・`stringify!` を含む行は除外しない）、
 #       列 0 の `#[cfg(test)]` の直後の行が列 0 の `mod 名前 {`（行末まで）に完全一致するときのその範囲（次の列 0 の `}` まで）。
@@ -64,6 +65,7 @@
 #   間に属性の引数を置かれると見落とす余地が残る）。`let path = …` などの誤検出は安全側で、直す方向。
 #   H0 は `macro_rules!` の区画を行をつないで期待の全文と比べない（`$` の行・`stringify` を数える行ごとの照合）。
 #   Cargo.toml の手読みは UTF-8 BOM・引用符の外の非 ASCII・深さ 0 の読めない行を 2 にするが、`[package]` の `build =`・`autolib` 等は照合しない（上のとおり）。
+#   Cargo.toml の手読みの NUL は、mawk・gawk では制御文字として 2 になるが、busybox awk は入力を NUL で切り捨てるため見えない（限界。NUL を含む `*.rs` は check_no_nul が別に 2 にする）。
 #   BSD の sed・awk・bash 3.2 での実行は CI で未確認（#5802 の結線の後に確かめる）。`.html` 以外の拡張子のテンプレート（`.hbs`・`.tera` 等）は拾わない。
 #   H3 は生の `<` の文字・`\x3c`・`\u{3c}` の形だけを見る。`concat!`・`'<'` を 1 文字ずつ足す書き方（`push('<')`）・`char::from(60)`・
 #   複数行の文字列で `<` が行頭から始まらず `//` で始まる続きの行（行ごとにコメントとみなして飛ばす）は見逃す。
@@ -75,6 +77,10 @@
 #   試験の範囲の除外は rustfmt の整形（列 0 の `#[cfg(test)]` と `mod`）が前提で、字句の状態を見ない（既知の限界。同じ判断）。複数行の文字列
 #   （ふつうの文字列・raw string）・ブロックコメントの中に列 0 の `#[cfg(test)]`・`mod x {` を置かれると、次の列 0 の `}` までの本番のコードを
 #   空にして見落とす（自己試験 S79・S101 が固定している）。空にした行のタグの形は `T:H3t` の参考で出すのみで、合否に入れない。
+#   この試験の範囲の除外は取り込みの計数（`include!`・`include_str!`・`include_bytes!`・`env!`・`option_env!`・`#[path` 系）にも及ぶ。範囲の中の取り込みは
+#   合否に数えず、参考の `T:H3i` に出す（範囲の判定は `h3_filter` の range と同じ規則。判断: 2026-11-29。自己試験 S197〜S203）。`#[cfg(test)] mod` の中の
+#   `include_str!("screen_access.rs")` のような試験の取り込みを本番の違反にしないため。範囲の外の取り込みは今までどおり H3。
+#   範囲の中の `//` で始まる行は参考（`T:H3t`・`T:H3i`）にも出ない。
 #   6 巡目の指摘（次の 1〜8 は既知の限界として受け入れた。判断: 2026-11-29）:
 #     1. Rust が空白として扱う U+0085・U+200E・U+200F・U+2028・U+2029 は `LC_ALL=C` の `[[:space:]]` に入らない。これを区切りに使った
 #        `#[`・`path`・`include_str`・`!`・`use`・`as` の形は H1・H3 を抜ける。
@@ -83,12 +89,19 @@
 #     3. `include!`・`include_str!`・`include_bytes!`・`env!`・`option_env!` の別名（`use core::include_str as grab;` など）を通した取り込み（`grab!(…)`）は数えない。
 #     4. 定義のファイルの外で定義したマクロ（`#[macro_export]`・字句の範囲で見える `macro_rules!`・`pub(crate) use` の再公開・外部の crate のもの）を定義のファイルから呼び、
 #        構築子や `inner` を変える口・取り出す口を作る形は H0 で拾えない（定義のファイルの中のマクロ呼び出しの行は H0 の照合に当たらない）。
-#     5. 試験の範囲は列 0 の `}` で始まる行で終わり、その行を丸ごと空にする。`} pub fn …` のように同じ行に続く本番のコードと、
-#        `rustfmt` の整形を外した mod・ファイル（`#[rustfmt::skip]`・`#![rustfmt::skip]`）で字下げした `}` で閉じた後のコードは見落とす（参考の `T:H3t` に出るだけ）。
+#     5. 試験の範囲は列 0 の `}` で始まる行で終わり、その行を丸ごと空にする（列 0 の `}` が無ければファイルの末尾まで）。mod を閉じる `}` の置き方を問わず、
+#        列 0 の `}` の行に続く本番のコード（`} pub fn …`）、字下げした `}` の行、同じ行で閉じて続ける形（`fn t() {} } pub const P: &str = include_str!("p.html");`）、
+#        `rustfmt` の整形を外した mod・ファイル（`#[rustfmt::skip]`・`#![rustfmt::skip]`）で字下げした `}` で閉じた後のコードは、本番のコード（取り込み・タグのリテラル）として見落とす
+#        （参考の `T:H3t`〔タグ〕・`T:H3i`〔取り込み〕に出るだけ。自己試験 S206 が取り込みとタグの両方を固定している）。
+#        rustfmt が整形しない場所（`{}` で囲んだマクロ呼び出しの本体〔`items! { … }`〕・`macro_rules!` の本体など）の中に、列 0 の `#[cfg(test)]`・`mod x {`・
+#        字下げした `}`・本番の取り込み・列 0 の `}` を置く形も同じく見落とす（自己試験 S206 が固定している。直したら期待を逆にする。判断: 2026-11-29）。
+#        なお `/*` の次の行の `// */ <本番のコード>` は、取り込みの走査（S204）とタグの走査（S207）の両方で残す（`//` で始まる行のうち `*/` を含む行は空にしない）。
 #     6. `.gitignore` で無視した入れ子の git repo（一覧にディレクトリとして出る）の中の `*.rs` は走査に入らない（手元だけ。CI の新しい clone には無い）。
 #     7. 拡張子は小文字の `.rs` だけを見る。大小を区別しないファイルシステム（macOS・Windows など）では、小文字の `.rs` 以外の拡張子（`A.RS`・`a.Rs`）を `mod a;` で読める。
 #     8. `path` は、後に `=`・コメントの開き・行末が続く形と、`cfg_attr` を含む行の `path` を数える（`let path = …` などの誤検出は安全側）。
 #     置き換えの方向: 行ごとの正規表現の走査では収束しないため、構文を読む走査への置き換えを #5796 で検討する（決まっていない。決める人は利用者）。
+#   NUL（0x00）を含む本番メンバーの `*.rs` は検査不能（2）。GNU grep は NUL を含む入力の一致行を出さず終了コード 0 になり、H3 が 0 件のまま素通りするため
+#   （判定は `wc -c` と `tr -d '\000'` の後の長さの比較。自己試験 S205。試験専用メンバーは参考のみで、この検査をしない）。
 #   H1 の誤検出（安全側。許す形は作らない）: `crate::html_literal!(`・`use crate::html_literal;`・定義の外の doc コメントの `` `html_literal!` ``・
 #   `Markup` の語を含むコメント、H3 の誤検出: `env!("CARGO_PKG_VERSION")` のような `env!` の使用（本番メンバーでは 1 件でも H3）。
 #   `use` の glob（`*`）は、行をまたぐ形を行ごとの形（行頭の `*,`・`a::*,`・行末の `x, *`）で数えるのみ。`use dep::{`〜`}` をつないでは判定しない。
@@ -96,6 +109,8 @@
 #   （複数行の文字列の `"` の無い続きの行の `<SCRIPT>` は拾わない。照合は変えない）。
 #   `html_literal` の別名は、外部の crate の再公開・Cargo の `package =` による改名で入る分を追わない（依存監査の側に頼る）。
 #   `env!`・`option_env!` は本番メンバーでは 1 件でも H3（許可の形は作らない）。
+#   ただし試験の範囲（列 0 の `#[cfg(test)]` と `mod x {` から列 0 の `}` まで）の中の取り込みは H3 に数えず、参考の `T:H3i` に出す（判断: 2026-11-29）。
+#   範囲の中の `//` で始まる行は参考にも出ない。
 #   エスケープの本体（`push_text` の match の腕）は H0 の外。#5797 の試験で見る。
 #   小文字の 1 文字のタグ名（`<a`・`<b`・`<i`・`<p`）は `a<b {` のような式にも当たる（誤検出は名前を変えて直す方向で、fail-safe）。
 #
@@ -111,7 +126,7 @@ source "${DIR}/lib.sh"
 reject_args "$(basename "$0")" "$@"
 export LC_ALL=C
 
-for c in git grep tr mktemp sed awk sort; do
+for c in git grep tr wc mktemp sed awk sort; do
   require_cmd "${c}" || exit 2
 done
 cd "${ROOT_DIR}"
@@ -282,15 +297,33 @@ scan_ident() {
 }
 
 # scan_include <出力先> <file>: 取り込み（`include!` 系）の出現を H3 に数える。定義のファイルを含む全 `*.rs` が対象。
-# shellcheck disable=SC2094 # file は読む入力で、出力先とは別のファイル
+# 試験の範囲（h3_filter の range と同じ規則）の中の取り込みは合否に数えず、参考の T:H3i に出す（判断: 2026-11-29）。
 scan_include() {
-  run_grep "$1" H3 "$2" -E -- "${H3_INCLUDE}" <"$2"
+  local flt="${1}.inf" tg="${1}.inr"
+  h3_filter "$2" notest >"${flt}" || {
+    log "error: include filter failed; cannot inspect"
+    exit 2
+  }
+  run_grep "$1" H3 "$2" -E -- "${H3_INCLUDE}" <"${flt}"
+  h3_filter "$2" range >"${flt}" || {
+    log "error: include range filter failed; cannot inspect"
+    exit 2
+  }
+  : >"${tg}"
+  run_grep "${tg}" H3i "$2" -E -- "${H3_INCLUDE}" <"${flt}"
+  sort -u "${tg}" | sed 's/^/T:/' >>"$1" || {
+    log "error: sort failed; cannot inspect"
+    exit 2
+  }
+  rm -f -- "${flt}" "${tg}"
 }
 
 # h3_filter <file>: コメント行・試験の mod の範囲を空行にし、行番号を保ったまま標準出力へ出す。
 # 列 0 の `#[cfg(test)]` の直後の行が列 0 の `mod 名前 {`（行末まで）に完全一致するときだけ、次の列 0 の `}` までを除く
 # （`mod t {} fn prod() …` のように行に続きがあるものは範囲にしない）。
-# 第 2 引数が range のときは逆に、試験の範囲の中の行（コメント行を除く）だけを出す（範囲で空にした行の見落としの参考。T:H3t）。
+# 第 2 引数が range のときは逆に、試験の範囲の中の行（コメント行を除く）だけを出す（範囲で空にした行の見落としの参考。T:H3t・T:H3i）。範囲の中の `//` で始まる行は出さない（参考にも出ない）。
+# main の mode では、`//` で始まる行のうち `*/` を含む行は残す（`/*` の直後の `// */ <本番のコード>` を H3 の走査に載せるため。S207。判断: 2026-11-29）。
+# 第 2 引数が notest のときは、試験の範囲だけを空にし、コメント行は残す（取り込みの計数用。scan_include。判断: 2026-11-29）。
 h3_filter() {
   awk -v mode="${2:-main}" '
     BEGIN { cfg = 0; intest = 0 }
@@ -308,7 +341,9 @@ h3_filter() {
       }
       cfg = (line == "#[cfg(test)]")
       if (mode == "range") { print ""; next }
-      if (line ~ /^[ \t]*\/\//) { print ""; next }
+      if (mode == "notest") { print line; next }
+      # `/*` の次の行の `// */ pub const S: &str = "<div>";` は、`*/` で閉じた後が本番のコードになる。`//` で始まる行でも `*/` を含む行は空にしない（安全側の誤検出）
+      if (line ~ /^[ \t]*\/\// && line !~ /\*\//) { print ""; next }
       print line
     }
   ' "$1"
@@ -443,6 +478,42 @@ check_ignored_rs() {
   done <"$1"
 }
 
+# check_no_nul <file>: NUL（0x00）を含む本番の `*.rs` は検査不能（2。fail-closed）。
+# GNU grep は NUL を含む入力の一致行を出さず終了コード 0 になり、H3 などが 0 件のまま素通りする。
+# 判定は元の長さと NUL を除いた長さの比較（bash 3.2・BSD/GNU で動く。`grep -P` は使わない）。
+check_no_nul() {
+  local a b
+  a="$(wc -c <"$1")" || {
+    log "error: wc failed; cannot inspect"
+    exit 2
+  }
+  b="$(tr -d '\000' <"$1" | wc -c)" || {
+    log "error: tr failed; cannot inspect"
+    exit 2
+  }
+  # BSD の wc は前に空白を付ける。前後の空白を除いた後が数字だけでなければ（wc が何も出さない・数字以外を出す）、比較が素通りしないよう検査不能（2）にする。
+  a="${a#"${a%%[![:space:]]*}"}"
+  a="${a%"${a##*[![:space:]]}"}"
+  b="${b#"${b%%[![:space:]]*}"}"
+  b="${b%"${b##*[![:space:]]}"}"
+  case "${a}" in
+    '' | *[!0-9]*)
+      log "error: unexpected wc output; cannot inspect"
+      exit 2
+      ;;
+  esac
+  case "${b}" in
+    '' | *[!0-9]*)
+      log "error: unexpected wc output; cannot inspect"
+      exit 2
+      ;;
+  esac
+  if [ "${a}" -ne "${b}" ]; then
+    log "error: NUL byte in a production .rs file; cannot inspect"
+    exit 2
+  fi
+}
+
 # scan_tree <LIST> <OUT>: 現在のディレクトリを木の根として、NUL 区切りの一覧の全ファイルを走査して報告し、
 # 終了コード 0（合格）・1（違反）・2（検査不能）で `exit` する（関数の戻りにしない。`set -e` が `||` の文脈で無効になるのを避ける）。
 # 主ループ（本番と試験専用の振り分け・`T:` への付け替え・終了コード）はここにあり、自己試験が一時の木で通しで確かめる。
@@ -517,6 +588,9 @@ scan_tree() {
     esac
     case "${p}" in
       *.rs)
+        if [ "${scope}" = prod ]; then
+          check_no_nul "${p}"
+        fi
         [ "${p}" = "${DEF_FILE}" ] || scan_ident "${dst}" "${p}"
         scan_include "${dst}" "${p}"
         # H3 は本番メンバーの全 `*.rs`。メンバー直下の tests/・benches/・examples/ だけを除く（`src/tests/` のような深い位置は除かない）。
@@ -569,7 +643,8 @@ AWK_TOML='
 function tinit(   k) {
   if (PR != "") return
   for (k = 32; k < 127; k++) PR = PR sprintf("%c", k)
-  for (k = 1; k < 32; k++) if (k != 9) CT = CT sprintf("%c", k)
+  # NUL（k = 0）も入れる。mawk・gawk は入力の NUL を保つため引用符の中の NUL も 2 になる。busybox awk は入力を NUL で切り、sprintf("%c", 0) も空になるため、この awk では NUL を見られない（既知の限界）。
+  for (k = 0; k < 32; k++) if (k != 9) CT = CT sprintf("%c", k)
   CT = CT sprintf("%c", 127)
 }
 # 1 行目の UTF-8 BOM（0xEF 0xBB 0xBF）は読めない形（qbad）。見出しの前に付くと cargo は読めても、行頭が `[` でなくなり照合が素通りする。
@@ -895,6 +970,36 @@ selftest() {
   inc S180 pos '#[$a] mod o;'
   inc S181 pos 'm!(path = "../o.rs");'
   inc S182 neg 'let path_buf = 1; let p2 = a.path(); let x: metadata = 2; let y = b::meta_x;' '#[derive(Debug)]' '#![allow(dead_code)]' 'let r = a_path / 2;'
+  # 試験の範囲の中の取り込みは H3 に数えず T:H3i に出す。範囲の外は今までどおり H3（判断: 2026-11-29）
+  mk i13.rs '#[cfg(test)]' 'mod tests {' '    fn t() { let _ = include_str!("a.rs"); }' '}'
+  : >"${out}"
+  scan_include "${out}" "${t}/i13.rs"
+  expect_count S197 H3 neg "${out}"
+  expect_count S197 T:H3i pos "${out}"
+  mk i14.rs '#[cfg(test)]' 'mod tests {' '    fn t() {}' '}' 'const P: &str = include_str!("page.html");'
+  : >"${out}"
+  scan_include "${out}" "${t}/i14.rs"
+  expect_count S198 H3 pos "${out}"
+  expect_count S198 T:H3i neg "${out}"
+  mk i15.rs '#[cfg(test)]' 'mod tests {' '    fn t() {}' '}' 'const V: &str = env!("A");'
+  : >"${out}"
+  scan_include "${out}" "${t}/i15.rs"
+  expect_count S199 H3 pos "${out}"
+  mk i16.rs '#[cfg(test)]' 'mod tests {' '    fn t() {}' '}' '#[path = "../o.rs"]' 'mod o;'
+  : >"${out}"
+  scan_include "${out}" "${t}/i16.rs"
+  expect_count S200 H3 pos "${out}"
+  # 範囲の中の env!・#[path も T:H3i（合否に入れない）
+  mk i17.rs '#[cfg(test)]' 'mod tests {' '    const V: &str = env!("A");' '    #[path = "../o.rs"]' '    mod o;' '}'
+  : >"${out}"
+  scan_include "${out}" "${t}/i17.rs"
+  expect_count S201 H3 neg "${out}"
+  expect_count S201 T:H3i pos "${out}"
+  # コメント行は残す（notest）: `/*` の次の行の `// */ …` は、範囲の外ではコメント行でも取り込みとして数える（H3。S204）
+  mk i18.rs '/*' '// */ const P: &str = include_str!("p.html");'
+  : >"${out}"
+  scan_include "${out}" "${t}/i18.rs"
+  expect_count S204 H3 pos "${out}"
   # html_literal の影の定義（H1）
   mk s1.rs 'macro_rules! html_literal {'
   chk S42 ident H1 pos s1.rs
@@ -1209,6 +1314,63 @@ selftest() {
   printf '%s\n' 'let s = r#"' '#[cfg(test)]' 'mod x {' '"#;' 'let t = "<div>";' '}' >"${t}/tree/crates/client/src/rawcfg.rs"
   tt S101 0 'violations 0'
   tt_has S101 '  H3t crates/client/src/rawcfg.rs:5'
+  # 試験の範囲の中の取り込みは合否に入れず T:H3i に出す（判断: 2026-11-29）。範囲の外は H3
+  tt_tree
+  printf '%s\n' '#[cfg(test)]' 'mod tests {' '    fn t() { let _ = include_str!("inctest.rs"); }' '}' >"${t}/tree/crates/client/src/inctest.rs"
+  tt S202 0 'violations 0'
+  tt_has S202 '  H3i crates/client/src/inctest.rs:3'
+  tt_tree
+  printf '%s\n' '#[cfg(test)]' 'mod tests {' '    fn t() {}' '}' 'const P: &str = include_str!("p.html");' >"${t}/tree/crates/client/src/incprod.rs"
+  tt S203 1 'H3: 1'
+  tt_cnt S203 H3 1
+  # 中7: NUL を含む本番の `*.rs` は検査不能（2）。GNU grep は NUL 入力の一致行を出さず 0 を返し、H3 が 0 件になるため。試験専用メンバーは見ない（陰性対照）
+  tt_tree
+  printf 'let s = "<div>";\n\0\n' >"${t}/tree/crates/client/src/nul.rs"
+  tt S205 2 'NUL byte'
+  tt_tree
+  printf 'fn ok() {}\n\0\n' >"${t}/tree/crates/hub-stub/src/nul.rs"
+  tt S205 0 'violations 0'
+  # 既知の限界の固定（限界 5）: rustfmt が整形しない `items! { … }` の本体で、列 0 の `#[cfg(test)]`・`mod x {` と字下げした `}` の後の本番の取り込みを見落とす
+  # （H3 は 0 件のまま、参考の T:H3i だけ出る）。構文を読む走査に置き換えたら、この期待（violations 0）を H3: 1 に逆にする。
+  tt_tree
+  printf '%s\n' 'macro_rules! items { ($($t:tt)*) => { $($t)* }; }' 'items! {' '#[cfg(test)]' 'mod x {' '    }' 'pub const P: &str = include_str!("p.html");' '}' >"${t}/tree/crates/client/src/macrotest.rs"
+  tt S206 0 'violations 0'
+  tt_has S206 '  H3i crates/client/src/macrotest.rs:6'
+  # 既知の限界の固定（限界 5 の追記）: 字下げした `}` の行・同じ行で閉じて続ける形の後の本番のタグのリテラルも見落とす（H3 は 0 件のまま、参考の T:H3t だけ出る）。
+  # 構文を読む走査に置き換えたら、この期待（violations 0）を H3: 1 に逆にする。
+  tt_tree
+  printf '%s\n' '#[cfg(test)]' 'mod x {' '    fn t() {} } pub const P: &str = "<div>";' >"${t}/tree/crates/client/src/tagtest.rs"
+  tt S206 0 'violations 0'
+  tt_has S206 '  H3t crates/client/src/tagtest.rs:3'
+  tt_tree
+  printf '%s\n' '#[cfg(test)]' 'mod x {' '    }' 'pub const P: &str = "<div>";' >"${t}/tree/crates/client/src/tagtest2.rs"
+  tt S206 0 'violations 0'
+  tt_has S206 '  H3t crates/client/src/tagtest2.rs:4'
+  # 中1: `/*` の次の行の `// */ <本番のコード>` はタグの走査でも残す（`//` で始まる行のうち `*/` を含む行を空にしない）。
+  # rustfmt が整形しない 2 形（`#[rustfmt::skip]` の item・`items! { … }` の本体）を陽性対照にし、`*/` を含まない `//` の行は従来どおり空にする（陰性対照）。
+  mk h7.rs '#[rustfmt::skip]' 'mod m {' '/*' '// */ pub const S: &str = "<div>";' '}'
+  chk S207 h3 H3 pos h7.rs
+  mk h8.rs 'items! {' '/*' '// */ pub const S: &str = "<div>";' '}'
+  chk S207 h3 H3 pos h8.rs
+  mk h9.rs 'items! {' '// pub const S: &str = "<div>";' '}'
+  chk S207 h3 H3 neg h9.rs
+  # 低3: wc が何も出さない・数字以外を出す・空白つきの数字を出す shim（PATH を差し替えるサブシェルの中だけ）。数字だけ（前後の空白は可）のときに限り通す
+  mkdir -p -- "${t}/shim" || exit 2
+  mk nulok.rs 'fn ok() {}'
+  for mm in ':2' 'x:2' '1 2:2' ' 5 :0'; do
+    printf '#!/bin/sh\ncat >/dev/null\nprintf "%%s" "%s"\n' "${mm%:*}" >"${t}/shim/wc" || exit 2
+    chmod +x -- "${t}/shim/wc" || exit 2
+    rc=0
+    (PATH="${t}/shim:${PATH}"; check_no_nul "${t}/nulok.rs") 2>"${t}/shim/err" || rc=$?
+    ST_CASE="wc prints '${mm%:*}'"
+    [ "${rc}" -eq "${mm##*:}" ] || fail_selftest S208 "check_no_nul exit ${rc}, expected ${mm##*:}"
+    # 2 の理由が wc の出力の確認であること（別の失敗の 2 を取り違えない）
+    if [ "${mm##*:}" -eq 2 ]; then
+      grep -qF -- 'unexpected wc output' "${t}/shim/err" || fail_selftest S208 "exit 2 for another reason"
+    fi
+    ST_CASE=''
+  done
+  rm -f -- "${t}/shim/wc"
 
   # H3 の対象は本番メンバーの全 `*.rs`（中4）: build.rs・src 外の深い位置・src/tests/ は数え、メンバー直下の tests/・benches/・examples/ は除く
   tt_tree
@@ -1369,6 +1531,8 @@ selftest() {
   log "selftest ok"
 }
 
+# 定義のファイルも NUL を含めば検査不能（2）。自己試験は本物の定義のファイルの写しを使うため、その前に実物を確かめる（H0 の grep が NUL で素通りしないように）。
+check_no_nul "${DEF_FILE}"
 selftest
 
 
