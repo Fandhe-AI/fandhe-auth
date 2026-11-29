@@ -1,0 +1,6 @@
+# Cursor Bugbot の repo 単位の設定（Bugbot は PR の base ブランチのこのファイルを読む）。
+# PR の要約を PR 本文ではなくコメントに出す。本文への書き込みは pull_request の edited を起こし、
+# ci.yml の types に edited があるため CI 全体（macOS の job を含む）がやり直しになっていた。
+# PR 作者の個人設定はこのファイルより優先される。ほかの項目はチーム設定のまま。
+prSummary:
+  mode: comment
