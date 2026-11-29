@@ -1,9 +1,35 @@
-//! 画面の応答のヘッダの要求値の語の試験（TASK-772 1/6）。
-//! 根拠: CSRF-28・CSRF-29・CSRF-31・CSRF-32。型の制約（Default なし等）は src の module doc の doctest（compile_fail と通る例の対）で確かめる。
+//! 画面の応答のヘッダの要求値の語の試験（TASK-772 1/6・2/6）。
+//! 根拠: CSRF-28・CSRF-29・CSRF-31・CSRF-32・CSRF-51・UISF-10・UISF-22・UISF-36。型の制約（Default なし等）は src の module doc の doctest（compile_fail と通る例の対）で確かめる。
 
+use CspDirective as D;
+use CspSource as S;
 use fandhe_auth_core::security_headers::{
-    ContentTypeOptions, CspDirective, CspSource, FrameOptions, ReferrerPolicy,
+    ContentSecurityPolicy, ContentTypeOptions, CspDirective, CspRuleError, CspSource, FrameOptions,
+    ReferrerPolicy, SecurityHeaders, StyleSrcMode,
 };
+
+type Pairs = Vec<(CspDirective, Vec<CspSource>)>;
+
+/// 期待の必須の組。実装の表から導かず、試験側のリテラルで持つ（TASK-772 2/6）。
+fn expected() -> Pairs {
+    vec![
+        (D::DefaultSrc, vec![S::None]),
+        (D::ScriptSrc, vec![S::SelfOrigin]),
+        (D::StyleSrc, vec![S::SelfOrigin]),
+        (D::FormAction, vec![S::SelfOrigin]),
+        (D::FrameAncestors, vec![S::None]),
+        (D::BaseUri, vec![S::None]),
+    ]
+}
+
+fn replace(mut p: Pairs, d: CspDirective, v: &[CspSource]) -> Pairs {
+    for e in &mut p {
+        if e.0 == d {
+            e.1 = v.to_vec();
+        }
+    }
+    p
+}
 
 #[test]
 fn directive_names_match_requirements() {
@@ -31,4 +57,153 @@ fn auxiliary_header_values_are_fixed() {
     assert_eq!(ContentTypeOptions::HEADER_NAME, "X-Content-Type-Options");
     assert_eq!(ReferrerPolicy::NoReferrer.value(), "no-referrer");
     assert_eq!(ReferrerPolicy::HEADER_NAME, "Referrer-Policy");
+}
+
+// CSRF-28・CSRF-32・CSRF-51・UISF-10・UISF-36: 前提 Standard の画面、操作 standard、期待 6 指令がリテラルと一致
+#[test]
+fn standard_policy_has_required_directives() {
+    let p = ContentSecurityPolicy::standard(StyleSrcMode::SelfOnly);
+    assert_eq!(p.directives(), expected().as_slice());
+    assert_eq!(
+        ContentSecurityPolicy::HEADER_NAME,
+        "Content-Security-Policy"
+    );
+    assert_eq!(
+        p.header_value(),
+        "default-src 'none'; script-src 'self'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+    );
+}
+
+#[test]
+fn from_directives_accepts_standard_and_equals_it() {
+    let p = ContentSecurityPolicy::from_directives(expected()).expect("valid");
+    assert_eq!(p, ContentSecurityPolicy::standard(StyleSrcMode::SelfOnly));
+}
+
+// 必須の指令が欠けると失敗する（UISF-22 を含む）
+#[test]
+fn missing_each_required_directive_fails() {
+    for d in [
+        D::DefaultSrc,
+        D::ScriptSrc,
+        D::StyleSrc,
+        D::FormAction,
+        D::FrameAncestors,
+        D::BaseUri,
+    ] {
+        let p: Pairs = expected().into_iter().filter(|e| e.0 != d).collect();
+        assert_eq!(
+            ContentSecurityPolicy::from_directives(p),
+            Err(CspRuleError::MissingDirective(d))
+        );
+    }
+}
+
+// UISF-22・CSRF-28: frame-ancestors 'self' は拒否
+#[test]
+fn frame_ancestors_must_be_none() {
+    let p = replace(expected(), D::FrameAncestors, &[S::SelfOrigin]);
+    assert_eq!(
+        ContentSecurityPolicy::from_directives(p),
+        Err(CspRuleError::UnexpectedSources(D::FrameAncestors))
+    );
+}
+
+// UISF-22・CSRF-28・CSRF-32: 6 指令のどれも、要求値と別の値に替えると拒否される
+#[test]
+fn each_directive_rejects_a_different_value() {
+    for (d, want) in expected() {
+        let other: &[CspSource] = if want == [S::None] {
+            &[S::SelfOrigin]
+        } else {
+            &[S::None]
+        };
+        let p = replace(expected(), d, other);
+        assert_eq!(
+            ContentSecurityPolicy::from_directives(p),
+            Err(CspRuleError::UnexpectedSources(d))
+        );
+    }
+}
+
+// from_directives は指令の順序を問わない（doc の契約）
+#[test]
+fn from_directives_accepts_reordered_input() {
+    let mut p = expected();
+    p.reverse();
+    let csp = ContentSecurityPolicy::from_directives(p.clone()).expect("valid");
+    // 渡された順のまま保持し、等値と header_value は順に依る
+    assert_eq!(csp.directives(), p.as_slice());
+    let std = ContentSecurityPolicy::standard(StyleSrcMode::SelfOnly);
+    assert_ne!(csp, std);
+    assert_ne!(csp.header_value(), std.header_value());
+}
+
+// CSRF-29: Standard の画面に wasm の許可を足せない
+#[test]
+fn script_src_rejects_wasm_duplicates_and_empty() {
+    let cases: [&[CspSource]; 3] = [
+        &[S::SelfOrigin, S::WasmUnsafeEval],
+        &[S::SelfOrigin, S::SelfOrigin],
+        &[],
+    ];
+    for v in cases {
+        let p = replace(expected(), D::ScriptSrc, v);
+        assert_eq!(
+            ContentSecurityPolicy::from_directives(p),
+            Err(CspRuleError::UnexpectedSources(D::ScriptSrc))
+        );
+    }
+}
+
+// CSRF-29: connect-src は Standard の画面では許さない（wasm の画面の例外は #5806）
+#[test]
+fn connect_src_is_not_allowed_in_standard() {
+    let mut p = expected();
+    p.push((D::ConnectSrc, vec![S::SelfOrigin]));
+    assert_eq!(
+        ContentSecurityPolicy::from_directives(p),
+        Err(CspRuleError::DirectiveNotAllowed(D::ConnectSrc))
+    );
+}
+
+#[test]
+fn duplicate_directive_fails() {
+    let mut p = expected();
+    p.push((D::FrameAncestors, vec![S::None]));
+    assert_eq!(
+        ContentSecurityPolicy::from_directives(p),
+        Err(CspRuleError::DuplicateDirective(D::FrameAncestors))
+    );
+}
+
+#[test]
+fn empty_input_fails() {
+    assert_eq!(
+        ContentSecurityPolicy::from_directives(Vec::new()),
+        Err(CspRuleError::MissingDirective(D::DefaultSrc))
+    );
+}
+
+#[test]
+fn rule_error_display_is_fixed_english() {
+    assert_eq!(
+        CspRuleError::MissingDirective(D::FrameAncestors).to_string(),
+        "required CSP directive is missing: frame-ancestors"
+    );
+    assert_eq!(
+        CspRuleError::DirectiveNotAllowed(D::ConnectSrc).to_string(),
+        "CSP directive is not allowed: connect-src"
+    );
+}
+
+// CSRF-31・CSRF-32: new は検査済みの CSP を保持し、補助ヘッダは固定値
+#[test]
+fn security_headers_new_keeps_csp_and_fixed_values() {
+    let csp = ContentSecurityPolicy::standard(StyleSrcMode::SelfOnly);
+    let h = SecurityHeaders::new(csp.clone());
+    assert_eq!(h.csp(), &csp);
+    assert_eq!(h.frame_options(), FrameOptions::Deny);
+    assert_eq!(h.content_type_options(), ContentTypeOptions::Nosniff);
+    assert_eq!(h.referrer_policy(), ReferrerPolicy::NoReferrer);
 }
