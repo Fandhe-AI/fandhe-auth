@@ -157,14 +157,15 @@ macOS の 2 ジョブとも 15 分のまま。
   - 判定は `check` ジョブ（全イベントで走る）の step が `scripts/ci-changes.sh` を呼んで行い、出力 `macos`（`true` / `false`）を job の `outputs` で渡す。
     `false` を出すのは、`pull_request` で base が `main`、変更の一覧を取れて 1 件以上あり、どれもフックに関わるファイルに当たらないときだけ。
     それ以外（取得・判定の失敗・0 件を含む）は `true`。
-  - 一覧の取り方: `pull_request` の checkout（既定の PR の merge commit）を `fetch-depth: 2` で取り、HEAD が親を 2 つ持つ merge commit であることを確かめてから、
-    `git diff --no-renames -z --name-only HEAD^1 HEAD` で取る（親が 2 つでない・`HEAD^1` が無いときは `true`）。`--no-renames` で移動の旧パスも一覧に入れ、`-z` で
+  - 一覧の取り方: `pull_request` の checkout（既定の PR の merge commit）を `fetch-depth: 2` で取り、HEAD が親を 2 つ持つ merge commit で、第 2 親（`HEAD^2`）が `github.event.pull_request.head.sha` と一致することを確かめてから、
+    `git diff --no-renames -z --name-only HEAD^1 HEAD` で取る（親が 2 つでない・第 2 親が head と一致しない・`HEAD^1` が無いときは `true`）。`--no-renames` で移動の旧パスも一覧に入れ、`-z` で
     引用符付きのパスを作らない。照合は bash の `case` の glob で行い、`*` が `/` を越えることを前提にパターンを書く。API（`pulls/N/files`）は使わない（件数の上限とページングがあるため）
   - フックに関わるファイルのパターンの正は `scripts/ci-changes.sh` の 1 か所で、
     少なくとも `scripts/**`・`Makefile`・`lefthook.yml`・`.shellcheckrc`・`.editorconfig`・`.editorconfig-checker.json`・`.github/**`・
     `Cargo.toml`・`Cargo.lock`・`crates/**/Cargo.toml`・`.cargo/**`・`rust-toolchain`・`rust-toolchain.toml`・`skills-lock.json` を含める（試験が読むファイル。狭めるのは利用者の承認を待つ）
   - 既知の限界: `scripts/ci-changes.sh` と `ci.yml` は PR の版が走るため、判定は PR が書き換えられる（`ci.yml` の既知の限界と同じ型。下の「秘密情報の検査ジョブ」の節の既知の限界）。
-    書き換えるには `scripts/**` か `.github/**` を変える必要があり、そのような PR はレビュー（AGENTS.md の P1 表）で見る。手動マージでは、(b) の例外の条件として main が一覧を別に取り直して確かめる
+    書き換えるには `scripts/**` か `.github/**` を変える必要があり、そのような PR はレビュー（AGENTS.md の P1 表）で見る。手動マージでは、(b) の例外の条件として main が一覧を別に取り直して確かめる。
+    取り直しが効くのは手動マージだけで、ruleset に任せるマージ（自動マージを含む）は PR のレビュー（AGENTS.md の P1 表）に頼る。影響は macOS 固有の検出漏れに限られる（ubuntu の `test-hooks` と `main` への push の macOS の 2 ジョブは必ず起動する）
   - `main` への push では 2 ジョブが必ず起動するため、PR で skip した変更も、マージ後の main の CI で macOS で試験される（落ちれば「main の赤の通知」）
   - macOS の 2 ジョブは `needs: check` と
     `if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.base_ref != 'main' || needs.check.outputs.macos != 'false') }}` の形に限る
@@ -245,7 +246,7 @@ fork PR で実行されない根拠（Fandhe-AI/actions の `latest` タグ = `1
           - 同じ head に GitHub Actions の App が出した `ci-complete` の最新の check-run が success で、skipped の 2 つと同じ check suite（同じ workflow run）に属すること
           - PR の base が `main` であること
           - main が `gh api repos/{owner}/{repo}/pulls/<n>/files --paginate` で変更の一覧（移動の旧パス `previous_filename` を含む）を別に取り、件数が PR の `changed_files` と一致し、
-            どれも base（`main`）の `scripts/ci-changes.sh` のパターンに当たらないこと（PR が書き換えた判定に頼らない）
+            どれも base（`main`）の `scripts/ci-changes.sh`（`git show origin/main:scripts/ci-changes.sh` で読む）のパターンに、同じ `case` の glob の意味で当たらないこと（PR が書き換えた判定に頼らない）
           ほかの context の skipped・neutral、この 2 つの neutral は従来どおり満たさない
       - (c) OPEN で、mergeable が MERGEABLE であること
       - (d) head に対する cursor[bot] のレビューに CHANGES_REQUESTED が 0 であること。件数は問わない。Bugbot は指摘が無いときはレビューを付けず check-run だけを出す（main が #6178〜#6180 で観察した）。「レビュー 1 件以上」を求めない差は、利用者が決めた
