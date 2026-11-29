@@ -17,6 +17,7 @@
 
 pub mod recovery_notice;
 pub mod screen_access;
+pub mod security_headers;
 pub mod ui_safety;
 pub mod uniform_failure;
 
