@@ -151,7 +151,6 @@ ubuntu の `test-hooks`（check 名 `hook script tests (ubuntu-latest)`）は `r
 新しいジョブは `ci-complete` の `needs` に入れ、PR の検査のジョブは必須チェックにも個別に登録する（「必須チェックと集約ジョブ」の節）。上限は
 macOS の 2 ジョブとも 15 分のまま。
 
-- 移行中（2026-11-30）: この例外 1 の `test-hooks` の単独ジョブ化・`test-hooks-macos`・PR での起動の条件・`scripts/ci-changes.sh` と、「必須チェックと集約ジョブ」の節の skipped の許容は、この規約の後に続く `ci.yml` の変更の PR で入る。その PR のマージまでの `ci.yml` は matrix の `test-hooks` のままで、macOS の 2 ジョブは毎回起動し、`ci-complete` もこの 2 ジョブの skipped を許容しない（規約より厳しい側）。その PR の差分がここに書いた形に合わないときは、AGENTS.md の P1 表の対象
 - PR での起動の条件（2026-11-30。利用者の指示「macOS は効くときだけ」と承認）: macOS の 2 ジョブは、`main` 向けの PR で**フックに関わるファイル**が
   1 つも変わっていないときだけ、job 単位の `if:` で起動しない。`main` への push・base が `main` 以外の PR・判定できないときは必ず起動する
   - 判定は `check` ジョブ（全イベントで走る）の step が `scripts/ci-changes.sh` を呼んで行い、出力 `macos`（`true` / `false`）を job の `outputs` で渡す。
@@ -242,7 +241,7 @@ fork PR で実行されない根拠（Fandhe-AI/actions の `latest` タグ = `1
       - (a) `rules/branches/main` に出る repo 単位の ruleset のすべてについて、enforcement が active で、bypass_actors が空の配列 `[]` であること。bypass_actors は、API の応答で `[]` のときだけ条件を満たす。null・キーの欠け（権限で伏せられた可能性を含む）は、確かめられない条件として停止の規則に当てる（2026-11-29。利用者が決めた）
       - (b) required の各 (integration_id, context) について、その App が head に出した最新の check-run が completed で、conclusion が success であること。integration_id が数値で登録されていない context があれば、確かめられない条件として扱う（下の停止の規則に当たる）
         - 例外（2026-11-30。利用者が決めた）: `hook script tests (macos-latest)` と `hook script tests (macOS bash 3.2)` の 2 つだけは、conclusion が skipped でもよい。
-          条件は次のすべて（後続の `ci.yml` の PR のマージまでは未実装で、この例外は使えない）。1 つでも確かめられなければ停止の規則に当てる
+          条件は次のすべて。1 つでも確かめられなければ停止の規則に当てる
           - 同じ head に GitHub Actions の App が出した `ci-complete` の最新の check-run が success で、skipped の 2 つと同じ check suite（同じ workflow run）に属すること
           - PR の base が `main` であること
           - main が `gh api repos/{owner}/{repo}/pulls/<n>/files --paginate` で変更の一覧（移動の旧パス `previous_filename` を含む）を別に取り、件数が PR の `changed_files` と一致し、
@@ -266,7 +265,7 @@ fork PR で実行されない根拠（Fandhe-AI/actions の `latest` タグ = `1
     この節の承認とは別に、組織の ruleset の固定先の例外（「秘密情報の検査ジョブ」の節。`D-2026-11-22-8` の (3)(f)）と、個別の指示による登録がある。登録の記録は、上の `hook script tests (macOS bash 3.2)` の登録と「`deps audit frame` の登録の記録」の 2 件で、過去の登録の記録である。今後の登録の根拠にしないのは main の読みである。登録はどれも利用者のその都度の指示によるもので、指示が無いときは行わない。組織の ruleset の固定先の例外は、「秘密情報の検査ジョブ」の節の条件に従う。対象を固定先の変更だけに限るのは main の読みである（その節の (3)(f) を引く行）。それらは各記録に従う。これらのほかは、この規約を根拠に ruleset を変更せず、利用者の指示を待つ
 - `ci-complete` は `if: always()` で全ジョブの結果を検査する fail-closed のジョブ。success 以外は失敗とし、
   skipped は明示的に許容したものに限る: `pr-title` の push イベント時と、例外 1 の macOS の 2 ジョブ（`test-hooks-macos`・`test-hooks-bash32`）の
-  「`pull_request` かつ base が `main`（`github.base_ref`）かつ `needs.check.outputs.macos == 'false'`」のとき（2026-11-30。イベント名と base は env で渡す。後続の `ci.yml` の PR のマージまでは未実装）
+  「`pull_request` かつ base が `main`（`github.base_ref`）かつ `needs.check.outputs.macos == 'false'`」のとき（2026-11-30。イベント名と base は env で渡す）
 - **例外: `trust-root-secret-scan.yml` は `ci-complete` の `needs` に入れない**（集約の対象の外）。組織の ruleset が固定した commit SHA で要求する workflow は
   `ci.yml` とは別の workflow で、ruleset が直接要求するため、`needs` で束ねられない。置き場所をこの repo にしたのは `D-2026-11-22-4`、仕組みは `D-2026-11-21-19`。
   この例外は利用者が承認した（2026-11-22。承認は人が行う。ACPT-7）。spec への記録は #5985 で追跡する。承認の範囲は、次の (a)・(b) の 2 つの期間に限る
