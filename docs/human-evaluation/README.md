@@ -37,4 +37,4 @@
 | [wording.md](wording.md) | 文言の利用者評価の手順 | 本書の時点で作成済み（#3925） |
 | [assistive-technology.md](assistive-technology.md) | 支援技術とキーボード操作の確認の手順 | 本書の時点で作成済み（#3926） |
 | [phishing.md](phishing.md) | フィッシングの受容性の観察の手順 | 本書の時点で作成済み（#3927） |
-| 記録票と基準の照合欄 | 様式 | 後続の段（#3928）で足す |
+| [record-form.md](record-form.md) | 記録票と `TASK-126` の基準との照合欄（様式） | 本書の時点で作成済み（#3928） |
