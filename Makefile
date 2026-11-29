@@ -16,7 +16,7 @@
 
 .DEFAULT_GOAL := help
 
-.PHONY: help doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps no-vendored crypto-scan audit-cfg audit-cfg-nofetch pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial ci-timing
+.PHONY: help doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps no-vendored crypto-scan audit-cfg audit-cfg-nofetch pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial fault-trial ci-timing
 
 help: ## このヘルプを表示する（Make 非依存の一覧: scripts/help.sh）
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## /{printf "  \033[36mmake %-11s\033[0m %s\n", $$1, $$2}' $(firstword $(MAKEFILE_LIST))
@@ -107,3 +107,7 @@ load-trial: ## 計測・負荷のハーネスの小さな試し実行（Docker �
 # ci-timing は暫定の名前（人が確定する）。CI の中では流さない（TASK-6 9/10。#56）。
 ci-timing: ## CI のジョブごとの実行時間の記録を取る（読み取りのみ。gh の認証・jq・ネットワークが要る。CI 外）。直接: scripts/ci-timing.sh report
 	@scripts/ci-timing.sh report
+
+# fault-trial は暫定の名前（人が確定する）。障害注入のハーネスの試し実行の明示の入口。CI には載せない（同じ試験の主試験は make test に入っている。TASK-13 8/8）。
+fault-trial: ## 障害注入のハーネスの試し実行（Docker 不要・基準線と注入ありの 2 つの記録の本文を標準出力に出す・0 件は失敗。CI 外）。直接: scripts/fault-trial.sh
+	@scripts/fault-trial.sh
