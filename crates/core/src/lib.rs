@@ -13,6 +13,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod approval_summary;
 pub mod recovery_notice;
 pub mod screen_access;
 pub mod security_headers;
