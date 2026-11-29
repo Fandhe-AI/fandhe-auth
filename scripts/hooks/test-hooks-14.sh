@@ -469,6 +469,80 @@ cc_wf noagg "${base_head}
       - run: echo done"
 cc_expect "a ci-complete without an aggregation filter fails" 1 noagg "no recognised aggregation"
 
+# jq に -e / --exit-status が無いと false が失敗にならない（違反）。--arg の値の -e は数えない。
+cc_wf noexit "${base_head}
+  ci-complete:
+    if: always()
+    needs:
+      - a
+      - b
+    steps:
+      - run: jq 'to_entries | map(select((.value.result == \"success\") | not)) | length == 0'"
+cc_expect "a jq without -e fails" 1 noexit "must use -e"
+cc_wf longexit "${base_head}
+  ci-complete:
+    if: always()
+    needs:
+      - a
+      - b
+    steps:
+      - run: jq --arg ev x --exit-status 'to_entries | map(select((.value.result == \"success\") | not)) | length == 0'"
+cc_expect "a jq with --exit-status after --arg passes" 0 longexit "all covered"
+cc_wf argvale "${base_head}
+  ci-complete:
+    if: always()
+    needs:
+      - a
+      - b
+    steps:
+      - run: jq --arg ev -e 'to_entries | map(select((.value.result == \"success\") | not)) | length == 0'"
+cc_expect "a -e that is an --arg value is not the exit-status flag" 1 argvale "must use -e"
+
+# 集約ステップが必ず実行されること（false になりうる if・continue-on-error は検査不能）。
+cc_step_head="${base_head}
+  ci-complete:
+    if: always()
+    needs:
+      - a
+      - b
+    steps:"
+cc_jq="jq -e 'to_entries | map(select((.value.result == \"success\") | not)) | length == 0'"
+cc_wf stepiffalse "${cc_step_head}
+      - if: \${{ false }}
+        run: ${cc_jq}"
+cc_expect "a step-level if that can be false is cannot-inspect" 2 stepiffalse "cannot interpret"
+cc_wf stepifalways "${cc_step_head}
+      - if: always()
+        run: ${cc_jq}"
+cc_expect "a step-level if: always() passes" 0 stepifalways "all covered"
+cc_wf coetrue "${cc_step_head}
+      - continue-on-error: true
+        run: ${cc_jq}"
+cc_expect "a step continue-on-error: true is cannot-inspect" 2 coetrue "cannot interpret"
+cc_wf coejob "${base_head}
+  ci-complete:
+    if: always()
+    continue-on-error: true
+    needs:
+      - a
+      - b
+    steps:
+      - run: ${cc_jq}"
+cc_expect "a job continue-on-error: true is cannot-inspect" 2 coejob "cannot interpret"
+cc_wf coefalse "${cc_step_head}
+      - continue-on-error: false
+        run: ${cc_jq}"
+cc_expect "continue-on-error: false passes" 0 coefalse "all covered"
+
+# 複数行の引用文字列の中の jq は実行コマンドではない（引用状態を持ち越せないため検査不能）。
+cc_wf multiline "${cc_step_head}
+      - run: |
+          echo \"
+          jq -e 'to_entries | map(select((.value.result == \\\"success\\\") | not)) | length == 0'
+          \"
+          true"
+cc_expect "a jq inside a multi-line quoted string is cannot-inspect" 2 multiline "cannot interpret"
+
 cc_rc=0
 "${HOOK_BASH}" "${cc}" "${cc_dir}/ok.yml" extra > /dev/null 2>&1 < /dev/null || cc_rc=$?
 if [ "${cc_rc}" -eq 2 ]; then

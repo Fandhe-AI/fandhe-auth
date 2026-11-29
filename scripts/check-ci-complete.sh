@@ -46,7 +46,7 @@ if [ ! -f "${wf}" ] || [ ! -r "${wf}" ]; then
   exit 2
 fi
 
-# 行の走査。出力は 1 行 1 事実（J=ジョブ・C=条件付きジョブ・N=needs・A=許容・W=always・M=集約ジョブ無し・E=解釈不能）。
+# 行の走査。出力は 1 行 1 事実（G=-e の無い jq・J=ジョブ・C=条件付きジョブ・N=needs・A=許容・W=always・M=集約ジョブ無し・E=解釈不能）。
 parsed="$(awk '
   function id_ok(s) { return s ~ /^[A-Za-z0-9_-]+$/ }
   function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
@@ -65,14 +65,16 @@ parsed="$(awk '
   function indent(s) { match(s, /^ */); return RLENGTH }
   # シェルの引用符を考慮して、実行される jq コマンドの最初の単一引用符の引数を返す。
   # jq が無ければ ""、引用符が閉じない等で解釈できなければ "\001"。コマンド位置は行頭・先頭の `run:`・`-` の後と、引用符の外の | ; & の後。
-  function find_filter(s,    i, n, c, sq, dq, cmd, state, start, j) {
+  # jq の引数の列（フィルタの前）は大域の jq_pre に入れる。引用符が行をまたいで開いたままなら "\002"（複数行の引用は検査不能）。
+  function find_filter(s,    i, n, c, sq, dq, cmd, state, start, jqend) {
+    jq_pre = ""
     sub(/^[ \t]*(-[ \t]+)?(run:[ \t]*([|>][-+0-9]*[ \t]*)?)?/, "", s)
     n = length(s); sq = 0; dq = 0; cmd = 1; state = 0
     for (i = 1; i <= n; i++) {
       c = substr(s, i, 1)
       if (state == 1) {
         # jq の引数を読み、引用符の外で最初に現れる単一引用符を引数の始まりとする。
-        if (sq) { if (c == "\047") { return substr(s, start, i - start) } continue }
+        if (sq) { if (c == "\047") { jq_pre = substr(s, jqend + 1, start - jqend - 2); return substr(s, start, i - start) } continue }
         if (dq) { if (c == "\\") i++; else if (c == "\"") dq = 0; continue }
         if (c == "\\") { i++; continue }
         if (c == "\"") { dq = 1; continue }
@@ -86,11 +88,25 @@ parsed="$(awk '
       if (c == "\"") { dq = 1; cmd = 0; continue }
       if (c == "|" || c == ";" || c == "&") { cmd = 1; continue }
       if (c == " " || c == "\t") continue
-      if (cmd && substr(s, i, 3) ~ /^jq[ \t]/) { state = 1; i += 2; cmd = 0; continue }
+      if (cmd && substr(s, i, 3) ~ /^jq[ \t]/) { state = 1; i += 2; jqend = i; cmd = 0; continue }
       cmd = 0
     }
     if (state == 1) return "\001"
+    if (sq || dq) return "\002"
     return ""
+  }
+  # jq の引数の列に -e / --exit-status があるか（--arg 等の値は飛ばす）。false・null の結果が非ゼロ終了になる呼び出しだけを有効とする。
+  function has_exit_status(pre,    n, toks, i, t, skip) {
+    n = split(pre, toks, /[ \t]+/); skip = 0
+    for (i = 1; i <= n; i++) {
+      if (skip > 0) { skip--; continue }
+      t = toks[i]
+      if (t ~ /^--(arg|argjson|slurpfile|rawfile)$/) { skip = 2; continue }
+      if (t == "--indent") { skip = 1; continue }
+      if (t == "--exit-status") return 1
+      if (t ~ /^-[A-Za-z]+$/ && t ~ /e/) return 1
+    }
+    return 0
   }
   BEGIN {
     allow_re = " or [(][.]key == \"[A-Za-z0-9_-]+\" and [.]value[.]result == \"skipped\"( and [$][A-Za-z_][A-Za-z0-9_]* (==|!=) \"[A-Za-z0-9_-]+\")?[)]"
@@ -166,6 +182,16 @@ parsed="$(awk '
       else { inrun = 0; rtext = 1 }
     } else if (inrun) rtext = 1
     if (rtext && line ~ /<</) { print "E heredoc in ci-complete run"; fail = 1; exit }
+    # 集約ステップが必ず実行され、失敗が伝わること: continue-on-error は false だけ、ステップの if は always() だけを認める。
+    # それ以外（false になりうる if・continue-on-error: true・式）は検査不能にする（ジョブ単位の if は上で扱う）。
+    if (!rtext && match(t, /^(-[ \t]+)?("continue-on-error"|\047continue-on-error\047|continue-on-error)[ \t]*:/)) {
+      cv = substr(t, RLENGTH + 1); sub(/[ \t]*#.*$/, "", cv); cv = trim(cv); gsub(/["\047]/, "", cv)
+      if (cv !~ /^(false|\$\{\{[ \t]*false[ \t]*\}\})$/) { print "E continue-on-error in ci-complete"; fail = 1; exit }
+    }
+    if (!rtext && ind != pi && match(t, /^(-[ \t]+)?("if"|\047if\047|if)[ \t]*:/)) {
+      cv = substr(t, RLENGTH + 1); sub(/[ \t]*#.*$/, "", cv); cv = trim(cv)
+      if (cv !~ /^(\$\{\{[ \t]*)?always\(\)[ \t]*(\}\})?$/) { print "E step-level if in ci-complete"; fail = 1; exit }
+    }
     if (!rtext) {
       if (line ~ /\.key[ \t]*==/ || line ~ /skipped/) { print "E skipped allowance outside run"; fail = 1; exit }
       next
@@ -177,6 +203,7 @@ parsed="$(awk '
     nk = gsub(/\.key[ \t]*==/, "&", line); ns = gsub(/skipped/, "&", line); np = 0
     filt = find_filter(line)
     if (filt == "\001") { print "E unterminated or unparsable jq command"; fail = 1; exit }
+    if (filt == "\002") { print "E multi-line quoted string in ci-complete run"; fail = 1; exit }
     if (filt != "") {
       if (filt !~ full_re) { print "E unrecognised jq filter"; fail = 1; exit }
       rest = filt
@@ -184,7 +211,7 @@ parsed="$(awk '
         tok = substr(rest, RSTART, RLENGTH); sub(/^ or [(]\.key == "/, "", tok); sub(/".*$/, "", tok)
         print "A " tok; np++; rest = substr(rest, RSTART + RLENGTH)
       }
-      print "F"
+      if (has_exit_status(jq_pre)) print "F"; else print "G"
     }
     if (nk != np || ns != np) { print "E unrecognised skipped allowance expression"; fail = 1; exit }
   }
@@ -234,7 +261,9 @@ done
 if ! printf '%s\n' "${parsed}" | grep -qx 'W'; then
   bad "ci-complete must have a job-level 'if: always()'"
 fi
-if ! printf '%s\n' "${parsed}" | grep -qx 'F'; then
+if printf '%s\n' "${parsed}" | grep -qx 'G'; then
+  bad "ci-complete's jq must use -e/--exit-status so that a false result fails the job"
+elif ! printf '%s\n' "${parsed}" | grep -qx 'F'; then
   bad "ci-complete has no recognised aggregation (a jq filter rejecting every result but success)"
 fi
 for j in $(comm -23 <(printf '%s\n' "${cond}") <(printf '%s\n' "${allow}")); do
