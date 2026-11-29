@@ -38,10 +38,11 @@ jobs:
       contents: read
     steps:
       # 前の base の名前（changes.base.ref.from）はシェルに渡さない。判定は式の真偽だけで、文言は固定。
-      # オブジェクトと null の比較（型変換）に頼らず、toJSON の文字列と 'null' を比べる。changes.base が無ければ 'null'、
-      # あれば JSON のオブジェクトで一致しえない。外れても fail-closed（base の変更でない edited まで失敗する）。
+      # オブジェクトと null の比較（型変換）に頼らず、toJSON の文字列どうしで比べる。changes.base が無いときの表現
+      # （null なら 'null'、空文字列なら '""'）をどちらも除く。あれば JSON のオブジェクトで一致しえない。
+      # 無いときの表現がどちらでもなければ fail-closed（base の変更でない edited まで失敗する）。
       - name: Reject base change
-        if: github.event.action == 'edited' && toJSON(github.event.changes.base) != 'null'
+        if: github.event.action == 'edited' && toJSON(github.event.changes.base) != 'null' && toJSON(github.event.changes.base) != '""'
         run: |
           echo "::error::The base branch of this PR was changed. CI does not rerun on edited; push a new commit (an empty commit is fine) or close and reopen the PR to rerun all checks."
           exit 1
