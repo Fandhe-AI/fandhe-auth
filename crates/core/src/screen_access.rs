@@ -23,8 +23,37 @@
 //!
 //! 到達の条件の検査関数 [`ScreenAccessRule::decide`] は #5787（2/8）で実装済み。
 //!
-//! 後続の sub-issue: 画面ごとの区分の一覧（#5788）、
-//! 登録の導線の規則（#5789）、導線の列挙と走査（#5790）、負の試験（#5791）、
+//! # 区分の一覧（#5788。3/8）
+//!
+//! 一覧の正は型 [`Screen`] と [`Screen::access_rule`] で、下の表は同じ内容の文書である。
+//! 試験が表と型の一致を確かめる。経路の文字列は持たない（経路名の最終は持ち越し。
+//! `D-2026-10-17-54`・Hub `ASCR-71`）。名前は仮称。
+//!
+//! | 画面 | 規則 | 根拠 |
+//! |---|---|---|
+//! | `Screen::Home` | `RequiresSession` | `UISF-1`・`SESS-44`・`CSRF-24` |
+//! | `Screen::Passkeys` | `RequiresSession` | `UISF-1`・`SESS-44`・`CSRF-24` |
+//! | `Screen::Sessions` | `RequiresSession` | `UISF-1`・`SESS-44`・`CSRF-24` |
+//! | `Screen::DirectLogin` | `SessionNotRequired` | `ASCR-8`・`UISF-6` |
+//! | `Screen::PendingAuthorizationLogin` | `SessionNotRequired` | `LGUI-5` |
+//! | `Screen::Recovery` | `SessionNotRequired` | `UISF-16`・`UISF-26` |
+//! | `Screen::InviteAcceptance` | `SessionNotRequired` | `IRUI-6`・`UISF-28` |
+//! | `Screen::ReinviteAcceptance` | `SessionNotRequired` | `IRUI-19` |
+//!
+//! ステータス: 確定の範囲は `UISF-1` の 3 画面（`Home`・`Passkeys`・`Sessions`）だけ。
+//! 残りの行の根拠は検討中で、確定と読まない（`ACPT-7`）。`ASCR-8` は Hub の ID（値は写さない）。
+//!
+//! 一覧の外（2 値の規則に収まらず、人の判断が要る。この段で規則の列挙子を足さない）:
+//! 入口（セッションの有無で振る舞いが変わる。Hub `ASCR-6`）、管理者の操作画面
+//! （管理者かの認可の判定を持つ。`IRUI-21`・`HAPR-20`）、ユーザーコードの入力・承認の画面
+//! （ログインを共通の画面へ任せる。`DVUI-2`・`UISF-6`）、エージェントの一覧の画面
+//! （セッションが無いときの原文が無い。`DVUI-23`）、認可の誤りの画面（到達先の画面ではない。
+//! `LGUI-14`）、状態を変える操作（画面ではなく Gate の対象。`CSRF-5`）。
+//!
+//! 組込み先は、一覧に無い画面と知らない列挙子を `RequiresSession` の側へ倒す（fail-closed）。
+//! 画面の描画と状態コードの出力は Hub が行う（`ARUN-36`・`ASCR`）。
+//!
+//! 後続の sub-issue: 登録の導線の規則（#5789）、導線の列挙と走査（#5790）、負の試験（#5791）、
 //! 契約テスト（#5792）、使い方の文書（#5793）。
 
 /// 画面の要求時の認証セッションの状態（`UISF-1` の 5 状態）。
@@ -71,7 +100,7 @@ impl SessionState {
 
 /// 画面ごとの到達の規則（型名は仮称）。
 ///
-/// どの画面がどの規則かの一覧は持たない（TODO(#5788): 区分の一覧と根拠 ID）。
+/// どの画面がどの規則かは [`Screen::access_rule`] が持つ。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ScreenAccessRule {
@@ -119,6 +148,58 @@ impl ScreenAccessRule {
     }
 }
 
+/// 画面の区分の一覧の 1 件（名前は仮称。`TASK-770` の 3/8）。
+///
+/// 経路の文字列・秘密値は持たない。列挙子を足すときは [`Screen::ALL`]・
+/// [`Screen::access_rule`]・module doc の表・試験を一緒に直す。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Screen {
+    /// 利用者の home。確定の範囲（`UISF-1`・`SESS-44`・`CSRF-24`）。
+    Home,
+    /// passkey の一覧。確定の範囲（`UISF-1`・`SESS-44`・`CSRF-24`）。
+    Passkeys,
+    /// セッションの一覧。確定の範囲（`UISF-1`・`SESS-44`・`CSRF-24`）。
+    Sessions,
+    /// `req` なしのログイン（`ASCR-8`・`UISF-6`。検討中）。
+    DirectLogin,
+    /// `req` 付きのログイン・再認証（`LGUI-5`。検討中）。
+    PendingAuthorizationLogin,
+    /// 復旧の画面（`UISF-16`・`UISF-26`。検討中）。
+    Recovery,
+    /// 招待の受け取り（`IRUI-6`・`UISF-28`。検討中）。
+    InviteAcceptance,
+    /// 再招待の受け取り（`IRUI-19`。検討中）。
+    ReinviteAcceptance,
+}
+
+impl Screen {
+    /// 一覧の全件。
+    pub const ALL: [Screen; 8] = [
+        Self::Home,
+        Self::Passkeys,
+        Self::Sessions,
+        Self::DirectLogin,
+        Self::PendingAuthorizationLogin,
+        Self::Recovery,
+        Self::InviteAcceptance,
+        Self::ReinviteAcceptance,
+    ];
+
+    /// 画面の到達の規則を返す。wildcard の腕は書かず、列挙子の追加は compile error で気づく。
+    #[must_use]
+    pub const fn access_rule(self) -> ScreenAccessRule {
+        match self {
+            Self::Home | Self::Passkeys | Self::Sessions => ScreenAccessRule::RequiresSession,
+            Self::DirectLogin
+            | Self::PendingAuthorizationLogin
+            | Self::Recovery
+            | Self::InviteAcceptance
+            | Self::ReinviteAcceptance => ScreenAccessRule::SessionNotRequired,
+        }
+    }
+}
+
 /// 到達の判定の意味（`UISF-1`）。
 ///
 /// 状態コード・経路の文字列は持たない。出力の実行は組込み先（Hub の `ASCR`）で、
@@ -141,6 +222,10 @@ const _: () = assert!(matches!(
     AccessDecision::RedirectToLogin
 ));
 const _: () = assert!(!SessionState::Expired.is_valid());
+const _: () = assert!(matches!(
+    Screen::Home.access_rule(),
+    ScreenAccessRule::RequiresSession
+));
 
 #[cfg(test)]
 mod tests {
@@ -260,5 +345,87 @@ mod tests {
                 }
             }
         }
+    }
+
+    // 区分の一覧: 位置の割り当て（wildcard なし）。列挙子を足すと compile error になる。
+    // 足したら ALL・module doc の表・この関数・期待の表を一緒に直す。
+    const fn index(s: Screen) -> usize {
+        match s {
+            Screen::Home => 0,
+            Screen::Passkeys => 1,
+            Screen::Sessions => 2,
+            Screen::DirectLogin => 3,
+            Screen::PendingAuthorizationLogin => 4,
+            Screen::Recovery => 5,
+            Screen::InviteAcceptance => 6,
+            Screen::ReinviteAcceptance => 7,
+        }
+    }
+
+    // UISF-1: ALL は全列挙子を重複なく網羅する。
+    #[test]
+    fn uisf_1_screen_all_is_exhaustive_and_unique() {
+        for (i, s) in Screen::ALL.iter().enumerate() {
+            assert_eq!(index(*s), i, "{s:?}");
+        }
+    }
+
+    // UISF-1・SESS-44: 規則の固定（期待の表は別に持つ）。
+    #[test]
+    fn uisf_1_screen_rules_are_fixed() {
+        use ScreenAccessRule::{RequiresSession as R, SessionNotRequired as N};
+        let want = [R, R, R, N, N, N, N, N];
+        for s in Screen::ALL {
+            assert_eq!(s.access_rule(), want[index(s)], "{s:?}");
+        }
+        for s in [Screen::Home, Screen::Passkeys, Screen::Sessions] {
+            for st in ALL_STATES {
+                let d = s.access_rule().decide(st);
+                if st == SessionState::Valid {
+                    assert_eq!(d, AccessDecision::Render, "{s:?}");
+                } else {
+                    assert_eq!(d, AccessDecision::RedirectToLogin, "{s:?} {st:?}");
+                }
+            }
+        }
+        for s in &Screen::ALL[3..] {
+            for st in ALL_STATES {
+                assert_eq!(s.access_rule().decide(st), AccessDecision::Render, "{s:?}");
+            }
+        }
+    }
+
+    // 文書（module doc の表）と型の一致。表が 0 行なら失敗する。
+    #[test]
+    fn screen_doc_table_matches_code() {
+        let src = include_str!("screen_access.rs");
+        let mut rows = 0;
+        for line in src.lines() {
+            let Some(rest) = line.strip_prefix("//! | `Screen::") else {
+                continue;
+            };
+            let cols: Vec<&str> = rest.split('|').map(str::trim).collect();
+            assert_eq!(cols.len(), 4, "{line}");
+            let name = cols[0].trim_end_matches('`');
+            let rule = cols[1].trim_matches('`');
+            let screen = Screen::ALL
+                .iter()
+                .find(|s| format!("{s:?}") == name)
+                .unwrap_or_else(|| panic!("unknown screen {name}"));
+            assert_eq!(format!("{:?}", screen.access_rule()), rule, "{name}");
+            let ids = cols[2];
+            assert!(
+                ids.split(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '-'))
+                    .any(|t| t.split_once('-').is_some_and(|(a, b)| {
+                        !a.is_empty()
+                            && a.chars().all(|c| c.is_ascii_uppercase())
+                            && !b.is_empty()
+                            && b.chars().all(|c| c.is_ascii_digit())
+                    })),
+                "no spec id: {line}"
+            );
+            rows += 1;
+        }
+        assert_eq!(rows, Screen::ALL.len());
     }
 }
