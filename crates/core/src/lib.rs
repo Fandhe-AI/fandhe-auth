@@ -10,6 +10,8 @@
 //!
 //! 本人確認・復旧・権限付与・管理者承認の判定はプログラムが行い、LLM・検索を経由する経路を置かない
 //! （HAPR-1・SECR-28）。
+//!
+//! 画面が守る安全条件の型（区分「画面」）は [`ui_safety`] に置く（置き場と module 名は提案で、人の確認待ち）。描画そのものは持たない（LIB-1）。
 
 #![forbid(unsafe_code)]
 
@@ -17,6 +19,7 @@ pub mod approval_summary;
 pub mod recovery_notice;
 pub mod screen_access;
 pub mod security_headers;
+pub mod ui_safety;
 pub mod uniform_failure;
 
 // TODO(TASK-659): 状態遷移とポリシーの実装、時刻・乱数・ID の受け渡しの型を決めて置く。
