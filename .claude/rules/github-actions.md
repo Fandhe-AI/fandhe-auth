@@ -124,11 +124,12 @@ PR タイトルの Conventional Commits の検査（ジョブ `pr-title`、check
   - トリガーは `pull_request` の `opened`・`synchronize`・`reopened`・`edited` だけ。`push` は持たない（PR タイトルは PR にしか無い）。`paths` を付けない（「発火条件の方針」）
   - ジョブは `pr-title` の 1 つだけ。手動マージの (g) は、required に無い check-run を `trust-root-secret-scan.yml` のジョブだけに限るため、ジョブを足すと (g) を満たさない
   - job 単位の `if:` を付けない（skipped は required を満たすため、失敗させる場面で skip させない）。`always()` を使わない。`timeout-minutes` を付ける
-  - base の変更は最初の step で見る。step の `if:` を `github.event.action == 'edited' && toJSON(github.event.changes.base) != 'null'` とし、当たれば固定の文言で案内して `exit 1` で終える。
+  - base の変更は最初の step で見る。step の `if:` を `github.event.action == 'edited' && toJSON(github.event.changes.base) != 'null' && toJSON(github.event.changes.base) != '""'` とし、当たれば固定の文言で案内して `exit 1` で終える。
     前の base の名前（`changes.base.ref.from`）はシェルに渡さない。式の真偽と固定の文言だけで、チェックリスト 3 の「複数行のロジック」には当たらないと読む
   - 式は型変換に頼らない形にする（`github.event.changes.base != null` のようなオブジェクトと `null` の比較にしない）。
-    `toJSON` の結果は文字列で、文字列どうしの比較になる。`changes.base` が無いと `'null'`、オブジェクトなら `{` で始まる JSON になり、`'null'` とは一致しえない。
-    外れる向きは fail-closed で、`toJSON(null)` が `'null'` 以外を返すなら、base の変更でない `edited`（タイトル・本文の編集）まで失敗する（黙って通ることは無い）。
+    `toJSON` の結果は文字列で、文字列どうしの比較になる。存在しないプロパティの参照が `null` になるか空文字列になるかを、ここでは決めない（どちらとも読める）。
+    `changes.base` が無いときは、`null` なら `'null'`、空文字列なら `'""'` になり、どちらも除く。オブジェクトなら `{` で始まる JSON になり、どちらとも一致しえない。
+    外れる向きは fail-closed で、無いときの表現がこの 2 つのどちらでもなければ、base の変更でない `edited`（タイトル・本文の編集）まで失敗する（黙って通ることは無い）。
     この判定は〔実機〕未試験で、base を付け替えて失敗することを実際の PR で確かめるまでは、「base の変更で失敗する」を確かめた事実として扱わない
   - タイトルは `env` 経由でファイルに書き、`scripts/hooks/commit-msg-check.sh` に通す（チェックリスト 10。`ci.yml` にあったときの `pr-title` ジョブと同じ）
   - 権限はトップを `{}` にし、ジョブに `contents: read`（checkout に要る）だけを付ける。checkout は `persist-credentials: false`。action は commit SHA で固定する（チェックリスト 8・9）
