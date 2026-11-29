@@ -324,6 +324,113 @@ jobs:
         - run: echo'
 cc_expect "2-space job ids with 6-space properties still see the job-level if" 1 indent2x6 "conditional job 'c'"
 
+# 引用符付きの if キーも条件付きジョブとして数える（許容が無ければ 1）。
+cc_wf quotedif 'name: CI
+jobs:
+  a:
+    runs-on: x
+    steps:
+      - run: echo a
+  c:
+    "if": github.event_name == '"'pull_request'"'
+    runs-on: x
+    steps:
+      - run: echo c
+  ci-complete:
+    if: always()
+    needs:
+      - a
+      - c
+    steps:
+      - run: echo'
+cc_expect "a double-quoted if key is seen as a conditional job" 1 quotedif "conditional job 'c'"
+cc_wf quotedif1 "$(sed "s/\"if\"/'if'/" "${cc_dir}/quotedif.yml")"
+cc_expect "a single-quoted if key is seen as a conditional job" 1 quotedif1 "conditional job 'c'"
+
+cc_wf badprop 'name: CI
+jobs:
+  a:
+    runs-on: x
+    ? if
+    : x
+  ci-complete:
+    if: always()
+    needs:
+      - a
+    steps:
+      - run: echo'
+cc_expect "an unsupported job property line is cannot-inspect" 2 badprop "cannot interpret"
+
+# 許容は run の本文の判定式だけ。env のブロックスカラー・heredoc の jq は数えない。
+envblock_tail='  ci-complete:
+    if: always()
+    needs:
+      - a
+      - c
+    env:
+      X: |
+        jq '"'"'(.key == "c" and .value.result == "skipped")'"'"'
+    steps:
+      - run: jq -e '"'"'map(select(.value.result == "success" | not))'"'"''
+cc_wf envblock 'name: CI
+jobs:
+  a:
+    runs-on: x
+    steps:
+      - run: echo a
+  c:
+    if: github.event_name == '"'pull_request'"'
+    runs-on: x
+    steps:
+      - run: echo c
+'"${envblock_tail}"
+cc_expect "a jq allowance in an env block scalar is cannot-inspect" 2 envblock "cannot interpret"
+
+cc_wf heredoc 'name: CI
+jobs:
+  a:
+    runs-on: x
+    steps:
+      - run: echo a
+  c:
+    if: github.event_name == '"'pull_request'"'
+    runs-on: x
+    steps:
+      - run: echo c
+  ci-complete:
+    if: always()
+    needs:
+      - a
+      - c
+    steps:
+      - run: |
+          cat <<EOF
+          jq '"'"'(.key == "c" and .value.result == "skipped")'"'"'
+          EOF
+          jq -e '"'"'map(select(.value.result == "success" | not))'"'"''
+cc_expect "a heredoc in the ci-complete run is cannot-inspect" 2 heredoc "cannot interpret"
+
+cc_wf quotedok 'name: CI
+jobs:
+  a:
+    runs-on: x
+    steps:
+      - run: echo a
+  c:
+    "if": github.event_name == '"'pull_request'"'
+    runs-on: x
+    steps:
+      - run: echo c
+  ci-complete:
+    "if": always()
+    "needs":
+      - a
+      - c
+    steps:
+      - run: |
+          jq -e '"'"'map(select((.value.result == "success" or (.key == "c" and .value.result == "skipped")) | not))'"'"''
+cc_expect "quoted keys with a matching allowance in a run block pass" 0 quotedok "all covered"
+
 cc_rc=0
 "${HOOK_BASH}" "${cc}" "${cc_dir}/ok.yml" extra > /dev/null 2>&1 < /dev/null || cc_rc=$?
 if [ "${cc_rc}" -eq 2 ]; then

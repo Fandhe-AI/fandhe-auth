@@ -14,7 +14,8 @@
 # required の登録（ruleset）との照合はネットワークと認証が要るためしない（記録: docs/records/task-6-required-checks.md）。
 #
 # 終了コード: 0 = 一致、1 = 違反、2 = 使い方の誤り・読めない・構造を解釈できない（解釈できないものは合格にしない）。
-# 発見的な行の走査で、YAML の完全な解釈ではない。ジョブ ID のインデント幅は jobs 直下の最初の行で決め、プロパティの幅はジョブごとの最初のプロパティで決める。jobs 直下の解釈できないキー行（引用符付き・アンカー付き等）と、
+# 発見的な行の走査で、YAML の完全な解釈ではない。ジョブ直下のプロパティのキーは引用符付き（"if"・'if'）も解釈し、解釈できない形は 2 で止まる。
+# skipped の許容は ci-complete の run の本文の判定式だけを数え、run 以外（env のブロックスカラー等）の `.key ==`・skipped と run 内の heredoc は 2 で止まる。ジョブ ID のインデント幅は jobs 直下の最初の行で決め、プロパティの幅はジョブごとの最初のプロパティで決める。jobs 直下の解釈できないキー行（引用符付き・アンカー付き等）と、
 # 対の形でない skipped・`.key ==` は 2 で止まる（アンカー・別名・複数行のフロー形式は扱わない）。
 # 検査を外す引数・環境変数は無い。引数は試験のための workflow ファイルのパス 1 個だけ。出力へ出す名前は ID の文字集合で検査したものだけ。
 # bash 3.2・BSD awk で動く書き方にする（連想配列の bash 版・mapfile を使わない。awk の配列は POSIX の範囲）。
@@ -62,7 +63,7 @@ parsed="$(awk '
     return out
   }
   function indent(s) { match(s, /^ */); return RLENGTH }
-  BEGIN { injobs = 0; cur = ""; mode = ""; seen_jobs = 0; got_needs = 0; ji = 0; pi = 0 }
+  BEGIN { inrun = 0; rind = 0; injobs = 0; cur = ""; mode = ""; seen_jobs = 0; got_needs = 0; ji = 0; pi = 0 }
   /^[ \t]*#/ || /^[ \t]*$/ { next }
   /^[A-Za-z0-9_-]+:/ {
     if ($0 ~ /^jobs:[ \t]*(#.*)?$/) { injobs = 1; seen_jobs = 1; ji = 0 } else { injobs = 0 }
@@ -78,11 +79,19 @@ parsed="$(awk '
     if (ind == ji) {
       # ジョブ ID の行（インデント幅は jobs 直下の最初の行で決める）。引用符付き・アンカー付き等は検査不能にする。
       if (t !~ /^[A-Za-z0-9_-]+:[ \t]*(#.*)?$/) { print "E unsupported job key line"; fail = 1; exit }
-      cur = t; sub(/:.*$/, "", cur); mode = ""; pi = 0
+      cur = t; sub(/:.*$/, "", cur); mode = ""; pi = 0; inrun = 0
       if (cur in jobs) { print "E duplicate job id"; fail = 1; exit }
       jobs[cur] = 1; print "J " cur; next
     }
     if (pi == 0) pi = ind
+  }
+  # ジョブ直下のプロパティのキーを正規化する（引用符付き・コロン前の空白を許す）。解釈できない形（アンカー・マージキー・複合キー等）は検査不能にする。
+  ind == pi && t !~ /^-/ {
+    if (match(t, /^("[A-Za-z0-9_-]+"|\047[A-Za-z0-9_-]+\047|[A-Za-z0-9_-]+)[ \t]*:/)) {
+      pk = substr(t, 1, RLENGTH); prest = substr(t, RLENGTH + 1)
+      sub(/[ \t]*:$/, "", pk); gsub(/["\047]/, "", pk)
+      t = pk ":" prest
+    } else { print "E unsupported job property line"; fail = 1; exit }
   }
   # ジョブ直下のプロパティは、そのジョブの最初のプロパティのインデント幅（pi）の行だけ。
   ind == pi && t ~ /^if:/ {
@@ -113,6 +122,21 @@ parsed="$(awk '
   ind == pi && t ~ /^[A-Za-z]/ { mode = "" }
   cur == "ci-complete" {
     line = strip_comment($0)
+    # 判定式を数えるのは、実際に実行される run の本文だけ。env のブロックスカラー・name 等の文字列は数えず、
+    # そこに `.key ==`・skipped があれば検査不能にする。run の中の heredoc（<<）も解釈しない（検査不能）。
+    if (inrun && ind <= rind) inrun = 0
+    rtext = 0
+    if (match(line, /^[ \t]*(-[ \t]+)?run:[ \t]*/)) {
+      rhead = substr(line, 1, RLENGTH); rval = substr(line, RLENGTH + 1)
+      rind = index(rhead, "run:") - 1
+      if (rval ~ /^[|>][-+0-9]*[ \t]*$/) inrun = 1
+      else { inrun = 0; rtext = 1 }
+    } else if (inrun) rtext = 1
+    if (rtext && line ~ /<</) { print "E heredoc in ci-complete run"; fail = 1; exit }
+    if (!rtext) {
+      if (line ~ /\.key[ \t]*==/ || line ~ /skipped/) { print "E skipped allowance outside run"; fail = 1; exit }
+      next
+    }
     # skipped の許容は、jq コマンドの最初の単一引用符の引数（フィルタ）の中の
     # `.key == "<id>" and .value.result == "skipped"` の対だけを認める（echo 等の文字列・フィルタの外の対は認めない）。
     # 対に含まれない `.key ==` や "skipped"（全ジョブへの許容・解釈できない式）は検査不能にする。
