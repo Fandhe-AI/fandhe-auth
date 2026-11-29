@@ -26,7 +26,7 @@
 //! `SecurityHeaders::new` を足した。必須の組は spec から導いた案で、強さ（`CSRF-32` の Should を必須に含めたこと等）と
 //! 型の名前の判定は人が行う（ACPT-7）。wasm の画面の例外は #5806、フレーム・補助ヘッダの規則・欠けの検査は #5807 で足す。
 //! ここで `frame-ancestors 'none'` を必須にしても、`UISF-22` の期待（ブラウザで埋め込めないこと）を満たしたことにはならない
-//! （付与の実行と実機の確認は Hub の `ASCR-3`・`ASCR-4`・`TASK-90`）。
+//! （埋め込みの拒否の実機の試験の追跡先は `CSRF-12`（→ Hub `ARUN-41`）。付与の実行は Hub の `ASCR-3`・`ASCR-4`）。
 //! `CSRF-24` のキャッシュのヘッダは、spec では仮称 `ResponsePolicy`（`CSRF-24` の 2026-10-30 の追記）が持つ。
 //! `SecurityHeaders` に入れるかは #5807 で人が決める。
 //!
@@ -270,7 +270,7 @@ pub enum StyleSrcMode {
 
 /// CSP の規則の違反。入力は列挙型だけなので、秘密値は含まない。
 ///
-/// `from_directives` が返す（`CSRF-7`・`CSRF-28`・`CSRF-51`・`UISF-22`）。文言は英語（`D-2026-11-20-13`）。
+/// `from_directives` が返す（`CSRF-28`・`CSRF-51`・`UISF-22`）。文言は英語（`D-2026-11-20-13`）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CspRuleError {
@@ -351,7 +351,9 @@ impl ContentSecurityPolicy {
     /// 外から渡された組を `ScreenScripting::Standard` の規則で検査して作る。
     ///
     /// 検査の順は、重複 → 規則に無い指令 → 値の不一致 → 必須の指令の欠け。
-    /// 受け入れるのは `standard(StyleSrcMode::SelfOnly)` と同じ値の組に限る。
+    /// 受け入れるのは `standard(StyleSrcMode::SelfOnly)` と同じ指令・値の組に限る。
+    /// 指令の並び順は問わない（順序違いは受け入れ、渡された順のまま保持する）。
+    /// そのため等値（`==`）と `header_value` は並び順に依り、順序違いの組は `standard` と等しくならない。
     ///
     /// # Errors
     ///
@@ -523,5 +525,8 @@ impl SecurityHeaders {
     }
 }
 
-// TODO(#5806): wasm を読む画面だけの例外（UISF-10・UISF-36・CSRF-29）。UISF-23 の確定の範囲（PoC-9。CSP は PoC のパラメータ）では承認画面に connect-src 'self' がある。CSRF-29 は wasm の画面にだけ足すので、承認画面の扱いを #5806 の前に人が決める。
+// TODO(#5806): wasm を読む画面だけの例外（UISF-10・UISF-36・CSRF-29）。承認画面の `connect-src 'self'` は、2026-11-29 に利用者が「CSRF-29 に合わせる」と決めた
+// （Standard の画面には足さず、wasm を読む画面だけに足す）。この決定は #5806 のコメントに記録してあり、spec にはまだ記録が無く決定 ID も無い。
+// UISF-23 は確定だが、確定の範囲は PoC-9 の承認画面のスクリプトと CSP の設定（PoC のパラメータ）の範囲で、CSP の値は「など」付きの例示である。
+// その例示（`connect-src 'self'` を含む）と CSRF-29 の関係の整理と、決定の spec への記録は利用者の判断（spec repo への反映は指示待ち）。
 // TODO(#5807): フレームのヘッダとその他のヘッダの規則（UISF-36）。

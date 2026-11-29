@@ -1,5 +1,5 @@
-//! 画面の応答のヘッダの要求値の語の試験（TASK-772 1/6）。
-//! 根拠: CSRF-28・CSRF-29・CSRF-31・CSRF-32。型の制約（Default なし等）は src の module doc の doctest（compile_fail と通る例の対）で確かめる。
+//! 画面の応答のヘッダの要求値の語の試験（TASK-772 1/6・2/6）。
+//! 根拠: CSRF-28・CSRF-29・CSRF-31・CSRF-32・CSRF-51・UISF-10・UISF-22・UISF-36。型の制約（Default なし等）は src の module doc の doctest（compile_fail と通る例の対）で確かめる。
 
 use CspDirective as D;
 use CspSource as S;
@@ -109,6 +109,36 @@ fn frame_ancestors_must_be_none() {
     );
 }
 
+// UISF-22・CSRF-28・CSRF-32: 6 指令のどれも、要求値と別の値に替えると拒否される
+#[test]
+fn each_directive_rejects_a_different_value() {
+    for (d, want) in expected() {
+        let other: &[CspSource] = if want == [S::None] {
+            &[S::SelfOrigin]
+        } else {
+            &[S::None]
+        };
+        let p = replace(expected(), d, other);
+        assert_eq!(
+            ContentSecurityPolicy::from_directives(p),
+            Err(CspRuleError::UnexpectedSources(d))
+        );
+    }
+}
+
+// from_directives は指令の順序を問わない（doc の契約）
+#[test]
+fn from_directives_accepts_reordered_input() {
+    let mut p = expected();
+    p.reverse();
+    let csp = ContentSecurityPolicy::from_directives(p.clone()).expect("valid");
+    // 渡された順のまま保持し、等値と header_value は順に依る
+    assert_eq!(csp.directives(), p.as_slice());
+    let std = ContentSecurityPolicy::standard(StyleSrcMode::SelfOnly);
+    assert_ne!(csp, std);
+    assert_ne!(csp.header_value(), std.header_value());
+}
+
 // CSRF-29: Standard の画面に wasm の許可を足せない
 #[test]
 fn script_src_rejects_wasm_duplicates_and_empty() {
@@ -149,7 +179,10 @@ fn duplicate_directive_fails() {
 
 #[test]
 fn empty_input_fails() {
-    assert!(ContentSecurityPolicy::from_directives(Vec::new()).is_err());
+    assert_eq!(
+        ContentSecurityPolicy::from_directives(Vec::new()),
+        Err(CspRuleError::MissingDirective(D::DefaultSrc))
+    );
 }
 
 #[test]
