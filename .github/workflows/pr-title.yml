@@ -1,0 +1,60 @@
+# PR タイトルの検査。
+#
+# squash merge では PR タイトルがそのままコミット件名になるため、commit-msg フックと同じスクリプト
+# （scripts/hooks/commit-msg-check.sh）で Conventional Commits 形式を検証する（フックの CI 側の対）。
+# ci.yml の外に置くのは、PR タイトルの修正（edited）でこの検査だけを走らせ直し、CI 全体を走らせ直さないため
+# （利用者の決定 2026-11-30。.claude/rules/github-actions.md の「PR タイトルの検査（pr-title.yml）」の節）。
+#
+# - ジョブは pr-title の 1 つだけ。check 名 `PR title (Conventional Commits)` は ruleset の required に
+#   GitHub Actions の App で登録済みのため変えない（変えると永久に pending になる）。ci-complete の needs には
+#   入れられない（別の workflow のジョブは参照できない）ため、required の個別の登録だけで効く。
+# - job 単位の if: を付けない（skipped は required を満たすため、失敗させる場面で skip させない）。
+# - base の変更（changes.base がある edited）では失敗させる。ci.yml は edited で走り直さないため、
+#   base を付け替えたままだと古い base での CI の結果が残る。push し直すか close → reopen で両方を走らせ直す。
+#   既知の限界: 同じ head のまま後で別の edited が起きると、この失敗は新しい実行の success で上書きされる。
+# - PR タイトルは任意文字列のため、${{ }} を run へ直接展開せず env 経由でファイルへ書き出す（シェルインジェクション防止）。
+#
+# runner: public リポジトリのため GitHub ホステッド（ubuntu-latest）を使う。
+name: PR title
+
+on:
+  pull_request:
+    # edited: PR タイトルの修正だけでこの検査を走らせ直す（既定の types に edited は無い）。push は持たない。
+    types: [opened, synchronize, reopened, edited]
+
+permissions: {}
+
+# PR では古い実行を取り消す（push を持たないため、いつも取り消す側になる）
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  pr-title:
+    name: "PR title (Conventional Commits)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      # 前の base の名前（changes.base.ref.from）はシェルに渡さない。判定は式の真偽だけで、文言は固定。
+      - name: Reject base change
+        if: github.event.action == 'edited' && github.event.changes.base != null
+        run: |
+          echo "::error::The base branch of this PR was changed. CI does not rerun on edited; push a new commit (an empty commit is fine) or close and reopen the PR to rerun all checks."
+          exit 1
+
+      - name: Checkout
+        # actions/checkout v7.0.1（ci.yml と同一 SHA に固定）
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate PR title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -euo pipefail
+          msg_file="${RUNNER_TEMP}/pr-title.txt"
+          printf '%s\n' "${PR_TITLE}" > "${msg_file}"
+          bash scripts/hooks/commit-msg-check.sh "${msg_file}"

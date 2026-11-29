@@ -29,8 +29,6 @@ CI 独自のロジックは持たず、ローカルと同じ `make` / `scripts/`
 | `update-external.yml` | `update-external / *`（Fandhe-AI/actions の reusable workflow） | `schedule`（毎日 00:00 UTC）・`workflow_dispatch` | `ubuntu-latest`（`runner-json` で指定） |
 | `main-red-notify.yml` | `notify`（Fandhe-AI/actions の composite action `main-red-issue` を SHA 固定で呼ぶ。check-run は main の commit に付き、PR の HEAD には付かない） | `workflow_run`（`CI` の `completed`・`branches: [main]`。ジョブの `if` で main への push の run に限る） | `ubuntu-latest` |
 
-表の `ci.yml`・`pr-title.yml` の行は、後続の PR のマージ後の形である（移行中の注記は「PR タイトルの検査（`pr-title.yml`）」の節）。
-
 `ci.yml` の Rust のジョブ（`build-test`・`lint`・`it-db-ci`）は、toolchain を MSRV の版で入れて流す（利用者の指示、2026-11-20）。
 入れるのは `scripts/install-msrv.sh` で、版は `scripts/msrv.sh` が読む（ルートの `[workspace.package].rust-version` を TOML の構造どおりに読み、全 workspace メンバーの `rust-version` と一致するときだけ採る。食い違いは終了コード 2）。
 MSRV の値そのものは `.claude/rules/coding-rust.md` の「unsafe・MSRV・edition・整形」を正とし、ここには写さない。
@@ -143,9 +141,6 @@ PR タイトルの Conventional Commits の検査（ジョブ `pr-title`、check
     base の変更の実行が、続く `edited` の実行で concurrency により取り消されることもある。
     塞げるのは、base の変更の後に、同じ head で別の `edited` が起きない間だけである。これを塞ぐ手段（API・timeline での確かめ）を足すかは決めていない（決めるのは利用者）
   - `pr-title.yml` も `ci.yml` と同じく PR の版が走り、PR が書き換えられる（「秘密情報の検査ジョブ」の節の既知の限界と同じ型）。書き換える PR はレビュー（AGENTS.md の P1 表）で見る
-- 移行中（2026-11-30）: この節の `pr-title.yml`、`ci.yml` の `types` から `edited` を外すこと、`ci-complete` の `needs` と jq からの `pr-title` の削除は、この規約の後に続く PR で入る。
-  その PR のマージまでの `ci.yml` は `edited` を持ち、`pr-title` ジョブを `ci.yml` に置いて `ci-complete` で束ね、push の skipped を許容する（移行前の形）。
-  その PR の差分がこの節の形に合わないときは、AGENTS.md の P1 表の対象
 - 例外: `pr-title.yml` を `ci.yml` の外の workflow に置き、`pr-title` を `ci-complete` の `needs` に入れない（チェックリスト 1・2 の例外）。required には個別に登録済みの context で入る
   - 承認の記録
     - 根拠: 上の背景。利用者が 2026-11-30 に、この作業の依頼の中で決めた（上の 5 つ）
