@@ -9,12 +9,13 @@
 # 検査（ci.yml の jobs と ci-complete だけを見る）:
 #   (a) ci-complete 以外の全ジョブの集合 == ci-complete の needs の集合（漏れ・余り・重複）
 #   (b) ci-complete のジョブ単位の if が always()（失敗したジョブがあっても集約が走るため）
-#   (c) skipped の許容の対: ci-complete の判定式の `.key == "<id>"` の集合 == ジョブ単位の if を持つジョブの集合
+#   (c) skipped の許容の対: ci-complete の判定式の `.key == "<id>" and .value.result == "skipped"`（コメントを除く）の id の集合 == ジョブ単位の if を持つジョブの集合
 #       （条件付きジョブの許容の書き忘れ＝常に赤、条件の無いジョブの許容＝skipped の素通し、の両方を検出する）
 # required の登録（ruleset）との照合はネットワークと認証が要るためしない（記録: docs/records/task-6-required-checks.md）。
 #
 # 終了コード: 0 = 一致、1 = 違反、2 = 使い方の誤り・読めない・構造を解釈できない（解釈できないものは合格にしない）。
-# 発見的な行の走査で、YAML の完全な解釈ではない（アンカー・別名・複数行のフロー形式は扱わず、見つけたら 2 で止まる）。
+# 発見的な行の走査で、YAML の完全な解釈ではない。jobs 直下の解釈できないキー行（引用符付き・アンカー付き等）と、
+# 対の形でない skipped・`.key ==` は 2 で止まる（アンカー・別名・複数行のフロー形式は扱わない）。
 # 検査を外す引数・環境変数は無い。引数は試験のための workflow ファイルのパス 1 個だけ。出力へ出す名前は ID の文字集合で検査したものだけ。
 # bash 3.2・BSD awk で動く書き方にする（連想配列の bash 版・mapfile を使わない。awk の配列は POSIX の範囲）。
 set -euo pipefail
@@ -48,6 +49,18 @@ fi
 parsed="$(awk '
   function id_ok(s) { return s ~ /^[A-Za-z0-9_-]+$/ }
   function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+  # 行末のシェル・YAML のコメントを落とす（引用符の中の # は残す）。
+  function strip_comment(s,    i, c, sq, dq, out) {
+    sq = 0; dq = 0; out = ""
+    for (i = 1; i <= length(s); i++) {
+      c = substr(s, i, 1)
+      if (c == "\047" && !dq) sq = !sq
+      else if (c == "\"" && !sq) dq = !dq
+      else if (c == "#" && !sq && !dq && (i == 1 || substr(s, i - 1, 1) ~ /[ \t]/)) break
+      out = out c
+    }
+    return out
+  }
   BEGIN { injobs = 0; cur = ""; mode = ""; seen_jobs = 0; got_needs = 0 }
   /^[ \t]*#/ || /^[ \t]*$/ { next }
   /^[A-Za-z0-9_-]+:/ {
@@ -60,6 +73,8 @@ parsed="$(awk '
     if (cur in jobs) { print "E duplicate job id"; fail = 1; exit }
     jobs[cur] = 1; print "J " cur; next
   }
+  # jobs 直下（インデント 2 以下）で上の形に合わない行（引用符付き ID・アンカー付き・タブ等）は、ジョブを数え漏らすため検査不能にする。
+  /^(\t|[^ \t]|[ ][^ \t]|[ ][ ][^ \t])/ { print "E unsupported job key line"; fail = 1; exit }
   cur == "" { next }
   /^    if:/ {
     mode = ""
@@ -88,11 +103,15 @@ parsed="$(awk '
   }
   /^    [A-Za-z]/ { mode = "" }
   cur == "ci-complete" {
-    line = $0
-    while (match(line, /\.key == "[A-Za-z0-9_-]+"/)) {
-      tok = substr(line, RSTART, RLENGTH); sub(/^\.key == "/, "", tok); sub(/"$/, "", tok)
-      print "A " tok; line = substr(line, RSTART + RLENGTH)
+    line = strip_comment($0)
+    # skipped の許容は `.key == "<id>" and .value.result == "skipped"` の対だけを認める。
+    # 対に含まれない `.key ==` や "skipped"（全ジョブへの許容・解釈できない式）は検査不能にする。
+    nk = gsub(/\.key[ \t]*==/, "&", line); ns = gsub(/skipped/, "&", line); np = 0
+    while (match(line, /\.key == "[A-Za-z0-9_-]+" and \.value\.result == "skipped"/)) {
+      tok = substr(line, RSTART, RLENGTH); sub(/^\.key == "/, "", tok); sub(/".*$/, "", tok)
+      print "A " tok; np++; line = substr(line, 1, RSTART - 1) " " substr(line, RSTART + RLENGTH)
     }
+    if (nk != np || ns != np) { print "E unrecognised skipped allowance expression"; fail = 1; exit }
   }
   END {
     if (fail) exit

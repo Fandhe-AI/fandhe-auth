@@ -194,6 +194,50 @@ cc_wf dupjob "${base_head}
 ${tail_ok}"
 cc_expect "a duplicated job id is cannot-inspect" 2 dupjob
 
+cc_wf quotedjob "${base_head}
+  \"new-job\":
+    runs-on: x
+${tail_ok}"
+cc_expect "a quoted job id is cannot-inspect" 2 quotedjob "cannot interpret"
+
+cc_wf anchorjob "${base_head}
+  new-job: &job
+    runs-on: x
+${tail_ok}"
+cc_expect "an anchored job definition is cannot-inspect" 2 anchorjob "cannot interpret"
+
+allow_pair='(.key == \"c\" and .value.result == \"skipped\")'
+cond_head="${base_head}
+  c:
+    if: github.event_name == 'pull_request'
+    runs-on: x
+    steps:
+      - run: echo c"
+cc_wf allowcomment "${cond_head}
+  ci-complete:
+    if: always()
+    needs:
+      - a
+      - b
+      - c
+    steps:
+      - run: |
+          # ${allow_pair}
+          jq -e 'map(select(.value.result == \"success\" | not))' # ${allow_pair}"
+cc_expect "an allowance left only in comments fails" 1 allowcomment "conditional job 'c'"
+
+cc_wf allowall "${cond_head}
+  ci-complete:
+    if: always()
+    needs:
+      - a
+      - b
+      - c
+    steps:
+      - run: |
+          jq -e 'map(select((.value.result == \"success\" or .value.result == \"skipped\") | not))'"
+cc_expect "a skipped allowance for all jobs is cannot-inspect" 2 allowall "cannot interpret"
+
 cc_rc=0
 "${HOOK_BASH}" "${cc}" "${cc_dir}/ok.yml" extra > /dev/null 2>&1 < /dev/null || cc_rc=$?
 if [ "${cc_rc}" -eq 2 ]; then
