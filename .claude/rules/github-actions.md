@@ -182,12 +182,12 @@ fork PR で実行されない根拠（Fandhe-AI/actions の `latest` タグ = `1
       - (e) repo 単位の ruleset で `required_review_thread_resolution` が true であること
       - (f) `apps/cursor` の id が、required の `Cursor Bugbot` の integration_id と一致すること。値は規約に書かず、読んで照合する
       - (g) head の check-run と commit status のうち required に無いものは、(h) の workflow の規則が求める `trust-root-secret-scan.yml` の workflow run のジョブだけで、どれも成功していること
-      - (h) `rules/branches/main` に出る Repository 以外の規則は、`trust-root-secret-scan.yml` を固定の commit で求める workflow の規則だけであること。その ruleset が repo 側の API で読め、enforcement が active、bypass_actors が空、current_user_can_bypass が never であること。bypass_actors が権限で伏せられうるかは確かめていない（残り）
+      - (h) `rules/branches/main` に出る Repository 以外の規則は、`trust-root-secret-scan.yml` を固定の commit で求める workflow の規則だけであること。その ruleset が repo 側の API で読め、enforcement が active、bypass_actors が空の配列 `[]`、current_user_can_bypass が never であること。bypass_actors は、API の応答で `[]` のときだけ条件を満たす。null・キーの欠け（権限で伏せられた可能性を含む）は、確かめられない条件として停止の規則に当てる（2026-11-29。利用者が決めた）。残りは、権限で伏せられたときに `[]` で返る可能性を確かめていないこと
     - 停止の規則（2026-11-28。利用者が決めた）
       - 次のどれかに当たれば、手でマージせず利用者に聞く
         - マージの直前に view の段（base が main・draft でない・OPEN）を確かめ直し、合わない
         - neutral・skipped の結論がある（成功に数えない）
-        - 確かめられない条件がある（取得の失敗を含む）
+        - 確かめられない条件がある（取得の失敗を含む。例: (h) の bypass_actors が null・キーの欠け）
     - 手順: `gh pr merge <n> --squash --match-head-commit <sha>` で行う。`<sha>` は、元の 3 つと (a)〜(h) をすべて確かめた head の SHA とする。確認の出力を読んでから、別のコマンドでマージする
     - 範囲の外（改めて利用者に聞く）: CI の権限や例外の承認が要る PR（例: ジョブを足すのに `ci-complete` に入れないもの）・ruleset の変更。秘密値の漏れや検出の弱体化に当たる指摘は、上書きせずに直す
     - 未定（決めるのは利用者）: この (a)〜(h) と停止の規則を、2026-11-19 の承認による手動マージにも当てるか
