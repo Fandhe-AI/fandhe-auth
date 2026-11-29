@@ -3,7 +3,7 @@ paths:
   - ".github/workflows/**"
 description: >
   .github/workflows/ を編集する際の方針。runner 選択（public = GitHub ホステッド、ai-review の
-  codex 専用 self-hosted runner は例外）、必須チェックと集約ジョブ ci-complete（先行配置の期間と、組織の ruleset が固定して要求する間の `trust-root-secret-scan.yml` の例外を含む）、発火条件・concurrency・
+  codex 専用 self-hosted runner は例外）、必須チェックと集約ジョブ ci-complete（先行配置の期間と、組織の ruleset が固定して要求する間の `trust-root-secret-scan.yml` の例外と、PR タイトルの検査の `pr-title.yml` の例外を含む）、発火条件・concurrency・
   paths フィルタの書き方、ジョブ追加時のチェックリスト（外部ツールの版と SHA256 の規則と、Rust の toolchain の
   例外を含む）、キャッシュ方針（容量 10 GB・保存は main の push のみ・キー設計・効果の計測）、所要時間の計測方法と
   棚卸し結果を規定する。
@@ -21,12 +21,15 @@ CI 独自のロジックは持たず、ローカルと同じ `make` / `scripts/`
 
 | ファイル | ジョブ（check 名） | トリガー | runs-on |
 | --- | --- | --- | --- |
-| `ci.yml` | `make check (...)` / `make build + make test` / `make lint (...)` / `secret scan (tracked files)` / `make it-db-ci (DB integration frame)` / `deps audit frame (tool install only; ...)` / `hook script tests (ubuntu-latest)` / `hook script tests (macos-latest)` / `hook script tests (macOS bash 3.2)` / `PR title (...)` / `ci-complete` | `pull_request`（`opened` / `synchronize` / `reopened` / `edited`。`edited` でも全ジョブを走らせる。job 単位の `if:` で skip するのは、例外 1 の macOS の 2 ジョブを、フックに関わる変更が無い main 向けの PR で省くときだけ）・`push`（`main` のみ） | `ubuntu-latest`（`test-hooks-macos` と `test-hooks-bash32` のみ `macos-latest`） |
+| `ci.yml` | `make check (...)` / `make build + make test` / `make lint (...)` / `secret scan (tracked files)` / `make it-db-ci (DB integration frame)` / `deps audit frame (tool install only; ...)` / `hook script tests (ubuntu-latest)` / `hook script tests (macos-latest)` / `hook script tests (macOS bash 3.2)` / `ci-complete` | `pull_request`（`opened` / `synchronize` / `reopened`。`edited` は持たない〔「PR タイトルの検査（`pr-title.yml`）」の節〕。job 単位の `if:` で skip するのは、例外 1 の macOS の 2 ジョブを、フックに関わる変更が無い main 向けの PR で省くときだけ）・`push`（`main` のみ） | `ubuntu-latest`（`test-hooks-macos` と `test-hooks-bash32` のみ `macos-latest`） |
+| `pr-title.yml` | `PR title (Conventional Commits)`（ジョブ `pr-title` の 1 つだけ） | `pull_request`（`opened` / `synchronize` / `reopened` / `edited`。`push` は持たない） | `ubuntu-latest` |
 | `ai-review.yml` | `codex / preflight`・`codex / review`・`codex / post_feedback`（Fandhe-AI/actions の reusable workflow） | `pull_request`（base が `main`。`opened` / `synchronize` / `reopened`） | preflight・post_feedback は `ubuntu-latest`、review は self-hosted の `codex` ラベル |
 | `trust-root-secret-scan.yml` | `trusted secret scan (tracked files)` | `pull_request`（`branches` を一致しにくい名前に絞っており、通常は発火しない。組織の ruleset の「Require workflows to pass」から呼ばれたときに動く。発火の前提は「必須チェックと集約ジョブ」の節の例外を参照） | `ubuntu-latest` |
 | `scheduled.yml` | `scheduled frame (no checks wired; TASK-681)` | `workflow_dispatch` のみ（`schedule` は持たない。足すときに例外を見直す（TASK-681）。`pull_request`・`push` は持たない） | `ubuntu-latest` |
 | `update-external.yml` | `update-external / *`（Fandhe-AI/actions の reusable workflow） | `schedule`（毎日 00:00 UTC）・`workflow_dispatch` | `ubuntu-latest`（`runner-json` で指定） |
 | `main-red-notify.yml` | `notify`（Fandhe-AI/actions の composite action `main-red-issue` を SHA 固定で呼ぶ。check-run は main の commit に付き、PR の HEAD には付かない） | `workflow_run`（`CI` の `completed`・`branches: [main]`。ジョブの `if` で main への push の run に限る） | `ubuntu-latest` |
+
+表の `ci.yml`・`pr-title.yml` の行は、後続の PR のマージ後の形である（移行中の注記は「PR タイトルの検査（`pr-title.yml`）」の節）。
 
 `ci.yml` の Rust のジョブ（`build-test`・`lint`・`it-db-ci`）は、toolchain を MSRV の版で入れて流す（利用者の指示、2026-11-20）。
 入れるのは `scripts/install-msrv.sh` で、版は `scripts/msrv.sh` が読む（ルートの `[workspace.package].rust-version` を TOML の構造どおりに読み、全 workspace メンバーの `rust-version` と一致するときだけ採る。食い違いは終了コード 2）。
@@ -36,7 +39,8 @@ MSRV の値そのものは `.claude/rules/coding-rust.md` の「unsafe・MSRV・
 ## PR ごとの実行と定期の実行の振り分け（TASK-6 7/10。#54）
 
 - PR の系統は `ci.yml`（`pull_request`・main への `push`）。`ci.yml` 内のジョブでマージを止める検査はここに置き、`ci-complete` で束ねる。
-  `ci-complete` の集約は `ci.yml` 内のジョブに限る。`codex / *` の必須ステータスチェックと `trust-root-secret-scan.yml` は別に要求される（「必須チェックと集約ジョブ」の節を参照）。
+  例外は PR タイトルの検査で、`pr-title.yml` に置く（「PR タイトルの検査（`pr-title.yml`）」の節）。
+  `ci-complete` の集約は `ci.yml` 内のジョブに限る。`codex / *` の必須ステータスチェック・`trust-root-secret-scan.yml`・`pr-title.yml` の `PR title (Conventional Commits)` は別に要求される（「必須チェックと集約ジョブ」の節を参照）。
   依存の変更ごとの監査（DPOL-34）も PR の系統の `deps-audit` が持つ（TASK-680）。
 - 定期の系統は `scheduled.yml`（今は `workflow_dispatch` のみ。`schedule` は持たない。足すときは下の例外を見直す）。コードが変わらなくても結果が変わりうる検査を置き、マージは止めない。PR の系統の代わりにしない。
   今は検査を結線しない枠で、緑でも DPOL-35 を満たしたことにならない。結線・advisory DB の取得日の記録・警報は TASK-681（#1046）、警報の経路は Hub の `AOPS-3`。
@@ -67,7 +71,7 @@ MSRV の値そのものは `.claude/rules/coding-rust.md` の「unsafe・MSRV・
 `ci.yml` の `main` への push の**最新の run** が success 以外で終わったら Issue を 1 件にし、success に戻れば close する
 （Fandhe-AI/actions の `main-red-issue`。仕様は上流の `main-red-issue/README.md`）。PR の検査ではなく、マージは止めない。
 
-- 監視する workflow: `ci.yml`（`CI`、workflow ID `399642103`）だけ。`ai-review.yml`・`trust-root-secret-scan.yml` は
+- 監視する workflow: `ci.yml`（`CI`、workflow ID `399642103`）だけ。`ai-review.yml`・`trust-root-secret-scan.yml`・`pr-title.yml` は
   `pull_request` だけで動き、`scheduled.yml`・`update-external.yml` は `main` への push で動かないため対象外
 - `ci.yml` に置かない理由: 起動が `workflow_run`（`CI` の完了）で、`ci.yml` の `pull_request`・`push` と違うトリガーである
   （チェックリスト 1 の「同じトリガーなら `ci.yml` に集約」に当たらない）。`main-red-issue` は `workflow_run` から呼ばれたときだけ動く
@@ -101,6 +105,54 @@ MSRV の値そのものは `.claude/rules/coding-rust.md` の「unsafe・MSRV・
     - 承認日: 2026-11-28
     - 見直し: 共通部品（`main-red-issue`）が `workflow_run` 以外から動くようになったとき（`ci.yml` のジョブに置けるかを見直す）、
       監視する workflow・権限・トリガーを変えるとき、または 2027-05-28 の時点で再確認する。見直して承認が記録されるまで範囲を広げない
+
+## PR タイトルの検査（`pr-title.yml`）
+
+PR タイトルの Conventional Commits の検査（ジョブ `pr-title`、check 名 `PR title (Conventional Commits)`）は、`ci.yml` の外の `pr-title.yml` に置く。
+`ci.yml` の `pull_request.types` には `edited` を入れない。
+
+- 背景: `ci.yml` の `types` に `edited` を入れていたのは、PR タイトルの修正だけで `pr-title` ジョブを走らせ直すためだった。
+  `edited` は本文の編集でも起き、そのたびに CI 全体（macOS のジョブを含む）が走り直していた（`.cursor/config/bugbot.yaml` の冒頭のコメント）
+- 利用者の決定（2026-11-30。この作業の依頼の中で利用者が決めた。決めたのは利用者で、AI ではない。ACPT-7）は次の 5 つ
+  1. `ci.yml` の `pull_request.types` から `edited` を外す（PR の本文・タイトルの編集で CI 全体を走らせ直さない）
+  2. PR タイトルの検査を、`types` に `edited` を含む別の workflow（`pr-title.yml`）へ移す
+  3. ジョブ名（check 名）`PR title (Conventional Commits)` を文字どおり変えず、GitHub Actions から出す。
+      required の context は GitHub Actions の App で個別に登録済み（「必須チェックと集約ジョブ」の節の 2026-11-28 の読み取りの記録）で、ruleset は変えない
+  4. `ci-complete` の `needs` から `pr-title` を外し、jq の `pr-title` の skipped の扱いも合わせる（許容を消す）
+  5. base の変更（`github.event.changes.base` がある `edited`）では `pr-title.yml` を失敗させ、push し直すよう案内する
+      （base を付け替えたときに `ci.yml` が走り直さない穴を塞ぐため）
+- 形（次は、上の 5 つを満たす形として main が選んだもので、main の読み。利用者の決定には含まれていない。変えるときはこの節を直す）
+  - `name:` は `CI` 以外にする（`main-red-notify.yml` は `CI` の名前で購読し、concurrency の group は `github.workflow` を含むため）
+  - トリガーは `pull_request` の `opened`・`synchronize`・`reopened`・`edited` だけ。`push` は持たない（PR タイトルは PR にしか無い）。`paths` を付けない（「発火条件の方針」）
+  - ジョブは `pr-title` の 1 つだけ。手動マージの (g) は、required に無い check-run を `trust-root-secret-scan.yml` のジョブだけに限るため、ジョブを足すと (g) を満たさない
+  - job 単位の `if:` を付けない（skipped は required を満たすため、失敗させる場面で skip させない）。`always()` を使わない。`timeout-minutes` を付ける
+  - base の変更は最初の step で見る。step の `if:` を `github.event.action == 'edited' && github.event.changes.base != null` とし、当たれば固定の文言で案内して `exit 1` で終える。
+    前の base の名前（`changes.base.ref.from`）はシェルに渡さない。式の真偽と固定の文言だけで、チェックリスト 3 の「複数行のロジック」には当たらないと読む
+  - タイトルは `env` 経由でファイルに書き、`scripts/hooks/commit-msg-check.sh` に通す（チェックリスト 10。`ci.yml` にあったときの `pr-title` ジョブと同じ）
+  - 権限はトップを `{}` にし、ジョブに `contents: read`（checkout に要る）だけを付ける。checkout は `persist-credentials: false`。action は commit SHA で固定する（チェックリスト 8・9）
+  - concurrency は「発火条件の方針」の形（group `ci-${{ github.workflow }}-${{ github.ref }}`・`cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}`）。
+    `main` への push を持たないため、いつも古い実行を取り消す側になる
+- `ci-complete` で束ねない理由（チェックリスト 2 の例外）: `needs` は同じ workflow のジョブしか参照できない（GitHub Actions の仕様）。
+  PR タイトルの検査は、required に個別に登録した context（GitHub Actions の App の `PR title (Conventional Commits)`）だけで効く。
+  移すときに ruleset を変えない（登録済みの (App, context) の組が同じため。context の追加・削除・差し替えは無い）
+- base を付け替えた PR の案内: 新しいコミットを push する（空のコミットでもよい）か、PR を close して reopen する。
+  どちらも `ci.yml`・`pr-title.yml`・`ai-review.yml` を走らせ直す（`synchronize`・`reopened`）。`ai-review.yml` はもとから `edited` を持たず、base の変更では走り直さない
+- 既知の限界（main の読み。〔実機〕未試験）
+  - base の変更の失敗は残り続けない。同じ head のまま後で別の `edited`（タイトル・本文の編集）が起きると、新しい実行が success を出す。
+    required の判定は同じ名前の最新の check-run で行われると読めるため、base の変更の後に `ci.yml` を走らせ直さないまま、マージの条件を満たしうる。
+    base の変更の実行が、続く `edited` の実行で concurrency により取り消されることもある。
+    塞げるのは、base の変更の後に、同じ head で別の `edited` が起きない間だけである。これを塞ぐ手段（API・timeline での確かめ）を足すかは決めていない（決めるのは利用者）
+  - `pr-title.yml` も `ci.yml` と同じく PR の版が走り、PR が書き換えられる（「秘密情報の検査ジョブ」の節の既知の限界と同じ型）。書き換える PR はレビュー（AGENTS.md の P1 表）で見る
+- 移行中（2026-11-30）: この節の `pr-title.yml`、`ci.yml` の `types` から `edited` を外すこと、`ci-complete` の `needs` と jq からの `pr-title` の削除は、この規約の後に続く PR で入る。
+  その PR のマージまでの `ci.yml` は `edited` を持ち、`pr-title` ジョブを `ci.yml` に置いて `ci-complete` で束ね、push の skipped を許容する（移行前の形）。
+  その PR の差分がこの節の形に合わないときは、AGENTS.md の P1 表の対象
+- 例外: `pr-title.yml` を `ci.yml` の外の workflow に置き、`pr-title` を `ci-complete` の `needs` に入れない（チェックリスト 1・2 の例外）。required には個別に登録済みの context で入る
+  - 承認の記録
+    - 根拠: 上の背景。利用者が 2026-11-30 に、この作業の依頼の中で決めた（上の 5 つ）
+    - 適用範囲: `pr-title.yml` の 1 本と、そのジョブ `pr-title` の 1 つだけ（上の形）。ほかのジョブ・workflow を `ci.yml` の外に出す・`needs` から外すことには広げない
+    - 承認者: 利用者
+    - 承認日: 2026-11-30
+    - 見直し: `pr-title.yml` にジョブ・トリガーを足すとき、check 名を変えるとき（ruleset の変更が要り、利用者の指示を待つ）、上の既知の限界を塞ぐ手段を足すとき。見直して承認が記録されるまで範囲を広げない
 
 ## 依存の検査の拡張点（`deps-audit`。TASK-6 6/10）
 
@@ -229,6 +281,8 @@ fork PR で実行されない根拠（Fandhe-AI/actions の `latest` タグ = `1
     - そのうえで、`ci.yml` に PR の検査のジョブとして足したジョブの context を、GitHub Actions の App で ruleset の required に追加する。strict=false と bypass が空なのを保ち、変更前の ruleset を退避し（退避先は git 管理外、例: 作業用の一時領域とし、追跡ファイルに置かない）、変更の後に読み返して照合する。足したジョブの context を required に足すかどうかの指示は、マージを聞く同じ問いで利用者からもらう（2026-11-29 に利用者が決めた）
   - 上の範囲の外は、これまでどおり利用者の指示を待つ。範囲の外は、上の 2 つ以外のすべて（2026-11-26 の承認による手動マージは別。下の項）。例: 必須チェックの削除、strict・bypass・enforcement・対象の条件の変更、ほかの規則・ほかの ruleset の変更、GitHub Actions 以外の App での登録、名前の変更に伴う context の差し替え、ジョブの追加に伴わない登録、`ci.yml` 以外の workflow（`scheduled.yml` など）のジョブの context の登録
   - 新しい PR の検査のジョブを足すときは、`ci-complete` の `needs` と required の両方に入れる（`needs` だけでは G0 で止まりうる。required だけでは `ci-complete` の集約から漏れる）
+  - 例外: `pr-title.yml` の `pr-title` は `needs` に入れず、required の個別の登録だけで効く（2026-11-30。利用者の決定。「PR タイトルの検査（`pr-title.yml`）」の節）。
+    `ci.yml` から移すときは、登録済みの context（GitHub Actions の App の `PR title (Conventional Commits)`）をそのまま使い、ruleset を変えない。新しいジョブの追加ではなく、上の承認の範囲（G0 で止まった、`ci.yml` に PR の検査のジョブを足す PR）にも当たらない
   - `deps audit frame` は 2026-11-28 に個別に登録した（上の「`deps audit frame` の登録の記録」）。名前の変更に伴う context の差し替えは、承認の範囲の外で、利用者の指示を待つ
   - **G0 の source の判定で止まった PR の手動マージの承認**（利用者が 2026-11-26 に承認し、2026-11-28 に条件を足した。承認したのは利用者で、AI ではない。ACPT-7）。上の 2026-11-19 の承認とは別の承認で、ruleset の変更を含まない
     - 背景: main には組織の ruleset（required workflow を固定するもの）が効いている。implement-issue-tree の merge-gate は、repo 単位以外の ruleset があると G0 を `server-enforcement-missing`（detail は `source`）で止める。そのため `autoMerge: true` でも、すべての PR が G0 で止まる。
@@ -264,8 +318,9 @@ fork PR で実行されない根拠（Fandhe-AI/actions の `latest` タグ = `1
   - この節の承認のうち、ruleset の変更（required への追加）を許すのは、上の 2026-11-19 の承認だけである。2026-11-26 の承認は ruleset の変更を含まない。手動マージについての許しは、2 つの承認それぞれの範囲のままとする。
     この節の承認とは別に、組織の ruleset の固定先の例外（「秘密情報の検査ジョブ」の節。`D-2026-11-22-8` の (3)(f)）と、個別の指示による登録がある。登録の記録は、上の `hook script tests (macOS bash 3.2)` の登録と「`deps audit frame` の登録の記録」の 2 件で、過去の登録の記録である。今後の登録の根拠にしないのは main の読みである。登録はどれも利用者のその都度の指示によるもので、指示が無いときは行わない。組織の ruleset の固定先の例外は、「秘密情報の検査ジョブ」の節の条件に従う。対象を固定先の変更だけに限るのは main の読みである（その節の (3)(f) を引く行）。それらは各記録に従う。これらのほかは、この規約を根拠に ruleset を変更せず、利用者の指示を待つ
 - `ci-complete` は `if: always()` で全ジョブの結果を検査する fail-closed のジョブ。success 以外は失敗とし、
-  skipped は明示的に許容したものに限る: `pr-title` の push イベント時と、例外 1 の macOS の 2 ジョブ（`test-hooks-macos`・`test-hooks-bash32`）の
-  「`pull_request` かつ base が `main`（`github.base_ref`）かつ `needs.check.outputs.macos == 'false'`」のとき（2026-11-30。イベント名と base は env で渡す）
+  skipped は明示的に許容したものに限る: 例外 1 の macOS の 2 ジョブ（`test-hooks-macos`・`test-hooks-bash32`）の
+  「`pull_request` かつ base が `main`（`github.base_ref`）かつ `needs.check.outputs.macos == 'false'`」のとき（2026-11-30。イベント名と base は env で渡す）。
+  `pr-title` は `pr-title.yml` に移して `needs` から外したため（2026-11-30。利用者の決定。「PR タイトルの検査（`pr-title.yml`）」の節）、push イベント時の `pr-title` の skipped の許容は持たない
 - **例外: `trust-root-secret-scan.yml` は `ci-complete` の `needs` に入れない**（集約の対象の外）。組織の ruleset が固定した commit SHA で要求する workflow は
   `ci.yml` とは別の workflow で、ruleset が直接要求するため、`needs` で束ねられない。置き場所をこの repo にしたのは `D-2026-11-22-4`、仕組みは `D-2026-11-21-19`。
   この例外は利用者が承認した（2026-11-22。承認は人が行う。ACPT-7）。spec への記録は #5985 で追跡する。承認の範囲は、次の (a)・(b) の 2 つの期間に限る
@@ -345,7 +400,7 @@ fork PR で実行されない根拠（Fandhe-AI/actions の `latest` タグ = `1
   - 失うもの: 同じ PR に続けて push したとき、古い head の実行（数十秒）も最後まで走る。古い実行は head の SHA が違うので、最新の head の判定には使われない（未試験の読み）
   - 適用範囲は `trust-root-secret-scan.yml` だけ。concurrency を付ける・この例外を広げるのは、利用者の承認を待つ（承認は人が行う。ACPT-7）。
     付けるには、取り消しの判定を〔実機〕で試験する必要がある
-- **例外: `trust-root-secret-scan.yml` は `pull_request.types` を指定しない**（既定の `opened`・`synchronize`・`reopened` のまま。利用者の選択、2026-11-22）。`ci.yml` の `edited` を足した指定とは揃えない
+- **例外: `trust-root-secret-scan.yml` は `pull_request.types` を指定しない**（既定の `opened`・`synchronize`・`reopened` のまま。利用者の選択、2026-11-22）。`pr-title.yml` の `edited` を足した指定とは揃えない
   - 理由: 中身を試験した版から変えないため。head の走査は head の tree 全体にかかる（外れるのは、登録済みの skill のディレクトリ〔固定した版の一覧と head の一覧の共通部分。#6000〕と、submodule の中〔検出器の範囲外。`scripts/hooks/secret-scan.sh` の冒頭〕）ので、
     PR が足した中身は、その範囲を除き base に関係なく走査される
   - 組織の ruleset の対象は既定のブランチだけと読む。これは上の (b) の条件（対象の条件に既定のブランチ〔`main`〕が入っている）を引く形で、この repo からは確かめられない
@@ -358,7 +413,7 @@ fork PR で実行されない根拠（Fandhe-AI/actions の `latest` タグ = `1
   - 未試験の点（#5985 で追跡）: ruleset から呼ばれた実行で `types` が効くか。base の切り替えで起きるイベントの種類（記録していない）。固定版を長く待った場合と次の push の後。
     切り替えの時点で未試験だった点のうち、`D-2026-11-22-8` の (3)(a) に挙げた範囲は 2026-11-22 に人が合格と判定した。範囲外の点と今も未試験の点は未試験のまま（`D-2026-11-22-7` の (6)(c)・`D-2026-11-22-8` の (3)(a)。詳細は「必須チェックと集約ジョブ」の節の 2026-11-22 の追記と「既知の限界」）
   - 指定を足す・この例外を広げるのは、利用者の承認を待つ（承認は人が行う。ACPT-7）
-- `paths` / `paths-ignore` は、required check を含むワークフロー（`ci.yml`・`ai-review.yml`、および組織の ruleset から必須として呼ばれうる `trust-root-secret-scan.yml`）に
+- `paths` / `paths-ignore` は、required check を含むワークフロー（`ci.yml`・`ai-review.yml`・`pr-title.yml`、および組織の ruleset から必須として呼ばれうる `trust-root-secret-scan.yml`）に
   **ワークフロー単位で付けない**。発火しないと check が報告されず pending のままマージ不能になる
   - ドキュメントのみの変更で重いジョブを省きたい場合は、ジョブ内の変更検知（`git diff` ベース等）で
     ジョブを skip し、`ci-complete` で「その条件での skipped」だけを許容する
@@ -373,12 +428,14 @@ fork PR で実行されない根拠（Fandhe-AI/actions の `latest` タグ = `1
     - 例外: `scheduled.yml`。トリガーが `schedule`・`workflow_dispatch` の定期の系統は別にする（「PR ごとの実行と定期の実行の振り分け」。例外は利用者が承認済み。2026-11-26。範囲は `workflow_dispatch` だけで動く間。`schedule` を足すときは見直す〔TASK-681〕）
     - 例外: `trust-root-secret-scan.yml`。(a) 先行配置の期間と、(b) 組織の ruleset が workflow のファイルを固定して要求する間は、`ci.yml` に入れられない（要求されうる）（「必須チェックと集約ジョブ」の例外）
     - 例外: `main-red-notify.yml`。トリガーが `workflow_run` の通知は別にする（「main の赤の通知」の節。例外は利用者が承認済み。2026-11-28。範囲は `main-red-notify.yml` の 1 本だけ。見直しは同じ節）
+    - 例外: `pr-title.yml`。`edited` で PR タイトルの検査だけを走らせ直すため、トリガーが `ci.yml` と違う（「PR タイトルの検査（`pr-title.yml`）」の節。利用者の決定。2026-11-30。範囲は `pr-title.yml` の 1 本・ジョブ `pr-title` の 1 つだけ）
 2. 追加したジョブを `ci-complete` の `needs` に必ず加える（漏れると未検査のままマージ可能になる）。条件付きで skip
     するジョブは、許容する条件を `ci-complete` の jq 式に明示する
     - `ci.yml` の PR の検査のジョブは、必須チェックにも個別に登録する（2026-11-28 の変更。「必須チェックと集約ジョブ」の節）。登録は ruleset の変更で、上の承認の範囲（G0 で止まった、`ci.yml` に PR の検査のジョブを足す PR）を除き、利用者の指示を待つ。登録するまで PR の自動マージの G0 で止まりうる
     - 例外: `scheduled.yml` は `needs` に入れない（PR を検査しない。利用者が承認済み。2026-11-26。範囲は `workflow_dispatch` だけで動く間）
     - 例外: `trust-root-secret-scan.yml` は `needs` に入れない。(a)・(b) の期間の間だけ（「必須チェックと集約ジョブ」の節の例外）
     - 例外: `main-red-notify.yml` は `needs` にも required にも入れない（PR を検査しない通知。利用者が承認済み。2026-11-28。範囲は `main-red-notify.yml` の 1 本だけ。理由・見直しは「main の赤の通知」の節）
+    - 例外: `pr-title.yml` の `pr-title` は `needs` に入れない（別の workflow で参照できない）。required には個別に登録済みの context で入る（利用者の決定。2026-11-30。理由・範囲・見直しは「PR タイトルの検査（`pr-title.yml`）」の節）
 3. 処理は `make <target>` / `scripts/*.sh` を呼ぶ。CI 側に複数行のロジックを書かない
     （ツール導入のように CI 固有のステップは例外。secret-scan ジョブの走査対象の取得も例外で、理由は「秘密情報の検査ジョブ」の節を参照）
     - 例外: `trust-root-secret-scan.yml` の検出器と走査対象の取得の step は workflow に置く。取得の前に検出器（`scripts/`）が無いため（「秘密情報の検査ジョブ」の節の `scripts/` に置かない理由と同じ趣旨）。取得後の走査は `scripts/secret-scan-ci.sh` を呼ぶ
@@ -407,7 +464,7 @@ fork PR で実行されない根拠（Fandhe-AI/actions の `latest` タグ = `1
       - #47（TASK-6）で追跡していた残りの課題（ルートの宣言との照合・後続のステップでの toolchain の明示・配布元の条件の機械的な強制）は解消した。
         ルートの照合は `scripts/msrv.sh`、後者 2 つは `scripts/install-msrv.sh` が持ち、`scripts/hooks/test-hooks-7.sh` で試験する。
         試験は `cargo`・`jq`・`tomllib` を持つ `python3`（3.11 以上）を要し、CI（`CI`・`GITHUB_ACTIONS` が設定）では前提が足りなければ skip せず失敗にする
-10. 信頼できない入力（PR タイトル等）は `${{ }}` で `run` に直接展開せず `env` 経由で渡す（`pr-title` ジョブの方式）
+10. 信頼できない入力（PR タイトル等）は `${{ }}` で `run` に直接展開せず `env` 経由で渡す（`pr-title.yml` の `pr-title` ジョブの方式）
 11. 時間予算: `ci.yml` は PR の wall-clock で 2 分以内を目安とする。超える場合は並列化・キャッシュ・
     変更検知による skip を検討し、PR 本文に変更前後の実測を書く
 12. 変更後は `actionlint` で検査し、PR 上で実際に CI を走らせて所要時間を確認する
