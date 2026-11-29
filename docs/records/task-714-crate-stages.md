@@ -31,7 +31,7 @@
 | 2 | `ls crates` と、ルート `Cargo.toml` の `members`・`exclude` の読み取り | 0 |
 | 3 | `grep -n '^publish' crates/*/Cargo.toml` | 0 |
 | 4 | 置かない名前ごとの `grep -c '"crates/<名前>"' Cargo.toml` と `ls crates \| grep -cx '<名前>'` | 0 |
-| 5 | `grep -n '判定 ([1-4])' docs/interim/README.md` | 0 |
+| 5 | `grep -n '判定 ([1-4])' docs/interim/README.md \| grep -c 未記入` | 0 |
 
 ### 4. 結果 1: workspace のメンバーの分類（12 件）
 
