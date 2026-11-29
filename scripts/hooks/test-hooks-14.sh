@@ -48,7 +48,7 @@ tail_ok='  ci-complete:
       - a
       - b
     steps:
-      - run: echo'
+      - run: jq -e '"'"'to_entries | map(select((.value.result == "success") | not)) | length == 0'"'"''
 
 cc_wf ok "${base_head}
 ${tail_ok}"
@@ -60,7 +60,7 @@ cc_wf flow "${base_head}
     if: \${{ always() }}
     needs: [a, b]
     steps:
-      - run: echo"
+      - run: jq -e 'to_entries | map(select((.value.result == \"success\") | not)) | length == 0'"
 cc_expect "flow-form needs passes" 0 flow
 
 cc_wf missing "${base_head}
@@ -133,7 +133,7 @@ cc_wf condok "${base_head}
       - c
     steps:
       - run: |
-          jq -e 'map(select((.value.result == \"success\" or (.key == \"c\" and .value.result == \"skipped\")) | not))'"
+          jq -e 'to_entries | map(select((.value.result == \"success\" or (.key == \"c\" and .value.result == \"skipped\")) | not)) | length == 0'"
 cc_expect "a conditional job with its allowance passes" 0 condok
 
 cc_wf allowuncond "${base_head}
@@ -144,7 +144,7 @@ cc_wf allowuncond "${base_head}
       - b
     steps:
       - run: |
-          jq -e 'map(select((.value.result == \"success\" or (.key == \"a\" and .value.result == \"skipped\")) | not))'"
+          jq -e 'to_entries | map(select((.value.result == \"success\" or (.key == \"a\" and .value.result == \"skipped\")) | not)) | length == 0'"
 cc_expect "an allowance for an unconditional job fails" 1 allowuncond "allows skipped for 'a'"
 
 cc_wf nocomplete "${base_head}"
@@ -177,7 +177,7 @@ jobs:
       # a comment in the list
       - b
     steps:
-      - run: echo"
+      - run: jq -e 'to_entries | map(select((.value.result == \"success\") | not)) | length == 0'"
 cc_expect "step-level if, comments and blank lines are handled" 0 stepif
 
 cc_wf badneeds "${base_head}
@@ -223,7 +223,7 @@ cc_wf allowcomment "${cond_head}
     steps:
       - run: |
           # ${allow_pair}
-          jq -e 'map(select(.value.result == \"success\" | not))' # ${allow_pair}"
+          jq -e 'to_entries | map(select((.value.result == \"success\") | not)) | length == 0' # ${allow_pair}"
 cc_expect "an allowance left only in comments fails" 1 allowcomment "conditional job 'c'"
 
 cc_wf allowall "${cond_head}
@@ -235,7 +235,7 @@ cc_wf allowall "${cond_head}
       - c
     steps:
       - run: |
-          jq -e 'map(select((.value.result == \"success\" or .value.result == \"skipped\") | not))'"
+          jq -e 'to_entries | map(select((.value.result == \"success\" or .value.result == \"skipped\") | not)) | length == 0'"
 cc_expect "a skipped allowance for all jobs is cannot-inspect" 2 allowall "cannot interpret"
 
 cc_wf allowecho "${cond_head}
@@ -248,7 +248,7 @@ cc_wf allowecho "${cond_head}
     steps:
       - run: |
           echo '${allow_pair}'
-          jq -e 'map(select(.value.result == \"success\" | not))'"
+          jq -e 'to_entries | map(select((.value.result == \"success\") | not)) | length == 0 | length == 0'"
 cc_expect "an allowance only inside echo is cannot-inspect" 2 allowecho "cannot interpret"
 
 cc_wf allowafter "${cond_head}
@@ -260,7 +260,7 @@ cc_wf allowafter "${cond_head}
       - c
     steps:
       - run: |
-          jq -e 'map(select(.value.result == \"success\" | not))' ; echo '${allow_pair}'"
+          jq -e 'to_entries | map(select((.value.result == \"success\") | not)) | length == 0' ; echo '${allow_pair}'"
 cc_expect "an allowance outside the jq filter is cannot-inspect" 2 allowafter "cannot interpret"
 
 cc_wf indent4 'name: CI
@@ -281,7 +281,7 @@ jobs:
           - c
         steps:
           - run: |
-              jq -e '"'"'map(select((.value.result == "success" or (.key == "c" and .value.result == "skipped")) | not))'"'"''
+              jq -e '"'"'to_entries | map(select((.value.result == "success" or (.key == "c" and .value.result == "skipped")) | not)) | length == 0'"'"''
 cc_expect "a 4-space job indent with an allowance passes" 0 indent4
 
 cc_wf indent4noallow 'name: CI
@@ -371,7 +371,7 @@ envblock_tail='  ci-complete:
       X: |
         jq '"'"'(.key == "c" and .value.result == "skipped")'"'"'
     steps:
-      - run: jq -e '"'"'map(select(.value.result == "success" | not))'"'"''
+      - run: jq -e '"'"'to_entries | map(select((.value.result == "success") | not)) | length == 0 | length == 0'"'"''
 cc_wf envblock 'name: CI
 jobs:
   a:
@@ -407,7 +407,7 @@ jobs:
           cat <<EOF
           jq '"'"'(.key == "c" and .value.result == "skipped")'"'"'
           EOF
-          jq -e '"'"'map(select(.value.result == "success" | not))'"'"''
+          jq -e '"'"'to_entries | map(select((.value.result == "success") | not)) | length == 0 | length == 0'"'"''
 cc_expect "a heredoc in the ci-complete run is cannot-inspect" 2 heredoc "cannot interpret"
 
 cc_wf quotedok 'name: CI
@@ -428,8 +428,46 @@ jobs:
       - c
     steps:
       - run: |
-          jq -e '"'"'map(select((.value.result == "success" or (.key == "c" and .value.result == "skipped")) | not))'"'"''
+          jq -e '"'"'to_entries | map(select((.value.result == "success" or (.key == "c" and .value.result == "skipped")) | not)) | length == 0'"'"''
 cc_expect "quoted keys with a matching allowance in a run block pass" 0 quotedok "all covered"
+
+# 引用符の中の jq（echo の文字列）は実行されないため、許容として数えない（検査不能）。
+cc_wf quotedjq "${cond_head}
+  ci-complete:
+    if: always()
+    needs:
+      - a
+      - b
+      - c
+    steps:
+      - run: |
+          echo \"example | jq '(.key == \\\"c\\\" and .value.result == \\\"skipped\\\")'\"
+          jq -e 'to_entries | map(select((.value.result == \"success\") | not)) | length == 0'"
+cc_expect "a jq inside a quoted echo string is not a command (cannot-inspect)" 2 quotedjq "cannot interpret"
+
+# 否定された許容の対は許容として登録しない（検査不能）。
+cc_wf negated "${cond_head}
+  ci-complete:
+    if: always()
+    needs:
+      - a
+      - b
+      - c
+    steps:
+      - run: |
+          jq -e 'to_entries | map(select((.value.result == \"success\" or ((.key == \"c\" and .value.result == \"skipped\") | not)) | not)) | length == 0'"
+cc_expect "a negated allowance is cannot-inspect" 2 negated "cannot interpret"
+
+# success 以外を拒否する集約が無い（echo だけ）は違反。
+cc_wf noagg "${base_head}
+  ci-complete:
+    if: always()
+    needs:
+      - a
+      - b
+    steps:
+      - run: echo done"
+cc_expect "a ci-complete without an aggregation filter fails" 1 noagg "no recognised aggregation"
 
 cc_rc=0
 "${HOOK_BASH}" "${cc}" "${cc_dir}/ok.yml" extra > /dev/null 2>&1 < /dev/null || cc_rc=$?

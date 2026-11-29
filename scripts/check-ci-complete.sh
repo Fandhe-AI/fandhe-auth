@@ -9,7 +9,7 @@
 # 検査（ci.yml の jobs と ci-complete だけを見る）:
 #   (a) ci-complete 以外の全ジョブの集合 == ci-complete の needs の集合（漏れ・余り・重複）
 #   (b) ci-complete のジョブ単位の if が always()（失敗したジョブがあっても集約が走るため）
-#   (c) skipped の許容の対: ci-complete の判定式の `.key == "<id>" and .value.result == "skipped"`（jq コマンドの最初の単一引用符の引数の中だけ。echo 等の文字列・コメントは数えない）の id の集合 == ジョブ単位の if を持つジョブの集合
+#   (c) skipped の許容の対: ci-complete の判定式の `.key == "<id>" and .value.result == "skipped"`（シェルの引用符の外の jq コマンドの最初の単一引用符の引数の中だけ。引数全体が `to_entries | map(select((.value.result == "success" or (許容)...) | not)) | length == 0` の形に完全一致するときだけ認め、否定・別の式は 2。echo 等の文字列・コメントは数えない）。この形の集約が無ければ違反の id の集合 == ジョブ単位の if を持つジョブの集合
 #       （条件付きジョブの許容の書き忘れ＝常に赤、条件の無いジョブの許容＝skipped の素通し、の両方を検出する）
 # required の登録（ruleset）との照合はネットワークと認証が要るためしない（記録: docs/records/task-6-required-checks.md）。
 #
@@ -63,6 +63,39 @@ parsed="$(awk '
     return out
   }
   function indent(s) { match(s, /^ */); return RLENGTH }
+  # シェルの引用符を考慮して、実行される jq コマンドの最初の単一引用符の引数を返す。
+  # jq が無ければ ""、引用符が閉じない等で解釈できなければ "\001"。コマンド位置は行頭・先頭の `run:`・`-` の後と、引用符の外の | ; & の後。
+  function find_filter(s,    i, n, c, sq, dq, cmd, state, start, j) {
+    sub(/^[ \t]*(-[ \t]+)?(run:[ \t]*([|>][-+0-9]*[ \t]*)?)?/, "", s)
+    n = length(s); sq = 0; dq = 0; cmd = 1; state = 0
+    for (i = 1; i <= n; i++) {
+      c = substr(s, i, 1)
+      if (state == 1) {
+        # jq の引数を読み、引用符の外で最初に現れる単一引用符を引数の始まりとする。
+        if (sq) { if (c == "\047") { return substr(s, start, i - start) } continue }
+        if (dq) { if (c == "\\") i++; else if (c == "\"") dq = 0; continue }
+        if (c == "\\") { i++; continue }
+        if (c == "\"") { dq = 1; continue }
+        if (c == "\047") { sq = 1; start = i + 1; continue }
+        continue
+      }
+      if (sq) { if (c == "\047") sq = 0; continue }
+      if (dq) { if (c == "\\") i++; else if (c == "\"") dq = 0; continue }
+      if (c == "\\") { i++; cmd = 0; continue }
+      if (c == "\047") { sq = 1; cmd = 0; continue }
+      if (c == "\"") { dq = 1; cmd = 0; continue }
+      if (c == "|" || c == ";" || c == "&") { cmd = 1; continue }
+      if (c == " " || c == "\t") continue
+      if (cmd && substr(s, i, 3) ~ /^jq[ \t]/) { state = 1; i += 2; cmd = 0; continue }
+      cmd = 0
+    }
+    if (state == 1) return "\001"
+    return ""
+  }
+  BEGIN {
+    allow_re = " or [(][.]key == \"[A-Za-z0-9_-]+\" and [.]value[.]result == \"skipped\"( and [$][A-Za-z_][A-Za-z0-9_]* (==|!=) \"[A-Za-z0-9_-]+\")?[)]"
+    full_re = "^to_entries [|] map[(]select[(][(][.]value[.]result == \"success\"(" allow_re ")*[)] [|] not[)][)] [|] length == 0$"
+  }
   BEGIN { inrun = 0; rind = 0; injobs = 0; cur = ""; mode = ""; seen_jobs = 0; got_needs = 0; ji = 0; pi = 0 }
   /^[ \t]*#/ || /^[ \t]*$/ { next }
   /^[A-Za-z0-9_-]+:/ {
@@ -137,21 +170,21 @@ parsed="$(awk '
       if (line ~ /\.key[ \t]*==/ || line ~ /skipped/) { print "E skipped allowance outside run"; fail = 1; exit }
       next
     }
-    # skipped の許容は、jq コマンドの最初の単一引用符の引数（フィルタ）の中の
-    # `.key == "<id>" and .value.result == "skipped"` の対だけを認める（echo 等の文字列・フィルタの外の対は認めない）。
-    # 対に含まれない `.key ==` や "skipped"（全ジョブへの許容・解釈できない式）は検査不能にする。
+    # skipped の許容は、シェルの引用符の外にある jq コマンドの最初の単一引用符の引数（フィルタ）だけを見る
+    # （引用符の中の echo 等の文字列は実行されないため数えない）。フィルタは次の 1 形に完全に一致するものだけを認める:
+    #   to_entries | map(select((.value.result == "success" [or (.key == "<id>" and .value.result == "skipped" [and $var ==|!= "lit"])]...) | not)) | length == 0
+    # 否定・追加の式・別の構造は検査不能にする（success 以外を拒否する集約であることを構造で確かめる）。
     nk = gsub(/\.key[ \t]*==/, "&", line); ns = gsub(/skipped/, "&", line); np = 0
-    filt = ""; jp = 0
-    if (match(line, /^[ \t]*(-[ \t]+)?(run:[ \t]*(\|[ \t]*)?)?jq[ \t]/)) jp = RSTART + RLENGTH
-    tmp = line
-    if (match(tmp, /[|;&][ \t]*jq[ \t]/) && (jp == 0 || RSTART + RLENGTH < jp)) jp = RSTART + RLENGTH
-    if (jp > 0) {
-      rest = substr(line, jp); q1 = index(rest, "\047")
-      if (q1 > 0) { rest = substr(rest, q1 + 1); q2 = index(rest, "\047"); if (q2 > 0) filt = substr(rest, 1, q2 - 1) }
-    }
-    while (match(filt, /\.key == "[A-Za-z0-9_-]+" and \.value\.result == "skipped"/)) {
-      tok = substr(filt, RSTART, RLENGTH); sub(/^\.key == "/, "", tok); sub(/".*$/, "", tok)
-      print "A " tok; np++; filt = substr(filt, 1, RSTART - 1) " " substr(filt, RSTART + RLENGTH)
+    filt = find_filter(line)
+    if (filt == "\001") { print "E unterminated or unparsable jq command"; fail = 1; exit }
+    if (filt != "") {
+      if (filt !~ full_re) { print "E unrecognised jq filter"; fail = 1; exit }
+      rest = filt
+      while (match(rest, allow_re)) {
+        tok = substr(rest, RSTART, RLENGTH); sub(/^ or [(]\.key == "/, "", tok); sub(/".*$/, "", tok)
+        print "A " tok; np++; rest = substr(rest, RSTART + RLENGTH)
+      }
+      print "F"
     }
     if (nk != np || ns != np) { print "E unrecognised skipped allowance expression"; fail = 1; exit }
   }
@@ -200,6 +233,9 @@ for j in $(comm -13 <(printf '%s\n' "${jobs_all}") <(printf '%s\n' "${needs_u}")
 done
 if ! printf '%s\n' "${parsed}" | grep -qx 'W'; then
   bad "ci-complete must have a job-level 'if: always()'"
+fi
+if ! printf '%s\n' "${parsed}" | grep -qx 'F'; then
+  bad "ci-complete has no recognised aggregation (a jq filter rejecting every result but success)"
 fi
 for j in $(comm -23 <(printf '%s\n' "${cond}") <(printf '%s\n' "${allow}")); do
   bad "conditional job '${j}' has no skipped allowance in ci-complete"
