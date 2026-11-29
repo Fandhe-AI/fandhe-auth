@@ -151,14 +151,21 @@ ubuntu の `test-hooks`（check 名 `hook script tests (ubuntu-latest)`）は `r
 新しいジョブは `ci-complete` の `needs` に入れ、PR の検査のジョブは必須チェックにも個別に登録する（「必須チェックと集約ジョブ」の節）。上限は
 macOS の 2 ジョブとも 15 分のまま。
 
-- 移行中（2026-11-30）: この例外 1 の `test-hooks` の単独ジョブ化・`test-hooks-macos`・PR での起動の条件・`scripts/ci-changes.sh` と、「必須チェックと集約ジョブ」の節の skipped の許容は、この規約の後に続く `ci.yml` の変更の PR で入る。その PR のマージまでの `ci.yml` は matrix の `test-hooks` のままで、macOS の 2 ジョブは毎回起動する。その PR では、ここに書いた形から外れる差分だけを指摘の対象にする
+- 移行中（2026-11-30）: この例外 1 の `test-hooks` の単独ジョブ化・`test-hooks-macos`・PR での起動の条件・`scripts/ci-changes.sh` と、「必須チェックと集約ジョブ」の節の skipped の許容は、この規約の後に続く `ci.yml` の変更の PR で入る。その PR のマージまでの `ci.yml` は matrix の `test-hooks` のままで、macOS の 2 ジョブは毎回起動し、`ci-complete` もこの 2 ジョブの skipped を許容しない（規約より厳しい側）。その PR の差分がここに書いた形に合わないときは、AGENTS.md の P1 表の対象
 - PR での起動の条件（2026-11-30。利用者の指示「macOS は効くときだけ」と承認）: macOS の 2 ジョブは、`main` 向けの PR で**フックに関わるファイル**が
   1 つも変わっていないときだけ、job 単位の `if:` で起動しない。`main` への push・base が `main` 以外の PR・判定できないときは必ず起動する
   - 判定は `check` ジョブ（全イベントで走る）の step が `scripts/ci-changes.sh` を呼んで行い、出力 `macos`（`true` / `false`）を job の `outputs` で渡す。
     `false` を出すのは、`pull_request` で base が `main`、変更の一覧を取れて 1 件以上あり、どれもフックに関わるファイルに当たらないときだけ。
-    それ以外（取得・判定の失敗・0 件を含む）は `true`。フックに関わるファイルのパターンの正は `scripts/ci-changes.sh` の 1 か所で、
+    それ以外（取得・判定の失敗・0 件を含む）は `true`。
+  - 一覧の取り方: `pull_request` の checkout（既定の PR の merge commit）を `fetch-depth: 2` で取り、HEAD が親を 2 つ持つ merge commit であることを確かめてから、
+    `git diff --no-renames -z --name-only HEAD^1 HEAD` で取る（親が 2 つでない・`HEAD^1` が無いときは `true`）。`--no-renames` で移動の旧パスも一覧に入れ、`-z` で
+    引用符付きのパスを作らない。照合は bash の `case` の glob で行い、`*` が `/` を越えることを前提にパターンを書く。API（`pulls/N/files`）は使わない（件数の上限とページングがあるため）
+  - フックに関わるファイルのパターンの正は `scripts/ci-changes.sh` の 1 か所で、
     少なくとも `scripts/**`・`Makefile`・`lefthook.yml`・`.shellcheckrc`・`.editorconfig`・`.editorconfig-checker.json`・`.github/**`・
-    `Cargo.toml`・`Cargo.lock`・`crates/*/Cargo.toml`・`.cargo/**`・`rust-toolchain.toml`・`skills-lock.json` を含める（試験が読むファイル。狭めるのは利用者の承認を待つ）
+    `Cargo.toml`・`Cargo.lock`・`crates/**/Cargo.toml`・`.cargo/**`・`rust-toolchain`・`rust-toolchain.toml`・`skills-lock.json` を含める（試験が読むファイル。狭めるのは利用者の承認を待つ）
+  - 既知の限界: `scripts/ci-changes.sh` と `ci.yml` は PR の版が走るため、判定は PR が書き換えられる（`ci.yml` の既知の限界と同じ型。下の「秘密情報の検査ジョブ」の節の既知の限界）。
+    書き換えるには `scripts/**` か `.github/**` を変える必要があり、そのような PR はレビュー（AGENTS.md の P1 表）で見る。手動マージでは、(b) の例外の条件として main が一覧を別に取り直して確かめる
+  - `main` への push では 2 ジョブが必ず起動するため、PR で skip した変更も、マージ後の main の CI で macOS で試験される（落ちれば「main の赤の通知」）
   - macOS の 2 ジョブは `needs: check` と
     `if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.base_ref != 'main' || needs.check.outputs.macos != 'false') }}` の形に限る
     （`check` の失敗・出力の欠落では起動する。`always()` は `ci-complete` の 1 か所だけ）
@@ -234,7 +241,11 @@ fork PR で実行されない根拠（Fandhe-AI/actions の `latest` タグ = `1
       - (a) `rules/branches/main` に出る repo 単位の ruleset のすべてについて、enforcement が active で、bypass_actors が空の配列 `[]` であること。bypass_actors は、API の応答で `[]` のときだけ条件を満たす。null・キーの欠け（権限で伏せられた可能性を含む）は、確かめられない条件として停止の規則に当てる（2026-11-29。利用者が決めた）
       - (b) required の各 (integration_id, context) について、その App が head に出した最新の check-run が completed で、conclusion が success であること。integration_id が数値で登録されていない context があれば、確かめられない条件として扱う（下の停止の規則に当たる）
         - 例外（2026-11-30。利用者が決めた）: `hook script tests (macos-latest)` と `hook script tests (macOS bash 3.2)` の 2 つだけは、conclusion が skipped でもよい。
-          条件は、同じ head の `ci-complete` の最新の check-run が success であること（`ci-complete` は例外 1 の条件のときだけ 2 つの skipped を許容する）。
+          条件は次のすべて（後続の `ci.yml` の PR のマージまでは未実装で、この例外は使えない）。1 つでも確かめられなければ停止の規則に当てる
+          - 同じ head に GitHub Actions の App が出した `ci-complete` の最新の check-run が success で、skipped の 2 つと同じ check suite（同じ workflow run）に属すること
+          - PR の base が `main` であること
+          - main が `gh api repos/{owner}/{repo}/pulls/<n>/files --paginate` で変更の一覧（移動の旧パス `previous_filename` を含む）を別に取り、件数が PR の `changed_files` と一致し、
+            どれも base（`main`）の `scripts/ci-changes.sh` のパターンに当たらないこと（PR が書き換えた判定に頼らない）
           ほかの context の skipped・neutral、この 2 つの neutral は従来どおり満たさない
       - (c) OPEN で、mergeable が MERGEABLE であること
       - (d) head に対する cursor[bot] のレビューに CHANGES_REQUESTED が 0 であること。件数は問わない。Bugbot は指摘が無いときはレビューを付けず check-run だけを出す（main が #6178〜#6180 で観察した）。「レビュー 1 件以上」を求めない差は、利用者が決めた
@@ -245,7 +256,7 @@ fork PR で実行されない根拠（Fandhe-AI/actions の `latest` タグ = `1
     - 停止の規則（2026-11-28。利用者が決めた）
       - 次のどれかに当たれば、手でマージせず利用者に聞く
         - マージの直前に view の段（base が main・draft でない・OPEN）を確かめ直し、合わない
-        - neutral・skipped の結論がある（成功に数えない。(b) の例外の 2 つの skipped は除く）
+        - neutral・skipped の結論がある（成功に数えない。(b) の例外の条件をすべて満たした 2 つの skipped だけは除く）
         - 確かめられない条件がある（取得の失敗を含む。例: (a)・(h) の bypass_actors が null・キーの欠け）
     - 手順: `gh pr merge <n> --squash --match-head-commit <sha>` で行う。`<sha>` は、元の 3 つと (a)〜(h) をすべて確かめた head の SHA とする。確認の出力を読んでから、別のコマンドでマージする
     - 範囲の外（改めて利用者に聞く）: CI の権限や例外の承認が要る PR（例: ジョブを足すのに `ci-complete` に入れないもの）・ruleset の変更。秘密値の漏れや検出の弱体化に当たる指摘は、上書きせずに直す
@@ -254,7 +265,7 @@ fork PR で実行されない根拠（Fandhe-AI/actions の `latest` タグ = `1
     この節の承認とは別に、組織の ruleset の固定先の例外（「秘密情報の検査ジョブ」の節。`D-2026-11-22-8` の (3)(f)）と、個別の指示による登録がある。登録の記録は、上の `hook script tests (macOS bash 3.2)` の登録と「`deps audit frame` の登録の記録」の 2 件で、過去の登録の記録である。今後の登録の根拠にしないのは main の読みである。登録はどれも利用者のその都度の指示によるもので、指示が無いときは行わない。組織の ruleset の固定先の例外は、「秘密情報の検査ジョブ」の節の条件に従う。対象を固定先の変更だけに限るのは main の読みである（その節の (3)(f) を引く行）。それらは各記録に従う。これらのほかは、この規約を根拠に ruleset を変更せず、利用者の指示を待つ
 - `ci-complete` は `if: always()` で全ジョブの結果を検査する fail-closed のジョブ。success 以外は失敗とし、
   skipped は明示的に許容したものに限る: `pr-title` の push イベント時と、例外 1 の macOS の 2 ジョブ（`test-hooks-macos`・`test-hooks-bash32`）の
-  「`pull_request` かつ base が `main`（`github.base_ref`）かつ `needs.check.outputs.macos == 'false'`」のとき（2026-11-30。イベント名と base は env で渡す）
+  「`pull_request` かつ base が `main`（`github.base_ref`）かつ `needs.check.outputs.macos == 'false'`」のとき（2026-11-30。イベント名と base は env で渡す。後続の `ci.yml` の PR のマージまでは未実装）
 - **例外: `trust-root-secret-scan.yml` は `ci-complete` の `needs` に入れない**（集約の対象の外）。組織の ruleset が固定した commit SHA で要求する workflow は
   `ci.yml` とは別の workflow で、ruleset が直接要求するため、`needs` で束ねられない。置き場所をこの repo にしたのは `D-2026-11-22-4`、仕組みは `D-2026-11-21-19`。
   この例外は利用者が承認した（2026-11-22。承認は人が行う。ACPT-7）。spec への記録は #5985 で追跡する。承認の範囲は、次の (a)・(b) の 2 つの期間に限る
