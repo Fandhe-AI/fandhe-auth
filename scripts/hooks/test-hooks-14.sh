@@ -1,0 +1,212 @@
+#!/usr/bin/env bash
+# scripts/hooks/ のフックスクリプト自体の回帰テストの part 14（TASK-6 10/10・#57）。check-ci-complete.sh を使い捨ての workflow で実際に流す。
+# 入口は test-hooks.sh（`make test-hooks`・CI の test-hooks ジョブ）。bash・awk・sort・comm だけで動く（bash 3.2 互換）。
+# 陽性（合格）・陰性（漏れ・余り・always の欠け・許容の不一致）・検査不能（2）の期待を固定する。期待は緩めない（AUDB-6）。
+set -euo pipefail
+# shellcheck source=./test-hooks-core.sh
+source "$(dirname "${BASH_SOURCE[0]}")/test-hooks-core.sh"
+
+cc="${HOOKS_DIR}/../check-ci-complete.sh"
+cc_dir="${work_dir}/cc"
+mkdir -p "${cc_dir}"
+
+# cc_wf <name> <本文>: fixture を書く
+cc_wf() {
+  printf '%s\n' "$2" > "${cc_dir}/$1.yml"
+}
+
+# cc_expect <ケース名> <期待の終了コード> <fixture 名または絶対パス> [期待する出力の断片]
+cc_expect() {
+  local label="$1" want="$2" target="$3" frag="${4:-}" rc=0 out path
+  case "${target}" in
+    /*) path="${target}" ;;
+    *) path="${cc_dir}/${target}.yml" ;;
+  esac
+  out="$("${HOOK_BASH}" "${cc}" "${path}" 2>&1 < /dev/null)" || rc=$?
+  if [ "${rc}" -eq "${want}" ] && { [ -z "${frag}" ] || [[ "${out}" == *"${frag}"* ]]; }; then
+    pass "ci-needs: ${label}"
+  else
+    fail "ci-needs: ${label}" "want rc=${want} frag='${frag}', got rc=${rc}: ${out}"
+  fi
+}
+
+base_head='name: CI
+on:
+  push:
+jobs:
+  a:
+    runs-on: x
+    steps:
+      - run: echo a
+  b:
+    runs-on: x
+    steps:
+      - run: echo b'
+tail_ok='  ci-complete:
+    if: always()
+    needs:
+      - a
+      - b
+    steps:
+      - run: echo'
+
+cc_wf ok "${base_head}
+${tail_ok}"
+cc_expect "the repository ci.yml passes" 0 "${HOOKS_DIR}/../../.github/workflows/ci.yml" "all covered"
+cc_expect "a minimal list-form workflow passes" 0 ok
+
+cc_wf flow "${base_head}
+  ci-complete:
+    if: \${{ always() }}
+    needs: [a, b]
+    steps:
+      - run: echo"
+cc_expect "flow-form needs passes" 0 flow
+
+cc_wf missing "${base_head}
+  ci-complete:
+    if: always()
+    needs:
+      - a
+    steps:
+      - run: echo"
+cc_expect "a job missing from needs fails and is named" 1 missing "job 'b' is not in ci-complete needs"
+
+cc_wf extra "${base_head}
+  ci-complete:
+    if: always()
+    needs:
+      - a
+      - b
+      - ghost
+    steps:
+      - run: echo"
+cc_expect "a needs entry without a job fails" 1 extra "needs 'ghost' but no such job"
+
+cc_wf dup "${base_head}
+  ci-complete:
+    if: always()
+    needs:
+      - a
+      - b
+      - b
+    steps:
+      - run: echo"
+cc_expect "a duplicated needs entry fails" 1 dup "more than once"
+
+cc_wf noalways "${base_head}
+  ci-complete:
+    needs:
+      - a
+      - b
+    steps:
+      - run: echo"
+cc_expect "a missing always() fails" 1 noalways "always()"
+
+cc_wf condnoallow "${base_head}
+  c:
+    if: github.event_name == 'pull_request'
+    runs-on: x
+    steps:
+      - run: echo c
+  ci-complete:
+    if: always()
+    needs:
+      - a
+      - b
+      - c
+    steps:
+      - run: echo"
+cc_expect "a conditional job without a skipped allowance fails" 1 condnoallow "conditional job 'c'"
+
+cc_wf condok "${base_head}
+  c:
+    if: github.event_name == 'pull_request'
+    runs-on: x
+    steps:
+      - run: echo c
+  ci-complete:
+    if: always()
+    needs:
+      - a
+      - b
+      - c
+    steps:
+      - run: |
+          jq -e 'map(select((.value.result == \"success\" or (.key == \"c\" and .value.result == \"skipped\")) | not))'"
+cc_expect "a conditional job with its allowance passes" 0 condok
+
+cc_wf allowuncond "${base_head}
+  ci-complete:
+    if: always()
+    needs:
+      - a
+      - b
+    steps:
+      - run: |
+          jq -e 'map(select((.value.result == \"success\" or (.key == \"a\" and .value.result == \"skipped\")) | not))'"
+cc_expect "an allowance for an unconditional job fails" 1 allowuncond "allows skipped for 'a'"
+
+cc_wf nocomplete "${base_head}"
+cc_expect "a missing ci-complete fails" 1 nocomplete "ci-complete job is missing"
+
+cc_wf nojobs 'name: CI
+on:
+  push:'
+cc_expect "a workflow without jobs is cannot-inspect" 2 nojobs
+
+cc_expect "a missing file is cannot-inspect" 2 "${cc_dir}/does-not-exist.yml"
+
+cc_wf stepif "name: CI
+jobs:
+  a:
+    runs-on: x
+    steps:
+      - if: always()
+        run: echo a
+  # a comment line
+
+  b: # trailing comment
+    runs-on: x
+    steps:
+      - run: echo b
+  ci-complete:
+    if: always() # keep
+    needs:
+      - a # first
+      # a comment in the list
+      - b
+    steps:
+      - run: echo"
+cc_expect "step-level if, comments and blank lines are handled" 0 stepif
+
+cc_wf badneeds "${base_head}
+  ci-complete:
+    if: always()
+    needs: \${{ fromJSON(x) }}
+    steps:
+      - run: echo"
+cc_expect "an uninterpretable needs form is cannot-inspect" 2 badneeds
+
+cc_wf dupjob "${base_head}
+  a:
+    runs-on: x
+${tail_ok}"
+cc_expect "a duplicated job id is cannot-inspect" 2 dupjob
+
+cc_rc=0
+"${HOOK_BASH}" "${cc}" "${cc_dir}/ok.yml" extra > /dev/null 2>&1 < /dev/null || cc_rc=$?
+if [ "${cc_rc}" -eq 2 ]; then
+  pass "ci-needs: two arguments is a usage error (2)"
+else
+  fail "ci-needs: two arguments is a usage error (2)" "got ${cc_rc}"
+fi
+cc_rc=0
+"${HOOK_BASH}" "${cc}" --off > /dev/null 2>&1 < /dev/null || cc_rc=$?
+if [ "${cc_rc}" -eq 2 ]; then
+  pass "ci-needs: an option-like argument is a usage error (2)"
+else
+  fail "ci-needs: an option-like argument is a usage error (2)" "got ${cc_rc}"
+fi
+
+finish "part 14"

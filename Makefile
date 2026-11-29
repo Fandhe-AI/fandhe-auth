@@ -16,7 +16,7 @@
 
 .DEFAULT_GOAL := help
 
-.PHONY: help doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps no-vendored crypto-scan audit-cfg audit-cfg-nofetch pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial fault-trial ci-timing
+.PHONY: help doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps no-vendored crypto-scan ci-needs audit-cfg audit-cfg-nofetch pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial fault-trial ci-timing
 
 help: ## このヘルプを表示する（Make 非依存の一覧: scripts/help.sh）
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## /{printf "  \033[36mmake %-11s\033[0m %s\n", $$1, $$2}' $(firstword $(MAKEFILE_LIST))
@@ -27,7 +27,7 @@ doctor: ## 開発環境を診断する（読み取りのみ・何も導入しな
 setup: ## Git hooks を有効化し .env を雛形から作成する（再実行可）。直接: scripts/setup.sh
 	@scripts/setup.sh
 
-check: ## editorconfig-checker + shellcheck + 暗号の自作の走査（crypto-scan。ソースは変更しない）。直接: scripts/check.sh
+check: ## editorconfig-checker + shellcheck + 暗号の自作の走査（crypto-scan）+ ci-complete の needs の検査（ci-needs。ソースは変更しない）。直接: scripts/check.sh
 	@scripts/check.sh
 
 test-hooks: ## scripts/hooks/ のフックスクリプト自体の回帰テスト（bash + git が基本。part 12 の lib-deps だけ cargo、part 13 の ci-timing だけ jq が要り、無ければローカルは SKIP、CI では失敗）。直接: scripts/hooks/test-hooks.sh
@@ -77,6 +77,10 @@ audit-cfg-nofetch: ## audit-cfg の取得なしの段（cargo-audit --no-fetch �
 # crypto-scan は暫定の名前（人が確定する）。check からも呼ばれる（TASK-715 4/4）。LIB-21・DPOL-4・DPOL-47・TASK-715 (3/4)。
 crypto-scan: ## 自作の暗号処理の走査（合否は本番メンバーの C1〜C5。試験専用 crate と N1・N2 は参考の警告。発見的で人のレビューの代わりにならない。make check からも呼ばれる。検査のみ）。直接: scripts/check-crypto-primitives.sh
 	@scripts/check-crypto-primitives.sh
+
+# ci-needs は暫定の名前（人が確定する）。check からも呼ばれる（TASK-6 10/10）。
+ci-needs: ## ci-complete の needs と ci.yml の全ジョブの一致・if: always()・skipped の許容の対の検査（make check からも呼ばれる。検査のみ）。直接: scripts/check-ci-complete.sh
+	@scripts/check-ci-complete.sh
 
 # pg-check は暫定の名前（人が確定する）。起動・停止の make ターゲットは置かない
 # （make の子プロセスは生成したパスワードを呼び出し元のシェルへ export できず、保存へ流れるため。SECR-6）。

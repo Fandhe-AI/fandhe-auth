@@ -1,0 +1,65 @@
+# TASK-6 必須チェックの集約と実機での確認の記録
+
+`TASK-6`（10/10。Issue #57）の成果物。`ci.yml` の集約ジョブ `ci-complete` が全ジョブを束ねていることの機械の検査と、
+実際の PR で全ジョブの結果が見えたことの観察を残す。
+
+この文書は実行したコマンドと出力の事実だけを書く。判定は人が行う（`ACPT-7`）。AI の確認は安全の確定ではない（`CG-2`）。
+spec の本文は写さない。ワークフロー（`.github/workflows/`）・ruleset・必須チェックの登録は変えていない。
+読み取りは 2026-11-29（AI による。人の判定ではない）。
+
+## 1. 集約の構成
+
+`ci.yml` のジョブ ID と、`ci-complete` の `needs`（集約の位置づけは `D-2026-11-21-18`）。
+
+| ジョブ ID | check 名 | `ci-complete` の `needs` | skipped の許容 |
+| --- | --- | --- | --- |
+| `check` | `make check (editorconfig-checker + shellcheck)` | 入っている | なし |
+| `test-hooks` | `hook script tests (ubuntu-latest)`・`(macos-latest)` | 入っている | なし |
+| `test-hooks-bash32` | `hook script tests (macOS bash 3.2)` | 入っている | なし |
+| `build-test` | `make build + make test` | 入っている | なし |
+| `lint` | `make lint (rustfmt + clippy + crate-deps)` | 入っている | なし |
+| `it-db-ci` | `make it-db-ci (DB integration frame)` | 入っている | なし |
+| `secret-scan` | `secret scan (tracked files)` | 入っている | なし |
+| `deps-audit` | `deps audit frame (tool install only; checks wired in TASK-680)` | 入っている | なし |
+| `pr-title` | `PR title (Conventional Commits)` | 入っている | push のときだけ許容（ジョブ単位の `if:` と対） |
+
+これまで `needs` の網羅は規約で人が見張っていた。`scripts/check-ci-complete.sh`（`make ci-needs`。`make check` からも呼ばれる）で、
+`needs` と全ジョブの一致・`if: always()`・skipped の許容と `if:` の対を機械で検査する。回帰テストは `scripts/hooks/test-hooks-14.sh`。
+
+- `scripts/check-ci-complete.sh` を実行: `ci-complete needs: 9 jobs, all covered`（終了コード 0）
+
+## 2. required の登録との照合
+
+`gh api repos/Fandhe-AI/fandhe-auth/rules/branches/main`（GET のみ）で読んだ required status checks は 15 件。
+
+- `ci.yml` 由来の 11 件（`ci-complete` と `hook script tests` 3 件を含む）は、上の表の check 名と一致した
+  （`ci-complete` を含む。`ci.yml` の check 名で required に無いもの・required にあって `ci.yml` に無いもの〔`codex / *`・`Cursor Bugbot` を除く〕は 0 件）
+- `ci.yml` の外: `codex / preflight`・`codex / review`・`codex / post_feedback`（`ai-review.yml`）と `Cursor Bugbot`（別の App）の 4 件
+- `workflows` 規則の `trust-root-secret-scan.yml`（`trusted secret scan (tracked files)`）は status checks の一覧には出ず、
+  `ci-complete` の外の例外（`.claude/rules/github-actions.md` の「必須チェックと集約ジョブ」の節）
+- ruleset の ID・App の数値 ID はここに書かない
+
+## 3. 実機の観察
+
+`gh pr checks 6191`（マージ済みの PR）で、PR 上に次の 16 件が出て、すべて `SUCCESS` だった:
+`ci.yml` の 11 チェック（`ci-complete` を含む。`hook script tests` が 3 件）・`codex / preflight`・`codex / review`・`codex / post_feedback`・`Cursor Bugbot`・`trusted secret scan (tracked files)`。
+required の 15 件はこの 16 件に含まれる。
+
+fail-closed の観察: 失敗した `CI` の実行（run 45935592726。`pull_request`）の jobs API の結果は、
+`hook script tests (macos-latest)` が `failure`、他の 8 ジョブは `success`、`ci-complete` が `failure` だった。
+個別のジョブの失敗に伴って集約が失敗したことが実機で見えている（故意に失敗させた PR は作っていない）。
+
+本 PR 自身の結果は、この文書を書いた後に CI が走るため入れない。PR 本文の Test plan に書く。
+
+## 4. actionlint
+
+`actionlint --version`: `1.7.12`。worktree のルートで `actionlint` を実行し、指摘 0 件・終了コード 0。
+`actionlint` は CI のジョブには入っていない。
+
+## 5. 残り（判定しないこと）
+
+- required の登録（`ruleset`）と `ci.yml` の check 名の機械照合は CI に入れていない（`gh` の認証とネットワークが要る）
+- `actionlint` を CI のジョブにすることは、ジョブの追加と required の登録を伴うため、利用者の指示を待つ
+- `ci.yml` の冒頭コメントへの検査の参照の追記は、ワークフローの編集になるため行っていない
+- `trust-root-secret-scan.yml` の固定の状態の確認は、組織の権限が要るため行っていない
+- 判定: （空欄。人が記入する）
