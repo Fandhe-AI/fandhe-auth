@@ -402,10 +402,18 @@ git ls-files -z --cached --others --exclude-standard -- crates/ >"${LIST}" || {
 
 # 定義のファイルは H0 で指紋を照合する（H1・H2 の対象からは外すが、除外ではなく固定）。
 check_h0 "${OUT}" "${DEF_FILE}"
-has_match -x -F -z -- "${DEF_FILE}" "${LIST}" || {
+# NUL 区切りの一覧を read -d '' で読み、完全一致で所属を判定する（BSD grep は -z 非対応で可搬でない）。
+def_found=0
+while IFS= read -r -d '' p; do
+  if [ "${p}" = "${DEF_FILE}" ]; then
+    def_found=1
+    break
+  fi
+done <"${LIST}"
+if [ "${def_found}" -ne 1 ]; then
   log "error: definition file is not in the scan list; cannot inspect"
   exit 2
-}
+fi
 
 prod_n=0
 test_n=0
