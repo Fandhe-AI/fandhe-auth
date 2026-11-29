@@ -8,6 +8,7 @@
 #
 # 検査（ci.yml の jobs と ci-complete だけを見る）:
 #   (a) ci-complete 以外の全ジョブの集合 == ci-complete の needs の集合（漏れ・余り・重複）
+#       jq の入力は `echo "${VAR}" | jq ...`（VAR は env の toJSON(needs)）、閉じ引用符の後は空か `> /dev/null` だけ。`|| true`・`&`・`echo '{}'` 等は 2
 #   (b) ci-complete のジョブ単位の if が always()（失敗したジョブがあっても集約が走るため）
 #   (c) skipped の許容の対: ci-complete の判定式の `.key == "<id>" and .value.result == "skipped"`（シェルの引用符の外の jq コマンドの最初の単一引用符の引数の中だけ。引数全体が `to_entries | map(select((.value.result == "success" or (許容)...) | not)) | length == 0` の形に完全一致するときだけ認め、否定・別の式は 2。echo 等の文字列・コメントは数えない）。この形の集約が無ければ違反の id の集合 == ジョブ単位の if を持つジョブの集合
 #       （条件付きジョブの許容の書き忘れ＝常に赤、条件の無いジョブの許容＝skipped の素通し、の両方を検出する）
@@ -67,14 +68,14 @@ parsed="$(awk '
   # jq が無ければ ""、引用符が閉じない等で解釈できなければ "\001"。コマンド位置は行頭・先頭の `run:`・`-` の後と、引用符の外の | ; & の後。
   # jq の引数の列（フィルタの前）は大域の jq_pre に入れる。引用符が行をまたいで開いたままなら "\002"（複数行の引用は検査不能）。
   function find_filter(s,    i, n, c, sq, dq, cmd, state, start, jqend) {
-    jq_pre = ""
+    jq_pre = ""; jq_head = ""; jq_post = ""
     sub(/^[ \t]*(-[ \t]+)?(run:[ \t]*([|>][-+0-9]*[ \t]*)?)?/, "", s)
     n = length(s); sq = 0; dq = 0; cmd = 1; state = 0
     for (i = 1; i <= n; i++) {
       c = substr(s, i, 1)
       if (state == 1) {
         # jq の引数を読み、引用符の外で最初に現れる単一引用符を引数の始まりとする。
-        if (sq) { if (c == "\047") { jq_pre = substr(s, jqend + 1, start - jqend - 2); return substr(s, start, i - start) } continue }
+        if (sq) { if (c == "\047") { jq_pre = substr(s, jqend + 1, start - jqend - 2); jq_post = substr(s, i + 1); return substr(s, start, i - start) } continue }
         if (dq) { if (c == "\\") i++; else if (c == "\"") dq = 0; continue }
         if (c == "\\") { i++; continue }
         if (c == "\"") { dq = 1; continue }
@@ -88,7 +89,7 @@ parsed="$(awk '
       if (c == "\"") { dq = 1; cmd = 0; continue }
       if (c == "|" || c == ";" || c == "&") { cmd = 1; continue }
       if (c == " " || c == "\t") continue
-      if (cmd && substr(s, i, 3) ~ /^jq[ \t]/) { state = 1; i += 2; jqend = i; cmd = 0; continue }
+      if (cmd && substr(s, i, 3) ~ /^jq[ \t]/) { state = 1; jq_head = substr(s, 1, i - 1); i += 2; jqend = i; cmd = 0; continue }
       cmd = 0
     }
     if (state == 1) return "\001"
@@ -192,6 +193,9 @@ parsed="$(awk '
       cv = substr(t, RLENGTH + 1); sub(/[ \t]*#.*$/, "", cv); cv = trim(cv)
       if (cv !~ /^(\$\{\{[ \t]*)?always\(\)[ \t]*(\}\})?$/) { print "E step-level if in ci-complete"; fail = 1; exit }
     }
+    if (!rtext && t ~ /^[A-Za-z_][A-Za-z0-9_]*:[ \t]*[$][{][{][ \t]*toJSON[(]needs[)][ \t]*[}][}][ \t]*$/) {
+      vn = t; sub(/:.*$/, "", vn); print "V " vn
+    }
     if (!rtext) {
       if (line ~ /\.key[ \t]*==/ || line ~ /skipped/) { print "E skipped allowance outside run"; fail = 1; exit }
       next
@@ -211,6 +215,11 @@ parsed="$(awk '
         tok = substr(rest, RSTART, RLENGTH); sub(/^ or [(]\.key == "/, "", tok); sub(/".*$/, "", tok)
         print "A " tok; np++; rest = substr(rest, RSTART + RLENGTH)
       }
+      # jq の入力と、閉じ引用符より後の構文を検証する（失敗を無視・変換し得る形、入力の差し替えは検査不能）。
+      # 入力は `echo "${VAR}" | jq ...` の形だけ（VAR は toJSON(needs) を入れた env。照合はシェル側）。
+      # 引数の列は安全な文字だけ、後ろは空か `> /dev/null` だけ（`|| true`・`&`・`;`・パイプ・`!` 等は不可）。
+      if (jq_head !~ /^echo "[$][{][A-Za-z_][A-Za-z0-9_]*[}]" [|] $/ || jq_pre !~ /^[ A-Za-z0-9_"${}.-]*$/ || jq_post !~ /^([ \t]*>[ \t]*\/dev\/null)?[ \t]*$/) { print "E unverifiable jq invocation"; fail = 1; exit }
+      vn = jq_head; sub(/^echo "[$][{]/, "", vn); sub(/[}]".*$/, "", vn); print "I " vn
       if (has_exit_status(jq_pre)) print "F"; else print "G"
     }
     if (nk != np || ns != np) { print "E unrecognised skipped allowance expression"; fail = 1; exit }
@@ -266,6 +275,12 @@ if printf '%s\n' "${parsed}" | grep -qx 'G'; then
 elif ! printf '%s\n' "${parsed}" | grep -qx 'F'; then
   bad "ci-complete has no recognised aggregation (a jq filter rejecting every result but success)"
 fi
+# jq の入力の変数は toJSON(needs) を入れた env でなければならない（空の入力は集約式が true になる）。
+for v in $(pick I | sort -u); do
+  if ! printf '%s\n' "${parsed}" | grep -qx "V ${v}"; then
+    bad "ci-complete's jq input '${v}' is not an env of toJSON(needs)"
+  fi
+done
 for j in $(comm -23 <(printf '%s\n' "${cond}") <(printf '%s\n' "${allow}")); do
   bad "conditional job '${j}' has no skipped allowance in ci-complete"
 done

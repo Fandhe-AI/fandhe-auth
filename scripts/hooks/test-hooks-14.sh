@@ -12,6 +12,14 @@ mkdir -p "${cc_dir}"
 
 # cc_wf <name> <本文>: fixture を書く
 cc_wf() {
+  # 既存の fixture は jq を素で書いているため、集約ジョブに toJSON(needs) の env を足し、行頭の jq の前に入力の受け渡しを足す。
+  printf '%s\n' "$2" | awk '
+    /^  ci-complete:$/ { print; print "    env:"; print "      RESULTS: ${{ toJSON(needs) }}"; next }
+    match($0, /^ *(- )?(run: )?jq /) { print substr($0, 1, RLENGTH - 3) "echo \"${RESULTS}\" | jq " substr($0, RLENGTH + 1); next }
+    { print }' > "${cc_dir}/$1.yml"
+}
+# 変換なしで書く（入力・後続構文の負例用）
+cc_wf_raw() {
   printf '%s\n' "$2" > "${cc_dir}/$1.yml"
 }
 
@@ -263,7 +271,8 @@ cc_wf allowafter "${cond_head}
           jq -e 'to_entries | map(select((.value.result == \"success\") | not)) | length == 0' ; echo '${allow_pair}'"
 cc_expect "an allowance outside the jq filter is cannot-inspect" 2 allowafter "cannot interpret"
 
-cc_wf indent4 'name: CI
+# shellcheck disable=SC2016 # fixture に ${{ }} を書くため（単一引用符の中で展開しない）
+cc_wf_raw indent4 'name: CI
 jobs:
     a:
         runs-on: x
@@ -276,12 +285,14 @@ jobs:
           - run: echo c
     ci-complete:
         if: always()
+        env:
+          RESULTS: ${{ toJSON(needs) }}
         needs:
           - a
           - c
         steps:
           - run: |
-              jq -e '"'"'to_entries | map(select((.value.result == "success" or (.key == "c" and .value.result == "skipped")) | not)) | length == 0'"'"''
+              echo "${RESULTS}" | jq -e '"'"'to_entries | map(select((.value.result == "success" or (.key == "c" and .value.result == "skipped")) | not)) | length == 0'"'"''
 cc_expect "a 4-space job indent with an allowance passes" 0 indent4
 
 cc_wf indent4noallow 'name: CI
@@ -304,7 +315,7 @@ jobs:
           - run: echo'
 cc_expect "a conditional job at a non-default indent without an allowance fails" 1 indent4noallow "conditional job 'c'"
 
-cc_wf indent2x6 'name: CI
+cc_wf_raw indent2x6 'name: CI
 jobs:
   a:
       runs-on: x
@@ -542,6 +553,47 @@ cc_wf multiline "${cc_step_head}
           \"
           true"
 cc_expect "a jq inside a multi-line quoted string is cannot-inspect" 2 multiline "cannot interpret"
+
+# jq の失敗の無視・入力の差し替えは検査不能（2）。入力の変数が toJSON(needs) でなければ違反（1）。
+cc_raw_head="${base_head}
+  ci-complete:
+    if: always()
+    env:
+      RESULTS: \${{ toJSON(needs) }}
+    needs:
+      - a
+      - b
+    steps:"
+cc_raw_f="'to_entries | map(select((.value.result == \"success\") | not)) | length == 0'"
+cc_wf_raw rawok "${cc_raw_head}
+      - run: echo \"\${RESULTS}\" | jq -e ${cc_raw_f} > /dev/null"
+cc_expect "echo-pipe form with > /dev/null passes" 0 rawok "all covered"
+cc_wf_raw ortrue "${cc_raw_head}
+      - run: echo \"\${RESULTS}\" | jq -e ${cc_raw_f} || true"
+cc_expect "jq followed by || true is cannot-inspect" 2 ortrue "cannot interpret"
+cc_wf_raw bg "${cc_raw_head}
+      - run: echo \"\${RESULTS}\" | jq -e ${cc_raw_f} &"
+cc_expect "jq followed by & is cannot-inspect" 2 bg "cannot interpret"
+cc_wf_raw semi "${cc_raw_head}
+      - run: echo \"\${RESULTS}\" | jq -e ${cc_raw_f} ; true"
+cc_expect "jq followed by ; is cannot-inspect" 2 semi "cannot interpret"
+cc_wf_raw emptyin "${cc_raw_head}
+      - run: echo '{}' | jq -e ${cc_raw_f}"
+cc_expect "echo '{}' as the jq input is cannot-inspect" 2 emptyin "cannot interpret"
+cc_wf_raw noinput "${cc_raw_head}
+      - run: jq -e ${cc_raw_f}"
+cc_expect "a jq without the echo input is cannot-inspect" 2 noinput "cannot interpret"
+cc_wf_raw badenv "${base_head}
+  ci-complete:
+    if: always()
+    env:
+      RESULTS: '{}'
+    needs:
+      - a
+      - b
+    steps:
+      - run: echo \"\${RESULTS}\" | jq -e ${cc_raw_f}"
+cc_expect "an input variable that is not toJSON(needs) fails" 1 badenv "is not an env of toJSON(needs)"
 
 cc_rc=0
 "${HOOK_BASH}" "${cc}" "${cc_dir}/ok.yml" extra > /dev/null 2>&1 < /dev/null || cc_rc=$?
