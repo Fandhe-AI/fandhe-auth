@@ -238,6 +238,92 @@ cc_wf allowall "${cond_head}
           jq -e 'map(select((.value.result == \"success\" or .value.result == \"skipped\") | not))'"
 cc_expect "a skipped allowance for all jobs is cannot-inspect" 2 allowall "cannot interpret"
 
+cc_wf allowecho "${cond_head}
+  ci-complete:
+    if: always()
+    needs:
+      - a
+      - b
+      - c
+    steps:
+      - run: |
+          echo '${allow_pair}'
+          jq -e 'map(select(.value.result == \"success\" | not))'"
+cc_expect "an allowance only inside echo is cannot-inspect" 2 allowecho "cannot interpret"
+
+cc_wf allowafter "${cond_head}
+  ci-complete:
+    if: always()
+    needs:
+      - a
+      - b
+      - c
+    steps:
+      - run: |
+          jq -e 'map(select(.value.result == \"success\" | not))' ; echo '${allow_pair}'"
+cc_expect "an allowance outside the jq filter is cannot-inspect" 2 allowafter "cannot interpret"
+
+cc_wf indent4 'name: CI
+jobs:
+    a:
+        runs-on: x
+        steps:
+          - run: echo a
+    c:
+        if: github.event_name == '"'pull_request'"'
+        runs-on: x
+        steps:
+          - run: echo c
+    ci-complete:
+        if: always()
+        needs:
+          - a
+          - c
+        steps:
+          - run: |
+              jq -e '"'"'map(select((.value.result == "success" or (.key == "c" and .value.result == "skipped")) | not))'"'"''
+cc_expect "a 4-space job indent with an allowance passes" 0 indent4
+
+cc_wf indent4noallow 'name: CI
+jobs:
+    a:
+        runs-on: x
+        steps:
+          - run: echo a
+    c:
+        if: github.event_name == '"'pull_request'"'
+        runs-on: x
+        steps:
+          - run: echo c
+    ci-complete:
+        if: always()
+        needs:
+          - a
+          - c
+        steps:
+          - run: echo'
+cc_expect "a conditional job at a non-default indent without an allowance fails" 1 indent4noallow "conditional job 'c'"
+
+cc_wf indent2x6 'name: CI
+jobs:
+  a:
+      runs-on: x
+      steps:
+        - run: echo a
+  c:
+      if: github.event_name == '"'pull_request'"'
+      runs-on: x
+      steps:
+        - run: echo c
+  ci-complete:
+      if: always()
+      needs:
+        - a
+        - c
+      steps:
+        - run: echo'
+cc_expect "2-space job ids with 6-space properties still see the job-level if" 1 indent2x6 "conditional job 'c'"
+
 cc_rc=0
 "${HOOK_BASH}" "${cc}" "${cc_dir}/ok.yml" extra > /dev/null 2>&1 < /dev/null || cc_rc=$?
 if [ "${cc_rc}" -eq 2 ]; then
