@@ -1148,25 +1148,79 @@ cc_bt() { # <ID> <ケース名> <期待> <断片> <steps の本文（6 空白の
 $5" cc_make "$1" "${cc_ids_ok} build-test"
   cc_expect "$2" "$3" "$1" "$4"
 }
-cc_bt if_ok1 "the accepted cache-save step if in build-test passes" 0 "all covered" "      - name: Save cargo cache
+# if を許す step は、name・式に加えて中身（run・uses・with の値まで）も正規形と完全一致で照合する（今の ci.yml の 2 種類だけ）。
+cc_save="      - name: Save cargo cache
         if: ${cc_if}
-        run: echo s
-      - name: Remove target/tmp before cache save
+        uses: actions/cache/save@${cc_sha2}
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: \${{ steps.cache.outputs.cache-primary-key }}"
+cc_rm="      - name: Remove target/tmp before cache save
         if: ${cc_if}
-        run: echo r"
+        run: rm -rf target/tmp"
+cc_bt if_ok1 "the accepted cache-save and remove steps in build-test pass" 0 "all covered" "${cc_save}
+${cc_rm}"
 cc_bt if_ok2 "an if before the name of an accepted step passes" 0 "all covered" "      - if: ${cc_if}
-        name: Save cargo cache
-        run: echo s"
-cc_bt if_ok3 "a comment line between the keys of an accepted step passes" 0 "all covered" "      - name: Save cargo cache
+        name: Remove target/tmp before cache save
+        run: rm -rf target/tmp"
+cc_bt if_ok3 "a comment line between the keys of an accepted step passes" 0 "all covered" "      - name: Remove target/tmp before cache save
         # a comment line between keys
         if: ${cc_if}
-        run: echo s"
-cc_bt if_x1 "an accepted pair used twice in one job is cannot-inspect" 2 "not in the accepted list" "      - name: Save cargo cache
+        run: rm -rf target/tmp"
+cc_bt if_ok4 "the accepted save step with its keys in another order passes" 0 "all covered" "      - uses: actions/cache/save@${cc_sha2}
+        with:
+          key: \${{ steps.cache.outputs.cache-primary-key }}
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+        name: Save cargo cache
+        if: ${cc_if}"
+# 署名（step の中身）の陰性。断片は固定する。
+cc_sg="not in the accepted list"
+cc_bt sg_1 "a make test step with an accepted name and if is cannot-inspect (the step content is not accepted)" 2 "${cc_sg}" "      - name: Save cargo cache
         if: ${cc_if}
-        run: echo s
-      - name: Save cargo cache
+        run: make test"
+cc_bt sg_2 "the remove step with another run is cannot-inspect" 2 "${cc_sg}" "      - name: Remove target/tmp before cache save
         if: ${cc_if}
-        run: echo s"
+        run: rm -rf target/tmp2"
+cc_bt sg_3 "the remove step with a block scalar run is cannot-inspect" 2 "${cc_sg}" "      - name: Remove target/tmp before cache save
+        if: ${cc_if}
+        run: |
+          rm -rf target/tmp"
+cc_bt sg_4 "the remove step with an extra env is cannot-inspect" 2 "${cc_sg}" "      - name: Remove target/tmp before cache save
+        if: ${cc_if}
+        env:
+          WORKSPACE: x
+        run: rm -rf target/tmp"
+cc_bt sg_5 "the save step with an added run is cannot-inspect" 2 "${cc_sg}" "${cc_save}
+        run: echo x"
+cc_bt sg_6 "the save step with uses changed to cache/restore is cannot-inspect" 2 "${cc_sg}" "$(printf '%s\n' "${cc_save}" | sed 's|actions/cache/save@|actions/cache/restore@|')"
+cc_bt sg_7 "the save step with another key value is cannot-inspect" 2 "${cc_sg}" "$(printf '%s\n' "${cc_save}" | sed 's|cache-primary-key|other-key|')"
+cc_bt sg_8 "the save step with an extra path line is cannot-inspect" 2 "${cc_sg}" "$(printf '%s\n' "${cc_save}" | sed 's|^            target/$|            target/\
+            ../x/|')"
+cc_bt sg_9 "the save step with an added with input is cannot-inspect" 2 "${cc_sg}" "$(printf '%s\n' "${cc_save}")
+          restore-keys: x"
+cc_bt sg_10 "the save step with an id is cannot-inspect" 2 "${cc_sg}" "${cc_save}
+        id: x"
+cc_bt sg_11 "the save step with an env is cannot-inspect" 2 "${cc_sg}" "${cc_save}
+        env:
+          WORKSPACE: x"
+cc_bt sg_12 "an accepted if on a step with a run in place of uses and with is cannot-inspect" 2 "${cc_sg}" "      - name: Save cargo cache
+        if: ${cc_if}
+        run: rm -rf target/tmp"
+cc_bt sg_14 "the remove step with two run keys is cannot-inspect" 2 "duplicate step key" "      - name: Remove target/tmp before cache save
+        if: ${cc_if}
+        run: make test
+        run: rm -rf target/tmp"
+cc_bt sg_13 "the save step with a path block with a caret line is cannot-inspect" 2 "unsupported step with" "$(printf '%s\n' "${cc_save}" | sed 's|^            target/$|            ta^rget/|')"
+cc_bt if_x1 "an accepted pair used twice in one job is cannot-inspect" 2 "not in the accepted list" "${cc_save}
+${cc_save}"
 cc_bt if_x2 "an accepted name with a one-character-different expression is cannot-inspect" 2 "not in the accepted list" "      - name: Save cargo cache
         if: ${cc_if_f}
         run: echo s"

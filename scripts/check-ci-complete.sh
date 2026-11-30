@@ -34,6 +34,8 @@
 #   (d) ci-complete 以外の全ジョブの steps を読み、ステップ単位の continue-on-error・shell・defaults は値によらず検査不能（2）にする。
 #       ジョブ単位の defaults も 2（最上位の defaults は最上位のキーの許可リストで 2）。ステップの `if:` は（ジョブ ID・step の name・式）の組の完全一致の
 #       許可リスト（allow_if。今は cache の保存の 2 step だけ）にあるものだけを認め、他は 2。許可リストの組は 1 回ずつしか使えない。
+#       if を許す step は、name・式に加えて step の中身（run・uses・with の入力と値〔path のブロックスカラーの本文を含む〕）も正規形（署名）と完全一致で照合する
+#       （Remove は `run: rm -rf target/tmp` だけ、Save は uses と with の path・key だけ。env・id・追加のキー・ブロックスカラーの run・値の 1 文字の違いは 2。name と if だけを合わせて中身を差し替える形を防ぐ）。
 #       steps のキーは素の `steps:`（値なし）だけを認め、引用符付き・大文字小文字違い・フロー形式・別名・コロン前の空白は 2（steps ごと走査から隠れるため）。
 #       steps の項目とステップのキーの列は、check と同じく素の `key:` の形だけを認める許可リスト方式（引用符付きのキー・フロー形式・別名・アンカー・`<<` 等は 2）。
 #       キーは大文字小文字を区別しない。name・if の値の後に深い行（継続行・ブロックスカラー）が続く形は、式を継ぎ足せるため 2。
@@ -78,7 +80,7 @@
 # 残る限界（check の `outputs.macos`）: `outputs:` のブロックと `id: changes` のステップは正規形と照合する（下の (c)）が、
 # `scripts/ci-changes.sh` そのものは PR の版が走る（PR で中身を書き換えると出力を変えられる）。
 # check のジョブの他のキー・他のステップ（checkout 等）の中身は照合しない（continue-on-error・shell・defaults・working-directory・if の有無、env のキー名、uses の許可リスト、with の（action 名:入力キー）、step のキー名の許可リスト、タブは上の (d) で見る）。
-# 見ない中身: `run` の中身は見ない（#5985 のレビューが見る）。`id` の中身は、check の `changes` の canon で固定している。allow_if の式が参照する `id`（`cache`）は固定していない（影響は push 時の cache の保存の可否だけ）。
+# 見ない中身: `run` の中身は、allow_if の 2 step（署名で完全一致）を除いて見ない（#5985 のレビューが見る）。`id` の中身は、check の `changes` の canon で固定している。allow_if の式が参照する `id`（`cache`）は固定していない（影響は push 時の cache の保存の可否だけ）。
 # `with` の値と、checkout の `persist-credentials: false`（規約が求める値）も照合しない（キー名と組だけを見る。値の書き換えは run の中身と同じ類）。
 # 版を固定したラベル（`.` を含む。例: ubuntu-24.04）へ移すときは、runs-on の値の形の検査（^[a-z0-9-]+$）も見直す（今は 2 になる）。
 # 安全側の誤検出（steps の読みは 2 に倒れる）: (a) `run: |` の本文にタブがあっても 2 になる（steps の中のタブはブロックスカラーの中身も区別しない）。
@@ -236,8 +238,16 @@ parsed="$(awk '
     if (gifn > 0) {
       if (gifn > 1) bad("duplicate step-level if")
       if (gnamen != 1 || gname == "" || gif == "") bad("step-level if without a plain name or value")
-      print "F " cur "\t" gname "\t" gif
+      # step の中身の署名: キーを固定の順に並べた「キー=値」と、with の入力を固定の順に並べた「w.キー=値」（値はブロックスカラーの本文を含む）。
+      # 許可リストはこの署名まで完全一致で照合する（name と if だけを許可済みの組に合わせて中身を差し替える形を 2 にするため）。
+      sg = ""
+      kn = split("name if run uses with env id", ka, " ")
+      for (ki = 1; ki <= kn; ki++) if (ka[ki] in gsv) sg = sg ka[ki] "=" gsv[ka[ki]] ";"
+      wn2 = split("path key restore-keys fetch-depth persist-credentials", wk2, " ")
+      for (wi2 = 1; wi2 <= wn2; wi2++) if (wk2[wi2] in gwv) sg = sg "w." wk2[wi2] "=" gwv[wk2[wi2]] ";"
+      print "F " cur "\t" gname "\t" gif "\t" sg
     }
+    split("", gsv); split("", gwv); gwlast = ""
     if (gwkeys != "") {
       wn = split(gwkeys, wa, " ")
       for (wi = 1; wi <= wn; wi++) if (wa[wi] != "" && index(with_ok, " " guses ":" wa[wi] " ") == 0) bad("step with input is not in the accepted list")
@@ -262,7 +272,7 @@ parsed="$(awk '
     topperm = 0
     with_ok = " actions/checkout:persist-credentials actions/checkout:fetch-depth actions/cache/restore:path actions/cache/restore:key actions/cache/restore:restore-keys actions/cache/save:path actions/cache/save:key "
     genv = 0; genvind = 0; genvseen = ""
-    gwith = 0; gwind = 0; gwseen = ""; gwblk = 0; gwkeys = ""; gwithn = 0; guses = ""; gusen = 0
+    gwith = 0; gwind = 0; gwseen = ""; gwblk = 0; gwkeys = ""; gwithn = 0; guses = ""; gusen = 0; gwlast = ""
     gin = 0; gsind = 0; gkcol = 0; gname = ""; gnamen = 0; gif = ""; gifn = 0; gpend = 0
     SENT = "\001"; blk = 0; blkcol = 0
     shallow = 0; injobs = 0; seen_jobs = 0; ji = 0; pi = 0; cur = ""; incc = 0; inneeds = 0; inrun = 0; rind = 0; ncount = 0
@@ -438,6 +448,8 @@ parsed="$(awk '
       if (ind < gwind) bad("unsupported step with")
       if (ind > gwind) {
         if (!gwblk) bad("unsupported step with")
+        if (index($0, "^") > 0) bad("unsupported step with")
+        gwv[gwlast] = gwv[gwlast] "^" t
         next
       }
       if (stext !~ /^[A-Za-z0-9_-]+:([ \t]|$)/) bad("unsupported step with")
@@ -445,6 +457,7 @@ parsed="$(awk '
       if (index(gwseen, " " wk " ") > 0) bad("duplicate step with input")
       gwseen = gwseen " " wk " "; gwkeys = gwkeys " " wk
       wv = trim(substr(stext, length(wk) + 2)); gwblk = (wv ~ /^[|>]/) ? 1 : 0
+      gwv[wk] = wv; gwlast = wk
       next
     }
     if (gpend && ind > gkcol) bad("continuation line after a step name or if")
@@ -467,6 +480,9 @@ parsed="$(awk '
       # working-directory は、ディレクトリの Makefile 等で run の中身に触れずに step を 0 で終わらせられる（`uses: ./…` と同じ類）ため 2。
       if (gk == "working-directory") bad("step-level working-directory")
       if (index(step_ok, " " gk " ") == 0) bad("unsupported step key")
+      # if・uses・with・id の重複は下の個別の検査で 2 にする（文言を保つ）。他のキーの重複はここで 2。
+      if ((gk in gsv) && gk != "if" && gk != "uses" && gk != "with" && gk != "id") bad("duplicate step key")
+      gsv[gk] = gv
       if (gk == "env") {
         if (gv != "") bad("unsupported step env")
         genv = 1
@@ -661,10 +677,15 @@ fi
 # 注: 許可した式は always()・failure()・cancelled() などの状態の関数を含まない（失敗した step の後でも走る形にならない）。足すときはこれを確かめる。
 # 区切りは TAB（awk の出力と同じ）。ステップ単位の continue-on-error・shell・defaults は値によらず awk 側で 2 にしている。
 cache_if="github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'"
+# step の中身も正規形（署名）と完全一致で照合する（awk の gflush の署名と同じ形）。Remove は run だけ、Save は uses と with（path・key の値まで）だけを持つ。
+# run・uses・with のどれかが違う・足されている（env・id・shell・追加の with の入力等）・run がブロックスカラーの形は 2。
+cache_path="|^~/.cargo/registry/index/^~/.cargo/registry/cache/^~/.cargo/git/db/^target/"
+sig_rm="name=Remove target/tmp before cache save;if=${cache_if};run=rm -rf target/tmp;"
+sig_save="name=Save cargo cache;if=${cache_if};uses=actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9;with=;w.path=${cache_path};w.key=\${{ steps.cache.outputs.cache-primary-key }};"
 allow_if="$(
   for j in build-test lint it-db-ci; do
-    printf '%s\t%s\t%s\n' "${j}" "Remove target/tmp before cache save" "${cache_if}"
-    printf '%s\t%s\t%s\n' "${j}" "Save cargo cache" "${cache_if}"
+    printf '%s\t%s\t%s\t%s\n' "${j}" "Remove target/tmp before cache save" "${cache_if}" "${sig_rm}"
+    printf '%s\t%s\t%s\t%s\n' "${j}" "Save cargo cache" "${cache_if}" "${sig_save}"
   done | sort
 )" || exit 2
 got_if="$(pick F)" || exit 2
