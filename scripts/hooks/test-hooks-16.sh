@@ -687,6 +687,18 @@ cc_ck al_d7 "a quoted key in the key column is cannot-inspect" "${cc_si}" '     
 cc_ck al_d8 "a tab after the dash is cannot-inspect" "tab in check job" "      -${cc_tab}id: changes"
 cc_ck al_d9 "a line between the dash and the key column is cannot-inspect" "${cc_si}" "      - name: x
 ${cc_odd}      id: changes"
+cc_ck al_e1 "an id: changes without a space after the colon is cannot-inspect" "${cc_si}" '      - id:changes'
+cc_fw=$'\343\200\200' # 全角の空白（U+3000）。ファイルに生で書かず、バイトで組み立てる
+cc_ck al_e2 "a full-width space after the colon is cannot-inspect" "${cc_si}" "      - id:${cc_fw}changes"
+cc_ck al_e3 "a full-width space at the end of the id value is cannot-inspect" "${cc_sid}" "      - id: changes${cc_fw}"
+cc_ck al_e4 "a full-width space at the start of the line is cannot-inspect" "top-level line" "${cc_fw}      - id: changes"
+cc_ck al_e5 "a full-width space after the indent is cannot-inspect" "${cc_si}" "      ${cc_fw}- id: changes"
+cc_ck al_e6 "an id value with a stray quote is cannot-inspect" "${cc_sid}" "      - id: changes'"
+cc_ck al_e7 "an id: changes with a trailing comment in a second step is cannot-inspect" "${cc_one}" '      - id: changes # x'
+cc_make al_e8 "${cc_ids_ok}" m_sub 's/^        id: changes$/        id: changes # x/'
+cc_expect "an id: changes with a trailing comment in the canonical step passes" 0 al_e8 "all covered"
+cc_make al_e9 "${cc_ids_ok}" m_before '^      - name: Detect hook-related changes$' '      # a comment line between steps'
+cc_expect "a comment line between steps passes" 0 al_e9 "all covered"
 cc_make ck_id5 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      - id: changes-other
         run: echo x'
 cc_expect "another step with a different id that starts with changes passes" 0 ck_id5 "all covered"
