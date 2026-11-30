@@ -47,6 +47,7 @@
 #     `[`・`{` の対応の崩れ、本番の target（`[lib]`・`[[bin]]`）の `path` が 1 行の文字列で `src/` の下の相対パス（`..` なし）でないもの。
 #     試験の target（`[[test]]`・`[[bench]]`・`[[example]]`）の `path` は `src/`・`tests/`・`benches/`・`examples/` の下（`..` なし）なら通す。
 #     引用符の外の 0x80 以上のバイト（非 ASCII。1 行目の UTF-8 BOM を含む。引用符の中の文字列・`#` の後ろのコメントは通す）、深さ 0 で見出しでも `key =` でもない行（許可リスト）も 2。
+#     依存の `path` は `"../<本番メンバー>"` の 1 形だけ（外・下位・試験専用メンバー・読めない形は 2）。ルートの `[patch]`・`[replace]`・`[workspace.dependencies]` と、今の値以外の `exclude` も 2。
 #     ルートの `members` の値の中の `#`・`'` の引用符・制御文字・引用符の外の非 ASCII・1 行目の BOM も 2。本番メンバーの下（tests/・benches/・examples/ を含む）の別の `Cargo.toml`（大小違いを含む）も 2
 # 境界: 利用者の値の挿入（`format!`・`push_str` 等）は 4/8（#5798）、インラインスクリプト・イベント属性は 5/8（#5799）、
 #   エスケープの網羅は 3/8（#5797）で扱い、ここには足さない。
@@ -54,17 +55,29 @@
 #   行頭の `path =` も数える。`path = …;` の代入のような行も当たる誤検出は安全側）が、取り込み先のファイルの追跡は追わない（出現だけを数える）。
 #   `.gitignore` で無視された本番メンバーの `*.rs`（`git ls-files --others --ignored --exclude-standard`）が 1 件でもあれば検査不能（2。走査の一覧に入らないため。
 #   手元の `target/` などは `crates/<メンバー>/` の下には無い前提で、あれば 2 になる）。試験専用メンバー・本番の `.rs` 以外の無視されたファイルは見ない。
-#   `members` の読み取りは `members = [` から最初の `]` まで（引用符の外の `#` から行末は除く）で、`[workspace]` の外・複数の `members` の記述は区別しない。
-#   Cargo.toml の手読みは `[package]` の `build = "…"`・`autolib`・`autobins` 等を照合しない（`build.rs` は本番メンバーの `*.rs` として H3 の対象だが、
-#   メンバーの外を指す `build =` は走査の外）。試験の target の `lib`・`bin` 以外の inline table（`test = [{ path = … }]`）も照合しない。
+#   `members` の読み取り（check_members）は行頭の `members =` の最初の 1 件の `[` から最初の `]` まで（引用符の外の `#` から行末は除く）。
+#   読む前に check_root_manifest が、引用符の外の `members` の語をちょうど 1 件に限り、その 1 件も `[workspace]` の直下・深さ 0 の裸の key（`members =`）に限る（17 巡目。
+#   囮の表の `members` を読んで cargo が使う本物の `members` を見落とさないため）。0 件・2 件以上・他の表の下・dotted・inline・引用符付きは 2。`default-members` は `-` が語の字で当たらない。
+#   誤検出（安全側）: `[workspace]` 以外の表・key の名前に語 `members` を含む正当な変更（`[workspace.metadata.members]` 等）。
+#   `[project]` 系は一律 2 にする（`[package]` の旧名を別の書き方で通さないため）。深さ 0 の `project =`・`project.` は見出しの後でも当たるため、依存・feature の名前がちょうど `project` のときは誤検出になる（安全側）。
+#   ルートの Cargo.toml は `members` に加え、深さ 0 の `[package]`・`[[package]]`・`[package.*]`・`[project]` 系・見出しの前の `package`・`project` のキーを 2 にする（ルートの `[package]` は repo 直下の `src/`・`build.rs` を workspace のメンバーにして走査の外へ置けるため。`[workspace.package]`・`[profile.*.package.*]` は当たらない）。
+#   Cargo.toml の手読みは `[package]` の `autolib`・`autobins` 等を照合しない（`build` は許可リストで照合する。通すのは `build.rs`・`src/` の下の `*.rs`・`true`・`false` だけで、これらは本番メンバーの `*.rs` として H3 の対象）。試験の target の `lib`・`bin` 以外の inline table（`test = [{ path = … }]`）も照合しない。
 #   `lib`・`bin` という名前そのもののキー（`lib =`・`bin.`）は上位の記法として 2 にするため、依存・feature の名前がちょうど `lib`・`bin` のときは誤検出になる（安全側。`libc =` は当たらない）。
 #   本番メンバーの下の入れ子の `Cargo.toml` は追跡・未追跡（無視されないもの）の範囲だけで、`.gitignore` で無視された manifest は見えない。
+#   依存の `path`（15 巡目）: 本番メンバーの manifest の `path` という key は、本番の target の `path =` の行を除きすべて `"../<本番メンバー>"` の 1 形に限る（上の Cargo.toml の節）。
+#     ルートは `[patch]`・`[replace]`・`[workspace.dependencies]` を 2 にし、`exclude` を今の値に固定する。`path` の照合は行ごとで、複数行の値・複数行の inline table は 2。
+#     誤検出（安全側）: `path` という名前の依存・feature、ルートの `patch`・`replace`・`dependencies` の語を含む見出し・key（`[workspace.metadata.dependencies]` 等）、ルートで `exclude` を増やす正当な変更（この script の値も一緒に直す）。
+#     照合しないもの: `git`・`registry` の依存の中身（`scripts/check-crate-deps.sh`・依存監査の担当）、`workspace = true` の継承（ルートの `[workspace.dependencies]` が 0 件のため行き先は無い）、repo の外の cargo の設定（親ディレクトリの `.cargo/config*`・`CARGO_HOME`・`--config`・環境変数。見ない）。
+#     repo の中の `.cargo/config`・`.cargo/config.toml`（`paths`・`[patch]` でルートの `[patch]` の禁止を迂回できる）は check_cargo_config がルートと `crates/` の下のすべてのディレクトリ
+#     （シンボリックリンクを含む。追跡・未追跡・無視を問わない）で見て、あれば 2（17 巡目）。リンク切れ・ディレクトリの `config`・ディレクトリでない／検索権限の無い `.cargo` も 2（誤検出は安全側）。`.cargo` の下のそれ以外のファイルは見ない。
+#     path-bases（17 巡目）: 本番メンバーの manifest の引用符の外の `base` の key（`hasword` と同じ語の境界。`database`・`base64` は当たらない）と深さ 0 の `cargo-features` は 2
+#     （`base` という名前の依存・feature は誤検出で安全側）。ルートの manifest は `base` を照合しない（`base` を書ける依存の表は、ルートでは `[workspace.dependencies]`・`[patch]` として 2 になる）。
 #   `#[path]` の検出は行ごとの式で、`#[path`・`#` だけの行・`:meta`・`#[$` を行のどこにあっても数え、`path` は後に `=`・コメントの開き（`/*`・`//`）・行末が続く形と、
 #   `cfg_attr` を含む行の `path` を数える（行をつないでは読まない）。
 #   `path` と `=` の間に別の行・`/* */` を挟む形は `path` の語が行末か `/*`・`//` の前にあるものだけ数える（`path` と `=` が離れて `#[` の後でもない形は、
 #   間に属性の引数を置かれると見落とす余地が残る）。`let path = …` などの誤検出は安全側で、直す方向。
 #   H0 は `macro_rules!` の区画を行をつないで期待の全文と比べない（`$` の行・`stringify` を数える行ごとの照合）。
-#   Cargo.toml の手読みは UTF-8 BOM・引用符の外の非 ASCII・深さ 0 の読めない行を 2 にするが、`[package]` の `build =`・`autolib` 等は照合しない（上のとおり）。
+#   Cargo.toml の手読みは UTF-8 BOM・引用符の外の非 ASCII・深さ 0 の読めない行を 2 にするが、`[package]` の `autolib` 等は照合しない（上のとおり）。
 #   Cargo.toml の手読みの NUL は、mawk・gawk では制御文字として 2 になるが、busybox awk は入力を NUL で切り捨てるため見えない（限界。NUL を含む `*.rs` は check_no_nul が別に 2 にする）。
 #   BSD の sed・awk・bash 3.2 での実行は CI で未確認（#5802 の結線の後に確かめる）。`.html` 以外の拡張子のテンプレート（`.hbs`・`.tera` 等）は拾わない。
 #   H3 は生の `<` の文字・`\x3c`・`\u{3c}` の形だけを見る。`concat!`・`'<'` を 1 文字ずつ足す書き方（`push('<')`）・`char::from(60)`・
@@ -631,13 +644,15 @@ scan_tree() {
   exit 0
 }
 
-# Cargo.toml を読む awk の共通部品（check_members・check_manifest_paths）。cargo には依存しない（CI の check ジョブに cargo があるとは限らない）。
+# Cargo.toml を読む awk の共通部品（check_members・check_manifest_paths・check_root_manifest）。cargo には依存しない（CI の check ジョブに cargo があるとは限らない）。
 # clean(s) は引用符の外の `#` 以降を除いた行を返し、次のグローバルを更新する:
 #   qbad = 1: 引用符の中の `#`・`\`・閉じない引用符・複数行の文字列の開き（`"""`・`'''`）・タブ以外の制御文字（CR を含む）・
 #     引用符の外の 0x80 以上のバイト（非 ASCII。BOM を含む。引用符の中と `#` の後ろのコメントは通す）。読めない形で、呼び出し側は検査不能（2）にする。
 #   chkbom(行): 1 行目の BOM を qbad にする（呼び出し側が NR == 1 で呼ぶ）。
 #   bd: 引用符の外の `[`・`{` と `]`・`}` の差（複数行の配列・inline table の続きの行を見出しと読み違えないための深さ）。
 #   qkey: 引用符の外の最初の `=` より左に引用符があった（引用符付きのキー）。
+#   hasword(行, 語): 引用符の外に語が前後とも語の境界（英数字・`_`・`-` の外）で現れれば 1。quotedkey(行): 閉じた引用符の直後が `=`・`.` なら 1（inline table の中を含む引用符付きのキー）。
+#   bnet(行): 引用符の外の `{` と `}` の差（0 でなければ複数行の inline table・対応の崩れ）。
 # POSIX クラス・interval 式は使わない（古い awk で当たらずに素通りするのを避ける）。
 AWK_TOML='
 function tinit(   k) {
@@ -683,10 +698,53 @@ function clean(s,   i, n, c, q, o, eq) {
   return o
 }
 function trim(s) { gsub(/^[ \t]+/, "", s); gsub(/[ \t]+$/, "", s); return s }
+# 裸のキーに使える字（英数字・`_`・`-`）。語の境界の判定に使う（正規表現の括弧式は使わず index() で見る。awk による読みの差を避ける）。
+function wordch(c) { return index("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-", c) > 0 }
+# hasword(s, w): 引用符の外に、語 w が前後とも語の境界で現れれば 1（clean 済みの 1 行を渡す）。
+function hasword(s, w,   i, n, m, c, q) {
+  n = length(s); m = length(w); q = ""
+  for (i = 1; i <= n; i++) {
+    c = substr(s, i, 1)
+    if (q != "") { if (c == q) q = ""; continue }
+    if (c == "\"" || c == "\047") { q = c; continue }
+    if (substr(s, i, m) == w && (i == 1 || !wordch(substr(s, i - 1, 1))) && (i + m > n || !wordch(substr(s, i + m, 1)))) return 1
+  }
+  return 0
+}
+# quotedkey(s): 閉じた引用符の直後（空白を挟んでよい）が `=` か `.` なら 1（引用符付きのキー。inline table の中の `{ "path" = … }` を含む）。値の文字列の後ろには `,`・`}`・`]` しか来ない。
+function quotedkey(s,   i, n, c, q, r) {
+  n = length(s); q = ""
+  for (i = 1; i <= n; i++) {
+    c = substr(s, i, 1)
+    if (q != "") {
+      if (c == q) {
+        q = ""
+        r = substr(s, i + 1); sub(/^[ \t]+/, "", r)
+        c = substr(r, 1, 1)
+        if (c == "=" || c == ".") return 1
+      }
+      continue
+    }
+    if (c == "\"" || c == "\047") q = c
+  }
+  return 0
+}
+# bnet(s): 引用符の外の `{` と `}` の差。0 でない行は複数行の inline table か対応の崩れ。
+function bnet(s,   i, n, c, q, d) {
+  n = length(s); q = ""; d = 0
+  for (i = 1; i <= n; i++) {
+    c = substr(s, i, 1)
+    if (q != "") { if (c == q) q = ""; continue }
+    if (c == "\"" || c == "\047") q = c
+    else if (c == "{") d++
+    else if (c == "}") d--
+  }
+  return d
+}
 '
 
 # check_members <Cargo.toml>: members の全件が `crates/<名前>` の 1 段で、PROD_DIRS か TEST_ONLY_DIRS に分類されていることを確かめる。
-# `crates/` の外の値・glob・分類漏れ・0 件は検査不能（2）。`members = [` から最初の `]` までの引用符の値を読む。
+# `crates/` の外の値・glob・分類漏れ・0 件は検査不能（2）。行頭の `members =` の最初の 1 件の `[` から最初の `]` まで（`members` が `[workspace]` の直下の 1 件だけであることは check_root_manifest が確かめる）の引用符の値を読む。
 # members の区間の読めない形（引用符の中の `#`・`\`、閉じない引用符、`'` の引用符、制御文字）も検査不能（2。qbad の番兵を値として受ける）。
 check_members() {
   local m name found=0 members
@@ -743,20 +801,76 @@ check_members() {
 #   - 本番の target（`[lib]`・`[[bin]]`）の `path` の値が、1 行の文字列で `src/` の下でない、または `..` を含む
 #   - 試験の target（`[[test]]`・`[[bench]]`・`[[example]]`）の `path` が `src/`・`tests/`・`benches/`・`examples/` の下でない、または `..` を含む
 #     （試験の target は tests/・benches/・examples/ の下に置くのが通常で、これらはメンバー直下の除外と同じ範囲。`..` で外へ出るものは止める）
+#   - `[package]` の `build` が許可リストの外のもの。通すのは `"build.rs"`、`src/` で始まり `.rs` で終わり `.` だけの区間（`.`・`..` 等）・`//`・`\` を含まないパス、`true`・`false` だけ
+#     （`src/` の下は H3 の対象。`tests/`・`benches/`・`examples/` の下は H3 の対象外なので通さない）。
+#     見出しの前の `package = {…}`・`package.build =`・裸の `build =`、`[package.build]`・`[[package]]`、`[workspace.package]` の `build` も 2
+#   - `[project]`（`[package]` の旧名。edition 2021 以前の cargo が受ける）: `[project]`・`[[project]]`・`[project.*]`・深さ 0 の `project =`・`project.` は一律 2
 #   - `[`・`{` の対応が崩れている・閉じない（深さが負・0 以外で終わる）
+#   - 依存の `path`（走査の外の crate を `cargo build` に入れる口）: 本番の target の `path =` の行（`[lib]`・`[[bin]]`・`[[test]]` 等の見出しの直下で、行頭が `path`）を除く全行の、
+#     引用符の外にある `path` という key をすべて照合する。表の種類（`[dependencies]`・`[dev-dependencies]`・`[build-dependencies]`・`[target.*.dependencies]` 系・`[dependencies.x]`）、
+#     書き方（`x = { path = … }`・dotted key の `x.path =`・複数行の配列の中の inline table）、`[patch]` 等の他の表を問わない。値は二重引用符の 1 行の `"../<名前>"` だけを通し、
+#     <名前> は本番メンバー（PROD_DIRS）に限る（試験専用メンバーへの依存は通さない。走査が参考の警告だけの crate を本番が引き込めてしまうため）。
+#     それ以外は 2: `..` が 2 つ以上・`/` で始まる・`.`・`..` だけ・`//`・`\`・下位のパス・末尾の `/`・空白を含む・分類にない名前・一重引用符の文字列・文字列でない値・`path.x` の形・
+#     複数行の inline table（`{` と `}` の差が 0 でない行）・引用符付きの key（`{ "path" = … }`。`"` の直後が `=`・`.`）。本番メンバーの今の依存の `path` は 0 件。
+#     `path` という名前の依存・feature（`path = "1"`・`path = []`）は誤検出で 2（安全側）。
+#   - path-bases（17 巡目）: 引用符の外の `base` の語（依存の `base = "名"` で `path` の起点を別名へ向ける key。`hasword` と同じ語の境界）と、深さ 0 の `cargo-features`。
+#     `database`・`base64`・`base-x`・文字列の中の語は当たらない。`base` という名前の依存・feature は誤検出で 2（安全側）。
 check_manifest_paths() {
   local rc=0
-  awk "${AWK_TOML}"'
-    BEGIN { depth = 0; sec = "" }
+  # AL: 依存の `path` の行き先に許す本番メンバーの名前（PROD_DIRS。前後に空白を付けて完全一致で引く）。試験専用メンバー（TEST_ONLY_DIRS）は入れない。
+  awk -v AL=" ${PROD_DIRS[*]} " "${AWK_TOML}"'
+    # deppath(s): 1 行の引用符の外にある `path` のキー（裸のキー・dotted key の末尾・inline table の中）を全部照合する。
+    #   値は `"../<名前>"`（二重引用符の 1 行の文字列。<名前> は AL にある本番メンバー）だけを通し、それ以外（`path.x`・値が文字列でない・
+    #   一重引用符の文字列・下位のパス・`..` が 2 つ以上・絶対パス・`//`・試験専用メンバーの名前）は 1。
+    function deppath(s,   i, n, c, q, r, p, v, ns, seg) {
+      n = length(s); q = ""
+      for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1)
+        if (q != "") { if (c == q) q = ""; continue }
+        if (c == "\"" || c == "\047") { q = c; continue }
+        if (substr(s, i, 4) == "path" && (i == 1 || !wordch(substr(s, i - 1, 1)))) {
+          r = substr(s, i + 4); sub(/^[ \t]+/, "", r)
+          c = substr(r, 1, 1)
+          if (c == ".") return 1
+          if (c == "=") {
+            r = substr(r, 2); sub(/^[ \t]+/, "", r)
+            if (substr(r, 1, 1) != "\"") return 1
+            r = substr(r, 2); p = index(r, "\"")
+            if (p == 0) return 1
+            v = substr(r, 1, p - 1)
+            ns = split(v, seg, "/")
+            if (ns != 2 || seg[1] != ".." || seg[2] !~ /^[A-Za-z0-9_-]+$/ || index(AL, " " seg[2] " ") == 0) return 1
+          }
+        }
+      }
+      return 0
+    }
+    BEGIN { depth = 0; sec = ""; pkg = 0; hdr = 0; ws = 0; wpkg = 0 }
     {
       if (NR == 1) chkbom($0)
       t = trim(clean($0))
       if (t == "") next
+      # 依存の `path`: 本番の target（`[lib]`・`[[bin]]`・`[[test]]` 等）の `path =` の行は下の照合に任せ、それ以外の `path` はすべてここで照合する。
+      # 引用符付きのキー・複数行の inline table（`{` と `}` の差が 0 でない行）も 2。深さを問わず全行（複数行の配列の中の `{ path = … }` を含む）。
+      if (!(sec != "" && depth == 0 && t ~ /^path[ \t]*=/)) {
+        if (deppath(t) || quotedkey(t) || bnet(t) != 0) bad = 1
+      }
+      # path-bases（17 巡目）: 依存の `base`（`path` の起点を別名へ向ける key）と、深さ 0 の `cargo-features`（path-bases の有効化）は 2。
+      # `base` の語の境界は hasword と同じ（`database`・`base64`・`base-x` は当たらない）。`base` という名前の依存・feature は誤検出（安全側）。
+      if (hasword(t, "base")) bad = 1
+      if (depth == 0 && hasword(t, "cargo-features")) bad = 1
       if (depth == 0 && t ~ /^\[/) {
         h = t; gsub(/[ \t]/, "", h)
         if (h !~ /^\[\[?[A-Za-z0-9_.-]+\]\]?$/) bad = 1
         k = h; gsub(/^\[+/, "", k); gsub(/\]+$/, "", k)
-        sec = ""
+        sec = ""; hdr = 1; pkg = (h == "[package]"); ws = (h == "[workspace]"); wpkg = (h == "[workspace.package]")
+        # `[[package]]`（配列の表）・`[workspace.package.build]` は build の照合の外に出る形なので 2
+        if (h ~ /^\[\[package(\]\]|[.])/) bad = 1
+        if (k ~ /^workspace[.]package[.]build([.]|$)/) bad = 1
+        # `[package.build]` は表で、build は文字列か真偽値だけなので 2
+        if (k ~ /^package[.]build([.]|$)/) bad = 1
+        # `[project]` 系（`[package]` の旧名）は照合の外に出る形なので一律 2
+        if (k ~ /^project([.]|$)/) bad = 1
         if (h == "[lib]" || h == "[[bin]]") sec = "prod"
         else if (h == "[[test]]" || h == "[[bench]]" || h == "[[example]]") sec = "tst"
         else if (k ~ /^(lib|bin)([.]|$)/) bad = 1
@@ -767,6 +881,35 @@ check_manifest_paths() {
         # 許可リスト: 深さ 0 の行は `key =`（裸のキー・dotted key）だけ。見出しでも `key =` でもない行（読めない形）は 2。
         if (t !~ /^[A-Za-z0-9_.-]+[ \t]*=/) bad = 1
         if (t ~ /^(lib|bin)[ \t]*[.=]/) bad = 1
+        # 深さ 0 の `project =`・`project.`（`[package]` の旧名の別の書き方）は一律 2
+        if (t ~ /^project[ \t]*[.=]/) bad = 1
+        # 見出しの前の `package = {…}`・`package.build =` は `[package]` の build を別の書き方で指す形なので 2（`[dependencies.x]` の `package =` は見出しの後で当たらない）
+        if (!hdr && t ~ /^package[ \t]*[.=]/) bad = 1
+        # 見出しの前の裸の `build =`、`[workspace]` の `package.`・`package =`（workspace.package の別の書き方）、`[workspace.package]` の `build` は照合の外なので 2
+        if (!hdr && t ~ /^build[ \t]*[.=]/) bad = 1
+        if (ws && t ~ /^package[ \t]*[.=]/) bad = 1
+        if (wpkg && t ~ /^build[ \t]*[.=]/) bad = 1
+        # `[package]` の build は許可リスト: `true`・`false`（`true` は cargo の既定でメンバー直下の build.rs を使い、H3 の対象）、
+        # `"build.rs"`、`src/` で始まる `*.rs`（`.` だけの区間（`.`・`..` 等）・`//`・`\` を含まない。`src/` の下は H3 の対象）。
+        # それ以外（`tests/`・`benches/`・`examples/` の下を含む他のパス・配列・数値・複数行・`build.x =` の dotted key）は 2
+        if (pkg && t ~ /^build[ \t]*[.=]/) {
+          if (t !~ /^build[ \t]*=/) bad = 1
+          else {
+            v = t; sub(/^[^=]*=[ \t]*/, "", v)
+            if (v == "true" || v == "false") { }
+            else if (v !~ /^("[^"]*"|\047[^\047]*\047)$/) bad = 1
+            else {
+              v = substr(v, 2, length(v) - 2)
+              if (v == "build.rs") { }
+              # `\` を含む値は clean の qbad が先に 2 にするため、`index(v, "\\")` の分岐には到達しない（防御の二重化）
+              else if (v !~ /^src\/.*[.]rs$/ || index(v, "//") || index(v, "\\")) bad = 1
+              else {
+                nseg = split(v, seg, "/")
+                for (si = 1; si <= nseg; si++) if (seg[si] ~ /^[.]+$/) bad = 1
+              }
+            }
+          }
+        }
         if (sec != "" && t ~ /^path[ \t]*=/) {
           v = t; sub(/^[^=]*=[ \t]*/, "", v)
           if (v !~ /^("[^"]*"|\047[^\047]*\047)$/) bad = 1
@@ -787,6 +930,91 @@ check_manifest_paths() {
     log "error: unreadable or unsafe member manifest (target path, quoting or table form); cannot inspect"
     exit 2
   fi
+}
+
+# check_root_manifest <ルートの Cargo.toml>: ルートの manifest に `[package]`・`[project]` 系が無いこと、依存の `path` の行き先を変える口が無いことを確かめる（あれば検査不能の 2。fail-closed）。
+# 追加の照合（引用符の外の語で見る。見出しは引用符を外した形で見る。引用符付きの key も 2）: `patch`・`replace`・`dependencies` の語が 1 件でもあれば 2
+# （`[patch]`・`[patch.*]`・`[replace]`・`[workspace.dependencies]` と、深さ 0 の `patch`・`replace` の key・`workspace.dependencies` の dotted key・inline table の形を含む。今のルートに 0 件）。
+# `exclude` は空白を除いて `exclude=["crates/trial-deps/fuzz"]`（今の値）と一致する 1 行だけを通し、他の値・複数行・dotted key・inline table の形・2 件目は 2（メンバーの外し・別名の crate を走査の外に置けるため）。
+# ルートに `[package]` があると repo 直下の `src/`・`build.rs` が workspace のメンバーになり、走査（`crates/` の下）の外に置ける。
+# 深さ 0 の見出しの最初の区間（引用符を外して読む）が `package`・`project` のもの、見出しの前の `package`・`project` のキー（`package =`・`package.`・`project =`・`project.`）を 2 にする。
+# `members` は引用符の外の語がちょうど 1 件で、`[workspace]` の直下・深さ 0 の裸の key に限る（上のとおり。囮の表の `members` で check_members を迂回させない）。
+# `[workspace.package]`・`[profile.dev.package."*"]` は最初の区間が `workspace`・`profile` なので当たらない。読めない形（clean の qbad・`[`・`{` の対応の崩れ）も 2。
+check_root_manifest() {
+  local rc=0
+  awk "${AWK_TOML}"'
+    BEGIN { depth = 0; hdr = 0; nex = 0; nmem = 0; cur = "" }
+    {
+      if (NR == 1) chkbom($0)
+      t = trim(clean($0))
+      if (t == "") next
+      # 依存の `path` を外へ向け直す口（`[patch]`・`[replace]`・`[workspace.dependencies]`）と、メンバーの除外（`exclude`）。
+      # 見出しは引用符を外した形、見出しでない行は引用符の外の語で見る（引用符付きのキー・inline table の中の引用符付きのキーも 2）。
+      # `exclude` は `exclude = ["crates/trial-deps/fuzz"]`（今の値）と空白を除いて完全一致する 1 行だけを通す（0 件か 1 件）。
+      u = t
+      if (depth == 0 && t ~ /^\[/) gsub(/["\047]/, "", u)
+      else if (quotedkey(t)) bad = 1
+      if (hasword(u, "patch") || hasword(u, "replace") || hasword(u, "dependencies")) bad = 1
+      nsp = t; gsub(/[ \t]/, "", nsp)
+      if (nsp == "exclude=[\"crates/trial-deps/fuzz\"]") nex++
+      else if (hasword(u, "exclude")) bad = 1
+      # `members`（17 巡目）: 引用符の外の語は全体でちょうど 1 件で、その 1 件は `[workspace]` の直下・深さ 0 の裸の key（`members =`）に限る。
+      # 他の表の下（`[workspace.metadata.x] members = …` の囮）・dotted・inline table・引用符付き・見出しの語は 2。`default-members` は `-` が語の字なので当たらない。
+      if (hasword(u, "members")) {
+        if (depth == 0 && cur == "[workspace]" && t ~ /^members[ \t]*=/) nmem++
+        else bad = 1
+      }
+      if (depth == 0 && t ~ /^\[/) {
+        cur = t; gsub(/[ \t]/, "", cur)
+        h = t; gsub(/[ \t]/, "", h); gsub(/^\[+/, "", h); gsub(/["\047]/, "", h)
+        sub(/[].].*$/, "", h)
+        if (h == "package" || h == "project") bad = 1
+        hdr = 1
+        next
+      }
+      if (depth == 0 && !hdr) {
+        k = t; sub(/=.*$/, "", k); gsub(/[ \t]/, "", k); gsub(/["\047]/, "", k)
+        sub(/[.].*$/, "", k)
+        if (k == "package" || k == "project") bad = 1
+      }
+      depth += bd
+      if (depth < 0) bad = 1
+    }
+    END { if (qbad || depth != 0 || nex > 1 || nmem != 1) bad = 1; exit bad }
+  ' "$1" || rc=$?
+  if [ "${rc}" -ne 0 ]; then
+    log "error: root manifest has [package]/[project]/[patch]/[replace]/[workspace.dependencies], an unexpected exclude, a members key outside [workspace] (or not exactly one), or an unreadable form; cannot inspect"
+    exit 2
+  fi
+}
+
+# check_cargo_config <ルート>: repo の中の `.cargo/config`・`.cargo/config.toml` は検査不能（2。fail-closed）。
+# cargo の設定の `[patch]`・`paths` は、ルートの `[patch]` を 2 にする照合を迂回して依存の `path` の行き先を変えられる。
+# 見る場所は <ルート> と、<ルート>/crates の下のすべてのディレクトリ（シンボリックリンクも含む。追跡・未追跡・無視を問わない）。
+# 名前は両方を見る（優先順位で片方が無視されても、消えると残りが有効になる。scripts/check-openssl-vendored.sh の count_static_config と同じ扱い）。
+# リンク切れのシンボリックリンク（`-e` が偽で `-L` が真）も 2。`.cargo` がディレクトリでない・検索権限（x）が無いものも、配下を `-e` で見られないため 2。
+# 限界: repo の外の設定（親ディレクトリの `.cargo/config*`・`CARGO_HOME`・`--config`・環境変数）は見ない。`.cargo` の下のそれ以外のファイルも見ない。
+# ルートと `crates/` の下以外の cwd で起動した cargo の設定も見ない（cargo は cwd から親へだけ設定を探す。CI と make はルートで cargo を起動する）。
+check_cargo_config() {
+  local root="$1" d f dirs="${WORK}/cargo_cfg_dirs"
+  { printf '%s\0' "${root}" && find "${root}/crates" \( -type d -o -type l \) -print0; } >"${dirs}" || {
+    log "error: cannot list directories for .cargo/config check; cannot inspect"
+    exit 2
+  }
+  while IFS= read -r -d '' d; do
+    if [ -e "${d}/.cargo" ] || [ -L "${d}/.cargo" ]; then
+      if [ ! -d "${d}/.cargo" ] || [ ! -x "${d}/.cargo" ]; then
+        log "error: .cargo is not a searchable directory; cannot inspect"
+        exit 2
+      fi
+    fi
+    for f in "${d}/.cargo/config" "${d}/.cargo/config.toml"; do
+      if [ -e "${f}" ] || [ -L "${f}" ]; then
+        log "error: .cargo/config in the repository (can redirect dependency paths via [patch]/paths); cannot inspect"
+        exit 2
+      fi
+    done
+  done <"${dirs}"
 }
 
 # 一時ファイルは実行者専用の mktemp -d の中に置く（予測できる名前を共有の一時領域へ作らない。CWE-59）。
@@ -1409,7 +1637,7 @@ selftest() {
   tt S136 0 'violations 0'
 
   # メンバーの Cargo.toml の target の path（中4）: src/ の外・`..`・tests/ は検査不能（2）。src/ の下・コメント・dependencies の path は通る
-  mk c_ok.toml '[package]' 'name = "x"' '[lib]' 'path = "src/lib.rs"  # comment' '[[bin]]' 'name = "b"' 'path = "src/bin/b.rs"' '[dependencies]' 'y = { path = "../y" }' '[dependencies.z]' 'path = "../z"'
+  mk c_ok.toml '[package]' 'name = "x"' '[lib]' 'path = "src/lib.rs"  # comment' '[[bin]]' 'name = "b"' 'path = "src/bin/b.rs"' '[dependencies]' 'y = { path = "../core" }' '[dependencies.z]' 'path = "../secret"'
   rc=0
   (check_manifest_paths "${t}/c_ok.toml" 2>/dev/null) || rc=$?
   [ "${rc}" -eq 0 ] || fail_selftest S117 "check_manifest_paths rejected src/ paths (got ${rc})"
@@ -1473,6 +1701,56 @@ selftest() {
   mt S148 2 '[lib]' '"path" = "../x.rs"'
   mt S149 2 '[lib]' "'path' = '../x.rs'"
   mt S150 2 '[lib.x]' 'path = "src/lib.rs"'
+  # `[package]` の build は許可リスト: `build.rs`・`src/` の下の `*.rs`・`true`・`false` だけ 0。それ以外（tests/・benches/・examples/・別の書き方を含む）は 2
+  mt S209 2 '[package]' 'name = "x"' 'build = "../../tools/build.rs"'
+  mt S210 2 '[package]' 'build = "/abs/b.rs"'
+  mt S211 2 '[package]' 'build = "tools/b.sh"'
+  mt S212 2 'package.build = "../x.rs"'
+  mt S213 0 '[package]' 'build = "build.rs"'
+  mt S214 0 '[package]' 'build = "src/build.rs"'
+  mt S215 0 '[package]' 'build = false'
+  mt S216 0 '[package]' 'build = true'
+  mt S217 2 '[package]' 'build = ["a.rs"]'
+  mt S218 2 'package = { build = "../x.rs" }'
+  mt S219 2 '[package.build]' 'x = 1'
+  mt S220 2 '[package]' 'build = "C:b.rs"'
+  mt S221 2 '[package]' 'build =' '"../x.rs"'
+  mt S222 2 '[package]' 'build.x = "b.rs"'
+  mt S223 0 '[dependencies.x]' 'package = "y"' '[package]' 'build = '"'"'build.rs'"'"
+  mt S224 2 '[package]' 'build = "tests/b.rs"'
+  mt S225 2 '[package]' 'build = "./tests/b.rs"'
+  mt S226 2 '[package]' 'build = ".//tests/b.rs"'
+  mt S227 2 '[package]' 'build = "Tests/b.rs"'
+  mt S228 2 '[package]' 'build = "benches/b.rs"'
+  mt S229 2 '[package]' 'build = "examples/b.rs"'
+  mt S230 2 '[package]' 'build = "./x.rs"'
+  mt S231 2 '[package]' 'build = "x.rs"'
+  mt S232 0 '[package]' 'build = "src/gen/b.rs"'
+  mt S233 2 '[package]' 'build = "src/./b.rs"'
+  mt S234 2 '[package]' 'build = "src//b.rs"'
+  # S235 の狙いは clean の qbad（`\\` を含む引用符の中）が先に 2 にすること。`index(v, "\\")` の分岐は qbad が先に効くため到達しない
+  mt S235 2 '[package]' 'build = "src/..\\b.rs"'
+  mt S236 2 '[package]' 'build = "src/../tests/b.rs"'
+  mt S237 2 '[[package]]' 'build = "build.rs"'
+  mt S238 2 'build = "build.rs"' '[package]' 'name = "x"'
+  mt S239 2 '[workspace.package]' 'build = "build.rs"'
+  mt S240 2 '[workspace]' 'package.build = "build.rs"'
+  mt S241 0 '[workspace.package]' 'version = "0.1.0"'
+  mt S242 2 '[package]' "build = 'tests/b.rs'"
+  mt S243 0 '[package]' "build = 'src/b.rs'"
+  # 低6: `[workspace.package.build]`・`[workspace]` の下の `package = {…}`・`[[package.x]]` は 2
+  mt S244 2 '[workspace.package.build]' 'x = 1'
+  mt S245 2 '[workspace]' 'package = { build = "../b.rs" }'
+  mt S246 2 '[[package.x]]' 'build = "../b.rs"'
+  # 中1: `[project]`（`[package]` の旧名）・`[[project]]`・`[project.*]`・深さ 0 の `project =`・`project.` は一律 2
+  mt S247 2 '[project]' 'build = "tests/b.rs"'
+  mt S248 2 '[project]' 'build = "../../tools/b.rs"'
+  mt S249 2 '[[project]]' 'build = "build.rs"'
+  mt S250 2 '[project.build]' 'x = 1'
+  mt S251 2 'project = { build = "tests/b.rs" }' '[lib]'
+  mt S252 2 'project.build = "tests/b.rs"'
+  mt S253 2 '[lib]' 'path = "src/lib.rs"' 'project = 1'
+  mt S254 0 '[package]' 'projects = 1' 'projectile = "x"'
   # 読めない形: CR・複数行の文字列・閉じない引用符・対応しない括弧・`path` の値が 1 行の文字列でない
   mt S151 2 '[lib]'$'\r' 'path = "src/lib.rs"'
   mt S152 2 '[package]' 'description = """' 'x' '"""'
@@ -1493,8 +1771,8 @@ selftest() {
   mt S162 2 '[[test]]' 'path = "tests/../../t.rs"'
   mt S163 2 '[[bench]]' 'path = "other/b.rs"'
   mt S164 0 '[[test]]' 'name = "t"' 'path = "tests/t.rs"' '[[bench]]' 'path = "benches/b.rs"' '[[example]]' 'path = "examples/e.rs"' '[[bin]]' 'path = "src/main.rs"' '[lib]' 'path = "src/lib.rs"'
-  mt S165 0 '[package]' 'name = "x"' 'keywords = [' '  "a",' '  "b",' ']' '[lib]' 'crate-type = ["lib"]' '[features]' 'f = { }' '[dependencies.z]' 'path = "../z"'
-  mt S166 0 '[package]' 'libc = "x"' 'binary = 1' '[dependencies]' 'a = { path = "../a", features = ["x"] } # note'
+  mt S165 0 '[package]' 'name = "x"' 'keywords = [' '  "a",' '  "b",' ']' '[lib]' 'crate-type = ["lib"]' '[features]' 'f = { }' '[dependencies.z]' 'path = "../secret"'
+  mt S166 0 '[package]' 'libc = "x"' 'binary = 1' '[dependencies]' 'a = { path = "../core", features = ["x"] } # note'
   # 中1（5 巡目）: BOM・引用符の外の非 ASCII・深さ 0 の読めない行は検査不能（2）。引用符の中・コメントの非 ASCII は通す。
   mt S186 2 $'\357\273\277[lib]' 'path = "../x.rs"'
   mt S187 2 $'\357\273\277[package]' 'name = "x"'
@@ -1525,6 +1803,214 @@ selftest() {
     [ "${rc}" -eq "${mm##*:}" ] || fail_selftest S196 "check_ignored_rs exit ${rc}, expected ${mm##*:}"
     ST_CASE=''
   done
+  # 中2: ルートの manifest の `[package]`・`[project]` 系は 2。`[workspace.package]`・`[profile.*.package.*]` などは通す
+  rt() {
+    local sn="$1" want="$2" r=0
+    shift 2
+    mk c_r.toml "$@"
+    (check_root_manifest "${t}/c_r.toml" 2>/dev/null) || r=$?
+    [ "${r}" -eq "${want}" ] || fail_selftest "${sn}" "check_root_manifest exit ${r}, expected ${want}"
+  }
+  rt S255 2 '[workspace]' 'members = ["crates/core"]' '[package]' 'name = "x"'
+  rt S256 2 '[workspace]' 'members = ["crates/core"]' '[[package]]' 'name = "x"'
+  rt S257 2 '[workspace]' 'members = ["crates/core"]' '[package.metadata]' 'x = 1'
+  rt S258 2 '[workspace]' 'members = ["crates/core"]' '[project]' 'name = "x"'
+  rt S259 2 '[[project]]' 'x = 1' '[workspace]' 'members = ["crates/core"]'
+  rt S260 2 '[project.x]' 'a = 1' '[workspace]' 'members = ["crates/core"]'
+  rt S261 2 'package = { name = "x" }' '[workspace]' 'members = ["crates/core"]'
+  rt S262 2 'package.name = "x"' '[workspace]' 'members = ["crates/core"]'
+  rt S263 2 'project = { name = "x" }' '[workspace]' 'members = ["crates/core"]'
+  rt S264 2 'project.name = "x"' '[workspace]' 'members = ["crates/core"]'
+  rt S265 2 '["package"]' 'name = "x"' '[workspace]' 'members = ["crates/core"]'
+  rt S266 2 '[ package ]' 'name = "x"' '[workspace]' 'members = ["crates/core"]'
+  rt S267 2 '"package".name = "x"' '[workspace]' 'members = ["crates/core"]'
+  rt S268 2 '[workspace]' 'members = ["crates/core"]' 'x = [' '[y]' ']' ']' '[package]'
+  rt S269 0 '[workspace]' 'members = ["crates/core"]' '[workspace.package]' 'version = "0.0.0"' '[workspace.lints.rust]' 'unsafe_code = "forbid"' '[profile.dev.package."*"]' 'debug = "line-tables-only"' '[profile.release.package.foo]' 'opt-level = 3'
+  rt S270 0 '# [package]' '[workspace] # [package]' 'members = ["crates/core"]' 'x = "[package]"'
+  # 中（15 巡目）: メンバーの manifest の依存の `path` は `../<本番メンバーの名前>` の 1 形だけを通す（それ以外は 2）。試験専用メンバーの名前・下位・外・絶対パス・
+  # 読めない形（一重引用符・複数行の inline table・引用符付きの `path` のキー・文字列でない値）も 2。`path` を含むだけの別のキー・値は通す。
+  mt S271 0 '[dependencies]' 'a = { path = "../core" }'
+  mt S272 0 '[dependencies]' 'a.path = "../secret"'
+  mt S273 0 '[dev-dependencies.b]' 'path = "../client"'
+  mt S274 0 '[build-dependencies]' 'c = { path = "../db-tests", version = "1" }'
+  mt S275 0 '[target.x86_64-unknown-linux-gnu.dependencies]' 'd = { path = "../plugin-oidc" } # note'
+  mt S276 0 '[target.x86_64-unknown-linux-gnu.dependencies.e]' 'path = "../backend"'
+  mt S277 2 '[dependencies]' 'evil = { path = "../../tools/evil" }'
+  mt S278 2 '[dependencies]' 'evil = { path = "/abs/evil" }'
+  mt S279 2 '[dependencies]' 'evil = { path = "." }'
+  mt S280 2 '[dependencies]' 'evil = { path = ".." }'
+  mt S281 2 '[dependencies]' 'evil = { path = "../" }'
+  mt S282 2 '[dependencies]' 'evil = { path = "./core" }'
+  mt S283 2 '[dependencies]' 'evil = { path = "..//core" }'
+  mt S284 2 '[dependencies]' 'evil = { path = "../core/x" }'
+  mt S285 2 '[dependencies]' 'evil = { path = "../core/" }'
+  mt S286 2 '[dependencies]' 'evil = { path = "../ core" }'
+  mt S287 2 '[dependencies]' 'evil = { path = "../core secret" }'
+  mt S288 2 '[dependencies]' 'evil = { path = "core" }'
+  mt S289 2 '[dependencies]' 'evil = { path = "" }'
+  mt S290 2 '[dependencies]' 'evil = { path = "..\core" }'
+  mt S291 2 '[dependencies]' 'evil = { path = "../../core" }'
+  mt S292 2 '[dependencies]' 'evil = { path = "../trial-deps/fuzz" }'
+  mt S293 2 '[dependencies]' 'evil = { path = "../tools" }'
+  mt S294 2 '[dependencies]' 'evil = { path = "../Core" }'
+  mt S295 2 '[dependencies]' 'a = { path = "../hub-stub" }'
+  mt S296 2 '[dev-dependencies]' 'a = { path = "../it-harness" }'
+  mt S297 2 '[dependencies.x]' 'path = "../trial-deps"'
+  mt S298 2 '[dev-dependencies.b]' 'path = "../../tools/evil"'
+  mt S299 2 '[build-dependencies]' 'c = { path = "../../tools/evil" }'
+  mt S300 2 '[target.x86_64-unknown-linux-gnu.dependencies]' 'd = { path = "../../tools/evil" }'
+  mt S301 2 '[target.x86_64-unknown-linux-gnu.build-dependencies.e]' 'path = "../../tools/evil"'
+  mt S302 2 '[dependencies]' 'evil.path = "../../tools/evil"'
+  mt S303 2 '[dependencies]' 'evil = { version = "1", b.path = "../../tools/evil" }'
+  mt S304 2 '[dependencies]' 'evil = { package = "x", path = "../../tools/evil", features = ["a"] }'
+  mt S305 2 '[dependencies]' 'a = { path = "../core" }' 'evil = { path = "../../tools/evil" }'
+  mt S306 2 '[dependencies]' 'x = [' '  { path = "../../tools/evil" }' ']'
+  mt S307 2 '[package]' 'metadata = [' '  { path = "../../tools/evil" },' ']'
+  mt S308 2 '[lib]' 'x = { path = "../../tools/evil" }'
+  mt S309 2 '[dependencies]' 'evil = { path = '"'"'../core'"'"' }'
+  mt S310 2 '[dependencies]' 'evil = { path = '"'"'../../tools/evil'"'"' }'
+  mt S311 2 '[dependencies]' 'evil = {' 'path = "../core" }'
+  mt S312 2 '[dependencies]' 'evil = {' 'path = "../../tools/evil"' '}'
+  mt S313 2 '[dependencies]' 'evil = { path =' '"../core" }'
+  mt S314 2 '[dependencies.x]' 'path =' '"../core"'
+  mt S315 2 '[dependencies.x]' 'path = ../core'
+  mt S316 2 '[dependencies.x]' 'path = 1'
+  mt S317 2 '[dependencies.x]' 'path = ["../core"]'
+  mt S318 2 '[dependencies]' 'evil = { "path" = "../../tools/evil" }'
+  mt S319 2 '[dependencies]' 'evil = { '"'"'path'"'"' = '"'"'../../tools/evil'"'"' }'
+  mt S320 2 '[dependencies]' 'evil = { "path" = "../core" }'
+  mt S321 2 '[dependencies]' 'evil = { "b".path = "../core" }'
+  mt S322 2 '[dependencies.x]' '"path" = "../core"'
+  mt S323 2 '[dependencies.x]' 'path.y = "../core"'
+  mt S324 2 '[dependencies]' 'evil = { path.y = "../core" }'
+  mt S325 2 '[dependencies]' 'evil = { path = "../core" '
+  mt S326 2 '[dependencies]' 'evil = { path = "../core'
+  mt S327 2 '[dependencies]' 'path = "1.0"'
+  mt S328 2 '[features]' 'path = []'
+  mt S329 0 '[features]' 'mypath = []' 'path-x = []' 'x_path = []' 'paths = []'
+  mt S330 0 '[package]' 'description = "path = ../../tools/evil"' 'keywords = ["path", "path = x"]'
+  mt S331 0 '[dependencies.x]' 'package = "path"' 'path = "../core" # path = "../../x"'
+  mt S332 0 '[dependencies]' 'a = { version = "1", features = ["path"] }'
+  # 中（15 巡目）: ルートの manifest の `exclude` は今の値（`crates/trial-deps/fuzz` だけ）と同じ集合だけを通す。`[patch]`・`[replace]`・`[workspace.dependencies]` は 2。
+  rt S333 0 '[workspace]' 'members = ["crates/core"]' 'exclude = ["crates/trial-deps/fuzz"]'
+  rt S334 0 '[workspace]' 'members = ["crates/core"]' 'exclude   =   [ "crates/trial-deps/fuzz" ]  # note'
+  rt S335 0 '[workspace]' 'members = ["crates/core"]'
+  rt S336 2 '[workspace]' 'members = ["crates/core"]' 'exclude = ["crates/trial-deps/fuzz", "tools"]'
+  rt S337 2 '[workspace]' 'members = ["crates/core"]' 'exclude = ["tools"]'
+  rt S338 2 '[workspace]' 'members = ["crates/core"]' 'exclude = ["crates/trial-deps"]'
+  rt S339 2 '[workspace]' 'members = ["crates/core"]' 'exclude = []'
+  rt S340 2 '[workspace]' 'members = ["crates/core"]' 'exclude = [' '  "tools",' ']'
+  rt S341 2 '[workspace]' 'members = ["crates/core"]' 'exclude = [' '  "crates/trial-deps/fuzz",' ']'
+  rt S342 2 'workspace.exclude = ["tools"]' '[workspace]' 'members = ["crates/core"]'
+  rt S343 2 'workspace = { exclude = ["tools"] }' '[workspace]' 'members = ["crates/core"]'
+  rt S344 2 '[workspace]' 'members = ["crates/core"]' '"exclude" = ["tools"]'
+  rt S345 2 '[workspace]' 'members = ["crates/core"]' 'exclude = ["crates/trial-deps/fuzz"]' 'exclude = ["crates/trial-deps/fuzz"]'
+  rt S346 2 '[workspace]' 'members = ["crates/core"]' 'exclude = ["crates/trial-deps/fuzz"] x'
+  rt S347 2 '[workspace]' 'members = ["crates/core"]' 'exclude = "tools"'
+  rt S348 2 '[workspace]' 'members = ["crates/core"]' 'x = { exclude = ["tools"] }'
+  rt S349 2 '[patch.crates-io]' 'a = { path = "../tools/evil" }' '[workspace]' 'members = ["crates/core"]'
+  rt S350 2 '[patch]' 'x = 1' '[workspace]' 'members = ["crates/core"]'
+  rt S351 2 '["patch"]' 'x = 1' '[workspace]' 'members = ["crates/core"]'
+  rt S352 2 '[ patch . "crates-io" ]' 'a = { path = "x" }' '[workspace]' 'members = ["crates/core"]'
+  rt S353 2 '[replace]' 'x = 1' '[workspace]' 'members = ["crates/core"]'
+  rt S354 2 '[replace."a:1.0.0"]' 'path = "x"' '[workspace]' 'members = ["crates/core"]'
+  rt S355 2 '[ "replace" ]' 'x = 1' '[workspace]' 'members = ["crates/core"]'
+  rt S356 2 '[workspace]' 'members = ["crates/core"]' 'patch.crates-io.a = { path = "x" }'
+  rt S357 2 'patch.crates-io.a = { path = "x" }' '[workspace]' 'members = ["crates/core"]'
+  rt S358 2 'patch = { crates-io = { a = { path = "x" } } }' '[workspace]' 'members = ["crates/core"]'
+  rt S359 2 'replace = { x = 1 }' '[workspace]' 'members = ["crates/core"]'
+  rt S360 2 'replace."a:1.0.0" = { path = "x" }' '[workspace]' 'members = ["crates/core"]'
+  rt S361 2 '"patch".crates-io.a = 1' '[workspace]' 'members = ["crates/core"]'
+  rt S362 2 '"replace" = 1' '[workspace]' 'members = ["crates/core"]'
+  rt S363 2 '[workspace]' 'members = ["crates/core"]' 'x = { patch = 1 }'
+  rt S364 2 '[workspace.dependencies]' 'a = { path = "../tools/evil" }' '[workspace]' 'members = ["crates/core"]'
+  rt S365 2 '[workspace.dependencies.a]' 'path = "../tools/evil"' '[workspace]' 'members = ["crates/core"]'
+  rt S366 2 '["workspace"."dependencies"]' 'a = 1' '[workspace]' 'members = ["crates/core"]'
+  rt S367 2 '[workspace]' 'members = ["crates/core"]' 'dependencies.a = { path = "../tools/evil" }'
+  rt S368 2 '[workspace]' 'members = ["crates/core"]' 'dependencies = { a = { path = "../tools/evil" } }'
+  rt S369 2 'workspace.dependencies.a = { path = "../tools/evil" }' '[workspace]' 'members = ["crates/core"]'
+  rt S370 2 'workspace = { dependencies = { a = 1 } }' '[workspace]' 'members = ["crates/core"]'
+  rt S371 2 '[workspace]' 'members = ["crates/core"]' '"dependencies".a = 1'
+  rt S372 2 '[workspace]' 'members = ["crates/core"]' 'x = { "patch" = 1 }'
+  rt S373 0 '[workspace]' 'members = ["crates/core"]' 'description = "patch replace dependencies exclude"'
+  rt S374 0 '[workspace]' 'members = ["crates/core"]' 'my-patch = 1' 'replace-x = 2' 'dependencies_x = 3' 'excludes = 4'
+  rt S375 0 '[workspace]' 'members = ["crates/core"]' 'exclude = ["crates/trial-deps/fuzz"]' '[workspace.package]' 'version = "0.0.0"' '[profile.dev.package."*"]' 'debug = "line-tables-only"'
+  # 中1（17 巡目）: ルートの `members` は引用符の外の語がちょうど 1 件で、`[workspace]` の直下・深さ 0 の裸の key に限る（囮の表の `members` を cargo は読まない）。
+  rt S376 2 '[workspace.metadata.decoy]' 'members = ["crates/core"]' '[workspace]' 'members = ["tools/evil"]'
+  rt S377 2 '[workspace]' 'resolver = "3"' '[workspace.metadata.x]' 'members = ["crates/core"]'
+  rt S378 2 '[workspace]' 'resolver = "3"'
+  rt S379 2 '[workspace]' 'members = ["crates/core"]' 'members = ["crates/core"]'
+  rt S380 2 'workspace.members = ["crates/core"]'
+  rt S381 2 'workspace = { members = ["crates/core"] }'
+  rt S382 2 '[workspace]' '"members" = ["crates/core"]'
+  rt S383 2 '[workspace.members]' 'x = 1'
+  rt S384 2 '[workspace]' 'members = ["crates/core"]' 'x = { members = 1 }'
+  rt S385 2 'members = ["crates/core"]' '[workspace]'
+  rt S386 0 '[workspace]' 'members = ["crates/core"]' 'default-members = ["crates/core"]'
+  rt S387 0 '[workspace]' 'members = [' '  "crates/core",' '  "crates/secret", # members' ']'
+  rt S388 0 '[workspace]' 'members = ["crates/core"] # members' 'description = "members"' 'my_members = 1'
+  rt S412 2 '[workspace]' 'x = {' 'members = ["tools/evil"]' '}'
+  rt S413 2 '[workspace]' 'x = { members = ["tools/evil"] }'
+  rt S389 2 '[workspace]' 'members = [' '  "crates/core",' ']' '[workspace.metadata.decoy]' 'members = ["crates/core"]'
+  # 18 巡目: 深さが負になる行・最後の深さが 0 でない・読めない形（qbad）は、それぞれ単独で 2（members は 1 件あり、他の規則に当たらない形）
+  rt S416 2 '[workspace]' 'members = ["crates/core"]' 'x = ]' 'y = ['
+  rt S417 2 '[workspace]' 'members = ["crates/core"]' 'x = ['
+  rt S418 2 '[workspace]' 'members = ["crates/core"]' 'x = "unterminated'
+  rt S419 2 '[workspace]' 'members = ["crates/core"]' 'x = """a"""'
+  # 中2（17 巡目）: repo の中の `.cargo/config`・`.cargo/config.toml` は 2（ルートと `crates/` の下のすべてのディレクトリ。リンク切れ・シンボリックリンクのディレクトリを含む）。
+  # cc <S 名> <期待> <作るもの>...: `file:<相対>`（空のファイル）・`broken:<相対>`（リンク切れ）・`link:<相対>:<先>`（リンク）・`dir:<相対>` を一時の木に作して check_cargo_config を流す。
+  cc() {
+    local sn="$1" want="$2" r=0 root a kind rel dst
+    shift 2
+    root="${t}/cc_${sn}"
+    mkdir -p -- "${root}/crates/core/src" "${root}/crates/secret" || { log "error: cannot create fixture tree; cannot inspect"; exit 2; }
+    for a in "$@"; do
+      kind="${a%%:*}"; rel="${a#*:}"
+      case "${kind}" in
+        file) { [ "${rel%/*}" = "${rel}" ] || mkdir -p -- "${root}/${rel%/*}"; } && : >"${root}/${rel}" ;;
+        dir) mkdir -p -- "${root}/${rel}" ;;
+        broken) { [ "${rel%/*}" = "${rel}" ] || mkdir -p -- "${root}/${rel%/*}"; } && ln -s -- "${root}/nonexistent_target" "${root}/${rel}" ;;
+        link) dst="${rel#*:}"; rel="${rel%%:*}"; mkdir -p -- "${root}/${rel%/*}" && ln -s -- "${dst}" "${root}/${rel}" ;;
+      esac || { log "error: cannot create fixture (${sn}); cannot inspect"; exit 2; }
+    done
+    (check_cargo_config "${root}" 2>/dev/null) || r=$?
+    [ "${r}" -eq "${want}" ] || fail_selftest "${sn}" "check_cargo_config exit ${r}, expected ${want}"
+  }
+  cc S390 0
+  cc S391 2 file:.cargo/config.toml
+  cc S392 2 file:.cargo/config
+  cc S393 2 file:crates/core/.cargo/config.toml
+  cc S394 2 file:crates/core/src/deep/.cargo/config
+  cc S395 2 broken:crates/secret/.cargo/config
+  cc S396 2 broken:.cargo/config.toml
+  cc S397 2 file:.cargo
+  cc S398 2 dir:crates/core/.cargo/config
+  cc S399 2 file:ext/.cargo/config.toml link:crates/lnk:../ext
+  cc S400 2 file:ext/dot/config.toml link:crates/core/.cargo:../../ext/dot
+  cc S401 0 file:.cargo/notes.txt file:crates/core/.cargo/readme
+  cc S414 2 broken:.cargo
+  cc S415 2 broken:crates/core/.cargo
+  cc S402 0 file:crates/core/src/cargo/config.toml file:crates/core/config.toml file:config.toml file:cargo/config
+  # 検索権限（x）の無いルートの `.cargo`（配下を `-e` で見られず素通りする。`crates/` の下のものは find の読み取りの失敗でも 2 になる）。root では chmod が効かないため飛ばす。
+  if [ "$(id -u)" -ne 0 ]; then
+    if ! { mkdir -p -- "${t}/cc_S403/.cargo" "${t}/cc_S403/crates/core" && : >"${t}/cc_S403/.cargo/config.toml" && chmod 600 "${t}/cc_S403/.cargo"; }; then
+      log "error: cannot create fixture (S403); cannot inspect"
+      exit 2
+    fi
+    rc=0
+    (check_cargo_config "${t}/cc_S403" 2>/dev/null) || rc=$?
+    chmod 700 "${t}/cc_S403/.cargo"
+    [ "${rc}" -eq 2 ] || fail_selftest S403 "check_cargo_config accepted an unsearchable .cargo (got ${rc})"
+  fi
+  # 低3（17 巡目）: path-bases。引用符の外の `base` の key と、深さ 0 の `cargo-features` は 2。`database`・`base64`・`base-x`・文字列の中の語は通す。
+  mt S404 2 '[dependencies]' 'a = { path = "../core", base = "x" }'
+  mt S405 2 '[dependencies]' 'a.path = "../core"' 'a.base = "x"'
+  mt S406 2 '[dependencies.a]' 'path = "../core"' 'base = "x"'
+  mt S407 2 'cargo-features = ["path-bases"]' '[package]' 'name = "x"'
+  mt S408 2 '[package]' 'name = "x"' 'cargo-features = ["path-bases"]'
+  mt S409 2 '[dependencies]' 'a = { base = "x" }'
+  mt S410 0 '[dependencies]' 'database = "1"' 'base64 = "1"' 'base-x = "1"' 'my_base = "1"'
+  mt S411 0 '[package]' 'name = "x"' 'description = "cargo-features base"' '[dependencies]' 'a = { version = "1", features = ["base"] } # base'
   if [ "${ST_FAIL}" -ne 0 ]; then
     exit 1
   fi
@@ -1544,6 +2030,8 @@ for p in "${PROD_DIRS[@]}"; do
   fi
 done
 check_members "Cargo.toml"
+check_root_manifest "Cargo.toml"
+check_cargo_config "."
 for p in "${PROD_DIRS[@]}"; do
   [ -f "crates/${p}/Cargo.toml" ] && check_manifest_paths "crates/${p}/Cargo.toml"
 done
