@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # scripts/hooks/ のフックスクリプト自体の回帰テストの part 15（TASK-6 10/10・#57）。check-ci-complete.sh を使い捨ての workflow で実際に流す。
-# 入口は test-hooks.sh（`make test-hooks`・CI の test-hooks ジョブ）。bash・awk・sort・comm・grep・cut・head だけで動く（bash 3.2 互換）。
+# 入口は test-hooks.sh（`make test-hooks`・CI の test-hooks ジョブ）。bash・awk・sort・comm・grep・cut・head・tr・wc だけで動く（bash 3.2 互換）。
 # 陽性（合格）・陰性（漏れ・余り・許容の不一致＝1）・検査不能（2）の期待を固定する。期待は緩めない（AUDB-6）。
 #
 # 構造: check-ci-complete.sh は ci-complete のジョブ全体を正規形（canon）と照合し、一致しないものは 2 にする（許可リスト方式）。
@@ -111,12 +111,14 @@ cc_make() {
     cp "${cc_dir}/${name}.raw" "${cc_dir}/${name}.yml"
   fi
 }
-# cc_mut <名前> <期待の終了コード> <ケース名> <変異の関数 引数...>: 正規の fixture を変異させて流す
+# cc_mut <名前> <期待の終了コード> <ケース名> <変異の関数 引数...>: 正規の fixture を変異させて流す。
+# 期待する標準エラーの断片は環境変数 CC_FRAG（`CC_FRAG=... cc_mut ...`）で原因ごとに指定する（既定は 2 のとき "cannot interpret"）。
 cc_mut() {
-  local name="$1" want="$2" label="$3"
+  local name="$1" want="$2" label="$3" frag=""
   shift 3
   cc_make "${name}" "${cc_ids_ok}" "$@"
-  cc_expect "${label}" "${want}" "${name}" "$([ "${want}" -eq 2 ] && echo "cannot interpret" || true)"
+  if [ "${want}" -eq 2 ]; then frag="${CC_FRAG:-cannot interpret}"; fi
+  cc_expect "${label}" "${want}" "${name}" "${frag}"
 }
 
 # ---- 陽性 ----
@@ -187,6 +189,161 @@ cc_expect "2-space job ids with 6-space properties still see the job-level if" 1
 CC_JOBS="$(printf '%s\n' "${cc_jobs_default}" | awk '/^  pr-title:$/ { skip = 1 } skip && /^    if:/ { skip = 0; next } { print }')" cc_make allowuncond "${cc_ids_ok}"
 cc_expect "an allowance for a job without a job-level if fails" 1 allowuncond "allows skipped for 'pr-title'"
 
+# ---- 検査不能（2）: jobs の後の列 0 の行（隠れたジョブ）----
+# jobs の中で複数行のスカラー・フロー形式を開き、列 0 の継続行で閉じると、YAML は後ろのジョブを jobs に残すが、
+# 最上位のキーと読むと jobs の読みが止まって後ろのジョブが見えなくなる。jobs は最後の最上位のキーに限り、後ろの列 0 の行は 2 にする。
+# 外す最上位のキー（name・permissions・concurrency）ごとに、閉じ方の 3 形（二重引用符・単一引用符・フロー形式）を流す。
+cc_hidden_hdr() {
+  # $1 = 外す最上位のキー。ほかのキーは持つ雛形（cc_jobs_default は permissions・concurrency を持たないため足す）。
+  local k
+  for k in name on permissions concurrency; do
+    [ "${k}" = "$1" ] && continue
+    case "${k}" in
+      name) echo "name: CI" ;;
+      on) printf 'on:\n  push:\n' ;;
+      permissions) printf 'permissions:\n  contents: read\n' ;;
+      concurrency) printf 'concurrency:\n  group: g\n' ;;
+    esac
+  done
+}
+cc_hidden_body='jobs:
+  a:
+    runs-on: x
+    steps:
+      - run: echo a'
+for cc_k in name permissions concurrency; do
+  for cc_shape in dq sq flow; do
+    case "${cc_shape}" in
+      dq) cc_open="    x: \"y"; cc_close="${cc_k}: z\"" ;;
+      sq) cc_open="    x: 'y"; cc_close="${cc_k}: z'" ;;
+      flow) cc_open="    x: {A: b,"; cc_close="${cc_k}: z}" ;;
+    esac
+    CC_JOBS="$(cc_hidden_hdr "${cc_k}")
+${cc_hidden_body}
+${cc_open}
+${cc_close}
+  b:
+    runs-on: x
+    steps:
+      - run: echo b
+  pr-title:
+    if: github.event_name == 'pull_request'
+    runs-on: x
+    steps:
+      - run: echo p
+  test-hooks-macos:
+    if: github.event_name == 'pull_request'
+    runs-on: x
+    steps:
+      - run: echo m
+  test-hooks-bash32:
+    if: github.event_name == 'pull_request'
+    runs-on: x
+    steps:
+      - run: echo n" cc_make "hidden-${cc_k}-${cc_shape}" "${cc_ids_ok}"
+    cc_expect "a column-0 ${cc_k} line closing a ${cc_shape} scalar inside jobs is cannot-inspect" 2 "hidden-${cc_k}-${cc_shape}" "unclosed"
+  done
+done
+# 陽性対照: jobs の後の列 0 のコメントだけなら結果を変えない。
+cc_make jobstail "${cc_ids_ok}" m_append '# a trailing column-0 comment after jobs'
+cc_expect "a column-0 comment after jobs passes" 0 jobstail "all covered"
+# jobs の後の最上位のキー（コメント以外の列 0 の行）は 2。
+cc_make jobstail2 "${cc_ids_ok}" m_append 'permissions: {}'
+cc_expect "a top-level key after jobs is cannot-inspect" 2 jobstail2 "top-level line after jobs"
+# if のキーの大文字小文字（name・continue-on-error と同じく小文字にして見る）。
+CC_JOBS="${cc_jobs_default}
+  c:
+    If: github.event_name == 'pull_request'
+    runs-on: x
+    steps:
+      - run: echo c" cc_make upperif "${cc_ids_ok} c"
+cc_expect "an upper-case If key is seen as a conditional job" 1 upperif "conditional job 'c'"
+
+# ---- 検査不能（2）: 複数行の引用符の文字列・フロー形式（awk と YAML の読みのずれ）----
+# 引用符の文字列が複数行にわたると、継続行がジョブ ID・キー・コメントに見える（偽のジョブ ID で実ジョブの continue-on-error を隠す・
+# 継続行の `#"` が閉じ引用符になり偽の ci-complete の行が別のジョブのキーになる）。値が引用符・括弧で始まり同じ行で閉じない行は、すべて 2 にする。
+CC_FRAG="unclosed quoted scalar" cc_mut lineq1 2 "a double-quoted value that does not close on its line is cannot-inspect" m_after '^  a:$' '    concurrency: "g'
+# v8: 継続行がジョブ ID と同じ幅の偽の ID（実ジョブの大文字小文字違い）で、後ろの実ジョブの continue-on-error が隠れる。
+CC_JOBS="${cc_jobs_default}
+  x:
+    concurrency: \"g
+  B:
+      z: y\"
+    continue-on-error: true
+  c:
+    runs-on: x" cc_make fakeid "${cc_ids_ok} x c"
+cc_expect "a fake job id inside a multi-line string (case variant of a real job) is cannot-inspect" 2 fakeid "unclosed quoted scalar"
+# v4: 文字列の中の `    #"` は YAML では閉じ引用符。偽の ci-complete の行が別のジョブのキーになる。
+CC_JOBS="${cc_jobs_default}
+  evil:
+    concurrency: \"g
+    #\"
+    runs-on: x" cc_make fakehash "${cc_ids_ok} evil"
+cc_expect "a closing quote on a comment-looking continuation line is cannot-inspect" 2 fakehash "unclosed quoted scalar"
+# v1: 最上位の単一引用符が次の行の `jobs: #'` で閉じる（列 0）。
+cc_wf_raw v1 "name: CI
+on:
+  push:
+concurrency: 'x
+jobs: #'
+  a:
+    runs-on: x"
+cc_expect "a top-level single-quoted value closed on the next line is cannot-inspect" 2 v1 "unclosed quoted scalar"
+cc_mut lineq2 2 "a single-quoted value that does not close on its line is cannot-inspect" m_after '^  a:$' "    concurrency: 'g"
+cc_mut lineq3 2 "an unclosed flow sequence is cannot-inspect" m_after '^  a:$' '    needs: [x,'
+cc_mut lineq4 2 "an unclosed flow mapping is cannot-inspect" m_after '^  a:$' '    env: {A: b,'
+cc_mut lineq5 2 "text after a closed quoted value is cannot-inspect" m_after '^  a:$' '    concurrency: "g" x'
+cc_mut lineq6 2 "a quoted item in a flow value is cannot-inspect" m_after '^  a:$' '    needs: ["x"]'
+cc_mut lineq7 2 "an unclosed quoted list item is cannot-inspect" m_after '^  a:$' '    needs:
+      - "x'
+cc_mut lineq8 2 "an anchor before a value is cannot-inspect" m_after '^  a:$' '    concurrency: &x "g'
+cc_mut lineq9 2 "a malformed block scalar header is cannot-inspect" m_after '^  a:$' '    concurrency: |x'
+# ジョブ ID・needs の項目の重複は大文字小文字を区別しない。
+CC_JOBS="${cc_jobs_default}
+  lint:
+    runs-on: x
+  LINT:
+    runs-on: x" cc_make dupcase "${cc_ids_ok} lint LINT"
+cc_expect "job ids that differ only in case are cannot-inspect" 2 dupcase "duplicate job id"
+cc_make dupneeds "${cc_ids_ok} B"
+cc_expect "needs entries that differ only in case are flagged as duplicates" 1 dupneeds "more than once"
+# 陽性対照: ブロックスカラーの中の引用符・# ・ジョブ ID 風の行・[ は検査の対象外。
+CC_JOBS="${cc_jobs_default}
+  blk:
+    runs-on: x
+    steps:
+      - run: |
+          echo \"unclosed
+          echo 'unclosed
+          # not a comment of yaml but part of the block
+          BLK2:
+            x: [a,
+          #\"
+      - run: >-
+          \"folded {
+      - run: |2 # trailing comment on the header
+            \"indented [
+      - run: |+
+          'keep" cc_make blkok "${cc_ids_ok} blk"
+cc_expect "quotes, hashes, id-like lines and brackets inside block scalars pass" 0 blkok "all covered"
+# 陽性対照: 同じ行で閉じる引用符・フロー形式の値。
+CC_JOBS="${cc_jobs_default}
+  closed:
+    name: \"closed job\"
+    runs-on: x
+    env: {A: b, C: d} # trailing comment
+    strategy:
+      matrix:
+        os: [a, b]
+        v: \"it's\"
+        w: 'say \"hi\"'
+        z: \"esc \\\" quote\"
+        q: 'it''s'
+    steps:
+      - run: echo a
+      - \"name\": \"x\" # c" cc_make closedok "${cc_ids_ok} closed"
+cc_expect "quoted and flow values that close on their line pass" 0 closedok "all covered"
+
 # ---- 検査不能（2）: 構造 ----
 cc_wf_raw nocomplete "${cc_jobs_default}"
 cc_expect "a missing ci-complete fails" 1 nocomplete "ci-complete job is missing"
@@ -246,7 +403,7 @@ cc_expect "a duplicated top-level key is cannot-inspect" 2 topdup "duplicate top
 cc_make topjobs2 "${cc_ids_ok}" m_append 'jobs:
   ci-complete:
     runs-on: x'
-cc_expect "a second jobs key is cannot-inspect" 2 topjobs2 "duplicate top-level key"
+cc_expect "a second jobs key is cannot-inspect" 2 topjobs2 "top-level line after jobs"
 
 # ---- 検査不能（2）: Codex の P1・Bugbot の指摘の形 ----
 # P1（223 行）: run 全体の制御で集約を迂回する
@@ -312,10 +469,124 @@ cc_mut runfolded 2 "a folded run (>) is cannot-inspect" m_sub 's/^        run: |
 cc_mut runflow 2 "an inline run is cannot-inspect" m_sub "s/^        run: |\$/        run: echo ok/"
 cc_mut stepname 2 "a changed step name is cannot-inspect" m_sub 's/^      - name: .*$/      - name: x/'
 
+# ---- 検査不能（2）: 改行の読みのずれ（awk は LF だけで行を分ける。YAML は CR・NEL・LS・PS も改行と読む）----
+# 文字は $'...' で作る（このファイルに生の制御文字を書かない）。位置は 4 つ: jobs のコメント行・ジョブ ID の行末のコメント・
+# ci-complete の中のコメント行・ci-complete の run の中のコメント行。
+for cn in cr nel ls ps bom c0 del ff vt; do
+  case "${cn}" in
+    cr) ch=$'\r' ;;
+    nel) ch=$'\302\205' ;;
+    ls) ch=$'\342\200\250' ;;
+    ps) ch=$'\342\200\251' ;;
+    bom) ch=$'\357\273\277' ;;
+    c0) ch=$'\001' ;;
+    del) ch=$'\177' ;;
+    ff) ch=$'\f' ;;
+    vt) ch=$'\v' ;;
+  esac
+  CC_FRAG="control character or line separator" cc_mut "nl-${cn}-jobs" 2 "${cn} inside a comment line under jobs is cannot-inspect" m_after '^jobs:$' "  # c${ch}x"
+  CC_FRAG="control character or line separator" cc_mut "nl-${cn}-jobid" 2 "${cn} inside a trailing comment of a job id is cannot-inspect" m_sub "s/^  b:\$/  b: # c${ch}x/"
+  CC_FRAG="control character or line separator" cc_mut "nl-${cn}-cc" 2 "${cn} inside a comment line of ci-complete is cannot-inspect" m_before '^    steps:$' "    # c${ch}x"
+  CC_FRAG="control character or line separator" cc_mut "nl-${cn}-run" 2 "${cn} inside a comment line in the ci-complete run is cannot-inspect" m_after '^ *[(][.]check[.]outputs' "            # c${ch}x"
+done
+cc_make nl-nul "${cc_ids_ok}"
+printf '# a\000b\n' >> "${cc_dir}/nl-nul.yml"
+cc_expect "a NUL byte is cannot-inspect" 2 nl-nul "control character or line separator"
+cc_make nl-tab-ok "${cc_ids_ok}" m_after '^jobs:$' "  # c${cc_tab}x"
+cc_expect "a TAB inside a comment line passes" 0 nl-tab-ok "all covered"
+cc_make nl-utf8-ok "${cc_ids_ok}" m_after '^jobs:$' '  # 日本語のコメント'
+cc_expect "a UTF-8 comment passes" 0 nl-utf8-ok "all covered"
+
+# ---- 検査不能（2）: 他のジョブの name が ci-complete と同名（同名の check run で required を迂回する）----
+cc_name() { # <名前> <期待> <ケース名> <b に足す行（改行可）> [期待する断片（2 のとき必須）]
+  cc_make "$1" "${cc_ids_ok}" m_after '^  b:$' "$4"
+  if [ "$2" -eq 0 ]; then cc_expect "$3" 0 "$1" "all covered"; else cc_expect "$3" "$2" "$1" "${5:?fragment required}"; fi
+}
+cc_col="job name collides"
+cc_unsup="unsupported job name"
+cc_name nm1 2 "another job named ci-complete is cannot-inspect" '    name: ci-complete' "${cc_col}"
+cc_name nm2 2 "another job named \"ci-complete\" is cannot-inspect" '    name: "ci-complete"' "${cc_col}"
+cc_name nm3 2 "another job named 'ci-complete' is cannot-inspect" "    name: 'ci-complete'" "${cc_col}"
+cc_name nm4 2 "a name with a trailing comment is cannot-inspect" '    name: ci-complete # x' "${cc_col}"
+cc_name nm5 2 "a quoted name with a trailing comment is cannot-inspect" '    name: "ci-complete" # x' "${cc_col}"
+cc_name nm6 2 "a name in another case is cannot-inspect" '    name: CI-Complete' "${cc_col}"
+cc_name nm7 2 "a quoted name key is cannot-inspect" '    "name": ci-complete' "${cc_col}"
+cc_name nm8 2 "an escape inside a double-quoted name is cannot-inspect" '    name: "ci\x2dcomplete"' "${cc_unsup}"
+cc_name nm9 2 "a block scalar name is cannot-inspect" '    name: |-' "${cc_unsup}"
+cc_name nm10 2 "an empty name is cannot-inspect" '    name:' "${cc_unsup}"
+cc_name nm11 2 "an anchored name is cannot-inspect" '    name: &n ci-complete' "unsupported anchor or tag"
+cc_name nm12 2 "a tagged name is cannot-inspect" '    name: !!str ci-complete' "unsupported anchor or tag"
+cc_name nm13 0 "a different quoted name passes" '    name: "PR title (Conventional Commits)"'
+cc_name nm14 0 "a name that only starts with ci-complete passes" '    name: ci-complete-x'
+cc_name nm15 2 "an expression name is cannot-inspect" '    name: ${{ matrix.x }}' "${cc_unsup}"
+cc_name nm16 2 "a name built from a matrix value is cannot-inspect" '    name: build (${{ matrix.os }})' "${cc_unsup}"
+cc_name nm17 2 "a name with an expression in a trailing comment is cannot-inspect" '    name: "x" # ${{ y }}' "${cc_unsup}"
+cc_name nm18 2 "a comment-only name value is cannot-inspect" '    name: # c' "${cc_unsup}"
+cc_name nm19 2 "a comment-only name followed by a deeper ci-complete line is cannot-inspect" '    name: # c
+        ci-complete' "${cc_unsup}"
+cc_name nm20 2 "a hash-start name value is cannot-inspect" '    name: #ci-complete' "${cc_unsup}"
+cc_name nm21 2 "a plain name continued on a deeper line is cannot-inspect" '    name: foo
+        ci-complete' "${cc_unsup}"
+cc_name nm22 0 "a deeper comment line after the name is not a continuation and passes" '    name: foo
+        # a comment
+    timeout-minutes: 3'
+cc_name nm23 2 "a job key NAME in another case is seen as name" '    NAME: ci-complete' "${cc_col}"
+cc_name nm24 2 "a quoted Name key is seen as name" '    "Name": '"'ci-complete'" "${cc_col}"
+cc_name nm25 2 "a Name key in another case with an expression is cannot-inspect" '    Name: ${{ matrix.x }}' "${cc_unsup}"
+# ジョブ単位の continue-on-error（値・式を問わず 2）。ステップ単位は見ない（限界）。
+cc_coe="job-level continue-on-error"
+cc_name coe1 2 "a job-level continue-on-error: true in another job is cannot-inspect" '    continue-on-error: true' "${cc_coe}"
+cc_name coe2 2 "a job-level continue-on-error: false in another job is cannot-inspect" '    continue-on-error: false' "${cc_coe}"
+cc_name coe3 2 "a job-level continue-on-error with an expression is cannot-inspect" '    continue-on-error: ${{ matrix.x }}' "${cc_coe}"
+cc_name coe4 2 "a quoted continue-on-error key is cannot-inspect" '    "continue-on-error": true' "${cc_coe}"
+cc_name coe5 2 "a continue-on-error key in another case is cannot-inspect" '    Continue-On-Error: true' "${cc_coe}"
+cc_make coe6 "${cc_ids_ok}" m_after '^      - run: echo a$' '        continue-on-error: true'
+cc_expect "a step-level continue-on-error in another job passes (limit: not checked)" 0 coe6 "all covered"
+CC_JOBS="${cc_jobs_default}
+  CI-Complete:
+    runs-on: x" cc_make idcase "${cc_ids_ok}"
+cc_expect "a job id that differs from ci-complete only in case is cannot-inspect" 2 idcase "job id collides"
+CC_JOBS="${cc_jobs_default}
+  Ci-complete:
+    runs-on: x" cc_make idcase2 "${cc_ids_ok} Ci-complete"
+cc_expect "a mixed-case ci-complete job id with needs is cannot-inspect" 2 idcase2 "job id collides"
+
+# ---- 検査不能（2）: run のブロックスカラーの中の浅いコメント行（YAML の構文エラー）----
+cc_mut shallow8 2 "a comment at the run key indent inside the run block is cannot-inspect" m_after '^ *[(][.]check[.]outputs' '        # c'
+cc_mut shallow2 2 "a 2-space comment inside the run block is cannot-inspect" m_after '^ *[(][.]check[.]outputs' '  # c'
+cc_mut shallow0 2 "a column-0 comment inside the run block is cannot-inspect" m_after '^ *[(][.]check[.]outputs' '# c'
+cc_make shallowend "${cc_ids_ok}" m_append '        # after the run'
+cc_expect "a shallow comment after the run block ends passes" 0 shallowend "all covered"
+cc_make shallowend2 "${cc_ids_ok}" m_append '  # after the job'
+cc_expect "a shallow comment after the last job passes" 0 shallowend2 "all covered"
+
+# ---- 検査不能（2）: 生き残った変異の穴埋め ----
+cc_make topanchor "${cc_ids_ok}" m_sub 's/^jobs:$/jobs: \&a/'
+cc_expect "an anchored jobs key is cannot-inspect" 2 topanchor "unsupported anchor or tag"
+CC_JOBS="${cc_jobs_default}
+  ${cc_tab}c:
+    runs-on: x" cc_make jobtab "${cc_ids_ok}"
+cc_expect "a job id line with a tab after the indent is cannot-inspect (not a job)" 2 jobtab "unsupported job key line"
+CC_JOBS="${cc_jobs_default}"$'\n'" x: 1" cc_make shallowjob "${cc_ids_ok}"
+cc_expect "a line indented less than the job ids is cannot-inspect" 2 shallowjob "unsupported job key line"
+cc_mut quotedneeds 2 "a quoted needs entry is cannot-inspect (not a violation)" m_sub 's/^      - a$/      - "a"/'
+cc_expect "a quoted needs entry names the cause" 2 quotedneeds "bad needs entry"
+cc_mut quotedcomment 2 "a quoted line with a trailing comment is not normalized" m_sub "s/^    if: always()\$/    if: always() # it's/"
+
+# ---- 相対パスの引数: `name=value` 形のファイル名を awk の代入と読まない ----
+cp "${cc_dir}/ok.yml" "${cc_dir}/fail=0"
+rc=0
+out="$(cd "${cc_dir}" && "${HOOK_BASH}" "${cc}" fail=0 2>&1 < /dev/null)" || rc=$?
+if [ "${rc}" -eq 0 ] && [[ "${out}" == *"all covered"* ]]; then
+  pass "ci-needs: a relative file named fail=0 is read as a file"
+else
+  fail "ci-needs: a relative file named fail=0 is read as a file" "rc=${rc}: ${out}"
+fi
+
 # ---- 必要なコマンドが無いときは 2（Bugbot 低: 違反の 1 にしない）----
 tools_dir="${cc_dir}/bin"
 mkdir -p "${tools_dir}"
-cc_tools="bash dirname basename cat awk sort comm uniq grep cut head"
+cc_tools="bash dirname basename cat awk sort comm uniq grep cut head tr wc"
 for tool in ${cc_tools}; do
   tool_path="$(command -v "${tool}" 2> /dev/null || true)"
   if [ -n "${tool_path}" ]; then ln -sf "${tool_path}" "${tools_dir}/${tool}"; fi
@@ -335,7 +606,7 @@ if [ "${res%%:*}" = "0" ]; then
 else
   fail "ci-needs: with a minimal PATH of the needed tools the check passes (baseline)" "${res}"
 fi
-for missing in awk sort comm uniq grep cut head; do
+for missing in awk sort comm uniq grep cut head tr wc; do
   res="$(cc_notool "${missing}")"
   if [ "${res%%:*}" = "2" ] && [[ "${res}" == *"required command not found"* ]]; then
     pass "ci-needs: a missing ${missing} is cannot-inspect (2), not a violation"

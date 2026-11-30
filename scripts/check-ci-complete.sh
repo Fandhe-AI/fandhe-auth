@@ -14,7 +14,7 @@
 #   - 正規化は、各行の末尾の空白・共通のインデント（ジョブ ID の行を基準にした相対幅は保つ）・YAML のコメント行（run のブロックスカラーの外だけ）
 #     ・空行を除くことだけ。改行や行内の空白は畳まない。run は `run: |` のブロックスカラーだけを認め、その中のコメント行も本文として比べる
 #     （jq のコメントは行末の \ で次の行へ続くため）。
-#   - ワークフローの最上位のキーは name・on・permissions・concurrency・env・jobs だけ（defaults 等は run のシェルを変える）。
+#   - ワークフローの最上位のキーは name・on・permissions・concurrency・env・jobs だけ（defaults 等は run のシェルを変える）。jobs は最後のキー。
 #     最上位の env のキーは `*_VERSION`・`*_SHA256` の形だけ（BASH_ENV・PATH 等を足せない）。
 #   - ci-complete を変更するときは、同じ変更で本スクリプトの canon も直す（直さないと check が 2 で止まる）。
 #
@@ -27,12 +27,38 @@
 # required の登録（ruleset）との照合はネットワークと認証が要るためしない（記録: docs/records/task-6-required-checks.md）。
 #
 # 終了コード: 0 = 一致、1 = 違反、2 = 使い方の誤り・読めない・必要なコマンドが無い・構造を解釈できない（解釈できないものは合格にしない）。
-# 発見的な行の走査で、YAML の完全な解釈ではない（アンカー・別名・複数行のフロー形式は扱わず、解釈できない形は 2 で止まる）。
+# 発見的な行の走査で、YAML の完全な解釈ではない。解釈できない形は 2 で止まるが、すべてではない。
+# 見ない形（0 で通りうる）: 別名（*）、フロー形式の中のアンカー、キーの位置のアンカー（`&k key:`）。
+# 2 にする形: 値の位置とジョブのプロパティの位置にあるアンカー・タグ・`<<`、複数行のフロー形式（下の引用符・フロー形式の段）。
+# 引用符・フロー形式の値: 値が `"`・`\047`・`[`・`{` で始まる行は、同じ行で閉じなければ 2 にする（最上位・jobs の中の両方。ブロックの中身を除く）。
+# 閉じ方は二重引用符の \ と単一引用符の 2 連続のエスケープを見て、閉じた後に # 以外が続く形も 2 にする。フロー形式は括弧の対応で見て、
+# 中に引用符・空白の後の # があれば 2（安全側）。複数行の文字列だと、継続行が偽のジョブ ID・キー・コメント（`#"` は閉じ引用符）に見えて
+# awk と YAML の読みがずれるため。値のアンカー（&）・タグ（!）・複合キー（?）・解釈できないブロックスカラーの見出しも 2 にする。
+# ブロックスカラー（`|`・`>` の見出し。`|2`・`>-`・見出しの後のコメントを含む）の中身は、キーの列より深い行として追跡して本検査から外す
+# （ブロックの終わりはキーの列以下に戻った行）。中身の行をキーとして読む規則は、中身より浅いインデントの行にしか当たらない。
+# 列の項目の見出し（`- |`・`- >`）は追跡しない。その中身の行も本検査にかかるため、2 に倒れることがある（安全側の誤検出）。
+# ジョブ ID と ci-complete の needs の重複は大文字小文字を区別しない。
+# jobs は最後の最上位のキーに限り、jobs の後の列 0 の行（コメント以外）は 2 にする（jobs の中で開いた複数行のスカラー・フロー形式を
+# 列 0 の継続行で閉じると、後ろのジョブが本スクリプトから隠れるため）。
+# 改行の読みのずれ: awk は LF だけで行を分けるが、YAML は CR も改行と読み、libyaml 系は NEL・LS・PS（U+0085・U+2028・U+2029）も改行と読む。
+# コメントの中にこれらを入れると、本スクリプトの読みと YAML の読みが食い違う（ci-complete へ `continue-on-error: true` を差し込める）。
+# このため awk の前にファイル全体をバイト単位（LC_ALL=C）で走査し、LF と TAB 以外の C0 制御文字（CR・NUL を含む）・DEL・BOM・NEL・LS・PS が
+# 1 つでもあれば検査不能（2）にする。
+# 限界（ci-complete 以外のジョブの name）: name がリテラルで ci-complete（引用符付き・大文字小文字違いを含む）のジョブは 2 にする
+# （同名の check run で required を迂回されないため）。解けない形（二重引用符内の \・ブロックスカラー・空値・アンカー・タグ・別名）も 2 にする。
+# 値が空・コメントだけ・式（${{ }}。matrix で作った名前を含む）を含む name と、name の行の後に深いインデントの継続行が続く形も 2 にする。
+# ジョブ ID・プロパティのキーの大文字小文字違い（`CI-Complete:`・`Name:`）も ci-complete と取り違えない形として扱う（ID は 2、キーは小文字にして name と見る）。
+# ジョブ単位の continue-on-error（値・式を問わない）は、ci-complete 以外のジョブでも 2 にする（失敗が required に現れなくなるため）。
+# 見逃す形: 別の workflow ファイルの同名ジョブ、ステップ単位の continue-on-error（ジョブの失敗にならない形で、本スクリプトは見ない）。
+# check の `outputs.macos` の定義は照合しない。リテラルの "false" にすると macOS の 2 ジョブの skipped が常に許容される。
+# 照合の対象に入れるかは人が決める。
 # ジョブ ID のインデント幅は jobs 直下の最初の行で決め、プロパティの幅はジョブごとの最初のプロパティで決める。
 # 検査を外す引数・環境変数は無い。引数は試験のための workflow ファイルのパス 1 個だけ。出力へ出す名前は ID の文字集合で検査したものだけ。
 # bash 3.2・BSD awk で動く書き方にする（連想配列の bash 版・mapfile を使わない。awk の配列は POSIX の範囲）。
 set -euo pipefail
 unset CDPATH
+# バイト単位で読む（ロケールによる文字の解釈の違いを無くす）。
+export LC_ALL=C
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=./lib.sh
 source "${DIR}/lib.sh"
@@ -48,13 +74,28 @@ case "${1:-}" in
     ;;
 esac
 # 必要なコマンドが無いのは「検査できない」（2）。違反（1）にしない。
-for cmd in awk sort comm uniq grep cut head; do
+for cmd in awk sort comm uniq grep cut head tr wc; do
   require_cmd "${cmd}" || exit 2
 done
 
 wf="${1:-${ROOT_DIR}/.github/workflows/ci.yml}"
 if [ ! -f "${wf}" ] || [ ! -r "${wf}" ]; then
   echo "error: workflow file is not readable" >&2
+  exit 2
+fi
+# awk は `name=value` 形の operand を変数の代入と読むため、相対パスには ./ を前置する（`fail=0` という名前のファイルを標準入力と取り違えない）。
+case "${wf}" in
+  /*) ;;
+  *) wf="./${wf}" ;;
+esac
+
+# 改行の読みのずれの走査（上の「改行の読みのずれ」）。パイプで件数だけを取る（NUL は変数に入れると落ちるため、$(...) に中身を取らない）。
+# 終了コードを確かめ、読めない・走査できないものは合格にしない。
+scan_n="$(tr -d '\11\12\40-\176\200-\377' < "${wf}" | wc -c)" || scan_n="x"
+scan_rc=0
+grep -q -F -e $'\302\205' -e $'\342\200\250' -e $'\342\200\251' -e $'\357\273\277' -- "${wf}" || scan_rc=$?
+if [ "${scan_rc}" -ne 1 ] || [ "${scan_n//[[:space:]]/}" != "0" ]; then
+  echo "error: cannot interpret the workflow file (control character or line separator)" >&2
   exit 2
 fi
 
@@ -66,10 +107,92 @@ parsed="$(awk '
   function indent(s) { match(s, /^ */); return RLENGTH }
   function spaces(n,    r) { r = ""; while (n-- > 0) r = r " "; return r }
   function bad(msg) { print "E " msg; fail = 1; exit }
+  # 引用符・フロー形式の値が同じ行で閉じるかを調べる（閉じなければ SENT。閉じたら閉じた後の残りを返す）。
+  # 二重引用符は \ のエスケープ、単一引用符は 2 つ続きのエスケープを見る。フロー形式は括弧の対応で見て、中に引用符・空白の後の # があれば閉じない扱い（安全側）。
+  function skipq(v,   c, i, n, ch) {
+    c = substr(v, 1, 1); n = length(v)
+    for (i = 2; i <= n; i++) {
+      ch = substr(v, i, 1)
+      if (c == "\"") {
+        if (ch == "\\") { i++; continue }
+        if (ch == "\"") return substr(v, i + 1)
+      } else if (ch == "\047") {
+        if (substr(v, i + 1, 1) == "\047") { i++; continue }
+        return substr(v, i + 1)
+      }
+    }
+    return SENT
+  }
+  function skipflow(v,   i, n, ch, d) {
+    d = 0; n = length(v)
+    for (i = 1; i <= n; i++) {
+      ch = substr(v, i, 1)
+      if (ch == "\"" || ch == "\047") return SENT
+      if (ch == "#" && i > 1 && substr(v, i - 1, 1) ~ /[ \t]/) return SENT
+      if (ch == "[" || ch == "{") d++
+      else if (ch == "]" || ch == "}") { d--; if (d == 0) return substr(v, i + 1); if (d < 0) return SENT }
+    }
+    return SENT
+  }
+  # 値の位置の検査。閉じない引用符・フロー形式、閉じた後に # 以外が続く形、アンカー・タグ、解釈できないブロックスカラーの見出しは検査不能にする
+  # （awk の読みと YAML の読みがずれて、引用符の文字列の継続行がジョブ ID・キー・コメントに見える形を作れるため）。
+  # ブロックスカラー（| と > の見出し）を開く行は blk を立て、blkcol（キーの列）より深い行は中身として本検査から外す。
+  function chkvalue(v, kcol,   r) {
+    v = trim(v)
+    if (v == "" || v ~ /^#/) return
+    if (v ~ /^[&!]/) bad("unsupported anchor or tag")
+    if (v ~ /^[|>]/) {
+      if (v !~ /^[|>]([-+][1-9]?|[1-9][-+]?)?[ \t]*(#.*)?$/) bad("unsupported block scalar header")
+      blk = 1; blkcol = kcol
+      return
+    }
+    if (v ~ /^["\047]/) {
+      r = skipq(v)
+      if (r == SENT) bad("unclosed quoted scalar")
+      if (r !~ /^[ \t]*(#.*)?$/) bad("unsupported text after quoted scalar")
+      return
+    }
+    if (v ~ /^[\[{]/) {
+      r = skipflow(v)
+      if (r == SENT) bad("unclosed or unsupported flow value")
+      if (r !~ /^[ \t]*(#.*)?$/) bad("unsupported text after flow value")
+    }
+  }
+  function chkline(line,   s, col, kcol, n, r) {
+    s = line; sub(/^[ \t]+/, "", s); col = indent(line); kcol = col
+    while (s ~ /^-([ \t]|$)/) {
+      kcol = col
+      match(s, /^-[ \t]*/); col += RLENGTH; s = substr(s, RLENGTH + 1)
+    }
+    if (s == "") return
+    if (s ~ /^\?([ \t]|$)/) bad("unsupported complex key")
+    if (s ~ /^["\047]/) {
+      r = skipq(s)
+      if (r == SENT) bad("unclosed quoted scalar")
+      if (r ~ /^[ \t]*(#.*)?$/) return
+      if (r !~ /^[ \t]*:([ \t]|$)/) bad("unsupported text after quoted scalar")
+      sub(/^[ \t]*:/, "", r)
+      chkvalue(r, col)
+      return
+    }
+    if (s ~ /^[\[{]/) {
+      r = skipflow(s)
+      if (r == SENT) bad("unclosed or unsupported flow value")
+      if (r !~ /^[ \t]*(#.*)?$/) bad("unsupported text after flow value")
+      return
+    }
+    n = match(s, /:([ \t]|$)/)
+    if (n == 0) {
+      if (s ~ /^[&!]/) bad("unsupported anchor or tag")
+      return
+    }
+    chkvalue(substr(s, RSTART + RLENGTH), col)
+  }
   # ci-complete の本文の 1 行を出す（ジョブ ID の行を基準にした相対のインデントを保つ）。
   function emit(ind, text) { print "B " spaces(ind - ji) text }
   BEGIN {
-    injobs = 0; seen_jobs = 0; ji = 0; pi = 0; cur = ""; incc = 0; inneeds = 0; inrun = 0; rind = 0; ncount = 0
+    SENT = "\001"; blk = 0; blkcol = 0
+    shallow = 0; injobs = 0; seen_jobs = 0; ji = 0; pi = 0; cur = ""; incc = 0; inneeds = 0; inrun = 0; rind = 0; ncount = 0
     top_ok = " name on permissions concurrency env jobs "
   }
   /^[ \t]*$/ { next }
@@ -78,18 +201,27 @@ parsed="$(awk '
     if (incc && inrun && indent($0) > rind) {
       if ($0 ~ /\t/) bad("tab in ci-complete")
       t = $0; sub(/^ +/, "", t); emit(indent($0), rtrim(t))
-    }
+    } else if (incc && inrun) shallow = 1
     next
   }
+  # 値の検査（全行。ブロックスカラーの中身は本検査から外し、ブロックの終わりはキーの列以下に戻った行で判定する）。
+  # 中身の行も以降の規則を通る（キーとして読む規則は、中身より浅いインデントの行にしか当たらない）。
+  {
+    if (blk && indent($0) <= blkcol) blk = 0
+    if (!blk) chkline($0)
+  }
   # 最上位のキー。許可したキーだけ（defaults 等は run のシェルを変える）。重複・解釈できない行は検査不能。
+  # jobs の後に列 0 の行（コメント以外）が来る形は検査不能にする。jobs の中で開いた複数行のスカラー・フロー形式を列 0 の継続行で閉じると、
+  # 本スクリプトはそれを最上位のキーと読んで jobs の読みを止めるが、YAML は後ろのジョブを jobs に残すため（隠れたジョブ）。jobs は最後の最上位のキーに限る。
   /^[^ \t]/ {
+    if (seen_jobs) bad("top-level line after jobs")
     if (!match($0, /^[A-Za-z0-9_-]+:/)) bad("unsupported top-level line")
     key = substr($0, 1, RLENGTH - 1); rest = substr($0, RLENGTH + 1)
     if (index(top_ok, " " key " ") == 0) bad("unsupported top-level key")
     if (key in topseen) bad("duplicate top-level key")
     topseen[key] = 1
     if ((key == "jobs" || key == "env") && rest !~ /^[ \t]*(#.*)?$/) bad("unsupported top-level value")
-    top = key; injobs = (key == "jobs"); cur = ""; incc = 0; inrun = 0; inneeds = 0
+    top = key; injobs = (key == "jobs"); cur = ""; incc = 0; inrun = 0; shallow = 0; inneeds = 0; name_pending = 0
     if (key == "jobs") { seen_jobs = 1; ji = 0 }
     next
   }
@@ -107,20 +239,29 @@ parsed="$(awk '
     if (ind == ji) {
       # ジョブ ID の行（インデント幅は jobs 直下の最初の行で決める）。引用符付き・アンカー付き等は検査不能にする。
       if (t !~ /^[A-Za-z0-9_-]+:[ \t]*(#.*)?$/) bad("unsupported job key line")
-      cur = t; sub(/:.*$/, "", cur); pi = 0; inrun = 0; inneeds = 0; incc = 0
-      if (cur in jobs) bad("duplicate job id")
-      jobs[cur] = 1; print "J " cur
+      cur = t; sub(/:.*$/, "", cur); pi = 0; inrun = 0; shallow = 0; inneeds = 0; incc = 0; name_pending = 0
+      # 大文字小文字だけが違う ID は、同名の check run に見える形として解けない。
+      if (tolower(cur) == "ci-complete" && cur != "ci-complete") bad("job id collides with ci-complete")
+      if (tolower(cur) in jobs) bad("duplicate job id")
+      jobs[tolower(cur)] = 1; print "J " cur
       if (cur == "ci-complete") { incc = 1; print "B ci-complete:" }
       next
     }
     if (pi == 0) pi = ind
+    # name の行の後、次のプロパティまでの継続行（複数行の値・値が次の行へ回る形）は解けない。
+    if (!incc && name_pending) {
+      if (ind > pi) bad("unsupported job name")
+      name_pending = 0
+    }
   }
   # ci-complete の本文を正規化して出す（照合はシェル側。needs の項目だけ N に分ける）。
   incc {
     if ($0 ~ /\t/) bad("tab in ci-complete")
     if (inrun) {
+      # run: より浅いコメント行の後に本文が続く形は YAML の構文エラー（本文の後の浅いコメントは正しいので、続きがあるときだけ弾く）。
+      if (ind > rind && shallow) bad("comment line inside the run block scalar")
       if (ind > rind) { raw = $0; sub(/^ +/, "", raw); emit(ind, rtrim(raw)); next }
-      inrun = 0
+      inrun = 0; shallow = 0
     }
     if (inneeds) {
       if (ind > needs_ind && t ~ /^-[ \t]/) {
@@ -145,7 +286,24 @@ parsed="$(awk '
       sub(/[ \t]*:$/, "", pk); gsub(/["\047]/, "", pk)
       t = pk ":" prest
     } else bad("unsupported job property line")
-    if (t ~ /^if:/) print "C " cur
+    if (tolower(pk) == "continue-on-error") bad("job-level continue-on-error")
+    if (tolower(pk) == "name") {
+      # 他のジョブの name が ci-complete と同名だと、同名の check run で required を迂回できる。解けない形は検査不能にする。
+      name_pending = 1
+      if (index(prest, "${{") > 0) bad("unsupported job name")
+      nv = trim(prest)
+      if (nv == "" || nv ~ /^[|>&*!#]/) bad("unsupported job name")
+      if (nv ~ /^"/) {
+        if (!match(nv, /^"[^"\\]*"/)) bad("unsupported job name")
+        nv = substr(nv, 2, RLENGTH - 2)
+      } else if (nv ~ /^\047/) {
+        if (!match(nv, /^\047[^\047]*\047/)) bad("unsupported job name")
+        nv = substr(nv, 2, RLENGTH - 2)
+      } else sub(/[ \t]+#.*$/, "", nv)
+      if (trim(nv) == "") bad("unsupported job name")
+      if (tolower(trim(nv)) == "ci-complete") bad("job name collides with ci-complete")
+    }
+    if (tolower(pk) == "if") print "C " cur
   }
   END {
     if (fail) exit
@@ -183,6 +341,7 @@ fi
 # canon: ci-complete のジョブの正規形（.github/workflows/ci.yml の ci-complete を (0) の正規化にかけたもの。needs の項目は @NEEDS@ の 1 行）。
 # 変更するときは ci.yml と同じ変更で直す。ここに無い形（追加のキー・ステップ・env・run の行・shell の指定・continue-on-error 等）は検査不能（2）。
 # 注: ここの run の本文は検査される側の正規形であって、本スクリプトが実行するものではない。
+# 注: 行末の `\`・heredoc・複数のコマンドを run に入れるときは、空行を落とす正規化（空行は本文から除かれる）を見直す。
 IFS= read -r -d '' canon << 'CANON_EOF' || true
 ci-complete:
   name: ci-complete
@@ -224,7 +383,7 @@ cond="$(pick C | sort -u)" || exit 2
 allow="$(printf '%s\n' "${canon}" | { grep -o '[.]key == "[A-Za-z0-9_-]*"' || true; } | cut -d'"' -f2 | sort -u)" || exit 2
 needs_u="$(printf '%s\n' "${needs}" | sort -u)" || exit 2
 
-dup="$(printf '%s\n' "${needs}" | uniq -d)" || exit 2
+dup="$(printf '%s\n' "${needs}" | tr '[:upper:]' '[:lower:]' | sort | uniq -d)" || exit 2
 for j in ${dup}; do bad "ci-complete needs lists '${j}' more than once"; done
 d="$(setdiff -23 "${jobs_all}" "${needs_u}")" || exit 2
 for j in ${d}; do bad "job '${j}' is not in ci-complete needs"; done

@@ -14,8 +14,9 @@ spec の本文は写さない。ワークフロー（`.github/workflows/`）・r
 | ジョブ ID | check 名 | `ci-complete` の `needs` | skipped の許容 |
 | --- | --- | --- | --- |
 | `check` | `make check (editorconfig-checker + shellcheck)` | 入っている | なし |
-| `test-hooks` | `hook script tests (ubuntu-latest)`・`(macos-latest)` | 入っている | なし |
-| `test-hooks-bash32` | `hook script tests (macOS bash 3.2)` | 入っている | なし |
+| `test-hooks` | `hook script tests (ubuntu-latest)` | 入っている | なし |
+| `test-hooks-macos` | `hook script tests (macos-latest)` | 入っている | pull_request・base が main・`check` の outputs の `macos` が `false` のときだけ許容（ジョブ単位の `if:` と対） |
+| `test-hooks-bash32` | `hook script tests (macOS bash 3.2)` | 入っている | `test-hooks-macos` と同じ条件のときだけ許容（ジョブ単位の `if:` と対） |
 | `build-test` | `make build + make test` | 入っている | なし |
 | `lint` | `make lint (rustfmt + clippy + crate-deps)` | 入っている | なし |
 | `it-db-ci` | `make it-db-ci (DB integration frame)` | 入っている | なし |
@@ -24,9 +25,13 @@ spec の本文は写さない。ワークフロー（`.github/workflows/`）・r
 | `pr-title` | `PR title (Conventional Commits)` | 入っている | push のときだけ許容（ジョブ単位の `if:` と対） |
 
 これまで `needs` の網羅は規約で人が見張っていた。`scripts/check-ci-complete.sh`（`make ci-needs`。`make check` からも呼ばれる）で、
-`needs` と全ジョブの一致・`if: always()`・skipped の許容と `if:` の対を機械で検査する。回帰テストは `scripts/hooks/test-hooks-14.sh`。
+`needs` と全ジョブの一致・`if: always()`・skipped の許容と `if:` の対を機械で検査する。回帰テストは `scripts/hooks/test-hooks-15.sh`（part 15）。
 
-- `scripts/check-ci-complete.sh` を実行: `ci-complete needs: 9 jobs, all covered`（終了コード 0）
+- `scripts/check-ci-complete.sh` を実行: `ci-complete needs: 9 jobs, all covered`（終了コード 0。2026-11-29 の読み取り時点）
+
+2026-11-30 の追記: 上の表は同日の `ci.yml` と `scripts/check-ci-complete.sh` の正規形に合わせた（`test-hooks-macos` の行を足し、
+`test-hooks` の check 名を ubuntu のみに、2 つの macOS ジョブの skipped の許容を「なし」から上の条件に直した）。
+同日の `make ci-needs` の出力は `ci-complete needs: 10 jobs, all covered`（終了コード 0）。上の 9 jobs は 2026-11-29 時点の記録で、書き換えない。
 
 ## 2. required の登録との照合
 
