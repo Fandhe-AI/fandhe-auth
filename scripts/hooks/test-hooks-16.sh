@@ -612,7 +612,9 @@ cc_expect "rewriting the run of the changes step is cannot-inspect" 2 cs_run "${
 cc_make cs_if "${cc_ids_ok}" m_after '^        id: changes$' '        if: false'
 cc_expect "adding an if to the changes step is cannot-inspect" 2 cs_if "${cc_cs}"
 cc_make cs_env "${cc_ids_ok}" m_after '^          BASE_REF: ' '          BASH_ENV: x'
-cc_expect "adding an env entry to the changes step is cannot-inspect" 2 cs_env "${cc_cs}"
+cc_expect "adding an env entry that is not in the accepted list to the changes step is cannot-inspect" 2 cs_env "not in the accepted list"
+cc_make cs_env2 "${cc_ids_ok}" m_after '^          BASE_REF: ' '          HEAD_SHA: x'
+cc_expect "adding an accepted env name to the changes step differs from the accepted form" 2 cs_env2 "${cc_cs}"
 cc_make cs_block "${cc_ids_ok}" m_sub 's|^        run: scripts/ci-changes.sh.*$|        run: \|\
           scripts/ci-changes.sh >> "${GITHUB_OUTPUT}"|'
 cc_expect "a block scalar run in the changes step is cannot-inspect" 2 cs_block "${cc_cs}"
@@ -764,6 +766,61 @@ cc_mut tb_1 2 "a tab after the dash of a step in another job is cannot-inspect" 
 cc_expect "the fragment for a tab after the dash" 2 tb_1 "tab in steps"
 cc_mut tb_2 2 "a tab after the colon of a step key is cannot-inspect" m_after '^      - run: echo a$' "        name:${cc_tab}x"
 cc_expect "the fragment for a tab after the colon" 2 tb_2 "tab in steps"
+# ステップ単位の env: のキー名は許可リスト（script の env_ok）で照合し、値は照合しない。
+cc_ev() { # <ID> <ケース名> <期待> <断片> <step の env の本文（12 空白のインデントの行。改行可）>
+  cc_make "$1" "${cc_ids_ok}" m_after '^      - run: echo a$' "      - name: e
+        env:
+$5
+        run: echo e"
+  cc_expect "$2" "$3" "$1" "$4"
+}
+cc_ev ev_ok1 "a step env with accepted names and any values passes" 0 "all covered" '          EVENT_NAME: ${{ github.event_name }}
+          GIT_TERMINAL_PROMPT: "0"
+          RESULTS: anything # a comment'
+cc_ev ev_ok2 "an empty step env passes" 0 "all covered" '          # only a comment'
+cc_make ev_end "${cc_ids_ok}" m_after '^      - run: echo a$' '      - name: e
+        env:'
+cc_expect "an empty step env at the end of a job does not leak into the next job" 0 ev_end "all covered"
+cc_ev ev_x1 "BASH_ENV in a step env is cannot-inspect" 2 "not in the accepted list" '          BASH_ENV: ./x.sh'
+cc_ev ev_x2 "MAKEFLAGS in a step env is cannot-inspect" 2 "not in the accepted list" '          MAKEFLAGS: -i'
+cc_ev ev_x3 "a lower-case key in a step env is cannot-inspect" 2 "unsupported step env" '          bash_env: x'
+cc_ev ev_x4 "a quoted key in a step env is cannot-inspect" 2 "unsupported step env" '          "BASH_ENV": x'
+cc_ev ev_x5 "a merge key in a step env is cannot-inspect" 2 "unsupported step env" '          <<: *x'
+cc_ev ev_x6 "a duplicated accepted key in a step env is cannot-inspect" 2 "duplicate step env name" '          BASE_REF: a
+          BASE_REF: b'
+cc_ev ev_x7 "a value with a deeper continuation line in a step env is cannot-inspect" 2 "unsupported step env" '          BASE_REF: a
+            BASH_ENV: x'
+cc_ev ev_x8 "a block scalar value in a step env is cannot-inspect" 2 "unsupported step env" '          BASE_REF: |
+            x'
+cc_ev ev_x9 "a nested map in a step env is cannot-inspect" 2 "unsupported step env" '          BASE_REF:
+            A: b'
+cc_ev ev_x10 "an entry at a different indentation in a step env is cannot-inspect" 2 "unsupported step env" "          BASE_REF: a
+${cc_odd}          EVENT_NAME: b"
+cc_ev ev_x11 "an alias-like key in a step env is cannot-inspect" 2 "unsupported step env" '          *x : y'
+cc_ev ev_x12 "an accepted name with a leading-digit-like bad name is cannot-inspect" 2 "unsupported step env" '          1BASE: x'
+cc_mut ev_f 2 "a flow-style step env is cannot-inspect" m_after '^      - run: echo a$' '      - env: {BASH_ENV: x}'
+cc_expect "the fragment for a flow-style step env" 2 ev_f "unsupported step env"
+cc_mut ev_an 2 "an anchored step env is cannot-inspect" m_after '^      - run: echo a$' '      - env: &e
+          A: b'
+cc_expect "the fragment for an anchored step env" 2 ev_an "unsupported anchor or tag"
+cc_mut ev_al 2 "an alias step env is cannot-inspect" m_after '^      - run: echo a$' '      - env: *e'
+cc_expect "the fragment for an alias step env" 2 ev_al "unsupported step env"
+cc_mut ev_up 2 "a differently cased Env key with a bad name is cannot-inspect" m_after '^      - run: echo a$' '      - Env:
+          BASH_ENV: x'
+cc_expect "the fragment for an Env key" 2 ev_up "not in the accepted list"
+cc_make ev_c "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      - name: e
+        env:
+          BASH_ENV: x
+        run: echo e'
+cc_expect "a bad step env name in the check job is cannot-inspect" 2 ev_c "not in the accepted list"
+cc_make ev_n "${cc_ids_ok}" m_after '^      - run: echo a$' '      - name: e
+        env:
+          EVENT_NAME: a
+        shell: bash
+        run: echo e'
+cc_expect "a key after a step env is still checked" 2 ev_n "step-level shell"
+cc_mut ev_cc 2 "an extra step env entry in ci-complete is cannot-inspect" m_after '^ +RESULTS:' '          BASH_ENV: x'
+cc_expect "an extra env entry in the ci-complete step differs from the accepted form" 2 ev_cc "differs from the accepted form"
 # ジョブ単位の defaults（値・形によらず 2）。トップレベルの defaults は最上位のキーの許可リストで 2。
 cc_make jd_p "${cc_ids_ok}" m_after '^  a:$' '    defaults:
       run:

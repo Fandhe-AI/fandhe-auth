@@ -38,6 +38,9 @@
 #       steps の項目とステップのキーの列は、check と同じく素の `key:` の形だけを認める許可リスト方式（引用符付きのキー・フロー形式・別名・アンカー・`<<` 等は 2）。
 #       キーは大文字小文字を区別しない。name・if の値の後に深い行（継続行・ブロックスカラー）が続く形は、式を継ぎ足せるため 2。
 #       ジョブ単位の `uses:`（reusable workflow）と、ステップの `uses:` のうち `owner/repo[/path]@ref` の形でないもの（`./…`・`docker://…`・引用符付き等。他のファイルへ処理を移す）も 2。
+#       ステップ単位の `env:` は、キー名を許可リスト（awk の env_ok。今の ci.yml の step の env にある名前）で照合し、無い名前・`^[A-Z_][A-Z0-9_]*$` に合わない名前・
+#       引用符・フロー形式・アンカー・`<<`・重複・値の後に深い行が続く形は 2（BASH_ENV・MAKEFLAGS 等で run と shell に触れずに失敗を 0 にできるため、名前の拒否リストにしない）。
+#       値は照合しない（値の書き換えは `run:` の中身の書き換えと同じ類で、レビュー〔#5985〕が見る）。ジョブ単位の `env`・`container`・`GITHUB_ENV` は #6247。
 #       steps の中のタブも 2（check のジョブと同じ）。ステップ単位の `working-directory:` は見ない（`run:` の中身と同じ類。レビュー〔#5985〕が見る）。
 #       違反（1）にはせず検査不能（2）に統一する（ジョブ単位の continue-on-error と同じ。1 は needs・skipped の許容の集合の不一致だけ）。
 #   （ci-complete のジョブ単位の if: always() と、集約の jq が success 以外を拒否することは canon に含まれるため (0) で保たれる）
@@ -229,6 +232,10 @@ parsed="$(awk '
     gname = ""; gnamen = 0; gif = ""; gifn = 0; gpend = 0
   }
   BEGIN {
+    # ステップ単位の env: のキー名の許可リスト（今の ci.yml の step の env にある名前。ジョブを問わず同じ集合。値は照合しない）。
+    # 足すときは、失敗した step を 0 で終わらせる名前（BASH_ENV・MAKEFLAGS・PATH 等）でないことを確かめる。
+    env_ok = " EVENT_NAME BASE_REF PR_HEAD_SHA WORKSPACE SERVER_URL REPOSITORY TRUSTED_REF HEAD_SHA RESULTS GIT_TERMINAL_PROMPT "
+    genv = 0; genvind = 0; genvseen = ""
     gin = 0; gsind = 0; gkcol = 0; gname = ""; gnamen = 0; gif = ""; gifn = 0; gpend = 0
     SENT = "\001"; blk = 0; blkcol = 0
     shallow = 0; injobs = 0; seen_jobs = 0; ji = 0; pi = 0; cur = ""; incc = 0; inneeds = 0; inrun = 0; rind = 0; ncount = 0
@@ -280,7 +287,7 @@ parsed="$(awk '
       # ジョブ ID の行（インデント幅は jobs 直下の最初の行で決める）。引用符付き・アンカー付き等は検査不能にする。
       if (t !~ /^[A-Za-z0-9_-]+:[ \t]*(#.*)?$/) bad("unsupported job key line")
       if (cur == "check") { flushstep(); inout = 0; instep = 0 }
-      gflush(); gin = 0; gsind = 0; gkcol = 0
+      gflush(); gin = 0; gsind = 0; gkcol = 0; genv = 0; genvind = 0; genvseen = ""
       cur = t; sub(/:.*$/, "", cur); pi = 0; inrun = 0; shallow = 0; inneeds = 0; incc = 0; name_pending = 0
       # 大文字小文字だけが違う ID は、同名の check run に見える形として解けない。
       if (tolower(cur) == "ci-complete" && cur != "ci-complete") bad("job id collides with ci-complete")
@@ -375,6 +382,17 @@ parsed="$(awk '
     if (ind < pi) bad("unsupported step item")
     stext = t
     if (stext !~ /["\047]/) sub(/[ \t]+#.*$/, "", stext)
+    # ステップの env: の中の行。キーは `^[A-Z_][A-Z0-9_]*$` の素のキーで許可リストにある名前だけ（重複・入れ子・値の後の深い行は 2）。
+    if (genv && ind > gkcol) {
+      if (genvind == 0) genvind = ind
+      if (ind != genvind) bad("unsupported step env")
+      if (stext !~ /^[A-Z_][A-Z0-9_]*:([ \t]|$)/) bad("unsupported step env")
+      ek = stext; sub(/:.*$/, "", ek)
+      if (index(env_ok, " " ek " ") == 0) bad("step env name is not in the accepted list")
+      if (index(genvseen, " " ek " ") > 0) bad("duplicate step env name")
+      genvseen = genvseen " " ek " "
+      next
+    }
     if (gpend && ind > gkcol) bad("continuation line after a step name or if")
     grest = ""; gkey = 0
     if (stext ~ /^-([ \t]|$)/ && (gsind == 0 || ind == gsind)) {
@@ -386,12 +404,16 @@ parsed="$(awk '
       else if (ind < gkcol) bad("unsupported step item")
     }
     if (gkey) {
-      gpend = 0
+      gpend = 0; genv = 0; genvind = 0; genvseen = ""
       if (grest !~ /^[A-Za-z0-9_-]+:([ \t]|$)/) bad("unsupported step item")
       gk = grest; sub(/:.*$/, "", gk); gv = trim(substr(grest, length(gk) + 2)); gk = tolower(gk)
       if (gk == "continue-on-error") bad("step-level continue-on-error")
       if (gk == "shell") bad("step-level shell")
       if (gk == "defaults") bad("step-level defaults")
+      if (gk == "env") {
+        if (gv != "") bad("unsupported step env")
+        genv = 1
+      }
       # 他のファイルへ処理を移す uses（ローカルの action `./…`・`docker://…`・引用符付き・別名等）は辿れないため 2。認めるのは `owner/repo[/path]@ref` の形だけ。
       if (gk == "uses" && gv !~ /^[A-Za-z0-9_-][A-Za-z0-9_.-]*\/[A-Za-z0-9_.\/-]+@[A-Za-z0-9_.-]+$/) bad("unsupported step uses")
       if (gk == "name") {
@@ -412,7 +434,7 @@ parsed="$(awk '
     if (tolower(pk) == "defaults") bad("job-level defaults")
     if (tolower(pk) == "uses") bad("job-level uses")
     # steps のキーは素の `steps:`（値なし）だけを認める（引用符付き・大文字小文字違い・フロー形式・別名は steps ごと走査から隠れるため検査不能）。
-    gflush(); gin = 0
+    gflush(); gin = 0; genv = 0; genvind = 0; genvseen = ""
     if (tolower(pk) == "steps") {
       if (praw != "steps:" || prest !~ /^[ \t]*(#.*)?$/) bad("unsupported steps form")
       gin = 1; gsind = 0; gkcol = 0

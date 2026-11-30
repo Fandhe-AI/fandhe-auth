@@ -47,6 +47,10 @@ spec の本文は写さない。ワークフロー（`.github/workflows/`）・r
 ステップの `if:` は、（ジョブ ID・step の name・式）の完全一致の許可リストだけを認める。許可したのは `build-test`・`lint`・`it-db-ci` の cache の保存の 2 step（`Remove target/tmp before cache save`・`Save cargo cache`）の 6 組で、他は 2。
 `steps` のキーは素の `steps:` だけを認める（引用符付き・大文字小文字違い・フロー形式・別名は steps ごと走査から隠れるため 2）。`run:` の中の `|| true` は見ない（規約とレビューで持つ）。`pr-title.yml` と別の workflow ファイルの同名ジョブは #6241 の 3・4 番目。回帰テストは part 16。上の記録は書き換えない。
 
+2026-11-30 の追記（#6241 の 2 番目の続き。監査の指摘への対応）: ステップ単位の `env:` のキー名を許可リスト（script の `env_ok`）で照合し、無い名前・`^[A-Z_][A-Z0-9_]*$` に合わない名前・引用符・フロー形式・アンカー・`<<`・重複・値の後に深い行が続く形は 2 にした（`BASH_ENV`・`MAKEFLAGS` で `run:` と `shell:` に触れずに失敗した step を 0 で終わらせる形を防ぐ。名前の拒否リストにしない）。値は照合しない（値の書き換えは `run:` の中身の書き換えと同じ類で、レビュー〔#5985〕が見る）。
+ジョブ単位の `uses:`（reusable workflow）と、`owner/repo[/path]@ref` の形でないステップの `uses:`（`./…`・`docker://…`・引用符付き）は、他のファイルへ処理を移すため 2 にした。steps の中のタブも 2。
+限界: ステップ単位の `working-directory:` は見ない（`run:` の中身と同じ類。失敗した step を成功に見せる手段にならないと読む）。許可した `if:` の式（`allow_if`）は `always()`・`failure()`・`cancelled()` などの状態の関数を含まない。足すときはこれを確かめる。上の記録は書き換えない。
+
 ## 2. required の登録との照合
 
 `gh api repos/Fandhe-AI/fandhe-auth/rules/branches/main`（GET のみ）で読んだ required status checks は 15 件。
