@@ -15,13 +15,17 @@
 //! 2. [`RecoverySecretKind`] の 4 種の値は運べない。自由文・バイト列のフィールドも、それらを
 //!    受け取るコンストラクタ・変換も持たない。これは TASK-775 の設計（〔提案〕）で、
 //!    `UISF-11` の原文（4 種の値をブラウザ側のストレージに置かない）とは別の規則である。
-//! 3. `Debug` は固定で `Display` は実装しない（`SECR-11`・`SECR-12`・`SECR-23`）。
+//! 3. `Debug` は固定で `Display` は実装しない。[`RecoveryNotice`] は秘密値の型ではないので、
+//!    `SECR-11`・`SECR-12` を満たしたことにはならない。これらの操作（`{:?}`・`{:#?}`・`Display`）を
+//!    準用した設計で、値を出さない `SECR-23` の趣旨に沿わせるだけである。
 //! 4. 組込み先は未知の列挙子を「注記を出さない」側へ倒さない。注記の欠けを安全側と見なさない
 //!    （`UISF-15`）。
 //!
-//! 規則を固める検査の所在（2/8。規則 4 は組込み先の振る舞いのため本 crate では検査しない）:
+//! 規則を固める検査の所在（2/8。規則 4 は組込み先の振る舞いのため、本体の検査は 2/8 では置かない。
+//! 組込み先に向けた契約テストは #5837）:
 //! - 規則 1・2: 型の大きさの表明（下の `const _`）、単位の形の `match`、`compile_fail`
-//!   （自由文・バイト列からの変換）、`notice_carries_no_recovery_secret`。
+//!   （列挙した変換だけを見る。足りない形は #5837 の変異に回す）。補助として
+//!   `notice_debug_has_no_secret_kind_name`（`Debug` の名前に 4 種の名前が含まれないことだけを見る）。
 //! - 規則 3: `Debug` の試験、`Display` の `compile_fail`。
 //! - 規則 4: 契約テスト（`TODO(#5837)`）。
 //!
@@ -71,6 +75,9 @@
 /// }
 /// ```
 ///
+/// 次の 3 つの `compile_fail` が見るのは、列挙した変換（`String`・`Vec<u8>`・`&[u8]` からの `From`）だけである。
+/// 変換を持たないことの証明ではなく、足りない形は #5837 の変異で確かめる。
+///
 /// ```compile_fail
 /// use fandhe_auth_core::recovery_notice::RecoveryNotice;
 /// let _ = RecoveryNotice::from(String::new());
@@ -94,12 +101,8 @@
 /// assert_eq!(format!("{:?}", RecoveryNotice::VaultKeyNotRestored), "VaultKeyNotRestored");
 /// assert_eq!(RecoveryNotice::ALL.len(), 1);
 /// assert_eq!(RecoverySecretKind::ALL.len(), 4);
-/// let n = RecoveryNotice::VaultKeyNotRestored;
-/// match n {
-///     RecoveryNotice::VaultKeyNotRestored => {}
-///     // 未知の列挙子は注記を出す側に倒す（UISF-15）。
-///     _ => {}
-/// }
+/// // 型の確認だけを行う。`match` の wildcard の腕の書き方は上の要求に従う（UISF-15）。
+/// let _n: RecoveryNotice = RecoveryNotice::VaultKeyNotRestored;
 /// ```
 // TODO(#4541): 復旧の完了の本人への通知（IRUI-16。TASK-163。配送は AEVT-38）を同じ型に足すかを人が決める。
 // TODO(#5838): 本体が UISF-25 の文言を定数で持つかは未決（現状は持たない。表示は ASCR-58）。
@@ -212,7 +215,9 @@ mod tests {
         assert!(seen.iter().all(|s| *s));
     }
 
-    // SECR-11・SECR-23: 前提=全種類の通知、操作=整形、期待=列挙子の名前だけ
+    // SECR-11 の操作（`{:?}`・`{:#?}`）を準用した設計の検査で、SECR-11 を満たしたことにはならない
+    // （RecoveryNotice は秘密値の型ではない）。SECR-23 の趣旨に沿う。
+    // 前提=全種類の通知、操作=整形、期待=列挙子の名前だけ
     #[test]
     fn secr_23_debug_is_variant_name_only_for_all_notices() {
         for n in RecoveryNotice::ALL {
@@ -224,10 +229,11 @@ mod tests {
         }
     }
 
-    // 規則 2（UISF-11 の 4 種。設計）: 前提=全通知 x 全種類、操作=整形、
-    // 期待=種類の名前を含まず、英字だけで値らしい文字列（数字・記号）を持たない
+    // 規則 2（UISF-11 の 4 種。設計）の補助: 前提=全通知 x 全種類、操作=整形、
+    // 期待=Debug の名前に種類の名前が含まれず、英字だけで、大きさが 1 バイト以下。
+    // 値を運ばないことの証明ではない（それは単位の形の match と const の表明が担う）。
     #[test]
-    fn notice_carries_no_recovery_secret() {
+    fn notice_debug_has_no_secret_kind_name() {
         assert!(core::mem::size_of::<RecoveryNotice>() <= 1);
         for n in RecoveryNotice::ALL {
             let shown = format!("{n:?}");
