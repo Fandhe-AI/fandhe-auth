@@ -450,7 +450,6 @@ impl StartedAt {
 // TODO(#2148・#6235): 公開の口は、(1) client_id の検査（#2148。範囲の決定は #6235。決まるまでは広い読み）を通った値だけを受ける口、
 // (2) 名前の出所の決定（#6235）、(3) 登録の型（TASK-296・#418）が揃うまで開けない。
 // 揃ったらその口を足し、試験用の口は置き換える。
-// TODO(#6235): 名前の検査（長さ・文字種）が決まったら、`Debug` で名前を出すかを決め直す。
 #[derive(Clone)]
 pub struct RegisteredClient {
     name: String,
@@ -650,7 +649,7 @@ mod tests {
 
     #[test]
     fn client_debug_hides_name_and_shows_id() {
-        // UISF-24・#6235: 名前は固定の印、ID は出す。出力全体を完全一致で比べる。
+        // UISF-24 の要約のクライアント。固定の印は #6235 の決定。出力全体を完全一致で比べる。
         let name = "SECRET-NAME-xyz";
         let c = RegisteredClient::from_registration(name.to_string(), "client-id-1".to_string());
         let expected = r#"RegisteredClient { name: <name redacted>, id: "client-id-1" }"#;
@@ -667,13 +666,17 @@ mod tests {
             StartSource::from_observed_peer(IpAddr::V4(Ipv4Addr::LOCALHOST)),
         );
         // 外側の型の出力は、RegisteredClient の期待の文字列をそのまま含む。
-        assert!(format!("{s:?}").contains(expected));
+        let flat = format!("{s:?}");
+        assert!(flat.contains(expected));
+        assert!(!flat.contains(name));
         assert_eq!(
             format!("{:?}", s.value(SummaryItem::Client)),
             format!("Client({expected})")
         );
         let pretty = format!("{s:#?}");
-        assert!(pretty.contains("name: <name redacted>,"));
+        assert!(pretty.contains(
+            "client: RegisteredClient {\n        name: <name redacted>,\n        id: \"client-id-1\",\n    },"
+        ));
         assert!(!pretty.contains(name));
     }
 
@@ -688,6 +691,8 @@ mod tests {
         for ch in ['\n', '\r', '\u{202E}', '\u{200B}'] {
             assert!(!out.contains(ch), "raw {ch:?} in output");
         }
+        // エスケープした形で出る。
+        assert!(out.contains(r"i\nd\r\u{202e}\u{200b}"), "{out}");
     }
 
     #[test]
