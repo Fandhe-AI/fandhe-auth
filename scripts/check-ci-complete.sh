@@ -80,6 +80,7 @@
 # check のジョブの他のキー・他のステップ（checkout 等）の中身は照合しない（continue-on-error・shell・defaults・working-directory・if の有無、env のキー名、uses の許可リスト、with の（action 名:入力キー）、step のキー名の許可リスト、タブは上の (d) で見る）。
 # 見ない中身: `run` の中身は見ない（#5985 のレビューが見る）。`id` の中身は、check の `changes` の canon で固定している。allow_if の式が参照する `id`（`cache`）は固定していない（影響は push 時の cache の保存の可否だけ）。
 # `with` の値と、checkout の `persist-credentials: false`（規約が求める値）も照合しない（キー名と組だけを見る。値の書き換えは run の中身と同じ類）。
+# 版を固定したラベル（`.` を含む。例: ubuntu-24.04）へ移すときは、runs-on の値の形の検査（^[a-z0-9-]+$）も見直す（今は 2 になる）。
 # 安全側の誤検出（steps の読みは 2 に倒れる）: (a) `run: |` の本文にタブがあっても 2 になる（steps の中のタブはブロックスカラーの中身も区別しない）。
 # (b) `uses:` の行末のコメントに引用符があると、行末のコメントを落とさないため値が形に合わず 2 になる。
 # ジョブ単位の `env`・`container` は job_ok で 2 にする。前のステップからの `GITHUB_ENV`・`GITHUB_PATH` は #6247 で扱う。

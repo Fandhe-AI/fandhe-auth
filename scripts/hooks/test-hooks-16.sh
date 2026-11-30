@@ -212,7 +212,7 @@ cc_expect "an allowance for a job without a job-level if fails" 1 allowuncond "a
 # 最上位のキーと読むと jobs の読みが止まって後ろのジョブが見えなくなる。jobs は最後の最上位のキーに限り、後ろの列 0 の行は 2 にする。
 # 外す最上位のキー（name・permissions・concurrency）ごとに、閉じ方の 3 形（二重引用符・単一引用符・フロー形式）を流す。
 cc_hidden_hdr() {
-  # $1 = 外す最上位のキー。ほかのキーは持つ雛形（cc_jobs_default は permissions・concurrency を持たないため足す）。
+  # $1 = 外す最上位のキー。ほかのキーは持つ雛形（cc_jobs_default は concurrency を持たないため足す）。
   local k
   for k in name on permissions concurrency; do
     [ "${k}" = "$1" ] && continue
@@ -374,8 +374,10 @@ cc_wf_raw nocomplete "${cc_jobs_default}"
 cc_expect "a missing ci-complete fails" 1 nocomplete "ci-complete job is missing"
 cc_wf_raw nojobs 'name: CI
 on:
-  push:'
-cc_expect "a workflow without jobs is cannot-inspect" 2 nojobs
+  push:
+permissions:
+  contents: read'
+cc_expect "a workflow without jobs is cannot-inspect" 2 nojobs "no jobs section"
 cc_expect "a missing file is cannot-inspect" 2 "${cc_dir}/does-not-exist.yml"
 
 cc_mut noalways 2 "a missing job-level always() is cannot-inspect (was 1 before the canonical form)" m_del '^    if: always()$'
