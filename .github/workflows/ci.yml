@@ -8,17 +8,24 @@
 # ジョブ・発火条件の追加・変更時は .claude/rules/github-actions.md に従う。
 # Rust の 3 ジョブは依存と target/ をキャッシュする（保存は main の push だけ。#55）。
 # 本ファイルは PR ごとの系統（pull_request・main への push）。定期の実行の系統は scheduled.yml にある（TASK-6 7/10。#54）。
+# PR タイトルの検査だけは pr-title.yml にある（edited で走らせ直すため。利用者の決定 2026-11-30）。
 #
 # runner: public リポジトリのため GitHub ホステッド（ubuntu-latest）を使う。
 name: CI
+# run の表示名に、起動したイベントの PR の番号と base の名前を固定の形で出す。pr-title.yml の scripts/pr-base-check.sh が
+# display_title をこの形と完全一致で照らし、この PR と今の base で走った run だけを数える（同じ head の別の PR の run・
+# 付け替えの前のイベントの run を数えない。.claude/rules/github-actions.md の「PR タイトルの検査（pr-title.yml）」の節）。
+# 区切りは半角空白 1 つ（ブランチ名は空白を含められない）。PR のタイトルは入れない。name: は CI のまま（main-red-notify.yml が名前で購読する）。
+run-name: ${{ github.event_name == 'pull_request' && format('CI pr {0} base {1}', github.event.pull_request.number, github.event.pull_request.base.ref) || format('CI {0} {1}', github.event_name, github.ref_name) }}
 
 on:
   pull_request:
-    # edited: PR タイトルの修正だけで pr-title ジョブを走らせ直す（既定の types に edited は無い）。
-    # edited でも全ジョブを走らせる。job 単位の if: で skip するのは、macOS の hook 試験の 2 ジョブ（test-hooks-macos・
+    # edited は持たない（PR の本文・タイトルの編集で CI 全体を走らせ直さない。利用者の決定 2026-11-30）。
+    # PR タイトルの検査は edited を持つ pr-title.yml にある（.claude/rules/github-actions.md の「PR タイトルの検査（pr-title.yml）」の節）。
+    # job 単位の if: で skip するのは、macOS の hook 試験の 2 ジョブ（test-hooks-macos・
     # test-hooks-bash32）を、フックに関わる変更が無い main 向けの PR で省くときだけ（skipped は required check で合格扱いになるため、
     # ci-complete がその条件のときだけ許容する。.claude/rules/github-actions.md の例外 1）
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened]
   push:
     branches: [main]
 
@@ -330,7 +337,7 @@ jobs:
   # 取得したコミットの sha だけを固定の書式でログに出す。
   # 公開ログへ出るのは規則 ID・件数の集計行と固定の診断文だけで、パス・値は出さない（--summary の契約。SECR-23）。
   # 既知の限界: pull_request の workflow 定義（本ファイル）自体は PR が書き換えられる（#5985 で追跡。人の担当）。
-  # 他のジョブと同じく if: で skip させない（edited でも走らせる。上の on: のコメント）。
+  # 他のジョブと同じく if: で skip させない。
   secret-scan:
     name: "secret scan (tracked files)"
     runs-on: ubuntu-latest
@@ -512,35 +519,12 @@ jobs:
 
       # TODO(TASK-680): TASK-679 の入口（scripts/ と make ターゲット）を呼ぶ 4 検査 + cargo-audit をここへ結線する。
 
-  # squash merge では PR タイトルがそのままコミット件名になるため、commit-msg フックと
-  # 同じスクリプトで Conventional Commits 形式を検証する（フックの CI 側の対）。
-  # PR タイトルは任意文字列のため、${{ }} を run へ直接展開せず env 経由でファイルへ書き出す
-  # （シェルインジェクション防止）。push イベントでは skipped になる（ci-complete で明示許容）。
-  pr-title:
-    name: "PR title (Conventional Commits)"
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Validate PR title
-        env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
-        run: |
-          set -euo pipefail
-          msg_file="${RUNNER_TEMP}/pr-title.txt"
-          printf '%s\n' "${PR_TITLE}" > "${msg_file}"
-          bash scripts/hooks/commit-msg-check.sh "${msg_file}"
-
   # 必須チェックの集約ジョブ。ruleset の required status checks には本ジョブを登録し、PR の検査のジョブも個別に登録する
   # （`.claude/rules/github-actions.md` の「必須チェックと集約ジョブ」）。
   # ジョブを追加したら必ず needs へも追加すること（漏れると未検査のままマージ可能になる）。
-  # fail-closed: success 以外は失敗とし、skipped は条件付きジョブ（pr-title）が
-  # 本来 skip されるべき状況（pull_request 以外のイベント）でのみ明示的に許容する。
+  # fail-closed: success 以外は失敗とし、skipped は条件付きジョブ（macOS の hook 試験の 2 ジョブ）が
+  # 本来 skip されるべき状況でのみ明示的に許容する。PR タイトルの検査（pr-title.yml）は別の workflow のため
+  # needs に入れられず、required の個別の登録だけで効く（.claude/rules/github-actions.md の「PR タイトルの検査（pr-title.yml）」の節）。
   ci-complete:
     name: ci-complete
     if: always()
@@ -557,14 +541,13 @@ jobs:
       - it-db-ci
       - secret-scan
       - deps-audit
-      - pr-title
     steps:
       - name: 全ジョブ結果の検証
         env:
           RESULTS: ${{ toJSON(needs) }}
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
-        # skipped を許容するのは、pr-title の pull_request 以外のときと、macOS の hook 試験の 2 ジョブの
+        # skipped を許容するのは、macOS の hook 試験の 2 ジョブの
         # 「pull_request・base が main・check の判定が false」のときだけ（.claude/rules/github-actions.md の例外 1）
         run: |
           echo "${RESULTS}" | jq -e --arg ev "${EVENT_NAME}" --arg base "${BASE_REF}" '
@@ -572,7 +555,6 @@ jobs:
             | to_entries
             | map(select((
                 .value.result == "success"
-                or (.key == "pr-title" and .value.result == "skipped" and $ev != "pull_request")
                 or ((.key == "test-hooks-macos" or .key == "test-hooks-bash32") and .value.result == "skipped"
                     and $ev == "pull_request" and $base == "main" and $macos == "false")
               ) | not))

@@ -28,7 +28,7 @@ description: >
 | 区切りと要約 | `: `（コロン + 半角空白）の後に 1 文字以上 |
 | 素通り | `Merge `・`Revert `（git 既定の文言）・`fixup! `・`squash! ` で始まる件名 |
 
-PR タイトルも CI の `pr-title` ジョブで同じスクリプトに通す。squash merge では PR タイトルがそのまま
+PR タイトルも CI の `pr-title` ジョブ（`.github/workflows/pr-title.yml`）で同じスクリプトに通す。squash merge では PR タイトルがそのまま
 `main` のコミットの件名になるため、PR タイトルも同じ形式で書く。
 
 ## type の使い分け
