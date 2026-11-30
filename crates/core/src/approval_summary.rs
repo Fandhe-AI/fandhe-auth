@@ -21,29 +21,36 @@
 //! 5. 申告した環境の検査（HTML の特殊文字は文字列のまま受ける・制御文字・双方向制御・ゼロ幅・BOM と
 //!    長さ超過は拒否する、という `DGRT-33` の規則）は、本体の `AgentEnv`（`TASK-412`・#3871）が
 //!    行う。長さの上限の値は `DGRT-21`（`DeviceGrantPolicy`・`TASK-417`）の側に残る。
-//!    **検査済みの型の口を #3871 で足すまで、crate の外から [`DeclaredEnvironment`]（したがって
-//!    [`ApprovalSummary`]）を作れない**: この module は検査も上限の型も持たず、検査していない
-//!    `String` が要約に入る経路を閉じるために、作る口を crate の中の試験だけに限る。
-//!    追跡の中身は、#3871 で `AgentEnv` の検査済みの型を受ける公開の口を足すこと（`TODO(#3871)`）。
+//!    **検査を通った値を受ける口（形は未定〔提案〕）を #3871 で足すまで、crate の外から
+//!    [`DeclaredEnvironment`]（したがって [`ApprovalSummary`]）を作れない**: この module は検査も上限の型も持たず、
+//!    検査していない `String` が要約に入る経路を閉じるために、作る口を crate の中の試験だけに限る。
+//!    追跡の中身は、#3871 で `AgentEnv` の検査を通った値を受ける公開の口を足すこと（`TODO(#3871)`）。
+//!    クライアント（[`RegisteredClient`]）・scope（[`RecordedScopes`]）も出所つきの型で、検査は持ち主の
+//!    TASK が持つ。scope の記録は `DGRT-3`（#1289）、許可の検査は `DGRT-32`（#1286）。
+//!    client_id の検査（`OCL-41`・`TASK-315`・#2148）の掛かる範囲は、読みが 2 通りある。(i) `OCL-41` の分担と期待の欄の
+//!    文言は sector に限らない（全クライアントに掛かる）。(ii) 前提・根拠の欄と `TASK-315` は Hub 用 sector の話である。
+//!    デバイス認可のクライアントに掛けるかは `04-behavior/` に見つけていない。決定は #6235（人が決める）で、決まるまでは
+//!    広い読み（全クライアントに掛かる）を、公開の口を開ける条件にする。
+//!    作る口は同様に試験だけ。
 //! 6. 要約は出力専用で、承認・拒否の能力を持たない。確認の手順の判定は `DVUI-12`・`DVUI-13`・
 //!    `DVUI-15`・`HAPR-3` が正本で、画面は結果を受けるだけ（`UISF-14`）。
 //! 7. ユーザーコードを URL に含む案内の項目を持たない（`UISF-13`・`DGRT-2`）。ユーザーコードを
 //!    要約に載せるかは未決で、骨組みでは持たない。載せない既定として断定しない。根拠が割れている:
 //!    承認画面はユーザーコードの表示を求め（`UISF-24`）、エージェント側の表示と照合する案内を
 //!    求める（`UISF-37`）。一方、保存の形は低エントロピーの秘密値の扱い（`SECR-7`・`SECR-34`）で、
-//!    これは保存の形の行であり、画面に出す可否を決める行ではない。判断は人に預ける（`TODO(#5841)`）。
+//!    これは保存の形の行であり、画面に出す可否を決める行ではない。判断は人に預ける（`TODO(#5839)`）。
 //! 8. HTML へ出すときはエスケープする（`UISF-2`）。`SafeHtml` との結合は
 //!    `TODO(#5842)`。
 //! 9. 観察（`UISF-37`）の実施は Hub の `ASCR-37` と人が行い、AI・自動処理に代えない
 //!    （`D-2026-10-17-51` の (1)）。観察の仕様は `TODO(#5847)`。
 //! 10. `UISF-38`（交換専用の scope を含む要求の別表示）は規則としてだけ置く。項目は持たない。
 //!     トークン交換は MS-12 に延期されている（`D-2026-11-06-4`）ので、今実装するかは人に伺う
-//!     （`TODO(#5841)`）。
+//!     （`TODO(#5839)`）。
 //! 11. ステータス: `UISF-12`・`UISF-13`・`UISF-14`・`UISF-37`・`UISF-38` は検討中、`UISF-24` は確定の
 //!     範囲つき。型を置いても、どの行も満たしたことにはならない（`ACPT-7`）。
 //! 12. I/O・時刻・乱数を持たず、HTTP・Hub・DB の型を出さない（`DPOL-1`・`LIB-3`）。
 //!
-//! # 申告と観測の取り違えを型で拒む
+//! # 申告と観測を型で取り違えにくくする
 //!
 //! 安定版の rustdoc は `compile_fail` のエラーコードを照合しない。コードを付けても、別の理由で
 //! 落ちていないことは下の陽性対照（通る doctest）で確かめる。
@@ -94,6 +101,7 @@
 //! （`from_unverified_declaration`・`From<String>`・`FromStr`・`Default`）。ほかの形は試験していない。
 //! 各 compile_fail の落ちる理由のうち、import・型名の誤りは、直後の陽性対照（通る doctest）で確かめる。
 //! 関数名・trait の有無は、口を一時的に足す変異（足すと FAILED になる）で確かめた。
+//! 以降に足した `RegisteredClient`・`RecordedScopes` の `compile_fail`（6 件）は、変異では確かめていない。
 //!
 //! ```compile_fail
 //! use fandhe_auth_core::approval_summary::DeclaredEnvironment;
@@ -135,6 +143,121 @@
 //!         SummaryItem::StartSource => 4,
 //!     }
 //! }
+//! ```
+//!
+//! クライアントと scope の型も、crate の外から作る口と変換を持たない。
+//!
+//! ```compile_fail
+//! use fandhe_auth_core::approval_summary::RegisteredClient;
+//! let _ = RegisteredClient::from_registration(String::new(), String::new());
+//! ```
+//!
+//! ```compile_fail
+//! use fandhe_auth_core::approval_summary::RecordedScopes;
+//! let _ = RecordedScopes::from_recorded_request(vec![]);
+//! ```
+//!
+//! ```compile_fail
+//! use fandhe_auth_core::approval_summary::RegisteredClient;
+//! let _ = RegisteredClient::from(String::new());
+//! ```
+//!
+//! ```compile_fail
+//! use fandhe_auth_core::approval_summary::RecordedScopes;
+//! let _ = RecordedScopes::default();
+//! ```
+//!
+//! 境界の書き方の陽性対照（下の `needs_deref` と同じ形で、`Deref` を持つ型なら通る）:
+//!
+//! ```
+//! fn needs_deref<T: std::ops::Deref>() {}
+//! needs_deref::<Box<u8>>();
+//! ```
+//!
+//! `RegisteredClient` は `FromStr`・`Default`・`Deref`・`Display` を持たない。
+//!
+//! ```compile_fail
+//! use fandhe_auth_core::approval_summary::RegisteredClient;
+//! let _ = "x".parse::<RegisteredClient>();
+//! ```
+//!
+//! ```compile_fail
+//! use fandhe_auth_core::approval_summary::RegisteredClient;
+//! let _ = RegisteredClient::default();
+//! ```
+//!
+//! ```compile_fail
+//! use fandhe_auth_core::approval_summary::RegisteredClient;
+//! fn needs_deref<T: std::ops::Deref>() {}
+//! needs_deref::<RegisteredClient>();
+//! ```
+//!
+//! ```compile_fail
+//! use fandhe_auth_core::approval_summary::RegisteredClient;
+//! fn needs_display<T: std::fmt::Display>() {}
+//! needs_display::<RegisteredClient>();
+//! ```
+//!
+//! `RecordedScopes` は `From<Vec<String>>`・`Deref` を持たない。
+//!
+//! ```compile_fail
+//! use fandhe_auth_core::approval_summary::RecordedScopes;
+//! let _ = RecordedScopes::from(Vec::<String>::new());
+//! ```
+//!
+//! ```compile_fail
+//! use fandhe_auth_core::approval_summary::RecordedScopes;
+//! fn needs_deref<T: std::ops::Deref>() {}
+//! needs_deref::<RecordedScopes>();
+//! ```
+//!
+//! 申告した環境からクライアントへの変換も無い。
+//!
+//! ```compile_fail
+//! use fandhe_auth_core::approval_summary::{DeclaredEnvironment, RegisteredClient};
+//! fn f(d: DeclaredEnvironment) {
+//!     let _ = RegisteredClient::from(d);
+//! }
+//! ```
+//!
+//! `SummaryValue` も `#[non_exhaustive]` で、wildcard なしの網羅的な match は通らない。
+//!
+//! ```compile_fail,E0004
+//! use fandhe_auth_core::approval_summary::SummaryValue;
+//! fn f(v: SummaryValue<'_>) -> u8 {
+//!     match v {
+//!         SummaryValue::Client(_) => 0,
+//!         SummaryValue::Scopes(_) => 1,
+//!         SummaryValue::DeclaredEnvironment(_) => 2,
+//!         SummaryValue::StartedAt(_) => 3,
+//!         SummaryValue::StartSource(_) => 4,
+//!     }
+//! }
+//! ```
+//!
+//! 陽性対照（上の `compile_fail` が型名・import の誤りで落ちていないことの確認。公開の読み出しの口を参照する）:
+//!
+//! ```
+//! use fandhe_auth_core::approval_summary::*;
+//! let _: fn(&RegisteredClient) -> &str = RegisteredClient::name;
+//! let _: fn(&RegisteredClient) -> &str = RegisteredClient::id;
+//! let _: fn(&RecordedScopes) -> &[String] = RecordedScopes::as_slice;
+//! let _: for<'a> fn(&'a ApprovalSummary, SummaryItem) -> SummaryValue<'a> = ApprovalSummary::value;
+//! fn g(v: &SummaryValue<'_>) -> (SummaryItem, Provenance) {
+//!     (v.item(), v.provenance())
+//! }
+//! let _ = g;
+//! fn f(v: SummaryValue<'_>) -> u8 {
+//!     match v {
+//!         SummaryValue::Client(_) => 0,
+//!         SummaryValue::Scopes(_) => 1,
+//!         SummaryValue::DeclaredEnvironment(_) => 2,
+//!         SummaryValue::StartedAt(_) => 3,
+//!         SummaryValue::StartSource(_) => 4,
+//!         _ => 255,
+//!     }
+//! }
+//! let _ = f;
 //! ```
 //!
 //! 陽性対照（上の各 `compile_fail` が、型名・列挙子の綴りや import の誤りで落ちていないことの確認）。
@@ -201,6 +324,7 @@ impl SummaryItem {
     /// 項目の出所。組込み先が欄の分け方とラベルを決める根拠（`UISF-12`）。
     pub const fn provenance(self) -> Provenance {
         match self {
+            // 名前の出所は未定（#6235。`Registered` は client_id の出所。名前を含めてよいかは未定）。
             Self::Client => Provenance::Registered,
             Self::Scope => Provenance::ServerRecorded,
             Self::DeclaredEnvironment => Provenance::AgentDeclared,
@@ -212,11 +336,12 @@ impl SummaryItem {
 /// 項目の出所。
 ///
 /// 組込み先は未知の列挙子を「検証済み」側へ倒さず、`AgentDeclared` と同じ扱い
-/// （別の欄・検証されていない表示）に倒す（fail-closed）。
+/// （別の欄・検証されていない表示）に倒す（fail-closed）〔提案〕。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Provenance {
-    /// クライアントの登録の値（`OCL-3`）。
+    /// クライアントの登録の値（`OCL-3`）。ID は登録の値で、名前の出所は未定（#6235。
+    /// [`RegisteredClient`] の名前の出所の注）。
     Registered,
     /// 要求に記録した値（`DGRT-3`）。
     ServerRecorded,
@@ -239,12 +364,13 @@ impl DeclaredEnvironment {
     /// この関数は何も保証しない。制御文字・双方向制御・ゼロ幅・BOM の拒否（`DGRT-33`）と長さの
     /// 上限（`DGRT-21`）は行わない。検査は本体の `AgentEnv`（`TASK-412`・#3871）が行うが、まだ無い。
     /// 検査していない `String` が要約に入る経路を閉じるため、公開せず試験にだけ限る
-    /// （検査済みの型の口を #3871 で足すまで、crate の外から作れない）。
+    /// （検査を通った値を受ける口〔形は未定〕を #3871 で足すまで、crate の外から作れない）。
     /// 型は「検証されていない申告」であることを示すだけで、安全な文字だけを持つことを示さない。
-    // TODO(#3871): `AgentEnv` の検査済みの型を受ける公開の口を足し、この試験用の口は置き換える。
-    // 公開の口を足すと、`ApprovalSummary::new` の client_name・client_id・scopes（生の `String`。
-    // client_id は攻撃者が選べる値。`LGUI-14`）も、検査なしで外から入るようになる。そのため、
-    // #5841 の検査を先に入れるか、同時に入れる。
+    // TODO(#3871): `AgentEnv` の検査を通った値を受ける口（形は未定〔提案〕）を足し、この試験用の口は置き換える。
+    // client・scope は出所つきの型（[`RegisteredClient`]・[`RecordedScopes`]）で閉じた。公開の口を
+    // 開けるときは、#2148・#1286 の検査と #1289 の記録を通った値を受ける口（形は未定〔提案〕）と同時に揃える
+    // （client_id は攻撃者が選べる値。`LGUI-14`。client_id の検査の範囲の決定は #6235。決まるまでは広い読みを条件にする。
+    // 公開の口を開ける条件は `RegisteredClient` の TODO と同じ）。
     #[cfg(test)]
     pub(crate) fn from_unverified_declaration(text: String) -> Self {
         Self(text)
@@ -271,7 +397,7 @@ pub struct StartSource(IpAddr);
 impl StartSource {
     /// 組込み先が渡す、観測した接続元からだけ作る。転送ヘッダから取らない（Hub `ARUN-29`・`ARUN-43`）。
     // TODO(#3868): 型の形は仮。開始の送信元を観測した接続元だけにする作業（`TASK-412` の 1/8。`DGRT-4`）で
-    // 観測した接続元の型（`PeerInfo`〔仮称〕）が決まったら合わせる。要約への組み立ては #5841。
+    // 観測した接続元の型（`PeerInfo`〔仮称〕）が決まったら合わせる。要約への組み立ては済み（[`ApprovalSummary::new`]）。
     pub fn from_observed_peer(addr: IpAddr) -> Self {
         Self(addr)
     }
@@ -299,37 +425,146 @@ impl StartedAt {
     }
 }
 
+/// クライアントの名前と ID。ID の出所は登録（`OCL-3`。[`Provenance::Registered`]）。
+///
+/// **名前の出所は `04-behavior/` に見つけていない**（`OCL-3` に表示名の項目は無い。名前を表示することは `UISF-24` の期待で、
+/// 名前を `Registered` として扱ってよいかが未定。人が決める。#6235）。そのため名前を登録の値と断定しない。
+/// `SummaryItem::Client` の出所が `Provenance::Registered` なのは client_id の出所によるもので、名前を含めてよいかは
+/// 未定である。型の形（`name` を持つこと）も仮である。
+///
+/// 申告した環境・観測の型とは別の型で、相互の変換・`From<String>`・`FromStr`・`Default`・`Deref`・
+/// `Display` を持たない（取り違えにくくする。`UISF-12`）。このファイルの doctest で `compile_fail` により
+/// 確かめた形は次のとおり。`RegisteredClient` は、試験用の口（`from_registration`）・`From<String>`・`FromStr`・
+/// `Default`・`Deref`・`Display`・`From<DeclaredEnvironment>`。`RecordedScopes` は、試験用の口
+/// （`from_recorded_request`）・`Default`・`From<Vec<String>>`・`Deref`。
+/// 申告から観測（`StartSource`）、観測から申告（送信元・開始の時刻）の変換の不在も同様に確かめた。
+/// 確かめていないもの: `RecordedScopes` の `FromStr`・`Display`、`RegisteredClient`・`RecordedScopes` と
+/// `StartSource`・`StartedAt` の間の変換、`RegisteredClient` と `RecordedScopes` の間の変換。
+/// 値の検査は持たない。client_id の検査（`OCL-41`・`TASK-315`・#2148）の範囲は読みが 2 通りある。(i) `OCL-41` の
+/// 分担と期待の欄の文言は sector に限らない。(ii) 前提・根拠の欄と `TASK-315` は Hub 用 sector の話である。
+/// デバイス認可のクライアントに掛けるかは `04-behavior/` に見つけていない（決定は #6235。人が決める）。
+/// 決まるまでは広い読み（全クライアントに掛かる）を、公開の口を開ける条件にする。
+/// 検査を通った値を受ける口の形は未定〔提案〕。この型は出所を分けるだけで、値の安全を示さない。
+/// client_id は攻撃者が選べる値なので、HTML へ出す前に必ずエスケープする（`UISF-2`・`LGUI-14`）。
+/// 型の名前は仮称で、人の確認待ち。
+// TODO(#2148・#6235): 公開の口は、(1) client_id の検査（#2148。範囲の決定は #6235。決まるまでは広い読み）を通った値だけを受ける口、
+// (2) 名前の出所の決定（#6235）、(3) 登録の型（TASK-296・#418）が揃うまで開けない。
+// 揃ったらその口を足し、試験用の口は置き換える。
+#[derive(Debug, Clone)]
+pub struct RegisteredClient {
+    name: String,
+    id: String,
+}
+
+impl RegisteredClient {
+    /// 登録の値から作る（関数名は仮称）。crate の中の試験だけが使う（検査を通った値を受ける口〔形は未定〕ができるまで公開しない）。
+    #[cfg(test)]
+    pub(crate) fn from_registration(name: String, id: String) -> Self {
+        Self { name, id }
+    }
+
+    /// クライアントの名前（エスケープ前。HTML へ出す前にエスケープする。`UISF-2`・`TODO(#5842)`）。
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// クライアントの ID（エスケープ前。同上）。
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+/// 要求に記録した scope（`DGRT-3`）。出所は [`Provenance::ServerRecorded`]。
+///
+/// 値の検査は持たない。scope の記録は `DGRT-3`（#1289）、許可の検査は `DGRT-32`（#1286）が持つ
+/// （どちらも `TASK-411`。検査を持つ型は `ScopePolicy`〔spec の `library-boundary-map.md` の仮称〕）。
+/// `Default`・`From<Vec<String>>`・`Deref` を持たない（`compile_fail` で確かめた。上の `RegisteredClient` の注に
+/// 一覧がある）。型の名前は仮称で、人の確認待ち。
+// TODO(#1286): 公開の口は #1286（`DGRT-32` の許可の検査）と #1289（`DGRT-3` の記録）の両方が揃ってから開く。
+// 揃ったら検査を通った scope を受ける口（形は未定〔提案〕）を足し、試験用の口は置き換える。
+#[derive(Debug, Clone)]
+pub struct RecordedScopes(Vec<String>);
+
+impl RecordedScopes {
+    /// 要求の記録から作る（関数名は仮称）。crate の中の試験だけが使う（検査を通った値を受ける口〔形は未定〕ができるまで公開しない）。
+    #[cfg(test)]
+    pub(crate) fn from_recorded_request(scopes: Vec<String>) -> Self {
+        Self(scopes)
+    }
+
+    /// 記録した順の scope（エスケープ前。HTML へ出す前にエスケープする。`UISF-2`）。
+    pub fn as_slice(&self) -> &[String] {
+        &self.0
+    }
+}
+
+/// 要約の項目の値。項目（[`SummaryItem`]）と、出所つきの型の値を結ぶ（`UISF-24`・`UISF-12`）。
+///
+/// 申告の値は [`DeclaredEnvironment`] としてしか出ず、`&str` の列挙子を持たない。そのため
+/// 「検証済み」の欄へ申告の自由文が入る取り違えをしにくくする（`as_unescaped_text()` は `&str` を返すので、
+/// 経路を閉じるものではない）。組込み先は未知の列挙子を `AgentDeclared` 側（検証されていない表示）に
+/// 倒す〔提案〕。名前は仮称で、人の確認待ち。
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub enum SummaryValue<'a> {
+    /// クライアントの値。ID は登録の値、名前の出所は未定（#6235。`Registered` は client_id の出所）。
+    Client(&'a RegisteredClient),
+    /// 要求に記録した scope。
+    Scopes(&'a RecordedScopes),
+    /// エージェントの申告で、検証されていない値。
+    DeclaredEnvironment(&'a DeclaredEnvironment),
+    /// サーバーが記録した開始の時刻。
+    StartedAt(StartedAt),
+    /// サーバーが観測した開始の送信元。
+    StartSource(StartSource),
+}
+
+impl SummaryValue<'_> {
+    /// この値の項目。
+    pub fn item(&self) -> SummaryItem {
+        match self {
+            Self::Client(_) => SummaryItem::Client,
+            Self::Scopes(_) => SummaryItem::Scope,
+            Self::DeclaredEnvironment(_) => SummaryItem::DeclaredEnvironment,
+            Self::StartedAt(_) => SummaryItem::StartedAt,
+            Self::StartSource(_) => SummaryItem::StartSource,
+        }
+    }
+
+    /// この値の出所。項目の出所に委ねる（`UISF-12`）。
+    pub fn provenance(&self) -> Provenance {
+        self.item().provenance()
+    }
+}
+
 /// 承認画面に出す要約。出力専用で、承認・拒否の能力を持たない（`UISF-14`）。
 ///
 /// ユーザーコード・URL・`UISF-38` の項目は持たない（規則 7・10）。
 #[derive(Debug, Clone)]
 pub struct ApprovalSummary {
-    client_name: String,
-    client_id: String,
-    scopes: Vec<String>,
+    client: RegisteredClient,
+    scopes: RecordedScopes,
     declared_environment: DeclaredEnvironment,
     started_at: StartedAt,
     start_source: StartSource,
 }
 
 impl ApprovalSummary {
-    /// 骨組みのコンストラクタ。
+    /// 出所つきの型の部品から要約を組み立てる。生の `String` の引数を持たない。
     ///
-    /// 検査済みの型の口を #3871（`TASK-412`）で足すまで、crate の外は [`DeclaredEnvironment`] を作れない
-    /// ので、この関数も crate の外からは呼べない。申告した環境の、検査していない値を入れないため
-    /// （`DGRT-33`）。他の欄（client_name・client_id・scopes）の検査はこの関数に無く、`TODO(#5841)`。
-    // TODO(#5841): 値の検査と、要求の記録（`DGRT-3`・`DGRT-4`）からの組み立てを足す。
+    /// 検査を通った値を受ける口（形は未定〔提案〕）を #3871（`TASK-412`）で足すまで、crate の外は [`DeclaredEnvironment`] を作れない
+    /// ので、この関数も crate の外からは呼べない（`DGRT-33`）。
+    // TODO(#1289): 要求の記録（`DGRT-3`）の型からの組み立てを、`TASK-411` の型ができたら足す。
+    // TODO(#3868): 観測した接続元（`DGRT-4`）の型からの組み立てを、`TASK-412` の型ができたら足す。
     pub fn new(
-        client_name: String,
-        client_id: String,
-        scopes: Vec<String>,
+        client: RegisteredClient,
+        scopes: RecordedScopes,
         declared_environment: DeclaredEnvironment,
         started_at: StartedAt,
         start_source: StartSource,
     ) -> Self {
         Self {
-            client_name,
-            client_id,
+            client,
             scopes,
             declared_environment,
             started_at,
@@ -337,19 +572,38 @@ impl ApprovalSummary {
         }
     }
 
+    /// 項目の値を、出所つきの型で返す（`UISF-24`）。`match` は網羅で書き、項目を足すと
+    /// コンパイルが通らなくなる。
+    pub fn value(&self, item: SummaryItem) -> SummaryValue<'_> {
+        match item {
+            SummaryItem::Client => SummaryValue::Client(&self.client),
+            SummaryItem::Scope => SummaryValue::Scopes(&self.scopes),
+            SummaryItem::DeclaredEnvironment => {
+                SummaryValue::DeclaredEnvironment(&self.declared_environment)
+            }
+            SummaryItem::StartedAt => SummaryValue::StartedAt(self.started_at),
+            SummaryItem::StartSource => SummaryValue::StartSource(self.start_source),
+        }
+    }
+
+    /// クライアント。ID は登録の値で、名前の出所は未定（#6235）。
+    pub fn client(&self) -> &RegisteredClient {
+        &self.client
+    }
+
     /// クライアントの名前（エスケープ前。出すときはエスケープする）。
     pub fn client_name(&self) -> &str {
-        &self.client_name
+        self.client.name()
     }
 
     /// クライアントの ID（エスケープ前）。
     pub fn client_id(&self) -> &str {
-        &self.client_id
+        self.client.id()
     }
 
-    /// 要求した scope。
+    /// 要求に記録した scope。
     pub fn scopes(&self) -> &[String] {
-        &self.scopes
+        self.scopes.as_slice()
     }
 
     /// 申告した環境（検証されていない）。
@@ -405,9 +659,8 @@ mod tests {
         // 組み立ての確認（doctest は申告した環境を作れないので、ここに置く）。
         let d = DeclaredEnvironment::from_unverified_declaration("env".to_string());
         let s = ApprovalSummary::new(
-            "client".to_string(),
-            "client-id".to_string(),
-            vec!["read".to_string()],
+            RegisteredClient::from_registration("client".to_string(), "client-id".to_string()),
+            RecordedScopes::from_recorded_request(vec!["read".to_string()]),
             d,
             StartedAt::from_unix_millis_utc(0),
             StartSource::from_observed_peer(IpAddr::V4(Ipv4Addr::LOCALHOST)),
@@ -432,14 +685,102 @@ mod tests {
         assert!(!format!("{d:?}").contains(marker));
         assert!(!format!("{d:#?}").contains(marker));
         let s = ApprovalSummary::new(
-            "n".to_string(),
-            "i".to_string(),
-            vec![],
+            RegisteredClient::from_registration("n".to_string(), "i".to_string()),
+            RecordedScopes::from_recorded_request(vec![]),
             d,
             StartedAt::from_unix_millis_utc(1),
             StartSource::from_observed_peer(IpAddr::V4(Ipv4Addr::LOCALHOST)),
         );
         assert!(!format!("{s:?}").contains(marker));
         assert!(!format!("{s:#?}").contains(marker));
+    }
+
+    fn sample(env: &str) -> ApprovalSummary {
+        ApprovalSummary::new(
+            RegisteredClient::from_registration("cname".to_string(), "cid".to_string()),
+            RecordedScopes::from_recorded_request(vec!["b".to_string(), "a".to_string()]),
+            DeclaredEnvironment::from_unverified_declaration(env.to_string()),
+            StartedAt::from_unix_millis_utc(42),
+            StartSource::from_observed_peer(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+        )
+    }
+
+    #[test]
+    fn value_covers_all_items_in_order() {
+        // UISF-24: 5 項目すべてに値があり、項目と値が対応する。
+        let s = sample("env");
+        let items: Vec<_> = SummaryItem::ALL
+            .iter()
+            .map(|i| s.value(*i).item())
+            .collect();
+        assert_eq!(items, SummaryItem::ALL);
+    }
+
+    #[test]
+    fn declared_value_only_under_agent_declared() {
+        // UISF-12・ADLG-7: 申告の値は申告の項目からだけ出て、出所は AgentDeclared の 1 件だけ。
+        let s = sample("env");
+        for item in SummaryItem::ALL {
+            let v = s.value(item);
+            assert_eq!(v.provenance(), item.provenance());
+            let is_decl = matches!(v, SummaryValue::DeclaredEnvironment(_));
+            assert_eq!(is_decl, item == SummaryItem::DeclaredEnvironment);
+            assert_eq!(v.provenance() == Provenance::AgentDeclared, is_decl);
+        }
+        assert_eq!(
+            s.value(SummaryItem::Client).provenance(),
+            Provenance::Registered
+        );
+        assert_eq!(
+            s.value(SummaryItem::Scope).provenance(),
+            Provenance::ServerRecorded
+        );
+        assert_eq!(
+            s.value(SummaryItem::StartedAt).provenance(),
+            Provenance::ServerObserved
+        );
+        assert_eq!(
+            s.value(SummaryItem::StartSource).provenance(),
+            Provenance::ServerObserved
+        );
+    }
+
+    #[test]
+    fn summary_values_match_parts() {
+        let s = sample("env");
+        match s.value(SummaryItem::Client) {
+            SummaryValue::Client(c) => assert_eq!((c.name(), c.id()), ("cname", "cid")),
+            _ => panic!("wrong variant"),
+        }
+        match s.value(SummaryItem::Scope) {
+            SummaryValue::Scopes(r) => assert_eq!(r.as_slice(), ["b", "a"]),
+            _ => panic!("wrong variant"),
+        }
+        match s.value(SummaryItem::StartedAt) {
+            SummaryValue::StartedAt(t) => assert_eq!(t.unix_millis_utc(), 42),
+            _ => panic!("wrong variant"),
+        }
+        match s.value(SummaryItem::StartSource) {
+            SummaryValue::StartSource(p) => assert_eq!(p.addr(), IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            _ => panic!("wrong variant"),
+        }
+    }
+
+    #[test]
+    fn declared_text_not_reachable_from_other_items() {
+        // UISF-12: 申告の番兵が、他の 4 項目の値と Debug に出ない。
+        let marker = "sentinel-decl-987";
+        let s = sample(marker);
+        for item in SummaryItem::ALL {
+            if item == SummaryItem::DeclaredEnvironment {
+                continue;
+            }
+            assert!(!format!("{:?}", s.value(item)).contains(marker));
+        }
+        assert!(!format!("{s:?}").contains(marker));
+        assert_eq!(
+            s.value(SummaryItem::DeclaredEnvironment).provenance(),
+            Provenance::AgentDeclared
+        );
     }
 }
