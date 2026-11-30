@@ -12,7 +12,8 @@
 # - base の変更（changes.base がある edited）では失敗させる。ci.yml は edited で走り直さないため、
 #   base を付け替えたままだと古い base での CI の結果が残る。push し直すか close → reopen で両方を走らせ直す。
 #   同じ head のまま後で別の edited が起きても、毎回の実行で scripts/pr-base-check.sh が PR の timeline の最新の
-#   付け替えの時刻と head の ci.yml の run を比べ、付け替えの後に ci.yml が走っていなければ失敗させる（決定 6。
+#   付け替えの時刻と head の ci.yml の run を比べ、付け替えの後にこの PR と今の base の ci.yml の run が無ければ失敗させる（決定 6。
+#   数えるのは ci.yml の run-name が出す display_title「CI pr <番号> base <base の名前>」が一致する run だけ。
 #   API の取得の失敗も失敗にする）。読み取りの権限は pull-requests: read（GraphQL の timeline）と actions: read（run の一覧）。
 # - PR タイトルは任意文字列のため、${{ }} を run へ直接展開せず env 経由でファイルへ書き出す（シェルインジェクション防止）。
 #

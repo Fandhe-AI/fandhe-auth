@@ -68,6 +68,7 @@ tl "${pb_in}/tl-none.json" main '[]'
 tl "${pb_in}/tl-changed.json" main '[{"__typename":"BaseRefChangedEvent","createdAt":"2026-01-01T00:05:00Z"},{"__typename":"BaseRefChangedEvent","createdAt":"2026-01-01T00:10:00Z"}]'
 tl "${pb_in}/tl-auto.json" main '[{"__typename":"BaseRefChangedEvent","createdAt":"2026-01-01T00:05:00Z"},{"__typename":"AutomaticBaseChangeSucceededEvent","createdAt":"2026-01-01T00:10:00Z"}]'
 tl "${pb_in}/tl-otherbase.json" develop '[]'
+cp "${pb_in}/tl-changed.json" "${pb_in}/tl-pr43.json"
 tl "${pb_in}/tl-badtime.json" main '[{"__typename":"BaseRefChangedEvent","createdAt":"yesterday"}]'
 tl "${pb_in}/tl-notime.json" main '[{"__typename":"BaseRefChangedEvent"}]'
 printf '{"data":{"repository":{"pullRequest":{"baseRefName":"main","timelineItems":{"pageCount":2,"nodes":[{"__typename":"BaseRefChangedEvent","createdAt":"2026-01-01T00:10:00Z"}]}}}}}\n' > "${pb_in}/tl-short.json"
@@ -80,11 +81,17 @@ printf 'not json\n' > "${pb_in}/tl-garbage.json"
 runs() {
   printf '{"total_count":%s,"workflow_runs":%s}\n' "$2" "$3" > "$1"
 }
-run_obj() { # run_obj <id> <created_at> <status> <conclusion|null> [head_sha] [event] [path]
+# display_title の既定は、ci.yml の run-name がこの PR（42）と base main で出す形
+run_obj() { # run_obj <id> <created_at> <status> <conclusion|null> [head_sha] [event] [path] [display_title]
   local concl="$4"
   [ "${concl}" = "null" ] || concl="\"${concl}\""
-  printf '{"id":%s,"name":"MARK-NAME","display_title":"MARK-TITLE","head_branch":"MARK-BRANCH","head_sha":"%s","event":"%s","path":"%s","created_at":"%s","run_started_at":"2026-01-01T00:30:00Z","updated_at":"2026-01-01T00:31:00Z","status":"%s","conclusion":%s,"pull_requests":[]}' \
-    "$1" "${5:-${sha}}" "${6:-pull_request}" "${7:-.github/workflows/ci.yml}" "$2" "$3" "${concl}"
+  printf '{"id":%s,"name":"MARK-NAME","display_title":"%s","head_branch":"MARK-BRANCH","head_sha":"%s","event":"%s","path":"%s","created_at":"%s","run_started_at":"2026-01-01T00:30:00Z","updated_at":"2026-01-01T00:31:00Z","status":"%s","conclusion":%s,"pull_requests":[]}' \
+    "$1" "${8:-CI pr 42 base main}" "${5:-${sha}}" "${6:-pull_request}" "${7:-.github/workflows/ci.yml}" "$2" "$3" "${concl}"
+}
+# run_obj_title <id> <display_title の JSON の値（null・数値など）>: created_at は付け替えの後
+run_obj_title() {
+  printf '{"id":%s,"name":"MARK-NAME","display_title":%s,"head_branch":"MARK-BRANCH","head_sha":"%s","event":"pull_request","path":".github/workflows/ci.yml","created_at":"2026-01-01T00:12:00Z","status":"completed","conclusion":"success","pull_requests":[]}' \
+    "$1" "$2" "${sha}"
 }
 runs "${pb_in}/runs-empty.json" 0 '[]'
 runs "${pb_in}/runs-after.json" 2 "[$(run_obj 11 2026-01-01T00:11:00Z completed success),$(run_obj 10 2026-01-01T00:01:00Z completed success)]"
@@ -96,6 +103,15 @@ runs "${pb_in}/runs-queued.json" 1 "[$(run_obj 14 2026-01-01T00:12:00Z queued nu
 runs "${pb_in}/runs-failed.json" 1 "[$(run_obj 15 2026-01-01T00:12:00Z completed failure)]"
 runs "${pb_in}/runs-samesec.json" 1 "[$(run_obj 16 2026-01-01T00:10:00Z completed success)]"
 runs "${pb_in}/runs-foreign.json" 3 "[$(run_obj 17 2026-01-01T00:12:00Z completed success "${other_sha}"),$(run_obj 18 2026-01-01T00:12:00Z completed success "${sha}" push),$(run_obj 19 2026-01-01T00:12:00Z completed success "${sha}" pull_request .github/workflows/pr-title.yml)]"
+# display_title がこの PR と今の base（42・main）に完全一致しない run は数えない
+w="2026-01-01T00:12:00Z"
+runs "${pb_in}/runs-otherpr.json" 2 "[$(run_obj 31 "${w}" completed success "${sha}" pull_request .github/workflows/ci.yml "CI pr 43 base main"),$(run_obj 32 "${w}" completed success "${sha}" pull_request .github/workflows/ci.yml "CI pr 420 base main")]"
+runs "${pb_in}/runs-oldbase.json" 1 "[$(run_obj 33 "${w}" completed success "${sha}" pull_request .github/workflows/ci.yml "CI pr 42 base develop")]"
+runs "${pb_in}/runs-neartitle.json" 4 "[$(run_obj 34 "${w}" completed success "${sha}" pull_request .github/workflows/ci.yml "CI pr 42 base main "),$(run_obj 35 "${w}" completed success "${sha}" pull_request .github/workflows/ci.yml "CI pr 42 base main2"),$(run_obj 36 "${w}" completed success "${sha}" pull_request .github/workflows/ci.yml "x CI pr 42 base main"),$(run_obj 37 "${w}" completed success "${sha}" pull_request .github/workflows/ci.yml "MARK-TITLE")]"
+runs "${pb_in}/runs-badtitle.json" 2 "[$(run_obj_title 38 null),$(run_obj_title 39 42)]"
+printf '{"total_count":1,"workflow_runs":[{"id":40,"head_sha":"%s","event":"pull_request","path":".github/workflows/ci.yml","created_at":"2026-01-01T00:12:00Z","status":"completed","conclusion":"success"}]}\n' "${sha}" > "${pb_in}/runs-notitle.json"
+# 付け替えの前のイベントの run（古い base）が後から作られ、今の base の run も後にある
+runs "${pb_in}/runs-mixed.json" 2 "[$(run_obj 41 "${w}" completed success "${sha}" pull_request .github/workflows/ci.yml "CI pr 42 base develop"),$(run_obj 42 2026-01-01T00:13:00Z completed success)]"
 runs "${pb_in}/runs-truncated.json" 150 "[$(run_obj 10 2026-01-01T00:01:00Z completed success)]"
 runs "${pb_in}/runs-truncated-hit.json" 150 "[$(run_obj 11 2026-01-01T00:11:00Z completed success)]"
 runs "${pb_in}/runs-badtime.json" 1 "[$(run_obj 20 not-a-time completed success)]"
@@ -142,6 +158,13 @@ pb_run "a queued run counts" 0 "ci.yml run 14" tl-changed.json runs-queued.json
 pb_run "a failed run counts (required checks judge it)" 0 "ci.yml run 15" tl-changed.json runs-failed.json
 pb_run "a run in the same second does not count" 1 "has not run on this head since" tl-changed.json runs-samesec.json
 pb_run "runs of another head, event or workflow do not count" 1 "has not run on this head since" tl-changed.json runs-foreign.json
+pb_run "a run of another PR on the same head does not count" 1 "has not run on this head since" tl-changed.json runs-otherpr.json
+pb_run "a run of the old base event created after the change does not count" 1 "has not run on this head since" tl-changed.json runs-oldbase.json
+pb_run "a display_title that only resembles the expected one does not count" 1 "has not run on this head since" tl-changed.json runs-neartitle.json
+pb_run "a non-string display_title does not count" 1 "has not run on this head since" tl-changed.json runs-badtitle.json
+pb_run "a missing display_title does not count" 1 "has not run on this head since" tl-changed.json runs-notitle.json
+pb_run "the run of this PR and the current base counts among others" 0 "ci.yml run 42" tl-changed.json runs-mixed.json
+pb_run "the expected display_title follows PR_NUMBER and BASE_REF" 0 "ci.yml run 31" tl-pr43.json runs-otherpr.json edited PR_NUMBER=43
 pb_run "the latest change is taken across both event types" 1 "has not run on this head since" tl-auto.json runs-rerun.json
 pb_run "an automatic base change after the run fails" 1 "at 1767226200" tl-auto.json runs-samesec.json
 pb_run "a hit in a truncated list passes" 0 "ci.yml run 11" tl-changed.json runs-truncated-hit.json
@@ -248,7 +271,7 @@ case "${pb_calls}" in
 esac
 
 # (9) API の文字列（名前・タイトル・ブランチ名）を出力に出さない
-pb_run "no API strings: run" 1 "" tl-changed.json runs-foreign.json
+pb_run "no API strings: run" 1 "" tl-changed.json runs-neartitle.json
 if printf '%s' "${pb_out}" | grep -q 'MARK-'; then
   fail "pr-base-check: output excludes names, titles and branches" "${pb_out}"
 else

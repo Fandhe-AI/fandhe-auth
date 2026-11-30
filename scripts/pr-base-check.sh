@@ -8,11 +8,12 @@
 #    AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT）の createdAt の最大 T を取る。無ければ合格（run の一覧は取らない）。
 #    同じ応答の baseRefName がイベントの base と違えば失敗（実行中に付け替えられた）。
 #    totalCount は itemTypes で絞る前の件数のため使わず、絞った後の件数 pageCount と nodes の件数の一致を確かめる。
-# 2. head の SHA に対する ci.yml の run（event=pull_request）を REST で取り、created_at が T より後（同じ秒は数えない）で、
-#    cancelled で終わっていないものが 1 つでもあれば合格。created_at で比べるのは、付け替えの前の run の re-run は
-#    run_started_at が新しくなっても古い base のイベントのまま走るため。run の時点の base は API から読まない
-#    （pull_requests[] はマージ済み・fork の PR で空になり、run の時点の base を表さない）。T より後に作られた run は、
-#    その後に付け替えが無いため今の base で走ったと順序から読む。
+# 2. head の SHA に対する ci.yml の run（event=pull_request）を REST で取り、display_title が
+#    「CI pr <PR_NUMBER> base <BASE_REF>」（ci.yml の run-name の形）と完全に一致し、created_at が T より後（同じ秒は数えない）で、
+#    cancelled で終わっていないものが 1 つでもあれば合格。display_title で、同じ head の別の PR の run と、付け替えの前の
+#    イベント（古い base）の run を除く（欠け・文字列でない値は数えない）。created_at で比べるのは、付け替えの前の run の re-run は
+#    run_started_at が新しくなっても古い base のイベントのまま走るため。pull_requests[] は使わない
+#    （マージ済み・fork の PR で空になり、run の時点の PR と base を表さない）。
 # 3. opened・synchronize・reopened では、同じイベントの ci.yml の run がまだ一覧に出ないことがあるため取り直す（edited では取り直さない）。
 #
 # 入力（環境変数。pr-title.yml が github コンテキストから渡す。PR の文字列は run に直接展開しない）:
@@ -25,7 +26,7 @@
 #   PR_BASE_CHECK_RETRIES・PR_BASE_CHECK_SLEEP  取り直しの回数（既定 6）と間隔の秒（既定 10）。試験で縮める
 # 終了コード: 0 合格・1 付け替えの後に ci.yml が走っていない（または実行中に付け替えられた）・2 検査不能
 # （入力の欠け、gh・jq の失敗、JSON・時刻の形の誤り、一覧の打ち切り）。0 以外はどれも step を失敗させる（fail-closed）。
-# 出力は固定の文言と時刻（epoch 秒）・run の ID（数値）だけで、ブランチ名・タイトルなど API の文字列は出さない。
+# 出力は固定の文言と時刻（epoch 秒）・run の ID（数値）だけで、ブランチ名・タイトル・display_title など API の文字列は出さない。
 # gh api は REST の GET と GraphQL の照会（query）だけを使い、mutation を送らない。
 # 既知の限界: PR の版が走るため、PR はこのスクリプトを書き換えられる（規約の同じ節の既知の限界）。
 set -euo pipefail
@@ -135,14 +136,16 @@ case "${changed_at}" in
   "" | *[!0-9]*) err 2 "the PR timeline response is malformed" ;;
 esac
 
-# 2. 付け替えの後の ci.yml の run
+# 2. 付け替えの後の ci.yml の run。ci.yml の run-name が出す display_title が、この PR と今の base
+#    （上で baseRefName と一致を確かめたイベントの base）と完全に一致する run だけを数える。display_title は出力に出さない
+want_title="CI pr ${PR_NUMBER} base ${BASE_REF}"
 attempt=0
 while :; do
   if ! runs="$(gh api "repos/${REPO}/actions/workflows/ci.yml/runs?head_sha=${HEAD_SHA}&event=pull_request&per_page=100" 2> /dev/null)"; then
     err 2 "failed to list the ci.yml runs"
   fi
   # 出力は「found <run の ID>」「truncated」「none」の 1 行
-  if ! run_result="$(printf '%s' "${runs}" | jq -r --argjson t "${changed_at}" --arg sha "${HEAD_SHA}" '
+  if ! run_result="$(printf '%s' "${runs}" | jq -r --argjson t "${changed_at}" --arg sha "${HEAD_SHA}" --arg title "${want_title}" '
     if type != "object" then error("not an object") else . end
     | if (.total_count | type) != "number" or (.workflow_runs | type) != "array" then error("no runs") else . end
     | [.workflow_runs[]
@@ -151,6 +154,7 @@ while :; do
             or (.path | type) != "string"
           then error("bad run") else . end
         | select(.head_sha == $sha and .event == "pull_request" and .path == ".github/workflows/ci.yml")
+        | select((.display_title | type) == "string" and .display_title == $title)
         | select((.created_at | fromdateiso8601) > $t)
         | select((.status == "completed" and .conclusion == "cancelled") | not)
         | .id] as $hits

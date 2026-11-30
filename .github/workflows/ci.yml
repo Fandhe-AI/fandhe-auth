@@ -12,6 +12,11 @@
 #
 # runner: public リポジトリのため GitHub ホステッド（ubuntu-latest）を使う。
 name: CI
+# run の表示名に、起動したイベントの PR の番号と base の名前を固定の形で出す。pr-title.yml の scripts/pr-base-check.sh が
+# display_title をこの形と完全一致で照らし、この PR と今の base で走った run だけを数える（同じ head の別の PR の run・
+# 付け替えの前のイベントの run を数えない。.claude/rules/github-actions.md の「PR タイトルの検査（pr-title.yml）」の節）。
+# 区切りは半角空白 1 つ（ブランチ名は空白を含められない）。PR のタイトルは入れない。name: は CI のまま（main-red-notify.yml が名前で購読する）。
+run-name: ${{ github.event_name == 'pull_request' && format('CI pr {0} base {1}', github.event.pull_request.number, github.event.pull_request.base.ref) || format('CI {0} {1}', github.event_name, github.ref_name) }}
 
 on:
   pull_request:
