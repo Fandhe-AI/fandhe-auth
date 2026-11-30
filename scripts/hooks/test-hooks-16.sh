@@ -91,9 +91,21 @@ jobs:
     runs-on: x
     steps:
       - run: echo n
+  check:
+    runs-on: x
+    outputs:
+      macos: ${{ steps.changes.outputs.macos }}
+    steps:
+      - name: Detect hook-related changes
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: scripts/ci-changes.sh >> "${GITHUB_OUTPUT}"
 EOF
 cc_jobs_default="${cc_jobs_default%$'\n'}"
-cc_ids_ok="a b test-hooks-macos test-hooks-bash32"
+cc_ids_ok="a b check test-hooks-macos test-hooks-bash32"
 
 # cc_make <fixture 名> <needs の ID（空白区切り）> [変異の関数 引数...]: CC_JOBS（既定は cc_jobs_default）+ ci-complete の雛形 + 変異
 cc_make() {
@@ -108,10 +120,19 @@ cc_make() {
 }
 # cc_mut <名前> <期待の終了コード> <ケース名> <変異の関数 引数...>: 正規の fixture を変異させて流す。
 # 期待する標準エラーの断片は環境変数 CC_FRAG（`CC_FRAG=... cc_mut ...`）で原因ごとに指定する（既定は 2 のとき "cannot interpret"）。
+# cc_checkjob <fixture のパス>: check ジョブの行（ci-complete 向けの変異が check の fixture に当たって (c) の 2 で偶然通るのを防ぐ照合用）
+cc_checkjob() {
+  awk '/^  check:/ { on = 1; print; next } on && /^  [A-Za-z0-9_-]+:/ { on = 0 } on { print }' "$1"
+}
 cc_mut() {
   local name="$1" want="$2" label="$3" frag=""
   shift 3
   cc_make "${name}" "${cc_ids_ok}" "$@"
+  # cc_mut の変異は check ジョブに触れない（触れるものは cc_make と cc_expect で書く）。触れると (c) の 2 と区別がつかず、変異の意図が試験されない。
+  if [ "$(cc_checkjob "${cc_dir}/${name}.yml")" != "$(cc_checkjob "${cc_dir}/ok.yml")" ]; then
+    fail "ci-needs: ${label}" "the mutation touched the check job (use cc_make and cc_expect for check-job mutations)"
+    return 0
+  fi
   if [ "${want}" -eq 2 ]; then frag="${CC_FRAG:-cannot interpret}"; fi
   cc_expect "${label}" "${want}" "${name}" "${frag}"
 }
@@ -141,7 +162,7 @@ cc_make norm8 "${cc_ids_ok}" m_sub 's/^      - run: echo a$/      - if: always()
 cc_expect "a step-level if in another job passes" 0 norm8 "all covered"
 
 # ---- 陰性（違反＝1）: needs・許容の対 ----
-cc_make missing "a test-hooks-macos test-hooks-bash32"
+cc_make missing "a check test-hooks-macos test-hooks-bash32"
 cc_expect "a job missing from needs fails and is named" 1 missing "job 'b' is not in ci-complete needs"
 cc_make extra "${cc_ids_ok} ghost"
 cc_expect "a needs entry without a job fails" 1 extra "needs 'ghost' but no such job"
@@ -421,9 +442,10 @@ cc_mut bbdupenv 2 "Bugbot: a duplicate RESULTS env key is cannot-inspect" m_afte
 cc_mut bbenvother 2 "Bugbot: RESULTS bound to something other than toJSON(needs) is cannot-inspect (was 1)" m_sub 's/RESULTS: ${{ toJSON(needs) }}/RESULTS: ${{ toJSON(github) }}/'
 cc_mut bbenvlit 2 "Bugbot: RESULTS bound to a literal is cannot-inspect" m_sub "s/RESULTS: \${{ toJSON(needs) }}/RESULTS: '{}'/"
 cc_mut bbnoenv 2 "Bugbot: a missing RESULTS env is cannot-inspect" m_del '^          RESULTS:'
-cc_mut bbevent 2 "an EVENT_NAME env that is changed is cannot-inspect" m_sub 's/EVENT_NAME: ${{ github.event_name }}/EVENT_NAME: push/'
-cc_mut bbbase 2 "a BASE_REF env that is changed is cannot-inspect" m_sub 's/BASE_REF: ${{ github.base_ref }}/BASE_REF: main/'
-cc_mut bbextraenv 2 "an extra env key is cannot-inspect" m_after '^          BASE_REF:' '          BASH_ENV: /dev/null'
+cc_mut bbevent 2 "an EVENT_NAME env that is changed is cannot-inspect" m_sub '/^  ci-complete:/,$ s/EVENT_NAME: ${{ github.event_name }}/EVENT_NAME: push/'
+cc_mut bbbase 2 "a BASE_REF env that is changed is cannot-inspect" m_sub '/^  ci-complete:/,$ s/BASE_REF: ${{ github.base_ref }}/BASE_REF: main/'
+# 注: check ジョブの fixture が先に現れるため、ci-complete への変異は ci-complete だけにある行（RESULTS・ステップ名）を目印にする
+cc_mut bbextraenv 2 "an extra env key is cannot-inspect" m_after '^          RESULTS:' '          BASH_ENV: /dev/null'
 # P1（221 行）: フィルタを実行せず終わる jq のオプション
 cc_mut p1version 2 "P1: jq -e --version is cannot-inspect" m_sub 's/jq -e --arg ev/jq -e --version --arg ev/'
 cc_mut p1help 2 "P1: jq --help is cannot-inspect" m_sub 's/jq -e --arg ev/jq -e --help --arg ev/'
@@ -450,13 +472,13 @@ cc_mut negated 2 "a negated allowance is cannot-inspect" m_sub 's/or ((.key == "
 cc_mut notnot 2 "a filter without the final | not is cannot-inspect" m_sub 's/^\( *\)) | not))$/\1))/'
 cc_mut lenzero 2 "a filter with length == 1 is cannot-inspect" m_sub "s/| length == 0'/| length == 1'/"
 cc_mut extrastep 2 "a second step is cannot-inspect" m_append '      - run: true'
-cc_mut stepif 2 "a step-level if is cannot-inspect (was 0 for always())" m_after '^      - name:' '        if: always()'
-cc_mut stepiffalse 2 "a step-level if that can be false is cannot-inspect" m_after '^      - name:' '        if: false'
-cc_mut stepcoe 2 "a step continue-on-error: true is cannot-inspect" m_after '^      - name:' '        continue-on-error: true'
-cc_mut stepcoefalse 2 "a step continue-on-error: false is cannot-inspect (was 0)" m_after '^      - name:' '        continue-on-error: false'
+cc_mut stepif 2 "a step-level if is cannot-inspect (was 0 for always())" m_after '^      - name: 全ジョブ結果の検証' '        if: always()'
+cc_mut stepiffalse 2 "a step-level if that can be false is cannot-inspect" m_after '^      - name: 全ジョブ結果の検証' '        if: false'
+cc_mut stepcoe 2 "a step continue-on-error: true is cannot-inspect" m_after '^      - name: 全ジョブ結果の検証' '        continue-on-error: true'
+cc_mut stepcoefalse 2 "a step continue-on-error: false is cannot-inspect (was 0)" m_after '^      - name: 全ジョブ結果の検証' '        continue-on-error: false'
 cc_mut jobcoe 2 "a job continue-on-error: true is cannot-inspect" m_after '^    timeout-minutes:' '    continue-on-error: true'
 cc_mut stepshell 2 "a step shell: key is cannot-inspect" m_after '^        run: [|]$' '        shell: sh'
-cc_mut steptimeout 2 "a step timeout-minutes is cannot-inspect" m_after '^      - name:' '        timeout-minutes: 1'
+cc_mut steptimeout 2 "a step timeout-minutes is cannot-inspect" m_after '^      - name: 全ジョブ結果の検証' '        timeout-minutes: 1'
 cc_mut jobdefaults 2 "a job-level defaults is cannot-inspect" m_after '^    timeout-minutes:' '    defaults:
       run:
         shell: sh'
@@ -471,7 +493,7 @@ cc_mut anchor 2 "a YAML anchor in ci-complete is cannot-inspect" m_sub 's/^    p
 cc_mut quotedkey 2 "a quoted key in ci-complete is cannot-inspect" m_sub 's/^    if: always()$/    "if": always()/'
 cc_mut runfolded 2 "a folded run (>) is cannot-inspect" m_sub 's/^        run: |$/        run: >/'
 cc_mut runflow 2 "an inline run is cannot-inspect" m_sub "s/^        run: |\$/        run: echo ok/"
-cc_mut stepname 2 "a changed step name is cannot-inspect" m_sub 's/^      - name: .*$/      - name: x/'
+cc_mut stepname 2 "a changed step name is cannot-inspect" m_sub '/^  ci-complete:/,$ s/^      - name: .*$/      - name: x/'
 
 # ---- 検査不能（2）: 改行の読みのずれ（awk は LF だけで行を分ける。YAML は CR・NEL・LS・PS も改行と読む）----
 # 文字は $'...' で作る（このファイルに生の制御文字を書かない）。位置は 4 つ: jobs のコメント行・ジョブ ID の行末のコメント・
@@ -554,6 +576,134 @@ CC_JOBS="${cc_jobs_default}
   Ci-complete:
     runs-on: x" cc_make idcase2 "${cc_ids_ok} Ci-complete"
 cc_expect "a mixed-case ci-complete job id with needs is cannot-inspect" 2 idcase2 "job id collides"
+
+# ---- check の outputs.macos の定義と changes のステップ（(c)）----
+# 定義を書き換えると macOS の 2 ジョブの skipped が常に許容されるため、正規形との不一致は 2（TASK-6・#6241）。
+cc_co="check job outputs differ"
+cc_cs="check job changes step differs"
+cc_one="exactly one step with 'id: changes'"
+cc_make co_comment "${cc_ids_ok}" m_sub 's/^\(      macos: .*\)$/\1 # trailing comment/'
+cc_expect "a trailing comment on the outputs.macos line passes" 0 co_comment "all covered"
+cc_make co_comment2 "${cc_ids_ok}" m_before '^        id: changes$' '        # a comment line in the step'
+cc_expect "a comment line inside the changes step passes" 0 co_comment2 "all covered"
+cc_make co_lit1 "${cc_ids_ok}" m_sub 's/^      macos: .*$/      macos: "false"/'
+cc_expect "outputs.macos defined as the literal \"false\" is cannot-inspect" 2 co_lit1 "${cc_co}"
+cc_make co_lit2 "${cc_ids_ok}" m_sub 's/^      macos: .*$/      macos: false/'
+cc_expect "outputs.macos defined as a bare false is cannot-inspect" 2 co_lit2 "${cc_co}"
+cc_make co_ref "${cc_ids_ok}" m_sub 's/steps[.]changes[.]outputs/steps.other.outputs/'
+cc_expect "outputs.macos referring to another step id is cannot-inspect" 2 co_ref "${cc_co}"
+cc_make co_extra "${cc_ids_ok}" m_after '^      macos: ' '      other: x'
+cc_expect "an extra outputs key is cannot-inspect" 2 co_extra "${cc_co}"
+cc_make co_flow "${cc_ids_ok}" m_sub 's/^    outputs:$/    outputs: {macos: x}/'
+cc_expect "a flow-style outputs is cannot-inspect" 2 co_flow "${cc_co}"
+cc_make co_none "${cc_ids_ok}" m_del '^    outputs:$/,/^      macos:'
+cc_expect "a check job without outputs is cannot-inspect" 2 co_none "${cc_co}"
+cc_make cs_id "${cc_ids_ok}" m_sub 's/^        id: changes$/        id: other/'
+cc_expect "renaming the changes step id is cannot-inspect" 2 cs_id "${cc_one}"
+cc_make cs_idq "${cc_ids_ok}" m_sub 's/^        id: changes$/        id: "changes"/'
+cc_expect "a quoted changes step id is cannot-inspect" 2 cs_idq "unsupported check step id"
+cc_make cs_dup "${cc_ids_ok}" m_after '^        id: changes$' '        id: changes'
+cc_expect "two id: changes lines in one step is cannot-inspect" 2 cs_dup "${cc_one}"
+cc_make cs_dup2 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      - id: changes
+        run: echo x'
+cc_expect "two steps with id: changes is cannot-inspect" 2 cs_dup2 "${cc_one}"
+cc_make cs_run "${cc_ids_ok}" m_sub 's|run: scripts/ci-changes.sh|run: true; scripts/ci-changes.sh|'
+cc_expect "rewriting the run of the changes step is cannot-inspect" 2 cs_run "${cc_cs}"
+cc_make cs_if "${cc_ids_ok}" m_after '^        id: changes$' '        if: false'
+cc_expect "adding an if to the changes step is cannot-inspect" 2 cs_if "${cc_cs}"
+cc_make cs_env "${cc_ids_ok}" m_after '^          BASE_REF: ' '          BASH_ENV: x'
+cc_expect "adding an env entry to the changes step is cannot-inspect" 2 cs_env "${cc_cs}"
+cc_make cs_block "${cc_ids_ok}" m_sub 's|^        run: scripts/ci-changes.sh.*$|        run: \|\
+          scripts/ci-changes.sh >> "${GITHUB_OUTPUT}"|'
+cc_expect "a block scalar run in the changes step is cannot-inspect" 2 cs_block "${cc_cs}"
+# 行の走査で見える範囲に限る（`id: changes` の数・outputs・steps のキー・steps の項目の形）。見えない形・別のキーの形は 2。
+cc_ik="unsupported check"
+cc_make ck_key1 "${cc_ids_ok}" m_sub 's/^    outputs:$/    "outputs":/'
+cc_expect "a quoted outputs key is cannot-inspect" 2 ck_key1 "${cc_ik} job key form"
+cc_make ck_key2 "${cc_ids_ok}" m_sub 's/^    outputs:$/    Outputs:/'
+cc_expect "a differently cased Outputs key is cannot-inspect" 2 ck_key2 "${cc_ik} job key form"
+cc_make ck_key3 "${cc_ids_ok}" m_sub 's/^    outputs:$/    outputs :/'
+cc_expect "an outputs key with a space before the colon is cannot-inspect" 2 ck_key3 "${cc_ik} job key form"
+cc_make ck_key4 "${cc_ids_ok}" m_sub "s/^    steps:\$/    'steps':/"
+cc_expect "a single-quoted steps key is cannot-inspect" 2 ck_key4 "${cc_ik} job key form"
+cc_make ck_key5 "${cc_ids_ok}" m_sub 's/^    steps:$/    STEPS:/'
+cc_expect "a differently cased STEPS key is cannot-inspect" 2 ck_key5 "${cc_ik} job key form"
+cc_make ck_item1 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      -
+        id: changes'
+cc_expect "a dash-only step item is cannot-inspect" 2 ck_item1 "${cc_ik} step item"
+cc_make ck_item2 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      - {id: changes}'
+cc_expect "a flow-mapping step item is cannot-inspect" 2 ck_item2 "${cc_ik} step item"
+cc_make ck_item3 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      - *x'
+cc_expect "an alias step item is cannot-inspect" 2 ck_item3 "${cc_ik} step item"
+cc_make ck_item4 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      - &x
+        id: changes'
+cc_expect "an anchored step item is cannot-inspect" 2 ck_item4 "unsupported anchor or tag"
+cc_make ck_item5 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      - !!map
+        id: changes'
+cc_expect "a tagged step item is cannot-inspect" 2 ck_item5 "unsupported anchor or tag"
+cc_make ck_id1 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      - id: "changes"
+        run: echo x'
+cc_expect "another step with a quoted id changes is cannot-inspect" 2 ck_id1 "unsupported check step id"
+cc_make ck_id2 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      - id: Changes
+        run: echo x'
+cc_expect "another step with a differently cased id Changes is cannot-inspect" 2 ck_id2 "${cc_one}"
+cc_make ck_id3 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      - "id": changes
+        run: echo x'
+cc_expect "another step with a quoted id key is cannot-inspect" 2 ck_id3 "unsupported check step item"
+cc_make ck_id4 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      - Id: changes
+        run: echo x'
+cc_expect "another step with a differently cased Id key is cannot-inspect" 2 ck_id4 "${cc_one}"
+# steps の項目は素の `key:` の形だけを認める許可リスト方式。外れる形は id が見えないため 2（監査の指摘の形を含む）。
+cc_odd=" " # 奇数幅のインデントの行（editorconfig の 2 の倍数の規則に当たらないよう、行頭の外で足す）
+cc_si="unsupported check step item"
+cc_sid="unsupported check step id"
+cc_ck() { # <名前> <ケース名> <期待する断片> <changes のステップの後に足す行（改行可）>
+  cc_make "$1" "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' "$4"
+  cc_expect "$2" 2 "$1" "$3"
+}
+cc_ck al_a1 "a comment with a quote after the dash is cannot-inspect" "${cc_si}" "      - # it's a comment
+${cc_odd}        id: changes"
+cc_ck al_a2 "a comment after the dash is cannot-inspect" "${cc_si}" "      - # a comment
+${cc_odd}        id: changes"
+cc_ck al_b1 "an id whose value is on the next line is cannot-inspect" "${cc_sid}" "      - id:
+          changes"
+cc_ck al_b2 "an id with an alias value is cannot-inspect" "${cc_sid}" '      - id: *alias'
+cc_ck al_b3 "an id with an escaped double-quoted value is cannot-inspect" "${cc_sid}" '      - id: "\x63hanges"'
+cc_ck al_b4 "a double-quoted key with an escape is cannot-inspect" "${cc_si}" '      - "i\x64": changes'
+cc_ck al_c1 "a merge key after the dash is cannot-inspect" "${cc_si}" '      - <<: *a'
+cc_ck al_c2 "a merge key in the key column is cannot-inspect" "${cc_si}" '      - name: x
+        <<: *a'
+cc_ck al_d1 "a flow sequence item is cannot-inspect" "${cc_si}" '      - [id, changes]'
+cc_ck al_d2 "a complex key item is cannot-inspect" "unsupported complex key" '      - ? id
+        : changes'
+cc_ck al_d3 "a literal block scalar item is cannot-inspect" "${cc_si}" '      - |
+        id: changes'
+cc_ck al_d4 "a folded block scalar item is cannot-inspect" "${cc_si}" '      - >
+        id: changes'
+cc_ck al_d5 "a nested sequence item is cannot-inspect" "${cc_si}" '      - - id: changes'
+cc_ck al_d6 "an anchor followed by id: changes is cannot-inspect" "${cc_si}" '      - &x id: changes'
+cc_ck al_d7 "a quoted key in the key column is cannot-inspect" "${cc_si}" '      - name: x
+        "id": changes'
+cc_ck al_d8 "a tab after the dash is cannot-inspect" "tab in check job" "      -${cc_tab}id: changes"
+cc_ck al_d9 "a line between the dash and the key column is cannot-inspect" "${cc_si}" "      - name: x
+${cc_odd}      id: changes"
+cc_ck al_e1 "an id: changes without a space after the colon is cannot-inspect" "${cc_si}" '      - id:changes'
+cc_fw=$'\343\200\200' # 全角の空白（U+3000）。ファイルに生で書かず、バイトで組み立てる
+cc_ck al_e2 "a full-width space after the colon is cannot-inspect" "${cc_si}" "      - id:${cc_fw}changes"
+cc_ck al_e3 "a full-width space at the end of the id value is cannot-inspect" "${cc_sid}" "      - id: changes${cc_fw}"
+cc_ck al_e4 "a full-width space at the start of the line is cannot-inspect" "top-level line" "${cc_fw}      - id: changes"
+cc_ck al_e5 "a full-width space after the indent is cannot-inspect" "${cc_si}" "      ${cc_fw}- id: changes"
+cc_ck al_e6 "an id value with a stray quote is cannot-inspect" "${cc_sid}" "      - id: changes'"
+cc_ck al_e7 "an id: changes with a trailing comment in a second step is cannot-inspect" "${cc_one}" '      - id: changes # x'
+cc_make al_e8 "${cc_ids_ok}" m_sub 's/^        id: changes$/        id: changes # x/'
+cc_expect "an id: changes with a trailing comment in the canonical step passes" 0 al_e8 "all covered"
+cc_make al_e9 "${cc_ids_ok}" m_before '^      - name: Detect hook-related changes$' '      # a comment line between steps'
+cc_expect "a comment line between steps passes" 0 al_e9 "all covered"
+cc_make ck_id5 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      - id: changes-other
+        run: echo x'
+cc_expect "another step with a different id that starts with changes passes" 0 ck_id5 "all covered"
+CC_JOBS="$(printf '%s\n' "${cc_jobs_default}" | awk '/^  check:/ { skip = 1; next } skip && /^  [A-Za-z0-9_-]+:/ { skip = 0 } !skip { print }')" cc_make nocheck "a b test-hooks-macos test-hooks-bash32"
+cc_expect "a workflow without the check job is cannot-inspect" 2 nocheck "${cc_one}"
 
 # ---- 検査不能（2）: run のブロックスカラーの中の浅いコメント行（YAML の構文エラー）----
 cc_mut shallow8 2 "a comment at the run key indent inside the run block is cannot-inspect" m_after '^ *[(][.]check[.]outputs' '        # c'

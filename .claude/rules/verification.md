@@ -39,7 +39,7 @@ implement-review・implement-review-pr・create-pr 等）。サブエージェ�
 | 本体の crate の依存 | `make lib-deps` | 禁止の crate が 0 件の検査（`scripts/check-lib-deps.sh`。LIB-2・TASK-714。lint への結線は #5164。名前は暫定） |
 | `openssl-sys` の `vendored` | `make no-vendored` | `cargo tree -e features` の 0 件の検査と、静的リンクを強いる設定が無いことの検査（`make lint` にも入る。DPOL-13・TASK-667。名前は暫定） |
 | 暗号の基本処理の自作 | `make crypto-scan` | `crates/` の本番メンバーで C1〜C5 が 0 件（終了コード 0）。発見的な走査で、人のレビュー（TASK-83）の代わりにならない。`make check` にも入る（LIB-21・DPOL-4・DPOL-47・TASK-715。名前は暫定） |
-| `ci.yml` のジョブの追加・`ci-complete` の変更 | `make ci-needs` | `ci-complete` の本文が script の正規形と一致し（不一致は 2）、`needs` が全ジョブと一致し、skipped の許容の対が保たれている（終了コード 0）。`ci-complete` の本文を変えるときは同じ PR で `scripts/check-ci-complete.sh` の正規形も直す。`make check` にも入る。required の登録との照合は含まない（`docs/records/task-6-required-checks.md`。TASK-6 10/10。名前は暫定） |
+| `ci.yml` のジョブの追加・`ci-complete` の変更 | `make ci-needs` | `ci-complete` の本文と `check` の `outputs:`・`id: changes` のステップが script の正規形と一致し（不一致は 2）、`needs` が全ジョブと一致し、skipped の許容の対が保たれている（終了コード 0）。`ci-complete` の本文・`check` の `outputs:`・`id: changes` のステップを変えるときは同じ PR で `scripts/check-ci-complete.sh` の正規形も直す。`make check` にも入る。required の登録との照合は含まない（`docs/records/task-6-required-checks.md`。TASK-6 10/10。名前は暫定） |
 | HTML の出力の SafeHtml への限定 | `make html-scan` | `crates/` の本番メンバーで H0〜H3 が 0 件（終了コード 0）。発見的な走査で、人のレビュー（TASK-83）の代わりにならない。`make check` への結線は #5802（UISF-2・UISF-18・TASK-771。名前は暫定） |
 | cargo-audit が読む設定 | `make audit-cfg`（取得の前）・`make audit-cfg-nofetch`（`--no-fetch` の前） | 承認していない `audit.toml` が無いことの検査。後者は advisory-db の状態も確かめる（DPOL-33・DPOL-34・TASK-679。名前は暫定） |
 | `lefthook.yml`・`scripts/hooks/` の時間予算 | `time lefthook run pre-commit --all-files` | `./git-hooks.md` の時間予算の確認 |

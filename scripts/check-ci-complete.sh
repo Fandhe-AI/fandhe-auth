@@ -23,6 +23,14 @@
 #   (a) ci-complete 以外の全ジョブの集合 == ci-complete の needs の集合（漏れ・余り・重複）
 #   (b) skipped の許容の対: canon の判定式に現れるジョブ ID の集合 == ジョブ単位の if を持つジョブの集合
 #       （条件付きジョブの許容の書き忘れ＝常に赤、条件の無いジョブの許容＝skipped の素通し、の両方を検出する）
+#   (c) check ジョブの `outputs:` のブロックと `id: changes` のステップ（name・id・env・run）が下の正規形（canon_o・canon_s）と一致する
+#       （一致しなければ 2）。`id: changes` のステップがちょうど 1 つであることも確かめる（0 個・2 個以上は 2）。
+#       steps の項目（`- ` の直後）とステップのキーの列の行は許可リスト方式で読む。認めるのは素の `key:`（`[A-Za-z0-9_-]+:` の後ろが空白か行末）の形だけで、
+#       `-` の後のコメント・`-` だけ・引用符付きのキー・フロー形式・別名・アンカー・タグ・複合キー・`<<` 等、行の走査で id が見えない形は 2 にする（単独のコメント行は通る）。
+#       id のキー（大文字小文字を区別しない）の値は、同じ行の素のトークンだけを認める（値が次の行・別名・引用符付きは 2。`Changes` 等の別表記の id も数える）。
+#       outputs・steps の引用符付き・大文字小文字違いのキーも 2 にする。
+#       ci-complete の skipped の許容は `needs.check.outputs.macos` の値に依るため、この定義をリテラルの "false" に書き換えると
+#       macOS の 2 ジョブの skipped が常に許容される。ci-complete の本文と同じく、これらを変えるときは正規形も同じ変更で直す。
 #   （ci-complete のジョブ単位の if: always() と、集約の jq が success 以外を拒否することは canon に含まれるため (0) で保たれる）
 # required の登録（ruleset）との照合はネットワークと認証が要るためしない（記録: docs/records/task-6-required-checks.md）。
 #
@@ -50,8 +58,10 @@
 # ジョブ ID・プロパティのキーの大文字小文字違い（`CI-Complete:`・`Name:`）も ci-complete と取り違えない形として扱う（ID は 2、キーは小文字にして name と見る）。
 # ジョブ単位の continue-on-error（値・式を問わない）は、ci-complete 以外のジョブでも 2 にする（失敗が required に現れなくなるため）。
 # 見逃す形: 別の workflow ファイルの同名ジョブ、ステップ単位の continue-on-error（ジョブの失敗にならない形で、本スクリプトは見ない）。
-# check の `outputs.macos` の定義は照合しない。リテラルの "false" にすると macOS の 2 ジョブの skipped が常に許容される。
-# 照合の対象に入れるかは人が決める。
+# 残る限界（check の `outputs.macos`）: `outputs:` のブロックと `id: changes` のステップは正規形と照合する（下の (c)）が、
+# `scripts/ci-changes.sh` そのものは PR の版が走る（PR で中身を書き換えると出力を変えられる）。
+# check のジョブの他のキー・他のステップ（checkout 等）も照合しない。ジョブ単位の `defaults` は #6241 の 2 番目で扱う。
+# ジョブ単位の `env`・`container` と、前のステップからの `GITHUB_ENV`・`GITHUB_PATH` は #6247 で扱う。
 # ジョブ ID のインデント幅は jobs 直下の最初の行で決め、プロパティの幅はジョブごとの最初のプロパティで決める。
 # 検査を外す引数・環境変数は無い。引数は試験のための workflow ファイルのパス 1 個だけ。出力へ出す名前は ID の文字集合で検査したものだけ。
 # bash 3.2・BSD awk で動く書き方にする（連想配列の bash 版・mapfile を使わない。awk の配列は POSIX の範囲）。
@@ -99,7 +109,7 @@ if [ "${scan_rc}" -ne 1 ] || [ "${scan_n//[[:space:]]/}" != "0" ]; then
   exit 2
 fi
 
-# 行の走査。出力は 1 行 1 事実（J=ジョブ・C=条件付きジョブ・N=ci-complete の needs・B=ci-complete の本文の 1 行・M=集約ジョブ無し・E=解釈不能）。
+# 行の走査。出力は 1 行 1 事実（J=ジョブ・C=条件付きジョブ・N=ci-complete の needs・B=ci-complete の本文の 1 行・O=check の outputs・S=id: changes のステップ・X=その数・M=集約ジョブ無し・E=解釈不能）。
 parsed="$(awk '
   function id_ok(s) { return s ~ /^[A-Za-z0-9_-]+$/ }
   function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
@@ -190,9 +200,18 @@ parsed="$(awk '
   }
   # ci-complete の本文の 1 行を出す（ジョブ ID の行を基準にした相対のインデントを保つ）。
   function emit(ind, text) { print "B " spaces(ind - ji) text }
+  # check ジョブの steps の 1 ステップ分の緩衝を出す。`id: changes` を持つステップだけを S の行にする（数は X の行で数える）。
+  function flushstep(   i) {
+    if (nbuf > 0 && idc > 0) {
+      idtotal += idc; cantotal += canid
+      for (i = 1; i <= nbuf; i++) print "S " buf[i]
+    }
+    nbuf = 0; idc = 0; canid = 0
+  }
   BEGIN {
     SENT = "\001"; blk = 0; blkcol = 0
     shallow = 0; injobs = 0; seen_jobs = 0; ji = 0; pi = 0; cur = ""; incc = 0; inneeds = 0; inrun = 0; rind = 0; ncount = 0
+    inout = 0; instep = 0; sind = 0; kcol = 0; nbuf = 0; idc = 0; canid = 0; idtotal = 0; cantotal = 0
     top_ok = " name run-name on permissions concurrency env jobs "
   }
   /^[ \t]*$/ { next }
@@ -239,6 +258,7 @@ parsed="$(awk '
     if (ind == ji) {
       # ジョブ ID の行（インデント幅は jobs 直下の最初の行で決める）。引用符付き・アンカー付き等は検査不能にする。
       if (t !~ /^[A-Za-z0-9_-]+:[ \t]*(#.*)?$/) bad("unsupported job key line")
+      if (cur == "check") { flushstep(); inout = 0; instep = 0 }
       cur = t; sub(/:.*$/, "", cur); pi = 0; inrun = 0; shallow = 0; inneeds = 0; incc = 0; name_pending = 0
       # 大文字小文字だけが違う ID は、同名の check run に見える形として解けない。
       if (tolower(cur) == "ci-complete" && cur != "ci-complete") bad("job id collides with ci-complete")
@@ -279,6 +299,51 @@ parsed="$(awk '
     emit(ind, t)
     next
   }
+  # check ジョブ: outputs: のブロック（O の行。pi を基準にした相対のインデント）と、`id: changes` を持つステップ（S の行。ステップの `-` の列を基準にした相対のインデント）を
+  # 正規化して出す（照合はシェル側）。steps の中の項目はステップごとに緩衝し、`id` のキーはステップのキーの列（`- ` の直後の列）の行だけ数える
+  # （ブロックスカラーの中身・入れ子の行を数えない）。解釈できない形は検査不能にする。
+  cur == "check" {
+    if ($0 ~ /\t/) bad("tab in check job")
+    ctext = t
+    if (ctext !~ /["\047]/) sub(/[ \t]+#.*$/, "", ctext)
+    if (ind == pi && ctext !~ /^-/) {
+      flushstep(); inout = 0; instep = 0
+      # outputs・steps のキーは、引用符付き・大文字小文字違い・コロン前の空白の形を検査不能にする（別のキーに見えて読みがずれないように）。
+      if (match(ctext, /^("[A-Za-z0-9_-]+"|\047[A-Za-z0-9_-]+\047|[A-Za-z0-9_-]+)[ \t]*:/)) {
+        ck = substr(ctext, 1, RLENGTH); sub(/[ \t]*:$/, "", ck); gsub(/["\047]/, "", ck)
+        if ((tolower(ck) == "outputs" || tolower(ck) == "steps") && ctext !~ /^(outputs|steps):/) bad("unsupported check job key form")
+      }
+      if (ctext ~ /^outputs:/) { inout = 1; print "O " ctext }
+      else if (ctext ~ /^steps:/) {
+        if (ctext != "steps:") bad("unsupported check steps")
+        instep = 1; sind = 0
+      }
+    } else if (inout && ind > pi) print "O " spaces(ind - pi) ctext
+    else if (instep && ind >= pi) {
+      rest = ""; keyline = 0
+      if (ctext ~ /^-([ \t]|$)/ && (sind == 0 || ind == sind)) {
+        flushstep(); sind = ind
+        match(ctext, /^-[ \t]*/); kcol = ind + RLENGTH; rest = substr(ctext, RLENGTH + 1); keyline = 1
+      } else {
+        if (sind == 0 || ind < sind) bad("unsupported check steps")
+        if (ind == kcol) { rest = ctext; keyline = 1 }
+        else if (ind < kcol) bad("unsupported check step item")
+      }
+      # 許可リスト方式: ステップの項目（`- ` の直後）とステップのキーの列の行は、素の `key:`（`[A-Za-z0-9_-]+:` の後ろが空白か行末）の形だけを認める。
+      # `-` の後のコメント・`-` だけ・引用符付きのキー・フロー形式・別名・アンカー・タグ・複合キー・`<<` 等は、行の走査では id が見えないため検査不能にする（単独のコメント行は先に読み飛ばされ、通る）。
+      # id のキー（大文字小文字を区別しない）の値は、同じ行の素のトークン（`[A-Za-z0-9_-]+`）だけを認める（値が次の行・別名・引用符付きは検査不能）。
+      if (keyline) {
+        if (rest !~ /^[A-Za-z0-9_-]+:([ \t]|$)/) bad("unsupported check step item")
+        sk = rest; sub(/:.*$/, "", sk); sv = trim(substr(rest, length(sk) + 2))
+        if (tolower(sk) == "id") {
+          if (sv !~ /^[A-Za-z0-9_-]+$/) bad("unsupported check step id")
+          if (tolower(sv) == "changes") idc++
+          if (sk == "id" && sv == "changes") canid++
+        }
+      }
+      nbuf++; buf[nbuf] = spaces(ind - sind) ctext
+    }
+  }
   # ci-complete 以外のジョブ: プロパティのキーを正規化し（引用符付き・コロン前の空白を許す）、解釈できない形は検査不能にする。
   ind == pi && t !~ /^-/ {
     if (match(t, /^("[A-Za-z0-9_-]+"|\047[A-Za-z0-9_-]+\047|[A-Za-z0-9_-]+)[ \t]*:/)) {
@@ -307,6 +372,8 @@ parsed="$(awk '
   }
   END {
     if (fail) exit
+    if (cur == "check") flushstep()
+    print "X " (idtotal + 0) " " (cantotal + 0)
     if (!seen_jobs) print "E no jobs section"
     else if (!("ci-complete" in jobs)) print "M"
   }
@@ -373,6 +440,37 @@ canon="${canon%$'\n'}"
 got="$(printf '%s\n' "${parsed}" | { grep '^B ' || true; } | cut -c3-)" || exit 2
 if [ "${got}" != "${canon}" ]; then
   cannot "ci-complete differs from the accepted form; if intended, change canon in scripts/check-ci-complete.sh in the same change"
+fi
+
+# (c) check ジョブの outputs: のブロックと `id: changes` のステップ。canon_o・canon_s は ci.yml の該当部分を (0) と同じ正規化にかけたもの
+# （インデントは outputs: が pi、ステップは `-` の列を基準にした相対）。変更するときは ci.yml と同じ変更で直す。
+IFS= read -r -d '' canon_o << 'CANON_EOF' || true
+outputs:
+  macos: ${{ steps.changes.outputs.macos }}
+CANON_EOF
+canon_o="${canon_o%$'\n'}"
+IFS= read -r -d '' canon_s << 'CANON_EOF' || true
+- name: Detect hook-related changes
+  id: changes
+  env:
+    EVENT_NAME: ${{ github.event_name }}
+    BASE_REF: ${{ github.base_ref }}
+    PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+  run: scripts/ci-changes.sh >> "${GITHUB_OUTPUT}"
+CANON_EOF
+canon_s="${canon_s%$'\n'}"
+
+xcount="$(printf '%s\n' "${parsed}" | { grep '^X ' || true; } | cut -c3-)" || exit 2
+if [ "${xcount}" != "1 1" ]; then
+  cannot "check job must have exactly one step with 'id: changes'"
+fi
+got_o="$(printf '%s\n' "${parsed}" | { grep '^O ' || true; } | cut -c3-)" || exit 2
+if [ "${got_o}" != "${canon_o}" ]; then
+  cannot "check job outputs differ from the accepted form; if intended, change canon_o in scripts/check-ci-complete.sh in the same change"
+fi
+got_s="$(printf '%s\n' "${parsed}" | { grep '^S ' || true; } | cut -c3-)" || exit 2
+if [ "${got_s}" != "${canon_s}" ]; then
+  cannot "check job changes step differs from the accepted form; if intended, change canon_s in scripts/check-ci-complete.sh in the same change"
 fi
 
 jobs_all="$(pick J | { grep -vx 'ci-complete' || true; })" || exit 2
