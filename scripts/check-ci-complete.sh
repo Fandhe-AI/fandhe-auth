@@ -80,6 +80,7 @@
 # 残る限界（check の `outputs.macos`）: `outputs:` のブロックと `id: changes` のステップは正規形と照合する（下の (c)）が、
 # `scripts/ci-changes.sh` そのものは PR の版が走る（PR で中身を書き換えると出力を変えられる）。
 # check のジョブの他のキー・他のステップ（checkout 等）の中身は照合しない（continue-on-error・shell・defaults・working-directory・if の有無、env のキー名、uses の許可リスト、with の（action 名:入力キー）、step のキー名の許可リスト、タブは上の (d) で見る）。
+# 署名に入らないもの: 空行・ブロックスカラーの本文の各行の字下げ・行末の空白・コメントだけの行（正規化で落とすか、読み飛ばす）。署名に使う with の入力キーの列（gflush の wk2）は、with_ok と一緒に直す。
 # 見ない中身: `run` の中身は、allow_if の 2 step（署名で完全一致）を除いて見ない（#5985 のレビューが見る）。`id` の中身は、check の `changes` の canon で固定している。allow_if の式が参照する `id`（`cache`）は固定していない（影響は push 時の cache の保存の可否だけ）。
 # `with` の値と、checkout の `persist-credentials: false`（規約が求める値）も照合しない（キー名と組だけを見る。値の書き換えは run の中身と同じ類）。
 # 版を固定したラベル（`.` を含む。例: ubuntu-24.04）へ移すときは、runs-on の値の形の検査（^[a-z0-9-]+$）も見直す（今は 2 になる）。
@@ -241,6 +242,9 @@ parsed="$(awk '
       # step の中身の署名: キーを固定の順に並べた「キー=値」と、with の入力を固定の順に並べた「w.キー=値」（値はブロックスカラーの本文を含む）。
       # 許可リストはこの署名まで完全一致で照合する（name と if だけを許可済みの組に合わせて中身を差し替える形を 2 にするため）。
       sg = ""
+      # 署名の区切りの `;` と、本文の行の区切りの `^` が値に入る形は、別の署名と衝突しうるため 2（許可リストの値には含まれない）。
+      for (sk2 in gsv) if (index(gsv[sk2], ";") > 0 || index(gsv[sk2], "^") > 0) bad("unsupported step value with a separator")
+      for (sk2 in gwv) if (index(gwv[sk2], ";") > 0) bad("unsupported step value with a separator")
       kn = split("name if run uses with env id", ka, " ")
       for (ki = 1; ki <= kn; ki++) if (ka[ki] in gsv) sg = sg ka[ki] "=" gsv[ka[ki]] ";"
       wn2 = split("path key restore-keys fetch-depth persist-credentials", wk2, " ")
@@ -460,7 +464,7 @@ parsed="$(awk '
       gwv[wk] = wv; gwlast = wk
       next
     }
-    if (gpend && ind > gkcol) bad("continuation line after a step name or if")
+    if (gpend && ind > gkcol) bad("continuation line after a plain step value")
     grest = ""; gkey = 0
     if (stext ~ /^-([ \t]|$)/ && (gsind == 0 || ind == gsind)) {
       gflush(); gsind = ind
@@ -480,9 +484,11 @@ parsed="$(awk '
       # working-directory は、ディレクトリの Makefile 等で run の中身に触れずに step を 0 で終わらせられる（`uses: ./…` と同じ類）ため 2。
       if (gk == "working-directory") bad("step-level working-directory")
       if (index(step_ok, " " gk " ") == 0) bad("unsupported step key")
-      # if・uses・with・id の重複は下の個別の検査で 2 にする（文言を保つ）。他のキーの重複はここで 2。
-      if ((gk in gsv) && gk != "if" && gk != "uses" && gk != "with" && gk != "id") bad("duplicate step key")
+      # if・uses・with の重複は下の個別の検査で 2 にする（文言を保つ）。他のキー（id を含む）の重複はここで 2。
+      if ((gk in gsv) && gk != "if" && gk != "uses" && gk != "with") bad("duplicate step key")
       gsv[gk] = gv
+      # 素の run・uses・id の値の後に、キーの列より深い行（継続行）が続く形は 2（YAML は継続行を値に畳むため、署名に入らずに値が変わる）。ブロックスカラーの見出し・空値は除く。
+      if ((gk == "run" || gk == "uses" || gk == "id") && gv != "" && gv !~ /^[|>]/) gpend = 1
       if (gk == "env") {
         if (gv != "") bad("unsupported step env")
         genv = 1

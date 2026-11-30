@@ -414,7 +414,7 @@ cc_make ccindent2x "${cc_ids_ok}" m_cc_indent
 cc_expect "a ci-complete body with doubled relative indentation differs from the accepted form" 2 ccindent2x "ci-complete differs from the accepted form"
 # ファイル全体のインデントを 2 倍にした形。`- ` の幅は変わらないため、step のキーが項目の列より深くなり、最初の原因は steps の列の崩れ（ジョブ ID の位置ではない）。
 cc_make indent4all "${cc_ids_ok}" m_all_indent
-cc_expect "a workflow with every indentation doubled is cannot-inspect (step keys deeper than the item column)" 2 indent4all "continuation line after a step name or if"
+cc_expect "a workflow with every indentation doubled is cannot-inspect (step keys deeper than the item column)" 2 indent4all "continuation line after a plain step value"
 cc_tab="$(printf '\t')"
 cc_make tabbed "${cc_ids_ok}" m_in ci-complete '^    runs-on:' "    runs-on:${cc_tab}ubuntu-latest"
 cc_expect "a tab inside a ci-complete line is cannot-inspect" 2 tabbed "tab in ci-complete"
@@ -614,7 +614,7 @@ cc_expect "renaming the changes step id is cannot-inspect" 2 cs_id "${cc_one}"
 cc_make cs_idq "${cc_ids_ok}" m_sub 's/^        id: changes$/        id: "changes"/'
 cc_expect "a quoted changes step id is cannot-inspect" 2 cs_idq "unsupported check step id"
 cc_make cs_dup "${cc_ids_ok}" m_after '^        id: changes$' '        id: changes'
-cc_expect "two id: changes lines in one step is cannot-inspect" 2 cs_dup "${cc_one}"
+cc_expect "two id: changes lines in one step is cannot-inspect" 2 cs_dup "duplicate step key"
 cc_make cs_dup2 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      - id: changes
         run: echo x'
 cc_expect "two steps with id: changes is cannot-inspect" 2 cs_dup2 "${cc_one}"
@@ -1149,6 +1149,7 @@ $5" cc_make "$1" "${cc_ids_ok} build-test"
   cc_expect "$2" "$3" "$1" "$4"
 }
 # if を許す step は、name・式に加えて中身（run・uses・with の値まで）も正規形と完全一致で照合する（今の ci.yml の 2 種類だけ）。
+cc_swap() { OLD="$1" NEW="$2" awk '{ i = index($0, ENVIRON["OLD"]); if (i) $0 = substr($0, 1, i - 1) ENVIRON["NEW"] substr($0, i + length(ENVIRON["OLD"])) } 1'; }
 cc_save="      - name: Save cargo cache
         if: ${cc_if}
         uses: actions/cache/save@${cc_sha2}
@@ -1218,21 +1219,46 @@ cc_bt sg_14 "the remove step with two run keys is cannot-inspect" 2 "duplicate s
         if: ${cc_if}
         run: make test
         run: rm -rf target/tmp"
+# 素の run・uses・id の値の後の継続行（YAML は値に畳む）は 2。継続行は `;` か英字で始める（`&`・`!` は別の検査で 2 になるため）。
+cc_cont="continuation line after a plain step value"
+cc_bt ct_1 "the remove step with a continuation line after its run is cannot-inspect" 2 "${cc_cont}" "      - name: Remove target/tmp before cache save
+        if: ${cc_if}
+        run: rm -rf target/tmp
+          ; make test"
+cc_bt ct_2 "an ordinary step with a continuation line after its run is cannot-inspect" 2 "${cc_cont}" "      - name: ordinary
+        run: make test
+          ; echo more"
+cc_bt ct_3 "a continuation line after a uses value is cannot-inspect" 2 "${cc_cont}" "      - uses: actions/checkout@${cc_sha}
+          more"
+cc_bt ct_4 "a continuation line after an id value is cannot-inspect" 2 "${cc_cont}" "      - id: x
+          more
+        run: echo x"
+cc_make ct_5 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '          ; echo more'
+cc_expect "a continuation line after the run of the changes step is cannot-inspect" 2 ct_5 "${cc_cont}"
+cc_bt ct_6 "a block scalar run followed by its body passes (the body is not a continuation)" 0 "all covered" "      - name: ordinary
+        run: |
+          make test
+          echo more"
+cc_bt ct_7 "two id keys in one step are cannot-inspect" 2 "duplicate step key" "      - id: x
+        id: y
+        run: echo x"
+cc_bt ct_8 "a semicolon in a path line of the save step is cannot-inspect" 2 "separator" "$(printf '%s\n' "${cc_save}" | cc_swap "            target/" "            target/;x")"
+cc_bt ct_9 "a semicolon in the key value of the save step is cannot-inspect" 2 "separator" "$(printf '%s\n' "${cc_save}" | cc_swap "cache-primary-key }}" "cache-primary-key }};x")"
+cc_bt ct_11 "a semicolon in the run value of the remove step is cannot-inspect" 2 "separator" "      - name: Remove target/tmp before cache save
+        if: ${cc_if}
+        run: rm -rf target/tmp; make test"
+cc_bt ct_10 "an env value deeper line is cannot-inspect" 2 "unsupported step env" "      - name: e
+        env:
+          BASE_REF: a
+            more
+        run: echo e"
 cc_bt sg_13 "the save step with a path block with a caret line is cannot-inspect" 2 "unsupported step with" "$(printf '%s\n' "${cc_save}" | sed 's|^            target/$|            ta^rget/|')"
 cc_bt if_x1 "an accepted pair used twice in one job is cannot-inspect" 2 "not in the accepted list" "${cc_save}
 ${cc_save}"
-cc_bt if_x2 "an accepted name with a one-character-different expression is cannot-inspect" 2 "not in the accepted list" "      - name: Save cargo cache
-        if: ${cc_if_f}
-        run: echo s"
-cc_bt if_x3 "an accepted expression wrapped in an expression is cannot-inspect" 2 "not in the accepted list" "      - name: Save cargo cache
-        if: \${{ ${cc_if} }}
-        run: echo s"
-cc_bt if_x4 "an accepted expression in double quotes is cannot-inspect" 2 "not in the accepted list" "      - name: Save cargo cache
-        if: \"${cc_if}\"
-        run: echo s"
-cc_bt if_x5 "an accepted expression with a trailing comment is cannot-inspect" 2 "not in the accepted list" "      - name: Save cargo cache
-        if: ${cc_if} # x
-        run: echo s"
+cc_bt if_x2 "an accepted name with a one-character-different expression is cannot-inspect (the body is canonical)" 2 "not in the accepted list" "$(printf '%s\n' "${cc_save}" | cc_swap "${cc_if}" "${cc_if_f}")"
+cc_bt if_x3 "an accepted expression wrapped in an expression is cannot-inspect (the body is canonical)" 2 "not in the accepted list" "$(printf '%s\n' "${cc_save}" | cc_swap "if: ${cc_if}" "if: \${{ ${cc_if} }}")"
+cc_bt if_x4 "an accepted expression in double quotes is cannot-inspect (the body is canonical)" 2 "not in the accepted list" "$(printf '%s\n' "${cc_save}" | cc_swap "if: ${cc_if}" "if: \"${cc_if}\"")"
+cc_bt if_x5 "an accepted expression with a trailing comment is cannot-inspect (the body is canonical)" 2 "not in the accepted list" "$(printf '%s\n' "${cc_save}" | cc_swap "if: ${cc_if}" "if: ${cc_if} # x")"
 cc_bt if_x6 "an if with a continuation line is cannot-inspect" 2 "continuation line" "      - name: Save cargo cache
         if: ${cc_if}
           || true
@@ -1247,24 +1273,18 @@ cc_bt if_x9 "two ifs in one step are cannot-inspect" 2 "duplicate step-level if"
         if: ${cc_if}
         if: ${cc_if}
         run: echo s"
-cc_bt if_x10 "a different step name with an accepted expression is cannot-inspect" 2 "not in the accepted list" "      - name: Save the cargo cache
-        if: ${cc_if}
-        run: echo s"
+cc_bt if_x10 "a different step name with an accepted expression is cannot-inspect (the body is canonical)" 2 "not in the accepted list" "$(printf '%s\n' "${cc_save}" | cc_swap "name: Save cargo cache" "name: Save the cargo cache")"
 CC_JOBS="${cc_jobs_default}
   deps-audit:
     runs-on: ubuntu-latest
     steps:
-      - name: Save cargo cache
-        if: ${cc_if}
-        run: echo s" cc_make if_x12 "${cc_ids_ok} deps-audit"
+${cc_save}" cc_make if_x12 "${cc_ids_ok} deps-audit"
 cc_expect "the accepted pair in an unlisted job (deps-audit) is cannot-inspect" 2 if_x12 "not in the accepted list"
 cc_bt if_x13 "a block scalar if is cannot-inspect" 2 "continuation line" "      - name: Save cargo cache
         if: |
           ${cc_if}
         run: echo s"
-cc_bt if_x14 "a quoted name with an accepted expression is cannot-inspect" 2 "not in the accepted list" "      - name: \"Save cargo cache\"
-        if: ${cc_if}
-        run: echo s"
+cc_bt if_x14 "a quoted name with an accepted expression is cannot-inspect (the body is canonical)" 2 "not in the accepted list" "$(printf '%s\n' "${cc_save}" | cc_swap "name: Save cargo cache" "name: \"Save cargo cache\"")"
 cc_bt if_x15 "a differently cased If key is cannot-inspect" 2 "not in the accepted list" "      - name: other
         If: always()
         run: echo s"
