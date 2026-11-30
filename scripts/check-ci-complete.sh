@@ -65,7 +65,8 @@
 #       （ci-complete と同名の形は上の awk が 2 にし、pr-title.yml の check 名と同名のジョブは (f) が 2 にする）。ほかのファイルには (e) と同じ読み（シンボリックリンク・読めない・制御文字・不正な UTF-8 は 2）を掛ける。
 #       1（違反）でなく 2 にするのは、ci-complete の name の同名衝突と同じ分け方（1 は needs・skipped の許容の集合の不一致だけ）。
 #       照合が確かにできない形も 2: name の値に `${{`（式で名前が変わる）・空・コメントだけ・次の行へ回る・ブロックスカラー・アンカー・別名・フロー形式・二重引用符内の `\`・引用符の後の余計な文字・name の重複、
-#       ジョブ単位の `strategy`（matrix で名前に値が付く）、jobs が無い・フロー形式・最後の最上位のキーでない（jobs の後に列 0 の行）・jobs の中の行頭のタブ・素でないジョブ ID・素でないプロパティのキー・プロパティの列より浅い行。
+#       値が閉じない引用符・フロー形式・閉じた後に余計な文字が続く形（全行。深い行を含む）・name が ~ / null・ジョブ ID が守る名前（name の値によらず）、
+#       ジョブ単位の `strategy`（matrix で名前に値が付く。name: PR title に値 Conventional Commits が付くと守る名前と一致しうる）、jobs が無い・フロー形式・最後の最上位のキーでない（jobs の後に列 0 の行）・jobs の中の行頭のタブ・素でないジョブ ID・素でないプロパティのキー・プロパティの列より浅い行。
 #   （ci-complete のジョブ単位の if: always() と、集約の jq が success 以外を拒否することは canon に含まれるため (0) で保たれる）
 # required の登録（ruleset）との照合はネットワークと認証が要るためしない（記録: docs/records/task-6-required-checks.md）。
 #
@@ -114,11 +115,19 @@
 # 作業ツリーの変換の限界（ci.yml・pr-title.yml 共通）: PR で `.gitattributes` に `working-tree-encoding` 等を足すと、作業ツリーの読みと blob がずれ得る。不正な UTF-8 の検査では、変換の結果が正しい UTF-8 になる形（例: Latin-1 の指定で、blob の `C3 83 C2 85` が作業ツリーでは `C3 85` になる）は防げない。
 # これは `.gitattributes` の追加が要る、わざとの迂回の類で、レビュー（#5985）に任せる。GitHub が NEL を改行と読むかは確かめていない。2026-11-30 に利用者が限界として受け入れた。
 # (f) の限界（別の workflow ファイルの同名ジョブ）: ジョブ単位の `uses:`（reusable workflow）は 2 にしない（今の ai-review.yml・update-external.yml にある）。check 名は「呼び出し側 / 呼ばれ側」の形になると読み、
-# 守る名前（` / ` を含まない）と一致しえないためで、この形は確かめていない。呼び出し側の name は他のジョブと同じ規則で照合し、呼ばれ側の workflow のジョブ名は追わない。
-# ジョブ ID が ci-complete でも、name が別の値ならそのジョブの check 名は name の値なので衝突とみなさない（ci.yml の中のジョブは、ID の衝突も 2。上の awk）。
+# 守る名前（` / ` を含まない）と一致しえないためで、この形は確かめていない（根拠は記録の観察だけ）。呼び出し側の name は他のジョブと同じ規則で照合し、呼ばれ側の workflow のジョブ名は追わない。
+# ジョブ ID が守る名前（ci-complete）なら、name が別の値でも 2 にする（name の値によらず。GitHub の数え方が未確認のため安全側。ci.yml の中のジョブも ID の衝突は 2。上の awk）。
+# name が引用符なしの ~ と null（大文字小文字を問わない）の形も 2（check 名がジョブ ID に落ちる読みがありうるため、解けない形として扱う。ci.yml の中のジョブにも同じ検査を掛ける）。
+# 守る名前は 2 つ（ci-complete と canon_p の name の値）だけで、記録の §2 の `codex / preflight`・`codex / review`・`codex / post_feedback`（ai-review.yml）は入れていない。
+# ai-review.yml は PR の版が走るので、名前だけを守っても防げないため。ci.yml の他の check 名は ci-complete の needs で守られている。
+# reusable（ジョブ単位の uses:）の check 名が「呼び出し側 / 呼ばれ側」の形になるという読みは、記録の §2・§3 の観察（ai-review.yml の codex ジョブが codex / preflight 等で出ていた）だけが根拠で、
+# 呼び出し側に name: がある形は未確認。
+# strategy を 2 にする理由: name: PR title に matrix の値 Conventional Commits が付くと、check 名が守る名前と完全に一致しうるため（matrix で組み立てる名前は追えない）。
+# workflow を足すときに 2 で止まりうる正当な形（誤検出の側）: strategy・先頭の ---・jobs の後の最上位のキー・CRLF・BOM・name の値の式・アンカー・フロー形式・name: ~ / null。
 # GitHub が .github/workflows の直下の大文字の拡張子・ドットで始まる名前・.yaml のファイルを読むかは確かめていない（読むものとして安全側に倒して照合する）。
 # name の中の Unicode の見た目が同じ文字（全角・ゼロ幅等）と、空白の連なり以外の空白の違いは畳まない（GitHub の数え方が未確認のため、見逃す）。matrix 以外で check 名に値が付く形（reusable の呼ばれ側）も追わない。
-# 別のファイルの読みは行の走査（other_awk）で、ci.yml の awk より小さい。ブロックスカラーの本文・プロパティの列より深い行は読み飛ばす（キーに見えても check 名ではない）。
+# 別のファイルの読みは行の走査（other_awk）で、ci.yml の awk より小さい。値の検査（閉じない引用符・フロー形式・閉じた後の余計な文字）は ci.yml の awk と同じ共有部（yaml_fn）を全行に掛ける
+# （深い行も。ブロックスカラーの本文は除く）。ブロックスカラーの本文・プロパティの列より深い行は check 名の読みからは外す（キーに見えても check 名ではない）。
 # 照合するのは PR の版のファイルである点は pr-title.yml と同じ（PR で別のファイルと本スクリプトを同時に書き換えれば通る。わざとの迂回はレビューと #5985）。required の登録との照合はしない。
 # pr-title.yml の限界: 照合するのは PR の版のファイルで、PR で pr-title.yml と canon_p を同時に書き換えれば通る（わざとの迂回はレビューと #5985）。
 # pr-title.yml が呼ぶ scripts/pr-base-check.sh・scripts/hooks/commit-msg-check.sh の中身も PR の版が走り、ここでは見ない。
@@ -126,6 +135,8 @@
 # 検査を外す引数・環境変数は無い。引数は試験のための workflow ファイルのパス 1 個だけ（pr-title.yml と (f) が読む別のファイルの場所は、そのファイルと同じディレクトリに固定）。出力へ出す名前は ID の文字集合で検査したものだけ。
 # bash 3.2・BSD awk で動く書き方にする（連想配列の bash 版・mapfile を使わない。awk の配列は POSIX の範囲）。
 set -euo pipefail
+# SHELLOPTS=noglob 等で glob が無効だと、別のファイルの一覧（下の for）が展開されず全ファイルを飛ばして通る。先に有効へ戻し、下で ci.yml 自身を 1 回見たことも確かめる。
+set +f
 unset CDPATH
 # バイト単位で読む（ロケールによる文字の解釈の違いを無くす）。
 export LC_ALL=C
@@ -227,13 +238,13 @@ scan_file() {
 }
 scan_file "${wf}"
 
-# 行の走査。出力は 1 行 1 事実（J=ジョブ・C=条件付きジョブ・N=ci-complete の needs・B=ci-complete の本文の 1 行・O=check の outputs・S=id: changes のステップ・X=その数・M=集約ジョブ無し・E=解釈不能）。
-parsed="$(awk '
-  function id_ok(s) { return s ~ /^[A-Za-z0-9_-]+$/ }
+# 値の検査の共有部（ci.yml の awk と other_awk の両方の先頭に付ける。1 か所だけに置き、別のファイルの読みが ci.yml の読みより緩くならないようにする）。
+# 引用符・フロー形式を閉じない値、閉じた後に余計な文字が続く値、アンカー・タグ・複合キー・解釈できないブロックスカラーの見出しを bad() で止める。
+# 呼び出し側は BEGIN で SENT="\001"・blk=0・blkcol=0 を初期化し、ブロックの外の行ごとに chkline を呼ぶ。
+# shellcheck disable=SC2016 # awk のプログラムを単一引用符に入れる（シェルは展開しない）
+yaml_fn='
   function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
-  function rtrim(s) { sub(/[ \t]+$/, "", s); return s }
   function indent(s) { match(s, /^ */); return RLENGTH }
-  function spaces(n,    r) { r = ""; while (n-- > 0) r = r " "; return r }
   function bad(msg) { print "E " msg; fail = 1; exit }
   # 引用符・フロー形式の値が同じ行で閉じるかを調べる（閉じなければ SENT。閉じたら閉じた後の残りを返す）。
   # 二重引用符は \ のエスケープ、単一引用符は 2 つ続きのエスケープを見る。フロー形式は括弧の対応で見て、中に引用符・空白の後の # があれば閉じない扱い（安全側）。
@@ -316,6 +327,13 @@ parsed="$(awk '
     }
     chkvalue(substr(s, RSTART + RLENGTH), col)
   }
+'
+
+# 行の走査。出力は 1 行 1 事実（J=ジョブ・C=条件付きジョブ・N=ci-complete の needs・B=ci-complete の本文の 1 行・O=check の outputs・S=id: changes のステップ・X=その数・M=集約ジョブ無し・E=解釈不能）。
+parsed="$(awk "${yaml_fn}"'
+  function id_ok(s) { return s ~ /^[A-Za-z0-9_-]+$/ }
+  function rtrim(s) { sub(/[ \t]+$/, "", s); return s }
+  function spaces(n,    r) { r = ""; while (n-- > 0) r = r " "; return r }
   # ci-complete の本文の 1 行を出す（ジョブ ID の行を基準にした相対のインデントを保つ）。
   function emit(ind, text) { print "B " spaces(ind - ji) text }
   # check ジョブの steps の 1 ステップ分の緩衝を出す。`id: changes` を持つステップだけを S の行にする（数は X の行で数える）。
@@ -659,7 +677,11 @@ parsed="$(awk '
       } else if (nv ~ /^\047/) {
         if (!match(nv, /^\047[^\047]*\047/)) bad("unsupported job name")
         nv = substr(nv, 2, RLENGTH - 2)
-      } else sub(/[ \t]+#.*$/, "", nv)
+      } else {
+        sub(/[ \t]+#.*$/, "", nv)
+        # 引用符なしの ~ と null（大文字小文字を問わない）は YAML の null で、check 名がジョブ ID に落ちる読みがありうるため解けない扱い。
+        if (trim(nv) == "~" || tolower(trim(nv)) == "null") bad("unsupported job name")
+      }
       if (trim(nv) == "") bad("unsupported job name")
       if (tolower(trim(nv)) == "ci-complete") bad("job name collides with ci-complete")
       # check 名（大文字小文字・空白の連なりを畳んだもの）を K の行で出す。pr-title.yml の check 名との照合はシェル側の (f)。
@@ -885,6 +907,7 @@ fi
 # required に効く check 名（`ci-complete` と、pr-title.yml のジョブの check 名）と同じ check 名を、持ち主でないジョブが出すと、同名の check run が 2 つになり、
 # required がどちらで判定するか分からない（skipped や常に成功するジョブで required を満たされうる）。GitHub の数え方は確かめていないため、予防として止める。
 # 守る名前: `ci-complete`（canon）と、canon_p のジョブ単位の `name:` の値（手書きの写しを持たず canon_p から取る）。比べるときは大文字小文字と空白の連なりを畳む。
+# 守る名前は 2 つだけ。記録の §2 の `codex / preflight`・`codex / review`・`codex / post_feedback`（ai-review.yml）は入れない（PR の版が走り、名前だけを守っても防げない）。ci.yml の他の check 名は ci-complete の needs で守られている。
 # check 名の求め方: ジョブの `name:` の値（引用符は外す）、無ければジョブ ID。
 #   - ci.yml の中の別のジョブ: ci-complete と同名は上の awk が 2 にする。pr-title.yml の check 名と同名のジョブは K の行をここで比べて 2 にする。
 #   - ほかの workflow ファイル（検査する ci.yml と同じディレクトリの *.yml・*.yaml〔大文字の拡張子・ドットで始まる名前を含む〕。ci.yml と pr-title.yml を除く）:
@@ -909,14 +932,19 @@ fi
 
 # shellcheck disable=SC2016 # awk のプログラムを単一引用符に入れる（シェルは展開しない）
 other_awk='
-  function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
-  function indent(s) { match(s, /^ */); return RLENGTH }
   function norm(s) { gsub(/[ \t]+/, " ", s); return tolower(trim(s)) }
-  function bad(msg) { print "E " msg; fail = 1; exit }
-  function endjob() { if (cur != "") { print "N " norm(hasname ? jname : cur); njobs++ } }
-  BEGIN { seen = 0; ji = 0; pi = 0; cur = ""; hasname = 0; npend = 0; njobs = 0 }
+  # N=check 名（name の値、無ければジョブ ID）・I=ジョブ ID。ID が守る名前なら name の値によらず 2 にする（呼び出し側）。
+  function endjob() { if (cur != "") { print "N " norm(hasname ? jname : cur); print "I " norm(cur); njobs++ } }
+  BEGIN { seen = 0; ji = 0; pi = 0; cur = ""; hasname = 0; npend = 0; njobs = 0; SENT = "\001"; blk = 0; blkcol = 0 }
   /^[ \t]*$/ { next }
   /^[ \t]*#/ { next }
+  # 値の検査（ci.yml の awk と同じ共有部。全行に掛ける。深い行も読み飛ばさない）。ブロックスカラーの中身は外し、終わりはキーの列以下に戻った行。
+  # 閉じない引用符・フロー形式・閉じた後に余計な文字が続く形は 2。これが無いと、name 以外のキーの値で開いた複数行の値の中に
+  # 偽の name・ジョブ ID を置いて、本物のジョブの読みを隠せる。
+  {
+    if (blk && indent($0) <= blkcol) blk = 0
+    if (!blk) chkline($0)
+  }
   # 最上位の行。jobs は最後の最上位のキーに限る（jobs の中で開いた複数行のスカラー・フロー形式を列 0 の継続行で閉じると、後ろのジョブが隠れるため）。
   /^[^ \t]/ {
     if (seen) bad("top-level line after jobs")
@@ -966,7 +994,11 @@ other_awk='
         if (!match(nv, /^\047[^\047]*\047/)) bad("unsupported job name")
         len = RLENGTH; r = substr(nv, len + 1); nv = substr(nv, 2, len - 2)
         if (r !~ /^[ \t]*(#.*)?$/) bad("unsupported job name")
-      } else sub(/[ \t]+#.*$/, "", nv)
+      } else {
+        sub(/[ \t]+#.*$/, "", nv)
+        # 引用符なしの ~ と null（大文字小文字を問わない）は YAML の null で、check 名がジョブ ID に落ちる読みがありうるため解けない扱い。
+        if (trim(nv) == "~" || tolower(trim(nv)) == "null") bad("unsupported job name")
+      }
       if (trim(nv) == "") bad("unsupported job name")
       jname = nv
     }
@@ -980,10 +1012,12 @@ other_awk='
 '
 wfdir="$(dirname "${wf}")"
 wfbase="${wf##*/}"
+self_seen=0
 for f in "${wfdir}"/* "${wfdir}"/.[!.]* "${wfdir}"/..?*; do
   # 一致する名前が無いときの glob は、パターンの文字列がそのまま残る（bash 3.2 に nullglob は無い）。
   if [ ! -e "${f}" ] && [ ! -L "${f}" ]; then continue; fi
   b="${f##*/}"
+  if [ "${b}" = "${wfbase}" ]; then self_seen=$((self_seen + 1)); fi
   lb="$(printf '%s' "${b}" | tr '[:upper:]' '[:lower:]')" || exit 2
   case "${lb}" in
     *.yml | *.yaml) ;;
@@ -1001,16 +1035,16 @@ for f in "${wfdir}"/* "${wfdir}"/.[!.]* "${wfdir}"/..?*; do
     exit 2
   fi
   scan_file "${f}"
-  oparsed="$(awk "${other_awk}" < "${f}")" || cannot "cannot parse another workflow file"
+  oparsed="$(awk "${yaml_fn}${other_awk}" < "${f}")" || cannot "cannot parse another workflow file"
   if printf '%s\n' "${oparsed}" | grep -q '^E '; then
     cannot "$(printf '%s\n' "${oparsed}" | grep '^E ' | head -n 1 | cut -c3-) in another workflow file"
   fi
   while IFS= read -r line; do
     case "${line}" in
-      "N "*) ;;
+      "N "* | "I "*) ;;
       *) continue ;;
     esac
-    nm="${line#N }"
+    nm="${line#[NI] }"
     if [ "${nm}" = "ci-complete" ] || [ "${nm}" = "${guard_pt}" ]; then
       case "${b}" in
         *[!A-Za-z0-9._-]*) shown="(name not shown)" ;;
@@ -1020,6 +1054,11 @@ for f in "${wfdir}"/* "${wfdir}"/.[!.]* "${wfdir}"/..?*; do
     fi
   done <<< "${oparsed}"
 done
+# 自己確認: 一覧が検査する ci.yml 自身を 1 回も見なかったなら、一覧が壊れている（glob が展開されなかった等）。全ファイルを飛ばして通さない。
+if [ "${self_seen}" -lt 1 ]; then
+  echo "error: could not list the workflow directory (the workflow file itself was not seen)" >&2
+  exit 2
+fi
 
 jobs_all="$(pick J | { grep -vx 'ci-complete' || true; })" || exit 2
 needs="$(pick N)" || exit 2

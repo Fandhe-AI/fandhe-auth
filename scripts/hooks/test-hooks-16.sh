@@ -562,6 +562,11 @@ cc_name nm3 2 "another job named 'ci-complete' is cannot-inspect" "    name: 'ci
 cc_name nm4 2 "a name with a trailing comment is cannot-inspect" '    name: ci-complete # x' "${cc_col}"
 cc_name nm5 2 "a quoted name with a trailing comment is cannot-inspect" '    name: "ci-complete" # x' "${cc_col}"
 cc_name nm6 2 "a name in another case is cannot-inspect" '    name: CI-Complete' "${cc_col}"
+# 引用符なしの ~ と null（大文字小文字を問わない）の name は、ci.yml の中のジョブでも解けない形として 2
+cc_name nl_c1 2 "an unquoted name: ~ in another job is cannot-inspect" '    name: ~' "unsupported job name"
+cc_name nl_c2 2 "an unquoted name: null in another job is cannot-inspect" '    name: null' "unsupported job name"
+cc_name nl_c3 2 "an unquoted name: NULL with a comment in another job is cannot-inspect" '    name: NULL # x' "unsupported job name"
+cc_name nl_c4 0 "a quoted name: \"~\" in another job is a string and passes" '    name: "~"' "all covered"
 cc_name nm7 2 "a quoted name key is cannot-inspect" '    "name": ci-complete' "${cc_col}"
 cc_name nm8 2 "an escape inside a double-quoted name is cannot-inspect" '    name: "ci\x2dcomplete"' "${cc_unsup}"
 cc_name nm9 2 "a block scalar name is cannot-inspect" '    name: |-' "${cc_unsup}"
@@ -1633,9 +1638,6 @@ cc_oth p4 0 "a step list at the same indent as the property keys passes" "all co
     steps:
     - name: ci-complete
       run: echo x')"
-cc_oth p5 0 "a job id ci-complete with a different name passes (the check name is the name)" "all covered" other.yml "$(ow '  ci-complete:
-    name: Other check
-    runs-on: ubuntu-latest')"
 cc_oth p6 0 "a reusable workflow job (job-level uses) passes" "all covered" other.yml "$(ow '  codex:
     uses: Example-Org/actions/.github/workflows/x.yml@latest
     permissions:
@@ -1706,6 +1708,112 @@ cc_oth n22 2 "the PR title check name with extra spaces" "${cc_ocol}" other.yml 
     name: 'PR  title (Conventional   Commits)'")"
 cc_oth n23 2 "the PR title check name with a trailing comment" "${cc_ocol}" other.yml "$(ow '  other:
     name: PR title (Conventional Commits) # x')"
+# 陰性: ジョブ ID が守る名前なら、name の値によらず 2（以前は name が別の値なら 0 としていたが、締める向きに直した）
+cc_oth n30 2 "a job id ci-complete with a different name is also cannot-inspect" "${cc_ocol}" other.yml "$(ow '  ci-complete:
+    name: Other check
+    runs-on: ubuntu-latest')"
+cc_oth n31 2 "a job id ci-complete with a quoted different name" "${cc_ocol}" other.yml "$(ow '  ci-complete:
+    name: "Other check"')"
+# 陰性: null の name（引用符なしの ~ と大文字小文字違いの null。ID が守る名前でなくても解けない形として 2）
+cc_oth nl1 2 "a job id ci-complete with name: ~" "unsupported job name ${cc_ounsup}" other.yml "$(ow '  ci-complete:
+    name: ~')"
+cc_oth nl2 2 "a job id ci-complete with name: null" "unsupported job name ${cc_ounsup}" other.yml "$(ow '  ci-complete:
+    name: null')"
+cc_oth nl3 2 "a job id ci-complete with name: Null" "unsupported job name ${cc_ounsup}" other.yml "$(ow '  ci-complete:
+    name: Null')"
+cc_oth nl4 2 "a job id ci-complete with name: NULL" "unsupported job name ${cc_ounsup}" other.yml "$(ow '  ci-complete:
+    name: NULL')"
+cc_oth nl5 2 "an unrelated job with name: ~ is not resolvable" "unsupported job name ${cc_ounsup}" other.yml "$(ow '  other:
+    name: ~')"
+cc_oth nl6 2 "an unrelated job with name: null and a comment" "unsupported job name ${cc_ounsup}" other.yml "$(ow '  other:
+    name: null # x')"
+cc_oth nl7 2 "an unrelated job with name: NULL" "unsupported job name ${cc_ounsup}" other.yml "$(ow '  other:
+    name: NULL')"
+cc_oth nl8 0 "a quoted \"null\" name is a string and passes" "all covered" other.yml "$(ow '  other:
+    name: "null"')"
+cc_oth nl9 0 "a name that only starts with null passes" "all covered" other.yml "$(ow '  other:
+    name: nullable')"
+# 陰性: name 以外のキーの値を閉じずに置き、次の行の name を本物のジョブから隠す（監査の再現の 5 形）。深い行も検査する
+cc_oth op1 2 "a flow value that is not closed hides a name on the next line" "unclosed or unsupported flow value ${cc_ounsup}" other.yml "$(ow '  ci-complete:
+    env: {A: b,
+    name: benign}
+    runs-on: ubuntu-latest')"
+cc_oth op2 2 "a quoted value inside an unclosed flow value fakes a job id" "unclosed or unsupported flow value ${cc_ounsup}" other.yml "$(ow '  real:
+    env: {A: "x
+  decoy:
+    y: z"}
+    name: ci-complete
+    runs-on: ubuntu-latest')"
+cc_oth op3 2 "a double-quoted value that is not closed hides a name" "unclosed quoted scalar ${cc_ounsup}" other.yml "$(ow '  ci-complete:
+    concurrency: "a
+    name: benign"
+    runs-on: ubuntu-latest')"
+cc_oth op4 2 "a double-quoted value that is not closed fakes a job id" "unclosed quoted scalar ${cc_ounsup}" other.yml "$(ow '  real:
+    concurrency: "x
+  decoy:
+    y: z"
+    name: ci-complete
+    runs-on: ubuntu-latest')"
+cc_oth op5 2 "a deep double-quoted value that is not closed fakes a job id (PR title name)" "unclosed quoted scalar ${cc_ounsup}" other.yml "$(ow '  real:
+    env:
+      A: "x
+  decoy:
+    y: z"
+    name: "PR title (Conventional Commits)"
+    runs-on: ubuntu-latest')"
+cc_oth op6 2 "a single-quoted value that is not closed on a deep line" "unclosed quoted scalar ${cc_ounsup}" other.yml "$(ow "  real:
+    env:
+      A: 'x
+  decoy:
+    y: z'
+    name: x")"
+cc_oth op7 2 "a flow sequence that is not closed on a deep line" "unclosed or unsupported flow value ${cc_ounsup}" other.yml "$(ow '  real:
+    with:
+      list: [a,
+    name: x]')"
+cc_oth op8 2 "text after a closed quoted value on a deep line" "unsupported text after quoted scalar ${cc_ounsup}" other.yml "$(ow '  real:
+    env:
+      A: "x" y
+    name: x')"
+cc_oth op9 2 "text after a closed flow value on a deep line" "unsupported text after flow value ${cc_ounsup}" other.yml "$(ow '  real:
+    env:
+      A: {b: c} d
+    name: x')"
+# 陽性: 閉じた引用符・フロー形式・ブロックスカラーの中身は読み飛ばさず誤検出もしない
+cc_oth op10 0 "closed quoted and flow values and block scalars pass" "all covered" other.yml "$(ow '  real:
+    env: {A: b, C: d}
+    concurrency: "a"
+    steps:
+      - run: |
+          echo "unclosed
+          x: {a
+        with: {k: v} # c
+      - name: ok')"
+# 陰性: strategy。matrix の値が name に付くと（例: name: PR title に matrix の値 Conventional Commits）守る名前と完全に一致しうるため 2
+cc_oth st1 2 "a strategy whose matrix value completes the PR title check name" "job-level strategy ${cc_ounsup}" other.yml "$(ow '  other:
+    name: PR title
+    strategy:
+      matrix:
+        kind: [Conventional Commits]')"
+
+# SHELLOPTS=noglob（glob が展開されない）でも一覧は ci.yml 自身を見る。同名ジョブは 2、無関係なら 0（set +f と自己確認）
+cc_noglob() { # <名前> <期待> <ケース名> <断片> <別のファイルの本文>
+  local name="$1" want="$2" label="$3" frag="$4" body="$5" d="${cc_dir}/ng-$1" rc=0 out
+  mkdir -p "${d}"
+  cp "${cc_dir}/ok.yml" "${d}/ci.yml"
+  cp "${cc_dir}/pr-title.yml" "${d}/pr-title.yml"
+  printf '%s\n' "${body}" > "${d}/other.yml"
+  out="$(env SHELLOPTS=noglob "${HOOK_BASH}" "${cc}" "${d}/ci.yml" 2>&1 < /dev/null)" || rc=$?
+  if [ "${rc}" -eq "${want}" ] && [[ "${out}" == *"${frag}"* ]]; then
+    pass "ci-needs: SHELLOPTS=noglob: ${label}"
+  else
+    fail "ci-needs: SHELLOPTS=noglob: ${label}" "want rc=${want} frag='${frag}', got rc=${rc}: ${out}"
+  fi
+}
+cc_noglob ng1 2 "a same-name job in another file is still found" "${cc_ocol}" "$(ow '  other:
+    name: ci-complete')"
+cc_noglob ng2 0 "an unrelated other file passes (the glob is re-enabled)" "all covered" "$(ow '  other:
+    name: Other check')"
 # 陰性: ファイルの拡張子・名前
 cc_oth e1 2 "the .yaml extension" "${cc_ocol}" other.yaml "$(ow '  other:
     name: ci-complete')"
@@ -1737,7 +1845,7 @@ cc_oth u6 2 "a comment-only name" "unsupported job name ${cc_ounsup}" other.yml 
 cc_oth u7 2 "a block-scalar name" "unsupported job name ${cc_ounsup}" other.yml "$(ow '  other:
     name: |-
       ci-complete')"
-cc_oth u8 2 "an anchored name" "unsupported job name ${cc_ounsup}" other.yml "$(ow '  other:
+cc_oth u8 2 "an anchored name" "unsupported anchor or tag ${cc_ounsup}" other.yml "$(ow '  other:
     name: &n ci-complete')"
 cc_oth u9 2 "an alias name" "unsupported job name ${cc_ounsup}" other.yml "$(ow '  other:
     name: *n')"
@@ -1748,7 +1856,7 @@ cc_oth u11 2 "a plain name continued on a deeper line" "unsupported job name ${c
       -complete')"
 cc_oth u12 2 "a double-quoted name with a backslash" "unsupported job name ${cc_ounsup}" other.yml "$(ow '  other:
     name: "ci\x2dcomplete"')"
-cc_oth u13 2 "text after a quoted name" "unsupported job name ${cc_ounsup}" other.yml "$(ow '  other:
+cc_oth u13 2 "text after a quoted name" "unsupported text after quoted scalar ${cc_ounsup}" other.yml "$(ow '  other:
     name: "ci-complete" x')"
 cc_oth u14 2 "a duplicate name" "duplicate job name ${cc_ounsup}" other.yml "$(ow '  other:
     name: A
@@ -1758,7 +1866,7 @@ cc_oth u15 2 "a quoted job id" "unsupported job key line ${cc_ounsup}" other.yml
 cc_oth u16 2 "a job in flow style" "unsupported job key line ${cc_ounsup}" other.yml "$(ow '  other: {name: ci-complete}')"
 cc_oth u17 2 "a merge key in the job" "unsupported job property line ${cc_ounsup}" other.yml "$(ow '  other:
     <<: *base')"
-cc_oth u18 2 "a quoted property key with a flow value is read, but an unquoted odd key is not" "unsupported job property line ${cc_ounsup}" other.yml "$(ow '  other:
+cc_oth u18 2 "a quoted property key with a flow value is read, but an unquoted odd key is not" "unsupported complex key ${cc_ounsup}" other.yml "$(ow '  other:
     ? name
     : ci-complete')"
 cc_oth u19 2 "a job property at a shallower indent than the first one" "unsupported job property line ${cc_ounsup}" other.yml "$(ow '  other:
@@ -1771,7 +1879,7 @@ cc_oth u22 2 "a top-level line after jobs" "top-level line after jobs ${cc_ounsu
     name: x
 env:
   A: b')"
-cc_oth u23 2 "a column-0 continuation line after jobs" "top-level line after jobs ${cc_ounsup}" other.yml "$(ow '  other:
+cc_oth u23 2 "a column-0 continuation line after jobs" "unclosed quoted scalar ${cc_ounsup}" other.yml "$(ow '  other:
     description: "a
 b"
   ci-complete:
@@ -1781,7 +1889,7 @@ cc_oth u25 2 "an empty jobs section" "no jobs ${cc_ounsup}" other.yml "$(printf 
 cc_oth u26 2 "jobs in flow style" "unsupported jobs value ${cc_ounsup}" other.yml "$(printf '%s\n' 'name: Other' 'on: push' 'jobs: {ci-complete: {}}')"
 cc_oth u27 2 "a quoted jobs key" "unsupported top-level line ${cc_ounsup}" other.yml "$(printf '%s\n' 'name: Other' 'on: push' '"jobs":' '  ci-complete: {}')"
 cc_oth u28 2 "a document separator" "unsupported top-level line ${cc_ounsup}" other.yml "$(printf '%s\n' '---' 'name: Other' 'jobs:' '  other:' '    name: x')"
-cc_oth u29 2 "a quoted multi-line scalar before jobs that fakes a top-level line" "unsupported top-level line ${cc_ounsup}" other.yml "$(printf '%s\n' 'name: "Other' 'x"' 'jobs:' '  other:' '    name: x')"
+cc_oth u29 2 "a quoted multi-line scalar before jobs that fakes a top-level line" "unclosed quoted scalar ${cc_ounsup}" other.yml "$(printf '%s\n' 'name: "Other' 'x"' 'jobs:' '  other:' '    name: x')"
 cc_oth u30 2 "a second jobs key" "top-level line after jobs ${cc_ounsup}" other.yml "$(ow '  other:
     name: x
 jobs:
