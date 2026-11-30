@@ -33,6 +33,11 @@ spec の本文は写さない。ワークフロー（`.github/workflows/`）・r
 `test-hooks` の check 名を ubuntu のみに、2 つの macOS ジョブの skipped の許容を「なし」から上の条件に直した）。
 同日の `make ci-needs` の出力は `ci-complete needs: 10 jobs, all covered`（終了コード 0）。上の 9 jobs は 2026-11-29 時点の記録で、書き換えない。
 
+2026-11-30 の追記（main の取り込み後）: `pr-title` のジョブは `pr-title.yml` へ移った（#6237）。`pr-title` は `ci-complete` の `needs` から外れ、
+この検査（`scripts/check-ci-complete.sh`）の対象外になった（`pr-title.yml` を対象にするかは未決）。上の表の `pr-title` の行は移る前の記録で、書き換えない。
+`ci-complete` の `needs` は 9 jobs になり、skipped の許容は 2 つの macOS ジョブだけになった（`ci-complete needs: 9 jobs, all covered`）。
+回帰テストは part 16（`scripts/hooks/test-hooks-16.sh`）に移った（part 15 は #6237 の `pr-base-check`）。上の「10 jobs」「part 15」は取り込み前の記録。
+
 ## 2. required の登録との照合
 
 `gh api repos/Fandhe-AI/fandhe-auth/rules/branches/main`（GET のみ）で読んだ required status checks は 15 件。

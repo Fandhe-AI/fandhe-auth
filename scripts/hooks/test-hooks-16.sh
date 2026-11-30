@@ -334,6 +334,20 @@ CC_JOBS="${cc_jobs_default}
       - \"name\": \"x\" # c" cc_make closedok "${cc_ids_ok} closed"
 cc_expect "quoted and flow values that close on their line pass" 0 closedok "all covered"
 
+# 最上位の run-name（main の取り込みで ci.yml に入った。表示名だけでシェルにも判定にも関わらない）。
+cc_mut runname 0 "a top-level run-name passes" m_after '^name: CI$' 'run-name: ${{ github.event_name }}'
+cc_expect "a valid top-level run-name passes" 0 runname "all covered"
+cc_mut runnamecase 2 "a differently cased Run-Name key is cannot-inspect" m_after '^name: CI$' 'Run-Name: x'
+cc_expect "a Run-Name key is rejected by name" 2 runnamecase "unsupported top-level key"
+cc_mut runnameus 2 "a run_name key is cannot-inspect" m_after '^name: CI$' 'run_name: x'
+cc_expect "a run_name key is rejected by name" 2 runnameus "unsupported top-level key"
+cc_mut runnamedup 2 "a duplicated run-name is cannot-inspect" m_after '^name: CI$' 'run-name: a
+run-name: b'
+cc_expect "a duplicated run-name is rejected by name" 2 runnamedup "duplicate top-level key"
+# 回帰: main の取り込みで消えた pr-title の許容の 1 行を jq に戻した形は正規形から外れる。
+cc_mut oldprtitle 2 "the old pr-title allowance line put back in the jq filter is cannot-inspect" m_before '^ *or [(][(][.]key == "test-hooks-macos"' '              or (.key == "pr-title" and .value.result == "skipped" and $ev != "pull_request")'
+cc_expect "the old pr-title allowance is rejected as a differing canonical form" 2 oldprtitle "differs from the accepted form"
+
 # ---- 検査不能（2）: 構造 ----
 cc_wf_raw nocomplete "${cc_jobs_default}"
 cc_expect "a missing ci-complete fails" 1 nocomplete "ci-complete job is missing"
