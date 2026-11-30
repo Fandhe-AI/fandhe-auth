@@ -26,7 +26,7 @@
 //! `SecurityHeaders::new` に加えて、wasm を読む画面（`ScreenScripting::LoadsWebAuthnWasm`）だけの例外
 //! （`script-src 'self' 'wasm-unsafe-eval'` と `connect-src 'self'`。`CSRF-29`・`UISF-10`・`UISF-36`）を足した。
 //! 必須の組は spec から導いた案で、強さ（`CSRF-32` の Should を必須に含めたこと等）と
-//! 型の名前の判定は人が行う（ACPT-7）。例外の 2 点以外は Standard と同じ値を表の作り方で強い、
+//! 型の名前の判定は人が行う（ACPT-7）。例外の 2 点以外は Standard と同じ値になることを、表の作り方で保証する。
 //! 例外は 2 点がそろい、かつ完全一致（`script-src` の並びを含む）のときだけ受け入れる。この比べ方の可否も人が判定する。
 //! どの画面が wasm を読むか（`CSRF-29` と `UISF-36` で挙げる画面の範囲が違う）は本体は知らず、
 //! 画面と `ScreenScripting` の対応を選ぶのは組込み先（付与の実行は Hub の `ASCR-3`）。
