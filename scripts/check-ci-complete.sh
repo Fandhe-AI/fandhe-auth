@@ -40,12 +40,12 @@
 #       ジョブ単位の `uses:`（reusable workflow）と、ステップの `uses:` のうち許可リスト（uses_ok。今の ci.yml にある `名前@40 桁の sha` の 3 つの完全一致）に無いもの（path 付きの action〔どの repo でも〕・タグ・ブランチ・別の sha・`./…`・`docker://…`・引用符付き等）も 2。
 #       sha を上げるときは、同じ PR で uses_ok も直す（canon と同じ）。
 #       ジョブ単位のキー名は name・needs・if・runs-on・timeout-minutes・permissions・outputs（check だけ）・steps の 8 つだけ（job_ok。services・container・strategy・env・未知のキーは 2）。
-#       runs-on の値は（ジョブ ID|値）の完全一致（runs_ok。許可リストに無いジョブ ID は GitHub ホストの ubuntu-latest・macos-latest だけ。フロー形式・式・引用符・次の行へ回る値・深い行は 2）。
-#       permissions は、最上位が `contents: read` の 1 行との完全一致、ジョブ単位が `{}` だけ（ブロック形式・他の値は 2）。step のキー名は env・id・if・name・run・uses・with の 7 つだけ（step_ok。それ以外の timeout-minutes・未知のキー等は 2）。
+#       runs-on の値は（ジョブ ID|値）の完全一致（runs_ok。許可リストに無いジョブ ID〔足したジョブ・ID を変えたジョブ。needs は canon で固定されないのでここにも掛かる〕は ubuntu-latest だけ。値は ^[a-z0-9-]+$ の 1 語。フロー形式・式・引用符・次の行へ回る値・深い行は 2）。
+#       permissions は、最上位が必須で `contents: read` の 1 行との完全一致（無ければ 2）、ジョブ単位が `{}` だけ（ブロック形式・他の値は 2）。step のキー名は env・id・if・name・run・uses・with の 7 つだけ（step_ok。それ以外の timeout-minutes・未知のキー等は 2）。
 #       ステップの `with:` は（action 名:入力キー）の許可リスト（with_ok。今の ci.yml にある組）で照合し、無い組・`uses` の無い with・env と同じ形の外れたキー・値の後の深い行（ブロックスカラーの本文を除く）は 2。値は照合しない（値の書き換えは `run:` の中身と同じ類で、レビュー〔#5985〕が見る）。
 #       ステップ単位の `env:` は、キー名を許可リスト（awk の env_ok。ci-complete 以外の step の env にある名前）で照合し、無い名前・`^[A-Z_][A-Z0-9_]*$` に合わない名前・
 #       引用符・フロー形式・アンカー・`<<`・重複・値の後に深い行が続く形は 2（BASH_ENV・MAKEFLAGS 等で run と shell に触れずに失敗を 0 にできるため、名前の拒否リストにしない）。
-#       値は照合しない（値の書き換えは `run:` の中身の書き換えと同じ類で、レビュー〔#5985〕が見る）。ジョブ単位の `env`・`container`・`GITHUB_ENV` は #6247。
+#       値は照合しない（値の書き換えは `run:` の中身の書き換えと同じ類で、レビュー〔#5985〕が見る）。ジョブ単位の `env`・`container` は job_ok で 2。前のステップからの `GITHUB_ENV`・`GITHUB_PATH` は #6247。
 #       steps の中のタブも 2（check のジョブと同じ）。ステップ単位の `working-directory:` も 2（ディレクトリの Makefile 等で `run:` に触れずに失敗を 0 にできるため）。
 #       違反（1）にはせず検査不能（2）に統一する（ジョブ単位の continue-on-error と同じ。1 は needs・skipped の許容の集合の不一致だけ）。
 #   （ci-complete のジョブ単位の if: always() と、集約の jq が success 以外を拒否することは canon に含まれるため (0) で保たれる）
@@ -82,7 +82,7 @@
 # `with` の値と、checkout の `persist-credentials: false`（規約が求める値）も照合しない（キー名と組だけを見る。値の書き換えは run の中身と同じ類）。
 # 安全側の誤検出（steps の読みは 2 に倒れる）: (a) `run: |` の本文にタブがあっても 2 になる（steps の中のタブはブロックスカラーの中身も区別しない）。
 # (b) `uses:` の行末のコメントに引用符があると、行末のコメントを落とさないため値が形に合わず 2 になる。
-# ジョブ単位の `env`・`container` と、前のステップからの `GITHUB_ENV`・`GITHUB_PATH` は #6247 で扱う。
+# ジョブ単位の `env`・`container` は job_ok で 2 にする。前のステップからの `GITHUB_ENV`・`GITHUB_PATH` は #6247 で扱う。
 # ジョブ ID のインデント幅は jobs 直下の最初の行で決め、プロパティの幅はジョブごとの最初のプロパティで決める。
 # 検査を外す引数・環境変数は無い。引数は試験のための workflow ファイルのパス 1 個だけ。出力へ出す名前は ID の文字集合で検査したものだけ。
 # bash 3.2・BSD awk で動く書き方にする（連想配列の bash 版・mapfile を使わない。awk の配列は POSIX の範囲）。
@@ -507,12 +507,15 @@ parsed="$(awk '
     if (index(job_ok, " " lk " ") == 0) bad("unsupported job key")
     if (lk == "outputs" && cur != "check") bad("unsupported job key")
     vpend = 0
-    # runs-on の値は（ジョブ ID|値）の完全一致の許可リスト。許可リストに無いジョブ ID は、GitHub ホストの 2 つのラベルだけを認める。
+    # runs-on の値は（ジョブ ID|値）の完全一致の許可リスト。許可リストに無いジョブ ID は ubuntu-latest だけを認める。
     if (lk == "runs-on") {
       rv = trim(prest)
       if (rv !~ /["\047]/) { sub(/[ \t]+#.*$/, "", rv); rv = trim(rv) }
+      # 値は ^[a-z0-9-]+$ の 1 語だけ（空白を含む値が許可リストの隣の項目にまたがって一致しないように）。
+      if (rv !~ /^[a-z0-9-]+$/) bad("unsupported runs-on")
+      # 許可リストに無いジョブ ID（足したジョブ・ID を変えたジョブ。needs は canon で固定されないため、ここにも掛かる）が使えるのは ubuntu-latest だけ。
       if (index(runs_known, " " cur "|") > 0) { if (index(runs_ok, " " cur "|" rv " ") == 0) bad("unsupported runs-on") }
-      else if (rv != "ubuntu-latest" && rv != "macos-latest") bad("unsupported runs-on")
+      else if (rv != "ubuntu-latest") bad("unsupported runs-on")
       vpend = 1
     }
     # ジョブ単位の permissions は `{}` だけ（今の値。ブロック形式・他の値は 2）。
@@ -550,7 +553,7 @@ parsed="$(awk '
     if (fail) exit
     if (cur == "check") flushstep()
     gflush()
-    if (("permissions" in topseen) && topperm != 1) bad("unsupported top-level permissions entry")
+    if (!("permissions" in topseen) || topperm != 1) bad("unsupported top-level permissions entry")
     print "X " (idtotal + 0) " " (cantotal + 0)
     if (!seen_jobs) print "E no jobs section"
     else if (!("ci-complete" in jobs)) print "M"

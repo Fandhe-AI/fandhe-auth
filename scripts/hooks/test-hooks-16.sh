@@ -72,6 +72,8 @@ IFS= read -r -d '' cc_jobs_default << 'EOF' || true
 name: CI
 on:
   push:
+permissions:
+  contents: read
 jobs:
   a:
     runs-on: ubuntu-latest
@@ -795,24 +797,53 @@ cc_make perm_b "${cc_ids_ok}" m_after '^  a:$' '    permissions: write-all'
 cc_expect "a job-level permissions write-all is cannot-inspect" 2 perm_b "unsupported job permissions"
 cc_make perm_c "${cc_ids_ok}" m_after '^  a:$' '    permissions: {} # none'
 cc_expect "a job-level permissions {} with a trailing comment passes" 0 perm_c "all covered"
-cc_make perm_d "${cc_ids_ok}" m_after '^name: CI$' 'permissions:
+# 最上位の permissions は必須（基底の fixture は実物と同じ `contents: read` を持つ）。置き換え・削除は m_perm（TXT が空なら削除）。
+m_perm() { TXT="$1" awk '/^permissions:/ { if (ENVIRON["TXT"] != "") print ENVIRON["TXT"]; skip = 1; next } skip && /^[ ]/ { next } { skip = 0; print }'; }
+cc_make perm_d "${cc_ids_ok}" m_perm 'permissions:
   contents: read'
 cc_expect "a top-level permissions contents: read passes" 0 perm_d "all covered"
-cc_make perm_e "${cc_ids_ok}" m_after '^name: CI$' 'permissions:
+cc_make perm_e "${cc_ids_ok}" m_perm 'permissions:
   contents: write'
 cc_expect "a top-level permissions contents: write is cannot-inspect" 2 perm_e "top-level permissions"
-cc_make perm_f "${cc_ids_ok}" m_after '^name: CI$' 'permissions:
+cc_make perm_f "${cc_ids_ok}" m_perm 'permissions:
   contents: read
   checks: write'
 cc_expect "a top-level permissions with an extra entry is cannot-inspect" 2 perm_f "top-level permissions"
-cc_make perm_g "${cc_ids_ok}" m_after '^name: CI$' 'permissions: write-all'
+cc_make perm_g "${cc_ids_ok}" m_perm 'permissions: write-all'
 cc_expect "a top-level permissions write-all is cannot-inspect" 2 perm_g "top-level value"
-cc_make perm_h "${cc_ids_ok}" m_after '^name: CI$' 'permissions:'
+cc_make perm_h "${cc_ids_ok}" m_perm 'permissions:'
 cc_expect "a top-level permissions without entries is cannot-inspect" 2 perm_h "top-level permissions"
-cc_make perm_i "${cc_ids_ok}" m_after '^name: CI$' 'permissions:
+cc_make perm_i "${cc_ids_ok}" m_perm 'permissions:
   contents: read
   contents: read'
 cc_expect "a top-level permissions with a duplicated entry is cannot-inspect" 2 perm_i "top-level permissions"
+cc_make perm_j "${cc_ids_ok}" m_perm ''
+cc_expect "a workflow without a top-level permissions is cannot-inspect" 2 perm_j "top-level permissions"
+cc_make perm_k "${cc_ids_ok}" m_perm 'permissions: {}'
+cc_expect "a top-level permissions {} is cannot-inspect" 2 perm_k "top-level value"
+# runs-on: ID を変えたジョブ・足したジョブは ubuntu-latest だけ（needs は canon で @NEEDS@ に畳まれて固定されない）。値は ^[a-z0-9-]+$ の 1 語。
+# test-hooks-bash32 のジョブ ID を bash32x に変える変異（ci-complete の jq の許可の ID は変えない）。runs は runs-on を ubuntu-latest に、noif は job 単位の if も消す。
+m_rename() { awk '$0 == "  test-hooks-bash32:" { print "  bash32x:"; next } { print }'; }
+m_rename_runs() { awk '/^  [A-Za-z0-9_-]+:/ { on = ($0 == "  test-hooks-bash32:") } on && /^    runs-on:/ { print "    runs-on: ubuntu-latest"; next } $0 == "  test-hooks-bash32:" { print "  bash32x:"; next } { print }'; }
+m_rename_runs_noif() { awk '/^  [A-Za-z0-9_-]+:/ { on = ($0 == "  test-hooks-bash32:") } on && /^    if:/ { next } on && /^    runs-on:/ { print "    runs-on: ubuntu-latest"; next } $0 == "  test-hooks-bash32:" { print "  bash32x:"; next } { print }'; }
+cc_make rn_a "${cc_ids_ok//test-hooks-bash32/bash32x}" m_rename
+cc_expect "a renamed test-hooks-bash32 (bash32x) on macos-latest with the job-level if kept is cannot-inspect" 2 rn_a "unsupported runs-on"
+cc_make rn_b "${cc_ids_ok//test-hooks-bash32/bash32x}" m_rename_runs
+cc_expect "a renamed test-hooks-bash32 (bash32x) on ubuntu-latest with the job-level if kept is a violation (rc 1: no skipped allowance for bash32x)" 1 rn_b "conditional job 'bash32x'"
+cc_make rn_c "${cc_ids_ok//test-hooks-bash32/bash32x}" m_rename_runs_noif
+cc_expect "a renamed test-hooks-bash32 (bash32x) on ubuntu-latest with the job-level if removed is a violation (rc 1: an allowance for a job without an if)" 1 rn_c "allows skipped for 'test-hooks-bash32'"
+cc_make rn_d "${cc_ids_ok} newjob" m_append '  newjob:
+    runs-on: macos-latest
+    steps:
+      - run: echo n'
+cc_expect "a new job on macos-latest is cannot-inspect" 2 rn_d "unsupported runs-on"
+cc_make rn_e "${cc_ids_ok} newjob" m_append '  newjob:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo n'
+cc_expect "a new job on ubuntu-latest passes" 0 rn_e "all covered"
+cc_make rn_f "${cc_ids_ok}" m_in check '^    runs-on:' '    runs-on: ubuntu-latest test-hooks|ubuntu-latest'
+cc_expect "a runs-on value with spaces that spans two allowlist entries is cannot-inspect" 2 rn_f "unsupported runs-on"
 # 他のファイルへ処理を移す uses（2）。`名前@sha` の 3 組の完全一致は通る。
 cc_mut us_l 2 "a local action uses in another job is cannot-inspect" m_after '^      - run: echo a$' '      - uses: ./.github/actions/x'
 cc_expect "the fragment for a local action uses" 2 us_l "unsupported step uses"
