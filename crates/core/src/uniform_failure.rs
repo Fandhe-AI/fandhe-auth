@@ -34,10 +34,10 @@
 //! 公開に戻すときは、消した doctest（`Debug` の固定・`audit_label`・`From`/`Display`/`FromStr`/`Default` が無いことの `compile_fail`・陽性対照）を戻す。
 //! 型名・置き場も〔提案〕で、人が決める。理由で表示を分けないことの確かめは、文言の走査（#5817）・画面の試験（#5819）・結線（#5820）。
 //!
-//! 外から名指しできないことは次で確かめる（誤りコードは E0603）。`compile_fail` は別の誤りでも合格になるため、
+//! 外から名指しできないことは次で確かめる（E0603 を期待する。照合は nightly の rustdoc だけ）。`compile_fail` は別の誤りでも合格になるため、
 //! 同じ形で公開の `UniformFailure` を名指しする合格の例を先に置く（陽性対照）。
 //! stable の rustdoc は `compile_fail,E0603` の誤りコードを照合しない（存在しない名前でも合格になることを確かめた）ため、
-//! 誤りコードには頼らない。型名を守る確かめは `tests` の `uisf_4_login_reason_is_nameable_inside_crate`（crate の中で名指しする）が受け持つ。
+//! 誤りコードには頼らない。名前の変更・移動の検出は `tests` の `uisf_4_login_reason_is_nameable_inside_crate`（crate の中で名指しする）が受け持つ（doctest の綴りの追随は人の確認）。
 //!
 //! ```
 //! // 陽性対照: 以下の compile_fail と同じ形で、公開の型なら名指しできる
@@ -147,7 +147,7 @@ impl UniformFailure {
 /// crate の外に出さない（`pub(crate)`。`UISF-4`。2026-11-30 の利用者の決定、#6236）。検証の関数ができるまでの措置で、
 /// 組込み先は理由を `match` で分けられない。公開の作り方をどこまで残すかは `TASK-773` の続きで決める。
 /// 上の性質（`From`・`Display` などが無いこと）は crate の外からは確かめられなくなったため、`tests` で確かめる範囲に限る
-/// （`Debug` の固定・畳みの 1 種類・欄を持たないこと）。実装の無さは `compile_fail` の doctest では確かめられない。
+/// （`Debug` の固定・畳みの 1 種類・欄を持たないこと・変換の trait の実装が無いこと〔`assert_not_impl!`〕）。実装の無さは `compile_fail` の doctest では確かめられない。
 #[cfg_attr(
     not(test),
     expect(
@@ -560,8 +560,11 @@ mod tests {
 
     // UISF-4: 理由から UniformFailure を作る道は fold だけ（From が無い）。
     assert_not_impl!(UniformFailure: From<LoginFailureReason>);
-    // UISF-4: UniformFailure から理由へ戻せない（From が無い。Into は From から導かれるため同時に守られる）。
+    // UISF-4: UniformFailure から理由へ戻せない（From が無い）。
     assert_not_impl!(LoginFailureReason: From<UniformFailure>);
+    // Into の境界は blanket の From を経た実装も、直接の impl Into も含む。
+    assert_not_impl!(UniformFailure: Into<LoginFailureReason>);
+    assert_not_impl!(FailureMessageKey: Into<LoginFailureReason>);
     // UISF-4: 鍵から理由へ戻せない。
     assert_not_impl!(LoginFailureReason: From<FailureMessageKey>);
     // UISF-4: 理由を文言に直結させない（Display が無い）。
@@ -576,7 +579,7 @@ mod tests {
     assert_not_impl!(FailureMessageKey: Default);
 
     // UISF-4・#6236: crate の中では型名を名指しできる。外から使えない側は module doc の compile_fail が受け持ち、
-    // stable の rustdoc は誤りコードを照合しないため、型名の綴りの誤りは本試験で守る。
+    // stable の rustdoc は誤りコードを照合しないため、名前の変更・移動は本試験で検出する（doctest の綴りの追随は人の確認）。
     #[test]
     fn uisf_4_login_reason_is_nameable_inside_crate() {
         let r: crate::uniform_failure::LoginFailureReason =
