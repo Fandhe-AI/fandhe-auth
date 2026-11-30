@@ -120,10 +120,19 @@ cc_make() {
 }
 # cc_mut <名前> <期待の終了コード> <ケース名> <変異の関数 引数...>: 正規の fixture を変異させて流す。
 # 期待する標準エラーの断片は環境変数 CC_FRAG（`CC_FRAG=... cc_mut ...`）で原因ごとに指定する（既定は 2 のとき "cannot interpret"）。
+# cc_checkjob <fixture のパス>: check ジョブの行（ci-complete 向けの変異が check の fixture に当たって (c) の 2 で偶然通るのを防ぐ照合用）
+cc_checkjob() {
+  awk '/^  check:/ { on = 1; print; next } on && /^  [A-Za-z0-9_-]+:/ { on = 0 } on { print }' "$1"
+}
 cc_mut() {
   local name="$1" want="$2" label="$3" frag=""
   shift 3
   cc_make "${name}" "${cc_ids_ok}" "$@"
+  # cc_mut の変異は check ジョブに触れない（触れるものは cc_make と cc_expect で書く）。触れると (c) の 2 と区別がつかず、変異の意図が試験されない。
+  if [ "$(cc_checkjob "${cc_dir}/${name}.yml")" != "$(cc_checkjob "${cc_dir}/ok.yml")" ]; then
+    fail "ci-needs: ${label}" "the mutation touched the check job (use cc_make and cc_expect for check-job mutations)"
+    return 0
+  fi
   if [ "${want}" -eq 2 ]; then frag="${CC_FRAG:-cannot interpret}"; fi
   cc_expect "${label}" "${want}" "${name}" "${frag}"
 }
@@ -433,8 +442,8 @@ cc_mut bbdupenv 2 "Bugbot: a duplicate RESULTS env key is cannot-inspect" m_afte
 cc_mut bbenvother 2 "Bugbot: RESULTS bound to something other than toJSON(needs) is cannot-inspect (was 1)" m_sub 's/RESULTS: ${{ toJSON(needs) }}/RESULTS: ${{ toJSON(github) }}/'
 cc_mut bbenvlit 2 "Bugbot: RESULTS bound to a literal is cannot-inspect" m_sub "s/RESULTS: \${{ toJSON(needs) }}/RESULTS: '{}'/"
 cc_mut bbnoenv 2 "Bugbot: a missing RESULTS env is cannot-inspect" m_del '^          RESULTS:'
-cc_mut bbevent 2 "an EVENT_NAME env that is changed is cannot-inspect" m_sub 's/EVENT_NAME: ${{ github.event_name }}/EVENT_NAME: push/'
-cc_mut bbbase 2 "a BASE_REF env that is changed is cannot-inspect" m_sub 's/BASE_REF: ${{ github.base_ref }}/BASE_REF: main/'
+cc_mut bbevent 2 "an EVENT_NAME env that is changed is cannot-inspect" m_sub '/^  ci-complete:/,$ s/EVENT_NAME: ${{ github.event_name }}/EVENT_NAME: push/'
+cc_mut bbbase 2 "a BASE_REF env that is changed is cannot-inspect" m_sub '/^  ci-complete:/,$ s/BASE_REF: ${{ github.base_ref }}/BASE_REF: main/'
 # 注: check ジョブの fixture が先に現れるため、ci-complete への変異は ci-complete だけにある行（RESULTS・ステップ名）を目印にする
 cc_mut bbextraenv 2 "an extra env key is cannot-inspect" m_after '^          RESULTS:' '          BASH_ENV: /dev/null'
 # P1（221 行）: フィルタを実行せず終わる jq のオプション
@@ -484,7 +493,7 @@ cc_mut anchor 2 "a YAML anchor in ci-complete is cannot-inspect" m_sub 's/^    p
 cc_mut quotedkey 2 "a quoted key in ci-complete is cannot-inspect" m_sub 's/^    if: always()$/    "if": always()/'
 cc_mut runfolded 2 "a folded run (>) is cannot-inspect" m_sub 's/^        run: |$/        run: >/'
 cc_mut runflow 2 "an inline run is cannot-inspect" m_sub "s/^        run: |\$/        run: echo ok/"
-cc_mut stepname 2 "a changed step name is cannot-inspect" m_sub 's/^      - name: .*$/      - name: x/'
+cc_mut stepname 2 "a changed step name is cannot-inspect" m_sub '/^  ci-complete:/,$ s/^      - name: .*$/      - name: x/'
 
 # ---- 検査不能（2）: 改行の読みのずれ（awk は LF だけで行を分ける。YAML は CR・NEL・LS・PS も改行と読む）----
 # 文字は $'...' で作る（このファイルに生の制御文字を書かない）。位置は 4 つ: jobs のコメント行・ジョブ ID の行末のコメント・
@@ -607,6 +616,46 @@ cc_expect "adding an env entry to the changes step is cannot-inspect" 2 cs_env "
 cc_make cs_block "${cc_ids_ok}" m_sub 's|^        run: scripts/ci-changes.sh.*$|        run: \|\
           scripts/ci-changes.sh >> "${GITHUB_OUTPUT}"|'
 cc_expect "a block scalar run in the changes step is cannot-inspect" 2 cs_block "${cc_cs}"
+# 行の走査で見える範囲に限る（`id: changes` の数・outputs・steps のキー・steps の項目の形）。見えない形・別のキーの形は 2。
+cc_ik="unsupported check"
+cc_make ck_key1 "${cc_ids_ok}" m_sub 's/^    outputs:$/    "outputs":/'
+cc_expect "a quoted outputs key is cannot-inspect" 2 ck_key1 "${cc_ik} job key form"
+cc_make ck_key2 "${cc_ids_ok}" m_sub 's/^    outputs:$/    Outputs:/'
+cc_expect "a differently cased Outputs key is cannot-inspect" 2 ck_key2 "${cc_ik} job key form"
+cc_make ck_key3 "${cc_ids_ok}" m_sub 's/^    outputs:$/    outputs :/'
+cc_expect "an outputs key with a space before the colon is cannot-inspect" 2 ck_key3 "${cc_ik} job key form"
+cc_make ck_key4 "${cc_ids_ok}" m_sub "s/^    steps:\$/    'steps':/"
+cc_expect "a single-quoted steps key is cannot-inspect" 2 ck_key4 "${cc_ik} job key form"
+cc_make ck_key5 "${cc_ids_ok}" m_sub 's/^    steps:$/    STEPS:/'
+cc_expect "a differently cased STEPS key is cannot-inspect" 2 ck_key5 "${cc_ik} job key form"
+cc_make ck_item1 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      -
+        id: changes'
+cc_expect "a dash-only step item is cannot-inspect" 2 ck_item1 "${cc_ik} step item"
+cc_make ck_item2 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      - {id: changes}'
+cc_expect "a flow-mapping step item is cannot-inspect" 2 ck_item2 "${cc_ik} step item"
+cc_make ck_item3 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      - *x'
+cc_expect "an alias step item is cannot-inspect" 2 ck_item3 "${cc_ik} step item"
+cc_make ck_item4 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      - &x
+        id: changes'
+cc_expect "an anchored step item is cannot-inspect" 2 ck_item4 "unsupported anchor or tag"
+cc_make ck_item5 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      - !!map
+        id: changes'
+cc_expect "a tagged step item is cannot-inspect" 2 ck_item5 "unsupported anchor or tag"
+cc_make ck_id1 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      - id: "changes"
+        run: echo x'
+cc_expect "another step with a quoted id changes is cannot-inspect" 2 ck_id1 "${cc_one}"
+cc_make ck_id2 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      - id: Changes
+        run: echo x'
+cc_expect "another step with a differently cased id Changes is cannot-inspect" 2 ck_id2 "${cc_one}"
+cc_make ck_id3 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      - "id": changes
+        run: echo x'
+cc_expect "another step with a quoted id key is cannot-inspect" 2 ck_id3 "${cc_one}"
+cc_make ck_id4 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      - Id: changes
+        run: echo x'
+cc_expect "another step with a differently cased Id key is cannot-inspect" 2 ck_id4 "${cc_one}"
+cc_make ck_id5 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      - id: changes-other
+        run: echo x'
+cc_expect "another step with a different id that starts with changes passes" 0 ck_id5 "all covered"
 CC_JOBS="$(printf '%s\n' "${cc_jobs_default}" | awk '/^  check:/ { skip = 1; next } skip && /^  [A-Za-z0-9_-]+:/ { skip = 0 } !skip { print }')" cc_make nocheck "a b test-hooks-macos test-hooks-bash32"
 cc_expect "a workflow without the check job is cannot-inspect" 2 nocheck "${cc_one}"
 

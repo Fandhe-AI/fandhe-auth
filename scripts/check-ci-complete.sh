@@ -25,6 +25,8 @@
 #       （条件付きジョブの許容の書き忘れ＝常に赤、条件の無いジョブの許容＝skipped の素通し、の両方を検出する）
 #   (c) check ジョブの `outputs:` のブロックと `id: changes` のステップ（name・id・env・run）が下の正規形（canon_o・canon_s）と一致する
 #       （一致しなければ 2）。`id: changes` のステップがちょうど 1 つであることも確かめる（0 個・2 個以上は 2）。
+#       数えるのは行の走査で見える形（ステップのキーの列の `id:`。引用符付き・大文字小文字違いの id も数える）に限る。`-` だけの項目・`- {`・`- *`・`- &` 等の
+#       見えない形と、outputs・steps の引用符付き・大文字小文字違いのキーは 2 にする。
 #       ci-complete の skipped の許容は `needs.check.outputs.macos` の値に依るため、この定義をリテラルの "false" に書き換えると
 #       macOS の 2 ジョブの skipped が常に許容される。ci-complete の本文と同じく、これらを変えるときは正規形も同じ変更で直す。
 #   （ci-complete のジョブ単位の if: always() と、集約の jq が success 以外を拒否することは canon に含まれるため (0) で保たれる）
@@ -303,8 +305,13 @@ parsed="$(awk '
     if (ctext !~ /["\047]/) sub(/[ \t]+#.*$/, "", ctext)
     if (ind == pi && ctext !~ /^-/) {
       flushstep(); inout = 0; instep = 0
-      if (ctext ~ /^outputs[ \t]*:/) { inout = 1; print "O " ctext }
-      else if (ctext ~ /^steps[ \t]*:/) {
+      # outputs・steps のキーは、引用符付き・大文字小文字違い・コロン前の空白の形を検査不能にする（別のキーに見えて読みがずれないように）。
+      if (match(ctext, /^("[A-Za-z0-9_-]+"|\047[A-Za-z0-9_-]+\047|[A-Za-z0-9_-]+)[ \t]*:/)) {
+        ck = substr(ctext, 1, RLENGTH); sub(/[ \t]*:$/, "", ck); gsub(/["\047]/, "", ck)
+        if ((tolower(ck) == "outputs" || tolower(ck) == "steps") && ctext !~ /^(outputs|steps):/) bad("unsupported check job key form")
+      }
+      if (ctext ~ /^outputs:/) { inout = 1; print "O " ctext }
+      else if (ctext ~ /^steps:/) {
         if (ctext != "steps:") bad("unsupported check steps")
         instep = 1; sind = 0
       }
@@ -314,11 +321,13 @@ parsed="$(awk '
       if (ctext ~ /^-([ \t]|$)/ && (sind == 0 || ind == sind)) {
         flushstep(); sind = ind
         match(ctext, /^-[ \t]*/); kcol = ind + RLENGTH; rest = substr(ctext, RLENGTH + 1)
+        # 行の走査で id が見えない項目の形（`-` だけ・フロー形式・別名・アンカー・タグ・複合キー・ブロックスカラー・入れ子の列）は検査不能にする。
+        if (rest == "" || rest ~ /^[{\[*&!?|>-]/) bad("unsupported check step item")
       } else {
         if (sind == 0 || ind < sind) bad("unsupported check steps")
         if (ind == kcol) rest = ctext
       }
-      if (tolower(rest) ~ /^["\047]?id["\047]?[ \t]*:[ \t]*["\047]?changes/) idc++
+      if (tolower(rest) ~ /^["\047]?id["\047]?[ \t]*:[ \t]*["\047]?changes["\047]?[ \t]*(#.*)?$/) idc++
       if (rest ~ /^id: changes$/) canid++
       nbuf++; buf[nbuf] = spaces(ind - sind) ctext
     }

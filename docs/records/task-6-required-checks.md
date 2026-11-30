@@ -40,7 +40,7 @@ spec の本文は写さない。ワークフロー（`.github/workflows/`）・r
 
 2026-11-30 の追記（#6241）: `scripts/check-ci-complete.sh` に、`check` ジョブの `outputs:` のブロックと `id: changes` のステップ（name・id・env・run）の正規形との照合を足した。
 `ci-complete` の skipped の許容は `needs.check.outputs.macos` の値に依るため、定義をリテラルの `"false"` にすると macOS の 2 ジョブの skipped が常に許容されたが、これを一致しなければ 2（検査不能）で止める。
-`id: changes` のステップがちょうど 1 つであることも確かめる。回帰テストは part 16。残る限界: `scripts/ci-changes.sh` の中身は PR の版が走ること、`check` のジョブの他のキー・他のステップは照合しないこと。上の記録は書き換えない。
+`id: changes` のステップがちょうど 1 つであることも確かめる（行の走査で見える範囲に限る。`-` だけの項目・`- {`・`- *` 等の見えない形と、`outputs`・`steps` の引用符付き・大文字小文字違いのキーは 2。引用符付き・大文字小文字違いの id も数える）。回帰テストは part 16。残る限界: `scripts/ci-changes.sh` の中身は PR の版が走ること、`check` のジョブの他のキー・他のステップは照合しないこと（ジョブ単位の `defaults`・`env`・`container`、前のステップからの `GITHUB_ENV` などは #6241 の 2 番目）。上の記録は書き換えない。
 
 ## 2. required の登録との照合
 
