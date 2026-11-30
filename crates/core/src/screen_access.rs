@@ -76,13 +76,50 @@
 //!
 //! # 登録の導線（#5789。4/8。型の名前・置き場は仮称・提案）
 //!
-//! 「登録」は 2 つの意味に分けて読む（読みであり、spec の事実とは断定しない）。新しい本人を作る登録の
-//! 入口は招待だけ（`UISF-3`・`UISF-28`・`LIFE-5`・`LIFE-10`・`IRUI-6`）。既存の本人の新しい passkey の
+//! 「登録」は 2 つの意味に分けて読む（読みであり、spec の事実とは断定しない）。
+//!
+//! - 画面から入る登録の導線（この型が列挙する範囲）: 新しい本人を作る入口は招待だけ
+//!   （`UISF-3`・`UISF-28`・`LIFE-10`・`IRUI-6`）
+//! - 本人（`users` の行）を作る経路の全体（導線の列挙の外を含む）: `LIFE-5`・`LIFE-1`・`IDLK-12`・
+//!   `IDLK-13`・`IDLK-14` が持つ。bootstrap・JIT はこの型の一覧の外
+//!
+//! 既存の本人の新しい passkey の
 //! 登録は、復旧コードの受理の後の復旧セッションと再招待（`LIFE-29`・`IRUI-15`・`IRUI-19`・`LIFE-41`）。
-//! 型 [`RegistrationEntry`] は導線を 3 種類に限り、規則 [`RegistrationEntryRule`] は導線を示せない
-//! 出所を拒否する。承認画面を表す導線は型に無く、承認画面から [`RegistrationEntryDecision::Proceed`] を
-//! 得る値を作れない（`UISF-27`）。承認画面に登録の操作が 0 個であることの確認は Hub の `ASCR` の
-//! 画面の試験と #5790 の走査に残る。
+//! 復旧は passkey を足すのではなく、旧い passkey を新しい 1 件に置き換える（`LIFE-31`）。再招待も同じ形で置き換える（`LIFE-41`・`IRUI-19`。下の判定の型の節）。
+//! 型 [`RegistrationEntry`] は導線を 3 種類に列挙し、規則 [`RegistrationEntryRule`] は `None`
+//! （導線を示せない出所）を拒否する。承認画面を表す列挙子は無いが、[`RegistrationEntry`] は
+//! 公開の `Copy` な unit 列挙子で、値はどの出所からでも作れる。型は出所を制約しない。
+//! `UISF-27` は本体の行で、移管の記録は無い（`library-boundary-map.md` の `UISF-27` の行）。本体の側にあるのは、
+//! `decide(None)` を `Refuse` にすることと、#5790 で作る導線の列挙と走査、
+//! 承認画面に登録の操作を持たせない走査（`TASK-174`・#3841）と、招待を経ない登録が成立しないことの確認（`TASK-174`・#3842）である。出所を `None` に写す実行は組込み先で、
+//! spec に Hub の担当の ID は無い。担当を spec に足すかは人が決める。
+//!
+//! 判定の型の分け方（2026-11-30 の利用者の決定〔spec に記録なし〕。名前は仮称・〔提案〕）: 判定は、本人を作る
+//! [`RegistrationEntryDecision::CreateIdentity`] と、既存の本人に結び付き本人を作らない
+//! [`RegistrationEntryDecision::BindToExistingIdentity`] を別の列挙子にする。後者の中身の
+//! [`ExistingIdentityEntry`] は `Recovery`・`Reinvite` の 2 つだけで、`Invitation` を入れられない。
+//! この分け方は、組込み先が復旧・再招待の判定を本人を作る流れと取り違えにくくするためのもので、
+//! 取り違えを防ぎ切るものではない。この判定は振る舞いを持たない。再招待・復旧の旧い passkey の置き換えと失効
+//! （置き換えは復旧が `LIFE-31`、再招待が `LIFE-41`・`IRUI-19`。失効の対象は `LIFE-32` の期待のとおり。
+//! 再招待の完了後の扱いは `LIFE-60`）の実行は別に要る。保証の範囲は次の 2 つだけ。
+//!
+//! - [`RegistrationEntryRule::decide`] の対応付けと、その試験
+//! - `BindToExistingIdentity` に [`RegistrationEntry`]（`Invitation` を含む）が入らない型の制約
+//!
+//! 次の 4 つは型では防げない。
+//!
+//! - 組込み先が自分の `match` で `BindToExistingIdentity(_)` を本人作成の処理へ送ること
+//! - [`RegistrationEntryDecision::CreateIdentity`] を `decide` を通さずに作ること
+//! - どの出所からでも `decide(Some(Invitation))` を呼べること
+//! - `BindToExistingIdentity(ExistingIdentityEntry::…)` を `decide` を通さずに作ること
+//!
+//! `LIFE-5` の本体の部分は経路の規則（TASK-249）。走査の実行は Hub（`ARUN-63`・`ARUN-64`）。
+//! 本人を作る経路の根拠は `LIFE-5`、既存の本人に結び付く経路の根拠は `LIFE-29`・`IRUI-15`・`IRUI-19`・`LIFE-41`。
+//!
+//! `Recovery`・`Reinvite` を登録の導線に含めるのは `TASK-770` の導線 3 種（招待・復旧・再招待）に沿った扱いで、
+//! `UISF-28` の読み（登録の入口は招待だけ）は未決である。両者の食い違いは #6234 で追跡し、
+//! 人が spec に読みを記録する。この型の分け方は、どちらの読みになっても取り違えにくくするためのもので、
+//! 食い違いを解いたものではない。
 //!
 //! | 導線 | 本人を作るか | 根拠 |
 //! | --- | --- | --- |
@@ -90,15 +127,16 @@
 //! | `RegistrationEntry::Recovery` | 作らない（既存の本人） | `LIFE-29`・`IRUI-15` |
 //! | `RegistrationEntry::Reinvite` | 作らない（既存の本人） | `IRUI-19`・`LIFE-41`・`LIFE-20` |
 //!
+//! この判定の型の中で本人を作るのは `CreateIdentity` だけで、bootstrap・JIT は一覧の外。
 //! 導線の一覧の外（列挙子に足さない。区分は人が決める。#5789・#5790）:
 //!
 //! - bootstrap による最初の管理者の登録（`LIFE-1`・`LIFE-5`。`IRUI-6` の前提との関係）
 //! - 外部ログインで作られた本人の最初の passkey の登録（`IDLK-12`・`IDLK-13`・`IDLK-22`・`IDLK-23`・`PKEY-42`）
 //! - ログイン済みの本人の passkey の追加（`PKEY-3`。追加のモードで、新しい登録の導線ではないという読み）
 //!
-//! spec の食い違い（解決しない。要対応）: `UISF-28` の「外部 IdP による登録の導線は 0 件」と
-//! `IDLK-12`・`IDLK-13`・`LIFE-5`・`LIFE-20` の追記、および `UISF-3`・`UISF-28` の「入口は招待だけ」と
-//! `TASK-770` の「招待・復旧・再招待」。ステータス: `UISF-3`・`UISF-27`・`UISF-28` は検討中で、
+//! spec の食い違い（解決しない。要対応。人が決める）: `UISF-28` の外部 IdP の導線についての期待と
+//! `IDLK-12`・`IDLK-13`・`LIFE-5`・`LIFE-20` の追記、および `UISF-3`・`UISF-28` の読み（入口は招待だけ）と
+//! `TASK-770` の導線 3 種（後者は #6234 で追跡。`UISF-28` の読みは未決）。ステータス: `UISF-3`・`UISF-27`・`UISF-28` は検討中で、
 //! 満たしたとも確定とも書かない（`ACPT-7`）。
 //!
 //! 後続の sub-issue: 導線の列挙と走査（#5790）、負の試験（#5791）、
@@ -184,8 +222,9 @@ impl ScreenAccessRule {
     /// 確定の範囲の外。
     ///
     /// `UISF-3` との関係（この段の範囲）: 返す値は `Render` と `RedirectToLogin` だけで、
-    /// 登録の入口へ送る結果を持たない。登録の導線の規則は [`RegistrationEntryRule`]（#5789）、
-    /// 他の導線が 0 件であることの列挙と走査は #5790、画面での確認は Hub の `ASCR-65` に残る。
+    /// 登録の入口へ送る結果を持たない。`UISF-3` に関わる導線の判定は
+    /// [`RegistrationEntryRule`] にある（満たしたとは書かない。#6234）。
+    /// 他の導線が 0 件であることの列挙と走査は #5790 で作る（まだ無い）、画面での確認は Hub の `ASCR-65` に残る。
     /// `UISF-3` は検討中である。
     #[must_use]
     pub const fn decide(self, state: SessionState) -> AccessDecision {
@@ -265,7 +304,10 @@ const _: () = assert!(matches!(
     ScreenAccessRule::RequiresSession
 ));
 
-/// 登録（passkey の新規登録）を始めてよい導線の種類（`UISF-3`・`UISF-28`。#5789。名前は仮称）。
+/// 登録（passkey の新規登録）を始めてよい導線の種類（`TASK-770`。`UISF-3`・`UISF-28` を参照。#5789。名前は仮称）。
+///
+/// `Recovery`・`Reinvite` を含むのは `TASK-770` の導線 3 種に沿った扱いで、`UISF-28` の
+/// 読みは未決（#6234。人が spec に記録する）。値はどの出所からでも作れる（公開の `Copy` な unit 列挙子）。
 ///
 /// 種類だけを持ち、招待の値・再招待の値・復旧コードは持たない（`SECR-23`）。
 /// 画面の描画・遷移は組込み先（Hub の `ASCR`）で、本体は判定の意味だけを返す（`LIB-3`）。
@@ -285,37 +327,134 @@ impl RegistrationEntry {
     pub const ALL: [Self; 3] = [Self::Invitation, Self::Recovery, Self::Reinvite];
 }
 
-/// 登録の導線の規則（`UISF-27`・`UISF-28`。#5789。名前は仮称）。
+/// 既存の本人に結び付き、本人を作らない導線の種類（名前は仮称・〔提案〕。2026-11-30 の利用者の決定〔spec に記録なし〕）。
 ///
-/// 導線は [`RegistrationEntry`] の 3 種類だけで、導線を示せない出所は拒否する（fail-closed）。
+/// `Recovery`・`Reinvite` の 2 つだけで、本人を作る `Invitation` を入れられない。
+/// 根拠は `LIFE-29`・`IRUI-15`（復旧）、`IRUI-19`・`LIFE-41`（再招待）。
+/// [`RegistrationEntryDecision::BindToExistingIdentity`] の中身として使い、組込み先が
+/// 復旧・再招待の判定を本人を作る流れと取り違えにくくする（型が保証するのは、この列挙に
+/// `Invitation` が無いことまで。組込み先の `match` の中身は型では縛れない）。
+///
+/// `Invitation` は型に無いので、次は通らない。
+///
+/// ```compile_fail,E0599
+/// use fandhe_auth_core::screen_access::ExistingIdentityEntry;
+/// let _ = ExistingIdentityEntry::Invitation;
+/// ```
+///
+/// 陽性対照（上と同じ形で、`Recovery` なら通る）:
+///
+/// ```
+/// use fandhe_auth_core::screen_access::ExistingIdentityEntry;
+/// let _ = ExistingIdentityEntry::Recovery;
+/// ```
+///
+/// 種類だけを持ち、復旧コード・再招待の値は持たない（`SECR-23`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ExistingIdentityEntry {
+    /// 復旧セッションでの新しい passkey の登録（`LIFE-29`・`IRUI-15`）。復旧セッションで許す操作は `LIFE-29`。
+    ///
+    /// 復旧の完了は passkey を足さず、旧い passkey を新しい 1 件に置き換える（`LIFE-31`）。失効の対象は
+    /// `LIFE-32` の期待のとおり、復旧の完了の操作は `AUDB-54`（検討中）のとおり（`LIFE-30`）。
+    /// この判定は振る舞いを持たない。実行は組込み先のストレージ実装で、契約テストの合格が条件（`LIFE-30` の追記）。
+    Recovery,
+    /// 再招待の受け取り。運用コマンドの再招待を含む（`IRUI-19`・`LIFE-41`・`LIFE-20`）。
+    ///
+    /// 再招待は passkey を足すのではなく、旧い passkey を新しい 1 件に置き換える（`LIFE-41`・`IRUI-19`）。
+    /// 失効の対象は `LIFE-32` の期待のとおり。完了後の扱いは `LIFE-60`。
+    /// この判定は振る舞いを持たず、置き換え・失効の実行は別に要る。
+    Reinvite,
+}
+
+/// 登録の導線の規則（名前は仮称。#5789。参照: `UISF-27`・`UISF-28`。満たしたとは書かない）。
+///
+/// 導線は [`RegistrationEntry`] の 3 種類だけで、導線を示せない出所（`None`）は拒否する。
+/// 型は出所を制約しないため、出所を `None` に写す実行は組込み先にある（spec に Hub の担当の ID は無い。担当を spec に足すかは人が決める）。
+/// 本体の側にあるのは、`None` を `Refuse` にすることと、#5790 で作る導線の列挙と走査、
+/// 承認画面に登録の操作を持たせない走査（`TASK-174`・#3841）である（`UISF-27`）。
 /// 判定を外す feature・`cfg`・環境変数は作らない（`DPOL-28`・`DPOL-30`）。
+///
+/// 状態を持たない名前空間の型で、列挙子・欄の追加を見込まないため `#[non_exhaustive]` は付けない
+/// 〔提案〕。理由は `LIB-22` に従いここに置く。変えるなら人が決める。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RegistrationEntryRule;
 
 impl RegistrationEntryRule {
-    /// 出所が導線なら [`RegistrationEntryDecision::Proceed`]、導線が無い（`None`）なら
+    /// 出所が導線なら導線ごとの判定を、導線が無い（`None`）なら
     /// [`RegistrationEntryDecision::Refuse`] を返す。
     ///
+    /// - `Some(Invitation)`: [`RegistrationEntryDecision::CreateIdentity`]
+    /// - `Some(Recovery)`・`Some(Reinvite)`: [`RegistrationEntryDecision::BindToExistingIdentity`]
+    ///
     /// ログイン画面・承認画面・ホーム・外部 IdP・password・メールのリンクなど導線を示さない出所は、
-    /// 呼び出し側（#5790）が `None` に写す想定である。時刻・乱数・I/O を読まない（`DPOL-1`）。
+    /// 呼び出し側（組込み先）が `None` に写す想定である。この関数は出所が承認画面でないことを
+    /// 確かめない。時刻・乱数・I/O を読まない（`DPOL-1`）。
     #[must_use]
     pub const fn decide(entry: Option<RegistrationEntry>) -> RegistrationEntryDecision {
         match entry {
-            Some(e) => RegistrationEntryDecision::Proceed(e),
+            Some(RegistrationEntry::Invitation) => RegistrationEntryDecision::CreateIdentity,
+            Some(RegistrationEntry::Recovery) => {
+                RegistrationEntryDecision::BindToExistingIdentity(ExistingIdentityEntry::Recovery)
+            }
+            Some(RegistrationEntry::Reinvite) => {
+                RegistrationEntryDecision::BindToExistingIdentity(ExistingIdentityEntry::Reinvite)
+            }
+            // wildcard の腕は書かず、導線の追加は compile error で気づく（本人を作る側へ黙って倒さない）。
             None => RegistrationEntryDecision::Refuse,
         }
     }
 }
 
-/// 登録の導線の判定の意味。状態コード・経路・文言は持たない（Hub の `ASCR`）。
+/// 登録の導線の判定の意味（名前は仮称・〔提案〕）。状態コード・経路・文言は持たない（Hub の `ASCR`）。
+///
+/// 「本人を作る」と「既存の本人に結び付き本人を作らない」を別の列挙子にし、組込み先が取り違えにくくする
+/// （2026-11-30 の利用者の決定〔spec に記録なし〕）。この判定の型の中で本人を作るのは [`RegistrationEntryDecision::CreateIdentity`] だけで、
+/// 根拠は `LIFE-5`。既存の本人に結び付く経路の根拠は `LIFE-29`・`IRUI-15`・`IRUI-19`・`LIFE-41`。
+///
+/// 組込み先への要求〔提案〕: 知らない列挙子は [`RegistrationEntryDecision::Refuse`] と同じに扱う
+/// （fail-closed。この型は `#[non_exhaustive]`）。`BindToExistingIdentity` の中の知らない
+/// [`ExistingIdentityEntry`]（同じく `#[non_exhaustive]`）も `Refuse` と同じに扱う。
+/// どの腕も、招待の値の有無・形・使用済み・期限（`LIFE-4`・`UISF-31`）、復旧セッションの有効性
+/// （`LIFE-29`）、再招待の値（`LIFE-42`）の検査を含まない。導線の条件だけの結果である。
+///
+/// 型で表すのは、`Invitation` が既存の本人に結び付く判定にならない側だけである（`BindToExistingIdentity`
+/// に `RegistrationEntry` は入らない）。`decide` が `Recovery`・`Reinvite` に `CreateIdentity` を返さないことは、
+/// `decide` の対応付けと試験が保証する範囲で（保証はこれに絞る）、組込み先の `match`・`CreateIdentity` の直接の構築・
+/// `BindToExistingIdentity(ExistingIdentityEntry::…)` の直接の構築・`decide(Some(Invitation))` の呼び出し元は型では縛れない。
+///
+/// ```compile_fail,E0308
+/// use fandhe_auth_core::screen_access::{RegistrationEntry, RegistrationEntryDecision};
+/// let _ = RegistrationEntryDecision::BindToExistingIdentity(RegistrationEntry::Invitation);
+/// ```
+///
+/// 陽性対照（上と同じ形で、`ExistingIdentityEntry` なら通る）:
+///
+/// ```
+/// use fandhe_auth_core::screen_access::{ExistingIdentityEntry, RegistrationEntryDecision};
+/// let _ = RegistrationEntryDecision::BindToExistingIdentity(ExistingIdentityEntry::Recovery);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RegistrationEntryDecision {
-    /// 導線の条件だけを満たした。
+    /// 新しい本人を作る流れに進む。`decide` が返すのは `Some(Invitation)` のときだけ
+    /// （`LIFE-5`・`LIFE-10`・`IRUI-6`）。
     ///
-    /// 招待の値の有無・形・使用済み・期限（`LIFE-4`・`UISF-31`）、復旧セッションの有効性
-    /// （`LIFE-29`）、再招待の値（`LIFE-42`）の検査は含まない。
-    Proceed(RegistrationEntry),
+    /// 招待の値の有無・形・使用済み・期限の検査（`LIFE-4`・`UISF-31`）は含まない。
+    /// 本人を作るのは、その検査の後だけである。
+    CreateIdentity,
+    /// 既存の本人に結び付く流れに進む（`RegistrationEntry::Recovery`・`Reinvite`。
+    /// `LIFE-29`・`IRUI-15`・`IRUI-19`・`LIFE-41`）。本人は作らない。
+    ///
+    /// 復旧セッションの有効性（`LIFE-29`）と再招待の値（`LIFE-42`）の検査は含まない。
+    /// 既存の本人に結び付けるのは、その検査の後だけである。
+    ///
+    /// 旧い passkey の置き換えは、復旧が `LIFE-31`、再招待が `LIFE-41`・`IRUI-19`。失効の対象は
+    /// `LIFE-32` の期待のとおり。復旧の完了は契約の 1 つの操作（`AUDB-54`。検討中）で、
+    /// 復旧セッションで許す操作は `LIFE-29`、再招待の完了後の扱いは `LIFE-60`。この判定は振る舞いを持たない。
+    /// 復旧の実行は組込み先のストレージ実装で、契約テストの合格が条件（`LIFE-30` の追記）。
+    /// 組込み先が passkey の追加だけで済ませないこと。
+    BindToExistingIdentity(ExistingIdentityEntry),
     /// 登録に進めない。入力欄を出さない表示にする（実行は Hub）。
     Refuse,
 }
@@ -428,7 +567,7 @@ mod tests {
     // 列挙子の追加のガード（UISF-3 を満たした根拠ではない）。AccessDecision に列挙子を足すと、
     // この match が（同じ crate 内では wildcard なしで網羅を強いられ）コンパイルできなくなり、
     // 足した者に UISF-3（登録の入口へ送る結果を持たない）の見直しを促す。
-    // UISF-3 本体は RegistrationEntryRule（#5789）・#5790 と Hub の ASCR-65 に残る。
+    // UISF-3 に関わる判定は RegistrationEntryRule（#5789）・#5790 と Hub の ASCR-65 に残る。
     #[test]
     fn access_decision_variants_are_reviewed_when_added() {
         for rule in ALL_RULES {
@@ -528,32 +667,71 @@ mod tests {
         }
     }
 
-    // UISF-28: 導線は 3 種類だけで、ALL は重複なく網羅する。
+    // TASK-770: 導線は 3 種類で、ALL は重複なく網羅する（UISF-28 を満たした根拠ではない）。
     #[test]
-    fn uisf_28_registration_entries_are_exactly_three() {
+    fn task_770_registration_entries_are_exactly_three() {
         assert_eq!(RegistrationEntry::ALL.len(), 3);
         for (i, e) in RegistrationEntry::ALL.iter().enumerate() {
             assert_eq!(entry_index(*e), i, "{e:?}");
         }
     }
 
-    // UISF-27・UISF-28: 導線を示せない出所は拒否する（fail-closed）。
+    // 参照: UISF-27・UISF-28（満たした根拠ではない）。導線を示せない出所は拒否する（fail-closed）。
     #[test]
-    fn uisf_28_no_entry_is_refused() {
+    fn no_entry_is_refused() {
         assert_eq!(
             RegistrationEntryRule::decide(None),
             RegistrationEntryDecision::Refuse
         );
     }
 
-    // UISF-28: 3 種類のどれも、受けた導線のまま Proceed になる。
+    // TASK-770・LIFE-5: 招待だけが本人を作る判定になる（UISF-28 を満たした根拠ではない）。
     #[test]
-    fn uisf_28_each_entry_proceeds_with_itself() {
+    fn invitation_creates_identity() {
+        assert_eq!(
+            RegistrationEntryRule::decide(Some(RegistrationEntry::Invitation)),
+            RegistrationEntryDecision::CreateIdentity
+        );
+    }
+
+    // TASK-770・LIFE-29・IRUI-15: 復旧は既存の本人に結び付く判定で、本人を作る判定にならない。
+    #[test]
+    fn recovery_binds_to_existing_identity() {
+        let d = RegistrationEntryRule::decide(Some(RegistrationEntry::Recovery));
+        assert_eq!(
+            d,
+            RegistrationEntryDecision::BindToExistingIdentity(ExistingIdentityEntry::Recovery)
+        );
+        assert_ne!(d, RegistrationEntryDecision::CreateIdentity);
+    }
+
+    // TASK-770・IRUI-19・LIFE-41: 再招待は既存の本人に結び付く判定で、本人を作る判定にならない。
+    #[test]
+    fn reinvite_binds_to_existing_identity() {
+        let d = RegistrationEntryRule::decide(Some(RegistrationEntry::Reinvite));
+        assert_eq!(
+            d,
+            RegistrationEntryDecision::BindToExistingIdentity(ExistingIdentityEntry::Reinvite)
+        );
+        assert_ne!(d, RegistrationEntryDecision::CreateIdentity);
+    }
+
+    // 本人を作る判定になる導線は Invitation の 1 つだけで、Invitation は既存の本人に結び付く判定にならない。
+    #[test]
+    fn only_invitation_creates_and_invitation_never_binds_to_existing() {
         for e in RegistrationEntry::ALL {
+            let d = RegistrationEntryRule::decide(Some(e));
             assert_eq!(
-                RegistrationEntryRule::decide(Some(e)),
-                RegistrationEntryDecision::Proceed(e)
+                d == RegistrationEntryDecision::CreateIdentity,
+                e == RegistrationEntry::Invitation,
+                "{e:?}"
             );
+            assert_eq!(
+                matches!(d, RegistrationEntryDecision::BindToExistingIdentity(_)),
+                e != RegistrationEntry::Invitation,
+                "{e:?}"
+            );
+            assert_ne!(d, RegistrationEntryDecision::Refuse, "{e:?}");
         }
     }
 
@@ -562,10 +740,9 @@ mod tests {
     fn registration_entry_variants_are_reviewed_when_added() {
         for e in RegistrationEntry::ALL {
             match RegistrationEntryRule::decide(Some(e)) {
-                RegistrationEntryDecision::Proceed(
-                    RegistrationEntry::Invitation
-                    | RegistrationEntry::Recovery
-                    | RegistrationEntry::Reinvite,
+                RegistrationEntryDecision::CreateIdentity
+                | RegistrationEntryDecision::BindToExistingIdentity(
+                    ExistingIdentityEntry::Recovery | ExistingIdentityEntry::Reinvite,
                 )
                 | RegistrationEntryDecision::Refuse => {}
             }
@@ -600,6 +777,27 @@ mod tests {
                 })
             });
             assert!(has_id, "no spec id: {line}");
+            // 「本人を作るか」の列を decide の結果と照合する（作る／作らない以外は失敗）。
+            let entry = RegistrationEntry::ALL
+                .into_iter()
+                .find(|e| format!("{e:?}") == name)
+                .expect("checked above");
+            let want = match cols[1] {
+                "作る" => RegistrationEntryDecision::CreateIdentity,
+                c if c.starts_with("作らない") => {
+                    RegistrationEntryDecision::BindToExistingIdentity(match entry {
+                        RegistrationEntry::Recovery => ExistingIdentityEntry::Recovery,
+                        RegistrationEntry::Reinvite => ExistingIdentityEntry::Reinvite,
+                        _ => panic!("doc says no identity created but entry is {name}"),
+                    })
+                }
+                c => panic!("unknown creates-identity column {c:?}: {line}"),
+            };
+            assert_eq!(
+                RegistrationEntryRule::decide(Some(entry)),
+                want,
+                "doc table disagrees with decide: {line}"
+            );
         }
         assert_eq!(names.len(), RegistrationEntry::ALL.len());
     }
