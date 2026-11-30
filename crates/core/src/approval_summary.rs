@@ -450,7 +450,7 @@ impl StartedAt {
 // TODO(#2148・#6235): 公開の口は、(1) client_id の検査（#2148。範囲の決定は #6235。決まるまでは広い読み）を通った値だけを受ける口、
 // (2) 名前の出所の決定（#6235）、(3) 登録の型（TASK-296・#418）が揃うまで開けない。
 // 揃ったらその口を足し、試験用の口は置き換える。
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RegisteredClient {
     name: String,
     id: String,
@@ -471,6 +471,25 @@ impl RegisteredClient {
     /// クライアントの ID（エスケープ前。同上）。
     pub fn id(&self) -> &str {
         &self.id
+    }
+}
+
+/// UISF-24 の要約のクライアント。`Debug` の扱いは #6235 の利用者の決定（2026-11-30）。
+///
+/// 名前の検査（長さ・文字種）が未定なので、決まるまで名前は出さず固定の印にする。名前の値・長さ・
+/// ハッシュ・一部は出さない。ID は `str` の `Debug`（`{:?}`）で出すので、改行などはエスケープされる。
+/// 外側の型（`ApprovalSummary`・`SummaryValue`）の `derive(Debug)` もこの実装を通るので、`Debug` の
+/// 経路では名前は出ない。`name()`・`ApprovalSummary::client_name()` は生の値を返すため、ログに
+/// 出すかは呼び出し側が決める。
+///
+/// 補足（推測）: 検査が無いと、改行などの制御文字でログを偽造される恐れがある。
+// TODO(#6243): 表示名の検査の値が決まったら、この固定の印を戻すかを決め直す（決定は #6235）。
+impl std::fmt::Debug for RegisteredClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RegisteredClient")
+            .field("name", &format_args!("<name redacted>"))
+            .field("id", &self.id)
+            .finish()
     }
 }
 
@@ -627,6 +646,54 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
     use std::net::Ipv4Addr;
+
+    #[test]
+    fn client_debug_hides_name_and_shows_id() {
+        // UISF-24 の要約のクライアント。固定の印は #6235 の決定。出力全体を完全一致で比べる。
+        let name = "SECRET-NAME-xyz";
+        let c = RegisteredClient::from_registration(name.to_string(), "client-id-1".to_string());
+        let expected = r#"RegisteredClient { name: <name redacted>, id: "client-id-1" }"#;
+        assert_eq!(format!("{c:?}"), expected);
+        assert_eq!(
+            format!("{c:#?}"),
+            "RegisteredClient {\n    name: <name redacted>,\n    id: \"client-id-1\",\n}"
+        );
+        let s = ApprovalSummary::new(
+            c.clone(),
+            RecordedScopes::from_recorded_request(vec![]),
+            DeclaredEnvironment::from_unverified_declaration(String::new()),
+            StartedAt::from_unix_millis_utc(0),
+            StartSource::from_observed_peer(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+        );
+        // 外側の型の出力は、RegisteredClient の期待の文字列をそのまま含む。
+        let flat = format!("{s:?}");
+        assert!(flat.contains(expected));
+        assert!(!flat.contains(name));
+        assert_eq!(
+            format!("{:?}", s.value(SummaryItem::Client)),
+            format!("Client({expected})")
+        );
+        let pretty = format!("{s:#?}");
+        assert!(pretty.contains(
+            "client: RegisteredClient {\n        name: <name redacted>,\n        id: \"client-id-1\",\n    },"
+        ));
+        assert!(!pretty.contains(name));
+    }
+
+    #[test]
+    fn client_debug_escapes_control_chars_in_id() {
+        // ID の改行・CR・双方向制御（U+202E）・ゼロ幅（U+200B）は生の文字で出ない。
+        let c = RegisteredClient::from_registration(
+            "n".to_string(),
+            "i\nd\r\u{202E}\u{200B}".to_string(),
+        );
+        let out = format!("{c:?}");
+        for ch in ['\n', '\r', '\u{202E}', '\u{200B}'] {
+            assert!(!out.contains(ch), "raw {ch:?} in output");
+        }
+        // エスケープした形で出る。
+        assert!(out.contains(r"i\nd\r\u{202e}\u{200b}"), "{out}");
+    }
 
     #[test]
     fn items_are_five_and_distinct() {

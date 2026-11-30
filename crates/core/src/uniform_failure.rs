@@ -22,17 +22,40 @@
 //! 情報を運ばない（`UISF-26`）。画面（場面）の軸を鍵に持たせるか、`UISF-33` の上限後の表示を
 //! 同じ型に含めるかは〔提案〕・未決で、#5813〜#5816 で人が決める。
 //!
-//! ログインと再認証: [`LoginFailureReason`] と [`LoginFailureReason::fold`] を置いた（#5813）。理由は内部（監査の記録）だけのもので、
+//! ログインと再認証: `LoginFailureReason` と `LoginFailureReason::fold` を置いた（#5813）。理由は内部（監査の記録）だけのもので、
 //! 表示には理由を捨てる `fold()` の結果だけを使う。理由を受け取って [`UniformFailure`] を作る道は `fold` だけで、逆向きと暗黙の変換は無い
-//! （`UniformFailure::new()` は公開で引数を取らず、理由を運ばない。`UISF-4`・`UISF-29`）。理由で表示を分けないことは型では防げず（列挙子は公開で、`match` で分岐できる）、
-//! 文言の走査（#5817）・画面の試験（#5819）・結線（#5820）で確かめる。型名・置き場・公開範囲（狭めるかを含む）は〔提案〕で、人が決める。
+//! （`UniformFailure::new()` は公開で引数を取らず、理由を運ばない。`UISF-4`・`UISF-29`）。
+//! 「逆向きと暗黙の変換は無い」は、crate の外からは確かめられなくなったため、crate の中の試験（`tests` の `assert_not_impl!`）で確かめる範囲に限る。
+//!
+//! `LoginFailureReason` は crate の外に出さない（`pub(crate)`）。2026-11-30 の利用者の決定（#6236。spec に記録は無い）で、
+//! 検証の関数ができるまでの措置である。組込み先が `match` で理由ごとに表示を分ける道を閉じ、`UISF-4` を型の側から強める。
+//! 公開の作り方をどこまで残すかは、検証の関数を作るとき（`TASK-773` の続き）に人が決める。
+//! TODO(#6236): 検証の関数ができたら、`LoginFailureReason` の公開の範囲（列挙子・`audit_label`・`fold`）を決め直す。
+//! 公開に戻すときは、消した doctest（`Debug` の固定・`audit_label`・`From`/`Display`/`FromStr`/`Default` が無いことの `compile_fail`・陽性対照）を戻す。
+//! 型名・置き場も〔提案〕で、人が決める。理由で表示を分けないことの確かめは、文言の走査（#5817）・画面の試験（#5819）・結線（#5820）。
+//!
+//! 外から名指しできないことは次で確かめる（E0603 を期待する。照合は nightly の rustdoc だけ）。`compile_fail` は別の誤りでも合格になるため、
+//! 同じ形で公開の `UniformFailure` を名指しする合格の例を先に置く（陽性対照）。
+//! stable の rustdoc は `compile_fail,E0603` の誤りコードを照合しない（存在しない名前でも合格になることを確かめた）ため、
+//! 誤りコードには頼らない。名前の変更・移動の検出は `tests` の `uisf_4_login_reason_is_nameable_inside_crate`（crate の中で名指しする）が受け持つ（doctest の綴りの追随は人の確認）。
+//!
+//! ```
+//! // 陽性対照: 以下の compile_fail と同じ形で、公開の型なら名指しできる
+//! use fandhe_auth_core::uniform_failure::UniformFailure;
+//! let _ = UniformFailure::new();
+//! ```
+//!
+//! ```compile_fail,E0603
+//! // UISF-4・#6236: LoginFailureReason は crate の外に出ていない
+//! use fandhe_auth_core::uniform_failure::LoginFailureReason;
+//! ```
 //!
 //! 集合に入れないもの（#5813 の対象外）:
 //! - 再認証の画面で別の本人の passkey を使った場合（`LGUI-10`・`SESS-15`）。別の案内を求める原文のため、`fold()` で畳まない。
 //! - 上限に達したときの表示（`LGUI-12`・`THRT-1`・`THRT-3`）。同じ型に含めるかは未決（`UISF-33` と一緒に人が決める）。
 //! - fail-closed の間の表示（`AVLB-22`・`UISF-1`）。
 //!
-//! 監査の記録との関係: [`LoginFailureReason::audit_label`] で `PKEY-36` の監査の記録に渡す口を置いた。
+//! 監査の記録との関係: `LoginFailureReason::audit_label` で `PKEY-36` の監査の記録に渡す口を置いた。
 //! `AuthEvent` との関係は未決（#6236）で、ここでは `AuthEvent` を作らない。名前・値・渡し方・公開の範囲も #6236 で決める。
 //!
 //! 後続: 招待・デバイス・復旧・再招待への適用は #5814〜#5816、文言の走査は #5817、
@@ -119,65 +142,23 @@ impl UniformFailure {
 /// この型が理由を文字列として出す口は [`LoginFailureReason::audit_label`] だけで、`Debug`・`Display` の暗黙の経路では出ない
 /// （漏れるには明示の呼び出しが要る）。
 /// `Display`・`FromStr`・`Default`・`From` は実装しない。理由を表示の文言に直結させず、
-/// 理由を受け取って [`UniformFailure`] を作る道を `fold` だけに保つため。ただし列挙子と `Eq`・`Hash` は公開なので、
-/// `match` で理由ごとに表示を分けることは型では防げない。それは #5817・#5819・#5820 で確かめる。
+/// 理由を受け取って [`UniformFailure`] を作る道を `fold` だけに保つため。
 ///
-/// ```
-/// // 陽性対照: 以下の compile_fail と同じパスが解決できる
-/// use fandhe_auth_core::uniform_failure::{LoginFailureReason, UniformFailure};
-/// let _ = LoginFailureReason::UnknownHandle.fold().message_key();
-/// let _ = UniformFailure::new();
-/// ```
-///
-/// ```compile_fail
-/// // UISF-4: 理由から UniformFailure への From が無い（理由から作る道は fold だけ）
-/// use fandhe_auth_core::uniform_failure::{LoginFailureReason, UniformFailure};
-/// let _ = UniformFailure::from(LoginFailureReason::UnknownHandle);
-/// ```
-///
-/// ```compile_fail
-/// // UISF-4: UniformFailure から理由へ戻せない
-/// use fandhe_auth_core::uniform_failure::{LoginFailureReason, UniformFailure};
-/// let _: LoginFailureReason = UniformFailure::new().into();
-/// ```
-///
-/// ```compile_fail
-/// // UISF-4: 理由を保つ向きの From が無い
-/// use fandhe_auth_core::uniform_failure::{LoginFailureReason, UniformFailure};
-/// let _ = LoginFailureReason::from(UniformFailure::new());
-/// ```
-///
-/// ```compile_fail
-/// // UISF-4: 鍵から理由へ戻せない
-/// use fandhe_auth_core::uniform_failure::{LoginFailureReason, UniformFailure};
-/// let _ = LoginFailureReason::from(UniformFailure::new().message_key());
-/// ```
-///
-/// ```compile_fail
-/// // UISF-4: 理由を文言に直結させないため Display が無い
-/// use fandhe_auth_core::uniform_failure::LoginFailureReason;
-/// let _ = format!("{}", LoginFailureReason::UnknownHandle);
-/// ```
-///
-/// ```
-/// // THRT-25・SECR-11: Debug は列挙子名を出さない固定の文字列（陽性の例）
-/// use fandhe_auth_core::uniform_failure::LoginFailureReason;
-/// assert_eq!(format!("{:?}", LoginFailureReason::UnknownHandle), "LoginFailureReason");
-/// assert_eq!(format!("{:#?}", LoginFailureReason::AssertionInvalid), "LoginFailureReason");
-/// ```
-///
-/// ```compile_fail
-/// // UISF-4: 文字列から作れない
-/// let _ = "x".parse::<fandhe_auth_core::uniform_failure::LoginFailureReason>();
-/// ```
-///
-/// ```compile_fail
-/// // UISF-4: 既定の理由を持たない
-/// let _ = fandhe_auth_core::uniform_failure::LoginFailureReason::default();
-/// ```
+/// crate の外に出さない（`pub(crate)`。`UISF-4`。2026-11-30 の利用者の決定、#6236）。検証の関数ができるまでの措置で、
+/// 組込み先は理由を `match` で分けられない。公開の作り方をどこまで残すかは `TASK-773` の続きで決める。
+/// 上の性質（`From`・`Display` などが無いこと）は crate の外からは確かめられなくなったため、`tests` で確かめる範囲に限る
+/// （`Debug` の固定・畳みの 1 種類・欄を持たないこと・変換の trait の実装が無いこと〔`assert_not_impl!`〕）。実装の無さは `compile_fail` の doctest では確かめられない。
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "kept crate-private until the verification function exists (TASK-773 follow-up, #6236); no code constructs the variants yet"
+    )
+)]
+// `#[non_exhaustive]` は crate の中では効かない。公開に戻すときのために残す（#6236）。
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum LoginFailureReason {
+pub(crate) enum LoginFailureReason {
     /// 未登録のハンドル（`THRT-25`・`THRT-27`）。再認証の画面では起きないというのは書き手の読み（`LGUI-6`・`SESS-15`）。
     UnknownHandle,
     /// 登録済みのハンドルで passkey の操作を取り消した（`UISF-4`）。
@@ -188,6 +169,14 @@ pub enum LoginFailureReason {
     AssertionInvalid,
 }
 
+// TODO(#6236): 検証の関数（TASK-773 の続き）ができたら公開の範囲を決め、`expect(dead_code)` を外す。
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "kept crate-private until the verification function exists (TASK-773 follow-up, #6236); nothing calls these methods yet"
+    )
+)]
 impl LoginFailureReason {
     /// 監査の記録に残す理由のラベルを返す（`PKEY-36`）。
     ///
@@ -197,12 +186,7 @@ impl LoginFailureReason {
     /// 返す文字列は列挙子ごとの固定の英字で、値・ハンドル・誤りの文字列を含まない。
     /// 名前（`audit_label`）とラベルの値、文字列で返す形は書き手の案で、暫定。人が判定する（#6236）。
     /// `AuthEvent` へ列挙子で渡すか文字列で渡すかは未決（`HOST-10`。#6236）。
-    ///
-    /// ```
-    /// use fandhe_auth_core::uniform_failure::LoginFailureReason;
-    /// assert_eq!(LoginFailureReason::UnknownHandle.audit_label(), "unknown_handle");
-    /// ```
-    pub const fn audit_label(&self) -> &'static str {
+    pub(crate) const fn audit_label(&self) -> &'static str {
         match self {
             Self::UnknownHandle => "unknown_handle",
             Self::PasskeyCancelled => "passkey_cancelled",
@@ -214,7 +198,7 @@ impl LoginFailureReason {
     /// 理由を捨てて一様な失敗に畳む。理由を受け取って [`UniformFailure`] を作る道はこれだけで、逆向きの道は無い
     /// （引数を取らない `UniformFailure::new()` は別。`UISF-4`）。
     /// 列挙子を足したら、ここを見直さないとコンパイルが通らない（wildcard を使わない）。
-    pub const fn fold(self) -> UniformFailure {
+    pub(crate) const fn fold(self) -> UniformFailure {
         match self {
             Self::UnknownHandle
             | Self::PasskeyCancelled
@@ -344,7 +328,7 @@ mod tests {
             LoginFailureReason::PasskeyCancelled => 1,
             LoginFailureReason::CeremonyStateInvalid => 2,
             LoginFailureReason::AssertionInvalid => 3,
-            // non_exhaustive のため crate の外では要るが、crate 内では網羅になる。
+            // `#[non_exhaustive]` は crate の中では効かず、ここの match は網羅になる（wildcard は要らない）。
         }
     }
 
@@ -556,5 +540,50 @@ mod tests {
             LoginFailureReason::AssertionInvalid.audit_label(),
             "assertion_invalid"
         );
+    }
+
+    // 「型 T に trait の実装が無い」をコンパイル時に確かめる（static_assertions の assert_not_impl_any! と同じ曖昧性の手法）。
+    // 実装があると `AmbiguousIfImpl<_>` の候補が 2 つになり推論できず、コンパイルが落ちる。依存は足さない。
+    // 陽性対照: 境界を実装のある trait（`Debug` など）に替えるとコンパイルが落ちる（scratch で確かめた）。
+    macro_rules! assert_not_impl {
+        ($t:ty: $($bound:tt)+) => {
+            const _: fn() = || {
+                trait AmbiguousIfImpl<A> {
+                    fn some_item() {}
+                }
+                impl<T: ?Sized> AmbiguousIfImpl<()> for T {}
+                impl<T: ?Sized + $($bound)+> AmbiguousIfImpl<u8> for T {}
+                let _ = <$t as AmbiguousIfImpl<_>>::some_item;
+            };
+        };
+    }
+
+    // UISF-4: 理由から UniformFailure を作る道は fold だけ（From が無い）。
+    assert_not_impl!(UniformFailure: From<LoginFailureReason>);
+    // UISF-4: UniformFailure から理由へ戻せない（From が無い）。
+    assert_not_impl!(LoginFailureReason: From<UniformFailure>);
+    // Into の境界は blanket の From を経た実装も、直接の impl Into も含む。
+    assert_not_impl!(UniformFailure: Into<LoginFailureReason>);
+    assert_not_impl!(FailureMessageKey: Into<LoginFailureReason>);
+    // UISF-4: 鍵から理由へ戻せない。
+    assert_not_impl!(LoginFailureReason: From<FailureMessageKey>);
+    // UISF-4: 理由を文言に直結させない（Display が無い）。
+    assert_not_impl!(LoginFailureReason: core::fmt::Display);
+    // UISF-4: 文字列から作れない（FromStr が無い）。
+    assert_not_impl!(LoginFailureReason: core::str::FromStr);
+    // UISF-4: 既定の理由を持たない（Default が無い）。
+    assert_not_impl!(LoginFailureReason: Default);
+    // 公開の型側の同じ性質（公開の doctest の compile_fail と二重に守る）。
+    assert_not_impl!(UniformFailure: core::fmt::Display);
+    assert_not_impl!(FailureMessageKey: core::fmt::Display);
+    assert_not_impl!(FailureMessageKey: Default);
+
+    // UISF-4・#6236: crate の中では型名を名指しできる。外から使えない側は module doc の compile_fail が受け持ち、
+    // stable の rustdoc は誤りコードを照合しないため、名前の変更・移動は本試験で検出する（doctest の綴りの追随は人の確認）。
+    #[test]
+    fn uisf_4_login_reason_is_nameable_inside_crate() {
+        let r: crate::uniform_failure::LoginFailureReason =
+            crate::uniform_failure::LoginFailureReason::UnknownHandle;
+        assert_eq!(r.fold(), UniformFailure::new());
     }
 }
