@@ -601,7 +601,7 @@ cc_expect "a check job without outputs is cannot-inspect" 2 co_none "${cc_co}"
 cc_make cs_id "${cc_ids_ok}" m_sub 's/^        id: changes$/        id: other/'
 cc_expect "renaming the changes step id is cannot-inspect" 2 cs_id "${cc_one}"
 cc_make cs_idq "${cc_ids_ok}" m_sub 's/^        id: changes$/        id: "changes"/'
-cc_expect "a quoted changes step id is cannot-inspect" 2 cs_idq "${cc_one}"
+cc_expect "a quoted changes step id is cannot-inspect" 2 cs_idq "unsupported check step id"
 cc_make cs_dup "${cc_ids_ok}" m_after '^        id: changes$' '        id: changes'
 cc_expect "two id: changes lines in one step is cannot-inspect" 2 cs_dup "${cc_one}"
 cc_make cs_dup2 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      - id: changes
@@ -643,16 +643,50 @@ cc_make ck_item5 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' ' 
 cc_expect "a tagged step item is cannot-inspect" 2 ck_item5 "unsupported anchor or tag"
 cc_make ck_id1 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      - id: "changes"
         run: echo x'
-cc_expect "another step with a quoted id changes is cannot-inspect" 2 ck_id1 "${cc_one}"
+cc_expect "another step with a quoted id changes is cannot-inspect" 2 ck_id1 "unsupported check step id"
 cc_make ck_id2 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      - id: Changes
         run: echo x'
 cc_expect "another step with a differently cased id Changes is cannot-inspect" 2 ck_id2 "${cc_one}"
 cc_make ck_id3 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      - "id": changes
         run: echo x'
-cc_expect "another step with a quoted id key is cannot-inspect" 2 ck_id3 "${cc_one}"
+cc_expect "another step with a quoted id key is cannot-inspect" 2 ck_id3 "unsupported check step item"
 cc_make ck_id4 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      - Id: changes
         run: echo x'
 cc_expect "another step with a differently cased Id key is cannot-inspect" 2 ck_id4 "${cc_one}"
+# steps の項目は素の `key:` の形だけを認める許可リスト方式。外れる形は id が見えないため 2（監査の指摘の形を含む）。
+cc_odd=" " # 奇数幅のインデントの行（editorconfig の 2 の倍数の規則に当たらないよう、行頭の外で足す）
+cc_si="unsupported check step item"
+cc_sid="unsupported check step id"
+cc_ck() { # <名前> <ケース名> <期待する断片> <changes のステップの後に足す行（改行可）>
+  cc_make "$1" "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' "$4"
+  cc_expect "$2" 2 "$1" "$3"
+}
+cc_ck al_a1 "a comment with a quote after the dash is cannot-inspect" "${cc_si}" "      - # it's a comment
+${cc_odd}        id: changes"
+cc_ck al_a2 "a comment after the dash is cannot-inspect" "${cc_si}" "      - # a comment
+${cc_odd}        id: changes"
+cc_ck al_b1 "an id whose value is on the next line is cannot-inspect" "${cc_sid}" "      - id:
+          changes"
+cc_ck al_b2 "an id with an alias value is cannot-inspect" "${cc_sid}" '      - id: *alias'
+cc_ck al_b3 "an id with an escaped double-quoted value is cannot-inspect" "${cc_sid}" '      - id: "\x63hanges"'
+cc_ck al_b4 "a double-quoted key with an escape is cannot-inspect" "${cc_si}" '      - "i\x64": changes'
+cc_ck al_c1 "a merge key after the dash is cannot-inspect" "${cc_si}" '      - <<: *a'
+cc_ck al_c2 "a merge key in the key column is cannot-inspect" "${cc_si}" '      - name: x
+        <<: *a'
+cc_ck al_d1 "a flow sequence item is cannot-inspect" "${cc_si}" '      - [id, changes]'
+cc_ck al_d2 "a complex key item is cannot-inspect" "unsupported complex key" '      - ? id
+        : changes'
+cc_ck al_d3 "a literal block scalar item is cannot-inspect" "${cc_si}" '      - |
+        id: changes'
+cc_ck al_d4 "a folded block scalar item is cannot-inspect" "${cc_si}" '      - >
+        id: changes'
+cc_ck al_d5 "a nested sequence item is cannot-inspect" "${cc_si}" '      - - id: changes'
+cc_ck al_d6 "an anchor followed by id: changes is cannot-inspect" "${cc_si}" '      - &x id: changes'
+cc_ck al_d7 "a quoted key in the key column is cannot-inspect" "${cc_si}" '      - name: x
+        "id": changes'
+cc_ck al_d8 "a tab after the dash is cannot-inspect" "tab in check job" "      -${cc_tab}id: changes"
+cc_ck al_d9 "a line between the dash and the key column is cannot-inspect" "${cc_si}" "      - name: x
+${cc_odd}      id: changes"
 cc_make ck_id5 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      - id: changes-other
         run: echo x'
 cc_expect "another step with a different id that starts with changes passes" 0 ck_id5 "all covered"

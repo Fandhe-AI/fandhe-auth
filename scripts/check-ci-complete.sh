@@ -25,8 +25,10 @@
 #       （条件付きジョブの許容の書き忘れ＝常に赤、条件の無いジョブの許容＝skipped の素通し、の両方を検出する）
 #   (c) check ジョブの `outputs:` のブロックと `id: changes` のステップ（name・id・env・run）が下の正規形（canon_o・canon_s）と一致する
 #       （一致しなければ 2）。`id: changes` のステップがちょうど 1 つであることも確かめる（0 個・2 個以上は 2）。
-#       数えるのは行の走査で見える形（ステップのキーの列の `id:`。引用符付き・大文字小文字違いの id も数える）に限る。`-` だけの項目・`- {`・`- *`・`- &` 等の
-#       見えない形と、outputs・steps の引用符付き・大文字小文字違いのキーは 2 にする。
+#       steps の項目（`- ` の直後）とステップのキーの列の行は許可リスト方式で読む。認めるのは素の `key:`（`[A-Za-z0-9_-]+:` の後ろが空白か行末）の形だけで、
+#       コメント・`-` だけ・引用符付きのキー・フロー形式・別名・アンカー・タグ・複合キー・`<<` 等、行の走査で id が見えない形は 2 にする。
+#       id のキー（大文字小文字を区別しない）の値は、同じ行の素のトークンだけを認める（値が次の行・別名・引用符付きは 2。`Changes` 等の別表記の id も数える）。
+#       outputs・steps の引用符付き・大文字小文字違いのキーも 2 にする。
 #       ci-complete の skipped の許容は `needs.check.outputs.macos` の値に依るため、この定義をリテラルの "false" に書き換えると
 #       macOS の 2 ジョブの skipped が常に許容される。ci-complete の本文と同じく、これらを変えるときは正規形も同じ変更で直す。
 #   （ci-complete のジョブ単位の if: always() と、集約の jq が success 以外を拒否することは canon に含まれるため (0) で保たれる）
@@ -58,7 +60,8 @@
 # 見逃す形: 別の workflow ファイルの同名ジョブ、ステップ単位の continue-on-error（ジョブの失敗にならない形で、本スクリプトは見ない）。
 # 残る限界（check の `outputs.macos`）: `outputs:` のブロックと `id: changes` のステップは正規形と照合する（下の (c)）が、
 # `scripts/ci-changes.sh` そのものは PR の版が走る（PR で中身を書き換えると出力を変えられる）。
-# check のジョブの他のキー（job 単位の env 等）・他のステップ（checkout 等）も照合しない。
+# check のジョブの他のキー・他のステップ（checkout 等）も照合しない。ジョブ単位の `defaults` は #6241 の 2 番目で扱う。
+# ジョブ単位の `env`・`container` と、前のステップからの `GITHUB_ENV`・`GITHUB_PATH` は #6247 で扱う。
 # ジョブ ID のインデント幅は jobs 直下の最初の行で決め、プロパティの幅はジョブごとの最初のプロパティで決める。
 # 検査を外す引数・環境変数は無い。引数は試験のための workflow ファイルのパス 1 個だけ。出力へ出す名前は ID の文字集合で検査したものだけ。
 # bash 3.2・BSD awk で動く書き方にする（連想配列の bash 版・mapfile を使わない。awk の配列は POSIX の範囲）。
@@ -317,18 +320,27 @@ parsed="$(awk '
       }
     } else if (inout && ind > pi) print "O " spaces(ind - pi) ctext
     else if (instep && ind >= pi) {
-      rest = ""
+      rest = ""; keyline = 0
       if (ctext ~ /^-([ \t]|$)/ && (sind == 0 || ind == sind)) {
         flushstep(); sind = ind
-        match(ctext, /^-[ \t]*/); kcol = ind + RLENGTH; rest = substr(ctext, RLENGTH + 1)
-        # 行の走査で id が見えない項目の形（`-` だけ・フロー形式・別名・アンカー・タグ・複合キー・ブロックスカラー・入れ子の列）は検査不能にする。
-        if (rest == "" || rest ~ /^[{\[*&!?|>-]/) bad("unsupported check step item")
+        match(ctext, /^-[ \t]*/); kcol = ind + RLENGTH; rest = substr(ctext, RLENGTH + 1); keyline = 1
       } else {
         if (sind == 0 || ind < sind) bad("unsupported check steps")
-        if (ind == kcol) rest = ctext
+        if (ind == kcol) { rest = ctext; keyline = 1 }
+        else if (ind < kcol) bad("unsupported check step item")
       }
-      if (tolower(rest) ~ /^["\047]?id["\047]?[ \t]*:[ \t]*["\047]?changes["\047]?[ \t]*(#.*)?$/) idc++
-      if (rest ~ /^id: changes$/) canid++
+      # 許可リスト方式: ステップの項目（`- ` の直後）とステップのキーの列の行は、素の `key:`（`[A-Za-z0-9_-]+:` の後ろが空白か行末）の形だけを認める。
+      # コメント・`-` だけ・引用符付きのキー・フロー形式・別名・アンカー・タグ・複合キー・`<<` 等は、行の走査では id が見えないため検査不能にする。
+      # id のキー（大文字小文字を区別しない）の値は、同じ行の素のトークン（`[A-Za-z0-9_-]+`）だけを認める（値が次の行・別名・引用符付きは検査不能）。
+      if (keyline) {
+        if (rest !~ /^[A-Za-z0-9_-]+:([ \t]|$)/) bad("unsupported check step item")
+        sk = rest; sub(/:.*$/, "", sk); sv = trim(substr(rest, length(sk) + 2))
+        if (tolower(sk) == "id") {
+          if (sv !~ /^[A-Za-z0-9_-]+$/) bad("unsupported check step id")
+          if (tolower(sv) == "changes") idc++
+          if (sk == "id" && sv == "changes") canid++
+        }
+      }
       nbuf++; buf[nbuf] = spaces(ind - sind) ctext
     }
   }
