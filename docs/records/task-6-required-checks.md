@@ -93,3 +93,9 @@ fail-closed の観察: 失敗した `CI` の実行（run 45935592726。`pull_req
 - `ci.yml` の冒頭コメントへの検査の参照の追記は、ワークフローの編集になるため行っていない
 - `trust-root-secret-scan.yml` の固定の状態の確認は、組織の権限が要るため行っていない
 - 判定: （空欄。人が記入する）
+
+2026-11-30 の追記（#6241 の 3 番目）: `scripts/check-ci-complete.sh` が、検査する `ci.yml` と同じディレクトリの `pr-title.yml` をファイル全体で正規形（script の `canon_p`）と完全一致で照合するようにした。
+`pr-title.yml` は `ci-complete` の `needs` に入らず required の個別の登録だけで効くため、ジョブ単位の `if:`（skipped は required を満たす）・check 名の変更・`continue-on-error`・step の `if:`・検査の step の削除・`run` の本文や action の版の移し替え・ジョブの追加は、不一致として 2（検査不能）で止まる。
+正規化は末尾の空白・空行・コメントだけの行（`run: |` の中を除く）を落とすだけで、`pr-title.yml` が無い・読めない・制御文字を含む場合も 2。`ci.yml` の許可リスト方式は使わず、`ci-complete` と同じ全体の照合にした（`pr-title.yml` は 1 ジョブの小さなファイルで、ジョブ・`needs` の集合と結び付かないため）。
+`pr-title.yml` を変えるときは同じ変更で `canon_p` も直す。PR の版が走るため、両方を同時に書き換える迂回は防げない（レビューと #5985）。required に `PR title (Conventional Commits)` が登録されているかとの照合は、ネットワークと認証が要るためしない。
+上の「`pr-title.yml` を対象にするかは未決」「`pr-title.yml` と別の workflow ファイルの同名ジョブは #6241 の 3・4 番目」は取り込み時点の記録で、書き換えない。別の workflow ファイルの同名ジョブは 4 番目。回帰テストは part 16。

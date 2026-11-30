@@ -6,6 +6,7 @@
 # 構造: check-ci-complete.sh は ci-complete のジョブ全体を正規形（canon）と照合し、一致しないものは 2 にする（許可リスト方式）。
 # 試験の fixture は repo の ci.yml の ci-complete をそのまま取り出して作る（canon と ci.yml のずれを「ci.yml が通る」で検出する）。
 # 負例は fixture の一部を外す・足す変異（m_* 関数）で作り、変異が 2 になることを確かめる。
+# pr-title.yml の照合は、repo の pr-title.yml を同じ m_* で変異させて ok.yml と同じディレクトリに置いて流す（cc_pt。変異が効いたかを cmp で確かめる）。
 # shellcheck disable=SC2016,SC1003 # fixture と sed の式に ${{ }} や末尾の \ を単一引用符で書く（展開しない）
 set -euo pipefail
 # shellcheck source=./test-hooks-core.sh
@@ -15,6 +16,8 @@ cc="${HOOKS_DIR}/../check-ci-complete.sh"
 cc_real="${HOOKS_DIR}/../../.github/workflows/ci.yml"
 cc_dir="${work_dir}/cc"
 mkdir -p "${cc_dir}"
+# check-ci-complete.sh は検査する ci.yml と同じディレクトリの pr-title.yml も照合する（無ければ 2）。fixture の置き場に repo のものを置く。
+cp "${HOOKS_DIR}/../../.github/workflows/pr-title.yml" "${cc_dir}/pr-title.yml"
 
 # cc_expect <ケース名> <期待の終了コード> <fixture 名または絶対パス> [期待する出力の断片]
 cc_expect() {
@@ -1378,5 +1381,67 @@ if [ "${rc}" -eq 2 ]; then pass "ci-needs: an option-like argument is a usage er
 rc=0
 "${HOOK_BASH}" "${cc}" a b > /dev/null 2>&1 < /dev/null || rc=$?
 if [ "${rc}" -eq 2 ]; then pass "ci-needs: two arguments are a usage error (2)"; else fail "ci-needs: two arguments are a usage error (2)" "rc=${rc}"; fi
+
+# ---- pr-title.yml の照合（#6241 の 3 番目。ファイル全体を正規形と照合し、一致しなければ 2） ----
+# cc_pt <ケース名> <期待の終了コード> <断片> <変異の関数 引数...>: repo の pr-title.yml を m_*（上の関数。BSD sed で通らない \n を使わず awk の行の差し込みで作る）で変異させ、
+# ok.yml と同じディレクトリに置いて流す。変異がファイルを変えなかった場合は試験の誤りとして失敗にする（期待が 0 の空白・コメントの変異も同じ）。
+cc_pt() {
+  local name="$1" want="$2" frag="$3" d="${cc_dir}/pt-$1"
+  shift 3
+  mkdir -p "${d}"
+  cp "${cc_dir}/ok.yml" "${d}/ci.yml"
+  "$@" < "${cc_dir}/pr-title.yml" > "${d}/pr-title.yml"
+  if cmp -s "${d}/pr-title.yml" "${cc_dir}/pr-title.yml"; then
+    fail "ci-needs: pr-title.yml: ${name}" "the mutation did not change pr-title.yml"
+    return 0
+  fi
+  cc_expect "pr-title.yml: ${name}" "${want}" "${d}/ci.yml" "${frag}"
+}
+cc_ptf="pr-title.yml differs from the accepted form"
+cc_expect "pr-title.yml: the repository pr-title.yml passes next to ok.yml" 0 ok "all covered"
+cc_pt trailing-ws 0 "all covered" m_sub 's/^permissions: {}$/permissions: {}   /'
+cc_pt comment-line 0 "all covered" m_after '^name: PR title$' '# an added comment line'
+cc_pt blank-line 0 "all covered" m_before '^jobs:$' ''
+cc_pt job-if 2 "${cc_ptf}" m_before '^    name: "PR title' "    if: github.event_name == 'push'"
+cc_pt job-if-false 2 "${cc_ptf}" m_before '^    runs-on: ubuntu-latest$' '    if: false'
+cc_pt job-name 2 "${cc_ptf}" m_sub 's/"PR title (Conventional Commits)"/"PR title"/'
+cc_pt job-id 2 "${cc_ptf}" m_sub 's/^  pr-title:$/  pr-title-x:/'
+cc_pt job-continue-on-error 2 "${cc_ptf}" m_after '^    timeout-minutes: 5$' '    continue-on-error: true'
+cc_pt step-continue-on-error 2 "${cc_ptf}" m_after '^      - name: Validate PR title$' '        continue-on-error: true'
+cc_pt step-if 2 "${cc_ptf}" m_after '^      - name: Validate PR title$' '        if: false'
+cc_pt step-if-edited 2 "${cc_ptf}" m_after '^      - name: Validate PR title$' "        if: github.event.action != 'edited'"
+cc_pt step-shell 2 "${cc_ptf}" m_after '^      - name: Validate PR title$' '        shell: bash {0}'
+cc_pt step-deleted 2 "${cc_ptf}" m_del '^          bash scripts.hooks.commit-msg-check.sh'
+cc_pt step-run-or-true 2 "${cc_ptf}" m_sub 's/^\(          bash scripts\/hooks\/commit-msg-check.sh .*\)$/\1 || true/'
+cc_pt step-run-commented-out 2 "${cc_ptf}" m_sub 's/^          bash scripts\/hooks\/commit-msg-check.sh/          # bash scripts\/hooks\/commit-msg-check.sh/'
+cc_pt checkout-moved 2 "${cc_ptf}" m_sub 's/@3d3c42e5aac5ba805825da76410c181273ba90b1/@v7/'
+cc_pt script-path 2 "${cc_ptf}" m_sub 's#bash scripts/hooks/commit-msg-check.sh#bash ./commit-msg-check.sh#'
+cc_pt trigger-types 2 "${cc_ptf}" m_sub 's/types: \[opened, synchronize, reopened, edited\]/types: [opened]/'
+cc_pt top-level-defaults 2 "${cc_ptf}" m_after '^permissions: ' 'defaults:
+  run:
+    shell: bash {0}'
+cc_pt top-level-env 2 "${cc_ptf}" m_after '^permissions: ' 'env:
+  BASH_ENV: x'
+# 2 つ目のジョブを足す（ジョブの追加は required の登録と同時に人が決める）
+cc_pt extra-job 2 "${cc_ptf}" m_append '  other:
+    runs-on: ubuntu-latest
+    steps:
+      - run: "true"'
+# コメントのように見える行が run のブロックスカラーの中にあるときは、落とさず本文として比べる（本文に足した行は 2）
+cc_pt run-block-comment-added 2 "${cc_ptf}" m_after '^          set -euo pipefail$' '          # not-a-yaml-comment'
+# pr-title.yml が無い・ディレクトリ・制御文字を含む形は 2
+d="${cc_dir}/pt-missing"
+mkdir -p "${d}"
+cp "${cc_dir}/ok.yml" "${d}/ci.yml"
+cc_expect "pr-title.yml: a missing pr-title.yml is cannot-inspect" 2 "${d}/ci.yml" "pr-title.yml is not readable"
+d="${cc_dir}/pt-dir"
+mkdir -p "${d}/pr-title.yml"
+cp "${cc_dir}/ok.yml" "${d}/ci.yml"
+cc_expect "pr-title.yml: a directory in place of pr-title.yml is cannot-inspect" 2 "${d}/ci.yml" "pr-title.yml is not readable"
+d="${cc_dir}/pt-cr"
+mkdir -p "${d}"
+cp "${cc_dir}/ok.yml" "${d}/ci.yml"
+{ cat "${cc_dir}/pr-title.yml"; printf '# a comment with a CR\r\n'; } > "${d}/pr-title.yml"
+cc_expect "pr-title.yml: a CR in pr-title.yml is cannot-inspect" 2 "${d}/ci.yml" "control character or line separator"
 
 finish "part 16"

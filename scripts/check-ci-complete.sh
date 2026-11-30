@@ -50,6 +50,11 @@
 #       値は照合しない（値の書き換えは `run:` の中身の書き換えと同じ類で、レビュー〔#5985〕が見る）。ジョブ単位の `env`・`container` は job_ok で 2。前のステップからの `GITHUB_ENV`・`GITHUB_PATH` は #6247。
 #       steps の中のタブも 2（check のジョブと同じ）。ステップ単位の `working-directory:` も 2（ディレクトリの Makefile 等で `run:` に触れずに失敗を 0 にできるため）。
 #       違反（1）にはせず検査不能（2）に統一する（ジョブ単位の continue-on-error と同じ。1 は needs・skipped の許容の集合の不一致だけ）。
+#   (e) `pr-title.yml`（検査する ci.yml と同じディレクトリのもの。#6241 の 3 番目）のファイル全体が正規形（canon_p）と一致する（しなければ 2）。
+#       ci-complete の needs に入らず required の個別の登録だけで効くため、ジョブ単位の if:（skipped は required を満たす）・check 名の変更・
+#       continue-on-error・step の if:・shell・検査の step の削除・run の本文の変更・action の版の移し替え・ジョブ・最上位のキーの追加を、ci-complete と同じ完全一致の方式（許可リストでなく全体の照合）で止める。
+#       正規化は末尾の空白・空行・コメントだけの行（`run: |` の中を除く）を落とすだけ。pr-title.yml が無い・読めない・制御文字を含むときも 2。
+#       pr-title.yml を変えるときは、同じ変更で canon_p も直す（直さないと 2 で止まる）。ジョブの追加・check 名の変更は ruleset の変更を伴うため利用者の指示を待つ。
 #   （ci-complete のジョブ単位の if: always() と、集約の jq が success 以外を拒否することは canon に含まれるため (0) で保たれる）
 # required の登録（ruleset）との照合はネットワークと認証が要るためしない（記録: docs/records/task-6-required-checks.md）。
 #
@@ -76,7 +81,7 @@
 # 値が空・コメントだけ・式（${{ }}。matrix で作った名前を含む）を含む name と、name の行の後に深いインデントの継続行が続く形も 2 にする。
 # ジョブ ID・プロパティのキーの大文字小文字違い（`CI-Complete:`・`Name:`）も ci-complete と取り違えない形として扱う（ID は 2、キーは小文字にして name と見る）。
 # ジョブ単位の continue-on-error（値・式を問わない）は、ci-complete 以外のジョブでも 2 にする（失敗が required に現れなくなるため）。
-# 見逃す形: 別の workflow ファイルの同名ジョブ（#6241 の 4 番目）、`pr-title.yml`（同 3 番目）、`run:` の中の `|| true` 等（行の走査では誤検出と見逃しが避けられないため、規約とレビューで持つ）。
+# 見逃す形: 別の workflow ファイルの同名ジョブ（#6241 の 4 番目）、`run:` の中の `|| true` 等（行の走査では誤検出と見逃しが避けられないため、規約とレビューで持つ）。
 # 残る限界（check の `outputs.macos`）: `outputs:` のブロックと `id: changes` のステップは正規形と照合する（下の (c)）が、
 # `scripts/ci-changes.sh` そのものは PR の版が走る（PR で中身を書き換えると出力を変えられる）。
 # check のジョブの他のキー・他のステップ（checkout 等）の中身は照合しない（continue-on-error・shell・defaults・working-directory・if の有無、env のキー名、uses の許可リスト、with の（action 名:入力キー）、step のキー名の許可リスト、タブは上の (d) で見る）。
@@ -88,7 +93,10 @@
 # (b) `uses:` の行末のコメントに引用符があると、行末のコメントを落とさないため値が形に合わず 2 になる。
 # ジョブ単位の `env`・`container` は job_ok で 2 にする。前のステップからの `GITHUB_ENV`・`GITHUB_PATH` は #6247 で扱う。
 # ジョブ ID のインデント幅は jobs 直下の最初の行で決め、プロパティの幅はジョブごとの最初のプロパティで決める。
-# 検査を外す引数・環境変数は無い。引数は試験のための workflow ファイルのパス 1 個だけ。出力へ出す名前は ID の文字集合で検査したものだけ。
+# pr-title.yml の限界: 照合するのは PR の版のファイルで、PR で pr-title.yml と canon_p を同時に書き換えれば通る（わざとの迂回はレビューと #5985）。
+# pr-title.yml が呼ぶ scripts/pr-base-check.sh・scripts/hooks/commit-msg-check.sh の中身も PR の版が走り、ここでは見ない。
+# ruleset の required に `PR title (Conventional Commits)` が登録されているか・workflow が GitHub 上で有効かは、ネットワークと認証が要るため見ない（docs/records/task-6-required-checks.md）。
+# 検査を外す引数・環境変数は無い。引数は試験のための workflow ファイルのパス 1 個だけ（pr-title.yml の場所はそのファイルと同じディレクトリに固定）。出力へ出す名前は ID の文字集合で検査したものだけ。
 # bash 3.2・BSD awk で動く書き方にする（連想配列の bash 版・mapfile を使わない。awk の配列は POSIX の範囲）。
 set -euo pipefail
 unset CDPATH
@@ -125,14 +133,17 @@ case "${wf}" in
 esac
 
 # 改行の読みのずれの走査（上の「改行の読みのずれ」）。パイプで件数だけを取る（NUL は変数に入れると落ちるため、$(...) に中身を取らない）。
-# 終了コードを確かめ、読めない・走査できないものは合格にしない。
-scan_n="$(tr -d '\11\12\40-\176\200-\377' < "${wf}" | wc -c)" || scan_n="x"
-scan_rc=0
-grep -q -F -e $'\302\205' -e $'\342\200\250' -e $'\342\200\251' -e $'\357\273\277' -- "${wf}" || scan_rc=$?
-if [ "${scan_rc}" -ne 1 ] || [ "${scan_n//[[:space:]]/}" != "0" ]; then
-  echo "error: cannot interpret the workflow file (control character or line separator)" >&2
-  exit 2
-fi
+# 終了コードを確かめ、読めない・走査できないものは合格にしない。ci.yml と pr-title.yml の両方にかける。
+scan_file() {
+  local f="$1" n rc=0
+  n="$(tr -d '\11\12\40-\176\200-\377' < "${f}" | wc -c)" || n="x"
+  grep -q -F -e $'\302\205' -e $'\342\200\250' -e $'\342\200\251' -e $'\357\273\277' -- "${f}" || rc=$?
+  if [ "${rc}" -ne 1 ] || [ "${n//[[:space:]]/}" != "0" ]; then
+    echo "error: cannot interpret the workflow file (control character or line separator)" >&2
+    exit 2
+  fi
+}
+scan_file "${wf}"
 
 # 行の走査。出力は 1 行 1 事実（J=ジョブ・C=条件付きジョブ・N=ci-complete の needs・B=ci-complete の本文の 1 行・O=check の outputs・S=id: changes のステップ・X=その数・M=集約ジョブ無し・E=解釈不能）。
 parsed="$(awk '
@@ -698,6 +709,78 @@ got_if="$(pick F)" || exit 2
 d="$(setdiff -23 "${got_if}" "${allow_if}")" || exit 2
 if [ -n "${d}" ]; then
   cannot "a step-level if is not in the accepted list (job: $(printf '%s\n' "${d}" | cut -f1 | sort -u | tr '\n' ' '))"
+fi
+
+# (e) pr-title.yml
+# pr-title.yml は ci.yml の外の workflow で、ci-complete の needs に入らず required の個別の登録だけで効く（.claude/rules/github-actions.md の
+# 「PR タイトルの検査（pr-title.yml）」の節）。ジョブ単位の if: で skipped にする・check 名を変える・continue-on-error・step の if:・検査の step の削除は、
+# required を満たしたまま検査が走らない（または名前が変わって永久に pending になる）ため、ファイル全体を正規形（canon_p）と照合し、
+# 一致しなければ検査不能（2）にする（ci-complete の canon と同じ方式。ci.yml の許可リストは pr-title.yml のジョブ・needs と結び付かないため使わない）。
+# 正規形は、末尾の空白・空行・コメントだけの行（`run: |` のブロックスカラーの中を除く）を落としたもの。インデントと行内のコメント（uses の版の注記）は保つ。
+# 場所は検査する ci.yml と同じディレクトリの pr-title.yml 固定（引数・環境変数で外せない）。無い・読めないときも 2。
+# 変更するときは、pr-title.yml と同じ変更で canon_p も直す（直さないと 2 で止まる）。
+pt="$(dirname "${wf}")/pr-title.yml"
+if [ ! -f "${pt}" ] || [ ! -r "${pt}" ]; then
+  echo "error: pr-title.yml is not readable next to the workflow file" >&2
+  exit 2
+fi
+scan_file "${pt}"
+IFS= read -r -d '' canon_p << 'CANON_EOF' || true
+name: PR title
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+permissions: {}
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+jobs:
+  pr-title:
+    name: "PR title (Conventional Commits)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    steps:
+      - name: Reject base change
+        if: github.event.action == 'edited' && toJSON(github.event.changes.base) != 'null' && toJSON(github.event.changes.base) != '""'
+        run: |
+          echo "::error::The base branch of this PR was changed. CI does not rerun on edited; push a new commit (an empty commit is fine) or close and reopen the PR to rerun all checks."
+          exit 1
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check ci.yml ran after the latest base change
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          EVENT_ACTION: ${{ github.event.action }}
+        run: scripts/pr-base-check.sh
+      - name: Validate PR title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -euo pipefail
+          msg_file="${RUNNER_TEMP}/pr-title.txt"
+          printf '%s\n' "${PR_TITLE}" > "${msg_file}"
+          bash scripts/hooks/commit-msg-check.sh "${msg_file}"
+CANON_EOF
+canon_p="${canon_p%$'\n'}"
+got_p="$(awk '
+  { sub(/[ \t]+$/, "") }
+  blk { if ($0 == "") next; match($0, /^ */); if (RLENGTH > blk_ind) { print; next } blk = 0 }
+  $0 == "" || $0 ~ /^[ ]*#/ { next }
+  { print }
+  $0 ~ /^[ ]*(- )?run:[ ]*[|>][-+0-9]*$/ { match($0, /^ */); blk = 1; blk_ind = RLENGTH }
+' "${pt}")" || exit 2
+if [ "${got_p}" != "${canon_p}" ]; then
+  cannot "pr-title.yml differs from the accepted form; if intended, change canon_p in scripts/check-ci-complete.sh in the same change"
 fi
 
 jobs_all="$(pick J | { grep -vx 'ci-complete' || true; })" || exit 2
