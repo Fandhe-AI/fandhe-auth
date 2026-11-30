@@ -53,7 +53,10 @@
 #   (e) `pr-title.yml`（検査する ci.yml と同じディレクトリのもの。#6241 の 3 番目）のファイル全体が正規形（canon_p）と一致する（しなければ 2）。
 #       ci-complete の needs に入らず required の個別の登録だけで効くため、ジョブ単位の if:（skipped は required を満たす）・check 名の変更・
 #       continue-on-error・step の if:・shell・検査の step の削除・run の本文の変更・action の版の移し替え・ジョブ・最上位のキーの追加を、ci-complete と同じ完全一致の方式（許可リストでなく全体の照合）で止める。
-#       正規化は末尾の空白・空行・コメントだけの行（`run: |` の中を除く）を落とすだけ。pr-title.yml が無い・読めない・制御文字を含むときも 2。
+#       正規化は末尾の空白・空行・コメントだけの行（ブロックスカラーの中を除く）を落とすだけ。`run: |` の本文の中でも、空行と行末の空白は落ちる（比べるのは落とした後の形）。
+#       本文に行末の `\` の継続や heredoc を入れるときは、この正規化（空行を落とす・行末の空白を落とす）を見直す（canon の run の注記も同じ）。
+#       ブロックスカラーの見出し（`key: |`・`key: >` と `-`・`+`・桁の指示）はキーによらずブロックとして読む。ブロックの中の、見出しと同じかそれより浅い `#` 行の後に
+#       見出しより深い行が続く形は、読みのずれとして一致しない印の行を出して 2 にする。pr-title.yml が無い・読めない・シンボリックリンク・タブを除く制御文字を含む・正しい UTF-8 でないときも 2。
 #       pr-title.yml を変えるときは、同じ変更で canon_p も直す（直さないと 2 で止まる）。ジョブの追加・check 名の変更は ruleset の変更を伴うため利用者の指示を待つ。
 #   （ci-complete のジョブ単位の if: always() と、集約の jq が success 以外を拒否することは canon に含まれるため (0) で保たれる）
 # required の登録（ruleset）との照合はネットワークと認証が要るためしない（記録: docs/records/task-6-required-checks.md）。
@@ -76,6 +79,11 @@
 # コメントの中にこれらを入れると、本スクリプトの読みと YAML の読みが食い違う（ci-complete へ `continue-on-error: true` を差し込める）。
 # このため awk の前にファイル全体をバイト単位（LC_ALL=C）で走査し、LF と TAB 以外の C0 制御文字（CR・NUL を含む）・DEL・BOM・NEL・LS・PS が
 # 1 つでもあれば検査不能（2）にする。
+# 作業ツリーのバイトと GitHub が読む中身のずれ: 作業ツリーの変換（.gitattributes の working-tree-encoding 等）があると、blob の UTF-8 の NEL（C2 85）が、作業ツリーでは
+# 単独の 0x85 になりうる。単独の 0x85 は上のバイト列の走査に当たらず、正規化がコメント行の後ろに隠した行を落とすため、ファイル全体が正しい UTF-8 でなければ 2 にする
+# （iconv で UTF-16LE へ変換できるかで見る。iconv が無いときも 2。不正な 1 バイトを拒否しない iconv も 2 の陰性対照つき）。GNU の iconv では実測した。
+# macOS（libiconv）の iconv の挙動は未確認で、CI の macOS のジョブで確かめる。GitHub が NEL を改行として扱うかは確かめていない。blob と作業ツリーを比べてはいない
+# （検査する中身が正しい UTF-8 でない形を 2 にするだけで、変換が起きた全部を防ぐものではない）。ci.yml と pr-title.yml の両方にかける。
 # 限界（ci-complete 以外のジョブの name）: name がリテラルで ci-complete（引用符付き・大文字小文字違いを含む）のジョブは 2 にする
 # （同名の check run で required を迂回されないため）。解けない形（二重引用符内の \・ブロックスカラー・空値・アンカー・タグ・別名）も 2 にする。
 # 値が空・コメントだけ・式（${{ }}。matrix で作った名前を含む）を含む name と、name の行の後に深いインデントの継続行が続く形も 2 にする。
@@ -117,7 +125,7 @@ case "${1:-}" in
     ;;
 esac
 # 必要なコマンドが無いのは「検査できない」（2）。違反（1）にしない。
-for cmd in awk sort comm uniq grep cut head tr wc; do
+for cmd in awk sort comm uniq grep cut head tr wc iconv; do
   require_cmd "${cmd}" || exit 2
 done
 
@@ -142,7 +150,19 @@ scan_file() {
     echo "error: cannot interpret the workflow file (control character or line separator)" >&2
     exit 2
   fi
+  # 正しい UTF-8 でなければ 2。作業ツリーの変換（.gitattributes の working-tree-encoding 等）で、blob の UTF-8 の NEL（C2 85）が単独の 0x85 になると、
+  # 上のバイト列の走査に当たらないまま、正規化がコメント行の後ろの行を落とす。UTF-16LE へ変換して中身を読ませる（UTF-8 から UTF-8 は何もしない実装があるため）。
+  # iconv が無い・失敗する（不正な入力以外の理由を含む）ときも 2。
+  iconv -f UTF-8 -t UTF-16LE < "${f}" > /dev/null 2>&1 || {
+    echo "error: cannot interpret the workflow file (invalid UTF-8)" >&2
+    exit 2
+  }
 }
+# iconv が不正な UTF-8 を本当に拒否するかの陰性対照（単独の 0x85 は不正）。拒否しない iconv（常に 0 を返す・同じ符号化を素通しする実装）は検査として使えないため 2。
+if printf '\205\n' | iconv -f UTF-8 -t UTF-16LE > /dev/null 2>&1; then
+  echo "error: iconv does not reject invalid UTF-8 (cannot use it to check the workflow file)" >&2
+  exit 2
+fi
 scan_file "${wf}"
 
 # 行の走査。出力は 1 行 1 事実（J=ジョブ・C=条件付きジョブ・N=ci-complete の needs・B=ci-complete の本文の 1 行・O=check の outputs・S=id: changes のステップ・X=その数・M=集約ジョブ無し・E=解釈不能）。
@@ -719,7 +739,13 @@ fi
 # 正規形は、末尾の空白・空行・コメントだけの行（`run: |` のブロックスカラーの中を除く）を落としたもの。インデントと行内のコメント（uses の版の注記）は保つ。
 # 場所は検査する ci.yml と同じディレクトリの pr-title.yml 固定（引数・環境変数で外せない）。無い・読めないときも 2。
 # 変更するときは、pr-title.yml と同じ変更で canon_p も直す（直さないと 2 で止まる）。
+# 注: run の本文に行末の `\` の継続や heredoc を入れるときは、下の正規化（空行・行末の空白を落とす）を見直す。
 pt="$(dirname "${wf}")/pr-title.yml"
+# シンボリックリンクは、リンク先が別の中身に差し替わる（検査した中身と GitHub が読む中身がずれる）ため 2（ファイルでない判定より前）。
+if [ -L "${pt}" ]; then
+  echo "error: pr-title.yml is a symbolic link" >&2
+  exit 2
+fi
 if [ ! -f "${pt}" ] || [ ! -r "${pt}" ]; then
   echo "error: pr-title.yml is not readable next to the workflow file" >&2
   exit 2
@@ -772,12 +798,17 @@ jobs:
           bash scripts/hooks/commit-msg-check.sh "${msg_file}"
 CANON_EOF
 canon_p="${canon_p%$'\n'}"
+# ブロックスカラーの見出し（`key: |`・`key: >` と、`-`・`+`・桁の指示）は、キーによらず全部ブロックとして扱う（`run:` 以外の見出しの本文の中の `#` 行を落とさない）。
+# ブロックの中の浅い `#` 行（見出しの行と同じかそれより浅い）の後に、見出しより深い行が続く形は、ブロックが閉じたのに本文が続く読みのずれのため、
+# 一致しない印の行（@@shallow-comment@@）を出して 2 にする。浅い `#` 行の後に浅い行が続く形（run の後の通常のコメント）は今までどおり落とす。
+# ブロックの中でも、空行と行末の空白は本文から落ちる（canon_p も同じ正規化をかけたもの）。
 got_p="$(awk '
   { sub(/[ \t]+$/, "") }
-  blk { if ($0 == "") next; match($0, /^ */); if (RLENGTH > blk_ind) { print; next } blk = 0 }
-  $0 == "" || $0 ~ /^[ ]*#/ { next }
-  { print }
-  $0 ~ /^[ ]*(- )?run:[ ]*[|>][-+0-9]*$/ { match($0, /^ */); blk = 1; blk_ind = RLENGTH }
+  blk { if ($0 == "") next; match($0, /^ */); if (RLENGTH > blk_ind) { print; next } blk = 0; shal = 0 }
+  $0 == "" { next }
+  $0 ~ /^[ ]*#/ { if (wasblk) shal = 1; next }
+  { match($0, /^ */); if (shal && RLENGTH > blk_ind) print "@@shallow-comment@@"; shal = 0; wasblk = 0; print }
+  $0 ~ /^[ ]*(- )?[A-Za-z0-9_-]+:[ ]*[|>][-+0-9]*$/ { match($0, /^ */); blk = 1; wasblk = 1; blk_ind = RLENGTH }
 ' "${pt}")" || exit 2
 if [ "${got_p}" != "${canon_p}" ]; then
   cannot "pr-title.yml differs from the accepted form; if intended, change canon_p in scripts/check-ci-complete.sh in the same change"

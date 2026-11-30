@@ -79,7 +79,7 @@ crypto-scan: ## 自作の暗号処理の走査（合否は本番メンバーの 
 	@scripts/check-crypto-primitives.sh
 
 # ci-needs は暫定の名前（人が確定する）。check からも呼ばれる（TASK-6 10/10）。
-ci-needs: ## ci-complete の needs と ci.yml の全ジョブの一致・if: always()・skipped の許容の対の検査（ci-complete の本文は正規形と照合し、解釈できなければ終了コード 2。発見的な行の走査で YAML を完全には解釈せず、限界は script の冒頭に書いてある。make check からも呼ばれる。検査のみ）。直接: scripts/check-ci-complete.sh
+ci-needs: ## ci-complete の needs と ci.yml の全ジョブの一致・if: always()・skipped の許容の対の検査（ci-complete の本文と、ci.yml と同じディレクトリの pr-title.yml のファイル全体は正規形と照合し、解釈できない・不正な UTF-8・シンボリックリンクは終了コード 2。発見的な行の走査で YAML を完全には解釈せず、限界は script の冒頭に書いてある。make check からも呼ばれる。検査のみ）。直接: scripts/check-ci-complete.sh
 	@scripts/check-ci-complete.sh
 
 # html-scan は暫定の名前（人が決める）。make check・CI への結線は TASK-771 (8/8)（#5802）。UISF-2・UISF-18・TASK-771 (2/8)。
