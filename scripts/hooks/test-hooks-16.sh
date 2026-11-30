@@ -123,7 +123,8 @@ cc_make() {
   fi
 }
 # cc_mut <名前> <期待の終了コード> <ケース名> <変異の関数 引数...>: 正規の fixture を変異させて流す。
-# 期待する標準エラーの断片は環境変数 CC_FRAG（`CC_FRAG=... cc_mut ...`）で原因ごとに指定する（既定は 2 のとき "cannot interpret"）。
+# 期待する標準エラーの断片は環境変数 CC_FRAG（`CC_FRAG=... cc_mut ...`）で原因ごとに指定する（既定は 2 のとき "ci-complete differs from the accepted form"。
+# ci-complete 以外の原因を狙う変異は必ず CC_FRAG で固定する）。
 # cc_checkjob <fixture のパス>: check ジョブの行（ci-complete 向けの変異が check の fixture に当たって (c) の 2 で偶然通るのを防ぐ照合用）
 cc_checkjob() {
   awk '/^  check:/ { on = 1; print; next } on && /^  [A-Za-z0-9_-]+:/ { on = 0 } on { print }' "$1"
@@ -138,7 +139,7 @@ cc_mut() {
     return 0
   fi
   # 2 を期待する変異の既定の断片は、ci-complete の正規形との不一致（変異は ci-complete に当たるものが大半）。それ以外の原因を狙う変異は CC_FRAG で必ず固定する。
-  if [ "${want}" -eq 2 ]; then frag="${CC_FRAG:-differs from the accepted form}"; fi
+  if [ "${want}" -eq 2 ]; then frag="${CC_FRAG:-ci-complete differs from the accepted form}"; fi
   cc_expect "${label}" "${want}" "${name}" "${frag}"
 }
 
@@ -370,7 +371,7 @@ run-name: b'
 cc_expect "a duplicated run-name is rejected by name" 2 runnamedup "duplicate top-level key"
 # 回帰: main の取り込みで消えた pr-title の許容の 1 行を jq に戻した形は正規形から外れる。
 cc_mut oldprtitle 2 "the old pr-title allowance line put back in the jq filter is cannot-inspect" m_before '^ *or [(][(][.]key == "test-hooks-macos"' '              or (.key == "pr-title" and .value.result == "skipped" and $ev != "pull_request")'
-cc_expect "the old pr-title allowance is rejected as a differing canonical form" 2 oldprtitle "differs from the accepted form"
+cc_expect "the old pr-title allowance is rejected as a differing canonical form" 2 oldprtitle "ci-complete differs from the accepted form"
 
 # ---- 検査不能（2）: 構造 ----
 cc_wf_raw nocomplete "${cc_jobs_default}"
@@ -388,7 +389,7 @@ cc_mut ifcond 2 "a job-level if that can be false is cannot-inspect" m_sub 's/^ 
 cc_mut ifexpr 2 "a job-level if written as \${{ always() }} is cannot-inspect (not canonical)" m_sub 's/^    if: always()$/    if: ${{ always() }}/'
 cc_mut flowneeds 2 "flow-form needs is cannot-inspect (was 0 before the canonical form)" m_sub 's/^    needs:$/    needs: [a, b, test-hooks-macos, test-hooks-bash32]/;/^      - [a-z0-9-]*$/d'
 cc_make badneeds "${cc_ids_ok}" m_sub 's/^    needs:$/    needs: ${{ fromJSON(x) }}/;/^      - [a-z0-9-]*$/d'
-cc_expect "an uninterpretable needs form is cannot-inspect" 2 badneeds "differs from the accepted form"
+cc_expect "an uninterpretable needs form is cannot-inspect" 2 badneeds "ci-complete differs from the accepted form"
 CC_FRAG='bad needs entry' cc_mut needsindent 2 "needs entries at different indents are cannot-inspect" m_sub 's/^      - b$/        - b/'
 
 CC_JOBS="${cc_jobs_default}
@@ -409,8 +410,11 @@ CC_JOBS="${cc_jobs_default}
     <<: *job" cc_make badprop "${cc_ids_ok} c"
 cc_expect "an unsupported job property line is cannot-inspect" 2 badprop "unsupported job property line"
 m_cc_indent() { awk '/^  [A-Za-z0-9_-]+:/ { on = ($0 ~ /^  ci-complete:/); print; next } on { match($0, /^ */); printf "%s%s\n", substr($0, 1, RLENGTH) substr($0, 1, RLENGTH), substr($0, RLENGTH + 1); next } { print }'; }
-cc_make indent4 "${cc_ids_ok}" m_cc_indent
-cc_expect "a ci-complete body with doubled indentation differs from the accepted form (a relative width change, not a uniform shift)" 2 indent4 "differs from the accepted form"
+cc_make ccindent2x "${cc_ids_ok}" m_cc_indent
+cc_expect "a ci-complete body with doubled relative indentation differs from the accepted form" 2 ccindent2x "ci-complete differs from the accepted form"
+# ファイル全体のインデントを 2 倍にした形（ジョブ ID が 4 空白の位置にある）。steps の項目の列が崩れるため、最初の原因は steps の読み。
+cc_make indent4all "${cc_ids_ok}" m_all_indent
+cc_expect "a workflow with every indentation doubled (job ids at 4 spaces) is cannot-inspect (was 0 before the canonical form)" 2 indent4all "continuation line after a step name or if"
 cc_tab="$(printf '\t')"
 cc_make tabbed "${cc_ids_ok}" m_in ci-complete '^    runs-on:' "    runs-on:${cc_tab}ubuntu-latest"
 cc_expect "a tab inside a ci-complete line is cannot-inspect" 2 tabbed "tab in ci-complete"
@@ -752,8 +756,8 @@ cc_stl st_wd working-directory 'x/' "${cc_stk} working-directory"
 cc_stl st_if if "always()" "step-level if"
 # ジョブ単位のキー名の許可リスト（job_ok。今の ci.yml の ci-complete 以外のジョブが使う 8 つ。outputs は check のジョブだけ）と、runs-on・permissions の値の照合。
 cc_jk() { # <ID> <ケース名> <ジョブ a に足す行（改行可）>
-  CC_FRAG="unsupported job key" cc_mut "$1" 2 "$2" m_after '^  a:$' "$3"
-  cc_expect "the fragment for: $2" 2 "$1" "unsupported job key"
+  CC_FRAG="unsupported job key name" cc_mut "$1" 2 "$2" m_after '^  a:$' "$3"
+  cc_expect "the fragment for: $2" 2 "$1" "unsupported job key name"
 }
 cc_jk jk_1 "a job-level services is cannot-inspect" "    services:
       db:
@@ -771,7 +775,7 @@ cc_jk jk_8 "a quoted services key is cannot-inspect" '    "services": {}'
 cc_jk jk_9 "an outputs key in a job other than check is cannot-inspect" "    outputs:
       x: y"
 cc_make jk_c "${cc_ids_ok}" m_after '^  check:$' '    services: {}'
-cc_expect "a job-level services in the check job is cannot-inspect" 2 jk_c "unsupported job key"
+cc_expect "a job-level services in the check job is cannot-inspect" 2 jk_c "unsupported job key name"
 cc_mut jk_ok 0 "needs, timeout-minutes and permissions keys in another job pass" m_after '^  a:$' '    timeout-minutes: 5
     permissions: {}'
 cc_make runs_a "${cc_ids_ok}" m_in test-hooks-bash32 '^    runs-on:' '    runs-on: ubuntu-latest'
@@ -1083,7 +1087,7 @@ cc_make ev_n "${cc_ids_ok}" m_after '^      - run: echo a$' '      - name: e
         run: echo e'
 cc_expect "a key after a step env is still checked" 2 ev_n "step-level shell"
 cc_mut ev_cc 2 "an extra step env entry in ci-complete is cannot-inspect" m_after '^ +RESULTS:' '          BASH_ENV: x'
-cc_expect "an extra env entry in the ci-complete step differs from the accepted form" 2 ev_cc "differs from the accepted form"
+cc_expect "an extra env entry in the ci-complete step differs from the accepted form" 2 ev_cc "ci-complete differs from the accepted form"
 # ジョブ単位の defaults（値・形によらず 2）。トップレベルの defaults は最上位のキーの許可リストで 2。
 cc_make jd_p "${cc_ids_ok}" m_after '^  a:$' '    defaults:
       run:
@@ -1102,7 +1106,7 @@ cc_expect "a job-level defaults in the check job is cannot-inspect" 2 jd_c "job-
 cc_mut jd_cc 2 "a job-level defaults in ci-complete is cannot-inspect" m_after '^    if: always[(][)]$' '    defaults:
       run:
         shell: bash'
-cc_expect "a job-level defaults in ci-complete differs from the accepted form" 2 jd_cc "differs from the accepted form"
+cc_expect "a job-level defaults in ci-complete differs from the accepted form" 2 jd_cc "ci-complete differs from the accepted form"
 CC_FRAG='unsupported top-level key' cc_mut jd_top 2 "a top-level defaults is cannot-inspect" m_after '^name: CI$' 'defaults:
   run:
     shell: bash'
@@ -1115,7 +1119,7 @@ cc_expect "a top-level defaults with a working-directory is an unsupported top-l
 for k in "continue-on-error: true" "shell: bash" "if: always()" "defaults: {}"; do
   kid="cck_${k%%:*}"
   cc_mut "${kid}" 2 "adding ${k%%:*} to the ci-complete step is cannot-inspect" m_after '^      - name: 全ジョブ結果の検証$' "        ${k}"
-  cc_expect "adding ${k%%:*} to the ci-complete step differs from the accepted form" 2 "${kid}" "differs from the accepted form"
+  cc_expect "adding ${k%%:*} to the ci-complete step differs from the accepted form" 2 "${kid}" "ci-complete differs from the accepted form"
 done
 # steps のキー自体を隠す形（steps ごと走査から外れるため 2）。
 CC_FRAG='unsupported steps form' cc_mut hs_q 2 "a quoted steps key in another job is cannot-inspect" m_first '^    steps:$' '    "steps":'

@@ -505,8 +505,8 @@ parsed="$(awk '
     # ジョブ単位のキー名の許可リスト（今の ci.yml の ci-complete 以外のジョブが使うキーだけ。outputs は check のジョブだけ）。services・container・strategy・env・
     # 未知のキーは 2（キーは素の形だけ。大文字小文字は区別しない。ci-complete は canon で照合する）。
     lk = tolower(pk)
-    if (index(job_ok, " " lk " ") == 0) bad("unsupported job key")
-    if (lk == "outputs" && cur != "check") bad("unsupported job key")
+    if (index(job_ok, " " lk " ") == 0) bad("unsupported job key name")
+    if (lk == "outputs" && cur != "check") bad("unsupported job key name")
     vpend = 0
     # runs-on の値は（ジョブ ID|値）の完全一致の許可リスト。許可リストに無いジョブ ID は ubuntu-latest だけを認める。
     if (lk == "runs-on") {
