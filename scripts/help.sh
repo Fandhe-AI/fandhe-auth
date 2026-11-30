@@ -31,7 +31,8 @@ cat <<'EOF'
   no-vendored scripts/check-openssl-vendored.sh openssl-sys の vendored の検査（合否は本番メンバーの normal・build 依存で、既定 feature と PROD_FEATURES で明示した feature だけ。全 feature の走査は参考（警告）。静的リンクを強いる設定の検出を含む。検査のみ）
   crypto-scan scripts/check-crypto-primitives.sh 自作の暗号処理の走査（合否は本番メンバーの C1〜C5。試験専用 crate と N1・N2 は参考の警告。発見的で人のレビューの代わりにならない。make check からも呼ばれる。検査のみ）
   ci-needs    scripts/check-ci-complete.sh   ci-complete の needs と ci.yml の全ジョブの一致・if: always()・skipped の許容の対の検査（make check からも呼ばれる。検査のみ）
-  audit-cfg   scripts/check-audit-config.sh fetch cargo-audit が読む設定が無いこと（承認済みは無し）の検査。取得の前の段（CARGO_HOME は既定のみ。cargo-audit 0.22.2 の読み込み先。検査のみ）
+  html-scan   scripts/check-safe-html.sh     HTML の出力が SafeHtml に限られることの走査（合否は本番メンバーの H0〜H3。試験専用 crate は参考の警告。発見的で人のレビューの代わりにならない。検査のみ）
+  audit-cfg   scripts/check-audit-config.sh fetch  cargo-audit が読む設定が無いこと（承認済みは無し）の検査。取得の前の段（CARGO_HOME は既定のみ。cargo-audit 0.22.2 の読み込み先。検査のみ）
   audit-cfg-nofetch scripts/check-audit-config.sh no-fetch  audit-cfg の取得なしの段（cargo-audit --no-fetch の前。advisory-db の状態の検査を加える。検査のみ）
   pg-check    scripts/dev-pg-check.sh        開発・検証用 PostgreSQL の起動の確かめ（起動中が対象。起動・停止はしない。CI 外）
   it-db       scripts/it-db.sh               ハーネスの DB 結合試験（Docker 必須・#[ignore] の試験を流す。CI 外）
@@ -46,6 +47,7 @@ CI 向けに直接実行するコマンド:
 
   scripts/install-msrv.sh [COMPONENT...]  CI 向け。Cargo.toml の MSRV（scripts/msrv.sh が読む。終了コード 2 = 読めない）の toolchain を rustup で入れて既定にし、後続のステップへ RUSTUP_TOOLCHAIN で渡す（配布元の変数が設定済みなら 2。component は引数で渡す）
   scripts/secret-scan-ci.sh [PATH]      CI 向けの入口（PATH は走査対象のリポジトリのルート）。HEAD の tree から作った一時 index を --summary（件数のみ公開）で走査し、続けて陰性対照を実行。作業中の index は読まない。終了コード 0 = 検出なし / 1 = 検出、または陰性対照の失敗（検出器の異常）/ 2 = 検査不能
+  scripts/ci-changes.sh                 CI 向け（check ジョブ）。macOS の hook 試験の 2 ジョブを起動するかを macos=true / macos=false の 1 行で出す（main 向けの PR でフックに関わるファイルが変わっていないときだけ false。判定できなければ true）
 
 Git hooks（lefthook.yml から呼ばれる。直接実行も可）:
 

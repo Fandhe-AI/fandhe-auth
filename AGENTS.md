@@ -108,7 +108,7 @@ Hub が組み込むライブラリ（本体）で、型・判定・拡張契約�
 | P1 | 誤り応答の形・列挙防止が rules と異なる（失敗理由を区別して返す等） | THRT-25・`coding-rust.md` |
 | P1 | `.claude/` の変更が運用に従わない（`_/` に作ってから反映する経路を外れる）。Agent・Rule の frontmatter や参照パスが実体と合わない | `dotclaude-via-temp.md` |
 | P1 | Makefile・`scripts/`・CI・フックで同じ検査を別実装にする。CI 独自のロジックを持つ。`make help` と `scripts/help.sh` の不一致 | `makefile.md`・`github-actions.md` |
-| P1 | ワークフローを安易に増やす、集約ジョブ `ci-complete` の `needs` への追加漏れ、skipped を全許容する fail-open | `github-actions.md` |
+| P1 | ワークフローを安易に増やす、集約ジョブ `ci-complete` の `needs` への追加漏れ、skipped を全許容する fail-open。macOS の 2 ジョブ（`test-hooks-macos`・`test-hooks-bash32`）の job 単位の `if:`・`ci-complete` の skipped の許容・`scripts/ci-changes.sh` の判定が、規約の形（判定の失敗・出力の欠落で起動する／許容は `pull_request`・base が `main`・`macos == 'false'` のときだけ／フックに関わるファイルのパターンを狭めない）から外れる変更 | `github-actions.md`（例外 1） |
 | P2 | 責務の分け方・命名の改善案、`CLAUDE.md` と rules の記述の重複 | `CLAUDE.md` |
 
 ## 観点 3: 再利用・アセット化

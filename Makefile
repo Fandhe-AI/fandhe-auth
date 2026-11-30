@@ -16,7 +16,7 @@
 
 .DEFAULT_GOAL := help
 
-.PHONY: help doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps no-vendored crypto-scan ci-needs audit-cfg audit-cfg-nofetch pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial fault-trial ci-timing
+.PHONY: help doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps no-vendored crypto-scan ci-needs html-scan audit-cfg audit-cfg-nofetch pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial fault-trial ci-timing
 
 help: ## このヘルプを表示する（Make 非依存の一覧: scripts/help.sh）
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## /{printf "  \033[36mmake %-11s\033[0m %s\n", $$1, $$2}' $(firstword $(MAKEFILE_LIST))
@@ -81,6 +81,10 @@ crypto-scan: ## 自作の暗号処理の走査（合否は本番メンバーの 
 # ci-needs は暫定の名前（人が確定する）。check からも呼ばれる（TASK-6 10/10）。
 ci-needs: ## ci-complete の needs と ci.yml の全ジョブの一致・if: always()・skipped の許容の対の検査（make check からも呼ばれる。検査のみ）。直接: scripts/check-ci-complete.sh
 	@scripts/check-ci-complete.sh
+
+# html-scan は暫定の名前（人が決める）。make check・CI への結線は TASK-771 (8/8)（#5802）。UISF-2・UISF-18・TASK-771 (2/8)。
+html-scan: ## HTML の出力が SafeHtml に限られることの走査（合否は本番メンバーの H0〜H3。試験専用 crate は参考の警告。発見的で人のレビューの代わりにならない。検査のみ）。直接: scripts/check-safe-html.sh
+	@scripts/check-safe-html.sh
 
 # pg-check は暫定の名前（人が確定する）。起動・停止の make ターゲットは置かない
 # （make の子プロセスは生成したパスワードを呼び出し元のシェルへ export できず、保存へ流れるため。SECR-6）。

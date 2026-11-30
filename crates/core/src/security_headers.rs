@@ -22,8 +22,11 @@
 //! `'unsafe-inline'` は、#3772 で人が決めるまで足さない。
 //! 公開の列挙型は `#[non_exhaustive]` を付ける（`LIB-22`）。列挙子は `CSRF-28`〜`CSRF-32` の値に限る。
 //!
-//! 現状は 1/6（#5804）の骨組みで、公開のコンストラクタは無い。必須の指令の検査は #5805、
-//! wasm の画面の例外は #5806、フレーム・補助ヘッダの規則は #5807 で足す。
+//! 現状は 2/6（#5805）で、wasm を読まない画面（`ScreenScripting::Standard`）の CSP の必須の指令の組み立てと検査、
+//! `SecurityHeaders::new` を足した。必須の組は spec から導いた案で、強さ（`CSRF-32` の Should を必須に含めたこと等）と
+//! 型の名前の判定は人が行う（ACPT-7）。wasm の画面の例外は #5806、フレーム・補助ヘッダの規則・欠けの検査は #5807 で足す。
+//! ここで `frame-ancestors 'none'` を必須にしても、`UISF-22` の期待（ブラウザで埋め込めないこと）を満たしたことにはならない
+//! （埋め込みの拒否の実機の試験の追跡先は `CSRF-12`（→ Hub `ARUN-41`）。付与の実行は Hub の `ASCR-3`・`ASCR-4`）。
 //! `CSRF-24` のキャッシュのヘッダは、spec では仮称 `ResponsePolicy`（`CSRF-24` の 2026-10-30 の追記）が持つ。
 //! `SecurityHeaders` に入れるかは #5807 で人が決める。
 //!
@@ -136,6 +139,51 @@
 //! use fandhe_auth_core::security_headers::CspSource;
 //! let _ = CspSource::SelfOrigin.token();
 //! ```
+//!
+//! 検査を通らない組を作る口が無いこと（2/6）。`Vec` からの `From` は無く、外から組を渡す経路は `from_directives` だけ。
+//!
+//! ```compile_fail,E0277
+//! use fandhe_auth_core::security_headers::ContentSecurityPolicy;
+//! let _ = ContentSecurityPolicy::from(Vec::new());
+//! ```
+//!
+//! ```
+//! use fandhe_auth_core::security_headers::ContentSecurityPolicy;
+//! let _ = ContentSecurityPolicy::from_directives(Vec::new());
+//! ```
+//!
+//! 指令を後から足す・差し替える口（`&mut` を返す読み出し）は無い。
+//!
+//! ```compile_fail,E0599
+//! use fandhe_auth_core::security_headers::ContentSecurityPolicy;
+//! fn _f(p: &mut ContentSecurityPolicy) { p.directives_mut().clear(); }
+//! ```
+//!
+//! ```
+//! use fandhe_auth_core::security_headers::ContentSecurityPolicy;
+//! fn _f(p: &ContentSecurityPolicy) { p.directives().len(); }
+//! ```
+//!
+//! `SecurityHeaders` は欄の構造体式で作れない。作る経路は検査済みの CSP を受ける `new` だけ。
+//!
+//! ```compile_fail,E0451
+//! use fandhe_auth_core::security_headers::{
+//!     ContentSecurityPolicy, ContentTypeOptions, FrameOptions, ReferrerPolicy, SecurityHeaders,
+//! };
+//! fn _f(csp: ContentSecurityPolicy) -> SecurityHeaders {
+//!     SecurityHeaders {
+//!         csp,
+//!         frame_options: FrameOptions::Deny,
+//!         content_type_options: ContentTypeOptions::Nosniff,
+//!         referrer_policy: ReferrerPolicy::NoReferrer,
+//!     }
+//! }
+//! ```
+//!
+//! ```
+//! use fandhe_auth_core::security_headers::{ContentSecurityPolicy, SecurityHeaders, StyleSrcMode};
+//! let _ = SecurityHeaders::new(ContentSecurityPolicy::standard(StyleSrcMode::SelfOnly));
+//! ```
 
 /// 画面がブラウザ側の WebAuthn の wasm を読むか。
 ///
@@ -220,7 +268,66 @@ pub enum StyleSrcMode {
     SelfOnly,
 }
 
-/// CSP の指令と値の組の入れ物。必須の指令の組み立てと検査は #5805 で足す。
+/// CSP の規則の違反。入力は列挙型だけなので、秘密値は含まない。
+///
+/// `from_directives` が返す（`CSRF-28`・`CSRF-51`・`UISF-22`）。文言は英語（`D-2026-11-20-13`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CspRuleError {
+    /// 同じ指令が 2 回以上ある。ブラウザは最初だけを使うため、曖昧な組は拒否する。
+    DuplicateDirective(CspDirective),
+    /// この画面の規則に無い指令がある。
+    DirectiveNotAllowed(CspDirective),
+    /// 指令の値が要求値と完全一致しない。
+    UnexpectedSources(CspDirective),
+    /// 必須の指令が無い。
+    MissingDirective(CspDirective),
+}
+
+impl core::fmt::Display for CspRuleError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::DuplicateDirective(d) => write!(f, "CSP directive is duplicated: {}", d.name()),
+            Self::DirectiveNotAllowed(d) => write!(f, "CSP directive is not allowed: {}", d.name()),
+            Self::UnexpectedSources(d) => {
+                write!(f, "CSP directive has unexpected sources: {}", d.name())
+            }
+            Self::MissingDirective(d) => {
+                write!(f, "required CSP directive is missing: {}", d.name())
+            }
+        }
+    }
+}
+
+impl std::error::Error for CspRuleError {}
+
+/// `ScreenScripting::Standard` の画面の必須の指令の表（この順で組み、この順で欠けを探す）。
+///
+/// 規則を 1 か所に持ち、`standard` の組み立てと `from_directives` の検査が同じ表を使う。
+/// 組は spec から導いた案で、強さの判定は人が行う（ACPT-7）。
+fn required_directives(style: StyleSrcMode) -> [(CspDirective, &'static [CspSource]); 6] {
+    let style_sources: &'static [CspSource] = match style {
+        // UISF-10・CSRF-30: 'self' だけ。暫定の 'unsafe-inline' は置かない（#3772 で人が決める）
+        StyleSrcMode::SelfOnly => &[CspSource::SelfOrigin],
+    };
+    [
+        // CSRF-32・UISF-36: default-src 'none'
+        (CspDirective::DefaultSrc, &[CspSource::None]),
+        // CSRF-28・CSRF-51: script-src 'self'（'wasm-unsafe-eval' は wasm の画面だけ。#5806）
+        (CspDirective::ScriptSrc, &[CspSource::SelfOrigin]),
+        (CspDirective::StyleSrc, style_sources),
+        // CSRF-28・CSRF-51: form-action 'self'
+        (CspDirective::FormAction, &[CspSource::SelfOrigin]),
+        // CSRF-28・CSRF-51・UISF-22: frame-ancestors は 'none' だけ
+        (CspDirective::FrameAncestors, &[CspSource::None]),
+        // CSRF-32・UISF-36: base-uri 'none'
+        (CspDirective::BaseUri, &[CspSource::None]),
+    ]
+}
+
+/// CSP の指令と値の組の入れ物。検査を通った組だけを持つ。
+///
+/// 作る経路は `standard` と `from_directives` だけで、どちらも同じ規則を通る。
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContentSecurityPolicy {
@@ -228,10 +335,80 @@ pub struct ContentSecurityPolicy {
 }
 
 impl ContentSecurityPolicy {
+    /// ヘッダの名前。
+    pub const HEADER_NAME: &'static str = "Content-Security-Policy";
+
+    /// wasm を読まない画面（`ScreenScripting::Standard`）の必須の指令を組む。
+    #[must_use]
+    pub fn standard(style: StyleSrcMode) -> Self {
+        let directives = required_directives(style)
+            .into_iter()
+            .map(|(d, sources)| (d, sources.to_vec()))
+            .collect();
+        Self { directives }
+    }
+
+    /// 外から渡された組を `ScreenScripting::Standard` の規則で検査して作る。
+    ///
+    /// 検査の順は、重複 → 規則に無い指令 → 値の不一致 → 必須の指令の欠け。
+    /// 受け入れるのは `standard(StyleSrcMode::SelfOnly)` と同じ指令・値の組に限る。
+    /// 指令の並び順は問わない（順序違いは受け入れ、渡された順のまま保持する）。
+    /// そのため等値（`==`）と `header_value` は並び順に依り、順序違いの組は `standard` と等しくならない。
+    ///
+    /// # Errors
+    ///
+    /// 必須の指令が無い・値が要求値と完全一致しない・同じ指令が重複する・規則に無い指令がある
+    /// （例: `connect-src`。wasm の画面の例外は #5806）ときに `CspRuleError` を返す。
+    pub fn from_directives(
+        directives: Vec<(CspDirective, Vec<CspSource>)>,
+    ) -> Result<Self, CspRuleError> {
+        let rules = required_directives(StyleSrcMode::SelfOnly);
+        for (i, (d, _)) in directives.iter().enumerate() {
+            if directives[..i].iter().any(|(e, _)| e == d) {
+                return Err(CspRuleError::DuplicateDirective(*d));
+            }
+        }
+        for (d, _) in &directives {
+            if !rules.iter().any(|(r, _)| r == d) {
+                return Err(CspRuleError::DirectiveNotAllowed(*d));
+            }
+        }
+        for (d, sources) in &directives {
+            if let Some((_, want)) = rules.iter().find(|(r, _)| r == d)
+                && sources.as_slice() != *want
+            {
+                return Err(CspRuleError::UnexpectedSources(*d));
+            }
+        }
+        for (r, _) in &rules {
+            if !directives.iter().any(|(d, _)| d == r) {
+                return Err(CspRuleError::MissingDirective(*r));
+            }
+        }
+        Ok(Self { directives })
+    }
+
     /// 指令と値の組を順に返す。
     #[must_use]
     pub fn directives(&self) -> &[(CspDirective, Vec<CspSource>)] {
         &self.directives
+    }
+
+    /// ヘッダの値。`"<name> <src> <src>; <name> <src>"` の形で、列挙型の固定の語だけから作る。
+    #[must_use]
+    pub fn header_value(&self) -> String {
+        self.directives
+            .iter()
+            .map(|(d, sources)| {
+                let mut part = String::from(d.name());
+                for s in sources {
+                    part.push(' ');
+                    part.push_str(s.token());
+                }
+                part
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
     }
 }
 
@@ -300,8 +477,8 @@ impl ReferrerPolicy {
 
 /// 認証の画面の応答が満たすヘッダの要求値（仮称）。
 ///
-/// フィールドは private。検査を通らないと作れない形にするため、公開のコンストラクタは置かない。
-/// 作る関数は #5805・#5806・#5807 で足す。付与の実行は Hub（`ASCR-3`・`ASCR-4`）。
+/// フィールドは private。作る経路は、検査済みの `ContentSecurityPolicy` を受ける `new` だけ。
+/// 他のヘッダの規則・欠けの検査は #5807、wasm の画面の例外は #5806 で足す。付与の実行は Hub（`ASCR-3`・`ASCR-4`）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SecurityHeaders {
@@ -312,6 +489,17 @@ pub struct SecurityHeaders {
 }
 
 impl SecurityHeaders {
+    /// 検査済みの CSP から作る。他の 3 欄は値が 1 つの列挙型で固定する（`CSRF-31`・`CSRF-32`）。
+    #[must_use]
+    pub fn new(csp: ContentSecurityPolicy) -> Self {
+        Self {
+            csp,
+            frame_options: FrameOptions::Deny,
+            content_type_options: ContentTypeOptions::Nosniff,
+            referrer_policy: ReferrerPolicy::NoReferrer,
+        }
+    }
+
     /// CSP の要求値。
     #[must_use]
     pub fn csp(&self) -> &ContentSecurityPolicy {
@@ -337,6 +525,8 @@ impl SecurityHeaders {
     }
 }
 
-// TODO(#5805): 必須の指令の組み立てと、欠けたときの検査（UISF-10・UISF-36・CSRF-28・CSRF-51）。SecurityHeaders を作る関数もここで足す。
-// TODO(#5806): wasm を読む画面だけの例外（UISF-10・UISF-36・CSRF-29）。UISF-23 の確定の範囲（PoC-9。CSP は PoC のパラメータ）では承認画面に connect-src 'self' がある。CSRF-29 は wasm の画面にだけ足すので、承認画面の扱いを #5806 の前に人が決める。
+// TODO(#5806): wasm を読む画面だけの例外（UISF-10・UISF-36・CSRF-29）。承認画面の `connect-src 'self'` は、2026-11-29 に利用者が「CSRF-29 に合わせる」と決めた
+// （Standard の画面には足さず、wasm を読む画面だけに足す）。この決定は #5806 のコメントに記録してあり、spec にはまだ記録が無く決定 ID も無い。
+// UISF-23 は確定だが、確定の範囲は PoC-9 の承認画面のスクリプトと CSP の設定（PoC のパラメータ）の範囲で、CSP の値は「など」付きの例示である。
+// その例示（`connect-src 'self'` を含む）と CSRF-29 の関係の整理と、決定の spec への記録は利用者の判断（spec repo への反映は指示待ち）。
 // TODO(#5807): フレームのヘッダとその他のヘッダの規則（UISF-36）。

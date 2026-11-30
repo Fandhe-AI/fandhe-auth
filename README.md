@@ -40,7 +40,7 @@ MIT OR Apache-2.0 のデュアルライセンスです（[LICENSE-MIT](./LICENSE
 | `Cargo.toml`・`Cargo.lock`・`crates/` | Cargo の workspace（virtual workspace）と段階 1 の crate 雛形（`crates/<名前>`、crate 名は `fandhe-auth-<名前>`）。members は明示列挙する（後述の「ビルド」） |
 | `Makefile` | `scripts/` を呼ぶだけの薄い入口（`make help` で一覧） |
 | `rustfmt.toml` | rustfmt の設定（edition のみ。値は 2024。`D-2026-11-20-12`） |
-| `scripts/` | 処理の実体（`help` / `doctor` / `setup` / `check` / `lint` / `check-crate-deps` / `check-lib-deps` / `check-openssl-vendored` / `check-crypto-primitives` / `check-ci-complete` / `dev-pg-check` / `it-db` / `it-db-ci` / `e2e-chrome`）。Make なしでも直接実行できる |
+| `scripts/` | 処理の実体（`help` / `doctor` / `setup` / `check` / `lint` / `check-crate-deps` / `check-lib-deps` / `check-openssl-vendored` / `check-crypto-primitives` / `check-safe-html` / `check-ci-complete` / `dev-pg-check` / `it-db` / `it-db-ci` / `e2e-chrome`）。Make なしでも直接実行できる |
 | `scripts/hooks/` | lefthook から呼ばれる Git hooks の実体 |
 | `dev/postgres/` | 開発・検証用 PostgreSQL の Docker 構成（`TASK-5`）。契約テストを流す参照実装向けで、本番では Docker を必須にしない。手順は [dev/postgres/README.md](./dev/postgres/README.md) |
 | `lefthook.yml` | Git hooks 定義（pre-commit / commit-msg） |
@@ -50,7 +50,7 @@ MIT OR Apache-2.0 のデュアルライセンスです（[LICENSE-MIT](./LICENSE
 | `.mcp.json` | Claude Code のプロジェクト共有 MCP サーバー定義（ベースは空） |
 | `docs/spec/` | 仕様・フェーズ文書（private の submodule。前述の「仕様」） |
 | `docs/security-review/` | 人のセキュリティレビュー（`TASK-83`）の資料・記録票（`TASK-82`）。範囲の各行と対応ビヘイビア ID の表など |
-| `docs/human-evaluation/` | 人の評価（`TASK-127`）の手順書。観察と評価は人が行い、AI・自動処理に代えない |
+| `docs/human-evaluation/` | 人の評価（`TASK-127`）の手順書と記録票（様式）。観察と評価は人が行い、AI・自動処理に代えない |
 | `docs/records/` | TASK ごとの確認・走査の記録（判定は人が記録する） |
 | `docs/interim/` | 暫定の実装の置き場と差し替え対象の台帳（`TASK-9`） |
 | `docs/stubs/` | 検証用 stub（`TASK-7`・`TASK-8`）の振る舞いと実物との差の文書 |
@@ -165,6 +165,7 @@ workspace の members は 11 crate で、ルートの `Cargo.toml` に明示し�
 | `make test-hooks` | `scripts/hooks/test-hooks.sh`（入口。本体は `test-hooks-N.sh`、共有部は `test-hooks-core.sh`・`test-hooks-lib.sh`・`test-hooks-sc-lib.sh`） | フックスクリプト自体の回帰テスト（一時 git リポジトリで検出・許可ケースを検証。bash + git が基本。part 12〔lib-deps〕だけ cargo、part 13〔ci-timing〕だけ jq が要り、無ければローカルは TAP の `# SKIP`、CI では失敗。作業場所は repo の `target/` の下） |
 | `make crypto-scan` | `scripts/check-crypto-primitives.sh` | 暗号の基本処理を自前で実装した箇所を発見的に走査する（`LIB-21`・`DPOL-4`・`DPOL-47`・`TASK-715` 3/4。`make check` からも呼ばれる＝4/4）。対象は `crates/` の追跡ファイルと未追跡の無視されていないファイル。合否は本番メンバー（core・secret・db-tests・client・plugin-oidc・backend）の C1〜C5（暗号定数・インラインアセンブリ・ネイティブのソース・暗号 trait の自前実装・rotate と wrapping の併存）で、試験専用メンバーと N1・N2 は参考の警告。分類が表に無いメンバーは検査不能（2）。限界は記録 `docs/records/task-715-crypto-deps.md` を参照。名前は暫定 |
 | `make ci-needs` | `scripts/check-ci-complete.sh` | `ci.yml` の `ci-complete` の `needs` が全ジョブと一致し、`if: always()` と skipped の許容の対が保たれているかの検査（`TASK-6` 10/10。`make check` からも呼ばれる。検査のみ。required の登録との照合はしない。名前は暫定） |
+| `make html-scan` | `scripts/check-safe-html.sh` | HTML の出力が `SafeHtml` に限られることを発見的に走査する（`UISF-2`・`UISF-18`・`TASK-771` 2/8）。合否は本番メンバーの H0（定義のファイルと子 module の指紋）・H1（定義の外の `Markup` と同名マクロの持ち込み）・H2（定義の外の `__from_markup`）・H3（`SafeHtml` を通さないタグの形のリテラルと HTML の取り込み）で、試験専用メンバーは参考の警告。限界（マクロ生成の識別子・ブロックコメント・表に無いタグ名など）はスクリプト冒頭に記す。`make check` への結線は #5802。発見的で人のレビュー（`TASK-83`）の代わりにならず、`UISF-2` を確定にしない。名前は暫定 |
 
 ## 開発・検証用 DB
 
@@ -198,7 +199,7 @@ Linux・macOS（標準の bash 3.2 を含む）について実行します。`sc
 
 | ワークフロー | 内容 |
 |---|---|
-| `ci.yml` | `check`: ローカル・hooks と同じ `make check` を実行する（暗号の自作の走査を含む。editorconfig-checker / shellcheck はバージョン固定 + SHA256 検証で導入）。`test-hooks`: フックスクリプト自体の回帰テスト（`make test-hooks`。ubuntu-latest・macos-latest）。`test-hooks-bash32`: macOS 標準の bash 3.2 での同じ回帰テスト（別ジョブ）。`pr-title`: PR タイトルを commit-msg フックと同じスクリプトで検証する（squash merge でコミット件名になるため）。`build-test`: `make build` と `make test`（Rust の workspace のビルドと試験。ubuntu-latest）。`lint`: `make lint`（rustfmt の差分検査 + clippy `-D warnings` + crate 間の依存の向き + vendored の検査。ubuntu-latest）。`it-db-ci`: `make it-db-ci`（DB を使う結合試験の枠。Docker はハーネスが起動する。ubuntu-latest）。`deps-audit`: cargo-deny・cargo-audit の版を固定し、SHA256 を検証して導入するだけの枠（検査は未結線で TASK-680）。`ci-complete`: 全ジョブ結果の集約 |
+| `ci.yml` | `check`: ローカル・hooks と同じ `make check` を実行する（暗号の自作の走査を含む。editorconfig-checker / shellcheck はバージョン固定 + SHA256 検証で導入）。`test-hooks`: フックスクリプト自体の回帰テスト（`make test-hooks`。ubuntu-latest）。`test-hooks-macos`: macOS（Homebrew の bash）での同じ回帰テスト。`test-hooks-bash32`: macOS 標準の bash 3.2 での同じ回帰テスト（別ジョブ）。macOS の 2 ジョブは、main 向けの PR でフックに関わるファイルが変わっていないときだけ起動しない（`check` ジョブが `scripts/ci-changes.sh` で判定。push・判定の失敗では起動する）。`pr-title`: PR タイトルを commit-msg フックと同じスクリプトで検証する（squash merge でコミット件名になるため）。`build-test`: `make build` と `make test`（Rust の workspace のビルドと試験。ubuntu-latest）。`lint`: `make lint`（rustfmt の差分検査 + clippy `-D warnings` + crate 間の依存の向き + vendored の検査。ubuntu-latest）。`it-db-ci`: `make it-db-ci`（DB を使う結合試験の枠。Docker はハーネスが起動する。ubuntu-latest）。`deps-audit`: cargo-deny・cargo-audit の版を固定し、SHA256 を検証して導入するだけの枠（検査は未結線で TASK-680）。`ci-complete`: 全ジョブ結果の集約 |
 | `ai-review.yml` | Fandhe-AI/actions の ai-review（codex）による PR 自動レビュー。Actions variable `CODEX_HOME_DIR` が未設定の間は skip される |
 | `scheduled.yml` | 定期の実行の系統の枠（現状は手動起動 `workflow_dispatch` のみ。`pull_request`・`push` は持たない）。schedule の起動は、例外の見直しの後に TASK-681 で追加する予定。頻度の上限は規約の「日次以下」のままで、候補は日次、時刻とあわせて暫定。決めるのは TASK-681。検査は未結線で、緑でも DPOL-35 を満たしたことにはならない（TASK-681） |
 | `update-external.yml` | エージェントスキル（`skills-lock.json`）と submodule（`.gitmodules`）の日次自動追従 PR。secrets は org の `SUBMODULE_PAT` を使う（`SKILLS_PAT` 未登録時は共通側が `SUBMODULE_PAT` へフォールバック）。作成する PR には `dependencies` / `automated` ラベルが付く |

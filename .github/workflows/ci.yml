@@ -15,7 +15,9 @@ name: CI
 on:
   pull_request:
     # edited: PR タイトルの修正だけで pr-title ジョブを走らせ直す（既定の types に edited は無い）。
-    # edited でも全ジョブを走らせる。一部を if: で skip すると required check が skipped=合格扱いになるため
+    # edited でも全ジョブを走らせる。job 単位の if: で skip するのは、macOS の hook 試験の 2 ジョブ（test-hooks-macos・
+    # test-hooks-bash32）を、フックに関わる変更が無い main 向けの PR で省くときだけ（skipped は required check で合格扱いになるため、
+    # ci-complete がその条件のときだけ許容する。.claude/rules/github-actions.md の例外 1）
     types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
@@ -49,12 +51,25 @@ jobs:
     name: "make check (editorconfig-checker + shellcheck)"
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # macOS の hook 試験の 2 ジョブを起動するかの判定（scripts/ci-changes.sh）。true / false 以外・欠落は起動する側に倒れる
+    outputs:
+      macos: ${{ steps.changes.outputs.macos }}
     steps:
       - name: Checkout
         # actions/checkout v7.0.1（fandhe-frontend の ci.yml と同一 SHA に固定）
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # PR の merge commit と第 1 親（base の先端）の差分を取るため 2 にする（scripts/ci-changes.sh）
+          fetch-depth: 2
+
+      - name: Detect hook-related changes
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: scripts/ci-changes.sh >> "${GITHUB_OUTPUT}"
 
       - name: Install pinned lint tools
         # バージョン固定 + SHA256 検証済みのプリビルトバイナリを導入する。
@@ -107,20 +122,34 @@ jobs:
   # cargo・jq・tomllib を持つ python3（3.11 以上）を要し、ランナー導入済みのものを使う（このジョブでは導入しない）。
   # secret-scan の /dev/tcp 風のパスの試験（part 8）も python3 を要する。
   # CI では前提が足りなければ試験が失敗する（ローカルでは skip）。
-  # 開発者の多くは macOS でフックを実行するため、BSD 系の挙動でも検証する（macos-latest。Homebrew の bash）。
-  # macOS 標準の bash 3.2 での実行は、同じ試験を 2 回続けると 15 分の上限に届く日があるため、
-  # 別ジョブ test-hooks-bash32 に分けた（#6149）。ここ（matrix）の check 名は ruleset の必須チェックに
-  # 登録されているため変えない。
+  # ubuntu は全イベントで必ず流す。macOS（BSD 系の挙動・Homebrew の bash）は test-hooks-macos、
+  # macOS 標準の bash 3.2 は test-hooks-bash32 で流す（同じ試験を 2 回続けると 15 分の上限に届く日があるため分けた。#6149）。
+  # 3 つの check 名は ruleset の必須チェックに登録されているため変えない。matrix にしないのは、job 単位の if: が matrix を
+  # 参照できず、skip した matrix のジョブは check 名の式が展開されないため（.claude/rules/github-actions.md の例外 1）。
   test-hooks:
-    name: "hook script tests (${{ matrix.os }})"
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    # macOS は通る実行でも 5〜10 分かかることがあり、runner の混雑で上限を超えて取り消された実行がある（TASK-6・#6149）。
-    # macOS だけ 15 分にし、ubuntu は 10 分のままにする（値は変えない）。1 回分（Homebrew の bash）だけを流す。
-    timeout-minutes: ${{ matrix.os == 'macos-latest' && 15 || 10 }}
+    name: "hook script tests (ubuntu-latest)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # 実行した bash のバージョンはテスト出力の先頭行に表示される
+      - name: make test-hooks
+        run: make test-hooks
+
+  # 開発者の多くは macOS でフックを実行するため、BSD 系の挙動でも検証する（Homebrew の bash で 1 回）。
+  # main 向けの PR でフックに関わるファイルが変わっていないときだけ起動しない（check の判定。push・base が main 以外・
+  # 判定の失敗・出力の欠落では起動する。always() は ci-complete の 1 か所だけ）。
+  # 通る実行でも 5〜10 分かかることがあり、runner の混雑で上限を超えて取り消された実行があるため 15 分（TASK-6・#6149）。
+  test-hooks-macos:
+    name: "hook script tests (macos-latest)"
+    needs: check
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.base_ref != 'main' || needs.check.outputs.macos != 'false') }}
+    runs-on: macos-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -132,10 +161,12 @@ jobs:
         run: make test-hooks
 
   # macOS 標準の bash 3.2 での回帰テスト（lefthook は PATH 上の bash で起動するため、古い bash でも検証する）。
-  # test-hooks の macOS の実行と同じ試験を、別の runner で 1 回だけ流す（時間の上限は同じ 15 分。#6149）。
-  # ジョブ ID は変えず、ci-complete の needs から外さない。if: による skip・continue-on-error は付けない。
+  # test-hooks-macos と同じ試験を、別の runner で 1 回だけ流す（時間の上限は同じ 15 分。#6149）。
+  # ジョブ ID は変えず、ci-complete の needs から外さない。起動の条件は test-hooks-macos と同じ形に限る。continue-on-error は付けない。
   test-hooks-bash32:
     name: "hook script tests (macOS bash 3.2)"
+    needs: check
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.base_ref != 'main' || needs.check.outputs.macos != 'false') }}
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
@@ -519,6 +550,7 @@ jobs:
     needs:
       - check
       - test-hooks
+      - test-hooks-macos
       - test-hooks-bash32
       - build-test
       - lint
@@ -531,5 +563,17 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs) }}
           EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        # skipped を許容するのは、pr-title の pull_request 以外のときと、macOS の hook 試験の 2 ジョブの
+        # 「pull_request・base が main・check の判定が false」のときだけ（.claude/rules/github-actions.md の例外 1）
         run: |
-          echo "${RESULTS}" | jq -e --arg ev "${EVENT_NAME}" 'to_entries | map(select((.value.result == "success" or (.key == "pr-title" and .value.result == "skipped" and $ev != "pull_request")) | not)) | length == 0' > /dev/null
+          echo "${RESULTS}" | jq -e --arg ev "${EVENT_NAME}" --arg base "${BASE_REF}" '
+            (.check.outputs.macos // "") as $macos
+            | to_entries
+            | map(select((
+                .value.result == "success"
+                or (.key == "pr-title" and .value.result == "skipped" and $ev != "pull_request")
+                or ((.key == "test-hooks-macos" or .key == "test-hooks-bash32") and .value.result == "skipped"
+                    and $ev == "pull_request" and $base == "main" and $macos == "false")
+              ) | not))
+            | length == 0' > /dev/null
