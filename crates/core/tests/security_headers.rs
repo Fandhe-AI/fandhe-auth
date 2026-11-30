@@ -364,10 +364,13 @@ fn wasm_duplicate_directive_fails() {
     );
 }
 
-// UISF-23: 承認画面は Standard として扱う（2026-11-29 の利用者の決定。決定 ID なし・spec に未記録）。
-// PoC-9 の値の形（connect-src 'self' を含む）は Standard の規則では拒否される
+// CSRF-29・UISF-23: UISF-23 の例の形（connect-src 'self' を含む）は PoC-9 のパラメータで、
+// Standard の画面にはこの形を当てられない。承認画面が Standard か wasm の画面かは未決で、
+// 決める人は利用者（D-2026-11-29-1。spec repo でマージ待ち）。利用者の決定は CSRF-29 をそのまま当てること
+// （wasm を読む画面だけに connect-src を足す）まで。どちらの ScreenScripting を選ぶかは組込み先で、
+// 付与の実行は Hub の ASCR-3。
 #[test]
-fn approval_screen_is_standard_and_poc9_shape_is_rejected() {
+fn standard_rejects_poc9_csp_shape() {
     let poc9: Pairs = vec![
         (D::DefaultSrc, vec![S::None]),
         (D::ScriptSrc, vec![S::SelfOrigin]),
