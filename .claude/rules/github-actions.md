@@ -111,7 +111,7 @@ PR タイトルの Conventional Commits の検査（ジョブ `pr-title`、check
 
 - 背景: `ci.yml` の `types` に `edited` を入れていたのは、PR タイトルの修正だけで `pr-title` ジョブを走らせ直すためだった。
   `edited` は本文の編集でも起き、そのたびに CI 全体（macOS のジョブを含む）が走り直していた（`.cursor/config/bugbot.yaml` の冒頭のコメント）
-- 利用者の決定（2026-11-30。この作業の依頼の中で利用者が決めた。決めたのは利用者で、AI ではない。ACPT-7）は次の 6 つ（6 は同じ日に、利用者が後から足した。決めたのは利用者で、AI ではない）
+- 利用者の決定（2026-11-30。この作業の依頼の中で利用者が決めた。決めたのは利用者で、AI ではない。ACPT-7）は次の 7 つ（6・7 は同じ日に、利用者が後から足した。決めたのは利用者で、AI ではない）
   1. `ci.yml` の `pull_request.types` から `edited` を外す（PR の本文・タイトルの編集で CI 全体を走らせ直さない）
   2. PR タイトルの検査を、`types` に `edited` を含む別の workflow（`pr-title.yml`）へ移す
   3. ジョブ名（check 名）`PR title (Conventional Commits)` を文字どおり変えず、GitHub Actions から出す。
@@ -123,7 +123,9 @@ PR タイトルの Conventional Commits の検査（ジョブ `pr-title`、check
       （2026-11-30。PR #6228 への codex の P1〔2 巡〕を受けて、利用者が決めた）。`pr-title.yml` の毎回の実行で、PR の timeline の最新の base の付け替えの時刻と、
       head の SHA に対する `ci.yml` の run（`pull_request` のイベント）を比べ、付け替えの後に `ci.yml` が走っていなければ失敗させ、push し直すか close → reopen するよう案内する。
       読み取りは `GITHUB_TOKEN` の最小の read の権限で行い、API の取得の失敗は失敗に倒す（fail-closed）。処理は `scripts/` のスクリプトに置き、試験を `make test-hooks` に足す
-- 形（次は、上の 6 つを満たす形として main が選んだもので、main の読み。利用者の決定には含まれていない。変えるときはこの節を直す）
+  7. 6 の確かめで数える `ci.yml` の run を、`ci.yml` の `run-name`（`pull_request` では `CI pr <番号> base <base の名前>`）が出す `display_title` がこの形と完全に一致するものに限る
+      （2026-11-30。#6237 の数え方を認めるかの問いに答えて、利用者が決めた）。`run-name` を持たない版で走る PR は、base を付け替えると `main` を取り込むまで赤が解けない、という影響も含めて認めた
+- 形（次は、上の 7 つを満たす形として main が選んだもので、main の読み。利用者の決定には含まれていない。変えるときはこの節を直す）
   - `name:` は `CI` 以外にする（`main-red-notify.yml` は `CI` の名前で購読し、concurrency の group は `github.workflow` を含むため）
   - トリガーは `pull_request` の `opened`・`synchronize`・`reopened`・`edited` だけ。`push` は持たない（PR タイトルは PR にしか無い）。`paths` を付けない（「発火条件の方針」）
   - ジョブは `pr-title` の 1 つだけ。手動マージの (g) は、required に無い check-run を `trust-root-secret-scan.yml` のジョブだけに限るため、ジョブを足すと (g) を満たさない
@@ -149,8 +151,8 @@ PR タイトルの Conventional Commits の検査（ジョブ `pr-title`、check
       run の `pull_requests[]` は使わない（マージ済みの PR では空で、fork の PR でも空になり、run の時点の PR と base を表すとは読めない）。時刻の順序だけで今の base で走ったとは読まない
     - `ci.yml` は `run-name` を持ち、`pull_request` のイベントでは `CI pr <github.event.pull_request.number> base <github.event.pull_request.base.ref>`、ほかのイベントでは `CI <github.event_name> <github.ref_name>` とする
       （区切りは半角空白 1 つ。ブランチ名は空白を含められないため、欄の境は一意）。PR のタイトルを入れない。`name:` は `CI` のまま変えない（`main-red-notify.yml` の購読のため）
-    - `display_title` で数える run を絞ることと `ci.yml` の `run-name` は、6 を満たす形として main が選んだもの（2026-11-30。PR #6228 への codex の P1 2 件を受けた）で、利用者の決定 6 には含まれていない。
-      数える run を狭める向きで、承認の範囲は広げない。下の承認の記録の「見直し」（数える run を変えるとき）に当たる変更で、利用者の確認を待つ（確認するのは利用者で、AI ではない。ACPT-7）
+    - `display_title` で数える run を絞ることと `ci.yml` の `run-name` は、main が 6 を満たす形として選び（2026-11-30。PR #6228 への codex の P1 2 件を受けた）、同じ日に利用者が認めた（上の 7。認めたのは利用者で、AI ではない。ACPT-7）。
+      下の承認の記録の「見直し」（数える run を変えるとき）に当たる変更で、7 の記録で見直した。式の細部（区切り・`pull_request` 以外のときの形）は main の読み
     - `opened`・`synchronize`・`reopened` のときは、同じイベントで起動した `ci.yml` の run がまだ一覧に出ないことがあるため、見つからなければ 10 秒おきに 6 回まで取り直す（`edited` では取り直さない）。
       回数と間隔は環境変数 `PR_BASE_CHECK_RETRIES`・`PR_BASE_CHECK_SLEEP` で変えられる（試験で縮めるため。`pr-title.yml` は設定しない）
     - timeline の `totalCount` は `itemTypes` で絞る前の件数のため使わず、絞った後の `pageCount` と `nodes` の件数の一致を確かめる
@@ -178,11 +180,13 @@ PR タイトルの Conventional Commits の検査（ジョブ `pr-title`、check
   - 時刻は秒の単位で、同じ秒の run は付け替えの後に数えない（失敗の向き。fail-closed）。`opened`・`synchronize`・`reopened` で、取り直しの間（約 60 秒）に `ci.yml` の run が一覧に出なければ失敗する（push し直すか close → reopen で解ける）
   - `pr-title.yml` も `ci.yml` と同じく PR の版が走り、PR が書き換えられる（`scripts/pr-base-check.sh` と `ci.yml` の `run-name` を含む。この変更の前から、PR は `ci.yml` の検査を書き換えられた。「秘密情報の検査ジョブ」の節の既知の限界と同じ型）。書き換える PR はレビュー（AGENTS.md の P1 表）で見る。
     PR が `ci.yml` の `run-name` を消すと、その run の `display_title` は GitHub の既定の表示（PR のタイトルなど）になり、PR のタイトルを期待の形にすれば一致しうる（同じ型。`ci.yml` を書き換える PR として見る）
-  - `run-name` を持たない版の `ci.yml` を head に持つ PR（この変更より前の `main` から分かれたまま取り込んでいない PR）は、base を付け替えると一致する run が無く、`main` を取り込むまで失敗する（fail-closed。黙って通ることは無い）
+  - `run-name` を持たない版の `ci.yml` を head に持つ PR（この変更より前の `main` から分かれたまま取り込んでいない PR）は、base を付け替えると一致する run が無く、`main` を取り込むまで失敗する（fail-closed。黙って通ることは無い。利用者が 7 で影響として認めたもの）。
+    ただし、`pull_request` の workflow は PR の merge commit（head と今の base を合わせたもの。`GITHUB_SHA`）の版で走ると読める。そのため base が `run-name` を持つ `main` なら、head が古くても merge commit の `ci.yml` は `run-name` を持ち、
+    push し直すか close → reopen で解けると読める（main の読み。〔実機〕未試験）。解けないのは、merge commit の `ci.yml` が `run-name` を持たないとき（PR が消したとき、`run-name` を持たない base へ付け替えたときなど）と読める
 - 例外: `pr-title.yml` を `ci.yml` の外の workflow に置き、`pr-title` を `ci-complete` の `needs` に入れない（チェックリスト 1・2 の例外）。required には個別に登録済みの context で入る
   - 承認の記録
     - 根拠: 上の背景。利用者が 2026-11-30 に、この作業の依頼の中で 1〜5 を決め、同じ日に、PR #6228 への codex の P1 についての問いに答えて 6（既知の限界の穴を仕組みで塞ぐ）を足した。
-      6 つとも決めたのは利用者で、AI ではない（ACPT-7）
+      さらに同じ日に、#6237 の数え方を認めるかの問いに答えて 7（`display_title` で数える run を絞る）を足した。7 つとも決めたのは利用者で、AI ではない（ACPT-7）
     - 適用範囲: `pr-title.yml` の 1 本と、そのジョブ `pr-title` の 1 つだけ（上の形）。ほかのジョブ・workflow を `ci.yml` の外に出す・`needs` から外すことには広げない
     - 承認者: 利用者
     - 承認日: 2026-11-30
