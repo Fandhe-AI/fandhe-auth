@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # scripts/hooks/ のフックスクリプト自体の回帰テストの part 16（TASK-6 10/10・#57）。check-ci-complete.sh を使い捨ての workflow で実際に流す。
-# 入口は test-hooks.sh（`make test-hooks`・CI の test-hooks ジョブ）。bash・awk・sort・comm・grep・cut・head・tr・wc・iconv だけで動く（bash 3.2 互換）。
+# 入口は test-hooks.sh（`make test-hooks`・CI の test-hooks ジョブ）。bash・awk・sort・comm・uniq・grep・cut・head・tr・wc・iconv・mktemp が要る（script 本体が使う道具。試験の準備は sed・cp・ln・chmod・mkdir・printf 等も使う。bash 3.2 互換）。
 # 陽性（合格）・陰性（漏れ・余り・許容の不一致＝1）・検査不能（2）の期待を固定する。期待は緩めない（AUDB-6）。
 #
 # 構造: check-ci-complete.sh は ci-complete のジョブ全体を正規形（canon）と照合し、一致しないものは 2 にする（許可リスト方式）。
@@ -1345,7 +1345,7 @@ fi
 # ---- 必要なコマンドが無いときは 2（Bugbot 低: 違反の 1 にしない）----
 tools_dir="${cc_dir}/bin"
 mkdir -p "${tools_dir}"
-cc_tools="bash dirname basename cat awk sort comm uniq grep cut head tr wc iconv"
+cc_tools="bash dirname basename cat awk sort comm uniq grep cut head tr wc iconv mktemp rm"
 for tool in ${cc_tools}; do
   tool_path="$(command -v "${tool}" 2> /dev/null || true)"
   if [ -n "${tool_path}" ]; then ln -sf "${tool_path}" "${tools_dir}/${tool}"; fi
@@ -1365,7 +1365,7 @@ if [ "${res%%:*}" = "0" ]; then
 else
   fail "ci-needs: with a minimal PATH of the needed tools the check passes (baseline)" "${res}"
 fi
-for missing in awk sort comm uniq grep cut head tr wc iconv; do
+for missing in awk sort comm uniq grep cut head tr wc iconv mktemp; do
   res="$(cc_notool "${missing}")"
   if [ "${res%%:*}" = "2" ] && [[ "${res}" == *"required command not found"* ]]; then
     pass "ci-needs: a missing ${missing} is cannot-inspect (2), not a violation"
@@ -1457,6 +1457,13 @@ cc_pt comment-between-steps-top 0 "all covered" m_before '^      - name: Checkou
 # run 以外のブロックスカラーの見出しは、見出しの行そのものが正規形と一致しないため 2（見出しをキーによらずブロックと読む規則は、本文の中の # 行を落とさないため）
 cc_pt other-block-scalar-header 2 "${cc_ptf}" m_after '^      - name: Validate PR title$' '        description: |'
 cc_pt other-block-scalar-header-fold 2 "${cc_ptf}" m_after '^      - name: Validate PR title$' '        description: >-'
+
+# シンボリックリンクの ci.yml は 2（pr-title.yml と同じ。ファイルでない判定より前）
+d="${cc_dir}/ci-symlink"
+mkdir -p "${d}"
+ln -s "${cc_dir}/ok.yml" "${d}/ci.yml"
+cp "${cc_dir}/pr-title.yml" "${d}/pr-title.yml"
+cc_expect "ci.yml: a symbolic link ci.yml is cannot-inspect" 2 "${d}/ci.yml" "workflow file is a symbolic link"
 
 # シンボリックリンクの pr-title.yml は 2（ファイルでない判定より前）
 d="${cc_dir}/pt-symlink"

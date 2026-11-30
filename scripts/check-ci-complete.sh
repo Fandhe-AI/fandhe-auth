@@ -101,6 +101,8 @@
 # (b) `uses:` の行末のコメントに引用符があると、行末のコメントを落とさないため値が形に合わず 2 になる。
 # ジョブ単位の `env`・`container` は job_ok で 2 にする。前のステップからの `GITHUB_ENV`・`GITHUB_PATH` は #6247 で扱う。
 # ジョブ ID のインデント幅は jobs 直下の最初の行で決め、プロパティの幅はジョブごとの最初のプロパティで決める。
+# 作業ツリーの変換の限界（ci.yml・pr-title.yml 共通）: PR で `.gitattributes` に `working-tree-encoding` 等を足すと、作業ツリーの読みと blob がずれ得る。不正な UTF-8 の検査では、変換の結果が正しい UTF-8 になる形（例: Latin-1 の指定で、blob の `C3 83 C2 85` が作業ツリーでは `C3 85` になる）は防げない。
+# これは `.gitattributes` の追加が要る、わざとの迂回の類で、レビュー（#5985）に任せる。GitHub が NEL を改行と読むかは確かめていない。2026-11-30 に利用者が限界として受け入れた。
 # pr-title.yml の限界: 照合するのは PR の版のファイルで、PR で pr-title.yml と canon_p を同時に書き換えれば通る（わざとの迂回はレビューと #5985）。
 # pr-title.yml が呼ぶ scripts/pr-base-check.sh・scripts/hooks/commit-msg-check.sh の中身も PR の版が走り、ここでは見ない。
 # ruleset の required に `PR title (Conventional Commits)` が登録されているか・workflow が GitHub 上で有効かは、ネットワークと認証が要るため見ない（docs/records/task-6-required-checks.md）。
@@ -125,11 +127,16 @@ case "${1:-}" in
     ;;
 esac
 # 必要なコマンドが無いのは「検査できない」（2）。違反（1）にしない。
-for cmd in awk sort comm uniq grep cut head tr wc iconv; do
+for cmd in awk sort comm uniq grep cut head tr wc iconv mktemp; do
   require_cmd "${cmd}" || exit 2
 done
 
 wf="${1:-${ROOT_DIR}/.github/workflows/ci.yml}"
+# シンボリックリンクは、リンク先が別の中身に差し替わる（検査した中身と GitHub が読む中身がずれる）ため 2（ファイルでない判定より前。pr-title.yml と同じ）。
+if [ -L "${wf}" ]; then
+  echo "error: workflow file is a symbolic link" >&2
+  exit 2
+fi
 if [ ! -f "${wf}" ] || [ ! -r "${wf}" ]; then
   echo "error: workflow file is not readable" >&2
   exit 2
@@ -159,7 +166,20 @@ scan_file() {
   }
 }
 # iconv が不正な UTF-8 を本当に拒否するかの陰性対照（単独の 0x85 は不正）。拒否しない iconv（常に 0 を返す・同じ符号化を素通しする実装）は検査として使えないため 2。
-if printf '\205\n' | iconv -f UTF-8 -t UTF-16LE > /dev/null 2>&1; then
+# 入力は一時ファイルで渡す（パイプだと、iconv が先に終わったときの printf の SIGPIPE で結果が揺れるため）。作れない・書けないときも 2。
+neg="$(mktemp 2> /dev/null)" || {
+  echo "error: cannot create a temporary file for the iconv check" >&2
+  exit 2
+}
+printf '\205\n' > "${neg}" || {
+  rm -f "${neg}" || true
+  echo "error: cannot write a temporary file for the iconv check" >&2
+  exit 2
+}
+neg_rc=0
+iconv -f UTF-8 -t UTF-16LE < "${neg}" > /dev/null 2>&1 || neg_rc=$?
+rm -f "${neg}" || true
+if [ "${neg_rc}" -eq 0 ]; then
   echo "error: iconv does not reject invalid UTF-8 (cannot use it to check the workflow file)" >&2
   exit 2
 fi
@@ -736,8 +756,9 @@ fi
 # 「PR タイトルの検査（pr-title.yml）」の節）。ジョブ単位の if: で skipped にする・check 名を変える・continue-on-error・step の if:・検査の step の削除は、
 # required を満たしたまま検査が走らない（または名前が変わって永久に pending になる）ため、ファイル全体を正規形（canon_p）と照合し、
 # 一致しなければ検査不能（2）にする（ci-complete の canon と同じ方式。ci.yml の許可リストは pr-title.yml のジョブ・needs と結び付かないため使わない）。
-# 正規形は、末尾の空白・空行・コメントだけの行（`run: |` のブロックスカラーの中を除く）を落としたもの。インデントと行内のコメント（uses の版の注記）は保つ。
-# 場所は検査する ci.yml と同じディレクトリの pr-title.yml 固定（引数・環境変数で外せない）。無い・読めないときも 2。
+# 正規形は、末尾の空白・空行・コメントだけの行を落としたもの（ブロックスカラーの中でも、空行と行末の空白は落ちる。見出しは今の canon_p では `run: |` だけ）。インデントと行内のコメント（uses の版の注記）は保つ。
+# 場所は検査する ci.yml と同じディレクトリの pr-title.yml 固定（引数・環境変数で外せない）。無い・読めない・シンボリックリンク・正しい UTF-8 でない・タブを除く制御文字を含む・浅い `#` 行の後に深い行が続くときも 2。
+# 注: PR で `.gitattributes` に `working-tree-encoding` 等を足すと、作業ツリーの読みと blob がずれ得る。不正な UTF-8 の検査では、変換の結果が正しい UTF-8 になる形（例: Latin-1 の指定で、blob の `C3 83 C2 85` が作業ツリーでは `C3 85` になる）は防げない。わざとの迂回の類で、レビュー（#5985）に任せる（上の「作業ツリーの変換の限界」。2026-11-30 に利用者が限界として受け入れた）。
 # 変更するときは、pr-title.yml と同じ変更で canon_p も直す（直さないと 2 で止まる）。
 # 注: run の本文に行末の `\` の継続や heredoc を入れるときは、下の正規化（空行・行末の空白を落とす）を見直す。
 pt="$(dirname "${wf}")/pr-title.yml"
@@ -799,6 +820,7 @@ jobs:
 CANON_EOF
 canon_p="${canon_p%$'\n'}"
 # ブロックスカラーの見出し（`key: |`・`key: >` と、`-`・`+`・桁の指示）は、キーによらず全部ブロックとして扱う（`run:` 以外の見出しの本文の中の `#` 行を落とさない）。
+# 今の canon_p では効かない備え（見出しは `run: |` だけ。見出しを足す変異は見出しの行そのものが正規形と食い違い、この規則が無くても 2 になるため、規則を外すと落ちる試験は作れない）。
 # ブロックの中の浅い `#` 行（見出しの行と同じかそれより浅い）の後に、見出しより深い行が続く形は、ブロックが閉じたのに本文が続く読みのずれのため、
 # 一致しない印の行（@@shallow-comment@@）を出して 2 にする。浅い `#` 行の後に浅い行が続く形（run の後の通常のコメント）は今までどおり落とす。
 # ブロックの中でも、空行と行末の空白は本文から落ちる（canon_p も同じ正規化をかけたもの）。
