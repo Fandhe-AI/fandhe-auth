@@ -14,7 +14,7 @@
 #   - 正規化は、各行の末尾の空白・共通のインデント（ジョブ ID の行を基準にした相対幅は保つ）・YAML のコメント行（run のブロックスカラーの外だけ）
 #     ・空行を除くことだけ。改行や行内の空白は畳まない。run は `run: |` のブロックスカラーだけを認め、その中のコメント行も本文として比べる
 #     （jq のコメントは行末の \ で次の行へ続くため）。
-#   - ワークフローの最上位のキーは name・run-name・on・permissions・concurrency・env・jobs だけ（defaults 等は run のシェルを変える。run-name は表示名だけで、シェルにも判定にも関わらない）。jobs は最後のキー。
+#   - ワークフローの最上位のキーは name・run-name・on・permissions・concurrency・env・jobs だけ（defaults は run のシェルを変えるため 2。run-name は表示名だけで、シェルにも判定にも関わらない）。jobs は最後のキー。
 #     最上位の env のキーは `*_VERSION`・`*_SHA256` の形だけ（BASH_ENV・PATH 等を足せない）。
 #   - ci-complete を変更するときは、同じ変更で本スクリプトの canon も直す（直さないと check が 2 で止まる）。
 #
@@ -31,6 +31,25 @@
 #       outputs・steps の引用符付き・大文字小文字違いのキーも 2 にする。
 #       ci-complete の skipped の許容は `needs.check.outputs.macos` の値に依るため、この定義をリテラルの "false" に書き換えると
 #       macOS の 2 ジョブの skipped が常に許容される。ci-complete の本文と同じく、これらを変えるときは正規形も同じ変更で直す。
+#   (d) ci-complete 以外の全ジョブの steps を読み、ステップ単位の continue-on-error・shell・defaults は値によらず検査不能（2）にする。
+#       ジョブ単位の defaults も 2（最上位の defaults は最上位のキーの許可リストで 2）。ステップの `if:` は（ジョブ ID・step の name・式）の組の完全一致の
+#       許可リスト（allow_if。今は cache の保存の 2 step だけ）にあるものだけを認め、他は 2。許可リストの組は 1 回ずつしか使えない。
+#       if を許す step は、name・式に加えて step の中身（run・uses・with の入力と値〔path のブロックスカラーの本文を含む〕）も正規形（署名）と完全一致で照合する
+#       （Remove は `run: rm -rf target/tmp` だけ、Save は uses と with の path・key だけ。env・id・追加のキー・ブロックスカラーの run・値の 1 文字の違いは 2。name と if だけを合わせて中身を差し替える形を防ぐ）。
+#       steps のキーは素の `steps:`（値なし）だけを認め、引用符付き・大文字小文字違い・フロー形式・別名・コロン前の空白は 2（steps ごと走査から隠れるため）。
+#       steps の項目とステップのキーの列は、check と同じく素の `key:` の形だけを認める許可リスト方式（引用符付きのキー・フロー形式・別名・アンカー・`<<` 等は 2）。
+#       キーは大文字小文字を区別しない。name・if の値の後に深い行（継続行・ブロックスカラー）が続く形は、式を継ぎ足せるため 2。
+#       ジョブ単位の `uses:`（reusable workflow）と、ステップの `uses:` のうち許可リスト（uses_ok。今の ci.yml にある `名前@40 桁の sha` の 3 つの完全一致）に無いもの（path 付きの action〔どの repo でも〕・タグ・ブランチ・別の sha・`./…`・`docker://…`・引用符付き等）も 2。
+#       sha を上げるときは、同じ PR で uses_ok も直す（canon と同じ）。
+#       ジョブ単位のキー名は name・needs・if・runs-on・timeout-minutes・permissions・outputs（check だけ）・steps の 8 つだけ（job_ok。services・container・strategy・env・未知のキーは 2）。
+#       runs-on の値は（ジョブ ID|値）の完全一致（runs_ok。許可リストに無いジョブ ID〔足したジョブ・ID を変えたジョブ。needs は canon で固定されないのでここにも掛かる〕は ubuntu-latest だけ。値は ^[a-z0-9-]+$ の 1 語。フロー形式・式・引用符・次の行へ回る値・深い行は 2）。
+#       permissions は、最上位が必須で `contents: read` の 1 行との完全一致（無ければ 2）、ジョブ単位が `{}` だけ（ブロック形式・他の値は 2）。step のキー名は env・id・if・name・run・uses・with の 7 つだけ（step_ok。それ以外の timeout-minutes・未知のキー等は 2）。
+#       ステップの `with:` は（action 名:入力キー）の許可リスト（with_ok。今の ci.yml にある組）で照合し、無い組・`uses` の無い with・env と同じ形の外れたキー・値の後の深い行（ブロックスカラーの本文を除く）は 2。値は照合しない（値の書き換えは `run:` の中身と同じ類で、レビュー〔#5985〕が見る）。
+#       ステップ単位の `env:` は、キー名を許可リスト（awk の env_ok。ci-complete 以外の step の env にある名前）で照合し、無い名前・`^[A-Z_][A-Z0-9_]*$` に合わない名前・
+#       引用符・フロー形式・アンカー・`<<`・重複・値の後に深い行が続く形は 2（BASH_ENV・MAKEFLAGS 等で run と shell に触れずに失敗を 0 にできるため、名前の拒否リストにしない）。
+#       値は照合しない（値の書き換えは `run:` の中身の書き換えと同じ類で、レビュー〔#5985〕が見る）。ジョブ単位の `env`・`container` は job_ok で 2。前のステップからの `GITHUB_ENV`・`GITHUB_PATH` は #6247。
+#       steps の中のタブも 2（check のジョブと同じ）。ステップ単位の `working-directory:` も 2（ディレクトリの Makefile 等で `run:` に触れずに失敗を 0 にできるため）。
+#       違反（1）にはせず検査不能（2）に統一する（ジョブ単位の continue-on-error と同じ。1 は needs・skipped の許容の集合の不一致だけ）。
 #   （ci-complete のジョブ単位の if: always() と、集約の jq が success 以外を拒否することは canon に含まれるため (0) で保たれる）
 # required の登録（ruleset）との照合はネットワークと認証が要るためしない（記録: docs/records/task-6-required-checks.md）。
 #
@@ -57,11 +76,17 @@
 # 値が空・コメントだけ・式（${{ }}。matrix で作った名前を含む）を含む name と、name の行の後に深いインデントの継続行が続く形も 2 にする。
 # ジョブ ID・プロパティのキーの大文字小文字違い（`CI-Complete:`・`Name:`）も ci-complete と取り違えない形として扱う（ID は 2、キーは小文字にして name と見る）。
 # ジョブ単位の continue-on-error（値・式を問わない）は、ci-complete 以外のジョブでも 2 にする（失敗が required に現れなくなるため）。
-# 見逃す形: 別の workflow ファイルの同名ジョブ、ステップ単位の continue-on-error（ジョブの失敗にならない形で、本スクリプトは見ない）。
+# 見逃す形: 別の workflow ファイルの同名ジョブ（#6241 の 4 番目）、`pr-title.yml`（同 3 番目）、`run:` の中の `|| true` 等（行の走査では誤検出と見逃しが避けられないため、規約とレビューで持つ）。
 # 残る限界（check の `outputs.macos`）: `outputs:` のブロックと `id: changes` のステップは正規形と照合する（下の (c)）が、
 # `scripts/ci-changes.sh` そのものは PR の版が走る（PR で中身を書き換えると出力を変えられる）。
-# check のジョブの他のキー・他のステップ（checkout 等）も照合しない。ジョブ単位の `defaults` は #6241 の 2 番目で扱う。
-# ジョブ単位の `env`・`container` と、前のステップからの `GITHUB_ENV`・`GITHUB_PATH` は #6247 で扱う。
+# check のジョブの他のキー・他のステップ（checkout 等）の中身は照合しない（continue-on-error・shell・defaults・working-directory・if の有無、env のキー名、uses の許可リスト、with の（action 名:入力キー）、step のキー名の許可リスト、タブは上の (d) で見る）。
+# 署名に入らないもの: 空行・ブロックスカラーの本文の各行の字下げ・行末の空白・コメントだけの行（正規化で落とすか、読み飛ばす）。署名に使う with の入力キーの列（gflush の wk2）は、with_ok と一緒に直す。
+# 見ない中身: `run` の中身は、allow_if の 2 step（署名で完全一致）を除いて見ない（#5985 のレビューが見る）。`id` の中身は、check の `changes` の canon で固定している。allow_if の式が参照する `id`（`cache`）は固定していない（影響は push 時の cache の保存の可否だけ）。
+# `with` の値と、checkout の `persist-credentials: false`（規約が求める値）も照合しない（キー名と組だけを見る。値の書き換えは run の中身と同じ類）。
+# 版を固定したラベル（`.` を含む。例: ubuntu-24.04）へ移すときは、runs-on の値の形の検査（^[a-z0-9-]+$）も見直す（今は 2 になる）。
+# 安全側の誤検出（steps の読みは 2 に倒れる）: (a) `run: |` の本文にタブがあっても 2 になる（steps の中のタブはブロックスカラーの中身も区別しない）。
+# (b) `uses:` の行末のコメントに引用符があると、行末のコメントを落とさないため値が形に合わず 2 になる。
+# ジョブ単位の `env`・`container` は job_ok で 2 にする。前のステップからの `GITHUB_ENV`・`GITHUB_PATH` は #6247 で扱う。
 # ジョブ ID のインデント幅は jobs 直下の最初の行で決め、プロパティの幅はジョブごとの最初のプロパティで決める。
 # 検査を外す引数・環境変数は無い。引数は試験のための workflow ファイルのパス 1 個だけ。出力へ出す名前は ID の文字集合で検査したものだけ。
 # bash 3.2・BSD awk で動く書き方にする（連想配列の bash 版・mapfile を使わない。awk の配列は POSIX の範囲）。
@@ -208,7 +233,51 @@ parsed="$(awk '
     }
     nbuf = 0; idc = 0; canid = 0
   }
+  # ci-complete 以外の全ジョブの step の `if:` を 1 事実（ジョブ ID・step の name・式。TAB 区切り）として出す（照合はシェル側の許可リスト）。
+  # `if` の重複・`name` の無い step の `if` は検査不能。値の文字列は出力に出さず、シェル側もジョブ ID だけを誤り文に出す。
+  function gflush() {
+    if (gifn > 0) {
+      if (gifn > 1) bad("duplicate step-level if")
+      if (gnamen != 1 || gname == "" || gif == "") bad("step-level if without a plain name or value")
+      # step の中身の署名: キーを固定の順に並べた「キー=値」と、with の入力を固定の順に並べた「w.キー=値」（値はブロックスカラーの本文を含む）。
+      # 許可リストはこの署名まで完全一致で照合する（name と if だけを許可済みの組に合わせて中身を差し替える形を 2 にするため）。
+      sg = ""
+      # 署名の区切りの `;` と、本文の行の区切りの `^` が値に入る形は、別の署名と衝突しうるため 2（許可リストの値には含まれない）。
+      for (sk2 in gsv) if (index(gsv[sk2], ";") > 0 || index(gsv[sk2], "^") > 0) bad("unsupported step value with a separator")
+      for (sk2 in gwv) if (index(gwv[sk2], ";") > 0) bad("unsupported step value with a separator")
+      kn = split("name if run uses with env id", ka, " ")
+      for (ki = 1; ki <= kn; ki++) if (ka[ki] in gsv) sg = sg ka[ki] "=" gsv[ka[ki]] ";"
+      wn2 = split("path key restore-keys fetch-depth persist-credentials", wk2, " ")
+      for (wi2 = 1; wi2 <= wn2; wi2++) if (wk2[wi2] in gwv) sg = sg "w." wk2[wi2] "=" gwv[wk2[wi2]] ";"
+      print "F " cur "\t" gname "\t" gif "\t" sg
+    }
+    split("", gsv); split("", gwv); gwlast = ""
+    if (gwkeys != "") {
+      wn = split(gwkeys, wa, " ")
+      for (wi = 1; wi <= wn; wi++) if (wa[wi] != "" && index(with_ok, " " guses ":" wa[wi] " ") == 0) bad("step with input is not in the accepted list")
+    }
+    gname = ""; gnamen = 0; gif = ""; gifn = 0; gpend = 0; guses = ""; gusen = 0; gwkeys = ""; gwithn = 0
+  }
   BEGIN {
+    # ステップ単位の env: のキー名の許可リスト（ci-complete 以外の step の env にある名前。ジョブを問わず同じ集合。値は照合しない）。
+    # 足すときは、失敗した step を 0 で終わらせる名前（BASH_ENV・MAKEFLAGS・PATH 等）でないことを確かめる。
+    env_ok = " EVENT_NAME BASE_REF PR_HEAD_SHA WORKSPACE SERVER_URL REPOSITORY TRUSTED_REF HEAD_SHA GIT_TERMINAL_PROMPT "
+    # ステップ単位の uses: の許可リスト（今の ci.yml の step にある `名前@40 桁の sha` の 3 つの完全一致。形だけでは、fork に push した commit の sha
+    # や許可した action の過去版が通るため）。sha を上げるときは、同じ PR でこの許可リストも直す（canon と同じ。直さないと 2 で止まる）。
+    # with: の（action 名:入力キー）の許可リスト（今の ci.yml にある組。値は照合しない。cache の path は許可済みで値は見ない。checkout の
+    # persist-credentials も値は見ない）。足すときは、検査・取得の対象を変える入力（ref・repository・token 等）でないことを確かめる。
+    # step のキー名の許可リスト（今の ci.yml にある 7 つ。これ以外のキーは 2）。
+    uses_ok = " actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 "
+    step_ok = " env id if name run uses with "
+    # ジョブ単位のキー名と runs-on の許可リスト（今の ci.yml の ci-complete 以外のジョブ。runs_known のジョブ ID は値を完全一致で固定する）。
+    job_ok = " name needs if runs-on timeout-minutes permissions outputs steps "
+    runs_known = " check| test-hooks| test-hooks-macos| test-hooks-bash32| build-test| lint| secret-scan| it-db-ci| deps-audit| "
+    runs_ok = " check|ubuntu-latest test-hooks|ubuntu-latest test-hooks-macos|macos-latest test-hooks-bash32|macos-latest build-test|ubuntu-latest lint|ubuntu-latest secret-scan|ubuntu-latest it-db-ci|ubuntu-latest deps-audit|ubuntu-latest "
+    topperm = 0
+    with_ok = " actions/checkout:persist-credentials actions/checkout:fetch-depth actions/cache/restore:path actions/cache/restore:key actions/cache/restore:restore-keys actions/cache/save:path actions/cache/save:key "
+    genv = 0; genvind = 0; genvseen = ""
+    gwith = 0; gwind = 0; gwseen = ""; gwblk = 0; gwkeys = ""; gwithn = 0; guses = ""; gusen = 0; gwlast = ""
+    gin = 0; gsind = 0; gkcol = 0; gname = ""; gnamen = 0; gif = ""; gifn = 0; gpend = 0
     SENT = "\001"; blk = 0; blkcol = 0
     shallow = 0; injobs = 0; seen_jobs = 0; ji = 0; pi = 0; cur = ""; incc = 0; inneeds = 0; inrun = 0; rind = 0; ncount = 0
     inout = 0; instep = 0; sind = 0; kcol = 0; nbuf = 0; idc = 0; canid = 0; idtotal = 0; cantotal = 0
@@ -239,13 +308,19 @@ parsed="$(awk '
     if (index(top_ok, " " key " ") == 0) bad("unsupported top-level key")
     if (key in topseen) bad("duplicate top-level key")
     topseen[key] = 1
-    if ((key == "jobs" || key == "env") && rest !~ /^[ \t]*(#.*)?$/) bad("unsupported top-level value")
-    top = key; injobs = (key == "jobs"); cur = ""; incc = 0; inrun = 0; shallow = 0; inneeds = 0; name_pending = 0
+    if ((key == "jobs" || key == "env" || key == "permissions") && rest !~ /^[ \t]*(#.*)?$/) bad("unsupported top-level value")
+    top = key; injobs = (key == "jobs"); cur = ""; incc = 0; inrun = 0; shallow = 0; inneeds = 0; name_pending = 0; vpend = 0
     if (key == "jobs") { seen_jobs = 1; ji = 0 }
     next
   }
   # 最上位の env: キーは *_VERSION・*_SHA256 の形だけ（BASH_ENV・PATH 等で ci-complete の run を変えられないようにする）。
   injobs == 0 {
+    # 最上位の permissions: は今の値（`contents: read` の 1 行）との完全一致だけを認める（`write-all`・`checks: write` 等を足せない）。
+    if (top == "permissions") {
+      if ($0 !~ /^[ ]+contents:[ ]+read[ ]*$/) bad("unsupported top-level permissions entry")
+      topperm++
+      if (topperm > 1) bad("unsupported top-level permissions entry")
+    }
     if (top == "env" && $0 !~ /^[ \t]+[A-Z][A-Z0-9_]*_(VERSION|SHA256):[ \t]+"[A-Za-z0-9._-]*"[ \t]*$/) bad("unsupported top-level env entry")
     next
   }
@@ -259,7 +334,8 @@ parsed="$(awk '
       # ジョブ ID の行（インデント幅は jobs 直下の最初の行で決める）。引用符付き・アンカー付き等は検査不能にする。
       if (t !~ /^[A-Za-z0-9_-]+:[ \t]*(#.*)?$/) bad("unsupported job key line")
       if (cur == "check") { flushstep(); inout = 0; instep = 0 }
-      cur = t; sub(/:.*$/, "", cur); pi = 0; inrun = 0; shallow = 0; inneeds = 0; incc = 0; name_pending = 0
+      gflush(); gin = 0; gsind = 0; gkcol = 0; genv = 0; genvind = 0; genvseen = ""; gwith = 0; gwind = 0; gwseen = ""; gwblk = 0
+      cur = t; sub(/:.*$/, "", cur); pi = 0; inrun = 0; shallow = 0; inneeds = 0; incc = 0; name_pending = 0; vpend = 0
       # 大文字小文字だけが違う ID は、同名の check run に見える形として解けない。
       if (tolower(cur) == "ci-complete" && cur != "ci-complete") bad("job id collides with ci-complete")
       if (tolower(cur) in jobs) bad("duplicate job id")
@@ -272,6 +348,11 @@ parsed="$(awk '
     if (!incc && name_pending) {
       if (ind > pi) bad("unsupported job name")
       name_pending = 0
+    }
+    # runs-on・permissions の値の後に深い行（複数行の値・値が次の行へ回る形）が続く形は解けない。
+    if (!incc && vpend) {
+      if (ind > pi) bad("unsupported job property value")
+      vpend = 0
     }
   }
   # ci-complete の本文を正規化して出す（照合はシェル側。needs の項目だけ N に分ける）。
@@ -344,14 +425,135 @@ parsed="$(awk '
       nbuf++; buf[nbuf] = spaces(ind - sind) ctext
     }
   }
+  # ci-complete 以外の全ジョブ（check を含む）の steps: ステップ単位の continue-on-error・shell・defaults は値によらず検査不能にし、
+  # `if:` は step ごとに（ジョブ ID・name・式）を F の行として出す（照合はシェル側）。steps の項目とステップのキーの列は check ジョブと同じく
+  # 素の `key:` の形だけを認める許可リスト方式（引用符付きのキー・フロー形式・別名・アンカー・`<<` 等は検査不能）。キーは大文字小文字を区別しない。
+  # name・if の値の後に深い行（複数行の値）が続く形は、式を継ぎ足せるため検査不能にする。
+  gin && !(ind == pi && t !~ /^-/) {
+    if ($0 ~ /\t/) bad("tab in steps")
+    if (ind < pi) bad("unsupported step item")
+    stext = t
+    if (stext !~ /["\047]/) sub(/[ \t]+#.*$/, "", stext)
+    # ステップの env: の中の行。キーは `^[A-Z_][A-Z0-9_]*$` の素のキーで許可リストにある名前だけ（重複・入れ子・値の後の深い行は 2）。
+    if (genv && ind > gkcol) {
+      if (genvind == 0) genvind = ind
+      if (ind != genvind) bad("unsupported step env")
+      if (stext !~ /^[A-Z_][A-Z0-9_]*:([ \t]|$)/) bad("unsupported step env")
+      ek = stext; sub(/:.*$/, "", ek)
+      if (index(env_ok, " " ek " ") == 0) bad("step env name is not in the accepted list")
+      if (index(genvseen, " " ek " ") > 0) bad("duplicate step env name")
+      genvseen = genvseen " " ek " "
+      next
+    }
+    # ステップの with: の中の行。キーは素の `key:`（`[A-Za-z0-9_-]+`）で、重複・値の後の深い行（ブロックスカラーの本文を除く）は 2。
+    # キーの（action 名:入力キー）の組は、step の終わり（gflush）で uses の許可リストと照合する（uses が with の後に来ても足りるように）。値は照合しない。
+    if (gwith && ind > gkcol) {
+      if (gwind == 0) gwind = ind
+      if (ind < gwind) bad("unsupported step with")
+      if (ind > gwind) {
+        if (!gwblk) bad("unsupported step with")
+        if (index($0, "^") > 0) bad("unsupported step with")
+        gwv[gwlast] = gwv[gwlast] "^" t
+        next
+      }
+      if (stext !~ /^[A-Za-z0-9_-]+:([ \t]|$)/) bad("unsupported step with")
+      wk = stext; sub(/:.*$/, "", wk)
+      if (index(gwseen, " " wk " ") > 0) bad("duplicate step with input")
+      gwseen = gwseen " " wk " "; gwkeys = gwkeys " " wk
+      wv = trim(substr(stext, length(wk) + 2)); gwblk = (wv ~ /^[|>]/) ? 1 : 0
+      gwv[wk] = wv; gwlast = wk
+      next
+    }
+    if (gpend && ind > gkcol) bad("continuation line after a plain step value")
+    grest = ""; gkey = 0
+    if (stext ~ /^-([ \t]|$)/ && (gsind == 0 || ind == gsind)) {
+      gflush(); gsind = ind
+      match(stext, /^-[ \t]*/); gkcol = ind + RLENGTH; grest = substr(stext, RLENGTH + 1); gkey = 1
+    } else {
+      if (gsind == 0 || ind < gsind) bad("unsupported step item")
+      if (ind == gkcol) { grest = stext; gkey = 1 }
+      else if (ind < gkcol) bad("unsupported step item")
+    }
+    if (gkey) {
+      gpend = 0; genv = 0; genvind = 0; genvseen = ""; gwith = 0; gwind = 0; gwseen = ""; gwblk = 0
+      if (grest !~ /^[A-Za-z0-9_-]+:([ \t]|$)/) bad("unsupported step item")
+      gk = grest; sub(/:.*$/, "", gk); gv = trim(substr(grest, length(gk) + 2)); gk = tolower(gk)
+      if (gk == "continue-on-error") bad("step-level continue-on-error")
+      if (gk == "shell") bad("step-level shell")
+      if (gk == "defaults") bad("step-level defaults")
+      # working-directory は、ディレクトリの Makefile 等で run の中身に触れずに step を 0 で終わらせられる（`uses: ./…` と同じ類）ため 2。
+      if (gk == "working-directory") bad("step-level working-directory")
+      if (index(step_ok, " " gk " ") == 0) bad("unsupported step key")
+      # if・uses・with の重複は下の個別の検査で 2 にする（文言を保つ）。他のキー（id を含む）の重複はここで 2。
+      if ((gk in gsv) && gk != "if" && gk != "uses" && gk != "with") bad("duplicate step key")
+      gsv[gk] = gv
+      # 素の run・uses・id の値の後に、キーの列より深い行（継続行）が続く形は 2（YAML は継続行を値に畳むため、署名に入らずに値が変わる）。ブロックスカラーの見出し・空値は除く。
+      if ((gk == "run" || gk == "uses" || gk == "id") && gv != "" && gv !~ /^[|>]/) gpend = 1
+      if (gk == "env") {
+        if (gv != "") bad("unsupported step env")
+        genv = 1
+      }
+      # 他のファイルへ処理を移す uses（ローカルの action `./…`・`docker://…`・引用符付き・別名等）は辿れないため 2。認めるのは下の許可リストの形だけ。
+      if (gk == "uses") {
+        # 認めるのは、許可リスト（uses_ok）の `名前@sha` の完全一致だけ（path 付きの action・タグ・ブランチ・短い sha・別の sha は 2）。
+        gusen++
+        if (gusen > 1 || gv !~ /^[a-z0-9\/-]+@[0-9a-f]+$/) bad("unsupported step uses")
+        guses = gv; sub(/@.*$/, "", guses)
+        if (index(uses_ok, " " gv " ") == 0) bad("unsupported step uses")
+      }
+      if (gk == "with") {
+        if (gv != "") bad("unsupported step with")
+        gwithn++
+        if (gwithn > 1) bad("duplicate step with")
+        gwith = 1
+      }
+      if (gk == "name") {
+        gnamen++; gpend = 1
+        gname = (gv ~ /^["\047|>&*!]/) ? "\001" : gv
+      }
+      if (gk == "if") { gifn++; gpend = 1; gif = (gv ~ /^[|>&*!]/) ? "\001" : gv }
+    }
+  }
   # ci-complete 以外のジョブ: プロパティのキーを正規化し（引用符付き・コロン前の空白を許す）、解釈できない形は検査不能にする。
   ind == pi && t !~ /^-/ {
     if (match(t, /^("[A-Za-z0-9_-]+"|\047[A-Za-z0-9_-]+\047|[A-Za-z0-9_-]+)[ \t]*:/)) {
-      pk = substr(t, 1, RLENGTH); prest = substr(t, RLENGTH + 1)
+      pk = substr(t, 1, RLENGTH); prest = substr(t, RLENGTH + 1); praw = pk
       sub(/[ \t]*:$/, "", pk); gsub(/["\047]/, "", pk)
       t = pk ":" prest
     } else bad("unsupported job property line")
     if (tolower(pk) == "continue-on-error") bad("job-level continue-on-error")
+    if (tolower(pk) == "defaults") bad("job-level defaults")
+    if (tolower(pk) == "uses") bad("job-level uses")
+    # ジョブ単位のキー名の許可リスト（今の ci.yml の ci-complete 以外のジョブが使うキーだけ。outputs は check のジョブだけ）。services・container・strategy・env・
+    # 未知のキーは 2（キーは素の形だけ。大文字小文字は区別しない。ci-complete は canon で照合する）。
+    lk = tolower(pk)
+    if (index(job_ok, " " lk " ") == 0) bad("unsupported job key name")
+    if (lk == "outputs" && cur != "check") bad("unsupported job key name")
+    vpend = 0
+    # runs-on の値は（ジョブ ID|値）の完全一致の許可リスト。許可リストに無いジョブ ID は ubuntu-latest だけを認める。
+    if (lk == "runs-on") {
+      rv = trim(prest)
+      if (rv !~ /["\047]/) { sub(/[ \t]+#.*$/, "", rv); rv = trim(rv) }
+      # 値は ^[a-z0-9-]+$ の 1 語だけ（空白を含む値が許可リストの隣の項目にまたがって一致しないように）。
+      if (rv !~ /^[a-z0-9-]+$/) bad("unsupported runs-on")
+      # 許可リストに無いジョブ ID（足したジョブ・ID を変えたジョブ。needs は canon で固定されないため、ここにも掛かる）が使えるのは ubuntu-latest だけ。
+      if (index(runs_known, " " cur "|") > 0) { if (index(runs_ok, " " cur "|" rv " ") == 0) bad("unsupported runs-on") }
+      else if (rv != "ubuntu-latest") bad("unsupported runs-on")
+      vpend = 1
+    }
+    # ジョブ単位の permissions は `{}` だけ（今の値。ブロック形式・他の値は 2）。
+    if (lk == "permissions") {
+      pv = trim(prest)
+      if (pv !~ /["\047]/) { sub(/[ \t]+#.*$/, "", pv); pv = trim(pv) }
+      if (pv != "{}") bad("unsupported job permissions")
+      vpend = 1
+    }
+    # steps のキーは素の `steps:`（値なし）だけを認める（引用符付き・大文字小文字違い・フロー形式・別名は steps ごと走査から隠れるため検査不能）。
+    gflush(); gin = 0; genv = 0; genvind = 0; genvseen = ""; gwith = 0; gwind = 0; gwseen = ""; gwblk = 0
+    if (tolower(pk) == "steps") {
+      if (praw != "steps:" || prest !~ /^[ \t]*(#.*)?$/) bad("unsupported steps form")
+      gin = 1; gsind = 0; gkcol = 0
+    }
     if (tolower(pk) == "name") {
       # 他のジョブの name が ci-complete と同名だと、同名の check run で required を迂回できる。解けない形は検査不能にする。
       name_pending = 1
@@ -373,6 +575,8 @@ parsed="$(awk '
   END {
     if (fail) exit
     if (cur == "check") flushstep()
+    gflush()
+    if (!("permissions" in topseen) || topperm != 1) bad("unsupported top-level permissions entry")
     print "X " (idtotal + 0) " " (cantotal + 0)
     if (!seen_jobs) print "E no jobs section"
     else if (!("ci-complete" in jobs)) print "M"
@@ -471,6 +675,29 @@ fi
 got_s="$(printf '%s\n' "${parsed}" | { grep '^S ' || true; } | cut -c3-)" || exit 2
 if [ "${got_s}" != "${canon_s}" ]; then
   cannot "check job changes step differs from the accepted form; if intended, change canon_s in scripts/check-ci-complete.sh in the same change"
+fi
+
+# (d) ci-complete 以外の全ジョブの step の `if:` は、（ジョブ ID・step の name・式）の組の完全一致の許可リストだけを認める。
+# 許可するのは、cache の保存の 2 step（main への push で、cache が当たらなかったときだけ保存する。#55）だけ。式は ci.yml と同じ文字列。
+# 許可リストの各行は 1 回だけ使える（同じ組を 2 回使う形は余りとして 2 になる）。追加は、理由を添えて人が判断する（本スクリプトを直す変更で足す）。
+# 注: 許可した式は always()・failure()・cancelled() などの状態の関数を含まない（失敗した step の後でも走る形にならない）。足すときはこれを確かめる。
+# 区切りは TAB（awk の出力と同じ）。ステップ単位の continue-on-error・shell・defaults は値によらず awk 側で 2 にしている。
+cache_if="github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'"
+# step の中身も正規形（署名）と完全一致で照合する（awk の gflush の署名と同じ形）。Remove は run だけ、Save は uses と with（path・key の値まで）だけを持つ。
+# run・uses・with のどれかが違う・足されている（env・id・shell・追加の with の入力等）・run がブロックスカラーの形は 2。
+cache_path="|^~/.cargo/registry/index/^~/.cargo/registry/cache/^~/.cargo/git/db/^target/"
+sig_rm="name=Remove target/tmp before cache save;if=${cache_if};run=rm -rf target/tmp;"
+sig_save="name=Save cargo cache;if=${cache_if};uses=actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9;with=;w.path=${cache_path};w.key=\${{ steps.cache.outputs.cache-primary-key }};"
+allow_if="$(
+  for j in build-test lint it-db-ci; do
+    printf '%s\t%s\t%s\t%s\n' "${j}" "Remove target/tmp before cache save" "${cache_if}" "${sig_rm}"
+    printf '%s\t%s\t%s\t%s\n' "${j}" "Save cargo cache" "${cache_if}" "${sig_save}"
+  done | sort
+)" || exit 2
+got_if="$(pick F)" || exit 2
+d="$(setdiff -23 "${got_if}" "${allow_if}")" || exit 2
+if [ -n "${d}" ]; then
+  cannot "a step-level if is not in the accepted list (job: $(printf '%s\n' "${d}" | cut -f1 | sort -u | tr '\n' ' '))"
 fi
 
 jobs_all="$(pick J | { grep -vx 'ci-complete' || true; })" || exit 2
