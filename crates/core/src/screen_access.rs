@@ -1,4 +1,4 @@
-//! 画面ごとの到達の規則の型と、到達の条件の検査関数（TASK-770 の 1/8・2/8・3/8）。
+//! 画面ごとの到達の規則の型と、到達の条件の検査関数（TASK-770 の 1/8〜4/8）。
 //!
 //! 責務表の区分は「画面」（`D-2026-11-21-7`）。利用者ごとに変わる画面は、認証セッションが
 //! 有効なときだけ描画に進み、他の状態はログインの誘導へ送る（`UISF-1`・`SESS-44`）。
@@ -74,7 +74,34 @@
 //! - 認可の誤りの画面（到達先の画面ではない。`LGUI-14`）
 //! - 状態を変える操作（画面ではなく Gate の対象。`CSRF-5`）
 //!
-//! 後続の sub-issue: 登録の導線の規則（#5789）、導線の列挙と走査（#5790）、負の試験（#5791）、
+//! # 登録の導線（#5789。4/8。型の名前・置き場は仮称・提案）
+//!
+//! 「登録」は 2 つの意味に分けて読む（読みであり、spec の事実とは断定しない）。新しい本人を作る登録の
+//! 入口は招待だけ（`UISF-3`・`UISF-28`・`LIFE-5`・`LIFE-10`・`IRUI-6`）。既存の本人の新しい passkey の
+//! 登録は、復旧コードの受理の後の復旧セッションと再招待（`LIFE-29`・`IRUI-15`・`IRUI-19`・`LIFE-41`）。
+//! 型 [`RegistrationEntry`] は導線を 3 種類に限り、規則 [`RegistrationEntryRule`] は導線を示せない
+//! 出所を拒否する。承認画面を表す導線は型に無く、承認画面から [`RegistrationEntryDecision::Proceed`] を
+//! 得る値を作れない（`UISF-27`）。承認画面に登録の操作が 0 個であることの確認は Hub の `ASCR` の
+//! 画面の試験と #5790 の走査に残る。
+//!
+//! | 導線 | 本人を作るか | 根拠 |
+//! | --- | --- | --- |
+//! | `RegistrationEntry::Invitation` | 作る | `UISF-3`・`UISF-28`・`LIFE-10`・`IRUI-6` |
+//! | `RegistrationEntry::Recovery` | 作らない（既存の本人） | `LIFE-29`・`IRUI-15` |
+//! | `RegistrationEntry::Reinvite` | 作らない（既存の本人） | `IRUI-19`・`LIFE-41`・`LIFE-20` |
+//!
+//! 導線の一覧の外（列挙子に足さない。区分は人が決める。#5789・#5790）:
+//!
+//! - bootstrap による最初の管理者の登録（`LIFE-1`・`LIFE-5`。`IRUI-6` の前提との関係）
+//! - 外部ログインで作られた本人の最初の passkey の登録（`IDLK-12`・`IDLK-13`・`IDLK-22`・`IDLK-23`・`PKEY-42`）
+//! - ログイン済みの本人の passkey の追加（`PKEY-3`。追加のモードで、新しい登録の導線ではないという読み）
+//!
+//! spec の食い違い（解決しない。要対応）: `UISF-28` の「外部 IdP による登録の導線は 0 件」と
+//! `IDLK-12`・`IDLK-13`・`LIFE-5`・`LIFE-20` の追記、および `UISF-3`・`UISF-28` の「入口は招待だけ」と
+//! `TASK-770` の「招待・復旧・再招待」。ステータス: `UISF-3`・`UISF-27`・`UISF-28` は検討中で、
+//! 満たしたとも確定とも書かない（`ACPT-7`）。
+//!
+//! 後続の sub-issue: 導線の列挙と走査（#5790）、負の試験（#5791）、
 //! 契約テスト（#5792）、使い方の文書（#5793）。
 
 /// 画面の要求時の認証セッションの状態（`UISF-1` の 5 状態）。
@@ -157,7 +184,7 @@ impl ScreenAccessRule {
     /// 確定の範囲の外。
     ///
     /// `UISF-3` との関係（この段の範囲）: 返す値は `Render` と `RedirectToLogin` だけで、
-    /// 登録の入口へ送る結果を持たない。登録の入口は招待の受け取りだけという規則は #5789、
+    /// 登録の入口へ送る結果を持たない。登録の導線の規則は [`RegistrationEntryRule`]（#5789）、
     /// 他の導線が 0 件であることの列挙と走査は #5790、画面での確認は Hub の `ASCR-65` に残る。
     /// `UISF-3` は検討中である。
     #[must_use]
@@ -228,10 +255,70 @@ const _: () = assert!(matches!(
     AccessDecision::RedirectToLogin
 ));
 const _: () = assert!(!SessionState::Expired.is_valid());
+// DPOL-1: `RegistrationEntryRule::decide` を `const fn` に保つ見張り。
+const _: () = assert!(matches!(
+    RegistrationEntryRule::decide(None),
+    RegistrationEntryDecision::Refuse
+));
 const _: () = assert!(matches!(
     Screen::Home.access_rule(),
     ScreenAccessRule::RequiresSession
 ));
+
+/// 登録（passkey の新規登録）を始めてよい導線の種類（`UISF-3`・`UISF-28`。#5789。名前は仮称）。
+///
+/// 種類だけを持ち、招待の値・再招待の値・復旧コードは持たない（`SECR-23`）。
+/// 画面の描画・遷移は組込み先（Hub の `ASCR`）で、本体は判定の意味だけを返す（`LIB-3`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RegistrationEntry {
+    /// 招待の受け取り。新しい本人を作る（`UISF-3`・`UISF-28`・`LIFE-10`・`IRUI-6`）。
+    Invitation,
+    /// 復旧セッションでの新しい passkey の登録。既存の本人（`LIFE-29`・`IRUI-15`）。
+    Recovery,
+    /// 再招待の受け取り。既存の本人で、運用コマンドの再招待を含む（`IRUI-19`・`LIFE-41`・`LIFE-20`）。
+    Reinvite,
+}
+
+impl RegistrationEntry {
+    /// 全導線（3 種類）。
+    pub const ALL: [Self; 3] = [Self::Invitation, Self::Recovery, Self::Reinvite];
+}
+
+/// 登録の導線の規則（`UISF-27`・`UISF-28`。#5789。名前は仮称）。
+///
+/// 導線は [`RegistrationEntry`] の 3 種類だけで、導線を示せない出所は拒否する（fail-closed）。
+/// 判定を外す feature・`cfg`・環境変数は作らない（`DPOL-28`・`DPOL-30`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RegistrationEntryRule;
+
+impl RegistrationEntryRule {
+    /// 出所が導線なら [`RegistrationEntryDecision::Proceed`]、導線が無い（`None`）なら
+    /// [`RegistrationEntryDecision::Refuse`] を返す。
+    ///
+    /// ログイン画面・承認画面・ホーム・外部 IdP・password・メールのリンクなど導線を示さない出所は、
+    /// 呼び出し側（#5790）が `None` に写す想定である。時刻・乱数・I/O を読まない（`DPOL-1`）。
+    #[must_use]
+    pub const fn decide(entry: Option<RegistrationEntry>) -> RegistrationEntryDecision {
+        match entry {
+            Some(e) => RegistrationEntryDecision::Proceed(e),
+            None => RegistrationEntryDecision::Refuse,
+        }
+    }
+}
+
+/// 登録の導線の判定の意味。状態コード・経路・文言は持たない（Hub の `ASCR`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RegistrationEntryDecision {
+    /// 導線の条件だけを満たした。
+    ///
+    /// 招待の値の有無・形・使用済み・期限（`LIFE-4`・`UISF-31`）、復旧セッションの有効性
+    /// （`LIFE-29`）、再招待の値（`LIFE-42`）の検査は含まない。
+    Proceed(RegistrationEntry),
+    /// 登録に進めない。入力欄を出さない表示にする（実行は Hub）。
+    Refuse,
+}
 
 #[cfg(test)]
 mod tests {
@@ -341,7 +428,7 @@ mod tests {
     // 列挙子の追加のガード（UISF-3 を満たした根拠ではない）。AccessDecision に列挙子を足すと、
     // この match が（同じ crate 内では wildcard なしで網羅を強いられ）コンパイルできなくなり、
     // 足した者に UISF-3（登録の入口へ送る結果を持たない）の見直しを促す。
-    // UISF-3 本体は #5789・#5790 と Hub の ASCR-65 に残る。
+    // UISF-3 本体は RegistrationEntryRule（#5789）・#5790 と Hub の ASCR-65 に残る。
     #[test]
     fn access_decision_variants_are_reviewed_when_added() {
         for rule in ALL_RULES {
@@ -431,5 +518,89 @@ mod tests {
             rows += 1;
         }
         assert_eq!(rows, Screen::ALL.len());
+    }
+
+    const fn entry_index(e: RegistrationEntry) -> usize {
+        match e {
+            RegistrationEntry::Invitation => 0,
+            RegistrationEntry::Recovery => 1,
+            RegistrationEntry::Reinvite => 2,
+        }
+    }
+
+    // UISF-28: 導線は 3 種類だけで、ALL は重複なく網羅する。
+    #[test]
+    fn uisf_28_registration_entries_are_exactly_three() {
+        assert_eq!(RegistrationEntry::ALL.len(), 3);
+        for (i, e) in RegistrationEntry::ALL.iter().enumerate() {
+            assert_eq!(entry_index(*e), i, "{e:?}");
+        }
+    }
+
+    // UISF-27・UISF-28: 導線を示せない出所は拒否する（fail-closed）。
+    #[test]
+    fn uisf_28_no_entry_is_refused() {
+        assert_eq!(
+            RegistrationEntryRule::decide(None),
+            RegistrationEntryDecision::Refuse
+        );
+    }
+
+    // UISF-28: 3 種類のどれも、受けた導線のまま Proceed になる。
+    #[test]
+    fn uisf_28_each_entry_proceeds_with_itself() {
+        for e in RegistrationEntry::ALL {
+            assert_eq!(
+                RegistrationEntryRule::decide(Some(e)),
+                RegistrationEntryDecision::Proceed(e)
+            );
+        }
+    }
+
+    // 列挙子の追加のガード（UISF-27・UISF-28 を満たした根拠ではない）。足すと compile error になり見直しを促す。
+    #[test]
+    fn registration_entry_variants_are_reviewed_when_added() {
+        for e in RegistrationEntry::ALL {
+            match RegistrationEntryRule::decide(Some(e)) {
+                RegistrationEntryDecision::Proceed(
+                    RegistrationEntry::Invitation
+                    | RegistrationEntry::Recovery
+                    | RegistrationEntry::Reinvite,
+                )
+                | RegistrationEntryDecision::Refuse => {}
+            }
+        }
+    }
+
+    // 文書（module doc の表）と型の一致。表が 0 行なら失敗する。
+    #[test]
+    fn registration_entry_doc_table_matches_code() {
+        let src = include_str!("screen_access.rs");
+        let mut names = std::collections::HashSet::new();
+        for line in src.lines() {
+            let Some(rest) = line.strip_prefix("//! | `RegistrationEntry::") else {
+                continue;
+            };
+            let cols: Vec<&str> = rest.split('|').map(str::trim).collect();
+            assert_eq!(cols.len(), 4, "{line}");
+            let name = cols[0].trim_end_matches('`');
+            assert!(names.insert(name.to_owned()), "duplicate doc row {name}");
+            assert!(
+                RegistrationEntry::ALL
+                    .iter()
+                    .any(|e| format!("{e:?}") == name),
+                "unknown entry {name}"
+            );
+            let has_id = cols[2].split(['`', '・', ' ']).any(|t| {
+                t.split_once('-').is_some_and(|(a, b)| {
+                    !a.is_empty()
+                        && a.chars().all(|c| c.is_ascii_uppercase())
+                        && !b.is_empty()
+                        && b.chars().all(|c| c.is_ascii_digit())
+                })
+            });
+            assert!(has_id, "no spec id: {line}");
+        }
+        assert_eq!(names.len(), RegistrationEntry::ALL.len());
     }
 }
