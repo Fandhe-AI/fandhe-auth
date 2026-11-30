@@ -151,6 +151,8 @@ PR タイトルの Conventional Commits の検査（ジョブ `pr-title`、check
       run の `pull_requests[]` は使わない（マージ済みの PR では空で、fork の PR でも空になり、run の時点の PR と base を表すとは読めない）。時刻の順序だけで今の base で走ったとは読まない
     - `ci.yml` は `run-name` を持ち、`pull_request` のイベントでは `CI pr <github.event.pull_request.number> base <github.event.pull_request.base.ref>`、ほかのイベントでは `CI <github.event_name> <github.ref_name>` とする
       （区切りは半角空白 1 つ。ブランチ名は空白を含められないため、欄の境は一意）。PR のタイトルを入れない。`name:` は `CI` のまま変えない（`main-red-notify.yml` の購読のため）
+    - `display_title` で数える run を絞ることと `ci.yml` の `run-name` は、6 を満たす形として main が選んだもの（2026-11-30。PR #6228 への codex の P1 2 件を受けた）で、利用者の決定 6 には含まれていない。
+      数える run を狭める向きで、承認の範囲は広げない。下の承認の記録の「見直し」（数える run を変えるとき）に当たる変更で、利用者の確認を待つ（確認するのは利用者で、AI ではない。ACPT-7）
     - `opened`・`synchronize`・`reopened` のときは、同じイベントで起動した `ci.yml` の run がまだ一覧に出ないことがあるため、見つからなければ 10 秒おきに 6 回まで取り直す（`edited` では取り直さない）。
       回数と間隔は環境変数 `PR_BASE_CHECK_RETRIES`・`PR_BASE_CHECK_SLEEP` で変えられる（試験で縮めるため。`pr-title.yml` は設定しない）
     - timeline の `totalCount` は `itemTypes` で絞る前の件数のため使わず、絞った後の `pageCount` と `nodes` の件数の一致を確かめる
@@ -176,7 +178,9 @@ PR タイトルの Conventional Commits の検査（ジョブ `pr-title`、check
   - 確かめは `pr-title.yml` が走ったときだけ行う。最後の `pr-title.yml` の実行の後に、付け替えの前の `ci.yml` の run を re-run すると、`ci-complete` などの最新の check-run は古い base のイベントの結果になるが、これは見ない。
     古い run の re-run が古い base のイベントで走ることは、この変更の前の `ci.yml` でも同じで、この変更で生じたものではない
   - 時刻は秒の単位で、同じ秒の run は付け替えの後に数えない（失敗の向き。fail-closed）。`opened`・`synchronize`・`reopened` で、取り直しの間（約 60 秒）に `ci.yml` の run が一覧に出なければ失敗する（push し直すか close → reopen で解ける）
-  - `pr-title.yml` も `ci.yml` と同じく PR の版が走り、PR が書き換えられる（`scripts/pr-base-check.sh` と `ci.yml` の `run-name` を含む。この変更の前から、PR は `ci.yml` の検査を書き換えられた。「秘密情報の検査ジョブ」の節の既知の限界と同じ型）。書き換える PR はレビュー（AGENTS.md の P1 表）で見る
+  - `pr-title.yml` も `ci.yml` と同じく PR の版が走り、PR が書き換えられる（`scripts/pr-base-check.sh` と `ci.yml` の `run-name` を含む。この変更の前から、PR は `ci.yml` の検査を書き換えられた。「秘密情報の検査ジョブ」の節の既知の限界と同じ型）。書き換える PR はレビュー（AGENTS.md の P1 表）で見る。
+    PR が `ci.yml` の `run-name` を消すと、その run の `display_title` は GitHub の既定の表示（PR のタイトルなど）になり、PR のタイトルを期待の形にすれば一致しうる（同じ型。`ci.yml` を書き換える PR として見る）
+  - `run-name` を持たない版の `ci.yml` を head に持つ PR（この変更より前の `main` から分かれたまま取り込んでいない PR）は、base を付け替えると一致する run が無く、`main` を取り込むまで失敗する（fail-closed。黙って通ることは無い）
 - 移行中（2026-11-30）: この節の `pr-title.yml`（`scripts/pr-base-check.sh` とその試験を含む）、`ci.yml` の `run-name`、`ci.yml` の `types` から `edited` を外すこと、`ci-complete` の `needs` と jq からの `pr-title` の削除は、この規約の後に続く PR で入る。
   その PR のマージまでの `ci.yml` は `edited` を持ち、`pr-title` ジョブを `ci.yml` に置いて `ci-complete` で束ね、push の skipped を許容する（移行前の形）。
   その PR の差分がこの節の形に合わないときは、AGENTS.md の P1 表の対象
