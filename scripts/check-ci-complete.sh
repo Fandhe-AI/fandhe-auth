@@ -50,6 +50,14 @@
 #       値は照合しない（値の書き換えは `run:` の中身の書き換えと同じ類で、レビュー〔#5985〕が見る）。ジョブ単位の `env`・`container` は job_ok で 2。前のステップからの `GITHUB_ENV`・`GITHUB_PATH` は #6247。
 #       steps の中のタブも 2（check のジョブと同じ）。ステップ単位の `working-directory:` も 2（ディレクトリの Makefile 等で `run:` に触れずに失敗を 0 にできるため）。
 #       違反（1）にはせず検査不能（2）に統一する（ジョブ単位の continue-on-error と同じ。1 は needs・skipped の許容の集合の不一致だけ）。
+#   (e) `pr-title.yml`（検査する ci.yml と同じディレクトリのもの。#6241 の 3 番目）のファイル全体が正規形（canon_p）と一致する（しなければ 2）。
+#       ci-complete の needs に入らず required の個別の登録だけで効くため、ジョブ単位の if:（skipped は required を満たす）・check 名の変更・
+#       continue-on-error・step の if:・shell・検査の step の削除・run の本文の変更・action の版の移し替え・ジョブ・最上位のキーの追加を、ci-complete と同じ完全一致の方式（許可リストでなく全体の照合）で止める。
+#       正規化は末尾の空白・空行・コメントだけの行（ブロックスカラーの中を除く）を落とすだけ。`run: |` の本文の中でも、空行と行末の空白は落ちる（比べるのは落とした後の形）。
+#       本文に行末の `\` の継続や heredoc を入れるときは、この正規化（空行を落とす・行末の空白を落とす）を見直す（canon の run の注記も同じ）。
+#       ブロックスカラーの見出し（`key: |`・`key: >` と `-`・`+`・桁の指示）はキーによらずブロックとして読む。ブロックの中の、見出しと同じかそれより浅い `#` 行の後に
+#       見出しより深い行が続く形は、読みのずれとして一致しない印の行を出して 2 にする。pr-title.yml が無い・読めない・シンボリックリンク・タブを除く制御文字を含む・正しい UTF-8 でないときも 2。
+#       pr-title.yml を変えるときは、同じ変更で canon_p も直す（直さないと 2 で止まる）。ジョブの追加・check 名の変更は ruleset の変更を伴うため利用者の指示を待つ。
 #   （ci-complete のジョブ単位の if: always() と、集約の jq が success 以外を拒否することは canon に含まれるため (0) で保たれる）
 # required の登録（ruleset）との照合はネットワークと認証が要るためしない（記録: docs/records/task-6-required-checks.md）。
 #
@@ -71,12 +79,19 @@
 # コメントの中にこれらを入れると、本スクリプトの読みと YAML の読みが食い違う（ci-complete へ `continue-on-error: true` を差し込める）。
 # このため awk の前にファイル全体をバイト単位（LC_ALL=C）で走査し、LF と TAB 以外の C0 制御文字（CR・NUL を含む）・DEL・BOM・NEL・LS・PS が
 # 1 つでもあれば検査不能（2）にする。
+# 作業ツリーのバイトと GitHub が読む中身のずれ: 作業ツリーの変換（.gitattributes の working-tree-encoding 等）があると、blob の UTF-8 の NEL（C2 85）が、作業ツリーでは
+# 単独の 0x85 になりうる。単独の 0x85 は上のバイト列の走査に当たらず、正規化がコメント行の後ろに隠した行を落とすため、ファイル全体が正しい UTF-8 でなければ 2 にする
+# （od -An -v -tu1 でバイトを 10 進の数にして、awk が数値として UTF-8 の形を確かめる。od が無い・失敗するときも 2。iconv は使わない:
+# macOS の iconv が正しい UTF-8 の ci.yml を失敗にしたため、CI の macOS のジョブで落ちた。awk は文字・バイトの正規表現を使わず、ロケールと awk の実装の差を避ける）。
+# 拒否する形: 単独の継続バイト（80-BF）・C0・C1・先行バイトの後の継続バイトの不足（ファイルの末尾で切れた列を含む）・overlong（E0 の後の 80-9F・F0 の後の 80-8F）・
+# サロゲート（ED の後の A0-BF）・U+10FFFF を超えるもの（F4 の後の 90-BF・F5-FF）。GitHub が NEL を改行として扱うかは確かめていない。blob と作業ツリーを比べてはいない
+# （検査する中身が正しい UTF-8 でない形を 2 にするだけで、変換が起きた全部を防ぐものではない）。ci.yml と pr-title.yml の両方にかける。
 # 限界（ci-complete 以外のジョブの name）: name がリテラルで ci-complete（引用符付き・大文字小文字違いを含む）のジョブは 2 にする
 # （同名の check run で required を迂回されないため）。解けない形（二重引用符内の \・ブロックスカラー・空値・アンカー・タグ・別名）も 2 にする。
 # 値が空・コメントだけ・式（${{ }}。matrix で作った名前を含む）を含む name と、name の行の後に深いインデントの継続行が続く形も 2 にする。
 # ジョブ ID・プロパティのキーの大文字小文字違い（`CI-Complete:`・`Name:`）も ci-complete と取り違えない形として扱う（ID は 2、キーは小文字にして name と見る）。
 # ジョブ単位の continue-on-error（値・式を問わない）は、ci-complete 以外のジョブでも 2 にする（失敗が required に現れなくなるため）。
-# 見逃す形: 別の workflow ファイルの同名ジョブ（#6241 の 4 番目）、`pr-title.yml`（同 3 番目）、`run:` の中の `|| true` 等（行の走査では誤検出と見逃しが避けられないため、規約とレビューで持つ）。
+# 見逃す形: 別の workflow ファイルの同名ジョブ（#6241 の 4 番目）、`run:` の中の `|| true` 等（行の走査では誤検出と見逃しが避けられないため、規約とレビューで持つ）。
 # 残る限界（check の `outputs.macos`）: `outputs:` のブロックと `id: changes` のステップは正規形と照合する（下の (c)）が、
 # `scripts/ci-changes.sh` そのものは PR の版が走る（PR で中身を書き換えると出力を変えられる）。
 # check のジョブの他のキー・他のステップ（checkout 等）の中身は照合しない（continue-on-error・shell・defaults・working-directory・if の有無、env のキー名、uses の許可リスト、with の（action 名:入力キー）、step のキー名の許可リスト、タブは上の (d) で見る）。
@@ -88,7 +103,12 @@
 # (b) `uses:` の行末のコメントに引用符があると、行末のコメントを落とさないため値が形に合わず 2 になる。
 # ジョブ単位の `env`・`container` は job_ok で 2 にする。前のステップからの `GITHUB_ENV`・`GITHUB_PATH` は #6247 で扱う。
 # ジョブ ID のインデント幅は jobs 直下の最初の行で決め、プロパティの幅はジョブごとの最初のプロパティで決める。
-# 検査を外す引数・環境変数は無い。引数は試験のための workflow ファイルのパス 1 個だけ。出力へ出す名前は ID の文字集合で検査したものだけ。
+# 作業ツリーの変換の限界（ci.yml・pr-title.yml 共通）: PR で `.gitattributes` に `working-tree-encoding` 等を足すと、作業ツリーの読みと blob がずれ得る。不正な UTF-8 の検査では、変換の結果が正しい UTF-8 になる形（例: Latin-1 の指定で、blob の `C3 83 C2 85` が作業ツリーでは `C3 85` になる）は防げない。
+# これは `.gitattributes` の追加が要る、わざとの迂回の類で、レビュー（#5985）に任せる。GitHub が NEL を改行と読むかは確かめていない。2026-11-30 に利用者が限界として受け入れた。
+# pr-title.yml の限界: 照合するのは PR の版のファイルで、PR で pr-title.yml と canon_p を同時に書き換えれば通る（わざとの迂回はレビューと #5985）。
+# pr-title.yml が呼ぶ scripts/pr-base-check.sh・scripts/hooks/commit-msg-check.sh の中身も PR の版が走り、ここでは見ない。
+# ruleset の required に `PR title (Conventional Commits)` が登録されているか・workflow が GitHub 上で有効かは、ネットワークと認証が要るため見ない（docs/records/task-6-required-checks.md）。
+# 検査を外す引数・環境変数は無い。引数は試験のための workflow ファイルのパス 1 個だけ（pr-title.yml の場所はそのファイルと同じディレクトリに固定）。出力へ出す名前は ID の文字集合で検査したものだけ。
 # bash 3.2・BSD awk で動く書き方にする（連想配列の bash 版・mapfile を使わない。awk の配列は POSIX の範囲）。
 set -euo pipefail
 unset CDPATH
@@ -109,11 +129,17 @@ case "${1:-}" in
     ;;
 esac
 # 必要なコマンドが無いのは「検査できない」（2）。違反（1）にしない。
-for cmd in awk sort comm uniq grep cut head tr wc; do
+for cmd in awk sort comm uniq grep cut head tr wc od dirname basename; do
   require_cmd "${cmd}" || exit 2
 done
 
 wf="${1:-${ROOT_DIR}/.github/workflows/ci.yml}"
+# シンボリックリンクは、リンク先が別の中身に差し替わる（検査した中身と GitHub が読む中身がずれる）ため 2（ファイルでない判定より前。pr-title.yml と同じ）。
+# -L はパスの最後の要素だけを見る。親ディレクトリのリンクは見ない。
+if [ -L "${wf}" ]; then
+  echo "error: workflow file is a symbolic link" >&2
+  exit 2
+fi
 if [ ! -f "${wf}" ] || [ ! -r "${wf}" ]; then
   echo "error: workflow file is not readable" >&2
   exit 2
@@ -124,15 +150,59 @@ case "${wf}" in
   *) wf="./${wf}" ;;
 esac
 
+# UTF-8 の検査の awk（od -An -v -tu1 の出力を読む。BSD の od は行頭に空白を置き、数の間も複数の空白で、awk の既定の空白区切りで読める）。
+# 数値の比較だけで判定する（文字・バイトの正規表現を使わない）。need=あと何個の継続バイトが要るか、lo・hi=次の継続バイトの範囲。
+# 不正な形が 1 つでもあれば ng=1 にして、END で OK を出さない（OK を出すのは正しいときだけ。バイトが 1 つも読めない出力は od が何も出さずに終わった形として不正。出力が OK でなければ呼び出し側が 2 にする）。
+# shellcheck disable=SC2016 # awk のプログラムを単一引用符に入れる（シェルは展開しない）
+utf8_awk='
+  function bad() { ng = 1 }
+  {
+    for (i = 1; i <= NF; i++) {
+      if ($i !~ /^[0-9]+$/) { bad(); continue }
+      cnt++
+      n = $i + 0
+      if (n > 255) { bad(); continue }
+      if (need > 0) {
+        if (n < lo || n > hi) { bad(); need = 0; continue }
+        need--; lo = 128; hi = 191
+        continue
+      }
+      if (n < 128) continue
+      if (n < 194) { bad(); continue }
+      lo = 128; hi = 191
+      if (n < 224) need = 1
+      else if (n == 224) { need = 2; lo = 160 }
+      else if (n == 237) { need = 2; hi = 159 }
+      else if (n < 240) need = 2
+      else if (n == 240) { need = 3; lo = 144 }
+      else if (n == 244) { need = 3; hi = 143 }
+      else if (n < 244) need = 3
+      else bad()
+    }
+  }
+  END { if (need > 0 || cnt == 0) ng = 1; if (!ng) print "OK" }
+'
 # 改行の読みのずれの走査（上の「改行の読みのずれ」）。パイプで件数だけを取る（NUL は変数に入れると落ちるため、$(...) に中身を取らない）。
-# 終了コードを確かめ、読めない・走査できないものは合格にしない。
-scan_n="$(tr -d '\11\12\40-\176\200-\377' < "${wf}" | wc -c)" || scan_n="x"
-scan_rc=0
-grep -q -F -e $'\302\205' -e $'\342\200\250' -e $'\342\200\251' -e $'\357\273\277' -- "${wf}" || scan_rc=$?
-if [ "${scan_rc}" -ne 1 ] || [ "${scan_n//[[:space:]]/}" != "0" ]; then
-  echo "error: cannot interpret the workflow file (control character or line separator)" >&2
-  exit 2
-fi
+# 終了コードを確かめ、読めない・走査できないものは合格にしない。ci.yml と pr-title.yml の両方にかける。
+scan_file() {
+  local f="$1" n rc=0
+  n="$(tr -d '\11\12\40-\176\200-\377' < "${f}" | wc -c)" || n="x"
+  grep -q -F -e $'\302\205' -e $'\342\200\250' -e $'\342\200\251' -e $'\357\273\277' -- "${f}" || rc=$?
+  if [ "${rc}" -ne 1 ] || [ "${n//[[:space:]]/}" != "0" ]; then
+    echo "error: cannot interpret the workflow file (control character or line separator)" >&2
+    exit 2
+  fi
+  # 正しい UTF-8 でなければ 2。作業ツリーの変換（.gitattributes の working-tree-encoding 等）で、blob の UTF-8 の NEL（C2 85）が単独の 0x85 になると、
+  # 上のバイト列の走査に当たらないまま、正規化がコメント行の後ろの行を落とす。od でバイトを 10 進の数にし、awk が数値の範囲で UTF-8 の形を確かめる。
+  # od が無い・失敗する（パイプの途中の失敗を含む。pipefail と、awk が最後に出す OK の行の有無の両方で見る）ときも 2。
+  local u8
+  u8="$(od -An -v -tu1 < "${f}" 2> /dev/null | awk "${utf8_awk}" 2> /dev/null)" || u8="x"
+  if [ "${u8}" != "OK" ]; then
+    echo "error: cannot interpret the workflow file (invalid UTF-8)" >&2
+    exit 2
+  fi
+}
+scan_file "${wf}"
 
 # 行の走査。出力は 1 行 1 事実（J=ジョブ・C=条件付きジョブ・N=ci-complete の needs・B=ci-complete の本文の 1 行・O=check の outputs・S=id: changes のステップ・X=その数・M=集約ジョブ無し・E=解釈不能）。
 parsed="$(awk '
@@ -698,6 +768,92 @@ got_if="$(pick F)" || exit 2
 d="$(setdiff -23 "${got_if}" "${allow_if}")" || exit 2
 if [ -n "${d}" ]; then
   cannot "a step-level if is not in the accepted list (job: $(printf '%s\n' "${d}" | cut -f1 | sort -u | tr '\n' ' '))"
+fi
+
+# (e) pr-title.yml
+# pr-title.yml は ci.yml の外の workflow で、ci-complete の needs に入らず required の個別の登録だけで効く（.claude/rules/github-actions.md の
+# 「PR タイトルの検査（pr-title.yml）」の節）。ジョブ単位の if: で skipped にする・check 名を変える・continue-on-error・step の if:・検査の step の削除は、
+# required を満たしたまま検査が走らない（または名前が変わって永久に pending になる）ため、ファイル全体を正規形（canon_p）と照合し、
+# 一致しなければ検査不能（2）にする（ci-complete の canon と同じ方式。ci.yml の許可リストは pr-title.yml のジョブ・needs と結び付かないため使わない）。
+# 正規形は、末尾の空白・空行・コメントだけの行を落としたもの（ブロックスカラーの中でも、空行と行末の空白は落ちる。見出しは今の canon_p では `run: |` だけ）。インデントと行内のコメント（uses の版の注記）は保つ。
+# 場所は検査する ci.yml と同じディレクトリの pr-title.yml 固定（引数・環境変数で外せない）。無い・読めない・シンボリックリンク・正しい UTF-8 でない・タブを除く制御文字を含む・浅い `#` 行の後に深い行が続くときも 2。
+# 注: PR で `.gitattributes` に `working-tree-encoding` 等を足すと、作業ツリーの読みと blob がずれ得る。不正な UTF-8 の検査では、変換の結果が正しい UTF-8 になる形（例: Latin-1 の指定で、blob の `C3 83 C2 85` が作業ツリーでは `C3 85` になる）は防げない。わざとの迂回の類で、レビュー（#5985）に任せる（上の「作業ツリーの変換の限界」。2026-11-30 に利用者が限界として受け入れた）。
+# 変更するときは、pr-title.yml と同じ変更で canon_p も直す（直さないと 2 で止まる）。
+# 注: run の本文に行末の `\` の継続や heredoc を入れるときは、下の正規化（空行・行末の空白を落とす）を見直す。
+pt="$(dirname "${wf}")/pr-title.yml"
+# シンボリックリンクは、リンク先が別の中身に差し替わる（検査した中身と GitHub が読む中身がずれる）ため 2（ファイルでない判定より前）。
+# -L はパスの最後の要素だけを見る。親ディレクトリのリンクは見ない。
+if [ -L "${pt}" ]; then
+  echo "error: pr-title.yml is a symbolic link" >&2
+  exit 2
+fi
+if [ ! -f "${pt}" ] || [ ! -r "${pt}" ]; then
+  echo "error: pr-title.yml is not readable next to the workflow file" >&2
+  exit 2
+fi
+scan_file "${pt}"
+IFS= read -r -d '' canon_p << 'CANON_EOF' || true
+name: PR title
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+permissions: {}
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+jobs:
+  pr-title:
+    name: "PR title (Conventional Commits)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    steps:
+      - name: Reject base change
+        if: github.event.action == 'edited' && toJSON(github.event.changes.base) != 'null' && toJSON(github.event.changes.base) != '""'
+        run: |
+          echo "::error::The base branch of this PR was changed. CI does not rerun on edited; push a new commit (an empty commit is fine) or close and reopen the PR to rerun all checks."
+          exit 1
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check ci.yml ran after the latest base change
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          EVENT_ACTION: ${{ github.event.action }}
+        run: scripts/pr-base-check.sh
+      - name: Validate PR title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -euo pipefail
+          msg_file="${RUNNER_TEMP}/pr-title.txt"
+          printf '%s\n' "${PR_TITLE}" > "${msg_file}"
+          bash scripts/hooks/commit-msg-check.sh "${msg_file}"
+CANON_EOF
+canon_p="${canon_p%$'\n'}"
+# ブロックスカラーの見出し（`key: |`・`key: >` と、`-`・`+`・桁の指示）は、キーによらず全部ブロックとして扱う（`run:` 以外の見出しの本文の中の `#` 行を落とさない）。
+# 今の canon_p では効かない備え（見出しは `run: |` だけ。見出しを足す変異は見出しの行そのものが正規形と食い違い、この規則が無くても 2 になるため、規則を外すと落ちる試験は作れない）。
+# ブロックの中の浅い `#` 行（見出しの行と同じかそれより浅い）の後に、見出しより深い行が続く形は、ブロックが閉じたのに本文が続く読みのずれのため、
+# 一致しない印の行（@@shallow-comment@@）を出して 2 にする。浅い `#` 行の後に浅い行が続く形（run の後の通常のコメント）は今までどおり落とす。
+# ブロックの中でも、空行と行末の空白は本文から落ちる（canon_p も同じ正規化をかけたもの）。
+got_p="$(awk '
+  { sub(/[ \t]+$/, "") }
+  blk { if ($0 == "") next; match($0, /^ */); if (RLENGTH > blk_ind) { print; next } blk = 0; shal = 0 }
+  $0 == "" { next }
+  $0 ~ /^[ ]*#/ { if (wasblk) shal = 1; next }
+  { match($0, /^ */); if (shal && RLENGTH > blk_ind) print "@@shallow-comment@@"; shal = 0; wasblk = 0; print }
+  $0 ~ /^[ ]*(- )?[A-Za-z0-9_-]+:[ ]*[|>][-+0-9]*$/ { match($0, /^ */); blk = 1; wasblk = 1; blk_ind = RLENGTH }
+' "${pt}")" || exit 2
+if [ "${got_p}" != "${canon_p}" ]; then
+  cannot "pr-title.yml differs from the accepted form; if intended, change canon_p in scripts/check-ci-complete.sh in the same change"
 fi
 
 jobs_all="$(pick J | { grep -vx 'ci-complete' || true; })" || exit 2

@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # scripts/hooks/ のフックスクリプト自体の回帰テストの part 16（TASK-6 10/10・#57）。check-ci-complete.sh を使い捨ての workflow で実際に流す。
-# 入口は test-hooks.sh（`make test-hooks`・CI の test-hooks ジョブ）。bash・awk・sort・comm・grep・cut・head・tr・wc だけで動く（bash 3.2 互換）。
+# 入口は test-hooks.sh（`make test-hooks`・CI の test-hooks ジョブ）。bash・awk・sort・comm・uniq・grep・cut・head・tr・wc・od・dirname・basename が要る（script 本体が使う道具。試験の準備は sed・cp・ln・chmod・mkdir・printf 等も使う。bash 3.2 互換）。
 # 陽性（合格）・陰性（漏れ・余り・許容の不一致＝1）・検査不能（2）の期待を固定する。期待は緩めない（AUDB-6）。
 #
 # 構造: check-ci-complete.sh は ci-complete のジョブ全体を正規形（canon）と照合し、一致しないものは 2 にする（許可リスト方式）。
 # 試験の fixture は repo の ci.yml の ci-complete をそのまま取り出して作る（canon と ci.yml のずれを「ci.yml が通る」で検出する）。
 # 負例は fixture の一部を外す・足す変異（m_* 関数）で作り、変異が 2 になることを確かめる。
+# pr-title.yml の照合は、repo の pr-title.yml を同じ m_* で変異させて ok.yml と同じディレクトリに置いて流す（cc_pt。変異が効いたかを cmp で確かめる）。
 # shellcheck disable=SC2016,SC1003 # fixture と sed の式に ${{ }} や末尾の \ を単一引用符で書く（展開しない）
 set -euo pipefail
 # shellcheck source=./test-hooks-core.sh
@@ -15,6 +16,8 @@ cc="${HOOKS_DIR}/../check-ci-complete.sh"
 cc_real="${HOOKS_DIR}/../../.github/workflows/ci.yml"
 cc_dir="${work_dir}/cc"
 mkdir -p "${cc_dir}"
+# check-ci-complete.sh は検査する ci.yml と同じディレクトリの pr-title.yml も照合する（無ければ 2）。fixture の置き場に repo のものを置く。
+cp "${HOOKS_DIR}/../../.github/workflows/pr-title.yml" "${cc_dir}/pr-title.yml"
 
 # cc_expect <ケース名> <期待の終了コード> <fixture 名または絶対パス> [期待する出力の断片]
 cc_expect() {
@@ -1342,7 +1345,7 @@ fi
 # ---- 必要なコマンドが無いときは 2（Bugbot 低: 違反の 1 にしない）----
 tools_dir="${cc_dir}/bin"
 mkdir -p "${tools_dir}"
-cc_tools="bash dirname basename cat awk sort comm uniq grep cut head tr wc"
+cc_tools="bash dirname basename cat awk sort comm uniq grep cut head tr wc od rm"
 for tool in ${cc_tools}; do
   tool_path="$(command -v "${tool}" 2> /dev/null || true)"
   if [ -n "${tool_path}" ]; then ln -sf "${tool_path}" "${tools_dir}/${tool}"; fi
@@ -1362,7 +1365,8 @@ if [ "${res%%:*}" = "0" ]; then
 else
   fail "ci-needs: with a minimal PATH of the needed tools the check passes (baseline)" "${res}"
 fi
-for missing in awk sort comm uniq grep cut head tr wc; do
+# dirname は lib.sh を読む前の DIR の計算で使うため（require_cmd の前）、無いときは 2 にならず（終了コード 1・command not found）、ここの対象に入れない
+for missing in awk sort comm uniq grep cut head tr wc od basename; do
   res="$(cc_notool "${missing}")"
   if [ "${res%%:*}" = "2" ] && [[ "${res}" == *"required command not found"* ]]; then
     pass "ci-needs: a missing ${missing} is cannot-inspect (2), not a violation"
@@ -1378,5 +1382,193 @@ if [ "${rc}" -eq 2 ]; then pass "ci-needs: an option-like argument is a usage er
 rc=0
 "${HOOK_BASH}" "${cc}" a b > /dev/null 2>&1 < /dev/null || rc=$?
 if [ "${rc}" -eq 2 ]; then pass "ci-needs: two arguments are a usage error (2)"; else fail "ci-needs: two arguments are a usage error (2)" "rc=${rc}"; fi
+
+# ---- pr-title.yml の照合（#6241 の 3 番目。ファイル全体を正規形と照合し、一致しなければ 2） ----
+# cc_pt <ケース名> <期待の終了コード> <断片> <変異の関数 引数...>: repo の pr-title.yml を m_*（上の関数。BSD sed で通らない \n を使わず awk の行の差し込みで作る）で変異させ、
+# ok.yml と同じディレクトリに置いて流す。変異がファイルを変えなかった場合は試験の誤りとして失敗にする（期待が 0 の空白・コメントの変異も同じ）。
+cc_pt() {
+  local name="$1" want="$2" frag="$3" d="${cc_dir}/pt-$1"
+  shift 3
+  mkdir -p "${d}"
+  cp "${cc_dir}/ok.yml" "${d}/ci.yml"
+  "$@" < "${cc_dir}/pr-title.yml" > "${d}/pr-title.yml"
+  if cmp -s "${d}/pr-title.yml" "${cc_dir}/pr-title.yml"; then
+    fail "ci-needs: pr-title.yml: ${name}" "the mutation did not change pr-title.yml"
+    return 0
+  fi
+  cc_expect "pr-title.yml: ${name}" "${want}" "${d}/ci.yml" "${frag}"
+}
+cc_ptf="pr-title.yml differs from the accepted form"
+cc_expect "pr-title.yml: the repository pr-title.yml passes next to ok.yml" 0 ok "all covered"
+cc_pt trailing-ws 0 "all covered" m_sub 's/^permissions: {}$/permissions: {}   /'
+cc_pt comment-line 0 "all covered" m_after '^name: PR title$' '# an added comment line'
+cc_pt blank-line 0 "all covered" m_before '^jobs:$' ''
+cc_pt job-if 2 "${cc_ptf}" m_before '^    name: "PR title' "    if: github.event_name == 'push'"
+cc_pt job-if-false 2 "${cc_ptf}" m_before '^    runs-on: ubuntu-latest$' '    if: false'
+cc_pt job-name 2 "${cc_ptf}" m_sub 's/"PR title (Conventional Commits)"/"PR title"/'
+cc_pt job-id 2 "${cc_ptf}" m_sub 's/^  pr-title:$/  pr-title-x:/'
+cc_pt job-continue-on-error 2 "${cc_ptf}" m_after '^    timeout-minutes: 5$' '    continue-on-error: true'
+cc_pt step-continue-on-error 2 "${cc_ptf}" m_after '^      - name: Validate PR title$' '        continue-on-error: true'
+cc_pt step-if 2 "${cc_ptf}" m_after '^      - name: Validate PR title$' '        if: false'
+cc_pt step-if-edited 2 "${cc_ptf}" m_after '^      - name: Validate PR title$' "        if: github.event.action != 'edited'"
+cc_pt step-shell 2 "${cc_ptf}" m_after '^      - name: Validate PR title$' '        shell: bash {0}'
+# step を丸ごと消す（name から最後まで。検査の step がファイルから無くなる）
+m_cut_from() { sed -e "/$1/,\$d"; }
+cc_pt step-deleted 2 "${cc_ptf}" m_cut_from '^      - name: Validate PR title$'
+# 検査の step は残して run の本文の 1 行だけを消す
+cc_pt step-run-line-deleted 2 "${cc_ptf}" m_del '^          bash scripts.hooks.commit-msg-check.sh'
+cc_pt step-run-or-true 2 "${cc_ptf}" m_sub 's/^\(          bash scripts\/hooks\/commit-msg-check.sh .*\)$/\1 || true/'
+cc_pt step-run-commented-out 2 "${cc_ptf}" m_sub 's/^          bash scripts\/hooks\/commit-msg-check.sh/          # bash scripts\/hooks\/commit-msg-check.sh/'
+cc_pt checkout-moved 2 "${cc_ptf}" m_sub 's/@3d3c42e5aac5ba805825da76410c181273ba90b1/@v7/'
+cc_pt script-path 2 "${cc_ptf}" m_sub 's#bash scripts/hooks/commit-msg-check.sh#bash ./commit-msg-check.sh#'
+cc_pt trigger-types 2 "${cc_ptf}" m_sub 's/types: \[opened, synchronize, reopened, edited\]/types: [opened]/'
+cc_pt top-level-defaults 2 "${cc_ptf}" m_after '^permissions: ' 'defaults:
+  run:
+    shell: bash {0}'
+cc_pt top-level-env 2 "${cc_ptf}" m_after '^permissions: ' 'env:
+  BASH_ENV: x'
+# 2 つ目のジョブを足す（ジョブの追加は required の登録と同時に人が決める）
+cc_pt extra-job 2 "${cc_ptf}" m_append '  other:
+    runs-on: ubuntu-latest
+    steps:
+      - run: "true"'
+# コメントのように見える行が run のブロックスカラーの中にあるときは、落とさず本文として比べる（本文に足した行は 2）
+cc_pt run-block-comment-added 2 "${cc_ptf}" m_after '^          set -euo pipefail$' '          # not-a-yaml-comment'
+# pr-title.yml が無い・ディレクトリ・制御文字を含む形は 2
+d="${cc_dir}/pt-missing"
+mkdir -p "${d}"
+cp "${cc_dir}/ok.yml" "${d}/ci.yml"
+cc_expect "pr-title.yml: a missing pr-title.yml is cannot-inspect" 2 "${d}/ci.yml" "pr-title.yml is not readable"
+d="${cc_dir}/pt-dir"
+mkdir -p "${d}/pr-title.yml"
+cp "${cc_dir}/ok.yml" "${d}/ci.yml"
+cc_expect "pr-title.yml: a directory in place of pr-title.yml is cannot-inspect" 2 "${d}/ci.yml" "pr-title.yml is not readable"
+d="${cc_dir}/pt-cr"
+mkdir -p "${d}"
+cp "${cc_dir}/ok.yml" "${d}/ci.yml"
+{ cat "${cc_dir}/pr-title.yml"; printf '# a comment with a CR\r\n'; } > "${d}/pr-title.yml"
+cc_expect "pr-title.yml: a CR in pr-title.yml is cannot-inspect" 2 "${d}/ci.yml" "control character or line separator"
+
+# ブロックの中の浅い `#` 行（run: と同じ字下げ）。直後に本文が続く形は 2（規則が無いと、コメントを落として残りが正規形と一致し 0 になる）
+cc_pt run-block-shallow-comment 2 "${cc_ptf}" m_after '^          set -euo pipefail$' '        # x'
+cc_pt run-block-shallow-comment-top 2 "${cc_ptf}" m_after '^          set -euo pipefail$' '# x'
+# run のブロックの後、step の間に置いた浅いコメントは今までどおり落として 0
+cc_pt comment-between-steps 0 "all covered" m_before '^      - name: Checkout$' '        # a comment between steps'
+cc_pt comment-between-steps-top 0 "all covered" m_before '^      - name: Checkout$' '# a comment between steps'
+# run 以外のブロックスカラーの見出しは、見出しの行そのものが正規形と一致しないため 2（見出しをキーによらずブロックと読む規則は、本文の中の # 行を落とさないため）
+cc_pt other-block-scalar-header 2 "${cc_ptf}" m_after '^      - name: Validate PR title$' '        description: |'
+cc_pt other-block-scalar-header-fold 2 "${cc_ptf}" m_after '^      - name: Validate PR title$' '        description: >-'
+
+# シンボリックリンクの ci.yml は 2（pr-title.yml と同じ。ファイルでない判定より前）
+d="${cc_dir}/ci-symlink"
+mkdir -p "${d}"
+ln -s "${cc_dir}/ok.yml" "${d}/ci.yml"
+cp "${cc_dir}/pr-title.yml" "${d}/pr-title.yml"
+cc_expect "ci.yml: a symbolic link ci.yml is cannot-inspect" 2 "${d}/ci.yml" "workflow file is a symbolic link"
+
+# シンボリックリンクの pr-title.yml は 2（ファイルでない判定より前）
+d="${cc_dir}/pt-symlink"
+mkdir -p "${d}"
+cp "${cc_dir}/ok.yml" "${d}/ci.yml"
+ln -s "${cc_dir}/pr-title.yml" "${d}/pr-title.yml"
+cc_expect "pr-title.yml: a symbolic link pr-title.yml is cannot-inspect" 2 "${d}/ci.yml" "pr-title.yml is a symbolic link"
+
+# 制御文字・行区切り・BOM。pr-title.yml 側（ci.yml 側は上の「ci-complete」の節が見る）。生のバイトはこのファイルに書かず printf の 8 進で作る
+# cc_ptbytes <ケース名> <期待> <断片> <printf の書式>: repo の pr-title.yml の末尾にコメント行（書式の出力を含む）を足して流す
+cc_ptbytes() {
+  local name="$1" want="$2" frag="$3" fmt="$4" d="${cc_dir}/ptb-$1"
+  mkdir -p "${d}"
+  cp "${cc_dir}/ok.yml" "${d}/ci.yml"
+  # shellcheck disable=SC2059 # 書式の 8 進のエスケープ（\NNN）を printf に解釈させるため、変数を書式にする（呼び出し側は固定の文字列だけ）
+  { cat "${cc_dir}/pr-title.yml"; printf "${fmt}"; } > "${d}/pr-title.yml"
+  cc_expect "pr-title.yml: ${name}" "${want}" "${d}/ci.yml" "${frag}"
+}
+cc_ccbytes() {
+  local name="$1" want="$2" frag="$3" fmt="$4" d="${cc_dir}/ccb-$1"
+  mkdir -p "${d}"
+  cp "${cc_dir}/pr-title.yml" "${d}/pr-title.yml"
+  # shellcheck disable=SC2059 # 同上
+  { cat "${cc_dir}/ok.yml"; printf "${fmt}"; } > "${d}/ci.yml"
+  cc_expect "ci.yml: ${name}" "${want}" "${d}/ci.yml" "${frag}"
+}
+cc_ctl="control character or line separator"
+cc_u8="invalid UTF-8"
+cc_ptbytes nul 2 "${cc_ctl}" '# a\000b\n'
+cc_ptbytes bom 2 "${cc_ctl}" '# a\357\273\277b\n'
+cc_ptbytes nel 2 "${cc_ctl}" '# a\302\205b\n'
+cc_ptbytes ls 2 "${cc_ctl}" '# a\342\200\250b\n'
+cc_ptbytes ps 2 "${cc_ctl}" '# a\342\200\251b\n'
+# 有効な UTF-8 の多バイト文字（日本語）は 0（検査が日本語のコメントを弾かない）
+cc_ptbytes valid-utf8 0 "all covered" '# \346\227\245\346\234\254\350\252\236\n'
+cc_ccbytes valid-utf8 0 "all covered" '# \346\227\245\346\234\254\350\252\236\n'
+# 作業ツリーの変換（.gitattributes の working-tree-encoding=ISO-8859-1 等）で、UTF-8 の NEL が単独の 0x85 になる形。上の NEL のバイト列の走査に当たらず、
+# 不正な UTF-8 として 2 になる（コメント行の中に置いた 0x85。この規則が無いと 0 になる）。ほかの不正な形（単独の継続バイト・末尾で切れた先行バイト・0xFF・overlong・サロゲート・範囲超え）も 2
+cc_ptbytes lone-0x85 2 "${cc_u8}" '# a\205b\n'
+cc_ccbytes lone-0x85 2 "${cc_u8}" '# a\205b\n'
+cc_ptbytes lone-0x85-hides-line 2 "${cc_u8}" '# a\205  continue-on-error: true\n'
+cc_ccbytes lone-0x85-hides-line 2 "${cc_u8}" '# a\205  continue-on-error: true\n'
+cc_ptbytes truncated-lead 2 "${cc_u8}" '# a\302'
+cc_ccbytes truncated-lead 2 "${cc_u8}" '# a\302'
+cc_ptbytes byte-0xff 2 "${cc_u8}" '# a\377b\n'
+cc_ccbytes byte-0xff 2 "${cc_u8}" '# a\377b\n'
+cc_ptbytes overlong 2 "${cc_u8}" '# a\300\200b\n'
+cc_ccbytes overlong 2 "${cc_u8}" '# a\300\200b\n'
+cc_ptbytes surrogate 2 "${cc_u8}" '# a\355\240\200b\n'
+cc_ccbytes surrogate 2 "${cc_u8}" '# a\355\240\200b\n'
+cc_ptbytes surrogate-bf 2 "${cc_u8}" '# a\355\277\277b\n'
+cc_ccbytes surrogate-bf 2 "${cc_u8}" '# a\355\277\277b\n'
+cc_ptbytes overlong-c1 2 "${cc_u8}" '# a\301\277b\n'
+cc_ccbytes overlong-c1 2 "${cc_u8}" '# a\301\277b\n'
+cc_ptbytes overlong-3byte 2 "${cc_u8}" '# a\340\237\277b\n'
+cc_ccbytes overlong-3byte 2 "${cc_u8}" '# a\340\237\277b\n'
+cc_ptbytes overlong-4byte 2 "${cc_u8}" '# a\360\217\277\277b\n'
+cc_ccbytes overlong-4byte 2 "${cc_u8}" '# a\360\217\277\277b\n'
+cc_ptbytes above-10ffff 2 "${cc_u8}" '# a\364\220\200\200b\n'
+cc_ccbytes above-10ffff 2 "${cc_u8}" '# a\364\220\200\200b\n'
+cc_ptbytes lead-f5 2 "${cc_u8}" '# a\365\200\200\200b\n'
+cc_ccbytes lead-f5 2 "${cc_u8}" '# a\365\200\200\200b\n'
+cc_ptbytes truncated-3byte-at-eof 2 "${cc_u8}" '# a\346\227'
+cc_ccbytes truncated-3byte-at-eof 2 "${cc_u8}" '# a\346\227'
+cc_ptbytes truncated-4byte-at-eof 2 "${cc_u8}" '# a\360\237\230'
+cc_ccbytes truncated-4byte-at-eof 2 "${cc_u8}" '# a\360\237\230'
+cc_ptbytes truncated-lead-then-ascii 2 "${cc_u8}" '# a\346\227b\n'
+cc_ccbytes truncated-lead-then-ascii 2 "${cc_u8}" '# a\346\227b\n'
+cc_ptbytes lone-continuation 2 "${cc_u8}" '# a\200b\n'
+cc_ccbytes lone-continuation 2 "${cc_u8}" '# a\200b\n'
+# 有効な境界（U+0080・U+07FF・U+0800・U+D7FF・U+E000・U+FFFF・U+10000・U+10FFFF）は 0
+cc_ptbytes valid-bounds 0 "all covered" '# \302\200 \337\277 \340\240\200 \355\237\277 \356\200\200 \357\277\277 \360\220\200\200 \364\217\277\277\n'
+cc_ccbytes valid-bounds 0 "all covered" '# \302\200 \337\277 \340\240\200 \355\237\277 \356\200\200 \357\277\277 \360\220\200\200 \364\217\277\277\n'
+# 末尾（LF なし）で終わる多バイト文字は 0
+cc_ptbytes valid-multibyte-at-eof 0 "all covered" '# \346\227\245'
+cc_ccbytes valid-multibyte-at-eof 0 "all covered" '# \346\227\245'
+
+# 行末の無い pr-title.yml（最後の行の LF が無い）の今の挙動: 0（awk は最後の行も 1 行として読み、正規化の後の比較で差が出ない）
+d="${cc_dir}/pt-no-eol"
+mkdir -p "${d}"
+cp "${cc_dir}/ok.yml" "${d}/ci.yml"
+printf '%s' "$(cat "${cc_dir}/pr-title.yml")" > "${d}/pr-title.yml"
+cc_expect "pr-title.yml: a pr-title.yml without a final newline passes (current behavior)" 0 "${d}/ci.yml" "all covered"
+
+# od の失敗は 2（pipefail の取り違えの回帰。偽の od を PATH の先頭に置く）。od が無い場合は上の「必要なコマンドが無いとき」の節が見る
+# cc_fakeod <ディレクトリ名> <ケース名> <偽の od の本体>: 偽の od を使って ok.yml を流し、2 と "invalid UTF-8" を期待する
+cc_fakeod() {
+  local id="$1" name="$2" body="$3" d="${cc_dir}/fake-od-$1" rc=0 out
+  mkdir -p "${d}/bin"
+  printf '#!/bin/sh\n%s\n' "${body}" > "${d}/bin/od"
+  chmod +x "${d}/bin/od"
+  out="$(PATH="${d}/bin:${PATH}" "${HOOK_BASH}" "${cc}" "${cc_dir}/ok.yml" 2>&1 < /dev/null)" || rc=$?
+  if [ "${rc}" -eq 2 ] && [[ "${out}" == *"${cc_u8}"* ]]; then
+    pass "ci-needs: ${name} is cannot-inspect (2)"
+  else
+    fail "ci-needs: ${name} is cannot-inspect (2)" "rc=${rc}: ${out}"
+  fi
+}
+cc_fakeod od0 "an od that fails without output" 'exit 1'
+# 正しい出力（ASCII の数）を出した後に失敗する od（パイプの途中の失敗を、awk の OK で取り違えない）
+cc_fakeod od1 "an od that prints valid bytes and then fails" 'echo " 35  32"; exit 3'
+# 何も出さずに 0 で終わる od（バイトが 1 つも読めない出力は合格にしない）
+cc_fakeod od2 "an od that prints nothing and exits 0" 'exit 0'
+cc_fakeod od3 "an od that prints a non-numeric byte" 'echo " 35 zz"; exit 0'
+cc_fakeod od4 "an od that prints a number above 255" 'echo " 35 256"; exit 0'
 
 finish "part 16"
