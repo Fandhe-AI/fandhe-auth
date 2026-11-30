@@ -69,6 +69,9 @@ tl "${pb_in}/tl-changed.json" main '[{"__typename":"BaseRefChangedEvent","create
 tl "${pb_in}/tl-auto.json" main '[{"__typename":"BaseRefChangedEvent","createdAt":"2026-01-01T00:05:00Z"},{"__typename":"AutomaticBaseChangeSucceededEvent","createdAt":"2026-01-01T00:10:00Z"}]'
 tl "${pb_in}/tl-otherbase.json" develop '[]'
 cp "${pb_in}/tl-changed.json" "${pb_in}/tl-pr43.json"
+# 並びが降順の timeline と、最初の付け替えだけの timeline（最大を取ることの対照）
+tl "${pb_in}/tl-desc.json" main '[{"__typename":"BaseRefChangedEvent","createdAt":"2026-01-01T00:10:00Z"},{"__typename":"BaseRefChangedEvent","createdAt":"2026-01-01T00:05:00Z"}]'
+tl "${pb_in}/tl-early.json" main '[{"__typename":"BaseRefChangedEvent","createdAt":"2026-01-01T00:05:00Z"}]'
 tl "${pb_in}/tl-badtime.json" main '[{"__typename":"BaseRefChangedEvent","createdAt":"yesterday"}]'
 tl "${pb_in}/tl-notime.json" main '[{"__typename":"BaseRefChangedEvent"}]'
 printf '{"data":{"repository":{"pullRequest":{"baseRefName":"main","timelineItems":{"pageCount":2,"nodes":[{"__typename":"BaseRefChangedEvent","createdAt":"2026-01-01T00:10:00Z"}]}}}}}\n' > "${pb_in}/tl-short.json"
@@ -112,6 +115,8 @@ runs "${pb_in}/runs-badtitle.json" 2 "[$(run_obj_title 38 null),$(run_obj_title 
 printf '{"total_count":1,"workflow_runs":[{"id":40,"head_sha":"%s","event":"pull_request","path":".github/workflows/ci.yml","created_at":"2026-01-01T00:12:00Z","status":"completed","conclusion":"success"}]}\n' "${sha}" > "${pb_in}/runs-notitle.json"
 # 付け替えの前のイベントの run（古い base）が後から作られ、今の base の run も後にある
 runs "${pb_in}/runs-mixed.json" 2 "[$(run_obj 41 "${w}" completed success "${sha}" pull_request .github/workflows/ci.yml "CI pr 42 base develop"),$(run_obj 42 2026-01-01T00:13:00Z completed success)]"
+# 最初の付け替え（00:05）の後、最新の付け替え（00:10）の前に作られた run
+runs "${pb_in}/runs-between.json" 1 "[$(run_obj 43 2026-01-01T00:07:00Z completed success)]"
 runs "${pb_in}/runs-truncated.json" 150 "[$(run_obj 10 2026-01-01T00:01:00Z completed success)]"
 runs "${pb_in}/runs-truncated-hit.json" 150 "[$(run_obj 11 2026-01-01T00:11:00Z completed success)]"
 runs "${pb_in}/runs-badtime.json" 1 "[$(run_obj 20 not-a-time completed success)]"
@@ -165,6 +170,9 @@ pb_run "a non-string display_title does not count" 1 "has not run on this head s
 pb_run "a missing display_title does not count" 1 "has not run on this head since" tl-changed.json runs-notitle.json
 pb_run "the run of this PR and the current base counts among others" 0 "ci.yml run 42" tl-changed.json runs-mixed.json
 pb_run "the expected display_title follows PR_NUMBER and BASE_REF" 0 "ci.yml run 31" tl-pr43.json runs-otherpr.json edited PR_NUMBER=43
+pb_run "a run between the first and the latest change does not count" 1 "has not run on this head since" tl-changed.json runs-between.json
+pb_run "the latest change is taken regardless of the node order" 1 "at 1767226200" tl-desc.json runs-between.json
+pb_run "control: the same run counts when the only change is earlier" 0 "ci.yml run 43" tl-early.json runs-between.json
 pb_run "the latest change is taken across both event types" 1 "has not run on this head since" tl-auto.json runs-rerun.json
 pb_run "an automatic base change after the run fails" 1 "at 1767226200" tl-auto.json runs-samesec.json
 pb_run "a hit in a truncated list passes" 0 "ci.yml run 11" tl-changed.json runs-truncated-hit.json
