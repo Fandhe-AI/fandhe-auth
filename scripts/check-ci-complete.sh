@@ -37,6 +37,8 @@
 #       steps のキーは素の `steps:`（値なし）だけを認め、引用符付き・大文字小文字違い・フロー形式・別名・コロン前の空白は 2（steps ごと走査から隠れるため）。
 #       steps の項目とステップのキーの列は、check と同じく素の `key:` の形だけを認める許可リスト方式（引用符付きのキー・フロー形式・別名・アンカー・`<<` 等は 2）。
 #       キーは大文字小文字を区別しない。name・if の値の後に深い行（継続行・ブロックスカラー）が続く形は、式を継ぎ足せるため 2。
+#       ジョブ単位の `uses:`（reusable workflow）と、ステップの `uses:` のうち `owner/repo[/path]@ref` の形でないもの（`./…`・`docker://…`・引用符付き等。他のファイルへ処理を移す）も 2。
+#       steps の中のタブも 2（check のジョブと同じ）。ステップ単位の `working-directory:` は見ない（`run:` の中身と同じ類。レビュー〔#5985〕が見る）。
 #       違反（1）にはせず検査不能（2）に統一する（ジョブ単位の continue-on-error と同じ。1 は needs・skipped の許容の集合の不一致だけ）。
 #   （ci-complete のジョブ単位の if: always() と、集約の jq が success 以外を拒否することは canon に含まれるため (0) で保たれる）
 # required の登録（ruleset）との照合はネットワークと認証が要るためしない（記録: docs/records/task-6-required-checks.md）。
@@ -369,6 +371,7 @@ parsed="$(awk '
   # 素の `key:` の形だけを認める許可リスト方式（引用符付きのキー・フロー形式・別名・アンカー・`<<` 等は検査不能）。キーは大文字小文字を区別しない。
   # name・if の値の後に深い行（複数行の値）が続く形は、式を継ぎ足せるため検査不能にする。
   gin && !(ind == pi && t !~ /^-/) {
+    if ($0 ~ /\t/) bad("tab in steps")
     if (ind < pi) bad("unsupported step item")
     stext = t
     if (stext !~ /["\047]/) sub(/[ \t]+#.*$/, "", stext)
@@ -389,6 +392,8 @@ parsed="$(awk '
       if (gk == "continue-on-error") bad("step-level continue-on-error")
       if (gk == "shell") bad("step-level shell")
       if (gk == "defaults") bad("step-level defaults")
+      # 他のファイルへ処理を移す uses（ローカルの action `./…`・`docker://…`・引用符付き・別名等）は辿れないため 2。認めるのは `owner/repo[/path]@ref` の形だけ。
+      if (gk == "uses" && gv !~ /^[A-Za-z0-9_-][A-Za-z0-9_.-]*\/[A-Za-z0-9_.\/-]+@[A-Za-z0-9_.-]+$/) bad("unsupported step uses")
       if (gk == "name") {
         gnamen++; gpend = 1
         gname = (gv ~ /^["\047|>&*!]/) ? "\001" : gv
@@ -405,6 +410,7 @@ parsed="$(awk '
     } else bad("unsupported job property line")
     if (tolower(pk) == "continue-on-error") bad("job-level continue-on-error")
     if (tolower(pk) == "defaults") bad("job-level defaults")
+    if (tolower(pk) == "uses") bad("job-level uses")
     # steps のキーは素の `steps:`（値なし）だけを認める（引用符付き・大文字小文字違い・フロー形式・別名は steps ごと走査から隠れるため検査不能）。
     gflush(); gin = 0
     if (tolower(pk) == "steps") {
@@ -536,6 +542,7 @@ fi
 # (d) ci-complete 以外の全ジョブの step の `if:` は、（ジョブ ID・step の name・式）の組の完全一致の許可リストだけを認める。
 # 許可するのは、cache の保存の 2 step（main への push で、cache が当たらなかったときだけ保存する。#55）だけ。式は ci.yml と同じ文字列。
 # 許可リストの各行は 1 回だけ使える（同じ組を 2 回使う形は余りとして 2 になる）。追加は、理由を添えて人が判断する（本スクリプトを直す変更で足す）。
+# 注: 許可した式は always()・failure()・cancelled() などの状態の関数を含まない（失敗した step の後でも走る形にならない）。足すときはこれを確かめる。
 # 区切りは TAB（awk の出力と同じ）。ステップ単位の continue-on-error・shell・defaults は値によらず awk 側で 2 にしている。
 cache_if="github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'"
 allow_if="$(

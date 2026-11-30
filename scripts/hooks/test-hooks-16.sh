@@ -559,7 +559,7 @@ cc_name nm22 0 "a deeper comment line after the name is not a continuation and p
 cc_name nm23 2 "a job key NAME in another case is seen as name" '    NAME: ci-complete' "${cc_col}"
 cc_name nm24 2 "a quoted Name key is seen as name" '    "Name": '"'ci-complete'" "${cc_col}"
 cc_name nm25 2 "a Name key in another case with an expression is cannot-inspect" '    Name: ${{ matrix.x }}' "${cc_unsup}"
-# ジョブ単位の continue-on-error（値・式を問わず 2）。ステップ単位は見ない（限界）。
+# ジョブ単位の continue-on-error（値・式を問わず 2）。ステップ単位は下の「ステップ・ジョブ単位の continue-on-error・defaults・shell・if」の節で 2 にする。
 cc_coe="job-level continue-on-error"
 cc_name coe1 2 "a job-level continue-on-error: true in another job is cannot-inspect" '    continue-on-error: true' "${cc_coe}"
 cc_name coe2 2 "a job-level continue-on-error: false in another job is cannot-inspect" '    continue-on-error: false' "${cc_coe}"
@@ -740,6 +740,30 @@ cc_stl st_coe_f continue-on-error false "${cc_stk} continue-on-error"
 cc_stl st_sh shell bash "${cc_stk} shell"
 cc_stl st_df defaults '{}' "${cc_stk} defaults"
 cc_stl st_if if "always()" "step-level if"
+# 他のファイルへ処理を移す uses（2）。外部の action（owner/repo@ref）は今のまま通る。
+cc_mut us_l 2 "a local action uses in another job is cannot-inspect" m_after '^      - run: echo a$' '      - uses: ./.github/actions/x'
+cc_expect "the fragment for a local action uses" 2 us_l "unsupported step uses"
+cc_mut us_d 2 "a docker uses in another job is cannot-inspect" m_after '^      - run: echo a$' '      - uses: docker://alpine:3'
+cc_expect "the fragment for a docker uses" 2 us_d "unsupported step uses"
+cc_mut us_q 2 "a quoted uses value is cannot-inspect" m_after '^      - run: echo a$' '      - uses: "actions/checkout@v7"'
+cc_expect "the fragment for a quoted uses" 2 us_q "unsupported step uses"
+cc_mut us_u 2 "a differently cased Uses key with a local action is cannot-inspect" m_after '^      - run: echo a$' '      - Uses: ./x'
+cc_expect "the fragment for a Uses key" 2 us_u "unsupported step uses"
+cc_mut us_dd 2 "a parent-directory uses is cannot-inspect" m_after '^      - run: echo a$' '      - uses: ../x@v1'
+cc_expect "the fragment for a parent-directory uses" 2 us_dd "unsupported step uses"
+cc_mut us_j 2 "a job-level uses (reusable workflow) is cannot-inspect" m_after '^  a:$' '    uses: ./.github/workflows/x.yml'
+cc_expect "the fragment for a job-level uses" 2 us_j "job-level uses"
+cc_make us_c "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      - uses: ./x'
+cc_expect "a local action uses in the check job is cannot-inspect" 2 us_c "unsupported step uses"
+cc_make us_ok "${cc_ids_ok}" m_after '^      - run: echo a$' '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1'
+cc_expect "an external action uses with a trailing comment passes" 0 us_ok "all covered"
+cc_make us_ok2 "${cc_ids_ok}" m_after '^      - run: echo a$' '      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9'
+cc_expect "an external action with a path passes" 0 us_ok2 "all covered"
+# steps の中のタブ（check のジョブと同じく 2）。
+cc_mut tb_1 2 "a tab after the dash of a step in another job is cannot-inspect" m_after '^      - run: echo a$' "      -${cc_tab}name: x"
+cc_expect "the fragment for a tab after the dash" 2 tb_1 "tab in steps"
+cc_mut tb_2 2 "a tab after the colon of a step key is cannot-inspect" m_after '^      - run: echo a$' "        name:${cc_tab}x"
+cc_expect "the fragment for a tab after the colon" 2 tb_2 "tab in steps"
 # ジョブ単位の defaults（値・形によらず 2）。トップレベルの defaults は最上位のキーの許可リストで 2。
 cc_make jd_p "${cc_ids_ok}" m_after '^  a:$' '    defaults:
       run:
