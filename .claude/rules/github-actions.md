@@ -138,17 +138,23 @@ PR タイトルの Conventional Commits の検査（ジョブ `pr-title`、check
   - 上の 6 の確かめは、checkout の後の step で `scripts/pr-base-check.sh` を呼んで行う（チェックリスト 3）。PR の番号・head の SHA・base の名前・イベントの種類・repo の名前は `env` で渡す（チェックリスト 10）。判定は次のとおり
     - 付け替えの時刻: GraphQL の `pullRequest.timelineItems` の `BASE_REF_CHANGED_EVENT` と `AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT`（base のブランチの削除で GitHub が付け替えたとき）の `createdAt` の最大を T とする。
       どちらも無ければ合格とし、run の一覧は取らない。同じ応答の `baseRefName` がイベントの base（`github.event.pull_request.base.ref`）と違えば失敗にする（実行中に付け替えられた）
-    - `ci.yml` の run: REST の `actions/workflows/ci.yml/runs` を `head_sha`（イベントの head の SHA）と `event=pull_request` で絞って取り、`created_at` が T より後（同じ秒は後に数えない）で、
-      `cancelled` で終わっていないものが 1 つでもあれば合格とする（実行中のものも数える。`ci.yml` 自体の合否は `ci-complete` などの required が見る）
+    - `ci.yml` の run: REST の `actions/workflows/ci.yml/runs` を `head_sha`（イベントの head の SHA）と `event=pull_request` で絞って取り、次をすべて満たすものが 1 つでもあれば合格とする
+      （実行中のものも数える。`ci.yml` 自体の合否は `ci-complete` などの required が見る）
+      - `display_title` が、文字列で、`CI pr <PR の番号> base <今の base の名前>` と完全に一致する（下の `run-name` の形。今の base の名前は、上の `baseRefName` と一致を確かめたイベントの base）。
+        欠け・文字列でない・一致しない run は数えない（別の PR の run と、古い base のイベントの run を数えない）
+      - `created_at` が T より後（同じ秒は後に数えない）
+      - `cancelled` で終わっていない
     - `created_at` で比べ、`run_started_at`・`updated_at` を使わない。付け替えの前の run を re-run すると、`run_started_at` は新しくなるが、イベントの内容（古い base）はそのままのため
-    - run の時点の base は API から読まない（run の `pull_requests[]` は、マージ済みの PR では空で、fork の PR でも空になり、run の時点の base を表すとは読めない）。
-      T より後に作られた run は、その後に付け替えが無いため、今の base で走ったと順序から読む
+    - run の時点の PR と base は、`ci.yml` の `run-name` が出す `display_title` から読む。`run-name` は run を作るときのイベントで決まり、re-run でも変わらないと読める（〔実機〕未試験）。
+      run の `pull_requests[]` は使わない（マージ済みの PR では空で、fork の PR でも空になり、run の時点の PR と base を表すとは読めない）。時刻の順序だけで今の base で走ったとは読まない
+    - `ci.yml` は `run-name` を持ち、`pull_request` のイベントでは `CI pr <github.event.pull_request.number> base <github.event.pull_request.base.ref>`、ほかのイベントでは `CI <github.event_name> <github.ref_name>` とする
+      （区切りは半角空白 1 つ。ブランチ名は空白を含められないため、欄の境は一意）。PR のタイトルを入れない。`name:` は `CI` のまま変えない（`main-red-notify.yml` の購読のため）
     - `opened`・`synchronize`・`reopened` のときは、同じイベントで起動した `ci.yml` の run がまだ一覧に出ないことがあるため、見つからなければ 10 秒おきに 6 回まで取り直す（`edited` では取り直さない）。
       回数と間隔は環境変数 `PR_BASE_CHECK_RETRIES`・`PR_BASE_CHECK_SLEEP` で変えられる（試験で縮めるため。`pr-title.yml` は設定しない）
     - timeline の `totalCount` は `itemTypes` で絞る前の件数のため使わず、絞った後の `pageCount` と `nodes` の件数の一致を確かめる
-    - 終了コードは 0 合格（付け替えが無い、または付け替えの後の run がある）・1 付け替えの後に `ci.yml` が走っていない、または API の base がイベントの base と違う・
+    - 終了コードは 0 合格（付け替えが無い、または上の条件をすべて満たす run がある）・1 付け替えの後に、この PR と今の base の `ci.yml` の run が無い、または API の base がイベントの base と違う・
       2 検査不能（API・`gh`・`jq` の失敗、JSON の形の誤り、時刻の形の誤り、入力の欠け、run の一覧が 100 件で打ち切られて付け替えの後の run が見つからない）。0 以外はどれも step を失敗させる。
-      ログには固定の文言と時刻・run の ID（数値）だけを出し、ブランチ名・タイトルなど API の文字列を出さない
+      ログには固定の文言と時刻・run の ID（数値）だけを出し、ブランチ名・タイトル・`display_title` など API の文字列を出さない
     - `gh api` は GET だけを使う（GraphQL の照会を除き `-f`・`-F`・`-X`・`--input` を渡さない。GraphQL は照会だけで mutation を送らない）
   - タイトルは `env` 経由でファイルに書き、`scripts/hooks/commit-msg-check.sh` に通す（チェックリスト 10。`ci.yml` にあったときの `pr-title` ジョブと同じ）
   - 権限はトップを `{}` にし、ジョブに `contents: read`（checkout に要る）・`pull-requests: read`（GraphQL の PR の timeline）・`actions: read`（`ci.yml` の run の一覧）だけを付ける。
@@ -165,13 +171,10 @@ PR タイトルの Conventional Commits の検査（ジョブ `pr-title`、check
     base の変更の実行が、続く `edited` の実行で concurrency により取り消されることもある。
     この穴は、上の 6 の確かめ（`scripts/pr-base-check.sh`）で塞ぐ（2026-11-30。利用者の決定）。続く `edited` の実行も timeline の付け替えの時刻と `ci.yml` の run を比べ直すため、付け替えの後に `ci.yml` が走っていなければ再び失敗する。
     塞いだことは〔実機〕未試験で、実際の PR で確かめるまでは事実として扱わない
-  - 確かめは `pr-title.yml` が走ったときだけ行う。最後の `pr-title.yml` の実行の後に、付け替えの前の `ci.yml` の run を re-run すると、`ci-complete` などの最新の check-run は古い base のイベントの結果になるが、これは見ない
-  - run の時点の base は順序から読む（上の形）。付け替えの直前のイベント（`synchronize` など）の run が、付け替えの後に作られたときは、古い base で走った run を付け替えの後の run に数える。間は秒の単位で、塞がない
-  - 数える `ci.yml` の run は、head の SHA と `event=pull_request` で絞るだけで、PR の番号では絞らない（run の `pull_requests[]` は上の形の理由で読まない）。
-    同じ head の SHA を持つ別の PR（同じブランチから別の base へ出した PR など）の `ci.yml` の run が付け替えの後に作られていれば、その run をこの PR の run に数え、合格する。
-    その run はこの PR の今の base で走ったとは限らない。塞ぐ手段は足していない（main の読み。足すかは利用者が決める）
-  - 時刻は秒の単位で、同じ秒の run は付け替えの後に数えない（失敗の向き）。`opened`・`synchronize`・`reopened` で、取り直しの間（約 60 秒）に `ci.yml` の run が一覧に出なければ失敗する（push し直すか close → reopen で解ける）
-  - `pr-title.yml` も `ci.yml` と同じく PR の版が走り、PR が書き換えられる（`scripts/pr-base-check.sh` を含む。「秘密情報の検査ジョブ」の節の既知の限界と同じ型）。書き換える PR はレビュー（AGENTS.md の P1 表）で見る
+  - 確かめは `pr-title.yml` が走ったときだけ行う。最後の `pr-title.yml` の実行の後に、付け替えの前の `ci.yml` の run を re-run すると、`ci-complete` などの最新の check-run は古い base のイベントの結果になるが、これは見ない。
+    古い run の re-run が古い base のイベントで走ることは、この変更の前の `ci.yml` でも同じで、この変更で生じたものではない
+  - 時刻は秒の単位で、同じ秒の run は付け替えの後に数えない（失敗の向き。fail-closed）。`opened`・`synchronize`・`reopened` で、取り直しの間（約 60 秒）に `ci.yml` の run が一覧に出なければ失敗する（push し直すか close → reopen で解ける）
+  - `pr-title.yml` も `ci.yml` と同じく PR の版が走り、PR が書き換えられる（`scripts/pr-base-check.sh` と `ci.yml` の `run-name` を含む。この変更の前から、PR は `ci.yml` の検査を書き換えられた。「秘密情報の検査ジョブ」の節の既知の限界と同じ型）。書き換える PR はレビュー（AGENTS.md の P1 表）で見る
 - 例外: `pr-title.yml` を `ci.yml` の外の workflow に置き、`pr-title` を `ci-complete` の `needs` に入れない（チェックリスト 1・2 の例外）。required には個別に登録済みの context で入る
   - 承認の記録
     - 根拠: 上の背景。利用者が 2026-11-30 に、この作業の依頼の中で 1〜5 を決め、同じ日に、PR #6228 への codex の P1 についての問いに答えて 6（既知の限界の穴を仕組みで塞ぐ）を足した。
