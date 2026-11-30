@@ -412,9 +412,9 @@ cc_expect "an unsupported job property line is cannot-inspect" 2 badprop "unsupp
 m_cc_indent() { awk '/^  [A-Za-z0-9_-]+:/ { on = ($0 ~ /^  ci-complete:/); print; next } on { match($0, /^ */); printf "%s%s\n", substr($0, 1, RLENGTH) substr($0, 1, RLENGTH), substr($0, RLENGTH + 1); next } { print }'; }
 cc_make ccindent2x "${cc_ids_ok}" m_cc_indent
 cc_expect "a ci-complete body with doubled relative indentation differs from the accepted form" 2 ccindent2x "ci-complete differs from the accepted form"
-# ファイル全体のインデントを 2 倍にした形（ジョブ ID が 4 空白の位置にある）。steps の項目の列が崩れるため、最初の原因は steps の読み。
+# ファイル全体のインデントを 2 倍にした形。`- ` の幅は変わらないため、step のキーが項目の列より深くなり、最初の原因は steps の列の崩れ（ジョブ ID の位置ではない）。
 cc_make indent4all "${cc_ids_ok}" m_all_indent
-cc_expect "a workflow with every indentation doubled (job ids at 4 spaces) is cannot-inspect (was 0 before the canonical form)" 2 indent4all "continuation line after a step name or if"
+cc_expect "a workflow with every indentation doubled is cannot-inspect (step keys deeper than the item column)" 2 indent4all "continuation line after a step name or if"
 cc_tab="$(printf '\t')"
 cc_make tabbed "${cc_ids_ok}" m_in ci-complete '^    runs-on:' "    runs-on:${cc_tab}ubuntu-latest"
 cc_expect "a tab inside a ci-complete line is cannot-inspect" 2 tabbed "tab in ci-complete"
