@@ -38,6 +38,10 @@ spec の本文は写さない。ワークフロー（`.github/workflows/`）・r
 `ci-complete` の `needs` は 9 jobs になり、skipped の許容は 2 つの macOS ジョブだけになった（`ci-complete needs: 9 jobs, all covered`）。
 回帰テストは part 16（`scripts/hooks/test-hooks-16.sh`）に移った（part 15 は #6237 の `pr-base-check`）。上の「10 jobs」「part 15」は取り込み前の記録。
 
+2026-11-30 の追記（#6241）: `scripts/check-ci-complete.sh` に、`check` ジョブの `outputs:` のブロックと `id: changes` のステップ（name・id・env・run）の正規形との照合を足した。
+`ci-complete` の skipped の許容は `needs.check.outputs.macos` の値に依るため、定義をリテラルの `"false"` にすると macOS の 2 ジョブの skipped が常に許容されたが、これを一致しなければ 2（検査不能）で止める。
+`id: changes` のステップがちょうど 1 つであることも確かめる。回帰テストは part 16。残る限界: `scripts/ci-changes.sh` の中身は PR の版が走ること、`check` のジョブの他のキー・他のステップは照合しないこと。上の記録は書き換えない。
+
 ## 2. required の登録との照合
 
 `gh api repos/Fandhe-AI/fandhe-auth/rules/branches/main`（GET のみ）で読んだ required status checks は 15 件。

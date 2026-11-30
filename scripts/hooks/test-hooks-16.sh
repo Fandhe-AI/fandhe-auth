@@ -91,9 +91,21 @@ jobs:
     runs-on: x
     steps:
       - run: echo n
+  check:
+    runs-on: x
+    outputs:
+      macos: ${{ steps.changes.outputs.macos }}
+    steps:
+      - name: Detect hook-related changes
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: scripts/ci-changes.sh >> "${GITHUB_OUTPUT}"
 EOF
 cc_jobs_default="${cc_jobs_default%$'\n'}"
-cc_ids_ok="a b test-hooks-macos test-hooks-bash32"
+cc_ids_ok="a b check test-hooks-macos test-hooks-bash32"
 
 # cc_make <fixture 名> <needs の ID（空白区切り）> [変異の関数 引数...]: CC_JOBS（既定は cc_jobs_default）+ ci-complete の雛形 + 変異
 cc_make() {
@@ -141,7 +153,7 @@ cc_make norm8 "${cc_ids_ok}" m_sub 's/^      - run: echo a$/      - if: always()
 cc_expect "a step-level if in another job passes" 0 norm8 "all covered"
 
 # ---- 陰性（違反＝1）: needs・許容の対 ----
-cc_make missing "a test-hooks-macos test-hooks-bash32"
+cc_make missing "a check test-hooks-macos test-hooks-bash32"
 cc_expect "a job missing from needs fails and is named" 1 missing "job 'b' is not in ci-complete needs"
 cc_make extra "${cc_ids_ok} ghost"
 cc_expect "a needs entry without a job fails" 1 extra "needs 'ghost' but no such job"
@@ -423,7 +435,8 @@ cc_mut bbenvlit 2 "Bugbot: RESULTS bound to a literal is cannot-inspect" m_sub "
 cc_mut bbnoenv 2 "Bugbot: a missing RESULTS env is cannot-inspect" m_del '^          RESULTS:'
 cc_mut bbevent 2 "an EVENT_NAME env that is changed is cannot-inspect" m_sub 's/EVENT_NAME: ${{ github.event_name }}/EVENT_NAME: push/'
 cc_mut bbbase 2 "a BASE_REF env that is changed is cannot-inspect" m_sub 's/BASE_REF: ${{ github.base_ref }}/BASE_REF: main/'
-cc_mut bbextraenv 2 "an extra env key is cannot-inspect" m_after '^          BASE_REF:' '          BASH_ENV: /dev/null'
+# 注: check ジョブの fixture が先に現れるため、ci-complete への変異は ci-complete だけにある行（RESULTS・ステップ名）を目印にする
+cc_mut bbextraenv 2 "an extra env key is cannot-inspect" m_after '^          RESULTS:' '          BASH_ENV: /dev/null'
 # P1（221 行）: フィルタを実行せず終わる jq のオプション
 cc_mut p1version 2 "P1: jq -e --version is cannot-inspect" m_sub 's/jq -e --arg ev/jq -e --version --arg ev/'
 cc_mut p1help 2 "P1: jq --help is cannot-inspect" m_sub 's/jq -e --arg ev/jq -e --help --arg ev/'
@@ -450,13 +463,13 @@ cc_mut negated 2 "a negated allowance is cannot-inspect" m_sub 's/or ((.key == "
 cc_mut notnot 2 "a filter without the final | not is cannot-inspect" m_sub 's/^\( *\)) | not))$/\1))/'
 cc_mut lenzero 2 "a filter with length == 1 is cannot-inspect" m_sub "s/| length == 0'/| length == 1'/"
 cc_mut extrastep 2 "a second step is cannot-inspect" m_append '      - run: true'
-cc_mut stepif 2 "a step-level if is cannot-inspect (was 0 for always())" m_after '^      - name:' '        if: always()'
-cc_mut stepiffalse 2 "a step-level if that can be false is cannot-inspect" m_after '^      - name:' '        if: false'
-cc_mut stepcoe 2 "a step continue-on-error: true is cannot-inspect" m_after '^      - name:' '        continue-on-error: true'
-cc_mut stepcoefalse 2 "a step continue-on-error: false is cannot-inspect (was 0)" m_after '^      - name:' '        continue-on-error: false'
+cc_mut stepif 2 "a step-level if is cannot-inspect (was 0 for always())" m_after '^      - name: 全ジョブ結果の検証' '        if: always()'
+cc_mut stepiffalse 2 "a step-level if that can be false is cannot-inspect" m_after '^      - name: 全ジョブ結果の検証' '        if: false'
+cc_mut stepcoe 2 "a step continue-on-error: true is cannot-inspect" m_after '^      - name: 全ジョブ結果の検証' '        continue-on-error: true'
+cc_mut stepcoefalse 2 "a step continue-on-error: false is cannot-inspect (was 0)" m_after '^      - name: 全ジョブ結果の検証' '        continue-on-error: false'
 cc_mut jobcoe 2 "a job continue-on-error: true is cannot-inspect" m_after '^    timeout-minutes:' '    continue-on-error: true'
 cc_mut stepshell 2 "a step shell: key is cannot-inspect" m_after '^        run: [|]$' '        shell: sh'
-cc_mut steptimeout 2 "a step timeout-minutes is cannot-inspect" m_after '^      - name:' '        timeout-minutes: 1'
+cc_mut steptimeout 2 "a step timeout-minutes is cannot-inspect" m_after '^      - name: 全ジョブ結果の検証' '        timeout-minutes: 1'
 cc_mut jobdefaults 2 "a job-level defaults is cannot-inspect" m_after '^    timeout-minutes:' '    defaults:
       run:
         shell: sh'
@@ -554,6 +567,48 @@ CC_JOBS="${cc_jobs_default}
   Ci-complete:
     runs-on: x" cc_make idcase2 "${cc_ids_ok} Ci-complete"
 cc_expect "a mixed-case ci-complete job id with needs is cannot-inspect" 2 idcase2 "job id collides"
+
+# ---- check の outputs.macos の定義と changes のステップ（(c)）----
+# 定義を書き換えると macOS の 2 ジョブの skipped が常に許容されるため、正規形との不一致は 2（TASK-6・#6241）。
+cc_co="check job outputs differ"
+cc_cs="check job changes step differs"
+cc_one="exactly one step with 'id: changes'"
+cc_make co_comment "${cc_ids_ok}" m_sub 's/^\(      macos: .*\)$/\1 # trailing comment/'
+cc_expect "a trailing comment on the outputs.macos line passes" 0 co_comment "all covered"
+cc_make co_comment2 "${cc_ids_ok}" m_before '^        id: changes$' '        # a comment line in the step'
+cc_expect "a comment line inside the changes step passes" 0 co_comment2 "all covered"
+cc_make co_lit1 "${cc_ids_ok}" m_sub 's/^      macos: .*$/      macos: "false"/'
+cc_expect "outputs.macos defined as the literal \"false\" is cannot-inspect" 2 co_lit1 "${cc_co}"
+cc_make co_lit2 "${cc_ids_ok}" m_sub 's/^      macos: .*$/      macos: false/'
+cc_expect "outputs.macos defined as a bare false is cannot-inspect" 2 co_lit2 "${cc_co}"
+cc_make co_ref "${cc_ids_ok}" m_sub 's/steps[.]changes[.]outputs/steps.other.outputs/'
+cc_expect "outputs.macos referring to another step id is cannot-inspect" 2 co_ref "${cc_co}"
+cc_make co_extra "${cc_ids_ok}" m_after '^      macos: ' '      other: x'
+cc_expect "an extra outputs key is cannot-inspect" 2 co_extra "${cc_co}"
+cc_make co_flow "${cc_ids_ok}" m_sub 's/^    outputs:$/    outputs: {macos: x}/'
+cc_expect "a flow-style outputs is cannot-inspect" 2 co_flow "${cc_co}"
+cc_make co_none "${cc_ids_ok}" m_del '^    outputs:$/,/^      macos:'
+cc_expect "a check job without outputs is cannot-inspect" 2 co_none "${cc_co}"
+cc_make cs_id "${cc_ids_ok}" m_sub 's/^        id: changes$/        id: other/'
+cc_expect "renaming the changes step id is cannot-inspect" 2 cs_id "${cc_one}"
+cc_make cs_idq "${cc_ids_ok}" m_sub 's/^        id: changes$/        id: "changes"/'
+cc_expect "a quoted changes step id is cannot-inspect" 2 cs_idq "${cc_one}"
+cc_make cs_dup "${cc_ids_ok}" m_after '^        id: changes$' '        id: changes'
+cc_expect "two id: changes lines in one step is cannot-inspect" 2 cs_dup "${cc_one}"
+cc_make cs_dup2 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      - id: changes
+        run: echo x'
+cc_expect "two steps with id: changes is cannot-inspect" 2 cs_dup2 "${cc_one}"
+cc_make cs_run "${cc_ids_ok}" m_sub 's|run: scripts/ci-changes.sh|run: true; scripts/ci-changes.sh|'
+cc_expect "rewriting the run of the changes step is cannot-inspect" 2 cs_run "${cc_cs}"
+cc_make cs_if "${cc_ids_ok}" m_after '^        id: changes$' '        if: false'
+cc_expect "adding an if to the changes step is cannot-inspect" 2 cs_if "${cc_cs}"
+cc_make cs_env "${cc_ids_ok}" m_after '^          BASE_REF: ' '          BASH_ENV: x'
+cc_expect "adding an env entry to the changes step is cannot-inspect" 2 cs_env "${cc_cs}"
+cc_make cs_block "${cc_ids_ok}" m_sub 's|^        run: scripts/ci-changes.sh.*$|        run: \|\
+          scripts/ci-changes.sh >> "${GITHUB_OUTPUT}"|'
+cc_expect "a block scalar run in the changes step is cannot-inspect" 2 cs_block "${cc_cs}"
+CC_JOBS="$(printf '%s\n' "${cc_jobs_default}" | awk '/^  check:/ { skip = 1; next } skip && /^  [A-Za-z0-9_-]+:/ { skip = 0 } !skip { print }')" cc_make nocheck "a b test-hooks-macos test-hooks-bash32"
+cc_expect "a workflow without the check job is cannot-inspect" 2 nocheck "${cc_one}"
 
 # ---- 検査不能（2）: run のブロックスカラーの中の浅いコメント行（YAML の構文エラー）----
 cc_mut shallow8 2 "a comment at the run key indent inside the run block is cannot-inspect" m_after '^ *[(][.]check[.]outputs' '        # c'
