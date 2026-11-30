@@ -68,6 +68,8 @@ m_append() { TXT="$1" awk '{ print } END { print ENVIRON["TXT"] }'; }
 # m_all_indent: 全行のインデントを 2 倍にする（ジョブのインデント幅が違う fixture）
 m_all_indent() { awk '{ match($0, /^ */); printf "%s%s\n", substr($0, 1, RLENGTH) substr($0, 1, RLENGTH), substr($0, RLENGTH + 1) }'; }
 
+# m_in <ジョブ ID> <正規表現> <置換する行>: 指定のジョブの中の最初の一致する行を置き換える
+m_in() { JOB="$1" RE="$2" TXT="$3" awk '/^  [A-Za-z0-9_-]+:/ { on = ($0 ~ ("^  " ENVIRON["JOB"] ":")) } on && !d && $0 ~ ENVIRON["RE"] { print ENVIRON["TXT"]; d = 1; next } { print }'; }
 IFS= read -r -d '' cc_jobs_default << 'EOF' || true
 name: CI
 on:
@@ -135,7 +137,8 @@ cc_mut() {
     fail "ci-needs: ${label}" "the mutation touched the check job (use cc_make and cc_expect for check-job mutations)"
     return 0
   fi
-  if [ "${want}" -eq 2 ]; then frag="${CC_FRAG:-cannot interpret}"; fi
+  # 2 を期待する変異の既定の断片は、ci-complete の正規形との不一致（変異は ci-complete に当たるものが大半）。それ以外の原因を狙う変異は CC_FRAG で必ず固定する。
+  if [ "${want}" -eq 2 ]; then frag="${CC_FRAG:-differs from the accepted form}"; fi
   cc_expect "${label}" "${want}" "${name}" "${frag}"
 }
 
@@ -302,15 +305,15 @@ jobs: #'
   a:
     runs-on: ubuntu-latest"
 cc_expect "a top-level single-quoted value closed on the next line is cannot-inspect" 2 v1 "unclosed quoted scalar"
-cc_mut lineq2 2 "a single-quoted value that does not close on its line is cannot-inspect" m_after '^  a:$' "    concurrency: 'g"
-cc_mut lineq3 2 "an unclosed flow sequence is cannot-inspect" m_after '^  a:$' '    needs: [x,'
-cc_mut lineq4 2 "an unclosed flow mapping is cannot-inspect" m_after '^  a:$' '    env: {A: b,'
-cc_mut lineq5 2 "text after a closed quoted value is cannot-inspect" m_after '^  a:$' '    concurrency: "g" x'
-cc_mut lineq6 2 "a quoted item in a flow value is cannot-inspect" m_after '^  a:$' '    needs: ["x"]'
-cc_mut lineq7 2 "an unclosed quoted list item is cannot-inspect" m_after '^  a:$' '    needs:
+CC_FRAG='unclosed quoted scalar' cc_mut lineq2 2 "a single-quoted value that does not close on its line is cannot-inspect" m_after '^  a:$' "    concurrency: 'g"
+CC_FRAG='unclosed or unsupported flow value' cc_mut lineq3 2 "an unclosed flow sequence is cannot-inspect" m_after '^  a:$' '    needs: [x,'
+CC_FRAG='unclosed or unsupported flow value' cc_mut lineq4 2 "an unclosed flow mapping is cannot-inspect" m_after '^  a:$' '    env: {A: b,'
+CC_FRAG='unsupported text after quoted scalar' cc_mut lineq5 2 "text after a closed quoted value is cannot-inspect" m_after '^  a:$' '    concurrency: "g" x'
+CC_FRAG='unclosed or unsupported flow value' cc_mut lineq6 2 "a quoted item in a flow value is cannot-inspect" m_after '^  a:$' '    needs: ["x"]'
+CC_FRAG='unclosed quoted scalar' cc_mut lineq7 2 "an unclosed quoted list item is cannot-inspect" m_after '^  a:$' '    needs:
       - "x'
-cc_mut lineq8 2 "an anchor before a value is cannot-inspect" m_after '^  a:$' '    concurrency: &x "g'
-cc_mut lineq9 2 "a malformed block scalar header is cannot-inspect" m_after '^  a:$' '    concurrency: |x'
+CC_FRAG='unsupported anchor or tag' cc_mut lineq8 2 "an anchor before a value is cannot-inspect" m_after '^  a:$' '    concurrency: &x "g'
+CC_FRAG='unsupported block scalar header' cc_mut lineq9 2 "a malformed block scalar header is cannot-inspect" m_after '^  a:$' '    concurrency: |x'
 # ジョブ ID・needs の項目の重複は大文字小文字を区別しない。
 CC_JOBS="${cc_jobs_default}
   lint:
@@ -358,11 +361,11 @@ cc_expect "quoted and flow values that close on their line pass" 0 closedok "all
 # 最上位の run-name（main の取り込みで ci.yml に入った。表示名だけでシェルにも判定にも関わらない）。
 cc_mut runname 0 "a top-level run-name passes" m_after '^name: CI$' 'run-name: ${{ github.event_name }}'
 cc_expect "a valid top-level run-name passes" 0 runname "all covered"
-cc_mut runnamecase 2 "a differently cased Run-Name key is cannot-inspect" m_after '^name: CI$' 'Run-Name: x'
+CC_FRAG='unsupported top-level key' cc_mut runnamecase 2 "a differently cased Run-Name key is cannot-inspect" m_after '^name: CI$' 'Run-Name: x'
 cc_expect "a Run-Name key is rejected by name" 2 runnamecase "unsupported top-level key"
-cc_mut runnameus 2 "a run_name key is cannot-inspect" m_after '^name: CI$' 'run_name: x'
+CC_FRAG='unsupported top-level key' cc_mut runnameus 2 "a run_name key is cannot-inspect" m_after '^name: CI$' 'run_name: x'
 cc_expect "a run_name key is rejected by name" 2 runnameus "unsupported top-level key"
-cc_mut runnamedup 2 "a duplicated run-name is cannot-inspect" m_after '^name: CI$' 'run-name: a
+CC_FRAG='duplicate top-level key' cc_mut runnamedup 2 "a duplicated run-name is cannot-inspect" m_after '^name: CI$' 'run-name: a
 run-name: b'
 cc_expect "a duplicated run-name is rejected by name" 2 runnamedup "duplicate top-level key"
 # 回帰: main の取り込みで消えた pr-title の許容の 1 行を jq に戻した形は正規形から外れる。
@@ -378,40 +381,42 @@ on:
 permissions:
   contents: read'
 cc_expect "a workflow without jobs is cannot-inspect" 2 nojobs "no jobs section"
-cc_expect "a missing file is cannot-inspect" 2 "${cc_dir}/does-not-exist.yml"
+cc_expect "a missing file is cannot-inspect" 2 "${cc_dir}/does-not-exist.yml" "workflow file is not readable"
 
 cc_mut noalways 2 "a missing job-level always() is cannot-inspect (was 1 before the canonical form)" m_del '^    if: always()$'
 cc_mut ifcond 2 "a job-level if that can be false is cannot-inspect" m_sub 's/^    if: always()$/    if: github.ref == "refs\/heads\/main"/'
 cc_mut ifexpr 2 "a job-level if written as \${{ always() }} is cannot-inspect (not canonical)" m_sub 's/^    if: always()$/    if: ${{ always() }}/'
 cc_mut flowneeds 2 "flow-form needs is cannot-inspect (was 0 before the canonical form)" m_sub 's/^    needs:$/    needs: [a, b, test-hooks-macos, test-hooks-bash32]/;/^      - [a-z0-9-]*$/d'
 cc_make badneeds "${cc_ids_ok}" m_sub 's/^    needs:$/    needs: ${{ fromJSON(x) }}/;/^      - [a-z0-9-]*$/d'
-cc_expect "an uninterpretable needs form is cannot-inspect" 2 badneeds "cannot interpret"
-cc_mut needsindent 2 "needs entries at different indents are cannot-inspect" m_sub 's/^      - b$/        - b/'
+cc_expect "an uninterpretable needs form is cannot-inspect" 2 badneeds "differs from the accepted form"
+CC_FRAG='bad needs entry' cc_mut needsindent 2 "needs entries at different indents are cannot-inspect" m_sub 's/^      - b$/        - b/'
 
 CC_JOBS="${cc_jobs_default}
   a:
     runs-on: ubuntu-latest" cc_make dupjob "${cc_ids_ok}"
-cc_expect "a duplicated job id is cannot-inspect" 2 dupjob "cannot interpret"
+cc_expect "a duplicated job id is cannot-inspect" 2 dupjob "duplicate job id"
 CC_JOBS="${cc_jobs_default}
   \"new-job\":
     runs-on: ubuntu-latest" cc_make quotedjob "${cc_ids_ok}"
-cc_expect "a quoted job id is cannot-inspect" 2 quotedjob "cannot interpret"
+cc_expect "a quoted job id is cannot-inspect" 2 quotedjob "unsupported job key line"
 CC_JOBS="${cc_jobs_default}
   new-job: &job
     runs-on: ubuntu-latest" cc_make anchorjob "${cc_ids_ok}"
-cc_expect "an anchored job definition is cannot-inspect" 2 anchorjob "cannot interpret"
+cc_expect "an anchored job definition is cannot-inspect" 2 anchorjob "unsupported anchor or tag"
 CC_JOBS="${cc_jobs_default}
   c:
     runs-on: ubuntu-latest
     <<: *job" cc_make badprop "${cc_ids_ok} c"
-cc_expect "an unsupported job property line is cannot-inspect" 2 badprop "cannot interpret"
-cc_make indent4 "${cc_ids_ok}" m_all_indent
-cc_expect "a 4-space job indent is cannot-inspect (was 0 before the canonical form)" 2 indent4 "cannot interpret"
+cc_expect "an unsupported job property line is cannot-inspect" 2 badprop "unsupported job property line"
+m_cc_indent() { awk '/^  [A-Za-z0-9_-]+:/ { on = ($0 ~ /^  ci-complete:/); print; next } on { match($0, /^ */); printf "%s%s\n", substr($0, 1, RLENGTH) substr($0, 1, RLENGTH), substr($0, RLENGTH + 1); next } { print }'; }
+cc_make indent4 "${cc_ids_ok}" m_cc_indent
+cc_expect "a ci-complete body with doubled indentation differs from the accepted form (a relative width change, not a uniform shift)" 2 indent4 "differs from the accepted form"
 cc_tab="$(printf '\t')"
-cc_make tabbed "${cc_ids_ok}" m_sub "s/^    runs-on: ubuntu-latest\$/    runs-on:${cc_tab}ubuntu-latest/"
-cc_expect "a tab inside a ci-complete line is cannot-inspect" 2 tabbed "cannot interpret"
+cc_make tabbed "${cc_ids_ok}" m_in ci-complete '^    runs-on:' "    runs-on:${cc_tab}ubuntu-latest"
+cc_expect "a tab inside a ci-complete line is cannot-inspect" 2 tabbed "tab in ci-complete"
 cc_make tabtrail "${cc_ids_ok}" m_sub "s/^    if: always()\$/&${cc_tab}/"
-cc_expect "a trailing tab in ci-complete is cannot-inspect (not normalized away)" 2 tabtrail "cannot interpret"
+cc_expect "a trailing tab in ci-complete is cannot-inspect (not normalized away)" 2 tabtrail "tab in ci-complete"
+CC_FRAG="tab in ci-complete" cc_mut tabrun 2 "a TAB inside a comment line within the ci-complete run block is cannot-inspect" m_after '^ *[(][.]check[.]outputs' "          # a${cc_tab}b"
 
 # ---- 検査不能（2）: ワークフローの最上位 ----
 cc_make topdefaults "${cc_ids_ok}" m_before '^jobs:$' 'defaults:
@@ -491,7 +496,7 @@ cc_mut jobstrategy 2 "a job-level strategy is cannot-inspect" m_after '^    time
       matrix:
         x: [1]'
 cc_mut jobperm 2 "a changed permissions is cannot-inspect" m_sub 's/^    permissions: {}$/    permissions: write-all/'
-cc_mut anchor 2 "a YAML anchor in ci-complete is cannot-inspect" m_sub 's/^    permissions: {}$/    permissions: \&p {}/'
+CC_FRAG='unsupported anchor or tag' cc_mut anchor 2 "a YAML anchor in ci-complete is cannot-inspect" m_sub 's/^    permissions: {}$/    permissions: \&p {}/'
 cc_mut quotedkey 2 "a quoted key in ci-complete is cannot-inspect" m_sub 's/^    if: always()$/    "if": always()/'
 cc_mut runfolded 2 "a folded run (>) is cannot-inspect" m_sub 's/^        run: |$/        run: >/'
 cc_mut runflow 2 "an inline run is cannot-inspect" m_sub "s/^        run: |\$/        run: echo ok/"
@@ -723,17 +728,17 @@ cc_up() { printf '%s' "$1" | tr '[:lower:]' '[:upper:]'; }
 cc_stl() { # <ID> <キー> <値> <通常の形の断片>: 非 check ジョブ a の step にキーを足す 6 つの形
   local id="$1" k="$2" v="$3" frag="$4" ku
   ku="$(cc_up "${k}")"
-  cc_mut "${id}_p" 2 "a step-level ${k} in another job is cannot-inspect" m_after '^      - run: echo a$' "        ${k}: ${v}"
+  CC_FRAG="${frag}" cc_mut "${id}_p" 2 "a step-level ${k} in another job is cannot-inspect" m_after '^      - run: echo a$' "        ${k}: ${v}"
   cc_expect "the fragment for a plain step-level ${k}" 2 "${id}_p" "${frag}"
-  cc_mut "${id}_u" 2 "an upper-case ${ku} step key in another job is cannot-inspect" m_after '^      - run: echo a$' "        ${ku}: ${v}"
+  CC_FRAG="${frag}" cc_mut "${id}_u" 2 "an upper-case ${ku} step key in another job is cannot-inspect" m_after '^      - run: echo a$' "        ${ku}: ${v}"
   cc_expect "the fragment for an upper-case step-level ${ku}" 2 "${id}_u" "${frag}"
-  cc_mut "${id}_q" 2 "a double-quoted \"${k}\" step key is cannot-inspect" m_after '^      - run: echo a$' "        \"${k}\": ${v}"
+  CC_FRAG="${cc_sti}" cc_mut "${id}_q" 2 "a double-quoted \"${k}\" step key is cannot-inspect" m_after '^      - run: echo a$' "        \"${k}\": ${v}"
   cc_expect "the fragment for a quoted step-level ${k}" 2 "${id}_q" "${cc_sti}"
-  cc_mut "${id}_f" 2 "a flow-style step with ${k} is cannot-inspect" m_after '^      - run: echo a$' "      - {name: x, ${k}: ${v}}"
+  CC_FRAG="${cc_sti}" cc_mut "${id}_f" 2 "a flow-style step with ${k} is cannot-inspect" m_after '^      - run: echo a$' "      - {name: x, ${k}: ${v}}"
   cc_expect "the fragment for a flow-style step-level ${k}" 2 "${id}_f" "${cc_sti}"
-  cc_mut "${id}_a" 2 "an anchored key ${k} in a step is cannot-inspect" m_after '^      - run: echo a$' "      - &x ${k}: ${v}"
+  CC_FRAG="${cc_sti}" cc_mut "${id}_a" 2 "an anchored key ${k} in a step is cannot-inspect" m_after '^      - run: echo a$' "      - &x ${k}: ${v}"
   cc_expect "the fragment for an anchored step-level ${k}" 2 "${id}_a" "${cc_sti}"
-  cc_mut "${id}_i" 2 "a step-level ${k} as the first key of an item is cannot-inspect" m_after '^      - run: echo a$' "      - ${k}: ${v}"
+  CC_FRAG="${frag}" cc_mut "${id}_i" 2 "a step-level ${k} as the first key of an item is cannot-inspect" m_after '^      - run: echo a$' "      - ${k}: ${v}"
   cc_expect "the fragment for an item-leading step-level ${k}" 2 "${id}_i" "${frag}"
   # check ジョブの step（`id: changes` の step とは別の step を足す）でも同じ
   cc_make "${id}_c" "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' "      - ${k}: ${v}"
@@ -746,9 +751,8 @@ cc_stl st_df defaults '{}' "${cc_stk} defaults"
 cc_stl st_wd working-directory 'x/' "${cc_stk} working-directory"
 cc_stl st_if if "always()" "step-level if"
 # ジョブ単位のキー名の許可リスト（job_ok。今の ci.yml の ci-complete 以外のジョブが使う 8 つ。outputs は check のジョブだけ）と、runs-on・permissions の値の照合。
-m_in() { JOB="$1" RE="$2" TXT="$3" awk '/^  [A-Za-z0-9_-]+:/ { on = ($0 ~ ("^  " ENVIRON["JOB"] ":")) } on && !d && $0 ~ ENVIRON["RE"] { print ENVIRON["TXT"]; d = 1; next } { print }'; }
 cc_jk() { # <ID> <ケース名> <ジョブ a に足す行（改行可）>
-  cc_mut "$1" 2 "$2" m_after '^  a:$' "$3"
+  CC_FRAG="unsupported job key" cc_mut "$1" 2 "$2" m_after '^  a:$' "$3"
   cc_expect "the fragment for: $2" 2 "$1" "unsupported job key"
 }
 cc_jk jk_1 "a job-level services is cannot-inspect" "    services:
@@ -847,30 +851,30 @@ cc_expect "a new job on ubuntu-latest passes" 0 rn_e "all covered"
 cc_make rn_f "${cc_ids_ok}" m_in check '^    runs-on:' '    runs-on: ubuntu-latest test-hooks|ubuntu-latest'
 cc_expect "a runs-on value with spaces that spans two allowlist entries is cannot-inspect" 2 rn_f "unsupported runs-on"
 # 他のファイルへ処理を移す uses（2）。`名前@sha` の 3 組の完全一致は通る。
-cc_mut us_l 2 "a local action uses in another job is cannot-inspect" m_after '^      - run: echo a$' '      - uses: ./.github/actions/x'
+CC_FRAG='unsupported step uses' cc_mut us_l 2 "a local action uses in another job is cannot-inspect" m_after '^      - run: echo a$' '      - uses: ./.github/actions/x'
 cc_expect "the fragment for a local action uses" 2 us_l "unsupported step uses"
-cc_mut us_d 2 "a docker uses in another job is cannot-inspect" m_after '^      - run: echo a$' '      - uses: docker://alpine:3'
+CC_FRAG='unsupported step uses' cc_mut us_d 2 "a docker uses in another job is cannot-inspect" m_after '^      - run: echo a$' '      - uses: docker://alpine:3'
 cc_expect "the fragment for a docker uses" 2 us_d "unsupported step uses"
-cc_mut us_q 2 "a quoted uses value is cannot-inspect" m_after '^      - run: echo a$' '      - uses: "actions/checkout@v7"'
+CC_FRAG='unsupported step uses' cc_mut us_q 2 "a quoted uses value is cannot-inspect" m_after '^      - run: echo a$' '      - uses: "actions/checkout@v7"'
 cc_expect "the fragment for a quoted uses" 2 us_q "unsupported step uses"
-cc_mut us_e1 2 "a job-level quoted uses key is cannot-inspect" m_after '^  a:$' '    "uses": ./x.yml'
+CC_FRAG='job-level uses' cc_mut us_e1 2 "a job-level quoted uses key is cannot-inspect" m_after '^  a:$' '    "uses": ./x.yml'
 cc_expect "the fragment for a quoted job-level uses" 2 us_e1 "job-level uses"
-cc_mut us_e2 2 "a job-level upper-case USES key is cannot-inspect" m_after '^  a:$' '    USES: ./x.yml'
+CC_FRAG='job-level uses' cc_mut us_e2 2 "a job-level upper-case USES key is cannot-inspect" m_after '^  a:$' '    USES: ./x.yml'
 cc_expect "the fragment for an upper-case job-level USES" 2 us_e2 "job-level uses"
-cc_mut us_e3 2 "an empty step uses is cannot-inspect" m_after '^      - run: echo a$' '      - uses:'
+CC_FRAG='unsupported step uses' cc_mut us_e3 2 "an empty step uses is cannot-inspect" m_after '^      - run: echo a$' '      - uses:'
 cc_expect "the fragment for an empty step uses" 2 us_e3 "unsupported step uses"
-cc_mut us_e4 2 "a step uses whose value is on the next line is cannot-inspect" m_after '^      - run: echo a$' '      - uses:
+CC_FRAG='unsupported step uses' cc_mut us_e4 2 "a step uses whose value is on the next line is cannot-inspect" m_after '^      - run: echo a$' '      - uses:
           actions/checkout@v7'
 cc_expect "the fragment for a step uses on the next line" 2 us_e4 "unsupported step uses"
-cc_mut us_e5 2 "a step uses with an expression is cannot-inspect" m_after '^      - run: echo a$' '      - uses: ${{ matrix.action }}'
+CC_FRAG='unsupported step uses' cc_mut us_e5 2 "a step uses with an expression is cannot-inspect" m_after '^      - run: echo a$' '      - uses: ${{ matrix.action }}'
 cc_expect "the fragment for an expression step uses" 2 us_e5 "unsupported step uses"
-cc_mut us_e6 2 "an external uses with a quote in the trailing comment is cannot-inspect (safe-side false positive)" m_after '^      - run: echo a$' "      - uses: actions/checkout@v7 # it's"
+CC_FRAG='unsupported step uses' cc_mut us_e6 2 "an external uses with a quote in the trailing comment is cannot-inspect (safe-side false positive)" m_after '^      - run: echo a$' "      - uses: actions/checkout@v7 # it's"
 cc_expect "the fragment for a quoted trailing comment on uses" 2 us_e6 "unsupported step uses"
 # uses の許可リスト（uses_ok の `名前@sha` の 3 組の完全一致）。path 付きの action・タグ・ブランチ・短い sha・大文字の sha・別の sha・許可リストに無い名前は 2。
 cc_sha="3d3c42e5aac5ba805825da76410c181273ba90b1"
 cc_sha2="55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
 cc_ul() { # <ID> <ケース名> <uses の値>
-  cc_mut "$1" 2 "$2" m_after '^      - run: echo a$' "      - uses: $3"
+  CC_FRAG="unsupported step uses" cc_mut "$1" 2 "$2" m_after '^      - run: echo a$' "      - uses: $3"
   cc_expect "the fragment for: $2" 2 "$1" "unsupported step uses"
 }
 cc_ul ul_1 "a uses pointing at a composite action with a path in some repository is cannot-inspect" "owner/repo/.github/actions/x@${cc_sha}"
@@ -884,7 +888,7 @@ cc_ul ul_8 "a uses with a 41-digit sha is cannot-inspect" "actions/checkout@${cc
 cc_ul ul_10 "an accepted action name with another 40-digit sha is cannot-inspect" "actions/checkout@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 cc_ul ul_11 "an accepted cache name with the sha of the checkout is cannot-inspect" "actions/cache/restore@${cc_sha}"
 cc_ul ul_12 "the checkout name with the sha of the cache is cannot-inspect" "actions/checkout@${cc_sha2}"
-cc_mut ul_9 2 "two uses keys in one step are cannot-inspect" m_after '^      - run: echo a$' "      - uses: actions/checkout@${cc_sha}
+CC_FRAG='unsupported step uses' cc_mut ul_9 2 "two uses keys in one step are cannot-inspect" m_after '^      - run: echo a$' "      - uses: actions/checkout@${cc_sha}
         uses: actions/checkout@${cc_sha}"
 cc_expect "the fragment for two uses keys" 2 ul_9 "unsupported step uses"
 # with: の（action 名:入力キー）の許可リスト（with_ok。今の ci.yml にある組）。値は照合しない。
@@ -963,9 +967,9 @@ cc_wi wi_x16 "an input less indented than the first input of a with is cannot-in
           fetch-depth: 1
 ${cc_odd}        persist-credentials: false"
 # step のキー名は env・id・if・name・run・uses・with の 7 つだけ（step_ok）。それ以外は 2。
-cc_mut sk_1 2 "an unknown step key foo is cannot-inspect" m_after '^      - run: echo a$' '        foo: x'
+CC_FRAG='unsupported step key' cc_mut sk_1 2 "an unknown step key foo is cannot-inspect" m_after '^      - run: echo a$' '        foo: x'
 cc_expect "the fragment for an unknown step key" 2 sk_1 "unsupported step key"
-cc_mut sk_2 2 "a step-level timeout-minutes is cannot-inspect" m_after '^      - run: echo a$' '        timeout-minutes: 5'
+CC_FRAG='unsupported step key' cc_mut sk_2 2 "a step-level timeout-minutes is cannot-inspect" m_after '^      - run: echo a$' '        timeout-minutes: 5'
 cc_expect "the fragment for a step-level timeout-minutes" 2 sk_2 "unsupported step key"
 cc_make sk_3 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      - name: t
         timeout-minutes: 5
@@ -999,11 +1003,11 @@ cc_make wi_c "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' "     
         with:
           ref: x"
 cc_expect "a checkout with a ref input in the check job is cannot-inspect" 2 wi_c "not in the accepted list"
-cc_mut us_u 2 "a differently cased Uses key with a local action is cannot-inspect" m_after '^      - run: echo a$' '      - Uses: ./x'
+CC_FRAG='unsupported step uses' cc_mut us_u 2 "a differently cased Uses key with a local action is cannot-inspect" m_after '^      - run: echo a$' '      - Uses: ./x'
 cc_expect "the fragment for a Uses key" 2 us_u "unsupported step uses"
-cc_mut us_dd 2 "a parent-directory uses is cannot-inspect" m_after '^      - run: echo a$' '      - uses: ../x@v1'
+CC_FRAG='unsupported step uses' cc_mut us_dd 2 "a parent-directory uses is cannot-inspect" m_after '^      - run: echo a$' '      - uses: ../x@v1'
 cc_expect "the fragment for a parent-directory uses" 2 us_dd "unsupported step uses"
-cc_mut us_j 2 "a job-level uses (reusable workflow) is cannot-inspect" m_after '^  a:$' '    uses: ./.github/workflows/x.yml'
+CC_FRAG='job-level uses' cc_mut us_j 2 "a job-level uses (reusable workflow) is cannot-inspect" m_after '^  a:$' '    uses: ./.github/workflows/x.yml'
 cc_expect "the fragment for a job-level uses" 2 us_j "job-level uses"
 cc_make us_c "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      - uses: ./x'
 cc_expect "a local action uses in the check job is cannot-inspect" 2 us_c "unsupported step uses"
@@ -1012,9 +1016,9 @@ cc_expect "an external action uses with a trailing comment passes" 0 us_ok "all 
 cc_make us_ok2 "${cc_ids_ok}" m_after '^      - run: echo a$' '      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9'
 cc_expect "an external action with a path passes" 0 us_ok2 "all covered"
 # steps の中のタブ（check のジョブと同じく 2）。
-cc_mut tb_1 2 "a tab after the dash of a step in another job is cannot-inspect" m_after '^      - run: echo a$' "      -${cc_tab}name: x"
+CC_FRAG='tab in steps' cc_mut tb_1 2 "a tab after the dash of a step in another job is cannot-inspect" m_after '^      - run: echo a$' "      -${cc_tab}name: x"
 cc_expect "the fragment for a tab after the dash" 2 tb_1 "tab in steps"
-cc_mut tb_2 2 "a tab after the colon of a step key is cannot-inspect" m_after '^      - run: echo a$' "        name:${cc_tab}x"
+CC_FRAG='tab in steps' cc_mut tb_2 2 "a tab after the colon of a step key is cannot-inspect" m_after '^      - run: echo a$' "        name:${cc_tab}x"
 cc_expect "the fragment for a tab after the colon" 2 tb_2 "tab in steps"
 # ステップ単位の env: のキー名は許可リスト（script の env_ok）で照合し、値は照合しない。
 cc_ev() { # <ID> <ケース名> <期待> <断片> <step の env の本文（12 空白のインデントの行。改行可）>
@@ -1031,12 +1035,12 @@ cc_ev ev_ok2 "an empty step env passes" 0 "all covered" '          # only a comm
 cc_make ev_end "${cc_ids_ok}" m_after '^      - run: echo a$' '      - name: e
         env:'
 cc_expect "an empty step env at the end of a job does not leak into the next job" 0 ev_end "all covered"
-cc_mut ev_y2 2 "an env with a fromJSON expression is cannot-inspect" m_after '^      - run: echo a$' '      - env: ${{ fromJSON(needs.x.outputs.y) }}'
+CC_FRAG='unsupported step env' cc_mut ev_y2 2 "an env with a fromJSON expression is cannot-inspect" m_after '^      - run: echo a$' '      - env: ${{ fromJSON(needs.x.outputs.y) }}'
 cc_expect "the fragment for a fromJSON step env" 2 ev_y2 "unsupported step env"
-cc_mut ev_y3 2 "an env with a literal block scalar is cannot-inspect" m_after '^      - run: echo a$' '      - env: |
+CC_FRAG='unsupported step env' cc_mut ev_y3 2 "an env with a literal block scalar is cannot-inspect" m_after '^      - run: echo a$' '      - env: |
           A: b'
 cc_expect "the fragment for a literal block env" 2 ev_y3 "unsupported step env"
-cc_mut ev_y4 2 "an env with a folded block scalar is cannot-inspect" m_after '^      - run: echo a$' '      - env: >
+CC_FRAG='unsupported step env' cc_mut ev_y4 2 "an env with a folded block scalar is cannot-inspect" m_after '^      - run: echo a$' '      - env: >
           A: b'
 cc_expect "the fragment for a folded block env" 2 ev_y4 "unsupported step env"
 cc_ev ev_y5 "RESULTS is not in the accepted env names" 2 "not in the accepted list" '          RESULTS: x'
@@ -1057,14 +1061,14 @@ cc_ev ev_x10 "an entry at a different indentation in a step env is cannot-inspec
 ${cc_odd}          EVENT_NAME: b"
 cc_ev ev_x11 "an alias-like key in a step env is cannot-inspect" 2 "unsupported step env" '          *x : y'
 cc_ev ev_x12 "an accepted name with a leading-digit-like bad name is cannot-inspect" 2 "unsupported step env" '          1BASE: x'
-cc_mut ev_f 2 "a flow-style step env is cannot-inspect" m_after '^      - run: echo a$' '      - env: {BASH_ENV: x}'
+CC_FRAG='unsupported step env' cc_mut ev_f 2 "a flow-style step env is cannot-inspect" m_after '^      - run: echo a$' '      - env: {BASH_ENV: x}'
 cc_expect "the fragment for a flow-style step env" 2 ev_f "unsupported step env"
-cc_mut ev_an 2 "an anchored step env is cannot-inspect" m_after '^      - run: echo a$' '      - env: &e
+CC_FRAG='unsupported anchor or tag' cc_mut ev_an 2 "an anchored step env is cannot-inspect" m_after '^      - run: echo a$' '      - env: &e
           A: b'
 cc_expect "the fragment for an anchored step env" 2 ev_an "unsupported anchor or tag"
-cc_mut ev_al 2 "an alias step env is cannot-inspect" m_after '^      - run: echo a$' '      - env: *e'
+CC_FRAG='unsupported step env' cc_mut ev_al 2 "an alias step env is cannot-inspect" m_after '^      - run: echo a$' '      - env: *e'
 cc_expect "the fragment for an alias step env" 2 ev_al "unsupported step env"
-cc_mut ev_up 2 "a differently cased Env key with a bad name is cannot-inspect" m_after '^      - run: echo a$' '      - Env:
+CC_FRAG='step env name is not in the accepted list' cc_mut ev_up 2 "a differently cased Env key with a bad name is cannot-inspect" m_after '^      - run: echo a$' '      - Env:
           BASH_ENV: x'
 cc_expect "the fragment for an Env key" 2 ev_up "not in the accepted list"
 cc_make ev_c "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      - name: e
@@ -1099,11 +1103,11 @@ cc_mut jd_cc 2 "a job-level defaults in ci-complete is cannot-inspect" m_after '
       run:
         shell: bash'
 cc_expect "a job-level defaults in ci-complete differs from the accepted form" 2 jd_cc "differs from the accepted form"
-cc_mut jd_top 2 "a top-level defaults is cannot-inspect" m_after '^name: CI$' 'defaults:
+CC_FRAG='unsupported top-level key' cc_mut jd_top 2 "a top-level defaults is cannot-inspect" m_after '^name: CI$' 'defaults:
   run:
     shell: bash'
 cc_expect "a top-level defaults is an unsupported top-level key" 2 jd_top "unsupported top-level key"
-cc_mut jd_topq 2 "a top-level defaults with a working-directory is cannot-inspect" m_after '^name: CI$' 'defaults:
+CC_FRAG='unsupported top-level key' cc_mut jd_topq 2 "a top-level defaults with a working-directory is cannot-inspect" m_after '^name: CI$' 'defaults:
   run:
     working-directory: /tmp'
 cc_expect "a top-level defaults with a working-directory is an unsupported top-level key" 2 jd_topq "unsupported top-level key"
@@ -1114,15 +1118,15 @@ for k in "continue-on-error: true" "shell: bash" "if: always()" "defaults: {}"; 
   cc_expect "adding ${k%%:*} to the ci-complete step differs from the accepted form" 2 "${kid}" "differs from the accepted form"
 done
 # steps のキー自体を隠す形（steps ごと走査から外れるため 2）。
-cc_mut hs_q 2 "a quoted steps key in another job is cannot-inspect" m_first '^    steps:$' '    "steps":'
+CC_FRAG='unsupported steps form' cc_mut hs_q 2 "a quoted steps key in another job is cannot-inspect" m_first '^    steps:$' '    "steps":'
 cc_expect "the fragment for a quoted steps key" 2 hs_q "unsupported steps form"
-cc_mut hs_u 2 "a differently cased Steps key in another job is cannot-inspect" m_first '^    steps:$' '    Steps:'
+CC_FRAG='unsupported steps form' cc_mut hs_u 2 "a differently cased Steps key in another job is cannot-inspect" m_first '^    steps:$' '    Steps:'
 cc_expect "the fragment for a Steps key" 2 hs_u "unsupported steps form"
-cc_mut hs_f 2 "a flow-style steps in another job is cannot-inspect" m_first '^    steps:$' '    steps: [{shell: bash, run: x}]'
+CC_FRAG='unsupported steps form' cc_mut hs_f 2 "a flow-style steps in another job is cannot-inspect" m_first '^    steps:$' '    steps: [{shell: bash, run: x}]'
 cc_expect "the fragment for a flow-style steps" 2 hs_f "unsupported steps form"
-cc_mut hs_al 2 "an alias steps in another job is cannot-inspect" m_first '^    steps:$' '    steps: *x'
+CC_FRAG='unsupported steps form' cc_mut hs_al 2 "an alias steps in another job is cannot-inspect" m_first '^    steps:$' '    steps: *x'
 cc_expect "the fragment for an alias steps" 2 hs_al "unsupported steps form"
-cc_mut hs_sp 2 "a steps key with a space before the colon is cannot-inspect" m_first '^    steps:$' '    steps :'
+CC_FRAG='unsupported steps form' cc_mut hs_sp 2 "a steps key with a space before the colon is cannot-inspect" m_first '^    steps:$' '    steps :'
 cc_expect "the fragment for a spaced steps key" 2 hs_sp "unsupported steps form"
 # ci-complete より後ろ（ファイルの最後）のジョブの最後の step の if も数える。
 cc_make if_end "${cc_ids_ok} z" m_append '  z:
@@ -1208,9 +1212,9 @@ cc_bt if_x15 "a differently cased If key is cannot-inspect" 2 "not in the accept
         run: echo s"
 
 # ---- 検査不能（2）: run のブロックスカラーの中の浅いコメント行（YAML の構文エラー）----
-cc_mut shallow8 2 "a comment at the run key indent inside the run block is cannot-inspect" m_after '^ *[(][.]check[.]outputs' '        # c'
-cc_mut shallow2 2 "a 2-space comment inside the run block is cannot-inspect" m_after '^ *[(][.]check[.]outputs' '  # c'
-cc_mut shallow0 2 "a column-0 comment inside the run block is cannot-inspect" m_after '^ *[(][.]check[.]outputs' '# c'
+CC_FRAG='comment line inside the run block scalar' cc_mut shallow8 2 "a comment at the run key indent inside the run block is cannot-inspect" m_after '^ *[(][.]check[.]outputs' '        # c'
+CC_FRAG='comment line inside the run block scalar' cc_mut shallow2 2 "a 2-space comment inside the run block is cannot-inspect" m_after '^ *[(][.]check[.]outputs' '  # c'
+CC_FRAG='comment line inside the run block scalar' cc_mut shallow0 2 "a column-0 comment inside the run block is cannot-inspect" m_after '^ *[(][.]check[.]outputs' '# c'
 cc_make shallowend "${cc_ids_ok}" m_append '        # after the run'
 cc_expect "a shallow comment after the run block ends passes" 0 shallowend "all covered"
 cc_make shallowend2 "${cc_ids_ok}" m_append '  # after the job'
@@ -1225,7 +1229,7 @@ CC_JOBS="${cc_jobs_default}
 cc_expect "a job id line with a tab after the indent is cannot-inspect (not a job)" 2 jobtab "unsupported job key line"
 CC_JOBS="${cc_jobs_default}"$'\n'" x: 1" cc_make shallowjob "${cc_ids_ok}"
 cc_expect "a line indented less than the job ids is cannot-inspect" 2 shallowjob "unsupported job key line"
-cc_mut quotedneeds 2 "a quoted needs entry is cannot-inspect (not a violation)" m_sub 's/^      - a$/      - "a"/'
+CC_FRAG='bad needs entry' cc_mut quotedneeds 2 "a quoted needs entry is cannot-inspect (not a violation)" m_sub 's/^      - a$/      - "a"/'
 cc_expect "a quoted needs entry names the cause" 2 quotedneeds "bad needs entry"
 cc_mut quotedcomment 2 "a quoted line with a trailing comment is not normalized" m_sub "s/^    if: always()\$/    if: always() # it's/"
 
