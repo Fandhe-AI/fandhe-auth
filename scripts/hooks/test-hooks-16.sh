@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # scripts/hooks/ のフックスクリプト自体の回帰テストの part 16（TASK-6 10/10・#57）。check-ci-complete.sh を使い捨ての workflow で実際に流す。
-# 入口は test-hooks.sh（`make test-hooks`・CI の test-hooks ジョブ）。bash・awk・sort・comm・uniq・grep・cut・head・tr・wc・iconv・mktemp が要る（script 本体が使う道具。試験の準備は sed・cp・ln・chmod・mkdir・printf 等も使う。bash 3.2 互換）。
+# 入口は test-hooks.sh（`make test-hooks`・CI の test-hooks ジョブ）。bash・awk・sort・comm・uniq・grep・cut・head・tr・wc・od・dirname・basename が要る（script 本体が使う道具。試験の準備は sed・cp・ln・chmod・mkdir・printf 等も使う。bash 3.2 互換）。
 # 陽性（合格）・陰性（漏れ・余り・許容の不一致＝1）・検査不能（2）の期待を固定する。期待は緩めない（AUDB-6）。
 #
 # 構造: check-ci-complete.sh は ci-complete のジョブ全体を正規形（canon）と照合し、一致しないものは 2 にする（許可リスト方式）。
@@ -1345,7 +1345,7 @@ fi
 # ---- 必要なコマンドが無いときは 2（Bugbot 低: 違反の 1 にしない）----
 tools_dir="${cc_dir}/bin"
 mkdir -p "${tools_dir}"
-cc_tools="bash dirname basename cat awk sort comm uniq grep cut head tr wc iconv mktemp rm"
+cc_tools="bash dirname basename cat awk sort comm uniq grep cut head tr wc od rm"
 for tool in ${cc_tools}; do
   tool_path="$(command -v "${tool}" 2> /dev/null || true)"
   if [ -n "${tool_path}" ]; then ln -sf "${tool_path}" "${tools_dir}/${tool}"; fi
@@ -1365,7 +1365,8 @@ if [ "${res%%:*}" = "0" ]; then
 else
   fail "ci-needs: with a minimal PATH of the needed tools the check passes (baseline)" "${res}"
 fi
-for missing in awk sort comm uniq grep cut head tr wc iconv mktemp; do
+# dirname は lib.sh を読む前の DIR の計算で使うため（require_cmd の前）、無いときは 2 にならず（終了コード 1・command not found）、ここの対象に入れない
+for missing in awk sort comm uniq grep cut head tr wc od basename; do
   res="$(cc_notool "${missing}")"
   if [ "${res%%:*}" = "2" ] && [[ "${res}" == *"required command not found"* ]]; then
     pass "ci-needs: a missing ${missing} is cannot-inspect (2), not a violation"
@@ -1501,7 +1502,7 @@ cc_ptbytes ps 2 "${cc_ctl}" '# a\342\200\251b\n'
 cc_ptbytes valid-utf8 0 "all covered" '# \346\227\245\346\234\254\350\252\236\n'
 cc_ccbytes valid-utf8 0 "all covered" '# \346\227\245\346\234\254\350\252\236\n'
 # 作業ツリーの変換（.gitattributes の working-tree-encoding=ISO-8859-1 等）で、UTF-8 の NEL が単独の 0x85 になる形。上の NEL のバイト列の走査に当たらず、
-# 不正な UTF-8 として 2 になる（コメント行の中に置いた 0x85。この規則が無いと 0 になる）。ほかの不正な形（単独の継続バイト・末尾で切れた先行バイト・0xFF・overlong・サロゲート）も 2
+# 不正な UTF-8 として 2 になる（コメント行の中に置いた 0x85。この規則が無いと 0 になる）。ほかの不正な形（単独の継続バイト・末尾で切れた先行バイト・0xFF・overlong・サロゲート・範囲超え）も 2
 cc_ptbytes lone-0x85 2 "${cc_u8}" '# a\205b\n'
 cc_ccbytes lone-0x85 2 "${cc_u8}" '# a\205b\n'
 cc_ptbytes lone-0x85-hides-line 2 "${cc_u8}" '# a\205  continue-on-error: true\n'
@@ -1514,6 +1515,32 @@ cc_ptbytes overlong 2 "${cc_u8}" '# a\300\200b\n'
 cc_ccbytes overlong 2 "${cc_u8}" '# a\300\200b\n'
 cc_ptbytes surrogate 2 "${cc_u8}" '# a\355\240\200b\n'
 cc_ccbytes surrogate 2 "${cc_u8}" '# a\355\240\200b\n'
+cc_ptbytes surrogate-bf 2 "${cc_u8}" '# a\355\277\277b\n'
+cc_ccbytes surrogate-bf 2 "${cc_u8}" '# a\355\277\277b\n'
+cc_ptbytes overlong-c1 2 "${cc_u8}" '# a\301\277b\n'
+cc_ccbytes overlong-c1 2 "${cc_u8}" '# a\301\277b\n'
+cc_ptbytes overlong-3byte 2 "${cc_u8}" '# a\340\237\277b\n'
+cc_ccbytes overlong-3byte 2 "${cc_u8}" '# a\340\237\277b\n'
+cc_ptbytes overlong-4byte 2 "${cc_u8}" '# a\360\217\277\277b\n'
+cc_ccbytes overlong-4byte 2 "${cc_u8}" '# a\360\217\277\277b\n'
+cc_ptbytes above-10ffff 2 "${cc_u8}" '# a\364\220\200\200b\n'
+cc_ccbytes above-10ffff 2 "${cc_u8}" '# a\364\220\200\200b\n'
+cc_ptbytes lead-f5 2 "${cc_u8}" '# a\365\200\200\200b\n'
+cc_ccbytes lead-f5 2 "${cc_u8}" '# a\365\200\200\200b\n'
+cc_ptbytes truncated-3byte-at-eof 2 "${cc_u8}" '# a\346\227'
+cc_ccbytes truncated-3byte-at-eof 2 "${cc_u8}" '# a\346\227'
+cc_ptbytes truncated-4byte-at-eof 2 "${cc_u8}" '# a\360\237\230'
+cc_ccbytes truncated-4byte-at-eof 2 "${cc_u8}" '# a\360\237\230'
+cc_ptbytes truncated-lead-then-ascii 2 "${cc_u8}" '# a\346\227b\n'
+cc_ccbytes truncated-lead-then-ascii 2 "${cc_u8}" '# a\346\227b\n'
+cc_ptbytes lone-continuation 2 "${cc_u8}" '# a\200b\n'
+cc_ccbytes lone-continuation 2 "${cc_u8}" '# a\200b\n'
+# 有効な境界（U+0080・U+07FF・U+0800・U+D7FF・U+E000・U+FFFF・U+10000・U+10FFFF）は 0
+cc_ptbytes valid-bounds 0 "all covered" '# \302\200 \337\277 \340\240\200 \355\237\277 \356\200\200 \357\277\277 \360\220\200\200 \364\217\277\277\n'
+cc_ccbytes valid-bounds 0 "all covered" '# \302\200 \337\277 \340\240\200 \355\237\277 \356\200\200 \357\277\277 \360\220\200\200 \364\217\277\277\n'
+# 末尾（LF なし）で終わる多バイト文字は 0
+cc_ptbytes valid-multibyte-at-eof 0 "all covered" '# \346\227\245'
+cc_ccbytes valid-multibyte-at-eof 0 "all covered" '# \346\227\245'
 
 # 行末の無い pr-title.yml（最後の行の LF が無い）の今の挙動: 0（awk は最後の行も 1 行として読み、正規化の後の比較で差が出ない）
 d="${cc_dir}/pt-no-eol"
@@ -1522,17 +1549,26 @@ cp "${cc_dir}/ok.yml" "${d}/ci.yml"
 printf '%s' "$(cat "${cc_dir}/pr-title.yml")" > "${d}/pr-title.yml"
 cc_expect "pr-title.yml: a pr-title.yml without a final newline passes (current behavior)" 0 "${d}/ci.yml" "all covered"
 
-# iconv が不正な UTF-8 を拒否しない（常に 0 を返す）なら、検査として使えないため 2（陰性対照）
-d="${cc_dir}/fake-iconv"
-mkdir -p "${d}/bin"
-printf '#!/bin/sh\ncat > /dev/null\nexit 0\n' > "${d}/bin/iconv"
-chmod +x "${d}/bin/iconv"
-rc=0
-out="$(PATH="${d}/bin:${PATH}" "${HOOK_BASH}" "${cc}" "${cc_dir}/ok.yml" 2>&1 < /dev/null)" || rc=$?
-if [ "${rc}" -eq 2 ] && [[ "${out}" == *"iconv does not reject invalid UTF-8"* ]]; then
-  pass "ci-needs: an iconv that accepts invalid UTF-8 is cannot-inspect (2)"
-else
-  fail "ci-needs: an iconv that accepts invalid UTF-8 is cannot-inspect (2)" "rc=${rc}: ${out}"
-fi
+# od の失敗は 2（pipefail の取り違えの回帰。偽の od を PATH の先頭に置く）。od が無い場合は上の「必要なコマンドが無いとき」の節が見る
+# cc_fakeod <ディレクトリ名> <ケース名> <偽の od の本体>: 偽の od を使って ok.yml を流し、2 と "invalid UTF-8" を期待する
+cc_fakeod() {
+  local id="$1" name="$2" body="$3" d="${cc_dir}/fake-od-$1" rc=0 out
+  mkdir -p "${d}/bin"
+  printf '#!/bin/sh\n%s\n' "${body}" > "${d}/bin/od"
+  chmod +x "${d}/bin/od"
+  out="$(PATH="${d}/bin:${PATH}" "${HOOK_BASH}" "${cc}" "${cc_dir}/ok.yml" 2>&1 < /dev/null)" || rc=$?
+  if [ "${rc}" -eq 2 ] && [[ "${out}" == *"${cc_u8}"* ]]; then
+    pass "ci-needs: ${name} is cannot-inspect (2)"
+  else
+    fail "ci-needs: ${name} is cannot-inspect (2)" "rc=${rc}: ${out}"
+  fi
+}
+cc_fakeod od0 "an od that fails without output" 'exit 1'
+# 正しい出力（ASCII の数）を出した後に失敗する od（パイプの途中の失敗を、awk の OK で取り違えない）
+cc_fakeod od1 "an od that prints valid bytes and then fails" 'echo " 35  32"; exit 3'
+# 何も出さずに 0 で終わる od（バイトが 1 つも読めない出力は合格にしない）
+cc_fakeod od2 "an od that prints nothing and exits 0" 'exit 0'
+cc_fakeod od3 "an od that prints a non-numeric byte" 'echo " 35 zz"; exit 0'
+cc_fakeod od4 "an od that prints a number above 255" 'echo " 35 256"; exit 0'
 
 finish "part 16"

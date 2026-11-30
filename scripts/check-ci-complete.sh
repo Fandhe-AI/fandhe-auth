@@ -81,8 +81,10 @@
 # 1 つでもあれば検査不能（2）にする。
 # 作業ツリーのバイトと GitHub が読む中身のずれ: 作業ツリーの変換（.gitattributes の working-tree-encoding 等）があると、blob の UTF-8 の NEL（C2 85）が、作業ツリーでは
 # 単独の 0x85 になりうる。単独の 0x85 は上のバイト列の走査に当たらず、正規化がコメント行の後ろに隠した行を落とすため、ファイル全体が正しい UTF-8 でなければ 2 にする
-# （iconv で UTF-16LE へ変換できるかで見る。iconv が無いときも 2。不正な 1 バイトを拒否しない iconv も 2 の陰性対照つき）。GNU の iconv では実測した。
-# macOS（libiconv）の iconv の挙動は未確認で、CI の macOS のジョブで確かめる。GitHub が NEL を改行として扱うかは確かめていない。blob と作業ツリーを比べてはいない
+# （od -An -v -tu1 でバイトを 10 進の数にして、awk が数値として UTF-8 の形を確かめる。od が無い・失敗するときも 2。iconv は使わない:
+# macOS の iconv が正しい UTF-8 の ci.yml を失敗にしたため、CI の macOS のジョブで落ちた。awk は文字・バイトの正規表現を使わず、ロケールと awk の実装の差を避ける）。
+# 拒否する形: 単独の継続バイト（80-BF）・C0・C1・先行バイトの後の継続バイトの不足（ファイルの末尾で切れた列を含む）・overlong（E0 の後の 80-9F・F0 の後の 80-8F）・
+# サロゲート（ED の後の A0-BF）・U+10FFFF を超えるもの（F4 の後の 90-BF・F5-FF）。GitHub が NEL を改行として扱うかは確かめていない。blob と作業ツリーを比べてはいない
 # （検査する中身が正しい UTF-8 でない形を 2 にするだけで、変換が起きた全部を防ぐものではない）。ci.yml と pr-title.yml の両方にかける。
 # 限界（ci-complete 以外のジョブの name）: name がリテラルで ci-complete（引用符付き・大文字小文字違いを含む）のジョブは 2 にする
 # （同名の check run で required を迂回されないため）。解けない形（二重引用符内の \・ブロックスカラー・空値・アンカー・タグ・別名）も 2 にする。
@@ -127,12 +129,13 @@ case "${1:-}" in
     ;;
 esac
 # 必要なコマンドが無いのは「検査できない」（2）。違反（1）にしない。
-for cmd in awk sort comm uniq grep cut head tr wc iconv mktemp; do
+for cmd in awk sort comm uniq grep cut head tr wc od dirname basename; do
   require_cmd "${cmd}" || exit 2
 done
 
 wf="${1:-${ROOT_DIR}/.github/workflows/ci.yml}"
 # シンボリックリンクは、リンク先が別の中身に差し替わる（検査した中身と GitHub が読む中身がずれる）ため 2（ファイルでない判定より前。pr-title.yml と同じ）。
+# -L はパスの最後の要素だけを見る。親ディレクトリのリンクは見ない。
 if [ -L "${wf}" ]; then
   echo "error: workflow file is a symbolic link" >&2
   exit 2
@@ -147,6 +150,38 @@ case "${wf}" in
   *) wf="./${wf}" ;;
 esac
 
+# UTF-8 の検査の awk（od -An -v -tu1 の出力を読む。BSD の od は行頭に空白を置き、数の間も複数の空白で、awk の既定の空白区切りで読める）。
+# 数値の比較だけで判定する（文字・バイトの正規表現を使わない）。need=あと何個の継続バイトが要るか、lo・hi=次の継続バイトの範囲。
+# 不正な形が 1 つでもあれば ng=1 にして、END で OK を出さない（OK を出すのは正しいときだけ。バイトが 1 つも読めない出力は od が何も出さずに終わった形として不正。出力が OK でなければ呼び出し側が 2 にする）。
+# shellcheck disable=SC2016 # awk のプログラムを単一引用符に入れる（シェルは展開しない）
+utf8_awk='
+  function bad() { ng = 1 }
+  {
+    for (i = 1; i <= NF; i++) {
+      if ($i !~ /^[0-9]+$/) { bad(); continue }
+      cnt++
+      n = $i + 0
+      if (n > 255) { bad(); continue }
+      if (need > 0) {
+        if (n < lo || n > hi) { bad(); need = 0; continue }
+        need--; lo = 128; hi = 191
+        continue
+      }
+      if (n < 128) continue
+      if (n < 194) { bad(); continue }
+      lo = 128; hi = 191
+      if (n < 224) need = 1
+      else if (n == 224) { need = 2; lo = 160 }
+      else if (n == 237) { need = 2; hi = 159 }
+      else if (n < 240) need = 2
+      else if (n == 240) { need = 3; lo = 144 }
+      else if (n == 244) { need = 3; hi = 143 }
+      else if (n < 244) need = 3
+      else bad()
+    }
+  }
+  END { if (need > 0 || cnt == 0) ng = 1; if (!ng) print "OK" }
+'
 # 改行の読みのずれの走査（上の「改行の読みのずれ」）。パイプで件数だけを取る（NUL は変数に入れると落ちるため、$(...) に中身を取らない）。
 # 終了コードを確かめ、読めない・走査できないものは合格にしない。ci.yml と pr-title.yml の両方にかける。
 scan_file() {
@@ -158,31 +193,15 @@ scan_file() {
     exit 2
   fi
   # 正しい UTF-8 でなければ 2。作業ツリーの変換（.gitattributes の working-tree-encoding 等）で、blob の UTF-8 の NEL（C2 85）が単独の 0x85 になると、
-  # 上のバイト列の走査に当たらないまま、正規化がコメント行の後ろの行を落とす。UTF-16LE へ変換して中身を読ませる（UTF-8 から UTF-8 は何もしない実装があるため）。
-  # iconv が無い・失敗する（不正な入力以外の理由を含む）ときも 2。
-  iconv -f UTF-8 -t UTF-16LE < "${f}" > /dev/null 2>&1 || {
+  # 上のバイト列の走査に当たらないまま、正規化がコメント行の後ろの行を落とす。od でバイトを 10 進の数にし、awk が数値の範囲で UTF-8 の形を確かめる。
+  # od が無い・失敗する（パイプの途中の失敗を含む。pipefail と、awk が最後に出す OK の行の有無の両方で見る）ときも 2。
+  local u8
+  u8="$(od -An -v -tu1 < "${f}" 2> /dev/null | awk "${utf8_awk}" 2> /dev/null)" || u8="x"
+  if [ "${u8}" != "OK" ]; then
     echo "error: cannot interpret the workflow file (invalid UTF-8)" >&2
     exit 2
-  }
+  fi
 }
-# iconv が不正な UTF-8 を本当に拒否するかの陰性対照（単独の 0x85 は不正）。拒否しない iconv（常に 0 を返す・同じ符号化を素通しする実装）は検査として使えないため 2。
-# 入力は一時ファイルで渡す（パイプだと、iconv が先に終わったときの printf の SIGPIPE で結果が揺れるため）。作れない・書けないときも 2。
-neg="$(mktemp 2> /dev/null)" || {
-  echo "error: cannot create a temporary file for the iconv check" >&2
-  exit 2
-}
-printf '\205\n' > "${neg}" || {
-  rm -f "${neg}" || true
-  echo "error: cannot write a temporary file for the iconv check" >&2
-  exit 2
-}
-neg_rc=0
-iconv -f UTF-8 -t UTF-16LE < "${neg}" > /dev/null 2>&1 || neg_rc=$?
-rm -f "${neg}" || true
-if [ "${neg_rc}" -eq 0 ]; then
-  echo "error: iconv does not reject invalid UTF-8 (cannot use it to check the workflow file)" >&2
-  exit 2
-fi
 scan_file "${wf}"
 
 # 行の走査。出力は 1 行 1 事実（J=ジョブ・C=条件付きジョブ・N=ci-complete の needs・B=ci-complete の本文の 1 行・O=check の outputs・S=id: changes のステップ・X=その数・M=集約ジョブ無し・E=解釈不能）。
@@ -763,6 +782,7 @@ fi
 # 注: run の本文に行末の `\` の継続や heredoc を入れるときは、下の正規化（空行・行末の空白を落とす）を見直す。
 pt="$(dirname "${wf}")/pr-title.yml"
 # シンボリックリンクは、リンク先が別の中身に差し替わる（検査した中身と GitHub が読む中身がずれる）ため 2（ファイルでない判定より前）。
+# -L はパスの最後の要素だけを見る。親ディレクトリのリンクは見ない。
 if [ -L "${pt}" ]; then
   echo "error: pr-title.yml is a symbolic link" >&2
   exit 2
