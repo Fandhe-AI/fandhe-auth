@@ -450,7 +450,8 @@ impl StartedAt {
 // TODO(#2148・#6235): 公開の口は、(1) client_id の検査（#2148。範囲の決定は #6235。決まるまでは広い読み）を通った値だけを受ける口、
 // (2) 名前の出所の決定（#6235）、(3) 登録の型（TASK-296・#418）が揃うまで開けない。
 // 揃ったらその口を足し、試験用の口は置き換える。
-#[derive(Debug, Clone)]
+// TODO(#6235): 名前の検査（長さ・文字種）が決まったら、`Debug` で名前を出すかを決め直す。
+#[derive(Clone)]
 pub struct RegisteredClient {
     name: String,
     id: String,
@@ -471,6 +472,22 @@ impl RegisteredClient {
     /// クライアントの ID（エスケープ前。同上）。
     pub fn id(&self) -> &str {
         &self.id
+    }
+}
+
+/// 名前は固定の印にし、ID だけを出す（`UISF-24`・#6235 の決定）。
+///
+/// 名前の検査（長さ・文字種）が未定で、改行などの制御文字でログを偽造できる恐れがある（推測）。
+/// そのため名前は値・長さ・ハッシュ・一部のいずれも出さない。ID は `str` の `Debug`（`{:?}`）で
+/// 出すので、改行などはエスケープされる。外側の型（`ApprovalSummary`・`SummaryValue`）の
+/// `derive(Debug)` もこの実装を通るため、名前が別の経路から出ることは無い。
+// TODO(#6235): 名前の検査が決まったら、この固定の印を戻すかを決め直す。
+impl std::fmt::Debug for RegisteredClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RegisteredClient")
+            .field("name", &format_args!("<name redacted>"))
+            .field("id", &self.id)
+            .finish()
     }
 }
 
@@ -627,6 +644,37 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
     use std::net::Ipv4Addr;
+
+    #[test]
+    fn client_debug_hides_name_and_shows_id() {
+        // UISF-24・#6235: 名前は固定の印、ID は出す。外側の型の Debug も同じ。
+        let name = "SECRET-NAME-xyz";
+        let c = RegisteredClient::from_registration(name.to_string(), "client-id-1".to_string());
+        let out = format!("{c:?}");
+        assert!(!out.contains(name));
+        assert!(out.contains("client-id-1"));
+        assert!(out.contains("<name redacted>"));
+        let s = ApprovalSummary::new(
+            c.clone(),
+            RecordedScopes::from_recorded_request(vec![]),
+            DeclaredEnvironment::from_unverified_declaration(String::new()),
+            StartedAt::from_unix_millis_utc(0),
+            StartSource::from_observed_peer(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+        );
+        assert!(!format!("{s:?}").contains(name));
+        assert!(!format!("{:?}", s.value(SummaryItem::Client)).contains(name));
+    }
+
+    #[test]
+    fn client_debug_has_no_newline_from_name() {
+        // 改行を含む名前でも出力に改行が出ない。
+        let c = RegisteredClient::from_registration("a\nb\r\nc".to_string(), "id".to_string());
+        let out = format!("{c:?}");
+        assert!(!out.contains('\n') && !out.contains('\r'));
+        let c = RegisteredClient::from_registration("n".to_string(), "i\nd".to_string());
+        let out = format!("{c:?}");
+        assert!(!out.contains('\n'));
+    }
 
     #[test]
     fn items_are_five_and_distinct() {
