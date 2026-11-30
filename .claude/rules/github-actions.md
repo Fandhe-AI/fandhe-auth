@@ -29,8 +29,6 @@ CI 独自のロジックは持たず、ローカルと同じ `make` / `scripts/`
 | `update-external.yml` | `update-external / *`（Fandhe-AI/actions の reusable workflow） | `schedule`（毎日 00:00 UTC）・`workflow_dispatch` | `ubuntu-latest`（`runner-json` で指定） |
 | `main-red-notify.yml` | `notify`（Fandhe-AI/actions の composite action `main-red-issue` を SHA 固定で呼ぶ。check-run は main の commit に付き、PR の HEAD には付かない） | `workflow_run`（`CI` の `completed`・`branches: [main]`。ジョブの `if` で main への push の run に限る） | `ubuntu-latest` |
 
-表の `ci.yml`・`pr-title.yml` の行は、後続の PR のマージ後の形である（移行中の注記は「PR タイトルの検査（`pr-title.yml`）」の節）。
-
 `ci.yml` の Rust のジョブ（`build-test`・`lint`・`it-db-ci`）は、toolchain を MSRV の版で入れて流す（利用者の指示、2026-11-20）。
 入れるのは `scripts/install-msrv.sh` で、版は `scripts/msrv.sh` が読む（ルートの `[workspace.package].rust-version` を TOML の構造どおりに読み、全 workspace メンバーの `rust-version` と一致するときだけ採る。食い違いは終了コード 2）。
 MSRV の値そのものは `.claude/rules/coding-rust.md` の「unsafe・MSRV・edition・整形」を正とし、ここには写さない。
