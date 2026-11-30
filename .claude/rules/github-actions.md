@@ -113,7 +113,7 @@ PR タイトルの Conventional Commits の検査（ジョブ `pr-title`、check
 
 - 背景: `ci.yml` の `types` に `edited` を入れていたのは、PR タイトルの修正だけで `pr-title` ジョブを走らせ直すためだった。
   `edited` は本文の編集でも起き、そのたびに CI 全体（macOS のジョブを含む）が走り直していた（`.cursor/config/bugbot.yaml` の冒頭のコメント）
-- 利用者の決定（2026-11-30。この作業の依頼の中で利用者が決めた。決めたのは利用者で、AI ではない。ACPT-7）は次の 6 つ（6 は同じ日に後から足した）
+- 利用者の決定（2026-11-30。この作業の依頼の中で利用者が決めた。決めたのは利用者で、AI ではない。ACPT-7）は次の 6 つ（6 は同じ日に、利用者が後から足した。決めたのは利用者で、AI ではない）
   1. `ci.yml` の `pull_request.types` から `edited` を外す（PR の本文・タイトルの編集で CI 全体を走らせ直さない）
   2. PR タイトルの検査を、`types` に `edited` を含む別の workflow（`pr-title.yml`）へ移す
   3. ジョブ名（check 名）`PR title (Conventional Commits)` を文字どおり変えず、GitHub Actions から出す。
@@ -169,6 +169,9 @@ PR タイトルの Conventional Commits の検査（ジョブ `pr-title`、check
     塞いだことは〔実機〕未試験で、実際の PR で確かめるまでは事実として扱わない
   - 確かめは `pr-title.yml` が走ったときだけ行う。最後の `pr-title.yml` の実行の後に、付け替えの前の `ci.yml` の run を re-run すると、`ci-complete` などの最新の check-run は古い base のイベントの結果になるが、これは見ない
   - run の時点の base は順序から読む（上の形）。付け替えの直前のイベント（`synchronize` など）の run が、付け替えの後に作られたときは、古い base で走った run を付け替えの後の run に数える。間は秒の単位で、塞がない
+  - 数える `ci.yml` の run は、head の SHA と `event=pull_request` で絞るだけで、PR の番号では絞らない（run の `pull_requests[]` は上の形の理由で読まない）。
+    同じ head の SHA を持つ別の PR（同じブランチから別の base へ出した PR など）の `ci.yml` の run が付け替えの後に作られていれば、その run をこの PR の run に数え、合格する。
+    その run はこの PR の今の base で走ったとは限らない。塞ぐ手段は足していない（main の読み。足すかは利用者が決める）
   - 時刻は秒の単位で、同じ秒の run は付け替えの後に数えない（失敗の向き）。`opened`・`synchronize`・`reopened` で、取り直しの間（約 60 秒）に `ci.yml` の run が一覧に出なければ失敗する（push し直すか close → reopen で解ける）
   - `pr-title.yml` も `ci.yml` と同じく PR の版が走り、PR が書き換えられる（`scripts/pr-base-check.sh` を含む。「秘密情報の検査ジョブ」の節の既知の限界と同じ型）。書き換える PR はレビュー（AGENTS.md の P1 表）で見る
 - 移行中（2026-11-30）: この節の `pr-title.yml`（`scripts/pr-base-check.sh` とその試験を含む）、`ci.yml` の `types` から `edited` を外すこと、`ci-complete` の `needs` と jq からの `pr-title` の削除は、この規約の後に続く PR で入る。
@@ -176,7 +179,8 @@ PR タイトルの Conventional Commits の検査（ジョブ `pr-title`、check
   その PR の差分がこの節の形に合わないときは、AGENTS.md の P1 表の対象
 - 例外: `pr-title.yml` を `ci.yml` の外の workflow に置き、`pr-title` を `ci-complete` の `needs` に入れない（チェックリスト 1・2 の例外）。required には個別に登録済みの context で入る
   - 承認の記録
-    - 根拠: 上の背景。利用者が 2026-11-30 に、この作業の依頼の中で決めた（上の 5 つ）。同じ日に、6（既知の限界の穴を仕組みで塞ぐ）を足した
+    - 根拠: 上の背景。利用者が 2026-11-30 に、この作業の依頼の中で 1〜5 を決め、同じ日に、PR #6228 への codex の P1 についての問いに答えて 6（既知の限界の穴を仕組みで塞ぐ）を足した。
+      6 つとも決めたのは利用者で、AI ではない（ACPT-7）
     - 適用範囲: `pr-title.yml` の 1 本と、そのジョブ `pr-title` の 1 つだけ（上の形）。ほかのジョブ・workflow を `ci.yml` の外に出す・`needs` から外すことには広げない
     - 承認者: 利用者
     - 承認日: 2026-11-30
