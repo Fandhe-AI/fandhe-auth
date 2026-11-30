@@ -765,6 +765,7 @@ cc_mut us_e6 2 "an external uses with a quote in the trailing comment is cannot-
 cc_expect "the fragment for a quoted trailing comment on uses" 2 us_e6 "unsupported step uses"
 # uses の許可リスト（uses_ok の 3 つの action 名と、40 桁の小文字 16 進数の ref）。自 repo の action・タグ・ブランチ・短い sha・大文字の sha・許可リストに無い名前は 2。
 cc_sha="3d3c42e5aac5ba805825da76410c181273ba90b1"
+cc_sha2="55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
 cc_ul() { # <ID> <ケース名> <uses の値>
   cc_mut "$1" 2 "$2" m_after '^      - run: echo a$' "      - uses: $3"
   cc_expect "the fragment for: $2" 2 "$1" "unsupported step uses"
@@ -777,6 +778,9 @@ cc_ul ul_5 "a uses of an accepted action name with an upper-case sha is cannot-i
 cc_ul ul_6 "a uses of an action name that is not in the accepted list is cannot-inspect" "actions/upload-artifact@${cc_sha}"
 cc_ul ul_7 "a uses of an accepted name with an extra path is cannot-inspect" "actions/cache/restore/sub@${cc_sha}"
 cc_ul ul_8 "a uses with a 41-digit sha is cannot-inspect" "actions/checkout@${cc_sha}0"
+cc_ul ul_10 "an accepted action name with another 40-digit sha is cannot-inspect" "actions/checkout@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+cc_ul ul_11 "an accepted cache name with the sha of the checkout is cannot-inspect" "actions/cache/restore@${cc_sha}"
+cc_ul ul_12 "the checkout name with the sha of the cache is cannot-inspect" "actions/checkout@${cc_sha2}"
 cc_mut ul_9 2 "two uses keys in one step are cannot-inspect" m_after '^      - run: echo a$' "      - uses: actions/checkout@${cc_sha}
         uses: actions/checkout@${cc_sha}"
 cc_expect "the fragment for two uses keys" 2 ul_9 "unsupported step uses"
@@ -790,7 +794,7 @@ cc_wi wi_ok1 "an accepted checkout with persist-credentials and fetch-depth pass
         with:
           persist-credentials: false
           fetch-depth: 2"
-cc_wi wi_ok2 "an accepted cache restore with block scalar values passes" 0 "all covered" "        uses: actions/cache/restore@${cc_sha}
+cc_wi wi_ok2 "an accepted cache restore with block scalar values passes" 0 "all covered" "        uses: actions/cache/restore@${cc_sha2}
         with:
           path: |
             ~/.cargo/registry/index/
@@ -801,7 +805,7 @@ cc_wi wi_ok2 "an accepted cache restore with block scalar values passes" 0 "all 
             j-"
 cc_wi wi_ok3 "a with before the uses of an accepted action passes" 0 "all covered" "        with:
           key: x
-        uses: actions/cache/save@${cc_sha}"
+        uses: actions/cache/save@${cc_sha2}"
 cc_wi wi_x1 "a checkout with a ref input is cannot-inspect" 2 "not in the accepted list" "        uses: actions/checkout@${cc_sha}
         with:
           ref: x"
@@ -811,7 +815,7 @@ cc_wi wi_x2 "a checkout with a repository input is cannot-inspect" 2 "not in the
 cc_wi wi_x3 "a checkout with a path input is cannot-inspect (the pair is not accepted)" 2 "not in the accepted list" "        uses: actions/checkout@${cc_sha}
         with:
           path: x"
-cc_wi wi_x4 "a cache save with a restore-keys input is cannot-inspect (the pair is not accepted)" 2 "not in the accepted list" "        uses: actions/cache/save@${cc_sha}
+cc_wi wi_x4 "a cache save with a restore-keys input is cannot-inspect (the pair is not accepted)" 2 "not in the accepted list" "        uses: actions/cache/save@${cc_sha2}
         with:
           restore-keys: x"
 cc_wi wi_x5 "a with without a uses is cannot-inspect" 2 "not in the accepted list" "        with:
@@ -846,7 +850,7 @@ cc_wi wi_x14 "two with keys in one step are cannot-inspect" 2 "duplicate step wi
           fetch-depth: 1
         with:
           ref: x"
-cc_wi wi_x15 "an input key after a block scalar value is still checked" 2 "not in the accepted list" "        uses: actions/cache/restore@${cc_sha}
+cc_wi wi_x15 "an input key after a block scalar value is still checked" 2 "not in the accepted list" "        uses: actions/cache/restore@${cc_sha2}
         with:
           path: |
             target/
@@ -855,6 +859,39 @@ cc_wi wi_x16 "an input less indented than the first input of a with is cannot-in
         with:
           fetch-depth: 1
 ${cc_odd}        persist-credentials: false"
+# step のキー名は env・id・if・name・run・uses・with の 7 つだけ（step_ok）。それ以外は 2。
+cc_mut sk_1 2 "an unknown step key foo is cannot-inspect" m_after '^      - run: echo a$' '        foo: x'
+cc_expect "the fragment for an unknown step key" 2 sk_1 "unsupported step key"
+cc_mut sk_2 2 "a step-level timeout-minutes is cannot-inspect" m_after '^      - run: echo a$' '        timeout-minutes: 5'
+cc_expect "the fragment for a step-level timeout-minutes" 2 sk_2 "unsupported step key"
+cc_make sk_3 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      - name: t
+        timeout-minutes: 5
+        run: echo t'
+cc_expect "a step-level timeout-minutes in the check job is cannot-inspect" 2 sk_3 "unsupported step key"
+# 通らない with を、次の step・ジョブのプロパティの行・ファイルの最後（END）・with が uses より前の形・`With:` に置く。
+cc_make wf_1 "${cc_ids_ok}" m_after '^      - run: echo a$' "      - uses: actions/checkout@${cc_sha}
+        with:
+          ref: x
+      - run: echo next"
+cc_expect "a bad with followed by another step is cannot-inspect" 2 wf_1 "not in the accepted list"
+cc_make wf_2 "${cc_ids_ok}" m_after '^      - run: echo a$' "      - uses: actions/checkout@${cc_sha}
+        with:
+          ref: x
+    timeout-minutes: 5"
+cc_expect "a bad with followed by a job property line is cannot-inspect" 2 wf_2 "not in the accepted list"
+cc_make wf_3 "${cc_ids_ok} z" m_append "  z:
+    runs-on: x
+    steps:
+      - uses: actions/checkout@${cc_sha}
+        with:
+          ref: x"
+cc_expect "a bad with in the last step of the last job in the file is cannot-inspect" 2 wf_3 "not in the accepted list"
+cc_wi wf_4 "a bad input in a with that comes before the uses is cannot-inspect" 2 "not in the accepted list" "        with:
+          ref: x
+        uses: actions/checkout@${cc_sha}"
+cc_wi wf_5 "a bad input under a With key is cannot-inspect" 2 "not in the accepted list" "        uses: actions/checkout@${cc_sha}
+        With:
+          ref: x"
 cc_make wi_c "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' "      - uses: actions/checkout@${cc_sha}
         with:
           ref: x"

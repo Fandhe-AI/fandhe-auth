@@ -37,7 +37,8 @@
 #       steps のキーは素の `steps:`（値なし）だけを認め、引用符付き・大文字小文字違い・フロー形式・別名・コロン前の空白は 2（steps ごと走査から隠れるため）。
 #       steps の項目とステップのキーの列は、check と同じく素の `key:` の形だけを認める許可リスト方式（引用符付きのキー・フロー形式・別名・アンカー・`<<` 等は 2）。
 #       キーは大文字小文字を区別しない。name・if の値の後に深い行（継続行・ブロックスカラー）が続く形は、式を継ぎ足せるため 2。
-#       ジョブ単位の `uses:`（reusable workflow）と、ステップの `uses:` のうち許可リスト（uses_ok の action 名と 40 桁の小文字 16 進数の ref）に無いもの（自 repo の action・タグ・ブランチ・`./…`・`docker://…`・引用符付き等）も 2。
+#       ジョブ単位の `uses:`（reusable workflow）と、ステップの `uses:` のうち許可リスト（uses_ok。今の ci.yml にある `名前@40 桁の sha` の 3 つの完全一致）に無いもの（path 付きの action〔どの repo でも〕・タグ・ブランチ・別の sha・`./…`・`docker://…`・引用符付き等）も 2。
+#       sha を上げるときは、同じ PR で uses_ok も直す（canon と同じ）。step のキー名は env・id・if・name・run・uses・with の 7 つだけ（step_ok。それ以外の timeout-minutes・未知のキー等は 2）。
 #       ステップの `with:` は（action 名:入力キー）の許可リスト（with_ok。今の ci.yml にある組）で照合し、無い組・`uses` の無い with・env と同じ形の外れたキー・値の後の深い行（ブロックスカラーの本文を除く）は 2。値は照合しない（値の書き換えは `run:` の中身と同じ類で、レビュー〔#5985〕が見る）。
 #       ステップ単位の `env:` は、キー名を許可リスト（awk の env_ok。ci-complete 以外の step の env にある名前）で照合し、無い名前・`^[A-Z_][A-Z0-9_]*$` に合わない名前・
 #       引用符・フロー形式・アンカー・`<<`・重複・値の後に深い行が続く形は 2（BASH_ENV・MAKEFLAGS 等で run と shell に触れずに失敗を 0 にできるため、名前の拒否リストにしない）。
@@ -73,7 +74,9 @@
 # 見逃す形: 別の workflow ファイルの同名ジョブ（#6241 の 4 番目）、`pr-title.yml`（同 3 番目）、`run:` の中の `|| true` 等（行の走査では誤検出と見逃しが避けられないため、規約とレビューで持つ）。
 # 残る限界（check の `outputs.macos`）: `outputs:` のブロックと `id: changes` のステップは正規形と照合する（下の (c)）が、
 # `scripts/ci-changes.sh` そのものは PR の版が走る（PR で中身を書き換えると出力を変えられる）。
-# check のジョブの他のキー・他のステップ（checkout 等）の中身は照合しない（continue-on-error・shell・defaults・working-directory・if の有無、env のキー名、uses の形、タブは上の (d) で見る）。
+# check のジョブの他のキー・他のステップ（checkout 等）の中身は照合しない（continue-on-error・shell・defaults・working-directory・if の有無、env のキー名、uses の許可リスト、with の（action 名:入力キー）、step のキー名の許可リスト、タブは上の (d) で見る）。
+# 見ない中身: `run` の中身は見ない（#5985 のレビューが見る）。`id` の中身は、check の `changes` の canon と allow_if（ジョブ ID・name・式）で固定していて、他の step では値を使わない。
+# `with` の値と、checkout の `persist-credentials: false`（規約が求める値）も照合しない（キー名と組だけを見る。値の書き換えは run の中身と同じ類）。
 # 安全側の誤検出（steps の読みは 2 に倒れる）: (a) `run: |` の本文にタブがあっても 2 になる（steps の中のタブはブロックスカラーの中身も区別しない）。
 # (b) `uses:` の行末のコメントに引用符があると、行末のコメントを落とさないため値が形に合わず 2 になる。
 # ジョブ単位の `env`・`container` と、前のステップからの `GITHUB_ENV`・`GITHUB_PATH` は #6247 で扱う。
@@ -241,10 +244,13 @@ parsed="$(awk '
     # ステップ単位の env: のキー名の許可リスト（ci-complete 以外の step の env にある名前。ジョブを問わず同じ集合。値は照合しない）。
     # 足すときは、失敗した step を 0 で終わらせる名前（BASH_ENV・MAKEFLAGS・PATH 等）でないことを確かめる。
     env_ok = " EVENT_NAME BASE_REF PR_HEAD_SHA WORKSPACE SERVER_URL REPOSITORY TRUSTED_REF HEAD_SHA GIT_TERMINAL_PROMPT "
-    # ステップ単位の uses: の action 名の許可リスト（今の ci.yml の step にある 3 つ。ref は 40 桁の小文字 16 進数だけ）と、
-    # with: の（action 名:入力キー）の許可リスト（今の ci.yml にある組。値は照合しない）。足すときは、検査・取得の対象を変える入力
-    # （ref・repository・token・path の指す先等）でないことを確かめる。
-    uses_ok = " actions/checkout actions/cache/restore actions/cache/save "
+    # ステップ単位の uses: の許可リスト（今の ci.yml の step にある `名前@40 桁の sha` の 3 つの完全一致。形だけでは、fork に push した commit の sha
+    # や許可した action の過去版が通るため）。sha を上げるときは、同じ PR でこの許可リストも直す（canon と同じ。直さないと 2 で止まる）。
+    # with: の（action 名:入力キー）の許可リスト（今の ci.yml にある組。値は照合しない。cache の path は許可済みで値は見ない。checkout の
+    # persist-credentials も値は見ない）。足すときは、検査・取得の対象を変える入力（ref・repository・token 等）でないことを確かめる。
+    # step のキー名の許可リスト（今の ci.yml にある 7 つ。これ以外のキーは 2）。
+    uses_ok = " actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 "
+    step_ok = " env id if name run uses with "
     with_ok = " actions/checkout:persist-credentials actions/checkout:fetch-depth actions/cache/restore:path actions/cache/restore:key actions/cache/restore:restore-keys actions/cache/save:path actions/cache/save:key "
     genv = 0; genvind = 0; genvseen = ""
     gwith = 0; gwind = 0; gwseen = ""; gwblk = 0; gwkeys = ""; gwithn = 0; guses = ""; gusen = 0
@@ -440,17 +446,18 @@ parsed="$(awk '
       if (gk == "defaults") bad("step-level defaults")
       # working-directory は、ディレクトリの Makefile 等で run の中身に触れずに step を 0 で終わらせられる（`uses: ./…` と同じ類）ため 2。
       if (gk == "working-directory") bad("step-level working-directory")
+      if (index(step_ok, " " gk " ") == 0) bad("unsupported step key")
       if (gk == "env") {
         if (gv != "") bad("unsupported step env")
         genv = 1
       }
       # 他のファイルへ処理を移す uses（ローカルの action `./…`・`docker://…`・引用符付き・別名等）は辿れないため 2。認めるのは下の許可リストの形だけ。
       if (gk == "uses") {
-        # 認めるのは、許可リスト（uses_ok）の action 名と、40 桁の小文字 16 進数の ref だけ（自 repo の action・タグ・ブランチ・短い sha は 2）。
+        # 認めるのは、許可リスト（uses_ok）の `名前@sha` の完全一致だけ（path 付きの action・タグ・ブランチ・短い sha・別の sha は 2）。
         gusen++
         if (gusen > 1 || gv !~ /^[a-z0-9\/-]+@[0-9a-f]+$/) bad("unsupported step uses")
         guses = gv; sub(/@.*$/, "", guses); gref = gv; sub(/^.*@/, "", gref)
-        if (length(gref) != 40 || index(uses_ok, " " guses " ") == 0) bad("unsupported step uses")
+        if (index(uses_ok, " " gv " ") == 0) bad("unsupported step uses")
       }
       if (gk == "with") {
         if (gv != "") bad("unsupported step with")
