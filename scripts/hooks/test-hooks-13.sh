@@ -209,6 +209,16 @@ case "${ct_rep}" in
   *"- repo (resolved by gh): example-owner/example-repo"*) pass "ci-timing: report shows the resolved repo" ;;
   *) fail "ci-timing: report shows the resolved repo" "${ct_rep}" ;;
 esac
+# report は pr-title.yml の pull_request の系統も取る（2026-11-30 に ci.yml から PR タイトルの検査を移した）
+case "${ct_rep}" in
+  *"## pr-title.yml / pull_request"*) pass "ci-timing: report includes the pr-title.yml series" ;;
+  *) fail "ci-timing: report includes the pr-title.yml series" "${ct_rep}" ;;
+esac
+if grep -q 'actions/workflows/pr-title.yml/runs?.*event=pull_request' "${ct_log}"; then
+  pass "ci-timing: report lists pr-title.yml pull_request runs"
+else
+  fail "ci-timing: report lists pr-title.yml pull_request runs" "$(cat "${ct_log}")"
+fi
 ct_nonget="$(grep -Eic "${ct_re}" "${ct_log}" || true)"
 if [ "${ct_nonget}" = "0" ]; then
   pass "ci-timing: report uses GET only"

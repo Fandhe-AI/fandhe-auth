@@ -11,7 +11,7 @@
 #   scripts/ci-timing.sh rows [--workflow <file>] [--event <event>] [--since <UTC time>] [FILE]   jobs API の JSON（{"jobs":[...]}）を行の TSV にする（オフライン）
 #   scripts/ci-timing.sh summary [FILE]                                       行の TSV を集計して Markdown で出す
 # 終了コード: 0 = 成功、2 = 誤用、または取得・検査ができない（0 件の取得も 2。空の記録を成功にしない）。
-#   report は 0 件の系統も「0 runs」と記録して最後まで出し、全系統が空、または ci.yml・ai-review.yml の系統が空なら 2 を返す。
+#   report は 0 件の系統も「0 runs」と記録して最後まで出し、全系統が空、または ci.yml・pr-title.yml・ai-review.yml の系統が空なら 2 を返す。
 #   0 件を許すのは定期系（scheduled.yml・update-external.yml）だけ。
 # 出す列は許可リストに限る（runner の名前・`labels` の欄・step・URL・ブランチ名は出さない。SECR-23。実機の名前を書かない規約）。
 # ジョブ名に含まれる matrix の値は出る。ジョブ名など外から来た文字列は Markdown へ出すとき \ | [ ] < > ` を逃がす。
@@ -291,7 +291,7 @@ cmd_report() {
   echo "- repo (resolved by gh): $(gh api 'repos/{owner}/{repo}' --jq .full_name 2> /dev/null || echo unknown)"
   echo "- origin/main: $(git rev-parse origin/main 2> /dev/null || echo unknown)"
   echo "- tools: $(gh --version 2> /dev/null | head -n 1), $(jq --version 2> /dev/null)"
-  for spec in "ci.yml pull_request -" "ci.yml push main" "ai-review.yml pull_request -" "scheduled.yml workflow_dispatch -" "update-external.yml schedule -"; do
+  for spec in "ci.yml pull_request -" "ci.yml push main" "pr-title.yml pull_request -" "ai-review.yml pull_request -" "scheduled.yml workflow_dispatch -" "update-external.yml schedule -"; do
     # shellcheck disable=SC2086 # 固定の 3 語を分割する
     set -- ${spec}
     wf="$1"
@@ -312,7 +312,7 @@ cmd_report() {
     fetch_rows > "${rows_file}" || rc=$?
     if [ "${rc}" -eq 3 ]; then
       echo "0 runs"
-      # 0 件を許すのは、まだ実行の無い定期系（scheduled.yml・update-external.yml）だけ。ci.yml・ai-review.yml の 0 件は失敗にする。
+      # 0 件を許すのは、まだ実行の無い定期系（scheduled.yml・update-external.yml）だけ。ci.yml・pr-title.yml・ai-review.yml の 0 件は失敗にする。
       case "${wf}" in
         scheduled.yml | update-external.yml) ;;
         *) empty_required=$((empty_required + 1)) ;;
@@ -329,7 +329,7 @@ cmd_report() {
     die "no completed runs in any series"
   fi
   if [ "${empty_required}" -gt 0 ]; then
-    die "no completed runs for ${empty_required} required series (ci.yml / ai-review.yml)"
+    die "no completed runs for ${empty_required} required series (ci.yml / pr-title.yml / ai-review.yml)"
   fi
 }
 

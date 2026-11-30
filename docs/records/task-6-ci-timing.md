@@ -10,7 +10,7 @@ spec の本文は写さない。
 
 - 終わった実行を GitHub の REST（GET のみ）から後で読む。ワークフロー（`.github/workflows/`）・必須チェックは変えず、CI の中では流さない。
 - 系統の対応:
-  - PR ごと: `ci.yml`・`ai-review.yml` の `pull_request`
+  - PR ごと: `ci.yml`・`pr-title.yml`・`ai-review.yml` の `pull_request`（`pr-title.yml` は 2026-11-30 に `ci.yml` から PR タイトルの検査を移した workflow。それより前の記録では、`PR title (Conventional Commits)` は `ci.yml` の系統に出る）
   - main への push: `ci.yml` の `push`（`main`）
   - 定期: `scheduled.yml`（今は `workflow_dispatch` だけの枠。`TASK-681`）
   - 参考: `update-external.yml` の `schedule`
@@ -46,12 +46,12 @@ Markdown へ出すとき、ジョブ名など外から来た文字列は `\`・`
 前提: `gh` の認証（読み取り）・`jq`・ネットワーク。
 
 ```bash
-make ci-timing                                   # 5 系統をまとめて取る（scripts/ci-timing.sh report）
+make ci-timing                                   # 6 系統をまとめて取る（scripts/ci-timing.sh report）
 scripts/ci-timing.sh fetch --workflow ci.yml --event push --branch main --limit 30 | scripts/ci-timing.sh summary
 ```
 
 0 件の取得・取得の失敗・形式の不一致は終了コード 2 で、空の記録を成功にしない。
-`report` は 0 件の系統も `0 runs` と記録して最後まで出し、全系統が空、または `ci.yml`・`ai-review.yml` の系統が空なら 2 を返す。0 件を許すのは定期系（`scheduled.yml`・`update-external.yml`）だけ。
+`report` は 0 件の系統も `0 runs` と記録して最後まで出し、全系統が空、または `ci.yml`・`pr-title.yml`・`ai-review.yml` の系統が空なら 2 を返す。0 件を許すのは定期系（`scheduled.yml`・`update-external.yml`）だけ。
 
 ## 4. 初回の記録
 
