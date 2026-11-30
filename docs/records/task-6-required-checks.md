@@ -56,6 +56,8 @@ step のキー名は `env`・`id`・`if`・`name`・`run`・`uses`・`with` の 
 素の `run`・`uses`・`id` の値の後に、step のキーの列より深い行（継続行）が続く形は 2（YAML は継続行を値に畳むため、`run: rm -rf target/tmp` に `; make test` を継ぎ足しても署名が変わらない形を防ぐ。ブロックスカラーの見出し・空値は除く）。`id` の重複も 2。
 ステップ単位の `working-directory:` は 2（ディレクトリの Makefile 等で `run:` に触れずに step を 0 で終わらせられるため）。`env:` の許可リストは `ci-complete` 以外の step の env にある 9 個の名前。限界: `run: |` の本文のタブと、`uses:` の行末のコメントの引用符は、安全側の誤検出で 2 になる。許可した `if:` の式（`allow_if`）は `always()`・`failure()`・`cancelled()` などの状態の関数を含まない。足すときはこれを確かめる。上の記録は書き換えない。
 
+2026-11-30 の追記（#6241 の低 5 件への対応）: `allow_if` の 2 step は署名で中身まで完全一致で照合する。署名と照合の区切りの `;` と `^` が値に入る形は 2 で、経路は 4 つに分かれる。step の素の値（`gsv`。`run`・`name` 等）は `;`・`^` の両方を拒否する。`with` の値（`gwv`）は `;` だけを拒否する。`with` のブロックの本文の行の `^` は、ブロックの読みで 2 になる。`with` の素の値の `^` は、署名の不一致で 2 になる。範囲: 署名の不一致で 2 になる経路が掛かるのは、許可した `if:` を持つ step だけで、ブロック本文の `^` の検査は全 step に掛かる。
+
 ## 2. required の登録との照合
 
 `gh api repos/Fandhe-AI/fandhe-auth/rules/branches/main`（GET のみ）で読んだ required status checks は 15 件。
