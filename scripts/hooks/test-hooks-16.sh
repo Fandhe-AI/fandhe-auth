@@ -159,7 +159,7 @@ cc_make norm7 "${cc_ids_ok}" m_sub 's/^  b:$/  b: # trailing comment/'
 cc_expect "a trailing comment on another job id passes" 0 norm7 "all covered"
 cc_make norm8 "${cc_ids_ok}" m_sub 's/^      - run: echo a$/      - if: always()\
         run: echo a/'
-cc_expect "a step-level if in another job passes" 0 norm8 "all covered"
+cc_expect "a step-level if in another job that is not in the accepted list is cannot-inspect" 2 norm8 "step-level if"
 
 # ---- 陰性（違反＝1）: needs・許容の対 ----
 cc_make missing "a check test-hooks-macos test-hooks-bash32"
@@ -352,7 +352,7 @@ CC_JOBS="${cc_jobs_default}
         q: 'it''s'
     steps:
       - run: echo a
-      - \"name\": \"x\" # c" cc_make closedok "${cc_ids_ok} closed"
+      - name: \"x\" # c" cc_make closedok "${cc_ids_ok} closed"
 cc_expect "quoted and flow values that close on their line pass" 0 closedok "all covered"
 
 # 最上位の run-name（main の取り込みで ci.yml に入った。表示名だけでシェルにも判定にも関わらない）。
@@ -567,7 +567,7 @@ cc_name coe3 2 "a job-level continue-on-error with an expression is cannot-inspe
 cc_name coe4 2 "a quoted continue-on-error key is cannot-inspect" '    "continue-on-error": true' "${cc_coe}"
 cc_name coe5 2 "a continue-on-error key in another case is cannot-inspect" '    Continue-On-Error: true' "${cc_coe}"
 cc_make coe6 "${cc_ids_ok}" m_after '^      - run: echo a$' '        continue-on-error: true'
-cc_expect "a step-level continue-on-error in another job passes (limit: not checked)" 0 coe6 "all covered"
+cc_expect "a step-level continue-on-error in another job is cannot-inspect" 2 coe6 "step-level continue-on-error"
 CC_JOBS="${cc_jobs_default}
   CI-Complete:
     runs-on: x" cc_make idcase "${cc_ids_ok}"
@@ -624,9 +624,10 @@ cc_make ck_key2 "${cc_ids_ok}" m_sub 's/^    outputs:$/    Outputs:/'
 cc_expect "a differently cased Outputs key is cannot-inspect" 2 ck_key2 "${cc_ik} job key form"
 cc_make ck_key3 "${cc_ids_ok}" m_sub 's/^    outputs:$/    outputs :/'
 cc_expect "an outputs key with a space before the colon is cannot-inspect" 2 ck_key3 "${cc_ik} job key form"
-cc_make ck_key4 "${cc_ids_ok}" m_sub "s/^    steps:\$/    'steps':/"
+m_chk() { RE="$1" TXT="$2" awk '/^  [A-Za-z0-9_-]+:/ { on = ($0 ~ /^  check:/) } on && $0 ~ ENVIRON["RE"] { print ENVIRON["TXT"]; next } { print }'; }
+cc_make ck_key4 "${cc_ids_ok}" m_chk '^    steps:$' "    'steps':"
 cc_expect "a single-quoted steps key is cannot-inspect" 2 ck_key4 "${cc_ik} job key form"
-cc_make ck_key5 "${cc_ids_ok}" m_sub 's/^    steps:$/    STEPS:/'
+cc_make ck_key5 "${cc_ids_ok}" m_chk '^    steps:$' '    STEPS:'
 cc_expect "a differently cased STEPS key is cannot-inspect" 2 ck_key5 "${cc_ik} job key form"
 cc_make ck_item1 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '      -
         id: changes'
@@ -704,6 +705,167 @@ cc_make ck_id5 "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' '   
 cc_expect "another step with a different id that starts with changes passes" 0 ck_id5 "all covered"
 CC_JOBS="$(printf '%s\n' "${cc_jobs_default}" | awk '/^  check:/ { skip = 1; next } skip && /^  [A-Za-z0-9_-]+:/ { skip = 0 } !skip { print }')" cc_make nocheck "a b test-hooks-macos test-hooks-bash32"
 cc_expect "a workflow without the check job is cannot-inspect" 2 nocheck "${cc_one}"
+
+# ---- ステップ・ジョブ単位の continue-on-error・defaults・shell・if（#6241 の 2 番目）----
+# ci-complete 以外の全ジョブの steps を読む。continue-on-error・shell・defaults は値によらず 2、`if:` は（ジョブ ID・step の name・式）の許可リストだけを認める
+# （許可リストは script の allow_if。cache の保存の 2 step）。steps の項目・キーの列は素の `key:` の形だけを認め、引用符付き・フロー形式・アンカー・別名は 2。
+# 既存の違反と不能の分け方（ジョブ単位の continue-on-error は 2）に合わせ、すべて 2（検査不能）にする。
+m_first() { RE="$1" TXT="$2" awk '!d && $0 ~ ENVIRON["RE"] { print ENVIRON["TXT"]; d = 1; next } { print }'; }
+cc_if="github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'"
+cc_stk="step-level"
+cc_if_f="$(printf '%s' "${cc_if}" | sed "s/true'\$/false'/")"
+cc_sti="unsupported step item"
+cc_up() { printf '%s' "$1" | tr '[:lower:]' '[:upper:]'; }
+cc_stl() { # <ID> <キー> <値> <通常の形の断片>: 非 check ジョブ a の step にキーを足す 6 つの形
+  local id="$1" k="$2" v="$3" frag="$4" ku
+  ku="$(cc_up "${k}")"
+  cc_mut "${id}_p" 2 "a step-level ${k} in another job is cannot-inspect" m_after '^      - run: echo a$' "        ${k}: ${v}"
+  cc_expect "the fragment for a plain step-level ${k}" 2 "${id}_p" "${frag}"
+  cc_mut "${id}_u" 2 "an upper-case ${ku} step key in another job is cannot-inspect" m_after '^      - run: echo a$' "        ${ku}: ${v}"
+  cc_expect "the fragment for an upper-case step-level ${ku}" 2 "${id}_u" "${frag}"
+  cc_mut "${id}_q" 2 "a double-quoted \"${k}\" step key is cannot-inspect" m_after '^      - run: echo a$' "        \"${k}\": ${v}"
+  cc_expect "the fragment for a quoted step-level ${k}" 2 "${id}_q" "${cc_sti}"
+  cc_mut "${id}_f" 2 "a flow-style step with ${k} is cannot-inspect" m_after '^      - run: echo a$' "      - {name: x, ${k}: ${v}}"
+  cc_expect "the fragment for a flow-style step-level ${k}" 2 "${id}_f" "${cc_sti}"
+  cc_mut "${id}_a" 2 "an anchored key ${k} in a step is cannot-inspect" m_after '^      - run: echo a$' "      - &x ${k}: ${v}"
+  cc_expect "the fragment for an anchored step-level ${k}" 2 "${id}_a" "${cc_sti}"
+  cc_mut "${id}_i" 2 "a step-level ${k} as the first key of an item is cannot-inspect" m_after '^      - run: echo a$' "      - ${k}: ${v}"
+  cc_expect "the fragment for an item-leading step-level ${k}" 2 "${id}_i" "${frag}"
+  # check ジョブの step（`id: changes` の step とは別の step を足す）でも同じ
+  cc_make "${id}_c" "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' "      - ${k}: ${v}"
+  cc_expect "a step-level ${k} in the check job is cannot-inspect" 2 "${id}_c" "${frag}"
+}
+cc_stl st_coe continue-on-error true "${cc_stk} continue-on-error"
+cc_stl st_coe_f continue-on-error false "${cc_stk} continue-on-error"
+cc_stl st_sh shell bash "${cc_stk} shell"
+cc_stl st_df defaults '{}' "${cc_stk} defaults"
+cc_stl st_if if "always()" "step-level if"
+# ジョブ単位の defaults（値・形によらず 2）。トップレベルの defaults は最上位のキーの許可リストで 2。
+cc_make jd_p "${cc_ids_ok}" m_after '^  a:$' '    defaults:
+      run:
+        shell: bash'
+cc_expect "a job-level defaults in another job is cannot-inspect" 2 jd_p "job-level defaults"
+cc_make jd_f "${cc_ids_ok}" m_after '^  a:$' '    defaults: {run: {shell: bash}}'
+cc_expect "a flow-style job-level defaults is cannot-inspect" 2 jd_f "job-level defaults"
+cc_make jd_q "${cc_ids_ok}" m_after '^  a:$' '    "defaults": {}'
+cc_expect "a quoted job-level defaults key is cannot-inspect" 2 jd_q "job-level defaults"
+cc_make jd_u "${cc_ids_ok}" m_after '^  a:$' '    Defaults: {}'
+cc_expect "a differently cased job-level Defaults key is cannot-inspect" 2 jd_u "job-level defaults"
+cc_make jd_c "${cc_ids_ok}" m_after '^  check:$' '    defaults:
+      run:
+        shell: bash'
+cc_expect "a job-level defaults in the check job is cannot-inspect" 2 jd_c "job-level defaults"
+cc_mut jd_cc 2 "a job-level defaults in ci-complete is cannot-inspect" m_after '^    if: always[(][)]$' '    defaults:
+      run:
+        shell: bash'
+cc_expect "a job-level defaults in ci-complete differs from the accepted form" 2 jd_cc "differs from the accepted form"
+cc_mut jd_top 2 "a top-level defaults is cannot-inspect" m_after '^name: CI$' 'defaults:
+  run:
+    shell: bash'
+cc_expect "a top-level defaults is an unsupported top-level key" 2 jd_top "unsupported top-level key"
+cc_mut jd_topq 2 "a top-level defaults with a working-directory is cannot-inspect" m_after '^name: CI$' 'defaults:
+  run:
+    working-directory: /tmp'
+cc_expect "a top-level defaults with a working-directory is an unsupported top-level key" 2 jd_topq "unsupported top-level key"
+# ci-complete の step に足すと canon との不一致で 2。
+for k in "continue-on-error: true" "shell: bash" "if: always()" "defaults: {}"; do
+  kid="cck_${k%%:*}"
+  cc_mut "${kid}" 2 "adding ${k%%:*} to the ci-complete step is cannot-inspect" m_after '^      - name: 全ジョブ結果の検証$' "        ${k}"
+  cc_expect "adding ${k%%:*} to the ci-complete step differs from the accepted form" 2 "${kid}" "differs from the accepted form"
+done
+# steps のキー自体を隠す形（steps ごと走査から外れるため 2）。
+cc_mut hs_q 2 "a quoted steps key in another job is cannot-inspect" m_first '^    steps:$' '    "steps":'
+cc_expect "the fragment for a quoted steps key" 2 hs_q "unsupported steps form"
+cc_mut hs_u 2 "a differently cased Steps key in another job is cannot-inspect" m_first '^    steps:$' '    Steps:'
+cc_expect "the fragment for a Steps key" 2 hs_u "unsupported steps form"
+cc_mut hs_f 2 "a flow-style steps in another job is cannot-inspect" m_first '^    steps:$' '    steps: [{shell: bash, run: x}]'
+cc_expect "the fragment for a flow-style steps" 2 hs_f "unsupported steps form"
+cc_mut hs_al 2 "an alias steps in another job is cannot-inspect" m_first '^    steps:$' '    steps: *x'
+cc_expect "the fragment for an alias steps" 2 hs_al "unsupported steps form"
+cc_mut hs_sp 2 "a steps key with a space before the colon is cannot-inspect" m_first '^    steps:$' '    steps :'
+cc_expect "the fragment for a spaced steps key" 2 hs_sp "unsupported steps form"
+# ci-complete より後ろ（ファイルの最後）のジョブの最後の step の if も数える。
+cc_make if_end "${cc_ids_ok} z" m_append '  z:
+    runs-on: x
+    steps:
+      - name: n
+        if: always()'
+cc_expect "an if in the last step of the last job in the file is cannot-inspect" 2 if_end "not in the accepted list"
+# `if:` の許可リスト: 許可済みの組（build-test の cache の保存の 2 step）は通り、他は 2。
+cc_bt() { # <ID> <ケース名> <期待> <断片> <steps の本文（6 空白のインデントの行）>
+  CC_JOBS="${cc_jobs_default}
+  build-test:
+    runs-on: x
+    steps:
+$5" cc_make "$1" "${cc_ids_ok} build-test"
+  cc_expect "$2" "$3" "$1" "$4"
+}
+cc_bt if_ok1 "the accepted cache-save step if in build-test passes" 0 "all covered" "      - name: Save cargo cache
+        if: ${cc_if}
+        run: echo s
+      - name: Remove target/tmp before cache save
+        if: ${cc_if}
+        run: echo r"
+cc_bt if_ok2 "an if before the name of an accepted step passes" 0 "all covered" "      - if: ${cc_if}
+        name: Save cargo cache
+        run: echo s"
+cc_bt if_ok3 "a comment line between the keys of an accepted step passes" 0 "all covered" "      - name: Save cargo cache
+        # a comment line between keys
+        if: ${cc_if}
+        run: echo s"
+cc_bt if_x1 "an accepted pair used twice in one job is cannot-inspect" 2 "not in the accepted list" "      - name: Save cargo cache
+        if: ${cc_if}
+        run: echo s
+      - name: Save cargo cache
+        if: ${cc_if}
+        run: echo s"
+cc_bt if_x2 "an accepted name with a one-character-different expression is cannot-inspect" 2 "not in the accepted list" "      - name: Save cargo cache
+        if: ${cc_if_f}
+        run: echo s"
+cc_bt if_x3 "an accepted expression wrapped in an expression is cannot-inspect" 2 "not in the accepted list" "      - name: Save cargo cache
+        if: \${{ ${cc_if} }}
+        run: echo s"
+cc_bt if_x4 "an accepted expression in double quotes is cannot-inspect" 2 "not in the accepted list" "      - name: Save cargo cache
+        if: \"${cc_if}\"
+        run: echo s"
+cc_bt if_x5 "an accepted expression with a trailing comment is cannot-inspect" 2 "not in the accepted list" "      - name: Save cargo cache
+        if: ${cc_if} # x
+        run: echo s"
+cc_bt if_x6 "an if with a continuation line is cannot-inspect" 2 "continuation line" "      - name: Save cargo cache
+        if: ${cc_if}
+          || true
+        run: echo s"
+cc_bt if_x7 "a name with a continuation line is cannot-inspect" 2 "continuation line" "      - name: Save cargo
+          cache
+        if: ${cc_if}
+        run: echo s"
+cc_bt if_x8 "an if without a name is cannot-inspect" 2 "without a plain name" "      - if: ${cc_if}
+        run: echo s"
+cc_bt if_x9 "two ifs in one step are cannot-inspect" 2 "duplicate step-level if" "      - name: Save cargo cache
+        if: ${cc_if}
+        if: ${cc_if}
+        run: echo s"
+cc_bt if_x10 "a different step name with an accepted expression is cannot-inspect" 2 "not in the accepted list" "      - name: Save the cargo cache
+        if: ${cc_if}
+        run: echo s"
+CC_JOBS="${cc_jobs_default}
+  deps-audit:
+    runs-on: x
+    steps:
+      - name: Save cargo cache
+        if: ${cc_if}
+        run: echo s" cc_make if_x12 "${cc_ids_ok} deps-audit"
+cc_expect "the accepted pair in an unlisted job (deps-audit) is cannot-inspect" 2 if_x12 "not in the accepted list"
+cc_bt if_x13 "a block scalar if is cannot-inspect" 2 "continuation line" "      - name: Save cargo cache
+        if: |
+          ${cc_if}
+        run: echo s"
+cc_bt if_x14 "a quoted name with an accepted expression is cannot-inspect" 2 "not in the accepted list" "      - name: \"Save cargo cache\"
+        if: ${cc_if}
+        run: echo s"
+cc_bt if_x15 "a differently cased If key is cannot-inspect" 2 "not in the accepted list" "      - name: other
+        If: always()
+        run: echo s"
 
 # ---- 検査不能（2）: run のブロックスカラーの中の浅いコメント行（YAML の構文エラー）----
 cc_mut shallow8 2 "a comment at the run key indent inside the run block is cannot-inspect" m_after '^ *[(][.]check[.]outputs' '        # c'

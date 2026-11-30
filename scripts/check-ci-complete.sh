@@ -14,7 +14,7 @@
 #   - 正規化は、各行の末尾の空白・共通のインデント（ジョブ ID の行を基準にした相対幅は保つ）・YAML のコメント行（run のブロックスカラーの外だけ）
 #     ・空行を除くことだけ。改行や行内の空白は畳まない。run は `run: |` のブロックスカラーだけを認め、その中のコメント行も本文として比べる
 #     （jq のコメントは行末の \ で次の行へ続くため）。
-#   - ワークフローの最上位のキーは name・run-name・on・permissions・concurrency・env・jobs だけ（defaults 等は run のシェルを変える。run-name は表示名だけで、シェルにも判定にも関わらない）。jobs は最後のキー。
+#   - ワークフローの最上位のキーは name・run-name・on・permissions・concurrency・env・jobs だけ（defaults は run のシェルを変えるため 2。run-name は表示名だけで、シェルにも判定にも関わらない）。jobs は最後のキー。
 #     最上位の env のキーは `*_VERSION`・`*_SHA256` の形だけ（BASH_ENV・PATH 等を足せない）。
 #   - ci-complete を変更するときは、同じ変更で本スクリプトの canon も直す（直さないと check が 2 で止まる）。
 #
@@ -31,6 +31,13 @@
 #       outputs・steps の引用符付き・大文字小文字違いのキーも 2 にする。
 #       ci-complete の skipped の許容は `needs.check.outputs.macos` の値に依るため、この定義をリテラルの "false" に書き換えると
 #       macOS の 2 ジョブの skipped が常に許容される。ci-complete の本文と同じく、これらを変えるときは正規形も同じ変更で直す。
+#   (d) ci-complete 以外の全ジョブの steps を読み、ステップ単位の continue-on-error・shell・defaults は値によらず検査不能（2）にする。
+#       ジョブ単位の defaults も 2（最上位の defaults は最上位のキーの許可リストで 2）。ステップの `if:` は（ジョブ ID・step の name・式）の組の完全一致の
+#       許可リスト（allow_if。今は cache の保存の 2 step だけ）にあるものだけを認め、他は 2。許可リストの組は 1 回ずつしか使えない。
+#       steps のキーは素の `steps:`（値なし）だけを認め、引用符付き・大文字小文字違い・フロー形式・別名・コロン前の空白は 2（steps ごと走査から隠れるため）。
+#       steps の項目とステップのキーの列は、check と同じく素の `key:` の形だけを認める許可リスト方式（引用符付きのキー・フロー形式・別名・アンカー・`<<` 等は 2）。
+#       キーは大文字小文字を区別しない。name・if の値の後に深い行（継続行・ブロックスカラー）が続く形は、式を継ぎ足せるため 2。
+#       違反（1）にはせず検査不能（2）に統一する（ジョブ単位の continue-on-error と同じ。1 は needs・skipped の許容の集合の不一致だけ）。
 #   （ci-complete のジョブ単位の if: always() と、集約の jq が success 以外を拒否することは canon に含まれるため (0) で保たれる）
 # required の登録（ruleset）との照合はネットワークと認証が要るためしない（記録: docs/records/task-6-required-checks.md）。
 #
@@ -57,10 +64,11 @@
 # 値が空・コメントだけ・式（${{ }}。matrix で作った名前を含む）を含む name と、name の行の後に深いインデントの継続行が続く形も 2 にする。
 # ジョブ ID・プロパティのキーの大文字小文字違い（`CI-Complete:`・`Name:`）も ci-complete と取り違えない形として扱う（ID は 2、キーは小文字にして name と見る）。
 # ジョブ単位の continue-on-error（値・式を問わない）は、ci-complete 以外のジョブでも 2 にする（失敗が required に現れなくなるため）。
-# 見逃す形: 別の workflow ファイルの同名ジョブ、ステップ単位の continue-on-error（ジョブの失敗にならない形で、本スクリプトは見ない）。
+# 見逃す形: 別の workflow ファイルの同名ジョブ（#6241 の 4 番目）、`pr-title.yml`（同 3 番目）、ステップ単位の `working-directory:`（`defaults` の中身としては 2 になるが、
+# ステップ単位のキーとしては見ない）、`run:` の中の `|| true` 等（行の走査では誤検出と見逃しが避けられないため、規約とレビューで持つ）。
 # 残る限界（check の `outputs.macos`）: `outputs:` のブロックと `id: changes` のステップは正規形と照合する（下の (c)）が、
 # `scripts/ci-changes.sh` そのものは PR の版が走る（PR で中身を書き換えると出力を変えられる）。
-# check のジョブの他のキー・他のステップ（checkout 等）も照合しない。ジョブ単位の `defaults` は #6241 の 2 番目で扱う。
+# check のジョブの他のキー・他のステップ（checkout 等）の中身は照合しない（continue-on-error・shell・defaults・if の有無は上の (d) で見る）。
 # ジョブ単位の `env`・`container` と、前のステップからの `GITHUB_ENV`・`GITHUB_PATH` は #6247 で扱う。
 # ジョブ ID のインデント幅は jobs 直下の最初の行で決め、プロパティの幅はジョブごとの最初のプロパティで決める。
 # 検査を外す引数・環境変数は無い。引数は試験のための workflow ファイルのパス 1 個だけ。出力へ出す名前は ID の文字集合で検査したものだけ。
@@ -208,7 +216,18 @@ parsed="$(awk '
     }
     nbuf = 0; idc = 0; canid = 0
   }
+  # ci-complete 以外の全ジョブの step の `if:` を 1 事実（ジョブ ID・step の name・式。TAB 区切り）として出す（照合はシェル側の許可リスト）。
+  # `if` の重複・`name` の無い step の `if` は検査不能。値の文字列は出力に出さず、シェル側もジョブ ID だけを誤り文に出す。
+  function gflush() {
+    if (gifn > 0) {
+      if (gifn > 1) bad("duplicate step-level if")
+      if (gnamen != 1 || gname == "" || gif == "") bad("step-level if without a plain name or value")
+      print "F " cur "\t" gname "\t" gif
+    }
+    gname = ""; gnamen = 0; gif = ""; gifn = 0; gpend = 0
+  }
   BEGIN {
+    gin = 0; gsind = 0; gkcol = 0; gname = ""; gnamen = 0; gif = ""; gifn = 0; gpend = 0
     SENT = "\001"; blk = 0; blkcol = 0
     shallow = 0; injobs = 0; seen_jobs = 0; ji = 0; pi = 0; cur = ""; incc = 0; inneeds = 0; inrun = 0; rind = 0; ncount = 0
     inout = 0; instep = 0; sind = 0; kcol = 0; nbuf = 0; idc = 0; canid = 0; idtotal = 0; cantotal = 0
@@ -259,6 +278,7 @@ parsed="$(awk '
       # ジョブ ID の行（インデント幅は jobs 直下の最初の行で決める）。引用符付き・アンカー付き等は検査不能にする。
       if (t !~ /^[A-Za-z0-9_-]+:[ \t]*(#.*)?$/) bad("unsupported job key line")
       if (cur == "check") { flushstep(); inout = 0; instep = 0 }
+      gflush(); gin = 0; gsind = 0; gkcol = 0
       cur = t; sub(/:.*$/, "", cur); pi = 0; inrun = 0; shallow = 0; inneeds = 0; incc = 0; name_pending = 0
       # 大文字小文字だけが違う ID は、同名の check run に見える形として解けない。
       if (tolower(cur) == "ci-complete" && cur != "ci-complete") bad("job id collides with ci-complete")
@@ -344,14 +364,53 @@ parsed="$(awk '
       nbuf++; buf[nbuf] = spaces(ind - sind) ctext
     }
   }
+  # ci-complete 以外の全ジョブ（check を含む）の steps: ステップ単位の continue-on-error・shell・defaults は値によらず検査不能にし、
+  # `if:` は step ごとに（ジョブ ID・name・式）を F の行として出す（照合はシェル側）。steps の項目とステップのキーの列は check ジョブと同じく
+  # 素の `key:` の形だけを認める許可リスト方式（引用符付きのキー・フロー形式・別名・アンカー・`<<` 等は検査不能）。キーは大文字小文字を区別しない。
+  # name・if の値の後に深い行（複数行の値）が続く形は、式を継ぎ足せるため検査不能にする。
+  gin && !(ind == pi && t !~ /^-/) {
+    if (ind < pi) bad("unsupported step item")
+    stext = t
+    if (stext !~ /["\047]/) sub(/[ \t]+#.*$/, "", stext)
+    if (gpend && ind > gkcol) bad("continuation line after a step name or if")
+    grest = ""; gkey = 0
+    if (stext ~ /^-([ \t]|$)/ && (gsind == 0 || ind == gsind)) {
+      gflush(); gsind = ind
+      match(stext, /^-[ \t]*/); gkcol = ind + RLENGTH; grest = substr(stext, RLENGTH + 1); gkey = 1
+    } else {
+      if (gsind == 0 || ind < gsind) bad("unsupported step item")
+      if (ind == gkcol) { grest = stext; gkey = 1 }
+      else if (ind < gkcol) bad("unsupported step item")
+    }
+    if (gkey) {
+      gpend = 0
+      if (grest !~ /^[A-Za-z0-9_-]+:([ \t]|$)/) bad("unsupported step item")
+      gk = grest; sub(/:.*$/, "", gk); gv = trim(substr(grest, length(gk) + 2)); gk = tolower(gk)
+      if (gk == "continue-on-error") bad("step-level continue-on-error")
+      if (gk == "shell") bad("step-level shell")
+      if (gk == "defaults") bad("step-level defaults")
+      if (gk == "name") {
+        gnamen++; gpend = 1
+        gname = (gv ~ /^["\047|>&*!]/) ? "\001" : gv
+      }
+      if (gk == "if") { gifn++; gpend = 1; gif = (gv ~ /^[|>&*!]/) ? "\001" : gv }
+    }
+  }
   # ci-complete 以外のジョブ: プロパティのキーを正規化し（引用符付き・コロン前の空白を許す）、解釈できない形は検査不能にする。
   ind == pi && t !~ /^-/ {
     if (match(t, /^("[A-Za-z0-9_-]+"|\047[A-Za-z0-9_-]+\047|[A-Za-z0-9_-]+)[ \t]*:/)) {
-      pk = substr(t, 1, RLENGTH); prest = substr(t, RLENGTH + 1)
+      pk = substr(t, 1, RLENGTH); prest = substr(t, RLENGTH + 1); praw = pk
       sub(/[ \t]*:$/, "", pk); gsub(/["\047]/, "", pk)
       t = pk ":" prest
     } else bad("unsupported job property line")
     if (tolower(pk) == "continue-on-error") bad("job-level continue-on-error")
+    if (tolower(pk) == "defaults") bad("job-level defaults")
+    # steps のキーは素の `steps:`（値なし）だけを認める（引用符付き・大文字小文字違い・フロー形式・別名は steps ごと走査から隠れるため検査不能）。
+    gflush(); gin = 0
+    if (tolower(pk) == "steps") {
+      if (praw != "steps:" || prest !~ /^[ \t]*(#.*)?$/) bad("unsupported steps form")
+      gin = 1; gsind = 0; gkcol = 0
+    }
     if (tolower(pk) == "name") {
       # 他のジョブの name が ci-complete と同名だと、同名の check run で required を迂回できる。解けない形は検査不能にする。
       name_pending = 1
@@ -373,6 +432,7 @@ parsed="$(awk '
   END {
     if (fail) exit
     if (cur == "check") flushstep()
+    gflush()
     print "X " (idtotal + 0) " " (cantotal + 0)
     if (!seen_jobs) print "E no jobs section"
     else if (!("ci-complete" in jobs)) print "M"
@@ -471,6 +531,23 @@ fi
 got_s="$(printf '%s\n' "${parsed}" | { grep '^S ' || true; } | cut -c3-)" || exit 2
 if [ "${got_s}" != "${canon_s}" ]; then
   cannot "check job changes step differs from the accepted form; if intended, change canon_s in scripts/check-ci-complete.sh in the same change"
+fi
+
+# (d) ci-complete 以外の全ジョブの step の `if:` は、（ジョブ ID・step の name・式）の組の完全一致の許可リストだけを認める。
+# 許可するのは、cache の保存の 2 step（main への push で、cache が当たらなかったときだけ保存する。#55）だけ。式は ci.yml と同じ文字列。
+# 許可リストの各行は 1 回だけ使える（同じ組を 2 回使う形は余りとして 2 になる）。追加は、理由を添えて人が判断する（本スクリプトを直す変更で足す）。
+# 区切りは TAB（awk の出力と同じ）。ステップ単位の continue-on-error・shell・defaults は値によらず awk 側で 2 にしている。
+cache_if="github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'"
+allow_if="$(
+  for j in build-test lint it-db-ci; do
+    printf '%s\t%s\t%s\n' "${j}" "Remove target/tmp before cache save" "${cache_if}"
+    printf '%s\t%s\t%s\n' "${j}" "Save cargo cache" "${cache_if}"
+  done | sort
+)" || exit 2
+got_if="$(pick F)" || exit 2
+d="$(setdiff -23 "${got_if}" "${allow_if}")" || exit 2
+if [ -n "${d}" ]; then
+  cannot "a step-level if is not in the accepted list (job: $(printf '%s\n' "${d}" | cut -f1 | sort -u | tr '\n' ' '))"
 fi
 
 jobs_all="$(pick J | { grep -vx 'ci-complete' || true; })" || exit 2

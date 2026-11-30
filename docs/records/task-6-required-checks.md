@@ -42,6 +42,11 @@ spec の本文は写さない。ワークフロー（`.github/workflows/`）・r
 `ci-complete` の skipped の許容は `needs.check.outputs.macos` の値に依るため、定義をリテラルの `"false"` にすると macOS の 2 ジョブの skipped が常に許容されたが、これを一致しなければ 2（検査不能）で止める。
 `id: changes` のステップがちょうど 1 つであることも確かめる（行の走査で見える範囲に限る。steps の項目とステップのキーの列は素の `key:` の形だけを認める許可リスト方式で、外れる形〔`-` の後のコメント〔単独のコメント行は通る〕・`-` だけ・引用符付きのキー・フロー形式・別名・`<<` 等〕と、id の値が素のトークンでない形は 2。`outputs`・`steps` の引用符付き・大文字小文字違いのキーも 2。大文字小文字違いの id も数える）。回帰テストは part 16。残る限界: `scripts/ci-changes.sh` の中身は PR の版が走ること、`check` のジョブの他のキー・他のステップは照合しないこと（ジョブ単位の `defaults` は #6241 の 2 番目、ジョブ単位の `env`・`container` と前のステップからの `GITHUB_ENV`・`GITHUB_PATH` は #6247）。上の記録は書き換えない。
 
+2026-11-30 の追記（#6241 の 2 番目）: `scripts/check-ci-complete.sh` が `ci-complete` 以外の全ジョブのステップを読むようにした。
+ステップ単位の `continue-on-error`・`shell`・`defaults`、ジョブ単位の `defaults`（最上位の `defaults` は従来から 2）は、値・キーの形（引用符付き・大文字小文字違い・フロー形式・アンカー）によらず 2（検査不能。ジョブ単位の `continue-on-error` と同じ分け方）にする。
+ステップの `if:` は、（ジョブ ID・step の name・式）の完全一致の許可リストだけを認める。許可したのは `build-test`・`lint`・`it-db-ci` の cache の保存の 2 step（`Remove target/tmp before cache save`・`Save cargo cache`）の 6 組で、他は 2。
+`steps` のキーは素の `steps:` だけを認める（引用符付き・大文字小文字違い・フロー形式・別名は steps ごと走査から隠れるため 2）。`run:` の中の `|| true` は見ない（規約とレビューで持つ）。`pr-title.yml` と別の workflow ファイルの同名ジョブは #6241 の 3・4 番目。回帰テストは part 16。上の記録は書き換えない。
+
 ## 2. required の登録との照合
 
 `gh api repos/Fandhe-AI/fandhe-auth/rules/branches/main`（GET のみ）で読んだ required status checks は 15 件。
