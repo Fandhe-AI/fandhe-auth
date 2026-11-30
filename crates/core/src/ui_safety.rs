@@ -9,7 +9,7 @@
 //! 型で閉じているのは実行時の値だけである。コンパイル時の定数は、`html_literal!` の外の手書きの
 //! `impl Markup`・`SafeHtml::__from_markup`（どちらも `doc(hidden)` の公開項目）の直接の呼び出しからも入る。
 //! そのため「作る道は 2 つだけ」とは言えず、`html_literal!` 以外の入口が使われていないことは後続の走査で見る
-//! （TODO(#5796): TASK-771 (2/8) の走査で `Markup` の実装と `__from_markup` の呼び出しを数える）。
+//! （走査は `scripts/check-safe-html.sh`・`make html-scan` の H0〜H2。`make check` への結線は TODO(#5802)）。
 //!
 //! 実行時の文字列を包む道は置かない。`SafeHtml::__from_markup` は型引数の関連定数（`Markup::TEXT`）からだけ
 //! 値を取る。関連定数はコンパイル時に決まる値しか持てず、実行時の文字列（`Box::leak` 等）は渡せない
@@ -177,7 +177,7 @@ impl SafeHtml {
 
     /// [`html_literal!`] が呼ぶ。マークアップは型引数 `M` の関連定数から取るため、
     /// コンパイル時に決まる値だけが入る（実行時の文字列は関連定数に入れられない）。
-    /// `doc(hidden)` だが公開で、直接呼ぶ道は型では塞げない（走査で見る。TODO(#5796)）。
+    /// `doc(hidden)` だが公開で、直接呼ぶ道は型では塞げない（走査で見る。`make html-scan` の H1・H2。`make check` への結線は TODO(#5802)）。
     #[doc(hidden)]
     pub const fn __from_markup<M: Markup>() -> SafeHtml {
         SafeHtml {
