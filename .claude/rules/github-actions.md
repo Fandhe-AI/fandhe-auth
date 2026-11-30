@@ -111,7 +111,7 @@ PR タイトルの Conventional Commits の検査（ジョブ `pr-title`、check
 
 - 背景: `ci.yml` の `types` に `edited` を入れていたのは、PR タイトルの修正だけで `pr-title` ジョブを走らせ直すためだった。
   `edited` は本文の編集でも起き、そのたびに CI 全体（macOS のジョブを含む）が走り直していた（`.cursor/config/bugbot.yaml` の冒頭のコメント）
-- 利用者の決定（2026-11-30。この作業の依頼の中で利用者が決めた。決めたのは利用者で、AI ではない。ACPT-7）は次の 5 つ
+- 利用者の決定（2026-11-30。この作業の依頼の中で利用者が決めた。決めたのは利用者で、AI ではない。ACPT-7）は次の 6 つ（6 は同じ日に後から足した）
   1. `ci.yml` の `pull_request.types` から `edited` を外す（PR の本文・タイトルの編集で CI 全体を走らせ直さない）
   2. PR タイトルの検査を、`types` に `edited` を含む別の workflow（`pr-title.yml`）へ移す
   3. ジョブ名（check 名）`PR title (Conventional Commits)` を文字どおり変えず、GitHub Actions から出す。
@@ -119,7 +119,11 @@ PR タイトルの Conventional Commits の検査（ジョブ `pr-title`、check
   4. `ci-complete` の `needs` から `pr-title` を外し、jq の `pr-title` の skipped の扱いも合わせる（許容を消す）
   5. base の変更（`github.event.changes.base` がある `edited`）では `pr-title.yml` を失敗させ、push し直すよう案内する
       （base を付け替えたときに `ci.yml` が走り直さない穴を塞ぐため）
-- 形（次は、上の 5 つを満たす形として main が選んだもので、main の読み。利用者の決定には含まれていない。変えるときはこの節を直す）
+  6. 5 の失敗が、同じ head のまま後で起きた別の `edited`（タイトル・本文の編集）の success で上書きされる穴を、仕組みを足して塞ぐ
+      （2026-11-30。PR #6228 への codex の P1〔2 巡〕を受けて、利用者が決めた）。`pr-title.yml` の毎回の実行で、PR の timeline の最新の base の付け替えの時刻と、
+      head の SHA に対する `ci.yml` の run（`pull_request` のイベント）を比べ、付け替えの後に `ci.yml` が走っていなければ失敗させ、push し直すか close → reopen するよう案内する。
+      読み取りは `GITHUB_TOKEN` の最小の read の権限で行い、API の取得の失敗は失敗に倒す（fail-closed）。処理は `scripts/` のスクリプトに置き、試験を `make test-hooks` に足す
+- 形（次は、上の 6 つを満たす形として main が選んだもので、main の読み。利用者の決定には含まれていない。変えるときはこの節を直す）
   - `name:` は `CI` 以外にする（`main-red-notify.yml` は `CI` の名前で購読し、concurrency の group は `github.workflow` を含むため）
   - トリガーは `pull_request` の `opened`・`synchronize`・`reopened`・`edited` だけ。`push` は持たない（PR タイトルは PR にしか無い）。`paths` を付けない（「発火条件の方針」）
   - ジョブは `pr-title` の 1 つだけ。手動マージの (g) は、required に無い check-run を `trust-root-secret-scan.yml` のジョブだけに限るため、ジョブを足すと (g) を満たさない
@@ -131,8 +135,21 @@ PR タイトルの Conventional Commits の検査（ジョブ `pr-title`、check
     `changes.base` が無いときは、`null` なら `'null'`、空文字列なら `'""'` になり、どちらも除く。オブジェクトなら `{` で始まる JSON になり、どちらとも一致しえない。
     外れる向きは fail-closed で、無いときの表現がこの 2 つのどちらでもなければ、base の変更でない `edited`（タイトル・本文の編集）まで失敗する（黙って通ることは無い）。
     この判定は〔実機〕未試験で、base を付け替えて失敗することを実際の PR で確かめるまでは、「base の変更で失敗する」を確かめた事実として扱わない
+  - 上の 6 の確かめは、checkout の後の step で `scripts/pr-base-check.sh` を呼んで行う（チェックリスト 3）。PR の番号・head の SHA・base の名前・イベントの種類・repo の名前は `env` で渡す（チェックリスト 10）。判定は次のとおり
+    - 付け替えの時刻: GraphQL の `pullRequest.timelineItems` の `BASE_REF_CHANGED_EVENT` と `AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT`（base のブランチの削除で GitHub が付け替えたとき）の `createdAt` の最大を T とする。
+      どちらも無ければ合格とし、run の一覧は取らない。同じ応答の `baseRefName` がイベントの base（`github.event.pull_request.base.ref`）と違えば失敗にする（実行中に付け替えられた）
+    - `ci.yml` の run: REST の `actions/workflows/ci.yml/runs` を `head_sha`（イベントの head の SHA）と `event=pull_request` で絞って取り、`created_at` が T より後（同じ秒は後に数えない）で、
+      `cancelled` で終わっていないものが 1 つでもあれば合格とする（実行中のものも数える。`ci.yml` 自体の合否は `ci-complete` などの required が見る）
+    - `created_at` で比べ、`run_started_at`・`updated_at` を使わない。付け替えの前の run を re-run すると、`run_started_at` は新しくなるが、イベントの内容（古い base）はそのままのため
+    - run の時点の base は API から読まない（run の `pull_requests[]` は、マージ済みの PR では空で、fork の PR でも空になり、run の時点の base を表すとは読めない）。
+      T より後に作られた run は、その後に付け替えが無いため、今の base で走ったと順序から読む
+    - `opened`・`synchronize`・`reopened` のときは、同じイベントで起動した `ci.yml` の run がまだ一覧に出ないことがあるため、見つからなければ 10 秒おきに 6 回まで取り直す（`edited` では取り直さない）
+    - 終了コードは 0 合格・1 付け替えの後に `ci.yml` が走っていない・2 検査不能（API・`gh`・`jq` の失敗、JSON の形の誤り、時刻の形の誤り、入力の欠け）。0 以外はどれも step を失敗させる。
+      ログには固定の文言と時刻・run の ID（数値）だけを出し、ブランチ名・タイトルなど API の文字列を出さない
+    - `gh api` は GET だけを使う（GraphQL の照会を除き `-f`・`-F`・`-X`・`--input` を渡さない。GraphQL は照会だけで mutation を送らない）
   - タイトルは `env` 経由でファイルに書き、`scripts/hooks/commit-msg-check.sh` に通す（チェックリスト 10。`ci.yml` にあったときの `pr-title` ジョブと同じ）
-  - 権限はトップを `{}` にし、ジョブに `contents: read`（checkout に要る）だけを付ける。checkout は `persist-credentials: false`。action は commit SHA で固定する（チェックリスト 8・9）
+  - 権限はトップを `{}` にし、ジョブに `contents: read`（checkout に要る）・`pull-requests: read`（GraphQL の PR の timeline）・`actions: read`（`ci.yml` の run の一覧）だけを付ける。
+    書き込みの権限と secrets は与えない。checkout は `persist-credentials: false`。action は commit SHA で固定する（チェックリスト 8・9）
   - concurrency は「発火条件の方針」の形（group `ci-${{ github.workflow }}-${{ github.ref }}`・`cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}`）。
     `main` への push を持たないため、いつも古い実行を取り消す側になる
 - `ci-complete` で束ねない理由（チェックリスト 2 の例外）: `needs` は同じ workflow のジョブしか参照できない（GitHub Actions の仕様）。
@@ -141,18 +158,21 @@ PR タイトルの Conventional Commits の検査（ジョブ `pr-title`、check
 - base を付け替えた PR の案内: 新しいコミットを push する（空のコミットでもよい）か、PR を close して reopen する。
   どちらも `ci.yml`・`pr-title.yml`・`ai-review.yml` を走らせ直す（`synchronize`・`reopened`）。`ai-review.yml` はもとから `edited` を持たず、base の変更では走り直さない
 - 既知の限界（main の読み。〔実機〕未試験）
-  - base の変更の失敗は残り続けない。同じ head のまま後で別の `edited`（タイトル・本文の編集）が起きると、新しい実行が success を出す。
-    required の判定は同じ名前の最新の check-run で行われると読めるため、base の変更の後に `ci.yml` を走らせ直さないまま、マージの条件を満たしうる。
+  - base の変更の失敗は、同じ head のまま後で別の `edited`（タイトル・本文の編集）が起きると、新しい実行が出す結果で置き換わる（required の判定は同じ名前の最新の check-run で行われると読める）。
     base の変更の実行が、続く `edited` の実行で concurrency により取り消されることもある。
-    塞げるのは、base の変更の後に、同じ head で別の `edited` が起きない間だけである。これを塞ぐ手段（API・timeline での確かめ）を足すかは決めていない（決めるのは利用者）
-  - `pr-title.yml` も `ci.yml` と同じく PR の版が走り、PR が書き換えられる（「秘密情報の検査ジョブ」の節の既知の限界と同じ型）。書き換える PR はレビュー（AGENTS.md の P1 表）で見る
+    この穴は、上の 6 の確かめ（`scripts/pr-base-check.sh`）で塞ぐ（2026-11-30。利用者の決定）。続く `edited` の実行も timeline の付け替えの時刻と `ci.yml` の run を比べ直すため、付け替えの後に `ci.yml` が走っていなければ再び失敗する。
+    塞いだことは〔実機〕未試験で、実際の PR で確かめるまでは事実として扱わない
+  - 確かめは `pr-title.yml` が走ったときだけ行う。最後の `pr-title.yml` の実行の後に、付け替えの前の `ci.yml` の run を re-run すると、`ci-complete` などの最新の check-run は古い base のイベントの結果になるが、これは見ない
+  - run の時点の base は順序から読む（上の形）。付け替えの直前のイベント（`synchronize` など）の run が、付け替えの後に作られたときは、古い base で走った run を付け替えの後の run に数える。間は秒の単位で、塞がない
+  - 時刻は秒の単位で、同じ秒の run は付け替えの後に数えない（失敗の向き）。`opened`・`synchronize`・`reopened` で、取り直しの間（約 60 秒）に `ci.yml` の run が一覧に出なければ失敗する（push し直すか close → reopen で解ける）
+  - `pr-title.yml` も `ci.yml` と同じく PR の版が走り、PR が書き換えられる（`scripts/pr-base-check.sh` を含む。「秘密情報の検査ジョブ」の節の既知の限界と同じ型）。書き換える PR はレビュー（AGENTS.md の P1 表）で見る
 - 例外: `pr-title.yml` を `ci.yml` の外の workflow に置き、`pr-title` を `ci-complete` の `needs` に入れない（チェックリスト 1・2 の例外）。required には個別に登録済みの context で入る
   - 承認の記録
-    - 根拠: 上の背景。利用者が 2026-11-30 に、この作業の依頼の中で決めた（上の 5 つ）
+    - 根拠: 上の背景。利用者が 2026-11-30 に、この作業の依頼の中で決めた（上の 5 つ）。同じ日に、6（既知の限界の穴を仕組みで塞ぐ）を足した
     - 適用範囲: `pr-title.yml` の 1 本と、そのジョブ `pr-title` の 1 つだけ（上の形）。ほかのジョブ・workflow を `ci.yml` の外に出す・`needs` から外すことには広げない
     - 承認者: 利用者
     - 承認日: 2026-11-30
-    - 見直し: `pr-title.yml` にジョブ・トリガーを足すとき、check 名を変えるとき（ruleset の変更が要り、利用者の指示を待つ）、上の既知の限界を塞ぐ手段を足すとき。見直して承認が記録されるまで範囲を広げない
+    - 見直し: `pr-title.yml` にジョブ・トリガー・権限を足すとき、check 名を変えるとき（ruleset の変更が要り、利用者の指示を待つ）、6 の確かめの判定（比べる時刻・数える run・取り直し）を変えるとき。見直して承認が記録されるまで範囲を広げない
 
 ## 依存の検査の拡張点（`deps-audit`。TASK-6 6/10）
 
