@@ -741,6 +741,7 @@ cc_stl st_coe continue-on-error true "${cc_stk} continue-on-error"
 cc_stl st_coe_f continue-on-error false "${cc_stk} continue-on-error"
 cc_stl st_sh shell bash "${cc_stk} shell"
 cc_stl st_df defaults '{}' "${cc_stk} defaults"
+cc_stl st_wd working-directory 'x/' "${cc_stk} working-directory"
 cc_stl st_if if "always()" "step-level if"
 # 他のファイルへ処理を移す uses（2）。外部の action（owner/repo@ref）は今のまま通る。
 cc_mut us_l 2 "a local action uses in another job is cannot-inspect" m_after '^      - run: echo a$' '      - uses: ./.github/actions/x'
@@ -749,6 +750,19 @@ cc_mut us_d 2 "a docker uses in another job is cannot-inspect" m_after '^      -
 cc_expect "the fragment for a docker uses" 2 us_d "unsupported step uses"
 cc_mut us_q 2 "a quoted uses value is cannot-inspect" m_after '^      - run: echo a$' '      - uses: "actions/checkout@v7"'
 cc_expect "the fragment for a quoted uses" 2 us_q "unsupported step uses"
+cc_mut us_e1 2 "a job-level quoted uses key is cannot-inspect" m_after '^  a:$' '    "uses": ./x.yml'
+cc_expect "the fragment for a quoted job-level uses" 2 us_e1 "job-level uses"
+cc_mut us_e2 2 "a job-level upper-case USES key is cannot-inspect" m_after '^  a:$' '    USES: ./x.yml'
+cc_expect "the fragment for an upper-case job-level USES" 2 us_e2 "job-level uses"
+cc_mut us_e3 2 "an empty step uses is cannot-inspect" m_after '^      - run: echo a$' '      - uses:'
+cc_expect "the fragment for an empty step uses" 2 us_e3 "unsupported step uses"
+cc_mut us_e4 2 "a step uses whose value is on the next line is cannot-inspect" m_after '^      - run: echo a$' '      - uses:
+          actions/checkout@v7'
+cc_expect "the fragment for a step uses on the next line" 2 us_e4 "unsupported step uses"
+cc_mut us_e5 2 "a step uses with an expression is cannot-inspect" m_after '^      - run: echo a$' '      - uses: ${{ matrix.action }}'
+cc_expect "the fragment for an expression step uses" 2 us_e5 "unsupported step uses"
+cc_mut us_e6 2 "an external uses with a quote in the trailing comment is cannot-inspect (safe-side false positive)" m_after '^      - run: echo a$' "      - uses: actions/checkout@v7 # it's"
+cc_expect "the fragment for a quoted trailing comment on uses" 2 us_e6 "unsupported step uses"
 cc_mut us_u 2 "a differently cased Uses key with a local action is cannot-inspect" m_after '^      - run: echo a$' '      - Uses: ./x'
 cc_expect "the fragment for a Uses key" 2 us_u "unsupported step uses"
 cc_mut us_dd 2 "a parent-directory uses is cannot-inspect" m_after '^      - run: echo a$' '      - uses: ../x@v1'
@@ -776,11 +790,20 @@ $5
 }
 cc_ev ev_ok1 "a step env with accepted names and any values passes" 0 "all covered" '          EVENT_NAME: ${{ github.event_name }}
           GIT_TERMINAL_PROMPT: "0"
-          RESULTS: anything # a comment'
+          WORKSPACE: anything # a comment'
 cc_ev ev_ok2 "an empty step env passes" 0 "all covered" '          # only a comment'
 cc_make ev_end "${cc_ids_ok}" m_after '^      - run: echo a$' '      - name: e
         env:'
 cc_expect "an empty step env at the end of a job does not leak into the next job" 0 ev_end "all covered"
+cc_mut ev_y2 2 "an env with a fromJSON expression is cannot-inspect" m_after '^      - run: echo a$' '      - env: ${{ fromJSON(needs.x.outputs.y) }}'
+cc_expect "the fragment for a fromJSON step env" 2 ev_y2 "unsupported step env"
+cc_mut ev_y3 2 "an env with a literal block scalar is cannot-inspect" m_after '^      - run: echo a$' '      - env: |
+          A: b'
+cc_expect "the fragment for a literal block env" 2 ev_y3 "unsupported step env"
+cc_mut ev_y4 2 "an env with a folded block scalar is cannot-inspect" m_after '^      - run: echo a$' '      - env: >
+          A: b'
+cc_expect "the fragment for a folded block env" 2 ev_y4 "unsupported step env"
+cc_ev ev_y5 "RESULTS is not in the accepted env names" 2 "not in the accepted list" '          RESULTS: x'
 cc_ev ev_x1 "BASH_ENV in a step env is cannot-inspect" 2 "not in the accepted list" '          BASH_ENV: ./x.sh'
 cc_ev ev_x2 "MAKEFLAGS in a step env is cannot-inspect" 2 "not in the accepted list" '          MAKEFLAGS: -i'
 cc_ev ev_x3 "a lower-case key in a step env is cannot-inspect" 2 "unsupported step env" '          bash_env: x'

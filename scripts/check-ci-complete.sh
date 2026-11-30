@@ -41,7 +41,7 @@
 #       ステップ単位の `env:` は、キー名を許可リスト（awk の env_ok。今の ci.yml の step の env にある名前）で照合し、無い名前・`^[A-Z_][A-Z0-9_]*$` に合わない名前・
 #       引用符・フロー形式・アンカー・`<<`・重複・値の後に深い行が続く形は 2（BASH_ENV・MAKEFLAGS 等で run と shell に触れずに失敗を 0 にできるため、名前の拒否リストにしない）。
 #       値は照合しない（値の書き換えは `run:` の中身の書き換えと同じ類で、レビュー〔#5985〕が見る）。ジョブ単位の `env`・`container`・`GITHUB_ENV` は #6247。
-#       steps の中のタブも 2（check のジョブと同じ）。ステップ単位の `working-directory:` は見ない（`run:` の中身と同じ類。レビュー〔#5985〕が見る）。
+#       steps の中のタブも 2（check のジョブと同じ）。ステップ単位の `working-directory:` も 2（ディレクトリの Makefile 等で `run:` に触れずに失敗を 0 にできるため）。
 #       違反（1）にはせず検査不能（2）に統一する（ジョブ単位の continue-on-error と同じ。1 は needs・skipped の許容の集合の不一致だけ）。
 #   （ci-complete のジョブ単位の if: always() と、集約の jq が success 以外を拒否することは canon に含まれるため (0) で保たれる）
 # required の登録（ruleset）との照合はネットワークと認証が要るためしない（記録: docs/records/task-6-required-checks.md）。
@@ -69,11 +69,12 @@
 # 値が空・コメントだけ・式（${{ }}。matrix で作った名前を含む）を含む name と、name の行の後に深いインデントの継続行が続く形も 2 にする。
 # ジョブ ID・プロパティのキーの大文字小文字違い（`CI-Complete:`・`Name:`）も ci-complete と取り違えない形として扱う（ID は 2、キーは小文字にして name と見る）。
 # ジョブ単位の continue-on-error（値・式を問わない）は、ci-complete 以外のジョブでも 2 にする（失敗が required に現れなくなるため）。
-# 見逃す形: 別の workflow ファイルの同名ジョブ（#6241 の 4 番目）、`pr-title.yml`（同 3 番目）、ステップ単位の `working-directory:`（`defaults` の中身としては 2 になるが、
-# ステップ単位のキーとしては見ない）、`run:` の中の `|| true` 等（行の走査では誤検出と見逃しが避けられないため、規約とレビューで持つ）。
+# 見逃す形: 別の workflow ファイルの同名ジョブ（#6241 の 4 番目）、`pr-title.yml`（同 3 番目）、`run:` の中の `|| true` 等（行の走査では誤検出と見逃しが避けられないため、規約とレビューで持つ）。
 # 残る限界（check の `outputs.macos`）: `outputs:` のブロックと `id: changes` のステップは正規形と照合する（下の (c)）が、
 # `scripts/ci-changes.sh` そのものは PR の版が走る（PR で中身を書き換えると出力を変えられる）。
-# check のジョブの他のキー・他のステップ（checkout 等）の中身は照合しない（continue-on-error・shell・defaults・if の有無は上の (d) で見る）。
+# check のジョブの他のキー・他のステップ（checkout 等）の中身は照合しない（continue-on-error・shell・defaults・working-directory・if の有無、env のキー名、uses の形、タブは上の (d) で見る）。
+# 安全側の誤検出（steps の読みは 2 に倒れる）: (a) `run: |` の本文にタブがあっても 2 になる（steps の中のタブはブロックスカラーの中身も区別しない）。
+# (b) `uses:` の行末のコメントに引用符があると、行末のコメントを落とさないため値が形に合わず 2 になる。
 # ジョブ単位の `env`・`container` と、前のステップからの `GITHUB_ENV`・`GITHUB_PATH` は #6247 で扱う。
 # ジョブ ID のインデント幅は jobs 直下の最初の行で決め、プロパティの幅はジョブごとの最初のプロパティで決める。
 # 検査を外す引数・環境変数は無い。引数は試験のための workflow ファイルのパス 1 個だけ。出力へ出す名前は ID の文字集合で検査したものだけ。
@@ -234,7 +235,7 @@ parsed="$(awk '
   BEGIN {
     # ステップ単位の env: のキー名の許可リスト（今の ci.yml の step の env にある名前。ジョブを問わず同じ集合。値は照合しない）。
     # 足すときは、失敗した step を 0 で終わらせる名前（BASH_ENV・MAKEFLAGS・PATH 等）でないことを確かめる。
-    env_ok = " EVENT_NAME BASE_REF PR_HEAD_SHA WORKSPACE SERVER_URL REPOSITORY TRUSTED_REF HEAD_SHA RESULTS GIT_TERMINAL_PROMPT "
+    env_ok = " EVENT_NAME BASE_REF PR_HEAD_SHA WORKSPACE SERVER_URL REPOSITORY TRUSTED_REF HEAD_SHA GIT_TERMINAL_PROMPT "
     genv = 0; genvind = 0; genvseen = ""
     gin = 0; gsind = 0; gkcol = 0; gname = ""; gnamen = 0; gif = ""; gifn = 0; gpend = 0
     SENT = "\001"; blk = 0; blkcol = 0
@@ -410,6 +411,8 @@ parsed="$(awk '
       if (gk == "continue-on-error") bad("step-level continue-on-error")
       if (gk == "shell") bad("step-level shell")
       if (gk == "defaults") bad("step-level defaults")
+      # working-directory は、ディレクトリの Makefile 等で run の中身に触れずに step を 0 で終わらせられる（`uses: ./…` と同じ類）ため 2。
+      if (gk == "working-directory") bad("step-level working-directory")
       if (gk == "env") {
         if (gv != "") bad("unsupported step env")
         genv = 1
