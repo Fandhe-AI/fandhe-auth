@@ -143,8 +143,11 @@ PR タイトルの Conventional Commits の検査（ジョブ `pr-title`、check
     - `created_at` で比べ、`run_started_at`・`updated_at` を使わない。付け替えの前の run を re-run すると、`run_started_at` は新しくなるが、イベントの内容（古い base）はそのままのため
     - run の時点の base は API から読まない（run の `pull_requests[]` は、マージ済みの PR では空で、fork の PR でも空になり、run の時点の base を表すとは読めない）。
       T より後に作られた run は、その後に付け替えが無いため、今の base で走ったと順序から読む
-    - `opened`・`synchronize`・`reopened` のときは、同じイベントで起動した `ci.yml` の run がまだ一覧に出ないことがあるため、見つからなければ 10 秒おきに 6 回まで取り直す（`edited` では取り直さない）
-    - 終了コードは 0 合格・1 付け替えの後に `ci.yml` が走っていない・2 検査不能（API・`gh`・`jq` の失敗、JSON の形の誤り、時刻の形の誤り、入力の欠け）。0 以外はどれも step を失敗させる。
+    - `opened`・`synchronize`・`reopened` のときは、同じイベントで起動した `ci.yml` の run がまだ一覧に出ないことがあるため、見つからなければ 10 秒おきに 6 回まで取り直す（`edited` では取り直さない）。
+      回数と間隔は環境変数 `PR_BASE_CHECK_RETRIES`・`PR_BASE_CHECK_SLEEP` で変えられる（試験で縮めるため。`pr-title.yml` は設定しない）
+    - timeline の `totalCount` は `itemTypes` で絞る前の件数のため使わず、絞った後の `pageCount` と `nodes` の件数の一致を確かめる
+    - 終了コードは 0 合格（付け替えが無い、または付け替えの後の run がある）・1 付け替えの後に `ci.yml` が走っていない、または API の base がイベントの base と違う・
+      2 検査不能（API・`gh`・`jq` の失敗、JSON の形の誤り、時刻の形の誤り、入力の欠け、run の一覧が 100 件で打ち切られて付け替えの後の run が見つからない）。0 以外はどれも step を失敗させる。
       ログには固定の文言と時刻・run の ID（数値）だけを出し、ブランチ名・タイトルなど API の文字列を出さない
     - `gh api` は GET だけを使う（GraphQL の照会を除き `-f`・`-F`・`-X`・`--input` を渡さない。GraphQL は照会だけで mutation を送らない）
   - タイトルは `env` 経由でファイルに書き、`scripts/hooks/commit-msg-check.sh` に通す（チェックリスト 10。`ci.yml` にあったときの `pr-title` ジョブと同じ）
