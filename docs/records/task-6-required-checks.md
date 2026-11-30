@@ -48,8 +48,9 @@ spec の本文は写さない。ワークフロー（`.github/workflows/`）・r
 `steps` のキーは素の `steps:` だけを認める（引用符付き・大文字小文字違い・フロー形式・別名は steps ごと走査から隠れるため 2）。`run:` の中の `|| true` は見ない（規約とレビューで持つ）。`pr-title.yml` と別の workflow ファイルの同名ジョブは #6241 の 3・4 番目。回帰テストは part 16。上の記録は書き換えない。
 
 2026-11-30 の追記（#6241 の 2 番目の続き。監査の指摘への対応）: ステップ単位の `env:` のキー名を許可リスト（script の `env_ok`）で照合し、無い名前・`^[A-Z_][A-Z0-9_]*$` に合わない名前・引用符・フロー形式・アンカー・`<<`・重複・値の後に深い行が続く形は 2 にした（`BASH_ENV`・`MAKEFLAGS` で `run:` と `shell:` に触れずに失敗した step を 0 で終わらせる形を防ぐ。名前の拒否リストにしない）。値は照合しない（値の書き換えは `run:` の中身の書き換えと同じ類で、レビュー〔#5985〕が見る）。
-ジョブ単位の `uses:`（reusable workflow）と、`owner/repo[/path]@ref` の形でないステップの `uses:`（`./…`・`docker://…`・引用符付き）は、他のファイルへ処理を移すため 2 にした。steps の中のタブも 2。
-訂正（再監査）: ステップ単位の `working-directory:` は 2 にした（ディレクトリの Makefile 等で `run:` に触れずに step を 0 で終わらせられるため。上の「見ない」は誤りだった）。`env:` の許可リストから、`ci-complete` が canon で照合される `RESULTS` を外した（9 個）。限界: `run: |` の本文のタブと、`uses:` の行末のコメントの引用符は、安全側の誤検出で 2 になる。許可した `if:` の式（`allow_if`）は `always()`・`failure()`・`cancelled()` などの状態の関数を含まない。足すときはこれを確かめる。上の記録は書き換えない。
+ジョブ単位の `uses:`（reusable workflow）は 2。ステップの `uses:` は、許可リスト（script の `uses_ok`。今の `ci.yml` にある `actions/checkout`・`actions/cache/restore`・`actions/cache/save` の 3 つ）の名前と、40 桁の小文字 16 進数の ref だけを認め、自 repo の action（path 付き）・タグ・ブランチ・短い sha・大文字の sha・許可リストに無い名前・`./…`・`docker://…`・引用符付きは 2 にした。steps の中のタブも 2。
+ステップの `with:` は、（action 名:入力キー）の組の許可リスト（script の `with_ok`。今の `ci.yml` にある組: checkout の `persist-credentials`・`fetch-depth`、cache/restore の `path`・`key`・`restore-keys`、cache/save の `path`・`key`）で照合する。無い組・`uses` の無い `with`・引用符・フロー形式・アンカー・`<<`・重複・値の後の深い行（ブロックスカラーの本文を除く）は 2。値は照合しない（値の書き換えは `run:` の中身の書き換えと同じ類で、レビュー〔#5985〕が見る）。
+ステップ単位の `working-directory:` は 2（ディレクトリの Makefile 等で `run:` に触れずに step を 0 で終わらせられるため）。`env:` の許可リストは `ci-complete` 以外の step の env にある 9 個の名前。限界: `run: |` の本文のタブと、`uses:` の行末のコメントの引用符は、安全側の誤検出で 2 になる。許可した `if:` の式（`allow_if`）は `always()`・`failure()`・`cancelled()` などの状態の関数を含まない。足すときはこれを確かめる。上の記録は書き換えない。
 
 ## 2. required の登録との照合
 

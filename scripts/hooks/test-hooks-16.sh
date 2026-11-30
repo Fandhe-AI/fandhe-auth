@@ -743,7 +743,7 @@ cc_stl st_sh shell bash "${cc_stk} shell"
 cc_stl st_df defaults '{}' "${cc_stk} defaults"
 cc_stl st_wd working-directory 'x/' "${cc_stk} working-directory"
 cc_stl st_if if "always()" "step-level if"
-# 他のファイルへ処理を移す uses（2）。外部の action（owner/repo@ref）は今のまま通る。
+# 他のファイルへ処理を移す uses（2）。許可リストの action 名と 40 桁の sha の ref は通る。
 cc_mut us_l 2 "a local action uses in another job is cannot-inspect" m_after '^      - run: echo a$' '      - uses: ./.github/actions/x'
 cc_expect "the fragment for a local action uses" 2 us_l "unsupported step uses"
 cc_mut us_d 2 "a docker uses in another job is cannot-inspect" m_after '^      - run: echo a$' '      - uses: docker://alpine:3'
@@ -763,6 +763,102 @@ cc_mut us_e5 2 "a step uses with an expression is cannot-inspect" m_after '^    
 cc_expect "the fragment for an expression step uses" 2 us_e5 "unsupported step uses"
 cc_mut us_e6 2 "an external uses with a quote in the trailing comment is cannot-inspect (safe-side false positive)" m_after '^      - run: echo a$' "      - uses: actions/checkout@v7 # it's"
 cc_expect "the fragment for a quoted trailing comment on uses" 2 us_e6 "unsupported step uses"
+# uses の許可リスト（uses_ok の 3 つの action 名と、40 桁の小文字 16 進数の ref）。自 repo の action・タグ・ブランチ・短い sha・大文字の sha・許可リストに無い名前は 2。
+cc_sha="3d3c42e5aac5ba805825da76410c181273ba90b1"
+cc_ul() { # <ID> <ケース名> <uses の値>
+  cc_mut "$1" 2 "$2" m_after '^      - run: echo a$' "      - uses: $3"
+  cc_expect "the fragment for: $2" 2 "$1" "unsupported step uses"
+}
+cc_ul ul_1 "a uses pointing at a composite action with a path in some repository is cannot-inspect" "owner/repo/.github/actions/x@${cc_sha}"
+cc_ul ul_2 "a uses of an accepted action name with a tag ref is cannot-inspect" "actions/checkout@v7"
+cc_ul ul_3 "a uses of an accepted action name with a branch ref is cannot-inspect" "actions/checkout@main"
+cc_ul ul_4 "a uses of an accepted action name with a short sha is cannot-inspect" "actions/checkout@3d3c42e"
+cc_ul ul_5 "a uses of an accepted action name with an upper-case sha is cannot-inspect" "actions/checkout@3D3C42E5AAC5BA805825DA76410C181273BA90B1"
+cc_ul ul_6 "a uses of an action name that is not in the accepted list is cannot-inspect" "actions/upload-artifact@${cc_sha}"
+cc_ul ul_7 "a uses of an accepted name with an extra path is cannot-inspect" "actions/cache/restore/sub@${cc_sha}"
+cc_ul ul_8 "a uses with a 41-digit sha is cannot-inspect" "actions/checkout@${cc_sha}0"
+cc_mut ul_9 2 "two uses keys in one step are cannot-inspect" m_after '^      - run: echo a$' "      - uses: actions/checkout@${cc_sha}
+        uses: actions/checkout@${cc_sha}"
+cc_expect "the fragment for two uses keys" 2 ul_9 "unsupported step uses"
+# with: の（action 名:入力キー）の許可リスト（with_ok。今の ci.yml にある組）。値は照合しない。
+cc_wi() { # <ID> <ケース名> <期待> <断片> <step の行（8 空白のインデントのキーの行。改行可）>
+  cc_make "$1" "${cc_ids_ok}" m_after '^      - run: echo a$' "      - name: w
+$5"
+  cc_expect "$2" "$3" "$1" "$4"
+}
+cc_wi wi_ok1 "an accepted checkout with persist-credentials and fetch-depth passes" 0 "all covered" "        uses: actions/checkout@${cc_sha}
+        with:
+          persist-credentials: false
+          fetch-depth: 2"
+cc_wi wi_ok2 "an accepted cache restore with block scalar values passes" 0 "all covered" "        uses: actions/cache/restore@${cc_sha}
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            target/
+          key: k-\${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            k-
+            j-"
+cc_wi wi_ok3 "a with before the uses of an accepted action passes" 0 "all covered" "        with:
+          key: x
+        uses: actions/cache/save@${cc_sha}"
+cc_wi wi_x1 "a checkout with a ref input is cannot-inspect" 2 "not in the accepted list" "        uses: actions/checkout@${cc_sha}
+        with:
+          ref: x"
+cc_wi wi_x2 "a checkout with a repository input is cannot-inspect" 2 "not in the accepted list" "        uses: actions/checkout@${cc_sha}
+        with:
+          repository: x"
+cc_wi wi_x3 "a checkout with a path input is cannot-inspect (the pair is not accepted)" 2 "not in the accepted list" "        uses: actions/checkout@${cc_sha}
+        with:
+          path: x"
+cc_wi wi_x4 "a cache save with a restore-keys input is cannot-inspect (the pair is not accepted)" 2 "not in the accepted list" "        uses: actions/cache/save@${cc_sha}
+        with:
+          restore-keys: x"
+cc_wi wi_x5 "a with without a uses is cannot-inspect" 2 "not in the accepted list" "        with:
+          path: x"
+cc_wi wi_x6 "a quoted input key in a with is cannot-inspect" 2 "unsupported step with" "        uses: actions/checkout@${cc_sha}
+        with:
+          \"ref\": x"
+cc_wi wi_x7 "a flow-style with is cannot-inspect" 2 "unsupported step with" "        uses: actions/checkout@${cc_sha}
+        with: {ref: x}"
+cc_wi wi_x8 "an anchored with is cannot-inspect" 2 "unsupported anchor or tag" "        uses: actions/checkout@${cc_sha}
+        with: &w
+          ref: x"
+cc_wi wi_x9 "a merge key in a with is cannot-inspect" 2 "unsupported step with" "        uses: actions/checkout@${cc_sha}
+        with:
+          <<: *w"
+cc_wi wi_x10 "a duplicated input in a with is cannot-inspect" 2 "duplicate step with input" "        uses: actions/checkout@${cc_sha}
+        with:
+          fetch-depth: 1
+          fetch-depth: 2"
+cc_wi wi_x11 "a plain value with a deeper continuation line in a with is cannot-inspect" 2 "unsupported step with" "        uses: actions/checkout@${cc_sha}
+        with:
+          fetch-depth: 1
+            ref: x"
+cc_wi wi_x12 "a block scalar with value on the with key is cannot-inspect" 2 "unsupported step with" "        uses: actions/checkout@${cc_sha}
+        with: |
+          ref: x"
+cc_wi wi_x13 "an upper-case input key in a with is cannot-inspect" 2 "not in the accepted list" "        uses: actions/checkout@${cc_sha}
+        with:
+          Ref: x"
+cc_wi wi_x14 "two with keys in one step are cannot-inspect" 2 "duplicate step with" "        uses: actions/checkout@${cc_sha}
+        with:
+          fetch-depth: 1
+        with:
+          ref: x"
+cc_wi wi_x15 "an input key after a block scalar value is still checked" 2 "not in the accepted list" "        uses: actions/cache/restore@${cc_sha}
+        with:
+          path: |
+            target/
+          ref: x"
+cc_wi wi_x16 "an input less indented than the first input of a with is cannot-inspect" 2 "unsupported step with" "        uses: actions/checkout@${cc_sha}
+        with:
+          fetch-depth: 1
+${cc_odd}        persist-credentials: false"
+cc_make wi_c "${cc_ids_ok}" m_after '^        run: scripts/ci-changes.sh' "      - uses: actions/checkout@${cc_sha}
+        with:
+          ref: x"
+cc_expect "a checkout with a ref input in the check job is cannot-inspect" 2 wi_c "not in the accepted list"
 cc_mut us_u 2 "a differently cased Uses key with a local action is cannot-inspect" m_after '^      - run: echo a$' '      - Uses: ./x'
 cc_expect "the fragment for a Uses key" 2 us_u "unsupported step uses"
 cc_mut us_dd 2 "a parent-directory uses is cannot-inspect" m_after '^      - run: echo a$' '      - uses: ../x@v1'
