@@ -214,7 +214,7 @@ case "${ct_rep}" in
   *"## pr-title.yml / pull_request"*) pass "ci-timing: report includes the pr-title.yml series" ;;
   *) fail "ci-timing: report includes the pr-title.yml series" "${ct_rep}" ;;
 esac
-if grep -q 'actions/workflows/pr-title.yml/runs?.*event=pull_request' "${ct_log}"; then
+if grep -Fq 'actions/workflows/pr-title.yml/runs?status=completed&event=pull_request&per_page=' "${ct_log}"; then
   pass "ci-timing: report lists pr-title.yml pull_request runs"
 else
   fail "ci-timing: report lists pr-title.yml pull_request runs" "$(cat "${ct_log}")"
