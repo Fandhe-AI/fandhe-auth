@@ -61,7 +61,7 @@ case "${PR_NUMBER:-}" in
   "" | 0* | *[!0-9]*) err 2 "PR_NUMBER is missing or malformed" ;;
 esac
 case "${HEAD_SHA:-}" in
-  *[!0-9a-f]*) err 2 "HEAD_SHA is missing or malformed" ;;
+  "" | *[!0-9a-f]*) err 2 "HEAD_SHA is missing or malformed" ;;
 esac
 [ "${#HEAD_SHA}" -eq 40 ] || err 2 "HEAD_SHA is missing or malformed"
 [ -n "${BASE_REF:-}" ] || err 2 "BASE_REF is missing"

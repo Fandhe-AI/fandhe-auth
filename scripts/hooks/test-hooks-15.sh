@@ -205,6 +205,14 @@ if [ ! -s "${pb_log}" ]; then
 else
   fail "pr-base-check: invalid input does not call gh" "$(cat "${pb_log}")"
 fi
+pb_rc=0
+pb_out="$(env -u HEAD_SHA PATH="${pb_bin}:${PATH}" FAKE_GH_LOG="${pb_log}" REPO=example-owner/example-repo PR_NUMBER=42 BASE_REF=main EVENT_ACTION=edited \
+  "${HOOK_BASH}" "${pb}" 2>&1 < /dev/null)" || pb_rc=$?
+if [ "${pb_rc}" -eq 2 ] && [[ "${pb_out}" == *"HEAD_SHA is missing"* ]]; then
+  pass "pr-base-check: an unset HEAD_SHA is exit 2"
+else
+  fail "pr-base-check: an unset HEAD_SHA is exit 2" "rc=${pb_rc}: ${pb_out}"
+fi
 pb_out="$("${HOOK_BASH}" "${pb}" extra 2>&1)" && pb_rc=0 || pb_rc=$?
 if [ "${pb_rc}" -eq 2 ]; then
   pass "pr-base-check: arguments are rejected with exit 2"
