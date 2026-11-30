@@ -4,7 +4,7 @@
 # なぜ要るか: ci-complete は必須チェックを 1 件にまとめる集約で、needs に入っていないジョブは
 # 失敗しても required に現れないまま PR がマージできてしまう（.claude/rules/github-actions.md）。
 # 今までは規約で人が見張っていたため、ここで機械の検査にする。呼び出し元: scripts/check.sh（make check・CI の check ジョブ）・
-# make ci-needs（名前は暫定）。回帰テストは scripts/hooks/test-hooks-15.sh。
+# make ci-needs（名前は暫定）。回帰テストは scripts/hooks/test-hooks-16.sh。
 #
 # 構造（許可リスト方式。fail-closed）: 集約の処理（jq の呼び出し・入力・終了コードの扱い）は、指摘の形ごとに拒否を足す方式では
 # 同種の迂回（run 全体の制御・変数の再代入・フィルタを実行しない jq のオプション・env の重複等）が尽きないため、
@@ -14,7 +14,7 @@
 #   - 正規化は、各行の末尾の空白・共通のインデント（ジョブ ID の行を基準にした相対幅は保つ）・YAML のコメント行（run のブロックスカラーの外だけ）
 #     ・空行を除くことだけ。改行や行内の空白は畳まない。run は `run: |` のブロックスカラーだけを認め、その中のコメント行も本文として比べる
 #     （jq のコメントは行末の \ で次の行へ続くため）。
-#   - ワークフローの最上位のキーは name・on・permissions・concurrency・env・jobs だけ（defaults 等は run のシェルを変える）。jobs は最後のキー。
+#   - ワークフローの最上位のキーは name・run-name・on・permissions・concurrency・env・jobs だけ（defaults 等は run のシェルを変える。run-name は表示名だけで、シェルにも判定にも関わらない）。jobs は最後のキー。
 #     最上位の env のキーは `*_VERSION`・`*_SHA256` の形だけ（BASH_ENV・PATH 等を足せない）。
 #   - ci-complete を変更するときは、同じ変更で本スクリプトの canon も直す（直さないと check が 2 で止まる）。
 #
@@ -193,7 +193,7 @@ parsed="$(awk '
   BEGIN {
     SENT = "\001"; blk = 0; blkcol = 0
     shallow = 0; injobs = 0; seen_jobs = 0; ji = 0; pi = 0; cur = ""; incc = 0; inneeds = 0; inrun = 0; rind = 0; ncount = 0
-    top_ok = " name on permissions concurrency env jobs "
+    top_ok = " name run-name on permissions concurrency env jobs "
   }
   /^[ \t]*$/ { next }
   # コメント行。ci-complete の run のブロックスカラーの中では本文（jq のコメントは行末の \ で次の行へ続くため落とさない）。
@@ -363,7 +363,6 @@ ci-complete:
           | to_entries
           | map(select((
               .value.result == "success"
-              or (.key == "pr-title" and .value.result == "skipped" and $ev != "pull_request")
               or ((.key == "test-hooks-macos" or .key == "test-hooks-bash32") and .value.result == "skipped"
                   and $ev == "pull_request" and $base == "main" and $macos == "false")
             ) | not))

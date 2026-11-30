@@ -1,626 +1,289 @@
 #!/usr/bin/env bash
-# scripts/hooks/ のフックスクリプト自体の回帰テストの part 15（TASK-6 10/10・#57）。check-ci-complete.sh を使い捨ての workflow で実際に流す。
-# 入口は test-hooks.sh（`make test-hooks`・CI の test-hooks ジョブ）。bash・awk・sort・comm・grep・cut・head・tr・wc だけで動く（bash 3.2 互換）。
-# 陽性（合格）・陰性（漏れ・余り・許容の不一致＝1）・検査不能（2）の期待を固定する。期待は緩めない（AUDB-6）。
-#
-# 構造: check-ci-complete.sh は ci-complete のジョブ全体を正規形（canon）と照合し、一致しないものは 2 にする（許可リスト方式）。
-# 試験の fixture は repo の ci.yml の ci-complete をそのまま取り出して作る（canon と ci.yml のずれを「ci.yml が通る」で検出する）。
-# 負例は fixture の一部を外す・足す変異（m_* 関数）で作り、変異が 2 になることを確かめる。
-# shellcheck disable=SC2016,SC1003 # fixture と sed の式に ${{ }} や末尾の \ を単一引用符で書く（展開しない）
+# scripts/hooks/ のフックスクリプト自体の回帰テストの part 15。scripts/pr-base-check.sh（pr-title.yml が呼ぶ、base の付け替えの後に
+# ci.yml が走ったかの確かめ。.claude/rules/github-actions.md の「PR タイトルの検査（pr-title.yml）」の節の決定 6）をネットワークなしで流す。
+# 入口は test-hooks.sh（`make test-hooks`・CI の test-hooks ジョブ）。jq が要る。無ければ CI（CI か GITHUB_ACTIONS が設定）では失敗、ローカルでは TAP の `# SKIP`（合格に数えない）。
+# API は PATH の先頭に置いた偽の gh で返し、REST は GET だけ・GraphQL は照会だけを使うことを確かめる。
+# 取得の失敗・形の誤りが必ず 0 以外（fail-closed）になることを確かめる。期待は緩めない（AUDB-6）。part の間で状態は引き継がない。
 set -euo pipefail
 # shellcheck source=./test-hooks-core.sh
 source "$(dirname "${BASH_SOURCE[0]}")/test-hooks-core.sh"
 
-cc="${HOOKS_DIR}/../check-ci-complete.sh"
-cc_real="${HOOKS_DIR}/../../.github/workflows/ci.yml"
-cc_dir="${work_dir}/cc"
-mkdir -p "${cc_dir}"
+cd "${work_dir}"
 
-# cc_expect <ケース名> <期待の終了コード> <fixture 名または絶対パス> [期待する出力の断片]
-cc_expect() {
-  local label="$1" want="$2" target="$3" frag="${4:-}" rc=0 out path
-  case "${target}" in
-    /*) path="${target}" ;;
-    *) path="${cc_dir}/${target}.yml" ;;
-  esac
-  out="$("${HOOK_BASH}" "${cc}" "${path}" 2>&1 < /dev/null)" || rc=$?
-  if [ "${rc}" -eq "${want}" ] && { [ -z "${frag}" ] || [[ "${out}" == *"${frag}"* ]]; }; then
-    pass "ci-needs: ${label}"
+if ! command -v jq > /dev/null 2>&1; then
+  if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
+    fail "pr-base-check: jq is required in CI" "missing prerequisite"
   else
-    fail "ci-needs: ${label}" "want rc=${want} frag='${frag}', got rc=${rc}: ${out}"
+    echo "ok - pr-base-check # SKIP jq not found (not counted as a pass)"
   fi
-}
-
-# 本文をそのまま書く（ci-complete の無い負例・読めない形の負例用）
-cc_wf_raw() {
-  printf '%s\n' "$2" > "${cc_dir}/$1.yml"
-}
-
-# repo の ci.yml の ci-complete のジョブを取り出し、needs の項目を @NEEDS@ の 1 行にした雛形。
-cc_tpl="$(awk '
-  /^  ci-complete:[ \t]*$/ { on = 1 }
-  on && /^  [A-Za-z0-9_-]+:/ && !/^  ci-complete:/ { on = 0 }
-  on {
-    if ($0 ~ /^    needs:$/) { print; print "      - @NEEDS@"; inn = 1; next }
-    if (inn && $0 ~ /^      - /) next
-    inn = 0
-    print
-  }' "${cc_real}")"
-if [ -z "${cc_tpl}" ] || [[ "${cc_tpl}" != *"@NEEDS@"* ]]; then
-  fail "ci-needs: the ci-complete job can be extracted from ci.yml" "template is empty"
   finish "part 15"
   exit 0
 fi
 
-# cc_block <ids>: 雛形の needs を ids（空白区切り）にした ci-complete のジョブ
-cc_block() {
-  printf '%s\n' "${cc_tpl}" | IDS="$1" awk '
-    /@NEEDS@/ { n = split(ENVIRON["IDS"], a, " "); for (i = 1; i <= n; i++) print "      - " a[i]; next }
-    { print }'
-}
+pb="${HOOKS_DIR}/../pr-base-check.sh"
+pb_in="${work_dir}/pb-in"
+pb_bin="${work_dir}/pb-bin"
+pb_log="${work_dir}/pb-gh.log"
+mkdir -p "${pb_in}" "${pb_bin}"
+sha="0123456789abcdef0123456789abcdef01234567"
+other_sha="fedcba9876543210fedcba9876543210fedcba98"
 
-# 変異（標準入力の fixture を直して標準出力へ）
-m_sub() { sed -e "$1"; }
-m_del() { sed -e "/$1/d"; }
-m_before() { RE="$1" TXT="$2" awk '$0 ~ ENVIRON["RE"] && !d { print ENVIRON["TXT"]; d = 1 } { print }'; }
-m_after() { RE="$1" TXT="$2" awk '{ print } $0 ~ ENVIRON["RE"] && !d { print ENVIRON["TXT"]; d = 1 }'; }
-m_append() { TXT="$1" awk '{ print } END { print ENVIRON["TXT"] }'; }
-# m_all_indent: 全行のインデントを 2 倍にする（ジョブのインデント幅が違う fixture）
-m_all_indent() { awk '{ match($0, /^ */); printf "%s%s\n", substr($0, 1, RLENGTH) substr($0, 1, RLENGTH), substr($0, RLENGTH + 1) }'; }
-
-IFS= read -r -d '' cc_jobs_default << 'EOF' || true
-name: CI
-on:
-  push:
-jobs:
-  a:
-    runs-on: x
-    steps:
-      - run: echo a
-  b:
-    runs-on: x
-    steps:
-      - run: echo b
-  pr-title:
-    if: github.event_name == 'pull_request'
-    runs-on: x
-    steps:
-      - run: echo p
-  test-hooks-macos:
-    if: github.event_name == 'pull_request'
-    runs-on: x
-    steps:
-      - run: echo m
-  test-hooks-bash32:
-    if: github.event_name == 'pull_request'
-    runs-on: x
-    steps:
-      - run: echo n
+# 偽の gh。引数を 1 行ずつ記録し（呼び出しの間は「--」の行で区切る）、GraphQL は FAKE_GH_TL、
+# REST の run の一覧は FAKE_GH_RUNS_<n>（n は run の一覧の呼び出しの回数。無ければ FAKE_GH_RUNS）を返す。
+# FAKE_GH_TL_RC・FAKE_GH_RUNS_RC が 0 以外ならその終了コードで失敗する。
+cat > "${pb_bin}/gh" << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+for a in "$@"; do printf '%s\n' "${a}" >> "${FAKE_GH_LOG}"; done
+printf -- '--\n' >> "${FAKE_GH_LOG}"
+if [ "${1:-}" = "api" ] && [ "${2:-}" = "graphql" ]; then
+  [ "${FAKE_GH_TL_RC:-0}" = "0" ] || exit "${FAKE_GH_TL_RC}"
+  cat "${FAKE_GH_TL}"
+  exit 0
+fi
+case "${2:-}" in
+  repos/*/actions/workflows/ci.yml/runs\?*)
+    [ "${FAKE_GH_RUNS_RC:-0}" = "0" ] || exit "${FAKE_GH_RUNS_RC}"
+    n=1
+    [ ! -f "${FAKE_GH_LOG}.runs" ] || n=$(($(cat "${FAKE_GH_LOG}.runs") + 1))
+    printf '%s\n' "${n}" > "${FAKE_GH_LOG}.runs"
+    f="${FAKE_GH_RUNS}"
+    [ ! -f "${FAKE_GH_RUNS}.${n}" ] || f="${FAKE_GH_RUNS}.${n}"
+    cat "${f}"
+    exit 0
+    ;;
+esac
+echo "fake gh: unexpected call" >&2
+exit 99
 EOF
-cc_jobs_default="${cc_jobs_default%$'\n'}"
-cc_ids_ok="a b pr-title test-hooks-macos test-hooks-bash32"
+chmod +x "${pb_bin}/gh"
 
-# cc_make <fixture 名> <needs の ID（空白区切り）> [変異の関数 引数...]: CC_JOBS（既定は cc_jobs_default）+ ci-complete の雛形 + 変異
-cc_make() {
-  local name="$1" ids="$2"
-  shift 2
-  { printf '%s\n' "${CC_JOBS:-${cc_jobs_default}}"; cc_block "${ids}"; } > "${cc_dir}/${name}.raw"
-  if [ "$#" -gt 0 ]; then
-    "$@" < "${cc_dir}/${name}.raw" > "${cc_dir}/${name}.yml"
+# 付け替えなし・付け替えあり（T = 2026-01-01T00:10:00Z = 1767226200）・自動の付け替えを含むもの
+tl() { # tl <ファイル> <baseRefName> <nodes の JSON>
+  local n
+  n="$(printf '%s' "$3" | jq 'length')"
+  printf '{"data":{"repository":{"pullRequest":{"baseRefName":"%s","timelineItems":{"pageCount":%s,"nodes":%s}}}}}\n' "$2" "${n}" "$3" > "$1"
+}
+tl "${pb_in}/tl-none.json" main '[]'
+tl "${pb_in}/tl-changed.json" main '[{"__typename":"BaseRefChangedEvent","createdAt":"2026-01-01T00:05:00Z"},{"__typename":"BaseRefChangedEvent","createdAt":"2026-01-01T00:10:00Z"}]'
+tl "${pb_in}/tl-auto.json" main '[{"__typename":"BaseRefChangedEvent","createdAt":"2026-01-01T00:05:00Z"},{"__typename":"AutomaticBaseChangeSucceededEvent","createdAt":"2026-01-01T00:10:00Z"}]'
+tl "${pb_in}/tl-otherbase.json" develop '[]'
+cp "${pb_in}/tl-changed.json" "${pb_in}/tl-pr43.json"
+# 並びが降順の timeline と、最初の付け替えだけの timeline（最大を取ることの対照）
+tl "${pb_in}/tl-desc.json" main '[{"__typename":"BaseRefChangedEvent","createdAt":"2026-01-01T00:10:00Z"},{"__typename":"BaseRefChangedEvent","createdAt":"2026-01-01T00:05:00Z"}]'
+tl "${pb_in}/tl-early.json" main '[{"__typename":"BaseRefChangedEvent","createdAt":"2026-01-01T00:05:00Z"}]'
+tl "${pb_in}/tl-badtime.json" main '[{"__typename":"BaseRefChangedEvent","createdAt":"yesterday"}]'
+tl "${pb_in}/tl-notime.json" main '[{"__typename":"BaseRefChangedEvent"}]'
+printf '{"data":{"repository":{"pullRequest":{"baseRefName":"main","timelineItems":{"pageCount":2,"nodes":[{"__typename":"BaseRefChangedEvent","createdAt":"2026-01-01T00:10:00Z"}]}}}}}\n' > "${pb_in}/tl-short.json"
+printf '{"errors":[{"message":"x"}],"data":null}\n' > "${pb_in}/tl-errors.json"
+printf '{"data":{"repository":{"pullRequest":null}}}\n' > "${pb_in}/tl-nopr.json"
+printf 'not json\n' > "${pb_in}/tl-garbage.json"
+: > "${pb_in}/tl-empty.json"
+
+# runs <ファイル> <total_count> <workflow_runs の JSON>
+runs() {
+  printf '{"total_count":%s,"workflow_runs":%s}\n' "$2" "$3" > "$1"
+}
+# display_title の既定は、ci.yml の run-name がこの PR（42）と base main で出す形
+run_obj() { # run_obj <id> <created_at> <status> <conclusion|null> [head_sha] [event] [path] [display_title]
+  local concl="$4"
+  [ "${concl}" = "null" ] || concl="\"${concl}\""
+  printf '{"id":%s,"name":"MARK-NAME","display_title":"%s","head_branch":"MARK-BRANCH","head_sha":"%s","event":"%s","path":"%s","created_at":"%s","run_started_at":"2026-01-01T00:30:00Z","updated_at":"2026-01-01T00:31:00Z","status":"%s","conclusion":%s,"pull_requests":[]}' \
+    "$1" "${8:-CI pr 42 base main}" "${5:-${sha}}" "${6:-pull_request}" "${7:-.github/workflows/ci.yml}" "$2" "$3" "${concl}"
+}
+# run_obj_title <id> <display_title の JSON の値（null・数値など）>: created_at は付け替えの後
+run_obj_title() {
+  printf '{"id":%s,"name":"MARK-NAME","display_title":%s,"head_branch":"MARK-BRANCH","head_sha":"%s","event":"pull_request","path":".github/workflows/ci.yml","created_at":"2026-01-01T00:12:00Z","status":"completed","conclusion":"success","pull_requests":[]}' \
+    "$1" "$2" "${sha}"
+}
+runs "${pb_in}/runs-empty.json" 0 '[]'
+runs "${pb_in}/runs-after.json" 2 "[$(run_obj 11 2026-01-01T00:11:00Z completed success),$(run_obj 10 2026-01-01T00:01:00Z completed success)]"
+# 付け替えの前の run の re-run（run_started_at・updated_at は後だが created_at は前）だけ
+runs "${pb_in}/runs-rerun.json" 1 "[$(run_obj 10 2026-01-01T00:01:00Z completed success)]"
+runs "${pb_in}/runs-cancelled.json" 1 "[$(run_obj 12 2026-01-01T00:12:00Z completed cancelled)]"
+runs "${pb_in}/runs-inprogress.json" 1 "[$(run_obj 13 2026-01-01T00:12:00Z in_progress null)]"
+runs "${pb_in}/runs-queued.json" 1 "[$(run_obj 14 2026-01-01T00:12:00Z queued null)]"
+runs "${pb_in}/runs-failed.json" 1 "[$(run_obj 15 2026-01-01T00:12:00Z completed failure)]"
+runs "${pb_in}/runs-samesec.json" 1 "[$(run_obj 16 2026-01-01T00:10:00Z completed success)]"
+runs "${pb_in}/runs-foreign.json" 3 "[$(run_obj 17 2026-01-01T00:12:00Z completed success "${other_sha}"),$(run_obj 18 2026-01-01T00:12:00Z completed success "${sha}" push),$(run_obj 19 2026-01-01T00:12:00Z completed success "${sha}" pull_request .github/workflows/pr-title.yml)]"
+# display_title がこの PR と今の base（42・main）に完全一致しない run は数えない
+w="2026-01-01T00:12:00Z"
+runs "${pb_in}/runs-otherpr.json" 2 "[$(run_obj 31 "${w}" completed success "${sha}" pull_request .github/workflows/ci.yml "CI pr 43 base main"),$(run_obj 32 "${w}" completed success "${sha}" pull_request .github/workflows/ci.yml "CI pr 420 base main")]"
+runs "${pb_in}/runs-oldbase.json" 1 "[$(run_obj 33 "${w}" completed success "${sha}" pull_request .github/workflows/ci.yml "CI pr 42 base develop")]"
+runs "${pb_in}/runs-neartitle.json" 4 "[$(run_obj 34 "${w}" completed success "${sha}" pull_request .github/workflows/ci.yml "CI pr 42 base main "),$(run_obj 35 "${w}" completed success "${sha}" pull_request .github/workflows/ci.yml "CI pr 42 base main2"),$(run_obj 36 "${w}" completed success "${sha}" pull_request .github/workflows/ci.yml "x CI pr 42 base main"),$(run_obj 37 "${w}" completed success "${sha}" pull_request .github/workflows/ci.yml "MARK-TITLE")]"
+runs "${pb_in}/runs-badtitle.json" 2 "[$(run_obj_title 38 null),$(run_obj_title 39 42)]"
+printf '{"total_count":1,"workflow_runs":[{"id":40,"head_sha":"%s","event":"pull_request","path":".github/workflows/ci.yml","created_at":"2026-01-01T00:12:00Z","status":"completed","conclusion":"success"}]}\n' "${sha}" > "${pb_in}/runs-notitle.json"
+# 付け替えの前のイベントの run（古い base）が後から作られ、今の base の run も後にある
+runs "${pb_in}/runs-mixed.json" 2 "[$(run_obj 41 "${w}" completed success "${sha}" pull_request .github/workflows/ci.yml "CI pr 42 base develop"),$(run_obj 42 2026-01-01T00:13:00Z completed success)]"
+# 最初の付け替え（00:05）の後、最新の付け替え（00:10）の前に作られた run
+runs "${pb_in}/runs-between.json" 1 "[$(run_obj 43 2026-01-01T00:07:00Z completed success)]"
+runs "${pb_in}/runs-truncated.json" 150 "[$(run_obj 10 2026-01-01T00:01:00Z completed success)]"
+runs "${pb_in}/runs-truncated-hit.json" 150 "[$(run_obj 11 2026-01-01T00:11:00Z completed success)]"
+runs "${pb_in}/runs-badtime.json" 1 "[$(run_obj 20 not-a-time completed success)]"
+printf '{"total_count":1,"workflow_runs":[{"id":"21","head_sha":"%s","event":"pull_request","path":".github/workflows/ci.yml","created_at":"2026-01-01T00:12:00Z","status":"completed","conclusion":"success"}]}\n' "${sha}" > "${pb_in}/runs-badid.json"
+printf '{"total_count":1}\n' > "${pb_in}/runs-nolist.json"
+printf 'not json\n' > "${pb_in}/runs-garbage.json"
+
+# pb_run <名前> <期待の終了コード> <出力の断片（空可）> <timeline> <runs> [ACTION] [追加の環境変数...]
+# 既定の入力は edited・base main・正しい head。出力は pb_out、gh の呼び出しの記録は pb_log に残す。
+pb_out=""
+pb_run() {
+  local name="$1" want="$2" frag="$3" tlf="$4" rf="$5" action="${6:-edited}" rc=0
+  shift 6 2> /dev/null || shift $#
+  rm -f "${pb_log}" "${pb_log}.runs"
+  : > "${pb_log}"
+  pb_out="$(env PATH="${pb_bin}:${PATH}" FAKE_GH_LOG="${pb_log}" FAKE_GH_TL="${pb_in}/${tlf}" FAKE_GH_RUNS="${pb_in}/${rf}" \
+    REPO=example-owner/example-repo PR_NUMBER=42 HEAD_SHA="${sha}" BASE_REF=main EVENT_ACTION="${action}" \
+    PR_BASE_CHECK_SLEEP=0 GITHUB_ACTIONS= ${@+"$@"} "${HOOK_BASH}" "${pb}" 2>&1 < /dev/null)" || rc=$?
+  if [ "${rc}" -eq "${want}" ] && { [ -z "${frag}" ] || [[ "${pb_out}" == *"${frag}"* ]]; }; then
+    pass "pr-base-check: ${name}"
   else
-    cp "${cc_dir}/${name}.raw" "${cc_dir}/${name}.yml"
+    fail "pr-base-check: ${name}" "expected exit ${want} with '${frag}', got ${rc}: ${pb_out}"
   fi
 }
-# cc_mut <名前> <期待の終了コード> <ケース名> <変異の関数 引数...>: 正規の fixture を変異させて流す。
-# 期待する標準エラーの断片は環境変数 CC_FRAG（`CC_FRAG=... cc_mut ...`）で原因ごとに指定する（既定は 2 のとき "cannot interpret"）。
-cc_mut() {
-  local name="$1" want="$2" label="$3" frag=""
-  shift 3
-  cc_make "${name}" "${cc_ids_ok}" "$@"
-  if [ "${want}" -eq 2 ]; then frag="${CC_FRAG:-cannot interpret}"; fi
-  cc_expect "${label}" "${want}" "${name}" "${frag}"
+runs_calls() {
+  if [ -f "${pb_log}.runs" ]; then cat "${pb_log}.runs"; else echo 0; fi
 }
 
-# ---- 陽性 ----
-cc_expect "the repository ci.yml passes" 0 "${cc_real}" "all covered"
-cc_make ok "${cc_ids_ok}"
-cc_expect "a canonical ci-complete passes" 0 ok "all covered"
-
-# 正規化: 行末の空白・空行・run の外のコメント行・needs の行の末尾のコメント・ジョブ ID の行末のコメントは結果を変えない。
-cc_make norm "${cc_ids_ok}" m_sub 's/^      - a$/      - a # first/'
-cc_expect "a trailing comment on a needs entry passes" 0 norm "all covered"
-cc_make norm2 "${cc_ids_ok}" m_after '^      - a$' '      # a comment in the list'
-cc_expect "a comment line inside the needs list passes" 0 norm2 "all covered"
-cc_make norm3 "${cc_ids_ok}" m_sub 's/^    if: always()$/    if: always()   /'
-cc_expect "trailing whitespace passes" 0 norm3 "all covered"
-cc_make norm4 "${cc_ids_ok}" m_before '^    steps:$' ''
-cc_expect "a blank line passes" 0 norm4 "all covered"
-cc_make norm5 "${cc_ids_ok}" m_before '^    steps:$' '    # a comment line'
-cc_expect "a comment line outside the run passes" 0 norm5 "all covered"
-cc_make norm6 "${cc_ids_ok}" m_sub 's/^  ci-complete:$/  ci-complete: # the aggregate/'
-cc_expect "a trailing comment on the job id passes" 0 norm6 "all covered"
-cc_make norm7 "${cc_ids_ok}" m_sub 's/^  b:$/  b: # trailing comment/'
-cc_expect "a trailing comment on another job id passes" 0 norm7 "all covered"
-cc_make norm8 "${cc_ids_ok}" m_sub 's/^      - run: echo a$/      - if: always()\
-        run: echo a/'
-cc_expect "a step-level if in another job passes" 0 norm8 "all covered"
-
-# ---- 陰性（違反＝1）: needs・許容の対 ----
-cc_make missing "a pr-title test-hooks-macos test-hooks-bash32"
-cc_expect "a job missing from needs fails and is named" 1 missing "job 'b' is not in ci-complete needs"
-cc_make extra "${cc_ids_ok} ghost"
-cc_expect "a needs entry without a job fails" 1 extra "needs 'ghost' but no such job"
-cc_make dup "${cc_ids_ok} b"
-cc_expect "a duplicated needs entry fails" 1 dup "more than once"
-
-CC_JOBS="${cc_jobs_default}
-  c:
-    if: github.event_name == 'pull_request'
-    runs-on: x
-    steps:
-      - run: echo c" cc_make condnoallow "${cc_ids_ok} c"
-cc_expect "a conditional job without a skipped allowance fails" 1 condnoallow "conditional job 'c'"
-
-CC_JOBS="${cc_jobs_default}
-  c:
-    \"if\": github.event_name == 'pull_request'
-    runs-on: x
-    steps:
-      - run: echo c" cc_make quotedif "${cc_ids_ok} c"
-cc_expect "a double-quoted if key is seen as a conditional job" 1 quotedif "conditional job 'c'"
-
-CC_JOBS="${cc_jobs_default}
-  c:
-    'if': github.event_name == 'pull_request'
-    runs-on: x
-    steps:
-      - run: echo c" cc_make quotedif1 "${cc_ids_ok} c"
-cc_expect "a single-quoted if key is seen as a conditional job" 1 quotedif1 "conditional job 'c'"
-
-CC_JOBS="${cc_jobs_default}
-  c:
-      if: github.event_name == 'pull_request'
-      runs-on: x
-      steps:
-        - run: echo c" cc_make indent2x6 "${cc_ids_ok} c"
-cc_expect "2-space job ids with 6-space properties still see the job-level if" 1 indent2x6 "conditional job 'c'"
-
-# 許容のあるジョブの if が無い（skipped の素通し）
-CC_JOBS="$(printf '%s\n' "${cc_jobs_default}" | awk '/^  pr-title:$/ { skip = 1 } skip && /^    if:/ { skip = 0; next } { print }')" cc_make allowuncond "${cc_ids_ok}"
-cc_expect "an allowance for a job without a job-level if fails" 1 allowuncond "allows skipped for 'pr-title'"
-
-# ---- 検査不能（2）: jobs の後の列 0 の行（隠れたジョブ）----
-# jobs の中で複数行のスカラー・フロー形式を開き、列 0 の継続行で閉じると、YAML は後ろのジョブを jobs に残すが、
-# 最上位のキーと読むと jobs の読みが止まって後ろのジョブが見えなくなる。jobs は最後の最上位のキーに限り、後ろの列 0 の行は 2 にする。
-# 外す最上位のキー（name・permissions・concurrency）ごとに、閉じ方の 3 形（二重引用符・単一引用符・フロー形式）を流す。
-cc_hidden_hdr() {
-  # $1 = 外す最上位のキー。ほかのキーは持つ雛形（cc_jobs_default は permissions・concurrency を持たないため足す）。
-  local k
-  for k in name on permissions concurrency; do
-    [ "${k}" = "$1" ] && continue
-    case "${k}" in
-      name) echo "name: CI" ;;
-      on) printf 'on:\n  push:\n' ;;
-      permissions) printf 'permissions:\n  contents: read\n' ;;
-      concurrency) printf 'concurrency:\n  group: g\n' ;;
-    esac
-  done
-}
-cc_hidden_body='jobs:
-  a:
-    runs-on: x
-    steps:
-      - run: echo a'
-for cc_k in name permissions concurrency; do
-  for cc_shape in dq sq flow; do
-    case "${cc_shape}" in
-      dq) cc_open="    x: \"y"; cc_close="${cc_k}: z\"" ;;
-      sq) cc_open="    x: 'y"; cc_close="${cc_k}: z'" ;;
-      flow) cc_open="    x: {A: b,"; cc_close="${cc_k}: z}" ;;
-    esac
-    CC_JOBS="$(cc_hidden_hdr "${cc_k}")
-${cc_hidden_body}
-${cc_open}
-${cc_close}
-  b:
-    runs-on: x
-    steps:
-      - run: echo b
-  pr-title:
-    if: github.event_name == 'pull_request'
-    runs-on: x
-    steps:
-      - run: echo p
-  test-hooks-macos:
-    if: github.event_name == 'pull_request'
-    runs-on: x
-    steps:
-      - run: echo m
-  test-hooks-bash32:
-    if: github.event_name == 'pull_request'
-    runs-on: x
-    steps:
-      - run: echo n" cc_make "hidden-${cc_k}-${cc_shape}" "${cc_ids_ok}"
-    cc_expect "a column-0 ${cc_k} line closing a ${cc_shape} scalar inside jobs is cannot-inspect" 2 "hidden-${cc_k}-${cc_shape}" "unclosed"
-  done
-done
-# 陽性対照: jobs の後の列 0 のコメントだけなら結果を変えない。
-cc_make jobstail "${cc_ids_ok}" m_append '# a trailing column-0 comment after jobs'
-cc_expect "a column-0 comment after jobs passes" 0 jobstail "all covered"
-# jobs の後の最上位のキー（コメント以外の列 0 の行）は 2。
-cc_make jobstail2 "${cc_ids_ok}" m_append 'permissions: {}'
-cc_expect "a top-level key after jobs is cannot-inspect" 2 jobstail2 "top-level line after jobs"
-# if のキーの大文字小文字（name・continue-on-error と同じく小文字にして見る）。
-CC_JOBS="${cc_jobs_default}
-  c:
-    If: github.event_name == 'pull_request'
-    runs-on: x
-    steps:
-      - run: echo c" cc_make upperif "${cc_ids_ok} c"
-cc_expect "an upper-case If key is seen as a conditional job" 1 upperif "conditional job 'c'"
-
-# ---- 検査不能（2）: 複数行の引用符の文字列・フロー形式（awk と YAML の読みのずれ）----
-# 引用符の文字列が複数行にわたると、継続行がジョブ ID・キー・コメントに見える（偽のジョブ ID で実ジョブの continue-on-error を隠す・
-# 継続行の `#"` が閉じ引用符になり偽の ci-complete の行が別のジョブのキーになる）。値が引用符・括弧で始まり同じ行で閉じない行は、すべて 2 にする。
-CC_FRAG="unclosed quoted scalar" cc_mut lineq1 2 "a double-quoted value that does not close on its line is cannot-inspect" m_after '^  a:$' '    concurrency: "g'
-# v8: 継続行がジョブ ID と同じ幅の偽の ID（実ジョブの大文字小文字違い）で、後ろの実ジョブの continue-on-error が隠れる。
-CC_JOBS="${cc_jobs_default}
-  x:
-    concurrency: \"g
-  B:
-      z: y\"
-    continue-on-error: true
-  c:
-    runs-on: x" cc_make fakeid "${cc_ids_ok} x c"
-cc_expect "a fake job id inside a multi-line string (case variant of a real job) is cannot-inspect" 2 fakeid "unclosed quoted scalar"
-# v4: 文字列の中の `    #"` は YAML では閉じ引用符。偽の ci-complete の行が別のジョブのキーになる。
-CC_JOBS="${cc_jobs_default}
-  evil:
-    concurrency: \"g
-    #\"
-    runs-on: x" cc_make fakehash "${cc_ids_ok} evil"
-cc_expect "a closing quote on a comment-looking continuation line is cannot-inspect" 2 fakehash "unclosed quoted scalar"
-# v1: 最上位の単一引用符が次の行の `jobs: #'` で閉じる（列 0）。
-cc_wf_raw v1 "name: CI
-on:
-  push:
-concurrency: 'x
-jobs: #'
-  a:
-    runs-on: x"
-cc_expect "a top-level single-quoted value closed on the next line is cannot-inspect" 2 v1 "unclosed quoted scalar"
-cc_mut lineq2 2 "a single-quoted value that does not close on its line is cannot-inspect" m_after '^  a:$' "    concurrency: 'g"
-cc_mut lineq3 2 "an unclosed flow sequence is cannot-inspect" m_after '^  a:$' '    needs: [x,'
-cc_mut lineq4 2 "an unclosed flow mapping is cannot-inspect" m_after '^  a:$' '    env: {A: b,'
-cc_mut lineq5 2 "text after a closed quoted value is cannot-inspect" m_after '^  a:$' '    concurrency: "g" x'
-cc_mut lineq6 2 "a quoted item in a flow value is cannot-inspect" m_after '^  a:$' '    needs: ["x"]'
-cc_mut lineq7 2 "an unclosed quoted list item is cannot-inspect" m_after '^  a:$' '    needs:
-      - "x'
-cc_mut lineq8 2 "an anchor before a value is cannot-inspect" m_after '^  a:$' '    concurrency: &x "g'
-cc_mut lineq9 2 "a malformed block scalar header is cannot-inspect" m_after '^  a:$' '    concurrency: |x'
-# ジョブ ID・needs の項目の重複は大文字小文字を区別しない。
-CC_JOBS="${cc_jobs_default}
-  lint:
-    runs-on: x
-  LINT:
-    runs-on: x" cc_make dupcase "${cc_ids_ok} lint LINT"
-cc_expect "job ids that differ only in case are cannot-inspect" 2 dupcase "duplicate job id"
-cc_make dupneeds "${cc_ids_ok} B"
-cc_expect "needs entries that differ only in case are flagged as duplicates" 1 dupneeds "more than once"
-# 陽性対照: ブロックスカラーの中の引用符・# ・ジョブ ID 風の行・[ は検査の対象外。
-CC_JOBS="${cc_jobs_default}
-  blk:
-    runs-on: x
-    steps:
-      - run: |
-          echo \"unclosed
-          echo 'unclosed
-          # not a comment of yaml but part of the block
-          BLK2:
-            x: [a,
-          #\"
-      - run: >-
-          \"folded {
-      - run: |2 # trailing comment on the header
-            \"indented [
-      - run: |+
-          'keep" cc_make blkok "${cc_ids_ok} blk"
-cc_expect "quotes, hashes, id-like lines and brackets inside block scalars pass" 0 blkok "all covered"
-# 陽性対照: 同じ行で閉じる引用符・フロー形式の値。
-CC_JOBS="${cc_jobs_default}
-  closed:
-    name: \"closed job\"
-    runs-on: x
-    env: {A: b, C: d} # trailing comment
-    strategy:
-      matrix:
-        os: [a, b]
-        v: \"it's\"
-        w: 'say \"hi\"'
-        z: \"esc \\\" quote\"
-        q: 'it''s'
-    steps:
-      - run: echo a
-      - \"name\": \"x\" # c" cc_make closedok "${cc_ids_ok} closed"
-cc_expect "quoted and flow values that close on their line pass" 0 closedok "all covered"
-
-# ---- 検査不能（2）: 構造 ----
-cc_wf_raw nocomplete "${cc_jobs_default}"
-cc_expect "a missing ci-complete fails" 1 nocomplete "ci-complete job is missing"
-cc_wf_raw nojobs 'name: CI
-on:
-  push:'
-cc_expect "a workflow without jobs is cannot-inspect" 2 nojobs
-cc_expect "a missing file is cannot-inspect" 2 "${cc_dir}/does-not-exist.yml"
-
-cc_mut noalways 2 "a missing job-level always() is cannot-inspect (was 1 before the canonical form)" m_del '^    if: always()$'
-cc_mut ifcond 2 "a job-level if that can be false is cannot-inspect" m_sub 's/^    if: always()$/    if: github.ref == "refs\/heads\/main"/'
-cc_mut ifexpr 2 "a job-level if written as \${{ always() }} is cannot-inspect (not canonical)" m_sub 's/^    if: always()$/    if: ${{ always() }}/'
-cc_mut flowneeds 2 "flow-form needs is cannot-inspect (was 0 before the canonical form)" m_sub 's/^    needs:$/    needs: [a, b, pr-title, test-hooks-macos, test-hooks-bash32]/;/^      - [a-z0-9-]*$/d'
-cc_make badneeds "${cc_ids_ok}" m_sub 's/^    needs:$/    needs: ${{ fromJSON(x) }}/;/^      - [a-z0-9-]*$/d'
-cc_expect "an uninterpretable needs form is cannot-inspect" 2 badneeds "cannot interpret"
-cc_mut needsindent 2 "needs entries at different indents are cannot-inspect" m_sub 's/^      - b$/        - b/'
-
-CC_JOBS="${cc_jobs_default}
-  a:
-    runs-on: x" cc_make dupjob "${cc_ids_ok}"
-cc_expect "a duplicated job id is cannot-inspect" 2 dupjob "cannot interpret"
-CC_JOBS="${cc_jobs_default}
-  \"new-job\":
-    runs-on: x" cc_make quotedjob "${cc_ids_ok}"
-cc_expect "a quoted job id is cannot-inspect" 2 quotedjob "cannot interpret"
-CC_JOBS="${cc_jobs_default}
-  new-job: &job
-    runs-on: x" cc_make anchorjob "${cc_ids_ok}"
-cc_expect "an anchored job definition is cannot-inspect" 2 anchorjob "cannot interpret"
-CC_JOBS="${cc_jobs_default}
-  c:
-    runs-on: x
-    <<: *job" cc_make badprop "${cc_ids_ok} c"
-cc_expect "an unsupported job property line is cannot-inspect" 2 badprop "cannot interpret"
-cc_make indent4 "${cc_ids_ok}" m_all_indent
-cc_expect "a 4-space job indent is cannot-inspect (was 0 before the canonical form)" 2 indent4 "cannot interpret"
-cc_tab="$(printf '\t')"
-cc_make tabbed "${cc_ids_ok}" m_sub "s/^    runs-on: ubuntu-latest\$/    runs-on:${cc_tab}ubuntu-latest/"
-cc_expect "a tab inside a ci-complete line is cannot-inspect" 2 tabbed "cannot interpret"
-cc_make tabtrail "${cc_ids_ok}" m_sub "s/^    if: always()\$/&${cc_tab}/"
-cc_expect "a trailing tab in ci-complete is cannot-inspect (not normalized away)" 2 tabtrail "cannot interpret"
-
-# ---- 検査不能（2）: ワークフローの最上位 ----
-cc_make topdefaults "${cc_ids_ok}" m_before '^jobs:$' 'defaults:
-  run:
-    shell: sh'
-cc_expect "a top-level defaults is cannot-inspect" 2 topdefaults "unsupported top-level key"
-cc_make topenv "${cc_ids_ok}" m_before '^jobs:$' 'env:
-  BASH_ENV: x'
-cc_expect "a top-level env with BASH_ENV is cannot-inspect" 2 topenv "unsupported top-level env entry"
-cc_make topenvok "${cc_ids_ok}" m_before '^jobs:$' 'env:
-  TOOL_VERSION: "1.2.3"
-  TOOL_SHA256: "abcdef"'
-cc_expect "a top-level env of *_VERSION and *_SHA256 passes" 0 topenvok "all covered"
-cc_make topdup "${cc_ids_ok}" m_before '^jobs:$' 'name: again'
-cc_expect "a duplicated top-level key is cannot-inspect" 2 topdup "duplicate top-level key"
-cc_make topjobs2 "${cc_ids_ok}" m_append 'jobs:
-  ci-complete:
-    runs-on: x'
-cc_expect "a second jobs key is cannot-inspect" 2 topjobs2 "top-level line after jobs"
-
-# ---- 検査不能（2）: Codex の P1・Bugbot の指摘の形 ----
-# P1（223 行）: run 全体の制御で集約を迂回する
-cc_mut p1exit 2 "P1: exit 0 before the aggregation is cannot-inspect" m_before 'echo "[$][{]RESULTS' '          exit 0'
-cc_mut p1exitafter 2 "P1: a trailing exit 0 is cannot-inspect" m_append '          exit 0'
-cc_mut p1return 2 "P1: a leading true || exit is cannot-inspect" m_before 'echo "[$][{]RESULTS' '          true && exit'
-# P1（222 行）/ Bugbot 中（283 行）: 入力の再代入・env の重複
-cc_mut p1reassign 2 "P1: RESULTS reassigned before the jq is cannot-inspect" m_before 'echo "[$][{]RESULTS' "          RESULTS='{}'"
-cc_mut p1reassign2 2 "P1: export RESULTS reassigned is cannot-inspect" m_before 'echo "[$][{]RESULTS' "          export RESULTS='{}'"
-cc_mut bbdupenv 2 "Bugbot: a duplicate RESULTS env key is cannot-inspect" m_after '^          RESULTS:' "          RESULTS: '{}'"
-cc_mut bbenvother 2 "Bugbot: RESULTS bound to something other than toJSON(needs) is cannot-inspect (was 1)" m_sub 's/RESULTS: ${{ toJSON(needs) }}/RESULTS: ${{ toJSON(github) }}/'
-cc_mut bbenvlit 2 "Bugbot: RESULTS bound to a literal is cannot-inspect" m_sub "s/RESULTS: \${{ toJSON(needs) }}/RESULTS: '{}'/"
-cc_mut bbnoenv 2 "Bugbot: a missing RESULTS env is cannot-inspect" m_del '^          RESULTS:'
-cc_mut bbevent 2 "an EVENT_NAME env that is changed is cannot-inspect" m_sub 's/EVENT_NAME: ${{ github.event_name }}/EVENT_NAME: push/'
-cc_mut bbbase 2 "a BASE_REF env that is changed is cannot-inspect" m_sub 's/BASE_REF: ${{ github.base_ref }}/BASE_REF: main/'
-cc_mut bbextraenv 2 "an extra env key is cannot-inspect" m_after '^          BASE_REF:' '          BASH_ENV: /dev/null'
-# P1（221 行）: フィルタを実行せず終わる jq のオプション
-cc_mut p1version 2 "P1: jq -e --version is cannot-inspect" m_sub 's/jq -e --arg ev/jq -e --version --arg ev/'
-cc_mut p1help 2 "P1: jq --help is cannot-inspect" m_sub 's/jq -e --arg ev/jq -e --help --arg ev/'
-cc_mut p1nofilter 2 "P1: jq -n (null input) is cannot-inspect" m_sub 's/jq -e --arg ev/jq -n -e --arg ev/'
-cc_mut p1longe 2 "P1: --exit-status in place of -e is cannot-inspect (was 0)" m_sub 's/jq -e --arg ev/jq --exit-status --arg ev/'
-cc_mut p1noe 2 "P1: a jq without -e is cannot-inspect (was 1)" m_sub 's/jq -e --arg ev/jq --arg ev/'
-cc_mut p1arge 2 "P1: a -e that is an --arg value is cannot-inspect (was 1)" m_sub 's/jq -e --arg ev "${EVENT_NAME}"/jq --arg ev -e --arg e2 "${EVENT_NAME}"/'
-# 入力・後続の構文
-cc_mut ortrue 2 "jq followed by || true is cannot-inspect" m_sub "s/^\\(  *| length == 0'\\) > \\/dev\\/null\$/\\1 > \\/dev\\/null || true/"
-cc_mut bg 2 "jq run in the background is cannot-inspect" m_sub "s/^\\(  *| length == 0'\\) > \\/dev\\/null\$/\\1 > \\/dev\\/null \\&/"
-cc_mut semi 2 "jq followed by ; true is cannot-inspect" m_sub "s/^\\(  *| length == 0'\\) > \\/dev\\/null\$/\\1 > \\/dev\\/null; true/"
-cc_mut emptyin 2 "echo '{}' as the jq input is cannot-inspect" m_sub "s/echo \"\${RESULTS}\" | jq/echo '{}' | jq/"
-cc_mut noinput 2 "a jq without the echo input is cannot-inspect" m_sub 's/echo "${RESULTS}" | jq/jq/'
-cc_mut stdout 2 "the jq output sent elsewhere is cannot-inspect" m_sub "s/^\\(  *| length == 0'\\) > \\/dev\\/null\$/\\1 > \\/tmp\\/x/"
-# 追加の行・ステップ・キー
-cc_mut heredoc 2 "a heredoc in the ci-complete run is cannot-inspect" m_before 'echo "[$][{]RESULTS' '          cat <<EOF2
-          EOF2'
-cc_mut echoallow 2 "an extra echo line in the run is cannot-inspect" m_before 'echo "[$][{]RESULTS' "          echo '(.key == \"pr-title\" and .value.result == \"skipped\")'"
-cc_mut jqcomment 2 "a jq comment line ending in a backslash inside the filter is cannot-inspect" m_after '^ *[(][.]check[.]outputs' '            # x \'
-cc_mut runcomment 2 "a comment line in the run body is cannot-inspect" m_before 'echo "[$][{]RESULTS' '          # comment'
-cc_mut filtersuccess 2 "a filter that also accepts failure is cannot-inspect" m_sub 's/or (.key == "pr-title" and .value.result == "skipped" and $ev != "pull_request")/or (.key == "pr-title" and .value.result == "failure")/'
-cc_mut filterall 2 "a skipped allowance for all jobs is cannot-inspect" m_sub 's/^\( *\)\.value\.result == "success"$/\1.value.result == "success" or .value.result == "skipped"/'
-cc_mut negated 2 "a negated allowance is cannot-inspect" m_sub 's/or (.key == "pr-title" and/or (.key != "pr-title" and/'
-cc_mut notnot 2 "a filter without the final | not is cannot-inspect" m_sub 's/^\( *\)) | not))$/\1))/'
-cc_mut lenzero 2 "a filter with length == 1 is cannot-inspect" m_sub "s/| length == 0'/| length == 1'/"
-cc_mut extrastep 2 "a second step is cannot-inspect" m_append '      - run: true'
-cc_mut stepif 2 "a step-level if is cannot-inspect (was 0 for always())" m_after '^      - name:' '        if: always()'
-cc_mut stepiffalse 2 "a step-level if that can be false is cannot-inspect" m_after '^      - name:' '        if: false'
-cc_mut stepcoe 2 "a step continue-on-error: true is cannot-inspect" m_after '^      - name:' '        continue-on-error: true'
-cc_mut stepcoefalse 2 "a step continue-on-error: false is cannot-inspect (was 0)" m_after '^      - name:' '        continue-on-error: false'
-cc_mut jobcoe 2 "a job continue-on-error: true is cannot-inspect" m_after '^    timeout-minutes:' '    continue-on-error: true'
-cc_mut stepshell 2 "a step shell: key is cannot-inspect" m_after '^        run: [|]$' '        shell: sh'
-cc_mut steptimeout 2 "a step timeout-minutes is cannot-inspect" m_after '^      - name:' '        timeout-minutes: 1'
-cc_mut jobdefaults 2 "a job-level defaults is cannot-inspect" m_after '^    timeout-minutes:' '    defaults:
-      run:
-        shell: sh'
-cc_mut jobenv 2 "a job-level env is cannot-inspect" m_after '^    timeout-minutes:' '    env:
-      BASH_ENV: x'
-cc_mut jobcontainer 2 "a job-level container is cannot-inspect" m_after '^    timeout-minutes:' '    container: x'
-cc_mut jobstrategy 2 "a job-level strategy is cannot-inspect" m_after '^    timeout-minutes:' '    strategy:
-      matrix:
-        x: [1]'
-cc_mut jobperm 2 "a changed permissions is cannot-inspect" m_sub 's/^    permissions: {}$/    permissions: write-all/'
-cc_mut anchor 2 "a YAML anchor in ci-complete is cannot-inspect" m_sub 's/^    permissions: {}$/    permissions: \&p {}/'
-cc_mut quotedkey 2 "a quoted key in ci-complete is cannot-inspect" m_sub 's/^    if: always()$/    "if": always()/'
-cc_mut runfolded 2 "a folded run (>) is cannot-inspect" m_sub 's/^        run: |$/        run: >/'
-cc_mut runflow 2 "an inline run is cannot-inspect" m_sub "s/^        run: |\$/        run: echo ok/"
-cc_mut stepname 2 "a changed step name is cannot-inspect" m_sub 's/^      - name: .*$/      - name: x/'
-
-# ---- 検査不能（2）: 改行の読みのずれ（awk は LF だけで行を分ける。YAML は CR・NEL・LS・PS も改行と読む）----
-# 文字は $'...' で作る（このファイルに生の制御文字を書かない）。位置は 4 つ: jobs のコメント行・ジョブ ID の行末のコメント・
-# ci-complete の中のコメント行・ci-complete の run の中のコメント行。
-for cn in cr nel ls ps bom c0 del ff vt; do
-  case "${cn}" in
-    cr) ch=$'\r' ;;
-    nel) ch=$'\302\205' ;;
-    ls) ch=$'\342\200\250' ;;
-    ps) ch=$'\342\200\251' ;;
-    bom) ch=$'\357\273\277' ;;
-    c0) ch=$'\001' ;;
-    del) ch=$'\177' ;;
-    ff) ch=$'\f' ;;
-    vt) ch=$'\v' ;;
-  esac
-  CC_FRAG="control character or line separator" cc_mut "nl-${cn}-jobs" 2 "${cn} inside a comment line under jobs is cannot-inspect" m_after '^jobs:$' "  # c${ch}x"
-  CC_FRAG="control character or line separator" cc_mut "nl-${cn}-jobid" 2 "${cn} inside a trailing comment of a job id is cannot-inspect" m_sub "s/^  b:\$/  b: # c${ch}x/"
-  CC_FRAG="control character or line separator" cc_mut "nl-${cn}-cc" 2 "${cn} inside a comment line of ci-complete is cannot-inspect" m_before '^    steps:$' "    # c${ch}x"
-  CC_FRAG="control character or line separator" cc_mut "nl-${cn}-run" 2 "${cn} inside a comment line in the ci-complete run is cannot-inspect" m_after '^ *[(][.]check[.]outputs' "            # c${ch}x"
-done
-cc_make nl-nul "${cc_ids_ok}"
-printf '# a\000b\n' >> "${cc_dir}/nl-nul.yml"
-cc_expect "a NUL byte is cannot-inspect" 2 nl-nul "control character or line separator"
-cc_make nl-tab-ok "${cc_ids_ok}" m_after '^jobs:$' "  # c${cc_tab}x"
-cc_expect "a TAB inside a comment line passes" 0 nl-tab-ok "all covered"
-cc_make nl-utf8-ok "${cc_ids_ok}" m_after '^jobs:$' '  # 日本語のコメント'
-cc_expect "a UTF-8 comment passes" 0 nl-utf8-ok "all covered"
-
-# ---- 検査不能（2）: 他のジョブの name が ci-complete と同名（同名の check run で required を迂回する）----
-cc_name() { # <名前> <期待> <ケース名> <b に足す行（改行可）> [期待する断片（2 のとき必須）]
-  cc_make "$1" "${cc_ids_ok}" m_after '^  b:$' "$4"
-  if [ "$2" -eq 0 ]; then cc_expect "$3" 0 "$1" "all covered"; else cc_expect "$3" "$2" "$1" "${5:?fragment required}"; fi
-}
-cc_col="job name collides"
-cc_unsup="unsupported job name"
-cc_name nm1 2 "another job named ci-complete is cannot-inspect" '    name: ci-complete' "${cc_col}"
-cc_name nm2 2 "another job named \"ci-complete\" is cannot-inspect" '    name: "ci-complete"' "${cc_col}"
-cc_name nm3 2 "another job named 'ci-complete' is cannot-inspect" "    name: 'ci-complete'" "${cc_col}"
-cc_name nm4 2 "a name with a trailing comment is cannot-inspect" '    name: ci-complete # x' "${cc_col}"
-cc_name nm5 2 "a quoted name with a trailing comment is cannot-inspect" '    name: "ci-complete" # x' "${cc_col}"
-cc_name nm6 2 "a name in another case is cannot-inspect" '    name: CI-Complete' "${cc_col}"
-cc_name nm7 2 "a quoted name key is cannot-inspect" '    "name": ci-complete' "${cc_col}"
-cc_name nm8 2 "an escape inside a double-quoted name is cannot-inspect" '    name: "ci\x2dcomplete"' "${cc_unsup}"
-cc_name nm9 2 "a block scalar name is cannot-inspect" '    name: |-' "${cc_unsup}"
-cc_name nm10 2 "an empty name is cannot-inspect" '    name:' "${cc_unsup}"
-cc_name nm11 2 "an anchored name is cannot-inspect" '    name: &n ci-complete' "unsupported anchor or tag"
-cc_name nm12 2 "a tagged name is cannot-inspect" '    name: !!str ci-complete' "unsupported anchor or tag"
-cc_name nm13 0 "a different quoted name passes" '    name: "PR title (Conventional Commits)"'
-cc_name nm14 0 "a name that only starts with ci-complete passes" '    name: ci-complete-x'
-cc_name nm15 2 "an expression name is cannot-inspect" '    name: ${{ matrix.x }}' "${cc_unsup}"
-cc_name nm16 2 "a name built from a matrix value is cannot-inspect" '    name: build (${{ matrix.os }})' "${cc_unsup}"
-cc_name nm17 2 "a name with an expression in a trailing comment is cannot-inspect" '    name: "x" # ${{ y }}' "${cc_unsup}"
-cc_name nm18 2 "a comment-only name value is cannot-inspect" '    name: # c' "${cc_unsup}"
-cc_name nm19 2 "a comment-only name followed by a deeper ci-complete line is cannot-inspect" '    name: # c
-        ci-complete' "${cc_unsup}"
-cc_name nm20 2 "a hash-start name value is cannot-inspect" '    name: #ci-complete' "${cc_unsup}"
-cc_name nm21 2 "a plain name continued on a deeper line is cannot-inspect" '    name: foo
-        ci-complete' "${cc_unsup}"
-cc_name nm22 0 "a deeper comment line after the name is not a continuation and passes" '    name: foo
-        # a comment
-    timeout-minutes: 3'
-cc_name nm23 2 "a job key NAME in another case is seen as name" '    NAME: ci-complete' "${cc_col}"
-cc_name nm24 2 "a quoted Name key is seen as name" '    "Name": '"'ci-complete'" "${cc_col}"
-cc_name nm25 2 "a Name key in another case with an expression is cannot-inspect" '    Name: ${{ matrix.x }}' "${cc_unsup}"
-# ジョブ単位の continue-on-error（値・式を問わず 2）。ステップ単位は見ない（限界）。
-cc_coe="job-level continue-on-error"
-cc_name coe1 2 "a job-level continue-on-error: true in another job is cannot-inspect" '    continue-on-error: true' "${cc_coe}"
-cc_name coe2 2 "a job-level continue-on-error: false in another job is cannot-inspect" '    continue-on-error: false' "${cc_coe}"
-cc_name coe3 2 "a job-level continue-on-error with an expression is cannot-inspect" '    continue-on-error: ${{ matrix.x }}' "${cc_coe}"
-cc_name coe4 2 "a quoted continue-on-error key is cannot-inspect" '    "continue-on-error": true' "${cc_coe}"
-cc_name coe5 2 "a continue-on-error key in another case is cannot-inspect" '    Continue-On-Error: true' "${cc_coe}"
-cc_make coe6 "${cc_ids_ok}" m_after '^      - run: echo a$' '        continue-on-error: true'
-cc_expect "a step-level continue-on-error in another job passes (limit: not checked)" 0 coe6 "all covered"
-CC_JOBS="${cc_jobs_default}
-  CI-Complete:
-    runs-on: x" cc_make idcase "${cc_ids_ok}"
-cc_expect "a job id that differs from ci-complete only in case is cannot-inspect" 2 idcase "job id collides"
-CC_JOBS="${cc_jobs_default}
-  Ci-complete:
-    runs-on: x" cc_make idcase2 "${cc_ids_ok} Ci-complete"
-cc_expect "a mixed-case ci-complete job id with needs is cannot-inspect" 2 idcase2 "job id collides"
-
-# ---- 検査不能（2）: run のブロックスカラーの中の浅いコメント行（YAML の構文エラー）----
-cc_mut shallow8 2 "a comment at the run key indent inside the run block is cannot-inspect" m_after '^ *[(][.]check[.]outputs' '        # c'
-cc_mut shallow2 2 "a 2-space comment inside the run block is cannot-inspect" m_after '^ *[(][.]check[.]outputs' '  # c'
-cc_mut shallow0 2 "a column-0 comment inside the run block is cannot-inspect" m_after '^ *[(][.]check[.]outputs' '# c'
-cc_make shallowend "${cc_ids_ok}" m_append '        # after the run'
-cc_expect "a shallow comment after the run block ends passes" 0 shallowend "all covered"
-cc_make shallowend2 "${cc_ids_ok}" m_append '  # after the job'
-cc_expect "a shallow comment after the last job passes" 0 shallowend2 "all covered"
-
-# ---- 検査不能（2）: 生き残った変異の穴埋め ----
-cc_make topanchor "${cc_ids_ok}" m_sub 's/^jobs:$/jobs: \&a/'
-cc_expect "an anchored jobs key is cannot-inspect" 2 topanchor "unsupported anchor or tag"
-CC_JOBS="${cc_jobs_default}
-  ${cc_tab}c:
-    runs-on: x" cc_make jobtab "${cc_ids_ok}"
-cc_expect "a job id line with a tab after the indent is cannot-inspect (not a job)" 2 jobtab "unsupported job key line"
-CC_JOBS="${cc_jobs_default}"$'\n'" x: 1" cc_make shallowjob "${cc_ids_ok}"
-cc_expect "a line indented less than the job ids is cannot-inspect" 2 shallowjob "unsupported job key line"
-cc_mut quotedneeds 2 "a quoted needs entry is cannot-inspect (not a violation)" m_sub 's/^      - a$/      - "a"/'
-cc_expect "a quoted needs entry names the cause" 2 quotedneeds "bad needs entry"
-cc_mut quotedcomment 2 "a quoted line with a trailing comment is not normalized" m_sub "s/^    if: always()\$/    if: always() # it's/"
-
-# ---- 相対パスの引数: `name=value` 形のファイル名を awk の代入と読まない ----
-cp "${cc_dir}/ok.yml" "${cc_dir}/fail=0"
-rc=0
-out="$(cd "${cc_dir}" && "${HOOK_BASH}" "${cc}" fail=0 2>&1 < /dev/null)" || rc=$?
-if [ "${rc}" -eq 0 ] && [[ "${out}" == *"all covered"* ]]; then
-  pass "ci-needs: a relative file named fail=0 is read as a file"
+# (1) 付け替えなし: 合格し、run の一覧は取らない
+pb_run "no base change passes" 0 "no base change" tl-none.json runs-empty.json
+if [ "$(runs_calls)" = "0" ]; then
+  pass "pr-base-check: no base change does not list runs"
 else
-  fail "ci-needs: a relative file named fail=0 is read as a file" "rc=${rc}: ${out}"
+  fail "pr-base-check: no base change does not list runs" "runs calls: $(runs_calls)"
 fi
 
-# ---- 必要なコマンドが無いときは 2（Bugbot 低: 違反の 1 にしない）----
-tools_dir="${cc_dir}/bin"
-mkdir -p "${tools_dir}"
-cc_tools="bash dirname basename cat awk sort comm uniq grep cut head tr wc"
-for tool in ${cc_tools}; do
-  tool_path="$(command -v "${tool}" 2> /dev/null || true)"
-  if [ -n "${tool_path}" ]; then ln -sf "${tool_path}" "${tools_dir}/${tool}"; fi
-done
-cc_notool() {
-  local missing="$1" rc=0 out dir="${cc_dir}/bin-${1:-all}"
-  mkdir -p "${dir}"
-  for tool in ${cc_tools}; do
-    if [ "${tool}" != "${missing}" ] && [ -e "${tools_dir}/${tool}" ]; then ln -sf "$(readlink "${tools_dir}/${tool}")" "${dir}/${tool}"; fi
-  done
-  out="$(PATH="${dir}" "${HOOK_BASH}" "${cc}" "${cc_dir}/ok.yml" 2>&1 < /dev/null)" || rc=$?
-  echo "${rc}:${out}"
-}
-res="$(cc_notool "")"
-if [ "${res%%:*}" = "0" ]; then
-  pass "ci-needs: with a minimal PATH of the needed tools the check passes (baseline for the missing-tool cases)"
-else
-  fail "ci-needs: with a minimal PATH of the needed tools the check passes (baseline)" "${res}"
-fi
-for missing in awk sort comm uniq grep cut head tr wc; do
-  res="$(cc_notool "${missing}")"
-  if [ "${res%%:*}" = "2" ] && [[ "${res}" == *"required command not found"* ]]; then
-    pass "ci-needs: a missing ${missing} is cannot-inspect (2), not a violation"
-  else
-    fail "ci-needs: a missing ${missing} is cannot-inspect (2)" "${res}"
-  fi
-done
+# (2) 付け替えの後の run の有無
+pb_run "run created after the change passes" 0 "ci.yml run 11 was created after" tl-changed.json runs-after.json
+pb_run "no run after the change fails" 1 "has not run on this head since" tl-changed.json runs-empty.json
+pb_run "a re-run of an older run does not count" 1 "has not run on this head since" tl-changed.json runs-rerun.json
+pb_run "a cancelled run does not count" 1 "has not run on this head since" tl-changed.json runs-cancelled.json
+pb_run "an in-progress run counts" 0 "ci.yml run 13" tl-changed.json runs-inprogress.json
+pb_run "a queued run counts" 0 "ci.yml run 14" tl-changed.json runs-queued.json
+pb_run "a failed run counts (required checks judge it)" 0 "ci.yml run 15" tl-changed.json runs-failed.json
+pb_run "a run in the same second does not count" 1 "has not run on this head since" tl-changed.json runs-samesec.json
+pb_run "runs of another head, event or workflow do not count" 1 "has not run on this head since" tl-changed.json runs-foreign.json
+pb_run "a run of another PR on the same head does not count" 1 "has not run on this head since" tl-changed.json runs-otherpr.json
+pb_run "a run of the old base event created after the change does not count" 1 "has not run on this head since" tl-changed.json runs-oldbase.json
+pb_run "a display_title that only resembles the expected one does not count" 1 "has not run on this head since" tl-changed.json runs-neartitle.json
+pb_run "a non-string display_title does not count" 1 "has not run on this head since" tl-changed.json runs-badtitle.json
+pb_run "a missing display_title does not count" 1 "has not run on this head since" tl-changed.json runs-notitle.json
+pb_run "the run of this PR and the current base counts among others" 0 "ci.yml run 42" tl-changed.json runs-mixed.json
+pb_run "the expected display_title follows PR_NUMBER and BASE_REF" 0 "ci.yml run 31" tl-pr43.json runs-otherpr.json edited PR_NUMBER=43
+pb_run "a run between the first and the latest change does not count" 1 "has not run on this head since" tl-changed.json runs-between.json
+pb_run "the latest change is taken regardless of the node order" 1 "at 1767226200" tl-desc.json runs-between.json
+pb_run "control: the same run counts when the only change is earlier" 0 "ci.yml run 43" tl-early.json runs-between.json
+pb_run "the latest change is taken across both event types" 1 "has not run on this head since" tl-auto.json runs-rerun.json
+pb_run "an automatic base change after the run fails" 1 "at 1767226200" tl-auto.json runs-samesec.json
+pb_run "a hit in a truncated list passes" 0 "ci.yml run 11" tl-changed.json runs-truncated-hit.json
+pb_run "a truncated list without a hit is exit 2" 2 "truncated" tl-changed.json runs-truncated.json
 
-# ---- 引数 ----
-rc=0
-"${HOOK_BASH}" "${cc}" -x > /dev/null 2>&1 < /dev/null || rc=$?
-if [ "${rc}" -eq 2 ]; then pass "ci-needs: an option-like argument is a usage error (2)"; else fail "ci-needs: an option-like argument is a usage error (2)" "rc=${rc}"; fi
-rc=0
-"${HOOK_BASH}" "${cc}" a b > /dev/null 2>&1 < /dev/null || rc=$?
-if [ "${rc}" -eq 2 ]; then pass "ci-needs: two arguments are a usage error (2)"; else fail "ci-needs: two arguments are a usage error (2)" "rc=${rc}"; fi
+# (3) edited は取り直さない。opened・synchronize・reopened は取り直し、出てきた run で合格する
+pb_run "edited does not retry" 1 "" tl-changed.json runs-empty.json edited
+if [ "$(runs_calls)" = "1" ]; then
+  pass "pr-base-check: edited lists runs once"
+else
+  fail "pr-base-check: edited lists runs once" "runs calls: $(runs_calls)"
+fi
+cp "${pb_in}/runs-after.json" "${pb_in}/runs-empty.json.3"
+pb_run "synchronize retries until the run appears" 0 "ci.yml run 11" tl-changed.json runs-empty.json synchronize
+if [ "$(runs_calls)" = "3" ]; then
+  pass "pr-base-check: synchronize stopped at the attempt that found the run"
+else
+  fail "pr-base-check: synchronize stopped at the attempt that found the run" "runs calls: $(runs_calls)"
+fi
+rm -f "${pb_in}/runs-empty.json.3"
+pb_run "reopened retries and then fails" 1 "has not run on this head since" tl-changed.json runs-empty.json reopened PR_BASE_CHECK_RETRIES=2
+if [ "$(runs_calls)" = "3" ]; then
+  pass "pr-base-check: reopened lists runs 1 + retries times"
+else
+  fail "pr-base-check: reopened lists runs 1 + retries times" "runs calls: $(runs_calls)"
+fi
+pb_run "opened with a run passes" 0 "ci.yml run 11" tl-changed.json runs-after.json opened
+
+# (4) 実行中に付け替えられた（API の base がイベントの base と違う）
+pb_run "a base different from the event fails" 1 "changed after this run was triggered" tl-otherbase.json runs-empty.json
+
+# (5) 取得の失敗・形の誤りは exit 2（fail-closed）
+pb_run "graphql failure is exit 2" 2 "failed to read the PR timeline" tl-none.json runs-empty.json edited FAKE_GH_TL_RC=1
+pb_run "graphql errors are exit 2" 2 "malformed" tl-errors.json runs-empty.json
+pb_run "a missing pull request is exit 2" 2 "malformed" tl-nopr.json runs-empty.json
+pb_run "a non-JSON timeline is exit 2" 2 "malformed" tl-garbage.json runs-empty.json
+pb_run "an empty timeline response is exit 2" 2 "malformed" tl-empty.json runs-empty.json
+pb_run "a malformed createdAt is exit 2" 2 "malformed" tl-badtime.json runs-empty.json
+pb_run "a missing createdAt is exit 2" 2 "malformed" tl-notime.json runs-empty.json
+pb_run "a pageCount that does not match the nodes is exit 2" 2 "malformed" tl-short.json runs-empty.json
+pb_run "runs failure is exit 2" 2 "failed to list the ci.yml runs" tl-changed.json runs-empty.json edited FAKE_GH_RUNS_RC=1
+pb_run "a non-JSON run list is exit 2" 2 "malformed" tl-changed.json runs-garbage.json
+pb_run "a run list without workflow_runs is exit 2" 2 "malformed" tl-changed.json runs-nolist.json
+pb_run "a malformed run created_at is exit 2" 2 "malformed" tl-changed.json runs-badtime.json
+pb_run "a non-numeric run id is exit 2" 2 "malformed" tl-changed.json runs-badid.json
+
+# (6) 入力の欠け・誤りは exit 2（API を呼ばない）
+pb_run "a short HEAD_SHA is exit 2" 2 "HEAD_SHA" tl-none.json runs-empty.json edited HEAD_SHA=0123abc
+pb_run "an uppercase HEAD_SHA is exit 2" 2 "HEAD_SHA" tl-none.json runs-empty.json edited HEAD_SHA=0123456789ABCDEF0123456789abcdef01234567
+pb_run "an empty HEAD_SHA is exit 2" 2 "HEAD_SHA" tl-none.json runs-empty.json edited HEAD_SHA=
+pb_run "a malformed PR_NUMBER is exit 2" 2 "PR_NUMBER" tl-none.json runs-empty.json edited PR_NUMBER=4x
+pb_run "a zero-padded PR_NUMBER is exit 2" 2 "PR_NUMBER" tl-none.json runs-empty.json edited PR_NUMBER=042
+pb_run "a malformed REPO is exit 2" 2 "REPO" tl-none.json runs-empty.json edited REPO=example-owner
+pb_run "a REPO with an extra segment is exit 2" 2 "REPO" tl-none.json runs-empty.json edited REPO=a/b/c
+pb_run "a REPO with a query is exit 2" 2 "REPO" tl-none.json runs-empty.json edited "REPO=a/b?x=1"
+pb_run "an empty BASE_REF is exit 2" 2 "BASE_REF" tl-none.json runs-empty.json edited BASE_REF=
+pb_run "an unhandled EVENT_ACTION is exit 2" 2 "EVENT_ACTION" tl-none.json runs-empty.json labeled
+pb_run "a malformed retry count is exit 2" 2 "PR_BASE_CHECK_RETRIES" tl-none.json runs-empty.json synchronize PR_BASE_CHECK_RETRIES=x
+if [ ! -s "${pb_log}" ]; then
+  pass "pr-base-check: invalid input does not call gh"
+else
+  fail "pr-base-check: invalid input does not call gh" "$(cat "${pb_log}")"
+fi
+pb_rc=0
+pb_out="$(env -u HEAD_SHA PATH="${pb_bin}:${PATH}" FAKE_GH_LOG="${pb_log}" REPO=example-owner/example-repo PR_NUMBER=42 BASE_REF=main EVENT_ACTION=edited \
+  "${HOOK_BASH}" "${pb}" 2>&1 < /dev/null)" || pb_rc=$?
+if [ "${pb_rc}" -eq 2 ] && [[ "${pb_out}" == *"HEAD_SHA is missing"* ]]; then
+  pass "pr-base-check: an unset HEAD_SHA is exit 2"
+else
+  fail "pr-base-check: an unset HEAD_SHA is exit 2" "rc=${pb_rc}: ${pb_out}"
+fi
+pb_out="$("${HOOK_BASH}" "${pb}" extra 2>&1)" && pb_rc=0 || pb_rc=$?
+if [ "${pb_rc}" -eq 2 ]; then
+  pass "pr-base-check: arguments are rejected with exit 2"
+else
+  fail "pr-base-check: arguments are rejected with exit 2" "rc=${pb_rc}: ${pb_out}"
+fi
+
+# (7) GitHub Actions では注釈で出す
+pb_run "GitHub Actions gets an error annotation" 1 "::error::pr-base-check:" tl-changed.json runs-empty.json edited GITHUB_ACTIONS=true
+
+# (8) gh の使い方: REST は GET だけ（-f・-F・-X・--method・--input を渡さない）、GraphQL は照会だけ（mutation を送らない）
+pb_run "call log: run" 0 "" tl-changed.json runs-after.json
+pb_calls="$(cat "${pb_log}")"
+pb_rest="$(printf '%s\n' "${pb_calls}" | awk 'BEGIN{c=""} /^--$/{print c; c=""; next} {c=c" "$0}' | grep -v ' api graphql ' || true)"
+if [ -n "${pb_rest}" ] && ! printf '%s\n' "${pb_rest}" | grep -Eq '(^| )(-f|-F|-X|--method|--input|--field|--raw-field)( |=|$)'; then
+  pass "pr-base-check: REST calls are GET only"
+else
+  fail "pr-base-check: REST calls are GET only" "${pb_rest}"
+fi
+case "${pb_rest}" in
+  *"repos/example-owner/example-repo/actions/workflows/ci.yml/runs?head_sha=${sha}&event=pull_request&per_page=100"*)
+    pass "pr-base-check: runs are filtered by head and event" ;;
+  *) fail "pr-base-check: runs are filtered by head and event" "${pb_rest}" ;;
+esac
+if printf '%s\n' "${pb_calls}" | grep -qi 'mutation'; then
+  fail "pr-base-check: GraphQL is a query only" "mutation found"
+else
+  pass "pr-base-check: GraphQL is a query only"
+fi
+case "${pb_calls}" in
+  *"BASE_REF_CHANGED_EVENT"*"AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT"*) pass "pr-base-check: both base change event types are queried" ;;
+  *) fail "pr-base-check: both base change event types are queried" "${pb_calls}" ;;
+esac
+
+# (9) API の文字列（名前・タイトル・ブランチ名）を出力に出さない
+pb_run "no API strings: run" 1 "" tl-changed.json runs-neartitle.json
+if printf '%s' "${pb_out}" | grep -q 'MARK-'; then
+  fail "pr-base-check: output excludes names, titles and branches" "${pb_out}"
+else
+  pass "pr-base-check: output excludes names, titles and branches"
+fi
 
 finish "part 15"
