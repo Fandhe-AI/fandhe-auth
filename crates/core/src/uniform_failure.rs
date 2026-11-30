@@ -22,22 +22,27 @@
 //! 情報を運ばない（`UISF-26`）。画面（場面）の軸を鍵に持たせるか、`UISF-33` の上限後の表示を
 //! 同じ型に含めるかは〔提案〕・未決で、#5813〜#5816 で人が決める。
 //!
-//! ログインと再認証: [`LoginFailureReason`] と [`LoginFailureReason::fold`] を置いた（#5813）。理由は内部（監査）だけのもので、
-//! 表示には理由を捨てる `fold()` の結果だけを使う。理由から表示への道は `fold()` の 1 本で、逆向きと暗黙の変換は無い
-//! （`UISF-4`・`UISF-29`）。型名・置き場・公開範囲は〔提案〕で、人が決める。
+//! ログインと再認証: [`LoginFailureReason`] と [`LoginFailureReason::fold`] を置いた（#5813）。理由は内部（監査の記録）だけのもので、
+//! 表示には理由を捨てる `fold()` の結果だけを使う。理由を受け取って [`UniformFailure`] を作る道は `fold` だけで、逆向きと暗黙の変換は無い
+//! （`UniformFailure::new()` は公開で引数を取らず、理由を運ばない。`UISF-4`・`UISF-29`）。理由で表示を分けないことは型では防げず（列挙子は公開で、`match` で分岐できる）、
+//! 文言の走査（#5817）・画面の試験（#5819）・結線（#5820）で確かめる。型名・置き場・公開範囲（狭めるかを含む）は〔提案〕で、人が決める。
 //!
 //! 集合に入れないもの（#5813 の対象外）:
 //! - 再認証の画面で別の本人の passkey を使った場合（`LGUI-10`・`SESS-15`）。別の案内を求める原文のため、`fold()` で畳まない。
 //! - 上限に達したときの表示（`LGUI-12`・`THRT-1`・`THRT-3`）。同じ型に含めるかは未決（`UISF-33` と一緒に人が決める）。
 //! - fail-closed の間の表示（`AVLB-22`・`UISF-1`）。
-//! - 監査の記録の理由の語彙（`PKEY-36`）。本型との関係は未決で、ここでは `AuthEvent` を作らない。
+//!
+//! 監査の記録との関係: [`LoginFailureReason::audit_label`] で `PKEY-36` の監査の記録に渡す口を置いた。
+//! `AuthEvent` との関係は未決（#6236）で、ここでは `AuthEvent` を作らない。名前・値・渡し方・公開の範囲も #6236 で決める。
 //!
 //! 後続: 招待・デバイス・復旧・再招待への適用は #5814〜#5816、文言の走査は #5817、
 //! 応答時間の確かめ方は #5818（許容値は測って決める。`THRT-29`）、試験の仕様は #5819、結線は #5820。
 
 use core::fmt;
 
-// TODO(#5814): 招待・デバイス・復旧・再招待の理由の型から、理由を捨てて畳む変換を足す（理由を保つ向きは作らない）。
+// TODO(#5814): デバイス（UISF-30）・招待（UISF-31）の理由の型から、理由を捨てて畳む変換を足す（理由を保つ向きは作らない）。
+// TODO(#5815): 復旧（UISF-32・UISF-33）の理由の型から、同様に理由を捨てて畳む変換を足す。
+// TODO(#5816): 再招待（UISF-34）の理由の型から、同様に理由を捨てて畳む変換を足す。
 
 /// 失敗の一様な表示を表す値。
 ///
@@ -101,12 +106,21 @@ impl UniformFailure {
 
 /// ログイン・再認証の画面の失敗の内部の理由（仮称〔提案〕。名前・置き場・公開範囲は人が決める）。
 ///
-/// 役割: 呼び出し元（ログイン・再認証の判定）が監査・ログのために理由を区別して持ち、画面には
+/// 役割: 呼び出し元（ログイン・再認証の判定）が監査の記録のために理由を区別して持ち（`PKEY-36`）、画面には
 /// [`LoginFailureReason::fold`] の結果だけを渡す。理由は画面・応答の文言・`data-status` に出してはならない
-/// （`UISF-4`・`UISF-29`・`THRT-25`）。列挙子は欄を持たず、ハンドル・ライブラリの誤りの文字列・状態コードを運ばない。
-/// 再認証の画面では `UnknownHandle` は起きない。別の本人の passkey（`LGUI-10`）と上限到達（`LGUI-12`）はこの型で扱わない。
+/// （`UISF-4`・`UISF-29`・`THRT-25`）。決まっているのは、2026-11-30 の利用者の決定（spec に記録は無い）の
+/// 「`Debug` を固定にし、監査の記録の理由は別のメソッドで出す」こと。ログの本文に使わないのは暫定で、
+/// `PKEY-36` の期待と `HOST-10`・`HOST-13` との関係とあわせて人が判定する（#6236）。
+/// 列挙子は欄を持たず、ハンドル・ライブラリの誤りの文字列・状態コードを運ばない。
+/// 再認証の画面では `UnknownHandle` は起きないというのは書き手の読み（再認証はセッションの本人に限るため。`LGUI-6`・`SESS-15`）。
+/// 別の本人の passkey（`LGUI-10`）と上限到達（`LGUI-12`）はこの型で扱わない。
 ///
-/// `Display`・`FromStr`・`Default`・`From` は実装しない。`fold` 以外の道で表示に結び付けないため。
+/// `Debug` は列挙子名を出さず、固定の文字列だけを書く（`{:?}`・`{:#?}` とも。`SECR-11` に倣う）。
+/// この型が理由を文字列として出す口は [`LoginFailureReason::audit_label`] だけで、`Debug`・`Display` の暗黙の経路では出ない
+/// （漏れるには明示の呼び出しが要る）。
+/// `Display`・`FromStr`・`Default`・`From` は実装しない。理由を表示の文言に直結させず、
+/// 理由を受け取って [`UniformFailure`] を作る道を `fold` だけに保つため。ただし列挙子と `Eq`・`Hash` は公開なので、
+/// `match` で理由ごとに表示を分けることは型では防げない。それは #5817・#5819・#5820 で確かめる。
 ///
 /// ```
 /// // 陽性対照: 以下の compile_fail と同じパスが解決できる
@@ -116,7 +130,7 @@ impl UniformFailure {
 /// ```
 ///
 /// ```compile_fail
-/// // UISF-4: 理由から UniformFailure への From が無い（作る道は fold の 1 本）
+/// // UISF-4: 理由から UniformFailure への From が無い（理由から作る道は fold だけ）
 /// use fandhe_auth_core::uniform_failure::{LoginFailureReason, UniformFailure};
 /// let _ = UniformFailure::from(LoginFailureReason::UnknownHandle);
 /// ```
@@ -140,9 +154,16 @@ impl UniformFailure {
 /// ```
 ///
 /// ```compile_fail
-/// // UISF-4: 文言に出せるため Display が無い
+/// // UISF-4: 理由を文言に直結させないため Display が無い
 /// use fandhe_auth_core::uniform_failure::LoginFailureReason;
 /// let _ = format!("{}", LoginFailureReason::UnknownHandle);
+/// ```
+///
+/// ```
+/// // THRT-25・SECR-11: Debug は列挙子名を出さない固定の文字列（陽性の例）
+/// use fandhe_auth_core::uniform_failure::LoginFailureReason;
+/// assert_eq!(format!("{:?}", LoginFailureReason::UnknownHandle), "LoginFailureReason");
+/// assert_eq!(format!("{:#?}", LoginFailureReason::AssertionInvalid), "LoginFailureReason");
 /// ```
 ///
 /// ```compile_fail
@@ -154,21 +175,44 @@ impl UniformFailure {
 /// // UISF-4: 既定の理由を持たない
 /// let _ = fandhe_auth_core::uniform_failure::LoginFailureReason::default();
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum LoginFailureReason {
-    /// 未登録のハンドル（ログインの画面だけで起きる。`THRT-25`・`THRT-27`）。
+    /// 未登録のハンドル（`THRT-25`・`THRT-27`）。再認証の画面では起きないというのは書き手の読み（`LGUI-6`・`SESS-15`）。
     UnknownHandle,
     /// 登録済みのハンドルで passkey の操作を取り消した（`UISF-4`）。
     PasskeyCancelled,
-    /// state の再使用・期限切れ（API では `state_invalid`。`PKEY-33`）。
+    /// state の再使用・期限切れ（`PKEY-33` の記述では API のコードは `state_invalid`。`THRT-25` との関係は人が判定する。#6236）。
     CeremonyStateInvalid,
-    /// 署名・origin・RP ID ハッシュ・削除済みの credential など（API では `assertion_invalid`。`PKEY-33`・`PKEY-36`）。
+    /// 署名・origin・RP ID ハッシュ・削除済みの credential など（`PKEY-33` の記述では API のコードは `assertion_invalid`。`THRT-25` との関係は人が判定する。#6236。`PKEY-36`）。
     AssertionInvalid,
 }
 
 impl LoginFailureReason {
-    /// 理由を捨てて一様な失敗に畳む。理由を捨てる一方向の唯一の道で、逆向きの道は無い（`UISF-4`）。
+    /// 監査の記録に残す理由のラベルを返す（`PKEY-36`）。
+    ///
+    /// 監査の記録にだけ使う。画面・応答・`data-status` に使わない（`UISF-4`・`THRT-25`）。
+    /// ログの本文にも使わない（暫定。`PKEY-36` の期待と `HOST-10`・`HOST-13` との関係とあわせて人が判定する。#6236。
+    /// 「`Debug` を固定にし、監査の記録の理由は別のメソッドで出す」は 2026-11-30 の利用者の決定で、spec に記録は無い）。
+    /// 返す文字列は列挙子ごとの固定の英字で、値・ハンドル・誤りの文字列を含まない。
+    /// 名前（`audit_label`）とラベルの値、文字列で返す形は書き手の案で、暫定。人が判定する（#6236）。
+    /// `AuthEvent` へ列挙子で渡すか文字列で渡すかは未決（`HOST-10`。#6236）。
+    ///
+    /// ```
+    /// use fandhe_auth_core::uniform_failure::LoginFailureReason;
+    /// assert_eq!(LoginFailureReason::UnknownHandle.audit_label(), "unknown_handle");
+    /// ```
+    pub const fn audit_label(&self) -> &'static str {
+        match self {
+            Self::UnknownHandle => "unknown_handle",
+            Self::PasskeyCancelled => "passkey_cancelled",
+            Self::CeremonyStateInvalid => "ceremony_state_invalid",
+            Self::AssertionInvalid => "assertion_invalid",
+        }
+    }
+
+    /// 理由を捨てて一様な失敗に畳む。理由を受け取って [`UniformFailure`] を作る道はこれだけで、逆向きの道は無い
+    /// （引数を取らない `UniformFailure::new()` は別。`UISF-4`）。
     /// 列挙子を足したら、ここを見直さないとコンパイルが通らない（wildcard を使わない）。
     pub const fn fold(self) -> UniformFailure {
         match self {
@@ -236,6 +280,14 @@ impl fmt::Debug for FailureMessageKey {
     }
 }
 
+impl fmt::Debug for LoginFailureReason {
+    /// 固定の文字列だけを書く。列挙子名も出さない（`THRT-25`・`SECR-11` に倣う）。
+    /// 区別が要る監査の記録は [`LoginFailureReason::audit_label`] を明示して呼ぶ。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("LoginFailureReason")
+    }
+}
+
 impl fmt::Debug for UniformFailure {
     /// 固定の文字列だけを書く。derive は内部の形に依存するため使わない。
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -297,7 +349,7 @@ mod tests {
     }
 
     // 試験用の仮の理由の列挙（行ごと）。本物の理由の型と畳む変換は各画面の実装で置き換える。
-    // TODO(#5814): 招待の本物の理由の型ができたら置き換える（UISF-31）。
+    // TODO(#5814): 招待（UISF-31）の本物の理由の型ができたら置き換える。
     #[derive(Clone, Copy)]
     enum InviteReason {
         Used,
@@ -307,7 +359,7 @@ mod tests {
         OtherBrowser,
         LinkMismatch,
     }
-    // TODO(#5815): 復旧の本物の理由の型ができたら置き換える（UISF-32）。
+    // TODO(#5815): 復旧（UISF-32・UISF-33）の本物の理由の型ができたら置き換える。
     #[derive(Clone, Copy)]
     enum RecoveryReason {
         RegisteredWrong,
@@ -315,7 +367,7 @@ mod tests {
         Malformed,
         Used,
     }
-    // TODO(#5816): 再招待の本物の理由の型ができたら置き換える（UISF-34）。
+    // TODO(#5816): 再招待（UISF-34）の本物の理由の型ができたら置き換える。
     #[derive(Clone, Copy)]
     enum ReinviteReason {
         Used,
@@ -417,8 +469,9 @@ mod tests {
         }
     }
 
-    // UISF-4: 再認証で起きる 3 つの理由（UnknownHandle を除く）がログインと同じ鍵に当たる。
-    // 画面の軸を持たない現状の確認で、軸を足すかは未決（UISF-33 と一緒に人が決める）。
+    // UISF-4: UnknownHandle を除く 3 つの理由がログインと同じ鍵に当たる。
+    // 再認証では UnknownHandle は起きないというのは書き手の読み（再認証はセッションの本人に限るため。LGUI-6・SESS-15）で、
+    // 断定しない。画面の軸を持たない現状の確認で、軸を足すかは未決（UISF-33 と一緒に人が決める）。
     #[test]
     fn uisf_4_reauth_reasons_share_login_key() {
         let login_key = LoginFailureReason::UnknownHandle.fold().message_key();
@@ -457,5 +510,51 @@ mod tests {
         let k = UniformFailure::new().message_key();
         assert_eq!(format!("{k:?}"), "FailureMessageKey");
         assert_eq!(format!("{k:#?}"), "FailureMessageKey");
+    }
+
+    // UISF-4・THRT-25・SECR-11: LoginFailureReason の Debug は 4 つの列挙子すべてで固定の文字列と完全一致し、
+    // 列挙子名・監査のラベルを含まない（{:?} と {:#?} の両方）。
+    #[test]
+    fn uisf_4_login_reason_debug_is_fixed_for_all_variants() {
+        for r in ALL_LOGIN_REASONS {
+            assert_eq!(format!("{r:?}"), "LoginFailureReason");
+            assert_eq!(format!("{r:#?}"), "LoginFailureReason");
+            for out in [format!("{r:?}"), format!("{r:#?}")] {
+                for name in [
+                    "UnknownHandle",
+                    "PasskeyCancelled",
+                    "CeremonyStateInvalid",
+                    "AssertionInvalid",
+                ] {
+                    assert!(!out.contains(name));
+                }
+                assert!(!out.contains(r.audit_label()));
+            }
+        }
+    }
+
+    // PKEY-36: audit_label は 4 つの列挙子で互いに異なる。
+    // ラベルの値は書き手の案で暫定（人が判定する）。値を変えるときはここも同じ変更で直す。
+    #[test]
+    fn pkey_36_audit_label_is_distinct_per_variant() {
+        let labels: HashSet<&str> = ALL_LOGIN_REASONS.iter().map(|r| r.audit_label()).collect();
+        assert_eq!(labels.len(), ALL_LOGIN_REASONS.len());
+        // 暫定の値との照合（本体に定数が無いため、ここに写す）。
+        assert_eq!(
+            LoginFailureReason::UnknownHandle.audit_label(),
+            "unknown_handle"
+        );
+        assert_eq!(
+            LoginFailureReason::PasskeyCancelled.audit_label(),
+            "passkey_cancelled"
+        );
+        assert_eq!(
+            LoginFailureReason::CeremonyStateInvalid.audit_label(),
+            "ceremony_state_invalid"
+        );
+        assert_eq!(
+            LoginFailureReason::AssertionInvalid.audit_label(),
+            "assertion_invalid"
+        );
     }
 }
