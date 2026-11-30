@@ -1,0 +1,250 @@
+#!/usr/bin/env bash
+# scripts/hooks/ のフックスクリプト自体の回帰テストの part 15。scripts/pr-base-check.sh（pr-title.yml が呼ぶ、base の付け替えの後に
+# ci.yml が走ったかの確かめ。.claude/rules/github-actions.md の「PR タイトルの検査（pr-title.yml）」の節の決定 6）をネットワークなしで流す。
+# 入口は test-hooks.sh（`make test-hooks`・CI の test-hooks ジョブ）。jq が要る。無ければ CI（CI か GITHUB_ACTIONS が設定）では失敗、ローカルでは TAP の `# SKIP`（合格に数えない）。
+# API は PATH の先頭に置いた偽の gh で返し、REST は GET だけ・GraphQL は照会だけを使うことを確かめる。
+# 取得の失敗・形の誤りが必ず 0 以外（fail-closed）になることを確かめる。期待は緩めない（AUDB-6）。part の間で状態は引き継がない。
+set -euo pipefail
+# shellcheck source=./test-hooks-core.sh
+source "$(dirname "${BASH_SOURCE[0]}")/test-hooks-core.sh"
+
+cd "${work_dir}"
+
+if ! command -v jq > /dev/null 2>&1; then
+  if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
+    fail "pr-base-check: jq is required in CI" "missing prerequisite"
+  else
+    echo "ok - pr-base-check # SKIP jq not found (not counted as a pass)"
+  fi
+  finish "part 15"
+  exit 0
+fi
+
+pb="${HOOKS_DIR}/../pr-base-check.sh"
+pb_in="${work_dir}/pb-in"
+pb_bin="${work_dir}/pb-bin"
+pb_log="${work_dir}/pb-gh.log"
+mkdir -p "${pb_in}" "${pb_bin}"
+sha="0123456789abcdef0123456789abcdef01234567"
+other_sha="fedcba9876543210fedcba9876543210fedcba98"
+
+# 偽の gh。引数を 1 行ずつ記録し（呼び出しの間は「--」の行で区切る）、GraphQL は FAKE_GH_TL、
+# REST の run の一覧は FAKE_GH_RUNS_<n>（n は run の一覧の呼び出しの回数。無ければ FAKE_GH_RUNS）を返す。
+# FAKE_GH_TL_RC・FAKE_GH_RUNS_RC が 0 以外ならその終了コードで失敗する。
+cat > "${pb_bin}/gh" << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+for a in "$@"; do printf '%s\n' "${a}" >> "${FAKE_GH_LOG}"; done
+printf -- '--\n' >> "${FAKE_GH_LOG}"
+if [ "${1:-}" = "api" ] && [ "${2:-}" = "graphql" ]; then
+  [ "${FAKE_GH_TL_RC:-0}" = "0" ] || exit "${FAKE_GH_TL_RC}"
+  cat "${FAKE_GH_TL}"
+  exit 0
+fi
+case "${2:-}" in
+  repos/*/actions/workflows/ci.yml/runs\?*)
+    [ "${FAKE_GH_RUNS_RC:-0}" = "0" ] || exit "${FAKE_GH_RUNS_RC}"
+    n=1
+    [ ! -f "${FAKE_GH_LOG}.runs" ] || n=$(($(cat "${FAKE_GH_LOG}.runs") + 1))
+    printf '%s\n' "${n}" > "${FAKE_GH_LOG}.runs"
+    f="${FAKE_GH_RUNS}"
+    [ ! -f "${FAKE_GH_RUNS}.${n}" ] || f="${FAKE_GH_RUNS}.${n}"
+    cat "${f}"
+    exit 0
+    ;;
+esac
+echo "fake gh: unexpected call" >&2
+exit 99
+EOF
+chmod +x "${pb_bin}/gh"
+
+# 付け替えなし・付け替えあり（T = 2026-01-01T00:10:00Z = 1767226200）・自動の付け替えを含むもの
+tl() { # tl <ファイル> <baseRefName> <nodes の JSON>
+  local n
+  n="$(printf '%s' "$3" | jq 'length')"
+  printf '{"data":{"repository":{"pullRequest":{"baseRefName":"%s","timelineItems":{"pageCount":%s,"nodes":%s}}}}}\n' "$2" "${n}" "$3" > "$1"
+}
+tl "${pb_in}/tl-none.json" main '[]'
+tl "${pb_in}/tl-changed.json" main '[{"__typename":"BaseRefChangedEvent","createdAt":"2026-01-01T00:05:00Z"},{"__typename":"BaseRefChangedEvent","createdAt":"2026-01-01T00:10:00Z"}]'
+tl "${pb_in}/tl-auto.json" main '[{"__typename":"BaseRefChangedEvent","createdAt":"2026-01-01T00:05:00Z"},{"__typename":"AutomaticBaseChangeSucceededEvent","createdAt":"2026-01-01T00:10:00Z"}]'
+tl "${pb_in}/tl-otherbase.json" develop '[]'
+tl "${pb_in}/tl-badtime.json" main '[{"__typename":"BaseRefChangedEvent","createdAt":"yesterday"}]'
+tl "${pb_in}/tl-notime.json" main '[{"__typename":"BaseRefChangedEvent"}]'
+printf '{"data":{"repository":{"pullRequest":{"baseRefName":"main","timelineItems":{"pageCount":2,"nodes":[{"__typename":"BaseRefChangedEvent","createdAt":"2026-01-01T00:10:00Z"}]}}}}}\n' > "${pb_in}/tl-short.json"
+printf '{"errors":[{"message":"x"}],"data":null}\n' > "${pb_in}/tl-errors.json"
+printf '{"data":{"repository":{"pullRequest":null}}}\n' > "${pb_in}/tl-nopr.json"
+printf 'not json\n' > "${pb_in}/tl-garbage.json"
+: > "${pb_in}/tl-empty.json"
+
+# runs <ファイル> <total_count> <workflow_runs の JSON>
+runs() {
+  printf '{"total_count":%s,"workflow_runs":%s}\n' "$2" "$3" > "$1"
+}
+run_obj() { # run_obj <id> <created_at> <status> <conclusion|null> [head_sha] [event] [path]
+  local concl="$4"
+  [ "${concl}" = "null" ] || concl="\"${concl}\""
+  printf '{"id":%s,"name":"MARK-NAME","display_title":"MARK-TITLE","head_branch":"MARK-BRANCH","head_sha":"%s","event":"%s","path":"%s","created_at":"%s","run_started_at":"2026-01-01T00:30:00Z","updated_at":"2026-01-01T00:31:00Z","status":"%s","conclusion":%s,"pull_requests":[]}' \
+    "$1" "${5:-${sha}}" "${6:-pull_request}" "${7:-.github/workflows/ci.yml}" "$2" "$3" "${concl}"
+}
+runs "${pb_in}/runs-empty.json" 0 '[]'
+runs "${pb_in}/runs-after.json" 2 "[$(run_obj 11 2026-01-01T00:11:00Z completed success),$(run_obj 10 2026-01-01T00:01:00Z completed success)]"
+# 付け替えの前の run の re-run（run_started_at・updated_at は後だが created_at は前）だけ
+runs "${pb_in}/runs-rerun.json" 1 "[$(run_obj 10 2026-01-01T00:01:00Z completed success)]"
+runs "${pb_in}/runs-cancelled.json" 1 "[$(run_obj 12 2026-01-01T00:12:00Z completed cancelled)]"
+runs "${pb_in}/runs-inprogress.json" 1 "[$(run_obj 13 2026-01-01T00:12:00Z in_progress null)]"
+runs "${pb_in}/runs-queued.json" 1 "[$(run_obj 14 2026-01-01T00:12:00Z queued null)]"
+runs "${pb_in}/runs-failed.json" 1 "[$(run_obj 15 2026-01-01T00:12:00Z completed failure)]"
+runs "${pb_in}/runs-samesec.json" 1 "[$(run_obj 16 2026-01-01T00:10:00Z completed success)]"
+runs "${pb_in}/runs-foreign.json" 3 "[$(run_obj 17 2026-01-01T00:12:00Z completed success "${other_sha}"),$(run_obj 18 2026-01-01T00:12:00Z completed success "${sha}" push),$(run_obj 19 2026-01-01T00:12:00Z completed success "${sha}" pull_request .github/workflows/pr-title.yml)]"
+runs "${pb_in}/runs-truncated.json" 150 "[$(run_obj 10 2026-01-01T00:01:00Z completed success)]"
+runs "${pb_in}/runs-truncated-hit.json" 150 "[$(run_obj 11 2026-01-01T00:11:00Z completed success)]"
+runs "${pb_in}/runs-badtime.json" 1 "[$(run_obj 20 not-a-time completed success)]"
+printf '{"total_count":1,"workflow_runs":[{"id":"21","head_sha":"%s","event":"pull_request","path":".github/workflows/ci.yml","created_at":"2026-01-01T00:12:00Z","status":"completed","conclusion":"success"}]}\n' "${sha}" > "${pb_in}/runs-badid.json"
+printf '{"total_count":1}\n' > "${pb_in}/runs-nolist.json"
+printf 'not json\n' > "${pb_in}/runs-garbage.json"
+
+# pb_run <名前> <期待の終了コード> <出力の断片（空可）> <timeline> <runs> [ACTION] [追加の環境変数...]
+# 既定の入力は edited・base main・正しい head。出力は pb_out、gh の呼び出しの記録は pb_log に残す。
+pb_out=""
+pb_run() {
+  local name="$1" want="$2" frag="$3" tlf="$4" rf="$5" action="${6:-edited}" rc=0
+  shift 6 2> /dev/null || shift $#
+  rm -f "${pb_log}" "${pb_log}.runs"
+  : > "${pb_log}"
+  pb_out="$(env PATH="${pb_bin}:${PATH}" FAKE_GH_LOG="${pb_log}" FAKE_GH_TL="${pb_in}/${tlf}" FAKE_GH_RUNS="${pb_in}/${rf}" \
+    REPO=example-owner/example-repo PR_NUMBER=42 HEAD_SHA="${sha}" BASE_REF=main EVENT_ACTION="${action}" \
+    PR_BASE_CHECK_SLEEP=0 GITHUB_ACTIONS= ${@+"$@"} "${HOOK_BASH}" "${pb}" 2>&1 < /dev/null)" || rc=$?
+  if [ "${rc}" -eq "${want}" ] && { [ -z "${frag}" ] || [[ "${pb_out}" == *"${frag}"* ]]; }; then
+    pass "pr-base-check: ${name}"
+  else
+    fail "pr-base-check: ${name}" "expected exit ${want} with '${frag}', got ${rc}: ${pb_out}"
+  fi
+}
+runs_calls() {
+  if [ -f "${pb_log}.runs" ]; then cat "${pb_log}.runs"; else echo 0; fi
+}
+
+# (1) 付け替えなし: 合格し、run の一覧は取らない
+pb_run "no base change passes" 0 "no base change" tl-none.json runs-empty.json
+if [ "$(runs_calls)" = "0" ]; then
+  pass "pr-base-check: no base change does not list runs"
+else
+  fail "pr-base-check: no base change does not list runs" "runs calls: $(runs_calls)"
+fi
+
+# (2) 付け替えの後の run の有無
+pb_run "run created after the change passes" 0 "ci.yml run 11 was created after" tl-changed.json runs-after.json
+pb_run "no run after the change fails" 1 "has not run on this head since" tl-changed.json runs-empty.json
+pb_run "a re-run of an older run does not count" 1 "has not run on this head since" tl-changed.json runs-rerun.json
+pb_run "a cancelled run does not count" 1 "has not run on this head since" tl-changed.json runs-cancelled.json
+pb_run "an in-progress run counts" 0 "ci.yml run 13" tl-changed.json runs-inprogress.json
+pb_run "a queued run counts" 0 "ci.yml run 14" tl-changed.json runs-queued.json
+pb_run "a failed run counts (required checks judge it)" 0 "ci.yml run 15" tl-changed.json runs-failed.json
+pb_run "a run in the same second does not count" 1 "has not run on this head since" tl-changed.json runs-samesec.json
+pb_run "runs of another head, event or workflow do not count" 1 "has not run on this head since" tl-changed.json runs-foreign.json
+pb_run "the latest change is taken across both event types" 1 "has not run on this head since" tl-auto.json runs-rerun.json
+pb_run "an automatic base change after the run fails" 1 "at 1767226200" tl-auto.json runs-samesec.json
+pb_run "a hit in a truncated list passes" 0 "ci.yml run 11" tl-changed.json runs-truncated-hit.json
+pb_run "a truncated list without a hit is exit 2" 2 "truncated" tl-changed.json runs-truncated.json
+
+# (3) edited は取り直さない。opened・synchronize・reopened は取り直し、出てきた run で合格する
+pb_run "edited does not retry" 1 "" tl-changed.json runs-empty.json edited
+if [ "$(runs_calls)" = "1" ]; then
+  pass "pr-base-check: edited lists runs once"
+else
+  fail "pr-base-check: edited lists runs once" "runs calls: $(runs_calls)"
+fi
+cp "${pb_in}/runs-after.json" "${pb_in}/runs-empty.json.3"
+pb_run "synchronize retries until the run appears" 0 "ci.yml run 11" tl-changed.json runs-empty.json synchronize
+if [ "$(runs_calls)" = "3" ]; then
+  pass "pr-base-check: synchronize stopped at the attempt that found the run"
+else
+  fail "pr-base-check: synchronize stopped at the attempt that found the run" "runs calls: $(runs_calls)"
+fi
+rm -f "${pb_in}/runs-empty.json.3"
+pb_run "reopened retries and then fails" 1 "has not run on this head since" tl-changed.json runs-empty.json reopened PR_BASE_CHECK_RETRIES=2
+if [ "$(runs_calls)" = "3" ]; then
+  pass "pr-base-check: reopened lists runs 1 + retries times"
+else
+  fail "pr-base-check: reopened lists runs 1 + retries times" "runs calls: $(runs_calls)"
+fi
+pb_run "opened with a run passes" 0 "ci.yml run 11" tl-changed.json runs-after.json opened
+
+# (4) 実行中に付け替えられた（API の base がイベントの base と違う）
+pb_run "a base different from the event fails" 1 "changed after this run was triggered" tl-otherbase.json runs-empty.json
+
+# (5) 取得の失敗・形の誤りは exit 2（fail-closed）
+pb_run "graphql failure is exit 2" 2 "failed to read the PR timeline" tl-none.json runs-empty.json edited FAKE_GH_TL_RC=1
+pb_run "graphql errors are exit 2" 2 "malformed" tl-errors.json runs-empty.json
+pb_run "a missing pull request is exit 2" 2 "malformed" tl-nopr.json runs-empty.json
+pb_run "a non-JSON timeline is exit 2" 2 "malformed" tl-garbage.json runs-empty.json
+pb_run "an empty timeline response is exit 2" 2 "malformed" tl-empty.json runs-empty.json
+pb_run "a malformed createdAt is exit 2" 2 "malformed" tl-badtime.json runs-empty.json
+pb_run "a missing createdAt is exit 2" 2 "malformed" tl-notime.json runs-empty.json
+pb_run "a pageCount that does not match the nodes is exit 2" 2 "malformed" tl-short.json runs-empty.json
+pb_run "runs failure is exit 2" 2 "failed to list the ci.yml runs" tl-changed.json runs-empty.json edited FAKE_GH_RUNS_RC=1
+pb_run "a non-JSON run list is exit 2" 2 "malformed" tl-changed.json runs-garbage.json
+pb_run "a run list without workflow_runs is exit 2" 2 "malformed" tl-changed.json runs-nolist.json
+pb_run "a malformed run created_at is exit 2" 2 "malformed" tl-changed.json runs-badtime.json
+pb_run "a non-numeric run id is exit 2" 2 "malformed" tl-changed.json runs-badid.json
+
+# (6) 入力の欠け・誤りは exit 2（API を呼ばない）
+pb_run "a short HEAD_SHA is exit 2" 2 "HEAD_SHA" tl-none.json runs-empty.json edited HEAD_SHA=0123abc
+pb_run "an uppercase HEAD_SHA is exit 2" 2 "HEAD_SHA" tl-none.json runs-empty.json edited HEAD_SHA=0123456789ABCDEF0123456789abcdef01234567
+pb_run "an empty HEAD_SHA is exit 2" 2 "HEAD_SHA" tl-none.json runs-empty.json edited HEAD_SHA=
+pb_run "a malformed PR_NUMBER is exit 2" 2 "PR_NUMBER" tl-none.json runs-empty.json edited PR_NUMBER=4x
+pb_run "a zero-padded PR_NUMBER is exit 2" 2 "PR_NUMBER" tl-none.json runs-empty.json edited PR_NUMBER=042
+pb_run "a malformed REPO is exit 2" 2 "REPO" tl-none.json runs-empty.json edited REPO=example-owner
+pb_run "a REPO with an extra segment is exit 2" 2 "REPO" tl-none.json runs-empty.json edited REPO=a/b/c
+pb_run "a REPO with a query is exit 2" 2 "REPO" tl-none.json runs-empty.json edited "REPO=a/b?x=1"
+pb_run "an empty BASE_REF is exit 2" 2 "BASE_REF" tl-none.json runs-empty.json edited BASE_REF=
+pb_run "an unhandled EVENT_ACTION is exit 2" 2 "EVENT_ACTION" tl-none.json runs-empty.json labeled
+pb_run "a malformed retry count is exit 2" 2 "PR_BASE_CHECK_RETRIES" tl-none.json runs-empty.json synchronize PR_BASE_CHECK_RETRIES=x
+if [ ! -s "${pb_log}" ]; then
+  pass "pr-base-check: invalid input does not call gh"
+else
+  fail "pr-base-check: invalid input does not call gh" "$(cat "${pb_log}")"
+fi
+pb_out="$("${HOOK_BASH}" "${pb}" extra 2>&1)" && pb_rc=0 || pb_rc=$?
+if [ "${pb_rc}" -eq 2 ]; then
+  pass "pr-base-check: arguments are rejected with exit 2"
+else
+  fail "pr-base-check: arguments are rejected with exit 2" "rc=${pb_rc}: ${pb_out}"
+fi
+
+# (7) GitHub Actions では注釈で出す
+pb_run "GitHub Actions gets an error annotation" 1 "::error::pr-base-check:" tl-changed.json runs-empty.json edited GITHUB_ACTIONS=true
+
+# (8) gh の使い方: REST は GET だけ（-f・-F・-X・--method・--input を渡さない）、GraphQL は照会だけ（mutation を送らない）
+pb_run "call log: run" 0 "" tl-changed.json runs-after.json
+pb_calls="$(cat "${pb_log}")"
+pb_rest="$(printf '%s\n' "${pb_calls}" | awk 'BEGIN{c=""} /^--$/{print c; c=""; next} {c=c" "$0}' | grep -v ' api graphql ' || true)"
+if [ -n "${pb_rest}" ] && ! printf '%s\n' "${pb_rest}" | grep -Eq '(^| )(-f|-F|-X|--method|--input|--field|--raw-field)( |=|$)'; then
+  pass "pr-base-check: REST calls are GET only"
+else
+  fail "pr-base-check: REST calls are GET only" "${pb_rest}"
+fi
+case "${pb_rest}" in
+  *"repos/example-owner/example-repo/actions/workflows/ci.yml/runs?head_sha=${sha}&event=pull_request&per_page=100"*)
+    pass "pr-base-check: runs are filtered by head and event" ;;
+  *) fail "pr-base-check: runs are filtered by head and event" "${pb_rest}" ;;
+esac
+if printf '%s\n' "${pb_calls}" | grep -qi 'mutation'; then
+  fail "pr-base-check: GraphQL is a query only" "mutation found"
+else
+  pass "pr-base-check: GraphQL is a query only"
+fi
+case "${pb_calls}" in
+  *"BASE_REF_CHANGED_EVENT"*"AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT"*) pass "pr-base-check: both base change event types are queried" ;;
+  *) fail "pr-base-check: both base change event types are queried" "${pb_calls}" ;;
+esac
+
+# (9) API の文字列（名前・タイトル・ブランチ名）を出力に出さない
+pb_run "no API strings: run" 1 "" tl-changed.json runs-foreign.json
+if printf '%s' "${pb_out}" | grep -q 'MARK-'; then
+  fail "pr-base-check: output excludes names, titles and branches" "${pb_out}"
+else
+  pass "pr-base-check: output excludes names, titles and branches"
+fi
+
+finish "part 15"

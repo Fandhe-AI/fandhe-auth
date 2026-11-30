@@ -11,7 +11,9 @@
 # - job 単位の if: を付けない（skipped は required を満たすため、失敗させる場面で skip させない）。
 # - base の変更（changes.base がある edited）では失敗させる。ci.yml は edited で走り直さないため、
 #   base を付け替えたままだと古い base での CI の結果が残る。push し直すか close → reopen で両方を走らせ直す。
-#   既知の限界: 同じ head のまま後で別の edited が起きると、この失敗は新しい実行の success で上書きされる。
+#   同じ head のまま後で別の edited が起きても、毎回の実行で scripts/pr-base-check.sh が PR の timeline の最新の
+#   付け替えの時刻と head の ci.yml の run を比べ、付け替えの後に ci.yml が走っていなければ失敗させる（決定 6。
+#   API の取得の失敗も失敗にする）。読み取りの権限は pull-requests: read（GraphQL の timeline）と actions: read（run の一覧）。
 # - PR タイトルは任意文字列のため、${{ }} を run へ直接展開せず env 経由でファイルへ書き出す（シェルインジェクション防止）。
 #
 # runner: public リポジトリのため GitHub ホステッド（ubuntu-latest）を使う。
@@ -36,6 +38,9 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      # scripts/pr-base-check.sh の読み取りだけ（GraphQL の PR の timeline・ci.yml の run の一覧）。書き込みは与えない
+      pull-requests: read
+      actions: read
     steps:
       # 前の base の名前（changes.base.ref.from）はシェルに渡さない。判定は式の真偽だけで、文言は固定。
       # オブジェクトと null の比較（型変換）に頼らず、toJSON の文字列どうしで比べる。changes.base が無いときの表現
@@ -52,6 +57,17 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # base の付け替えの後に ci.yml が head で走ったかを確かめる（毎回の実行。fail-closed）。PR の値は env で渡す。
+      - name: Check ci.yml ran after the latest base change
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          EVENT_ACTION: ${{ github.event.action }}
+        run: scripts/pr-base-check.sh
 
       - name: Validate PR title
         env:
