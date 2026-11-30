@@ -1247,15 +1247,15 @@ cc_bt ct_9 "a semicolon in the key value of the save step is cannot-inspect" 2 "
 cc_bt ct_11 "a semicolon in the run value of the remove step is cannot-inspect" 2 "separator" "      - name: Remove target/tmp before cache save
         if: ${cc_if}
         run: rm -rf target/tmp; make test"
-cc_bt ct_12 "a blank line between a plain run and a deeper line is still a continuation" 2 "${cc_cont}" "      - name: ordinary
+cc_bt ct_12 "a blank line between a plain run and a deeper line is cannot-inspect" 2 "${cc_cont}" "      - name: ordinary
         run: make test
 
           ; echo more"
-cc_bt ct_13 "a comment line between a plain run and a deeper line is still a continuation" 2 "${cc_cont}" "      - name: ordinary
+cc_bt ct_13 "a comment line between a plain run and a deeper line is cannot-inspect" 2 "${cc_cont}" "      - name: ordinary
         run: make test
         # note
           ; echo more"
-cc_bt ct_14 "a deeper line after a double-quoted run value is a continuation" 2 "${cc_cont}" "      - name: ordinary
+cc_bt ct_14 "a deeper line after a double-quoted run value is cannot-inspect" 2 "${cc_cont}" "      - name: ordinary
         run: \"make test\"
           ; echo more"
 cc_bt ct_15 "a caret in the run value of the remove step is cannot-inspect" 2 "separator" "      - name: Remove target/tmp before cache save
@@ -1264,6 +1264,7 @@ cc_bt ct_15 "a caret in the run value of the remove step is cannot-inspect" 2 "s
 cc_bt ct_16 "a caret in the name of the remove step is cannot-inspect" 2 "separator" "      - name: Remove target/tmp before cache save^x
         if: ${cc_if}
         run: rm -rf target/tmp"
+cc_bt ct_17 "a caret in the key value of the save step is cannot-inspect (the signature differs)" 2 "not in the accepted list" "$(printf '%s\n' "${cc_save}" | cc_swap "cache-primary-key }}" "cache-primary-key }}^x")"
 cc_bt ct_10 "an env value deeper line is cannot-inspect" 2 "unsupported step env" "      - name: e
         env:
           BASE_REF: a

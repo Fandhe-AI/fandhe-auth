@@ -38,7 +38,7 @@
 #       （Remove は `run: rm -rf target/tmp` だけ、Save は uses と with の path・key だけ。env・id・追加のキー・ブロックスカラーの run・値の 1 文字の違いは 2。name と if だけを合わせて中身を差し替える形を防ぐ）。
 #       steps のキーは素の `steps:`（値なし）だけを認め、引用符付き・大文字小文字違い・フロー形式・別名・コロン前の空白は 2（steps ごと走査から隠れるため）。
 #       steps の項目とステップのキーの列は、check と同じく素の `key:` の形だけを認める許可リスト方式（引用符付きのキー・フロー形式・別名・アンカー・`<<` 等は 2）。
-#       キーは大文字小文字を区別しない。name・if・素の run・uses・id の値の後に深い行（継続行・ブロックスカラー）が続く形は、式や中身を継ぎ足せるため 2。
+#       キーは大文字小文字を区別しない。name・if の値の後の深い行（継続行・ブロックスカラー）と、素の run・uses・id の値の後の継続行は、式や中身を継ぎ足せるため 2。
 #       ジョブ単位の `uses:`（reusable workflow）と、ステップの `uses:` のうち許可リスト（uses_ok。今の ci.yml にある `名前@40 桁の sha` の 3 つの完全一致）に無いもの（path 付きの action〔どの repo でも〕・タグ・ブランチ・別の sha・`./…`・`docker://…`・引用符付き等）も 2。
 #       sha を上げるときは、同じ PR で uses_ok も直す（canon と同じ）。
 #       ジョブ単位のキー名は name・needs・if・runs-on・timeout-minutes・permissions・outputs（check だけ）・steps の 8 つだけ（job_ok。services・container・strategy・env・未知のキーは 2）。
