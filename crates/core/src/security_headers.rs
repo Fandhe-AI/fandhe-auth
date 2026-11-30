@@ -22,9 +22,18 @@
 //! `'unsafe-inline'` は、#3772 で人が決めるまで足さない。
 //! 公開の列挙型は `#[non_exhaustive]` を付ける（`LIB-22`）。列挙子は `CSRF-28`〜`CSRF-32` の値に限る。
 //!
-//! 現状は 2/6（#5805）で、wasm を読まない画面（`ScreenScripting::Standard`）の CSP の必須の指令の組み立てと検査、
-//! `SecurityHeaders::new` を足した。必須の組は spec から導いた案で、強さ（`CSRF-32` の Should を必須に含めたこと等）と
-//! 型の名前の判定は人が行う（ACPT-7）。wasm の画面の例外は #5806、フレーム・補助ヘッダの規則・欠けの検査は #5807 で足す。
+//! 現状は 3/6（#5806）で、wasm を読まない画面（`ScreenScripting::Standard`）の CSP の必須の指令の組み立てと検査（2/6・#5805）、
+//! `SecurityHeaders::new` に加えて、wasm を読む画面（`ScreenScripting::LoadsWebAuthnWasm`）だけの例外
+//! （`script-src 'self' 'wasm-unsafe-eval'` と `connect-src 'self'`。`CSRF-29`・`UISF-10`・`UISF-36`）を足した。
+//! 必須の組は spec から導いた案で、強さ（`CSRF-32` の Should を必須に含めたこと等）と
+//! 型の名前の判定は人が行う（ACPT-7）。例外の 2 点以外は Standard と同じ値を表の作り方で強い、
+//! 例外は 2 点がそろい、かつ完全一致（`script-src` の並びを含む）のときだけ受け入れる。この比べ方の可否も人が判定する。
+//! どの画面が wasm を読むか（`CSRF-29` と `UISF-36` で挙げる画面の範囲が違う）は本体は知らず、
+//! 画面と `ScreenScripting` の対応を選ぶのは組込み先（付与の実行は Hub の `ASCR-3`）。
+//! `UISF-23` の承認画面は Standard として扱い、`connect-src 'self'` を足さない。2026-11-29 に利用者が「`CSRF-29` に合わせる」と決めた
+//! 内容で、決定 ID は無く spec にも記録が無い。`UISF-23` の CSP の例は PoC-9 の設定（PoC のパラメータ）の範囲の例示で、
+//! `UISF-23` と `CSRF-29` の食い違いは spec 側で直す材料として残す（この repo は `docs/spec` を編集しない）。
+//! フレーム・補助ヘッダの規則・欠けの検査は #5807 で足す。
 //! ここで `frame-ancestors 'none'` を必須にしても、`UISF-22` の期待（ブラウザで埋め込めないこと）を満たしたことにはならない
 //! （埋め込みの拒否の実機の試験の追跡先は `CSRF-12`（→ Hub `ARUN-41`）。付与の実行は Hub の `ASCR-3`・`ASCR-4`）。
 //! `CSRF-24` のキャッシュのヘッダは、spec では仮称 `ResponsePolicy`（`CSRF-24` の 2026-10-30 の追記）が持つ。
@@ -140,7 +149,7 @@
 //! let _ = CspSource::SelfOrigin.token();
 //! ```
 //!
-//! 検査を通らない組を作る口が無いこと（2/6）。`Vec` からの `From` は無く、外から組を渡す経路は `from_directives` だけ。
+//! 検査を通らない組を作る口が無いこと（2/6）。`Vec` からの `From` は無く、外から組を渡す経路は `from_directives` と `from_directives_for_screen` だけ。
 //!
 //! ```compile_fail,E0277
 //! use fandhe_auth_core::security_headers::ContentSecurityPolicy;
@@ -187,7 +196,8 @@
 
 /// 画面がブラウザ側の WebAuthn の wasm を読むか。
 ///
-/// 例外を足してよいのは wasm を読む画面だけ（`CSRF-29`・`UISF-10`・`UISF-36`）。判定は #5806 で作る。
+/// 例外を足してよいのは wasm を読む画面だけ（`CSRF-29`・`UISF-10`・`UISF-36`）。
+/// 本体が持つのは画面ごとの規則だけで、どの画面がどちらかを選ぶのは組込み先（付与の実行は Hub の `ASCR-3`）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ScreenScripting {
@@ -301,19 +311,24 @@ impl core::fmt::Display for CspRuleError {
 
 impl std::error::Error for CspRuleError {}
 
-/// `ScreenScripting::Standard` の画面の必須の指令の表（この順で組み、この順で欠けを探す）。
+/// 画面ごとの必須の指令の表（この順で組み、この順で欠けを探す）。
 ///
-/// 規則を 1 か所に持ち、`standard` の組み立てと `from_directives` の検査が同じ表を使う。
+/// 規則を 1 か所に持ち、組み立てと検査が同じ表を使う。まず Standard の 6 指令を組み、
+/// wasm の画面だけ `script-src` の差し替えと `connect-src` の追加の 2 点を足す（`CSRF-29`）。
+/// 他の指令が Standard と同じ値になることを、作り方の上で保証する。
 /// 組は spec から導いた案で、強さの判定は人が行う（ACPT-7）。
-fn required_directives(style: StyleSrcMode) -> [(CspDirective, &'static [CspSource]); 6] {
+fn required_directives(
+    screen: ScreenScripting,
+    style: StyleSrcMode,
+) -> Vec<(CspDirective, &'static [CspSource])> {
     let style_sources: &'static [CspSource] = match style {
         // UISF-10・CSRF-30: 'self' だけ。暫定の 'unsafe-inline' は置かない（#3772 で人が決める）
         StyleSrcMode::SelfOnly => &[CspSource::SelfOrigin],
     };
-    [
+    let mut table: Vec<(CspDirective, &'static [CspSource])> = vec![
         // CSRF-32・UISF-36: default-src 'none'
         (CspDirective::DefaultSrc, &[CspSource::None]),
-        // CSRF-28・CSRF-51: script-src 'self'（'wasm-unsafe-eval' は wasm の画面だけ。#5806）
+        // CSRF-28・CSRF-51: script-src 'self'（'wasm-unsafe-eval' は wasm の画面だけ。下で差し替える）
         (CspDirective::ScriptSrc, &[CspSource::SelfOrigin]),
         (CspDirective::StyleSrc, style_sources),
         // CSRF-28・CSRF-51: form-action 'self'
@@ -322,15 +337,27 @@ fn required_directives(style: StyleSrcMode) -> [(CspDirective, &'static [CspSour
         (CspDirective::FrameAncestors, &[CspSource::None]),
         // CSRF-32・UISF-36: base-uri 'none'
         (CspDirective::BaseUri, &[CspSource::None]),
-    ]
+    ];
+    match screen {
+        ScreenScripting::Standard => {}
+        ScreenScripting::LoadsWebAuthnWasm => {
+            // CSRF-29・UISF-10・UISF-36: wasm の画面だけ、例外はこの 2 点に限る
+            table[1].1 = &[CspSource::SelfOrigin, CspSource::WasmUnsafeEval];
+            // connect-src は CspDirective の宣言順（style-src の直後）に入れる
+            table.insert(3, (CspDirective::ConnectSrc, &[CspSource::SelfOrigin]));
+        }
+    }
+    table
 }
 
 /// CSP の指令と値の組の入れ物。検査を通った組だけを持つ。
 ///
-/// 作る経路は `standard` と `from_directives` だけで、どちらも同じ規則を通る。
+/// 作る経路は `standard`・`for_screen`・`from_directives`・`from_directives_for_screen` だけで、
+/// どれも同じ表（画面ごとの規則）を通る。どの画面の規則で作った値かは `screen` で読める。
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContentSecurityPolicy {
+    screen: ScreenScripting,
     directives: Vec<(CspDirective, Vec<CspSource>)>,
 }
 
@@ -341,11 +368,26 @@ impl ContentSecurityPolicy {
     /// wasm を読まない画面（`ScreenScripting::Standard`）の必須の指令を組む。
     #[must_use]
     pub fn standard(style: StyleSrcMode) -> Self {
-        let directives = required_directives(style)
+        Self::for_screen(ScreenScripting::Standard, style)
+    }
+
+    /// 画面の種類を明示して、その規則の必須の指令を組む。
+    ///
+    /// `LoadsWebAuthnWasm` だけが `'wasm-unsafe-eval'` と `connect-src 'self'` を持つ（`CSRF-29`）。
+    /// 画面の種類は指令の組から推測せず、組込み先が明示して選ぶ。
+    #[must_use]
+    pub fn for_screen(screen: ScreenScripting, style: StyleSrcMode) -> Self {
+        let directives = required_directives(screen, style)
             .into_iter()
             .map(|(d, sources)| (d, sources.to_vec()))
             .collect();
-        Self { directives }
+        Self { screen, directives }
+    }
+
+    /// どの画面の規則で作った値か。
+    #[must_use]
+    pub fn screen(&self) -> ScreenScripting {
+        self.screen
     }
 
     /// 外から渡された組を `ScreenScripting::Standard` の規則で検査して作る。
@@ -358,11 +400,28 @@ impl ContentSecurityPolicy {
     /// # Errors
     ///
     /// 必須の指令が無い・値が要求値と完全一致しない・同じ指令が重複する・規則に無い指令がある
-    /// （例: `connect-src`。wasm の画面の例外は #5806）ときに `CspRuleError` を返す。
+    /// （例: `connect-src`。wasm の画面は `from_directives_for_screen` を使う）ときに `CspRuleError` を返す。
     pub fn from_directives(
         directives: Vec<(CspDirective, Vec<CspSource>)>,
     ) -> Result<Self, CspRuleError> {
-        let rules = required_directives(StyleSrcMode::SelfOnly);
+        Self::from_directives_for_screen(ScreenScripting::Standard, directives)
+    }
+
+    /// 外から渡された組を、画面の種類を明示してその規則で検査して作る。
+    ///
+    /// 検査の順・完全一致・並び順の扱いは `from_directives` と同じ。`LoadsWebAuthnWasm` では
+    /// `script-src 'self' 'wasm-unsafe-eval'`（この並び）と `connect-src 'self'` の両方が要り、片方だけ・値の過不足・並びの違いは拒否する
+    /// （`CSRF-29`）。並びまで完全一致で比べる選択の可否は人が判定する。
+    ///
+    /// # Errors
+    ///
+    /// `from_directives` と同じ。例: Standard に `connect-src` を足すと `DirectiveNotAllowed`、
+    /// wasm の画面で `connect-src` が無いと `MissingDirective`。
+    pub fn from_directives_for_screen(
+        screen: ScreenScripting,
+        directives: Vec<(CspDirective, Vec<CspSource>)>,
+    ) -> Result<Self, CspRuleError> {
+        let rules = required_directives(screen, StyleSrcMode::SelfOnly);
         for (i, (d, _)) in directives.iter().enumerate() {
             if directives[..i].iter().any(|(e, _)| e == d) {
                 return Err(CspRuleError::DuplicateDirective(*d));
@@ -385,7 +444,7 @@ impl ContentSecurityPolicy {
                 return Err(CspRuleError::MissingDirective(*r));
             }
         }
-        Ok(Self { directives })
+        Ok(Self { screen, directives })
     }
 
     /// 指令と値の組を順に返す。
@@ -478,7 +537,7 @@ impl ReferrerPolicy {
 /// 認証の画面の応答が満たすヘッダの要求値（仮称）。
 ///
 /// フィールドは private。作る経路は、検査済みの `ContentSecurityPolicy` を受ける `new` だけ。
-/// 他のヘッダの規則・欠けの検査は #5807、wasm の画面の例外は #5806 で足す。付与の実行は Hub（`ASCR-3`・`ASCR-4`）。
+/// 他のヘッダの規則・欠けの検査は #5807 で足す。wasm の画面の例外は `ContentSecurityPolicy::for_screen` が持つ（#5806）。付与の実行は Hub（`ASCR-3`・`ASCR-4`）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SecurityHeaders {
@@ -525,8 +584,4 @@ impl SecurityHeaders {
     }
 }
 
-// TODO(#5806): wasm を読む画面だけの例外（UISF-10・UISF-36・CSRF-29）。承認画面の `connect-src 'self'` は、2026-11-29 に利用者が「CSRF-29 に合わせる」と決めた
-// （Standard の画面には足さず、wasm を読む画面だけに足す）。この決定は #5806 のコメントに記録してあり、spec にはまだ記録が無く決定 ID も無い。
-// UISF-23 は確定だが、確定の範囲は PoC-9 の承認画面のスクリプトと CSP の設定（PoC のパラメータ）の範囲で、CSP の値は「など」付きの例示である。
-// その例示（`connect-src 'self'` を含む）と CSRF-29 の関係の整理と、決定の spec への記録は利用者の判断（spec repo への反映は指示待ち）。
 // TODO(#5807): フレームのヘッダとその他のヘッダの規則（UISF-36）。
