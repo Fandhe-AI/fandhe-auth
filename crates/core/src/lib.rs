@@ -20,6 +20,7 @@
 //! 不明な値の扱い（設定の文字列の読み込みを組込み先に任せる）は 2026-12-01 の利用者の決定で、spec に記録なし。
 //!
 //! イベント・監査の送出のポートの入口は [`auth_event_sink`] に置く（置き場と module 名は提案で、人の確認待ち）。
+//! 登録済みクライアントの登録の項目の型と項目名の一覧は `client_registry`（置き場と名前は提案で、人の確認待ち。crate 内にとどめる）。
 //!
 //! 署名方式（ES256 既定・RS256 互換）の型と登録の指定からの選択は [`signing_alg`] に置く（置き場と module 名は提案で、人の確認待ち）。
 //!
@@ -33,6 +34,14 @@
 pub mod approval_summary;
 pub mod auth_config;
 pub mod auth_event_sink;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until the loader and validators land (#419, #420, #421)"
+    )
+)]
+mod client_registry;
 #[cfg_attr(
     not(test),
     expect(
