@@ -15,6 +15,19 @@
 //!
 //! TODO(#5442): `RpConfig` の型を同じ module に置く。検査 `validate(profile)` は `PKEY-40`・TASK-781 の 4/8。
 //!
+//! # 検査の結果の契約（TASK-197 の 2/8。`PKEY-17`・`PKEY-19`・`PKEY-40`）
+//!
+//! 起動時の検査の結果の形だけを本体が固定する〔提案。名前・形は仮称で人が決める〕。
+//! 検査関数（`PKEY-40`。仮称 `RpConfig::validate(profile)`。型と関数は #5442）は
+//! `Result<(), RpConfigRejected>` を返す想定である。`Ok(())` は受理、`Err(RpConfigRejected)` は拒否。
+//! 組込み先は起動時に 1 回呼び、`Err` なら受付を始めない。受理を終了コード 0、拒否を 2 に対応づける実行と
+//! 起動の停止は Hub の `ARUN-9`（Hub の `TASK-554`）が担う。本体は終了コードの値・プロセスの制御を持たない
+//! （`DPOL-1`・`HOST-22`）。
+//!
+//! 呼べる検査関数は、最初の規則と一緒に入れる。規則 0 件のまま何でも受理する入口は作らない。
+//!
+//! TODO(#404): 最初の規則（`PKEY-17`）と一緒に、呼べる検査関数を `PKEY-40` の仮称の形で入れる。
+//!
 //! ステータス: 根拠の行は検討中のものを含む。この型があることは各行を満たしたことを意味しない（`ACPT-7`）。
 //!
 //! ```
@@ -57,4 +70,66 @@ pub enum RpProfile {
     Development,
     /// 本番。
     Production,
+}
+
+/// RP の設定の検査（`PKEY-40`）が拒否したことを表す（仮称〔提案〕）。
+///
+/// 検査関数が `Err` で返す。組込み先は受付を始めずに終了する（終了コードの対応づけと起動の停止は
+/// Hub の `ARUN-9`。根拠 `PKEY-17`・`PKEY-18`・`PKEY-19`・`D-2026-10-30-1`）。
+/// `#[non_exhaustive]` のため crate の外では作れず、作れるのは本体の検査だけである。
+/// `Display`・`Debug` は固定の文言で、設定の値（RP ID・origin）を載せない。
+/// 拒否の理由の分類は、規則が入る #404〜#408 で非公開の欄として足す。
+///
+/// 次の `compile_fail` は crate の外で作れないことを確かめる意図だが、別の理由のエラーでも通る弱い確認である。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::rp_config::RpConfigRejected;
+///
+/// let _ = RpConfigRejected;
+/// ```
+///
+/// ```
+/// use fandhe_auth_core::rp_config::RpConfigRejected;
+///
+/// fn _takes(_: Result<(), RpConfigRejected>) {}
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RpConfigRejected;
+
+impl core::fmt::Display for RpConfigRejected {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("rp config rejected")
+    }
+}
+
+impl std::error::Error for RpConfigRejected {}
+
+#[cfg(test)]
+mod tests {
+    use super::RpConfigRejected;
+
+    // Hub の `ARUN-9` の代役。契約の形を示すだけで、Hub の振る舞いの証明ではない。
+    fn exit_status(r: Result<(), RpConfigRejected>) -> u8 {
+        match r {
+            Ok(()) => 0,
+            Err(RpConfigRejected) => 2,
+        }
+    }
+
+    #[test]
+    fn accepted_maps_to_zero_and_rejected_to_two() {
+        assert_eq!(exit_status(Ok(())), 0);
+        assert_eq!(exit_status(Err(RpConfigRejected)), 2);
+    }
+
+    #[test]
+    fn display_is_fixed_english_text() {
+        assert_eq!(RpConfigRejected.to_string(), "rp config rejected");
+    }
+
+    #[test]
+    fn debug_is_fixed() {
+        assert_eq!(format!("{RpConfigRejected:?}"), "RpConfigRejected");
+    }
 }
