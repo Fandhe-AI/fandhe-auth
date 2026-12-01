@@ -160,6 +160,7 @@ fn secr25_request_debug_shows_scheme_host_path_only() {
     assert!(debug_of("https://idp.example/a#").contains("https://idp.example/a#<redacted>"));
     // `://` を持たない文字列でも値を出さない
     assert!(!debug_of("rel?token=zz").contains("zz"));
+    assert!(debug_of("rel?token=zz").contains("<redacted-url>"));
     // userinfo は伏せ、host は残す
     let d = debug_of(&format!(
         "{}{}:{}{}idp.example/p",
@@ -167,4 +168,45 @@ fn secr25_request_debug_shows_scheme_host_path_only() {
     ));
     assert!(d.contains("https://<redacted>@idp.example/p"));
     assert!(!d.contains("pw"));
+}
+
+#[test]
+fn secr25_request_debug_redacts_unparsable_urls_entirely() {
+    let secret = format!("{}-{}", "pv", 737373);
+    let hexed: String = secret.bytes().map(|b| format!("{b:02x}")).collect();
+    let at = "@";
+    let colon = ":";
+    let urls = [
+        // `://` が無い形
+        format!("https{colon}user{colon}{secret}{at}idp.example/p"),
+        format!("user{colon}{secret}{at}idp.example/p"),
+        format!("//user{colon}{secret}{at}idp.example/p"),
+        format!("mailto{colon}a{at}{secret}"),
+        format!("https{colon}user{colon}{secret}{at}idp.example/p?q={secret}#f={secret}"),
+        // scheme が不正
+        format!("1http{colon}//u{colon}{secret}{at}h/p"),
+        format!("a b{colon}//u{colon}{secret}{at}h/p"),
+        format!("{colon}//u{colon}{secret}{at}h/p"),
+        // authority が空・`@` が複数・`\\` を含む・host が空
+        format!("https{colon}///p?q={secret}"),
+        format!("https{colon}//u{at}{secret}{at}h/p"),
+        format!("https{colon}//u{colon}{secret}\\{at}h/p"),
+        format!("https{colon}//u{colon}{secret}{at}/p"),
+        // scheme 部に userinfo 風の文字列があり、後ろの path に `://` がある
+        format!("a{colon}{secret}{at}h/redir/http{colon}//x"),
+        String::new(),
+    ];
+    for url in urls {
+        for out in [
+            debug_of(&url),
+            format!(
+                "{:#?}",
+                OutboundRequest::new(OutboundMethod::Get, url.clone())
+            ),
+        ] {
+            assert!(!out.contains(&secret), "raw value leaked");
+            assert!(!out.contains(&hexed), "hex value leaked");
+            assert!(out.contains("<redacted-url>"), "not fully redacted");
+        }
+    }
 }

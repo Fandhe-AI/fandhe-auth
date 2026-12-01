@@ -47,7 +47,14 @@ pub struct OutboundRequest {
     body: Option<SecretString>,
 }
 
+/// 厳密に解釈できない URL を `Debug` に出すときの固定文字列。
+const REDACTED_URL: &str = "<redacted-url>";
+
 /// `Debug` 用に URL から userinfo・クエリ・fragment を除く。新しい依存を足さず、文字列の位置で切る。
+///
+/// 厳密に解釈できた場合（scheme が `[A-Za-z][A-Za-z0-9+.-]*` で `://` が続き、空でない authority を取り出せ、
+/// `@` が 0 または 1 個で `\` を含まない）だけ scheme・host・path を出す。それ以外は URL 全体を伏せる
+/// （`new` は URL を検証しないため任意の文字列が来る。迷うときは伏せる側に倒す）。
 /// `#` より後は fragment（その中の `?` もクエリではない）、`?` から `#` の前までがクエリ。
 fn redact_url(url: &str) -> String {
     let (before_frag, has_frag) = match url.split_once('#') {
@@ -58,26 +65,33 @@ fn redact_url(url: &str) -> String {
         Some((b, _)) => (b, true),
         None => (before_frag, false),
     };
-    // authority は `://` の後から最初の `/` まで。userinfo（最後の `@` まで）は伏せる。
-    let mut out = String::with_capacity(base.len() + 24);
-    let (scheme_part, rest) = match base.find("://") {
-        Some(i) => base.split_at(i + 3),
-        None => ("", base),
+    let Some(i) = base.find("://") else {
+        return REDACTED_URL.to_owned();
     };
-    out.push_str(scheme_part);
-    let auth_end = if scheme_part.is_empty() {
-        0
-    } else {
-        rest.find('/').unwrap_or(rest.len())
-    };
-    let (authority, path) = rest.split_at(auth_end);
-    match authority.rfind('@') {
-        Some(i) => {
-            out.push_str("<redacted>@");
-            out.push_str(&authority[i + 1..]);
-        }
-        None => out.push_str(authority),
+    let (scheme, rest) = (&base[..i], &base[i + 3..]);
+    let mut chars = scheme.chars();
+    let scheme_ok = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'));
+    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    if !scheme_ok
+        || authority.is_empty()
+        || authority.contains('\\')
+        || authority.matches('@').count() > 1
+    {
+        return REDACTED_URL.to_owned();
     }
+    let (userinfo, host) = match authority.split_once('@') {
+        Some((_, h)) => (true, h),
+        None => (false, authority),
+    };
+    if host.is_empty() {
+        return REDACTED_URL.to_owned();
+    }
+    let mut out = format!("{scheme}://");
+    if userinfo {
+        out.push_str("<redacted>@");
+    }
+    out.push_str(host);
     out.push_str(path);
     if has_query {
         out.push_str("?<redacted>");
