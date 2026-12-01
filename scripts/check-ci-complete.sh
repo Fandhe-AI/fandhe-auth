@@ -104,6 +104,8 @@
 # 残る限界（check の `outputs.macos`）: `outputs:` のブロックと `id: changes` のステップは正規形と照合する（下の (c)）が、
 # `scripts/ci-changes.sh` そのものは PR の版が走る（PR で中身を書き換えると出力を変えられる）。
 # check のジョブの他のキー・他のステップ（checkout 等）の中身は照合しない（continue-on-error・shell・defaults・working-directory・if の有無、env のキー名、uses の許可リスト、with の（action 名:入力キー）、step のキー名の許可リスト、タブは上の (d) で見る）。
+# ブロックスカラーの中で、見出しのキーの列以下の `#` 行の後に、その列より深い行が続く形は 2（ブロックは `#` 行で閉じるが、YAML では構文エラーの読み。canon_p の shallow-comment と向きは同じだが、境の列は違う（canon_p は見出しの行の字下げ、こちらはキーの列）。値の検査から外れる行を作らない）。
+# 残る限界: キーの列より深く、本文の字下げより浅い `#` 行（例: キー 8 桁目・本文 10 桁目・`#` 9 桁目）はブロックの中の行と読むため、その後の深い行は値の検査から外れる。PyYAML ではこの形も構文エラーだったが、GitHub のパーサーでは確かめていない。
 # 署名に入らないもの: 空行・ブロックスカラーの本文の各行の字下げ・行末の空白・コメントだけの行（正規化で落とすか、読み飛ばす）。署名に使う with の入力キーの列（gflush の wk2）は、with_ok と一緒に直す。
 # 見ない中身: `run` の中身は、allow_if の 2 step（署名で完全一致）を除いて見ない（#5985 のレビューが見る）。`id` の中身は、check の `changes` の canon で固定している。allow_if の式が参照する `id`（`cache`）は固定していない（影響は push 時の cache の保存の可否だけ）。
 # `with` の値と、checkout の `persist-credentials: false`（規約が求める値）も照合しない（キー名と組だけを見る。値の書き換えは run の中身と同じ類）。
@@ -123,7 +125,8 @@
 # reusable（ジョブ単位の uses:）の check 名が「呼び出し側 / 呼ばれ側」の形になるという読みは、記録の §2・§3 の観察（ai-review.yml の codex ジョブが codex / preflight 等で出ていた）だけが根拠で、
 # 呼び出し側に name: がある形は未確認。
 # strategy を 2 にする理由: name: PR title に matrix の値 Conventional Commits が付くと、check 名が守る名前と完全に一致しうるため（matrix で組み立てる名前は追えない）。
-# workflow を足すときに 2 で止まりうる正当な形（誤検出の側）: strategy・先頭の ---・jobs の後の最上位のキー・CRLF・BOM・name の値の式・アンカー・フロー形式・name: ~ / null。
+# workflow を足すときに 2 で止まりうる正当な形（誤検出の側）: strategy・先頭の ---・jobs の後の最上位のキー・CRLF・BOM・name の値の式・アンカー・フロー形式・name: ~ / null・
+# 閉じていても中に引用符を含むフロー値（branches: ["main"]）・値のアンカー・タグ（env: &e）・引用符や括弧で始まる継続行のうち、閉じない形（素の値の続きとして YAML では正しいが、引用符・括弧の始まりと読んで 2 にする）と閉じた後に文字が続く形（閉じた継続行は、値を照合しない位置〔例: 別のファイル、ci.yml のジョブ単位の needs・if・timeout-minutes、最上位の run-name・on・concurrency の下〕の後では 0 になる。値を見ないので通るという意味で、安全の意味ではない。steps の中の値の後と runs-on・permissions・ジョブの name の後は 2）。
 # GitHub が .github/workflows の直下の大文字の拡張子・ドットで始まる名前・.yaml のファイルを読むかは確かめていない（読むものとして安全側に倒して照合する）。
 # name の中の Unicode の見た目が同じ文字（全角・ゼロ幅等）と、空白の連なり以外の空白の違いは畳まない（GitHub の数え方が未確認のため、見逃す）。matrix 以外で check 名に値が付く形（reusable の呼ばれ側）も追わない。
 # 別のファイルの読みは行の走査（other_awk）で、ci.yml の awk より小さい。値の検査（閉じない引用符・フロー形式・閉じた後の余計な文字）は ci.yml の awk と同じ共有部（yaml_fn）を全行に掛ける
@@ -137,6 +140,9 @@
 set -euo pipefail
 # SHELLOPTS=noglob 等で glob が無効だと、別のファイルの一覧（下の for）が展開されず全ファイルを飛ばして通る。先に有効へ戻し、下で ci.yml 自身を 1 回見たことも確かめる。
 set +f
+# BASHOPTS=failglob（一致しない glob がエラーで止まる）・nullglob（一致しない glob が消える）・GLOBIGNORE（一致から外す）が環境から入っても、一覧の展開を変えさせない。
+shopt -u failglob nullglob 2> /dev/null || true
+unset GLOBIGNORE
 unset CDPATH
 # バイト単位で読む（ロケールによる文字の解釈の違いを無くす）。
 export LC_ALL=C
@@ -240,7 +246,7 @@ scan_file "${wf}"
 
 # 値の検査の共有部（ci.yml の awk と other_awk の両方の先頭に付ける。1 か所だけに置き、別のファイルの読みが ci.yml の読みより緩くならないようにする）。
 # 引用符・フロー形式を閉じない値、閉じた後に余計な文字が続く値、アンカー・タグ・複合キー・解釈できないブロックスカラーの見出しを bad() で止める。
-# 呼び出し側は BEGIN で SENT="\001"・blk=0・blkcol=0 を初期化し、ブロックの外の行ごとに chkline を呼ぶ。
+# 呼び出し側は BEGIN で SENT="\001"・blk=0・blkcol=0・shblk=0 を初期化し、ブロックの外の行ごとに chkline を呼ぶ。
 # shellcheck disable=SC2016 # awk のプログラムを単一引用符に入れる（シェルは展開しない）
 yaml_fn='
   function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
@@ -389,7 +395,7 @@ parsed="$(awk "${yaml_fn}"'
     genv = 0; genvind = 0; genvseen = ""
     gwith = 0; gwind = 0; gwseen = ""; gwblk = 0; gwkeys = ""; gwithn = 0; guses = ""; gusen = 0; gwlast = ""
     gin = 0; gsind = 0; gkcol = 0; gname = ""; gnamen = 0; gif = ""; gifn = 0; gpend = 0
-    SENT = "\001"; blk = 0; blkcol = 0
+    SENT = "\001"; blk = 0; blkcol = 0; shblk = 0
     shallow = 0; injobs = 0; seen_jobs = 0; ji = 0; pi = 0; cur = ""; incc = 0; inneeds = 0; inrun = 0; rind = 0; ncount = 0
     inout = 0; instep = 0; sind = 0; kcol = 0; nbuf = 0; idc = 0; canid = 0; idtotal = 0; cantotal = 0
     top_ok = " name run-name on permissions concurrency env jobs "
@@ -397,6 +403,7 @@ parsed="$(awk "${yaml_fn}"'
   /^[ \t]*$/ { next }
   # コメント行。ci-complete の run のブロックスカラーの中では本文（jq のコメントは行末の \ で次の行へ続くため落とさない）。
   /^[ \t]*#/ {
+    if (blk && indent($0) <= blkcol) { blk = 0; shblk = 1 }
     if (incc && inrun && indent($0) > rind) {
       if ($0 ~ /\t/) bad("tab in ci-complete")
       t = $0; sub(/^ +/, "", t); emit(indent($0), rtrim(t))
@@ -407,6 +414,9 @@ parsed="$(awk "${yaml_fn}"'
   # 中身の行も以降の規則を通る（キーとして読む規則は、中身より浅いインデントの行にしか当たらない）。
   {
     if (blk && indent($0) <= blkcol) blk = 0
+    # ci-complete の run の中の浅い # 行は、下の既存の規則（comment line inside the run block scalar）が先に 2 にする。
+    if (shblk && !shallow && indent($0) > blkcol) bad("line deeper than the block key after a shallow comment")
+    shblk = 0
     if (!blk) chkline($0)
   }
   # 最上位のキー。許可したキーだけ（defaults 等は run のシェルを変える）。重複・解釈できない行は検査不能。
@@ -935,14 +945,16 @@ other_awk='
   function norm(s) { gsub(/[ \t]+/, " ", s); return tolower(trim(s)) }
   # N=check 名（name の値、無ければジョブ ID）・I=ジョブ ID。ID が守る名前なら name の値によらず 2 にする（呼び出し側）。
   function endjob() { if (cur != "") { print "N " norm(hasname ? jname : cur); print "I " norm(cur); njobs++ } }
-  BEGIN { seen = 0; ji = 0; pi = 0; cur = ""; hasname = 0; npend = 0; njobs = 0; SENT = "\001"; blk = 0; blkcol = 0 }
+  BEGIN { seen = 0; ji = 0; pi = 0; cur = ""; hasname = 0; npend = 0; njobs = 0; SENT = "\001"; blk = 0; blkcol = 0; shblk = 0 }
   /^[ \t]*$/ { next }
-  /^[ \t]*#/ { next }
+  /^[ \t]*#/ { if (blk && indent($0) <= blkcol) { blk = 0; shblk = 1 } next }
   # 値の検査（ci.yml の awk と同じ共有部。全行に掛ける。深い行も読み飛ばさない）。ブロックスカラーの中身は外し、終わりはキーの列以下に戻った行。
   # 閉じない引用符・フロー形式・閉じた後に余計な文字が続く形は 2。これが無いと、name 以外のキーの値で開いた複数行の値の中に
   # 偽の name・ジョブ ID を置いて、本物のジョブの読みを隠せる。
   {
     if (blk && indent($0) <= blkcol) blk = 0
+    if (shblk && indent($0) > blkcol) bad("line deeper than the block key after a shallow comment")
+    shblk = 0
     if (!blk) chkline($0)
   }
   # 最上位の行。jobs は最後の最上位のキーに限る（jobs の中で開いた複数行のスカラー・フロー形式を列 0 の継続行で閉じると、後ろのジョブが隠れるため）。
@@ -1014,7 +1026,7 @@ wfdir="$(dirname "${wf}")"
 wfbase="${wf##*/}"
 self_seen=0
 for f in "${wfdir}"/* "${wfdir}"/.[!.]* "${wfdir}"/..?*; do
-  # 一致する名前が無いときの glob は、パターンの文字列がそのまま残る（bash 3.2 に nullglob は無い）。
+  # 一致する名前が無いときの glob は、パターンの文字列がそのまま残る（nullglob は冒頭で外している。外した状態で、一致しない glob はパターンがそのまま残る前提）。
   if [ ! -e "${f}" ] && [ ! -L "${f}" ]; then continue; fi
   b="${f##*/}"
   if [ "${b}" = "${wfbase}" ]; then self_seen=$((self_seen + 1)); fi

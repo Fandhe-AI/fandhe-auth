@@ -1342,6 +1342,58 @@ cc_make shallowend "${cc_ids_ok}" m_append '        # after the run'
 cc_expect "a shallow comment after the run block ends passes" 0 shallowend "all covered"
 cc_make shallowend2 "${cc_ids_ok}" m_append '  # after the job'
 cc_expect "a shallow comment after the last job passes" 0 shallowend2 "all covered"
+# ブロックスカラー（run 以外のジョブ）の中の浅い # 行の後に深い行が続く形は 2。浅い行が続く形は 0
+CC_JOBS="${cc_jobs_default}
+  bsh:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo a
+      # shallow
+          env: [a,
+      - run: echo b" cc_make bsh1 "${cc_ids_ok} bsh"
+cc_expect "a shallow comment in a block scalar followed by a deeper unclosed value is cannot-inspect" 2 bsh1 "line deeper than the block key after a shallow comment"
+CC_JOBS="${cc_jobs_default}
+  bsh:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo a
+        # at the key column
+          \"unclosed
+      - run: echo b" cc_make bsh2 "${cc_ids_ok} bsh"
+cc_expect "a comment at the key column in a block scalar followed by a deeper quote is cannot-inspect" 2 bsh2 "line deeper than the block key after a shallow comment"
+CC_JOBS="${cc_jobs_default}
+  bsh:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo a
+      # shallow
+      - run: echo b" cc_make bsh3 "${cc_ids_ok} bsh"
+cc_expect "a shallow comment in a block scalar followed by a shallow line passes" 0 bsh3 "all covered"
+# 継続行の形（今の挙動の固定）: 閉じた引用符・括弧の継続行は（下の範囲で）0、引用符・括弧で始まり閉じない継続行と閉じた後に文字が続く継続行は 2。
+# 非 check ジョブのジョブ単位のキー（timeout-minutes）の後の深い継続行で、ci.yml 側の値の検査（共有部）を確かめる。
+# 閉じた継続行は、値を照合しない位置（例: 別のファイル、ci.yml のジョブ単位の needs・if・timeout-minutes、最上位の run-name・on・concurrency の下）の後では 0 になる。0 は「値を見ないので通る」の意味で、安全の意味ではない。
+# ci.yml の steps の中の run・uses・id・name・if の値の後の継続行（引用符付きの値の後を含む）と、runs-on・permissions・ジョブの name の後の継続行は 2 になる。
+# 「閉じない」継続行は素の値の続きとして YAML では正しい形で、この検査が引用符・括弧の始まりと読んで 2 にする形。
+cc_cont() { # <名前> <期待> <ケース名> <断片> <継続行>
+  CC_JOBS="${cc_jobs_default}
+  cont:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+$5
+    steps:
+      - run: echo a
+      - run: echo b" cc_make "$1" "${cc_ids_ok} cont"
+  cc_expect "$3" "$2" "$1" "$4"
+}
+cc_cont cont1 0 "a closed double-quoted continuation line passes" "all covered" '          "def"'
+cc_cont cont2 0 "a closed bracket continuation line passes" "all covered" '          [def]'
+cc_cont cont3 2 "an unclosed double-quoted continuation line is cannot-inspect" "unclosed quoted scalar" '          "def'
+cc_cont cont4 2 "an unclosed bracket continuation line is cannot-inspect" "unclosed or unsupported flow value" '          [def'
+cc_cont cont5 2 "text after a closed quoted continuation line is cannot-inspect" "unsupported text after quoted scalar" '          "def" x'
+cc_cont cont6 2 "text after a closed bracket continuation line is cannot-inspect" "unsupported text after flow value" '          [def] x'
 
 # ---- 検査不能（2）: 生き残った変異の穴埋め ----
 cc_make topanchor "${cc_ids_ok}" m_sub 's/^jobs:$/jobs: \&a/'
@@ -1789,6 +1841,46 @@ cc_oth op10 0 "closed quoted and flow values and block scalars pass" "all covere
           x: {a
         with: {k: v} # c
       - name: ok')"
+# 閉じていても中に引用符を含むフロー値は 2（今の挙動を固定する。誤検出の側で、一覧は script の冒頭・記録・規約にある）
+cc_oth op11 2 "a closed flow value with a quote inside is cannot-inspect" "unclosed or unsupported flow value ${cc_ounsup}" other.yml "$(ow '  other:
+    env:
+      branches: ["main"]
+    name: x')"
+# ブロックスカラーの中の浅い # 行の後に深い行が続く形は 2（浅い行でブロックが閉じ、深い行が値の検査から外れるのを防ぐ）
+cc_oth bs1 2 "a shallow comment in a block scalar followed by a deeper unclosed value" "line deeper than the block key after a shallow comment ${cc_ounsup}" other.yml "$(ow '  other:
+    steps:
+      - run: |
+          echo a
+      # shallow
+          env: [a,
+    name: x')"
+cc_oth bs2 2 "a comment at the key column in a block scalar followed by a deeper line" "line deeper than the block key after a shallow comment ${cc_ounsup}" other.yml "$(ow '  other:
+    steps:
+      - run: |
+          echo a
+        # at the key column
+          deeper
+    name: x')"
+cc_oth bs3 0 "a shallow comment in a block scalar followed by a shallow line passes" "all covered" other.yml "$(ow '  other:
+    steps:
+      - run: |
+          echo a
+      # shallow
+      - run: echo b
+    name: x')"
+# 継続行の形（今の挙動の固定。ci.yml 側の cont1〜cont6 と同じ形）: 閉じた継続行は 0、閉じない継続行と閉じた後に文字が続く継続行は 2
+ocont() { # <名前> <期待> <ケース名> <断片> <継続行>
+  cc_oth "$1" "$2" "$3" "$4" other.yml "$(ow "  other:
+    foo: abc
+$5
+    name: x")"
+}
+ocont oc1 0 "a closed double-quoted continuation line passes" "all covered" '        "def"'
+ocont oc2 0 "a closed bracket continuation line passes" "all covered" '        [def]'
+ocont oc3 2 "an unclosed double-quoted continuation line is cannot-inspect" "unclosed quoted scalar ${cc_ounsup}" '        "def'
+ocont oc4 2 "an unclosed bracket continuation line is cannot-inspect" "unclosed or unsupported flow value ${cc_ounsup}" '        [def'
+ocont oc5 2 "text after a closed quoted continuation line is cannot-inspect" "unsupported text after quoted scalar ${cc_ounsup}" '        "def" x'
+ocont oc6 2 "text after a closed bracket continuation line is cannot-inspect" "unsupported text after flow value ${cc_ounsup}" '        [def] x'
 # 陰性: strategy。matrix の値が name に付くと（例: name: PR title に matrix の値 Conventional Commits）守る名前と完全に一致しうるため 2
 cc_oth st1 2 "a strategy whose matrix value completes the PR title check name" "job-level strategy ${cc_ounsup}" other.yml "$(ow '  other:
     name: PR title
@@ -1814,6 +1906,41 @@ cc_noglob ng1 2 "a same-name job in another file is still found" "${cc_ocol}" "$
     name: ci-complete')"
 cc_noglob ng2 0 "an unrelated other file passes (the glob is re-enabled)" "all covered" "$(ow '  other:
     name: Other check')"
+# BASHOPTS=failglob（一致しない glob で止まる）・nullglob・GLOBIGNORE='*'（全部の一致を外す）が環境にあっても、同名ジョブは 2（別のファイルを見たことの確認の文言で比べる）。
+# 注: bash 3.2 には BASHOPTS の経路が無い（bash の NEWS では 4.1 で追加）。BASH_ENV の経路は残る（環境を制御される形は範囲外。冒頭の shopt -u は多層防御）。このため eg1・eg2 は bash 3.2 のジョブ（test-hooks-bash32）では直しの有無によらず通り、何も確かめない。
+# eg4 の GLOBIGNORE の側を bash 3.2 で確かめられるか（3.2 が環境から GLOBIGNORE を取り込むか）は未確認。
+# BASHOPTS の経路を確かめるのは、bash 4.1 以上で流すジョブ。ubuntu-latest の test-hooks と、ci.yml のコメントでは Homebrew の bash で流す test-hooks-macos（試験は実行した bash を HOOK_BASH として使う。後者は実機のログでは未確認）。
+# どちらの bash の版も ci.yml の runs-on からは言えない。
+cc_envglob() { # <名前> <期待> <ケース名> <断片> <別のファイルの本文> <環境の代入>...
+  local name="$1" want="$2" label="$3" frag="$4" body="$5" d="${cc_dir}/eg-$1" rc=0 out
+  shift 5
+  mkdir -p "${d}"
+  cp "${cc_dir}/ok.yml" "${d}/ci.yml"
+  cp "${cc_dir}/pr-title.yml" "${d}/pr-title.yml"
+  printf '%s\n' "${body}" > "${d}/other.yml"
+  out="$(env "$@" "${HOOK_BASH}" "${cc}" "${d}/ci.yml" 2>&1 < /dev/null)" || rc=$?
+  if [ "${rc}" -eq "${want}" ] && [[ "${out}" == *"${frag}"* ]]; then
+    pass "ci-needs: glob environment: ${label}"
+  else
+    fail "ci-needs: glob environment: ${label}" "want rc=${want} frag='${frag}', got rc=${rc}: ${out}"
+  fi
+}
+cc_envglob eg1 2 "BASHOPTS=failglob still finds a same-name job" "${cc_ocol}" "$(ow '  other:
+    name: ci-complete')" BASHOPTS=failglob
+cc_envglob eg2 2 "BASHOPTS=nullglob:failglob still finds a same-name job" "${cc_ocol}" "$(ow '  other:
+    name: ci-complete')" BASHOPTS=nullglob:failglob
+cc_envglob eg3 2 "GLOBIGNORE=* still finds a same-name job" "${cc_ocol}" "$(ow '  other:
+    name: ci-complete')" "GLOBIGNORE=*"
+# GLOBIGNORE は、手元の bash 5.3 では環境の値だけでは効かず（起動時に取り込んでも変数の効果が入らない）、代入された時点で効く。
+# そのため BASH_ENV の中の代入（起動時に実行される）でも試す。こちらは unset GLOBIGNORE を外すと落ちる。
+cc_gi_env="${cc_dir}/globignore.env"
+printf '%s\n' "GLOBIGNORE='*'" > "${cc_gi_env}"
+cc_envglob eg5 2 "GLOBIGNORE=* assigned at startup still finds a same-name job" "${cc_ocol}" "$(ow '  other:
+    name: ci-complete')" "BASH_ENV=${cc_gi_env}"
+cc_envglob eg6 0 "GLOBIGNORE=* assigned at startup with an unrelated file passes" "all covered" "$(ow '  other:
+    name: Other check')" "BASH_ENV=${cc_gi_env}"
+cc_envglob eg4 0 "BASHOPTS=failglob and GLOBIGNORE=* with an unrelated file pass" "all covered" "$(ow '  other:
+    name: Other check')" BASHOPTS=failglob "GLOBIGNORE=*"
 # 陰性: ファイルの拡張子・名前
 cc_oth e1 2 "the .yaml extension" "${cc_ocol}" other.yaml "$(ow '  other:
     name: ci-complete')"
