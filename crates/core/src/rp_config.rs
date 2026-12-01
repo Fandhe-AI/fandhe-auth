@@ -1,17 +1,14 @@
-//! RP（登録済み自社クライアント）の設定の環境区分の型と、文字列からの変換（TASK-197 の 1/8）。
+//! RP（登録済み自社クライアント）の設定の環境区分の型（TASK-197 の 1/8）。
 //!
-//! 本体が持つのは型と変換だけである。区分の値を決めるのも、不明な値で受付を始めない実行
-//! （終了コード 2）も組込み先（Hub）の担当で、本体は誤りを返すところまでを担う
-//! （`PKEY-17`・`PKEY-18`・`PKEY-19`・`D-2026-10-30-1`。実行は Hub `ARUN-9`）。
-//! 本体は `RpConfig` を自ら読み込まず、設定の読み込みは組込み先が行う（`PKEY-43`・`HOST-22`）。
-//! 環境変数・ファイルを読まないため、本モジュールの変換は文字列を受ける純粋な関数である。
+//! 本体が持つのは区分の型だけである。設定の文字列の読み込みと、不明な値のときに受付を始めない
+//! 実行（終了コード 2）は組込み先（Hub）の担当で、Hub の `ARUN-9` が持つ
+//! （`PKEY-17`・`PKEY-18`・`PKEY-19`・`D-2026-10-30-1`）。本体は設定を自ら読み込まない
+//! （`PKEY-43`・`HOST-22`）。このため文字列からの変換と綴りは本体に置かない。
 //!
-//! 区分の取り違えは、後続の検査（`localhost`・http の origin の許可。`PKEY-24`・`PKEY-40`）を
-//! 緩める入口になる。このため既定値を持たず（`Default` なし）、綴りは完全一致だけを受ける。
-//! 空白の除去・大文字小文字の正規化・別名は置かない。
+//! 区分ごとの許可の幅（`localhost`・http の origin・公開サフィックス）の検査は、`PKEY-40` の
+//! 検査関数（仮称 `RpConfig::validate(profile)`）が受け持つ。実装は #404（TASK-781）が追う。
 //!
-//! 名前（`RpProfile`・`UnknownRpProfile`）と綴り（`development`・`production`）は仮称・仮の値で、
-//! spec に定めが無い。人が決める（Hub の `ARUN-9` の設定と合わせる）。
+//! 名前（`RpProfile`・`Development`・`Production`）は仮称で、spec に定めが無い（人が決める）。
 //!
 //! TODO(#404): `RpConfig` の型を同じ module に置く。検査 `validate(profile)` は `PKEY-40`・`TASK-781`。
 //!
@@ -20,11 +17,19 @@
 //! ```
 //! use fandhe_auth_core::rp_config::RpProfile;
 //!
-//! let p: RpProfile = "production".parse().unwrap();
-//! assert_eq!(p, RpProfile::Production);
+//! // 全部の列挙子を書く。区分が増えると、この `match` を持つ組込み先のビルドが失敗する。
+//! fn is_strict(p: RpProfile) -> bool {
+//!     match p {
+//!         RpProfile::Development => false,
+//!         RpProfile::Production => true,
+//!     }
+//! }
+//! assert!(is_strict(RpProfile::Production));
 //! ```
 //!
-//! 既定値は無い。
+//! `Default` は持たない（区分の取り違えで検査が緩むのを防ぐための設計。spec に定め無し〔提案〕）。
+//! 次の `compile_fail` は `Default` が無いことを確かめる意図だが、`compile_fail` は
+//! 別の理由のコンパイルエラーでも通る。弱い確認であり、確実な保証ではない。
 //!
 //! ```compile_fail
 //! use fandhe_auth_core::rp_config::RpProfile;
@@ -32,62 +37,21 @@
 //! let _ = RpProfile::default();
 //! ```
 
-use core::fmt;
-use core::str::FromStr;
-
-/// RP の設定の環境区分。
+/// RP の設定の環境区分（仮称）。
 ///
-/// 呼び出し元は組込み先の設定の読み込みで、本番と開発の許可の幅を切り替える検査（`PKEY-40`）が使う。
-/// `#[non_exhaustive]` のため、組込み先の `match` は wildcard の腕が要る。知らない列挙子は
-/// 本番と同じ厳しさで扱うか、拒否する（fail-closed。`LIB-22`）。`Default` は付けない（`PKEY-18`・`PKEY-24`）。
+/// 組込み先が設定から 1 回決めて本体に渡し、本番と開発の許可の幅を切り替える検査
+/// （`PKEY-40`。根拠 `PKEY-17`・`PKEY-18`・`PKEY-24`）が使う。
+///
+/// `#[non_exhaustive]` は付けない。付ける理由が無く、付けない理由をここに書く（`LIB-22` が
+/// 付けない型に求める。semver の観点。〔提案〕、spec に定めが無い設計の選び）。
+/// 組込み先の `match` は全部の列挙子を書く形にする。区分を足す変更は破壊的変更で、組込み先の
+/// ビルドが失敗して気づける。wildcard の腕で区分を取り違えて検査が緩むのを防ぐ。
+///
+/// `Default` は持たない（取り違えの防止。spec に定め無し〔提案〕）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum RpProfile {
     /// 開発。
     Development,
     /// 本番。
     Production,
-}
-
-impl RpProfile {
-    /// 正規の綴りを返す。[`FromStr`] で同じ値に戻る。
-    #[must_use]
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Development => "development",
-            Self::Production => "production",
-        }
-    }
-}
-
-/// 不明な環境区分の誤り。入力の値を載せない（`SECR-23` の趣旨。設定の誤記に秘密値が混ざりうる）。
-#[derive(Clone, PartialEq, Eq)]
-pub struct UnknownRpProfile {
-    _private: (),
-}
-
-impl fmt::Debug for UnknownRpProfile {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("UnknownRpProfile")
-    }
-}
-
-impl fmt::Display for UnknownRpProfile {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("unknown rp profile")
-    }
-}
-
-impl core::error::Error for UnknownRpProfile {}
-
-impl FromStr for RpProfile {
-    type Err = UnknownRpProfile;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "development" => Ok(Self::Development),
-            "production" => Ok(Self::Production),
-            _ => Err(UnknownRpProfile { _private: () }),
-        }
-    }
 }
