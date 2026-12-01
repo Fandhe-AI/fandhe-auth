@@ -8,6 +8,10 @@
 //! object safe に保ち、`dyn` で持つかジェネリクスで持つかは決めない（`TASK-714`）。
 //! 必須のメソッドだけを置き、既定の実装つきのメソッドは置かない（`HOST-23`）。
 //!
+//! `Clock` は `pub(crate)` にとどめる。`now()` が失敗を返せない形で、`D-2026-11-21-8` の D8 の「期限切れの種別」と
+//! 食い違うため、人の判断待ち（TODO(#5251): 契約テストの作成時に公開の形を決め、`expect(dead_code)` を外す）。
+//! `Rng`・`RngError` は公開のまま。
+//!
 //! 状態: 名前（`Clock`・`Rng`・`RngError`・`ports`）と置き場は提案で、人の確認待ち
 //! （`D-2026-11-21-8` の D11・ACPT-7）。この module があることは `HOST-1`・`HOST-2` を満たしたことを意味しない。
 //!
@@ -15,18 +19,6 @@
 //! - 固定時計・固定乱数の代替アダプターと試験用 feature の後ろへの配置: #5250
 //! - 契約テスト（非減少・長さ分の充填・変異）: #5251
 //! - 使い方の文書: #5252
-//!
-//! ```
-//! use fandhe_auth_core::ports::Clock;
-//!
-//! struct Given(i64);
-//! impl Clock for Given {
-//!     fn now(&self) -> i64 {
-//!         self.0
-//!     }
-//! }
-//! assert_eq!(Given(1_700_000_000_123).now(), 1_700_000_000_123);
-//! ```
 //!
 //! 乱数の供給元が使えないときは `Err` を返し、呼び出し側は処理を始めずに失敗を返す。
 //!
@@ -70,7 +62,14 @@ use std::fmt;
 ///
 /// 本体の期限の判定は渡された値だけで決まり、`now < expires_at` のときだけ有効とする（`AUDB-16`）。
 /// 時刻が戻っても消費済みを未消費に戻さない（消費の結果はストレージが持つ）。
-pub trait Clock: Send + Sync {
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "kept crate-private until the Clock shape (failure kind, D-2026-11-21-8 D8) is decided by a human; contract tests land in #5251"
+    )
+)]
+pub(crate) trait Clock: Send + Sync {
     /// 現在の UTC ミリ秒を返す。
     fn now(&self) -> i64;
 }
@@ -168,7 +167,13 @@ mod tests {
     }
 
     #[test]
-    fn host1_expiry_boundary_is_strictly_before() {
+    fn usage_example_clock_returns_given_value() {
+        assert_eq!(Fixed(1_700_000_000_123).now(), 1_700_000_000_123);
+    }
+
+    #[test]
+    fn usage_example_expiry_is_strictly_before() {
+        // 使い方の例（本体の判定を通らない）。AUDB-16 の境界の書き方を示す。
         let expires_at = 1_000;
         let valid = |c: &dyn Clock| c.now() < expires_at;
         assert!(valid(&Fixed(999)));
