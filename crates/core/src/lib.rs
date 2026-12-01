@@ -11,11 +11,14 @@
 //! 本人確認・復旧・権限付与・管理者承認の判定はプログラムが行い、LLM・検索を経由する経路を置かない
 //! （HAPR-1・SECR-28）。
 //!
+//! 外部ログインの検証結果の型は [`external_assertion`] に置く（置き場と名前は提案で、人の確認待ち。`PLG-11`）。
+//!
 //! 画面が守る安全条件の型（区分「画面」）は [`ui_safety`] に置く（置き場と module 名は提案で、人の確認待ち）。描画そのものは持たない（LIB-1）。
 
 #![forbid(unsafe_code)]
 
 pub mod approval_summary;
+pub mod external_assertion;
 pub mod recovery_notice;
 pub mod screen_access;
 pub mod security_headers;
