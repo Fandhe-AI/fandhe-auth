@@ -32,6 +32,7 @@
 | 3 | `grep -n '^publish' crates/*/Cargo.toml` | 0 |
 | 4 | 置かない名前ごとの `grep -c '"crates/<名前>"' Cargo.toml` と `ls crates \| grep -cx '<名前>'` | 0 |
 | 5 | `grep -n '判定 ([1-4])' docs/interim/README.md \| grep -c 未記入` | 0 |
+| 6 | `awk '/^## /{s=$0} /判定 \([1-4]\)/ && /未記入/{c[s]++} END{for(k in c) print c[k], k}' docs/interim/README.md`（節ごとの件数） | 0 |
 
 ### 4. 結果 1: workspace のメンバーの分類（12 件）
 
@@ -45,15 +46,15 @@
 | `fandhe-auth-client` | `crates/client` | 段階 1 | はい | 含む（案） | `LIB-14` |
 | `fandhe-auth-plugin-oidc` | `crates/plugin-oidc` | 段階 1（同梱の Plugin） | いいえ（別枠） | 含む（案） | `PLG-26`・`D-2026-11-20-2` |
 | `fandhe-auth-backend` | `crates/backend` | 段階 2（暫定の置き場） | いいえ | 含めない扱い。除く仕組みは未決 | `D-2026-11-20-1`・`D-2026-11-20-3`・`Q-2026-11-20-1` |
-| `fandhe-auth-hub-stub` | `crates/hub-stub` | 試験専用（`TASK-7`） | いいえ | 含めない扱い。除く仕組みは未決 | `Q-2026-11-20-1` |
-| `fandhe-auth-console-stub` | `crates/console-stub` | 試験専用（`TASK-8`） | いいえ | 同上 | `Q-2026-11-20-1` |
-| `fandhe-auth-it-harness` | `crates/it-harness` | 試験専用（`TASK-10`） | いいえ | 同上 | `Q-2026-11-20-1` |
-| `fandhe-auth-e2e-harness` | `crates/e2e-harness` | 試験専用（`TASK-11`） | いいえ | 同上 | `Q-2026-11-20-1` |
-| `fandhe-auth-load-harness` | `crates/load-harness` | 試験専用（`TASK-12`） | いいえ | 同上 | `Q-2026-11-20-1` |
-| `fandhe-auth-trial-deps` | `crates/trial-deps` | 試験専用（`TASK-4`・#35） | いいえ | 同上 | `Q-2026-11-20-1` |
+| `fandhe-auth-hub-stub` | `crates/hub-stub` | 試験専用（`TASK-7`） | いいえ | 未決（案: 含めない。`coding-rust.md` の表による） | `coding-rust.md` の表・`Q-2026-11-20-1` |
+| `fandhe-auth-console-stub` | `crates/console-stub` | 試験専用（`TASK-8`） | いいえ | 同上 | 同上 |
+| `fandhe-auth-it-harness` | `crates/it-harness` | 試験専用（`TASK-10`） | いいえ | 同上 | 同上 |
+| `fandhe-auth-e2e-harness` | `crates/e2e-harness` | 試験専用（`TASK-11`） | いいえ | 同上 | 同上 |
+| `fandhe-auth-load-harness` | `crates/load-harness` | 試験専用（`TASK-12`） | いいえ | 同上 | 同上 |
+| `fandhe-auth-trial-deps` | `crates/trial-deps` | 試験専用（`TASK-4`・#35） | いいえ | 同上 | 同上 |
 
 - 試験専用の名前は仮称である。
-- `publish` の設定（実測）: `trial-deps` だけ `publish = false`。ほかの 11 件は `publish.workspace = true`。
+- `publish` の設定（実測）: `trial-deps` だけ `publish = false`。ほかの 11 件は `publish.workspace = true` で、ルートの `[workspace.package]` の `publish = false` を継ぐので公開されない。
 - `crates/trial-deps/fuzz` は `exclude` に入っており、`cargo metadata` の packages に出ない。
 
 ### 5. 結果 2: 一致の確認
