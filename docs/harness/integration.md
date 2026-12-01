@@ -169,7 +169,27 @@ UTF-8・LF の 1 行 1 項目 `key: value`。キーは ASCII 固定。
 - 複数インスタンス・前段のリバースプロキシ・TLS の終端: Hub の `ARUN` の担当。本番の前段: `TASK-97`。
   どれも種類を足して作らない。同じ種類の 2 つ目の拒否は見本の 2 本目の試験と `tests/lifecycle.rs` で確かめる。
 
+## 2 サービスの SSO の構成（TASK-662）
+
+1/4 の分（`DPOL-6` の前提部分）。`crates/it-harness/src/sso.rs` の `TwoServiceSso` が、1 つの発行者（`iss`）と
+2 つ以上のサービス（`ServiceClient`）を検査済みの値として持つ。
+
+- 発行者は構成に 1 つだけ持つ。サービスは `client_id` だけを持ち、本人 DB・ログイン実装・発行者を持たない。
+  本人を作る元は `IdentitySource::Issuer` だけ（宣言。実際の確認は 3/4）。
+- 構成の `iss` は `presentation_expectations`・`check_issuer` で Hub の stub・console の stub の設定へ同じ値を配る。
+- ハーネスの種類（`ComponentKind`）は足さない。サービスごとの本人 DB を持たないことの裏付けは、同じ種類の 2 つ目の
+  拒否（`Duplicate`）を `tests/two_service_sso.rs` で確かめる。
+- 発行者の実体は `TASK-716` の完了まで `IssuerInstance::NotStarted` で、Fake の発行者を置かず達成に数えない（`ACPT-7`）。
+  stub の合格を実物の合格に数えない（`A-2026-10-28-9`）。
+- 範囲外: 2 サービスへのログインと SSO の成立（2/4）、`iss` が 1 つであること等の確認（3/4）、結果の記録（4/4）、
+  Safari・実機（`TASK-76`）、`iss` を引数で受ける規則（`TASK-780`）。
+
 ## 未決・人の確認待ち
+
+- 662 の 1/4 の追加（すべて仮称。人が確認する）: モジュール名 `sso`・型名・試験のファイル名 `tests/two_service_sso.rs`
+- 662 の「2 サービス」の当て方（書き手の読み）: PoC-4 の汎用 RP の模擬 Service-A・B か、`ACPT-2` の console ともう 1 つの自社サービスか。
+  型は特定の stub に結び付けていない
+- 662 の未達: 発行者の実体への登録。`TASK-716` の完了待ち
 
 - crate の追加・名前 `fandhe-auth-it-harness`・置き場 `crates/it-harness`・許可表の行
 - 2/6 の追加: `fandhe-auth-it-harness` → `fandhe-auth-secret` の辺（許可表の行）、make ターゲット名 `it-db`、
