@@ -11,6 +11,7 @@
 //! 本人確認・復旧・権限付与・管理者承認の判定はプログラムが行い、LLM・検索を経由する経路を置かない
 //! （HAPR-1・SECR-28）。
 //!
+//! 設定の型と既定値は [`auth_config`] に置く（置き場と名前は提案で、人の確認待ち。`HOST-17`）。
 //! 外部ログインの開始の入口は [`external_login`] に置く（置き場と module 名は提案で、人の確認待ち）。
 //! Plugin の登録簿の入口は [`plugin_registry`] に置く（置き場と module 名は提案で、人の確認待ち）。
 //! RP の設定の環境区分の型は [`rp_config`]。プロファイルの設定値（`PKEY-17`）と、拒否したときに起動しない実行（`PKEY-17`〜`PKEY-19`）は Hub の `ARUN-9`。
@@ -21,6 +22,7 @@
 #![forbid(unsafe_code)]
 
 pub mod approval_summary;
+pub mod auth_config;
 pub mod external_login;
 pub mod invitation;
 pub mod plugin_registry;

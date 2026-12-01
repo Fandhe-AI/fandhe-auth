@@ -1,0 +1,164 @@
+//! 設定の型と既定値の骨組み（TASK-726 の 1/10。`HOST-17`〜`HOST-20`）。
+//!
+//! 本体は設定の既定値と、緩めてはいけない境界・関係式を持ち、組込み先（Hub）が起動時に検査関数
+//! （仮称 `AuthConfig::validate`）を呼ぶ。実際の値は組込み先が持つ（`HOST-17`・`A-2026-10-30-6`・
+//! `D-2026-10-30-1`・`LIB-1`）。読み込み（環境変数・ファイル）は組込み先の担当で、本体は行わない（`HOST-22`）。
+//!
+//! 本体に置く数値は、出典が本体の各領域の ID を持つものだけである（`HOST-17` の線引き）。
+//! 想定する最大の分断の長さ B は Hub の値（`Hub D-2026-10-20-4`）で、本体は複製しない
+//! （`HOST-19`）。未決の値（`IDLK-22` の期限・`RVPG-62` の周期と有効期間）に既定値は置かず、
+//! 未設定（`None`）で表す。未設定のまま検査に渡れば拒否される形にする（拒否の実装は #5294）。
+//!
+//! この型の値は検証前のデータで、境界の合格を意味しない。秘密値は持たない（`HOST-20`）。
+//! 秘密は接続 ID などの参照で表し、`SecretProvider`（仮称）が解決する。この型に秘密の欄を足さない。
+//!
+//! 名前（`AuthConfig`・各欄）と置き場（`fandhe-auth-core` の `auth_config` module）は仮称・提案で、
+//! 人の確認待ち。時間の表し方に `std::time::Duration` を使うのも〔提案〕（spec に定めが無い）。
+//!
+//! ステータス: 根拠の行は検討中のものを含む。この型があることは各行を満たしたことを意味しない（`ACPT-7`）。
+//!
+//! TODO(#5293): 全項目の一覧（`HOST-18`）。
+//! TODO(#5294): `validate`・`ValidConfig`・`ConfigError` と未設定の拒否。ここでは作らない
+//! （検査を通らない `ValidConfig` の構築経路を 0 件に保つため。`HOST-17`）。
+//! TODO(#5295): 時間の境界と関係式（`R ≥ F ≥ B`・有効期間 ≥ 周期）。
+//! TODO(#5298): 初期値の照合（`HOST-19`）。
+//! TODO(#5299): 秘密値の走査（`HOST-20`）。
+//!
+//! ```
+//! use std::time::Duration;
+//! use fandhe_auth_core::auth_config::AuthConfig;
+//!
+//! let c = AuthConfig::new().with_max_partition(Duration::from_secs(60));
+//! assert_eq!(c.max_partition(), Some(Duration::from_secs(60)));
+//! assert_eq!(c.first_passkey_grant_ttl(), None);
+//! ```
+//!
+//! 欄は非公開で、構造体リテラルから作れない。次の `compile_fail` はその意図の確認だが、
+//! 別の理由のコンパイルエラーでも通る弱い確認である。
+//!
+//! ```compile_fail
+//! use fandhe_auth_core::auth_config::AuthConfig;
+//!
+//! let _ = AuthConfig { notice_retry_cutoff: std::time::Duration::ZERO };
+//! ```
+
+use std::time::Duration;
+
+/// 再送の打ち切り R と変更のフィードの保持期間 F の既定値（7 日）。
+/// 出典は `RVPG-30` の 2026-10-30 の追記（`D-2026-10-27-3`・`D-2026-10-27-4`・`A-2026-10-30-6`）。
+const DEFAULT_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// 本体の設定（仮称）。組込み先が起動時に値を入れ、検査（#5294）へ渡す。
+///
+/// 欄は非公開で、`#[non_exhaustive]` は付けない（`LIB-22` が付けない型に求める理由）。
+/// 構造体リテラルで作れないため、欄を足しても組込み先の作り方は壊れない。
+/// 未設定の欄は `None` で、既定値・`new`・`Default` のどれも埋めない（fail-closed）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthConfig {
+    notice_retry_cutoff: Duration,
+    change_feed_retention: Duration,
+    max_partition: Option<Duration>,
+    first_passkey_grant_ttl: Option<Duration>,
+    status_probe_interval: Option<Duration>,
+    status_snapshot_max_age: Option<Duration>,
+}
+
+impl AuthConfig {
+    /// 既定値の設定を返す。R・F は 7 日、他の 4 欄は未設定（`RVPG-30`・`HOST-19`・`IDLK-22`・`RVPG-62`）。
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            notice_retry_cutoff: DEFAULT_RETENTION,
+            change_feed_retention: DEFAULT_RETENTION,
+            max_partition: None,
+            first_passkey_grant_ttl: None,
+            status_probe_interval: None,
+            status_snapshot_max_age: None,
+        }
+    }
+
+    /// 再送の打ち切りの時間 R を設定する（`RVPG-30`）。
+    #[must_use]
+    pub fn with_notice_retry_cutoff(mut self, value: Duration) -> Self {
+        self.notice_retry_cutoff = value;
+        self
+    }
+
+    /// 変更のフィードの保持期間 F を設定する（`RVPG-30`）。
+    #[must_use]
+    pub fn with_change_feed_retention(mut self, value: Duration) -> Self {
+        self.change_feed_retention = value;
+        self
+    }
+
+    /// 想定する最大の分断の長さ B（Hub の値。`HOST-19`）を設定する。
+    #[must_use]
+    pub fn with_max_partition(mut self, value: Duration) -> Self {
+        self.max_partition = Some(value);
+        self
+    }
+
+    /// 最初の passkey の登録の許可の期限（`IDLK-22`）を設定する。
+    #[must_use]
+    pub fn with_first_passkey_grant_ttl(mut self, value: Duration) -> Self {
+        self.first_passkey_grant_ttl = Some(value);
+        self
+    }
+
+    /// 観測の写しの確認の周期（`RVPG-62`）を設定する。
+    #[must_use]
+    pub fn with_status_probe_interval(mut self, value: Duration) -> Self {
+        self.status_probe_interval = Some(value);
+        self
+    }
+
+    /// 観測の写しの有効期間（`RVPG-62`）を設定する。
+    #[must_use]
+    pub fn with_status_snapshot_max_age(mut self, value: Duration) -> Self {
+        self.status_snapshot_max_age = Some(value);
+        self
+    }
+
+    /// 再送の打ち切りの時間 R。
+    #[must_use]
+    pub fn notice_retry_cutoff(&self) -> Duration {
+        self.notice_retry_cutoff
+    }
+
+    /// 変更のフィードの保持期間 F。
+    #[must_use]
+    pub fn change_feed_retention(&self) -> Duration {
+        self.change_feed_retention
+    }
+
+    /// 想定する最大の分断の長さ B。未設定は `None`。
+    #[must_use]
+    pub fn max_partition(&self) -> Option<Duration> {
+        self.max_partition
+    }
+
+    /// 最初の passkey の登録の許可の期限。未設定は `None`。
+    #[must_use]
+    pub fn first_passkey_grant_ttl(&self) -> Option<Duration> {
+        self.first_passkey_grant_ttl
+    }
+
+    /// 観測の写しの確認の周期。未設定は `None`。
+    #[must_use]
+    pub fn status_probe_interval(&self) -> Option<Duration> {
+        self.status_probe_interval
+    }
+
+    /// 観測の写しの有効期間。未設定は `None`。
+    #[must_use]
+    pub fn status_snapshot_max_age(&self) -> Option<Duration> {
+        self.status_snapshot_max_age
+    }
+}
+
+/// `new` に委ねる。未設定の欄は埋めない（clippy の `new_without_default` のための実装）。
+impl Default for AuthConfig {
+    fn default() -> Self {
+        Self::new()
+    }
+}
