@@ -30,14 +30,14 @@ fn valid_value(i: usize) -> SecretString {
 
 /// 試験用の照会。種は「値 → 見え方」。呼び出しの数と受けた値を記録する。
 struct FakeLookup {
-    seed: Vec<(String, InviteRecordView)>,
+    seed: Vec<(SecretString, InviteRecordView)>,
     fail: bool,
     calls: Cell<usize>,
-    received: RefCell<Vec<String>>,
+    received: RefCell<Vec<SecretString>>,
 }
 
 impl FakeLookup {
-    fn new(seed: Vec<(String, InviteRecordView)>, fail: bool) -> Self {
+    fn new(seed: Vec<(SecretString, InviteRecordView)>, fail: bool) -> Self {
         Self {
             seed,
             fail,
@@ -50,26 +50,21 @@ impl FakeLookup {
 impl InviteLookup for FakeLookup {
     fn find(&self, presented: &SecretString) -> Result<InviteRecord, InviteLookupFailed> {
         self.calls.set(self.calls.get() + 1);
-        self.received
-            .borrow_mut()
-            .push(presented.expose().to_string());
+        self.received.borrow_mut().push(presented.clone());
         if self.fail {
             return Err(InviteLookupFailed);
         }
         Ok(self
             .seed
             .iter()
-            .find(|(k, _)| k == presented.expose())
+            .find(|(k, _)| k.expose() == presented.expose())
             .map_or(InviteRecord::NotFound, |(_, v)| InviteRecord::Found(*v)))
     }
 }
 
 fn seeded(i: usize, state: InviteUseState, exp: i64, fail: bool) -> FakeLookup {
     FakeLookup::new(
-        vec![(
-            valid_value(i).expose().to_string(),
-            InviteRecordView::new(exp, state),
-        )],
+        vec![(valid_value(i), InviteRecordView::new(exp, state))],
         fail,
     )
 }
@@ -90,18 +85,21 @@ fn missing_never_starts_and_never_looks_up() {
 // LIFE-4: 不正な形は成立 0 件で、照会も呼ばない。
 #[test]
 fn malformed_never_starts_and_never_looks_up() {
-    let mut bad: Vec<String> = vec![String::new(), "a".repeat(15), "a".repeat(65)];
+    let mut bad: Vec<SecretString> = vec![
+        SecretString::new(String::new()),
+        SecretString::new("a".repeat(15)),
+        SecretString::new("a".repeat(65)),
+    ];
     for i in 0..N {
         let mut s = valid_value(i).expose().to_string();
         let pos = i % s.len();
         let ch = ["+", "/", "=", " ", "\u{3042}", "\u{0}", "\n", "\u{7f}"][i % 8];
         s.replace_range(pos..=pos, ch);
-        bad.push(s);
+        bad.push(SecretString::new(s));
     }
     for b in bad {
         let l = seeded(0, InviteUseState::Unused, i64::MAX, false);
-        let v = SecretString::new(b);
-        let r = redeem_invite_start(Some(&v), &format(), &l, NOW);
+        let r = redeem_invite_start(Some(&b), &format(), &l, NOW);
         assert_eq!(r.err(), INVALID);
         assert_eq!(l.calls.get(), 0);
     }
@@ -159,7 +157,11 @@ fn valid_invitation_starts_with_same_value() {
             ok += 1;
         }
         assert_eq!(l.calls.get(), 1);
-        assert_eq!(l.received.borrow()[0], v.expose());
+        // SECR-23: 値を panic 出力に載せないよう、比較式だけを assert! に渡す。
+        assert!(
+            l.received.borrow()[0].expose() == v.expose(),
+            "presented value was not passed through unchanged"
+        );
     }
     assert_eq!(ok, N);
 }
