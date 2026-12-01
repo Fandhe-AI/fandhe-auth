@@ -17,12 +17,20 @@
 //!
 //! 画面が守る安全条件の型（区分「画面」）は [`ui_safety`] に置く（置き場と module 名は提案で、人の確認待ち）。描画そのものは持たない（LIB-1）。
 
-//! DPoP proof の検証部の前半（D1〜D6）の枠は [`dpop`] に置く（置き場と module 名は提案で、人の確認待ち）。
+//! DPoP proof の検証部の前半（D1〜D6）の枠は `dpop` に置く（置き場と module 名は提案で、人の確認待ち）。
+//! 決まるまで crate の外に出さない（TODO(TASK-777)）。
 
 #![forbid(unsafe_code)]
 
 pub mod approval_summary;
-pub mod dpop;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "kept crate-private until the module name and placement are decided by a human; the entry point lands in TASK-777"
+    )
+)]
+mod dpop;
 pub mod external_login;
 pub mod invitation;
 pub mod recovery_notice;

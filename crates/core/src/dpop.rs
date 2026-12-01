@@ -9,14 +9,15 @@
 //! 暗号は自作しない（LIB-21・DPOL-47）。署名の検証の部品と JSON・base64url の解析の依存は、
 //! 後の段で人の確認を経て選ぶ。
 //!
-//! 順序: [`DpopCheck::FRONT_HALF`] は D1→D6 の順で、後の段の実行の順を表す。D3 はクレームの有無と型だけを見る。
-//! クレームの意味の検査（D8・D9・D11）は、署名の検証（D7。AGCR-17）の後に TASK-427 が行う。
+//! 順序: [`DpopCheck::FRONT_HALF`] は D1→D6 の一覧の順である。実行の順は spec に定めが無く、決まっているのは
+//! AGCR-17 の D7（署名の検証）がクレームの意味の検査より前であることだけである。D3 はクレームの有無と型だけを見る。
+//! クレームの意味の検査（D8・D9・D11）は、署名の検証の後に TASK-427 が行う。
 //!
 //! 作らないもの: この段に proof の受理を返す経路は無い（0 件）。依存（`Clock`・`ReplayStore` 等）を渡さずに
 //! 検証を呼ぶ入口も置かない（AGCR-56）。長さの上限の値は設定として TASK-428（AGCR-26）が宣言する。
 //! 応答に載せる固定の語は TASK-430（AGCR-27）が決める。
 //!
-//! 状態: module 名・型の名前・置き場は仮称・提案で、人の確認待ち。この型があることは
+//! 状態: module 名・型の名前・置き場は仮称・提案で、人の確認待ち。決まるまで crate の外に出さない（`pub(crate)`）。この型があることは
 //! AGCR-11〜AGCR-16 を満たしたことを意味しない（ACPT-7）。
 //!
 //! TODO(#518): D1・D2 の検査。
@@ -34,12 +35,12 @@
 
 use core::fmt;
 
-/// 前半の検査の区分（D1〜D6）。`FRONT_HALF` の並びが実行の順。
+/// 前半の検査の区分（D1〜D6）。`FRONT_HALF` の並びは一覧の順（実行の順は spec に定めが無い）。
 ///
 /// 後続の検査（D7 以降）は列挙子を足して表す（LIB-22）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum DpopCheck {
+pub(crate) enum DpopCheck {
     /// D1: DPoP ヘッダがちょうど 1 個（AGCR-11）。
     HeaderCount,
     /// D2: 単一の整形式の JWT（AGCR-12）。
@@ -55,8 +56,8 @@ pub enum DpopCheck {
 }
 
 impl DpopCheck {
-    /// D1〜D6 を実行する順に並べた一覧。
-    pub const FRONT_HALF: [DpopCheck; 6] = [
+    /// D1〜D6 を並べた一覧（実行の順ではない）。
+    pub(crate) const FRONT_HALF: [DpopCheck; 6] = [
         DpopCheck::HeaderCount,
         DpopCheck::SingleJwt,
         DpopCheck::RequiredClaims,
@@ -67,7 +68,7 @@ impl DpopCheck {
 
     /// 検査の識別子（`D1`〜`D6`）。入力に依らない固定の文字列。
     #[must_use]
-    pub const fn id(self) -> &'static str {
+    pub(crate) const fn id(self) -> &'static str {
         match self {
             DpopCheck::HeaderCount => "D1",
             DpopCheck::SingleJwt => "D2",
@@ -80,7 +81,7 @@ impl DpopCheck {
 
     /// 対応するビヘイビア ID（`AGCR-11`〜`AGCR-16`）。入力に依らない固定の文字列。
     #[must_use]
-    pub const fn behavior_id(self) -> &'static str {
+    pub(crate) const fn behavior_id(self) -> &'static str {
         match self {
             DpopCheck::HeaderCount => "AGCR-11",
             DpopCheck::SingleJwt => "AGCR-12",
@@ -95,13 +96,13 @@ impl DpopCheck {
 /// DPoP proof の拒否の理由。区分（検査）ごとに分かれる。
 ///
 /// どの列挙子もフィールドを持たず、入力から作った値を運ばない（AGCR-27・SECR-23）。
-/// 外に出す応答の形と固定の語は組込み先と TASK-430 が決める。`Display` は応答の語ではない。
+/// 外に出す応答の形と固定の語は組込み先と TASK-430 が決める。`Display` は仮の内部の文言で、応答の固定の語ではない。
 ///
 /// 後の段は細かい理由を新しい列挙子として足してよい。どの列挙子も [`DpopError::check`] で
 /// ちょうど 1 つの区分に戻る。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum DpopError {
+pub(crate) enum DpopError {
     /// D1 の拒否。
     HeaderCount,
     /// D2 の拒否。
@@ -119,7 +120,7 @@ pub enum DpopError {
 impl DpopError {
     /// この拒否が属する検査の区分。
     #[must_use]
-    pub const fn check(self) -> DpopCheck {
+    pub(crate) const fn check(self) -> DpopCheck {
         match self {
             DpopError::HeaderCount => DpopCheck::HeaderCount,
             DpopError::MalformedJwt => DpopCheck::SingleJwt,
@@ -131,6 +132,8 @@ impl DpopError {
     }
 }
 
+// TODO(TASK-430): 応答の固定の語ではない（D-2026-10-17-40 の (4) の語は TASK-430 で決める）。
+// 下の文言は仮の内部の文言。
 impl fmt::Display for DpopError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let text = match self.check() {
@@ -150,6 +153,15 @@ impl core::error::Error for DpopError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ALL_ERRORS: [DpopError; 6] = [
+        DpopError::HeaderCount,
+        DpopError::MalformedJwt,
+        DpopError::RequiredClaims,
+        DpopError::Typ,
+        DpopError::Alg,
+        DpopError::Jwk,
+    ];
 
     fn index(c: DpopCheck) -> usize {
         match c {
@@ -171,16 +183,67 @@ mod tests {
 
     #[test]
     fn every_error_maps_to_a_listed_check() {
-        let all = [
-            DpopError::HeaderCount,
-            DpopError::MalformedJwt,
-            DpopError::RequiredClaims,
-            DpopError::Typ,
-            DpopError::Alg,
-            DpopError::Jwk,
-        ];
-        for e in all {
+        for e in ALL_ERRORS {
             assert!(DpopCheck::FRONT_HALF.contains(&e.check()));
+        }
+    }
+
+    #[test]
+    fn agcr_11_to_16_front_half_has_six_checks_in_order() {
+        assert_eq!(DpopCheck::FRONT_HALF.len(), 6);
+        let ids: Vec<&str> = DpopCheck::FRONT_HALF.iter().map(|c| c.id()).collect();
+        assert_eq!(ids, ["D1", "D2", "D3", "D4", "D5", "D6"]);
+        let behaviors: Vec<&str> = DpopCheck::FRONT_HALF
+            .iter()
+            .map(|c| c.behavior_id())
+            .collect();
+        assert_eq!(
+            behaviors,
+            [
+                "AGCR-11", "AGCR-12", "AGCR-13", "AGCR-14", "AGCR-15", "AGCR-16"
+            ]
+        );
+    }
+
+    #[test]
+    fn agcr_27_each_error_maps_to_exactly_its_check() {
+        let expected = [
+            DpopCheck::HeaderCount,
+            DpopCheck::SingleJwt,
+            DpopCheck::RequiredClaims,
+            DpopCheck::Typ,
+            DpopCheck::Alg,
+            DpopCheck::Jwk,
+        ];
+        for (err, check) in ALL_ERRORS.into_iter().zip(expected) {
+            assert_eq!(err.check(), check);
+        }
+        for check in DpopCheck::FRONT_HALF {
+            assert!(ALL_ERRORS.iter().any(|e| e.check() == check));
+        }
+    }
+
+    // Display の文言は仮（TASK-430）。文言の完全一致ではなく、入力の値を運ばないことと
+    // 検査の D 番号を含むことを確かめる。
+    #[test]
+    fn agcr_27_display_carries_no_input_and_names_the_check() {
+        // どの列挙子もフィールドを持たない（入力の値を運べない）。
+        assert_eq!(core::mem::size_of::<DpopError>(), 1);
+        for e in ALL_ERRORS {
+            let text = e.to_string();
+            assert!(text.contains(e.check().id()), "{text}");
+            assert!(text.is_ascii());
+        }
+        let debug = [
+            "HeaderCount",
+            "MalformedJwt",
+            "RequiredClaims",
+            "Typ",
+            "Alg",
+            "Jwk",
+        ];
+        for (e, dbg) in ALL_ERRORS.into_iter().zip(debug) {
+            assert_eq!(format!("{e:?}"), dbg);
         }
     }
 }
