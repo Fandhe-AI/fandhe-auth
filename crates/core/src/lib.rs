@@ -29,6 +29,7 @@ pub mod plugin_registry;
 pub mod recovery_notice;
 pub mod rp_config;
 pub mod screen_access;
+pub mod secret_provider;
 pub mod security_headers;
 pub mod signing_alg;
 pub mod ui_safety;
