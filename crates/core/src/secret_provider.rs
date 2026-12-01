@@ -1,0 +1,292 @@
+//! 秘密の提供のポート `SecretProvider`（`HOST-3`）と、接続ごとの秘密の入れ物。
+//!
+//! 呼ぶ側は本体（または Plugin に渡す前の本体）、実装する側は組込み先（Hub）である。
+//! 本体は秘密の保管の実装を持たず、この契約越しに接続 ID を渡して秘密を受ける。
+//! I/O・非同期ランタイム・ログを持たない（`DPOL-1`・`HOST-22`）。
+//!
+//! 非同期の形は `HOST-21` の追記（`D-2026-11-21-8`）に従い、特定のランタイムに依存しない。
+//! `dyn` の取り方は未決（`TASK-714`）で、この形は `dyn` では持てない。
+//!
+//! 状態: 置き場・module 名・型名は提案で、人の確認待ち（`ACPT-7`）。
+//! この module があることは `HOST-3`・`HOST-4` を満たしたことを意味しない。
+//! `ports` module への統合は人が決める。
+//!
+//! 範囲は接続の秘密の口（`connection_secrets`）だけである。鍵の材料（署名鍵・`sub` の導出の鍵・HMAC の鍵・KEK）の口は、
+//! 範囲が未決（G6。`D-2026-11-21-12`）のため置かない。
+//!
+//! 扱わないもの（兄弟の段で扱う）: 誤りの残りの種類（`TASK-722` 2/8）、失敗の扱い（`HOST-5`。3/8）、
+//! 代替アダプター（4/8）、回転（`HOST-6`。5/8）、ログ・記録の走査（6/8）、契約テスト（`HOST-24`・`HOST-25`。7/8）、文書（8/8）。
+//!
+//! 使い方の例（同期の模擬実装。ランタイムなしで poll する）:
+//!
+//! ```
+//! use std::future::Future;
+//! use std::task::{Context, Poll, Waker};
+//! use fandhe_auth_core::external_login::ConnectionId;
+//! use fandhe_auth_core::secret_provider::{ConnectionSecrets, SecretError, SecretProvider};
+//! use fandhe_auth_secret::SecretString;
+//!
+//! struct One;
+//! impl SecretProvider for One {
+//!     fn connection_secrets(
+//!         &self,
+//!         conn: &ConnectionId,
+//!     ) -> impl Future<Output = Result<ConnectionSecrets, SecretError>> + Send {
+//!         let r = if conn.as_str() == "c1" {
+//!             Ok(ConnectionSecrets::new(conn.clone(), SecretString::new(format!("v{}", 6 * 7))))
+//!         } else {
+//!             Err(SecretError::Missing)
+//!         };
+//!         std::future::ready(r)
+//!     }
+//! }
+//!
+//! let p = One;
+//! let c = ConnectionId::new("c1").unwrap();
+//! let mut fut = std::pin::pin!(p.connection_secrets(&c));
+//! let mut cx = Context::from_waker(Waker::noop());
+//! let Poll::Ready(Ok(s)) = fut.as_mut().poll(&mut cx) else { panic!() };
+//! assert_eq!(s.connection_id().as_str(), "c1");
+//! ```
+//!
+//! 構造体リテラルでは作れない（欄は非公開）。陽性対照は `new`:
+//!
+//! ```
+//! use fandhe_auth_core::external_login::ConnectionId;
+//! use fandhe_auth_core::secret_provider::ConnectionSecrets;
+//! use fandhe_auth_secret::SecretString;
+//! let _ = ConnectionSecrets::new(ConnectionId::new("c").unwrap(), SecretString::new(format!("v{}", 6 * 7)));
+//! ```
+//!
+//! ```compile_fail
+//! use fandhe_auth_core::external_login::ConnectionId;
+//! use fandhe_auth_core::secret_provider::ConnectionSecrets;
+//! use fandhe_auth_secret::SecretString;
+//! let _ = ConnectionSecrets {
+//!     connection_id: ConnectionId::new("c").unwrap(),
+//!     client_secret: SecretString::new(format!("v{}", 6 * 7)),
+//! };
+//! ```
+//!
+//! `Default` を持たない:
+//!
+//! ```compile_fail
+//! use fandhe_auth_core::secret_provider::ConnectionSecrets;
+//! let _ = ConnectionSecrets::default();
+//! ```
+//!
+//! `Display` を持たない（`SECR-12`）:
+//!
+//! ```compile_fail
+//! use fandhe_auth_core::secret_provider::ConnectionSecrets;
+//! fn show(s: &ConnectionSecrets) -> String { format!("{}", s) }
+//! ```
+//!
+//! 外の crate から `SecretError` を網羅 match できない（`non_exhaustive`）。陽性対照は `_` つきの match:
+//!
+//! ```
+//! use fandhe_auth_core::secret_provider::SecretError;
+//! fn f(e: SecretError) -> u8 { match e { SecretError::Missing => 1, _ => 0 } }
+//! assert_eq!(f(SecretError::Missing), 1);
+//! ```
+//!
+//! ```compile_fail
+//! use fandhe_auth_core::secret_provider::SecretError;
+//! fn f(e: SecretError) -> u8 { match e { SecretError::Missing => 1 } }
+//! ```
+
+use std::fmt;
+use std::future::Future;
+
+use fandhe_auth_secret::SecretString;
+
+use crate::external_login::ConnectionId;
+
+/// 接続ごとの秘密を返すポート（`HOST-3`）。実装は組込み先。
+///
+/// 呼ぶ側が渡すのは接続 ID だけで、保管全体・DB 全体への参照は取らず返さない。
+/// Plugin に `SecretProvider` そのものを渡さない（`PLG-20`・`HOST-21` の追記）。
+///
+/// 実装側の義務:
+/// - 当該の接続の秘密だけを返す。
+/// - 存在しない・無効化された接続 ID には `Err` を返し、空の秘密で `Ok` を返さない。
+/// - panic で失敗を表さない。
+///
+/// 既定の実装つきのメソッドは置かない（`HOST-23` の追記に沿い、安全側の既定も置かない。この repo の選択）。
+pub trait SecretProvider: Send + Sync {
+    /// 接続 ID の秘密を引く。戻りの future は `Send`（`HOST-25` の前提）。
+    fn connection_secrets(
+        &self,
+        conn: &ConnectionId,
+    ) -> impl Future<Output = Result<ConnectionSecrets, SecretError>> + Send;
+}
+
+/// 1 つの接続の秘密の入れ物。中身は外部 IdP の client secret だけ。
+///
+/// 秘密なしでは作れない（`Option`・`Default` を置かない）。取り出しは
+/// [`SecretString::expose`] の 1 経路に残す（`SECR-16`）。
+/// `Debug` は固定文字列で、接続 ID も出さない（`SECR-11`）。`Display`・`Serialize`・`Clone`・`PartialEq` は実装しない。
+/// 秘密値を持つ型の一覧の対象（`SECR-10`・`SECR-29`）。
+#[non_exhaustive]
+pub struct ConnectionSecrets {
+    connection_id: ConnectionId,
+    client_secret: SecretString,
+}
+
+impl ConnectionSecrets {
+    /// 接続 ID と client secret から作る。
+    pub fn new(connection_id: ConnectionId, client_secret: SecretString) -> Self {
+        Self {
+            connection_id,
+            client_secret,
+        }
+    }
+
+    /// この入れ物がどの接続のものか。要求した接続との照合に使う（`HOST-25`）。
+    pub fn connection_id(&self) -> &ConnectionId {
+        &self.connection_id
+    }
+
+    /// client secret への参照。値の取り出しは [`SecretString::expose`] だけ。
+    pub fn client_secret(&self) -> &SecretString {
+        &self.client_secret
+    }
+}
+
+impl fmt::Debug for ConnectionSecrets {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ConnectionSecrets(<redacted>)")
+    }
+}
+
+/// 秘密の提供の誤り。種別だけを持ち、文字列・接続 ID・原因・値を持たない（`HOST-5` の追記・`SECR-23`）。
+///
+/// 種別は最小の 1 つで、残りは `TASK-722` 2/8 で足す。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SecretError {
+    /// 欠落。〔提案〕存在しない・無効化された接続 ID をこの種別に写すか別の種別にするかは 2/8 で決め、人が確かめる。
+    Missing,
+}
+
+impl fmt::Display for SecretError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing => f.write_str("connection secret missing"),
+        }
+    }
+}
+
+impl std::error::Error for SecretError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::task::{Context, Poll, Waker};
+
+    // SECR-10・SECR-29・SECR-30: 試験用の入れ物も秘密値を SecretString で持つ。
+    #[derive(Debug)]
+    struct Two {
+        a: SecretString,
+        b: SecretString,
+    }
+
+    impl SecretProvider for Two {
+        fn connection_secrets(
+            &self,
+            conn: &ConnectionId,
+        ) -> impl Future<Output = Result<ConnectionSecrets, SecretError>> + Send {
+            let r = match conn.as_str() {
+                "a" => Ok(ConnectionSecrets::new(conn.clone(), self.a.clone())),
+                "b" => Ok(ConnectionSecrets::new(conn.clone(), self.b.clone())),
+                _ => Err(SecretError::Missing),
+            };
+            std::future::ready(r)
+        }
+    }
+
+    fn provider() -> Two {
+        // 値は実行時に作る（固定の秘密らしい文字列をソースに置かない）。
+        Two {
+            a: SecretString::new(format!("val-{}", 6 * 7)),
+            b: SecretString::new(format!("val-{}", 7 * 8)),
+        }
+    }
+
+    fn poll_now<F: Future>(f: F) -> F::Output {
+        let mut f = std::pin::pin!(f);
+        let mut cx = Context::from_waker(Waker::noop());
+        match f.as_mut().poll(&mut cx) {
+            Poll::Ready(v) => v,
+            Poll::Pending => panic!("not ready"),
+        }
+    }
+
+    #[test]
+    fn host3_returns_only_requested_connection() {
+        let p = provider();
+        let a = ConnectionId::new("a").unwrap();
+        let s = poll_now(p.connection_secrets(&a)).unwrap();
+        assert_eq!(s.connection_id(), &a);
+        // 失敗時に値を panic 出力へ出さない（SECR-23・SECR-26・SECR-27）。
+        assert!(
+            s.client_secret().expose() == p.a.expose(),
+            "returned secret differs from the requested connection's"
+        );
+        assert!(
+            s.client_secret().expose() != p.b.expose(),
+            "returned secret equals another connection's"
+        );
+    }
+
+    #[test]
+    fn host3_unknown_connection_is_err() {
+        let p = provider();
+        let x = ConnectionId::new("zzz").unwrap();
+        assert!(matches!(
+            poll_now(p.connection_secrets(&x)),
+            Err(SecretError::Missing)
+        ));
+    }
+
+    #[test]
+    fn host4_debug_is_fixed() {
+        let p = provider();
+        let a = ConnectionId::new("a").unwrap();
+        let s = poll_now(p.connection_secrets(&a)).unwrap();
+        for out in [format!("{s:?}"), format!("{s:#?}")] {
+            assert_eq!(out, "ConnectionSecrets(<redacted>)");
+            assert!(!out.contains(p.a.expose()));
+        }
+        // 派生 Debug の入れ物（Two）でも値が出ない（SECR-13・SECR-30）。
+        let t = format!("{p:?} {p:#?}");
+        assert!(!t.contains(p.a.expose()) && !t.contains(p.b.expose()));
+        #[derive(Debug)]
+        struct Holder {
+            _s: ConnectionSecrets,
+        }
+        let h = format!("{:?}", Holder { _s: s });
+        assert!(!h.contains(p.a.expose()));
+    }
+
+    #[test]
+    fn host5_secret_error_kind_only() {
+        fn assert_error<T: std::error::Error + Send + Sync + 'static>() {}
+        assert_error::<SecretError>();
+        assert_eq!(
+            SecretError::Missing.to_string(),
+            "connection secret missing"
+        );
+        assert_eq!(format!("{:?}", SecretError::Missing), "Missing");
+    }
+
+    #[test]
+    fn host25_future_is_send() {
+        fn assert_send<T: Send>(_: &T) {}
+        fn assert_send_sync<T: Send + Sync>() {}
+        let p = provider();
+        let a = ConnectionId::new("a").unwrap();
+        assert_send(&p.connection_secrets(&a));
+        assert_send_sync::<ConnectionSecrets>();
+    }
+}
