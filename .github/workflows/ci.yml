@@ -341,8 +341,8 @@ jobs:
   # head とマージ結果が同じ commit（push を含む）なら 1 回だけ走査する（#6298。利用者の決定 2026-12-02）。
   # 公開ログへ出るのは規則 ID・件数の集計行と固定の診断文だけで、パス・値は出さない（--summary の契約。SECR-23）。
   # 既知の限界: pull_request の workflow 定義（本ファイル）自体は PR が書き換えられる（#5985 で追跡。人の担当）。
-  # これを補う trust-root-secret-scan.yml（組織の ruleset が固定した SHA で要求する）は、利用者の決定（2026-12-02）で
-  # 廃止する予定で、マージ結果の走査はその前にこのジョブへ移した。廃止の後は、この限界を補うものは無い（#5985）。
+  # マージ結果の走査を足しても、この限界は変わらない（PR はこのジョブの走査も書き換えられる）。
+  # 補いは trust-root-secret-scan.yml（.claude/rules/github-actions.md の「秘密情報の検査ジョブ」の節の既知の限界）。
   # 他のジョブと同じく if: で skip させない。
   secret-scan:
     name: "secret scan (tracked files)"
