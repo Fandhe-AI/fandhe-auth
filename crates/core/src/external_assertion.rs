@@ -102,10 +102,9 @@
 
 use core::fmt;
 
-// TODO(#5386): external_login::ConnectionId ができたら、この暫定の型を捨てて 1 つの型に統一する（PLG-1）。
-/// 接続 ID（暫定）。空文字だけを拒否する。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConnectionId(String);
+/// 接続 ID。`external_login` の型を再公開し、1 つの型に統一する（`PLG-1`）。
+/// 開始時に固定した接続 ID と検証結果の接続 ID を、型変換なしで比べられる。
+pub use crate::external_login::ConnectionId;
 
 /// issuer または名前空間（仮称）。空文字だけを拒否し、正規化しない。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -159,7 +158,6 @@ macro_rules! non_empty_newtype {
     };
 }
 
-non_empty_newtype!(ConnectionId);
 non_empty_newtype!(AssertionIssuer);
 non_empty_newtype!(ExternalSubject);
 
@@ -309,7 +307,7 @@ mod tests {
 
     #[test]
     fn plg_11_newtypes_reject_empty() {
-        assert_eq!(ConnectionId::new(""), Err(EmptyValueError));
+        assert!(ConnectionId::new("").is_err());
         assert_eq!(AssertionIssuer::new(""), Err(EmptyValueError));
         assert_eq!(ExternalSubject::new(""), Err(EmptyValueError));
     }
