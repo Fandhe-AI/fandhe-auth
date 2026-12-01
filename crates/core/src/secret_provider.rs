@@ -112,7 +112,7 @@ use crate::external_login::ConnectionId;
 /// - 存在しない・無効化された接続 ID には `Err` を返し、空の秘密で `Ok` を返さない。
 /// - panic で失敗を表さない。
 ///
-/// 既定の実装つきのメソッドは置かない（`HOST-23` の追記）。
+/// 既定の実装つきのメソッドは置かない（`HOST-23` の追記に沿い、安全側の既定も置かない。この repo の選択）。
 pub trait SecretProvider: Send + Sync {
     /// 接続 ID の秘密を引く。戻りの future は `Send`（`HOST-25` の前提）。
     fn connection_secrets(
