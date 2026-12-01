@@ -54,7 +54,8 @@ fn registration_order_is_kept_proposal_not_in_spec() {
 }
 
 #[test]
-fn plg23_unregistered_id_is_not_found() {
+// 登録簿の引き当てだけを確かめる。PLG-23 の「開始が誤りになる」の試験は #6273 で書く。
+fn unregistered_id_is_not_found_in_registry() {
     let mut r = PluginRegistry::new();
     r.register(desc("a")).unwrap();
     assert!(r.descriptor(&pid("x")).is_none());
