@@ -1,0 +1,281 @@
+//! 組込み先の認可のポート `HostAuthorizer` の契約と誤りの型（TASK-725 1/6。HOST-14）。
+//!
+//! 呼ぶ側は本体、実装する側は組込み先（Hub）。本体は管理操作の実行の前にこの口で認可を問い、
+//! `Ok(Decision::Allow)` のときだけ次の判定（再認証の窓・確認の明示・人の承認者）に進める。
+//! `Decision::Deny` と `Err(AuthorizeError)` は拒否として扱う（HOST-14・HOST-15）。
+//!
+//! 名前・置き場・`AdminAction` と `AuthorizeError` の集合は〔提案〕で、人の確認待ち（ACPT-7）。
+//! 口の形は `D-2026-11-21-8`（HOST-21 の追記）に従い、特定のランタイムに依存しない（DPOL-1）。
+//! `actor`・`resource` は不透明な識別子で、Hub の組織・所属の型を含まない（LIB-3）。
+//!
+//! 本段で扱わないもの: 誤りを拒否へ畳む処理と外向きの応答の同形化（HOST-15。#5286）、
+//! 人の承認を `Allow` だけで通さない規則（HOST-16・HAPR-1。#5287）、代替アダプター（#5288）、
+//! 契約テスト（#5289）、`HostDeps` と `dyn` の取り方（TASK-714）。
+//!
+//! # 型で閉じる道
+//!
+//! `Decision` に `Default`・`From<bool>` は無い。
+//!
+//! ```compile_fail
+//! use fandhe_auth_core::host_authorizer::Decision;
+//! let _ = Decision::default();
+//! ```
+//!
+//! ```compile_fail
+//! use fandhe_auth_core::host_authorizer::Decision;
+//! let _ = Decision::from(true);
+//! ```
+//!
+//! 陽性対照:
+//!
+//! ```
+//! use fandhe_auth_core::host_authorizer::Decision;
+//! let d = Decision::Deny;
+//! assert_eq!(d, Decision::Deny);
+//! ```
+//!
+//! `AuthorizeError` は `#[non_exhaustive]` で、外の crate の網羅 `match` は通らない。
+//!
+//! ```compile_fail
+//! use fandhe_auth_core::host_authorizer::AuthorizeError;
+//! fn f(e: AuthorizeError) -> u8 {
+//!     match e {
+//!         AuthorizeError::Unavailable => 0,
+//!         AuthorizeError::Timeout => 1,
+//!         AuthorizeError::Failed => 2,
+//!     }
+//! }
+//! ```
+//!
+//! ```
+//! use fandhe_auth_core::host_authorizer::AuthorizeError;
+//! fn f(e: AuthorizeError) -> u8 {
+//!     match e {
+//!         AuthorizeError::Unavailable => 0,
+//!         _ => 1,
+//!     }
+//! }
+//! assert_eq!(f(AuthorizeError::Timeout), 1);
+//! ```
+//!
+//! 不透明な識別子を経ずに `authorize` を呼べない。
+//!
+//! ```compile_fail
+//! use fandhe_auth_core::host_authorizer::{AdminAction, HostAuthorizer};
+//! async fn f(h: &impl HostAuthorizer) {
+//!     let _ = h.authorize("a", AdminAction::Invite, "r").await;
+//! }
+//! ```
+//!
+//! ```
+//! use fandhe_auth_core::host_authorizer::{ActorId, AdminAction, HostAuthorizer, ResourceId};
+//! async fn f(h: &impl HostAuthorizer) {
+//!     let a = ActorId::new("a").unwrap();
+//!     let r = ResourceId::new("r").unwrap();
+//!     let _ = h.authorize(&a, AdminAction::Invite, &r).await;
+//! }
+//! ```
+
+use core::fmt;
+use core::future::Future;
+
+use crate::external_login::IdentifierError;
+
+/// 操作する本人の不透明な識別子。空文字だけを拒否し、正規化しない（LIB-3）。
+///
+/// Hub の組織・所属・権限の型を持たない。本人の内部 ID は監査に載せてよい項目のため
+/// `Debug` は値を出す（HOST-13）。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ActorId(String);
+
+impl ActorId {
+    /// 空文字なら誤り。
+    pub fn new(value: impl Into<String>) -> Result<Self, IdentifierError> {
+        let value = value.into();
+        if value.is_empty() {
+            return Err(IdentifierError);
+        }
+        Ok(Self(value))
+    }
+
+    /// 文字列として返す。
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// 操作の対象の不透明な識別子。作り方は [`ActorId`] と同じ（LIB-3）。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ResourceId(String);
+
+impl ResourceId {
+    /// 空文字なら誤り。
+    pub fn new(value: impl Into<String>) -> Result<Self, IdentifierError> {
+        let value = value.into();
+        if value.is_empty() {
+            return Err(IdentifierError);
+        }
+        Ok(Self(value))
+    }
+
+    /// 文字列として返す。
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// 認可を問う管理操作。HOST-14 の操作の欄が名指す 4 つに限る（集合は〔提案〕）。
+///
+/// 値の文字列表現（監査のラベル等）は未定のため持たない。
+// TODO(#5287): HOST-16 が挙げる人の承認を要する操作（復旧の承認など）は別段で足す。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum AdminAction {
+    /// 招待。
+    Invite,
+    /// 再招待。
+    Reinvite,
+    /// 停止。
+    Suspend,
+    /// API Key の発行。
+    IssueApiKey,
+}
+
+/// 認可の判定。2 値に閉じる。
+///
+/// `Default`・`From<bool>`・`FromStr` を実装せず、許可に倒れる暗黙の道を作らない（HOST-14）。
+/// `#[non_exhaustive]` を付けないのは 2 値に閉じるためで、3 つ目を足す変更は major にする（HOST-23）。
+/// `Allow` は人の承認の型へ変換できない。`From`・`Into` を持たない（HOST-16・HAPR-1。規則は #5287）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum Decision {
+    /// 許可。次の判定へ進めてよいだけで、人の承認を代えない。
+    Allow,
+    /// 拒否。
+    Deny,
+}
+
+/// 認可の呼び出しの失敗の種別。欄・`source`・文字列を持たない（SECR-23）。
+///
+/// 外向きの応答に出さず、認可の拒否と区別しない同じ形にする。本体はどの種別も拒否として扱う
+/// （HOST-15。畳み込みの実装は #5286）。集合は〔提案〕。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AuthorizeError {
+    /// 接続できない・応答が無い。
+    Unavailable,
+    /// 組込み先が持つ期限の内に終わらなかった（D-2026-11-21-8・Q-2026-11-01-16 の (a)）。
+    Timeout,
+    /// 組込み先が判定の誤りを返した。
+    Failed,
+}
+
+impl fmt::Display for AuthorizeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Unavailable => "host authorizer unavailable",
+            Self::Timeout => "host authorizer timed out",
+            Self::Failed => "host authorizer failed",
+        })
+    }
+}
+
+impl std::error::Error for AuthorizeError {}
+
+/// 組込み先（Hub）が実装する認可の口。本体が管理操作の実行の前に呼ぶ（HOST-14。名前は仮称）。
+///
+/// 必須メソッドだけを置き、既定の実装つきのメソッドは置かない（HOST-23）。
+///
+/// 実装側の義務:
+/// - 判定できないときは `Ok(Decision::Allow)` を返さず `Err` を返す。
+/// - 期限を自分で持ち、超えたら [`AuthorizeError::Timeout`] を返す。
+/// - `Send + Sync` を満たす（HOST-25）。
+///
+/// 本体側の扱い: `Ok(Allow)` だけが次の判定に進める。`Deny` と `Err` は拒否（HOST-14・HOST-15）。
+pub trait HostAuthorizer: Send + Sync {
+    /// `actor` が `resource` に対し `action` をしてよいかを問う。
+    ///
+    /// # Errors
+    ///
+    /// 判定できなかったときの種別を返す。呼び出し側は許可として扱わない（HOST-15）。
+    fn authorize(
+        &self,
+        actor: &ActorId,
+        action: AdminAction,
+        resource: &ResourceId,
+    ) -> impl Future<Output = Result<Decision, AuthorizeError>> + Send;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::pin::pin;
+    use core::task::{Context, Poll, Waker};
+
+    struct Fixed(Result<Decision, AuthorizeError>);
+
+    impl HostAuthorizer for Fixed {
+        fn authorize(
+            &self,
+            _: &ActorId,
+            _: AdminAction,
+            _: &ResourceId,
+        ) -> impl Future<Output = Result<Decision, AuthorizeError>> + Send {
+            let r = self.0;
+            async move { r }
+        }
+    }
+
+    fn run<T>(f: impl Future<Output = T>) -> T {
+        let mut f = pin!(f);
+        let mut cx = Context::from_waker(Waker::noop());
+        match f.as_mut().poll(&mut cx) {
+            Poll::Ready(v) => v,
+            Poll::Pending => panic!("not ready"),
+        }
+    }
+
+    fn assert_send<T: Send>(_: &T) {}
+    fn assert_err<T: std::error::Error + Send + Sync + 'static>() {}
+    fn assert_ss<T: Send + Sync>() {}
+
+    #[test]
+    fn empty_identifiers_rejected() {
+        assert!(ActorId::new("").is_err());
+        assert!(ResourceId::new("").is_err());
+        assert_eq!(ActorId::new("a").unwrap().as_str(), "a");
+        assert_eq!(ResourceId::new("r").unwrap().as_str(), "r");
+    }
+
+    #[test]
+    fn error_display_distinct_and_static_bounds() {
+        let all = [
+            AuthorizeError::Unavailable,
+            AuthorizeError::Timeout,
+            AuthorizeError::Failed,
+        ];
+        let texts: Vec<String> = all.iter().map(|e| e.to_string()).collect();
+        for t in &texts {
+            assert!(!t.is_empty());
+            assert_eq!(texts.iter().filter(|x| *x == t).count(), 1);
+        }
+        assert_err::<AuthorizeError>();
+        assert_ss::<Fixed>();
+    }
+
+    #[test]
+    fn result_passes_through() {
+        let a = ActorId::new("a").unwrap();
+        let r = ResourceId::new("r").unwrap();
+        for want in [
+            Ok(Decision::Allow),
+            Ok(Decision::Deny),
+            Err(AuthorizeError::Timeout),
+        ] {
+            let h = Fixed(want);
+            let fut = h.authorize(&a, AdminAction::Suspend, &r);
+            assert_send(&fut);
+            assert_eq!(run(fut), want);
+        }
+    }
+}
