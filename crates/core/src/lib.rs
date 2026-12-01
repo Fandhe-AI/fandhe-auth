@@ -33,7 +33,6 @@
 #![forbid(unsafe_code)]
 
 pub mod approval_summary;
-pub mod db_contract;
 pub mod auth_config;
 pub mod auth_event_sink;
 #[cfg_attr(
@@ -44,6 +43,7 @@ pub mod auth_event_sink;
     )
 )]
 mod client_registry;
+pub mod db_contract;
 #[cfg_attr(
     not(test),
     expect(
