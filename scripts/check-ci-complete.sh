@@ -104,7 +104,8 @@
 # 残る限界（check の `outputs.macos`）: `outputs:` のブロックと `id: changes` のステップは正規形と照合する（下の (c)）が、
 # `scripts/ci-changes.sh` そのものは PR の版が走る（PR で中身を書き換えると出力を変えられる）。
 # check のジョブの他のキー・他のステップ（checkout 等）の中身は照合しない（continue-on-error・shell・defaults・working-directory・if の有無、env のキー名、uses の許可リスト、with の（action 名:入力キー）、step のキー名の許可リスト、タブは上の (d) で見る）。
-# ブロックスカラーの中で、見出しのキーの列以下の `#` 行の後に、その列より深い行が続く形は 2（ブロックは `#` 行で閉じるが、YAML では構文エラーの読み。canon_p の shallow-comment と同じ向きで、値の検査から外れる行を作らない）。
+# ブロックスカラーの中で、見出しのキーの列以下の `#` 行の後に、その列より深い行が続く形は 2（ブロックは `#` 行で閉じるが、YAML では構文エラーの読み。canon_p の shallow-comment と向きは同じだが、境の列は違う（canon_p は見出しの行の字下げ、こちらはキーの列）。値の検査から外れる行を作らない）。
+# 残る限界: キーの列より深く、本文の字下げより浅い `#` 行（例: キー 8 桁目・本文 10 桁目・`#` 9 桁目）はブロックの中の行と読むため、その後の深い行は値の検査から外れる。PyYAML ではこの形も構文エラーだったが、GitHub のパーサーでは確かめていない。
 # 署名に入らないもの: 空行・ブロックスカラーの本文の各行の字下げ・行末の空白・コメントだけの行（正規化で落とすか、読み飛ばす）。署名に使う with の入力キーの列（gflush の wk2）は、with_ok と一緒に直す。
 # 見ない中身: `run` の中身は、allow_if の 2 step（署名で完全一致）を除いて見ない（#5985 のレビューが見る）。`id` の中身は、check の `changes` の canon で固定している。allow_if の式が参照する `id`（`cache`）は固定していない（影響は push 時の cache の保存の可否だけ）。
 # `with` の値と、checkout の `persist-credentials: false`（規約が求める値）も照合しない（キー名と組だけを見る。値の書き換えは run の中身と同じ類）。
@@ -125,7 +126,7 @@
 # 呼び出し側に name: がある形は未確認。
 # strategy を 2 にする理由: name: PR title に matrix の値 Conventional Commits が付くと、check 名が守る名前と完全に一致しうるため（matrix で組み立てる名前は追えない）。
 # workflow を足すときに 2 で止まりうる正当な形（誤検出の側）: strategy・先頭の ---・jobs の後の最上位のキー・CRLF・BOM・name の値の式・アンカー・フロー形式・name: ~ / null・
-# 閉じていても中に引用符を含むフロー値（branches: ["main"]）・値のアンカー・タグ（env: &e）・引用符や括弧で始まる継続行。
+# 閉じていても中に引用符を含むフロー値（branches: ["main"]）・値のアンカー・タグ（env: &e）・引用符や括弧で始まる継続行のうち、閉じない形（素の値の続きとして YAML では正しいが、引用符・括弧の始まりと読んで 2 にする）と閉じた後に文字が続く形（閉じた継続行は、値を照合しない位置〔例: 別のファイル、ci.yml のジョブ単位の needs・if・timeout-minutes、最上位の run-name・on・concurrency の下〕の後では 0 になる。値を見ないので通るという意味で、安全の意味ではない。steps の中の値の後と runs-on・permissions・ジョブの name の後は 2）。
 # GitHub が .github/workflows の直下の大文字の拡張子・ドットで始まる名前・.yaml のファイルを読むかは確かめていない（読むものとして安全側に倒して照合する）。
 # name の中の Unicode の見た目が同じ文字（全角・ゼロ幅等）と、空白の連なり以外の空白の違いは畳まない（GitHub の数え方が未確認のため、見逃す）。matrix 以外で check 名に値が付く形（reusable の呼ばれ側）も追わない。
 # 別のファイルの読みは行の走査（other_awk）で、ci.yml の awk より小さい。値の検査（閉じない引用符・フロー形式・閉じた後の余計な文字）は ci.yml の awk と同じ共有部（yaml_fn）を全行に掛ける
@@ -1025,7 +1026,7 @@ wfdir="$(dirname "${wf}")"
 wfbase="${wf##*/}"
 self_seen=0
 for f in "${wfdir}"/* "${wfdir}"/.[!.]* "${wfdir}"/..?*; do
-  # 一致する名前が無いときの glob は、パターンの文字列がそのまま残る（bash 3.2 に nullglob は無い）。
+  # 一致する名前が無いときの glob は、パターンの文字列がそのまま残る（nullglob は冒頭で外している。外した状態で、一致しない glob はパターンがそのまま残る前提）。
   if [ ! -e "${f}" ] && [ ! -L "${f}" ]; then continue; fi
   b="${f##*/}"
   if [ "${b}" = "${wfbase}" ]; then self_seen=$((self_seen + 1)); fi
