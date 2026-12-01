@@ -337,8 +337,12 @@ jobs:
   # 渡す。PR 側の検出器は呼ばない（検出器の書き換えで検査を迂回させない）。push（main）では github.sha を両方に取得する。
   # trusted/・target/ とも actions/checkout は使わない（コミット件名・ファイルのパスが公開ログへ出る。SECR-23）。
   # 取得したコミットの sha だけを固定の書式でログに出す。
+  # pull_request では、PR の head に加えてマージ結果（github.sha。refs/pull/N/merge の commit）も走査する。
+  # head とマージ結果が同じ commit（push を含む）なら 1 回だけ走査する（#6298。利用者の決定 2026-12-02）。
   # 公開ログへ出るのは規則 ID・件数の集計行と固定の診断文だけで、パス・値は出さない（--summary の契約。SECR-23）。
   # 既知の限界: pull_request の workflow 定義（本ファイル）自体は PR が書き換えられる（#5985 で追跡。人の担当）。
+  # これを補う trust-root-secret-scan.yml（組織の ruleset が固定した SHA で要求する）は、利用者の決定（2026-12-02）で
+  # 廃止する予定で、マージ結果の走査はその前にこのジョブへ移した。廃止の後は、この限界を補うものは無い（#5985）。
   # 他のジョブと同じく if: で skip させない。
   secret-scan:
     name: "secret scan (tracked files)"
@@ -377,7 +381,11 @@ jobs:
       # この処理は scripts/ に置かない（PR の CI では trusted/ が main の先端の版で、新しいスクリプトが無いため）。
       # 値は env 経由で渡し、sha は 40 桁の小文字 16 進数だけを通す。トークンは渡さない（public の repo）。
       # git の出力はすべて捨て、失敗は固定の文言で exit 2（検査不能）にする。
-      - name: Fetch scan target objects (PR head / pushed commit; no working tree)
+      # 走査対象は 2 つ: PR の head（target/）と、マージ結果（target-merge/。pull_request では github.sha が
+      # refs/pull/N/merge の commit）。2 つが同じ commit なら（push はいつも同じ）target-merge/ は作らず 1 回だけ走査する。
+      # マージ結果の sha は runner の既定の環境変数 GITHUB_SHA（= github.sha）から読む（step の env の名前を増やさない。
+      # scripts/check-ci-complete.sh の env_ok）。
+      - name: Fetch scan target objects (PR head and merge result / pushed commit; no working tree)
         env:
           WORKSPACE: ${{ github.workspace }}
           SERVER_URL: ${{ github.server_url }}
@@ -388,16 +396,45 @@ jobs:
           set -uo pipefail
           fail() { echo "secret-scan: failed to prepare the scan target" >&2; exit 2; }
           [[ "${HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]] || fail
-          target="${WORKSPACE}/target"
-          git -c core.hooksPath=/dev/null init -q "${target}" > /dev/null 2>&1 || fail
-          git -c core.hooksPath=/dev/null -C "${target}" fetch --quiet --no-tags --depth=1 \
-            "${SERVER_URL}/${REPOSITORY}.git" "${HEAD_SHA}" > /dev/null 2>&1 || fail
-          git -c core.hooksPath=/dev/null -C "${target}" update-ref HEAD "${HEAD_SHA}" > /dev/null 2>&1 || fail
+          [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || fail
+          prepare() {
+            local dir="$1" sha="$2"
+            git -c core.hooksPath=/dev/null init -q "${dir}" > /dev/null 2>&1 || fail
+            git -c core.hooksPath=/dev/null -C "${dir}" fetch --quiet --no-tags --depth=1 \
+              "${SERVER_URL}/${REPOSITORY}.git" "${sha}" > /dev/null 2>&1 || fail
+            git -c core.hooksPath=/dev/null -C "${dir}" update-ref HEAD "${sha}" > /dev/null 2>&1 || fail
+          }
+          prepare "${WORKSPACE}/target" "${HEAD_SHA}"
+          echo "scan target (head): ${HEAD_SHA}"
+          if [[ "${GITHUB_SHA}" != "${HEAD_SHA}" ]]; then
+            prepare "${WORKSPACE}/target-merge" "${GITHUB_SHA}"
+            echo "scan target (merge result): ${GITHUB_SHA}"
+          else
+            echo "scan target (merge result): same as head"
+          fi
 
       - name: Scan tracked files with the trusted detector
         env:
           WORKSPACE: ${{ github.workspace }}
         run: bash "${WORKSPACE}/trusted/scripts/secret-scan-ci.sh" "${WORKSPACE}/target"
+
+      # マージ結果の走査。step の if: は使わない（scripts/check-ci-complete.sh の allow_if）。そのため head の走査が
+      # 失敗すると、この step は走らない（ジョブは head の失敗で失敗する）。head と同じ commit なら走査を省く。
+      # 違うのに target-merge/ が無いときは、secret-scan-ci.sh が起動の前に検査不能（exit 2）で止まる（fail-closed）。
+      - name: Scan the merge result with the trusted detector (skipped when it is the head commit)
+        env:
+          WORKSPACE: ${{ github.workspace }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -u
+          fail() { echo "secret-scan: failed to prepare the scan target" >&2; exit 2; }
+          [[ "${HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || fail
+          [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || fail
+          if [[ "${GITHUB_SHA}" == "${HEAD_SHA}" ]]; then
+            echo "merge result is the same commit as the head; scanned in the previous step"
+          else
+            bash "${WORKSPACE}/trusted/scripts/secret-scan-ci.sh" "${WORKSPACE}/target-merge"
+          fi
 
   # DB を使う結合試験の枠（TASK-6 5/10。#52）。ローカルの `make it-db-ci` と同じ契約。
   # DB は試験プロセスの中で crates/it-harness の Database が起動・停止する（パスワードは試験プロセスの中で
