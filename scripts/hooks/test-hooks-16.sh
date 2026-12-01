@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # scripts/hooks/ のフックスクリプト自体の回帰テストの part 16（TASK-6 10/10・#57）。check-ci-complete.sh を使い捨ての workflow で実際に流す。
-# 入口は test-hooks.sh（`make test-hooks`・CI の test-hooks ジョブ）。bash・awk・sort・comm・uniq・grep・cut・head・tr・wc・od・dirname・basename が要る（script 本体が使う道具。試験の準備は sed・cp・ln・chmod・mkdir・printf 等も使う。bash 3.2 互換）。
+# 入口は test-hooks.sh（`make test-hooks`・CI の test-hooks ジョブ）。bash・awk・sort・comm・uniq・grep・cut・head・tr・wc・od・dirname・basename が要る（script 本体が使う道具。試験の準備は sed・cp・ln・chmod・mkdir・mkfifo・printf 等も使う。bash 3.2 互換）。
 # 陽性（合格）・陰性（漏れ・余り・許容の不一致＝1）・検査不能（2）の期待を固定する。期待は緩めない（AUDB-6）。
 #
 # 構造: check-ci-complete.sh は ci-complete のジョブ全体を正規形（canon）と照合し、一致しないものは 2 にする（許可リスト方式）。
@@ -24,7 +24,17 @@ cc_expect() {
   local label="$1" want="$2" target="$3" frag="${4:-}" rc=0 out path
   case "${target}" in
     /*) path="${target}" ;;
-    *) path="${cc_dir}/${target}.yml" ;;
+    *)
+      # check-ci-complete.sh は同じディレクトリの別の workflow ファイル（*.yml・*.yaml）も読む（#6241 の 4 番目）。fixture は ci-complete を持つため、
+      # 兄弟の fixture が同名ジョブに見えないよう、fixture ごとの専用のディレクトリ（pr-title.yml 付き）に置いて流す。fixture が無い名前（読めないファイルの試験）はそのまま渡す。
+      path="${cc_dir}/${target}.yml"
+      if [ -f "${path}" ]; then
+        mkdir -p "${cc_dir}/iso/${target}"
+        cp "${path}" "${cc_dir}/iso/${target}/${target}.yml"
+        cp "${cc_dir}/pr-title.yml" "${cc_dir}/iso/${target}/pr-title.yml"
+        path="${cc_dir}/iso/${target}/${target}.yml"
+      fi
+      ;;
   esac
   out="$("${HOOK_BASH}" "${cc}" "${path}" 2>&1 < /dev/null)" || rc=$?
   if [ "${rc}" -eq "${want}" ] && { [ -z "${frag}" ] || [[ "${out}" == *"${frag}"* ]]; }; then
@@ -150,6 +160,8 @@ cc_mut() {
 cc_expect "the repository ci.yml passes" 0 "${cc_real}" "all covered"
 cc_make ok "${cc_ids_ok}"
 cc_expect "a canonical ci-complete passes" 0 ok "all covered"
+# ok.yml を直接流す試験（引数の形・道具の欠落・偽の od 等）用の専用ディレクトリ（兄弟の fixture を読ませない。cc_expect が作る iso/ok と同じ）
+cc_ok="${cc_dir}/iso/ok/ok.yml"
 
 # 正規化: 行末の空白・空行・run の外のコメント行・needs の行の末尾のコメント・ジョブ ID の行末のコメントは結果を変えない。
 cc_make norm "${cc_ids_ok}" m_sub 's/^      - a$/      - a # first/'
@@ -550,13 +562,25 @@ cc_name nm3 2 "another job named 'ci-complete' is cannot-inspect" "    name: 'ci
 cc_name nm4 2 "a name with a trailing comment is cannot-inspect" '    name: ci-complete # x' "${cc_col}"
 cc_name nm5 2 "a quoted name with a trailing comment is cannot-inspect" '    name: "ci-complete" # x' "${cc_col}"
 cc_name nm6 2 "a name in another case is cannot-inspect" '    name: CI-Complete' "${cc_col}"
+# 引用符なしの ~ と null（大文字小文字を問わない）の name は、ci.yml の中のジョブでも解けない形として 2
+cc_name nl_c1 2 "an unquoted name: ~ in another job is cannot-inspect" '    name: ~' "unsupported job name"
+cc_name nl_c2 2 "an unquoted name: null in another job is cannot-inspect" '    name: null' "unsupported job name"
+cc_name nl_c3 2 "an unquoted name: NULL with a comment in another job is cannot-inspect" '    name: NULL # x' "unsupported job name"
+cc_name nl_c4 0 "a quoted name: \"~\" in another job is a string and passes" '    name: "~"' "all covered"
 cc_name nm7 2 "a quoted name key is cannot-inspect" '    "name": ci-complete' "${cc_col}"
 cc_name nm8 2 "an escape inside a double-quoted name is cannot-inspect" '    name: "ci\x2dcomplete"' "${cc_unsup}"
 cc_name nm9 2 "a block scalar name is cannot-inspect" '    name: |-' "${cc_unsup}"
 cc_name nm10 2 "an empty name is cannot-inspect" '    name:' "${cc_unsup}"
 cc_name nm11 2 "an anchored name is cannot-inspect" '    name: &n ci-complete' "unsupported anchor or tag"
 cc_name nm12 2 "a tagged name is cannot-inspect" '    name: !!str ci-complete' "unsupported anchor or tag"
-cc_name nm13 0 "a different quoted name passes" '    name: "PR title (Conventional Commits)"'
+cc_name nm13 0 "a different quoted name passes" '    name: "Commit title (Conventional Commits)"'
+# ci.yml の中の別のジョブが pr-title.yml のジョブと同じ check 名を出す形（#6241 の 4 番目。ci-complete と同名の形は上の nm1〜nm6 と idcase が見る）
+cc_pcol="has the same check name as the PR title check"
+cc_name nm26 2 "another job in ci.yml with the PR title check name is cannot-inspect" '    name: "PR title (Conventional Commits)"' "${cc_pcol}"
+cc_name nm27 2 "the PR title check name in another case is cannot-inspect" '    name: pr TITLE (conventional commits)' "${cc_pcol}"
+cc_name nm28 2 "the PR title check name with extra spaces is cannot-inspect" "    name: 'PR  title   (Conventional Commits)'" "${cc_pcol}"
+cc_name nm29 2 "the PR title check name with a trailing comment is cannot-inspect" '    name: PR title (Conventional Commits) # x' "${cc_pcol}"
+cc_name nm30 0 "a name that only starts with the PR title check name passes" '    name: PR title (Conventional Commits) extra'
 cc_name nm14 0 "a name that only starts with ci-complete passes" '    name: ci-complete-x'
 cc_name nm15 2 "an expression name is cannot-inspect" '    name: ${{ matrix.x }}' "${cc_unsup}"
 cc_name nm16 2 "a name built from a matrix value is cannot-inspect" '    name: build (${{ matrix.os }})' "${cc_unsup}"
@@ -1333,9 +1357,11 @@ cc_expect "a quoted needs entry names the cause" 2 quotedneeds "bad needs entry"
 cc_mut quotedcomment 2 "a quoted line with a trailing comment is not normalized" m_sub "s/^    if: always()\$/    if: always() # it's/"
 
 # ---- 相対パスの引数: `name=value` 形のファイル名を awk の代入と読まない ----
-cp "${cc_dir}/ok.yml" "${cc_dir}/fail=0"
+mkdir -p "${cc_dir}/iso/fail0"
+cp "${cc_dir}/ok.yml" "${cc_dir}/iso/fail0/fail=0"
+cp "${cc_dir}/pr-title.yml" "${cc_dir}/iso/fail0/pr-title.yml"
 rc=0
-out="$(cd "${cc_dir}" && "${HOOK_BASH}" "${cc}" fail=0 2>&1 < /dev/null)" || rc=$?
+out="$(cd "${cc_dir}/iso/fail0" && "${HOOK_BASH}" "${cc}" fail=0 2>&1 < /dev/null)" || rc=$?
 if [ "${rc}" -eq 0 ] && [[ "${out}" == *"all covered"* ]]; then
   pass "ci-needs: a relative file named fail=0 is read as a file"
 else
@@ -1356,7 +1382,7 @@ cc_notool() {
   for tool in ${cc_tools}; do
     if [ "${tool}" != "${missing}" ] && [ -e "${tools_dir}/${tool}" ]; then ln -sf "$(readlink "${tools_dir}/${tool}")" "${dir}/${tool}"; fi
   done
-  out="$(PATH="${dir}" "${HOOK_BASH}" "${cc}" "${cc_dir}/ok.yml" 2>&1 < /dev/null)" || rc=$?
+  out="$(PATH="${dir}" "${HOOK_BASH}" "${cc}" "${cc_ok}" 2>&1 < /dev/null)" || rc=$?
   echo "${rc}:${out}"
 }
 res="$(cc_notool "")"
@@ -1365,8 +1391,8 @@ if [ "${res%%:*}" = "0" ]; then
 else
   fail "ci-needs: with a minimal PATH of the needed tools the check passes (baseline)" "${res}"
 fi
-# dirname は lib.sh を読む前の DIR の計算で使うため（require_cmd の前）、無いときは 2 にならず（終了コード 1・command not found）、ここの対象に入れない
-for missing in awk sort comm uniq grep cut head tr wc od basename; do
+# dirname は lib.sh を読む前の DIR の計算で使うため、script が require_cmd の前に自分で確かめて 2 にする（以前は終了コード 1・command not found だった）
+for missing in dirname awk sort comm uniq grep cut head tr wc od basename; do
   res="$(cc_notool "${missing}")"
   if [ "${res%%:*}" = "2" ] && [[ "${res}" == *"required command not found"* ]]; then
     pass "ci-needs: a missing ${missing} is cannot-inspect (2), not a violation"
@@ -1556,7 +1582,7 @@ cc_fakeod() {
   mkdir -p "${d}/bin"
   printf '#!/bin/sh\n%s\n' "${body}" > "${d}/bin/od"
   chmod +x "${d}/bin/od"
-  out="$(PATH="${d}/bin:${PATH}" "${HOOK_BASH}" "${cc}" "${cc_dir}/ok.yml" 2>&1 < /dev/null)" || rc=$?
+  out="$(PATH="${d}/bin:${PATH}" "${HOOK_BASH}" "${cc}" "${cc_ok}" 2>&1 < /dev/null)" || rc=$?
   if [ "${rc}" -eq 2 ] && [[ "${out}" == *"${cc_u8}"* ]]; then
     pass "ci-needs: ${name} is cannot-inspect (2)"
   else
@@ -1570,5 +1596,356 @@ cc_fakeod od1 "an od that prints valid bytes and then fails" 'echo " 35  32"; ex
 cc_fakeod od2 "an od that prints nothing and exits 0" 'exit 0'
 cc_fakeod od3 "an od that prints a non-numeric byte" 'echo " 35 zz"; exit 0'
 cc_fakeod od4 "an od that prints a number above 255" 'echo " 35 256"; exit 0'
+
+# ---- 別の workflow ファイルの同名ジョブ（#6241 の 4 番目）----
+# 守る名前は ci-complete と、pr-title.yml のジョブの check 名。同じディレクトリの ci.yml・pr-title.yml 以外の *.yml・*.yaml を読み、
+# check 名（name の値、無ければジョブ ID。大文字小文字・空白の連なりを畳む）が守る名前と同じなら 2。照合できない形（式・strategy・読めない構造等）も 2。
+# cc_oth <名前> <期待> <ケース名> <断片> <ファイル名> <本文>: ok.yml と pr-title.yml のあるディレクトリに別のファイルを足して流す
+cc_oth() {
+  local name="$1" want="$2" label="$3" frag="$4" fname="$5" body="$6" d="${cc_dir}/oth-$1"
+  mkdir -p "${d}"
+  cp "${cc_dir}/ok.yml" "${d}/ci.yml"
+  cp "${cc_dir}/pr-title.yml" "${d}/pr-title.yml"
+  printf '%s\n' "${body}" > "${d}/${fname}"
+  cc_expect "another workflow file: ${label}" "${want}" "${d}/ci.yml" "${frag}"
+}
+# ow <jobs の中身>: 最小の workflow の本文
+ow() { printf '%s\n' 'name: Other' 'on:' '  push:' 'permissions: {}' 'jobs:' "$1"; }
+cc_ocol="has the same check name as a required check"
+cc_ounsup="in another workflow file"
+
+# 陽性
+cc_oth p1 0 "an unrelated job passes" "all covered" other.yml "$(ow '  other:
+    name: Other check
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo x')"
+cc_oth p2 0 "ci-complete in a comment passes" "all covered" other.yml "$(ow '  # name: ci-complete
+  other:
+    name: Other # name: ci-complete
+    runs-on: ubuntu-latest')"
+cc_oth p3 0 "a step named ci-complete is not a check name and passes" "all covered" other.yml "$(ow '  other:
+    runs-on: ubuntu-latest
+    steps:
+      - name: ci-complete
+        run: |
+          name: ci-complete
+      - run: echo x
+        env:
+          name: ci-complete')"
+cc_oth p4 0 "a step list at the same indent as the property keys passes" "all covered" other.yml "$(ow '  other:
+    runs-on: ubuntu-latest
+    steps:
+    - name: ci-complete
+      run: echo x')"
+cc_oth p6 0 "a reusable workflow job (job-level uses) passes" "all covered" other.yml "$(ow '  codex:
+    uses: Example-Org/actions/.github/workflows/x.yml@latest
+    permissions:
+      contents: read
+    with:
+      name: ci-complete')"
+cc_oth p7 0 "a block-scalar if with ci-complete text passes" "all covered" other.yml "$(ow '  other:
+    if: >-
+      name == '"'ci-complete'"'
+    runs-on: ubuntu-latest')"
+cc_oth p8 0 "a job named like ci-complete with a suffix passes" "all covered" other.yml "$(ow '  other:
+    name: "ci-complete (x)"')"
+cc_oth p9 0 "a file that is not yml or yaml is ignored" "all covered" other.md "$(ow '  ci-complete:
+    runs-on: ubuntu-latest')"
+cc_oth p10 0 "a job id pr-title without a name passes" "all covered" other.yml "$(ow '  pr-title:
+    runs-on: ubuntu-latest')"
+cc_oth p11 0 "a UTF-8 comment passes" "all covered" other.yml "$(ow '  other:
+    # 日本語のコメント
+    name: Other')"
+# サブディレクトリは読まない（ディレクトリ名が .yml でも）
+d="${cc_dir}/oth-subdir"
+mkdir -p "${d}/sub.yml"
+cp "${cc_dir}/ok.yml" "${d}/ci.yml"
+cp "${cc_dir}/pr-title.yml" "${d}/pr-title.yml"
+ow '  ci-complete:
+    runs-on: ubuntu-latest' > "${d}/sub.yml/x.yml"
+cc_expect "another workflow file: a directory named *.yml is not read" 0 "${d}/ci.yml" "all covered"
+
+# 陰性: ci-complete と同名
+cc_oth n1 2 "name: ci-complete" "${cc_ocol}" other.yml "$(ow '  other:
+    name: ci-complete
+    runs-on: ubuntu-latest')"
+cc_oth n2 2 "a job id ci-complete without a name" "${cc_ocol}" other.yml "$(ow '  ci-complete:
+    runs-on: ubuntu-latest')"
+cc_oth n3 2 "a double-quoted name" "${cc_ocol}" other.yml "$(ow '  other:
+    name: "ci-complete"')"
+cc_oth n4 2 "a single-quoted name with a trailing comment" "${cc_ocol}" other.yml "$(ow "  other:
+    name: 'ci-complete' # x")"
+cc_oth n5 2 "a name in another case" "${cc_ocol}" other.yml "$(ow '  other:
+    name: CI-Complete')"
+cc_oth n6 2 "a job id in another case" "${cc_ocol}" other.yml "$(ow '  CI-COMPLETE:
+    runs-on: ubuntu-latest')"
+cc_oth n7 2 "a name with surrounding spaces inside the quotes is still the same after trimming" "${cc_ocol}" other.yml "$(ow '  other:
+    name: "  ci-complete  "')"
+cc_oth n8 2 "a quoted Name key" "${cc_ocol}" other.yml "$(ow '  other:
+    "Name": ci-complete')"
+cc_oth n9 2 "a Name key in another case" "${cc_ocol}" other.yml "$(ow '  other:
+    NAME: ci-complete')"
+cc_oth n10 2 "a name key with a space before the colon" "${cc_ocol}" other.yml "$(ow '  other:
+    name : ci-complete')"
+cc_oth n11 2 "a reusable workflow job named ci-complete" "${cc_ocol}" other.yml "$(ow '  codex:
+    name: ci-complete
+    uses: Example-Org/actions/.github/workflows/x.yml@latest')"
+cc_oth n12 2 "the second job collides" "${cc_ocol}" other.yml "$(ow '  first:
+    name: First
+  second:
+    name: ci-complete')"
+cc_oth n13 2 "the collision after a block scalar with deeper lines" "${cc_ocol}" other.yml "$(ow '  first:
+    if: >-
+      a == b
+    name: ci-complete')"
+# 陰性: pr-title.yml のジョブの check 名と同名
+cc_oth n20 2 "the PR title check name" "${cc_ocol}" other.yml "$(ow '  other:
+    name: "PR title (Conventional Commits)"')"
+cc_oth n21 2 "the PR title check name in another case" "${cc_ocol}" other.yml "$(ow '  other:
+    name: PR TITLE (CONVENTIONAL COMMITS)')"
+cc_oth n22 2 "the PR title check name with extra spaces" "${cc_ocol}" other.yml "$(ow "  other:
+    name: 'PR  title (Conventional   Commits)'")"
+cc_oth n23 2 "the PR title check name with a trailing comment" "${cc_ocol}" other.yml "$(ow '  other:
+    name: PR title (Conventional Commits) # x')"
+# 陰性: ジョブ ID が守る名前なら、name の値によらず 2（以前は name が別の値なら 0 としていたが、締める向きに直した）
+cc_oth n30 2 "a job id ci-complete with a different name is also cannot-inspect" "${cc_ocol}" other.yml "$(ow '  ci-complete:
+    name: Other check
+    runs-on: ubuntu-latest')"
+cc_oth n31 2 "a job id ci-complete with a quoted different name" "${cc_ocol}" other.yml "$(ow '  ci-complete:
+    name: "Other check"')"
+# 陰性: null の name（引用符なしの ~ と大文字小文字違いの null。ID が守る名前でなくても解けない形として 2）
+cc_oth nl1 2 "a job id ci-complete with name: ~" "unsupported job name ${cc_ounsup}" other.yml "$(ow '  ci-complete:
+    name: ~')"
+cc_oth nl2 2 "a job id ci-complete with name: null" "unsupported job name ${cc_ounsup}" other.yml "$(ow '  ci-complete:
+    name: null')"
+cc_oth nl3 2 "a job id ci-complete with name: Null" "unsupported job name ${cc_ounsup}" other.yml "$(ow '  ci-complete:
+    name: Null')"
+cc_oth nl4 2 "a job id ci-complete with name: NULL" "unsupported job name ${cc_ounsup}" other.yml "$(ow '  ci-complete:
+    name: NULL')"
+cc_oth nl5 2 "an unrelated job with name: ~ is not resolvable" "unsupported job name ${cc_ounsup}" other.yml "$(ow '  other:
+    name: ~')"
+cc_oth nl6 2 "an unrelated job with name: null and a comment" "unsupported job name ${cc_ounsup}" other.yml "$(ow '  other:
+    name: null # x')"
+cc_oth nl7 2 "an unrelated job with name: NULL" "unsupported job name ${cc_ounsup}" other.yml "$(ow '  other:
+    name: NULL')"
+cc_oth nl8 0 "a quoted \"null\" name is a string and passes" "all covered" other.yml "$(ow '  other:
+    name: "null"')"
+cc_oth nl9 0 "a name that only starts with null passes" "all covered" other.yml "$(ow '  other:
+    name: nullable')"
+# 陰性: name 以外のキーの値を閉じずに置き、次の行の name を本物のジョブから隠す（監査の再現の 5 形）。深い行も検査する
+cc_oth op1 2 "a flow value that is not closed hides a name on the next line" "unclosed or unsupported flow value ${cc_ounsup}" other.yml "$(ow '  ci-complete:
+    env: {A: b,
+    name: benign}
+    runs-on: ubuntu-latest')"
+cc_oth op2 2 "a quoted value inside an unclosed flow value fakes a job id" "unclosed or unsupported flow value ${cc_ounsup}" other.yml "$(ow '  real:
+    env: {A: "x
+  decoy:
+    y: z"}
+    name: ci-complete
+    runs-on: ubuntu-latest')"
+cc_oth op3 2 "a double-quoted value that is not closed hides a name" "unclosed quoted scalar ${cc_ounsup}" other.yml "$(ow '  ci-complete:
+    concurrency: "a
+    name: benign"
+    runs-on: ubuntu-latest')"
+cc_oth op4 2 "a double-quoted value that is not closed fakes a job id" "unclosed quoted scalar ${cc_ounsup}" other.yml "$(ow '  real:
+    concurrency: "x
+  decoy:
+    y: z"
+    name: ci-complete
+    runs-on: ubuntu-latest')"
+cc_oth op5 2 "a deep double-quoted value that is not closed fakes a job id (PR title name)" "unclosed quoted scalar ${cc_ounsup}" other.yml "$(ow '  real:
+    env:
+      A: "x
+  decoy:
+    y: z"
+    name: "PR title (Conventional Commits)"
+    runs-on: ubuntu-latest')"
+cc_oth op6 2 "a single-quoted value that is not closed on a deep line" "unclosed quoted scalar ${cc_ounsup}" other.yml "$(ow "  real:
+    env:
+      A: 'x
+  decoy:
+    y: z'
+    name: x")"
+cc_oth op7 2 "a flow sequence that is not closed on a deep line" "unclosed or unsupported flow value ${cc_ounsup}" other.yml "$(ow '  real:
+    with:
+      list: [a,
+    name: x]')"
+cc_oth op8 2 "text after a closed quoted value on a deep line" "unsupported text after quoted scalar ${cc_ounsup}" other.yml "$(ow '  real:
+    env:
+      A: "x" y
+    name: x')"
+cc_oth op9 2 "text after a closed flow value on a deep line" "unsupported text after flow value ${cc_ounsup}" other.yml "$(ow '  real:
+    env:
+      A: {b: c} d
+    name: x')"
+# 陽性: 閉じた引用符・フロー形式・ブロックスカラーの中身は読み飛ばさず誤検出もしない
+cc_oth op10 0 "closed quoted and flow values and block scalars pass" "all covered" other.yml "$(ow '  real:
+    env: {A: b, C: d}
+    concurrency: "a"
+    steps:
+      - run: |
+          echo "unclosed
+          x: {a
+        with: {k: v} # c
+      - name: ok')"
+# 陰性: strategy。matrix の値が name に付くと（例: name: PR title に matrix の値 Conventional Commits）守る名前と完全に一致しうるため 2
+cc_oth st1 2 "a strategy whose matrix value completes the PR title check name" "job-level strategy ${cc_ounsup}" other.yml "$(ow '  other:
+    name: PR title
+    strategy:
+      matrix:
+        kind: [Conventional Commits]')"
+
+# SHELLOPTS=noglob（glob が展開されない）でも一覧は ci.yml 自身を見る。同名ジョブは 2、無関係なら 0（set +f と自己確認）
+cc_noglob() { # <名前> <期待> <ケース名> <断片> <別のファイルの本文>
+  local name="$1" want="$2" label="$3" frag="$4" body="$5" d="${cc_dir}/ng-$1" rc=0 out
+  mkdir -p "${d}"
+  cp "${cc_dir}/ok.yml" "${d}/ci.yml"
+  cp "${cc_dir}/pr-title.yml" "${d}/pr-title.yml"
+  printf '%s\n' "${body}" > "${d}/other.yml"
+  out="$(env SHELLOPTS=noglob "${HOOK_BASH}" "${cc}" "${d}/ci.yml" 2>&1 < /dev/null)" || rc=$?
+  if [ "${rc}" -eq "${want}" ] && [[ "${out}" == *"${frag}"* ]]; then
+    pass "ci-needs: SHELLOPTS=noglob: ${label}"
+  else
+    fail "ci-needs: SHELLOPTS=noglob: ${label}" "want rc=${want} frag='${frag}', got rc=${rc}: ${out}"
+  fi
+}
+cc_noglob ng1 2 "a same-name job in another file is still found" "${cc_ocol}" "$(ow '  other:
+    name: ci-complete')"
+cc_noglob ng2 0 "an unrelated other file passes (the glob is re-enabled)" "all covered" "$(ow '  other:
+    name: Other check')"
+# 陰性: ファイルの拡張子・名前
+cc_oth e1 2 "the .yaml extension" "${cc_ocol}" other.yaml "$(ow '  other:
+    name: ci-complete')"
+cc_oth e2 2 "the .YML extension" "${cc_ocol}" OTHER.YML "$(ow '  other:
+    name: ci-complete')"
+cc_oth e3 2 "a file name starting with a dot" "${cc_ocol}" .hidden.yml "$(ow '  other:
+    name: ci-complete')"
+cc_oth e4 2 "a file name with a space is not shown in the message" "(name not shown)" "a b.yml" "$(ow '  other:
+    name: ci-complete')"
+cc_oth e5 2 "a file name that is safe is shown" "required check: other.yml" other.yml "$(ow '  other:
+    name: ci-complete')"
+# 陰性: 照合できない形
+cc_oth u1 2 "a name with an expression" "${cc_ounsup}" other.yml "$(ow '  other:
+    name: ${{ matrix.x }}')"
+cc_oth u2 2 "a quoted name with an expression" "${cc_ounsup}" other.yml "$(ow '  other:
+    name: "x ${{ inputs.n }}"')"
+cc_oth u3 2 "a strategy" "job-level strategy ${cc_ounsup}" other.yml "$(ow '  other:
+    strategy:
+      matrix:
+        os: [a, b]
+    name: Other')"
+cc_oth u4 2 "a strategy key in another case" "job-level strategy ${cc_ounsup}" other.yml "$(ow '  other:
+    Strategy:
+      matrix: {}')"
+cc_oth u5 2 "an empty name" "unsupported job name ${cc_ounsup}" other.yml "$(ow '  other:
+    name:')"
+cc_oth u6 2 "a comment-only name" "unsupported job name ${cc_ounsup}" other.yml "$(ow '  other:
+    name: # c')"
+cc_oth u7 2 "a block-scalar name" "unsupported job name ${cc_ounsup}" other.yml "$(ow '  other:
+    name: |-
+      ci-complete')"
+cc_oth u8 2 "an anchored name" "unsupported anchor or tag ${cc_ounsup}" other.yml "$(ow '  other:
+    name: &n ci-complete')"
+cc_oth u9 2 "an alias name" "unsupported job name ${cc_ounsup}" other.yml "$(ow '  other:
+    name: *n')"
+cc_oth u10 2 "a flow name" "unsupported job name ${cc_ounsup}" other.yml "$(ow '  other:
+    name: [ci-complete]')"
+cc_oth u11 2 "a plain name continued on a deeper line" "unsupported job name ${cc_ounsup}" other.yml "$(ow '  other:
+    name: ci
+      -complete')"
+cc_oth u12 2 "a double-quoted name with a backslash" "unsupported job name ${cc_ounsup}" other.yml "$(ow '  other:
+    name: "ci\x2dcomplete"')"
+cc_oth u13 2 "text after a quoted name" "unsupported text after quoted scalar ${cc_ounsup}" other.yml "$(ow '  other:
+    name: "ci-complete" x')"
+cc_oth u14 2 "a duplicate name" "duplicate job name ${cc_ounsup}" other.yml "$(ow '  other:
+    name: A
+    name: B')"
+cc_oth u15 2 "a quoted job id" "unsupported job key line ${cc_ounsup}" other.yml "$(ow '  "ci-complete":
+    runs-on: ubuntu-latest')"
+cc_oth u16 2 "a job in flow style" "unsupported job key line ${cc_ounsup}" other.yml "$(ow '  other: {name: ci-complete}')"
+cc_oth u17 2 "a merge key in the job" "unsupported job property line ${cc_ounsup}" other.yml "$(ow '  other:
+    <<: *base')"
+cc_oth u18 2 "a quoted property key with a flow value is read, but an unquoted odd key is not" "unsupported complex key ${cc_ounsup}" other.yml "$(ow '  other:
+    ? name
+    : ci-complete')"
+cc_oth u19 2 "a job property at a shallower indent than the first one" "unsupported job property line ${cc_ounsup}" other.yml "$(ow '  other:
+      runs-on: ubuntu-latest
+    name: ci-complete')"
+cc_oth u20 2 "a tab in the jobs section" "tab in jobs ${cc_ounsup}" other.yml "$(ow "  other:
+${cc_tab}name: x")"
+cc_oth u21 2 "a job id at a shallower indent than the first job" "unsupported job key line ${cc_ounsup}" other.yml "$(printf '%s\n' 'name: Other' 'on: push' 'jobs:' '    a:' '      name: x' '  ci-complete:' '    name: y')"
+cc_oth u22 2 "a top-level line after jobs" "top-level line after jobs ${cc_ounsup}" other.yml "$(ow '  other:
+    name: x
+env:
+  A: b')"
+cc_oth u23 2 "a column-0 continuation line after jobs" "unclosed quoted scalar ${cc_ounsup}" other.yml "$(ow '  other:
+    description: "a
+b"
+  ci-complete:
+    name: y')"
+cc_oth u24 2 "no jobs section" "no jobs section ${cc_ounsup}" other.yml "$(printf '%s\n' 'name: Other' 'on: push')"
+cc_oth u25 2 "an empty jobs section" "no jobs ${cc_ounsup}" other.yml "$(printf '%s\n' 'name: Other' 'on: push' 'jobs:')"
+cc_oth u26 2 "jobs in flow style" "unsupported jobs value ${cc_ounsup}" other.yml "$(printf '%s\n' 'name: Other' 'on: push' 'jobs: {ci-complete: {}}')"
+cc_oth u27 2 "a quoted jobs key" "unsupported top-level line ${cc_ounsup}" other.yml "$(printf '%s\n' 'name: Other' 'on: push' '"jobs":' '  ci-complete: {}')"
+cc_oth u28 2 "a document separator" "unsupported top-level line ${cc_ounsup}" other.yml "$(printf '%s\n' '---' 'name: Other' 'jobs:' '  other:' '    name: x')"
+cc_oth u29 2 "a quoted multi-line scalar before jobs that fakes a top-level line" "unclosed quoted scalar ${cc_ounsup}" other.yml "$(printf '%s\n' 'name: "Other' 'x"' 'jobs:' '  other:' '    name: x')"
+cc_oth u30 2 "a second jobs key" "top-level line after jobs ${cc_ounsup}" other.yml "$(ow '  other:
+    name: x
+jobs:
+  ci-complete: {}')"
+# 陰性: ファイルの読み（scan_file）
+d="${cc_dir}/oth-symlink"
+mkdir -p "${d}"
+cp "${cc_dir}/ok.yml" "${d}/ci.yml"
+cp "${cc_dir}/pr-title.yml" "${d}/pr-title.yml"
+ow '  other:
+    name: Other' > "${d}/real.txt"
+ln -s "${d}/real.txt" "${d}/other.yml"
+cc_expect "another workflow file: a symbolic link is cannot-inspect" 2 "${d}/ci.yml" "another workflow file is a symbolic link"
+d="${cc_dir}/oth-dangling"
+mkdir -p "${d}"
+cp "${cc_dir}/ok.yml" "${d}/ci.yml"
+cp "${cc_dir}/pr-title.yml" "${d}/pr-title.yml"
+ln -s "${d}/does-not-exist" "${d}/other.yml"
+cc_expect "another workflow file: a dangling symbolic link is cannot-inspect" 2 "${d}/ci.yml" "another workflow file is a symbolic link"
+# ファイルでもディレクトリでもないもの（FIFO）は読めないものとして 2（読もうとして固まらない。ファイルの判定が先）
+d="${cc_dir}/oth-fifo"
+mkdir -p "${d}"
+cp "${cc_dir}/ok.yml" "${d}/ci.yml"
+cp "${cc_dir}/pr-title.yml" "${d}/pr-title.yml"
+mkfifo "${d}/other.yml"
+cc_expect "another workflow file: a FIFO is cannot-inspect" 2 "${d}/ci.yml" "another workflow file is not readable"
+cc_othbytes() { # <名前> <期待> <断片> <printf の書式>: 別のファイルの末尾にコメント行（書式の出力を含む）を足す
+  local name="$1" want="$2" frag="$3" fmt="$4" d="${cc_dir}/othb-$1"
+  mkdir -p "${d}"
+  cp "${cc_dir}/ok.yml" "${d}/ci.yml"
+  cp "${cc_dir}/pr-title.yml" "${d}/pr-title.yml"
+  # shellcheck disable=SC2059 # 書式の 8 進のエスケープ（\NNN）を printf に解釈させるため、変数を書式にする（呼び出し側は固定の文字列だけ）
+  { ow '  other:
+    name: Other'; printf "${fmt}"; } > "${d}/other.yml"
+  cc_expect "another workflow file: ${name}" "${want}" "${d}/ci.yml" "${frag}"
+}
+cc_othbytes cr 2 "${cc_ctl}" '# a\rb\n'
+cc_othbytes nul 2 "${cc_ctl}" '# a\000b\n'
+cc_othbytes nel 2 "${cc_ctl}" '# a\302\205b\n'
+cc_othbytes lone-0x85 2 "${cc_u8}" '# a\205  name: ci-complete\n'
+cc_othbytes valid-utf8 0 "all covered" '# \346\227\245\n'
+# 別のファイルがあっても pr-title.yml の照合は先に効く（pr-title.yml の変異は 2 のまま）
+d="${cc_dir}/oth-with-ptmut"
+mkdir -p "${d}"
+cp "${cc_dir}/ok.yml" "${d}/ci.yml"
+m_sub 's/^    timeout-minutes: 5$/    timeout-minutes: 6/' < "${cc_dir}/pr-title.yml" > "${d}/pr-title.yml"
+ow '  other:
+    name: Other' > "${d}/other.yml"
+cc_expect "another workflow file: a plain other file does not hide a pr-title.yml change" 2 "${d}/ci.yml" "${cc_ptf}"
+# pr-title.yml 自身の中で、ジョブの check 名を ci-complete に変える形・同名の別ジョブを足す形（canon_p の全体照合が 2 にする）
+cc_pt name-ci-complete 2 "${cc_ptf}" m_sub 's/"PR title (Conventional Commits)"/ci-complete/'
+cc_pt extra-job-ci-complete 2 "${cc_ptf}" m_append '  ci-complete:
+    runs-on: ubuntu-latest'
+cc_pt extra-job-pr-title-name 2 "${cc_ptf}" m_append '  dup:
+    name: "PR title (Conventional Commits)"
+    runs-on: ubuntu-latest'
+
 
 finish "part 16"
