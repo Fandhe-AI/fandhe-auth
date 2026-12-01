@@ -3,7 +3,7 @@
 # ローカル（`make check`）・Git hooks（lefthook.yml）・CI が同じコマンド契約を共有する。
 # CI 側で独自のチェックを定義せず、scripts/ の実体を呼ぶ（make スキルの「入口は複数でも
 # 実処理の定義は一つ」）。Rust のビルドと試験は build-test ジョブ、整形と lint は lint ジョブ、秘密情報の検査は secret-scan ジョブ、DB の結合試験の枠は it-db-ci ジョブで流す（TASK-6）。
-# 依存の検査（cargo-deny・cargo-audit）の枠は deps-audit ジョブで、道具の導入だけを置く（TASK-6 6/10。検査は未結線）。
+# 依存の検査（cargo-deny・cargo-audit）の枠は deps-audit ジョブで、道具の導入と監査の対象の commit の取得だけを置く（TASK-6 6/10。検査は未結線）。
 # 言語固有のジョブを足すときは、必ず ci-complete の needs にも追加すること。
 # ジョブ・発火条件の追加・変更時は .claude/rules/github-actions.md に従う。
 # Rust の 3 ジョブは依存と target/ をキャッシュする（保存は main の push だけ。#55）。
@@ -472,13 +472,49 @@ jobs:
   # 結線は TASK-680（前提: deny.toml の厳格版 TASK-668・監査の実行スクリプトと advisory DB の記録 TASK-679）。
   # 定期の系統の枠は scheduled.yml（#54）で、定期の監査の結線は TASK-681（#1046）。結線の契約は .claude/rules/github-actions.md の「依存の検査の拡張点」。
   # ジョブ ID は変えず、ci-complete の needs から外さない。if: による skip・continue-on-error は付けない（DPOL-34）。
-  # リポジトリを読まないので checkout は置かない（TASK-680 が要るときに persist-credentials: false で足す）。
+  # 監査の対象の commit は、PR では PR の head（github.event.pull_request.head.sha）、push では github.sha とする。
+  # actions/checkout の既定は GitHub が作る merge commit で、DPOL-34 の合否を PR の head で決める
+  # crates/trial-deps/README.md の「依存の監査」と食い違うため使わない（#6032）。
   deps-audit:
     name: "deps audit frame (tool install only; checks wired in TASK-680)"
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions: {}
     steps:
+      # 監査の対象の commit の取得。actions/checkout の with: ref は scripts/check-ci-complete.sh が許さず、
+      # トークンを渡すと permissions: {} も保てないため、secret-scan の取得と同じく匿名の git fetch で取る。
+      # この処理は scripts/ に置かない（取得の前にはリポジトリが無い）。git の出力は捨て（件名・パスを公開ログへ出さない。SECR-23）、
+      # 値は env 経由で渡す。ログに出すのは照合済みの sha・イベント名・固定のファイル名だけ。
+      # 両方の lockfile（契約の 4）が取得した commit にあることまでを確かめ、監査そのものは TASK-680 で結線する。
+      # 定期の系統（TASK-681）の対象の commit は、そのとき決める。
+      - name: Fetch audit target (PR head / pushed commit)
+        env:
+          WORKSPACE: ${{ github.workspace }}
+          SERVER_URL: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -uo pipefail
+          fail() { echo "deps-audit: failed to prepare the audit target" >&2; exit 2; }
+          [[ "${HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]] || fail
+          [[ "${EVENT_NAME}" == "pull_request" || "${EVENT_NAME}" == "push" ]] || fail
+          git -c core.hooksPath=/dev/null init -q "${WORKSPACE}" > /dev/null 2>&1 || fail
+          git -c core.hooksPath=/dev/null -C "${WORKSPACE}" fetch --quiet --no-tags --depth=1 \
+            "${SERVER_URL}/${REPOSITORY}.git" "${HEAD_SHA}" > /dev/null 2>&1 || fail
+          git -c core.hooksPath=/dev/null -C "${WORKSPACE}" checkout -q --detach FETCH_HEAD > /dev/null 2>&1 || fail
+          target_sha="$(git -c core.hooksPath=/dev/null -C "${WORKSPACE}" rev-parse HEAD 2> /dev/null)" || fail
+          [[ "${target_sha}" =~ ^[0-9a-f]{40}$ ]] || fail
+          [[ "${target_sha}" == "${HEAD_SHA}" ]] || fail
+          for lock in Cargo.lock crates/trial-deps/fuzz/Cargo.lock; do
+            # 作業ツリーのパスではなく commit の tree で確かめる（親ディレクトリの symlink も弾く）。mode 100644 の blob だけを通す。
+            entry="$(git -c core.hooksPath=/dev/null -C "${WORKSPACE}" ls-tree "${target_sha}" -- "${lock}" 2> /dev/null)" || fail
+            [[ "${entry}" =~ ^100644\ blob\ [0-9a-f]{40}$'\t' && "${entry#*$'\t'}" == "${lock}" ]] || fail
+          done
+          echo "deps-audit target: ${target_sha} (event: ${EVENT_NAME})"
+          echo "deps-audit lockfiles: Cargo.lock crates/trial-deps/fuzz/Cargo.lock"
+
       - name: Install pinned dependency audit tools
         # 版固定 + SHA256 検証済みのプリビルトバイナリを導入する。URL は env の固定値だけから組み立てる。
         run: |
