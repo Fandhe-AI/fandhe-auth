@@ -508,7 +508,9 @@ jobs:
           [[ "${target_sha}" =~ ^[0-9a-f]{40}$ ]] || fail
           [[ "${target_sha}" == "${HEAD_SHA}" ]] || fail
           for lock in Cargo.lock crates/trial-deps/fuzz/Cargo.lock; do
-            [[ -f "${WORKSPACE}/${lock}" && ! -L "${WORKSPACE}/${lock}" ]] || fail
+            # 作業ツリーのパスではなく commit の tree で確かめる（親ディレクトリの symlink も弾く）。mode 100644 の blob だけを通す。
+            entry="$(git -c core.hooksPath=/dev/null -C "${WORKSPACE}" ls-tree "${target_sha}" -- "${lock}" 2> /dev/null)" || fail
+            [[ "${entry}" =~ ^100644\ blob\ [0-9a-f]{40}$'\t' && "${entry#*$'\t'}" == "${lock}" ]] || fail
           done
           echo "deps-audit target: ${target_sha} (event: ${EVENT_NAME})"
           echo "deps-audit lockfiles: Cargo.lock crates/trial-deps/fuzz/Cargo.lock"

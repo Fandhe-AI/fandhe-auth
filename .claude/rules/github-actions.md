@@ -220,7 +220,7 @@ TASK-680 が結線するときの契約は次のとおり。値は spec の ID �
 8. 道具の版は `env` の版と SHA256 を同時に更新する。現在の版は暫定で、人が確定する。
 9. 公開ログには版・件数・advisory ID 程度だけを出し、秘密値は出さない（SECR-23）。
 10. 監査の対象の commit は、PR では `github.event.pull_request.head.sha`、push では `github.sha` とし、merge commit を監査しない（`crates/trial-deps/README.md` の「依存の監査」。DPOL-34。#6032）。
-    - 取得は `actions/checkout` の `ref` を使わず、secret-scan と同じ匿名の `git fetch --depth=1` と作業ツリーの展開で行う（`scripts/check-ci-complete.sh` の `with_ok` が `ref` を許さず、`permissions: {}` を保つため。取得の前にはリポジトリが無いので `scripts/` には置けない）。
+    - 取得は `actions/checkout` の `ref` を使わず、secret-scan と同じ匿名の `git fetch --depth=1` で行う（secret-scan が作業ツリーを展開するのは trusted の main の先端だけで、PR の head は `update-ref` でオブジェクトだけを取る。deps-audit は PR の head の作業ツリーを展開する点が違う。`scripts/check-ci-complete.sh` の `with_ok` が `ref` を許さず、`permissions: {}` を保つため。取得の前にはリポジトリが無いので `scripts/` には置けない）。
     - 取得した commit の sha を固定の書式（`deps-audit target: <sha> (event: ...)`）でログに出し、入力の sha と一致しなければ失敗にする。契約の 4 の両方の lockfile は、この同じ commit から読む（取得の step が存在を確かめる）。
     - 監査の入口と `deny.toml` は PR の head の版が走り、PR が書き換えられる（secret-scan の trusted の方式とは違う）。結線（#1040）のときに人が扱いを決める。
     - 定期の系統（TASK-681）の対象の commit は未定（TASK-681 で決める）。
