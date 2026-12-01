@@ -27,7 +27,7 @@
 //! （`UniformFailure::new()` は公開で引数を取らず、理由を運ばない。`UISF-4`・`UISF-29`）。
 //! 「逆向きと暗黙の変換は無い」は、crate の外からは確かめられなくなったため、crate の中の試験（`tests` の `assert_not_impl!`）で確かめる範囲に限る。
 //!
-//! `LoginFailureReason` は crate の外に出さない（`pub(crate)`）。2026-11-30 の利用者の決定（#6236。spec に記録は無い）で、
+//! `LoginFailureReason` は crate の外に出さない（`pub(crate)`）。2026-11-30 の利用者の決定（`D-2026-11-30-5` の (3) の付記。実装 repo の範囲で、spec の要求ではない）で、
 //! 検証の関数ができるまでの措置である。組込み先が `match` で理由ごとに表示を分ける道を閉じ、`UISF-4` を型の側から強める。
 //! 公開の作り方をどこまで残すかは、検証の関数を作るとき（`TASK-773` の続き）に人が決める。
 //! TODO(#6236): 検証の関数ができたら、`LoginFailureReason` の公開の範囲（列挙子・`audit_label`・`fold`）を決め直す。
@@ -56,7 +56,9 @@
 //! - fail-closed の間の表示（`AVLB-22`・`UISF-1`）。
 //!
 //! 監査の記録との関係: `LoginFailureReason::audit_label` で `PKEY-36` の監査の記録に渡す口を置いた。
-//! `AuthEvent` との関係は未決（#6236）で、ここでは `AuthEvent` を作らない。名前・値・渡し方・公開の範囲も #6236 で決める。
+//! `AuthEvent` へ列挙子で渡すこと・理由を監査の記録にだけ出すことは `D-2026-11-30-5` の (3)(b)(c)。ここでは `AuthEvent` を作らない。
+//! 名前・値は 2026-12-01 の利用者の決定（spec への記録はまだ。`D-2026-11-30-5` の (5)(b) に当たる）。
+//! 残りの未決（#6236）は、文字列で返す形・`AuthEvent` を受ける側がログに書く場合の扱い（`D-2026-11-30-5` の (5)(e)）・検証の関数ができた後の公開の範囲。
 //!
 //! 後続: 招待・デバイス・復旧・再招待への適用は #5814〜#5816、文言の走査は #5817、
 //! 応答時間の確かめ方は #5818（許容値は測って決める。`THRT-29`）、試験の仕様は #5819、結線は #5820。
@@ -131,9 +133,13 @@ impl UniformFailure {
 ///
 /// 役割: 呼び出し元（ログイン・再認証の判定）が監査の記録のために理由を区別して持ち（`PKEY-36`）、画面には
 /// [`LoginFailureReason::fold`] の結果だけを渡す。理由は画面・応答の文言・`data-status` に出してはならない
-/// （`UISF-4`・`UISF-29`・`THRT-25`）。決まっているのは、2026-11-30 の利用者の決定（spec に記録は無い）の
-/// 「`Debug` を固定にし、監査の記録の理由は別のメソッドで出す」こと。ログの本文に使わないのは暫定で、
-/// `PKEY-36` の期待と `HOST-10`・`HOST-13` との関係とあわせて人が判定する（#6236）。
+/// （`UISF-4`・`UISF-29`・`THRT-25`）。決まっているのは、利用者の決定の次の点。
+/// 2026-11-30（`D-2026-11-30-5`）: 理由は監査の記録（`AuthEvent` 経由）にだけ出し、組込み先のログには出さない（(3)(b)）。
+/// `AuthEvent` へは列挙子で渡す（(3)(c)）。監査のラベルは公開のコードと重ならない値にする（(3)(d)）。
+/// crate の外に出さない（(3) の付記）。「`Debug` を固定にし、監査の記録の理由は別のメソッドで出す」も同日の利用者の決定。
+/// 2026-12-01: `audit_label` の名前と値（spec への記録はまだ。`D-2026-11-30-5` の (5)(b) に当たる）。
+/// 残りの未決（#6236）は、文字列で返す形・`AuthEvent` を受ける側がログに書く場合の扱い（`D-2026-11-30-5` の (5)(e)。
+/// `HOST-10`・`HOST-13` に関わる）・検証の関数ができた後の公開の範囲。
 /// 列挙子は欄を持たず、ハンドル・ライブラリの誤りの文字列・状態コードを運ばない。
 /// 再認証の画面では `UnknownHandle` は起きないというのは書き手の読み（再認証はセッションの本人に限るため。`LGUI-6`・`SESS-15`）。
 /// 別の本人の passkey（`LGUI-10`）と上限到達（`LGUI-12`）はこの型で扱わない。
@@ -144,7 +150,7 @@ impl UniformFailure {
 /// `Display`・`FromStr`・`Default`・`From` は実装しない。理由を表示の文言に直結させず、
 /// 理由を受け取って [`UniformFailure`] を作る道を `fold` だけに保つため。
 ///
-/// crate の外に出さない（`pub(crate)`。`UISF-4`。2026-11-30 の利用者の決定、#6236）。検証の関数ができるまでの措置で、
+/// crate の外に出さない（`pub(crate)`。`UISF-4`。2026-11-30 の利用者の決定。`D-2026-11-30-5` の (3) の付記、#6236）。検証の関数ができるまでの措置で、
 /// 組込み先は理由を `match` で分けられない。公開の作り方をどこまで残すかは `TASK-773` の続きで決める。
 /// 上の性質（`From`・`Display` などが無いこと）は crate の外からは確かめられなくなったため、`tests` で確かめる範囲に限る
 /// （`Debug` の固定・畳みの 1 種類・欄を持たないこと・変換の trait の実装が無いこと〔`assert_not_impl!`〕）。実装の無さは `compile_fail` の doctest では確かめられない。
@@ -163,9 +169,9 @@ pub(crate) enum LoginFailureReason {
     UnknownHandle,
     /// 登録済みのハンドルで passkey の操作を取り消した（`UISF-4`）。
     PasskeyCancelled,
-    /// state の再使用・期限切れ（`PKEY-33` の記述では API のコードは `state_invalid`。`THRT-25` との関係は人が判定する。#6236）。
+    /// state の再使用・期限切れ（`PKEY-33` の記述では API のコードは `state_invalid` だが、外へは返さず `login_failed` を返す。この区別を監査の記録にだけ残す（ラベルは `audit_label`。`D-2026-11-30-5` の (3)(a)・(3)(d)））。
     CeremonyStateInvalid,
-    /// 署名・origin・RP ID ハッシュ・削除済みの credential など（`PKEY-33` の記述では API のコードは `assertion_invalid`。`THRT-25` との関係は人が判定する。#6236。`PKEY-36`）。
+    /// 署名・origin・RP ID ハッシュ・削除済みの credential など（`PKEY-33` の記述では API のコードは `assertion_invalid` だが、外へは返さず `login_failed` を返す。この区別を監査の記録にだけ残す（ラベルは `audit_label`。`D-2026-11-30-5` の (3)(a)・(3)(d)。`PKEY-36`））。
     AssertionInvalid,
 }
 
@@ -181,17 +187,22 @@ impl LoginFailureReason {
     /// 監査の記録に残す理由のラベルを返す（`PKEY-36`）。
     ///
     /// 監査の記録にだけ使う。画面・応答・`data-status` に使わない（`UISF-4`・`THRT-25`）。
-    /// ログの本文にも使わない（暫定。`PKEY-36` の期待と `HOST-10`・`HOST-13` との関係とあわせて人が判定する。#6236。
-    /// 「`Debug` を固定にし、監査の記録の理由は別のメソッドで出す」は 2026-11-30 の利用者の決定で、spec に記録は無い）。
+    /// ログの本文にも使わない（組込み先のログには出さない。`D-2026-11-30-5` の (3)(b)）。
+    /// `AuthEvent` を受ける側がログに書く場合の扱いは未決（同 (5)(e)。#6236）。
     /// 返す文字列は列挙子ごとの固定の英字で、値・ハンドル・誤りの文字列を含まない。
-    /// 名前（`audit_label`）とラベルの値、文字列で返す形は書き手の案で、暫定。人が判定する（#6236）。
-    /// `AuthEvent` へ列挙子で渡すか文字列で渡すかは未決（`HOST-10`。#6236）。
+    /// 名前（`audit_label`）と値は 2026-12-01 の利用者の決定（spec への記録はまだ。`D-2026-11-30-5` の (5)(b) に当たる）で、
+    /// 値は `PKEY-36` の `auth_rejected:<理由>` の形に従う。接頭辞があるため、公開のコード（`login_failed`・`state_invalid`・
+    /// `assertion_invalid` など。`:` を含まないというのは `PKEY-34` の一覧の読み）と重ならない。
+    /// 「監査のラベルは公開のコードと重ならない値にする」は `D-2026-11-30-5` の (3)(d)。
+    /// 今は crate の外に出さない（同 (3) の付記）。残りの未決（#6236）は、文字列で返す形・`AuthEvent` を受ける側がログに書く場合の扱い（同 (5)(e)）・
+    /// 検証の関数ができた後の公開の範囲。
+    /// `AuthEvent` へは列挙子で渡し、文字列にするのは送り出すときの直列化だけ（同 (3)(c)。`HOST-10`）。
     pub(crate) const fn audit_label(&self) -> &'static str {
         match self {
-            Self::UnknownHandle => "unknown_handle",
-            Self::PasskeyCancelled => "passkey_cancelled",
-            Self::CeremonyStateInvalid => "ceremony_state_invalid",
-            Self::AssertionInvalid => "assertion_invalid",
+            Self::UnknownHandle => "auth_rejected:unknown_handle",
+            Self::PasskeyCancelled => "auth_rejected:passkey_cancelled",
+            Self::CeremonyStateInvalid => "auth_rejected:ceremony_state_invalid",
+            Self::AssertionInvalid => "auth_rejected:assertion_invalid",
         }
     }
 
@@ -513,33 +524,60 @@ mod tests {
                     assert!(!out.contains(name));
                 }
                 assert!(!out.contains(r.audit_label()));
+                // 接頭辞を除いた理由の部分も出ない（接頭辞だけを外した出力を見逃さない）。
+                let reason = r.audit_label().strip_prefix("auth_rejected:").unwrap();
+                assert!(!out.contains(reason));
             }
         }
     }
 
     // PKEY-36: audit_label は 4 つの列挙子で互いに異なる。
-    // ラベルの値は書き手の案で暫定（人が判定する）。値を変えるときはここも同じ変更で直す。
+    // 値と名前は 2026-12-01 の利用者の決定。値を変えるときはここも同じ変更で直す。
     #[test]
     fn pkey_36_audit_label_is_distinct_per_variant() {
         let labels: HashSet<&str> = ALL_LOGIN_REASONS.iter().map(|r| r.audit_label()).collect();
         assert_eq!(labels.len(), ALL_LOGIN_REASONS.len());
-        // 暫定の値との照合（本体に定数が無いため、ここに写す）。
+        // 本体に定数が無いため、期待値をここに写して完全一致で比べる。
         assert_eq!(
             LoginFailureReason::UnknownHandle.audit_label(),
-            "unknown_handle"
+            "auth_rejected:unknown_handle"
         );
         assert_eq!(
             LoginFailureReason::PasskeyCancelled.audit_label(),
-            "passkey_cancelled"
+            "auth_rejected:passkey_cancelled"
         );
         assert_eq!(
             LoginFailureReason::CeremonyStateInvalid.audit_label(),
-            "ceremony_state_invalid"
+            "auth_rejected:ceremony_state_invalid"
         );
         assert_eq!(
             LoginFailureReason::AssertionInvalid.audit_label(),
-            "assertion_invalid"
+            "auth_rejected:assertion_invalid"
         );
+    }
+
+    // PKEY-36・PKEY-33: 監査のラベルはすべて `auth_rejected:` で始まり、代表の公開のコード 3 件と一致しない。
+    // 公開のコードとの重なりを防いでいるのは接頭辞で、公開のコードが `:` を含まないのは PKEY-34 の一覧の読み
+    // （一覧の全件との照合ではない）。列挙子を足すと下の match が網羅でなくなりコンパイルが落ちる。
+    // 落ちる変更: 接頭辞を外す・代表の 3 件と同じ文字列に戻す。
+    #[test]
+    fn pkey_36_audit_label_has_prefix_and_differs_from_sample_public_codes() {
+        const PUBLIC_CODES: [&str; 3] = ["login_failed", "state_invalid", "assertion_invalid"];
+        for r in ALL_LOGIN_REASONS {
+            // 網羅の強制（wildcard を使わない）。
+            match r {
+                LoginFailureReason::UnknownHandle
+                | LoginFailureReason::PasskeyCancelled
+                | LoginFailureReason::CeremonyStateInvalid
+                | LoginFailureReason::AssertionInvalid => {}
+            }
+            let label = r.audit_label();
+            assert!(label.starts_with("auth_rejected:"));
+            assert!(label.len() > "auth_rejected:".len());
+            for code in PUBLIC_CODES {
+                assert_ne!(label, code);
+            }
+        }
     }
 
     // 「型 T に trait の実装が無い」をコンパイル時に確かめる（static_assertions の assert_not_impl_any! と同じ曖昧性の手法）。
