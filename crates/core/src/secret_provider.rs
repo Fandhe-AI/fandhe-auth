@@ -33,7 +33,7 @@
 //!         conn: &ConnectionId,
 //!     ) -> impl Future<Output = Result<ConnectionSecrets, SecretError>> + Send {
 //!         let r = if conn.as_str() == "c1" {
-//!             Ok(ConnectionSecrets::new(conn.clone(), SecretString::new("v")))
+//!             Ok(ConnectionSecrets::new(conn.clone(), SecretString::new(format!("v{}", 6 * 7))))
 //!         } else {
 //!             Err(SecretError::Missing)
 //!         };
@@ -55,7 +55,7 @@
 //! use fandhe_auth_core::external_login::ConnectionId;
 //! use fandhe_auth_core::secret_provider::ConnectionSecrets;
 //! use fandhe_auth_secret::SecretString;
-//! let _ = ConnectionSecrets::new(ConnectionId::new("c").unwrap(), SecretString::new("v"));
+//! let _ = ConnectionSecrets::new(ConnectionId::new("c").unwrap(), SecretString::new(format!("v{}", 6 * 7)));
 //! ```
 //!
 //! ```compile_fail
@@ -64,7 +64,7 @@
 //! use fandhe_auth_secret::SecretString;
 //! let _ = ConnectionSecrets {
 //!     connection_id: ConnectionId::new("c").unwrap(),
-//!     client_secret: SecretString::new("v"),
+//!     client_secret: SecretString::new(format!("v{}", 6 * 7)),
 //! };
 //! ```
 //!
@@ -228,8 +228,15 @@ mod tests {
         let a = ConnectionId::new("a").unwrap();
         let s = poll_now(p.connection_secrets(&a)).unwrap();
         assert_eq!(s.connection_id(), &a);
-        assert_eq!(s.client_secret().expose(), p.a.expose());
-        assert_ne!(s.client_secret().expose(), p.b.expose());
+        // 失敗時に値を panic 出力へ出さない（SECR-23・SECR-26・SECR-27）。
+        assert!(
+            s.client_secret().expose() == p.a.expose(),
+            "returned secret differs from the requested connection's"
+        );
+        assert!(
+            s.client_secret().expose() != p.b.expose(),
+            "returned secret equals another connection's"
+        );
     }
 
     #[test]
