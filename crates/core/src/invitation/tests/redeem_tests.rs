@@ -1,11 +1,12 @@
 //! 招待の開始の入口 `redeem_invite_start` の契約の試験（#6264・`TASK-246`。`LIFE-4`・`THRT-25`・`AVLB-22`・`AUDB-16`）。
 //! 値は実行時に生成し、秘密値らしい固定の値をコミットしない（`SECR-23`）。
 //! 照会の実装は試験用で、書き込みの口を持たない。
+//! 入口が `pub(crate)` になったため crate の中の単体試験にした（利用者の決定 2026-12-01。期待は変えていない）。
 // TODO(TASK-718): LIFE-4 のケース表を、組込み先が dev-dependencies で流せる契約テストとして db-tests へ移す（LIB-11・LIB-12）。
 
 use std::cell::{Cell, RefCell};
 
-use fandhe_auth_core::invitation::{
+use crate::invitation::{
     InviteInvalid, InviteLookup, InviteLookupFailed, InviteRecord, InviteRecordView,
     InviteRedeemError, InviteUseState, InviteValueFormat, redeem_invite_start,
 };

@@ -26,7 +26,7 @@ description: >
 - 型を足す変更で、一覧と試験の片方だけを更新したものも CI を失敗させる（SECR-32。検討中）。
 - 一覧の暫定の記録（一覧の置き場と形は未定で、TASK-512 で作る。作るまでは型を足す変更がここへ 1 行足す）:
   - `fandhe-auth-e2e-harness` の `SessionId`（`crates/e2e-harness/src/webdriver.rs`。非公開。`SecretString` を持つ）と、それを持つ `WebDriverSession`（SECR-10・SECR-29。試験専用の入れ物）
-  - `crates/core/tests/invitation_redeem.rs` の `FakeLookup`（非公開。`SecretString` を `seed`・`received` に持つ。SECR-10・SECR-29・SECR-32。試験専用の入れ物。`Debug` は固定の文字列の手書きで、試験で値が出ないことを確かめる〔SECR-13・SECR-30〕）
+  - `crates/core/src/invitation/tests/redeem_tests.rs` の `FakeLookup`（crate 内の試験 module の非公開の型。`SecretString` を `seed`・`received` に持つ。SECR-10・SECR-29・SECR-32。試験専用の入れ物。`Debug` は固定の文字列の手書きで、試験で値が出ないことを確かめる〔SECR-13・SECR-30〕）
   - `fandhe-auth-core` の `BrowserBinding`（`crates/core/src/external_login.rs`。`SecretString` を持つ）と、それを持つ `FlowState`・`BeginRequest`・`BeginOutcome`（SECR-10・SECR-29）
   - `crates/core/src/external_login/flow_state_tests.rs` の `Holder`（`BrowserBinding` 経由で秘密値を持つ試験専用の入れ物。関数内の非公開の型。SECR-10・SECR-29・SECR-32）
   - `fandhe-auth-core` の `ConnectionSecrets`（`crates/core/src/secret_provider.rs`。`SecretString` を持つ。SECR-10・SECR-29）

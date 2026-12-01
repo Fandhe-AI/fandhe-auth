@@ -15,12 +15,12 @@
 //! 2. 第 2 段 [`decide_invite_start`] は、呼び出し元が照会した [`InviteRecord`] と時刻から決める。進む腕は
 //!    「見つかった・未使用・`now < expires_at`」の 1 つだけで、他はすべて拒否する（fail-closed。`exp` ちょうども拒否）。
 //!
-//! 3. 入口 [`redeem_invite_start`] は 1・照会（[`InviteLookup`]）・2 を 1 つにまとめる（`Invitation::redeem` の開始の側。仮称）。
+//! 3. 入口 `redeem_invite_start`（`pub(crate)`）は 1・照会（`InviteLookup`）・2 を 1 つにまとめる（`Invitation::redeem` の開始の側。仮称）。
 //!    照会に渡す値は検査した値そのもので、検査の前に照会しない。完了の側（消費・本人の作成。`LIFE-10`・`LIFE-11`）は
-//!    `TASK-247` の担当で、ここでは消費しない。
+//!    `TASK-247` の担当で、ここでは消費しない。名前・形が仮称の間は crate の外に出さない（利用者の決定 2026-12-01）。
 //!
-//! 限界: 1・2 を個別に使うと、検査を通した値と照会の値が同じことは型では縛れない。[`redeem_invite_start`] を使えば
-//! 同じ値になる。照会の失敗（DB 不達など）は [`InviteRecord`] に入れず、[`InviteRedeemError::LookupFailed`] で返す。
+//! 限界: 1・2 を個別に使うと、検査を通した値と照会の値が同じことは型では縛れない。`redeem_invite_start` を使えば
+//! 同じ値になる。照会の失敗（DB 不達など）は [`InviteRecord`] に入れず、`InviteRedeemError::LookupFailed` で返す。
 //! Hub の誤りの経路（`AVLB-22`）になり、[`InviteStartAccepted`] に届かない。
 //!
 //! 外へ出す拒否は [`InviteInvalid`] の 1 種類で、理由を運ばない（`THRT-25`）。内部の理由は `pub(crate)` で
@@ -29,13 +29,14 @@
 //! 時間の差の許容値は測って決める持ち越しで、推測の値を置かない（`THRT-29`）。
 //!
 //! 登録の開始の経路の一覧（#412・`TASK-246` の 2/6）: 公開の入口は [`check_invite_value`] → [`decide_invite_start`] の
-//! 1 本だけで、2 つの印を作る箇所は各 1 つ、招待なしで開始に進む道は 0 件である。
+//! 1 本だけである。crate 内の入口 `redeem_invite_start` は `check_value_reason` と `decide_reason` を通り、印を自分では作らない。
+//! 2 つの印を作る箇所は各 1 つ、招待なしで開始に進む道は 0 件である。
 //! 確認は `tests/invitation_registration_paths.rs`（ソースの走査と型の確認。〔仮想〕）。
 //! 本人を作る経路の走査は `TASK-249`、HTTP の経路は Hub（`ARUN-63`・`ARUN-64`）の担当である。
 //!
 //! 状態: 型・関数の名前は仮称で、人の確認待ちである。この module があることは `LIFE-4` を満たしたことを
-//! 意味しない（ステータスは spec の記録のまま。`ACPT-7`）。`invite/start` の HTTP を持つ Hub の ID は未確認
-//! （spec に該当なし）。Hub のストレージ実装に流す契約テストの形は `TASK-718`・`TASK-584` の担当。
+//! 意味しない（ステータスは spec の記録のまま。`ACPT-7`）。`invite/start` の HTTP を持つ Hub の ID は、
+//! map では `ARUN-63`・`ARUN-64`（当たるかは人が確かめる）。Hub のストレージ実装に流す契約テストの形は `TASK-718`・`TASK-584` の担当。
 //!
 //! 外から作れないことは次で確かめる（`compile_fail` は別の誤りでも合格になるため、陽性対照を先に置く）。
 //!
@@ -299,8 +300,18 @@ pub fn decide_invite_start(
 }
 
 /// 照会の失敗（DB 不達など）。招待の状態によらない失敗だけに使い、理由・値を運ばない（`SECR-23`〜`SECR-27`）。
+///
+/// `#[non_exhaustive]` を付けない。組込み先が実装の中で作る型で、付けると外から作れなくなるため。
+// TODO(TASK-584): `pub(crate)` を外す前に、作る側の形を契約 trait の置き場と一緒に決める。
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub struct InviteLookupFailed;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "kept crate-private until the invite lookup contract is decided (TASK-584)"
+    )
+)]
+pub(crate) struct InviteLookupFailed;
 
 impl fmt::Debug for InviteLookupFailed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -308,13 +319,20 @@ impl fmt::Debug for InviteLookupFailed {
     }
 }
 
-/// 招待の読み取りだけの口。組込み先（Hub）が実装する。書き込み（発行・消費・本人の作成）の口は置かない
+/// 招待の読み取りだけの口。組込み先（Hub）が実装する想定（公開は TASK-584 の後）。書き込み（発行・消費・本人の作成）の口は置かない
 /// ので、この入口から本人・passkey を作る経路は型の上で無い（`LIFE-4`）。
 ///
 /// 値のハッシュ化は実装側が `find` の中で行う（`DPOL-47`・`SECR-34`）。該当なしは `Ok(InviteRecord::NotFound)` で返し、
 /// `Err` は照会の失敗だけに使う。招待の状態で `Err` と `Ok` を使い分けると列挙の差になる（`THRT-25`）。
 // TODO(TASK-584): 契約 trait の置き場と同期／非同期（DPOL-38・TASK-4）を決め直す。
-pub trait InviteLookup {
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "kept crate-private until the invite lookup contract is decided (TASK-584)"
+    )
+)]
+pub(crate) trait InviteLookup {
     /// 提示された値で招待を引く。
     ///
     /// # Errors
@@ -323,9 +341,17 @@ pub trait InviteLookup {
 }
 
 /// [`redeem_invite_start`] の失敗。
+// TODO(TASK-584): 公開するときに名前・形を決め直す。
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum InviteRedeemError {
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "kept crate-private until the redeem entry point is decided (TASK-584)"
+    )
+)]
+pub(crate) enum InviteRedeemError {
     /// 招待が無効（Hub は `invite_invalid` の 1 種類に写す。`THRT-25`）。
     Invalid(InviteInvalid),
     /// 照会の失敗（Hub の誤りの経路。`AVLB-22`）。
@@ -346,7 +372,14 @@ impl fmt::Debug for InviteRedeemError {
 /// # Errors
 /// 招待が無効なら [`InviteRedeemError::Invalid`]、照会の失敗なら [`InviteRedeemError::LookupFailed`]。
 // TODO(TASK-718): LIFE-4 のケース表を、組込み先が dev-dependencies で流せる契約テストとして db-tests へ移す（LIB-11・LIB-12）。
-pub fn redeem_invite_start(
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "kept crate-private until the redeem entry point is decided (TASK-584)"
+    )
+)]
+pub(crate) fn redeem_invite_start(
     presented: Option<&SecretString>,
     format: &InviteValueFormat,
     lookup: &impl InviteLookup,
@@ -368,6 +401,8 @@ pub fn redeem_invite_start(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod redeem_tests;
 
     fn format() -> InviteValueFormat {
         InviteValueFormat::new(8, 16).unwrap()
