@@ -1,0 +1,19 @@
+[package]
+name = "fandhe-auth-minimal-host"
+description = "最小の組込み先・メモリの代替アダプター・模擬 Plugin の置き場（試験専用・dev 専用。本番のビルドに入れない）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# 試験専用・仮称（人が確定する）。本番の crate・Plugin からは依存されない（LIB-2・LIB-4。試験専用の crate からの辺は後続で足しうる）。この段（TASK-716 1/10）の依存は 0。
+# 依存先は本体の公開 API（core・secret。後で db-tests）へ一方向だけで、辺は使う段で足し、許可表の行は人の確認待ち。
+# 実 Plugin（plugin-oidc）・hub-stub・console-stub・it-harness・backend・Hub の crate には依存しない（この crate の方針。2026-12-01 の利用者の決定）。
+# 試験用の feature は作らない（DPOL-28・DPOL-30〜32）。LIB-6 の「試験用 feature の後ろ」は、本番の依存解決に現れない
+# 試験専用の別 crate（本番の crate・Plugin から依存されない）に置けば満たすと読む（2026-12-01 の利用者の決定）。
+[dependencies]

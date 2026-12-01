@@ -188,6 +188,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "fandhe-auth-minimal-host"
+version = "0.0.0"
+
+[[package]]
 name = "fandhe-auth-plugin-oidc"
 version = "0.0.0"
 

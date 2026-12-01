@@ -39,8 +39,8 @@ LIB は全行が検討中〔提案〕〔未検証〕。HOST・PLG・UISF はス�
 - 本体の段階 1 の crate は、外部ログイン Plugin・Hub の crate・接続先ごとの SDK・SAML の実装・サーバー側の HTTP の枠組み・DB ドライバー・
   非同期ランタイムに依存しない（LIB-2。DPOL-1 を維持する）。
 - `fandhe-auth-client` の依存は秘密値の型と共有型に限り、本体のサーバー側へは依存しない（LIB-2・LIB-16）。
-- 本体の試験は本体の中の模擬 Plugin とメモリの代替アダプターで流す（LIB-4・LIB-5・LIB-6）。メモリ実装は試験用 feature の後ろに置き、
-  本番のビルドの `cargo tree -e features` に現れない（LIB-6）。
+- 本体の試験は本体の中の模擬 Plugin とメモリの代替アダプターで流す（LIB-4・LIB-5・LIB-6）。メモリ実装は試験用 feature の後ろか、試験専用の別 crate
+  （本番の crate・Plugin から依存されない）に置き、本番のビルドの `cargo tree -e features` に現れない（LIB-6 の読み。2026-12-01 の利用者の決定）。
 
 ## 組込み先が渡す依存（HOST）
 
