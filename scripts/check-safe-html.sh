@@ -146,7 +146,7 @@ cd "${ROOT_DIR}"
 
 # 本番対象・試験専用のディレクトリ（crates/<名前>）。scripts/check-crypto-primitives.sh と同じ分類に保つ。
 PROD_DIRS=(core secret db-tests client plugin-oidc backend)
-TEST_ONLY_DIRS=(hub-stub console-stub it-harness e2e-harness load-harness trial-deps)
+TEST_ONLY_DIRS=(hub-stub console-stub it-harness e2e-harness load-harness trial-deps minimal-host)
 
 # SafeHtml・Markup・__from_markup の定義のファイルと、そこに現れてよい行（H0RE に当たる、コメント以外の行。行頭・行末の空白を除いた全文）。
 # 定義の変更を人がレビューしたときだけ書き換える（opt-out の許可リストではない）。

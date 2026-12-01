@@ -38,6 +38,8 @@ cd "${ROOT_DIR}"
 # （TASK-12 (5/10)。it-harness の上で構成要素へ負荷をかける。どの crate からも依存されない。この行は人の確認待ち）。
 # trial-deps も試験専用で secret のみ（TASK-4 (6/6)・#35。どの crate からも依存されない。D-2026-11-20-8〜10。
 # この行（trial-deps → secret の辺）は利用者が 2026-11-20 に確認済み〔#35〕）。
+# minimal-host も試験専用（TASK-716 (1/10)）。この段では workspace 内の依存なし。core・secret（後で db-tests）への辺は使う段で足し、
+# 足すときに人に確かめる。plugin-oidc・hub-stub・console-stub・it-harness・backend へは足さない（LIB-4・LIB-5）。どの crate からも依存されない。
 # backend は差し替え点の枠だけで workspace 内の依存なし（TASK-9。辺を足すのは中身の TASK で、足すときに確かめる）。
 allowed_deps() {
   case "$1" in
@@ -52,6 +54,7 @@ allowed_deps() {
     fandhe-auth-e2e-harness) echo "fandhe-auth-secret" ;;
     fandhe-auth-load-harness) echo "" ;;
     fandhe-auth-trial-deps) echo "fandhe-auth-secret" ;;
+    fandhe-auth-minimal-host) echo "" ;;
     fandhe-auth-backend) echo "" ;;
     *) return 1 ;;
   esac

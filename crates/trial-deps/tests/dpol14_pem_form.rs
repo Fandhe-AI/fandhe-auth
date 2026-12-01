@@ -40,13 +40,14 @@ const PROD_DIRS: [&str; 6] = [
     "backend",
 ];
 /// 試験専用メンバー。同上（`TEST_ONLY_DIRS`）。
-const TEST_ONLY_DIRS: [&str; 6] = [
+const TEST_ONLY_DIRS: [&str; 7] = [
     "hub-stub",
     "console-stub",
     "it-harness",
     "e2e-harness",
     "load-harness",
     "trial-deps",
+    "minimal-host",
 ];
 /// 走査から除く 2 ファイル（完全一致の repo ルートからの相対パス）。
 /// 陽性対照の 3/4 の試験と、この試験自身（DER の形の名前を文字列で持つため）。

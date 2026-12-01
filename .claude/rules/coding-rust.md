@@ -40,6 +40,7 @@ TASK-3・TASK-5 の追随は「推奨で決めた置き方」と書かれてい�
 | 試験専用 | `fandhe-auth-e2e-harness`（`crates/e2e-harness`） | passkey の E2E のハーネスの枠（仮称・TASK-11。依存先は secret のみ〔セッション ID を秘密値の型で持つ。利用者の承認 2026-11-20〕。どの crate からも依存されない） | 同上 |
 | 試験専用 | `fandhe-auth-load-harness`（`crates/load-harness`） | 計測・集計・負荷の生成の部品（仮称・TASK-12。どの crate からも依存されない。試験〔dev〕だけ it-harness・hub-stub・secret に依存する。許可表の行は人の確認待ち） | 同上 |
 | 試験専用 | `fandhe-auth-trial-deps`（`crates/trial-deps`） | TASK-4 の依存選定の試し実装（仮称・#35。`publish = false`。どの crate からも依存しない） | 同上 |
+| 試験専用 | `fandhe-auth-minimal-host`（`crates/minimal-host`） | 最小の組込み先・メモリの代替アダプター・模擬 Plugin の置き場（仮称・TASK-716。どの crate からも依存されない。依存は本体の公開 API へ一方向で、辺は後続の段で足す。許可表の行は人の確認待ち） | 同上 |
 | 位置が未定 | `-db-contract`・`-types`・`-webauthn`・`-provider`・`-keys` | 契約 trait・共有型・WebAuthn アダプタ・Provider 層・鍵管理 | 独立 crate か `-core` の中かは未定（`PoC-15` の後に `LIB-15` の基準で決める。判定は人。`DPOL-38`・`DPOL-41`。TASK-4 の扱い〔2026-11-20 の追随〕の (4) が挙げる残りの対象〔構文木の走査・property test と fuzz・構造化ログと計測の口〕に無い） |
 
 - 「Hub の担当」の crate の名前は、将来の切り出し候補として spec に残るだけで、本体の最初のリリースに含まれない（LIB-14）。
