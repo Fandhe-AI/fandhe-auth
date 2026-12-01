@@ -1,4 +1,5 @@
 //! TASK-738 1/8（#5422）: Plugin の登録簿の骨組みの試験。根拠は `PLG-23`・`PLG-24`（一部）。
+//! 登録順と `Display` の文言は spec に無い提案。
 
 use fandhe_auth_core::external_login::PluginId;
 use fandhe_auth_core::plugin_registry::{PluginDescriptor, PluginRegisterError, PluginRegistry};
@@ -29,7 +30,7 @@ fn plg24_registered_descriptor_is_visible() {
 }
 
 #[test]
-fn plg23_duplicate_plugin_id_is_rejected_and_set_unchanged() {
+fn plg24_duplicate_plugin_id_is_rejected_and_set_unchanged() {
     let mut r = PluginRegistry::new();
     r.register(desc("a")).unwrap();
     r.register(desc("b")).unwrap();
@@ -44,7 +45,7 @@ fn plg23_duplicate_plugin_id_is_rejected_and_set_unchanged() {
 }
 
 #[test]
-fn plg23_distinct_ids_kept_in_registration_order() {
+fn registration_order_is_kept_proposal_not_in_spec() {
     let mut r = PluginRegistry::new();
     r.register(desc("b")).unwrap();
     r.register(desc("a")).unwrap();
@@ -61,7 +62,7 @@ fn plg23_unregistered_id_is_not_found() {
 }
 
 #[test]
-fn plg23_error_display_is_fixed_english() {
+fn error_display_is_fixed_english_proposal_not_in_spec() {
     let msg = PluginRegisterError::DuplicatePluginId.to_string();
     assert_eq!(msg, "plugin id is already registered");
 }
