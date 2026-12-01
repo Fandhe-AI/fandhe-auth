@@ -26,6 +26,7 @@ description: >
 - 型を足す変更で、一覧と試験の片方だけを更新したものも CI を失敗させる（SECR-32。検討中）。
 - 一覧の暫定の記録（一覧の置き場と形は未定で、TASK-512 で作る。作るまでは型を足す変更がここへ 1 行足す）:
   - `fandhe-auth-e2e-harness` の `SessionId`（`crates/e2e-harness/src/webdriver.rs`。非公開。`SecretString` を持つ）と、それを持つ `WebDriverSession`（SECR-10・SECR-29。試験専用の入れ物）
+  - `fandhe-auth-core` の `ClientRegistration`（`crates/core/src/client_registry.rs`。公開。`client_secret_hash` に `SecretString` を持つ。SECR-10・SECR-29）
 - 例外: 試し実装の crate（`fandhe-auth-trial-deps`。試験専用で消す前提）の中の次の型は、その crate を消すまで一覧（SECR-10・SECR-29）の対象外
   （SECR-29 の 2026-11-20 追記・`D-2026-11-20-14` の (4)(e)）。対象の型の範囲は (4)(e) を超えず、他の crate の型には広げない。どれも秘密値の型を包まない間に限る。
   - `crates/trial-deps/tests/prop_debug.rs` の `Input`: `Debug` が固定の文字列を返す間（手書きの実装）
