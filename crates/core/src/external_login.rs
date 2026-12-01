@@ -221,15 +221,23 @@ pub(crate) enum BeginRejectReason {
 /// 開始の拒否。`Display`・`Debug` とも理由によらず同じで、要求された ID を出さない（`PLG-32` の考え方・`THRT-25`）。
 ///
 /// `#[non_exhaustive]` を付けない理由: 欄が非公開で、crate の外から構造体リテラルで作れないため。
-#[derive(Clone, Copy, PartialEq, Eq)]
+///
+/// `PartialEq`・`Eq` を実装しない。実装すると非公開の理由の欄で比べられ、crate の外から 2 種類の誤りを `==` で見分けられる。
+#[derive(Clone, Copy)]
 pub struct BeginError {
     reason: BeginRejectReason,
 }
 
 impl BeginError {
     /// 内部の分類。crate の外に出さない（公開の範囲は `AuthEvent` ができてから決め直す）。外向きの応答には使わない。
-    // 呼び出しは `AuthEvent` の作成後に入る。それまでは試験だけが使う。
-    #[allow(dead_code)]
+    // TODO(TASK-724): AuthEvent の外部ログインの開始の失敗へ列挙子で渡す。それまでは試験だけが使う
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "kept crate-private until AuthEvent carries the begin failure (TASK-724); only tests call this yet"
+        )
+    )]
     pub(crate) fn reason(&self) -> BeginRejectReason {
         self.reason
     }
@@ -297,6 +305,15 @@ mod tests {
         }
     }
 
+    /// 1 件だけ登録した登録簿。完全一致のときだけ返す。
+    struct One(RegisteredConnection);
+
+    impl ConnectionLookup for One {
+        fn lookup(&self, id: &ConnectionId) -> Option<RegisteredConnection> {
+            (self.0.connection_id.as_str() == id.as_str()).then(|| self.0.clone())
+        }
+    }
+
     /// 緩い代替: 何を聞かれても同じ接続を返す。
     struct AlwaysOther(RegisteredConnection);
 
@@ -308,7 +325,8 @@ mod tests {
 
     #[test]
     fn unregistered_connection_is_classified_as_unknown() {
-        let err = begin_external_login(&BeginRequest::new(cid("other")), &Empty).unwrap_err();
+        let reg = One(conn("corp-idp", "plugin-a"));
+        let err = begin_external_login(&BeginRequest::new(cid("other")), &reg).unwrap_err();
         assert_eq!(err.reason(), BeginRejectReason::ConnectionUnknown);
     }
 
@@ -331,5 +349,7 @@ mod tests {
         assert_eq!(unknown.reason(), BeginRejectReason::ConnectionUnknown);
         assert_eq!(mismatch.reason(), BeginRejectReason::LookupMismatch);
         assert_ne!(unknown.reason(), mismatch.reason());
+        assert_eq!(unknown.to_string(), mismatch.to_string());
+        assert_eq!(format!("{unknown:?}"), format!("{mismatch:?}"));
     }
 }
