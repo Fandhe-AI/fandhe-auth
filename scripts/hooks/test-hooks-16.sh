@@ -170,10 +170,39 @@ cc_make norm2 "${cc_ids_ok}" m_after '^      - a$' '      # a comment in the lis
 cc_expect "a comment line inside the needs list passes" 0 norm2 "all covered"
 cc_make norm3 "${cc_ids_ok}" m_sub 's/^    if: always()$/    if: always()   /'
 cc_expect "trailing whitespace passes" 0 norm3 "all covered"
-cc_make norm4 "${cc_ids_ok}" m_before '^    steps:$' ''
-cc_expect "a blank line passes" 0 norm4 "all covered"
-cc_make norm5 "${cc_ids_ok}" m_before '^    steps:$' '    # a comment line'
-cc_expect "a comment line outside the run passes" 0 norm5 "all covered"
+# #6246: norm4・norm5 の変異が ci-complete の中だけに入ったかを確かめる（目印が別のジョブに当たると ci-complete の正規化を試せないまま 0 で通るため）。
+# cc_split <fixture のパス> <出力の接頭辞>: ci-complete の行より前を <接頭辞>.pre、以降を <接頭辞>.cc に分ける（どちらも空でもファイルは作る）。
+cc_split() {
+  : >> "$2.pre"
+  : >> "$2.cc"
+  awk -v p="$2" '/^  ci-complete:/ { on = 1 } { print > (on ? p ".cc" : p ".pre") }' "$1"
+}
+# cc_cc_only <fixture 名>: .raw と .yml が ci-complete より前で一致し、以降で違うときだけ 0（cmp -s で比べ、末尾の空行も見逃さない）。
+cc_cc_only() {
+  cc_split "${cc_dir}/$1.raw" "${cc_dir}/$1.r"
+  cc_split "${cc_dir}/$1.yml" "${cc_dir}/$1.y"
+  cmp -s "${cc_dir}/$1.r.pre" "${cc_dir}/$1.y.pre" && ! cmp -s "${cc_dir}/$1.r.cc" "${cc_dir}/$1.y.cc"
+}
+# cc_norm <名前> <ケース名> <変異の関数 引数...>: 変異が ci-complete の中だけに当たらなければ失敗とし、当たったときだけ 0 を期待して流す。
+cc_norm() {
+  local name="$1" label="$2"
+  shift 2
+  cc_make "${name}" "${cc_ids_ok}" "$@"
+  if ! cc_cc_only "${name}"; then
+    fail "ci-needs: ${label}" "the mutation did not land only in ci-complete"
+    return 0
+  fi
+  cc_expect "${label}" 0 "${name}" "all covered"
+}
+cc_norm norm4 "a blank line in ci-complete passes" m_before '^    needs:$' ''
+cc_norm norm5 "a comment line in ci-complete outside the run passes" m_before '^    needs:$' '    # a comment line'
+# 自己検査: 目印が ci-complete の外（別のジョブ・一致なし・ジョブ ID の前）に当たる変異は cc_cc_only が拒むこと。
+cc_make normg1 "${cc_ids_ok}" m_before '^    steps:$' ''
+if cc_cc_only normg1; then fail "ci-needs: a mutation landing in another job is rejected" "cc_cc_only accepted it"; else pass "ci-needs: a mutation landing in another job is rejected"; fi
+cc_make normg2 "${cc_ids_ok}" m_before '^    nosuch:$' ''
+if cc_cc_only normg2; then fail "ci-needs: a mutation with no match is rejected" "cc_cc_only accepted it"; else pass "ci-needs: a mutation with no match is rejected"; fi
+cc_make normg3 "${cc_ids_ok}" m_before '^  ci-complete:$' ''
+if cc_cc_only normg3; then fail "ci-needs: a mutation before the ci-complete job id is rejected" "cc_cc_only accepted it"; else pass "ci-needs: a mutation before the ci-complete job id is rejected"; fi
 cc_make norm6 "${cc_ids_ok}" m_sub 's/^  ci-complete:$/  ci-complete: # the aggregate/'
 cc_expect "a trailing comment on the job id passes" 0 norm6 "all covered"
 cc_make norm7 "${cc_ids_ok}" m_sub 's/^  b:$/  b: # trailing comment/'
