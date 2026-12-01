@@ -296,8 +296,25 @@ mod tests {
         InviteValueFormat::new(8, 16).unwrap()
     }
 
+    // SECR-23: 秘密値らしい固定値をコミットしないため、試験の値は実行時に組み立てる。
+    // 書式 `InviteValueFormat::new(8, 16)` の範囲（8..=16）に収める。
+    fn runtime_value(i: usize) -> String {
+        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let len = 8 + (i % 9);
+        (0..len)
+            .map(|k| ALPHABET[(i * 31 + k * 7 + k * k) % ALPHABET.len()] as char)
+            .collect()
+    }
+
     fn checked() -> InviteValueChecked {
-        check_value_reason(Some(&SecretString::new("abcdEFGH_-12")), &format()).unwrap()
+        check_value_reason(Some(&SecretString::new(runtime_value(3))), &format()).unwrap()
+    }
+
+    // 正しい書式の値の 1 文字を差し替えて、不正な形の入力を作る。
+    fn with_char_replaced(c: char) -> String {
+        let mut chars: Vec<char> = runtime_value(5).chars().collect();
+        chars[3] = c;
+        chars.into_iter().collect()
     }
 
     // LIFE-4: 入力の種類ごとに内部の理由が決まる。
@@ -308,18 +325,21 @@ mod tests {
             check_value_reason(None, &f).err(),
             Some(InviteRejectReason::Missing)
         );
-        let long = "a".repeat(17);
+        let valid = runtime_value(5);
+        let too_short: String = valid.chars().take(7).collect();
+        let too_long: String = valid.chars().cycle().take(17).collect();
         for bad in [
-            "",
-            "short",
-            "abcdefgh/ijkl",
-            "abcdefgh=",
-            "abcd efgh",
-            "あいうえおかきく",
-            long.as_str(),
+            String::new(),
+            too_short,
+            too_long,
+            with_char_replaced('/'),
+            with_char_replaced('='),
+            with_char_replaced('+'),
+            with_char_replaced(' '),
+            with_char_replaced('\u{3042}'),
         ] {
             assert_eq!(
-                check_value_reason(Some(&SecretString::new(bad)), &f).err(),
+                check_value_reason(Some(&SecretString::new(bad.as_str())), &f).err(),
                 Some(InviteRejectReason::Malformed)
             );
         }
