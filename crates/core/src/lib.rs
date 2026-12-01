@@ -11,25 +11,33 @@
 //! 本人確認・復旧・権限付与・管理者承認の判定はプログラムが行い、LLM・検索を経由する経路を置かない
 //! （HAPR-1・SECR-28）。
 //!
+//! 設定の型と既定値は [`auth_config`] に置く（置き場と名前は提案で、人の確認待ち。`HOST-17`）。
 //! 外部ログインの開始の入口は [`external_login`] に置く（置き場と module 名は提案で、人の確認待ち）。
 //! Plugin の登録簿の入口は [`plugin_registry`] に置く（置き場と module 名は提案で、人の確認待ち）。
+//! 組込み先の認可のポート `HostAuthorizer` の契約と誤りの型は [`host_authorizer`] に置く（置き場と module 名は提案で、人の確認待ち）。
 //! 外向き通信の口 `OutboundHttp` の契約と誤りの型は [`outbound_http`] に置く（置き場と module 名は提案で、人の確認待ち）。
 //! RP の設定の環境区分の型は [`rp_config`]。プロファイルの設定値（`PKEY-17`）と、拒否したときに起動しない実行（`PKEY-17`〜`PKEY-19`）は Hub の `ARUN-9`。
 //! 不明な値の扱い（設定の文字列の読み込みを組込み先に任せる）は 2026-12-01 の利用者の決定で、spec に記録なし。
+//!
+//! 署名方式（ES256 既定・RS256 互換）の型と登録の指定からの選択は [`signing_alg`] に置く（置き場と module 名は提案で、人の確認待ち）。
 //!
 //! 画面が守る安全条件の型（区分「画面」）は [`ui_safety`] に置く（置き場と module 名は提案で、人の確認待ち）。描画そのものは持たない（LIB-1）。
 
 #![forbid(unsafe_code)]
 
 pub mod approval_summary;
+pub mod auth_config;
 pub mod external_login;
+pub mod host_authorizer;
 pub mod invitation;
 pub mod outbound_http;
 pub mod plugin_registry;
 pub mod recovery_notice;
 pub mod rp_config;
 pub mod screen_access;
+pub mod secret_provider;
 pub mod security_headers;
+pub mod signing_alg;
 pub mod ui_safety;
 pub mod uniform_failure;
 
