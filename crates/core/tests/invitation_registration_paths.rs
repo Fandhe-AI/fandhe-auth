@@ -9,8 +9,8 @@
 //! 実物の登録の完了の契約テストは `TASK-247`。
 //!
 //! 限界: 走査は文字列の照合で、マクロが生成する構造体リテラルは見えない。行頭が `//` の行だけを読み飛ばす。
-//! 欄 `_private` は非公開なので、印を構造体リテラルで作れるのは `invitation` module の中だけであり、
-//! 数え上げは `invitation.rs` 1 ファイルで足りる。〔仮想〕の確認で、spec の「確定」ではない（`ACPT-7`）。
+//! 欄 `_private` は非公開なので、印を構造体リテラルで作れるのは `invitation` module の中だけである。
+//! 数え上げは `invitation.rs` を空白を落として読み（複数行・`Self { .. }` 形も数える）、他の module には作る箇所が無いことも確かめる。〔仮想〕の確認で、spec の「確定」ではない（`ACPT-7`）。
 //! 人のセキュリティレビュー（`TASK-83`）の代わりにならない。
 
 use std::collections::BTreeSet;
@@ -42,14 +42,23 @@ fn code_lines(src: &str) -> Vec<&str> {
         .collect()
 }
 
-/// 型 `name` を構造体リテラルで作る箇所（定義の行を除く）の数。
-fn literal_sites(src: &str, name: &str) -> usize {
-    let lit = format!("{name} {{ _private");
-    let def = format!("pub struct {name} {{");
+/// コメント行を除き、空白をすべて落とした文字列（複数行の構造体式・`Self { .. }` を 1 本で扱う）。
+fn compact(src: &str) -> String {
     code_lines(src)
-        .into_iter()
-        .filter(|l| l.contains(&lit) && !l.contains(&def))
-        .count()
+        .concat()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect()
+}
+
+/// 型 `name` を構造体リテラルで作る箇所（定義を除く。複数行・`Self { _private` 形を含む）の数。
+/// `Self { _private` は `impl` の中の生成経路なので、型名の別名として同じ数に入れる。
+fn literal_sites(src: &str, name: &str) -> usize {
+    let c = compact(src);
+    let lit = format!("{name}{{_private");
+    let named = c.matches(&lit).count();
+    let defs = c.matches(&format!("pubstruct{name}{{_private")).count();
+    named - defs + c.matches("Self{_private").count()
 }
 
 /// `fn` の署名（`{` まで。複数行を連結）から (可視性, 名前, 戻り値の部分) を集める。
@@ -59,15 +68,24 @@ fn fn_signatures(src: &str) -> Vec<(String, String, String)> {
     let mut i = 0;
     while i < lines.len() {
         let t = lines[i].trim_start();
-        let vis = if t.starts_with("pub(crate) fn ") {
-            Some(("pub(crate)", "pub(crate) fn "))
-        } else if t.starts_with("pub fn ") {
-            Some(("pub", "pub fn "))
-        } else if t.starts_with("fn ") {
-            Some(("private", "fn "))
+        // 可視性（`pub(crate)`・`pub(super)`・`pub(in ..)` を含む）と `const`・`async`・`unsafe` を外して `fn` を見つける。
+        let (v, after_vis) = if let Some(r) = t.strip_prefix("pub(crate) ") {
+            ("pub(crate)", r)
+        } else if t.starts_with("pub(") {
+            ("pub(restricted)", t.split_once(") ").map_or("", |(_, r)| r))
+        } else if let Some(r) = t.strip_prefix("pub ") {
+            ("pub", r)
         } else {
-            None
+            ("private", t)
         };
+        let mut rest0 = after_vis;
+        while let Some(r) = ["const ", "async ", "unsafe "]
+            .iter()
+            .find_map(|q| rest0.strip_prefix(q))
+        {
+            rest0 = r;
+        }
+        let vis = rest0.starts_with("fn ").then_some((v, "fn "));
         if let Some((v, prefix)) = vis {
             let mut sig = String::new();
             let mut j = i;
@@ -102,18 +120,63 @@ fn set(names: &[&str]) -> BTreeSet<String> {
 }
 
 // LIFE-4: 印を構造体リテラルで作る箇所は各 1 つ（0 件で素通りしないよう == 1）。
+// `Self { _private }`（inherent impl の生成）は 0 件、欄の可視性は `pub(..)` も含めて非公開、
+// `_private:` の出現は定義 2 + リテラル 2 の合計 4 件だけ。
 #[test]
 fn marker_literals_have_exactly_one_site() {
     let prod = production(SOURCE);
     assert_eq!(literal_sites(prod, "InviteStartAccepted"), 1);
     assert_eq!(literal_sites(prod, "InviteValueChecked"), 1);
-    assert_eq!(
-        code_lines(prod)
-            .iter()
-            .filter(|l| l.contains("pub _private"))
-            .count(),
-        0
-    );
+    let c = compact(prod);
+    assert_eq!(c.matches("Self{_private").count(), 0);
+    assert_eq!(c.matches("_private:").count(), 4);
+    assert!(!c.contains("pub_private"));
+    assert!(!c.contains(")_private"));
+}
+
+// LIFE-4: 他の module には印の構造体リテラルが無い（欄が非公開なので書けないが、走査でも確かめる）。
+#[test]
+fn other_modules_do_not_forge_markers() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut checked = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "rs") || path.ends_with("invitation.rs") {
+            continue;
+        }
+        let c = compact(&std::fs::read_to_string(&path).unwrap());
+        for name in ["InviteStartAccepted", "InviteValueChecked"] {
+            assert!(
+                !c.contains(&format!("{name}{{")),
+                "{path:?} が {name} を作る"
+            );
+        }
+        checked += 1;
+    }
+    assert!(checked > 0);
+}
+
+// LIFE-4: 印の型を持つ `const`・`static` は無い（公開定数での生成経路）。
+#[test]
+fn no_marker_consts_or_statics() {
+    let norm = production(SOURCE)
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    for item in norm.split(';') {
+        for kw in ["const ", "static "] {
+            let Some(pos) = item.find(kw) else { continue };
+            if item[pos..].starts_with("const fn ") {
+                continue;
+            }
+            let decl = item[pos..].split('=').next().unwrap();
+            assert!(
+                !decl.contains("InviteStartAccepted") && !decl.contains("InviteValueChecked"),
+                "印の型の const・static: {decl}"
+            );
+        }
+    }
 }
 
 // LIFE-4: 印を返す公開の入口は 1 本ずつ。crate 内の関数も 1 つずつ。
@@ -147,7 +210,11 @@ fn markers_have_only_debug_impl() {
     for name in ["InviteStartAccepted", "InviteValueChecked"] {
         let impls: Vec<&str> = code_lines(prod)
             .into_iter()
-            .filter(|l| l.trim_start().starts_with("impl") && l.contains(&format!(" for {name}")))
+            .filter(|l| {
+                l.trim_start().starts_with("impl")
+                    && l.split_whitespace()
+                        .any(|w| w == name || w == format!("{name}{{"))
+            })
             .collect();
         assert_eq!(impls.len(), 1, "{name} の trait 実装の数");
         assert!(impls[0].contains("fmt::Debug"));
@@ -168,6 +235,17 @@ fn scanner_positive_control() {
     .concat();
     let prod = production(&synthetic);
     assert_eq!(literal_sites(prod, &name), 1);
+    // 複数行の構造体式・`Self { _private }`・公開定数・`const fn` を検出できる。
+    let multi = format!("pub const BYPASS: {name} = {name} {{\n    _private: (),\n}};\n");
+    assert_eq!(literal_sites(&multi, &name), 1);
+    let inherent = format!(
+        "impl {name} {{\n    pub fn forge() -> Self {{\n        Self {{ _private: () }}\n    }}\n}}\n"
+    );
+    assert_eq!(compact(&inherent).matches("Self{_private").count(), 1);
+    assert_eq!(literal_sites(&inherent, &name), 1);
+    let cf = fn_signatures("pub const fn mk() -> Fake {\n}\n");
+    assert_eq!(cf.len(), 1);
+    assert_eq!(cf[0].1, "mk");
     let sigs = fn_signatures(prod);
     assert_eq!(returning(&sigs, "pub", &name), set(&["make"]));
     assert_eq!(returning(&sigs, "pub(crate)", &name), set(&["inner"]));
@@ -198,6 +276,10 @@ macro_rules! has_trait {
 // LIFE-4: 印は複製・既定値で得られない。陽性対照として InviteInvalid は Clone・Copy を持つ。
 #[test]
 fn markers_cannot_be_duplicated_or_defaulted() {
+    // probe 自体の対照: 持つ型で true、持たない型で false の両方が出る。
+    assert!(has_trait!(String, Clone));
+    assert!(!has_trait!(String, Copy));
+    assert!(has_trait!(u8, Copy));
     assert!(has_trait!(InviteInvalid, Clone));
     assert!(has_trait!(InviteInvalid, Copy));
     assert!(!has_trait!(InviteInvalid, Default));
