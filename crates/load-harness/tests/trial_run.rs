@@ -384,8 +384,8 @@ fn it_record_started_line(r: &fandhe_auth_it_harness::RunRecord) -> String {
 // 陽性対照は置かない（設定から値が届く経路が無い）。照合そのものの検出力は負荷の記録側の陽性対照で見る。
 // 署名鍵（`AssertionSigningKey`）の秘密値（PKCS#8 の全文と `d`）は、試験の側で鍵を作って登録簿に入れる
 // （`signing_key_with_secrets`。#6050）。書き出した 3 種のファイル（it-run の記録・負荷の記録・再書き出し）はすべて
-// 読み戻して照合する。残りは、実環境の走査（Hub `AOPS-73`）と、形の一覧から独立した固定ベクトル（#6039）。
-// TODO(TASK-500): 実環境の走査と、形の一覧から独立した固定ベクトルでの照合（AAUD-30・AAUD-31。#1391・#6039）。
+// 読み戻して照合する。形の一覧からの独立は固定ベクトルの試験で見る（#6039）。残りは、実環境の走査（Hub `AOPS-73`）。
+// TODO(TASK-500): 実環境の走査（AAUD-30・AAUD-31。#1391）。
 // 出力の面の秘密値の扱いは TASK-518（SECR-23。#1407）。
 
 /// 実行時に乱数から作る 16 バイトの値（固定の値をソースに置かない）。`RandomState` は実行ごとに種が変わる。
@@ -653,7 +653,40 @@ fn written_records_have_no_registered_secret_in_any_form() {
     }
 }
 
-/// 陽性対照 1（照合の検出力）: 登録簿の全値・全形（生・`+` を含む base64 も含む）を出力に混ぜると、
+/// 陽性対照 2（形の一覧から独立した固定ベクトル。#6039。AAUD-31 の方法をハーネスの出力に当てはめたもの）。
+/// 陽性対照 1 は `forms` から混ぜる形を作るため、`forms` から 1 つの形を消しても照合の対象と一緒に消えて通る。
+/// ここは期待する符号化済みのバイト列を手書きの固定値で持ち（`forms`・`hex`・`base64_with` を通さない）、
+/// 形ごとの件数をちょうどの値で確かめる。固定値は公開の既知解で、登録簿の秘密値ではない
+/// （「固定の値をソースに置かない」は乱数の登録簿の値の話で、これとは別）。
+/// 入力 `[0xfb, 0xff]` は 6 形が互いに異なる: 長さが 3 の倍数でない（パディングの有無）・62、63 番目の文字を使う
+/// （標準と URL 安全）・16 進に a〜f を含む（大小）・生のバイトが非 ASCII（他の形の部分列にならない）。
+/// パディングありの `+/8=` はパディングなしの `+/8` を含むため、件数は 2 になる（`>= 1` では隠れる）。
+#[test]
+fn matcher_detects_each_form_from_fixed_vectors() {
+    let registry = vec![SecretString::new("fbff".to_owned())];
+    let vectors: [(&str, &[u8], usize); 6] = [
+        ("raw", &[0xfb, 0xff], 1),
+        ("base64 padded", b"+/8=", 2),
+        ("base64 unpadded", b"+/8", 1),
+        ("base64url unpadded", b"-_8", 1),
+        ("hex lower", b"fbff", 1),
+        ("hex upper", b"FBFF", 1),
+    ];
+    // 形を足したとき、固定ベクトルの追加漏れを検出する。
+    assert_eq!(forms(&[0xfb, 0xff]).len(), vectors.len());
+    for (name, encoded, expected) in vectors {
+        let mut haystack = b"note: ".to_vec();
+        haystack.extend_from_slice(encoded);
+        haystack.push(b'\n');
+        assert_eq!(
+            count_matches(&registry, &haystack),
+            expected,
+            "form {name} count mismatch"
+        );
+    }
+}
+
+/// 陽性対照 1（照合の検出力。形の一覧からの独立は `matcher_detects_each_form_from_fixed_vectors` で見る）: 登録簿の全値・全形（生・`+` を含む base64 も含む）を出力に混ぜると、
 /// 照合は形ごとに検出する（混ぜた値の、混ぜた形そのものの件数が 1 以上。合計の件数では見ない）。JWT の形の語も数える。生のバイトと `+` を含む base64 は形の網の外にあり、
 /// `write_new` を通らない。ここは照合そのものの検出力を見る（`write_new` に届く前に、登録簿の 16 進の文字列が語彙外の名前・出典・区間名として拒否されることを次の試験で見る）。
 #[test]
