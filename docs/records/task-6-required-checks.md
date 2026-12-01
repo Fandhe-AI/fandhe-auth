@@ -120,3 +120,9 @@ workflow を足すときに 2 で止まりうる正当な形（誤検出の側�
 - 補足: ブロックスカラーの中で、見出しのキーの列以下の `#` 行の後に、その列より深い行が続く形は 2（以前は `#` 行の後もブロックの中と読み、深い行が値の検査から外れた）。`pr-title.yml` の正規化（`canon_p`）と向きを揃えた（境の列は違う。`canon_p` は見出しの行の字下げ、こちらはキーの列）。残る限界: キーの列より深く本文の字下げより浅い `#` 行（例: キー 8 桁目・本文 10 桁目・`#` 9 桁目）の後の深い行は値の検査から外れる。PyYAML ではこの形も構文エラーだったが、GitHub のパーサーでは確かめていない。
 - 補足: `BASHOPTS=failglob`・`nullglob` と `GLOBIGNORE` が環境にあっても、別のファイルの一覧の展開を変えないよう、`shopt -u failglob nullglob` と `unset GLOBIGNORE` を足した。bash 3.2 には `BASHOPTS` の経路が無い（bash の NEWS では 4.1 で追加）。`BASH_ENV` の経路は残る（`BASH_ENV` で `shopt -s failglob` を入れる形を bash 5.3 で実測。環境を制御される形は範囲外で、冒頭の `shopt -u` は多層防御）。この経路の試験は part 16 の eg1・eg2・eg4。eg1・eg2 は bash 3.2 のジョブ（`test-hooks-bash32`）では直しの有無によらず通り、何も確かめない。eg4 の `GLOBIGNORE` の側を bash 3.2 で確かめられるか（3.2 が環境から `GLOBIGNORE` を取り込むか）は未確認。`BASHOPTS` の経路を確かめるのは bash 4.1 以上で流すジョブで、`ubuntu-latest` の `test-hooks` と、`ci.yml` のコメントでは Homebrew の bash で流す `test-hooks-macos`（試験は実行した bash を `HOOK_BASH` として使う。後者は実機のログでは未確認）。どちらの bash の版も `runs-on` からは言えない。
 - 今の `.github/workflows/` は終了コード 0 のまま。回帰テストは part 16。
+
+## 2026-12-01 追記: #6247 の形は検査に入れない
+
+- 利用者の決定: #6247 の形のうち、今の検査で止まらない 2 つ（前の step の `run:` から `GITHUB_ENV`・`GITHUB_PATH` へ書く形と、`run:` で `scripts/ci-changes.sh` を上書きする形）は `scripts/check-ci-complete.sh` に入れない。他の形は前から 2 で止まるため、判定は変えない。追跡: #6247。
+- 実測（基点は origin/main `7e269c0`）: `check` ジョブのジョブ単位の `env` は 2、ジョブ単位の `container` は 2、step 単位の `env` の `BASH_ENV` は 2、最上位の `env` の `BASH_ENV` は 2。`GITHUB_ENV` へ書く形は 0、`scripts/ci-changes.sh` を上書きする形は 0。止まらない 2 つは `run:` の中身を見ない限界で、`ci-changes.sh` が PR の版で走るのと同じ類に当たる。
+- 扱い: 2026-11-30 の「`run:` の中の `|| true` は入れない。規約とレビュー（#5985）で持つ」と同じ。上の記録は書き換えない。
