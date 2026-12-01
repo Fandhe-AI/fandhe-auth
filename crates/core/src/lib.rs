@@ -11,6 +11,7 @@
 //! 本人確認・復旧・権限付与・管理者承認の判定はプログラムが行い、LLM・検索を経由する経路を置かない
 //! （HAPR-1・SECR-28）。
 //!
+//! 設定の型と既定値は [`auth_config`] に置く（置き場と名前は提案で、人の確認待ち。`HOST-17`）。
 //! 外部ログインの開始の入口は [`external_login`] に置く（置き場と module 名は提案で、人の確認待ち）。
 //! Plugin の登録簿の入口は [`plugin_registry`] に置く（置き場と module 名は提案で、人の確認待ち）。
 //! 組込み先の認可のポート `HostAuthorizer` の契約と誤りの型は [`host_authorizer`] に置く（置き場と module 名は提案で、人の確認待ち）。
@@ -24,6 +25,7 @@
 #![forbid(unsafe_code)]
 
 pub mod approval_summary;
+pub mod auth_config;
 pub mod external_login;
 pub mod host_authorizer;
 pub mod invitation;
