@@ -105,6 +105,8 @@ impl ActorId {
 }
 
 /// 操作の対象の不透明な識別子。作り方は [`ActorId`] と同じ（LIB-3）。
+///
+/// 内部 ID に限る。メールアドレスなどを渡さない（HOST-13）。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ResourceId(String);
 
@@ -144,7 +146,8 @@ pub enum AdminAction {
 /// 認可の判定。2 値に閉じる。
 ///
 /// `Default`・`From<bool>`・`FromStr` を実装せず、許可に倒れる暗黙の道を作らない（HOST-14）。
-/// `#[non_exhaustive]` を付けないのは 2 値に閉じるためで、3 つ目を足す変更は major にする（HOST-23）。
+/// `#[non_exhaustive]` を付けないのは 2 値に閉じるためで（付けない理由を文書に書くことは `LIB-22` が求める）、
+/// 網羅できる enum に列挙子を足すのは、Rust の semver の一般則で major になる。
 /// `Allow` は人の承認の型へ変換できない。`From`・`Into` を持たない（HOST-16・HAPR-1。規則は #5287）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use]
@@ -184,7 +187,7 @@ impl std::error::Error for AuthorizeError {}
 
 /// 組込み先（Hub）が実装する認可の口。本体が管理操作の実行の前に呼ぶ（HOST-14。名前は仮称）。
 ///
-/// 必須メソッドだけを置き、既定の実装つきのメソッドは置かない（HOST-23）。
+/// 必須メソッドだけを置く。`HOST-23` の追記（既定の実装を置くなら安全側に限る）に沿い、安全側の既定も置かない（この repo の選択）。
 ///
 /// 実装側の義務:
 /// - 判定できないときは `Ok(Decision::Allow)` を返さず `Err` を返す。
