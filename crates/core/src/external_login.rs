@@ -62,18 +62,23 @@
 //! use fandhe_auth_secret::SecretString;
 //! let _ = FlowId::new("f").unwrap();
 //! let _ = FlowPurpose::Login;
-//! let _ = BrowserBinding::new(SecretString::new("v"));
+//! let _ = BrowserBinding::new(SecretString::new(std::iter::repeat_n('x', 8).collect::<String>()));
 //! fn _takes(_: Option<FlowState>) {}
 //! ```
 //!
 //! ```compile_fail
 //! // PLG-1: FlowState は構造体リテラルで作れない（欄が非公開）
-//! use fandhe_auth_core::external_login::{BrowserBinding, FlowId, FlowPurpose, FlowState};
+//! use fandhe_auth_core::external_login::{
+//!     BrowserBinding, FlowId, FlowPurpose, FlowState, PinnedConnection,
+//! };
 //! use fandhe_auth_secret::SecretString;
+//! // 全ての欄を列挙する（欄の欠けではなく非公開であることで落ちる）。
+//! let pinned: PinnedConnection = unreachable!();
 //! let _ = FlowState {
+//!     pinned,
 //!     flow_id: FlowId::new("f").unwrap(),
 //!     purpose: FlowPurpose::Login,
-//!     binding: BrowserBinding::new(SecretString::new("v")),
+//!     binding: BrowserBinding::new(SecretString::new(std::iter::repeat_n('x', 8).collect::<String>())),
 //!     expires_at_ms: 0,
 //! };
 //! ```
@@ -88,14 +93,14 @@
 //! // SECR-16: BrowserBinding は構造体リテラルで作れない
 //! use fandhe_auth_core::external_login::BrowserBinding;
 //! use fandhe_auth_secret::SecretString;
-//! let _ = BrowserBinding { value: SecretString::new("v") };
+//! let _ = BrowserBinding { value: SecretString::new(std::iter::repeat_n('x', 8).collect::<String>()) };
 //! ```
 //!
 //! ```compile_fail
 //! // SECR-16: BrowserBinding から値を取り出す口は無い
 //! use fandhe_auth_core::external_login::BrowserBinding;
 //! use fandhe_auth_secret::SecretString;
-//! let b = BrowserBinding::new(SecretString::new("v"));
+//! let b = BrowserBinding::new(SecretString::new(std::iter::repeat_n('x', 8).collect::<String>()));
 //! let _ = b.expose();
 //! ```
 
@@ -512,7 +517,9 @@ mod tests {
         BeginRequest::new(
             cid(c),
             FlowPurpose::Login,
-            BrowserBinding::new(SecretString::new("runtime-built-binding")),
+            BrowserBinding::new(SecretString::new(
+                std::iter::repeat_n('x', 8).collect::<String>(),
+            )),
         )
     }
 
