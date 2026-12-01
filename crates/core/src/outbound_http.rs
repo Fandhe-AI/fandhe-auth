@@ -37,7 +37,7 @@ pub enum OutboundMethod {
 /// 秘密値の型のまま渡す（`SECR-25`〔→ Hub `ARUN-78`〕の本体に残る部分の考え方。`secret-values.md`）。
 /// `Clone` は付けない（秘密値の複製の経路を増やさない）。
 ///
-/// `Debug` は手書きで、URL は scheme・host・path までを出し、userinfo・クエリ・fragment は固定文字列で伏せる
+/// `Debug` は手書きで、URL は scheme・host・port だけを出し、ほかは伏せる
 /// （載せない設計だが、載せられた場合に値をログへ出さないための安全側の締め。この repo の選択）。
 #[non_exhaustive]
 pub struct OutboundRequest {
@@ -50,13 +50,47 @@ pub struct OutboundRequest {
 /// 厳密に解釈できない URL を `Debug` に出すときの固定文字列。
 const REDACTED_URL: &str = "<redacted-url>";
 
-/// `Debug` 用に URL から userinfo・クエリ・fragment を除く。新しい依存を足さず、文字列の位置で切る。
+/// host（英数字・`.`・`-`）または `[` IPv6（16 進と `:`）`]`、続けて任意の `:` と数字だけの port か。
+fn is_strict_host_port(authority: &str) -> bool {
+    let (host_ok, port) = if let Some(rest) = authority.strip_prefix('[') {
+        let Some((inner, after)) = rest.split_once(']') else {
+            return false;
+        };
+        let ok = !inner.is_empty() && inner.chars().all(|c| c.is_ascii_hexdigit() || c == ':');
+        if after.is_empty() {
+            (ok, None)
+        } else {
+            match after.strip_prefix(':') {
+                Some(p) => (ok, Some(p)),
+                None => return false,
+            }
+        }
+    } else {
+        let (h, p) = match authority.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (authority, None),
+        };
+        let ok = !h.is_empty()
+            && h.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+        (ok, p)
+    };
+    host_ok && port.is_none_or(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// `Debug` 用の URL の伏せ方。出すのは scheme・host・port だけで、ほかは伏せる。
 ///
-/// 厳密に解釈できた場合（scheme が `[A-Za-z][A-Za-z0-9+.-]*` で `://` が続き、空でない authority を取り出せ、
-/// `@` が 0 または 1 個で `\` を含まない）だけ scheme・host・path を出す。それ以外は URL 全体を伏せる
-/// （`new` は URL を検証しないため任意の文字列が来る。迷うときは伏せる側に倒す）。
-/// `#` より後は fragment（その中の `?` もクエリではない）、`?` から `#` の前までがクエリ。
+/// - URL のどこかに `@` があれば全体を `<redacted-url>` にする（userinfo の中に `/`・`?`・`#`・`://` があっても
+///   authority の切り出しに頼らず、値を出さないため）。
+/// - `scheme://host[:port]` の厳密な形（scheme は `[A-Za-z][A-Za-z0-9+.-]*`、host は英数字・`.`・`-` か `[` IPv6 `]`、
+///   port は数字）だけ scheme・host・port を出す。外れたら全体を伏せる。
+/// - path があれば `/<redacted>`、クエリは `?<redacted>`、fragment は `#<redacted>` の固定の印だけを足す。
+///
+/// 新しい依存は足さず、文字列の位置で切る。`#` より後は fragment（その中の `?` もクエリではない）。
 fn redact_url(url: &str) -> String {
+    if url.contains('@') {
+        return REDACTED_URL.to_owned();
+    }
     let (before_frag, has_frag) = match url.split_once('#') {
         Some((b, _)) => (b, true),
         None => (url, false),
@@ -65,34 +99,20 @@ fn redact_url(url: &str) -> String {
         Some((b, _)) => (b, true),
         None => (before_frag, false),
     };
-    let Some(i) = base.find("://") else {
+    let Some((scheme, rest)) = base.split_once("://") else {
         return REDACTED_URL.to_owned();
     };
-    let (scheme, rest) = (&base[..i], &base[i + 3..]);
     let mut chars = scheme.chars();
     let scheme_ok = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'));
     let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-    if !scheme_ok
-        || authority.is_empty()
-        || authority.contains('\\')
-        || authority.matches('@').count() > 1
-    {
+    if !scheme_ok || !is_strict_host_port(authority) {
         return REDACTED_URL.to_owned();
     }
-    let (userinfo, host) = match authority.split_once('@') {
-        Some((_, h)) => (true, h),
-        None => (false, authority),
-    };
-    if host.is_empty() {
-        return REDACTED_URL.to_owned();
+    let mut out = format!("{scheme}://{authority}");
+    if !path.is_empty() {
+        out.push_str("/<redacted>");
     }
-    let mut out = format!("{scheme}://");
-    if userinfo {
-        out.push_str("<redacted>@");
-    }
-    out.push_str(host);
-    out.push_str(path);
     if has_query {
         out.push_str("?<redacted>");
     }
@@ -106,7 +126,7 @@ impl fmt::Debug for OutboundRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OutboundRequest")
             .field("method", &self.method)
-            .field("url", &format_args!("{}", redact_url(&self.url)))
+            .field("url", &redact_url(&self.url))
             .field("headers", &self.headers)
             .field("body", &self.body)
             .finish()

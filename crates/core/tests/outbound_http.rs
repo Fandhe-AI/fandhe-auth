@@ -107,7 +107,8 @@ fn secr11_request_response_debug_has_no_values() {
         assert!(!out.contains(&secret));
         assert!(!out.contains(&hexed));
     }
-    assert!(format!("{r:?}").contains("idp.example/token"));
+    assert!(format!("{r:?}").contains("https://idp.example/<redacted>"));
+    assert!(!format!("{r:?}").contains("/token"));
     assert!(format!("{resp:?}").contains("201"));
 }
 
@@ -145,29 +146,122 @@ fn secr25_request_debug_redacts_query_and_fragment() {
 }
 
 #[test]
-fn secr25_request_debug_shows_scheme_host_path_only() {
-    let d = debug_of("https://idp.example/a/b?x=1");
-    assert!(d.contains("https://idp.example/a/b?<redacted>"));
-    assert!(!d.contains("x=1"));
-    let d = debug_of("https://idp.example/a#f");
-    assert!(d.contains("https://idp.example/a#<redacted>"));
-    let d = debug_of("https://idp.example/a?q#f");
-    assert!(d.contains("https://idp.example/a?<redacted>#<redacted>"));
-    // クエリも fragment も無ければそのまま
-    assert!(debug_of("https://idp.example/a").contains("url: https://idp.example/a,"));
-    // 空のクエリ・空の fragment の境界
-    assert!(debug_of("https://idp.example/a?").contains("https://idp.example/a?<redacted>"));
-    assert!(debug_of("https://idp.example/a#").contains("https://idp.example/a#<redacted>"));
-    // `://` を持たない文字列でも値を出さない
-    assert!(!debug_of("rel?token=zz").contains("zz"));
-    assert!(debug_of("rel?token=zz").contains("<redacted-url>"));
-    // userinfo は伏せ、host は残す
-    let d = debug_of(&format!(
-        "{}{}:{}{}idp.example/p",
-        "https://", "user", "pw", "@"
-    ));
-    assert!(d.contains("https://<redacted>@idp.example/p"));
-    assert!(!d.contains("pw"));
+fn secr25_request_debug_shows_scheme_host_port_only() {
+    // 厳密な形だけ scheme・host・port を出し、path・クエリ・fragment は固定の印だけ（String の Debug なので引用符つき）
+    let url = |d: String| {
+        d.split("url: ")
+            .nth(1)
+            .unwrap()
+            .split(", headers")
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    let u = |s: &str| url(debug_of(s));
+    assert_eq!(u("https://idp.example"), "\"https://idp.example\"");
+    assert_eq!(
+        u("https://idp.example:8443"),
+        "\"https://idp.example:8443\""
+    );
+    assert_eq!(
+        u("https://idp.example/"),
+        "\"https://idp.example/<redacted>\""
+    );
+    assert_eq!(
+        u("https://idp.example/a/b?x=1"),
+        "\"https://idp.example/<redacted>?<redacted>\""
+    );
+    assert_eq!(
+        u("https://idp.example?x"),
+        "\"https://idp.example?<redacted>\""
+    );
+    assert_eq!(
+        u("https://idp.example#f"),
+        "\"https://idp.example#<redacted>\""
+    );
+    assert_eq!(
+        u("https://idp.example/a?q#f"),
+        "\"https://idp.example/<redacted>?<redacted>#<redacted>\""
+    );
+    assert_eq!(
+        u("https://idp.example/a?"),
+        "\"https://idp.example/<redacted>?<redacted>\""
+    );
+    assert_eq!(
+        u("https://idp.example/a#"),
+        "\"https://idp.example/<redacted>#<redacted>\""
+    );
+    assert_eq!(
+        u("https://[::1]:8443/p"),
+        "\"https://[::1]:8443/<redacted>\""
+    );
+    assert_eq!(u("https://[2001:db8::1]"), "\"https://[2001:db8::1]\"");
+    assert!(!debug_of("https://idp.example/a/b").contains("a/b"));
+    // 外れた形は全体を伏せる
+    for bad in [
+        "rel?token=zz",
+        "",
+        "https://",
+        "https:///p",
+        "https://host:/p",
+        "https://host:12x/p",
+        "https://ho st/p",
+        "https://[zz]/p",
+        "https://[::1/p",
+        "https://[::1]x/p",
+        "https://[]/p",
+        "1http://h/p",
+        "https://h%41/p",
+    ] {
+        assert_eq!(u(bad), "\"<redacted-url>\"", "{bad:?}");
+    }
+}
+
+#[test]
+fn secr25_request_debug_redacts_audited_userinfo_forms() {
+    let secret = format!("{}-{}", "sv", 565656);
+    let hexed: String = secret.bytes().map(|b| format!("{b:02x}")).collect();
+    let (sch, at, c) = ("https://", "@", ":");
+    let urls = [
+        // userinfo の中に `/`・`://`・`?`・`#` がある形
+        format!("{sch}cid{c}SEC/{secret}{at}idp.example/token"),
+        format!("{sch}cid{c}SEC{c}//{secret}{at}idp.example/t"),
+        format!("{sch}cid{c}SEC?{secret}{at}idp.example/t"),
+        format!("{sch}cid{c}SEC#{secret}{at}idp.example/t"),
+        format!("{sch}u{c}12#{secret}{at}h"),
+        format!("{sch}u{c}{secret}{at}h"),
+        // path・クエリ・fragment に `@` がある形
+        format!("{sch}idp.example/p/{secret}{at}x"),
+        format!("{sch}idp.example/p?e={secret}{at}x"),
+        format!("{sch}idp.example/p#{secret}{at}x"),
+        // 改行・制御文字を含む形
+        format!("{sch}idp.example/p\n{secret}\r\n"),
+        format!("{sch}idp.example\n{secret}"),
+        format!("{sch}idp.example/p?q=\x07{secret}"),
+        // path にセッション識別子
+        format!("{sch}idp.example/p;jsessionid={secret}"),
+        format!("{sch}idp.example/p;jsessionid={secret}?a=b"),
+        format!("{sch}idp.example/{secret}/x"),
+    ];
+    for url in urls {
+        for out in [
+            debug_of(&url),
+            format!(
+                "{:#?}",
+                OutboundRequest::new(OutboundMethod::Get, url.clone())
+            ),
+        ] {
+            assert!(!out.contains(&secret), "raw value leaked");
+            assert!(!out.contains(&hexed), "hex value leaked");
+            assert!(
+                !out.contains('\n') || out.starts_with("OutboundRequest {\n"),
+                "newline from url leaked"
+            );
+        }
+    }
+    // 改行は String の Debug で逃がされ、1 行の出力に生の改行が出ない
+    let d = debug_of(&format!("{sch}idp.example/p\n{secret}"));
+    assert!(!d.contains('\n'));
 }
 
 #[test]
