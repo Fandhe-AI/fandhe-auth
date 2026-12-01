@@ -27,8 +27,11 @@
 //! ```
 //! // 陽性対照: 公開の型は名指しでき、newtype は作れる
 //! use fandhe_auth_core::external_assertion::{
-//!     AssertionIssuer, EvidenceKind, ExternalAssertion, ExternalSubject, VerificationScope,
+//!     AssertionIssuer, AuthEvidence, ConnectionId, EvidenceKind, ExternalAssertion,
+//!     ExternalSubject, VerificationScope,
 //! };
+//! let _ = ConnectionId::new("c").unwrap();
+//! let _ = AuthEvidence::new(EvidenceKind::Oidc);
 //! let _ = AssertionIssuer::new("issuer").unwrap();
 //! let _ = ExternalSubject::new("subject").unwrap();
 //! let _ = EvidenceKind::Oidc;
@@ -37,8 +40,32 @@
 //!
 //! ```compile_fail
 //! // PLG-11: 構造体リテラルで作れない（欄が非公開）
-//! use fandhe_auth_core::external_assertion::ExternalAssertion;
-//! let _ = ExternalAssertion { };
+//! use fandhe_auth_core::external_assertion::{
+//!     AssertionIssuer, AuthEvidence, ConnectionId, EvidenceKind, ExternalAssertion, ExternalSubject,
+//! };
+//! // 全部の欄を書く。失敗の理由は「欄が非公開であること」だけになる
+//! let _ = ExternalAssertion {
+//!     connection_id: ConnectionId::new("c").unwrap(),
+//!     issuer: AssertionIssuer::new("i").unwrap(),
+//!     subject: ExternalSubject::new("s").unwrap(),
+//!     evidence: AuthEvidence::new(EvidenceKind::Oidc),
+//! };
+//! ```
+//!
+//! ```compile_fail
+//! // PLG-11: 検証済みの印なしでは ExternalAssertion::new を呼べない（印を作る手段が外に無い）
+//! use fandhe_auth_core::external_assertion::{
+//!     AssertionIssuer, AuthEvidence, ConnectionId, EvidenceKind, ExternalAssertion, ExternalSubject,
+//!     VerificationScope,
+//! };
+//! let scope = VerificationScope { _private: () };
+//! let _ = ExternalAssertion::new(
+//!     &scope,
+//!     ConnectionId::new("c").unwrap(),
+//!     AssertionIssuer::new("i").unwrap(),
+//!     ExternalSubject::new("s").unwrap(),
+//!     AuthEvidence::new(EvidenceKind::Oidc),
+//! );
 //! ```
 //!
 //! ```compile_fail
@@ -50,7 +77,7 @@
 //! ```compile_fail
 //! // PLG-11: 検証済みの印を構造体リテラルで作れない
 //! use fandhe_auth_core::external_assertion::VerificationScope;
-//! let _ = VerificationScope { };
+//! let _ = VerificationScope { _private: () };
 //! ```
 //!
 //! ```compile_fail
