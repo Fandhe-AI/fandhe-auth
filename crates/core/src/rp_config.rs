@@ -1,7 +1,7 @@
 //! RP（登録済み自社クライアント）の設定の環境区分の型（TASK-197 の 1/8）。
 //!
 //! 本体が持つのは区分の型だけである。Hub の `ARUN-9` へ移したのは、プロファイルの設定値（`PKEY-17`）と、
-//! 検査で拒否したときに起動しない実行（終了コード 2。`PKEY-17`〜`PKEY-19`）である
+//! 検査で拒否したときに起動しない実行（`PKEY-17`〜`PKEY-19`）である
 //! （`D-2026-10-30-1`）。本体は設定を自ら読み込まない（`PKEY-43`・`HOST-22`）。
 //!
 //! 不明な区分の値の扱い（設定の文字列の読み込みを組込み先に任せ、文字列からの変換と綴りを
@@ -20,8 +20,8 @@
 //! 起動時の検査の結果の形だけを本体が固定する〔提案。名前・形は仮称で人が決める〕。
 //! 検査関数（`PKEY-40`。仮称 `RpConfig::validate(profile)`。型と関数は #5442）は
 //! `Result<(), RpConfigRejected>` を返す想定である。`Ok(())` は受理、`Err(RpConfigRejected)` は拒否。
-//! 組込み先は起動時に 1 回呼び、`Err` なら受付を始めない。受理を終了コード 0、拒否を 2 に対応づける実行と
-//! 起動の停止は Hub の `ARUN-9`（Hub の `TASK-554`）が担う。本体は終了コードの値・プロセスの制御を持たない
+//! 組込み先は起動時に 1 回呼び、`Err` なら受付を始めない。受理と拒否を終了コードへ対応づける実行と
+//! 起動の停止は Hub の `ARUN-9`（Hub の `TASK-554`）が担う。本体は終了コードの値・プロセスの制御を持たず、値を写さない
 //! （`DPOL-1`・`HOST-22`）。
 //!
 //! 呼べる検査関数は、最初の規則と一緒に入れる。規則 0 件のまま何でも受理する入口は作らない。
@@ -109,18 +109,13 @@ impl std::error::Error for RpConfigRejected {}
 mod tests {
     use super::RpConfigRejected;
 
-    // Hub の `ARUN-9` の代役。契約の形を示すだけで、Hub の振る舞いの証明ではない。
-    fn exit_status(r: Result<(), RpConfigRejected>) -> u8 {
-        match r {
-            Ok(()) => 0,
-            Err(RpConfigRejected) => 2,
-        }
-    }
-
+    // Hub の `ARUN-9` が受理と拒否を区別できる形（`Result`）であることだけを確かめる。終了コードの値は Hub の担当で写さない。
     #[test]
-    fn accepted_maps_to_zero_and_rejected_to_two() {
-        assert_eq!(exit_status(Ok(())), 0);
-        assert_eq!(exit_status(Err(RpConfigRejected)), 2);
+    fn accepted_and_rejected_are_distinguishable() {
+        let ok: Result<(), RpConfigRejected> = Ok(());
+        let err: Result<(), RpConfigRejected> = Err(RpConfigRejected);
+        assert!(ok.is_ok());
+        assert!(err.is_err());
     }
 
     #[test]
