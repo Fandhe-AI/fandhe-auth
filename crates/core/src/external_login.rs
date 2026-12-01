@@ -3,9 +3,10 @@
 //! 役割: 外部ログインを始めるとき、選べる接続を組込み先が登録した接続だけに限る。
 //! 要求の側は接続 ID を名指すだけで、接続の設定・Plugin の識別子・方式は受けない。
 //! 引けない ID は拒否する（fail-closed）。成功すると、引いた結果から作った [`PinnedConnection`] を返す。
-//! この値は crate の外では作れない。
+//! この値は crate の外では作れない。ただし `RegisteredConnection::new` が公開なので、`TASK-743` の照合までは、
+//! 登録済みであることの保証にはならない（引いた結果を信じる前提）。
 //!
-//! 根拠: `PLG-1`（開始の時点で、接続と Plugin は登録の側から決まる）・`PLG-32`（拒否の外向きの形は同じ。内部の分類は残す）・
+//! 根拠: `PLG-1`（開始の時点で、接続と Plugin は登録の側から決まる）・`PLG-32` の考え方（`THRT-25` と同じ。外向きの形は理由によらず同じにし、内部の分類は残す。`PLG-32` は完了の側の行で、開始の拒否に直接当てた規則ではない）・
 //! `PLG-41` の (1)・`A-2026-10-30-3`・`A-2026-10-30-7`・`D-2026-11-21-9` の (4)(g)(n)・`LIB-1`・`LIB-22`・`DPOL-1`。
 //!
 //! 境界: I/O・時刻・乱数・ログを持たない（`DPOL-1`）。接続の登録簿は組込み先が [`ConnectionLookup`] で渡す。
@@ -136,7 +137,7 @@ impl RegisteredConnection {
 }
 
 /// 登録簿の読み取りだけの口。組込み先が実装する。書き込み（登録・有効化・無効化）の口は置かない
-/// （`TASK-743`・`TASK-738`・`TASK-746`）。同期にしたのは、引く先が各インスタンスのメモリ上の登録簿だから（`PLG-42`）。
+/// （`TASK-743`・`TASK-738`・`TASK-746`）。同期にしたのは、引く先が各インスタンスのメモリ上の登録簿だから（〔提案〕。`PLG-42` は登録の検査の行で、同期の根拠を直接書いてはいない）。
 pub trait ConnectionLookup {
     /// 登録済みならその接続を返す。引けなければ `None`。
     fn lookup(&self, id: &ConnectionId) -> Option<RegisteredConnection>;
@@ -163,6 +164,11 @@ impl BeginRequest {
 }
 
 /// 開始で固定した接続。[`begin_external_login`] だけが作れる（欄は非公開で、`Default`・`From` も無い）。
+///
+/// 注意: 登録済みであることの保証は、[`RegisteredConnection::new`] が公開である間（`TASK-743` の照合まで）は成り立たない。
+/// 保証するのは「要求の値からは作れない」ことまで。
+///
+/// `#[non_exhaustive]` を付けない理由: 欄が非公開で、crate の外から構造体リテラルで作れないため。
 // TODO(#5387): これを FlowState へ固定して保存する。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PinnedConnection {
@@ -197,26 +203,32 @@ impl BeginOutcome {
     }
 }
 
-/// 拒否の内部の分類。外向きには出さず、[`BeginError::reason_code`] だけが返す。
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BeginRejectReason {
+/// 拒否の内部の分類（〔提案〕。名前・粒度は仮で、人の確認待ち）。
+///
+/// 監査へは列挙子で渡し、文字列にするのは送り出すときの直列化だけにする（`D-2026-11-30-5`）。
+/// 監査のラベルの値は別に決める（未定）ため、ここに文字列の値を置かない。外向きの応答には使わない（`THRT-25`）。
+/// `Debug` は列挙子の名前だけを出し、要求された接続 ID を含まない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BeginRejectReason {
+    /// 登録簿に無い接続 ID。
     ConnectionUnknown,
+    /// 登録簿の結果の接続 ID が、要求とバイト列で一致しない。
     LookupMismatch,
 }
 
-/// 開始の拒否。`Display`・`Debug` とも理由によらず同じで、要求された ID を出さない（`PLG-32`・`THRT-25`）。
+/// 開始の拒否。`Display`・`Debug` とも理由によらず同じで、要求された ID を出さない（`PLG-32` の考え方・`THRT-25`）。
+///
+/// `#[non_exhaustive]` を付けない理由: 欄が非公開で、crate の外から構造体リテラルで作れないため。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct BeginError {
     reason: BeginRejectReason,
 }
 
 impl BeginError {
-    /// 内部の分類（監査に渡す口の想定。`HOST-13`）。外向きの応答には使わない。
-    pub fn reason_code(&self) -> &'static str {
-        match self.reason {
-            BeginRejectReason::ConnectionUnknown => "connection_unknown",
-            BeginRejectReason::LookupMismatch => "connection_lookup_mismatch",
-        }
+    /// 内部の分類（監査に渡す口の想定。`HOST-10`・`D-2026-11-30-5`）。外向きの応答には使わない。
+    pub fn reason(&self) -> BeginRejectReason {
+        self.reason
     }
 }
 

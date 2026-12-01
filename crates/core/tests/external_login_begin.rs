@@ -2,8 +2,8 @@
 //! 代替の登録簿は試験ファイルの中だけに置く（DPOL-28〜32）。
 
 use fandhe_auth_core::external_login::{
-    BeginRequest, ConnectionId, ConnectionLookup, PluginId, RegisteredConnection,
-    begin_external_login,
+    BeginRejectReason, BeginRequest, ConnectionId, ConnectionLookup, PluginId,
+    RegisteredConnection, begin_external_login,
 };
 use std::collections::HashMap;
 
@@ -62,7 +62,7 @@ fn plg_1_registered_connection_can_begin_and_is_pinned_from_registry() {
 fn plg_1_unregistered_connection_is_rejected() {
     let reg = Exact::with("corp-idp", "plugin-a");
     let err = begin_external_login(&BeginRequest::new(cid("other")), &reg).unwrap_err();
-    assert_eq!(err.reason_code(), "connection_unknown");
+    assert_eq!(err.reason(), BeginRejectReason::ConnectionUnknown);
 }
 
 #[test]
@@ -89,7 +89,7 @@ fn plg_1_lookalike_ids_are_rejected() {
 fn plg_1_loose_lookup_result_is_rejected_by_exact_match_check() {
     let loose = CaseInsensitive(conn("corp-idp", "plugin-a"));
     let err = begin_external_login(&BeginRequest::new(cid("CORP-IDP")), &loose).unwrap_err();
-    assert_eq!(err.reason_code(), "connection_lookup_mismatch");
+    assert_eq!(err.reason(), BeginRejectReason::LookupMismatch);
     let other = AlwaysOther(conn("corp-idp", "plugin-a"));
     assert!(begin_external_login(&BeginRequest::new(cid("x")), &other).is_err());
 }
@@ -106,7 +106,9 @@ fn plg_32_rejections_look_the_same_and_do_not_echo_the_requested_id() {
         &AlwaysOther(conn("corp-idp", "p")),
     )
     .unwrap_err();
-    assert_ne!(unknown.reason_code(), mismatch.reason_code());
+    assert_eq!(unknown.reason(), BeginRejectReason::ConnectionUnknown);
+    assert_eq!(mismatch.reason(), BeginRejectReason::LookupMismatch);
+    assert_ne!(unknown.reason(), mismatch.reason());
     assert_eq!(unknown.to_string(), mismatch.to_string());
     assert_eq!(format!("{unknown:?}"), format!("{mismatch:?}"));
     for e in [&unknown, &mismatch] {
