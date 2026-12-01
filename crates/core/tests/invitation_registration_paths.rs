@@ -134,14 +134,31 @@ fn marker_literals_have_exactly_one_site() {
     assert!(!c.contains(")_private"));
 }
 
+// src/ 以下の `.rs` を再帰して集める（下位ディレクトリの module も走査の対象にする）。
+fn rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            rs_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+// 走査するファイル数の下限（invitation.rs を除く、この試験を書いた時点の数）。
+// ディレクトリの取り違えや走査の空振りで 0 件のまま通らないための床で、緩めない。
+const MIN_SCANNED_FILES: usize = 9;
+
 // LIFE-4: 他の module には印の構造体リテラルが無い（欄が非公開なので書けないが、走査でも確かめる）。
 #[test]
 fn other_modules_do_not_forge_markers() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    rs_files(&dir, &mut files);
     let mut checked = 0;
-    for entry in std::fs::read_dir(&dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().is_none_or(|e| e != "rs") || path.ends_with("invitation.rs") {
+    for path in files {
+        if path.ends_with("invitation.rs") {
             continue;
         }
         let c = compact(&std::fs::read_to_string(&path).unwrap());
@@ -153,7 +170,10 @@ fn other_modules_do_not_forge_markers() {
         }
         checked += 1;
     }
-    assert!(checked > 0);
+    assert!(
+        checked >= MIN_SCANNED_FILES,
+        "走査したファイル数が下限を下回る: {checked}"
+    );
 }
 
 // LIFE-4: 印の型を持つ `const`・`static` は無い（公開定数での生成経路）。
