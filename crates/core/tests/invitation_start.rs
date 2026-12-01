@@ -1,0 +1,132 @@
+//! 招待の開始の判定の公開 API の試験（#411・`TASK-246` 1/6。`LIFE-4`・`THRT-25`・`AUDB-16`）。
+//! 値は実行時に生成し、秘密値らしい固定の値をコミットしない。
+
+use fandhe_auth_core::invitation::{
+    InviteInvalid, InviteRecord, InviteRecordView, InviteUseState, InviteValueFormat,
+    check_invite_value, decide_invite_start,
+};
+use fandhe_auth_secret::SecretString;
+
+const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+fn format() -> InviteValueFormat {
+    InviteValueFormat::new(16, 64).unwrap()
+}
+
+/// 試験用の決定的な生成（乱数 crate を足さない）。
+fn valid_value(i: usize) -> SecretString {
+    let len = 16 + (i % 40);
+    let s: String = (0..len)
+        .map(|k| ALPHABET[(i * 31 + k * 7 + k * k) % ALPHABET.len()] as char)
+        .collect();
+    SecretString::new(s)
+}
+
+fn found(state: InviteUseState, exp: i64) -> InviteRecord {
+    InviteRecord::Found(InviteRecordView::new(exp, state))
+}
+
+fn start(
+    value: Option<&SecretString>,
+    record: &InviteRecord,
+    now: i64,
+) -> Result<(), InviteInvalid> {
+    let checked = check_invite_value(value, &format())?;
+    decide_invite_start(checked, record, now).map(|_| ())
+}
+
+// LIFE-4: 招待なしでは成立 0 件。
+#[test]
+fn missing_never_starts() {
+    for i in 0..100 {
+        let r = found(InviteUseState::Unused, i64::MAX);
+        assert_eq!(start(None, &r, i as i64), Err(InviteInvalid));
+    }
+}
+
+// LIFE-4: 不明な値（形は正しい）では成立 0 件。
+#[test]
+fn unknown_never_starts() {
+    for i in 0..100 {
+        let v = valid_value(i);
+        assert_eq!(
+            start(Some(&v), &InviteRecord::NotFound, 0),
+            Err(InviteInvalid)
+        );
+    }
+}
+
+// LIFE-4: 不正な形は照会に進まず、成立 0 件。
+#[test]
+fn malformed_never_starts() {
+    let mut bad: Vec<String> = vec![String::new(), "a".repeat(15), "a".repeat(65)];
+    for i in 0..100usize {
+        let mut s = valid_value(i).expose().to_string();
+        let pos = i % s.len();
+        let bad_ch = ["+", "/", "=", " ", "\u{3042}", "\u{0}", "\n", "\u{7f}"][i % 8];
+        s.replace_range(pos..=pos, bad_ch);
+        bad.push(s);
+    }
+    assert!(bad.len() >= 100);
+    for b in bad {
+        let v = SecretString::new(b);
+        assert!(check_invite_value(Some(&v), &format()).is_err());
+        let r = found(InviteUseState::Unused, i64::MAX);
+        assert_eq!(start(Some(&v), &r, 0), Err(InviteInvalid));
+    }
+}
+
+// LIFE-4: 使用済み、fail-closed の補いとして失効・期限切れも成立 0 件。
+#[test]
+fn consumed_revoked_expired_never_start() {
+    for i in 0..100 {
+        let v = valid_value(i);
+        assert!(start(Some(&v), &found(InviteUseState::Consumed, i64::MAX), 0).is_err());
+        assert!(start(Some(&v), &found(InviteUseState::Revoked, i64::MAX), 0).is_err());
+        assert!(
+            start(
+                Some(&v),
+                &found(InviteUseState::Unused, 1_000),
+                1_000 + i as i64
+            )
+            .is_err()
+        );
+    }
+}
+
+// AUDB-16: exp - 1ms は成立（陽性対照）、exp と exp + 1ms は拒否。時刻は渡した値だけで決まる。
+#[test]
+fn expiry_boundary() {
+    let v = valid_value(1);
+    for exp in [1_000_i64, 0, 4_102_444_800_000] {
+        let r = found(InviteUseState::Unused, exp);
+        assert!(start(Some(&v), &r, exp - 1).is_ok());
+        assert!(start(Some(&v), &r, exp).is_err());
+        assert!(start(Some(&v), &r, exp + 1).is_err());
+    }
+}
+
+// 陽性対照: 正しい入力は 100/100 成立する（常に拒否では通らない）。
+#[test]
+fn valid_always_starts() {
+    for i in 0..100 {
+        let v = valid_value(i);
+        assert!(start(Some(&v), &found(InviteUseState::Unused, 10_000), 9_999).is_ok());
+    }
+}
+
+// THRT-25: 拒否は 1 種類で、Debug は固定。値・理由を含まない。
+#[test]
+fn rejection_is_single_and_fixed() {
+    let v = valid_value(3);
+    let a = start(None, &InviteRecord::NotFound, 0).unwrap_err();
+    let b = start(Some(&v), &InviteRecord::NotFound, 0).unwrap_err();
+    let c = start(Some(&v), &found(InviteUseState::Consumed, 9), 0).unwrap_err();
+    assert!(a == b && b == c);
+    for e in [a, b, c] {
+        for s in [format!("{e:?}"), format!("{e:#?}")] {
+            assert_eq!(s, "InviteInvalid");
+            assert!(!s.contains(v.expose()));
+        }
+    }
+}
