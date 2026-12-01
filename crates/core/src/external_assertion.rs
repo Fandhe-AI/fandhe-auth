@@ -8,12 +8,14 @@
 //! OIDC・OAuth・SAML を区別できる）、`PLG-22`（同一プロセスの Plugin は信頼済みコードで、
 //! この封じは誤りを防ぐためのもの。悪意のあるコードからの隔離ではない）、`D-2026-11-21-9`。
 //!
-//! 境界: I/O・時刻・乱数・ログを持たない（`DPOL-1`）。依存を足さない。検証を外す feature・環境変数・
-//! 暫定の公開コンストラクタを置かない（`DPOL-27`〜`DPOL-32`）。
+//! 境界: I/O・時刻・乱数・ログを持たない（`DPOL-1`）。依存を足さない。検証を外す feature・環境変数を置かない
+//! （`DPOL-28`・`DPOL-30`〜`DPOL-32`）。暫定の公開コンストラクタを置かない件そのものは、spec の根拠なし
+//! （この repo の方針）。
 //!
 //! 状態: 名前・置き場はすべて仮称・〔提案〕で、人の確認待ちである（ACPT-7）。この module があることは
 //! `PLG-11` を満たしたことを意味しない。subject の出所の値の集合（G11）は未決で、ここに置かない
-//! （#5399 と `TASK-738` の前に利用者が決める。`D-2026-11-21-12`・`D-2026-11-21-14`）。
+//! （G11 は `TASK-732` の受け先。着手の前に利用者が決める。`D-2026-11-21-12` の (4)(b)・`D-2026-11-21-14`。
+//! 決めた記録は無い。値はまだ置かない）。
 //!
 //! やらないこと（受け先）:
 //! - 方式ごとの検証済みの根拠の中身・照合・「不明」の欄: `TASK-743`
@@ -112,9 +114,17 @@ pub struct AssertionIssuer(String);
 /// 外部の subject（仮称）。空文字だけを拒否する。
 ///
 /// TODO(#5399): 安定した識別子であることの検査と、メール・表示名を識別に使わない規則を足す（PLG-15）。
-/// TODO(#5403): `Debug` の出し方を見直す（SECR-23）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `Debug` は値を出さず固定の印にする（`IDLK-18`・`SECR-23`。subject は個人を指す識別子）。
+///
+/// TODO(#5403): 秘密値の確認の試験（`SECR-23` の走査）をこの型にも広げる。
+#[derive(Clone, PartialEq, Eq)]
 pub struct ExternalSubject(String);
+
+impl fmt::Debug for ExternalSubject {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ExternalSubject(<redacted>)")
+    }
+}
 
 /// 値が空で作れなかったことを表す誤り。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,13 +221,27 @@ impl VerificationScope {
 ///
 /// 欄は全て非公開で、必須の 4 項目を欠けられない。`Default`・`Deserialize`・文字列からの変換は持たない。
 ///
+/// `Debug` は認証根拠の種別だけを出す。subject は `IDLK-18` により出さない。issuer・接続 ID を
+/// 出してよいかは規約に無いため、伏せる側に倒した（決まったら見直す）。
+///
 /// TODO(#5399): 属性（メールなど。識別にも連結にも使わない）を足す。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ExternalAssertion {
     connection_id: ConnectionId,
     issuer: AssertionIssuer,
     subject: ExternalSubject,
     evidence: AuthEvidence,
+}
+
+impl fmt::Debug for ExternalAssertion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExternalAssertion")
+            .field("connection_id", &format_args!("<redacted>"))
+            .field("issuer", &format_args!("<redacted>"))
+            .field("subject", &format_args!("<redacted>"))
+            .field("evidence_kind", &self.evidence.kind())
+            .finish()
+    }
 }
 
 impl ExternalAssertion {
@@ -288,6 +312,27 @@ mod tests {
         assert_eq!(ConnectionId::new(""), Err(EmptyValueError));
         assert_eq!(AssertionIssuer::new(""), Err(EmptyValueError));
         assert_eq!(ExternalSubject::new(""), Err(EmptyValueError));
+    }
+
+    #[test]
+    fn idlk_18_debug_hides_subject_and_issuer() {
+        let subject = ExternalSubject::new("subj-marker-7f3a").unwrap();
+        assert!(!format!("{subject:?}").contains("subj-marker-7f3a"));
+        assert!(!format!("{subject:#?}").contains("subj-marker-7f3a"));
+        let scope = VerificationScope::new();
+        let a = ExternalAssertion::new(
+            &scope,
+            ConnectionId::new("conn-marker-1c2d").unwrap(),
+            AssertionIssuer::new("iss-marker-9b8e").unwrap(),
+            subject,
+            AuthEvidence::new(EvidenceKind::Oidc),
+        );
+        for out in [format!("{a:?}"), format!("{a:#?}")] {
+            assert!(!out.contains("subj-marker-7f3a"));
+            assert!(!out.contains("iss-marker-9b8e"));
+            assert!(!out.contains("conn-marker-1c2d"));
+            assert!(out.contains("Oidc"));
+        }
     }
 
     #[test]
