@@ -33,13 +33,22 @@
 //! assert_eq!(c.first_passkey_grant_ttl(), None);
 //! ```
 //!
-//! 欄は非公開で、構造体リテラルから作れない。次の `compile_fail` はその意図の確認だが、
-//! 別の理由のコンパイルエラーでも通る弱い確認である。
+//! 欄は非公開で、構造体リテラルから作れない。次の `compile_fail` は 6 欄すべてを書いたリテラルで、
+//! 欄が非公開であること（E0451）だけが落ちる理由になる。ただし `compile_fail` は
+//! エラーの番号まで確かめないため、別の理由のコンパイルエラーでも通る弱い確認である
+//! （欄の名前・型を変えたときは、この例も合わせて直す）。
 //!
 //! ```compile_fail
 //! use fandhe_auth_core::auth_config::AuthConfig;
 //!
-//! let _ = AuthConfig { notice_retry_cutoff: std::time::Duration::ZERO };
+//! let _ = AuthConfig {
+//!     notice_retry_cutoff: std::time::Duration::ZERO,
+//!     change_feed_retention: std::time::Duration::ZERO,
+//!     max_partition: None,
+//!     first_passkey_grant_ttl: None,
+//!     status_probe_interval: None,
+//!     status_snapshot_max_age: None,
+//! };
 //! ```
 
 use std::time::Duration;
