@@ -177,8 +177,9 @@ UTF-8・LF の 1 行 1 項目 `key: value`。キーは ASCII 固定。
 - 発行者は構成に 1 つだけ持つ。サービスは `client_id` だけを持ち、本人 DB・ログイン実装・発行者を持たない。
   本人を作る元は `IdentitySource::Issuer` だけ（宣言。実際の確認は 3/4）。
 - 構成の `iss` は `presentation_expectations`・`check_issuer` で Hub の stub・console の stub の設定へ同じ値を配る。
-- ハーネスの種類（`ComponentKind`）は足さない。サービスごとの本人 DB を持たないことの裏付けは、同じ種類の 2 つ目の
-  拒否（`Duplicate`）を `tests/two_service_sso.rs` で確かめる。
+- ハーネスの種類（`ComponentKind`）は足さない。ハーネスの構成上 Database は 1 つで、同じ種類の 2 つ目は拒否される
+  （`Duplicate`。`tests/two_service_sso.rs`）。これは構成の制約を確かめるだけで、`DPOL-6` の「各サービスが別の本人 DB を
+  持たない」ことの裏付けではない。その確認は 3/4（#1023）で行う。
 - 発行者の実体は `TASK-716` の完了まで `IssuerInstance::NotStarted` で、Fake の発行者を置かず達成に数えない（`ACPT-7`）。
   stub の合格を実物の合格に数えない（`A-2026-10-28-9`）。
 - 範囲外: 2 サービスへのログインと SSO の成立（2/4）、`iss` が 1 つであること等の確認（3/4）、結果の記録（4/4）、

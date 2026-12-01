@@ -114,7 +114,7 @@ fn debug_and_display_do_not_leak_values() {
 }
 
 #[test]
-fn second_database_is_rejected_so_services_share_no_own_db() {
+fn harness_config_allows_only_one_database() {
     let cfg = HarnessConfig::new()
         .with(Box::new(Database::new(DatabaseConfig::new())))
         .with(Box::new(Database::new(DatabaseConfig::new())));

@@ -19,7 +19,8 @@ use fandhe_auth_hub_stub::presentation::PresentationExpectations;
 
 /// 登録済みクライアントとしてのサービス 1 件（`DPOL-6`）。`client_id` だけを持つ。
 ///
-/// 本人 DB・接続先・発行者を表す欄を持たないので、サービスが自前の本人 DB を持つ構成は書けない。
+/// 本人 DB・接続先・発行者を表す欄を持たないので、サービスが自前の本人 DB を持つ構成はこの型では書けない。
+/// これは型の形の制約で、`DPOL-6` の「別の本人 DB を持たない」ことの担保ではない（確認は #1023）。
 #[derive(Clone, PartialEq, Eq)]
 pub struct ServiceClient {
     client_id: String,
