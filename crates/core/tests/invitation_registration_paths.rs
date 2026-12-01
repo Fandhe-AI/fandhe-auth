@@ -1,4 +1,5 @@
-//! 登録の開始の経路が `invite/start` の判定の 1 本だけであることの確認
+//! 登録の開始の経路が `invite/start` の判定（`check_invite_value` → `decide_invite_start`）の 1 本だけであることの確認
+//! （crate 内の入口 `redeem_invite_start` は `check_value_reason` と `decide_reason` を通り、印を自分で作らない）
 //! （#412・`TASK-246` の 2/6。`LIFE-4`・`D-2026-10-15-23`・`THRT-25`・`AUDB-16`）。
 //!
 //! 読み方: 本体は HTTP の経路を持たない（`LIB-1`）。ここでの「登録の経路」は、本体の公開 API で
@@ -205,7 +206,8 @@ fn scan_consts(norm: &str) {
     }
 }
 
-// LIFE-4: 印を返す公開の入口は 1 本ずつ。crate 内の関数も 1 つずつ。
+// LIFE-4: 印を返す公開の入口は 1 本ずつ。crate 内で印を返すのは `decide_reason` と、それを通る
+// `redeem_invite_start` だけ（後者は `check_value_reason`・`decide_reason` を呼び、印を自分で作らない）。
 #[test]
 fn entry_points_are_enumerated() {
     let sigs = fn_signatures(production(SOURCE));
@@ -219,7 +221,7 @@ fn entry_points_are_enumerated() {
     );
     assert_eq!(
         returning(&sigs, "pub(crate)", "InviteStartAccepted"),
-        set(&["decide_reason"])
+        set(&["decide_reason", "redeem_invite_start"])
     );
     assert_eq!(
         returning(&sigs, "pub(crate)", "InviteValueChecked"),
