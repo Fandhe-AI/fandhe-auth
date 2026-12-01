@@ -6,7 +6,7 @@
 //! `fandhe-frontend`・`web-sys`。現在時刻・乱数・ファイル・ネットワークを直接読まない（DPOL-1）。
 //!
 //! 時刻・乱数・ID は呼び出し元（server・試験）から引数で受け、同じ入力で同じ出力にする（DPOL-3）。
-//! 受け渡しの型・trait の名前は未決で、ここでは定義しない。
+//! 時刻・乱数の口は [`ports`]（名前・置き場は提案で、人の確認待ち）。ID の受け渡しは未決で、ここでは定義しない。
 //!
 //! 本人確認・復旧・権限付与・管理者承認の判定はプログラムが行い、LLM・検索を経由する経路を置かない
 //! （HAPR-1・SECR-28）。
@@ -24,6 +24,7 @@ pub mod approval_summary;
 pub mod external_login;
 pub mod invitation;
 pub mod plugin_registry;
+pub mod ports;
 pub mod recovery_notice;
 pub mod rp_config;
 pub mod screen_access;
@@ -33,4 +34,4 @@ pub mod uniform_failure;
 
 // 招待の値の検査と登録の開始の判定は [`invitation`] に置く（仮称。`LIFE-4`）。
 
-// TODO(TASK-659): 状態遷移とポリシーの実装、時刻・乱数・ID の受け渡しの型を決めて置く。
+// TODO(TASK-659): 状態遷移とポリシーの実装、ID の受け渡しの型を決めて置く。
