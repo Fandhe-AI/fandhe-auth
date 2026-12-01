@@ -78,7 +78,7 @@ Hub の本番のバイナリの依存監査・advisory の運用は Hub が持�
   DPOL-29（試験用のログインを feature で足す次点の案。Could・検討中）は採っていない。
 - 試験用の仕組みで、本番のビルドに現れない例外は次の 2 つだけ。
   - 契約テストの変異スイッチ。既定で無効（`default` に入れない）の feature か別 crate に閉じ、環境変数だけで有効にならない（DPOL-31）。
-  - メモリの代替アダプター。試験用 feature の後ろに置き、本番の `cargo tree -e features` に現れない（LIB-6）。
+  - メモリの代替アダプター。試験用 feature の後ろか、試験専用の別 crate（本番の crate・Plugin から依存されない）に置き、本番の `cargo tree -e features` に現れない（LIB-6 の読み。2026-12-01 の利用者の決定）。
   運用・検査用の `Ops` は Hub の担当（DPOL-38 の改訂 → Hub `ASTORE-5`）で、本体は作らない。
 - `jsonwebtoken`（DPOL-17）は、決まった feature 以外が有効になっていないかを `cargo tree -e features` で確かめる。
 - HTTP クライアントの具象 crate（`reqwest` 等）は本体の依存に現れないことを `cargo tree --locked --workspace -e normal,build --target all --features "$PROD_FEATURES" -i reqwest` で確かめる（合格: 一致なし。HOST-7・HOST-9）。下の確認手順の bash ブロックにも入れてある。

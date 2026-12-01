@@ -41,7 +41,7 @@ cd "${ROOT_DIR}"
 # 本番対象のディレクトリ（crates/<名前>）。check-openssl-vendored.sh の PROD_PKGS と同じ分類に保つ。
 PROD_DIRS=(core secret db-tests client plugin-oidc backend)
 # 試験専用のディレクトリ。check-openssl-vendored.sh の TEST_ONLY_PKGS と同じ分類に保つ（trial-deps の配下の別 workspace fuzz を含む）。
-TEST_ONLY_DIRS=(hub-stub console-stub it-harness e2e-harness load-harness trial-deps)
+TEST_ONLY_DIRS=(hub-stub console-stub it-harness e2e-harness load-harness trial-deps minimal-host)
 
 CONSTS='6a09e667|bb67ae85|3c6ef372|a54ff53a|510e527f|9b05688c|1f83d9ab|5be0cd19|428a2f98|67452301|efcdab89|98badcfe|10325476|c3d2e1f0|f3bcc908|cbbb9d5d|61707865|3320646e|79622d32|6b206574|9e3779b9|243f6a88|0ffffffc0fffffff|800000000000808a|ffffffff00000001|0x63, *0x7c, *0x77, *0x7b'
 # 語境界は、grep の実装によって \b を解さない環境がありうる（BSD grep〔macOS〕では未検証）ため、POSIX ERE の文字クラスで書く。
