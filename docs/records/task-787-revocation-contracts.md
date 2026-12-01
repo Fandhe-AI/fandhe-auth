@@ -36,14 +36,14 @@ Hub の値・本文は写さず、Hub の ID だけで引く。
 
 | 仮称 | 元の ID | 区分の目安（書き手の読み） |
 | --- | --- | --- |
-| `Revoker` | `RVPG-1`・`RVPG-3`・`RVPG-21`・`RVPG-57`・`RVPG-59` | 本体の型・関数（失効の実行。差し替え点かは未判定） |
+| `Revoker` | `RVPG-1`・`RVPG-3`・`RVPG-15`・`RVPG-21`・`RVPG-53`・`RVPG-57`・`RVPG-59` | 本体の型・関数（失効の実行。差し替え点かは未判定） |
 | `NoticeId` | `RVPG-8` | 本体の型 |
 | `NoticeReceiver::apply` | `RVPG-23`・`RVPG-36` | 本体の関数（受け側の適用規則） |
 | `EgressPolicy` | `RVPG-24`・`RVPG-26`・`RVPG-27`・`RVPG-50`・`RVPG-51` | 他の契約と重なる（外向き通信は `HOST-7`。宛先・https・リダイレクト不追従の要求は各 ID で引く） |
 | `NoticeRetentionConfig::validate` | `RVPG-30`・`RVPG-43` | 本体の設定の検査（`RVPG-60` の期待が本体の契約として名を挙げる） |
 | `StateVersionLedger` | `RVPG-22` | 他の契約と重なる（ストレージ契約。`ASTORE-38`） |
-| `IssuanceRecord` | `RVPG-15`・`RVPG-25` | 他の契約と重なる（ストレージ契約。`ASTORE-25`） |
-| `NoticeKind` | `RVPG-11` | 本体の型 |
+| `IssuanceRecord` | `RVPG-15`・`RVPG-25` | `RVPG-15` は契約で `ASTORE-25` と結ばれ、ストレージ契約と重なる。`RVPG-25` は map で本体（CORE）の分類 |
+| `NoticeKind` | `RVPG-11` | map で契約（CONTRACT）の分類。型とストアの制約の両面があり、ストレージ契約（`ASTORE-25`）と重なる |
 | `NoticeRouter` | `RVPG-17` | 本体の関数 |
 
 ### 3. 一覧から外すもの（理由と受け先）
