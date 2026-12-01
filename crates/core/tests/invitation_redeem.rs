@@ -36,6 +36,13 @@ struct FakeLookup {
     received: RefCell<Vec<SecretString>>,
 }
 
+// SECR-11・SECR-13: 手書きの Debug は固定の文字列だけを出す（seed・received の値を出さない）。
+impl std::fmt::Debug for FakeLookup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FakeLookup")
+    }
+}
+
 impl FakeLookup {
     fn new(seed: Vec<(SecretString, InviteRecordView)>, fail: bool) -> Self {
         Self {
@@ -176,6 +183,19 @@ fn error_debug_is_fixed() {
         .unwrap();
     assert_eq!(format!("{e:?}"), "InviteRedeemError");
     assert!(!format!("{e:#?}").contains(v.expose()));
+}
+
+// SECR-13・SECR-21・SECR-30: 秘密値を持つ試験の入れ物の Debug（{:?}・{:#?}）は seed・received の値を含まない。
+#[test]
+fn fake_lookup_debug_hides_values() {
+    let v = valid_value(3);
+    let l = seeded(3, InviteUseState::Consumed, i64::MAX, false);
+    let _ = redeem_invite_start(Some(&v), &format(), &l, NOW);
+    assert_eq!(l.received.borrow().len(), 1);
+    for out in [format!("{l:?}"), format!("{l:#?}")] {
+        assert_eq!(out, "FakeLookup");
+        assert!(!out.contains(v.expose()));
+    }
 }
 
 // LIFE-4: 読み取りの口だけなので、拒否の後で種が変わらない。
