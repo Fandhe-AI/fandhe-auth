@@ -30,6 +30,7 @@ description: >
   - `crates/core/src/external_login/flow_state_tests.rs` の `Holder`（`BrowserBinding` 経由で秘密値を持つ試験専用の入れ物。関数内の非公開の型。SECR-10・SECR-29・SECR-32）
   - `fandhe-auth-core` の `ConnectionSecrets`（`crates/core/src/secret_provider.rs`。`SecretString` を持つ。SECR-10・SECR-29）
   - `crates/core/src/secret_provider.rs` の試験内の `Holder`（`ConnectionSecrets` 経由で秘密値を持つ試験専用の入れ物。関数内の非公開の型。SECR-10・SECR-29・SECR-32）
+  - `crates/core/src/secret_provider.rs` の試験内の `Two`（`SecretString` を 2 つ持つ試験用プロバイダー。関数内の非公開の型。SECR-10・SECR-29・SECR-32）
 - 例外: 試し実装の crate（`fandhe-auth-trial-deps`。試験専用で消す前提）の中の次の型は、その crate を消すまで一覧（SECR-10・SECR-29）の対象外
   （SECR-29 の 2026-11-20 追記・`D-2026-11-20-14` の (4)(e)）。対象の型の範囲は (4)(e) を超えず、他の crate の型には広げない。どれも秘密値の型を包まない間に限る。
   - `crates/trial-deps/tests/prop_debug.rs` の `Input`: `Debug` が固定の文字列を返す間（手書きの実装）

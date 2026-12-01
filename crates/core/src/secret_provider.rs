@@ -184,9 +184,11 @@ mod tests {
     use super::*;
     use std::task::{Context, Poll, Waker};
 
+    // SECR-10・SECR-29・SECR-30: 試験用の入れ物も秘密値を SecretString で持つ。
+    #[derive(Debug)]
     struct Two {
-        a: String,
-        b: String,
+        a: SecretString,
+        b: SecretString,
     }
 
     impl SecretProvider for Two {
@@ -195,14 +197,8 @@ mod tests {
             conn: &ConnectionId,
         ) -> impl Future<Output = Result<ConnectionSecrets, SecretError>> + Send {
             let r = match conn.as_str() {
-                "a" => Ok(ConnectionSecrets::new(
-                    conn.clone(),
-                    SecretString::new(self.a.clone()),
-                )),
-                "b" => Ok(ConnectionSecrets::new(
-                    conn.clone(),
-                    SecretString::new(self.b.clone()),
-                )),
+                "a" => Ok(ConnectionSecrets::new(conn.clone(), self.a.clone())),
+                "b" => Ok(ConnectionSecrets::new(conn.clone(), self.b.clone())),
                 _ => Err(SecretError::Missing),
             };
             std::future::ready(r)
@@ -212,8 +208,8 @@ mod tests {
     fn provider() -> Two {
         // 値は実行時に作る（固定の秘密らしい文字列をソースに置かない）。
         Two {
-            a: format!("val-{}", 6 * 7),
-            b: format!("val-{}", 7 * 8),
+            a: SecretString::new(format!("val-{}", 6 * 7)),
+            b: SecretString::new(format!("val-{}", 7 * 8)),
         }
     }
 
@@ -232,8 +228,8 @@ mod tests {
         let a = ConnectionId::new("a").unwrap();
         let s = poll_now(p.connection_secrets(&a)).unwrap();
         assert_eq!(s.connection_id(), &a);
-        assert_eq!(s.client_secret().expose(), p.a);
-        assert_ne!(s.client_secret().expose(), p.b);
+        assert_eq!(s.client_secret().expose(), p.a.expose());
+        assert_ne!(s.client_secret().expose(), p.b.expose());
     }
 
     #[test]
@@ -253,14 +249,17 @@ mod tests {
         let s = poll_now(p.connection_secrets(&a)).unwrap();
         for out in [format!("{s:?}"), format!("{s:#?}")] {
             assert_eq!(out, "ConnectionSecrets(<redacted>)");
-            assert!(!out.contains(&p.a));
+            assert!(!out.contains(p.a.expose()));
         }
+        // 派生 Debug の入れ物（Two）でも値が出ない（SECR-13・SECR-30）。
+        let t = format!("{p:?} {p:#?}");
+        assert!(!t.contains(p.a.expose()) && !t.contains(p.b.expose()));
         #[derive(Debug)]
         struct Holder {
             _s: ConnectionSecrets,
         }
         let h = format!("{:?}", Holder { _s: s });
-        assert!(!h.contains(&p.a));
+        assert!(!h.contains(p.a.expose()));
     }
 
     #[test]
