@@ -16,11 +16,14 @@
 //! RP の設定の環境区分の型は [`rp_config`]。プロファイルの設定値（`PKEY-17`）と、拒否したときに起動しない実行（`PKEY-17`〜`PKEY-19`）は Hub の `ARUN-9`。
 //! 不明な値の扱い（設定の文字列の読み込みを組込み先に任せる）は 2026-12-01 の利用者の決定で、spec に記録なし。
 //!
+//! イベント・監査の送出のポートの入口は [`auth_event_sink`] に置く（置き場と module 名は提案で、人の確認待ち）。
+//!
 //! 画面が守る安全条件の型（区分「画面」）は [`ui_safety`] に置く（置き場と module 名は提案で、人の確認待ち）。描画そのものは持たない（LIB-1）。
 
 #![forbid(unsafe_code)]
 
 pub mod approval_summary;
+pub mod auth_event_sink;
 pub mod external_login;
 pub mod invitation;
 pub mod plugin_registry;
