@@ -1,7 +1,7 @@
 //! 認証 DB の永続化の契約 trait を、領域ごとに置く場所の骨組み（TASK-584 1/8）。
 //!
-//! 置き場と module 名（仮称 `db_contract`）は提案で、人の確認待ち。独立 crate
-//! `fandhe-auth-db-contract` にするかは未定（DPOL-38・LIB-15）。
+//! 置き場は、2026-12-01 の利用者の委任による main の案（DPOL-38・LIB-14）として core の module のままにする。
+//! 独立 crate `fandhe-auth-db-contract` への切り出しは、人が LIB-15 の基準で判定して記録するまで行わない（DPOL-38）。
 //!
 //! 呼び出し元は組込み先（Hub）の DB 実装と契約テスト（`fandhe-auth-db-tests`）。
 //! DB ごとの実装・migration は Hub の担当で、ここには置かない（LIB-1・LIB-14）。
@@ -21,4 +21,4 @@
 
 // TODO(TASK-584): 領域ごとの契約 trait を定義する（2/8。領域の一覧は spec の TASK-584 を正とする）。
 // TODO(TASK-584): 書き込みを原子的な操作に限ることを実装する（3/8）。
-// TODO(TASK-684): 独立 crate へ切り出すかの判定（人）。
+// TODO(TASK-684): 独立 crate へ切り出すかの判定（人。記録があるときだけ切り出す。DPOL-38）。
