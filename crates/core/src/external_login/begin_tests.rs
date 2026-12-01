@@ -1,11 +1,27 @@
 //! 外部ログインの開始の入口の試験（TASK-729 1/10）。根拠: PLG-1・PLG-32 の考え方（THRT-25）。
+//! 入口が `pub(crate)` になったため crate の中の単体試験にした（#5391 まで。期待は変えていない）。
 //! 代替の登録簿は試験ファイルの中だけに置く（DPOL-28〜32）。
 
-use fandhe_auth_core::external_login::{
-    BeginRequest, ConnectionId, ConnectionLookup, PluginId, RegisteredConnection,
-    begin_external_login,
+use super::{
+    BeginError, BeginOutcome, BeginRejectReason, BeginRequest, BrowserBinding, ConnectionId,
+    ConnectionLookup, FlowId, FlowPurpose, PluginId, RegisteredConnection, begin_external_login,
 };
+use fandhe_auth_secret::SecretString;
 use std::collections::HashMap;
+
+// SECR-23: 結び付けの値は実行時に組み立てる（固定値をコミットしない）。
+fn request(id: &str) -> BeginRequest {
+    let value: String = ["binding", "for", "begin", "test"].join("-");
+    BeginRequest::new(
+        ConnectionId::new(id).unwrap(),
+        FlowPurpose::Login,
+        BrowserBinding::new(SecretString::new(value)),
+    )
+}
+
+fn begin(req: &BeginRequest, reg: &impl ConnectionLookup) -> Result<BeginOutcome, BeginError> {
+    begin_external_login(req, reg, FlowId::new("flow-1").unwrap(), 1_000)
+}
 
 fn cid(s: &str) -> ConnectionId {
     ConnectionId::new(s).unwrap()
@@ -53,7 +69,7 @@ impl ConnectionLookup for AlwaysOther {
 #[test]
 fn plg_1_registered_connection_can_begin_and_is_pinned_from_registry() {
     let reg = Exact::with("corp-idp", "plugin-a");
-    let out = begin_external_login(&BeginRequest::new(cid("corp-idp")), &reg).unwrap();
+    let out = begin(&request("corp-idp"), &reg).unwrap();
     assert_eq!(out.pinned().connection_id().as_str(), "corp-idp");
     assert_eq!(out.pinned().plugin_id().as_str(), "plugin-a");
 }
@@ -61,7 +77,7 @@ fn plg_1_registered_connection_can_begin_and_is_pinned_from_registry() {
 #[test]
 fn plg_1_unregistered_connection_is_rejected() {
     let reg = Exact::with("corp-idp", "plugin-a");
-    assert!(begin_external_login(&BeginRequest::new(cid("other")), &reg).is_err());
+    assert!(begin(&request("other"), &reg).is_err());
 }
 
 #[test]
@@ -77,31 +93,24 @@ fn plg_1_lookalike_ids_are_rejected() {
         "ｃｏｒｐ-idp",
         "corp-ldp",
     ] {
-        assert!(
-            begin_external_login(&BeginRequest::new(cid(id)), &reg).is_err(),
-            "{id}"
-        );
+        assert!(begin(&request(id), &reg).is_err(), "{id}");
     }
 }
 
 #[test]
 fn plg_1_loose_lookup_result_is_rejected_by_exact_match_check() {
     let loose = CaseInsensitive(conn("corp-idp", "plugin-a"));
-    assert!(begin_external_login(&BeginRequest::new(cid("CORP-IDP")), &loose).is_err());
+    assert!(begin(&request("CORP-IDP"), &loose).is_err());
     let other = AlwaysOther(conn("corp-idp", "plugin-a"));
-    assert!(begin_external_login(&BeginRequest::new(cid("x")), &other).is_err());
+    assert!(begin(&request("x"), &other).is_err());
 }
 
 // 試験名の `plg_32` は PLG-32 の考え方（THRT-25）に沿うことを指す。理由の区別は external_login.rs の中の試験で確かめる。
 #[test]
 fn plg_32_rejections_look_the_same_and_do_not_echo_the_requested_id() {
-    let unknown = begin_external_login(
-        &BeginRequest::new(cid("secret-probe-id")),
-        &Exact::with("corp-idp", "p"),
-    )
-    .unwrap_err();
-    let mismatch = begin_external_login(
-        &BeginRequest::new(cid("secret-probe-id")),
+    let unknown = begin(&request("secret-probe-id"), &Exact::with("corp-idp", "p")).unwrap_err();
+    let mismatch = begin(
+        &request("secret-probe-id"),
         &AlwaysOther(conn("corp-idp", "p")),
     )
     .unwrap_err();
@@ -118,9 +127,7 @@ fn plg_1_many_unregistered_ids_are_never_accepted() {
     // 100 は PoC のパラメータで、要件の値ではない。
     let reg = Exact::with("corp-idp", "p");
     let accepted = (0..100)
-        .filter(|i| {
-            begin_external_login(&BeginRequest::new(cid(&format!("unreg-{i}"))), &reg).is_ok()
-        })
+        .filter(|i| begin(&request(&format!("unreg-{i}")), &reg).is_ok())
         .count();
     assert_eq!(accepted, 0);
 }
@@ -129,4 +136,26 @@ fn plg_1_many_unregistered_ids_are_never_accepted() {
 fn identifiers_reject_empty_string() {
     assert!(ConnectionId::new("").is_err());
     assert!(PluginId::new("").is_err());
+}
+
+// IDLK-5・PLG-2: 本人への結び付けができるまで（TASK-752）、連結・step-up の開始は拒否する。外向きの形は他の拒否と同じ。
+#[test]
+fn idlk_5_link_and_step_up_purposes_are_rejected_with_the_same_outward_shape() {
+    let reg = Exact::with("corp-idp", "plugin-a");
+    let unknown = begin(&request("other"), &reg).unwrap_err();
+    for purpose in [FlowPurpose::Link, FlowPurpose::StepUp] {
+        let req = BeginRequest::new(
+            ConnectionId::new("corp-idp").unwrap(),
+            purpose,
+            BrowserBinding::new(SecretString::new(
+                ["binding", "for", "purpose", "test"].join("-"),
+            )),
+        );
+        let err = begin(&req, &reg).unwrap_err();
+        assert_eq!(err.reason(), BeginRejectReason::PurposeNotSupported);
+        assert_eq!(err.to_string(), unknown.to_string());
+        assert_eq!(format!("{err:?}"), format!("{unknown:?}"));
+    }
+    // 陽性対照: 同じ接続・同じ入力でログインなら成立する。
+    assert!(begin(&request("corp-idp"), &reg).is_ok());
 }

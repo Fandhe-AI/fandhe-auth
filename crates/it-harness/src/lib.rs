@@ -19,6 +19,8 @@
 //!
 //! TASK-13 の 1/8 で障害注入の種類と記録の形式（[`fault`]）を置き、2/8 で DB の遮断と遅延（[`fault::db`]）を、3/8 でインスタンスの停止（`fault::instance`。Unix 限定）を、4/8 で DB の外の保存先の遮断（`fault::external_store`）を、5/8 で Hub の stub の遅れと拒否（`fault::hub_stub`）を、6/8 で時計のずれ（`fault::clock`）を置いた。7/8 で基準線と注入ありを同じ本体で流す入口（`fault::pair`）を置いた。
 //!
+//! TASK-662 の 1/4 で 2 サービスの SSO の構成（[`sso`]）を置いた。発行者の実体は `TASK-716` まで未起動。
+//!
 //! 構成の下書きは `docs/harness/integration.md`。
 
 #![forbid(unsafe_code)]
@@ -30,6 +32,7 @@ pub mod fault;
 pub mod harness;
 pub mod hub_stub;
 pub mod record;
+pub mod sso;
 
 pub use component::{Component, ComponentKind};
 pub use console_stub::{ConsoleStubComponent, ConsoleStubHandle, ConsoleStubSession};
@@ -41,3 +44,7 @@ pub use harness::{
 };
 pub use hub_stub::{HubStubComponent, HubStubHandle, HubStubSession};
 pub use record::{RecordError, RunRecord, UtcTimestamp, VersionInfo};
+pub use sso::{
+    IdentitySource, IssuerInstance, ServiceClient, SsoCompositionError, SsoCompositionErrorKind,
+    TwoServiceSso,
+};
