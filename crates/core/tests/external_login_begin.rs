@@ -1,9 +1,9 @@
-//! 外部ログインの開始の入口の試験（TASK-729 1/10）。根拠: PLG-1・PLG-32。
+//! 外部ログインの開始の入口の試験（TASK-729 1/10）。根拠: PLG-1・PLG-32 の考え方（THRT-25）。
 //! 代替の登録簿は試験ファイルの中だけに置く（DPOL-28〜32）。
 
 use fandhe_auth_core::external_login::{
-    BeginRejectReason, BeginRequest, ConnectionId, ConnectionLookup, PluginId,
-    RegisteredConnection, begin_external_login,
+    BeginRequest, ConnectionId, ConnectionLookup, PluginId, RegisteredConnection,
+    begin_external_login,
 };
 use std::collections::HashMap;
 
@@ -61,8 +61,7 @@ fn plg_1_registered_connection_can_begin_and_is_pinned_from_registry() {
 #[test]
 fn plg_1_unregistered_connection_is_rejected() {
     let reg = Exact::with("corp-idp", "plugin-a");
-    let err = begin_external_login(&BeginRequest::new(cid("other")), &reg).unwrap_err();
-    assert_eq!(err.reason(), BeginRejectReason::ConnectionUnknown);
+    assert!(begin_external_login(&BeginRequest::new(cid("other")), &reg).is_err());
 }
 
 #[test]
@@ -88,12 +87,12 @@ fn plg_1_lookalike_ids_are_rejected() {
 #[test]
 fn plg_1_loose_lookup_result_is_rejected_by_exact_match_check() {
     let loose = CaseInsensitive(conn("corp-idp", "plugin-a"));
-    let err = begin_external_login(&BeginRequest::new(cid("CORP-IDP")), &loose).unwrap_err();
-    assert_eq!(err.reason(), BeginRejectReason::LookupMismatch);
+    assert!(begin_external_login(&BeginRequest::new(cid("CORP-IDP")), &loose).is_err());
     let other = AlwaysOther(conn("corp-idp", "plugin-a"));
     assert!(begin_external_login(&BeginRequest::new(cid("x")), &other).is_err());
 }
 
+// 試験名の `plg_32` は PLG-32 の考え方（THRT-25）に沿うことを指す。理由の区別は external_login.rs の中の試験で確かめる。
 #[test]
 fn plg_32_rejections_look_the_same_and_do_not_echo_the_requested_id() {
     let unknown = begin_external_login(
@@ -106,9 +105,6 @@ fn plg_32_rejections_look_the_same_and_do_not_echo_the_requested_id() {
         &AlwaysOther(conn("corp-idp", "p")),
     )
     .unwrap_err();
-    assert_eq!(unknown.reason(), BeginRejectReason::ConnectionUnknown);
-    assert_eq!(mismatch.reason(), BeginRejectReason::LookupMismatch);
-    assert_ne!(unknown.reason(), mismatch.reason());
     assert_eq!(unknown.to_string(), mismatch.to_string());
     assert_eq!(format!("{unknown:?}"), format!("{mismatch:?}"));
     for e in [&unknown, &mismatch] {

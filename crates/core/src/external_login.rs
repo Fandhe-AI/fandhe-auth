@@ -205,12 +205,13 @@ impl BeginOutcome {
 
 /// 拒否の内部の分類（〔提案〕。名前・粒度は仮で、人の確認待ち）。
 ///
-/// 監査へは列挙子で渡し、文字列にするのは送り出すときの直列化だけにする（`D-2026-11-30-5`）。
-/// 監査のラベルの値は別に決める（未定）ため、ここに文字列の値を置かない。外向きの応答には使わない（`THRT-25`）。
+/// crate の外に出さない（`pub(crate)`）。`D-2026-11-30-5` の対象は login/finish だが、その付記の扱い
+/// （`LoginFailureReason` を crate の外に出さない）に合わせる。公開の範囲は `AuthEvent` ができてから決め直す
+/// （2026-12-01 の利用者の決定）。監査に載せる文字列は列挙された型に限る、という `HOST-10` の考え方に沿い、
+/// ここに文字列の値を置かない（監査のラベルの値は別に決める。未定）。外向きの応答には使わない（`THRT-25`）。
 /// `Debug` は列挙子の名前だけを出し、要求された接続 ID を含まない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum BeginRejectReason {
+pub(crate) enum BeginRejectReason {
     /// 登録簿に無い接続 ID。
     ConnectionUnknown,
     /// 登録簿の結果の接続 ID が、要求とバイト列で一致しない。
@@ -226,8 +227,10 @@ pub struct BeginError {
 }
 
 impl BeginError {
-    /// 内部の分類（監査に渡す口の想定。`HOST-10`・`D-2026-11-30-5`）。外向きの応答には使わない。
-    pub fn reason(&self) -> BeginRejectReason {
+    /// 内部の分類。crate の外に出さない（公開の範囲は `AuthEvent` ができてから決め直す）。外向きの応答には使わない。
+    // 呼び出しは `AuthEvent` の作成後に入る。それまでは試験だけが使う。
+    #[allow(dead_code)]
+    pub(crate) fn reason(&self) -> BeginRejectReason {
         self.reason
     }
 }
@@ -271,4 +274,62 @@ pub fn begin_external_login(
             plugin_id: found.plugin_id,
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cid(s: &str) -> ConnectionId {
+        ConnectionId::new(s).unwrap()
+    }
+
+    fn conn(c: &str, p: &str) -> RegisteredConnection {
+        RegisteredConnection::new(cid(c), PluginId::new(p).unwrap())
+    }
+
+    /// 何も登録していない登録簿。
+    struct Empty;
+
+    impl ConnectionLookup for Empty {
+        fn lookup(&self, _: &ConnectionId) -> Option<RegisteredConnection> {
+            None
+        }
+    }
+
+    /// 緩い代替: 何を聞かれても同じ接続を返す。
+    struct AlwaysOther(RegisteredConnection);
+
+    impl ConnectionLookup for AlwaysOther {
+        fn lookup(&self, _: &ConnectionId) -> Option<RegisteredConnection> {
+            Some(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn unregistered_connection_is_classified_as_unknown() {
+        let err = begin_external_login(&BeginRequest::new(cid("other")), &Empty).unwrap_err();
+        assert_eq!(err.reason(), BeginRejectReason::ConnectionUnknown);
+    }
+
+    #[test]
+    fn loose_lookup_result_is_classified_as_mismatch() {
+        let other = AlwaysOther(conn("corp-idp", "plugin-a"));
+        let err = begin_external_login(&BeginRequest::new(cid("CORP-IDP")), &other).unwrap_err();
+        assert_eq!(err.reason(), BeginRejectReason::LookupMismatch);
+    }
+
+    #[test]
+    fn plg_32_reasons_differ_internally_but_not_in_display_or_debug() {
+        let unknown =
+            begin_external_login(&BeginRequest::new(cid("secret-probe-id")), &Empty).unwrap_err();
+        let mismatch = begin_external_login(
+            &BeginRequest::new(cid("secret-probe-id")),
+            &AlwaysOther(conn("corp-idp", "p")),
+        )
+        .unwrap_err();
+        assert_eq!(unknown.reason(), BeginRejectReason::ConnectionUnknown);
+        assert_eq!(mismatch.reason(), BeginRejectReason::LookupMismatch);
+        assert_ne!(unknown.reason(), mismatch.reason());
+    }
 }
