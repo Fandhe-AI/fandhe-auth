@@ -31,6 +31,8 @@ use std::collections::BTreeSet;
 
 use fandhe_auth_secret::SecretString;
 
+use crate::signing_alg::SigningAlg;
+
 /// 登録の項目名の一覧（仮称。`OCL-3`）。
 ///
 /// #420・#421 が、項目名つきの理由と「一覧に無い項目」の判定に使う唯一の出所である。
@@ -127,18 +129,6 @@ pub(crate) enum ClientType {
     Confidential,
 }
 
-/// ID トークンの署名方式（`OCL-14`・`OCL-15`・`SIGN-1`・`SIGN-2`・`SIGN-8`）。
-///
-/// 閉じた列挙で、`none`・HS 系は表せない。省略時に ES256 へ解決するのは TASK-303（#3699）で、この型は解決しない。
-/// `#[non_exhaustive]` は付けない。許す署名方式の範囲が広がる変更を、組込み先のビルドで気づけるようにするため（〔提案〕）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum IdTokenAlg {
-    /// ES256。
-    Es256,
-    /// RS256。
-    Rs256,
-}
-
 /// トークンエンドポイントのクライアント認証方式（`OCL-17`・`OCL-18`・`OCL-19`）。
 ///
 /// `client_secret_post` は入れない（`OCL-19`。扱いは TASK-305）。
@@ -167,7 +157,7 @@ pub(crate) struct ClientRegistration {
     declared_max_lifetime_secs: LifetimeSecs,
     dpop_required: bool,
     backchannel_logout_uri: Option<String>,
-    id_token_alg: Option<IdTokenAlg>,
+    id_token_alg: Option<SigningAlg>,
     token_endpoint_auth_method: Option<TokenEndpointAuthMethod>,
     verification_keys: Vec<VerificationKey>,
     client_secret_hash: Option<SecretString>,
@@ -213,8 +203,8 @@ impl ClientRegistration {
     pub(crate) fn backchannel_logout_uri(&self) -> Option<&str> {
         self.backchannel_logout_uri.as_deref()
     }
-    /// ID トークンの署名方式（省略は `None`。解決は #3699）。
-    pub(crate) fn id_token_alg(&self) -> Option<IdTokenAlg> {
+    /// 登録で選ぶ ID トークンの署名方式（省略は `None`。省略時の既定は `SigningAlg::for_registration` が決める。`OCL-14`・`SIGN-1`）。
+    pub(crate) fn id_token_alg(&self) -> Option<SigningAlg> {
         self.id_token_alg
     }
     /// クライアント認証方式（省略は `None`）。
@@ -267,10 +257,10 @@ mod tests {
                 ClientType::Confidential => false,
             }
         }
-        fn alg(a: IdTokenAlg) -> &'static str {
+        fn alg(a: SigningAlg) -> &'static str {
             match a {
-                IdTokenAlg::Es256 => "ES256",
-                IdTokenAlg::Rs256 => "RS256",
+                SigningAlg::Es256 => "ES256",
+                SigningAlg::Rs256 => "RS256",
             }
         }
         fn method(m: TokenEndpointAuthMethod) -> &'static str {
@@ -280,7 +270,7 @@ mod tests {
             }
         }
         assert!(is_public(ClientType::Public));
-        assert_eq!(alg(IdTokenAlg::Es256), "ES256");
+        assert_eq!(alg(SigningAlg::Es256), "ES256");
         assert_eq!(
             method(TokenEndpointAuthMethod::PrivateKeyJwt),
             "private_key_jwt"
@@ -318,7 +308,7 @@ mod tests {
         a.verification_keys = vec![VerificationKey("jwk-a".to_owned())];
         let mut b = base("b", ClientType::Confidential);
         b.token_endpoint_auth_method = Some(TokenEndpointAuthMethod::PrivateKeyJwt);
-        b.id_token_alg = Some(IdTokenAlg::Rs256);
+        b.id_token_alg = Some(SigningAlg::Rs256);
         b.verification_keys = vec![VerificationKey("jwk-b".to_owned())];
         let mut c = base("c", ClientType::Confidential);
         c.token_endpoint_auth_method = Some(TokenEndpointAuthMethod::ClientSecretBasic);
@@ -350,7 +340,7 @@ mod tests {
             assert!(c.default_scopes().contains("openid"));
         }
         assert_eq!(v[0].client_id().as_str(), "a");
-        assert_eq!(v[1].id_token_alg(), Some(IdTokenAlg::Rs256));
+        assert_eq!(v[1].id_token_alg(), Some(SigningAlg::Rs256));
         assert_eq!(v[0].verification_keys()[0].as_str(), "jwk-a");
         // 秘密値は assert_eq! に渡さず、失敗時にも値が出ない固定の文言で比べる（secret-values.md）。
         let stored = v[2].client_secret_hash().map(|s| s.expose() == secret);
