@@ -16,10 +16,13 @@
 #![forbid(unsafe_code)]
 
 pub mod approval_summary;
+pub mod invitation;
 pub mod recovery_notice;
 pub mod screen_access;
 pub mod security_headers;
 pub mod ui_safety;
 pub mod uniform_failure;
+
+// 招待の値の検査と登録の開始の判定は [`invitation`] に置く（仮称。`LIFE-4`）。
 
 // TODO(TASK-659): 状態遷移とポリシーの実装、時刻・乱数・ID の受け渡しの型を決めて置く。
