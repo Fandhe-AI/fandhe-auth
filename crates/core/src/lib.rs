@@ -11,12 +11,15 @@
 //! 本人確認・復旧・権限付与・管理者承認の判定はプログラムが行い、LLM・検索を経由する経路を置かない
 //! （HAPR-1・SECR-28）。
 //!
+//! RP の設定の環境区分の型は [`rp_config`]。検査の実行（受付を始めない）は Hub の `ARUN-9`。
+//!
 //! 画面が守る安全条件の型（区分「画面」）は [`ui_safety`] に置く（置き場と module 名は提案で、人の確認待ち）。描画そのものは持たない（LIB-1）。
 
 #![forbid(unsafe_code)]
 
 pub mod approval_summary;
 pub mod recovery_notice;
+pub mod rp_config;
 pub mod screen_access;
 pub mod security_headers;
 pub mod ui_safety;
