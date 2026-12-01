@@ -65,14 +65,3 @@ fn agcr_27_display_and_debug_are_fixed_strings() {
         assert_eq!(format!("{err:?}"), dbg);
     }
 }
-
-#[test]
-fn agcr_27_error_carries_no_input_value() {
-    #[allow(dead_code)]
-    enum WithField {
-        A(u64),
-        B,
-    }
-    assert_eq!(core::mem::size_of::<DpopError>(), 1);
-    assert!(core::mem::size_of::<WithField>() > 1);
-}

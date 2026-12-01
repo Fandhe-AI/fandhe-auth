@@ -97,8 +97,6 @@ impl DpopCheck {
 /// どの列挙子もフィールドを持たず、入力から作った値を運ばない（AGCR-27・SECR-23）。
 /// 外に出す応答の形と固定の語は組込み先と TASK-430 が決める。`Display` は応答の語ではない。
 ///
-/// # Errors
-///
 /// 後の段は細かい理由を新しい列挙子として足してよい。どの列挙子も [`DpopError::check`] で
 /// ちょうど 1 つの区分に戻る。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
