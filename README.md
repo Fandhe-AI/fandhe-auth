@@ -116,7 +116,7 @@ workspace の members は 13 crate で、ルートの `Cargo.toml` に明示し�
 - `e2e-harness`（passkey の E2E のハーネスの枠。`TASK-11`）: 試験専用で、扱いは `hub-stub` と同じです。構成は `docs/harness/e2e.md` です。
 - `load-harness`（計測・負荷のハーネスの計測・集計・負荷の生成・対象の呼び出し・段階を変える実行・記録の出力の部品。`TASK-12`）: 試験専用で、どの crate からも依存されません。試験（dev）だけ `it-harness`・`hub-stub`・`secret`・`ring` に依存します。構成は `docs/harness/load.md` です。
 - `trial-deps`（依存選定の試し実装。`TASK-4`・#35）: 試験専用で、どの crate からも依存されません。`crates/trial-deps/fuzz` は別 workspace で、`exclude` に入れています。
-- `minimal-host`（最小の組込み先・メモリの代替アダプター・模擬 Plugin の置き場。`TASK-716`）: 試験専用で、どの crate からも依存されません。名前と置き場は仮称で、人が確定します。
+- `minimal-host`（最小の組込み先・メモリの代替アダプター・模擬 Plugin の置き場。`TASK-716`）: 試験専用で、本番の crate・Plugin からは依存されません（試験専用の crate からの辺は後続で足しうる）。名前と置き場は仮称で、人が確定します。
 
 crate の段階と一覧の記録は `docs/records/task-714-crate-stages.md` にあります（判定は人が行います）。
 
