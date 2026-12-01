@@ -24,7 +24,7 @@ CI 独自のロジックは持たず、ローカルと同じ `make` / `scripts/`
 | `ci.yml` | `make check (...)` / `make build + make test` / `make lint (...)` / `secret scan (tracked files)` / `make it-db-ci (DB integration frame)` / `deps audit frame (tool install only; ...)` / `hook script tests (ubuntu-latest)` / `hook script tests (macos-latest)` / `hook script tests (macOS bash 3.2)` / `ci-complete` | `pull_request`（`opened` / `synchronize` / `reopened`。`edited` は持たない〔「PR タイトルの検査（`pr-title.yml`）」の節〕。job 単位の `if:` で skip するのは、例外 1 の macOS の 2 ジョブを、フックに関わる変更が無い main 向けの PR で省くときだけ）・`push`（`main` のみ） | `ubuntu-latest`（`test-hooks-macos` と `test-hooks-bash32` のみ `macos-latest`） |
 | `pr-title.yml` | `PR title (Conventional Commits)`（ジョブ `pr-title` の 1 つだけ） | `pull_request`（`opened` / `synchronize` / `reopened` / `edited`。`push` は持たない） | `ubuntu-latest` |
 | `ai-review.yml` | `codex / preflight`・`codex / review`・`codex / post_feedback`（Fandhe-AI/actions の reusable workflow） | `pull_request`（base が `main`。`opened` / `synchronize` / `reopened`） | preflight・post_feedback は `ubuntu-latest`、review は self-hosted の `codex` ラベル |
-| `trust-root-secret-scan.yml` | `trusted secret scan (tracked files)` | `pull_request`（`branches` を一致しにくい名前に絞っており、通常は発火しない。組織の ruleset の「Require workflows to pass」から呼ばれたときに動く。発火の前提は「必須チェックと集約ジョブ」の節の例外を参照） | `ubuntu-latest` |
+| `trust-root-secret-scan.yml` | `trusted secret scan (tracked files)` | `pull_request`（`branches` を一致しにくい名前に絞っており、通常は発火しない。組織の ruleset の「Require workflows to pass」から呼ばれたときに動く。発火の前提は「必須チェックと集約ジョブ」の節の例外を参照。2026-12-01 から、この check の名前は repo 単位の ruleset の required にも GitHub Actions の App で登録されている。「必須チェックと集約ジョブ」の節の 2026-12-01 の記録を参照） | `ubuntu-latest` |
 | `scheduled.yml` | `scheduled frame (no checks wired; TASK-681)` | `workflow_dispatch` のみ（`schedule` は持たない。足すときに例外を見直す（TASK-681）。`pull_request`・`push` は持たない） | `ubuntu-latest` |
 | `update-external.yml` | `update-external / *`（Fandhe-AI/actions の reusable workflow） | `schedule`（毎日 00:00 UTC）・`workflow_dispatch` | `ubuntu-latest`（`runner-json` で指定） |
 | `main-red-notify.yml` | `notify`（Fandhe-AI/actions の composite action `main-red-issue` を SHA 固定で呼ぶ。check-run は main の commit に付き、PR の HEAD には付かない） | `workflow_run`（`CI` の `completed`・`branches: [main]`。ジョブの `if` で main への push の run に限る） | `ubuntu-latest` |
@@ -315,6 +315,28 @@ fork PR で実行されない根拠（Fandhe-AI/actions の `latest` タグ = `1
   - `deps audit frame (tool install only; checks wired in TASK-680)` を、ruleset の required に GitHub Actions の App で足した。足したのは main で、API で行い、読み返して照合した
   - required は 15 件になった。strict=false と bypass が空なのは変わっていない
   - この登録は利用者の個別の指示による。下の承認の範囲（G0 で止まった、`ci.yml` に PR の検査のジョブを足す PR）を広げるものではない
+- **`trusted secret scan (tracked files)` の登録の記録**（2026-12-01。登録は利用者の承認と指示による。実行と読み返しの照合は main（AI）で、人の判定ではない。ruleset の ID は書かない）
+  - main が API で、repo 単位の ruleset の required status checks に `trusted secret scan (tracked files)` を GitHub Actions の App で足した。required は 15 件から 16 件になった
+  - 読み返して、足した 1 件のほかに bypass・enforcement・対象の条件・ほかの規則・strict が変わっていないことを照合した
+  - 理由: implement-issue-tree の G0（merge-gate）が、組織の ruleset の workflows 規則で動くこの check を、repo 自身が同じ path の workflow を持つために組織規則の実行と見分けられず、client-only として数えて自動マージを止めていた。必須に足して client-only を消した。
+    足した後の読み取りだけの実行で clientOnly 0・requiredTotal 16 を確かめた。verdict が ok になった実例はまだ無い
+  - 守り: 組織の workflows 規則はそのまま残り、名前と App での必須が重なるだけである。名前による必須は、PR が足す、または書き換える workflow（同じ path の `trust-root-secret-scan.yml` を書き換えて普通に発火させる場合を含む）が同じ名前の check を出しても満たされうるので、組織規則の代わりにはならない。
+    固定した版の実行で止める守りは、引き続き組織規則だけが担う
+  - 守り（G0 の照合の変化）: G0 の組織 workflow の出所の照合（path・sha・head・run 1 件）は、この名前には掛からなくなる（名前が required に入ったため、client-only の判定を名前で通る）。
+    サーバー側の守りは組織の workflows 規則に依る。2026-11-22 の〔実機〕の試験で、PR 側の同じ名前の success は数えられず、固定版の workflow でマージが止まった（`D-2026-11-22-8` の (3)(a) の範囲。人の判定）。固定版の結論が success 以外の場面は、failure・cancelled のときの観察に限る。
+    その範囲の外（fork・取り消しの一部・`types`・イベントの種類・Checks API・commit status・merge queue、および repo 単位の required に同じ名前が名前と App で登録された構成。2026-11-22 の試験はこの登録の前で、この構成は試していない）は未試験で、#5985 で追う
+  - 影響: 組織規則の check が出ない PR は、この必須で止まる（直近の PR では毎回出ていた。全件は未確認）
+  - 今の状態の読み替え（記録時点の文は書き換えない）: 上の 2026-11-28 の記録の「14 件」と、`deps audit frame` の登録の記録の「15 件」は、それぞれの時点の件数である。2026-12-01 以降は 16 件を前提に読む。
+    「`trust-root-secret-scan.yml` は `needs` に入れない」例外は `ci-complete` の集約についてのままで、required に入れない例外ではなくなった。
+    この登録は `trust-root-secret-scan.yml` を `ci-complete` の `needs` に入れることを意味しない。後の「例外: `trust-root-secret-scan.yml` は `ci-complete` の `needs` に入れない」の節も同じ
+  - 手動マージの (g) の読み替え（2026-12-01。記録時点の文は書き換えない。(b) は従来どおり。下の 2026-11-26 の承認の節の (g)、「PR タイトルの検査（`pr-title.yml`）」の節の「ジョブは `pr-title` の 1 つだけ」の項の (g) への言及も同じ）: この context（`trusted secret scan (tracked files)`）は、手動マージの (g) では従来どおり required に無いものとして扱う。
+    head の同じ名前の check-run と commit status が、すべて (h) の規則の workflow run のジョブで、すべて成功でなければ、停止の規則に当てる。(g) を緩めるかは人が決める
+  - 自動マージの前提の読み替え（2026-12-01。下の 2026-11-26 の承認の節の「すべての PR が G0 で止まる」「source で止まった時点では〜」の前提は、2026-12-01 から変わった）:
+    implement-issue-tree に orgWorkflows を渡したランでは source は通り、client-only はこの追加で消えたため、G0 が ok になれば、手動マージの (a)〜(h) を通らずに自動マージされうる。ok の実例はまだ無い。
+    2026-12-01、利用者がこの変化を受け入れた（main が監査の中の指摘を開示して伺い、利用者が「このまま受け入れる」を選んだ）
+  - この記録も、今後の登録の根拠にしない（2026-11-26 の承認の節の末尾の「登録の記録は、…の 2 件で、過去の登録の記録である」の項の扱いを、この記録にも当てる。当てるのは main の読み。登録はどれも利用者のその都度の指示による）
+  - 終了の条件との関係: 組織の ruleset の固定が終わるとき（「必須チェックと集約ジョブ」の節の、`trust-root-secret-scan.yml` を `ci-complete` の `needs` に入れない例外の「終了の条件」）は、repo 単位の required のこの context の扱いも利用者に確かめる
+  - この登録は利用者の個別の指示による。承認の範囲を広げるものではなく、`trust-root-secret-scan.yml` を `ci-complete` の `needs` に入れる承認でもない。適用範囲は、この 1 つの context だけ
 - **2026-11-28 の規則の変更**（利用者の決定。実際の登録に合わせて直す。ruleset から外す方向にはしない）。上の 2026-11-22 の記録の時点の規則
   「`ci.yml` のジョブを required に個別登録せず、集約ジョブ `ci-complete` だけを登録する」は、次の規則で置き換える
   - `ci-complete` を required に登録する
