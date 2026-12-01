@@ -15,14 +15,21 @@
 //! RP の設定の環境区分の型は [`rp_config`]。プロファイルの設定値（`PKEY-17`）と、拒否したときに起動しない実行（`PKEY-17`〜`PKEY-19`）は Hub の `ARUN-9`。
 //! 不明な値の扱い（設定の文字列の読み込みを組込み先に任せる）は 2026-12-01 の利用者の決定で、spec に記録なし。
 //!
-//! 登録済みクライアントの登録の項目の型と項目名の一覧は [`client_registry`]（置き場と名前は提案で、人の確認待ち）。
+//! 登録済みクライアントの登録の項目の型と項目名の一覧は `client_registry`（置き場と名前は提案で、人の確認待ち。crate 内にとどめる）。
 //!
 //! 画面が守る安全条件の型（区分「画面」）は [`ui_safety`] に置く（置き場と module 名は提案で、人の確認待ち）。描画そのものは持たない（LIB-1）。
 
 #![forbid(unsafe_code)]
 
 pub mod approval_summary;
-pub mod client_registry;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until the loader and validators land (#419, #420, #421)"
+    )
+)]
+mod client_registry;
 pub mod external_login;
 pub mod invitation;
 pub mod recovery_notice;

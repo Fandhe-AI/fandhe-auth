@@ -1,7 +1,7 @@
-//! 登録の項目名の一覧の試験（TASK-296 1/8。`OCL-3`・`CLM-9`）。
+//! 登録の項目名の一覧の試験（TASK-296 1/8。`OCL-3`・`CLM-9`）。結合試験から移した（module が crate 内のため）。
 //! 期待は実装から導かず、試験側のリテラルで持つ。
 
-use fandhe_auth_core::client_registry::CLIENT_REGISTRATION_ITEM_NAMES;
+use super::CLIENT_REGISTRATION_ITEM_NAMES;
 
 const EXPECTED: [&str; 16] = [
     "client_id",

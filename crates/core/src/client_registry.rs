@@ -6,7 +6,8 @@
 //! この module は値の入れ物と項目名だけを持ち、検査・解析・省略時の既定値の解決をしない。
 //!
 //! 名前（module・型・項目名）はすべて仮称で、spec に定めが無い（人が決める。提案）。
-//! RP 側の設定（`rp_config`）とは別の module・別の型にする（`LIB-19`）。
+//! 人の判断待ちのため、module ごと crate の外に出さない（2026-12-01 の利用者の決定。`lib.rs` の宣言）。公開の口は #419 以降で決める。
+//! RP 側の設定（`rp_config`）とは別の module・別の型にする（置き方は〔提案〕で、人が決める）。
 //!
 //! `sub`・`sid` の単位を切り替える項目は置かない（`OCL-3`・`CLM-9`・`Hub D-2026-10-16-16`・`D-2026-10-16-24`）。
 //! `sector_identifier` は `sub` の単位を決める登録の値で、切り替えの項目ではない。
@@ -18,37 +19,13 @@
 //! （#422。`OCL-5`）が書けるようにするためで、型で不正な状態を消すと検査の対象が無くなる。
 //!
 //! 公開の生成の口は置かない（検査を経ない登録を組込み先が作れないようにする）。
-//! TODO(#419): 検査を通った値から作る公開の口を足す。
+//! TODO(#419): 検査を通った値から作る口を足す（公開の範囲は人が決める）。
 //!
 //! 「ステートレス検証のみ」の印（`OCL-10`）は型に入れていない。TODO(#463)。
 //! 「トークン交換を許す」の印（`OCL-61`。延期、`D-2026-11-06-4`）も入れていない。TODO(#3353)。
 //!
-//! ```
-//! use fandhe_auth_core::client_registry::{ClientType, IdTokenAlg, TokenEndpointAuthMethod};
-//!
-//! // 全部の列挙子を書く。列挙子が増えると、この `match` を持つ組込み先のビルドが失敗する。
-//! fn is_public(t: ClientType) -> bool {
-//!     match t {
-//!         ClientType::Public => true,
-//!         ClientType::Confidential => false,
-//!     }
-//! }
-//! fn alg(a: IdTokenAlg) -> &'static str {
-//!     match a {
-//!         IdTokenAlg::Es256 => "ES256",
-//!         IdTokenAlg::Rs256 => "RS256",
-//!     }
-//! }
-//! fn method(m: TokenEndpointAuthMethod) -> &'static str {
-//!     match m {
-//!         TokenEndpointAuthMethod::PrivateKeyJwt => "private_key_jwt",
-//!         TokenEndpointAuthMethod::ClientSecretBasic => "client_secret_basic",
-//!     }
-//! }
-//! assert!(is_public(ClientType::Public));
-//! assert_eq!(alg(IdTokenAlg::Es256), "ES256");
-//! assert_eq!(method(TokenEndpointAuthMethod::PrivateKeyJwt), "private_key_jwt");
-//! ```
+//! `OCL-3` の 2026-11-30 の追記（`D-2026-11-30-4`）で加わった「クライアントの表示名」と、その名前の検査（`OCL-63`）は、
+//! 下の一覧にも型にも無い。項目名は決めない（人が決める）。TODO(#6292): 表示名の項目の名前・必須か任意かが決まってから足す。
 
 use std::collections::BTreeSet;
 
@@ -58,7 +35,7 @@ use fandhe_auth_secret::SecretString;
 ///
 /// #420・#421 が、項目名つきの理由と「一覧に無い項目」の判定に使う唯一の出所である。
 /// 順序は `docs/records/` の TASK-296 の記録の表と同じ。
-pub const CLIENT_REGISTRATION_ITEM_NAMES: &[&str] = &[
+pub(crate) const CLIENT_REGISTRATION_ITEM_NAMES: &[&str] = &[
     "client_id",
     "client_type",
     "redirect_uris",
@@ -81,33 +58,33 @@ pub const CLIENT_REGISTRATION_ITEM_NAMES: &[&str] = &[
 ///
 /// `From<String>`・`Deref`・`Display` は持たない（取り違えの防止。〔提案〕）。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ClientId(String);
+pub(crate) struct ClientId(String);
 
 impl ClientId {
     /// 登録の値を文字列として返す。
-    pub fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
 }
 
 /// 登録された redirect URI。正規化しない（完全一致の比較は `OPRV-7`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RedirectUri(String);
+pub(crate) struct RedirectUri(String);
 
 impl RedirectUri {
     /// 登録の値を文字列として返す。
-    pub fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
 }
 
 /// 寿命（整数の秒。`D-2026-10-21-19` の (1)。`OCL-6`・`OCL-7`）。上限との照合は TASK-298。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct LifetimeSecs(u64);
+pub(crate) struct LifetimeSecs(u64);
 
 impl LifetimeSecs {
     /// 秒数を返す。
-    pub fn get(self) -> u64 {
+    pub(crate) fn get(self) -> u64 {
         self.0
     }
 }
@@ -115,23 +92,24 @@ impl LifetimeSecs {
 /// 検証鍵の仮置きの表現（公開鍵の JWK の文字列。解析しない。`OCL-16`・`OCL-17`）。
 ///
 /// TODO(#3028): 鍵の表現と解析。`jwks_uri` の形（`OCL-16`・`OCL-31`）は #3053。
+/// `Debug` の伏せ方は #3028 と合わせて人が決める（今は文字列をそのまま出す導出）。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VerificationKey(String);
+pub(crate) struct VerificationKey(String);
 
 impl VerificationKey {
     /// 保持している文字列を返す。
-    pub fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
 }
 
 /// sector の識別子（`CLM-9`・`OCL-39`）。検査は #2137。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SectorId(String);
+pub(crate) struct SectorId(String);
 
 impl SectorId {
     /// 登録の値を文字列として返す。
-    pub fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
 }
@@ -142,7 +120,7 @@ impl SectorId {
 /// 破壊的変更として組込み先のビルドで気づけるようにする（`LIB-22` が付けない型に求める理由。〔提案〕）。
 /// `Default` は持たない（取り違えの防止。〔提案〕）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ClientType {
+pub(crate) enum ClientType {
     /// public。資格情報を持たない（`OCL-5`。検査は #422）。
     Public,
     /// confidential。
@@ -154,7 +132,7 @@ pub enum ClientType {
 /// 閉じた列挙で、`none`・HS 系は表せない。省略時に ES256 へ解決するのは TASK-303（#3699）で、この型は解決しない。
 /// `#[non_exhaustive]` は付けない。許す署名方式の範囲が広がる変更を、組込み先のビルドで気づけるようにするため（〔提案〕）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum IdTokenAlg {
+pub(crate) enum IdTokenAlg {
     /// ES256。
     Es256,
     /// RS256。
@@ -166,7 +144,7 @@ pub enum IdTokenAlg {
 /// `client_secret_post` は入れない（`OCL-19`。扱いは TASK-305）。
 /// `#[non_exhaustive]` は付けない。認証方式が広がる変更を、組込み先のビルドで気づけるようにするため（〔提案〕）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TokenEndpointAuthMethod {
+pub(crate) enum TokenEndpointAuthMethod {
     /// `private_key_jwt`（`OCL-17`）。
     PrivateKeyJwt,
     /// Basic による client secret（`OCL-18`）。
@@ -179,7 +157,7 @@ pub enum TokenEndpointAuthMethod {
 /// （`SecretString` の固定表示。`SECR-11`・`SECR-13`・`SECR-30`）。`Serialize` は実装しない。
 /// 値は登録の値であり、検査を通ったことを表さない。
 #[derive(Debug, Clone)]
-pub struct ClientRegistration {
+pub(crate) struct ClientRegistration {
     client_id: ClientId,
     client_type: ClientType,
     redirect_uris: Vec<RedirectUri>,
@@ -200,74 +178,114 @@ pub struct ClientRegistration {
 
 impl ClientRegistration {
     /// `client_id`。
-    pub fn client_id(&self) -> &ClientId {
+    pub(crate) fn client_id(&self) -> &ClientId {
         &self.client_id
     }
     /// 種別。
-    pub fn client_type(&self) -> ClientType {
+    pub(crate) fn client_type(&self) -> ClientType {
         self.client_type
     }
     /// 登録された redirect URI。
-    pub fn redirect_uris(&self) -> &[RedirectUri] {
+    pub(crate) fn redirect_uris(&self) -> &[RedirectUri] {
         &self.redirect_uris
     }
     /// 既定の scope（`OCL-11`）。
-    pub fn default_scopes(&self) -> &BTreeSet<String> {
+    pub(crate) fn default_scopes(&self) -> &BTreeSet<String> {
         &self.default_scopes
     }
     /// 付与できる scope（`OCL-11`）。
-    pub fn grantable_scopes(&self) -> &BTreeSet<String> {
+    pub(crate) fn grantable_scopes(&self) -> &BTreeSet<String> {
         &self.grantable_scopes
     }
     /// トークンの寿命（`OCL-6`）。
-    pub fn token_lifetime_secs(&self) -> LifetimeSecs {
+    pub(crate) fn token_lifetime_secs(&self) -> LifetimeSecs {
         self.token_lifetime_secs
     }
     /// 宣言した最大の寿命（`OCL-7`）。
-    pub fn declared_max_lifetime_secs(&self) -> LifetimeSecs {
+    pub(crate) fn declared_max_lifetime_secs(&self) -> LifetimeSecs {
         self.declared_max_lifetime_secs
     }
     /// DPoP を必須にするか（`OCL-12`）。
-    pub fn dpop_required(&self) -> bool {
+    pub(crate) fn dpop_required(&self) -> bool {
         self.dpop_required
     }
     /// バックチャネルログアウトの宛先（`OCL-13`。検査は #431）。取得も送信もしない（`HOST-7`）。
-    pub fn backchannel_logout_uri(&self) -> Option<&str> {
+    pub(crate) fn backchannel_logout_uri(&self) -> Option<&str> {
         self.backchannel_logout_uri.as_deref()
     }
     /// ID トークンの署名方式（省略は `None`。解決は #3699）。
-    pub fn id_token_alg(&self) -> Option<IdTokenAlg> {
+    pub(crate) fn id_token_alg(&self) -> Option<IdTokenAlg> {
         self.id_token_alg
     }
     /// クライアント認証方式（省略は `None`）。
-    pub fn token_endpoint_auth_method(&self) -> Option<TokenEndpointAuthMethod> {
+    pub(crate) fn token_endpoint_auth_method(&self) -> Option<TokenEndpointAuthMethod> {
         self.token_endpoint_auth_method
     }
     /// 検証鍵（`OCL-17`）。
-    pub fn verification_keys(&self) -> &[VerificationKey] {
+    pub(crate) fn verification_keys(&self) -> &[VerificationKey] {
         &self.verification_keys
     }
     /// client secret の argon2 のハッシュ（`OCL-18`・`SECR-8`）。値は `expose` で読み、出力に出さない。
-    pub fn client_secret_hash(&self) -> Option<&SecretString> {
+    pub(crate) fn client_secret_hash(&self) -> Option<&SecretString> {
         self.client_secret_hash.as_ref()
     }
     /// sector の識別子。
-    pub fn sector_identifier(&self) -> &SectorId {
+    pub(crate) fn sector_identifier(&self) -> &SectorId {
         &self.sector_identifier
     }
     /// 「Hub 向け」の印（`OCL-40`。検査は #2137）。
-    pub fn hub_facing(&self) -> bool {
+    pub(crate) fn hub_facing(&self) -> bool {
         self.hub_facing
     }
     /// introspection を許す audience（`OCL-57`・`OCL-58`。省略は空）。
-    pub fn introspect_audiences(&self) -> &BTreeSet<String> {
+    pub(crate) fn introspect_audiences(&self) -> &BTreeSet<String> {
         &self.introspect_audiences
     }
 }
 
 #[cfg(test)]
+mod item_names_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    // SECR-23: 秘密値らしい固定値をコミットしないため、試験の値は実行時に組み立てる。
+    fn runtime_value(i: usize) -> String {
+        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        (0..16)
+            .map(|k| ALPHABET[(i * 31 + k * 7 + k * k) % ALPHABET.len()] as char)
+            .collect()
+    }
+
+    // 全部の列挙子を書く。列挙子が増えると、この `match` を持つこの試験のビルドが失敗する。
+    #[test]
+    fn enums_are_matched_exhaustively() {
+        fn is_public(t: ClientType) -> bool {
+            match t {
+                ClientType::Public => true,
+                ClientType::Confidential => false,
+            }
+        }
+        fn alg(a: IdTokenAlg) -> &'static str {
+            match a {
+                IdTokenAlg::Es256 => "ES256",
+                IdTokenAlg::Rs256 => "RS256",
+            }
+        }
+        fn method(m: TokenEndpointAuthMethod) -> &'static str {
+            match m {
+                TokenEndpointAuthMethod::PrivateKeyJwt => "private_key_jwt",
+                TokenEndpointAuthMethod::ClientSecretBasic => "client_secret_basic",
+            }
+        }
+        assert!(is_public(ClientType::Public));
+        assert_eq!(alg(IdTokenAlg::Es256), "ES256");
+        assert_eq!(
+            method(TokenEndpointAuthMethod::PrivateKeyJwt),
+            "private_key_jwt"
+        );
+    }
 
     fn set(items: &[&str]) -> BTreeSet<String> {
         items.iter().map(|s| (*s).to_owned()).collect()
@@ -294,7 +312,7 @@ mod tests {
         }
     }
 
-    fn three_confidential() -> Vec<ClientRegistration> {
+    fn three_confidential(secret: &str) -> Vec<ClientRegistration> {
         let mut a = base("a", ClientType::Confidential);
         a.token_endpoint_auth_method = Some(TokenEndpointAuthMethod::PrivateKeyJwt);
         a.verification_keys = vec![VerificationKey("jwk-a".to_owned())];
@@ -304,13 +322,14 @@ mod tests {
         b.verification_keys = vec![VerificationKey("jwk-b".to_owned())];
         let mut c = base("c", ClientType::Confidential);
         c.token_endpoint_auth_method = Some(TokenEndpointAuthMethod::ClientSecretBasic);
-        c.client_secret_hash = Some(SecretString::new("hash-fixture-1"));
+        c.client_secret_hash = Some(SecretString::new(secret));
         vec![a, b, c]
     }
 
     #[test]
     fn ocl1_three_confidential_clients_are_representable() {
-        let v = three_confidential();
+        let secret = runtime_value(1);
+        let v = three_confidential(&secret);
         assert_eq!(v.len(), 3);
         let pk = v
             .iter()
@@ -332,25 +351,29 @@ mod tests {
         }
         assert_eq!(v[0].client_id().as_str(), "a");
         assert_eq!(v[1].id_token_alg(), Some(IdTokenAlg::Rs256));
-        assert_eq!(
-            v[2].client_secret_hash().map(|s| s.expose()),
-            Some("hash-fixture-1")
-        );
+        assert_eq!(v[0].verification_keys()[0].as_str(), "jwk-a");
+        // 秘密値は assert_eq! に渡さず、失敗時にも値が出ない固定の文言で比べる（secret-values.md）。
+        let stored = v[2].client_secret_hash().map(|s| s.expose() == secret);
+        assert!(stored == Some(true), "stored client secret hash differs");
     }
 
     #[test]
     fn secr13_debug_does_not_show_secret_hash() {
-        let v = three_confidential();
+        let secret = runtime_value(1);
+        let v = three_confidential(&secret);
         let c = &v[2];
         for out in [format!("{c:?}"), format!("{c:#?}")] {
-            assert!(!out.contains("hash-fixture-1"));
+            assert!(
+                !out.contains(secret.as_str()),
+                "debug output shows the hash"
+            );
         }
     }
 
     #[test]
     fn mismatched_combination_is_representable_for_ocl5_checks() {
         let mut p = base("p", ClientType::Public);
-        p.client_secret_hash = Some(SecretString::new("hash-fixture-2"));
+        p.client_secret_hash = Some(SecretString::new(runtime_value(2).as_str()));
         assert_eq!(p.client_type(), ClientType::Public);
         assert!(p.client_secret_hash().is_some());
     }
