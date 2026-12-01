@@ -164,17 +164,23 @@ fn no_marker_consts_or_statics() {
         .filter(|l| !l.trim_start().starts_with("//"))
         .collect::<Vec<_>>()
         .join(" ");
+    scan_consts(&norm);
+}
+
+fn scan_consts(norm: &str) {
     for item in norm.split(';') {
         for kw in ["const ", "static "] {
-            let Some(pos) = item.find(kw) else { continue };
-            if item[pos..].starts_with("const fn ") {
-                continue;
+            // 同じチャンクに複数の宣言が並ぶので、出現のすべてを調べる（`const fn` はその 1 件だけ飛ばす）。
+            for (pos, _) in item.match_indices(kw) {
+                if item[pos..].starts_with("const fn ") {
+                    continue;
+                }
+                let decl = item[pos..].split('=').next().unwrap();
+                assert!(
+                    !decl.contains("InviteStartAccepted") && !decl.contains("InviteValueChecked"),
+                    "印の型の const・static: {decl}"
+                );
             }
-            let decl = item[pos..].split('=').next().unwrap();
-            assert!(
-                !decl.contains("InviteStartAccepted") && !decl.contains("InviteValueChecked"),
-                "印の型の const・static: {decl}"
-            );
         }
     }
 }
@@ -199,6 +205,9 @@ fn entry_points_are_enumerated() {
         returning(&sigs, "pub(crate)", "InviteValueChecked"),
         set(&["check_value_reason"])
     );
+    // pub(super)・pub(in ..) など crate 内の限定公開でも、印を返す余分な経路は 0 件。
+    assert!(returning(&sigs, "pub(restricted)", "InviteStartAccepted").is_empty());
+    assert!(returning(&sigs, "pub(restricted)", "InviteValueChecked").is_empty());
     assert!(returning(&sigs, "private", "InviteStartAccepted").is_empty());
     assert!(returning(&sigs, "private", "InviteValueChecked").is_empty());
 }
@@ -249,6 +258,25 @@ fn scanner_positive_control() {
     let sigs = fn_signatures(prod);
     assert_eq!(returning(&sigs, "pub", &name), set(&["make"]));
     assert_eq!(returning(&sigs, "pub(crate)", &name), set(&["inner"]));
+}
+
+// 負例: 限定公開（`pub(super)`・`pub(in ..)`）で印を返す関数は `pub(restricted)` として拾われる。
+#[test]
+fn restricted_entry_points_are_detected() {
+    let src = "pub(super) fn a() -> Fake {\n}\npub(in crate::x) fn b() -> Fake {\n}\n";
+    let sigs = fn_signatures(src);
+    assert_eq!(
+        returning(&sigs, "pub(restricted)", "Fake"),
+        set(&["a", "b"])
+    );
+}
+
+// 負例: `const fn` の後ろに印の型の const が並んでも見逃さない。
+#[test]
+#[should_panic(expected = "印の型の const・static")]
+fn const_scan_sees_const_after_const_fn() {
+    let norm = "const fn f() -> u8 { 0 } pub const BYPASS: InviteStartAccepted = x";
+    scan_consts(norm);
 }
 
 /// autoref の特殊化: 境界を満たすときだけ `Yes` が選ばれる。
