@@ -34,14 +34,69 @@ pub enum OutboundMethod {
 /// 外向きの要求。欄は非公開で、`new`・`with_*` で組み立てる。
 ///
 /// 秘密値（client secret・コード・`code_verifier`）を URL のクエリに載せない。載せるなら本文かヘッダで、
-/// 秘密値の型のまま渡す（`SECR-25` の考え方）。`Clone` は付けない（秘密値の複製の経路を増やさない）。
-#[derive(Debug)]
+/// 秘密値の型のまま渡す（`SECR-25`〔→ Hub `ARUN-78`〕の本体に残る部分の考え方。`secret-values.md`）。
+/// `Clone` は付けない（秘密値の複製の経路を増やさない）。
+///
+/// `Debug` は手書きで、URL は scheme・host・path までを出し、userinfo・クエリ・fragment は固定文字列で伏せる
+/// （載せない設計だが、載せられた場合に値をログへ出さないための安全側の締め。この repo の選択）。
 #[non_exhaustive]
 pub struct OutboundRequest {
     method: OutboundMethod,
     url: String,
     headers: Vec<(String, SecretString)>,
     body: Option<SecretString>,
+}
+
+/// `Debug` 用に URL から userinfo・クエリ・fragment を除く。新しい依存を足さず、文字列の位置で切る。
+/// `#` より後は fragment（その中の `?` もクエリではない）、`?` から `#` の前までがクエリ。
+fn redact_url(url: &str) -> String {
+    let (before_frag, has_frag) = match url.split_once('#') {
+        Some((b, _)) => (b, true),
+        None => (url, false),
+    };
+    let (base, has_query) = match before_frag.split_once('?') {
+        Some((b, _)) => (b, true),
+        None => (before_frag, false),
+    };
+    // authority は `://` の後から最初の `/` まで。userinfo（最後の `@` まで）は伏せる。
+    let mut out = String::with_capacity(base.len() + 24);
+    let (scheme_part, rest) = match base.find("://") {
+        Some(i) => base.split_at(i + 3),
+        None => ("", base),
+    };
+    out.push_str(scheme_part);
+    let auth_end = if scheme_part.is_empty() {
+        0
+    } else {
+        rest.find('/').unwrap_or(rest.len())
+    };
+    let (authority, path) = rest.split_at(auth_end);
+    match authority.rfind('@') {
+        Some(i) => {
+            out.push_str("<redacted>@");
+            out.push_str(&authority[i + 1..]);
+        }
+        None => out.push_str(authority),
+    }
+    out.push_str(path);
+    if has_query {
+        out.push_str("?<redacted>");
+    }
+    if has_frag {
+        out.push_str("#<redacted>");
+    }
+    out
+}
+
+impl fmt::Debug for OutboundRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OutboundRequest")
+            .field("method", &self.method)
+            .field("url", &format_args!("{}", redact_url(&self.url)))
+            .field("headers", &self.headers)
+            .field("body", &self.body)
+            .finish()
+    }
 }
 
 impl OutboundRequest {
@@ -160,8 +215,9 @@ impl std::error::Error for OutboundError {}
 /// 3. 呼び出しごとの打ち切り時間を持ち、超えたら [`OutboundError::Timeout`] を返す（値は設定。`HOST-17`）。
 /// 4. Plugin に渡す口は接続ごとの許可リストで絞る（`HOST-7` の (4)・`HOST-8`。#5264・#5265）。
 /// 5. Plugin に渡す口は、許可リストとは独立に、ループバック・リンクローカル・私設のアドレス・
-///    クラウドのメタデータの宛先へ送らない（`HOST-8`）。許可リストに載っていても、名前解決の結果が
-///    これらに当たれば送らず [`OutboundError::Denied`] を返す。この拒否の検査の型は #5264 で実装する。
+///    クラウドのメタデータの宛先へ送らない（`HOST-8` の原文はここまで。(4) は書き手の追加の提案）。
+///    〔提案〕許可リストに載っていても、名前解決の結果がこれらに当たれば送らず [`OutboundError::Denied`] を返す
+///    （名前解決の結果での検査は `HOST-8` の原文に無い。この repo の提案）。この拒否の検査の型は #5264 で実装する。
 ///
 /// 許可リストの扱い（実装義務。`HOST-8`）: 接続ごとの宛先の許可リストは接続の登録時に確定する。
 /// 外部 IdP の応答（discovery・JWKS・メタデータ等）の内容で許可リストを拡張・追加しない。
@@ -174,7 +230,8 @@ impl std::error::Error for OutboundError {}
 /// （`HOST-9`・`PLG-22`。隔離の保証ではない）。
 ///
 /// 返り値は `async fn` と同じ意味で future に `Send` を課す形にしている（`async_fn_in_trait` の警告を避けるため）。
-/// 実装は `async fn send` と書ける。`dyn` での持ち方は未決（`TASK-714`）。既定の実装つきのメソッドは置かない。
+/// 実装は `async fn send` と書ける。`dyn` での持ち方は未決（`TASK-714`）。既定の実装つきのメソッドは置かない
+/// （`HOST-23` の追記に沿い、安全側の既定も置かない。この repo の選択）。
 ///
 /// ```
 /// use fandhe_auth_core::outbound_http::*;

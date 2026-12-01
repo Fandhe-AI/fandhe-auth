@@ -56,7 +56,10 @@ fn host7_send_returns_each_error_kind() {
 fn host7_send_returns_response() {
     let r = block_on(Ok200.send(req())).unwrap();
     assert_eq!(r.status(), 200);
-    assert_eq!(r.body().expose(), "echo:https://idp.example/jwks");
+    assert!(
+        r.body().expose() == "echo:https://idp.example/jwks",
+        "response body differs from the expected echo"
+    );
 }
 
 fn assert_send<T: Send>(_: &T) {}
@@ -106,4 +109,62 @@ fn secr11_request_response_debug_has_no_values() {
     }
     assert!(format!("{r:?}").contains("idp.example/token"));
     assert!(format!("{resp:?}").contains("201"));
+}
+
+fn debug_of(url: &str) -> String {
+    format!("{:?}", OutboundRequest::new(OutboundMethod::Get, url))
+}
+
+#[test]
+fn secr25_request_debug_redacts_query_and_fragment() {
+    let secret = format!("{}-{}", "qv", 909090);
+    let hexed: String = secret.bytes().map(|b| format!("{b:02x}")).collect();
+    for url in [
+        format!("https://idp.example/cb?code={secret}"),
+        format!("https://idp.example/cb#access_token={secret}"),
+        format!("https://idp.example/cb?a=1#frag={secret}"),
+        // fragment 内の `?` はクエリではなく、fragment ごと伏せる
+        format!("https://idp.example/cb#x?code={secret}"),
+        format!("https://idp.example/cb?{secret}"),
+        format!("https://idp.example/?{secret}"),
+        format!("https://idp.example?{secret}"),
+        format!("https://idp.example#{secret}"),
+        format!("{}{}:{secret}{}idp.example/cb", "https://", "u", "@"),
+    ] {
+        for out in [
+            debug_of(&url),
+            format!(
+                "{:#?}",
+                OutboundRequest::new(OutboundMethod::Get, url.clone())
+            ),
+        ] {
+            assert!(!out.contains(&secret));
+            assert!(!out.contains(&hexed));
+        }
+    }
+}
+
+#[test]
+fn secr25_request_debug_shows_scheme_host_path_only() {
+    let d = debug_of("https://idp.example/a/b?x=1");
+    assert!(d.contains("https://idp.example/a/b?<redacted>"));
+    assert!(!d.contains("x=1"));
+    let d = debug_of("https://idp.example/a#f");
+    assert!(d.contains("https://idp.example/a#<redacted>"));
+    let d = debug_of("https://idp.example/a?q#f");
+    assert!(d.contains("https://idp.example/a?<redacted>#<redacted>"));
+    // クエリも fragment も無ければそのまま
+    assert!(debug_of("https://idp.example/a").contains("url: https://idp.example/a,"));
+    // 空のクエリ・空の fragment の境界
+    assert!(debug_of("https://idp.example/a?").contains("https://idp.example/a?<redacted>"));
+    assert!(debug_of("https://idp.example/a#").contains("https://idp.example/a#<redacted>"));
+    // `://` を持たない文字列でも値を出さない
+    assert!(!debug_of("rel?token=zz").contains("zz"));
+    // userinfo は伏せ、host は残す
+    let d = debug_of(&format!(
+        "{}{}:{}{}idp.example/p",
+        "https://", "user", "pw", "@"
+    ));
+    assert!(d.contains("https://<redacted>@idp.example/p"));
+    assert!(!d.contains("pw"));
 }
