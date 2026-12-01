@@ -19,7 +19,7 @@
 //!
 //! 起動時の検査の結果の形だけを本体が固定する〔提案。名前・形は仮称で人が決める〕。
 //! 検査関数（`PKEY-40`。仮称 `RpConfig::validate(profile)`。型と関数は #5442）は
-//! `Result<(), RpConfigRejected>` を返す想定である。`Ok(())` は受理、`Err(RpConfigRejected)` は拒否。
+//! `Result<(), RpConfigRejected>` を返す想定（`RpConfigRejected` は #404 まで crate 内）である。`Ok(())` は受理、`Err(RpConfigRejected)` は拒否。
 //! 組込み先は起動時に 1 回呼び、`Err` なら受付を始めない。受理と拒否を終了コードへ対応づける実行と
 //! 起動の停止は Hub の `ARUN-9`（Hub の `TASK-554`）が担う。本体は終了コードの値・プロセスの制御を持たず、値を写さない
 //! （`DPOL-1`・`HOST-22`）。
@@ -76,26 +76,22 @@ pub enum RpProfile {
 ///
 /// 検査関数が `Err` で返す。組込み先は受付を始めずに終了する（終了コードの対応づけと起動の停止は
 /// Hub の `ARUN-9`。根拠 `PKEY-17`・`PKEY-18`・`PKEY-19`・`D-2026-10-30-1`）。
-/// `#[non_exhaustive]` のため crate の外では作れず、作れるのは本体の検査だけである。
+/// 名前・形は仮称で人の判断待ちのため crate 内にとどめ、返す検査関数ができる #404 まで crate の外に出さない
+/// （2026-12-01 の利用者の決定）。`#[non_exhaustive]` のため作れるのは本体の検査だけである。
 /// `Display`・`Debug` は固定の文言で、設定の値（RP ID・origin）を載せない。
+/// `Display` の文言 `rp config rejected` は AI が置いた仮の文言で、人が決めたものではない。
 /// 拒否の理由の分類は、規則が入る #404〜#408 で非公開の欄として足す。
-///
-/// 次の `compile_fail` は crate の外で作れないことを確かめる意図だが、別の理由のエラーでも通る弱い確認である。
-///
-/// ```compile_fail
-/// use fandhe_auth_core::rp_config::RpConfigRejected;
-///
-/// let _ = RpConfigRejected;
-/// ```
-///
-/// ```
-/// use fandhe_auth_core::rp_config::RpConfigRejected;
-///
-/// fn _takes(_: Result<(), RpConfigRejected>) {}
-/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct RpConfigRejected;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until the check function that returns it lands (#404)"
+    )
+)]
+// TODO(#404): 返す検査関数と一緒に公開の範囲を人が決める。
+pub(crate) struct RpConfigRejected;
 
 impl core::fmt::Display for RpConfigRejected {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -109,15 +105,6 @@ impl std::error::Error for RpConfigRejected {}
 mod tests {
     use super::RpConfigRejected;
 
-    // Hub の `ARUN-9` が受理と拒否を区別できる形（`Result`）であることだけを確かめる。終了コードの値は Hub の担当で写さない。
-    #[test]
-    fn accepted_and_rejected_are_distinguishable() {
-        let ok: Result<(), RpConfigRejected> = Ok(());
-        let err: Result<(), RpConfigRejected> = Err(RpConfigRejected);
-        assert!(ok.is_ok());
-        assert!(err.is_err());
-    }
-
     #[test]
     fn display_is_fixed_english_text() {
         assert_eq!(RpConfigRejected.to_string(), "rp config rejected");
@@ -126,5 +113,12 @@ mod tests {
     #[test]
     fn debug_is_fixed() {
         assert_eq!(format!("{RpConfigRejected:?}"), "RpConfigRejected");
+    }
+
+    fn assert_error<T: std::error::Error + Send + Sync + 'static>() {}
+
+    #[test]
+    fn is_send_sync_error() {
+        assert_error::<RpConfigRejected>();
     }
 }
