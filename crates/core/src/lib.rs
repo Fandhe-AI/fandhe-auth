@@ -16,6 +16,8 @@
 //! RP の設定の環境区分の型は [`rp_config`]。プロファイルの設定値（`PKEY-17`）と、拒否したときに起動しない実行（`PKEY-17`〜`PKEY-19`）は Hub の `ARUN-9`。
 //! 不明な値の扱い（設定の文字列の読み込みを組込み先に任せる）は 2026-12-01 の利用者の決定で、spec に記録なし。
 //!
+//! 署名方式（ES256 既定・RS256 互換）の型と登録の指定からの選択は [`signing_alg`] に置く（置き場と module 名は提案で、人の確認待ち）。
+//!
 //! 画面が守る安全条件の型（区分「画面」）は [`ui_safety`] に置く（置き場と module 名は提案で、人の確認待ち）。描画そのものは持たない（LIB-1）。
 
 #![forbid(unsafe_code)]
@@ -28,6 +30,7 @@ pub mod recovery_notice;
 pub mod rp_config;
 pub mod screen_access;
 pub mod security_headers;
+pub mod signing_alg;
 pub mod ui_safety;
 pub mod uniform_failure;
 
