@@ -3,8 +3,9 @@
 //! SECR-11・SECR-13（結び付けの値を出力に出さない）。
 //! 4 種類の拒否（別のブラウザ・処理・接続・目的）の試験は #5394 で、ここには置かない。
 //! 代替の登録簿は試験ファイルの中だけに置く（DPOL-28〜32）。
+//! 入口が `pub(crate)` になったため crate の中の単体試験にした（#5391 まで）。
 
-use fandhe_auth_core::external_login::{
+use super::{
     BeginRequest, BrowserBinding, ConnectionId, ConnectionLookup, FlowId, FlowPurpose, PluginId,
     RegisteredConnection, begin_external_login,
 };
@@ -72,16 +73,20 @@ fn plg_1_loose_registry_never_yields_a_flow_state() {
 #[test]
 fn plg_2_flow_state_carries_purpose_flow_id_and_expiry() {
     let reg = One(registered());
-    for purpose in [FlowPurpose::Login, FlowPurpose::Link, FlowPurpose::StepUp] {
+    // Link・StepUp は本人への結び付けができるまで開始できない（IDLK-5・TASK-752）。通るのは Login だけ。
+    for purpose in [FlowPurpose::Link, FlowPurpose::StepUp] {
         let req = request("corp-idp", purpose, &runtime_binding_value());
         assert_eq!(req.purpose(), purpose);
-        let out =
-            begin_external_login(&req, &reg, FlowId::new("flow-xyz").unwrap(), 123_456).unwrap();
-        let state = out.into_flow_state();
-        assert_eq!(state.purpose(), purpose);
-        assert_eq!(state.flow_id().as_str(), "flow-xyz");
-        assert_eq!(state.expires_at_ms(), 123_456);
+        let rejected = begin_external_login(&req, &reg, FlowId::new("flow-xyz").unwrap(), 123_456);
+        assert!(rejected.is_err());
     }
+    let req = request("corp-idp", FlowPurpose::Login, &runtime_binding_value());
+    assert_eq!(req.purpose(), FlowPurpose::Login);
+    let out = begin_external_login(&req, &reg, FlowId::new("flow-xyz").unwrap(), 123_456).unwrap();
+    let state = out.into_flow_state();
+    assert_eq!(state.purpose(), FlowPurpose::Login);
+    assert_eq!(state.flow_id().as_str(), "flow-xyz");
+    assert_eq!(state.expires_at_ms(), 123_456);
 }
 
 #[test]
@@ -152,7 +157,7 @@ fn secr_11_binding_value_is_not_in_any_debug_output() {
 #[test]
 fn secr_13_binding_value_is_not_in_rejection_output() {
     let value = runtime_binding_value();
-    let req = request("secret-probe-id", FlowPurpose::Link, &value);
+    let req = request("secret-probe-id", FlowPurpose::Login, &value);
     let err = begin_external_login(
         &req,
         &AlwaysOther(registered()),

@@ -12,13 +12,21 @@
 //! 境界: I/O・時刻・乱数・ログを持たない（`DPOL-1`）。接続の登録簿は組込み先が [`ConnectionLookup`] で渡す。
 //! 呼び出し元は組込み先（Hub）の開始のハンドラで、本体は判定だけを返す。
 //!
+//! 入口 [`begin_external_login`] は `pub(crate)` で、crate の外から呼べない（利用者の決定 2026-12-01。M1）。
+//! 期限 `expires_at_ms` を検査せずに受けており、`PLG-4`・`HOST-17` は検査（`validate`）を通した値から取ることを求めるため。
+//! 検査を通した期限の型ができてから公開し直す。公開し直すとき、期限の引数の型が変わる破壊的変更になる。
+//! 入口が外に出ないため、[`BeginRequest`]・[`BeginOutcome`]・[`FlowState`] などは今は外から作れず、受け取ることもない。
+//! それでも公開のまま残す理由: 公開し直すときの型の名前・欄の非公開の形を変えないため（`non_exhaustive`・非公開の欄で外から作れない形は
+//! 今のまま保たれる）と、下の `compile_fail` で外から作れないことを確かめ続けるため。
+//! TODO(#5391): 検査を通した期限の型ができたら、入口を公開し直す。
+//!
 //! 状態: 名前・置き場・module 名はすべて仮称で〔提案〕、人の確認待ちである（ACPT-7）。
 //! この module があることは `PLG-1` を満たしたことを意味しない。完了の側（コールバックの入力から
 //! 接続・Plugin を選び直す経路が 0 件であること、別の接続のコールバックの受理が 0 件であること）は含まない。
 //!
 //! 進行中の状態 [`FlowState`]（TASK-729 2/10）は、接続（[`PinnedConnection`]）・処理 ID・目的・ブラウザとの結び付けの値・期限を持つ。
 //! 不変条件は 3 つ。接続は登録簿から固定した値だけが入る・結び付けの値は取り出せない（`SECR-16`・`AUDB-73`）・
-//! 欄は非公開で外から作れない（作る口は crate 内の 1 つだけ。`PLG-1`）。結び付けの値は `SecretString` で持つ（`SECR-30`）。
+//! 欄は非公開で外から作れない（作る口は crate 内の 1 つだけ。`PLG-1`）。結び付けの値は `SecretString` で持つ（`PLG-2`・`AUDB-73`）。
 //! 目的は閉じた列挙で、ログイン・連結・step-up を区別する（`PLG-2`）。
 //! `FlowState` があることは `PLG-1`・`PLG-2` を満たしたことを意味しない（別のブラウザ・処理・接続・目的の拒否は #5389・#5390・#5394）。
 //!
@@ -201,7 +209,7 @@ pub trait ConnectionLookup {
     fn lookup(&self, id: &ConnectionId) -> Option<RegisteredConnection>;
 }
 
-/// 処理 ID。作り方は [`ConnectionId`] と同じ（空文字だけを拒否し、正規化しない）。
+/// 処理 ID。名前は〔提案〕で、人の確認待ち。作り方は [`ConnectionId`] と同じ（空文字だけを拒否し、正規化しない）。
 /// 生成は呼び出し元の担当で、本体は乱数を持たない（`DPOL-3`。生成は #5388）。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FlowId(String);
@@ -235,13 +243,14 @@ pub enum FlowPurpose {
     StepUp,
 }
 
-/// ブラウザとの結び付けの値。[`SecretString`] で持つ（`SECR-30`）。
+/// ブラウザとの結び付けの値。[`SecretString`] で持つ（`PLG-2`・`AUDB-73`）。名前は〔提案〕で、人の確認待ち。
 ///
 /// 値を取り出す口を置かない（`SECR-16`・`AUDB-73` の「取り出さない」）。`Debug` は固定の文字列で、
 /// `Display`・`PartialEq`・`Default`・`Deref`・`AsRef` は実装しない（`SECR-11`・`SECR-12`）。
 #[derive(Clone)]
 pub struct BrowserBinding {
-    // TODO(#5389): 照合とハッシュでの保存形（`PLG-5`・`AUDB-73`）に置き換える。それまでは読まれない。
+    // TODO(#5389): 生の `SecretString` を比較用のハッシュに置き換える（`PLG-5`・`AUDB-73`）。
+    // 置き換えたとき生の値を残さず、比較は定数時間にする。それまでは読まれない。
     #[expect(
         dead_code,
         reason = "not read until the comparison and hashed storage form land (#5389)"
@@ -427,6 +436,9 @@ pub(crate) enum BeginRejectReason {
     ConnectionUnknown,
     /// 登録簿の結果の接続 ID が、要求とバイト列で一致しない。
     LookupMismatch,
+    /// 目的が連結・step-up で、本人（セッション）への結び付けがまだ無い（`IDLK-5`・`PLG-2`）。
+    // TODO(TASK-752): 連結の目的の本人への結び付けができたら、この拒否を外す。
+    PurposeNotSupported,
 }
 
 /// 開始の拒否。`Display`・`Debug` とも理由によらず同じで、要求された ID を出さない（`PLG-32` の考え方・`THRT-25`）。
@@ -470,16 +482,37 @@ impl std::error::Error for BeginError {}
 
 /// 外部ログインを開始する。登録済みの接続だけを選べる（`PLG-1`）。
 ///
+/// `pub(crate)`: 期限 `expires_at_ms` を検査せずに受けるため、crate の外に出さない（利用者の決定 2026-12-01。`PLG-4`・`HOST-17`）。
+/// 検査を通した期限の型ができてから公開し直す。
+// TODO(#5391): 検査を通した期限の型を受ける形にして、公開し直す。
+///
+/// 目的が [`FlowPurpose::Link`]・[`FlowPurpose::StepUp`] なら拒否する。本人（セッション）への結び付けが無いまま
+/// 状態を作らないため（`IDLK-5`・`PLG-2`。受け先は `TASK-752`）。外向きの形は他の拒否と同じ。
+// TODO(TASK-752): 連結・step-up の目的の本人への結び付けができたら、この拒否を外す。
+///
 /// 引けなければ拒否する。引けても、結果の接続 ID が要求とバイト列で完全に一致しなければ拒否する
 /// （組込み先の実装が大小文字を区別しない・前方一致で引く等でも、本体の側で完全一致を強制する）。
 /// Plugin の識別子は登録簿の結果から取り、要求からは取らない。
 /// 処理 ID は呼び出し元が渡し（`DPOL-3`）、期限は UTC のミリ秒で渡す（暫定。#5391）。
-pub fn begin_external_login(
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until the validated expiry type lands (#5391); only tests call this yet"
+    )
+)]
+pub(crate) fn begin_external_login(
     request: &BeginRequest,
     connections: &impl ConnectionLookup,
     flow_id: FlowId,
     expires_at_ms: i64,
 ) -> Result<BeginOutcome, BeginError> {
+    // IDLK-5・PLG-2: 本人への結び付けができるまで、ログイン以外の目的では状態を作らない。
+    if request.purpose != FlowPurpose::Login {
+        return Err(BeginError {
+            reason: BeginRejectReason::PurposeNotSupported,
+        });
+    }
     let Some(found) = connections.lookup(request.connection_id()) else {
         return Err(BeginError {
             reason: BeginRejectReason::ConnectionUnknown,
@@ -504,6 +537,11 @@ pub fn begin_external_login(
         ),
     })
 }
+
+#[cfg(test)]
+mod begin_tests;
+#[cfg(test)]
+mod flow_state_tests;
 
 #[cfg(test)]
 mod tests {

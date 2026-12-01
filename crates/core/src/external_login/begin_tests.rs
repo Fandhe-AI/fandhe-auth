@@ -1,9 +1,10 @@
 //! 外部ログインの開始の入口の試験（TASK-729 1/10）。根拠: PLG-1・PLG-32 の考え方（THRT-25）。
+//! 入口が `pub(crate)` になったため crate の中の単体試験にした（#5391 まで。期待は変えていない）。
 //! 代替の登録簿は試験ファイルの中だけに置く（DPOL-28〜32）。
 
-use fandhe_auth_core::external_login::{
-    BeginError, BeginOutcome, BeginRequest, BrowserBinding, ConnectionId, ConnectionLookup, FlowId,
-    FlowPurpose, PluginId, RegisteredConnection, begin_external_login,
+use super::{
+    BeginError, BeginOutcome, BeginRejectReason, BeginRequest, BrowserBinding, ConnectionId,
+    ConnectionLookup, FlowId, FlowPurpose, PluginId, RegisteredConnection, begin_external_login,
 };
 use fandhe_auth_secret::SecretString;
 use std::collections::HashMap;
@@ -135,4 +136,26 @@ fn plg_1_many_unregistered_ids_are_never_accepted() {
 fn identifiers_reject_empty_string() {
     assert!(ConnectionId::new("").is_err());
     assert!(PluginId::new("").is_err());
+}
+
+// IDLK-5・PLG-2: 本人への結び付けができるまで（TASK-752）、連結・step-up の開始は拒否する。外向きの形は他の拒否と同じ。
+#[test]
+fn idlk_5_link_and_step_up_purposes_are_rejected_with_the_same_outward_shape() {
+    let reg = Exact::with("corp-idp", "plugin-a");
+    let unknown = begin(&request("other"), &reg).unwrap_err();
+    for purpose in [FlowPurpose::Link, FlowPurpose::StepUp] {
+        let req = BeginRequest::new(
+            ConnectionId::new("corp-idp").unwrap(),
+            purpose,
+            BrowserBinding::new(SecretString::new(
+                ["binding", "for", "purpose", "test"].join("-"),
+            )),
+        );
+        let err = begin(&req, &reg).unwrap_err();
+        assert_eq!(err.reason(), BeginRejectReason::PurposeNotSupported);
+        assert_eq!(err.to_string(), unknown.to_string());
+        assert_eq!(format!("{err:?}"), format!("{unknown:?}"));
+    }
+    // 陽性対照: 同じ接続・同じ入力でログインなら成立する。
+    assert!(begin(&request("corp-idp"), &reg).is_ok());
 }
