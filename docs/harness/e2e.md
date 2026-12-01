@@ -11,7 +11,7 @@ E2E のハーネス。2026-11-04 の追随で、画面の E2E は Hub の `ASCR`
 ## 含めないもの
 
 - 画面の E2E と画面の識別子: Hub の `ASCR`（`LGUI-35` → `ASCR-65`）
-- 適合性試験の実行環境: Hub の `ARUN-20`（`DPOL-27`）
+- 適合性試験の実行環境: Hub の `ARUN-20`（`DPOL-27`）。ログイン操作の方式の設計は `docs/harness/conformance-login.md`（`TASK-675`）
 - Safari・実機: `TASK-784`・`TASK-75`〜`TASK-78`
 - 結合試験: `TASK-10`（`docs/harness/integration.md`）
 - 計測と負荷: `TASK-12`。障害注入: `TASK-13`
