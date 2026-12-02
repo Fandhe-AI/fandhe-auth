@@ -692,12 +692,16 @@ gh run list --workflow ci.yml --limit 30 --json databaseId,conclusion,createdAt,
 - 検出器は、PR では保護された `main` の先端（`refs/heads/main`。PR の base ブランチではない）を `trusted/` へ取得した版だけを使い、
   PR の head（`target/`）は走査対象のデータとして渡す（`scripts/secret-scan-ci.sh <target>`）。push（main）では `github.sha` を両方に取得する。
   PR 側の検出器を呼ばない。stacked PR のように base が `main` 以外でも、未承認の base ブランチの検出器を使わない
-- `trusted/`・`target/` とも `actions/checkout` で取らず、ジョブの `run:` で取得する。checkout が出す `HEAD is now at <コミット件名>` や
+- `pull_request` では、PR の head に加えてマージ結果（`github.sha`。`refs/pull/N/merge` の commit）を `target-merge/` へ取得し、同じ検出器で走査する（#6298。利用者の決定 2026-12-02。
+  `trust-root-secret-scan.yml` が持つマージ結果の走査を、通常の CI でも行う。下の既知の限界は変わらない）。head とマージ結果が同じ commit（push はいつも同じ）なら `target-merge/` を作らず 1 回だけ走査する。
+  マージ結果の sha は runner の既定の環境変数 `GITHUB_SHA` から読み、step の `env:` の名前を増やさない（`scripts/check-ci-complete.sh` の `env_ok`）。
+  マージ結果の走査の step は step の `if:` を持たない（同じ script の `allow_if`）ため、head の走査が失敗するとマージ結果は走査されない（ジョブは head の失敗で失敗する）
+- `trusted/`・`target/`・`target-merge/` とも `actions/checkout` で取らず、ジョブの `run:` で取得する。checkout が出す `HEAD is now at <コミット件名>` や
   展開するファイルのパスが、公開ログへ PR 由来の未加工の文字列を出すため（SECR-23。push では `github.sha` の件名も同様）。
   git の出力は捨て、失敗は固定の文言で exit 2。ref は `refs/heads/main` か 40 桁の小文字 16 進数だけを通し、値は `env` 経由で渡す。
-  取得したコミットの sha だけを `trusted detector: <sha>` の書式でログに出す
+  取得したコミットの sha だけを `trusted detector: <sha>`・`scan target (head): <sha>`・`scan target (merge result): <sha>`（同じ commit なら `same as head`）の書式でログに出す
   - `trusted/`: `git init`・`git fetch --depth=1`・`git checkout -q --detach FETCH_HEAD`（検出器を実行するので作業ツリーを展開する）
-  - `target/`: `git init`・`git fetch --depth=1`・`git update-ref HEAD`（作業ツリーを展開せずオブジェクトだけを取る）
+  - `target/`・`target-merge/`: `git init`・`git fetch --depth=1`・`git update-ref HEAD`（作業ツリーを展開せずオブジェクトだけを取る）
   - 取得処理は `scripts/` に置かない（取得の前に `trusted/` が無く、PR の CI では main の版に新しいスクリプトが無いため）
 - 本文の走査の除外（`.agents/skills/<名前>/`）の名前は、`trusted/` の `skills-lock.json` から検出器が読む。走査対象（`target/`）の
   `skills-lock.json` から名前を足さない（PR が自分で名前を足して検査を免れないため。#6000）。PR 側の一覧は、通常ファイルか・大きさ・構文・対応形式を検出器が検証し、違反は検査不能（2）にする（マージ前に壊れた一覧を見つけるため）。
