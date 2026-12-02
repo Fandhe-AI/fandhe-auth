@@ -16,6 +16,11 @@ Hub が組み込むライブラリ（本体）で、型・判定・拡張契約�
 - ルートの `Cargo.toml`・`crates/` は既にある（MS-1 の雛形）。「Rust の観点」は今の PR から適用する。
   文書・rules・scripts・workflow・Makefile・フックの観点も同じく適用する。
 - 新しい基準はマージ後の次の PR から効く（ai-review は base コミットの本書を読む）。
+- **受け入れ済みの危険（利用者の決定 `D-2026-12-02-1`。2026-12-02）**: 組織の ruleset と `trust-root-secret-scan.yml`（`trusted secret scan (tracked files)`）は廃止した。
+  同じ組織の書き込み権限者による workflow の書き換え・同じ名前の check の偽装と、fork の PR の承認の見落としは、利用者が受け入れた。
+  この廃止を反映する変更（`trust-root-secret-scan.yml` の削除と、規約・コメントからの trust-root の前提の記述の削除）は、観点 1 の「検査を黙って外す・緩める」に当たらない。
+  `ci.yml` の `secret scan (tracked files)`（head とマージ結果の走査）を外す・緩める変更は、従来どおり観点 1 で見る。
+  内容と範囲は `.claude/rules/github-actions.md` の「秘密情報の検査ジョブ」の節の受容の記録を正とする。
 
 ## 重大度
 
