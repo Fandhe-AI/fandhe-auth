@@ -28,6 +28,8 @@
 //!
 //! 画面が守る安全条件の型（区分「画面」）は [`ui_safety`] に置く（置き場と module 名は提案で、人の確認待ち）。描画そのものは持たない（LIB-1）。
 
+//! ログイン・ログアウトの戻り先 `return_to` の検査は [`return_to`] に置く（置き場は core の module とする案で、2026-12-02 に利用者が選んだ主エージェントの案。決定ではなく spec に記録なし。`D-2026-11-20-3` で未決。CSRF-33〜35）。
+
 //! DPoP proof の検証部の前半（D1〜D6）の枠は `dpop` に置く（置き場と module 名は提案で、人の確認待ち）。
 //! 決まるまで crate の外に出さない（TODO(TASK-777)）。
 
@@ -61,6 +63,7 @@ pub mod outbound_http;
 pub mod plugin_registry;
 pub mod ports;
 pub mod recovery_notice;
+pub mod return_to;
 pub mod rp_config;
 pub mod screen_access;
 pub mod secret_provider;
