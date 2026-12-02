@@ -126,3 +126,8 @@ workflow を足すときに 2 で止まりうる正当な形（誤検出の側�
 - 利用者の決定: #6247 の形のうち、今の検査で止まらない 2 つ（前の step の `run:` から `GITHUB_ENV`・`GITHUB_PATH` へ書く形と、`run:` で `scripts/ci-changes.sh` を上書きする形）は `scripts/check-ci-complete.sh` に入れない。他の形は前から 2 で止まるため、判定は変えない。追跡: #6247。
 - 実測（基点は origin/main `7e269c0`）: `check` ジョブのジョブ単位の `env` は 2、ジョブ単位の `container` は 2、step 単位の `env` の `BASH_ENV` は 2、最上位の `env` の `BASH_ENV` は 2。`GITHUB_ENV` へ書く形は 0、`scripts/ci-changes.sh` を上書きする形は 0。止まらない 2 つは `run:` の中身を見ない限界で、`ci-changes.sh` が PR の版で走るのと同じ類に当たる。
 - 扱い: 2026-11-30 の「`run:` の中の `|| true` は入れない。規約とレビュー（#5985）で持つ」と同じ。上の記録は書き換えない。
+
+## 2026-12-02 追記: 組織の ruleset と `trust-root-secret-scan.yml` の廃止
+
+- 利用者の決定（spec の `D-2026-12-02-1`）で、組織の ruleset と `trust-root-secret-scan.yml` を廃止した。上の §2・§3・§5 の `trust-root-secret-scan.yml`（`trusted secret scan (tracked files)`）の記述は、記録時点の文として残し、書き換えない。
+- 2026-12-02 に、利用者の承認のもとで main が、組織の ruleset を削除し、この repo の ruleset の required から `trusted secret scan (tracked files)` を外した。マージ結果の走査は `ci.yml` の `secret scan (tracked files)` に移した（#6298）。受け入れた危険は `.claude/rules/github-actions.md` の「秘密情報の検査ジョブ」の節の受容の記録（#6301）。
