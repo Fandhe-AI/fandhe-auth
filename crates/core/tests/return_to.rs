@@ -32,7 +32,7 @@ fn valid_paths_pass_through_byte_for_byte() {
 // UISF-6・CSRF-33: 型を満たさない値と値の無い場合は既定に落ちる。
 #[test]
 fn invalid_or_missing_falls_back_to_default() {
-    let cases: [Option<&str>; 14] = [
+    let cases: [Option<&str>; 18] = [
         None,
         Some(""),
         Some("https://evil.example/"),
@@ -47,6 +47,10 @@ fn invalid_or_missing_falls_back_to_default() {
         Some(" /x"),
         Some("/a\\b"),
         Some("x"),
+        Some("/\t/evil.example"),
+        Some("\\evil"),
+        Some("/\u{9f}"),
+        Some("/\u{1f}"),
     ];
     for dp in ["/", "/home"] {
         let d = dflt(dp);
