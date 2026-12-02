@@ -342,7 +342,8 @@ jobs:
   # 公開ログへ出るのは規則 ID・件数の集計行と固定の診断文だけで、パス・値は出さない（--summary の契約。SECR-23）。
   # 既知の限界: pull_request の workflow 定義（本ファイル）自体は PR が書き換えられる（#5985 で追跡。人の担当）。
   # マージ結果の走査を足しても、この限界は変わらない（PR はこのジョブの走査も書き換えられる）。
-  # 補いは trust-root-secret-scan.yml（.claude/rules/github-actions.md の「秘密情報の検査ジョブ」の節の既知の限界）。
+  # これを補っていた組織の ruleset と trust-root-secret-scan.yml は廃止した（利用者の決定 2026-12-02。D-2026-12-02-1）。
+  # 受け入れた危険は .claude/rules/github-actions.md の「秘密情報の検査ジョブ」の節の受容の記録。
   # 他のジョブと同じく if: で skip させない。
   secret-scan:
     name: "secret scan (tracked files)"
