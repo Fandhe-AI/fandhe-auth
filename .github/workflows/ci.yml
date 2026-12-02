@@ -3,20 +3,29 @@
 # ローカル（`make check`）・Git hooks（lefthook.yml）・CI が同じコマンド契約を共有する。
 # CI 側で独自のチェックを定義せず、scripts/ の実体を呼ぶ（make スキルの「入口は複数でも
 # 実処理の定義は一つ」）。Rust のビルドと試験は build-test ジョブ、整形と lint は lint ジョブ、秘密情報の検査は secret-scan ジョブ、DB の結合試験の枠は it-db-ci ジョブで流す（TASK-6）。
-# 依存の検査（cargo-deny・cargo-audit）の枠は deps-audit ジョブで、道具の導入だけを置く（TASK-6 6/10。検査は未結線）。
+# 依存の検査（cargo-deny・cargo-audit）の枠は deps-audit ジョブで、道具の導入と監査の対象の commit の取得だけを置く（TASK-6 6/10。検査は未結線）。
 # 言語固有のジョブを足すときは、必ず ci-complete の needs にも追加すること。
 # ジョブ・発火条件の追加・変更時は .claude/rules/github-actions.md に従う。
 # Rust の 3 ジョブは依存と target/ をキャッシュする（保存は main の push だけ。#55）。
 # 本ファイルは PR ごとの系統（pull_request・main への push）。定期の実行の系統は scheduled.yml にある（TASK-6 7/10。#54）。
+# PR タイトルの検査だけは pr-title.yml にある（edited で走らせ直すため。利用者の決定 2026-11-30）。
 #
 # runner: public リポジトリのため GitHub ホステッド（ubuntu-latest）を使う。
 name: CI
+# run の表示名に、起動したイベントの PR の番号と base の名前を固定の形で出す。pr-title.yml の scripts/pr-base-check.sh が
+# display_title をこの形と完全一致で照らし、この PR と今の base で走った run だけを数える（同じ head の別の PR の run・
+# 付け替えの前のイベントの run を数えない。.claude/rules/github-actions.md の「PR タイトルの検査（pr-title.yml）」の節）。
+# 区切りは半角空白 1 つ（ブランチ名は空白を含められない）。PR のタイトルは入れない。name: は CI のまま（main-red-notify.yml が名前で購読する）。
+run-name: ${{ github.event_name == 'pull_request' && format('CI pr {0} base {1}', github.event.pull_request.number, github.event.pull_request.base.ref) || format('CI {0} {1}', github.event_name, github.ref_name) }}
 
 on:
   pull_request:
-    # edited: PR タイトルの修正だけで pr-title ジョブを走らせ直す（既定の types に edited は無い）。
-    # edited でも全ジョブを走らせる。一部を if: で skip すると required check が skipped=合格扱いになるため
-    types: [opened, synchronize, reopened, edited]
+    # edited は持たない（PR の本文・タイトルの編集で CI 全体を走らせ直さない。利用者の決定 2026-11-30）。
+    # PR タイトルの検査は edited を持つ pr-title.yml にある（.claude/rules/github-actions.md の「PR タイトルの検査（pr-title.yml）」の節）。
+    # job 単位の if: で skip するのは、macOS の hook 試験の 2 ジョブ（test-hooks-macos・
+    # test-hooks-bash32）を、フックに関わる変更が無い main 向けの PR で省くときだけ（skipped は required check で合格扱いになるため、
+    # ci-complete がその条件のときだけ許容する。.claude/rules/github-actions.md の例外 1）
+    types: [opened, synchronize, reopened]
   push:
     branches: [main]
 
@@ -49,12 +58,25 @@ jobs:
     name: "make check (editorconfig-checker + shellcheck)"
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # macOS の hook 試験の 2 ジョブを起動するかの判定（scripts/ci-changes.sh）。true / false 以外・欠落は起動する側に倒れる
+    outputs:
+      macos: ${{ steps.changes.outputs.macos }}
     steps:
       - name: Checkout
         # actions/checkout v7.0.1（fandhe-frontend の ci.yml と同一 SHA に固定）
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # PR の merge commit と第 1 親（base の先端）の差分を取るため 2 にする（scripts/ci-changes.sh）
+          fetch-depth: 2
+
+      - name: Detect hook-related changes
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: scripts/ci-changes.sh >> "${GITHUB_OUTPUT}"
 
       - name: Install pinned lint tools
         # バージョン固定 + SHA256 検証済みのプリビルトバイナリを導入する。
@@ -70,14 +92,16 @@ jobs:
           cd "${work_dir}"
 
           ec_archive="ec-linux-amd64.tar.gz"
-          curl -fsSLo "${ec_archive}" \
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 120 \
+            --connect-timeout 20 --max-time 60 -o "${ec_archive}" \
             "https://github.com/editorconfig-checker/editorconfig-checker/releases/download/v${EDITORCONFIG_CHECKER_VERSION}/${ec_archive}"
           echo "${EDITORCONFIG_CHECKER_SHA256}  ${ec_archive}" | sha256sum -c -
           tar -xzf "${ec_archive}" bin/ec-linux-amd64
           install -m 0755 bin/ec-linux-amd64 "${bin_dir}/editorconfig-checker"
 
           sc_archive="shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
-          curl -fsSLo "${sc_archive}" \
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 120 \
+            --connect-timeout 20 --max-time 60 -o "${sc_archive}" \
             "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/${sc_archive}"
           echo "${SHELLCHECK_SHA256}  ${sc_archive}" | sha256sum -c -
           tar -xJf "${sc_archive}" "shellcheck-v${SHELLCHECK_VERSION}/shellcheck"
@@ -107,20 +131,34 @@ jobs:
   # cargo・jq・tomllib を持つ python3（3.11 以上）を要し、ランナー導入済みのものを使う（このジョブでは導入しない）。
   # secret-scan の /dev/tcp 風のパスの試験（part 8）も python3 を要する。
   # CI では前提が足りなければ試験が失敗する（ローカルでは skip）。
-  # 開発者の多くは macOS でフックを実行するため、BSD 系の挙動でも検証する（macos-latest。Homebrew の bash）。
-  # macOS 標準の bash 3.2 での実行は、同じ試験を 2 回続けると 15 分の上限に届く日があるため、
-  # 別ジョブ test-hooks-bash32 に分けた（#6149）。ここ（matrix）の check 名は ruleset の必須チェックに
-  # 登録されているため変えない。
+  # ubuntu は全イベントで必ず流す。macOS（BSD 系の挙動・Homebrew の bash）は test-hooks-macos、
+  # macOS 標準の bash 3.2 は test-hooks-bash32 で流す（同じ試験を 2 回続けると 15 分の上限に届く日があるため分けた。#6149）。
+  # 3 つの check 名は ruleset の必須チェックに登録されているため変えない。matrix にしないのは、job 単位の if: が matrix を
+  # 参照できず、skip した matrix のジョブは check 名の式が展開されないため（.claude/rules/github-actions.md の例外 1）。
   test-hooks:
-    name: "hook script tests (${{ matrix.os }})"
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    # macOS は通る実行でも 5〜10 分かかることがあり、runner の混雑で上限を超えて取り消された実行がある（TASK-6・#6149）。
-    # macOS だけ 15 分にし、ubuntu は 10 分のままにする（値は変えない）。1 回分（Homebrew の bash）だけを流す。
-    timeout-minutes: ${{ matrix.os == 'macos-latest' && 15 || 10 }}
+    name: "hook script tests (ubuntu-latest)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # 実行した bash のバージョンはテスト出力の先頭行に表示される
+      - name: make test-hooks
+        run: make test-hooks
+
+  # 開発者の多くは macOS でフックを実行するため、BSD 系の挙動でも検証する（Homebrew の bash で 1 回）。
+  # main 向けの PR でフックに関わるファイルが変わっていないときだけ起動しない（check の判定。push・base が main 以外・
+  # 判定の失敗・出力の欠落では起動する。always() は ci-complete の 1 か所だけ）。
+  # 通る実行でも 5〜10 分かかることがあり、runner の混雑で上限を超えて取り消された実行があるため 15 分（TASK-6・#6149）。
+  test-hooks-macos:
+    name: "hook script tests (macos-latest)"
+    needs: check
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.base_ref != 'main' || needs.check.outputs.macos != 'false') }}
+    runs-on: macos-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -132,10 +170,12 @@ jobs:
         run: make test-hooks
 
   # macOS 標準の bash 3.2 での回帰テスト（lefthook は PATH 上の bash で起動するため、古い bash でも検証する）。
-  # test-hooks の macOS の実行と同じ試験を、別の runner で 1 回だけ流す（時間の上限は同じ 15 分。#6149）。
-  # ジョブ ID は変えず、ci-complete の needs から外さない。if: による skip・continue-on-error は付けない。
+  # test-hooks-macos と同じ試験を、別の runner で 1 回だけ流す（時間の上限は同じ 15 分。#6149）。
+  # ジョブ ID は変えず、ci-complete の needs から外さない。起動の条件は test-hooks-macos と同じ形に限る。continue-on-error は付けない。
   test-hooks-bash32:
     name: "hook script tests (macOS bash 3.2)"
+    needs: check
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.base_ref != 'main' || needs.check.outputs.macos != 'false') }}
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
@@ -297,9 +337,13 @@ jobs:
   # 渡す。PR 側の検出器は呼ばない（検出器の書き換えで検査を迂回させない）。push（main）では github.sha を両方に取得する。
   # trusted/・target/ とも actions/checkout は使わない（コミット件名・ファイルのパスが公開ログへ出る。SECR-23）。
   # 取得したコミットの sha だけを固定の書式でログに出す。
+  # pull_request では、PR の head に加えてマージ結果（github.sha。refs/pull/N/merge の commit）も走査する。
+  # head とマージ結果が同じ commit（push を含む）なら 1 回だけ走査する（#6298。利用者の決定 2026-12-02）。
   # 公開ログへ出るのは規則 ID・件数の集計行と固定の診断文だけで、パス・値は出さない（--summary の契約。SECR-23）。
   # 既知の限界: pull_request の workflow 定義（本ファイル）自体は PR が書き換えられる（#5985 で追跡。人の担当）。
-  # 他のジョブと同じく if: で skip させない（edited でも走らせる。上の on: のコメント）。
+  # マージ結果の走査を足しても、この限界は変わらない（PR はこのジョブの走査も書き換えられる）。
+  # 補いは trust-root-secret-scan.yml（.claude/rules/github-actions.md の「秘密情報の検査ジョブ」の節の既知の限界）。
+  # 他のジョブと同じく if: で skip させない。
   secret-scan:
     name: "secret scan (tracked files)"
     runs-on: ubuntu-latest
@@ -337,7 +381,11 @@ jobs:
       # この処理は scripts/ に置かない（PR の CI では trusted/ が main の先端の版で、新しいスクリプトが無いため）。
       # 値は env 経由で渡し、sha は 40 桁の小文字 16 進数だけを通す。トークンは渡さない（public の repo）。
       # git の出力はすべて捨て、失敗は固定の文言で exit 2（検査不能）にする。
-      - name: Fetch scan target objects (PR head / pushed commit; no working tree)
+      # 走査対象は 2 つ: PR の head（target/）と、マージ結果（target-merge/。pull_request では github.sha が
+      # refs/pull/N/merge の commit）。2 つが同じ commit なら（push はいつも同じ）target-merge/ は作らず 1 回だけ走査する。
+      # マージ結果の sha は runner の既定の環境変数 GITHUB_SHA（= github.sha）から読む（step の env の名前を増やさない。
+      # scripts/check-ci-complete.sh の env_ok）。
+      - name: Fetch scan target objects (PR head and merge result / pushed commit; no working tree)
         env:
           WORKSPACE: ${{ github.workspace }}
           SERVER_URL: ${{ github.server_url }}
@@ -348,16 +396,45 @@ jobs:
           set -uo pipefail
           fail() { echo "secret-scan: failed to prepare the scan target" >&2; exit 2; }
           [[ "${HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]] || fail
-          target="${WORKSPACE}/target"
-          git -c core.hooksPath=/dev/null init -q "${target}" > /dev/null 2>&1 || fail
-          git -c core.hooksPath=/dev/null -C "${target}" fetch --quiet --no-tags --depth=1 \
-            "${SERVER_URL}/${REPOSITORY}.git" "${HEAD_SHA}" > /dev/null 2>&1 || fail
-          git -c core.hooksPath=/dev/null -C "${target}" update-ref HEAD "${HEAD_SHA}" > /dev/null 2>&1 || fail
+          [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || fail
+          prepare() {
+            local dir="$1" sha="$2"
+            git -c core.hooksPath=/dev/null init -q "${dir}" > /dev/null 2>&1 || fail
+            git -c core.hooksPath=/dev/null -C "${dir}" fetch --quiet --no-tags --depth=1 \
+              "${SERVER_URL}/${REPOSITORY}.git" "${sha}" > /dev/null 2>&1 || fail
+            git -c core.hooksPath=/dev/null -C "${dir}" update-ref HEAD "${sha}" > /dev/null 2>&1 || fail
+          }
+          prepare "${WORKSPACE}/target" "${HEAD_SHA}"
+          echo "scan target (head): ${HEAD_SHA}"
+          if [[ "${GITHUB_SHA}" != "${HEAD_SHA}" ]]; then
+            prepare "${WORKSPACE}/target-merge" "${GITHUB_SHA}"
+            echo "scan target (merge result): ${GITHUB_SHA}"
+          else
+            echo "scan target (merge result): same as head"
+          fi
 
       - name: Scan tracked files with the trusted detector
         env:
           WORKSPACE: ${{ github.workspace }}
         run: bash "${WORKSPACE}/trusted/scripts/secret-scan-ci.sh" "${WORKSPACE}/target"
+
+      # マージ結果の走査。step の if: は使わない（scripts/check-ci-complete.sh の allow_if）。そのため head の走査が
+      # 失敗すると、この step は走らない（ジョブは head の失敗で失敗する）。head と同じ commit なら走査を省く。
+      # 違うのに target-merge/ が無いときは、secret-scan-ci.sh が起動の前に検査不能（exit 2）で止まる（fail-closed）。
+      - name: Scan the merge result with the trusted detector (skipped when it is the head commit)
+        env:
+          WORKSPACE: ${{ github.workspace }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -u
+          fail() { echo "secret-scan: failed to prepare the scan target" >&2; exit 2; }
+          [[ "${HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || fail
+          [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || fail
+          if [[ "${GITHUB_SHA}" == "${HEAD_SHA}" ]]; then
+            echo "merge result is the same commit as the head; scanned in the previous step"
+          else
+            bash "${WORKSPACE}/trusted/scripts/secret-scan-ci.sh" "${WORKSPACE}/target-merge"
+          fi
 
   # DB を使う結合試験の枠（TASK-6 5/10。#52）。ローカルの `make it-db-ci` と同じ契約。
   # DB は試験プロセスの中で crates/it-harness の Database が起動・停止する（パスワードは試験プロセスの中で
@@ -434,13 +511,49 @@ jobs:
   # 結線は TASK-680（前提: deny.toml の厳格版 TASK-668・監査の実行スクリプトと advisory DB の記録 TASK-679）。
   # 定期の系統の枠は scheduled.yml（#54）で、定期の監査の結線は TASK-681（#1046）。結線の契約は .claude/rules/github-actions.md の「依存の検査の拡張点」。
   # ジョブ ID は変えず、ci-complete の needs から外さない。if: による skip・continue-on-error は付けない（DPOL-34）。
-  # リポジトリを読まないので checkout は置かない（TASK-680 が要るときに persist-credentials: false で足す）。
+  # 監査の対象の commit は、PR では PR の head（github.event.pull_request.head.sha）、push では github.sha とする。
+  # actions/checkout の既定は GitHub が作る merge commit で、DPOL-34 の合否を PR の head で決める
+  # crates/trial-deps/README.md の「依存の監査」と食い違うため使わない（#6032）。
   deps-audit:
     name: "deps audit frame (tool install only; checks wired in TASK-680)"
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions: {}
     steps:
+      # 監査の対象の commit の取得。actions/checkout の with: ref は scripts/check-ci-complete.sh が許さず、
+      # トークンを渡すと permissions: {} も保てないため、secret-scan の取得と同じく匿名の git fetch で取る。
+      # この処理は scripts/ に置かない（取得の前にはリポジトリが無い）。git の出力は捨て（件名・パスを公開ログへ出さない。SECR-23）、
+      # 値は env 経由で渡す。ログに出すのは照合済みの sha・イベント名・固定のファイル名だけ。
+      # 両方の lockfile（契約の 4）が取得した commit にあることまでを確かめ、監査そのものは TASK-680 で結線する。
+      # 定期の系統（TASK-681）の対象の commit は、そのとき決める。
+      - name: Fetch audit target (PR head / pushed commit)
+        env:
+          WORKSPACE: ${{ github.workspace }}
+          SERVER_URL: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -uo pipefail
+          fail() { echo "deps-audit: failed to prepare the audit target" >&2; exit 2; }
+          [[ "${HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]] || fail
+          [[ "${EVENT_NAME}" == "pull_request" || "${EVENT_NAME}" == "push" ]] || fail
+          git -c core.hooksPath=/dev/null init -q "${WORKSPACE}" > /dev/null 2>&1 || fail
+          git -c core.hooksPath=/dev/null -C "${WORKSPACE}" fetch --quiet --no-tags --depth=1 \
+            "${SERVER_URL}/${REPOSITORY}.git" "${HEAD_SHA}" > /dev/null 2>&1 || fail
+          git -c core.hooksPath=/dev/null -C "${WORKSPACE}" checkout -q --detach FETCH_HEAD > /dev/null 2>&1 || fail
+          target_sha="$(git -c core.hooksPath=/dev/null -C "${WORKSPACE}" rev-parse HEAD 2> /dev/null)" || fail
+          [[ "${target_sha}" =~ ^[0-9a-f]{40}$ ]] || fail
+          [[ "${target_sha}" == "${HEAD_SHA}" ]] || fail
+          for lock in Cargo.lock crates/trial-deps/fuzz/Cargo.lock; do
+            # 作業ツリーのパスではなく commit の tree で確かめる（親ディレクトリの symlink も弾く）。mode 100644 の blob だけを通す。
+            entry="$(git -c core.hooksPath=/dev/null -C "${WORKSPACE}" ls-tree "${target_sha}" -- "${lock}" 2> /dev/null)" || fail
+            [[ "${entry}" =~ ^100644\ blob\ [0-9a-f]{40}$'\t' && "${entry#*$'\t'}" == "${lock}" ]] || fail
+          done
+          echo "deps-audit target: ${target_sha} (event: ${EVENT_NAME})"
+          echo "deps-audit lockfiles: Cargo.lock crates/trial-deps/fuzz/Cargo.lock"
+
       - name: Install pinned dependency audit tools
         # 版固定 + SHA256 検証済みのプリビルトバイナリを導入する。URL は env の固定値だけから組み立てる。
         run: |
@@ -452,7 +565,8 @@ jobs:
 
           deny_dir="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
           deny_archive="${deny_dir}.tar.gz"
-          curl -fsSLo "${deny_archive}" \
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 120 \
+            --connect-timeout 20 --max-time 60 -o "${deny_archive}" \
             "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/${deny_archive}"
           echo "${CARGO_DENY_SHA256}  ${deny_archive}" | sha256sum -c -
           tar -xzf "${deny_archive}" "${deny_dir}/cargo-deny"
@@ -460,7 +574,8 @@ jobs:
 
           audit_dir="cargo-audit-x86_64-unknown-linux-musl-v${CARGO_AUDIT_VERSION}"
           audit_archive="${audit_dir}.tgz"
-          curl -fsSLo "${audit_archive}" \
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 120 \
+            --connect-timeout 20 --max-time 60 -o "${audit_archive}" \
             "https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv${CARGO_AUDIT_VERSION}/${audit_archive}"
           echo "${CARGO_AUDIT_SHA256}  ${audit_archive}" | sha256sum -c -
           tar -xzf "${audit_archive}" "${audit_dir}/cargo-audit"
@@ -481,35 +596,12 @@ jobs:
 
       # TODO(TASK-680): TASK-679 の入口（scripts/ と make ターゲット）を呼ぶ 4 検査 + cargo-audit をここへ結線する。
 
-  # squash merge では PR タイトルがそのままコミット件名になるため、commit-msg フックと
-  # 同じスクリプトで Conventional Commits 形式を検証する（フックの CI 側の対）。
-  # PR タイトルは任意文字列のため、${{ }} を run へ直接展開せず env 経由でファイルへ書き出す
-  # （シェルインジェクション防止）。push イベントでは skipped になる（ci-complete で明示許容）。
-  pr-title:
-    name: "PR title (Conventional Commits)"
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Validate PR title
-        env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
-        run: |
-          set -euo pipefail
-          msg_file="${RUNNER_TEMP}/pr-title.txt"
-          printf '%s\n' "${PR_TITLE}" > "${msg_file}"
-          bash scripts/hooks/commit-msg-check.sh "${msg_file}"
-
   # 必須チェックの集約ジョブ。ruleset の required status checks には本ジョブを登録し、PR の検査のジョブも個別に登録する
   # （`.claude/rules/github-actions.md` の「必須チェックと集約ジョブ」）。
   # ジョブを追加したら必ず needs へも追加すること（漏れると未検査のままマージ可能になる）。
-  # fail-closed: success 以外は失敗とし、skipped は条件付きジョブ（pr-title）が
-  # 本来 skip されるべき状況（pull_request 以外のイベント）でのみ明示的に許容する。
+  # fail-closed: success 以外は失敗とし、skipped は条件付きジョブ（macOS の hook 試験の 2 ジョブ）が
+  # 本来 skip されるべき状況でのみ明示的に許容する。PR タイトルの検査（pr-title.yml）は別の workflow のため
+  # needs に入れられず、required の個別の登録だけで効く（.claude/rules/github-actions.md の「PR タイトルの検査（pr-title.yml）」の節）。
   ci-complete:
     name: ci-complete
     if: always()
@@ -519,17 +611,28 @@ jobs:
     needs:
       - check
       - test-hooks
+      - test-hooks-macos
       - test-hooks-bash32
       - build-test
       - lint
       - it-db-ci
       - secret-scan
       - deps-audit
-      - pr-title
     steps:
       - name: 全ジョブ結果の検証
         env:
           RESULTS: ${{ toJSON(needs) }}
           EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        # skipped を許容するのは、macOS の hook 試験の 2 ジョブの
+        # 「pull_request・base が main・check の判定が false」のときだけ（.claude/rules/github-actions.md の例外 1）
         run: |
-          echo "${RESULTS}" | jq -e --arg ev "${EVENT_NAME}" 'to_entries | map(select((.value.result == "success" or (.key == "pr-title" and .value.result == "skipped" and $ev != "pull_request")) | not)) | length == 0' > /dev/null
+          echo "${RESULTS}" | jq -e --arg ev "${EVENT_NAME}" --arg base "${BASE_REF}" '
+            (.check.outputs.macos // "") as $macos
+            | to_entries
+            | map(select((
+                .value.result == "success"
+                or ((.key == "test-hooks-macos" or .key == "test-hooks-bash32") and .value.result == "skipped"
+                    and $ev == "pull_request" and $base == "main" and $macos == "false")
+              ) | not))
+            | length == 0' > /dev/null

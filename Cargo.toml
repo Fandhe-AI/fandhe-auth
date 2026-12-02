@@ -30,6 +30,9 @@
 # （513: 派生 Debug の入れ物の試験と乱数の probe、500: 陽性対照、511: SECR-11 の property test と fuzz）。
 # TASK-667 (3/4): DPOL-14 の試験を dev 依存（jsonwebtoken・aws-lc-rs・pem）で置く。本番の採否の決定ではない。
 # crates/trial-deps/fuzz は別 workspace（nightly）で、ここには含めない（exclude）。
+# TASK-716 (1/10): crates/minimal-host は最小の組込み先・メモリの代替アダプター・模擬 Plugin の置き場で、試験専用。
+# 段階 1 のリリースのメンバーではない（LIB-14・LIB-15）。本体・Plugin からは依存されない（LIB-2・LIB-4。試験専用の crate からの辺は後続で足しうる）。依存は本体の公開 API へ
+# 一方向で、辺は後続の段で足し、許可表の行は人の確認待ち。名前・置き場は仮称で、人が確定する。
 [workspace]
 resolver = "3" # 暫定。人が確定する。
 members = [
@@ -45,6 +48,7 @@ members = [
   "crates/load-harness",
   "crates/backend",
   "crates/trial-deps",
+  "crates/minimal-host",
 ]
 exclude = ["crates/trial-deps/fuzz"]
 

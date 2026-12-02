@@ -16,7 +16,7 @@
 
 .DEFAULT_GOAL := help
 
-.PHONY: help doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps no-vendored crypto-scan audit-cfg audit-cfg-nofetch pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial
+.PHONY: help doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps no-vendored crypto-scan ci-needs html-scan audit-cfg audit-cfg-nofetch pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial fault-trial ci-timing
 
 help: ## このヘルプを表示する（Make 非依存の一覧: scripts/help.sh）
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## /{printf "  \033[36mmake %-11s\033[0m %s\n", $$1, $$2}' $(firstword $(MAKEFILE_LIST))
@@ -27,10 +27,10 @@ doctor: ## 開発環境を診断する（読み取りのみ・何も導入しな
 setup: ## Git hooks を有効化し .env を雛形から作成する（再実行可）。直接: scripts/setup.sh
 	@scripts/setup.sh
 
-check: ## editorconfig-checker + shellcheck（ソースは変更しない）。直接: scripts/check.sh
+check: ## editorconfig-checker + shellcheck + 暗号の自作の走査（crypto-scan）+ ci-complete の needs の検査（ci-needs。ソースは変更しない）。直接: scripts/check.sh
 	@scripts/check.sh
 
-test-hooks: ## scripts/hooks/ のフックスクリプト自体の回帰テスト（bash + git が基本。part 12 の lib-deps だけ cargo が要り、無ければローカルは SKIP、CI では失敗）。直接: scripts/hooks/test-hooks.sh
+test-hooks: ## scripts/hooks/ のフックスクリプト自体の回帰テスト（bash + git が基本。part 12 の lib-deps だけ cargo、part 13 の ci-timing と part 15 の pr-base-check だけ jq が要り、無ければローカルは SKIP、CI では失敗）。直接: scripts/hooks/test-hooks.sh
 	@scripts/hooks/test-hooks.sh
 
 # secret-scan は暫定の名前（人が確定する）。scripts/secret-scan-ci.sh（--tracked --summary と scan-canary 相当）は CI の secret scan ジョブが呼ぶ（#51。TASK-6）。
@@ -74,9 +74,17 @@ audit-cfg: ## cargo-audit が読む設定が無いこと（承認済みは無し
 audit-cfg-nofetch: ## audit-cfg の取得なしの段（cargo-audit --no-fetch の前。advisory-db の状態の検査を加える。検査のみ）。直接: scripts/check-audit-config.sh no-fetch
 	@scripts/check-audit-config.sh no-fetch
 
-# crypto-scan は暫定の名前（人が確定する）。LIB-21・DPOL-4・DPOL-47・TASK-715 (3/4)。
-crypto-scan: ## 自作の暗号処理の走査（合否は本番メンバーの C1〜C5。試験専用 crate と N1・N2 は参考の警告。発見的で人のレビューの代わりにならない。検査のみ）。直接: scripts/check-crypto-primitives.sh
+# crypto-scan は暫定の名前（人が確定する）。check からも呼ばれる（TASK-715 4/4）。LIB-21・DPOL-4・DPOL-47・TASK-715 (3/4)。
+crypto-scan: ## 自作の暗号処理の走査（合否は本番メンバーの C1〜C5。試験専用 crate と N1・N2 は参考の警告。発見的で人のレビューの代わりにならない。make check からも呼ばれる。検査のみ）。直接: scripts/check-crypto-primitives.sh
 	@scripts/check-crypto-primitives.sh
+
+# ci-needs は暫定の名前（人が確定する）。check からも呼ばれる（TASK-6 10/10）。
+ci-needs: ## ci-complete の needs と ci.yml の全ジョブの一致・if: always()・skipped の許容の対の検査（ci-complete の本文と、ci.yml と同じディレクトリの pr-title.yml のファイル全体は正規形と照合し、解釈できない・不正な UTF-8・シンボリックリンクは終了コード 2。同じディレクトリの別の workflow ファイルのジョブの check 名が `ci-complete`・`pr-title.yml` の check 名と同じ形（ジョブ ID が `ci-complete` なら `name` の値によらず。`ci.yml` 内の `pr-title.yml` と同名のジョブを含む。大文字小文字・空白の連なりを畳む）と、照合できない形（名前の式・`~`／`null` の `name`・閉じない引用符やフロー形式（深い行を含む）・`strategy`・読めない構造）も終了コード 2。発見的な行の走査で YAML を完全には解釈せず、限界は script の冒頭に書いてある。make check からも呼ばれる。検査のみ）。直接: scripts/check-ci-complete.sh
+	@scripts/check-ci-complete.sh
+
+# html-scan は暫定の名前（人が決める）。make check・CI への結線は TASK-771 (8/8)（#5802）。UISF-2・UISF-18・TASK-771 (2/8)。
+html-scan: ## HTML の出力が SafeHtml に限られることの走査（合否は本番メンバーの H0〜H3。試験専用 crate は参考の警告。発見的で人のレビューの代わりにならない。検査のみ）。直接: scripts/check-safe-html.sh
+	@scripts/check-safe-html.sh
 
 # pg-check は暫定の名前（人が確定する）。起動・停止の make ターゲットは置かない
 # （make の子プロセスは生成したパスワードを呼び出し元のシェルへ export できず、保存へ流れるため。SECR-6）。
@@ -103,3 +111,11 @@ e2e-firefox: ## ハーネスの Firefox の E2E（geckodriver・Firefox 必須�
 # load-trial は暫定の名前（人が確定する）。計測・負荷のハーネスの小さな試し実行の明示の入口。CI には載せない（同じ試験は make test に入っている。TASK-12 10/10）。
 load-trial: ## 計測・負荷のハーネスの小さな試し実行（Docker 不要・stub が相手・記録の本文を標準出力に出す・0 件は失敗。CI 外）。直接: scripts/load-trial.sh
 	@scripts/load-trial.sh
+
+# ci-timing は暫定の名前（人が確定する）。CI の中では流さない（TASK-6 9/10。#56）。
+ci-timing: ## CI のジョブごとの実行時間の記録を取る（読み取りのみ。gh の認証・jq・ネットワークが要る。CI 外）。直接: scripts/ci-timing.sh report
+	@scripts/ci-timing.sh report
+
+# fault-trial は暫定の名前（人が確定する）。障害注入のハーネスの試し実行の明示の入口。CI には載せない（同じ試験の主試験は make test に入っている。TASK-13 8/8）。
+fault-trial: ## 障害注入のハーネスの試し実行（Docker 不要・基準線と注入ありの 2 つの記録の本文を標準出力に出す・0 件は失敗。CI 外）。直接: scripts/fault-trial.sh
+	@scripts/fault-trial.sh

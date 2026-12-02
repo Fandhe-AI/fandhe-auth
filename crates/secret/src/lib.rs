@@ -3,9 +3,11 @@
 //! - `{:?}`・`{:#?}` は固定文字列を出し、値・長さ・ハッシュ・一部を出さない（SECR-11）。
 //!   `Display` は実装しない（SECR-12）。
 //! - 値の取り出しは [`SecretString::expose`] だけに限る（SECR-16）。`Deref`・`AsRef`・`From<_> for String` は実装しない。
-//! - HTTP・DB・非同期ランタイムに依存しない小さな crate とし、他の crate から広く使われる（DPOL-41）。
+//! - HTTP・DB・非同期ランタイムに依存しない小さな crate とし、他の crate から広く使われる（DPOL-41・LIB-2）。
+//!   workspace 内の依存先が空であることは `make crate-deps`、禁止の crate が 0 件であることは `make lib-deps` で確かめる。
+//! - crate 名 `fandhe-auth-secret`・置き場 `crates/secret` は TASK-2 の決定に従う（`D-2026-10-27-8`）。
 //!
-//! 現状は文字列の秘密値（トークン・assertion 等）だけ。バイト列・`zeroize`（SECR-22）は後続（TASK-511）。
+//! 現状は文字列の秘密値（トークン・assertion 等）だけ。バイト列は後続（TASK-511）、`zeroize`（SECR-22）は後続（TASK-517）。
 
 #![forbid(unsafe_code)]
 

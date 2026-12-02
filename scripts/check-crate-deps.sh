@@ -10,6 +10,8 @@
 # TODO(TASK-714): 禁止の表の充足（#5159〜#5161）と CI への搭載（#5164）
 # TODO(TASK-663): RP 向け crate・共有型・画面の crate の DB 非依存（DPOL-7）の検査を足す
 set -euo pipefail
+# 相対パスの cd が CDPATH に左右されない（CDPATH=. で cd が移動先を標準出力へ出し DIR が 2 行になる）ように、DIR の解決より前に外す（#6173）。
+unset CDPATH
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=./lib.sh
 source "${DIR}/lib.sh"
@@ -36,6 +38,9 @@ cd "${ROOT_DIR}"
 # （TASK-12 (5/10)。it-harness の上で構成要素へ負荷をかける。どの crate からも依存されない。この行は人の確認待ち）。
 # trial-deps も試験専用で secret のみ（TASK-4 (6/6)・#35。どの crate からも依存されない。D-2026-11-20-8〜10。
 # この行（trial-deps → secret の辺）は利用者が 2026-11-20 に確認済み〔#35〕）。
+# minimal-host も試験専用（TASK-716 (1/10)）。この段では workspace 内の依存なし。core・secret（後で db-tests）への辺は使う段で足し、
+# 足すときに人に確かめる。plugin-oidc・hub-stub・console-stub・it-harness・backend へは足さない（この crate の方針。2026-12-01 の利用者の決定）。
+# 本番の crate・Plugin からは依存されない（試験専用の crate からの辺は後続で足しうる。本番の crate からの辺は拒否する）。
 # backend は差し替え点の枠だけで workspace 内の依存なし（TASK-9。辺を足すのは中身の TASK で、足すときに確かめる）。
 allowed_deps() {
   case "$1" in
@@ -50,6 +55,7 @@ allowed_deps() {
     fandhe-auth-e2e-harness) echo "fandhe-auth-secret" ;;
     fandhe-auth-load-harness) echo "" ;;
     fandhe-auth-trial-deps) echo "fandhe-auth-secret" ;;
+    fandhe-auth-minimal-host) echo "" ;;
     fandhe-auth-backend) echo "" ;;
     *) return 1 ;;
   esac
@@ -76,6 +82,7 @@ members_out="$(cargo tree "${TREE_ARGS[@]}" --workspace --depth 0)"
 members=()
 while IFS= read -r line; do
   [ -n "${line}" ] && members+=("${line%% *}")
+# here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は cargo tree の stdout（crate 名・版・feature 名・path 依存のローカルの絶対パス）で、秘密値の登録簿の値は含まない見込み。SECR-23 の該当の判定は人が行う（#6203）。
 done <<<"${members_out}"
 
 if [ "${#members[@]}" -eq 0 ]; then
@@ -97,6 +104,7 @@ for member in "${members[@]}"; do
   prod_deps=" "
   while IFS= read -r pline; do
     [ -n "${pline}" ] && prod_deps="${prod_deps}${pline%% *} "
+  # here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は cargo tree の stdout（crate 名・版・feature 名・path 依存のローカルの絶対パス）で、秘密値の登録簿の値は含まない見込み。SECR-23 の該当の判定は人が行う（#6203）。
   done <<<"${prod_out}"
   while IFS= read -r line; do
     [ -n "${line}" ] || continue
@@ -125,6 +133,7 @@ for member in "${members[@]}"; do
       log "error: forbidden dependency: ${member} -> ${dep}"
       violations=$((violations + 1))
     fi
+  # here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は cargo tree の stdout（crate 名・版・feature 名・path 依存のローカルの絶対パス）で、秘密値の登録簿の値は含まない見込み。SECR-23 の該当の判定は人が行う（#6203）。
   done <<<"${deps_out}"
 done
 

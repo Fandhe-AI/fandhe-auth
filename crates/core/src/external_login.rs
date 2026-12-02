@@ -1,0 +1,627 @@
+//! 外部ログインの開始の入口（仮称 `begin_external_login`）。
+//!
+//! 役割: 外部ログインを始めるとき、選べる接続を組込み先が登録した接続だけに限る。
+//! 要求の側は接続 ID を名指すだけで、接続の設定・Plugin の識別子・方式は受けない。
+//! 引けない ID は拒否する（fail-closed）。成功すると、引いた結果から作った [`PinnedConnection`] を返す。
+//! この値は crate の外では作れない。ただし `RegisteredConnection::new` が公開なので、`TASK-743` の照合までは、
+//! 登録済みであることの保証にはならない（引いた結果を信じる前提）。
+//!
+//! 根拠: `PLG-1`（開始の時点で、接続と Plugin は登録の側から決まる）・`PLG-32` の考え方（`THRT-25` と同じ。外向きの形は理由によらず同じにし、内部の分類は残す。`PLG-32` は完了の側の行で、開始の拒否に直接当てた規則ではない）・
+//! `PLG-41` の (1)・`A-2026-10-30-3`・`A-2026-10-30-7`・`D-2026-11-21-9` の (4)(g)(n)・`LIB-1`・`LIB-22`・`DPOL-1`。
+//!
+//! 境界: I/O・時刻・乱数・ログを持たない（`DPOL-1`）。接続の登録簿は組込み先が [`ConnectionLookup`] で渡す。
+//! 呼び出し元は組込み先（Hub）の開始のハンドラで、本体は判定だけを返す。
+//!
+//! 入口 [`begin_external_login`] は `pub(crate)` で、crate の外から呼べない（利用者の決定 2026-12-01。M1）。
+//! 期限 `expires_at_ms` を検査せずに受けており、`PLG-4`・`HOST-17` は検査（`validate`）を通した値から取ることを求めるため。
+//! 検査を通した期限の型ができてから公開し直す。公開し直すとき、期限の引数の型が変わる破壊的変更になる。
+//! 入口が外に出ないため、[`BeginRequest`]・[`BeginOutcome`]・[`FlowState`] などは今は外から作れず、受け取ることもない。
+//! それでも公開のまま残す理由: 公開し直すときの型の名前・欄の非公開の形を変えないため（`non_exhaustive`・非公開の欄で外から作れない形は
+//! 今のまま保たれる）と、下の `compile_fail` で外から作れないことを確かめ続けるため。
+//! TODO(#5391): 検査を通した期限の型ができたら、入口を公開し直す。
+//!
+//! 状態: 名前・置き場・module 名はすべて仮称で〔提案〕、人の確認待ちである（ACPT-7）。
+//! この module があることは `PLG-1` を満たしたことを意味しない。完了の側（コールバックの入力から
+//! 接続・Plugin を選び直す経路が 0 件であること、別の接続のコールバックの受理が 0 件であること）は含まない。
+//!
+//! 進行中の状態 [`FlowState`]（TASK-729 2/10）は、接続（[`PinnedConnection`]）・処理 ID・目的・ブラウザとの結び付けの値・期限を持つ。
+//! 不変条件は 3 つ。接続は登録簿から固定した値だけが入る・結び付けの値は取り出せない（`SECR-16`・`AUDB-73`）・
+//! 欄は非公開で外から作れない（作る口は crate 内の 1 つだけ。`PLG-1`）。結び付けの値は `SecretString` で持つ（`PLG-2`・`AUDB-73`）。
+//! 目的は閉じた列挙で、ログイン・連結・step-up を区別する（`PLG-2`）。
+//! `FlowState` があることは `PLG-1`・`PLG-2` を満たしたことを意味しない（別のブラウザ・処理・接続・目的の拒否は #5389・#5390・#5394）。
+//!
+//! やらないこと（受け先）:
+//! - `state` の生成・処理 ID の生成（`Rng` が要る。`TASK-721`）→ #5388。処理 ID は呼び出し元から受ける（`DPOL-3`）
+//! - ブラウザとの結び付けの照合・ハッシュでの保存形 → #5389、保存と一度だけの消費 → #5390・`TASK-793`、期限の値と判定 → #5391・#5392
+//! - `return_to` → `TASK-774`、連結の目的での本人への結び付け → `TASK-752`、`nonce`・`code_verifier` → `TASK-730`
+//! - 接続の登録の検査・方式の列挙 → `TASK-743`、Plugin の登録 → `TASK-738`、無効化された接続の拒否（`PLG-40`）→ `TASK-746`
+//!
+//! 外から [`PinnedConnection`] を作れないことは次で確かめる。`compile_fail` は別の誤りでも合格になるため、
+//! 同じ形で公開の型を名指しする合格の例を先に置く（陽性対照。stable の rustdoc は誤りコードを照合しない）。
+//!
+//! ```
+//! // 陽性対照: 公開の型は名指しできる
+//! use fandhe_auth_core::external_login::{ConnectionId, PluginId, PinnedConnection};
+//! let _ = ConnectionId::new("c").unwrap();
+//! let _ = PluginId::new("p").unwrap();
+//! fn _takes(_: Option<PinnedConnection>) {}
+//! ```
+//!
+//! ```compile_fail
+//! // PLG-1: 構造体リテラルで作れない（欄が非公開）
+//! use fandhe_auth_core::external_login::{ConnectionId, PluginId, PinnedConnection};
+//! let _ = PinnedConnection {
+//!     connection_id: ConnectionId::new("c").unwrap(),
+//!     plugin_id: PluginId::new("p").unwrap(),
+//! };
+//! ```
+//!
+//! ```compile_fail
+//! // PLG-1: Default で作れない
+//! use fandhe_auth_core::external_login::PinnedConnection;
+//! let _ = PinnedConnection::default();
+//! ```
+//!
+//! `FlowState`・`BrowserBinding` も同じ形で確かめる（陽性対照を先に置く）。
+//!
+//! ```
+//! // 陽性対照: 公開の型は名指しできる
+//! use fandhe_auth_core::external_login::{BrowserBinding, FlowId, FlowPurpose, FlowState};
+//! use fandhe_auth_secret::SecretString;
+//! let _ = FlowId::new("f").unwrap();
+//! let _ = FlowPurpose::Login;
+//! let _ = BrowserBinding::new(SecretString::new(std::iter::repeat_n('x', 8).collect::<String>()));
+//! fn _takes(_: Option<FlowState>) {}
+//! ```
+//!
+//! ```compile_fail
+//! // PLG-1: FlowState は構造体リテラルで作れない（欄が非公開）
+//! use fandhe_auth_core::external_login::{
+//!     BrowserBinding, FlowId, FlowPurpose, FlowState, PinnedConnection,
+//! };
+//! use fandhe_auth_secret::SecretString;
+//! // 全ての欄を列挙する（欄の欠けではなく非公開であることで落ちる）。
+//! let pinned: PinnedConnection = unreachable!();
+//! let _ = FlowState {
+//!     pinned,
+//!     flow_id: FlowId::new("f").unwrap(),
+//!     purpose: FlowPurpose::Login,
+//!     binding: BrowserBinding::new(SecretString::new(std::iter::repeat_n('x', 8).collect::<String>())),
+//!     expires_at_ms: 0,
+//! };
+//! ```
+//!
+//! ```compile_fail
+//! // PLG-1: FlowState は Default で作れない
+//! use fandhe_auth_core::external_login::FlowState;
+//! let _ = FlowState::default();
+//! ```
+//!
+//! ```compile_fail
+//! // SECR-16: BrowserBinding は構造体リテラルで作れない
+//! use fandhe_auth_core::external_login::BrowserBinding;
+//! use fandhe_auth_secret::SecretString;
+//! let _ = BrowserBinding { value: SecretString::new(std::iter::repeat_n('x', 8).collect::<String>()) };
+//! ```
+//!
+//! ```compile_fail
+//! // SECR-16: BrowserBinding から値を取り出す口は無い
+//! use fandhe_auth_core::external_login::BrowserBinding;
+//! use fandhe_auth_secret::SecretString;
+//! let b = BrowserBinding::new(SecretString::new(std::iter::repeat_n('x', 8).collect::<String>()));
+//! let _ = b.expose();
+//! ```
+
+use core::fmt;
+
+use fandhe_auth_secret::SecretString;
+
+/// 識別子の検査の誤り（空文字）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct IdentifierError;
+
+impl fmt::Display for IdentifierError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("identifier must not be empty")
+    }
+}
+
+impl std::error::Error for IdentifierError {}
+
+/// 接続 ID。空文字だけを拒否し、正規化（大小文字・空白・Unicode）はしない。
+/// 新しい上限値は置かない。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ConnectionId(String);
+
+impl ConnectionId {
+    /// 空文字なら誤り。
+    pub fn new(value: impl Into<String>) -> Result<Self, IdentifierError> {
+        let value = value.into();
+        if value.is_empty() {
+            return Err(IdentifierError);
+        }
+        Ok(Self(value))
+    }
+
+    /// 文字列として返す。
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Plugin の識別子。作り方は [`ConnectionId`] と同じ。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PluginId(String);
+
+impl PluginId {
+    /// 空文字なら誤り。
+    pub fn new(value: impl Into<String>) -> Result<Self, IdentifierError> {
+        let value = value.into();
+        if value.is_empty() {
+            return Err(IdentifierError);
+        }
+        Ok(Self(value))
+    }
+
+    /// 文字列として返す。
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// 登録済み接続の読み取りの面。持つのは接続 ID と Plugin の識別子だけ（方式・設定は持たない）。
+///
+/// 暫定で公開のコンストラクタを置く。`TASK-743` で検査済みの型（`ValidConnection`）からだけ
+/// 作る形に置き換える。置き換えは破壊的変更になる（crate は未公開の 0.x）。
+// TODO(TASK-743): 検査済みの型からだけ作る形に置き換える。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RegisteredConnection {
+    connection_id: ConnectionId,
+    plugin_id: PluginId,
+}
+
+impl RegisteredConnection {
+    /// 暫定のコンストラクタ（`TASK-743` で置き換える）。
+    pub fn new(connection_id: ConnectionId, plugin_id: PluginId) -> Self {
+        Self {
+            connection_id,
+            plugin_id,
+        }
+    }
+
+    /// 接続 ID。
+    pub fn connection_id(&self) -> &ConnectionId {
+        &self.connection_id
+    }
+
+    /// Plugin の識別子。
+    pub fn plugin_id(&self) -> &PluginId {
+        &self.plugin_id
+    }
+}
+
+/// 登録簿の読み取りだけの口。組込み先が実装する。書き込み（登録・有効化・無効化）の口は置かない
+/// （`TASK-743`・`TASK-738`・`TASK-746`）。同期にしたのは、引く先が各インスタンスのメモリ上の登録簿だから（〔提案〕。`PLG-42` は登録の検査の行で、同期の根拠を直接書いてはいない）。
+pub trait ConnectionLookup {
+    /// 登録済みならその接続を返す。引けなければ `None`。
+    fn lookup(&self, id: &ConnectionId) -> Option<RegisteredConnection>;
+}
+
+/// 処理 ID。名前は〔提案〕で、人の確認待ち。作り方は [`ConnectionId`] と同じ（空文字だけを拒否し、正規化しない）。
+/// 生成は呼び出し元の担当で、本体は乱数を持たない（`DPOL-3`。生成は #5388）。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct FlowId(String);
+
+impl FlowId {
+    /// 空文字なら誤り。
+    pub fn new(value: impl Into<String>) -> Result<Self, IdentifierError> {
+        let value = value.into();
+        if value.is_empty() {
+            return Err(IdentifierError);
+        }
+        Ok(Self(value))
+    }
+
+    /// 文字列として返す。
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// 進行中の流れの目的（`PLG-2`）。別の目的の完了に使い回せないよう、型で区別する（照合は #5394）。
+/// 監査のラベルの文字列は持たない（値は別に決める。未定）。名前・種類は〔提案〕で、人の確認待ち。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FlowPurpose {
+    /// ログイン。
+    Login,
+    /// 外部アイデンティティの連結。
+    Link,
+    /// step-up。
+    StepUp,
+}
+
+/// ブラウザとの結び付けの値。[`SecretString`] で持つ（`PLG-2`・`AUDB-73`）。名前は〔提案〕で、人の確認待ち。
+///
+/// 値を取り出す口を置かない（`SECR-16`・`AUDB-73` の「取り出さない」）。`Debug` は固定の文字列で、
+/// `Display`・`PartialEq`・`Default`・`Deref`・`AsRef` は実装しない（`SECR-11`・`SECR-12`）。
+#[derive(Clone)]
+pub struct BrowserBinding {
+    // TODO(#5389): 生の `SecretString` を比較用のハッシュに置き換える（`PLG-5`・`AUDB-73`）。
+    // 置き換えたとき生の値を残さず、比較は定数時間にする。それまでは読まれない。
+    #[expect(
+        dead_code,
+        reason = "not read until the comparison and hashed storage form land (#5389)"
+    )]
+    value: SecretString,
+}
+
+impl BrowserBinding {
+    /// 秘密値から作る。
+    pub fn new(value: SecretString) -> Self {
+        Self { value }
+    }
+}
+
+impl fmt::Debug for BrowserBinding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("BrowserBinding(<redacted>)")
+    }
+}
+
+/// 開始の要求。接続 ID・目的・ブラウザとの結び付けの値だけを持つ。接続の設定・Plugin・方式は受けない
+/// （`PLG-1`・`A-2026-10-30-3`・`A-2026-10-30-7`）。
+///
+/// `SecretString` が `PartialEq` を持たないため、`PartialEq`・`Eq` は実装しない。結び付けの値を返す口は置かない。
+// TODO(TASK-774): return_to を足す。
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct BeginRequest {
+    connection_id: ConnectionId,
+    purpose: FlowPurpose,
+    binding: BrowserBinding,
+}
+
+impl BeginRequest {
+    /// 接続 ID・目的・結び付けの値から作る。
+    pub fn new(connection_id: ConnectionId, purpose: FlowPurpose, binding: BrowserBinding) -> Self {
+        Self {
+            connection_id,
+            purpose,
+            binding,
+        }
+    }
+
+    /// 要求された接続 ID。
+    pub fn connection_id(&self) -> &ConnectionId {
+        &self.connection_id
+    }
+
+    /// 要求された目的。
+    pub fn purpose(&self) -> FlowPurpose {
+        self.purpose
+    }
+}
+
+/// 開始で固定した接続。[`begin_external_login`] だけが作れる（欄は非公開で、`Default`・`From` も無い）。
+///
+/// 注意: 登録済みであることの保証は、[`RegisteredConnection::new`] が公開である間（`TASK-743` の照合まで）は成り立たない。
+/// 保証するのは「要求の値からは作れない」ことまで。
+///
+/// `#[non_exhaustive]` を付けない理由: 欄が非公開で、crate の外から構造体リテラルで作れないため。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinnedConnection {
+    connection_id: ConnectionId,
+    plugin_id: PluginId,
+}
+
+impl PinnedConnection {
+    /// 固定した接続 ID（登録簿の値）。
+    pub fn connection_id(&self) -> &ConnectionId {
+        &self.connection_id
+    }
+
+    /// 固定した Plugin の識別子（登録簿の値。要求からは取らない）。
+    pub fn plugin_id(&self) -> &PluginId {
+        &self.plugin_id
+    }
+}
+
+/// 進行中の状態。開始のときに接続を固定し、完了までこの値を使う（`PLG-1`・`PLG-2`）。
+///
+/// 欄は非公開で、作る口は crate 内の 1 つ（`FlowState::pin`。[`PinnedConnection`] を受ける）だけ。
+/// 要求の値から接続・Plugin を作る経路を持たない。`Default`・`PartialEq` は実装しない。
+/// 結び付けの値を返す口は置かない（照合の口は #5389）。
+///
+/// `#[non_exhaustive]` を付けない理由: 欄が非公開で、crate の外から構造体リテラルで作れないため。
+// TODO(#5390): 保存先から組み立て直す公開の口の形を人に確かめる（Hub の保存の実装が返す必要がある）。
+// TODO(#5391): 期限は設定（`HOST-17`）の検査を通した値から導く。今は呼び出し元が渡す。
+#[derive(Debug, Clone)]
+pub struct FlowState {
+    pinned: PinnedConnection,
+    flow_id: FlowId,
+    purpose: FlowPurpose,
+    // TODO(#5389): 照合の口ができたら読まれる。
+    #[expect(dead_code, reason = "not read until the comparison lands (#5389)")]
+    binding: BrowserBinding,
+    expires_at_ms: i64,
+}
+
+impl FlowState {
+    /// 固定した接続から作る。crate 内だけ（`PLG-1`）。`expires_at_ms` は UTC のミリ秒（`AUDB-16`）。
+    pub(crate) fn pin(
+        pinned: PinnedConnection,
+        flow_id: FlowId,
+        purpose: FlowPurpose,
+        binding: BrowserBinding,
+        expires_at_ms: i64,
+    ) -> Self {
+        Self {
+            pinned,
+            flow_id,
+            purpose,
+            binding,
+            expires_at_ms,
+        }
+    }
+
+    /// 固定した接続。
+    pub fn pinned(&self) -> &PinnedConnection {
+        &self.pinned
+    }
+
+    /// 固定した接続 ID。
+    pub fn connection_id(&self) -> &ConnectionId {
+        self.pinned.connection_id()
+    }
+
+    /// 固定した Plugin の識別子。
+    pub fn plugin_id(&self) -> &PluginId {
+        self.pinned.plugin_id()
+    }
+
+    /// 処理 ID。
+    pub fn flow_id(&self) -> &FlowId {
+        &self.flow_id
+    }
+
+    /// 目的。
+    pub fn purpose(&self) -> FlowPurpose {
+        self.purpose
+    }
+
+    /// 期限（UTC のミリ秒）。
+    pub fn expires_at_ms(&self) -> i64 {
+        self.expires_at_ms
+    }
+}
+
+/// 開始の結果。
+// TODO(#5388): state・リダイレクト先などを足す。
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct BeginOutcome {
+    flow_state: FlowState,
+}
+
+impl BeginOutcome {
+    /// 固定した接続。
+    pub fn pinned(&self) -> &PinnedConnection {
+        self.flow_state.pinned()
+    }
+
+    /// 進行中の状態。
+    pub fn flow_state(&self) -> &FlowState {
+        &self.flow_state
+    }
+
+    /// 進行中の状態を取り出す。
+    pub fn into_flow_state(self) -> FlowState {
+        self.flow_state
+    }
+}
+
+/// 拒否の内部の分類（〔提案〕。名前・粒度は仮で、人の確認待ち）。
+///
+/// crate の外に出さない（`pub(crate)`）。`D-2026-11-30-5` の対象は login/finish だが、その付記の扱い
+/// （`LoginFailureReason` を crate の外に出さない）に合わせる。公開の範囲は `AuthEvent` ができてから決め直す
+/// （2026-12-01 の利用者の決定）。監査に載せる文字列は列挙された型に限る、という `HOST-10` の考え方に沿い、
+/// ここに文字列の値を置かない（監査のラベルの値は別に決める。未定）。外向きの応答には使わない（`THRT-25`）。
+/// `Debug` は列挙子の名前だけを出し、要求された接続 ID を含まない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BeginRejectReason {
+    /// 登録簿に無い接続 ID。
+    ConnectionUnknown,
+    /// 登録簿の結果の接続 ID が、要求とバイト列で一致しない。
+    LookupMismatch,
+    /// 目的が連結・step-up で、本人（セッション）への結び付けがまだ無い（`IDLK-5`・`PLG-2`）。
+    // TODO(TASK-752): 連結の目的の本人への結び付けができたら、この拒否を外す。
+    PurposeNotSupported,
+}
+
+/// 開始の拒否。`Display`・`Debug` とも理由によらず同じで、要求された ID を出さない（`PLG-32` の考え方・`THRT-25`）。
+///
+/// `#[non_exhaustive]` を付けない理由: 欄が非公開で、crate の外から構造体リテラルで作れないため。
+///
+/// `PartialEq`・`Eq` を実装しない。実装すると非公開の理由の欄で比べられ、crate の外から 2 種類の誤りを `==` で見分けられる。
+#[derive(Clone, Copy)]
+pub struct BeginError {
+    reason: BeginRejectReason,
+}
+
+impl BeginError {
+    /// 内部の分類。crate の外に出さない（公開の範囲は `AuthEvent` ができてから決め直す）。外向きの応答には使わない。
+    // TODO(TASK-724): AuthEvent の外部ログインの開始の失敗へ列挙子で渡す。それまでは試験だけが使う
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "kept crate-private until AuthEvent carries the begin failure (TASK-724); only tests call this yet"
+        )
+    )]
+    pub(crate) fn reason(&self) -> BeginRejectReason {
+        self.reason
+    }
+}
+
+impl fmt::Display for BeginError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("external login could not be started")
+    }
+}
+
+impl fmt::Debug for BeginError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("BeginError")
+    }
+}
+
+impl std::error::Error for BeginError {}
+
+/// 外部ログインを開始する。登録済みの接続だけを選べる（`PLG-1`）。
+///
+/// `pub(crate)`: 期限 `expires_at_ms` を検査せずに受けるため、crate の外に出さない（利用者の決定 2026-12-01。`PLG-4`・`HOST-17`）。
+/// 検査を通した期限の型ができてから公開し直す。
+// TODO(#5391): 検査を通した期限の型を受ける形にして、公開し直す。
+///
+/// 目的が [`FlowPurpose::Link`]・[`FlowPurpose::StepUp`] なら拒否する。本人（セッション）への結び付けが無いまま
+/// 状態を作らないため（`IDLK-5`・`PLG-2`。受け先は `TASK-752`）。外向きの形は他の拒否と同じ。
+// TODO(TASK-752): 連結・step-up の目的の本人への結び付けができたら、この拒否を外す。
+///
+/// 引けなければ拒否する。引けても、結果の接続 ID が要求とバイト列で完全に一致しなければ拒否する
+/// （組込み先の実装が大小文字を区別しない・前方一致で引く等でも、本体の側で完全一致を強制する）。
+/// Plugin の識別子は登録簿の結果から取り、要求からは取らない。
+/// 処理 ID は呼び出し元が渡し（`DPOL-3`）、期限は UTC のミリ秒で渡す（暫定。#5391）。
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until the validated expiry type lands (#5391); only tests call this yet"
+    )
+)]
+pub(crate) fn begin_external_login(
+    request: &BeginRequest,
+    connections: &impl ConnectionLookup,
+    flow_id: FlowId,
+    expires_at_ms: i64,
+) -> Result<BeginOutcome, BeginError> {
+    // IDLK-5・PLG-2: 本人への結び付けができるまで、ログイン以外の目的では状態を作らない。
+    if request.purpose != FlowPurpose::Login {
+        return Err(BeginError {
+            reason: BeginRejectReason::PurposeNotSupported,
+        });
+    }
+    let Some(found) = connections.lookup(request.connection_id()) else {
+        return Err(BeginError {
+            reason: BeginRejectReason::ConnectionUnknown,
+        });
+    };
+    if found.connection_id.as_str().as_bytes() != request.connection_id().as_str().as_bytes() {
+        return Err(BeginError {
+            reason: BeginRejectReason::LookupMismatch,
+        });
+    }
+    let pinned = PinnedConnection {
+        connection_id: found.connection_id,
+        plugin_id: found.plugin_id,
+    };
+    Ok(BeginOutcome {
+        flow_state: FlowState::pin(
+            pinned,
+            flow_id,
+            request.purpose,
+            request.binding.clone(),
+            expires_at_ms,
+        ),
+    })
+}
+
+#[cfg(test)]
+mod begin_tests;
+#[cfg(test)]
+mod flow_state_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cid(s: &str) -> ConnectionId {
+        ConnectionId::new(s).unwrap()
+    }
+
+    fn req(c: &str) -> BeginRequest {
+        BeginRequest::new(
+            cid(c),
+            FlowPurpose::Login,
+            BrowserBinding::new(SecretString::new(
+                std::iter::repeat_n('x', 8).collect::<String>(),
+            )),
+        )
+    }
+
+    fn begin(
+        request: &BeginRequest,
+        reg: &impl ConnectionLookup,
+    ) -> Result<BeginOutcome, BeginError> {
+        begin_external_login(request, reg, FlowId::new("flow-1").unwrap(), 1_000)
+    }
+
+    fn conn(c: &str, p: &str) -> RegisteredConnection {
+        RegisteredConnection::new(cid(c), PluginId::new(p).unwrap())
+    }
+
+    /// 何も登録していない登録簿。
+    struct Empty;
+
+    impl ConnectionLookup for Empty {
+        fn lookup(&self, _: &ConnectionId) -> Option<RegisteredConnection> {
+            None
+        }
+    }
+
+    /// 1 件だけ登録した登録簿。完全一致のときだけ返す。
+    struct One(RegisteredConnection);
+
+    impl ConnectionLookup for One {
+        fn lookup(&self, id: &ConnectionId) -> Option<RegisteredConnection> {
+            (self.0.connection_id.as_str() == id.as_str()).then(|| self.0.clone())
+        }
+    }
+
+    /// 緩い代替: 何を聞かれても同じ接続を返す。
+    struct AlwaysOther(RegisteredConnection);
+
+    impl ConnectionLookup for AlwaysOther {
+        fn lookup(&self, _: &ConnectionId) -> Option<RegisteredConnection> {
+            Some(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn unregistered_connection_is_classified_as_unknown() {
+        let reg = One(conn("corp-idp", "plugin-a"));
+        let err = begin(&req("other"), &reg).unwrap_err();
+        assert_eq!(err.reason(), BeginRejectReason::ConnectionUnknown);
+    }
+
+    #[test]
+    fn loose_lookup_result_is_classified_as_mismatch() {
+        let other = AlwaysOther(conn("corp-idp", "plugin-a"));
+        let err = begin(&req("CORP-IDP"), &other).unwrap_err();
+        assert_eq!(err.reason(), BeginRejectReason::LookupMismatch);
+    }
+
+    #[test]
+    fn plg_32_reasons_differ_internally_but_not_in_display_or_debug() {
+        let unknown = begin(&req("secret-probe-id"), &Empty).unwrap_err();
+        let mismatch =
+            begin(&req("secret-probe-id"), &AlwaysOther(conn("corp-idp", "p"))).unwrap_err();
+        assert_eq!(unknown.reason(), BeginRejectReason::ConnectionUnknown);
+        assert_eq!(mismatch.reason(), BeginRejectReason::LookupMismatch);
+        assert_ne!(unknown.reason(), mismatch.reason());
+        assert_eq!(unknown.to_string(), mismatch.to_string());
+        assert_eq!(format!("{unknown:?}"), format!("{mismatch:?}"));
+    }
+}

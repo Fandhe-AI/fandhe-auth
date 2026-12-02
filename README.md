@@ -40,7 +40,7 @@ MIT OR Apache-2.0 のデュアルライセンスです（[LICENSE-MIT](./LICENSE
 | `Cargo.toml`・`Cargo.lock`・`crates/` | Cargo の workspace（virtual workspace）と段階 1 の crate 雛形（`crates/<名前>`、crate 名は `fandhe-auth-<名前>`）。members は明示列挙する（後述の「ビルド」） |
 | `Makefile` | `scripts/` を呼ぶだけの薄い入口（`make help` で一覧） |
 | `rustfmt.toml` | rustfmt の設定（edition のみ。値は 2024。`D-2026-11-20-12`） |
-| `scripts/` | 処理の実体（`help` / `doctor` / `setup` / `check` / `lint` / `check-crate-deps` / `check-lib-deps` / `check-openssl-vendored` / `check-crypto-primitives` / `dev-pg-check` / `it-db` / `it-db-ci` / `e2e-chrome`）。Make なしでも直接実行できる |
+| `scripts/` | 処理の実体（`help` / `doctor` / `setup` / `check` / `lint` / `check-crate-deps` / `check-lib-deps` / `check-openssl-vendored` / `check-crypto-primitives` / `check-safe-html` / `check-ci-complete` / `dev-pg-check` / `it-db` / `it-db-ci` / `e2e-chrome`）。Make なしでも直接実行できる |
 | `scripts/hooks/` | lefthook から呼ばれる Git hooks の実体 |
 | `dev/postgres/` | 開発・検証用 PostgreSQL の Docker 構成（`TASK-5`）。契約テストを流す参照実装向けで、本番では Docker を必須にしない。手順は [dev/postgres/README.md](./dev/postgres/README.md) |
 | `lefthook.yml` | Git hooks 定義（pre-commit / commit-msg） |
@@ -50,6 +50,7 @@ MIT OR Apache-2.0 のデュアルライセンスです（[LICENSE-MIT](./LICENSE
 | `.mcp.json` | Claude Code のプロジェクト共有 MCP サーバー定義（ベースは空） |
 | `docs/spec/` | 仕様・フェーズ文書（private の submodule。前述の「仕様」） |
 | `docs/security-review/` | 人のセキュリティレビュー（`TASK-83`）の資料・記録票（`TASK-82`）。範囲の各行と対応ビヘイビア ID の表など |
+| `docs/human-evaluation/` | 人の評価（`TASK-127`）の手順書と記録票（様式）。観察と評価は人が行い、AI・自動処理に代えない |
 | `docs/records/` | TASK ごとの確認・走査の記録（判定は人が記録する） |
 | `docs/interim/` | 暫定の実装の置き場と差し替え対象の台帳（`TASK-9`） |
 | `docs/stubs/` | 検証用 stub（`TASK-7`・`TASK-8`）の振る舞いと実物との差の文書 |
@@ -101,8 +102,8 @@ worktree はそれぞれ別の `target/` を持つため、不要になった wo
 
 前提は Rust toolchain（cargo・rustfmt・clippy）です。MSRV は 1.100、edition は 2024 と決まっています（`D-2026-11-20-12`）。そのため stable の 1.100 以上が要ります。ルートの `Cargo.toml` の `rust-version` で 1.100 を指定し、CI も 1.100 で検査します。
 
-workspace の members は 11 crate で、ルートの `Cargo.toml` に明示して並べています（glob にしません）。
-段階 1 の 5 crate（`core`・`secret`・`db-tests`・`client`・`plugin-oidc`）に、次の 6 つを足しています。
+workspace の members は 13 crate で、ルートの `Cargo.toml` に明示して並べています（glob にしません）。
+段階 1 の 5 crate（`core`・`secret`・`db-tests`・`client`・`plugin-oidc`）に、次の 8 つを足しています。
 段階 2 の `frontend`・`webauthn-wasm` と、Hub が担当する crate（`server`・`db-pg`・`db-fandhe`・`db-migrate`）は
 置きません（`LIB-14`・`LIB-15`）。
 
@@ -114,6 +115,10 @@ workspace の members は 11 crate で、ルートの `Cargo.toml` に明示し�
 - `it-harness`（結合試験のハーネスの枠。`TASK-10`）: 試験専用で、扱いは `hub-stub` と同じです。構成は `docs/harness/integration.md` です。
 - `e2e-harness`（passkey の E2E のハーネスの枠。`TASK-11`）: 試験専用で、扱いは `hub-stub` と同じです。構成は `docs/harness/e2e.md` です。
 - `load-harness`（計測・負荷のハーネスの計測・集計・負荷の生成・対象の呼び出し・段階を変える実行・記録の出力の部品。`TASK-12`）: 試験専用で、どの crate からも依存されません。試験（dev）だけ `it-harness`・`hub-stub`・`secret`・`ring` に依存します。構成は `docs/harness/load.md` です。
+- `trial-deps`（依存選定の試し実装。`TASK-4`・#35）: 試験専用で、どの crate からも依存されません。`crates/trial-deps/fuzz` は別 workspace で、`exclude` に入れています。
+- `minimal-host`（最小の組込み先・メモリの代替アダプター・模擬 Plugin の置き場。`TASK-716`）: 試験専用で、本番の crate・Plugin からは依存されません（試験専用の crate からの辺は後続で足しうる）。名前と置き場は仮称で、人が確定します。
+
+crate の段階と一覧の記録は `docs/records/task-714-crate-stages.md` にあります（判定は人が行います）。
 
 手順は次の順です。直接実行する場合のコマンドも併記します。
 
@@ -143,11 +148,11 @@ workspace の members は 11 crate で、ルートの `Cargo.toml` に明示し�
 | `make help` | `scripts/help.sh` | 操作の一覧を表示する |
 | `make doctor` | `scripts/doctor.sh` | 開発環境を診断する |
 | `make setup` | `scripts/setup.sh` | Git hooks 有効化と `.env` 雛形の配置 |
-| `make check` | `scripts/check.sh` | editorconfig-checker + shellcheck（ソースは変更しない） |
+| `make check` | `scripts/check.sh` | editorconfig-checker + shellcheck + 暗号の自作の走査（`make crypto-scan` と同じ）+ `ci-complete` の `needs` の検査（`make ci-needs` と同じ。ソースは変更しない） |
 | `make fmt` | `cargo fmt --all` | rustfmt で整形を適用する（ソースを書き換える） |
 | `make lint` | `scripts/lint.sh` | rustfmt の差分検査 + clippy `-D warnings` + crate 間の依存の向きの検査 + vendored の検査（CI の `lint` ジョブと同じ契約） |
 | `make crate-deps` | `scripts/check-crate-deps.sh` | crate 間の依存の向きを許可表と照合する（TASK-663 で拡張予定。外部の禁止 crate は `make lib-deps`） |
-| `make lib-deps` | `scripts/check-lib-deps.sh` | 本体の crate（core・secret・db-tests・client）の通常の依存（normal・build。既定 feature + `PROD_FEATURES`）に、禁止の crate（Plugin・Hub・SDK・HTTP サーバー・DB ドライバー・非同期ランタイム）が 0 件かを `cargo tree` で検査する（LIB-2・TASK-714）。禁止の表は〔提案〕・暫定。全 feature の走査は参考の警告。表が空・対象が無い・`cargo tree` の失敗は検査不能（2）。陰性対照つき。`make lint` への結線は #5164。名前は暫定 |
+| `make lib-deps` | `scripts/check-lib-deps.sh` | 本体の crate（core・secret・db-tests・client）の通常の依存（normal・build。既定 feature + `PROD_FEATURES`）に、禁止の crate（Plugin・Hub・SDK・HTTP サーバー・DB ドライバー・非同期ランタイム）が 0 件かを `cargo tree` で検査する（LIB-2・TASK-714）。禁止の表は〔提案〕・暫定。全 feature の走査は参考の警告。表が空・表が本体の crate 自身に当たる・対象が無い・`cargo tree` の失敗は検査不能（2）。陰性対照つき。`make lint` への結線は #5164。名前は暫定 |
 | `make no-vendored` | `scripts/check-openssl-vendored.sh` | `openssl-sys` の `vendored` feature が 0 件かを `cargo tree -e features` で検査する。合否は試験専用メンバーを除いた本番対象メンバーの normal・build 依存に限る。feature は既定 + 環境変数 `PROD_FEATURES`（`<crate>/<feature>` のカンマ区切り。無ければ空）で、全 feature と試験専用メンバーを含む走査は参考の警告、dev 依存は対象外。メンバーが本番・試験専用のどちらの表にも無ければ検査不能（2）。静的リンクを強いる設定（環境変数と repo の `.cargo/config*` の `[env]` の `OPENSSL_STATIC`・`<TARGET>_OPENSSL_STATIC`・`PKG_CONFIG_ALL_STATIC`・`<TARGET>_PKG_CONFIG_ALL_STATIC`。上流が実際に読むのは、openssl-sys 0.9.117 が `OPENSSL_STATIC` と大文字・`_` 化した `<TARGET>_OPENSSL_STATIC`、pkg-config 0.3.34 が接頭辞なしの `OPENSSL_STATIC` と `PKG_CONFIG_ALL_STATIC`。`<TARGET>_PKG_CONFIG_ALL_STATIC`・ハイフン入りの名前・接尾辞の `OPENSSL_STATIC_<target>`・`PKG_CONFIG_ALL_STATIC_<target>` は上流が読まないが、安全側に多めに数える。上流の版を上げたら確かめ直す）が 1 件でもあれば違反（R4）で、本番の木の `openssl-sys` の件数と版の記録の宛先（Hub `AOPS-2`）を参考として出す。違反（1）と検査不能（2）を終了コードで分けられるのはスクリプトを直接実行したときだけで、`make` 経由では GNU Make が中のコマンドの 1 も 2 に変える（陰性対照つき。DPOL-13・TASK-667。名前は暫定） |
 | `make audit-cfg` | `scripts/check-audit-config.sh fetch` | 取得の前の段（`CARGO_HOME` は未設定か空だけ）。cargo-audit が読む設定（cwd の `.cargo/audit.toml`・`CARGO_HOME` の `audit.toml`・repo 内の同名ファイル）が無いこと（承認済みは無し）を検査する。cargo-audit 0.22.2 の読み込み先の実測に基づき、版が違えば検査不能（2）。cargo-audit は流さない（DPOL-34・TASK-679。名前は暫定） |
 | `make audit-cfg-nofetch` | `scripts/check-audit-config.sh no-fetch` | 取得なしの段。上に加えて、advisory-db が git の作業ツリーの最上位で advisory が 1 件以上あり、変更（未追跡・無視されたファイルを含む）が無いことを確かめる（DPOL-33・DPOL-34・TASK-679。名前は暫定） |
@@ -156,11 +161,15 @@ workspace の members は 11 crate で、ルートの `Cargo.toml` に明示し�
 | `make e2e-chrome` | `scripts/e2e-chrome.sh` | ハーネスの Chrome の E2E（chromedriver 必須・`#[ignore]` の試験を流す。結果は〔仮想〕。CI では流さない。名前は暫定） |
 | `make e2e-firefox` | `scripts/e2e-firefox.sh` | ハーネスの Firefox の E2E（geckodriver と Firefox 本体が必須。仮想 authenticator の WebDriver エンドポイントが使える組み合わせであること〔記録のある組み合わせは Firefox 156〜158 + geckodriver 0.37.1。2 つの pref は `moz:firefoxOptions.prefs` で渡す。この repo では未実行〕・`#[ignore]` の試験を流す。結果は〔仮想〕。CI では流さない。名前は暫定） |
 | `make load-trial` | `scripts/load-trial.sh` | 計測・負荷のハーネスの小さな試し実行 `trial_run`（Docker 不要・stub が相手・負荷の記録の本文を標準出力に出す・0 件は失敗。結果は〔仮想〕。CI では流さない〔同じ試験は `make test` に入っている〕。名前は暫定。手順は `docs/harness/load.md`） |
+| `make ci-timing` | `scripts/ci-timing.sh report` | CI のジョブごとの実行時間の記録を取る（GitHub の REST の GET だけ。gh の認証・jq・ネットワークが要る。CI 外。形式と読み方は `docs/records/task-6-ci-timing.md`。名前は暫定） |
+| `make fault-trial` | `scripts/fault-trial.sh` | 障害注入のハーネスの試し実行 `fault_trial`（Docker 不要・基準線と注入ありの 2 つの記録の本文を標準出力に出す・0 件は失敗。結果は〔仮想〕。CI では流さない〔主試験は `make test` に入っている〕。名前は暫定。手順は `docs/harness/fault-injection.md`） |
 | `make pg-check` | `scripts/dev-pg-check.sh` | 開発・検証用 PostgreSQL の起動の確かめ（起動中のインスタンスが対象。起動・停止はしない。CI では流さない。名前は暫定） |
 | `make secret-scan` | `scripts/hooks/secret-scan.sh --tracked` | 追跡ファイル全体の秘密情報の混入検査（検査のみ。値は出さず件数で判定。`.env` 系の名前の検査は全パスに掛かり、本文の走査の除外は、検出器の repo の `skills-lock.json` に登録された `.agents/skills/<名前>/` だけで、本文の走査にだけ効く〔`*.lock`・`.claude/skills/` は除外しない。#6000。登録名のディレクトリの下は既存ファイルへの追記・新規ファイル・リネームによる移動も走査されない残る限界で、TASK-6・#6000 で追跡し人のレビューで確かめる〕。ローカルの走査（検出器と走査対象が同じ checkout）では、HEAD にコミット済みの一覧・作業ツリーの一覧・index の一覧のすべてに登録された名前（共通部分）だけを除外し、一部にしか無い名前は走査する。CI では保護された main の検出器の一覧の名前だけを使い、PR の head の一覧から名前を足さない（head の index の一覧は検証し、不正なら 2。除外は検出器の一覧と head の index の一覧の共通部分だけで、PR が登録を削除した名前は走査する）。index は走査の最初に固定し、走査中に変われば 2。`secret scan (tracked files)` ジョブが `scripts/secret-scan-ci.sh` 経由で呼ぶ〔#51〕。名前は暫定） |
 | `make scan-canary` | `scripts/secret-scan-canary.sh` | `make secret-scan` の陰性対照（ダミーで検出器が 1 を返し、`--summary` の集計行が期待と完全に一致し、ダミー値が出力に無いことを確かめる。何も変更しない。名前は暫定） |
-| `make test-hooks` | `scripts/hooks/test-hooks.sh`（入口。本体は `test-hooks-N.sh`、共有部は `test-hooks-core.sh`・`test-hooks-lib.sh`・`test-hooks-sc-lib.sh`） | フックスクリプト自体の回帰テスト（一時 git リポジトリで検出・許可ケースを検証。bash + git が基本。part 12〔lib-deps〕だけ cargo が要り、無ければローカルは TAP の `# SKIP`、CI では失敗。作業場所は repo の `target/` の下） |
-| `make crypto-scan` | `scripts/check-crypto-primitives.sh` | 暗号の基本処理を自前で実装した箇所を発見的に走査する（`LIB-21`・`DPOL-4`・`DPOL-47`・`TASK-715` 3/4）。対象は `crates/` の追跡ファイルと未追跡の無視されていないファイル。合否は本番メンバー（core・secret・db-tests・client・plugin-oidc・backend）の C1〜C5（暗号定数・インラインアセンブリ・ネイティブのソース・暗号 trait の自前実装・rotate と wrapping の併存）で、試験専用メンバーと N1・N2 は参考の警告。分類が表に無いメンバーは検査不能（2）。限界は記録 `docs/records/task-715-crypto-deps.md` を参照。名前は暫定 |
+| `make test-hooks` | `scripts/hooks/test-hooks.sh`（入口。本体は `test-hooks-N.sh`、共有部は `test-hooks-core.sh`・`test-hooks-lib.sh`・`test-hooks-sc-lib.sh`） | フックスクリプト自体の回帰テスト（一時 git リポジトリで検出・許可ケースを検証。bash + git が基本。part 12〔lib-deps〕だけ cargo、part 13〔ci-timing〕と part 15〔pr-base-check〕だけ jq が要り、無ければローカルは TAP の `# SKIP`、CI では失敗。作業場所は repo の `target/` の下） |
+| `make crypto-scan` | `scripts/check-crypto-primitives.sh` | 暗号の基本処理を自前で実装した箇所を発見的に走査する（`LIB-21`・`DPOL-4`・`DPOL-47`・`TASK-715` 3/4。`make check` からも呼ばれる＝4/4）。対象は `crates/` の追跡ファイルと未追跡の無視されていないファイル。合否は本番メンバー（core・secret・db-tests・client・plugin-oidc・backend）の C1〜C5（暗号定数・インラインアセンブリ・ネイティブのソース・暗号 trait の自前実装・rotate と wrapping の併存）で、試験専用メンバーと N1・N2 は参考の警告。分類が表に無いメンバーは検査不能（2）。限界は記録 `docs/records/task-715-crypto-deps.md` を参照。名前は暫定 |
+| `make ci-needs` | `scripts/check-ci-complete.sh` | `ci.yml` の `ci-complete` の `needs` が全ジョブと一致し、`if: always()` と skipped の許容の対が保たれているかの検査。`ci-complete` のジョブ全体と、`check` の `outputs:`・`id: changes` のステップ（`outputs.macos` の定義）と、同じディレクトリの `pr-title.yml` のファイル全体を script の正規形と照合し、一致しなければ終了コード 2（検査不能。`ci-complete` 以外の全ジョブのステップ単位の `continue-on-error`・`shell`・`defaults`・`working-directory`、ジョブ単位・最上位の `defaults`、許可リストにないステップの `if:`・`env:` のキー名、ジョブ単位の `uses:`、許可リスト（`名前@sha` の完全一致）に無いステップの `uses:`、許可リストに無い step のキー名・ジョブ単位のキー名、`runs-on:` の（ジョブ ID・値。許可リストに無いジョブ ID は `ubuntu-latest` だけで、値の形は `^[a-z0-9-]+$`）・`permissions:` の値の不一致・最上位の `permissions:` が無い形、許可リストに無い（action 名:入力キー）の `with:`、steps の中のタブも 2。`ci.yml`・`pr-title.yml` が正しい UTF-8 でない形〔作業ツリーの変換で、読む中身がずれうる。`od` と `awk` で見る〕・`ci.yml`・`pr-title.yml` がシンボリックリンクの形も 2。同じディレクトリの別の workflow ファイル（`*.yml`・`*.yaml`）のジョブの check 名（`name` の値、無ければジョブ ID）が `ci-complete`・`pr-title.yml` の check 名と同じ形（ジョブ ID が `ci-complete` なら `name` の値によらず。`ci.yml` 内の同名のジョブを含む。大文字小文字・空白の連なりを畳む）、名前の式・`~`／`null` の `name`・閉じない引用符やフロー形式（深い行を含む）・`strategy`・読めない構造など照合できない形も 2（#6241 の 4 番目）。発見的な行の走査で、YAML を完全には解釈しない。解釈できない形は 2 に倒す。限界は script の冒頭に書いてある。`TASK-6` 10/10。`make check` からも呼ばれる。検査のみ。required の登録との照合はしない。名前は暫定） |
+| `make html-scan` | `scripts/check-safe-html.sh` | HTML の出力が `SafeHtml` に限られることを発見的に走査する（`UISF-2`・`UISF-18`・`TASK-771` 2/8）。合否は本番メンバーの H0（定義のファイルと子 module の指紋）・H1（定義の外の `Markup` と同名マクロの持ち込み）・H2（定義の外の `__from_markup`）・H3（`SafeHtml` を通さないタグの形のリテラルと HTML の取り込み）で、試験専用メンバーは参考の警告。限界（マクロ生成の識別子・ブロックコメント・表に無いタグ名など）はスクリプト冒頭に記す。`make check` への結線は #5802。発見的で人のレビュー（`TASK-83`）の代わりにならず、`UISF-2` を確定にしない。名前は暫定 |
 
 ## 開発・検証用 DB
 
@@ -194,15 +203,16 @@ Linux・macOS（標準の bash 3.2 を含む）について実行します。`sc
 
 | ワークフロー | 内容 |
 |---|---|
-| `ci.yml` | `check`: ローカル・hooks と同じ `make check` を実行する（editorconfig-checker / shellcheck はバージョン固定 + SHA256 検証で導入）。`test-hooks`: フックスクリプト自体の回帰テスト（`make test-hooks`。ubuntu-latest・macos-latest）。`test-hooks-bash32`: macOS 標準の bash 3.2 での同じ回帰テスト（別ジョブ）。`pr-title`: PR タイトルを commit-msg フックと同じスクリプトで検証する（squash merge でコミット件名になるため）。`build-test`: `make build` と `make test`（Rust の workspace のビルドと試験。ubuntu-latest）。`lint`: `make lint`（rustfmt の差分検査 + clippy `-D warnings` + crate 間の依存の向き + vendored の検査。ubuntu-latest）。`it-db-ci`: `make it-db-ci`（DB を使う結合試験の枠。Docker はハーネスが起動する。ubuntu-latest）。`deps-audit`: cargo-deny・cargo-audit の版を固定し、SHA256 を検証して導入するだけの枠（検査は未結線で TASK-680）。`ci-complete`: 全ジョブ結果の集約 |
+| `ci.yml` | `check`: ローカル・hooks と同じ `make check` を実行する（暗号の自作の走査を含む。editorconfig-checker / shellcheck はバージョン固定 + SHA256 検証で導入）。`test-hooks`: フックスクリプト自体の回帰テスト（`make test-hooks`。ubuntu-latest）。`test-hooks-macos`: macOS（Homebrew の bash）での同じ回帰テスト。`test-hooks-bash32`: macOS 標準の bash 3.2 での同じ回帰テスト（別ジョブ）。macOS の 2 ジョブは、main 向けの PR でフックに関わるファイルが変わっていないときだけ起動しない（`check` ジョブが `scripts/ci-changes.sh` で判定。push・判定の失敗では起動する）。`build-test`: `make build` と `make test`（Rust の workspace のビルドと試験。ubuntu-latest）。`lint`: `make lint`（rustfmt の差分検査 + clippy `-D warnings` + crate 間の依存の向き + vendored の検査。ubuntu-latest）。`it-db-ci`: `make it-db-ci`（DB を使う結合試験の枠。Docker はハーネスが起動する。ubuntu-latest）。`deps-audit`: cargo-deny・cargo-audit の版を固定し、SHA256 を検証して導入し、監査の対象の commit（PR の head・push の commit）を取得して sha をログに出すだけの枠（検査は未結線で TASK-680）。`ci-complete`: 全ジョブ結果の集約 |
+| `pr-title.yml` | `pr-title`: PR タイトルを commit-msg フックと同じスクリプトで検証する（squash merge でコミット件名になるため）。`edited` で走らせ直すため `ci.yml` の外に置き（`ci.yml` は `edited` を持たない）、`ci-complete` の `needs` には入れず required status checks に個別に登録する。base を付け替えた `edited` では失敗し、毎回の実行で `scripts/pr-base-check.sh` が timeline の最新の付け替えの後に head で `ci.yml` が走ったかを確かめ（走っていなければ失敗。API の取得の失敗も失敗）、push し直す（空のコミットでもよい）か close → reopen で CI を走らせ直すよう案内する（`.claude/rules/github-actions.md` の「PR タイトルの検査（`pr-title.yml`）」の節） |
 | `ai-review.yml` | Fandhe-AI/actions の ai-review（codex）による PR 自動レビュー。Actions variable `CODEX_HOME_DIR` が未設定の間は skip される |
 | `scheduled.yml` | 定期の実行の系統の枠（現状は手動起動 `workflow_dispatch` のみ。`pull_request`・`push` は持たない）。schedule の起動は、例外の見直しの後に TASK-681 で追加する予定。頻度の上限は規約の「日次以下」のままで、候補は日次、時刻とあわせて暫定。決めるのは TASK-681。検査は未結線で、緑でも DPOL-35 を満たしたことにはならない（TASK-681） |
 | `update-external.yml` | エージェントスキル（`skills-lock.json`）と submodule（`.gitmodules`）の日次自動追従 PR。secrets は org の `SUBMODULE_PAT` を使う（`SKILLS_PAT` 未登録時は共通側が `SUBMODULE_PAT` へフォールバック）。作成する PR には `dependencies` / `automated` ラベルが付く |
 | `main-red-notify.yml` | `ci.yml` の main への push の最新の run が success 以外なら Issue（ラベル `main-red:<workflow_id>`）で知らせ、success に戻れば close する（`workflow_run`。Fandhe-AI/actions の `main-red-issue` を SHA 固定で呼ぶ）。PR の検査ではなく、`ci-complete` の `needs` にも required status checks にも入れない（`.claude/rules/github-actions.md` の「main の赤の通知」の節） |
 
-- ruleset の required status checks には `ci-complete`・ai-review の `codex / *`・`ci.yml` の PR の検査のジョブを個別に登録する（規則と例外は `.claude/rules/github-actions.md` の「必須チェックと集約ジョブ」の節）。
+- ruleset の required status checks には `ci-complete`・ai-review の `codex / *`・`ci.yml` の PR の検査のジョブ・`pr-title.yml` の `PR title (Conventional Commits)` を個別に登録する（規則と例外は `.claude/rules/github-actions.md` の「必須チェックと集約ジョブ」の節）。
   ruleset・マージ設定の導入は `setup-repo-guards` スキルの手順に従う
-- `ci.yml` に PR の検査のジョブを追加したら `ci-complete` の `needs` と required status checks の両方に加える（`scheduled.yml` の定期ジョブの扱いは `.claude/rules/github-actions.md` の「PR ごとの実行と定期の実行の振り分け」の節を参照。例外は `.claude/rules/github-actions.md` の「必須チェックと集約ジョブ」の節）
+- `ci.yml` に PR の検査のジョブを追加したら `ci-complete` の `needs` と required status checks の両方に加える（`pr-title.yml` は別の workflow のため required だけ。`scheduled.yml` の定期ジョブの扱いは `.claude/rules/github-actions.md` の「PR ごとの実行と定期の実行の振り分け」の節を参照。例外は `.claude/rules/github-actions.md` の「必須チェックと集約ジョブ」の節）
 - runner 方針（public は GitHub ホステッド、ai-review の review ジョブのみ self-hosted の例外）・発火条件・
   ジョブ追加時のチェックリスト・キャッシュ方針は `.claude/rules/github-actions.md` に定義している
 

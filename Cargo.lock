@@ -139,6 +139,9 @@ dependencies = [
 [[package]]
 name = "fandhe-auth-core"
 version = "0.0.0"
+dependencies = [
+ "fandhe-auth-secret",
+]
 
 [[package]]
 name = "fandhe-auth-db-tests"
@@ -183,6 +186,10 @@ dependencies = [
  "fandhe-auth-secret",
  "ring",
 ]
+
+[[package]]
+name = "fandhe-auth-minimal-host"
+version = "0.0.0"
 
 [[package]]
 name = "fandhe-auth-plugin-oidc"

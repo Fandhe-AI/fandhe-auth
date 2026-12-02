@@ -16,6 +16,16 @@ Hub が組み込むライブラリ（本体）で、型・判定・拡張契約�
 - ルートの `Cargo.toml`・`crates/` は既にある（MS-1 の雛形）。「Rust の観点」は今の PR から適用する。
   文書・rules・scripts・workflow・Makefile・フックの観点も同じく適用する。
 - 新しい基準はマージ後の次の PR から効く（ai-review は base コミットの本書を読む）。
+- **受け入れ済みの危険（利用者の決定 `D-2026-12-02-1`。2026-12-02）**: 組織の ruleset と `trust-root-secret-scan.yml`（`trusted secret scan (tracked files)`）は廃止した。
+  同じ組織の書き込み権限者による workflow の書き換え・同じ名前の check の偽装と、fork の PR の承認の見落としは、利用者が受け入れた。
+  これは検査を外す変更で、人が理由と範囲を記録して受け入れた例外である（下の「例外を受け入れるか、規約を緩めるかは人が決める」）。理由・範囲・承認者・承認日・見直しは `.claude/rules/github-actions.md` の「秘密情報の検査ジョブ」の節の受容の記録を正とする。
+  範囲内に入る変更は、`trust-root-secret-scan.yml` の削除と、その前提を述べた記述（規約・コメントの trust-root の記述）の削除だけである。
+  手動マージの条件（`github-actions.md` の (g)(h) など）の変更、`ci.yml` の `secret scan (tracked files)` の head とマージ結果の走査を外す・緩める変更、
+  受け入れた危険の範囲を広げる変更、記録と食い違う記述を足す変更は範囲の外で、従来どおりの区分で扱う。
+  範囲内と範囲外の両方に当たる変更（例: 前提の記述の削除と (g)(h) の変更を同時に行う変更）は、範囲の外として扱う。
+  範囲内の変更も、防御の喪失そのものを、下の表の区分（検査を外す・緩める変更は観点 1 の P0、検査の削除は観点 4 の P1 など、既存の表の語に合わせる）で報告する。
+  報告には「受容の記録 `D-2026-12-02-1` の範囲内」と、記録との照合の結果（上の範囲に収まる根拠のファイル・行）を添える。
+  AI は受容の記録との照合までにとどめ、受け入れの判断は人が行う（下の「例外を受け入れるか、規約を緩めるかは人が決める」と同じ）。
 
 ## 重大度
 
@@ -108,7 +118,7 @@ Hub が組み込むライブラリ（本体）で、型・判定・拡張契約�
 | P1 | 誤り応答の形・列挙防止が rules と異なる（失敗理由を区別して返す等） | THRT-25・`coding-rust.md` |
 | P1 | `.claude/` の変更が運用に従わない（`_/` に作ってから反映する経路を外れる）。Agent・Rule の frontmatter や参照パスが実体と合わない | `dotclaude-via-temp.md` |
 | P1 | Makefile・`scripts/`・CI・フックで同じ検査を別実装にする。CI 独自のロジックを持つ。`make help` と `scripts/help.sh` の不一致 | `makefile.md`・`github-actions.md` |
-| P1 | ワークフローを安易に増やす、集約ジョブ `ci-complete` の `needs` への追加漏れ、skipped を全許容する fail-open | `github-actions.md` |
+| P1 | ワークフローを安易に増やす、集約ジョブ `ci-complete` の `needs` への追加漏れ（規約が例外とする `pr-title.yml` の `pr-title` を除く）、skipped を全許容する fail-open。macOS の 2 ジョブ（`test-hooks-macos`・`test-hooks-bash32`）の job 単位の `if:`・`ci-complete` の skipped の許容・`scripts/ci-changes.sh` の判定が、規約の形（判定の失敗・出力の欠落で起動する／許容は `pull_request`・base が `main`・`macos == 'false'` のときだけ／フックに関わるファイルのパターンを狭めない）から外れる変更。`pr-title.yml` が規約の形（ジョブは `pr-title` の 1 つで check 名 `PR title (Conventional Commits)` を変えない／`types` に `edited` を含み `push` を持たない／job 単位の `if:` を付けない／base の変更の `edited` で失敗する／毎回の実行で、timeline の最新の base の付け替えの後に head の `ci.yml` の run が無ければ失敗し、API の取得の失敗も失敗にする〔`scripts/pr-base-check.sh`〕。数える run は、`ci.yml` の `run-name` が `pull_request` で出す `display_title`〔`CI pr <番号> base <base の名前>`〕がこの PR の番号と今の base に完全に一致するものだけ／権限は `contents`・`pull-requests`・`actions` の read だけ）から外れる変更。`ci.yml` の `pull_request.types` に `edited` を戻す変更 | `github-actions.md`（例外 1・「PR タイトルの検査（`pr-title.yml`）」の節） |
 | P2 | 責務の分け方・命名の改善案、`CLAUDE.md` と rules の記述の重複 | `CLAUDE.md` |
 
 ## 観点 3: 再利用・アセット化
