@@ -65,7 +65,7 @@ description: >
     - 案ごとの実測の効果と失うもの。(1) 予算の値の見直し: 効果は値しだい。
       (2) hook では source を辿らない（`shellcheck --norc -e SC1091,SC2154,SC2034` の試し）: user 6.0〜6.3 秒 → 3.2〜3.4 秒、wall 1.03〜1.14 秒 → 0.71〜0.74 秒、指摘 0 件。
       失うのは hook での SC2154・SC2034（ファイルをまたぐ変数の検査）と SC1091 で、全ファイルに及ぶ（CI の `make check` は辿る設定のまま残る）。
-      (3) 構成の見直し: `secret-scan.sh` の分割は下限を下げ得るが、CI が main から実行する信頼の根の検出器（`ci.yml`・`trust-root-secret-scan.yml`）に手を入れることになる。
+      (3) 構成の見直し: `secret-scan.sh` の分割は下限を下げ得るが、CI が main から実行する信頼の根の検出器（`ci.yml`・`trust-root-secret-scan.yml`）に手を入れることになる。〔2026-12-02 注: `trust-root-secret-scan.yml` は廃止した（`D-2026-12-02-1`・#6302）。記録時点の文は変えない〕
       editorconfig-checker を 4 つに分けて並列にしても 0.41 秒で、効果は小さい（引数 255 件の直列は 0.46〜0.50 秒）
     - どれにするかは人が決める（#6056・TASK-6）。予算の値と hook の検査範囲は変えていない。
       open PR で part とファイルが増える（`test-hooks-8.sh`・`secret-scan.sh` の拡張）と、この数値は悪くなる見込み

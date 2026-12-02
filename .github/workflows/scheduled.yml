@@ -1,7 +1,7 @@
 # 定期の実行の系統の枠（TASK-6 7/10。#54）。
 #
 # PR ごとの系統（pull_request・main への push）は ci.yml が持つ。ci.yml 内のジョブでマージを止める検査は ci-complete で束ねる
-# （codex / * と trust-root-secret-scan.yml は別に要求される。.claude/rules/github-actions.md の「必須チェックと集約ジョブ」）。本ファイルは、コードが変わらなくても結果が変わりうる検査（advisory DB の更新で
+# （codex / * と pr-title.yml の PR title は別に要求される。.claude/rules/github-actions.md の「必須チェックと集約ジョブ」）。本ファイルは、コードが変わらなくても結果が変わりうる検査（advisory DB の更新で
 # 新しい advisory が出る等）を置くための枠で、pull_request・push は持たない。
 #
 # 今は検査を結線していない。緑でも DPOL-35 を満たしたことにならない（ジョブ名に frame を入れているのはそのため）。

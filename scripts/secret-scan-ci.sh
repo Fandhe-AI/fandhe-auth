@@ -143,7 +143,7 @@ if ! GIT_INDEX_FILE="${tmp_index}" g -C "${target}" read-tree "${head_sha}" > /d
 fi
 
 # 再走査の案内を出す。案内する検出器・除外一覧は、この実行が使った信頼済みの版に揃える。
-# 保護された main の先端ではない（trust-root-secret-scan.yml は組織の ruleset が固定した SHA の版を使うため）。
+# 保護された main の先端とは限らない（ci.yml の push では走査した commit 自身の版を使い、ローカルでは手元の版を使うため）。
 # secret-scan.sh --tracked はコミットを引数に取らず index を走査するので、走査したコミットから専用の一時 index を作って渡す。
 # 検出器は、走査対象と同じ checkout にあるか（検出器の実体のルートが走査対象と一致）で除外の規則が変わる（同じ checkout は
 # 作業ツリー・HEAD・index の共通部分、別の checkout は検出器側と対象 index の共通部分）。別の checkout へ複写して流すと
