@@ -102,8 +102,8 @@ worktree はそれぞれ別の `target/` を持つため、不要になった wo
 
 前提は Rust toolchain（cargo・rustfmt・clippy）です。MSRV は 1.100、edition は 2024 と決まっています（`D-2026-11-20-12`）。そのため stable の 1.100 以上が要ります。ルートの `Cargo.toml` の `rust-version` で 1.100 を指定し、CI も 1.100 で検査します。
 
-workspace の members は 12 crate で、ルートの `Cargo.toml` に明示して並べています（glob にしません）。
-段階 1 の 5 crate（`core`・`secret`・`db-tests`・`client`・`plugin-oidc`）に、次の 7 つを足しています。
+workspace の members は 13 crate で、ルートの `Cargo.toml` に明示して並べています（glob にしません）。
+段階 1 の 5 crate（`core`・`secret`・`db-tests`・`client`・`plugin-oidc`）に、次の 8 つを足しています。
 段階 2 の `frontend`・`webauthn-wasm` と、Hub が担当する crate（`server`・`db-pg`・`db-fandhe`・`db-migrate`）は
 置きません（`LIB-14`・`LIB-15`）。
 
@@ -116,6 +116,7 @@ workspace の members は 12 crate で、ルートの `Cargo.toml` に明示し�
 - `e2e-harness`（passkey の E2E のハーネスの枠。`TASK-11`）: 試験専用で、扱いは `hub-stub` と同じです。構成は `docs/harness/e2e.md` です。
 - `load-harness`（計測・負荷のハーネスの計測・集計・負荷の生成・対象の呼び出し・段階を変える実行・記録の出力の部品。`TASK-12`）: 試験専用で、どの crate からも依存されません。試験（dev）だけ `it-harness`・`hub-stub`・`secret`・`ring` に依存します。構成は `docs/harness/load.md` です。
 - `trial-deps`（依存選定の試し実装。`TASK-4`・#35）: 試験専用で、どの crate からも依存されません。`crates/trial-deps/fuzz` は別 workspace で、`exclude` に入れています。
+- `minimal-host`（最小の組込み先・メモリの代替アダプター・模擬 Plugin の置き場。`TASK-716`）: 試験専用で、本番の crate・Plugin からは依存されません（試験専用の crate からの辺は後続で足しうる）。名前と置き場は仮称で、人が確定します。
 
 crate の段階と一覧の記録は `docs/records/task-714-crate-stages.md` にあります（判定は人が行います）。
 
@@ -202,7 +203,7 @@ Linux・macOS（標準の bash 3.2 を含む）について実行します。`sc
 
 | ワークフロー | 内容 |
 |---|---|
-| `ci.yml` | `check`: ローカル・hooks と同じ `make check` を実行する（暗号の自作の走査を含む。editorconfig-checker / shellcheck はバージョン固定 + SHA256 検証で導入）。`test-hooks`: フックスクリプト自体の回帰テスト（`make test-hooks`。ubuntu-latest）。`test-hooks-macos`: macOS（Homebrew の bash）での同じ回帰テスト。`test-hooks-bash32`: macOS 標準の bash 3.2 での同じ回帰テスト（別ジョブ）。macOS の 2 ジョブは、main 向けの PR でフックに関わるファイルが変わっていないときだけ起動しない（`check` ジョブが `scripts/ci-changes.sh` で判定。push・判定の失敗では起動する）。`build-test`: `make build` と `make test`（Rust の workspace のビルドと試験。ubuntu-latest）。`lint`: `make lint`（rustfmt の差分検査 + clippy `-D warnings` + crate 間の依存の向き + vendored の検査。ubuntu-latest）。`it-db-ci`: `make it-db-ci`（DB を使う結合試験の枠。Docker はハーネスが起動する。ubuntu-latest）。`deps-audit`: cargo-deny・cargo-audit の版を固定し、SHA256 を検証して導入するだけの枠（検査は未結線で TASK-680）。`ci-complete`: 全ジョブ結果の集約 |
+| `ci.yml` | `check`: ローカル・hooks と同じ `make check` を実行する（暗号の自作の走査を含む。editorconfig-checker / shellcheck はバージョン固定 + SHA256 検証で導入）。`test-hooks`: フックスクリプト自体の回帰テスト（`make test-hooks`。ubuntu-latest）。`test-hooks-macos`: macOS（Homebrew の bash）での同じ回帰テスト。`test-hooks-bash32`: macOS 標準の bash 3.2 での同じ回帰テスト（別ジョブ）。macOS の 2 ジョブは、main 向けの PR でフックに関わるファイルが変わっていないときだけ起動しない（`check` ジョブが `scripts/ci-changes.sh` で判定。push・判定の失敗では起動する）。`build-test`: `make build` と `make test`（Rust の workspace のビルドと試験。ubuntu-latest）。`lint`: `make lint`（rustfmt の差分検査 + clippy `-D warnings` + crate 間の依存の向き + vendored の検査。ubuntu-latest）。`it-db-ci`: `make it-db-ci`（DB を使う結合試験の枠。Docker はハーネスが起動する。ubuntu-latest）。`deps-audit`: cargo-deny・cargo-audit の版を固定し、SHA256 を検証して導入し、監査の対象の commit（PR の head・push の commit）を取得して sha をログに出すだけの枠（検査は未結線で TASK-680）。`ci-complete`: 全ジョブ結果の集約 |
 | `pr-title.yml` | `pr-title`: PR タイトルを commit-msg フックと同じスクリプトで検証する（squash merge でコミット件名になるため）。`edited` で走らせ直すため `ci.yml` の外に置き（`ci.yml` は `edited` を持たない）、`ci-complete` の `needs` には入れず required status checks に個別に登録する。base を付け替えた `edited` では失敗し、毎回の実行で `scripts/pr-base-check.sh` が timeline の最新の付け替えの後に head で `ci.yml` が走ったかを確かめ（走っていなければ失敗。API の取得の失敗も失敗）、push し直す（空のコミットでもよい）か close → reopen で CI を走らせ直すよう案内する（`.claude/rules/github-actions.md` の「PR タイトルの検査（`pr-title.yml`）」の節） |
 | `ai-review.yml` | Fandhe-AI/actions の ai-review（codex）による PR 自動レビュー。Actions variable `CODEX_HOME_DIR` が未設定の間は skip される |
 | `scheduled.yml` | 定期の実行の系統の枠（現状は手動起動 `workflow_dispatch` のみ。`pull_request`・`push` は持たない）。schedule の起動は、例外の見直しの後に TASK-681 で追加する予定。頻度の上限は規約の「日次以下」のままで、候補は日次、時刻とあわせて暫定。決めるのは TASK-681。検査は未結線で、緑でも DPOL-35 を満たしたことにはならない（TASK-681） |

@@ -194,7 +194,7 @@ PR タイトルの Conventional Commits の検査（ジョブ `pr-title`、check
 
 ## 依存の検査の拡張点（`deps-audit`。TASK-6 6/10）
 
-`ci.yml` の `deps-audit` は、cargo-deny・cargo-audit を版固定 + SHA256 検証で導入して版を照合するだけの枠で、検査は流さない。
+`ci.yml` の `deps-audit` は、cargo-deny・cargo-audit を版固定 + SHA256 検証で導入して版を照合し、監査の対象の commit を取得するだけの枠で、検査は流さない。
 緑でも DPOL-34 を満たしたことにならない（ジョブ名の「frame」はそのため）。結線は TASK-680（前提は TASK-668・TASK-679）で、定期の系統の枠は `scheduled.yml`（#54）で、定期の監査の結線は TASK-681（#1046）。
 TASK-680 が結線するときの契約は次のとおり。値は spec の ID で引き、本文は写さない。
 
@@ -219,6 +219,11 @@ TASK-680 が結線するときの契約は次のとおり。値は spec の ID �
 7. 同じ入口を定期の実行（`scheduled.yml`・TASK-681）からも呼べる形に保つ（DPOL-35）。
 8. 道具の版は `env` の版と SHA256 を同時に更新する。現在の版は暫定で、人が確定する。
 9. 公開ログには版・件数・advisory ID 程度だけを出し、秘密値は出さない（SECR-23）。
+10. 監査の対象の commit は、PR では `github.event.pull_request.head.sha`、push では `github.sha` とし、merge commit を監査しない（`crates/trial-deps/README.md` の「依存の監査」。DPOL-34。#6032）。
+    - 取得は `actions/checkout` の `ref` を使わず、secret-scan と同じ匿名の `git fetch --depth=1` で行う（secret-scan が作業ツリーを展開するのは trusted の main の先端だけで、PR の head は `update-ref` でオブジェクトだけを取る。deps-audit は PR の head の作業ツリーを展開する点が違う。`scripts/check-ci-complete.sh` の `with_ok` が `ref` を許さず、`permissions: {}` を保つため。取得の前にはリポジトリが無いので `scripts/` には置けない）。
+    - 取得した commit の sha を固定の書式（`deps-audit target: <sha> (event: ...)`）でログに出し、入力の sha と一致しなければ失敗にする。契約の 4 の両方の lockfile は、この同じ commit から読む（取得の step が存在を確かめる）。
+    - 監査の入口と `deny.toml` は PR の head の版が走り、PR が書き換えられる（secret-scan の trusted の方式とは違う）。結線（#1040）のときに人が扱いを決める。
+    - 定期の系統（TASK-681）の対象の commit は未定（TASK-681 で決める）。
 
 ## runner 方針
 
@@ -359,6 +364,7 @@ fork PR で実行されない根拠（Fandhe-AI/actions の `latest` タグ = `1
   skipped は明示的に許容したものに限る: 例外 1 の macOS の 2 ジョブ（`test-hooks-macos`・`test-hooks-bash32`）の
   「`pull_request` かつ base が `main`（`github.base_ref`）かつ `needs.check.outputs.macos == 'false'`」のとき（2026-11-30。イベント名と base は env で渡す）。
   `pr-title` は `pr-title.yml` に移して `needs` から外したため（2026-11-30。利用者の決定。「PR タイトルの検査（`pr-title.yml`）」の節）、push イベント時の `pr-title` の skipped の許容は持たない
+- 【2026-12-02 追記】`D-2026-12-02-1` で `trust-root-secret-scan.yml` と組織の ruleset による要求を廃止した。下の例外の節は記録時点の文として残す（受容の記録は「秘密情報の検査ジョブ」の節）。
 - **例外: `trust-root-secret-scan.yml` は `ci-complete` の `needs` に入れない**（集約の対象の外）。組織の ruleset が固定した commit SHA で要求する workflow は
   `ci.yml` とは別の workflow で、ruleset が直接要求するため、`needs` で束ねられない。置き場所をこの repo にしたのは `D-2026-11-22-4`、仕組みは `D-2026-11-21-19`。
   この例外は利用者が承認した（2026-11-22。承認は人が行う。ACPT-7）。spec への記録は #5985 で追跡する。承認の範囲は、次の (a)・(b) の 2 つの期間に限る
@@ -687,12 +693,16 @@ gh run list --workflow ci.yml --limit 30 --json databaseId,conclusion,createdAt,
 - 検出器は、PR では保護された `main` の先端（`refs/heads/main`。PR の base ブランチではない）を `trusted/` へ取得した版だけを使い、
   PR の head（`target/`）は走査対象のデータとして渡す（`scripts/secret-scan-ci.sh <target>`）。push（main）では `github.sha` を両方に取得する。
   PR 側の検出器を呼ばない。stacked PR のように base が `main` 以外でも、未承認の base ブランチの検出器を使わない
-- `trusted/`・`target/` とも `actions/checkout` で取らず、ジョブの `run:` で取得する。checkout が出す `HEAD is now at <コミット件名>` や
+- `pull_request` では、PR の head に加えてマージ結果（`github.sha`。`refs/pull/N/merge` の commit）を `target-merge/` へ取得し、同じ検出器で走査する（#6298。利用者の決定 2026-12-02。
+  `trust-root-secret-scan.yml` が持つマージ結果の走査を、通常の CI でも行う。下の既知の限界は変わらない）。head とマージ結果が同じ commit（push はいつも同じ）なら `target-merge/` を作らず 1 回だけ走査する。
+  マージ結果の sha は runner の既定の環境変数 `GITHUB_SHA` から読み、step の `env:` の名前を増やさない（`scripts/check-ci-complete.sh` の `env_ok`）。
+  マージ結果の走査の step は step の `if:` を持たない（同じ script の `allow_if`）ため、head の走査が失敗するとマージ結果は走査されない（ジョブは head の失敗で失敗する）
+- `trusted/`・`target/`・`target-merge/` とも `actions/checkout` で取らず、ジョブの `run:` で取得する。checkout が出す `HEAD is now at <コミット件名>` や
   展開するファイルのパスが、公開ログへ PR 由来の未加工の文字列を出すため（SECR-23。push では `github.sha` の件名も同様）。
   git の出力は捨て、失敗は固定の文言で exit 2。ref は `refs/heads/main` か 40 桁の小文字 16 進数だけを通し、値は `env` 経由で渡す。
-  取得したコミットの sha だけを `trusted detector: <sha>` の書式でログに出す
+  取得したコミットの sha だけを `trusted detector: <sha>`・`scan target (head): <sha>`・`scan target (merge result): <sha>`（同じ commit なら `same as head`）の書式でログに出す
   - `trusted/`: `git init`・`git fetch --depth=1`・`git checkout -q --detach FETCH_HEAD`（検出器を実行するので作業ツリーを展開する）
-  - `target/`: `git init`・`git fetch --depth=1`・`git update-ref HEAD`（作業ツリーを展開せずオブジェクトだけを取る）
+  - `target/`・`target-merge/`: `git init`・`git fetch --depth=1`・`git update-ref HEAD`（作業ツリーを展開せずオブジェクトだけを取る）
   - 取得処理は `scripts/` に置かない（取得の前に `trusted/` が無く、PR の CI では main の版に新しいスクリプトが無いため）
 - 本文の走査の除外（`.agents/skills/<名前>/`）の名前は、`trusted/` の `skills-lock.json` から検出器が読む。走査対象（`target/`）の
   `skills-lock.json` から名前を足さない（PR が自分で名前を足して検査を免れないため。#6000）。PR 側の一覧は、通常ファイルか・大きさ・構文・対応形式を検出器が検証し、違反は検査不能（2）にする（マージ前に壊れた一覧を見つけるため）。
@@ -705,6 +715,24 @@ gh run list --workflow ci.yml --limit 30 --json databaseId,conclusion,createdAt,
 - 取得は匿名で `GITHUB_TOKEN` を使わないため、ジョブの権限は `permissions: {}` にする
 - 公開ログへ出すのは規則 ID・件数の集計行だけ（`--summary` の契約）。検査不能（2）のときは、共有の許可リスト（`scripts/lib.sh`）と行全体が完全一致する固定の診断文も出す（#6036）。再走査の案内の 1 行は、検出器が 1（検出）または 2 以上・その他（検査不能）で終わり、出力の集計行のフィルタまで進んだときだけ出る。対象 HEAD の解決の失敗・一時 index の構築の失敗・検出器が 0 でも集計行が 1 行でない不整合・陰性対照の失敗では、入口は非ゼロで終わっても案内は出ない（案内の有無で原因を判断しない。原因は出力の固定の診断文で見る）。案内の行に出る値は、走査対象の HEAD と、検出器の HEAD（別の checkout で、コミットと違う・比べられない旨の説明のときだけ。比べられなければ `unknown`）の 2 つの sha だけで、パス・秘密値・git の診断は含まない。案内は、詳細付きの再走査を非公開のローカル端末で行い、出力を公開の場へ出さないことも示す（SECR-23）。案内の行は、集計行のフィルタが成功した後にだけ出る（上記）。案内の処理は検出の結果（終了コード 1・2）を変えない。案内は元の実行の形で分かれる。検出器の実体のルートは、検出器と同じ規則（自身のリンクを辿り、親ディレクトリのリンクは物理パスで解決して 2 階層上。sha での案内と照合は、検出器自身がリンクのときは使わない）で求め、(a) の判定には走査対象との一致だけを使い、入口のルートと一致し git のルートそのものであることは (b) のコミットとの照合の条件としてだけ使う。一致しなければ (b) の作業ツリーの案内に倒す。起動できない検出器（通常のファイルでない・実行できない）・入ることのできない走査対象は、起動の前に検査不能（2）にし、固定の文（`the scan was not started`）だけを出して案内は出さない（実際に起動した検出器が無いため。#6145）。出力の受け皿（`out`・`filtered`）を作れないときも、固定の文で 2 にし、案内は出さない（一時パス付きの bash の診断は出さず、検出（1）・該当なしと取り違えない）。(a) 走査対象が検出器の実体のルートと同じ checkout（引数なし、または同じパスを明示したローカル実行。入口のルートが別でも、検出器の実体の 2 階層上が走査対象のルートと一致すれば同じ。入口のルートが対象と違うときは、冒頭を「入口自身の checkout」と言わず、実体を含む checkout と書く）なら、検出器と一覧はその作業ツリーのもので、検出器は同じ checkout の規則（作業ツリー・HEAD・index の共通部分だけを除外。一覧は今の HEAD のものも読む）を選ぶため、別の場所へ移さず、その checkout の中で対象の引数なしに流すよう案内する。起動した実体が対象の `./scripts/hooks/secret-scan.sh` の実体と同じなら、そのファイルを流すよう案内し、別のファイルなら、そのファイルを勧めず、同じ入口（リンクを辿って対象の中の別のファイルに解決される）を通して流すよう案内する。条件は、検出器と一覧が元の実行と同じ版のままで、HEAD も走査した sha のままであること。(b) 別の checkout（CI で PR の head を走査する形）なら、検出器と一覧の作業ツリーのファイルをコミットの blob と直接照合する。通常のファイルか、実行ビットがコミットの mode と合うか（100755 なら実行者にとって実行できること、100644 なら実行できないこと）、内容が同じかを見る（skip-worktree・assume-unchanged・ignore された未追跡も見落とさない）。読む量は blob の大きさ + 1 バイト、一覧は検出器と同じ 65,536 バイトまで、時間は検出器と同じく読み取りごとに 5 秒で打ち切り、超えたら照合できないものとして扱う。コミットにも作業ツリーにも無いときに一致とみなすのは `skills-lock.json` だけで（検出器が除外なしで読む）、検出器の本体は無ければ不一致である。走査の前後とも同じ sha で一致したときは、「この実行が使ったとおりの版を使う」とだけ案内し、commit の sha は示さない（前後の照合は、走査が読んだ版を証明しない。前後の間に差し替えて戻せるため）。一致しない・照合できないときは、sha では再現できないとして作業ツリーの版を使う案内にする（fail-closed）。検出器自身がリンクのときは、検出器と同じ規則でリンクを辿って求めた実体のルート（2 階層上）から一覧が読まれることを案内の文に書く。その所在を求められないときは「再現に要るファイルを特定できない」と案内する。いずれもパスは出さない。`if:` で skip せず、`ci-complete` の `needs` に入れる
 - 既知の限界: `ci.yml` のジョブの定義（この節の `secret scan (tracked files)`・`ci-complete`）は、今も PR が書き換えられる（`D-2026-11-21-18`。#5985 で追跡。人の担当）
+  - 受容の記録（`D-2026-12-02-1`。利用者の決定 2026-12-02。#6301）
+    - 決定: 組織の ruleset `trust-root-secret-scan` と、それが固定した SHA で必須にしていた `trust-root-secret-scan.yml`（`trusted secret scan (tracked files)`）を廃止した。
+      組織の ruleset の削除と、この repo の ruleset の required からの `trusted secret scan (tracked files)` の削除は、2026-12-02 に利用者の承認のもとで main が行った。受け入れる判断をしたのは利用者（人）である。
+      その後の main の読み返しは AI による確認で、人の判定ではなく、以後の状態を保証しない（ruleset の ID と読み返した内容は書かない）。
+      この節の下の項目と、このファイルの他の箇所（冒頭・表・例外の節など）にある、trust-root と組織の ruleset を前提にした記述（補い・背景・要求の記述）は、もう成り立たない。
+      これらは記録時点の文として残し、改稿は後続の PR（追跡 #6302・#6303）で行う。
+      手動マージの条件 (g)(h) は補いの記述ではなく、今も効く条件である。(h) は廃止の後は満たせない（(g) は (h) の workflows 規則を前提にする）。(a)〜(h) を満たさないので、(g)(h) を外して (a)〜(f) だけで手でマージせず、PR ごとに利用者に聞く。これは main の読みで、`D-2026-12-02-1` の (5)(b)（(g)(h) の読み替えは未決。実装 repo の PR では前提が無くなった事実と、厳しくなる向きの読みだけを書く）に沿う。(g)(h) を変えるのは `D-2026-12-02-1` の範囲の外で、決めるのは人
+    - 受け入れた危険: 同じ組織の書き込み権限を持つ者が、PR で workflow を書き換えること、同じ名前の check を出して必須の検査を偽装すること。
+      fork の PR も、組織のメンバーが承認して動けば `ci.yml` を書き換え、同名の check（`secret scan (tracked files)`）を出せる。これは main の読み（承認の見落としから導いた帰結）で、`D-2026-12-02-1` に含まれるかは利用者が確かめる。
+      この節の既知の限界（`ci.yml` の検査を PR が書き換えられる）を補う仕組みは無い
+    - fork の PR: 2026-12-02 時点の main の確認では、組織の設定により、外部の貢献者の fork の PR の workflow は、組織のメンバーが承認するまで動かないと読んだ。
+      これは〔実機〕で試していない読みで、fork からの PR での動きは未試験である。組織の設定の選択肢の名前と範囲は、人が確かめる。承認する者の見落としは受け入れた。
+      fork の PR では ai-review の preflight が skip され、skip は required を満たすため、`codex / review` は fork の PR を止めない（止めるのは組織の設定だけと読む。上と同じく未試験）
+    - 残すもの: マージ結果の走査（`D-2026-11-21-18` の (4)(b)）は、この節の `secret scan (tracked files)` に移して残した（#6298・PR #6300）。これを外す・緩める変更は、従来どおり検査を弱める変更として扱う
+    - 目的: 組織の ruleset を使えない Free プランの組織でも、同じ構成で動かすこと
+    - 承認者: 利用者
+    - 承認日: 2026-12-02
+    - 見直し: 組織の ruleset に当たる仕組みを再び入れるとき、fork の PR の承認の設定を変えるとき
   - これを補うのが、組織の ruleset が固定した SHA で要求する `trust-root-secret-scan.yml`（`D-2026-11-21-19`・`D-2026-11-22-4`）。
     補えるのは「必須チェックと集約ジョブ」の節の (b) の条件が満たされている間だけ。(a) の間と、(a)・(b) のどちらでもない間は補えない
   - 検出器と除外の一覧（`skills-lock.json`）は、ruleset が固定した commit から取る。新しい skill の文書は、固定の SHA を上げるまで走査される（安全側）
