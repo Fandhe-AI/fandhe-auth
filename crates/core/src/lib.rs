@@ -11,6 +11,7 @@
 //! 本人確認・復旧・権限付与・管理者承認の判定はプログラムが行い、LLM・検索を経由する経路を置かない
 //! （HAPR-1・SECR-28）。
 //!
+//! 外部ログインの検証結果の型は [`external_assertion`] に置く（置き場と名前は提案で、人の確認待ち。`PLG-11`）。
 //! 設定の型と既定値は [`auth_config`] に置く（置き場と名前は提案で、人の確認待ち。`HOST-17`）。
 //! 外部ログインの開始の入口は [`external_login`] に置く（置き場と module 名は提案で、人の確認待ち）。
 //! Plugin の登録簿の入口は [`plugin_registry`] に置く（置き場と module 名は提案で、人の確認待ち）。
@@ -52,6 +53,7 @@ pub mod db_contract;
     )
 )]
 mod dpop;
+pub mod external_assertion;
 pub mod external_login;
 pub mod host_authorizer;
 pub mod invitation;
