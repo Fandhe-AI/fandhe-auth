@@ -364,6 +364,7 @@ fork PR で実行されない根拠（Fandhe-AI/actions の `latest` タグ = `1
   skipped は明示的に許容したものに限る: 例外 1 の macOS の 2 ジョブ（`test-hooks-macos`・`test-hooks-bash32`）の
   「`pull_request` かつ base が `main`（`github.base_ref`）かつ `needs.check.outputs.macos == 'false'`」のとき（2026-11-30。イベント名と base は env で渡す）。
   `pr-title` は `pr-title.yml` に移して `needs` から外したため（2026-11-30。利用者の決定。「PR タイトルの検査（`pr-title.yml`）」の節）、push イベント時の `pr-title` の skipped の許容は持たない
+- 【2026-12-02 追記】`D-2026-12-02-1` で `trust-root-secret-scan.yml` と組織の ruleset による要求を廃止した。下の例外の節は記録時点の文として残す（受容の記録は「秘密情報の検査ジョブ」の節）。
 - **例外: `trust-root-secret-scan.yml` は `ci-complete` の `needs` に入れない**（集約の対象の外）。組織の ruleset が固定した commit SHA で要求する workflow は
   `ci.yml` とは別の workflow で、ruleset が直接要求するため、`needs` で束ねられない。置き場所をこの repo にしたのは `D-2026-11-22-4`、仕組みは `D-2026-11-21-19`。
   この例外は利用者が承認した（2026-11-22。承認は人が行う。ACPT-7）。spec への記録は #5985 で追跡する。承認の範囲は、次の (a)・(b) の 2 つの期間に限る
@@ -716,12 +717,17 @@ gh run list --workflow ci.yml --limit 30 --json databaseId,conclusion,createdAt,
 - 既知の限界: `ci.yml` のジョブの定義（この節の `secret scan (tracked files)`・`ci-complete`）は、今も PR が書き換えられる（`D-2026-11-21-18`。#5985 で追跡。人の担当）
   - 受容の記録（`D-2026-12-02-1`。利用者の決定 2026-12-02。#6301）
     - 決定: 組織の ruleset `trust-root-secret-scan` と、それが固定した SHA で必須にしていた `trust-root-secret-scan.yml`（`trusted secret scan (tracked files)`）を廃止した。
-      組織の ruleset の削除と、この repo の ruleset の required からの `trusted secret scan (tracked files)` の削除は、2026-12-02 に利用者の承認のもとで main が行った（ruleset の ID と読み返した内容は書かない）。
-      下の項目の trust-root による補いは、もう働かない。下の項目は記録時点の文として残し、改稿は後続の PR で行う（#6302・#6303）
+      組織の ruleset の削除と、この repo の ruleset の required からの `trusted secret scan (tracked files)` の削除は、2026-12-02 に利用者の承認のもとで main が行った。受け入れる判断をしたのは利用者（人）である。
+      その後の main の読み返しは AI による確認で、人の判定ではなく、以後の状態を保証しない（ruleset の ID と読み返した内容は書かない）。
+      この節の下の項目と、このファイルの他の箇所（冒頭・表・例外の節など）にある、trust-root と組織の ruleset を前提にした記述（補い・背景・要求の記述）は、もう成り立たない。
+      これらは記録時点の文として残し、改稿は後続の PR（追跡 #6302・#6303）で行う。
+      手動マージの条件 (g)(h) は補いの記述ではなく、今も効く条件である。(h) は廃止の後は満たせない（(g) は (h) の workflows 規則を前提にする）。(a)〜(h) を満たさないので、(g)(h) を外して (a)〜(f) だけで手でマージせず、PR ごとに利用者に聞く。これは main の読みで、`D-2026-12-02-1` の (5)(b)（(g)(h) の読み替えは未決。実装 repo の PR では前提が無くなった事実と、厳しくなる向きの読みだけを書く）に沿う。(g)(h) を変えるのは `D-2026-12-02-1` の範囲の外で、決めるのは人
     - 受け入れた危険: 同じ組織の書き込み権限を持つ者が、PR で workflow を書き換えること、同じ名前の check を出して必須の検査を偽装すること。
+      fork の PR も、組織のメンバーが承認して動けば `ci.yml` を書き換え、同名の check（`secret scan (tracked files)`）を出せる。これは main の読み（承認の見落としから導いた帰結）で、`D-2026-12-02-1` に含まれるかは利用者が確かめる。
       この節の既知の限界（`ci.yml` の検査を PR が書き換えられる）を補う仕組みは無い
-    - fork の PR: 組織の設定で、外部の貢献者の fork の PR の workflow は、組織のメンバーが承認するまで動かない。承認する者の見落としは受け入れた。
-      fork の PR では ai-review の preflight が skip され、skip は required を満たすため、`codex / review` は fork の PR を止めない（止めるのは組織の設定だけ）
+    - fork の PR: 2026-12-02 時点の main の確認では、組織の設定により、外部の貢献者の fork の PR の workflow は、組織のメンバーが承認するまで動かないと読んだ。
+      これは〔実機〕で試していない読みで、fork からの PR での動きは未試験である。組織の設定の選択肢の名前と範囲は、人が確かめる。承認する者の見落としは受け入れた。
+      fork の PR では ai-review の preflight が skip され、skip は required を満たすため、`codex / review` は fork の PR を止めない（止めるのは組織の設定だけと読む。上と同じく未試験）
     - 残すもの: マージ結果の走査（`D-2026-11-21-18` の (4)(b)）は、この節の `secret scan (tracked files)` に移して残した（#6298・PR #6300）。これを外す・緩める変更は、従来どおり検査を弱める変更として扱う
     - 目的: 組織の ruleset を使えない Free プランの組織でも、同じ構成で動かすこと
     - 承認者: 利用者

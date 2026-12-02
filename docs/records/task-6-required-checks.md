@@ -130,4 +130,4 @@ workflow を足すときに 2 で止まりうる正当な形（誤検出の側�
 ## 2026-12-02 追記: 組織の ruleset と `trust-root-secret-scan.yml` の廃止
 
 - 利用者の決定（spec の `D-2026-12-02-1`）で、組織の ruleset と `trust-root-secret-scan.yml` を廃止した。上の §2・§3・§5 の `trust-root-secret-scan.yml`（`trusted secret scan (tracked files)`）の記述は、記録時点の文として残し、書き換えない。
-- 2026-12-02 に、利用者の承認のもとで main が、組織の ruleset を削除し、この repo の ruleset の required から `trusted secret scan (tracked files)` を外した。マージ結果の走査は `ci.yml` の `secret scan (tracked files)` に移した（#6298）。受け入れた危険は `.claude/rules/github-actions.md` の「秘密情報の検査ジョブ」の節の受容の記録（#6301）。
+- 2026-12-02 に、利用者の承認のもとで main が、組織の ruleset を削除し、この repo の ruleset の required から `trusted secret scan (tracked files)` を外した。削除後の状態の読み返しは main が行った AI の確認で、人の判定ではない。以後の状態は保証しない。マージ結果の走査は `ci.yml` の `secret scan (tracked files)` に移した（#6298）。受け入れた危険は `.claude/rules/github-actions.md` の「秘密情報の検査ジョブ」の節の受容の記録（#6301）。
