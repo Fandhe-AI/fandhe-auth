@@ -14,6 +14,7 @@
 //! 設定の型と既定値は [`auth_config`] に置く（置き場と名前は提案で、人の確認待ち。`HOST-17`）。
 //! 外部ログインの開始の入口は [`external_login`] に置く（置き場と module 名は提案で、人の確認待ち）。
 //! Plugin の登録簿の入口は [`plugin_registry`] に置く（置き場と module 名は提案で、人の確認待ち）。
+//! 認証 DB の契約 trait の置き場は [`db_contract`]（置き場は core の module とする案で、2026-12-01 に利用者から委任を受けた主エージェントの案。決定ではなく spec に記録なし。DPOL-38 は〔提案〕として許す〔検討中〕。module 名は仮称で人の確認待ち）。
 //! 組込み先の認可のポート `HostAuthorizer` の契約と誤りの型は [`host_authorizer`] に置く（置き場と module 名は提案で、人の確認待ち）。
 //! 外向き通信の口 `OutboundHttp` の契約と誤りの型は [`outbound_http`] に置く（置き場と module 名は提案で、人の確認待ち）。
 //! RP の設定の環境区分の型は [`rp_config`]。プロファイルの設定値（`PKEY-17`）と、拒否したときに起動しない実行（`PKEY-17`〜`PKEY-19`）は Hub の `ARUN-9`。
@@ -42,6 +43,7 @@ pub mod auth_event_sink;
     )
 )]
 mod client_registry;
+pub mod db_contract;
 #[cfg_attr(
     not(test),
     expect(
