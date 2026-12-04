@@ -28,7 +28,7 @@ tools:
 | `lefthook.yml` | Git hooks の呼び出し定義 |
 | `.github/workflows/**` | CI・`ci-complete` の集約 |
 | `deny.toml` | cargo-deny の設定（advisories・bans・licenses・sources） |
-| ルート `Cargo.toml` | `[workspace]`・`[workspace.package]`・`[workspace.dependencies]`・`[profile]`。members は本体の段階 1（`core`・`secret`・`db-tests`・`client` と外部ログイン Plugin の OIDC 共通部品）に絞る（TASK-3。段階は〔提案〕で名前だけ決定済み。`LIB-14`・`DPOL-41`）。段階 2・Hub の担当の crate（`db-pg`・`db-fandhe`・`db-migrate`・`server` 等）は members に足さず、着手前に利用者へ確かめる |
+| ルート `Cargo.toml` | `[workspace]`・`[workspace.package]`・`[workspace.dependencies]`・`[profile]`。members は本体の段階 1（`core`・`secret`・`db-tests`・`client` と外部ログイン Plugin の OIDC 共通部品）に絞る（TASK-3。段階は〔提案〕で名前だけ決定済み。`LIB-14`・`DPOL-41`）。段階 2・Hub の担当の crate（`db-pg`・`db-fandhe`・`db-migrate`・`server` 等）は members に足さず、着手前に利用者へ確かめる。2026-12-03 の線引きで予定になった任意の別 crate（Provider・passkey・TOTP 等・Web 向けの仮の呼び名。名前と段階は未決〔`D-2026-12-03-20` の (5)(d)〕）も、`LIB-15` の判定の人の記録の前は members に足さず、記録の後も足す前に利用者へ確かめる（`../../rules/library-boundary.md`） |
 | `.cargo/**`・`rust-toolchain.toml` | ビルド設定（作る場合） |
 
 対象外: 各 crate のソースと crate ごとの `Cargo.toml` の中身（各 builder）、`.claude/`、`docs/spec/`。

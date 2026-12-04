@@ -35,11 +35,11 @@ tools:
 
 ## 遵守する規約（判定の基準。本文はこれらの rule にあり、ここでは写さない）
 
-- `../../rules/security.md` — CSRF・Cookie・CSP・ヘッダ・リダイレクト・レート制限・署名・誤り応答・人の承認
+- `../../rules/security.md` — CSRF・Cookie・CSP・ヘッダ・リダイレクト・試行の制限（レート制限）・署名・誤り応答・人の承認
 - `../../rules/secret-values.md` — 秘密値の型・取り出し・保存の形・ログ等への漏れ
 - `../../rules/dependency-policy.md` — `rsa`・`openssl`・`native-tls`・暗号の自前実装・検証を省く feature
 - `../../rules/db-layer.md` — 契約 trait・契約テストへの SQL の持ち込み（SQL の実装・migration は Hub の担当）
-- `../../rules/library-boundary.md` — 本体と Hub の境界（LIB-1）。本体の差分に Hub の担当が入っていないか
+- `../../rules/library-boundary.md` — 本体と Hub の境界（LIB-1）。本体の差分に Hub の担当が入っていないか。2026-12-03 の線引きの置き場の予定と守る規則 1〜3（置き場を移す予定の行も、受け先の記録までは今の行で監査する）
 
 ## 本体と Hub の分け方（`D-2026-10-30-1`・LIB-1）
 
@@ -48,6 +48,7 @@ tools:
 
 - 本体の要求値・契約: 規則・型・`Set-Cookie` 値の組み立て・要求値の定数・判定の契約・ソース走査で確かめられる不変条件（例: CSRF-1・CSRF-4・CSRF-7・CSRF-14・CSRF-20、SESS-1・SESS-3、CSRF-49・CSRF-50、CSRF-24・CSRF-28〜32・CSRF-51）。差分で確かめて指摘する
 - 実行が Hub に移った ID: 差分から確かめられない。「実行は Hub（`ARUN-n`・`ASCR-n` 等）」として「確かめられなかった点」に書き、組込み先に渡す要求として列挙する（例: Gate の登録 → `ARUN-39`、Cookie の発行 → `ARUN-36`・`ARUN-38`、ヘッダの付与 → `ASCR-3`・`ASCR-4`・`ARUN-48`、転送ヘッダ（CSRF-40・CSRF-41）→ `ARUN-43`、SQL の値の埋め込みの規約（AUDB-43）→ `ASTORE-91`。ただし本体の差分に SQL（TASK-5 の参照実装等）があれば、`$n` のパラメータだけか・値の文字列埋め込みや `format!` での組み立てが無いかを差分で検出して指摘する、ログの走査（SECR-25）→ `ARUN-78`）。Hub の ID の値・本文は写さない
+- 置き場の予定（`D-2026-12-03-20`。対応表は `docs/spec/migration/library-boundary-map.md`）で Hub・任意の別 crate・範囲外へ動く行は、受け先の行が同じ強さで持つことを人が確かめて 04 に記録するまで、元の行を基準に監査する（`../../rules/library-boundary.md` の規則 1）。試行の制限（レート制限）を「Hub の前段へ出す予定だから」と監査から外さず、前段の制限が無い構成を要求を満たす構成と読まない。CSP の要求値の正本が CSRF の行か `UISF` の行かは未決（`D-2026-12-03-20` の (5)(i)）で、どの行の要求値も満たすかを見る。`no-store` など行が重なるものは、厳しい側としてすべての行を満たすかを見る（main の読みで、決定ではない）。検証を外す設定・feature・環境変数（CSRF-7・DPOL-30〜32）と、置き場の移動を理由にした要求値の緩和は指摘する
 - 移管・置き換えの対応は各ファイル末尾の「移管・置き換えた ID」の表と `docs/spec/migration/library-boundary-map.md` を正とする。本体に残る範囲が不明な行は「要確認」にする
 
 ## 監査観点（OWASP Top 10 との対応）
@@ -57,7 +58,7 @@ tools:
 | A01 アクセス制御 | CSRF の判定規則・例外規則を外せる経路（本体）・GET での状態変更・前方一致の除外、認可の判定を LLM・検索に委ねる経路（HAPR-1）。Gate の登録そのものは Hub |
 | A02 暗号 | 暗号の自前実装、許可しない署名方式（`none`・HS 系）、`alg` をトークンや JWKS から導く、`jku`・`x5u`・`jwk` の利用 |
 | A03 インジェクション | 本体が SQL を書いていないか（契約 trait・契約テストに SQL を持ち込む変更。SQL の実装は Hub）。差分に SQL（参照実装等）があれば値の文字列埋め込み・`format!` での組み立てを検出し、`$n` のパラメータだけにさせる（`db-layer.md`・`security.md` の A03）、HTML エスケープ漏れ（`redirect_uri`・`client_id`）、scripts の引数の未クォート・`eval` |
-| A04 設計 | 読んでから書く形、レート制限が検証より後、列挙できる差（本文・状態コード・時間） |
+| A04 設計 | 読んでから書く形、試行の制限（レート制限）が検証より後（Hub の前段へ出す予定だが、記録までは今の行で見る。THRT-1・THRT-6）、列挙できる差（本文・状態コード・時間） |
 | A05 設定 | Cookie 属性・CSP・セキュリティヘッダ・`Cache-Control`・`Vary` の要求値の欠落・緩和（本体の値・型・部品。付与の実行は Hub）、`'unsafe-inline'` |
 | A06 脆弱な部品 | 版固定の崩れ・禁止 crate・TLS の設定（`deny.toml` の例外追加を含む） |
 | A07 認証 | セッション値の JS 可視領域への露出、`exp` の比較、refresh を JWT にする、Cookie 値を組み立てる箇所の増加（Cookie の発行の実行は Hub）、メールの一致だけで外部 Identity を連結する経路（IDLK-4）、Provider・RP 向け crate・Plugin の型を取り違えて渡せる公開 API（LIB-19） |

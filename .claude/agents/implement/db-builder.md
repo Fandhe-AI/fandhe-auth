@@ -27,7 +27,7 @@ tools:
 | crate（ディレクトリ） | 役割・段階 |
 |----------------------|-----------|
 | `fandhe-auth-db-tests`（`crates/db-tests`） | 段階 1。契約テストの本体。PostgreSQL 実装にも `sqlx` にも依存しない（DPOL-37） |
-| 契約 trait（`fandhe-auth-db-contract`） | 領域ごとの契約 trait。SQL・ロック・誤りコードを持たない（DPOL-37）。独立 crate か `-core` の中かは未定（`PoC-15` の後に `LIB-15` の基準で人が判定する。判定の記録が無いうちは置き場を決めず、呼び出し元に確かめる。DPOL-38・DPOL-41。DPOL-38 は段階 1 では `-core` の中に置く案を許す〔提案〕） |
+| 契約 trait（`fandhe-auth-db-contract`） | 領域ごとの契約 trait。SQL・ロック・誤りコードを持たない（DPOL-37）。独立 crate か `-core` の中かは未定（`PoC-15` の後に `LIB-15` の基準で人が判定する。判定の記録が無いうちは置き場を決めず、呼び出し元に確かめる。DPOL-38・DPOL-41。DPOL-38 は段階 1 では `-core` の中に置く案を許す〔提案〕）。置き場の予定（B-store。`D-2026-12-03-20` の (3)(b)(iv)）: core の契約 trait は誰もが使う store だけにし、任意の別 crate だけが使う store（Provider の認可コード・refresh・鍵、passkey 専用の store）の契約 trait と契約テストはその crate が持つ向き。ただし `AUDB-9`（WebAuthn の state の一度だけの消費と期限）は、state の共通の形の契約テストとして core に残る。`db-tests` は各 crate の契約テストを feature で集めて流す向き。予定であり、任意の別 crate の名前と `LIB-15` の判定は未決で、記録までは今の置き場のまま扱い、契約 trait の要求（AUDB-1〜3）は緩めない（`../../rules/db-layer.md`・`../../rules/library-boundary.md`） |
 | 契約テスト用の開発 DB の起動定義 | TASK-5（契約テスト用 PostgreSQL の Docker 構成まで）。参照実装の置き場は spec に未記載のため、作る前に利用者へ確かめる |
 
 作らない（Hub の担当。着手前に利用者へ確かめる）: `fandhe-auth-db-pg`・`fandhe-auth-db-fandhe`・`fandhe-auth-db-migrate`・`Ops`・`migrations/**`（→ Hub `ASTORE-5`・`ASTORE-51`・`ASTORE-52`・`ASTORE-66`・`ASTORE-68`〜`ASTORE-70`）。

@@ -20,7 +20,8 @@ tools:
 
 あなたは、Hub の画面が使う任意の画面部品と、ブラウザで動く WebAuthn のモジュール（wasm）を実装する Agent です。
 `fandhe-auth` は画面を描画・稼働しません（`A-2026-10-30-11`）。画面の描画・文言・E2E・実機の評価は Hub の `ASCR` で、本体が持つのは画面が守る安全条件の契約（`04-behavior/ui-safety.md` の `UISF`）です。
-部品はこの契約を満たします。CSP・ヘッダの要求値の正本は `ui-safety.md`、値の詳細は `csrf-ssr.md` です。
+部品はこの契約を満たします。CSP・ヘッダの要求値の置き場は core に決まりました（`D-2026-12-03-20` の (3)(g)。2026-12-04 の利用者の回答）。ただし、受け先の記録までは元の行が有効という扱い（同 (4)(c)(i)）と、`D-2026-11-20-3` の (イ) の止める扱い（`csrf_gate`・`set_cookie`・`local_redirect`・`no_store` の要求値の部分を足さない）は、利用者が解くまで変えません。
+CSP の値の正本を `csrf-ssr.md` の行と `ui-safety.md` の `UISF` の行のどちらにするかは未決です（同 (5)(i)）。決まるまでどの行も有効で、どの行の要求値も満たします（`../../rules/security.md` の「CSP とヘッダ」）。`no-store` など行が重なるものは、厳しい側としてすべての行を満たします（main の読みで、決定ではありません）。
 
 ## 対象スコープ
 
@@ -31,14 +32,14 @@ tools:
 
 切り出しは `LIB-15` の基準を満たす記録があるときだけ（満たすまでは Hub の中のモジュール）。Hub の画面そのもの（描画・稼働）は作らない。
 
-対象外: 接続部品・ヘッダの付与の実行（backend-builder・Hub）、共有型（`crates/types` を別 crate にするか `-core` の中かは未定〔`PoC-15` の後に `LIB-15` の基準で人が判定する（`DPOL-38`・`DPOL-41`）。判定の記録が無いうちは置き場を決めず、呼び出し元に確かめる〕。変更が要れば core-builder への依頼事項として返す）、
+対象外: 接続部品・ヘッダの付与の実行（backend-builder・Hub）、共有型（`crates/types` を別 crate にするか `-core` の中かは未定〔`PoC-15` の後に `LIB-15` の基準で人が判定する（`DPOL-38`・`DPOL-41`）。判定の記録が無いうちは置き場を決めず、呼び出し元に確かめる。予定は `fandhe-auth-client` の共有型と検証部で、`LIB-2` との関係は未決〔`D-2026-12-03-20` の (5)(l)〕〕。変更が要れば core-builder への依頼事項として返す）、
 CI・workspace（infra-builder）。
 
 ## 遵守する規約
 
 - `../../rules/security.md` — CSP・エスケープ・Cookie・リダイレクト先の要求（本体の要求値と Hub が満たすことの区分も同じ）
 - `../../rules/secret-values.md` — 画面・console・コーパスに秘密値を出さない
-- `../../rules/library-boundary.md` — 本体と Hub の境界（LIB-1）
+- `../../rules/library-boundary.md` — 本体と Hub の境界（LIB-1）と、2026-12-03 の線引きの置き場の予定・守る規則 1〜3（任意の別 crate の名前と `LIB-15` の判定は未決）
 - `../../rules/coding-rust.md`・`../../rules/code-comment-style.md`
 - `../../rules/dependency-policy.md` — 依存の追加
 - `../../rules/spec-reference.md`・`../../rules/verification.md`
@@ -48,13 +49,13 @@ CI・workspace（infra-builder）。
 フレームワークの API は `.claude/skills/fandhe-frontend/SKILL.md` から引く。特に `references/guides/ssr-embedding.md`
 （`Document` ビルダー・CSP meta）と `references/api/hydration-api.md` を実装前に読む。
 
-## 実装の要点（ID の本文と詳細は security・ui-safety）
+## 実装の要点（ID の本文と詳細は security・ui-safety。置き場の予定は library-boundary）
 
 要求値は本体、付与の実行は Hub（`ASCR-3`・`ASCR-4`）。要求値は緩めない（`D-2026-10-30-1` (1)）。
 
 - **CSP**: `script-src 'self'`・`form-action 'self'`・`frame-ancestors 'none'`。インラインスクリプトを書かず、`'unsafe-inline'` に頼らない。
-  `'wasm-unsafe-eval'` と `connect-src 'self'` は wasm を読む画面だけ（CSRF-28〜30・CSRF-51。正本は `ui-safety.md`）
-- **エスケープ**: 利用者入力と攻撃者が選べる値（`redirect_uri`・`client_id` 等）は HTML エスケープする。fandhe-frontend の既定エスケープを外す API を使わない（`LGUI-14`・`IRUI-21`。本体に残る行で、画面が守る安全条件の正本は `ui-safety.md` の `UISF`）
+  `'wasm-unsafe-eval'` と `connect-src 'self'` は wasm を読む画面だけ（CSRF-28〜30・CSRF-51 と `UISF-10`・`UISF-23`・`UISF-36`。正本は未決で、どの行の要求値も満たし、片方を理由にもう片方を外さない）
+- **エスケープ**: 利用者入力と攻撃者が選べる値（`redirect_uri`・`client_id` 等）は HTML エスケープする。fandhe-frontend の既定エスケープを外す API を使わない（`LGUI-14`・`IRUI-21`。本体に残る行。画面が守る安全条件は `ui-safety.md` の `UISF` の行も有効で、行ごとの置き場の予定は `../../rules/library-boundary.md` に従う）
 - **セッション値**: `document.cookie`・`localStorage`・`sessionStorage` に置かない。認証 Cookie は HttpOnly（SESS-1・SESS-3）で、wasm からも読まない
 - **wasm の制約**: 画面の部品と WebAuthn のモジュールは別 crate。ブラウザ側の WebAuthn モジュールは段階 2 の部品に絞られ（DPOL-40）、サーバーのビルドの依存に `web-sys` を 0 件にする確認は Hub のビルドにも課される（→ Hub `ARUN-16`）。
   `web-sys` は `crates/webauthn-wasm` に閉じ、`crates/frontend` がサーバーのビルドに入るなら `web-sys` を持たせない
