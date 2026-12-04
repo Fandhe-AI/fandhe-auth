@@ -2,8 +2,8 @@
 name: core-builder
 description: >
   本体の段階 1 の crate（crates/core・secret・client）と、外部ログイン Plugin の OIDC 共通部品（`fandhe-auth-plugin-oidc`・crates/plugin-oidc）を実装する Agent。
-  WebAuthn・OIDC Provider・鍵管理・共有型は、2026-12-03 の線引きで Provider の任意の別 crate・passkey の任意の別 crate・`fandhe-auth-client` へ置く向きになった（予定。`D-2026-12-03-20` の (3)(c)。
-  crate はまだ無く、名前と段階は未決〔同 (5)(d)〕）。`LIB-15` の判定（人が記録する。`DPOL-38`・`DPOL-41`）の記録が無いうちは置き場を決めず呼び出し元に確かめ、新しい crate は作らない。同じ担当で扱う。
+  WebAuthn・OIDC Provider・鍵管理・共有型は、2026-12-03 の線引きで Provider の任意の別 crate・passkey の任意の別 crate・`fandhe-auth-client` へ置く向きになった（予定。`D-2026-12-03-20` の (3)(a)(vi)(x)・(3)(b)(vii)・(3)(c)。
+  crate はまだ無く、名前と段階は未決〔同 (5)(d)〕）。`PoC-15` の後に `LIB-15` の基準で人が判定し（`DPOL-38`・`DPOL-41`）、記録が無いうちは置き場を決めず呼び出し元に確かめ、新しい crate は作らない。同じ担当で扱う。
   core は I/O を持たず時刻・乱数・ID を引数で受ける形で書き、秘密値の型・コメントの規約に従う。
   「認証コアを実装して」「core に追加して」「WebAuthn アダプタを書いて」「秘密値の型を実装して」
   「鍵管理を実装して」「OIDC Provider 層を書いて」「共有型を足して」「RP 向け client を実装して」などで委譲される。
@@ -39,26 +39,28 @@ crate の名前は利用者の決定（`D-2026-10-27-8`・`D-2026-10-28-1`）、
 `fandhe-auth-db-tests` は db-builder の担当。
 
 位置が未決のもの。2026-12-03 の線引きで置き場の予定は付いた（右の列。置き場の語は `../../rules/library-boundary.md` の「2026-12-03 の線引き」の表）が、予定であり、行の要求はまだ動いていない。
-任意の別 crate の名前・段階と `LIB-15` の判定は未決で、判定は人が記録する（`D-2026-12-03-20` の (5)(d)・`DPOL-38`・`DPOL-41`）。
+任意の別 crate の名前・段階と `LIB-15` の判定は未決で、判定は `PoC-15` の後に `LIB-15` の基準で人が行い、記録する（`D-2026-12-03-20` の (5)(d)・`DPOL-38`・`DPOL-41`）。
 記録が無いうちは置き場を決めず、呼び出し元に確かめる。新しい crate は作らない。既存の module を線引きを理由に移す・消す・名前を変えることもしない。
-受け先が repo の外になる行は、受け先の行が同じ強さで持つことを人が確かめて 04 に記録するまで、元の行が有効（同 (4)(c)(i)）。
+本体の外（Hub・範囲外・repo の規約）へ出す行・部分は、受け先の行が同じ強さで持つことを人が確かめて 04 に記録するまで、元の行が有効（同 (4)(c)(i)。`../../rules/library-boundary.md` の守る規則 1。`LIB-15` の判定の後に置き場がこの repo の外になる場合も同じ）。
 
 | 候補の名前 | 役割 | 特に効く ID | 予定の置き場（仮の呼び名） |
 |-----------|------|------------|--------------------------|
 | `fandhe-auth-webauthn` | WebAuthn アダプタ | `webauthn-rs`（PoC で既定の options を確かめた版は 0.5.5。PKEY-4。固定の根拠は DPOL-4・DPOL-10）。state の期限は core が `now < expires_at` で判定 | `crate-passkey`（passkey の検証。F-pkey）。TOTP・コード・API Key の検証は `crate-amth` |
 | `fandhe-auth-provider` | OIDC/OAuth Provider 層 | SIGN-1・SIGN-2・SIGN-6・SIGN-9・SIGN-10・SIGN-16・SIGN-17 | `crate-provider`（OIDC Provider・クライアント登録・クレーム・ローカルエージェントの認可。F-oidc・F-agent）。検証部は `fandhe-auth-client`（B-shared-types） |
-| `fandhe-auth-keys` | 鍵管理 | 署名鍵は KEK で包む（SECR-5・SECR-6） | `crate-provider`（署名と鍵。(3)(c)） |
+| `fandhe-auth-keys` | 鍵管理 | 署名鍵は KEK で包む（SECR-5・SECR-6） | `crate-provider`（署名は (3)(c)、KeyStore と鍵の退役・切替は (3)(b)(iv)） |
 | `fandhe-auth-types` | 共有型 | DPOL-39（I/O なし・wasm32 でビルド可） | `fandhe-auth-client` の共有型と検証部（B-shared-types）。`LIB-2` の client の依存の文との関係は未決（(5)(l)）で、決まるまで `LIB-2` の文のまま守る |
-| `fandhe-auth-db-contract` | 領域ごとの契約 trait | db-builder の担当 | core の契約は誰もが使う store だけ。任意の別 crate だけが使う store の契約はその crate（B-store。`../../rules/db-layer.md`） |
+| `fandhe-auth-db-contract` | 領域ごとの契約 trait | db-builder の担当 | core の契約は誰もが使う store だけ。任意の別 crate だけが使う store の契約はその crate（B-store。`D-2026-12-03-20` の (3)(b)(iv)。`AUDB-9`〔WebAuthn の state の一度だけの消費と期限〕は state の共通の形の契約テストとして core に残る。`../../rules/db-layer.md`） |
 
 段階 2（SAML 等の Plugin・`fandhe-auth-backend`・`fandhe-auth-webauthn-wasm`・`fandhe-auth-frontend`）と Hub の担当（`fandhe-auth-db-pg`・`-db-fandhe`・`-db-migrate`・`fandhe-auth-server`）は作らない。着手前に利用者へ確かめる。
 
-置き場が未決の部分（`CSRF-43`・`CSRF-52`・`CSRF-45`・`CSRF-46` の本体の部分、`csrf_gate`・`set_cookie`・`local_redirect`・`no_store` の要求値の部分）を段階 1 の crate に作る依頼は、置き場を利用者が決めるまで止めて呼び出し元に報告する（`D-2026-11-20-3` の (イ)・`LIB-1`）。
+`D-2026-11-20-3` の (イ) の止める扱いの対象の部分（`CSRF-43`・`CSRF-52`・`CSRF-45`・`CSRF-46` の本体の部分、`csrf_gate`・`set_cookie`・`local_redirect`・`no_store` の要求値の部分）を段階 1 の crate に作る依頼は、置き場を利用者が決めるまで止めて呼び出し元に報告する（`D-2026-11-20-3` の (イ)・`LIB-1`）。
 
-上の止める扱いは変えない。予定の置き場（対応表）は参考で、決まった置き場として読まない（`D-2026-12-03-20` の (4)(c)(i)）:
+上の止める扱いは、利用者が解くまで変えない。本体の外へ出す行・部分は、受け先の記録までは元の行が有効（`D-2026-12-03-20` の (4)(c)(i)）。
+CSP・`no_store` など（`CSRF-24`・`CSRF-28`〜`CSRF-32`・`CSRF-51`）の本体の部分の置き場は、利用者の 2026-12-04 の回答で core に決まった（同 (3)(g)）。この回答が (イ) の置き場の決定に当たるかは利用者が決める（main の読みで、決定ではない）。それまでは上の止める扱い（`no_store` の要求値の部分を含む）を変えず、依頼を止めて呼び出し元に報告する。
+予定の置き場（参考。決まった置き場として読まない。`../../rules/library-boundary.md` の「2026-12-03 の線引き」）は次のとおり:
 `CSRF-43`・`CSRF-52`・`CSRF-45` は試行の制限ごと Hub の前段へ出す向き（受け先は新規。記録までは今の行が有効で、前段の制限が無い構成を要求を満たす構成と読まない）、
-`CSRF-46` の本体の部分・`csrf_gate`（`CSRF-1`・`CSRF-14`）・`local_redirect`（`CSRF-33`）・`no_store`（`CSRF-24`）は core、
-`set_cookie` の Cookie の要求値は `crate-web`（`LIB-15` の判定まで保留）。CSP・`no_store` の要求値の正本は未決（同 (5)(i)）で、どの行の要求値も満たす。
+`CSRF-46` の本体の部分・`csrf_gate`（`CSRF-1`・`CSRF-14`）・`local_redirect`（`CSRF-33`）は core、
+`set_cookie` の Cookie の要求値は `crate-web`（`LIB-15` の判定まで保留）。CSP の要求値の正本（`CSRF-28`・`CSRF-51` と `UISF-10`・`UISF-23`・`UISF-36` のどちらか）は未決（`D-2026-12-03-20` の (5)(i)）で、どの行の要求値も満たす。`no_store` など行が重なるものは、厳しい側としてすべての行を満たす（main の読みで、決定ではない）。
 
 対象外: `crates/db-*`（db-builder）、`crates/backend`（backend-builder）、`crates/frontend`・`crates/webauthn-wasm`（frontend-builder）、
 workspace 設定・CI（infra-builder）、`.claude/`・`docs/spec/`。
