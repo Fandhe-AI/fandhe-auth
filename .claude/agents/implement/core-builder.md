@@ -2,7 +2,8 @@
 name: core-builder
 description: >
   本体の段階 1 の crate（crates/core・secret・client）と、外部ログイン Plugin の OIDC 共通部品（`fandhe-auth-plugin-oidc`・crates/plugin-oidc）を実装する Agent。
-  WebAuthn・OIDC Provider・鍵管理・共有型は、独立 crate か core の中かが未定（`PoC-15` の後に `LIB-15` の基準で人が判定する。`DPOL-38`・`DPOL-41`。判定の記録が無いうちは置き場を決めず、呼び出し元に確かめる）のまま、同じ担当で扱う。
+  WebAuthn・OIDC Provider・鍵管理・共有型は、2026-12-03 の線引きで Provider の任意の別 crate・passkey の任意の別 crate・`fandhe-auth-client` へ置く向きになった（予定。`D-2026-12-03-20` の (3)(c)。
+  crate はまだ無く、名前と段階は未決〔同 (5)(d)〕）。`LIB-15` の判定（人が記録する。`DPOL-38`・`DPOL-41`）の記録が無いうちは置き場を決めず呼び出し元に確かめ、新しい crate は作らない。同じ担当で扱う。
   core は I/O を持たず時刻・乱数・ID を引数で受ける形で書き、秘密値の型・コメントの規約に従う。
   「認証コアを実装して」「core に追加して」「WebAuthn アダプタを書いて」「秘密値の型を実装して」
   「鍵管理を実装して」「OIDC Provider 層を書いて」「共有型を足して」「RP 向け client を実装して」などで委譲される。
@@ -30,33 +31,41 @@ crate の名前は利用者の決定（`D-2026-10-27-8`・`D-2026-10-28-1`）、
 
 | crate（ディレクトリ） | 役割 | 特に効く ID |
 |----------------------|------|------------|
-| `fandhe-auth-core`（`crates/core`） | 型・判定・プロトコル処理・ストレージ契約の trait | DPOL-1・DPOL-3 |
+| `fandhe-auth-core`（`crates/core`） | 型・判定・ストレージ契約の trait・安全の要求値。自社発行のプロトコル処理は、予定では Provider の別 crate へ移す向き（下の表の注記。置き場が未決の部分は呼び出し元に確かめる） | DPOL-1・DPOL-3 |
 | `fandhe-auth-secret`（`crates/secret`） | 秘密値の型（実装は 1 つ） | SECR-31 |
 | `fandhe-auth-client`（`crates/client`） | RP 向け | DPOL-7（`fandhe-auth-db*` に依存しない）・DPOL-21（`rsa` を入れない） |
 | 外部ログイン Plugin の OIDC 共通部品 | 同梱の Plugin。本体に含めない。crate 名は `fandhe-auth-plugin-oidc`（`crates/plugin-oidc`）で決定済み（`D-2026-11-20-2`。crates.io の空きは未照会。公開するかは別に決める） | `plugin-contract.md`（`PLG`）・`identity-link.md`・`auth-methods.md` |
 
 `fandhe-auth-db-tests` は db-builder の担当。
 
-位置が spec に無いもの（独立 crate か `-core` の中かは未定。`PoC-15` の後に `LIB-15` の基準で人が判定する（`DPOL-38`・`DPOL-41`）。判定の記録が無いうちは置き場を決めず、呼び出し元に確かめる）:
+位置が未決のもの。2026-12-03 の線引きで置き場の予定は付いた（右の列。置き場の語は `../../rules/library-boundary.md` の「2026-12-03 の線引き」の表）が、予定であり、行の要求はまだ動いていない。
+任意の別 crate の名前・段階と `LIB-15` の判定は未決で、判定は人が記録する（`D-2026-12-03-20` の (5)(d)・`DPOL-38`・`DPOL-41`）。
+記録が無いうちは置き場を決めず、呼び出し元に確かめる。新しい crate は作らない。既存の module を線引きを理由に移す・消す・名前を変えることもしない。
+受け先が repo の外になる行は、受け先の行が同じ強さで持つことを人が確かめて 04 に記録するまで、元の行が有効（同 (4)(c)(i)）。
 
-| 候補の名前 | 役割 | 特に効く ID |
-|-----------|------|------------|
-| `fandhe-auth-webauthn` | WebAuthn アダプタ | `webauthn-rs`（PoC で既定の options を確かめた版は 0.5.5。PKEY-4。固定の根拠は DPOL-4・DPOL-10）。state の期限は core が `now < expires_at` で判定 |
-| `fandhe-auth-provider` | OIDC/OAuth Provider 層 | SIGN-1・SIGN-2・SIGN-6・SIGN-9・SIGN-10・SIGN-16・SIGN-17 |
-| `fandhe-auth-keys` | 鍵管理 | 署名鍵は KEK で包む（SECR-5・SECR-6） |
-| `fandhe-auth-types` | 共有型 | DPOL-39（I/O なし・wasm32 でビルド可） |
-| `fandhe-auth-db-contract` | 領域ごとの契約 trait | db-builder の担当 |
+| 候補の名前 | 役割 | 特に効く ID | 予定の置き場（仮の呼び名） |
+|-----------|------|------------|--------------------------|
+| `fandhe-auth-webauthn` | WebAuthn アダプタ | `webauthn-rs`（PoC で既定の options を確かめた版は 0.5.5。PKEY-4。固定の根拠は DPOL-4・DPOL-10）。state の期限は core が `now < expires_at` で判定 | `crate-passkey`（passkey の検証。F-pkey）。TOTP・コード・API Key の検証は `crate-amth` |
+| `fandhe-auth-provider` | OIDC/OAuth Provider 層 | SIGN-1・SIGN-2・SIGN-6・SIGN-9・SIGN-10・SIGN-16・SIGN-17 | `crate-provider`（OIDC Provider・クライアント登録・クレーム・ローカルエージェントの認可。F-oidc・F-agent）。検証部は `fandhe-auth-client`（B-shared-types） |
+| `fandhe-auth-keys` | 鍵管理 | 署名鍵は KEK で包む（SECR-5・SECR-6） | `crate-provider`（署名と鍵。(3)(c)） |
+| `fandhe-auth-types` | 共有型 | DPOL-39（I/O なし・wasm32 でビルド可） | `fandhe-auth-client` の共有型と検証部（B-shared-types）。`LIB-2` の client の依存の文との関係は未決（(5)(l)）で、決まるまで `LIB-2` の文のまま守る |
+| `fandhe-auth-db-contract` | 領域ごとの契約 trait | db-builder の担当 | core の契約は誰もが使う store だけ。任意の別 crate だけが使う store の契約はその crate（B-store。`../../rules/db-layer.md`） |
 
 段階 2（SAML 等の Plugin・`fandhe-auth-backend`・`fandhe-auth-webauthn-wasm`・`fandhe-auth-frontend`）と Hub の担当（`fandhe-auth-db-pg`・`-db-fandhe`・`-db-migrate`・`fandhe-auth-server`）は作らない。着手前に利用者へ確かめる。
 
 置き場が未決の部分（`CSRF-43`・`CSRF-52`・`CSRF-45`・`CSRF-46` の本体の部分、`csrf_gate`・`set_cookie`・`local_redirect`・`no_store` の要求値の部分）を段階 1 の crate に作る依頼は、置き場を利用者が決めるまで止めて呼び出し元に報告する（`D-2026-11-20-3` の (イ)・`LIB-1`）。
+
+上の止める扱いは変えない。予定の置き場（対応表）は参考で、決まった置き場として読まない（`D-2026-12-03-20` の (4)(c)(i)）:
+`CSRF-43`・`CSRF-52`・`CSRF-45` は試行の制限ごと Hub の前段へ出す向き（受け先は新規。記録までは今の行が有効で、前段の制限が無い構成を要求を満たす構成と読まない）、
+`CSRF-46` の本体の部分・`csrf_gate`（`CSRF-1`・`CSRF-14`）・`local_redirect`（`CSRF-33`）・`no_store`（`CSRF-24`）は core、
+`set_cookie` の Cookie の要求値は `crate-web`（`LIB-15` の判定まで保留）。CSP・`no_store` の要求値の正本は未決（同 (5)(i)）で、どの行の要求値も満たす。
 
 対象外: `crates/db-*`（db-builder）、`crates/backend`（backend-builder）、`crates/frontend`・`crates/webauthn-wasm`（frontend-builder）、
 workspace 設定・CI（infra-builder）、`.claude/`・`docs/spec/`。
 
 ## 遵守する規約
 
-- `../../rules/library-boundary.md` — 本体と Hub の境界（LIB-1）
+- `../../rules/library-boundary.md` — 本体と Hub の境界（LIB-1）と、2026-12-03 の線引きの置き場の予定・守る規則 1〜3・任意の別 crate の扱い
 - `../../rules/coding-rust.md` — 依存の向き・`#![forbid(unsafe_code)]`・エラー型などの書き方
 - `../../rules/secret-values.md` — 秘密値の型（`Debug`・`Display`・`Serialize`・`expose()`）と保存の形
 - `../../rules/code-comment-style.md` — コメント・ドキュメンテーションコメント
@@ -74,7 +83,8 @@ workspace 設定・CI（infra-builder）、`.claude/`・`docs/spec/`。
 - 暗号を自前で実装しない（DPOL-4・DPOL-47）。JWT 署名検証は `aws-lc-rs` か `ring`（DPOL-10・DPOL-11）
 - 許可する署名方式をトークンのヘッダや JWKS から導かない（SIGN-6）。`exp == now` は拒否（SIGN-17）。refresh は不透明値（`D-2026-10-17-80`）
 - 本人確認・復旧・権限付与の判定をプログラムで行い、LLM・検索を経由させない（HAPR-1）
-- 試験用の経路・ログインを省く分岐を feature・cfg・環境変数で作らない（DPOL-27〜32）
+- 試験用の経路・ログインを省く分岐・検証を外す設定を feature・cfg・環境変数で作らない（DPOL-27〜32・CSRF-7）。選べる形（F-choice）が未決の間も変えない
+- 置き場を移す予定の行の要求値を緩めない（`../../rules/library-boundary.md` の守る規則 1〜2）。試行の制限は、記録までは今の行で実装・試験する
 - 各 crate の先頭に `#![forbid(unsafe_code)]`。外す必要があれば理由を添えて利用者の承認を待つ
 - spec が値を決めていない箇所（PoC の固定値・相手側の未決の値）は設定で受け、本番の値を推測で置かない
 
