@@ -31,7 +31,7 @@ git -c submodule.docs/spec.update=checkout submodule update --init docs/spec
 | `docs/spec/06-roadmap.md` | マイルストーン `MS-N`・着手判定・追記の履歴 |
 | `docs/spec/01-brainstorm.md` | 決定 `D-`・仮定 `A-`・未決 `Q-` |
 | `docs/spec/02-poc-plan.md`・`03-poc/` | PoC 計画と結果（PoC-1〜18、QP-1〜5。PoC-15〜18 は新しい構成の分） |
-| `docs/spec/migration/library-boundary-map.md` | 各ビヘイビアの本体／Plugin／Hub の分類と移管先（`D-2026-10-30-1`） |
+| `docs/spec/migration/library-boundary-map.md` | 各ビヘイビアの本体／Plugin／Hub の分類と移管先（`D-2026-10-30-1`）。「2026-12-03 の線引き」の節が行の置き場の正（`D-2026-12-03-20`。読み方は `./library-boundary.md`） |
 | `docs/spec/spec.md` | `04-behavior/` から `/generate-spec` で自動生成。手で直さない |
 
 - 仕様の変更はまず `04-behavior/` を直し、`05-tasks.md` と `spec.md` を後から追随させる（04-behavior/README.md 冒頭、05-tasks.md の方針）。
@@ -58,6 +58,10 @@ git -c submodule.docs/spec.update=checkout submodule update --init docs/spec
 - Hub に移った行は「X（→ Hub `Y`）」と読む。各ファイル末尾の「移管・置き換えた ID」の表が正（`A-2026-10-30-12`・`A-2026-10-30-13`）。移管・置き換えの ID は欠番として再利用されない。
   規約・コメントでこの ID を引くなら、付記するか引用から外す。Hub の行の値・本文は写さず、ID だけで引く。
 - 行の 2026-10-30 の追記で「本体の部分／実行は Hub `X`」と分けた行（行内分割）は本体に残る。「本体の要求。実行は Hub（`X`）」と書き分ける。
+- 行の末尾の「2026-12-03 追記（`D-2026-12-03-20`。置き場の予定）」と各ファイル冒頭の置き場の注記は、置き場の**予定**である。移管済みと読まず、
+  受け先の行が同じ強さで持つことを人が確かめて記録するまで、その行の要求が有効である（同 (4)(c)(i)。`./library-boundary.md` の規則 1）。
+  2026-12-03 の線引きでは、どの行も「移管・置き換えた ID」の表へ移していない（06-roadmap.md の追記（101））。予定の行は、今の行として ID で引き、
+  予定の置き場を付記する。受け先の「新規」は Hub の行がまだ無いことを示し、ID は無い。
 
 - ビヘイビア ID は `<PREFIX>-<N>`（例: `PKEY-1`）。削除した番号は欠番のまま再利用せず、新規はファイル内の最大 +1（04-behavior/README.md の ID 規約）。
 - 各項目は前提・操作・期待の形。優先度は Must／Should／Could。

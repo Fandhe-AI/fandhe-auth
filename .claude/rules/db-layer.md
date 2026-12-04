@@ -36,10 +36,16 @@ description: >
 ## 契約 trait
 
 - 契約は領域ごとの意味のある操作（例: 認可コードを一度だけ消費する）にする。汎用の CRUD trait は 0 個（AUDB-1）。
+- 契約の置き場の予定（B-store）: core の契約は誰もが使う store だけにし、任意の別 crate だけが使う store（Provider の認可コード・refresh・鍵など、
+  passkey 専用の store）の契約 trait と契約テストは、その crate が持つ向き。WebAuthn の state の一度だけの消費と期限（AUDB-9）は、state の共通の形の
+  契約テストとして core に残る。`-db-tests` は各 crate の契約テストを feature で集めて流す向き。任意の別 crate を足すまでは今の置き場で扱う
+  （`./library-boundary.md` の「2026-12-03 の線引き」）。
 - 各操作は原子的な 1 文の条件付き更新か、1 つのトランザクションで完結させる（AUDB-2）。
 - 認証の経路では「読んでから書く」明示トランザクションを使わず、条件付き更新で先に消費する（AUDB-35 → Hub `ASTORE-84`。契約の形は AUDB-2）。
 - SQL・ロック・SQLSTATE を契約 trait と誤り型に出さない（AUDB-3・DPOL-37。SQLSTATE・ロックを写す DB ごとの実装は Hub の `ASTORE-32`）。
 - レート制限の計数は 1 文の UPSERT の加算式で行う。計数を読んでから書かない（AUDB-27）。共有カウンターの保存の実装は Hub。
+  計数の契約と契約テストは Hub の前段へ出す向き（B-thrt。受け先は対応表の行のとおり既存の Hub の ID と新規）だが、受け先の記録までは本行が有効で、契約テストから外さない
+  （`D-2026-12-03-20` の (4)(c)(i)。`./security.md` の「試行の制限」）。
 - 監査は業務トランザクションの `ROLLBACK` の後に書き、失敗の監査が巻き戻らないようにする（AUDB-26）。
 - 貸出・冪等キー・取りこぼし 0 の契約（AUDB-22）は本体（行内分割）。配送の実行は Hub の AEVT、DB の貸出は Hub の `ASTORE-25`。
 

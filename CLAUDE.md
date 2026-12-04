@@ -6,17 +6,20 @@
 Hub が組み込むライブラリ（本体）で、型・判定・拡張契約・ストレージ契約・安全条件を持つ（`D-2026-10-30-1`・`LIB-1`）。
 passkey・認証セッション・失効・復旧・登録済み自社クライアント向けの OIDC・ローカルエージェント認可を担う。
 実行・運用（HTTP の受付・Gate の登録・Cookie の発行・DB の実装と migration・配送）は Hub の担当で、本体は作らない。
+2026-12-03 の線引き（`D-2026-12-03-20`）で、core は誰もが使う判定・型・契約・安全の要求値に絞る向きになった。OIDC Provider（署名と鍵・エージェントの認可を含む）・
+passkey・TOTP／コード／API Key は任意の別 crate、試行の制限は Hub の前段、トークン交換は範囲外へ出す向き。置き場は予定で、受け先の行が同じ強さで持つことを
+人が確かめて記録するまでは今の行の要求を守る（同 (4)(c)(i)。`.claude/rules/library-boundary.md`）
 
 - 仕様は private の `Fandhe-AI/fandhe-auth-spec` を `docs/spec/` に submodule で置いている（`update = none`。
   取得手順と読み方は `.claude/rules/spec-reference.md`）。**仕様の正は `docs/spec/04-behavior/`**
 - spec 中の「`fandhe-auth-backend` の repo／workspace」は本リポジトリを指す（`D-2026-10-29-1` の読み替え）
 - 現在地: Phase 1〜6（仕様・PoC）は完了。2026-10-30 の方針変更（`D-2026-10-30-1`）で Phase 4〜6 をやり直し、
-  2026-11-04 に着手判定（`D-2026-11-04-6`）。マイルストーンは MS-1〜MS-12（MS-12 はトークン交換の延期。`D-2026-11-06-4`）。
+  2026-11-04 に着手判定（`D-2026-11-04-6`）。マイルストーンは MS-1〜MS-12（MS-12 はトークン交換。`D-2026-11-06-4` で延期 → `D-2026-12-03-20` で本体の範囲外。行は有効なまま実装の対象外）。
   次は `06-roadmap.md` の MS-1「決定と土台」（TASK-3 雛形・TASK-5 契約テスト用 DB）。
   TASK-4 の成果物（選定の記録 `D-2026-11-20-7`〜`13`・試し実装の結果 `D-2026-11-20-14`。feature の選び・K11）は spec に記録済みで、#29 は 2026-11-20 に閉じた。MSRV 1.100・edition 2024 は `Cargo.toml` に反映済み
   ルートの `Cargo.toml`（workspace）と段階 1 の crate の雛形（TASK-3 等）は入っている。実装は利用者の指示で Issue ツリーから進める。`deny.toml` はまだ無い（TASK-668）
 - Issue: 2026-11-15 に spec の全 712 TASK を Issue ツリーとして起票し、2026-11-18〜19 に最新の spec（`1df12ad`）へ再同期済み。
-  ルートは #8、Phase N = MS-N（12 Phase。Phase 12 は延期したトークン交換の MS-12）。有効な TASK は 680 件で、
+  ルートは #8、Phase N = MS-N（12 Phase。Phase 12 は MS-12 のトークン交換。`D-2026-11-06-4` で延期 → `D-2026-12-03-20` で本体の範囲外。行は有効なまま実装の対象外）。有効な TASK は 680 件で、
   各 TASK の下に 2h ごとの sub-issue があり合計 4,382 件（移管・置き換えの TASK は not planned で閉じてある）。
   担当が人間の TASK には `owner:human`、共同の TASK には `owner:joint` のラベルが付いている
 - 利用者の指示で `implement-issue-tree` を回すときは、ルート #8 に `skipLabels: ["owner:human","owner:joint"]` を必ず付ける。
@@ -25,7 +28,8 @@ passkey・認証セッション・失効・復旧・登録済み自社クライ�
   `crates/<名前>`（`D-2026-10-27-8`・`D-2026-10-28-1`）。作る範囲は段階 1（`core`・`secret`・`db-tests`・`client`、
   OIDC 共通部品 `plugin-oidc`〔`D-2026-11-20-2`〕）、段階 2（`backend`・`webauthn-wasm`・`frontend` 等）は作る前に利用者へ確かめる。
   `db-pg`・`db-fandhe`・`db-migrate`・`server` は Hub の担当で作らない。段階は〔提案〕で、決定済みなのは名前
-  （`LIB-14`・`D-2026-10-29-2`）。詳細は `.claude/rules/coding-rust.md`・`.claude/rules/library-boundary.md`
+  （`LIB-14`・`D-2026-10-29-2`）。Provider・passkey・方式の任意の別 crate は、名前・段階と `LIB-15` の判定が未決（`D-2026-12-03-20` の (5)(d)）で、
+  人が判定を記録するまで足さない。既存の crate を線引きを理由に消す・移す・名前を変えるかは利用者が決める。詳細は `.claude/rules/coding-rust.md`・`.claude/rules/library-boundary.md`
 - `crates/backend` は TASK-9 の暫定の置き場（`D-2026-11-20-1`）。`interim` に最初の中身を足す前、または `fandhe-backend` への依存を足す前の
   早い方で、人が `LIB-15` の判定を記録する（`D-2026-11-20-3`）。記録するまでは、`crates/backend` のどこにも（`interim` の外も含めて）中身を足さない。最初のリリースから除く仕組みは未決（`Q-2026-11-20-1`）
 - 判定・値の決定・例外の承認・「確定」への変更は人が行う。Claude Code は手順・仕組み・試験を作って流すところまで（ACPT-7）
