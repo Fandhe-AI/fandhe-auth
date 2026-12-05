@@ -34,11 +34,25 @@ LIB は全行が検討中〔提案〕〔未検証〕。HOST・PLG・UISF はス�
 | `crate-provider` | 任意の別 crate（仮の呼び名）。自社発行の OIDC Provider・クライアント登録・クレームの組み立て・署名と鍵・ローカルエージェントの認可（F-oidc・F-agent・(3)(c)） |
 | `crate-client` | `fandhe-auth-client`。発行側と検証側が共有する型と検証部。`crate-provider` がこれに依存する（B-shared-types） |
 | `crate-passkey`・`crate-amth` | 任意の別 crate（仮の呼び名）。passkey の検証（F-pkey）と、TOTP・コード・API Key の検証（F-amth） |
-| `crate-web` | Web 向けの任意の部品（仮の呼び名。段階 2 の `fandhe-auth-backend`）。Cookie の要求値の仮の置き場で、`LIB-15` の判定まで保留（B-cookie・B-stage2） |
+| `crate-web` | Web 向けの任意の部品（仮の呼び名。段階 2 の `fandhe-auth-backend`）。Cookie の属性の要求値の仮の置き場で、`LIB-15` の判定まで保留（B-cookie・B-stage2）。`SESS-3` は含めず core |
 | `plugin` | 外部ログイン Plugin の方式ごとの行（F-plugin） |
 | `hub`・`split` | 組込み先（Hub）の行へ出す。`split` は行の中で分け、本体の部分は別の列の置き場に残る |
 | `out` | 本体の範囲外。行は消さない（トークン交換など。F-tkex） |
 | `repo` | 実装 repo の規約へ移す運用の行（B-repo） |
+
+### 2026-12-05 の後追い（`D-2026-12-05-1`。利用者が 9 件とも推奨の案を選んだ）
+
+置き場の予定の追加分で、守る規則 1〜3 のとおり今の行が有効なことは変わらない。置き場の正は対応表。
+
+- `PKEY-41`・`CLM-42`・`CLM-40`・`SESS-3` は `split`（行の中で分ける）。`SIGN-42` は `crate-provider`。`ACPT-34`・`ACPT-35` は core（ステータス・確定の範囲は変えない）。
+  - `PKEY-41`: 主体の型と資格情報の種別による拒否が core、passkey の関数の部分が `crate-passkey`。
+  - `CLM-42`: `SubjectMapStore`（仮称）の公開 API が `crate-provider`、内部の本人 ID がログ・イベントに出ない横断の走査が core。
+  - `CLM-40`: 交換の部分は `out`（MS-12。扱いは下の「任意の別 crate と既存の crate」の最後の項、`D-2026-12-03-20` の (4)(c)(viii)）、残りは `crate-provider`。
+  - `SESS-3`: 値を返さない設計と `HttpOnly` は core。Cookie の属性の要求値（`SESS-1`・`SESS-5`・`CSRF-49`・`CSRF-50`）は `crate-web` の向きのまま。
+    `HttpOnly` は core の `SESS-3` でも掛かり、どちらの行の要求値も満たす（Claude の読み）。
+- `THRT-29` は試行の制限ではない規則として core に残る（`./security.md` の「試行の制限」）。
+- 主な未決（同決定の (5)。決める人は利用者）: `CLM-42` の `SubjectMapStore` 以外の公開 API（戻り値・エラーの型）で内部の本人 ID を返さない要求の置き場。
+  決まるまで本行のまま効き、core の走査に含める（Claude の整理で、利用者は未確認）。`THRT-29` が前段の制限を前提にするか（Claude の読みは `./security.md`）。
 
 ### 守る規則（未決の間も変えない）
 

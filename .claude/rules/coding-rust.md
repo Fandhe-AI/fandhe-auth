@@ -33,7 +33,7 @@ TASK-3・TASK-5 の追随は「推奨で決めた置き方」と書かれてい�
 | 段階 1 | `fandhe-auth-db-tests`（`crates/db-tests`） | 契約テスト（`./db-layer.md`） | 作る前提 |
 | 段階 1 | `fandhe-auth-client`（`crates/client`） | RP（ログインを使う側）向け。同じ repo の別 crate とする案（`Q-2026-10-30-7` の推奨）。発行側と検証側が共有する型と検証部を持ち、Provider の crate が依存する向き（B-shared-types。`LIB-2` の文との関係は `D-2026-12-03-20` の (5)(l)） | 作る前提 |
 | 段階 1 | `fandhe-auth-plugin-oidc`（`crates/plugin-oidc`） | 外部ログイン Plugin の OIDC 共通部品。同梱の Plugin（本体に含めない。PLG-26） | 作る前提。名前は決定済み（`D-2026-11-20-2`。crates.io の空きは未照会。公開するかは別に決める） |
-| 段階 2 | `-backend`（`crates/backend`） | `fandhe-backend` の HTTP の型との接続の部品（任意。`TASK-9` の暫定の置き場。下記）。Cookie の要求値の仮の置き場（`crate-web`。B-cookie。`LIB-15` の判定まで保留） | 暫定で workspace に残す（`D-2026-11-20-1`）。`interim` に中身を足す前、または `fandhe-backend` への依存を足す前の早い方で `LIB-15` の判定を記録する（`D-2026-11-20-3`）。最初のリリースには含めない扱い |
+| 段階 2 | `-backend`（`crates/backend`） | `fandhe-backend` の HTTP の型との接続の部品（任意。`TASK-9` の暫定の置き場。下記）。Cookie の属性の要求値（`SESS-1`・`SESS-5`・`CSRF-49`・`CSRF-50`）の仮の置き場（`crate-web`。B-cookie。`LIB-15` の判定まで保留。`SESS-3`（値を返さない設計・`HttpOnly`）は core（`D-2026-12-05-1` の (3)(e)）） | 暫定で workspace に残す（`D-2026-11-20-1`）。`interim` に中身を足す前、または `fandhe-backend` への依存を足す前の早い方で `LIB-15` の判定を記録する（`D-2026-11-20-3`）。最初のリリースには含めない扱い |
 | 段階 2 | `-webauthn-wasm`・`-frontend` | ブラウザ側 WebAuthn モジュール・画面部品（任意） | `LIB-15` の基準を満たしたとき。作る前に利用者に確かめる |
 | 段階 2 | SAML・ID トークンを使わない SNS の OAuth の Plugin | 外部ログイン Plugin | `LIB-15` の基準を満たしたとき。作る前に利用者に確かめる。名前は未決 |
 | Hub の担当 | `-db-pg`・`-db-fandhe`・`-db-migrate`・`-server` | DB の実装・migration・認証サーバーの bin | 本体の workspace に含めない。作らない |
@@ -67,7 +67,7 @@ TASK-3・TASK-5 の追随は「推奨で決めた置き方」と書かれてい�
     - 残り 4 枠（`csrf_gate`・`set_cookie`・`local_redirect`・`no_store`）の要求値の部分。
     - 置き場は未決で、`LIB-1` の判定のときに利用者が決める。置き場が `interim` の中なら、上のとおり先に `LIB-15` の判定が要る。
       2026-12-03 の対応表の予定の置き場は、`CSRF-43`・`CSRF-45`・`CSRF-52` が `hub`、`CSRF-46` の本体の部分・`csrf_gate`（Gate の判定）・
-      `local_redirect`（`CSRF-33`〜`35`）・`no_store`（`CSRF-24`）が core、`set_cookie`（`SESS-1`・`CSRF-49`・`CSRF-50`）が `crate-web`（保留）。
+      `local_redirect`（`CSRF-33`〜`35`）・`no_store`（`CSRF-24`）が core、`set_cookie` の Cookie の属性の要求値（`SESS-1`・`CSRF-49`・`CSRF-50`）が `crate-web`（保留）。`SESS-3`（値を返さない設計・`HttpOnly`）は core（`D-2026-12-05-1` の (3)(e)）。
       予定であり、上の「利用者が決めるまで止める」扱いは変えない（`./library-boundary.md` の規則 1）。`set_cookie` の置き場は未決（`LIB-15` の判定まで保留）で、
       `crates/backend` への中身の追加は止める。部品を使うかどうかによらず、Cookie の要求値は今の行で効く（同規則 2。`./security.md` の「Cookie とセッション」）。
     - `CSRF-33`〜`35` など本体の契約を最初のリリースから外す決定ではない。
