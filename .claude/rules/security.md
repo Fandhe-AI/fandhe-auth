@@ -52,7 +52,9 @@ description: >
 
 本体の要求（`Set-Cookie` 値の組み立て・属性・値を返さない設計）。応答として出す実行は組込み先（SESS-1・SESS-3・CSRF-24・CSRF-50）。
 CSRF-49 の発行の実行の受け先は `fandhe-auth-client` を使う RP と読み、組込み先が受け先になるのは組込み先が RP を兼ねるときだけ（`D-2026-12-05-4`）。
-CSRF-49 の要求値と置き場は変わらない。受け先が同じ強さで持つことを人が確かめて記録するまで、今の CSRF-49 が有効（`./library-boundary.md` の規則 1）。
+CSRF-49 の要求値と置き場（`split`。本体の部分は `crate-web`）は変わらない。受け先が同じ強さで持つことを人が確かめて記録するまで、今の CSRF-49 が有効（`./library-boundary.md` の規則 1）。
+`D-2026-12-05-5` で CSRF-49 に未決が 2 つ足された（決める人は利用者。`LIB-15` の判定のときに決める。同 (5)(b)(c)）: 本体の部分を `crate-web` と `crate-client`
+（`OCL-49` の本体の部分の置き場）のどちらに置くか、受け先の RP で規則 1 の同じ強さを人が確かめるときに何を確かめるか（受け先の RP にこの spec の行は無い）。決まるまで今の CSRF-49 が有効。
 
 - 認証 Cookie は `__Host-` 接頭辞・`HttpOnly`・`Secure`・`SameSite=Lax`・`Path=/`・`Domain` なし（SESS-1）。
   他の Cookie も `__Host-`・`HttpOnly`・`Secure`・`Path=/`・`Domain` なしで、`SameSite` は項目ごとの原文に従う（CSRF-49・CSRF-50）。
@@ -61,7 +63,12 @@ CSRF-49 の要求値と置き場は変わらない。受け先が同じ強さで
   SESS-3 は `crate-web` へ出さず core に残す（`D-2026-12-05-1` の (3)(e)。`D-2026-12-03-20` の (3)(g) と同じ理屈で、部品を使わない組込み先でも掛かる）。
   `HttpOnly` は `SESS-1`（`crate-web` の向き）と `SESS-3`（core）の両方に入る。core の `SESS-3` でも掛かり、どちらの行の要求値も満たす（Claude の読みで、決定ではない）。
 - セッションに依る応答は `Cache-Control: no-store` と `Vary: Cookie`（CSRF-24）。refresh は不透明値（`D-2026-10-17-80`）。
-- Cookie の属性の要求値（SESS-1・SESS-5・CSRF-49・CSRF-50）は、core ではなく Web 向けの任意の部品（`crate-web`。段階 2）に置く向き（B-cookie）。
+- ログアウトでは、認証 Cookie を発行時と同じ属性に `Max-Age=0` を付けた `Set-Cookie` で消し、ログアウト前の値での要求の成功を 0 件にする（SESS-5。確定。確定の範囲は行の冒頭のとおりで、その外を確定と読まない）。
+  SESS-5 は `split` の予定になった（`D-2026-12-05-5` の (3)(e)。利用者の決定）: 本体の部分（ログアウト前の値での要求の成功 0 件）は core、
+  ほかの crate の部分（削除の `Set-Cookie` の要求値）は `crate-web`。core に置く理屈は SESS-3 と同じ（`D-2026-12-05-1` の (3)(e)）。
+  ブラウザの `__Host-` Cookie が消えることと、そのブラウザでの確認の置き場は未決（`D-2026-12-05-5` の (5)(e)。決める人は利用者）で、決まるまで行のまま効く。
+  行の要求値・ステータスは変わらず、分けても確定の範囲を広げない（ACPT-7）。
+- Cookie の属性の要求値（SESS-1・CSRF-49・CSRF-50 と、SESS-5 の削除の `Set-Cookie` の部分）は、core ではなく Web 向けの任意の部品（`crate-web`。段階 2）に置く向き（B-cookie）。
   置き場は未決（`LIB-15` の判定まで保留の仮の置き場。`D-2026-12-03-20` の (4)(c)(ii)・(5)(m)）で、`crates/backend` への中身の追加は止める（`./library-boundary.md`）。
   部品を使うかどうかによらず、Cookie の要求値は今の行で効く（`./library-boundary.md` の規則 2）。`LIB-15` の判定の後も、置き場がこの repo の外になるなら
   受け先の記録までは今の行で効く（同規則 1）。`no-store`（CSRF-24）は core に残る（同 (3)(g)）。
