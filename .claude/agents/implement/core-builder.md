@@ -64,7 +64,7 @@ CSP・`no_store` など（`CSRF-24`・`CSRF-28`〜`CSRF-32`・`CSRF-51`）の本
 予定の置き場（参考。決まった置き場として読まない。`../../rules/library-boundary.md` の「2026-12-03 の線引き」）は次のとおり:
 `CSRF-43`・`CSRF-52`・`CSRF-45` は試行の制限ごと組込み先の前段へ出す向き（記録までは今の行が有効で、前段の制限が無い構成を要求を満たす構成と読まない）、
 `CSRF-46` の本体の部分・`csrf_gate`（`CSRF-1`・`CSRF-14`）・`local_redirect`（`CSRF-33`）は core、
-`set_cookie` の Cookie の属性の要求値（`SESS-1`・`SESS-5`・`CSRF-49`・`CSRF-50`）は `crate-web`（`LIB-15` の判定まで保留）。`SESS-3`（値を返さない設計・`HttpOnly`）は core（`D-2026-12-05-1` の (3)(e)）。CSP の要求値の正本（`CSRF-28`・`CSRF-51` と `UISF-10`・`UISF-23`・`UISF-36` のどちらか）は未決（`D-2026-12-03-20` の (5)(i)）で、どの行の要求値も満たす。`no_store` など行が重なるものは、厳しい側としてすべての行を満たす（main の読みで、決定ではない）。
+`set_cookie` の Cookie の属性の要求値（`SESS-1`・`CSRF-49`・`CSRF-50` と、`SESS-5` の削除の `Set-Cookie` の部分）は `crate-web`（`LIB-15` の判定まで保留）。`SESS-3`（値を返さない設計・`HttpOnly`）は core（`D-2026-12-05-1` の (3)(e)）。`SESS-5` は `split` の予定で、本体の部分（ログアウト前の値での要求の成功 0 件）は core、削除の `Set-Cookie` の部分が `crate-web`（`D-2026-12-05-5` の (3)(e)。ブラウザでの `__Host-` の消去の確認の置き場は未決で行のまま効く。同 (5)(e)）。`CSRF-49` の本体の部分を `crate-web` と `crate-client` のどちらに置くかは未決（`D-2026-12-05-5` の (5)(b)。`LIB-15` の判定のときに利用者が決める）。CSP の要求値の正本（`CSRF-28`・`CSRF-51` と `UISF-10`・`UISF-23`・`UISF-36` のどちらか）は未決（`D-2026-12-03-20` の (5)(i)）で、どの行の要求値も満たす。`no_store` など行が重なるものは、厳しい側としてすべての行を満たす（main の読みで、決定ではない）。
 
 対象外: `crates/db-*`（db-builder）、`crates/backend`（backend-builder）、`crates/frontend`・`crates/webauthn-wasm`（frontend-builder）、
 workspace 設定・CI（infra-builder）、`.claude/`・`docs/spec/`。
