@@ -1,37 +1,37 @@
-//! Hub の stub の応答の遅れと拒否の注入（TASK-13 の 5/8）。試験専用で、本番のビルドには入らない。
+//! RP の stub の応答の遅れと拒否の注入（TASK-13 の 5/8）。試験専用で、本番のビルドには入らない。
 //!
-//! 役割: hub-stub の注入器（TASK-7 #66 の `HubFaultInjector`）を、1/8 の [`FaultTimeline`] と結ぶ。
+//! 役割: rp-stub の注入器（TASK-7 #66 の `RpFaultInjector`）を、1/8 の [`FaultTimeline`] と結ぶ。
 //! 開始（`Applied`）と解除（`Released`）を記録してから注入の設定を差し替える。遅れと拒否の判定・内側を呼ばない
-//! 約束（jti を既受信にしない・最終受信時刻を進めない・JWKS のキャッシュを変えない）は hub-stub 側の実装をそのまま使い、
-//! ここでは作り直さない。呼び出し元は結合試験（試験ビルド）だけ。呼び出し先は hub-stub の注入器と [`super::record`]。
+//! 約束（jti を既受信にしない・最終受信時刻を進めない・JWKS のキャッシュを変えない）は rp-stub 側の実装をそのまま使い、
+//! ここでは作り直さない。呼び出し元は結合試験（試験ビルド）だけ。呼び出し先は rp-stub の注入器と [`super::record`]。
 //!
 //! 設計上の約束:
-//! - 「TASK-7 の設定の仕組み」は hub-stub の `HubFaultConfig`・`FaultRule`・`CallWindow` と `set_faults` と読む。
-//!   `HubStubConfig` には欄を足さない。
+//! - 「TASK-7 の設定の仕組み」は rp-stub の `RpFaultConfig`・`FaultRule`・`CallWindow` と `set_faults` と読む。
+//!   `RpStubConfig` には欄を足さない。
 //! - 記録の期間の形（`Applied`〜`Released`）は、`CallWindow { first: 1, last: None }`（以降すべて）の規則で表す。
 //!   解除はその規則を除いた設定の差し替え。回数の範囲を指定する注入は出さない。
-//! - hub-stub は口ごとに最初に当たった 1 件の規則だけを使う。そのため口ごとに有効な遅れと拒否（各最大 1 件）を
+//! - rp-stub は口ごとに最初に当たった 1 件の規則だけを使う。そのため口ごとに有効な遅れと拒否（各最大 1 件）を
 //!   1 つの規則へ合成する。分けると片方が黙って落ち、記録では注入したのに効かない状態になる。
 //! - 注入器は `new(wait, &timeline)` で 1 つの実行に結ぶ。別の実行の記録は `RunMismatch`、同じ実行への 2 つ目は `AlreadyBound`。
 //!   未使用（`apply` も受け口の委譲も一度も通らない）の注入器を破棄すると結合を取り消し、結び直せる。使った注入器は印を残す。
 //!   `finish` は注入器を消費し、有効な規則を次の実行（基準線を含む）へ持ち越さず、記録と呼び出しの記録を組で返す。
 //! - 事象には呼び出しの記録の件数（`FaultEvent::log_pos`）を添え、期間と呼び出しを順序で照合できる。
 //! - 記録が先、状態の変更が後。記録が拒否されたら状態を変えない。基準線では記録が拒否し、注入もしない（fail-closed）。
-//! - `MalformedBody` は JWKS の口だけが受ける（hub-stub の `Refusal` で表せない）。他の口は `InvalidParam`。
+//! - `MalformedBody` は JWKS の口だけが受ける（rp-stub の `Refusal` で表せない）。他の口は `InvalidParam`。
 //! - 遅れは `Wait` へ渡すだけ。眠る実装は出さない（セッションのロックを握ったまま待たないため。未決）。
-//!   遅れは内側の呼び出しが戻った直後に溜め場から `Wait` へ流す（応答を返す前）。`HubStubHandle::with` の中で受け口を
-//!   直接呼ぶと、今までどおりセッションのロックを握ったまま `Wait` が走る。ロックの外で流すには `HubStubHandle::with_injector`
+//!   遅れは内側の呼び出しが戻った直後に溜め場から `Wait` へ流す（応答を返す前）。`RpStubHandle::with` の中で受け口を
+//!   直接呼ぶと、今までどおりセッションのロックを握ったまま `Wait` が走る。ロックの外で流すには `RpStubHandle::with_injector`
 //!   を使う（7/8）。
 //! - 受け口は [`RunBound`] に包んで実行に結ぶ（所有は `bind_receiver`、借用は `bind_receiver_mut`。後者はセッションの口を所有権を取らずに結ぶ）。別の実行の注入器の受け口には、この実行の注入が効かず、
 //!   内側へ委ねる前に `RunMismatch`（7/8）。
 //! - 受け口は `timeline` を受け、注入器の実行と一致しなければ内側を呼ばず `RunMismatch`（基準線の呼び出しを注入器のログへ入れない）。
-//! - hub-stub の呼び出しの記録（`InjectionLog.at` は試験の論理時刻）は [`FaultRecord`](super::FaultRecord) に入れず、
-//!   [`HubStubFaultInjector::call_log`] で読み取り専用に出す。対応は順序だけで取る。
+//! - rp-stub の呼び出しの記録（`InjectionLog.at` は試験の論理時刻）は [`FaultRecord`](super::FaultRecord) に入れず、
+//!   [`RpStubFaultInjector::call_log`] で読み取り専用に出す。対応は順序だけで取る。
 //! - 受け口は呼び出しごとに借りる。token は内側へ渡すだけで保持・記録しない（SECR-11・SECR-23〜27）。
 //! - 環境変数・設定ファイル・feature で切り替える経路を作らない（DPOL-30〜32）。遅れの値は試験用の仮の値（THRT-29・A-2026-10-28-1）。
-//! - 根拠: TASK-13・AVLB-18・AVLB-22・RVPG-28・OCL-36・Hub AUTHC-21。stub の合格を実物に数えない（A-2026-10-28-9・ACPT-7）。
+//! - 根拠: TASK-13・AVLB-18・AVLB-22・RVPG-28・OCL-36。stub の合格を実物に数えない（A-2026-10-28-9・ACPT-7）。
 //!
-//! 対象外: Hub が呼ぶ側の `AuthPort`・`ChangeFeedPort`・`AuthJwksPort`（hub-stub の設計で対象外）。
+//! 対象外: RP が呼ぶ側の `AuthPort`・`ChangeFeedPort`・`AuthJwksPort`（rp-stub の設計で対象外）。
 //! 名前・形は仮置きで、人が確認する。
 
 use std::fmt;
@@ -39,14 +39,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use fandhe_auth_hub_stub::fault::{
-    CallWindow, FaultRule, HubFaultConfig, HubFaultInjector, InjectedRefusal, InjectionLog,
-    JwksRefusal, Refusal, Wait,
+use fandhe_auth_rp_stub::fault::{
+    CallWindow, FaultRule, InjectedRefusal, InjectionLog, JwksRefusal, Refusal, RpFaultConfig,
+    RpFaultInjector, Wait,
 };
-use fandhe_auth_hub_stub::heartbeat::{Heartbeat, HeartbeatReceiver};
-use fandhe_auth_hub_stub::jwks::{HubJwksEndpoint, InvalidKey, JwksResponse};
-use fandhe_auth_hub_stub::logout::{LogoutReceipt, LogoutRejection, LogoutTokenReceiver};
-use fandhe_auth_hub_stub::presentation::{
+use fandhe_auth_rp_stub::heartbeat::{Heartbeat, HeartbeatReceiver};
+use fandhe_auth_rp_stub::jwks::{InvalidKey, JwksResponse, RpJwksEndpoint};
+use fandhe_auth_rp_stub::logout::{LogoutReceipt, LogoutRejection, LogoutTokenReceiver};
+use fandhe_auth_rp_stub::presentation::{
     IdentityTokenReceiver, PresentationRejection, ReceivedIdentity,
 };
 
@@ -54,13 +54,13 @@ use crate::record::UtcTimestamp;
 
 use super::{
     ClockSkewInjector, FaultKind, FaultPhase, FaultRecord, FaultRecordError, FaultTarget,
-    FaultTimeline, HubStubPort, HubStubRefusalKind,
+    FaultTimeline, RpStubPort, RpStubRefusalKind,
 };
 
 /// 誤りの種類。値・token を載せない（SECR-11・SECR-23）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HubStubFaultError {
-    /// 種類が Hub の stub のものでない・パラメータの検査に落ちた。状態も記録も変えていない。
+pub enum RpStubFaultError {
+    /// 種類が RP の stub のものでない・パラメータの検査に落ちた。状態も記録も変えていない。
     InvalidParam,
     /// 同じ口で同じ系統（遅れ・拒否）の注入がすでに有効。
     AlreadyActive,
@@ -74,48 +74,48 @@ pub enum HubStubFaultError {
     AlreadyBound,
 }
 
-impl fmt::Display for HubStubFaultError {
+impl fmt::Display for RpStubFaultError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidParam => f.write_str("hub stub fault error: invalid parameter"),
-            Self::AlreadyActive => f.write_str("hub stub fault error: already active"),
-            Self::NotActive => f.write_str("hub stub fault error: not active"),
-            Self::Record(e) => write!(f, "hub stub fault error: {e}"),
-            Self::RunMismatch => f.write_str("hub stub fault error: run mismatch"),
-            Self::AlreadyBound => f.write_str("hub stub fault error: already bound"),
+            Self::InvalidParam => f.write_str("rp stub fault error: invalid parameter"),
+            Self::AlreadyActive => f.write_str("rp stub fault error: already active"),
+            Self::NotActive => f.write_str("rp stub fault error: not active"),
+            Self::Record(e) => write!(f, "rp stub fault error: {e}"),
+            Self::RunMismatch => f.write_str("rp stub fault error: run mismatch"),
+            Self::AlreadyBound => f.write_str("rp stub fault error: already bound"),
         }
     }
 }
 
-impl std::error::Error for HubStubFaultError {}
+impl std::error::Error for RpStubFaultError {}
 
 /// `finish` の失敗。注入器とタイムラインを返すので、正しい組で再試行できる（記録を失わない）。
-pub struct HubStubFinishFailure<W: Wait> {
+pub struct RpStubFinishFailure<W: Wait> {
     /// 失敗の理由。
-    pub error: HubStubFaultError,
+    pub error: RpStubFaultError,
     /// 渡された注入器。
-    pub injector: HubStubFaultInjector<W>,
+    pub injector: RpStubFaultInjector<W>,
     /// 渡されたタイムライン。
     pub timeline: FaultTimeline,
 }
 
-impl<W: Wait> fmt::Debug for HubStubFinishFailure<W> {
+impl<W: Wait> fmt::Debug for RpStubFinishFailure<W> {
     /// 理由だけを出す（SECR-23〜27）。
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("HubStubFinishFailure")
+        f.debug_struct("RpStubFinishFailure")
             .field("error", &self.error)
             .finish_non_exhaustive()
     }
 }
 
-impl<W: Wait> fmt::Display for HubStubFinishFailure<W> {
+impl<W: Wait> fmt::Display for RpStubFinishFailure<W> {
     /// 理由の文言だけを出す。注入器・タイムラインの中身は出さない（SECR-23〜27）。
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(&self.error, f)
     }
 }
 
-impl<W: Wait> std::error::Error for HubStubFinishFailure<W> {
+impl<W: Wait> std::error::Error for RpStubFinishFailure<W> {
     /// `FaultFinishFailure` と並びをそろえる（TASK-13 の 8/8）。理由は `source` で辿れる。
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         Some(&self.error)
@@ -124,14 +124,14 @@ impl<W: Wait> std::error::Error for HubStubFinishFailure<W> {
 
 /// 受け口の呼び出しの誤り。内側へ委ねる前に実行の一致を確かめるので、別の実行の呼び出しは内側のログに入らない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HubStubCallError {
+pub enum RpStubCallError {
     /// 注入器を作ったときの実行と別の実行のタイムラインを渡された。内側は呼んでいない。
     RunMismatch,
-    /// 注入された拒否（hub-stub の内側が返した）。
+    /// 注入された拒否（rp-stub の内側が返した）。
     Injected(InjectedRefusal),
 }
 
-impl PartialEq<InjectedRefusal> for HubStubCallError {
+impl PartialEq<InjectedRefusal> for RpStubCallError {
     fn eq(&self, other: &InjectedRefusal) -> bool {
         matches!(self, Self::Injected(r) if r == other)
     }
@@ -144,23 +144,23 @@ struct PortFaults {
     refusal: Option<FaultKind>,
 }
 
-fn slot(port: HubStubPort) -> usize {
+fn slot(port: RpStubPort) -> usize {
     match port {
-        HubStubPort::Presentation => 0,
-        HubStubPort::Logout => 1,
-        HubStubPort::Heartbeat => 2,
-        HubStubPort::Jwks => 3,
+        RpStubPort::Presentation => 0,
+        RpStubPort::Logout => 1,
+        RpStubPort::Heartbeat => 2,
+        RpStubPort::Jwks => 3,
     }
 }
 
 /// 有効な注入から 1 つの規則を作る。何も無い口は `None`。
-fn rule<R>(pf: &PortFaults, conv: impl Fn(HubStubRefusalKind) -> R) -> Option<FaultRule<R>> {
+fn rule<R>(pf: &PortFaults, conv: impl Fn(RpStubRefusalKind) -> R) -> Option<FaultRule<R>> {
     let delay = match pf.delay {
-        Some(FaultKind::HubStubDelay { delay_ms, .. }) => Some(Duration::from_millis(delay_ms)),
+        Some(FaultKind::RpStubDelay { delay_ms, .. }) => Some(Duration::from_millis(delay_ms)),
         _ => None,
     };
     let refusal = match pf.refusal {
-        Some(FaultKind::HubStubRefusal { refusal, .. }) => Some(conv(refusal)),
+        Some(FaultKind::RpStubRefusal { refusal, .. }) => Some(conv(refusal)),
         _ => None,
     };
     if delay.is_none() && refusal.is_none() {
@@ -177,23 +177,23 @@ fn rule<R>(pf: &PortFaults, conv: impl Fn(HubStubRefusalKind) -> R) -> Option<Fa
 }
 
 /// 提示・失効の通知・生存確認の口の変換。`MalformedBody` は入口で弾くので来ないが、来ても成功にせず接続の失敗へ倒す。
-fn plain(r: HubStubRefusalKind) -> Refusal {
+fn plain(r: RpStubRefusalKind) -> Refusal {
     match r {
-        HubStubRefusalKind::Status(s) => Refusal::Status(s),
-        HubStubRefusalKind::Unreachable | HubStubRefusalKind::MalformedBody => Refusal::Unreachable,
+        RpStubRefusalKind::Status(s) => Refusal::Status(s),
+        RpStubRefusalKind::Unreachable | RpStubRefusalKind::MalformedBody => Refusal::Unreachable,
     }
 }
 
-fn jwks(r: HubStubRefusalKind) -> JwksRefusal {
+fn jwks(r: RpStubRefusalKind) -> JwksRefusal {
     match r {
-        HubStubRefusalKind::Unreachable => JwksRefusal::Unreachable,
-        HubStubRefusalKind::Status(s) => JwksRefusal::Status(s),
-        HubStubRefusalKind::MalformedBody => JwksRefusal::MalformedBody,
+        RpStubRefusalKind::Unreachable => JwksRefusal::Unreachable,
+        RpStubRefusalKind::Status(s) => JwksRefusal::Status(s),
+        RpStubRefusalKind::MalformedBody => JwksRefusal::MalformedBody,
     }
 }
 
-fn build_config(active: &[PortFaults; 4]) -> HubFaultConfig {
-    HubFaultConfig {
+fn build_config(active: &[PortFaults; 4]) -> RpFaultConfig {
+    RpFaultConfig {
         presentation: rule(&active[0], plain).into_iter().collect(),
         logout: rule(&active[1], plain).into_iter().collect(),
         heartbeat: rule(&active[2], plain).into_iter().collect(),
@@ -216,7 +216,7 @@ impl Wait for DelayBuf {
 }
 
 /// 実行に結んだ受け口（TASK-13 の 7/8）。別の実行の注入が効かないよう、受け口は
-/// [`HubStubFaultInjector::bind_receiver`] でだけ作り、結んだ実行の注入器にだけ渡せる（違えば内側へ委ねる前に `RunMismatch`）。
+/// [`RpStubFaultInjector::bind_receiver`] でだけ作り、結んだ実行の注入器にだけ渡せる（違えば内側へ委ねる前に `RunMismatch`）。
 /// 一度結んだ受け口を取り出して別の実行へ結び直す口（`into_inner`・`&mut` を返す口）は出さない。
 ///
 /// 借用の形（`bind_receiver_mut`）は、同じ受け口（セッションの口）を実行をまたいで結べ、状態（公開した鍵・キャッシュ）を
@@ -236,7 +236,7 @@ impl<T> RunBound<T> {
     // 別の実行の注入器へ結び直せる。準備が要るなら、必要な操作だけを個別のメソッドで足す。
 }
 
-impl RunBound<HubJwksEndpoint> {
+impl RunBound<RpJwksEndpoint> {
     /// 鍵の公開（準備用。受け口を取り出さず、必要な操作だけを個別に出す）。
     ///
     /// # Errors
@@ -355,15 +355,15 @@ impl<T> fmt::Debug for RunBound<T> {
     }
 }
 
-/// 注入の入口。内側は hub-stub の注入器。
-pub struct HubStubFaultInjector<W: Wait> {
+/// 注入の入口。内側は rp-stub の注入器。
+pub struct RpStubFaultInjector<W: Wait> {
     run_id: u64,
-    inner: HubFaultInjector<DelayBuf>,
+    inner: RpFaultInjector<DelayBuf>,
     /// 内側が渡した遅れの溜め場。
     delays: DelayBuf,
     /// 利用者の遅れの渡し先。
     wait: W,
-    /// `true` の間は溜めた遅れを流さず、`flush_delays` まで残す（`HubStubHandle::with_injector` が使う）。
+    /// `true` の間は溜めた遅れを流さず、`flush_delays` まで残す（`RpStubHandle::with_injector` が使う）。
     deferred: bool,
     active: [PortFaults; 4],
     /// 実行側の結合の印。未使用（`apply` も受け口の委譲も通っていない）まま破棄されたら下ろす。
@@ -372,7 +372,7 @@ pub struct HubStubFaultInjector<W: Wait> {
     used: bool,
 }
 
-impl<W: Wait> Drop for HubStubFaultInjector<W> {
+impl<W: Wait> Drop for RpStubFaultInjector<W> {
     /// 未使用の注入器の破棄は結合を取り消す（結び直せる）。使った注入器は印を残す
     /// （事象が記録に積まれており、注入器を介さない確定や再結合で状態が食い違わないように）。
     fn drop(&mut self) {
@@ -382,17 +382,17 @@ impl<W: Wait> Drop for HubStubFaultInjector<W> {
     }
 }
 
-impl<W: Wait> fmt::Debug for HubStubFaultInjector<W> {
+impl<W: Wait> fmt::Debug for RpStubFaultInjector<W> {
     /// 件数だけを出す（SECR-23〜27）。
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("HubStubFaultInjector")
+        f.debug_struct("RpStubFaultInjector")
             .field("active", &self.active_count())
             .field("calls", &self.inner.log().records().len())
             .finish()
     }
 }
 
-impl<W: Wait> HubStubFaultInjector<W> {
+impl<W: Wait> RpStubFaultInjector<W> {
     /// 注入なし（基準線の形）で始め、`timeline` の実行に結ぶ。`wait` は遅れの渡し先。
     /// 注入器は 1 つの実行だけに使う。別の実行（基準線を含む）には新しい注入器を作る。
     /// 有効な規則と呼び出しの記録を、別の実行へ持ち越せない構造にするため（fail-closed）。
@@ -400,19 +400,16 @@ impl<W: Wait> HubStubFaultInjector<W> {
     /// 複数あると順序の照合が崩れる。2 つ目は `AlreadyBound`。
     /// 一度も `apply` も受け口の委譲も通らないまま注入器を破棄した場合は結合を取り消し、結び直すか直接の確定ができる。
     ///
-    /// `wait` は遅れの渡し先。`HubStubHandle::with` の中で受け口を直接呼ぶとセッションのロックを握ったまま走るので、
-    /// 同じハンドルを参照する（再入する）ものを渡さない。`HubStubHandle::with_injector` ならロックの外で走る。
-    pub fn new(wait: W, timeline: &FaultTimeline) -> Result<Self, HubStubFaultError> {
-        let Some(bound) = timeline
-            .bind_injector()
-            .map_err(HubStubFaultError::Record)?
-        else {
-            return Err(HubStubFaultError::AlreadyBound);
+    /// `wait` は遅れの渡し先。`RpStubHandle::with` の中で受け口を直接呼ぶとセッションのロックを握ったまま走るので、
+    /// 同じハンドルを参照する（再入する）ものを渡さない。`RpStubHandle::with_injector` ならロックの外で走る。
+    pub fn new(wait: W, timeline: &FaultTimeline) -> Result<Self, RpStubFaultError> {
+        let Some(bound) = timeline.bind_injector().map_err(RpStubFaultError::Record)? else {
+            return Err(RpStubFaultError::AlreadyBound);
         };
         let delays = DelayBuf::default();
         Ok(Self {
             run_id: timeline.run_id(),
-            inner: HubFaultInjector::new(HubFaultConfig::baseline(), delays.clone()),
+            inner: RpFaultInjector::new(RpFaultConfig::baseline(), delays.clone()),
             delays,
             wait,
             deferred: false,
@@ -423,14 +420,14 @@ impl<W: Wait> HubStubFaultInjector<W> {
     }
 
     /// 検査して口の番号と系統（遅れなら `true`）を返す。
-    fn classify(kind: FaultKind) -> Result<(usize, bool), HubStubFaultError> {
-        if kind.target() != FaultTarget::HubStub || kind.validate().is_err() {
-            return Err(HubStubFaultError::InvalidParam);
+    fn classify(kind: FaultKind) -> Result<(usize, bool), RpStubFaultError> {
+        if kind.target() != FaultTarget::RpStub || kind.validate().is_err() {
+            return Err(RpStubFaultError::InvalidParam);
         }
         match kind {
-            FaultKind::HubStubDelay { port, .. } => Ok((slot(port), true)),
-            FaultKind::HubStubRefusal { port, .. } => Ok((slot(port), false)),
-            _ => Err(HubStubFaultError::InvalidParam),
+            FaultKind::RpStubDelay { port, .. } => Ok((slot(port), true)),
+            FaultKind::RpStubRefusal { port, .. } => Ok((slot(port), false)),
+            _ => Err(RpStubFaultError::InvalidParam),
         }
     }
 
@@ -447,11 +444,11 @@ impl<W: Wait> HubStubFaultInjector<W> {
         &mut self,
         timeline: &mut FaultTimeline,
         kind: FaultKind,
-    ) -> Result<(), HubStubFaultError> {
+    ) -> Result<(), RpStubFaultError> {
         self.check_run(timeline)?;
         let (i, is_delay) = Self::classify(kind)?;
         if self.cell(i, is_delay).is_some() {
-            return Err(HubStubFaultError::AlreadyActive);
+            return Err(RpStubFaultError::AlreadyActive);
         }
         timeline
             .record_now_with_log_pos(
@@ -459,7 +456,7 @@ impl<W: Wait> HubStubFaultInjector<W> {
                 FaultPhase::Applied,
                 Some(self.inner.log().records().len()),
             )
-            .map_err(HubStubFaultError::Record)?;
+            .map_err(RpStubFaultError::Record)?;
         self.used = true;
         *self.cell(i, is_delay) = Some(kind);
         self.inner.set_faults(build_config(&self.active));
@@ -471,11 +468,11 @@ impl<W: Wait> HubStubFaultInjector<W> {
         &mut self,
         timeline: &mut FaultTimeline,
         kind: FaultKind,
-    ) -> Result<(), HubStubFaultError> {
+    ) -> Result<(), RpStubFaultError> {
         self.check_run(timeline)?;
         let (i, is_delay) = Self::classify(kind)?;
         if *self.cell(i, is_delay) != Some(kind) {
-            return Err(HubStubFaultError::NotActive);
+            return Err(RpStubFaultError::NotActive);
         }
         timeline
             .record_now_with_log_pos(
@@ -483,22 +480,22 @@ impl<W: Wait> HubStubFaultInjector<W> {
                 FaultPhase::Released,
                 Some(self.inner.log().records().len()),
             )
-            .map_err(HubStubFaultError::Record)?;
+            .map_err(RpStubFaultError::Record)?;
         *self.cell(i, is_delay) = None;
         self.inner.set_faults(build_config(&self.active));
         Ok(())
     }
 
-    fn guard(&self, timeline: &FaultTimeline) -> Result<(), HubStubCallError> {
+    fn guard(&self, timeline: &FaultTimeline) -> Result<(), RpStubCallError> {
         self.check_run(timeline)
-            .map_err(|_| HubStubCallError::RunMismatch)
+            .map_err(|_| RpStubCallError::RunMismatch)
     }
 
-    fn check_run(&self, timeline: &FaultTimeline) -> Result<(), HubStubFaultError> {
+    fn check_run(&self, timeline: &FaultTimeline) -> Result<(), RpStubFaultError> {
         if timeline.run_id() == self.run_id {
             Ok(())
         } else {
-            Err(HubStubFaultError::RunMismatch)
+            Err(RpStubFaultError::RunMismatch)
         }
     }
 
@@ -507,25 +504,25 @@ impl<W: Wait> HubStubFaultInjector<W> {
     /// 記録と呼び出しの記録を組で返す。事象の `log_pos` と呼び出しの順序で、終了後にも照合できる。
     ///
     /// # Errors
-    /// 失敗のときは注入器とタイムラインを [`HubStubFinishFailure`] に入れて返す（所有権を失わず、正しい組で再試行できる）。
+    /// 失敗のときは注入器とタイムラインを [`RpStubFinishFailure`] に入れて返す（所有権を失わず、正しい組で再試行できる）。
     pub fn finish(
         self,
         timeline: FaultTimeline,
         recorded_at: UtcTimestamp,
-    ) -> Result<(FaultRecord, InjectionLog), Box<HubStubFinishFailure<W>>> {
+    ) -> Result<(FaultRecord, InjectionLog), Box<RpStubFinishFailure<W>>> {
         let checked = self.check_run(&timeline).and_then(|()| {
             if timeline.is_clock_bound() {
                 // 時計の注入器を結んだ実行は共有のずれを戻せないので、`finish_with_clock` から確定する。
-                return Err(HubStubFaultError::Record(
+                return Err(RpStubFaultError::Record(
                     FaultRecordError::ClockInjectorBound,
                 ));
             }
             timeline
                 .check_finishable()
-                .map_err(HubStubFaultError::Record)
+                .map_err(RpStubFaultError::Record)
         });
         if let Err(error) = checked {
-            return Err(Box::new(HubStubFinishFailure {
+            return Err(Box::new(RpStubFinishFailure {
                 error,
                 injector: self,
                 timeline,
@@ -546,21 +543,21 @@ impl<W: Wait> HubStubFaultInjector<W> {
         clock: &mut ClockSkewInjector,
         timeline: FaultTimeline,
         recorded_at: UtcTimestamp,
-    ) -> Result<(FaultRecord, InjectionLog), Box<HubStubFinishFailure<W>>> {
+    ) -> Result<(FaultRecord, InjectionLog), Box<RpStubFinishFailure<W>>> {
         let checked = self
             .check_run(&timeline)
             .and_then(|()| {
                 clock
                     .check_finish(&timeline)
-                    .map_err(HubStubFaultError::Record)
+                    .map_err(RpStubFaultError::Record)
             })
             .and_then(|()| {
                 timeline
                     .check_finishable()
-                    .map_err(HubStubFaultError::Record)
+                    .map_err(RpStubFaultError::Record)
             });
         if let Err(error) = checked {
-            return Err(Box::new(HubStubFinishFailure {
+            return Err(Box::new(RpStubFinishFailure {
                 error,
                 injector: self,
                 timeline,
@@ -579,7 +576,7 @@ impl<W: Wait> HubStubFaultInjector<W> {
             .sum()
     }
 
-    /// hub-stub の呼び出しの記録（読むだけ。`at` は呼び出し元が渡した試験の論理時刻）。
+    /// rp-stub の呼び出しの記録（読むだけ。`at` は呼び出し元が渡した試験の論理時刻）。
     pub fn call_log(&self) -> &InjectionLog {
         self.inner.log()
     }
@@ -604,11 +601,11 @@ impl<W: Wait> HubStubFaultInjector<W> {
     }
 
     /// 受け口がこの実行のものかを、内側へ委ねる前に確かめる。
-    fn guard_receiver<R>(&self, bound: &impl BoundReceiver<R>) -> Result<(), HubStubCallError> {
+    fn guard_receiver<R>(&self, bound: &impl BoundReceiver<R>) -> Result<(), RpStubCallError> {
         if sealed::Sealed::run_id(bound, &sealed::Token::new()) == self.run_id {
             Ok(())
         } else {
-            Err(HubStubCallError::RunMismatch)
+            Err(RpStubCallError::RunMismatch)
         }
     }
 
@@ -629,19 +626,19 @@ impl<W: Wait> HubStubFaultInjector<W> {
         }
     }
 
-    /// 流すのを後にするかを切り替える（`HubStubHandle::with_injector` 用）。
+    /// 流すのを後にするかを切り替える（`RpStubHandle::with_injector` 用）。
     pub(crate) fn set_deferred(&mut self, deferred: bool) {
         self.deferred = deferred;
     }
 
-    /// 本人トークンの提示（hub-stub の同名へ委ねる）。
+    /// 本人トークンの提示（rp-stub の同名へ委ねる）。
     pub fn present(
         &mut self,
         timeline: &FaultTimeline,
         inner: &mut impl BoundReceiver<IdentityTokenReceiver>,
         token: &str,
         now: u64,
-    ) -> Result<Result<ReceivedIdentity, PresentationRejection>, HubStubCallError> {
+    ) -> Result<Result<ReceivedIdentity, PresentationRejection>, RpStubCallError> {
         self.guard(timeline)?;
         self.guard_receiver(inner)?;
         // 内側を呼ぶと呼び出しの記録が積まれる。以後は結合を取り消さない（再結合で記録と log_pos がずれるため）。
@@ -653,7 +650,7 @@ impl<W: Wait> HubStubFaultInjector<W> {
                 token,
                 now,
             )
-            .map_err(HubStubCallError::Injected);
+            .map_err(RpStubCallError::Injected);
         self.after_call();
         r
     }
@@ -665,7 +662,7 @@ impl<W: Wait> HubStubFaultInjector<W> {
         inner: &mut impl BoundReceiver<LogoutTokenReceiver>,
         token: &str,
         now: u64,
-    ) -> Result<Result<LogoutReceipt, LogoutRejection>, HubStubCallError> {
+    ) -> Result<Result<LogoutReceipt, LogoutRejection>, RpStubCallError> {
         self.guard(timeline)?;
         self.guard_receiver(inner)?;
         // 内側を呼ぶと呼び出しの記録が積まれる。以後は結合を取り消さない（再結合で記録と log_pos がずれるため）。
@@ -677,7 +674,7 @@ impl<W: Wait> HubStubFaultInjector<W> {
                 token,
                 now,
             )
-            .map_err(HubStubCallError::Injected);
+            .map_err(RpStubCallError::Injected);
         self.after_call();
         r
     }
@@ -689,7 +686,7 @@ impl<W: Wait> HubStubFaultInjector<W> {
         inner: &mut impl BoundReceiver<HeartbeatReceiver>,
         heartbeat: &Heartbeat,
         now: u64,
-    ) -> Result<(), HubStubCallError> {
+    ) -> Result<(), RpStubCallError> {
         self.guard(timeline)?;
         self.guard_receiver(inner)?;
         // 内側を呼ぶと呼び出しの記録が積まれる。以後は結合を取り消さない（再結合で記録と log_pos がずれるため）。
@@ -701,18 +698,18 @@ impl<W: Wait> HubStubFaultInjector<W> {
                 heartbeat,
                 now,
             )
-            .map_err(HubStubCallError::Injected);
+            .map_err(RpStubCallError::Injected);
         self.after_call();
         r
     }
 
-    /// Hub の JWKS の配信（同上）。
+    /// RP の JWKS の配信（同上）。
     pub fn serve_jwks(
         &mut self,
         timeline: &FaultTimeline,
-        inner: &mut impl BoundReceiver<HubJwksEndpoint>,
+        inner: &mut impl BoundReceiver<RpJwksEndpoint>,
         now: u64,
-    ) -> Result<JwksResponse, HubStubCallError> {
+    ) -> Result<JwksResponse, RpStubCallError> {
         self.guard(timeline)?;
         self.guard_receiver(inner)?;
         // 内側を呼ぶと呼び出しの記録が積まれる。以後は結合を取り消さない（再結合で記録と log_pos がずれるため）。
@@ -723,7 +720,7 @@ impl<W: Wait> HubStubFaultInjector<W> {
                 sealed::Sealed::receiver_mut(inner, &sealed::Token::new()),
                 now,
             )
-            .map_err(HubStubCallError::Injected);
+            .map_err(RpStubCallError::Injected);
         self.after_call();
         r
     }
@@ -757,7 +754,7 @@ mod tests {
         let seen: Arc<Mutex<Vec<Duration>>> = Arc::default();
         let s2 = Arc::clone(&seen);
         let mut inj =
-            HubStubFaultInjector::new(move |d: Duration| s2.lock().unwrap().push(d), &tl).unwrap();
+            RpStubFaultInjector::new(move |d: Duration| s2.lock().unwrap().push(d), &tl).unwrap();
         let mut buf = inj.delays.clone();
         buf.wait(Duration::from_millis(3));
         let shared = Arc::clone(&inj.delays.0);

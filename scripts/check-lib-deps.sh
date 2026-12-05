@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # 本体の段階 1 の crate の通常の依存に、禁止の crate が 0 件であることを `cargo tree` で検査する（TASK-714 (1/8)・LIB-2・DPOL-1）。
-# 本体（core・secret・db-tests・client）は、外部ログイン Plugin・Hub の crate・接続先ごとの SDK・HTTP のサーバー側の枠組み・
+# 本体（core・secret・db-tests・client）は、外部ログイン Plugin・組込み先の crate・接続先ごとの SDK・HTTP のサーバー側の枠組み・
 # DB ドライバー・非同期ランタイムに依存しない（LIB-2。DPOL-1 を維持する。A-2026-10-30-2）。この検査はその機械的な入れ物で、
-# 禁止の一覧（FORBIDDEN）の中身の充足は #5159（plugin・hub。本 issue で見直し。〔提案〕・人の確認待ち）・#5160（sdk。本 issue で見直し。〔提案〕・人の確認待ち）・#5161（http・db・runtime。本 issue で見直し。〔提案〕・人の確認待ち）、CI への搭載（scripts/lint.sh への結線）は #5164、手順の文書は #5165 が担う。
+# 禁止の一覧（FORBIDDEN）の中身の充足は #5159（plugin・host。本 issue で見直し。〔提案〕・人の確認待ち）・#5160（sdk。本 issue で見直し。〔提案〕・人の確認待ち）・#5161（http・db・runtime。本 issue で見直し。〔提案〕・人の確認待ち）、CI への搭載（scripts/lint.sh への結線）は #5164、手順の文書は #5165 が担う。
 # 検査を外す引数・環境変数は作らない（DPOL-30〜32）。呼び出し元: `make lib-deps`（名前は暫定で、人が確定する）。
 #
 # 走査（合否）: BODY_PKGS の crate ごとに `cargo tree --locked -p <crate> -e features,normal,build --target all --prefix none` を流し、
@@ -17,7 +17,7 @@
 # 実行のたびに自己試験（陰性対照 L1〜L11）を先に流し、検出器が常に 0 を返す状態を防ぐ。実の走査は現状どの crate も外部の依存が
 # 0 件で空のまま通るため、禁止の混入で失敗することの証拠はこの陰性対照が持つ。
 # 出力は crate 名・件数・分類名だけ。cargo tree の生の出力・標準エラーには絶対パスが入り得るため出さない。
-# 限界: dev の依存・別 workspace の fuzz・Hub の最終バイナリは対象外。plugin-oidc・backend・試験専用の crate には広げない。
+# 限界: dev の依存・別 workspace の fuzz・組込み先の最終バイナリは対象外。plugin-oidc・backend・試験専用の crate には広げない。
 #
 # 終了コード: 0 合格 / 1 違反または自己試験の異常 / 2 検査不能（fail-closed）。
 set -euo pipefail
@@ -34,11 +34,11 @@ BODY_PKGS=(
   fandhe-auth-client
 )
 
-# 禁止の表（〔提案〕・暫定）。区分: plugin・hub・sdk・http・db・runtime。区分ごとの見直しは #5159（plugin・hub）・#5160（sdk）・#5161（http・db・runtime）。
-# plugin・hub の行の集合は #5159 で見直した〔提案〕で、決めるのは人（ACPT-7）。足した行は PoC-15 の deps_check.py の一覧・
+# 禁止の表（〔提案〕・暫定）。区分: plugin・host・sdk・http・db・runtime。区分ごとの見直しは #5159（plugin・host）・#5160（sdk）・#5161（http・db・runtime）。
+# plugin・host の行の集合は #5159 で見直した〔提案〕で、決めるのは人（ACPT-7）。足した行は PoC-15 の deps_check.py の一覧・
 # spec の名指し・DPOL-7 に出典を持つ。LIB-2 の「SAML の実装」は plugin の区分の samael の行で持つ（ほかの実装の名前は未確認のため足さない）。
-# fandhe-backend・fandhe-backend- の区分は #5161 で hub から http へ移した（fandhe-backend は HTTP のサーバー側の枠組みで、DPOL-1 は HTTP サーバーと別に名指しする）。
-# 当たる範囲は変わらず、出力の区分名だけが変わる。fandhe-auth-backend（段階 2 の接続部品）は hub のまま。
+# fandhe-backend・fandhe-backend- の区分は #5161 で host から http へ移した（fandhe-backend は HTTP のサーバー側の枠組みで、DPOL-1 は HTTP サーバーと別に名指しする）。
+# 当たる範囲は変わらず、出力の区分名だけが変わる。fandhe-auth-backend（段階 2 の接続部品）は host のまま。
 # sdk の行の集合は #5160 で見直した〔提案〕で、決めるのは人（ACPT-7）。出典は LIB-2（接続先ごとの SDK）・PLG-27（Google の SDK に依存しない）・
 # PoC-15 の deps_check.py の一覧（google-・yup-oauth2・gcp_auth・egg-mode・facebook・twitter）。google-cloud- は google- に広げた（当たる範囲は狭まらない）。
 # 接頭辞 aws- は使わない: aws-lc-rs・aws-lc-sys は暗号の実装（DPOL-4・DPOL-47）で、誤って当たる。aws-config・aws-sdk- 経由で AWS の SDK は検出できる。
@@ -54,13 +54,13 @@ FORBIDDEN=(
   'plugin|exact|openidconnect'
   'plugin|exact|oauth2'
   'plugin|exact|samael'
-  'hub|exact|fandhe-auth-backend'
-  'hub|exact|fandhe-auth-db-pg'
-  'hub|exact|fandhe-auth-db-fandhe'
-  'hub|exact|fandhe-auth-db-migrate'
-  'hub|exact|fandhe-auth-server'
-  'hub|exact|fandhe-auth-db'
-  'hub|prefix|fandhe-service-hub'
+  'host|exact|fandhe-auth-backend'
+  'host|exact|fandhe-auth-db-pg'
+  'host|exact|fandhe-auth-db-fandhe'
+  'host|exact|fandhe-auth-db-migrate'
+  'host|exact|fandhe-auth-server'
+  'host|exact|fandhe-auth-db'
+  'host|prefix|fandhe-service-hub'
   'sdk|exact|aws-config'
   'sdk|prefix|aws-sdk-'
   'sdk|prefix|google-'
@@ -283,12 +283,12 @@ selftest() {
     exit 2
   fi
   real=(${FORBIDDEN[@]+"${FORBIDDEN[@]}"})
-  FORBIDDEN=('fx|exact|fx-forbidden' 'fx|prefix|fxhub-')
+  FORBIDDEN=('fx|exact|fx-forbidden' 'fx|prefix|fxpfx-')
 
   mkpkg "${f}/fx-forbidden" "fx-forbidden" ""
-  mkpkg "${f}/fxhub-core" "fxhub-core" ""
+  mkpkg "${f}/fxpfx-core" "fxpfx-core" ""
   mkpkg "${f}/fx-forbidden-ish" "fx-forbidden-ish" ""
-  mkpkg "${f}/xfxhub-a" "xfxhub-a" ""
+  mkpkg "${f}/xfxpfx-a" "xfxpfx-a" ""
   mkpkg "${f}/mid" "mid" $'[dependencies]\nfx-forbidden = { path = "../fx-forbidden" }'
 
   # L1: normal の直接の依存 → 検出
@@ -328,11 +328,11 @@ selftest() {
   t="$(pkg_tree "${f}/l6" offline l6 "" --all-features)" || exit 2
   expect_viol L6D "${t}" ge1 fx-forbidden
 
-  # L7: 接頭辞 fxhub- は fxhub-core を検出し、近い名前（fx-forbidden-ish・xfxhub-a）は完全一致・前方一致のどちらにも当たらない
-  mkpkg "${f}/l7a" "l7a" $'[dependencies]\nfxhub-core = { path = "../fxhub-core" }'
+  # L7: 接頭辞 fxpfx- は fxpfx-core を検出し、近い名前（fx-forbidden-ish・xfxpfx-a）は完全一致・前方一致のどちらにも当たらない
+  mkpkg "${f}/l7a" "l7a" $'[dependencies]\nfxpfx-core = { path = "../fxpfx-core" }'
   t="$(pkg_tree "${f}/l7a" offline l7a "")" || exit 2
-  expect_viol L7A "${t}" ge1 fxhub-core
-  mkpkg "${f}/l7b" "l7b" $'[dependencies]\nfx-forbidden-ish = { path = "../fx-forbidden-ish" }\nxfxhub-a = { path = "../xfxhub-a" }'
+  expect_viol L7A "${t}" ge1 fxpfx-core
+  mkpkg "${f}/l7b" "l7b" $'[dependencies]\nfx-forbidden-ish = { path = "../fx-forbidden-ish" }\nxfxpfx-a = { path = "../xfxpfx-a" }'
   t="$(pkg_tree "${f}/l7b" offline l7b "")" || exit 2
   expect_viol L7B "${t}" eq0
 

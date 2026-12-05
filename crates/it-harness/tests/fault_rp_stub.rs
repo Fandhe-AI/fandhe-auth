@@ -1,9 +1,9 @@
-//! TASK-13 (5/8): Hub の stub の遅れと拒否の注入の試験。Docker・ネットワークなし。
+//! TASK-13 (5/8): RP の stub の遅れと拒否の注入の試験。Docker・ネットワークなし。
 //! 値は予約 TLD `.test` の仮の値で、遅れの数値も任意の小さな値（THRT-29・A-2026-10-28-1）。
 //! 試験ごとに ES256 の鍵を `ring` で生成し、署名済みの token を作る。提示・失効の通知は、注入が内側に届く前に
 //! 止めるか（拒否）・通すか（解除後）を、署名済み token の受理・拒否の結果で確かめる。鍵は試験の中だけで使い保存しない。
 //! 記録は事実の出力で合否の判定ではない。stub の合格を実物の合格に数えない（A-2026-10-28-9・ACPT-7）。
-//! 根拠: AVLB-18・AVLB-22・RVPG-28・OCL-36・Hub AUTHC-21・SECR-23。
+//! 根拠: AVLB-18・AVLB-22・RVPG-28・OCL-36・SECR-23。
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -11,22 +11,22 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
-use fandhe_auth_hub_stub::config::{HubStubConfig, StubValue};
-use fandhe_auth_hub_stub::fault::{InjectedRefusal, InjectionLog, Wait};
-use fandhe_auth_hub_stub::heartbeat::{DbState, Heartbeat, HeartbeatReceiver, Liveness};
-use fandhe_auth_hub_stub::jwks::HubJwksEndpoint;
-use fandhe_auth_hub_stub::logout::{LogoutExpectations, LogoutRejection, LogoutTokenReceiver};
-use fandhe_auth_hub_stub::presentation::{
-    IdentityTokenReceiver, PresentationExpectations, PresentationRejection, VerificationKey,
-};
 use fandhe_auth_it_harness::fault::{
-    FaultKind, FaultPair, FaultPhase, FaultRecordError, FaultStep, HubStubCallError,
-    HubStubFaultError, HubStubFaultInjector, HubStubFinishFailure, HubStubPort, HubStubRefusalKind,
-    PairError, RunMode,
+    FaultKind, FaultPair, FaultPhase, FaultRecordError, FaultStep, PairError, RpStubCallError,
+    RpStubFaultError, RpStubFaultInjector, RpStubFinishFailure, RpStubPort, RpStubRefusalKind,
+    RunMode,
 };
 use fandhe_auth_it_harness::record::UtcTimestamp;
 use fandhe_auth_it_harness::{
-    FaultRecord, FaultTimeline, Harness, HarnessConfig, HubStubComponent, HubStubHandle,
+    FaultRecord, FaultTimeline, Harness, HarnessConfig, RpStubComponent, RpStubHandle,
+};
+use fandhe_auth_rp_stub::config::{RpStubConfig, StubValue};
+use fandhe_auth_rp_stub::fault::{InjectedRefusal, InjectionLog, Wait};
+use fandhe_auth_rp_stub::heartbeat::{DbState, Heartbeat, HeartbeatReceiver, Liveness};
+use fandhe_auth_rp_stub::jwks::RpJwksEndpoint;
+use fandhe_auth_rp_stub::logout::{LogoutExpectations, LogoutRejection, LogoutTokenReceiver};
+use fandhe_auth_rp_stub::presentation::{
+    IdentityTokenReceiver, PresentationExpectations, PresentationRejection, VerificationKey,
 };
 use ring::rand::{SecureRandom, SystemRandom};
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
@@ -34,7 +34,7 @@ use serde_json::{Value, json};
 
 const NOW: u64 = 1_000;
 const ISS: &str = "https://auth.example.test";
-const AUD: &str = "hub-client.test";
+const AUD: &str = "rp-client.test";
 const EVENT: &str = "http://schemas.openid.net/event/backchannel-logout";
 
 /// 漏えい検査用の値。実行ごとに乱数から作り、コミットしない（secret-values.md）。
@@ -121,12 +121,12 @@ fn keyed_presenter(key: &EcdsaKeyPair) -> IdentityTokenReceiver {
     )
 }
 
-fn config() -> HubStubConfig {
-    HubStubConfig {
-        client_id: StubValue::test("hub-client.test".to_owned()),
-        public_host: StubValue::test("hub.example.test".to_owned()),
-        jwks_uri: StubValue::test("https://hub.example.test/jwks".to_owned()),
-        logout_receiver_uri: StubValue::test("https://hub.example.test/logout".to_owned()),
+fn config() -> RpStubConfig {
+    RpStubConfig {
+        client_id: StubValue::test("rp-client.test".to_owned()),
+        public_host: StubValue::test("rp.example.test".to_owned()),
+        jwks_uri: StubValue::test("https://rp.example.test/jwks".to_owned()),
+        logout_receiver_uri: StubValue::test("https://rp.example.test/logout".to_owned()),
         jwks_max_age: StubValue::test(Duration::from_secs(1)),
         jwks_fetch_min_interval: StubValue::test(Duration::from_secs(2)),
         jwks_cache_max: StubValue::test(Duration::from_secs(3)),
@@ -145,8 +145,8 @@ fn timeline() -> FaultTimeline {
     FaultTimeline::start(Instant::now(), t0()).unwrap()
 }
 
-fn finish<W: fandhe_auth_hub_stub::fault::Wait>(
-    inj: HubStubFaultInjector<W>,
+fn finish<W: fandhe_auth_rp_stub::fault::Wait>(
+    inj: RpStubFaultInjector<W>,
     tl: FaultTimeline,
 ) -> FaultRecord {
     inj.finish(tl, UtcTimestamp::from_unix_seconds(1_700_000_060))
@@ -157,11 +157,11 @@ fn finish<W: fandhe_auth_hub_stub::fault::Wait>(
 type Waits = Rc<RefCell<Vec<Duration>>>;
 
 /// 注入器は 1 つの実行（`tl`）に結ぶ。
-fn injector(tl: &FaultTimeline) -> (HubStubFaultInjector<impl FnMut(Duration) + use<>>, Waits) {
+fn injector(tl: &FaultTimeline) -> (RpStubFaultInjector<impl FnMut(Duration) + use<>>, Waits) {
     let waits: Waits = Rc::default();
     let w = Rc::clone(&waits);
     (
-        HubStubFaultInjector::new(move |d: Duration| w.borrow_mut().push(d), tl).unwrap(),
+        RpStubFaultInjector::new(move |d: Duration| w.borrow_mut().push(d), tl).unwrap(),
         waits,
     )
 }
@@ -171,7 +171,7 @@ fn presenter() -> IdentityTokenReceiver {
         Vec::new(),
         PresentationExpectations {
             issuer: "https://auth.example.test".to_owned(),
-            audience: "hub-client.test".to_owned(),
+            audience: "rp-client.test".to_owned(),
         },
     )
 }
@@ -181,7 +181,7 @@ fn logout_rx() -> LogoutTokenReceiver {
         Vec::new(),
         LogoutExpectations {
             issuer: "https://auth.example.test".to_owned(),
-            audience: "hub-client.test".to_owned(),
+            audience: "rp-client.test".to_owned(),
         },
     )
 }
@@ -194,12 +194,12 @@ fn hb() -> Heartbeat {
     }
 }
 
-fn refusal(port: HubStubPort, r: HubStubRefusalKind) -> FaultKind {
-    FaultKind::hub_stub_refusal(port, r).unwrap()
+fn refusal(port: RpStubPort, r: RpStubRefusalKind) -> FaultKind {
+    FaultKind::rp_stub_refusal(port, r).unwrap()
 }
 
-fn delay(port: HubStubPort, ms: u64) -> FaultKind {
-    FaultKind::hub_stub_delay(port, Duration::from_millis(ms)).unwrap()
+fn delay(port: RpStubPort, ms: u64) -> FaultKind {
+    FaultKind::rp_stub_delay(port, Duration::from_millis(ms)).unwrap()
 }
 
 fn injected_flags(log: &InjectionLog) -> Vec<bool> {
@@ -211,14 +211,14 @@ fn injected_flags(log: &InjectionLog) -> Vec<bool> {
 fn jwks_status_refusal_then_release() {
     let mut tl = timeline();
     let (mut inj, _) = injector(&tl);
-    let mut jwks = inj.bind_receiver(HubJwksEndpoint::new(&config()));
+    let mut jwks = inj.bind_receiver(RpJwksEndpoint::new(&config()));
     let key = new_key();
     jwks.publish_es256("k-expected", key.public_key().as_ref())
         .unwrap();
     // 拒否の前にキャッシュを作っておく（OCL-36: 拒否はキャッシュを変えない）。
     let warm = jwks.serve_uninjected(NOW);
     assert!(!warm.from_cache);
-    let k = refusal(HubStubPort::Jwks, HubStubRefusalKind::Status(503));
+    let k = refusal(RpStubPort::Jwks, RpStubRefusalKind::Status(503));
     inj.apply(&mut tl, k).unwrap();
     let v = jwks.current_version();
     let n = jwks.records().len();
@@ -254,10 +254,10 @@ fn jwks_status_refusal_then_release() {
 fn jwks_malformed_body_is_200_but_unparsable() {
     let mut tl = timeline();
     let (mut inj, _) = injector(&tl);
-    let mut jwks = inj.bind_receiver(HubJwksEndpoint::new(&config()));
+    let mut jwks = inj.bind_receiver(RpJwksEndpoint::new(&config()));
     let key = new_key();
     jwks.publish_es256("k1", key.public_key().as_ref()).unwrap();
-    let k = refusal(HubStubPort::Jwks, HubStubRefusalKind::MalformedBody);
+    let k = refusal(RpStubPort::Jwks, RpStubRefusalKind::MalformedBody);
     inj.apply(&mut tl, k).unwrap();
     let r = inj.serve_jwks(&tl, &mut jwks, NOW).unwrap();
     assert_eq!(r.status, 200);
@@ -267,7 +267,7 @@ fn jwks_malformed_body_is_200_but_unparsable() {
     assert!(serde_json::from_str::<Value>(&ok.body).is_ok());
 }
 
-/// Hub AUTHC-21: 受理した後に拒否を続けて閾値をまたぐと途絶になり、解除の後の再受理で生存に戻る。
+/// 受理した後に拒否を続けて閾値をまたぐと途絶になり、解除の後の再受理で生存に戻る。
 #[test]
 fn heartbeat_refusal_makes_loss_and_release_recovers() {
     let mut tl = timeline();
@@ -276,7 +276,7 @@ fn heartbeat_refusal_makes_loss_and_release_recovers() {
     // 注入前: 正常な生存確認を受理する。
     inj.receive_heartbeat(&tl, &mut hbr, &hb(), NOW).unwrap();
     assert_eq!(hbr.status("a.test", NOW), Liveness::Alive);
-    let k = refusal(HubStubPort::Heartbeat, HubStubRefusalKind::Unreachable);
+    let k = refusal(RpStubPort::Heartbeat, RpStubRefusalKind::Unreachable);
     inj.apply(&mut tl, k).unwrap();
     // 閾値（10 秒）の内側では拒否していても生存。
     assert_eq!(
@@ -312,8 +312,8 @@ fn logout_and_presentation_refusal_do_not_reach_inner() {
     let mut pr = inj.bind_receiver(keyed_presenter(&key));
     let lt = logout_token(&key);
     let it = identity_token(&key);
-    let kl = refusal(HubStubPort::Logout, HubStubRefusalKind::Status(500));
-    let kp = refusal(HubStubPort::Presentation, HubStubRefusalKind::Unreachable);
+    let kl = refusal(RpStubPort::Logout, RpStubRefusalKind::Status(500));
+    let kp = refusal(RpStubPort::Presentation, RpStubRefusalKind::Unreachable);
     inj.apply(&mut tl, kl).unwrap();
     inj.apply(&mut tl, kp).unwrap();
     assert_eq!(
@@ -355,13 +355,13 @@ fn delay_reaches_wait_on_all_ports_and_passes_result_through() {
     let mut lo = inj.bind_receiver(logout_rx());
     let mut pr = inj.bind_receiver(presenter());
     let mut hbr = inj.bind_receiver(HeartbeatReceiver::new(&config()));
-    let mut jwks = inj.bind_receiver(HubJwksEndpoint::new(&config()));
+    let mut jwks = inj.bind_receiver(RpJwksEndpoint::new(&config()));
     let c = canary();
     for p in [
-        HubStubPort::Presentation,
-        HubStubPort::Logout,
-        HubStubPort::Heartbeat,
-        HubStubPort::Jwks,
+        RpStubPort::Presentation,
+        RpStubPort::Logout,
+        RpStubPort::Heartbeat,
+        RpStubPort::Jwks,
     ] {
         inj.apply(&mut tl, delay(p, 7)).unwrap();
     }
@@ -379,11 +379,10 @@ fn delay_and_refusal_on_same_port_are_combined() {
     let mut tl = timeline();
     let (mut inj, waits) = injector(&tl);
     let mut hbr = inj.bind_receiver(HeartbeatReceiver::new(&config()));
-    inj.apply(&mut tl, delay(HubStubPort::Heartbeat, 5))
-        .unwrap();
+    inj.apply(&mut tl, delay(RpStubPort::Heartbeat, 5)).unwrap();
     inj.apply(
         &mut tl,
-        refusal(HubStubPort::Heartbeat, HubStubRefusalKind::Status(502)),
+        refusal(RpStubPort::Heartbeat, RpStubRefusalKind::Status(502)),
     )
     .unwrap();
     assert_eq!(inj.active_count(), 2);
@@ -401,11 +400,11 @@ fn delay_and_refusal_on_same_port_are_combined() {
 fn baseline_rejects_apply_and_injects_nothing() {
     let mut tl = FaultTimeline::baseline(Instant::now(), t0()).unwrap();
     let (mut inj, waits) = injector(&tl);
-    let mut jwks = inj.bind_receiver(HubJwksEndpoint::new(&config()));
-    let k = refusal(HubStubPort::Jwks, HubStubRefusalKind::Status(503));
+    let mut jwks = inj.bind_receiver(RpJwksEndpoint::new(&config()));
+    let k = refusal(RpStubPort::Jwks, RpStubRefusalKind::Status(503));
     assert_eq!(
         inj.apply(&mut tl, k).unwrap_err(),
-        HubStubFaultError::Record(FaultRecordError::EventsInBaseline)
+        RpStubFaultError::Record(FaultRecordError::EventsInBaseline)
     );
     assert_eq!(inj.active_count(), 0);
     assert_eq!(inj.serve_jwks(&tl, &mut jwks, NOW).unwrap().status, 200);
@@ -422,23 +421,23 @@ fn invalid_params_are_rejected_without_recording() {
     let (mut inj, _) = injector(&tl);
     let bad = [
         FaultKind::DbBlock,
-        FaultKind::HubStubRefusal {
-            port: HubStubPort::Logout,
-            refusal: HubStubRefusalKind::MalformedBody,
+        FaultKind::RpStubRefusal {
+            port: RpStubPort::Logout,
+            refusal: RpStubRefusalKind::MalformedBody,
         },
-        FaultKind::HubStubDelay {
-            port: HubStubPort::Jwks,
+        FaultKind::RpStubDelay {
+            port: RpStubPort::Jwks,
             delay_ms: 0,
         },
-        FaultKind::HubStubRefusal {
-            port: HubStubPort::Jwks,
-            refusal: HubStubRefusalKind::Status(99),
+        FaultKind::RpStubRefusal {
+            port: RpStubPort::Jwks,
+            refusal: RpStubRefusalKind::Status(99),
         },
     ];
     for k in bad {
         assert_eq!(
             inj.apply(&mut tl, k).unwrap_err(),
-            HubStubFaultError::InvalidParam
+            RpStubFaultError::InvalidParam
         );
     }
     assert_eq!(inj.active_count(), 0);
@@ -446,7 +445,7 @@ fn invalid_params_are_rejected_without_recording() {
         inj.finish(tl, UtcTimestamp::from_unix_seconds(1_700_000_060))
             .unwrap_err()
             .error,
-        HubStubFaultError::Record(FaultRecordError::NoInjectionInFaultRun)
+        RpStubFaultError::Record(FaultRecordError::NoInjectionInFaultRun)
     );
 }
 
@@ -454,20 +453,20 @@ fn invalid_params_are_rejected_without_recording() {
 fn state_errors_do_not_record() {
     let mut tl = timeline();
     let (mut inj, _) = injector(&tl);
-    let k = delay(HubStubPort::Jwks, 5);
+    let k = delay(RpStubPort::Jwks, 5);
     assert_eq!(
         inj.release(&mut tl, k).unwrap_err(),
-        HubStubFaultError::NotActive
+        RpStubFaultError::NotActive
     );
     inj.apply(&mut tl, k).unwrap();
     assert_eq!(
         inj.apply(&mut tl, k).unwrap_err(),
-        HubStubFaultError::AlreadyActive
+        RpStubFaultError::AlreadyActive
     );
     assert_eq!(
-        inj.release(&mut tl, delay(HubStubPort::Jwks, 6))
+        inj.release(&mut tl, delay(RpStubPort::Jwks, 6))
             .unwrap_err(),
-        HubStubFaultError::NotActive
+        RpStubFaultError::NotActive
     );
     inj.release(&mut tl, k).unwrap();
     assert_eq!(finish(inj, tl).events().len(), 2);
@@ -479,9 +478,9 @@ fn record_lines_and_no_token_leak() {
     let (mut inj, _) = injector(&tl);
     let mut lo = inj.bind_receiver(logout_rx());
     let mut pr = inj.bind_receiver(presenter());
-    let k = refusal(HubStubPort::Jwks, HubStubRefusalKind::Status(503));
-    let kl = refusal(HubStubPort::Logout, HubStubRefusalKind::Unreachable);
-    let kp = refusal(HubStubPort::Presentation, HubStubRefusalKind::Unreachable);
+    let k = refusal(RpStubPort::Jwks, RpStubRefusalKind::Status(503));
+    let kl = refusal(RpStubPort::Logout, RpStubRefusalKind::Unreachable);
+    let kp = refusal(RpStubPort::Presentation, RpStubRefusalKind::Unreachable);
     inj.apply(&mut tl, k).unwrap();
     inj.apply(&mut tl, kl).unwrap();
     inj.apply(&mut tl, kp).unwrap();
@@ -500,7 +499,7 @@ fn record_lines_and_no_token_leak() {
     outputs.extend([format!("{e2:?}"), format!("{e2:#?}")]);
     let other = timeline();
     let e5 = inj.receive_logout(&other, &mut lo, &c1, NOW).unwrap_err();
-    assert_eq!(e5, HubStubCallError::RunMismatch);
+    assert_eq!(e5, RpStubCallError::RunMismatch);
     outputs.extend([format!("{e5:?}"), format!("{e5:#?}")]);
     inj.release(&mut tl, kl).unwrap();
     inj.release(&mut tl, kp).unwrap();
@@ -517,7 +516,7 @@ fn record_lines_and_no_token_leak() {
         .finish(tl, UtcTimestamp::from_unix_seconds(1_700_000_060))
         .unwrap();
     let text = rec.to_string();
-    assert!(text.contains("hub_stub_refusal target=hub_stub"));
+    assert!(text.contains("rp_stub_refusal target=rp_stub"));
     assert!(text.contains("port=jwks refusal=status_503"));
     assert!(text.contains("A-2026-10-28-9"));
     outputs.push(text);
@@ -526,9 +525,9 @@ fn record_lines_and_no_token_leak() {
     assert!(outputs.len() > before);
     assert_no_leak(&outputs, &cs);
     for e in [
-        HubStubFaultError::InvalidParam,
-        HubStubFaultError::AlreadyActive,
-        HubStubFaultError::NotActive,
+        RpStubFaultError::InvalidParam,
+        RpStubFaultError::AlreadyActive,
+        RpStubFaultError::NotActive,
     ] {
         assert!(!e.to_string().contains(c1.as_str()));
     }
@@ -537,10 +536,10 @@ fn record_lines_and_no_token_leak() {
 /// ハーネスで起動した stub のセッションの口（`s.jwks`）へ、借用のまま実行に結んで注入できる。
 /// 結んだ口は受け口の持ち主（セッション）へ戻り、公開した鍵・キャッシュは注入の前後で引き継がれる（OCL-36）。
 /// `with_injector` の中なので `Wait` はセッションのロックの外で走る。`with` の中で直接呼ぶと
-/// ロックを握ったまま `Wait` が走る（契約。`HubStubFaultInjector::new` の文書）。
+/// ロックを握ったまま `Wait` が走る（契約。`RpStubFaultInjector::new` の文書）。
 #[test]
 fn injects_into_harness_started_stub() {
-    let comp = HubStubComponent::new(config());
+    let comp = RpStubComponent::new(config());
     let handle = comp.handle();
     let _running = Harness::start(HarnessConfig::new().with(Box::new(comp))).unwrap();
     let key = new_key();
@@ -556,7 +555,7 @@ fn injects_into_harness_started_stub() {
     assert!(!warm.from_cache);
     let mut tl = timeline();
     let (mut inj, _) = injector(&tl);
-    let k = refusal(HubStubPort::Jwks, HubStubRefusalKind::Status(503));
+    let k = refusal(RpStubPort::Jwks, RpStubRefusalKind::Status(503));
     inj.apply(&mut tl, k).unwrap();
     let (v, n) = handle
         .with(|s| (s.jwks.current_version(), s.jwks.records().len()))
@@ -599,7 +598,7 @@ fn injects_into_harness_started_stub() {
 /// 内側へ委ねる前に `RunMismatch` で、どちらのログにも残らず、セッションの口の状態も変わらない（P1 の直しを保つ）。
 #[test]
 fn borrowed_session_receiver_is_rejected_for_another_run() {
-    let comp = HubStubComponent::new(config());
+    let comp = RpStubComponent::new(config());
     let handle = comp.handle();
     let _running = Harness::start(HarnessConfig::new().with(Box::new(comp))).unwrap();
     let tl_a = timeline();
@@ -620,8 +619,8 @@ fn borrowed_session_receiver_is_rejected_for_another_run() {
             (r1, r2, debug)
         })
         .unwrap();
-    assert_eq!(r_other_injector.unwrap_err(), HubStubCallError::RunMismatch);
-    assert_eq!(r_other_run.unwrap_err(), HubStubCallError::RunMismatch);
+    assert_eq!(r_other_injector.unwrap_err(), RpStubCallError::RunMismatch);
+    assert_eq!(r_other_run.unwrap_err(), RpStubCallError::RunMismatch);
     assert_eq!(debug, "RunBound { .. }");
     assert!(inj_a.call_log().records().is_empty());
     assert!(inj_b.call_log().records().is_empty());
@@ -646,14 +645,14 @@ enum StepsMode {
 /// 借用の形でも `FaultPair` の照合が効く。基準線・注入ありの順に、同じセッションの口を実行ごとに借りて流す。
 /// 正常な組はセッションの鍵を保ち、段と事象が合わなければ `ShapeMismatch`、別の実行の口は `Body` の `RunMismatch`。
 fn borrowed_pair_body(
-    handle: &HubStubHandle,
+    handle: &RpStubHandle,
     mut tl: FaultTimeline,
-    foreign: Option<&HubStubFaultInjector<impl Wait>>,
+    foreign: Option<&RpStubFaultInjector<impl Wait>>,
     steps_mode: StepsMode,
     statuses: &RefCell<Vec<Result<u16, InjectedRefusal>>>,
-) -> Result<FaultRecord, HubStubCallError> {
-    let mut inj = HubStubFaultInjector::new(|_: Duration| {}, &tl).unwrap();
-    let k = refusal(HubStubPort::Jwks, HubStubRefusalKind::Status(503));
+) -> Result<FaultRecord, RpStubCallError> {
+    let mut inj = RpStubFaultInjector::new(|_: Duration| {}, &tl).unwrap();
+    let k = refusal(RpStubPort::Jwks, RpStubRefusalKind::Status(503));
     let steps = [
         FaultStep {
             kind: k,
@@ -690,7 +689,7 @@ fn borrowed_pair_body(
         .unwrap();
     match r {
         Ok(x) => statuses.borrow_mut().push(Ok(x.status)),
-        Err(HubStubCallError::Injected(i)) => statuses.borrow_mut().push(Err(i)),
+        Err(RpStubCallError::Injected(i)) => statuses.borrow_mut().push(Err(i)),
         Err(e) => return Err(e),
     }
     if steps_mode == StepsMode::Inject {
@@ -705,7 +704,7 @@ fn borrowed_pair_body(
 
 #[test]
 fn fault_pair_checks_hold_for_borrowed_session_receiver() {
-    let comp = HubStubComponent::new(config());
+    let comp = RpStubComponent::new(config());
     let handle = comp.handle();
     let _running = Harness::start(HarnessConfig::new().with(Box::new(comp))).unwrap();
     let key = new_key();
@@ -716,7 +715,7 @@ fn fault_pair_checks_hold_for_borrowed_session_receiver() {
                 .unwrap();
         })
         .unwrap();
-    let none: Option<&HubStubFaultInjector<fn(Duration)>> = None;
+    let none: Option<&RpStubFaultInjector<fn(Duration)>> = None;
     // 正常: 基準線は 200、注入ありは 503。セッションの鍵は引き継がれる。
     let statuses = RefCell::new(Vec::new());
     let pair =
@@ -772,7 +771,7 @@ fn fault_pair_checks_hold_for_borrowed_session_receiver() {
         err,
         PairError::Body {
             mode: RunMode::Baseline,
-            error: HubStubCallError::RunMismatch
+            error: RpStubCallError::RunMismatch
         }
     ));
     assert_eq!(handle.with(|s| s.jwks.records().len()).unwrap(), before);
@@ -783,28 +782,28 @@ fn fault_pair_checks_hold_for_borrowed_session_receiver() {
 fn injector_is_bound_to_a_single_run() {
     let mut tl1 = timeline();
     let (mut inj, _) = injector(&tl1);
-    let k = refusal(HubStubPort::Jwks, HubStubRefusalKind::Status(503));
+    let k = refusal(RpStubPort::Jwks, RpStubRefusalKind::Status(503));
     inj.apply(&mut tl1, k).unwrap();
     // 別の実行（基準線を含む）の記録では、開始も解除も終了もできず、状態も記録も変わらない。
     let mut tl2 = timeline();
     let mut base = FaultTimeline::baseline(Instant::now(), t0()).unwrap();
     for other in [&mut tl2, &mut base] {
         assert_eq!(
-            inj.apply(other, delay(HubStubPort::Jwks, 3)).unwrap_err(),
-            HubStubFaultError::RunMismatch
+            inj.apply(other, delay(RpStubPort::Jwks, 3)).unwrap_err(),
+            RpStubFaultError::RunMismatch
         );
         assert_eq!(
             inj.release(other, k).unwrap_err(),
-            HubStubFaultError::RunMismatch
+            RpStubFaultError::RunMismatch
         );
     }
     assert_eq!(inj.active_count(), 1);
     // 受け口も実行の一致を確かめ、別の実行の呼び出しは内側のログに入れない。
-    let mut jwks0 = inj.bind_receiver(HubJwksEndpoint::new(&config()));
+    let mut jwks0 = inj.bind_receiver(RpJwksEndpoint::new(&config()));
     let calls = inj.call_log().records().len();
     assert_eq!(
         inj.serve_jwks(&base, &mut jwks0, NOW).unwrap_err(),
-        HubStubCallError::RunMismatch
+        RpStubCallError::RunMismatch
     );
     assert_eq!(inj.call_log().records().len(), calls);
     let (inj2, _) = injector(&tl2);
@@ -812,8 +811,8 @@ fn injector_is_bound_to_a_single_run() {
     let failure = inj2
         .finish(base, UtcTimestamp::from_unix_seconds(1_700_000_060))
         .unwrap_err();
-    assert_eq!(failure.error, HubStubFaultError::RunMismatch);
-    let HubStubFinishFailure {
+    assert_eq!(failure.error, RpStubFaultError::RunMismatch);
+    let RpStubFinishFailure {
         injector: mut inj2, ..
     } = *failure;
     inj2.apply(&mut tl2, k).unwrap();
@@ -829,7 +828,7 @@ fn injector_is_bound_to_a_single_run() {
     // 基準線には新しい注入器を作る。以前の規則は効かない。
     let base = FaultTimeline::baseline(Instant::now(), t0()).unwrap();
     let (mut fresh, _) = injector(&base);
-    let mut jwks = fresh.bind_receiver(HubJwksEndpoint::new(&config()));
+    let mut jwks = fresh.bind_receiver(RpJwksEndpoint::new(&config()));
     assert_eq!(fresh.serve_jwks(&base, &mut jwks, NOW).unwrap().status, 200);
     assert_eq!(injected_flags(fresh.call_log()), [false]);
 }
@@ -839,8 +838,8 @@ fn injector_is_bound_to_a_single_run() {
 fn event_log_positions_separate_periods_of_the_same_fault() {
     let mut tl = timeline();
     let (mut inj, _) = injector(&tl);
-    let mut jwks = inj.bind_receiver(HubJwksEndpoint::new(&config()));
-    let k = refusal(HubStubPort::Jwks, HubStubRefusalKind::Status(503));
+    let mut jwks = inj.bind_receiver(RpJwksEndpoint::new(&config()));
+    let k = refusal(RpStubPort::Jwks, RpStubRefusalKind::Status(503));
     inj.apply(&mut tl, k).unwrap();
     assert!(inj.serve_jwks(&tl, &mut jwks, NOW).is_err());
     inj.release(&mut tl, k).unwrap();
@@ -874,23 +873,23 @@ fn second_injector_on_the_same_run_is_rejected() {
     let tl = timeline();
     let (_first, _) = injector(&tl);
     assert_eq!(
-        HubStubFaultInjector::new(|_: Duration| {}, &tl).unwrap_err(),
-        HubStubFaultError::AlreadyBound
+        RpStubFaultInjector::new(|_: Duration| {}, &tl).unwrap_err(),
+        RpStubFaultError::AlreadyBound
     );
     let other = timeline();
-    assert!(HubStubFaultInjector::new(|_: Duration| {}, &other).is_ok());
+    assert!(RpStubFaultInjector::new(|_: Duration| {}, &other).is_ok());
 }
 
-/// 注入器に結んだ実行は、直接の確定・Hub stub 事象の直接記録を拒否する。
+/// 注入器に結んだ実行は、直接の確定・RP stub 事象の直接記録を拒否する。
 #[test]
-fn bound_timeline_rejects_direct_finish_and_direct_hub_stub_events() {
+fn bound_timeline_rejects_direct_finish_and_direct_rp_stub_events() {
     let mut tl = timeline();
     let (_inj, _) = injector(&tl);
-    let k = refusal(HubStubPort::Jwks, HubStubRefusalKind::Status(503));
+    let k = refusal(RpStubPort::Jwks, RpStubRefusalKind::Status(503));
     assert_eq!(
         tl.record_now(k, fandhe_auth_it_harness::fault::FaultPhase::Applied)
             .unwrap_err(),
-        FaultRecordError::HubStubEventOutsideInjector
+        FaultRecordError::RpStubEventOutsideInjector
     );
     // 拒否してもタイムラインを失わない（蓄積した事象を持ったまま返る）。
     let failure = tl
@@ -906,15 +905,15 @@ fn dropping_unused_injector_unbinds_the_run() {
     let tl = timeline();
     let (inj, _) = injector(&tl);
     assert!(matches!(
-        HubStubFaultInjector::new(|_: Duration| {}, &tl).unwrap_err(),
-        HubStubFaultError::AlreadyBound
+        RpStubFaultInjector::new(|_: Duration| {}, &tl).unwrap_err(),
+        RpStubFaultError::AlreadyBound
     ));
     drop(inj);
     let (mut inj2, _) = injector(&tl);
     let mut tl = tl;
     inj2.apply(
         &mut tl,
-        refusal(HubStubPort::Jwks, HubStubRefusalKind::Status(503)),
+        refusal(RpStubPort::Jwks, RpStubRefusalKind::Status(503)),
     )
     .unwrap();
     // 使った注入器は破棄しても印を残す（直接の終了は拒否のまま）。
@@ -927,17 +926,17 @@ fn dropping_unused_injector_unbinds_the_run() {
     );
 }
 
-/// 結ぶ前でも直接記録は Hub stub 事象を拒否し、注入器は結べる（直接の事象は積まれない）。
+/// 結ぶ前でも直接記録は RP stub 事象を拒否し、注入器は結べる（直接の事象は積まれない）。
 #[test]
-fn direct_hub_stub_event_before_bind_is_rejected_and_injector_binds() {
+fn direct_rp_stub_event_before_bind_is_rejected_and_injector_binds() {
     let mut tl = timeline();
-    let k = refusal(HubStubPort::Jwks, HubStubRefusalKind::Status(503));
+    let k = refusal(RpStubPort::Jwks, RpStubRefusalKind::Status(503));
     assert_eq!(
         tl.record_now(k, fandhe_auth_it_harness::fault::FaultPhase::Applied)
             .unwrap_err(),
-        FaultRecordError::HubStubEventOutsideInjector
+        FaultRecordError::RpStubEventOutsideInjector
     );
-    assert!(HubStubFaultInjector::new(|_d: Duration| {}, &tl).is_ok());
+    assert!(RpStubFaultInjector::new(|_d: Duration| {}, &tl).is_ok());
 }
 
 /// 結合済みの注入器がある実行へ 2 つ目を結ぶと、事象の有無にかかわらず `AlreadyBound`。
@@ -947,12 +946,12 @@ fn second_injector_is_already_bound_even_after_events() {
     let (mut inj, _) = injector(&tl);
     inj.apply(
         &mut tl,
-        refusal(HubStubPort::Jwks, HubStubRefusalKind::Status(503)),
+        refusal(RpStubPort::Jwks, RpStubRefusalKind::Status(503)),
     )
     .unwrap();
     assert!(matches!(
-        HubStubFaultInjector::new(|_d: Duration| {}, &tl),
-        Err(HubStubFaultError::AlreadyBound)
+        RpStubFaultInjector::new(|_d: Duration| {}, &tl),
+        Err(RpStubFaultError::AlreadyBound)
     ));
 }
 
@@ -961,12 +960,12 @@ fn second_injector_is_already_bound_even_after_events() {
 fn dropping_injector_after_delegated_call_keeps_binding() {
     let tl = timeline();
     let (mut inj, _) = injector(&tl);
-    let mut jwks = inj.bind_receiver(HubJwksEndpoint::new(&config()));
+    let mut jwks = inj.bind_receiver(RpJwksEndpoint::new(&config()));
     assert_eq!(inj.serve_jwks(&tl, &mut jwks, NOW).unwrap().status, 200);
     drop(inj);
     assert!(matches!(
-        HubStubFaultInjector::new(|_: Duration| {}, &tl).unwrap_err(),
-        HubStubFaultError::AlreadyBound
+        RpStubFaultInjector::new(|_: Duration| {}, &tl).unwrap_err(),
+        RpStubFaultError::AlreadyBound
     ));
 }
 
@@ -974,20 +973,20 @@ fn dropping_injector_after_delegated_call_keeps_binding() {
 /// `is_running` を呼んでも自己待ちで止まらない（7/8）。
 #[test]
 fn delay_through_with_injector_runs_wait_outside_the_lock() {
-    let comp = HubStubComponent::new(config());
+    let comp = RpStubComponent::new(config());
     let handle = comp.handle();
     let _running = Harness::start(HarnessConfig::new().with(Box::new(comp))).unwrap();
     let mut tl = timeline();
     let seen: Rc<RefCell<Vec<(Duration, bool)>>> = Rc::default();
     let (h2, s2) = (handle.clone(), Rc::clone(&seen));
-    let mut inj = HubStubFaultInjector::new(
+    let mut inj = RpStubFaultInjector::new(
         move |d: Duration| s2.borrow_mut().push((d, h2.is_running())),
         &tl,
     )
     .unwrap();
-    inj.apply(&mut tl, delay(HubStubPort::Jwks, 5)).unwrap();
+    inj.apply(&mut tl, delay(RpStubPort::Jwks, 5)).unwrap();
     let mut jwks = handle
-        .with(|s| inj.bind_receiver(HubJwksEndpoint::new(s.config())))
+        .with(|s| inj.bind_receiver(RpJwksEndpoint::new(s.config())))
         .unwrap();
     let r = handle
         .with_injector(&mut inj, |_, inj| {
@@ -1014,36 +1013,36 @@ fn receiver_bound_to_another_run_is_rejected_on_all_ports() {
     let (mut inj_a, _) = injector(&tl_a);
     let tl_b = timeline();
     let (inj_b, _) = injector(&tl_b);
-    let mut jwks = inj_b.bind_receiver(HubJwksEndpoint::new(&config()));
+    let mut jwks = inj_b.bind_receiver(RpJwksEndpoint::new(&config()));
     let mut hbr = inj_b.bind_receiver(HeartbeatReceiver::new(&config()));
     let mut lo = inj_b.bind_receiver(keyed_logout(&key));
     let mut pr = inj_b.bind_receiver(keyed_presenter(&key));
     assert_eq!(
         inj_a.serve_jwks(&tl_a, &mut jwks, NOW).unwrap_err(),
-        HubStubCallError::RunMismatch
+        RpStubCallError::RunMismatch
     );
     assert_eq!(
         inj_a
             .receive_heartbeat(&tl_a, &mut hbr, &hb(), NOW)
             .unwrap_err(),
-        HubStubCallError::RunMismatch
+        RpStubCallError::RunMismatch
     );
     assert_eq!(
         inj_a
             .receive_logout(&tl_a, &mut lo, &logout_token(&key), NOW)
             .unwrap_err(),
-        HubStubCallError::RunMismatch
+        RpStubCallError::RunMismatch
     );
     assert_eq!(
         inj_a
             .present(&tl_a, &mut pr, &identity_token(&key), NOW)
             .unwrap_err(),
-        HubStubCallError::RunMismatch
+        RpStubCallError::RunMismatch
     );
     assert!(inj_a.call_log().records().is_empty());
     assert!(inj_b.call_log().records().is_empty());
     assert_eq!(format!("{jwks:?}"), "RunBound { .. }");
     // 注入器 A は結んだ受け口で通常どおり呼べる。
-    let mut own = inj_a.bind_receiver(HubJwksEndpoint::new(&config()));
+    let mut own = inj_a.bind_receiver(RpJwksEndpoint::new(&config()));
     assert_eq!(inj_a.serve_jwks(&tl_a, &mut own, NOW).unwrap().status, 200);
 }

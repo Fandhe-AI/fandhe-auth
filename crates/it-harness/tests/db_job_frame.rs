@@ -9,7 +9,7 @@
 //! 方針:
 //! - 一致する試験が 0 件の素通りは入口の script が失敗にする（AUDB-6 の向き。期待を緩めない）。
 //! - パスワード・接続文字列を出力しない（SECR-6・SECR-23）。DB の起動は [`Database`] が行う。
-//! - 合格は実物の Hub の DB の合格に数えない（ACPT-7）。AI のレビューの合格を安全の確定にしない（CG-2）。
+//! - 合格は実物の DB の合格に数えない（ACPT-7）。AI のレビューの合格を安全の確定にしない（CG-2）。
 
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 

@@ -4,16 +4,16 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use fandhe_auth_hub_stub::logout::{
+use fandhe_auth_rp_stub::logout::{
     GROUPED_CLAIM, LogoutExpectations, LogoutRejection, LogoutTokenReceiver,
 };
-use fandhe_auth_hub_stub::presentation::VerificationKey;
+use fandhe_auth_rp_stub::presentation::VerificationKey;
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 use serde_json::{Value, json};
 
 const ISS: &str = "https://auth.example.test";
-const AUD: &str = "hub-client-test";
+const AUD: &str = "rp-client-test";
 const EVENT: &str = "http://schemas.openid.net/event/backchannel-logout";
 const NOW: u64 = 1_000;
 
@@ -182,7 +182,7 @@ fn rejects_malformed_without_leaking() {
 
 fn grouped_claims(jti: &str) -> Value {
     json!({
-        "iss": ISS, "sub": "hub-sector-user", "aud": AUD, "iat": 900, "exp": 1_020,
+        "iss": ISS, "sub": "rp-sector-user", "aud": AUD, "iat": 900, "exp": 1_020,
         "jti": jti, "events": {EVENT: {}},
         GROUPED_CLAIM: [
             {"client_id": "c1", "sid": "s1"},

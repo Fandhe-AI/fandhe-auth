@@ -1,5 +1,5 @@
 # 開発・検証用の PostgreSQL（契約テストを流す参照実装向け。TASK-5）。
-# 本番では Docker を前提にしない。本番の DB の所有・接続・migration は Hub の担当で、ここでは扱わない。
+# 本番では Docker を前提にしない。本番の DB の所有・接続・migration は組込み先の担当で、ここでは扱わない。
 # 資格情報は書かない。環境変数で実行時に注入する（README.md を参照）。
 name: fandhe-auth-dev-pg
 

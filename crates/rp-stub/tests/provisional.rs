@@ -1,9 +1,9 @@
 //! TASK-7（#67）・A-2026-10-28-1・A-2026-10-28-9: 仮置きの印と記録の試験。
-//! 値は予約 TLD `.test` の名前と試験用の `Duration` だけを使い、PoC・Hub の数値は使わない。
+//! 値は予約 TLD `.test` の名前と試験用の `Duration` だけを使い、PoC・RP の数値は使わない。
 
 use std::time::Duration;
 
-use fandhe_auth_hub_stub::config::{HubStubConfig, StubValue, ValueMark};
+use fandhe_auth_rp_stub::config::{RpStubConfig, StubValue, ValueMark};
 
 const FIELDS: [&str; 11] = [
     "client_id",
@@ -19,12 +19,12 @@ const FIELDS: [&str; 11] = [
     "heartbeat_loss_threshold",
 ];
 
-fn config() -> HubStubConfig {
-    HubStubConfig {
-        client_id: StubValue::test("hub-client.test".to_owned()),
-        public_host: StubValue::test("hub.example.test".to_owned()),
-        jwks_uri: StubValue::test("https://hub.example.test/jwks".to_owned()),
-        logout_receiver_uri: StubValue::test("https://hub.example.test/logout".to_owned()),
+fn config() -> RpStubConfig {
+    RpStubConfig {
+        client_id: StubValue::test("rp-client.test".to_owned()),
+        public_host: StubValue::test("rp.example.test".to_owned()),
+        jwks_uri: StubValue::test("https://rp.example.test/jwks".to_owned()),
+        logout_receiver_uri: StubValue::test("https://rp.example.test/logout".to_owned()),
         jwks_max_age: StubValue::poc(Duration::from_millis(7777), "PoC-7"),
         jwks_fetch_min_interval: StubValue::test(Duration::from_secs(2)),
         jwks_cache_max: StubValue::test(Duration::from_secs(3)),
@@ -65,7 +65,7 @@ fn test_mark_shows_provisional() {
     let e = r.entries.iter().find(|e| e.field == "client_id").unwrap();
     assert_eq!(e.mark, ValueMark::TestProvisional);
     assert!(r.to_string().contains("client_id: 仮置き（試験用）"));
-    assert!(!r.to_string().contains("hub-client.test"));
+    assert!(!r.to_string().contains("rp-client.test"));
 }
 
 #[test]
@@ -92,7 +92,7 @@ fn every_mark_kind_is_labeled_provisional() {
 }
 
 #[test]
-fn record_display_starts_with_not_real_hub_notice() {
+fn record_display_starts_with_not_real_rp_notice() {
     let text = config().provisional_record().to_string();
     let first = text.lines().next().unwrap();
     assert!(first.contains("実物ではない"));

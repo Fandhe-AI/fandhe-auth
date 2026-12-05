@@ -24,22 +24,22 @@ cd "${ROOT_DIR}"
 # allowed_deps <crate>: 依存してよい workspace の crate を空白区切りで返す。表に無ければ失敗する。
 # 根拠: secret は小さな葉（DPOL-41）、core は secret のみ（DPOL-1・LIB-2）、db-tests は契約の操作を呼ぶ
 # （LIB-11・LIB-12・DPOL-37）、client は秘密値の型だけ（LIB-16・DPOL-7）、plugin-oidc は本体の公開 API へ
-# 一方向（PLG-26・PLG-28・LIB-19。client には依存しない）、hub-stub は試験専用で secret のみ（秘密値の型。SECR-31）
-# （TASK-7。本体・Plugin から hub-stub への辺は無い。LIB-2・LIB-4 の向き）、
+# 一方向（PLG-26・PLG-28・LIB-19。client には依存しない）、rp-stub は試験専用で secret のみ（秘密値の型。SECR-31）
+# （TASK-7。本体・Plugin から rp-stub への辺は無い。LIB-2・LIB-4 の向き）、
 # console-stub も試験専用で workspace 内の依存なし（TASK-8。同じ向き。依存されるのは it-harness からだけ）。
-# it-harness も試験専用で secret・hub-stub・console-stub（DB のパスワードを秘密値の型で持つ。SECR-30。Hub・console の
+# it-harness も試験専用で secret・rp-stub・console-stub（DB のパスワードを秘密値の型で持つ。SECR-30。RP・console の
 # stub を構成要素に組み込む。TASK-10 (3/6)・(4/6)。どの crate からも依存されない。この行は人の確認待ち。
 # minimal-host への辺は後続の段で足し、足すときに確かめる）。
 # e2e-harness も試験専用で secret のみ（TASK-11。セッション ID を秘密値の型で持つ。SECR-30・SECR-31。どの crate からも
 # 依存されない。e2e-harness → secret の辺は利用者が 2026-11-20 に承認済み〔#5975〕）。
 # it-harness・minimal-host への辺は後続の段で足し、足すときに確かめる）。
-# load-harness も試験専用で、通常（normal・build）の依存は workspace 内になし。試験（dev）だけ it-harness・hub-stub・secret に
+# load-harness も試験専用で、通常（normal・build）の依存は workspace 内になし。試験（dev）だけ it-harness・rp-stub・secret に
 # 依存する（secret は試験で作る署名鍵の秘密値を共有の秘密値型で持つため。#6050・SECR-31。dev_only_deps の表。dev の辺に限って許可し、normal・build に現れたら拒否する）
 # （TASK-12 (5/10)。it-harness の上で構成要素へ負荷をかける。どの crate からも依存されない。この行は人の確認待ち）。
 # trial-deps も試験専用で secret のみ（TASK-4 (6/6)・#35。どの crate からも依存されない。D-2026-11-20-8〜10。
 # この行（trial-deps → secret の辺）は利用者が 2026-11-20 に確認済み〔#35〕）。
 # minimal-host も試験専用（TASK-716 (1/10)）。この段では workspace 内の依存なし。core・secret（後で db-tests）への辺は使う段で足し、
-# 足すときに人に確かめる。plugin-oidc・hub-stub・console-stub・it-harness・backend へは足さない（この crate の方針。2026-12-01 の利用者の決定）。
+# 足すときに人に確かめる。plugin-oidc・rp-stub・console-stub・it-harness・backend へは足さない（この crate の方針。2026-12-01 の利用者の決定）。
 # 本番の crate・Plugin からは依存されない（試験専用の crate からの辺は後続で足しうる。本番の crate からの辺は拒否する）。
 # backend は差し替え点の枠だけで workspace 内の依存なし（TASK-9。辺を足すのは中身の TASK で、足すときに確かめる）。
 allowed_deps() {
@@ -49,9 +49,9 @@ allowed_deps() {
     fandhe-auth-db-tests) echo "fandhe-auth-core fandhe-auth-secret" ;;
     fandhe-auth-client) echo "fandhe-auth-secret" ;;
     fandhe-auth-plugin-oidc) echo "fandhe-auth-core fandhe-auth-secret" ;;
-    fandhe-auth-hub-stub) echo "fandhe-auth-secret" ;;
+    fandhe-auth-rp-stub) echo "fandhe-auth-secret" ;;
     fandhe-auth-console-stub) echo "" ;;
-    fandhe-auth-it-harness) echo "fandhe-auth-secret fandhe-auth-hub-stub fandhe-auth-console-stub" ;;
+    fandhe-auth-it-harness) echo "fandhe-auth-secret fandhe-auth-rp-stub fandhe-auth-console-stub" ;;
     fandhe-auth-e2e-harness) echo "fandhe-auth-secret" ;;
     fandhe-auth-load-harness) echo "" ;;
     fandhe-auth-trial-deps) echo "fandhe-auth-secret" ;;
@@ -65,7 +65,7 @@ allowed_deps() {
 # normal・build の辺で現れたら allowed_deps だけで判定し、ここに書いた crate でも拒否する（試験用の許可を本体側へ広げない）。
 dev_only_deps() {
   case "$1" in
-    fandhe-auth-load-harness) echo "fandhe-auth-it-harness fandhe-auth-hub-stub fandhe-auth-secret" ;;
+    fandhe-auth-load-harness) echo "fandhe-auth-it-harness fandhe-auth-rp-stub fandhe-auth-secret" ;;
     *) echo "" ;;
   esac
 }

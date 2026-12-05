@@ -28,7 +28,7 @@ fn caller() -> ConsoleCredentialCaller {
         device_authorization_endpoint: "https://auth.example.test/device".to_owned(),
         token_endpoint: "https://auth.example.test/token".to_owned(),
         revocation_endpoint: "https://auth.example.test/revoke".to_owned(),
-        registration_revocation_endpoint: "https://hub.example.test/revoke".to_owned(),
+        registration_revocation_endpoint: "https://rp.example.test/revoke".to_owned(),
     })
 }
 
@@ -230,7 +230,7 @@ fn outputs_do_not_contain_borrowed_secrets() {
     let _ = c.revoke_token(TOKEN, TokenTypeHint::AccessToken, Some(PROOF), &mut p);
     let _ = c.revoke_registration(REG_ID, &mut p);
     let req = RegistrationRevocationRequest {
-        endpoint: "https://hub.example.test/revoke".to_owned(),
+        endpoint: "https://rp.example.test/revoke".to_owned(),
         registration_id: REG_ID.to_owned(),
     };
     let text = format!(
@@ -388,7 +388,7 @@ fn issue_revoke_then_delivery_rejects() {
             exp: 2000,
         },
         decider: ValidityAnswer::Valid,
-        hub: ValidityAnswer::Valid,
+        host: ValidityAnswer::Valid,
     };
     let mut dp = ScriptedDeliveryPorts::new(script_d.clone());
     assert_eq!(

@@ -5,7 +5,7 @@
 
 この文書は洗い出しの整理であり、判定・値の決定・「確定」への変更は人が行う（`ACPT-7`）。
 `RVPG-60` のステータスは検討中のまま変えない。spec の本文・疑似コード・PoC のシグネチャは逐語で写さず、ID と仮称で引く。
-Hub の値・本文は写さず、Hub の ID だけで引く。
+組込み先の値・本文は写さない。
 
 - 基準: `docs/spec` の pin は `5f97f38`。
 - **仮称の宣言**: この文書に出る trait・型・関数の名前はすべて仮称で、この repo の公開 API ではない
@@ -16,7 +16,7 @@ Hub の値・本文は写さず、Hub の ID だけで引く。
 
 ### 1. 候補の一覧（`RVPG-60` が挙げる差し替え点）
 
-`RVPG-60` は、組込み先（Hub の `AEVT`・`ASTORE`・`ARUN`）が実装する差し替え点として 4 つを挙げる。
+`RVPG-60` は、組込み先が実装する差し替え点として 4 つを挙げる。
 
 | 仮称 | 役割の要旨 | 実装する側・呼ぶ側 | 関係する RVPG の行（map の仮称の列） | spec 内の材料 |
 | --- | --- | --- | --- | --- |
@@ -41,21 +41,21 @@ Hub の値・本文は写さず、Hub の ID だけで引く。
 | `NoticeReceiver::apply` | `RVPG-23`・`RVPG-36` | 本体の関数（受け側の適用規則） |
 | `EgressPolicy` | `RVPG-24`・`RVPG-26`・`RVPG-27`・`RVPG-50`・`RVPG-51` | 他の契約と重なる（外向き通信は `HOST-7`。宛先・https・リダイレクト不追従の要求は各 ID で引く） |
 | `NoticeRetentionConfig::validate` | `RVPG-30`・`RVPG-43` | 本体の設定の検査（`RVPG-60` の期待が本体の契約として名を挙げる） |
-| `StateVersionLedger` | `RVPG-22` | 他の契約と重なる（ストレージ契約。`ASTORE-38`） |
-| `IssuanceRecord` | `RVPG-15`・`RVPG-25` | `RVPG-15` は契約で `ASTORE-25` と結ばれ、ストレージ契約と重なる。`RVPG-25` は map で本体（CORE）の分類 |
-| `NoticeKind` | `RVPG-11` | map で契約（CONTRACT）の分類。型とストアの制約の両面があり、ストレージ契約（`ASTORE-25`）と重なる |
+| `StateVersionLedger` | `RVPG-22` | 他の契約と重なる（ストレージ契約） |
+| `IssuanceRecord` | `RVPG-15`・`RVPG-25` | `RVPG-15` は契約でストレージ契約と結ばれ、重なる。`RVPG-25` は map で本体（CORE）の分類 |
+| `NoticeKind` | `RVPG-11` | map で契約（CONTRACT）の分類。型とストアの制約の両面があり、ストレージ契約と重なる |
 | `NoticeRouter` | `RVPG-17` | 本体の関数 |
 
 ### 3. 一覧から外すもの（理由と受け先）
 
-- `HeartbeatEmitter`: 生存確認の送出は Hub の仮称へ移した（`RVPG-60` の 2026-10-31 追記、`A-2026-10-31-3`、Hub `AEVT-23`）。
+- `HeartbeatEmitter`: 生存確認の送出は組込み先の仮称へ移した（`RVPG-60` の 2026-10-31 追記、`A-2026-10-31-3`）。
 - `AuthStatusObserver`（`observe`・`probe`）: 本体が実装して組込み先が呼ぶ契約で、組込み先が実装する差し替え点ではない（`RVPG-62`）。受け先は `TASK-786`。
-- Hub が実行する項目: map で `HUB` に分類された `RVPG-32`〜`RVPG-35`・`RVPG-37`・`RVPG-44`〜`RVPG-49`・`RVPG-52`・`RVPG-58`。
-  再送の間隔・取り出し間隔・タイムアウト・dead letter などの実行値は Hub の `AEVT`・`AOPS` が持つ。
+- 組込み先が実行する項目: map で組込み先に分類された `RVPG-32`〜`RVPG-35`・`RVPG-37`・`RVPG-44`〜`RVPG-49`・`RVPG-52`・`RVPG-58`。
+  再送の間隔・取り出し間隔・タイムアウト・dead letter などの実行値は組込み先が持つ。
 
 ### 4. 取り違えない注意（書き手の読み）
 
-- `crates/hub-stub` の変更のフィードの口は Hub 側の試験用 stub の口で、本体の `ChangeFeed` 契約ではない（`TASK-398` で置き換える予定の印が付いている）。
+- `crates/rp-stub` の変更のフィードの口は RP 側の試験用 stub の口で、本体の `ChangeFeed` 契約ではない（`TASK-398` で置き換える予定の印が付いている）。
 - `crates/core/src/recovery_notice.rs` は名前が似ているだけで、失効の通知の契約ではない。
 - `NoticeOutbox` とストレージ契約（送信 outbox。`AUDB-22`・`AUDB-62`）との重なり、および `db_contract` の骨組みを足す open PR との関係は、論点として置くだけにする。置き場は決めない。
 

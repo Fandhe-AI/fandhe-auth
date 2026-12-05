@@ -1,10 +1,9 @@
-//! JWKS の取得の模擬（TASK-7・#65）。試験専用で、実物の Hub ではない。
+//! JWKS の取得の模擬（TASK-7・#65）。試験専用で、実物の RP ではない。
 //!
-//! 役割: Hub と `fandhe-auth` の間の JWKS の流れは 2 方向ある（書き手の読み。人の確認を待つ）。
-//! - [`HubJwksEndpoint`]: `fandhe-auth` が Hub の JWKS（assertion の検証用の鍵）を取得する側の相手。
-//!   Hub の JWKS を返し、前段の中間キャッシュの上限（C_max）を模す（OCL-31〜37・Hub D-2026-10-22-1）。
-//! - [`AuthJwksFetcher`]: Hub が `fandhe-auth` の JWKS を取得して鍵の集合を保つ側（SIGN-39・SIGN-45・SIGN-47、
-//!   Hub D-2026-10-20-2・Hub D-2026-10-16-17）。取得の下限は `jwks_fetch_min_interval`、保持の上限 U は
+//! 役割: RP と `fandhe-auth` の間の JWKS の流れは 2 方向ある（書き手の読み。人の確認を待つ）。
+//! - [`RpJwksEndpoint`]: `fandhe-auth` が RP の JWKS（assertion の検証用の鍵）を取得する側の相手。
+//!   RP の JWKS を返し、前段の中間キャッシュの上限（C_max）を模す（OCL-31〜37）。
+//! - [`AuthJwksFetcher`]: RP が `fandhe-auth` の JWKS を取得して鍵の集合を保つ側（SIGN-39〔移管済み〕・SIGN-45・SIGN-47）。取得の下限は `jwks_fetch_min_interval`、保持の上限 U は
 //!   `jwks_stale_max` で受け、U を超えたら鍵を返さない（fail-closed）。呼び出し先は [`AuthJwksPort`]。
 //!
 //! 設計上の約束:
@@ -12,10 +11,10 @@
 //!   `jwks_uri` は参照せず、取得もしない。
 //! - 出す `alg` は ES256 に固定し、設定や入力から導かない（SIGN-1・SIGN-6）。JWKS に出すのは公開の欄だけで、
 //!   秘密鍵の欄（`d`）は型として持たない。点は長さと接頭辞を確かめてから x・y に分ける。
-//! - 数値は設定で受ける（[`HubStubConfig`]）。本番の値を置かない（A-2026-10-28-1）。
+//! - 数値は設定で受ける（[`RpStubConfig`]）。本番の値を置かない（A-2026-10-28-1）。
 //! - 本文は文字列で持つ。遅れ・拒否・壊れた本文の注入は [`crate::fault`] が外側から包んで足す。
 //!
-//! 書き手の読み（spec に定めが無い。実物との差は `docs/stubs/hub-stub.md` に書いた〔#69〕）:
+//! 書き手の読み（spec に定めが無い。実物との差は `docs/stubs/rp-stub.md` に書いた〔#69〕）:
 //! - 経過がちょうど C_max ならまだ保持する。1 秒未満の C_max は秒へ切り上げる。
 //! - 時計の巻き戻り（`now < stored_at`）では古い本文を返さず origin を取り直す。
 //! - `max-age` は整数の秒で、1 秒未満の端数は切り捨てる。
@@ -28,7 +27,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 
 use crate::assertion::AssertionSigningKey;
-use crate::config::HubStubConfig;
+use crate::config::RpStubConfig;
 use crate::presentation::VerificationKey;
 
 /// 公開鍵の点が非圧縮の P-256（0x04 ‖ x ‖ y の 65 バイト）でなかった。
@@ -101,8 +100,8 @@ struct CacheEntry {
     stored_at: u64,
 }
 
-/// Hub の JWKS を返す模擬。origin（載せている鍵）と前段の中間キャッシュ（C_max）を持つ。
-pub struct HubJwksEndpoint {
+/// RP の JWKS を返す模擬。origin（載せている鍵）と前段の中間キャッシュ（C_max）を持つ。
+pub struct RpJwksEndpoint {
     max_age: Duration,
     cache_max: Duration,
     keys: Vec<Value>,
@@ -111,10 +110,10 @@ pub struct HubJwksEndpoint {
     records: Vec<JwksServeRecord>,
 }
 
-impl std::fmt::Debug for HubJwksEndpoint {
+impl std::fmt::Debug for RpJwksEndpoint {
     /// 鍵の数・版・記録の件数だけを出す。
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("HubJwksEndpoint")
+        f.debug_struct("RpJwksEndpoint")
             .field("keys", &self.keys.len())
             .field("version", &self.version)
             .field("records", &self.records.len())
@@ -122,8 +121,8 @@ impl std::fmt::Debug for HubJwksEndpoint {
     }
 }
 
-impl HubJwksEndpoint {
-    pub fn new(config: &HubStubConfig) -> Self {
+impl RpJwksEndpoint {
+    pub fn new(config: &RpStubConfig) -> Self {
         Self {
             max_age: *config.jwks_max_age.get(),
             cache_max: *config.jwks_cache_max.get(),
@@ -175,7 +174,7 @@ impl HubJwksEndpoint {
     }
 
     /// `now` に JWKS を返す。C_max 以内のキャッシュがあればそれを返し、なければ origin を取り直す。
-    /// 遅れ・拒否・壊れた本文の注入は [`crate::fault::HubFaultInjector::serve_jwks`] が外側で行い、この関数は変えない。
+    /// 遅れ・拒否・壊れた本文の注入は [`crate::fault::RpFaultInjector::serve_jwks`] が外側で行い、この関数は変えない。
     pub fn serve(&mut self, now: u64) -> JwksResponse {
         let limit = ceil_secs(self.cache_max);
         let max_age = self.max_age.as_secs();
@@ -343,7 +342,7 @@ fn parse_es256_jwk(v: &Value) -> JwkParse {
     JwkParse::Usable(VerificationKey::es256(kid, point))
 }
 
-/// Hub が `fandhe-auth` の JWKS を取得して鍵の集合を保つ側の模擬。
+/// RP が `fandhe-auth` の JWKS を取得して鍵の集合を保つ側の模擬。
 pub struct AuthJwksFetcher {
     min_interval: Duration,
     stale_max: Duration,
@@ -365,7 +364,7 @@ impl std::fmt::Debug for AuthJwksFetcher {
 }
 
 impl AuthJwksFetcher {
-    pub fn new(config: &HubStubConfig) -> Self {
+    pub fn new(config: &RpStubConfig) -> Self {
         Self {
             min_interval: *config.jwks_fetch_min_interval.get(),
             stale_max: *config.jwks_stale_max.get(),

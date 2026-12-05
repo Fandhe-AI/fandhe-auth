@@ -1,5 +1,7 @@
 # fandhe-auth-trial-deps
 
+2026-12-05 追記: `hub-stub`（`fandhe-auth-hub-stub`）は `rp-stub`（`fandhe-auth-rp-stub`）へ名前替えした（利用者の回答）。以下の記録中の旧名は、記録した時点の名前と出力のまま残す。
+
 依存の試し実装（TASK-4 の 6/6、Issue #35）。採用した crate が最小の形で成立するかを確かめる試験専用の crate である。
 
 ## 位置づけ

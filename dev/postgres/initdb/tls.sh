@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 開発・検証用 PostgreSQL の初期化（TASK-5）。公式 image の初期化（/docker-entrypoint-initdb.d）から
-# コンテナ内で 1 度だけ呼ばれる。参照実装の接続は TLS 必須（Require。AUDP-9 → Hub ASTORE-55）なので、
+# コンテナ内で 1 度だけ呼ばれる。この参照実装は平文を拒否し TLS 必須（Require）にする（行 AUDP-9 は移管済みで、本番の実行は組込み先）ので、
 # 起動のたびに自己署名の証明書をコンテナ内（tmpfs の PGDATA）に作り、TCP を TLS 必須にする。
 # コンテナ内で動くので scripts/lib.sh は読まない。鍵はホストにもリポジトリにも出さない。
 # 証明書の検証（VerifyFull。AUDP-10・AUDP-11）は対象外で、Require の範囲にとどめる。

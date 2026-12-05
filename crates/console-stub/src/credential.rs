@@ -8,7 +8,7 @@
 //! - 発行: Device Authorization の開始（DGRT-1。DPoP の proof を開始に付けられる AGCR-8）と、
 //!   `device_code` grant での交換（DGRT-7・DGRT-8。DPoP 結合は `token_type=DPoP`・`cnf.jkt`、AGCR-1）。
 //! - 失効: エージェント自身の revocation（RFC 7009。AGCR-43・OPRV-53）と、エージェントの登録の失効
-//!   （AGCR-35・AGCR-36。受付の正本は Hub ARUN-58）。後者は本人の画面操作を試験が代わりに起こす呼び出しで、
+//!   （AGCR-35・AGCR-36）。後者は本人の画面操作を試験が代わりに起こす呼び出しで、
 //!   判定・承認・自動失効を行う経路ではない（AGCR-35・HAPR-1）。
 //! - 経路名は最終でなく（D-2026-10-17-84）、URL はすべて設定で受ける。
 //!

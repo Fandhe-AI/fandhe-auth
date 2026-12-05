@@ -56,7 +56,7 @@ fn conds(started: &[(ConditionComponent, bool)]) -> MeasurementConditions {
 
 #[test]
 fn golden_matches_sample_with_closed_loop() {
-    let out = conds(&[(ConditionComponent::HubStub, true)]).to_string();
+    let out = conds(&[(ConditionComponent::RpStub, true)]).to_string();
     let mut expected = String::new();
     for k in [
         "cpu_count",
@@ -73,7 +73,7 @@ fn golden_matches_sample_with_closed_loop() {
     ));
     expected.push_str(&format!("condition_component: Host not_started {TAIL}\n"));
     expected.push_str(&format!(
-        "condition_component: HubStub started stub {TAIL}\n"
+        "condition_component: RpStub started stub {TAIL}\n"
     ));
     expected.push_str(&format!(
         "condition_component: ConsoleStub not_started {TAIL}\n"
@@ -100,7 +100,7 @@ fn rows_always_present_and_note_only_with_stub() {
     for started in [
         vec![(ConditionComponent::ConsoleStub, true)],
         vec![
-            (ConditionComponent::HubStub, true),
+            (ConditionComponent::RpStub, true),
             (ConditionComponent::ConsoleStub, true),
         ],
     ] {
@@ -115,8 +115,8 @@ fn rows_always_present_and_note_only_with_stub() {
 fn components_reject_duplicate_and_stub_mismatch() {
     assert_eq!(
         ComponentConditions::new(&[
-            (ConditionComponent::HubStub, true),
-            (ConditionComponent::HubStub, true)
+            (ConditionComponent::RpStub, true),
+            (ConditionComponent::RpStub, true)
         ])
         .unwrap_err(),
         ConditionError::DuplicateComponent
@@ -126,11 +126,11 @@ fn components_reject_duplicate_and_stub_mismatch() {
         ConditionError::StubMismatch
     );
     assert_eq!(
-        ComponentConditions::new(&[(ConditionComponent::HubStub, false)]).unwrap_err(),
+        ComponentConditions::new(&[(ConditionComponent::RpStub, false)]).unwrap_err(),
         ConditionError::StubMismatch
     );
     let e = ConditionError::StubMismatch;
-    assert!(!format!("{e} {e:?}").contains("HubStub"));
+    assert!(!format!("{e} {e:?}").contains("RpStub"));
 }
 
 #[test]

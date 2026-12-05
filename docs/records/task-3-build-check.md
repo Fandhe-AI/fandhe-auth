@@ -9,7 +9,7 @@
 ## 1. 目的と範囲
 
 - 対象: `TASK-3` の成果物（workspace の Cargo 設定、crate の雛形、依存の向きの検査、ビルド手順の文書）の確認。
-- 段階 2 の crate と Hub が担当する crate を含めていないこと（`LIB-14`・`LIB-15`）を数えて残す。
+- 段階 2 の crate と組込み先が担当する crate を含めていないこと（`LIB-14`・`LIB-15`）を数えて残す。
 - 本文（spec）は転記しない。ID・件数・コマンドの出力だけを書く。
 - 出力中の絶対パスは `<repo>` に置き換えた。
 
@@ -43,7 +43,7 @@
 | 区分 | 名前 | members | ディレクトリ |
 |---|---|---|---|
 | 段階 2 | `backend`・`frontend`・`webauthn-wasm` | 各 0 | 各 0 |
-| Hub 担当 | `server`・`db-pg`・`db-fandhe`・`db-migrate` | 各 0 | 各 0 |
+| 組込み先担当 | `server`・`db-pg`・`db-fandhe`・`db-migrate` | 各 0 | 各 0 |
 | `D-2026-10-27-8` の名前で段階 1 に入らないもの | `db-contract`・`types`・`webauthn`・`provider`・`keys` | 各 0 | 各 0 |
 
 - `cargo tree --workspace --locked -e normal,build,dev --target all -i web-sys`:

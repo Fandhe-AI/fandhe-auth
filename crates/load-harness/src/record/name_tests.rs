@@ -494,7 +494,7 @@ fn conditions_of(started: &[(ConditionComponent, bool)]) -> MeasurementCondition
 }
 
 fn conditions() -> MeasurementConditions {
-    conditions_of(&[(ConditionComponent::HubStub, true)])
+    conditions_of(&[(ConditionComponent::RpStub, true)])
 }
 
 /// 文脈 `session` で段階を回す。呼び出しの回数を `calls` に数える。
@@ -524,7 +524,7 @@ fn evidence(s: u64) -> Result<RunEvidence, LoadRecordError> {
     let calls = AtomicU64::new(0);
     run_in(
         RunSession::new(file_at(s), s, conditions())?,
-        &[ConditionComponent::HubStub],
+        &[ConditionComponent::RpStub],
         &plan(),
         &calls,
     )
@@ -621,23 +621,23 @@ fn run_session_binds_exercised_components_to_conditions() {
     assert_eq!(
         bad(
             conditions(),
-            &[ConditionComponent::HubStub, ConditionComponent::Host]
+            &[ConditionComponent::RpStub, ConditionComponent::Host]
         ),
         LoadRecordError::InvalidRunEvidence
     );
     // 実物だけの構成で stub を申告した実行は作れない（note: を欠いた stub の記録を作らない）。
     let real_only = conditions_of(&[(ConditionComponent::Database, false)]);
     assert_eq!(
-        bad(real_only, &[ConditionComponent::HubStub]),
+        bad(real_only, &[ConditionComponent::RpStub]),
         LoadRecordError::InvalidRunEvidence
     );
     // stub の種類を実物として構成に載せる道も無い。
     assert_eq!(
-        ComponentConditions::new(&[(ConditionComponent::HubStub, false)]).unwrap_err(),
+        ComponentConditions::new(&[(ConditionComponent::RpStub, false)]).unwrap_err(),
         ConditionError::StubMismatch
     );
     let t = build(0, 0, vec![]).unwrap().to_string();
-    assert!(t.contains("condition_component: HubStub started stub "));
+    assert!(t.contains("condition_component: RpStub started stub "));
     assert!(t.contains("note: stub results are not counted as real results\n"));
 }
 
@@ -651,7 +651,7 @@ fn run_session_stage_error_is_reported() {
     );
     let e = run_spec_in(
         RunSession::new(file_at(0), 0, conditions()).unwrap(),
-        &[ConditionComponent::HubStub],
+        &[ConditionComponent::RpStub],
         &other,
         &plan(),
         &calls,
@@ -924,7 +924,7 @@ fn measured_requires_a_value_and_allowed_name() {
     let calls = AtomicU64::new(0);
     let ev = RunSession::new(file(), 0, conditions())
         .unwrap()
-        .run(&[ConditionComponent::HubStub], &spec(), &plan(), || {
+        .run(&[ConditionComponent::RpStub], &spec(), &plan(), || {
             calls.fetch_add(1, Ordering::Relaxed);
             CallResult::Rejected
         })

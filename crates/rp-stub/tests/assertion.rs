@@ -1,4 +1,4 @@
-//! TASK-7 #61・#68: Hub が `private_key_jwt` の assertion で口を呼ぶ模擬の確認。
+//! TASK-7 #61・#68: RP が `private_key_jwt` の assertion で口を呼ぶ模擬の確認。
 //! #68 で `aud` の作り分け・`params()` の並び・`jti()` を足した。
 //! 鍵は実行時に生成し、コミットしない。値は予約 TLD `.test` の仮の値。
 //!
@@ -10,28 +10,28 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use fandhe_auth_hub_stub::assertion::{
+use fandhe_auth_rp_stub::assertion::{
     AssertionClaims, AssertionRequest, AssertionSigningKey, AssertionTarget, Audience, AuthPort,
-    CallOutcome, CallRejected, CalledEndpoint, ClientAssertionType, HubAssertionCaller,
-    PortResponse,
+    CallOutcome, CallRejected, CalledEndpoint, ClientAssertionType, PortResponse,
+    RpAssertionCaller,
 };
-use fandhe_auth_hub_stub::config::{HubStubConfig, StubValue};
+use fandhe_auth_rp_stub::config::{RpStubConfig, StubValue};
 use ring::signature::ECDSA_P256_SHA256_FIXED;
 use ring::signature::UnparsedPublicKey;
 use serde_json::{Value, json};
 
 const ISS: &str = "https://auth.example.test";
-const CLIENT_ID: &str = "hub-client.test";
+const CLIENT_ID: &str = "rp-client.test";
 const MAX: u64 = 300;
 const NOW: u64 = 1_000;
 const JWT_BEARER: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 
-fn config() -> HubStubConfig {
-    HubStubConfig {
+fn config() -> RpStubConfig {
+    RpStubConfig {
         client_id: StubValue::test(CLIENT_ID.to_owned()),
-        public_host: StubValue::test("hub.example.test".to_owned()),
-        jwks_uri: StubValue::test("https://hub.example.test/jwks".to_owned()),
-        logout_receiver_uri: StubValue::test("https://hub.example.test/logout".to_owned()),
+        public_host: StubValue::test("rp.example.test".to_owned()),
+        jwks_uri: StubValue::test("https://rp.example.test/jwks".to_owned()),
+        logout_receiver_uri: StubValue::test("https://rp.example.test/logout".to_owned()),
         jwks_max_age: StubValue::test(Duration::from_secs(1)),
         jwks_fetch_min_interval: StubValue::test(Duration::from_secs(2)),
         jwks_cache_max: StubValue::test(Duration::from_secs(3)),
@@ -42,13 +42,13 @@ fn config() -> HubStubConfig {
     }
 }
 
-fn caller() -> (HubAssertionCaller, Vec<u8>) {
+fn caller() -> (RpAssertionCaller, Vec<u8>) {
     let key = AssertionSigningKey::generate("k1").unwrap();
     let public = key.public_key().to_vec();
     let target = AssertionTarget {
         issuer: ISS.to_owned(),
     };
-    (HubAssertionCaller::new(&config(), target, key), public)
+    (RpAssertionCaller::new(&config(), target, key), public)
 }
 
 fn decode(part: &str) -> Vec<u8> {
@@ -114,7 +114,7 @@ impl AuthPort for FakePort {
     }
 }
 
-fn conforming_request(c: &HubAssertionCaller, ep: CalledEndpoint) -> AssertionRequest {
+fn conforming_request(c: &RpAssertionCaller, ep: CalledEndpoint) -> AssertionRequest {
     let a = c.sign(&c.conforming_claims("jti-1", NOW)).unwrap();
     c.request(ep, &a, ClientAssertionType::JwtBearer, true, vec![])
 }

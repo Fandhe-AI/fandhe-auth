@@ -18,8 +18,8 @@ TASK-13 の設計の下書き。名前・形式の識別子・キー名・文言
 | InstanceSigterm | `instance_sigterm` | instance | なし | 3/8 |
 | InstanceSigkill | `instance_sigkill` | instance | なし | 3/8 |
 | ExternalStoreBlock | `external_store_block` | external_store | なし | 4/8 |
-| HubStubDelay | `hub_stub_delay` | hub_stub | `port`・`delay_ms` | 5/8（済） |
-| HubStubRefusal | `hub_stub_refusal` | hub_stub | `port`・`refusal` | 5/8（済） |
+| RpStubDelay | `rp_stub_delay` | rp_stub | `port`・`delay_ms` | 5/8（済） |
+| RpStubRefusal | `rp_stub_refusal` | rp_stub | `port`・`refusal` | 5/8（済） |
 | ClockSkew | `clock_skew` | instance（仮） | `skew_ms` | 6/8（済） |
 
 根拠: AVLB-31（時計のずれ）・AVLB-33（`SIGTERM`・`SIGKILL`）・ORST-17（DB の外の保存先）。
@@ -53,7 +53,7 @@ PoC-7 の手順 6 の向き（転送器が応答に遅延を足す・経路を�
   を返し、その記録は正しい記録として使わない。
 - 停止の時刻は `Applied` の `at`・`offset_ms`（記録の形式は変えない）。`wait_exit` は終了の観察（signal 番号・終了コード）
   を返すだけで記録しない。注入の呼び出しは待たない。
-- 再起動は `Released` にしない。呼び出し元が新しいハンドルを作る。再起動を回す試験（AVLB-33）は Hub `ARUN-76`。
+- 再起動は `Released` にしない。呼び出し元が新しいハンドルを作る。再起動を回す試験（AVLB-33）は組込み先の担当。
 - 誤りと `Debug` に pid・コマンド・`io::Error` の文言を載せない（SECR-11・SECR-23）。
 - 試験: `make test`（`tests/fault_instance.rs`）。`SignalUnavailable` の経路は未検証。
 
@@ -77,7 +77,7 @@ PoC-7 の手順 6 の向き（転送器が応答に遅延を足す・経路を�
   解除のときに待ち行列から排出して切った接続も数える。遮断中で待ち行列にあってまだ accept していない接続は、解除の排出までは数えない。
 - 記録は `applied`・`released` の `external_store_block target=external_store`。基準線では記録が拒否し、注入もしない。
 - 誤りと `Debug` にポート・アドレスを載せない（SECR-11・SECR-23）。
-- 根拠: ORST-17・ORST-2。保存先の実体は未決（Hub `ASTORE-38`）。Host への結線は `TODO(TASK-716)`。
+- 根拠: ORST-17・ORST-2。保存先の実体は未決。Host への結線は `TODO(TASK-716)`。
 - 試験: `cargo test -p fandhe-auth-it-harness --test fault_external_store`（`make test` に含む）。
   - OS の条件（#6016）: `block_returns_promptly_while_accept_is_stalled_on_upstream` は、旧実装では待ち行列のあふれで SYN を捨てる挙動に依っており、OS ごとに結果が分かれた（過去の制約）。現行の試験は SYN の破棄に依らない。
     `ignore` で外さず全 OS で同じ契約を検証し、土台が組めない環境では観測した誤りの種類つきで失敗させる（AUDB-6。macOS での確認は未検証）。
@@ -95,7 +95,7 @@ PoC-7 の手順 6 の向き（転送器が応答に遅延を足す・経路を�
 
 ## 遮断の順序と境界の契約（#5983）
 
-2/8 の `DbFaultProxy`（4/8 の `ExternalStoreFaultProxy` も同じ）の契約。根拠は ORST-17。保存先の実体は未決（ORST-2・Hub `ASTORE-38`）。
+2/8 の `DbFaultProxy`（4/8 の `ExternalStoreFaultProxy` も同じ）の契約。根拠は ORST-17。保存先の実体は未決（ORST-2）。
 
 - `block()` の順序: `conns` のロックを取る → `Applied` を記録 → 遮断の状態を入れ、世代を進め、登録済みの接続を切る → ロックを外す。
   記録が拒否されたら状態を変えない（fail-closed）。先に状態を変えると「記録が無いのに切れた」が起こるので、この順を契約にする。
@@ -128,32 +128,32 @@ PoC-7 の手順 6 の向き（転送器が応答に遅延を足す・経路を�
   （`block()` の後に上流へ届かない・client 向きが期限内に終わる・記録の時刻の下限・待ち行列の接続が上流へ届かない）。
   時間に依る確認は下限・期限だけにする。
 
-## Hub の stub の遅れと拒否（5/8）
+## RP の stub の遅れと拒否（5/8）
 
-`crates/it-harness/src/fault/hub_stub.rs` の `HubStubFaultInjector`（仮称）。hub-stub の `HubFaultInjector`（TASK-7 #66）を
+`crates/it-harness/src/fault/rp_stub.rs` の `RpStubFaultInjector`（仮称）。rp-stub の `RpFaultInjector`（TASK-7 #66）を
 `FaultTimeline` と結ぶ。判定・内側を呼ばない約束（jti を既受信にしない・最終受信時刻を進めない・JWKS のキャッシュを変えない）は
-hub-stub の実装をそのまま使い、作り直さない。
+rp-stub の実装をそのまま使い、作り直さない。
 
 - 入口: `new(wait, &timeline)`（1 つの実行に結ぶ）・`finish`（注入器を消費し、記録と呼び出しの記録を組で返す。別の実行の記録は `RunMismatch`）・`apply`・`release`・`present`・`receive_logout`・`receive_heartbeat`・`serve_jwks`・`call_log`・`active_count`。
-  受け口は呼び出しごとに借りる（`HubStubSession` に足さない）。種類は `hub_stub_delay`・`hub_stub_refusal`。
+  受け口は呼び出しごとに借りる（`RpStubSession` に足さない）。種類は `rp_stub_delay`・`rp_stub_refusal`。
   受け口は 7/8 から `bind_receiver` で実行に結んだ `RunBound<..>` を渡す（下の「基準線の実行（7/8）」）。
-- 「TASK-7 の設定の仕組み」は `HubFaultConfig`・`FaultRule`・`CallWindow` と `set_faults` と読む。`HubStubConfig` には欄を足さない。
+- 「TASK-7 の設定の仕組み」は `RpFaultConfig`・`FaultRule`・`CallWindow` と `set_faults` と読む。`RpStubConfig` には欄を足さない。
 - 開始は `CallWindow { first: 1, last: None }`（以降すべて）の規則を入れた設定の差し替え、解除はその規則を除いた設定の差し替え。
-- 同じ口の遅れと拒否（各最大 1 件）は 1 つの規則に合成する。hub-stub は最初に当たった 1 件だけを使うため、分けると片方が落ちる。
+- 同じ口の遅れと拒否（各最大 1 件）は 1 つの規則に合成する。rp-stub は最初に当たった 1 件だけを使うため、分けると片方が落ちる。
 - 記録（`Applied`・`Released`）が先、設定の差し替えが後。基準線・記録の拒否では状態を変えない（fail-closed）。
 - 事象に呼び出しの記録の件数（`log_pos`）を添える。呼び出し `i` は `log_pos <= i` の事象より後・次の事象より前に起きたと読み、同じ障害を二度適用・解除しても期間と呼び出しを順序で照合できる。
-- 1 つの実行に結べる注入器は 1 つ（2 つ目の `new` は `AlreadyBound`）。`FaultTimeline` は `Clone` しない。公開の直接記録（`record_now`・`record_at`）は、結合の有無によらず Hub の stub の事象を常に拒否する（`HubStubEventOutsideInjector`）。注入器を結んだ実行の `FaultTimeline::finish` も拒否し（`InjectorBound`）、確定は `HubStubFaultInjector::finish` だけが行う。`log_pos` を付ける入口は注入器の内部だけ（`pub(crate)`）で、Hub の stub の事象は `log_pos` を必須にし（無ければ `LogPosRequired`）、Hub の stub 以外は受けず、位置の逆行は拒否する。形式の試験が要る人工の事象は、crate 内の単体試験（`#[cfg(test)]`）で組む。
+- 1 つの実行に結べる注入器は 1 つ（2 つ目の `new` は `AlreadyBound`）。`FaultTimeline` は `Clone` しない。公開の直接記録（`record_now`・`record_at`）は、結合の有無によらず RP の stub の事象を常に拒否する（`RpStubEventOutsideInjector`）。注入器を結んだ実行の `FaultTimeline::finish` も拒否し（`InjectorBound`）、確定は `RpStubFaultInjector::finish` だけが行う。`log_pos` を付ける入口は注入器の内部だけ（`pub(crate)`）で、RP の stub の事象は `log_pos` を必須にし（無ければ `LogPosRequired`）、RP の stub 以外は受けず、位置の逆行は拒否する。形式の試験が要る人工の事象は、crate 内の単体試験（`#[cfg(test)]`）で組む。
 - 注入器は実行をまたいで使わない。基準線・次の実行には新しい注入器を作る（有効な規則と呼び出しの記録を持ち越さない。fail-closed）。
 - 解除は開始と同じ種類・値でだけ受ける。二重の開始は `AlreadyActive`、無い解除は `NotActive`。
 - `MalformedBody` は JWKS の口だけ。`FaultKind::validate` が他の口を拒否する（1/8 の挙動を狭めた）。
 - 遅れは `Wait` のフックへ渡すだけ。眠る実装は出さない。7/8 から、遅れは内側の呼び出しが戻った直後に溜め場から流す。
-  `HubStubHandle::with` の中で受け口を直接呼べば今までどおりロックの中で走る。ロックの外で走らせるには `HubStubHandle::with_injector` を使う。
-- hub-stub の呼び出しの記録（`at` は試験の論理時刻）は `FaultRecord` に入れず、`call_log()` で読む。対応は順序だけ。`finish` が記録と呼び出しの記録を組で返すので、終了後にも照合できる。事象行に `log_pos` を足したため、記録の形式の版を `/2` に上げた。
-- 対象外の口: `AuthPort`・`ChangeFeedPort`・`AuthJwksPort`（hub-stub の設計で対象外）。
+  `RpStubHandle::with` の中で受け口を直接呼べば今までどおりロックの中で走る。ロックの外で走らせるには `RpStubHandle::with_injector` を使う。
+- rp-stub の呼び出しの記録（`at` は試験の論理時刻）は `FaultRecord` に入れず、`call_log()` で読む。対応は順序だけ。`finish` が記録と呼び出しの記録を組で返すので、終了後にも照合できる。事象行に `log_pos` を足したため、記録の形式の版を `/2` に上げた。
+- 対象外の口: `AuthPort`・`ChangeFeedPort`・`AuthJwksPort`（rp-stub の設計で対象外）。
 - 誤りと `Debug` に token・値を載せない（SECR-11・SECR-23〜27）。stub の合格を実物の合格に数えない（A-2026-10-28-9・ACPT-7）。
-- 根拠: TASK-13・AVLB-18・AVLB-22・RVPG-28・OCL-36・Hub AUTHC-21。Host への結線は `TODO(TASK-716)`。
-- 記録の例: `injection: 1 applied hub_stub_refusal target=hub_stub at=... offset_ms=... port=jwks refusal=status_503 log_pos=0`。
-- 試験: `cargo test -p fandhe-auth-it-harness --test fault_hub_stub`（`make test` に含む）。
+- 根拠: TASK-13・AVLB-18・AVLB-22・RVPG-28・OCL-36。Host への結線は `TODO(TASK-716)`。
+- 記録の例: `injection: 1 applied rp_stub_refusal target=rp_stub at=... offset_ms=... port=jwks refusal=status_503 log_pos=0`。
+- 試験: `cargo test -p fandhe-auth-it-harness --test fault_rp_stub`（`make test` に含む）。
 
 ## 基準線の実行（7/8）
 
@@ -171,7 +171,7 @@ hub-stub の実装をそのまま使い、作り直さない。
   確定した記録を返す。注入器は本体の中で実行ごとに作る。返った記録が渡した実行のものでなければ `RunMismatch`、両方の段の並びが
   一致しなければ `ShapeMismatch`（両方の記録を返す）。注入ありで 0 件なら本体の確定が `NoInjectionInFaultRun` を返す。
 - `PairedRecords::write_new(dir)`: 2 つを別のファイルへ書く。ファイル名にモードを入れた（`it-fault-<baseline|fault>-<started>-<pid>-<n>.txt`）。
-- 受け口の実行への結び付け（5/8 への指摘の対応）: `HubStubFaultInjector::bind_receiver`（所有）・`bind_receiver_mut`（借用。
+- 受け口の実行への結び付け（5/8 への指摘の対応）: `RpStubFaultInjector::bind_receiver`（所有）・`bind_receiver_mut`（借用。
   セッションの口 `&mut session.jwks` を所有権を取らずに結ぶ）で作った `RunBound` だけが、その注入器の受け口へ渡せる。
   別の実行の注入器の受け口は、内側へ委ねる前に `RunMismatch`（内側のログに入れず、`used` も立てない）。結んだ受け口から
   `&mut` を取り出して結び直す口は出さない（`get_mut`・`DerefMut` はなく、封印した trait のメソッドは外の crate が作れない印を要る。
@@ -180,25 +180,25 @@ hub-stub の実装をそのまま使い、作り直さない。
   の形でセッションの口へ直接注入できる（借用はクロージャの中で使い、外へ返さない。公開した鍵・キャッシュは引き継がれる）。
   借用の形は同じ口を実行をまたいで結べ、状態を持ち越す。守られるのは結んだ注入器との一致（`RunMismatch`）だけで、持ち越しは防がない。
   実行ごとに新しい受け口を作る形（`bind_receiver`）も残す。
-- `HubStubHandle::with_injector(&mut inj, |session, inj| ..)`: 遅れの `Wait` をセッションのロックを放した後・戻る前に流す。
+- `RpStubHandle::with_injector(&mut inj, |session, inj| ..)`: 遅れの `Wait` をセッションのロックを放した後・戻る前に流す。
 - 試験: `cargo test -p fandhe-auth-it-harness --test fault_baseline`（`make test` に含む。Docker なし）。上流の試験用サーバーは
   `tests/support/upstream.rs` へ移し、各接続に書き込みの打ち切りを置いた（`drop` の join に期限を持たせる）。
 - 試験の範囲の注記: `recorded_offsets_are_not_after_call_return` が確かめるのは「記録の `offset_ms` が呼び出しの復帰時刻を超えない」ことまで。
   `Applied` を記録した時点の状態（記録の後に状態を変える順序）は観測していない（未実施）。
 - 扱わない（8/8 の担当）: 使い方の文書・make ターゲット、`FaultFinishFailure` の `Error` 実装、遮断の境界・排出の条件の文書の書き直し。
-  → 8/8 で扱った（使い方の節・`make fault-trial`・`FaultFinishFailure` と `HubStubFinishFailure` の `Error` 実装・4/8 節と #5983 節の整理）。
+  → 8/8 で扱った（使い方の節・`make fault-trial`・`FaultFinishFailure` と `RpStubFinishFailure` の `Error` 実装・4/8 節と #5983 節の整理）。
 
 ## 時計のずれ（6/8）
 
 `crates/it-harness/src/fault/clock.rs` の `ClockSkewInjector`（制御側）と `SkewedClock`（読み取り側。仮称）。AVLB-31 の
 「1 つのインスタンスの時計を段階的にずらす」操作の道具で、`CLM-20`・`OCL-26`・`SESS-18`・`SESS-19` の判定そのものは確かめない（ACPT-7）。
-時計の差の測定と警報は Hub `AOPS-12`。
+時計の差の測定と警報は組込み先の担当。
 
 - 対象の決め方（仮）: 試験対象が読む壁時計の源（`SkewedClock`）に差を足す。OS の時計・DB のホストの時計・単調時計・子プロセスの時計はずらさない。
   LD_PRELOAD・環境変数・feature で切り替える経路は作らない（DPOL-30〜32）。
 - 入口: `ClockSkewInjector::new`・`with_base_clock`（基準の時計を渡す。決定的な試験用）・`clock`・`apply`・`release`・`step`・`finish`・`abandon`・`active_skew_ms`。
   標準の終了手順は `ClockSkewInjector::finish(timeline, recorded_at)`（記録の確定と共有のずれの 0 への復帰を同時に行う。別の実行のタイムラインは `RunMismatch` で返し、何も変えない）。
-  Hub の stub の注入器も結んだ実行は `HubStubFaultInjector::finish_with_clock(&mut clock_injector, timeline, recorded_at)` で確定する。時計の注入器を結んだ実行の `FaultTimeline::finish` と、
+  RP の stub の注入器も結んだ実行は `RpStubFaultInjector::finish_with_clock(&mut clock_injector, timeline, recorded_at)` で確定する。時計の注入器を結んだ実行の `FaultTimeline::finish` と、
   どちらか片方だけの `finish` は拒否される（`ClockInjectorBound`・`InjectorBound`。AVLB-31）。`abandon` は記録を確定せず共有のずれだけを戻す用途（途中で実行を捨てる場合。以後その注入器の `apply` は `Abandoned`）。
   `SkewedClock` は `now`・`unix_seconds`（切り捨て。stub の `now: u64` 用）・`skew_ms`。
 - 順序: 検査 → 二重の開始の確認 → 基準＋ずれが表せるかの確認（`OutOfRange`。何も記録しない）→ 記録 → 状態の変更。基準線・記録の拒否では状態を変えない（fail-closed。`step` の途中失敗は下記）。
@@ -238,7 +238,7 @@ note: ...
 ## 時計
 
 時刻はハーネスのプロセスの基準の時計で押す（壁時計 `at`〔秒〕と、実行開始からの単調時計の `offset_ms`）。
-試験対象に注入したずれた時計（6/8 の `SkewedClock`）や stub の引数の `now` は使わない。ずらすのは試験対象が読む `SkewedClock` だけ。hub-stub の `InjectionLog.at` は記録に入れず、`call_log()` で別に読む（5/8。事象の `log_pos` と呼び出しの順序で対応）。
+試験対象に注入したずれた時計（6/8 の `SkewedClock`）や stub の引数の `now` は使わない。ずらすのは試験対象が読む `SkewedClock` だけ。rp-stub の `InjectionLog.at` は記録に入れず、`call_log()` で別に読む（5/8。事象の `log_pos` と呼び出しの順序で対応）。
 
 ## 使い方（8/8）
 
@@ -250,14 +250,14 @@ note: ...
 - 正本の見本は `crates/it-harness/tests/fault_trial.rs`（主試験 `small_fault_trial_writes_baseline_and_fault_records`）で、そのまま流せる。ここには手順の骨格だけを書き、値は見本を見る（ずれを防ぐため）。
 - 遅れ・ずれ・状態コードは見本の中だけの仮の値で、要件の値ではない（`THRT-29`・`A-2026-10-28-1`）。
 - Docker・外部ネットワークは要らない（上流は `127.0.0.1` の echo）。ただし `make fault-trial`（`cargo test --locked`）はツールチェーンと依存が未取得だと取得を試みる。
-  オフラインで流すときは、先に取得しておく。実物の経路（Host への結線）は `TODO(TASK-716)` 待ちで、今の相手は転送器と Hub の stub だけ。
+  オフラインで流すときは、先に取得しておく。実物の経路（Host への結線）は `TODO(TASK-716)` 待ちで、今の相手は転送器と RP の stub だけ。
 - 試験専用の crate（`it-harness`）で、本番のビルドには入らない。
 
 ### 組み立ての手順
 
 1. `FaultPair::run(|tl| ..)` の本体の中で、実行ごとに注入器・転送器を作る（実行をまたいで使わない）。本体はモードを見ない（分岐すると 2 つの記録の段の並びが違い `ShapeMismatch`）。
 2. 各注入を `tl.inject(&[FaultStep { kind, phase }], |tl| 注入器の操作)` で宣言して通す。基準線では操作を呼ばず段だけを残し、注入ありでは操作が積んだ事象と照合する。
-3. 注入器の `finish` で記録を確定する（時計の注入器も結んだ実行は `HubStubFaultInjector::finish_with_clock`）。確定の失敗（`FaultFinishFailure`・`HubStubFinishFailure`）は `Error` を実装しており、`source()` で理由を辿れる。
+3. 注入器の `finish` で記録を確定する（時計の注入器も結んだ実行は `RpStubFaultInjector::finish_with_clock`）。確定の失敗（`FaultFinishFailure`・`RpStubFinishFailure`）は `Error` を実装しており、`source()` で理由を辿れる。
 4. `FaultPair::run` が返した `PairedRecords` を `write_new(dir)` で書く（基準線、注入ありの順の 2 ファイル）。
 
 ### 種類ごとの入口
@@ -267,8 +267,8 @@ note: ...
 | `db_block` | `DbFaultProxy::block` | `release_block` |
 | `db_delay` | `DbFaultProxy::delay` | `release_delay` |
 | `external_store_block` | `ExternalStoreFaultProxy::block` | `release_block` |
-| `hub_stub_delay` | `HubStubFaultInjector::apply`（口ごとに 1 件） | `release`（開始と同じ値） |
-| `hub_stub_refusal` | 同上（同じ口に遅れと拒否を重ねない） | 同上 |
+| `rp_stub_delay` | `RpStubFaultInjector::apply`（口ごとに 1 件） | `release`（開始と同じ値） |
+| `rp_stub_refusal` | 同上（同じ口に遅れと拒否を重ねない） | 同上 |
 | `clock_skew` | `ClockSkewInjector::apply` | `release`（終了は `finish_with_clock`） |
 | `instance_sigterm` | `InstanceFaultHandle::sigterm`（Unix のみ） | 一回きり（解除なし） |
 | `instance_sigkill` | `InstanceFaultHandle::sigkill`（Unix のみ） | 一回きり（解除なし） |
@@ -305,7 +305,7 @@ note: ...
 ### この段で使えないもの
 
 - 実物の経路（Host への結線。`TODO(TASK-716)`）・in-process の Host のインスタンスの停止。
-- DB の外の保存先の実体（`ORST-2`・Hub `ASTORE-38` 待ち。今は TCP の経路の遮断）。
+- DB の外の保存先の実体（`ORST-2` の決定待ち。今は TCP の経路の遮断）。
 - Unix 以外でのインスタンスの停止。
 - 注入ありでの合否の判定（記録は事実の出力のみ。判定は人）。
 
@@ -317,9 +317,9 @@ note: ...
 - 時計のずれ（6/8）: 対象を instance の壁時計の源（`SkewedClock`）にしたこと・DB のホストの時計と単調時計をずらさないこと・子プロセスのインスタンスへ注入しないこと・
   記録にインスタンスの識別が無く複数同時にずらすと区別できないこと（入れるなら版を上げる）・`step` の記録の形と同値の拒否・型名と文言
 - インスタンスの停止を in-process の Host（TASK-716 待ち）にどう当てるか（3/8 はプロセスの子だけ）
-- DB の外の保存先の実体（ORST-2・Hub `ASTORE-38` の決定待ち）。4/8 では仮に TCP の経路の遮断にした。人の確認待ち
+- DB の外の保存先の実体（ORST-2 の決定待ち）。4/8 では仮に TCP の経路の遮断にした。人の確認待ち
 - console stub の注入（TASK-8）を TASK-13 の一覧に入れるか（spec の列挙には無い）
-- Hub の stub の注入（5/8）: 窓を「以降すべて」に限ったこと・同じ口の遅れと拒否の合成・`validate` を狭めたこと（`MalformedBody` は JWKS だけ）・
+- RP の stub の注入（5/8）: 窓を「以降すべて」に限ったこと・同じ口の遅れと拒否の合成・`validate` を狭めたこと（`MalformedBody` は JWKS だけ）・
   眠る `Wait` を出さないこと（出すなら上限の決定が要る）・stub の呼び出しの記録そのものを記録の形式に入れないこと（入れるなら版を上げる。事象行の `log_pos` は `/2` で足した）・型名と文言
 - 基準線の実行（7/8）: `inject`・`FaultPair`・`PairedRecords`・`RunBound`・`with_injector` の名前と形・注入の段を記録の行に出さないこと
   （出すなら形式の版上げ）・ファイル名にモードを入れたこと・基準線を先に流す順序・`bind_receiver_mut`（借用の結び付け）の名前と形
@@ -343,6 +343,6 @@ note: ...
   確立中に重なったとき上流への TCP の試行を許すこと（#5983）
 - 世代の保存先（設定ストア・秘密の保管庫）と台帳の保存先を 1 つの種類で表すこと（4/8）
 - 使い方（8/8）: make ターゲット名 `fault-trial`・試験のファイル名 `fault_trial.rs` と試験名・本文の区画の開始行・終了行の文言・2 つの本文を 1 区画で出す形・
-  `HubStubFinishFailure` にも `Error` を足したこと（7/8 の持ち越し。`FaultFinishFailure` と並びをそろえた）・使い方の節立て・
+  `RpStubFinishFailure` にも `Error` を足したこと（7/8 の持ち越し。`FaultFinishFailure` と並びをそろえた）・使い方の節立て・
   4/8 の節と #5983 の節の整理の形・試し実行の遅れ・ずれ・状態コードの仮の値・本文の許可リストの形（`injection:` の各トークンと `note:` の固定文）。
   受け入れ条件の充足と TASK-13 の成果物が spec とそろっているかの判定は人（ACPT-7）

@@ -10,10 +10,10 @@ use fandhe_auth_console_stub::delivery::{
     ScriptedDeliveryPorts, ValidityAnswer, ValidityTarget,
 };
 use fandhe_auth_console_stub::introspection::AuthorityRequirement;
-use fandhe_auth_hub_stub::config::{HubStubConfig, StubValue};
 use fandhe_auth_it_harness::{
-    ComponentKind, ConsoleStubComponent, Harness, HarnessConfig, HarnessErrorKind, HubStubComponent,
+    ComponentKind, ConsoleStubComponent, Harness, HarnessConfig, HarnessErrorKind, RpStubComponent,
 };
+use fandhe_auth_rp_stub::config::{RpStubConfig, StubValue};
 
 const NOW: u64 = 1_000;
 const TOKEN: &str = "opaque-token-for-test";
@@ -40,12 +40,12 @@ fn credential_config() -> AgentCredentialConfig {
     }
 }
 
-fn hub_config() -> HubStubConfig {
-    HubStubConfig {
-        client_id: StubValue::test("hub-client.test".to_owned()),
-        public_host: StubValue::test("hub.example.test".to_owned()),
-        jwks_uri: StubValue::test("https://hub.example.test/jwks".to_owned()),
-        logout_receiver_uri: StubValue::test("https://hub.example.test/logout".to_owned()),
+fn rp_config() -> RpStubConfig {
+    RpStubConfig {
+        client_id: StubValue::test("rp-client.test".to_owned()),
+        public_host: StubValue::test("rp.example.test".to_owned()),
+        jwks_uri: StubValue::test("https://rp.example.test/jwks".to_owned()),
+        logout_receiver_uri: StubValue::test("https://rp.example.test/logout".to_owned()),
         jwks_max_age: StubValue::test(Duration::from_secs(1)),
         jwks_fetch_min_interval: StubValue::test(Duration::from_secs(2)),
         jwks_cache_max: StubValue::test(Duration::from_secs(3)),
@@ -81,7 +81,7 @@ fn script(agent_active: bool) -> DeliveryScript {
             AgentCredentialScript::Inactive
         },
         decider: ValidityAnswer::Valid,
-        hub: ValidityAnswer::Valid,
+        host: ValidityAnswer::Valid,
     }
 }
 
@@ -105,7 +105,7 @@ fn console_stub_starts_connects_and_records_not_real() {
         .unwrap();
     assert_eq!(decision, DeliveryDecision::Delivered { checked_at: NOW });
     let calls = ports.calls();
-    assert_eq!((calls.introspect, calls.decider, calls.hub), (1, 1, 1));
+    assert_eq!((calls.introspect, calls.decider, calls.host), (1, 1, 1));
 
     // 成功にならない向き: ① が無効なら拒否。
     ports.set_script(script(false));
@@ -138,30 +138,30 @@ fn console_stub_starts_connects_and_records_not_real() {
 }
 
 #[test]
-fn hub_and_console_stubs_start_in_order() {
-    let hub = HubStubComponent::new(hub_config());
-    let hub_handle = hub.handle();
+fn host_and_console_stubs_start_in_order() {
+    let rp = RpStubComponent::new(rp_config());
+    let rp_handle = rp.handle();
     let console = ConsoleStubComponent::new(config(), credential_config());
     let console_handle = console.handle();
 
-    // 渡す順は逆でも、起動順は HubStub → ConsoleStub。
+    // 渡す順は逆でも、起動順は RpStub → ConsoleStub。
     let running = Harness::start(
         HarnessConfig::new()
             .with(Box::new(console))
-            .with(Box::new(hub)),
+            .with(Box::new(rp)),
     )
     .unwrap();
     assert_eq!(
         running.kinds(),
-        vec![ComponentKind::HubStub, ComponentKind::ConsoleStub]
+        vec![ComponentKind::RpStub, ComponentKind::ConsoleStub]
     );
     let rec = running.composition_record();
     assert_eq!(rec.entries.len(), 2);
     assert!(rec.entries.iter().all(|e| e.stub));
-    assert!(hub_handle.is_running() && console_handle.is_running());
+    assert!(rp_handle.is_running() && console_handle.is_running());
 
     running.stop().unwrap();
-    assert!(!hub_handle.is_running() && !console_handle.is_running());
+    assert!(!rp_handle.is_running() && !console_handle.is_running());
 }
 
 #[test]

@@ -1,22 +1,22 @@
-//! Hub が `fandhe-auth` の変更のフィードを取得する側の模擬（TASK-7・#63）。試験専用で、実物の Hub ではない。
+//! RP が `fandhe-auth` の変更のフィードを取得する側の模擬（TASK-7・#63）。試験専用で、実物の RP ではない。
 //!
-//! 役割: 実物の Hub は push（`logout_token`）と pull（変更のフィード）を併用する（Hub D-2026-10-16-7、
+//! 役割: 実物の RP は push（`logout_token`）と pull（変更のフィード）を併用する（
 //! RVPG-28・RVPG-31・RVPG-38）。呼び出し元は試験（と後の統合試験）で、`private_key_jwt` の assertion で
 //! フィードの口を呼び、返った項目を取り込む動きを駆動する（OCL-21・OCL-30・RVPG-39・RVPG-40）。
 //! 呼び出し先の口は [`ChangeFeedPort`] で表す。実物の口（`backend`）への配線は後続のタスクで行う。
 //!
 //! 設計上の約束:
 //! - sans-IO・同期。時刻 `now`（UNIX 秒）と assertion の `jti` は引数で受け、時計・環境変数・ファイルは
-//!   読まない（DPOL-32）。署名と要求の組み立ては [`HubAssertionCaller`] を借り、自前の暗号は書かない（DPOL-47）。
-//! - 取得間隔の下限は設定で受け（[`HubStubConfig::feed_fetch_min_interval`]）、下限の前の取得は口へ届かせない。
+//!   読まない（DPOL-32）。署名と要求の組み立ては [`RpAssertionCaller`] を借り、自前の暗号は書かない（DPOL-47）。
+//! - 取得間隔の下限は設定で受け（[`RpStubConfig::feed_fetch_min_interval`]）、下限の前の取得は口へ届かせない。
 //! - 口が拒否した取得は成功として数えず、項目もカーソルも変えない（RVPG-40 の受け側）。
 //! - 応答の 1 件でも形が誤っていれば全体を拒否し、部分的に取り込まない。
 //! - 項目・カーソル・assertion の文字列は誤り・記録・`Debug` の文言に出さない（SECR-23〜27）。
 //!
-//! 判定しないもの: 項目の形は `fandhe-auth` が正本を持ち検討中（RVPG-38・RVPG-41、Hub AUTHC-35）。
-//! 種別と版による適用の順序（RVPG-22・RVPG-23）は Hub 側の担当で、ここでは判定しない。
+//! 判定しないもの: 項目の形は `fandhe-auth` が正本を持ち検討中（RVPG-38・RVPG-41）。
+//! 種別と版による適用の順序（RVPG-22・RVPG-23）は RP 側の担当で、ここでは判定しない。
 //!
-//! 書き手の読み（spec に定めが無い。実物との差は `docs/stubs/hub-stub.md` に書いた〔#69〕）:
+//! 書き手の読み（spec に定めが無い。実物との差は `docs/stubs/rp-stub.md` に書いた〔#69〕）:
 //! - 経過がちょうど下限なら取得してよい。`now < last_attempt_at`（時計の巻き戻り）は安全側に倒して拒む。
 //!   `now` は秒単位なので、1 秒未満の下限は切り上げて扱う。
 //! - 口に届いた要求は、拒否されても間隔の計数に入れる。
@@ -27,8 +27,8 @@ use std::time::Duration;
 
 use serde_json::{Map, Value};
 
-use crate::assertion::{AssertionRequest, CalledEndpoint, ClientAssertionType, HubAssertionCaller};
-use crate::config::HubStubConfig;
+use crate::assertion::{AssertionRequest, CalledEndpoint, ClientAssertionType, RpAssertionCaller};
+use crate::config::RpStubConfig;
 use crate::logout::{GROUPED_CLAIM, LogoutTokenReceiver};
 
 /// カーソルを運ぶ form の名前。spec に定めが無い仮置き。
@@ -170,7 +170,7 @@ impl std::fmt::Display for FetchError {
 
 impl std::error::Error for FetchError {}
 
-/// Hub がフィードを取得して項目を取り込む模擬の入口。
+/// RP がフィードを取得して項目を取り込む模擬の入口。
 pub struct ChangeFeedFetcher {
     min_interval: Duration,
     cursor: Option<String>,
@@ -195,7 +195,7 @@ impl std::fmt::Debug for ChangeFeedFetcher {
 }
 
 impl ChangeFeedFetcher {
-    pub fn new(config: &HubStubConfig) -> Self {
+    pub fn new(config: &RpStubConfig) -> Self {
         Self {
             min_interval: *config.feed_fetch_min_interval.get(),
             cursor: None,
@@ -237,7 +237,7 @@ impl ChangeFeedFetcher {
     /// フィードを 1 回取得する。下限の前なら口を呼ばずに `TooSoon`。
     pub fn fetch<P: ChangeFeedPort>(
         &mut self,
-        caller: &HubAssertionCaller,
+        caller: &RpAssertionCaller,
         port: &mut P,
         assertion_jti: &str,
         now: u64,

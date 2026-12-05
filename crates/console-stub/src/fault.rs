@@ -28,7 +28,7 @@ use crate::credential::{
     CredentialPorts, DeviceAuthorizationRequest, DeviceTokenRequest, RegistrationRevocationRequest,
     RevokeAnswer, StartAnswer, TokenAnswer, TokenRevocationRequest,
 };
-use crate::delivery::{DeliveryPorts, HubValidityRequest, ValidityAnswer, ValidityRequest};
+use crate::delivery::{DeliveryPorts, HostValidityRequest, ValidityAnswer, ValidityRequest};
 use crate::introspection::{IntrospectionHttpResponse, IntrospectionRequest, TransportFailure};
 use crate::record::CallKind;
 
@@ -135,7 +135,7 @@ pub struct FaultInjectingDeliveryPorts<P: DeliveryPorts, W: Wait> {
     faults: DeliveryFaultConfig,
     n_introspect: Counter,
     n_decider: Counter,
-    n_hub: Counter,
+    n_host: Counter,
     log: InjectionLog,
 }
 
@@ -155,7 +155,7 @@ impl<P: DeliveryPorts, W: Wait> FaultInjectingDeliveryPorts<P, W> {
             faults,
             n_introspect: Counter::default(),
             n_decider: Counter::default(),
-            n_hub: Counter::default(),
+            n_host: Counter::default(),
             log: InjectionLog::default(),
         }
     }
@@ -242,24 +242,24 @@ impl<P: DeliveryPorts, W: Wait> DeliveryPorts for FaultInjectingDeliveryPorts<P,
         }
     }
 
-    fn query_hub(
+    fn query_host(
         &mut self,
-        request: &HubValidityRequest,
+        request: &HostValidityRequest,
     ) -> Result<ValidityAnswer, TransportFailure> {
-        let n = self.n_hub.next();
-        let rule = pick(&self.faults.hub, n);
+        let n = self.n_host.next();
+        let rule = pick(&self.faults.host, n);
         push(
             &mut self.log,
-            CallKind::HubValidity,
+            CallKind::HostValidity,
             n,
             validity_injected(&rule),
         );
         let Some(rule) = rule else {
-            return self.inner.query_hub(request);
+            return self.inner.query_host(request);
         };
         match rule.refusal {
             None => {
-                let r = self.inner.query_hub(request);
+                let r = self.inner.query_host(request);
                 wait_for(&mut self.wait, rule.delay);
                 r
             }

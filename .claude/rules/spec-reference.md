@@ -31,7 +31,7 @@ git -c submodule.docs/spec.update=checkout submodule update --init docs/spec
 | `docs/spec/06-roadmap.md` | マイルストーン `MS-N`・着手判定・追記の履歴 |
 | `docs/spec/01-brainstorm.md` | 決定 `D-`・仮定 `A-`・未決 `Q-` |
 | `docs/spec/02-poc-plan.md`・`03-poc/` | PoC 計画と結果（PoC-1〜18、QP-1〜5。PoC-15〜18 は新しい構成の分） |
-| `docs/spec/migration/library-boundary-map.md` | 各ビヘイビアの本体／Plugin／Hub の分類と移管先（`D-2026-10-30-1`）。「2026-12-03 の線引き」の節が行の置き場の正（`D-2026-12-03-20`。読み方は `./library-boundary.md`） |
+| `docs/spec/migration/library-boundary-map.md` | 各ビヘイビアの本体／Plugin／組込み先の分類と移管先（`D-2026-10-30-1`）。「2026-12-03 の線引き」の節が行の置き場の正（`D-2026-12-03-20`。読み方は `./library-boundary.md`） |
 | `docs/spec/spec.md` | `04-behavior/` から `/generate-spec` で自動生成。手で直さない |
 
 - 仕様の変更はまず `04-behavior/` を直し、`05-tasks.md` と `spec.md` を後から追随させる（04-behavior/README.md 冒頭、05-tasks.md の方針）。
@@ -47,7 +47,7 @@ git -c submodule.docs/spec.update=checkout submodule update --init docs/spec
   - 「`fandhe-auth-backend` の workspace／repo」→「`fandhe-auth` repo の workspace」
   - 「`fandhe-auth-backend`（のハンドラ・認証サービス等）」→「`fandhe-backend` の上に作る認証サーバー側の crate」
 - 2026-10-30 の読み替え（`A-2026-10-30-12`。〔提案〕）: 本文の「`fandhe-auth` が〜を返す・拒否する・記録する」は「本体の判定が決め、組込み先が受付から返す・記録を実行する」と読む。
-  「認証サーバー」は「組込み先の認証の実行」、「`fandhe-auth-backend` の DB」は「組込み先のストレージ実装」、`fandhe-auth-backend` のハンドラは Hub のハンドラと読む
+  「認証サーバー」は「組込み先の認証の実行」、「`fandhe-auth-backend` の DB」は「組込み先のストレージ実装」、`fandhe-auth-backend` のハンドラは組込み先のハンドラと読む
   （`screen-invite-recovery.md` の適用範囲）。読み替えで意味が変わる項目は原文を確かめる。
 - crate `fandhe-auth-backend`（`crates/backend`）の名前は、利用者の回答として `D-2026-10-29-2` に記録済み（`D-2026-11-06-6`）。上の読み替えは名前の記録とは別で、
   crate の役割は段階 2 の任意の接続部品（段階は〔提案〕。`LIB-14`・`A-2026-10-30-9`。`./coding-rust.md`）。2026-11-13 の利用者の決定（`unsafe` 禁止など）は spec に記録が無い。
@@ -55,17 +55,17 @@ git -c submodule.docs/spec.update=checkout submodule update --init docs/spec
 
 ## ID と出典
 
-- Hub に移った行は「X（→ Hub `Y`）」と読む。各ファイル末尾の「移管・置き換えた ID」の表が正（`A-2026-10-30-12`・`A-2026-10-30-13`）。移管・置き換えの ID は欠番として再利用されない。
-  規約・コメントでこの ID を引くなら、付記するか引用から外す。Hub の行の値・本文は写さず、ID だけで引く。
-- 行の 2026-10-30 の追記で「本体の部分／実行は Hub `X`」と分けた行（行内分割）は本体に残る。「本体の要求。実行は Hub（`X`）」と書き分ける。
+- 組込み先に移った行は「X（移管済み。実行は組込み先）」と読み、組込み先の ID は引かない。各ファイル末尾の「移管・置き換えた ID」の表が正（`A-2026-10-30-12`・`A-2026-10-30-13`）。移管・置き換えの ID は欠番として再利用されない。
+  規約・コメントでこの ID を引くなら、付記するか引用から外す。組込み先の行の値・本文は写さず、組込み先の ID も引かない。
+- 行の 2026-10-30 の追記で「本体の部分／実行は組込み先」と分けた行（行内分割）は本体に残る。「本体の要求。実行は組込み先」と書き分ける。
 - 行の末尾の「2026-12-03 追記（`D-2026-12-03-20`。置き場の予定）」と各ファイル冒頭の置き場の注記は、置き場の**予定**である。移管済みと読まず、
   受け先の行が同じ強さで持つことを人が確かめて記録するまで、その行の要求が有効である（同 (4)(c)(i)。`./library-boundary.md` の規則 1）。
   2026-12-03 の線引きでは、どの行も「移管・置き換えた ID」の表へ移していない（06-roadmap.md の追記（101））。予定の行は、今の行として ID で引き、
-  予定の置き場を付記する。受け先の「新規」は Hub の行がまだ無いことを示し、ID は無い。
+  予定の置き場を付記する。受け先の「新規」は受け先の行がまだ無いことを示し、ID は無い。
 
 - ビヘイビア ID は `<PREFIX>-<N>`（例: `PKEY-1`）。削除した番号は欠番のまま再利用せず、新規はファイル内の最大 +1（04-behavior/README.md の ID 規約）。
 - 各項目は前提・操作・期待の形。優先度は Must／Should／Could。
-- 出典: 決定 `D-YYYY-MM-DD-N`・仮定 `A-…`・未決 `Q-…`。Hub の決定は必ず `Hub D-…`（同じ日付で番号が重なる）。
+- 出典: 決定 `D-YYYY-MM-DD-N`・仮定 `A-…`・未決 `Q-…`。組込み先の決定は引かない。
 - `TASK-N`・`MS-N`・`REQ-N` が他 repo のものなら repo 名を付ける（例: `fandhe-db` の `TASK-336`、`fandhe-backend-spec` の `REQ-16`）。
 - `ADB-N` は認証 DB の契約テスト項目でビヘイビア ID ではない（ID 規約 (e)）。
 
@@ -77,7 +77,7 @@ git -c submodule.docs/spec.update=checkout submodule update --init docs/spec
 
 ## 他所有者の値
 
-- Hub・`fandhe-backend`・`fandhe-frontend`・`fandhe-db` が正本を持つ値・本文は写さず、相手の repo・commit・ID で引く（ID 規約 (b)、`D-2026-10-15-21`）。
+- `fandhe-backend`・`fandhe-frontend`・`fandhe-db` が正本を持つ値・本文は写さず、相手の repo・commit・ID で引く（ID 規約 (b)、`D-2026-10-15-21`）。組込み先が持つ値・本文は写さず、組込み先の ID は引かない。
 - 相手側が未決の値は設定で受け、試験用の仮の値で実装する。本番の値を推測で置かない（`A-2026-10-28-1`〜`14`）。
 
 ## 確定と検討中

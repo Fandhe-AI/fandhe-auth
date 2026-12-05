@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fandhe_auth_console_stub::contract::ContractRecord;
-use fandhe_auth_hub_stub::config::ProvisionalRecord;
+use fandhe_auth_rp_stub::config::ProvisionalRecord;
 
 use crate::component::ComponentKind;
 use crate::harness::CompositionRecord;
@@ -152,7 +152,7 @@ fn is_safe_piece(s: &str) -> bool {
             .any(|c| c.is_control() || c == '\u{2028}' || c == '\u{2029}')
 }
 
-/// 根拠 ID の検査。ASCII の英数字・`-`・空白だけ（例: `Hub DELEG-9`）。
+/// 根拠 ID の検査。ASCII の英数字・`-`・空白だけ（例: `OCL-36`）。
 fn is_safe_ref(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
@@ -245,7 +245,7 @@ pub struct RunRecord {
     recorded_at: UtcTimestamp,
     version: VersionInfo,
     composition: CompositionRecord,
-    hub_stub_lines: Vec<String>,
+    rp_stub_lines: Vec<String>,
     console_contract_lines: Vec<String>,
 }
 
@@ -262,26 +262,26 @@ impl RunRecord {
             recorded_at,
             version,
             composition,
-            hub_stub_lines: Vec::new(),
+            rp_stub_lines: Vec::new(),
             console_contract_lines: Vec::new(),
         }
     }
 
-    /// Hub の stub の「仮置き」の印の記録を取り込む。欄名と印だけで、値は無い。
+    /// RP の stub の「仮置き」の印の記録を取り込む。欄名と印だけで、値は無い。
     ///
     /// # Errors
     /// 欄名・印の文字列が検査を満たさないとき `InvalidStubEntry`（記録行を作らない）。
-    pub fn with_hub_stub_record(mut self, r: &ProvisionalRecord) -> Result<Self, RecordError> {
-        let bad = || RecordError::InvalidStubEntry { source: "hub_stub" };
+    pub fn with_rp_stub_record(mut self, r: &ProvisionalRecord) -> Result<Self, RecordError> {
+        let bad = || RecordError::InvalidStubEntry { source: "rp_stub" };
         let mut lines = Vec::with_capacity(r.entries.len());
         for e in &r.entries {
             let mark = e.mark.to_string();
             if !is_safe_piece(e.field) || !is_safe_piece(&mark) {
                 return Err(bad());
             }
-            lines.push(format!("hub_stub_field: {} {}", e.field, mark));
+            lines.push(format!("rp_stub_field: {} {}", e.field, mark));
         }
-        self.hub_stub_lines = lines;
+        self.rp_stub_lines = lines;
         Ok(self)
     }
 
@@ -375,7 +375,7 @@ impl fmt::Display for RunRecord {
             )?;
         }
         for l in self
-            .hub_stub_lines
+            .rp_stub_lines
             .iter()
             .chain(&self.console_contract_lines)
         {
@@ -448,7 +448,7 @@ mod tests {
             ts(0),
             ts(60),
             ver(),
-            comp(&[ComponentKind::HubStub, ComponentKind::ConsoleStub]),
+            comp(&[ComponentKind::RpStub, ComponentKind::ConsoleStub]),
         );
         let expect = [
             format!("format: {RECORD_FORMAT}"),
@@ -461,7 +461,7 @@ mod tests {
             "rustc_at_build: rustc 1.90.0 (abc 2026-01-01)".to_owned(),
             "component: Database not_started".to_owned(),
             "component: Host not_started".to_owned(),
-            "component: HubStub started stub".to_owned(),
+            "component: RpStub started stub".to_owned(),
             "component: ConsoleStub started stub".to_owned(),
             "note: stub の合格を実物の合格に数えない（A-2026-10-28-9・ACPT-7）".to_owned(),
         ]
@@ -472,7 +472,7 @@ mod tests {
 
     #[test]
     fn stub_entries_reject_injection() {
-        use fandhe_auth_hub_stub::config::{ProvisionalEntry, ValueMark};
+        use fandhe_auth_rp_stub::config::{ProvisionalEntry, ValueMark};
         let base = || RunRecord::new(ts(0), ts(0), ver(), comp(&[]));
         let rec = |field: &'static str| ProvisionalRecord {
             entries: vec![ProvisionalEntry {
@@ -480,12 +480,12 @@ mod tests {
                 mark: ValueMark::TestProvisional,
             }],
         };
-        assert!(base().with_hub_stub_record(&rec("a\nformat: x")).is_err());
-        assert!(base().with_hub_stub_record(&rec("")).is_err());
-        assert!(base().with_hub_stub_record(&rec("a\u{2028}b")).is_err());
+        assert!(base().with_rp_stub_record(&rec("a\nformat: x")).is_err());
+        assert!(base().with_rp_stub_record(&rec("")).is_err());
+        assert!(base().with_rp_stub_record(&rec("a\u{2028}b")).is_err());
         let long: &'static str = Box::leak("a".repeat(201).into_boxed_str());
-        assert!(base().with_hub_stub_record(&rec(long)).is_err());
-        assert!(base().with_hub_stub_record(&rec("port")).is_ok());
+        assert!(base().with_rp_stub_record(&rec(long)).is_err());
+        assert!(base().with_rp_stub_record(&rec("port")).is_ok());
     }
 
     #[test]

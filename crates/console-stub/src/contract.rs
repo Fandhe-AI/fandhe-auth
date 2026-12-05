@@ -1,7 +1,7 @@
 //! console の stub が置いた契約の仮定の印と記録（TASK-8・#77）。試験専用で、実物の console ではない。
 //!
 //! 役割: console の文書ができるまで、口の形・項目は仮定で進める（A-2026-10-28-12。根拠は
-//! Hub DELEG-9・Hub DELEG-14・Hub DELEG-20 と D-2026-10-17-5・D-2026-10-17-49 の (3)）。どの項目が仮定で、
+//! D-2026-10-17-5・D-2026-10-17-49 の (3)）。どの項目が仮定で、
 //! どの項目が spec の決定で決まっているかを、静的な ID と印だけで残す。呼び出し元は試験と、
 //! `docs/stubs/console-stub.md`（#79）を書く人。
 //!
@@ -73,7 +73,7 @@ impl ContractItem {
     }
 }
 
-/// 項目・印・根拠の ID の 1 組。`refs` は振る舞い ID で、Hub の ID には `Hub ` を前置する。
+/// 項目・印・根拠の ID の 1 組。`refs` は振る舞い ID で、組込み先の ID は持たない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContractEntry {
     pub item: ContractItem,
@@ -88,10 +88,10 @@ fn port_entry(kind: CallKind) -> ContractEntry {
         CallKind::DeviceToken => &["DGRT-7", "DGRT-8", "AGCR-1"],
         CallKind::TokenRevocation => &["AGCR-43", "OPRV-53"],
         // 経路名は最終でない（D-2026-10-17-84）。
-        CallKind::RegistrationRevocation => &["AGCR-35", "AGCR-36", "Hub ARUN-58"],
+        CallKind::RegistrationRevocation => &["AGCR-35", "AGCR-36"],
         CallKind::Introspection => &["ADLG-15", "OPRV-54", "AGCR-32"],
-        CallKind::DeciderValidity => &["ADLG-29", "Hub ARUN-60"],
-        CallKind::HubValidity => &["ADLG-31"],
+        CallKind::DeciderValidity => &["ADLG-29"],
+        CallKind::HostValidity => &["ADLG-31"],
     };
     ContractEntry {
         item: ContractItem::Port(kind),
@@ -121,7 +121,7 @@ pub fn contract_record() -> ContractRecord {
         CallKind::RegistrationRevocation,
         CallKind::Introspection,
         CallKind::DeciderValidity,
-        CallKind::HubValidity,
+        CallKind::HostValidity,
     ]
     .into_iter()
     .map(port_entry)
@@ -149,10 +149,7 @@ impl fmt::Display for ContractRecord {
             f,
             "console の stub（実物ではない）。console の文書ができるまで契約は仮定（{CONTRACT_ASSUMPTION}。"
         )?;
-        write!(
-            f,
-            "根拠: Hub DELEG-9・Hub DELEG-14・Hub DELEG-20・D-2026-10-17-5・D-2026-10-17-49 の (3)）。"
-        )?;
+        write!(f, "根拠: D-2026-10-17-5・D-2026-10-17-49 の (3)）。")?;
         writeln!(f, "実物との接続は未検証")?;
         for e in &self.entries {
             writeln!(f, "{}: {}（{}）", e.item.name(), e.mark, e.refs.join("・"))?;

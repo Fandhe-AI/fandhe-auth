@@ -1,15 +1,15 @@
-//! Hub の stub の応答への遅れと拒否の注入（TASK-7・#66）。試験専用で、実物の Hub ではない。
+//! RP の stub の応答への遅れと拒否の注入（TASK-7・#66）。試験専用で、実物の RP ではない。
 //!
-//! 役割: TASK-13（障害注入のハーネス）が「Hub の stub の応答の遅れ・拒否」を作るための注入点。
-//! 呼び出し元は試験とハーネスで、次の 4 つの口を [`HubFaultInjector`] 越しに呼ぶ。
-//! - Hub の JWKS の配信（[`crate::jwks::HubJwksEndpoint::serve`]）。OCL-36 の失敗の種類
+//! 役割: TASK-13（障害注入のハーネス）が「RP の stub の応答の遅れ・拒否」を作るための注入点。
+//! 呼び出し元は試験とハーネスで、次の 4 つの口を [`RpFaultInjector`] 越しに呼ぶ。
+//! - RP の JWKS の配信（[`crate::jwks::RpJwksEndpoint::serve`]）。OCL-36 の失敗の種類
 //!   （接続の失敗・タイムアウト・解析の失敗）を作る。
-//! - 失効の通知の受け口（[`crate::logout::LogoutTokenReceiver::receive`]）。Hub の停止を挟んだ再送（RVPG-28）を作る。
+//! - 失効の通知の受け口（[`crate::logout::LogoutTokenReceiver::receive`]）。RP の停止を挟んだ再送（RVPG-28）を作る。
 //! - 本人トークンの提示の受け口（[`crate::presentation::IdentityTokenReceiver::present`]）。
-//! - 生存確認の受け口（[`crate::heartbeat::HeartbeatReceiver::receive`]）。受け取らないことで途絶を作る（Hub AUTHC-21）。
+//! - 生存確認の受け口（[`crate::heartbeat::HeartbeatReceiver::receive`]）。受け取らないことで途絶を作る。
 //!
-//! 対象外の口: Hub が呼ぶ側の `assertion::AuthPort`・`feed::ChangeFeedPort`・`jwks::AuthJwksPort`。
-//! これらの実装が返すのは `fandhe-auth` 側の応答で、Hub の stub の応答ではない。試験側の偽の口が拒否を
+//! 対象外の口: RP が呼ぶ側の `assertion::AuthPort`・`feed::ChangeFeedPort`・`jwks::AuthJwksPort`。
+//! これらの実装が返すのは `fandhe-auth` 側の応答で、RP の stub の応答ではない。試験側の偽の口が拒否を
 //! 既に返せる（`PortResponse`・`FeedResponse`・`AuthJwksResponse::Rejected`）。
 //!
 //! 設計上の約束:
@@ -25,14 +25,14 @@
 //! - 呼び出しの回数は口ごとの通算（1 始まり）。`first == 0` は 1 と同じに扱い、範囲の検査はしない。
 //!   規則は先頭から見て最初に当たった 1 件だけを使う。
 //! - 記録（[`InjectionLog`]）は 4 つの口の呼び出しを呼んだ順に 1 本へ積む。注入なしは `injected: None` で、
-//!   基準線（[`HubFaultConfig::baseline`]）も同じ形で流せる。持つのは種別・回数・時刻・遅れ・拒否の種類だけで、
+//!   基準線（[`RpFaultConfig::baseline`]）も同じ形で流せる。持つのは種別・回数・時刻・遅れ・拒否の種類だけで、
 //!   token・`sid`・`jti`・`instance`・本文は持たない（SECR-23〜27）。借りた値は内側へ渡すだけにする。
 //! - 記録の `at` は各入口が受けた引数 `now` の写しで、ハーネスの時計との対応づけは TASK-13 の担当。
 //!
-//! 設定の置き場: 設定は `HubStubConfig` に足さず、この module の型で受ける。
-//! `HubStubConfig` は既定値を持たず、全試験がリテラルで組み立てているため、欄を足すと全てに波及する。
+//! 設定の置き場: 設定は `RpStubConfig` に足さず、この module の型で受ける。
+//! `RpStubConfig` は既定値を持たず、全試験がリテラルで組み立てているため、欄を足すと全てに波及する。
 //!
-//! 書き手の読み（spec に定めが無い。実物との差は `docs/stubs/hub-stub.md` に書いた〔#69〕）:
+//! 書き手の読み（spec に定めが無い。実物との差は `docs/stubs/rp-stub.md` に書いた〔#69〕）:
 //! - 拒否を HTTP の状態コード・接続の失敗で表すのは仮定である。
 //! - `MalformedBody` の応答は状態 200・`max_age: 0`・`age: 0`・`from_cache: false` とし、版は内側の現在の版を写す。
 //! - 「内側が適用した後で応答だけを失う」形は作らない。
@@ -40,7 +40,7 @@
 use std::time::Duration;
 
 use crate::heartbeat::{Heartbeat, HeartbeatReceiver};
-use crate::jwks::{HubJwksEndpoint, JwksResponse};
+use crate::jwks::{JwksResponse, RpJwksEndpoint};
 use crate::logout::{LogoutReceipt, LogoutRejection, LogoutTokenReceiver};
 use crate::presentation::{IdentityTokenReceiver, PresentationRejection, ReceivedIdentity};
 
@@ -86,16 +86,16 @@ pub enum JwksRefusal {
     MalformedBody,
 }
 
-/// 4 つの口の注入の設定。既定値は持たず、基準線は [`HubFaultConfig::baseline`] で明示する。
+/// 4 つの口の注入の設定。既定値は持たず、基準線は [`RpFaultConfig::baseline`] で明示する。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HubFaultConfig {
+pub struct RpFaultConfig {
     pub presentation: Vec<FaultRule<Refusal>>,
     pub logout: Vec<FaultRule<Refusal>>,
     pub heartbeat: Vec<FaultRule<Refusal>>,
     pub jwks: Vec<FaultRule<JwksRefusal>>,
 }
 
-impl HubFaultConfig {
+impl RpFaultConfig {
     /// 注入なし（基準線）。
     pub fn baseline() -> Self {
         Self {
@@ -127,7 +127,7 @@ pub enum InjectedRefusal {
 
 /// 呼び出しの種別。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HubCallKind {
+pub enum RpCallKind {
     Presentation,
     Logout,
     Heartbeat,
@@ -182,7 +182,7 @@ pub struct InjectedFault {
 /// 1 回の呼び出しの記録。秘密値・識別子・本文は持たない（SECR-23〜27）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InjectionRecord {
-    pub kind: HubCallKind,
+    pub kind: RpCallKind,
     /// 口ごとの通算の回数（1 始まり）。
     pub call_index: u32,
     /// 入口が受けた `now` の写し。
@@ -214,14 +214,14 @@ fn pick<R: Copy + Into<RefusalRecord>>(rules: &[FaultRule<R>], n: u32) -> Option
 }
 
 /// 4 つの口の注入器。内側の受け口は呼び出しごとに借りる。
-pub struct HubFaultInjector<W: Wait> {
-    faults: HubFaultConfig,
+pub struct RpFaultInjector<W: Wait> {
+    faults: RpFaultConfig,
     wait: W,
     counts: [u32; 4],
     log: InjectionLog,
 }
 
-impl<W: Wait> std::fmt::Debug for HubFaultInjector<W> {
+impl<W: Wait> std::fmt::Debug for RpFaultInjector<W> {
     /// 件数だけを出す（SECR-23〜27）。
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let injected = self
@@ -230,15 +230,15 @@ impl<W: Wait> std::fmt::Debug for HubFaultInjector<W> {
             .iter()
             .filter(|r| r.injected.is_some())
             .count();
-        f.debug_struct("HubFaultInjector")
+        f.debug_struct("RpFaultInjector")
             .field("records", &self.log.records.len())
             .field("injected", &injected)
             .finish()
     }
 }
 
-impl<W: Wait> HubFaultInjector<W> {
-    pub fn new(faults: HubFaultConfig, wait: W) -> Self {
+impl<W: Wait> RpFaultInjector<W> {
+    pub fn new(faults: RpFaultConfig, wait: W) -> Self {
         Self {
             faults,
             wait,
@@ -248,7 +248,7 @@ impl<W: Wait> HubFaultInjector<W> {
     }
 
     /// 設定を差し替える。呼び出しの回数は通算のまま戻さない。
-    pub fn set_faults(&mut self, faults: HubFaultConfig) {
+    pub fn set_faults(&mut self, faults: RpFaultConfig) {
         self.faults = faults;
     }
 
@@ -258,20 +258,20 @@ impl<W: Wait> HubFaultInjector<W> {
     }
 
     /// 回数を進め、当たった規則を引き、記録を 1 件積む。
-    fn begin(&mut self, kind: HubCallKind, now: u64) -> Plan {
+    fn begin(&mut self, kind: RpCallKind, now: u64) -> Plan {
         let slot = match kind {
-            HubCallKind::Presentation => 0,
-            HubCallKind::Logout => 1,
-            HubCallKind::Heartbeat => 2,
-            HubCallKind::Jwks => 3,
+            RpCallKind::Presentation => 0,
+            RpCallKind::Logout => 1,
+            RpCallKind::Heartbeat => 2,
+            RpCallKind::Jwks => 3,
         };
         self.counts[slot] = self.counts[slot].saturating_add(1);
         let n = self.counts[slot];
         let hit = match kind {
-            HubCallKind::Presentation => pick(&self.faults.presentation, n),
-            HubCallKind::Logout => pick(&self.faults.logout, n),
-            HubCallKind::Heartbeat => pick(&self.faults.heartbeat, n),
-            HubCallKind::Jwks => pick(&self.faults.jwks, n),
+            RpCallKind::Presentation => pick(&self.faults.presentation, n),
+            RpCallKind::Logout => pick(&self.faults.logout, n),
+            RpCallKind::Heartbeat => pick(&self.faults.heartbeat, n),
+            RpCallKind::Jwks => pick(&self.faults.jwks, n),
         };
         let (delay, refusal) = hit.unwrap_or((None, None));
         self.log.records.push(InjectionRecord {
@@ -296,7 +296,7 @@ impl<W: Wait> HubFaultInjector<W> {
         token: &str,
         now: u64,
     ) -> Result<Result<ReceivedIdentity, PresentationRejection>, InjectedRefusal> {
-        let (delay, refusal) = self.begin(HubCallKind::Presentation, now);
+        let (delay, refusal) = self.begin(RpCallKind::Presentation, now);
         if let Some(r) = refusal {
             self.wait_for(delay);
             return Err(r.injected());
@@ -313,7 +313,7 @@ impl<W: Wait> HubFaultInjector<W> {
         token: &str,
         now: u64,
     ) -> Result<Result<LogoutReceipt, LogoutRejection>, InjectedRefusal> {
-        let (delay, refusal) = self.begin(HubCallKind::Logout, now);
+        let (delay, refusal) = self.begin(RpCallKind::Logout, now);
         if let Some(r) = refusal {
             self.wait_for(delay);
             return Err(r.injected());
@@ -330,7 +330,7 @@ impl<W: Wait> HubFaultInjector<W> {
         heartbeat: &Heartbeat,
         now: u64,
     ) -> Result<(), InjectedRefusal> {
-        let (delay, refusal) = self.begin(HubCallKind::Heartbeat, now);
+        let (delay, refusal) = self.begin(RpCallKind::Heartbeat, now);
         if let Some(r) = refusal {
             self.wait_for(delay);
             return Err(r.injected());
@@ -340,13 +340,13 @@ impl<W: Wait> HubFaultInjector<W> {
         Ok(())
     }
 
-    /// Hub の JWKS の配信。拒否の注入はキャッシュ・版・記録を変えない（OCL-36）。
+    /// RP の JWKS の配信。拒否の注入はキャッシュ・版・記録を変えない（OCL-36）。
     pub fn serve_jwks(
         &mut self,
-        inner: &mut HubJwksEndpoint,
+        inner: &mut RpJwksEndpoint,
         now: u64,
     ) -> Result<JwksResponse, InjectedRefusal> {
-        let (delay, refusal) = self.begin(HubCallKind::Jwks, now);
+        let (delay, refusal) = self.begin(RpCallKind::Jwks, now);
         match refusal {
             Some(RefusalRecord::MalformedBody) => {
                 self.wait_for(delay);

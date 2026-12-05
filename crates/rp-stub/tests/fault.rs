@@ -8,16 +8,16 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use fandhe_auth_hub_stub::assertion::AssertionSigningKey;
-use fandhe_auth_hub_stub::config::{HubStubConfig, StubValue};
-use fandhe_auth_hub_stub::fault::{
-    CallWindow, FaultRule, HubCallKind, HubFaultConfig, HubFaultInjector, InjectedRefusal,
-    JwksRefusal, Refusal, RefusalRecord,
+use fandhe_auth_rp_stub::assertion::AssertionSigningKey;
+use fandhe_auth_rp_stub::config::{RpStubConfig, StubValue};
+use fandhe_auth_rp_stub::fault::{
+    CallWindow, FaultRule, InjectedRefusal, JwksRefusal, Refusal, RefusalRecord, RpCallKind,
+    RpFaultConfig, RpFaultInjector,
 };
-use fandhe_auth_hub_stub::heartbeat::{DbState, Heartbeat, HeartbeatReceiver, Liveness};
-use fandhe_auth_hub_stub::jwks::HubJwksEndpoint;
-use fandhe_auth_hub_stub::logout::{LogoutExpectations, LogoutTokenReceiver};
-use fandhe_auth_hub_stub::presentation::{
+use fandhe_auth_rp_stub::heartbeat::{DbState, Heartbeat, HeartbeatReceiver, Liveness};
+use fandhe_auth_rp_stub::jwks::RpJwksEndpoint;
+use fandhe_auth_rp_stub::logout::{LogoutExpectations, LogoutTokenReceiver};
+use fandhe_auth_rp_stub::presentation::{
     IdentityTokenReceiver, PresentationExpectations, PresentationRejection, VerificationKey,
 };
 use ring::rand::SystemRandom;
@@ -25,17 +25,17 @@ use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 use serde_json::{Value, json};
 
 const ISS: &str = "https://auth.example.test";
-const AUD: &str = "hub-client-test";
+const AUD: &str = "rp-client-test";
 const EVENT: &str = "http://schemas.openid.net/event/backchannel-logout";
 const NOW: u64 = 1_000;
 const TOKEN_MARK: &str = "marker-instance.test";
 
-fn config() -> HubStubConfig {
-    HubStubConfig {
-        client_id: StubValue::test("hub-client.test".to_owned()),
-        public_host: StubValue::test("hub.example.test".to_owned()),
-        jwks_uri: StubValue::test("https://hub.example.test/jwks".to_owned()),
-        logout_receiver_uri: StubValue::test("https://hub.example.test/logout".to_owned()),
+fn config() -> RpStubConfig {
+    RpStubConfig {
+        client_id: StubValue::test("rp-client.test".to_owned()),
+        public_host: StubValue::test("rp.example.test".to_owned()),
+        jwks_uri: StubValue::test("https://rp.example.test/jwks".to_owned()),
+        logout_receiver_uri: StubValue::test("https://rp.example.test/logout".to_owned()),
         jwks_max_age: StubValue::test(Duration::from_secs(1)),
         jwks_fetch_min_interval: StubValue::test(Duration::from_secs(2)),
         jwks_cache_max: StubValue::test(Duration::from_secs(3)),
@@ -103,10 +103,10 @@ fn noop() -> impl FnMut(Duration) {
 #[test]
 fn baseline_passes_through_and_logs_in_order() {
     let key = new_key();
-    let mut inj = HubFaultInjector::new(HubFaultConfig::baseline(), noop());
+    let mut inj = RpFaultInjector::new(RpFaultConfig::baseline(), noop());
     let mut logout = logout_receiver(&key);
     let mut hbr = HeartbeatReceiver::new(&config());
-    let mut jwks = HubJwksEndpoint::new(&config());
+    let mut jwks = RpJwksEndpoint::new(&config());
     assert!(
         inj.receive_logout(&mut logout, &logout_token(&key, "j1"), NOW)
             .unwrap()
@@ -123,9 +123,9 @@ fn baseline_passes_through_and_logs_in_order() {
     assert_eq!(
         kinds,
         [
-            (HubCallKind::Logout, 1, NOW),
-            (HubCallKind::Heartbeat, 1, NOW),
-            (HubCallKind::Jwks, 1, NOW)
+            (RpCallKind::Logout, 1, NOW),
+            (RpCallKind::Heartbeat, 1, NOW),
+            (RpCallKind::Jwks, 1, NOW)
         ]
     );
     assert!(inj.log().records().iter().all(|r| r.injected.is_none()));
@@ -135,11 +135,11 @@ fn baseline_passes_through_and_logs_in_order() {
 #[test]
 fn refused_logout_is_not_recorded_and_resend_is_accepted() {
     let key = new_key();
-    let mut faults = HubFaultConfig::baseline();
+    let mut faults = RpFaultConfig::baseline();
     faults
         .logout
         .push(rule(1, Some(1), None, Some(Refusal::Status(503))));
-    let mut inj = HubFaultInjector::new(faults, noop());
+    let mut inj = RpFaultInjector::new(faults, noop());
     let mut logout = logout_receiver(&key);
     let t = logout_token(&key, "j1");
     assert_eq!(
@@ -158,9 +158,9 @@ fn delay_only_rule_accepts_and_hands_delay_to_hook() {
     let seen = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&seen);
     let d = Duration::from_millis(7);
-    let mut faults = HubFaultConfig::baseline();
+    let mut faults = RpFaultConfig::baseline();
     faults.logout.push(rule::<Refusal>(1, None, Some(d), None));
-    let mut inj = HubFaultInjector::new(faults, move |x| sink.borrow_mut().push(x));
+    let mut inj = RpFaultInjector::new(faults, move |x| sink.borrow_mut().push(x));
     let mut logout = logout_receiver(&key);
     assert!(
         inj.receive_logout(&mut logout, &logout_token(&key, "j1"), NOW)
@@ -171,14 +171,14 @@ fn delay_only_rule_accepts_and_hands_delay_to_hook() {
     assert_eq!(logout.received().len(), 1);
 }
 
-/// Hub AUTHC-21: 拒否した生存確認は最終受信時刻を進めず、途絶が作れる。
+/// 拒否した生存確認は最終受信時刻を進めず、途絶が作れる。
 #[test]
 fn refused_heartbeat_does_not_advance_liveness() {
-    let mut faults = HubFaultConfig::baseline();
+    let mut faults = RpFaultConfig::baseline();
     faults
         .heartbeat
         .push(rule(2, None, None, Some(Refusal::Unreachable)));
-    let mut inj = HubFaultInjector::new(faults, noop());
+    let mut inj = RpFaultInjector::new(faults, noop());
     let mut hbr = HeartbeatReceiver::new(&config());
     inj.receive_heartbeat(&mut hbr, &hb(), NOW).unwrap();
     assert_eq!(
@@ -192,9 +192,9 @@ fn refused_heartbeat_does_not_advance_liveness() {
 /// OCL-36: JWKS の各拒否で内側の記録と版が変わらず、壊れた本文は解析できない。
 #[test]
 fn jwks_refusals_leave_inner_untouched() {
-    let mut jwks = HubJwksEndpoint::new(&config());
+    let mut jwks = RpJwksEndpoint::new(&config());
     jwks.publish(&AssertionSigningKey::generate("k1").unwrap());
-    let mut faults = HubFaultConfig::baseline();
+    let mut faults = RpFaultConfig::baseline();
     faults
         .jwks
         .push(rule(1, Some(1), None, Some(JwksRefusal::Unreachable)));
@@ -204,7 +204,7 @@ fn jwks_refusals_leave_inner_untouched() {
     faults
         .jwks
         .push(rule(3, Some(3), None, Some(JwksRefusal::MalformedBody)));
-    let mut inj = HubFaultInjector::new(faults, noop());
+    let mut inj = RpFaultInjector::new(faults, noop());
     let v = jwks.current_version();
     assert_eq!(
         inj.serve_jwks(&mut jwks, NOW).unwrap_err(),
@@ -230,11 +230,11 @@ fn jwks_refusals_leave_inner_untouched() {
 /// AVLB-18: `Status(200)` でも成功を作らない。
 #[test]
 fn status_200_is_still_a_refusal() {
-    let mut faults = HubFaultConfig::baseline();
+    let mut faults = RpFaultConfig::baseline();
     faults
         .presentation
         .push(rule(1, None, None, Some(Refusal::Status(200))));
-    let mut inj = HubFaultInjector::new(faults, noop());
+    let mut inj = RpFaultInjector::new(faults, noop());
     let key = new_key();
     let mut rcv = IdentityTokenReceiver::new(
         vec![VerificationKey::es256("k1", key.public_key().as_ref())],
@@ -253,10 +253,10 @@ fn status_200_is_still_a_refusal() {
 /// 回数は通算で、`set_faults` の後も戻らない。
 #[test]
 fn call_count_is_cumulative_across_set_faults() {
-    let mut inj = HubFaultInjector::new(HubFaultConfig::baseline(), noop());
+    let mut inj = RpFaultInjector::new(RpFaultConfig::baseline(), noop());
     let mut hbr = HeartbeatReceiver::new(&config());
     inj.receive_heartbeat(&mut hbr, &hb(), NOW).unwrap();
-    let mut faults = HubFaultConfig::baseline();
+    let mut faults = RpFaultConfig::baseline();
     faults
         .heartbeat
         .push(rule(2, Some(2), None, Some(Refusal::Status(500))));
@@ -270,7 +270,7 @@ fn call_count_is_cumulative_across_set_faults() {
 fn debug_and_log_do_not_contain_values() {
     let key = new_key();
     let t = logout_token(&key, "j1");
-    let mut inj = HubFaultInjector::new(HubFaultConfig::baseline(), noop());
+    let mut inj = RpFaultInjector::new(RpFaultConfig::baseline(), noop());
     let mut logout = logout_receiver(&key);
     let mut hbr = HeartbeatReceiver::new(&config());
     inj.receive_logout(&mut logout, &t, NOW).unwrap().unwrap();
@@ -307,7 +307,7 @@ fn identity_token(key: &EcdsaKeyPair, typ: &str) -> String {
 fn presentation_passes_through_and_inner_rejection_is_returned_as_is() {
     let key = new_key();
     let mut rcv = presentation_receiver(&key);
-    let mut inj = HubFaultInjector::new(HubFaultConfig::baseline(), noop());
+    let mut inj = RpFaultInjector::new(RpFaultConfig::baseline(), noop());
     let ok = inj
         .present(&mut rcv, &identity_token(&key, "at+jwt"), NOW)
         .unwrap();
@@ -319,10 +319,7 @@ fn presentation_passes_through_and_inner_rejection_is_returned_as_is() {
     assert_eq!(bad, Err(PresentationRejection::HeaderMismatch));
     assert_eq!(rcv.received().len(), 1);
     let kinds: Vec<_> = inj.log().records().iter().map(|r| r.kind).collect();
-    assert_eq!(
-        kinds,
-        [HubCallKind::Presentation, HubCallKind::Presentation]
-    );
+    assert_eq!(kinds, [RpCallKind::Presentation, RpCallKind::Presentation]);
 }
 
 /// 提示の口の遅れだけの規則は受理したうえで遅れを渡し、遅れと拒否の規則は内側を呼ばない。
@@ -334,14 +331,14 @@ fn presentation_delay_only_and_delay_with_refusal() {
     let sink = Rc::clone(&seen);
     let d1 = Duration::from_millis(3);
     let d2 = Duration::from_millis(5);
-    let mut faults = HubFaultConfig::baseline();
+    let mut faults = RpFaultConfig::baseline();
     faults
         .presentation
         .push(rule::<Refusal>(1, Some(1), Some(d1), None));
     faults
         .presentation
         .push(rule(2, Some(2), Some(d2), Some(Refusal::Unreachable)));
-    let mut inj = HubFaultInjector::new(faults, move |x| sink.borrow_mut().push(x));
+    let mut inj = RpFaultInjector::new(faults, move |x| sink.borrow_mut().push(x));
     let t = identity_token(&key, "at+jwt");
     assert!(inj.present(&mut rcv, &t, NOW).unwrap().is_ok());
     assert_eq!(*seen.borrow(), vec![d1]);
@@ -359,14 +356,14 @@ fn presentation_delay_only_and_delay_with_refusal() {
 fn wait_is_called_before_refusal_is_returned() {
     let order = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&order);
-    let mut faults = HubFaultConfig::baseline();
+    let mut faults = RpFaultConfig::baseline();
     faults.heartbeat.push(rule(
         1,
         None,
         Some(Duration::from_millis(2)),
         Some(Refusal::Status(502)),
     ));
-    let mut inj = HubFaultInjector::new(faults, move |_| sink.borrow_mut().push("wait"));
+    let mut inj = RpFaultInjector::new(faults, move |_| sink.borrow_mut().push("wait"));
     let mut hbr = HeartbeatReceiver::new(&config());
     let r = inj.receive_heartbeat(&mut hbr, &hb(), NOW);
     order.borrow_mut().push("returned");
@@ -403,11 +400,11 @@ fn call_window_boundaries() {
 /// `first == 0` の規則は 1 回目から当たる（1 と同じ扱い）。
 #[test]
 fn rule_with_first_zero_applies_from_first_call() {
-    let mut faults = HubFaultConfig::baseline();
+    let mut faults = RpFaultConfig::baseline();
     faults
         .heartbeat
         .push(rule(0, Some(1), None, Some(Refusal::Status(500))));
-    let mut inj = HubFaultInjector::new(faults, noop());
+    let mut inj = RpFaultInjector::new(faults, noop());
     let mut hbr = HeartbeatReceiver::new(&config());
     assert_eq!(
         inj.receive_heartbeat(&mut hbr, &hb(), NOW).unwrap_err(),
@@ -422,7 +419,7 @@ fn only_first_matching_rule_is_used() {
     let seen = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&seen);
     let first_delay = Duration::from_millis(1);
-    let mut faults = HubFaultConfig::baseline();
+    let mut faults = RpFaultConfig::baseline();
     faults
         .heartbeat
         .push(rule::<Refusal>(1, None, Some(first_delay), None));
@@ -432,7 +429,7 @@ fn only_first_matching_rule_is_used() {
         Some(Duration::from_millis(9)),
         Some(Refusal::Status(500)),
     ));
-    let mut inj = HubFaultInjector::new(faults, move |x| sink.borrow_mut().push(x));
+    let mut inj = RpFaultInjector::new(faults, move |x| sink.borrow_mut().push(x));
     let mut hbr = HeartbeatReceiver::new(&config());
     inj.receive_heartbeat(&mut hbr, &hb(), NOW).unwrap();
     assert_eq!(*seen.borrow(), vec![first_delay]);
@@ -446,7 +443,7 @@ fn only_first_matching_rule_is_used() {
 #[test]
 fn log_records_kind_index_and_refusal_for_every_door() {
     let key = new_key();
-    let mut faults = HubFaultConfig::baseline();
+    let mut faults = RpFaultConfig::baseline();
     faults
         .presentation
         .push(rule(1, Some(1), None, Some(Refusal::Unreachable)));
@@ -459,11 +456,11 @@ fn log_records_kind_index_and_refusal_for_every_door() {
     faults
         .jwks
         .push(rule(1, Some(1), None, Some(JwksRefusal::Status(500))));
-    let mut inj = HubFaultInjector::new(faults, noop());
+    let mut inj = RpFaultInjector::new(faults, noop());
     let mut rcv = presentation_receiver(&key);
     let mut logout = logout_receiver(&key);
     let mut hbr = HeartbeatReceiver::new(&config());
-    let mut jwks = HubJwksEndpoint::new(&config());
+    let mut jwks = RpJwksEndpoint::new(&config());
     let t = identity_token(&key, "at+jwt");
     let lt = logout_token(&key, "j1");
     assert!(inj.present(&mut rcv, &t, NOW).is_err());
@@ -489,30 +486,30 @@ fn log_records_kind_index_and_refusal_for_every_door() {
         got,
         [
             (
-                HubCallKind::Presentation,
+                RpCallKind::Presentation,
                 1,
                 NOW,
                 Some(RefusalRecord::Unreachable)
             ),
             (
-                HubCallKind::Logout,
+                RpCallKind::Logout,
                 1,
                 NOW + 1,
                 Some(RefusalRecord::Status(429))
             ),
             (
-                HubCallKind::Heartbeat,
+                RpCallKind::Heartbeat,
                 1,
                 NOW + 2,
                 Some(RefusalRecord::Status(503))
             ),
             (
-                HubCallKind::Jwks,
+                RpCallKind::Jwks,
                 1,
                 NOW + 3,
                 Some(RefusalRecord::Status(500))
             ),
-            (HubCallKind::Presentation, 2, NOW + 4, None),
+            (RpCallKind::Presentation, 2, NOW + 4, None),
         ]
     );
 }

@@ -14,13 +14,10 @@
 //! （`docs/interim/README.md` の「backend の切り出しの記録」。`D-2026-11-20-3` の (ア)）。
 //! シグネチャは中身を足すときに決める。
 //!
-//! 移管の部分は本体で作らない。`CSRF-40`〜`42`・`CSRF-47`（自前の accept ループ）は Hub `ARUN-43`、
-//! `CSRF-44` は Hub `ARUN-44` が持つ。
-//! 下の `TODO(TASK-535)`・`TODO(TASK-536)` は本体の部分で、`trusted_proxy` の枠（外した）の外で作る。
-//! 置き場は未決で、`LIB-1` の判定のときに利用者が決める（`D-2026-11-20-3`）。
+//! 組込み先が持つ部分は本体で作らない。`CSRF-40`〜`42`・`CSRF-47`（自前の accept ループ）・`CSRF-44` は
+//! 組込み先の担当で、この crate に枠を置かない。
 //
-// TODO(TASK-535): `CSRF-43`・`CSRF-52` の本体の部分（`AttemptKey`。行内分割）を作る。
-// TODO(TASK-536): `CSRF-45`・`CSRF-46` の本体の部分（行内分割）を作る。
+// TODO(TASK-536): `CSRF-46` の本体の部分（予定は core の split。置き場は `LIB-1` の判定で利用者が決める）。中身は足さない（`D-2026-11-20-3`）。
 
 pub mod csrf_gate;
 pub mod local_redirect;

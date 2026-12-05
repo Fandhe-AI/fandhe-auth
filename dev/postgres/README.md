@@ -7,7 +7,7 @@
 ## 位置づけ
 
 - 開発・検証用だけである。**本番では Docker を必須にしない**（`TASK-5`）
-- 本番の DB の所有・接続・migration は Hub の担当（Hub `ASTORE-5`・`ASTORE-46`・`ASTORE-47`）。ここでは扱わない
+- 本番の DB の所有・接続・migration は組込み先の担当。ここでは扱わない
 - 構成の根拠は `PoC-1`（PostgreSQL 17）。版と digest の更新は人が決める
 
 ## 前提
@@ -26,7 +26,7 @@ docker compose -f dev/postgres/compose.yaml up -d --wait
 - 公開は `127.0.0.1` のみ。ポートは `FANDHE_AUTH_DEV_PG_PORT`（既定 55432）で変える
 - パスワードが未設定なら起動に失敗する
 - TLS は起動のたびに自己署名の証明書をコンテナ内（tmpfs）に生成する（`initdb/tls.sh`）。鍵はホストにもリポジトリにも出さない。
-  TCP の平文接続は拒否し（`AUDP-9` → Hub `ASTORE-55`）、認証は `scram-sha-256`。証明書の検証（`verify-full`）は対象外で、
+  この参照実装は TCP の平文接続を拒否する（行 `AUDP-9` は移管済みで、本番の実行は組込み先）。認証は `scram-sha-256`。証明書の検証（`verify-full`）は対象外で、
   `sslmode=require` の範囲にとどめる
 - `max_connections` は 300。`AUDB-82`・`ADB-11` の 64 並列と試験ごとのプールを収める開発の設定で、PoC の起動の条件に由来する。
   要件の値ではなく、人が決める
@@ -56,7 +56,7 @@ docker compose -f dev/postgres/compose.yaml up -d --wait
 ```
 
 ここで行わないこと: migration の適用・常設ロールの作成・DB の主体の分離。`TASK-5` の 2026-11-04 の追随で範囲から外れており、
-Hub `ASTORE-5` 以降の担当である（下の「ロール」）。
+組込み先の担当である（下の「ロール」）。
 
 ## 接続設定
 
@@ -118,7 +118,7 @@ make pg-check   # 直接: scripts/dev-pg-check.sh
 ## ロール
 
 常設のロールは作らない。参照実装の試験の道具が superuser で試験用のロールと DB をその場で作る。
-DB の主体の分離・初期設定は Hub `ASTORE-5` 以降の担当で、ここでは扱わない。
+DB の主体の分離・初期設定は組込み先の担当で、ここでは扱わない。
 
 ## 注意
 

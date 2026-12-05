@@ -3,7 +3,7 @@
 # `SafeHtml` の値は型で閉じているが、コンパイル時の定数は `html_literal!` の外の手書きの `impl Markup` と
 # `SafeHtml::__from_markup` の直接の呼び出しからも入れられる。これは型では塞げないため、ソースを走査して数える。
 # この走査は発見的で、人のレビュー（TASK-83）の代わりにならず、UISF-2 を「確定」にする根拠にもならない（CG-2・ACPT-7）。
-# 本体は画面を描かない（LIB-1・LIB-3。描画は Hub）。Hub 側の描画・CSP の代わりにもならない。
+# 本体は画面を描かない（LIB-1・LIB-3。描画は組込み先）。組込み先側の描画・CSP の代わりにもならない。
 # 検査を外す引数・環境変数・例外の許可リストは作らない（DPOL-30〜32）。呼び出し元: `make html-scan`。
 # `make check`・CI への結線は TASK-771 (8/8)（#5802）。
 #
@@ -146,7 +146,7 @@ cd "${ROOT_DIR}"
 
 # 本番対象・試験専用のディレクトリ（crates/<名前>）。scripts/check-crypto-primitives.sh と同じ分類に保つ。
 PROD_DIRS=(core secret db-tests client plugin-oidc backend)
-TEST_ONLY_DIRS=(hub-stub console-stub it-harness e2e-harness load-harness trial-deps minimal-host)
+TEST_ONLY_DIRS=(rp-stub console-stub it-harness e2e-harness load-harness trial-deps minimal-host)
 
 # SafeHtml・Markup・__from_markup の定義のファイルと、そこに現れてよい行（H0RE に当たる、コメント以外の行。行頭・行末の空白を除いた全文）。
 # 定義の変更を人がレビューしたときだけ書き換える（opt-out の許可リストではない）。
@@ -1455,7 +1455,7 @@ selftest() {
   # tt_tree: 基本の木（合格する）を作る。tt <S 名> <期待の終了コード> <stderr に出るべき固定文字列（空なら確認しない）>
   tt_tree() {
     rm -rf -- "${t}/tree"
-    mkdir -p -- "${t}/tree/crates/core/src" "${t}/tree/crates/client/src" "${t}/tree/crates/hub-stub/src" || exit 2
+    mkdir -p -- "${t}/tree/crates/core/src" "${t}/tree/crates/client/src" "${t}/tree/crates/rp-stub/src" || exit 2
     cp -- "${ROOT_DIR}/${DEF_FILE}" "${t}/tree/${DEF_FILE}" || exit 2
     printf '%s\n' 'fn ok() {}' >"${t}/tree/crates/client/src/lib.rs" || exit 2
   }
@@ -1492,11 +1492,11 @@ selftest() {
   tt S62 1 'H3: 1'
   tt_cnt S62 H3 1
   tt_tree
-  printf '%s\n' 'let s = "<div>"; impl Markup for X {}' >"${t}/tree/crates/hub-stub/src/bad.rs"
+  printf '%s\n' 'let s = "<div>"; impl Markup for X {}' >"${t}/tree/crates/rp-stub/src/bad.rs"
   tt S63 0 'violations 0'
   # 参考の警告は `path:行` の完全一致で確かめる（本物の定義のファイルが T:H3t を常時出すため、件数 0 の否定では空になる）。
-  tt_has S63 '  H3 crates/hub-stub/src/bad.rs:1'
-  tt_has S63 '  H1 crates/hub-stub/src/bad.rs:1'
+  tt_has S63 '  H3 crates/rp-stub/src/bad.rs:1'
+  tt_has S63 '  H1 crates/rp-stub/src/bad.rs:1'
   tt_tree
   printf '%s\n' 'pub fn from_string(s: String) -> SafeHtml { SafeHtml { inner: Cow::Owned(s) } }' >>"${t}/tree/${DEF_FILE}"
   tt S64 1 'H0: '
@@ -1529,9 +1529,9 @@ selftest() {
   tt S98 1 'H3: 1'
   tt_cnt S98 H3 1
   tt_tree
-  printf '%s\n' 'const V: &str = option_env!("A");' >"${t}/tree/crates/hub-stub/src/e.rs"
+  printf '%s\n' 'const V: &str = option_env!("A");' >"${t}/tree/crates/rp-stub/src/e.rs"
   tt S99 0 'violations 0'
-  tt_has S99 '  H3 crates/hub-stub/src/e.rs:1'
+  tt_has S99 '  H3 crates/rp-stub/src/e.rs:1'
   tt_tree
   printf '%s\n' 'use dep::html_literal;' >"${t}/tree/crates/client/src/imp.rs"
   tt S100 1 'H1: 1'
@@ -1556,7 +1556,7 @@ selftest() {
   printf 'let s = "<div>";\n\0\n' >"${t}/tree/crates/client/src/nul.rs"
   tt S205 2 'NUL byte'
   tt_tree
-  printf 'fn ok() {}\n\0\n' >"${t}/tree/crates/hub-stub/src/nul.rs"
+  printf 'fn ok() {}\n\0\n' >"${t}/tree/crates/rp-stub/src/nul.rs"
   tt S205 0 'violations 0'
   # 既知の限界の固定（限界 5）: rustfmt が整形しない `items! { … }` の本体で、列 0 の `#[cfg(test)]`・`mod x {` と字下げした `}` の後の本番の取り込みを見落とす
   # （H3 は 0 件のまま、参考の T:H3i だけ出る）。構文を読む走査に置き換えたら、この期待（violations 0）を H3: 1 に逆にする。
@@ -1632,8 +1632,8 @@ selftest() {
   done
   tt_tree
   printf '%s\n' '[package]' >"${t}/tree/crates/client/Cargo.toml"
-  mkdir -p -- "${t}/tree/crates/hub-stub/fuzz"
-  printf '%s\n' '[package]' >"${t}/tree/crates/hub-stub/fuzz/Cargo.toml"
+  mkdir -p -- "${t}/tree/crates/rp-stub/fuzz"
+  printf '%s\n' '[package]' >"${t}/tree/crates/rp-stub/fuzz/Cargo.toml"
   tt S136 0 'violations 0'
 
   # メンバーの Cargo.toml の target の path（中4）: src/ の外・`..`・tests/ は検査不能（2）。src/ の下・コメント・dependencies の path は通る
@@ -1649,7 +1649,7 @@ selftest() {
   done
 
   # ルート Cargo.toml の members（低11）: crates/ の外の値・多段・glob・分類漏れ・0 件は検査不能（2）。分類済みの 1 段だけは通る
-  mk m_ok.toml '[workspace]' 'members = [' '  "crates/core",' '  "crates/hub-stub",' ']' 'exclude = ["tools/x"]'
+  mk m_ok.toml '[workspace]' 'members = [' '  "crates/core",' '  "crates/rp-stub",' ']' 'exclude = ["tools/x"]'
   rc=0
   (check_members "${t}/m_ok.toml" 2>/dev/null) || rc=$?
   [ "${rc}" -eq 0 ] || fail_selftest S102 "check_members rejected a classified member (got ${rc})"
@@ -1660,7 +1660,7 @@ selftest() {
     [ "${rc}" -eq 2 ] || fail_selftest S103 "check_members did not stop with 2 for ${mm} (got ${rc})"
   done
   # 低5: members の読み取りの前に `#` から行末を除く（コメントの中の `]`・無効にした行）
-  mk m_cmt.toml '[workspace]' 'members = [ # note ]' '  "crates/core",' '  # "crates/unknown",' '  "crates/hub-stub", # x' ']'
+  mk m_cmt.toml '[workspace]' 'members = [ # note ]' '  "crates/core",' '  # "crates/unknown",' '  "crates/rp-stub", # x' ']'
   rc=0
   (check_members "${t}/m_cmt.toml" 2>/dev/null) || rc=$?
   [ "${rc}" -eq 0 ] || fail_selftest S119 "check_members read a comment (got ${rc})"
@@ -1669,7 +1669,7 @@ selftest() {
   (check_members "${t}/m_none.toml" 2>/dev/null) || rc=$?
   [ "${rc}" -eq 2 ] || fail_selftest S104 "check_members accepted an empty member list (got ${rc})"
   # 低1: members の値の中の `#`・`'` の引用符・制御文字は読めない形として検査不能（2）。引用符の外の `#` は従来どおりコメント
-  for mm in '"crates/hub-stub#x",' '"tools/x#",' "'crates/hub-stub'," '"crates/hub-stub",'$'\r'; do
+  for mm in '"crates/rp-stub#x",' '"tools/x#",' "'crates/rp-stub'," '"crates/rp-stub",'$'\r'; do
     mk m_q.toml '[workspace]' 'members = [' '  "crates/core",' "  ${mm}" ']'
     rc=0
     (check_members "${t}/m_q.toml" 2>/dev/null) || rc=$?
@@ -1795,7 +1795,7 @@ selftest() {
   (check_members "${t}/m_hic.toml" 2>/dev/null) || rc=$?
   [ "${rc}" -eq 0 ] || fail_selftest S195 "check_members rejected a non-ASCII comment (got ${rc})"
   # 低4: 無視された本番メンバーの `*.rs` は 2。試験専用メンバー・`.rs` 以外は通る
-  for mm in 'crates/core/target/x.rs:2' 'crates/client/src/a.rs:2' 'crates/hub-stub/x.rs:0' 'crates/core/target/x.txt:0'; do
+  for mm in 'crates/core/target/x.rs:2' 'crates/client/src/a.rs:2' 'crates/rp-stub/x.rs:0' 'crates/core/target/x.txt:0'; do
     printf '%s\0' "${mm%:*}" >"${t}/ign"
     rc=0
     (check_ignored_rs "${t}/ign" 2>/dev/null) || rc=$?
@@ -1853,7 +1853,7 @@ selftest() {
   mt S292 2 '[dependencies]' 'evil = { path = "../trial-deps/fuzz" }'
   mt S293 2 '[dependencies]' 'evil = { path = "../tools" }'
   mt S294 2 '[dependencies]' 'evil = { path = "../Core" }'
-  mt S295 2 '[dependencies]' 'a = { path = "../hub-stub" }'
+  mt S295 2 '[dependencies]' 'a = { path = "../rp-stub" }'
   mt S296 2 '[dev-dependencies]' 'a = { path = "../it-harness" }'
   mt S297 2 '[dependencies.x]' 'path = "../trial-deps"'
   mt S298 2 '[dev-dependencies.b]' 'path = "../../tools/evil"'

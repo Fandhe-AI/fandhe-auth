@@ -3,18 +3,18 @@
 
 use std::time::Duration;
 
-use fandhe_auth_hub_stub::config::{HubStubConfig, StubValue};
-use fandhe_auth_hub_stub::heartbeat::{DbState, Heartbeat, HeartbeatReceiver, Liveness};
+use fandhe_auth_rp_stub::config::{RpStubConfig, StubValue};
+use fandhe_auth_rp_stub::heartbeat::{DbState, Heartbeat, HeartbeatReceiver, Liveness};
 
 const TH: u64 = 10;
 const T0: u64 = 1_000;
 
-fn config(threshold: Duration) -> HubStubConfig {
-    HubStubConfig {
-        client_id: StubValue::test("hub-client.test".to_owned()),
-        public_host: StubValue::test("hub.example.test".to_owned()),
-        jwks_uri: StubValue::test("https://hub.example.test/jwks".to_owned()),
-        logout_receiver_uri: StubValue::test("https://hub.example.test/logout".to_owned()),
+fn config(threshold: Duration) -> RpStubConfig {
+    RpStubConfig {
+        client_id: StubValue::test("rp-client.test".to_owned()),
+        public_host: StubValue::test("rp.example.test".to_owned()),
+        jwks_uri: StubValue::test("https://rp.example.test/jwks".to_owned()),
+        logout_receiver_uri: StubValue::test("https://rp.example.test/logout".to_owned()),
         jwks_max_age: StubValue::test(Duration::from_secs(1)),
         jwks_fetch_min_interval: StubValue::test(Duration::from_secs(2)),
         jwks_cache_max: StubValue::test(Duration::from_secs(3)),
@@ -39,7 +39,7 @@ fn hb(instance: &str) -> Heartbeat {
 
 #[test]
 fn never_seen_is_not_alive() {
-    // Hub AUTHC-21: 未受信は生存と数えない
+    // 未受信は生存と数えない
     let r = recv();
     assert_eq!(r.status("a.test", T0), Liveness::NeverSeen);
     assert!(!r.any_alive(T0));
@@ -48,7 +48,7 @@ fn never_seen_is_not_alive() {
 
 #[test]
 fn alive_until_threshold_then_lost() {
-    // Hub AUTHC-21: ちょうど閾値は生存、超えたら非生存
+    // ちょうど閾値は生存、超えたら非生存
     let mut r = recv();
     r.receive(&hb("a.test"), T0);
     assert_eq!(r.status("a.test", T0), Liveness::Alive);
@@ -86,7 +86,7 @@ fn instances_are_tracked_separately() {
 
 #[test]
 fn db_state_does_not_affect_liveness() {
-    // Hub AUTHC-10・RVPG-62: DB の状態・件数の不明は生存の判定に使わない
+    // RVPG-62: DB の状態・件数の不明は生存の判定に使わない
     let mut r = recv();
     r.receive(
         &Heartbeat {

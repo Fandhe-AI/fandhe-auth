@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fandhe_auth_it_harness::fault::{
-    FaultPhase, FaultRecordError, FaultTarget, HubStubPort, HubStubRefusalKind,
+    FaultPhase, FaultRecordError, FaultTarget, RpStubPort, RpStubRefusalKind,
 };
 use fandhe_auth_it_harness::record::UtcTimestamp;
 use fandhe_auth_it_harness::{FaultCategory, FaultKind, FaultTimeline, RunMode};
@@ -40,7 +40,7 @@ fn baseline_uses_same_keys_with_zero_counts() {
 }
 
 #[test]
-fn six_non_hub_stub_categories_in_one_record() {
+fn six_non_rp_stub_categories_in_one_record() {
     let ms = |n| Duration::from_millis(n);
     let kinds = [
         FaultKind::DbBlock,
@@ -73,22 +73,22 @@ injection: 6 applied clock_skew target=instance {at} offset_ms=5 skew_ms=-2000\n
     assert_eq!(r.to_string(), expect);
 }
 
-/// 公開の直接記録は Hub の stub の事象を常に拒否する（注入器を通さずに記録を確定させない）。
+/// 公開の直接記録は RP の stub の事象を常に拒否する（注入器を通さずに記録を確定させない）。
 #[test]
-fn direct_entries_reject_hub_stub_events_even_unbound() {
+fn direct_entries_reject_rp_stub_events_even_unbound() {
     let kinds = [
-        FaultKind::hub_stub_delay(HubStubPort::Jwks, Duration::from_millis(30)).unwrap(),
-        FaultKind::hub_stub_refusal(HubStubPort::Logout, HubStubRefusalKind::Status(503)).unwrap(),
+        FaultKind::rp_stub_delay(RpStubPort::Jwks, Duration::from_millis(30)).unwrap(),
+        FaultKind::rp_stub_refusal(RpStubPort::Logout, RpStubRefusalKind::Status(503)).unwrap(),
     ];
     for k in kinds {
         let mut f = fault();
         assert_eq!(
             f.record_at(k, FaultPhase::Applied, ts(1), 0),
-            Err(FaultRecordError::HubStubEventOutsideInjector)
+            Err(FaultRecordError::RpStubEventOutsideInjector)
         );
         assert_eq!(
             f.record_now(k, FaultPhase::Applied),
-            Err(FaultRecordError::HubStubEventOutsideInjector)
+            Err(FaultRecordError::RpStubEventOutsideInjector)
         );
         // 事象が 0 件のままなので、直接の確定も失敗する。
         assert_eq!(
@@ -110,8 +110,8 @@ fn catalog_is_complete_and_targets_match() {
         t(FaultCategory::ExternalStoreBlock),
         FaultTarget::ExternalStore
     );
-    assert_eq!(t(FaultCategory::HubStubDelay), FaultTarget::HubStub);
-    assert_eq!(t(FaultCategory::HubStubRefusal), FaultTarget::HubStub);
+    assert_eq!(t(FaultCategory::RpStubDelay), FaultTarget::RpStub);
+    assert_eq!(t(FaultCategory::RpStubRefusal), FaultTarget::RpStub);
     assert_eq!(t(FaultCategory::ClockSkew), FaultTarget::Instance);
 }
 

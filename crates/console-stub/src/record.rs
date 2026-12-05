@@ -10,7 +10,7 @@
 //! - 失敗・送れなかった呼び出しも必ず記録する。記録を外す設定・feature は作らない（DPOL-30〜32）。
 //! - 順序は呼んだ順。記録の追加は crate 内だけで、試験は読むだけ。
 
-use crate::delivery::{DeliveryPorts, HubValidityRequest, ValidityAnswer, ValidityRequest};
+use crate::delivery::{DeliveryPorts, HostValidityRequest, ValidityAnswer, ValidityRequest};
 use crate::introspection::{IntrospectionHttpResponse, IntrospectionRequest, TransportFailure};
 
 /// 呼び出しの種別。
@@ -28,8 +28,8 @@ pub enum CallKind {
     Introspection,
     /// ② 決めた本人・委任の有効性の照会（ADLG-29）。
     DeciderValidity,
-    /// ③ Hub への有効性の問い合わせ（ADLG-31）。
-    HubValidity,
+    /// ③ 組込み先への有効性の問い合わせ（ADLG-31）。
+    HostValidity,
 }
 
 impl CallKind {
@@ -41,7 +41,7 @@ impl CallKind {
             Self::RegistrationRevocation => "registration_revocation",
             Self::Introspection => "introspection",
             Self::DeciderValidity => "decider_validity",
-            Self::HubValidity => "hub_validity",
+            Self::HostValidity => "host_validity",
         }
     }
 }
@@ -140,12 +140,12 @@ impl<P: DeliveryPorts> DeliveryPorts for RecordingDeliveryPorts<P> {
         r
     }
 
-    fn query_hub(
+    fn query_host(
         &mut self,
-        request: &HubValidityRequest,
+        request: &HostValidityRequest,
     ) -> Result<ValidityAnswer, TransportFailure> {
-        let r = self.inner.query_hub(request);
-        self.log.push(CallKind::HubValidity, answer_outcome(&r));
+        let r = self.inner.query_host(request);
+        self.log.push(CallKind::HostValidity, answer_outcome(&r));
         r
     }
 }

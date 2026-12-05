@@ -4,7 +4,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use fandhe_auth_hub_stub::presentation::{
+use fandhe_auth_rp_stub::presentation::{
     IdentityTokenReceiver, PresentationExpectations, PresentationRejection, VerificationKey,
 };
 use ring::rand::SystemRandom;
@@ -12,7 +12,7 @@ use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 use serde_json::{Value, json};
 
 const ISS: &str = "https://auth.example.test";
-const AUD: &str = "https://hub.example.test";
+const AUD: &str = "https://rp.example.test";
 const NOW: u64 = 1_000;
 
 fn new_key() -> EcdsaKeyPair {

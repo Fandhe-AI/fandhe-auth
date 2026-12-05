@@ -2,14 +2,14 @@
 //!
 //! 分担（`D-2026-10-30-1`）: 登録は本体が読み取り専用の契約（仮称 `ClientRegistry`。TASK-297 系）で受け取る。
 //! 検査（仮称 `AuthConfig::validate`）は本体が持ち、実装は #420（必須の項目）・#421（型・一覧に無い項目）・
-//! #422（種別と認証方式の組み合わせ）が追う。読み込みと公開の生成の口は #419。起動時の呼び出しは Hub の `ARUN-4`。
+//! #422（種別と認証方式の組み合わせ）が追う。読み込みと公開の生成の口は #419。起動時の呼び出しは組込み先。
 //! この module は値の入れ物と項目名だけを持ち、検査・解析・省略時の既定値の解決をしない。
 //!
 //! 名前（module・型・項目名）はすべて仮称で、spec に定めが無い（人が決める。提案）。
 //! 人の判断待ちのため、module ごと crate の外に出さない（2026-12-01 の利用者の決定。`lib.rs` の宣言）。公開の口は #419 以降で決める。
 //! RP 側の設定（`rp_config`）とは別の module・別の型にする（置き方は〔提案〕で、人が決める）。
 //!
-//! `sub`・`sid` の単位を切り替える項目は置かない（`OCL-3`・`CLM-9`・`Hub D-2026-10-16-16`・`D-2026-10-16-24`）。
+//! `sub`・`sid` の単位を切り替える項目は置かない（`OCL-3`・`CLM-9`・`D-2026-10-16-24`）。
 //! `sector_identifier` は `sub` の単位を決める登録の値で、切り替えの項目ではない。
 //!
 //! ステータス: 根拠の行は検討中のものを含む。この型があることは `OCL-1`・`OCL-3`・`OCL-5` を満たしたことを
@@ -52,7 +52,7 @@ pub(crate) const CLIENT_REGISTRATION_ITEM_NAMES: &[&str] = &[
     "verification_keys",
     "client_secret_hash",
     "sector_identifier",
-    "hub_facing",
+    "first_party_rp",
     "introspect_audiences",
 ];
 
@@ -162,7 +162,7 @@ pub(crate) struct ClientRegistration {
     verification_keys: Vec<VerificationKey>,
     client_secret_hash: Option<SecretString>,
     sector_identifier: SectorId,
-    hub_facing: bool,
+    first_party_rp: bool,
     introspect_audiences: BTreeSet<String>,
 }
 
@@ -223,9 +223,13 @@ impl ClientRegistration {
     pub(crate) fn sector_identifier(&self) -> &SectorId {
         &self.sector_identifier
     }
-    /// 「Hub 向け」の印（`OCL-40`。検査は #2137）。
-    pub(crate) fn hub_facing(&self) -> bool {
-        self.hub_facing
+    /// 「自社 RP 向け」の印（`OCL-40`。検査は #2137）。
+    ///
+    /// 登録済みの全ての自社クライアント（console 用を含む）の印ではなく、自社 RP 用の sector に
+    /// 属するクライアントの印である（`OCL-40`・`CLM-5`）。`CLM-5` が確かめたのは console 用を自社 RP 用の sector の外に置いた形である。
+    /// console を sector に入れるかは保留である（`D-2026-10-16-24` の (2)。形 1 では人のログインに当たらない旨の注記は `D-2026-11-05-7` の (2)）。
+    pub(crate) fn first_party_rp(&self) -> bool {
+        self.first_party_rp
     }
     /// introspection を許す audience（`OCL-57`・`OCL-58`。省略は空）。
     pub(crate) fn introspect_audiences(&self) -> &BTreeSet<String> {
@@ -297,7 +301,7 @@ mod tests {
             verification_keys: vec![],
             client_secret_hash: None,
             sector_identifier: SectorId(format!("{id}.example")),
-            hub_facing: false,
+            first_party_rp: false,
             introspect_audiences: BTreeSet::new(),
         }
     }
@@ -374,7 +378,7 @@ mod tests {
         assert!(c.backchannel_logout_uri().is_none());
         assert!(c.id_token_alg().is_none());
         assert!(c.introspect_audiences().is_empty());
-        assert!(!c.hub_facing() && !c.dpop_required());
+        assert!(!c.first_party_rp() && !c.dpop_required());
         assert_eq!(c.sector_identifier().as_str(), "d.example");
         assert_eq!(c.redirect_uris()[0].as_str(), "https://d.example/cb");
         assert!(c.verification_keys().is_empty());

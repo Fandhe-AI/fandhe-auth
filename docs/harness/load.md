@@ -83,7 +83,7 @@ PoC・QP で試験の条件として置いた値。要件の値としては検�
 - 試験の条件: ハーネスの実行の設定（並行数・回数・試行数・暖機の件数）。件数は試験の入力の大きさで、要件の値ではない。
 - 測定値: 測った結果。
 - 未決: 出典が無い値。
-- 他所有者の値（Hub 等）: 写さず、出典 ID だけを持つ（`D-2026-10-15-21`）。
+- 他所有者の値（組込み先等）: 写さず、出典 ID だけを持つ（`D-2026-10-15-21`）。
 
 ### 規則
 
@@ -183,7 +183,7 @@ PoC・QP で試験の条件として置いた値。要件の値としては検�
 
 - 許可する文字と語彙はフィールドの種類ごとに分ける。
   - 名前（区間名・値の名前・キー）: ASCII の `[a-z0-9_]`・1〜64 文字。
-  - 構成要素名（`condition_component` の種類名）: 実行の記録の `component` 行と同じ固定語彙（`Database`・`Host`・`HubStub`・`ConsoleStub`）だけ。大文字を含み、上の名前の規則は適用しない。
+  - 構成要素名（`condition_component` の種類名）: 実行の記録の `component` 行と同じ固定語彙（`Database`・`Host`・`RpStub`・`ConsoleStub`）だけ。大文字を含み、上の名前の規則は適用しない。
   - 固定列挙値（`unknown`・`none`・`vm`・`release`・`closed`・`open`・`undecided`・`started`・`not_started`・`real`・`stub` 等）: フィールドごとに定めた語彙の完全一致だけ。語彙外は誤りにする。
   - 数値フィールド（`value=`・`*_ns`・`n=` 等）: 整数だけ。値を持たないときの `none` と、未取得の `unknown` は、定めたフィールドにだけ許す。
   - 利用者指定の名前: 作らない（自由文の欄を作らない）。必要になったら 1 つずつ人が語彙と文字を決める。
@@ -214,11 +214,11 @@ PoC・QP で試験の条件として置いた値。要件の値としては検�
     語彙に足すのは人で、PR のレビューで決める（仮置き。[未決・人の確認待ち](#未決人の確認待ち)の「9/10 の固定語彙」の項を参照）。残る限界は、64 バイト以下の秘密値が名前以外の欄に流れる経路があれば形の網では止まらないこと、実環境の走査と、形の一覧から独立した固定ベクトルでの照合が未実施であること（`TODO(TASK-500)`・`TASK-518`・#6039）。
     整形は上限付きの書き込み先に行い、全体の 1 MiB を超えた時点で打ち切って `Format` にする（上限ちょうどは受理。拒否する場合も上限を大きく超える確保をしない）。
     漏れは照合の試験（`tests/trial_run.rs`）で確かめる。実行時に作った登録簿（乱数の値、stub の設定の 4 欄に入れた文字列の全文、試験の側で作った署名鍵の秘密値〔PKCS#8 の全文と秘密のスカラー `d`〕）の各値を、生・base64・base64url・16 進の形で負荷の記録と it-run の記録の全文に掛け、一致と JWT の形の語が 0 件であること、混ぜた場合に混ぜた形そのものが形ごとに検出されること（合計の件数では見ない。陽性対照。`write_new` を通る名前の経路は上の拒否の試験で塞ぐ）、符号化が RFC 4648 の例と一致することを見る。
-    これは `AAUD-30`・`AAUD-31` の方法をハーネスの出力に当てはめたもので、`AAUD-30`・`AAUD-31` を満たしたものではない。実環境の走査は Hub（`AOPS-73`）が持つ。
-    試験が見る範囲は次のとおり。(1) stub の設定の 4 欄から負荷の記録へ値が流れないことの回帰の検出。(2) 設定が it-run の記録に入る口（`with_hub_stub_record`）を通して書いた it-run の記録に、登録簿の値が現れないことの確認。
+    これは `AAUD-30`・`AAUD-31` の方法をハーネスの出力に当てはめたもので、`AAUD-30`・`AAUD-31` を満たしたものではない。実環境の走査は組込み先が持つ。
+    試験が見る範囲は次のとおり。(1) stub の設定の 4 欄から負荷の記録へ値が流れないことの回帰の検出。(2) 設定が it-run の記録に入る口（`with_rp_stub_record`）を通して書いた it-run の記録に、登録簿の値が現れないことの確認。
     it-run の記録に入るのは欄名（`&'static str`）と印（`ValueMark`）だけで、設定の値が届く経路は無いため、it-run の記録側の陽性対照は置かない（照合の検出力は負荷の記録側の陽性対照で見る）。
     JWT の形は `eyJ….eyJ….` の部分列を、語の頭に限らず本文のどこでも数える。
-    (3) 主試験の it-run の記録と再書き出しも、読み戻して登録簿に掛ける（書き出した 3 種のファイルをすべて照合する。署名鍵の秘密値は `ring` で試験の側が作り、hub-stub の API は変えない。#6050）。
+    (3) 主試験の it-run の記録と再書き出しも、読み戻して登録簿に掛ける（書き出した 3 種のファイルをすべて照合する。署名鍵の秘密値は `ring` で試験の側が作り、rp-stub の API は変えない。#6050）。
     追跡先: 実環境の走査と固定ベクトルでの照合は TASK-500（#1391。`AAUD-30`・`AAUD-31`・#6039）、出力の面の秘密値の扱いは TASK-518（#1407。`SECR-23`）。
     出力先を追跡ツリーの中に置いて commit するなら、通常の `secret-scan` の対象になる。
 - 誤りは種類だけを持ち、値・パス・`io::Error` の文言を載せない。誤りの文言は英語（`D-2026-11-20-13`）。
@@ -243,7 +243,7 @@ condition_machine: virtualization unknown class=test_condition refs=harness_conf
 condition_machine: build_profile unknown class=test_condition refs=harness_config
 condition_component: Database not_started class=test_condition refs=harness_config
 condition_component: Host not_started class=test_condition refs=harness_config
-condition_component: HubStub started stub class=test_condition refs=harness_config
+condition_component: RpStub started stub class=test_condition refs=harness_config
 condition_component: ConsoleStub not_started class=test_condition refs=harness_config
 note: stub results are not counted as real results
 condition_loop: undecided class=test_condition refs=harness_config
@@ -255,7 +255,7 @@ value: p99_target class=undecided value=none unit=ns refs=none
 judgment:
 ```
 
-`condition_component` の種類名は実行の記録の `component` 行と同じ語彙（`Database`・`Host`・`HubStub`・`ConsoleStub`）で、見本の起動状態は合成の値である。
+`condition_component` の種類名は実行の記録の `component` 行と同じ語彙（`Database`・`Host`・`RpStub`・`ConsoleStub`）で、見本の起動状態は合成の値である。
 
 ### 8. 1/10 の記述との関係
 
@@ -313,7 +313,7 @@ judgment:
 - 本計測で対象が `Excluded` を返したら `InvalidOutcome`（除外は生成器だけが付ける）。
 - 停止の規則: 誤りの記録と停止は枠の取得と同じロックで 1 つの代入として確定する（#5984）。記録の後に新しく取得できる枠は 0 件（保証は枠の取得だけ）。記録より前に取得済みの枠の試行は止めない。記録時点で未完了の試行は各ワーカー最大 1 件（設定の並行数が上限）。対象の閉包の panic はワーカー内の `catch_unwind` が捕捉してその場で記録する。join で初めて記録されるのは、ワーカー内で捕捉されずにスレッドを終了させた panic（対象の閉包の外）だけで、検出・記録までに他のワーカーが新しく取得して進める件数の累計は上限を保証しない。立てたワーカーを join してから最初の誤りを返す。panic の中身・`io::Error` の文言は載せない。
 - 不変条件: 実測の最大同時実行数 <= 設定の並行数（2/10 の 4 の候補を閉ループで採る）、`executed == trials_planned`、`excluded == warmup`（違えば `CountMismatch`）。
-- ハーネスの上で動くこと: 試験（dev）だけ `it-harness`・`hub-stub`・`secret`・`ring` に依存する（`tests/on_it_harness.rs`。Docker・ネットワークなし）。許可表の行は人の確認待ち。
+- ハーネスの上で動くこと: 試験（dev）だけ `it-harness`・`rp-stub`・`secret`・`ring` に依存する（`tests/on_it_harness.rs`。Docker・ネットワークなし）。許可表の行は人の確認待ち。
 - 記録の出力（`fandhe-auth-load-record/1`）を担当する段は未決のまま持ち越す。
 
 ## 負荷の対象の呼び出し（6/10）
@@ -339,7 +339,7 @@ judgment:
   - 生成器は誤りの記録と停止を枠の取得と同じロックで確定する（#5984。順序は `run_closed_loop` の doc）。
 - 結果の記録: `TargetRun` に残すところまで。試行番号と時間の標本が残るのは成功と失敗（種類を問わない）だけで、失敗の種類の内訳・時間切れ・暖機の除外は件数だけが残り、個々の試行には対応付けられない。`fandhe-auth-load-record/1` のファイルへの出力は未提供で、担当の段は未決。
 - 対象は stub だけ（`TODO(TASK-716)`。実物の経路は最小の組込み先の完成後）。stub の合格を実物の合格に数えない（`A-2026-10-28-9`・`ACPT-7`）。
-  `tests/on_it_harness.rs` で it-harness の上の Hub の stub の JWKS の配信を呼ぶ。stub は Mutex でワーカーを直列化するため、測った時間に意味は無く、試験は件数だけを見る。
+  `tests/on_it_harness.rs` で it-harness の上の RP の stub の JWKS の配信を呼ぶ。stub は Mutex でワーカーを直列化するため、測った時間に意味は無く、試験は件数だけを見る。
 - 依存の辺は変えない（通常の依存は 0。試験の依存は 5/10 のまま）。
 
 ## 機材と構成の記録（7/10）
@@ -439,7 +439,7 @@ judgment:
     `load-harness` は通常の依存で it-harness を持たないため、(1)〜(3) を確かめられない。(4) は呼び出し元が明示する値を受ける設計で、申告の正しさは確かめない。
     stub の結果を実物の結果として申告しないことは、呼び出し元の試験とレビューで担保する（〔仮想〕〔モック〕の合格を〔実機〕扱いしない。`ACPT-7`）。試し実行は stub 側の呼び出しの件数で (1) を確かめている。
 - 誤りは種類だけを持ち、値・パス・`io::Error` の文言を載せない。`Debug` は中身を出さない固定文字列にした（`SECR-23`）。
-- 試し実行（`tests/trial_run.rs`。Docker・ネットワークなし。`make test` で流れる）: it-harness の上で Hub の stub に 2 段階（並行数 1・2）の負荷をかけ、
+- 試し実行（`tests/trial_run.rs`。Docker・ネットワークなし。`make test` で流れる）: it-harness の上で RP の stub に 2 段階（並行数 1・2）の負荷をかけ、
   実行の記録（`it-run-…`）と負荷の記録を同じ出力先へ書く。見た点は、記録のファイルが出ること・名前の形・`run_record_file` と `run_started_at` が実行の記録と結ばれること・
   行の数と件数・全試行数に一致する stub 側の呼び出し・`class=requirement`/`initial`/`poc_parameter` が 1 行も無いこと・値の行が `undecided` の 1 行だけであること・
   メタデータ以外の全行が `class=` と `refs=` を持つこと・設定の目印と出力先のパスが出ないこと・再度の書き出しが別名の新しいファイルになること。時間の値は判定しない。
@@ -455,7 +455,7 @@ judgment:
 
 - 正本の見本は `crates/load-harness/tests/trial_run.rs` の主試験で、そのまま流せる。ここには手順の骨格だけを書き、値は見本を見る（ずれを防ぐため）。
 - `load-harness` は試験専用の crate で、どの crate からも依存しない（`LIB-2`・`LIB-4`）。負荷をかける試験は it-harness の上で書く（試験〔dev〕の依存。許可表の行は人の確認待ち）。
-- Docker・ネットワークは要らない。ただし `make load-trial`（`cargo test --locked`）はツールチェーンと依存が未取得だと取得を試みる。オフラインで流すときは、ツールチェーンと依存（`cargo fetch --locked` 相当）を取得済みにしておく。実物の経路は `TODO(TASK-716)` 待ちで、今の相手は Hub の stub だけ。
+- Docker・ネットワークは要らない。ただし `make load-trial`（`cargo test --locked`）はツールチェーンと依存が未取得だと取得を試みる。オフラインで流すときは、ツールチェーンと依存（`cargo fetch --locked` 相当）を取得済みにしておく。実物の経路は `TODO(TASK-716)` 待ちで、今の相手は RP の stub だけ。
 - 試験の置き場は `crates/load-harness/tests/*.rs`。他の crate からの辺を足すときは、許可表（`scripts/check-crate-deps.sh`）の人の確認が要る。
 
 ### 組み立ての手順
@@ -517,7 +517,7 @@ judgment:
 - 区分の追加分（試験の条件・測定値・未決・他所有者の値）
 - 閉ループか開ループか（5/10）: 閉ループ（固定数のワーカー）を仮置きで採った。開ループは作っていない。人が確認する
 - 5/10 の仮置き: 並行数の上限 1024、暖機の段と本計測の段を分けること、本計測での `Excluded` の拒否、停止の順序（記録より前に枠を取り終えた試行は走り切る。#5984）、API の名前（`generate`・`run_closed_loop`・`LoadConfig`・`LoadRun`・`LoadError`）
-- 許可表の行: `fandhe-auth-load-harness` → `fandhe-auth-it-harness`・`fandhe-auth-hub-stub`・`fandhe-auth-secret` の試験（dev）の辺（5/10）
+- 許可表の行: `fandhe-auth-load-harness` → `fandhe-auth-it-harness`・`fandhe-auth-rp-stub`・`fandhe-auth-secret` の試験（dev）の辺（5/10）
 - 記録への偽の行の差し込みへの対策（下の「結果の記録の形式」の 6 で扱った。内容は人が確認する）
 - 結果の記録の形式の型と出力の実装の置き場。3/10（#114）で別の crate `crates/load-harness`（仮称）に計測の部品を置いた。
   `it-harness` の crate doc が `TASK-12` を別のハーネスとしているため、`it-harness` の module にはしない。crate の追加・名前・許可表の行は人が決める

@@ -21,7 +21,7 @@
 - `client_credentials` を含む提供しない grant は `unsupported_grant_type` で拒否し、発行は 0 件のまま（`AMTH-25`・`OPRV-68`）。
 - `private_key_jwt` によるクライアント認証（`OCL-17`〜`OCL-30`・`OCL-60`）は変わらない（`AMTH-25`）。
 - 本記録は `OPRV-68` の意味を変えない。決定が出たときに改めるのは `api-oidc-provider.md` の担当である（`AMTH-25`）。
-- ワークロードの本人性は Hub の基盤で扱う（`Hub A-2026-10-30-5`。Hub の値・本文は写さない）。
+- ワークロードの本人性は組込み先の基盤で扱う（組込み先の値・本文は写さない）。
 - 担当の分け方は `A-2026-10-30-8`（機械クライアント認証の行）に従う。
 - v1 の範囲の決定（`D-2026-11-21-15`）は `Q-2026-10-30-5`（client credentials）を範囲外としている。
 - 標準準拠の範囲で、Client Credentials のフローは主張しない（`04-behavior/README.md` の「標準準拠の範囲」、`ACPT-33`・`ACPT-34`）。
@@ -120,7 +120,7 @@
 - 確かめた commit は origin/main `41cd4cd`。`git grep -n -i -E "client_credentials|grant_type|unsupported_grant_type" -- crates` の当たりは次の 2 ファイルだけで、
   `client_credentials` を受け入れる経路も grant の判定の実装も 0 件。
   - `crates/console-stub/src/credential.rs`（device_code の定数と、その値を持つ欄）
-  - `crates/hub-stub/tests/assertion.rs`（試験の入力）
+  - `crates/rp-stub/tests/assertion.rs`（試験の入力）
 
 ### 2. 骨組みの設計（決定後の受け口。決定前の素案）
 

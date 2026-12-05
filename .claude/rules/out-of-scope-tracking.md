@@ -59,5 +59,5 @@ description: >
 
 - 利用者の承認なしに Issue を起票・追記しない。TASK の追加・優先度・担当の決定は人が行う
 - スコープ外の修正を現在の PR に混ぜない（別 Issue・別 PR で対処する）
-- 相手側（Hub・fandhe-backend・fandhe-frontend・fandhe-db）の待ちは仮定 ID（`A-2026-10-28-n`）と
+- 相手側（組込み先・fandhe-backend・fandhe-frontend・fandhe-db）の待ちは仮定 ID（`A-2026-10-28-n`）と
   相手側の TASK（repo 名付き）で引き、相手側の repo へ勝手に起票しない

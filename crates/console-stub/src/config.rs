@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use crate::credential::OAuthErrorCode;
 
-/// console の値を受ける設定。他所有者（Hub 等）の値は写さず、ID で引く。
+/// console の値を受ける設定。他所有者（組込み先等）の値は写さず、ID で引く。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConsoleStubConfig {
     /// 試験対象の `fandhe-auth` の `iss`。`aud` の形が `iss` に依る（OCL-58）。試験用の仮の値。
@@ -19,7 +19,7 @@ pub struct ConsoleStubConfig {
     pub client_id: String,
     /// introspection の口の URL（AGCR-32・OPRV-54）。文字列で受けるだけで取得しない。
     pub introspection_endpoint: String,
-    /// 有効性の照会の口の URL（ADLG-29）。口の形の正本は Hub（Hub ARUN-60）なので、パスは写さず受ける。
+    /// 有効性の照会の口の URL（ADLG-29）。口の形は組込み先が決めるので、パスは写さず受ける。
     pub validity_endpoint: String,
     /// 進行中の配送の窓の上限（ADLG-26・TASK-451・A-2026-10-28-14）。console の数値で、stub の値。
     pub delivery_window_max: Duration,
@@ -27,7 +27,7 @@ pub struct ConsoleStubConfig {
 
 /// エージェントの資格情報の発行・失効の呼び出しを模す側が受ける設定（#75）。
 /// 全項目必須・既定値なし・秘密値なし。口の URL は取得せず、記述として口へ渡すだけ。
-/// 経路名は最終でなく（D-2026-10-17-84）、登録の失効の口は Hub が正本（Hub ARUN-58）のため、パスは写さず受ける。
+/// 経路名は最終でなく（D-2026-10-17-84）、登録の失効の口の形は組込み先が決めるため、パスは写さず受ける。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentCredentialConfig {
     /// エージェントの公開クライアントの `client_id`（AGCR-1・AGCR-2）。試験用の仮の値。
@@ -38,7 +38,7 @@ pub struct AgentCredentialConfig {
     pub token_endpoint: String,
     /// RFC 7009 の失効の口の URL（AGCR-43・OPRV-53）。
     pub revocation_endpoint: String,
-    /// エージェントの登録の失効の口の URL（AGCR-35・AGCR-36。受付の正本は Hub ARUN-58）。
+    /// エージェントの登録の失効の口の URL（AGCR-35・AGCR-36）。
     pub registration_revocation_endpoint: String,
 }
 
@@ -75,7 +75,7 @@ pub enum IntrospectionRefusal {
     Status(u16),
 }
 
-/// 有効性の照会（②③）の口の拒否。口は有効か無効かしか返せない抽象の型（Hub が正本）のため、送れないだけを表す。
+/// 有効性の照会（②③）の口の拒否。口は有効か無効かしか返せない抽象の型（形は組込み先が決める）のため、送れないだけを表す。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValidityRefusal {
     Unreachable,
@@ -94,7 +94,7 @@ pub enum CredentialRefusal {
 pub struct DeliveryFaultConfig {
     pub introspection: Vec<FaultRule<IntrospectionRefusal>>,
     pub decider: Vec<FaultRule<ValidityRefusal>>,
-    pub hub: Vec<FaultRule<ValidityRefusal>>,
+    pub host: Vec<FaultRule<ValidityRefusal>>,
 }
 
 impl DeliveryFaultConfig {
@@ -103,7 +103,7 @@ impl DeliveryFaultConfig {
         Self {
             introspection: Vec::new(),
             decider: Vec::new(),
-            hub: Vec::new(),
+            host: Vec::new(),
         }
     }
 }

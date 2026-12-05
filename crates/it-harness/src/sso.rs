@@ -6,7 +6,7 @@
 //!
 //! 範囲外: 2 サービスへ順に遷移するログインと SSO の成立の試験（2/4）、`iss` が 1 つであること・本人を作るのが
 //! 発行者だけであることの確認（3/4）、結果の記録（4/4）、`iss` を引数で受ける規則（`TASK-780`・`DPOL-48`）、
-//! 複数インスタンス（Hub の `ARUN`）。
+//! 複数インスタンス（組込み先）。
 //!
 //! 未達: 発行者の実体（最小の組込み先。`TASK-716`）は未起動で、Fake の発行者は置かない（`ACPT-7`）。
 //! stub の合格を実物の合格に数えない（`A-2026-10-28-9`）。
@@ -15,7 +15,7 @@
 
 use std::fmt;
 
-use fandhe_auth_hub_stub::presentation::PresentationExpectations;
+use fandhe_auth_rp_stub::presentation::PresentationExpectations;
 
 /// 登録済みクライアントとしてのサービス 1 件（`DPOL-6`）。`client_id` だけを持つ。
 ///
@@ -174,7 +174,7 @@ impl TwoServiceSso {
         IssuerInstance::NotStarted
     }
 
-    /// Hub の stub の本人トークンの提示の期待値へ、構成の `iss` を配る。
+    /// RP の stub の本人トークンの提示の期待値へ、構成の `iss` を配る。
     pub fn presentation_expectations(&self, audience: String) -> PresentationExpectations {
         PresentationExpectations {
             issuer: self.issuer.clone(),

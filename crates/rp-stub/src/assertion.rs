@@ -1,13 +1,13 @@
-//! Hub が `private_key_jwt` の assertion で `fandhe-auth` の口を呼ぶ側の模擬（TASK-7・#61）。
-//! 試験専用で、実物の Hub ではない。
+//! RP が `private_key_jwt` の assertion で `fandhe-auth` の口を呼ぶ側の模擬（TASK-7・#61）。
+//! 試験専用で、実物の RP ではない。
 //!
-//! 役割: 実物の Hub は assertion を作り、5 つの口（トークンエンドポイント・イントロスペクション・
+//! 役割: 実物の RP は assertion を作り、5 つの口（トークンエンドポイント・イントロスペクション・
 //! revocation・変更のフィード・監査の照会）を呼ぶ（OCL-21）。呼び出し元は試験（と後の統合試験）で、
 //! 規則に合う assertion、または欄を書き換えた assertion を作り、口へ渡して受理・拒否を記録する。
 //! 呼び出し先の口は [`AuthPort`] で表す。実物の口（`backend`）への配線は後続のタスクで行う。
 //!
 //! 方向の読み（書き手の読み）: Issue の文言は「受けて検証する」とも読めるが、spec の TASK-7 と OCL-21 は
-//! Hub が assertion を出して `fandhe-auth` を呼ぶ側とする。assertion の検証（OCL-22〜28・SIGN-7・SIGN-56）は
+//! RP が assertion を出して `fandhe-auth` を呼ぶ側とする。assertion の検証（OCL-22〜28・SIGN-7・SIGN-56）は
 //! 本体（core）の担当で、5 つの口が同じ検査の部品を使う。ここには検証部を置かない。
 //!
 //! 設計上の約束:
@@ -16,7 +16,8 @@
 //! - 署名は `ring` の ES256（r‖s の 64 バイト）だけ（OCL-23・DPOL-4・DPOL-47）。`alg` はコードに固定し、
 //!   設定や入力から導かない（SIGN-1・SIGN-6）。`jku`・`x5u`・`jwk`・`x5c` は出さない（SIGN-16・SIGN-56）。
 //! - `typ` は付けない。spec（OCL-21〜28）に定めが無く、推測で足さない。実物との差は
-//!   `docs/stubs/hub-stub.md` に書いた（#69）。Hub `AUTHC-39` との照合は同文書の §5 の該当行で受ける（Hub の原文との照合は人の確認待ち）。
+//!   `docs/stubs/rp-stub.md` に書いた（#69）。OCL-21〜28 との照合は、同文書の該当行を組込み先の該当行（受け先の記録待ち）と
+//!   突き合わせて受ける（組込み先の原文との照合は人の確認待ち）。
 //! - 資格情報は POST の form の本文だけで渡す（OCL-30）。ここは名前と値の並びまでを作り、
 //!   `application/x-www-form-urlencoded` への符号化は口の実装側が行う。
 //! - assertion の文字列は `Debug`・誤り・記録に出さない（SECR-23〜27）。
@@ -31,7 +32,7 @@ use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 use serde_json::{Map, Value, json};
 
-use crate::config::HubStubConfig;
+use crate::config::RpStubConfig;
 
 /// `client_assertion_type` の正しい値（OCL-21）。
 const JWT_BEARER: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
@@ -244,9 +245,9 @@ impl std::fmt::Display for SigningFailed {
 
 impl std::error::Error for SigningFailed {}
 
-/// Hub が assertion を作って `fandhe-auth` の口を呼ぶ模擬の入口。
+/// RP が assertion を作って `fandhe-auth` の口を呼ぶ模擬の入口。
 #[derive(Debug)]
-pub struct HubAssertionCaller {
+pub struct RpAssertionCaller {
     client_id: String,
     max_lifetime_secs: u64,
     target: AssertionTarget,
@@ -255,8 +256,8 @@ pub struct HubAssertionCaller {
     records: Vec<CallRecord>,
 }
 
-impl HubAssertionCaller {
-    pub fn new(config: &HubStubConfig, target: AssertionTarget, key: AssertionSigningKey) -> Self {
+impl RpAssertionCaller {
+    pub fn new(config: &RpStubConfig, target: AssertionTarget, key: AssertionSigningKey) -> Self {
         Self {
             client_id: config.client_id.get().clone(),
             max_lifetime_secs: config.assertion_max_lifetime.get().as_secs(),
