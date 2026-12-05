@@ -24,6 +24,7 @@ passkey・TOTP／コード／API Key は任意の別 crate、試行の制限は�
   担当が人間の TASK には `owner:human`、共同の TASK には `owner:joint` のラベルが付いている
 - 利用者の指示で `implement-issue-tree` を回すときは、ルート #8 に `skipLabels: ["owner:human","owner:joint"]` を必ず付ける。
   試行の制限の保留で飛ばす 26 件（上の 10 件と 16 件）は、飛ばす仕組みが決まるまで今の `skipLabels` では外せない。回す前に利用者に確かめる。
+  回す前に、対象に受け先が console の 25 行を引く TASK の MS が入るなら、持ち主が決まっているかを利用者に確かめる。決まっていなければ、その MS に着手する前に利用者の判断を待つ（持ち主は、その行を引く TASK の MS に着手する前に決めると記録された。`D-2026-12-05-5` の (3)(d)。持ち主と、一部の行の時期の扱いは同 (5)(d) で未決で、決める人は利用者。決まるまで元の行が有効で、同 (5)(d)）。
   sub-issue のタイトルと受け入れ条件は目安で、正は spec の原文
 - crate は repo ルートの 1 つの workspace に置く。crate 名は接頭辞 `fandhe-auth-` 付き、ディレクトリは接頭辞を除いた
   `crates/<名前>`（`D-2026-10-27-8`・`D-2026-10-28-1`）。作る範囲は段階 1（`core`・`secret`・`db-tests`・`client`、
