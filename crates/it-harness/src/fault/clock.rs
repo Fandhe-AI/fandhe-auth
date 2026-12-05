@@ -3,7 +3,7 @@
 //! 役割: 試験対象（instance）が読む壁時計の源 [`SkewedClock`] に、ミリ秒単位のずれを足す。ずれの開始・段階の変更・
 //! 解除を制御側の [`ClockSkewInjector`] から行い、同時に 1/8 の [`FaultTimeline`] へ記録する。AVLB-31 の
 //! 「1 つのインスタンスの時計を段階的にずらし、時刻に依存する判定（CLM-20・OCL-26・SESS-18・SESS-19）を調べる」
-//! 操作の道具で、判定そのもの・合否はここに無い（ACPT-7）。時計の差を測ることと警報は Hub `AOPS-12`。
+//! 操作の道具で、判定そのもの・合否はここに無い（ACPT-7）。時計の差を測ることと警報は組込み先の担当。
 //! 呼び出し元は結合試験（試験ビルド）だけ。呼び出し先は [`super::record`]（記録）だけ。
 //! Host（TASK-716）への結線はここに無く、[`SkewedClock`] を時刻の源として渡す口を置くだけにする
 //! （TODO(TASK-716): Host の構築時に [`ClockSkewInjector::clock`] を時刻の源として渡す）。
@@ -208,8 +208,8 @@ impl ClockSkewInjector {
     /// タイムラインを `FaultFinishFailure` で返す。
     ///
     /// # Errors
-    /// 別の実行の記録は `RunMismatch`（記録を消費せず、ずれにも触らない）。Hub の stub の注入器も結んだ実行は
-    /// `InjectorBound`（`HubStubFaultInjector::finish_with_clock` で確定する）。そのほかは `FaultTimeline::finish` と同じ。
+    /// 別の実行の記録は `RunMismatch`（記録を消費せず、ずれにも触らない）。RP の stub の注入器も結んだ実行は
+    /// `InjectorBound`（`RpStubFaultInjector::finish_with_clock` で確定する）。そのほかは `FaultTimeline::finish` と同じ。
     pub fn finish(
         &mut self,
         timeline: FaultTimeline,
@@ -220,7 +220,7 @@ impl ClockSkewInjector {
             return Err(Box::new(FaultFinishFailure { error, timeline }));
         }
         if timeline.is_injector_bound() {
-            // Hub の stub の注入器も結んだ実行は `HubStubFaultInjector::finish_with_clock` から確定する。
+            // RP の stub の注入器も結んだ実行は `RpStubFaultInjector::finish_with_clock` から確定する。
             return Err(Box::new(FaultFinishFailure {
                 error: FaultRecordError::InjectorBound,
                 timeline,

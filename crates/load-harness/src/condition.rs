@@ -368,19 +368,19 @@ impl fmt::Display for MachineCondition {
 pub enum ConditionComponent {
     Database,
     Host,
-    HubStub,
+    RpStub,
     ConsoleStub,
 }
 
 impl ConditionComponent {
     /// 出力の並び（起動順）。
     pub const ORDER: [ConditionComponent; 4] =
-        [Self::Database, Self::Host, Self::HubStub, Self::ConsoleStub];
+        [Self::Database, Self::Host, Self::RpStub, Self::ConsoleStub];
 
     /// stub（実物ではない構成要素）か（A-2026-10-28-9・ACPT-7）。網羅の `match` で書く。
     pub fn is_stub(self) -> bool {
         match self {
-            Self::HubStub | Self::ConsoleStub => true,
+            Self::RpStub | Self::ConsoleStub => true,
             Self::Database | Self::Host => false,
         }
     }
@@ -389,7 +389,7 @@ impl ConditionComponent {
         match self {
             Self::Database => "Database",
             Self::Host => "Host",
-            Self::HubStub => "HubStub",
+            Self::RpStub => "RpStub",
             Self::ConsoleStub => "ConsoleStub",
         }
     }
@@ -398,7 +398,7 @@ impl ConditionComponent {
         match self {
             Self::Database => 0,
             Self::Host => 1,
-            Self::HubStub => 2,
+            Self::RpStub => 2,
             Self::ConsoleStub => 3,
         }
     }

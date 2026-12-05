@@ -9,8 +9,8 @@
 ## 1. 位置づけ
 
 - console は未作成で、契約は console の文書ができるまでの仮定・契約候補である（`A-2026-10-28-12`。
-  根拠は Hub `DELEG-9`・Hub `DELEG-14`・Hub `DELEG-20`、`D-2026-10-17-5`、`D-2026-10-17-49` の (3)）。
-  Hub の ID は、この repo から Hub の原文を読めないため、Hub の原文との照合は人の確認待ちである。
+  根拠は `D-2026-10-17-5`、`D-2026-10-17-49` の (3)）。
+  相手側の原文はこの repo から読めないため、原文との照合は人の確認待ちである。
 - 値は設定で受け、stub の値で進める（`A-2026-10-28-14`・`TASK-451`）。この文書にも数値を書かない。
 - stub の合格を実物の console の合格に数えない（`ACPT-7`・`CG-2`）。stub での測定を数値の根拠にしない
   （`TASK-30`・`THRT-29`）。
@@ -52,13 +52,13 @@
 ### 3.2 配送の時点の確認（`delivery::ConsoleDeliveryChecker`、#74）
 
 - stub がすること: 配送のたびに ①②③ を 1 回ずつ呼ぶ。① は introspection、② は決めた本人・委任の記録の有効性の照会、
-  ③ は Hub への現在の有効性の問い合わせ（`ADLG-15`・`ADLG-16`・`ADLG-29`・`ADLG-31`）。
+  ③ は組込み先への現在の有効性の問い合わせ（`ADLG-15`・`ADLG-16`・`ADLG-29`・`ADLG-31`）。
   成功は 3 つとも有効のときだけである。
 - 実物との差・判定しないもの:
   - 静的な確認（署名・DPoP の proof・ローカルの `exp`）を持たない。呼び出し元が済ませた前提である。
   - ① の拒否理由を 1 種類にまとめた（`OPRV-54`）。実物の理由の区別は模さない。
   - ③ の口の URL を設定に持たない。②③ の本文の形は抽象の型で受け、有効か無効かだけを返す。
-    口の正本は Hub `ARUN-60` 等で、Hub の原文との照合は人の確認待ちである。
+    口の正本は組込み先にあり、原文との照合は人の確認待ちである。
   - 窓（`t_done − t_commit`）を計測せず、上限も当てはめない（`ADLG-26`・`TASK-451`・`TASK-30`）。
 - 書き手の読み: ① が無効でも ②③ を省かない（`ADLG-16` の構成 B の読み）。
 
@@ -75,7 +75,7 @@
   - 登録の失効は、本人の画面操作を試験が代わりに起こす呼び出しである。判定・承認・自動失効を行う経路ではない（`HAPR-1`）。
 - 書き手の読み:
   - 呼び出しの向き（console 側のエージェントが `fandhe-auth` を呼ぶ）は書き手の読みである（`D-2026-11-05-6`）。
-  - 経路名は最終ではない（`D-2026-10-17-84`）。登録の失効の受付の正本は Hub `ARUN-58`。
+  - 経路名は最終ではない（`D-2026-10-17-84`）。登録の失効の受付の正本は組込み先にある。
 
 ### 3.4 呼び出しの記録（`record`、#75）
 
@@ -116,9 +116,9 @@
 | `ConsoleStubConfig::audience` | console のクライアントの `aud`。受けるだけで組み立て・登録をしない | `OCL-58`・`D-2026-11-05-5` |
 | `ConsoleStubConfig::client_id` | console のクライアントの `client_id` | `ADLG-15`・`D-2026-11-05-5` |
 | `ConsoleStubConfig::introspection_endpoint` | introspection の口の URL（取得しない） | `AGCR-32`・`OPRV-54` |
-| `ConsoleStubConfig::validity_endpoint` | 有効性の照会の口の URL（パスは写さない） | `ADLG-29`・Hub `ARUN-60` |
+| `ConsoleStubConfig::validity_endpoint` | 有効性の照会の口の URL（パスは写さない） | `ADLG-29` |
 | `ConsoleStubConfig::delivery_window_max` | 進行中の配送の窓の上限 | `ADLG-26`・`TASK-451`・`A-2026-10-28-14` |
-| `AgentCredentialConfig` の各 URL | 発行・交換・失効・登録の失効の口の URL | `DGRT-1`・`DGRT-7`・`DGRT-8`・`AGCR-35`・`AGCR-36`・`AGCR-43`・`OPRV-53`・Hub `ARUN-58` |
+| `AgentCredentialConfig` の各 URL | 発行・交換・失効・登録の失効の口の URL | `DGRT-1`・`DGRT-7`・`DGRT-8`・`AGCR-35`・`AGCR-36`・`AGCR-43`・`OPRV-53` |
 | `AgentCredentialConfig::client_id` | エージェントの公開クライアントの `client_id` | `AGCR-1`・`AGCR-2` |
 | `DeliveryFaultConfig`・`CredentialFaultConfig` | 注入する規則（口ごとの呼び出し回数の範囲・遅れ・拒否） | `AVLB-18`・`AVLB-22`・`THRT-29` |
 
@@ -139,7 +139,7 @@
 | `TASK-63` | #4883 | MS-10 | console が質問・回答・配送を保存する形（`ADLG-10`） |
 | `TASK-64` | #4886 | MS-10 | 配送の取り消し・訂正の通知（`ADLG-27`。契約の候補 4。`A-2026-10-28-13`） |
 | `TASK-88` | #4898 | MS-10 | 実物の console との照合（`ACPT-15`）。§3.1〜§3.3 の再試験 |
-| `TASK-449` | #5060 | MS-10 | 実物の console・本番の Hub での `ADLG-6`・`ADLG-9`・`ADLG-11`〜`ADLG-16` の流し直しと `sid` の一致（`ADLG-23`・`ADLG-30`） |
+| `TASK-449` | #5060 | MS-10 | 実物の console・本番の組込み先での `ADLG-6`・`ADLG-9`・`ADLG-11`〜`ADLG-16` の流し直しと `sid` の一致（`ADLG-23`・`ADLG-30`） |
 | `TASK-30` | #4807 | MS-10 | 窓の上限の数値。§4 の `delivery_window_max`。stub の測定は根拠にしない |
 
 関連（差し替え先ではない）:
@@ -154,4 +154,4 @@
 ## 6. 参照した spec
 
 - `fandhe-auth-spec` の `547e305`（この repo の `main` が固定している版）の `05-tasks.md`・`06-roadmap.md`。
-- Hub の ID は Hub の原文を読めないため、原文との照合は人の確認待ちである。
+- 相手側の原文は読めないため、原文との照合は人の確認待ちである。

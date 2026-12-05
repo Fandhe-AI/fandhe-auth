@@ -10,14 +10,14 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use fandhe_auth_hub_stub::config::{HubStubConfig, StubValue};
-use fandhe_auth_hub_stub::jwks::HubJwksEndpoint;
 use fandhe_auth_it_harness::fault::{
     ClockSkewInjector, DbFaultProxy, FaultKind, FaultPair, FaultPhase, FaultRecord,
-    FaultRecordError, FaultStep, FaultTimeline, HubStubFaultInjector, HubStubPort, InjectError,
-    PairError, RunMode,
+    FaultRecordError, FaultStep, FaultTimeline, InjectError, PairError, RpStubFaultInjector,
+    RpStubPort, RunMode,
 };
 use fandhe_auth_it_harness::record::UtcTimestamp;
+use fandhe_auth_rp_stub::config::{RpStubConfig, StubValue};
+use fandhe_auth_rp_stub::jwks::RpJwksEndpoint;
 
 #[path = "support/upstream.rs"]
 mod upstream;
@@ -37,12 +37,12 @@ fn t0() -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(1_700_000_000)
 }
 
-fn hub_config() -> HubStubConfig {
-    HubStubConfig {
-        client_id: StubValue::test("hub-client.test".to_owned()),
-        public_host: StubValue::test("hub.example.test".to_owned()),
-        jwks_uri: StubValue::test("https://hub.example.test/jwks".to_owned()),
-        logout_receiver_uri: StubValue::test("https://hub.example.test/logout".to_owned()),
+fn rp_config() -> RpStubConfig {
+    RpStubConfig {
+        client_id: StubValue::test("rp-client.test".to_owned()),
+        public_host: StubValue::test("rp.example.test".to_owned()),
+        jwks_uri: StubValue::test("https://rp.example.test/jwks".to_owned()),
+        logout_receiver_uri: StubValue::test("https://rp.example.test/logout".to_owned()),
         jwks_max_age: StubValue::test(Duration::from_secs(1)),
         jwks_fetch_min_interval: StubValue::test(Duration::from_secs(2)),
         jwks_cache_max: StubValue::test(Duration::from_secs(3)),
@@ -85,12 +85,12 @@ fn scenario(tl: FaultTimeline, port: u16, obs: &mut Vec<Obs>) -> Result<FaultRec
     let mut tl = tl;
     let mut o = Obs::default();
     let mut proxy = DbFaultProxy::start_to_port(port).map_err(|_| ())?;
-    let mut hub_clock = ClockSkewInjector::new();
-    let clock = hub_clock.clock();
+    let mut rp_clock = ClockSkewInjector::new();
+    let clock = rp_clock.clock();
     let waits: Rc<RefCell<usize>> = Rc::default();
     let w2 = Rc::clone(&waits);
-    let mut hub = HubStubFaultInjector::new(move |_d: Duration| *w2.borrow_mut() += 1, &tl)
-        .map_err(|_| ())?;
+    let mut rp =
+        RpStubFaultInjector::new(move |_d: Duration| *w2.borrow_mut() += 1, &tl).map_err(|_| ())?;
 
     // DB の遮断。
     tl.inject(&[step(FaultKind::DbBlock, FaultPhase::Applied)], |tl| {
@@ -104,30 +104,30 @@ fn scenario(tl: FaultTimeline, port: u16, obs: &mut Vec<Obs>) -> Result<FaultRec
     .map_err(|_| ())?;
     o.echo_after_release = echoes(proxy.listen_port());
 
-    // Hub の stub の遅れ。
-    let delay = FaultKind::hub_stub_delay(HubStubPort::Jwks, Duration::from_millis(5)).unwrap();
+    // RP の stub の遅れ。
+    let delay = FaultKind::rp_stub_delay(RpStubPort::Jwks, Duration::from_millis(5)).unwrap();
     tl.inject(&[step(delay, FaultPhase::Applied)], |tl| {
-        hub.apply(tl, delay)
+        rp.apply(tl, delay)
     })
     .map_err(|_| ())?;
-    let mut jwks = hub.bind_receiver(HubJwksEndpoint::new(&hub_config()));
-    hub.serve_jwks(&tl, &mut jwks, NOW).map_err(|_| ())?;
+    let mut jwks = rp.bind_receiver(RpJwksEndpoint::new(&rp_config()));
+    rp.serve_jwks(&tl, &mut jwks, NOW).map_err(|_| ())?;
 
     // 時計のずれ。
     let skew = FaultKind::clock_skew(1_500).unwrap();
     tl.inject(&[step(skew, FaultPhase::Applied)], |tl| {
-        hub_clock.apply(tl, 1_500)
+        rp_clock.apply(tl, 1_500)
     })
     .map_err(|_| ())?;
     o.skew_ms_while_applied = clock.skew_ms();
     tl.inject(&[step(skew, FaultPhase::Released)], |tl| {
-        hub_clock.release(tl)
+        rp_clock.release(tl)
     })
     .map_err(|_| ())?;
     o.skew_ms_after_release = clock.skew_ms();
 
-    let (record, log) = hub
-        .finish_with_clock(&mut hub_clock, tl, finished_at())
+    let (record, log) = rp
+        .finish_with_clock(&mut rp_clock, tl, finished_at())
         .map_err(|_| ())?;
     o.jwks_injected_flags = log.records().iter().map(|r| r.injected.is_some()).collect();
     o.waits = *waits.borrow();
@@ -208,10 +208,8 @@ fn write_new_makes_two_distinct_files() {
 fn unused_injectors_can_finish_in_baseline() {
     let tl = FaultTimeline::baseline(Instant::now(), t0()).unwrap();
     let mut clock = ClockSkewInjector::new();
-    let hub = HubStubFaultInjector::new(|_: Duration| {}, &tl).unwrap();
-    let (rec, log) = hub
-        .finish_with_clock(&mut clock, tl, finished_at())
-        .unwrap();
+    let rp = RpStubFaultInjector::new(|_: Duration| {}, &tl).unwrap();
+    let (rec, log) = rp.finish_with_clock(&mut clock, tl, finished_at()).unwrap();
     assert_eq!(rec.mode(), RunMode::Baseline);
     assert!(log.records().is_empty());
 }

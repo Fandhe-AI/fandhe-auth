@@ -368,7 +368,7 @@ fn wasm_duplicate_directive_fails() {
 // Standard の画面にはこの形を当てられない。承認画面が Standard か wasm の画面かは未決で、
 // 決める人は利用者（D-2026-11-29-1。spec repo でマージ待ち）。利用者の決定は CSRF-29 をそのまま当てること
 // （wasm を読む画面だけに connect-src を足す）まで。どちらの ScreenScripting を選ぶかは組込み先で、
-// 付与の実行は Hub の ASCR-3。
+// 付与の実行は組込み先。
 #[test]
 fn standard_rejects_poc9_csp_shape() {
     let poc9: Pairs = vec![

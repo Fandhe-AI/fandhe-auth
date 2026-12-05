@@ -51,6 +51,6 @@ gh pr create --title "feat(secret): 秘密値の型の雛形を追加"
 
 - 日本語の問いかけに英語のみで返答しない
 - コード・コマンド・識別子を日本語に翻訳しない
-- 他所有者（Hub・fandhe-backend・fandhe-frontend・fandhe-db）の値や本文を写さない。ID で引く（`./spec-reference.md`）
+- 他所有者（fandhe-backend・fandhe-frontend・fandhe-db）の値や本文を写さない。ID で引く。組込み先の値・本文も写さず、組込み先の ID は引かない（`./spec-reference.md`）
 - 秘密値（`./secret-values.md`）・実機の名前・ホームのパス・内部のアドレスを本文・例に書かない
 - 絵文字の多用（レポートの判定記号 ✅ / ⚠️ / ❌ は許可）

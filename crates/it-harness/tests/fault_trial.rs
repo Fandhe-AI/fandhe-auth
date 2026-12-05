@@ -21,14 +21,14 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
-use fandhe_auth_hub_stub::config::{HubStubConfig, StubValue};
-use fandhe_auth_hub_stub::jwks::HubJwksEndpoint;
 use fandhe_auth_it_harness::fault::{
     ClockSkewInjector, DbFaultProxy, ExternalStoreFaultProxy, FAULT_RECORD_FORMAT, FaultCategory,
     FaultKind, FaultPair, FaultPhase, FaultRecord, FaultStep, FaultTarget, FaultTimeline,
-    HubStubFaultInjector, HubStubPort, HubStubRefusalKind, PairedRecords, RunMode,
+    PairedRecords, RpStubFaultInjector, RpStubPort, RpStubRefusalKind, RunMode,
 };
 use fandhe_auth_it_harness::record::UtcTimestamp;
+use fandhe_auth_rp_stub::config::{RpStubConfig, StubValue};
+use fandhe_auth_rp_stub::jwks::RpJwksEndpoint;
 
 #[path = "support/upstream.rs"]
 mod upstream;
@@ -38,7 +38,7 @@ use upstream::echo_upstream;
 const PRINT_BEGIN: &str = "-----BEGIN FAULT RECORD BODIES-----";
 const PRINT_END: &str = "-----END FAULT RECORD BODIES-----";
 
-/// hub-stub の呼び出しに渡す論理時刻（試験の中だけの仮の値）。
+/// rp-stub の呼び出しに渡す論理時刻（試験の中だけの仮の値）。
 const NOW: u64 = 1_000;
 
 /// 記録の `note:` 行として許す固定の文（`record.rs` の `Display` が出すもの。変わったら試験が落ちる）。
@@ -50,17 +50,17 @@ const ALLOWED_NOTES: [&str; 2] = [
 /// 設定の目印の文字列。本文に現れてはならない（照合の陰性側。SECR-23）。
 const CONFIG_MARKS: [&str; 4] = [
     "trial-client.test",
-    "trial-hub.example.test",
-    "https://trial-hub.example.test/jwks",
-    "https://trial-hub.example.test/logout",
+    "trial-rp.example.test",
+    "https://trial-rp.example.test/jwks",
+    "https://trial-rp.example.test/logout",
 ];
 
-fn hub_config() -> HubStubConfig {
-    HubStubConfig {
+fn rp_config() -> RpStubConfig {
+    RpStubConfig {
         client_id: StubValue::test("trial-client.test".to_owned()),
-        public_host: StubValue::test("trial-hub.example.test".to_owned()),
-        jwks_uri: StubValue::test("https://trial-hub.example.test/jwks".to_owned()),
-        logout_receiver_uri: StubValue::test("https://trial-hub.example.test/logout".to_owned()),
+        public_host: StubValue::test("trial-rp.example.test".to_owned()),
+        jwks_uri: StubValue::test("https://trial-rp.example.test/jwks".to_owned()),
+        logout_receiver_uri: StubValue::test("https://trial-rp.example.test/logout".to_owned()),
         jwks_max_age: StubValue::test(Duration::from_secs(1)),
         jwks_fetch_min_interval: StubValue::test(Duration::from_secs(2)),
         jwks_cache_max: StubValue::test(Duration::from_secs(3)),
@@ -81,11 +81,11 @@ fn db_delay() -> FaultKind {
 }
 
 fn jwks_delay() -> FaultKind {
-    FaultKind::hub_stub_delay(HubStubPort::Jwks, Duration::from_millis(5)).unwrap()
+    FaultKind::rp_stub_delay(RpStubPort::Jwks, Duration::from_millis(5)).unwrap()
 }
 
 fn heartbeat_refusal() -> FaultKind {
-    FaultKind::hub_stub_refusal(HubStubPort::Heartbeat, HubStubRefusalKind::Status(503)).unwrap()
+    FaultKind::rp_stub_refusal(RpStubPort::Heartbeat, RpStubRefusalKind::Status(503)).unwrap()
 }
 
 fn clock_skew() -> FaultKind {
@@ -142,10 +142,10 @@ fn scenario(
     let mut store = ExternalStoreFaultProxy::start_to_port(upstream_port)?;
     obs.ports.push(db.listen_port().to_string());
     obs.ports.push(store.listen_port().to_string());
-    let mut hub_clock = ClockSkewInjector::new();
+    let mut rp_clock = ClockSkewInjector::new();
     let waits: Rc<RefCell<usize>> = Rc::default();
     let w2 = Rc::clone(&waits);
-    let mut hub = HubStubFaultInjector::new(move |_d: Duration| *w2.borrow_mut() += 1, &tl)?;
+    let mut rp = RpStubFaultInjector::new(move |_d: Duration| *w2.borrow_mut() += 1, &tl)?;
 
     // DB の遮断（解除まで）と遅れ。
     tl.inject(&[step(FaultKind::DbBlock, FaultPhase::Applied)], |tl| {
@@ -172,31 +172,31 @@ fn scenario(
         |tl| store.release_block(tl),
     )?;
 
-    // Hub の stub の遅れ（JWKS の口。1 回呼んで効きを残す）と拒否（別の口。同じ口に重ねない）。
+    // RP の stub の遅れ（JWKS の口。1 回呼んで効きを残す）と拒否（別の口。同じ口に重ねない）。
     let delay = jwks_delay();
     tl.inject(&[step(delay, FaultPhase::Applied)], |tl| {
-        hub.apply(tl, delay)
+        rp.apply(tl, delay)
     })?;
-    let mut jwks = hub.bind_receiver(HubJwksEndpoint::new(&hub_config()));
-    hub.serve_jwks(&tl, &mut jwks, NOW)?;
+    let mut jwks = rp.bind_receiver(RpJwksEndpoint::new(&rp_config()));
+    rp.serve_jwks(&tl, &mut jwks, NOW)?;
     tl.inject(&[step(delay, FaultPhase::Released)], |tl| {
-        hub.release(tl, delay)
+        rp.release(tl, delay)
     })?;
     let refusal = heartbeat_refusal();
     tl.inject(&[step(refusal, FaultPhase::Applied)], |tl| {
-        hub.apply(tl, refusal)
+        rp.apply(tl, refusal)
     })?;
     tl.inject(&[step(refusal, FaultPhase::Released)], |tl| {
-        hub.release(tl, refusal)
+        rp.release(tl, refusal)
     })?;
 
     // 時計のずれ。終了は時計も結んだ `finish_with_clock`。
     let skew = clock_skew();
     tl.inject(&[step(skew, FaultPhase::Applied)], |tl| {
-        hub_clock.apply(tl, 1_500)
+        rp_clock.apply(tl, 1_500)
     })?;
     tl.inject(&[step(skew, FaultPhase::Released)], |tl| {
-        hub_clock.release(tl)
+        rp_clock.release(tl)
     })?;
 
     // インスタンスの停止（Unix だけ。`cfg` のコンパイル時の区別）。基準線では signal を送らず、後始末の `shutdown` だけで止まる。
@@ -226,8 +226,8 @@ fn scenario(
         kill.shutdown();
     }
 
-    let (record, _log) = hub.finish_with_clock(
-        &mut hub_clock,
+    let (record, _log) = rp.finish_with_clock(
+        &mut rp_clock,
         tl,
         UtcTimestamp::from_system_time(SystemTime::now()).map_err(|_| Fail)?,
     )?;
@@ -321,7 +321,7 @@ fn check_injection_line(rest: &str) -> Result<(), String> {
                 FaultTarget::Database,
                 FaultTarget::Instance,
                 FaultTarget::ExternalStore,
-                FaultTarget::HubStub,
+                FaultTarget::RpStub,
             ]
             .iter()
             .any(|x| x.name() == v)

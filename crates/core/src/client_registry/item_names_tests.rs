@@ -18,7 +18,7 @@ const EXPECTED: [&str; 16] = [
     "verification_keys",
     "client_secret_hash",
     "sector_identifier",
-    "hub_facing",
+    "first_party_rp",
     "introspect_audiences",
 ];
 

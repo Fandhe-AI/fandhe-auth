@@ -6,12 +6,12 @@
 ## 目的と範囲
 
 passkey の登録と認証（`api-passkey.md`・`PKEY`）の 2 操作を、Chrome・Firefox の WebDriver の仮想 authenticator で通す
-E2E のハーネス。2026-11-04 の追随で、画面の E2E は Hub の `ASCR` に移り、本タスクは passkey の E2E に絞られた。
+E2E のハーネス。2026-11-04 の追随で、画面の E2E は組込み先に移り、本タスクは passkey の E2E に絞られた。
 
 ## 含めないもの
 
-- 画面の E2E と画面の識別子: Hub の `ASCR`（`LGUI-35` → `ASCR-65`）
-- 適合性試験の実行環境: Hub の `ARUN-20`（`DPOL-27`）。ログイン操作の方式の設計は `docs/harness/conformance-login.md`（`TASK-675`）
+- 画面の E2E と画面の識別子: 組込み先の担当（`LGUI-35`。移管済み）
+- 適合性試験の実行環境: 組込み先の担当（`DPOL-27`）。ログイン操作の方式の設計は `docs/harness/conformance-login.md`（`TASK-675`）
 - Safari・実機: `TASK-784`・`TASK-75`〜`TASK-78`
 - 結合試験: `TASK-10`（`docs/harness/integration.md`）
 - 計測と負荷: `TASK-12`。障害注入: `TASK-13`
@@ -254,7 +254,7 @@ PKEY の振る舞いを満たしたとは主張しない。
 ### この段で使えないもの
 
 - RelyingParty の実体（サーバー側の登録・認証応答の検証）: `TASK-716` の完了待ち。このため `PKEY` の振る舞いを満たしたとは主張しない。
-- 画面の E2E（Hub の `ASCR`）、適合性試験の実行環境（Hub の `ARUN-20`）、Safari（`Browser` に変種が無い）。
+- 画面の E2E（組込み先）、適合性試験の実行環境（組込み先）、Safari（`Browser` に変種が無い）。
 
 ## 実機の確認との境目（6/6）
 
@@ -270,11 +270,11 @@ PKEY の振る舞いを満たしたとは主張しない。
 
 ## 試験用ページと origin の置き場（人が決める）
 
-本体は画面も HTTP の受付も持たない（`library-boundary.md`、Hub の `ASCR`・`ARUN-20`）。候補は次の 3 つ。
+本体は画面も HTTP の受付も持たない（`library-boundary.md`）。候補は次の 3 つ。
 
 - (a) `TASK-716` の最小の組込み先が配る。
 - (b) E2E のハーネスの試験コードの中にだけ置く試験用ページ。本番の画面には持ち込まない。
-- (c) Hub の試験へ寄せる。
+- (c) 組込み先の試験へ寄せる。
 
 2/6 は暫定で (b) を採り、`crates/e2e-harness/tests/support/` に置いた（loopback のみ・`GET /` のみ・`Host` が
 `localhost:<port>` 以外は 400）。本番の画面・本体の crate には何も足していない。origin は `http://localhost:<port>`、
@@ -294,9 +294,9 @@ chromedriver が無ければ失敗する。Chrome の起動 flag は `--headless
 - 起動・停止は Chrome と共通の `driver_process` に切り出した（振る舞いは 2/6 のまま）。geckodriver は `--port <n>` で起動する。
 - セッションの要求は引数 `-headless` と pref 2 つだけ。Firefox の既定の設定では仮想 authenticator の作成が `ConstraintError` になるため
   softtoken を有効・usbtoken を無効にする（PoC-3 の値で要件の値ではない。人の確認待ち）。検証を外す意味の引数・pref は足さない（DPOL-30）。
-- 要素の識別（`LGUI-35` → `ASCR-65`）: ハーネスが引く要素は 0 件。登録は `navigator.credentials.create()` をスクリプトで呼ぶだけで、
+- 要素の識別（`LGUI-35`。移管済み）: ハーネスが引く要素は 0 件。登録は `navigator.credentials.create()` をスクリプトで呼ぶだけで、
   試験用ページはスクリプトを持たず、WebDriver クライアントに要素を探す命令が無い。規則の値はここに写さない。
-  将来要素を引く段を足すときは `LGUI-35`（→ Hub `ASCR-65`）を ID で引いて従い、本番の画面に試験用の要素を持ち込まない。
+  将来要素を引く段を足すときは `LGUI-35`（移管済み）を ID で引いて従い、本番の画面に試験用の要素を持ち込まない。
 - 受け入れた制限（Chrome と同じ）: 強制終了で geckodriver の一時プロファイルが残り得る。送信先は flag で制限しない。
 - 2 台の authenticator を同時に有効にすると Firefox が拒否することがある（PoC-3）ため、1 台だけを使う。
 - 動作の記録がある組み合わせ（spec の `03-poc/` の記録。〔仮想〕）: Firefox 156〜158、geckodriver 0.37.1、pref は上の 2 つだけ
@@ -336,7 +336,7 @@ chromedriver が無ければ失敗する。Chrome の起動 flag は `--headless
 | --- | --- |
 | 1/6（#101） | 範囲と構成の下書き、枠（本段） |
 | 2/6（#102） | Chrome の仮想 authenticator の結線と登録 1 件 |
-| 3/6（#103） | Firefox の結線と識別子の規則（`LGUI-35` → `ASCR-65`） |
+| 3/6（#103） | Firefox の結線と識別子の規則（`LGUI-35`。移管済み） |
 | 4/6（#104） | 登録の後の認証を両ブラウザで通す。失敗する場合の試験。暫定の結果行。3/6 のレビューの持ち越し（`browserName` の照合など） |
 | 5/6（#105） | 実行の記録の形式（ブラウザの版の主番号・authenticator の種類・回数・仮想の印）。暫定の結果行を置き換え |
 | 6/6（#106） | 使い方の文書と、実機の確認は別タスクである旨（本段。「使い方（6/6）」「実機の確認との境目（6/6）」の節） |
@@ -352,7 +352,7 @@ chromedriver が無ければ失敗する。Chrome の起動 flag は `--headless
 - 3/6: Firefox の pref 2 つ（`security.webauth.webauthn_enable_softtoken`=true・`..._usbtoken`=false。PoC-3 の値で要件の値ではない）と、
   引数を `-headless` だけにしたこと
 - 3/6: 起動・停止の共通部の切り出しの形（共通の `DriverHandle` を包む独立した型 `ChromeHandle`・`FirefoxHandle`〔`Deref` で操作を使う。取り違えは型で弾き、`register_once` へは `Deref` で渡す〕、共通の設定型 `DriverConfig`〔`ChromeDriverConfig`・`GeckoDriverConfig` はその別名〕）
-- 3/6: 受け入れ条件 3（要素の識別が `LGUI-35` → `ASCR-65` に従う）を「ハーネスが引く要素は 0 件」で満たすとする解釈
+- 3/6: 受け入れ条件 3（要素の識別が `LGUI-35`〔移管済み〕に従う）を「ハーネスが引く要素は 0 件」で満たすとする解釈
 - 3/6: geckodriver・Firefox のある環境での `make e2e-firefox` の実行は未検証（作業環境に無かった）。初回の実行で、
   `POST /webauthn/authenticator` の応答の形・`Content-Length` の有無・Firefox が geckodriver と同じプロセスグループに入るか・
   `credentials` の欄が揃うかを確かめる。違いが出たら検査を緩めずに人へ確かめる
@@ -372,4 +372,4 @@ chromedriver が無ければ失敗する。Chrome の起動 flag は `--headless
 ## 依存
 
 外部依存は `serde_json` だけ。2026-11-20 の利用者の決定（試験専用の crate に限り直接依存として採用）による。
-`Cargo.lock` に既存で package は増えない（hub-stub・console-stub と同じ宣言）。版の固定方針と `deny.toml` は `TASK-668`（未整備）。
+`Cargo.lock` に既存で package は増えない（rp-stub・console-stub と同じ宣言）。版の固定方針と `deny.toml` は `TASK-668`（未整備）。

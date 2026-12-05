@@ -156,22 +156,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "fandhe-auth-hub-stub"
-version = "0.0.0"
-dependencies = [
- "base64 0.22.1",
- "fandhe-auth-secret",
- "ring",
- "serde_json",
-]
-
-[[package]]
 name = "fandhe-auth-it-harness"
 version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
  "fandhe-auth-console-stub",
- "fandhe-auth-hub-stub",
+ "fandhe-auth-rp-stub",
  "fandhe-auth-secret",
  "ring",
  "serde_json",
@@ -181,8 +171,8 @@ dependencies = [
 name = "fandhe-auth-load-harness"
 version = "0.0.0"
 dependencies = [
- "fandhe-auth-hub-stub",
  "fandhe-auth-it-harness",
+ "fandhe-auth-rp-stub",
  "fandhe-auth-secret",
  "ring",
 ]
@@ -194,6 +184,16 @@ version = "0.0.0"
 [[package]]
 name = "fandhe-auth-plugin-oidc"
 version = "0.0.0"
+
+[[package]]
+name = "fandhe-auth-rp-stub"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "fandhe-auth-secret",
+ "ring",
+ "serde_json",
+]
 
 [[package]]
 name = "fandhe-auth-secret"

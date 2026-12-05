@@ -1,4 +1,4 @@
-//! TASK-12 9/10: 小さな試し実行。it-harness の上で Hub の stub に対して段階付きの負荷を最後まで流し、
+//! TASK-12 9/10: 小さな試し実行。it-harness の上で RP の stub に対して段階付きの負荷を最後まで流し、
 //! 記録のファイルが出ること・どの値も要件の値として記録されないことを確かめる。
 //!
 //! Docker・ネットワークなし（主試験は `make test` で必ず流れる。本文を出す専用の試験だけ `#[ignore]` で、`make load-trial` が選ぶ）。値は試験の中だけの仮の値
@@ -11,17 +11,15 @@ use std::time::Duration;
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
 
-use fandhe_auth_hub_stub::assertion::AssertionSigningKey;
-use fandhe_auth_hub_stub::config::{HubStubConfig, StubValue};
-use fandhe_auth_it_harness::{
-    ComponentKind, Harness, HarnessConfig, HubStubComponent, VersionInfo,
-};
+use fandhe_auth_it_harness::{ComponentKind, Harness, HarnessConfig, RpStubComponent, VersionInfo};
 use fandhe_auth_load_harness::{
     ApprovedValues, CallResult, ComparisonValue, ComponentConditions, ConditionComponent,
     IntervalName, LoadConfig, LoadRecord, LoadRecordError, LoopModel, MeasuredSource,
     MeasurementConditions, MetricKey, RefId, RunRecordFile, RunSession, StageConfig, StageError,
     StageLimits, StagePlan, TargetName, TargetSpec, ValueClass, ValueName, ValueUnit,
 };
+use fandhe_auth_rp_stub::assertion::AssertionSigningKey;
+use fandhe_auth_rp_stub::config::{RpStubConfig, StubValue};
 use fandhe_auth_secret::SecretString;
 
 /// 照合済みの本文を挟む固定の行。`scripts/load-trial.sh` の同名の文字列と一致させる。
@@ -31,8 +29,8 @@ const T0: u64 = 1_000;
 const HOST_MARK: &str = "load-canary-host.example.test";
 const CLIENT_MARK: &str = "load-canary-client.test";
 
-fn hub_config() -> HubStubConfig {
-    HubStubConfig {
+fn rp_config() -> RpStubConfig {
+    RpStubConfig {
         client_id: StubValue::test(CLIENT_MARK.to_owned()),
         public_host: StubValue::test(HOST_MARK.to_owned()),
         jwks_uri: StubValue::test(format!("https://{HOST_MARK}/jwks")),
@@ -51,7 +49,7 @@ fn to_condition(kind: ComponentKind) -> ConditionComponent {
     match kind {
         ComponentKind::Database => ConditionComponent::Database,
         ComponentKind::Host => ConditionComponent::Host,
-        ComponentKind::HubStub => ConditionComponent::HubStub,
+        ComponentKind::RpStub => ConditionComponent::RpStub,
         ComponentKind::ConsoleStub => ConditionComponent::ConsoleStub,
     }
 }
@@ -69,13 +67,13 @@ const META: [&str; 6] = [
 /// 主試験と、本文を出す専用の試験（`print_checked_load_record_body`）が同じ試行を使い回す。
 fn run_small_trial() -> (String, Vec<SecretString>) {
     // 照合の登録簿は、stub へ実際に渡す設定そのもの（同じインスタンス）から、渡す前に作る。
-    let cfg = hub_config();
+    let cfg = rp_config();
     // 署名鍵は試験の側で作り、秘密値（PKCS#8 の全文と `d`）を登録簿に足す（#6050・SECR-23・AAUD-30）。
     let (key, key_secrets) = signing_key_with_secrets("kid-load-trial.test");
     let registry = trial_registry(&cfg, &key_secrets);
-    let hub = HubStubComponent::new(cfg);
-    let handle = hub.handle();
-    let running = Harness::start(HarnessConfig::new().with(Box::new(hub))).unwrap();
+    let rp = RpStubComponent::new(cfg);
+    let handle = rp.handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(rp))).unwrap();
     handle.with(|s| s.jwks.publish(&key)).unwrap();
 
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("load-trial");
@@ -104,7 +102,7 @@ fn run_small_trial() -> (String, Vec<SecretString>) {
     .unwrap();
 
     let spec = TargetSpec::new(
-        TargetName::new("hub_stub_jwks").unwrap(),
+        TargetName::new("rp_stub_jwks").unwrap(),
         IntervalName::new("stub_jwks").unwrap(),
     );
     let plan = StagePlan::new(
@@ -122,10 +120,10 @@ fn run_small_trial() -> (String, Vec<SecretString>) {
         None => CallResult::Unavailable,
     };
     // 段階は実行の文脈（実行の記録・測定の条件）の中で回し、呼ぶ構成要素は呼ぶ前に申告する。
-    // 閉包が実際に Hub の stub を呼ぶことは、この試験が stub 側の呼び出しの件数で確かめる（下の assert）。
+    // 閉包が実際に RP の stub を呼ぶことは、この試験が stub 側の呼び出しの件数で確かめる（下の assert）。
     let evidence = RunSession::new(run_file, started, conditions)
         .unwrap()
-        .run(&[ConditionComponent::HubStub], &spec, &plan, call)
+        .run(&[ConditionComponent::RpStub], &spec, &plan, call)
         .unwrap();
     // 経路を実際に呼んだ証拠: 暖機を含む全試行数（11 x 1 + 22 x 2）。
     assert_eq!(handle.with(|s| s.jwks.records().len()), Some(55));
@@ -263,7 +261,7 @@ fn print_checked_load_record_body() {
 
 /// 主試験の照合の登録簿: 設定の 4 欄と、署名鍵の秘密値（PKCS#8 の全文・`d`）。
 /// 登録簿の要素は `SecretString`（16 進）のまま持ち、生のバイト列へ戻すのは照合の関数の中だけ（`match_counts`。呼び出しごとに作って捨てる）。
-fn trial_registry(cfg: &HubStubConfig, key_secrets: &[SecretString]) -> Vec<SecretString> {
+fn trial_registry(cfg: &RpStubConfig, key_secrets: &[SecretString]) -> Vec<SecretString> {
     let mut registry = stdout_registry(cfg);
     registry.extend(key_secrets.iter().cloned());
     registry
@@ -298,7 +296,7 @@ fn der_tlv(b: &[u8]) -> (u8, &[u8], &[u8]) {
     (tag, &b[hdr..hdr + len], &b[hdr + len..])
 }
 
-/// 試験の側で署名鍵を作り、その秘密値を照合用に返す（hub-stub の API は変えず、鍵を外へ出す口を足さない）。
+/// 試験の側で署名鍵を作り、その秘密値を照合用に返す（rp-stub の API は変えず、鍵を外へ出す口を足さない）。
 /// 返す 2 件は、PKCS#8 の全文と、秘密のスカラー `d`（32 バイト）。`d` の 16 進は 64 バイトで記録の 1 語の上限に収まり、
 /// 形の網では止まらないため、全文とは別に照合する。暗号の処理は `ring` に任せ、ここは DER の構造をたどって位置を取る（DPOL-47）。
 /// PKCS#8 { INTEGER, SEQUENCE(alg), OCTET STRING { ECPrivateKey { INTEGER 1, OCTET STRING d, [1] { BIT STRING 公開鍵 } } } }。
@@ -347,7 +345,7 @@ fn assert_no_leak(what: &str, bytes: &[u8], registry: &[SecretString]) {
 
 /// 標準出力へ出す本文の走査用の登録簿: 主試験が stub の設定の 4 欄へ入れた値の全文。
 /// 渡す設定の文字列の欄 4 つ（`client_id`・`public_host`・`jwks_uri`・`logout_receiver_uri`）をすべて入れる。
-fn stdout_registry(cfg: &HubStubConfig) -> Vec<SecretString> {
+fn stdout_registry(cfg: &RpStubConfig) -> Vec<SecretString> {
     vec![
         secret_hex(cfg.client_id.get().as_bytes()),
         secret_hex(cfg.public_host.get().as_bytes()),
@@ -377,14 +375,14 @@ fn it_record_started_line(r: &fandhe_auth_it_harness::RunRecord) -> String {
 // ---- 照合の試験 ----
 //
 // AAUD-30・AAUD-31 の方法（登録簿の各値を生・base64・base64url・16 進の形で出力に掛け、一致の件数を数える）を
-// ハーネスの出力に当てはめたもので、AAUD-30・AAUD-31 を満たしたものではない（実環境の走査は Hub〔`AOPS-73`〕）。
+// ハーネスの出力に当てはめたもので、AAUD-30・AAUD-31 を満たしたものではない（実環境の走査は組込み先の担当）。
 // 対象は「stub の設定の 4 欄から負荷の記録へ値が流れないこと」の回帰の検出と、it-run の記録（設定の入る口
-// `with_hub_stub_record` を通して書いたもの）に登録簿の値が現れないことの確認まで。it-run の記録に入るのは
+// `with_rp_stub_record` を通して書いたもの）に登録簿の値が現れないことの確認まで。it-run の記録に入るのは
 // 欄名（`&'static str`）と印（`ValueMark`）だけで、設定の値が届く経路は無い。そのため it-run の記録側の
 // 陽性対照は置かない（設定から値が届く経路が無い）。照合そのものの検出力は負荷の記録側の陽性対照で見る。
 // 署名鍵（`AssertionSigningKey`）の秘密値（PKCS#8 の全文と `d`）は、試験の側で鍵を作って登録簿に入れる
 // （`signing_key_with_secrets`。#6050）。書き出した 3 種のファイル（it-run の記録・負荷の記録・再書き出し）はすべて
-// 読み戻して照合する。形の一覧からの独立は固定ベクトルの試験で見る（#6039）。残りは、実環境の走査（Hub `AOPS-73`）。
+// 読み戻して照合する。形の一覧からの独立は固定ベクトルの試験で見る（#6039）。残りは、実環境の走査。
 // TODO(TASK-500): 実環境の走査（AAUD-30・AAUD-31。#1391）。
 // 出力の面の秘密値の扱いは TASK-518（SECR-23。#1407）。
 
@@ -534,18 +532,18 @@ struct Written {
     it_run: Vec<u8>,
 }
 
-/// 負荷の記録を作って書く（呼び出し元の入力は `cfg`。`hub_config` と同じ組み立て）。測る区間の名前は固定語彙の `stub_jwks`。負荷の記録と it-run の記録の全文を読み、消してから返す。
-fn write_record_for(cfg: HubStubConfig, key: &AssertionSigningKey) -> Written {
-    let hub = HubStubComponent::new(cfg);
-    let handle = hub.handle();
-    let running = Harness::start(HarnessConfig::new().with(Box::new(hub))).unwrap();
+/// 負荷の記録を作って書く（呼び出し元の入力は `cfg`。`rp_config` と同じ組み立て）。測る区間の名前は固定語彙の `stub_jwks`。負荷の記録と it-run の記録の全文を読み、消してから返す。
+fn write_record_for(cfg: RpStubConfig, key: &AssertionSigningKey) -> Written {
+    let rp = RpStubComponent::new(cfg);
+    let handle = rp.handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(rp))).unwrap();
     handle.with(|s| s.jwks.publish(key)).unwrap();
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("load-trial-canary");
-    // 設定が it-run の記録に入る口は `with_hub_stub_record` だけ（欄名と印のみを取り込む）。その口を通して書く。
+    // 設定が it-run の記録に入る口は `with_rp_stub_record` だけ（欄名と印のみを取り込む）。その口を通して書く。
     let it_record = running
         .run_record(VersionInfo::detect().unwrap())
         .unwrap()
-        .with_hub_stub_record(&handle.provisional_record().unwrap())
+        .with_rp_stub_record(&handle.provisional_record().unwrap())
         .unwrap();
     let it_path = it_record.write_new(&dir).unwrap();
     let it_name = it_path.file_name().unwrap().to_str().unwrap().to_owned();
@@ -561,7 +559,7 @@ fn write_record_for(cfg: HubStubConfig, key: &AssertionSigningKey) -> Written {
     )
     .unwrap();
     let spec = TargetSpec::new(
-        TargetName::new("hub_stub_jwks").unwrap(),
+        TargetName::new("rp_stub_jwks").unwrap(),
         IntervalName::new("stub_jwks").unwrap(),
     );
     let plan = StagePlan::new(
@@ -580,7 +578,7 @@ fn write_record_for(cfg: HubStubConfig, key: &AssertionSigningKey) -> Written {
         conditions,
     )
     .unwrap()
-    .run(&[ConditionComponent::HubStub], &spec, &plan, call)
+    .run(&[ConditionComponent::RpStub], &spec, &plan, call)
     .unwrap();
     let recorded_at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -601,7 +599,7 @@ fn write_record_for(cfg: HubStubConfig, key: &AssertionSigningKey) -> Written {
 /// 登録簿と、その値を呼び出し元の入力（接続の設定の 4 欄）へ入れた構成。
 /// 登録簿は、乱数の 4 値（設定には 16 進で入る）と、4 欄に入れた文字列そのものの全文 4 件、署名鍵の秘密値 2 件の計 10 件。
 /// 署名鍵は呼び出し元が `write_record_for` へ渡す（登録簿の位置 8・9 が PKCS#8 の全文と `d`）。
-fn canary_registry_and_config() -> (Vec<SecretString>, HubStubConfig, AssertionSigningKey) {
+fn canary_registry_and_config() -> (Vec<SecretString>, RpStubConfig, AssertionSigningKey) {
     let (key, key_secrets) = signing_key_with_secrets("kid-load-trial.test");
     let raw: Vec<Vec<u8>> = (0..4).map(|_| random_value()).collect();
     let client_id = hex(&raw[0], false);
@@ -617,7 +615,7 @@ fn canary_registry_and_config() -> (Vec<SecretString>, HubStubConfig, AssertionS
     ]);
     registry.extend(key_secrets.iter().cloned());
     assert_eq!(registry.len(), 10);
-    let mut cfg = hub_config();
+    let mut cfg = rp_config();
     cfg.client_id = StubValue::test(client_id);
     cfg.public_host = StubValue::test(public_host);
     cfg.jwks_uri = StubValue::test(jwks_uri);
@@ -626,14 +624,14 @@ fn canary_registry_and_config() -> (Vec<SecretString>, HubStubConfig, AssertionS
 }
 
 /// AAUD-30・SECR-23（方法を当てはめたもの）: stub の設定の 4 欄に入れた登録簿の値（乱数の値と欄の全文）が、
-/// 負荷の記録と、設定の口（`with_hub_stub_record`）を通した it-run の記録の全文に、生・base64・base64url・16 進のどの形でも現れない（一致の件数が 0）。
+/// 負荷の記録と、設定の口（`with_rp_stub_record`）を通した it-run の記録の全文に、生・base64・base64url・16 進のどの形でも現れない（一致の件数が 0）。
 /// JWT の形の語も 0 件。
 #[test]
 fn written_records_have_no_registered_secret_in_any_form() {
     let (registry, cfg, key) = canary_registry_and_config();
     let w = write_record_for(cfg, &key);
     assert!(!w.load.is_empty() && !w.it_run.is_empty());
-    // 設定の口（`with_hub_stub_record`）を通った行が it-run の記録に実際に書き出されている（欄名と印だけ）。
+    // 設定の口（`with_rp_stub_record`）を通った行が it-run の記録に実際に書き出されている（欄名と印だけ）。
     let it_text = String::from_utf8(w.it_run.clone()).unwrap();
     for field in [
         "client_id",
@@ -644,8 +642,8 @@ fn written_records_have_no_registered_secret_in_any_form() {
         assert!(
             it_text
                 .lines()
-                .any(|l| l.starts_with(&format!("hub_stub_field: {field} "))),
-            "hub_stub_field line for {field} missing from the it-run record"
+                .any(|l| l.starts_with(&format!("rp_stub_field: {field} "))),
+            "rp_stub_field line for {field} missing from the it-run record"
         );
     }
     for (what, bytes) in [("load record", &w.load), ("it-run record", &w.it_run)] {
@@ -752,14 +750,14 @@ fn random_hex_strings_outside_vocabulary_are_rejected_as_names() {
     }
     // 区間名に使うと、実行の前に拒否される（対象を呼ばない）。
     let conditions = MeasurementConditions::detect(
-        ComponentConditions::new(&[(ConditionComponent::HubStub, true)]).unwrap(),
+        ComponentConditions::new(&[(ConditionComponent::RpStub, true)]).unwrap(),
         LoopModel::Closed,
     )
     .unwrap();
     let calls = std::sync::atomic::AtomicU64::new(0);
     for c in &candidates {
         let spec = TargetSpec::new(
-            TargetName::new("hub_stub_jwks").unwrap(),
+            TargetName::new("rp_stub_jwks").unwrap(),
             IntervalName::new(c).unwrap(),
         );
         let plan = StagePlan::new(
@@ -774,7 +772,7 @@ fn random_hex_strings_outside_vocabulary_are_rejected_as_names() {
             conditions.clone(),
         )
         .unwrap();
-        let r = session.run(&[ConditionComponent::HubStub], &spec, &plan, || {
+        let r = session.run(&[ConditionComponent::RpStub], &spec, &plan, || {
             calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             CallResult::Ok
         });
@@ -793,7 +791,7 @@ fn registries_include_signing_key_secret() {
     assert_eq!(secrets.len(), 2);
     let (pkcs8, d) = (secret_raw(&secrets[0]), secret_raw(&secrets[1]));
     assert!(pkcs8.len() > d.len() && d.len() == 32);
-    let trial = trial_registry(&hub_config(), &secrets);
+    let trial = trial_registry(&rp_config(), &secrets);
     assert_eq!(trial.len(), 6);
     let tail: Vec<Vec<u8>> = trial[4..].iter().map(secret_raw).collect();
     // 失敗診断に鍵の値を出さないため、値を含む比較は固定の文言にする（SECR-23）。
@@ -816,7 +814,7 @@ fn registries_include_signing_key_secret() {
 /// 登録簿から外れていると、平文の目印（`HOST_MARK`）の無い符号化の表現が照合から漏れる（SECR-23）。
 #[test]
 fn stdout_registry_covers_logout_receiver_uri_in_encoded_forms() {
-    let cfg = hub_config();
+    let cfg = rp_config();
     let registry = stdout_registry(&cfg);
     assert_eq!(registry.len(), 4);
     let uri = cfg.logout_receiver_uri.get().clone().into_bytes();
@@ -869,12 +867,12 @@ fn measured_row_cannot_be_made_from_arbitrary_values() {
         Some(not_allowed)
     );
     let conditions = MeasurementConditions::detect(
-        ComponentConditions::new(&[(ConditionComponent::HubStub, true)]).unwrap(),
+        ComponentConditions::new(&[(ConditionComponent::RpStub, true)]).unwrap(),
         LoopModel::Closed,
     )
     .unwrap();
     let spec = TargetSpec::new(
-        TargetName::new("hub_stub_jwks").unwrap(),
+        TargetName::new("rp_stub_jwks").unwrap(),
         IntervalName::new("client_response").unwrap(),
     );
     let plan = StagePlan::new(
@@ -889,7 +887,7 @@ fn measured_row_cannot_be_made_from_arbitrary_values() {
         conditions,
     )
     .unwrap()
-    .run(&[ConditionComponent::HubStub], &spec, &plan, || {
+    .run(&[ConditionComponent::RpStub], &spec, &plan, || {
         CallResult::Ok
     })
     .unwrap();

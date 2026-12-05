@@ -1,17 +1,17 @@
-//! TASK-7・A-2026-10-28-1: Hub の値を設定で受けられることの最小の確認。
+//! TASK-7・A-2026-10-28-1: RP の値を設定で受けられることの最小の確認。
 //! 値は試験の中だけの仮の値で、予約 TLD `.test` の名前を使う。
 
 use std::time::Duration;
 
-use fandhe_auth_hub_stub::config::{HubStubConfig, StubValue};
+use fandhe_auth_rp_stub::config::{RpStubConfig, StubValue};
 
 #[test]
 fn config_carries_values_given_by_caller() {
-    let c = HubStubConfig {
-        client_id: StubValue::test("hub-client.test".to_owned()),
-        public_host: StubValue::test("hub.example.test".to_owned()),
-        jwks_uri: StubValue::test("https://hub.example.test/jwks".to_owned()),
-        logout_receiver_uri: StubValue::test("https://hub.example.test/logout".to_owned()),
+    let c = RpStubConfig {
+        client_id: StubValue::test("rp-client.test".to_owned()),
+        public_host: StubValue::test("rp.example.test".to_owned()),
+        jwks_uri: StubValue::test("https://rp.example.test/jwks".to_owned()),
+        logout_receiver_uri: StubValue::test("https://rp.example.test/logout".to_owned()),
         jwks_max_age: StubValue::test(Duration::from_secs(1)),
         jwks_fetch_min_interval: StubValue::test(Duration::from_secs(2)),
         jwks_cache_max: StubValue::test(Duration::from_secs(3)),
@@ -20,12 +20,12 @@ fn config_carries_values_given_by_caller() {
         feed_fetch_min_interval: StubValue::test(Duration::from_secs(5)),
         heartbeat_loss_threshold: StubValue::test(Duration::from_secs(10)),
     };
-    assert_eq!(c.client_id.get(), "hub-client.test");
-    assert_eq!(c.public_host.get(), "hub.example.test");
-    assert_eq!(c.jwks_uri.get(), "https://hub.example.test/jwks");
+    assert_eq!(c.client_id.get(), "rp-client.test");
+    assert_eq!(c.public_host.get(), "rp.example.test");
+    assert_eq!(c.jwks_uri.get(), "https://rp.example.test/jwks");
     assert_eq!(
         c.logout_receiver_uri.get(),
-        "https://hub.example.test/logout"
+        "https://rp.example.test/logout"
     );
     assert_eq!(*c.jwks_max_age.get(), Duration::from_secs(1));
     assert_eq!(*c.jwks_fetch_min_interval.get(), Duration::from_secs(2));

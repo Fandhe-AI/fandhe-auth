@@ -6,7 +6,7 @@ paths:
   - "deny.toml"
   - ".cargo/**"
 description: >
-  本体の依存 crate の追加・更新・feature 選択の規約。PoC で確かめた版と版の記録（相手側の部品の版の固定と照合は Hub の ARUN-17）、
+  本体の依存 crate の追加・更新・feature 選択の規約。PoC で確かめた版と版の記録（相手側の部品の版の固定と照合は組込み先）、
   暗号の自前実装の禁止と JWT の backend（DPOL-4・17・47）、rsa・openssl・native-tls の bans（DPOL-10・11・13・18・21・46）、cargo-deny と
   cargo-audit の 5 検査とライセンスの許可リスト（DPOL-20〜25・33〜35）、試験用の feature を作らないこと、依存を足すときの
   確認手順（cargo deny / cargo audit / cargo tree -i。rsa・native-tls・openssl・web-sys・HTTP クライアントの具象 crate の逆引き）を定める。プロファイルと target/ の掃除は rust-build-profile。
@@ -16,8 +16,8 @@ description: >
 
 正本は `docs/spec/04-behavior/dependency-policy.md`（DPOL）。多くの DPOL は本番の crate が無く検査が未実施のため「検討中」だが、
 守る規則として扱う。ここに無い判断（依存・例外の追加）は原文を確かめ、決まっていなければ利用者に伺う。
-`[profile]`・`target/` の掃除・CI キャッシュへの影響は `./rust-build-profile.md` に従い、ここでは繰り返さない。crate の構成と依存の向きは `./coding-rust.md`、本体と Hub の境界は `./library-boundary.md`。
-Hub の本番のバイナリの依存監査・advisory の運用は Hub が持ち、本体の禁止の依存を下限として含める（`AOPS-1`。DPOL-11・DPOL-18・DPOL-34 の改訂）。
+`[profile]`・`target/` の掃除・CI キャッシュへの影響は `./rust-build-profile.md` に従い、ここでは繰り返さない。crate の構成と依存の向きは `./coding-rust.md`、本体と組込み先の境界は `./library-boundary.md`。
+組込み先の本番のバイナリの依存監査・advisory の運用は組込み先が持ち、本体の禁止の依存を下限として含める（DPOL-11・DPOL-18・DPOL-34 の改訂）。
 
 ## 版
 
@@ -25,13 +25,13 @@ Hub の本番のバイナリの依存監査・advisory の運用は Hub が持�
   - `webauthn-rs` 0.5.5: 既定の options を実測した版（PKEY-4）。既定の options に頼る前提を変える更新は原文と突き合わせる。
     state の期限は検査しないので、core 側で `now < expires_at` を判定する（PKEY-11）。
   - `fandhe-backend` 0.6.0: 2026-10-27 公開の版を受け取った記録（`D-2026-10-28-2`）。固定する版は部品の差し替えのときに決める（同）。
-  - `sqlx` 0.9.0 と `AssertSqlSafe`（AUDB-43 → Hub `ASTORE-91`）は Hub の `-db-pg` の担当。本体は `sqlx` に依存しない（DPOL-37。`./db-layer.md`）。
-- 相手側（`fandhe-backend`・`fandhe-frontend`）の部品の版の固定と、固定した版での流し直しは Hub の担当（DPOL-9・CSRF-13 → Hub `ARUN-17`。`A-2026-10-16-5`）。
+  - `sqlx` 0.9.0 と `AssertSqlSafe`（AUDB-43。移管済み）は組込み先の `-db-pg` の担当。本体は `sqlx` に依存しない（DPOL-37。`./db-layer.md`）。
+- 相手側（`fandhe-backend`・`fandhe-frontend`）の部品の版の固定と、固定した版での流し直しは組込み先の担当（DPOL-9・CSRF-13。移管済み。`A-2026-10-16-5`）。
   本体に残るのは `Cargo.lock` のコミットと、`webauthn-rs` 0.5.5 の版の記録（PKEY-4。固定の根拠は DPOL-4・DPOL-10）。
 - 外向き通信は、本体が組込み先に要求する契約（信頼する CA は設定で渡されたものだけ・OS の信頼ストアを使わない・リダイレクトを追わない・打ち切り時間を持つ）を持つ
-  （DPOL-46・HOST-7）。契約は `OutboundHttp` で受け、実装は組込み先（Hub）が持つ。本体の依存に HTTP クライアントの具象 crate（`reqwest` 等）を持たない
+  （DPOL-46・HOST-7）。契約は `OutboundHttp` で受け、実装は組込み先が持つ。本体の依存に HTTP クライアントの具象 crate（`reqwest` 等）を持たない
   （利用者の決定 `D-2026-11-20-4`。根拠は HOST-7 の期待欄。HOST-9 は依存に現れてよいのを組込み先の実装側に限る。HOST-7・HOST-9 はいずれも検討中・〔提案〕。`D-2026-11-20-4` 自体は利用者の決定）。
-  実クライアント（`reqwest` の `rustls-tls-manual-roots` 等）の選定と本番の依存解決での検査は Hub の `ARUN-14`（DPOL-46 の行内分割）。
+  実クライアント（`reqwest` の `rustls-tls-manual-roots` 等）の選定と本番の依存解決での検査は組込み先（DPOL-46 の行内分割）。
 
 ## 暗号
 
@@ -46,23 +46,23 @@ Hub の本番のバイナリの依存監査・advisory の運用は Hub が持�
 | 対象 | 規則 | 根拠 |
 | --- | --- | --- |
 | `rsa`（RUSTSEC-2023-0071） | 本番の依存（RP 向けの `fandhe-auth-client` を含む）に 0 件 | DPOL-18・DPOL-21（未評価。逆引きだけでは満たさない） |
-| `openssl` | 直接の宣言 0 件。逆依存の根は `webauthn-rs` 系だけ。`vendored` 不可。配備物は配備先の OpenSSL に動的にリンクする（版の記録 DPOL-12 は → Hub `AOPS-2`）。静的リンクを強いる `OPENSSL_STATIC` 系と `PKG_CONFIG_ALL_STATIC` 系（`<TARGET>_` 接頭辞付きを含む。上流が実際に読むのは、openssl-sys 0.9.117 が `OPENSSL_STATIC` と大文字・`_` 化した `<TARGET>_OPENSSL_STATIC`、pkg-config 0.3.34 が接頭辞なしの `OPENSSL_STATIC` と `PKG_CONFIG_ALL_STATIC`。`<TARGET>_PKG_CONFIG_ALL_STATIC`・ハイフン入りの名前・接尾辞の `OPENSSL_STATIC_<target>`・`PKG_CONFIG_ALL_STATIC_<target>` は上流が読まないが、安全側に多めに数える。上流の版を上げたら読む名前の形を確かめ直す。環境と `[env]` の両方）を repo の `.cargo/config*` と検査の環境に置かない（`D-2026-10-17-34` の (1)）。本体の検査は本番の木の `openssl-sys` の件数を報告するだけで、版の記録と最終バイナリのリンクの確認は Hub | DPOL-10・DPOL-11・DPOL-13（`vendored` は `scripts/check-openssl-vendored.sh`〔`make lint`・`make no-vendored`〕で機械的に検査する。合否の対象は試験専用メンバーを除いた本番メンバーの normal・build 依存で、既定 feature と `PROD_FEATURES` で明示した feature だけ。全 feature を有効にする走査は警告だけの参考。静的リンクを強いる設定の検査は R4、TASK-667 (2/4)） |
-| `native-tls` | 使わない。外向き通信の TLS は OS の信頼ストアに頼らない（DPOL-46。実クライアントの選定は Hub の `ARUN-14`） | DPOL-46 |
-| `web-sys` | サーバー側のビルドに 0 件。引いてよいのは `fandhe-auth-webauthn-wasm`（段階 2）だけ。サーバーのビルドの確認は Hub のビルドにも課される（→ Hub `ARUN-16`） | DPOL-40・`D-2026-10-17-35` の (2) |
+| `openssl` | 直接の宣言 0 件。逆依存の根は `webauthn-rs` 系だけ。`vendored` 不可。配備物は配備先の OpenSSL に動的にリンクする（版の記録 DPOL-12 は移管済みで、実行は組込み先）。静的リンクを強いる `OPENSSL_STATIC` 系と `PKG_CONFIG_ALL_STATIC` 系（`<TARGET>_` 接頭辞付きを含む。上流が実際に読むのは、openssl-sys 0.9.117 が `OPENSSL_STATIC` と大文字・`_` 化した `<TARGET>_OPENSSL_STATIC`、pkg-config 0.3.34 が接頭辞なしの `OPENSSL_STATIC` と `PKG_CONFIG_ALL_STATIC`。`<TARGET>_PKG_CONFIG_ALL_STATIC`・ハイフン入りの名前・接尾辞の `OPENSSL_STATIC_<target>`・`PKG_CONFIG_ALL_STATIC_<target>` は上流が読まないが、安全側に多めに数える。上流の版を上げたら読む名前の形を確かめ直す。環境と `[env]` の両方）を repo の `.cargo/config*` と検査の環境に置かない（`D-2026-10-17-34` の (1)）。本体の検査は本番の木の `openssl-sys` の件数を報告するだけで、版の記録と最終バイナリのリンクの確認は組込み先 | DPOL-10・DPOL-11・DPOL-13（`vendored` は `scripts/check-openssl-vendored.sh`〔`make lint`・`make no-vendored`〕で機械的に検査する。合否の対象は試験専用メンバーを除いた本番メンバーの normal・build 依存で、既定 feature と `PROD_FEATURES` で明示した feature だけ。全 feature を有効にする走査は警告だけの参考。静的リンクを強いる設定の検査は R4、TASK-667 (2/4)） |
+| `native-tls` | 使わない。外向き通信の TLS は OS の信頼ストアに頼らない（DPOL-46。実クライアントの選定は組込み先） | DPOL-46 |
+| `web-sys` | サーバー側のビルドに 0 件。引いてよいのは `fandhe-auth-webauthn-wasm`（段階 2）だけ。サーバーのビルドの確認は組込み先のビルドにも課される | DPOL-40・`D-2026-10-17-35` の (2) |
 
 - RP 向け crate の JWT 検証部は自前の薄い検証部で、`rsa` を入れない（DPOL-21）。`fandhe-backend` の `REQ-16` は 0.5.0 で提供済みで、
-  版を固定し、再試験の後に差し替える（DPOL-21・`A-2026-10-16-5`）。版の固定と再試験（ACPT-16・ACPT-23 等）の実施は Hub が行う（DPOL-9 → Hub `ARUN-17`）。
+  版を固定し、再試験の後に差し替える（DPOL-21・`A-2026-10-16-5`）。版の固定と再試験（ACPT-16・ACPT-23 等）の実施は組込み先が行う（DPOL-9。移管済み）。
   本体側は `Cargo.lock` と版の記録を持つ。
 
 ## cargo-deny と cargo-audit
 
 - `deny.toml` はまだ無い。本番の厳格版は TASK-668 で作る。TASK-2 は `[licenses.private] ignore = false` の設定の下書きまでで、
-  `fandhe-backend` の `deny.toml` との照合は Hub の担当（DPOL-44・TASK-683 → Hub `AOPS-4`・`AOPS-5`）で、本体は TASK-668（厳格版）と TASK-2 の残りだけを持つ。
-  作るまで下の基準を手元の確認に使う。MPL-2.0 を `fandhe-backend` の許可リストに足さない条件は緩めない（DPOL-45 → Hub `AOPS-5`）。
+  `fandhe-backend` の `deny.toml` との照合は組込み先の担当（DPOL-44・TASK-683。移管済み）で、本体は TASK-668（厳格版）と TASK-2 の残りだけを持つ。
+  作るまで下の基準を手元の確認に使う。MPL-2.0 を `fandhe-backend` の許可リストに足さない条件は緩めない（DPOL-45。移管済み）。
 - advisories・bans・licenses・sources の 4 検査と `cargo-audit` の 5 つが全て成功しない変更はマージしない（DPOL-34）。
   CI の枠は `ci.yml` の `deps-audit`（道具の導入だけ。TASK-6 6/10）で、検査の結線は TASK-680。契約は `./github-actions.md` の「依存の検査の拡張点」。
 - 依存の変更のたびと、変更が無い期間も 1 日 1 回流す。1 日 1 回は初期値で、本番の開始から 3 か月の後に見直す。新しい advisory が
-  見つかったら運用の監視の警報の経路（DPOL-34 の改訂では Hub の `AOPS-3`）で運用担当（人）へ知らせる（DPOL-35）。
+  見つかったら運用の監視の警報の経路（DPOL-34 の改訂では組込み先が持つ）で運用担当（人）へ知らせる（DPOL-35）。
 - advisory DB は実行の前に 1 回だけ取得し、全ての実行に `--disable-fetch`（cargo deny）・`--no-fetch`（cargo audit）を付ける。
   `Cargo.lock` は書き換えない（DPOL-33）。使った DB の commit と取得日は、今は記録していない（下の記録の項）。
 - licenses の許可リスト: MIT・Apache-2.0・Apache-2.0 WITH LLVM-exception・Unicode-3.0・BSD-3-Clause・ISC・BSD-2-Clause・
@@ -79,7 +79,7 @@ Hub の本番のバイナリの依存監査・advisory の運用は Hub が持�
 - 試験用の仕組みで、本番のビルドに現れない例外は次の 2 つだけ。
   - 契約テストの変異スイッチ。既定で無効（`default` に入れない）の feature か別 crate に閉じ、環境変数だけで有効にならない（DPOL-31）。
   - メモリの代替アダプター。試験用 feature の後ろか、試験専用の別 crate（本番の crate・Plugin から依存されない）に置き、本番の `cargo tree -e features` に現れない（LIB-6 の読み。2026-12-01 の利用者の決定）。
-  運用・検査用の `Ops` は Hub の担当（DPOL-38 の改訂 → Hub `ASTORE-5`）で、本体は作らない。
+  運用・検査用の `Ops` は組込み先の担当（DPOL-38 の改訂）で、本体は作らない。
 - `jsonwebtoken`（DPOL-17）は、決まった feature 以外が有効になっていないかを `cargo tree -e features` で確かめる。
 - HTTP クライアントの具象 crate（`reqwest` 等）は本体の依存に現れないことを `cargo tree --locked --workspace -e normal,build --target all --features "$PROD_FEATURES" -i reqwest` で確かめる（合格: 一致なし。HOST-7・HOST-9）。下の確認手順の bash ブロックにも入れてある。
   限界: 機械の検査は `reqwest` の 1 名前だけを見る。他の具象 crate（`hyper` の client・`ureq` 等）はレビューで見る。
@@ -110,7 +110,7 @@ git diff --exit-code Cargo.lock      # 意図しない Cargo.lock の書き換�
 cargo tree --locked --workspace -e normal,build --target all --features "$PROD_FEATURES" -i rsa         # 検出なし（参考）は「did not match any packages」または終了コード 0 の「nothing to print」（一致なし。下の注記）。DPOL-18・DPOL-21 は厳格版の bans も要るため、逆引きだけでは満たさない
 cargo tree --locked --workspace -e normal,build --target all --features "$PROD_FEATURES" -i native-tls  # 参考: 同上
 cargo tree --locked --workspace -e normal,build --target all --features "$PROD_FEATURES" -i openssl     # 参考: 一致なし、または逆依存の根が webauthn-rs 系だけ
-cargo tree --locked --workspace --exclude fandhe-auth-webauthn-wasm -e normal,build --target all --features "$SERVER_FEATURES" -i web-sys      # 参考: 一致なし（DPOL-40。`fandhe-auth-server` は Hub の担当で、ここでは確かめない）
+cargo tree --locked --workspace --exclude fandhe-auth-webauthn-wasm -e normal,build --target all --features "$SERVER_FEATURES" -i web-sys      # 参考: 一致なし（DPOL-40。`fandhe-auth-server` は組込み先の担当で、ここでは確かめない）
 cargo tree --locked --workspace -e normal,build --target all --features "$PROD_FEATURES" -i reqwest     # 参考: 一致なし（HOST-7・HOST-9。名前は reqwest だけ。上の「feature」の限界を参照）
 ```
 
@@ -132,7 +132,7 @@ cargo tree --locked --workspace -e normal,build --target all --features "$PROD_F
   feature を明示しないと既定の feature だけを見る。
 - 本番のビルドで有効にする非既定 feature を足す変更では、同じ変更で `PROD_FEATURES` も更新する。更新しないと、その feature が引く経路（例: `openssl-sys/vendored`）が合否の検査（`make no-vendored`・DPOL-13）から外れる。
   `scripts/check-openssl-vendored.sh` は環境変数 `PROD_FEATURES` を同じ形式で受け、合否の走査に含める。
-- `web-sys` の確認は、`fandhe-auth-webauthn-wasm` を `--exclude` で除いた workspace 全体に `--target all` を付けて行う（crate ごとの `-p` は使わない）。`--exclude` の crate が workspace に無い間（段階 2 の前）は `--exclude` を外して流す。Hub の本番のバイナリでの確認は Hub が持つ（`ARUN-16`）。
+- `web-sys` の確認は、`fandhe-auth-webauthn-wasm` を `--exclude` で除いた workspace 全体に `--target all` を付けて行う（crate ごとの `-p` は使わない）。`--exclude` の crate が workspace に無い間（段階 2 の前）は `--exclude` を外して流す。組込み先の本番のバイナリでの確認は組込み先が持つ。
 - TASK-4 の選定基準は K1〜K12（`D-2026-11-20-7`）。K7: 試験の道具は dev 依存か別の workspace に置き、本番の依存の木に入れない。K11（推移依存の少なさ・保守）は、数の閾値を置かず、次の 4 つで見る（利用者の決定。`D-2026-11-20-14` の (4)(d)）:
   最新の安定版・既知の advisory 0 件・feature は必要最小・依存の `rust-version` が MSRV 以下（MSRV は `D-2026-11-20-12`）。新しい crate を足すときも同じ 4 つで確かめる。
 - 選定の結果（`D-2026-11-20-6`〜`10`・`14`）。版は spec の記録時点のもので、版の固定の手順は spec に記録が無く未定:

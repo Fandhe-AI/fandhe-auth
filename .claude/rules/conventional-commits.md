@@ -54,9 +54,9 @@ PR タイトルも CI の `pr-title` ジョブ（`.github/workflows/pr-title.yml
   SAML 等の外部ログイン Plugin（段階 2）の crate の scope は、名前の決定後に足す（未定。決める人は利用者。追跡先の TASK・Q は spec に無い）。
   2026-12-03 の線引きで予定の任意の別 crate（Provider・passkey・方式。Web 向けの部品）の scope も、名前の決定後に足す（`D-2026-12-03-20` の (5)(d)）。
   仮の呼び名（`crate-provider` 等）を scope に使わない。それまでは変更する既存の crate の scope を使う。
-  Hub の担当の crate（`db-pg` `db-migrate` `db-fandhe` `server`）は作らない前提のため通常は使わない（scope 名は残す）
-  試験専用の stub は `hub-stub` `console-stub`（仮称。TASK-7・TASK-8）、結合試験のハーネスは `it-harness`（仮称。TASK-10）、passkey の E2E のハーネスは `e2e-harness`（仮称。TASK-11）、計測・負荷のハーネスは `load-harness`（仮称。TASK-12）、依存選定の試し実装は `trial-deps`（仮称。TASK-4・#35）、最小の組込み先・メモリの代替アダプター・模擬 Plugin は `minimal-host`（仮称。TASK-716）
-- 既存の scope 名は消さない。作る前の crate の scope は、その crate を作る変更の中で足す
+  組込み先の担当の crate（`db-pg` `db-migrate` `db-fandhe` `server`）は作らない前提のため通常は使わない（scope 名は残す）
+  試験専用の stub は `rp-stub` `console-stub`（仮称。TASK-7・TASK-8）、結合試験のハーネスは `it-harness`（仮称。TASK-10）、passkey の E2E のハーネスは `e2e-harness`（仮称。TASK-11）、計測・負荷のハーネスは `load-harness`（仮称。TASK-12）、依存選定の試し実装は `trial-deps`（仮称。TASK-4・#35）、最小の組込み先・メモリの代替アダプター・模擬 Plugin は `minimal-host`（仮称。TASK-716）
+- 既存の scope 名は消さない。ただし試験用の RP の stub は、利用者の回答（2026-12-05）で `rp-stub` に名前を変え、旧名は scope の候補から外した。作る前の crate の scope は、その crate を作る変更の中で足す
 - それ以外: `skills`（外部取得スキルの更新）・`claude`（`.claude/` の agents・rules 等）・`ci`・`hooks`
   （`lefthook.yml`・`scripts/hooks/`）・`deps`（依存の更新）
 - 複数 crate にまたがる場合は scope を省略する。新しい crate を足したら同じ変更で本リストに足す

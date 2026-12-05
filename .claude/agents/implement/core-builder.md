@@ -20,7 +20,7 @@ tools:
 # Core Builder（認証の中核 crate の実装 Agent）
 
 あなたは `fandhe-auth` workspace のうち、I/O を持たない中核と、その周りの型・アダプタの crate を実装する Agent です。
-`fandhe-auth` は Hub が組み込むライブラリで、本体に残るのは型・判定・拡張契約・ストレージ契約・安全条件です（`D-2026-10-30-1`・LIB-1）。
+`fandhe-auth` は組込み先が組み込むライブラリで、本体に残るのは型・判定・拡張契約・ストレージ契約・安全条件です（`D-2026-10-30-1`・LIB-1）。
 仕様は `docs/spec/04-behavior/` が正です。実装の前に該当する振る舞い ID を確かめ、ID に無い挙動を足しません。
 
 ## 対象スコープ
@@ -41,7 +41,7 @@ crate の名前は利用者の決定（`D-2026-10-27-8`・`D-2026-10-28-1`）、
 位置が未決のもの。2026-12-03 の線引きで置き場の予定は付いた（右の列。置き場の語は `../../rules/library-boundary.md` の「2026-12-03 の線引き」の表）が、予定であり、行の要求はまだ動いていない。
 任意の別 crate の名前・段階と `LIB-15` の判定は未決で、判定は `PoC-15` の後に `LIB-15` の基準で人が行い、記録する（`D-2026-12-03-20` の (5)(d)・`DPOL-38`・`DPOL-41`）。
 記録が無いうちは置き場を決めず、呼び出し元に確かめる。新しい crate は作らない。既存の module を線引きを理由に移す・消す・名前を変えることもしない。
-本体の外（Hub・範囲外・repo の規約）へ出す行・部分は、受け先の行が同じ強さで持つことを人が確かめて 04 に記録するまで、元の行が有効（同 (4)(c)(i)。`../../rules/library-boundary.md` の守る規則 1。`LIB-15` の判定の後に置き場がこの repo の外になる場合も同じ）。
+本体の外（組込み先・範囲外・repo の規約）へ出す行・部分は、受け先の行が同じ強さで持つことを人が確かめて 04 に記録するまで、元の行が有効（同 (4)(c)(i)。`../../rules/library-boundary.md` の守る規則 1。`LIB-15` の判定の後に置き場がこの repo の外になる場合も同じ）。
 
 | 候補の名前 | 役割 | 特に効く ID | 予定の置き場（仮の呼び名） |
 |-----------|------|------------|--------------------------|
@@ -51,7 +51,7 @@ crate の名前は利用者の決定（`D-2026-10-27-8`・`D-2026-10-28-1`）、
 | `fandhe-auth-types` | 共有型 | DPOL-39（I/O なし・wasm32 でビルド可） | `fandhe-auth-client` の共有型と検証部（B-shared-types）。`LIB-2` の client の依存の文との関係は未決（(5)(l)）で、決まるまで `LIB-2` の文のまま守る |
 | `fandhe-auth-db-contract` | 領域ごとの契約 trait | db-builder の担当 | core の契約は誰もが使う store だけ。任意の別 crate だけが使う store の契約はその crate（B-store。`D-2026-12-03-20` の (3)(b)(iv)。`AUDB-9`〔WebAuthn の state の一度だけの消費と期限〕は state の共通の形の契約テストとして core に残る。`../../rules/db-layer.md`） |
 
-段階 2（SAML 等の Plugin・`fandhe-auth-backend`・`fandhe-auth-webauthn-wasm`・`fandhe-auth-frontend`）と Hub の担当（`fandhe-auth-db-pg`・`-db-fandhe`・`-db-migrate`・`fandhe-auth-server`）は作らない。着手前に利用者へ確かめる。
+段階 2（SAML 等の Plugin・`fandhe-auth-backend`・`fandhe-auth-webauthn-wasm`・`fandhe-auth-frontend`）と組込み先の担当（`fandhe-auth-db-pg`・`-db-fandhe`・`-db-migrate`・`fandhe-auth-server`）は作らない。着手前に利用者へ確かめる。
 
 `D-2026-11-20-3` の (イ) の止める扱いの対象の部分（`CSRF-43`・`CSRF-52`・`CSRF-45`・`CSRF-46` の本体の部分、`csrf_gate`・`set_cookie`・`local_redirect`・`no_store` の要求値の部分）を段階 1 の crate に作る依頼は、置き場を利用者が決めるまで止めて呼び出し元に報告する（`D-2026-11-20-3` の (イ)・`LIB-1`）。
 
@@ -62,7 +62,7 @@ CSP・`no_store` など（`CSRF-24`・`CSRF-28`〜`CSRF-32`・`CSRF-51`）の本
 この回答がこれらを変えず、要求値を緩める修正がこの回答の対象に入らないという読みは、main の読みで、決定ではない。
 受け付ける値を増やす変更・検査を減らす変更と、不具合の修正か範囲を広げる変更か迷う変更は、止めて呼び出し元に報告する（main の読みで、決定ではない）。
 予定の置き場（参考。決まった置き場として読まない。`../../rules/library-boundary.md` の「2026-12-03 の線引き」）は次のとおり:
-`CSRF-43`・`CSRF-52`・`CSRF-45` は試行の制限ごと Hub の前段へ出す向き（受け先は新規。記録までは今の行が有効で、前段の制限が無い構成を要求を満たす構成と読まない）、
+`CSRF-43`・`CSRF-52`・`CSRF-45` は試行の制限ごと組込み先の前段へ出す向き（記録までは今の行が有効で、前段の制限が無い構成を要求を満たす構成と読まない）、
 `CSRF-46` の本体の部分・`csrf_gate`（`CSRF-1`・`CSRF-14`）・`local_redirect`（`CSRF-33`）は core、
 `set_cookie` の Cookie の属性の要求値（`SESS-1`・`SESS-5`・`CSRF-49`・`CSRF-50`）は `crate-web`（`LIB-15` の判定まで保留）。`SESS-3`（値を返さない設計・`HttpOnly`）は core（`D-2026-12-05-1` の (3)(e)）。CSP の要求値の正本（`CSRF-28`・`CSRF-51` と `UISF-10`・`UISF-23`・`UISF-36` のどちらか）は未決（`D-2026-12-03-20` の (5)(i)）で、どの行の要求値も満たす。`no_store` など行が重なるものは、厳しい側としてすべての行を満たす（main の読みで、決定ではない）。
 
@@ -71,7 +71,7 @@ workspace 設定・CI（infra-builder）、`.claude/`・`docs/spec/`。
 
 ## 遵守する規約
 
-- `../../rules/library-boundary.md` — 本体と Hub の境界（LIB-1）と、2026-12-03 の線引きの置き場の予定・守る規則 1〜3・任意の別 crate の扱い
+- `../../rules/library-boundary.md` — 本体と組込み先の境界（LIB-1）と、2026-12-03 の線引きの置き場の予定・守る規則 1〜3・任意の別 crate の扱い
 - `../../rules/coding-rust.md` — 依存の向き・`#![forbid(unsafe_code)]`・エラー型などの書き方
 - `../../rules/secret-values.md` — 秘密値の型（`Debug`・`Display`・`Serialize`・`expose()`）と保存の形
 - `../../rules/code-comment-style.md` — コメント・ドキュメンテーションコメント

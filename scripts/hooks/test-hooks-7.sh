@@ -134,14 +134,14 @@ else
 fi
 
 # ---------------------------------------------------------------- check-crate-deps: dev 限定の許可
-# load-harness -> it-harness・hub-stub は dev の辺に限って許可する。normal・build に移したら拒否する。
+# load-harness -> it-harness・rp-stub は dev の辺に限って許可する。normal・build に移したら拒否する。
 # 使い捨ての workspace を作って実際のスクリプトで検証する（cargo が無い環境では実行しない）。
 if command -v cargo > /dev/null 2>&1; then
   deps_fx="${work_dir}/crate-deps-fx"
   mkdir -p "${deps_fx}/scripts" "${deps_fx}/crates"
   cp "${HOOKS_DIR}/../check-crate-deps.sh" "${HOOKS_DIR}/../lib.sh" "${deps_fx}/scripts/"
   printf '[workspace]\nresolver = "2"\nmembers = ["crates/*"]\n' > "${deps_fx}/Cargo.toml"
-  for c in it-harness hub-stub; do
+  for c in it-harness rp-stub; do
     mkdir -p "${deps_fx}/crates/${c}/src"
     printf '[package]\nname = "fandhe-auth-%s"\nversion = "0.0.0"\nedition = "2021"\n' "${c}" > "${deps_fx}/crates/${c}/Cargo.toml"
     : > "${deps_fx}/crates/${c}/src/lib.rs"
@@ -149,13 +149,13 @@ if command -v cargo > /dev/null 2>&1; then
   mkdir -p "${deps_fx}/crates/load-harness/src"
   : > "${deps_fx}/crates/load-harness/src/lib.rs"
   for section in dev-dependencies dependencies build-dependencies; do
-    printf '[package]\nname = "fandhe-auth-load-harness"\nversion = "0.0.0"\nedition = "2021"\n\n[%s]\nfandhe-auth-it-harness = { path = "../it-harness" }\nfandhe-auth-hub-stub = { path = "../hub-stub" }\n' "${section}" > "${deps_fx}/crates/load-harness/Cargo.toml"
+    printf '[package]\nname = "fandhe-auth-load-harness"\nversion = "0.0.0"\nedition = "2021"\n\n[%s]\nfandhe-auth-it-harness = { path = "../it-harness" }\nfandhe-auth-rp-stub = { path = "../rp-stub" }\n' "${section}" > "${deps_fx}/crates/load-harness/Cargo.toml"
     rm -f "${deps_fx}/Cargo.lock"
     rc=0
     deps_out="$(cd "${deps_fx}" && export HOME="${real_home}" && cargo generate-lockfile --offline 2>&1 && "${HOOK_BASH}" scripts/check-crate-deps.sh 2>&1)" || rc=$?
     if [ "${section}" = "dev-dependencies" ]; then
       if [ "${rc}" -eq 0 ]; then
-        pass "crate-deps: OK: load-harness -> it-harness・hub-stub as dev-dependencies"
+        pass "crate-deps: OK: load-harness -> it-harness・rp-stub as dev-dependencies"
       else
         fail "crate-deps: OK: dev-dependencies" "expected exit 0, got ${rc}: ${deps_out}"
       fi

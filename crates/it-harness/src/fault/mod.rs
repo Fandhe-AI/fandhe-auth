@@ -1,9 +1,9 @@
 //! 障害注入の種類の一覧（TASK-13 の 1/8）。試験専用で、本番のビルドには入らない。
 //!
-//! 役割: DB の遮断と遅延・インスタンスの停止・DB の外の保存先の遮断・Hub の stub の遅れと拒否・時計のずれ
+//! 役割: DB の遮断と遅延・インスタンスの停止・DB の外の保存先の遮断・RP の stub の遅れと拒否・時計のずれ
 //! の種類を 1 か所で数え、種類ごとの対象とパラメータの形を決める。呼び出し元は結合試験（試験ビルド）と、
 //! 後続の段（2/8〜7/8）の注入の実装。注入の仕組み自体はここに無い（各段が `fault/` にファイルを足す）。
-//! 記録の形式は [`record`]。2/8 で DB の遮断と遅延の注入（[`db`]）を、3/8 でインスタンスの停止の注入（`instance`。Unix 限定）を、4/8 で DB の外の保存先の遮断の注入（[`external_store`]）を、5/8 で Hub の stub の遅れと拒否の注入（[`hub_stub`]）を、6/8 で時計のずれの注入（[`clock`]）を置いた。7/8 で、基準線と注入ありを同じ本体で流す入口（[`pair`]・`FaultTimeline::inject`）を置いた。
+//! 記録の形式は [`record`]。2/8 で DB の遮断と遅延の注入（[`db`]）を、3/8 でインスタンスの停止の注入（`instance`。Unix 限定）を、4/8 で DB の外の保存先の遮断の注入（[`external_store`]）を、5/8 で RP の stub の遅れと拒否の注入（[`rp_stub`]）を、6/8 で時計のずれの注入（[`clock`]）を置いた。7/8 で、基準線と注入ありを同じ本体で流す入口（[`pair`]・`FaultTimeline::inject`）を置いた。
 //!
 //! 設計上の約束:
 //! - 種類は網羅の `match` で名前と対象を引く。種類を足して書き忘れるとコンパイルできない。
@@ -21,25 +21,25 @@ use std::time::Duration;
 pub mod clock;
 pub mod db;
 pub mod external_store;
-pub mod hub_stub;
 #[cfg(unix)]
 pub mod instance;
 pub mod pair;
 pub mod record;
+pub mod rp_stub;
 
 pub use clock::{ClockSkewError, ClockSkewInjector, SkewedClock};
 pub use db::{AcceptSyncExit, DbFaultError, DbFaultProxy, StallExit, UpstreamStall};
 pub use external_store::{ExternalStoreFaultError, ExternalStoreFaultProxy};
-pub use hub_stub::{
-    BoundReceiver, HubStubCallError, HubStubFaultError, HubStubFaultInjector, HubStubFinishFailure,
-    RunBound,
-};
 #[cfg(unix)]
 pub use instance::{InstanceExit, InstanceFaultError, InstanceFaultHandle};
 pub use pair::{FaultPair, PairError, PairedRecords};
 pub use record::{
     FAULT_RECORD_FORMAT, FaultEvent, FaultFinishFailure, FaultRecord, FaultRecordError, FaultStep,
     FaultTimeline, InjectError, RunMode,
+};
+pub use rp_stub::{
+    BoundReceiver, RpStubCallError, RpStubFaultError, RpStubFaultInjector, RpStubFinishFailure,
+    RunBound,
 };
 
 /// 注入の対象。[`crate::ComponentKind`] とは別の型（DB の外の保存先は構成要素ではないため）。
@@ -48,7 +48,7 @@ pub enum FaultTarget {
     Database,
     Instance,
     ExternalStore,
-    HubStub,
+    RpStub,
 }
 
 impl FaultTarget {
@@ -58,7 +58,7 @@ impl FaultTarget {
             Self::Database => "database",
             Self::Instance => "instance",
             Self::ExternalStore => "external_store",
-            Self::HubStub => "hub_stub",
+            Self::RpStub => "rp_stub",
         }
     }
 }
@@ -80,21 +80,21 @@ pub enum FaultCategory {
     InstanceSigterm,
     InstanceSigkill,
     ExternalStoreBlock,
-    HubStubDelay,
-    HubStubRefusal,
+    RpStubDelay,
+    RpStubRefusal,
     ClockSkew,
 }
 
 impl FaultCategory {
-    /// 全種類。担当の段は `docs/harness/fault-injection.md` の表（DB 2/8・停止 3/8・保存先 4/8・Hub 5/8・時計 6/8）。
+    /// 全種類。担当の段は `docs/harness/fault-injection.md` の表（DB 2/8・停止 3/8・保存先 4/8・RP 5/8・時計 6/8）。
     pub const CATALOG: [FaultCategory; 8] = [
         Self::DbBlock,
         Self::DbDelay,
         Self::InstanceSigterm,
         Self::InstanceSigkill,
         Self::ExternalStoreBlock,
-        Self::HubStubDelay,
-        Self::HubStubRefusal,
+        Self::RpStubDelay,
+        Self::RpStubRefusal,
         Self::ClockSkew,
     ];
 
@@ -106,8 +106,8 @@ impl FaultCategory {
             Self::InstanceSigterm => "instance_sigterm",
             Self::InstanceSigkill => "instance_sigkill",
             Self::ExternalStoreBlock => "external_store_block",
-            Self::HubStubDelay => "hub_stub_delay",
-            Self::HubStubRefusal => "hub_stub_refusal",
+            Self::RpStubDelay => "rp_stub_delay",
+            Self::RpStubRefusal => "rp_stub_refusal",
             Self::ClockSkew => "clock_skew",
         }
     }
@@ -120,21 +120,21 @@ impl FaultCategory {
                 FaultTarget::Instance
             }
             Self::ExternalStoreBlock => FaultTarget::ExternalStore,
-            Self::HubStubDelay | Self::HubStubRefusal => FaultTarget::HubStub,
+            Self::RpStubDelay | Self::RpStubRefusal => FaultTarget::RpStub,
         }
     }
 }
 
-/// Hub の stub の注入点（`fandhe-auth-hub-stub` の 4 つの口に対応させる。結線は [`hub_stub`]）。
+/// RP の stub の注入点（`fandhe-auth-rp-stub` の 4 つの口に対応させる。結線は [`rp_stub`]）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HubStubPort {
+pub enum RpStubPort {
     Presentation,
     Logout,
     Heartbeat,
     Jwks,
 }
 
-impl HubStubPort {
+impl RpStubPort {
     /// 記録に出す名前（ASCII 固定）。
     pub fn name(self) -> &'static str {
         match self {
@@ -146,9 +146,9 @@ impl HubStubPort {
     }
 }
 
-/// Hub の stub の拒否の形（hub-stub の `Refusal`・`JwksRefusal` への変換は [`hub_stub`]。`MalformedBody` は JWKS の口だけ）。
+/// RP の stub の拒否の形（rp-stub の `Refusal`・`JwksRefusal` への変換は [`rp_stub`]。`MalformedBody` は JWKS の口だけ）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HubStubRefusalKind {
+pub enum RpStubRefusalKind {
     Unreachable,
     /// HTTP の状態コード。100〜599 だけを受ける。
     Status(u16),
@@ -165,13 +165,13 @@ pub enum FaultKind {
     InstanceSigterm,
     InstanceSigkill,
     ExternalStoreBlock,
-    HubStubDelay {
-        port: HubStubPort,
+    RpStubDelay {
+        port: RpStubPort,
         delay_ms: u64,
     },
-    HubStubRefusal {
-        port: HubStubPort,
-        refusal: HubStubRefusalKind,
+    RpStubRefusal {
+        port: RpStubPort,
+        refusal: RpStubRefusalKind,
     },
     ClockSkew {
         skew_ms: i64,
@@ -206,20 +206,20 @@ impl FaultKind {
         })
     }
 
-    /// Hub の stub の応答の遅れ。
-    pub fn hub_stub_delay(port: HubStubPort, delay: Duration) -> Result<Self, InvalidFaultParam> {
-        Ok(Self::HubStubDelay {
+    /// RP の stub の応答の遅れ。
+    pub fn rp_stub_delay(port: RpStubPort, delay: Duration) -> Result<Self, InvalidFaultParam> {
+        Ok(Self::RpStubDelay {
             port,
             delay_ms: delay_to_ms(delay)?,
         })
     }
 
-    /// Hub の stub の拒否。
-    pub fn hub_stub_refusal(
-        port: HubStubPort,
-        refusal: HubStubRefusalKind,
+    /// RP の stub の拒否。
+    pub fn rp_stub_refusal(
+        port: RpStubPort,
+        refusal: RpStubRefusalKind,
     ) -> Result<Self, InvalidFaultParam> {
-        let k = Self::HubStubRefusal { port, refusal };
+        let k = Self::RpStubRefusal { port, refusal };
         k.validate()?;
         Ok(k)
     }
@@ -234,17 +234,17 @@ impl FaultKind {
     /// パラメータの検査。0 の遅れ・0 のずれ・範囲外の状態コードを拒否する（fail-closed）。
     pub fn validate(&self) -> Result<(), InvalidFaultParam> {
         let ok = match *self {
-            Self::DbDelay { delay_ms } | Self::HubStubDelay { delay_ms, .. } => delay_ms > 0,
+            Self::DbDelay { delay_ms } | Self::RpStubDelay { delay_ms, .. } => delay_ms > 0,
             Self::ClockSkew { skew_ms } => skew_ms != 0,
-            Self::HubStubRefusal {
-                refusal: HubStubRefusalKind::Status(s),
+            Self::RpStubRefusal {
+                refusal: RpStubRefusalKind::Status(s),
                 ..
             } => (100..=599).contains(&s),
-            // hub-stub の `Refusal` で表せないので、JWKS 以外の口は受けない。
-            Self::HubStubRefusal {
+            // rp-stub の `Refusal` で表せないので、JWKS 以外の口は受けない。
+            Self::RpStubRefusal {
                 port,
-                refusal: HubStubRefusalKind::MalformedBody,
-            } => port == HubStubPort::Jwks,
+                refusal: RpStubRefusalKind::MalformedBody,
+            } => port == RpStubPort::Jwks,
             _ => true,
         };
         if ok { Ok(()) } else { Err(InvalidFaultParam) }
@@ -258,8 +258,8 @@ impl FaultKind {
             Self::InstanceSigterm => FaultCategory::InstanceSigterm,
             Self::InstanceSigkill => FaultCategory::InstanceSigkill,
             Self::ExternalStoreBlock => FaultCategory::ExternalStoreBlock,
-            Self::HubStubDelay { .. } => FaultCategory::HubStubDelay,
-            Self::HubStubRefusal { .. } => FaultCategory::HubStubRefusal,
+            Self::RpStubDelay { .. } => FaultCategory::RpStubDelay,
+            Self::RpStubRefusal { .. } => FaultCategory::RpStubRefusal,
             Self::ClockSkew { .. } => FaultCategory::ClockSkew,
         }
     }
@@ -280,15 +280,15 @@ impl fmt::Display for FaultKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
             Self::DbDelay { delay_ms } => write!(f, " delay_ms={delay_ms}"),
-            Self::HubStubDelay { port, delay_ms } => {
+            Self::RpStubDelay { port, delay_ms } => {
                 write!(f, " port={} delay_ms={delay_ms}", port.name())
             }
-            Self::HubStubRefusal { port, refusal } => {
+            Self::RpStubRefusal { port, refusal } => {
                 write!(f, " port={} refusal=", port.name())?;
                 match refusal {
-                    HubStubRefusalKind::Unreachable => f.write_str("unreachable"),
-                    HubStubRefusalKind::Status(s) => write!(f, "status_{s}"),
-                    HubStubRefusalKind::MalformedBody => f.write_str("malformed_body"),
+                    RpStubRefusalKind::Unreachable => f.write_str("unreachable"),
+                    RpStubRefusalKind::Status(s) => write!(f, "status_{s}"),
+                    RpStubRefusalKind::MalformedBody => f.write_str("malformed_body"),
                 }
             }
             Self::ClockSkew { skew_ms } => write!(f, " skew_ms={skew_ms:+}"),
@@ -321,7 +321,7 @@ mod tests {
         assert!(FaultKind::db_delay(Duration::MAX).is_err());
         assert!(FaultKind::clock_skew(0).is_err());
         assert!(
-            FaultKind::hub_stub_refusal(HubStubPort::Jwks, HubStubRefusalKind::Status(99)).is_err()
+            FaultKind::rp_stub_refusal(RpStubPort::Jwks, RpStubRefusalKind::Status(99)).is_err()
         );
         assert!(FaultKind::db_delay(Duration::from_millis(5)).is_ok());
         assert!(FaultKind::clock_skew(-1).is_ok());
@@ -330,15 +330,14 @@ mod tests {
     #[test]
     fn malformed_body_only_on_jwks() {
         for p in [
-            HubStubPort::Heartbeat,
-            HubStubPort::Presentation,
-            HubStubPort::Logout,
+            RpStubPort::Heartbeat,
+            RpStubPort::Presentation,
+            RpStubPort::Logout,
         ] {
-            assert!(FaultKind::hub_stub_refusal(p, HubStubRefusalKind::MalformedBody).is_err());
+            assert!(FaultKind::rp_stub_refusal(p, RpStubRefusalKind::MalformedBody).is_err());
         }
         assert!(
-            FaultKind::hub_stub_refusal(HubStubPort::Jwks, HubStubRefusalKind::MalformedBody)
-                .is_ok()
+            FaultKind::rp_stub_refusal(RpStubPort::Jwks, RpStubRefusalKind::MalformedBody).is_ok()
         );
     }
 }

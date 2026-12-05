@@ -1,8 +1,8 @@
 //! 外向き通信の口 `OutboundHttp` の契約と、通信の失敗を表す誤りの型（`HOST-7`・`TASK-723`）。
 //!
 //! 外部 IdP との通信（discovery・JWKS・コード交換・userinfo・SAML のメタデータ）は、本体が口と契約だけを持ち、
-//! 実装は組込み先（Hub）が持つ（`D-2026-11-20-4`）。本 crate は HTTP クライアントの具象 crate に依存しない。
-//! 実クライアントの選定は Hub の `ARUN-14` で、ここでは値を写さない。
+//! 実装は組込み先が持つ（`D-2026-11-20-4`）。本 crate は HTTP クライアントの具象 crate に依存しない。
+//! 実クライアントの選定は組込み先で、ここでは値を写さない。
 //!
 //! 名前（`OutboundHttp`・`OutboundRequest`・`OutboundResponse`・`OutboundMethod`・`OutboundError`）・種別の集合・
 //! 置き場は提案で、人の確認待ち（`D-2026-11-21-8` の D11・`ACPT-7`）。この module があることは `HOST-7` を満たしたことを意味しない。
@@ -34,7 +34,7 @@ pub enum OutboundMethod {
 /// 外向きの要求。欄は非公開で、`new`・`with_*` で組み立てる。
 ///
 /// 秘密値（client secret・コード・`code_verifier`）を URL のクエリに載せない。載せるなら本文かヘッダで、
-/// 秘密値の型のまま渡す（`SECR-25`〔→ Hub `ARUN-78`〕の本体に残る部分の考え方。`secret-values.md`）。
+/// 秘密値の型のまま渡す（`SECR-25` の本体に残る部分の考え方。`secret-values.md`）。
 /// `Clone` は付けない（秘密値の複製の経路を増やさない）。
 ///
 /// `Debug` は手書きで、URL は scheme・host・port だけを出し、ほかは伏せる

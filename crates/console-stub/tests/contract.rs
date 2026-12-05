@@ -14,7 +14,7 @@ fn all_kinds() -> [CallKind; 7] {
         CallKind::RegistrationRevocation,
         CallKind::Introspection,
         CallKind::DeciderValidity,
-        CallKind::HubValidity,
+        CallKind::HostValidity,
     ];
     for k in kinds {
         match k {
@@ -24,7 +24,7 @@ fn all_kinds() -> [CallKind; 7] {
             | CallKind::RegistrationRevocation
             | CallKind::Introspection
             | CallKind::DeciderValidity
-            | CallKind::HubValidity => {}
+            | CallKind::HostValidity => {}
         }
     }
     kinds

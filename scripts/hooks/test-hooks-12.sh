@@ -9,7 +9,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/test-hooks-core.sh"
 
 cd "${work_dir}"
 
-# (A) plugin・hub の表の試験（TASK-714 (2/8)・LIB-2）。cargo 不要。実のスクリプトを source して実の表を照合する。
+# (A) plugin・host の表の試験（TASK-714 (2/8)・LIB-2）。cargo 不要。実のスクリプトを source して実の表を照合する。
 # 行を消す・緩めるとここが落ちる。当たってはならない名前（本体・近い名前）も固定する。
 ld_tbl() {
   (
@@ -31,7 +31,7 @@ ld_expect() {
   done
 }
 ld_expect plugin fandhe-auth-plugin-oidc fandhe-auth-plugin-saml openidconnect oauth2 samael
-ld_expect hub fandhe-auth-backend fandhe-auth-db-pg fandhe-auth-db-fandhe fandhe-auth-db-migrate fandhe-auth-server fandhe-auth-db \
+ld_expect host fandhe-auth-backend fandhe-auth-db-pg fandhe-auth-db-fandhe fandhe-auth-db-migrate fandhe-auth-server fandhe-auth-db \
   fandhe-service-hub fandhe-service-hub-x
 ld_expect http axum axum-core actix-web actix-http rocket warp poem salvo hyper hyper-util tower-http fandhe-backend fandhe-backend-core fandhe-backend-http fandhe-backend-plugin-jwt
 ld_expect db sqlx sqlx-core sqlx-postgres tokio-postgres postgres diesel rusqlite libsqlite3-sys sea-orm mysql mysql_async redis mongodb deadpool-postgres bb8
@@ -127,14 +127,14 @@ ld_write core '[dependencies]
 fandhe-auth-plugin-oidc = { path = "../plugin-oidc" }'
 ld_run "NG: plugin crate dependency" 1 "violation: fandhe-auth-core -> fandhe-auth-plugin-oidc [plugin]"
 ld_write core ""
-# (4b) client が中間 crate 経由で hub の crate に推移的に依存
+# (4b) client が中間 crate 経由で組込み先の crate に推移的に依存
 ld_write db-pg ""
-mkdir -p "${ld_fx}/crates/mid-hub/src"
-printf '[package]\nname = "mid-hub"\nversion = "0.0.0"\nedition = "2021"\n[dependencies]\nfandhe-auth-db-pg = { path = "../db-pg" }\n' > "${ld_fx}/crates/mid-hub/Cargo.toml"
-: > "${ld_fx}/crates/mid-hub/src/lib.rs"
+mkdir -p "${ld_fx}/crates/mid-host/src"
+printf '[package]\nname = "mid-host"\nversion = "0.0.0"\nedition = "2021"\n[dependencies]\nfandhe-auth-db-pg = { path = "../db-pg" }\n' > "${ld_fx}/crates/mid-host/Cargo.toml"
+: > "${ld_fx}/crates/mid-host/src/lib.rs"
 ld_write client '[dependencies]
-mid-hub = { path = "../mid-hub" }'
-ld_run "NG: transitive hub crate dependency" 1 "violation: fandhe-auth-client -> fandhe-auth-db-pg [hub]"
+mid-host = { path = "../mid-host" }'
+ld_run "NG: transitive host crate dependency" 1 "violation: fandhe-auth-client -> fandhe-auth-db-pg [host]"
 ld_write client ""
 # (4c) core が sdk の crate に normal で直接依存（TASK-714 (3/8)）
 mkdir -p "${ld_fx}/crates/aws-sdk-s3/src"

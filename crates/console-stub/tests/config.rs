@@ -13,7 +13,7 @@ fn agent_credential_config_carries_values_given_by_caller() {
         device_authorization_endpoint: "https://auth.example.test/device".to_owned(),
         token_endpoint: "https://auth.example.test/token".to_owned(),
         revocation_endpoint: "https://auth.example.test/revoke".to_owned(),
-        registration_revocation_endpoint: "https://hub.example.test/revoke".to_owned(),
+        registration_revocation_endpoint: "https://rp.example.test/revoke".to_owned(),
     };
     assert_eq!(c.client_id, "agent-test-client");
     assert_eq!(c.token_endpoint, "https://auth.example.test/token");

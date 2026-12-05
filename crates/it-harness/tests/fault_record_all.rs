@@ -1,15 +1,15 @@
 //! TASK-13 (5/8): 障害の全 8 種類を 1 つの記録に入れて、`/2` の形式を確かめる試験。Docker・ネットワークなし。
-//! Hub の stub の 2 種類は注入器を通して足す（`log_pos` 付き）。他の 6 種類は時刻を固定して足す。
+//! RP の stub の 2 種類は注入器を通して足す（`log_pos` 付き）。他の 6 種類は時刻を固定して足す。
 //! 記録は事実の出力で合否の判定ではない（ACPT-7）。値は試験の中だけの仮の値（THRT-29・A-2026-10-28-1）。
 
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use fandhe_auth_hub_stub::logout::{LogoutExpectations, LogoutTokenReceiver};
 use fandhe_auth_it_harness::fault::{
-    FaultPhase, HubStubFaultInjector, HubStubPort, HubStubRefusalKind,
+    FaultPhase, RpStubFaultInjector, RpStubPort, RpStubRefusalKind,
 };
 use fandhe_auth_it_harness::record::UtcTimestamp;
 use fandhe_auth_it_harness::{FaultKind, FaultTimeline};
+use fandhe_auth_rp_stub::logout::{LogoutExpectations, LogoutTokenReceiver};
 
 #[test]
 fn all_eight_categories_in_one_record_with_injector() {
@@ -19,18 +19,18 @@ fn all_eight_categories_in_one_record_with_injector() {
         UNIX_EPOCH + Duration::from_secs(1_700_000_000),
     )
     .unwrap();
-    let mut inj = HubStubFaultInjector::new(|_: Duration| {}, &tl).unwrap();
-    // 1・2 件目: Hub の stub。2 件目の前に受け口の呼び出しを 1 回挟み、`log_pos` を 0 と 1 に分ける。
+    let mut inj = RpStubFaultInjector::new(|_: Duration| {}, &tl).unwrap();
+    // 1・2 件目: RP の stub。2 件目の前に受け口の呼び出しを 1 回挟み、`log_pos` を 0 と 1 に分ける。
     inj.apply(
         &mut tl,
-        FaultKind::hub_stub_delay(HubStubPort::Jwks, ms(30)).unwrap(),
+        FaultKind::rp_stub_delay(RpStubPort::Jwks, ms(30)).unwrap(),
     )
     .unwrap();
     let mut lo = inj.bind_receiver(LogoutTokenReceiver::new(
         Vec::new(),
         LogoutExpectations {
             issuer: "https://auth.example.test".to_owned(),
-            audience: "hub-client.test".to_owned(),
+            audience: "rp-client.test".to_owned(),
         },
     ));
     let _ = inj
@@ -38,7 +38,7 @@ fn all_eight_categories_in_one_record_with_injector() {
         .unwrap();
     inj.apply(
         &mut tl,
-        FaultKind::hub_stub_refusal(HubStubPort::Logout, HubStubRefusalKind::Status(503)).unwrap(),
+        FaultKind::rp_stub_refusal(RpStubPort::Logout, RpStubRefusalKind::Status(503)).unwrap(),
     )
     .unwrap();
     // 3〜8 件目: 他の 6 種類。注入器の事象より後の単調時計の値（大きい offset）で固定する。
@@ -73,14 +73,14 @@ fn all_eight_categories_in_one_record_with_injector() {
     assert_eq!(lines[3], "recorded_at: 2023-11-14T22:14:20Z");
     assert_eq!(lines[4], "injection_count: 8");
     assert_eq!(lines[5], "unreleased_count: 6");
-    // 通し番号・種類・対象・パラメータ・`log_pos`（Hub の stub だけ）。時刻はハーネスの時計の値なので接頭と接尾で確かめる。
+    // 通し番号・種類・対象・パラメータ・`log_pos`（RP の stub だけ）。時刻はハーネスの時計の値なので接頭と接尾で確かめる。
     let expect: [(&str, &str); 8] = [
         (
-            "injection: 1 applied hub_stub_delay target=hub_stub at=",
+            "injection: 1 applied rp_stub_delay target=rp_stub at=",
             " port=jwks delay_ms=30 log_pos=0",
         ),
         (
-            "injection: 2 applied hub_stub_refusal target=hub_stub at=",
+            "injection: 2 applied rp_stub_refusal target=rp_stub at=",
             " port=logout refusal=status_503 log_pos=1",
         ),
         (
@@ -112,7 +112,7 @@ fn all_eight_categories_in_one_record_with_injector() {
         let l = lines[6 + i];
         assert!(l.starts_with(head), "{l}");
         assert!(l.ends_with(tail), "{l}");
-        // `log_pos` は Hub の stub の行だけに付く。
+        // `log_pos` は RP の stub の行だけに付く。
         assert_eq!(l.contains("log_pos="), i < 2, "{l}");
     }
     assert_eq!(

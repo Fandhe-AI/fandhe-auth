@@ -1,5 +1,7 @@
 # TASK-714 crate の段階と切り出し基準の記録
 
+2026-12-05 追記: `hub-stub`（`fandhe-auth-hub-stub`）は `rp-stub`（`fandhe-auth-rp-stub`）へ名前替えした（利用者の回答）。以下の記録中の旧名は、記録した時点の名前と出力のまま残す。
+
 `TASK-714`（親 Issue #5157）の記録の置き場。根拠は `LIB-14`（crate の段階）と `LIB-15`（切り出しの基準）。
 5/8（Issue #5162）の節を埋め、8/8 は見出しだけ置く。
 
@@ -75,7 +77,7 @@
 | 名前 | 区分 | members | ディレクトリ |
 |---|---|---|---|
 | `frontend`・`webauthn-wasm` | 段階 2 | 各 0 | 各 0 |
-| `server`・`db-pg`・`db-fandhe`・`db-migrate` | Hub の担当 | 各 0 | 各 0 |
+| `server`・`db-pg`・`db-fandhe`・`db-migrate` | 組込み先の担当 | 各 0 | 各 0 |
 | `db-contract`・`types`・`webauthn`・`provider`・`keys` | 位置が未定 | 各 0 | 各 0 |
 
 SAML 等の外部ログイン Plugin の crate は名前が未決のため数えられない。
@@ -93,7 +95,7 @@ SAML 等の外部ログイン Plugin の crate は名前が未決のため数え
 
 - 手順の所在（引くだけで、言い換えない）:
   - `README.md` の「ビルド」の約束（members・許可表・`LIB-15` の基準の記録を同じ変更で行う）
-  - `.claude/rules/coding-rust.md`（表に無い crate、段階 2・Hub の crate は作る前に利用者へ確かめる）
+  - `.claude/rules/coding-rust.md`（表に無い crate、段階 2・組込み先の crate は作る前に利用者へ確かめる）
   - `.claude/rules/library-boundary.md`（判定の記録まで `crates/backend` に中身を足さない）
 - 既存の検査: `scripts/check-crate-deps.sh` は許可表に無い member を失敗にする（fail-closed）。
   `scripts/check-crypto-primitives.sh` は分類の無い member を検査不能として止める。

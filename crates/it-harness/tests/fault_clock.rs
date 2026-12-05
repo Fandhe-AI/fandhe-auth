@@ -6,7 +6,7 @@
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fandhe_auth_it_harness::fault::{
-    ClockSkewError, ClockSkewInjector, FaultRecordError, HubStubFaultError, HubStubFaultInjector,
+    ClockSkewError, ClockSkewInjector, FaultRecordError, RpStubFaultError, RpStubFaultInjector,
 };
 use fandhe_auth_it_harness::record::UtcTimestamp;
 use fandhe_auth_it_harness::{FaultRecord, FaultTimeline};
@@ -310,25 +310,25 @@ fn run_with_both_injectors_finishes_record_and_resets_clock_together() {
     let mut inj = injector();
     let mut tl = timeline();
     let clock = inj.clock();
-    let hub = HubStubFaultInjector::new(|_: Duration| {}, &tl).unwrap();
+    let rp = RpStubFaultInjector::new(|_: Duration| {}, &tl).unwrap();
     inj.apply(&mut tl, 1_000).unwrap();
     let at = UtcTimestamp::from_system_time(SystemTime::now()).unwrap();
     let failure = inj.finish(tl, at).unwrap_err();
     assert_eq!(failure.error, FaultRecordError::InjectorBound);
     assert_eq!(clock.skew_ms(), 1_000);
-    let failure = hub.finish(failure.timeline, at).unwrap_err();
+    let failure = rp.finish(failure.timeline, at).unwrap_err();
     assert_eq!(
         failure.error,
-        HubStubFaultError::Record(FaultRecordError::ClockInjectorBound)
+        RpStubFaultError::Record(FaultRecordError::ClockInjectorBound)
     );
     assert_eq!(clock.skew_ms(), 1_000);
-    let (hub, tl) = (failure.injector, failure.timeline);
+    let (rp, tl) = (failure.injector, failure.timeline);
     // 別の実行の時計の注入器は受けない。
     let mut other = injector();
-    let failure = hub.finish_with_clock(&mut other, tl, at).unwrap_err();
+    let failure = rp.finish_with_clock(&mut other, tl, at).unwrap_err();
     assert_eq!(
         failure.error,
-        HubStubFaultError::Record(FaultRecordError::ClockInjectorBound)
+        RpStubFaultError::Record(FaultRecordError::ClockInjectorBound)
     );
     assert_eq!(clock.skew_ms(), 1_000);
     let (record, _log) = failure

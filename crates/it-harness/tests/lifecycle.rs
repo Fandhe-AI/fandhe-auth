@@ -70,10 +70,10 @@ fn starts_in_order_and_stops_in_reverse() {
         [
             "start Database",
             "start Host",
-            "start HubStub",
+            "start RpStub",
             "start ConsoleStub",
             "stop ConsoleStub",
-            "stop HubStub",
+            "stop RpStub",
             "stop Host",
             "stop Database",
         ]
@@ -83,11 +83,11 @@ fn starts_in_order_and_stops_in_reverse() {
 #[test]
 fn start_failure_stops_started_ones_in_reverse() {
     let log: Log = Arc::default();
-    let err = Harness::start(all(&log, Some(ComponentKind::HubStub)))
+    let err = Harness::start(all(&log, Some(ComponentKind::RpStub)))
         .err()
         .unwrap();
     assert_eq!(err.kind(), HarnessErrorKind::StartFailed);
-    assert_eq!(err.component(), ComponentKind::HubStub);
+    assert_eq!(err.component(), ComponentKind::RpStub);
     assert_eq!(
         entries(&log),
         ["start Database", "start Host", "stop Host", "stop Database"]

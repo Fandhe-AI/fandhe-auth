@@ -2,7 +2,7 @@
 //!
 //! 役割: console は配送のたびに、現在の状態を読む 3 つの確認を最初から行う（ADLG-15）。
 //! ① エージェントの資格情報（`fandhe-auth` への introspection。[`crate::introspection`] を再利用）、
-//! ② 決めた本人・委任の記録の有効性の照会（ADLG-29）、③ Hub への現在の有効性の問い合わせ（ADLG-31）。
+//! ② 決めた本人・委任の記録の有効性の照会（ADLG-29）、③ 組込み先への現在の有効性の問い合わせ（ADLG-31）。
 //! 呼び出し元は試験で、相手側の応答は [`DeliveryPorts`] で返す。入口は [`ConsoleDeliveryChecker::check`] の 1 つ。
 //!
 //! 設計上の約束:
@@ -22,7 +22,7 @@ use crate::introspection::{
     IntrospectionHttpResponse, IntrospectionRequest, TransportFailure,
 };
 
-// ② ③ の口の本文の形は Hub が正本（Hub ARUN-60 等）。抽象の型で受けた点は [`crate::contract`] で仮定の印を付けた。
+// ② ③ の口の本文の形は組込み先が決める。抽象の型で受けた点は [`crate::contract`] で仮定の印を付けた。
 // 静的な確認を持たない点・① の拒否理由を 1 種類にまとめた点・③ の口の URL を設定に持たない点は
 // `docs/stubs/console-stub.md` の 3.2 に書いた（#79）。
 
@@ -59,10 +59,10 @@ pub struct ValidityRequest {
     pub target: ValidityTarget,
 }
 
-/// ③ の口へ渡す要求の記述（ADLG-31）。口の URL・本文の形は Hub が正本のため持たない。
+/// ③ の口へ渡す要求の記述（ADLG-31）。口の URL・本文の形は組込み先が決めるため持たない。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HubValidityRequest {
-    /// Hub 側の委任の参照を表す不透明な文字列。
+pub struct HostValidityRequest {
+    /// 組込み先側の委任の参照を表す不透明な文字列。
     pub delegation_ref: String,
 }
 
@@ -79,10 +79,10 @@ pub trait DeliveryPorts {
         &mut self,
         request: &ValidityRequest,
     ) -> Result<ValidityAnswer, TransportFailure>;
-    /// ③ Hub への問い合わせ（ADLG-31）。
-    fn query_hub(
+    /// ③ 組込み先への問い合わせ（ADLG-31）。
+    fn query_host(
         &mut self,
-        request: &HubValidityRequest,
+        request: &HostValidityRequest,
     ) -> Result<ValidityAnswer, TransportFailure>;
 }
 
@@ -112,7 +112,7 @@ pub enum DeliveryRejection {
     /// ② が無効（ADLG-12）。
     DeciderSessionInactive,
     /// ③ が無効（ADLG-31。理由は 1 種類）。
-    HubInvalid,
+    HostInvalid,
 }
 
 impl DeliveryRejection {
@@ -121,7 +121,8 @@ impl DeliveryRejection {
         match self {
             Self::IntrospectInactive => "introspect_inactive",
             Self::DeciderSessionInactive => "decider_session_inactive",
-            Self::HubInvalid => "hub_invalid",
+            // この値は ADLG-31 の期待欄が名指す値で、spec の行の値として残している。
+            Self::HostInvalid => "hub_invalid",
         }
     }
 }
@@ -131,7 +132,7 @@ impl DeliveryRejection {
 pub enum DeliveryFailure {
     Introspection(IntrospectionFailure),
     DeciderValidityUnavailable,
-    HubValidityUnavailable,
+    HostValidityUnavailable,
 }
 
 impl std::fmt::Display for DeliveryFailure {
@@ -141,7 +142,9 @@ impl std::fmt::Display for DeliveryFailure {
             Self::DeciderValidityUnavailable => {
                 f.write_str("delivery check: decider validity unavailable")
             }
-            Self::HubValidityUnavailable => f.write_str("delivery check: hub validity unavailable"),
+            Self::HostValidityUnavailable => {
+                f.write_str("delivery check: host validity unavailable")
+            }
         }
     }
 }
@@ -186,7 +189,7 @@ impl ConsoleDeliveryChecker {
             client_id: self.client_id.clone(),
             target: ctx.decider.clone(),
         });
-        let hub = ports.query_hub(&HubValidityRequest {
+        let host = ports.query_host(&HostValidityRequest {
             delegation_ref: ctx.delegation_ref.clone(),
         });
 
@@ -205,10 +208,10 @@ impl ConsoleDeliveryChecker {
                 ));
             }
         }
-        match hub.map_err(|_| DeliveryFailure::HubValidityUnavailable)? {
+        match host.map_err(|_| DeliveryFailure::HostValidityUnavailable)? {
             ValidityAnswer::Valid => {}
             ValidityAnswer::Invalid => {
-                return Ok(DeliveryDecision::Rejected(DeliveryRejection::HubInvalid));
+                return Ok(DeliveryDecision::Rejected(DeliveryRejection::HostInvalid));
             }
         }
         Ok(DeliveryDecision::Delivered { checked_at: now })
@@ -231,7 +234,7 @@ pub enum AgentCredentialScript {
 pub struct DeliveryScript {
     pub agent: AgentCredentialScript,
     pub decider: ValidityAnswer,
-    pub hub: ValidityAnswer,
+    pub host: ValidityAnswer,
 }
 
 /// 口ごとの呼び出し回数。要求の中身・token は保持しない（順序つきの記録は [`crate::record::RecordingDeliveryPorts`]）。
@@ -239,7 +242,7 @@ pub struct DeliveryScript {
 pub struct CallCounts {
     pub introspect: u32,
     pub decider: u32,
-    pub hub: u32,
+    pub host: u32,
 }
 
 /// 設定どおりに応答する [`DeliveryPorts`]。
@@ -300,11 +303,11 @@ impl DeliveryPorts for ScriptedDeliveryPorts {
         Ok(self.script.decider)
     }
 
-    fn query_hub(
+    fn query_host(
         &mut self,
-        _request: &HubValidityRequest,
+        _request: &HostValidityRequest,
     ) -> Result<ValidityAnswer, TransportFailure> {
-        self.calls.hub += 1;
-        Ok(self.script.hub)
+        self.calls.host += 1;
+        Ok(self.script.host)
     }
 }

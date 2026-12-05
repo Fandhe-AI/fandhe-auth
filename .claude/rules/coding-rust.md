@@ -3,18 +3,18 @@ paths:
   - "crates/**"
   - "**/*.rs"
 description: >
-  fandhe-auth（Hub が組み込むライブラリの本体）の Rust コードを書くときの規約。workspace と crate の表（段階 1・段階 2・Hub の担当・位置が未定、
+  fandhe-auth（組込み先が組み込むライブラリの本体）の Rust コードを書くときの規約。workspace と crate の表（段階 1・段階 2・組込み先の担当・位置が未定、
   2026-12-03 の線引き〔D-2026-12-03-20〕で予定の任意の別 crate。
   crates/<名前>）、crate 間の依存の向き（DPOL-1・3・7・39・40）、時刻・乱数・ID の注入、#![forbid(unsafe_code)] の既定と例外手順、
   MSRV 1.100・edition 2024（D-2026-11-20-12）、ログ・誤り応答の文言は英語（D-2026-11-20-13）、試験用の分岐を feature・環境変数で作らないこと（DPOL-27〜32）、本体の判定が返す誤りの種類と列挙防止
-  （THRT-25・27 ほか。応答の出力は Hub）、本番に持ち込まない PoC 由来物を定める。境界は library-boundary.md、
+  （THRT-25・27 ほか。応答の出力は組込み先）、本番に持ち込まない PoC 由来物を定める。境界は library-boundary.md、
   秘密値・DB・依存・Web のセキュリティ要求は別 rule を参照する。
 ---
 
 # Rust コーディング規約（fandhe-auth）
 
 根拠は `docs/spec/04-behavior/` の ID。引く ID の多くは「検討中」（本番の crate が無いため）だが、守る規則として扱う。
-spec の読み方は `./spec-reference.md`。この repo は Hub が組み込むライブラリの本体で、HTTP の受付・DB の実装・配備は Hub が持つ（`./library-boundary.md`）。
+spec の読み方は `./spec-reference.md`。この repo は組込み先が組み込むライブラリの本体で、HTTP の受付・DB の実装・配備は組込み先が持つ（`./library-boundary.md`）。
 
 ## workspace と crate
 
@@ -36,54 +36,55 @@ TASK-3・TASK-5 の追随は「推奨で決めた置き方」と書かれてい�
 | 段階 2 | `-backend`（`crates/backend`） | `fandhe-backend` の HTTP の型との接続の部品（任意。`TASK-9` の暫定の置き場。下記）。Cookie の属性の要求値（`SESS-1`・`SESS-5`・`CSRF-49`・`CSRF-50`）の仮の置き場（`crate-web`。B-cookie。`LIB-15` の判定まで保留。`SESS-3`（値を返さない設計・`HttpOnly`）は core（`D-2026-12-05-1` の (3)(e)）） | 暫定で workspace に残す（`D-2026-11-20-1`）。`interim` に中身を足す前、または `fandhe-backend` への依存を足す前の早い方で `LIB-15` の判定を記録する（`D-2026-11-20-3`）。最初のリリースには含めない扱い |
 | 段階 2 | `-webauthn-wasm`・`-frontend` | ブラウザ側 WebAuthn モジュール・画面部品（任意） | `LIB-15` の基準を満たしたとき。作る前に利用者に確かめる |
 | 段階 2 | SAML・ID トークンを使わない SNS の OAuth の Plugin | 外部ログイン Plugin | `LIB-15` の基準を満たしたとき。作る前に利用者に確かめる。名前は未決 |
-| Hub の担当 | `-db-pg`・`-db-fandhe`・`-db-migrate`・`-server` | DB の実装・migration・認証サーバーの bin | 本体の workspace に含めない。作らない |
-| 試験専用 | `fandhe-auth-hub-stub`（`crates/hub-stub`） | Hub の検証用 stub（仮称・TASK-7。本体・Plugin からは依存しない。試験専用の it-harness と、試験〔dev〕だけの load-harness が依存する。TASK-10 (3/6)・TASK-12 (5/10)。許可表の行は人の確認待ち） | 段階 1 のリリースに含めない |
+| 組込み先の担当 | `-db-pg`・`-db-fandhe`・`-db-migrate`・`-server` | DB の実装・migration・認証サーバーの bin | 本体の workspace に含めない。作らない |
+| 試験専用 | `fandhe-auth-rp-stub`（`crates/rp-stub`） | 登録済みの自社クライアント（RP）の検証用 stub（仮称・TASK-7。本体・Plugin からは依存しない。試験専用の it-harness と、試験〔dev〕だけの load-harness が依存する。TASK-10 (3/6)・TASK-12 (5/10)。許可表の行は人の確認待ち） | 段階 1 のリリースに含めない |
 | 試験専用 | `fandhe-auth-console-stub`（`crates/console-stub`） | console の検証用 stub（仮称・TASK-8。本体・Plugin からは依存しない。試験専用の it-harness だけが依存する。TASK-10 (4/6)。許可表の行は人の確認待ち） | 同上 |
 | 試験専用 | `fandhe-auth-it-harness`（`crates/it-harness`） | 結合試験のハーネスの枠（仮称・TASK-10。本体・Plugin からは依存しない。試験専用の load-harness だけが試験〔dev〕で依存する。TASK-12 (5/10)。許可表の行は人の確認待ち） | 同上 |
 | 試験専用 | `fandhe-auth-e2e-harness`（`crates/e2e-harness`） | passkey の E2E のハーネスの枠（仮称・TASK-11。依存先は secret のみ〔セッション ID を秘密値の型で持つ。利用者の承認 2026-11-20〕。どの crate からも依存されない） | 同上 |
-| 試験専用 | `fandhe-auth-load-harness`（`crates/load-harness`） | 計測・集計・負荷の生成の部品（仮称・TASK-12。どの crate からも依存されない。試験〔dev〕だけ it-harness・hub-stub・secret に依存する。許可表の行は人の確認待ち） | 同上 |
+| 試験専用 | `fandhe-auth-load-harness`（`crates/load-harness`） | 計測・集計・負荷の生成の部品（仮称・TASK-12。どの crate からも依存されない。試験〔dev〕だけ it-harness・rp-stub・secret に依存する。許可表の行は人の確認待ち） | 同上 |
 | 試験専用 | `fandhe-auth-trial-deps`（`crates/trial-deps`） | TASK-4 の依存選定の試し実装（仮称・#35。`publish = false`。どの crate からも依存しない） | 同上 |
 | 試験専用 | `fandhe-auth-minimal-host`（`crates/minimal-host`） | 最小の組込み先・メモリの代替アダプター・模擬 Plugin の置き場（仮称・TASK-716。本番の crate・Plugin からは依存されない〔試験専用の crate からの辺は後続で足しうる〕。依存は本体の公開 API へ一方向で、辺は後続の段で足す。許可表の行は人の確認待ち） | 同上 |
 | 位置が未定 | `-db-contract`・`-types`・`-webauthn`・`-provider`・`-keys` | 契約 trait・共有型・WebAuthn アダプタ・Provider 層・鍵管理 | 独立 crate か `-core` の中かは未定（`PoC-15` の後に `LIB-15` の基準で決める。判定は人。`DPOL-38`・`DPOL-41`。TASK-4 の扱い〔2026-11-20 の追随〕の (4) が挙げる残りの対象〔構文木の走査・property test と fuzz・構造化ログと計測の口〕に無い）。2026-12-03 の線引きでは、Provider 層と鍵管理は Provider の任意の別 crate、WebAuthn は passkey の任意の別 crate に置く向き。core の契約 trait は誰もが使う store だけで、任意の crate の store の契約はその crate が持つ向き（B-store）。名前は下の行と同じく未決 |
 | 予定（未作成） | Provider・passkey・方式（TOTP・コード・API Key）の任意の別 crate | 自社発行の Provider（署名と鍵・エージェントの認可を含む）・passkey の検証・方式の検証 | 名前・段階は未決（`D-2026-12-03-20` の (5)(d)。`crate-provider`・`crate-passkey`・`crate-amth` は仮の呼び名）。`LIB-15` の判定を人が記録するまで足さず、今の行の置き場で扱う（同 (4)(c)(ii)）。足す前に利用者に確かめる |
 
-- 「Hub の担当」の crate の名前は、将来の切り出し候補として spec に残るだけで、本体の最初のリリースに含まれない（LIB-14）。
+- 「組込み先の担当」の crate の名前は、将来の切り出し候補として spec に残るだけで、本体の最初のリリースに含まれない（LIB-14）。
 - `fandhe-auth-backend`（`crates/backend`）: 名前の採用は `D-2026-10-29-2` で spec に記録済み（`D-2026-11-06-6`）。役割は spec に合わせ、
   段階 2 の任意の接続部品とする（利用者の決定 2026-11-19。この役割の決定は spec に記録が無く、役割は `LIB-14` に合わせる。
-  暫定の置き場として残すことの記録は `D-2026-11-20-1`）。`fandhe-auth-server`・outbox の配送・CSRF Gate の登録は Hub で、この repo では作らない
-  （LIB-14・AUDB-22 の行内分割〔配送は Hub の AEVT〕・`csrf-ssr.md` の適用範囲）。当初の役割（ハンドラ・outbox を持つ lib）は 2026-10-29 時点の記録で、書き換えない。
+  暫定の置き場として残すことの記録は `D-2026-11-20-1`）。`fandhe-auth-server`・outbox の配送・CSRF Gate の登録は組込み先で、この repo では作らない
+  （LIB-14・AUDB-22 の行内分割〔配送は組込み先〕・`csrf-ssr.md` の適用範囲）。当初の役割（ハンドラ・outbox を持つ lib）は 2026-10-29 時点の記録で、書き換えない。
 - `crates/backend` の扱い（`D-2026-11-20-1`・`D-2026-11-20-3`。判定は人が行う）:
   - `TASK-9` の暫定の置き場（`interim` module）として workspace に残す。`LIB-14` の最初のリリースには含めない扱い。
     ただし今の `LIB-14` の操作では段階 2 のメンバーとして見つかる。メンバーから除くか・どの仕組みで除くかは未決（`Q-2026-11-20-1`）。
   - `interim` に最初の中身を足す前、または `fandhe-backend` への依存を足す前の早い方で、`LIB-15` の 4 基準の判定を記録する。
     **判定を記録するまで、`crates/backend` のどこにも（`interim` の外の新しい module・ファイルも含めて）中身を足さない（自動の実装を含む）**。記録は人が行う。進めてよいのは、記録欄の (1)〜(4) すべてに「満たす」という人の記入があるときだけで、「未記入」・「満たさない」の欄があれば止めて利用者に報告する。
     今の `crates/backend`（空の枠）は `LIB-15` の期待（記録のない切り出しが 0 件）を満たしておらず、利用者がそれを判定の時点までの外れとして受け入れた（`D-2026-11-20-3` の (ア)）。
-  - 作らない枠: `form_limit`（`TASK-534` は移管。→ Hub `ARUN-46`・`ARUN-47`）、`trusted_proxy` の移管分
-    （`CSRF-40`〜`42` → Hub `ARUN-43`、`CSRF-44` → Hub `ARUN-44`。`TASK-536` の accept ループと `CSRF-47` → Hub `ARUN-43`）。
-    Gate の登録（Hub `ARUN-39`）・Cookie の発行（Hub `ARUN-36`・`ARUN-38`）も作らない。
+  - 作らない枠: `form_limit`（`TASK-534` は移管。実行は組込み先）、`trusted_proxy` の移管分
+    （`CSRF-40`〜`42`・`CSRF-44`。`TASK-536` の accept ループと `CSRF-47`。いずれも移管済みで、実行は組込み先）。
+    Gate の登録・Cookie の発行も作らない（組込み先が行う）。
   - 本体に残る部分（`LIB-1` で行ごとに判定）:
-    - `CSRF-43`・`CSRF-52`（`TASK-535`）と `CSRF-45`・`CSRF-46`（`TASK-536`）の本体の部分は、`trusted_proxy` の枠の外で作る。
-      枠を外す PR では、枠の中の `TODO(TASK-535)`・`TODO(TASK-536)` を消さずに移す。
+    - `CSRF-46`（`TASK-536`）の本体の部分は、`trusted_proxy` の枠の外で作る。
+      `CSRF-43`・`CSRF-45`・`CSRF-52` は置き場の予定が組込み先で、受け先の行はまだ無い（新規）。受け先の行が同じ強さで持つことを人が確かめて記録するまで、この repo では作らず保留する（追跡は `TASK-535`・`TASK-536`。`crates/backend` に `TODO` の枠は置かない）。
+      置き場の予定が組込み先の行も、人が受け先を確かめて記録するまで、今の行の要求が有効なままである（`D-2026-12-03-20` の (4)(c)(i)）。
     - 残り 4 枠（`csrf_gate`・`set_cookie`・`local_redirect`・`no_store`）の要求値の部分。
     - 置き場は未決で、`LIB-1` の判定のときに利用者が決める。置き場が `interim` の中なら、上のとおり先に `LIB-15` の判定が要る。
-      2026-12-03 の対応表の予定の置き場は、`CSRF-43`・`CSRF-45`・`CSRF-52` が `hub`、`CSRF-46` の本体の部分・`csrf_gate`（Gate の判定）・
+      2026-12-03 の対応表の予定の置き場は、`CSRF-43`・`CSRF-45`・`CSRF-52` が組込み先（対応表の置き場の語）、`CSRF-46` の本体の部分・`csrf_gate`（Gate の判定）・
       `local_redirect`（`CSRF-33`〜`35`）・`no_store`（`CSRF-24`）が core、`set_cookie` の Cookie の属性の要求値（`SESS-1`・`CSRF-49`・`CSRF-50`）が `crate-web`（保留）。`SESS-3`（値を返さない設計・`HttpOnly`）は core（`D-2026-12-05-1` の (3)(e)）。
       予定であり、上の「利用者が決めるまで止める」扱いは変えない（`./library-boundary.md` の規則 1）。`set_cookie` の置き場は未決（`LIB-15` の判定まで保留）で、
       `crates/backend` への中身の追加は止める。部品を使うかどうかによらず、Cookie の要求値は今の行で効く（同規則 2。`./security.md` の「Cookie とセッション」）。
     - `CSRF-33`〜`35` など本体の契約を最初のリリースから外す決定ではない。
 - 利用者の決定 2026-11-13（spec に記録なし）: `#![forbid(unsafe_code)]` を各 crate に置く（下記）。
-- 表に無い crate を足すとき、段階 2・Hub の crate を作るときは、作る前に利用者に確かめる。
+- 表に無い crate を足すとき、段階 2・組込み先の crate を作るときは、作る前に利用者に確かめる。
 
 ## 依存の向き
 
 - `core` は非同期ランタイム・DB ドライバ・HTTP サーバー・`fandhe-backend`・`fandhe-frontend`・`web-sys` に依存しない（DPOL-1）。
 - `core` は現在時刻・乱数・ファイル・ネットワークを直接読まない（DPOL-1）。時刻・乱数・ID は引数（または注入する trait）で受け、
   同じ入力で同じ出力にする。property test で確かめる（DPOL-3）。`SystemTime::now()`・`Uuid::new_v4()`・`rand::thread_rng()` を
-  `core` に書かない。値を渡すのは組込み先（Hub。暗号論的な乱数の供給元の義務は Hub の `ARUN-11`）で、受ける側が本体（DPOL-3・HOST-1・HOST-2）。
+  `core` に書かない。値を渡すのは組込み先（暗号論的な乱数の供給元の義務も組込み先が持つ）で、受ける側が本体（DPOL-3・HOST-1・HOST-2）。
 - `client`・`types`・`frontend` は `fandhe-auth-db*` に依存しない（DPOL-7）。
 - `types` は I/O なし・`wasm32` でビルドできる依存だけ（DPOL-39）。
-- サーバー側のビルドに `web-sys` を入れない。画面部品と WebAuthn の wasm は別 crate（DPOL-40。段階 2 のブラウザ側モジュールに絞られた。サーバーのビルドの確認は Hub のビルドにも課される〔Hub の `ARUN-16`〕）。
-- 本体の範囲は契約 trait・契約テストまで（DPOL-38 の改訂）。運用・検査用の `Ops`・`-db-migrate` は Hub の担当で、HTTP の経路から `Ops` へ到達できないことの確認も Hub（→ Hub `ASTORE-5`）。
+- サーバー側のビルドに `web-sys` を入れない。画面部品と WebAuthn の wasm は別 crate（DPOL-40。段階 2 のブラウザ側モジュールに絞られた。サーバーのビルドの確認は組込み先のビルドにも課される）。
+- 本体の範囲は契約 trait・契約テストまで（DPOL-38 の改訂）。運用・検査用の `Ops`・`-db-migrate` は組込み先の担当で、HTTP の経路から `Ops` へ到達できないことの確認も組込み先が行う。
 - 本体から Plugin・組込み先への依存を作らない（LIB-2・LIB-4。`./library-boundary.md`）。
 - `iss` は設定の型で受け、固定値を置かない（DPOL-48）。
 - 判定・承認の経路に LLM・検索のクライアントを入れない（HAPR-1・SECR-28。詳細は `./security.md`）。
@@ -103,7 +104,7 @@ TASK-3・TASK-5 の追随は「推奨で決めた置き方」と書かれてい�
 
 - 試験用のログイン・ログインを省く分岐・検証（CSRF・署名・PKCE・redirect URI・TLS）を外す分岐を、cargo feature・`cfg(feature …)`・
   環境変数・設定ファイル・引数・要求ヘッダのどれでも作らない（DPOL-28・DPOL-30・DPOL-32、HAPR-2、CSRF-7）。
-  適合性テストは Provider を変更せず、本体に試験用のコードを入れない（DPOL-27。ブラウザの自動操作を伴う実行環境は → Hub `ARUN-20`）。
+  適合性テストは Provider を変更せず、本体に試験用のコードを入れない（DPOL-27。ブラウザの自動操作を伴う実行環境は組込み先）。
 - 検証を外す意味の設定・分岐を作らない。`disable`・`skip_`・`bypass`・`no_csrf`・`insecure`・`allow_all`・`without_gate`・
   `no_gate`・`unchecked` の語は CI の走査が数える（DPOL-30）。検証と無関係な用途で使うときも、走査に掛かる前提で名前を選ぶ。
 - 本番に現れない例外は、契約テストの変異スイッチ（DPOL-31）とメモリの代替アダプター（LIB-6）の 2 つだけ。条件は `./dependency-policy.md` の feature の節に従う。
@@ -114,14 +115,14 @@ TASK-3・TASK-5 の追随は「推奨で決めた置き方」と書かれてい�
 
 ## 誤り応答と列挙防止
 
-判定の意味・種類は本体、応答（状態コード・本文・ヘッダ）の出力は組込み先（Hub）が行う（`rate-limit.md`・`csrf-ssr.md` の適用範囲）。
-要求値は緩めない（`D-2026-10-30-1`）。本体の契約が要求する応答の形は次のとおり（出力の実行は Hub）。
+判定の意味・種類は本体、応答（状態コード・本文・ヘッダ）の出力は組込み先が行う（`rate-limit.md`・`csrf-ssr.md` の適用範囲）。
+要求値は緩めない（`D-2026-10-30-1`）。本体の契約が要求する応答の形は次のとおり（出力の実行は組込み先）。
 
-| 本体の判定が返す種類 | 組込み先が出す形（本体の要求。実行は Hub） | 根拠 |
+| 本体の判定が返す種類 | 組込み先が出す形（本体の要求。実行は組込み先） | 根拠 |
 | --- | --- | --- |
-| レート制限の発動 | 検証の前に 429・本文 `{"error":"rate_limited"}`。トークンエンドポイントは 429・`Retry-After`・`error` は `invalid_client`。入口ごとの形は rate-limit.md の原文を確かめる。試行の制限は Hub の前段へ出す向きで、受け先の記録までは有効（`./security.md` の「試行の制限」） | THRT-1・THRT-21 |
-| CSRF の拒否 | 403・本文なし（Gate の登録と実行は Hub の `ARUN-39`） | CSRF-1 |
-| 本文の上限超過 | 413（→ Hub `ARUN-46`・`ARUN-47`。旧 CSRF-37・CSRF-39） | 移管済み |
+| レート制限の発動 | 検証の前に 429・本文 `{"error":"rate_limited"}`。トークンエンドポイントは 429・`Retry-After`・`error` は `invalid_client`。入口ごとの形は rate-limit.md の原文を確かめる。試行の制限は組込み先の前段へ出す向きで、受け先の記録までは有効（`./security.md` の「試行の制限」） | THRT-1・THRT-21 |
+| CSRF の拒否 | 403・本文なし（Gate の登録と実行は組込み先） | CSRF-1 |
+| 本文の上限超過 | 413（実行は組込み先。旧 CSRF-37・CSRF-39） | 移管済み |
 | fail-closed（DB 不達など） | 503・`Cache-Control: no-store`・本文空・`Retry-After`（入口ごとの差は原文を確かめる） | AVLB-22 |
 
 - ログと誤り応答の文言は英語で書く（`D-2026-11-20-13`）。外に返す誤り応答の形は spec（THRT-1 等）に従い、ここで文言を決めない。
@@ -140,7 +141,7 @@ TASK-3・TASK-5 の追随は「推奨で決めた置き方」と書かれてい�
   `tracing` と `log` の経路ごとに捕獲を用意し、経路ごとに陽性対照で検出を確かめる（根拠は AAUD-30・AAUD-31〔TASK-500〕）。試し実装の捕獲は `tracing` の経路だけで、`log` の記録は届かない。捕獲の具体の作りは TASK-518 で決める。
   秘密値を出さない要求は変えない（SECR-23・SECR-24・SECR-26・SECR-27）。
 - 監査は業務トランザクションの ROLLBACK の後に書く（AUDB-26）。
-  本体が他へ渡すデータに秘密値を出さない（SECR-23・SECR-24・SECR-26・SECR-27。前段のログの `SECR-25` は → Hub `ARUN-78`）。
+  本体が他へ渡すデータに秘密値を出さない（SECR-23・SECR-24・SECR-26・SECR-27。前段のログの `SECR-25` は移管済みで、実行は組込み先）。
 
 ## 本番に持ち込まない PoC 由来物
 

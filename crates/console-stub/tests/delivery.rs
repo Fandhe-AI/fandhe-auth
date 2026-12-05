@@ -6,7 +6,7 @@ use std::time::Duration;
 use fandhe_auth_console_stub::config::ConsoleStubConfig;
 use fandhe_auth_console_stub::delivery::{
     AgentCredentialScript, ConsoleDeliveryChecker, DeliveryContext, DeliveryDecision,
-    DeliveryFailure, DeliveryPorts, DeliveryRejection, DeliveryScript, HubValidityRequest,
+    DeliveryFailure, DeliveryPorts, DeliveryRejection, DeliveryScript, HostValidityRequest,
     ScriptedDeliveryPorts, ValidityAnswer, ValidityRequest, ValidityTarget,
 };
 use fandhe_auth_console_stub::introspection::{
@@ -43,7 +43,7 @@ fn ctx() -> DeliveryContext {
     }
 }
 
-fn script(agent_ok: bool, decider: ValidityAnswer, hub: ValidityAnswer) -> DeliveryScript {
+fn script(agent_ok: bool, decider: ValidityAnswer, host: ValidityAnswer) -> DeliveryScript {
     DeliveryScript {
         agent: if agent_ok {
             AgentCredentialScript::Active {
@@ -55,7 +55,7 @@ fn script(agent_ok: bool, decider: ValidityAnswer, hub: ValidityAnswer) -> Deliv
             AgentCredentialScript::Inactive
         },
         decider,
-        hub,
+        host,
     }
 }
 
@@ -81,7 +81,7 @@ fn each_invalid_rejects_by_config_only() {
         ),
         (
             script(true, Valid, Invalid),
-            DeliveryRejection::HubInvalid,
+            DeliveryRejection::HostInvalid,
             "hub_invalid",
         ),
     ];
@@ -109,15 +109,15 @@ fn no_cache_between_deliveries_and_all_ports_called() {
         ))
     );
     let n = p.calls();
-    assert_eq!((n.introspect, n.decider, n.hub), (2, 2, 2));
+    assert_eq!((n.introspect, n.decider, n.host), (2, 2, 2));
 }
 
 struct Failing {
     fail_introspect: bool,
     fail_decider: bool,
-    fail_hub: bool,
+    fail_host: bool,
     last_validity: Option<ValidityRequest>,
-    last_hub: Option<HubValidityRequest>,
+    last_host: Option<HostValidityRequest>,
 }
 
 impl DeliveryPorts for Failing {
@@ -142,9 +142,9 @@ impl DeliveryPorts for Failing {
             Ok(Valid)
         }
     }
-    fn query_hub(&mut self, r: &HubValidityRequest) -> Result<ValidityAnswer, TransportFailure> {
-        self.last_hub = Some(r.clone());
-        if self.fail_hub {
+    fn query_host(&mut self, r: &HostValidityRequest) -> Result<ValidityAnswer, TransportFailure> {
+        self.last_host = Some(r.clone());
+        if self.fail_host {
             Err(TransportFailure)
         } else {
             Ok(Valid)
@@ -156,9 +156,9 @@ fn failing(i: bool, d: bool, h: bool) -> Failing {
     Failing {
         fail_introspect: i,
         fail_decider: d,
-        fail_hub: h,
+        fail_host: h,
         last_validity: None,
-        last_hub: None,
+        last_host: None,
     }
 }
 
@@ -175,7 +175,7 @@ fn port_errors_never_deliver() {
     );
     assert_eq!(
         c.check(TOKEN, &ctx(), NOW, &mut failing(false, false, true)),
-        Err(DeliveryFailure::HubValidityUnavailable)
+        Err(DeliveryFailure::HostValidityUnavailable)
     );
     // 比較: 全て成功する口なら成功する。
     assert!(matches!(
@@ -199,7 +199,7 @@ fn requests_carry_config_and_context() {
         }
     );
     assert_eq!(
-        p.last_hub.clone().expect("hub called").delegation_ref,
+        p.last_host.clone().expect("host called").delegation_ref,
         "delegation-test"
     );
 
@@ -233,7 +233,7 @@ fn delivery_failure_display_is_distinct() {
     let all = [
         DeliveryFailure::Introspection(IntrospectionFailure::Unavailable),
         DeliveryFailure::DeciderValidityUnavailable,
-        DeliveryFailure::HubValidityUnavailable,
+        DeliveryFailure::HostValidityUnavailable,
     ];
     let texts: Vec<String> = all.iter().map(|f| f.to_string()).collect();
     for (i, a) in texts.iter().enumerate() {
@@ -255,7 +255,7 @@ fn rejection_vocabulary_is_fixed() {
         DeliveryRejection::DeciderSessionInactive.as_str(),
         "decider_session_inactive"
     );
-    assert_eq!(DeliveryRejection::HubInvalid.as_str(), "hub_invalid");
+    assert_eq!(DeliveryRejection::HostInvalid.as_str(), "hub_invalid");
 }
 
 #[test]

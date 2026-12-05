@@ -1,22 +1,21 @@
-//! Hub が `fandhe-auth` のインスタンスから生存確認を受ける側の模擬（TASK-7・#64）。試験専用で、実物の Hub ではない。
+//! RP が `fandhe-auth` のインスタンスから生存確認を受ける側の模擬（TASK-7・#64）。試験専用で、実物の RP ではない。
 //!
-//! 役割: 実物の Hub は生存確認が途絶えたインスタンスを分断と見なす（Hub AUTHC-20・Hub AUTHC-21、
-//! Hub D-2026-10-16-11）。生存確認の送出・受信・監視は Hub の AEVT-23〜AEVT-26 へ移り、本体に残るのは
+//! 役割: 実物の RP は生存確認が途絶えたインスタンスを分断と見なす。生存確認の送出・受信・監視は組込み先の担当で、本体に残るのは
 //! 状態の観測の契約（RVPG-62）だけである（A-2026-10-31-3）。呼び出し元は試験で、`receive` で受信を
 //! 作り、`status` で「生存」「非生存」の両方を作り出して確かめる。
 //!
 //! 設計上の約束:
 //! - sans-IO・同期。時刻 `now`（UNIX 秒）は引数で受け、時計・環境変数・ファイルは読まない（DPOL-32）。
-//! - 閾値は設定で受ける（[`HubStubConfig::heartbeat_loss_threshold`]）。数値はここに書かない（A-2026-10-28-1）。
-//! - DB の状態・件数は記録するだけで、生存の判定に使わない。DB の停止を非生存にしない（Hub AUTHC-10）。
+//! - 閾値は設定で受ける（[`RpStubConfig::heartbeat_loss_threshold`]）。数値はここに書かない（A-2026-10-28-1）。
+//! - DB の状態・件数は記録するだけで、生存の判定に使わない。DB の停止を非生存にしない。
 //! - 識別子は `Debug` に出さず、件数と状態だけを出す（SECR-23〜27）。
 //!
-//! 判定しないもの: 生存確認の要求の認証（共有値・署名）は、この repo の spec に定めが無く（Hub AEVT-26 側）、
+//! 判定しないもの: 生存確認の要求の認証（共有値・署名）は、この repo の spec に定めが無く、
 //! ここでは検証しない。偽の生存確認で分断が隠れうる点は実物との差である。HTTP の表現（`x-db` 等）も
-//! Hub AEVT-26 の担当で検討中のため、型付きの入力で受ける。送出側の間隔・公表値（Hub AEVT-24）は受けない。
+//! 組込み先の担当で検討中のため、型付きの入力で受ける。送出側の間隔・公表値は受けない。
 //!
-//! 書き手の読み（spec に定めが無い。実物との差は `docs/stubs/hub-stub.md` に書いた〔#69〕）:
-//! - 経過がちょうど閾値なら生存、超えたら非生存（Hub AUTHC-21 の「超」の読み）。
+//! 書き手の読み（spec に定めが無い。実物との差は `docs/stubs/rp-stub.md` に書いた〔#69〕）:
+//! - 経過がちょうど閾値なら生存、超えたら非生存（「超」の読み）。
 //! - 未受信は生存と数えない。`now < 最終受信時刻`（時計の巻き戻り）は安全側に倒して非生存とする。
 //!   `now` は秒単位なので、1 秒未満の閾値は切り上げて扱う。
 //! - 受信時刻が直前より後退する受信は記録に残すが、最終受信時刻は巻き戻さない。
@@ -24,7 +23,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use crate::config::HubStubConfig;
+use crate::config::RpStubConfig;
 
 /// DB の状態の語彙（RVPG-62 の仮置き）。生存の判定には使わない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,7 +35,7 @@ pub enum DbState {
     Unknown,
 }
 
-/// 生存確認 1 回分の入力。HTTP の解析はしない（Hub AEVT-26 の担当で検討中）。
+/// 生存確認 1 回分の入力。HTTP の解析はしない（組込み先の担当で検討中）。
 #[derive(Clone, PartialEq, Eq)]
 pub struct Heartbeat {
     pub instance: String,
@@ -60,7 +59,7 @@ impl std::fmt::Debug for Heartbeat {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Liveness {
     Alive,
-    /// 閾値を超えて途絶えた（Hub AUTHC-21）。時計の巻き戻りもここに含める。
+    /// 閾値を超えて途絶えた。時計の巻き戻りもここに含める。
     Lost,
     /// 一度も受信していない。生存と数えない。
     NeverSeen,
@@ -93,7 +92,7 @@ impl std::fmt::Debug for HeartbeatReceiver {
 }
 
 impl HeartbeatReceiver {
-    pub fn new(config: &HubStubConfig) -> Self {
+    pub fn new(config: &RpStubConfig) -> Self {
         Self {
             threshold: *config.heartbeat_loss_threshold.get(),
             last_received: HashMap::new(),
@@ -122,7 +121,7 @@ impl HeartbeatReceiver {
         &self.records
     }
 
-    /// `now` 時点でのインスタンスの状態（Hub AUTHC-21）。
+    /// `now` 時点でのインスタンスの状態。
     pub fn status(&self, instance: &str, now: u64) -> Liveness {
         let Some(&last) = self.last_received.get(instance) else {
             return Liveness::NeverSeen;

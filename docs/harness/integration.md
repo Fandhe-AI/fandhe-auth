@@ -5,11 +5,11 @@
 
 ## 目的と範囲
 
-最小の組込み先（`TASK-716`）・DB・Hub の stub・console の stub をつなぐ、本体の結合試験の最小のハーネス。
+最小の組込み先（`TASK-716`）・DB・RP の stub・console の stub をつなぐ、本体の結合試験の最小のハーネス。
 
 含めないもの:
 
-- 複数インスタンス・前段のリバースプロキシ・TLS の終端を含む統合の試験（Hub の `ARUN` の担当）
+- 複数インスタンス・前段のリバースプロキシ・TLS の終端を含む統合の試験（組込み先の担当）
 - 本番の前段を通した構成（`TASK-97`）
 - E2E（`TASK-11`。`docs/harness/e2e.md`）・計測と負荷（`TASK-12`）
 
@@ -19,7 +19,7 @@
 | --- | --- | --- | --- |
 | `Database` | 2/6（#91。実体あり: `database::Database`） | `dev/postgres`（`TASK-5`） | 外部プロセス（`docker compose`） |
 | `Host` | `TASK-716` の完了待ち（未設置） | 最小の組込み先（`TASK-716`。2/6 では代用を作らない） | in-process |
-| `HubStub` | 3/6（#92。実体あり: `hub_stub::HubStubComponent`） | `crates/hub-stub`（`TASK-7`） | in-process（sans-IO。ソケットなし） |
+| `RpStub` | 3/6（#92。実体あり: `rp_stub::RpStubComponent`） | `crates/rp-stub`（`TASK-7`） | in-process（sans-IO。ソケットなし） |
 | `ConsoleStub` | 4/6（#93。実体あり: `console_stub::ConsoleStubComponent`） | `crates/console-stub`（`TASK-8`） | in-process（sans-IO。ソケットなし） |
 
 実体は `fandhe_auth_it_harness::Component` を実装して置く。種類はこの 4 つだけで、増やさない。
@@ -27,7 +27,7 @@
 ## 起動と停止
 
 - 入口は Rust の API: `Harness::start(HarnessConfig) -> RunningHarness`、`RunningHarness::stop()`。
-- 起動順は Database → Host → HubStub → ConsoleStub、停止はその逆。渡した順には依らない。
+- 起動順は Database → Host → RpStub → ConsoleStub、停止はその逆。渡した順には依らない。
 - 同じ種類の重複は起動前にエラー（複数インスタンスを作らない）。
 - 起動の途中で失敗したら、起動済みを逆順に停止してから誤りを返す。`Drop` でも停止を試みる。
 - 誤りは種類と構成要素の種類だけを持つ。秘密値・接続文字列を載せない（`SECR-11`・`SECR-23`）。
@@ -39,8 +39,8 @@ Database の起動: 試験ごとに固有の compose project 名・空きポー�
 起動の入口を make ターゲットにしない理由: パスワードを make から渡せないため（`SECR-6`）。
 Docker を使う試験の入口 `make it-db` は、パスワードを試験プロセスの中で生成するので、この理由に当たらない。
 
-Hub の stub の起動: `HubStubComponent::new(HubStubConfig)` を作り、`Box` に入れる前に `handle()` で
-`HubStubHandle` を取る。起動は設定から模擬一式（JWKS・生存確認・`fandhe-auth` の JWKS 取得・変更のフィード）を
+RP の stub の起動: `RpStubComponent::new(RpStubConfig)` を作り、`Box` に入れる前に `handle()` で
+`RpStubHandle` を取る。起動は設定から模擬一式（JWKS・生存確認・`fandhe-auth` の JWKS 取得・変更のフィード）を
 組んでハンドルに置くことで、ソケット・スレッド・子プロセスは作らない。試験は `handle.with(|s| ..)` で起動中の模擬を
 呼ぶ。起動前と停止後は `None`。鍵・期待値の要る受け口（本人トークン・Logout Token・assertion）はセッションに
 含めず、`session.config()` から試験が組む。障害注入は `TASK-13` の担当（[fault-injection.md](fault-injection.md)）。
@@ -48,8 +48,8 @@ Hub の stub の起動: `HubStubComponent::new(HubStubConfig)` を作り、`Box`
 console の stub の起動: `ConsoleStubComponent::new(ConsoleStubConfig, AgentCredentialConfig)` を作り（両方必須。
 既定値なし）、`Box` に入れる前に `handle()` で `ConsoleStubHandle` を取る。起動は設定から模擬一式（introspection・
 配送の時点の確認・資格情報の発行と失効の呼び出し）を組んでハンドルに置くことで、ソケット・スレッド・子プロセスは作らない。
-相手側の口の偽物（`Scripted*Ports`）はセッションに含めず、試験が渡す。console の stub と Hub の stub の結線は作らない
-（Hub の stub に `ADLG-31` ③ の口が無い）。
+相手側の口の偽物（`Scripted*Ports`）はセッションに含めず、試験が渡す。console の stub と RP の stub の結線は作らない
+（RP の stub に `ADLG-31` ③ の口が無い）。
 
 ## DB の接続情報の受け方
 
@@ -71,12 +71,12 @@ CI の runner に DB は無い。Docker を使う試験は `#[ignore]` にして
 
 stub の合格を実物の合格に数えない（`A-2026-10-28-9`・`ACPT-7`）。
 
-- `ComponentKind::is_stub()`: `HubStub`・`ConsoleStub` が `true`（網羅の `match`）。
+- `ComponentKind::is_stub()`: `RpStub`・`ConsoleStub` が `true`（網羅の `match`）。
 - `RunningHarness::composition_record()`: 起動順の `CompositionRecord`。stub は「実物ではない」の印で残る。
   種類と印だけを持ち、設定の値・接続情報・鍵を載せない。
-- `HubStubHandle::provisional_record()`: 設定の欄ごとの「仮置き」の印（`HubStubConfig::provisional_record`）。
+- `RpStubHandle::provisional_record()`: 設定の欄ごとの「仮置き」の印（`RpStubConfig::provisional_record`）。
 - `ConsoleStubHandle::contract_record()`: 契約が仮定である旨の記録（`A-2026-10-28-12`）。値・URL を載せない。
-- 記録への取り込み: `RunRecord::with_hub_stub_record`・`with_console_contract` で、欄名・項目名・印・根拠 ID だけを
+- 記録への取り込み: `RunRecord::with_rp_stub_record`・`with_console_contract` で、欄名・項目名・印・根拠 ID だけを
   実行の記録に写す（次の節）。
 
 ## 実行の記録の形式
@@ -106,7 +106,7 @@ UTF-8・LF の 1 行 1 項目 `key: value`。キーは ASCII 固定。
 | `rustc_at_build` | ビルド時のコンパイラの版 | `rustc --version`（`build.rs` がビルド時に取得） |
 | `component` | 種類ごとに `started real`・`started stub`・`not_started` | 構成の記録。4 種すべてを出す |
 | `note` | stub を含むときだけ。stub の合格を実物の合格に数えない旨 | `A-2026-10-28-9`・`ACPT-7` |
-| `hub_stub_field` | Hub の stub の欄名と「仮置き」の印 | `ProvisionalRecord`（取り込んだとき） |
+| `rp_stub_field` | RP の stub の欄名と「仮置き」の印 | `ProvisionalRecord`（取り込んだとき） |
 | `console_contract` | console の stub の項目名・印・根拠 ID | `ContractRecord`（取り込んだとき） |
 
 `*_at_record` は記録を作った時点の情報で、`*_at_build` はビルド時の情報である。記録時の作業ツリーとビルド対象が食い違いうるため、キー名で時点を区別する。
@@ -135,7 +135,7 @@ UTF-8・LF の 1 行 1 項目 `key: value`。キーは ASCII 固定。
 
 ### 組み立ての手順（見本の「手順 N」と対応）
 
-1. 試験ごとの設定を引数の型で組む。Hub の stub は `HubStubConfig`（各欄 `StubValue::test`）、console の stub は
+1. 試験ごとの設定を引数の型で組む。RP の stub は `RpStubConfig`（各欄 `StubValue::test`）、console の stub は
     `ConsoleStubConfig` と `AgentCredentialConfig`（両方必須）、DB は `DatabaseConfig`（`with_port`・`with_wait_timeout`・`with_compose_file`）。
     環境変数・ファイルは読まない（`DPOL-32`）。本番の値を推測で置かない（`A-2026-10-28-1`〜`14`）。
 2. 構成要素を作り、`Box` に入れる前に `handle()` を取る。
@@ -144,7 +144,7 @@ UTF-8・LF の 1 行 1 項目 `key: value`。キーは ASCII 固定。
 4. `running.kinds()` で起動した種類を確かめる。
 5. `handle.with(|s| ..)` で起動中の stub を呼ぶ。
 6. 相手側の口の偽物（`Scripted*Ports`）は試験が渡す。
-7. `running.run_record(VersionInfo::detect()?)` で記録を作り、`with_hub_stub_record`・`with_console_contract` で stub の記録を
+7. `running.run_record(VersionInfo::detect()?)` で記録を作り、`with_rp_stub_record`・`with_console_contract` で stub の記録を
     取り込み、`write_new(CARGO_TARGET_TMPDIR 配下)` で書く。
 8. 設定の値が記録・`Debug` に出ないことを確かめる。
 9. `running.stop()` で停止する。
@@ -166,7 +166,7 @@ UTF-8・LF の 1 行 1 項目 `key: value`。キーは ASCII 固定。
 
 - Host: `TASK-716` の完了待ち。記録では常に `not_started`。Fake の Host は置かない。
 - 障害注入: `TASK-13`（[fault-injection.md](fault-injection.md)）。
-- 複数インスタンス・前段のリバースプロキシ・TLS の終端: Hub の `ARUN` の担当。本番の前段: `TASK-97`。
+- 複数インスタンス・前段のリバースプロキシ・TLS の終端: 組込み先の担当。本番の前段: `TASK-97`。
   どれも種類を足して作らない。同じ種類の 2 つ目の拒否は見本の 2 本目の試験と `tests/lifecycle.rs` で確かめる。
 
 ## 2 サービスの SSO の構成（TASK-662）
@@ -176,7 +176,7 @@ UTF-8・LF の 1 行 1 項目 `key: value`。キーは ASCII 固定。
 
 - 発行者は構成に 1 つだけ持つ。サービスは `client_id` だけを持ち、本人 DB・ログイン実装・発行者を持たない。
   本人を作る元は `IdentitySource::Issuer` だけ（宣言。実際の確認は 3/4）。
-- 構成の `iss` は `presentation_expectations`・`check_issuer` で Hub の stub・console の stub の設定へ同じ値を配る。
+- 構成の `iss` は `presentation_expectations`・`check_issuer` で RP の stub・console の stub の設定へ同じ値を配る。
 - ハーネスの種類（`ComponentKind`）は足さない。ハーネスの構成上 Database は 1 つで、同じ種類の 2 つ目は拒否される
   （`Duplicate`。`tests/two_service_sso.rs`）。これは構成の制約を確かめるだけで、`DPOL-6` の「各サービスが別の本人 DB を
   持たない」ことの裏付けではない。その確認は 3/4（#1023）で行う。
@@ -196,9 +196,9 @@ UTF-8・LF の 1 行 1 項目 `key: value`。キーは ASCII 固定。
 - 2/6 の追加: `fandhe-auth-it-harness` → `fandhe-auth-secret` の辺（許可表の行）、make ターゲット名 `it-db`、
   Database の待ち時間の既定 60 秒（開発の値で要件の値ではない）
 - 2/6 の未達: Host（最小の組込み先）の起動。`TASK-716` の完了待ちで、試験内の Fake Host を達成に数えない（`ACPT-7`）
-- 3/6 の追加: `fandhe-auth-it-harness` → `fandhe-auth-hub-stub` の辺（許可表の行。`Cargo.toml`・`coding-rust.md` の記述も）、
+- 3/6 の追加: `fandhe-auth-it-harness` → `fandhe-auth-rp-stub` の辺（許可表の行。`Cargo.toml`・`coding-rust.md` の記述も）、
   構成の記録の文言（仮置き）
-- 3/6 の未達: Host（最小の組込み先）から Hub の stub への接続。`TASK-716` の完了待ちで、試験内の Fake Host を達成に数えない（`ACPT-7`）
+- 3/6 の未達: Host（最小の組込み先）から RP の stub への接続。`TASK-716` の完了待ちで、試験内の Fake Host を達成に数えない（`ACPT-7`）
 - 3/6 でセッションに含めない受け口: 本人トークンの提示・失効の通知・assertion（鍵・期待値が要るため）
 - 4/6 の追加: `fandhe-auth-it-harness` → `fandhe-auth-console-stub` の辺（許可表の行。`Cargo.toml`・`coding-rust.md` の記述も）、
   構成の記録・契約の記録の文言（仮置き）、`ConsoleStubComponent::new` が `AgentCredentialConfig` も必須で受ける設計（書き手の読み）

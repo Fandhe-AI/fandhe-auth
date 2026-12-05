@@ -57,7 +57,7 @@ fn scripted() -> ScriptedDeliveryPorts {
             exp: 2000,
         },
         decider: ValidityAnswer::Valid,
-        hub: ValidityAnswer::Valid,
+        host: ValidityAnswer::Valid,
     })
 }
 
@@ -102,7 +102,7 @@ fn introspection_503_fails_but_other_checks_still_run() {
         ))
     );
     let c = p.inner().calls();
-    assert_eq!((c.introspect, c.decider, c.hub), (0, 1, 1));
+    assert_eq!((c.introspect, c.decider, c.host), (0, 1, 1));
 }
 
 #[test]
@@ -122,9 +122,9 @@ fn introspection_401_maps_to_client_auth_rejected() {
 }
 
 #[test]
-fn hub_unreachable_only_in_window() {
+fn host_unreachable_only_in_window() {
     let faults = DeliveryFaultConfig {
-        hub: vec![FaultRule {
+        host: vec![FaultRule {
             calls: CallWindow {
                 first: 2,
                 last: Some(2),
@@ -142,7 +142,7 @@ fn hub_unreachable_only_in_window() {
     ));
     assert_eq!(
         c.check(TOKEN, &ctx(), 1000, &mut p),
-        Err(DeliveryFailure::HubValidityUnavailable)
+        Err(DeliveryFailure::HostValidityUnavailable)
     );
     assert!(matches!(
         c.check(TOKEN, &ctx(), 1000, &mut p),
@@ -167,7 +167,7 @@ fn decider_unreachable_fails() {
 fn delay_only_hands_duration_to_hook_and_keeps_result() {
     let delay = Duration::from_millis(250);
     let faults = DeliveryFaultConfig {
-        hub: always::<ValidityRefusal>(Some(delay), None),
+        host: always::<ValidityRefusal>(Some(delay), None),
         ..DeliveryFaultConfig::baseline()
     };
     let mut seen = Vec::new();
@@ -185,7 +185,7 @@ fn delay_only_hands_duration_to_hook_and_keeps_result() {
 fn stacked_with_recording_logs_injected_outcome() {
     let faults = DeliveryFaultConfig {
         introspection: always(None, Some(IntrospectionRefusal::Status(503))),
-        hub: always(None, Some(ValidityRefusal::Unreachable)),
+        host: always(None, Some(ValidityRefusal::Unreachable)),
         ..DeliveryFaultConfig::baseline()
     };
     let mut p = RecordingDeliveryPorts::new(FaultInjectingDeliveryPorts::new(
@@ -628,7 +628,7 @@ fn introspection_unreachable_fails_but_other_checks_still_run() {
         ))
     );
     let c = p.inner().calls();
-    assert_eq!((c.introspect, c.decider, c.hub), (0, 1, 1));
+    assert_eq!((c.introspect, c.decider, c.host), (0, 1, 1));
     assert_eq!(
         p.log().records()[0].injected.unwrap().refusal,
         Some(RefusalRecord::Unreachable)
@@ -665,7 +665,7 @@ fn introspection_and_decider_delay_only_keep_delivered() {
         Ok(DeliveryDecision::Delivered { checked_at: 1000 })
     );
     let c = p.inner().calls();
-    assert_eq!((c.introspect, c.decider, c.hub), (1, 1, 1));
+    assert_eq!((c.introspect, c.decider, c.host), (1, 1, 1));
     drop(p);
     assert_eq!(seen, [DELAY, DELAY * 2]);
 }
@@ -674,16 +674,16 @@ fn introspection_and_decider_delay_only_keep_delivered() {
 fn delay_with_refusal_skips_inner_port() {
     // 遅れ + 拒否: フックは呼ばれ、内側の口は呼ばれない
     let faults = DeliveryFaultConfig {
-        hub: always(Some(DELAY), Some(ValidityRefusal::Unreachable)),
+        host: always(Some(DELAY), Some(ValidityRefusal::Unreachable)),
         ..DeliveryFaultConfig::baseline()
     };
     let mut seen = Vec::new();
     let mut p = FaultInjectingDeliveryPorts::new(scripted(), faults, |d: Duration| seen.push(d));
     assert_eq!(
         checker().check(TOKEN, &ctx(), 1000, &mut p),
-        Err(DeliveryFailure::HubValidityUnavailable)
+        Err(DeliveryFailure::HostValidityUnavailable)
     );
-    assert_eq!(p.inner().calls().hub, 0);
+    assert_eq!(p.inner().calls().host, 0);
     drop(p);
     assert_eq!(seen, [DELAY]);
 }
@@ -716,5 +716,5 @@ fn delivery_set_faults_and_into_inner() {
     let inner = p.into_inner();
     let n = inner.calls();
     // 1 回目は ② が送れず、② だけ内側に届かない
-    assert_eq!((n.introspect, n.decider, n.hub), (2, 1, 2));
+    assert_eq!((n.introspect, n.decider, n.host), (2, 1, 2));
 }

@@ -5,18 +5,18 @@
 use std::time::Duration;
 
 use fandhe_auth_console_stub::config::{AgentCredentialConfig, ConsoleStubConfig};
-use fandhe_auth_hub_stub::config::{HubStubConfig, StubValue};
 use fandhe_auth_it_harness::{
-    ConsoleStubComponent, Harness, HarnessConfig, HubStubComponent, VersionInfo,
+    ConsoleStubComponent, Harness, HarnessConfig, RpStubComponent, VersionInfo,
 };
+use fandhe_auth_rp_stub::config::{RpStubConfig, StubValue};
 
 // 記録に出てはいけない目印（canary）。
 const URL_MARK: &str = "canary-host.example.test";
 const CLIENT_MARK: &str = "canary-client-id.test";
 const TOKEN_MARK: &str = "canary-opaque-token";
 
-fn hub_config() -> HubStubConfig {
-    HubStubConfig {
+fn rp_config() -> RpStubConfig {
+    RpStubConfig {
         client_id: StubValue::test(CLIENT_MARK.to_owned()),
         public_host: StubValue::test(URL_MARK.to_owned()),
         jwks_uri: StubValue::test(format!("https://{URL_MARK}/jwks")),
@@ -58,13 +58,13 @@ fn is_hex_rev(v: &str) -> bool {
 
 #[test]
 fn run_record_has_version_composition_time_and_no_values() {
-    let hub = HubStubComponent::new(hub_config());
-    let hub_handle = hub.handle();
+    let rp = RpStubComponent::new(rp_config());
+    let rp_handle = rp.handle();
     let console = ConsoleStubComponent::new(console_config(), credential_config());
     let console_handle = console.handle();
     let running = Harness::start(
         HarnessConfig::new()
-            .with(Box::new(hub))
+            .with(Box::new(rp))
             .with(Box::new(console)),
     )
     .unwrap();
@@ -73,7 +73,7 @@ fn run_record_has_version_composition_time_and_no_values() {
     let record = running
         .run_record(version)
         .unwrap()
-        .with_hub_stub_record(&hub_handle.provisional_record().unwrap())
+        .with_rp_stub_record(&rp_handle.provisional_record().unwrap())
         .unwrap()
         .with_console_contract(&console_handle.contract_record().unwrap())
         .unwrap();
@@ -102,10 +102,10 @@ fn run_record_has_version_composition_time_and_no_values() {
     // 構成（Host・Database は起動していない）
     assert!(text.contains("component: Database not_started\n"));
     assert!(text.contains("component: Host not_started\n"));
-    assert!(text.contains("component: HubStub started stub\n"));
+    assert!(text.contains("component: RpStub started stub\n"));
     assert!(text.contains("component: ConsoleStub started stub\n"));
     assert!(text.contains("note: "));
-    assert!(text.contains("hub_stub_field: "));
+    assert!(text.contains("rp_stub_field: "));
     assert!(text.contains("console_contract: "));
 
     // 値が入らない（Display・Debug とも）

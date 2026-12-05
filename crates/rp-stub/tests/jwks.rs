@@ -6,19 +6,19 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use fandhe_auth_hub_stub::assertion::AssertionSigningKey;
-use fandhe_auth_hub_stub::config::{HubStubConfig, StubValue};
-use fandhe_auth_hub_stub::jwks::HubJwksEndpoint;
+use fandhe_auth_rp_stub::assertion::AssertionSigningKey;
+use fandhe_auth_rp_stub::config::{RpStubConfig, StubValue};
+use fandhe_auth_rp_stub::jwks::RpJwksEndpoint;
 use serde_json::Value;
 
 const T0: u64 = 1_000;
 
-fn config(max_age: u64, cache_max: u64) -> HubStubConfig {
-    HubStubConfig {
-        client_id: StubValue::test("hub-client.test".to_owned()),
-        public_host: StubValue::test("hub.example.test".to_owned()),
-        jwks_uri: StubValue::test("https://hub.example.test/jwks".to_owned()),
-        logout_receiver_uri: StubValue::test("https://hub.example.test/logout".to_owned()),
+fn config(max_age: u64, cache_max: u64) -> RpStubConfig {
+    RpStubConfig {
+        client_id: StubValue::test("rp-client.test".to_owned()),
+        public_host: StubValue::test("rp.example.test".to_owned()),
+        jwks_uri: StubValue::test("https://rp.example.test/jwks".to_owned()),
+        logout_receiver_uri: StubValue::test("https://rp.example.test/logout".to_owned()),
         jwks_max_age: StubValue::test(Duration::from_secs(max_age)),
         jwks_fetch_min_interval: StubValue::test(Duration::from_secs(2)),
         jwks_cache_max: StubValue::test(Duration::from_secs(cache_max)),
@@ -37,7 +37,7 @@ fn keys_of(body: &str) -> Vec<Value> {
 #[test]
 fn jwks_has_only_public_fields_and_matches_key() {
     let key = AssertionSigningKey::generate("k1").unwrap();
-    let mut ep = HubJwksEndpoint::new(&config(1, 0));
+    let mut ep = RpJwksEndpoint::new(&config(1, 0));
     ep.publish(&key);
     let r = ep.serve(T0);
     assert_eq!(r.status, 200);
@@ -60,7 +60,7 @@ fn jwks_has_only_public_fields_and_matches_key() {
 #[test]
 fn max_age_comes_from_config() {
     for n in [7_u64, 11] {
-        let mut ep = HubJwksEndpoint::new(&config(n, 0));
+        let mut ep = RpJwksEndpoint::new(&config(n, 0));
         let r = ep.serve(T0);
         assert_eq!(r.max_age, n);
         assert_eq!(r.cache_control(), format!("max-age={n}"));
@@ -72,7 +72,7 @@ fn cache_max_bounds_how_long_old_version_is_served() {
     for cmax in [3_u64, 7] {
         let old = AssertionSigningKey::generate("old").unwrap();
         let new = AssertionSigningKey::generate("new").unwrap();
-        let mut ep = HubJwksEndpoint::new(&config(1, cmax));
+        let mut ep = RpJwksEndpoint::new(&config(1, cmax));
         ep.publish(&old);
         let first = ep.serve(T0);
         assert!(!first.from_cache);
@@ -95,7 +95,7 @@ fn cache_max_bounds_how_long_old_version_is_served() {
 fn zero_cache_max_serves_origin_immediately() {
     let a = AssertionSigningKey::generate("a").unwrap();
     let b = AssertionSigningKey::generate("b").unwrap();
-    let mut ep = HubJwksEndpoint::new(&config(1, 0));
+    let mut ep = RpJwksEndpoint::new(&config(1, 0));
     ep.publish(&a);
     ep.serve(T0);
     ep.publish(&b);
@@ -107,7 +107,7 @@ fn zero_cache_max_serves_origin_immediately() {
 #[test]
 fn clock_rollback_refetches_origin() {
     let a = AssertionSigningKey::generate("a").unwrap();
-    let mut ep = HubJwksEndpoint::new(&config(1, 100));
+    let mut ep = RpJwksEndpoint::new(&config(1, 100));
     ep.publish(&a);
     ep.serve(T0);
     ep.retire("a");
@@ -120,7 +120,7 @@ fn clock_rollback_refetches_origin() {
 fn duplicate_kid_allowed_and_retire_empties() {
     let a = AssertionSigningKey::generate("dup").unwrap();
     let b = AssertionSigningKey::generate("dup").unwrap();
-    let mut ep = HubJwksEndpoint::new(&config(1, 0));
+    let mut ep = RpJwksEndpoint::new(&config(1, 0));
     ep.publish(&a);
     ep.publish(&b);
     assert_eq!(keys_of(&ep.serve(T0).body).len(), 2);
@@ -131,7 +131,7 @@ fn duplicate_kid_allowed_and_retire_empties() {
 
 #[test]
 fn invalid_points_are_rejected() {
-    let mut ep = HubJwksEndpoint::new(&config(1, 0));
+    let mut ep = RpJwksEndpoint::new(&config(1, 0));
     assert!(ep.publish_es256("k", &[0x04; 64]).is_err());
     let mut bad_prefix = [0_u8; 65];
     bad_prefix[0] = 0x02;
@@ -139,17 +139,17 @@ fn invalid_points_are_rejected() {
     assert_eq!(ep.current_version(), 0);
 }
 
-// ---- Hub が fandhe-auth の JWKS を取得する模擬（AuthJwksFetcher） ----
+// ---- RP が fandhe-auth の JWKS を取得する模擬（AuthJwksFetcher） ----
 
 use std::collections::VecDeque;
 
-use fandhe_auth_hub_stub::jwks::{
+use fandhe_auth_rp_stub::jwks::{
     AuthJwksFetcher, AuthJwksPort, AuthJwksResponse, JwksFetchError, JwksFetchOutcome,
     JwksFetchTrigger,
 };
-use fandhe_auth_hub_stub::presentation::VerificationKey;
+use fandhe_auth_rp_stub::presentation::VerificationKey;
 
-fn config_b(min_interval: u64, stale_max: u64) -> HubStubConfig {
+fn config_b(min_interval: u64, stale_max: u64) -> RpStubConfig {
     let mut c = config(1, 0);
     c.jwks_fetch_min_interval = StubValue::test(Duration::from_secs(min_interval));
     c.jwks_stale_max = StubValue::test(Duration::from_secs(stale_max));
@@ -185,9 +185,9 @@ fn ok(body: String) -> AuthJwksResponse {
     }
 }
 
-/// HubJwksEndpoint を origin として使い、本文を組み立てる。
+/// RpJwksEndpoint を origin として使い、本文を組み立てる。
 fn body_of(keys: &[&AssertionSigningKey]) -> String {
-    let mut ep = HubJwksEndpoint::new(&config(1, 0));
+    let mut ep = RpJwksEndpoint::new(&config(1, 0));
     for k in keys {
         ep.publish(k);
     }

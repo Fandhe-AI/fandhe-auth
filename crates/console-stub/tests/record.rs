@@ -5,7 +5,7 @@ use std::time::Duration;
 use fandhe_auth_console_stub::config::ConsoleStubConfig;
 use fandhe_auth_console_stub::delivery::{
     AgentCredentialScript, ConsoleDeliveryChecker, DeliveryContext, DeliveryFailure, DeliveryPorts,
-    DeliveryScript, HubValidityRequest, ScriptedDeliveryPorts, ValidityAnswer, ValidityRequest,
+    DeliveryScript, HostValidityRequest, ScriptedDeliveryPorts, ValidityAnswer, ValidityRequest,
     ValidityTarget,
 };
 use fandhe_auth_console_stub::introspection::{
@@ -29,7 +29,7 @@ fn run(agent: AgentCredentialScript) -> (RecordingDeliveryPorts<ScriptedDelivery
     let mut ports = RecordingDeliveryPorts::new(ScriptedDeliveryPorts::new(DeliveryScript {
         agent,
         decider: ValidityAnswer::Valid,
-        hub: ValidityAnswer::Valid,
+        host: ValidityAnswer::Valid,
     }));
     let ctx = DeliveryContext {
         requirement: AuthorityRequirement {
@@ -59,7 +59,7 @@ fn records_three_checks_in_order() {
         [
             CallKind::Introspection,
             CallKind::DeciderValidity,
-            CallKind::HubValidity
+            CallKind::HostValidity
         ]
     );
     assert_eq!(p.inner().calls().introspect, 1);
@@ -93,8 +93,8 @@ impl DeliveryPorts for IntrospectDown {
     fn query_validity(&mut self, r: &ValidityRequest) -> Result<ValidityAnswer, TransportFailure> {
         self.0.query_validity(r)
     }
-    fn query_hub(&mut self, r: &HubValidityRequest) -> Result<ValidityAnswer, TransportFailure> {
-        self.0.query_hub(r)
+    fn query_host(&mut self, r: &HostValidityRequest) -> Result<ValidityAnswer, TransportFailure> {
+        self.0.query_host(r)
     }
 }
 
@@ -106,7 +106,7 @@ fn valid_script() -> DeliveryScript {
             exp: 2000,
         },
         decider: ValidityAnswer::Valid,
-        hub: ValidityAnswer::Valid,
+        host: ValidityAnswer::Valid,
     }
 }
 
@@ -152,10 +152,10 @@ fn introspection_transport_failure_is_recorded_and_others_still_run() {
 }
 
 #[test]
-fn invalid_answers_are_recorded_for_decider_and_hub() {
+fn invalid_answers_are_recorded_for_decider_and_host() {
     let mut p = RecordingDeliveryPorts::new(ScriptedDeliveryPorts::new(DeliveryScript {
         decider: ValidityAnswer::Invalid,
-        hub: ValidityAnswer::Invalid,
+        host: ValidityAnswer::Invalid,
         ..valid_script()
     }));
     let _ = p.query_validity(&ValidityRequest {
@@ -165,7 +165,7 @@ fn invalid_answers_are_recorded_for_decider_and_hub() {
             sid: SID.to_owned(),
         },
     });
-    let _ = p.query_hub(&HubValidityRequest {
+    let _ = p.query_host(&HostValidityRequest {
         delegation_ref: "delegation-test".to_owned(),
     });
     let outcomes: Vec<_> = p.log().records().iter().map(|r| r.outcome).collect();
@@ -183,11 +183,11 @@ fn into_inner_returns_wrapped_ports_and_count_is_per_kind() {
     let (p, _) = run(AgentCredentialScript::Inactive);
     assert_eq!(p.log().count(CallKind::Introspection), 1);
     assert_eq!(p.log().count(CallKind::DeciderValidity), 1);
-    assert_eq!(p.log().count(CallKind::HubValidity), 1);
+    assert_eq!(p.log().count(CallKind::HostValidity), 1);
     assert_eq!(p.log().count(CallKind::DeviceToken), 0);
     let inner = p.into_inner();
     let c = inner.calls();
-    assert_eq!((c.introspect, c.decider, c.hub), (1, 1, 1));
+    assert_eq!((c.introspect, c.decider, c.host), (1, 1, 1));
 }
 
 #[test]
@@ -199,7 +199,7 @@ fn call_kind_strings_are_distinct() {
         CallKind::RegistrationRevocation,
         CallKind::Introspection,
         CallKind::DeciderValidity,
-        CallKind::HubValidity,
+        CallKind::HostValidity,
     ];
     let mut names: Vec<_> = kinds.iter().map(CallKind::as_str).collect();
     names.sort_unstable();

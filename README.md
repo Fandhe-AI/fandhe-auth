@@ -1,10 +1,10 @@
 # fandhe-auth
 
 Keycloak を使わない Rust 製の共通認証基盤の実装リポジトリです。
-Hub が組み込むライブラリ（本体）として、型・判定・拡張契約・ストレージ契約・安全条件を提供します（`D-2026-10-30-1`）。
+組込み先が組み込むライブラリ（本体）として、型・判定・拡張契約・ストレージ契約・安全条件を提供します（`D-2026-10-30-1`）。
 passkey・認証セッション・失効・復旧・登録済み自社クライアント向けの OIDC・ローカルエージェント認可を担い、
-`fandhe-service-hub` と今後の自社サービスで共通して使うことを目指します。
-HTTP の受付・Cookie の発行・DB の実装と migration・配送などの実行と運用は Hub の担当です。
+自社の各サービスで共通して使うことを目指します。
+HTTP の受付・Cookie の発行・DB の実装と migration・配送などの実行と運用は組込み先の担当です。
 
 開発基盤は [Fandhe-AI/template-dev](https://github.com/Fandhe-AI/template-dev) から作成しています。
 言語固有の設定・実装は、実装着手の指示後にタスクに沿って追加します。
@@ -104,17 +104,17 @@ worktree はそれぞれ別の `target/` を持つため、不要になった wo
 
 workspace の members は 13 crate で、ルートの `Cargo.toml` に明示して並べています（glob にしません）。
 段階 1 の 5 crate（`core`・`secret`・`db-tests`・`client`・`plugin-oidc`）に、次の 8 つを足しています。
-段階 2 の `frontend`・`webauthn-wasm` と、Hub が担当する crate（`server`・`db-pg`・`db-fandhe`・`db-migrate`）は
-置きません（`LIB-14`・`LIB-15`）。
+段階 2 の `frontend`・`webauthn-wasm` と、組込み先が担当する crate（`server`・`db-pg`・`db-fandhe`・`db-migrate`）は
+この repo では置きません（`LIB-14`・`LIB-15`）。
 
 - `backend`（`fandhe-auth-backend`）: `TASK-9` の暫定の置き場として残しています（`D-2026-11-20-1`）。spec 上は段階 2 で、
   `LIB-15` の判定の記録までは中身を足しません（`D-2026-11-20-3`）。最初のリリースから除く仕組みは未決です（`Q-2026-11-20-1`）。
-- `hub-stub`（Hub の検証用 stub。`TASK-7`）: 試験専用で、段階 1 のリリースのメンバーではなく、どの crate からも依存しません。
+- `rp-stub`（RP の検証用 stub。`TASK-7`）: 試験専用で、段階 1 のリリースのメンバーではなく、どの crate からも依存しません。
   名前と置き場は仮称・暫定で、人が確定します。
-- `console-stub`（console の検証用 stub。`TASK-8`）: 試験専用で、扱いは `hub-stub` と同じです。
-- `it-harness`（結合試験のハーネスの枠。`TASK-10`）: 試験専用で、扱いは `hub-stub` と同じです。構成は `docs/harness/integration.md` です。
-- `e2e-harness`（passkey の E2E のハーネスの枠。`TASK-11`）: 試験専用で、扱いは `hub-stub` と同じです。構成は `docs/harness/e2e.md` です。
-- `load-harness`（計測・負荷のハーネスの計測・集計・負荷の生成・対象の呼び出し・段階を変える実行・記録の出力の部品。`TASK-12`）: 試験専用で、どの crate からも依存されません。試験（dev）だけ `it-harness`・`hub-stub`・`secret`・`ring` に依存します。構成は `docs/harness/load.md` です。
+- `console-stub`（console の検証用 stub。`TASK-8`）: 試験専用で、扱いは `rp-stub` と同じです。
+- `it-harness`（結合試験のハーネスの枠。`TASK-10`）: 試験専用で、扱いは `rp-stub` と同じです。構成は `docs/harness/integration.md` です。
+- `e2e-harness`（passkey の E2E のハーネスの枠。`TASK-11`）: 試験専用で、扱いは `rp-stub` と同じです。構成は `docs/harness/e2e.md` です。
+- `load-harness`（計測・負荷のハーネスの計測・集計・負荷の生成・対象の呼び出し・段階を変える実行・記録の出力の部品。`TASK-12`）: 試験専用で、どの crate からも依存されません。試験（dev）だけ `it-harness`・`rp-stub`・`secret`・`ring` に依存します。構成は `docs/harness/load.md` です。
 - `trial-deps`（依存選定の試し実装。`TASK-4`・#35）: 試験専用で、どの crate からも依存されません。`crates/trial-deps/fuzz` は別 workspace で、`exclude` に入れています。
 - `minimal-host`（最小の組込み先・メモリの代替アダプター・模擬 Plugin の置き場。`TASK-716`）: 試験専用で、本番の crate・Plugin からは依存されません（試験専用の crate からの辺は後続で足しうる）。名前と置き場は仮称で、人が確定します。
 
@@ -152,8 +152,8 @@ crate の段階と一覧の記録は `docs/records/task-714-crate-stages.md` に
 | `make fmt` | `cargo fmt --all` | rustfmt で整形を適用する（ソースを書き換える） |
 | `make lint` | `scripts/lint.sh` | rustfmt の差分検査 + clippy `-D warnings` + crate 間の依存の向きの検査 + vendored の検査（CI の `lint` ジョブと同じ契約） |
 | `make crate-deps` | `scripts/check-crate-deps.sh` | crate 間の依存の向きを許可表と照合する（TASK-663 で拡張予定。外部の禁止 crate は `make lib-deps`） |
-| `make lib-deps` | `scripts/check-lib-deps.sh` | 本体の crate（core・secret・db-tests・client）の通常の依存（normal・build。既定 feature + `PROD_FEATURES`）に、禁止の crate（Plugin・Hub・SDK・HTTP サーバー・DB ドライバー・非同期ランタイム）が 0 件かを `cargo tree` で検査する（LIB-2・TASK-714）。禁止の表は〔提案〕・暫定。全 feature の走査は参考の警告。表が空・表が本体の crate 自身に当たる・対象が無い・`cargo tree` の失敗は検査不能（2）。陰性対照つき。`make lint` への結線は #5164。名前は暫定 |
-| `make no-vendored` | `scripts/check-openssl-vendored.sh` | `openssl-sys` の `vendored` feature が 0 件かを `cargo tree -e features` で検査する。合否は試験専用メンバーを除いた本番対象メンバーの normal・build 依存に限る。feature は既定 + 環境変数 `PROD_FEATURES`（`<crate>/<feature>` のカンマ区切り。無ければ空）で、全 feature と試験専用メンバーを含む走査は参考の警告、dev 依存は対象外。メンバーが本番・試験専用のどちらの表にも無ければ検査不能（2）。静的リンクを強いる設定（環境変数と repo の `.cargo/config*` の `[env]` の `OPENSSL_STATIC`・`<TARGET>_OPENSSL_STATIC`・`PKG_CONFIG_ALL_STATIC`・`<TARGET>_PKG_CONFIG_ALL_STATIC`。上流が実際に読むのは、openssl-sys 0.9.117 が `OPENSSL_STATIC` と大文字・`_` 化した `<TARGET>_OPENSSL_STATIC`、pkg-config 0.3.34 が接頭辞なしの `OPENSSL_STATIC` と `PKG_CONFIG_ALL_STATIC`。`<TARGET>_PKG_CONFIG_ALL_STATIC`・ハイフン入りの名前・接尾辞の `OPENSSL_STATIC_<target>`・`PKG_CONFIG_ALL_STATIC_<target>` は上流が読まないが、安全側に多めに数える。上流の版を上げたら確かめ直す）が 1 件でもあれば違反（R4）で、本番の木の `openssl-sys` の件数と版の記録の宛先（Hub `AOPS-2`）を参考として出す。違反（1）と検査不能（2）を終了コードで分けられるのはスクリプトを直接実行したときだけで、`make` 経由では GNU Make が中のコマンドの 1 も 2 に変える（陰性対照つき。DPOL-13・TASK-667。名前は暫定） |
+| `make lib-deps` | `scripts/check-lib-deps.sh` | 本体の crate（core・secret・db-tests・client）の通常の依存（normal・build。既定 feature + `PROD_FEATURES`）に、禁止の crate（Plugin・組込み先・SDK・HTTP サーバー・DB ドライバー・非同期ランタイム）が 0 件かを `cargo tree` で検査する（LIB-2・TASK-714）。禁止の表は〔提案〕・暫定。全 feature の走査は参考の警告。表が空・表が本体の crate 自身に当たる・対象が無い・`cargo tree` の失敗は検査不能（2）。陰性対照つき。`make lint` への結線は #5164。名前は暫定 |
+| `make no-vendored` | `scripts/check-openssl-vendored.sh` | `openssl-sys` の `vendored` feature が 0 件かを `cargo tree -e features` で検査する。合否は試験専用メンバーを除いた本番対象メンバーの normal・build 依存に限る。feature は既定 + 環境変数 `PROD_FEATURES`（`<crate>/<feature>` のカンマ区切り。無ければ空）で、全 feature と試験専用メンバーを含む走査は参考の警告、dev 依存は対象外。メンバーが本番・試験専用のどちらの表にも無ければ検査不能（2）。静的リンクを強いる設定（環境変数と repo の `.cargo/config*` の `[env]` の `OPENSSL_STATIC`・`<TARGET>_OPENSSL_STATIC`・`PKG_CONFIG_ALL_STATIC`・`<TARGET>_PKG_CONFIG_ALL_STATIC`。上流が実際に読むのは、openssl-sys 0.9.117 が `OPENSSL_STATIC` と大文字・`_` 化した `<TARGET>_OPENSSL_STATIC`、pkg-config 0.3.34 が接頭辞なしの `OPENSSL_STATIC` と `PKG_CONFIG_ALL_STATIC`。`<TARGET>_PKG_CONFIG_ALL_STATIC`・ハイフン入りの名前・接尾辞の `OPENSSL_STATIC_<target>`・`PKG_CONFIG_ALL_STATIC_<target>` は上流が読まないが、安全側に多めに数える。上流の版を上げたら確かめ直す）が 1 件でもあれば違反（R4）で、本番の木の `openssl-sys` の件数と版の記録の要否を参考として出す。違反（1）と検査不能（2）を終了コードで分けられるのはスクリプトを直接実行したときだけで、`make` 経由では GNU Make が中のコマンドの 1 も 2 に変える（陰性対照つき。DPOL-13・TASK-667。名前は暫定） |
 | `make audit-cfg` | `scripts/check-audit-config.sh fetch` | 取得の前の段（`CARGO_HOME` は未設定か空だけ）。cargo-audit が読む設定（cwd の `.cargo/audit.toml`・`CARGO_HOME` の `audit.toml`・repo 内の同名ファイル）が無いこと（承認済みは無し）を検査する。cargo-audit 0.22.2 の読み込み先の実測に基づき、版が違えば検査不能（2）。cargo-audit は流さない（DPOL-34・TASK-679。名前は暫定） |
 | `make audit-cfg-nofetch` | `scripts/check-audit-config.sh no-fetch` | 取得なしの段。上に加えて、advisory-db が git の作業ツリーの最上位で advisory が 1 件以上あり、変更（未追跡・無視されたファイルを含む）が無いことを確かめる（DPOL-33・DPOL-34・TASK-679。名前は暫定） |
 | `make it-db` | `scripts/it-db.sh` | ハーネスの DB 結合試験（Docker 必須・`#[ignore]` の試験を流す。CI では流さない。名前は暫定） |
@@ -174,7 +174,7 @@ crate の段階と一覧の記録は `docs/records/task-714-crate-stages.md` に
 ## 開発・検証用 DB
 
 契約テストを流す参照実装向けの PostgreSQL を Docker で起動する構成です（`TASK-5`）。本番の DB の所有・接続・migration は
-Hub `ASTORE-5` 以降の担当で、ここでは扱いません。起動・初期化・停止・起動の確かめの手順は
+組込み先の担当で、ここでは扱いません。起動・初期化・停止・起動の確かめの手順は
 [dev/postgres/README.md](./dev/postgres/README.md) にまとめています。接続設定の雛形は `.env.example` です（パスワードは置かず、実行時に生成します）。
 
 ## Git hooks

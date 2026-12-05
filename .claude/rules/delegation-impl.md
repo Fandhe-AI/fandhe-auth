@@ -14,7 +14,7 @@ paths:
   - "AGENTS.md"
 description: >
   作成・編集フェーズの委譲ルール。crates/・Cargo 設定・scripts/・Makefile・.github/・.claude/agents|rules/・
-  CLAUDE.md・README.md・AGENTS.md を変更する際に適用する。段階ごとの crate の委譲先（Hub の担当の crate は委譲先なし）、委譲プロンプトの必須項目、
+  CLAUDE.md・README.md・AGENTS.md を変更する際に適用する。段階ごとの crate の委譲先（組込み先の担当の crate は委譲先なし）、委譲プロンプトの必須項目、
   実装後の流れ（試験 → 依存監査 → セキュリティ監査 → 完了ゲート）を規定する。
 ---
 
@@ -26,7 +26,7 @@ description: >
 
 | 対象 | subagent_type | model | 適用ルール |
 | --- | --- | --- | --- |
-| 段階 1: `crates/core`・`secret`・`client`・`plugin-oidc`（外部ログイン Plugin の OIDC 共通部品。`D-2026-11-20-2`）。位置が未定の `webauthn`・`provider`・`keys`・`types`（2026-12-03 の線引きで予定の Provider・passkey・方式の任意の別 crate は、名前と `LIB-15` の判定の記録の後に足すまで今の置き場〔core 等〕で扱うので、同じ担当。`./library-boundary.md`）。試験専用の `hub-stub`・`console-stub`・`it-harness`・`e2e-harness`・`load-harness`・`trial-deps`・`minimal-host` | `core-builder` | sonnet | `./coding-rust.md`・`./library-boundary.md`・`./secret-values.md`・`./security.md` |
+| 段階 1: `crates/core`・`secret`・`client`・`plugin-oidc`（外部ログイン Plugin の OIDC 共通部品。`D-2026-11-20-2`）。位置が未定の `webauthn`・`provider`・`keys`・`types`（2026-12-03 の線引きで予定の Provider・passkey・方式の任意の別 crate は、名前と `LIB-15` の判定の記録の後に足すまで今の置き場〔core 等〕で扱うので、同じ担当。`./library-boundary.md`）。試験専用の `rp-stub`・`console-stub`・`it-harness`・`e2e-harness`・`load-harness`・`trial-deps`・`minimal-host` | `core-builder` | sonnet | `./coding-rust.md`・`./library-boundary.md`・`./secret-values.md`・`./security.md` |
 | 段階 1: `crates/db-tests`。位置が未定の `db-contract`（契約 trait。`-core` の中なら `core-builder` と調整） | `db-builder` | sonnet | `./db-layer.md`・`./coding-rust.md`・`./secret-values.md` |
 | 段階 2: `crates/backend`（任意の接続部品。`LIB-15` の判定の記録まで `interim` に中身を入れない＝委譲しない。下記） | `backend-builder` | sonnet | `./coding-rust.md`・`./library-boundary.md`・`./security.md`・`./secret-values.md` |
 | 段階 2: `crates/frontend`・`webauthn-wasm`（任意の部品） | `frontend-builder` | sonnet | `./coding-rust.md`・`./library-boundary.md`・`./security.md` |
@@ -40,19 +40,19 @@ description: >
 
 - crate と委譲先の対応は暫定である。各 Agent の `description` と食い違う場合は Agent 側を確かめて本表を直す
 - crate の段階は spec 上〔提案〕で、名前だけが利用者の決定済み（`./coding-rust.md`）。段階 2 の crate は作る前に利用者に確かめてから委譲する
-- Hub の担当の crate（`db-pg`・`db-fandhe`・`db-migrate`・`server`）と migration は、この repo では作らない（`LIB-14`。`./library-boundary.md`）。委譲先は無い
+- 組込み先の担当の crate（`db-pg`・`db-fandhe`・`db-migrate`・`server`）と migration は、この repo では作らない（`LIB-14`。`./library-boundary.md`）。委譲先は無い
 - `crates/db-tests` は crate の構成を `db-builder`、試験ケースの追加を `test-writer` が担う
-- `crates/backend` は名前の採用が `D-2026-10-29-2` で spec に記録済み。役割は段階 2 の任意の接続部品で、`crates/server`・outbox の配送・Gate の登録は Hub が持つ
+- `crates/backend` は名前の採用が `D-2026-10-29-2` で spec に記録済み。役割は段階 2 の任意の接続部品で、`crates/server`・outbox の配送・Gate の登録は組込み先が持つ
   （利用者の決定 2026-11-19。`./coding-rust.md`）
 - `crates/backend` は `TASK-9` の暫定の置き場で、最初のリリースに含めない扱い（`D-2026-11-20-1`）。`LIB-15` の判定を人が記録するまで、
   `crates/backend` のどこにも（`interim` の外も含めて）中身を足す作業・`fandhe-backend` への依存を足す作業を `backend-builder` 等へ委譲しない（`D-2026-11-20-3`）。
   進めてよいのは `docs/interim/README.md` の「backend の切り出しの記録」の判定 (1)〜(4) の 4 欄すべてに「満たす」という人の記入があるときだけで、「未記入」・「満たさない」の欄があれば止めて報告する。
-  `form_limit`・`trusted_proxy` の移管分は作らない（→ Hub `ARUN-46`・`ARUN-47`・`ARUN-43`・`ARUN-44`）。
-  `CSRF-43`・`CSRF-52`・`CSRF-45`・`CSRF-46` の本体の部分は `trusted_proxy` の枠の外で作る。本体に残る部分は `LIB-1` で行ごとに判定し、置き場が未決の部分は `LIB-1` の判定で利用者が決めるまで委譲しない（2026-12-03 の対応表の予定の置き場は `./coding-rust.md` の `crates/backend` の項。予定でも、決めるまで委譲しない扱いは変えない）
+  `form_limit`・`trusted_proxy` の移管分は作らない（移管済みで、実行は組込み先）。
+  `CSRF-46` の本体の部分は `trusted_proxy` の枠の外で作る。`CSRF-43`・`CSRF-45`・`CSRF-52` は置き場の予定が組込み先で、受け先の行はまだ無い（新規）。受け先の行が同じ強さで持つことを人が確かめて記録するまで、この repo では作らず委譲を保留する（追跡は `TASK-535`・`TASK-536`。行の要求は有効なまま。`D-2026-12-03-20` の (4)(c)(i)）。本体に残る部分は `LIB-1` で行ごとに判定し、置き場が未決の部分は `LIB-1` の判定で利用者が決めるまで委譲しない（2026-12-03 の対応表の予定の置き場は `./coding-rust.md` の `crates/backend` の項。予定でも、決めるまで委譲しない扱いは変えない）
 - crate の `Cargo.toml` の依存を足す・変える場合は、担当の builder が書き、`./dependency-policy.md` に従う
 - 複数 crate にまたがる変更は crate ごとに分けて委譲する。依存の向き（DPOL-1・DPOL-7・DPOL-39・DPOL-40）を
   変える設計判断は main が利用者と決めてから委譲する
-- 試験は実装と別の Agent（`test-writer`）に書かせる。契約テストを通すために期待を緩めない（AUDB-6。同趣旨の AUDB-69 は → Hub `ASTORE-2`）
+- 試験は実装と別の Agent（`test-writer`）に書かせる。契約テストを通すために期待を緩めない（AUDB-6。同趣旨の AUDB-69 は移管済み）
 - 依存を変更しない純粋な文書・ルールの変更では、下の「依存監査」の段は省いてよい
 
 ## 委譲プロンプトの必須項目

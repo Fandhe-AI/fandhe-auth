@@ -6,6 +6,7 @@
 この文書は設計の記述であり、判定・値の決定・「確定」への変更は人が行う（`ACPT-7`）。
 `OCL-1`・`OCL-3`・`OCL-5` のステータスは検討中のまま変えない。spec の本文は転記せず、ID で引く。
 
+- 2026-12-05 追記: 項目名 `hub_facing` を `first_party_rp` に替えた（spec の語に合わせた。利用者の回答）。基準の spec の pin は記録時のまま。
 - 基準: `docs/spec` の pin は `5f97f38cddf6e3d4e813ec2a416243968e53294c`（`git ls-tree origin/main docs/spec` の値）。
 
 ## 1/8 登録の項目の一覧（#418）
@@ -13,7 +14,7 @@
 ### 目的と分担
 
 - 分担は `D-2026-10-30-1`。登録は本体が読み取り専用の契約（仮称 `ClientRegistry`。TASK-297 系）で受け取る。
-  検査は本体の検査関数（仮称 `AuthConfig::validate`）が持ち、起動時の呼び出しは Hub の `ARUN-4`。
+  検査は本体の検査関数（仮称 `AuthConfig::validate`）が持ち、起動時の呼び出しは組込み先の担当。
 - 型は `crates/core/src/client_registry.rs`、項目名の定数は `CLIENT_REGISTRATION_ITEM_NAMES`。名前はすべて仮称〔提案〕で、決めるのは人。
   人の判断待ちのため module ごと crate 内（`pub(crate)`）にとどめる（2026-12-01 の利用者の決定）。公開の範囲は #419 以降で決める。
 - フィールドは非公開、公開の生成の口は無い（検査を経ない登録を作らせない）。口は #419 が足す。
@@ -37,14 +38,14 @@
 | `verification_keys` | `OCL-3`・`OCL-16`・`OCL-17` | 文字列の仮置きの列 | `private_key_jwt` で必須（`OCL-17`） | #3028 | あり（仮置き） |
 | `client_secret_hash` | `OCL-3`・`OCL-18`・`SECR-8` | `SecretString` の任意 | public は持たない（`OCL-5`） | #3562 | あり |
 | `sector_identifier` | `OCL-3`・`CLM-9`・`OCL-39` | 文字列の newtype | 〔提案〕。決めるのは #420 と人 | #2137 | あり |
-| `hub_facing` | `OCL-3`・`OCL-40` | 真偽 | 〔提案〕。「必須」を推す | #2137 | あり |
+| `first_party_rp` | `OCL-3`・`OCL-40` | 真偽 | 〔提案〕。「必須」を推す | #2137 | あり |
 | `introspect_audiences` | `OCL-3`・`OCL-57`・`OCL-58` | 文字列の集合 | 省略は空（`OCL-3`） | #3062 | あり |
 
 `client_secret_post` は認証方式に入れない（`OCL-19`。扱いは TASK-305）。ID トークンの署名方式は閉じた列挙で `none`・HS 系を表せない。
 
 ### sub・sid の単位を切り替える項目は置かない
 
-`OCL-3`・`CLM-9`・`Hub D-2026-10-16-16`・`D-2026-10-16-24` の (2)。`sector_identifier` は `sub` の単位を決める登録の値で、切り替えの項目ではない。
+`OCL-3`・`CLM-9`・`D-2026-10-16-24` の (2)。`sector_identifier` は `sub` の単位を決める登録の値で、切り替えの項目ではない。
 確かめる試験: `crates/core/src/client_registry/item_names_tests.rs` の `no_item_switches_sub_or_sid_unit`。
 
 ### OCL-3 と TASK-296 の項目の差（人の判断が要る点）

@@ -41,7 +41,7 @@ const PROD_DIRS: [&str; 6] = [
 ];
 /// 試験専用メンバー。同上（`TEST_ONLY_DIRS`）。
 const TEST_ONLY_DIRS: [&str; 7] = [
-    "hub-stub",
+    "rp-stub",
     "console-stub",
     "it-harness",
     "e2e-harness",

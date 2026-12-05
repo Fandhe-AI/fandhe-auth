@@ -66,7 +66,7 @@ description: >
 
 - 1 ファイル 40〜150 行を目安にする。他の rule と内容を重複させず、参照で済ませる
 - spec が決めていない事柄は「未定（TASK-n で決める）」と書き、規約として断定しない
-- 他所有者（Hub・`fandhe-backend`・`fandhe-frontend`・`fandhe-db`）の値は写さず ID で引く
+- 他所有者（組込み先・`fandhe-backend`・`fandhe-frontend`・`fandhe-db`）の値は写さず ID で引く
 - 判定・確定・例外の承認は人が行う（ACPT-7）ことを、規約の書き方でも崩さない
 
 ## 手順

@@ -1,4 +1,4 @@
-//! TASK-12 5/10: 結合試験のハーネス（`crates/it-harness`）の上で、Hub の stub へ負荷をかける試験。
+//! TASK-12 5/10: 結合試験のハーネス（`crates/it-harness`）の上で、RP の stub へ負荷をかける試験。
 //!
 //! 呼び出し元は試験ビルドだけ。Docker・ネットワークなし（`make test` で必ず流れる。`#[ignore]` を付けない）。
 //! 値は試験の中だけの仮の値（A-2026-10-28-1・A-2026-10-28-14）。件数だけを見て、時間の値は判定しない。
@@ -7,22 +7,22 @@
 
 use std::time::Duration;
 
-use fandhe_auth_hub_stub::assertion::AssertionSigningKey;
-use fandhe_auth_hub_stub::config::{HubStubConfig, StubValue};
-use fandhe_auth_it_harness::{ComponentKind, Harness, HarnessConfig, HubStubComponent};
+use fandhe_auth_it_harness::{ComponentKind, Harness, HarnessConfig, RpStubComponent};
 use fandhe_auth_load_harness::{
     CallResult, ComponentConditions, ConditionComponent, FailureKind, IntervalName, LoadConfig,
     LoopModel, MeasurementConditions, MetricKey, MonotonicClock, Outcome, RunMeter, StageConfig,
     StageLimits, StagePlan, StdMonotonicClock, TargetName, TargetSpec, Trial, run_closed_loop,
     run_stages, run_target, summarize_run,
 };
+use fandhe_auth_rp_stub::assertion::AssertionSigningKey;
+use fandhe_auth_rp_stub::config::{RpStubConfig, StubValue};
 
 const T0: u64 = 1_000;
 const HOST_MARK: &str = "load-canary-host.example.test";
 const CLIENT_MARK: &str = "load-canary-client.test";
 
-fn hub_config() -> HubStubConfig {
-    HubStubConfig {
+fn rp_config() -> RpStubConfig {
+    RpStubConfig {
         client_id: StubValue::test(CLIENT_MARK.to_owned()),
         public_host: StubValue::test(HOST_MARK.to_owned()),
         jwks_uri: StubValue::test(format!("https://{HOST_MARK}/jwks")),
@@ -46,14 +46,14 @@ fn new_meter(name: &IntervalName) -> RunMeter {
 }
 
 #[test]
-fn loads_hub_stub_on_harness_then_sees_stop() {
+fn loads_rp_stub_on_harness_then_sees_stop() {
     let name = IntervalName::new("stub_jwks").unwrap();
     let unavailable = FailureKind::new("stub_unavailable").unwrap();
     let unexpected = FailureKind::new("unexpected_status").unwrap();
 
-    let hub = HubStubComponent::new(hub_config());
-    let handle = hub.handle();
-    let running = Harness::start(HarnessConfig::new().with(Box::new(hub))).unwrap();
+    let rp = RpStubComponent::new(rp_config());
+    let handle = rp.handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(rp))).unwrap();
     let key = AssertionSigningKey::generate("kid-load.test").unwrap();
     handle.with(|s| s.jwks.publish(&key)).unwrap();
 
@@ -91,15 +91,15 @@ fn loads_hub_stub_on_harness_then_sees_stop() {
 }
 
 #[test]
-fn run_target_calls_hub_stub_jwks_on_harness() {
-    let hub = HubStubComponent::new(hub_config());
-    let handle = hub.handle();
-    let running = Harness::start(HarnessConfig::new().with(Box::new(hub))).unwrap();
+fn run_target_calls_rp_stub_jwks_on_harness() {
+    let rp = RpStubComponent::new(rp_config());
+    let handle = rp.handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(rp))).unwrap();
     let key = AssertionSigningKey::generate("kid-load-target.test").unwrap();
     handle.with(|s| s.jwks.publish(&key)).unwrap();
 
     let spec = TargetSpec::new(
-        TargetName::new("hub_stub_jwks").unwrap(),
+        TargetName::new("rp_stub_jwks").unwrap(),
         IntervalName::new("stub_jwks").unwrap(),
     );
     let call = || match handle.with(|s| s.jwks.serve(T0)) {
@@ -131,7 +131,7 @@ fn to_condition(kind: ComponentKind) -> ConditionComponent {
     match kind {
         ComponentKind::Database => ConditionComponent::Database,
         ComponentKind::Host => ConditionComponent::Host,
-        ComponentKind::HubStub => ConditionComponent::HubStub,
+        ComponentKind::RpStub => ConditionComponent::RpStub,
         ComponentKind::ConsoleStub => ConditionComponent::ConsoleStub,
     }
 }
@@ -154,8 +154,8 @@ fn condition_vocabulary_and_order_match_it_harness() {
 
 #[test]
 fn conditions_from_running_harness_composition() {
-    let hub = HubStubComponent::new(hub_config());
-    let running = Harness::start(HarnessConfig::new().with(Box::new(hub))).unwrap();
+    let rp = RpStubComponent::new(rp_config());
+    let running = Harness::start(HarnessConfig::new().with(Box::new(rp))).unwrap();
     let started: Vec<(ConditionComponent, bool)> = running
         .composition_record()
         .entries
@@ -170,7 +170,7 @@ fn conditions_from_running_harness_composition() {
     let out = conditions.to_string();
     let tail = "class=test_condition refs=harness_config";
     assert!(out.contains(&format!(
-        "condition_component: HubStub started stub {tail}\n"
+        "condition_component: RpStub started stub {tail}\n"
     )));
     for k in ["Database", "Host", "ConsoleStub"] {
         assert!(out.contains(&format!("condition_component: {k} not_started {tail}\n")));
@@ -183,15 +183,15 @@ fn conditions_from_running_harness_composition() {
 }
 
 #[test]
-fn run_stages_calls_hub_stub_jwks_on_harness() {
-    let hub = HubStubComponent::new(hub_config());
-    let handle = hub.handle();
-    let running = Harness::start(HarnessConfig::new().with(Box::new(hub))).unwrap();
+fn run_stages_calls_rp_stub_jwks_on_harness() {
+    let rp = RpStubComponent::new(rp_config());
+    let handle = rp.handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(rp))).unwrap();
     let key = AssertionSigningKey::generate("kid-load-stage.test").unwrap();
     handle.with(|s| s.jwks.publish(&key)).unwrap();
 
     let spec = TargetSpec::new(
-        TargetName::new("hub_stub_jwks").unwrap(),
+        TargetName::new("rp_stub_jwks").unwrap(),
         IntervalName::new("stub_jwks").unwrap(),
     );
     let plan = StagePlan::new(

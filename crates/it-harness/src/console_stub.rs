@@ -2,14 +2,14 @@
 //!
 //! 役割: 結合試験が console の stub の模擬一式を [`Component`] として他の構成要素と同じ入口（[`crate::harness::Harness`]）
 //! で起動・停止し、起動前に取った [`ConsoleStubHandle`] を通して呼べるようにする。呼び出し元は結合試験だけ。
-//! 使い方は [`crate::hub_stub`] と同じ（Box に入れる前にハンドルを取る）。
+//! 使い方は [`crate::rp_stub`] と同じ（Box に入れる前にハンドルを取る）。
 //!
 //! 「起動」と「つながる」の意味: stub は sans-IO・同期の模擬で、ソケット・スレッド・子プロセスを持たない
 //! （`docs/stubs/console-stub.md`）。起動は設定から模擬一式を組んでハンドルに置くことで、試験が起動中のハンドルから
 //! 模擬を呼び応答を受けることが「つながる」にあたる。console の stub は `fandhe-auth` を呼ぶ側の模擬なので、
 //! 相手の口（`DeliveryPorts`・`CredentialPorts`）は試験が渡す Scripted の偽物で、セッションには含めない。
 //! 未達: 最小の組込み先（TASK-716）から stub への接続は Host の実体が無いので示せない。
-//! Hub の stub との結線もしない（Hub の stub に ADLG-31 ③ の口が無い）。試験内の Fake の Host は達成に数えない（ACPT-7）。
+//! RP の stub との結線もしない（RP の stub に ADLG-31 ③ の口が無い）。試験内の Fake の Host は達成に数えない（ACPT-7）。
 //!
 //! 安全: 環境変数・ファイル・ネットワークを使わない（DPOL-32）。stub を飛ばす・検証を外す分岐は作らない
 //! （DPOL-30〜32）。`Debug` は起動中かだけを出し、設定の値（URL・`client_id`）を出さない（SECR-11・SECR-23）。

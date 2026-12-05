@@ -21,7 +21,7 @@
 # 本番の範囲は normal・build（dev は見ない）。`cargo tree -i` は一致が無いと非 0 のため使わない。
 # 実行のたびに、R4 の設定の読み取りを最初の Cargo の前に済ませ（include 等は Cargo を起動せず 2）、自己試験（陰性対照 F1〜F12）を先に流し、検出器が常に 0 を返す状態を防ぐ。
 # 出力は件数と規則名だけ。cargo tree の生の出力には絶対パスが入るため出さない。
-# 限界: dev の依存・別 workspace の crates/trial-deps/fuzz・Hub の最終バイナリは対象外。
+# 限界: dev の依存・別 workspace の crates/trial-deps/fuzz・組込み先の最終バイナリは対象外。
 #
 # 動的リンクと版の記録の対応（TASK-667 (2/4)・DPOL-13）:
 #   R4: 静的リンクを強いる設定が無いこと（合否）。openssl-sys の build script は環境変数 OPENSSL_STATIC と <TARGET>_OPENSSL_STATIC を見て、
@@ -35,9 +35,9 @@
 #       `[env]` が存在してテーブルでない（`env = []` 等）場合は検査不能（2）。
 #   報告: 本番の依存の木の openssl-sys の件数（package ごと。(*) の付記は除いて重複排除）を出す（参考。合否に入れない）。
 #       依存の木だけではリンク方式（動的か静的か）を断定できない。1 件以上なら版の記録の要否と最終バイナリのリンク方式の確認は
-#       Hub の `AOPS-2` で行う（本体は記録を持たない。D-2026-10-30-1）。0 件なら本体の依存の木から `AOPS-2` に載せるものは無い。
+#       組込み先で行う（本体は記録を持たない。D-2026-10-30-1）。0 件なら本体の依存の木から組込み先の記録に載せるものは無い。
 #   限界: 親ディレクトリ・CARGO_HOME の cargo 設定と --config の指定は呼び出し側の環境のため見ない。配備先に静的ライブラリしか無い場合と
-#       最終バイナリのリンクの実機での確認（ldd 等）は Hub の担当（`AOPS-2`）。
+#       最終バイナリのリンクの実機での確認（ldd 等）は組込み先の担当。
 #
 # 終了コード: 0 合格 / 1 違反または自己試験の異常 / 2 検査不能（fail-closed）。
 set -euo pipefail
@@ -48,7 +48,7 @@ source "${DIR}/lib.sh"
 
 # 本番対象から外す試験専用メンバー（Cargo.toml の注記・check-crate-deps.sh の試験専用の表と同じ。TASK-667）。
 TEST_ONLY_PKGS=(
-  fandhe-auth-hub-stub
+  fandhe-auth-rp-stub
   fandhe-auth-console-stub
   fandhe-auth-it-harness
   fandhe-auth-e2e-harness
@@ -663,9 +663,9 @@ main() {
   # 版の記録との対応（参考。合否に入れない）。違反（R1〜R4）で終了する場合でも件数と案内が出るよう、本番の木の取得直後に出す。crate の版は OpenSSL の版ではないため出さない。
   sys_n="$(count_openssl_sys "${tree}")"
   if [ "${sys_n}" -ge 1 ]; then
-    log "info: openssl-sys in production tree: ${sys_n} (dependency tree only; confirm version record and final binary link mode in Hub AOPS-2)"
+    log "info: openssl-sys in production tree: ${sys_n} (dependency tree only; confirm version record and final binary link mode in the host)"
   else
-    log "info: openssl-sys in production tree: 0 (nothing to record in Hub AOPS-2 from this tree; final binary link mode is confirmed in Hub AOPS-2)"
+    log "info: openssl-sys in production tree: 0 (nothing to record in the host from this tree; final binary link mode is confirmed in the host)"
   fi
   for r in R1 R2 R3; do
     n="$(count_rule "${r}" "${tree}")" || exit 2

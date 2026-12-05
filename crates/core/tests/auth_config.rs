@@ -14,7 +14,7 @@ fn new_has_seven_day_retention() {
     assert_eq!(c.change_feed_retention(), SEVEN_DAYS);
 }
 
-/// HOST-17・HOST-19・IDLK-22・RVPG-62: 未決・Hub の値は未設定。
+/// HOST-17・HOST-19・IDLK-22・RVPG-62: 未決・組込み先の値は未設定。
 #[test]
 fn new_leaves_undecided_values_unset() {
     let c = AuthConfig::new();

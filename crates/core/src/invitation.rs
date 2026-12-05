@@ -6,7 +6,7 @@
 //! 後続の検査（`handle_taken` の見せ分け = `LIFE-13` は有効な招待の後に行う）は、この印を要求する形で繋ぐ。
 //!
 //! 境界: 本体は判定の意味だけを持つ。`invite/start` の受付・値のハッシュ化・DB の照会・401 `invite_invalid` の出力・
-//! Cookie は Hub の担当で、ここには置かない（`LIB-1`・`LIB-3`・`D-2026-10-30-1`・`A-2026-10-30-12`）。
+//! Cookie は組込み先の担当で、ここには置かない（`LIB-1`・`LIB-3`・`D-2026-10-30-1`・`A-2026-10-30-12`）。
 //! I/O・時刻の読み取り・乱数を持たず、時刻は UTC のミリ秒の整数で引数から受ける（`DPOL-1`・`DPOL-3`・`AUDB-16`）。
 //! ハッシュの計算は本体で行わない（`DPOL-47`。保存の形は `SECR-34`）。
 //!
@@ -21,7 +21,7 @@
 //!
 //! 限界: 1・2 を個別に使うと、検査を通した値と照会の値が同じことは型では縛れない。`redeem_invite_start` を使えば
 //! 同じ値になる。照会の失敗（DB 不達など）は [`InviteRecord`] に入れず、`InviteRedeemError::LookupFailed` で返す。
-//! Hub の誤りの経路（`AVLB-22`）になり、[`InviteStartAccepted`] に届かない。
+//! 組込み先の誤りの経路（`AVLB-22`）になり、[`InviteStartAccepted`] に届かない。
 //!
 //! 外へ出す拒否は [`InviteInvalid`] の 1 種類で、理由を運ばない（`THRT-25`）。内部の理由は `pub(crate)` で
 //! crate の外に出さない（`uniform_failure::LoginFailureReason` の前例に合わせた〔提案〕）。
@@ -32,11 +32,10 @@
 //! 1 本だけである。crate 内の入口 `redeem_invite_start` は `check_value_reason` と `decide_reason` を通り、印を自分では作らない。
 //! 2 つの印を作る箇所は各 1 つ、招待なしで開始に進む道は 0 件である。
 //! 確認は `tests/invitation_registration_paths.rs`（ソースの走査と型の確認。〔仮想〕）。
-//! 本人を作る経路の走査は `TASK-249`、HTTP の経路は Hub（`ARUN-63`・`ARUN-64`）の担当である。
+//! 本人を作る経路の走査は `TASK-249`、HTTP の経路は組込み先の担当である。
 //!
 //! 状態: 型・関数の名前は仮称で、人の確認待ちである。この module があることは `LIFE-4` を満たしたことを
-//! 意味しない（ステータスは spec の記録のまま。`ACPT-7`）。`invite/start` の HTTP を持つ Hub の ID は、
-//! map では `ARUN-63`・`ARUN-64`（当たるかは人が確かめる）。Hub のストレージ実装に流す契約テストの形は `TASK-718`・`TASK-584` の担当。
+//! 意味しない（ステータスは spec の記録のまま。`ACPT-7`）。`invite/start` の HTTP は組込み先の担当である。組込み先のストレージ実装に流す契約テストの形は `TASK-718`・`TASK-584` の担当。
 //!
 //! 外から作れないことは次で確かめる（`compile_fail` は別の誤りでも合格になるため、陽性対照を先に置く）。
 //!
@@ -64,7 +63,7 @@
 //! ```
 //!
 //! ```compile_fail
-//! // THRT-25: 拒否は Display を持たない（文言は Hub の担当）
+//! // THRT-25: 拒否は Display を持たない（文言は組込み先の担当）
 //! use fandhe_auth_core::invitation::InviteInvalid;
 //! fn needs_display<T: core::fmt::Display>(_: T) {}
 //! needs_display(InviteInvalid);
@@ -115,7 +114,7 @@ impl fmt::Debug for InviteValueFormat {
 
 /// 形の検査を通したことの印。秘密値を持たず、外から作れない。
 ///
-/// Hub は自分の持つ値からハッシュを作って照会する。検査した値と照会する値が同じことは型で縛れない（module の限界を参照）。
+/// 組込み先は自分の持つ値からハッシュを作って照会する。検査した値と照会する値が同じことは型で縛れない（module の限界を参照）。
 #[must_use]
 pub struct InviteValueChecked {
     _private: (),
@@ -169,7 +168,7 @@ impl fmt::Debug for InviteRecordView {
     }
 }
 
-/// 呼び出し元（Hub）が照会して渡す結果。照会の失敗はここに入れない（`AVLB-22`）。
+/// 呼び出し元（組込み先）が照会して渡す結果。照会の失敗はここに入れない（`AVLB-22`）。
 #[derive(Clone, Copy)]
 #[non_exhaustive]
 pub enum InviteRecord {
@@ -199,7 +198,7 @@ impl fmt::Debug for InviteStartAccepted {
 
 /// 外へ出す拒否の 1 種類（`THRT-25` の `invite_invalid` に当たる意味だけ）。
 ///
-/// 理由を運ばない。状態コード・本文は持たず、出力は Hub の担当。`Display`・理由からの公開の `From` は無い。
+/// 理由を運ばない。状態コード・本文は持たず、出力は組込み先の担当。`Display`・理由からの公開の `From` は無い。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct InviteInvalid;
 
@@ -319,7 +318,7 @@ impl fmt::Debug for InviteLookupFailed {
     }
 }
 
-/// 招待の読み取りだけの口。組込み先（Hub）が実装する想定（公開は TASK-584 の後）。書き込み（発行・消費・本人の作成）の口は置かない
+/// 招待の読み取りだけの口。組込み先が実装する想定（公開は TASK-584 の後）。書き込み（発行・消費・本人の作成）の口は置かない
 /// ので、この入口から本人・passkey を作る経路は型の上で無い（`LIFE-4`）。
 ///
 /// 値のハッシュ化は実装側が `find` の中で行う（`DPOL-47`・`SECR-34`）。該当なしは `Ok(InviteRecord::NotFound)` で返し、
@@ -352,9 +351,9 @@ pub(crate) trait InviteLookup {
     )
 )]
 pub(crate) enum InviteRedeemError {
-    /// 招待が無効（Hub は `invite_invalid` の 1 種類に写す。`THRT-25`）。
+    /// 招待が無効（組込み先は `invite_invalid` の 1 種類に写す。`THRT-25`）。
     Invalid(InviteInvalid),
-    /// 照会の失敗（Hub の誤りの経路。`AVLB-22`）。
+    /// 照会の失敗（組込み先の誤りの経路。`AVLB-22`）。
     LookupFailed,
 }
 
