@@ -31,11 +31,11 @@
 #   `timeout-minutes` を持つ。reusable workflow を呼ぶジョブ自身には
 #   `timeout-minutes` を設定できないため、上限は上流のこの契約で担保される
 #
-# runner 選択の根拠（移行前ファイルから引き継ぎ）:
-# 「イシュー #1235（トラッキング #1220）で ubuntu-latest へ移行（in-place、並走期間なし）。設計判断の正は
-# docs/ci/hosted-runner-migration.md。」— 両ジョブの runs-on 直上に記載
-# setup-node ステップの「ubuntu-latest にも node
-# はプリインストール済みだが、バージョン固定のため明示セットアップを維持する（docs/ci/hosted-runner-migration.md §4.2）。」
+# runner 選択の根拠（fandhe-frontend の移行判断を踏襲）:
+# ubuntu-latest にも node はプリインストール済みだが版が固定されないため、node を使う
+# ステップは actions/setup-node で版を明示する。設計判断の正は fandhe-frontend の
+# https://github.com/Fandhe-AI/fandhe-frontend/blob/main/docs/ci/hosted-runner-migration.md
+# （§4.2「毎ジョブ導入が必要なもの」）。
 
 name: Update external sources
 
