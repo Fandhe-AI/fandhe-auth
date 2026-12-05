@@ -55,7 +55,9 @@ description: >
 - 認証 Cookie は `__Host-` 接頭辞・`HttpOnly`・`Secure`・`SameSite=Lax`・`Path=/`・`Domain` なし（SESS-1）。
   他の Cookie も `__Host-`・`HttpOnly`・`Secure`・`Path=/`・`Domain` なしで、`SameSite` は項目ごとの原文に従う（CSRF-49・CSRF-50）。
 - `Set-Cookie` を付ける箇所は発行と消去の 2 つだけ（CSRF-49・CSRF-50）。
-- セッション値・トークンを `document.cookie`・`localStorage`・`sessionStorage`・ページのソースに置かない（SESS-3）。
+- セッション値・トークンを `document.cookie`・`localStorage`・`sessionStorage`・ページのソースに置かない（SESS-3。値を返さない設計と `HttpOnly`）。
+  SESS-3 は `crate-web` へ出さず core に残す（`D-2026-12-05-1` の (3)(e)。`D-2026-12-03-20` の (3)(g) と同じ理屈で、部品を使わない組込み先でも掛かる）。
+  `HttpOnly` は `SESS-1`（`crate-web` の向き）と `SESS-3`（core）の両方に入る。core の `SESS-3` でも掛かり、どちらの行の要求値も満たす（Claude の読みで、決定ではない）。
 - セッションに依る応答は `Cache-Control: no-store` と `Vary: Cookie`（CSRF-24）。refresh は不透明値（`D-2026-10-17-80`）。
 - Cookie の属性の要求値（SESS-1・SESS-5・CSRF-49・CSRF-50）は、core ではなく Web 向けの任意の部品（`crate-web`。段階 2）に置く向き（B-cookie）。
   置き場は未決（`LIB-15` の判定まで保留の仮の置き場。`D-2026-12-03-20` の (4)(c)(ii)・(5)(m)）で、`crates/backend` への中身の追加は止める（`./library-boundary.md`）。
@@ -96,10 +98,11 @@ description: >
   接続元の取得は Hub の `ARUN-44`。単位の規則も Hub の前段へ出す向き）。
 - 前段の制限が無い構成を、本体の要求を満たす構成と読まない。本体と方式の crate は「検証の前に上限が掛かる」ことを前提条件として ID で引く
   （`D-2026-12-03-20` の (3)(b)(ii)・(4)(c)(i)）。
-- 試行の制限ではない規則は本体に残る: THRT-25・THRT-27・THRT-28・THRT-16 と、`UISF-33` の「同じ表示」の要求は core
+- 試行の制限ではない規則は本体に残る: THRT-25・THRT-27・THRT-28・THRT-16・THRT-29 と、`UISF-33` の「同じ表示」の要求は core
   （THRT-28 を `crate-passkey` へ寄せるかは `PKEY-29` の決定の後）。
   passkey に固有のコードの対応（PKEY-33）は `crate-passkey`、OIDC の誤りの形（THRT-17・THRT-21 の一部）は `crate-provider` に置く向き（B-thrt-nonlimit・B-thrt）。
-- タイミング差の許容値は測って決める持ち越し（THRT-29）。推測で値を置かない。
+- タイミング差の許容値は測って決める持ち越し（THRT-29。置き場は本体の部分が core、測定の実施は Hub `AOPS-80`。`D-2026-12-05-1` の (3)(d)）。推測で値を置かない。
+  許容の判断が前段の試行の制限を前提にするかは未決（`D-2026-12-05-1` の (5)(f)）。決まるまで、前段の制限が無い構成でも許容の判断を満たすように読む（Claude の読みで、利用者は未確認）。
 - `D-2026-12-03-20` の (3)(e)(i)〜(iii) の値（`LIFE-63`・確認コードの送信回数・上限の持ち方）は、04 の行と受け先に反映するまでも、行の未決の項を
   埋める要求値として効き、期待を緩める向きに読まない（同 (4)(c)(v)）。値は原文を引き、ここに写さない。未設定・0・無制限・制限を外す指定を拒否する
   検査は、持ち主（本体か Hub か。同 (5)(f)）が決まるまでどちらの置き方でも落とさない（同 (4)(c)(vi)）。
