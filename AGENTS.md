@@ -74,7 +74,7 @@
 | P0 | SQL に値を文字列で埋め込む（`$n` のパラメータ以外）。`format!` での SQL 組み立て | AUDB-43（移管済み。本体は SQL の実装を持たず、試験用の参照実装と契約に限る）・`db-layer.md` |
 | P0 | workflow で `pull_request_target` 等の特権トリガーを PR のコードと組み合わせる、外部入力（PR タイトル・ブランチ名等）を `run:` に直接展開する | `github-actions.md` |
 | P0 | 状態を変える操作を `GET` で受ける。CSRF Gate を外す・複数箇所で登録する | CSRF-1・CSRF-4・CSRF-7（本体は判定と例外の規則。Gate の登録の実行は組込み先） |
-| P1 | 認証 Cookie が `__Host-`・`HttpOnly`・`Secure`・`SameSite=Lax`・`Path=/`・`Domain` なしでない。`Set-Cookie` を発行と消去の 2 箇所以外で付ける | SESS-1・CSRF-49・CSRF-50（本体は属性の規則。発行の実行は組込み先。CSRF-49 の発行の受け先は `fandhe-auth-client` を使う RP〔`D-2026-12-05-4`〕） |
+| P1 | 認証 Cookie が `__Host-`・`HttpOnly`・`Secure`・`SameSite=Lax`・`Path=/`・`Domain` なしでない。`Set-Cookie` を発行と消去の 2 箇所以外で付ける | SESS-1・CSRF-49・CSRF-50（本体は属性の規則。発行の実行は組込み先。CSRF-49 の発行の受け先は `fandhe-auth-client` を使う RP で、組込み先が受け先になるのは RP を兼ねるときだけ〔`D-2026-12-05-4`〕。受け先が同じ強さで持つことを人が確かめて記録するまで今の CSRF-49 が有効〔`library-boundary.md` の規則 1〕。本体の部分の置き場と受け先の RP で確かめる対象は未決〔`D-2026-12-05-5` の (5)(b)(c)。`LIB-15` の判定のときに利用者が決める〕） |
 | P1 | セッション値・トークンを `document.cookie`・`localStorage`・`sessionStorage` に置く。セッション依存の応答に `no-store` と `Vary: Cookie` が無い | SESS-3・CSRF-24（本体は要求値。付与の実行は組込み先） |
 | P1 | CSP・`X-Frame-Options`・`X-Content-Type-Options`・`Referrer-Policy` の欠け、インラインスクリプト、wasm 以外への `'wasm-unsafe-eval'` | CSRF-28〜32・CSRF-51（本体は要求値で正本は `ui-safety.md`。付与の実行は組込み先） |
 | P0 | 署名検証を外す類型: `none`・HS 系の `alg` を受け入れる、`typ` の不一致を通す、許可する `alg` をトークンのヘッダ・discovery・JWKS から導く、`jku`・`x5u`・`jwk` で外から鍵を取る | SIGN-1・2・6・8〜10・16 |
