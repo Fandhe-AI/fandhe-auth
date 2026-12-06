@@ -12,7 +12,7 @@
 //! 境界: I/O・時刻・乱数・ログを持たない（`DPOL-1`）。接続の登録簿は組込み先が [`ConnectionLookup`] で渡し、
 //! 呼び出し元は組込み先の開始のハンドラで、本体は判定だけを返す。
 //!
-//! 入口 [`begin_external_login`] は `pub(crate)` で crate の外から呼べない（利用者の決定 2026-12-01。M1）。期限 `expires_at_ms` を
+//! 入口 `begin_external_login` は `pub(crate)` で crate の外から呼べない（利用者の決定 2026-12-01。M1）。期限 `expires_at_ms` を
 //! 検査せずに受け、`PLG-4`・`HOST-17` は検査（`validate`）を通した値から取ることを求めるため。検査を通した期限の型ができたら
 //! 公開し直す（期限の引数の型が変わる破壊的変更。TODO(#5391)）。入口が外に出ないので [`BeginRequest`]・[`BeginOutcome`]・
 //! [`FlowState`] などは今は外から作れないが、公開し直すときの型の名前・欄の形を変えないため公開のまま残し、下の `compile_fail` で確かめ続ける。
@@ -290,7 +290,7 @@ impl BeginRequest {
     }
 }
 
-/// 開始で固定した接続。[`begin_external_login`] だけが作れる（欄は非公開で、`Default`・`From` も無い）。
+/// 開始で固定した接続。`begin_external_login` だけが作れる（欄は非公開で、`Default`・`From` も無い）。
 ///
 /// 注意: 登録済みであることの保証は、[`RegisteredConnection::new`] が公開である間（`TASK-743` の照合まで）は成り立たない。
 /// 保証するのは「要求の値からは作れない」ことまで。
