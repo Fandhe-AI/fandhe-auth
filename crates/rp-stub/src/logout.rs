@@ -1,27 +1,23 @@
-//! 失効の通知（`logout_token`）を RP 側で受ける口の模擬（TASK-7・#62）。試験専用で、実物の RP ではない。
+//! 失効の通知（`logout_token`）を RP 側で受ける口の模擬（TASK-7）。試験専用で、実物の RP ではない。
 //!
 //! 役割: 実物の RP は `fandhe-auth` の送信器が送る Logout Token（Back-Channel Logout）を受け口で受け、
-//! 検証して認証セッションの失効を適用する（RVPG-2・RVPG-7・RVPG-28）。呼び出し元は試験で、
-//! 試験が実行時に生成した試験用の鍵で署名した Logout Token を [`LogoutTokenReceiver::receive`] へ渡す。
-//! 受信の結果は [`LogoutReceipt`] として記録に残し、試験が「何件受け、どの `sid` が届いたか・重複はないか」を
-//! 数えられるようにする（RVPG-2・RVPG-28 の受信側の計数）。送信器・outbox は本体側の担当で、ここには置かない。
+//! 検証して認証セッションの失効を適用する（RVPG-2・RVPG-7・RVPG-28）。呼び出し元は試験で、試験が実行時に生成した
+//! 試験用の鍵で署名した Logout Token を [`LogoutTokenReceiver::receive`] へ渡す。受信の結果は [`LogoutReceipt`] として
+//! 記録に残し、試験が「何件受け、どの `sid` が届いたか・重複はないか」を数えられるようにする。送信器・outbox は本体側の担当。
 //!
 //! 設計上の約束:
 //! - sans-IO・同期。時刻は引数 `now`（UNIX 秒）で受け、ここでは読まない。環境変数・ファイルも読まない（DPOL-32）。
 //! - 署名の確認は `ring` に任せ、自前の暗号は書かない（DPOL-4・DPOL-47）。受けるのは ES256 だけで、
 //!   `alg`・`typ`（`logout+jwt`）はコードに固定し、トークンや設定から導かない（SIGN-1・SIGN-6・SIGN-9・SIGN-10）。
-//!   `jku`・`x5u`・`jwk` は読まない（SIGN-16）。`exp == now` は拒否する（SIGN-17）。
-//! - 署名を確かめる前に、ペイロードの値を判定に使わない。
+//!   `jku`・`x5u`・`jwk` は読まない（SIGN-16）。`exp == now` は拒否する（SIGN-17）。署名を確かめる前に、ペイロードの値を判定に使わない。
 //! - 必須クレームは `iss`・`aud`・`exp`・`iat`・`jti`・`sub`、`events` は Back-Channel Logout のイベントを持つ。
 //!   失効の対象は次のどちらか 1 つだけで、両方・どちらも無いものは拒否する。
 //!   (1) クライアント別の `sid`（RVPG-7）。(2) `sid` を持たず、独自のクレーム（[`GROUPED_CLAIM`]）に
 //!   `{"client_id":…,"sid":…}` の組の一覧を持つ RP の sector 向けの形（RVPG-14。`sub` は RP 用 sector の `sub`）。
-//!   禁止は `nonce`・`scope`・`at_hash`・`client_id`（RVPG-7）。集合の正本は spec の RVPG-7・RVPG-14 で、ここは受け口の模擬。
-//!   `iat` が `now` より先、または `iat >= exp` の通知は拒否する。
+//!   禁止は `nonce`・`scope`・`at_hash`・`client_id`（RVPG-7）。集合の正本は spec の RVPG-7・RVPG-14。`iat` が `now` より先、または `iat >= exp` の通知は拒否する。
 //! - 同じ `jti` の再受信（送信器の再送。RVPG-28）は拒否せず、重複の印を付けて記録する。適用は 1 回だけ数える。
 //! - トークンの文字列は保持せず、誤りの `Display`・`Debug` にも出さない（SECR-23〜27）。拒否は記録を変えない。
-//! - 判定しないもの: RP が所有する値（`exp − iat` の上限など）。実物との差は `docs/stubs/rp-stub.md` に書いた（#69）。
-//!   期待値の `issuer`・`audience` は試験用の仮の値で受ける（A-2026-10-28-1）。
+//! - 判定しないもの: RP が所有する値（`exp − iat` の上限など）。期待値の `issuer`・`audience` は試験用の仮の値で受ける（A-2026-10-28-1）。実物との差は `docs/stubs/rp-stub.md`。
 
 use crate::presentation::{VerificationKey, decode_object};
 use base64::Engine as _;
@@ -33,7 +29,7 @@ use serde_json::Value;
 const BACKCHANNEL_LOGOUT_EVENT: &str = "http://schemas.openid.net/event/backchannel-logout";
 
 /// RVPG-14: 組の一覧を載せる独自のクレーム名。spec は名前を示していない（「独自のクレーム」）ため、試験用の仮置き。
-/// TODO(TASK-7): 本体側の送信器・RP の実物のクレーム名が決まったら置き換える（#62）。
+/// TODO(TASK-7): 本体側の送信器・RP の実物のクレーム名が決まったら置き換える。
 pub const GROUPED_CLAIM: &str = "session_pairs";
 
 /// RVPG-7: Logout Token が持ってはならないクレーム。

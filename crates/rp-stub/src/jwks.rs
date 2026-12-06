@@ -1,24 +1,23 @@
-//! JWKS の取得の模擬（TASK-7・#65）。試験専用で、実物の RP ではない。
+//! JWKS の取得の模擬（TASK-7）。試験専用で、実物の RP ではない。
 //!
 //! 役割: RP と `fandhe-auth` の間の JWKS の流れは 2 方向ある（書き手の読み。人の確認を待つ）。
 //! - [`RpJwksEndpoint`]: `fandhe-auth` が RP の JWKS（assertion の検証用の鍵）を取得する側の相手。
 //!   RP の JWKS を返し、前段の中間キャッシュの上限（C_max）を模す（OCL-31〜37）。
-//! - [`AuthJwksFetcher`]: RP が `fandhe-auth` の JWKS を取得して鍵の集合を保つ側（SIGN-39〔移管済み〕・SIGN-45・SIGN-47）。取得の下限は `jwks_fetch_min_interval`、保持の上限 U は
-//!   `jwks_stale_max` で受け、U を超えたら鍵を返さない（fail-closed）。呼び出し先は [`AuthJwksPort`]。
+//! - [`AuthJwksFetcher`]: RP が `fandhe-auth` の JWKS を取得して鍵の集合を保つ側（SIGN-39〔移管済み〕・SIGN-45・SIGN-47）。
+//!   取得の下限は `jwks_fetch_min_interval`、保持の上限 U は `jwks_stale_max` で受け、U を超えたら鍵を返さない（fail-closed）。
+//!   呼び出し先は [`AuthJwksPort`]。
 //!
 //! 設計上の約束:
-//! - sans-IO・同期。時刻 `now`（UNIX 秒）は引数で受け、時計・環境変数・ファイルは読まない（DPOL-32）。
-//!   `jwks_uri` は参照せず、取得もしない。
+//! - sans-IO・同期。時刻 `now`（UNIX 秒）は引数で受け、時計・環境変数・ファイルは読まない（DPOL-32）。`jwks_uri` は参照せず、取得もしない。
 //! - 出す `alg` は ES256 に固定し、設定や入力から導かない（SIGN-1・SIGN-6）。JWKS に出すのは公開の欄だけで、
 //!   秘密鍵の欄（`d`）は型として持たない。点は長さと接頭辞を確かめてから x・y に分ける。
 //! - 数値は設定で受ける（[`RpStubConfig`]）。本番の値を置かない（A-2026-10-28-1）。
 //! - 本文は文字列で持つ。遅れ・拒否・壊れた本文の注入は [`crate::fault`] が外側から包んで足す。
 //!
-//! 書き手の読み（spec に定めが無い。実物との差は `docs/stubs/rp-stub.md` に書いた〔#69〕）:
+//! 書き手の読み（spec に定めが無い。実物との差は `docs/stubs/rp-stub.md`）:
 //! - 経過がちょうど C_max ならまだ保持する。1 秒未満の C_max は秒へ切り上げる。
 //! - 時計の巻き戻り（`now < stored_at`）では古い本文を返さず origin を取り直す。
-//! - `max-age` は整数の秒で、1 秒未満の端数は切り捨てる。
-//! - 同じ `kid` を重ねて載せられる（OCL-35 の作り分け用）。
+//! - `max-age` は整数の秒で、1 秒未満の端数は切り捨てる。同じ `kid` を重ねて載せられる（OCL-35 の作り分け用）。
 
 use std::time::Duration;
 
