@@ -26,13 +26,13 @@ git -c submodule.docs/spec.update=checkout submodule update --init docs/spec
 
 | 場所 | 中身 |
 | --- | --- |
-| `docs/spec/04-behavior/` | ビヘイビア定義。**唯一の正（SSOT）**。`README.md` に ID 規約・Conditional Go の条件（CG2-1〜CG2-5。旧 CG-1〜13 は旧構成の条件として保全されている） |
+| `docs/spec/04-behavior/` | ビヘイビア定義。**唯一の正（SSOT）**。`README.md` に ID 規約・Conditional Go の条件（CG2-1〜CG2-5。旧 CG-1〜13 は旧構成の条件として保全されている。`CG2-5` が引く 03-poc のファイル名は残し、読み替えの注を付けた。`D-2026-12-06-9` の (3)(f)） |
 | `docs/spec/05-tasks.md` | `TASK-N`（担当・前提タスク・成果物） |
 | `docs/spec/06-roadmap.md` | マイルストーン `MS-N`・着手判定・追記の履歴 |
 | `docs/spec/01-brainstorm.md` | 決定 `D-`・仮定 `A-`・未決 `Q-` |
 | `docs/spec/02-poc-plan.md`・`03-poc/` | PoC 計画と結果（PoC-1〜18、QP-1〜5。PoC-15〜18 は新しい構成の分） |
 | `docs/spec/migration/library-boundary-map.md` | 各ビヘイビアの本体／Plugin／組込み先の分類と移管先（`D-2026-10-30-1`）。「2026-12-03 の線引き」の節が行の置き場の正（`D-2026-12-03-20`。読み方は `./library-boundary.md`） |
-| `docs/spec/spec.md` | `04-behavior/` から `/generate-spec` で自動生成。手で直さない |
+| `docs/spec/spec.md` | `04-behavior/` から `/generate-spec` で自動生成する形。生成の道具が無いのは伺いの問いの文（main の前提）で、断定しない。利用者は、道具ができるまで spec repo の変更の PR ごとに `spec.md` の該当箇所を手で追随して照合する形を選んだ（`D-2026-12-06-9` の (3)(g)。生成し直しは道具を用意したときに改めて伺う）。この repo の `docs/spec` は編集しない |
 
 - 仕様の変更はまず `04-behavior/` を直し、`05-tasks.md` と `spec.md` を後から追随させる（04-behavior/README.md 冒頭、05-tasks.md の方針）。
 - 新しい構成で足したファイル: `library-boundary.md`（LIB）・`host-ports.md`（HOST）・`plugin-contract.md`（PLG）・`identity-link.md`（IDLK）・
