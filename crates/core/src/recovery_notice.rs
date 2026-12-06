@@ -1,40 +1,28 @@
 //! 復旧と招待の画面が出す固定の注記を、種類として表す型（TASK-775 の 1/8 の骨組みと 2/8 の検査）。
 //!
-//! 役割: 復旧の全段と再招待の受け取りの画面に出す固定の注記（`UISF-25`・`UISF-15`）を
-//! 「種類」だけで表し、通知の内容の規則を型の形で持つ。呼び出し元は組込み先の画面の実行で、
-//! 本体はどの注記を出すべきかの判定の入力を型で渡すだけである。
+//! 役割: 復旧の全段と再招待の受け取りの画面に出す固定の注記（`UISF-25`・`UISF-15`）を「種類」だけで表し、通知の内容の規則を
+//! 型の形で持つ。呼び出し元は組込み先の画面の実行で、本体はどの注記を出すべきかの判定の入力を型で渡すだけである。
 //!
-//! 境界:
-//! - 文言・表示・要素の識別子・`vault_notice` の応答の出力は組込み先の担当（`LIFE-35` の追記で
-//!   分けられた。`A-2026-10-30-11`・`D-2026-10-30-1`）。本体は文言を持たない。
-//! - 本人への通知の配送（メールと画面の 2 経路・再送）も組込み先の担当（`LIFE-22`）。
-//!   本体は配送せず、I/O・時刻・乱数を持たない（`DPOL-1`）。
+//! 境界: 文言・表示・要素の識別子・`vault_notice` の応答の出力は組込み先の担当で、本体は文言を持たない（`LIFE-35` の追記。
+//! `A-2026-10-30-11`・`D-2026-10-30-1`）。本人への通知の配送（メールと画面の 2 経路・再送）も組込み先（`LIFE-22`）で、
+//! 本体は配送せず、I/O・時刻・乱数を持たない（`DPOL-1`）。
 //!
 //! 通知の内容の規則（設計）:
 //! 1. 通知の値は種類だけを持ち、要求ごとに変わる値を持たない。
-//! 2. [`RecoverySecretKind`] の 4 種の値は運べない。自由文・バイト列のフィールドも、それらを
-//!    受け取るコンストラクタ・変換も持たない。これは TASK-775 の設計（〔提案〕）で、
-//!    `UISF-11` の原文（4 種の値をブラウザ側のストレージに置かない）とは別の規則である。
-//! 3. `Debug` は固定で `Display` は実装しない。[`RecoveryNotice`] は秘密値の型ではないので、
-//!    `SECR-11`・`SECR-12` を満たしたことにはならない。これらの操作（`{:?}`・`{:#?}`・`Display`）を
-//!    準用した設計で、値を出さない `SECR-23` の趣旨に沿わせるだけである。
-//! 4. 組込み先は未知の列挙子を「注記を出さない」側へ倒さない。注記の欠けを安全側と見なさない
-//!    （`UISF-15`）。
+//! 2. [`RecoverySecretKind`] の 4 種の値は運べない。自由文・バイト列のフィールドも、それらを受け取るコンストラクタ・変換も
+//!    持たない。TASK-775 の設計（〔提案〕）で、`UISF-11` の原文（4 種の値をブラウザ側のストレージに置かない）とは別の規則である。
+//! 3. `Debug` は固定で `Display` は実装しない。[`RecoveryNotice`] は秘密値の型ではないので `SECR-11`・`SECR-12` を満たしたことには
+//!    ならない。これらの操作（`{:?}`・`{:#?}`・`Display`）を準用した設計で、値を出さない `SECR-23` の趣旨に沿わせるだけである。
+//! 4. 組込み先は未知の列挙子を「注記を出さない」側へ倒さない。注記の欠けを安全側と見なさない（`UISF-15`）。
 //!
-//! 規則を固める検査の所在（2/8。規則 4 は組込み先の振る舞いのため、本体の検査は 2/8 では置かない。
-//! 組込み先に向けた契約テストは #5837）:
-//! - 規則 1・2: 型の大きさの表明（下の `const _`）、単位の形の `match`、`compile_fail`
-//!   （列挙した変換だけを見る。足りない形は #5837 の変異に回す）。補助として
-//!   `notice_debug_has_no_secret_kind_name`（`Debug` の名前に 4 種の名前が含まれないことだけを見る）。
-//! - 規則 3: `Debug` の試験、`Display` の `compile_fail`。
-//! - 規則 4: 契約テスト（`TODO(#5837)`）。
-//!
-//! 通知の種類の一覧は [`RecoveryNotice::ALL`]（名前は仮称）。後続の画面と段の列挙（#5835）・
+//! 検査の所在（2/8。規則 4 は組込み先の振る舞いのため本体の検査は置かず、契約テストは #5837）: 規則 1・2 は型の大きさの表明
+//! （下の `const _`）・単位の形の `match`・`compile_fail`（列挙した変換だけを見る。足りない形は #5837 の変異）と、補助の
+//! `notice_debug_has_no_secret_kind_name`（`Debug` の名前に 4 種の名前が含まれないことだけを見る）。規則 3 は `Debug` の試験と
+//! `Display` の `compile_fail`。通知の種類の一覧は [`RecoveryNotice::ALL`]（名前は仮称）で、後続の画面と段の列挙（#5835）・
 //! 契約テスト（#5837）が引く。
 //!
-//! 状態: 型の名前は仮称で、module 名は提案（人の確認待ち）。`UISF-11`・`UISF-25` の確定の範囲は
-//! 旧構成の〔仮想〕に限り、`UISF-15` は検討中。型を置いても各行を満たしたことにはならない
-//! （`ACPT-7`）。
+//! 状態: 型の名前は仮称で、module 名は提案（人の確認待ち）。`UISF-11`・`UISF-25` の確定の範囲は旧構成の〔仮想〕に限り、
+//! `UISF-15` は検討中。型を置いても各行を満たしたことにはならない（`ACPT-7`）。
 
 /// 復旧と招待の画面が出す固定の注記の種類。
 ///
@@ -46,27 +34,22 @@
 /// `#[non_exhaustive]`（`LIB-22`）のため、組込み先の `match` は wildcard の腕が要る。
 /// その腕で注記を出さない側に倒してはならない。未知の列挙子は注記を出す側に倒す
 /// （`UISF-15`。規則 4）。外すかどうかは人の判断で、ここでは外さない。
-///
 /// ```compile_fail
 /// use fandhe_auth_core::recovery_notice::RecoveryNotice;
 /// let _ = RecoveryNotice::from("free text");
 /// ```
-///
 /// ```compile_fail
 /// use fandhe_auth_core::recovery_notice::RecoveryNotice;
 /// let _ = format!("{}", RecoveryNotice::VaultKeyNotRestored);
 /// ```
-///
 /// ```compile_fail
 /// use fandhe_auth_core::recovery_notice::RecoveryNotice;
 /// let _ = "x".parse::<RecoveryNotice>();
 /// ```
-///
 /// ```compile_fail
 /// use fandhe_auth_core::recovery_notice::RecoveryNotice;
 /// let _ = RecoveryNotice::default();
 /// ```
-///
 /// ```compile_fail
 /// use fandhe_auth_core::recovery_notice::RecoveryNotice;
 /// let n = RecoveryNotice::VaultKeyNotRestored;
@@ -74,28 +57,22 @@
 ///     RecoveryNotice::VaultKeyNotRestored => {}
 /// }
 /// ```
-///
 /// 次の 3 つの `compile_fail` が見るのは、列挙した変換（`String`・`Vec<u8>`・`&[u8]` からの `From`）だけである。
 /// 変換を持たないことの証明ではなく、足りない形は #5837 の変異で確かめる。
-///
 /// ```compile_fail
 /// use fandhe_auth_core::recovery_notice::RecoveryNotice;
 /// let _ = RecoveryNotice::from(String::new());
 /// ```
-///
 /// ```compile_fail
 /// use fandhe_auth_core::recovery_notice::RecoveryNotice;
 /// let _ = RecoveryNotice::from(Vec::<u8>::new());
 /// ```
-///
 /// ```compile_fail
 /// use fandhe_auth_core::recovery_notice::RecoveryNotice;
 /// let _ = RecoveryNotice::from(&b"x"[..]);
 /// ```
-///
 /// 上の `compile_fail` が import や型名の誤りで落ちていないことの陽性対照
 /// （安定版の rustdoc は `compile_fail` のエラーコードを照合しない）。
-///
 /// ```
 /// use fandhe_auth_core::recovery_notice::{RecoveryNotice, RecoverySecretKind};
 /// assert_eq!(format!("{:?}", RecoveryNotice::VaultKeyNotRestored), "VaultKeyNotRestored");

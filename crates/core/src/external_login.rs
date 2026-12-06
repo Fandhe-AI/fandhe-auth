@@ -1,44 +1,37 @@
 //! 外部ログインの開始の入口（仮称 `begin_external_login`）。
 //!
-//! 役割: 外部ログインを始めるとき、選べる接続を組込み先が登録した接続だけに限る。
-//! 要求の側は接続 ID を名指すだけで、接続の設定・Plugin の識別子・方式は受けない。
-//! 引けない ID は拒否する（fail-closed）。成功すると、引いた結果から作った [`PinnedConnection`] を返す。
-//! この値は crate の外では作れない。ただし `RegisteredConnection::new` が公開なので、`TASK-743` の照合までは、
-//! 登録済みであることの保証にはならない（引いた結果を信じる前提）。
+//! 役割: 外部ログインを始めるとき、選べる接続を組込み先が登録した接続だけに限る。要求の側は接続 ID を名指すだけで、
+//! 接続の設定・Plugin の識別子・方式は受けない。引けない ID は拒否し（fail-closed）、成功すると引いた結果から作った
+//! [`PinnedConnection`] を返す。この値は crate の外では作れないが、`RegisteredConnection::new` が公開なので、
+//! `TASK-743` の照合までは登録済みであることの保証にならない（引いた結果を信じる前提）。
 //!
-//! 根拠: `PLG-1`（開始の時点で、接続と Plugin は登録の側から決まる）・`PLG-32` の考え方（`THRT-25` と同じ。外向きの形は理由によらず同じにし、内部の分類は残す。`PLG-32` は完了の側の行で、開始の拒否に直接当てた規則ではない）・
-//! `PLG-41` の (1)・`A-2026-10-30-3`・`A-2026-10-30-7`・`D-2026-11-21-9` の (4)(g)(n)・`LIB-1`・`LIB-22`・`DPOL-1`。
+//! 根拠: `PLG-1`（開始の時点で、接続と Plugin は登録の側から決まる）・`PLG-32` の考え方（`THRT-25` と同じ。外向きの形は理由によらず
+//! 同じにし、内部の分類は残す。`PLG-32` は完了の側の行で、開始の拒否に直接当てた規則ではない）・`PLG-41` の (1)・`A-2026-10-30-3`・
+//! `A-2026-10-30-7`・`D-2026-11-21-9` の (4)(g)(n)・`LIB-1`・`LIB-22`・`DPOL-1`。
 //!
-//! 境界: I/O・時刻・乱数・ログを持たない（`DPOL-1`）。接続の登録簿は組込み先が [`ConnectionLookup`] で渡す。
+//! 境界: I/O・時刻・乱数・ログを持たない（`DPOL-1`）。接続の登録簿は組込み先が [`ConnectionLookup`] で渡し、
 //! 呼び出し元は組込み先の開始のハンドラで、本体は判定だけを返す。
 //!
-//! 入口 [`begin_external_login`] は `pub(crate)` で、crate の外から呼べない（利用者の決定 2026-12-01。M1）。
-//! 期限 `expires_at_ms` を検査せずに受けており、`PLG-4`・`HOST-17` は検査（`validate`）を通した値から取ることを求めるため。
-//! 検査を通した期限の型ができてから公開し直す。公開し直すとき、期限の引数の型が変わる破壊的変更になる。
-//! 入口が外に出ないため、[`BeginRequest`]・[`BeginOutcome`]・[`FlowState`] などは今は外から作れず、受け取ることもない。
-//! それでも公開のまま残す理由: 公開し直すときの型の名前・欄の非公開の形を変えないため（`non_exhaustive`・非公開の欄で外から作れない形は
-//! 今のまま保たれる）と、下の `compile_fail` で外から作れないことを確かめ続けるため。
-//! TODO(#5391): 検査を通した期限の型ができたら、入口を公開し直す。
+//! 入口 [`begin_external_login`] は `pub(crate)` で crate の外から呼べない（利用者の決定 2026-12-01。M1）。期限 `expires_at_ms` を
+//! 検査せずに受け、`PLG-4`・`HOST-17` は検査（`validate`）を通した値から取ることを求めるため。検査を通した期限の型ができたら
+//! 公開し直す（期限の引数の型が変わる破壊的変更。TODO(#5391)）。入口が外に出ないので [`BeginRequest`]・[`BeginOutcome`]・
+//! [`FlowState`] などは今は外から作れないが、公開し直すときの型の名前・欄の形を変えないため公開のまま残し、下の `compile_fail` で確かめ続ける。
 //!
-//! 状態: 名前・置き場・module 名はすべて仮称で〔提案〕、人の確認待ちである（ACPT-7）。
-//! この module があることは `PLG-1` を満たしたことを意味しない。完了の側（コールバックの入力から
-//! 接続・Plugin を選び直す経路が 0 件であること、別の接続のコールバックの受理が 0 件であること）は含まない。
+//! 状態: 名前・置き場・module 名はすべて仮称で〔提案〕、人の確認待ち（ACPT-7）。この module があることは `PLG-1` を満たしたことを
+//! 意味しない。完了の側（コールバックから接続・Plugin を選び直す経路 0 件・別の接続のコールバックの受理 0 件）は含まない。
 //!
-//! 進行中の状態 [`FlowState`]（TASK-729 2/10）は、接続（[`PinnedConnection`]）・処理 ID・目的・ブラウザとの結び付けの値・期限を持つ。
-//! 不変条件は 3 つ。接続は登録簿から固定した値だけが入る・結び付けの値は取り出せない（`SECR-16`・`AUDB-73`）・
-//! 欄は非公開で外から作れない（作る口は crate 内の 1 つだけ。`PLG-1`）。結び付けの値は `SecretString` で持つ（`PLG-2`・`AUDB-73`）。
-//! 目的は閉じた列挙で、ログイン・連結・step-up を区別する（`PLG-2`）。
-//! `FlowState` があることは `PLG-1`・`PLG-2` を満たしたことを意味しない（別のブラウザ・処理・接続・目的の拒否は #5389・#5390・#5394）。
+//! 進行中の状態 [`FlowState`]（TASK-729 2/10）は、登録簿から固定した接続（[`PinnedConnection`]）・処理 ID・目的（ログイン・連結・step-up の閉じた列挙。
+//! `PLG-2`）・ブラウザとの結び付けの値（`SecretString` で持ち取り出せない。`SECR-16`・`AUDB-73`・`PLG-2`）・期限を持つ。欄は非公開で
+//! 外から作れず、作る口は crate 内の 1 つだけ（`PLG-1`）。`FlowState` があることは `PLG-1`・`PLG-2` を満たしたことを意味しない
+//! （別のブラウザ・処理・接続・目的の拒否は #5389・#5390・#5394）。
 //!
-//! やらないこと（受け先）:
-//! - `state` の生成・処理 ID の生成（`Rng` が要る。`TASK-721`）→ #5388。処理 ID は呼び出し元から受ける（`DPOL-3`）
-//! - ブラウザとの結び付けの照合・ハッシュでの保存形 → #5389、保存と一度だけの消費 → #5390・`TASK-793`、期限の値と判定 → #5391・#5392
-//! - `return_to` → `TASK-774`、連結の目的での本人への結び付け → `TASK-752`、`nonce`・`code_verifier` → `TASK-730`
-//! - 接続の登録の検査・方式の列挙 → `TASK-743`、Plugin の登録 → `TASK-738`、無効化された接続の拒否（`PLG-40`）→ `TASK-746`
+//! やらないこと（受け先）: `state` の生成・処理 ID の生成（`Rng` が要る。`TASK-721`）→ #5388（処理 ID は呼び出し元から受ける。`DPOL-3`）／
+//! ブラウザとの結び付けの照合・ハッシュでの保存形 → #5389／保存と一度だけの消費 → #5390・`TASK-793`／期限の値と判定 → #5391・#5392／
+//! `return_to` → `TASK-774`／連結の目的での本人への結び付け → `TASK-752`／`nonce`・`code_verifier` → `TASK-730`／
+//! 接続の登録の検査・方式の列挙 → `TASK-743`／Plugin の登録 → `TASK-738`／無効化された接続の拒否（`PLG-40`）→ `TASK-746`。
 //!
-//! 外から [`PinnedConnection`] を作れないことは次で確かめる。`compile_fail` は別の誤りでも合格になるため、
-//! 同じ形で公開の型を名指しする合格の例を先に置く（陽性対照。stable の rustdoc は誤りコードを照合しない）。
-//!
+//! 外から [`PinnedConnection`] を作れないことは次で確かめる（`compile_fail` は別の誤りでも合格になるため、同じ形で公開の型を
+//! 名指しする合格の例を先に置く。stable の rustdoc は誤りコードを照合しない）。
 //! ```
 //! // 陽性対照: 公開の型は名指しできる
 //! use fandhe_auth_core::external_login::{ConnectionId, PluginId, PinnedConnection};
@@ -46,7 +39,6 @@
 //! let _ = PluginId::new("p").unwrap();
 //! fn _takes(_: Option<PinnedConnection>) {}
 //! ```
-//!
 //! ```compile_fail
 //! // PLG-1: 構造体リテラルで作れない（欄が非公開）
 //! use fandhe_auth_core::external_login::{ConnectionId, PluginId, PinnedConnection};
@@ -55,15 +47,12 @@
 //!     plugin_id: PluginId::new("p").unwrap(),
 //! };
 //! ```
-//!
 //! ```compile_fail
 //! // PLG-1: Default で作れない
 //! use fandhe_auth_core::external_login::PinnedConnection;
 //! let _ = PinnedConnection::default();
 //! ```
-//!
 //! `FlowState`・`BrowserBinding` も同じ形で確かめる（陽性対照を先に置く）。
-//!
 //! ```
 //! // 陽性対照: 公開の型は名指しできる
 //! use fandhe_auth_core::external_login::{BrowserBinding, FlowId, FlowPurpose, FlowState};
@@ -73,7 +62,6 @@
 //! let _ = BrowserBinding::new(SecretString::new(std::iter::repeat_n('x', 8).collect::<String>()));
 //! fn _takes(_: Option<FlowState>) {}
 //! ```
-//!
 //! ```compile_fail
 //! // PLG-1: FlowState は構造体リテラルで作れない（欄が非公開）
 //! use fandhe_auth_core::external_login::{
@@ -90,20 +78,17 @@
 //!     expires_at_ms: 0,
 //! };
 //! ```
-//!
 //! ```compile_fail
 //! // PLG-1: FlowState は Default で作れない
 //! use fandhe_auth_core::external_login::FlowState;
 //! let _ = FlowState::default();
 //! ```
-//!
 //! ```compile_fail
 //! // SECR-16: BrowserBinding は構造体リテラルで作れない
 //! use fandhe_auth_core::external_login::BrowserBinding;
 //! use fandhe_auth_secret::SecretString;
 //! let _ = BrowserBinding { value: SecretString::new(std::iter::repeat_n('x', 8).collect::<String>()) };
 //! ```
-//!
 //! ```compile_fail
 //! // SECR-16: BrowserBinding から値を取り出す口は無い
 //! use fandhe_auth_core::external_login::BrowserBinding;

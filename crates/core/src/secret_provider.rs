@@ -1,24 +1,21 @@
 //! 秘密の提供のポート `SecretProvider`（`HOST-3`）と、接続ごとの秘密の入れ物。
 //!
-//! 呼ぶ側は本体（または Plugin に渡す前の本体）、実装する側は組込み先である。
-//! 本体は秘密の保管の実装を持たず、この契約越しに接続 ID を渡して秘密を受ける。
-//! I/O・非同期ランタイム・ログを持たない（`DPOL-1`・`HOST-22`）。
+//! 呼ぶ側は本体（または Plugin に渡す前の本体）、実装する側は組込み先である。本体は秘密の保管の実装を持たず、
+//! この契約越しに接続 ID を渡して秘密を受ける。I/O・非同期ランタイム・ログを持たない（`DPOL-1`・`HOST-22`）。
 //!
 //! 非同期の形は `HOST-21` の追記（`D-2026-11-21-8`）に従い、特定のランタイムに依存しない。
 //! `dyn` の取り方は未決（`TASK-714`）で、この形は `dyn` では持てない。
 //!
-//! 状態: 置き場・module 名・型名は提案で、人の確認待ち（`ACPT-7`）。
-//! この module があることは `HOST-3`・`HOST-4` を満たしたことを意味しない。
-//! `ports` module への統合は人が決める。
+//! 状態: 置き場・module 名・型名は提案で、人の確認待ち（`ACPT-7`）。この module があることは `HOST-3`・`HOST-4` を
+//! 満たしたことを意味しない。`ports` module への統合は人が決める。
 //!
 //! 範囲は接続の秘密の口（`connection_secrets`）だけである。鍵の材料（署名鍵・`sub` の導出の鍵・HMAC の鍵・KEK）の口は、
 //! 範囲が未決（G6。`D-2026-11-21-12`）のため置かない。
 //!
-//! 扱わないもの（兄弟の段で扱う）: 誤りの残りの種類（`TASK-722` 2/8）、失敗の扱い（`HOST-5`。3/8）、
-//! 代替アダプター（4/8）、回転（`HOST-6`。5/8）、ログ・記録の走査（6/8）、契約テスト（`HOST-24`・`HOST-25`。7/8）、文書（8/8）。
+//! 扱わないもの（兄弟の段で扱う）: 誤りの残りの種類（`TASK-722` 2/8）、失敗の扱い（`HOST-5`。3/8）、代替アダプター（4/8）、
+//! 回転（`HOST-6`。5/8）、ログ・記録の走査（6/8）、契約テスト（`HOST-24`・`HOST-25`。7/8）、文書（8/8）。
 //!
 //! 使い方の例（同期の模擬実装。ランタイムなしで poll する）:
-//!
 //! ```
 //! use std::future::Future;
 //! use std::task::{Context, Poll, Waker};
@@ -48,16 +45,13 @@
 //! let Poll::Ready(Ok(s)) = fut.as_mut().poll(&mut cx) else { panic!() };
 //! assert_eq!(s.connection_id().as_str(), "c1");
 //! ```
-//!
 //! 構造体リテラルでは作れない（欄は非公開）。陽性対照は `new`:
-//!
 //! ```
 //! use fandhe_auth_core::external_login::ConnectionId;
 //! use fandhe_auth_core::secret_provider::ConnectionSecrets;
 //! use fandhe_auth_secret::SecretString;
 //! let _ = ConnectionSecrets::new(ConnectionId::new("c").unwrap(), SecretString::new(format!("v{}", 6 * 7)));
 //! ```
-//!
 //! ```compile_fail
 //! use fandhe_auth_core::external_login::ConnectionId;
 //! use fandhe_auth_core::secret_provider::ConnectionSecrets;
@@ -67,29 +61,22 @@
 //!     client_secret: SecretString::new(format!("v{}", 6 * 7)),
 //! };
 //! ```
-//!
 //! `Default` を持たない:
-//!
 //! ```compile_fail
 //! use fandhe_auth_core::secret_provider::ConnectionSecrets;
 //! let _ = ConnectionSecrets::default();
 //! ```
-//!
 //! `Display` を持たない（`SECR-12`）:
-//!
 //! ```compile_fail
 //! use fandhe_auth_core::secret_provider::ConnectionSecrets;
 //! fn show(s: &ConnectionSecrets) -> String { format!("{}", s) }
 //! ```
-//!
 //! 外の crate から `SecretError` を網羅 match できない（`non_exhaustive`）。陽性対照は `_` つきの match:
-//!
 //! ```
 //! use fandhe_auth_core::secret_provider::SecretError;
 //! fn f(e: SecretError) -> u8 { match e { SecretError::Missing => 1, _ => 0 } }
 //! assert_eq!(f(SecretError::Missing), 1);
 //! ```
-//!
 //! ```compile_fail
 //! use fandhe_auth_core::secret_provider::SecretError;
 //! fn f(e: SecretError) -> u8 { match e { SecretError::Missing => 1 } }
