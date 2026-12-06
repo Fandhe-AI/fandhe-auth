@@ -1,41 +1,32 @@
 //! 組込み先の認可のポート `HostAuthorizer` の契約と誤りの型（TASK-725 1/6。HOST-14）。
 //!
-//! 呼ぶ側は本体、実装する側は組込み先。本体は管理操作の実行の前にこの口で認可を問い、
-//! `Ok(Decision::Allow)` のときだけ次の判定（再認証の窓・確認の明示・人の承認者）に進める。
-//! `Decision::Deny` と `Err(AuthorizeError)` は拒否として扱う（HOST-14・HOST-15）。
+//! 呼ぶ側は本体、実装する側は組込み先。本体は管理操作の実行の前にこの口で認可を問い、`Ok(Decision::Allow)` のときだけ
+//! 次の判定（再認証の窓・確認の明示・人の承認者）に進める。`Decision::Deny` と `Err(AuthorizeError)` は拒否として扱う
+//! （HOST-14・HOST-15）。名前・置き場・`AdminAction` と `AuthorizeError` の集合は〔提案〕で、人の確認待ち（ACPT-7）。
+//! 口の形は `D-2026-11-21-8`（HOST-21 の追記）に従い、特定のランタイムに依存しない（DPOL-1）。`actor`・`resource` は
+//! 不透明な識別子で、組込み先の組織・所属の型を含まない（LIB-3）。
 //!
-//! 名前・置き場・`AdminAction` と `AuthorizeError` の集合は〔提案〕で、人の確認待ち（ACPT-7）。
-//! 口の形は `D-2026-11-21-8`（HOST-21 の追記）に従い、特定のランタイムに依存しない（DPOL-1）。
-//! `actor`・`resource` は不透明な識別子で、組込み先の組織・所属の型を含まない（LIB-3）。
-//!
-//! 本段で扱わないもの: 誤りを拒否へ畳む処理と外向きの応答の同形化（HOST-15。#5286）、
-//! 人の承認を `Allow` だけで通さない規則（HOST-16・HAPR-1。#5287）、代替アダプター（#5288）、
-//! 契約テスト（#5289）、`HostDeps` と `dyn` の取り方（TASK-714）。
+//! 本段で扱わないもの: 誤りを拒否へ畳む処理と外向きの応答の同形化（HOST-15。#5286）、人の承認を `Allow` だけで通さない規則
+//! （HOST-16・HAPR-1。#5287）、代替アダプター（#5288）、契約テスト（#5289）、`HostDeps` と `dyn` の取り方（TASK-714）。
 //!
 //! # 型で閉じる道
 //!
 //! `Decision` に `Default`・`From<bool>` は無い。
-//!
 //! ```compile_fail
 //! use fandhe_auth_core::host_authorizer::Decision;
 //! let _ = Decision::default();
 //! ```
-//!
 //! ```compile_fail
 //! use fandhe_auth_core::host_authorizer::Decision;
 //! let _ = Decision::from(true);
 //! ```
-//!
 //! 陽性対照:
-//!
 //! ```
 //! use fandhe_auth_core::host_authorizer::Decision;
 //! let d = Decision::Deny;
 //! assert_eq!(d, Decision::Deny);
 //! ```
-//!
 //! `AuthorizeError` は `#[non_exhaustive]` で、外の crate の網羅 `match` は通らない。
-//!
 //! ```compile_fail
 //! use fandhe_auth_core::host_authorizer::AuthorizeError;
 //! fn f(e: AuthorizeError) -> u8 {
@@ -46,7 +37,6 @@
 //!     }
 //! }
 //! ```
-//!
 //! ```
 //! use fandhe_auth_core::host_authorizer::AuthorizeError;
 //! fn f(e: AuthorizeError) -> u8 {
@@ -57,16 +47,13 @@
 //! }
 //! assert_eq!(f(AuthorizeError::Timeout), 1);
 //! ```
-//!
 //! 不透明な識別子を経ずに `authorize` を呼べない。
-//!
 //! ```compile_fail
 //! use fandhe_auth_core::host_authorizer::{AdminAction, HostAuthorizer};
 //! async fn f(h: &impl HostAuthorizer) {
 //!     let _ = h.authorize("a", AdminAction::Invite, "r").await;
 //! }
 //! ```
-//!
 //! ```
 //! use fandhe_auth_core::host_authorizer::{ActorId, AdminAction, HostAuthorizer, ResourceId};
 //! async fn f(h: &impl HostAuthorizer) {

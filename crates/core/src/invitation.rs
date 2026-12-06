@@ -1,67 +1,54 @@
 //! 招待の値の検査と、登録の開始（`invite/start`）の判定（仮称。#411・`TASK-246` の 1/6）。
 //!
-//! 役割: 招待が無い・不明・不正な形・使用済みの値では、登録の開始が成立しないことを型と関数で表す
-//! （`LIFE-4`・`D-2026-10-15-23`。招待なしの自由な登録の経路は作らない）。
-//! 開始に進めることの印 [`InviteStartAccepted`] を作る道は [`decide_invite_start`] の成功だけである。
-//! 後続の検査（`handle_taken` の見せ分け = `LIFE-13` は有効な招待の後に行う）は、この印を要求する形で繋ぐ。
+//! 役割: 招待が無い・不明・不正な形・使用済みの値では、登録の開始が成立しないことを型と関数で表す（`LIFE-4`・
+//! `D-2026-10-15-23`。招待なしの自由な登録の経路は作らない）。開始に進めることの印 [`InviteStartAccepted`] を作る道は
+//! [`decide_invite_start`] の成功だけで、後続の検査（`handle_taken` の見せ分け = `LIFE-13` は有効な招待の後）はこの印を要求する形で繋ぐ。
 //!
-//! 境界: 本体は判定の意味だけを持つ。`invite/start` の受付・値のハッシュ化・DB の照会・401 `invite_invalid` の出力・
-//! Cookie は組込み先の担当で、ここには置かない（`LIB-1`・`LIB-3`・`D-2026-10-30-1`・`A-2026-10-30-12`）。
-//! I/O・時刻の読み取り・乱数を持たず、時刻は UTC のミリ秒の整数で引数から受ける（`DPOL-1`・`DPOL-3`・`AUDB-16`）。
-//! ハッシュの計算は本体で行わない（`DPOL-47`。保存の形は `SECR-34`）。
+//! 境界: 本体は判定の意味だけを持つ。`invite/start` の受付・値のハッシュ化・DB の照会・401 `invite_invalid` の出力・Cookie は
+//! 組込み先の担当（`LIB-1`・`LIB-3`・`D-2026-10-30-1`・`A-2026-10-30-12`）。I/O・時刻の読み取り・乱数を持たず、時刻は UTC の
+//! ミリ秒の整数で引数から受ける（`DPOL-1`・`DPOL-3`・`AUDB-16`）。ハッシュの計算は本体で行わない（`DPOL-47`。保存の形は `SECR-34`）。
 //!
 //! 2 段の判定:
 //! 1. 第 1 段 [`check_invite_value`] は、値が無い・書式の外なら照会に進ませない（`Missing`・`Malformed`）。
 //! 2. 第 2 段 [`decide_invite_start`] は、呼び出し元が照会した [`InviteRecord`] と時刻から決める。進む腕は
 //!    「見つかった・未使用・`now < expires_at`」の 1 つだけで、他はすべて拒否する（fail-closed。`exp` ちょうども拒否）。
-//!
 //! 3. 入口 `redeem_invite_start`（`pub(crate)`）は 1・照会（`InviteLookup`）・2 を 1 つにまとめる（`Invitation::redeem` の開始の側。仮称）。
 //!    照会に渡す値は検査した値そのもので、検査の前に照会しない。完了の側（消費・本人の作成。`LIFE-10`・`LIFE-11`）は
 //!    `TASK-247` の担当で、ここでは消費しない。名前・形が仮称の間は crate の外に出さない（利用者の決定 2026-12-01）。
 //!
-//! 限界: 1・2 を個別に使うと、検査を通した値と照会の値が同じことは型では縛れない。`redeem_invite_start` を使えば
-//! 同じ値になる。照会の失敗（DB 不達など）は [`InviteRecord`] に入れず、`InviteRedeemError::LookupFailed` で返す。
-//! 組込み先の誤りの経路（`AVLB-22`）になり、[`InviteStartAccepted`] に届かない。
+//! 限界: 1・2 を個別に使うと、検査を通した値と照会の値が同じことは型では縛れない（`redeem_invite_start` なら同じ値になる）。
+//! 照会の失敗（DB 不達など）は [`InviteRecord`] に入れず `InviteRedeemError::LookupFailed` で返し、組込み先の誤りの経路（`AVLB-22`）に
+//! なって [`InviteStartAccepted`] に届かない。外へ出す拒否は [`InviteInvalid`] の 1 種類で理由を運ばず（`THRT-25`）、内部の理由は
+//! `pub(crate)` で外に出さない（`uniform_failure::LoginFailureReason` の前例に合わせた〔提案〕）。応答の同形・時間の差は `TASK-473`、
+//! `UniformFailure`（`UISF-31`）への畳み込みは #5814。時間の差の許容値は測って決める持ち越しで、推測の値を置かない（`THRT-29`）。
 //!
-//! 外へ出す拒否は [`InviteInvalid`] の 1 種類で、理由を運ばない（`THRT-25`）。内部の理由は `pub(crate)` で
-//! crate の外に出さない（`uniform_failure::LoginFailureReason` の前例に合わせた〔提案〕）。
-//! 応答の同形・時間の差は `TASK-473`、`UniformFailure`（`UISF-31`）への畳み込みは #5814 で扱う。
-//! 時間の差の許容値は測って決める持ち越しで、推測の値を置かない（`THRT-29`）。
+//! 登録の開始の経路（#412・`TASK-246` の 2/6）: 公開の入口は [`check_invite_value`] → [`decide_invite_start`] の 1 本だけで、
+//! `redeem_invite_start` は `check_value_reason` と `decide_reason` を通り印を自分では作らない。2 つの印を作る箇所は各 1 つ、
+//! 招待なしで開始に進む道は 0 件で、`tests/invitation_registration_paths.rs`（ソースの走査と型の確認。〔仮想〕）が確かめる。
+//! 本人を作る経路の走査は `TASK-249`、`invite/start` の HTTP は組込み先、ストレージ実装に流す契約テストの形は `TASK-718`・`TASK-584` の担当。
 //!
-//! 登録の開始の経路の一覧（#412・`TASK-246` の 2/6）: 公開の入口は [`check_invite_value`] → [`decide_invite_start`] の
-//! 1 本だけである。crate 内の入口 `redeem_invite_start` は `check_value_reason` と `decide_reason` を通り、印を自分では作らない。
-//! 2 つの印を作る箇所は各 1 つ、招待なしで開始に進む道は 0 件である。
-//! 確認は `tests/invitation_registration_paths.rs`（ソースの走査と型の確認。〔仮想〕）。
-//! 本人を作る経路の走査は `TASK-249`、HTTP の経路は組込み先の担当である。
-//!
-//! 状態: 型・関数の名前は仮称で、人の確認待ちである。この module があることは `LIFE-4` を満たしたことを
-//! 意味しない（ステータスは spec の記録のまま。`ACPT-7`）。`invite/start` の HTTP は組込み先の担当である。組込み先のストレージ実装に流す契約テストの形は `TASK-718`・`TASK-584` の担当。
+//! 状態: 型・関数の名前は仮称で、人の確認待ち。この module があることは `LIFE-4` を満たしたことを意味しない（ステータスは spec の記録のまま。`ACPT-7`）。
 //!
 //! 外から作れないことは次で確かめる（`compile_fail` は別の誤りでも合格になるため、陽性対照を先に置く）。
-//!
 //! ```
 //! // 陽性対照: 公開の型は名指しできる
 //! use fandhe_auth_core::invitation::{InviteInvalid, InviteStartAccepted, InviteValueChecked};
 //! let _ = core::mem::size_of::<(InviteInvalid, InviteStartAccepted, InviteValueChecked)>();
 //! ```
-//!
 //! ```compile_fail
 //! // LIFE-4: 開始の印は外から作れない（非公開の欄）
 //! use fandhe_auth_core::invitation::InviteStartAccepted;
 //! let _ = InviteStartAccepted { _private: () };
 //! ```
-//!
 //! ```compile_fail
 //! // LIFE-4: 形の検査を通した印も外から作れない
 //! use fandhe_auth_core::invitation::InviteValueChecked;
 //! let _ = InviteValueChecked { _private: () };
 //! ```
-//!
 //! ```compile_fail
 //! // THRT-25: 内部の理由は crate の外に出ていない
 //! use fandhe_auth_core::invitation::InviteRejectReason;
 //! ```
-//!
 //! ```compile_fail
 //! // THRT-25: 拒否は Display を持たない（文言は組込み先の担当）
 //! use fandhe_auth_core::invitation::InviteInvalid;

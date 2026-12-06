@@ -1,31 +1,24 @@
 //! 外部ログインの検証結果の型（仮称 `ExternalAssertion`）の骨組み。
 //!
-//! 役割: Plugin が外部の認証（OIDC・OAuth・SAML）の検証を終えた結果として、本体へ返す型。
-//! 本体が受け入れる結果はこの型だけで、生の ID トークン・userinfo の JSON・外部のトークンを
-//! 受ける公開の口を置かない（`PLG-11`・`PLG-12`）。作る側は Plugin、照合する側は本体である（`PLG-43`）。
-//!
-//! 根拠: `PLG-11`（接続 ID・issuer・subject・認証根拠が必須）、`PLG-13`（認証根拠の種別は必須で、
-//! OIDC・OAuth・SAML を区別できる）、`PLG-22`（同一プロセスの Plugin は信頼済みコードで、
-//! この封じは誤りを防ぐためのもの。悪意のあるコードからの隔離ではない）、`D-2026-11-21-9`。
+//! 役割: Plugin が外部の認証（OIDC・OAuth・SAML）の検証を終えた結果として、本体へ返す型。本体が受け入れる結果は
+//! この型だけで、生の ID トークン・userinfo の JSON・外部のトークンを受ける公開の口を置かない（`PLG-11`・`PLG-12`）。
+//! 作る側は Plugin、照合する側は本体（`PLG-43`）。根拠は `PLG-11`（接続 ID・issuer・subject・認証根拠が必須）・
+//! `PLG-13`（認証根拠の種別は必須で、OIDC・OAuth・SAML を区別できる）・`PLG-22`（同一プロセスの Plugin は信頼済みコードで、
+//! この封じは誤りを防ぐためのもの。悪意のあるコードからの隔離ではない）・`D-2026-11-21-9`。
 //!
 //! 境界: I/O・時刻・乱数・ログを持たない（`DPOL-1`）。依存を足さない。検証を外す feature・環境変数を置かない
-//! （`DPOL-28`・`DPOL-30`〜`DPOL-32`）。暫定の公開コンストラクタを置かない件そのものは、spec の根拠なし
-//! （この repo の方針）。
+//! （`DPOL-28`・`DPOL-30`〜`DPOL-32`）。暫定の公開コンストラクタを置かない件そのものは、spec の根拠なし（この repo の方針）。
 //!
-//! 状態: 名前・置き場はすべて仮称・〔提案〕で、人の確認待ちである（ACPT-7）。この module があることは
-//! `PLG-11` を満たしたことを意味しない。subject の出所の値の集合（G11）は未決で、ここに置かない
-//! （G11 は `TASK-732` の受け先。着手の前に利用者が決める。`D-2026-11-21-12` の (4)(b)・`D-2026-11-21-14`。
-//! 決めた記録は無い。値はまだ置かない）。
+//! 状態: 名前・置き場はすべて仮称・〔提案〕で、人の確認待ちである（ACPT-7）。この module があることは `PLG-11` を満たしたことを
+//! 意味しない。subject の出所の値の集合（G11）は未決で、ここに置かない（`TASK-732` の受け先。着手の前に利用者が決める。
+//! `D-2026-11-21-12` の (4)(b)・`D-2026-11-21-14`。決めた記録は無い）。
 //!
 //! やらないこと（受け先）:
 //! - 方式ごとの検証済みの根拠の中身・照合・「不明」の欄: `TASK-743`
-//! - 属性・subject の安定性の検査: #5399（`PLG-15`）
-//! - 検証前後の値の型の分離: #5398（`PLG-12`）
+//! - 属性・subject の安定性の検査: #5399（`PLG-15`）。検証前後の値の型の分離: #5398（`PLG-12`）
 //! - 網羅の試験・fuzz・秘密値の確認・使い方の文書: #5400〜#5404
 //!
-//! 外から作れないことは次で確かめる。`compile_fail` は別の誤りでも合格になるため、
-//! 同じ import の合格の例を先に置く（陽性対照）。
-//!
+//! 外から作れないことは次で確かめる。`compile_fail` は別の誤りでも合格になるため、同じ import の合格の例を先に置く（陽性対照）。
 //! ```
 //! // 陽性対照: 公開の型は名指しでき、newtype は作れる
 //! use fandhe_auth_core::external_assertion::{
@@ -39,7 +32,6 @@
 //! let _ = EvidenceKind::Oidc;
 //! fn _names(_: Option<ExternalAssertion>, _: Option<&VerificationScope>) {}
 //! ```
-//!
 //! ```compile_fail
 //! // PLG-11: 構造体リテラルで作れない（欄が非公開）
 //! use fandhe_auth_core::external_assertion::{
@@ -53,7 +45,6 @@
 //!     evidence: AuthEvidence::new(EvidenceKind::Oidc),
 //! };
 //! ```
-//!
 //! ```compile_fail
 //! // PLG-11: 検証済みの印なしでは ExternalAssertion::new を呼べない（印を作る手段が外に無い）
 //! use fandhe_auth_core::external_assertion::{
@@ -69,31 +60,26 @@
 //!     AuthEvidence::new(EvidenceKind::Oidc),
 //! );
 //! ```
-//!
 //! ```compile_fail
 //! // PLG-11: Default で作れない
 //! use fandhe_auth_core::external_assertion::ExternalAssertion;
 //! let _ = ExternalAssertion::default();
 //! ```
-//!
 //! ```compile_fail
 //! // PLG-11: 検証済みの印を構造体リテラルで作れない
 //! use fandhe_auth_core::external_assertion::VerificationScope;
 //! let _ = VerificationScope { _private: () };
 //! ```
-//!
 //! ```compile_fail
 //! // PLG-11: 検証済みの印を crate の外から作れない
 //! use fandhe_auth_core::external_assertion::VerificationScope;
 //! let _ = VerificationScope::new();
 //! ```
-//!
 //! ```compile_fail
 //! // PLG-11: 検証済みの印を Default で作れない
 //! use fandhe_auth_core::external_assertion::VerificationScope;
 //! let _ = VerificationScope::default();
 //! ```
-//!
 //! ```compile_fail
 //! // PLG-11・PLG-12: 文字列から作れない
 //! use fandhe_auth_core::external_assertion::ExternalAssertion;
