@@ -56,21 +56,21 @@
 #   `.gitignore` で無視された本番メンバーの `*.rs`（`git ls-files --others --ignored --exclude-standard`）が 1 件でもあれば検査不能（2。走査の一覧に入らないため。
 #   手元の `target/` などは `crates/<メンバー>/` の下には無い前提で、あれば 2 になる）。試験専用メンバー・本番の `.rs` 以外の無視されたファイルは見ない。
 #   `members` の読み取り（check_members）は行頭の `members =` の最初の 1 件の `[` から最初の `]` まで（引用符の外の `#` から行末は除く）。
-#   読む前に check_root_manifest が、引用符の外の `members` の語をちょうど 1 件に限り、その 1 件も `[workspace]` の直下・深さ 0 の裸の key（`members =`）に限る（17 巡目。
-#   囮の表の `members` を読んで cargo が使う本物の `members` を見落とさないため）。0 件・2 件以上・他の表の下・dotted・inline・引用符付きは 2。`default-members` は `-` が語の字で当たらない。
+#   読む前に check_root_manifest が、引用符の外の `members` の語をちょうど 1 件に限り、その 1 件も `[workspace]` の直下・深さ 0 の裸の key（`members =`）に限る。
+#   囮の表の `members` を読んで cargo が使う本物の `members` を見落とさないため。0 件・2 件以上・他の表の下・dotted・inline・引用符付きは 2。`default-members` は `-` が語の字で当たらない。
 #   誤検出（安全側）: `[workspace]` 以外の表・key の名前に語 `members` を含む正当な変更（`[workspace.metadata.members]` 等）。
 #   `[project]` 系は一律 2 にする（`[package]` の旧名を別の書き方で通さないため）。深さ 0 の `project =`・`project.` は見出しの後でも当たるため、依存・feature の名前がちょうど `project` のときは誤検出になる（安全側）。
 #   ルートの Cargo.toml は `members` に加え、深さ 0 の `[package]`・`[[package]]`・`[package.*]`・`[project]` 系・見出しの前の `package`・`project` のキーを 2 にする（ルートの `[package]` は repo 直下の `src/`・`build.rs` を workspace のメンバーにして走査の外へ置けるため。`[workspace.package]`・`[profile.*.package.*]` は当たらない）。
 #   Cargo.toml の手読みは `[package]` の `autolib`・`autobins` 等を照合しない（`build` は許可リストで照合する。通すのは `build.rs`・`src/` の下の `*.rs`・`true`・`false` だけで、これらは本番メンバーの `*.rs` として H3 の対象）。試験の target の `lib`・`bin` 以外の inline table（`test = [{ path = … }]`）も照合しない。
 #   `lib`・`bin` という名前そのもののキー（`lib =`・`bin.`）は上位の記法として 2 にするため、依存・feature の名前がちょうど `lib`・`bin` のときは誤検出になる（安全側。`libc =` は当たらない）。
 #   本番メンバーの下の入れ子の `Cargo.toml` は追跡・未追跡（無視されないもの）の範囲だけで、`.gitignore` で無視された manifest は見えない。
-#   依存の `path`（15 巡目）: 本番メンバーの manifest の `path` という key は、本番の target の `path =` の行を除きすべて `"../<本番メンバー>"` の 1 形に限る（上の Cargo.toml の節）。
+#   依存の `path`: 本番メンバーの manifest の `path` という key は、本番の target の `path =` の行を除きすべて `"../<本番メンバー>"` の 1 形に限る（上の Cargo.toml の節）。
 #     ルートは `[patch]`・`[replace]`・`[workspace.dependencies]` を 2 にし、`exclude` を今の値に固定する。`path` の照合は行ごとで、複数行の値・複数行の inline table は 2。
 #     誤検出（安全側）: `path` という名前の依存・feature、ルートの `patch`・`replace`・`dependencies` の語を含む見出し・key（`[workspace.metadata.dependencies]` 等）、ルートで `exclude` を増やす正当な変更（この script の値も一緒に直す）。
 #     照合しないもの: `git`・`registry` の依存の中身（`scripts/check-crate-deps.sh`・依存監査の担当）、`workspace = true` の継承（ルートの `[workspace.dependencies]` が 0 件のため行き先は無い）、repo の外の cargo の設定（親ディレクトリの `.cargo/config*`・`CARGO_HOME`・`--config`・環境変数。見ない）。
 #     repo の中の `.cargo/config`・`.cargo/config.toml`（`paths`・`[patch]` でルートの `[patch]` の禁止を迂回できる）は check_cargo_config がルートと `crates/` の下のすべてのディレクトリ
-#     （シンボリックリンクを含む。追跡・未追跡・無視を問わない）で見て、あれば 2（17 巡目）。リンク切れ・ディレクトリの `config`・ディレクトリでない／検索権限の無い `.cargo` も 2（誤検出は安全側）。`.cargo` の下のそれ以外のファイルは見ない。
-#     path-bases（17 巡目）: 本番メンバーの manifest の引用符の外の `base` の key（`hasword` と同じ語の境界。`database`・`base64` は当たらない）と深さ 0 の `cargo-features` は 2
+#     （シンボリックリンクを含む。追跡・未追跡・無視を問わない）で見て、あれば 2。リンク切れ・ディレクトリの `config`・ディレクトリでない／検索権限の無い `.cargo` も 2（誤検出は安全側）。`.cargo` の下のそれ以外のファイルは見ない。
+#     path-bases: 本番メンバーの manifest の引用符の外の `base` の key（`hasword` と同じ語の境界。`database`・`base64` は当たらない）と深さ 0 の `cargo-features` は 2
 #     （`base` という名前の依存・feature は誤検出で安全側）。ルートの manifest は `base` を照合しない（`base` を書ける依存の表は、ルートでは `[workspace.dependencies]`・`[patch]` として 2 になる）。
 #   `#[path]` の検出は行ごとの式で、`#[path`・`#` だけの行・`:meta`・`#[$` を行のどこにあっても数え、`path` は後に `=`・コメントの開き（`/*`・`//`）・行末が続く形と、
 #   `cfg_attr` を含む行の `path` を数える（行をつないでは読まない）。
@@ -94,7 +94,7 @@
 #   合否に数えず、参考の `T:H3i` に出す（範囲の判定は `h3_filter` の range と同じ規則。判断: 2026-11-29。自己試験 S197〜S203）。`#[cfg(test)] mod` の中の
 #   `include_str!("screen_access.rs")` のような試験の取り込みを本番の違反にしないため。範囲の外の取り込みは今までどおり H3。
 #   範囲の中の `//` で始まる行は参考（`T:H3t`・`T:H3i`）にも出ない。
-#   6 巡目の指摘（次の 1〜8 は既知の限界として受け入れた。判断: 2026-11-29）:
+#   既知の限界として受け入れた次の 1〜8（判断: 2026-11-29）:
 #     1. Rust が空白として扱う U+0085・U+200E・U+200F・U+2028・U+2029 は `LC_ALL=C` の `[[:space:]]` に入らない。これを区切りに使った
 #        `#[`・`path`・`include_str`・`!`・`use`・`as` の形は H1・H3 を抜ける。
 #     2. マクロの `:ident`・`:tt`・`:path` などの断片で `path` を渡す形（`macro_rules!` の matcher に `$p:ident` を置き、本体の `#[cfg_attr(all(), $p = "…")] mod o;` へ
@@ -122,8 +122,6 @@
 #   （複数行の文字列の `"` の無い続きの行の `<SCRIPT>` は拾わない。照合は変えない）。
 #   `html_literal` の別名は、外部の crate の再公開・Cargo の `package =` による改名で入る分を追わない（依存監査の側に頼る）。
 #   `env!`・`option_env!` は本番メンバーでは 1 件でも H3（許可の形は作らない）。
-#   ただし試験の範囲（列 0 の `#[cfg(test)]` と `mod x {` から列 0 の `}` まで）の中の取り込みは H3 に数えず、参考の `T:H3i` に出す（判断: 2026-11-29）。
-#   範囲の中の `//` で始まる行は参考にも出ない。
 #   エスケープの本体（`push_text` の match の腕）は H0 の外。#5797 の試験で見る。
 #   小文字の 1 文字のタグ名（`<a`・`<b`・`<i`・`<p`）は `a<b {` のような式にも当たる（誤検出は名前を変えて直す方向で、fail-safe）。
 #
@@ -813,7 +811,7 @@ check_members() {
 #     それ以外は 2: `..` が 2 つ以上・`/` で始まる・`.`・`..` だけ・`//`・`\`・下位のパス・末尾の `/`・空白を含む・分類にない名前・一重引用符の文字列・文字列でない値・`path.x` の形・
 #     複数行の inline table（`{` と `}` の差が 0 でない行）・引用符付きの key（`{ "path" = … }`。`"` の直後が `=`・`.`）。本番メンバーの今の依存の `path` は 0 件。
 #     `path` という名前の依存・feature（`path = "1"`・`path = []`）は誤検出で 2（安全側）。
-#   - path-bases（17 巡目）: 引用符の外の `base` の語（依存の `base = "名"` で `path` の起点を別名へ向ける key。`hasword` と同じ語の境界）と、深さ 0 の `cargo-features`。
+#   - path-bases: 引用符の外の `base` の語（依存の `base = "名"` で `path` の起点を別名へ向ける key。`hasword` と同じ語の境界）と、深さ 0 の `cargo-features`。
 #     `database`・`base64`・`base-x`・文字列の中の語は当たらない。`base` という名前の依存・feature は誤検出で 2（安全側）。
 check_manifest_paths() {
   local rc=0
@@ -855,7 +853,7 @@ check_manifest_paths() {
       if (!(sec != "" && depth == 0 && t ~ /^path[ \t]*=/)) {
         if (deppath(t) || quotedkey(t) || bnet(t) != 0) bad = 1
       }
-      # path-bases（17 巡目）: 依存の `base`（`path` の起点を別名へ向ける key）と、深さ 0 の `cargo-features`（path-bases の有効化）は 2。
+      # path-bases: 依存の `base`（`path` の起点を別名へ向ける key）と、深さ 0 の `cargo-features`（path-bases の有効化）は 2。
       # `base` の語の境界は hasword と同じ（`database`・`base64`・`base-x` は当たらない）。`base` という名前の依存・feature は誤検出（安全側）。
       if (hasword(t, "base")) bad = 1
       if (depth == 0 && hasword(t, "cargo-features")) bad = 1
@@ -958,7 +956,7 @@ check_root_manifest() {
       nsp = t; gsub(/[ \t]/, "", nsp)
       if (nsp == "exclude=[\"crates/trial-deps/fuzz\"]") nex++
       else if (hasword(u, "exclude")) bad = 1
-      # `members`（17 巡目）: 引用符の外の語は全体でちょうど 1 件で、その 1 件は `[workspace]` の直下・深さ 0 の裸の key（`members =`）に限る。
+      # `members`: 引用符の外の語は全体でちょうど 1 件で、その 1 件は `[workspace]` の直下・深さ 0 の裸の key（`members =`）に限る。
       # 他の表の下（`[workspace.metadata.x] members = …` の囮）・dotted・inline table・引用符付き・見出しの語は 2。`default-members` は `-` が語の字なので当たらない。
       if (hasword(u, "members")) {
         if (depth == 0 && cur == "[workspace]" && t ~ /^members[ \t]*=/) nmem++
@@ -1175,7 +1173,7 @@ selftest() {
   : >"${out}"
   scan_include "${out}" "${t}/i12.rs"
   expect_count S125 H3 neg "${out}"
-  # 中2（5 巡目）: `path` の語・属性の断片は行のどこにあっても H3（誤検出は安全側）。部品ごとに、その部品だけが当たる fixture を置く。
+  # `path` の語・属性の断片は行のどこにあっても H3（誤検出は安全側）。部品ごとに、その部品だけが当たる fixture を置く。
   # inc <S 名> <pos|neg> <行>...: fixture を作って scan_include を流す。
   inc() {
     local sn="$1" want="$2"
@@ -1389,7 +1387,7 @@ selftest() {
   : >"${out}"
   check_h0 "${out}" "${t}/d_lexok.rs"
   expect_count S131 H0 neg "${out}"
-  # 中3（5 巡目）: 行を分けた matcher（`$` を含む行はすべて期待の行と照合する）と、`stringify!(` の中に期待の行を置く囮
+  # 行を分けた matcher（`$` を含む行はすべて期待の行と照合する）と、`stringify!(` の中に期待の行を置く囮
   mk d_split.rs "${base_ok[@]}" '($markup' ':expr) => {{'
   : >"${out}"
   check_h0 "${out}" "${t}/d_split.rs"
@@ -1773,7 +1771,7 @@ selftest() {
   mt S164 0 '[[test]]' 'name = "t"' 'path = "tests/t.rs"' '[[bench]]' 'path = "benches/b.rs"' '[[example]]' 'path = "examples/e.rs"' '[[bin]]' 'path = "src/main.rs"' '[lib]' 'path = "src/lib.rs"'
   mt S165 0 '[package]' 'name = "x"' 'keywords = [' '  "a",' '  "b",' ']' '[lib]' 'crate-type = ["lib"]' '[features]' 'f = { }' '[dependencies.z]' 'path = "../secret"'
   mt S166 0 '[package]' 'libc = "x"' 'binary = 1' '[dependencies]' 'a = { path = "../core", features = ["x"] } # note'
-  # 中1（5 巡目）: BOM・引用符の外の非 ASCII・深さ 0 の読めない行は検査不能（2）。引用符の中・コメントの非 ASCII は通す。
+  # BOM・引用符の外の非 ASCII・深さ 0 の読めない行は検査不能（2）。引用符の中・コメントの非 ASCII は通す。
   mt S186 2 $'\357\273\277[lib]' 'path = "../x.rs"'
   mt S187 2 $'\357\273\277[package]' 'name = "x"'
   mt S188 2 '[package]' 'name = "x"' $'x = 1 \303\251'
@@ -1827,7 +1825,7 @@ selftest() {
   rt S268 2 '[workspace]' 'members = ["crates/core"]' 'x = [' '[y]' ']' ']' '[package]'
   rt S269 0 '[workspace]' 'members = ["crates/core"]' '[workspace.package]' 'version = "0.0.0"' '[workspace.lints.rust]' 'unsafe_code = "forbid"' '[profile.dev.package."*"]' 'debug = "line-tables-only"' '[profile.release.package.foo]' 'opt-level = 3'
   rt S270 0 '# [package]' '[workspace] # [package]' 'members = ["crates/core"]' 'x = "[package]"'
-  # 中（15 巡目）: メンバーの manifest の依存の `path` は `../<本番メンバーの名前>` の 1 形だけを通す（それ以外は 2）。試験専用メンバーの名前・下位・外・絶対パス・
+  # メンバーの manifest の依存の `path` は `../<本番メンバーの名前>` の 1 形だけを通す（それ以外は 2）。試験専用メンバーの名前・下位・外・絶対パス・
   # 読めない形（一重引用符・複数行の inline table・引用符付きの `path` のキー・文字列でない値）も 2。`path` を含むだけの別のキー・値は通す。
   mt S271 0 '[dependencies]' 'a = { path = "../core" }'
   mt S272 0 '[dependencies]' 'a.path = "../secret"'
@@ -1891,7 +1889,7 @@ selftest() {
   mt S330 0 '[package]' 'description = "path = ../../tools/evil"' 'keywords = ["path", "path = x"]'
   mt S331 0 '[dependencies.x]' 'package = "path"' 'path = "../core" # path = "../../x"'
   mt S332 0 '[dependencies]' 'a = { version = "1", features = ["path"] }'
-  # 中（15 巡目）: ルートの manifest の `exclude` は今の値（`crates/trial-deps/fuzz` だけ）と同じ集合だけを通す。`[patch]`・`[replace]`・`[workspace.dependencies]` は 2。
+  # ルートの manifest の `exclude` は今の値（`crates/trial-deps/fuzz` だけ）と同じ集合だけを通す。`[patch]`・`[replace]`・`[workspace.dependencies]` は 2。
   rt S333 0 '[workspace]' 'members = ["crates/core"]' 'exclude = ["crates/trial-deps/fuzz"]'
   rt S334 0 '[workspace]' 'members = ["crates/core"]' 'exclude   =   [ "crates/trial-deps/fuzz" ]  # note'
   rt S335 0 '[workspace]' 'members = ["crates/core"]'
@@ -1935,7 +1933,7 @@ selftest() {
   rt S373 0 '[workspace]' 'members = ["crates/core"]' 'description = "patch replace dependencies exclude"'
   rt S374 0 '[workspace]' 'members = ["crates/core"]' 'my-patch = 1' 'replace-x = 2' 'dependencies_x = 3' 'excludes = 4'
   rt S375 0 '[workspace]' 'members = ["crates/core"]' 'exclude = ["crates/trial-deps/fuzz"]' '[workspace.package]' 'version = "0.0.0"' '[profile.dev.package."*"]' 'debug = "line-tables-only"'
-  # 中1（17 巡目）: ルートの `members` は引用符の外の語がちょうど 1 件で、`[workspace]` の直下・深さ 0 の裸の key に限る（囮の表の `members` を cargo は読まない）。
+  # ルートの `members` は引用符の外の語がちょうど 1 件で、`[workspace]` の直下・深さ 0 の裸の key に限る（囮の表の `members` を cargo は読まない）。
   rt S376 2 '[workspace.metadata.decoy]' 'members = ["crates/core"]' '[workspace]' 'members = ["tools/evil"]'
   rt S377 2 '[workspace]' 'resolver = "3"' '[workspace.metadata.x]' 'members = ["crates/core"]'
   rt S378 2 '[workspace]' 'resolver = "3"'
@@ -1952,12 +1950,12 @@ selftest() {
   rt S412 2 '[workspace]' 'x = {' 'members = ["tools/evil"]' '}'
   rt S413 2 '[workspace]' 'x = { members = ["tools/evil"] }'
   rt S389 2 '[workspace]' 'members = [' '  "crates/core",' ']' '[workspace.metadata.decoy]' 'members = ["crates/core"]'
-  # 18 巡目: 深さが負になる行・最後の深さが 0 でない・読めない形（qbad）は、それぞれ単独で 2（members は 1 件あり、他の規則に当たらない形）
+  # 深さが負になる行・最後の深さが 0 でない・読めない形（qbad）は、それぞれ単独で 2（members は 1 件あり、他の規則に当たらない形）
   rt S416 2 '[workspace]' 'members = ["crates/core"]' 'x = ]' 'y = ['
   rt S417 2 '[workspace]' 'members = ["crates/core"]' 'x = ['
   rt S418 2 '[workspace]' 'members = ["crates/core"]' 'x = "unterminated'
   rt S419 2 '[workspace]' 'members = ["crates/core"]' 'x = """a"""'
-  # 中2（17 巡目）: repo の中の `.cargo/config`・`.cargo/config.toml` は 2（ルートと `crates/` の下のすべてのディレクトリ。リンク切れ・シンボリックリンクのディレクトリを含む）。
+  # repo の中の `.cargo/config`・`.cargo/config.toml` は 2（ルートと `crates/` の下のすべてのディレクトリ。リンク切れ・シンボリックリンクのディレクトリを含む）。
   # cc <S 名> <期待> <作るもの>...: `file:<相対>`（空のファイル）・`broken:<相対>`（リンク切れ）・`link:<相対>:<先>`（リンク）・`dir:<相対>` を一時の木に作して check_cargo_config を流す。
   cc() {
     local sn="$1" want="$2" r=0 root a kind rel dst
@@ -2002,7 +2000,7 @@ selftest() {
     chmod 700 "${t}/cc_S403/.cargo"
     [ "${rc}" -eq 2 ] || fail_selftest S403 "check_cargo_config accepted an unsearchable .cargo (got ${rc})"
   fi
-  # 低3（17 巡目）: path-bases。引用符の外の `base` の key と、深さ 0 の `cargo-features` は 2。`database`・`base64`・`base-x`・文字列の中の語は通す。
+  # path-bases。引用符の外の `base` の key と、深さ 0 の `cargo-features` は 2。`database`・`base64`・`base-x`・文字列の中の語は通す。
   mt S404 2 '[dependencies]' 'a = { path = "../core", base = "x" }'
   mt S405 2 '[dependencies]' 'a.path = "../core"' 'a.base = "x"'
   mt S406 2 '[dependencies.a]' 'path = "../core"' 'base = "x"'
