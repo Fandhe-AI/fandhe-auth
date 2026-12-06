@@ -9,21 +9,15 @@
 //!   依存しない。この向きは `scripts/check-crate-deps.sh` の許可表で守る（LIB-4）。
 //! - 段階 1 のリリースのメンバーではない（LIB-14）。名前・置き場は仮称で、人が確定する。
 //!
-//! 設定: RP の値は設定で受ける（[`config::RpStubConfig`]）。数値はここには
-//! 書かない。本番の値として扱わない（A-2026-10-28-1）。環境変数・ファイルは読まない（DPOL-32）。
-//! 各値は [`config::StubValue`] と [`config::ValueMark`] で「仮置き」の印を必ず持ち、
-//! [`config::RpStubConfig::provisional_record`] で記録に残す（#67）。
+//! 設定: RP の値は設定で受ける（[`config::RpStubConfig`]）。数値はここには書かない。本番の値として扱わない
+//! （A-2026-10-28-1）。環境変数・ファイルは読まない（DPOL-32）。各値は [`config::StubValue`] と [`config::ValueMark`] で
+//! 「仮置き」の印を必ず持ち、[`config::RpStubConfig::provisional_record`] で記録に残す。
 //!
-//! 本人トークンの提示の受け口: [`presentation::IdentityTokenReceiver`]（#60）。
-//! `private_key_jwt` の assertion で口を呼ぶ模擬: [`assertion::RpAssertionCaller`]（#61）。
-//! 失効の通知（`logout_token`）の受け口: [`logout::LogoutTokenReceiver`]（#62）。
-//! 変更のフィードの取得の模擬: [`feed::ChangeFeedFetcher`]（#63）。
-//! 生存確認の受け口: [`heartbeat::HeartbeatReceiver`]（#64）。
-//! RP の JWKS を返す模擬: [`jwks::RpJwksEndpoint`]（#65）。
-//! RP が `fandhe-auth` の JWKS を取得する模擬: [`jwks::AuthJwksFetcher`]（#65）。
-//! 応答の遅れ・拒否の注入: [`fault::RpFaultInjector`]（#66）。
-//!
-//! 実物との差は `docs/stubs/rp-stub.md` に書いた（#69）。
+//! 受け口と模擬: [`presentation::IdentityTokenReceiver`]（本人トークンの提示）、[`assertion::RpAssertionCaller`]
+//! （`private_key_jwt` の assertion で口を呼ぶ）、[`logout::LogoutTokenReceiver`]（失効の通知 `logout_token`）、
+//! [`feed::ChangeFeedFetcher`]（変更のフィードの取得）、[`heartbeat::HeartbeatReceiver`]（生存確認）、
+//! [`jwks::RpJwksEndpoint`]（RP の JWKS を返す）、[`jwks::AuthJwksFetcher`]（`fandhe-auth` の JWKS の取得）、
+//! [`fault::RpFaultInjector`]（応答の遅れ・拒否の注入）。実物との差は `docs/stubs/rp-stub.md`。
 
 #![forbid(unsafe_code)]
 

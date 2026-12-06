@@ -1,42 +1,21 @@
 //! DB の遮断と遅延の注入（TASK-13 の 2/8）。試験専用で、本番のビルドには入らない。
 //!
-//! 役割: PostgreSQL の前に置くループバックの TCP 転送器 [`DbFaultProxy`] で、DB への経路の遮断と
-//! DB の応答の遅延を結合試験から注入する。注入と同時に 1/8 の [`FaultTimeline`] へ開始と解除を記録する。
-//! 呼び出し元は結合試験（試験ビルド）だけ。呼び出し先は [`crate::database::EndpointHandle`]（上流のポートの
-//! 取得）と [`super::record`]（記録）。Host（TASK-716）への結線はここに無く、[`DbFaultProxy::proxied_endpoint`]
-//! の口を置くだけにする（TODO(TASK-716): Host の構築時に転送器の接続情報を渡す）。
-//!
-//! 方式: PoC-7 の手順 6 の向き（fandhe-auth と PostgreSQL の間の転送器が応答に遅延を足す・経路を遮断する）に
-//! 合わせる。外部の crate は足さず `std::net` と `std::thread` だけで書く。
+//! 役割: PostgreSQL の前に置くループバックの TCP 転送器 [`DbFaultProxy`] で、DB への経路の遮断と DB の応答の遅延を
+//! 結合試験から注入し、開始と解除を 1/8 の [`FaultTimeline`] へ記録する。呼び出し元は結合試験（試験ビルド）だけ。
+//! 呼び出し先は [`crate::database::EndpointHandle`]（上流のポートの取得）と [`super::record`]。方式は PoC-7 の手順 6 の向きで、
+//! 外部の crate は足さず `std::net` と `std::thread` だけ。Host への結線はここに無い（TODO(TASK-716): [`DbFaultProxy::proxied_endpoint`] の接続情報を渡す）。
 //!
 //! 設計上の約束:
-//! - 待ち受けは `127.0.0.1` だけ。上流も `127.0.0.1` 固定で、受けるのはポートだけ（任意のホストへ転送しない）。
-//! - 転送は中身を読まない。TLS は素通しで、終端も復号もしない。中身・ポート・アドレスを記録・誤り・`Debug` に
-//!   出さない（SECR-11・SECR-23・SECR-26）。
-//! - 記録が成功してから状態を変える。「記録したのに注入していない」も「注入したのに記録が無い」も起こさない。
-//!   基準線の `FaultTimeline` への注入は記録が拒否するので、注入もされない（fail-closed）。
-//! - 環境変数・設定ファイル・feature で注入を切り替える経路を作らない（DPOL-30〜32）。
-//! - 遮断は既存の接続を切り、以後に accept した接続を直ちに閉じる。待ち受けは遮断中も閉じない（ポートを持ち続ける）。
-//!   accept・遮断の状態の確認・切断用の複製の登録は同じロックの下で行い、`block` の状態変更と切断も同じロックの下で行う（ORST-17）。
-//!   解除しても切れた接続は戻らないので、client は解除の後につなぎ直す。遅延は応答（上流から client）の向きの塊ごとに足す。
-//! - 接続の確立（上流への connect。上限 5 秒）は accept のスレッドで、ロックの外で同期に行う。上流は `127.0.0.1` で
-//!   通常は即座に結果が出るが、固まると後続の accept がその間止まる（試験専用の制約として受け入れる）。
-//! - 刻みの値（accept 5 ms・待ちの刻み 10 ms・上流への接続の上限 5 秒・遅延の上限）は開発の値で要件の値ではない
-//!   （THRT-29）。
+//! - 待ち受けも上流も `127.0.0.1` 固定で、受けるのはポートだけ（任意のホストへ転送しない）。
+//! - 転送は中身を読まない（TLS は素通しで終端も復号もしない）。中身・ポート・アドレスを記録・誤り・`Debug` に出さない（SECR-11・SECR-23・SECR-26）。
+//! - 記録が成功してから状態を変える（基準線への注入は記録が拒否するので注入もされない。fail-closed）。環境変数・設定ファイル・feature で注入を切り替える経路を作らない（DPOL-30〜32）。
+//! - 遮断は既存の接続を切り、以後に accept した接続を直ちに閉じる（待ち受けは遮断中も閉じない）。解除しても切れた接続は戻らないので client はつなぎ直す。遅延は応答（上流から client）の向きの塊ごとに足す。
+//! - 上流への connect（上限 5 秒）は accept のスレッドでロックの外で同期に行うため、固まると後続の accept がその間止まる（試験専用の制約）。
+//! - 刻み（accept 5 ms・待ち 10 ms・connect の上限 5 秒・遅延の上限）は開発の値で要件の値ではない（THRT-29）。
 //!
-//! 順序と境界の契約（#5983。詳細は `docs/harness/fault-injection.md`。ORST-17）:
-//! - `block`: ロック → `Applied` を記録 → 状態を入れて切断 → ロックを外す。記録が拒否されたら状態を変えない（fail-closed）。
-//!   `Applied` の時刻は実際の遮断の開始の下限で、`block` が戻った後は新しい塊を書かず、以後の accept は上流へ届けず切る。
-//! - 上流への接続の開始の保証は「事前確認の時点」までで、確認の後（ポートの取得・`connect_timeout`）に `block` が
-//!   完了しても上流への TCP の試行は起こり得る。ただし client のバイトは上流へ送らず切る。
-//! - `release_block`: ロック → 待ち受けの待ち行列を上限まで排出して切る → `Released` を記録 → 解く。
-//!   排出の後も、解除処理がロックを解放するまで accept のスレッドは進まない（ロックの解放の後に始まった接続は、使える上流があれば上流へ届く。
-//!   `Ok(())` は遮断の解除で転送の保証ではなく、上流が無い・上流への接続に失敗したときは解除の後でも閉じる）。
-//!   排出は `accept()` が `WouldBlock` を返した時点で終わるので、その後の解除までに待ち行列へ入った接続（解除と重なった接続）は解除の後に転送され得る（未定）。
-//!   `Ok(())` で戻った場合に限り、解除の前に待ち行列にあった接続は上流へ届かない（排出の上限を超えた分は保証外。
-//!   `docs/harness/fault-injection.md`）。`Err`（`DrainFailed`・記録の拒否）では遮断のままで、新規接続も切る。
-//!   待ち行列の空を確かめられない accept の失敗（`WouldBlock` 以外。fd 枯渇等）では `Released` を記録せず遮断のまま
-//!   `DrainFailed` で戻る（fail-closed）。呼び出しと重なった往復は未定で、試験の合否に使わない。
+//! 順序と境界の契約（ORST-17。詳細・排出の上限は `docs/harness/fault-injection.md`）:
+//! - `block`: ロック → `Applied` を記録 → 状態を入れて切断 → ロックを外す。accept・遮断の状態の確認・切断用の複製の登録と、`block` の状態変更・切断は同じロックの下で行う。記録が拒否されたら状態を変えない。`Applied` の時刻は実際の遮断の開始の下限で、戻った後は新しい塊を書かず、以後の accept は client のバイトを上流へ送らず切る。上流への接続の開始の保証は「事前確認の時点」までで、確認の後（ポートの取得・`connect_timeout`）に `block` が完了しても上流への TCP の試行は起こり得る（client のバイトは送らない）。
+//! - `release_block`: ロック → 待ち行列を上限まで排出して切る → `Released` を記録 → 解く。`Ok(())` で戻った場合に限り、解除の前に待ち行列にあった接続は上流へ届かない（排出の上限を超えた分は保証外）。`Ok(())` は遮断の解除で転送の保証ではない（上流が無い・接続失敗では解除の後でも閉じる）。解除と重なった接続は解除の後に転送され得る（未定）。`Err`（`DrainFailed`・記録の拒否）は遮断のままで新規接続も切る。`WouldBlock` 以外の accept の失敗（fd 枯渇等）は `Released` を記録せず `DrainFailed`（fail-closed）。呼び出しと重なった往復は未定で、試験の合否に使わない。
 //! - 遅延は順序の契約の対象外（記録してから値を入れる。重なった塊は未定）。
 //!
 //! 名前・形・遮断の形（直ちに閉じる。受けて黙る形は入れていない）は仮置きで、人が確認する。
@@ -117,27 +96,22 @@ impl Upstream {
 
 /// 上流への接続の直前に置く停止点（試験の注入用。ORST-17）。
 /// 試験が「接続中で止まる」状態を同期で作るための同期点だけを持つ。宛先の決定と実際の接続は転送器が行い、
-/// 転送器 1 つにつき 1 つ使う（複数の転送器へ複製して同時に共有しない。共有すると、停止の時刻と停止フラグを同じロックの下で
-/// 公開した保証が成り立たない〔`note_stop` が公開するのは渡された 1 つのフラグだけ〕）。
-/// 使用中（生きている転送器に束縛済み）の停止点は別の転送器に渡せず、起動は `StartFailed` になる（fail-closed。
-/// 1 つ目の観測を 2 つ目の起動が消さず、試験が対象の転送器を取り違えて合格しない。ORST-17・AUDB-6）。
-/// 転送器の `stop()`・`Drop` の後は同じ停止点を再び渡せる。`stopped_at` は転送器ごとの停止の時刻で、
-/// 順に再利用した場合は転送器へ渡した時刻より前の記録を無視して `Expired` と分類する。
-///
 /// この値は接続先も接続の結果も決めない（ループバック・指定ポートの制約を外さない）。
 /// 待ちは解放・転送器の停止・上限（[`UpstreamStall::MAX_HOLD`]）のどれかで必ず解ける（`stop()`・`Drop` を固めない）。
 ///
-/// 転送器に渡すとき（`start_*_with_stall`）に、到達の記録（[`UpstreamStall::wait_entered`] の対象）と離れた理由
-/// （[`UpstreamStall::exit_reason`]）を戻す。前の転送器の到達で、今回の `wait_entered` が即座に `true` にならない（ORST-17）。
-/// 解放済み（[`UpstreamStall::release`]）の停止点は転送器に渡せず、起動は `StartFailed` になる（fail-closed）。
-/// 古い解放の記録が新しい保持を `Released` と読ませないため、解放済みの値は再利用せず新しく作る。
-/// 解放済みの停止点を通り抜ける接続は、到達にも離れた理由にも数えない（ORST-17）。
-/// 離れた理由は直近の値ではなく、転送器へ渡してから一度でも期限切れがあれば `Expired` と読む
-/// （先の期限切れを、後の保持の `Released`・`Stopped` で隠さない。ORST-17・AUDB-6）。
-///
-/// 受理の同期点（[`UpstreamStall::with_upstream_accept_sync`]）の 3 項目（受理の時刻・入った印・出口）も、転送器へ渡すときに戻し、
-/// 拒否された渡し（使用中・解放済み）では消さない。ただし出口（[`AcceptSyncExit`]）は直近の 1 件だけを持つ。1 つの束縛の中で
-/// 同期点を複数回通ると、先の `Expired` を後の出口が上書きして隠し得る（複数の接続を通す試験は未対応。#6170 で限界として記録）。
+/// - 束縛: 転送器 1 つにつき 1 つ使い、複数の転送器へ複製して同時に共有しない（停止の時刻と停止フラグを同じロックの下で
+///   公開した保証が成り立たない。`note_stop` が公開するのは渡された 1 つのフラグだけ）。使用中（生きている転送器に束縛済み）・
+///   解放済み（[`UpstreamStall::release`]）の停止点は渡せず、起動は `StartFailed` になる（fail-closed。1 つ目の観測を 2 つ目の
+///   起動が消さず、古い解放の記録が新しい保持を `Released` と読ませない。ORST-17・AUDB-6）。解放済みの値は新しく作る。
+///   転送器の `stop()`・`Drop` の後は同じ停止点を再び渡せる。
+/// - 渡すとき（`start_*_with_stall`）に、到達の記録（[`UpstreamStall::wait_entered`] の対象）と離れた理由
+///   （[`UpstreamStall::exit_reason`]）を戻し、前の転送器の到達で今回の `wait_entered` が即座に `true` にならない。
+/// - 離れた理由は直近の値ではなく、渡してから一度でも期限切れがあれば `Expired`（先の期限切れを後の `Released`・`Stopped`
+///   で隠さない）。`stopped_at` は転送器ごとの停止の時刻で、順に再利用した場合は渡した時刻より前の記録を無視して `Expired`
+///   と分類する。解放済みの停止点を通り抜ける接続は、到達にも離れた理由にも数えない。
+/// - 受理の同期点（[`UpstreamStall::with_upstream_accept_sync`]）の 3 項目（受理の時刻・入った印・出口）も渡すときに戻し、
+///   拒否された渡しでは消さない。出口（[`AcceptSyncExit`]）は直近の 1 件だけで、1 つの束縛の中で同期点を複数回通ると先の
+///   `Expired` を後の出口が上書きして隠し得る（複数の接続を通す試験は未対応。#6170）。
 #[derive(Clone, Default)]
 pub struct UpstreamStall {
     inner: Arc<StallInner>,
@@ -165,7 +139,7 @@ struct StallState {
     /// 直近に停止点を離れた理由。試験が「期限切れで抜けたのを合格にしない」ために見る（ORST-17）。
     /// `exit_reason` は `expired` が正のとき、この値より `Expired` を優先する。
     last_exit: Option<StallExit>,
-    /// 上流側の accept の完了を待つ同期点を持つか（構築時に決める。`rebind` では変えない。#6042）。
+    /// 上流側の accept の完了を待つ同期点を持つか（構築時に決める。`rebind` では変えない）。
     await_accept: bool,
     /// 受理の同期点への到達の数（`rebind` で戻す）。
     accept_entered: u64,
@@ -251,7 +225,7 @@ impl UpstreamStall {
     /// 上流への実接続に成功した後、世代の検査の前に、上流側の accept の完了の通知
     /// （[`Self::notify_upstream_accepted`]）を待つ停止点。
     ///
-    /// 転送器が先に上流を閉じると、OS によっては上流の `accept()` が失敗して観測できなくなる（#6042）。
+    /// 転送器が先に上流を閉じると、OS によっては上流の `accept()` が失敗して観測できなくなる。
     /// 順序を「accept の完了 → 転送器が閉じる」に固定するための試験用の同期点で、opt-in はこの構築子だけ
     /// （環境変数・feature・`cfg` で切り替えない。DPOL-30〜32）。待ちは通知・停止・上限
     /// （[`Self::MAX_ACCEPT_WAIT`]）のどれかで必ず解け、解けた後も世代の検査と停止の検査は外れない（ORST-17）。
@@ -572,7 +546,7 @@ struct Shared {
     /// 上流への connect を始めようとした回数（診断用。`connect_timeout` の直前（停止点の前）に加算するので到達の確認には使わず、成否も表さない）。
     upstream_attempts: AtomicU64,
     /// 上流への connect が成功した回数（`connect_timeout` が `Ok` を返した時点で数える。
-    /// 受理の同期点つきの停止点では、その同期点を抜けた後に数える。#6042）。
+    /// 受理の同期点つきの停止点では、その同期点を抜けた後に数える）。
     upstream_connected: AtomicU64,
     /// 中継を始める段で、遮断の世代の比較が外れて拒否した回数。実際に拒否した箇所（`start_relay`）でだけ数え、
     /// 停止・現在の遮断だけによる拒否は数えない。
@@ -973,7 +947,7 @@ impl DbFaultProxy {
             let _ = h.join();
         }
         // accept のスレッドが終わった時点で、共有していた待ち受けを取り外す。中継の回収（join）を待たずに
-        // 新規接続を受け付けなくなる（#5983）。
+        // 新規接続を受け付けなくなる。
         self.listener.take();
         self.shared.sever_all();
         let workers: Vec<_> = {
@@ -1182,7 +1156,7 @@ fn connect_after_stall(
         }
     }
     let up = TcpStream::connect_timeout(addr, timeout)?;
-    // #6042: 上流への実接続の後・世代の検査の前で、試験側の accept の完了を待つ（opt-in の停止点だけ）。
+    // 上流への実接続の後・世代の検査の前で、試験側の accept の完了を待つ（opt-in の停止点だけ）。
     // 待ちの後も接続は返し、後段の `halted()`・世代の検査が閉じる。`conns` のロックは持たない（ORST-17）。
     if let Some(stall) = &shared.stall {
         stall.hold_until_accepted(&shared.stop);
@@ -2088,7 +2062,7 @@ mod tests {
         assert!(!stall.wait_entered(Duration::from_millis(20)));
     }
 
-    /// #6042: 受理の同期点の分類。通知が先なら `Accepted`、通知なしなら `Expired`、停止なら `Stopped`。
+    /// 受理の同期点の分類。通知が先なら `Accepted`、通知なしなら `Expired`、停止なら `Stopped`。
     #[test]
     fn accept_sync_classifies_accepted_expired_and_stopped() {
         let stop = AtomicBool::new(false);
@@ -2109,7 +2083,7 @@ mod tests {
         assert_eq!(s.accept_sync_exit(), Some(AcceptSyncExit::Stopped));
     }
 
-    /// #6042: 期限の後の通知は `Accepted` と読ませない。
+    /// 期限の後の通知は `Accepted` と読ませない。
     #[test]
     fn classify_accept_exit_rejects_late_notification() {
         let deadline = Instant::now();
@@ -2129,7 +2103,7 @@ mod tests {
         );
     }
 
-    /// #6042: opt-in でない停止点は待たず、記録も残さない。
+    /// opt-in でない停止点は待たず、記録も残さない。
     #[test]
     fn plain_stall_does_not_wait_for_accept() {
         let s = UpstreamStall::new();
@@ -2139,7 +2113,7 @@ mod tests {
         assert_eq!(s.accept_sync_exit(), None);
     }
 
-    /// #6042: `rebind` で前の使用の通知・到達・離れた理由を戻す。
+    /// `rebind` で前の使用の通知・到達・離れた理由を戻す。
     #[test]
     fn rebind_clears_accept_sync_state() {
         let s = UpstreamStall::with_upstream_accept_sync();
@@ -2174,7 +2148,7 @@ mod tests {
         );
     }
 
-    /// 拒否された `rebind` は、受理の同期点の 3 項目（入った印・出口・受理の時刻）も消さない（ORST-17・AUDB-6。#6170）。
+    /// 拒否された `rebind` は、受理の同期点の 3 項目（入った印・出口・受理の時刻）も消さない（ORST-17・AUDB-6）。
     #[test]
     fn rejected_rebind_keeps_accept_sync_state() {
         let s = UpstreamStall::with_upstream_accept_sync();

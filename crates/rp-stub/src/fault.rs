@@ -1,41 +1,27 @@
-//! RP の stub の応答への遅れと拒否の注入（TASK-7・#66）。試験専用で、実物の RP ではない。
+//! RP の stub の応答への遅れと拒否の注入（TASK-7）。試験専用で、実物の RP ではない。
 //!
 //! 役割: TASK-13（障害注入のハーネス）が「RP の stub の応答の遅れ・拒否」を作るための注入点。
 //! 呼び出し元は試験とハーネスで、次の 4 つの口を [`RpFaultInjector`] 越しに呼ぶ。
-//! - RP の JWKS の配信（[`crate::jwks::RpJwksEndpoint::serve`]）。OCL-36 の失敗の種類
-//!   （接続の失敗・タイムアウト・解析の失敗）を作る。
+//! - RP の JWKS の配信（[`crate::jwks::RpJwksEndpoint::serve`]）。OCL-36 の失敗の種類を作る。
 //! - 失効の通知の受け口（[`crate::logout::LogoutTokenReceiver::receive`]）。RP の停止を挟んだ再送（RVPG-28）を作る。
-//! - 本人トークンの提示の受け口（[`crate::presentation::IdentityTokenReceiver::present`]）。
-//! - 生存確認の受け口（[`crate::heartbeat::HeartbeatReceiver::receive`]）。受け取らないことで途絶を作る。
+//! - 本人トークンの提示の受け口（[`crate::presentation::IdentityTokenReceiver::present`]）と、生存確認の受け口（[`crate::heartbeat::HeartbeatReceiver::receive`]。受け取らないことで途絶を作る）。
 //!
-//! 対象外の口: RP が呼ぶ側の `assertion::AuthPort`・`feed::ChangeFeedPort`・`jwks::AuthJwksPort`。
-//! これらの実装が返すのは `fandhe-auth` 側の応答で、RP の stub の応答ではない。試験側の偽の口が拒否を
-//! 既に返せる（`PortResponse`・`FeedResponse`・`AuthJwksResponse::Rejected`）。
+//! 対象外の口: RP が呼ぶ側の `assertion::AuthPort`・`feed::ChangeFeedPort`・`jwks::AuthJwksPort`（返すのは `fandhe-auth` 側の応答）。
+//! 設定は `RpStubConfig` に足さず、この module の型で受ける（`RpStubConfig` は既定値を持たず、欄を足すと全試験に波及する）。
 //!
 //! 設計上の約束:
-//! - sans-IO・同期。stub は待たず、時計も読まない（DPOL-32）。遅れの `Duration` は [`Wait`] のフックへ
-//!   渡すだけで、実際に待つか偽の時計を進めるかは試験とハーネス（TASK-13）が決める。遅れの値は試験用の
-//!   仮の値で要件の値ではない。stub での測定を数値の根拠にしない（THRT-29・A-2026-10-28-1）。
-//! - 拒否を注入したら、遅れがあれば先に [`Wait`] を呼び、内側の受け口を呼ばずに返す。内側の状態は変えない
-//!   （jti を既受信にしない・最終受信時刻を進めない・JWKS のキャッシュと版を変えない）。拒否の後の再送が
-//!   重複扱いにならずに受理されること（RVPG-28）と、途絶が作れることを保つ。
-//! - 遅れだけの規則では、内側を呼んで結果を得てから [`Wait`] を呼び、結果をそのまま返す。
-//! - 注入で成功を作る経路を持たない（AVLB-18・AVLB-22・DPOL-30 の向き）。`Status` の値は検査しないが、
-//!   `Status(200)` を含めどの値も `Err` で返す。受理の判定は常に内側の既存の検証が行う。
-//! - 呼び出しの回数は口ごとの通算（1 始まり）。`first == 0` は 1 と同じに扱い、範囲の検査はしない。
-//!   規則は先頭から見て最初に当たった 1 件だけを使う。
-//! - 記録（[`InjectionLog`]）は 4 つの口の呼び出しを呼んだ順に 1 本へ積む。注入なしは `injected: None` で、
-//!   基準線（[`RpFaultConfig::baseline`]）も同じ形で流せる。持つのは種別・回数・時刻・遅れ・拒否の種類だけで、
-//!   token・`sid`・`jti`・`instance`・本文は持たない（SECR-23〜27）。借りた値は内側へ渡すだけにする。
-//! - 記録の `at` は各入口が受けた引数 `now` の写しで、ハーネスの時計との対応づけは TASK-13 の担当。
-//!
-//! 設定の置き場: 設定は `RpStubConfig` に足さず、この module の型で受ける。
-//! `RpStubConfig` は既定値を持たず、全試験がリテラルで組み立てているため、欄を足すと全てに波及する。
-//!
-//! 書き手の読み（spec に定めが無い。実物との差は `docs/stubs/rp-stub.md` に書いた〔#69〕）:
-//! - 拒否を HTTP の状態コード・接続の失敗で表すのは仮定である。
-//! - `MalformedBody` の応答は状態 200・`max_age: 0`・`age: 0`・`from_cache: false` とし、版は内側の現在の版を写す。
-//! - 「内側が適用した後で応答だけを失う」形は作らない。
+//! - sans-IO・同期。stub は待たず、時計も読まない（DPOL-32）。遅れの `Duration` は [`Wait`] のフックへ渡すだけで、実際に待つか
+//!   偽の時計を進めるかは試験とハーネスが決める。遅れの値は試験用の仮の値で要件の値ではない。stub での測定を数値の根拠にしない（THRT-29・A-2026-10-28-1）。
+//! - 拒否を注入したら、遅れがあれば先に [`Wait`] を呼び、内側の受け口を呼ばずに返す。内側の状態は変えない（jti を既受信にしない・
+//!   最終受信時刻を進めない・JWKS のキャッシュと版を変えない）。拒否の後の再送が重複扱いにならず受理されること（RVPG-28）と、途絶が作れることを保つ。
+//!   遅れだけの規則では、内側を呼んで結果を得てから [`Wait`] を呼び、結果をそのまま返す。
+//! - 注入で成功を作る経路を持たない（AVLB-18・AVLB-22・DPOL-30 の向き）。`Status` の値は検査せず、`Status(200)` を含めどの値も `Err` で返す。
+//!   受理の判定は常に内側の既存の検証が行う。
+//! - 呼び出しの回数は口ごとの通算（1 始まり）。`first == 0` は 1 と同じに扱い、範囲の検査はしない。規則は先頭から見て最初に当たった 1 件だけを使う。
+//! - 記録（[`InjectionLog`]）は 4 つの口の呼び出しを呼んだ順に 1 本へ積む。注入なしは `injected: None` で、基準線（[`RpFaultConfig::baseline`]）も同じ形で流せる。
+//!   持つのは種別・回数・時刻・遅れ・拒否の種類だけで、token・`sid`・`jti`・`instance`・本文は持たず、借りた値は内側へ渡すだけにする（SECR-23〜27）。`at` は各入口が受けた引数 `now` の写しで、ハーネスの時計との対応づけは TASK-13 の担当。
+//! - 書き手の読み（spec に定めが無い。実物との差は `docs/stubs/rp-stub.md`）: 拒否を HTTP の状態コード・接続の失敗で表すのは仮定。
+//!   `MalformedBody` の応答は状態 200・`max_age: 0`・`age: 0`・`from_cache: false` で、版は内側の現在の版を写す。「内側が適用した後で応答だけを失う」形は作らない。
 
 use std::time::Duration;
 

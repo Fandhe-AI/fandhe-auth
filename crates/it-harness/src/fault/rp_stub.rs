@@ -1,38 +1,24 @@
 //! RP の stub の応答の遅れと拒否の注入（TASK-13 の 5/8）。試験専用で、本番のビルドには入らない。
 //!
-//! 役割: rp-stub の注入器（TASK-7 #66 の `RpFaultInjector`）を、1/8 の [`FaultTimeline`] と結ぶ。
-//! 開始（`Applied`）と解除（`Released`）を記録してから注入の設定を差し替える。遅れと拒否の判定・内側を呼ばない
-//! 約束（jti を既受信にしない・最終受信時刻を進めない・JWKS のキャッシュを変えない）は rp-stub 側の実装をそのまま使い、
-//! ここでは作り直さない。呼び出し元は結合試験（試験ビルド）だけ。呼び出し先は rp-stub の注入器と [`super::record`]。
+//! 役割: rp-stub の注入器（TASK-7 の `RpFaultInjector`）を、1/8 の [`FaultTimeline`] と結ぶ。開始（`Applied`）と解除（`Released`）を
+//! 記録してから注入の設定を差し替える。遅れと拒否の判定・内側を呼ばない約束（jti を既受信にしない・最終受信時刻を進めない・
+//! JWKS のキャッシュを変えない）は rp-stub 側の実装を使い、作り直さない。呼び出し元は結合試験（試験ビルド）だけ。
+//! 呼び出し先は rp-stub の注入器と [`super::record`]。根拠: TASK-13・AVLB-18・AVLB-22・RVPG-28・OCL-36。
+//! stub の合格を実物に数えない（A-2026-10-28-9・ACPT-7）。名前・形は仮置きで、人が確認する。
 //!
 //! 設計上の約束:
-//! - 「TASK-7 の設定の仕組み」は rp-stub の `RpFaultConfig`・`FaultRule`・`CallWindow` と `set_faults` と読む。
-//!   `RpStubConfig` には欄を足さない。
-//! - 記録の期間の形（`Applied`〜`Released`）は、`CallWindow { first: 1, last: None }`（以降すべて）の規則で表す。
-//!   解除はその規則を除いた設定の差し替え。回数の範囲を指定する注入は出さない。
-//! - rp-stub は口ごとに最初に当たった 1 件の規則だけを使う。そのため口ごとに有効な遅れと拒否（各最大 1 件）を
-//!   1 つの規則へ合成する。分けると片方が黙って落ち、記録では注入したのに効かない状態になる。
-//! - 注入器は `new(wait, &timeline)` で 1 つの実行に結ぶ。別の実行の記録は `RunMismatch`、同じ実行への 2 つ目は `AlreadyBound`。
-//!   未使用（`apply` も受け口の委譲も一度も通らない）の注入器を破棄すると結合を取り消し、結び直せる。使った注入器は印を残す。
-//!   `finish` は注入器を消費し、有効な規則を次の実行（基準線を含む）へ持ち越さず、記録と呼び出しの記録を組で返す。
-//! - 事象には呼び出しの記録の件数（`FaultEvent::log_pos`）を添え、期間と呼び出しを順序で照合できる。
-//! - 記録が先、状態の変更が後。記録が拒否されたら状態を変えない。基準線では記録が拒否し、注入もしない（fail-closed）。
+//! - 設定は rp-stub の `RpFaultConfig`・`FaultRule`・`CallWindow` と `set_faults`。`RpStubConfig` には欄を足さない。
+//! - 記録の期間（`Applied`〜`Released`）は `CallWindow { first: 1, last: None }`（以降すべて）の規則で表し、解除はその規則を除く差し替え。回数の範囲を指定する注入は出さない。
+//! - rp-stub は口ごとに最初に当たった 1 件の規則だけを使うので、口ごとの遅れと拒否（各最大 1 件）を 1 つの規則へ合成する（分けると片方が黙って落ち、記録では注入したのに効かない）。
+//! - 注入器は `new(wait, &timeline)` で 1 つの実行に結ぶ。別の実行の記録は `RunMismatch`、同じ実行への 2 つ目は `AlreadyBound`。未使用（`apply` も受け口の委譲も一度も通らない）の注入器の破棄は結合を取り消して結び直せ、使った注入器は印を残す。`finish` は注入器を消費し、有効な規則を次の実行（基準線を含む）へ持ち越さず、記録と呼び出しの記録を組で返す。
+//! - 事象は呼び出しの記録の件数（`FaultEvent::log_pos`）を添える。記録が先、状態の変更が後。記録が拒否されたら状態を変えない。基準線では記録が拒否し、注入もしない（fail-closed）。
 //! - `MalformedBody` は JWKS の口だけが受ける（rp-stub の `Refusal` で表せない）。他の口は `InvalidParam`。
-//! - 遅れは `Wait` へ渡すだけ。眠る実装は出さない（セッションのロックを握ったまま待たないため。未決）。
-//!   遅れは内側の呼び出しが戻った直後に溜め場から `Wait` へ流す（応答を返す前）。`RpStubHandle::with` の中で受け口を
-//!   直接呼ぶと、今までどおりセッションのロックを握ったまま `Wait` が走る。ロックの外で流すには `RpStubHandle::with_injector`
-//!   を使う（7/8）。
-//! - 受け口は [`RunBound`] に包んで実行に結ぶ（所有は `bind_receiver`、借用は `bind_receiver_mut`。後者はセッションの口を所有権を取らずに結ぶ）。別の実行の注入器の受け口には、この実行の注入が効かず、
-//!   内側へ委ねる前に `RunMismatch`（7/8）。
-//! - 受け口は `timeline` を受け、注入器の実行と一致しなければ内側を呼ばず `RunMismatch`（基準線の呼び出しを注入器のログへ入れない）。
-//! - rp-stub の呼び出しの記録（`InjectionLog.at` は試験の論理時刻）は [`FaultRecord`](super::FaultRecord) に入れず、
-//!   [`RpStubFaultInjector::call_log`] で読み取り専用に出す。対応は順序だけで取る。
-//! - 受け口は呼び出しごとに借りる。token は内側へ渡すだけで保持・記録しない（SECR-11・SECR-23〜27）。
-//! - 環境変数・設定ファイル・feature で切り替える経路を作らない（DPOL-30〜32）。遅れの値は試験用の仮の値（THRT-29・A-2026-10-28-1）。
-//! - 根拠: TASK-13・AVLB-18・AVLB-22・RVPG-28・OCL-36。stub の合格を実物に数えない（A-2026-10-28-9・ACPT-7）。
+//! - 遅れは `Wait` へ渡すだけで、眠る実装は出さない（セッションのロックを握ったまま待たないため。未決）。内側の呼び出しが戻った直後（応答を返す前）に溜め場から流す。`RpStubHandle::with` の中で受け口を直接呼ぶと `Wait` はセッションのロックを握ったまま走る。ロックの外で流すには `RpStubHandle::with_injector`（7/8）。
+//! - 受け口は [`RunBound`] に包んで実行に結ぶ（所有は `bind_receiver`、借用は `bind_receiver_mut`）。注入器の実行と一致しなければ内側を呼ばず `RunMismatch`（基準線の呼び出しを注入器のログへ入れない）。
+//! - rp-stub の呼び出しの記録（`InjectionLog.at` は試験の論理時刻）は [`FaultRecord`](super::FaultRecord) に入れず、[`RpStubFaultInjector::call_log`] で読み取り専用に出す。対応は順序だけで取る。
+//! - token は内側へ渡すだけで保持・記録しない（SECR-11・SECR-23〜27）。環境変数・設定ファイル・feature で切り替える経路を作らない（DPOL-30〜32）。遅れの値は試験用の仮の値（THRT-29・A-2026-10-28-1）。
 //!
 //! 対象外: RP が呼ぶ側の `AuthPort`・`ChangeFeedPort`・`AuthJwksPort`（rp-stub の設計で対象外）。
-//! 名前・形は仮置きで、人が確認する。
 
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};

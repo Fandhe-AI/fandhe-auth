@@ -1,33 +1,27 @@
-//! エージェントの資格情報の発行・失効の呼び出しの模擬（TASK-8・#75）。試験専用で、実物の console ではない。
+//! エージェントの資格情報の発行・失効の呼び出しの模擬（TASK-8）。試験専用で、実物の console ではない。
 //!
 //! 役割: 統合試験で「資格情報を発行する → 失効する → 配送の時点の確認（[`crate::delivery`]）で拒否される」
 //! 流れ（PoC-11 手順 3 の (i)、ADLG-11）を駆動する。呼び出し元は試験で、相手側の応答は [`CredentialPorts`] で返す。
 //!
 //! 呼び出しの向き（書き手の読み）: エージェントの実装は console の `LAGT` が持つ（D-2026-11-05-6）。
-//! したがって本モジュールは console 側（エージェント）が `fandhe-auth` を呼ぶ側を模し、`fandhe-auth` の口の偽物ではない。
-//! - 発行: Device Authorization の開始（DGRT-1。DPoP の proof を開始に付けられる AGCR-8）と、
-//!   `device_code` grant での交換（DGRT-7・DGRT-8。DPoP 結合は `token_type=DPoP`・`cnf.jkt`、AGCR-1）。
-//! - 失効: エージェント自身の revocation（RFC 7009。AGCR-43・OPRV-53）と、エージェントの登録の失効
-//!   （AGCR-35・AGCR-36）。後者は本人の画面操作を試験が代わりに起こす呼び出しで、
-//!   判定・承認・自動失効を行う経路ではない（AGCR-35・HAPR-1）。
+//! 本モジュールは console 側（エージェント）が `fandhe-auth` を呼ぶ側を模し、`fandhe-auth` の口の偽物ではない。
+//! - 発行: Device Authorization の開始（DGRT-1。proof を開始に付けられる AGCR-8）と、`device_code` grant での交換
+//!   （DGRT-7・DGRT-8。DPoP 結合は `token_type=DPoP`・`cnf.jkt`、AGCR-1）。
+//! - 失効: エージェント自身の revocation（RFC 7009。AGCR-43・OPRV-53）と、エージェントの登録の失効（AGCR-35・AGCR-36）。
+//!   後者は本人の画面操作を試験が代わりに起こす呼び出しで、判定・承認・自動失効の経路ではない（AGCR-35・HAPR-1）。
 //! - 経路名は最終でなく（D-2026-10-17-84）、URL はすべて設定で受ける。
 //!
 //! 設計上の約束:
 //! - sans-IO・同期。時刻・ネットワーク・環境変数・ファイルを読まない（DPOL-32）。
-//! - `device_code`・DPoP の proof・失効させる token は引数で借りて口へ渡すだけで、構造体・誤り・記録・`Debug`
-//!   に残さない（SECR-23〜27）。発行の答えも token の値を含まない型で受ける。
-//! - 成功の経路は「発行の答えが `Issued` で、proof を付けたなら DPoP 結合」だけ。拒否・送れない・結合の不一致は
-//!   全て `Err` か非成功の値で、成功に数えない（AVLB-18・AVLB-22 の向き）。承認・拒否・期限切れは口の答え
-//!   （試験の設定値）として現れるだけで、本モジュールは承認を模さない。
-//! - 各呼び出しは結果に関わらず 1 件記録してから返す（[`crate::record`]）。
-//! - 判定しないもの: DPoP の proof の生成、遅延・拒否の注入（[`crate::fault`]。#76）、仮定の契約の印（[`crate::contract`]）、実物との差（`docs/stubs/console-stub.md`、#79）。
+//! - `device_code`・DPoP の proof・失効させる token は引数で借りて口へ渡すだけで、構造体・誤り・記録・`Debug` に残さない（SECR-23〜27）。発行の答えも token の値を含まない型で受ける。
+//! - 成功は「発行の答えが `Issued` で、proof を付けたなら DPoP 結合」だけ。拒否・送れない・結合の不一致は成功に数えない（AVLB-18・AVLB-22）。承認は模さない。
+//! - 各呼び出しは結果に関わらず 1 件記録してから返す（[`crate::record`]）。判定しないもの: proof の生成、遅延・拒否の注入（[`crate::fault`]）。実物との差は `docs/stubs/console-stub.md`。
 
 use crate::config::AgentCredentialConfig;
 use crate::introspection::TransportFailure;
 use crate::record::{CallKind, CallLog, CallOutcome};
 
-// proof を生成しない点・型付きの答えで受け HTTP の本文を解釈しない点・refresh の grant を模さない点・
-// 登録の失効が人の画面操作の代わりである点は `docs/stubs/console-stub.md` の 3.3 に書いた（#79）。
+// 型付きの答えで受け HTTP の本文を解釈しない点・refresh の grant を模さない点は `docs/stubs/console-stub.md` の 3.3 が持つ。
 // TODO(TASK-511): 鍵・proof を持たせる段で fandhe-auth-secret の型を使い、許可表を見直す。
 
 /// `device_code` grant の識別子（DGRT-11）。
@@ -395,7 +389,7 @@ pub struct CredentialScript {
     pub revoke_registration: RevokeAnswer,
 }
 
-/// 設定どおりに応答する [`CredentialPorts`]。借りた値は読まずに捨てる。送れない・遅延の注入は持たず、[`crate::fault`] で包む（#76）。
+/// 設定どおりに応答する [`CredentialPorts`]。借りた値は読まずに捨てる。送れない・遅延の注入は持たず、[`crate::fault`] で包む。
 #[derive(Debug, Clone)]
 pub struct ScriptedCredentialPorts {
     script: CredentialScript,
