@@ -109,7 +109,7 @@ PR タイトルの Conventional Commits の検査（ジョブ `pr-title`、check
 `ci.yml` の `pull_request.types` には `edited` を入れない。
 
 - 背景: `ci.yml` の `types` に `edited` を入れていたのは、PR タイトルの修正だけで `pr-title` ジョブを走らせ直すためだった。
-  `edited` は本文の編集でも起き、そのたびに CI 全体（macOS のジョブを含む）が走り直していた（`.cursor/config/bugbot.yaml` の冒頭のコメント）
+  `edited` は本文の編集でも起き、そのたびに CI 全体（macOS のジョブを含む）が走り直していた（`.cursor/config/bugbot.yaml` の冒頭のコメント。Bugbot は 2026-12-07 に契約を終了し、この設定は使われていない）
 - 利用者の決定（2026-11-30。この作業の依頼の中で利用者が決めた。決めたのは利用者で、AI ではない。ACPT-7）は次の 7 つ（6・7 は同じ日に、利用者が後から足した。決めたのは利用者で、AI ではない）
   1. `ci.yml` の `pull_request.types` から `edited` を外す（PR の本文・タイトルの編集で CI 全体を走らせ直さない）
   2. PR タイトルの検査を、`types` に `edited` を含む別の workflow（`pr-title.yml`）へ移す
@@ -315,7 +315,7 @@ fork PR で実行されない根拠（codex 単独だった時点の記録。Fan
     - GitHub Actions の App で登録: `ci-complete`・`codex / preflight`・`codex / review`・`codex / post_feedback`・`PR title (Conventional Commits)`・
       `make check (editorconfig-checker + shellcheck)`・`hook script tests (ubuntu-latest)`・`hook script tests (macos-latest)`・`hook script tests (macOS bash 3.2)`・
       `make build + make test`・`make lint (rustfmt + clippy + crate-deps)`・`secret scan (tracked files)`・`make it-db-ci (DB integration frame)`
-    - 別の App で登録: `Cursor Bugbot`
+    - 別の App で登録: `Cursor Bugbot`（2026-12-07 に契約を終了し、必須チェックから外した。今は GitHub Actions 以外の App で登録したものは無い）
   - `deps audit frame (tool install only; checks wired in TASK-680)` は、この読み取りの時点では個別には登録されておらず、`ci-complete` の `needs` を通してだけ効いた（記録時点の文。2026-11-28 に登録した。下の項）
   - `hook script tests (macOS bash 3.2)` は、利用者の承認と指示で、main が API で ruleset に足し、読み返して照合した（2026-11-28）
 - **`deps audit frame` の登録の記録**（2026-11-28。登録は利用者の決定と指示による。実行と読み返しの照合は main（AI）で、人の判定ではない）
@@ -358,9 +358,10 @@ fork PR で実行されない根拠（codex 単独だった時点の記録。Fan
             どれも base（`main`）の `scripts/ci-changes.sh`（`git show origin/main:scripts/ci-changes.sh` で読む）のパターンに、同じ `case` の glob の意味で当たらないこと（PR が書き換えた判定に頼らない）
           ほかの context の skipped・neutral、この 2 つの neutral は従来どおり満たさない
       - (c) OPEN で、mergeable が MERGEABLE であること
-      - (d) head に対する cursor[bot] のレビューに CHANGES_REQUESTED が 0 であること。件数は問わない。Bugbot は指摘が無いときはレビューを付けず check-run だけを出す（main が #6178〜#6180 で観察した）。「レビュー 1 件以上」を求めない差は、利用者が決めた
+      - (d) AI レビューの指摘がマージを止めていないこと。Cursor Bugbot が担っていたこの役割は ai-review（`ai-review / ai-review-gate`。codex と antigravity）が引き継ぎ、(f) の gate の成功で満たす（cursor[bot] のレビューは見ない）
       - (e) repo 単位の ruleset で `required_review_thread_resolution` が true であること
-      - (f) `apps/cursor` の id が、required の `Cursor Bugbot` の integration_id と一致すること。値は規約に書かず、読んで照合する
+      - (f) required に `ai-review / ai-review-gate` が GitHub Actions の App（`apps/github-actions` の id）の integration_id で束縛されて載り、その App が head に出した gate の最新の check-run が completed で、conclusion が success であること。値は規約に書かず、読んで照合する
+      - 2026-12-07 の書き換え（利用者が決めた）: Cursor Bugbot は 2026-12-07 に契約を終了し、ruleset の必須チェックから外した。Bugbot の役割は ai-review が引き継ぎ、手動マージの条件はこれまでどおり続ける。旧 (d) は「head に対する cursor[bot] のレビューに CHANGES_REQUESTED が 0（件数は問わない）」、旧 (f) は「`apps/cursor` の id が required の `Cursor Bugbot` の integration_id と一致」だった。なお skip 対象の PR（`ai-review.yml` の `skip-branch-prefixes: chore/skills-update-,chore/submodule-update-`）は、gate が AI レビューなしで success になる。Cursor Bugbot の契約終了（2026-12-07）でそのレビューも無くなり、残留リスクは増えた。残る防御は CI の必須チェック（AI のスレッドは付かないので、スレッドの解決が効くのは人のコメントがある場合だけ）で、これを承知のうえで 2026-12-07 にオーナーが再受容した（Fandhe-AI/actions の `ai-review/README.md`「`skip-branch-prefixes` の受容済み残留リスク」）
       - (g) head の check-run と commit status のうち required に無いものは、(h) の workflow の規則が求める `trust-root-secret-scan.yml` の workflow run のジョブだけで、どれも成功していること
       - (h) `rules/branches/main` に出る Repository 以外の規則は、`trust-root-secret-scan.yml` を固定の commit で求める workflow の規則だけであること。その ruleset が repo 側の API で読め、enforcement が active、bypass_actors が空の配列 `[]`、current_user_can_bypass が never であること。bypass_actors は、API の応答で `[]` のときだけ条件を満たす。null・キーの欠け（権限で伏せられた可能性を含む）は、確かめられない条件として停止の規則に当てる（2026-11-29。利用者が決めた）。残りは、権限で伏せられたときに `[]` で返る可能性を確かめていないこと
       - 2026-12-02 注（#6303）: (g)(h) が前提にした `trust-root-secret-scan.yml` と、それを求める組織の workflow の規則は、組織の ruleset の廃止（`D-2026-12-02-1`）で無くなった。(h) は廃止の後は満たせず、(g) は (h) を前提にする。(g)(h) を外して (a)〜(f) だけで手でマージせず、PR ごとに利用者に聞く（「秘密情報の検査ジョブ」の節の受容の記録。main の読み）。
@@ -384,8 +385,8 @@ fork PR で実行されない根拠（codex 単独だった時点の記録。Fan
   `gh api repos/Fandhe-AI/fandhe-auth/rules/branches/main` を読んだところ、ai-review の登録は `ai-review / ai-review-gate` の 1 件で `codex / *` は無かった（AI による読み取りで、人の判定ではない）。
   implement-issue-tree の autoMerge の G0 は、PR HEAD の全 check-run が required であることを要求する。上の「`ci.yml` の PR の検査のジョブを個別に登録する」規則の例外は、この provider 別のチェックだけで、
   args `coveredChecks` で「gate が代表するチェック」として宣言し、G0 の判定から外す（Fandhe-AI/agent-cli-skills#1126、2026-12-06 オーナー決定）。それ以外のジョブを `coveredChecks` で外さない
-  - autoMerge で実行するときの宣言: `"externalChecks": [{"app": "cursor", "context": "Cursor Bugbot"}]` と `"coveredChecks": [{"gate": {"app": "github-actions", "context": "ai-review / ai-review-gate"}, "covers": ["ai-review / codex / *", "ai-review / antigravity / *", "ai-review / local-llm / *"]}]`
-    （2026-12-07 の同じ読み取りで、integration_id が 15368 以外の required は `Cursor Bugbot`〔1210556〕だけだった。外部 App を足したら `externalChecks` に足す）
+  - autoMerge で実行するときの宣言: `"externalChecks": []` と `"coveredChecks": [{"gate": {"app": "github-actions", "context": "ai-review / ai-review-gate"}, "covers": ["ai-review / codex / *", "ai-review / antigravity / *", "ai-review / local-llm / *"]}]`
+    （2026-12-07 の同じ読み取りで、integration_id が 15368 以外の required は `Cursor Bugbot`〔1210556〕だけだった。Cursor Bugbot は同じ日に契約を終了して必須チェックから外したため、今は無い。外部 App を足したら `externalChecks` に足す）
   - 除外が効く条件: gate が required に App ID 束縛で載り、HEAD で success し、PR が `.github` を変えていないとき。どれかを満たさなければ従来どおり辞退する（fail-closed）。
     宣言の無い実行と、`coveredChecks` を持たない版の implement-issue-tree でも止まる（スキルは `update-external.yml` の「エージェントスキルを最新に更新」PR で入る）
   - 除外の根拠は人の判断: gate が `needs` で代表するのは codex・antigravity で、local LLM は gate の外のためマージ条件にしない。
