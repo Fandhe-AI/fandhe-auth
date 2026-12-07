@@ -485,18 +485,18 @@ cc_make topjobs2 "${cc_ids_ok}" m_append 'jobs:
     runs-on: ubuntu-latest'
 cc_expect "a second jobs key is cannot-inspect" 2 topjobs2 "top-level line after jobs"
 
-# ---- 検査不能（2）: Codex の P1・Bugbot の指摘の形 ----
+# ---- 検査不能（2）: Codex の P1・レビュー指摘の形 ----
 # P1（223 行）: run 全体の制御で集約を迂回する
 cc_mut p1exit 2 "P1: exit 0 before the aggregation is cannot-inspect" m_before 'echo "[$][{]RESULTS' '          exit 0'
 cc_mut p1exitafter 2 "P1: a trailing exit 0 is cannot-inspect" m_append '          exit 0'
 cc_mut p1return 2 "P1: a leading true || exit is cannot-inspect" m_before 'echo "[$][{]RESULTS' '          true && exit'
-# P1（222 行）/ Bugbot 中（283 行）: 入力の再代入・env の重複
+# P1（222 行）/ レビュー指摘 中（283 行）: 入力の再代入・env の重複
 cc_mut p1reassign 2 "P1: RESULTS reassigned before the jq is cannot-inspect" m_before 'echo "[$][{]RESULTS' "          RESULTS='{}'"
 cc_mut p1reassign2 2 "P1: export RESULTS reassigned is cannot-inspect" m_before 'echo "[$][{]RESULTS' "          export RESULTS='{}'"
-cc_mut bbdupenv 2 "Bugbot: a duplicate RESULTS env key is cannot-inspect" m_after '^          RESULTS:' "          RESULTS: '{}'"
-cc_mut bbenvother 2 "Bugbot: RESULTS bound to something other than toJSON(needs) is cannot-inspect (was 1)" m_sub 's/RESULTS: ${{ toJSON(needs) }}/RESULTS: ${{ toJSON(github) }}/'
-cc_mut bbenvlit 2 "Bugbot: RESULTS bound to a literal is cannot-inspect" m_sub "s/RESULTS: \${{ toJSON(needs) }}/RESULTS: '{}'/"
-cc_mut bbnoenv 2 "Bugbot: a missing RESULTS env is cannot-inspect" m_del '^          RESULTS:'
+cc_mut bbdupenv 2 "review: a duplicate RESULTS env key is cannot-inspect" m_after '^          RESULTS:' "          RESULTS: '{}'"
+cc_mut bbenvother 2 "review: RESULTS bound to something other than toJSON(needs) is cannot-inspect (was 1)" m_sub 's/RESULTS: ${{ toJSON(needs) }}/RESULTS: ${{ toJSON(github) }}/'
+cc_mut bbenvlit 2 "review: RESULTS bound to a literal is cannot-inspect" m_sub "s/RESULTS: \${{ toJSON(needs) }}/RESULTS: '{}'/"
+cc_mut bbnoenv 2 "review: a missing RESULTS env is cannot-inspect" m_del '^          RESULTS:'
 cc_mut bbevent 2 "an EVENT_NAME env that is changed is cannot-inspect" m_sub '/^  ci-complete:/,$ s/EVENT_NAME: ${{ github.event_name }}/EVENT_NAME: push/'
 cc_mut bbbase 2 "a BASE_REF env that is changed is cannot-inspect" m_sub '/^  ci-complete:/,$ s/BASE_REF: ${{ github.base_ref }}/BASE_REF: main/'
 # 注: check ジョブの fixture が先に現れるため、ci-complete への変異は ci-complete だけにある行（RESULTS・ステップ名）を目印にする
@@ -1449,7 +1449,7 @@ else
   fail "ci-needs: a relative file named fail=0 is read as a file" "rc=${rc}: ${out}"
 fi
 
-# ---- 必要なコマンドが無いときは 2（Bugbot 低: 違反の 1 にしない）----
+# ---- 必要なコマンドが無いときは 2（レビュー指摘 低: 違反の 1 にしない）----
 tools_dir="${cc_dir}/bin"
 mkdir -p "${tools_dir}"
 cc_tools="bash dirname basename cat awk sort comm uniq grep cut head tr wc od rm"

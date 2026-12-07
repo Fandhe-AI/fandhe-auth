@@ -63,8 +63,8 @@ step のキー名は `env`・`id`・`if`・`name`・`run`・`uses`・`with` の 
 `gh api repos/Fandhe-AI/fandhe-auth/rules/branches/main`（GET のみ）で読んだ required status checks は 15 件。
 
 - `ci.yml` 由来の 11 件（`ci-complete` と `hook script tests` 3 件を含む）は、上の表の check 名と一致した
-  （`ci-complete` を含む。`ci.yml` の check 名で required に無いもの・required にあって `ci.yml` に無いもの〔`codex / *`・`Cursor Bugbot` を除く〕は 0 件）
-- `ci.yml` の外: `codex / preflight`・`codex / review`・`codex / post_feedback`（`ai-review.yml`）と `Cursor Bugbot`（別の App）の 4 件
+  （`ci-complete` を含む。`ci.yml` の check 名で required に無いもの・required にあって `ci.yml` に無いもの〔`codex / *`・別の App の check を除く〕は 0 件）
+- `ci.yml` の外: `codex / preflight`・`codex / review`・`codex / post_feedback`（`ai-review.yml`）と別の App の check 1 件の 4 件
 - `workflows` 規則の `trust-root-secret-scan.yml`（`trusted secret scan (tracked files)`）は status checks の一覧には出ず、
   `ci-complete` の外の例外（`.claude/rules/github-actions.md` の「必須チェックと集約ジョブ」の節）
 - ruleset の ID・App の数値 ID はここに書かない
@@ -72,7 +72,7 @@ step のキー名は `env`・`id`・`if`・`name`・`run`・`uses`・`with` の 
 ## 3. 実機の観察
 
 `gh pr checks 6191`（マージ済みの PR）で、PR 上に次の 16 件が出て、すべて `SUCCESS` だった:
-`ci.yml` の 11 チェック（`ci-complete` を含む。`hook script tests` が 3 件）・`codex / preflight`・`codex / review`・`codex / post_feedback`・`Cursor Bugbot`・`trusted secret scan (tracked files)`。
+`ci.yml` の 11 チェック（`ci-complete` を含む。`hook script tests` が 3 件）・`codex / preflight`・`codex / review`・`codex / post_feedback`・別の App の check 1 件・`trusted secret scan (tracked files)`。
 required の 15 件はこの 16 件に含まれる。
 
 fail-closed の観察: 失敗した `CI` の実行（run 45935592726。`pull_request`）の jobs API の結果は、
