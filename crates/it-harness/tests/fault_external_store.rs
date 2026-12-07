@@ -917,7 +917,7 @@ fn block_returns_promptly_while_real_upstream_connect_is_stalled_linux() {
     );
 }
 
-/// 接続の試行が続いていても `block()` は期限の中で戻る（Cursor Bugbot の指摘の回帰防止。
+/// 接続の試行が続いていても `block()` は期限の中で戻る（レビュー指摘の回帰防止。
 /// accept のスレッドがロックを取り直し続けて `block()` を待たせない）。
 #[test]
 fn block_returns_in_time_under_connection_storm() {
