@@ -109,7 +109,7 @@ PR タイトルの Conventional Commits の検査（ジョブ `pr-title`、check
 `ci.yml` の `pull_request.types` には `edited` を入れない。
 
 - 背景: `ci.yml` の `types` に `edited` を入れていたのは、PR タイトルの修正だけで `pr-title` ジョブを走らせ直すためだった。
-  `edited` は本文の編集でも起き、そのたびに CI 全体（macOS のジョブを含む）が走り直していた（`.cursor/config/bugbot.yaml` の冒頭のコメント。Bugbot は 2026-12-07 に契約を終了し、この設定は使われていない）
+  `edited` は本文の編集でも起き、そのたびに CI 全体（macOS のジョブを含む）が走り直していた（当時 Cursor Bugbot が PR の要約を本文へ書き込んでいたことで起きていた。Bugbot は 2026-12-07 に契約を終了し、その設定ファイルは削除した）
 - 利用者の決定（2026-11-30。この作業の依頼の中で利用者が決めた。決めたのは利用者で、AI ではない。ACPT-7）は次の 7 つ（6・7 は同じ日に、利用者が後から足した。決めたのは利用者で、AI ではない）
   1. `ci.yml` の `pull_request.types` から `edited` を外す（PR の本文・タイトルの編集で CI 全体を走らせ直さない）
   2. PR タイトルの検査を、`types` に `edited` を含む別の workflow（`pr-title.yml`）へ移す
