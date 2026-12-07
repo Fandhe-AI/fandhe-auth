@@ -3,7 +3,7 @@ paths:
   - ".github/workflows/**"
 description: >
   .github/workflows/ を編集する際の方針。runner 選択（public = GitHub ホステッド、ai-review の
-  codex 専用 self-hosted runner は例外）、必須チェックと集約ジョブ ci-complete（PR タイトルの検査の `pr-title.yml` の例外を含む）、発火条件・concurrency・
+  provider ごとの専用 self-hosted runner〔codex・antigravity ほか〕は例外）、必須チェックと集約ジョブ ci-complete（PR タイトルの検査の `pr-title.yml` の例外を含む）、発火条件・concurrency・
   paths フィルタの書き方、ジョブ追加時のチェックリスト（外部ツールの版と SHA256 の規則と、Rust の toolchain の
   例外を含む）、キャッシュ方針（容量 10 GB・保存は main の push のみ・キー設計・効果の計測）、所要時間の計測方法と
   棚卸し結果を規定する。
@@ -23,7 +23,7 @@ CI 独自のロジックは持たず、ローカルと同じ `make` / `scripts/`
 | --- | --- | --- | --- |
 | `ci.yml` | `make check (...)` / `make build + make test` / `make lint (...)` / `secret scan (tracked files)` / `make it-db-ci (DB integration frame)` / `deps audit frame (tool install only; ...)` / `hook script tests (ubuntu-latest)` / `hook script tests (macos-latest)` / `hook script tests (macOS bash 3.2)` / `ci-complete` | `pull_request`（`opened` / `synchronize` / `reopened`。`edited` は持たない〔「PR タイトルの検査（`pr-title.yml`）」の節〕。job 単位の `if:` で skip するのは、例外 1 の macOS の 2 ジョブを、フックに関わる変更が無い main 向けの PR で省くときだけ）・`push`（`main` のみ） | `ubuntu-latest`（`test-hooks-macos` と `test-hooks-bash32` のみ `macos-latest`） |
 | `pr-title.yml` | `PR title (Conventional Commits)`（ジョブ `pr-title` の 1 つだけ） | `pull_request`（`opened` / `synchronize` / `reopened` / `edited`。`push` は持たない） | `ubuntu-latest` |
-| `ai-review.yml` | `codex / preflight`・`codex / review`・`codex / post_feedback`（Fandhe-AI/actions の reusable workflow） | `pull_request`（base が `main`。`opened` / `synchronize` / `reopened`） | preflight・post_feedback は `ubuntu-latest`、review は self-hosted の `codex` ラベル |
+| `ai-review.yml` | `ai-review / ai-review-gate`（集約。必須はこの 1 本）と、provider ごとの `ai-review / codex / *`・`ai-review / antigravity / *`・gate の外の local LLM の `ai-review / local-llm / *`（Fandhe-AI/actions の `ai-review-multi.yml` を呼ぶ） | `pull_request`（base が `main`。`opened` / `synchronize` / `reopened`） | preflight・post_feedback・gate は `ubuntu-latest`、review は provider ごとの self-hosted（ラベルは provider 名。local LLM は `llm`） |
 | `scheduled.yml` | `scheduled frame (no checks wired; TASK-681)` | `workflow_dispatch` のみ（`schedule` は持たない。足すときに例外を見直す（TASK-681）。`pull_request`・`push` は持たない） | `ubuntu-latest` |
 | `update-external.yml` | `update-external / *`（Fandhe-AI/actions の reusable workflow） | `schedule`（毎日 00:00 UTC）・`workflow_dispatch` | `ubuntu-latest`（`runner-json` で指定） |
 | `main-red-notify.yml` | `notify`（Fandhe-AI/actions の composite action `main-red-issue` を SHA 固定で呼ぶ。check-run は main の commit に付き、PR の HEAD には付かない） | `workflow_run`（`CI` の `completed`・`branches: [main]`。ジョブの `if` で main への push の run に限る） | `ubuntu-latest` |
@@ -37,7 +37,7 @@ MSRV の値そのものは `.claude/rules/coding-rust.md` の「unsafe・MSRV・
 
 - PR の系統は `ci.yml`（`pull_request`・main への `push`）。`ci.yml` 内のジョブでマージを止める検査はここに置き、`ci-complete` で束ねる。
   例外は PR タイトルの検査で、`pr-title.yml` に置く（「PR タイトルの検査（`pr-title.yml`）」の節）。
-  `ci-complete` の集約は `ci.yml` 内のジョブに限る。`codex / *` の必須ステータスチェック・`pr-title.yml` の `PR title (Conventional Commits)` は別に要求される（「必須チェックと集約ジョブ」の節を参照）。
+  `ci-complete` の集約は `ci.yml` 内のジョブに限る。`ai-review / ai-review-gate` の必須ステータスチェック・`pr-title.yml` の `PR title (Conventional Commits)` は別に要求される（「必須チェックと集約ジョブ」の節を参照）。
   依存の変更ごとの監査（DPOL-34）も PR の系統の `deps-audit` が持つ（TASK-680）。
 - 定期の系統は `scheduled.yml`（今は `workflow_dispatch` のみ。`schedule` は持たない。足すときは下の例外を見直す）。コードが変わらなくても結果が変わりうる検査を置き、マージは止めない。PR の系統の代わりにしない。
   今は検査を結線しない枠で、緑でも DPOL-35 を満たしたことにならない。結線・advisory DB の取得日の記録・警報は TASK-681（#1046）、警報の経路は組込み先。
@@ -267,12 +267,19 @@ macOS の 2 ジョブとも 15 分のまま。
 
 ### 例外 2: `ai-review.yml` の review ジョブ（public で self-hosted）
 
-`codex / review` は provider と同名のラベル `codex` を持つ self-hosted の codex 専用 runner で動く
-（2026-10-11 の実行で、ラベル `codex` を持つ self-hosted runner で動くことを確認）。
+`ai-review.yml` が呼ぶ reusable workflow（Fandhe-AI/actions の `ai-review-multi.yml`）の review ジョブ
+（provider: codex・antigravity と、gate の外の local LLM）は、provider ごとの self-hosted の専用 runner で動く
+（非 root・sudo なし・docker.sock なし・PAT なし・1 ランナー 1 provider。ラベルは provider 名、local LLM は `llm`）。
+例外はユーザー承認済み（codex は 2026-08-07、antigravity は 2026-12-05、local LLM は 2026-12-06）。
 組織方針 `docs/runner-policy.md` §3 が public リポジトリでも許容する例外と定めている。理由は、認証が runner 上の
 ログイン済みディレクトリ（home-dir 方式）で、GitHub ホステッドでは資格情報を保持できないため。
+適用条件（fork PR での実行拒否・sudo 不在の fail-closed 検証等）・例外が及ばない範囲は、Fandhe-AI/actions の
+`ai-review/docs/runner-exception.md` に従い、ここへ書き写さない。
+例外は review ジョブに閉じる: `preflight`・`post_feedback` と集約の `ai-review-gate` は資格情報に触れないため、wrapper の
+`post-feedback-runner: ubuntu-latest` で `ubuntu-latest` を明示しており、この例外を根拠に他のジョブ・他の workflow を self-hosted 化しない。
 
-fork PR で実行されない根拠（Fandhe-AI/actions の `latest` タグ = `187cd8b` を 2026-10-11 に確認した範囲）:
+fork PR で実行されない根拠（codex 単独だった時点の記録。Fandhe-AI/actions の `latest` タグ = `187cd8b` を 2026-10-11 に確認した範囲で、
+2026-10-11 の実行ではラベル `codex` を持つ self-hosted runner で動くことも確認した。今の適用条件は上の `runner-exception.md` を正とする）:
 
 - reusable workflow `.github/workflows/ai-review.yml` の `preflight` ジョブは
   `if: github.event.pull_request.head.repo.full_name == github.repository` で fork PR では起動しない
@@ -298,7 +305,8 @@ fork PR で実行されない根拠（Fandhe-AI/actions の `latest` タグ = `1
 - README の想定では、ruleset の required status checks に `ci-complete` と `codex / preflight`・`codex / review`・
   `codex / post_feedback` を登録する（導入は `setup-repo-guards` スキル）。上の読み取りの記録の 2 つ目の項目は、この想定に当たる登録である。preflight が失敗すると後続は skipped になり、
   skipped は required check を満たすため、preflight も必ず登録する。
-  この想定は 2026-11-22 時点の記録として残す。2026-11-28 以降の README は、PR の検査のジョブも含む記述になっている（下の 2026-11-28 の記録と規則の変更）
+  この想定は 2026-11-22 時点の記録として残す。2026-11-28 以降の README は、PR の検査のジョブも含む記述になっている（下の 2026-11-28 の記録と規則の変更）。
+  ai-review の登録は 2026-12-07 時点では gate 1 本に替わっている（下の「ai-review の必須は集約ジョブ」の項）
 - **必須チェックの 2026-11-28 の読み取りの記録**（2026-11-28 に main が `gh api repos/Fandhe-AI/fandhe-auth/rules/branches/main` の読み取りで確認した。AI による読み取りで、人の判定ではない。
   ruleset の ID は書かない。
   確かめた範囲: 同じ日に main が、この repo 単位の ruleset を個別に取得し、bypass が空・enforcement が active・strict が false であることを読んだ。strict は `rules/branches/main` の応答にも出る。
@@ -317,7 +325,7 @@ fork PR で実行されない根拠（Fandhe-AI/actions の `latest` タグ = `1
 - **2026-11-28 の規則の変更**（利用者の決定。実際の登録に合わせて直す。ruleset から外す方向にはしない）。上の 2026-11-22 の記録の時点の規則
   「`ci.yml` のジョブを required に個別登録せず、集約ジョブ `ci-complete` だけを登録する」は、次の規則で置き換える
   - `ci-complete` を required に登録する
-  - 加えて、`ci.yml` の PR の検査のジョブも required に個別に登録する。理由は、implement-issue-tree の自動マージの G0 が、合格の判定に使うチェックの context が required であることを要求するため。
+  - 加えて、`ci.yml` の PR の検査のジョブも required に個別に登録する。理由は、implement-issue-tree の自動マージの G0 が、合格の判定に使うチェックの context が required であることを要求するため。ai-review の provider 別のチェックはこの規則に含めない（下の「ai-review の必須は集約ジョブ」の項）
   - 利用者の承認の範囲（2026-11-19。承認したのは利用者で、AI ではない。ACPT-7）は、「`ci.yml` に PR の検査のジョブを足す PR が implement-issue-tree の G0 で止まったとき」に限る（2026-11-28 に利用者がこの範囲に絞った。それまでは「CI のジョブを足す PR」）。この範囲では次を行ってよい
     - main（Claude Code）がその PR を squash で手でマージする。条件は、全チェックの成功・mergeable・未解決のスレッドが 0。加えて、下の 2026-11-26 の承認の節の (a)〜(h) と停止の規則も満たすこと（2026-11-29 に利用者が決めた）。手順は、下の 2026-11-26 の承認の節の「手順」に合わせる。`--match-head-commit <sha>` の `<sha>` は、上の条件（全チェックの成功・mergeable・未解決のスレッドが 0）と (a)〜(h) をすべて確かめた head の SHA とする。手順をこの承認に当てるのは main の読みである（利用者の決定には含まれていない）。ただし、この承認による PR は、足したジョブの context がマージの後に required に入るため、(g)（required に無い check-run は `trust-root-secret-scan.yml` のジョブだけ）を満たさない。このときは (g) を緩めず、手でマージせず利用者に聞く（2026-11-29 に利用者が決めた）。(g) を満たすために、足したジョブの context をマージの前に required へ足さない（範囲の外。2026-11-29 に利用者が決めた）。その結果、この承認による手動マージは、実際にはいつも利用者に聞くことになる（main の読み）。これら（上の条件と (a)〜(h)・停止の規則）は、ほかの規約のマージの条件（`./security.md` の未解決の高・中が 0、PR の前の `security-auditor` の監査など）に加えて満たすもので、それらを置き換えない
       - 2026-12-02 注（#6303）: (g)(h) の前提が無くなった後の扱いは、下の 2026-11-26 の承認の節の (h) の下の注のとおり。この承認による手動マージも、手でマージせず利用者に聞くことは変わらない（main の読み）
@@ -368,6 +376,20 @@ fork PR で実行されない根拠（Fandhe-AI/actions の `latest` タグ = `1
   - この節の承認のうち、ruleset の変更（required への追加）を許すのは、上の 2026-11-19 の承認だけである。2026-11-26 の承認は ruleset の変更を含まない。手動マージについての許しは、2 つの承認それぞれの範囲のままとする。
     この節の承認とは別に、組織の ruleset の固定先の例外（「秘密情報の検査ジョブ」の節。`D-2026-11-22-8` の (3)(f)）と、個別の指示による登録がある。登録の記録は、上の `hook script tests (macOS bash 3.2)` の登録と「`deps audit frame` の登録の記録」の 2 件で、過去の登録の記録である。今後の登録の根拠にしないのは main の読みである。登録はどれも利用者のその都度の指示によるもので、指示が無いときは行わない。組織の ruleset の固定先の例外は、「秘密情報の検査ジョブ」の節の条件に従う。対象を固定先の変更だけに限るのは main の読みである（その節の (3)(f) を引く行）。それらは各記録に従う。これらのほかは、この規約を根拠に ruleset を変更せず、利用者の指示を待つ
     2026-12-02 注（#6303）: 上の「組織の ruleset の固定先の例外」は、組織の ruleset の廃止（`D-2026-12-02-1`）で対象が無くなった（「秘密情報の検査ジョブ」の節の該当の記述は #6302 で削った）。この節の承認の範囲は変えない
+- **ai-review の必須は集約ジョブ `ai-review / ai-review-gate`（integration_id 15368）1 本だけ**（オーナー決定 2026-12-06・12-07）。
+  `ai-review.yml` は Fandhe-AI/actions の `ai-review-multi.yml` を呼ぶ。provider ごとの `ai-review / codex / *`・`ai-review / antigravity / *` と、
+  gate の外の参考レビューである `ai-review / local-llm / *`（結果はマージ条件にしない）は必須に入れない。provider の追加・削除は Fandhe-AI/actions 側の変更だけで起き、
+  列挙すると追随のたびに ruleset の変更が要るため。gate は codex・antigravity の両方が通ったときだけ成功する（local LLM は対象外）。provider 別を足して G0 を通す運用に戻さない。
+  上の 2026-11-22・2026-11-28 の記録にある `codex / preflight`・`codex / review`・`codex / post_feedback` の登録は当時のもので、2026-12-07 に main が
+  `gh api repos/Fandhe-AI/fandhe-auth/rules/branches/main` を読んだところ、ai-review の登録は `ai-review / ai-review-gate` の 1 件で `codex / *` は無かった（AI による読み取りで、人の判定ではない）。
+  implement-issue-tree の autoMerge の G0 は、PR HEAD の全 check-run が required であることを要求する。上の「`ci.yml` の PR の検査のジョブを個別に登録する」規則の例外は、この provider 別のチェックだけで、
+  args `coveredChecks` で「gate が代表するチェック」として宣言し、G0 の判定から外す（Fandhe-AI/agent-cli-skills#1126、2026-12-06 オーナー決定）。それ以外のジョブを `coveredChecks` で外さない
+  - autoMerge で実行するときの宣言: `"externalChecks": [{"app": "cursor", "context": "Cursor Bugbot"}]` と `"coveredChecks": [{"gate": {"app": "github-actions", "context": "ai-review / ai-review-gate"}, "covers": ["ai-review / codex / *", "ai-review / antigravity / *", "ai-review / local-llm / *"]}]`
+    （2026-12-07 の同じ読み取りで、integration_id が 15368 以外の required は `Cursor Bugbot`〔1210556〕だけだった。外部 App を足したら `externalChecks` に足す）
+  - 除外が効く条件: gate が required に App ID 束縛で載り、HEAD で success し、PR が `.github` を変えていないとき。どれかを満たさなければ従来どおり辞退する（fail-closed）。
+    宣言の無い実行と、`coveredChecks` を持たない版の implement-issue-tree でも止まる（スキルは `update-external.yml` の「エージェントスキルを最新に更新」PR で入る）
+  - 除外の根拠は人の判断: gate が `needs` で代表するのは codex・antigravity で、local LLM は gate の外のためマージ条件にしない。
+    gate の `needs` の中身は呼び出し先（`ai-review-multi.yml@latest`）の版で変わり、G0 は検出できない。その変更は Fandhe-AI/actions 側のレビューと `multi-gate.test.mjs` で扱う
 - `ci-complete` は `if: always()` で全ジョブの結果を検査する fail-closed のジョブ。success 以外は失敗とし、
   skipped は明示的に許容したものに限る: 例外 1 の macOS の 2 ジョブ（`test-hooks-macos`・`test-hooks-bash32`）の
   「`pull_request` かつ base が `main`（`github.base_ref`）かつ `needs.check.outputs.macos == 'false'`」のとき（2026-11-30。イベント名と base は env で渡す）。
@@ -376,7 +398,7 @@ fork PR で実行されない根拠（Fandhe-AI/actions の `latest` タグ = `1
   組織の ruleset が固定した commit SHA で要求する別の workflow だったため、`needs` で束ねなかった。承認の範囲は (a) 先行配置の期間と (b) 組織の ruleset が固定して要求している間の 2 つで、終了の条件の 1 つ目を「固定先の切り替えをやめて、`trust-root-secret-scan.yml` を消すとき」としていた
   - 2026-12-02: 組織の ruleset とこのファイルの廃止（利用者の決定 `D-2026-12-02-1`。ファイルは #6302 で削除）で、この終了の条件の 1 つ目に当たって終わった。対象のファイルが無いので、(a)(b) の条件・試験の記録・発火の経路の読みは削った（#6303）。
     経緯の正本は spec の `D-2026-11-21-19`〜`D-2026-11-24-1` と `D-2026-12-02-1`。削る前の文は #6303 のマージより前の版のこのファイルにある
-- ジョブ名（`name:`）・ジョブ ID・reusable workflow を呼ぶジョブ ID（`codex`）を変えると check 名が変わる。
+- ジョブ名（`name:`）・ジョブ ID・reusable workflow を呼ぶジョブ ID（`ai-review`。check 名の先頭になり、必須は `ai-review / ai-review-gate`）を変えると check 名が変わる。
   required に登録済みの名前を変える場合は、ruleset 側の同時の更新が要る（更新漏れは「永久に pending」でマージ不能になる）。
   ruleset の変更は利用者の指示を待つ（「必須チェックと集約ジョブ」の節）
 
@@ -661,7 +683,7 @@ gh run list --workflow ci.yml --limit 30 --json databaseId,conclusion,createdAt,
       この節の既知の限界（`ci.yml` の検査を PR が書き換えられる）を補う仕組みは無い
     - fork の PR: 2026-12-02 時点の main の確認では、組織の設定により、外部の貢献者の fork の PR の workflow は、組織のメンバーが承認するまで動かないと読んだ。
       これは〔実機〕で試していない読みで、fork からの PR での動きは未試験である。組織の設定の選択肢の名前と範囲は、人が確かめる。承認する者の見落としは受け入れた。
-      fork の PR では ai-review の preflight が skip され、skip は required を満たすため、`codex / review` は fork の PR を止めない（止めるのは組織の設定だけと読む。上と同じく未試験）
+      fork の PR では ai-review の preflight が skip され、skip は required を満たすため、`codex / review` は fork の PR を止めない（止めるのは組織の設定だけと読む。上と同じく未試験。2026-12-07 注: multi 化後の必須は `ai-review / ai-review-gate` で、wrapper `ai-review.yml` の説明では gate は fork の PR を除いて fail-closed に判定する。fork の PR での報告のされ方は未試験）
     - 残すもの: マージ結果の走査（`D-2026-11-21-18` の (4)(b)）は、この節の `secret scan (tracked files)` に移して残した（#6298・PR #6300）。これを外す・緩める変更は、従来どおり検査を弱める変更として扱う
     - 目的: 組織の ruleset を使えない Free プランの組織でも、同じ構成で動かすこと
     - 承認者: 利用者

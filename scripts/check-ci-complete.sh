@@ -120,9 +120,9 @@
 # 守る名前（` / ` を含まない）と一致しえないためで、この形は確かめていない（根拠は記録の観察だけ）。呼び出し側の name は他のジョブと同じ規則で照合し、呼ばれ側の workflow のジョブ名は追わない。
 # ジョブ ID が守る名前（ci-complete）なら、name が別の値でも 2 にする（name の値によらず。GitHub の数え方が未確認のため安全側。ci.yml の中のジョブも ID の衝突は 2。上の awk）。
 # name が引用符なしの ~ と null（大文字小文字を問わない）の形も 2（check 名がジョブ ID に落ちる読みがありうるため、解けない形として扱う。ci.yml の中のジョブにも同じ検査を掛ける）。
-# 守る名前は 2 つ（ci-complete と canon_p の name の値）だけで、記録の §2 の `codex / preflight`・`codex / review`・`codex / post_feedback`（ai-review.yml）は入れていない。
+# 守る名前は 2 つ（ci-complete と canon_p の name の値）だけで、記録の §2 の `codex / preflight`・`codex / review`・`codex / post_feedback`（multi 化前の ai-review.yml の check 名。今は `ai-review / ai-review-gate` 等）は入れていない。
 # ai-review.yml は PR の版が走るので、名前だけを守っても防げないため。ci.yml の他の check 名は ci-complete の needs で守られている。
-# reusable（ジョブ単位の uses:）の check 名が「呼び出し側 / 呼ばれ側」の形になるという読みは、記録の §2・§3 の観察（ai-review.yml の codex ジョブが codex / preflight 等で出ていた）だけが根拠で、
+# reusable（ジョブ単位の uses:）の check 名が「呼び出し側 / 呼ばれ側」の形になるという読みは、記録の §2・§3 の観察（multi 化前の ai-review.yml の codex ジョブが codex / preflight 等で出ていた。今はジョブ ID `ai-review` が `ai-review / ai-review-gate` 等で出る）だけが根拠で、
 # 呼び出し側に name: がある形は未確認。
 # strategy を 2 にする理由: name: PR title に matrix の値 Conventional Commits が付くと、check 名が守る名前と完全に一致しうるため（matrix で組み立てる名前は追えない）。
 # workflow を足すときに 2 で止まりうる正当な形（誤検出の側）: strategy・先頭の ---・jobs の後の最上位のキー・CRLF・BOM・name の値の式・アンカー・フロー形式・name: ~ / null・
@@ -917,7 +917,7 @@ fi
 # required に効く check 名（`ci-complete` と、pr-title.yml のジョブの check 名）と同じ check 名を、持ち主でないジョブが出すと、同名の check run が 2 つになり、
 # required がどちらで判定するか分からない（skipped や常に成功するジョブで required を満たされうる）。GitHub の数え方は確かめていないため、予防として止める。
 # 守る名前: `ci-complete`（canon）と、canon_p のジョブ単位の `name:` の値（手書きの写しを持たず canon_p から取る）。比べるときは大文字小文字と空白の連なりを畳む。
-# 守る名前は 2 つだけ。記録の §2 の `codex / preflight`・`codex / review`・`codex / post_feedback`（ai-review.yml）は入れない（PR の版が走り、名前だけを守っても防げない）。ci.yml の他の check 名は ci-complete の needs で守られている。
+# 守る名前は 2 つだけ。記録の §2 の `codex / preflight`・`codex / review`・`codex / post_feedback`（multi 化前の ai-review.yml の check 名。今は `ai-review / ai-review-gate` 等）は入れない（PR の版が走り、名前だけを守っても防げない）。ci.yml の他の check 名は ci-complete の needs で守られている。
 # check 名の求め方: ジョブの `name:` の値（引用符は外す）、無ければジョブ ID。
 #   - ci.yml の中の別のジョブ: ci-complete と同名は上の awk が 2 にする。pr-title.yml の check 名と同名のジョブは K の行をここで比べて 2 にする。
 #   - ほかの workflow ファイル（検査する ci.yml と同じディレクトリの *.yml・*.yaml〔大文字の拡張子・ドットで始まる名前を含む〕。ci.yml と pr-title.yml を除く）:
