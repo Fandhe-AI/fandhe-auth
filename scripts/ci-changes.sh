@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# CI の check ジョブから呼ぶ、macOS の hook 試験の 2 ジョブ（test-hooks-macos・test-hooks-bash32）を起動するかの判定
-# （.claude/rules/github-actions.md の例外 1「PR での起動の条件」。2026-11-30）。
+# CI の check ジョブから呼ぶ、フックに関わる変更の判定（.claude/rules/github-actions.md の例外 1。2026-11-30）。
+# 2026-11-30 から 2026-12-08 までは macOS の hook 試験の 2 ジョブ（test-hooks-macos・test-hooks-bash32）を起動するかの判定に使っていた。
+# 2026-12-08 から 2 ジョブは PR では起動せず main への push で必ず起動するため（利用者の決定）、出力は起動の条件にも ci-complete の許容にも使っていない（判定の仕組みは残す）。
 #
 # 標準出力に `macos=true` か `macos=false` の 1 行だけを出す（check ジョブの step が GITHUB_OUTPUT へ追記し、job の outputs で渡す）。
 # `false` を出すのは、pull_request で base が main、PR の merge commit（HEAD）と第 1 親の差分を取れて 1 件以上あり、
