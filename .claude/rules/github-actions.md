@@ -23,7 +23,7 @@ CI 独自のロジックは持たず、ローカルと同じ `make` / `scripts/`
 | --- | --- | --- | --- |
 | `ci.yml` | `make check (...)` / `make build + make test` / `make lint (...)` / `secret scan (tracked files)` / `make it-db-ci (DB integration frame)` / `deps audit frame (tool install only; ...)` / `hook script tests (ubuntu-latest)` / `hook script tests (macos-latest)` / `hook script tests (macOS bash 3.2)` / `ci-complete` | `pull_request`（`opened` / `synchronize` / `reopened`。`edited` は持たない〔「PR タイトルの検査（`pr-title.yml`）」の節〕。job 単位の `if:` で skip するのは、例外 1 の macOS の 2 ジョブを PR で省くときだけ）・`push`（`main` のみ） | `ubuntu-latest`（`test-hooks-macos` と `test-hooks-bash32` のみ `macos-latest`） |
 | `pr-title.yml` | `PR title (Conventional Commits)`（ジョブ `pr-title` の 1 つだけ） | `pull_request`（`opened` / `synchronize` / `reopened` / `edited`。`push` は持たない） | `ubuntu-latest` |
-| `ai-review.yml` | `ai-review / ai-review-gate`（集約。必須はこの 1 本）と、provider ごとの `ai-review / codex / *`・`ai-review / antigravity / *`・gate の外の local LLM の `ai-review / local-llm / *`（Fandhe-AI/actions の `ai-review-multi.yml` を呼ぶ） | `pull_request`（base が `main`。`opened` / `synchronize` / `reopened`） | preflight・post_feedback・gate は `ubuntu-latest`、review は provider ごとの self-hosted（ラベルは provider 名。local LLM は `llm`） |
+| `ai-review.yml` | `ai-review / ai-review-gate`（集約。必須はこの 1 本）と、provider ごとの `ai-review / codex / *`・`ai-review / antigravity / *`・local LLM の `ai-review / local-llm / *`（Fandhe-AI/actions の `ai-review-multi.yml` を呼ぶ） | `pull_request`（base が `main`。`opened` / `synchronize` / `reopened`） | preflight・post_feedback・gate は `ubuntu-latest`、review は provider ごとの self-hosted（ラベルは provider 名。local LLM は `llm`） |
 | `scheduled.yml` | `scheduled frame (no checks wired; TASK-681)` | `workflow_dispatch` のみ（`schedule` は持たない。足すときに例外を見直す（TASK-681）。`pull_request`・`push` は持たない） | `ubuntu-latest` |
 | `update-external.yml` | `update-external / *`（Fandhe-AI/actions の reusable workflow） | `schedule`（毎日 00:00 UTC）・`workflow_dispatch` | `ubuntu-latest`（`runner-json` で指定） |
 | `main-red-notify.yml` | `notify`（Fandhe-AI/actions の composite action `main-red-issue` を SHA 固定で呼ぶ。check-run は main の commit に付き、PR の HEAD には付かない） | `workflow_run`（`CI` の `completed`・`branches: [main]`。ジョブの `if` で main への push の run に限る） | `ubuntu-latest` |
@@ -272,7 +272,7 @@ macOS の 2 ジョブとも 15 分のまま。
 ### 例外 2: `ai-review.yml` の review ジョブ（public で self-hosted）
 
 `ai-review.yml` が呼ぶ reusable workflow（Fandhe-AI/actions の `ai-review-multi.yml`）の review ジョブ
-（provider: codex・antigravity と、gate の外の local LLM）は、provider ごとの self-hosted の専用 runner で動く
+（provider: codex・antigravity・local LLM）は、provider ごとの self-hosted の専用 runner で動く
 （非 root・sudo なし・docker.sock なし・PAT なし・1 ランナー 1 provider。ラベルは provider 名、local LLM は `llm`）。
 例外はユーザー承認済み（codex は 2026-08-07、antigravity は 2026-12-05、local LLM は 2026-12-06）。
 組織方針 `docs/runner-policy.md` §3 が public リポジトリでも許容する例外と定めている。理由は、認証が runner 上の
@@ -360,7 +360,7 @@ fork PR で実行されない根拠（codex 単独だった時点の記録。Fan
           - PR の base が `main` であること
           ほかの context の skipped・neutral、この 2 つの neutral は従来どおり満たさない
       - (c) OPEN で、mergeable が MERGEABLE であること
-      - (d) AI レビューの指摘がマージを止めていないこと。ai-review（`ai-review / ai-review-gate`。codex と antigravity）の (f) の gate の成功で満たす
+      - (d) AI レビューの指摘がマージを止めていないこと。ai-review（`ai-review / ai-review-gate`。codex・antigravity・local LLM）の (f) の gate の成功で満たす
       - (e) repo 単位の ruleset で `required_review_thread_resolution` が true であること
       - (f) required に `ai-review / ai-review-gate` が GitHub Actions の App（`apps/github-actions` の id）の integration_id で束縛されて載り、その App が head に出した gate の最新の check-run が completed で、conclusion が success であること。値は規約に書かず、読んで照合する
       - 2026-12-07 の書き換え（利用者が決めた）: 外部のレビュー App の check を ruleset の必須チェックから外し、その役割は ai-review が引き継いだ。手動マージの条件はこれまでどおり続ける。旧 (d) は「head に対する外部のレビュー App のレビューに CHANGES_REQUESTED が 0（件数は問わない）」、旧 (f) は「外部のレビュー App の id（`apps/<slug>` で読む）が required のその App の check の integration_id と一致」だった。なお skip 対象の PR（`ai-review.yml` の `skip-branch-prefixes: chore/skills-update-,chore/submodule-update-`）は、gate が AI レビューなしで success になる。残る防御は CI の必須チェック（AI のスレッドは付かないので、スレッドの解決が効くのは人のコメントがある場合だけ）で、これを承知のうえで 2026-12-07 にオーナーが再受容した（Fandhe-AI/actions の `ai-review/README.md`「`skip-branch-prefixes` の受容済み残留リスク」）
@@ -381,8 +381,10 @@ fork PR で実行されない根拠（codex 単独だった時点の記録。Fan
     2026-12-02 注（#6303）: 上の「組織の ruleset の固定先の例外」は、組織の ruleset の廃止（`D-2026-12-02-1`）で対象が無くなった（「秘密情報の検査ジョブ」の節の該当の記述は #6302 で削った）。この節の承認の範囲は変えない
 - **ai-review の必須は集約ジョブ `ai-review / ai-review-gate`（integration_id 15368）1 本だけ**（オーナー決定 2026-12-06・12-07）。
   `ai-review.yml` は Fandhe-AI/actions の `ai-review-multi.yml` を呼ぶ。provider ごとの `ai-review / codex / *`・`ai-review / antigravity / *` と、
-  gate の外の参考レビューである `ai-review / local-llm / *`（結果はマージ条件にしない）は必須に入れない。provider の追加・削除は Fandhe-AI/actions 側の変更だけで起き、
-  列挙すると追随のたびに ruleset の変更が要るため。gate は codex・antigravity の両方が通ったときだけ成功する（local LLM は対象外）。provider 別を足して G0 を通す運用に戻さない。
+  `ai-review / local-llm / *` は必須に入れない（結果は gate が読む）。provider の追加・削除は Fandhe-AI/actions 側の変更だけで起き、
+  列挙すると追随のたびに ruleset の変更が要るため。gate は codex・antigravity を `needs` で束ね、local LLM は gate のステップが同じ run の結果を最大 30 分ポーリングで読み、
+  完走して P0/P1 の指摘を出したときだけ落とす（時間切れ・接続不可・未完了・失敗・取り消し・skipped・`local-llm: false`・結果が読めない・codex と antigravity の終了後 30 分以内に結果が出ない場合は未実施として通す。30 分を過ぎて出た P0/P1 は止めない）。
+  provider 別を足して G0 を通す運用に戻さない。
   上の 2026-11-22・2026-11-28 の記録にある `codex / preflight`・`codex / review`・`codex / post_feedback` の登録は当時のもので、2026-12-07 に main が
   `gh api repos/Fandhe-AI/fandhe-auth/rules/branches/main` を読んだところ、ai-review の登録は `ai-review / ai-review-gate` の 1 件で `codex / *` は無かった（AI による読み取りで、人の判定ではない）。
   implement-issue-tree の autoMerge の G0 は、PR HEAD の全 check-run が required であることを要求する。上の「`ci.yml` の PR の検査のジョブを個別に登録する」規則の例外は、この provider 別のチェックだけで、
@@ -391,7 +393,8 @@ fork PR で実行されない根拠（codex 単独だった時点の記録。Fan
     （2026-12-07 の同じ読み取りで、integration_id が 15368 以外の required は外部のレビュー App の 1 件だけだった。同じ日に必須チェックから外したため、今は無い。外部 App を足したら `externalChecks` に足す）
   - 除外が効く条件: gate が required に App ID 束縛で載り、HEAD で success し、PR が `.github` を変えていないとき。どれかを満たさなければ従来どおり辞退する（fail-closed）。
     宣言の無い実行と、`coveredChecks` を持たない版の implement-issue-tree でも止まる（スキルは `update-external.yml` の「エージェントスキルを最新に更新」PR で入る）
-  - 除外の根拠は人の判断: gate が `needs` で代表するのは codex・antigravity で、local LLM は gate の外のためマージ条件にしない。
+  - 除外の根拠は人の判断: gate が `needs` で束ねるのは codex・antigravity で、local LLM は `needs` に入れず（順番待ちが timeout に数えられず、llm ランナーが止まると gate が最大 24 時間止まるため）、gate のステップが結果を読んで代表する。
+    local LLM の `inline-comments: false` は維持する（未解決のスレッドでマージが止まるのを避けるため）。`ai-review / local-llm / *` を required に足さず、`coveredChecks` の `covers` からも外さない（2026-12-08 のオーナー決定。Fandhe-AI/actions#512）。
     gate の `needs` の中身は呼び出し先（`ai-review-multi.yml@latest`）の版で変わり、G0 は検出できない。その変更は Fandhe-AI/actions 側のレビューと `multi-gate.test.mjs` で扱う
 - `ci-complete` は `if: always()` で全ジョブの結果を検査する fail-closed のジョブ。success 以外は失敗とし、
   skipped は明示的に許容したものに限る: 例外 1 の macOS の 2 ジョブ（`test-hooks-macos`・`test-hooks-bash32`）の

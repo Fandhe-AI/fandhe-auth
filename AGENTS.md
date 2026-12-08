@@ -32,7 +32,7 @@
 | 区分 | 定義 | CI の扱い |
 | --- | --- | --- |
 | P0 | マージブロック。秘密値の露出、認証・認可・検証の迂回（署名検証を外す類型・`redirect_uri` 検証の欠けを含む）、`rsa` の混入、人の判定への LLM 経路、書き込み権限の過剰な付与・特権トリガー・新規の `self-hosted` runner の workflow など、直接の被害や取り返しのつかない不整合 | provider の review ジョブが fail し、必須の集約ジョブ `ai-review / ai-review-gate` が失敗してマージを止める。修正まで PR を進めない |
-| P1 | マージ前に直す。規約違反・設計の整合崩れ・根拠の欠け・試験や検査の弱体化。ai-review の `block-priorities`（既定 `P0,P1`）により **P1 でも review ジョブが fail する。必須の `ai-review / ai-review-gate` がcodex・antigravity の両方の成功を求めるため、実質マージを止める** | review ジョブが fail。直すか、誤検知なら理由を書いて解消する |
+| P1 | マージ前に直す。規約違反・設計の整合崩れ・根拠の欠け・試験や検査の弱体化。ai-review の `block-priorities`（既定 `P0,P1`）により **P1 でも review ジョブが fail する。必須の `ai-review / ai-review-gate` が codex・antigravity の結果（`needs`）と、local LLM が完走して出した P0/P1 の指摘で落ちるため、実質マージを止める** | review ジョブが fail。直すか、誤検知なら理由を書いて解消する |
 | P2 | 提案。可読性・命名・軽微な重複・記録の不足・将来の改善案 | 止めない。指摘のみ |
 
 - 観点 2〜4 で迷ったら重い側にせず、根拠（ファイル・行・ID・rules のパス）を示して区分する。根拠を示せない指摘は P2 以下にする。
