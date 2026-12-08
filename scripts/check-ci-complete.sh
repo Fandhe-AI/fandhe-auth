@@ -29,8 +29,8 @@
 #       `-` の後のコメント・`-` だけ・引用符付きのキー・フロー形式・別名・アンカー・タグ・複合キー・`<<` 等、行の走査で id が見えない形は 2 にする（単独のコメント行は通る）。
 #       id のキー（大文字小文字を区別しない）の値は、同じ行の素のトークンだけを認める（値が次の行・別名・引用符付きは 2。`Changes` 等の別表記の id も数える）。
 #       outputs・steps の引用符付き・大文字小文字違いのキーも 2 にする。
-#       ci-complete の skipped の許容は `needs.check.outputs.macos` の値に依るため、この定義をリテラルの "false" に書き換えると
-#       macOS の 2 ジョブの skipped が常に許容される。ci-complete の本文と同じく、これらを変えるときは正規形も同じ変更で直す。
+#       2026-12-08 から ci-complete の skipped の許容と macOS の 2 ジョブの起動の条件は `needs.check.outputs.macos` を使わない
+#       （PR では macOS を起動しない。規約の例外 1）。判定の仕組みは残すため、照合も残す。ci-complete の本文と同じく、これらを変えるときは正規形も同じ変更で直す。
 #   (d) ci-complete 以外の全ジョブの steps を読み、ステップ単位の continue-on-error・shell・defaults は値によらず検査不能（2）にする。
 #       ジョブ単位の defaults も 2（最上位の defaults は最上位のキーの許可リストで 2）。ステップの `if:` は（ジョブ ID・step の name・式）の組の完全一致の
 #       許可リスト（allow_if。今は cache の保存の 2 step だけ）にあるものだけを認め、他は 2。許可リストの組は 1 回ずつしか使えない。
@@ -102,7 +102,7 @@
 # ジョブ単位の continue-on-error（値・式を問わない）は、ci-complete 以外のジョブでも 2 にする（失敗が required に現れなくなるため）。
 # 見逃す形: `run:` の中の `|| true` 等（行の走査では誤検出と見逃しが避けられないため、規約とレビューで持つ）。別の workflow ファイルの同名ジョブは下の (f) で見る（見逃す形は (f) の限界）。
 # 残る限界（check の `outputs.macos`）: `outputs:` のブロックと `id: changes` のステップは正規形と照合する（下の (c)）が、
-# `scripts/ci-changes.sh` そのものは PR の版が走る（PR で中身を書き換えると出力を変えられる）。
+# `scripts/ci-changes.sh` そのものは PR の版が走る（PR で中身を書き換えると出力を変えられる。2026-12-08 から出力は起動の条件・skipped の許容に使っていない）。
 # check のジョブの他のキー・他のステップ（checkout 等）の中身は照合しない（continue-on-error・shell・defaults・working-directory・if の有無、env のキー名、uses の許可リスト、with の（action 名:入力キー）、step のキー名の許可リスト、タブは上の (d) で見る）。
 # ブロックスカラーの中で、見出しのキーの列以下の `#` 行の後に、その列より深い行が続く形は 2（ブロックは `#` 行で閉じるが、YAML では構文エラーの読み。canon_p の shallow-comment と向きは同じだが、境の列は違う（canon_p は見出しの行の字下げ、こちらはキーの列）。値の検査から外れる行を作らない）。
 # 残る限界: キーの列より深く、本文の字下げより浅い `#` 行（例: キー 8 桁目・本文 10 桁目・`#` 9 桁目）はブロックの中の行と読むため、その後の深い行は値の検査から外れる。PyYAML ではこの形も構文エラーだったが、GitHub のパーサーでは確かめていない。
@@ -754,15 +754,13 @@ ci-complete:
       env:
         RESULTS: ${{ toJSON(needs) }}
         EVENT_NAME: ${{ github.event_name }}
-        BASE_REF: ${{ github.base_ref }}
       run: |
-        echo "${RESULTS}" | jq -e --arg ev "${EVENT_NAME}" --arg base "${BASE_REF}" '
-          (.check.outputs.macos // "") as $macos
-          | to_entries
+        echo "${RESULTS}" | jq -e --arg ev "${EVENT_NAME}" '
+          to_entries
           | map(select((
               .value.result == "success"
               or ((.key == "test-hooks-macos" or .key == "test-hooks-bash32") and .value.result == "skipped"
-                  and $ev == "pull_request" and $base == "main" and $macos == "false")
+                  and $ev == "pull_request")
             ) | not))
           | length == 0' > /dev/null
 CANON_EOF

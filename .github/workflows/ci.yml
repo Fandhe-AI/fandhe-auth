@@ -23,8 +23,8 @@ on:
     # edited は持たない（PR の本文・タイトルの編集で CI 全体を走らせ直さない。利用者の決定 2026-11-30）。
     # PR タイトルの検査は edited を持つ pr-title.yml にある（.claude/rules/github-actions.md の「PR タイトルの検査（pr-title.yml）」の節）。
     # job 単位の if: で skip するのは、macOS の hook 試験の 2 ジョブ（test-hooks-macos・
-    # test-hooks-bash32）を、フックに関わる変更が無い main 向けの PR で省くときだけ（skipped は required check で合格扱いになるため、
-    # ci-complete がその条件のときだけ許容する。.claude/rules/github-actions.md の例外 1）
+    # test-hooks-bash32）を PR で省くときだけ（PR では macOS を走らせず main への push で走らせる。利用者の決定 2026-12-08。
+    # skipped は required check で合格扱いになるため、ci-complete が pull_request のときだけ許容する。.claude/rules/github-actions.md の例外 1）
     types: [opened, synchronize, reopened]
   push:
     branches: [main]
@@ -58,7 +58,8 @@ jobs:
     name: "make check (editorconfig-checker + shellcheck)"
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    # macOS の hook 試験の 2 ジョブを起動するかの判定（scripts/ci-changes.sh）。true / false 以外・欠落は起動する側に倒れる
+    # フックに関わる変更の判定（scripts/ci-changes.sh）。2026-12-08 から macOS の 2 ジョブは PR では起動せず main への push では
+    # 必ず起動するため、この出力は起動の条件にも ci-complete の許容にも使っていない（判定の仕組みは残す。例外 1）
     outputs:
       macos: ${{ steps.changes.outputs.macos }}
     steps:
@@ -132,7 +133,7 @@ jobs:
   # secret-scan の /dev/tcp 風のパスの試験（part 8）も python3 を要する。
   # CI では前提が足りなければ試験が失敗する（ローカルでは skip）。
   # ubuntu は全イベントで必ず流す。macOS（BSD 系の挙動・Homebrew の bash）は test-hooks-macos、
-  # macOS 標準の bash 3.2 は test-hooks-bash32 で流す（同じ試験を 2 回続けると 15 分の上限に届く日があるため分けた。#6149）。
+  # macOS 標準の bash 3.2 は test-hooks-bash32 で、main への push でだけ流す（同じ試験を 2 回続けると 15 分の上限に届く日があるため分けた。#6149）。
   # 3 つの check 名は ruleset の必須チェックに登録されているため変えない。matrix にしないのは、job 単位の if: が matrix を
   # 参照できず、skip した matrix のジョブは check 名の式が展開されないため（.claude/rules/github-actions.md の例外 1）。
   test-hooks:
@@ -150,13 +151,13 @@ jobs:
         run: make test-hooks
 
   # 開発者の多くは macOS でフックを実行するため、BSD 系の挙動でも検証する（Homebrew の bash で 1 回）。
-  # main 向けの PR でフックに関わるファイルが変わっていないときだけ起動しない（check の判定。push・base が main 以外・
-  # 判定の失敗・出力の欠落では起動する。always() は ci-complete の 1 か所だけ）。
+  # PR では起動せず、main への push で起動する（利用者の決定 2026-12-08。PR の macOS の待ちでマージが止まるため。
+  # 落ちれば main-red-notify.yml が Issue にする。always() は ci-complete の 1 か所だけ）。
   # 通る実行でも 5〜10 分かかることがあり、runner の混雑で上限を超えて取り消された実行があるため 15 分（TASK-6・#6149）。
   test-hooks-macos:
     name: "hook script tests (macos-latest)"
     needs: check
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.base_ref != 'main' || needs.check.outputs.macos != 'false') }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
@@ -175,7 +176,7 @@ jobs:
   test-hooks-bash32:
     name: "hook script tests (macOS bash 3.2)"
     needs: check
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.base_ref != 'main' || needs.check.outputs.macos != 'false') }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
@@ -601,7 +602,7 @@ jobs:
   # （`.claude/rules/github-actions.md` の「必須チェックと集約ジョブ」）。
   # ジョブを追加したら必ず needs へも追加すること（漏れると未検査のままマージ可能になる）。
   # fail-closed: success 以外は失敗とし、skipped は条件付きジョブ（macOS の hook 試験の 2 ジョブ）が
-  # 本来 skip されるべき状況でのみ明示的に許容する。PR タイトルの検査（pr-title.yml）は別の workflow のため
+  # 本来 skip されるべき状況（pull_request）でのみ明示的に許容する（main への push では 2 ジョブの skipped・失敗で落ちる）。PR タイトルの検査（pr-title.yml）は別の workflow のため
   # needs に入れられず、required の個別の登録だけで効く（.claude/rules/github-actions.md の「PR タイトルの検査（pr-title.yml）」の節）。
   ci-complete:
     name: ci-complete
@@ -624,16 +625,13 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs) }}
           EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
-        # skipped を許容するのは、macOS の hook 試験の 2 ジョブの
-        # 「pull_request・base が main・check の判定が false」のときだけ（.claude/rules/github-actions.md の例外 1）
+        # skipped を許容するのは、macOS の hook 試験の 2 ジョブの pull_request のときだけ（.claude/rules/github-actions.md の例外 1）
         run: |
-          echo "${RESULTS}" | jq -e --arg ev "${EVENT_NAME}" --arg base "${BASE_REF}" '
-            (.check.outputs.macos // "") as $macos
-            | to_entries
+          echo "${RESULTS}" | jq -e --arg ev "${EVENT_NAME}" '
+            to_entries
             | map(select((
                 .value.result == "success"
                 or ((.key == "test-hooks-macos" or .key == "test-hooks-bash32") and .value.result == "skipped"
-                    and $ev == "pull_request" and $base == "main" and $macos == "false")
+                    and $ev == "pull_request")
               ) | not))
             | length == 0' > /dev/null

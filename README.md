@@ -196,14 +196,14 @@ hooks に引っかかった場合は原因を修正してから再コミット�
 CI（`.github/workflows/ci.yml`）で行います。時間予算（pre-commit 合計 1 秒未満）と判断手順は `.claude/rules/git-hooks.md` に定義しています。
 
 フックスクリプト（`scripts/hooks/*.sh`）自体のテストもフックには置かず、CI の `test-hooks` ジョブ（`make test-hooks`）で
-Linux・macOS（標準の bash 3.2 を含む）について実行します。`scripts/hooks/` を変更したらローカルでも `make test-hooks` を実行してください。
+Linux について実行し、macOS（標準の bash 3.2 を含む）は `main` への push でだけ実行します（PR では macOS を走らせません）。`scripts/hooks/` を変更したらローカルでも `make test-hooks` を実行してください。
 入口は `test-hooks.sh` で、試験の本体は `test-hooks-N.sh`（part）、共有部は `test-hooks-core.sh`・`test-hooks-lib.sh`・`test-hooks-sc-lib.sh` に置きます。足す試験は該当する part に書きます。
 
 ## CI
 
 | ワークフロー | 内容 |
 |---|---|
-| `ci.yml` | `check`: ローカル・hooks と同じ `make check` を実行する（暗号の自作の走査を含む。editorconfig-checker / shellcheck はバージョン固定 + SHA256 検証で導入）。`test-hooks`: フックスクリプト自体の回帰テスト（`make test-hooks`。ubuntu-latest）。`test-hooks-macos`: macOS（Homebrew の bash）での同じ回帰テスト。`test-hooks-bash32`: macOS 標準の bash 3.2 での同じ回帰テスト（別ジョブ）。macOS の 2 ジョブは、main 向けの PR でフックに関わるファイルが変わっていないときだけ起動しない（`check` ジョブが `scripts/ci-changes.sh` で判定。push・判定の失敗では起動する）。`build-test`: `make build` と `make test`（Rust の workspace のビルドと試験。ubuntu-latest）。`lint`: `make lint`（rustfmt の差分検査 + clippy `-D warnings` + crate 間の依存の向き + vendored の検査。ubuntu-latest）。`it-db-ci`: `make it-db-ci`（DB を使う結合試験の枠。Docker はハーネスが起動する。ubuntu-latest）。`deps-audit`: cargo-deny・cargo-audit の版を固定し、SHA256 を検証して導入し、監査の対象の commit（PR の head・push の commit）を取得して sha をログに出すだけの枠（検査は未結線で TASK-680）。`ci-complete`: 全ジョブ結果の集約 |
+| `ci.yml` | `check`: ローカル・hooks と同じ `make check` を実行する（暗号の自作の走査を含む。editorconfig-checker / shellcheck はバージョン固定 + SHA256 検証で導入）。`test-hooks`: フックスクリプト自体の回帰テスト（`make test-hooks`。ubuntu-latest）。`test-hooks-macos`: macOS（Homebrew の bash）での同じ回帰テスト。`test-hooks-bash32`: macOS 標準の bash 3.2 での同じ回帰テスト（別ジョブ）。macOS の 2 ジョブは PR では起動せず、`main` への push でだけ起動する（2026-12-08 の利用者の決定。落ちれば `main-red-notify.yml` が Issue にする）。`build-test`: `make build` と `make test`（Rust の workspace のビルドと試験。ubuntu-latest）。`lint`: `make lint`（rustfmt の差分検査 + clippy `-D warnings` + crate 間の依存の向き + vendored の検査。ubuntu-latest）。`it-db-ci`: `make it-db-ci`（DB を使う結合試験の枠。Docker はハーネスが起動する。ubuntu-latest）。`deps-audit`: cargo-deny・cargo-audit の版を固定し、SHA256 を検証して導入し、監査の対象の commit（PR の head・push の commit）を取得して sha をログに出すだけの枠（検査は未結線で TASK-680）。`ci-complete`: 全ジョブ結果の集約 |
 | `pr-title.yml` | `pr-title`: PR タイトルを commit-msg フックと同じスクリプトで検証する（squash merge でコミット件名になるため）。`edited` で走らせ直すため `ci.yml` の外に置き（`ci.yml` は `edited` を持たない）、`ci-complete` の `needs` には入れず required status checks に個別に登録する。base を付け替えた `edited` では失敗し、毎回の実行で `scripts/pr-base-check.sh` が timeline の最新の付け替えの後に head で `ci.yml` が走ったかを確かめ（走っていなければ失敗。API の取得の失敗も失敗）、push し直す（空のコミットでもよい）か close → reopen で CI を走らせ直すよう案内する（`.claude/rules/github-actions.md` の「PR タイトルの検査（`pr-title.yml`）」の節） |
 | `ai-review.yml` | Fandhe-AI/actions の `ai-review-multi.yml`（`@latest`）による PR 自動レビュー（codex・antigravity ほか）。provider ごとの self-hosted の専用 runner で実行し、集約ジョブ `ai-review / ai-review-gate` が codex・antigravity の両方の成功を束ねる（local LLM は対象外）。資格情報は各 runner 上にあり、Actions variable・secret の設定は要らない |
 | `scheduled.yml` | 定期の実行の系統の枠（現状は手動起動 `workflow_dispatch` のみ。`pull_request`・`push` は持たない）。schedule の起動は、例外の見直しの後に TASK-681 で追加する予定。頻度の上限は規約の「日次以下」のままで、候補は日次、時刻とあわせて暫定。決めるのは TASK-681。検査は未結線で、緑でも DPOL-35 を満たしたことにはならない（TASK-681） |

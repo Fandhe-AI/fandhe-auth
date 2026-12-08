@@ -21,7 +21,7 @@ CI 独自のロジックは持たず、ローカルと同じ `make` / `scripts/`
 
 | ファイル | ジョブ（check 名） | トリガー | runs-on |
 | --- | --- | --- | --- |
-| `ci.yml` | `make check (...)` / `make build + make test` / `make lint (...)` / `secret scan (tracked files)` / `make it-db-ci (DB integration frame)` / `deps audit frame (tool install only; ...)` / `hook script tests (ubuntu-latest)` / `hook script tests (macos-latest)` / `hook script tests (macOS bash 3.2)` / `ci-complete` | `pull_request`（`opened` / `synchronize` / `reopened`。`edited` は持たない〔「PR タイトルの検査（`pr-title.yml`）」の節〕。job 単位の `if:` で skip するのは、例外 1 の macOS の 2 ジョブを、フックに関わる変更が無い main 向けの PR で省くときだけ）・`push`（`main` のみ） | `ubuntu-latest`（`test-hooks-macos` と `test-hooks-bash32` のみ `macos-latest`） |
+| `ci.yml` | `make check (...)` / `make build + make test` / `make lint (...)` / `secret scan (tracked files)` / `make it-db-ci (DB integration frame)` / `deps audit frame (tool install only; ...)` / `hook script tests (ubuntu-latest)` / `hook script tests (macos-latest)` / `hook script tests (macOS bash 3.2)` / `ci-complete` | `pull_request`（`opened` / `synchronize` / `reopened`。`edited` は持たない〔「PR タイトルの検査（`pr-title.yml`）」の節〕。job 単位の `if:` で skip するのは、例外 1 の macOS の 2 ジョブを PR で省くときだけ）・`push`（`main` のみ） | `ubuntu-latest`（`test-hooks-macos` と `test-hooks-bash32` のみ `macos-latest`） |
 | `pr-title.yml` | `PR title (Conventional Commits)`（ジョブ `pr-title` の 1 つだけ） | `pull_request`（`opened` / `synchronize` / `reopened` / `edited`。`push` は持たない） | `ubuntu-latest` |
 | `ai-review.yml` | `ai-review / ai-review-gate`（集約。必須はこの 1 本）と、provider ごとの `ai-review / codex / *`・`ai-review / antigravity / *`・gate の外の local LLM の `ai-review / local-llm / *`（Fandhe-AI/actions の `ai-review-multi.yml` を呼ぶ） | `pull_request`（base が `main`。`opened` / `synchronize` / `reopened`） | preflight・post_feedback・gate は `ubuntu-latest`、review は provider ごとの self-hosted（ラベルは provider 名。local LLM は `llm`） |
 | `scheduled.yml` | `scheduled frame (no checks wired; TASK-681)` | `workflow_dispatch` のみ（`schedule` は持たない。足すときに例外を見直す（TASK-681）。`pull_request`・`push` は持たない） | `ubuntu-latest` |
@@ -245,8 +245,12 @@ ubuntu の `test-hooks`（check 名 `hook script tests (ubuntu-latest)`）は `r
 新しいジョブは `ci-complete` の `needs` に入れ、PR の検査のジョブは必須チェックにも個別に登録する（「必須チェックと集約ジョブ」の節）。上限は
 macOS の 2 ジョブとも 15 分のまま。
 
-- PR での起動の条件（2026-11-30。利用者の指示「macOS は効くときだけ」と承認）: macOS の 2 ジョブは、`main` 向けの PR で**フックに関わるファイル**が
-  1 つも変わっていないときだけ、job 単位の `if:` で起動しない。`main` への push・base が `main` 以外の PR・判定できないときは必ず起動する
+- PR での起動の条件（2026-12-08。利用者の決定「PR の CI は全 repo で ubuntu だけにし、ubuntu 以外は main への push ごとに実行する」。
+  理由は public repo で macOS の待ちによりマージできない PR が多数出たため）: macOS の 2 ジョブは、PR（base を問わない）では job 単位の `if:` で起動せず、
+  `main` への push では必ず起動する。PR で macOS 固有の検証が 0 になることは利用者が受容済み。`main` で落ちれば「main の赤の通知」が Issue にする
+  - `main` への push の CI は取り消さない（`concurrency` の `cancel-in-progress` は `main` で false。「発火条件の方針」の節）。実行中の 1 本 + 待ちの最新の 1 本になり、実行中の run の macOS の結果は残る（連続の push では、待ちの run が新しい push の run に置き換えられて cancelled になりうる）
+  - 次の判定（2026-11-30 の旧条件「`main` 向けの PR でフックに関わるファイルが 1 つも変わっていないときだけ起動しない」のためのもの）は残すが、
+    2026-12-08 から 2 ジョブの起動の条件にも `ci-complete` の許容にも使っていない
   - 判定は `check` ジョブ（全イベントで走る）の step が `scripts/ci-changes.sh` を呼んで行い、出力 `macos`（`true` / `false`）を job の `outputs` で渡す。
     `false` を出すのは、`pull_request` で base が `main`、変更の一覧を取れて 1 件以上あり、どれもフックに関わるファイルに当たらないときだけ。
     それ以外（取得・判定の失敗・0 件を含む）は `true`。
@@ -256,13 +260,13 @@ macOS の 2 ジョブとも 15 分のまま。
   - フックに関わるファイルのパターンの正は `scripts/ci-changes.sh` の 1 か所で、
     少なくとも `scripts/**`・`Makefile`・`lefthook.yml`・`.shellcheckrc`・`.editorconfig`・`.editorconfig-checker.json`・`.github/**`・
     `Cargo.toml`・`Cargo.lock`・`crates/**/Cargo.toml`・`.cargo/**`・`rust-toolchain`・`rust-toolchain.toml`・`skills-lock.json` を含める（試験が読むファイル。狭めるのは利用者の承認を待つ）
-  - 既知の限界: `scripts/ci-changes.sh` と `ci.yml` は PR の版が走るため、判定は PR が書き換えられる（`ci.yml` の既知の限界と同じ型。下の「秘密情報の検査ジョブ」の節の既知の限界）。
-    書き換えるには `scripts/**` か `.github/**` を変える必要があり、そのような PR はレビュー（AGENTS.md の P1 表）で見る。手動マージでは、(b) の例外の条件として main が一覧を別に取り直して確かめる。
-    取り直しが効くのは手動マージだけで、ruleset に任せるマージ（自動マージを含む）は PR のレビュー（AGENTS.md の P1 表）に頼る。影響は macOS 固有の検出漏れに限られる（ubuntu の `test-hooks` と `main` への push の macOS の 2 ジョブは必ず起動する）
+  - 既知の限界（2026-12-08 まで）: `scripts/ci-changes.sh` と `ci.yml` は PR の版が走るため、判定は PR が書き換えられた。2026-12-08 から判定の出力を起動の条件に使わないため、この限界は当たらない
   - `main` への push では 2 ジョブが必ず起動するため、PR で skip した変更も、マージ後の main の CI で macOS で試験される（落ちれば「main の赤の通知」）
   - macOS の 2 ジョブは `needs: check` と
-    `if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.base_ref != 'main' || needs.check.outputs.macos != 'false') }}` の形に限る
-    （`check` の失敗・出力の欠落では起動する。`always()` は `ci-complete` の 1 か所だけ）
+    `if: ${{ !cancelled() && github.event_name != 'pull_request' }}` の形に限る
+    （push では `check` の失敗でも起動する。`always()` は `ci-complete` の 1 か所だけ）
+  - 2 つの check 名は ruleset の必須チェックに登録したままにする。PR では skipped の check-run が出て、skipped は required を満たす。
+    外すと、PR の head に出る required でない check-run として implement-issue-tree の自動マージの G0（client-only の不在）で止まるため（2026-12-08）
   - `ci-complete` がこの 2 ジョブの skipped を許容する条件と、手動マージでの扱いは「必須チェックと集約ジョブ」の節
 
 ### 例外 2: `ai-review.yml` の review ジョブ（public で self-hosted）
@@ -350,12 +354,10 @@ fork PR で実行されない根拠（codex 単独だった時点の記録。Fan
     - 条件の追加（2026-11-28。PR #6183 への codex の P1〔2 巡〕を受けて、利用者が足した）: 元の 3 つに加えて、マージの直前に main が読んで確かめ、すべて満たす。ほかの規約のマージの条件を置き換えない
       - (a) `rules/branches/main` に出る repo 単位の ruleset のすべてについて、enforcement が active で、bypass_actors が空の配列 `[]` であること。bypass_actors は、API の応答で `[]` のときだけ条件を満たす。null・キーの欠け（権限で伏せられた可能性を含む）は、確かめられない条件として停止の規則に当てる（2026-11-29。利用者が決めた）
       - (b) required の各 (integration_id, context) について、その App が head に出した最新の check-run が completed で、conclusion が success であること。integration_id が数値で登録されていない context があれば、確かめられない条件として扱う（下の停止の規則に当たる）
-        - 例外（2026-11-30。利用者が決めた）: `hook script tests (macos-latest)` と `hook script tests (macOS bash 3.2)` の 2 つだけは、conclusion が skipped でもよい。
+        - 例外（2026-11-30。利用者が決めた。2026-12-08 に、PR では macOS の 2 ジョブを起動しない利用者の決定に合わせて、変更の一覧の条件を外した）: `hook script tests (macos-latest)` と `hook script tests (macOS bash 3.2)` の 2 つだけは、conclusion が skipped でもよい。
           条件は次のすべて。1 つでも確かめられなければ停止の規則に当てる
           - 同じ head に GitHub Actions の App が出した `ci-complete` の最新の check-run が success で、skipped の 2 つと同じ check suite（同じ workflow run）に属すること
           - PR の base が `main` であること
-          - main が `gh api repos/{owner}/{repo}/pulls/<n>/files --paginate` で変更の一覧（移動の旧パス `previous_filename` を含む）を別に取り、件数が PR の `changed_files` と一致し、
-            どれも base（`main`）の `scripts/ci-changes.sh`（`git show origin/main:scripts/ci-changes.sh` で読む）のパターンに、同じ `case` の glob の意味で当たらないこと（PR が書き換えた判定に頼らない）
           ほかの context の skipped・neutral、この 2 つの neutral は従来どおり満たさない
       - (c) OPEN で、mergeable が MERGEABLE であること
       - (d) AI レビューの指摘がマージを止めていないこと。ai-review（`ai-review / ai-review-gate`。codex と antigravity）の (f) の gate の成功で満たす
@@ -393,7 +395,7 @@ fork PR で実行されない根拠（codex 単独だった時点の記録。Fan
     gate の `needs` の中身は呼び出し先（`ai-review-multi.yml@latest`）の版で変わり、G0 は検出できない。その変更は Fandhe-AI/actions 側のレビューと `multi-gate.test.mjs` で扱う
 - `ci-complete` は `if: always()` で全ジョブの結果を検査する fail-closed のジョブ。success 以外は失敗とし、
   skipped は明示的に許容したものに限る: 例外 1 の macOS の 2 ジョブ（`test-hooks-macos`・`test-hooks-bash32`）の
-  「`pull_request` かつ base が `main`（`github.base_ref`）かつ `needs.check.outputs.macos == 'false'`」のとき（2026-11-30。イベント名と base は env で渡す）。
+  `pull_request` のとき（2026-12-08。イベント名は env で渡す。`main` への push では 2 ジョブの skipped・失敗で落ちる）。
   `pr-title` は `pr-title.yml` に移して `needs` から外したため（2026-11-30。利用者の決定。「PR タイトルの検査（`pr-title.yml`）」の節）、push イベント時の `pr-title` の skipped の許容は持たない
 - **終わった例外: `trust-root-secret-scan.yml` を `ci-complete` の `needs` に入れない**（2026-11-22 に利用者が承認。承認は人が行う。ACPT-7）。
   組織の ruleset が固定した commit SHA で要求する別の workflow だったため、`needs` で束ねなかった。承認の範囲は (a) 先行配置の期間と (b) 組織の ruleset が固定して要求している間の 2 つで、終了の条件の 1 つ目を「固定先の切り替えをやめて、`trust-root-secret-scan.yml` を消すとき」としていた
@@ -421,7 +423,7 @@ fork PR で実行されない根拠（codex 単独だった時点の記録。Fan
   **ワークフロー単位で付けない**。発火しないと check が報告されず pending のままマージ不能になる
   - ドキュメントのみの変更で重いジョブを省きたい場合は、ジョブ内の変更検知（`git diff` ベース等）で
     ジョブを skip し、`ci-complete` で「その条件での skipped」だけを許容する
-  - 現状の `ci.yml` で入れているのは、分単価の高い macOS の 2 ジョブだけ（例外 1。2026-11-30）。ほかのジョブは全体で数十秒のため導入していない（費用対効果が見合う重いジョブを足した時に検討する）
+  - 現状の `ci.yml` で job 単位の `if:` で skip するのは、分単価の高い macOS の 2 ジョブを PR で省くときだけで、変更検知には依らない（例外 1。2026-12-08）。ほかのジョブは全体で数十秒のため導入していない（費用対効果が見合う重いジョブを足した時に検討する）
 - draft PR の skip は現状入れていない。入れる場合は `if: github.event.pull_request.draft == false` とし、
   trigger の `types` に `ready_for_review` を加える（加えないと ready にしても CI が走らない）
 - schedule は日次以下の頻度にする（`update-external.yml` は 00:00 UTC の 1 回。`scheduled.yml` に足すときの候補は日次で、暫定。決めるのは TASK-681）

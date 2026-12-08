@@ -464,7 +464,7 @@ cc_make tabbed "${cc_ids_ok}" m_in ci-complete '^    runs-on:' "    runs-on:${cc
 cc_expect "a tab inside a ci-complete line is cannot-inspect" 2 tabbed "tab in ci-complete"
 cc_make tabtrail "${cc_ids_ok}" m_sub "s/^    if: always()\$/&${cc_tab}/"
 cc_expect "a trailing tab in ci-complete is cannot-inspect (not normalized away)" 2 tabtrail "tab in ci-complete"
-CC_FRAG="tab in ci-complete" cc_mut tabrun 2 "a TAB inside a comment line within the ci-complete run block is cannot-inspect" m_after '^ *[(][.]check[.]outputs' "          # a${cc_tab}b"
+CC_FRAG="tab in ci-complete" cc_mut tabrun 2 "a TAB inside a comment line within the ci-complete run block is cannot-inspect" m_after '^ *to_entries$' "          # a${cc_tab}b"
 
 # ---- 検査不能（2）: ワークフローの最上位 ----
 cc_make topdefaults "${cc_ids_ok}" m_before '^jobs:$' 'defaults:
@@ -498,7 +498,6 @@ cc_mut bbenvother 2 "review: RESULTS bound to something other than toJSON(needs)
 cc_mut bbenvlit 2 "review: RESULTS bound to a literal is cannot-inspect" m_sub "s/RESULTS: \${{ toJSON(needs) }}/RESULTS: '{}'/"
 cc_mut bbnoenv 2 "review: a missing RESULTS env is cannot-inspect" m_del '^          RESULTS:'
 cc_mut bbevent 2 "an EVENT_NAME env that is changed is cannot-inspect" m_sub '/^  ci-complete:/,$ s/EVENT_NAME: ${{ github.event_name }}/EVENT_NAME: push/'
-cc_mut bbbase 2 "a BASE_REF env that is changed is cannot-inspect" m_sub '/^  ci-complete:/,$ s/BASE_REF: ${{ github.base_ref }}/BASE_REF: main/'
 # 注: check ジョブの fixture が先に現れるため、ci-complete への変異は ci-complete だけにある行（RESULTS・ステップ名）を目印にする
 cc_mut bbextraenv 2 "an extra env key is cannot-inspect" m_after '^          RESULTS:' '          BASH_ENV: /dev/null'
 # P1（221 行）: フィルタを実行せず終わる jq のオプション
@@ -519,9 +518,9 @@ cc_mut stdout 2 "the jq output sent elsewhere is cannot-inspect" m_sub "s/^\\(  
 cc_mut heredoc 2 "a heredoc in the ci-complete run is cannot-inspect" m_before 'echo "[$][{]RESULTS' '          cat <<EOF2
           EOF2'
 cc_mut echoallow 2 "an extra echo line in the run is cannot-inspect" m_before 'echo "[$][{]RESULTS' "          echo '(.key == \"test-hooks-macos\" and .value.result == \"skipped\")'"
-cc_mut jqcomment 2 "a jq comment line ending in a backslash inside the filter is cannot-inspect" m_after '^ *[(][.]check[.]outputs' '            # x \'
+cc_mut jqcomment 2 "a jq comment line ending in a backslash inside the filter is cannot-inspect" m_after '^ *to_entries$' '            # x \'
 cc_mut runcomment 2 "a comment line in the run body is cannot-inspect" m_before 'echo "[$][{]RESULTS' '          # comment'
-cc_mut filtersuccess 2 "a filter that also accepts failure is cannot-inspect" m_sub 's/and $macos == "false")$/and $macos == "false") or .value.result == "failure"/'
+cc_mut filtersuccess 2 "a filter that also accepts failure is cannot-inspect" m_sub 's/and $ev == "pull_request")$/and $ev == "pull_request") or .value.result == "failure"/'
 cc_mut filterall 2 "a skipped allowance for all jobs is cannot-inspect" m_sub 's/^\( *\)\.value\.result == "success"$/\1.value.result == "success" or .value.result == "skipped"/'
 cc_mut negated 2 "a negated allowance is cannot-inspect" m_sub 's/or ((.key == "test-hooks-macos" or/or ((.key != "test-hooks-macos" or/'
 cc_mut notnot 2 "a filter without the final | not is cannot-inspect" m_sub 's/^\( *\)) | not))$/\1))/'
@@ -568,7 +567,7 @@ for cn in cr nel ls ps bom c0 del ff vt; do
   CC_FRAG="control character or line separator" cc_mut "nl-${cn}-jobs" 2 "${cn} inside a comment line under jobs is cannot-inspect" m_after '^jobs:$' "  # c${ch}x"
   CC_FRAG="control character or line separator" cc_mut "nl-${cn}-jobid" 2 "${cn} inside a trailing comment of a job id is cannot-inspect" m_sub "s/^  b:\$/  b: # c${ch}x/"
   CC_FRAG="control character or line separator" cc_mut "nl-${cn}-cc" 2 "${cn} inside a comment line of ci-complete is cannot-inspect" m_before '^    steps:$' "    # c${ch}x"
-  CC_FRAG="control character or line separator" cc_mut "nl-${cn}-run" 2 "${cn} inside a comment line in the ci-complete run is cannot-inspect" m_after '^ *[(][.]check[.]outputs' "            # c${ch}x"
+  CC_FRAG="control character or line separator" cc_mut "nl-${cn}-run" 2 "${cn} inside a comment line in the ci-complete run is cannot-inspect" m_after '^ *to_entries$' "            # c${ch}x"
 done
 cc_make nl-nul "${cc_ids_ok}"
 printf '# a\000b\n' >> "${cc_dir}/nl-nul.yml"
@@ -1364,9 +1363,9 @@ cc_bt if_x15 "a differently cased If key is cannot-inspect" 2 "not in the accept
         run: echo s"
 
 # ---- 検査不能（2）: run のブロックスカラーの中の浅いコメント行（YAML の構文エラー）----
-CC_FRAG='comment line inside the run block scalar' cc_mut shallow8 2 "a comment at the run key indent inside the run block is cannot-inspect" m_after '^ *[(][.]check[.]outputs' '        # c'
-CC_FRAG='comment line inside the run block scalar' cc_mut shallow2 2 "a 2-space comment inside the run block is cannot-inspect" m_after '^ *[(][.]check[.]outputs' '  # c'
-CC_FRAG='comment line inside the run block scalar' cc_mut shallow0 2 "a column-0 comment inside the run block is cannot-inspect" m_after '^ *[(][.]check[.]outputs' '# c'
+CC_FRAG='comment line inside the run block scalar' cc_mut shallow8 2 "a comment at the run key indent inside the run block is cannot-inspect" m_after '^ *to_entries$' '        # c'
+CC_FRAG='comment line inside the run block scalar' cc_mut shallow2 2 "a 2-space comment inside the run block is cannot-inspect" m_after '^ *to_entries$' '  # c'
+CC_FRAG='comment line inside the run block scalar' cc_mut shallow0 2 "a column-0 comment inside the run block is cannot-inspect" m_after '^ *to_entries$' '# c'
 cc_make shallowend "${cc_ids_ok}" m_append '        # after the run'
 cc_expect "a shallow comment after the run block ends passes" 0 shallowend "all covered"
 cc_make shallowend2 "${cc_ids_ok}" m_append '  # after the job'
