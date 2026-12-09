@@ -31,7 +31,7 @@
 
 | 区分 | 定義 | CI の扱い |
 | --- | --- | --- |
-| P0 | マージブロック。秘密値の露出、認証・認可・検証の迂回（署名検証を外す類型・`redirect_uri` 検証の欠けを含む）、`rsa` の混入、人の判定への LLM 経路、書き込み権限の過剰な付与・特権トリガー・新規の `self-hosted` runner の workflow など、直接の被害や取り返しのつかない不整合 | provider の review ジョブが fail し、必須の集約ジョブ `ai-review / ai-review-gate` が失敗してマージを止める。修正まで PR を進めない |
+| P0 | マージブロック。秘密値の露出、認証・認可・検証の迂回（署名検証を外す類型・`redirect_uri` 検証の欠けを含む）、`rsa` の混入、人の判定への LLM 経路、書き込み権限の過剰な付与・特権トリガー・新規の `self-hosted` runner の workflow〔`github-actions.md` の例外を除く〕など、直接の被害や取り返しのつかない不整合 | provider の review ジョブが fail し、必須の集約ジョブ `ai-review / ai-review-gate` が失敗してマージを止める。修正まで PR を進めない |
 | P1 | マージ前に直す。規約違反・設計の整合崩れ・根拠の欠け・試験や検査の弱体化。ai-review の `block-priorities`（既定 `P0,P1`）により **P1 でも review ジョブが fail する。必須の `ai-review / ai-review-gate` が codex・antigravity の結果（`needs`）と、local LLM が完走して出した P0/P1 の指摘で落ちるため、実質マージを止める** | review ジョブが fail。直すか、誤検知なら理由を書いて解消する |
 | P2 | 提案。可読性・命名・軽微な重複・記録の不足・将来の改善案 | 止めない。指摘のみ |
 
@@ -93,7 +93,7 @@
 | P0 | 本体のソースに発行者 `iss` の固定値を置く（`iss` は設定の型で受ける。同じ組み立ての中で応答・トークン間の `iss` が不一致） | DPOL-48 |
 | P0 | メールアドレス（連絡先）の一致だけで外部 Identity を連結・統合する（検証済みの印の有無を問わない） | IDLK-4・LIFE-19 |
 | P1 | OIDC Provider・RP 向け crate（`client`）・外部ログイン Plugin の 3 役割の型・設定を取り違えて渡せる、公開 API の文書の区別の表に載らない役割の型がある | LIB-19 |
-| P0 | workflow で書き込み権限（`contents: write`・`pull-requests: write` 等）を過剰に付与する。public で新規に `runs-on: self-hosted` を書く（`ai-review.yml` が呼ぶ reusable workflow の review ジョブ〔codex・antigravity ほか〕の例外を除く） | `github-actions.md` |
+| P0 | workflow で書き込み権限（`contents: write`・`pull-requests: write` 等）を過剰に付与する。public で新規に `runs-on: self-hosted` を書く（`ai-review.yml` が呼ぶ reusable workflow の review ジョブ〔codex・antigravity ほか〕の provider 専用 runner の例外と、別枠で AI レビューの preflight・post_feedback・gate の `gha-light-public`〔wrapper の `post-feedback-runner`・`gate-runner` に限る。承認済み 2026-12-09〕を除く） | `github-actions.md` |
 | P1 | workflow の `permissions` の読み取りの範囲が必要より広い、アクションを SHA で固定していない | `github-actions.md` |
 | P1 | checkout に `persist-credentials: false` が無い、ジョブに `timeout-minutes` が無い | `github-actions.md`（ジョブ追加時のチェックリスト） |
 | P0 | `--no-verify`・`LEFTHOOK=0` などのフック迂回を促す変更。フックや CI の検査を黙って外す・緩める | `git-hooks.md`・`verification.md` |
