@@ -121,7 +121,7 @@ impl DeliveryRejection {
         match self {
             Self::IntrospectInactive => "introspect_inactive",
             Self::DeciderSessionInactive => "decider_session_inactive",
-            // この値は ADLG-31 の期待欄が名指す値で、spec の行の値として残している。
+            // ADLG-31 の 2026-12-09 の追記（D-2026-12-09-5 の (3)(j)）による読み替え後の値。
             Self::HostInvalid => "host_invalid",
         }
     }
