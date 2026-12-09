@@ -39,7 +39,7 @@ ld_expect runtime tokio tokio-util tokio-macros async-std smol actix-rt glommio 
 ld_expect "" http-body futures-core futures-util async-trait tokiox sqlxx pin-project-lite
 ld_expect sdk aws-config aws-sdk-s3 aws-sdk-sts google-cloud-storage google-apis-common yup-oauth2 gcp_auth egg-mode facebook facebook-graph twitter twitter-v2 azure_core azure_identity
 ld_expect "" aws-lc-rs aws-lc-sys aws-configx googletest yup-oauth2-x gcp_auth_x azure ring jsonwebtoken
-ld_expect "" fandhe-auth-core fandhe-auth-secret fandhe-auth-db-tests fandhe-auth-client openidconnect-x
+ld_expect "" fandhe-auth-core fandhe-auth-secret fandhe-auth-db-tests fandhe-auth-client openidconnect-x fandhe xfandhe-a
 # 表が本体の crate 自身に当たるなら検査不能（2）
 ld_rc=0
 (

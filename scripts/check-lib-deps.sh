@@ -130,7 +130,7 @@ require_body_not_forbidden() {
   done
 }
 
-# match_forbidden <crate 名>: 表に当たれば区分を出して 0、当たらなければ 1。完全一致は exact の行だけ、前方一致は prefix の行だけ。
+# match_forbidden <crate 名>: 表に当たれば区分を出して 0、当たらなければ 1。完全一致は exact の行だけ、前方一致は prefix の行だけ。family の行は前方一致で、BODY_PKGS の名前を除く。
 match_forbidden() {
   local ent cat kind val
   for ent in ${FORBIDDEN[@]+"${FORBIDDEN[@]}"}; do
