@@ -39,6 +39,7 @@ description: >
 - 自前の実装 0 件は `scripts/check-crypto-primitives.sh`（`make crypto-scan`）で発見的に走査する（LIB-21・TASK-715 3/4）。`make check`（CI の check ジョブ）からも呼ぶ（4/4）。合否は本番メンバーだけで、試験専用 crate は参考の警告にとどめ、含めるかは人が決める。規則は人のレビューの代わりにならない。
 - JWT の署名・検証は `aws-lc-rs` か `ring`（DPOL-10・DPOL-11）。
 - `jsonwebtoken` は `aws_lc_rs` feature だけ。`rust_crypto` は `rsa` を引くので有効にしない（DPOL-17）。
+- `jsonwebtoken`・`openidconnect` の版を上げる PR では、Ed25519 を読めるかの確認を起こす（追う TASK は `TASK-822`。共同・0.5 日・MS-10。`D-2026-12-09-2` の (3)(T-06)。利用者の一括の答え「全て推奨で」（個々の問いへの答えではない。範囲は選ばれた選択肢の題と説明文まで。同 (4)(a)。記録者の読み））。確認の記録は auth の spec の `03-poc` に置き、自動の依存更新の PR ではマージ前のレビューで Claude が材料を作り、合否と記録は人が行う（ACPT-7）。ES256・RS256 だけの今の要求（`SIGN-8`・`OCL-15`）は、人が記録するまで効く。どの行の要求値も変わらず、規則 1 の確認の記録に当たらない（同 (4)(d)）。
 - `jsonwebtoken` で署名する場合（採否は TASK-347 で人が決める）、RS256 の PKCS#8 の署名鍵は `EncodingKey::from_rsa_pem` で渡し、`from_rsa_der` を使わない（DPOL-14。DER は PKCS#1 を期待し署名に失敗する）。試験は `crates/trial-deps/tests/dpol14_*.rs`。
 
 ## bans
