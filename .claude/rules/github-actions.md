@@ -311,6 +311,12 @@ wrapper `.github/workflows/ai-review.yml` に書く値は `post-feedback-runner:
 適用条件（グループの対象 repo・ワークフロー制限・資格情報を持たないこと）は、Fandhe-AI/actions の `docs/runner-policy.md` §3
 （「本 org の public リポジトリでの任意の指定」）と `ai-review/docs/runner-exception.md` を正とし、ここへ書き写さない。
 
+- 許可の根拠: 適用条件（グループの対象 repo・ワークフロー制限・資格情報を持たないこと・PR の作成を collaborators_only に限ること）は
+  原典を正とし、この 3 ジョブは PR のコードを checkout・実行しない。review ジョブを含む資格情報つきのジョブは載せない（例外 2 の範囲）
+- 範囲: public repo の `ai-review.yml` の `post-feedback-runner`・`gate-runner` の 2 キーだけ。期限は設けないが、見直し条件は次のとおり
+- 見直し条件: 原典の適用条件が崩れたとき（`@latest` の上流の変更、グループの対象・ワークフロー制限・PR 作成の制限の変更を含む）は、
+  wrapper の値を `ubuntu-latest` へ戻す。`ai-review.yml` を変更するときは、原典の条件が今も成り立つかを再確認する
+
 ## 必須チェックと集約ジョブ
 
 - **必須チェックの 2026-11-22 の読み取りの記録**（2026-11-22 に main が `gh api repos/Fandhe-AI/fandhe-auth/rulesets` と `.../rules/branches/main` の読み取りで確認した。
