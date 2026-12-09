@@ -12,9 +12,10 @@
 #   PROD_FEATURES は検査を足すだけで外す効果は無い。形式が違う値・BODY_PKGS に無い crate の要素は検査不能（2。黙って無視しない）。
 # 参考の走査（合否に入れない）: 各 crate の --all-features。当たれば warn を出すだけ（本番の監査に --all-features を使わない。DPOL-31）。
 #   全 feature を合否に入れるかは人が決める（未定）。
-# 禁止の表: 1 行 1 件の `<区分>|exact|<crate 名>` か `<区分>|prefix|<接頭辞>`。正規表現・glob は使わず、前方一致は prefix の行だけに効く。
+# 禁止の表: 1 行 1 件の `<区分>|exact|<crate 名>`・`<区分>|prefix|<接頭辞>`・`<区分>|family|<接頭辞>`。正規表現・glob は使わず、前方一致は prefix・family の行だけに効く。
+#   family は「名前が接頭辞で始まり、かつ BODY_PKGS に無いもの」に当たる（本体の名前を先に除く）。
 #   初期値は〔提案〕・暫定（PoC のパラメータは要件の値ではない）。集合を決めるのは人（ACPT-7）。表が空なら検査不能（2）。
-# 実行のたびに自己試験（陰性対照 L1〜L11）を先に流し、検出器が常に 0 を返す状態を防ぐ。実の走査は現状どの crate も外部の依存が
+# 実行のたびに自己試験（陰性対照 L1〜L13）を先に流し、検出器が常に 0 を返す状態を防ぐ。実の走査は現状どの crate も外部の依存が
 # 0 件で空のまま通るため、禁止の混入で失敗することの証拠はこの陰性対照が持つ。
 # 出力は crate 名・件数・分類名だけ。cargo tree の生の出力・標準エラーには絶対パスが入り得るため出さない。
 # 限界: dev の依存・別 workspace の fuzz・組込み先の最終バイナリは対象外。plugin-oidc・backend・試験専用の crate には広げない。
@@ -47,6 +48,8 @@ BODY_PKGS=(
 # 既定の feature で使うと入る（本体が futures を使うなら default-features = false が要る）。区分への当てはめは人の確認待ち。
 # HTTP クライアント（reqwest 等）は LIB-2 の区分（サーバー側の枠組み）の外で、名前の一覧は TASK-668 に委ねるため足さない（HOST-7・HOST-9・DPOL-46）。
 # 出典の無い既存の行（salvo・libsqlite3-sys・sea-orm・redis・mongodb）は緩める向きになるため消さず、出典の確認を人に委ねる。
+# `host|family|fandhe-` は本体の 4 crate 以外の名前が `fandhe-` で始まる crate への依存を（推移を含め）全て拒否する（利用者の 2026-12-09 の答え。
+# 組込み先のサービス名を表に書かないため）。照合は先勝ちで、既存の行の区分名を変えないよう表の末尾に置く（fandhe-backend は http のまま）。
 # 照合は先勝ちのため、db の tokio-postgres は runtime の tokio- より上に置く。async-trait・futures-core・futures-util は当たらない（dyn の取り方の選定を塞がない）。
 # 配送事業者の SDK は TASK-765（AMTH-14）・TASK-761（AMTH-1）に委ねる。plugin-oidc の依存の検査（PLG-27）は TASK-739。
 FORBIDDEN=(
@@ -60,7 +63,6 @@ FORBIDDEN=(
   'host|exact|fandhe-auth-db-migrate'
   'host|exact|fandhe-auth-server'
   'host|exact|fandhe-auth-db'
-  'host|prefix|fandhe-service-hub'
   'sdk|exact|aws-config'
   'sdk|prefix|aws-sdk-'
   'sdk|prefix|google-'
@@ -105,6 +107,7 @@ FORBIDDEN=(
   'runtime|exact|glommio'
   'runtime|exact|monoio'
   'runtime|exact|futures-executor'
+  'host|family|fandhe-'
 )
 
 # require_table: 表が空なら検査不能（2）。空の表のまま常に合格になる状態を防ぐ。
@@ -127,7 +130,7 @@ require_body_not_forbidden() {
   done
 }
 
-# match_forbidden <crate 名>: 表に当たれば区分を出して 0、当たらなければ 1。完全一致は exact の行だけ、前方一致は prefix の行だけ。
+# match_forbidden <crate 名>: 表に当たれば区分を出して 0、当たらなければ 1。完全一致は exact の行だけ、前方一致は prefix・family の行だけ（family は BODY_PKGS の名前を除く）。
 match_forbidden() {
   local ent cat kind val
   for ent in ${FORBIDDEN[@]+"${FORBIDDEN[@]}"}; do
@@ -138,6 +141,14 @@ match_forbidden() {
     case "${kind}" in
       exact) [ "$1" = "${val}" ] && { echo "${cat}"; return 0; } ;;
       prefix) case "$1" in "${val}"*) echo "${cat}"; return 0 ;; esac ;;
+      family)
+        case "$1" in "${val}"*)
+          local b is_body=0
+          for b in "${BODY_PKGS[@]}"; do [ "$1" = "${b}" ] && is_body=1; done
+          [ "${is_body}" -eq 0 ] && { echo "${cat}"; return 0; }
+          ;;
+        esac
+        ;;
     esac
   done
   return 1
@@ -275,7 +286,7 @@ expect_viol() {
   fi
 }
 
-# selftest: 陰性対照 L1〜L11。実の表の中身によらず、fixture 専用の表で検出器が働くことを示す。
+# selftest: 陰性対照 L1〜L13。実の表の中身によらず、fixture 専用の表で検出器が働くことを示す。
 selftest() {
   local f="${WORK}/fx" t rc out real=()
   if ! mkdir -p "${f}" 2>/dev/null; then
@@ -390,8 +401,18 @@ selftest() {
       ;;
   esac
 
+  # L13: family は接頭辞に当たる名前を検出し、近い名前（xfxfam-a・fxfam）と本体の名前は除く
+  FORBIDDEN=('fx|family|fxfam-')
+  expect_viol L13A $'fxfam-a v0.1.0' ge1 fxfam-a
+  expect_viol L13B $'xfxfam-a v0.1.0\nfxfam v0.1.0' eq0
+  local real_body=("${BODY_PKGS[@]}")
+  BODY_PKGS=(fxfam-body)
+  expect_viol L13C $'fxfam-body v0.1.0' eq0
+  expect_viol L13D $'fxfam-body v0.1.0\nfxfam-a v0.1.0' ge1 fxfam-a
+  BODY_PKGS=("${real_body[@]}")
+
   FORBIDDEN=(${real[@]+"${real[@]}"})
-  log "selftest ok (L1-L12)"
+  log "selftest ok (L1-L13)"
 }
 
 # 参考の走査（合否に入れない）: --all-features。cargo の stderr は run_tree が捨てる。log の出力（件数・warn）は捨てない。
