@@ -308,12 +308,13 @@ wrapper `.github/workflows/ai-review.yml` に書く値は `post-feedback-runner:
 `gate-runner: gha-light-public`（gate）の 2 つだけ。許可であり義務ではなく、既定の `ubuntu-latest` のままでもよい。
 `runs-on`・`runner`・`runner-label` など他の runner 宣言と他の workflow は従来どおり GitHub ホステッドで、
 この許可を根拠に他のジョブ・他の workflow を `gha-light-public` や self-hosted にしない。
-適用条件（グループの対象 repo・ワークフロー制限・資格情報を持たないこと）は、Fandhe-AI/actions の `docs/runner-policy.md` §3
-（「本 org の public リポジトリでの任意の指定」）と `ai-review/docs/runner-exception.md` を正とし、ここへ書き写さない。
+適用条件は、Fandhe-AI/actions の `docs/runner-policy.md` §3（「本 org の public リポジトリでの任意の指定」）と
+`ai-review/docs/runner-exception.md` を正とし、ここへ書き写さない（下の「許可の根拠」に要点だけ挙げる）。
 
+- 許可の理由: GitHub ホステッド runner の上限を避けるため、資格情報に触れない 3 ジョブだけを org の軽量 runner へ移す（利用者の決定。承認済み 2026-12-09）
 - 許可の根拠: 適用条件（グループの対象 repo・ワークフロー制限・資格情報を持たないこと・PR の作成を collaborators_only に限ること）は
   原典を正とし、この 3 ジョブは PR のコードを checkout・実行しない。review ジョブを含む資格情報つきのジョブは載せない（例外 2 の範囲）
-- 範囲: public repo の `ai-review.yml` の `post-feedback-runner`・`gate-runner` の 2 キーだけ。期限は設けないが、見直し条件は次のとおり
+- 範囲: public repo の `ai-review.yml` の `post-feedback-runner`・`gate-runner` の 2 キーだけ。日付の期限は設けず、次の見直し条件で見直す（条件は repo の外の設定に依るため、日付ではなく変化で判断する）
 - 見直し条件: 原典の適用条件が崩れたとき（`@latest` の上流の変更、グループの対象・ワークフロー制限・PR 作成の制限の変更を含む）は、
   wrapper の値を `ubuntu-latest` へ戻す。`ai-review.yml` を変更するときは、原典の条件が今も成り立つかを再確認する
 
