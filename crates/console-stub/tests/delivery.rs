@@ -82,7 +82,7 @@ fn each_invalid_rejects_by_config_only() {
         (
             script(true, Valid, Invalid),
             DeliveryRejection::HostInvalid,
-            "hub_invalid",
+            "host_invalid",
         ),
     ];
     for (s, rej, name) in cases {
@@ -246,7 +246,7 @@ fn delivery_failure_display_is_distinct() {
 
 #[test]
 fn rejection_vocabulary_is_fixed() {
-    // ADLG-11・ADLG-12・ADLG-31: PoC-11 の語彙
+    // ADLG-11・ADLG-12・ADLG-31: PoC-11 の語彙。ADLG-31 の値は 2026-12-09 の追記（D-2026-12-09-5 の (3)(j)）の読み替え後
     assert_eq!(
         DeliveryRejection::IntrospectInactive.as_str(),
         "introspect_inactive"
@@ -255,7 +255,7 @@ fn rejection_vocabulary_is_fixed() {
         DeliveryRejection::DeciderSessionInactive.as_str(),
         "decider_session_inactive"
     );
-    assert_eq!(DeliveryRejection::HostInvalid.as_str(), "hub_invalid");
+    assert_eq!(DeliveryRejection::HostInvalid.as_str(), "host_invalid");
 }
 
 #[test]

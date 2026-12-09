@@ -116,13 +116,13 @@ pub enum DeliveryRejection {
 }
 
 impl DeliveryRejection {
-    /// PoC-11 の console の語彙。
+    /// PoC-11 の console の語彙。`ADLG-31` の値は 2026-12-09 の読み替えの後（`D-2026-12-09-5` の (3)(j)）。
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::IntrospectInactive => "introspect_inactive",
             Self::DeciderSessionInactive => "decider_session_inactive",
-            // この値は ADLG-31 の期待欄が名指す値で、spec の行の値として残している。
-            Self::HostInvalid => "hub_invalid",
+            // ADLG-31 の 2026-12-09 の追記（D-2026-12-09-5 の (3)(j)）による読み替え後の値。
+            Self::HostInvalid => "host_invalid",
         }
     }
 }
