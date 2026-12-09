@@ -82,7 +82,7 @@ fn each_invalid_rejects_by_config_only() {
         (
             script(true, Valid, Invalid),
             DeliveryRejection::HostInvalid,
-            "hub_invalid",
+            "host_invalid",
         ),
     ];
     for (s, rej, name) in cases {
@@ -255,7 +255,7 @@ fn rejection_vocabulary_is_fixed() {
         DeliveryRejection::DeciderSessionInactive.as_str(),
         "decider_session_inactive"
     );
-    assert_eq!(DeliveryRejection::HostInvalid.as_str(), "hub_invalid");
+    assert_eq!(DeliveryRejection::HostInvalid.as_str(), "host_invalid");
 }
 
 #[test]
