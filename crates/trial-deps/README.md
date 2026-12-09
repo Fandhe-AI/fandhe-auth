@@ -1,6 +1,6 @@
 # fandhe-auth-trial-deps
 
-2026-12-05 追記: `hub-stub`（`fandhe-auth-hub-stub`）は `rp-stub`（`fandhe-auth-rp-stub`）へ名前替えした（利用者の回答）。以下の記録中の旧名は、記録した時点の名前と出力のまま残す。
+2026-12-05 追記: `host-stub`（`fandhe-auth-host-stub`）は `rp-stub`（`fandhe-auth-rp-stub`）へ名前替えした（利用者の回答）。以下の記録中の旧名は、記録した時点の名前と出力のまま残していたが、2026-12-09 に、組込み先の名前を含む旧名（`host-stub`・`fandhe-auth-host-stub`・`host_facing` など）を中立の名前に置き換えた（記録の中身は変えていない）。
 
 依存の試し実装（TASK-4 の 6/6、Issue #35）。採用した crate が最小の形で成立するかを確かめる試験専用の crate である。
 
@@ -95,7 +95,7 @@ nightly は最新を追う（`D-2026-11-20-9`）。実行の記録に nightly �
 
   - この crate の normal・build の木には `syn` が入らない（1 本目の出力は `nothing to print`）。`syn` 2.x は lock にも無く、`-i syn@2.0.119` は `did not match any packages` になる。
   - `-e normal,build,dev` に替えると（2 本目）、`syn` 3.0.10 が `[dev-dependencies]` の直接依存として入る。構文の走査用である。
-  - workspace 全体の normal・build では（3 本目）、`syn` 3.0.10 は `serde_derive` を経由して `hub-stub` と `console-stub` に入っている（どちらも `serde_json` 経由）。この crate の変更によるものではない。
+  - workspace 全体の normal・build では（3 本目）、`syn` 3.0.10 は `serde_derive` を経由して `host-stub` と `console-stub` に入っている（どちらも `serde_json` 経由）。この crate の変更によるものではない。
   - 並ぶかどうかの判断はここでは書かない。本体の木に何を引くかは、feature の組の選びと併せて人が決める。
 - `metrics`: `[features]` が無い。既定の feature が無いので、`default-features = false` を指定しても差は出ない。
 - `tracing-subscriber`: default は `smallvec`・`fmt`・`ansi`・`tracing-log`・`std`。いまの試し実装は `default-features = false` + `fmt` だけを明示する。`fmt` が `registry`・`std` を暗黙に有効にする（crate の `[features]` の `fmt = ["registry", "std"]`）。

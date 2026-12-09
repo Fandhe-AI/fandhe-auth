@@ -522,7 +522,7 @@ registry と `target/` をジョブ間で共有する方式は、そのまま受
   private の派生リポジトリで self-hosted を使う場合は特に確かめる
 - 組織内の実例
   - mirror-ui: pnpm キャッシュの復元に 1 ジョブ平均 75 秒かけていたが、install は `downloaded 0` で効果が無かったため撤去した
-  - team-hub: `Swatinem/rust-cache` が `./target` を保存対象にしていたが、runner の `CARGO_TARGET_DIR` が別の場所で
+  - 組織内のある repo: `Swatinem/rust-cache` が `./target` を保存対象にしていたが、runner の `CARGO_TARGET_DIR` が別の場所で
     registry しか保存されておらず、さらに後処理が共有 `CARGO_HOME` の crate を消していたため撤去した
 - キャッシュを足す・残す前に、キャッシュ有無のジョブログで効果を確かめる。見るのはパッケージの `downloaded` 件数、
   依存の再ビルド数（`Compiling` の行数）、復元にかかった秒数

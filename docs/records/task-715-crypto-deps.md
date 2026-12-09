@@ -1,6 +1,6 @@
 # TASK-715 暗号の基本処理の検査の記録
 
-2026-12-05 追記: `hub-stub`（`fandhe-auth-hub-stub`）は `rp-stub`（`fandhe-auth-rp-stub`）へ名前替えした（利用者の回答）。以下の記録中の旧名は、記録した時点の名前と出力のまま残す。
+2026-12-05 追記: `host-stub`（`fandhe-auth-host-stub`）は `rp-stub`（`fandhe-auth-rp-stub`）へ名前替えした（利用者の回答）。以下の記録中の旧名は、記録した時点の名前と出力のまま残していたが、2026-12-09 に、組込み先の名前を含む旧名（`host-stub`・`fandhe-auth-host-stub`・`host_facing` など）を中立の名前に置き換えた（記録の中身は変えていない）。
 
 `TASK-715`（親 Issue #5166）の記録の置き場。根拠は `LIB-21`（`DPOL-4`・`DPOL-47` を緩めない）。
 1/4（Issue #5167）・2/4（Issue #5168）の節を埋め、3/4〜4/4 は見出しだけ置く。
@@ -16,7 +16,7 @@
 - 「本体」の範囲は書き手の読みで、人が確かめる。
   - 対象: `core`・`secret`・`db-tests`・`client`（`LIB-1`・`LIB-14`。段階は〔提案〕）。
   - 参考として別に数える: `plugin-oidc`（同梱の Plugin。`PLG-26`）、`backend`（暫定の置き場。`D-2026-11-20-1`）、
-    試験専用の `hub-stub`・`console-stub`・`it-harness`・`e2e-harness`・`load-harness`・`trial-deps`。
+    試験専用の `host-stub`・`console-stub`・`it-harness`・`e2e-harness`・`load-harness`・`trial-deps`。
 - 出力中の絶対パスは `<repo>` に置き換えた。
 
 ### 2. 基準
@@ -38,13 +38,13 @@
 | `cargo metadata --format-version 1 --locked` | 0 | `core`・`secret`・`db-tests`・`client` の `dependencies[]` の件数はいずれも 0 |
 | `cargo tree --locked -p fandhe-auth-<名前> -e normal,build --depth 1 --target all`（4 crate それぞれ） | 0 | `fandhe-auth-<名前> v0.0.0 (<repo>/crates/<名前>)` の 1 行のみ |
 | `cargo tree --locked -p fandhe-auth-<名前> -e dev --depth 1 --target all`（4 crate それぞれ） | 0 | 同上の 1 行のみ |
-| `cargo tree --locked --workspace -e normal,build,dev --target all -i ring` | 0 | `ring v0.17.14` ← `fandhe-auth-hub-stub` ← `fandhe-auth-it-harness` ← `fandhe-auth-load-harness`（`load-harness` が `it-harness` に dev 依存する）。`load-harness` は `hub-stub` にも dev で直接依存（`←` は依存先から依存元へ向かう逆引きの経路。根は 1 行目から最後の行） |
-| `cargo tree --locked --workspace -e normal,build,dev --target all -i untrusted` | 0 | `untrusted v0.9.0` ← `ring v0.17.14` ← `fandhe-auth-hub-stub` ← `it-harness`・`load-harness`（`←` は依存先から依存元へ向かう逆引きの経路。根は 1 行目から最後の行） |
+| `cargo tree --locked --workspace -e normal,build,dev --target all -i ring` | 0 | `ring v0.17.14` ← `fandhe-auth-host-stub` ← `fandhe-auth-it-harness` ← `fandhe-auth-load-harness`（`load-harness` が `it-harness` に dev 依存する）。`load-harness` は `host-stub` にも dev で直接依存（`←` は依存先から依存元へ向かう逆引きの経路。根は 1 行目から最後の行） |
+| `cargo tree --locked --workspace -e normal,build,dev --target all -i untrusted` | 0 | `untrusted v0.9.0` ← `ring v0.17.14` ← `fandhe-auth-host-stub` ← `it-harness`・`load-harness`（`←` は依存先から依存元へ向かう逆引きの経路。根は 1 行目から最後の行） |
 | `cargo tree --locked --workspace -e normal,build,dev --target all -i rand` | 0 | `rand v0.10.4` ← `proptest v1.12.0` ← `fandhe-auth-trial-deps`（dev）（`←` は依存先から依存元へ向かう逆引きの経路。根は 1 行目から最後の行） |
 | `cargo tree --locked --workspace -e normal,build,dev --target all -i rand_core` | 0 | `rand_core v0.10.1` ← `chacha20`・`getrandom v0.4.3`・`rand`・`rand_xorshift`（`getrandom v0.4.3` の依存元は `rand` で、`rand` ← `proptest`。`chacha20`・`rand_xorshift` は `proptest` が直接引く）← `proptest v1.12.0` ← `trial-deps`（dev）（`←` は依存先から依存元へ向かう逆引きの経路。根は 1 行目から最後の行） |
 | `cargo tree --locked --workspace -e normal,build,dev --target all -i rand_xorshift` | 0 | `rand_xorshift v0.5.0` ← `proptest v1.12.0` ← `trial-deps`（dev）（`←` は依存先から依存元へ向かう逆引きの経路。根は 1 行目から最後の行） |
 | `cargo tree --locked --workspace -e normal,build,dev --target all -i chacha20` | 0 | `chacha20 v0.10.2` ← `proptest v1.12.0` ← `trial-deps`（dev）（`←` は依存先から依存元へ向かう逆引きの経路。根は 1 行目から最後の行） |
-| `cargo tree --locked --workspace -e normal,build,dev --target all -i getrandom@0.2.17` | 0 | `getrandom v0.2.17` ← `ring v0.17.14` ← `hub-stub` ← `it-harness`・`load-harness`（`←` は依存先から依存元へ向かう逆引きの経路。根は 1 行目から最後の行） |
+| `cargo tree --locked --workspace -e normal,build,dev --target all -i getrandom@0.2.17` | 0 | `getrandom v0.2.17` ← `ring v0.17.14` ← `host-stub` ← `it-harness`・`load-harness`（`←` は依存先から依存元へ向かう逆引きの経路。根は 1 行目から最後の行） |
 | `cargo tree --locked --workspace -e normal,build,dev --target all -i getrandom@0.4.3` | 0 | `getrandom v0.4.3` ← `rand v0.10.4` ← `proptest v1.12.0` ← `trial-deps`（dev）（`←` は依存先から依存元へ向かう逆引きの経路。根は 1 行目から最後の行） |
 | `cargo tree --locked --workspace -e normal,build,dev --target all -i openssl`（lock に無い名前） | 101 | ``error: package ID specification `openssl` did not match any packages``（期待した未解決エラー。lock に一致が無いことの根拠は次行の grep の標準出力と終了コードに置く） |
 | `grep -c '^name = "<名前>"' Cargo.lock`（`openssl`・`rsa`・`webauthn-rs`・`aws-lc-rs`・`jsonwebtoken` を 1 名ずつ） | 1（5 名とも） | 標準出力は `0`（一致 0 件。grep は一致 0 件で終了コード 1 を返す） |
@@ -69,7 +69,7 @@
 |---|---|
 | `fandhe-auth-plugin-oidc`・`fandhe-auth-backend` | なし |
 | `fandhe-auth-console-stub`・`fandhe-auth-e2e-harness` | `serde_json` |
-| `fandhe-auth-hub-stub` | `base64`・`ring`・`serde_json` |
+| `fandhe-auth-host-stub` | `base64`・`ring`・`serde_json` |
 | `fandhe-auth-it-harness`・`fandhe-auth-load-harness` | なし（path と dev の path のみ） |
 | `fandhe-auth-trial-deps` | `metrics`・`tracing`（dev: `proptest`・`syn`・`tracing-subscriber`） |
 
@@ -99,7 +99,7 @@
 
 | 名前 | 根 |
 |---|---|
-| `ring`（依存先に `untrusted`・`getrandom 0.2.17` を持つ） | 1/4 の記録時点（基準 `c040dbe`）: `ring` の直接の依存元は `hub-stub`（normal）で、そこから各ハーネスへ経路が続く（`hub-stub` ← `it-harness` ← `load-harness`、`hub-stub` ← `load-harness`）。`untrusted`・`getrandom 0.2.17` は `ring` の依存先で、同じ経路で依存元へ至る。2/4 の基準（`2d38a7e`）以降は `it-harness` が `ring` に dev で直接依存する辺も加わった（2/4 の結果 1 を参照） |
+| `ring`（依存先に `untrusted`・`getrandom 0.2.17` を持つ） | 1/4 の記録時点（基準 `c040dbe`）: `ring` の直接の依存元は `host-stub`（normal）で、そこから各ハーネスへ経路が続く（`host-stub` ← `it-harness` ← `load-harness`、`host-stub` ← `load-harness`）。`untrusted`・`getrandom 0.2.17` は `ring` の依存先で、同じ経路で依存元へ至る。2/4 の基準（`2d38a7e`）以降は `it-harness` が `ring` に dev で直接依存する辺も加わった（2/4 の結果 1 を参照） |
 | `rand`・`rand_core`・`chacha20`・`rand_xorshift`・`getrandom 0.4.3` | `trial-deps` の dev 依存 `proptest` |
 
 試験専用の crate の暗号の扱いを検査の対象にするかは本タスクの範囲外で、人が決める。
@@ -154,10 +154,10 @@
 
 すべて `source` は crates.io の registry（`DPOL-25`）。`checksum` は lock と cache の `.crate` の sha256 が一致した。`cargo audit` の該当は 8 件とも 0 件。
 逆依存の根は、`ring`・`untrusted`・`getrandom 0.2.17` が 2 経路、他は 1/4 の結果 3 と同じ（`trial-deps` の dev 依存 `proptest`）。
-`ring` の 2 経路は、(i) `ring` ← `hub-stub` ← `it-harness`・`load-harness`（`hub-stub` は `ring` に normal で依存）と、(ii) `ring` ← `it-harness`（dev。`crates/it-harness/Cargo.toml` の `[dev-dependencies]` に `ring = "0.17.14"`）← `load-harness`（dev）。
+`ring` の 2 経路は、(i) `ring` ← `host-stub` ← `it-harness`・`load-harness`（`host-stub` は `ring` に normal で依存）と、(ii) `ring` ← `it-harness`（dev。`crates/it-harness/Cargo.toml` の `[dev-dependencies]` に `ring = "0.17.14"`）← `load-harness`（dev）。
 `untrusted`・`getrandom 0.2.17` は `ring` の依存先のため、同じ 2 経路で及ぶ。1/4 の記録（基準 `c040dbe`）の `it-harness` の外部の直接の依存「なし」は、その時点の事実として残す。(ii) は基準 `2d38a7e` 以降の変更で、下の「基準間の `Cargo.lock` の差分」に記録した。
 
-基準間の `Cargo.lock` の差分（実行: `git diff c040dbe 2d38a7e -- Cargo.lock`、終了コード 0。変更は `Cargo.lock` の 3 行の追加だけ）: `fandhe-auth-it-harness` の `dependencies` に `base64`・`ring`・`serde_json` が加わった。`[[package]]` の追加・削除はなく、`name = ` 行は 69 のまま（`base64`・`ring`・`serde_json` は `hub-stub` 経由で既に lock にある）。
+基準間の `Cargo.lock` の差分（実行: `git diff c040dbe 2d38a7e -- Cargo.lock`、終了コード 0。変更は `Cargo.lock` の 3 行の追加だけ）: `fandhe-auth-it-harness` の `dependencies` に `base64`・`ring`・`serde_json` が加わった。`[[package]]` の追加・削除はなく、`name = ` 行は 69 のまま（`base64`・`ring`・`serde_json` は `host-stub` 経由で既に lock にある）。
 これは基準コミット間の差分であり、2/4 の調査コマンドの実行前後に確認した範囲（作業ツリーの状態確認、測り方 5 の表の最終行）とは別である。後者は実行後に作業ツリーがクリーンだったことだけを示し、実行前後の比較ではない（調査コマンドが `Cargo.lock` を書き換えなかったことの証拠にはならない。未検証）。
 
 | crate・版 | license | repository | `rust-version` | 最新（`cargo search`） | spec にある記録の ID | 検証済みかの判定 |
@@ -172,15 +172,15 @@
 | `chacha20` 0.10.2 | MIT OR Apache-2.0 | `RustCrypto/stream-ciphers` | 1.85 | 0.10.2（同版） | 個別の記録は確かめていない | （空） |
 
 - 「`rust-version` が MSRV 以下か」（K11 の観点）は、MSRV の値を本節では再掲しない（`Cargo.toml` の値と `D-2026-11-20-14` を見て人が比べる）。
-- `ring` を `hub-stub`（試験専用の stub）が引くことと `DPOL-4` の PoC の一覧との関係は、人が確かめる。
+- `ring` を `host-stub`（試験専用の stub）が引くことと `DPOL-4` の PoC の一覧との関係は、人が確かめる。
 
 ### 5. 結果 2: 5 区分の候補（未導入）の出所
 
-「本体への導入」と「workspace の `Cargo.lock` への収録」は別である。候補はどれも本体の 4 crate には未導入で、`ring` だけが試験専用の `hub-stub` 経由と `it-harness` の dev 依存（直接）で lock に収録されている。他の候補は lock に無く、lock での出所・checksum・advisory は測れない。
+「本体への導入」と「workspace の `Cargo.lock` への収録」は別である。候補はどれも本体の 4 crate には未導入で、`ring` だけが試験専用の `host-stub` 経由と `it-harness` の dev 依存（直接）で lock に収録されている。他の候補は lock に無く、lock での出所・checksum・advisory は測れない。
 
 | 区分 | 候補 | spec にある記録の ID | lock での出所 | 最新（`cargo search`） | 検証済みかの判定 |
 |---|---|---|---|---|---|
-| 署名 | `aws-lc-rs`・`ring`・`jsonwebtoken`（`aws_lc_rs` の feature のみ） | `DPOL-4`・`DPOL-10`・`DPOL-11`・`DPOL-17`・`PoC-5` | `aws-lc-rs`・`jsonwebtoken` は lock に無く測れない。`ring` 0.17.14 は本体には未導入だが workspace の `Cargo.lock` に `hub-stub` 経由と `it-harness` の dev 依存（直接）で収録済みで、出所・checksum・advisory は結果 1 を参照する | `aws-lc-rs` 1.19.0、`jsonwebtoken` 12.0.0 | （空） |
+| 署名 | `aws-lc-rs`・`ring`・`jsonwebtoken`（`aws_lc_rs` の feature のみ） | `DPOL-4`・`DPOL-10`・`DPOL-11`・`DPOL-17`・`PoC-5` | `aws-lc-rs`・`jsonwebtoken` は lock に無く測れない。`ring` 0.17.14 は本体には未導入だが workspace の `Cargo.lock` に `host-stub` 経由と `it-harness` の dev 依存（直接）で収録済みで、出所・checksum・advisory は結果 1 を参照する | `aws-lc-rs` 1.19.0、`jsonwebtoken` 12.0.0 | （空） |
 | 検証 | 署名と同じ既存の crate | `DPOL-18`・`DPOL-21` | 署名と同じ。`ring` は結果 1 を参照し、他は lock に無く測れない | 同上 | （空） |
 | 乱数 | 本体は持たず組込み先が実装（`Rng`） | `HOST-2`・`HOST-22` | 本体の依存は 0 件 | 該当なし | （空） |
 | WebAuthn | `webauthn-rs` | `PKEY-4`・`DPOL-10` | 測れない | 0.6.2（PoC で実測した 0.5.5 とは別の版。選定は別に行う） | （空） |
@@ -252,7 +252,7 @@
 - 受入基準は 3 点: (a) 自作の暗号処理を探す走査の仕組みがある、(b) 範囲（対象・規則・限界）が文書にある、(c) 今の main で検出 0 件で通る。根拠は `LIB-21`・`DPOL-4`・`DPOL-47`。
 - 仕組み: `scripts/check-crypto-primitives.sh`（`make crypto-scan`。名前は暫定）。make check 相当への組み込みと CI への搭載は 4/4（#5170）の範囲で、本節では行わない。
 - 対象: `git ls-files --cached --others --exclude-standard -- crates/` のファイル。`crates/` の外（外部取得物・`scripts/`）は対象外。
-- 合否の範囲: 本番メンバー（core・secret・db-tests・client・plugin-oidc・backend）。参考の範囲: 試験専用メンバー（hub-stub・console-stub・it-harness・e2e-harness・load-harness・trial-deps と配下の fuzz）。
+- 合否の範囲: 本番メンバー（core・secret・db-tests・client・plugin-oidc・backend）。参考の範囲: 試験専用メンバー（host-stub・console-stub・it-harness・e2e-harness・load-harness・trial-deps と配下の fuzz）。
 - 出力中の絶対パスは出さない設計で、記録にも書かない。
 
 ### 2. 基準
@@ -285,7 +285,7 @@
 ### 5. 結果
 
 - 合否の範囲の検出: 0 件（走査したファイル: 本番 19・試験専用 127）。
-- 参考の警告: 試験専用メンバーで 1 件（N1: `crates/hub-stub/tests/assertion.rs:277`。関数名に `p256` の語が入る）。
+- 参考の警告: 試験専用メンバーで 1 件（N1: `crates/host-stub/tests/assertion.rs:277`。関数名に `p256` の語が入る）。
 
 ### 6. 人が決めること
 
@@ -327,7 +327,7 @@
 ### 5. 結果
 
 - 合否の範囲の検出: 0 件（走査したファイル: 本番 20・試験専用 131）。
-- 参考の警告: 試験専用メンバーで 4 件（N1: `crates/hub-stub/tests/assertion.rs:277`、`crates/trial-deps/tests/dpol14_rsa_pkcs8.rs` の 20・59・77 行）。評価はしない。
+- 参考の警告: 試験専用メンバーで 4 件（N1: `crates/host-stub/tests/assertion.rs:277`、`crates/trial-deps/tests/dpol14_rsa_pkcs8.rs` の 20・59・77 行）。評価はしない。
 - CI（head `be60de1`、run 46125015043・ubuntu）の `check` ジョブ: 成功。ログに `selftest ok`、C1〜C5 は各 0、`production files 20, test-only files 131; violations 0`、警告は上と同じ 4 件。同 run の `hook script tests`（ubuntu・macos・macOS bash 3.2）・`lint`・`build + test` も成功。run 46122215318 は取り消し。
 - 上の CI は S24〜S26 を足す前の head の結果。足した後の CI は未実行（push 後に確認）。macOS の BSD grep での走査の直接の実行は未検証（追跡先: #6207。`hook script tests` の macos ジョブは `make test-hooks` で、`make check` ではない）。
 

@@ -32,14 +32,14 @@ ld_expect() {
 }
 ld_expect plugin fandhe-auth-plugin-oidc fandhe-auth-plugin-saml openidconnect oauth2 samael
 ld_expect host fandhe-auth-backend fandhe-auth-db-pg fandhe-auth-db-fandhe fandhe-auth-db-migrate fandhe-auth-server fandhe-auth-db \
-  fandhe-service-hub fandhe-service-hub-x
+  fandhe-other-host fandhe-other-host-x fandhe-auth-plugin fandhe-backendx
 ld_expect http axum axum-core actix-web actix-http rocket warp poem salvo hyper hyper-util tower-http fandhe-backend fandhe-backend-core fandhe-backend-http fandhe-backend-plugin-jwt
 ld_expect db sqlx sqlx-core sqlx-postgres tokio-postgres postgres diesel rusqlite libsqlite3-sys sea-orm mysql mysql_async redis mongodb deadpool-postgres bb8
 ld_expect runtime tokio tokio-util tokio-macros async-std smol actix-rt glommio monoio futures-executor
 ld_expect "" http-body futures-core futures-util async-trait tokiox sqlxx pin-project-lite
 ld_expect sdk aws-config aws-sdk-s3 aws-sdk-sts google-cloud-storage google-apis-common yup-oauth2 gcp_auth egg-mode facebook facebook-graph twitter twitter-v2 azure_core azure_identity
 ld_expect "" aws-lc-rs aws-lc-sys aws-configx googletest yup-oauth2-x gcp_auth_x azure ring jsonwebtoken
-ld_expect "" fandhe-auth-core fandhe-auth-secret fandhe-auth-db-tests fandhe-auth-client fandhe-auth-plugin openidconnect-x fandhe-backendx
+ld_expect "" fandhe-auth-core fandhe-auth-secret fandhe-auth-db-tests fandhe-auth-client openidconnect-x
 # 表が本体の crate 自身に当たるなら検査不能（2）
 ld_rc=0
 (

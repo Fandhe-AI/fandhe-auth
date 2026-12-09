@@ -1,6 +1,6 @@
 # TASK-714 crate の段階と切り出し基準の記録
 
-2026-12-05 追記: `hub-stub`（`fandhe-auth-hub-stub`）は `rp-stub`（`fandhe-auth-rp-stub`）へ名前替えした（利用者の回答）。以下の記録中の旧名は、記録した時点の名前と出力のまま残す。
+2026-12-05 追記: `host-stub`（`fandhe-auth-host-stub`）は `rp-stub`（`fandhe-auth-rp-stub`）へ名前替えした（利用者の回答）。以下の記録中の旧名は、記録した時点の名前と出力のまま残していたが、2026-12-09 に、組込み先の名前を含む旧名（`host-stub`・`fandhe-auth-host-stub`・`host_facing` など）を中立の名前に置き換えた（記録の中身は変えていない）。
 
 `TASK-714`（親 Issue #5157）の記録の置き場。根拠は `LIB-14`（crate の段階）と `LIB-15`（切り出しの基準）。
 5/8（Issue #5162）の節を埋め、8/8 は見出しだけ置く。
@@ -48,7 +48,7 @@
 | `fandhe-auth-client` | `crates/client` | 段階 1 | はい | 含む（案） | `LIB-14` |
 | `fandhe-auth-plugin-oidc` | `crates/plugin-oidc` | 段階 1（同梱の Plugin） | いいえ（別枠） | 含む（案） | `PLG-26`・`D-2026-11-20-2` |
 | `fandhe-auth-backend` | `crates/backend` | 段階 2（暫定の置き場） | いいえ | 含めない扱い。除く仕組みは未決 | `D-2026-11-20-1`・`D-2026-11-20-3`・`Q-2026-11-20-1` |
-| `fandhe-auth-hub-stub` | `crates/hub-stub` | 試験専用（`TASK-7`） | いいえ | 未決（案: 含めない。`coding-rust.md` の表による） | `coding-rust.md` の表・`Q-2026-11-20-1` |
+| `fandhe-auth-host-stub` | `crates/host-stub` | 試験専用（`TASK-7`） | いいえ | 未決（案: 含めない。`coding-rust.md` の表による） | `coding-rust.md` の表・`Q-2026-11-20-1` |
 | `fandhe-auth-console-stub` | `crates/console-stub` | 試験専用（`TASK-8`） | いいえ | 同上 | 同上 |
 | `fandhe-auth-it-harness` | `crates/it-harness` | 試験専用（`TASK-10`） | いいえ | 同上 | 同上 |
 | `fandhe-auth-e2e-harness` | `crates/e2e-harness` | 試験専用（`TASK-11`） | いいえ | 同上 | 同上 |
