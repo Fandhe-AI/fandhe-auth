@@ -314,7 +314,7 @@ wrapper `.github/workflows/ai-review.yml` に書く値は `post-feedback-runner:
 - 許可の理由: GitHub ホステッド runner の上限を避けるため、資格情報に触れない 3 ジョブだけを org の軽量 runner へ移す（利用者の決定。承認済み 2026-12-09）
 - 許可の根拠: 適用条件（グループの対象 repo・ワークフロー制限・資格情報を持たないこと・PR の作成を collaborators_only に限ること）は
   原典を正とし、この 3 ジョブは PR のコードを checkout・実行しない。review ジョブを含む資格情報つきのジョブは載せない（例外 2 の範囲）
-- 範囲: public repo の `ai-review.yml` の `post-feedback-runner`・`gate-runner` の 2 キーだけ。日付の期限は設けず、次の見直し条件で見直す（条件は repo の外の設定に依るため、日付ではなく変化で判断する）
+- 範囲: public repo の `ai-review.yml` の `post-feedback-runner`・`gate-runner` の 2 キーだけ。再確認の期限は 2027-06-09（承認の半年後）。期限までに原典を確認して延長を記録し、確認できなければ wrapper の値を `ubuntu-latest` へ戻す。期限の前でも次の見直し条件に当たれば見直す
 - 見直し条件: 原典の適用条件が崩れたとき（`@latest` の上流の変更、グループの対象・ワークフロー制限・PR 作成の制限の変更を含む）は、
   wrapper の値を `ubuntu-latest` へ戻す。`ai-review.yml` を変更するときは、原典の条件が今も成り立つかを再確認する
 
