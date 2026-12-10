@@ -22,7 +22,7 @@ CI 独自のロジックは持たず、ローカルと同じ `make` / `scripts/`
 
 | ファイル | ジョブ（check 名） | トリガー | runs-on |
 | --- | --- | --- | --- |
-| `ci.yml` | `make check (...)` / `make build + make test` / `make lint (...)` / `secret scan (tracked files)` / `make it-db-ci (DB integration frame)` / `deps audit frame (tool install only; ...)` / `hook script tests (ubuntu-latest)` / `hook script tests (macos-latest)` / `hook script tests (macOS bash 3.2)` / `ci-complete` | `pull_request`（`opened` / `synchronize` / `reopened`。`edited` は持たない〔「PR タイトルの検査（`pr-title.yml`）」の節〕。job 単位の `if:` で skip するのは、例外 1 の macOS の 2 ジョブを PR で省くときだけ）・`push`（`main` のみ） | `ubuntu-latest`（`check`・`secret-scan`・`ci-complete` のみ `gha-light-public`〔「例外 3」〕、`test-hooks-macos` と `test-hooks-bash32` のみ `macos-latest`） |
+| `ci.yml` | `make check (...)` / `make build + make test` / `make lint (...)` / `secret scan (tracked files)` / `make it-db-ci (DB integration frame)` / `deps audit frame (tool install only; ...)` / `hook script tests (ubuntu-latest)` / `hook script tests (macos-latest)` / `hook script tests (macOS bash 3.2)` / `ci-complete` | `pull_request`（`opened` / `synchronize` / `reopened`。`edited` は持たない〔「PR タイトルの検査（`pr-title.yml`）」の節〕。job 単位の `if:` で skip するのは、例外 1 の macOS の 2 ジョブを PR で省くときだけ）・`push`（`main` のみ） | `ubuntu-latest`（`secret-scan`・`ci-complete` のみ `gha-light-public`〔「例外 3」。`check` は shellcheck が軽量 runner のメモリ上限で落ちるため `ubuntu-latest`〕、`test-hooks-macos` と `test-hooks-bash32` のみ `macos-latest`） |
 | `pr-title.yml` | `PR title (Conventional Commits)`（ジョブ `pr-title` の 1 つだけ） | `pull_request`（`opened` / `synchronize` / `reopened` / `edited`。`push` は持たない） | `gha-light-public`（「例外 3」） |
 | `ai-review.yml` | `ai-review / ai-review-gate`（集約。必須はこの 1 本）と、provider ごとの `ai-review / codex / *`・`ai-review / antigravity / *`・local LLM の `ai-review / local-llm / *`（Fandhe-AI/actions の `ai-review-multi.yml` を呼ぶ） | `pull_request`（base が `main`。`opened` / `synchronize` / `reopened`） | preflight・post_feedback・gate は `ubuntu-latest`（wrapper で `post-feedback-runner`・`gate-runner` に `gha-light-public` を指定してよい。「例外 3」）、review は provider ごとの self-hosted（ラベルは provider 名。local LLM は `llm`。「例外 2」） |
 | `scheduled.yml` | `scheduled frame (no checks wired; TASK-681)` | `workflow_dispatch` のみ（`schedule` は持たない。足すときに例外を見直す（TASK-681）。`pull_request`・`push` は持たない） | `gha-light-public`（「例外 3」） |
@@ -313,7 +313,8 @@ fork PR で実行されない根拠（codex 単独だった時点の記録。Fan
   `runs-on` は**単独のラベル**で書き、`self-hosted` や配列（`[self-hosted, gha-light-public]`）は書かない（割り当たらない）。
   この repo で移してよい job は `ci.yml` の `check`・`ci-complete`・`secret-scan`、`pr-title.yml` の `pr-title`、
   `scheduled.yml` の `scheduled-frame`、`main-red-notify.yml` の `notify` だけで、他の job は GitHub ホステッドのまま。
-  `scripts/check-ci-complete.sh`（`make check`）が、`check`・`secret-scan`・`ci-complete`・`pr-title` の `runs-on` を単独の `gha-light-public` に固定する
+  `scripts/check-ci-complete.sh`（`make check`）が、`secret-scan`・`ci-complete`・`pr-title` の `runs-on` を単独の `gha-light-public` に、`check` を `ubuntu-latest` に固定する。
+  `check` は shellcheck が軽量 runner のメモリ上限（384 MiB）で落ちたため `ubuntu-latest` のまま（2026-12-10 の PR の run で確認）
   （`runs_ok` と `ci-complete`・`pr-title.yml` の正規形。`ubuntu-latest`・`self-hosted`・配列・他のラベルと、他の job の `gha-light-public` は検査不能〔2〕）
   （要点: ビルド・テスト・Docker・sudo・apt を使わず、`GITHUB_TOKEN` 以外の secrets を受け取らず、公開・デプロイ・タグの付け替えのような影響の大きい書き込みをしない job に限る）
 

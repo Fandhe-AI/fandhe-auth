@@ -109,7 +109,7 @@ jobs:
     steps:
       - run: echo n
   check:
-    runs-on: gha-light-public
+    runs-on: ubuntu-latest
     outputs:
       macos: ${{ steps.changes.outputs.macos }}
     steps:
@@ -839,19 +839,19 @@ cc_make runs_b "${cc_ids_ok}" m_in check '^    runs-on:' '    runs-on: macos-lat
 cc_expect "check on macos-latest is cannot-inspect" 2 runs_b "unsupported runs-on"
 cc_make runs_c "${cc_ids_ok}" m_in a '^    runs-on:' '    runs-on: self-hosted'
 cc_expect "an unlisted job on a self-hosted runner is cannot-inspect" 2 runs_c "unsupported runs-on"
-cc_make runs_d "${cc_ids_ok}" m_in check '^    runs-on:' '    runs-on: [gha-light-public]'
+cc_make runs_d "${cc_ids_ok}" m_in check '^    runs-on:' '    runs-on: [ubuntu-latest]'
 cc_expect "a flow-style runs-on is cannot-inspect" 2 runs_d "unsupported runs-on"
 cc_make runs_e "${cc_ids_ok}" m_in check '^    runs-on:' '    runs-on: ${{ matrix.os }}'
 cc_expect "an expression runs-on is cannot-inspect" 2 runs_e "unsupported runs-on"
-cc_make runs_f "${cc_ids_ok}" m_in check '^    runs-on:' '    runs-on: "gha-light-public"'
+cc_make runs_f "${cc_ids_ok}" m_in check '^    runs-on:' '    runs-on: "ubuntu-latest"'
 cc_expect "a quoted runs-on value is cannot-inspect" 2 runs_f "unsupported runs-on"
 cc_make runs_g "${cc_ids_ok}" m_in check '^    runs-on:' '    runs-on:
-      gha-light-public'
+      ubuntu-latest'
 cc_expect "a runs-on whose value is on the next line is cannot-inspect" 2 runs_g "unsupported runs-on"
-cc_make runs_h "${cc_ids_ok}" m_in check '^    runs-on:' '    runs-on: gha-light-public
+cc_make runs_h "${cc_ids_ok}" m_in check '^    runs-on:' '    runs-on: ubuntu-latest
       - self-hosted'
 cc_expect "a runs-on value followed by a deeper line is cannot-inspect" 2 runs_h "unsupported job property value"
-cc_make runs_i "${cc_ids_ok}" m_in check '^    runs-on:' '    runs-on: gha-light-public # a comment'
+cc_make runs_i "${cc_ids_ok}" m_in check '^    runs-on:' '    runs-on: ubuntu-latest # a comment'
 cc_expect "a runs-on value with a trailing comment passes" 0 runs_i "all covered"
 cc_make runs_j "${cc_ids_ok}" m_in a '^    runs-on:' '    "runs-on": self-hosted'
 cc_expect "a quoted runs-on key with a self-hosted value is cannot-inspect" 2 runs_j "unsupported runs-on"
@@ -909,10 +909,10 @@ cc_make rn_e "${cc_ids_ok} newjob" m_append '  newjob:
 cc_expect "a new job on ubuntu-latest passes" 0 rn_e "all covered"
 cc_make rn_f "${cc_ids_ok}" m_in check '^    runs-on:' '    runs-on: ubuntu-latest test-hooks|ubuntu-latest'
 cc_expect "a runs-on value with spaces that spans two allowlist entries is cannot-inspect" 2 rn_f "unsupported runs-on"
-# 軽量の job（check・secret-scan・ci-complete・pr-title）は単独の gha-light-public だけ（Fandhe-AI/actions の docs/runner-policy.md §3。.claude/rules/github-actions.md の例外 3）。
+# 軽量の job（secret-scan・ci-complete・pr-title）は単独の gha-light-public だけ（check は shellcheck が軽量ランナーのメモリ上限で落ちるため ubuntu-latest のまま）（Fandhe-AI/actions の docs/runner-policy.md §3。.claude/rules/github-actions.md の例外 3）。
 # ubuntu-latest・self-hosted・配列・他のセルフホストのラベルは 2。許可リストに無いジョブ・他の既知のジョブは gha-light-public にできない。
-cc_make lp_a "${cc_ids_ok}" m_in check '^    runs-on:' '    runs-on: ubuntu-latest'
-cc_expect "check back on ubuntu-latest is cannot-inspect (pinned to gha-light-public)" 2 lp_a "unsupported runs-on"
+cc_make lp_a "${cc_ids_ok}" m_in check '^    runs-on:' '    runs-on: gha-light-public'
+cc_expect "check on gha-light-public is cannot-inspect (pinned to ubuntu-latest)" 2 lp_a "unsupported runs-on"
 cc_make lp_b "${cc_ids_ok}" m_in check '^    runs-on:' '    runs-on: self-hosted'
 cc_expect "check on self-hosted is cannot-inspect" 2 lp_b "unsupported runs-on"
 cc_make lp_c "${cc_ids_ok}" m_in check '^    runs-on:' '    runs-on: [self-hosted, gha-light-public]'
