@@ -928,6 +928,11 @@ cc_make lp_g "${cc_ids_ok} newjob" m_append '  newjob:
     steps:
       - run: echo n'
 cc_expect "a new job on gha-light-public is cannot-inspect" 2 lp_g "unsupported runs-on"
+cc_make lp_pt "${cc_ids_ok} pr-title" m_append '  pr-title:
+    runs-on: gha-light-public
+    steps:
+      - run: echo p'
+cc_expect "a pr-title job in ci.yml on gha-light-public is cannot-inspect (only pr-title.yml is pinned by canon_p)" 2 lp_pt "unsupported runs-on"
 cc_make lp_h "${cc_ids_ok} secret-scan" m_append '  secret-scan:
     runs-on: gha-light-public
     steps:

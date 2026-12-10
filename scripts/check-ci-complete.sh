@@ -389,9 +389,10 @@ parsed="$(awk "${yaml_fn}"'
     step_ok = " env id if name run uses with "
     # ジョブ単位のキー名と runs-on の許可リスト（今の ci.yml の ci-complete 以外のジョブ。runs_known のジョブ ID は値を完全一致で固定する）。
     job_ok = " name needs if runs-on timeout-minutes permissions outputs steps "
-    # 軽量の job（secret-scan・pr-title）は gha-light-public だけ（check は shellcheck が軽量ランナーのメモリ上限で落ちるため ubuntu-latest）（org の軽量ランナーの public 用。単独のラベル）。pr-title は pr-title.yml のジョブ。ci-complete は canon で固定する。
-    runs_known = " check| test-hooks| test-hooks-macos| test-hooks-bash32| build-test| lint| secret-scan| it-db-ci| deps-audit| pr-title| "
-    runs_ok = " check|ubuntu-latest test-hooks|ubuntu-latest test-hooks-macos|macos-latest test-hooks-bash32|macos-latest build-test|ubuntu-latest lint|ubuntu-latest secret-scan|gha-light-public it-db-ci|ubuntu-latest deps-audit|ubuntu-latest pr-title|gha-light-public "
+    # ci.yml の軽量の job は secret-scan だけが gha-light-public（org の軽量ランナーの public 用。単独のラベル）。check は shellcheck が軽量ランナーのメモリ上限で落ちるため ubuntu-latest。
+    # ci-complete は canon で、pr-title.yml の pr-title は canon_p で固定する（ci.yml の許可リストには入れない。ci.yml に pr-title の ID の job を足しても gha-light-public は通らない）。
+    runs_known = " check| test-hooks| test-hooks-macos| test-hooks-bash32| build-test| lint| secret-scan| it-db-ci| deps-audit| "
+    runs_ok = " check|ubuntu-latest test-hooks|ubuntu-latest test-hooks-macos|macos-latest test-hooks-bash32|macos-latest build-test|ubuntu-latest lint|ubuntu-latest secret-scan|gha-light-public it-db-ci|ubuntu-latest deps-audit|ubuntu-latest "
     topperm = 0
     with_ok = " actions/checkout:persist-credentials actions/checkout:fetch-depth actions/cache/restore:path actions/cache/restore:key actions/cache/restore:restore-keys actions/cache/save:path actions/cache/save:key "
     genv = 0; genvind = 0; genvseen = ""
