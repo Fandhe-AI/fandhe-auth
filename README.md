@@ -213,7 +213,7 @@ Linux について実行し、macOS（標準の bash 3.2 を含む）は `main` 
 - ruleset の required status checks には `ci-complete`・ai-review の集約ジョブ `ai-review / ai-review-gate` 1 本（provider ごとの `ai-review / codex|antigravity|local-llm / *` は登録しない）・`ci.yml` の PR の検査のジョブ・`pr-title.yml` の `PR title (Conventional Commits)` を個別に登録する（規則と例外は `.claude/rules/github-actions.md` の「必須チェックと集約ジョブ」の節）。
   ruleset・マージ設定の導入は `setup-repo-guards` スキルの手順に従う
 - `ci.yml` に PR の検査のジョブを追加したら `ci-complete` の `needs` と required status checks の両方に加える（`pr-title.yml` は別の workflow のため required だけ。`scheduled.yml` の定期ジョブの扱いは `.claude/rules/github-actions.md` の「PR ごとの実行と定期の実行の振り分け」の節を参照。例外は `.claude/rules/github-actions.md` の「必須チェックと集約ジョブ」の節）
-- runner 方針（public は GitHub ホステッド。例外は別枠で 2 つ: ai-review の review ジョブ〔codex・antigravity ほか〕の provider 専用 self-hosted と、ai-review の preflight・post_feedback・gate の `gha-light-public`）・発火条件・
+- runner 方針（public は GitHub ホステッド。例外は別枠で 2 つ: ai-review の review ジョブ〔codex・antigravity ほか〕の provider 専用 self-hosted と、`gha-light-public`〔ai-review の preflight・post_feedback・gate の wrapper の値と、軽量の job の `runs-on`〕）・発火条件・
   ジョブ追加時のチェックリスト・キャッシュ方針は `.claude/rules/github-actions.md` に定義している
 
 ## MCP サーバー

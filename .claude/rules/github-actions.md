@@ -3,8 +3,8 @@ paths:
   - ".github/workflows/**"
 description: >
   .github/workflows/ を編集する際の方針。runner 選択（public = GitHub ホステッド。例外は 2 つで別枠: ai-review の review ジョブの
-  provider ごとの専用 self-hosted runner〔codex・antigravity ほか〕と、ai-review の preflight・post_feedback・gate だけの
-  light-public〔`gha-light-public`〕）、必須チェックと集約ジョブ ci-complete（PR タイトルの検査の `pr-title.yml` の例外を含む）、発火条件・concurrency・
+  provider ごとの専用 self-hosted runner〔codex・antigravity ほか〕と、light-public〔`gha-light-public`。ai-review の
+  preflight・post_feedback・gate の wrapper の値と、軽量の job の `runs-on`〕）、必須チェックと集約ジョブ ci-complete（PR タイトルの検査の `pr-title.yml` の例外を含む）、発火条件・concurrency・
   paths フィルタの書き方、ジョブ追加時のチェックリスト（外部ツールの版と SHA256 の規則と、Rust の toolchain の
   例外を含む）、キャッシュ方針（容量 10 GB・保存は main の push のみ・キー設計・効果の計測）、所要時間の計測方法と
   棚卸し結果を規定する。
@@ -231,10 +231,11 @@ TASK-680 が結線するときの契約は次のとおり。値は spec の ID �
 **GitHub ホステッド（`ubuntu-latest`）を使う**。private の派生リポジトリでは `self-hosted`（または絞り込んだラベル）を使う。
 
 - public リポジトリで self-hosted runner を使うと、fork からの PR 経由で untrusted なコードが runner 上で
-  実行され得る。新規ジョブで `runs-on: self-hosted` を書かない
+  実行され得る。新規ジョブで `runs-on: self-hosted` を書かない（`gha-light-public` 以外のセルフホストのラベルと、
+  `[self-hosted, gha-light-public]` のような配列も書かない）
 - reusable workflow の runner 入力は既定値が可視性で自動切替しないものがある。public から呼ぶ場合は
   `ubuntu-latest` を明示する（`ai-review.yml` の `post-feedback-runner`・`update-external.yml` の `runner-json`）。
-  `ai-review.yml` の `post-feedback-runner`・`gate-runner` に限り `gha-light-public` を書いてよい（「例外 3」）
+  `ai-review.yml` の `post-feedback-runner`・`gate-runner` と、軽量の job の `runs-on` に限り `gha-light-public` を書いてよい（「例外 3」）
 
 ### 例外 1: `test-hooks-macos`・`test-hooks-bash32` の `macos-latest`
 
@@ -283,7 +284,7 @@ macOS の 2 ジョブとも 15 分のまま。
 `ai-review/docs/runner-exception.md` に従い、ここへ書き写さない。
 この例外 2 は review ジョブの provider 専用 runner に閉じる。`preflight`・`post_feedback` と集約の `ai-review-gate` は
 資格情報に触れないため provider 専用 runner には載せず、この例外を根拠に他のジョブ・他の workflow を self-hosted 化しない。
-この 3 ジョブの runner は例外 2 とは別枠で、次の例外 3 が定める。
+この 3 ジョブと軽量の job の runner は例外 2 とは別枠で、次の例外 3 が定める。
 
 fork PR で実行されない根拠（codex 単独だった時点の記録。Fandhe-AI/actions の `latest` タグ = `187cd8b` を 2026-10-11 に確認した範囲で、
 2026-10-11 の実行ではラベル `codex` を持つ self-hosted runner で動くことも確認した。今の適用条件は上の `runner-exception.md` を正とする）:
@@ -299,24 +300,37 @@ fork PR で実行されない根拠（codex 単独だった時点の記録。Fan
 `ai-review.yml` を変更するときに上記の条件を再確認する。`ai-review.yml` の trigger に `pull_request_target` を
 使わない（fork PR に書き込み権限・secrets を渡すことになる）。
 
-### 例外 3: `ai-review.yml` の preflight・post_feedback・gate（public で light-public）
+### 例外 3: `gha-light-public`（public で light-public。ai-review の preflight・post_feedback・gate と軽量の job）
 
-例外 2（review ジョブの provider 専用 runner）とは別枠の、限定的な許可。
-AI レビューの `preflight`・`post_feedback` と集約の `ai-review-gate` は、org の軽量な self-hosted runner の public 用
-（ラベル `gha-light-public`。ランナーグループ `light-public`）で実行してよい。承認済み 2026-12-09。
-wrapper `.github/workflows/ai-review.yml` に書く値は `post-feedback-runner: gha-light-public`（preflight と post_feedback）と
-`gate-runner: gha-light-public`（gate）の 2 つだけ。許可であり義務ではなく、既定の `ubuntu-latest` のままでもよい。
-`runs-on`・`runner`・`runner-label` など他の runner 宣言と他の workflow は従来どおり GitHub ホステッドで、
-この許可を根拠に他のジョブ・他の workflow を `gha-light-public` や self-hosted にしない。
-適用条件は、Fandhe-AI/actions の `docs/runner-policy.md` §3（「本 org の public リポジトリでの任意の指定」）と
+例外 2（review ジョブの provider 専用 runner）とは別枠の、限定的な許可。次の 2 つは、org の軽量な self-hosted runner の public 用
+（ラベル `gha-light-public`。ランナーグループ `light-public`）で実行してよい。許可であり義務ではない。
+
+- AI レビューの `preflight`・`post_feedback` と集約の `ai-review-gate`（承認済み 2026-12-09）。wrapper `.github/workflows/ai-review.yml` に書く値は
+  `post-feedback-runner: gha-light-public`（preflight と post_feedback）と `gate-runner: gha-light-public`（gate）の 2 つだけ。
+  wrapper の `runner`・`runner-label` など review ジョブの runner 宣言は例外 2 の範囲で、`gha-light-public` にしない。
+  それ以外の runner 宣言（`update-external.yml` の `runner-json` など）は従来どおり GitHub ホステッド
+- 軽量の job の `runs-on: gha-light-public`（条件は Fandhe-AI/actions の `docs/runner-policy.md` §3。承認済み 2026-12-10）。
+  `runs-on` は**単独のラベル**で書き、`self-hosted` や配列（`[self-hosted, gha-light-public]`）は書かない（割り当たらない）。
+  この repo で移してよい job は `ci.yml` の `check`・`ci-complete`・`secret-scan`、`pr-title.yml` の `pr-title`、
+  `scheduled.yml` の `scheduled-frame`、`main-red-notify.yml` の `notify` だけで、他の job は GitHub ホステッドのまま
+  （要点: ビルド・テスト・Docker・sudo・apt を使わず、`GITHUB_TOKEN` 以外の secrets を受け取らず、公開・デプロイ・タグの付け替えのような影響の大きい書き込みをしない job に限る）
+
+この許可を根拠に、上の job 以外の job・他の workflow を `gha-light-public` や self-hosted にしない。
+適用条件は、Fandhe-AI/actions の `docs/runner-policy.md` §3（「本 org の public リポジトリの `gha-light-public`」）と
 `ai-review/docs/runner-exception.md` を正とし、ここへ書き写さない（下の「許可の根拠」に要点だけ挙げる）。
 
-- 許可の理由: GitHub ホステッド runner の上限を避けるため、資格情報に触れない 3 ジョブだけを org の軽量 runner へ移す（利用者の決定。承認済み 2026-12-09）
-- 許可の根拠: 適用条件（グループの対象 repo・ワークフロー制限・資格情報を持たないこと・PR の作成を collaborators_only に限ること）は
-  原典を正とし、この 3 ジョブは PR のコードを checkout・実行しない。review ジョブを含む資格情報つきのジョブは載せない（例外 2 の範囲）
-- 範囲: public repo の `ai-review.yml` の `post-feedback-runner`・`gate-runner` の 2 キーだけ。再確認の期限は 2027-06-09（承認の半年後）。期限までに原典を確認して延長を記録し、確認できなければ wrapper の値を `ubuntu-latest` へ戻す。期限の前でも次の見直し条件に当たれば見直す
-- 見直し条件: 原典の適用条件が崩れたとき（`@latest` の上流の変更、グループの対象・ワークフロー制限・PR 作成の制限の変更を含む）は、
-  wrapper の値を `ubuntu-latest` へ戻す。`ai-review.yml` を変更するときは、原典の条件が今も成り立つかを再確認する
+- 許可の理由: GitHub ホステッドの同時実行の上限を避けるため、ai-review の資格情報に触れない 3 ジョブと、条件を満たす軽量の job を org の軽量 runner へ移す
+  （利用者の決定。承認済み: 3 ジョブは 2026-12-09、軽量の job は 2026-12-10）
+- 許可の根拠: 適用条件（グループの対象 repo・資格情報を持たないこと・PR の作成を collaborators_only に限ること）と、同じ常駐 runner を ai-review の gate と
+  共有することの残留リスクの受容は原典を正とする。軽量の job は `GITHUB_TOKEN` 以外の secrets を受け取らない。
+  review ジョブを含む資格情報つきのジョブは載せない（例外 2 の範囲）
+- 範囲: public repo の `ai-review.yml` の `post-feedback-runner`・`gate-runner` の 2 キーと、上に挙げた軽量の job の `runs-on` だけ。
+  再確認の期限は 2027-06-09（最初の承認の半年後。軽量の job も同じ期限にそろえる）。期限までに原典を確認して延長を記録し、確認できなければ
+  wrapper の値と軽量の job の `runs-on` を `ubuntu-latest` へ戻す。期限の前でも次の見直し条件に当たれば見直す
+- 見直し条件: 原典の適用条件が崩れたとき（`@latest` の上流の変更、グループの対象・PR 作成の制限の変更を含む）は、
+  wrapper の値と軽量の job の `runs-on` を `ubuntu-latest` へ戻す。軽量の job に条件に当たる処理（`container:`・`services:`・docker・sudo・apt・
+  `GITHUB_TOKEN` 以外の secrets・公開やデプロイなど）を足すときは、その job を `ubuntu-latest` に戻す。`ai-review.yml` と軽量の job の `runs-on` を変更するときは、
+  原典の条件が今も成り立つかを再確認する
 
 ## 必須チェックと集約ジョブ
 
