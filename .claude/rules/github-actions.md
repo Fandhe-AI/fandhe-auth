@@ -22,12 +22,12 @@ CI 独自のロジックは持たず、ローカルと同じ `make` / `scripts/`
 
 | ファイル | ジョブ（check 名） | トリガー | runs-on |
 | --- | --- | --- | --- |
-| `ci.yml` | `make check (...)` / `make build + make test` / `make lint (...)` / `secret scan (tracked files)` / `make it-db-ci (DB integration frame)` / `deps audit frame (tool install only; ...)` / `hook script tests (ubuntu-latest)` / `hook script tests (macos-latest)` / `hook script tests (macOS bash 3.2)` / `ci-complete` | `pull_request`（`opened` / `synchronize` / `reopened`。`edited` は持たない〔「PR タイトルの検査（`pr-title.yml`）」の節〕。job 単位の `if:` で skip するのは、例外 1 の macOS の 2 ジョブを PR で省くときだけ）・`push`（`main` のみ） | `ubuntu-latest`（`test-hooks-macos` と `test-hooks-bash32` のみ `macos-latest`） |
-| `pr-title.yml` | `PR title (Conventional Commits)`（ジョブ `pr-title` の 1 つだけ） | `pull_request`（`opened` / `synchronize` / `reopened` / `edited`。`push` は持たない） | `ubuntu-latest` |
+| `ci.yml` | `make check (...)` / `make build + make test` / `make lint (...)` / `secret scan (tracked files)` / `make it-db-ci (DB integration frame)` / `deps audit frame (tool install only; ...)` / `hook script tests (ubuntu-latest)` / `hook script tests (macos-latest)` / `hook script tests (macOS bash 3.2)` / `ci-complete` | `pull_request`（`opened` / `synchronize` / `reopened`。`edited` は持たない〔「PR タイトルの検査（`pr-title.yml`）」の節〕。job 単位の `if:` で skip するのは、例外 1 の macOS の 2 ジョブを PR で省くときだけ）・`push`（`main` のみ） | `ubuntu-latest`（`check`・`secret-scan`・`ci-complete` のみ `gha-light-public`〔「例外 3」〕、`test-hooks-macos` と `test-hooks-bash32` のみ `macos-latest`） |
+| `pr-title.yml` | `PR title (Conventional Commits)`（ジョブ `pr-title` の 1 つだけ） | `pull_request`（`opened` / `synchronize` / `reopened` / `edited`。`push` は持たない） | `gha-light-public`（「例外 3」） |
 | `ai-review.yml` | `ai-review / ai-review-gate`（集約。必須はこの 1 本）と、provider ごとの `ai-review / codex / *`・`ai-review / antigravity / *`・local LLM の `ai-review / local-llm / *`（Fandhe-AI/actions の `ai-review-multi.yml` を呼ぶ） | `pull_request`（base が `main`。`opened` / `synchronize` / `reopened`） | preflight・post_feedback・gate は `ubuntu-latest`（wrapper で `post-feedback-runner`・`gate-runner` に `gha-light-public` を指定してよい。「例外 3」）、review は provider ごとの self-hosted（ラベルは provider 名。local LLM は `llm`。「例外 2」） |
-| `scheduled.yml` | `scheduled frame (no checks wired; TASK-681)` | `workflow_dispatch` のみ（`schedule` は持たない。足すときに例外を見直す（TASK-681）。`pull_request`・`push` は持たない） | `ubuntu-latest` |
+| `scheduled.yml` | `scheduled frame (no checks wired; TASK-681)` | `workflow_dispatch` のみ（`schedule` は持たない。足すときに例外を見直す（TASK-681）。`pull_request`・`push` は持たない） | `gha-light-public`（「例外 3」） |
 | `update-external.yml` | `update-external / *`（Fandhe-AI/actions の reusable workflow） | `schedule`（毎日 01:47 UTC）・`workflow_dispatch` | `ubuntu-latest`（`runner-json` で指定） |
-| `main-red-notify.yml` | `notify`（Fandhe-AI/actions の composite action `main-red-issue` を SHA 固定で呼ぶ。check-run は main の commit に付き、PR の HEAD には付かない） | `workflow_run`（`CI` の `completed`・`branches: [main]`。ジョブの `if` で main への push の run に限る） | `ubuntu-latest` |
+| `main-red-notify.yml` | `notify`（Fandhe-AI/actions の composite action `main-red-issue` を SHA 固定で呼ぶ。check-run は main の commit に付き、PR の HEAD には付かない） | `workflow_run`（`CI` の `completed`・`branches: [main]`。ジョブの `if` で main への push の run に限る） | `gha-light-public`（「例外 3」） |
 
 `ci.yml` の Rust のジョブ（`build-test`・`lint`・`it-db-ci`）は、toolchain を MSRV の版で入れて流す（利用者の指示、2026-11-20）。
 入れるのは `scripts/install-msrv.sh` で、版は `scripts/msrv.sh` が読む（ルートの `[workspace.package].rust-version` を TOML の構造どおりに読み、全 workspace メンバーの `rust-version` と一致するときだけ採る。食い違いは終了コード 2）。
@@ -312,7 +312,9 @@ fork PR で実行されない根拠（codex 単独だった時点の記録。Fan
 - 軽量の job の `runs-on: gha-light-public`（条件は Fandhe-AI/actions の `docs/runner-policy.md` §3。承認済み 2026-12-10）。
   `runs-on` は**単独のラベル**で書き、`self-hosted` や配列（`[self-hosted, gha-light-public]`）は書かない（割り当たらない）。
   この repo で移してよい job は `ci.yml` の `check`・`ci-complete`・`secret-scan`、`pr-title.yml` の `pr-title`、
-  `scheduled.yml` の `scheduled-frame`、`main-red-notify.yml` の `notify` だけで、他の job は GitHub ホステッドのまま
+  `scheduled.yml` の `scheduled-frame`、`main-red-notify.yml` の `notify` だけで、他の job は GitHub ホステッドのまま。
+  `scripts/check-ci-complete.sh`（`make check`）が、`check`・`secret-scan`・`ci-complete`・`pr-title` の `runs-on` を単独の `gha-light-public` に固定する
+  （`runs_ok` と `ci-complete`・`pr-title.yml` の正規形。`ubuntu-latest`・`self-hosted`・配列・他のラベルと、他の job の `gha-light-public` は検査不能〔2〕）
   （要点: ビルド・テスト・Docker・sudo・apt を使わず、`GITHUB_TOKEN` 以外の secrets を受け取らず、公開・デプロイ・タグの付け替えのような影響の大きい書き込みをしない job に限る）
 
 この許可を根拠に、上の job 以外の job・他の workflow を `gha-light-public` や self-hosted にしない。
@@ -326,11 +328,14 @@ fork PR で実行されない根拠（codex 単独だった時点の記録。Fan
   review ジョブを含む資格情報つきのジョブは載せない（例外 2 の範囲）
 - 範囲: public repo の `ai-review.yml` の `post-feedback-runner`・`gate-runner` の 2 キーと、上に挙げた軽量の job の `runs-on` だけ。
   再確認の期限は 2027-06-09（最初の承認の半年後。軽量の job も同じ期限にそろえる）。期限までに原典を確認して延長を記録し、確認できなければ
-  wrapper の値と軽量の job の `runs-on` を `ubuntu-latest` へ戻す。期限の前でも次の見直し条件に当たれば見直す
+  wrapper の値と軽量の job の `runs-on` を `ubuntu-latest` へ戻す（`scripts/check-ci-complete.sh` の `runs_ok` と正規形・`scripts/hooks/test-hooks-16.sh` も同じ変更で戻す）。
+  期限の前でも次の見直し条件に当たれば見直す
 - 見直し条件: 原典の適用条件が崩れたとき（`@latest` の上流の変更、グループの対象・PR 作成の制限の変更を含む）は、
   wrapper の値と軽量の job の `runs-on` を `ubuntu-latest` へ戻す。軽量の job に条件に当たる処理（`container:`・`services:`・docker・sudo・apt・
   `GITHUB_TOKEN` 以外の secrets・公開やデプロイなど）を足すときは、その job を `ubuntu-latest` に戻す。`ai-review.yml` と軽量の job の `runs-on` を変更するときは、
   原典の条件が今も成り立つかを再確認する
+- private の派生リポジトリ・ランナーグループの許可リストに入っていない public repo では、軽量の job も `gha-light-public` では割り当たらず待ち続ける。
+  `ubuntu-latest`（private なら private 用のラベル）に戻し、`scripts/check-ci-complete.sh` の `runs_ok` と正規形も同じ変更で直す
 
 ## 必須チェックと集約ジョブ
 
@@ -554,7 +559,7 @@ registry と `target/` をジョブ間で共有する方式は、そのまま受
 ### 入れる前に効果を測る
 
 - self-hosted runner ではツールチェーン・pnpm store・`CARGO_TARGET_DIR` 等がジョブをまたいで残ることがあり、
-  GitHub のキャッシュが無意味（復元時間だけかかる）な場合がある。本リポジトリは GitHub ホステッドだが、
+  GitHub のキャッシュが無意味（復元時間だけかかる）な場合がある。本リポジトリは GitHub ホステッド（軽量の job のみ軽量の runner。キャッシュを使う job は GitHub ホステッド）だが、
   private の派生リポジトリで self-hosted を使う場合は特に確かめる
 - 組織内の実例
   - mirror-ui: pnpm キャッシュの復元に 1 ジョブ平均 75 秒かけていたが、install は `downloaded 0` で効果が無かったため撤去した
@@ -713,6 +718,9 @@ gh run list --workflow ci.yml --limit 30 --json databaseId,conclusion,createdAt,
   新しい skill を足す PR は、main の一覧にまだ名前が無いため中身が全部走査される。誤検出が出たときの扱い（除外の範囲・手順）は人が決める。
   lock だけを先に main へ入れて名前を事前登録する運用は、後続の PR が足す本文を初回から走査対象外にするため案内しない
 - 取得は匿名で `GITHUB_TOKEN` を使わないため、ジョブの権限は `permissions: {}` にする
+- このジョブは軽量の job として org の軽量 runner の public 用（`gha-light-public`。「例外 3」）で動く。runner は常駐で、前のジョブの残りは開始時に消す運用だが、
+  分離の境界ではない（持ち越しの残留リスクの受容は例外 3 の原典に従う）。`trusted/` を信頼できる版（PR では main の先端）から取り直す設計と、
+  `secrets` を受け取らない点は変えない
 - 公開ログへ出すのは規則 ID・件数の集計行だけ（`--summary` の契約）。検査不能（2）のときは、共有の許可リスト（`scripts/lib.sh`）と行全体が完全一致する固定の診断文も出す（#6036）。再走査の案内の 1 行は、検出器が 1（検出）または 2 以上・その他（検査不能）で終わり、出力の集計行のフィルタまで進んだときだけ出る。対象 HEAD の解決の失敗・一時 index の構築の失敗・検出器が 0 でも集計行が 1 行でない不整合・陰性対照の失敗では、入口は非ゼロで終わっても案内は出ない（案内の有無で原因を判断しない。原因は出力の固定の診断文で見る）。案内の行に出る値は、走査対象の HEAD と、検出器の HEAD（別の checkout で、コミットと違う・比べられない旨の説明のときだけ。比べられなければ `unknown`）の 2 つの sha だけで、パス・秘密値・git の診断は含まない。案内は、詳細付きの再走査を非公開のローカル端末で行い、出力を公開の場へ出さないことも示す（SECR-23）。案内の行は、集計行のフィルタが成功した後にだけ出る（上記）。案内の処理は検出の結果（終了コード 1・2）を変えない。案内は元の実行の形で分かれる。検出器の実体のルートは、検出器と同じ規則（自身のリンクを辿り、親ディレクトリのリンクは物理パスで解決して 2 階層上。sha での案内と照合は、検出器自身がリンクのときは使わない）で求め、(a) の判定には走査対象との一致だけを使い、入口のルートと一致し git のルートそのものであることは (b) のコミットとの照合の条件としてだけ使う。一致しなければ (b) の作業ツリーの案内に倒す。起動できない検出器（通常のファイルでない・実行できない）・入ることのできない走査対象は、起動の前に検査不能（2）にし、固定の文（`the scan was not started`）だけを出して案内は出さない（実際に起動した検出器が無いため。#6145）。出力の受け皿（`out`・`filtered`）を作れないときも、固定の文で 2 にし、案内は出さない（一時パス付きの bash の診断は出さず、検出（1）・該当なしと取り違えない）。(a) 走査対象が検出器の実体のルートと同じ checkout（引数なし、または同じパスを明示したローカル実行。入口のルートが別でも、検出器の実体の 2 階層上が走査対象のルートと一致すれば同じ。入口のルートが対象と違うときは、冒頭を「入口自身の checkout」と言わず、実体を含む checkout と書く）なら、検出器と一覧はその作業ツリーのもので、検出器は同じ checkout の規則（作業ツリー・HEAD・index の共通部分だけを除外。一覧は今の HEAD のものも読む）を選ぶため、別の場所へ移さず、その checkout の中で対象の引数なしに流すよう案内する。起動した実体が対象の `./scripts/hooks/secret-scan.sh` の実体と同じなら、そのファイルを流すよう案内し、別のファイルなら、そのファイルを勧めず、同じ入口（リンクを辿って対象の中の別のファイルに解決される）を通して流すよう案内する。条件は、検出器と一覧が元の実行と同じ版のままで、HEAD も走査した sha のままであること。(b) 別の checkout（CI で PR の head を走査する形）なら、検出器と一覧の作業ツリーのファイルをコミットの blob と直接照合する。通常のファイルか、実行ビットがコミットの mode と合うか（100755 なら実行者にとって実行できること、100644 なら実行できないこと）、内容が同じかを見る（skip-worktree・assume-unchanged・ignore された未追跡も見落とさない）。読む量は blob の大きさ + 1 バイト、一覧は検出器と同じ 65,536 バイトまで、時間は検出器と同じく読み取りごとに 5 秒で打ち切り、超えたら照合できないものとして扱う。コミットにも作業ツリーにも無いときに一致とみなすのは `skills-lock.json` だけで（検出器が除外なしで読む）、検出器の本体は無ければ不一致である。走査の前後とも同じ sha で一致したときは、「この実行が使ったとおりの版を使う」とだけ案内し、commit の sha は示さない（前後の照合は、走査が読んだ版を証明しない。前後の間に差し替えて戻せるため）。一致しない・照合できないときは、sha では再現できないとして作業ツリーの版を使う案内にする（fail-closed）。検出器自身がリンクのときは、検出器と同じ規則でリンクを辿って求めた実体のルート（2 階層上）から一覧が読まれることを案内の文に書く。その所在を求められないときは「再現に要るファイルを特定できない」と案内する。いずれもパスは出さない。`if:` で skip せず、`ci-complete` の `needs` に入れる
 - 既知の限界: `ci.yml` のジョブの定義（この節の `secret scan (tracked files)`・`ci-complete`）は、今も PR が書き換えられる（`D-2026-11-21-18`。#5985 で追跡。人の担当）
   - 受容の記録（`D-2026-12-02-1`。利用者の決定 2026-12-02。#6301）

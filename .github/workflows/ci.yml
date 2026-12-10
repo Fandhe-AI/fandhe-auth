@@ -10,7 +10,10 @@
 # 本ファイルは PR ごとの系統（pull_request・main への push）。定期の実行の系統は scheduled.yml にある（TASK-6 7/10。#54）。
 # PR タイトルの検査だけは pr-title.yml にある（edited で走らせ直すため。利用者の決定 2026-11-30）。
 #
-# runner: public リポジトリのため GitHub ホステッド（ubuntu-latest）を使う。
+# runner: public リポジトリのため GitHub ホステッド（ubuntu-latest）を使う。ただし、軽量の job（check・secret-scan・ci-complete）は
+# GitHub ホステッドの同時実行の枠を空けるため、org の軽量ランナーの public 用（gha-light-public）で動かす
+# （条件は Fandhe-AI/actions の docs/runner-policy.md §3。承認済み 2026-12-10。.claude/rules/github-actions.md の例外 3）。
+# ビルド・テスト・Docker を使う job は ubuntu-latest のまま。
 name: CI
 # run の表示名に、起動したイベントの PR の番号と base の名前を固定の形で出す。pr-title.yml の scripts/pr-base-check.sh が
 # display_title をこの形と完全一致で照らし、この PR と今の base で走った run だけを数える（同じ head の別の PR の run・
@@ -56,7 +59,7 @@ env:
 jobs:
   check:
     name: "make check (editorconfig-checker + shellcheck)"
-    runs-on: ubuntu-latest
+    runs-on: gha-light-public
     timeout-minutes: 10
     # フックに関わる変更の判定（scripts/ci-changes.sh）。2026-12-08 から macOS の 2 ジョブは PR では起動せず main への push では
     # 必ず起動するため、この出力は起動の条件にも ci-complete の許容にも使っていない（判定の仕組みは残す。例外 1）
@@ -81,7 +84,7 @@ jobs:
 
       - name: Install pinned lint tools
         # バージョン固定 + SHA256 検証済みのプリビルトバイナリを導入する。
-        # ubuntu-latest にはプリインストールの shellcheck があるため、導入先を
+        # ubuntu-latest にはプリインストールの shellcheck があるため（gha-light-public には無い）、導入先を
         # GITHUB_PATH の先頭へ追加して pin 版を優先させる。
         # editorconfig-checker の配布物は bin/ec-linux-amd64 のため、scripts/check.sh が
         # 呼ぶコマンド名 editorconfig-checker へリネームして配置する。
@@ -348,7 +351,7 @@ jobs:
   # 他のジョブと同じく if: で skip させない。
   secret-scan:
     name: "secret scan (tracked files)"
-    runs-on: ubuntu-latest
+    runs-on: gha-light-public
     timeout-minutes: 10
     # 取得は匿名で、GITHUB_TOKEN を使わない（トークンを渡さない）ため、権限は付けない。
     permissions: {}
@@ -608,7 +611,7 @@ jobs:
     name: ci-complete
     if: always()
     permissions: {}
-    runs-on: ubuntu-latest
+    runs-on: gha-light-public
     timeout-minutes: 5
     needs:
       - check

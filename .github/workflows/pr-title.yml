@@ -17,7 +17,9 @@
 #   API の取得の失敗も失敗にする）。読み取りの権限は pull-requests: read（GraphQL の timeline）と actions: read（run の一覧）。
 # - PR タイトルは任意文字列のため、${{ }} を run へ直接展開せず env 経由でファイルへ書き出す（シェルインジェクション防止）。
 #
-# runner: public リポジトリのため GitHub ホステッド（ubuntu-latest）を使う。
+# runner: public リポジトリは GitHub ホステッド（ubuntu-latest）が原則だが、この job は軽量のため、GitHub ホステッドの同時実行の枠を空けるよう
+# org の軽量ランナーの public 用（gha-light-public）で動かす（条件は Fandhe-AI/actions の docs/runner-policy.md §3。承認済み 2026-12-10。
+# .claude/rules/github-actions.md の例外 3）。
 name: PR title
 
 on:
@@ -35,7 +37,7 @@ concurrency:
 jobs:
   pr-title:
     name: "PR title (Conventional Commits)"
-    runs-on: ubuntu-latest
+    runs-on: gha-light-public
     timeout-minutes: 5
     permissions:
       contents: read

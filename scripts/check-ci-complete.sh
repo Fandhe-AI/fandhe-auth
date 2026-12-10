@@ -43,6 +43,7 @@
 #       sha を上げるときは、同じ PR で uses_ok も直す（canon と同じ）。
 #       ジョブ単位のキー名は name・needs・if・runs-on・timeout-minutes・permissions・outputs（check だけ）・steps の 8 つだけ（job_ok。services・container・strategy・env・未知のキーは 2）。
 #       runs-on の値は（ジョブ ID|値）の完全一致（runs_ok。許可リストに無いジョブ ID〔足したジョブ・ID を変えたジョブ。needs は canon で固定されないのでここにも掛かる〕は ubuntu-latest だけ。値は ^[a-z0-9-]+$ の 1 語。フロー形式・式・引用符・次の行へ回る値・深い行は 2）。
+#       軽量の job（check・secret-scan と、正規形で固定する ci-complete・pr-title。Fandhe-AI/actions の docs/runner-policy.md §3、.claude/rules/github-actions.md の例外 3。承認済み 2026-12-10）は単独の gha-light-public だけを認め、ubuntu-latest・self-hosted・配列・他のラベルは 2。許可リストに無いジョブ ID が gha-light-public を使うのも 2。
 #       permissions は、最上位が必須で `contents: read` の 1 行との完全一致（無ければ 2）、ジョブ単位が `{}` だけ（ブロック形式・他の値は 2）。step のキー名は env・id・if・name・run・uses・with の 7 つだけ（step_ok。それ以外の timeout-minutes・未知のキー等は 2）。
 #       ステップの `with:` は（action 名:入力キー）の許可リスト（with_ok。今の ci.yml にある組）で照合し、無い組・`uses` の無い with・env と同じ形の外れたキー・値の後の深い行（ブロックスカラーの本文を除く）は 2。値は照合しない（値の書き換えは `run:` の中身と同じ類で、レビュー〔#5985〕が見る）。
 #       ステップ単位の `env:` は、キー名を許可リスト（awk の env_ok。ci-complete 以外の step の env にある名前）で照合し、無い名前・`^[A-Z_][A-Z0-9_]*$` に合わない名前・
@@ -388,8 +389,9 @@ parsed="$(awk "${yaml_fn}"'
     step_ok = " env id if name run uses with "
     # ジョブ単位のキー名と runs-on の許可リスト（今の ci.yml の ci-complete 以外のジョブ。runs_known のジョブ ID は値を完全一致で固定する）。
     job_ok = " name needs if runs-on timeout-minutes permissions outputs steps "
-    runs_known = " check| test-hooks| test-hooks-macos| test-hooks-bash32| build-test| lint| secret-scan| it-db-ci| deps-audit| "
-    runs_ok = " check|ubuntu-latest test-hooks|ubuntu-latest test-hooks-macos|macos-latest test-hooks-bash32|macos-latest build-test|ubuntu-latest lint|ubuntu-latest secret-scan|ubuntu-latest it-db-ci|ubuntu-latest deps-audit|ubuntu-latest "
+    # 軽量の job（check・secret-scan・pr-title）は gha-light-public だけ（org の軽量ランナーの public 用。単独のラベル）。pr-title は pr-title.yml のジョブ。ci-complete は canon で固定する。
+    runs_known = " check| test-hooks| test-hooks-macos| test-hooks-bash32| build-test| lint| secret-scan| it-db-ci| deps-audit| pr-title| "
+    runs_ok = " check|gha-light-public test-hooks|ubuntu-latest test-hooks-macos|macos-latest test-hooks-bash32|macos-latest build-test|ubuntu-latest lint|ubuntu-latest secret-scan|gha-light-public it-db-ci|ubuntu-latest deps-audit|ubuntu-latest pr-title|gha-light-public "
     topperm = 0
     with_ok = " actions/checkout:persist-credentials actions/checkout:fetch-depth actions/cache/restore:path actions/cache/restore:key actions/cache/restore:restore-keys actions/cache/save:path actions/cache/save:key "
     genv = 0; genvind = 0; genvseen = ""
@@ -745,7 +747,7 @@ ci-complete:
   name: ci-complete
   if: always()
   permissions: {}
-  runs-on: ubuntu-latest
+  runs-on: gha-light-public
   timeout-minutes: 5
   needs:
     - @NEEDS@
@@ -859,7 +861,7 @@ concurrency:
 jobs:
   pr-title:
     name: "PR title (Conventional Commits)"
-    runs-on: ubuntu-latest
+    runs-on: gha-light-public
     timeout-minutes: 5
     permissions:
       contents: read
