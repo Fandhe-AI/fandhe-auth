@@ -34,7 +34,9 @@
 # 監視する ci.yml の on.push は branches: [main] で絞り、tags を持たない（main-red-issue の前提）。
 #
 # concurrency は付けない（待機枠の置き換えで新しい run の完了通知が取り消され、取りこぼすため）。
-# runs-on は監視する ci.yml の push のジョブと同じ GitHub ホステッド（public のため。runner 方針）。
+# runs-on は org の軽量ランナーの public 用（gha-light-public）。GitHub ホステッドの同時実行の枠を空けるため（軽量の job に限る許可。
+# 条件は Fandhe-AI/actions の docs/runner-policy.md §3。承認済み 2026-12-10。.claude/rules/github-actions.md の例外 3）。
+# 使うのは gh と github.token だけで、secrets・checkout・PR のコードは扱わない。
 
 name: main-red-notify
 
@@ -53,7 +55,7 @@ jobs:
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository
-    runs-on: ubuntu-latest
+    runs-on: gha-light-public
     timeout-minutes: 5
     permissions:
       actions: read

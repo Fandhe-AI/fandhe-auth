@@ -31,7 +31,7 @@ jobs:
   # リポジトリを読まないので checkout は置かない。要るときは SHA 固定・persist-credentials: false で足す。
   scheduled-frame:
     name: "scheduled frame (no checks wired; TASK-681)"
-    runs-on: ubuntu-latest
+    runs-on: gha-light-public
     timeout-minutes: 5
     permissions: {}
     steps:

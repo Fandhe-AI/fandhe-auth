@@ -10,7 +10,10 @@
 # 本ファイルは PR ごとの系統（pull_request・main への push）。定期の実行の系統は scheduled.yml にある（TASK-6 7/10。#54）。
 # PR タイトルの検査だけは pr-title.yml にある（edited で走らせ直すため。利用者の決定 2026-11-30）。
 #
-# runner: public リポジトリのため GitHub ホステッド（ubuntu-latest）を使う。
+# runner: public リポジトリのため GitHub ホステッド（ubuntu-latest）を使う。ただし、軽量の job（secret-scan・ci-complete）は
+# GitHub ホステッドの同時実行の枠を空けるため、org の軽量ランナーの public 用（gha-light-public）で動かす
+# （条件は Fandhe-AI/actions の docs/runner-policy.md §3。承認済み 2026-12-10。.claude/rules/github-actions.md の例外 3）。
+# ビルド・テスト・Docker を使う job は ubuntu-latest のまま。check も ubuntu-latest のまま（shellcheck が軽量ランナーのメモリ上限で落ちる）。
 name: CI
 # run の表示名に、起動したイベントの PR の番号と base の名前を固定の形で出す。pr-title.yml の scripts/pr-base-check.sh が
 # display_title をこの形と完全一致で照らし、この PR と今の base で走った run だけを数える（同じ head の別の PR の run・
@@ -348,7 +351,7 @@ jobs:
   # 他のジョブと同じく if: で skip させない。
   secret-scan:
     name: "secret scan (tracked files)"
-    runs-on: ubuntu-latest
+    runs-on: gha-light-public
     timeout-minutes: 10
     # 取得は匿名で、GITHUB_TOKEN を使わない（トークンを渡さない）ため、権限は付けない。
     permissions: {}
@@ -608,7 +611,7 @@ jobs:
     name: ci-complete
     if: always()
     permissions: {}
-    runs-on: ubuntu-latest
+    runs-on: gha-light-public
     timeout-minutes: 5
     needs:
       - check
