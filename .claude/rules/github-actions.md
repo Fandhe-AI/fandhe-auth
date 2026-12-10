@@ -307,7 +307,8 @@ fork PR で実行されない根拠（codex 単独だった時点の記録。Fan
 
 - AI レビューの `preflight`・`post_feedback` と集約の `ai-review-gate`（承認済み 2026-12-09）。wrapper `.github/workflows/ai-review.yml` に書く値は
   `post-feedback-runner: gha-light-public`（preflight と post_feedback）と `gate-runner: gha-light-public`（gate）の 2 つだけ。
-  wrapper の `runner`・`runner-label` など他の runner 宣言は従来どおり GitHub ホステッドで、review ジョブの runner を `gha-light-public` にしない（例外 2 の範囲）
+  wrapper の `runner`・`runner-label` など review ジョブの runner 宣言は例外 2 の範囲で、`gha-light-public` にしない。
+  それ以外の runner 宣言（`update-external.yml` の `runner-json` など）は従来どおり GitHub ホステッド
 - 軽量の job の `runs-on: gha-light-public`（条件は Fandhe-AI/actions の `docs/runner-policy.md` §3。承認済み 2026-12-10）。
   `runs-on` は**単独のラベル**で書き、`self-hosted` や配列（`[self-hosted, gha-light-public]`）は書かない（割り当たらない）。
   この repo で移してよい job は `ci.yml` の `check`・`ci-complete`・`secret-scan`、`pr-title.yml` の `pr-title`、
