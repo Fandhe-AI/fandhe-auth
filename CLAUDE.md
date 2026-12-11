@@ -168,6 +168,16 @@ main の役割は **対話・計画・委譲・報告** に徹する。token を
 
 独立したタスクは同一メッセージ内で複数 Agent を起動して並列実行する。
 
+## Specialist Agents
+
+| subagent_type | model | effort | 対応 skill | 相談領域 |
+|---------------|-------|--------|-----------|---------|
+| engineer-architecture | opus | medium | engineer-architecture | 構成・技術選定・ADR・C4・段階的な置き換えの相談 |
+| engineer-security | opus | medium | engineer-security | 脅威モデリング・認証認可・秘密情報・サプライチェーンの設計相談 |
+
+専門領域の相談は main が直接答えず、上表の sub-agent へ委譲する（`.claude/rules/specialist-delegation.md`）。
+回答は判断材料で、判定・確定は人（ACPT-7）、監査の代わりにならない（CG-2）。
+
 ## Conventions
 
 - 日本語でやりとりする（技術用語・識別子は原語）
