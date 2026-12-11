@@ -19,13 +19,12 @@
 #   要る 3 つだけ（actions: read = run の一覧、contents: read = ブランチの ref の読み取り、
 #   issues: write = Issue とラベルの作成・更新・close）。contents・pull-requests への書き込みは与えない。
 #   secrets は使わない（github.token のみ）。
-# - アクションの SHA 固定（AGENTS.md のアクションを SHA で固定していない項）: main-red-issue は reusable workflow
-#   ではなく composite action のため、@latest ではなく commit SHA で固定し、行末に `# latest` と注記する。
-#   固定した 6cf201edc8d5d43c53fb938757f96a2e5ca9b9f5 は、2026-11-28 に `git ls-remote` で読んだ
-#   Fandhe-AI/actions の refs/tags/latest と refs/heads/main の値（同じ commit）。入力は workflow-id（必須）・
-#   workflow-name・branch（既定 main）の 3 つで、Issue の操作に `gh` と github.token だけを使う。
+# - アクションの参照（AGENTS.md のアクションを SHA で固定していない項）: 自組織の Fandhe-AI/actions は composite
+#   action も例外なく @latest で参照する（組織方針。当初は SHA 固定だったが、2026-12-11 のオーナー判断で
+#   例外を撤回した）。入力は workflow-id（必須）・workflow-name・branch（既定 main）の 3 つで、
+#   Issue の操作に `gh` と github.token だけを使う。
 # - 信頼の境界（github-actions.md の「信頼の境界と汚染を疑ったとき」）: workflow_run は main のスコープで動くが、
-#   このジョブはキャッシュを復元も保存もしない。動くのは SHA で固定した上の action だけ。
+#   このジョブはキャッシュを復元も保存もしない。動くのは上の action だけ。
 #
 # 監視する workflow の ID は `gh api repos/Fandhe-AI/fandhe-auth/actions/workflows/ci.yml --jq '.id, .name, .path'`
 # で読んだ値（399642103 = `CI`。2026-11-28）。if と workflow-id の両方に同じ値を書く（起動元の ID を渡すと、
@@ -62,7 +61,7 @@ jobs:
       contents: read
       issues: write
     steps:
-      - uses: Fandhe-AI/actions/main-red-issue@6cf201edc8d5d43c53fb938757f96a2e5ca9b9f5 # latest
+      - uses: Fandhe-AI/actions/main-red-issue@latest
         with:
           workflow-id: '399642103'
           workflow-name: CI

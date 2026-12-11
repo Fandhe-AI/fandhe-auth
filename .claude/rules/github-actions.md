@@ -27,7 +27,7 @@ CI 独自のロジックは持たず、ローカルと同じ `make` / `scripts/`
 | `ai-review.yml` | `ai-review / ai-review-gate`（集約。必須はこの 1 本）と、provider ごとの `ai-review / codex / *`・`ai-review / antigravity / *`・local LLM の `ai-review / local-llm / *`（Fandhe-AI/actions の `ai-review-multi.yml` を呼ぶ） | `pull_request`（base が `main`。`opened` / `synchronize` / `reopened`） | preflight・post_feedback・gate は `ubuntu-latest`（wrapper で `post-feedback-runner`・`gate-runner` に `gha-light-public` を指定してよい。「例外 3」）、review は provider ごとの self-hosted（ラベルは provider 名。local LLM は `llm`。「例外 2」） |
 | `scheduled.yml` | `scheduled frame (no checks wired; TASK-681)` | `workflow_dispatch` のみ（`schedule` は持たない。足すときに例外を見直す（TASK-681）。`pull_request`・`push` は持たない） | `gha-light-public`（「例外 3」） |
 | `update-external.yml` | `update-external / *`（Fandhe-AI/actions の reusable workflow） | `schedule`（毎日 01:47 UTC）・`workflow_dispatch` | `ubuntu-latest`（`runner-json` で指定） |
-| `main-red-notify.yml` | `notify`（Fandhe-AI/actions の composite action `main-red-issue` を SHA 固定で呼ぶ。check-run は main の commit に付き、PR の HEAD には付かない） | `workflow_run`（`CI` の `completed`・`branches: [main]`。ジョブの `if` で main への push の run に限る） | `gha-light-public`（「例外 3」） |
+| `main-red-notify.yml` | `notify`（Fandhe-AI/actions の composite action `main-red-issue` を `@latest` で呼ぶ。check-run は main の commit に付き、PR の HEAD には付かない） | `workflow_run`（`CI` の `completed`・`branches: [main]`。ジョブの `if` で main への push の run に限る） | `gha-light-public`（「例外 3」） |
 
 `ci.yml` の Rust のジョブ（`build-test`・`lint`・`it-db-ci`）は、toolchain を MSRV の版で入れて流す（利用者の指示、2026-11-20）。
 入れるのは `scripts/install-msrv.sh` で、版は `scripts/msrv.sh` が読む（ルートの `[workspace.package].rust-version` を TOML の構造どおりに読み、全 workspace メンバーの `rust-version` と一致するときだけ採る。食い違いは終了コード 2）。
@@ -82,8 +82,7 @@ MSRV の値そのものは `.claude/rules/coding-rust.md` の「unsafe・MSRV・
 - 特権トリガーの扱い: `workflow_run` は `main` の版のこのファイルで動く。ジョブの `if` で workflow ID・`event == 'push'`・
   `head_branch == 'main'`・`head_repository` が同じリポジトリの 4 つを確かめ、PR（fork を含む）の run の完了では動かさない。
   checkout をせず、PR のコード・成果物を取り込まない（観点 1 の「特権トリガーを PR のコードと組み合わせる」に当たらない）
-- 参照: composite action のため、チェックリスト 9 の「公式・サードパーティ action」と同じく commit SHA で固定し、行末に `# latest` と注記する
-  （`@latest` が許されるのは reusable workflow だけ）。固定した commit と確かめた日はファイルの冒頭のコメントに書く。上げるときも同じく読み直して書き換える
+- 参照: 自組織の `Fandhe-AI/actions` は composite action も `@latest`（チェックリスト 9。当初は SHA 固定だったが、2026-12-11 のオーナー判断で例外を撤回した）
 - 信頼の境界: `main` のスコープで動くが、キャッシュの復元・保存をしない（「信頼の境界と汚染を疑ったとき」の境界に入らない）
 - concurrency は付けない（待機枠の置き換えで新しい run の完了通知が取り消され、取りこぼすため）
 - ID が変わったとき: `ci.yml` を作り直して workflow ID が変わったら、ジョブの `if` と `workflow-id` を両方書き換える。
@@ -499,7 +498,7 @@ fork PR で実行されない根拠（codex 単独だった時点の記録。Fan
 8. 各ジョブに `timeout-minutes` と最小の `permissions` を付け、checkout は `persist-credentials: false`
 9. ピン止め方針に合わせる
     - 公式・サードパーティ action は commit SHA で固定し、行末にタグをコメントする（`@<sha> # v7.0.1`）
-    - 自組織の reusable workflow（`Fandhe-AI/actions`）は可変タグ `@latest`
+    - 自組織の `Fandhe-AI/actions` は reusable workflow も composite action（`main-red-issue` 等）も、例外なく可変タグ `@latest`（2026-12-11 のオーナー判断）
     - CLI ツールはバージョン + SHA256 を `ci.yml` の `env` に宣言し、検証してから導入する（既存の `check` ジョブの方式）
     - **例外: Rust の toolchain だけ**は、`env` の版 + SHA256 の宣言を置かず、`scripts/install-msrv.sh` が rustup で入れる。
       利用者が 2026-11-20 に認めた（理由: rustup の公式の配布を使う・配布物の検証は rustup が行う・版をパッチまで固定する）。
