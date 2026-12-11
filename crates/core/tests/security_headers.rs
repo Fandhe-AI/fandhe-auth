@@ -364,11 +364,11 @@ fn wasm_duplicate_directive_fails() {
     );
 }
 
-// CSRF-29・UISF-23: UISF-23 の例の形（connect-src 'self' を含む）は PoC-9 のパラメータで、
-// Standard の画面にはこの形を当てられない。承認画面が Standard か wasm の画面かは未決で、
-// 決める人は利用者（D-2026-11-29-1。spec repo でマージ待ち）。利用者の決定は CSRF-29 をそのまま当てること
-// （wasm を読む画面だけに connect-src を足す）まで。どちらの ScreenScripting を選ぶかは組込み先で、
-// 付与の実行は組込み先。
+// CSRF-29・UISF-23: 例の connect-src 'self' は PoC のパラメータと読む（D-2026-11-29-1 の (3)(c)）。
+// Standard の画面にはこの形を当てられない。承認画面は wasm も fetch も使わない（D-2026-12-11-1 の (3)(問1)）。
+// 画面と ScreenScripting の対応を選ぶのは組込み先。組込み先が選ぶ対応は CSRF-29 と D-2026-12-11-1 の (3)(問1) を満たさなければならない
+// （本体は対応を検査しない）。承認画面に LoadsWebAuthnWasm を当てない。付与の実行は組込み先。
+// スクリプトを置くかは同 (5)(k) で未決で、置くなら UISF-23 の期待のまま。
 #[test]
 fn standard_rejects_poc9_csp_shape() {
     let poc9: Pairs = vec![
