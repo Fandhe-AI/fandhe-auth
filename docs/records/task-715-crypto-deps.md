@@ -336,7 +336,7 @@
 | `make lib-deps`・`make no-vendored` | 0・0 | 0 件 |
 | `make audit-cfg` → `cargo-audit audit`（ルートと `crates/trial-deps/fuzz` の lock） | 0 → 0・0 | advisory 1641 件、脆弱性・警告 0 件 |
 | `make audit-cfg-nofetch` | 2 | 取得なしの実行の前に流す確認。手元の advisory-db に追跡されていないファイルが 1 件（`hugepage-rs` の advisory の下書き。この crate は lock に無い）あり止まった |
-| `cargo-audit audit --no-fetch --db <新しく取った advisory-db>`（両方の lock） | 0・0 | 同じ commit `9af89d8` で 0 件。B の判定は 2 つ上の行（既定の手順の `make audit-cfg` と取得ありの監査）により、この行は追加の照合である |
+| `cargo-audit audit --no-fetch --db <新しく取った advisory-db>`（両方の lock） | 0・0 | 同じ commit `9af89d8` で 0 件。B のうち RustSec の分は 2 つ上の行（既定の手順の `make audit-cfg` と取得ありの監査）、上流の公開分は下の表と 6d による。この行は追加の照合である |
 | `cargo tree --locked -p <crate> -e normal,build,dev --target all --all-features`（`core`・`secret`・`db-tests`・`client`・`plugin-oidc`） | 0 | 外部の crate は 5 つとも 0 件 |
 | lock の checksum と手元の `.crate` の sha256 の照合 | — | ルート 93 件・fuzz 10 件が全て一致 |
 
@@ -387,7 +387,7 @@
 | 対象 | 判定 |
 |---|---|
 | `ring` 0.17.14、`getrandom` 0.2.17・0.4.3、`rand` 0.10.4、`rand_core` 0.10.1、`chacha20` 0.10.2、`aws-lc-rs` 1.19.0、`aws-lc-sys` 0.47.0、`jsonwebtoken` 12.0.0、`pem` 4.0.0、`signature` 3.0.0、`simple_asn1` 0.6.4、`zeroize` 1.9.2、`zeroize_derive` 1.5.0、`base64` 0.22.1・0.23.1、`num-bigint` 0.4.8、`cpufeatures` 0.3.1（18 件） | 検証済み |
-| `untrusted` 0.9.0・0.7.1 | 例外として受け入れる。C を満たさないが、`ring` と `aws-lc-rs` が内部で使うため単独では外せず、未対応の不具合の関数はどちらも使っていない。`ring` か `aws-lc-rs` の版を上げるときと、2027-06-12 の早い方で見直す（期限は、同じ日の名指しの問いへの利用者の選択） |
+| `untrusted` 0.9.0・0.7.1 | 例外として受け入れる。C を満たさないが、`ring` と `aws-lc-rs` が内部で使うため単独では外せず、未対応の不具合の関数はどちらも使っていない。`ring` か `aws-lc-rs` の版を上げるときと、2027-06-12 の早い方で見直す（期限は、同じ日の名指しの問いへの利用者の選択。追跡先は #6553） |
 | `rand_xorshift` 0.5.0、`rapidhash` 4.5.1、`core_detect` 1.0.0 | 対象外（暗号用途でない） |
 | これから本体に入れる署名・WebAuthn・TOTP の部品 | 保留。採用する版を決めるときに検証する |
 
@@ -402,7 +402,7 @@
     - 「これから本体に入れる署名・WebAuthn・TOTP の部品」→「保留。採用する版を決めるときに検証する」
     - 「自作の有無と走査の仕組み（3/4・4/4）」→「基準を満たす」
 - main の問い: 「この判定で記録してよいですか？」。利用者の答え: 「ok」
-- その後の名指しの問いへの選択: 1/4 の節の判定は「満たす」、PR が走査を書き換えうる点は「今のまま、レビューで見る」、`untrusted` の見直しの期限は「2027-06-12（半年後）」
+- その後の名指しの問いへの選択: 1/4 の節の判定は「満たす」、PR が走査を書き換えうる点は「今のまま、レビューで見る」、`untrusted` の見直しの期限は「2027-06-12（半年後）」（どれも main が推奨と示した選択肢）
 
 基準の A〜C の細かい書き方（checksum の照合、advisory の取り方など）は、上の 3 つを Claude が具体化したものである。
 
