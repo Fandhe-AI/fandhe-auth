@@ -3,7 +3,7 @@
 2026-12-05 追記: `host-stub`（`fandhe-auth-host-stub`）は `rp-stub`（`fandhe-auth-rp-stub`）へ名前替えした（利用者の回答）。以下の記録中の名前は、この追記の文を含め、2026-12-09 に中立の名前（`host-stub` など）へ置き換えた。記録中の出力・パスの名前は記録した時点の実在の名前ではない。結果・判定・数値は変えていない。
 
 `TASK-714`（親 Issue #5157）の記録の置き場。根拠は `LIB-14`（crate の段階）と `LIB-15`（切り出しの基準）。
-5/8（Issue #5162）の節を埋め、8/8 は見出しだけ置く。
+5/8（Issue #5162）と 8/8（Issue #5165）の節を埋める。
 
 この文書は時点の記録で、規則の正本ではない。段階の区分の正は `.claude/rules/coding-rust.md` の「workspace と crate」の表で、
 ここはそれを引くだけにする。実行したコマンドと出力の事実だけを書き、判定・「確定」への変更・例外の承認は人が行う（`ACPT-7`）。
@@ -115,4 +115,90 @@ SAML 等の外部ログイン Plugin の crate は名前が未決のため数え
 
 ## 8/8 検査全体の結果と手順（#5165）
 
-#5165 で記入する。
+### 1. 目的と範囲
+
+- 本体の依存の検査（`TASK-714` の 1/8〜4/8 と #5164 の結線）の流し方・見るもの・限界・変えるときの手順を 1 か所に書き、検査全体を新規に流した結果を記録する。
+- 根拠: `LIB-2`（本体の依存の禁止）・`LIB-14`〜`LIB-16`（crate の段階と `client` の向き）・`DPOL-1`・`HOST-7`（依存の表の分だけ。HTTP クライアントの具象 crate 0 件）。
+- 検査は発見的で、人のレビュー（`TASK-83`）の代わりにならない（`CG-2`）。合格は「この範囲でこのコマンドが 0 件だった」の証拠で、spec の行を「確定」にしない（`ACPT-7`）。
+  禁止の表は〔提案〕・暫定で、集合の判定は人が行う。
+- この記録は時点のもの。出力中の絶対パスは書かない。
+
+### 2. 検査の一覧と流し方
+
+| 検査 | コマンド | 見るもの | 見ないもの（限界） |
+|---|---|---|---|
+| 本体の禁止の依存 | `make lib-deps`（`scripts/check-lib-deps.sh`） | `core`・`secret`・`db-tests`・`client` の `cargo tree --locked -e features,normal,build --target all`（既定 feature と `PROD_FEATURES`）に、禁止の表（60 行）の名前が 0 件か。推移を含む。先に自己試験 L1〜L13 を流す | dev の依存・別 workspace の fuzz・組込み先の最終バイナリ・`plugin-oidc`・`backend`・試験専用の crate。非既定の feature の後ろの依存は合否に入れない（参考の警告だけ。下の 4）。表に無い名前の crate は検出しない。`--all-features` の参考の走査は、走査自体が失敗しても `warn: scan <crate> all-features (info, not gated) could not run` を出すだけで 0 になる（実物で確かめた） |
+| crate 間の辺 | `make crate-deps`（`scripts/check-crate-deps.sh`） | workspace の member ごとに、許可表にある辺だけか（normal・build・dev・全 target・`--all-features`）。表に無い member は失敗（fail-closed）。`client` が `core`・`db-tests` に依存しないこと（`LIB-16`）もここで見る | 外部の crate（lib-deps が持つ） |
+| vendored | `make no-vendored`（`scripts/check-openssl-vendored.sh`） | `openssl-sys` の `vendored`（`DPOL-13`）。TASK-667 の範囲で、ここでは lint に入ることの確認だけ | 本節の対象外 |
+| 全部 | `make lint` | rustfmt → clippy → crate-deps → no-vendored → lib-deps の順（`scripts/lint.sh`）。lib-deps は末尾。CI の `lint` ジョブが呼ぶ | 上と同じ |
+| 検査の回帰 | `make test-hooks` の part 12（lib-deps）と part 7（crate-deps） | part 12: 表の照合（`ld_expect`）・使い捨ての workspace で本物のスクリプトを流す `ld_run` 19 件（禁止の検出 10・合格 4・検査不能 5）・`lint.sh` が各検査の失敗で失敗すること・`lint.sh` が `check-lib-deps.sh` を呼ぶ行があること。part 7: crate-deps の許可表 | cargo が無いとローカルは SKIP（合格に数えない）、CI は失敗 |
+
+`make lint`・`make lib-deps` は引数を取らない（引数があると 2）。検査を外す引数・環境変数は作らない（`DPOL-30`〜`DPOL-32`）。
+
+終了コード（スクリプトを直接実行したとき。`scripts/check-lib-deps.sh` を実物で確かめた。`make` 経由では失敗が 1 でも 2 でも `make` の終了コードは 2 になる）:
+
+| 値 | lib-deps の意味 | crate-deps の意味 |
+|---|---|---|
+| 0 | 合格 | 合格 |
+| 1 | 禁止の依存あり・自己試験の異常 | 許可表に無い辺・表に無い member・member が 0 件 |
+| 2 | 検査不能（fail-closed）: 引数あり・cargo が無い・表が空・表が本体の crate 自身に当たる・対象の crate が無い・`PROD_FEATURES` の形式違いか対象外の crate 名・`cargo tree` の失敗・作業場所を作れない | 引数ありだけ |
+
+`check-crate-deps.sh` は cargo が無いとき 1（`require_cmd` の失敗が `set -e` で出る）、`cargo tree` が失敗するとその終了コード（101 など）で終わる。lib-deps は同じ場合を 2 にする。食い違いとして残りに書く。
+
+### 3. 変えるときの手順
+
+同じ PR で次を直す。表・許可表の中身の判定は人が行う（`ACPT-7`）。
+
+| 変更 | 直す所 |
+|---|---|
+| 禁止の名前を足す・消す | `scripts/check-lib-deps.sh` の `FORBIDDEN`（1 行 1 件で、区分・種別（exact・prefix・family）・名前の 3 つを縦線で区切る。照合は先勝ちで、区分 host の family の `fandhe-` の行は末尾）。表の上のコメントに出典（ID）を書く。`scripts/hooks/test-hooks-12.sh` の `ld_expect`（表の照合）と、実行の試験（NG の fixture）に足す。消す・狭めるは緩める向きなので利用者に伺う。名前は `ld_bad`（`tokio`）が表に残る前提 |
+| 本体の crate を足す・外す | `BODY_PKGS`（`check-lib-deps.sh`）。表が本体の名前に当たると 2 になる。part 12 の `ld_bodies` と fixture、`README.md` の `make lib-deps` の行も見る。外すのは緩める向きなので利用者に伺う。足し忘れは検出されない（その crate は走査されないまま合格になる） |
+| workspace に crate を足す | `check-crate-deps.sh` の `allowed_deps`（足さないと失敗）。`task-714-crate-stages.md` の 5/8 の節（表は書き換えず、日付付きの追記で足す）、`coding-rust.md` の表、`README.md`。分類表 3 つ（`check-openssl-vendored.sh` の `TEST_ONLY_PKGS`・`PROD_PKGS`、`check-crypto-primitives.sh` の `PROD_DIRS`・`TEST_ONLY_DIRS`、`check-safe-html.sh` の `PROD_DIRS`・`TEST_ONLY_DIRS`）。分類表に無い member は 2 になる。本番の crate を試験専用に分類すると合否の走査から外れるので緩める向きで、利用者に伺う。段階 2・組込み先の crate は作る前に利用者へ確かめる |
+| 本体の 4 crate に本番の feature を足す | `PROD_FEATURES`（`<crate>/<feature>` のカンマ区切り）を、検査を呼ぶ側に足す。足さないと、その feature の後ろの禁止の依存は合否に入らない（下の 4） |
+| 本体の 4 crate 以外（`plugin-oidc`・`backend`）に本番の feature を足す | `check-lib-deps.sh` は対象外の crate 名が `PROD_FEATURES` にあると 2 で止まる一方、`check-openssl-vendored.sh` の本番の表（`PROD_PKGS`）には 2 つとも入る。`PROD_FEATURES` から外す形や `check_feature_targets` を緩める形で通さない。渡し方を決めるまで止めて利用者に伺う |
+| `lint.sh` の呼び出しを変える | part 12 の `lint.sh` の試験（呼び出しの行は `"${DIR}/check-lib-deps.sh"` の 1 行で、行全体の一致を見る） |
+
+### 4. `PROD_FEATURES` の注意
+
+- 合否は既定の feature と `PROD_FEATURES` で足した feature だけを見る。`--all-features` の走査は参考で、当たっても `warn: forbidden dependency behind a non-default feature (<crate>)` を出すだけで終了コードは 0（`DPOL-31`。自己試験 L6 が、`PROD_FEATURES` なしは 0 件、あり・`--all-features` は検出を確かめている）。
+- 本番で有効にする非既定の feature に禁止の依存を引くものを足し、`PROD_FEATURES` に足さないと、合否は 0 のまま通り、警告だけが残る。警告を見落とすと素通りする。
+- 今は本体の 4 crate に `[features]` が無く、`make`・`lint.sh`・CI のどこも `PROD_FEATURES` を渡していない（空）。feature を足すときに、呼び出し側へ渡す形を決める（`check-openssl-vendored.sh` も同じ変数を読む。本体の 4 crate の feature は両方に渡す。それ以外の crate の feature は上の 3 の表のとおり止めて伺う）。
+- `PROD_FEATURES` は検査を足すだけで外す効果は無い。形式違いと対象外の crate 名は 2。
+
+### 5. 結果
+
+- 基準: `origin/main` の `077057b`（worktree）。spec の pin: `93db69f68b0aaea9cc43a33620c9b1f4d8d05a51`（`docs/spec`）。
+- ツールの版: cargo 1.100.0 (3acc79c0c 2026-11-05)、rustc 1.100.0 (0ef1bc386 2026-11-09)。
+- 実行日: 2026-12-12。各コマンドを新規に流した。`PROD_FEATURES` は未設定。
+- 出力の絶対パスは `<repo>` に置き換えた（記録した出力には含まれない）。
+
+| コマンド | 終了コード | 件数・出力の要点 |
+|---|---|---|
+| `make lint` | 0 | fmt・clippy 通過。crate-deps 13 members ok、no-vendored の走査 A R1〜R4 が各 0、lib-deps の自己試験 L1-L13 ok・4 crate の走査が各 0 |
+| `make lib-deps` | 0 | `selftest ok (L1-L13)`。`scan fandhe-auth-{core,secret,db-tests,client}: 0`。`all-features (info, not gated)` も各 0 で、`warn:` は 0 件。`ok: no forbidden dependency in body crates (LIB-2)` |
+| `make crate-deps` | 0 | `crate dependency direction ok (13 members)` |
+| `make no-vendored` | 0 | `selftest ok`・走査 A R1〜R4 が各 0・`ok: no vendored openssl (DPOL-13)` |
+| `make build` | 0 | `Finished` |
+| `make test` | 0 | 99 個の `test result` 行、passed 967・failed 0・ignored 11 |
+| `make test-hooks` | 0 | `# passed: 1997, failed: 0`。part 12 は 192・0、part 7 は 237・0。SKIP は 0 件 |
+| `make check` | 0 | editorconfig-checker・shellcheck・crypto-scan（violations 0）・ci-needs（9 jobs）が通過 |
+| `make secret-scan` | 0 | `total: 0 finding(s) (2435 tracked file(s) checked)` |
+
+受け入れ条件: (1) 手順の文書 = 本節の 2〜4。(2) 全検査が通る = 上の表。(3) 結果の出力の記録 = 上の表（件数と要点）。
+判定の欄は下に空けてある。人が確かめるまで、本節は「合格を確定した」記録ではない。
+
+### 6. 残り
+
+- 食い違い: `check-crate-deps.sh` の cargo 欠落・`cargo tree` 失敗の終了コードが lib-deps（2）と揃っていない。直すかは利用者が決める（このコミットでは scripts を変えない）。
+- 表の見直し: #6213 は 2026-12-12 に利用者が今の試験のままと答えた。`dyn` の取り方は #6354・#6355。区分への対応表は #6356。`publish` の照合は #6510。`deny.toml` の bans の一覧は `TASK-668`。`plugin-oidc` の依存の検査は `TASK-739`。
+- `PROD_FEATURES` を呼び出し側へ渡す形は、本番の feature を足す変更で決める（上の 4）。
+- `ci.yml` の lint ジョブの名前・説明は lib-deps を含まない古い形のまま（`make lint (rustfmt + clippy + crate-deps)`）。更新は workflow の調整の後。
+- 5/8 の表は 12 件で、workspace の member は 13 件（`minimal-host` が表に無い）。5/8 は時点の記録で書き換えない。
+
+### 7. 判定の欄（人が記入）
+
+| 項目 | 判定 | 記入者 | 日付 |
+|---|---|---|---|
+| 検査の手順（2〜4）の確認 | 未記入 | | |
+| 結果（5）の確認 | 未記入 | | |
+| 禁止の表（〔提案〕）の集合の判定 | 未記入 | | |
