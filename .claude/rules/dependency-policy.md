@@ -54,6 +54,7 @@ description: >
 - RP 向け crate の JWT 検証部は自前の薄い検証部で、`rsa` を入れない（DPOL-21）。`fandhe-backend` の `REQ-16` は 0.5.0 で提供済みで、
   版を固定し、再試験の後に差し替える（DPOL-21・`A-2026-10-16-5`）。版の固定と再試験（ACPT-16・ACPT-23 等）の実施は組込み先が行う（DPOL-9。移管済み）。
   本体側は `Cargo.lock` と版の記録を持つ。
+  - 2026-12-12 の追記: RP 向け crate について `openidconnect` を使う前提で書かれた残りの箇所（`OCL-52`・`TASK-320`・`TASK-322`）も、この検証部に揃った（`D-2026-12-12-14` の (3)(d)。揃えた行は同 (4)(g) の記録者の読み）。`fandhe-auth-client` の依存に足さない。PoC や適合の試験の相手としての記述と `TASK-822` の確認は変わらない。
 
 ## cargo-deny と cargo-audit
 
