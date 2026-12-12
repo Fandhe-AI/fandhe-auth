@@ -127,7 +127,7 @@ crate の段階と一覧の記録は `docs/records/task-714-crate-stages.md` に
 | 1 | `make build` | `cargo build --workspace --locked` | workspace 全体をビルドする |
 | 2 | `make test` | `cargo test --workspace --locked` | 試験を流す（現時点で試験は 0 件） |
 | 3 | `make fmt` | `cargo fmt --all` | 整形を適用する（ソースを書き換える） |
-| 4 | `make lint` | `scripts/lint.sh` | rustfmt の差分検査・clippy `-D warnings`・crate 間の依存の向き・vendored の検査 |
+| 4 | `make lint` | `scripts/lint.sh` | rustfmt の差分検査・clippy `-D warnings`・crate 間の依存の向き・vendored の検査・本体の禁止の依存の検査（`make lib-deps` と同じ。末尾で呼ぶ） |
 | 5 | `make crate-deps` | `scripts/check-crate-deps.sh` | crate 間の依存の向きだけを許可表と照合する |
 
 約束:
@@ -150,9 +150,9 @@ crate の段階と一覧の記録は `docs/records/task-714-crate-stages.md` に
 | `make setup` | `scripts/setup.sh` | Git hooks 有効化と `.env` 雛形の配置 |
 | `make check` | `scripts/check.sh` | editorconfig-checker + shellcheck + 暗号の自作の走査（`make crypto-scan` と同じ）+ `ci-complete` の `needs` の検査（`make ci-needs` と同じ。ソースは変更しない） |
 | `make fmt` | `cargo fmt --all` | rustfmt で整形を適用する（ソースを書き換える） |
-| `make lint` | `scripts/lint.sh` | rustfmt の差分検査 + clippy `-D warnings` + crate 間の依存の向きの検査 + vendored の検査（CI の `lint` ジョブと同じ契約） |
+| `make lint` | `scripts/lint.sh` | rustfmt の差分検査 + clippy `-D warnings` + crate 間の依存の向きの検査 + vendored の検査 + 本体の禁止の依存の検査（`lib-deps`。CI の `lint` ジョブと同じ契約） |
 | `make crate-deps` | `scripts/check-crate-deps.sh` | crate 間の依存の向きを許可表と照合する（TASK-663 で拡張予定。外部の禁止 crate は `make lib-deps`） |
-| `make lib-deps` | `scripts/check-lib-deps.sh` | 本体の crate（core・secret・db-tests・client）の通常の依存（normal・build。既定 feature + `PROD_FEATURES`）に、禁止の crate（Plugin・組込み先・SDK・HTTP サーバー・DB ドライバー・非同期ランタイム）が 0 件かを `cargo tree` で検査する（LIB-2・TASK-714）。禁止の表は〔提案〕・暫定。全 feature の走査は参考の警告。表が空・表が本体の crate 自身に当たる・対象が無い・`cargo tree` の失敗は検査不能（2）。陰性対照つき。`make lint` への結線は #5164。名前は暫定 |
+| `make lib-deps` | `scripts/check-lib-deps.sh` | 本体の crate（core・secret・db-tests・client）の通常の依存（normal・build。既定 feature + `PROD_FEATURES`）に、禁止の crate（Plugin・組込み先・SDK・HTTP サーバー・HTTP クライアントの具象 crate（`reqwest`・`ureq`・`isahc`・`surf`）・`web-sys`・DB ドライバー・非同期ランタイム）が 0 件かを `cargo tree` で検査する（LIB-2・TASK-714）。禁止の表は〔提案〕・暫定。全 feature の走査は参考の警告。表が空・表が本体の crate 自身に当たる・対象が無い・`cargo tree` の失敗は検査不能（2）。陰性対照つき。`make lint` の末尾からも呼ぶ（#5164）。`deny.toml` の bans の一覧は TASK-668 のまま。名前は暫定 |
 | `make no-vendored` | `scripts/check-openssl-vendored.sh` | `openssl-sys` の `vendored` feature が 0 件かを `cargo tree -e features` で検査する。合否は試験専用メンバーを除いた本番対象メンバーの normal・build 依存に限る。feature は既定 + 環境変数 `PROD_FEATURES`（`<crate>/<feature>` のカンマ区切り。無ければ空）で、全 feature と試験専用メンバーを含む走査は参考の警告、dev 依存は対象外。メンバーが本番・試験専用のどちらの表にも無ければ検査不能（2）。静的リンクを強いる設定（環境変数と repo の `.cargo/config*` の `[env]` の `OPENSSL_STATIC`・`<TARGET>_OPENSSL_STATIC`・`PKG_CONFIG_ALL_STATIC`・`<TARGET>_PKG_CONFIG_ALL_STATIC`。上流が実際に読むのは、openssl-sys 0.9.117 が `OPENSSL_STATIC` と大文字・`_` 化した `<TARGET>_OPENSSL_STATIC`、pkg-config 0.3.34 が接頭辞なしの `OPENSSL_STATIC` と `PKG_CONFIG_ALL_STATIC`。`<TARGET>_PKG_CONFIG_ALL_STATIC`・ハイフン入りの名前・接尾辞の `OPENSSL_STATIC_<target>`・`PKG_CONFIG_ALL_STATIC_<target>` は上流が読まないが、安全側に多めに数える。上流の版を上げたら確かめ直す）が 1 件でもあれば違反（R4）で、本番の木の `openssl-sys` の件数と版の記録の要否を参考として出す。違反（1）と検査不能（2）を終了コードで分けられるのはスクリプトを直接実行したときだけで、`make` 経由では GNU Make が中のコマンドの 1 も 2 に変える（陰性対照つき。DPOL-13・TASK-667。名前は暫定） |
 | `make audit-cfg` | `scripts/check-audit-config.sh fetch` | 取得の前の段（`CARGO_HOME` は未設定か空だけ）。cargo-audit が読む設定（cwd の `.cargo/audit.toml`・`CARGO_HOME` の `audit.toml`・repo 内の同名ファイル）が無いこと（承認済みは無し）を検査する。cargo-audit 0.22.2 の読み込み先の実測に基づき、版が違えば検査不能（2）。cargo-audit は流さない（DPOL-34・TASK-679。名前は暫定） |
 | `make audit-cfg-nofetch` | `scripts/check-audit-config.sh no-fetch` | 取得なしの段。上に加えて、advisory-db が git の作業ツリーの最上位で advisory が 1 件以上あり、変更（未追跡・無視されたファイルを含む）が無いことを確かめる（DPOL-33・DPOL-34・TASK-679。名前は暫定） |
