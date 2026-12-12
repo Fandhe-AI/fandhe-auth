@@ -165,6 +165,10 @@ fn other_modules_do_not_forge_markers() {
     .join("src");
     let mut files = Vec::new();
     rs_files(&dir, &mut files);
+    assert!(
+        files.iter().any(|p| p.ends_with("invitation.rs")),
+        "走査した一覧に core の src/invitation.rs が無い（CARGO_MANIFEST_DIR が別の crate を指している）"
+    );
     let mut checked = 0;
     for path in files {
         if path.ends_with("invitation.rs") {
