@@ -127,15 +127,15 @@ SAML 等の外部ログイン Plugin の crate は名前が未決のため数え
 
 | 検査 | コマンド | 見るもの | 見ないもの（限界） |
 |---|---|---|---|
-| 本体の禁止の依存 | `make lib-deps`（`scripts/check-lib-deps.sh`） | `core`・`secret`・`db-tests`・`client` の `cargo tree --locked -e features,normal,build --target all`（既定 feature と `PROD_FEATURES`）に、禁止の表（60 行）の名前が 0 件か。推移を含む。先に自己試験 L1〜L13 を流す | dev の依存・別 workspace の fuzz・組込み先の最終バイナリ・`plugin-oidc`・`backend`・試験専用の crate。非既定の feature の後ろの依存は合否に入れない（参考の警告だけ。下の 4） |
+| 本体の禁止の依存 | `make lib-deps`（`scripts/check-lib-deps.sh`） | `core`・`secret`・`db-tests`・`client` の `cargo tree --locked -e features,normal,build --target all`（既定 feature と `PROD_FEATURES`）に、禁止の表（60 行）の名前が 0 件か。推移を含む。先に自己試験 L1〜L13 を流す | dev の依存・別 workspace の fuzz・組込み先の最終バイナリ・`plugin-oidc`・`backend`・試験専用の crate。非既定の feature の後ろの依存は合否に入れない（参考の警告だけ。下の 4）。表に無い名前の crate は検出しない。`--all-features` の参考の走査は、走査自体が失敗しても `warn: scan <crate> all-features (info, not gated) could not run` を出すだけで 0 になる（実物で確かめた） |
 | crate 間の辺 | `make crate-deps`（`scripts/check-crate-deps.sh`） | workspace の member ごとに、許可表にある辺だけか（normal・build・dev・全 target・`--all-features`）。表に無い member は失敗（fail-closed）。`client` が `core`・`db-tests` に依存しないこと（`LIB-16`）もここで見る | 外部の crate（lib-deps が持つ） |
 | vendored | `make no-vendored`（`scripts/check-openssl-vendored.sh`） | `openssl-sys` の `vendored`（`DPOL-13`）。TASK-667 の範囲で、ここでは lint に入ることの確認だけ | 本節の対象外 |
 | 全部 | `make lint` | rustfmt → clippy → crate-deps → no-vendored → lib-deps の順（`scripts/lint.sh`）。lib-deps は末尾。CI の `lint` ジョブが呼ぶ | 上と同じ |
-| 検査の回帰 | `make test-hooks` の part 12（lib-deps）と part 7（crate-deps） | part 12: 表の照合（`ld_expect`）・使い捨ての workspace で本物のスクリプトを流す NG/OK 20 件（`ld_run`）・`lint.sh` が各検査の失敗で失敗すること・`lint.sh` が `check-lib-deps.sh` を呼ぶ行があること。part 7: crate-deps の許可表 | cargo が無いとローカルは SKIP（合格に数えない）、CI は失敗 |
+| 検査の回帰 | `make test-hooks` の part 12（lib-deps）と part 7（crate-deps） | part 12: 表の照合（`ld_expect`）・使い捨ての workspace で本物のスクリプトを流す `ld_run` 19 件（禁止の検出 10・合格 4・検査不能 5）・`lint.sh` が各検査の失敗で失敗すること・`lint.sh` が `check-lib-deps.sh` を呼ぶ行があること。part 7: crate-deps の許可表 | cargo が無いとローカルは SKIP（合格に数えない）、CI は失敗 |
 
 `make lint`・`make lib-deps` は引数を取らない（引数があると 2）。検査を外す引数・環境変数は作らない（`DPOL-30`〜`DPOL-32`）。
 
-終了コード（`scripts/check-lib-deps.sh` を実物で確かめた）:
+終了コード（スクリプトを直接実行したとき。`scripts/check-lib-deps.sh` を実物で確かめた。`make` 経由では失敗が 1 でも 2 でも `make` の終了コードは 2 になる）:
 
 | 値 | lib-deps の意味 | crate-deps の意味 |
 |---|---|---|
@@ -152,16 +152,17 @@ SAML 等の外部ログイン Plugin の crate は名前が未決のため数え
 | 変更 | 直す所 |
 |---|---|
 | 禁止の名前を足す・消す | `scripts/check-lib-deps.sh` の `FORBIDDEN`（1 行 1 件で、区分・種別（exact・prefix・family）・名前の 3 つを縦線で区切る。照合は先勝ちで、区分 host の family の `fandhe-` の行は末尾）。表の上のコメントに出典（ID）を書く。`scripts/hooks/test-hooks-12.sh` の `ld_expect`（表の照合）と、実行の試験（NG の fixture）に足す。消す・狭めるは緩める向きなので利用者に伺う。名前は `ld_bad`（`tokio`）が表に残る前提 |
-| 本体の crate を足す・外す | `BODY_PKGS`（`check-lib-deps.sh`）。表が本体の名前に当たると 2 になる。part 12 の `ld_bodies` と fixture、`README.md` の `make lib-deps` の行も見る |
-| workspace に crate を足す | `check-crate-deps.sh` の `allowed_deps`（足さないと失敗）。`task-714-crate-stages.md` の 5/8 の表、`coding-rust.md` の表、`README.md`。段階 2・組込み先の crate は作る前に利用者へ確かめる |
-| 本体の crate に本番の feature を足す | `PROD_FEATURES`（`<crate>/<feature>` のカンマ区切り）を、検査を呼ぶ側に足す。足さないと、その feature の後ろの禁止の依存は合否に入らない（下の 4） |
+| 本体の crate を足す・外す | `BODY_PKGS`（`check-lib-deps.sh`）。表が本体の名前に当たると 2 になる。part 12 の `ld_bodies` と fixture、`README.md` の `make lib-deps` の行も見る。外すのは緩める向きなので利用者に伺う。足し忘れは検出されない（その crate は走査されないまま合格になる） |
+| workspace に crate を足す | `check-crate-deps.sh` の `allowed_deps`（足さないと失敗）。`task-714-crate-stages.md` の 5/8 の表、`coding-rust.md` の表、`README.md`。分類表 3 つ（`check-openssl-vendored.sh` の `TEST_ONLY_PKGS`・`PROD_PKGS`、`check-crypto-primitives.sh` の `PROD_DIRS`・`TEST_ONLY_DIRS`、`check-safe-html.sh` の `TEST_ONLY_DIRS`）。分類表に無い member は 2 になる。本番の crate を試験専用に分類すると合否の走査から外れるので緩める向きで、利用者に伺う。段階 2・組込み先の crate は作る前に利用者へ確かめる |
+| 本体の 4 crate に本番の feature を足す | `PROD_FEATURES`（`<crate>/<feature>` のカンマ区切り）を、検査を呼ぶ側に足す。足さないと、その feature の後ろの禁止の依存は合否に入らない（下の 4） |
+| 本体の 4 crate 以外（`plugin-oidc`・`backend`）に本番の feature を足す | `check-lib-deps.sh` は対象外の crate 名が `PROD_FEATURES` にあると 2 で止まる一方、`check-openssl-vendored.sh` の本番の表（`PROD_PKGS`）には 2 つとも入る。`PROD_FEATURES` から外す形や `check_feature_targets` を緩める形で通さない。渡し方を決めるまで止めて利用者に伺う |
 | `lint.sh` の呼び出しを変える | part 12 の `lint.sh` の試験（呼び出しの行は `"${DIR}/check-lib-deps.sh"` の 1 行で、行全体の一致を見る） |
 
 ### 4. `PROD_FEATURES` の注意
 
 - 合否は既定の feature と `PROD_FEATURES` で足した feature だけを見る。`--all-features` の走査は参考で、当たっても `warn: forbidden dependency behind a non-default feature (<crate>)` を出すだけで終了コードは 0（`DPOL-31`。自己試験 L6 が、`PROD_FEATURES` なしは 0 件、あり・`--all-features` は検出を確かめている）。
 - 本番で有効にする非既定の feature に禁止の依存を引くものを足し、`PROD_FEATURES` に足さないと、合否は 0 のまま通り、警告だけが残る。警告を見落とすと素通りする。
-- 今は本体の 4 crate に `[features]` が無く、`make`・`lint.sh`・CI のどこも `PROD_FEATURES` を渡していない（空）。feature を足すときに、呼び出し側へ渡す形を決める（`check-openssl-vendored.sh` も同じ変数を読む。足すなら両方）。
+- 今は本体の 4 crate に `[features]` が無く、`make`・`lint.sh`・CI のどこも `PROD_FEATURES` を渡していない（空）。feature を足すときに、呼び出し側へ渡す形を決める（`check-openssl-vendored.sh` も同じ変数を読む。本体の 4 crate の feature は両方に渡す。それ以外の crate の feature は上の 3 の表のとおり止めて伺う）。
 - `PROD_FEATURES` は検査を足すだけで外す効果は無い。形式違いと対象外の crate 名は 2。
 
 ### 5. 結果
@@ -184,11 +185,20 @@ SAML 等の外部ログイン Plugin の crate は名前が未決のため数え
 | `make secret-scan` | 0 | `total: 0 finding(s) (2435 tracked file(s) checked)` |
 
 受け入れ条件: (1) 手順の文書 = 本節の 2〜4。(2) 全検査が通る = 上の表。(3) 結果の出力の記録 = 上の表（件数と要点）。
-判定の欄は空けてある。人が確かめるまで、本節は「合格を確定した」記録ではない。
+判定の欄は下に空けてある。人が確かめるまで、本節は「合格を確定した」記録ではない。
 
 ### 6. 残り
 
 - 食い違い: `check-crate-deps.sh` の cargo 欠落・`cargo tree` 失敗の終了コードが lib-deps（2）と揃っていない。直すかは利用者が決める（このコミットでは scripts を変えない）。
 - 表の見直し: #6213 は 2026-12-12 に利用者が今の試験のままと答えた。`dyn` の取り方は #6354・#6355。区分への対応表は #6356。`publish` の照合は #6510。`deny.toml` の bans の一覧は `TASK-668`。`plugin-oidc` の依存の検査は `TASK-739`。
 - `PROD_FEATURES` を呼び出し側へ渡す形は、本番の feature を足す変更で決める（上の 4）。
-- `ci.yml` の lint ジョブの名前・説明は lib-deps を含む形に古い（`make lint (rustfmt + clippy + crate-deps)`）。更新は workflow の調整の後。
+- `ci.yml` の lint ジョブの名前・説明は lib-deps を含まない古い形のまま（`make lint (rustfmt + clippy + crate-deps)`）。更新は workflow の調整の後。
+- 5/8 の表は 12 件で、workspace の member は 13 件（`minimal-host` が表に無い）。5/8 は時点の記録で書き換えない。
+
+### 7. 判定の欄（人が記入）
+
+| 項目 | 判定 | 記入者 | 日付 |
+|---|---|---|---|
+| 検査の手順（2〜4）の確認 | 未記入 | | |
+| 結果（5）の確認 | 未記入 | | |
+| 禁止の表（〔提案〕）の集合の判定 | 未記入 | | |
