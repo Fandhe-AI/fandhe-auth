@@ -23,11 +23,9 @@ use fandhe_auth_core::invitation::{
 };
 use fandhe_auth_secret::SecretString;
 
-// 実行時に読む。読めなければ panic する（空文字で通さない）。
+// パッケージの根からの相対で実行時に読む。読めなければ panic する。
 static SOURCE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-    let root = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR が未設定");
-    std::fs::read_to_string(std::path::Path::new(&root).join("src/invitation.rs"))
-        .expect("src/invitation.rs を読めない")
+    std::fs::read_to_string("src/invitation.rs").expect("src/invitation.rs を読めない")
 });
 
 /// 本番のコード（`#[cfg(test)]` より前）だけを返す。区切りがちょうど 1 つでなければ失敗する。
@@ -159,15 +157,12 @@ const MIN_SCANNED_FILES: usize = 9;
 // LIFE-4: 他の module には印の構造体リテラルが無い（欄が非公開なので書けないが、走査でも確かめる）。
 #[test]
 fn other_modules_do_not_forge_markers() {
-    let dir = std::path::Path::new(
-        &std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR が未設定"),
-    )
-    .join("src");
+    let dir = std::path::Path::new("src");
     let mut files = Vec::new();
-    rs_files(&dir, &mut files);
+    rs_files(dir, &mut files);
     assert!(
         files.iter().any(|p| p.ends_with("invitation.rs")),
-        "走査した一覧に core の src/invitation.rs が無い（CARGO_MANIFEST_DIR が別の crate を指している）"
+        "走査した一覧に src/invitation.rs が無い（パッケージの根で動いていない）"
     );
     let mut checked = 0;
     for path in files {
