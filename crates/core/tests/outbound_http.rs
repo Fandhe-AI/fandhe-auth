@@ -4,7 +4,9 @@ use std::future::Future;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
-use fandhe_auth_core::outbound_http::*;
+use fandhe_auth_core::outbound_http::{
+    OutboundError, OutboundHttp, OutboundMethod, OutboundRequest, OutboundResponse,
+};
 use fandhe_auth_secret::SecretString;
 
 fn block_on<F: Future>(f: F) -> F::Output {
