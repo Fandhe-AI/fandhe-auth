@@ -123,6 +123,7 @@ cargo tree --locked --workspace --exclude fandhe-auth-webauthn-wasm -e normal,bu
 `native-tls` は 0 件か（DPOL-46）、`reqwest` は本体の依存で 0 件か（HOST-7・HOST-9。`D-2026-11-20-4`（根拠は HOST-7 の期待欄）で HTTP クライアントの具象 crate は本体の依存に持たない。検討中・〔提案〕）、`web-sys` はサーバー側のビルドに入る crate で 0 件か（DPOL-40）を見る。`-e normal,build` は build-dependencies を含め、dev-dependencies を除く（`-e normal` だけでは build-dependencies が抜ける）。
 試験だけの依存は呼び出し元が求めたときに `-e dev` で別に見る。
 機械の検査は `reqwest` の名前だけで、他の具象 crate（`hyper` の client・`ureq` 等）はレビューで見る（名前の一覧は TASK-668 まで無い）。検査する名前の一覧は未定（TASK-668 で決める。`deny.toml` の bans へ足すかは利用者が決める）。
+（→ 2026-12-12: 本体の 4 crate（`core`・`secret`・`db-tests`・`client`）の本番の依存には、`scripts/check-lib-deps.sh`（`make lib-deps`。`make lint` の末尾からも呼ぶ）が `reqwest`・`ureq`・`isahc`・`surf` の 4 名と `web-sys` も見る（完全一致の 5 行。`D-2026-12-12-1` の (3)(c)・`D-2026-12-12-3`・`D-2026-12-12-4`）。上の「`reqwest` の名前だけ」は workspace 全体の逆引きの機械の検査の話で、そのまま残る。上の文は記録した時点のもので、書き換えない）
 
 ### Step 5: 照合する
 
@@ -172,6 +173,7 @@ cargo-deny・cargo-audit の結果は、どの設定が読まれたかを確か�
 | openssl（見つかったら、逆依存の根と DPOL-10・DPOL-11 への適合の手動確認結果を PR 本文に記録するよう人へ伝える） | | | DPOL-10・DPOL-11・DPOL-13 |
 | native-tls | | | DPOL-46 |
 | reqwest（HTTP クライアントの具象 crate。他の名前はレビューで見る（名前の一覧は TASK-668 まで無い）） | | | HOST-7・HOST-9 |
+| （→ 2026-12-12）本体の 4 crate は `make lib-deps` が `reqwest`・`ureq`・`isahc`・`surf`・`web-sys` を見る。結果は `scripts/check-lib-deps.sh` の出力（区分 `http-client`・`browser`）を引く | | | HOST-7・DPOL-1 |
 | web-sys（`--workspace --exclude fandhe-auth-webauthn-wasm`） | | | DPOL-40 |
 
 ### 人の判断が要る点

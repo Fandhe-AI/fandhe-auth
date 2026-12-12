@@ -19,7 +19,7 @@ cat <<'EOF'
   doctor      scripts/doctor.sh              開発環境を診断する（読み取りのみ。何も導入・修復しない）
   setup       scripts/setup.sh               Git hooks 有効化と .env 雛形の配置（再実行しても安全）
   check       scripts/check.sh               editorconfig-checker + shellcheck + 暗号の自作の走査（crypto-scan）+ ci-complete の needs の検査（ci-needs。ソースは変更しない）
-  test-hooks  scripts/hooks/test-hooks.sh    フックスクリプト自体の回帰テスト（bash + git が基本。part 12 の lib-deps だけ cargo、part 13 の ci-timing と part 15 の pr-base-check だけ jq が要り、無ければローカルは SKIP、CI では失敗）
+  test-hooks  scripts/hooks/test-hooks.sh    フックスクリプト自体の回帰テスト（bash + git が基本。part 7 の crate-deps と part 12 の lib-deps だけ cargo、part 13 の ci-timing と part 15 の pr-base-check だけ jq が要り、無ければローカルは SKIP、CI では失敗）
   secret-scan scripts/hooks/secret-scan.sh --tracked   追跡ファイル全体の秘密情報の混入検査（検査のみ。値は出さず件数で判定）
   scan-canary scripts/secret-scan-canary.sh   secret-scan の陰性対照（ダミーで検出器が 1 を返し、集計行が期待と完全に一致し、ダミー値が出ないことを確かめる。何も変更しない）
   build       cargo build --workspace --locked   workspace 全体をビルドする（--locked。--all-features は使わない）

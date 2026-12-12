@@ -216,7 +216,7 @@ else
   if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
     fail "crate-deps: cargo is required in CI" "missing prerequisite"
   else
-    echo "ok - crate-deps: skipped (cargo not found)"
+    echo "ok - crate-deps # SKIP cargo not found (not counted as a pass)"
   fi
 fi
 

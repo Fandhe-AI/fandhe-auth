@@ -218,7 +218,7 @@ description: >
       - part 9〜11（`test-hooks-core.sh` と `test-hooks-sc-lib.sh` を source）: `shellcheck-staged.sh`。9（225 行）は回帰、10（93 行）は並列数・同時実行の上限、11（837 行）は中断（TERM・HUP）
       - part 12〜16（`test-hooks-core.sh` を source）: 12（210 行）は `check-lib-deps.sh`（cargo が要る。表の試験を含む）、13（302 行）は `ci-timing.sh`（jq が要る）、14（149 行）は `ci-changes.sh`、
         15（289 行）は `pr-base-check.sh`（jq が要る）、16（2156 行）は `check-ci-complete.sh`。足すときは `parts` にも足す（`test-hooks.sh` が実体と照合する）
-        （→ 2026-12-12: 本体の禁止の依存の検査（`check-lib-deps.sh`）を `lint.sh` の末尾に結線した変更（#5164）で、part 7 は client の依存の向きの試験（#5163）が増えて 893 行に、part 12 は表の期待・実行の試験・`lint.sh` の実行の試験と静的な試験が増えて 278 行になった。上の行数は記録した時点のもので、書き換えない）
+        （→ 2026-12-12: 本体の禁止の依存の検査（`check-lib-deps.sh`）を `lint.sh` の末尾に結線した変更（#5164）で、part 7 は client の依存の向きの試験（#5163）が増えて 893 行に、part 12 は表の期待・実行の試験・`lint.sh` の実行の試験と静的な試験が増えて 291 行になった。上の行数は記録した時点のもので、書き換えない）
 5. 編集後に以下を実行し、summary の合計時間をユーザーへ報告する（1 秒以上なら構成を見直す）
 
 ```bash

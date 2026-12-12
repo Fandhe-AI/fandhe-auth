@@ -37,12 +37,12 @@ BODY_PKGS=(
 )
 
 # 禁止の表（〔提案〕・暫定）。区分: plugin・host・sdk・http・db・runtime・http-client・browser。区分ごとの見直しは #5159（plugin・host）・#5160（sdk）・#5161（http・db・runtime）。
-# 2026-12-12 に利用者が、今の表を採り HTTP クライアントの 4 名と web-sys を足すと答えた（一括の答え。範囲は会話で示した表の推奨の欄まで。#6204・#6209・#6213）。
+# 2026-12-12 に利用者が、今の表を採り HTTP クライアントの 4 名と web-sys を足すと答えた（一括の答え。範囲は会話で示した表の推奨の欄と補足の文まで。D-2026-12-12-1 の (4)(a)。#6204・#6209・#6213）。
 # 表の採用と 5 名の追加の出どころは D-2026-12-12-1 の (3)(c)。区分まで含むと読むのは記録者の読み（同 (4)(d)。新しい 2 区分 http-client・browser は D-2026-12-12-3 の (4)(f)）。
 # TASK-714 の対象に HOST-7・DPOL-1 を足すのは D-2026-12-12-3。区分の名前は 2026-12-12 の答えで今の名前のまま（D-2026-12-12-4）。完全一致にすることは Claude の案。足したのは検査を強める 5 行で、消した行・狭めた行は無い。
-# 足さない（今は。D-2026-12-12-3）: wasm-bindgen・js-sys（js-sys は誤検出のおそれ）・AWS の SDK の下回り（aws-smithy-*・aws-sigv4・aws-types。aws-config・aws-sdk- で今の表が見つける）。
+# 足さない（今は。D-2026-12-12-3 の (3)(b)）: wasm-bindgen・js-sys（js-sys は誤検出のおそれ）・AWS の SDK の下回り（aws-smithy-*・aws-sigv4・aws-types。aws-config・aws-sdk- で今の表が見つける）。
 # 「誤検出のおそれ」「今の表で見つける」の理由は main の材料で、利用者の答えの範囲ではない。
-# #6204・#6209 の残りの候補も今は足さない（D-2026-12-12-4 の (3)。fandhe- で始まる名前は family の行で今も当たる）。見直すのは TASK-668 の一覧を作るとき、または当たる crate を足すとき。
+# #6204・#6209 の残りの候補も今は足さない（D-2026-12-12-4 の (3)。fandhe- で始まる名前は family の行で今も当たる）。見直すのは TASK-668 の一覧を作るとき、または当たる crate を足すとき（D-2026-12-12-4 の (4)(c) の記録者の読み。早い方）。
 # deny.toml の bans の一覧は TASK-668 のまま（この表は bans の代わりではない）。
 # plugin・host の行の集合は #5159 で見直した〔提案〕で、決めるのは人（ACPT-7）。足した行は PoC-15 の deps_check.py の一覧・
 # spec の名指し・DPOL-7 に出典を持つ。LIB-2 の「SAML の実装」は plugin の区分の samael の行で持つ（ほかの実装の名前は未確認のため足さない）。
@@ -54,7 +54,7 @@ BODY_PKGS=(
 # http・db・runtime の行の集合は #5161 で見直した〔提案〕で、決めるのは人（ACPT-7。上の 2026-12-12 の答えを含む）。足した行（deadpool-postgres・bb8・glommio・monoio・futures-executor）は
 # PoC-15 の deps_check.py の一覧に出典を持つ。bb8 は汎用の接続プールでドライバーそのものではなく、futures-executor は実行器で、futures の facade crate を
 # 既定の feature で使うと入る（本体が futures を使うなら default-features = false が要る）。
-# HTTP クライアントの具象 crate（reqwest・ureq・isahc・surf。HOST-7 の (1)〜(3)・DPOL-46。PoC-15 の一覧）は区分 http-client、web-sys（DPOL-1・DPOL-40）は区分 browser で、
+# HTTP クライアントの具象 crate（reqwest・ureq・isahc・surf。HOST-7 の期待（具象 crate 0 件）・DPOL-46。PoC-15 の一覧）は区分 http-client、web-sys（DPOL-1・DPOL-40）は区分 browser で、
 # どちらも完全一致。LIB-2 の区分（サーバー側の枠組み）とは別の区分にして、出力でどちらかが分かるようにした。web-sys は --target all で見るため、外の crate が wasm 向けの依存で
 # 引き込むと、サーバーのビルドに入らなくても失敗する（今の Cargo.lock には無い。起きたら緩めずに利用者に伺う）。
 # 出典の無い既存の行（salvo・libsqlite3-sys・sea-orm・redis・mongodb）は緩める向きになるため消さない。

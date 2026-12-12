@@ -12,7 +12,7 @@ cd "${work_dir}"
 # (A) 禁止の表の試験（TASK-714・LIB-2。区分は plugin・host・sdk・http・db・runtime・http-client・browser の 8 つ）。cargo 不要。実のスクリプトを source して実の表を照合する。
 # 行を消す・緩めるとここが落ちる。当たってはならない名前（本体・近い名前）も固定する。
 # 前方一致の行（prefix・family）は、実在の名前に加えて合成した名前（zz-synthetic。当たる）と接頭辞の境界の近い名前（当たらない）を持つ。
-# 完全一致の行は、表から読んだ名前の末尾に x を足した近い名前を持つ（fandhe- で始まる名前は family の行で host に当たる。それ以外は当たらない）。
+# 完全一致の行は、表の名前の末尾に x を足した近い名前を持つ（名前は表から読まず、この試験に書く。fandhe- で始まる名前は family の行で host に当たる。それ以外は当たらない）。
 # 前方一致を完全一致に狭める変異と、完全一致を前方一致に広げる変異を検出する（#6213）。
 ld_tbl() {
   (
@@ -49,9 +49,11 @@ ld_expect browser web-sys
 ld_expect "" reqwestx ureqx isahcx surfx web-sysx
 # 前方一致 9 行と family 1 行: 合成した名前（当たる。区分名つき）と、接頭辞の境界の近い名前（当たらない）
 # 既存の完全一致の行の近い名前（表の名前の末尾に x を足したもの。当たらない。行を前方一致に広げると当たってしまう）。
-# 表から読まず名前を書く（広げた行は表の上で完全一致の行でなくなり、読む側から消えるため）。tokio-postgres は前方一致 tokio- にも当たるため除く。
+# 表から読まず名前を書く（広げた行は表の上で完全一致の行でなくなり、読む側から消えるため）。
+# tokio-postgres の近い名前 tokio-postgresx は、完全一致の行ではなく前方一致 tokio- に当たる（runtime）ので、下で別に固定する。
 ld_expect "" openidconnectx oauth2x samaelx gcp_authx egg-modex axumx axum-corex actix-webx actix-httpx rocketx warpx poemx salvox hyperx hyper-utilx tower-httpx \
   postgresx dieselx rusqlitex libsqlite3-sysx sea-ormx mysqlx mysql_asyncx redisx mongodbx deadpool-postgresx bb8x async-stdx smolx actix-rtx glommiox monoiox futures-executorx
+ld_expect runtime tokio-postgresx
 ld_expect host fandhe-auth-backendx fandhe-auth-db-pgx fandhe-auth-db-fandhex fandhe-auth-db-migratex fandhe-auth-serverx fandhe-auth-dbx
 ld_expect plugin fandhe-auth-plugin-zz-synthetic
 ld_expect sdk aws-sdk-zz-synthetic google-zz-synthetic facebookzz-synthetic twitterzz-synthetic azure_zz-synthetic
@@ -60,28 +62,39 @@ ld_expect db sqlx-zz-synthetic
 ld_expect runtime tokio-zz-synthetic
 ld_expect host fandhe-zz-synthetic
 ld_expect "" aws-sdkx google faceboo twitte xaws-sdk-a xgoogle-a xfacebook xtwitter xazure_a xfandhe-auth-plugin-a xfandhe-backend-a xsqlx-a xtokio-a
-# lint.sh の実行の試験（#5164）: cargo と各検査をスタブにし、check-lib-deps.sh の終了コード 0 なら lint.sh も 0、1・2 なら lint.sh も失敗する。
-# 呼び出しが `if false`・直前の `exit 0`・`set +e`・ヒアドキュメントで囲まれた形などで効かなくなる変更を検出する。
+# lint.sh の実行の試験（#5164）: cargo と各検査（check-crate-deps.sh・check-openssl-vendored.sh・check-lib-deps.sh）をスタブにし、
+# どれも 0 なら lint.sh も 0、どれか 1 つが 1・2 を返すと lint.sh も失敗する。
+# 呼び出しが消える・`if false`・直前の `exit 0`・ヒアドキュメントで囲まれた形・`|| true` で効かなくなる変更を検出する。
+# `set +e` は検出しない（呼び出しが lint.sh の最後の行のとき、終了コードがそのまま返り挙動が変わらないため）。
 ld_lint="${work_dir}/lint-fx"
 mkdir -p "${ld_lint}/scripts" "${ld_lint}/bin"
 cp "${HOOKS_DIR}/../lint.sh" "${HOOKS_DIR}/../lib.sh" "${ld_lint}/scripts/"
-for ld_s in check-crate-deps check-openssl-vendored; do
-  printf '#!/usr/bin/env bash\nexit 0\n' > "${ld_lint}/scripts/${ld_s}.sh"
+# スタブは STUB_TARGET が自分の名前のときだけ STUB_RC で終わり、それ以外は 0 で終わる。
+for ld_s in check-crate-deps check-openssl-vendored check-lib-deps; do
+  # shellcheck disable=SC2016 # スタブ内で展開させるため単引用符のままにする
+  printf '#!/usr/bin/env bash\n[ "${STUB_TARGET:-}" = "%s" ] && exit "${STUB_RC:-0}"\nexit 0\n' "${ld_s}" > "${ld_lint}/scripts/${ld_s}.sh"
 done
-# shellcheck disable=SC2016 # スタブ内で展開させるため単引用符のままにする
-printf '#!/usr/bin/env bash\nexit "${STUB_LIB_DEPS_RC:?}"\n' > "${ld_lint}/scripts/check-lib-deps.sh"
 for ld_s in cargo cargo-fmt cargo-clippy; do
   printf '#!/usr/bin/env bash\nexit 0\n' > "${ld_lint}/bin/${ld_s}"
 done
 chmod +x "${ld_lint}/scripts/"*.sh "${ld_lint}/bin/"*
-for ld_rc in 0 1 2; do
-  ld_got=0
-  PATH="${ld_lint}/bin:${PATH}" STUB_LIB_DEPS_RC="${ld_rc}" "${HOOK_BASH}" "${ld_lint}/scripts/lint.sh" > /dev/null 2>&1 || ld_got=$?
-  if { [ "${ld_rc}" -eq 0 ] && [ "${ld_got}" -eq 0 ]; } || { [ "${ld_rc}" -ne 0 ] && [ "${ld_got}" -ne 0 ]; }; then
-    pass "lint.sh: check-lib-deps.sh exit ${ld_rc} -> lint.sh exit ${ld_got}"
-  else
-    fail "lint.sh: check-lib-deps.sh exit ${ld_rc} -> lint.sh exit ${ld_got}" "lint.sh must follow check-lib-deps.sh"
-  fi
+ld_got=0
+PATH="${ld_lint}/bin:${PATH}" "${HOOK_BASH}" "${ld_lint}/scripts/lint.sh" > /dev/null 2>&1 || ld_got=$?
+if [ "${ld_got}" -eq 0 ]; then
+  pass "lint.sh: all checks exit 0 -> lint.sh exit 0"
+else
+  fail "lint.sh: all checks exit 0 -> lint.sh exit 0" "got ${ld_got}"
+fi
+for ld_s in check-crate-deps check-openssl-vendored check-lib-deps; do
+  for ld_rc in 1 2; do
+    ld_got=0
+    PATH="${ld_lint}/bin:${PATH}" STUB_TARGET="${ld_s}" STUB_RC="${ld_rc}" "${HOOK_BASH}" "${ld_lint}/scripts/lint.sh" > /dev/null 2>&1 || ld_got=$?
+    if [ "${ld_got}" -ne 0 ]; then
+      pass "lint.sh: ${ld_s}.sh exit ${ld_rc} -> lint.sh exit ${ld_got}"
+    else
+      fail "lint.sh: ${ld_s}.sh exit ${ld_rc} -> lint.sh exit 0" "lint.sh must fail when ${ld_s}.sh fails"
+    fi
+  done
 done
 # lint.sh が check-lib-deps.sh を呼ぶこと（#5164）。呼び出しが消える・コメントアウトされる・`|| true` が付く変更を検出する（行全体の一致）。
 # shellcheck disable=SC2016 # lint.sh の行をそのまま（展開せず）探す
