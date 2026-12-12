@@ -48,6 +48,7 @@ esac
 
 # HEAD が親を 2 つ持つ merge commit で、第 2 親が PR の head であること（古い merge ref・想定外の checkout を判定に使わない）
 parents="$(git rev-list --parents -n 1 HEAD 2> /dev/null)" || emit true
+# here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は git rev-list --parents -n 1 HEAD の出力（commit ID）で、秘密値を含まず、秘密値には当たらない（2026-12-12 の利用者の答え。#6203）。
 read -r _ first second extra <<< "${parents}"
 [ -n "${first:-}" ] && [ -n "${second:-}" ] && [ -z "${extra:-}" ] || emit true
 [ "${second}" = "${PR_HEAD_SHA}" ] || emit true

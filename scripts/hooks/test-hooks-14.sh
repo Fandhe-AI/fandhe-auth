@@ -117,6 +117,7 @@ git commit -q -m "change octopus-b"
 git checkout -q --detach main
 # octopus の戦略は -q でも進捗を出すため捨てる
 git merge -q --no-ff --no-edit octopus-a octopus-b > /dev/null
+# here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は 試験用の一時リポジトリの git rev-list --parents -n 1 HEAD の出力（commit ID）で、秘密値を含まず、秘密値には当たらない（2026-12-12 の利用者の答え。#6203）。
 read -r _ _ octopus_second octopus_third octopus_extra <<< "$(git rev-list --parents -n 1 HEAD)"
 if [ "${octopus_second:-}" = "${octopus_a}" ] && [ -n "${octopus_third:-}" ] && [ -z "${octopus_extra:-}" ]; then
   cc_expect "octopus merge (3 parents) is true" "macos=true" pull_request main "${octopus_a}"

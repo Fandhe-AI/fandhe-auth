@@ -1065,6 +1065,7 @@ for f in "${wfdir}"/* "${wfdir}"/.[!.]* "${wfdir}"/..?*; do
       esac
       cannot "a job in another workflow file has the same check name as a required check: ${shown}"
     fi
+  # here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は awk が workflow ファイルから取り出した job 名と job ID で、秘密値を含まず、秘密値には当たらない（2026-12-12 の利用者の答え。#6203）。
   done <<< "${oparsed}"
 done
 # 自己確認: 一覧が検査する ci.yml 自身を 1 回も見なかったなら、一覧が壊れている（glob が展開されなかった等）。全ファイルを飛ばして通さない。

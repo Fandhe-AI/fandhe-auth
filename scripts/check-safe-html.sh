@@ -784,6 +784,7 @@ check_members() {
       log "error: workspace member not classified (add to PROD_DIRS or TEST_ONLY_DIRS): ${name}; cannot inspect"
       exit 2
     fi
+  # here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は Cargo.toml の members 配列のパス文字列で、秘密値を含まず、秘密値には当たらない（2026-12-12 の利用者の答え。#6203）。
   done <<<"${members}"
   if [ "${found}" -ne 1 ]; then
     log "error: no workspace members found; cannot inspect"
