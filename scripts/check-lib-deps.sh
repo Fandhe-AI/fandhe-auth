@@ -2,8 +2,8 @@
 # 本体の段階 1 の crate の通常の依存に、禁止の crate が 0 件であることを `cargo tree` で検査する（TASK-714 (1/8)・LIB-2・DPOL-1）。
 # 本体（core・secret・db-tests・client）は、外部ログイン Plugin・組込み先の crate・接続先ごとの SDK・HTTP のサーバー側の枠組み・
 # DB ドライバー・非同期ランタイムに依存しない（LIB-2。DPOL-1 を維持する。A-2026-10-30-2）。この検査はその機械的な入れ物で、
-# 禁止の一覧（FORBIDDEN）の中身の充足は #5159（plugin・host）・#5160（sdk）・#5161（http・db・runtime）で作り、残りの判定は #6204（plugin・host）・#6209（sdk）・#6213（http・db・runtime）が追った。
-# CI への搭載は scripts/lint.sh の末尾からこの検査を呼ぶ形（#5164。CI の lint ジョブは `make lint` を呼ぶ）、手順の文書は #5165 が担う。
+# 禁止の一覧（FORBIDDEN）の中身の充足は #5159（plugin・host）・#5160（sdk）・#5161（http・db・runtime）で作った。残りの判定（#6204・#6209・#6213）のうち済んだのは 5 行の追加だけで、ほかの候補は今は足さない（下の表のコメントを見よ）。
+# CI への搭載は scripts/lint.sh の末尾からこの検査を呼ぶ形で結線した（#5164。CI の lint ジョブは `make lint` を呼ぶ）。手順の文書は #5165 が担う。
 # 検査を外す引数・環境変数は作らない（DPOL-30〜32）。呼び出し元: `make lib-deps`（名前は暫定で、人が確定する）・scripts/lint.sh。
 #
 # 走査（合否）: BODY_PKGS の crate ごとに `cargo tree --locked -p <crate> -e features,normal,build --target all --prefix none` を流し、
@@ -37,10 +37,13 @@ BODY_PKGS=(
 )
 
 # 禁止の表（〔提案〕・暫定）。区分: plugin・host・sdk・http・db・runtime・http-client・browser。区分ごとの見直しは #5159（plugin・host）・#5160（sdk）・#5161（http・db・runtime）。
-# 2026-12-12 に利用者が、今の表を採り HTTP クライアントの 4 名と web-sys を足すと答えた（一括の答え。範囲は会話で示した表の推奨の欄まで。#6204・#6209・#6213。
-# 根拠は LIB-2・LIB-16・HOST-7・DPOL-1・D-2026-12-12-3）。区分名 http-client・browser と exact にすることは Claude の案。足したのは検査を強める 5 行で、消した行・狭めた行は無い。
+# 2026-12-12 に利用者が、今の表を採り HTTP クライアントの 4 名と web-sys を足すと答えた（一括の答え。範囲は会話で示した表の推奨の欄まで。#6204・#6209・#6213）。
+# 表の採用と 5 名の追加の出どころは D-2026-12-12-1 の (3)(c)。区分まで含むと読むのは記録者の読み（同 (4)(d)。新しい 2 区分 http-client・browser は D-2026-12-12-3 の (4)(f)）。
+# TASK-714 の対象に HOST-7・DPOL-1 を足すのは D-2026-12-12-3。区分の名前は 2026-12-12 の答えで今の名前のまま（D-2026-12-12-4）。完全一致にすることは Claude の案。足したのは検査を強める 5 行で、消した行・狭めた行は無い。
 # 足さない（今は。D-2026-12-12-3）: wasm-bindgen・js-sys（js-sys は誤検出のおそれ）・AWS の SDK の下回り（aws-smithy-*・aws-sigv4・aws-types。aws-config・aws-sdk- で今の表が見つける）。
-# 見直す場合は利用者に伺う。deny.toml の bans の一覧は TASK-668 のまま（この表は bans の代わりではない）。
+# 「誤検出のおそれ」「今の表で見つける」の理由は main の材料で、利用者の答えの範囲ではない。
+# #6204・#6209 の残りの候補も今は足さない（D-2026-12-12-4 の (3)。fandhe- で始まる名前は family の行で今も当たる）。見直すのは TASK-668 の一覧を作るとき、または当たる crate を足すとき。
+# deny.toml の bans の一覧は TASK-668 のまま（この表は bans の代わりではない）。
 # plugin・host の行の集合は #5159 で見直した〔提案〕で、決めるのは人（ACPT-7）。足した行は PoC-15 の deps_check.py の一覧・
 # spec の名指し・DPOL-7 に出典を持つ。LIB-2 の「SAML の実装」は plugin の区分の samael の行で持つ（ほかの実装の名前は未確認のため足さない）。
 # fandhe-backend・fandhe-backend- の区分は #5161 で host から http へ移した（fandhe-backend は HTTP のサーバー側の枠組みで、DPOL-1 は HTTP サーバーと別に名指しする）。

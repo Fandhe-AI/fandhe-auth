@@ -7,7 +7,8 @@
 #
 # 表の値は spec の〔提案〕（LIB は検討中）から引いた暫定。表を変える（crate・辺を足す）ときは利用者に確かめる。
 # 外部の禁止 crate（非同期ランタイム・DB ドライバー・HTTP の枠組み・SDK 等）の検査は scripts/check-lib-deps.sh（TASK-714。こちらは workspace 内の辺だけ）。
-# 禁止の表の充足（#5159〜#5161。残りの判定は #6204・#6209・#6213）と CI への搭載（lint.sh の末尾から呼ぶ。#5164）は済んだ。
+# 外部の禁止の表（check-lib-deps.sh）の CI への結線（lint.sh の末尾から呼ぶ。#5164）と、HTTP クライアント・web-sys の 5 行の追加（#6213・#6204・#6209）は済んだ。
+# ほかの候補は今は足さない（check-lib-deps.sh の表のコメントを見よ）。
 # #5163: client が本体のサーバー側（core・db-tests）に依存しないことは、この許可表で見る（client の行は secret だけ。LIB-16）。試験は test-hooks-7.sh。
 # TODO(TASK-663): RP 向け crate・共有型・画面の crate の DB 非依存（DPOL-7）の検査を足す
 set -euo pipefail

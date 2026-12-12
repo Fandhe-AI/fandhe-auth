@@ -212,7 +212,12 @@ fandhe-auth-${cd_target} = { path = \"../${cd_target}\", optional = true }"
     cd_run "NG: client -> ${cd_target} as optional dependency" 1 "forbidden dependency: fandhe-auth-client -> fandhe-auth-${cd_target}"
   done
 else
-  echo "ok - crate-deps: skipped (cargo not found)"
+  # cargo が無いとき、CI では失敗にする（#5163 の試験を素通りさせない。part 12 と同じ形）。ローカルは skip。
+  if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
+    fail "crate-deps: cargo is required in CI" "missing prerequisite"
+  else
+    echo "ok - crate-deps: skipped (cargo not found)"
+  fi
 fi
 
 # ---- check-openssl-vendored.sh: R4 の設定の読み取りは最初の Cargo の前に済み、読めない・include は fail-closed（#6037）
