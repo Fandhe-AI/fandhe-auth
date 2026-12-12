@@ -9,8 +9,10 @@ source "$(dirname "${BASH_SOURCE[0]}")/test-hooks-core.sh"
 
 cd "${work_dir}"
 
-# (A) plugin・host の表の試験（TASK-714 (2/8)・LIB-2）。cargo 不要。実のスクリプトを source して実の表を照合する。
+# (A) 禁止の表の試験（TASK-714・LIB-2。区分は plugin・host・sdk・http・db・runtime・http-client・browser の 8 つ）。cargo 不要。実のスクリプトを source して実の表を照合する。
 # 行を消す・緩めるとここが落ちる。当たってはならない名前（本体・近い名前）も固定する。
+# 前方一致の行（prefix・family）は、実在の名前に加えて合成した名前（zz-synthetic。当たる）と接頭辞の境界の近い名前（当たらない）を持つ。
+# 完全一致の行は、合成した近い名前（末尾に x を足したもの。当たらない）を持つ。前方一致を完全一致に狭める変異と、完全一致を前方一致に広げる変異を検出する（#6213）。
 ld_tbl() {
   (
     # shellcheck source=../check-lib-deps.sh
@@ -40,6 +42,25 @@ ld_expect "" http-body futures-core futures-util async-trait tokiox sqlxx pin-pr
 ld_expect sdk aws-config aws-sdk-s3 aws-sdk-sts google-cloud-storage google-apis-common yup-oauth2 gcp_auth egg-mode facebook facebook-graph twitter twitter-v2 azure_core azure_identity
 ld_expect "" aws-lc-rs aws-lc-sys aws-configx googletest yup-oauth2-x gcp_auth_x azure ring jsonwebtoken
 ld_expect "" fandhe-auth-core fandhe-auth-secret fandhe-auth-db-tests fandhe-auth-client openidconnect-x fandhe xfandhe-a
+# 足した 5 行（2026-12-12。#6213・#6204・#6209）: 区分名つきで当たる。近い名前（末尾に x）は完全一致のため当たらない。
+ld_expect http-client reqwest ureq isahc surf
+ld_expect browser web-sys
+ld_expect "" reqwestx ureqx isahcx surfx web-sysx
+# 前方一致 9 行と family 1 行: 合成した名前（当たる。区分名つき）と、接頭辞の境界の近い名前（当たらない）
+ld_expect plugin fandhe-auth-plugin-zz-synthetic
+ld_expect sdk aws-sdk-zz-synthetic google-zz-synthetic facebookzz-synthetic twitterzz-synthetic azure_zz-synthetic
+ld_expect http fandhe-backend-zz-synthetic
+ld_expect db sqlx-zz-synthetic
+ld_expect runtime tokio-zz-synthetic
+ld_expect host fandhe-zz-synthetic
+ld_expect "" aws-sdkx google faceboo twitte xaws-sdk-a xgoogle-a xfacebook xtwitter xazure_a xfandhe-auth-plugin-a xfandhe-backend-a xsqlx-a xtokio-a
+# lint.sh が check-lib-deps.sh を呼ぶこと（#5164）。呼び出しが消える・コメントアウトされる・`|| true` が付く変更を検出する（行全体の一致）。
+# shellcheck disable=SC2016 # lint.sh の行をそのまま（展開せず）探す
+if grep -Fxq '"${DIR}/check-lib-deps.sh"' "${HOOKS_DIR}/../lint.sh"; then
+  pass "lint.sh calls check-lib-deps.sh as a bare command line"
+else
+  fail "lint.sh calls check-lib-deps.sh as a bare command line" "line not found in scripts/lint.sh"
+fi
 # 表が本体の crate 自身に当たるなら検査不能（2）
 ld_rc=0
 (
@@ -110,7 +131,7 @@ ld_run "OK: no dependencies" 0
 # (2) core が禁止 crate に normal で依存
 ld_write core "[dependencies]
 ${dep_line}"
-ld_run "NG: direct normal dependency" 1 "violation: fandhe-auth-core -> ${ld_bad}"
+ld_run "NG: direct normal dependency" 1 "violation: fandhe-auth-core -> ${ld_bad} [runtime]"
 # (3) dev-dependencies だけ
 ld_write core "[dev-dependencies]
 ${dep_line}"
@@ -119,7 +140,7 @@ ld_write core ""
 # (4) client が中間 crate 経由で推移的に依存
 ld_write client '[dependencies]
 mid = { path = "../mid" }'
-ld_run "NG: transitive dependency" 1 "violation: fandhe-auth-client -> ${ld_bad}"
+ld_run "NG: transitive dependency" 1 "violation: fandhe-auth-client -> ${ld_bad} [runtime]"
 ld_write client ""
 # (4a) core が plugin の crate に normal で依存（TASK-714 (2/8)）
 ld_write plugin-oidc ""
@@ -179,6 +200,24 @@ printf '[package]\nname = "mid-db"\nversion = "0.0.0"\nedition = "2021"\n[depend
 ld_write client '[dependencies]
 mid-db = { path = "../mid-db" }'
 ld_run "NG: transitive db dependency" 1 "violation: fandhe-auth-client -> sqlx-postgres [db]"
+ld_write client ""
+# (4h) core が HTTP クライアントの具象 crate に normal で直接依存（足した 5 行の実行の試験。#6213）
+mkdir -p "${ld_fx}/crates/reqwest/src"
+printf '[package]\nname = "reqwest"\nversion = "0.0.0"\nedition = "2021"\n' > "${ld_fx}/crates/reqwest/Cargo.toml"
+: > "${ld_fx}/crates/reqwest/src/lib.rs"
+ld_write core '[dependencies]
+reqwest = { path = "../reqwest" }'
+ld_run "NG: direct http-client dependency" 1 "violation: fandhe-auth-core -> reqwest [http-client]"
+ld_write core ""
+# (4i) client が中間 crate 経由で web-sys に推移的に依存
+mkdir -p "${ld_fx}/crates/web-sys/src" "${ld_fx}/crates/mid-web/src"
+printf '[package]\nname = "web-sys"\nversion = "0.0.0"\nedition = "2021"\n' > "${ld_fx}/crates/web-sys/Cargo.toml"
+: > "${ld_fx}/crates/web-sys/src/lib.rs"
+printf '[package]\nname = "mid-web"\nversion = "0.0.0"\nedition = "2021"\n[dependencies]\nweb-sys = { path = "../web-sys" }\n' > "${ld_fx}/crates/mid-web/Cargo.toml"
+: > "${ld_fx}/crates/mid-web/src/lib.rs"
+ld_write client '[dependencies]
+mid-web = { path = "../mid-web" }'
+ld_run "NG: transitive browser dependency" 1 "violation: fandhe-auth-client -> web-sys [browser]"
 ld_write client ""
 # (5) 対象の crate を 1 つ外す
 rm -rf "${ld_fx}/crates/secret"
