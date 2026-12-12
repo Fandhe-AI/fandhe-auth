@@ -7,6 +7,7 @@
 
 この文書は実行したコマンドと出力の事実だけを書く。判定・「確定」への変更・例外の承認は人が行う（`ACPT-7`）。
 「検証済み」とは書かない（確認の材料集めは 2/4 の範囲で、判定は人が行う）。判定の欄は空けてある。spec の本文は転記せず ID で引く。
+（→ 2026-12-12 追記: 利用者の判定を 4 つの判定の節と 2/4 の表に書いた。検証の記録は 2/4 の 6e。上の文は記録した時点のもので、書き換えない）
 
 ## 1/4 本体の直接の依存から暗号に関わる部品を洗い出す（#5167）
 
@@ -86,6 +87,8 @@
 | WebAuthn | passkey の登録・認証の検証 | 0 件 | `webauthn-rs`（0.5.5 は PoC で既定 options を実測した版で、本番の導入候補として選定した版ではない。版は `dependency-policy.md`・`PKEY-4` に従い別に決める）。`openssl` を引く根は `webauthn-rs` 系に限る。置く crate は未定 | 未導入 | `PKEY-4`・`DPOL-10`・`DPOL-11` | （空） |
 | TOTP | RFC 6238 の検証（定数時間の比較） | 0 件 | 検証済みの既存実装を使い自作しない。本番の crate は未定（`TASK-762`。評価は `PoC-18`） | 未導入 | `AMTH-2`・`AMTH-3`・`DPOL-47` | （空） |
 
+（→ 2026-12-12 追記: 上の表の「検証済みかの確認」の列の答えは、2/4 の 5 の表と 8 の判定に書いた。表は記録した時点のもので、書き換えない）
+
 補足（`LIB-21` が挙げる他の基本処理）:
 
 - ハッシュ・HMAC の保存の形の根拠は `SECR-4`・`SECR-8`・`SECR-34`。直接の依存は 0 件。
@@ -114,7 +117,9 @@
 
 ### 8. 判定
 
-（人が記入する。空欄）
+判定者: 利用者。日付: 2026-12-12。この節を名指しした問いに、利用者が「満たす」を選んだもので、記入は Claude が代わりに行った（#5166）。
+
+- 記録の時点の受入基準を満たす。本体の暗号に関わる外部の依存は 0 件で、`c32e611` でも 0 件である（2/4 の 6e）。
 
 ## 2/4 各部品が検証済みの既存実装かの確認（#5168）
 
@@ -162,14 +167,14 @@
 
 | crate・版 | license | repository | `rust-version` | 最新（`cargo search`） | spec にある記録の ID | 検証済みかの判定 |
 |---|---|---|---|---|---|---|
-| `ring` 0.17.14 | Apache-2.0 AND ISC | `briansmith/ring` | 1.66.0 | 0.17.14（同版） | `DPOL-4`・`DPOL-46`・`PoC-10` | （空） |
-| `untrusted` 0.9.0 | ISC | `briansmith/untrusted` | 宣言なし | 0.9.0（同版） | `ring` の依存先。個別の記録は確かめていない | （空） |
-| `getrandom` 0.2.17 | MIT OR Apache-2.0 | `rust-random/getrandom` | 宣言なし | 0.4.3（0.2 系の最新かは未確認） | `ring` の依存先。個別の記録は確かめていない | （空） |
-| `getrandom` 0.4.3 | MIT OR Apache-2.0 | `rust-random/getrandom` | 1.85 | 0.4.3（同版） | 個別の記録は確かめていない | （空） |
-| `rand` 0.10.4 | MIT OR Apache-2.0 | `rust-random/rand` | 1.85 | 0.10.4（同版） | `DPOL-4` | （空） |
-| `rand_core` 0.10.1 | MIT OR Apache-2.0 | `rust-random/rand_core` | 1.85 | 0.10.1（同版） | 個別の記録は確かめていない | （空） |
-| `rand_xorshift` 0.5.0 | MIT OR Apache-2.0 | `rust-random/rngs` | 1.85 | 0.5.0（同版） | 個別の記録は確かめていない | （空） |
-| `chacha20` 0.10.2 | MIT OR Apache-2.0 | `RustCrypto/stream-ciphers` | 1.85 | 0.10.2（同版） | 個別の記録は確かめていない | （空） |
+| `ring` 0.17.14 | Apache-2.0 AND ISC | `briansmith/ring` | 1.66.0 | 0.17.14（同版） | `DPOL-4`・`DPOL-46`・`PoC-10` | 検証済み（範囲と例外は 6e・8） |
+| `untrusted` 0.9.0 | ISC | `briansmith/untrusted` | 宣言なし | 0.9.0（同版） | `ring` の依存先。個別の記録は確かめていない | 例外として受け入れる（6e・8） |
+| `getrandom` 0.2.17 | MIT OR Apache-2.0 | `rust-random/getrandom` | 宣言なし | 0.4.3（0.2 系の最新かは未確認） | `ring` の依存先。個別の記録は確かめていない | 検証済み（範囲と例外は 6e・8） |
+| `getrandom` 0.4.3 | MIT OR Apache-2.0 | `rust-random/getrandom` | 1.85 | 0.4.3（同版） | 個別の記録は確かめていない | 検証済み（範囲と例外は 6e・8） |
+| `rand` 0.10.4 | MIT OR Apache-2.0 | `rust-random/rand` | 1.85 | 0.10.4（同版） | `DPOL-4` | 検証済み（範囲と例外は 6e・8） |
+| `rand_core` 0.10.1 | MIT OR Apache-2.0 | `rust-random/rand_core` | 1.85 | 0.10.1（同版） | 個別の記録は確かめていない | 検証済み（範囲と例外は 6e・8） |
+| `rand_xorshift` 0.5.0 | MIT OR Apache-2.0 | `rust-random/rngs` | 1.85 | 0.5.0（同版） | 個別の記録は確かめていない | 対象外（暗号用途でない。6e・8） |
+| `chacha20` 0.10.2 | MIT OR Apache-2.0 | `RustCrypto/stream-ciphers` | 1.85 | 0.10.2（同版） | 個別の記録は確かめていない | 検証済み（範囲と例外は 6e・8） |
 
 - 「`rust-version` が MSRV 以下か」（K11 の観点）は、MSRV の値を本節では再掲しない（`Cargo.toml` の値と `D-2026-11-20-14` を見て人が比べる）。
 - `ring` を `host-stub`（試験専用の stub）が引くことと `DPOL-4` の PoC の一覧との関係は、人が確かめる。
@@ -180,11 +185,11 @@
 
 | 区分 | 候補 | spec にある記録の ID | lock での出所 | 最新（`cargo search`） | 検証済みかの判定 |
 |---|---|---|---|---|---|
-| 署名 | `aws-lc-rs`・`ring`・`jsonwebtoken`（`aws_lc_rs` の feature のみ） | `DPOL-4`・`DPOL-10`・`DPOL-11`・`DPOL-17`・`PoC-5` | `aws-lc-rs`・`jsonwebtoken` は lock に無く測れない。`ring` 0.17.14 は本体には未導入だが workspace の `Cargo.lock` に `host-stub` 経由と `it-harness` の dev 依存（直接）で収録済みで、出所・checksum・advisory は結果 1 を参照する | `aws-lc-rs` 1.19.0、`jsonwebtoken` 12.0.0 | （空） |
-| 検証 | 署名と同じ既存の crate | `DPOL-18`・`DPOL-21` | 署名と同じ。`ring` は結果 1 を参照し、他は lock に無く測れない | 同上 | （空） |
-| 乱数 | 本体は持たず組込み先が実装（`Rng`） | `HOST-2`・`HOST-22` | 本体の依存は 0 件 | 該当なし | （空） |
-| WebAuthn | `webauthn-rs` | `PKEY-4`・`DPOL-10` | 測れない | 0.6.2（PoC で実測した 0.5.5 とは別の版。選定は別に行う） | （空） |
-| TOTP | 本番の crate は未定 | `AMTH-3`・`PoC-18`・`TASK-762` | 測れない | 該当なし | （空） |
+| 署名 | `aws-lc-rs`・`ring`・`jsonwebtoken`（`aws_lc_rs` の feature のみ） | `DPOL-4`・`DPOL-10`・`DPOL-11`・`DPOL-17`・`PoC-5` | `aws-lc-rs`・`jsonwebtoken` は lock に無く測れない。`ring` 0.17.14 は本体には未導入だが workspace の `Cargo.lock` に `host-stub` 経由と `it-harness` の dev 依存（直接）で収録済みで、出所・checksum・advisory は結果 1 を参照する | `aws-lc-rs` 1.19.0、`jsonwebtoken` 12.0.0 | 保留（本体に採る版を決めるときに検証する。試験専用の分は 6e・8） |
+| 検証 | 署名と同じ既存の crate | `DPOL-18`・`DPOL-21` | 署名と同じ。`ring` は結果 1 を参照し、他は lock に無く測れない | 同上 | 同上 |
+| 乱数 | 本体は持たず組込み先が実装（`Rng`） | `HOST-2`・`HOST-22` | 本体の依存は 0 件 | 該当なし | 判定する部品が無い（本体の依存 0 件） |
+| WebAuthn | `webauthn-rs` | `PKEY-4`・`DPOL-10` | 測れない | 0.6.2（PoC で実測した 0.5.5 とは別の版。選定は別に行う） | 保留（同上） |
+| TOTP | 本番の crate は未定 | `AMTH-3`・`PoC-18`・`TASK-762` | 測れない | 該当なし | 保留（同上） |
 
 ### 6. 結果 3: 出所や検証の記録を確かめられない部品（受入基準 (b)）
 
@@ -315,16 +320,93 @@
 - 候補 3 件のうち `aws-lc-rs`（1.20.0）と `webauthn-rs`（0.6.3）は、最新の安定版が 6a の検索で返った版より新しい。`jsonwebtoken` は同じ 12.0.0 である。採用版は未確定のため、どの版の資料かは表のとおり版ごとに分けて読む。
 - この節は 6・6c の「未確認」の一部（yanked・最新安定版・`getrandom` 0.2 系の最新・外部の資料）に対する後の資料で、「検証済み」の基準そのもの・各部品の判定は未定のまま（7 を参照。判定の欄は空）。
 
+### 6e. 今の `Cargo.lock` での検証（2026-12-12 追記）
+
+2/4 の表と 6d は、記録した後に lock へ入った crate を載せていない。判定の前に、今の lock を対象に検証した記録である。上の文は記録した時点の事実として変えていない。
+
+- 対象の commit: `c32e611`（`Cargo.lock` は 106 crate。2/4 の時点は 69）。検証は AI（`security-auditor`）が流し、下の 13 件の事実は別に crates.io と GitHub の API で取り直した。AI の検証は安全の確定ではない（CG-2）。
+- 基準（決めたのは利用者で、2026-12-12 の答え。原文は 8 の「利用者の答えの原文」）。`DPOL-47` の「保守されている既存 crate」を次の 3 つに分けた。外部の監査・形式検証の記録は合否に入れない。
+    - A 出所: crates.io の registry から来ていて、lock の checksum と取得した `.crate` の sha256 が一致する
+    - B 安全: 今の版に掛かる未対応の advisory が 0 件（RustSec と上流の公開分）で、yanked でない
+    - C 保守: 上流が archived でなく、保守が続いている証拠がある
+
+| コマンド | 終了コード | 結果 |
+|---|---|---|
+| `make crypto-scan`・`make check` | 0・0 | C1〜C5 は各 0。本番 55・試験専用 137 ファイル、違反 0 |
+| `make lib-deps`・`make no-vendored` | 0・0 | 0 件 |
+| `make audit-cfg` → `cargo-audit audit`（ルートと `crates/trial-deps/fuzz` の lock） | 0 → 0・0 | advisory 1641 件、脆弱性・警告 0 件 |
+| `make audit-cfg-nofetch` | 2 | 取得なしの実行の前に流す確認。手元の advisory-db に追跡されていないファイルが 1 件（`hugepage-rs` の advisory の下書き。この crate は lock に無い）あり止まった |
+| `cargo-audit audit --no-fetch --db <新しく取った advisory-db>`（両方の lock） | 0・0 | 同じ commit `9af89d8` で 0 件。B のうち RustSec の分は 2 つ上の行（既定の手順の `make audit-cfg` と取得ありの監査）、上流の公開分は下の表と 6d による。この行は追加の照合である |
+| `cargo tree --locked -p <crate> -e normal,build,dev --target all --all-features`（`core`・`secret`・`db-tests`・`client`・`plugin-oidc`） | 0 | 外部の crate は 5 つとも 0 件 |
+| lock の checksum と手元の `.crate` の sha256 の照合 | — | ルート 93 件・fuzz 10 件が全て一致 |
+
+対象の 23 件は、全て A と B を満たした。どれも試験専用の crate（`rp-stub`・`it-harness`・`load-harness`・`trial-deps`）が引くもので、本体の crate が引くものは 0 件である。C の結果と、2/4・6d に無かった 13 件の事実は次のとおり。
+
+| crate・版 | 引く根 | yanked・公開日・最新の安定版 | advisory（今の版は、どの範囲の表記にも入らない） | 上流と保守（2026-12-12 の時点） | C |
+|---|---|---|---|---|---|
+| `ring` 0.17.14・`getrandom` 0.2.17・0.4.3・`rand` 0.10.4・`rand_core` 0.10.1・`chacha20` 0.10.2・`aws-lc-rs` 1.19.0・`jsonwebtoken` 12.0.0（8 件） | 2/4 と末尾の追記。`getrandom` 0.4.3 の根には、記録の後に `jsonwebtoken` と `ring` の build の経路も加わった | 6d のとおり | 6d のとおり | 6d のとおり | 満たす |
+| `untrusted` 0.9.0 | `ring` 経由 | 6d のとおり | 6d のとおり | 下の 0.7.1 と同じ | 満たさない |
+| `untrusted` 0.7.1 | `trial-deps`（dev。`aws-lc-rs` 経由） | yanked でない。2020-04-28。0.9.0 | `RUSTSEC-2018-0001`（`>= 0.6.2` で修正済み） | `briansmith/untrusted`。最終 commit 2021-07-13。`SECURITY.md` なし。panic の報告 #74（2026-11-23）は返答が無い | 満たさない |
+| `aws-lc-sys` 0.47.0 | `trial-deps`（dev。`aws-lc-rs` 経由） | yanked でない。2026-10-28。0.48.0 | 6d の `aws-lc-rs` の行のとおり | `aws/aws-lc-rs`。最終 commit 2026-12-11 | 満たす |
+| `pem` 4.0.0 | `trial-deps`（dev） | yanked でない。2026-07-28。同版 | 0 件 | `jcreekmore/pem-rs`。最終 commit 2026-07-28。`SECURITY.md` なし | 満たす |
+| `signature` 3.0.0 | `trial-deps`（dev。`jsonwebtoken` 経由） | yanked でない。2026-05-02。同版 | 0 件 | `RustCrypto/traits`。最終 commit 2026-11-13。`SECURITY.md` あり | 満たす |
+| `simple_asn1` 0.6.4 | 同上 | yanked でない。2026-02-12。同版 | `RUSTSEC-2021-0125`（`>= 0.6.1` で修正済み） | `acw/simple_asn1`。最終 commit 2026-02-12。`SECURITY.md` なし | 満たす |
+| `zeroize` 1.9.2 | `trial-deps`（dev。`aws-lc-rs`・`jsonwebtoken` 経由） | yanked でない。2026-11-17。同版 | 0 件（上流の repo の公開分 6 件は、どれも別の crate のもの） | `RustCrypto/utils`。最終 commit 2026-12-11。`SECURITY.md` あり | 満たす |
+| `zeroize_derive` 1.5.0 | 同上（`zeroize` 経由） | yanked でない。2026-06-12。同版 | `RUSTSEC-2021-0115`（`>= 1.1.1` で修正済み） | 同上 | 満たす |
+| `base64` 0.22.1 | `rp-stub`・`it-harness`・`load-harness` | yanked でない。2024-04-30。0.23.1 | `RUSTSEC-2017-0004`（`>= 0.5.2` で修正済み） | `marshallpierce/rust-base64`。最終 commit 2026-11-19。`SECURITY.md` なし。符号化で、暗号ではない | 満たす |
+| `base64` 0.23.1 | `trial-deps`（dev。`jsonwebtoken`・`pem` 経由） | yanked でない。2026-08-04。同版 | 同上 | 同上 | 満たす |
+| `num-bigint` 0.4.8 | `trial-deps`（dev。`simple_asn1` 経由） | yanked でない。2026-07-05。0.5.1 | `GHSA-v935-pqmr-g8v9`（0.4.3 で修正済み） | `rust-num/num-bigint`。最終 commit 2026-08-21。`SECURITY.md` なし | 満たす |
+| `cpufeatures` 0.3.1 | `trial-deps`（dev。`chacha20` 経由） | yanked でない。2026-08-26。0.3.2 | 0 件（`zeroize` と同じ） | `RustCrypto/utils`。`zeroize` と同じ | 満たす |
+| `rand_xorshift` 0.5.0 | 2/4 のとおり | 6d のとおり | 6d のとおり | 6d のとおり。暗号用途でない乱数 | 対象外 |
+| `rapidhash` 4.5.1 | `trial-deps`（`metrics` 経由） | yanked でない。2026-07-03。同版 | 0 件 | `hoxxep/rapidhash`。最終 commit 2026-07-03。暗号用途でないハッシュ | 対象外 |
+| `core_detect` 1.0.0 | `trial-deps`（dev。`proptest` 経由） | yanked でない。2021-05-09。同版 | 0 件 | `thomcc/core_detect`。最終 commit 2021-05-09。CPU の機能の判別 | 対象外 |
+
+- C を「満たす」とした中の注意: `ring` は 2025-03-11 の 0.17.14 からリリースが無い（上流の更新は続いている）。`getrandom` 0.2.17 は古い系列で、上流の `SECURITY.md` が対象とするのは最新版だけである。`simple_asn1` の保守の証拠は、2026-02-12 のリリースと commit だけである。
+- `untrusted` の #74 の関数（`read_partial`）は、`ring` 0.17.14 と `aws-lc-rs` 1.19.0 のソースで使用が 0 件だった。
+- `jsonwebtoken` の patched の欄が空の advisory 2 件（6d）は、12.0.0 のソースで、空の HMAC キーの拒否と `sub`・`iss`・`aud` の型違いの拒否を読んだ。実行しての確認はしていない。
+- `aws-lc-rs` 1.20.0（2026-12-12 公開）は安全に関わる修正を含む（advisory は出ていない）。lock は 1.19.0 で、使うのは試験だけである。
+- 本番メンバーの試験以外のコードを目視し、暗号の基本処理の自作は 0 件だった。試験のコードは一部だけを目視し、残りは `grep` で見た。
+- `webauthn-rs`・`openssl`・`rsa`・`sha2` は lock に無い。
+- 確かめていないこと: `cargo deny`（`deny.toml` が無い。`TASK-668`）、crates.io の中身と上流の git のソースの一致、ビルド用の crate（`cc`・`cmake` など）の C、外部の監査の報告書の中身。
+- 参照した URL（確認日 2026-12-12）: `https://crates.io/api/v1/crates/<crate>`、`https://github.com/<上の表の上流>`（`SECURITY.md`・`/security/advisories`・`/commits`）、`https://github.com/briansmith/untrusted/issues/74`、`https://github.com/RustSec/advisory-db/tree/main/crates`、`https://github.com/advisories`（`ecosystem=rust&affects=<crate>`）
+
 ### 7. 人が決めること
 
 - 「検証済み」の基準（K11 の観点で足りるか、監査の記録を要るとするか）と、各部品の判定。
 - 試験専用の crate の依存（`ring`・`rand` 系など）を検査の対象に含めるか。
 - advisory に該当が出た場合の扱い（`DPOL-35`。今回は該当 0 件）。
+- （→ 2026-12-12 追記: 基準と各部品の判定、試験専用の crate の依存の扱いは、8 の判定に書いた。上の文は記録した時点のもので、書き換えない）
 - 署名・WebAuthn・TOTP の crate の選定（`TASK-762` 等）。
 
 ### 8. 判定
 
-（人が記入する。空欄）
+判定者: 利用者。日付: 2026-12-12。main が検証の結果と判定の案を示し、利用者が「ok」と答えたもので、記入は Claude が代わりに行った（#5166。原文は下）。
+
+判定の範囲は `c32e611` の `Cargo.lock` にある版を、試験専用の crate で使うことまで。基準は 6e の A〜C で、外部の監査の記録は必須にしない。
+
+| 対象 | 判定 |
+|---|---|
+| `ring` 0.17.14、`getrandom` 0.2.17・0.4.3、`rand` 0.10.4、`rand_core` 0.10.1、`chacha20` 0.10.2、`aws-lc-rs` 1.19.0、`aws-lc-sys` 0.47.0、`jsonwebtoken` 12.0.0、`pem` 4.0.0、`signature` 3.0.0、`simple_asn1` 0.6.4、`zeroize` 1.9.2、`zeroize_derive` 1.5.0、`base64` 0.22.1・0.23.1、`num-bigint` 0.4.8、`cpufeatures` 0.3.1（18 件） | 検証済み |
+| `untrusted` 0.9.0・0.7.1 | 例外として受け入れる。C を満たさないが、`ring` と `aws-lc-rs` が内部で使うため単独では外せず、未対応の不具合の関数はどちらも使っていない。`ring` か `aws-lc-rs` の版を上げるときと、2027-06-12 の早い方で見直す（期限は、同じ日の名指しの問いへの利用者の選択。追跡先は #6553） |
+| `rand_xorshift` 0.5.0、`rapidhash` 4.5.1、`core_detect` 1.0.0 | 対象外（暗号用途でない） |
+| これから本体に入れる署名・WebAuthn・TOTP の部品 | 保留。採用する版を決めるときに検証する |
+
+利用者の答えの原文（2026-12-12。Claude Code での利用者との対話。書き写したのは Claude）:
+
+- 利用者の依頼: 「claude で検証できないですか？問題なかったら検証済みに変更したいです」
+- main が示した基準: 「「検証済み」の基準は、次の 3 つとします。外部の監査記録は、必須にしません。」「出所が確かである」「未対応の脆弱性がない」「保守が続いている」
+- main が示した判定の案（表の行）:
+    - 「暗号に関わる 18 件（`ring`・`aws-lc-rs`・`jsonwebtoken` など）」→「検証済み（今の版を、試験専用で使う範囲）」
+    - 「`untrusted` の 2 版」→「例外として受け入れる。理由は上のとおりで、`ring` か `aws-lc-rs` の版を上げるときに見直す」
+    - 「暗号用途でない 3 件（`rand_xorshift`・`rapidhash`・`core_detect`）」→「対象外」
+    - 「これから本体に入れる署名・WebAuthn・TOTP の部品」→「保留。採用する版を決めるときに検証する」
+    - 「自作の有無と走査の仕組み（3/4・4/4）」→「基準を満たす」
+- main の問い: 「この判定で記録してよいですか？」。利用者の答え: 「ok」
+- その後の名指しの問いへの選択: 1/4 の節の判定は「満たす」、PR が走査を書き換えうる点は「今のまま、レビューで見る」、`untrusted` の見直しの期限は「2027-06-12（半年後）」（どれも main が推奨と示した選択肢）
+
+基準の A〜C の細かい書き方（checksum の照合、advisory の取り方など）は、上の 3 つを Claude が具体化したものである。
+
+これは部品の記録の判定で、spec の `LIB-21`・`DPOL-47` を「確定」に変えるものではない（どちらも検討中のまま。`ACPT-7`）。版が変わったら、この判定をそのまま当てない。
 
 ## 3/4 自作の暗号処理の走査の仕組み（#5169）
 
@@ -355,6 +437,7 @@
 
 - 限界: 発見的な規則である。名前を変えた実装・10 進や別表現の定数・マクロで生成したコードは見落としうる。XML 署名は SAML の Plugin（段階 2）の側でまだ crate が無い。人のレビュー（TASK-83）の代わりにならない（CG-2）。 バイナリと判定されたファイルの grep 出力（行番号なし）は検出が落ちうる。ファイル名の `|`・`&` は出力の整形に混ざりうる。C3 は拡張子の一覧にある範囲だけを見る。
 - fail-closed: メンバーが分類表に無い・表の重複・対象 0 件・制御文字を含むパス・grep の失敗は検査不能（2）。実行のたびに自己試験（陽性 S1〜S8・陰性 S9・S10）を先に流す。検査を外す引数・環境変数・例外の許可リストは無い。
+- （→ 2026-12-12 追記: 検証で、手書きの定数時間の比較と、シフトと XOR による乱数も、この走査では見つからないことを確かめた。規則は変えていない）
 
 ### 4. 実行したコマンド
 
@@ -373,10 +456,13 @@
 - 試験専用の crate を合否に含めるか、N1・N2 を合否に上げるか。
 - 例外を許す仕組みの要否（本段では作っていない）。
 - 規則の集合が十分か。
+- （→ 2026-12-12 追記: 上の 2 つは #6207 の答え〔合否の対象と例外の仕組みは変えない〕のとおり。「規則の集合が十分か」には答えが無く、未決のまま残る。人のレビュー〔`TASK-83`〕か、走査の規則を変えるときの早い方で利用者に伺う〔Claude の案で、決定ではない〕）
 
 ### 7. 判定
 
-（人が記入する。空欄）
+判定者: 利用者。日付: 2026-12-12。main が検証の結果と判定の案を示し、利用者が「ok」と答えたもので、記入は Claude が代わりに行った（#5166。原文は 2/4 の 8）。
+
+- 受入基準を満たす。走査の限界（3）は変わらず、人のレビュー（`TASK-83`）の代わりにならない。
 
 ## 4/4 検査に載せて記録する（#5170）
 
@@ -433,7 +519,10 @@
 
 ### 7. 判定
 
-（人が記入する。空欄）
+判定者: 利用者。日付: 2026-12-12。main が検証の結果と判定の案を示し、利用者が「ok」と答えたもので、記入は Claude が代わりに行った（#5166。原文は 2/4 の 8）。
+
+- 受入基準を満たす。6 の項目のうち、載せ先・ジョブ名・合否の対象・例外の仕組みは、#6207 の答えのとおり変えない。
+- PR 自身が走査や `check.sh` を書き換えうる点は、仕組みを足さず、それらを変える PR の差分を PR 前の監査とレビューで見る（同じ日の別の問いへの利用者の選択）。
 
 ## 追記（2026-11-27）: trial-deps の dev への導入
 
