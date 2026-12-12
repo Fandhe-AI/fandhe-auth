@@ -147,7 +147,7 @@
 | P1 | 追跡先（`TASK-N`・Issue 番号）の無い `TODO` を残す。スコープ外の修正を同じ PR に混ぜる | `out-of-scope-tracking.md`・`code-comment-style.md` |
 | P1 | この repo は public で spec は private。spec 本文のまとまった転記を文書・コメント・PR・Issue に入れる | `spec-reference.md` |
 | P1 | PR タイトル・コミット件名が Conventional Commits（`<type>[(<scope>)][!]: <要約>`）に従わない。type は `feat` `fix` `docs` `style` `refactor` `perf` `test` `build` `ci` `chore` `revert` | `conventional-commits.md`（正は `scripts/hooks/commit-msg-check.sh`） |
-| P1 | 公開 crate の公開 API・設定の型・DB の列の形を変えるのに破壊的変更の印（`!` または `BREAKING CHANGE:`）が無い | `conventional-commits.md` |
+| P1 | 公開 crate の公開 API・設定の型・DB の列の形を変えるのに破壊的変更の印（`!` または `BREAKING CHANGE:`）が無い。公開 API の、互換を保つ追加（既存の利用側のコードがそのままコンパイルでき、意味も変わらない追加）だけは対象外。設定の型・DB の列の形の変更は、追加でも対象のまま。契約テストの追加を対象外に含める決定は無く（`LIB-12`）、対象外として扱わない（詳細は `conventional-commits.md` の「破壊的変更」） | `conventional-commits.md` |
 | P2 | 要約が 72 文字を超える、末尾に句点がある、本文に背景・根拠の ID が無い | `conventional-commits.md` |
 | P2 | 文体が常体でない、コード・識別子を翻訳している、絵文字の多用 | `japanese-style.md` |
 
