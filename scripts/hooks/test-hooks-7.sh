@@ -167,8 +167,57 @@ if command -v cargo > /dev/null 2>&1; then
       fi
     fi
   done
+  # client が本体のサーバー側（core・db-tests）に依存しない（#5163・LIB-16）。新しいスクリプトは作らず、今の許可表（client の行は secret だけ）で落とす。
+  # 辺の形は normal・dev・optional（--all-features で列挙する）の 3 つ。client -> secret は通る。許可表は変えない。
+  cd_fx="${work_dir}/crate-deps-client-fx"
+  mkdir -p "${cd_fx}/scripts"
+  cp "${HOOKS_DIR}/../check-crate-deps.sh" "${HOOKS_DIR}/../lib.sh" "${cd_fx}/scripts/"
+  printf '[workspace]\nresolver = "2"\nmembers = ["crates/*"]\n' > "${cd_fx}/Cargo.toml"
+  cd_write() {
+    mkdir -p "${cd_fx}/crates/$1/src"
+    printf '[package]\nname = "fandhe-auth-%s"\nversion = "0.0.0"\nedition = "2021"\n%s\n' "$1" "$2" > "${cd_fx}/crates/$1/Cargo.toml"
+    : > "${cd_fx}/crates/$1/src/lib.rs"
+  }
+  cd_run() {
+    local label="$1" want="$2" frag="${3-}" rc=0 out
+    rm -f "${cd_fx}/Cargo.lock"
+    out="$(cd "${cd_fx}" && HOME="${real_home}" cargo generate-lockfile --offline 2>&1 && HOME="${real_home}" "${HOOK_BASH}" scripts/check-crate-deps.sh 2>&1)" || rc=$?
+    if [ "${rc}" -eq "${want}" ] && { [ -z "${frag}" ] || [[ "${out}" == *"${frag}"* ]]; }; then
+      pass "crate-deps: ${label}"
+    else
+      fail "crate-deps: ${label}" "expected exit ${want} with '${frag}', got ${rc}: ${out}"
+    fi
+  }
+  cd_write secret ""
+  cd_write core '[dependencies]
+fandhe-auth-secret = { path = "../secret" }'
+  cd_write db-tests '[dependencies]
+fandhe-auth-core = { path = "../core" }
+fandhe-auth-secret = { path = "../secret" }'
+  cd_write client '[dependencies]
+fandhe-auth-secret = { path = "../secret" }'
+  cd_run "OK: client -> secret" 0
+  for cd_target in core db-tests; do
+    cd_dep="fandhe-auth-${cd_target} = { path = \"../${cd_target}\" }"
+    cd_write client "[dependencies]
+${cd_dep}"
+    cd_run "NG: client -> ${cd_target} as normal dependency" 1 "forbidden dependency: fandhe-auth-client -> fandhe-auth-${cd_target}"
+    cd_write client "[dev-dependencies]
+${cd_dep}"
+    cd_run "NG: client -> ${cd_target} as dev-dependency" 1 "forbidden dependency: fandhe-auth-client -> fandhe-auth-${cd_target}"
+    cd_write client "[features]
+extra = [\"dep:fandhe-auth-${cd_target}\"]
+[dependencies]
+fandhe-auth-${cd_target} = { path = \"../${cd_target}\", optional = true }"
+    cd_run "NG: client -> ${cd_target} as optional dependency" 1 "forbidden dependency: fandhe-auth-client -> fandhe-auth-${cd_target}"
+  done
 else
-  echo "ok - crate-deps: skipped (cargo not found)"
+  # cargo が無いとき、CI では失敗にする（#5163 の試験を素通りさせない。part 12 と同じ形）。ローカルは skip。
+  if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
+    fail "crate-deps: cargo is required in CI" "missing prerequisite"
+  else
+    echo "ok - crate-deps # SKIP cargo not found (not counted as a pass)"
+  fi
 fi
 
 # ---- check-openssl-vendored.sh: R4 の設定の読み取りは最初の Cargo の前に済み、読めない・include は fail-closed（#6037）
