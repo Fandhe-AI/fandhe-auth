@@ -147,7 +147,7 @@
 | P1 | 追跡先（`TASK-N`・Issue 番号）の無い `TODO` を残す。スコープ外の修正を同じ PR に混ぜる | `out-of-scope-tracking.md`・`code-comment-style.md` |
 | P1 | この repo は public で spec は private。spec 本文のまとまった転記を文書・コメント・PR・Issue に入れる | `spec-reference.md` |
 | P1 | PR タイトル・コミット件名が Conventional Commits（`<type>[(<scope>)][!]: <要約>`）に従わない。type は `feat` `fix` `docs` `style` `refactor` `perf` `test` `build` `ci` `chore` `revert` | `conventional-commits.md`（正は `scripts/hooks/commit-msg-check.sh`） |
-| P1 | 公開 crate の公開 API・設定の型・DB の列の形を変えるのに破壊的変更の印（`!` または `BREAKING CHANGE:`）が無い。公開 API の互換を保つ追加（公開の関数を足すだけの変更など）は対象外（設定の型・DB の列の形・契約テストの追加には広げない）で、互換を壊す追加（`non_exhaustive` でない公開の列挙への列挙子の追加、全欄が公開で `non_exhaustive` でない構造体への欄の追加、trait の必須メソッドの追加など）は対象のままで、迷ったら印が要る側で読む（詳細は `conventional-commits.md` の「破壊的変更」） | `conventional-commits.md` |
+| P1 | 公開 crate の公開 API・設定の型・DB の列の形を変えるのに破壊的変更の印（`!` または `BREAKING CHANGE:`）が無い。公開 API の互換を保つ追加（公開の関数を足すだけの変更など）は対象外（設定の型・DB の列の形・契約テストの追加には広げない）で、互換を壊す追加（`non_exhaustive` でない公開の列挙への列挙子の追加、全欄が公開で `non_exhaustive` でない構造体への欄の追加、trait の必須メソッドの追加など）は対象のまま（詳細は `conventional-commits.md` の「破壊的変更」） | `conventional-commits.md` |
 | P2 | 要約が 72 文字を超える、末尾に句点がある、本文に背景・根拠の ID が無い | `conventional-commits.md` |
 | P2 | 文体が常体でない、コード・識別子を翻訳している、絵文字の多用 | `japanese-style.md` |
 
