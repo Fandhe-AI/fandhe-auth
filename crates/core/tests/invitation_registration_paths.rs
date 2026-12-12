@@ -23,7 +23,12 @@ use fandhe_auth_core::invitation::{
 };
 use fandhe_auth_secret::SecretString;
 
-const SOURCE: &str = include_str!("../src/invitation.rs");
+// 実行時に読む。読めなければ panic する（空文字で通さない）。
+static SOURCE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    let root = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR が未設定");
+    std::fs::read_to_string(std::path::Path::new(&root).join("src/invitation.rs"))
+        .expect("src/invitation.rs を読めない")
+});
 
 /// 本番のコード（`#[cfg(test)]` より前）だけを返す。区切りがちょうど 1 つでなければ失敗する。
 fn production(src: &str) -> &str {
@@ -125,7 +130,7 @@ fn set(names: &[&str]) -> BTreeSet<String> {
 // `_private:` の出現は定義 2 + リテラル 2 の合計 4 件だけ。
 #[test]
 fn marker_literals_have_exactly_one_site() {
-    let prod = production(SOURCE);
+    let prod = production(SOURCE.as_str());
     assert_eq!(literal_sites(prod, "InviteStartAccepted"), 1);
     assert_eq!(literal_sites(prod, "InviteValueChecked"), 1);
     let c = compact(prod);
@@ -138,11 +143,11 @@ fn marker_literals_have_exactly_one_site() {
 // src/ 以下の `.rs` を再帰して集める（下位ディレクトリの module も走査の対象にする）。
 fn rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            rs_files(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push(path);
+        let file = entry.unwrap().path();
+        if file.is_dir() {
+            rs_files(&file, out);
+        } else if file.extension().is_some_and(|e| e == "rs") {
+            out.push(file);
         }
     }
 }
@@ -154,7 +159,10 @@ const MIN_SCANNED_FILES: usize = 9;
 // LIFE-4: 他の module には印の構造体リテラルが無い（欄が非公開なので書けないが、走査でも確かめる）。
 #[test]
 fn other_modules_do_not_forge_markers() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let dir = std::path::Path::new(
+        &std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR が未設定"),
+    )
+    .join("src");
     let mut files = Vec::new();
     rs_files(&dir, &mut files);
     let mut checked = 0;
@@ -180,7 +188,7 @@ fn other_modules_do_not_forge_markers() {
 // LIFE-4: 印の型を持つ `const`・`static` は無い（公開定数での生成経路）。
 #[test]
 fn no_marker_consts_or_statics() {
-    let norm = production(SOURCE)
+    let norm = production(SOURCE.as_str())
         .lines()
         .filter(|l| !l.trim_start().starts_with("//"))
         .collect::<Vec<_>>()
@@ -210,7 +218,7 @@ fn scan_consts(norm: &str) {
 // `redeem_invite_start` だけ（後者は `check_value_reason`・`decide_reason` を呼び、印を自分で作らない）。
 #[test]
 fn entry_points_are_enumerated() {
-    let sigs = fn_signatures(production(SOURCE));
+    let sigs = fn_signatures(production(SOURCE.as_str()));
     assert_eq!(
         returning(&sigs, "pub", "InviteStartAccepted"),
         set(&["decide_invite_start"])
@@ -237,7 +245,7 @@ fn entry_points_are_enumerated() {
 // LIFE-4: 印に From・Default・Clone 等の trait 実装は無い（Debug だけ）。
 #[test]
 fn markers_have_only_debug_impl() {
-    let prod = production(SOURCE);
+    let prod = production(SOURCE.as_str());
     for name in ["InviteStartAccepted", "InviteValueChecked"] {
         let impls: Vec<&str> = code_lines(prod)
             .into_iter()
