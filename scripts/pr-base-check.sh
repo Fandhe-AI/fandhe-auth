@@ -121,7 +121,7 @@ if ! tl_result="$(printf '%s' "${timeline}" | jq -r --arg base "${BASE_REF}" '
 ' 2> /dev/null)"; then
   err 2 "the PR timeline response is malformed"
 fi
-# here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は jq が整えた 2 語の出力（same か diff と、時刻の数値か none）で、秘密値を含まず、秘密値には当たらない（2026-12-12 の利用者の答え。#6203）。
+# here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は jq が整えた 2 語の出力（same か diff と、時刻の数値か none）で、秘密値を含まない（Claude の読み）。秘密値には当たらない（2026-12-12 の利用者の答え。#6203）。
 read -r base_state changed_at extra <<< "${tl_result}"
 [ -z "${extra:-}" ] || err 2 "the PR timeline response is malformed"
 case "${base_state}" in

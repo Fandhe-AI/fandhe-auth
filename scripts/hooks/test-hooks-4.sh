@@ -102,7 +102,7 @@ fi
 GIT_INDEX_FILE=sub/alt check_scan "a relative GIT_INDEX_FILE from a subdirectory pins the index git uses" 1 leak.txt
 cd "${repo}"
 
-# 一覧の大きさの上限（作業ツリー側・HEAD 側・境界）。上限は検出器の lock_max_bytes（暫定 64 KiB）
+# 一覧の大きさの上限（作業ツリー側・HEAD 側・境界）。上限は検出器の lock_max_bytes（64 KiB。2026-12-12 に利用者が決めた値。#6177）
 lock_max="$(sed -n 's/^lock_max_bytes=\([0-9][0-9]*\)$/\1/p' "${SECRET_SCAN}")"
 # padded_lock <総バイト数>: 正しい JSON に末尾の空白を詰めて指定の大きさにする
 padded_lock() {

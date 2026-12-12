@@ -165,7 +165,7 @@ find_violations() {
     case "${seen}" in *$'\n'"${name}"$'\n'*) continue ;; esac
     seen="${seen}${name}"$'\n'
     echo "${name}|${cat}"
-  # here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は cargo tree の stdout（crate 名・版・feature 名・path 依存のローカルの絶対パス）で、秘密値の登録簿の値は含まず、秘密値には当たらない（2026-12-12 の利用者の答え。#6203）。
+  # here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は cargo tree の stdout（crate 名・版・feature 名・path 依存のローカルの絶対パス）で、秘密値の登録簿の値は含まない（Claude の読み）。秘密値には当たらない（2026-12-12 の利用者の答え。#6203）。
   done <<<"$1"
 }
 
@@ -184,7 +184,7 @@ build_feature_args() {
   fi
   # glob の文字（`*`・`?`・`[`）は形式の検査を通るため、語分割ではなく read で配列に分ける（cwd のファイル名へ展開させない。#6170）。
   local item feats="" items
-  # here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は PROD_FEATURES（<crate>/<feature> のカンマ区切り。feature 名）で、秘密値を含まず、秘密値には当たらない（2026-12-12 の利用者の答え。#6203）。
+  # here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は PROD_FEATURES（<crate>/<feature> のカンマ区切り。feature 名）で、秘密値を含まない（Claude の読み）。秘密値には当たらない（2026-12-12 の利用者の答え。#6203）。
   IFS=, read -r -a items <<< "$1"
   for item in "${items[@]}"; do
     if [ "${item%%/*}" = "$2" ]; then
@@ -200,7 +200,7 @@ check_feature_targets() {
   [ -z "$1" ] && return 0
   build_feature_args "$1" "${BODY_PKGS[0]}"
   local item name p ok items
-  # here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は PROD_FEATURES（<crate>/<feature> のカンマ区切り。feature 名）で、秘密値を含まず、秘密値には当たらない（2026-12-12 の利用者の答え。#6203）。
+  # here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は PROD_FEATURES（<crate>/<feature> のカンマ区切り。feature 名）で、秘密値を含まない（Claude の読み）。秘密値には当たらない（2026-12-12 の利用者の答え。#6203）。
   IFS=, read -r -a items <<< "$1"
   for item in "${items[@]}"; do
     name="${item%%/*}"
@@ -243,7 +243,7 @@ pkg_tree() {
   t="$(run_tree "${dir}" "${mode}" -p "${pkg}" ${FA[@]+"${FA[@]}"} "$@")" || exit 2
   while IFS= read -r line; do
     case "${line}" in "${pkg} v"[0-9]*) found=1 ;; esac
-  # here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は cargo tree の stdout（crate 名・版・feature 名・path 依存のローカルの絶対パス）で、秘密値の登録簿の値は含まず、秘密値には当たらない（2026-12-12 の利用者の答え。#6203）。
+  # here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は cargo tree の stdout（crate 名・版・feature 名・path 依存のローカルの絶対パス）で、秘密値の登録簿の値は含まない（Claude の読み）。秘密値には当たらない（2026-12-12 の利用者の答え。#6203）。
   done <<<"${t}"
   if [ "${found}" -eq 0 ]; then
     log "error: root package line missing in tree (${pkg}); cannot inspect"
@@ -470,7 +470,7 @@ main() {
       n="$(printf '%s\n' "${viol}" | wc -l | tr -d ' ')"
       while IFS= read -r v; do
         log "violation: ${pkg} -> ${v%%|*} [${v#*|}]"
-      # here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は find_violations の出力（crate 名と区分）で、秘密値は含まず、秘密値には当たらない（2026-12-12 の利用者の答え。#6203）。
+      # here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は find_violations の出力（crate 名と区分）で、秘密値は含まない（Claude の読み）。秘密値には当たらない（2026-12-12 の利用者の答え。#6203）。
       done <<<"${viol}"
     fi
     log "scan ${pkg}: ${n}"
