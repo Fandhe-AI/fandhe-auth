@@ -131,7 +131,7 @@ else
 fi
 
 # T4: 開始時に無かった index の親ディレクトリが走査中に検索できなくなったら、空として扱わず 2（#6047）。
-# ルートは権限を迂回するため、一般ユーザーのときだけ行い、ルートでは skip を明示する。
+# ルートは権限を迂回するため、一般ユーザーのときだけ行い、ルートでは skip を明示する（CI では失敗にする。#6175）。
 if [ "$(id -u)" -ne 0 ]; then
   git8_dir="${work_dir}/git8-shim"
   mkdir -p "${git8_dir}"
@@ -182,7 +182,12 @@ EOF9
     fail "secret-scan: a missing index reached through a link whose parent became unsearchable is a scan failure (2)" "got ${rc}" "output: $(cat "${work_dir}/out")"
   fi
 else
-  echo "ok - secret-scan: a missing index whose parent became unsearchable (also via a link) is a scan failure (2): skipped (running as root bypasses permissions)"
+  # CI（CI または GITHUB_ACTIONS が設定）ではルートでも skip せず失敗にする（検出の試験が黙って消えないため。#6175）。ローカルでは理由を出して飛ばす。
+  if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
+    fail "secret-scan: a missing index whose parent became unsearchable (also via a link) is a scan failure (2) (a non-root user is required in CI)" "running as root bypasses permissions" ""
+  else
+    echo "ok - secret-scan: a missing index whose parent became unsearchable (also via a link) is a scan failure (2): skipped (running as root bypasses permissions)"
+  fi
 fi
 
 # T5: 2 回目の index 検証の途中に HEAD が動いたら 2（検証の後にも HEAD を照合する）
@@ -692,7 +697,7 @@ done
 # 受け皿を消す処理（照会の前・読んだ後のどちらか一方があれば防げる）があれば、2 回目は新しく作られ、stat（shim）が起動されて
 # Permission denied を返し、2 で止まる。両方を外すと、前回の ENOENT の診断が残ったまま読まれ、不在と確かめたことになって 0 を返し、この試験が落ちる。
 # 読み取り専用になったこと（shim が chmod の後に [ ! -w ] で確かめた印）が無ければ、何も確かめていないため合格にせず、理由を付けて skip する。
-# ルートは権限を迂回するため、一般ユーザーのときだけ行い、ルートでは skip を明示する。
+# ルートは権限を迂回するため、一般ユーザーのときだけ行い、ルートでは skip を明示する（CI では失敗にする。#6175）。
 if [ "$(id -u)" -ne 0 ]; then
   new_repo; stage src/app.txt "hello"
   stat18_dir="${work_dir}/stat18-shim"
@@ -737,7 +742,12 @@ EOF18
     fail "secret-scan: a stale ENOENT diagnostic is not read when the diagnostic file cannot be opened (2)" "chmod on the diagnostic file failed" "got ${rc}" "output: $(cat "${work_dir}/out")"
   elif [ ! -e "${work_dir}/t18-ro" ]; then
     # ファイルを特定でき chmod も成功したが、書き込み権限が残る（権限を強制しない環境）。何も確かめていないため、合格とは数えず理由付きで skip する
-    echo "ok - secret-scan: stale diagnostic test skipped (write permission remained after a successful chmod; nothing was checked)"
+    # CI では何も確かめないまま通さず失敗にする（#6175）。ローカルでは理由を出して飛ばす
+    if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
+      fail "secret-scan: a stale ENOENT diagnostic is not read when the diagnostic file cannot be opened (2)" "write permission remained after a successful chmod; nothing was checked" "got ${rc}" "output: $(cat "${work_dir}/out")"
+    else
+      echo "ok - secret-scan: stale diagnostic test skipped (write permission remained after a successful chmod; nothing was checked)"
+    fi
   elif [ -e "${work_dir}/t18-second" ] && [ "${rc}" -eq 2 ] \
     && grep -qxF "secret-scan: cannot snapshot the index; aborting" "${work_dir}/out"; then
     pass "secret-scan: a stale ENOENT diagnostic is not read when the diagnostic file cannot be opened (2)"
@@ -745,7 +755,12 @@ EOF18
     fail "secret-scan: a stale ENOENT diagnostic is not read when the diagnostic file cannot be opened (2)" "got ${rc}" "output: $(cat "${work_dir}/out")"
   fi
 else
-  echo "ok - secret-scan: stale diagnostic test skipped (running as root bypasses permissions)"
+  # CI ではルートでも skip せず失敗にする（#6175）。ローカルでは理由を出して飛ばす
+  if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
+    fail "secret-scan: a stale ENOENT diagnostic is not read when the diagnostic file cannot be opened (2) (a non-root user is required in CI)" "running as root bypasses permissions" ""
+  else
+    echo "ok - secret-scan: stale diagnostic test skipped (running as root bypasses permissions)"
+  fi
 fi
 
 # T19: 改行を含む不在の index のパスは、診断の全体の先頭と末尾（strerror）で ENOENT と確かめて 0 になる（path_enoent_confirmed。#6047）
