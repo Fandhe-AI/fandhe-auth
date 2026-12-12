@@ -234,6 +234,74 @@
 - 結果 1・2 の「最新」「同版」は、`cargo search <名前> --limit 1` が返した版との一致を示す記録である。安定版（プレリリースでない版）かの区別は付けておらず、K11 が求める最新安定版の照合は未実施。
 - 未確認事項: 各 crate の最新安定版、yanked の有無、`getrandom` 0.2 系の最新の版。導入時に crates.io の公式の一覧で確かめる（人が行う）。
 
+### 6d. 外部の監査・advisory・保守状況の資料（2026-12-12 追記。〔資料〕）
+
+6 の「11 crate すべて未調査」を受けた、後からの資料である。上の 2/4 の文・表・判定の欄は記録した時点の事実として変えていない（「未調査」の文もそのまま残す）。
+本節は事実と「見つからなかった」だけを書き、各部品が十分か不足かの評価・推奨は書かない（判定は人。`ACPT-7`）。第三者の文は要約で書く。確認日は 2026-12-12。
+
+- 対象 11 件は 6 の数え方に従う: `ring` 0.17.14、`untrusted` 0.9.0、`getrandom` 0.2.17 と 0.4.3（別の 2 件）、`rand` 0.10.4、`rand_core` 0.10.1、`rand_xorshift` 0.5.0、`chacha20` 0.10.2、未導入の候補 `aws-lc-rs`・`jsonwebtoken`・`webauthn-rs`。
+- 基準: この追記を書いた作業ツリーは `origin/main` の `077057b`。crates.io の API の値は 2026-12-12 に取得した。
+- 2/4 の記録時（`2d38a7e`）から `Cargo.lock` が動いている（`077057b` の lock は 106 crate。`aws-lc-rs` 1.19.0・`jsonwebtoken` 12.0.0・`aws-lc-sys` 0.47.0・`untrusted` 0.7.1 と 0.9.0 の 2 版が lock にある。`cargo tree --locked --workspace -e normal,build,dev --target all -i aws-lc-rs` の結果は `fandhe-auth-trial-deps` の dev 依存のみ）。2/4 の「lock に無い」「69 crate」は記録した時点の事実で、ここでは書き換えない。
+
+#### `cargo audit` の新規の実行（`077057b` の `Cargo.lock`）
+
+| コマンド | 終了コード | 出力の抜粋 |
+|---|---|---|
+| `cargo audit --file Cargo.lock`（advisory-db を取得して実行。cargo-audit 0.22.2） | 0 | `Loaded 1641 security advisories`、`Scanning Cargo.lock for vulnerabilities (106 crate dependencies)`。警告・脆弱性の出力なし |
+| `cargo audit --no-fetch --file Cargo.lock` | 0 | 同じ DB・同じ件数・出力なし |
+
+- advisory-db の commit: `9af89d8dc6de67777f9d58b78106c8add835ea2b`（commit 日時 2026-12-11T09:57:40+01:00。GitHub の `RustSec/advisory-db` の `main` の先頭と一致）。
+- `cargo deny` は流していない（`deny.toml` 未作成。`TASK-668`）。
+
+#### crate ごとの資料
+
+「RustSec」欄は rustsec.org の `packages/<crate>.html` の有無（HTTP 状態）と、advisory-db の `crates/<crate>/` の中身（TOML の `patched`・`unaffected` の表記）を併記した。「該当するか」は advisory の版の範囲の表記と今の版の文字列上の関係だけを書き、影響の有無の評価は含まない。
+
+| crate・版 | RustSec の advisory | yanked・最新・公開日（crates.io API） | 外部の監査・形式検証・認証の公開記録 | 保守状況（上流） |
+|---|---|---|---|---|
+| `ring` 0.17.14 | ページあり（200）。3 件: `RUSTSEC-2025-0007`（2025-02-20。unmaintained。2025-02-22 に withdrawn。本文に「rustls チームが security 保守」「back to normal」の更新あり）、`RUSTSEC-2025-0009`（2025-03-06。DoS。`CVE-2025-4432`。`patched = [">= 0.17.12"]`）、`RUSTSEC-2025-0010`（2025-03-05。unmaintained。対象は 0.17 より前の版で `unaffected = [">= 0.17"]`）。0.17.14 は 0009 の patched の範囲・0010 の unaffected の範囲の表記に入り、0007 は withdrawn | 0.17.14 は yanked でない。公開 2025-03-11。最新の安定版も 0.17.14。ring の他の版は yanked が 133 版中 65 版（0.17.1・0.16.8 など）あるが 0.17.14 は含まない | 公開記録は見つからなかった（探した所: 上流の `README.md`・`SECURITY.md`・`RELEASES.md`）。README は C・アセンブリの大半が BoringSSL 由来と述べ、BoringSSL の README を引いて第三者に依存を勧めない旨を述べ、ring 自身を「experiment」と述べる | 上流の最終 commit 2026-11-07（`main`）。archived でない。`SECURITY.md` あり（GitHub の security advisory 経由の報告窓口。最新版のみ対応と記載）。`RELEASES.md` の先頭は `0.17.15 (TBD)` で、確認した範囲の最新の公開版は 0.17.14（2025-03-11）。保守者の discussion #2450（2025-03-06）は 0.16.20 以前を unmaintained と述べ、0.17 以降の保守の約束は書いていない（ページ要約による） |
+| `untrusted` 0.9.0 | ページあり（200）。1 件: `RUSTSEC-2018-0001`（2018-06-21。整数の underflow による panic。`patched = [">= 0.6.2"]`）。0.9.0 は patched の範囲の表記に入る | 0.9.0 は yanked でない。公開 2021-07-13。最新の安定版も 0.9.0。yanked は 15 版中 10 版（0.8.0 など。0.9.0 は含まない） | 公開記録は見つからなかった（探した所: 上流の `README.md`） | 上流の最終 commit 2021-07-13。archived でない（GitHub 上の最終 push 2023-09-04）。`SECURITY.md` なし・GitHub の security policy 無効。README は「full disclosure」の方針を述べ、非公開の報告をしないよう求める |
+| `getrandom` 0.2.17 | ページなし（404）。advisory-db に `crates/getrandom/` なし（0 件） | 0.2.17 は yanked でない。公開 2026-01-11。0.2 系の最新は 0.2.17（0.2 系は 0.2.14〜0.2.17 が最新の 4 つで、公開日の最新も 0.2.17）。yanked は 49 版中 0.1.9・0.1.10 の 2 版 | 公開記録は見つからなかった（探した所: 上流の `README.md`・`SECURITY.md`） | 下の `getrandom` 0.4.3 と同じ上流。`SECURITY.md` の「Supported Versions」は最新のリリースだけ |
+| `getrandom` 0.4.3 | 同上（0 件） | 0.4.3 は yanked でない。公開 2026-06-17。最新の安定版は 0.4.4（公開 2026-12-07）。2/4 の「最新 0.4.3」は 2026-11 時点の記録 | 同上 | 上流の最終 commit 2026-12-07（`master`）。archived でない。`SECURITY.md` あり（GitHub の security advisory 経由。最新リリースだけ対応。ボランティアの reasonable-effort 保守で、90 日の猶予を求めると記載） |
+| `rand` 0.10.4 | ページあり（200）。1 件: `RUSTSEC-2026-0097`（2026-04-09。informational: unsound。`rand::rng()` とカスタム logger の組み合わせ。`patched = [">= 0.10.1", …]`）。0.10.4 は patched の範囲の表記に入る | 0.10.4 は yanked でない。公開 2026-11-15。最新の安定版は 0.10.5（公開 2026-12-09）。yanked は 96 版中 0.7.1・0.4.4 の 2 版 | 公開記録は見つからなかった（探した所: 上流の `README.md`・`SECURITY.md`）。`SECURITY.md` は「community project で法的に拘束する安全の保証はできない」と述べ、README は暗号の部品が主目的ではない旨と、利用者が自分の要件に合うか判断する旨を述べる | 上流の最終 commit 2026-12-09（`master`）。archived でない。`SECURITY.md` あり（GitHub の security advisory 経由。ボランティアの reasonable-effort 保守で、90 日の猶予を求めると記載） |
+| `rand_core` 0.10.1 | ページあり（200）。2 件: `RUSTSEC-2019-0035`（2019-04-19。informational: unsound。`patched = ["^ 0.3.1", ">= 0.4.2"]`）、`RUSTSEC-2021-0023`（2021-02-12。`crypto-failure`。`patched = [">= 0.6.2"]`、`unaffected = ["< 0.6.0"]`）。0.10.1 は 0021 の patched の範囲の表記に入る。0035 の表記（`^ 0.3.1`・`>= 0.4.2`）にも 0.10.1 は入る | 0.10.1 は yanked でない。公開 2026-04-13。0.10 系の最新は 0.10.1。crates.io の「最新」表示は 0.1.1（旧系統の版が 2026-09-02 にまとめて公開されたため。0.4.3・0.3.2・0.2.3・0.1.1 の公開を API で確認。理由は確かめていない）。yanked は 42 版中 4 版（0.6.1 など。0.10.1 は含まない） | 公開記録は見つからなかった（探した所: 上流の `README.md`） | 上流（`rust-random/rand_core`）の最終 commit 2026-07-02。archived でない。`SECURITY.md` なし・GitHub の security policy 無効（同じ organization の `rand`・`getrandom` には `SECURITY.md` がある） |
+| `rand_xorshift` 0.5.0 | ページなし（404）。advisory-db に `crates/rand_xorshift/` なし（0 件） | 0.5.0 は yanked でない。公開 2026-02-02。最新の安定版も 0.5.0。yanked は 8 版中 0.1.2 の 1 版 | 公開記録は見つからなかった（探した所: 上流 `rust-random/rngs` の `README.md`） | 上流（`rust-random/rngs`）の最終 commit 2026-11-18。archived でない。`SECURITY.md` なし・GitHub の security policy 無効 |
+| `chacha20` 0.10.2 | ページあり（200）。1 件: `RUSTSEC-2019-0029`（2019-10-22。`crypto-failure`。counter の overflow。`patched = [">= 0.2.3"]`）。0.10.2 は patched の範囲の表記に入る | 0.10.2 は yanked でない。公開 2026-08-27。最新の安定版も 0.10.2。同系統の 0.10.0・0.10.1 は yanked。yanked は 45 版中 8 版 | 上流の `chacha20/README.md` が「NCC Group による security audit を 1 回受け、重大な指摘はなかった」と述べる（MobileCoin の資金提供。報告書の題名は AES-GCM と ChaCha20Poly1305 の実装のレビュー、日付 2020-02-12 とファイル名にある）。報告書の PDF は開けなかった（web.archive.org の取得が拒否された）ため、対象の版・範囲・指摘の中身は未確認。`stream-ciphers` の README は、この repo の crate で `chacha20` だけが正式な暗号・安全のレビュー／監査を受けていると述べる。審査の対象の版が 0.10.2 かは README に書かれていない | 上流（`RustCrypto/stream-ciphers`）の最終 commit 2026-12-11。archived でない。`SECURITY.md` あり（GitHub の security advisory 経由。最新リリースだけ対応。ボランティアの reasonable-effort 保守で、90 日の猶予を求めると記載） |
+| `aws-lc-rs`（未導入候補。6a の検索で返った版は 1.19.0） | 同名のページなし（404）・advisory-db に `crates/aws-lc-rs/` なし（0 件）。関連する別 crate は別ページにある: `aws-lc-sys` が 5 件（`RUSTSEC-2026-0044`〜`0048`。2026-03-02・03-19。X.509 の Name Constraints、AES-CCM のタイミング、PKCS7_verify 2 件、CRL の範囲検査）、`aws-lc-fips-sys` が 2 件（`RUSTSEC-2026-0042`・`0043`。2026-03）。5 件の `patched` は `>= 0.38.0` または `>= 0.39.0`。`077057b` の lock の `aws-lc-sys` は 0.47.0。上流の repo が公開した GitHub の security advisory は 6 件（2026-03-02 に 3 件、2026-03-19 に 2 件、2026-11-23 に 1 件）で、うち 2026-11-23 の `GHSA-xv35-xp83-5wrf`（`CVE-2026-134056`。padded block cipher の復号での範囲外書き込み）は、表記が `aws-lc-rs` が `>= 1.8.0, < 1.17.4`・`= 1.18.0`、`aws-lc-sys` が `< 0.45.0`、`aws-lc-fips-sys` が `< 0.13.17`・`>= 0.14.0, < 0.14.2`。この 1 件の GHSA と CVE は、advisory-db の中の検索（ID と CVE 番号）で一致が 0 件だった。1.19.0 は `aws-lc-rs` の範囲の表記に入らない | 1.20.0 が最新の安定版（公開 2026-12-12）。1.19.0 は公開 2026-10-28 で yanked でない。yanked は 60 版中 1.17.2・1.12.3・1.6.3 の 3 版 | 下の「FIPS・形式検証の記録」。独立の第三者による監査報告は見つからなかった（探した所: 上流の README 類、`aws/aws-lc` の README・`FIPS.md`、ウェブ検索 1 回。見つからないことは存在しないことの証明ではない） | 上流の最終 commit 2026-12-11（`main`）。archived でない。リポジトリ直下に `SECURITY.md` なし（GitHub の security policy は有効）。README は AWS Security の vulnerability reporting page への報告を求める |
+| `jsonwebtoken`（未導入候補。6a の検索で返った版は 12.0.0） | 同名のページなし（404）・advisory-db に `crates/jsonwebtoken/` なし（0 件）。上流の repo が公開した GitHub の security advisory は 3 件: `GHSA-h395-gr6q-cpjc`（`CVE-2026-25537`。2026-02-03。medium。`< 10.3.0`）、`GHSA-4gj5-m54m-9gq6`（2026-11-13。medium。`<= 11.0.0`）、`GHSA-698m-q5wh-jf73`（2026-11-13。high。HS256/384/512 の検証が空の HMAC キーを受理。`<= 11.1.0`。patched の欄は空）。GitHub 全体の advisory 検索（`ecosystem=rust&affects=jsonwebtoken`）に出たのは `GHSA-h395-…` の 1 件だけで、後の 2 件は出なかった。12.0.0 は 3 件の範囲の表記に入らない。advisory-db の中の ID 検索は 2 件とも一致 0 件 | 12.0.0 は yanked でない。公開 2026-11-13。最新の安定版も 12.0.0。yanked は 60 版中 0 版 | 公開記録は見つからなかった（探した所: 上流の `README.md`） | 上流の最終 commit 2026-12-05（`master`）。archived でない。`SECURITY.md` なし・GitHub の security policy 無効 |
+| `webauthn-rs`（未導入候補。6a の検索で返った版は 0.6.2） | 同名のページなし（404）・advisory-db に `crates/webauthn-rs/` なし（0 件）。関連する `webauthn-rs-core` のページもなし（404）。上流の repo の GitHub の security advisory は 1 件: `GHSA-22w3-693w-x895`（2026-04-30。low。`webauthn-rs-core`・`webauthn-authenticator-rs` の origin 検証の不一致。サブドメインを許す設定のとき。`<= 0.5.4` と `0.6.0-dev`、patched は `>= 0.5.5`・`>= 0.6.1-dev`） | 0.6.2 は yanked でない。公開 2026-10-31。最新の安定版は 0.6.3（公開 2026-12-10）。yanked は 47 版中 0 版 | 上流の `README.md`（master）が「SUSE product security による security audit を通過した」と述べる。対象の版・日付・範囲・報告書の URL は README に書かれておらず、報告書は見つからなかった。README は 0.6.0 から中核の暗号処理が OpenSSL から RustCrypto になったとも述べる（audit の対象の版との関係は README に書かれていない）。docs.rs の 0.4.5・0.5.0 の README にも同じ audit の文がある | 上流の最終 commit 2026-12-10（`master`）。archived でない。`SECURITY.md` あり（60 日の猶予。最新のリリースと `HEAD` が対象と記載。ボランティア主体のプロジェクトと述べる）。GitHub の releases の最新の tag は `v0.5.2`（2025-07-30）で、crates.io の 0.6 系とは別の並び |
+
+#### FIPS・形式検証の記録（`aws-lc-rs` の下流。上流 `aws/aws-lc` の記載）
+
+- 範囲の区別: 下の記録は AWS-LC（C のライブラリ）の FIPS モジュールと一部アルゴリズムの形式検証に関するもので、`aws-lc-rs`（Rust のラッパー）の crate 全体の監査ではない。`aws-lc-rs` で FIPS のモジュールを使うのは `fips` feature を有効にしたときで、既定は `aws-lc-sys`（`aws-lc-rs/README.md` の記載。`non-fips` の feature もある）。
+- `aws-lc-rs` の README は、`fips` feature が束縛する AWS-LC-FIPS 4.x が「認定ラボでの FIPS 検証試験を完了し NIST に認証を申請した」ものと述べ、モジュールと `aws-lc-rs` の版の対応表（2.0.x は 1.12.0 未満、3.0.x は 1.18.0 未満、4.x は最新）を載せる。
+- `aws/aws-lc` の `crypto/fipsmodule/FIPS.md` は、FIPS 140-3 の Level 1 の証明書を列挙する（v1.0: #4631、dynamic の NetOS: #5146、v2.0: #5429 と #4816、v3.1: #5298 と #5314、v4.0: #5595 と #5596）。NIST のページで開いて確かめたもの: 証明書 #5596 は「AWS-LC 4 Cryptographic Module (static)」、FIPS 140-3、Level 1、Status Active、Validation Date 11/19/2026（Initial。ラボは atsec information security corporation）、Sunset Date 11/18/2031（ページ要約による）。ほかの証明書の番号は `FIPS.md` の記載で、NIST のページでは開いていない。
+- 同 `FIPS.md` は、5 系のモジュール（dynamic・static）が NIST に FIPS 140-3 の検証を申請済み（Modules In Process）とも述べる。
+- `FIPS.md` は、各系統のブランチの後続の commit は検証済みのモジュールを変えないか検証後に見つかった安全の問題の修正だけを変え、その版は上の証明書の対象に入ると述べる。
+- 形式検証: `aws/aws-lc` の README は、AWS-LC の一部が `awslabs/aws-lc-verification` で形式検証され、検証は CI で毎回の変更に対して走ると述べる。表に挙がる範囲は SHA-2（384・512）、HMAC（SHA-384）、AES-KW(P)（256）、AES-GCM（256）で、対象の CPU は SandyBridge 以降の x86-64 と一部の aarch64（neoverse）に限る。あわせて `s2n-bignum` のアセンブリが HOL Light で形式検証されていると述べる（表の中身は未確認）。署名の方式（ECDSA・RSA 等）が表に含まれるかは、読んだ範囲では確かめていない（ECDSA 等の行は README の中でコメントアウトされている）。
+
+#### 参照した URL（確認日 2026-12-12）
+
+- crates.io API: `https://crates.io/api/v1/crates/<crate>`・`https://crates.io/api/v1/crates/<crate>/versions`（`ring`・`untrusted`・`getrandom`・`rand`・`rand_core`・`rand_xorshift`・`chacha20`・`aws-lc-rs`・`jsonwebtoken`・`webauthn-rs`）
+- RustSec: `https://rustsec.org/packages/<crate>.html`（`ring`・`untrusted`・`rand`・`rand_core`・`chacha20`・`aws-lc-sys`・`aws-lc-fips-sys` は 200。`getrandom`・`rand_xorshift`・`aws-lc-rs`・`jsonwebtoken`・`webauthn-rs`・`webauthn-rs-core` は 404）、advisory-db: `https://github.com/RustSec/advisory-db`（commit `9af89d8dc6de67777f9d58b78106c8add835ea2b`）
+- GitHub の advisory: `https://github.com/aws/aws-lc-rs/security/advisories`、`https://github.com/Keats/jsonwebtoken/security/advisories`、`https://github.com/kanidm/webauthn-rs/security/advisories`、`https://github.com/rust-random/rand/security/advisories`（いずれも REST の `repos/<owner>/<repo>/security-advisories` の公開分）、`https://github.com/advisories`（REST の `advisories?ecosystem=rust&affects=<crate>`）
+- 上流: `https://github.com/briansmith/ring`（`README.md`・`SECURITY.md`・`RELEASES.md`・`https://github.com/briansmith/ring/discussions/2450`）、`https://github.com/briansmith/untrusted`、`https://github.com/rust-random/getrandom`、`https://github.com/rust-random/rand`、`https://github.com/rust-random/rand_core`、`https://github.com/rust-random/rngs`、`https://github.com/RustCrypto/stream-ciphers`、`https://github.com/aws/aws-lc-rs`、`https://github.com/aws/aws-lc`（`README.md`・`crypto/fipsmodule/FIPS.md`）、`https://github.com/Keats/jsonwebtoken`、`https://github.com/kanidm/webauthn-rs`
+- NIST: `https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5596`
+- 取得できなかったもの: NCC Group の報告書（`web.archive.org` 上の PDF。取得が拒否された）
+
+#### 確かめられなかった点・限界
+
+- 「公開記録は見つからなかった」は、書いた所を探した結果である。存在しないことの証明ではない。探したのは上流の README・`SECURITY.md`・`RELEASES.md`・RustSec・GitHub の advisory・crates.io・ウェブ検索（`webauthn-rs` と `aws-lc-rs` で各 1 回）に限る。`ring`・`jsonwebtoken`・`rand`・`getrandom`・`untrusted`・`rand_core`・`rand_xorshift` については、第三者の監査をウェブ検索では探していない。
+- NCC Group の報告書（`chacha20`）と SUSE の監査（`webauthn-rs`）は、上流の自己申告の文だけを確かめた。報告書の中身・対象の版・日付（SUSE の分）は未確認。
+- NIST のページと `ring` の discussion は、ページ取得ツールの要約を介した（原文の全文は読んでいない）。ほかの上流のファイルは GitHub の API が返した原文を読んだ（`grep` で絞った箇所を含む）。README・`SECURITY.md` は 2026-12-12 の `master`／`main` の版で、記録の対象の版の時点の文とは限らない。
+- 「advisory の版の範囲に入る・入らない」は TOML の `patched`・`unaffected` の表記と版の文字列の比較だけで、実際に影響を受けるかの評価ではない。GitHub の advisory の `vulnerable_version_range` も同様。
+- GitHub の repo の advisory と RustSec の advisory は別の登録で、同じ事象でも片方にしか無い場合がある（上の表の `aws-lc-rs`・`jsonwebtoken` の 2026-11 の分は、advisory-db に一致が 0 件だった）。GitHub 全体の advisory 検索に出なかった `jsonwebtoken` の 2 件は、検索の仕様による見落としの可能性を排除していない。
+- crates.io の API の `yanked`・公開日は取得時点の値。yanked は後で変わりうる。crates.io の 0.2 系の最新は公開日と版番号の両方で 0.2.17 と読んだ。
+- 上流の最終 commit・archived の状態は GitHub の API の取得時点の値。保守者が自ら述べる保守の状態は、上の表に書いた文（`ring` の discussion・RustSec の `RUSTSEC-2025-0007` の更新・各 `SECURITY.md`）に限る。
+- `untrusted` 0.7.1（lock にある別版）は表の対象外（11 件の数え方に入っていない）。
+- 候補 3 件（`aws-lc-rs`・`jsonwebtoken`・`webauthn-rs`）の最新の安定版は 6a の検索で返った版より新しい（`aws-lc-rs` 1.20.0、`webauthn-rs` 0.6.3）。採用版は未確定のため、どの版の資料かは表のとおり版ごとに分けて読む。
+- この節は 6・6c の「未確認」の一部（yanked・最新安定版・`getrandom` 0.2 系の最新・外部の資料）に対する後の資料で、「検証済み」の基準そのもの・各部品の判定は未定のまま（7 を参照。判定の欄は空）。
+
 ### 7. 人が決めること
 
 - 「検証済み」の基準（K11 の観点で足りるか、監査の記録を要るとするか）と、各部品の判定。
@@ -339,6 +407,16 @@
 - ジョブ名 `make check (editorconfig-checker + shellcheck)` に走査を出すか（必須チェックの登録名の変更を伴う。設定は変えていない）。
 - 試験専用の crate を合否に含めるか、N1・N2 を合否に上げるか、例外を許す仕組みの要否（3/4 から持ち越し）。
 - CI は PR の head のスクリプトを走らせるため、PR 自身が走査や `check.sh` を書き換えうる。信頼済みの検出器の方式が要るか（追跡先: #6207）。
+
+### 6a. macOS での make check（2026-12-12 追記）
+
+4/4 の 5 の「macOS の BSD grep での走査の直接の実行は未検証」に対する、後からの記録である。上の 4/4 の文は記録した時点の事実として変えていない。
+
+- 基準 commit: `077057b`。環境: macOS（arm64）。
+- ツール: editorconfig-checker v3.6.1、shellcheck 0.11.0、grep は BSD grep 2.6.0-FreeBSD。
+- `make check`: bash 5.3.20 と `/bin/bash` 3.2.57 のどちらでも終了コード 0。crypto-scan は C1〜C5 が各 0 件、本番 55・試験専用 137 ファイル、`violations 0`。
+- `make secret-scan`: 同じく両方で終了コード 0（2435 ファイル、0 件）。
+- `make test-hooks` はここでは流していない。
 
 ### 7. 判定
 
