@@ -2,8 +2,9 @@
 # 本体の段階 1 の crate の通常の依存に、禁止の crate が 0 件であることを `cargo tree` で検査する（TASK-714 (1/8)・LIB-2・DPOL-1）。
 # 本体（core・secret・db-tests・client）は、外部ログイン Plugin・組込み先の crate・接続先ごとの SDK・HTTP のサーバー側の枠組み・
 # DB ドライバー・非同期ランタイムに依存しない（LIB-2。DPOL-1 を維持する。A-2026-10-30-2）。この検査はその機械的な入れ物で、
-# 禁止の一覧（FORBIDDEN）の中身の充足は #5159（plugin・host。本 issue で見直し。〔提案〕・人の確認待ち）・#5160（sdk。本 issue で見直し。〔提案〕・人の確認待ち）・#5161（http・db・runtime。本 issue で見直し。〔提案〕・人の確認待ち）、CI への搭載（scripts/lint.sh への結線）は #5164、手順の文書は #5165 が担う。
-# 検査を外す引数・環境変数は作らない（DPOL-30〜32）。呼び出し元: `make lib-deps`（名前は暫定で、人が確定する）。
+# 禁止の一覧（FORBIDDEN）の中身の充足は #5159（plugin・host）・#5160（sdk）・#5161（http・db・runtime）で作った。残りの判定（#6204・#6209・#6213）のうち済んだのは 5 行の追加だけで、ほかの候補は今は足さない（下の表のコメントを見よ）。
+# CI への搭載は scripts/lint.sh の末尾からこの検査を呼ぶ形で結線した（#5164。CI の lint ジョブは `make lint` を呼ぶ）。手順の文書は #5165 が担う。
+# 検査を外す引数・環境変数は作らない（DPOL-30〜32）。呼び出し元: `make lib-deps`（名前は暫定で、人が確定する）・scripts/lint.sh。
 #
 # 走査（合否）: BODY_PKGS の crate ごとに `cargo tree --locked -p <crate> -e features,normal,build --target all --prefix none` を流し、
 #   出た package・feature の行の先頭の名前を FORBIDDEN の表と照合する。推移の依存・既定の feature が有効にする optional の依存も入る。
@@ -14,7 +15,7 @@
 #   全 feature を合否に入れるかは人が決める（未定）。
 # 禁止の表: 1 行 1 件の `<区分>|exact|<crate 名>`・`<区分>|prefix|<接頭辞>`・`<区分>|family|<接頭辞>`。正規表現・glob は使わず、前方一致は prefix・family の行だけに効く。
 #   family は「名前が接頭辞で始まり、かつ BODY_PKGS に無いもの」に当たる（本体の名前を先に除く）。
-#   初期値は〔提案〕・暫定（PoC のパラメータは要件の値ではない）。集合を決めるのは人（ACPT-7）。表が空なら検査不能（2）。
+#   行の集合は〔提案〕・暫定（PoC のパラメータは要件の値ではない）。「確定」への変更と集合の判定は人が行う（ACPT-7）。表が空なら検査不能（2）。
 # 実行のたびに自己試験（陰性対照 L1〜L13）を先に流し、検出器が常に 0 を返す状態を防ぐ。実の走査は現状どの crate も外部の依存が
 # 0 件で空のまま通るため、禁止の混入で失敗することの証拠はこの陰性対照が持つ。
 # 出力は crate 名・件数・分類名だけ。cargo tree の生の出力・標準エラーには絶対パスが入り得るため出さない。
@@ -35,21 +36,31 @@ BODY_PKGS=(
   fandhe-auth-client
 )
 
-# 禁止の表（〔提案〕・暫定）。区分: plugin・host・sdk・http・db・runtime。区分ごとの見直しは #5159（plugin・host）・#5160（sdk）・#5161（http・db・runtime）。
+# 禁止の表（〔提案〕・暫定）。区分: plugin・host・sdk・http・db・runtime・http-client・browser。区分ごとの見直しは #5159（plugin・host）・#5160（sdk）・#5161（http・db・runtime）。
+# 2026-12-12 に利用者が、今の表を採り HTTP クライアントの 4 名と web-sys を足すと答えた（一括の答え。範囲は会話で示した表の推奨の欄と補足の文まで。D-2026-12-12-1 の (4)(a)。#6204・#6209・#6213）。
+# 表の採用と 5 名の追加の出どころは D-2026-12-12-1 の (3)(c)。区分まで含むと読むのは記録者の読み（同 (4)(d)。新しい 2 区分 http-client・browser は D-2026-12-12-3 の (4)(f)）。
+# TASK-714 の対象に HOST-7・DPOL-1 を足すのは D-2026-12-12-3。区分の名前は 2026-12-12 の答えで今の名前のまま（D-2026-12-12-4）。完全一致にすることは Claude の案。足したのは検査を強める 5 行で、消した行・狭めた行は無い。
+# 足さない（今は。D-2026-12-12-3 の (3)(b)）: wasm-bindgen・js-sys（js-sys は誤検出のおそれ）・AWS の SDK の下回り（aws-smithy-*・aws-sigv4・aws-types。aws-config・aws-sdk- で今の表が見つける）。
+# 「誤検出のおそれ」「今の表で見つける」の理由は main の材料で、利用者の答えの範囲ではない。
+# #6204・#6209 の残りの候補も今は足さない（D-2026-12-12-4 の (3)。fandhe- で始まる名前は family の行で今も当たる）。見直すのは TASK-668 の一覧を作るとき、または当たる crate を足すとき（D-2026-12-12-4 の (4)(c) の記録者の読み。早い方）。
+# deny.toml の bans の一覧は TASK-668 のまま（この表は bans の代わりではない）。
 # plugin・host の行の集合は #5159 で見直した〔提案〕で、決めるのは人（ACPT-7）。足した行は PoC-15 の deps_check.py の一覧・
 # spec の名指し・DPOL-7 に出典を持つ。LIB-2 の「SAML の実装」は plugin の区分の samael の行で持つ（ほかの実装の名前は未確認のため足さない）。
 # fandhe-backend・fandhe-backend- の区分は #5161 で host から http へ移した（fandhe-backend は HTTP のサーバー側の枠組みで、DPOL-1 は HTTP サーバーと別に名指しする）。
 # 当たる範囲は変わらず、出力の区分名だけが変わる。fandhe-auth-backend（段階 2 の接続部品）は host のまま。
-# sdk の行の集合は #5160 で見直した〔提案〕で、決めるのは人（ACPT-7）。出典は LIB-2（接続先ごとの SDK）・PLG-27（Google の SDK に依存しない）・
+# sdk の行の集合は #5160 で見直した〔提案〕で、決めるのは人（ACPT-7。上の 2026-12-12 の答えを含む）。出典は LIB-2（接続先ごとの SDK）・PLG-27（Google の SDK に依存しない）・
 # PoC-15 の deps_check.py の一覧（google-・yup-oauth2・gcp_auth・egg-mode・facebook・twitter）。google-cloud- は google- に広げた（当たる範囲は狭まらない）。
 # 接頭辞 aws- は使わない: aws-lc-rs・aws-lc-sys は暗号の実装（DPOL-4・DPOL-47）で、誤って当たる。aws-config・aws-sdk- 経由で AWS の SDK は検出できる。
-# http・db・runtime の行の集合は #5161 で見直した〔提案〕で、決めるのは人（ACPT-7）。足した行（deadpool-postgres・bb8・glommio・monoio・futures-executor）は
+# http・db・runtime の行の集合は #5161 で見直した〔提案〕で、決めるのは人（ACPT-7。上の 2026-12-12 の答えを含む）。足した行（deadpool-postgres・bb8・glommio・monoio・futures-executor）は
 # PoC-15 の deps_check.py の一覧に出典を持つ。bb8 は汎用の接続プールでドライバーそのものではなく、futures-executor は実行器で、futures の facade crate を
-# 既定の feature で使うと入る（本体が futures を使うなら default-features = false が要る）。区分への当てはめは人の確認待ち。
-# HTTP クライアント（reqwest 等）は LIB-2 の区分（サーバー側の枠組み）の外で、名前の一覧は TASK-668 に委ねるため足さない（HOST-7・HOST-9・DPOL-46）。
-# 出典の無い既存の行（salvo・libsqlite3-sys・sea-orm・redis・mongodb）は緩める向きになるため消さず、出典の確認を人に委ねる。
+# 既定の feature で使うと入る（本体が futures を使うなら default-features = false が要る）。
+# HTTP クライアントの具象 crate（reqwest・ureq・isahc・surf。HOST-7 の期待（具象 crate 0 件）・DPOL-46。PoC-15 の一覧）は区分 http-client、web-sys（DPOL-1・DPOL-40）は区分 browser で、
+# どちらも完全一致。LIB-2 の区分（サーバー側の枠組み）とは別の区分にして、出力でどちらかが分かるようにした。web-sys は --target all で見るため、外の crate が wasm 向けの依存で
+# 引き込むと、サーバーのビルドに入らなくても失敗する（今の Cargo.lock には無い。起きたら緩めずに利用者に伺う）。
+# 出典の無い既存の行（salvo・libsqlite3-sys・sea-orm・redis・mongodb）は緩める向きになるため消さない。
 # `host|family|fandhe-` は本体の 4 crate 以外の名前が `fandhe-` で始まる crate への依存を（推移を含め）全て拒否する（利用者の 2026-12-09 の答え。
 # 組込み先のサービス名を表に書かないため）。照合は先勝ちで、既存の行の区分名を変えないよう表の末尾に置く（fandhe-backend は http のまま）。
+# 足した 5 行（http-client・browser）は family の行より前に置く。
 # 照合は先勝ちのため、db の tokio-postgres は runtime の tokio- より上に置く。async-trait・futures-core・futures-util は当たらない（dyn の取り方の選定を塞がない）。
 # 配送事業者の SDK は TASK-765（AMTH-14）・TASK-761（AMTH-1）に委ねる。plugin-oidc の依存の検査（PLG-27）は TASK-739。
 FORBIDDEN=(
@@ -107,6 +118,11 @@ FORBIDDEN=(
   'runtime|exact|glommio'
   'runtime|exact|monoio'
   'runtime|exact|futures-executor'
+  'http-client|exact|reqwest'
+  'http-client|exact|ureq'
+  'http-client|exact|isahc'
+  'http-client|exact|surf'
+  'browser|exact|web-sys'
   'host|family|fandhe-'
 )
 
@@ -165,7 +181,7 @@ find_violations() {
     case "${seen}" in *$'\n'"${name}"$'\n'*) continue ;; esac
     seen="${seen}${name}"$'\n'
     echo "${name}|${cat}"
-  # here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は cargo tree の stdout（crate 名・版・feature 名・path 依存のローカルの絶対パス）で、秘密値の登録簿の値は含まない見込み。SECR-23 の該当の判定は人が行う（#6203）。
+  # here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は cargo tree の stdout（crate 名・版・feature 名・path 依存のローカルの絶対パス）で、秘密値の登録簿の値は含まない（Claude の読み）。秘密値には当たらない（2026-12-12 の利用者の答え。#6203）。
   done <<<"$1"
 }
 
@@ -184,6 +200,7 @@ build_feature_args() {
   fi
   # glob の文字（`*`・`?`・`[`）は形式の検査を通るため、語分割ではなく read で配列に分ける（cwd のファイル名へ展開させない。#6170）。
   local item feats="" items
+  # here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は PROD_FEATURES（<crate>/<feature> のカンマ区切り。feature 名）で、秘密値を含まない（Claude の読み）。秘密値には当たらない（2026-12-12 の利用者の答え。#6203）。
   IFS=, read -r -a items <<< "$1"
   for item in "${items[@]}"; do
     if [ "${item%%/*}" = "$2" ]; then
@@ -199,6 +216,7 @@ check_feature_targets() {
   [ -z "$1" ] && return 0
   build_feature_args "$1" "${BODY_PKGS[0]}"
   local item name p ok items
+  # here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は PROD_FEATURES（<crate>/<feature> のカンマ区切り。feature 名）で、秘密値を含まない（Claude の読み）。秘密値には当たらない（2026-12-12 の利用者の答え。#6203）。
   IFS=, read -r -a items <<< "$1"
   for item in "${items[@]}"; do
     name="${item%%/*}"
@@ -241,7 +259,7 @@ pkg_tree() {
   t="$(run_tree "${dir}" "${mode}" -p "${pkg}" ${FA[@]+"${FA[@]}"} "$@")" || exit 2
   while IFS= read -r line; do
     case "${line}" in "${pkg} v"[0-9]*) found=1 ;; esac
-  # here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は cargo tree の stdout（crate 名・版・feature 名・path 依存のローカルの絶対パス）で、秘密値の登録簿の値は含まない見込み。SECR-23 の該当の判定は人が行う（#6203）。
+  # here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は cargo tree の stdout（crate 名・版・feature 名・path 依存のローカルの絶対パス）で、秘密値の登録簿の値は含まない（Claude の読み）。秘密値には当たらない（2026-12-12 の利用者の答え。#6203）。
   done <<<"${t}"
   if [ "${found}" -eq 0 ]; then
     log "error: root package line missing in tree (${pkg}); cannot inspect"
@@ -468,7 +486,7 @@ main() {
       n="$(printf '%s\n' "${viol}" | wc -l | tr -d ' ')"
       while IFS= read -r v; do
         log "violation: ${pkg} -> ${v%%|*} [${v#*|}]"
-      # here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は find_violations の出力（crate 名と区分）で、秘密値は含まない見込み。SECR-23 の該当の判定は人が行う（#6203）。
+      # here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は find_violations の出力（crate 名と区分）で、秘密値は含まない（Claude の読み）。秘密値には当たらない（2026-12-12 の利用者の答え。#6203）。
       done <<<"${viol}"
     fi
     log "scan ${pkg}: ${n}"

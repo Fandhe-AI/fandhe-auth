@@ -56,13 +56,13 @@ description: >
 | `doctor` | `scripts/doctor.sh` | 読み取りのみ。何も導入・更新・修復しない。必須ツール欠落時は非 0 |
 | `setup` | `scripts/setup.sh` | 冪等（再実行しても安全）。`lefthook install` と `.env` 雛形の配置のみで、既存の `.env` は上書きしない。ツール本体は導入しない |
 | `check` | `scripts/check.sh` | ソースを変更しない（自動修正しない）。editorconfig-checker + shellcheck + crypto-scan（`scripts/check-crypto-primitives.sh`。TASK-715 4/4）+ ci-needs（`scripts/check-ci-complete.sh`。TASK-6 10/10）。CI の `check` ジョブと同一 |
-| `test-hooks` | `scripts/hooks/test-hooks.sh`（入口。本体は `test-hooks-N.sh`、共有部は `test-hooks-lib.sh`） | 一時 git リポジトリで検証し作業ツリーを変更しない。依存は bash + git が基本で、part 12（lib-deps）だけ cargo、part 13（ci-timing）と part 15（pr-base-check）だけ jq が要り（part 12・13・15 は、無ければローカルは TAP の `# SKIP`、CI では失敗。part 12 の作業場所は repo の `target/` の下）、part 16（ci-needs）は script 本体が bash・awk・sort・comm・uniq・grep・cut・head・tr・wc・od・dirname・basename を使う（試験の準備は sed・cp・ln・chmod 等も使う）（part 16 に skip の経路は無く、道具が無ければ script が 2 を返す）。CI の `test-hooks` ジョブと同一 |
+| `test-hooks` | `scripts/hooks/test-hooks.sh`（入口。本体は `test-hooks-N.sh`、共有部は `test-hooks-lib.sh`） | 一時 git リポジトリで検証し作業ツリーを変更しない。依存は bash + git が基本で、part 7（crate-deps）と part 12（lib-deps）だけ cargo、part 13（ci-timing）と part 15（pr-base-check）だけ jq が要り（part 7 の crate-deps の試験と part 12・13・15 は、無ければローカルは TAP の `# SKIP`、CI では失敗。part 12 の作業場所は repo の `target/` の下）、part 16（ci-needs）は script 本体が bash・awk・sort・comm・uniq・grep・cut・head・tr・wc・od・dirname・basename を使う（試験の準備は sed・cp・ln・chmod 等も使う）（part 16 に skip の経路は無く、道具が無ければ script が 2 を返す）。CI の `test-hooks` ジョブと同一 |
 | `secret-scan` | `scripts/hooks/secret-scan.sh --tracked` | 検査のみ。追跡ファイル全体の秘密情報の混入を規則表で検査し、規則 ID ごとの件数・合計・ファイル名だけを出す（値は出さない）。0 件で 0・検出で 1・検査不能で 2。CI の `secret scan (tracked files)` ジョブは `scripts/secret-scan-ci.sh` 経由で本検出器を呼ぶ（#51。TASK-6）。名前は暫定 |
 | `scan-canary` | `scripts/secret-scan-canary.sh` | 検査のみ。元の index・作業ツリー・object store を変えない。実行時に組み立てたダミーを足した一時 index で、検出器が 1 を返し、`--summary` の出力が許可した集計行の集合と完全に一致し（余計な行があれば失敗）、ダミーの値が出力に無ければ 0。検出能力の異常は 1、検出器が検査不能（2 等）・準備や読み取りの失敗は 2。元のリポジトリの hooks は起動しない。CI の `secret scan (tracked files)` ジョブは `scripts/secret-scan-ci.sh` 経由で本検出器を呼ぶ（#51。TASK-6）。名前は暫定 |
 | `build` | `cargo build --workspace --locked`（直書き） | ソースを変更しない。`--locked` で `Cargo.lock` の外を解決しない。`--all-features` は付けない（DPOL-31）。CI の `build-test` ジョブと同一（TASK-6）。名前は暫定 |
 | `test` | `cargo test --workspace --locked`（直書き） | ソースを変更しない。`--locked`・`--all-features` なし。CI の `build-test` ジョブと同一（TASK-6）。名前は暫定 |
 | `fmt` | `cargo fmt --all`（直書き） | rustfmt を適用する（ソースを書き換える唯一の make ターゲット） |
-| `lint` | `scripts/lint.sh` | 検査のみ。`cargo fmt --check`・clippy `-D warnings`・`crate-deps`・`no-vendored`。CI の `lint` ジョブと同一（TASK-6） |
+| `lint` | `scripts/lint.sh` | 検査のみ。`cargo fmt --check`・clippy `-D warnings`・`crate-deps`・`no-vendored`・`lib-deps`（末尾。#5164）。CI の `lint` ジョブと同一（TASK-6） |
 | `crate-deps` | `scripts/check-crate-deps.sh` | 検査のみ。crate 間の依存の向きを許可表と照合する。表に無い member・辺は失敗（fail-closed） |
 | `lib-deps` | `scripts/check-lib-deps.sh` | 検査のみ。本体の crate の通常の依存に禁止の crate が 0 件かを `cargo tree` と陰性対照で確かめる（LIB-2・TASK-714）。終了コードは 0 合格・1 違反・2 検査不能（直接実行のとき）。名前は暫定 |
 | `no-vendored` | `scripts/check-openssl-vendored.sh` | 検査のみ。`openssl-sys` の `vendored` が依存解決に 0 件かを陰性対照つきで確かめる（DPOL-13・TASK-667）。終了コードの 1（違反）・2（検査不能）の区別はスクリプトの直接実行に適用される（make 経由ではレシピが 1 で終了しても make 自体は 2 を返す）。名前は暫定 |
@@ -107,6 +107,7 @@ description: >
 - macOS 標準の bash 3.2 でも動く書き方にする（`mapfile`・連想配列・`${var,,}` は使わない）
 - here-string（`<<<`）に秘密値を流さない（bash は here-string を一時ファイルに落とすことがある）。後で足す箇所は、流す中身を確かめる
   （Claude の案で、文言は決定ではない。#6203 で、「#6203 の注記がある 11 か所」は `SECR-23` の登録簿の秘密値に当たらないと利用者が判定した。注記の無い here-string 7 か所はこの判定に含まれない（扱いは #6203 で追う）。判定は今の中身に限り、後で足す箇所・中身が変わった箇所には及ばない。注記は目印で、判定の根拠は流れる中身である。この規範は判定済みの 11 か所にも掛かる（判定は規範の除外ではない）。所在は下の表。`D-2026-12-12-1` の (3)(d)・(4)(e)。利用者の一括の答え「1. ok」の範囲は示した表の推奨の欄と補足の文までで、項ごとの確認ではない。`D-2026-12-12-1` の (1)(3)・(4)(a)）
+  （→ 2026-12-12 の 2 回目の答え: 注記の無い 7 か所も、今の中身に限り秘密値に当たらないと判定された。spec の `D-2026-12-12-3` の (3)(c)（利用者の一括の答え「全て推奨で」。範囲は「伺っていること」への推奨の答えの部分まで〔理由の文は含まない。同 (4)(a)〕。利用者の答えは「秘密値に当たらない」まで）。「今の中身に限り」「後で足す箇所・中身が変わった箇所に及ばない」は同 (4)(d)（記録者の読み）で、利用者の答えの字句ではない。この規範が判定済みの箇所にも掛かる点は変わらない。上の文は記録した時点のもので、書き換えない）
 
 here-string の所在（2026-12-12。origin/main `1ea3bda` のスクリプトの原文を 1 か所ずつ開いて確かめた。行番号は書かない。根拠の列は Claude の読み）。
 
@@ -127,6 +128,8 @@ here-string の所在（2026-12-12。origin/main `1ea3bda` のスクリプトの
 | `scripts/hooks/shellcheck-staged.sh` の大きさの照合 | `wc_out` | `wc -c` の出力（staged の `*.sh` の大きさとファイル名） |
 
 注記が無い 7 か所。判定はまだ無い。#6203 で追う（中身は原文から読んだもので、判定ではない）:
+
+（→ 2026-12-12 の 2 回目の答え: 7 か所とも、`D-2026-12-12-3` の (3)(c) で、秘密値に当たらないと利用者が答えた（「今の中身に限り」は同 (4)(d)。記録者の読み）。7 か所のスクリプトの行に、11 か所と同じ形の注記（コメントだけ。処理は変えない）を足した。上の「判定はまだ無い」の文は記録した時点のもので、書き換えない。流れる中身は 2026-12-12 に原文で 1 か所ずつ確かめ、秘密値が流れうるものは無かった）
 
 | 所在 | 流れる中身 | 読んだ中身 |
 | --- | --- | --- |

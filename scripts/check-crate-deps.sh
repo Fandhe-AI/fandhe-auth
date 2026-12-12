@@ -7,7 +7,9 @@
 #
 # 表の値は spec の〔提案〕（LIB は検討中）から引いた暫定。表を変える（crate・辺を足す）ときは利用者に確かめる。
 # 外部の禁止 crate（非同期ランタイム・DB ドライバー・HTTP の枠組み・SDK 等）の検査は scripts/check-lib-deps.sh（TASK-714。こちらは workspace 内の辺だけ）。
-# TODO(TASK-714): 禁止の表の充足（#5159〜#5161）と CI への搭載（#5164）
+# 外部の禁止の表（check-lib-deps.sh）の CI への結線（lint.sh の末尾から呼ぶ。#5164）と、HTTP クライアント・web-sys の 5 行の追加（#6213・#6204・#6209）は済んだ。
+# ほかの候補は今は足さない（check-lib-deps.sh の表のコメントを見よ）。
+# #5163: client が本体のサーバー側（core・db-tests）に依存しないことは、この許可表で見る（client の行は secret だけ。LIB-16）。試験は test-hooks-7.sh。
 # TODO(TASK-663): RP 向け crate・共有型・画面の crate の DB 非依存（DPOL-7）の検査を足す
 set -euo pipefail
 # 相対パスの cd が CDPATH に左右されない（CDPATH=. で cd が移動先を標準出力へ出し DIR が 2 行になる）ように、DIR の解決より前に外す（#6173）。
@@ -82,7 +84,7 @@ members_out="$(cargo tree "${TREE_ARGS[@]}" --workspace --depth 0)"
 members=()
 while IFS= read -r line; do
   [ -n "${line}" ] && members+=("${line%% *}")
-# here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は cargo tree の stdout（crate 名・版・feature 名・path 依存のローカルの絶対パス）で、秘密値の登録簿の値は含まない見込み。SECR-23 の該当の判定は人が行う（#6203）。
+# here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は cargo tree の stdout（crate 名・版・feature 名・path 依存のローカルの絶対パス）で、秘密値の登録簿の値は含まない（Claude の読み）。秘密値には当たらない（2026-12-12 の利用者の答え。#6203）。
 done <<<"${members_out}"
 
 if [ "${#members[@]}" -eq 0 ]; then
@@ -104,7 +106,7 @@ for member in "${members[@]}"; do
   prod_deps=" "
   while IFS= read -r pline; do
     [ -n "${pline}" ] && prod_deps="${prod_deps}${pline%% *} "
-  # here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は cargo tree の stdout（crate 名・版・feature 名・path 依存のローカルの絶対パス）で、秘密値の登録簿の値は含まない見込み。SECR-23 の該当の判定は人が行う（#6203）。
+  # here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は cargo tree の stdout（crate 名・版・feature 名・path 依存のローカルの絶対パス）で、秘密値の登録簿の値は含まない（Claude の読み）。秘密値には当たらない（2026-12-12 の利用者の答え。#6203）。
   done <<<"${prod_out}"
   while IFS= read -r line; do
     [ -n "${line}" ] || continue
@@ -133,7 +135,7 @@ for member in "${members[@]}"; do
       log "error: forbidden dependency: ${member} -> ${dep}"
       violations=$((violations + 1))
     fi
-  # here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は cargo tree の stdout（crate 名・版・feature 名・path 依存のローカルの絶対パス）で、秘密値の登録簿の値は含まない見込み。SECR-23 の該当の判定は人が行う（#6203）。
+  # here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は cargo tree の stdout（crate 名・版・feature 名・path 依存のローカルの絶対パス）で、秘密値の登録簿の値は含まない（Claude の読み）。秘密値には当たらない（2026-12-12 の利用者の答え。#6203）。
   done <<<"${deps_out}"
 done
 

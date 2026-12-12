@@ -304,7 +304,7 @@ else
 fi
 
 # index の親ディレクトリに検索権限が無いときは、未作成（空の index）として扱わず 2（git 自身の解決が Permission denied で失敗するため、開始時に止まる。#6011）。
-# ルートは権限を迂回するため、この試験は一般ユーザーのときだけ行い、ルートでは skip を明示する。
+# ルートは権限を迂回するため、この試験は一般ユーザーのときだけ行い、ルートでは skip を明示する（CI では失敗にする。#6175）。
 if [ "$(id -u)" -ne 0 ]; then
   new_repo; stage src/app.txt "x = ${token}"
   noperm_dir="${work_dir}/noperm-index"
@@ -320,7 +320,12 @@ if [ "$(id -u)" -ne 0 ]; then
     fail "secret-scan: an index in an unsearchable directory is a scan failure (2), not an empty index" "got ${rc}" "output: $(cat "${work_dir}/out")"
   fi
 else
-  echo "ok - secret-scan: an index in an unsearchable directory is a scan failure (2): skipped (running as root bypasses permissions)"
+  # CI（CI または GITHUB_ACTIONS が設定）ではルートでも skip せず失敗にする（#6175）。ローカルでは理由を出して飛ばす。
+  if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
+    fail "secret-scan: an index in an unsearchable directory is a scan failure (2) (a non-root user is required in CI)" "running as root bypasses permissions" ""
+  else
+    echo "ok - secret-scan: an index in an unsearchable directory is a scan failure (2): skipped (running as root bypasses permissions)"
+  fi
 fi
 # 親が検索可能で index が無いだけなら、従来どおり空として扱う（走査は続く）。権限に関係しないため root でも行う。
 # 本物の index には検出対象を stage しておく。git が使うのは GIT_INDEX_FILE の指す（無い）index なので、それでも 0 になる

@@ -6,9 +6,10 @@
 # 基本の外部依存は bash と git（part 16 の ci-needs は awk・sort・comm・uniq・grep・cut・head・tr・wc・od・dirname・basename も使う。test-hooks.sh 自身は mktemp・rm も使う）。part 13（ci-timing）と part 15（pr-base-check）は jq も要り、無ければ CI では失敗、ローカルでは skip する。msrv・install-msrv の節は cargo・jq・tomllib を持つ python3（3.11 以上）も要し、
 # 前提が足りなければ CI（CI か GITHUB_ACTIONS が設定されている）では失敗、ローカルでは skip する。
 # secret-scan の /dev/tcp 風のパスの試験（part 8 の T10）も python3 と bash の /dev/tcp のリダイレクトを要し、前提の扱いは同じ（CI では失敗、ローカルでは skip）。
+# ルートは権限（chmod 000 等）を迂回するため、その権限に頼る試験（part 3・part 8 の T4・T7・T18 と check-safe-html.sh の S403）は、CI では失敗、ローカルでは理由を出して skip する（#6175）。
 # 中断の試験（part 11。shellcheck-staged）の HUP の回は、HUP を trap できるシェルを前提とし、無ければ CI では失敗、ローカルでは skip する。
 # vendored（check-openssl-vendored.sh）の節は tomllib を持つ python3（3.11 以上）を要し、前提が無ければ CI では失敗、ローカルでは skip する。
-# crate-deps の節は cargo が無ければ skip する。フックではなく CI で実行する（.claude/rules/git-hooks.md）。
+# crate-deps の節（part 7）と check-lib-deps の節（part 12）は cargo が要り、無ければ CI では失敗、ローカルでは TAP の `# SKIP`（合格に数えない）。フックではなく CI で実行する（.claude/rules/git-hooks.md）。
 #
 # 回帰ケースは過去に見つかった fail-open の不具合クラスに対応する:
 #   (a) 検査エラーを「一致なし」と同一視する
