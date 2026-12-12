@@ -58,6 +58,8 @@ MIT OR Apache-2.0 のデュアルライセンスです（[LICENSE-MIT](./LICENSE
 | `LICENSE-MIT`・`LICENSE-APACHE` | ライセンス（前述の「ライセンス」） |
 | `.github/workflows/` | CI・AI PR レビュー・外部ソース自動追従・main の赤の通知（後述の「CI」） |
 
+`docs/security-review/` について: `TASK-83` は実施せずに閉じた（`D-2026-12-12-13`。2026-12-12）。人がレビューした記録ではなく、本番の開始の前の人のレビュー（`TASK-810`）は残る。
+
 ## 必要なツール
 
 | ツール | 用途 | 必須 |

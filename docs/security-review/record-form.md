@@ -4,6 +4,8 @@
 `TASK-83` で利用者本人（`D-2026-10-27-5`）が人のセキュリティレビューの判定を記録するための **様式** である。
 範囲の行と対応ビヘイビア ID は [scope-ids.md](https://github.com/Fandhe-AI/fandhe-auth/blob/main/docs/security-review/scope-ids.md)、読む先と観点は [review-material.md](https://github.com/Fandhe-AI/fandhe-auth/blob/main/docs/security-review/review-material.md) を出典とし、ここでは写さない。
 
+（2026-12-12 の追記: `TASK-83` は実施せずに閉じたので、この様式を `TASK-83` で使う場面は無くなった（`D-2026-12-12-13` の (3)(a)・(4)(g)。(4)(g) は記録者の読みで、取り消しではない）。人がレビューした記録ではない。本番の開始の前の人のレビュー（`TASK-810`）は残り、そこで引き続き効く決定は同 (4)(g) を引く）
+
 ## 注記: AI の結果を判定欄に入れない
 
 - 判定するのは **利用者本人だけ** である。判定・日付・判定者・対応 ID の採否・前提などの欄の中身を決めるのは利用者で、会話で答える。AI・自動処理による判定は 0 件にする（`TASK-83`・ACPT-7・`ACPT-12`）。

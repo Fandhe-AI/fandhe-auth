@@ -392,6 +392,7 @@ fork PR で実行されない根拠（codex 単独だった時点の記録。Fan
       - 全チェックの成功
       - 未解決のレビュースレッドが 0
       - `security-auditor` の高・中が 0（AI の監査の結果で、安全の確定ではない。CG-2・TASK-83）
+        - 2026-12-12 の追記: `TASK-83` は実施せずに閉じた（`D-2026-12-12-13` の (3)(a)）。レビュー済みと読まない。`CG-2` は変わらず、本番の開始の前の人のレビュー（`TASK-810`）は残る。詳細は `./security.md` の「レビューの位置づけ」。この条件は変わらない
     - 条件の追加（2026-11-28。PR #6183 への codex の P1〔2 巡〕を受けて、利用者が足した）: 元の 3 つに加えて、マージの直前に main が読んで確かめ、すべて満たす。ほかの規約のマージの条件を置き換えない
       - (a) `rules/branches/main` に出る repo 単位の ruleset のすべてについて、enforcement が active で、bypass_actors が空の配列 `[]` であること。bypass_actors は、API の応答で `[]` のときだけ条件を満たす。null・キーの欠け（権限で伏せられた可能性を含む）は、確かめられない条件として停止の規則に当てる（2026-11-29。利用者が決めた）
       - (b) required の各 (integration_id, context) について、その App が head に出した最新の check-run が completed で、conclusion が success であること。integration_id が数値で登録されていない context があれば、確かめられない条件として扱う（下の停止の規則に当たる）
