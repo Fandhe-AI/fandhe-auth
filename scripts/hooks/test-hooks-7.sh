@@ -855,6 +855,8 @@ cls_set() {
 cls_same() {
   # cls_same <openssl の写し> <crypto の写し> <html の写し> : 本番・試験専用とも 3 つが一致し、どちらも空でなければ 0
   local o_p o_t c_p c_t h_p h_t
+  # 表への後からの追記（`NAME+=(`）は読み取りの対象外のため、あれば失敗にする（読み落としで一致と見なさない）
+  if grep -Eq '^(PROD_DIRS|TEST_ONLY_DIRS|PROD_PKGS|TEST_ONLY_PKGS)\+=\(' "$1" "$2" "$3"; then return 1; fi
   o_p="$(cls_set "$1" PROD_PKGS)"; o_t="$(cls_set "$1" TEST_ONLY_PKGS)"
   c_p="$(cls_set "$2" PROD_DIRS)"; c_t="$(cls_set "$2" TEST_ONLY_DIRS)"
   h_p="$(cls_set "$3" PROD_DIRS)"; h_t="$(cls_set "$3" TEST_ONLY_DIRS)"
@@ -890,6 +892,9 @@ cls_mut "dropping one prod member (crypto)" c 's/^PROD_DIRS=(core secret /PROD_D
 cls_mut "dropping one test-only member (html)" h 's/ minimal-host)$/)/'
 cls_mut "dropping one prod member (openssl)" o '/^  fandhe-auth-client$/d'
 cls_mut "moving a member from prod to test-only (html)" h 's/^PROD_DIRS=(core secret db-tests client /PROD_DIRS=(core secret db-tests /;s/^TEST_ONLY_DIRS=(/TEST_ONLY_DIRS=(client /'
+# shellcheck disable=SC2016 # sed の `$` は行の末尾を指す（シェルの展開ではない）
+cls_mut "appending to a table with += (html)" h '$a\
+PROD_DIRS+=(extra)'
 rm -rf "${cls_work}"
 
 finish "part 7"

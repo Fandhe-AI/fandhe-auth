@@ -784,7 +784,7 @@ check_members() {
       log "error: workspace member not classified (add to PROD_DIRS or TEST_ONLY_DIRS): ${name}; cannot inspect"
       exit 2
     fi
-  # here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は Cargo.toml の members 配列のパス文字列で、秘密値を含まず、秘密値には当たらない（2026-12-12 の利用者の答え。#6203）。
+  # here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は Cargo.toml の members 配列のパス文字列で、秘密値を含まない（Claude の読み）。秘密値には当たらない（2026-12-12 の利用者の答え。#6203）。
   done <<<"${members}"
   if [ "${found}" -ne 1 ]; then
     log "error: no workspace members found; cannot inspect"
@@ -1990,7 +1990,7 @@ selftest() {
   cc S414 2 broken:.cargo
   cc S415 2 broken:crates/core/.cargo
   cc S402 0 file:crates/core/src/cargo/config.toml file:crates/core/config.toml file:config.toml file:cargo/config
-  # 検索権限（x）の無いルートの `.cargo`（配下を `-e` で見られず素通りする。`crates/` の下のものは find の読み取りの失敗でも 2 になる）。root では chmod が効かないため飛ばす。
+  # 検索権限（x）の無いルートの `.cargo`（配下を `-e` で見られず素通りする。`crates/` の下のものは find の読み取りの失敗でも 2 になる）。root では chmod が効かないため、手元では理由を出して飛ばし、CI では失敗にする（#6175）。
   if [ "$(id -u)" -ne 0 ]; then
     if ! { mkdir -p -- "${t}/cc_S403/.cargo" "${t}/cc_S403/crates/core" && : >"${t}/cc_S403/.cargo/config.toml" && chmod 600 "${t}/cc_S403/.cargo"; }; then
       log "error: cannot create fixture (S403); cannot inspect"
@@ -2000,6 +2000,11 @@ selftest() {
     (check_cargo_config "${t}/cc_S403" 2>/dev/null) || rc=$?
     chmod 700 "${t}/cc_S403/.cargo"
     [ "${rc}" -eq 2 ] || fail_selftest S403 "check_cargo_config accepted an unsearchable .cargo (got ${rc})"
+  elif [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
+    # CI でルート（権限が効かない利用者）になると S403 が黙って素通りするため、失敗にする（#6175）
+    fail_selftest S403 "search permission is not enforced for this user in CI"
+  else
+    log "info: selftest S403 skipped (running as root bypasses permissions; not counted as a pass)"
   fi
   # path-bases。引用符の外の `base` の key と、深さ 0 の `cargo-features` は 2。`database`・`base64`・`base-x`・文字列の中の語は通す。
   mt S404 2 '[dependencies]' 'a = { path = "../core", base = "x" }'
