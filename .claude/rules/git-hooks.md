@@ -71,6 +71,7 @@ description: >
       open PR で part とファイルが増える（`test-hooks-8.sh`・`secret-scan.sh` の拡張）と、この数値は悪くなる見込み
   - 追記（構成の変更。上の計測値は 7 分割の構成のときのもので、書き換えない）: shellcheck-staged の試験を足したため、
     `test-hooks.sh` の分割は共有部 3 つ（`test-hooks-core.sh`・`test-hooks-lib.sh`・`test-hooks-sc-lib.sh`）と 12 の part（各約 90〜880 行。part 12 は check-lib-deps の試験で、cargo が要る。shellcheck-staged の試験は part 9〜11 と道具 `test-hooks-sc-lib.sh`。part 11 は中断の試験で、補助関数を共有部に置くと part ごとの解析が重なるため 1 つにまとめた。part 8 は secret-scan の試験）になった。
+    （→ 2026-12-12: 今の実体は part 1〜16。各 part の中身は、下の「検査を追加するときの判断手順」の 4 の 2026-12-12 追記（#6172）に足した。上の「12 の part」は記録した時点の数で、書き換えない）
     - 9 分割のとき（20c83ca の前の構成）の `--all-files` の summary は 1.13〜1.82 秒（2026-11-26 に 10 コアの 1 台で 6 回測定。直前の load average は 1 未満。1 回目の 1.82 秒は初回で、2 回目以降は 1.13〜1.41 秒）。最長のジョブは shellcheck（1.13〜1.82 秒）で、editorconfig-checker は 0.79〜1.29 秒、secret-scan は 0.29〜0.44 秒
     - 2026-11-27 の測定（`lefthook run pre-commit --all-files` の summary。10 コアの 1 台で、PR と main を交互に 8 回ずつ流した。load average は 0.4〜3.1）: PR（29c33b1。main の取り込み後、11 part）は 1.27〜1.47 秒、main（410982b）は 1.38〜1.63 秒。どちらも予算の 1 秒未満を満たしていない。超過は #6148 で追う。この PR は main より遅くしないことを条件に進めると、利用者が決めた
     - 上の 7 分割の測定（0.97〜1.09 秒）より長く、予算の値と hook の検査範囲は変えていない。見直すかどうかは人が決める（#6056・TASK-6）
@@ -132,6 +133,9 @@ description: >
     数値は桁数を切らず全体を解析する。入れ子の深さの上限は 32
   - 一覧の大きさに上限を置く（暫定 64 KiB。bash の解析は遅く、巨大な一覧でフックが長時間止まるため。値の確定は人が行う）。
     超えたら固定の診断文で 2。読み取りは上限 + 1 バイトまでの複写で行い、HEAD 側は blob の大きさを先に確かめる
+    - 2026-12-12 追記（#6177。答えがあった事実は `D-2026-12-12-1` の (1)、範囲は同 (4)(a)（一括の答え「1. ok」で、範囲は示した表の推奨の欄と補足の文まで。項ごとの確認ではない）。中身は spec に無く、この規約の追記が記録する。上の「暫定」の文は記録した時点のもので、書き換えない）: 一覧の読み取りの上限 64 KiB（65,536 バイト）と、打ち切り 5 秒は、正式な値にする（利用者の決定。値は変えない）。
+      5 秒は、検出器 `secret-scan.sh` の `load_skill_names` が検出器の作業ツリーの `skills-lock.json` を読む 1 か所（FIFO への差し替えで止まらないための、別プロセスの `head` の読み取り）に掛かる（原文で確かめた。検出器の中では 1 か所だけ。再走査の案内〔`scripts/secret-scan-ci.sh` の `bounded_copy`〕は別に、照合の読み取りごとに同じ 5 秒を掛ける）。上限 64 KiB は `lock_max_bytes`。`./github-actions.md` の再走査の案内の文は、一覧の値を検出器と同じと書いている。実測の一覧は約 8 KiB（main の実測）。
+      scripts の注釈（`test-hooks-4.sh` の「暫定 64 KiB」、`scripts/hooks/secret-scan.sh` の 2 か所の「暫定」など）の直しは #6177 で追う。決まったのは値（64 KiB・5 秒）だけで、検出器と案内の値を分けるかと、この注釈の直しは #6177 で追う。この印では scripts と workflows を変えない
   - HEAD は 1 回だけ確定して固定の ID で読む。結果を返す前（集計の直前）に HEAD を取り直し、固定した ID と違えば 2
     （未作成ブランチのまま始まり、走査中にブランチが作られた場合も含む）。古い基準の差分で 0 を返さない
   - index は走査の最初に 1 回だけ複写して固定し、登録の確認・パス一覧・本文の走査はその複写から行う。結果を返す前に、元の index を
@@ -190,6 +194,7 @@ description: >
 - macOS 標準の bash 3.2 で動く書き方にする（lefthook は PATH 上の `bash` で起動する。`mapfile`・
   連想配列・`${var,,}`・空配列の `"${arr[@]}"`（`set -u` で未定義扱い）は使わない）
 - プロセス起動回数を diff 行数・ファイル数に比例させない（1 行ごとに `grep` 等を起動しない）
+- here-string（`<<<`）に秘密値を流さない規範は `./makefile.md` の「スクリプトの規約」を引く（#6203 の判定済みの 11 か所にも掛かる。判定は除外ではない）。`<<`（ヒアドキュメント）は #6203 の今の判定に含まれない（含めるかは決めていない）
 - 例示値（トークン等）はスクリプト・テスト内で実行時に組み立て、そのファイル自体のコミットが
   `secret-scan.sh` に検知されないようにする
 
@@ -205,6 +210,14 @@ description: >
     `make test-hooks` を通す（Linux の検証は CI の `test-hooks` ジョブが PR で行い、macOS の検証は `test-hooks-macos`・`test-hooks-bash32` が `main` への push でだけ行う。PR では macOS で流れないため、macOS で動かせるならローカルでも流す）
     - 共有部の役割: `test-hooks-core.sh` は最小の準備（作業領域・git の隔離・計数・finish）、`test-hooks-lib.sh` は core を source したうえで git シム・検出器の複製・例示値を持つ（secret-scan 等の検出器の試験用）、`test-hooks-sc-lib.sh` は shellcheck-staged の試験の道具
     - 足し先: 検出器の試験は `test-hooks-lib.sh` を source する part（1〜8）へ、shellcheck-staged の試験は `test-hooks-core.sh` と `test-hooks-sc-lib.sh` を source する part（9〜11）へ足す
+    - 2026-12-12 追記（#6172。答えがあった事実は `D-2026-12-12-1` の (1)、範囲は同 (4)(a)（一括の答え「1. ok」で、範囲は示した表の推奨の欄と補足の文まで。項ごとの確認ではない）。中身は spec に無く、この規約の追記が記録する。上の「part（1〜8）」「part（9〜11）」と前の追記の「12 の part」は記録した時点の読みで、書き換えない）:
+      今の実体は part 1〜16（`scripts/hooks/test-hooks.sh` の `parts`）。分けない（利用者の決定）。各 part の冒頭と節の見出しを読んで確かめた（行数は 2026-12-12 の origin/main `1ea3bda`）
+      - part 1〜8（`test-hooks-lib.sh` を source。secret-scan が中心）: 1（269 行）は検出と許可。2〜4（402・428・409 行）は除外の一覧・HEAD と index の固定・外部コマンドの確認・診断の文言。
+        5（826 行）は規則表・`--tracked`・`secret-scan-ci.sh`・canary・一覧の大きさ。6（878 行）は終了状態の丸めと CI 入口の堅牢化。
+        7（844 行）は bash 3.2 互換・検査エラーのほか、`commit-msg-check.sh`・`doctor`・`check-crate-deps`・`check-openssl-vendored.sh`・`msrv.sh`・`install-msrv.sh`・`check-audit-config.sh`（DPOL-34・TASK-679）の試験と、`scripts/*.sh` の DIR の解決が `CDPATH` に左右されないこと（#6173）の試験も持つ（検出器だけの part ではない）。8（879 行）は index の 2 回目の確認・診断の大きさの境界など
+      - part 9〜11（`test-hooks-core.sh` と `test-hooks-sc-lib.sh` を source）: `shellcheck-staged.sh`。9（225 行）は回帰、10（93 行）は並列数・同時実行の上限、11（837 行）は中断（TERM・HUP）
+      - part 12〜16（`test-hooks-core.sh` を source）: 12（210 行）は `check-lib-deps.sh`（cargo が要る。表の試験を含む）、13（302 行）は `ci-timing.sh`（jq が要る）、14（149 行）は `ci-changes.sh`、
+        15（289 行）は `pr-base-check.sh`（jq が要る）、16（2156 行）は `check-ci-complete.sh`。足すときは `parts` にも足す（`test-hooks.sh` が実体と照合する）
 5. 編集後に以下を実行し、summary の合計時間をユーザーへ報告する（1 秒以上なら構成を見直す）
 
 ```bash
