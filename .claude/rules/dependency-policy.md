@@ -86,6 +86,8 @@ description: >
 - HTTP クライアントの具象 crate（`reqwest` 等）は本体の依存に現れないことを `cargo tree --locked --workspace -e normal,build --target all --features "$PROD_FEATURES" -i reqwest` で確かめる（合格: 一致なし。HOST-7・HOST-9）。下の確認手順の bash ブロックにも入れてある。
   限界: 機械の検査は `reqwest` の 1 名前だけを見る。他の具象 crate（`hyper` の client・`ureq` 等）はレビューで見る。
   検査する名前の一覧と `deny.toml` の bans への追加は未定（TASK-668 で決める。利用者が決めるまで名前を bans に足さない）。
+  （→ 2026-12-12: 上の限界の「1 名前だけ」は `deny.toml` の bans と上の逆引きの話で、そのまま残る。本体の 4 crate（`core`・`secret`・`db-tests`・`client`）の本番の依存（`cargo tree -e features,normal,build --target all`）には、`scripts/check-lib-deps.sh` が `reqwest`・`ureq`・`isahc`・`surf`（区分 `http-client`）と `web-sys`（区分 `browser`）を完全一致で禁止する表の 5 行を足し、`make lint` の末尾から呼ぶ（#5164）。
+  利用者の 2026-12-12 の一括の答え（範囲は示した表の推奨の欄と補足の文まで。`D-2026-12-12-1` の (4)(a)。#6204・#6209・#6213）による。表の採用と 5 名の追加の出どころは `D-2026-12-12-1` の (3)(c)で、区分まで含むと読むのは記録者の読み（同 (4)(d)。新しい 2 区分は `D-2026-12-12-3` の (4)(f)）。`HOST-7`・`DPOL-1` を `TASK-714` の対象に足すのは `D-2026-12-12-3`。区分の名前は 2026-12-12 の答えで今の名前のまま（`D-2026-12-12-4`）。完全一致にすることは Claude の案。`wasm-bindgen`・`js-sys`・AWS の SDK の下回りは今は足さない（`D-2026-12-12-3` の (3)(b)。「誤検出のおそれ」などの理由は main の材料で、利用者の答えの範囲ではない）。#6204・#6209 の残りの候補も今は足さない（`D-2026-12-12-4` の (3)。`fandhe-` で始まる名前は `family` の行で今も当たる）。見直すのは `TASK-668` の一覧を作るとき、または当たる crate を足すとき（`D-2026-12-12-4` の (4)(c) の記録者の読み。早い方）。`deny.toml` の bans の一覧は `TASK-668` のまま、この 5 行は bans の代わりにならない。行の集合は〔提案〕のまま。上の文は記録した時点のもので、書き換えない）
 
 ## 依存を足す・更新するときの確認手順
 
