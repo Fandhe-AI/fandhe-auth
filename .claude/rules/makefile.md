@@ -106,4 +106,34 @@ description: >
 - shellcheck を通す（`.shellcheckrc` により source 先の `lib.sh` も追って検査される）。`make check` で確認する
 - macOS 標準の bash 3.2 でも動く書き方にする（`mapfile`・連想配列・`${var,,}` は使わない）
 - here-string（`<<<`）に秘密値を流さない（bash は here-string を一時ファイルに落とすことがある）。後で足す箇所は、流す中身を確かめる
-  （Claude の案で、文言は決定ではない。#6203 で、「#6203 の注記がある 11 か所」は `SECR-23` の登録簿の秘密値に当たらないと利用者が判定した。注記の無い here-string 7 か所はこの判定に含まれない（扱いは #6203 で追う）。判定は今の中身に限り、後で足す箇所・中身が変わった箇所には及ばない。`D-2026-12-12-1` の (3)(d)・(4)(e)。利用者の一括の答え「1. ok」の範囲は示した表の推奨の欄と補足の文までで、項ごとの確認ではない。`D-2026-12-12-1` の (1)(3)・(4)(a)）
+  （Claude の案で、文言は決定ではない。#6203 で、「#6203 の注記がある 11 か所」は `SECR-23` の登録簿の秘密値に当たらないと利用者が判定した。注記の無い here-string 7 か所はこの判定に含まれない（扱いは #6203 で追う）。判定は今の中身に限り、後で足す箇所・中身が変わった箇所には及ばない。注記は目印で、判定の根拠は流れる中身である。この規範は判定済みの 11 か所にも掛かる（判定は規範の除外ではない）。所在は下の表。`D-2026-12-12-1` の (3)(d)・(4)(e)。利用者の一括の答え「1. ok」の範囲は示した表の推奨の欄と補足の文までで、項ごとの確認ではない。`D-2026-12-12-1` の (1)(3)・(4)(a)）
+
+here-string の所在（2026-12-12。origin/main `1ea3bda` のスクリプトの原文を 1 か所ずつ開いて確かめた。行番号は書かない。根拠の列は Claude の読み）。
+
+注記（`#6203`）がある 11 か所。判定は利用者（`D-2026-12-12-1` の (3)(d)）で、根拠の列だけが Claude の読み:
+
+| 所在 | 流れる中身 | 秘密値が無いと見た根拠 |
+| --- | --- | --- |
+| `scripts/check-crate-deps.sh` の workspace 一覧の読み取り | `members_out` | `cargo tree --depth 0` の出力（crate 名・版）。注記のとおり |
+| `scripts/check-crate-deps.sh` の member ごとの normal・build の辺の読み取り | `prod_out` | `cargo tree`（`-e normal,build`）の出力。crate 名・版・feature 名・path 依存の絶対パス |
+| `scripts/check-crate-deps.sh` の member ごとの全辺の読み取り | `deps_out` | `cargo tree`（`-e normal,build,dev`）の出力。同上 |
+| `scripts/check-lib-deps.sh` の木から禁止の名前を拾う処理（`find_violations`） | 関数の引数 `$1`（木の本文） | `cargo tree` の出力（`pkg_tree` が返す）。crate 名・版・feature 名 |
+| `scripts/check-lib-deps.sh` の木に起点の crate があるかを確かめる処理（`pkg_tree`） | `t` | `run_tree` が返す `cargo tree` の出力 |
+| `scripts/check-lib-deps.sh` の違反の表示（本体の検査の主処理） | `viol` | `find_violations` の出力（crate 名と区分） |
+| `scripts/check-openssl-vendored.sh` の workspace 一覧の読み取り | `out` | `cargo tree` の出力（crate 名・版） |
+| `scripts/check-openssl-vendored.sh` の規則の数え上げ（`count_rule`） | `tree` | `cargo tree`（`-e features,normal,build`）の出力 |
+| `scripts/check-openssl-vendored.sh` の `openssl-sys` の数え上げ | 関数の引数 `$1`（木の本文） | `cargo tree` の出力 |
+| `scripts/hooks/test-hooks-lib.sh` の `check_scan` の漏れ確認 | `leak_needles` | 試験の中で実行時に組み立てた、秘密値の形の例示値。実際の秘密値ではない（このファイルだけが例示値を扱う） |
+| `scripts/hooks/shellcheck-staged.sh` の大きさの照合 | `wc_out` | `wc -c` の出力（staged の `*.sh` の大きさとファイル名） |
+
+注記が無い 7 か所。判定はまだ無い。#6203 で追う（中身は原文から読んだもので、判定ではない）:
+
+| 所在 | 流れる中身 | 読んだ中身 |
+| --- | --- | --- |
+| `scripts/ci-changes.sh` の親の取得 | `parents` | `git rev-list --parents -n 1 HEAD` の出力（commit ID） |
+| `scripts/pr-base-check.sh` の timeline の読み取り | `tl_result` | `jq` が整えた 2 語（`same`/`diff` と時刻の数値）の出力 |
+| `scripts/check-lib-deps.sh` の feature 指定の分解（`build_feature_args`） | 引数 `$1` | `PROD_FEATURES`（`<crate>/<feature>` のカンマ区切り。feature 名） |
+| `scripts/check-lib-deps.sh` の feature 指定の対象の確認（`check_feature_targets`） | 引数 `$1` | 同上 |
+| `scripts/check-safe-html.sh` の workspace members の読み取り | `members` | `Cargo.toml` の members 配列のパス文字列 |
+| `scripts/hooks/test-hooks-14.sh` の octopus merge の確認 | `git rev-list --parents -n 1 HEAD` の出力 | 試験用の一時リポジトリの commit ID |
+| `scripts/check-ci-complete.sh` の別の workflow の job 名の検査 | `oparsed` | `awk` が workflow ファイルから取り出した job 名・エラー行 |

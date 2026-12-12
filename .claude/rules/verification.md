@@ -47,8 +47,6 @@ implement-review・implement-review-pr・create-pr 等）。サブエージェ�
 | `Makefile`・`scripts/*.sh` | `make help` と `scripts/help.sh` の一致 | `./makefile.md` の手順 5 |
 | `.github/workflows/` | `actionlint`・PR 上での実際の CI の実行 | `./github-actions.md` |
 
-2026-12-12 追記（#6148。上の表の文字は変えない）: `scripts/hooks/` の時間予算は実際のコミット（staged）の時間に当て、`--all-files` は参考値とする。詳細は `./git-hooks.md` の「時間予算」の追記を引く。
-
 Cargo の導入後（TASK-3 の雛形で make ターゲット化し、build・test・lint は CI に搭載済み、依存の検査の枠は `deps-audit`〔道具の導入だけ。TASK-6 6/10〕で置き、検査の結線は TASK-680、make ターゲットは TASK-679 の入口と一緒に足す。ターゲット名は未定）:
 
 - fmt・clippy は `make lint` に入った（上の表）
