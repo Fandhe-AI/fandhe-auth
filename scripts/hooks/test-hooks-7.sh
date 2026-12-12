@@ -890,4 +890,60 @@ else
   fail "cdpath: negative control (without unset CDPATH the source fails)" "expected exit 1 with a source failure, got ${cdpath_rc}" "output: ${cdpath_out}"
 fi
 
+# ---------------------------------------------------------------- 分類表の一致（#6207）
+# 本番メンバーと試験専用メンバーの分類表は 3 つのスクリプトに別々にある（check-openssl-vendored.sh の PROD_PKGS・TEST_ONLY_PKGS は
+# `fandhe-auth-` 付き、check-crypto-primitives.sh・check-safe-html.sh の PROD_DIRS・TEST_ONLY_DIRS は接頭辞なし）。3 つの集合が同じことを確かめる。
+# 値・検査の範囲は変えない。1 件の外れ・入れ替えで落ちることを、使い捨ての写しで確かめる。
+cls_set() {
+  # cls_set <ファイル> <配列名> : `NAME=(` から `)` までの要素を、接頭辞を除いて 1 行 1 件で整列して返す。表が無ければ空（呼び出し側が失敗にする）
+  awk -v N="$2" '
+    index($0, N "=(") == 1 { on = 1; sub(/^[^(]*\(/, "") }
+    on { line = $0; closed = (line ~ /\)/); sub(/\).*$/, "", line); sub(/#.*$/, "", line); print line; if (closed) on = 0 }
+  ' "$1" | tr -s ' \t' '\n' | sed -e '/^$/d' -e 's/^fandhe-auth-//' | LC_ALL=C sort
+}
+cls_same() {
+  # cls_same <openssl の写し> <crypto の写し> <html の写し> : 本番・試験専用とも 3 つが一致し、どちらも空でなければ 0
+  local o_p o_t c_p c_t h_p h_t
+  # 表への後からの追記（`NAME+=(`）は読み取りの対象外のため、あれば失敗にする（読み落としで一致と見なさない）
+  if grep -Eq '^(PROD_DIRS|TEST_ONLY_DIRS|PROD_PKGS|TEST_ONLY_PKGS)\+=\(' "$1" "$2" "$3"; then return 1; fi
+  o_p="$(cls_set "$1" PROD_PKGS)"; o_t="$(cls_set "$1" TEST_ONLY_PKGS)"
+  c_p="$(cls_set "$2" PROD_DIRS)"; c_t="$(cls_set "$2" TEST_ONLY_DIRS)"
+  h_p="$(cls_set "$3" PROD_DIRS)"; h_t="$(cls_set "$3" TEST_ONLY_DIRS)"
+  [ -n "${o_p}" ] && [ -n "${o_t}" ] || return 1
+  [ "${o_p}" = "${c_p}" ] && [ "${o_p}" = "${h_p}" ] && [ "${o_t}" = "${c_t}" ] && [ "${o_t}" = "${h_t}" ]
+}
+cls_dir="${HOOKS_DIR}/.."
+cls_o="${cls_dir}/check-openssl-vendored.sh"
+cls_c="${cls_dir}/check-crypto-primitives.sh"
+cls_h="${cls_dir}/check-safe-html.sh"
+if cls_same "${cls_o}" "${cls_c}" "${cls_h}"; then
+  pass "classification: the 3 prod/test-only tables agree"
+else
+  fail "classification: the 3 prod/test-only tables agree" "check-openssl-vendored.sh, check-crypto-primitives.sh and check-safe-html.sh classify members differently"
+fi
+cls_work="${work_dir}/cls"
+mkdir -p "${cls_work}"
+cls_mut() {
+  # cls_mut <名前> <変異する写し o|c|h> <sed の式>: その写しに式を当てて、一致しなくなる（cls_same が非 0）ことを確かめる
+  local label="$1" which="$2" expr="$3" o="${cls_o}" c="${cls_c}" h="${cls_h}"
+  case "${which}" in
+    o) sed -e "${expr}" "${cls_o}" > "${cls_work}/o.sh"; o="${cls_work}/o.sh" ;;
+    c) sed -e "${expr}" "${cls_c}" > "${cls_work}/c.sh"; c="${cls_work}/c.sh" ;;
+    h) sed -e "${expr}" "${cls_h}" > "${cls_work}/h.sh"; h="${cls_work}/h.sh" ;;
+  esac
+  if cls_same "${o}" "${c}" "${h}"; then
+    fail "classification: ${label} is detected" "the tables still agree after the mutation"
+  else
+    pass "classification: ${label} is detected"
+  fi
+}
+cls_mut "dropping one prod member (crypto)" c 's/^PROD_DIRS=(core secret /PROD_DIRS=(core /'
+cls_mut "dropping one test-only member (html)" h 's/ minimal-host)$/)/'
+cls_mut "dropping one prod member (openssl)" o '/^  fandhe-auth-client$/d'
+cls_mut "moving a member from prod to test-only (html)" h 's/^PROD_DIRS=(core secret db-tests client /PROD_DIRS=(core secret db-tests /;s/^TEST_ONLY_DIRS=(/TEST_ONLY_DIRS=(client /'
+# shellcheck disable=SC2016 # sed の `$` は行の末尾を指す（シェルの展開ではない）
+cls_mut "appending to a table with += (html)" h '$a\
+PROD_DIRS+=(extra)'
+rm -rf "${cls_work}"
+
 finish "part 7"
