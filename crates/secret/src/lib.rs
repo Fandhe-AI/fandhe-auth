@@ -369,6 +369,7 @@ mod tests {
             .collect();
         assert_eq!(distinct.len(), 7);
     }
+
     // SECR-12: Display を実装しない（{} と to_string() で文字列にできない）。
     // Display を実装すると下の包括 impl と衝突して曖昧になり、コンパイルが落ちる。
     #[test]
