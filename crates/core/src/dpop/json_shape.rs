@@ -1,0 +1,298 @@
+//! UTF-8 の JSON テキストが「単一の object」かの判定（AGCR-12）。
+//!
+//! RFC 8259 の文法で、最上位が object であること、後ろに続くゴミが無いことを確かめる。値は取り出さない。
+//! 最上位のメンバー名の重複は、エスケープを解いたうえで比べて拒否する（RFC 7515 4 節・RFC 7519 4 節が許す安全側の拒否）。
+//! 対にならないサロゲートの `\u` と文字列中の制御文字も拒否する。再帰せず、明示のスタックで反復する。
+
+/// `text` が単一の JSON object なら `true`。
+pub(super) fn is_single_object(text: &str) -> bool {
+    let mut p = Parser {
+        s: text.as_bytes(),
+        pos: 0,
+    };
+    p.run().is_some()
+}
+
+struct Parser<'a> {
+    s: &'a [u8],
+    pos: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State {
+    Value,
+    ValueOrArrayEnd,
+    KeyOrObjectEnd,
+    Key,
+    After,
+}
+
+impl Parser<'_> {
+    fn peek(&self) -> Option<u8> {
+        self.s.get(self.pos).copied()
+    }
+
+    fn skip_ws(&mut self) {
+        while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            self.pos += 1;
+        }
+    }
+
+    fn eat(&mut self, b: u8) -> Option<()> {
+        (self.peek() == Some(b)).then(|| self.pos += 1)
+    }
+
+    fn run(&mut self) -> Option<()> {
+        self.skip_ws();
+        if self.peek() != Some(b'{') {
+            return None;
+        }
+        // true は object、false は array。
+        let mut stack: Vec<bool> = Vec::new();
+        let mut top_keys: Vec<Vec<u8>> = Vec::new();
+        let mut state = State::Value;
+        loop {
+            self.skip_ws();
+            match state {
+                State::Value => match self.peek()? {
+                    b'{' => {
+                        self.pos += 1;
+                        stack.push(true);
+                        state = State::KeyOrObjectEnd;
+                    }
+                    b'[' => {
+                        self.pos += 1;
+                        stack.push(false);
+                        state = State::ValueOrArrayEnd;
+                    }
+                    b'"' => {
+                        self.string(None)?;
+                        state = State::After;
+                    }
+                    b'-' | b'0'..=b'9' => {
+                        self.number()?;
+                        state = State::After;
+                    }
+                    b't' => {
+                        self.literal(b"true")?;
+                        state = State::After;
+                    }
+                    b'f' => {
+                        self.literal(b"false")?;
+                        state = State::After;
+                    }
+                    b'n' => {
+                        self.literal(b"null")?;
+                        state = State::After;
+                    }
+                    _ => return None,
+                },
+                State::ValueOrArrayEnd => {
+                    if self.peek()? == b']' {
+                        self.pos += 1;
+                        stack.pop();
+                        state = State::After;
+                    } else {
+                        state = State::Value;
+                    }
+                }
+                State::KeyOrObjectEnd => {
+                    if self.peek()? == b'}' {
+                        self.pos += 1;
+                        stack.pop();
+                        state = State::After;
+                    } else {
+                        state = State::Key;
+                    }
+                }
+                State::Key => {
+                    let mut key = Vec::new();
+                    let top_level = stack.len() == 1;
+                    self.string(top_level.then_some(&mut key))?;
+                    if top_level {
+                        if top_keys.contains(&key) {
+                            return None;
+                        }
+                        top_keys.push(key);
+                    }
+                    self.skip_ws();
+                    self.eat(b':')?;
+                    state = State::Value;
+                }
+                State::After => match stack.last().copied() {
+                    None => return self.peek().is_none().then_some(()),
+                    Some(true) => match self.peek()? {
+                        b',' => {
+                            self.pos += 1;
+                            state = State::Key;
+                        }
+                        b'}' => {
+                            self.pos += 1;
+                            stack.pop();
+                        }
+                        _ => return None,
+                    },
+                    Some(false) => match self.peek()? {
+                        b',' => {
+                            self.pos += 1;
+                            state = State::Value;
+                        }
+                        b']' => {
+                            self.pos += 1;
+                            stack.pop();
+                        }
+                        _ => return None,
+                    },
+                },
+            }
+        }
+    }
+
+    fn literal(&mut self, word: &[u8]) -> Option<()> {
+        let end = self.pos.checked_add(word.len())?;
+        (self.s.get(self.pos..end)? == word).then(|| self.pos = end)
+    }
+
+    fn digits(&mut self) -> Option<()> {
+        let start = self.pos;
+        while matches!(self.peek(), Some(b'0'..=b'9')) {
+            self.pos += 1;
+        }
+        (self.pos > start).then_some(())
+    }
+
+    fn number(&mut self) -> Option<()> {
+        self.eat(b'-');
+        if self.peek()? == b'0' {
+            self.pos += 1;
+        } else {
+            self.digits()?;
+        }
+        if self.eat(b'.').is_some() {
+            self.digits()?;
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            self.digits()?;
+        }
+        Some(())
+    }
+
+    fn hex4(&mut self) -> Option<u32> {
+        let mut v = 0u32;
+        for _ in 0..4 {
+            let d = match self.peek()? {
+                c @ b'0'..=b'9' => c - b'0',
+                c @ b'a'..=b'f' => c - b'a' + 10,
+                c @ b'A'..=b'F' => c - b'A' + 10,
+                _ => return None,
+            };
+            v = v * 16 + u32::from(d);
+            self.pos += 1;
+        }
+        Some(v)
+    }
+
+    /// 開き引用符の位置から文字列を読む。`out` があれば、エスケープを解いた UTF-8 を入れる。
+    fn string(&mut self, mut out: Option<&mut Vec<u8>>) -> Option<()> {
+        self.eat(b'"')?;
+        loop {
+            let b = self.peek()?;
+            self.pos += 1;
+            let ch: char = match b {
+                b'"' => return Some(()),
+                0..=0x1f => return None,
+                b'\\' => {
+                    let e = self.peek()?;
+                    self.pos += 1;
+                    match e {
+                        b'"' => '"',
+                        b'\\' => '\\',
+                        b'/' => '/',
+                        b'b' => '\u{8}',
+                        b'f' => '\u{c}',
+                        b'n' => '\n',
+                        b'r' => '\r',
+                        b't' => '\t',
+                        b'u' => self.unicode_escape()?,
+                        _ => return None,
+                    }
+                }
+                _ => {
+                    // 入力は有効な UTF-8 なので、そのまま写す。
+                    if let Some(o) = out.as_deref_mut() {
+                        o.push(b);
+                    }
+                    continue;
+                }
+            };
+            if let Some(o) = out.as_deref_mut() {
+                let mut buf = [0u8; 4];
+                o.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+            }
+        }
+    }
+
+    fn unicode_escape(&mut self) -> Option<char> {
+        let hi = self.hex4()?;
+        match hi {
+            0xd800..=0xdbff => {
+                self.eat(b'\\')?;
+                self.eat(b'u')?;
+                let lo = self.hex4()?;
+                if !(0xdc00..=0xdfff).contains(&lo) {
+                    return None;
+                }
+                char::from_u32(0x10000 + ((hi - 0xd800) << 10) + (lo - 0xdc00))
+            }
+            0xdc00..=0xdfff => None,
+            _ => char::from_u32(hi),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_single_object;
+
+    #[test]
+    fn agcr_12_accepts_single_objects() {
+        for ok in [
+            "{}",
+            " {\"a\":1} ",
+            "{\"a\":[1,-2.5e+3,true,false,null,{\"b\":\"x\"}]}",
+            "{\"a\":\"\\ud83d\\ude00\\u0000\\n\"}",
+            "{\"é\":\"é\"}",
+        ] {
+            assert!(is_single_object(ok), "{ok}");
+        }
+    }
+
+    #[test]
+    fn agcr_12_rejects_non_objects_and_malformed_text() {
+        for bad in [
+            "",
+            "[]",
+            "1",
+            "null",
+            "{",
+            "{\"a\":1,}",
+            "{\"a\":1}x",
+            "{\"a\":1}{}",
+            "{\"a\":01}",
+            "{\"a\":\"\\ud800\"}",
+            "{\"a\":\"\\udc00\"}",
+            "{\"a\":\"\\q\"}",
+            "{\"a\":\"\u{1}\"}",
+            "\u{feff}{}",
+            "{\"a\":1,\"a\":2}",
+            "{\"a\":1,\"\\u0061\":2}",
+            "{\"a\":[1,]}",
+        ] {
+            assert!(!is_single_object(bad), "{bad:?}");
+        }
+    }
+}
