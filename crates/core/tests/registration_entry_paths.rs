@@ -240,6 +240,10 @@ fn task_770_entry_table_matches_decide() {
         RegistrationEntryRule::decide(Some(RegistrationEntry::Recovery)),
         RegistrationEntryDecision::BindToExistingIdentity(ExistingIdentityEntry::Recovery)
     );
+    assert_eq!(
+        RegistrationEntryRule::decide(Some(RegistrationEntry::Reinvite)),
+        RegistrationEntryDecision::BindToExistingIdentity(ExistingIdentityEntry::Reinvite)
+    );
 }
 
 // 受け入れ条件 (b): 判定・既存の本人の導線を返す関数は decide だけ。
