@@ -25,7 +25,10 @@
 //! 外から作れず、作る口は crate 内の 1 つだけ（`PLG-1`）。`FlowState` があることは `PLG-1`・`PLG-2` を満たしたことを意味しない
 //! （別のブラウザ・処理・接続・目的の拒否は #5389・#5390・#5394）。
 //!
-//! やらないこと（受け先）: `state` の生成・処理 ID の生成（`Rng` が要る。`TASK-721`）→ #5388（処理 ID は呼び出し元から受ける。`DPOL-3`）／
+//! `state`（TASK-729 3/10）は [`StateToken`] で、`Rng` ポートから 128 ビット以上を作る（`PLG-5`・`HOST-2`）。乱数が使えなければ状態を作らず失敗を返す。
+//! `FlowState` には持たせず `BeginOutcome` で返す（保存の鍵の形は #5390）。
+//!
+//! やらないこと（受け先）: 処理 ID の生成（呼び出し元から受ける。`DPOL-3`）／
 //! ブラウザとの結び付けの照合・ハッシュでの保存形 → #5389／保存と一度だけの消費 → #5390・`TASK-793`／期限の値と判定 → #5391・#5392／
 //! `return_to` → `TASK-774`／連結の目的での本人への結び付け → `TASK-752`／`nonce`・`code_verifier` → `TASK-730`／
 //! 接続の登録の検査・方式の列挙 → `TASK-743`／Plugin の登録 → `TASK-738`／無効化された接続の拒否（`PLG-40`）→ `TASK-746`。
@@ -83,6 +86,33 @@
 //! use fandhe_auth_core::external_login::FlowState;
 //! let _ = FlowState::default();
 //! ```
+//! `StateToken` も同じ形で確かめる（陽性対照を先に置く）。
+//! ```
+//! // 陽性対照: 公開の型は名指しできる
+//! use fandhe_auth_core::external_login::StateToken;
+//! fn _takes(_: Option<StateToken>) {}
+//! ```
+//! ```compile_fail
+//! // SECR-16: StateToken は構造体リテラルで作れない
+//! use fandhe_auth_core::external_login::StateToken;
+//! use fandhe_auth_secret::SecretString;
+//! let _ = StateToken { value: SecretString::new(String::new()) };
+//! ```
+//! ```compile_fail
+//! // SECR-12: StateToken は Display を持たない
+//! use fandhe_auth_core::external_login::StateToken;
+//! fn f(t: StateToken) -> String { format!("{}", t) }
+//! ```
+//! ```compile_fail
+//! // SECR-16: StateToken は Default で作れない
+//! use fandhe_auth_core::external_login::StateToken;
+//! let _ = StateToken::default();
+//! ```
+//! ```compile_fail
+//! // SECR-16: StateToken は PartialEq を持たない
+//! use fandhe_auth_core::external_login::StateToken;
+//! fn f(a: StateToken, b: StateToken) -> bool { a == b }
+//! ```
 //! ```compile_fail
 //! // SECR-16: BrowserBinding は構造体リテラルで作れない
 //! use fandhe_auth_core::external_login::BrowserBinding;
@@ -100,6 +130,8 @@
 use core::fmt;
 
 use fandhe_auth_secret::SecretString;
+
+use crate::ports::{Rng, RngError};
 
 /// 識別子の検査の誤り（空文字）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -256,6 +288,48 @@ impl fmt::Debug for BrowserBinding {
     }
 }
 
+/// `state` の乱数の量（バイト）。`PLG-5` の下限 128 ビットをそのまま使う。
+pub(crate) const STATE_ENTROPY_BYTES: usize = 16;
+const _: () = assert!(STATE_ENTROPY_BYTES * 8 >= 128);
+
+/// 外部 IdP へ渡す `state`。[`SecretString`] で持つ（`PLG-5`・`HOST-4`）。名前は〔提案〕で、人の確認待ち。
+///
+/// 作れるのは crate 内の生成関数だけ。`Debug` は固定の文字列で、`Display`・`PartialEq`・`Default`・`Deref`・`AsRef` は実装しない
+/// （`SECR-11`・`SECR-12`）。取り出しは [`StateToken::expose`] だけで、IdP へのリダイレクトに載せる直前に使う（`SECR-16`）。
+#[derive(Clone)]
+pub struct StateToken {
+    value: SecretString,
+}
+
+impl StateToken {
+    /// 値を取り出す唯一の口。リダイレクトに載せる直前だけで使う。
+    pub fn expose(&self) -> &str {
+        self.value.expose()
+    }
+}
+
+impl fmt::Debug for StateToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("StateToken(<redacted>)")
+    }
+}
+
+/// `Rng` から [`STATE_ENTROPY_BYTES`] を取り、小文字の 16 進にして返す（HOST-2・PLG-5）。
+/// 取得に失敗したら何も作らず `Err`（部分的な値・0 埋めで始めない）。
+pub(crate) fn generate_state(rng: &dyn Rng) -> Result<StateToken, RngError> {
+    use fmt::Write as _;
+    let mut buf = [0u8; STATE_ENTROPY_BYTES];
+    rng.fill(&mut buf)?;
+    let mut hex = String::with_capacity(STATE_ENTROPY_BYTES * 2);
+    for b in buf {
+        // String への書き込みは失敗しない。
+        let _ = write!(hex, "{b:02x}");
+    }
+    Ok(StateToken {
+        value: SecretString::new(hex),
+    })
+}
+
 /// 開始の要求。接続 ID・目的・ブラウザとの結び付けの値だけを持つ。接続の設定・Plugin・方式は受けない
 /// （`PLG-1`・`A-2026-10-30-3`・`A-2026-10-30-7`）。
 ///
@@ -384,14 +458,21 @@ impl FlowState {
 }
 
 /// 開始の結果。
-// TODO(#5388): state・リダイレクト先などを足す。
+// TODO(TASK-730): リダイレクト先・nonce・code_verifier を足す。
+// TODO(#5390): state から保存の鍵（鍵なし SHA-256。SECR-34・AUDB-73）を作る。
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct BeginOutcome {
     flow_state: FlowState,
+    state: StateToken,
 }
 
 impl BeginOutcome {
+    /// IdP へ渡す `state`（秘密値）。`FlowState` には入れない。
+    pub fn state(&self) -> &StateToken {
+        &self.state
+    }
+
     /// 固定した接続。
     pub fn pinned(&self) -> &PinnedConnection {
         self.flow_state.pinned()
@@ -424,6 +505,8 @@ pub(crate) enum BeginRejectReason {
     /// 目的が連結・step-up で、本人（セッション）への結び付けがまだ無い（`IDLK-5`・`PLG-2`）。
     // TODO(TASK-752): 連結の目的の本人への結び付けができたら、この拒否を外す。
     PurposeNotSupported,
+    /// 乱数の供給元が使えない（`HOST-2`）。種別は残さない。
+    RandomUnavailable,
 }
 
 /// 開始の拒否。`Display`・`Debug` とも理由によらず同じで、要求された ID を出さない（`PLG-32` の考え方・`THRT-25`）。
@@ -479,6 +562,7 @@ impl std::error::Error for BeginError {}
 /// （組込み先の実装が大小文字を区別しない・前方一致で引く等でも、本体の側で完全一致を強制する）。
 /// Plugin の識別子は登録簿の結果から取り、要求からは取らない。
 /// 処理 ID は呼び出し元が渡し（`DPOL-3`）、期限は UTC のミリ秒で渡す（暫定。#5391）。
+/// `state` は `rng` から作る。乱数が使えなければ拒否する（`PLG-5`・`HOST-2`）。
 #[cfg_attr(
     not(test),
     expect(
@@ -491,6 +575,7 @@ pub(crate) fn begin_external_login(
     connections: &impl ConnectionLookup,
     flow_id: FlowId,
     expires_at_ms: i64,
+    rng: &dyn Rng,
 ) -> Result<BeginOutcome, BeginError> {
     // IDLK-5・PLG-2: 本人への結び付けができるまで、ログイン以外の目的では状態を作らない。
     if request.purpose != FlowPurpose::Login {
@@ -508,11 +593,18 @@ pub(crate) fn begin_external_login(
             reason: BeginRejectReason::LookupMismatch,
         });
     }
+    // HOST-2: 拒否の経路では乱数を使わず、取得に失敗したら状態を作らない。
+    let Ok(state) = generate_state(rng) else {
+        return Err(BeginError {
+            reason: BeginRejectReason::RandomUnavailable,
+        });
+    };
     let pinned = PinnedConnection {
         connection_id: found.connection_id,
         plugin_id: found.plugin_id,
     };
     Ok(BeginOutcome {
+        state,
         flow_state: FlowState::pin(
             pinned,
             flow_id,
@@ -527,6 +619,8 @@ pub(crate) fn begin_external_login(
 mod begin_tests;
 #[cfg(test)]
 mod flow_state_tests;
+#[cfg(test)]
+mod state_tests;
 
 #[cfg(test)]
 mod tests {
@@ -550,7 +644,13 @@ mod tests {
         request: &BeginRequest,
         reg: &impl ConnectionLookup,
     ) -> Result<BeginOutcome, BeginError> {
-        begin_external_login(request, reg, FlowId::new("flow-1").unwrap(), 1_000)
+        begin_external_login(
+            request,
+            reg,
+            FlowId::new("flow-1").unwrap(),
+            1_000,
+            &super::state_tests::Seq::new(),
+        )
     }
 
     fn conn(c: &str, p: &str) -> RegisteredConnection {
