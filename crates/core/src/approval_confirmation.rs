@@ -23,7 +23,7 @@ pub(crate) enum ConfirmationAction {
     Deny,
 }
 
-/// 確認の方法。本人の画面の操作だけ（`DVUI-10`・`UISF-38`。1 値の読みは提案）。
+/// 確認の方法。本人の画面の操作だけ（`DVUI-10`。`UISF-38` の別表示は `approval_summary` が持ち、ここでは引くのは期待の「画面操作だけで成立」の向きだけ。1 値の読みは提案）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ConfirmationMethod {
     OwnScreenOperation,
