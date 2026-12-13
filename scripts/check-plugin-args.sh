@@ -106,7 +106,8 @@ END {
         al = substr(rest, RSTART, RLENGTH); rest = substr(rest, RSTART + RLENGTH)
         na = split(al, ap, /[ \t]+/)
         if ((idforb(ap[1]) || (ap[1] in P3SET)) && !(ap[na] in ALIAS)) { ALIAS[ap[na]] = 1; chg = 1 }
-        if (ap[na] != "_" && ap[1] != ap[na]) ORIG[ap[na]] = ap[1]
+        # 同名の別名が別モジュールにあっても上書きせず、元の名前を全部覚える
+        if (ap[na] != "_" && ap[1] != ap[na] && index(" " ORIG[ap[na]] " ", " " ap[1] " ") == 0) ORIG[ap[na]] = (ap[na] in ORIG ? ORIG[ap[na]] " " ap[1] : ap[1])
       }
     }
   } while (chg)
@@ -129,10 +130,19 @@ END {
       while (qh <= qt) {
         nm = QN[qh]; dp = QD[qh]; ch = QC[qh]; qh++
         VIS[nm] = 1
-        # 別名（`X as Y`）は元の名前の定義も同じ深さでたどる（連鎖は 6 段まで）
-        tn[1] = nm; nt = 1; cur = nm
-        while ((cur in ORIG) && nt < 7) { cur = ORIG[cur]; tn[++nt] = cur }
-        if (cur in ORIG) inc("P2: alias chain of " nm " is too long; cannot inspect")
+        # 別名（`X as Y`）は元の名前の定義も同じ深さでたどる。同名の別名の候補は全部たどる（連鎖は 6 段まで）
+        tn[1] = nm; td[1] = 0; nt = 1
+        for (wi = 1; wi <= nt; wi++) {
+          if (!(tn[wi] in ORIG)) continue
+          nc = split(ORIG[tn[wi]], oc, " ")
+          for (ci = 1; ci <= nc; ci++) {
+            dup = 0
+            for (di = 1; di <= nt; di++) if (tn[di] == oc[ci]) dup = 1
+            if (dup) continue
+            if (td[wi] >= 6) { inc("P2: alias chain of " nm " is too long; cannot inspect"); break }
+            tn[++nt] = oc[ci]; td[nt] = td[wi] + 1
+          }
+        }
         for (ti = 1; ti <= nt; ti++) {
         dre = "(^|[^A-Za-z0-9_])(struct|enum|type|trait|union)[ \t]+" tn[ti] "($|[^A-Za-z0-9_])"
         for (i = 1; i <= n; i++) {
@@ -305,6 +315,24 @@ pub trait ExternalLoginPlugin {
 }
 EOF7
   expect S24 1 P1 "${d}"
+  # S25: 別モジュールの同名の別名が追跡先を上書きしない（後のファイルが無害な型でも Ctx をたどる）
+  d="$(newfx)"
+  fx "${d}" crates/x/src/lib.rs <<'EOF8'
+use crate::Ctx as Context;
+pub trait ExternalLoginPlugin {
+    fn begin(&self, c: &Context) -> u8;
+}
+pub struct Ctx {
+    secrets: Arc<dyn SecretProvider>,
+}
+EOF8
+  fx "${d}" crates/x/src/z.rs <<'EOF9'
+use crate::Harmless as Context;
+pub struct Harmless {
+    n: u8,
+}
+EOF9
+  expect S25 1 P2 "${d}"
   d="$(newfx)"
   fx "${d}" crates/x/src/lib.rs <<'EOF'
 pub trait ExternalLoginPlugin {
