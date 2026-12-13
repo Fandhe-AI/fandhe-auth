@@ -31,9 +31,9 @@ description: >
   - `crates/core/src/invitation/tests/redeem_tests.rs` の `FakeLookup`（crate 内の試験 module の非公開の型。`SecretString` を `seed`・`received` に持つ。SECR-10・SECR-29・SECR-32。試験専用の入れ物。`Debug` は固定の文字列の手書きで、試験で値が出ないことを確かめる〔SECR-13・SECR-30〕）
   - `fandhe-auth-core` の `ClientRegistration`（`crates/core/src/client_registry.rs`。crate 内。`client_secret_hash` に `SecretString` を持つ。SECR-10・SECR-29）
   - `fandhe-auth-core` の `OutboundRequest`・`OutboundResponse`（`crates/core/src/outbound_http.rs`。ヘッダの値と本文に `SecretString` を持つ。SECR-10・SECR-29）
-  - `fandhe-auth-core` の `BrowserBinding`（`crates/core/src/external_login.rs`。`SecretString` を持つ）と、それを持つ `FlowState`・`BeginRequest`・`BeginOutcome`（SECR-10・SECR-29）
-  - `fandhe-auth-core` の `IssuedBrowserBinding`・`BindingDigest`（`crates/core/src/external_login/binding.rs`。crate 内。`SecretString` を持つ。結び付けの値の発行と比較用の保存形。`BindingDigest` は `FlowState` が持つ。SECR-10・SECR-29）
-  - `crates/core/src/external_login/binding_tests.rs` の `MapPort`（`BindingDigest` 経由で秘密値を扱う試験専用の代替の口。試験 module 内。SECR-10・SECR-29・SECR-32）
+  - `fandhe-auth-core` の `BrowserBinding`（`crates/core/src/external_login.rs`。`SecretString` を持つ）と、それを持つ `BeginRequest`（SECR-10・SECR-29）
+  - `fandhe-auth-core` の `IssuedBrowserBinding`・`BindingDigest`（`crates/core/src/external_login/binding.rs`。crate 内。`SecretString` を持つ。結び付けの値の発行と比較用の保存形。`BindingDigest` は `FlowState`・`BeginOutcome` が持つ。SECR-10・SECR-29）
+  - `crates/core/src/external_login/binding_tests.rs` の `MapPort`（`SecretString` で提示された値を保持する試験専用の代替の口。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）
   - `fandhe-auth-core` の `StateToken`（`crates/core/src/external_login.rs`。`SecretString` を持つ。外部ログインの `state`。PLG-5・HOST-4）と、それを持つ `BeginOutcome`（SECR-10・SECR-29）
   - `crates/core/src/external_login/flow_state_tests.rs` の `Holder`（`BrowserBinding` 経由で秘密値を持つ試験専用の入れ物。関数内の非公開の型。SECR-10・SECR-29・SECR-32）
   - `fandhe-auth-core` の `ConnectionSecrets`（`crates/core/src/secret_provider.rs`。`SecretString` を持つ。SECR-10・SECR-29）

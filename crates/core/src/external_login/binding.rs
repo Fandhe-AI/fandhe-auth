@@ -58,7 +58,7 @@ impl fmt::Debug for IssuedBrowserBinding {
 /// `Rng` から結び付けの値を発行する（`HOST-2`）。失敗したら何も作らず `Err`。
 pub(crate) fn issue_browser_binding(rng: &dyn Rng) -> Result<IssuedBrowserBinding, RngError> {
     Ok(IssuedBrowserBinding {
-        value: SecretString::new(random_hex(rng, BINDING_ENTROPY_BYTES)?),
+        value: random_hex(rng, BINDING_ENTROPY_BYTES)?,
     })
 }
 

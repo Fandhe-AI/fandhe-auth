@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// 値ごとに番号を割り当てる代替の口。番号が保存形で、値は残さない。
 pub(super) struct MapPort {
-    seen: Mutex<Vec<String>>,
+    seen: Mutex<Vec<SecretString>>,
     fail_protect: AtomicBool,
     fail_matches: AtomicBool,
     match_calls: AtomicUsize,
@@ -44,9 +44,9 @@ impl BrowserBindingPort for MapPort {
         let mut seen = self.seen.lock().unwrap();
         let idx = seen
             .iter()
-            .position(|v| v == value.expose())
+            .position(|v| v.expose() == value.expose())
             .unwrap_or_else(|| {
-                seen.push(value.expose().to_string());
+                seen.push(SecretString::new(value.expose().to_string()));
                 seen.len() - 1
             });
         BindingDigest::new(SecretString::new(format!("slot{idx}"))).ok_or(BindingPortFailed)
@@ -64,7 +64,7 @@ impl BrowserBindingPort for MapPort {
         let seen = self.seen.lock().unwrap();
         let hit = seen
             .iter()
-            .position(|v| v == presented.expose())
+            .position(|v| v.expose() == presented.expose())
             .is_some_and(|idx| stored.expose() == format!("slot{idx}"));
         Ok(if hit {
             BindingMatch::Matched

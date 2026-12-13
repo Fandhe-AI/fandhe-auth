@@ -78,12 +78,13 @@
 //! };
 //! use fandhe_auth_secret::SecretString;
 //! // 全ての欄を列挙する（欄の欠けではなく非公開であることで落ちる）。
-//! let pinned: PinnedConnection = unreachable!();
+//! fn any<T>() -> T { unreachable!() }
+//! let pinned: PinnedConnection = any();
 //! let _ = FlowState {
 //!     pinned,
 //!     flow_id: FlowId::new("f").unwrap(),
 //!     purpose: FlowPurpose::Login,
-//!     binding: unreachable!(),
+//!     binding: any(),
 //!     expires_at_ms: 0,
 //! };
 //! ```
@@ -316,7 +317,7 @@ impl fmt::Debug for StateToken {
 }
 
 /// `Rng` から `bytes` バイトを取り、小文字の 16 進にして返す。失敗したら何も作らず `Err`（部分的な値・0 埋めで始めない）。
-pub(crate) fn random_hex(rng: &dyn Rng, bytes: usize) -> Result<String, RngError> {
+pub(crate) fn random_hex(rng: &dyn Rng, bytes: usize) -> Result<SecretString, RngError> {
     use fmt::Write as _;
     let mut buf = vec![0u8; bytes];
     rng.fill(&mut buf)?;
@@ -325,13 +326,13 @@ pub(crate) fn random_hex(rng: &dyn Rng, bytes: usize) -> Result<String, RngError
         // String への書き込みは失敗しない。
         let _ = write!(hex, "{b:02x}");
     }
-    Ok(hex)
+    Ok(SecretString::new(hex))
 }
 
 /// `Rng` から [`STATE_ENTROPY_BYTES`] を取り、小文字の 16 進の `state` にして返す（HOST-2・PLG-5）。
 pub(crate) fn generate_state(rng: &dyn Rng) -> Result<StateToken, RngError> {
     Ok(StateToken {
-        value: SecretString::new(random_hex(rng, STATE_ENTROPY_BYTES)?),
+        value: random_hex(rng, STATE_ENTROPY_BYTES)?,
     })
 }
 
