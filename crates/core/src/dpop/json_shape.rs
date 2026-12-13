@@ -184,8 +184,13 @@ impl Parser<'_> {
     fn hex4(&mut self) -> Option<u32> {
         let mut v = 0u32;
         for _ in 0..4 {
-            let d = char::from(self.peek()?).to_digit(16)?;
-            v = v * 16 + d;
+            let d = match self.peek()? {
+                c @ b'0'..=b'9' => c - b'0',
+                c @ b'a'..=b'f' => c - b'a' + 10,
+                c @ b'A'..=b'F' => c - b'A' + 10,
+                _ => return None,
+            };
+            v = v * 16 + u32::from(d);
             self.pos += 1;
         }
         Some(v)

@@ -289,3 +289,19 @@ fn agcr_27_proof_debug_and_errors_carry_no_input() {
         assert!(!text.contains("secret"), "{text}");
     }
 }
+
+#[test]
+fn agcr_12_unicode_escape_accepts_only_ascii_hex_digits() {
+    let ok = |t: &str| check_compact_jwt(jwt(t.as_bytes(), b"{}", b"s").as_bytes(), MAX).is_ok();
+    assert!(ok(r#"{"a":"\u00aF\u09Ab"}"#));
+    // 全角の数字・アラビア数字・G・空白は 16 進の数字ではない。
+    for bad in [
+        "\\u００４１",
+        "\\u004G",
+        "\\u 041",
+        "\\u004\u{0663}",
+        "\\u+041",
+    ] {
+        assert!(!ok(&format!("{{\"a\":\"{bad}\"}}")), "{bad}");
+    }
+}

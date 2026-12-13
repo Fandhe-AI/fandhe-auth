@@ -54,7 +54,7 @@ impl fmt::Debug for CompactProof<'_> {
     }
 }
 
-/// D2: 単一の整形式の JWT か（AGCR-12）。安いものから順に、長さ・token68・3 部・base64url・JSON の形を見る。
+/// D2: 単一の整形式の JWT か（AGCR-12）。安いものから順に、長さ・文字種・3 部・base64url・JSON の形を見る。
 ///
 /// `max_len` はバイト長の上限で、値の宣言は TASK-428（AGCR-26）が持つ。空の署名の部と最上位の重複キーの拒否は
 /// 安全側の追加である。拒否は全て [`DpopError::MalformedJwt`]。
@@ -63,7 +63,7 @@ pub(crate) fn check_compact_jwt(
     max_len: usize,
 ) -> Result<CompactProof<'_>, DpopError> {
     let bad = DpopError::MalformedJwt;
-    if value.len() > max_len || !is_token68(value) {
+    if value.len() > max_len || !is_jwt_alphabet(value) {
         return Err(bad);
     }
     let mut parts = value.split(|b| *b == b'.');
@@ -92,12 +92,11 @@ fn json_object(part: &[u8]) -> Option<String> {
     json_shape::is_single_object(&text).then_some(text)
 }
 
-/// RFC 9449 の `token68` の形: 英数字と `-._~+/` の 1 文字以上の後に `=` が 0 個以上。
-fn is_token68(value: &[u8]) -> bool {
-    let body = value.iter().take_while(|b| **b != b'=').count();
-    body > 0
-        && value[..body]
+/// 前検査: JWT の compact serialization（RFC 7519）の文字だけか。base64url の文字（`A-Za-z0-9-_`）と
+/// 部の区切りの `.` に限り、1 文字以上であること（AGCR-12）。厳格な base64url の検査は部ごとに後段で行う。
+fn is_jwt_alphabet(value: &[u8]) -> bool {
+    !value.is_empty()
+        && value
             .iter()
-            .all(|b| b.is_ascii_alphanumeric() || b"-._~+/".contains(b))
-        && value[body..].iter().all(|b| *b == b'=')
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
