@@ -16,6 +16,37 @@
 //! 置かないもの: 運用・検査用の口（置き場は組込み先。DPOL-38）、メモリの代替アダプター（LIB-6）、契約テスト本体。
 //! Plugin の登録簿を引く口（[`crate::external_login`]）は AUDB の契約ではないので、ここへ移さない。領域ごとの trait（14 個）を置いた。どれもメソッドを持たず、操作は後続の段で足す。
 //! 将来の非同期の操作は既存の port と同じ `fn …(…) -> impl Future<Output = …> + Send` の形で足す想定（申し送り。形の決定ではない）。
+//!
+//! 14 の trait を crate の外から名指しでき、`Send + Sync` の型が実装できる（AUDB-1）。
+//!
+//! ```
+//! use fandhe_auth_core::db_contract::*;
+//! struct Unit;
+//! impl PrincipalStore for Unit {}
+//! impl CredentialStore for Unit {}
+//! impl WebauthnStateStore for Unit {}
+//! impl AuthCodeStore for Unit {}
+//! impl TokenStore for Unit {}
+//! impl SessionStore for Unit {}
+//! impl DeviceRequestStore for Unit {}
+//! impl InvitationStore for Unit {}
+//! impl RecoveryCodeStore for Unit {}
+//! impl SigningKeyStore for Unit {}
+//! impl AuditStore for Unit {}
+//! impl RevocationStore for Unit {}
+//! impl RateLimitStore for Unit {}
+//! impl IssuanceStore for Unit {}
+//! fn assert_all<T: PrincipalStore + CredentialStore + WebauthnStateStore + AuthCodeStore + TokenStore + SessionStore + DeviceRequestStore + InvitationStore + RecoveryCodeStore + SigningKeyStore + AuditStore + RevocationStore + RateLimitStore + IssuanceStore>() {}
+//! assert_all::<Unit>();
+//! ```
+//!
+//! `Send` でない型は実装できない（上位 trait の確認）。
+//!
+//! ```compile_fail
+//! use fandhe_auth_core::db_contract::PrincipalStore;
+//! struct NotSend(std::rc::Rc<()>);
+//! impl PrincipalStore for NotSend {}
+//! ```
 
 // TODO(TASK-584): 書き込みを原子的な操作に限ることを実装する（3/8）。
 // 独立 crate へ切り出すかの判定の記録は人が行う（LIB-15・DPOL-38）。LIB-15 の 4 基準を満たすと人が記録したときだけ切り出す。
@@ -50,35 +81,3 @@ pub use session::SessionStore;
 pub use signing_key::SigningKeyStore;
 pub use token::TokenStore;
 pub use webauthn_state::WebauthnStateStore;
-
-/// 14 の trait を crate の外から名指しでき、`Send + Sync` の型が実装できる（AUDB-1）。
-///
-/// ```
-/// use fandhe_auth_core::db_contract::*;
-/// struct Unit;
-/// impl PrincipalStore for Unit {}
-/// impl CredentialStore for Unit {}
-/// impl WebauthnStateStore for Unit {}
-/// impl AuthCodeStore for Unit {}
-/// impl TokenStore for Unit {}
-/// impl SessionStore for Unit {}
-/// impl DeviceRequestStore for Unit {}
-/// impl InvitationStore for Unit {}
-/// impl RecoveryCodeStore for Unit {}
-/// impl SigningKeyStore for Unit {}
-/// impl AuditStore for Unit {}
-/// impl RevocationStore for Unit {}
-/// impl RateLimitStore for Unit {}
-/// impl IssuanceStore for Unit {}
-/// fn assert_all<T: PrincipalStore + CredentialStore + WebauthnStateStore + AuthCodeStore + TokenStore + SessionStore + DeviceRequestStore + InvitationStore + RecoveryCodeStore + SigningKeyStore + AuditStore + RevocationStore + RateLimitStore + IssuanceStore>() {}
-/// assert_all::<Unit>();
-/// ```
-///
-/// `Send` でない型は実装できない（上位 trait の確認）。
-///
-/// ```compile_fail
-/// use fandhe_auth_core::db_contract::PrincipalStore;
-/// struct NotSend(std::rc::Rc<()>);
-/// impl PrincipalStore for NotSend {}
-/// ```
-const _DOC: () = ();
