@@ -20,7 +20,13 @@ fn request(id: &str) -> BeginRequest {
 }
 
 fn begin(req: &BeginRequest, reg: &impl ConnectionLookup) -> Result<BeginOutcome, BeginError> {
-    begin_external_login(req, reg, FlowId::new("flow-1").unwrap(), 1_000)
+    begin_external_login(
+        req,
+        reg,
+        FlowId::new("flow-1").unwrap(),
+        1_000,
+        &super::state_tests::Seq::new(),
+    )
 }
 
 fn cid(s: &str) -> ConnectionId {

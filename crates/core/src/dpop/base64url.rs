@@ -1,0 +1,74 @@
+//! パディングなしで正準な base64url の厳格な復号（AGCR-12）。
+//!
+//! 使える文字は `A-Z a-z 0-9 - _` だけ。`+`・`/`・`=`・空白は拒否する。
+//! 末尾の余りのビットが 0 でない符号化（正準でない形）も拒否する。暗号の処理ではなく符号化の検査である。
+
+/// 厳格に復号する。空の入力は空のバイト列になる。拒否は `None`（入力を運ばない）。
+pub(super) fn decode(input: &[u8]) -> Option<Vec<u8>> {
+    if input.len() % 4 == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(input.len() / 4 * 3 + 2);
+    let mut acc: u32 = 0;
+    let mut bits: u32 = 0;
+    for &b in input {
+        acc = (acc << 6) | u32::from(sextet(b)?);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(u8::try_from((acc >> bits) & 0xff).ok()?);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    // 余りのビットは 0 でなければならない（正準な符号化だけを通す）。
+    if acc != 0 {
+        return None;
+    }
+    Some(out)
+}
+
+fn sextet(b: u8) -> Option<u8> {
+    match b {
+        b'A'..=b'Z' => Some(b - b'A'),
+        b'a'..=b'z' => Some(b - b'a' + 26),
+        b'0'..=b'9' => Some(b - b'0' + 52),
+        b'-' => Some(62),
+        b'_' => Some(63),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode;
+
+    #[test]
+    fn agcr_12_decodes_canonical_input() {
+        assert_eq!(decode(b""), Some(vec![]));
+        assert_eq!(decode(b"QQ"), Some(b"A".to_vec()));
+        assert_eq!(decode(b"QUI"), Some(b"AB".to_vec()));
+        assert_eq!(decode(b"QUJD"), Some(b"ABC".to_vec()));
+        assert_eq!(decode(b"-_8"), Some(vec![0xfb, 0xff]));
+    }
+
+    #[test]
+    fn agcr_12_rejects_non_url_safe_padding_and_bad_length() {
+        for bad in [
+            &b"QQ=="[..],
+            b"+/8",
+            b"Q Q",
+            b"Q",
+            b"QUJDR",
+            b"QQ\n",
+            b"\xc3\xa9\xc3\xa9",
+        ] {
+            assert_eq!(decode(bad), None);
+        }
+    }
+
+    #[test]
+    fn agcr_12_rejects_non_canonical_trailing_bits() {
+        assert_eq!(decode(b"QR"), None);
+        assert_eq!(decode(b"QUJ"), None);
+    }
+}

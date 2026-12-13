@@ -27,7 +27,15 @@
 //! 招待なしで開始に進む道は 0 件で、`tests/invitation_registration_paths.rs`（ソースの走査と型の確認。〔仮想〕）が確かめる。
 //! 本人を作る経路の走査は `TASK-249`、`invite/start` の HTTP は組込み先、ストレージ実装に流す契約テストの形は `TASK-718`・`TASK-584` の担当。
 //!
-//! 状態: 型・関数の名前は仮称で、人の確認待ち。この module があることは `LIFE-4` を満たしたことを意味しない（ステータスは spec の記録のまま。`ACPT-7`）。
+//! 使用済みハンドルの見せ分け（#413・`TASK-246` の 3/6）: 「ハンドルが使用済み」の判定を得る道は [`decide_registration_handle`] の 1 本で、
+//! [`InviteStartAccepted`] の借用を要求する。招待を持たない者が得るのは [`InviteInvalid`] の 1 種類だけで、ハンドルの状態に依らない（`LIFE-13`・`THRT-25`）。
+//! 限界: 組込み先が招待の判定より前にハンドルを照会して応答を変える誤用は、本体の型では止められない（順序は組込み先の責任。HTTP の列挙の試験〔実機〕は組込み先・#416）。
+//! 応答の同形・時間の差は `TASK-473`、`UniformFailure` への畳み込みは #5814、照会の契約と公開は `TASK-584`・`TASK-718`。
+//!
+//! 開始したブラウザへの結び付け（#414・`TASK-246` の 4/6）: 完了のときに結び付けの値を開始の state と照らす検査は `binding`（`LIFE-9`）。
+//! 照合の担い手は組込み先で、本体は結果の判定と印だけを持つ。各 100 件の取り違えの試験は `tests/binding_mixup_tests.rs`（#415）、ブラウザの試験は #416。
+//!
+//! 状態: 型・関数の名前は仮称で、人の確認待ち。この module があることは `LIFE-4`・`LIFE-13` を満たしたことを意味しない（ステータスは spec の記録のまま。`ACPT-7`）。
 //!
 //! 外から作れないことは次で確かめる（`compile_fail` は別の誤りでも合格になるため、陽性対照を先に置く）。
 //! ```
@@ -55,6 +63,8 @@
 //! fn needs_display<T: core::fmt::Display>(_: T) {}
 //! needs_display(InviteInvalid);
 //! ```
+
+mod binding;
 
 use core::fmt;
 
@@ -384,10 +394,80 @@ pub(crate) fn redeem_invite_start(
         .map_err(|r| InviteRedeemError::Invalid(InviteInvalid::from(r)))
 }
 
+/// 組込み先が自分で照会したハンドルの状態。照会の失敗はここに入れない（`AVLB-22`）。
+// TODO(TASK-584): `pub(crate)` を外す前に、照会の契約の置き場と一緒に公開を決める。
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "kept crate-private until the invite lookup contract is decided (TASK-584)"
+    )
+)]
+pub(crate) enum HandleState {
+    /// 使用されていない。
+    Available,
+    /// 使用済み。
+    Taken,
+}
+
+impl fmt::Debug for HandleState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("HandleState")
+    }
+}
+
+/// 「ハンドルが使用済み」という外へ出す意味の 1 種類（`handle_taken`）。
+///
+/// 状態コード・本文は持たず、出力は組込み先の担当。`Display` は持たず、[`InviteInvalid`] との相互の `From` も置かない。
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "kept crate-private until the invite lookup contract is decided (TASK-584)"
+    )
+)]
+pub(crate) struct HandleTaken;
+
+impl fmt::Debug for HandleTaken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("HandleTaken")
+    }
+}
+
+/// 開始の印を持つ者にだけ、ハンドルの使用済み判定を返す（`LIFE-13`）。
+///
+/// - 前提: 印は [`decide_invite_start`] の成功でしか得られない。印は借用で、後続が同じ印を使える。
+/// - 戻り値: 使用済みなら [`HandleTaken`]。招待の失敗とは混ぜない（`THRT-25`）。
+/// - 照会・状態コードは組込み先（`AVLB-22`）。
+///
+/// # Errors
+/// ハンドルが使用済みのとき [`HandleTaken`]。
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "kept crate-private until the invite lookup contract is decided (TASK-584)"
+    )
+)]
+pub(crate) fn decide_registration_handle(
+    _accepted: &InviteStartAccepted,
+    handle: HandleState,
+) -> Result<(), HandleTaken> {
+    match handle {
+        HandleState::Available => Ok(()),
+        HandleState::Taken => Err(HandleTaken),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    mod binding_mixup_tests;
+    mod binding_tests;
+    mod handle_taken_tests;
     mod redeem_tests;
 
     fn format() -> InviteValueFormat {
