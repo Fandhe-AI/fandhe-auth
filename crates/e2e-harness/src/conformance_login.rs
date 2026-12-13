@@ -334,7 +334,8 @@ pub enum LoginOutcome {
     PreflightRejected,
     /// 操作中に許可 origin の外へ出た（外のページの要素は押さない）。
     OffAllowedOrigin,
-    /// 期限内に画面の印もボタンも callback も見えなかった。
+    /// 期限内に一度も押せなかった（画面の印もボタンも見えなかった場合と、
+    /// callback の path には着いたが完了印が見えないまま期限切れになった場合を含む）。
     LoginScreenNotFound,
     /// 押す回数の上限に達した。
     ClickLimitExceeded,
@@ -389,6 +390,14 @@ pub fn login_once(
     let deadline = Instant::now().checked_add(timeout).ok_or_else(rejected)?;
     handle.navigate(first)?;
     if let LoginTarget::Post { action, fields, .. } = &plan.target {
+        // 遷移で許可 origin の外へ出ていたら、外のページに form を差し込まない。
+        if plan
+            .allowed
+            .locate(handle.current_url()?.as_str())
+            .is_none()
+        {
+            return Ok(LoginOutcome::OffAllowedOrigin);
+        }
         let pairs: Vec<_> = fields.iter().map(|(k, v)| json!([k, v])).collect();
         handle.execute_sync(POST_SCRIPT, &[json!(action), json!(pairs)])?;
     }
@@ -400,25 +409,44 @@ pub fn login_once(
         let Some((origin, path)) = plan.allowed.locate(url.as_str()) else {
             return Ok(LoginOutcome::OffAllowedOrigin);
         };
+        // 要素の探索は、遷移中の stale 等の一時的な失敗を次のポーリングで再試行する。
         if origin == plan.callback.origin
             && path == plan.callback.path
             && !handle
-                .find_elements_css(&plan.callback.done_marker)?
+                .find_elements_css(&plan.callback.done_marker)
+                .unwrap_or_default()
                 .is_empty()
         {
             return Ok(LoginOutcome::ReachedCallback);
         }
         // 押した後は、ページが動く（URL が変わる）までは押し直さない。
         if clicked_at.as_ref() != Some(&url)
-            && !handle.find_elements_css(&plan.selectors.screen)?.is_empty()
-            && let Some(button) = handle.find_elements_css(plan.button())?.first()
+            && !handle
+                .find_elements_css(&plan.selectors.screen)
+                .unwrap_or_default()
+                .is_empty()
+            && let Some(button) = handle
+                .find_elements_css(plan.button())
+                .unwrap_or_default()
+                .first()
         {
             if clicks >= MAX_CLICKS {
                 return Ok(LoginOutcome::ClickLimitExceeded);
             }
-            handle.click(button)?;
-            clicks += 1;
-            clicked_at = Some(url);
+            // 押す直前に URL を再検査する。検査から click までの間の遷移は防げず、残る競合として受け入れる
+            // （WebDriver に「この URL のときだけ押す」命令が無い）。
+            if plan
+                .allowed
+                .locate(handle.current_url()?.as_str())
+                .is_none()
+            {
+                return Ok(LoginOutcome::OffAllowedOrigin);
+            }
+            // 押した直後の遷移による一時的な失敗は、数えずに次のポーリングで再試行する。
+            if handle.click(button).is_ok() {
+                clicks += 1;
+                clicked_at = Some(url);
+            }
         }
         sleep(POLL_INTERVAL.min(deadline.saturating_duration_since(Instant::now())));
     }
@@ -631,7 +659,17 @@ mod tests {
             let e = ElementRef::new(ok).unwrap();
             assert_eq!(format!("{e:?}"), "ElementRef(\"<redacted>\")");
         }
-        for bad in ["", "a/b", "a b", "a\"b", "a%2e", "../x", &"x".repeat(129)] {
+        for bad in [
+            "",
+            ".",
+            "..",
+            "a/b",
+            "a b",
+            "a\"b",
+            "a%2e",
+            "../x",
+            &"x".repeat(129),
+        ] {
             assert!(ElementRef::new(bad).is_err());
         }
         let p = plan(LoginTarget::get("http://localhost:4001/").unwrap());
@@ -761,7 +799,7 @@ mod tests {
         let fake = Fake::start(Box::new(|m, p, _| {
             match (m, p.rsplit('/').next().unwrap_or("")) {
                 ("POST", "session") => SESSION.into(),
-                ("GET", "url") => r#""http://elsewhere.example:80/""#.into(),
+                ("GET", "url") => r#""http://localhost:4001/src""#.into(),
                 _ => "null".into(),
             }
         }));
@@ -784,6 +822,27 @@ mod tests {
                 .unwrap();
         assert_eq!(body["script"], POST_SCRIPT);
         assert_eq!(body["args"][1][0][1], "v\"; alert(1)");
+    }
+
+    #[test]
+    fn post_does_not_run_script_when_navigation_left_allowed_origin() {
+        let fake = Fake::start(Box::new(|m, p, _| {
+            match (m, p.rsplit('/').next().unwrap_or("")) {
+                ("POST", "session") => SESSION.into(),
+                ("GET", "url") => r#""http://elsewhere.example:80/""#.into(),
+                _ => "null".into(),
+            }
+        }));
+        let h = fake.handle();
+        let t = LoginTarget::post(
+            "http://localhost:4001/src",
+            "http://localhost:4002/login",
+            &[("k", "v")],
+        )
+        .unwrap();
+        let out = login_once(&h, &plan(t), Duration::from_secs(1)).unwrap();
+        assert_eq!(out, LoginOutcome::OffAllowedOrigin);
+        assert!(!fake.requests().iter().any(|r| r.contains("/execute/sync")));
     }
 
     #[test]

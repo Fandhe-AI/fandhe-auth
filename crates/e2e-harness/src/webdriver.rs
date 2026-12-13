@@ -181,7 +181,7 @@ fn is_canonical_base64url(raw: &str) -> bool {
 
 /// 要素の識別子（W3C の web element reference）。ドライバが返した値を検証して持つ不透明な型。
 ///
-/// `Debug` は値を出さない（SECR-11）。path に埋めるため英数字と `-` だけを受ける（A03）。
+/// `Debug` は値を出さない（SECR-11）。path に埋めるため英数字と `-`・`.`・`_` だけを受ける（`.` だけ・`..` だけは拒否）（A03）。
 #[derive(Clone, PartialEq, Eq)]
 pub struct ElementRef(String);
 
@@ -192,11 +192,13 @@ impl fmt::Debug for ElementRef {
 }
 
 impl ElementRef {
-    /// 検証して作る。英数字と `-`・`.`・`_` 以外を含む値・空・長すぎる値は拒否する
+    /// 検証して作る。英数字と `-`・`.`・`_` 以外を含む値・空・長すぎる値・`.` だけ・`..` だけの値は拒否する
     /// （chromedriver の要素 ID は `.` を含む。path に埋めるため、それ以外の文字は通さない。A03）。
     pub fn new(raw: &str) -> Result<Self, E2eError> {
         let ok = !raw.is_empty()
             && raw.len() <= 128
+            && raw != "."
+            && raw != ".."
             && raw
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'));
