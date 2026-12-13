@@ -82,7 +82,7 @@
 /// let _n: RecoveryNotice = RecoveryNotice::VaultKeyNotRestored;
 /// ```
 // TODO(#4541): 復旧の完了の本人への通知（IRUI-16。TASK-163）を同じ型に足すかを人が決める。
-// TODO(#5838): 本体が UISF-25 の文言を定数で持つかは未決（現状は持たない）。
+// TODO(#5830): 本体が UISF-25 の文言を定数で持つかは未決（現状は持たない。表示と文言は組込み先に置く向き。D-2026-12-05-4）。
 // 組込み先の wildcard の腕が注記を出さない側に倒れないこと（UISF-15）は `tests/recovery_notice_contract.rs` が古い版の模型で確かめる。
 // 実際の組込み先のコードの腕は、ここでは確かめていない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
