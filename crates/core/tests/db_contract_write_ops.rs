@@ -145,10 +145,27 @@ fn r3_decl_violation(name: &str) -> Option<&'static str> {
         .then_some("R3: Ops を名乗る宣言")
 }
 
+/// 引用符の外の `#` 以降（TOML の行末コメント）を除く。
+fn strip_comment(line: &str) -> &str {
+    let mut quote: Option<char> = None;
+    for (i, c) in line.char_indices() {
+        match (quote, c) {
+            (None, '"' | '\'') => quote = Some(c),
+            (Some(q), _) if c == q => quote = None,
+            (None, '#') => return &line[..i],
+            _ => {}
+        }
+    }
+    line
+}
+
 /// 節ヘッダ（`[dependencies.foo-ops]`・`[features.ops]`・`[target.*.dependencies.x]`）の
 /// 末尾の名前を返す。名前を持たない節ヘッダは `None`。
 fn header_name(line: &str) -> Option<&str> {
-    let inner = line.trim_start_matches('[').trim_end_matches(']');
+    let inner = strip_comment(line)
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']');
     let name = if let Some(i) = inner.rfind("dependencies.") {
         &inner[i + "dependencies.".len()..]
     } else {
@@ -160,7 +177,7 @@ fn header_name(line: &str) -> Option<&str> {
 /// manifest の `[features]` と依存の節のキー・節ヘッダ名に `ops` のトークンがあれば理由を返す。
 fn manifest_ops_violation(toml: &str) -> Option<&'static str> {
     let mut in_keyed = false;
-    for line in toml.lines().map(str::trim) {
+    for line in toml.lines().map(|l| strip_comment(l).trim()) {
         if line.starts_with('[') {
             in_keyed = line.starts_with("[features")
                 || line.contains("dependencies")
@@ -172,9 +189,17 @@ fn manifest_ops_violation(toml: &str) -> Option<&'static str> {
         }
         if in_keyed
             && let Some((k, _)) = line.split_once('=')
-            && tokens(k.trim().trim_matches('"'))
-                .iter()
-                .any(|p| p == "ops")
+            && tokens(
+                // `foo-ops.workspace = true` の先頭セグメントを引用符を除いて見る。
+                k.trim()
+                    .split('.')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .trim_matches(|c| c == '"' || c == '\''),
+            )
+            .iter()
+            .any(|p| p == "ops")
         {
             return Some("R3: manifest の feature・依存のキーに ops");
         }
@@ -318,6 +343,11 @@ fn r3_detector_catches_ops_shapes() {
     assert!(manifest_ops_violation("[features]\nops = []\n").is_some());
     assert!(manifest_ops_violation("[features]\ndb-ops = []\n").is_some());
     assert!(manifest_ops_violation("[features]\ndefault = []\n").is_none());
+    // DPOL-38: 単一引用符キー・行末コメント・`.` 区切りキーも検出する。
+    assert!(manifest_ops_violation("[features]\n'ops' = []\n").is_some());
+    assert!(manifest_ops_violation("[dependencies.ops] # c\nversion = \"1\"\n").is_some());
+    assert!(manifest_ops_violation("[dependencies]\nfoo-ops.workspace = true\n").is_some());
+    assert!(manifest_ops_violation("[features]\ndefault = [] # ops\n").is_none());
     assert!(manifest_ops_violation("[package]\nname = \"ops\"\n").is_none());
     for h in [
         "[dependencies.foo-ops]",
