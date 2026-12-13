@@ -74,18 +74,6 @@
 /// let _ = ToString::to_string(&s);
 /// ```
 ///
-/// 試験の「`Display` が無い」検査が効くことの陽性対照。`Display` を持つ型では同じ形が曖昧になり落ちる（SECR-12）。
-///
-/// ```compile_fail
-/// trait AmbiguousIfDisplay<A> {
-///     fn probe() {}
-/// }
-/// struct Marker;
-/// impl<T: ?Sized> AmbiguousIfDisplay<()> for T {}
-/// impl<T: ?Sized + std::fmt::Display> AmbiguousIfDisplay<Marker> for T {}
-/// let _ = <String as AmbiguousIfDisplay<_>>::probe;
-/// ```
-///
 /// ```compile_fail
 /// use fandhe_auth_secret::SecretString;
 /// let s = SecretString::new(std::iter::repeat_n('x', 8).collect::<String>());
@@ -115,6 +103,22 @@ impl std::fmt::Debug for SecretString {
         f.write_str("SecretString(<redacted>)")
     }
 }
+
+/// 試験の「`Display` が無い」検査が効くことの陽性対照（SECR-12）。公開 API の文書には出さない。
+/// `Display` を持つ型では同じ形が曖昧になり落ちる。
+///
+/// ```compile_fail
+/// trait AmbiguousIfDisplay<A> {
+///     fn probe() {}
+/// }
+/// struct Marker;
+/// impl<T: ?Sized> AmbiguousIfDisplay<()> for T {}
+/// impl<T: ?Sized + std::fmt::Display> AmbiguousIfDisplay<Marker> for T {}
+/// let _ = <String as AmbiguousIfDisplay<_>>::probe;
+/// ```
+#[cfg(doctest)]
+#[doc(hidden)]
+pub mod display_positive_control {}
 
 #[cfg(test)]
 mod tests {
