@@ -263,7 +263,7 @@ fn agcr_16_non_canonical_coordinate_encodings_are_rejected() {
     let raw = coord(3, 0);
     let ok = enc(&raw);
     assert_eq!(ok.len(), 43);
-    // 末尾の文字の下位 4 ビットは余りで、0 でなければ正準でない。
+    // 末尾の文字の下位 2 ビットは余りで、0 でなければ正準でない。
     let last = ok.chars().last().unwrap();
     let idx = super::test_support::ALPHABET
         .iter()
