@@ -7,7 +7,7 @@
 //!
 //! 区分ごとの許可の幅（`localhost`・http の origin・公開サフィックス）の検査は、`PKEY-40` の検査関数
 //! （仮称 `RpConfig::validate(profile)`）が受け持つ。開発の区分の規則は #404（TASK-197 の 3/8）で入った。
-//! 本番の区分の規則は #405〜#408、型の本体と公開は TASK-781（#5445）が追う。名前（`RpProfile`・`Development`・`Production`）は仮称で、spec に定めが無い（人が決める）。
+//! 本番の区分の規則は #405（受理の条件。下記）と #406〜#408（名前の付いた拒否）、型の本体と公開は TASK-781（#5445）が追う。名前（`RpProfile`・`Development`・`Production`）は仮称で、spec に定めが無い（人が決める）。
 //! 根拠の行は検討中のものを含み、この型があることは各行を満たしたことを意味しない（`ACPT-7`）。
 //!
 //! # 検査の結果の契約（TASK-197 の 2/8。`PKEY-17`・`PKEY-19`・`PKEY-40`）
@@ -16,7 +16,13 @@
 //! 組込み先は起動時に 1 回呼び、`Err` なら受付を始めない。受理と拒否を終了コードへ対応づける実行と起動の停止は組込み先が担い、
 //! 本体は終了コードの値・プロセスの制御を持たず、値を写さない（`DPOL-1`・`HOST-22`）。最初の規則（`PKEY-17`・`PKEY-40` の (a)）は、
 //! 開発の区分で RP ID と origin のホスト名が `localhost` の組だけを受理する（`D-2026-12-12-16`）。
-//! 本番の区分は #405〜#408 が規則を入れるまで全部拒否する（検査が済んでいない区分を受理しない）。
+//! 本番の区分（`PKEY-17`・`PKEY-18`・`PKEY-40`）は、RP ID が正規形の DNS 名（2 ラベル以上・`localhost` でない）で、全ての origin が
+//! 正規形の `https://<host>[:<port>]` かつ host が RP ID と等しいか `.` + RP ID で終わる組だけを受理する。未実装の名前付き拒否
+//! （localhost #406・1 ラベル #407・http #408）は `ProductionRulesPending` で拒否する（fail-closed）。
+//! 複数ラベルの公開サフィックスは #407 まで判定できず、受理されうる（`PKEY-19`）。本体は本番のホスト名の値を持たず、
+//! 値は組込み先が設定で渡す（当て込みは `TASK-200`）。試験の `auth.example.test` は仮の値。
+//! 開発の区分で拒否する「本番の RP ID を名乗り origin が localhost の組」は、`PKEY-18`・`PKEY-40` (b) の suffix の拒否と
+//! 衝突するため本番でも拒否のまま残す（`PKEY-17` の「同じ組は本番で受理」との食い違いは人の確認待ち）。
 //! 名前（`RpConfig`・`validate`）と公開の範囲は人が決める。
 //! TODO(#5442): `RpConfig` の型の本体（表示名などの欄）と公開は TASK-781 の 1/8 が受け持つ。
 //! ```
@@ -72,8 +78,14 @@ pub(crate) enum RejectReason {
     DevelopmentOriginNotLocalhost,
     /// origin の許可リストが空。
     NoOrigin,
-    /// 本番の区分の規則が未実装（#405〜#408）。
+    /// 本番の区分で名前の付いた規則が未実装の拒否（localhost の RP ID #406・1 ラベルの RP ID #407・http の origin #408）。
     ProductionRulesPending,
+    /// 本番の区分で RP ID が正規形の DNS 名でない。
+    ProductionRpIdMalformed,
+    /// 本番の区分で origin が正規形の `http(s)://` でない。
+    ProductionOriginMalformed,
+    /// 本番の区分で origin の host が RP ID と等しくも下位でもない（`PKEY-18`・`PKEY-40` (b)）。
+    ProductionRpIdNotOriginSuffix,
 }
 
 /// RP の設定の検査（`PKEY-40`）が拒否したことを表す（仮称〔提案〕）。
@@ -174,9 +186,41 @@ impl RpConfig {
                 }
                 Ok(())
             }
-            // TODO(#405): 本番の受理と拒否の規則（#406〜#408）が入るまで全部拒否する（fail-closed）。
+            // PKEY-17・PKEY-18・PKEY-40 (b): 正規形の https の origin で、host が RP ID と等しいか下位の組だけを受理する。
             RpProfile::Production => {
-                Err(RpConfigRejected::new(RejectReason::ProductionRulesPending))
+                let reject = |r| Err(RpConfigRejected::new(r));
+                if self.origins.is_empty() {
+                    return reject(RejectReason::NoOrigin);
+                }
+                // TODO(#406): 本番の localhost の RP ID を名前の付いた理由に置き換える。
+                if self.rp_id == "localhost" {
+                    return reject(RejectReason::ProductionRulesPending);
+                }
+                // TODO(#407): 公開サフィックスの判定で置き換える。
+                if !self.rp_id.contains('.') && is_dns_name(&self.rp_id) {
+                    return reject(RejectReason::ProductionRulesPending);
+                }
+                if !is_dns_name(&self.rp_id) {
+                    return reject(RejectReason::ProductionRpIdMalformed);
+                }
+                let mut parsed = Vec::with_capacity(self.origins.len());
+                for o in &self.origins {
+                    match parse_origin(o) {
+                        Some(p) => parsed.push(p),
+                        None => return reject(RejectReason::ProductionOriginMalformed),
+                    }
+                }
+                // TODO(#408): http の origin を名前の付いた理由に置き換える。
+                if parsed.iter().any(|(https, _)| !https) {
+                    return reject(RejectReason::ProductionRulesPending);
+                }
+                if !parsed
+                    .iter()
+                    .all(|(_, host)| host_matches_rp_id(host, &self.rp_id))
+                {
+                    return reject(RejectReason::ProductionRpIdNotOriginSuffix);
+                }
+                Ok(())
             }
         }
     }
@@ -198,6 +242,11 @@ fn is_localhost_origin(origin: &str) -> bool {
     let Some(port) = rest.strip_prefix(':') else {
         return false;
     };
+    is_canonical_port(port, default_port)
+}
+
+/// 1〜65535 の数字だけで、先頭が 0 でなく、scheme の既定 port の明示でない port。
+fn is_canonical_port(port: &str, default_port: &str) -> bool {
     if port.is_empty()
         || port.len() > 5
         || port.starts_with('0')
@@ -207,6 +256,55 @@ fn is_localhost_origin(origin: &str) -> bool {
         return false;
     }
     matches!(port.parse::<u32>(), Ok(1..=65535))
+}
+
+/// 小文字の ASCII 英数字と `-` のラベル（各 1〜63 文字、先頭・末尾は `-` でない）を `.` で連ねた DNS 名。
+/// 全体は 253 文字以下で、最後のラベルが数字だけの形（IPv4）は不可。
+fn is_dns_name(s: &str) -> bool {
+    if s.is_empty() || s.len() > 253 {
+        return false;
+    }
+    let mut last = "";
+    for label in s.split('.') {
+        let ok = (1..=63).contains(&label.len())
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if !ok {
+            return false;
+        }
+        last = label;
+    }
+    !last.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// 正規形の `http(s)://<host>[:<port>]` を `(https か, host)` に分ける。形が合わなければ `None`（fail-closed）。
+fn parse_origin(origin: &str) -> Option<(bool, &str)> {
+    let (https, default_port, rest) = if let Some(r) = origin.strip_prefix("https://") {
+        (true, "443", r)
+    } else {
+        (false, "80", origin.strip_prefix("http://")?)
+    };
+    let host = match rest.split_once(':') {
+        Some((h, port)) => {
+            if !is_canonical_port(port, default_port) {
+                return None;
+            }
+            h
+        }
+        None => rest,
+    };
+    is_dns_name(host).then_some((https, host))
+}
+
+/// host が RP ID と等しいか、`.` + RP ID で終わる（ラベルの境で一致させる）。
+fn host_matches_rp_id(host: &str, rp_id: &str) -> bool {
+    host == rp_id
+        || host
+            .strip_suffix(rp_id)
+            .is_some_and(|prefix| prefix.ends_with('.'))
 }
 
 #[cfg(test)]
@@ -330,12 +428,159 @@ mod tests {
         assert_eq!(reason(dev("localhost", &[])), RejectReason::NoOrigin);
     }
 
-    // #405 が本番の規則を入れるまで、本番の区分は全部拒否する。
+    fn prod(rp_id: &str, origins: &[&str]) -> Result<(), RpConfigRejected> {
+        RpConfig::new(rp_id, origins.iter().copied()).validate(RpProfile::Production)
+    }
+
+    // PKEY-18: 本番の localhost の RP ID は #406 が名前を付けるまで拒否のまま。
     #[test]
-    fn production_is_rejected_until_rules_land() {
-        let c = RpConfig::new("localhost", ["http://localhost"]);
-        let r = c.validate(RpProfile::Production);
-        assert_eq!(reason(r), RejectReason::ProductionRulesPending);
+    fn production_rejects_localhost_rp_id_until_406() {
+        assert_eq!(
+            reason(prod("localhost", &["https://localhost"])),
+            RejectReason::ProductionRulesPending
+        );
+    }
+
+    // PKEY-17・PKEY-40: 開発で拒否した RP ID 名乗りの組が、origin が RP ID の host なら本番で受理される。
+    #[test]
+    fn production_accepts_pair_rejected_in_development() {
+        for origin in [
+            "https://auth.example.test",
+            "https://auth.example.test:18201",
+        ] {
+            assert!(prod("auth.example.test", &[origin]).is_ok(), "{origin}");
+            assert_eq!(
+                reason(dev("auth.example.test", &[origin])),
+                RejectReason::DevelopmentRpIdNotLocalhost
+            );
+        }
+    }
+
+    // PKEY-17 と PKEY-18・PKEY-40 (b) の食い違い: RP ID が origin の suffix でない組は本番でも拒否（人の確認待ち）。
+    #[test]
+    fn production_keeps_rejecting_localhost_origin_pair() {
+        assert_eq!(
+            reason(prod("auth.example.test", &["https://localhost:18201"])),
+            RejectReason::ProductionRpIdNotOriginSuffix
+        );
+    }
+
+    // PKEY-18: origin の host が RP ID の下位なら受理。
+    #[test]
+    fn production_accepts_subdomain_origins() {
+        let r = prod(
+            "auth.example.test",
+            &[
+                "https://app.auth.example.test",
+                "https://auth.example.test",
+                "https://a.b.auth.example.test:8443",
+            ],
+        );
+        assert!(r.is_ok());
+    }
+
+    // PKEY-18・PKEY-40 (b): ラベルの境で一致しない host は拒否。
+    #[test]
+    fn production_rejects_non_suffix_hosts() {
+        for origin in [
+            "https://example.test",
+            "https://evilauth.example.test",
+            "https://auth.example.test.evil.test",
+            "https://other.test",
+        ] {
+            assert_eq!(
+                reason(prod("auth.example.test", &[origin])),
+                RejectReason::ProductionRpIdNotOriginSuffix,
+                "{origin}"
+            );
+        }
+    }
+
+    // PKEY-19: http の origin は #408 が名前を付けるまで拒否。
+    #[test]
+    fn production_rejects_http_origin_until_408() {
+        for origins in [
+            vec!["http://auth.example.test"],
+            vec!["https://auth.example.test", "http://auth.example.test"],
+        ] {
+            assert_eq!(
+                reason(prod("auth.example.test", &origins)),
+                RejectReason::ProductionRulesPending,
+                "{origins:?}"
+            );
+        }
+    }
+
+    // PKEY-19: 1 ラベルの RP ID は #407 が名前を付けるまで拒否。
+    #[test]
+    fn production_rejects_single_label_rp_id_until_407() {
+        for rp_id in ["com", "test"] {
+            assert_eq!(
+                reason(prod(rp_id, &["https://auth.example.test"])),
+                RejectReason::ProductionRulesPending,
+                "{rp_id}"
+            );
+        }
+    }
+
+    #[test]
+    fn production_rejects_malformed_rp_id() {
+        let long = format!("{}.example.test", "a".repeat(64));
+        for rp_id in [
+            "Auth.example.test",
+            "auth.example.test.",
+            ".example.test",
+            "auth..example.test",
+            "-auth.example.test",
+            "127.0.0.1",
+            "",
+            long.as_str(),
+        ] {
+            assert_eq!(
+                reason(prod(rp_id, &["https://auth.example.test"])),
+                RejectReason::ProductionRpIdMalformed,
+                "{rp_id:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn production_rejects_malformed_origins() {
+        for origin in [
+            "https://auth.example.test/",
+            "https://AUTH.example.test",
+            "HTTPS://auth.example.test",
+            "https://auth.example.test:443",
+            "https://auth.example.test:0",
+            "https://auth.example.test:65536",
+            "https://auth.example.test:080",
+            "https://auth.example.test:",
+            "https://user@auth.example.test",
+            "https://auth.example.test/path",
+            "https://auth.example.test?x",
+            "https://auth.example.test#x",
+            "https://auth.example.test.",
+            "https://[::1]",
+            "https://127.0.0.1",
+            "wss://auth.example.test",
+            "auth.example.test",
+            "",
+            "https://auth.example.test ",
+        ] {
+            assert_eq!(
+                reason(prod("auth.example.test", &[origin])),
+                RejectReason::ProductionOriginMalformed,
+                "{origin:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn production_rejects_empty_allow_list() {
+        assert_eq!(
+            reason(prod("auth.example.test", &[])),
+            RejectReason::NoOrigin
+        );
     }
 
     #[test]
@@ -343,9 +588,14 @@ mod tests {
         let c = RpConfig::new("auth.example.test", ["https://localhost:18201"]);
         let shown = format!("{c:?}");
         assert!(!shown.contains("auth.example.test") && !shown.contains("18201"));
-        let e = c.validate(RpProfile::Development).unwrap_err();
-        for s in [format!("{e}"), format!("{e:?}")] {
-            assert!(!s.contains("auth.example.test") && !s.contains("18201"));
+        for profile in [RpProfile::Development, RpProfile::Production] {
+            let e = c.validate(profile).unwrap_err();
+            for s in [format!("{e}"), format!("{e:?}")] {
+                assert!(!s.contains("auth.example.test") && !s.contains("18201"));
+            }
         }
+        let ok = RpConfig::new("auth.example.test", ["https://auth.example.test"]);
+        assert!(ok.validate(RpProfile::Production).is_ok());
+        assert!(!format!("{ok:?}").contains("auth.example.test"));
     }
 }
