@@ -282,6 +282,16 @@ where
                 continue;
             }
         };
+        // ACPT-7・ACPT-8: 起動済みのブラウザが記録の対象と違えば、別ブラウザの結果を混ぜずに失敗として数える。
+        if running.browser() != browser {
+            let _ = running.stop();
+            record.results.push(failure(
+                ModuleOutcome::HarnessError(E2eErrorKind::BrowserMismatch),
+                0,
+                0,
+            ));
+            continue;
+        }
         if let (BrowserVersion::Unknown, Ok(v)) = (record.version, handle.browser_version()) {
             record.version = v;
         }
@@ -565,6 +575,31 @@ mod tests {
             Some(ModuleOutcome::HarnessError(E2eErrorKind::StopFailed))
         );
         assert_eq!(r.reached(), 0);
+    }
+
+    #[test]
+    fn launched_browser_mismatch_is_a_harness_failure() {
+        let f = fake();
+        let r = run_modules(
+            Browser::Chrome,
+            1,
+            &options(),
+            T,
+            || {
+                let running = E2eHarness::start(E2eConfig::new(
+                    PasskeyOperation::Registration,
+                    Browser::Firefox,
+                ))?;
+                Ok((running, f.handle()))
+            },
+            |_, _| step("/login"),
+        )
+        .unwrap();
+        assert_eq!(
+            r.outcome(0),
+            Some(ModuleOutcome::HarnessError(E2eErrorKind::BrowserMismatch))
+        );
+        assert_eq!((r.reached(), r.failed()), (0, 1));
     }
 
     #[test]
