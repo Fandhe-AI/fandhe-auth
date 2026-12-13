@@ -54,6 +54,7 @@ pub mod invitation;
 pub mod outbound_http;
 pub mod plugin_registry;
 pub mod ports;
+pub mod recovery_input;
 pub mod recovery_notice;
 pub mod return_to;
 pub mod rp_config;
