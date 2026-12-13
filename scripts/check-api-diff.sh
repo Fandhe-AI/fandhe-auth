@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 基準の rev との公開 API の差分を検査し、破壊的変更で失敗する（TASK-717 (2/8)・LIB-8）。
 # 主は cargo-semver-checks（--release-type minor 固定。合否を決める）。補完は cargo-public-api の一覧で、同じ経路の公開関数の引数・戻り値が変わったときだけ破壊的変更とする。
-# 補完の理由: 主は引数の型の変更を見逃す版がある（B2）。行の消失だけでは判定せず、const 化・unsafe を外す変更（互換）は正規化して除く（LIB-8）。
+# 補完の理由: 主は引数の型の変更を見逃す版がある（B2）。行の消失だけでは判定せず、const 化・unsafe を外す変更・境界の除去・引数名の変更（互換）は正規化して除く（LIB-8）。
 # 基準は環境変数 API_BASELINE_REV で明示する。既定値は置かない（比較の相手は未決。docs/records/task-717-versioning.md の 7 章）。
 # 対象は本体の 4 crate。基準の木に無い crate は「基準なし」として比較から外し、数を出す。実際に比べた数が足りなければ 2。
 # major を許す・対象を減らす引数や環境変数は作らない（DPOL-30〜32 の向き）。
@@ -81,10 +81,17 @@ ver_line cargo public-api
 log "${VER_LINE}"
 
 # sig_changed <base一覧> <今の一覧>: 同じ経路（最初の '(' の前まで）の公開関数で、const・unsafe を除いた署名が違うものの数を出す。
-# const 化・unsafe を外す変更は互換なので違いに数えない。経路ごと無い行は数えない（主の担当）。
+# const 化・unsafe を外す変更、where 節・型引数の境界（緩和は互換）、引数名の変更は互換なので正規化で除き、違いに数えない。経路ごと無い行は数えない（主の担当）。
+# 限界（文字列の正規化）: 境界を厳しくする変更は補完では見えず、主の cargo-semver-checks の担当。入れ子の括弧を含む境界・複雑な型は取りこぼし・誤検知がありうる（docs/records/task-717-versioning.md の 3 章）。
 sig_changed() {
   awk '
-    function norm(l) { sub(/^pub (const |unsafe |async )*fn /, "pub fn ", l); return l }
+    function norm(l, i, h, t) {
+      sub(/^pub (const |unsafe |async )*fn /, "pub fn ", l)
+      sub(/ where .*$/, "", l)
+      i = index(l, "(")
+      if (i) { h = substr(l, 1, i - 1); t = substr(l, i); gsub(/: [^,>]+/, "", h); gsub(/[A-Za-z_][A-Za-z0-9_]*: /, "", t); l = h t }
+      return l
+    }
     function key(l, i) { i = index(l, "("); return i ? substr(l, 1, i - 1) : l }
     FNR == NR { if ($0 ~ /^pub (const |unsafe |async )*fn /) { n = norm($0); cur[n] = 1; ck[key(n)] = 1 } next }
     $0 ~ /^pub (const |unsafe |async )*fn / { n = norm($0); if ((key(n) in ck) && !(n in cur)) c++ }
