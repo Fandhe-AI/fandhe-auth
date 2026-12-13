@@ -192,8 +192,8 @@ impl RpConfig {
                 if self.origins.is_empty() {
                     return reject(RejectReason::NoOrigin);
                 }
-                // TODO(#406): 本番の localhost の RP ID を名前の付いた理由に置き換える。
-                if self.rp_id == "localhost" {
+                // TODO(#406): 本番の localhost と *.localhost の RP ID を名前の付いた理由に置き換える。
+                if self.rp_id == "localhost" || self.rp_id.ends_with(".localhost") {
                     return reject(RejectReason::ProductionRulesPending);
                 }
                 // TODO(#407): 公開サフィックスの判定で置き換える。
@@ -430,6 +430,14 @@ mod tests {
 
     fn prod(rp_id: &str, origins: &[&str]) -> Result<(), RpConfigRejected> {
         RpConfig::new(rp_id, origins.iter().copied()).validate(RpProfile::Production)
+    }
+
+    #[test]
+    fn production_rejects_localhost_subdomain_rp_id_until_406() {
+        assert_eq!(
+            reason(prod("x.localhost", &["https://x.localhost"])),
+            RejectReason::ProductionRulesPending
+        );
     }
 
     // PKEY-18: 本番の localhost の RP ID は #406 が名前を付けるまで拒否のまま。
