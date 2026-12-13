@@ -66,8 +66,39 @@ fn agcr_14_positive_control_passes_d4_100_times() {
 
 #[test]
 fn agcr_14_escaped_typ_value_and_key_are_decoded_before_comparison() {
-    run_d4(r#"{"typ":"dpop+jwt"}"#).unwrap();
-    run_d4(r#"{"typ":"dpop+jwt"}"#).unwrap();
+    // 値のエスケープ（`\u002b` = `+`、`\/` = `/`、`\u0064` = `d`）を解いてから比べる。
+    run_d4(r#"{"typ":"dpop\u002bjwt"}"#).unwrap();
+    run_d4(r#"{"typ":"\u0064pop+jwt"}"#).unwrap();
+    run_d4(r#"{"typ":"dpop\u002Bjwt"}"#).unwrap();
+    // キーのエスケープ（`\u0079` = `y`）も解いてから比べる。
+    run_d4(r#"{"t\u0079p":"dpop+jwt"}"#).unwrap();
+    run_d4(r#"{"\u0074\u0079\u0070":"dpop\u002bjwt"}"#).unwrap();
+    // エスケープで偽装した別の値・キーは拒否する。
+    for h in [
+        r#"{"typ":"dpop+jwt\u0000"}"#,
+        r#"{"typ":"dpop+jwt\/"}"#,
+        r#"{"typ":"dpop\u002bjwt\n"}"#,
+        r#"{"typ":"DPOP\u002bjwt"}"#,
+        r#"{"t\u0079pe":"dpop+jwt"}"#,
+        r#"{"t\u0079p\u0000":"dpop+jwt"}"#,
+    ] {
+        assert_d4_rejected(h);
+    }
+}
+
+#[test]
+fn agcr_14_duplicate_typ_never_reaches_d4() {
+    // 重複した `typ` は D2 が拒否するので、D4 の先勝ち・後勝ちの差は出ない（TASK-431 で確かめる）。
+    for h in [
+        r#"{"typ":"dpop+jwt","typ":"x"}"#,
+        r#"{"typ":"x","typ":"dpop+jwt"}"#,
+    ] {
+        let v = jwt(h.as_bytes(), PAYLOAD.as_bytes(), b"sig");
+        assert_eq!(
+            check_compact_jwt(v.as_bytes(), MAX).unwrap_err(),
+            DpopError::MalformedJwt
+        );
+    }
 }
 
 #[test]
