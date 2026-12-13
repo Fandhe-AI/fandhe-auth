@@ -148,10 +148,10 @@ fn agcr_15_missing_alg_is_rejected_100_times() {
 
 #[test]
 fn agcr_15_escaped_alg_is_decoded_before_comparison() {
-    // `E` = `E`、`S` = `S`、`a` = `a`。
+    // `\u0045` は `E`、`\u0061` は `a`。エスケープを解いてから比べるので通る。
     let s = sig(0, 64);
-    run_d5(r#"{"alg":"ES256"}"#, &s).unwrap();
-    run_d5(r#"{"alg":"ES256"}"#, &s).unwrap();
+    run_d5(r#"{"alg":"\u0045S256"}"#, &s).unwrap();
+    run_d5(r#"{"\u0061lg":"ES256"}"#, &s).unwrap();
     for h in [
         r#"{"alg":"ES256\u0000"}"#,
         r#"{"alg":"es256"}"#,
