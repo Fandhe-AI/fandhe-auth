@@ -145,7 +145,19 @@ fn r3_decl_violation(name: &str) -> Option<&'static str> {
         .then_some("R3: Ops を名乗る宣言")
 }
 
-/// manifest の `[features]` と依存の節のキーに `ops` のトークンがあれば理由を返す。
+/// 節ヘッダ（`[dependencies.foo-ops]`・`[features.ops]`・`[target.*.dependencies.x]`）の
+/// 末尾の名前を返す。名前を持たない節ヘッダは `None`。
+fn header_name(line: &str) -> Option<&str> {
+    let inner = line.trim_start_matches('[').trim_end_matches(']');
+    let name = if let Some(i) = inner.rfind("dependencies.") {
+        &inner[i + "dependencies.".len()..]
+    } else {
+        inner.strip_prefix("features.")?
+    };
+    Some(name.trim().trim_matches(|c| c == '"' || c == '\''))
+}
+
+/// manifest の `[features]` と依存の節のキー・節ヘッダ名に `ops` のトークンがあれば理由を返す。
 fn manifest_ops_violation(toml: &str) -> Option<&'static str> {
     let mut in_keyed = false;
     for line in toml.lines().map(str::trim) {
@@ -153,6 +165,9 @@ fn manifest_ops_violation(toml: &str) -> Option<&'static str> {
             in_keyed = line.starts_with("[features")
                 || line.contains("dependencies")
                 || line.starts_with("[target");
+            if in_keyed && header_name(line).is_some_and(|n| tokens(n).iter().any(|p| p == "ops")) {
+                return Some("R3: manifest の節ヘッダ名に ops");
+            }
             continue;
         }
         if in_keyed
@@ -304,6 +319,30 @@ fn r3_detector_catches_ops_shapes() {
     assert!(manifest_ops_violation("[features]\ndb-ops = []\n").is_some());
     assert!(manifest_ops_violation("[features]\ndefault = []\n").is_none());
     assert!(manifest_ops_violation("[package]\nname = \"ops\"\n").is_none());
+    for h in [
+        "[dependencies.foo-ops]",
+        "[dependencies.ops]",
+        "[dev-dependencies.\"db-ops\"]",
+        "[features.ops]",
+        "[target.'cfg(unix)'.dependencies.foo-ops]",
+        "[workspace.dependencies.ops]",
+    ] {
+        assert!(
+            manifest_ops_violation(&format!("{h}\nversion = \"1\"\n")).is_some(),
+            "{h} を検出できない"
+        );
+    }
+    for h in [
+        "[dependencies.serde]",
+        "[dependencies]",
+        "[features]",
+        "[dependencies.options]",
+    ] {
+        assert!(
+            manifest_ops_violation(&format!("{h}\n")).is_none(),
+            "{h} を誤検出した"
+        );
+    }
 }
 
 #[test]
@@ -322,6 +361,8 @@ fn audb_1_no_ops_surface_in_contract() {
     }
 }
 
+/// 走査対象は本 crate と db-tests の manifest だけで、workspace ルートの
+/// `[workspace.dependencies]` は対象外（各 crate が継ぐ名前は各 manifest 側で検出する）。
 #[test]
 fn dpol_38_no_ops_feature_in_manifests() {
     for f in ["Cargo.toml", "../db-tests/Cargo.toml"] {
