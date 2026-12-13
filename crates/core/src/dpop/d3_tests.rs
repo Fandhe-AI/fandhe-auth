@@ -83,7 +83,7 @@ fn agcr_13_positive_control_passes_d3_100_times() {
         assert_eq!(c.iat(), iat.parse::<i64>().unwrap());
     }
     // キー名をエスケープで書いても同じ名前として読む。
-    let p = r#"{"jti":"a","htm":"b","htu":"c","iat":1}"#;
+    let p = r#"{"\u006ati":"a","h\u0074m":"b","htu":"c","\u0069at":1}"#;
     assert!(run_d3(p, MAX_JTI).is_ok());
 }
 
