@@ -115,7 +115,7 @@ fn count_matches(registry: &[SecretString], haystack: &str) -> usize {
     match_counts(registry, haystack).iter().flatten().sum()
 }
 
-/// `eyJ…​.eyJ…​.` の形（JWT の header と payload の始まり）の件数。
+/// `eyJ….eyJ….` の形（JWT の header と payload の始まり）の件数。
 fn count_jwt_like(haystack: &str) -> usize {
     let h = haystack.as_bytes();
     let seg = |from: usize| {
