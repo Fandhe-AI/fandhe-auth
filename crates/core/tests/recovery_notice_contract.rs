@@ -156,16 +156,40 @@ enum Variant {
 }
 
 fn value(kind: usize, var: Variant) -> Option<String> {
+    // 種別ごとに 26 と互いに素な別の公差を使い、異種別の値が互いの部分文字列にならないようにする。
+    let step = [3, 5, 7, 9][kind % 4];
     let make = |len: usize, shift: usize| -> String {
         (0..len)
-            .map(|j| char::from(b'a' + ((kind * 7 + j * 3 + shift) % 26) as u8))
+            .map(|j| char::from(b'a' + ((kind * 7 + j * step + shift) % 26) as u8))
             .collect()
     };
     match var {
         Variant::Base => Some(make(12, 0)),
         Variant::SameLen => Some(make(12, 13)),
-        Variant::DiffLen => Some(make(9, 5)),
+        Variant::DiffLen => Some(make(9, 11)),
         Variant::Absent => None,
+    }
+}
+
+#[test]
+fn secret_values_are_never_substrings_of_each_other() {
+    let vars = [Variant::Base, Variant::SameLen, Variant::DiffLen];
+    let all: Vec<(usize, usize, String)> = (0..4)
+        .flat_map(|k| {
+            vars.iter()
+                .enumerate()
+                .map(move |(i, var)| (k, i, value(k, *var).expect("value")))
+        })
+        .collect();
+    for (i, (ka, va, a)) in all.iter().enumerate() {
+        for (j, (kb, vb, b)) in all.iter().enumerate() {
+            if i != j {
+                assert!(
+                    !a.contains(b.as_str()),
+                    "kind {ka}/{va} contains kind {kb}/{vb}"
+                );
+            }
+        }
     }
 }
 
