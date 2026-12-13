@@ -30,7 +30,9 @@ use crate::component::E2eComponentKind;
 use crate::harness::{E2eError, E2eErrorKind};
 use crate::record::BrowserVersion;
 use crate::virtual_authenticator::VirtualAuthenticatorOptions;
-use crate::webdriver::{AuthenticatorId, CredentialSummary, WebDriverClient, WebDriverSession};
+use crate::webdriver::{
+    AuthenticatorId, CredentialSummary, CurrentUrl, ElementRef, WebDriverClient, WebDriverSession,
+};
 
 /// 停止で子の終了を待つ期限。ハーネスの安全上の値で、要件の値ではない。
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -136,6 +138,35 @@ impl DriverHandle {
     /// 非同期スクリプトを実行する。応答は生の `Value` のため crate の外へ公開しない。
     pub(crate) fn execute_async(&self, script: &str, args: &[Value]) -> Result<Value, E2eError> {
         self.session()?.execute_async(script, args)
+    }
+
+    /// 同期スクリプトを実行する。応答は生の `Value` のため crate の外へ公開しない。
+    pub(crate) fn execute_sync(&self, script: &str, args: &[Value]) -> Result<Value, E2eError> {
+        self.session()?.execute_sync(script, args)
+    }
+
+    /// CSS 選択子で要素を探す（0 件は空）。
+    pub fn find_elements_css(&self, selector: &str) -> Result<Vec<ElementRef>, E2eError> {
+        self.session()?.find_elements_css(selector)
+    }
+
+    /// 要素を押す。
+    pub fn click(&self, element: &ElementRef) -> Result<(), E2eError> {
+        self.session()?.click(element)
+    }
+
+    /// 現在の URL（不透明な型）。
+    pub fn current_url(&self) -> Result<CurrentUrl, E2eError> {
+        self.session()?.current_url()
+    }
+
+    /// 試験用: 確立済みのセッションから入口を作る。
+    #[cfg(test)]
+    pub(crate) fn from_session(session: WebDriverSession) -> Self {
+        Self(Arc::new(Mutex::new(Some(Live {
+            session,
+            browser_version: BrowserVersion::Unknown,
+        }))))
     }
 
     /// 仮想 authenticator の User Verified の状態を切り替える。
