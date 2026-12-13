@@ -149,5 +149,8 @@ fn secr11_state_debug_redacted() {
 fn plg5_flow_state_does_not_hold_state() {
     let out = begin("corp-idp", &Seq::new()).unwrap();
     let value = out.state().expose().to_string();
-    assert!(!format!("{:?}", out.flow_state()).contains(&value));
+    let dbg = format!("{:?}", out.flow_state());
+    assert!(!dbg.contains(&value));
+    // StateToken の Debug は固定文字列なので、欄の混入は型名で検知する。
+    assert!(!dbg.contains("StateToken"));
 }
