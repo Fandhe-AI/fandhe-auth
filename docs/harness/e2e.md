@@ -369,6 +369,14 @@ chromedriver が無ければ失敗する。Chrome の起動 flag は `--headless
 - Chrome の起動 flag は `--headless=new` だけ（`DPOL-30` の走査語に掛かる flag は足していない）
 - it-harness・最小の組込み先への辺（足す段で許可表を人に確かめる）
 
+## 招待の開始の試験（#416。TASK-246 6/6 の段階 A）
+
+- 目的: 使用済みの招待の再使用をブラウザから試す土台。段階 A は、2 つのブラウザのセッションから `POST /invite/start` が試験用の受付へ届くことの確認だけで、`LIFE-4`・`LIFE-9` の合格に数えない（ACPT-7）。
+- 実物: ブラウザのプロセス・loopback の HTTP。模擬: 受付（`tests/support/invite_host.rs`）・招待の消費・判定（段階 A は固定の応答）。記録（`fandhe-auth-e2e-invite-record/1`、仮置き）に `consumption: simulated`・`decision_source: fixed_answer` を出す。
+- 拒否に数えるのは 401 で本文が `invite_invalid` の観測だけ。通信の失敗・時間切れ・想定外の状態コードは拒否に数えない。サーバー側の判定の件数でも空振りを排除する。
+- 段階 B（利用者の確認の後）: `e2e-harness → core` の辺を試験（dev）だけに足し（`scripts/check-crate-deps.sh` の許可表の承認が先）、core の公開 API の判定とメモリの保存先で、登録の後に「使用済み」へ変えた招待を別セッションで再使用して 3 回中 3 回の拒否を確かめる。Firefox の環境も要る。
+- 実行: Chrome（chromedriver 159）で `make e2e-chrome` を実行して通った（〔仮想〕）。Firefox は geckodriver・Firefox が作業環境に無く未検証。
+
 ## 依存
 
 外部依存は `serde_json` だけ。2026-11-20 の利用者の決定（試験専用の crate に限り直接依存として採用）による。
