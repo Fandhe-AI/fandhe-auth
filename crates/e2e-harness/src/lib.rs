@@ -6,7 +6,8 @@
 //!
 //! 招待の開始の送信の手順（`invite_start`。TASK-246 6/6）も置く。観測だけで、判定は試験側の受付が持つ。
 //!
-//! 範囲外: 画面の E2E と画面の識別子・適合性試験の実行環境（組込み先の担当）、Safari と実機（`TASK-784`・`TASK-75`〜`78`）、
+//! 範囲外: 画面の E2E と画面の識別子・適合性試験の suite の起動と実行環境（組込み先の担当。
+//! 通常のログイン画面を操作する部品は `TASK-675` の [`conformance_login`] に置く）、Safari と実機（`TASK-784`・`TASK-75`〜`78`）、
 //! 結合試験（`TASK-10`。it-harness）、計測と負荷（`TASK-12`）。
 //!
 //! 依存の向き: どの crate もこの crate に依存しない（LIB-2・LIB-4）。段階 1 のリリースのメンバーではない
@@ -29,6 +30,8 @@ pub mod browser;
 pub mod chrome;
 pub mod component;
 #[cfg(unix)]
+pub mod conformance_login;
+#[cfg(unix)]
 pub mod driver_process;
 #[cfg(unix)]
 pub mod firefox;
@@ -50,6 +53,11 @@ pub use browser::{AuthenticatorKind, Browser, Evidence};
 pub use chrome::{ChromeDriverComponent, ChromeDriverConfig, ChromeHandle};
 pub use component::{E2eComponent, E2eComponentKind};
 #[cfg(unix)]
+pub use conformance_login::{
+    AllowedOrigins, CallbackMatcher, LoginAction, LoginOutcome, LoginPlan, LoginSelectors,
+    LoginTarget, login_once,
+};
+#[cfg(unix)]
 pub use driver_process::DriverHandle;
 #[cfg(unix)]
 pub use firefox::{FirefoxHandle, GeckoDriverComponent, GeckoDriverConfig};
@@ -63,5 +71,6 @@ pub use scope::PasskeyOperation;
 pub use virtual_authenticator::{Protocol, Transport, VirtualAuthenticatorOptions};
 pub use webauthn_error::WebAuthnErrorName;
 pub use webdriver::{
-    AuthenticatorId, CredentialRef, CredentialSummary, WebDriverClient, WebDriverSession,
+    AuthenticatorId, CredentialRef, CredentialSummary, CurrentUrl, ElementRef, WebDriverClient,
+    WebDriverSession,
 };
