@@ -83,7 +83,78 @@ Conventional Commits の `!`・`BREAKING CHANGE:`（`.claude/rules/conventional-
 
 ## 2/8 検査の道具の選定（#5214）
 
-#5214 で記入する。
+事実と ID だけを書く。判定・「確定」への変更は人が行う（`ACPT-7`）。道具の使い方の入口は `make api-diff`（名前は暫定。`scripts/check-api-diff.sh`）。
+
+### 1. 目的と範囲
+
+`LIB-8` の「直前の公開版との API 差分の検査」の道具を選んで置く。前提は `D-2026-11-21-8` の (4)(d)。公開 API の一覧の共有は `D-2026-11-21-12`。
+CI への結線は 3/8（#5215）で、この段では `make check`・`make lint`・CI に入れない。
+
+### 2. 基準
+
+- repo の基準: origin/main `7951e4a`。実測日 2026-12-13。
+- 道具は `cargo install --locked --root <一時の場所>` で入れた（共有の `~/.cargo/bin` と `Cargo.toml`・`Cargo.lock` には入れない）。
+- `cargo-semver-checks` 0.52.0（ライセンス `Apache-2.0 OR MIT`・`rust-version` 1.93）。`cargo-public-api` 0.53.0（ライセンス `MIT`・`rust-version` は crates.io の表示で不明）。
+- nightly: `cargo public-api` が内部で使う。実測は rustc 1.102.0-nightly（2026-11-20）。
+
+### 3. 候補と選定の理由
+
+| 道具 | 役割 | 理由 |
+| --- | --- | --- |
+| `cargo-semver-checks` | 主 | `LIB-8` が例に挙げる。trait の必須メソッドの追加・列挙子の追加・関数の削除などを規則（lint）で拾う。 |
+| `cargo-public-api` | 補完 | 公開 API の一覧の差で、削除・型の変更を拾う。`PoC-15` の手順 8 で主だけでは見逃した b2・b4 を、補完を併せると拾えた（`03-poc/library-boundary-remediation/README.md` の手順 21 (b)）。 |
+
+他の候補との比較は行っていない（未実施）。
+
+### 4. 許可リスト・advisory・K11 の 4 点（参考結果）
+
+- ライセンスは上の 2 つとも `.claude/rules/dependency-policy.md` の許可の種類に収まる見込みだが、許可リストとの照合は未実施。DPOL-18・20〜25・33・34 は未評価。
+- 既知の advisory 0 件の確認（cargo-audit）は未検証（導入時の lock を残していない。取得の手順は dependency-policy に従う）。
+- `rust-version`: `cargo-semver-checks` 1.93 は MSRV 1.100 以下。`cargo-public-api` は不明。
+- feature は既定のまま入れた（最小化は未検討）。
+
+### 5. 使い方と終了コード
+
+`API_BASELINE_REV=<rev> make api-diff`。基準は必須で既定値は無い。対象は本体の 4 crate（`core`・`secret`・`db-tests`・`client`）。
+`cargo semver-checks` は `--release-type minor` 固定（major を許す口は無い）。基準の木に無い crate は外し、比べた数が足りなければ 2。
+終了コード: 0 合格 / 1 破壊的変更または自己試験の異常 / 2 検査不能（基準の rev・道具・nightly が無い、比べた数の不足など）。実行のたびに自己試験を先に流す。
+
+### 6. 自己試験の結果（見本 crate・version 1.0.0）
+
+| ケース | 変更 | 期待 | semver-checks | public-api |
+| --- | --- | --- | --- | --- |
+| A1 | 公開の関数の追加 | 0 | 通過 | 通過 |
+| A2 | trait への既定の実装つきメソッドの追加 | 0 | 通過 | 通過 |
+| A3 | `non_exhaustive` の列挙への列挙子の追加 | 0 | 通過 | 通過 |
+| B1 | trait への必須メソッドの追加 | 1 | 検知 | 検知せず |
+| B2 | 引数の型の変更 | 1 | 検知せず | 検知 |
+| B3 | 公開の関数の削除 | 1 | 検知 | 検知 |
+| B4 | `non_exhaustive` でない列挙への列挙子の追加 | 1 | 検知 | 検知せず |
+
+実 repo での確かめ: `API_BASELINE_REV=HEAD` で 4 crate とも比べて 0。一時の worktree で core の公開関数の名前を変えると 1（lint は `function_missing`）。基準なし・存在しない rev・`-` で始まる値・道具が無い場合は 2。
+
+### 7. 実測の結果
+
+- `publish = false`・版 0.0.0 の crate でも、`-p` で明示して `--release-type minor` を渡すと比べる（4 crate とも比べたと数えられた）。
+- `cargo public-api` は nightly を要し、既定の nightly（上の日付）で動いた。nightly の固定は未決。
+- 簡略表示（`-sss`）で blanket impl の行を除いて比べる。
+
+### 8. 一覧の共有（`D-2026-11-21-7`・`D-2026-11-21-12` の S2）
+
+`cargo public-api` の一覧は 1 行 1 項目の文字列で出る。S2 の入力に使えるかは、項目の数え方が合うかを `LIB-1`・`LIB-3` の実装（#6330）で確かめる（この段では未確認）。
+
+### 9. 未決・人が決めること
+
+- 比較の相手（直前の公開版が無い間の基準。7 章）。
+- 1.0 より前の版の扱いと、版を上げたときの `--release-type` の扱い。
+- nightly の固定の要否と日付。
+- 道具の版の確定と CI での入れ方（#5215）。advisory の確認。
+- `plugin-oidc` を合否に入れるか（今は対象外）。
+- `.claude/rules/verification.md`・`makefile.md` の表への `api-diff` の追記（`dotclaude-via-temp.md` の手順で配置する要対応）。
+
+### 10. 判定
+
+（人が記入する。AI・自動処理は記入しない。`ACPT-7`）
 
 ## 3/8 CI への結線（#5215）
 
