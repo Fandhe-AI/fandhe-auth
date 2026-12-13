@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 基準の rev との公開 API の差分を検査し、破壊的変更で失敗する（TASK-717 (2/8)・LIB-8）。
-# 主は cargo-semver-checks（--release-type minor 固定）、補完は cargo-public-api（基準にあって今に無い行を失敗にする）。
+# 主は cargo-semver-checks（--release-type minor 固定。合否を決める）、参考は cargo-public-api（消えた行の数を出すだけ。合否にしない）。
 # 基準は環境変数 API_BASELINE_REV で明示する。既定値は置かない（比較の相手は未決。docs/records/task-717-versioning.md の 7 章）。
 # 対象は本体の 4 crate。基準の木に無い crate は「基準なし」として比較から外し、数を出す。実際に比べた数が足りなければ 2。
 # major を許す・対象を減らす引数や環境変数は作らない（DPOL-30〜32 の向き）。
@@ -64,14 +64,18 @@ BASE_SHA="$(git rev-parse --verify --end-of-options "${REV_IN}^{commit}" 2>/dev/
 TMP="$(mktemp -d)"
 export CARGO_TARGET_DIR="${TMP}/target"
 # 版は変数で受け、失敗は 2 にする。先頭行は head を使わず取り出す（SIGPIPE で中断させない）。
+# 結果は VER_LINE へ置く（コマンド置換の中で die2 しても親が止まらないため）。
+VER_LINE=""
 ver_line() {
   local v
   v="$("$@" --version 2>/dev/null)" || die2 "cannot run: $1 $2"
   v="${v%%$'\n'*}"
-  printf '%s' "${v}" | tr -cd "[:alnum:]. -"
+  VER_LINE="$(printf '%s' "${v}" | tr -cd "[:alnum:]. -")"
 }
-log "$(ver_line cargo semver-checks)"
-log "$(ver_line cargo public-api)"
+ver_line cargo semver-checks
+log "${VER_LINE}"
+ver_line cargo public-api
+log "${VER_LINE}"
 
 # api_check <repo> <sha> <pkg>...: repo の作業ツリーを sha の木と比べる。結果はグローバルへ置く。
 #   R_SEMVER / R_PUBAPI: 0 合格・1 破壊的変更・2 道具の誤り。 R_COMPARED: semver-checks が比べた数。
@@ -108,16 +112,13 @@ api_check() {
     elif [ "${n}" -ne 1 ]; then
       R_SEMVER=2
     fi
-    # 補完: cargo-public-api（基準にあって今に無い行）。簡略表示（-sss）で blanket impl の揺れを除く。
-    # `const fn` は互換を保つ変更（const の追加）なので fn に畳んでから比べる（LIB-8）。互換の評価は主（semver-checks）が持つ。
-    if (cd "${ACTIVE_WT}" && cargo public-api -sss -p "${pkg}") 2>/dev/null | sed 's/ const fn / fn /' | sort >"${work}/base.txt" \
-      && (cd "${repo}" && cargo public-api -sss -p "${pkg}") 2>/dev/null | sed 's/ const fn / fn /' | sort >"${work}/cur.txt" \
+    # 参考: cargo-public-api（基準にあって今に無い行の数）。文字列の差は互換変更も拾うので合否にせず、件数だけ出す（LIB-8）。
+    # 互換の評価は主（semver-checks）が持つ。道具が動かない・出力が空のときだけ 2（fail-closed）。
+    if (cd "${ACTIVE_WT}" && cargo public-api -sss -p "${pkg}") 2>/dev/null | sort >"${work}/base.txt" \
+      && (cd "${repo}" && cargo public-api -sss -p "${pkg}") 2>/dev/null | sort >"${work}/cur.txt" \
       && [ -s "${work}/base.txt" ] && [ -s "${work}/cur.txt" ]; then
       n="$(comm -23 "${work}/base.txt" "${work}/cur.txt" | wc -l | tr -d ' ')"
       R_REMOVED=$((R_REMOVED + n))
-      if [ "${n}" -gt 0 ] && [ "${R_PUBAPI}" -ne 2 ]; then
-        R_PUBAPI=1
-      fi
     else
       R_PUBAPI=2
     fi
@@ -195,7 +196,7 @@ log "self-test passed"
 
 api_check "${ROOT_DIR}" "${BASE_SHA}" "${TARGET_PKGS[@]}"
 EXPECT=$(( ${#TARGET_PKGS[@]} - R_SKIPPED ))
-log "targets=${#TARGET_PKGS[@]} no-baseline=${R_SKIPPED} compared=${R_COMPARED} public-api-removed-lines=${R_REMOVED}"
+log "targets=${#TARGET_PKGS[@]} no-baseline=${R_SKIPPED} compared=${R_COMPARED} public-api-removed-lines(info)=${R_REMOVED}"
 V="$(verdict)"
 if [ "${R_COMPARED}" -lt "${EXPECT}" ] || [ "${EXPECT}" -lt 1 ]; then
   die2 "compared ${R_COMPARED} crate(s), expected ${EXPECT}"
