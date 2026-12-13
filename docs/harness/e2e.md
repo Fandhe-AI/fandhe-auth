@@ -375,7 +375,13 @@ chromedriver が無ければ失敗する。Chrome の起動 flag は `--headless
 - 実物: ブラウザのプロセス・loopback の HTTP。模擬: 受付（`tests/support/invite_host.rs`）・招待の消費・判定（段階 A は固定の応答）。記録（`fandhe-auth-e2e-invite-record/1`、仮置き）に `consumption: simulated`・`decision_source: fixed_answer` を出す。
 - 拒否に数えるのは 401 で本文が `invite_invalid` の観測だけ。通信の失敗・時間切れ・想定外の状態コードは拒否に数えない。サーバー側の判定の件数でも空振りを排除する。
 - 段階 B（利用者の確認の後）: `e2e-harness → core` の辺を試験（dev）だけに足し（`scripts/check-crate-deps.sh` の許可表の承認が先）、core の公開 API の判定とメモリの保存先で、登録の後に「使用済み」へ変えた招待を別セッションで再使用して 3 回中 3 回の拒否を確かめる。Firefox の環境も要る。
-- 実行: Chrome（chromedriver 159）で `make e2e-chrome` を実行して通った（〔仮想〕）。Firefox は geckodriver・Firefox が作業環境に無く未検証。
+- 実行: 下の「検証の記録」の `make e2e-chrome` の結果を参照する（〔仮想〕）。Firefox は geckodriver・Firefox が作業環境に無く未検証。
+
+### 検証の記録（#416）
+
+- `make e2e-chrome`（Chrome 159・chromedriver）を新規に実行し、`1 passed; 0 failed`・終了コード 0（〔仮想〕。段階 A は固定の応答で、`LIFE-4`・`LIFE-9` の合格に数えない）。
+- `make lint` を実行し、終了コード 0。
+- `make e2e-firefox` は未検証（geckodriver・Firefox が作業環境に無い。人の作業）。
 
 ## 依存
 

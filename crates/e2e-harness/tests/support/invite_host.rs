@@ -98,12 +98,13 @@ impl Drop for InviteHost {
     }
 }
 
-/// 試験用の招待の値。実行時に `/dev/urandom` から作る（固定の値をコミットしない）。
+/// 試験用の招待の値。実行時に OS の乱数源（Linux の `/dev/urandom`。この試験は Linux のみが対象）から作る（固定の値をコミットしない）。
+/// 読めないときは、経路を示す固定の文言で失敗する（値は出さない）。
 pub fn fresh_invite() -> SecretString {
     let mut b = [0u8; 16];
     std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut b))
-        .expect("urandom");
+        .expect("OS random source /dev/urandom is not readable (e2e invite tests need Linux)");
     SecretString::new(b.iter().map(|x| format!("{x:02x}")).collect::<String>())
 }
 

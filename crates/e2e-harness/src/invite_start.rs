@@ -16,6 +16,9 @@ use crate::harness::{E2eError, E2eErrorKind};
 
 /// `arguments[0]` が期待する origin、`arguments[1]` が招待の値（無ければ null）。
 const START_SCRIPT: &str = r#"
+// 打ち切り時間（ミリ秒）。ハーネスの WebAuthn の timeout（10 秒）に揃えた仮置きで、要件の値ではない。
+// 超えたときは拒否に数えず `TimedOut` として返す。
+const FETCH_TIMEOUT_MS = 10000;
 const done = arguments[arguments.length - 1];
 const expectedOrigin = arguments[0];
 const invite = arguments[1];
@@ -25,7 +28,7 @@ const invite = arguments[1];
         return;
     }
     const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), 10000);
+    const timer = setTimeout(() => ctl.abort(), FETCH_TIMEOUT_MS);
     try {
         const body = invite === null ? {} : { invite: invite };
         const r = await fetch('/invite/start', {
@@ -99,6 +102,8 @@ pub fn post_invite_start_once(
     expected_origin: &str,
     invite: Option<&SecretString>,
 ) -> Result<InviteStartObservation, E2eError> {
+    // 招待の値は `execute_async` の引数にだけ入る。`E2eError` は種別と部品の種類だけを持ち、
+    // 引数・スクリプト本文・応答を含まない（SECR-11・SECR-23）。
     let value = invite.map_or(Value::Null, |s| json!(s.expose()));
     let v = handle.execute_async(START_SCRIPT, &[json!(expected_origin), value])?;
     InviteStartObservation::from_value(&v).ok_or(E2eError::new(
