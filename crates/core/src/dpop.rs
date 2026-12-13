@@ -27,7 +27,7 @@
 //! この型があることは AGCR-11〜AGCR-16 を満たしたことを意味しない（ACPT-7）。
 //!
 //! D1・D2 は `compact`、D3 は `claims`、D4・D5 は `header`、D6 の鍵の形は `jwk` にある。
-//! TODO(#523): 鍵の参照ヘッダの拒否（未実装）と thumbprint。TODO(#524): 負の試験の 100 件。
+//! TODO(#523): thumbprint（鍵の参照ヘッダ `jku`・`x5u`・`x5c` の拒否は `jwk` で実装済み）。TODO(#524): 負の試験の 100 件。
 //! TODO(TASK-427): D7〜D9・D11〜D13。TODO(TASK-428): D14 と長さの上限の設定。
 //! TODO(TASK-429): nonce の検査。TODO(TASK-430): 応答に載せる固定の語。
 //! TODO(TASK-777): 依存の口を受ける検証の入口。

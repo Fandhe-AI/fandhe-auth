@@ -17,9 +17,9 @@ const KEY_TYPE: &str = "EC";
 const KEY_CURVE: &str = "P-256";
 /// 座標 `x`・`y` の固定長（バイト）。
 pub(crate) const EC_COORD_LEN: usize = 32;
-/// 秘密成分のメンバー名。値の型・中身によらず、あれば拒否する。
 /// 外から鍵を取る・鍵を別の形で運ぶヘッダのメンバー名。あれば拒否する（SIGN-16）。
 const KEY_REF_MEMBERS: [&str; 3] = ["jku", "x5u", "x5c"];
+/// 秘密成分のメンバー名。値の型・中身によらず、あれば拒否する。
 const SECRET_MEMBERS: [&str; 8] = ["d", "p", "q", "dp", "dq", "qi", "oth", "k"];
 
 /// D6 の形の検査を通った公開鍵の座標。曲線上の点かは見ていない（検証済みの鍵ではない）。
