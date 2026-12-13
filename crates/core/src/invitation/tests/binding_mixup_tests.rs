@@ -19,7 +19,7 @@ const N: usize = 100;
 const EXP: i64 = 5_000;
 const NOW: i64 = 1_000;
 
-/// 添字から決まる、互いに異なる 32 文字の値。
+/// 添字から決まる、互いに異なる値（英小文字 32 文字の後ろに 4 桁の添字を連結する）。
 fn binding_value(i: usize) -> SecretString {
     let mut s = String::new();
     let mut x = i + 1;
