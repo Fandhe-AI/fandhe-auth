@@ -11,6 +11,10 @@ use super::{
 };
 use fandhe_auth_secret::SecretString;
 
+fn plugins() -> crate::plugin_registry::PluginRegistry {
+    super::plugin_check_tests::registry_of(&["plugin-a"])
+}
+
 fn seq() -> super::state_tests::Seq {
     super::state_tests::Seq::new()
 }
@@ -60,7 +64,15 @@ fn request(id: &str, purpose: FlowPurpose, value: &str) -> BeginRequest {
 fn plg_1_flow_state_pins_connection_and_plugin_from_registry() {
     let reg = One(registered());
     let req = request("corp-idp", FlowPurpose::Login, &runtime_binding_value());
-    let out = begin_external_login(&req, &reg, FlowId::new("flow-1").unwrap(), 42, &seq()).unwrap();
+    let out = begin_external_login(
+        &req,
+        &reg,
+        &plugins(),
+        FlowId::new("flow-1").unwrap(),
+        42,
+        &seq(),
+    )
+    .unwrap();
     let state = out.flow_state();
     assert_eq!(state.connection_id().as_str(), "corp-idp");
     assert_eq!(state.plugin_id().as_str(), "plugin-a");
@@ -71,7 +83,17 @@ fn plg_1_flow_state_pins_connection_and_plugin_from_registry() {
 fn plg_1_loose_registry_never_yields_a_flow_state() {
     let loose = AlwaysOther(registered());
     let req = request("other", FlowPurpose::Login, &runtime_binding_value());
-    assert!(begin_external_login(&req, &loose, FlowId::new("f").unwrap(), 1, &seq()).is_err());
+    assert!(
+        begin_external_login(
+            &req,
+            &loose,
+            &plugins(),
+            FlowId::new("f").unwrap(),
+            1,
+            &seq()
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -84,6 +106,7 @@ fn plg_2_flow_state_carries_purpose_flow_id_and_expiry() {
         let rejected = begin_external_login(
             &req,
             &reg,
+            &plugins(),
             FlowId::new("flow-xyz").unwrap(),
             123_456,
             &seq(),
@@ -95,6 +118,7 @@ fn plg_2_flow_state_carries_purpose_flow_id_and_expiry() {
     let out = begin_external_login(
         &req,
         &reg,
+        &plugins(),
         FlowId::new("flow-xyz").unwrap(),
         123_456,
         &seq(),
@@ -160,6 +184,7 @@ fn secr_11_binding_value_is_not_in_any_debug_output() {
     let out = begin_external_login(
         &req,
         &One(registered()),
+        &plugins(),
         FlowId::new("flow-1").unwrap(),
         1,
         &seq(),
@@ -184,6 +209,7 @@ fn secr_13_binding_value_is_not_in_rejection_output() {
     let err = begin_external_login(
         &req,
         &AlwaysOther(registered()),
+        &plugins(),
         FlowId::new("f").unwrap(),
         1,
         &seq(),
