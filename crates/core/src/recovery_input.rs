@@ -23,7 +23,6 @@
 
 use crate::recovery_notice::RecoverySecretKind;
 
-// TODO(#5834): 負の試験（3 件以上。UISF-16）。
 // TODO(#5835): 具体の画面の列挙と InputScreenClass への対応、復旧の画面の導線 0 件（UISF-16・UISF-17）。
 // TODO(#5837): 組込み先が wildcard の腕で置いてよい側に倒さないことの契約テスト。
 
