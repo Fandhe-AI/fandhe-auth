@@ -18,6 +18,7 @@ description: >
 
 - 秘密値の型の実装は `fandhe-auth-secret`（`crates/secret`）に 1 つだけ置く（SECR-31・SECR-15）。
   PoC の 3 実装（PoC-1・PoC-11 の `Secret`、PoC の複製の `Token`）を写さない。新しい秘密値の型を別 crate に作らない。
+  実装の数は `make secret-impl` で発見的に数える（TASK-511 7/8。人のレビューの代わりにならない）。
 - `fandhe-auth-secret` は HTTP・DB・非同期ランタイムに依存しない小さな crate にする（DPOL-41。段階 1 の crate。`./library-boundary.md`）。
 - 秘密値を持つ全ての型（設定の型・入れ物の型・試験の入れ物を含む）が対象（SECR-10・SECR-29）。生の `String`・`Vec<u8>`・`[u8; N]` の
   フィールドに秘密値を持たせず、専用の秘密値の型で包む（SECR-30・SECR-21・SECR-33）。
