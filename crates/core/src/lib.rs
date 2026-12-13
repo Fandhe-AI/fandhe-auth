@@ -15,7 +15,7 @@
 //!   〔ES256 既定・RS256 互換〕の型と登録の指定からの選択）・[`ui_safety`]（画面が守る安全条件の型。描画そのものは持たない。LIB-1）。
 //! - [`db_contract`]: 認証 DB の契約 trait の置き場。core の module とする案は 2026-12-01 に利用者から委任を受けた主エージェントの案で、
 //!   決定ではなく spec に記録なし（DPOL-38 は〔提案〕として許す〔検討中〕）。module 名は仮称。
-//! - [`rp_config`]: RP の設定の環境区分の型。プロファイルの設定値（`PKEY-17`）と、拒否したときに起動しない実行（`PKEY-17`〜`PKEY-19`）は組込み先。
+//! - [`rp_config`]: RP の設定の環境区分の型と、開発の区分の検査（crate 内。`PKEY-17`）。プロファイルの設定値（`PKEY-17`）と、拒否したときに起動しない実行（`PKEY-17`〜`PKEY-19`）は組込み先。
 //!   不明な値の扱い（設定の文字列の読み込みを組込み先に任せる）は 2026-12-01 の利用者の決定で、spec に記録なし。
 //! - `client_registry`: 登録済みクライアントの登録の項目の型と項目名の一覧。crate 内にとどめる。
 //!
@@ -54,6 +54,7 @@ pub mod invitation;
 pub mod outbound_http;
 pub mod plugin_registry;
 pub mod ports;
+pub mod recovery_input;
 pub mod recovery_notice;
 pub mod return_to;
 pub mod rp_config;

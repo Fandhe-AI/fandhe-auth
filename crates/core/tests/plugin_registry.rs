@@ -2,10 +2,19 @@
 //! 登録順と `Display` の文言は spec に無い提案。
 
 use fandhe_auth_core::external_login::PluginId;
-use fandhe_auth_core::plugin_registry::{PluginDescriptor, PluginRegisterError, PluginRegistry};
+use fandhe_auth_core::plugin_registry::{
+    ExternalAuthMethod, PluginContractVersion, PluginDescriptor, PluginRegisterError,
+    PluginRegistry,
+};
+use std::collections::BTreeSet;
 
 fn desc(id: &str) -> PluginDescriptor {
-    PluginDescriptor::new(PluginId::new(id).unwrap())
+    PluginDescriptor::new(
+        PluginId::new(id).unwrap(),
+        ExternalAuthMethod::Oidc,
+        PluginContractVersion::CURRENT,
+        BTreeSet::new(),
+    )
 }
 
 fn pid(id: &str) -> PluginId {
