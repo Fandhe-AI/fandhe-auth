@@ -97,15 +97,19 @@ END {
   split("SecretProvider KeyProvider KeyMaterial HostDeps ConnectionLookup PluginRegistry db_contract", p3, " ")
   for (i in p3) P3SET[p3[i]] = 1
   # `X as Y` の X が禁止の語なら Y も禁止の語として扱う（別名で取り込んだ型の見落とし防止。PLG-20・HOST-3）
-  for (i = 1; i <= n; i++) {
-    rest = T[i]
-    while (match(rest, /[A-Za-z_][A-Za-z0-9_]*[ \t]+as[ \t]+[A-Za-z_][A-Za-z0-9_]*/)) {
-      al = substr(rest, RSTART, RLENGTH); rest = substr(rest, RSTART + RLENGTH)
-      na = split(al, ap, /[ \t]+/)
-      if (idforb(ap[1]) || (ap[1] in P3SET)) ALIAS[ap[na]] = 1
-      if (ap[na] != "_" && ap[1] != ap[na]) ORIG[ap[na]] = ap[1]
+  # 宣言順によらないよう、禁止の語の伝播は変化が無くなるまで繰り返す
+  do {
+    chg = 0
+    for (i = 1; i <= n; i++) {
+      rest = T[i]
+      while (match(rest, /[A-Za-z_][A-Za-z0-9_]*[ \t]+as[ \t]+[A-Za-z_][A-Za-z0-9_]*/)) {
+        al = substr(rest, RSTART, RLENGTH); rest = substr(rest, RSTART + RLENGTH)
+        na = split(al, ap, /[ \t]+/)
+        if ((idforb(ap[1]) || (ap[1] in P3SET)) && !(ap[na] in ALIAS)) { ALIAS[ap[na]] = 1; chg = 1 }
+        if (ap[na] != "_" && ap[1] != ap[na]) ORIG[ap[na]] = ap[1]
+      }
     }
-  }
+  } while (chg)
   V = 0; I = 0
   tre = "(^|[^A-Za-z0-9_])trait[ \t]+ExternalLoginPlugin($|[^A-Za-z0-9_])"
   cnt = 0; defi = 0
@@ -283,6 +287,24 @@ pub struct Ctx {
 }
 EOF5
   expect S22 2 - "${d}"
+  d="$(newfx)"
+  fx "${d}" crates/x/src/lib.rs <<'EOF6'
+use crate::HostDeps as Mid;
+use crate::Mid as Context;
+pub trait ExternalLoginPlugin {
+    fn begin(&self, c: &Context) -> u8;
+}
+EOF6
+  expect S23 1 P1 "${d}"
+  d="$(newfx)"
+  fx "${d}" crates/x/src/lib.rs <<'EOF7'
+use crate::Mid as Context;
+use crate::HostDeps as Mid;
+pub trait ExternalLoginPlugin {
+    fn begin(&self, c: &Context) -> u8;
+}
+EOF7
+  expect S24 1 P1 "${d}"
   d="$(newfx)"
   fx "${d}" crates/x/src/lib.rs <<'EOF'
 pub trait ExternalLoginPlugin {
