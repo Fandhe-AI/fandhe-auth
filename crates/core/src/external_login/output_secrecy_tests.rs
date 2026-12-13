@@ -324,9 +324,11 @@ fn plg_32_plg_38_begin_rejections_are_uniform_and_clean() {
             BeginRejectReason::LookupMismatch => seen[1] = true,
             BeginRejectReason::PurposeNotSupported => seen[2] = true,
             BeginRejectReason::RandomUnavailable => seen[3] = true,
-            // 結び付けの拒否はこの試験の経路では出ない（binding_tests.rs が確かめる）。
-            BeginRejectReason::BindingMissing | BeginRejectReason::BindingUnavailable => {
-                panic!("unexpected binding rejection")
+            // 結び付け・保存の拒否はこの試験の経路では出ない（binding_tests.rs・flow_store_tests.rs が確かめる）。
+            BeginRejectReason::BindingMissing
+            | BeginRejectReason::BindingUnavailable
+            | BeginRejectReason::StateStoreUnavailable => {
+                panic!("unexpected binding or store rejection")
             }
         }
     }
