@@ -168,7 +168,7 @@ spec の本文・PoC のコードは逐語で写さず、ID と仮称の型名�
 - 走査: 登録簿は種類つき（`Kind`）で、値ごとに生・base64（あり・なし）・base64url・16 進（大小）・10 進のバイト列（`Vec<u8>` の派生 `Debug`。`{:?}`・`{:#?}`）と JWT の形を数える。
   `Finding` は面の番号・種類・形・件数だけで、値も出力本文も持たない。空の登録簿・空の値・出力 0 件は失敗にする。
   先頭の数文字・長さ・ハッシュなど形で拾えない漏れは、値と長さが違う 2 つの登録簿で同じ面を出して比べる（`assert_value_independent`）。
-- 受け入れ条件との対応: (1) 走査がある（`secrecy_scan::scan`）、(2) 今のコードで 0 件（`output_secrecy_tests` の 5 試験。うち 3 試験は値・長さへの非依存も確かめる）、
+- 受け入れ条件との対応: (1) 走査がある（`secrecy_scan::scan`）、(2) 今のコードで 0 件（`output_secrecy_tests` の面の 5 試験。うち 3 試験は値・長さへの非依存も確かめる。ほかに補助の確認 1 件〔`registry_values_are_fresh_per_call`〕があり、計 6 件）、
   (3) 型の差し替えの検知（`aaud_31_string_swap_is_detected`・`aaud_31_bytes_swap_is_detected`・`aaud_31_encoded_swap_is_detected`・
   `plg_38_leaky_error_display_is_detected`・`plg_38_leaky_error_source_is_detected`・`secr_11_partial_and_length_leaks_are_detected`・`aaud_31_findings_carry_no_value`）。
 - 実際の型での変異（コミットしない手作業。複製で 1 件ずつ当てた結果）:

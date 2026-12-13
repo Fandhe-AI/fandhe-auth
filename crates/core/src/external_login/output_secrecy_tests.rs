@@ -299,7 +299,7 @@ fn plg_38_external_exchange_carriers_do_not_print_secrets() {
     assert_value_independent("exchange", exchange_surface);
 }
 
-// 陽性対照の素材: 16 進の値が既存の面に出ないことの確認に使う（空振り防止）。
+// 補助の確認（面の試験ではない）: 登録簿の値が呼び出しごとに違うこと、hex の補助が期待どおりであること。
 #[test]
 fn registry_values_are_fresh_per_call() {
     let (a, b) = (registry(), registry());
