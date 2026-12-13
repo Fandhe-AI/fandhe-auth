@@ -27,6 +27,14 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until the module name and placement are decided by a human; the rule lands in #5844"
+    )
+)]
+mod approval_confirmation;
 pub mod approval_summary;
 pub mod auth_config;
 pub mod auth_event_sink;
