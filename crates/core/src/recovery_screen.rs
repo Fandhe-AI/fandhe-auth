@@ -36,6 +36,33 @@
 //! 状態: 名前は仮称で、module 名は提案。`UISF-15`〜`UISF-17` は検討中。`UISF-25` の確定の範囲は広げない。
 //! 型を置いても行を満たしたことにはならない（`ACPT-7`）。
 //! 列挙に無い画面が無いことの走査は `tests/recovery_screen_scan.rs`（発見的。マクロ生成は見えない）。
+//!
+//! 組込み先の使い方（手順と読み違えの注意は `docs/records/task-775.md`）:
+//!
+//! ```
+//! use fandhe_auth_core::recovery_input::RecoveryInputField;
+//! use fandhe_auth_core::recovery_notice::RecoveryNotice;
+//! use fandhe_auth_core::recovery_screen::RecoveryScreen;
+//!
+//! // 注記の識別子は組込み先が持つ。wildcard の腕は注記を出す側に倒す（UISF-15）。
+//! fn notice_id(n: RecoveryNotice) -> &'static str {
+//!     match n {
+//!         RecoveryNotice::VaultKeyNotRestored => "vault-key-not-restored",
+//!         _ => "generic-notice",
+//!     }
+//! }
+//!
+//! for screen in RecoveryScreen::ALL {
+//!     for n in screen.required_notices() {
+//!         assert!(!notice_id(*n).is_empty());
+//!     }
+//! }
+//! // 欄を描く前に check_field を通す。Err なら置かない。Ok は描画の許可ではない。
+//! let ok = RecoveryScreen::RecoveryCodeEntry.check_field(RecoveryInputField::RecoveryCode);
+//! assert!(ok.is_ok());
+//! let ng = RecoveryScreen::ReinviteReceive.check_field(RecoveryInputField::RecoveryCode);
+//! assert!(ng.is_err());
+//! ```
 
 use crate::recovery_input::{InputFieldViolation, InputScreenClass, RecoveryInputField};
 use crate::recovery_notice::RecoveryNotice;
