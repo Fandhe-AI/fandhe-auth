@@ -121,5 +121,5 @@ fault-trial: ## 障害注入のハーネスの試し実行（Docker 不要・基
 	@scripts/fault-trial.sh
 
 # api-diff は暫定の名前（人が確定する）。CI への結線は TASK-717 (3/8)（#5215）。LIB-8・TASK-717 (2/8)。
-api-diff: ## 直前の版との公開 API の差分の検査（API_BASELINE_REV で基準の rev を明示。無ければ 2。cargo-semver-checks と cargo-public-api が要る。自己試験つき。CI 外。検査のみ）。直接: scripts/check-api-diff.sh
+api-diff: ## 直前の版との公開 API の差分の検査（API_BASELINE_REV で基準の rev を明示。無ければ 2。cargo-semver-checks と cargo-public-api（署名の補完）が要る。自己試験つき。CI 外。検査のみ）。直接: scripts/check-api-diff.sh
 	@scripts/check-api-diff.sh

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 基準の rev との公開 API の差分を検査し、破壊的変更で失敗する（TASK-717 (2/8)・LIB-8）。
-# 主は cargo-semver-checks（--release-type minor 固定。合否を決める）、参考は cargo-public-api（消えた行の数を出すだけ。合否にしない）。
+# 主は cargo-semver-checks（--release-type minor 固定。合否を決める）。補完は cargo-public-api の一覧で、同じ経路の公開関数の引数・戻り値が変わったときだけ破壊的変更とする。
+# 補完の理由: 主は引数の型の変更を見逃す版がある（B2）。行の消失だけでは判定せず、const 化・unsafe を外す変更（互換）は正規化して除く（LIB-8）。
 # 基準は環境変数 API_BASELINE_REV で明示する。既定値は置かない（比較の相手は未決。docs/records/task-717-versioning.md の 7 章）。
 # 対象は本体の 4 crate。基準の木に無い crate は「基準なし」として比較から外し、数を出す。実際に比べた数が足りなければ 2。
 # major を許す・対象を減らす引数や環境変数は作らない（DPOL-30〜32 の向き）。
@@ -12,6 +13,8 @@ set -euo pipefail
 unset CDPATH
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=./lib.sh
+# lib.sh は git rev-parse を使うので、その前に git の有無を確かめる（無ければ 2）。
+command -v git >/dev/null 2>&1 || { echo "error: required command not found on PATH: git (run \`make doctor\` for details)" >&2; exit 2; }
 source "${DIR}/lib.sh"
 cd "${ROOT_DIR}"
 export LC_ALL=C
@@ -77,14 +80,26 @@ log "${VER_LINE}"
 ver_line cargo public-api
 log "${VER_LINE}"
 
+# sig_changed <base一覧> <今の一覧>: 同じ経路（最初の '(' の前まで）の公開関数で、const・unsafe を除いた署名が違うものの数を出す。
+# const 化・unsafe を外す変更は互換なので違いに数えない。経路ごと無い行は数えない（主の担当）。
+sig_changed() {
+  awk '
+    function norm(l) { sub(/^pub (const |unsafe |async )*fn /, "pub fn ", l); return l }
+    function key(l, i) { i = index(l, "("); return i ? substr(l, 1, i - 1) : l }
+    FNR == NR { if ($0 ~ /^pub (const |unsafe |async )*fn /) { n = norm($0); cur[n] = 1; ck[key(n)] = 1 } next }
+    $0 ~ /^pub (const |unsafe |async )*fn / { n = norm($0); if ((key(n) in ck) && !(n in cur)) c++ }
+    END { print c + 0 }
+  ' "$2" "$1"
+}
+
 # api_check <repo> <sha> <pkg>...: repo の作業ツリーを sha の木と比べる。結果はグローバルへ置く。
 #   R_SEMVER / R_PUBAPI: 0 合格・1 破壊的変更・2 道具の誤り。 R_COMPARED: semver-checks が比べた数。
-#   R_SKIPPED: 基準なしで外した数。 R_RULES: 当たった lint 名（空白区切り）。 R_REMOVED: public-api の消えた行の数。
-R_SEMVER=0 R_PUBAPI=0 R_COMPARED=0 R_SKIPPED=0 R_RULES="" R_REMOVED=0
+#   R_SKIPPED: 基準なしで外した数。 R_RULES: 当たった lint 名（空白区切り）。 R_SIGCHG: 同じ経路で署名が変わった公開関数の数（補完）。
+R_SEMVER=0 R_PUBAPI=0 R_COMPARED=0 R_SKIPPED=0 R_RULES="" R_SIGCHG=0
 api_check() {
   local repo="$1" sha="$2" pkg d out rc n
   shift 2
-  R_SEMVER=0 R_PUBAPI=0 R_COMPARED=0 R_SKIPPED=0 R_RULES="" R_REMOVED=0
+  R_SEMVER=0 R_PUBAPI=0 R_COMPARED=0 R_SKIPPED=0 R_RULES="" R_SIGCHG=0
   local work
   work="$(mktemp -d "${TMP}/w.XXXXXX")"
   ACTIVE_REPO="${repo}"
@@ -112,13 +127,17 @@ api_check() {
     elif [ "${n}" -ne 1 ]; then
       R_SEMVER=2
     fi
-    # 参考: cargo-public-api（基準にあって今に無い行の数）。文字列の差は互換変更も拾うので合否にせず、件数だけ出す（LIB-8）。
-    # 互換の評価は主（semver-checks）が持つ。道具が動かない・出力が空のときだけ 2（fail-closed）。
+    # 補完: cargo-public-api。同じ経路の公開関数で、正規化（const・unsafe の除去）後も署名が違うものを数える（引数・戻り値の変更。B2）。
+    # 行が消えただけ（経路ごと無い）は主が見るので数えない。道具が動かない・出力が空のときは 2（fail-closed）。
     if (cd "${ACTIVE_WT}" && cargo public-api -sss -p "${pkg}") 2>/dev/null | sort >"${work}/base.txt" \
       && (cd "${repo}" && cargo public-api -sss -p "${pkg}") 2>/dev/null | sort >"${work}/cur.txt" \
       && [ -s "${work}/base.txt" ] && [ -s "${work}/cur.txt" ]; then
-      n="$(comm -23 "${work}/base.txt" "${work}/cur.txt" | wc -l | tr -d ' ')"
-      R_REMOVED=$((R_REMOVED + n))
+      n="$(sig_changed "${work}/base.txt" "${work}/cur.txt")"
+      R_SIGCHG=$((R_SIGCHG + n))
+      if [ "${n}" -gt 0 ]; then
+        [ "${R_PUBAPI}" -eq 2 ] || R_PUBAPI=1
+        R_RULES="${R_RULES} signature_changed"
+      fi
     else
       R_PUBAPI=2
     fi
@@ -142,7 +161,7 @@ verdict() {
 
 # 自己試験の見本（version 1.0.0 の workspace 外の crate）。ケースごとに src/lib.rs を作り直す。
 fixture_src() {
-  local keep="a: u32" gone="pub fn gone() {}" tmeth="" evar="A, B" nvar="A" extra=""
+  local cfn="" ufn="unsafe " keep="a: u32" gone="pub fn gone() {}" tmeth="" evar="A, B" nvar="A" extra=""
   case "$1" in
     base) ;;
     A1) extra="pub fn added() {}" ;;
@@ -152,15 +171,16 @@ fixture_src() {
     B2) keep="a: u64" ;;
     B3) gone="" ;;
     B4) evar="A, B, C" ;;
+    C1) cfn="const " ;;
+    C2) ufn="" ;;
     *) die2 "unknown fixture case" ;;
   esac
-  printf 'pub fn keep(%s) -> u32 { 0 }\n%s\npub trait T { fn m(&self); %s }\npub enum E { %s }\n#[non_exhaustive]\npub enum N { %s }\npub struct S;\n%s\n' \
-    "${keep}" "${gone}" "${tmeth}" "${evar}" "${nvar}" "${extra}"
+  printf 'pub %sfn keep(%s) -> u32 { 0 }\npub %sfn soon(a: u32) -> u32 { a }\n%s\npub trait T { fn m(&self); %s }\npub enum E { %s }\n#[non_exhaustive]\npub enum N { %s }\npub struct S;\n%s\n' \
+    "${cfn}" "${keep}" "${ufn}" "${gone}" "${tmeth}" "${evar}" "${nvar}" "${extra}"
 }
 
-# B2（引数の型の変更）は主が検知しない既知の限界で、合否にしない。参考の public-api が消えた行を 1 件以上数えることだけを確かめる（期待の合否は 0）。
-SELF_CASES="A1:0 A2:0 A3:0 B1:1 B2:0 B3:1 B4:1"
-INFO_REMOVED_CASES=" B2 "
+# B2（引数の型の変更）は主が見逃す版があるので、補完の署名比較で 1 にする。C1・C2（const 化・unsafe を外す）は互換で 0。
+SELF_CASES="A1:0 A2:0 A3:0 B1:1 B2:1 B3:1 B4:1 C1:0 C2:0"
 self_test() {
   local fx="${TMP}/fixture" c exp got
   mkdir -p "${fx}/crates/fixture/src"
@@ -185,14 +205,6 @@ self_test() {
     if [ "${R_COMPARED}" -ne 1 ]; then
       die2 "self-test ${c}: cargo-semver-checks did not compare the fixture"
     fi
-    case "${INFO_REMOVED_CASES}" in
-      *" ${c} "*)
-        if [ "${R_REMOVED}" -lt 1 ]; then
-          echo "error: self-test ${c}: public-api counted no removed line (detector abnormal)" >&2
-          exit 1
-        fi
-        ;;
-    esac
     if [ "${got}" != "${exp}" ]; then
       echo "error: self-test ${c} mismatch (detector abnormal)" >&2
       exit 1
@@ -206,7 +218,7 @@ log "self-test passed"
 
 api_check "${ROOT_DIR}" "${BASE_SHA}" "${TARGET_PKGS[@]}"
 EXPECT=$(( ${#TARGET_PKGS[@]} - R_SKIPPED ))
-log "targets=${#TARGET_PKGS[@]} no-baseline=${R_SKIPPED} compared=${R_COMPARED} public-api-removed-lines(info)=${R_REMOVED}"
+log "targets=${#TARGET_PKGS[@]} no-baseline=${R_SKIPPED} compared=${R_COMPARED} public-api-signature-changes=${R_SIGCHG}"
 V="$(verdict)"
 if [ "${R_COMPARED}" -lt "${EXPECT}" ] || [ "${EXPECT}" -lt 1 ]; then
   die2 "compared ${R_COMPARED} crate(s), expected ${EXPECT}"
