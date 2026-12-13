@@ -256,6 +256,28 @@ fn plg_21_count_mismatches_detects_stateful_plugin() {
     assert!(n >= 1);
 }
 
+#[test]
+fn plg_21_stateful_mock_is_detected_and_stateless_is_not() {
+    // 状態を持つ版と持たない版の 2 形で比べる（PLG-21。結果の根拠: 持つ版だけが不一致になる）。
+    let http = idp();
+    let a = flow("alpha");
+    let want = expected("alpha");
+    let cases = [(&a, want)];
+    let calls = std::cell::Cell::new(0u32);
+    // 呼び出しの回数が結果に残る版: 2 回目以降は結果が変わる。
+    let stateful = |p: &MockPlugin, f: &&Flow| {
+        calls.set(calls.get() + 1);
+        if calls.get() > 1 {
+            Err(Fail::Nonce)
+        } else {
+            p.run(f, &http)
+        }
+    };
+    assert!(count_mismatches(&MockPlugin, &cases, 5, stateful) >= 1);
+    let stateless = |p: &MockPlugin, f: &&Flow| p.run(f, &http);
+    assert_eq!(count_mismatches(&MockPlugin, &cases, 5, stateless), 0);
+}
+
 // ---- ソースの走査 ----
 
 const STATE_WORDS: [&str; 15] = [
@@ -284,27 +306,43 @@ const DB_WORDS: [&str; 6] = [
     "rusqlite",
 ];
 
-/// 禁止の語の出現（語, 行番号）。行頭が `//` の行は読み飛ばす。
-fn scan(src: &str) -> Vec<(String, usize)> {
-    let mut hits = Vec::new();
+/// 識別子の列（語, 行番号, 直前が `'` か）。行頭が `//` の行は読み飛ばす。行をまたいで並べる。
+fn words(src: &str) -> Vec<(String, usize, bool)> {
+    let mut out = Vec::new();
     for (i, line) in src.lines().enumerate() {
         if line.trim_start().starts_with("//") {
             continue;
         }
-        let words: Vec<&str> = line
-            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-            .filter(|w| !w.is_empty())
-            .collect();
-        for (k, w) in words.iter().enumerate() {
-            let bad = STATE_WORDS.contains(w)
-                || DB_WORDS.contains(w)
-                || (w.starts_with("Atomic") && w.len() > 6)
-                || (*w == "static"
-                    && words.get(k + 1) == Some(&"mut")
-                    && !line.contains("'static"));
-            if bad {
-                hits.push(((*w).to_owned(), i + 1));
+        let mut cur = String::new();
+        let mut prev = ' ';
+        let mut lifetime = false;
+        for c in line.chars().chain(std::iter::once(' ')) {
+            if c.is_alphanumeric() || c == '_' {
+                if cur.is_empty() {
+                    lifetime = prev == '\'';
+                }
+                cur.push(c);
+            } else if !cur.is_empty() {
+                out.push((std::mem::take(&mut cur), i + 1, lifetime));
             }
+            prev = c;
+        }
+    }
+    out
+}
+
+/// 禁止の語の出現（語, 行番号）。`static mut` は改行をまたいでも数え、`'static` の寿命は数えない。
+fn scan(src: &str) -> Vec<(String, usize)> {
+    let ws = words(src);
+    let mut hits = Vec::new();
+    for (k, (w, line, lifetime)) in ws.iter().enumerate() {
+        let w = w.as_str();
+        let bad = STATE_WORDS.contains(&w)
+            || DB_WORDS.contains(&w)
+            || (w.starts_with("Atomic") && w.len() > 6)
+            || (w == "static" && !*lifetime && ws.get(k + 1).is_some_and(|(n, _, _)| n == "mut"));
+        if bad {
+            hits.push((w.to_owned(), *line));
         }
     }
     hits
@@ -328,15 +366,23 @@ fn plg_21_scan_detects_each_forbidden_word() {
         assert!(!scan(&format!("use x::{w};")).is_empty(), "{w} を数えない");
     }
     assert!(!scan("static mut N: u32 = 0;").is_empty());
+    // 同じ行に `'static` があっても、改行をまたいでも見落とさない。
+    assert!(!scan("static mut S: &'static str = \"\";").is_empty());
+    assert!(!scan("static\n    mut N: u32 = 0;").is_empty());
+    assert!(!scan("static\nmut N: u32 = 0;").is_empty());
     assert!(!scan("use std::sync::atomic::AtomicU64;").is_empty());
     // 陰性対照。
     assert!(scan("static N: u32 = 0;\nfn f(x: &'static str) {}").is_empty());
+    assert!(scan("fn f(x: &'static mut u32) {}").is_empty());
     assert!(scan("// Mutex と File の説明\nlet x = 1;").is_empty());
 }
 
 #[test]
 fn plg_21_plugin_sources_have_no_persistent_state() {
-    let mut crates: Vec<PathBuf> = fs::read_dir("..")
+    let crates_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates ディレクトリが無い");
+    let mut crates: Vec<PathBuf> = fs::read_dir(crates_dir)
         .expect("crates を読めない")
         .map(|e| e.expect("読めない項目").path())
         .filter(|p| {
@@ -346,12 +392,17 @@ fn plg_21_plugin_sources_have_no_persistent_state() {
         })
         .collect();
     crates.sort();
-    assert!(!crates.is_empty(), "plugin-* crate が 0 件");
     let mut files = Vec::new();
     for c in &crates {
         rs_files(&c.join("src"), &mut files);
     }
-    assert!(!files.is_empty(), "走査する *.rs が 0 件");
+    // 対象 crate・ファイルが 0 件の空振りで通さない（PLG-21）。
+    assert!(
+        !crates.is_empty() && !files.is_empty(),
+        "plugin-* crate {} 件・*.rs {} 件",
+        crates.len(),
+        files.len()
+    );
     let mut found = Vec::new();
     for f in &files {
         let src = fs::read_to_string(f).unwrap_or_else(|_| panic!("{} を読めない", f.display()));
