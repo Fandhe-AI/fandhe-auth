@@ -4,22 +4,10 @@
 //! 陽性対照は D1・D2 を通るところまで。proof の受理の通しは #524・TASK-427 の持ち分。
 
 use super::compact::{check_compact_jwt, check_header_count};
+use super::test_support::{ALPHABET, enc, jwt};
 use super::{DpopCheck, DpopError};
 
 const MAX: usize = 4096;
-const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-
-fn enc(data: &[u8]) -> String {
-    let mut out = String::new();
-    for chunk in data.chunks(3) {
-        let n = chunk.iter().fold(0u32, |a, b| (a << 8) | u32::from(*b)) << (8 * (3 - chunk.len()));
-        for k in 0..=chunk.len() {
-            out.push(char::from(ALPHABET[((n >> (18 - 6 * k)) & 63) as usize]));
-        }
-    }
-    out
-}
-
 const OBJECTS: [&str; 8] = [
     r#"{"typ":"dpop+jwt","alg":"ES256"}"#,
     r#"{"jti":"abc","htm":"POST","htu":"https://example.test/token","iat":1}"#,
@@ -35,10 +23,6 @@ fn sig(i: usize) -> Vec<u8> {
     (0..1 + i % 64)
         .map(|k| ((i * 31 + k * 7) % 256) as u8)
         .collect()
-}
-
-fn jwt(h: &[u8], p: &[u8], s: &[u8]) -> String {
-    format!("{}.{}.{}", enc(h), enc(p), enc(s))
 }
 
 fn valid(i: usize) -> String {
