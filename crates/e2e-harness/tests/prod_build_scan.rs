@@ -6,7 +6,6 @@
 //! 仮想 authenticator の結果を実機に数えない側（ACPT-7・ACPT-8）は型と scope.rs・run_record.rs が守る。
 //! 限界: ライブラリの成果物だけ（組込み先の最終バイナリは対象外）・発見的な文字列照合・既定の feature のみ
 //! （feature の後ろの経路は TASK-676・TASK-677）。人のレビュー（TASK-83）の代わりにならない。
-#![cfg(unix)]
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
