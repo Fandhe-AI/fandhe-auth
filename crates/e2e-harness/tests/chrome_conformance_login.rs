@@ -1,4 +1,4 @@
-//! Chrome の仮想 authenticator で、適合性テストのログイン操作（`TASK-675` の 2/4）の手順を試験用の画面（fixture）に流す
+//! Chrome の仮想 authenticator で、適合性テストのログイン操作（`TASK-675` の 2/4・3/4）の手順を試験用の画面（fixture）に流す
 //! E2E（`#[ignore]`。`make e2e-chrome` で流す。CI 外）。
 //!
 //! fixture での確認で、通常のログイン画面・suite での合格ではない（`docs/harness/conformance-login.md`）。結果は〔仮想〕で、
@@ -9,7 +9,8 @@
 mod support;
 
 use fandhe_auth_e2e_harness::{
-    Browser, ChromeDriverComponent, ChromeDriverConfig, E2eConfig, E2eHarness, PasskeyOperation,
+    Browser, ChromeDriverComponent, ChromeDriverConfig, DriverHandle, E2eConfig, E2eHarness,
+    PasskeyOperation,
 };
 
 #[test]
@@ -23,4 +24,26 @@ fn drives_fixture_login_with_chrome_virtual_authenticator() {
     .expect("start");
     support::conformance::run_fixture_scenarios(&handle);
     running.stop().expect("stop");
+}
+
+/// fixture へ 30 件を流す（モジュールごとに新しいブラウザ）。件数は fixture の件数で、suite の 30 モジュールではない。
+#[test]
+#[ignore = "chromedriver と Chrome が要る。make e2e-chrome で流す"]
+fn drives_thirty_fixture_modules_with_chrome_virtual_authenticator() {
+    let record = support::conformance::run_fixture_modules(Browser::Chrome, || {
+        let driver = ChromeDriverComponent::new(ChromeDriverConfig::new("chromedriver"));
+        let handle: DriverHandle = (*driver.handle()).clone();
+        let running = E2eHarness::start(
+            E2eConfig::new(PasskeyOperation::Registration, Browser::Chrome).with(Box::new(driver)),
+        )?;
+        Ok((running, handle))
+    });
+    println!("{record}");
+    let n = support::conformance::FIXTURE_MODULES;
+    assert_eq!(
+        (record.expected(), record.reached(), record.failed()),
+        (n, n, 0)
+    );
+    assert!(record.all_reached_without_failure());
+    assert!(!record.evidence().counts_as_real_device());
 }
