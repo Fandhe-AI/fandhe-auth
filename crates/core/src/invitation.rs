@@ -33,7 +33,7 @@
 //! 応答の同形・時間の差は `TASK-473`、`UniformFailure` への畳み込みは #5814、照会の契約と公開は `TASK-584`・`TASK-718`。
 //!
 //! 開始したブラウザへの結び付け（#414・`TASK-246` の 4/6）: 完了のときに結び付けの値を開始の state と照らす検査は `binding`（`LIFE-9`）。
-//! 照合の担い手は組込み先で、本体は結果の判定と印だけを持つ。各 100 件の取り違えの試験は #415、ブラウザの試験は #416。
+//! 照合の担い手は組込み先で、本体は結果の判定と印だけを持つ。各 100 件の取り違えの試験は `tests/binding_mixup_tests.rs`（#415）、ブラウザの試験は #416。
 //!
 //! 状態: 型・関数の名前は仮称で、人の確認待ち。この module があることは `LIFE-4`・`LIFE-13` を満たしたことを意味しない（ステータスは spec の記録のまま。`ACPT-7`）。
 //!
@@ -465,6 +465,7 @@ pub(crate) fn decide_registration_handle(
 mod tests {
     use super::*;
 
+    mod binding_mixup_tests;
     mod binding_tests;
     mod handle_taken_tests;
     mod redeem_tests;
