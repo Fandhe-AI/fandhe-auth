@@ -35,11 +35,11 @@
 //!
 //! 状態: 名前は仮称で、module 名は提案。`UISF-15`〜`UISF-17` は検討中。`UISF-25` の確定の範囲は広げない。
 //! 型を置いても行を満たしたことにはならない（`ACPT-7`）。
+//! 列挙に無い画面が無いことの走査は `tests/recovery_screen_scan.rs`（発見的。マクロ生成は見えない）。
 
 use crate::recovery_input::{InputFieldViolation, InputScreenClass, RecoveryInputField};
 use crate::recovery_notice::RecoveryNotice;
 
-// TODO(#5836): 列挙に無い画面が無いことの走査（UISF-25）。
 // TODO(#5837): 組込み先が wildcard の腕で注記を出す側・欄を拒否する側へ倒すことの契約テスト。
 
 /// 復旧と招待の画面。値は持たない単位の列挙（`Display`・`From<&str>`・`FromStr`・`Default` は実装しない）。
