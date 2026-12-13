@@ -18,7 +18,7 @@
 //! 検査の所在（2/8。規則 4 は組込み先の振る舞いのため本体の検査は置かず、契約テストは #5837）: 規則 1・2 は型の大きさの表明
 //! （下の `const _`）・単位の形の `match`・`compile_fail`（列挙した変換だけを見る。足りない形は #5837 の変異）と、補助の
 //! `notice_debug_has_no_secret_kind_name`（`Debug` の名前に 4 種の名前が含まれないことだけを見る）。規則 3 は `Debug` の試験と
-//! `Display` の `compile_fail`。通知の種類の一覧は [`RecoveryNotice::ALL`]（名前は仮称）で、後続の画面と段の列挙（#5835）・
+//! `Display` の `compile_fail`。通知の種類の一覧は [`RecoveryNotice::ALL`]（名前は仮称）で、画面と段の列挙（[`crate::recovery_screen::RecoveryScreen::required_notices`]）・
 //! 契約テスト（#5837）が引く。
 //!
 //! 状態: 型の名前は仮称で、module 名は提案（人の確認待ち）。`UISF-11`・`UISF-25` の確定の範囲は旧構成の〔仮想〕に限り、
@@ -84,7 +84,6 @@
 // TODO(#4541): 復旧の完了の本人への通知（IRUI-16。TASK-163）を同じ型に足すかを人が決める。
 // TODO(#5838): 本体が UISF-25 の文言を定数で持つかは未決（現状は持たない）。
 // TODO(#5837): wildcard の腕で注記を出さない側に倒さないこと（UISF-15）を契約テストで確かめる。
-// TODO(#5835): 注記を出す画面と段の列挙（UISF-15）との結び付け。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum RecoveryNotice {
@@ -93,7 +92,7 @@ pub enum RecoveryNotice {
 }
 
 impl RecoveryNotice {
-    /// 通知の種類の一覧（名前は仮称。人の確認待ち）。後続の画面と段の列挙（#5835）・契約テスト（#5837）が引く。
+    /// 通知の種類の一覧（名前は仮称。人の確認待ち）。画面と段の列挙（`recovery_screen::RecoveryScreen::required_notices`）・契約テスト（#5837）が引く。
     /// 列挙子を足したら、ここと試験の網羅の `match` を同じ変更で更新する。
     pub const ALL: [Self; 1] = [Self::VaultKeyNotRestored];
 }
