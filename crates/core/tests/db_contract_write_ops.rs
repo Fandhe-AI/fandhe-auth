@@ -174,7 +174,9 @@ fn header_name(line: &str) -> Option<String> {
         }
         compact.push(c);
     }
-    let inner = compact.trim_start_matches('[').trim_end_matches(']');
+    // DPOL-38: `["features"]`・`["dependencies"."ops"]` のように節名が引用符付きでも同じ表記として扱う。
+    let unquoted = compact.replace(['"', '\''], "");
+    let inner = unquoted.trim_start_matches('[').trim_end_matches(']');
     let name = if let Some(i) = inner.rfind("dependencies.") {
         &inner[i + "dependencies.".len()..]
     } else {
@@ -189,9 +191,11 @@ fn manifest_ops_violation(toml: &str) -> Option<&'static str> {
     for line in toml.lines().map(|l| strip_comment(l).trim()) {
         if line.starts_with('[') {
             // DPOL-38: `[ features ]` のように `[` 直後の空白があっても節名を判定する。
-            let sect = line.trim_start_matches('[').trim_start();
+            // 引用符付きの節名（`["features"]`）も同じく判定する。
+            let unquoted = line.replace(['"', '\''], "");
+            let sect = unquoted.trim_start_matches('[').trim_start();
             in_keyed = sect.starts_with("features")
-                || line.contains("dependencies")
+                || sect.contains("dependencies")
                 || sect.starts_with("target");
             if in_keyed && header_name(line).is_some_and(|n| tokens(&n).iter().any(|p| p == "ops"))
             {
@@ -363,6 +367,12 @@ fn r3_detector_catches_ops_shapes() {
     assert!(manifest_ops_violation("[package]\nname = \"ops\"\n").is_none());
     assert!(manifest_ops_violation("[ features ]\nops = []\n").is_some());
     assert!(manifest_ops_violation("[ features ]\ndefault = []\n").is_none());
+    // DPOL-38: 引用符付きの節名でも検出する。
+    assert!(manifest_ops_violation("[\"features\"]\nops = []\n").is_some());
+    assert!(manifest_ops_violation("['features']\nops = []\n").is_some());
+    assert!(manifest_ops_violation("[\"features\"]\ndefault = []\n").is_none());
+    assert!(manifest_ops_violation("[\"dependencies\"]\nfoo-ops = \"1\"\n").is_some());
+    assert!(manifest_ops_violation("[\"dependencies\".\"ops\"]\nversion = \"1\"\n").is_some());
     for h in [
         "[dependencies.foo-ops]",
         "[dependencies.ops]",
