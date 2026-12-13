@@ -106,8 +106,8 @@ spec の本文・PoC のコードは逐語で写さず、ID と仮称の型名�
 | 3 見分ける道が無い | `PartialEq`・`Eq`・`Hash`・`Default`・`From`・`FromStr` なし。試験の `assert_not_impl!` と doctest の `==` の `compile_fail` |
 | 4 欄・原因を運ばない | 列挙子は欄なし。試験 `plg_38_error_carries_no_source` |
 | 5 列挙の見直しを強いる | wildcard なしの `match`（試験の `index`）と `ALL`。試験 `plg_32_all_variants_are_listed_once` |
-| 6 監査へは列挙子 | 文字列の値を持たない。`TODO(TASK-724)` |
-| 7 分類が残る | 試験 `plg_32_internal_reason_is_kept_and_distinct` |
+| 6 監査へは列挙子 | 文字列の値を持たない。`TODO(TASK-724)`。分類が残ることは試験 `plg_32_internal_reason_is_kept_and_distinct`（補足） |
+| 7 切り替えを設けない | 理由を外向きに出す feature・設定・環境変数を足していない（`CompleteError` の外向きの形は 1 つだけ） |
 | 8 状態コード・本文・応答時間 | 組込み先の受け持ちで、ここでは主張しない（`THRT-29` の持ち越し） |
 
 ### 1/6 の未決への扱い（書き手の案。決定ではない。人が決める）
