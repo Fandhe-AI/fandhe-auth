@@ -188,9 +188,11 @@ fn manifest_ops_violation(toml: &str) -> Option<&'static str> {
     let mut in_keyed = false;
     for line in toml.lines().map(|l| strip_comment(l).trim()) {
         if line.starts_with('[') {
-            in_keyed = line.starts_with("[features")
+            // DPOL-38: `[ features ]` のように `[` 直後の空白があっても節名を判定する。
+            let sect = line.trim_start_matches('[').trim_start();
+            in_keyed = sect.starts_with("features")
                 || line.contains("dependencies")
-                || line.starts_with("[target");
+                || sect.starts_with("target");
             if in_keyed && header_name(line).is_some_and(|n| tokens(&n).iter().any(|p| p == "ops"))
             {
                 return Some("R3: manifest の節ヘッダ名に ops");
@@ -359,6 +361,8 @@ fn r3_detector_catches_ops_shapes() {
     assert!(manifest_ops_violation("[dependencies]\nfoo-ops.workspace = true\n").is_some());
     assert!(manifest_ops_violation("[features]\ndefault = [] # ops\n").is_none());
     assert!(manifest_ops_violation("[package]\nname = \"ops\"\n").is_none());
+    assert!(manifest_ops_violation("[ features ]\nops = []\n").is_some());
+    assert!(manifest_ops_violation("[ features ]\ndefault = []\n").is_none());
     for h in [
         "[dependencies.foo-ops]",
         "[dependencies.ops]",
@@ -368,6 +372,7 @@ fn r3_detector_catches_ops_shapes() {
         "[workspace.dependencies.ops]",
         "[dependencies . ops]",
         "[ dependencies .\t\"foo-ops\" ]",
+        "[ features . ops ]",
     ] {
         assert!(
             manifest_ops_violation(&format!("{h}\nversion = \"1\"\n")).is_some(),
