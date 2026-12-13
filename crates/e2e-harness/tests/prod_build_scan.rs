@@ -106,6 +106,15 @@ fn build(pkgs: &[&str]) -> Vec<(String, PathBuf)> {
 
 /// 大文字小文字を区別しない部分一致の件数。直前が ASCII 英字の一致は数えない（`latest_login` を拾わない）。
 fn hits(hay: &[u8], mark: &str) -> usize {
+    count(hay, mark, true)
+}
+
+/// crate 名の照合用。`libfandhe_auth_rp_stub` のように英字に続く一致も数える（先頭条件なし）。
+fn hits_anywhere(hay: &[u8], mark: &str) -> usize {
+    count(hay, mark, false)
+}
+
+fn count(hay: &[u8], mark: &str, bounded: bool) -> usize {
     let m = mark.as_bytes();
     if m.is_empty() || hay.len() < m.len() {
         return 0;
@@ -116,7 +125,7 @@ fn hits(hay: &[u8], mark: &str) -> usize {
         if hay[i].to_ascii_lowercase() != first {
             continue;
         }
-        if i > 0 && hay[i - 1].is_ascii_alphabetic() {
+        if bounded && i > 0 && hay[i - 1].is_ascii_alphabetic() {
             continue;
         }
         if hay[i..i + m.len()].eq_ignore_ascii_case(m) {
@@ -184,7 +193,7 @@ fn release_build_has_no_test_code() {
         }
         for t in TEST_ONLY {
             for n in crate_names(t) {
-                let c = hits(&bytes, &n);
+                let c = hits_anywhere(&bytes, &n);
                 if c > 0 {
                     bad.push(format!("{name}: {n} x{c}"));
                 }
@@ -217,6 +226,10 @@ fn marker_matching_has_teeth() {
     assert_eq!(hits(b"TEST_LOGIN", "test_login"), 1);
     assert_eq!(hits(b"poc6-test", "poc6-test"), 1);
     assert_eq!(hits(b"latest_login_at", "test_login"), 0);
+    assert_eq!(
+        hits_anywhere(b"libfandhe_auth_rp_stub.rlib", "fandhe_auth_rp_stub"),
+        1
+    );
     assert_eq!(hits(b"", "test_login"), 0);
     assert_eq!(hits(b"abc", "test_login"), 0);
 }
