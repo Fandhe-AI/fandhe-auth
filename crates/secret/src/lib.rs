@@ -253,6 +253,123 @@ mod tests {
         assert_eq!(oa, ob);
     }
 
+    const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const B64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+    // 照合だけに使う符号化。本 crate の依存を 0 のまま保つため、依存を足さずに試験内に置く（SECR-31・DPOL-41）。
+    fn base64_with(data: &[u8], alphabet: &[u8; 64], pad: bool) -> String {
+        let mut out = String::new();
+        for chunk in data.chunks(3) {
+            let n =
+                chunk.iter().fold(0u32, |a, b| (a << 8) | u32::from(*b)) << (8 * (3 - chunk.len()));
+            for k in 0..4 {
+                if k <= chunk.len() {
+                    out.push(char::from(alphabet[((n >> (18 - 6 * k)) & 63) as usize]));
+                } else if pad {
+                    out.push('=');
+                }
+            }
+        }
+        out
+    }
+
+    // SECR-14 の値の 4 つの形。base64・base64url はパディングあり・なし、16 進は小文字・大文字に分ける。
+    fn value_forms(v: &str) -> [(&'static str, String); 7] {
+        let b = v.as_bytes();
+        [
+            ("raw", v.to_owned()),
+            ("base64 padded", base64_with(b, B64, true)),
+            ("base64 unpadded", base64_with(b, B64, false)),
+            ("base64url padded", base64_with(b, B64URL, true)),
+            ("base64url unpadded", base64_with(b, B64URL, false)),
+            ("hex lower", b.iter().map(|x| format!("{x:02x}")).collect()),
+            ("hex upper", b.iter().map(|x| format!("{x:02X}")).collect()),
+        ]
+    }
+
+    // `out` に現れた形の名前。失敗の文言に値を出さないため、名前だけを返す。
+    fn matched_forms(out: &str, v: &str) -> Vec<&'static str> {
+        value_forms(v)
+            .into_iter()
+            .filter(|(_, form)| out.contains(form.as_str()))
+            .map(|(name, _)| name)
+            .collect()
+    }
+
+    // `sample_values` だけでは base64 と base64url が同じ文字列になるため、3 文字目ごとに `~`・`?` を置いて
+    // 62・63 番目の文字（`+`・`/` と `-`・`_`）を出す値を足す。34 文字でパディングは 2 つ。
+    fn match_values() -> [String; 3] {
+        let [a, b] = sample_values();
+        let c = (0..34u8)
+            .map(|i| match i % 6 {
+                2 => '~',
+                5 => '?',
+                _ => char::from(b'a' + i % 26),
+            })
+            .collect();
+        [a, b, c]
+    }
+
+    // SECR-14: 派生 Debug の親型の出力に、値の 4 つの形（7 通り）のどれも現れない。
+    #[test]
+    fn wrapped_debug_matches_no_value_form() {
+        for v in match_values() {
+            let outs = container_outputs(&v);
+            assert_eq!(outs.len(), 12);
+            for (name, out, _) in outs {
+                let hits = matched_forms(&out, &v);
+                assert!(hits.is_empty(), "{name}: {hits:?}");
+            }
+        }
+    }
+
+    // SECR-14 の照合の検出力: 手書きの既知解（`value_forms` を通さない）を形ごとに検出する。
+    // パディングありの出力はなしの形も含むため、2 つ当たる。
+    #[test]
+    fn matcher_detects_each_form_from_fixed_vectors() {
+        let vectors: [(&str, &str, &[&str]); 10] = [
+            ("ab~c", "ab~c", &["raw"]),
+            ("ab~c", "YWJ+Yw==", &["base64 padded", "base64 unpadded"]),
+            ("ab~c", "YWJ+Yw", &["base64 unpadded"]),
+            (
+                "ab~c",
+                "YWJ-Yw==",
+                &["base64url padded", "base64url unpadded"],
+            ),
+            ("ab~c", "YWJ-Yw", &["base64url unpadded"]),
+            ("ab~c", "61627e63", &["hex lower"]),
+            ("ab~c", "61627E63", &["hex upper"]),
+            ("ab?d", "YWI/ZA", &["base64 unpadded"]),
+            ("ab?d", "YWI_ZA", &["base64url unpadded"]),
+            ("ab~c", "SecretString(<redacted>)", &[]),
+        ];
+        for (v, encoded, expected) in vectors {
+            let out = format!("Holder {{ s: {encoded} }}");
+            assert_eq!(matched_forms(&out, v), expected, "{encoded}");
+        }
+    }
+
+    // SECR-14 の照合の検出力: 生の文字列のまま std の入れ物に入れた Debug は「値そのもの」で検出する。
+    // 3 つ目の値は 7 通りが全て異なり、形の取り違えを隠さない。
+    #[test]
+    fn matcher_detects_raw_value_in_containers() {
+        let values = match_values();
+        for v in &values {
+            for out in [
+                format!("{:?}", Some(v)),
+                format!("{:#?}", vec![v]),
+                format!("{:?}", ("label", v)),
+            ] {
+                assert_eq!(matched_forms(&out, v), ["raw"]);
+            }
+        }
+        let distinct: std::collections::HashSet<String> = value_forms(&values[2])
+            .into_iter()
+            .map(|(_, f)| f)
+            .collect();
+        assert_eq!(distinct.len(), 7);
+    }
+
     // SECR-12: Display を実装しない（{} と to_string() で文字列にできない）。
     // Display を実装すると下の包括 impl と衝突して曖昧になり、コンパイルが落ちる。
     #[test]

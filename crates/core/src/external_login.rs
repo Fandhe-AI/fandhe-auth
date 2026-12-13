@@ -627,6 +627,8 @@ mod begin_tests;
 #[cfg(test)]
 mod flow_state_tests;
 #[cfg(test)]
+mod output_secrecy_tests;
+#[cfg(test)]
 mod state_tests;
 
 #[cfg(test)]
