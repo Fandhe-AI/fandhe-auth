@@ -40,7 +40,7 @@
 use crate::recovery_input::{InputFieldViolation, InputScreenClass, RecoveryInputField};
 use crate::recovery_notice::RecoveryNotice;
 
-// TODO(#5837): 組込み先が wildcard の腕で注記を出す側・欄を拒否する側へ倒すことの契約テスト。
+// 組込み先の wildcard の腕が注記を出す側・欄を拒否する側へ倒れることは `tests/recovery_notice_contract.rs` が古い版の模型で確かめる（実際の組込み先のコードは確かめていない）。
 
 /// 復旧と招待の画面。値は持たない単位の列挙（`Display`・`From<&str>`・`FromStr`・`Default` は実装しない）。
 ///
