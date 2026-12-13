@@ -151,7 +151,7 @@ spec の本文・PoC のコードは逐語で写さず、ID と仮称の型名�
   `Display`・`Debug`・`{:#?}`・`source()` の連なりを、組込み先や Plugin が記録しうる値として扱う（core はログを持たない。`DPOL-1`）。
 - 登録簿: client secret・認可コード・`nonce`・`code_verifier`・refresh・アクセストークン・ID トークン・開始で作った `state`（と結び付けの値）。
   生・base64（あり・なし）・base64url・16 進（大小）と JWT の形で数え、一致 0 件を確かめる。値は実行時に乱数から作り、ソースに置かない。
-- 受け入れ条件との対応: (1)(2) `plg_38_*` の 4 試験、(3) `plg_32_plg_38_begin_rejections_are_uniform_and_clean`・`plg_32_plg_38_complete_error_is_uniform_and_clean`。
+- 受け入れ条件との対応: (1)(2) `plg_38_*` の 3 試験、(3) `plg_32_plg_38_begin_rejections_are_uniform_and_clean`・`plg_32_plg_38_complete_error_is_uniform_and_clean`。
   走査の空振りの防止は `aaud_30_encoders_match_rfc4648_vectors`・`aaud_31_scanner_detects_every_form_and_jwt_shape`（最小の陽性対照）。
 - この段の範囲外と受け先: ログの捕獲（core はログを持たない）、イベント（`AuthEvent` は列挙子が 0。`TASK-724`・#5277）、Plugin の trait（`TASK-738`）、
   `complete_external_login`（#5390〜#5394）、`nonce`・`code_verifier` の生成（`TASK-730`）、走査の汎用化と型を差し替える変異の検知（#5494）、
