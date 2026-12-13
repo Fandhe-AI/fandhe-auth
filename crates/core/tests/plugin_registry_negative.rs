@@ -75,7 +75,7 @@ fn cases() -> Vec<NegCase> {
             name: "duplicate id, different method",
             descriptor: desc("a", OAuth, cur),
             expected: Some(DuplicatePluginId),
-            fixed: Some(valid("x")),
+            fixed: Some(desc("x", OAuth, cur)),
         },
         NegCase {
             name: "minor above core",
