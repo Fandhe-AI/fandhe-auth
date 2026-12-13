@@ -76,3 +76,78 @@ fn error_display_is_fixed_english_proposal_not_in_spec() {
     let msg = PluginRegisterError::DuplicatePluginId.to_string();
     assert_eq!(msg, "plugin id is already registered");
 }
+
+fn desc_with(id: &str, m: ExternalAuthMethod, v: PluginContractVersion) -> PluginDescriptor {
+    PluginDescriptor::new(pid(id), m, v, BTreeSet::new())
+}
+
+#[test]
+fn plg24_duplicate_id_with_different_method_is_rejected_and_original_kept() {
+    let mut r = PluginRegistry::new();
+    r.register(desc("a")).unwrap();
+    let other = desc_with(
+        "a",
+        ExternalAuthMethod::OAuth,
+        PluginContractVersion::CURRENT,
+    );
+    assert_eq!(
+        r.register(other),
+        Err(PluginRegisterError::DuplicatePluginId)
+    );
+    assert_eq!(
+        r.descriptor(&pid("a")).unwrap().method(),
+        ExternalAuthMethod::Oidc
+    );
+    assert_eq!(r.len(), 1);
+}
+
+// 100 回は試験の回数で、spec の値ではない。
+#[test]
+fn plg24_repeated_duplicate_never_changes_set() {
+    let mut r = PluginRegistry::new();
+    r.register(desc("a")).unwrap();
+    let before: Vec<_> = r.descriptors().cloned().collect();
+    for _ in 0..100 {
+        assert_eq!(
+            r.register(desc("a")),
+            Err(PluginRegisterError::DuplicatePluginId)
+        );
+        let after: Vec<_> = r.descriptors().cloned().collect();
+        assert_eq!(before, after);
+    }
+}
+
+#[test]
+fn plg24_rejected_version_does_not_reserve_plugin_id() {
+    let mut r = PluginRegistry::new();
+    let bad = PluginContractVersion::new(PluginContractVersion::CURRENT.major() + 1, 0);
+    assert_eq!(
+        r.register(desc_with("a", ExternalAuthMethod::Oidc, bad)),
+        Err(PluginRegisterError::UnsupportedContractVersion)
+    );
+    assert!(r.is_empty());
+    assert_eq!(r.register(desc("a")), Ok(()));
+}
+
+#[test]
+fn duplicate_and_unregistrable_method_rejected_without_change() {
+    let mut r = PluginRegistry::new();
+    r.register(desc("a")).unwrap();
+    // 検査の順（どの誤りが先か）は spec に無いので固定しない。
+    let saml = desc_with(
+        "a",
+        ExternalAuthMethod::Saml,
+        PluginContractVersion::CURRENT,
+    );
+    assert!(r.register(saml).is_err());
+    assert_eq!(r.len(), 1);
+    assert_eq!(r.descriptor(&pid("a")), Some(&desc("a")));
+}
+
+#[test]
+fn plugin_id_is_not_normalized_proposal_not_in_spec() {
+    let mut r = PluginRegistry::new();
+    r.register(desc("a")).unwrap();
+    assert_eq!(r.register(desc("A")), Ok(()));
+    assert_eq!(r.len(), 2);
+}
