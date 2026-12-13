@@ -94,7 +94,7 @@ struct MockPlugin;
 
 impl MockPlugin {
     fn begin(&self, f: &Flow) -> String {
-        format!("{}?nonce_len={}", f.issuer, f.nonce.expose().len())
+        format!("{}?conn={}", f.issuer, f.conn)
     }
 
     fn complete(

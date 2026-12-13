@@ -127,7 +127,7 @@
 
 ### 実木の結果
 
-- `cargo test -p fandhe-auth-core --test plugin_stateless --locked`: 8 件合格。走査の実木は 0 件。
+- `cargo test -p fandhe-auth-core --test plugin_stateless --locked`: 9 件合格。走査の実木は 0 件。
 - `plugin-oidc` に今は実装が無いので、走査の 0 件を合格の根拠として読まない。
 
 ### 限界
