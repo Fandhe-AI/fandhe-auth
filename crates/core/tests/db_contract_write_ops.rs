@@ -161,17 +161,26 @@ fn strip_comment(line: &str) -> &str {
 
 /// 節ヘッダ（`[dependencies.foo-ops]`・`[features.ops]`・`[target.*.dependencies.x]`）の
 /// 末尾の名前を返す。名前を持たない節ヘッダは `None`。
-fn header_name(line: &str) -> Option<&str> {
-    let inner = strip_comment(line)
-        .trim()
-        .trim_start_matches('[')
-        .trim_end_matches(']');
+fn header_name(line: &str) -> Option<String> {
+    // DPOL-38: `[dependencies . ops]` のようにキー区切り前後の空白があっても同じ表記として扱う。
+    let mut quote: Option<char> = None;
+    let mut compact = String::new();
+    for c in strip_comment(line).trim().chars() {
+        match (quote, c) {
+            (None, '"' | '\'') => quote = Some(c),
+            (Some(q), _) if c == q => quote = None,
+            (None, c) if c.is_whitespace() => continue,
+            _ => {}
+        }
+        compact.push(c);
+    }
+    let inner = compact.trim_start_matches('[').trim_end_matches(']');
     let name = if let Some(i) = inner.rfind("dependencies.") {
         &inner[i + "dependencies.".len()..]
     } else {
         inner.strip_prefix("features.")?
     };
-    Some(name.trim().trim_matches(|c| c == '"' || c == '\''))
+    Some(name.trim_matches(|c| c == '"' || c == '\'').to_string())
 }
 
 /// manifest の `[features]` と依存の節のキー・節ヘッダ名に `ops` のトークンがあれば理由を返す。
@@ -182,7 +191,8 @@ fn manifest_ops_violation(toml: &str) -> Option<&'static str> {
             in_keyed = line.starts_with("[features")
                 || line.contains("dependencies")
                 || line.starts_with("[target");
-            if in_keyed && header_name(line).is_some_and(|n| tokens(n).iter().any(|p| p == "ops")) {
+            if in_keyed && header_name(line).is_some_and(|n| tokens(&n).iter().any(|p| p == "ops"))
+            {
                 return Some("R3: manifest の節ヘッダ名に ops");
             }
             continue;
@@ -356,6 +366,8 @@ fn r3_detector_catches_ops_shapes() {
         "[features.ops]",
         "[target.'cfg(unix)'.dependencies.foo-ops]",
         "[workspace.dependencies.ops]",
+        "[dependencies . ops]",
+        "[ dependencies .\t\"foo-ops\" ]",
     ] {
         assert!(
             manifest_ops_violation(&format!("{h}\nversion = \"1\"\n")).is_some(),
