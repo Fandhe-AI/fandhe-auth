@@ -141,6 +141,8 @@ impl RecoveryScreen {
 
     /// 欄をこの画面に置いてよいか。区分の判定と許可リストの両方を通らなければ拒否する（fail-closed）。
     /// `Ok` は描画の許可ではない。
+    /// 復旧コードの欄は `RecoveryCodeEntry` だけに置ける。同じ復旧の区分の他の画面で置くと、
+    /// 違反の理由は区分の外を表す `RecoveryCodeOutsideRecoveryScreen` になる（理由は画面単位の許可リストで決まる）。
     pub fn check_field(self, field: RecoveryInputField) -> Result<(), InputFieldViolation> {
         field.check_placement(self.input_class())?;
         if self.allowed_fields().contains(&field) {
