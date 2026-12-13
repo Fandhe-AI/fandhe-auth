@@ -42,7 +42,7 @@ cat <<'EOF'
   load-trial  scripts/load-trial.sh          計測・負荷のハーネスの小さな試し実行（Docker 不要・stub が相手・記録の本文を標準出力に出す・0 件は失敗。CI 外）
   ci-timing   scripts/ci-timing.sh report    CI のジョブごとの実行時間の記録を取る（読み取りのみ。gh の認証・jq・ネットワークが要る。CI 外）
   fault-trial scripts/fault-trial.sh         障害注入のハーネスの試し実行（Docker 不要・基準線と注入ありの 2 つの記録の本文を標準出力に出す・0 件は失敗。CI 外）
-  api-diff    scripts/check-api-diff.sh      直前の版との公開 API の差分の検査（API_BASELINE_REV で基準の rev を明示。無ければ 2。cargo-semver-checks と cargo-public-api が要る。自己試験つき。CI 外。検査のみ）
+  api-diff    scripts/check-api-diff.sh      直前の版との公開 API の差分の検査（API_BASELINE_REV で基準の rev を明示。無ければ 2。cargo-semver-checks と cargo-public-api（署名の補完）が要る。自己試験つき。CI 外。検査のみ）
 
 CI 向けに直接実行するコマンド:
 
