@@ -258,6 +258,23 @@ fn agcr_16_members_outside_jwk_cannot_substitute() {
     }
 }
 
+// SIGN-16: jku・x5u・x5c を持つヘッダは、jwk が正しくても拒否する。
+#[test]
+fn sign_16_key_reference_header_members_are_rejected() {
+    for extra in [
+        r#""jku":"https://example.invalid/jwks""#,
+        r#""x5u":"https://example.invalid/cert""#,
+        r#""x5c":["AAAA"]"#,
+        r#""x5c":[]"#,
+    ] {
+        let h = format!(
+            r#"{{"typ":"dpop+jwt","alg":"ES256",{extra},"jwk":{}}}"#,
+            good(1)
+        );
+        assert_eq!(run_d6(&h).unwrap_err(), DpopError::Jwk, "{h}");
+    }
+}
+
 #[test]
 fn agcr_16_non_canonical_coordinate_encodings_are_rejected() {
     let raw = coord(3, 0);

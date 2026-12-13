@@ -1,7 +1,8 @@
 //! D6: `jwk` は EC・P-256 の公開鍵だけ（AGCR-16 の鍵の形の部分）。
 //!
 //! 入力は D2 を通った [`CompactProof`] だけ。署名は未検証で、曲線上の点かは見ない（D7・AGCR-17）。
-//! 鍵の参照ヘッダ（`jku`・`x5u`・`x5c`）の拒否と thumbprint は #523。拒否は全て [`DpopError::Jwk`]。
+//! 外から鍵を取る参照ヘッダ（`jku`・`x5u`・`x5c`）は最上位にあれば拒否する（SIGN-16）。thumbprint は #523。
+//! 拒否は全て [`DpopError::Jwk`]。
 //! `jwk` の中の重複メンバーも拒否する（安全側の追加。採否は人の確認待ち。TASK-431・AGCR-29）。
 
 use core::fmt;
@@ -17,6 +18,8 @@ const KEY_CURVE: &str = "P-256";
 /// 座標 `x`・`y` の固定長（バイト）。
 pub(crate) const EC_COORD_LEN: usize = 32;
 /// 秘密成分のメンバー名。値の型・中身によらず、あれば拒否する。
+/// 外から鍵を取る・鍵を別の形で運ぶヘッダのメンバー名。あれば拒否する（SIGN-16）。
+const KEY_REF_MEMBERS: [&str; 3] = ["jku", "x5u", "x5c"];
 const SECRET_MEMBERS: [&str; 8] = ["d", "p", "q", "dp", "dq", "qi", "oth", "k"];
 
 /// D6 の形の検査を通った公開鍵の座標。曲線上の点かは見ていない（検証済みの鍵ではない）。
@@ -54,6 +57,12 @@ fn coordinate(raw: &str) -> Option<[u8; EC_COORD_LEN]> {
 /// 符号化の誤りは [`DpopError::Jwk`]。
 pub(crate) fn check_jwk(proof: &CompactProof<'_>) -> Result<ProofKey, DpopError> {
     let top = top_level_members(proof.header_json()).ok_or(DpopError::Jwk)?;
+    if top
+        .iter()
+        .any(|m| KEY_REF_MEMBERS.contains(&m.key.as_str()))
+    {
+        return Err(DpopError::Jwk);
+    }
     let raw = top
         .iter()
         .find(|m| m.key == "jwk")
