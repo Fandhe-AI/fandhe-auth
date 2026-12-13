@@ -17,7 +17,7 @@
 #   P2 trait の範囲に現れる型の定義（struct・enum・type・trait・union）の本体を深さ 6 までたどり、F1〜F5 が出ること。上限は検査不能
 #   P3 crates/plugin-*/ の *.rs に F2・F3・ConnectionLookup・PluginRegistry・db_contract が出ること（trait の有無によらない）
 # 限界: 行ごとの発見的な走査。`//` で始まる行は除くが、ブロックコメント・文字列・マクロが作る型・外部 crate の型の中身は見ない。
-#   同名の型が複数あれば全てを見る。型の別名はその定義の本体だけを見る。実行時の出力は規則 ID・件数・パスと行番号・型名だけ。
+#   同名の型が複数あれば全てを見る。別名（`X as Y`）は元の名前の定義も深さ 6 までたどる。実行時の出力は規則 ID・件数・パスと行番号・型名だけ。
 # 終了コード: 自己試験の失敗は 1（本走査をしない）。本走査は違反あり 1・検査不能 2・どちらも無ければ 0。
 set -euo pipefail
 unset CDPATH GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
@@ -103,6 +103,7 @@ END {
       al = substr(rest, RSTART, RLENGTH); rest = substr(rest, RSTART + RLENGTH)
       na = split(al, ap, /[ \t]+/)
       if (idforb(ap[1]) || (ap[1] in P3SET)) ALIAS[ap[na]] = 1
+      if (ap[na] != "_" && ap[1] != ap[na]) ORIG[ap[na]] = ap[1]
     }
   }
   V = 0; I = 0
@@ -124,7 +125,11 @@ END {
       while (qh <= qt) {
         nm = QN[qh]; dp = QD[qh]; ch = QC[qh]; qh++
         VIS[nm] = 1
-        dre = "(^|[^A-Za-z0-9_])(struct|enum|type|trait|union)[ \t]+" nm "($|[^A-Za-z0-9_])"
+        # 別名（`X as Y`）は元の名前の定義も同じ深さでたどる（連鎖は 6 段まで）
+        tn[1] = nm; nt = 1; cur = nm
+        while ((cur in ORIG) && nt < 7) { cur = ORIG[cur]; tn[++nt] = cur }
+        for (ti = 1; ti <= nt; ti++) {
+        dre = "(^|[^A-Za-z0-9_])(struct|enum|type|trait|union)[ \t]+" tn[ti] "($|[^A-Za-z0-9_])"
         for (i = 1; i <= n; i++) {
           if (T[i] !~ dre) continue
           if (dp > 6) { inc("P2: depth limit exceeded at " nm "; cannot inspect"); continue }
@@ -135,6 +140,7 @@ END {
             if (forb(T[j], 0) > 0) viol("P2", F[j] ":" N[j], " (via " nch ")")
             addnames(T[j], dp + 1, nch)
           }
+        }
         }
       }
     }
@@ -236,6 +242,29 @@ pub trait ExternalLoginPlugin {
 }
 EOF2
   expect S19 1 P1 "${d}"
+  d="$(newfx)"
+  fx "${d}" crates/x/src/lib.rs <<'EOF3'
+use crate::Ctx as Context;
+pub trait ExternalLoginPlugin {
+    fn begin(&self, c: &Context) -> u8;
+}
+pub struct Ctx {
+    secrets: Arc<dyn SecretProvider>,
+}
+EOF3
+  expect S20 1 P2 "${d}"
+  d="$(newfx)"
+  fx "${d}" crates/x/src/lib.rs <<'EOF4'
+use crate::Ctx as Mid;
+use crate::Mid as Context;
+pub trait ExternalLoginPlugin {
+    fn begin(&self, c: &Context) -> u8;
+}
+pub struct Ctx {
+    store: Box<dyn FlowStateStore>,
+}
+EOF4
+  expect S21 1 P2 "${d}"
   d="$(newfx)"
   fx "${d}" crates/x/src/lib.rs <<'EOF'
 pub trait ExternalLoginPlugin {
