@@ -82,6 +82,7 @@ pub enum InputScreenClass {
 
 /// 入力欄の種類ごとの属性。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct InputFieldRule {
     /// 置いてよい区分。ここに無い区分は拒否する。
     pub allowed_on: &'static [InputScreenClass],
@@ -157,6 +158,27 @@ mod tests {
         let mut seen = [false; COUNT];
         for f in RecoveryInputField::ALL {
             let o = ordinal(f);
+            assert!(o < COUNT && !seen[o]);
+            seen[o] = true;
+        }
+        assert!(seen.iter().all(|s| *s));
+    }
+
+    // 網羅の match の番号で、SCREENS が重複なく全列挙子を覆うことを確かめる。
+    #[test]
+    fn screens_cover_all_input_screen_class_variants() {
+        const fn ordinal(s: InputScreenClass) -> usize {
+            match s {
+                InputScreenClass::Recovery => 0,
+                InputScreenClass::Registration => 1,
+                InputScreenClass::Other => 2,
+            }
+        }
+        const COUNT: usize = ordinal(InputScreenClass::Other) + 1;
+        assert_eq!(SCREENS.len(), COUNT);
+        let mut seen = [false; COUNT];
+        for s in SCREENS {
+            let o = ordinal(s);
             assert!(o < COUNT && !seen[o]);
             seen[o] = true;
         }
