@@ -451,6 +451,14 @@ fn plg_38_external_exchange_carriers_do_not_print_secrets() {
         OutboundError::Unavailable,
         OutboundError::InvalidResponse,
     ] {
+        // wildcard なしの網羅 match: 列挙子が増えたらここがコンパイルで失敗し、走査の漏れを検知する。
+        match e {
+            OutboundError::Denied
+            | OutboundError::Tls
+            | OutboundError::Timeout
+            | OutboundError::Unavailable
+            | OutboundError::InvalidResponse => {}
+        }
         outs.extend(error_surface(&e));
     }
     assert_clean("exchange", &outs, &reg);
