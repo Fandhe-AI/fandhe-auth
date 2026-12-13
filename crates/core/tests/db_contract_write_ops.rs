@@ -5,6 +5,10 @@
 //! - R1 汎用の名前: 汎用の動詞だけ、または「汎用の動詞＋汎用の名詞」の名前（領域の名詞を含む名前は検出しない）。
 //! - R2 原子性の外出し: 開始・確定・巻き戻し・ロックを操作にする名前、またはトランザクション・接続の型を署名に出す形。
 //!
+//! - R3 運用・検査用の口: `ops`・`dump` を含む操作名、先頭が `backup`・`restore`・`migrate` の操作名、全表を読む並びの名前、
+//!   `Ops` を名乗る宣言（`trait`・`struct`・`enum`・`type`・`mod`）。manifest の feature・依存のキーにも `ops` を置かない（`AUDB-1`・`DPOL-38`）。
+//!   分離の実行は組込み先で、本体は口を置かないことだけを守る。
+//!
 //! 範囲外: trait 単位の汎用 CRUD の走査（#684）、契約テスト本体の語の走査（#683）、make への結線（#685）、
 //! `AUDB-2` の変異による検知（`TASK-585`）。
 //!
@@ -76,16 +80,118 @@ fn r2_violation(name: &str, sig: &str) -> Option<&'static str> {
     None
 }
 
+const OPS_ANYWHERE: [&str; 2] = ["ops", "dump"];
+const OPS_LEADING: [&str; 3] = ["backup", "restore", "migrate"];
+const OPS_SEQ: [&[&str]; 3] = [&["all", "tables"], &["all", "rows"], &["full", "table"]];
+const DECL_KW: [&str; 5] = ["trait", "struct", "enum", "type", "mod"];
+
+/// snake_case・CamelCase・`-` を小文字のトークンに分ける。
+fn tokens(name: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for c in name.chars() {
+        if c == '_' || c == '-' {
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+        } else {
+            if c.is_uppercase() && !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+            cur.extend(c.to_lowercase());
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// R3（運用・検査用の口）の操作名の違反の理由を返す（無ければ `None`）。
+fn r3_name_violation(name: &str) -> Option<&'static str> {
+    let t = tokens(name);
+    let t: Vec<&str> = t.iter().map(String::as_str).collect();
+    if t.iter().any(|p| OPS_ANYWHERE.contains(p))
+        || t.first().is_some_and(|p| OPS_LEADING.contains(p))
+        || OPS_SEQ.iter().any(|q| t.windows(q.len()).any(|w| w == *q))
+    {
+        return Some("R3: 運用・検査用の口の名前");
+    }
+    None
+}
+
+/// 行頭が `//` の行を除いたソースから、宣言（`trait` 等）の名前を集める。
+fn decl_names(src: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in src.lines().filter(|l| !l.trim_start().starts_with("//")) {
+        let words: Vec<&str> = line
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .filter(|w| !w.is_empty())
+            .collect();
+        for w in words.windows(2) {
+            if DECL_KW.contains(&w[0]) {
+                out.push(w[1].to_string());
+            }
+        }
+    }
+    out
+}
+
+/// R3 の宣言名の違反の理由を返す（`Ops` のトークンを含む名前。部分文字列では照合しない）。
+fn r3_decl_violation(name: &str) -> Option<&'static str> {
+    tokens(name)
+        .iter()
+        .any(|p| p == "ops")
+        .then_some("R3: Ops を名乗る宣言")
+}
+
+/// manifest の `[features]` と依存の節のキーに `ops` のトークンがあれば理由を返す。
+fn manifest_ops_violation(toml: &str) -> Option<&'static str> {
+    let mut in_keyed = false;
+    for line in toml.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_keyed = line.starts_with("[features")
+                || line.contains("dependencies")
+                || line.starts_with("[target");
+            continue;
+        }
+        if in_keyed
+            && let Some((k, _)) = line.split_once('=')
+            && tokens(k.trim().trim_matches('"'))
+                .iter()
+                .any(|p| p == "ops")
+        {
+            return Some("R3: manifest の feature・依存のキーに ops");
+        }
+    }
+    None
+}
+
+/// 抽出から判定までを通した違反の件数（実物と合成の入力で同じ経路を使う）。
+fn r3_count(src: &str) -> usize {
+    signatures(src)
+        .iter()
+        .filter(|(n, _)| r3_name_violation(n).is_some())
+        .count()
+        + decl_names(src)
+            .iter()
+            .filter(|n| r3_decl_violation(n).is_some())
+            .count()
+}
+
 fn contract_sources() -> Vec<(String, String)> {
     let mut files = vec!["src/db_contract.rs".to_string()];
-    let mut dir: Vec<String> = fs::read_dir("src/db_contract")
+    let entries: Vec<_> = fs::read_dir("src/db_contract")
         .expect("src/db_contract を読めない")
-        .map(|e| {
-            format!(
-                "src/db_contract/{}",
-                e.unwrap().file_name().to_string_lossy()
-            )
-        })
+        .map(|e| e.unwrap())
+        .collect();
+    assert!(
+        entries.iter().all(|e| e.path().is_file()),
+        "src/db_contract の下位ディレクトリは走査の対象外で、見落とす"
+    );
+    let mut dir: Vec<String> = entries
+        .iter()
+        .map(|e| format!("src/db_contract/{}", e.file_name().to_string_lossy()))
         .filter(|p| p.ends_with(".rs"))
         .collect();
     dir.sort();
@@ -164,6 +270,64 @@ fn audb_2_no_transaction_exposed() {
             if let Some(r) = r2_violation(&n, &sig) {
                 panic!("{f}: fn {n}: {r}");
             }
+        }
+    }
+}
+
+#[test]
+fn r3_detector_catches_ops_shapes() {
+    for n in [
+        "dump_text",
+        "backup",
+        "restore",
+        "migrate",
+        "read_all_tables",
+        "ops_run",
+    ] {
+        assert!(r3_name_violation(n).is_some(), "{n} を検出できない");
+    }
+    for n in [
+        "consume",
+        "revoke_session",
+        "register_credential",
+        "invalidate_after_restore",
+    ] {
+        assert!(r3_name_violation(n).is_none(), "{n} を誤検出した");
+    }
+    for n in ["Ops", "DbOps", "ops"] {
+        assert!(r3_decl_violation(n).is_some(), "{n} を検出できない");
+    }
+    for n in ["SessionStore", "Options", "Operations"] {
+        assert!(r3_decl_violation(n).is_none(), "{n} を誤検出した");
+    }
+    assert!(manifest_ops_violation("[features]\nops = []\n").is_some());
+    assert!(manifest_ops_violation("[features]\ndb-ops = []\n").is_some());
+    assert!(manifest_ops_violation("[features]\ndefault = []\n").is_none());
+    assert!(manifest_ops_violation("[package]\nname = \"ops\"\n").is_none());
+}
+
+#[test]
+fn r3_pipeline_catches_synthetic_violation() {
+    let bad = "pub trait SessionStore {\n    fn dump_text(&self) -> String;\n}\n";
+    assert_eq!(r3_count(bad), 1);
+    assert_eq!(r3_count("pub trait Ops {}\nmod ops;\n"), 2);
+    let ok = "// pub trait Ops {}\npub trait SessionStore {\n    fn revoke_session(&self);\n}\n";
+    assert_eq!(r3_count(ok), 0);
+}
+
+#[test]
+fn audb_1_no_ops_surface_in_contract() {
+    for (f, s) in contract_sources() {
+        assert_eq!(r3_count(&s), 0, "{f}: 運用・検査用の口がある");
+    }
+}
+
+#[test]
+fn dpol_38_no_ops_feature_in_manifests() {
+    for f in ["Cargo.toml", "../db-tests/Cargo.toml"] {
+        let s = fs::read_to_string(f).unwrap_or_else(|_| panic!("{f} を読めない"));
+        if let Some(r) = manifest_ops_violation(&s) {
+            panic!("{f}: {r}");
         }
     }
 }
