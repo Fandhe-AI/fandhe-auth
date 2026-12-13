@@ -70,6 +70,20 @@
 
 //! 記述子は構造体リテラルでも `Default` でも作れない（合格する既定値を置かない）。
 //! ```compile_fail
+//! use fandhe_auth_core::external_login::PluginId;
+//! use fandhe_auth_core::plugin_registry::{
+//!     ExternalAuthMethod, PluginContractVersion, PluginDescriptor,
+//! };
+//! use std::collections::BTreeSet;
+//!
+//! let _ = PluginDescriptor {
+//!     plugin_id: PluginId::new("p").unwrap(),
+//!     method: ExternalAuthMethod::Oidc,
+//!     contract_version: PluginContractVersion::CURRENT,
+//!     capabilities: BTreeSet::new(),
+//! };
+//! ```
+//! ```compile_fail
 //! use fandhe_auth_core::plugin_registry::PluginDescriptor;
 //!
 //! let _ = PluginDescriptor::default();
@@ -232,8 +246,10 @@ impl PluginRegistry {
     /// （上書き 0・削除 0）。追加は `&mut self` を持つ側ならいつでもできる（凍結はしない）。
     pub fn register(&mut self, descriptor: PluginDescriptor) -> Result<(), PluginRegisterError> {
         // SAML は扱いを決めるまで登録できない（`D-2026-12-02-4` の (3)(d)）。外す口は置かない（`DPOL-30`）。
-        if descriptor.method() == ExternalAuthMethod::Saml {
-            return Err(PluginRegisterError::MethodNotRegistrable);
+        // 方式を追加したら、ここで受けるか拒否するかを選ぶ（網羅の match で、既定で受ける形にしない）。
+        match descriptor.method() {
+            ExternalAuthMethod::Oidc | ExternalAuthMethod::OAuth => {}
+            ExternalAuthMethod::Saml => return Err(PluginRegisterError::MethodNotRegistrable),
         }
         if !descriptor
             .contract_version()
@@ -271,5 +287,21 @@ impl PluginRegistry {
     /// 1 件も無いか。
     pub fn is_empty(&self) -> bool {
         self.descriptors.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PluginContractVersion as V;
+
+    // PLG-24・PLG-37: 同じ major で minor が本体以下なら受ける（本体 1.1 に Plugin 1.0）。
+    #[test]
+    fn lower_or_equal_minor_is_accepted_and_higher_is_rejected() {
+        let core = V::new(1, 1);
+        assert!(V::new(1, 0).is_accepted_by(core));
+        assert!(V::new(1, 1).is_accepted_by(core));
+        assert!(!V::new(1, 2).is_accepted_by(core));
+        assert!(!V::new(2, 0).is_accepted_by(core));
+        assert!(!V::new(0, 1).is_accepted_by(core));
     }
 }
