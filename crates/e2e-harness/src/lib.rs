@@ -4,7 +4,10 @@
 //! 仮想 authenticator で通す E2E の、範囲・構成要素の起動と停止の入口・「仮想は実機に数えない」印の型を 1 か所に置く。
 //! 呼び出し元は E2E の試験（試験ビルド）だけ。実体（ブラウザのドライバ・RP 側）は [`E2eComponent`] を実装して置く。
 //!
-//! 範囲外: 画面の E2E と画面の識別子・適合性試験の実行環境（組込み先の担当）、Safari と実機（`TASK-784`・`TASK-75`〜`78`）、
+//! 招待の開始の送信の手順（`invite_start`。TASK-246 6/6）も置く。観測だけで、判定は試験側の受付が持つ。
+//!
+//! 範囲外: 画面の E2E と画面の識別子・適合性試験の suite の起動と実行環境（組込み先の担当。
+//! 通常のログイン画面を操作する部品は `TASK-675` の [`conformance_login`] に置く）、Safari と実機（`TASK-784`・`TASK-75`〜`78`）、
 //! 結合試験（`TASK-10`。it-harness）、計測と負荷（`TASK-12`）。
 //!
 //! 依存の向き: どの crate もこの crate に依存しない（LIB-2・LIB-4）。段階 1 のリリースのメンバーではない
@@ -27,10 +30,16 @@ pub mod browser;
 pub mod chrome;
 pub mod component;
 #[cfg(unix)]
+pub mod conformance_login;
+#[cfg(unix)]
+pub mod conformance_modules;
+#[cfg(unix)]
 pub mod driver_process;
 #[cfg(unix)]
 pub mod firefox;
 pub mod harness;
+#[cfg(unix)]
+pub mod invite_start;
 pub mod record;
 #[cfg(unix)]
 pub mod registration;
@@ -46,10 +55,22 @@ pub use browser::{AuthenticatorKind, Browser, Evidence};
 pub use chrome::{ChromeDriverComponent, ChromeDriverConfig, ChromeHandle};
 pub use component::{E2eComponent, E2eComponentKind};
 #[cfg(unix)]
+pub use conformance_login::{
+    AllowedOrigins, CallbackMatcher, LoginAction, LoginOutcome, LoginPlan, LoginSelectors,
+    LoginTarget, login_once,
+};
+#[cfg(unix)]
+pub use conformance_modules::{
+    MAX_MODULES, MAX_STEPS, MODULE_RECORD_FORMAT, ModuleOutcome, ModuleRunRecord, StepSupply,
+    TargetKind, run_modules,
+};
+#[cfg(unix)]
 pub use driver_process::DriverHandle;
 #[cfg(unix)]
 pub use firefox::{FirefoxHandle, GeckoDriverComponent, GeckoDriverConfig};
 pub use harness::{E2eConfig, E2eError, E2eErrorKind, E2eHarness, RunningE2e};
+#[cfg(unix)]
+pub use invite_start::{InviteStartObservation, post_invite_start_once};
 pub use record::{BrowserVersion, E2eRunRecord, MAX_RUNS, RECORD_FORMAT, RecordError, RunResult};
 #[cfg(unix)]
 pub use registration::{RegistrationErrorName, RegistrationOutcome, register_once};
@@ -57,5 +78,6 @@ pub use scope::PasskeyOperation;
 pub use virtual_authenticator::{Protocol, Transport, VirtualAuthenticatorOptions};
 pub use webauthn_error::WebAuthnErrorName;
 pub use webdriver::{
-    AuthenticatorId, CredentialRef, CredentialSummary, WebDriverClient, WebDriverSession,
+    AuthenticatorId, CredentialRef, CredentialSummary, CurrentUrl, ElementRef, WebDriverClient,
+    WebDriverSession,
 };

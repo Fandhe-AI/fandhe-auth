@@ -104,3 +104,44 @@ PoC-6 の (a') を一般化する。ホスト名・ポート・セレクタ・�
 | 2/4（#1030） | Chrome・Firefox のハーネス |
 | 3/4（#1031） | ログインを要する 30 モジュール |
 | 4/4（#1032） | 本番のビルドに試験用のコードが無いことの確認 |
+
+## 11. 2/4 の実装（#1030）
+
+追記。上の文は記録した時点のもので、書き換えない。
+
+- 置いたもの: `crates/e2e-harness` の `conformance_login`（`AllowedOrigins`・`LoginSelectors`・`CallbackMatcher`・`LoginTarget`・
+  `LoginPlan`・`login_once`・`LoginOutcome`）と、`WebDriverSession` の要素の検索・click・現在の URL・同期スクリプトの命令。
+  開く URL を入力に、許可 origin（loopback の `scheme://host:port` の完全一致）の中でログイン画面のボタンを押し、
+  callback の origin・path と「結果を送り終えた印」の要素が揃うまで待つ。許可 origin の外へ出たら押さずに止める。
+- 範囲: 2 節の案 A を、人に伺えない自動運転の安全側の既定として採った。これは判定ではなく、2・4・5・7・9 節は人の判定待ちのまま。
+  suite の起動・REST の操作（案 B）・TLS の依存は足していない。
+- 試験: 偽のドライバでの命令の形と前検査の試験（CI で流れる。合格に数えない）と、Chrome・Firefox の `#[ignore]` の試験
+  （`make e2e-chrome`・`make e2e-firefox`）。後者は試験用の 2 つの origin（fixture）に対して、GET での登録・再認証・POST の送信元からの送信・
+  許可リスト外の拒否を確かめる。fixture は「通常のログイン画面」でも「suite」でもなく、その結果を 7 節の待ちの間の確認に
+  数えるかは人の判定待ち。結果は〔仮想〕（ACPT-7・ACPT-8）。
+- 受け入れ条件 1（両ブラウザで suite の URL を開いてログインできる）は、suite・Provider・通常のログイン画面の実体
+  （`TASK-716`・`TASK-112`・組込み先の実行環境）が無いため字句どおりには未達で、残る。
+- Firefox: この環境に geckodriver・Firefox が無く、Firefox の実ブラウザの試験は未検証。
+
+## 12. 3/4 の実装（#1031）
+
+追記。上の文は記録した時点のもので、書き換えない。
+
+- 置いたもの: `crates/e2e-harness` の `conformance_modules`（`run_modules`・`StepSupply`・`ModuleOutcome`・`ModuleRunRecord`）。
+  モジュールごとにブラウザを起動し直し（新しいセッション・新しい仮想 authenticator）、段ごとに 2/4 の `login_once` と同じ手順で操作して、
+  callback まで進んだ件数と失敗の件数を数える。次の操作は関数で受ける（2 つ目の URL が 1 つ目の完了後に分かる場合のため）。
+  1 件が失敗しても残りを流す。件数 0・上限超えは起動の前に拒否する。
+- 成功の条件: 全段が callback へ進み、ログインのボタンを 1 回以上押したこと。押さずに素通りした場合は `NoLoginPerformed` で失敗に数える。
+  停止の失敗は成功を上書きする。
+- 記録: 既存の `E2eRunRecord`（形式 `/1`）は変えず、別の形式 `fandhe-auth-e2e-module-run-record/1` を足した。対象の種類は `Fixture` だけで、
+  記録の末尾に fixture の結果は suite の結果に数えない旨を出す。モジュールは番号だけで持ち、名前・URL・選択子・ポート・ID は出さない。
+  「全件到達・失敗 0」は件数の照合の結果で、合否の判定ではない。
+- 範囲: 2 節の案 A のまま。suite の起動・REST の操作（案 B）・TLS の依存は足していない。2・4・5・7・9 節は人の判定待ちのまま。
+- 試験: 偽のドライバでの集計の試験（CI で流れる。合格に数えない）と、Chrome・Firefox の `#[ignore]` の試験（`make e2e-chrome`・`make e2e-firefox`）。
+  後者は fixture に 30 件（GET で登録・登録の後に再認証・登録の後に押さずに callback へ進む・POST の送信元から登録の 4 形を順に混ぜる）を流す。
+  30 は試験側の値で、suite のモジュール数ではない。形ごとの配分は試験の都合の値。
+- 受け入れ条件 (1)「30 モジュールが suite の callback まで進む」と (2)「ハーネスの失敗が 0 件」は、suite・Provider・通常のログイン画面の実体
+  （`TASK-716`・`TASK-112`・組込み先の実行環境）が無いため字句どおりには未達で、残る。fixture の結果を、この条件を満たした証拠に数えない（ACPT-7・ACPT-8）。満たしたかの判定は人が行う。
+- 残る穴: 通常のログイン画面が文字の入力を求める場合の操作（今のハーネスに入力の命令が無い）、誤りの画面・suite の判定の読み取り
+  （`ACPT-33`・`TASK-112`）、4/4（#1032）の本番のビルドに試験用のコードが無いことの確認。
+- 実行したブラウザ: Chrome（`make e2e-chrome`）で fixture の 30 件が通った。Firefox はこの環境に geckodriver が無く、未検証。

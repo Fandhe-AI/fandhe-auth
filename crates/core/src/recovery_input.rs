@@ -24,7 +24,7 @@
 use crate::recovery_notice::RecoverySecretKind;
 
 // 具体の画面から区分への対応と復旧の導線 0 件（UISF-16・UISF-17）は `recovery_screen` が持つ。
-// TODO(#5837): 組込み先が wildcard の腕で置いてよい側に倒さないことの契約テスト。
+// 組込み先の wildcard の腕が置いてよい側に倒れないことは `tests/recovery_notice_contract.rs` が古い版の模型で確かめる（実際の組込み先のコードは確かめていない）。
 
 /// 規則の対象になる入力欄の種類。値は持たない単位の列挙（`Display`・`From<&str>`・`FromStr`・`Default` は実装しない。`SECR-23`）。
 ///
