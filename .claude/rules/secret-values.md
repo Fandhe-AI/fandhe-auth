@@ -35,6 +35,7 @@ description: >
   - `fandhe-auth-core` の `StateToken`（`crates/core/src/external_login.rs`。`SecretString` を持つ。外部ログインの `state`。PLG-5・HOST-4）と、それを持つ `BeginOutcome`（SECR-10・SECR-29）
   - `crates/core/src/external_login/flow_state_tests.rs` の `Holder`（`BrowserBinding` 経由で秘密値を持つ試験専用の入れ物。関数内の非公開の型。SECR-10・SECR-29・SECR-32）
   - `fandhe-auth-core` の `ConnectionSecrets`（`crates/core/src/secret_provider.rs`。`SecretString` を持つ。SECR-10・SECR-29）
+  - `fandhe-auth-core` の `Swapped<T>`（`crates/core/src/external_login/secrecy_mutation_tests.rs`。試験 module の非公開の型。実行時に作るダミー値だけを入れ、`SecretString` の版は 0 件、生の型の版は走査の陽性対照。SECR-10・SECR-29・SECR-32。試験専用の入れ物）
   - `crates/core/src/secret_provider.rs` の試験内の `Holder`（`ConnectionSecrets` 経由で秘密値を持つ試験専用の入れ物。関数内の非公開の型。SECR-10・SECR-29・SECR-32）
   - `crates/core/src/secret_provider.rs` の試験内の `Two`（`SecretString` を 2 つ持つ試験用プロバイダー。試験 module 内の非公開の型。SECR-10・SECR-29・SECR-32）
   - `crates/secret/src/lib.rs` の試験内の `Holder`・`Wrapped`・`Nested`（`SecretString` を包む試験専用の入れ物。試験 module 内の非公開の型。SECR-10・SECR-29・SECR-32）
