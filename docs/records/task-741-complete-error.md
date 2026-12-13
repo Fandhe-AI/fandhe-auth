@@ -1,7 +1,7 @@
 # TASK-741 CompleteError の分類と外向きの表示の記録
 
 `TASK-741`（親 Issue #5489）の記録の置き場。対象のビヘイビアは `PLG-32`・`PLG-38`（Must・検討中）。
-1/6（Issue #5490）・2/6（Issue #5491）の節を埋めた。3/6〜6/6 は見出しだけ置く。
+1/6（Issue #5490）・2/6（Issue #5491）・3/6（Issue #5492）の節を埋めた。4/6〜6/6 は見出しだけ置く。
 
 この文書は設計の整理であり、判定・値の決定・「確定」への変更は人が行う（`ACPT-7`）。
 `PLG-32`・`PLG-38` のステータスは検討中のまま変えない。型があることを `PLG-32` を満たしたことと読まない（CG-2）。
@@ -128,7 +128,18 @@ spec の本文・PoC のコードは逐語で写さず、ID と仮称の型名�
 
 ## 3/6 Plugin の誤りの型（#5492）
 
-未着手。
+書き手の案で、名前・種別の集合はすべて仮称〔提案〕。人の確認待ち（`D-2026-11-21-9` の (4)(n)）。型があることは `PLG-38` を満たしたことではない（CG-2・ACPT-7）。
+
+- 置き場: core の `external_login::PluginError`（`plugin_error` module。`PLG-32`・`PLG-38`）。Plugin の trait は未作成で、この段では作らない。
+- 形: 欄なし・`#[non_exhaustive]`・`Copy` の列挙。`OutboundError`・`SecretError` に揃えた。`Display` は種別ごとの固定の英語、`Debug` は derive、`source()` は `None`。
+  `Default`・`FromStr`・文字列や外の誤りからの `From` は持たない（`assert_not_impl!` と `compile_fail` で固定）。
+- 種別の候補: 署名・`iss`・`nonce`・そのほかの主張・IdP の障害・応答の形。PoC の `&'static str` を持つ形は、外部の本文を運べてしまうため採らない。
+- `PartialEq`・`Eq` は Plugin の試験で比べるために持つ。利用者には見せないので `CompleteError` と違う。
+- 外向き: `PluginError` は利用者へ見せない。`CompleteError` に `From<PluginError>` を作らないことを試験で固定した。
+- `CompleteRejectReason::PluginRejected` は欄なしの 1 列挙子に畳んだまま。`TODO(#5492)` は `TODO(TASK-724)` に付け替えた。
+  限界: 畳んだままでは、監査で署名・`iss`・`nonce`・IdP 障害を区別できない。満たしたとは書かない。
+- 人が決める点: 種別の集合と名前、`PluginRejected` に種別を包むか畳むか（`AuthEvent` の形と一緒に）、通信の失敗をどの種別へ写すか。
+- この段でやらない: Plugin の trait、変換の補助関数、ログ・イベントの確かめ（4/6）、走査（5/6）。
 
 ## 4/6 ログ・イベントの確かめ（#5493）
 

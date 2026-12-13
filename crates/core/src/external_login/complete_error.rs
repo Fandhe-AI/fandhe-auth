@@ -78,7 +78,7 @@ pub(crate) enum CompleteRejectReason {
     /// 無効化された接続（`PLG-40`・`PLG-32`。`TASK-746`）。
     ConnectionDisabled,
     /// Plugin の検証の失敗。署名・`iss`・`nonce`・外部 IdP の障害を 1 段に畳む（`PLG-32`・`PLG-38`）。
-    // TODO(#5492): `PluginError` の種別を包むかは 3/6 で決める。外部の文字列・原因の誤りは運ばない。
+    // TODO(TASK-724): `PluginError` の種別を監査の理由コードへ運ぶかは `AuthEvent` の形と一緒に決める。外部の文字列・原因の誤りは運ばない。
     PluginRejected,
     /// 根拠の欠落（`PLG-43`。`TASK-743`）。
     EvidenceMissing,
@@ -208,6 +208,7 @@ mod tests {
     assert_not_impl!(CompleteError: core::hash::Hash);
     assert_not_impl!(CompleteError: Default);
     assert_not_impl!(CompleteError: From<CompleteRejectReason>);
+    assert_not_impl!(CompleteError: From<crate::external_login::PluginError>);
     assert_not_impl!(CompleteError: core::str::FromStr);
     assert_not_impl!(CompleteRejectReason: fmt::Display);
     assert_not_impl!(CompleteRejectReason: Default);
