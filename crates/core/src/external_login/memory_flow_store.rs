@@ -3,7 +3,6 @@
 //! プロセス内のロックだけで守るので、プロセスをまたぐ原子性の証拠にはならない（`AUDB-15`）。
 //! 本番の実装の代わりに使わない（`LIB-6`）。判定と消費済みの印は 1 回のロックの中で行い、ロックを持ったまま `await` しない。
 
-use std::collections::HashMap;
 use std::sync::Mutex;
 
 use super::FlowState;
@@ -17,19 +16,18 @@ enum Entry {
 /// 試験専用の保存先。`Debug` は実装しない。
 #[derive(Default)]
 pub(super) struct MemoryFlowStateStore {
-    rows: Mutex<HashMap<String, Entry>>,
+    rows: Mutex<Vec<(StateKey, Entry)>>,
 }
 
 impl FlowStateStore for MemoryFlowStateStore {
     async fn put(&self, key: &StateKey, state: FlowState) -> Result<PutOutcome, FlowStoreError> {
         let mut rows = self.rows.lock().map_err(|_| FlowStoreError::Unknown)?;
-        match rows.entry(key.expose().to_string()) {
-            std::collections::hash_map::Entry::Occupied(_) => Ok(PutOutcome::AlreadyExists),
-            std::collections::hash_map::Entry::Vacant(v) => {
-                v.insert(Entry::Pending(state));
-                Ok(PutOutcome::Stored)
-            }
+        // SECR-10: 鍵は `StateKey` のまま持ち、照合の瞬間だけ `expose()` を借りる。
+        if rows.iter().any(|(k, _)| k.expose() == key.expose()) {
+            return Ok(PutOutcome::AlreadyExists);
         }
+        rows.push((key.clone(), Entry::Pending(state)));
+        Ok(PutOutcome::Stored)
     }
 
     async fn consume_once(
@@ -38,7 +36,7 @@ impl FlowStateStore for MemoryFlowStateStore {
         now_ms: i64,
     ) -> Result<ConsumeOutcome, FlowStoreError> {
         let mut rows = self.rows.lock().map_err(|_| FlowStoreError::Unknown)?;
-        let Some(entry) = rows.get_mut(key.expose()) else {
+        let Some((_, entry)) = rows.iter_mut().find(|(k, _)| k.expose() == key.expose()) else {
             return Ok(ConsumeOutcome::NotFound);
         };
         match entry {

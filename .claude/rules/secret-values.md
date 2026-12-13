@@ -36,7 +36,9 @@ description: >
   - `crates/core/src/external_login/binding_tests.rs` の `MapPort`（`SecretString` で提示された値を保持する試験専用の代替の口。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）
   - `fandhe-auth-core` の `StateToken`（`crates/core/src/external_login.rs`。`SecretString` を持つ。外部ログインの `state`。PLG-5・HOST-4）と、それを持つ `BeginOutcome`（SECR-10・SECR-29）
   - `fandhe-auth-core` の `StateKey`（`crates/core/src/external_login/flow_store.rs`。crate 内。`SecretString` を持つ。進行中の状態の保存の鍵。`Debug` は固定の文字列。SECR-10・SECR-29・SECR-34）と、`FlowState` を運ぶ `ConsumeOutcome`（同ファイル。`Debug` は固定の文字列。SECR-10・SECR-29）
-  - `crates/core/src/external_login/memory_flow_store.rs` の `MemoryFlowStateStore`（`FlowState` と鍵の文字列を持つ試験専用の保存先。`Debug` は実装しない。`#[cfg(test)]`。SECR-10・SECR-29・SECR-32）
+  - `crates/core/src/external_login/memory_flow_store.rs` の `MemoryFlowStateStore`（`FlowState` と `StateKey` を持つ試験専用の保存先。`Debug` は実装しない。`#[cfg(test)]`。SECR-10・SECR-29・SECR-32）
+  - `crates/core/src/external_login/memory_flow_store.rs` の `Entry`（`FlowState` を持つ試験専用の行。非公開で `Debug` は実装しない。`MemoryFlowStateStore` の内側。SECR-10・SECR-29・SECR-32）
+  - `crates/core/src/external_login/flow_store_tests.rs` の `KeyMap`（`SecretString` で提示された `state` を保持する試験専用の代替の口。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）と `IgnoresExpiry`（`FlowState` を持つ試験専用の保存先。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）
   - `crates/core/src/external_login/flow_state_tests.rs` の `Holder`（`BrowserBinding` 経由で秘密値を持つ試験専用の入れ物。関数内の非公開の型。SECR-10・SECR-29・SECR-32）
   - `fandhe-auth-core` の `ConnectionSecrets`（`crates/core/src/secret_provider.rs`。`SecretString` を持つ。SECR-10・SECR-29）
   - `crates/core/src/secret_provider.rs` の試験内の `Holder`（`ConnectionSecrets` 経由で秘密値を持つ試験専用の入れ物。関数内の非公開の型。SECR-10・SECR-29・SECR-32）

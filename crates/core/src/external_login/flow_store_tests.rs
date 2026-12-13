@@ -38,7 +38,7 @@ fn assert_send<T: Send>(_: &T) {}
 /// 値ごとに番号を割り当てる代替の口。
 #[derive(Default)]
 struct KeyMap {
-    seen: Mutex<Vec<String>>,
+    seen: Mutex<Vec<SecretString>>,
     fail: AtomicBool,
     calls: AtomicUsize,
 }
@@ -52,9 +52,9 @@ impl StateKeyPort for KeyMap {
         let mut seen = self.seen.lock().unwrap();
         let idx = seen
             .iter()
-            .position(|v| v == state.expose())
+            .position(|v| v.expose() == state.expose())
             .unwrap_or_else(|| {
-                seen.push(state.expose().to_string());
+                seen.push(SecretString::new(state.expose().to_string()));
                 seen.len() - 1
             });
         StateKey::new(SecretString::new(format!("key{idx}"))).ok_or(StateKeyPortFailed)
@@ -290,9 +290,15 @@ fn port_and_store_failures_are_rejected_fail_closed() {
     let keys = KeyMap::default();
     let out = begin(&Seq::new(), "b-1");
     let p = presented(&out);
+    let v = out.state().expose().to_string();
     for err in [FlowStoreError::Retryable, FlowStoreError::Unknown] {
         let b = run(store_flow_state(&out, &keys, &Broken(err))).unwrap_err();
         assert_eq!(b.reason(), BeginRejectReason::StateStoreUnavailable);
+        // PLG-32・SECR-11: 保存の失敗の表示は他の理由と同じ形で、秘密値を含まない。
+        for s in [b.to_string(), format!("{b:?}"), format!("{b:#?}")] {
+            assert!(!s.contains(&v), "state leaked");
+            assert!(!s.contains("b-1"), "binding leaked");
+        }
         let c = run(consume_flow_state(&p, 1, &keys, &Broken(err))).unwrap_err();
         assert_eq!(c.reason(), CompleteRejectReason::DependencyUnavailable);
     }
