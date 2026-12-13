@@ -304,6 +304,7 @@ mod tests {
     }
 
     // 網羅の match: 方式を足すと、ここで受けるか拒否するかの選択を強制される（PLG-24）。
+    // 方式を足したら下の ALL にも足す（ALL は手書きで、漏れは型では検知できない）。
     fn expected(m: ExternalAuthMethod) -> Result<(), PluginRegisterError> {
         match m {
             ExternalAuthMethod::Oidc | ExternalAuthMethod::OAuth => Ok(()),
@@ -311,6 +312,7 @@ mod tests {
         }
     }
 
+    // 全方式の一覧。ExternalAuthMethod に列挙子を足したら expected と一緒に更新する。
     const ALL: [ExternalAuthMethod; 3] = [
         ExternalAuthMethod::Oidc,
         ExternalAuthMethod::OAuth,
