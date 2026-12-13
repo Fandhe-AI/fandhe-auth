@@ -6,7 +6,9 @@
 //! 口の形は `D-2026-11-21-8`（HOST-21 の追記）に従い、特定のランタイムに依存しない（DPOL-1）。`actor`・`resource` は
 //! 不透明な識別子で、組込み先の組織・所属の型を含まない（LIB-3）。
 //!
-//! 本段で扱わないもの: 誤りを拒否へ畳む処理と外向きの応答の同形化（HOST-15。#5286）、人の承認を `Allow` だけで通さない規則
+//! 誤りを拒否へ畳む処理は [`authorize_admin_action`]（HOST-15。#5286）。
+//!
+//! 本段で扱わないもの: 人の承認を `Allow` だけで通さない規則
 //! （HOST-16・HAPR-1。#5287）、代替アダプター（#5288）、契約テスト（#5289）、`HostDeps` と `dyn` の取り方（TASK-714）。
 //!
 //! # 型で閉じる道
@@ -67,6 +69,9 @@ use core::fmt;
 use core::future::Future;
 
 use crate::external_login::IdentifierError;
+
+mod decide;
+pub use decide::{AdminActionDenied, HostAuthorized, authorize_admin_action};
 
 /// 操作する本人の不透明な識別子。空文字だけを拒否し、正規化しない（LIB-3）。
 ///
@@ -148,7 +153,7 @@ pub enum Decision {
 /// 認可の呼び出しの失敗の種別。欄・`source`・文字列を持たない（SECR-23）。
 ///
 /// 外向きの応答に出さず、認可の拒否と区別しない同じ形にする。本体はどの種別も拒否として扱う
-/// （HOST-15。畳み込みの実装は #5286）。集合は〔提案〕。
+/// （HOST-15。畳み込みは [`authorize_admin_action`]）。集合は〔提案〕。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AuthorizeError {
