@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 外部ログイン Plugin の引数が、当該の接続と流れに限られることを走査する（TASK-737 (2/6)・PLG-20・HOST-3・HOST-8）。
+# 外部ログイン Plugin の引数が、当該の接続と流れに限られることを走査する（TASK-737 (2/6)・PLG-20・HOST-3）。
 # 走査の対象の trait `ExternalLoginPlugin` の各メソッドの引数に、5 種（ストレージ・秘密の保管全体と鍵の材料・`HostDeps` 全体・
 # 他の接続の設定・DB のハンドル）が無いことを、名前の禁止リストで数える。許可リスト（6 種だけを許す照合）は作らない
 # （`CallbackInput` の扱いは記録の 3(c) の人の判断待ちで、この走査は判定しない）。
@@ -41,27 +41,27 @@ trap 'rm -rf -- "${TMP:-}"' EXIT
 # awk の本体。入力は「パス<TAB>行番号<TAB>本文」（コメント行を除いた行）。
 AWK_PROG='
 function idforb(id) {
+  if (id in ALIAS) return 1
   if (id ~ /(Store|Storage|Repository|Repo|Pool|Database|Db)$/) return 1
   return (id in EXACT)
 }
-function idp3(id) { return (id in P3SET) }
+function idp3(id) { return (id in P3SET) || (id in ALIAS) }
 function forb(s, mode,   rest, id, n) {
   n = 0; rest = s
   while (match(rest, /[A-Za-z_][A-Za-z0-9_]*/)) {
     id = substr(rest, RSTART, RLENGTH); rest = substr(rest, RSTART + RLENGTH)
     if (mode == 0) { if (idforb(id)) n++ } else if (idp3(id)) n++
   }
-  if (mode == 0 && (s ~ /(Vec|VecDeque|HashMap|BTreeMap|HashSet|BTreeSet|Iterator)[ \t]*<[^>]*Connection(Config|Secrets)/ || s ~ /\[[ \t]*Connection(Config|Secrets)/)) n++
+  if (mode == 0 && (s ~ /(Vec|VecDeque|HashMap|BTreeMap|HashSet|BTreeSet|Iterator)[ \t]*<[^>]*Connection(Config|Secrets)/ || s ~ /\[[ \t]*(&[ \t]*(mut[ \t]+)?)*Connection(Config|Secrets)/)) n++
   return n
 }
-function viol(rule, where, extra) {
+function viol(rule, where, extra,   key) {
   key = rule SUBSEP where
   if (key in SEEN) return
   SEEN[key] = 1; V++
   print rule " " where extra
 }
 function inc(msg) { I++; print "I " msg }
-function nextchar(s, k) { return substr(s, k, 1) }
 # 行 i から本体の終わりの行を返す。見つからなければ 0
 function endof(i,   j, k, s, c, depth, brk, started) {
   depth = 0; brk = 0; started = 0
@@ -96,6 +96,15 @@ END {
   for (i in ex) EXACT[ex[i]] = 1
   split("SecretProvider KeyProvider KeyMaterial HostDeps ConnectionLookup PluginRegistry db_contract", p3, " ")
   for (i in p3) P3SET[p3[i]] = 1
+  # `X as Y` の X が禁止の語なら Y も禁止の語として扱う（別名で取り込んだ型の見落とし防止。PLG-20・HOST-3）
+  for (i = 1; i <= n; i++) {
+    rest = T[i]
+    while (match(rest, /[A-Za-z_][A-Za-z0-9_]*[ \t]+as[ \t]+[A-Za-z_][A-Za-z0-9_]*/)) {
+      al = substr(rest, RSTART, RLENGTH); rest = substr(rest, RSTART + RLENGTH)
+      na = split(al, ap, /[ \t]+/)
+      if (idforb(ap[1]) || (ap[1] in P3SET)) ALIAS[ap[na]] = 1
+    }
+  }
   V = 0; I = 0
   tre = "(^|[^A-Za-z0-9_])trait[ \t]+ExternalLoginPlugin($|[^A-Za-z0-9_])"
   cnt = 0; defi = 0
@@ -217,6 +226,16 @@ EOF
   tcase S5b P1 'x: &[ConnectionConfig]'
   tcase S6a P1 'x: &PgPool'
   tcase S6b P1 'x: &db_contract::Handle'
+  tcase S5c P1 'x: &[&ConnectionConfig]'
+  tcase S5d P1 'x: &[&mut ConnectionSecrets]'
+  d="$(newfx)"
+  fx "${d}" crates/x/src/lib.rs <<'EOF2'
+use core::secret_provider::SecretProvider as Provider;
+pub trait ExternalLoginPlugin {
+    fn begin(&self, x: &dyn Provider) -> u8;
+}
+EOF2
+  expect S19 1 P1 "${d}"
   d="$(newfx)"
   fx "${d}" crates/x/src/lib.rs <<'EOF'
 pub trait ExternalLoginPlugin {
