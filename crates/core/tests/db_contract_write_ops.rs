@@ -53,9 +53,8 @@ fn signatures(src: &str) -> Vec<(String, String)> {
     out
 }
 
-/// 違反の理由を返す（無ければ `None`）。
-fn violation(name: &str, sig: &str) -> Option<&'static str> {
-    let first = name.split('_').next().unwrap_or("");
+/// R1（汎用の名前）の違反の理由を返す（無ければ `None`）。
+fn r1_violation(name: &str) -> Option<&'static str> {
     let parts: Vec<&str> = name.split('_').collect();
     if VERBS.contains(&name) {
         return Some("R1: 汎用の動詞だけの名前");
@@ -63,7 +62,12 @@ fn violation(name: &str, sig: &str) -> Option<&'static str> {
     if parts.len() == 2 && VERBS.contains(&parts[0]) && NOUNS.contains(&parts[1]) {
         return Some("R1: 汎用の動詞＋汎用の名詞の名前");
     }
-    if TX_WORDS.contains(&first) {
+    None
+}
+
+/// R2（原子性の外出し）の違反の理由を返す（無ければ `None`）。名前は全トークンを照合する。
+fn r2_violation(name: &str, sig: &str) -> Option<&'static str> {
+    if name.split('_').any(|p| TX_WORDS.contains(&p)) {
         return Some("R2: 原子性の開始・終了を操作として外に出す名前");
     }
     if TX_TYPES.iter().any(|t| sig.contains(t)) {
@@ -104,8 +108,13 @@ fn detector_catches_generic_shapes() {
         ("begin", "begin(&self) -> Tx<'_>"),
         ("rollback_all", "rollback_all(&self)"),
         ("consume", "consume(&self, tx: &mut Transaction)"),
+        ("acquire_lock", "acquire_lock(&self)"),
+        ("create_savepoint", "create_savepoint(&self)"),
     ] {
-        assert!(violation(n, s).is_some(), "{n} を検出できない");
+        assert!(
+            r1_violation(n).is_some() || r2_violation(n, s).is_some(),
+            "{n} を検出できない"
+        );
     }
     for (n, s) in [
         ("consume", "consume(&self, now: u64)"),
@@ -113,8 +122,14 @@ fn detector_catches_generic_shapes() {
         ("delete_credential", "delete_credential(&self)"),
         ("revoke_session", "revoke_session(&self)"),
     ] {
-        assert!(violation(n, s).is_none(), "{n} を誤検出した");
+        assert!(
+            r1_violation(n).is_none() && r2_violation(n, s).is_none(),
+            "{n} を誤検出した"
+        );
     }
+    // R1 と R2 は独立に評価する（R1 の違反が R2 を隠さない）。
+    assert!(r1_violation("insert").is_some() && r2_violation("insert", "insert()").is_none());
+    assert!(r2_violation("begin", "begin()").is_some() && r1_violation("begin").is_none());
     let sigs = signatures("// fn insert();\npub trait X {\n    fn consume(&self) -> R;\n}\n");
     assert_eq!(sigs.len(), 1);
     assert_eq!(sigs[0].0, "consume");
@@ -134,10 +149,8 @@ fn audb_scan_is_not_vacuous() {
 #[test]
 fn audb_1_write_ops_have_domain_names() {
     for (f, s) in contract_sources() {
-        for (n, sig) in signatures(&s) {
-            if let Some(r @ ("R1: 汎用の動詞だけの名前" | "R1: 汎用の動詞＋汎用の名詞の名前")) =
-                violation(&n, &sig)
-            {
+        for (n, _) in signatures(&s) {
+            if let Some(r) = r1_violation(&n) {
                 panic!("{f}: fn {n}: {r}");
             }
         }
@@ -148,7 +161,7 @@ fn audb_1_write_ops_have_domain_names() {
 fn audb_2_no_transaction_exposed() {
     for (f, s) in contract_sources() {
         for (n, sig) in signatures(&s) {
-            if let Some(r) = violation(&n, &sig) {
+            if let Some(r) = r2_violation(&n, &sig) {
                 panic!("{f}: fn {n}: {r}");
             }
         }
