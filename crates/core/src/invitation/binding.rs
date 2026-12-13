@@ -1,0 +1,306 @@
+//! 開始したブラウザへの結び付けの検査（仮称。#414・`TASK-246` の 4/6。`LIFE-9`）。
+//!
+//! 役割: 招待で登録を始めたブラウザに付けた結び付けの値を、登録の完了のときに、その開始で保存した state と照らす。
+//! 照合が通ったことの印 [`RegistrationBindingVerified`] を作る道は [`decide_binding_reason`] の成功だけで、
+//! 完了の側（`TASK-247`）がこの印を要求する形で繋ぐ。別のブラウザ・別の開始・追加用の state・使用済み・期限切れは拒否する（fail-closed）。
+//!
+//! 境界: 値の生成・`__Host-reg` の発行と消去（`CSRF-50`）・DB の照会・ハッシュ化は組込み先の担当（`LIB-1`・`D-2026-10-30-1`）。
+//! 本体はハッシュも定数時間の比較も持たず（`DPOL-47`。保存の形は `SECR-34`）、組込み先が [`RegistrationStateLookup`] の中で
+//! 値を照らした結果 [`BindingMatch`] を受けて判定する。時刻は UTC のミリ秒で引数から受ける（`AUDB-16`）。
+//!
+//! 限界: 照合が正しいこと（ハッシュの種類・比較の仕方）は型では縛れず、組込み先の実装とストレージの契約テスト
+//! （`TASK-718`・`TASK-588`）に頼る。外へ出す拒否は `InviteInvalid` の 1 種類で理由を運ばない（`THRT-25`）。
+//! 応答の同形・時間の差は `TASK-473`。名前・形は仮称で、crate の外に出さない。この module があることは `LIFE-9` を満たしたことを意味しない（`ACPT-7`）。
+
+use core::fmt;
+
+use fandhe_auth_secret::SecretString;
+
+use super::InviteInvalid;
+
+/// state の種類。追加用の state を招待の完了に使う取り違えを拒否するため（`LIFE-9`）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "kept crate-private until the binding contract is decided (TASK-584)"
+    )
+)]
+pub(crate) enum RegistrationStateKind {
+    /// 招待の登録用。
+    InviteRegistration,
+    /// passkey の追加用。
+    AddCredential,
+}
+
+/// state の使用の状態。一度だけ消費することは store の担当（`AUDB-9`）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "kept crate-private until the binding contract is decided (TASK-584)"
+    )
+)]
+pub(crate) enum RegistrationStateUse {
+    /// 未使用。
+    Unused,
+    /// 使用済み。
+    Consumed,
+}
+
+/// 組込み先の照合の結果。
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "kept crate-private until the binding contract is decided (TASK-584)"
+    )
+)]
+pub(crate) enum BindingMatch {
+    /// この開始の結び付けと一致した。
+    Matched,
+    /// 別の開始の結び付けだった。
+    Mismatched,
+    /// state に結び付けが保存されていない。
+    NotStored,
+}
+
+macro_rules! fixed_debug {
+    ($($t:ident),*) => {$(
+        impl fmt::Debug for $t {
+            /// 固定の文字列だけを書く（`SECR-11`・`THRT-25`）。
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(stringify!($t))
+            }
+        }
+    )*};
+}
+
+fixed_debug!(RegistrationStateKind, RegistrationStateUse, BindingMatch);
+
+/// 見つかった state の、判定に要る部分。
+#[derive(Clone, Copy)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "kept crate-private until the binding contract is decided (TASK-584)"
+    )
+)]
+pub(crate) struct RegistrationStateView {
+    kind: RegistrationStateKind,
+    use_state: RegistrationStateUse,
+    binding: BindingMatch,
+    expires_at_ms: i64,
+}
+
+impl RegistrationStateView {
+    /// 種類・使用の状態・照合の結果・期限（UTC のミリ秒。`AUDB-16`）から作る。
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "kept crate-private until the binding contract is decided (TASK-584)"
+        )
+    )]
+    pub(crate) fn new(
+        kind: RegistrationStateKind,
+        use_state: RegistrationStateUse,
+        binding: BindingMatch,
+        expires_at_ms: i64,
+    ) -> Self {
+        Self {
+            kind,
+            use_state,
+            binding,
+            expires_at_ms,
+        }
+    }
+}
+
+/// 組込み先が照会して渡す結果。照会の失敗はここに入れない（`AVLB-22`）。
+#[derive(Clone, Copy)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "kept crate-private until the binding contract is decided (TASK-584)"
+    )
+)]
+pub(crate) enum RegistrationStateRecord {
+    /// 該当する state が無い。
+    NotFound,
+    /// 該当する state がある。
+    Found(RegistrationStateView),
+}
+
+/// 照会の失敗（DB 不達など）。理由も値も運ばない（`SECR-23`〜`SECR-27`）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "kept crate-private until the binding contract is decided (TASK-584)"
+    )
+)]
+pub(crate) struct RegistrationStateLookupFailed;
+
+fixed_debug!(
+    RegistrationStateView,
+    RegistrationStateRecord,
+    RegistrationStateLookupFailed
+);
+
+/// 結び付けの値から state を引く読み取りだけの口。組込み先が実装する想定。
+///
+/// 値のハッシュ化と照らし方は実装側が行う（`DPOL-47`・`SECR-34`）。どの state を引くかは実装側が要求ごとに持つ。
+/// 該当なしは `Ok(NotFound)` で返し、`Err` は照会の失敗だけに使う（理由で使い分けると列挙の差になる。`THRT-25`）。
+// TODO(TASK-584): 契約 trait の置き場と同期／非同期を決め直す。
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "kept crate-private until the binding contract is decided (TASK-584)"
+    )
+)]
+pub(crate) trait RegistrationStateLookup {
+    /// 提示された結び付けの値で state を引く。
+    ///
+    /// # Errors
+    /// 照会の失敗（`AVLB-22` の経路）。
+    fn find(
+        &self,
+        presented: &SecretString,
+    ) -> Result<RegistrationStateRecord, RegistrationStateLookupFailed>;
+}
+
+/// 結び付けの照合が通ったことの印。外から作れず、複製できない。完了の側（`TASK-247`）が要求する。
+#[must_use]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "kept crate-private until the binding contract is decided (TASK-584)"
+    )
+)]
+pub(crate) struct RegistrationBindingVerified {
+    _private: (),
+}
+
+impl fmt::Debug for RegistrationBindingVerified {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RegistrationBindingVerified")
+    }
+}
+
+/// 内部の拒否の理由。crate の外に出さない。
+// TODO(#5814): `UniformFailure`（UISF-31）への畳み込みを足す。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BindingRejectReason {
+    Missing,
+    NotFound,
+    Mismatched,
+    NotStored,
+    WrongKind,
+    Consumed,
+    Expired,
+}
+
+impl fmt::Debug for BindingRejectReason {
+    /// 列挙子名も出さない（`THRT-25`）。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("BindingRejectReason")
+    }
+}
+
+impl From<BindingRejectReason> for InviteInvalid {
+    /// 理由を捨てて 1 種類に畳む（`THRT-25`）。crate の中だけの変換。
+    fn from(_: BindingRejectReason) -> Self {
+        InviteInvalid
+    }
+}
+
+/// [`RegistrationBinding::verify`] の失敗。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RegistrationBindingError {
+    /// 照合が通らない（組込み先は 1 種類に写す。`THRT-25`）。
+    Invalid(InviteInvalid),
+    /// 照会の失敗（組込み先の誤りの経路。`AVLB-22`）。
+    LookupFailed,
+}
+
+impl fmt::Debug for RegistrationBindingError {
+    /// 列挙子名も出さない（`THRT-25`）。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RegistrationBindingError")
+    }
+}
+
+/// 照会の結果と時刻から、結び付けの照合が通るかを決める。印を作る箇所はここだけ。
+///
+/// 通るのは「見つかった・招待用・未使用・結び付けが一致・`now_ms < expires_at_ms`」だけ（`exp` ちょうども拒否。`AUDB-16`）。
+pub(crate) fn decide_binding_reason(
+    record: &RegistrationStateRecord,
+    now_ms: i64,
+) -> Result<RegistrationBindingVerified, BindingRejectReason> {
+    let RegistrationStateRecord::Found(view) = record else {
+        return Err(BindingRejectReason::NotFound);
+    };
+    // LIFE-9 (3): 追加用の state では招待の完了に進めない。
+    if view.kind != RegistrationStateKind::InviteRegistration {
+        return Err(BindingRejectReason::WrongKind);
+    }
+    if view.use_state != RegistrationStateUse::Unused {
+        return Err(BindingRejectReason::Consumed);
+    }
+    // LIFE-9: 別のブラウザ・別の開始の結び付けでは完了できない。
+    match view.binding {
+        BindingMatch::Matched => {}
+        BindingMatch::Mismatched => return Err(BindingRejectReason::Mismatched),
+        BindingMatch::NotStored => return Err(BindingRejectReason::NotStored),
+    }
+    // AUDB-16: now < expires_at のときだけ有効。
+    if now_ms < view.expires_at_ms {
+        Ok(RegistrationBindingVerified { _private: () })
+    } else {
+        Err(BindingRejectReason::Expired)
+    }
+}
+
+/// 開始したブラウザへの結び付けの検査の入口（仮称。`LIFE-9`）。
+pub(crate) struct RegistrationBinding;
+
+impl RegistrationBinding {
+    /// 提示された結び付けの値を照会し、判定する。値が無ければ照会を呼ばない。
+    ///
+    /// # Errors
+    /// 照合が通らなければ [`RegistrationBindingError::Invalid`]、照会の失敗なら [`RegistrationBindingError::LookupFailed`]。
+    // TODO(TASK-247): 完了の側がこの印を要求する形で繋ぐ。
+    // TODO(TASK-250): state の有効時間の値の宣言（本番の値を推測で置かない）。
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "kept crate-private until the binding contract is decided (TASK-584)"
+        )
+    )]
+    pub(crate) fn verify(
+        presented: Option<&SecretString>,
+        lookup: &impl RegistrationStateLookup,
+        now_ms: i64,
+    ) -> Result<RegistrationBindingVerified, RegistrationBindingError> {
+        let Some(value) = presented else {
+            return Err(RegistrationBindingError::Invalid(InviteInvalid::from(
+                BindingRejectReason::Missing,
+            )));
+        };
+        let record = lookup
+            .find(value)
+            .map_err(|_| RegistrationBindingError::LookupFailed)?;
+        decide_binding_reason(&record, now_ms)
+            .map_err(|r| RegistrationBindingError::Invalid(InviteInvalid::from(r)))
+    }
+}
