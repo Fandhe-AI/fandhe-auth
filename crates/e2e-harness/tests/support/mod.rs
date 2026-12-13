@@ -5,6 +5,8 @@
 #![allow(dead_code)]
 
 #[cfg(unix)]
+pub mod conformance;
+#[cfg(unix)]
 pub mod passkey;
 
 use std::io::{Read, Write};

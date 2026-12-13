@@ -11,7 +11,7 @@ E2E のハーネス。2026-11-04 の追随で、画面の E2E は組込み先に
 ## 含めないもの
 
 - 画面の E2E と画面の識別子: 組込み先の担当（`LGUI-35`。移管済み）
-- 適合性試験の実行環境: 組込み先の担当（`DPOL-27`）。ログイン操作の方式の設計は `docs/harness/conformance-login.md`（`TASK-675`）
+- 適合性試験の実行環境: 組込み先の担当（`DPOL-27`）。ログイン操作の方式の設計は `docs/harness/conformance-login.md`（`TASK-675`）。操作の部品は `crates/e2e-harness` の `conformance_login`（2/4）
 - Safari・実機: `TASK-784`・`TASK-75`〜`TASK-78`
 - 結合試験: `TASK-10`（`docs/harness/integration.md`）
 - 計測と負荷: `TASK-12`。障害注入: `TASK-13`

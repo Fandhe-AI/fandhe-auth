@@ -104,3 +104,21 @@ PoC-6 の (a') を一般化する。ホスト名・ポート・セレクタ・�
 | 2/4（#1030） | Chrome・Firefox のハーネス |
 | 3/4（#1031） | ログインを要する 30 モジュール |
 | 4/4（#1032） | 本番のビルドに試験用のコードが無いことの確認 |
+
+## 11. 2/4 の実装（#1030）
+
+追記。上の文は記録した時点のもので、書き換えない。
+
+- 置いたもの: `crates/e2e-harness` の `conformance_login`（`AllowedOrigins`・`LoginSelectors`・`CallbackMatcher`・`LoginTarget`・
+  `LoginPlan`・`login_once`・`LoginOutcome`）と、`WebDriverSession` の要素の検索・click・現在の URL・同期スクリプトの命令。
+  開く URL を入力に、許可 origin（loopback の `scheme://host:port` の完全一致）の中でログイン画面のボタンを押し、
+  callback の origin・path と「結果を送り終えた印」の要素が揃うまで待つ。許可 origin の外へ出たら押さずに止める。
+- 範囲: 2 節の案 A を、人に伺えない自動運転の安全側の既定として採った。これは判定ではなく、2・4・5・7・9 節は人の判定待ちのまま。
+  suite の起動・REST の操作（案 B）・TLS の依存は足していない。
+- 試験: 偽のドライバでの命令の形と前検査の試験（CI で流れる。合格に数えない）と、Chrome・Firefox の `#[ignore]` の試験
+  （`make e2e-chrome`・`make e2e-firefox`）。後者は試験用の 2 つの origin（fixture）に対して、GET での登録・再認証・POST の送信元からの送信・
+  許可リスト外の拒否を確かめる。fixture は「通常のログイン画面」でも「suite」でもなく、その結果を 7 節の待ちの間の確認に
+  数えるかは人の判定待ち。結果は〔仮想〕（ACPT-7・ACPT-8）。
+- 受け入れ条件 1（両ブラウザで suite の URL を開いてログインできる）は、suite・Provider・通常のログイン画面の実体
+  （`TASK-716`・`TASK-112`・組込み先の実行環境）が無いため字句どおりには未達で、残る。
+- Firefox: この環境に geckodriver・Firefox が無く、Firefox の実ブラウザの試験は未検証。
