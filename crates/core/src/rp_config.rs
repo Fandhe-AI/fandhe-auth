@@ -19,7 +19,7 @@
 //! 本番の区分（`PKEY-17`・`PKEY-18`・`PKEY-40`）は、RP ID が正規形の DNS 名（2 ラベル以上・`localhost` でない）で、全ての origin が
 //! 正規形の `https://<host>[:<port>]` かつ host が RP ID と等しいか `.` + RP ID で終わる組だけを受理する。未実装の名前付き拒否
 //! （localhost #406・1 ラベル #407・http #408）は `ProductionRulesPending` で拒否する（fail-closed）。
-//! 複数ラベルの公開サフィックスは #407 まで判定できず、受理されうる（`PKEY-19`）。本体は本番のホスト名の値を持たず、
+//! 公開サフィックスは #407 まで完全には判定できない。既知の 2 ラベルの形（`co.uk` 等）だけ拒否し、それ以外は受理されうる（`PKEY-19`）。本体は本番のホスト名の値を持たず、
 //! 値は組込み先が設定で渡す（当て込みは `TASK-200`）。試験の `auth.example.test` は仮の値。
 //! 開発の区分で拒否する「本番の RP ID を名乗り origin が localhost の組」は、`PKEY-18`・`PKEY-40` (b) の suffix の拒否と
 //! 衝突するため本番でも拒否のまま残す（`PKEY-17` の「同じ組は本番で受理」との食い違いは人の確認待ち）。
@@ -82,7 +82,7 @@ pub(crate) enum RejectReason {
     ProductionRulesPending,
     /// 本番の区分で RP ID が正規形の DNS 名でない。
     ProductionRpIdMalformed,
-    /// 本番の区分で origin が正規形の `http(s)://` でない。
+    /// 本番の区分で origin が正規形の `http(s)://<DNS 名>[:<port>]` でない（host の DNS 名・port の検査を含む）。
     ProductionOriginMalformed,
     /// 本番の区分で origin の host が RP ID と等しくも下位でもない（`PKEY-18`・`PKEY-40` (b)）。
     ProductionRpIdNotOriginSuffix,
@@ -192,16 +192,17 @@ impl RpConfig {
                 if self.origins.is_empty() {
                     return reject(RejectReason::NoOrigin);
                 }
+                // 形式不正の RP ID は、localhost・1 ラベルの判定より先に ProductionRpIdMalformed で拒否する。
+                if !is_dns_name(&self.rp_id) {
+                    return reject(RejectReason::ProductionRpIdMalformed);
+                }
                 // TODO(#406): 本番の localhost と *.localhost の RP ID を名前の付いた理由に置き換える。
                 if self.rp_id == "localhost" || self.rp_id.ends_with(".localhost") {
                     return reject(RejectReason::ProductionRulesPending);
                 }
-                // TODO(#407): 公開サフィックスの判定で置き換える。
-                if !self.rp_id.contains('.') && is_dns_name(&self.rp_id) {
+                // TODO(#407): 公開サフィックスの判定で置き換える。1 ラベルの RP ID と、既知の 2 ラベルの公開サフィックスの形を拒否する。
+                if !self.rp_id.contains('.') || looks_like_two_label_public_suffix(&self.rp_id) {
                     return reject(RejectReason::ProductionRulesPending);
-                }
-                if !is_dns_name(&self.rp_id) {
-                    return reject(RejectReason::ProductionRpIdMalformed);
                 }
                 let mut parsed = Vec::with_capacity(self.origins.len());
                 for o in &self.origins {
@@ -223,6 +224,16 @@ impl RpConfig {
                 Ok(())
             }
         }
+    }
+}
+
+/// PKEY-19: `co.uk` のような ccTLD 配下の 2 ラベルの公開サフィックスの形（網羅ではない。完全な判定は #407）。
+/// 判定できない形は受理側に残るため、拒否の漏れは #407 まで既知の限界とする。
+fn looks_like_two_label_public_suffix(rp_id: &str) -> bool {
+    const SECOND_LEVEL: [&str; 8] = ["co", "com", "org", "net", "gov", "edu", "ac", "or"];
+    match rp_id.split_once('.') {
+        Some((sld, tld)) => tld.len() == 2 && !tld.contains('.') && SECOND_LEVEL.contains(&sld),
+        None => false,
     }
 }
 
@@ -527,6 +538,30 @@ mod tests {
                 reason(prod(rp_id, &["https://auth.example.test"])),
                 RejectReason::ProductionRulesPending,
                 "{rp_id}"
+            );
+        }
+    }
+
+    // PKEY-19: 2 ラベルの公開サフィックスの形は #407 が名前を付けるまで拒否。
+    #[test]
+    fn production_rejects_two_label_public_suffix_rp_id_until_407() {
+        for (rp_id, origin) in [("co.uk", "https://app.co.uk"), ("com.au", "https://com.au")] {
+            assert_eq!(
+                reason(prod(rp_id, &[origin])),
+                RejectReason::ProductionRulesPending,
+                "{rp_id}"
+            );
+        }
+    }
+
+    // 形式不正の *.localhost は Malformed が先。
+    #[test]
+    fn production_malformed_localhost_names_are_malformed() {
+        for rp_id in [".localhost", "A.localhost"] {
+            assert_eq!(
+                reason(prod(rp_id, &["https://auth.example.test"])),
+                RejectReason::ProductionRpIdMalformed,
+                "{rp_id:?}"
             );
         }
     }
