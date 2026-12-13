@@ -1,0 +1,42 @@
+//! TASK-584 2/8: 14 の領域の trait が crate の外から使える（AUDB-1）。
+
+use fandhe_auth_core::db_contract::*;
+
+struct Unit;
+impl PrincipalStore for Unit {}
+impl CredentialStore for Unit {}
+impl WebauthnStateStore for Unit {}
+impl AuthCodeStore for Unit {}
+impl TokenStore for Unit {}
+impl SessionStore for Unit {}
+impl DeviceRequestStore for Unit {}
+impl InvitationStore for Unit {}
+impl RecoveryCodeStore for Unit {}
+impl SigningKeyStore for Unit {}
+impl AuditStore for Unit {}
+impl RevocationStore for Unit {}
+impl RateLimitStore for Unit {}
+impl IssuanceStore for Unit {}
+
+fn assert_all<
+    T: PrincipalStore
+        + CredentialStore
+        + WebauthnStateStore
+        + AuthCodeStore
+        + TokenStore
+        + SessionStore
+        + DeviceRequestStore
+        + InvitationStore
+        + RecoveryCodeStore
+        + SigningKeyStore
+        + AuditStore
+        + RevocationStore
+        + RateLimitStore
+        + IssuanceStore,
+>() {
+}
+
+#[test]
+fn audb_1_all_domain_traits_are_usable_from_outside() {
+    assert_all::<Unit>();
+}
