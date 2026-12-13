@@ -128,6 +128,7 @@ END {
         # 別名（`X as Y`）は元の名前の定義も同じ深さでたどる（連鎖は 6 段まで）
         tn[1] = nm; nt = 1; cur = nm
         while ((cur in ORIG) && nt < 7) { cur = ORIG[cur]; tn[++nt] = cur }
+        if (cur in ORIG) inc("P2: alias chain of " nm " is too long; cannot inspect")
         for (ti = 1; ti <= nt; ti++) {
         dre = "(^|[^A-Za-z0-9_])(struct|enum|type|trait|union)[ \t]+" tn[ti] "($|[^A-Za-z0-9_])"
         for (i = 1; i <= n; i++) {
@@ -265,6 +266,23 @@ pub struct Ctx {
 }
 EOF4
   expect S21 1 P2 "${d}"
+  d="$(newfx)"
+  fx "${d}" crates/x/src/lib.rs <<'EOF5'
+use crate::Ctx as M1;
+use crate::M1 as M2;
+use crate::M2 as M3;
+use crate::M3 as M4;
+use crate::M4 as M5;
+use crate::M5 as M6;
+use crate::M6 as Context;
+pub trait ExternalLoginPlugin {
+    fn begin(&self, c: &Context) -> u8;
+}
+pub struct Ctx {
+    secrets: Arc<dyn SecretProvider>,
+}
+EOF5
+  expect S22 2 - "${d}"
   d="$(newfx)"
   fx "${d}" crates/x/src/lib.rs <<'EOF'
 pub trait ExternalLoginPlugin {
