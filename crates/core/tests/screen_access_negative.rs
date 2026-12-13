@@ -1,0 +1,105 @@
+//! 画面の到達と登録の導線の規則の負の試験（TASK-770 6/8・#5791）。
+//! 根拠: UISF-1・SESS-44・SESS-4・UISF-3・UISF-27・UISF-28・LIFE-5。公開 API だけで拒否の判定を固定する。
+//! 範囲外: 正の側（`Some(Invitation)` が `CreateIdentity` に進むこと）の対照と契約テスト・変異の検知（#5792）、使い方の文書（#5793）、出所を `None` に写す実行と画面の走査（組込み先）。
+//! 限界: 〔仮想〕の確認で、UISF-3・UISF-27・UISF-28 を満たした根拠にならず確定にもしない（ACPT-7）。人のレビュー（TASK-83）の代わりにならない。
+
+use fandhe_auth_core::screen_access::{
+    AccessDecision, ExistingIdentityEntry, RegistrationEntry, RegistrationEntryDecision,
+    RegistrationEntryRule, Screen, ScreenAccessRule, SessionState,
+};
+
+/// 期待の画面。実装の表から導かず、試験側のリテラルで持つ。
+const SCREENS: [Screen; 3] = [Screen::Home, Screen::Passkeys, Screen::Sessions];
+
+/// 描画に進めない 4 状態（UISF-1 の 5 状態から `Valid` を除く）。
+const NON_VALID: [SessionState; 4] = [
+    SessionState::NoCookie,
+    SessionState::Revoked,
+    SessionState::Expired,
+    SessionState::Malformed,
+];
+
+fn assert_redirected_on_every_screen(state: SessionState) {
+    for screen in SCREENS {
+        assert_eq!(
+            screen.access_rule().decide(state),
+            AccessDecision::RedirectToLogin,
+            "{screen:?} {state:?}"
+        );
+    }
+    assert_eq!(
+        ScreenAccessRule::RequiresSession.decide(state),
+        AccessDecision::RedirectToLogin,
+        "{state:?}"
+    );
+}
+
+// UISF-1・SESS-4: Cookie なし。同名の Cookie が 2 つの要求も NoCookie に写る（判別は本体の外）。
+#[test]
+fn uisf_1_no_cookie_is_redirected_on_every_screen() {
+    assert_redirected_on_every_screen(SessionState::NoCookie);
+}
+
+// SESS-44: 失効したセッション。
+#[test]
+fn sess_44_revoked_is_redirected_on_every_screen() {
+    assert_redirected_on_every_screen(SessionState::Revoked);
+}
+
+// SESS-44: 期限切れ。絶対期限切れは SESS-4 の範囲で、24 時間・無操作は SESS-21（検討中）で確定の範囲の外。
+#[test]
+fn sess_44_expired_is_redirected_on_every_screen() {
+    assert_redirected_on_every_screen(SessionState::Expired);
+}
+
+// UISF-1: 形の不正な値。
+#[test]
+fn uisf_1_malformed_is_redirected_on_every_screen() {
+    assert_redirected_on_every_screen(SessionState::Malformed);
+}
+
+// UISF-3・UISF-27・UISF-28: ログイン画面・承認画面・復旧コード入力画面・ホーム・外部 IdP・password・メールのリンクは
+// 導線を示せない出所。どれも組込み先が出所を `None` に写し、型は出所を制約しないため、判定への入力は 1 つに収まる。
+#[test]
+fn uisf_3_27_28_origin_without_entry_is_refused() {
+    assert_eq!(
+        RegistrationEntryRule::decide(None),
+        RegistrationEntryDecision::Refuse
+    );
+}
+
+// LIFE-5: 復旧・再招待は本人を作る判定（CreateIdentity）にならない。
+#[test]
+fn life_5_recovery_and_reinvite_never_create_identity() {
+    assert_eq!(
+        RegistrationEntryRule::decide(Some(RegistrationEntry::Recovery)),
+        RegistrationEntryDecision::BindToExistingIdentity(ExistingIdentityEntry::Recovery)
+    );
+    assert_eq!(
+        RegistrationEntryRule::decide(Some(RegistrationEntry::Reinvite)),
+        RegistrationEntryDecision::BindToExistingIdentity(ExistingIdentityEntry::Reinvite)
+    );
+}
+
+// TASK-770 6/8: 負の組を表に並べ、全行が拒否の列挙子と一致すること。
+#[test]
+fn task_770_negative_table_all_rejected() {
+    // 一覧に画面が足されたらここで気づく。足したら期待を見直す。
+    assert_eq!(Screen::ALL.len(), SCREENS.len());
+    for screen in Screen::ALL {
+        assert!(SCREENS.contains(&screen), "{screen:?}");
+    }
+
+    let mut rows = 0;
+    for screen in SCREENS {
+        for state in NON_VALID {
+            rows += 1;
+            assert_eq!(
+                screen.access_rule().decide(state),
+                AccessDecision::RedirectToLogin,
+                "{screen:?} {state:?}"
+            );
+        }
+    }
+    assert_eq!(rows, 12);
+}
