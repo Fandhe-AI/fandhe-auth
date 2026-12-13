@@ -1,6 +1,6 @@
 //! 画面の到達と登録の導線の規則の負の試験（TASK-770 6/8・#5791）。
 //! 根拠: UISF-1・SESS-44・SESS-4・UISF-3・UISF-27・UISF-28・LIFE-5。公開 API だけで拒否の判定を固定する。
-//! 範囲外: 契約テストと変異の検知（#5792）、使い方の文書（#5793）、出所を `None` に写す実行と画面の走査（組込み先）。
+//! 範囲外: 正の側（`Some(Invitation)` が `CreateIdentity` に進むこと）の対照と契約テスト・変異の検知（#5792）、使い方の文書（#5793）、出所を `None` に写す実行と画面の走査（組込み先）。
 //! 限界: 〔仮想〕の確認で、UISF-3・UISF-27・UISF-28 を満たした根拠にならず確定にもしない（ACPT-7）。人のレビュー（TASK-83）の代わりにならない。
 
 use fandhe_auth_core::screen_access::{
@@ -58,36 +58,10 @@ fn uisf_1_malformed_is_redirected_on_every_screen() {
     assert_redirected_on_every_screen(SessionState::Malformed);
 }
 
-// UISF-3: ログイン画面は導線を示せない出所。出所を None に写すのは組込み先で、型は出所を制約しない。
+// UISF-3・UISF-27・UISF-28: ログイン画面・承認画面・復旧コード入力画面・ホーム・外部 IdP・password・メールのリンクは
+// 導線を示せない出所。どれも組込み先が出所を `None` に写し、型は出所を制約しないため、判定への入力は 1 つに収まる。
 #[test]
-fn uisf_3_login_screen_origin_is_refused() {
-    assert_eq!(
-        RegistrationEntryRule::decide(None),
-        RegistrationEntryDecision::Refuse
-    );
-}
-
-// UISF-27: 承認画面の出所も None に写り、登録に進めない。
-#[test]
-fn uisf_27_approval_screen_origin_is_refused() {
-    assert_eq!(
-        RegistrationEntryRule::decide(None),
-        RegistrationEntryDecision::Refuse
-    );
-}
-
-// UISF-28: 復旧コードの入力画面・ホームの出所。
-#[test]
-fn uisf_28_recovery_code_input_and_home_origin_is_refused() {
-    assert_eq!(
-        RegistrationEntryRule::decide(None),
-        RegistrationEntryDecision::Refuse
-    );
-}
-
-// UISF-28: 外部 IdP・password・メールのリンクの出所。
-#[test]
-fn uisf_28_external_idp_password_email_link_origin_is_refused() {
+fn uisf_3_27_28_origin_without_entry_is_refused() {
     assert_eq!(
         RegistrationEntryRule::decide(None),
         RegistrationEntryDecision::Refuse
@@ -117,33 +91,15 @@ fn task_770_negative_table_all_rejected() {
     }
 
     let mut rows = 0;
-    let mut rendered = 0;
     for screen in SCREENS {
         for state in NON_VALID {
             rows += 1;
-            let d = screen.access_rule().decide(state);
-            assert_eq!(d, AccessDecision::RedirectToLogin, "{screen:?} {state:?}");
-            if d == AccessDecision::Render {
-                rendered += 1;
-            }
+            assert_eq!(
+                screen.access_rule().decide(state),
+                AccessDecision::RedirectToLogin,
+                "{screen:?} {state:?}"
+            );
         }
     }
     assert_eq!(rows, 12);
-    assert_eq!(rendered, 0);
-
-    let origins = [
-        "login",
-        "approval",
-        "recovery_code_input_and_home",
-        "external_idp_password_email_link",
-    ];
-    for origin in origins {
-        rows += 1;
-        assert_eq!(
-            RegistrationEntryRule::decide(None),
-            RegistrationEntryDecision::Refuse,
-            "{origin}"
-        );
-    }
-    assert!(rows >= 5);
 }
