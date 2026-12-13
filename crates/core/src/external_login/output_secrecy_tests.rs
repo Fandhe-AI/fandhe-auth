@@ -314,16 +314,25 @@ fn plg_32_plg_38_begin_rejections_are_uniform_and_clean() {
             &RandRng,
         ),
         begin(&login("corp-idp"), &Lookup::Exact("corp-idp"), &DownRng),
+        begin_external_login(
+            &login("corp-idp"),
+            &Lookup::Exact("corp-idp"),
+            &super::plugin_check_tests::registry_of(&[]),
+            FlowId::new("flow-1").unwrap(),
+            1_000,
+            &RandRng,
+        ),
     ]
     .map(Result::unwrap_err);
     // 全ての分類を通ったことを示す。
-    let mut seen = [false; 4];
+    let mut seen = [false; 5];
     for e in &errs {
         match e.reason() {
             BeginRejectReason::ConnectionUnknown => seen[0] = true,
             BeginRejectReason::LookupMismatch => seen[1] = true,
             BeginRejectReason::PurposeNotSupported => seen[2] = true,
             BeginRejectReason::RandomUnavailable => seen[3] = true,
+            BeginRejectReason::PluginNotRegistered => seen[4] = true,
         }
     }
     assert!(seen.iter().all(|s| *s), "not every rejection path was run");
