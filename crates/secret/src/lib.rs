@@ -65,6 +65,30 @@
 /// ```compile_fail
 /// use fandhe_auth_secret::SecretString;
 /// let s = SecretString::new(std::iter::repeat_n('x', 8).collect::<String>());
+/// let _ = s.to_string();
+/// ```
+///
+/// ```compile_fail
+/// use fandhe_auth_secret::SecretString;
+/// let s = SecretString::new(std::iter::repeat_n('x', 8).collect::<String>());
+/// let _ = ToString::to_string(&s);
+/// ```
+///
+/// 試験の「`Display` が無い」検査が効くことの陽性対照。`Display` を持つ型では同じ形が曖昧になり落ちる（SECR-12）。
+///
+/// ```compile_fail
+/// trait AmbiguousIfDisplay<A> {
+///     fn probe() {}
+/// }
+/// struct Marker;
+/// impl<T: ?Sized> AmbiguousIfDisplay<()> for T {}
+/// impl<T: ?Sized + std::fmt::Display> AmbiguousIfDisplay<Marker> for T {}
+/// let _ = <String as AmbiguousIfDisplay<_>>::probe;
+/// ```
+///
+/// ```compile_fail
+/// use fandhe_auth_secret::SecretString;
+/// let s = SecretString::new(std::iter::repeat_n('x', 8).collect::<String>());
 /// let _ = s == s.clone();
 /// ```
 #[derive(Clone)]
@@ -133,6 +157,21 @@ mod tests {
             assert!(!out.contains("len"));
             assert!(!out.chars().any(|c| c.is_ascii_digit()));
         }
+    }
+
+    // SECR-12: Display を実装しない（{} と to_string() で文字列にできない）。
+    // Display を実装すると下の包括 impl と衝突して曖昧になり、コンパイルが落ちる。
+    #[test]
+    fn display_is_not_implemented() {
+        #[allow(dead_code)]
+        trait AmbiguousIfDisplay<A> {
+            fn probe() {}
+        }
+        #[allow(dead_code)]
+        struct Marker;
+        impl<T: ?Sized> AmbiguousIfDisplay<()> for T {}
+        impl<T: ?Sized + std::fmt::Display> AmbiguousIfDisplay<Marker> for T {}
+        let _ = <SecretString as AmbiguousIfDisplay<_>>::probe;
     }
 
     // SECR-14・SECR-16: 構築した値は expose で同じ内容を取り出せ、clone 後も同じ。
