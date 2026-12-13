@@ -22,7 +22,7 @@ fn sig(i: usize, len: usize) -> Vec<u8> {
     (0..len).map(|k| ((i * 7 + k * 13) % 251) as u8).collect()
 }
 
-/// D1→D2→D5 の順に流す。署名は `sig_len` バイト。
+/// D1→D2→D5 の順に流す。署名は `sig_bytes` の長さのバイト列を渡す。
 fn run_d5(header: &str, sig_bytes: &[u8]) -> Result<[u8; ES256_SIGNATURE_LEN], DpopError> {
     let v = jwt(header.as_bytes(), PAYLOAD.as_bytes(), sig_bytes);
     let one: [&[u8]; 1] = [v.as_bytes()];
