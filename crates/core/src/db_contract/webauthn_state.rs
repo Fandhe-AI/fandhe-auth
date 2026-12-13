@@ -7,4 +7,6 @@
 /// WebAuthn の stateの永続化の契約（仮称。人の確認待ち）。
 ///
 /// 全領域を受ける汎用の読み書きの口ではない（AUDB-1）。共有して使う前提を `Send + Sync` で表す。
+///
+/// 原子的な単位: 消費は期限の判定を含む 1 つの条件付きの更新で、成功はちょうど 1 件（AUDB-9・AUDB-16）。
 pub trait WebauthnStateStore: Send + Sync {}
