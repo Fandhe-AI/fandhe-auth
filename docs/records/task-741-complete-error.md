@@ -1,7 +1,7 @@
 # TASK-741 CompleteError の分類と外向きの表示の記録
 
 `TASK-741`（親 Issue #5489）の記録の置き場。対象のビヘイビアは `PLG-32`・`PLG-38`（Must・検討中）。
-1/6（Issue #5490）・2/6（Issue #5491）・3/6（Issue #5492）の節を埋めた。4/6〜6/6 は見出しだけ置く。
+1/6（Issue #5490）・2/6（Issue #5491）・3/6（Issue #5492）・4/6（Issue #5493）の節を埋めた。5/6・6/6 は見出しだけ置く。
 
 この文書は設計の整理であり、判定・値の決定・「確定」への変更は人が行う（`ACPT-7`）。
 `PLG-32`・`PLG-38` のステータスは検討中のまま変えない。型があることを `PLG-32` を満たしたことと読まない（CG-2）。
@@ -143,7 +143,20 @@ spec の本文・PoC のコードは逐語で写さず、ID と仮称の型名�
 
 ## 4/6 ログ・イベントの確かめ（#5493）
 
-未着手。
+書き手の案で、型・試験の名前は仮称。試験の合格は `PLG-38`・`PLG-32` を満たしたことではない（CG-2・ACPT-7）。
+
+- 置き場: `crates/core/src/external_login/output_secrecy_tests.rs`（crate 内の試験。`pub(crate)` の作る口を呼ぶため）。本番のコード・公開 API は変えない。
+- 対象にした面: `BeginRequest`・`BeginOutcome`・`FlowState`・`PinnedConnection`・`StateToken`・`BeginError`（拒否の 4 経路）・`PluginError`（全種別）・
+  `CompleteError`（全 15 分類）・`ConnectionSecrets`・`OutboundRequest`・`OutboundResponse`・`OutboundError`。
+  `Display`・`Debug`・`{:#?}`・`source()` の連なりを、組込み先や Plugin が記録しうる値として扱う（core はログを持たない。`DPOL-1`）。
+- 登録簿: client secret・認可コード・`nonce`・`code_verifier`・refresh・アクセストークン・ID トークン・開始で作った `state`（と結び付けの値）。
+  生・base64（あり・なし）・base64url・16 進（大小）と JWT の形で数え、一致 0 件を確かめる。値は実行時に乱数から作り、ソースに置かない。
+- 受け入れ条件との対応: (1)(2) `plg_38_*` の 4 試験、(3) `plg_32_plg_38_begin_rejections_are_uniform_and_clean`・`plg_32_plg_38_complete_error_is_uniform_and_clean`。
+  走査の空振りの防止は `aaud_30_encoders_match_rfc4648_vectors`・`aaud_31_scanner_detects_every_form_and_jwt_shape`（最小の陽性対照）。
+- この段の範囲外と受け先: ログの捕獲（core はログを持たない）、イベント（`AuthEvent` は列挙子が 0。`TASK-724`・#5277）、Plugin の trait（`TASK-738`）、
+  `complete_external_login`（#5390〜#5394）、`nonce`・`code_verifier` の生成（`TASK-730`）、走査の汎用化と型を差し替える変異の検知（#5494）、
+  実環境の走査（組込み先。`AAUD-30`・`SECR-23`）。
+- 人が決める点: 登録簿の形の追加（percent-encoding など）、`AuthEvent` の種別と監査のラベル。
 
 ## 5/6 秘密値の走査（#5494）
 
