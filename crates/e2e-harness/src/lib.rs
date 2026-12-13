@@ -32,6 +32,8 @@ pub mod component;
 #[cfg(unix)]
 pub mod conformance_login;
 #[cfg(unix)]
+pub mod conformance_modules;
+#[cfg(unix)]
 pub mod driver_process;
 #[cfg(unix)]
 pub mod firefox;
@@ -56,6 +58,11 @@ pub use component::{E2eComponent, E2eComponentKind};
 pub use conformance_login::{
     AllowedOrigins, CallbackMatcher, LoginAction, LoginOutcome, LoginPlan, LoginSelectors,
     LoginTarget, login_once,
+};
+#[cfg(unix)]
+pub use conformance_modules::{
+    MAX_MODULES, MAX_STEPS, MODULE_RECORD_FORMAT, ModuleOutcome, ModuleRunRecord, StepSupply,
+    TargetKind, run_modules,
 };
 #[cfg(unix)]
 pub use driver_process::DriverHandle;
