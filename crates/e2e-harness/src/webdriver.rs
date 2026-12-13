@@ -179,6 +179,59 @@ fn is_canonical_base64url(raw: &str) -> bool {
     }
 }
 
+/// 要素の識別子（W3C の web element reference）。ドライバが返した値を検証して持つ不透明な型。
+///
+/// `Debug` は値を出さない（SECR-11）。path に埋めるため英数字と `-` だけを受ける（A03）。
+#[derive(Clone, PartialEq, Eq)]
+pub struct ElementRef(String);
+
+impl fmt::Debug for ElementRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("ElementRef").field(&REDACTED).finish()
+    }
+}
+
+impl ElementRef {
+    /// 検証して作る。英数字と `-`・`.`・`_` 以外を含む値・空・長すぎる値は拒否する
+    /// （chromedriver の要素 ID は `.` を含む。path に埋めるため、それ以外の文字は通さない。A03）。
+    pub fn new(raw: &str) -> Result<Self, E2eError> {
+        let ok = !raw.is_empty()
+            && raw.len() <= 128
+            && raw
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'));
+        if ok {
+            Ok(Self(raw.to_owned()))
+        } else {
+            Err(failed())
+        }
+    }
+}
+
+/// ブラウザの現在の URL。`code`・`state` を含みうるため不透明な型で持ち、`Debug` は値を出さない（SECR-11・SECR-23）。
+/// 中身は crate 内の判定だけが読む。
+#[derive(Clone, PartialEq, Eq)]
+pub struct CurrentUrl(String);
+
+impl fmt::Debug for CurrentUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("CurrentUrl").field(&REDACTED).finish()
+    }
+}
+
+impl CurrentUrl {
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// W3C の要素参照のキー。
+const ELEMENT_KEY: &str = "element-6066-11e4-a52e-4f735466cecf";
+/// 1 回の検索が返す要素数の上限。ハーネスの安全上の値で、要件の値ではない。
+const MAX_ELEMENTS: usize = 16;
+/// 現在の URL の長さの上限。ハーネスの安全上の値で、要件の値ではない。
+const MAX_URL_BYTES: usize = 8192;
+
 /// 仮想 authenticator が保持する credential の要約。判定に要る欄だけを持ち、秘密鍵・user handle は保持しない。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CredentialSummary {
@@ -520,6 +573,62 @@ impl WebDriverSession {
             &self.path("/execute/async"),
             Some(&json!({ "script": script, "args": args })),
         )
+    }
+
+    /// 同期スクリプトを実行する。スクリプトは定数で、外部入力は `args`（JSON）で渡す。
+    /// 応答は生の `Value` のため crate の外へ公開しない。
+    pub(crate) fn execute_sync(&self, script: &str, args: &[Value]) -> Result<Value, E2eError> {
+        self.client.request(
+            HttpMethod::Post,
+            &self.path("/execute/sync"),
+            Some(&json!({ "script": script, "args": args })),
+        )
+    }
+
+    /// CSS 選択子で要素を探す。選択子は JSON の値として渡す（A03）。0 件は空で、上限を超えたら `CommandFailed`。
+    pub fn find_elements_css(&self, selector: &str) -> Result<Vec<ElementRef>, E2eError> {
+        let v = self.client.request(
+            HttpMethod::Post,
+            &self.path("/elements"),
+            Some(&json!({ "using": "css selector", "value": selector })),
+        )?;
+        let items = v.as_array().ok_or_else(failed)?;
+        if items.len() > MAX_ELEMENTS {
+            return Err(failed());
+        }
+        items
+            .iter()
+            .map(|e| {
+                ElementRef::new(
+                    e.get(ELEMENT_KEY)
+                        .and_then(Value::as_str)
+                        .ok_or_else(failed)?,
+                )
+            })
+            .collect()
+    }
+
+    /// 要素を押す。
+    pub fn click(&self, element: &ElementRef) -> Result<(), E2eError> {
+        self.client
+            .request(
+                HttpMethod::Post,
+                &self.path(&format!("/element/{}/click", element.0)),
+                Some(&json!({})),
+            )
+            .map(|_| ())
+    }
+
+    /// 現在の URL。
+    pub fn current_url(&self) -> Result<CurrentUrl, E2eError> {
+        let v = self
+            .client
+            .request(HttpMethod::Get, &self.path("/url"), None)?;
+        let s = v.as_str().ok_or_else(failed)?;
+        if s.len() > MAX_URL_BYTES {
+            return Err(failed());
+        }
+        Ok(CurrentUrl(s.to_owned()))
     }
 
     /// 仮想 authenticator を足す。
