@@ -112,6 +112,29 @@ mod tests {
         assert_eq!(s.expose(), "value-0123456789");
     }
 
+    // SECR-11: 長さの異なる 2 値で {:?}・{:#?} が同一の固定文字列（len=N の形を採らない）。
+    #[test]
+    fn debug_is_same_for_values_of_different_length() {
+        let a: String = (0..32u8).map(|i| char::from(b'a' + i % 26)).collect();
+        let b: String = (0..47u8).map(|i| char::from(b'A' + i % 26)).collect();
+        assert_ne!(a.len(), b.len());
+        let outs = [a, b].into_iter().flat_map(|v| {
+            let head = v[..4].to_owned();
+            let tail = v[v.len() - 4..].to_owned();
+            let s = SecretString::new(v.clone());
+            [format!("{s:?}"), format!("{s:#?}")]
+                .map(|o| (o, v.clone(), head.clone(), tail.clone()))
+        });
+        for (out, v, head, tail) in outs {
+            assert_eq!(out, "SecretString(<redacted>)");
+            assert!(!out.contains(&v));
+            assert!(!out.contains(&head));
+            assert!(!out.contains(&tail));
+            assert!(!out.contains("len"));
+            assert!(!out.chars().any(|c| c.is_ascii_digit()));
+        }
+    }
+
     // SECR-14・SECR-16: 構築した値は expose で同じ内容を取り出せ、clone 後も同じ。
     #[test]
     fn expose_returns_held_value() {
