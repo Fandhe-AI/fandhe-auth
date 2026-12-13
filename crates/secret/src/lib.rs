@@ -163,6 +163,96 @@ mod tests {
         }
     }
 
+    // 試験専用の入れ物（SECR-10・SECR-29・SECR-32）。派生 Debug は欄を読まないので `_` 始まり／dead_code 許可にする。
+    #[derive(Debug)]
+    #[allow(dead_code)]
+    struct Wrapped(SecretString);
+
+    #[derive(Debug)]
+    struct Nested {
+        _single: SecretString,
+        _maybe: Option<SecretString>,
+        _list: Vec<SecretString>,
+        _pair: (&'static str, SecretString),
+        _map: std::collections::HashMap<&'static str, SecretString>,
+        _inner: Wrapped,
+    }
+
+    // 値 1 つから、SecretString を包む入れ物の `{:?}`・`{:#?}` の出力を作る。
+    // 戻りは (入れ物の名前, 出力, 入れた SecretString の数)。HashMap は値側だけに置き 1 要素にする。
+    fn container_outputs(v: &str) -> Vec<(&'static str, String, usize)> {
+        let s = || SecretString::new(v);
+        let mut out = Vec::new();
+        let mut push = |name: &'static str, n: usize, a: String, b: String| {
+            out.push((name, a, n));
+            out.push((name, b, n));
+        };
+        let some = Some(s());
+        push("option", 1, format!("{some:?}"), format!("{some:#?}"));
+        let list = vec![s(), s()];
+        push("vec", 2, format!("{list:?}"), format!("{list:#?}"));
+        let tuple = (s(), s());
+        push("tuple", 2, format!("{tuple:?}"), format!("{tuple:#?}"));
+        let map = std::collections::HashMap::from([("key", s())]);
+        push("map", 1, format!("{map:?}"), format!("{map:#?}"));
+        let wrapped = Wrapped(s());
+        push(
+            "tuple-struct",
+            1,
+            format!("{wrapped:?}"),
+            format!("{wrapped:#?}"),
+        );
+        let nested = Nested {
+            _single: s(),
+            _maybe: Some(s()),
+            _list: vec![s(), s()],
+            _pair: ("label", s()),
+            _map: std::collections::HashMap::from([("key", s())]),
+            _inner: Wrapped(s()),
+        };
+        push("nested", 7, format!("{nested:?}"), format!("{nested:#?}"));
+        out
+    }
+
+    fn sample_values() -> [String; 2] {
+        [
+            (0..32u8).map(|i| char::from(b'a' + i % 26)).collect(),
+            (0..47u8).map(|i| char::from(b'A' + i % 26)).collect(),
+        ]
+    }
+
+    // SECR-11・SECR-13・SECR-30: Option・Vec・タプル・HashMap・構造体の欄に入れても、
+    // 値・先頭・末尾・長さが出ず、SecretString の Debug が入れた数だけ呼ばれている。
+    #[test]
+    fn wrapped_debug_has_no_value_or_length() {
+        for v in sample_values() {
+            let head = &v[..4];
+            let tail = &v[v.len() - 4..];
+            for (name, out, count) in container_outputs(&v) {
+                assert!(!out.contains(&v), "{name}: value");
+                assert!(!out.contains(head), "{name}: head");
+                assert!(!out.contains(tail), "{name}: tail");
+                assert!(!out.contains("len"), "{name}: len");
+                assert!(!out.chars().any(|c| c.is_ascii_digit()), "{name}: digit");
+                assert_eq!(
+                    out.matches("SecretString(<redacted>)").count(),
+                    count,
+                    "{name}: redacted count"
+                );
+            }
+        }
+    }
+
+    // SECR-11: 長さの異なる 2 値で、同じ入れ物の出力が完全に同じ（長さが出ない）。
+    #[test]
+    fn wrapped_debug_is_same_for_values_of_different_length() {
+        let [a, b] = sample_values();
+        assert_ne!(a.len(), b.len());
+        let (oa, ob) = (container_outputs(&a), container_outputs(&b));
+        assert_eq!(oa.len(), 12);
+        assert_eq!(oa, ob);
+    }
+
     // SECR-12: Display を実装しない（{} と to_string() で文字列にできない）。
     // Display を実装すると下の包括 impl と衝突して曖昧になり、コンパイルが落ちる。
     #[test]
