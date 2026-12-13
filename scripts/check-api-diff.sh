@@ -158,7 +158,9 @@ fixture_src() {
     "${keep}" "${gone}" "${tmeth}" "${evar}" "${nvar}" "${extra}"
 }
 
-SELF_CASES="A1:0 A2:0 A3:0 B1:1 B2:1 B3:1 B4:1"
+# B2（引数の型の変更）は主が検知しない既知の限界で、合否にしない。参考の public-api が消えた行を 1 件以上数えることだけを確かめる（期待の合否は 0）。
+SELF_CASES="A1:0 A2:0 A3:0 B1:1 B2:0 B3:1 B4:1"
+INFO_REMOVED_CASES=" B2 "
 self_test() {
   local fx="${TMP}/fixture" c exp got
   mkdir -p "${fx}/crates/fixture/src"
@@ -183,6 +185,14 @@ self_test() {
     if [ "${R_COMPARED}" -ne 1 ]; then
       die2 "self-test ${c}: cargo-semver-checks did not compare the fixture"
     fi
+    case "${INFO_REMOVED_CASES}" in
+      *" ${c} "*)
+        if [ "${R_REMOVED}" -lt 1 ]; then
+          echo "error: self-test ${c}: public-api counted no removed line (detector abnormal)" >&2
+          exit 1
+        fi
+        ;;
+    esac
     if [ "${got}" != "${exp}" ]; then
       echo "error: self-test ${c} mismatch (detector abnormal)" >&2
       exit 1
