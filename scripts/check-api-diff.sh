@@ -44,6 +44,13 @@ die2() {
   exit 2
 }
 
+require_cmd git || exit 2
+require_cmd cargo || exit 2
+require_cmd cargo-semver-checks || exit 2
+require_cmd cargo-public-api || exit 2
+require_cmd comm || exit 2
+require_cmd sort || exit 2
+
 REV_IN="${API_BASELINE_REV:-}"
 if [ -z "${REV_IN}" ]; then
   echo "usage: API_BASELINE_REV=<rev> scripts/check-api-diff.sh (基準の rev を明示する。既定値は無い)" >&2
@@ -54,17 +61,17 @@ case "${REV_IN}" in
 esac
 BASE_SHA="$(git rev-parse --verify --end-of-options "${REV_IN}^{commit}" 2>/dev/null)" || die2 "API_BASELINE_REV does not resolve to a commit"
 
-require_cmd git || exit 2
-require_cmd cargo || exit 2
-require_cmd cargo-semver-checks || exit 2
-require_cmd cargo-public-api || exit 2
-require_cmd comm || exit 2
-require_cmd sort || exit 2
-
 TMP="$(mktemp -d)"
 export CARGO_TARGET_DIR="${TMP}/target"
-log "$(cargo semver-checks --version 2>/dev/null | head -n 1 | tr -cd "[:alnum:]. -")"
-log "$(cargo public-api --version 2>/dev/null | head -n 1 | tr -cd "[:alnum:]. -")"
+# 版は変数で受け、失敗は 2 にする。先頭行は head を使わず取り出す（SIGPIPE で中断させない）。
+ver_line() {
+  local v
+  v="$("$@" --version 2>/dev/null)" || die2 "cannot run: $1 $2"
+  v="${v%%$'\n'*}"
+  printf '%s' "${v}" | tr -cd "[:alnum:]. -"
+}
+log "$(ver_line cargo semver-checks)"
+log "$(ver_line cargo public-api)"
 
 # api_check <repo> <sha> <pkg>...: repo の作業ツリーを sha の木と比べる。結果はグローバルへ置く。
 #   R_SEMVER / R_PUBAPI: 0 合格・1 破壊的変更・2 道具の誤り。 R_COMPARED: semver-checks が比べた数。
@@ -102,8 +109,9 @@ api_check() {
       R_SEMVER=2
     fi
     # 補完: cargo-public-api（基準にあって今に無い行）。簡略表示（-sss）で blanket impl の揺れを除く。
-    if (cd "${ACTIVE_WT}" && cargo public-api -sss -p "${pkg}") 2>/dev/null | sort >"${work}/base.txt" \
-      && (cd "${repo}" && cargo public-api -sss -p "${pkg}") 2>/dev/null | sort >"${work}/cur.txt" \
+    # `const fn` は互換を保つ変更（const の追加）なので fn に畳んでから比べる（LIB-8）。互換の評価は主（semver-checks）が持つ。
+    if (cd "${ACTIVE_WT}" && cargo public-api -sss -p "${pkg}") 2>/dev/null | sed 's/ const fn / fn /' | sort >"${work}/base.txt" \
+      && (cd "${repo}" && cargo public-api -sss -p "${pkg}") 2>/dev/null | sed 's/ const fn / fn /' | sort >"${work}/cur.txt" \
       && [ -s "${work}/base.txt" ] && [ -s "${work}/cur.txt" ]; then
       n="$(comm -23 "${work}/base.txt" "${work}/cur.txt" | wc -l | tr -d ' ')"
       R_REMOVED=$((R_REMOVED + n))
@@ -168,6 +176,9 @@ self_test() {
     api_check "${fx}" "${sha}" fandhe-auth-fixture
     got="$(verdict)"
     log "self-test ${c}: semver=${R_SEMVER} public-api=${R_PUBAPI} verdict=${got} expected=${exp}"
+    if [ "${got}" = "2" ]; then
+      die2 "self-test ${c}: a tool failed (semver=${R_SEMVER} public-api=${R_PUBAPI})"
+    fi
     if [ "${R_COMPARED}" -ne 1 ]; then
       die2 "self-test ${c}: cargo-semver-checks did not compare the fixture"
     fi
