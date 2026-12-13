@@ -51,7 +51,6 @@ require_cmd git || exit 2
 require_cmd cargo || exit 2
 require_cmd cargo-semver-checks || exit 2
 require_cmd cargo-public-api || exit 2
-require_cmd comm || exit 2
 require_cmd sort || exit 2
 
 REV_IN="${API_BASELINE_REV:-}"
@@ -81,7 +80,7 @@ ver_line cargo public-api
 log "${VER_LINE}"
 
 # sig_changed <base一覧> <今の一覧>: 同じ経路（最初の '(' の前まで）の公開関数で、const・unsafe を除いた署名が違うものの数を出す。
-# const 化・unsafe を外す変更、where 節・型引数の境界（緩和は互換）、引数名の変更は互換なので正規化で除き、違いに数えない。経路ごと無い行は数えない（主の担当）。
+# 引数の 'static を外す（制約の緩和）は互換なので同じとみなす（逆の厳しくする向きは違いに数える）。const 化・unsafe を外す変更、where 節・型引数の境界（緩和は互換）、引数名の変更は互換なので正規化で除き、違いに数えない。経路ごと無い行は数えない（主の担当）。
 # 限界（文字列の正規化）: 境界を厳しくする変更は補完では見えず、主の cargo-semver-checks の担当。入れ子の括弧を含む境界・複雑な型は取りこぼし・誤検知がありうる（docs/records/task-717-versioning.md の 3 章）。
 sig_changed() {
   awk '
@@ -93,8 +92,10 @@ sig_changed() {
       return l
     }
     function key(l, i) { i = index(l, "("); return i ? substr(l, 1, i - 1) : l }
+    # 引数側だけの static 寿命を除く（戻り値は除かない）。基準の引数が static で今が緩い（互換）形を同じとみなす用。
+    function strip(l, j, a) { j = index(l, ") -> "); a = j ? substr(l, 1, j) : l; gsub(/\047static /, "", a); return j ? a substr(l, j + 1) : a }
     FNR == NR { if ($0 ~ /^pub (const |unsafe |async )*fn /) { n = norm($0); cur[n] = 1; ck[key(n)] = 1 } next }
-    $0 ~ /^pub (const |unsafe |async )*fn / { n = norm($0); if ((key(n) in ck) && !(n in cur)) c++ }
+    $0 ~ /^pub (const |unsafe |async )*fn / { n = norm($0); if ((key(n) in ck) && !(n in cur) && !(strip(n) in cur)) c++ }
     END { print c + 0 }
   ' "$2" "$1"
 }
