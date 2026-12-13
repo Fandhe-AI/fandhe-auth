@@ -139,14 +139,14 @@ fn prod_files() -> Vec<PathBuf> {
         rs_files(Path::new(dir), &mut files);
     }
     assert!(
-        files.iter().any(|f| f.ends_with(TARGET)),
+        files.iter().any(|f| f == Path::new(TARGET)),
         "走査した一覧に {TARGET} が無い（パッケージの根で動いていない）"
     );
     files
 }
 
 fn is_allowed(file: &Path) -> bool {
-    RECOVERY_FILES.iter().any(|a| file.ends_with(a))
+    RECOVERY_FILES.iter().any(|a| file == Path::new(a))
 }
 
 /// 復旧・招待の語と、画面・段の語の両方を含む識別子（小文字化して判定）。
@@ -172,7 +172,7 @@ fn uisf_25_no_recovery_screen_identifiers_outside_enumeration() {
         let src = fs::read_to_string(&file).unwrap();
         let code = code_lines(&src).join("\n");
         for id in idents(&code) {
-            let lib_mod = file.ends_with("src/lib.rs") && id == "recovery_screen";
+            let lib_mod = file == Path::new("src/lib.rs") && id == "recovery_screen";
             assert!(!is_screen_like(id) || lib_mod, "{file:?} に {id}");
         }
     }
@@ -233,6 +233,68 @@ fn uisf_25_recovery_screen_variants_match_all() {
     assert_eq!(set, all);
 }
 
+/// `const NAME: TYPE = …` の (名前, 型) を集める（`const fn` は含まない）。
+fn declared_consts(code: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(p) = code[from..].find("const ") {
+        let at = from + p;
+        from = at + 6;
+        if code[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            continue;
+        }
+        let rest = &code[from..];
+        let Some((name, after)) = rest.split_once(':') else {
+            continue;
+        };
+        let name = name.trim();
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            continue;
+        }
+        let ty = after.split('=').next().unwrap_or("").trim();
+        out.push((name.to_string(), ty.to_string()));
+    }
+    out
+}
+
+/// `impl RecoveryScreen {` から、列 0 の `}` までの本体。
+fn impl_body(prod: &str) -> String {
+    let mut out = Vec::new();
+    let mut on = false;
+    for l in prod.lines() {
+        if l == "impl RecoveryScreen {" {
+            on = true;
+        } else if on && l == "}" {
+            break;
+        } else if on {
+            out.push(l);
+        }
+    }
+    assert!(!out.is_empty(), "impl RecoveryScreen が無い");
+    out.join("\n")
+}
+
+/// 別の入口になる定数の名前（RecoveryScreen 型は全て、impl 内の Self 型は ALL 以外）。
+fn side_door_consts(consts: &[(String, String)], body: &str) -> Vec<String> {
+    let in_impl = declared_consts(body);
+    let mut bad: Vec<String> = consts
+        .iter()
+        .filter(|(_, t)| idents(t).contains(&"RecoveryScreen"))
+        .map(|(n, _)| n.clone())
+        .collect();
+    bad.extend(
+        in_impl
+            .iter()
+            .filter(|(n, t)| idents(t).contains(&"Self") && n != "ALL")
+            .map(|(n, _)| n.clone()),
+    );
+    bad
+}
+
 // UISF-25: 画面の判定を返す関数・定数・trait 実装に、別の入口が無い。
 #[test]
 fn uisf_25_no_side_doors_in_recovery_screen() {
@@ -248,15 +310,15 @@ fn uisf_25_no_side_doors_in_recovery_screen() {
     expect("InputScreenClass", &["input_class"]);
     expect("RecoveryNotice", &["required_notices"]);
     expect("RecoveryScreen", &[]);
-    let norm = code_lines(prod).join(" ");
-    let consts: Vec<&str> = norm
-        .split(';')
-        .filter(|i| {
-            i.trim_start().starts_with("pub const ") || i.trim_start().starts_with("const ")
-        })
-        .filter(|i| i.split('=').next().unwrap().contains("RecoveryScreen"))
-        .collect();
-    assert!(consts.len() <= 1, "{consts:?}");
+    // 定数: 型に RecoveryScreen を持つ定数は 0 件、`impl RecoveryScreen` 内の Self 型の定数は ALL だけ。
+    let consts = declared_consts(&code_lines(prod).join("\n"));
+    assert!(side_door_consts(&consts, &impl_body(prod)).is_empty());
+    // impl 内で Self を返す関数も別の入口とみなす。
+    let in_impl = fn_signatures(&impl_body(prod));
+    assert!(
+        in_impl.iter().all(|(_, _, r)| !idents(r).contains(&"Self")),
+        "Self を返す関数がある"
+    );
     let impls: Vec<&str> = code_lines(prod)
         .into_iter()
         .map(str::trim)
@@ -297,4 +359,17 @@ fn scanner_positive_controls() {
         enum_variants("pub enum RecoveryScreen {\n    A,\n    B,\n}\n"),
         vec!["A", "B"]
     );
+    // 定数・Self の別の入口の陽性対照（enum・impl が先行しても見る）。
+    let pre = "pub enum RecoveryScreen {\n    A,\n}\nimpl RecoveryScreen {\n    pub const ALL: [Self; 1] = [Self::A];\n    pub const EXTRA: Self = Self::A;\n    pub fn make() -> Self {\n    }\n}\n";
+    let body = impl_body(pre);
+    let cs = declared_consts(pre);
+    assert_eq!(side_door_consts(&cs, &body), vec!["EXTRA"]);
+    assert!(
+        fn_signatures(&body)
+            .iter()
+            .any(|(_, _, r)| idents(r).contains(&"Self"))
+    );
+    let outer = declared_consts("pub const X: RecoveryScreen = a;\npub const fn f() {}\n");
+    assert_eq!(side_door_consts(&outer, ""), vec!["X"]);
+    assert!(Path::new("../backend/src/recovery_screen.rs") != Path::new(TARGET));
 }
