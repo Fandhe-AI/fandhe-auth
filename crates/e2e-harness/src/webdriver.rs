@@ -210,10 +210,20 @@ impl ElementRef {
     }
 }
 
-/// ブラウザの現在の URL。`code`・`state` を含みうるため不透明な型で持ち、`Debug` は値を出さない（SECR-11・SECR-23）。
-/// 中身は crate 内の判定だけが読む。
-#[derive(Clone, PartialEq, Eq)]
-pub struct CurrentUrl(String);
+/// ブラウザの現在の URL。認可コードや `state` を含みうるため、秘密値の型 `SecretString`（SECR-30・SECR-31）で持ち、
+/// `Debug` は値を出さない（SECR-11・SECR-23）。値は crate 内の判定だけが [`CurrentUrl::as_str`]（明示的な取り出し）で借りる。
+#[derive(Clone)]
+pub struct CurrentUrl(SecretString);
+// 秘密値を持つ型の一覧への記録: `CurrentUrl`（`.claude/rules/secret-values.md`。SECR-10・SECR-29）。
+
+impl PartialEq for CurrentUrl {
+    /// 「ページが動いたか」の比較だけに使う。
+    fn eq(&self, other: &Self) -> bool {
+        self.0.expose() == other.0.expose()
+    }
+}
+
+impl Eq for CurrentUrl {}
 
 impl fmt::Debug for CurrentUrl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -223,7 +233,7 @@ impl fmt::Debug for CurrentUrl {
 
 impl CurrentUrl {
     pub(crate) fn as_str(&self) -> &str {
-        &self.0
+        self.0.expose()
     }
 }
 
@@ -630,7 +640,7 @@ impl WebDriverSession {
         if s.len() > MAX_URL_BYTES {
             return Err(failed());
         }
-        Ok(CurrentUrl(s.to_owned()))
+        Ok(CurrentUrl(SecretString::new(s)))
     }
 
     /// 仮想 authenticator を足す。
@@ -718,6 +728,26 @@ mod tests {
             assert!(shown.contains("<redacted>"), "{shown}");
         }
         assert!(SessionId::new("a/b").is_err());
+    }
+
+    #[test]
+    fn current_url_debug_is_redacted_and_value_is_borrowed_only_by_as_str() {
+        // SECR-11・SECR-30: 認可コードを含みうる URL は秘密値の型で持つ。derive(Debug) の入れ物でも値が出ない。
+        #[derive(Debug)]
+        struct Holder {
+            _u: CurrentUrl,
+        }
+        let u = CurrentUrl(SecretString::new("http://localhost:1/cb?code=visible-9"));
+        assert_eq!(u.as_str(), "http://localhost:1/cb?code=visible-9");
+        for shown in [
+            format!("{u:?}"),
+            format!("{u:#?}"),
+            format!("{:?}", Holder { _u: u.clone() }),
+        ] {
+            assert!(!shown.contains("visible-9"), "{shown}");
+            assert!(shown.contains("<redacted>"), "{shown}");
+        }
+        assert!(u == u.clone());
     }
 
     #[test]

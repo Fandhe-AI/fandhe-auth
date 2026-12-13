@@ -24,6 +24,8 @@ use crate::harness::{E2eError, E2eErrorKind};
 const MAX_ORIGINS: usize = 8;
 /// 選択子・URL・form の欄の長さの上限（バイト）。
 const MAX_TEXT: usize = 512;
+/// URL・form の値の長さの上限（バイト）。`split_url` と `webdriver` の現在の URL の上限（8192）に揃える。
+const MAX_URL_TEXT: usize = 8192;
 /// form の欄数の上限。
 const MAX_FIELDS: usize = 16;
 /// 押す回数の上限。
@@ -52,7 +54,7 @@ struct Origin {
 /// 構文を狭く置いた URL の分解。受け付けるのは `scheme://host[:port]` と、続く `/`・`?`・`#` 以降（rest）。
 /// userinfo・空白・制御文字・大文字・loopback 以外の host は `None`。port の省略は `Some(None)` で返す。
 fn split_url(url: &str) -> Option<(Origin, bool, &str)> {
-    if url.len() > MAX_TEXT * 16 || !url.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+    if url.len() > MAX_URL_TEXT || !url.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
         return None;
     }
     let (scheme, after) = match url.strip_prefix("http://") {
@@ -153,7 +155,12 @@ impl AllowedOrigins {
 
 /// 選択子などの文字列の検査（空でない・長さの上限・制御文字なし）。
 fn checked_text(s: &str) -> Result<String, E2eError> {
-    if s.is_empty() || s.len() > MAX_TEXT || s.chars().any(char::is_control) {
+    checked_text_max(s, MAX_TEXT)
+}
+
+/// 長さの上限を指定する版（URL・form の値は `MAX_URL_TEXT`）。
+fn checked_text_max(s: &str, max: usize) -> Result<String, E2eError> {
+    if s.is_empty() || s.len() > max || s.chars().any(char::is_control) {
         return Err(rejected());
     }
     Ok(s.to_owned())
@@ -233,20 +240,19 @@ impl CallbackMatcher {
 }
 
 /// 開き方。`Post` は許可 origin の `from_page` を開き、そのページから form を送る（suite の origin からの送信）。
+///
+/// 欄は非公開で、構築は `get`・`post` だけ（入力の検査を迂回して作れない）。
 #[derive(Clone)]
-pub enum LoginTarget {
-    /// URL を開く。
+pub struct LoginTarget(Target);
+
+#[derive(Clone)]
+enum Target {
     Get {
-        /// 開く URL。
         url: String,
     },
-    /// `from_page` を開いて `action` へ POST する。
     Post {
-        /// 送信元のページ。
         from_page: String,
-        /// 送信先。
         action: String,
-        /// 欄の名前と値。
         fields: Vec<(String, String)>,
     },
 }
@@ -260,24 +266,24 @@ impl std::fmt::Debug for LoginTarget {
 impl LoginTarget {
     /// GET で開く。
     pub fn get(url: &str) -> Result<Self, E2eError> {
-        Ok(Self::Get {
-            url: checked_text(url)?,
-        })
+        Ok(Self(Target::Get {
+            url: checked_text_max(url, MAX_URL_TEXT)?,
+        }))
     }
 
-    /// POST で送る。欄は 16 件・各 512 バイトまで。
+    /// POST で送る。欄は 16 件まで。URL・値は 8192 バイト、名前は 512 バイトまで。
     pub fn post(from_page: &str, action: &str, fields: &[(&str, &str)]) -> Result<Self, E2eError> {
         if fields.len() > MAX_FIELDS {
             return Err(rejected());
         }
-        Ok(Self::Post {
-            from_page: checked_text(from_page)?,
-            action: checked_text(action)?,
+        Ok(Self(Target::Post {
+            from_page: checked_text_max(from_page, MAX_URL_TEXT)?,
+            action: checked_text_max(action, MAX_URL_TEXT)?,
             fields: fields
                 .iter()
-                .map(|(k, v)| Ok((checked_text(k)?, checked_text(v)?)))
+                .map(|(k, v)| Ok((checked_text(k)?, checked_text_max(v, MAX_URL_TEXT)?)))
                 .collect::<Result<_, E2eError>>()?,
-        })
+        }))
     }
 }
 
@@ -363,7 +369,7 @@ for (const [k, v] of arguments[1]) {
     f.appendChild(i);
 }
 document.body.appendChild(f);
-f.submit();
+HTMLFormElement.prototype.submit.call(f);
 return null;
 "#;
 
@@ -373,9 +379,9 @@ pub fn login_once(
     plan: &LoginPlan,
     timeout: Duration,
 ) -> Result<LoginOutcome, E2eError> {
-    let first = match &plan.target {
-        LoginTarget::Get { url } => url,
-        LoginTarget::Post {
+    let first = match &plan.target.0 {
+        Target::Get { url } => url,
+        Target::Post {
             from_page, action, ..
         } => {
             if plan.allowed.locate(action).is_none() {
@@ -388,8 +394,13 @@ pub fn login_once(
         return Ok(LoginOutcome::PreflightRejected);
     }
     let deadline = Instant::now().checked_add(timeout).ok_or_else(rejected)?;
+    // 各命令は接続ごとの期限を持つが、操作全体の期限は超えられない。命令の後ごとに確かめ、超えていたら成功にしない。
+    let expired = || Instant::now() >= deadline;
     handle.navigate(first)?;
-    if let LoginTarget::Post { action, fields, .. } = &plan.target {
+    if expired() {
+        return Ok(LoginOutcome::HarnessTimeout);
+    }
+    if let Target::Post { action, fields, .. } = &plan.target.0 {
         // 遷移で許可 origin の外へ出ていたら、外のページに form を差し込まない。
         if plan
             .allowed
@@ -400,6 +411,9 @@ pub fn login_once(
         }
         let pairs: Vec<_> = fields.iter().map(|(k, v)| json!([k, v])).collect();
         handle.execute_sync(POST_SCRIPT, &[json!(action), json!(pairs)])?;
+        if expired() {
+            return Ok(LoginOutcome::HarnessTimeout);
+        }
     }
 
     let mut clicks = 0u32;
@@ -417,6 +431,10 @@ pub fn login_once(
                 .unwrap_or_default()
                 .is_empty()
         {
+            // 成功を返す直前にも期限を確かめる（URL 取得・要素検索が期限を超えた場合は成功にしない）。
+            if expired() {
+                return Ok(LoginOutcome::HarnessTimeout);
+            }
             return Ok(LoginOutcome::ReachedCallback);
         }
         // 押した後は、ページが動く（URL が変わる）までは押し直さない。
@@ -618,6 +636,21 @@ mod tests {
         assert!(a.locate("http://localhost:4002/").is_none());
         assert!(a.locate("http://localhost:4001.evil.example/").is_none());
         assert!(a.locate("about:blank").is_none());
+    }
+
+    #[test]
+    fn long_urls_and_values_are_accepted_but_long_names_are_not() {
+        // 長い認可 URL・request パラメータは受ける（上限は URL・値が 8192、名前・選択子が 512 バイト）。
+        let long = format!("http://localhost:4001/?q={}", "a".repeat(4000));
+        assert!(LoginTarget::get(&long).is_ok());
+        let v = "v".repeat(4000);
+        assert!(LoginTarget::post(&long, &long, &[("k", v.as_str())]).is_ok());
+        assert!(LoginTarget::post(&long, &long, &[(&"n".repeat(513), "v")]).is_err());
+        assert!(
+            LoginTarget::get(&format!("http://localhost:4001/?q={}", "a".repeat(9000))).is_err()
+        );
+        // 欄名 submit でも form の submit を呼べる（prototype 経由）。
+        assert!(POST_SCRIPT.contains("HTMLFormElement.prototype.submit.call(f)"));
     }
 
     #[test]
