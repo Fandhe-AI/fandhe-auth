@@ -1,19 +1,48 @@
-//! UTF-8 の JSON テキストが「単一の object」かの判定（AGCR-12）。
+//! UTF-8 の JSON テキストが「単一の object」かの判定（AGCR-12）と、最上位のメンバーの取り出し（AGCR-13）。
 //!
-//! RFC 8259 の文法で、最上位が object であること、後ろに続くゴミが無いことを確かめる。値は取り出さない。
+//! RFC 8259 の文法で、最上位が object であること、後ろに続くゴミが無いことを確かめる。D2 の判定と D3 の取り出しは
+//! 同じ 1 本の走査で、受理の範囲がずれない。取り出すのは最上位のメンバーの名前と値の字句だけで、入れ子の中は集めない。
 //! 最上位のメンバー名の重複は、エスケープを解いたうえで比べて拒否する（RFC 7515 4 節・RFC 7519 4 節が許す安全側の拒否）。
 //! 対にならないサロゲートの `\u` と文字列中の制御文字も拒否する。再帰せず、明示のスタックで反復する。
 
+/// 最上位のメンバー。`key` はエスケープを解いた名前、`raw` は値の JSON テキスト（前後の空白を含まない）。
+pub(super) struct TopMember<'a> {
+    pub(super) key: String,
+    pub(super) raw: &'a str,
+}
+
 /// `text` が単一の JSON object なら `true`。
 pub(super) fn is_single_object(text: &str) -> bool {
+    top_level_members(text).is_some()
+}
+
+/// 単一の JSON object の最上位のメンバーを順に返す。object でない・文法の誤り・重複キーは `None`。
+pub(super) fn top_level_members(text: &str) -> Option<Vec<TopMember<'_>>> {
     let mut p = Parser {
+        text,
         s: text.as_bytes(),
         pos: 0,
     };
-    p.run().is_some()
+    p.run()
+}
+
+/// `raw` が JSON の文字列ちょうど 1 個なら、エスケープを解いた値を返す。
+pub(super) fn decode_string(raw: &str) -> Option<String> {
+    let mut p = Parser {
+        text: raw,
+        s: raw.as_bytes(),
+        pos: 0,
+    };
+    let mut out = Vec::new();
+    p.string(Some(&mut out))?;
+    if p.pos != p.s.len() {
+        return None;
+    }
+    String::from_utf8(out).ok()
 }
 
 struct Parser<'a> {
+    text: &'a str,
     s: &'a [u8],
     pos: usize,
 }
@@ -27,7 +56,7 @@ enum State {
     After,
 }
 
-impl Parser<'_> {
+impl<'a> Parser<'a> {
     fn peek(&self) -> Option<u8> {
         self.s.get(self.pos).copied()
     }
@@ -42,17 +71,24 @@ impl Parser<'_> {
         (self.peek() == Some(b)).then(|| self.pos += 1)
     }
 
-    fn run(&mut self) -> Option<()> {
+    fn run(&mut self) -> Option<Vec<TopMember<'a>>> {
         self.skip_ws();
         if self.peek() != Some(b'{') {
             return None;
         }
         // true は object、false は array。
         let mut stack: Vec<bool> = Vec::new();
-        let mut top_keys: Vec<Vec<u8>> = Vec::new();
+        let mut members: Vec<TopMember<'a>> = Vec::new();
+        let mut pending: Option<(String, usize)> = None;
         let mut state = State::Value;
         loop {
             self.skip_ws();
+            if state == State::Value
+                && stack.len() == 1
+                && let Some((_, start)) = pending.as_mut()
+            {
+                *start = self.pos;
+            }
             match state {
                 State::Value => match self.peek()? {
                     b'{' => {
@@ -109,26 +145,36 @@ impl Parser<'_> {
                     let mut key = Vec::new();
                     let top_level = stack.len() == 1;
                     self.string(top_level.then_some(&mut key))?;
-                    if top_level {
-                        if top_keys.contains(&key) {
-                            return None;
-                        }
-                        top_keys.push(key);
-                    }
                     self.skip_ws();
                     self.eat(b':')?;
+                    if top_level {
+                        let key = String::from_utf8(key).ok()?;
+                        if members.iter().any(|m| m.key == key) {
+                            return None;
+                        }
+                        pending = Some((key, 0));
+                    }
                     state = State::Value;
                 }
                 State::After => match stack.last().copied() {
-                    None => return self.peek().is_none().then_some(()),
+                    None => return self.peek().is_none().then_some(members),
                     Some(true) => match self.peek()? {
-                        b',' => {
+                        b',' | b'}' => {
+                            let close = self.peek() == Some(b'}');
+                            if stack.len() == 1 {
+                                let (key, start) = pending.take()?;
+                                let raw = self
+                                    .text
+                                    .get(start..self.pos)?
+                                    .trim_end_matches([' ', '\t', '\n', '\r']);
+                                members.push(TopMember { key, raw });
+                            }
                             self.pos += 1;
-                            state = State::Key;
-                        }
-                        b'}' => {
-                            self.pos += 1;
-                            stack.pop();
+                            if close {
+                                stack.pop();
+                            } else {
+                                state = State::Key;
+                            }
                         }
                         _ => return None,
                     },
@@ -256,7 +302,7 @@ impl Parser<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::is_single_object;
+    use super::{decode_string, is_single_object, top_level_members};
 
     #[test]
     fn agcr_12_accepts_single_objects() {
@@ -293,6 +339,44 @@ mod tests {
             "{\"a\":[1,]}",
         ] {
             assert!(!is_single_object(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn agcr_13_top_level_members_are_raw_value_texts() {
+        let t =
+            "{ \"a\" : 1 ,\"b\":[1,{\"x\":2}, \"}\"] ,\"\\u0063\" : \"q,}\" ,\"d\":{\"a\":9}\n}";
+        let m = top_level_members(t).unwrap();
+        let got: Vec<(&str, &str)> = m.iter().map(|x| (x.key.as_str(), x.raw)).collect();
+        assert_eq!(
+            got,
+            [
+                ("a", "1"),
+                ("b", "[1,{\"x\":2}, \"}\"]"),
+                ("c", "\"q,}\""),
+                ("d", "{\"a\":9}")
+            ]
+        );
+        assert!(top_level_members("{}").unwrap().is_empty());
+        assert!(top_level_members("[]").is_none());
+        assert!(top_level_members("{\"a\":1,\"a\":2}").is_none());
+    }
+
+    #[test]
+    fn agcr_13_decode_string_accepts_only_one_string() {
+        assert_eq!(decode_string("\"a\\u0041\"").as_deref(), Some("aA"));
+        assert_eq!(decode_string("\"\"").as_deref(), Some(""));
+        for bad in [
+            "",
+            "1",
+            "\"a\"x",
+            "\"a\" ",
+            "\"a",
+            "null",
+            "[\"a\"]",
+            "\"a\"\"b\"",
+        ] {
+            assert!(decode_string(bad).is_none(), "{bad:?}");
         }
     }
 }

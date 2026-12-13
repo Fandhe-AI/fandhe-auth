@@ -56,6 +56,7 @@ pub mod plugin_registry;
 pub mod ports;
 pub mod recovery_input;
 pub mod recovery_notice;
+pub mod recovery_screen;
 pub mod return_to;
 pub mod rp_config;
 pub mod screen_access;

@@ -33,6 +33,9 @@
 //! `return_to` → `TASK-774`／連結の目的での本人への結び付け → `TASK-752`／`nonce`・`code_verifier` → `TASK-730`／
 //! 接続の登録の検査・方式の列挙 → `TASK-743`／Plugin の登録 → `TASK-738`／無効化された接続の拒否（`PLG-40`）→ `TASK-746`。
 //!
+//! 完了の誤りの型（仮称 `CompleteError`。`PLG-32`・`PLG-38`）は `complete_error` module に置く（TASK-741 2/6）。
+//! Plugin の誤りの型（仮称 `PluginError`。`PLG-38`）は `plugin_error` module に置く（TASK-741 3/6）。
+//!
 //! 外から [`PinnedConnection`] を作れないことは次で確かめる（`compile_fail` は別の誤りでも合格になるため、同じ形で公開の型を
 //! 名指しする合格の例を先に置く。stable の rustdoc は誤りコードを照合しない）。
 //! ```
@@ -615,6 +618,10 @@ pub(crate) fn begin_external_login(
     })
 }
 
+mod complete_error;
+pub use complete_error::CompleteError;
+mod plugin_error;
+pub use plugin_error::PluginError;
 #[cfg(test)]
 mod begin_tests;
 #[cfg(test)]
