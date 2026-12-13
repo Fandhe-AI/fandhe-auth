@@ -13,6 +13,7 @@
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use fandhe_auth_secret::SecretString;
 use serde_json::json;
 
 use crate::browser::{AuthenticatorKind, Evidence};
@@ -253,7 +254,8 @@ enum Target {
     Post {
         from_page: String,
         action: String,
-        fields: Vec<(String, String)>,
+        // 欄の値はログイン用 ticket などの秘密値を受けうるため `SecretString` で持ち、送信の直前にだけ取り出す（SECR-10・SECR-29・SECR-30）。
+        fields: Vec<(String, SecretString)>,
     },
 }
 
@@ -281,7 +283,12 @@ impl LoginTarget {
             action: checked_text_max(action, MAX_URL_TEXT)?,
             fields: fields
                 .iter()
-                .map(|(k, v)| Ok((checked_text(k)?, checked_text_max(v, MAX_URL_TEXT)?)))
+                .map(|(k, v)| {
+                    Ok((
+                        checked_text(k)?,
+                        SecretString::new(checked_text_max(v, MAX_URL_TEXT)?),
+                    ))
+                })
                 .collect::<Result<_, E2eError>>()?,
         }))
     }
@@ -409,7 +416,7 @@ pub fn login_once(
         {
             return Ok(LoginOutcome::OffAllowedOrigin);
         }
-        let pairs: Vec<_> = fields.iter().map(|(k, v)| json!([k, v])).collect();
+        let pairs: Vec<_> = fields.iter().map(|(k, v)| json!([k, v.expose()])).collect();
         handle.execute_sync(POST_SCRIPT, &[json!(action), json!(pairs)])?;
         if expired() {
             return Ok(LoginOutcome::HarnessTimeout);
@@ -855,6 +862,21 @@ mod tests {
                 .unwrap();
         assert_eq!(body["script"], POST_SCRIPT);
         assert_eq!(body["args"][1][0][1], "v\"; alert(1)");
+    }
+
+    #[test]
+    fn post_field_values_are_not_shown_by_debug() {
+        // SECR-11・SECR-30: 欄の値は Debug に出ない。
+        let v = "ticket-value-for-test-0123";
+        let t = LoginTarget::post(
+            "http://localhost:4001/src",
+            "http://localhost:4002/login",
+            &[("k", v)],
+        )
+        .unwrap();
+        assert!(!format!("{t:?}").contains(v));
+        let p = plan(t);
+        assert!(!format!("{p:?}").contains(v));
     }
 
     #[test]
