@@ -1,4 +1,4 @@
-//! 承認画面の確認の手順の判定の契約（入力の型・結果の型・関数の形）。
+//! 承認画面の確認の手順の判定（入力の型・結果の型・関数の形と、その判定）。
 //!
 //! 役割: 承認・拒否に進めるかの判定を画面に持たせず、本体の判定の結果だけを画面が受ける（`UISF-14`。検討中）。
 //! 正本は `DVUI-12`・`DVUI-13`・`DVUI-15`・`HAPR-3` で、ここは新しい条件を足さない。
@@ -6,15 +6,16 @@
 //!
 //! 規則: 承認は「確認の明示・有効なセッション・このセッションの照会・最近の認証・保留中」、拒否は最近の認証を除く
 //! 4 つが全部真のときだけ [`ConfirmationOutcome::ConditionsMet`]。1 つでも欠ければ拒否（fail-closed）。
-//! 組込み先が判別できない状態は偽として渡す。欠けが 1 つのときの理由は対応する 1 つ。2 つ以上欠けたときの理由は未定。
+//! 組込み先が判別できない状態は偽として渡す。欠けが 1 つのときの理由は対応する 1 つ。
+//! 2 つ以上欠けたときは [`judge_confirmation`] の順で 1 つ返す（暫定・提案。呼び出し元は順に依存しない）。
 //!
 //! 作らないもの: 承認の証拠の型（結果は誰でも作れる列挙で、承認・権限の根拠にしない）。窓の判定と値、HTTP・状態コード・文言。
 //! 判定と状態遷移の間に隙間があるため、遷移の側が保留中と照会者を原子的にもう一度確かめる（`DGRT-10`）。
 //!
 //! 状態: module 名・型の名前・置き場は仮称で人の確認待ち。決まるまで crate の外に出さない（`pub(crate)`）。
 //! この型があることは `UISF-14` を満たしたことを意味しない（`ACPT-7`）。
-//! TODO(#5844): 判定の実装。TODO(TASK-177): 照会の結び付け。TODO(TASK-238): 窓の判定。
-//! TODO(#5839): 置き場と公開の人の確認（`D-2026-12-11-5` の (5)(c)）。
+//! TODO(TASK-177): 照会の結び付け。TODO(TASK-238): 窓の判定。
+//! TODO(#5839): 置き場と公開、2 つ以上欠けたときの理由の順の人の確認（`D-2026-12-11-5` の (5)(c)）。
 
 /// 本人が画面で選んだ操作（`DVUI-10`・`DVUI-11`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,8 +65,49 @@ pub(crate) enum ConfirmationRefusal {
     NotPending,
 }
 
-/// 判定の関数の形。実装は #5844。
+/// 判定の関数の形。実装は [`judge_confirmation`]。
 pub(crate) type ConfirmationRule = fn(ConfirmationInput) -> ConfirmationOutcome;
+
+/// 確認の手順を判定する。必要な条件が全部真のときだけ `ConditionsMet`（`HAPR-3`・`DVUI-12`・`DVUI-13`）。
+///
+/// - 結果は承認の証拠ではない。遷移の側が保留中と照会者を原子的に確かめ直す（`DGRT-10`）。
+/// - 2 つ以上欠けたときの理由の順（セッション・最近の認証・照会・保留中・確認の明示）は暫定で、呼び出し元は依存しない。
+/// - 拒否は最近の認証を要らない。時刻・乱数・I/O を読まない（`DPOL-1`・`LIB-3`）。
+pub(crate) const fn judge_confirmation(input: ConfirmationInput) -> ConfirmationOutcome {
+    // `..` を使わない。欄や方法が増えたらここがコンパイルで落ちる（HAPR-3・HAPR-9）。
+    let ConfirmationInput {
+        action,
+        method,
+        human_confirmed,
+        session_valid,
+        viewed_by_this_session,
+        recently_authenticated,
+        pending,
+    } = input;
+    match method {
+        ConfirmationMethod::OwnScreenOperation => {}
+    }
+    let recent_auth_met = match action {
+        ConfirmationAction::Approve => recently_authenticated,
+        ConfirmationAction::Deny => true,
+    };
+    if !session_valid {
+        return ConfirmationOutcome::Refused(ConfirmationRefusal::SessionInvalid);
+    }
+    if !recent_auth_met {
+        return ConfirmationOutcome::Refused(ConfirmationRefusal::ReauthRequired);
+    }
+    if !viewed_by_this_session {
+        return ConfirmationOutcome::Refused(ConfirmationRefusal::NotViewed);
+    }
+    if !pending {
+        return ConfirmationOutcome::Refused(ConfirmationRefusal::NotPending);
+    }
+    if !human_confirmed {
+        return ConfirmationOutcome::Refused(ConfirmationRefusal::NotConfirmed);
+    }
+    ConfirmationOutcome::ConditionsMet
+}
 
 #[cfg(test)]
 mod tests {
@@ -143,6 +185,164 @@ mod tests {
             }
         }
         assert_eq!(reasons.len(), 5);
+    }
+
+    const _: ConfirmationRule = judge_confirmation;
+    // DPOL-1・DPOL-3: 判定は const fn（時刻・乱数・I/O を読まない）。
+    const _: ConfirmationOutcome = judge_confirmation(ConfirmationInput {
+        action: ConfirmationAction::Deny,
+        method: ConfirmationMethod::OwnScreenOperation,
+        human_confirmed: false,
+        session_valid: false,
+        viewed_by_this_session: false,
+        recently_authenticated: false,
+        pending: false,
+    });
+
+    fn input(action: ConfirmationAction, f: [bool; 5]) -> ConfirmationInput {
+        ConfirmationInput {
+            action,
+            method: ConfirmationMethod::OwnScreenOperation,
+            human_confirmed: f[0],
+            session_valid: f[1],
+            viewed_by_this_session: f[2],
+            recently_authenticated: f[3],
+            pending: f[4],
+        }
+    }
+
+    fn all_flags() -> impl Iterator<Item = [bool; 5]> {
+        (0..32u8).map(|n| [n & 1 != 0, n & 2 != 0, n & 4 != 0, n & 8 != 0, n & 16 != 0])
+    }
+
+    /// UISF-14・HAPR-3: 全 64 通り。必要な条件が全部真のときだけ ConditionsMet。
+    #[test]
+    fn conditions_met_only_when_all_required_true() {
+        let (mut approve_ok, mut deny_ok) = (0, 0);
+        for f in all_flags() {
+            let [confirmed, session, viewed, recent, pending] = f;
+            let approve_required = [confirmed, session, viewed, recent, pending];
+            let deny_required = [confirmed, session, viewed, pending];
+            let a = judge_confirmation(input(ConfirmationAction::Approve, f));
+            assert_eq!(
+                a == ConfirmationOutcome::ConditionsMet,
+                approve_required.iter().all(|b| *b)
+            );
+            let d = judge_confirmation(input(ConfirmationAction::Deny, f));
+            assert_eq!(
+                d == ConfirmationOutcome::ConditionsMet,
+                deny_required.iter().all(|b| *b)
+            );
+            approve_ok += usize::from(a == ConfirmationOutcome::ConditionsMet);
+            deny_ok += usize::from(d == ConfirmationOutcome::ConditionsMet);
+        }
+        assert_eq!((approve_ok, deny_ok), (1, 2));
+    }
+
+    /// HAPR-3・DVUI-12: 欠けが 1 つのときは対応する理由。
+    #[test]
+    fn single_missing_condition_maps_to_its_reason() {
+        use ConfirmationRefusal as R;
+        // [human_confirmed, session_valid, viewed, recent, pending]
+        let approve = [
+            ([false, true, true, true, true], R::NotConfirmed),
+            ([true, false, true, true, true], R::SessionInvalid),
+            ([true, true, false, true, true], R::NotViewed),
+            ([true, true, true, false, true], R::ReauthRequired),
+            ([true, true, true, true, false], R::NotPending),
+        ];
+        for (f, r) in approve {
+            assert_eq!(
+                judge_confirmation(input(ConfirmationAction::Approve, f)),
+                ConfirmationOutcome::Refused(r)
+            );
+        }
+        let deny = [
+            ([false, true, true, false, true], R::NotConfirmed),
+            ([true, false, true, false, true], R::SessionInvalid),
+            ([true, true, false, false, true], R::NotViewed),
+            ([true, true, true, false, false], R::NotPending),
+        ];
+        for (f, r) in deny {
+            assert_eq!(
+                judge_confirmation(input(ConfirmationAction::Deny, f)),
+                ConfirmationOutcome::Refused(r)
+            );
+        }
+    }
+
+    /// DVUI-16: 2 つ以上欠けたら必ず拒否。セッション無効が最優先。
+    #[test]
+    fn multiple_missing_is_refused_and_session_first() {
+        for f in all_flags() {
+            for action in [ConfirmationAction::Approve, ConfirmationAction::Deny] {
+                let out = judge_confirmation(input(action, f));
+                if !f[1] {
+                    assert_eq!(
+                        out,
+                        ConfirmationOutcome::Refused(ConfirmationRefusal::SessionInvalid)
+                    );
+                }
+            }
+        }
+    }
+
+    /// 拒否は最近の認証を要らず、ReauthRequired を返さない。
+    #[test]
+    fn deny_never_requires_reauth() {
+        let ok = [true, true, true, false, true];
+        assert_eq!(
+            judge_confirmation(input(ConfirmationAction::Deny, ok)),
+            ConfirmationOutcome::ConditionsMet
+        );
+        for f in all_flags() {
+            assert_ne!(
+                judge_confirmation(input(ConfirmationAction::Deny, f)),
+                ConfirmationOutcome::Refused(ConfirmationRefusal::ReauthRequired)
+            );
+        }
+    }
+
+    /// DVUI-12・DVUI-15: 照会していなければ、他が全部真でも拒否。
+    #[test]
+    fn not_viewed_is_refused_for_both_actions() {
+        for action in [ConfirmationAction::Approve, ConfirmationAction::Deny] {
+            assert_eq!(
+                judge_confirmation(input(action, [true, true, false, true, true])),
+                ConfirmationOutcome::Refused(ConfirmationRefusal::NotViewed)
+            );
+        }
+    }
+
+    /// DVUI-13・SESS-47: 古い認証 -> 再認証後で再照会前 -> 再照会後。
+    #[test]
+    fn reauth_then_requery_flow() {
+        let a = ConfirmationAction::Approve;
+        assert_eq!(
+            judge_confirmation(input(a, [true, true, true, false, true])),
+            ConfirmationOutcome::Refused(ConfirmationRefusal::ReauthRequired)
+        );
+        assert_eq!(
+            judge_confirmation(input(a, [true, true, false, true, true])),
+            ConfirmationOutcome::Refused(ConfirmationRefusal::NotViewed)
+        );
+        assert_eq!(
+            judge_confirmation(input(a, [true, true, true, true, true])),
+            ConfirmationOutcome::ConditionsMet
+        );
+    }
+
+    /// HAPR-1・HAPR-3: 確認の明示が無ければ全部拒否。
+    #[test]
+    fn no_explicit_confirmation_is_always_refused() {
+        for f in all_flags().filter(|f| !f[0]) {
+            for action in [ConfirmationAction::Approve, ConfirmationAction::Deny] {
+                assert_ne!(
+                    judge_confirmation(input(action, f)),
+                    ConfirmationOutcome::ConditionsMet
+                );
+            }
+        }
     }
 
     /// UISF-14: 関数の形に、試験の中だけの常に拒む関数を代入できる。
