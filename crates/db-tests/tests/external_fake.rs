@@ -60,6 +60,10 @@ enum Mode {
     ListDropsOne,
     /// `list` が先頭の 1 件を 2 回返す。
     ListDuplicatesOne,
+    /// `list` が件数はそのままで、最後の 1 件を先頭の 1 件の複製に差し替える（ID が重複し、1 件が欠ける）。
+    ListReplacesWithDuplicate,
+    /// `list` が件数はそのままで、最後の 1 件を保存していない別の ID の登録に差し替える。
+    ListReplacesWithPhantom,
 }
 
 struct Fake(Mode, Mutex<Vec<ExternalRegistration>>);
@@ -99,7 +103,9 @@ impl ExternalStore for Fake {
             | Mode::PhantomWhenEmpty
             | Mode::EmptyListErrs
             | Mode::ListDropsOne
-            | Mode::ListDuplicatesOne => {
+            | Mode::ListDuplicatesOne
+            | Mode::ListReplacesWithDuplicate
+            | Mode::ListReplacesWithPhantom => {
                 let mut m = self.1.lock().expect("lock");
                 if !has(&m, reg.connection_id()) {
                     m.push(reg.clone());
@@ -150,6 +156,28 @@ impl ExternalStore for Fake {
                 v.extend(stored.first().cloned());
                 Ok(v)
             }
+            Mode::ListReplacesWithDuplicate if stored.len() > 1 => {
+                let mut v = stored.clone();
+                v.pop();
+                v.extend(stored.first().cloned());
+                Ok(v)
+            }
+            Mode::ListReplacesWithPhantom if !stored.is_empty() => {
+                let mut v = stored.clone();
+                v.pop();
+                ConnectionId::new("audb83-phantom")
+                    .and_then(|id| PluginId::new("audb83-plugin").map(|p| (id, p)))
+                    .map(|(id, p)| {
+                        v.push(ExternalRegistration::new(
+                            id,
+                            p,
+                            ExternalAuthMethod::Oidc,
+                            BTreeMap::new(),
+                        ));
+                        v
+                    })
+                    .map_err(|_| StoreError::Unknown)
+            }
             _ => Ok(stored),
         })
     }
@@ -161,6 +189,14 @@ fn run(m: Mode) -> Report {
         move || Fake::new(m),
         &contract::external::cases(),
     ))
+}
+
+fn list_all_failure(r: &Report) -> String {
+    r.outcomes
+        .iter()
+        .find(|o| o.id == LIST_ALL)
+        .and_then(|o| o.failure.clone())
+        .unwrap_or_default()
 }
 
 fn failed_ids(r: &Report) -> Vec<&'static str> {
@@ -243,4 +279,19 @@ fn store_dropping_one_listed_entry_fails_the_list_all_case() {
 fn store_listing_an_entry_twice_fails_the_list_all_case() {
     let r = run(Mode::ListDuplicatesOne);
     assert!(failed_ids(&r).contains(&LIST_ALL));
+}
+
+/// 件数がずっと一致するので、件数の検査では見つからず、最後の ID の集合の検査で落ちる。
+#[test]
+fn store_replacing_an_entry_with_a_duplicate_fails_the_list_all_case_on_ids() {
+    let r = run(Mode::ListReplacesWithDuplicate);
+    assert!(failed_ids(&r).contains(&LIST_ALL));
+    assert!(list_all_failure(&r).starts_with("final:"));
+}
+
+#[test]
+fn store_replacing_an_entry_with_an_unsaved_id_fails_the_list_all_case_on_ids() {
+    let r = run(Mode::ListReplacesWithPhantom);
+    assert!(failed_ids(&r).contains(&LIST_ALL));
+    assert!(list_all_failure(&r).starts_with("final:"));
 }
