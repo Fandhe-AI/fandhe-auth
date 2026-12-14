@@ -1,6 +1,6 @@
 //! TASK-587 1/4: credential の登録の操作が crate の外から実装・呼び出せる（AUDB-8）。
 //!
-//! 〔モック〕。契約の形が使えることの確認だけで、AUDB-8 の充足の根拠にならない。並列・変異は #715・#716。
+//! 〔モック〕。契約の形が使えることの確認だけで、AUDB-8 の充足の根拠にならない。並列は db-tests の credential_concurrent.rs、変異 M1-1 は tests/mutation/credential_m1_1.rs。
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
