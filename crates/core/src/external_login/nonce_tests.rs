@@ -35,7 +35,7 @@ pub(super) struct MapNoncePort {
     fail_protect: AtomicBool,
     protect_calls: AtomicUsize,
     fail_matches: AtomicBool,
-    match_calls: AtomicUsize,
+    pub(super) match_calls: AtomicUsize,
 }
 
 impl MapNoncePort {
@@ -104,7 +104,7 @@ impl Rng for FailFrom {
     }
 }
 
-fn oauth_registry() -> PluginRegistry {
+pub(super) fn oauth_registry() -> PluginRegistry {
     let mut r = PluginRegistry::new();
     r.register(PluginDescriptor::new(
         PluginId::new("plugin-a").unwrap(),
@@ -347,7 +347,7 @@ fn calls(rig: &Rig) -> usize {
     rig.nonce.match_calls.load(Ordering::Relaxed)
 }
 
-// 各 100 件の量の試験と負の試験のまとめは 7/8（#5462）。
+// 各 100 件の量の試験と負の試験のまとめは `pkce_nonce_negative_tests`（TASK-730 7/8）。
 #[test]
 fn plg7_matching_nonce_passes() {
     let rig = Rig::new();

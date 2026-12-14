@@ -5,9 +5,9 @@
 
 use fandhe_auth_core::db_contract::{
     AuditStore, AuthCodeStore, CredentialStore, DeviceRequestStore, InvitationStore, IssuanceStore,
-    NewCredential, PrincipalStore, RateLimitStore, RecoveryCodeStore, RevocationStore,
-    SessionStore, SigningKeyStore, StoreError, TokenStore, WebauthnState, WebauthnStateId,
-    WebauthnStateStore,
+    NewCredential, PresentedRecoveryCode, PrincipalStore, RateLimitStore, RecoveryCodeStore,
+    RevocationStore, SessionStore, SigningKeyStore, StoreError, TokenStore, WebauthnState,
+    WebauthnStateId, WebauthnStateStore,
 };
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::runner::{Case, Report, run_cases};
@@ -45,7 +45,14 @@ impl TokenStore for Unit {}
 impl SessionStore for Unit {}
 impl DeviceRequestStore for Unit {}
 impl InvitationStore for Unit {}
-impl RecoveryCodeStore for Unit {}
+impl RecoveryCodeStore for Unit {
+    fn consume_recovery_code(
+        &self,
+        _code: &PresentedRecoveryCode,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl SigningKeyStore for Unit {}
 impl AuditStore for Unit {}
 impl RevocationStore for Unit {}
