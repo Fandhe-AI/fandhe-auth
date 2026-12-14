@@ -1,0 +1,142 @@
+# TASK-677 feature なしの release ビルドの検査手順（試験用ログインを feature で足す案）
+
+## 1. 位置づけと状態
+
+- 対象: `TASK-677` の 1/4（#1034。親は #1033）。行は `DPOL-29`（Could・検討中）。
+- 状態: `DPOL-29` の検査としては **未実施**。手順を残しただけで、実行していない。
+- 試験用のログイン手段を cargo の feature で足す案は次点で、今は採っていない（`.claude/rules/dependency-policy.md` の feature の節）。
+  ブラウザの自動操作（`DPOL-27`・`TASK-675`）で足りる間は実施しない。
+- 事実の記録で、採否・判定・「確定」への変更は人が行う（`ACPT-7`）。ファイル名・節の名前は仮称。
+- 段の分担:
+
+| 段 | issue | 内容 |
+|---|---|---|
+| 1/4 | #1034 | 本書。release の成果物に試験用の経路の印が無いことを調べる手順 |
+| 2/4 | #1035 | `cargo tree -e features`・`cargo metadata` の既定の集合の検査の雛形 |
+| 3/4 | #1036 | 環境変数・設定ファイル・引数・ヘッダで有効にならないことの試験の雛形 |
+| 4/4 | #1037 | 採らない間の扱いの記録 |
+
+2/4〜4/4 は本書へ追記する。1/4 ではこれらを作らない。
+
+## 2. 使う条件（採る前に人が決めること）
+
+- feature を足すことは、今の規約と `DPOL-28`（feature 定義・`cfg(feature …)`・試験用ログインの語が 0 件）とぶつかる。
+  利用者の決定が記録されるまで足さない。手順があることを採用の許可と読まない。
+- `CSRF-7` の範囲の crate には、検査を外す feature・`cfg(feature)` を置かない（`.claude/rules/library-boundary.md` の規則 3）。
+  本書の合格を、その例外の根拠にしない。
+- feature 名と置く crate は未定。spec の候補名 `poc6-test-login` は例で、採用時に人が決める。
+
+## 3. 検査の対象
+
+- 本番 6 crate（`crates/e2e-harness/tests/prod_build_scan.rs` の `PROD` と同じ表。正はそちら）の release の `.rlib`・`.rmeta`。推移の依存を含む。
+- 組込み先の最終の成果物への同じ走査は組込み先が持つ。
+- `--workspace`・`--all-features` は使わない（feature の合流を避ける。`DPOL-31`）。試験専用 crate を同時に選ばない。
+
+## 4. 印（探す文字列・記号）の決め方
+
+- feature 名、経路のパス・応答の文字列、関数・型・モジュールの名前（記号に残る）を、feature を足す差分から全て挙げる。
+- `-` と `_` の両方の形を入れる。空の印を作らない。一般的すぎる語は誤検出の元なので固有の名前にする。
+- 印は公開してよい名前だけにし、秘密値を印にしない。
+
+## 5. 手順
+
+### 手順 A: 既存の走査
+
+1. 採用時に、経路の印を `prod_build_scan.rs` の `LOGIN_WORDS` に足す。
+2. `cargo test --locked -p fandhe-auth-e2e-harness --test prod_build_scan` を流す。
+3. 項目単位の `#[cfg(feature = …)]` で候補名を使うと、今の表のままでもこの走査は失敗しうる（feature 名が `.rmeta` に残るため）。
+  これは意図した fail-closed の側で、走査を緩めて通さない。
+
+### 手順 B: feature あり・なしの対照
+
+既存の走査に無い部分。リポジトリのルートで `bash` で流す。成果物は一時ディレクトリに置き、終了時に消す。
+
+```bash
+set -euo pipefail
+export LC_ALL=C
+PROD=(fandhe-auth-core fandhe-auth-secret fandhe-auth-db-tests
+  fandhe-auth-client fandhe-auth-plugin-oidc fandhe-auth-backend)
+FEATURE_CRATE="fandhe-auth-core"                  # 例。採用時に人が決める
+FEATURE_NAME="poc6-test-login"                    # 例。採用時に人が決める
+MARKS=("poc6_test_login" "/poc6-test-login")      # 例。差分から全て挙げる
+work="$(mktemp -d)"
+trap 'rm -rf "${work}"' EXIT
+pkgs=()
+for p in "${PROD[@]}"; do pkgs+=(-p "${p}"); done
+hits() { # hits <target-dir> <印>: 印を含む成果物の数。成果物なし・読み取り失敗は 2
+  local f rc n=0
+  local -a files=()
+  mapfile -d '' files < <(find "$1/release" -type f \( -name '*.rlib' -o -name '*.rmeta' \) -print0)
+  [ "${#files[@]}" -gt 0 ] || return 2
+  for f in "${files[@]}"; do
+    rc=0
+    grep -aqiF -e "$2" -- "${f}" || rc=$?
+    case "${rc}" in 0) n=$((n + 1)) ;; 1) ;; *) return 2 ;; esac
+  done
+  printf '%s\n' "${n}"
+}
+bad=0
+cargo build --release --locked --target-dir "${work}/off" "${pkgs[@]}" || exit 2
+for m in "${FEATURE_NAME}" "${MARKS[@]}"; do
+  n="$(hits "${work}/off" "${m}")" || { echo "error: scan failed" >&2; exit 2; }
+  echo "off: ${m}: ${n} file(s)"
+  [ "${n}" -eq 0 ] || bad=1
+done
+cargo build --release --locked --target-dir "${work}/on" "${pkgs[@]}" \
+  --features "${FEATURE_CRATE}/${FEATURE_NAME}" || exit 2
+for m in "${MARKS[@]}"; do
+  n="$(hits "${work}/on" "${m}")" || { echo "error: scan failed" >&2; exit 2; }
+  echo "on: ${m}: ${n} file(s)"
+  [ "${n}" -gt 0 ] || { echo "error: control not detected: ${m}" >&2; exit 2; }
+done
+exit "${bad}"
+```
+
+注意:
+
+- feature 名だけの印は、feature ありの側で必ず残るとは限らないので対照（`on`）に入れない。
+- feature が無い今は、feature ありのビルドが解決に失敗して 2 で終わる。これが「未実施」の状態である。
+- 出力は印と件数だけにする。絶対パスを記録に貼らない。
+
+## 6. 結果の読み方
+
+- 合格の条件: feature なしで全印 0 件、かつ feature ありで経路の印が全て検出される。
+- 終了コード: 0 = 条件どおり、1 = feature なしで検出、2 = 検査不能（ビルドの失敗・成果物なし・対照の不検出）。1 と 2 は合格に数えない。
+- `.rmeta` に feature 名・項目名だけが残る場合も「0 件でない」と数える。`.rmeta` を対象から外す・印を減らす・既存の走査を緩める形で通さない。
+  形を直すか、止めて利用者に伺う。
+
+## 7. 測定の記録（手順の形を決めるための一時の toy crate）
+
+`DPOL-29` の実施ではない。基準 `origin/main` の `da7bc49`、cargo 1.100.0。
+
+| toy の形 | feature なしの rlib・rmeta | feature ありの rlib・rmeta |
+|---|---|---|
+| 項目単位の `#[cfg(feature = …)]`（関数・mod） | feature 名と項目名が残る（中の文字列は 0 件） | 検出する |
+| 関数の中のブロック単位の `#[cfg(feature = …)]` | 0 件 | 検出する |
+| `cfg!(feature = …)` の分岐の中の文字列 | 残る | 残る |
+
+- 残るのは `.rmeta` の側で、オブジェクトの側は feature ありでも 0 件だった。オブジェクトや `nm` だけを見ると見落とす。
+- feature ありでリンクした toy の実行ファイルも、どの印も 0 件だった。最適化後の実行ファイルの 0 件は、単独では証拠にならない。
+- 手順 B の終了コード: ブロック単位の形 0、項目単位の形 1、対照を検出できない形 2。実際の 6 crate は feature が未定義のため、
+  feature ありの側が解決に失敗して 2。
+- 経路を足す形について、ブロック単位の形なら feature なしで 0 件になった、という事実だけを記す。推奨や決定ではない。
+
+## 8. 限界
+
+- 発見的な文字列照合で、印に挙げていない経路は見つけられない。難読化・分割した文字列は拾えない。
+- 有効化の経路が無いことは示さない（3/4 の範囲）。
+- 人のレビュー（`TASK-83`）の代わりにならない。
+- `DPOL-28`・`DPOL-29` を満たしたと書かない。
+
+## 9. 実施の記録（様式。未実施）
+
+| 項目 | 値 |
+|---|---|
+| 日付 | 未実施 |
+| commit | |
+| cargo・rustc の版 | |
+| feature 名・置いた crate | |
+| 印 | |
+| 件数（off・on） | |
+| 終了コード | |
+| 判定（人が記入） | |

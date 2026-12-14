@@ -173,6 +173,15 @@ crate の段階と一覧の記録は `docs/records/task-714-crate-stages.md` に
 | `make secret-impl` | `scripts/check-secret-impl.sh` | 秘密値の型の実装の数の走査（合否は S1 がちょうど 1 件で crates/secret の下・S2 が 0 件。R1・R2 は参考。発見的で人のレビューの代わりにならない。make check・CI への結線は未実施。検査のみ）（`SECR-15`・`SECR-31`・`TASK-511` 7/8。名前は暫定。結線は #590 で扱うかを決める） |
 | `make plugin-args` | `scripts/check-plugin-args.sh` | `ExternalLoginPlugin` の各メソッドの引数が当該の接続と流れに限られることを発見的に走査する（`PLG-20`・`TASK-737` 2/6）。合否は P1（trait の範囲の禁止の語）・P2（包む型の欄の経路）・P3（`crates/plugin-*/` の参照）。trait が repo に無い間は P0 で検査不能（終了コード 2）。限界はスクリプト冒頭に記す。`make check`・CI へは結線しない。発見的で人のレビュー（`TASK-83`）の代わりにならず、`PLG-20` を確定にしない。名前は暫定 |
 
+## 外部ログイン Plugin の信頼の範囲
+
+- Plugin は本体と同じプロセスで動く信頼済みのコードとして扱います
+- 型・trait で渡すものを絞るのは誤りを防ぐためで、悪意のあるコードからの隔離にはなりません（`PLG-22`）
+- 採用する Plugin は本体と同じ依存監査・レビューの対象にし、外向きの通信は本体の口を通します（`PLG-22`・`HOST-9`）
+- 契約テストに合格していない Plugin を本番に登録しないのは、組込み先の責務です
+- 別プロセスで動かす場合の隔離は別の設計で、ここでは扱いません（`PLG-35`）
+- 契約テスト（`TASK-745`）と依存監査の設定・結線（`TASK-668`・`TASK-680`）は、まだ提供していません
+
 ## 開発・検証用 DB
 
 契約テストを流す参照実装向けの PostgreSQL を Docker で起動する構成です（`TASK-5`）。本番の DB の所有・接続・migration は
