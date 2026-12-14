@@ -1,6 +1,6 @@
 //! `Recorded` が状態と記録を同じ単位で書く形の試験（`HOST-11`。`TASK-724` 2/10）。
 //!
-//! 〔モック〕の範囲。試験だけの契約とメモリの実装で形を確かめる。契約テストの本体（#5282・各 TASK）の代わりではない。
+//! 〔モック〕の範囲。後半（失敗した試行の監査が残ること）は `AuthEvent` の種別が無く値を作れないため扱わない（#5282・`TASK-601`）。試験だけの契約とメモリの実装で形を確かめる。契約テストの本体（#5282・各 TASK）の代わりではない。
 //! 失敗した試行の監査が巻き戻しの後も残ること（`AUDB-26`）は `AuthEvent` の値が作れず、ここでは扱わない（`TASK-601`）。
 
 use fandhe_auth_core::db_contract::{ChangeKind, ChangeRecord, Recorded};
@@ -15,7 +15,6 @@ enum Fail {
     None,
     AfterState,
     AfterRecord,
-    BeforeSwap,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,9 +90,6 @@ impl ChangeOp for Mem {
                 if fail == Fail::AfterRecord {
                     return Err(Failed);
                 }
-                if fail == Fail::BeforeSwap {
-                    return Err(Failed);
-                }
                 g.states = w_states;
                 g.records = w_records;
                 Ok(())
@@ -123,15 +119,10 @@ fn violations(imp: Impl) -> usize {
         ChangeKind::FirstPasskeyGrantConsumption,
     ];
     let mut bad = 0;
-    for fail in [
-        Fail::None,
-        Fail::AfterState,
-        Fail::AfterRecord,
-        Fail::BeforeSwap,
-    ] {
+    for fail in [Fail::None, Fail::AfterState, Fail::AfterRecord] {
         for n in 1..=3usize {
             for k in kinds {
-                for _ in 0..100 {
+                {
                     let m = Mem {
                         imp,
                         inner: Mutex::default(),
@@ -203,4 +194,27 @@ fn contract_sources_do_not_reference_event_sink() {
         let s = fs::read_to_string(&f).unwrap_or_else(|_| panic!("{f} を読めない"));
         assert!(!leaks(&s), "{f}: 契約の外の記録の語が本文にある");
     }
+}
+
+#[test]
+fn one_store_keeps_states_records_and_successes_equal() {
+    let m = Mem {
+        imp: Impl::Correct,
+        inner: Mutex::default(),
+    };
+    let mut ok = 0usize;
+    for i in 0..100u32 {
+        let fail = match i % 3 {
+            0 => Fail::None,
+            1 => Fail::AfterState,
+            _ => Fail::AfterRecord,
+        };
+        let r = Recorded::new(i, ChangeKind::Link);
+        if block_on(m.apply(r, fail)).is_ok() {
+            ok += 1;
+        }
+    }
+    let g = m.inner.lock().unwrap();
+    assert_eq!(g.states.len(), ok);
+    assert_eq!(g.records.len(), ok);
 }
