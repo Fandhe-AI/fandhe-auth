@@ -1,5 +1,6 @@
 //! `Recorded` が状態と記録を同じ単位で書く形の試験（`HOST-11`。`TASK-724` 2/10）。
 //!
+//! `HOST-12` の前半（記録を書けないとき操作ごと失敗し、状態も記録も 0 件）も同じ形で確かめる。
 //! 〔モック〕の範囲。後半（失敗した試行の監査が残ること）は `AuthEvent` の種別が無く値を作れないため扱わない（#5282・`TASK-601`）。試験だけの契約とメモリの実装で形を確かめる。契約テストの本体（#5282・各 TASK）の代わりではない。
 //! 失敗した試行の監査が巻き戻しの後も残ること（`AUDB-26`）は `AuthEvent` の値が作れず、ここでは扱わない（`TASK-601`）。
 
@@ -15,6 +16,8 @@ enum Fail {
     None,
     AfterState,
     AfterRecord,
+    /// 記録の書き込みだけが失敗する。
+    RecordWrite,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +31,8 @@ enum Impl {
     DropRecords,
     /// 2 件目以降の記録を落とす。
     DropRest,
+    /// 記録の失敗を握りつぶし、状態を確定して成功を返す。
+    SwallowRecordFailure,
 }
 
 #[derive(Default)]
@@ -87,7 +92,11 @@ impl ChangeOp for Mem {
                     Impl::DropRest => w_records.extend(kinds.into_iter().take(1)),
                     _ => w_records.extend(kinds),
                 }
-                if fail == Fail::AfterRecord {
+                if fail == Fail::AfterRecord || fail == Fail::RecordWrite {
+                    if imp == Impl::SwallowRecordFailure && fail == Fail::RecordWrite {
+                        g.states = w_states;
+                        return Ok(());
+                    }
                     return Err(Failed);
                 }
                 g.states = w_states;
@@ -119,7 +128,12 @@ fn violations(imp: Impl) -> usize {
         ChangeKind::FirstPasskeyGrantConsumption,
     ];
     let mut bad = 0;
-    for fail in [Fail::None, Fail::AfterState, Fail::AfterRecord] {
+    for fail in [
+        Fail::None,
+        Fail::AfterState,
+        Fail::AfterRecord,
+        Fail::RecordWrite,
+    ] {
         for n in 1..=3usize {
             for k in kinds {
                 {
@@ -158,6 +172,7 @@ fn checker_rejects_broken_impls() {
         Impl::RecordFirst,
         Impl::DropRecords,
         Impl::DropRest,
+        Impl::SwallowRecordFailure,
     ] {
         assert!(violations(imp) > 0, "{imp:?} を不合格にできない");
     }
