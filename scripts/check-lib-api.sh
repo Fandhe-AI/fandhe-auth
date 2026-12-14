@@ -42,7 +42,9 @@ log "$(printf '%s' "${v%%$'\n'*}" | tr -cd "[:alnum:]. -")"
 
 # list_for <crate dir> <package>: 一覧を sort して標準出力へ。道具の出力（標準エラー）は捨てる。
 list_for() {
-  (cd "$1" && cargo public-api -sss -p "$2" 2>/dev/null) | sort
+  local out
+  out="$(cd "$1" && cargo public-api -sss -p "$2" 2>/dev/null)" || return 1
+  printf '%s\n' "${out}" | sort
 }
 
 # 自己試験の見本: workspace 外の crate（名前は本体の core。対応表は見本用の別の表）。型を出す外部 crate の見本は path 依存の sqlx（ネットワーク不要）。
@@ -67,7 +69,9 @@ self_case() {
   printf '[workspace]\n[package]\nname = "fandhe-auth-core"\nversion = "0.0.1"\nedition = "2021"\n[dependencies]\nsqlx = { path = "../sqlx" }\n' >"${fx}/c/Cargo.toml"
   fixture_src "${kind}" >"${fx}/c/src/lib.rs"
   printf '%b' "${table}" >"${fx}/classes.txt"
-  list_for "${fx}/c" fandhe-auth-core >"${fx}/list.txt" || true
+  if ! list_for "${fx}/c" fandhe-auth-core >"${fx}/list.txt"; then
+    die2 "self-test ${name}: cargo public-api failed"
+  fi
   [ -s "${fx}/list.txt" ] || die2 "self-test ${name}: cargo public-api produced no list"
   out="$(libapi_judge "${fx}/classes.txt" core "${fx}/list.txt" | libapi_verdict)" || rc=$?
   log "self-test ${name}: exit=${rc} expected=${want}"
@@ -88,7 +92,9 @@ log "self-test passed"
 
 : >"${TMP}/records.txt"
 for c in ${LIBAPI_CRATES}; do
-  list_for "${ROOT_DIR}" "fandhe-auth-${c}" >"${TMP}/list-${c}.txt" || true
+  if ! list_for "${ROOT_DIR}" "fandhe-auth-${c}" >"${TMP}/list-${c}.txt"; then
+    die2 "cargo public-api failed for ${c}"
+  fi
   [ -s "${TMP}/list-${c}.txt" ] || die2 "cargo public-api produced no list for ${c}"
   libapi_judge "${CLASSES}" "${c}" "${TMP}/list-${c}.txt" >>"${TMP}/records.txt"
 done
