@@ -114,6 +114,25 @@ A1 と B2 の組を推す。
   - DB の取得日・版は記録していない（TASK-679）。
 - 未評価: DPOL の 18・20・21・22・24・25・33・34（`deny.toml` が無く、設定の確認の手順も決まるまで合否にしない。上の結果は参考）。
 
+### 依存の監査（2026-12-14）
+
+`dependency-policy.md` の手順で流した結果（HEAD `8556c13`）。参考結果で、DPOL-18・20・21・22・24・25・33・34 の合否は判定していない。
+
+| 検査 | 終了コード | 結果 |
+|---|---|---|
+| `cargo deny --locked check advisories --disable-fetch` | 0 | 検出なし（advisory 1641 件を取得） |
+| `cargo deny --locked check bans` | 0 | 禁止の crate なし。警告 1（`getrandom` 0.2.17 と 0.4.3 の重複。この PR の前から） |
+| `cargo deny --locked check sources` | 0 | 検出なし |
+| `cargo deny --locked check licenses` | 4 | `deny.toml` が無く既定の空の許可リストで読むため全件 rejected（参考。照合は TASK-668 の後） |
+| `scripts/check-audit-config.sh fetch` | 0 | 承認していない `audit.toml` なし |
+| `rsa`・`openssl`・`native-tls`・`reqwest` の逆引き | — | どれも一致なし |
+
+- 既定のビルドの `fandhe-auth-secret` の依存は 0。`--features serde` で入るのは `serde` 1.0.230 と `serde_core` 1.0.230 だけ（どちらも `MIT OR Apache-2.0`）。dev には `serde_json` 1.0.157 とその推移依存（`itoa`〔MIT OR Apache-2.0〕・`memchr`〔Unlicense OR MIT〕・`zmij`〔MIT〕）。
+- `Cargo.lock` に新しい `[[package]]` は無い（serde 系は main に既にある）。
+- 依存を足すことは、利用者の選択（2026-12-14。この記録の 8 節の B2・C・D）による。
+- licenses は `deny.toml` が無いため、TASK-668 の後に照合する。
+- 残る点: 手元の advisory-db に未追跡のファイルが 1 件あり、`--no-fetch` 側の検査は流せていない（この PR の変更とは別。TASK-679 の手順の整備で扱う）。
+
 ## 3/4 各経路の試験（#599）
 
 #599 で記入する。
