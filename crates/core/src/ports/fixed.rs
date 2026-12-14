@@ -2,7 +2,7 @@
 //!
 //! 置き場は試験ビルドだけの module で、通常のビルドにも公開 API にも入らない（試験用 feature は作らない。`DPOL-28`）。
 //! `FixedRng` は予測できる値を返す。暗号論的な乱数ではなく、本番で使わない。
-//! 契約テストと変異（巻き戻る時計・定数埋め）は #5251 の範囲で、ここでは作らない。
+//! 契約テストと変異（巻き戻る時計・定数埋め）は `contract_tests` が持つ。
 
 use super::{Clock, Rng, RngError};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,7 +24,7 @@ impl Clock for FixedClock {
 
 /// 同じ初期値から同じ列を返し、呼ぶたびに値が変わる乱数。
 ///
-/// 初期値 0 の最初の呼び出しは全て 0 になるので、初期値は 1 以上で使う。
+/// 予測できる値で、暗号論的な乱数ではない。本番で使わない。1 回の出力の中も位置ごとにずらす。
 pub(crate) struct FixedRng(AtomicU64);
 
 impl FixedRng {
@@ -38,8 +38,13 @@ impl Rng for FixedRng {
         let n = self.0.fetch_add(1, Ordering::Relaxed);
         // 奇数を掛けるので n が違えば 8 バイトの並びも違う。
         let block = n.wrapping_mul(0x0101_0101_0101_0101).to_le_bytes();
-        for (b, v) in buf.iter_mut().zip(block.iter().cycle()) {
-            *b = *v;
+        for ((b, v), i) in buf
+            .iter_mut()
+            .zip(block.iter().cycle())
+            .zip((0..=u8::MAX).cycle())
+        {
+            // 位置ごとに奇数の倍数をずらし、1 回の呼び出しの中の反復を避ける。
+            *b = v.wrapping_add(i.wrapping_mul(0x9D));
         }
         Ok(())
     }

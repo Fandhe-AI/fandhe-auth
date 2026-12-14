@@ -3,16 +3,19 @@
 //! 口は stub で、暗号の計算をしない。ここで確かめるのは、core が正しいバイト列を口へ渡すこと、口の拒否が
 //! D7 の拒否になること、拒否の後に先へ進めないことまで。stub の合格は実物の暗号での拒否
 //! （曲線外の点・短い `r`/`s` など）の証拠ではなく、それは口の実装の試験が担う（ACPT-7）。
-//! 土台は RFC 9449 4.1 の公開の例。長さの上限 4096 と `jti` の 128 は試験側の値で、本番の定数ではない（TASK-428）。
+//! 土台は RFC 9449 4.1 の公開の例（実際の署名を持つのはこの 1 件だけ）と、`base(i)` の合成の proof（署名は合成のバイト列）。
+//! 区分ごとの 100 件は後者から作り、口は 101 組の既知の集合に完全一致したときだけ通す stub（`KnownSet`）。
+//! 曲線外の点・別の鍵は stub には「鍵のバイト列が違う」としか見えない。長さの上限 4096 と `jti` の 128 は試験側の値で、本番の定数ではない（TASK-428）。
 
 use core::cell::Cell;
+use std::collections::HashSet;
 
 use super::compact::{CompactProof, check_compact_jwt};
 use super::d6_tests::{header_with, jwk_with, q};
 use super::signature::{
     Es256VerifyPort, SignatureRejected, UNCOMPRESSED_POINT_LEN, verify_proof_signature,
 };
-use super::test_support::enc;
+use super::test_support::{Proof, base, enc, jwk_of};
 use super::{DpopCheck, DpopError};
 
 const MAX: usize = 4096;
@@ -270,4 +273,155 @@ fn agcr_27_d7_rejection_carries_no_input() {
     assert_eq!(DpopError::Signature.check().behavior_id(), "AGCR-17");
     assert_eq!(format!("{:?}", DpopError::Signature), "Signature");
     assert_eq!(format!("{SignatureRejected:?}"), "SignatureRejected");
+}
+
+/// 101 組（RFC の例と `base(0..100)`）のどれかに 3 つの値が全て一致したときだけ通す。期待は組み立て元の値から作る。
+struct KnownSet {
+    known: Vec<([u8; UNCOMPRESSED_POINT_LEN], Vec<u8>, Vec<u8>)>,
+    calls: Cell<usize>,
+}
+
+impl KnownSet {
+    fn new() -> Self {
+        let mut known = Vec::new();
+        let rfc = good();
+        let dot = rfc.rfind('.').expect("dot");
+        let mut key = [0u8; UNCOMPRESSED_POINT_LEN];
+        key[0] = 0x04;
+        key[1..33].copy_from_slice(&decode_sig(X));
+        key[33..].copy_from_slice(&decode_sig(Y));
+        known.push((key, rfc.as_bytes()[..dot].to_vec(), decode_sig(SIG)));
+        for i in 0..100 {
+            let p = base(i);
+            let seg = p.segments();
+            let mut key = [0u8; UNCOMPRESSED_POINT_LEN];
+            key[0] = 0x04;
+            key[1..33].copy_from_slice(&bytes_of(i, 0));
+            key[33..].copy_from_slice(&bytes_of(i, 1));
+            known.push((key, format!("{}.{}", seg[0], seg[1]).into_bytes(), p.sig));
+        }
+        Self {
+            known,
+            calls: Cell::new(0),
+        }
+    }
+}
+
+fn bytes_of(i: usize, tag: usize) -> Vec<u8> {
+    super::test_support::bytes(i, tag, 32)
+}
+
+impl Es256VerifyPort for KnownSet {
+    fn verify_es256(
+        &self,
+        public_key: &[u8; UNCOMPRESSED_POINT_LEN],
+        signing_input: &[u8],
+        signature: &[u8; 64],
+    ) -> Result<(), SignatureRejected> {
+        self.calls.set(self.calls.get() + 1);
+        let hit = self.known.iter().any(|(k, inp, sig)| {
+            k == public_key && inp == signing_input && sig[..] == signature[..]
+        });
+        if hit { Ok(()) } else { Err(SignatureRejected) }
+    }
+}
+
+const N: usize = 100;
+
+/// 壊す前は通り、壊した入力は `expected` で拒否され、口の呼び出しが `calls` 回で、100 件が互いに異なる。
+fn run_d7_class(expected: DpopError, calls: usize, mut make: impl FnMut(usize, Proof) -> String) {
+    let mut seen = HashSet::new();
+    let port = KnownSet::new();
+    for i in 0..N {
+        port.calls.set(0);
+        let ok = base(i).render();
+        verify_proof_signature(&parse(&ok), MAX_JTI, &port).expect("positive control");
+        port.calls.set(0);
+        let cand = make(i, base(i));
+        assert_ne!(cand, ok, "i={i}");
+        let r = verify_proof_signature(&parse(&cand), MAX_JTI, &port).map(|_| ());
+        assert_eq!(r, Err(expected), "i={i}");
+        assert_eq!(port.calls.get(), calls, "i={i}");
+        seen.insert(cand);
+    }
+    assert_eq!(seen.len(), N);
+}
+
+#[test]
+fn agcr_17_positive_control_passes_d7_100_times() {
+    let port = KnownSet::new();
+    for i in 0..N {
+        port.calls.set(0);
+        let p = base(i);
+        let v = p.render();
+        let signed = verify_proof_signature(&parse(&v), MAX_JTI, &port).expect("D7");
+        assert_eq!(port.calls.get(), 1, "i={i}");
+        assert_eq!(signed.key().x(), &bytes_of(i, 0)[..], "i={i}");
+        assert_eq!(signed.key().y(), &bytes_of(i, 1)[..], "i={i}");
+        assert_eq!(signed.claims().iat(), 1_700_000_000 + i as i64, "i={i}");
+    }
+}
+
+#[test]
+fn agcr_17_one_flipped_signature_bit_is_rejected_100_times() {
+    run_d7_class(DpopError::Signature, 1, |i, p| {
+        let mut s = p.sig.clone();
+        let bit = i * 5;
+        s[bit / 8] ^= 1 << (bit % 8);
+        p.sig(s).render()
+    });
+}
+
+#[test]
+fn agcr_17_signature_or_key_of_another_proof_is_rejected_100_times() {
+    run_d7_class(DpopError::Signature, 1, |i, p| {
+        let j = (i + 1) % N;
+        if i % 2 == 0 {
+            p.h("jwk", &jwk_of(j, 32, 32, "")).render()
+        } else {
+            let other = base(j).sig;
+            p.sig(other).render()
+        }
+    });
+}
+
+#[test]
+fn agcr_17_tampered_claim_is_rejected_100_times() {
+    run_d7_class(DpopError::Signature, 1, |i, p| match i % 4 {
+        0 => p.p("jti", &format!("\"id-{i}x\"")).render(),
+        1 => p.p("htm", "\"GET\"").render(),
+        2 => p.p("htu", "\"https://example.test/u\"").render(),
+        _ => p.p("iat", &(1_700_000_001 + i).to_string()).render(),
+    });
+}
+
+#[test]
+fn agcr_17_off_curve_point_is_rejected_by_the_port_100_times() {
+    // 曲線外であることは計算していない。y の 1 ビット反転で、元の点とも -y とも異なる点になる。
+    let reference = good();
+    let mut seen = HashSet::new();
+    let port = KnownSet::new();
+    for i in 0..N {
+        port.calls.set(0);
+        verify_proof_signature(&parse(&reference), MAX_JTI, &port).expect("positive control");
+        port.calls.set(0);
+        let mut y = decode_sig(Y);
+        y[i / 8] ^= 1 << (i % 8);
+        let cand = build(&header(X, &enc(&y)), PAYLOAD, SIG);
+        let r = verify_proof_signature(&parse(&cand), MAX_JTI, &port).map(|_| ());
+        assert_eq!(r, Err(DpopError::Signature), "i={i}");
+        assert_eq!(port.calls.get(), 1, "i={i}");
+        seen.insert(cand);
+    }
+    assert_eq!(seen.len(), N);
+}
+
+#[test]
+fn agcr_17_signature_shorter_than_64_bytes_is_rejected_in_d5_100_times() {
+    // 現行は D5（Alg）の拒否で、口は呼ばれない。D7 に数え直すかは人の確認待ち（TASK-431・AGCR-29）。
+    run_d7_class(DpopError::Alg, 0, |i, p| {
+        let len = 1 + i % 63;
+        let cut = p.sig[..len].to_vec();
+        p.sig(cut).render()
+    });
 }
