@@ -5,6 +5,7 @@
 //! 合格は〔モック〕で、PLG-6・PLG-7 を満たした証拠ではない（CG-2・ACPT-7）。
 
 use std::collections::BTreeSet;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use fandhe_auth_secret::SecretString;
@@ -31,7 +32,6 @@ use crate::plugin_registry::PluginRegistry;
 use crate::ports::{Rng, RngError};
 
 const ROUNDS: usize = 100;
-const BINDING: &str = "binding-for-negative-tests";
 
 /// 呼ぶたびに違う値を返す代替。先頭 8 バイトに呼び出し回数を書き、残りは固定で埋める。
 /// 流れどうしで `state`・verifier・`nonce` が重ならない（周期が無い）。
@@ -53,8 +53,19 @@ impl Rng for Counter {
     }
 }
 
+/// 結び付けの値は試験の開始時に実行時で作り（直書きしない）、開始と照合で同じ値を使う。
+fn binding_value() -> &'static SecretString {
+    static VALUE: OnceLock<SecretString> = OnceLock::new();
+    VALUE.get_or_init(|| {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        SecretString::new(format!("{:x}{:x}", nanos, std::process::id()))
+    })
+}
+
 fn bind() -> BrowserBinding {
-    BrowserBinding::new(SecretString::new(BINDING.to_string()))
+    BrowserBinding::new(binding_value().clone())
 }
 
 fn begin_flows(ports: BeginPorts<'_>, plugins: &PluginRegistry, n: usize) -> Vec<BeginOutcome> {
@@ -137,9 +148,15 @@ fn run_nonce(
             Ok(()) => accepted += 1,
             Err(e) => {
                 reasons.push(e.reason());
+                // SECR-23・HOST-13: 提示側と、発行済みの期待値側の両方を検査する。
+                let mut needles: Vec<&str> = vec![];
                 if let Some(p) = p.as_ref().filter(|p| !p.expose().is_empty()) {
-                    assert_value_free(&e, &[p.expose()]);
+                    needles.push(p.expose());
                 }
+                if let Some(expected) = out.nonce().filter(|n| !n.expose().is_empty()) {
+                    needles.push(expected.expose());
+                }
+                assert_value_free(&e, &needles);
                 errors.push(e);
             }
         }
@@ -161,10 +178,9 @@ fn plg7_flows_have_distinct_nonces_and_challenges() {
         nonce: &nonce_port,
     };
     let outs = begin_flows(ports, &registry_of(&["plugin-a"]), ROUNDS);
-    let nonces: BTreeSet<String> = outs
-        .iter()
-        .map(|o| nonce_of(o).expose().to_string())
-        .collect();
+    // SECR-10・SECR-29: 値は SecretString で保持し、一意性の確認の直前だけ借用する。
+    let held: Vec<SecretString> = outs.iter().map(nonce_of).collect();
+    let nonces: BTreeSet<&str> = held.iter().map(SecretString::expose).collect();
     let challenges: BTreeSet<String> = outs
         .iter()
         .map(|o| o.code_challenge().as_str().to_string())
@@ -247,8 +263,8 @@ fn run_exchanges(mode: &Mode) -> (usize, Vec<CompleteError>, usize) {
     for out in &outs {
         run(store_flow_state(out, &keys, &store)).unwrap();
     }
-    let planted: Vec<String> = (0..ROUNDS)
-        .map(|i| format!("{:02x}", i % 100).repeat(32))
+    let planted: Vec<SecretString> = (0..ROUNDS)
+        .map(|i| SecretString::new(format!("{:02x}", i % 100).repeat(32)))
         .collect();
     let (mut accepted, mut errors, mut idp_calls) = (0, vec![], 0);
     for (i, out) in outs.iter().enumerate() {
@@ -259,7 +275,7 @@ fn run_exchanges(mode: &Mode) -> (usize, Vec<CompleteError>, usize) {
         }
         match mode {
             Mode::TamperedVerifier => {
-                *cipher.tamper_open.lock().unwrap() = Some(SecretString::new(planted[i].clone()));
+                *cipher.tamper_open.lock().unwrap() = Some(planted[i].clone());
             }
             Mode::Malformed(v) => {
                 *cipher.tamper_open.lock().unwrap() = Some(SecretString::new(v.clone()));
