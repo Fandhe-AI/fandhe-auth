@@ -10,7 +10,9 @@
 //!
 //! 人の承認を `Allow` だけで通さない判定は `human_approval`（HOST-16・HAPR-1。#5287。crate 内のみ）。
 //!
-//! 本段で扱わないもの: 代替アダプター（#5288）、契約テスト（#5289）、`HostDeps` と `dyn` の取り方（TASK-714）。
+//! 代替アダプター（許可・拒否の固定値と失敗の注入）は `fake`（試験ビルドだけ。#5288）。
+//!
+//! 本段で扱わないもの: 契約テスト（#5289）、`HostDeps` と `dyn` の取り方（TASK-714）。
 //!
 //! # 型で閉じる道
 //!
@@ -72,6 +74,8 @@ use core::future::Future;
 use crate::external_login::IdentifierError;
 
 mod decide;
+#[cfg(test)]
+pub(crate) mod fake;
 #[cfg_attr(
     not(test),
     expect(
