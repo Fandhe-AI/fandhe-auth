@@ -146,12 +146,15 @@ async fn audit_append_cases_pass_on_the_reference_implementation() {
     assert_eq!((report.executed(), report.failed()), (2, 0), "{report:?}");
 
     // 読み返しに頼らない確認: 省いた欄の列は空文字・0 でなく NULL。
+    // 種別は契約側の欠けた欄のケースから取り、直書きの二重管理を避ける。
+    let missing = contract::audit::missing_entries();
     let nulls: i64 = sqlx::query_scalar(concat!(
-        "SELECT count(*) FROM audit_entries WHERE kind = 'adb_audit_missing' AND at_ms = 0 ",
+        "SELECT count(*) FROM audit_entries WHERE kind = $1 AND at_ms = 0 ",
         "AND actor_kind IS NULL AND actor_id IS NULL AND target_kind IS NULL ",
         "AND target_id IS NULL AND detail IS NULL AND source_peer IS NULL ",
         "AND source_client IS NULL",
     ))
+    .bind(missing[0].kind().as_str())
     .fetch_one(&pool)
     .await
     .expect("count");
