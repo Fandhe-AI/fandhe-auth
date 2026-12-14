@@ -17,7 +17,7 @@ use fandhe_auth_core::db_contract::{
 use crate::contract_side::count_c1;
 use crate::sim::{SimFault, classify};
 
-fn block_on<F: Future>(f: F) -> F::Output {
+pub(crate) fn block_on<F: Future>(f: F) -> F::Output {
     let mut f = pin!(f);
     let mut cx = Context::from_waker(Waker::noop());
     match f.as_mut().poll(&mut cx) {
@@ -27,9 +27,9 @@ fn block_on<F: Future>(f: F) -> F::Output {
 }
 
 #[derive(Default)]
-struct SimCredentialDb {
-    rows: Mutex<HashMap<Vec<u8>, Vec<u8>>>,
-    attempts: AtomicUsize,
+pub(crate) struct SimCredentialDb {
+    pub(crate) rows: Mutex<HashMap<Vec<u8>, Vec<u8>>>,
+    pub(crate) attempts: AtomicUsize,
 }
 
 impl SimCredentialDb {
@@ -59,7 +59,7 @@ impl CredentialStore for SimCredentialDb {
     }
 }
 
-fn cred(p: &[u8], c: &[u8]) -> NewCredential {
+pub(crate) fn cred(p: &[u8], c: &[u8]) -> NewCredential {
     NewCredential::new(
         PrincipalId::new(p.to_vec()).unwrap(),
         CredentialId::new(c.to_vec()).unwrap(),
