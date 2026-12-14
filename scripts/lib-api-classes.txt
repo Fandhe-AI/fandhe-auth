@@ -1,0 +1,31 @@
+# 公開 API の module から責務表（区分表）の区分への対応表（LIB-1・TASK-717 追記・#6330。D-2026-11-21-7 の (4)(b)(d)）。
+# 全ての行は書き手の分類〔提案〕で、分類の確定は人が行う（ACPT-7）。読みが分かれる行は行末の根拠の欄に「要確認」と書く。
+# 形式: <crate の短い名前>|<module パス。crate 直下は .>|<区分のキー>|<LIB-1 の要素。複数は , で区切る。無ければ ->|<根拠の ID>
+# 区分のキー（10 個。「その他」は作らない。規則 4）: type-judgment self-issued state secret outbound event-audit screen operation extension contract-test
+# crate 直下の行は直下の項目だけに当たる。module の行は、その module と下の module に最長一致で当たる。
+core|.|screen|-|LIB-1,UISF-2 html_literal（要確認）
+core|approval_summary|type-judgment|a,b|LIB-1,HAPR-3
+core|auth_config|operation|h|LIB-1
+core|auth_event_sink|event-audit|g|LIB-1（要確認）
+core|db_contract|state|d|LIB-1,AUDB-6
+core|external_assertion|type-judgment|a,b|LIB-1
+core|external_login|extension|f|LIB-1,PLG-26
+core|host_authorizer|type-judgment|b|LIB-1,HOST-26（要確認。依存の契約 (g) を持つ区分が通信・イベント監査の行しか無い）
+core|invitation|type-judgment|a,b|LIB-1
+core|outbound_http|outbound|g|LIB-1,HOST-7
+core|plugin_registry|extension|f|LIB-1,PLG-26
+core|ports|type-judgment|a|LIB-1（要確認。時刻・乱数の依存の契約 (g)）
+core|recovery_input|screen|-|LIB-1,UISF-2
+core|recovery_notice|screen|-|LIB-1,UISF-2
+core|recovery_screen|screen|-|LIB-1,UISF-2
+core|return_to|type-judgment|k|LIB-1,CSRF-33
+core|rp_config|operation|h|LIB-1
+core|screen_access|screen|-|LIB-1,UISF-2
+core|secret_provider|secret|e|LIB-1,SECR-11（秘密の参照の型）
+core|security_headers|screen|-|LIB-1,CSRF-28（要確認）
+core|signing_alg|self-issued|c|LIB-1,SIGN-1
+core|ui_safety|screen|-|LIB-1,UISF-2
+core|uniform_failure|type-judgment|a,b|LIB-1,THRT-25
+secret|.|secret|e|LIB-1,SECR-11
+db-tests|contract|contract-test|-|LIB-1,LIB-13（要確認。運用の行との選択は未決）
+db-tests|runner|contract-test|-|LIB-1,LIB-13（要確認）
