@@ -1,4 +1,4 @@
-//! DPoP proof の検証部（D1〜D8）の検査の区分と拒否の型。
+//! DPoP proof の検証部（D1〜D9）の検査の区分と拒否の型。
 //!
 //! 役割: 本体の DPoP proof の検証部（自作。PoC-9 の `dpop` crate の後継）のうち、前半の検査 D1〜D6 を差し込む
 //! 「検査の枠」を持つ。対応は TASK-426、AGCR-11〜AGCR-16。呼び出し元は
@@ -13,8 +13,8 @@
 //!
 //! 順序: [`DpopCheck::FRONT_HALF`] は D1→D6 の一覧の順である。実行の順は spec に定めが無く、決まっているのは
 //! AGCR-17 の D7（署名の検証）がクレームの意味の検査より前であることだけ。D3 はクレームの有無と型だけを見る。
-//! クレームの意味の検査は、署名の検証の後に `SignedProof` を受けて行う。D8（`htm`）は `method` にある（AGCR-18）。
-//! D9・D11 以降は後の段。対外の種類（`/token` の `invalid_dpop_proof`・下流の 401）への対応付けは `rejection` にある。
+//! クレームの意味の検査は、署名の検証の後に `SignedProof` を受けて行う。D8（`htm`）は `method`、D9（`htu`）は `htu` にある（AGCR-18・AGCR-19）。
+//! D11 以降は後の段。対外の種類（`/token` の `invalid_dpop_proof`・下流の 401）への対応付けは `rejection` にある。
 //!
 //! 作らないもの: この段に proof の受理を返す経路は無い（0 件）。依存（`Clock`・`ReplayStore` 等）を渡さずに
 //! 検証を呼ぶ入口も置かない（AGCR-56）。長さの上限の値は設定として TASK-428（AGCR-26）が宣言し、
@@ -29,7 +29,7 @@
 //! この型があることは AGCR-11〜AGCR-16 を満たしたことを意味しない（ACPT-7）。
 //!
 //! D1・D2 は `compact`、D3 は `claims`、D4・D5 は `header`、D6 の鍵の形は `jwk`、thumbprint は `thumbprint` にある。
-//! TODO(TASK-427): D9・D11〜D13と、thumbprint の SHA-256・ES256 の検証の本番の実装の結線。TODO(TASK-428): D14 と長さの上限の設定。
+//! TODO(TASK-427): D11〜D13と、thumbprint の SHA-256・ES256 の検証の本番の実装の結線。TODO(TASK-428): D14 と長さの上限の設定。
 //! TODO(TASK-429): nonce の検査。TODO(TASK-430): 応答に載せる固定の語。
 //! TODO(TASK-777): 依存の口を受ける検証の入口。
 
@@ -53,8 +53,11 @@ mod d7_tests;
 #[cfg(test)]
 mod d8_tests;
 #[cfg(test)]
+mod d9_tests;
+#[cfg(test)]
 mod front_half_tests;
 mod header;
+mod htu;
 mod json_shape;
 mod jwk;
 mod method;
@@ -88,6 +91,8 @@ pub(crate) enum DpopCheck {
     Signature,
     /// D8: `htm` は要求の HTTP メソッドと完全一致（AGCR-18）。
     Htm,
+    /// D9: `htu` は正規化の後で信頼する公開 URL と一致（AGCR-19）。
+    Htu,
 }
 
 impl DpopCheck {
@@ -101,10 +106,11 @@ impl DpopCheck {
         DpopCheck::Jwk,
     ];
 
-    /// 後半の検査の一覧。D7・D8 を置き、後の段が足す。
-    pub(crate) const BACK_HALF: [DpopCheck; 2] = [DpopCheck::Signature, DpopCheck::Htm];
+    /// 後半の検査の一覧。D7〜D9 を置き、後の段が足す。
+    pub(crate) const BACK_HALF: [DpopCheck; 3] =
+        [DpopCheck::Signature, DpopCheck::Htm, DpopCheck::Htu];
 
-    /// 検査の識別子（`D1`〜`D8`）。入力に依らない固定の文字列。
+    /// 検査の識別子（`D1`〜`D9`）。入力に依らない固定の文字列。
     #[must_use]
     pub(crate) const fn id(self) -> &'static str {
         match self {
@@ -116,10 +122,11 @@ impl DpopCheck {
             DpopCheck::Jwk => "D6",
             DpopCheck::Signature => "D7",
             DpopCheck::Htm => "D8",
+            DpopCheck::Htu => "D9",
         }
     }
 
-    /// 対応するビヘイビア ID（`AGCR-11`〜`AGCR-18`）。入力に依らない固定の文字列。
+    /// 対応するビヘイビア ID（`AGCR-11`〜`AGCR-19`）。入力に依らない固定の文字列。
     #[must_use]
     pub(crate) const fn behavior_id(self) -> &'static str {
         match self {
@@ -131,6 +138,7 @@ impl DpopCheck {
             DpopCheck::Jwk => "AGCR-16",
             DpopCheck::Signature => "AGCR-17",
             DpopCheck::Htm => "AGCR-18",
+            DpopCheck::Htu => "AGCR-19",
         }
     }
 }
@@ -161,6 +169,8 @@ pub(crate) enum DpopError {
     Signature,
     /// D8 の拒否（`htm` が要求のメソッドと一致しない）。
     Htm,
+    /// D9 の拒否（`htu` が信頼する公開 URL と一致しない、または正規化できない）。
+    Htu,
 }
 
 impl DpopError {
@@ -176,6 +186,7 @@ impl DpopError {
             DpopError::Jwk => DpopCheck::Jwk,
             DpopError::Signature => DpopCheck::Signature,
             DpopError::Htm => DpopCheck::Htm,
+            DpopError::Htu => DpopCheck::Htu,
         }
     }
 }
@@ -193,6 +204,7 @@ impl fmt::Display for DpopError {
             DpopCheck::Jwk => "dpop proof rejected (D6)",
             DpopCheck::Signature => "dpop proof rejected (D7)",
             DpopCheck::Htm => "dpop proof rejected (D8)",
+            DpopCheck::Htu => "dpop proof rejected (D9)",
         };
         f.write_str(text)
     }
@@ -204,7 +216,7 @@ impl core::error::Error for DpopError {}
 mod tests {
     use super::*;
 
-    const ALL_ERRORS: [DpopError; 8] = [
+    const ALL_ERRORS: [DpopError; 9] = [
         DpopError::HeaderCount,
         DpopError::MalformedJwt,
         DpopError::RequiredClaims,
@@ -213,6 +225,7 @@ mod tests {
         DpopError::Jwk,
         DpopError::Signature,
         DpopError::Htm,
+        DpopError::Htu,
     ];
 
     fn index(c: DpopCheck) -> usize {
@@ -225,6 +238,7 @@ mod tests {
             DpopCheck::Jwk => 5,
             DpopCheck::Signature => 6,
             DpopCheck::Htm => 7,
+            DpopCheck::Htu => 8,
         }
     }
 
@@ -273,6 +287,7 @@ mod tests {
             DpopCheck::Jwk,
             DpopCheck::Signature,
             DpopCheck::Htm,
+            DpopCheck::Htu,
         ];
         for (err, check) in ALL_ERRORS.into_iter().zip(expected) {
             assert_eq!(err.check(), check);
@@ -305,6 +320,7 @@ mod tests {
             "Jwk",
             "Signature",
             "Htm",
+            "Htu",
         ];
         for (e, dbg) in ALL_ERRORS.into_iter().zip(debug) {
             assert_eq!(format!("{e:?}"), dbg);
