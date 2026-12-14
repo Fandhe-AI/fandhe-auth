@@ -13,7 +13,7 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_core::signing_alg::SigningAlg;
 use fandhe_auth_db_tests::contract;
-use fandhe_auth_db_tests::contract::recovery_code::RecoveryCodeSeed;
+use fandhe_auth_db_tests::contract::recovery_code::{RecoveryCodeDelayedConsume, RecoveryCodeSeed};
 use fandhe_auth_db_tests::contract::revocation::OutboxNoticeSeed;
 use fandhe_auth_db_tests::runner::{Case, Report, run_cases};
 use std::cell::Cell;
@@ -102,6 +102,15 @@ impl RecoveryCodeSeed for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
+impl RecoveryCodeDelayedConsume for Unit {
+    fn consume_recovery_code_after_delay(
+        &self,
+        _code: &PresentedRecoveryCode,
+        _delay: std::time::Duration,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl RecoveryCodeStore for Unit {
     fn consume_recovery_code(
         &self,
@@ -176,6 +185,12 @@ impl IssuanceStore for Unit {
     > + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
+    fn issuance_exists(
+        &self,
+        _: &fandhe_auth_core::db_contract::IssuanceRequestId,
+    ) -> impl std::future::Future<Output = Result<bool, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
 }
 
 fn block_on<F: Future>(fut: F) -> F::Output {
@@ -228,10 +243,10 @@ fn credential_table_has_one_case_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn issuance_table_has_one_case_and_unknown_is_a_failure() {
+fn issuance_table_has_two_cases_and_unknown_is_a_failure() {
     // 成否不明（Unknown）を発行の成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::issuance::cases());
-    assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
+    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
 }
 
 #[test]
@@ -256,10 +271,10 @@ fn webauthn_state_table_has_two_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn recovery_code_table_has_one_case_and_unknown_is_a_failure() {
+fn recovery_code_table_has_three_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::recovery_code::cases());
-    assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
+    assert_eq!((report.executed(), report.failed(), calls), (3, 3, 3));
 }
 
 #[test]
