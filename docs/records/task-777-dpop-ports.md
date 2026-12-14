@@ -1,7 +1,7 @@
 # TASK-777 DPoP の検証が受ける口の記録
 
 `TASK-777`（親 Issue #5309）の記録の置き場。対象のビヘイビアは `AGCR-56`（Must・検討中）。
-後続の段が節を足す。2026-12-14 の追記: 1/6（Issue #5310）に加え、2/6（Issue #5311）の節を持つ。
+後続の段が節を足す。2026-12-14 の追記: 1/6（Issue #5310）に加え、2/6（Issue #5311）に加え、3/6（Issue #5312）の節を持つ。
 
 この文書は設計の整理であり、判定・値の決定・「確定」への変更は人が行う（`ACPT-7`）。
 `AGCR-56` のステータスは検討中のまま変えない。文書があることを、この行を満たしたことと読まない（CG-2）。
@@ -79,6 +79,22 @@ spec の本文は写さず、ID で引く。
   `NonceKeyProvider`・`PublicUrlResolver`（3/6）、代替アダプターと契約テスト（5/6）。受理を返す経路は 0 件のまま。
 - 2026-12-12 の復元の後の待ち（`AUDB-71` の追記）は、この段の実装の根拠にしていない。
 
+## 3/6 nonce の鍵の取得口と公開 URL の解決の口（#5312）
+
+すべて仮称・提案で、人の確認待ち（`ACPT-7`）。基準: `docs/spec` の pin は `9d9f12c`、実装の base は `97326b4`。
+
+- **nonce の鍵の取得口**: `crates/core/src/dpop/nonce_key.rs` に `NonceKey`・`NonceKeyError`・`NonceKeyProvider::current_key`（`impl Future + Send`）を置く。
+  秘密の保管先（`SECR-9`）から引くので非同期にする。`NonceKey` は空の値を作れず、`Debug` は固定の文字列。
+  `SecretString` で受ける（バイト列の秘密値の型は人に伺ってから足す。`SECR-31`）。符号化は `TASK-429`。
+  鍵が無い・保管先に届かない場合は `Err` で、呼ぶ側は拒否に倒す。既定の実装は置かない（`HOST-23`）。
+- **公開 URL の解決の口**: `crates/core/src/dpop/public_url.rs` に `RequestPath`・`TrustedPublicUrl`・`PublicUrlError`・`PublicUrlResolver::resolve`（同期）を置く。
+  入力は要求の path だけで、authority は組込み先の設定だけから作る（`CSRF-40`・`CSRF-48`。移管済みで、実行は組込み先）。
+  戻り値の `TrustedPublicUrl` は `htu::normalize` を通った値だけで、userinfo つき・query・fragment つきは作れない（`AGCR-19`）。
+- **作らないもの（受け先）**: 口の接続と `check_htu` の引数の変更（4/6）、代替アダプターと契約テストの本体（5/6）、nonce の生成・検証・HMAC（`TASK-429`）、鍵の材料の口の範囲（G6。`TASK-722`）。受理を返す経路は 0 件のまま。
+- **P10 `NonceKeyProvider` と G6・`TASK-722` の関係**（案）: 用途を DPoP の nonce の鍵 1 つに絞り、`SecretProvider`・`HostDeps` に足していない。これで G6 を決めたと読まない。決めるのは利用者。
+- **P4 の残り**（案）: resolver の入力の形（path のみ）、場所の指定（開始の要求・`/token`・下流のどれか）、返した URL の path が要求の path と一致することを本体で確かめるか、https に絞るか。
+- **P3 の残り**（案）: 鍵の符号化と、`AGCR-56` の (c) の「欠けた」を型で縛るか `Err` で表すか。
+
 ## 判定（人が記入する。AI は埋めない）
 
 | 項目 | 判定 |
@@ -87,3 +103,5 @@ spec の本文は写さず、ID で引く。
 | 論点 P1〜P8 | 未記入 |
 | spec の欠けの候補（P9） | 未記入 |
 | 2/6 の選び（上の節） | 未記入 |
+| 3/6 の選び（上の節） | 未記入 |
+| 論点 P10 | 未記入 |
