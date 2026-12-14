@@ -1,0 +1,156 @@
+//! 4 つの口の差し替えを `check_with_ports` 越しに流す試験（TASK-777 5/6。AGCR-56 の (a)(c)(d) と D14）。
+//! 流すのは今つながっている区分（D8・D9・D11〜D14）だけ。件数 100 は spec の操作の値を引くだけで、要件の値の決定ではない。
+//! (b) の設定の拒否は TASK-428、D1〜D7・D10 の区分はここでは流さない（`docs/records/task-777-dpop-ports.md`）。
+//! 成功は受理ではない（ACPT-7）。
+
+use super::DpopError;
+use super::port_fakes::{
+    ALL_REPLAY_FAULTS, Calls, ConfiguredNonceKey, ConfiguredPublicUrl, MemoryReplayStore, calls,
+};
+use super::public_url::RequestPath;
+use super::test_support::{base, run, signed, window};
+use super::verifier::{DpopPorts, PortCheckError, ProofRequest, ProofSite};
+use super::verifier_tests::StubSha;
+use crate::ports::fixed::FixedClock;
+
+const N: usize = 100;
+const KEY: &str = "test-key-material";
+
+type Ports = DpopPorts<FixedClock, MemoryReplayStore, ConfiguredNonceKey, ConfiguredPublicUrl>;
+
+struct Handles {
+    store: Calls,
+    key: Calls,
+}
+
+fn build(
+    now_ms: i64,
+    store: MemoryReplayStore,
+    key: ConfiguredNonceKey,
+    url: ConfiguredPublicUrl,
+) -> (Ports, Handles) {
+    let h = Handles {
+        store: store.calls(),
+        key: key.calls(),
+    };
+    (DpopPorts::new(FixedClock::new(now_ms), store, key, url), h)
+}
+
+fn good_url() -> ConfiguredPublicUrl {
+    ConfiguredPublicUrl::new("https://example.test", &["/t"])
+}
+
+fn at(i: usize) -> i64 {
+    (1_700_000_000 + i as i64) * 1000
+}
+
+fn check(p: &Ports, i: usize) -> Result<(), PortCheckError> {
+    let path = RequestPath::new("/t").unwrap();
+    let req = ProofRequest {
+        method: "POST",
+        path: &path,
+        site: ProofSite::TokenEndpoint,
+    };
+    run(p.check_with_ports(&signed(&base(i)), &req, window(), &StubSha)).map(|_| ())
+}
+
+/// 100 件が全て同じ拒否になること。
+fn all_rejected(make: impl Fn(usize) -> (Ports, Handles), expect: PortCheckError) -> Vec<Handles> {
+    (0..N)
+        .map(|i| {
+            let (p, h) = make(i);
+            assert_eq!(check(&p, i), Err(expect), "case {i}");
+            h
+        })
+        .collect()
+}
+
+#[test]
+fn agcr_56_positive_control_and_replay_rejected() {
+    for i in 0..N {
+        let (p, h) = build(
+            at(i),
+            MemoryReplayStore::new(),
+            ConfiguredNonceKey::present(KEY),
+            good_url(),
+        );
+        assert!(check(&p, i).is_ok(), "case {i}");
+        assert_eq!((calls(&h.key), calls(&h.store)), (1, 1));
+        assert_eq!(check(&p, i), Err(PortCheckError::ReplayRefused), "case {i}");
+    }
+}
+
+#[test]
+fn agcr_56_a_clock_outside_window_rejects_before_other_ports() {
+    let hs = all_rejected(
+        |i| {
+            build(
+                at(i) + 3_600_000,
+                MemoryReplayStore::new(),
+                ConfiguredNonceKey::present(KEY),
+                good_url(),
+            )
+        },
+        PortCheckError::Proof(DpopError::Iat),
+    );
+    assert!(
+        hs.iter()
+            .all(|h| calls(&h.store) == 0 && calls(&h.key) == 0)
+    );
+}
+
+#[test]
+fn agcr_56_c_missing_nonce_key_rejects_without_recording() {
+    for mk in [
+        ConfiguredNonceKey::missing as fn() -> ConfiguredNonceKey,
+        ConfiguredNonceKey::unavailable,
+    ] {
+        let hs = all_rejected(
+            |i| build(at(i), MemoryReplayStore::new(), mk(), good_url()),
+            PortCheckError::NonceKeyUnavailable,
+        );
+        assert!(hs.iter().all(|h| calls(&h.store) == 0));
+    }
+}
+
+#[test]
+fn agcr_56_d_wrong_or_unresolvable_public_url_rejects() {
+    let cases: [(&str, &[&str]); 2] = [
+        ("https://other.test", &["/t"]),
+        ("https://example.test", &[]),
+    ];
+    for (b, known) in cases {
+        let hs = all_rejected(
+            |i| {
+                let u = ConfiguredPublicUrl::new(b, known);
+                build(
+                    at(i),
+                    MemoryReplayStore::new(),
+                    ConfiguredNonceKey::present(KEY),
+                    u,
+                )
+            },
+            PortCheckError::Proof(DpopError::Htu),
+        );
+        assert!(
+            hs.iter()
+                .all(|h| calls(&h.store) == 0 && calls(&h.key) == 0)
+        );
+    }
+}
+
+#[test]
+fn agcr_23_store_failures_reject_and_do_not_consume() {
+    for fault in ALL_REPLAY_FAULTS {
+        for i in 0..N {
+            let (p, h) = build(
+                at(i),
+                MemoryReplayStore::failing(fault),
+                ConfiguredNonceKey::present(KEY),
+                good_url(),
+            );
+            assert_eq!(check(&p, i), Err(PortCheckError::ReplayRefused), "case {i}");
+            assert_eq!(calls(&h.store), 1);
+        }
+    }
+}

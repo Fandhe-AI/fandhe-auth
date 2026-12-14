@@ -1,0 +1,484 @@
+//! DPoP の 4 つの口の契約テスト（TASK-777 5/6。AGCR-19・AGCR-23・AGCR-25・AGCR-26・HOST-23・HOST-25）。
+//!
+//! 検査関数は実装をジェネリクスかファクトリで受け、合格の試験と変異の試験が同じ関数を使う。違反は種別だけを持つ（SECR-23）。
+//! 限界: プロセス内の同時実行だけを見る。2 プロセスでの共有と〔実機〕は含まない。回数（64 並列・100 組）は PoC の値で要件の値ではない。
+//! 窓の幅は `test_support` の PoC-9 の値で、関係式と値の宣言は TASK-428（AGCR-26）が持つ。
+//! 合格は AGCR-56 を満たした証拠でも proof の受理でもない（ACPT-7）。名前・置き場は〔提案〕で人の確認待ち。
+
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Barrier, Mutex};
+
+use super::DpopError;
+use super::d6_tests::q;
+use super::htu::check_htu;
+use super::nonce_key::{NonceKey, NonceKeyError, NonceKeyProvider};
+use super::port_fakes::{
+    ALL_REPLAY_FAULTS, ConfiguredNonceKey, ConfiguredPublicUrl, MemoryReplayStore, ReplayFault,
+};
+use super::public_url::{PublicUrlError, PublicUrlResolver, RequestPath, TrustedPublicUrl};
+use super::replay::{RecordOutcome, ReplayKey, ReplayStore, ReplayStoreError};
+use super::test_support::{WF, WP, base, run, signed};
+use super::verifier_tests::StubSha;
+use fandhe_auth_secret::SecretString;
+
+/// 契約違反の種別。値を運ばない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Violation {
+    NotRecordedFirst,
+    ReplayAccepted,
+    KeysNotIndependent,
+    MultipleWinners,
+    NoWinner,
+    ForgotWithinWindow,
+    ResurrectedByClockRewind,
+    FailureMasked,
+    WrongFailure,
+    KeyMismatch,
+    MissingAccepted,
+    UnresolvableAccepted,
+    PathIgnored,
+    OtherHostAccepted,
+    NotDeterministic,
+}
+
+type Verdict = Result<(), Violation>;
+
+const T: i64 = 1_700_000_000_000;
+const BASE: &str = "https://example.test";
+const THREADS: usize = 64;
+const ROUNDS: usize = 100;
+
+fn rkey(i: usize, jti: &str) -> ReplayKey {
+    ReplayKey::from_signed(&signed(&base(i).p("jti", &q(jti))), &StubSha)
+}
+
+/// `n` 個のスレッドを揃えて同時に `f` を呼ぶ。
+fn race<R: Send>(n: usize, f: impl Fn() -> R + Sync) -> Vec<R> {
+    let gate = Barrier::new(n);
+    std::thread::scope(|s| {
+        let hs: Vec<_> = (0..n)
+            .map(|_| {
+                s.spawn(|| {
+                    gate.wait();
+                    f()
+                })
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().expect("thread")).collect()
+    })
+}
+
+fn rec<S: ReplayStore>(s: &S, k: &ReplayKey, now: i64) -> Result<bool, Violation> {
+    match run(s.record_once(k, now)) {
+        Ok(RecordOutcome::Recorded) => Ok(true),
+        Ok(RecordOutcome::AlreadyUsed) => Ok(false),
+        Err(_) => Err(Violation::WrongFailure),
+    }
+}
+
+/// R1・R2・R4・R5（AGCR-23・AUDB-71・AGCR-26）。
+fn check_replay_sequential<S: ReplayStore>(mk: impl Fn() -> S) -> Verdict {
+    let s = mk();
+    for i in 0..ROUNDS {
+        let k = rkey(i, &format!("id-{i}"));
+        if !rec(&s, &k, T)? {
+            return Err(Violation::NotRecordedFirst);
+        }
+        if rec(&s, &k, T)? {
+            return Err(Violation::ReplayAccepted);
+        }
+    }
+    let s = mk();
+    for k in [rkey(300, "shared"), rkey(301, "shared"), rkey(300, "other")] {
+        if !rec(&s, &k, T)? {
+            return Err(Violation::KeysNotIndependent);
+        }
+    }
+    let s = mk();
+    let k = rkey(400, "w");
+    rec(&s, &k, T)?;
+    for dt in [1, i64::from(WP + WF) * 1000] {
+        if rec(&s, &k, T + dt)? {
+            return Err(Violation::ForgotWithinWindow);
+        }
+    }
+    let s = mk();
+    let k = rkey(401, "r");
+    rec(&s, &k, T)?;
+    if rec(&s, &k, T - 1000)? {
+        return Err(Violation::ResurrectedByClockRewind);
+    }
+    Ok(())
+}
+
+/// R3: 同じ組を 64 並列で記録して勝者がちょうど 1 件（HOST-25）。
+fn check_replay_concurrent<S: ReplayStore>(mk: impl Fn() -> S) -> Verdict {
+    let s = mk();
+    for set in 0..ROUNDS {
+        let k = rkey(500 + set, "race");
+        let results = race(THREADS, || rec(&s, &k, T));
+        let mut wins = 0;
+        for r in results {
+            wins += usize::from(r?);
+        }
+        match wins {
+            0 => return Err(Violation::NoWinner),
+            1 => {}
+            _ => return Err(Violation::MultipleWinners),
+        }
+    }
+    Ok(())
+}
+
+/// R6: 注入した失敗は対応する `Err` で返り、`Ok` に倒れない（AUDB-28・AUDB-30）。
+fn check_replay_failure<S: ReplayStore>(mk: impl Fn(ReplayFault) -> S) -> Verdict {
+    for fault in ALL_REPLAY_FAULTS {
+        let s = mk(fault);
+        match run(s.record_once(&rkey(600, "f"), T)) {
+            Ok(_) => return Err(Violation::FailureMasked),
+            Err(ReplayStoreError::Unavailable) if fault == ReplayFault::Unavailable => {}
+            Err(ReplayStoreError::Unknown) if fault == ReplayFault::Unknown => {}
+            Err(_) => return Err(Violation::WrongFailure),
+        }
+    }
+    Ok(())
+}
+
+fn nonce_text<N: NonceKeyProvider>(n: &N) -> Result<String, Violation> {
+    run(n.current_key())
+        .map(|k| k.secret().expose().to_string())
+        .map_err(|_| Violation::WrongFailure)
+}
+
+/// N1・N2: 空でない同じ鍵が全インスタンス・並行の呼び出しで返る（AGCR-25）。
+fn check_nonce_present<N: NonceKeyProvider>(mk: impl Fn() -> N) -> Verdict {
+    let (a, b) = (mk(), mk());
+    let reference = nonce_text(&a)?;
+    if reference.is_empty() || nonce_text(&b)? != reference {
+        return Err(Violation::KeyMismatch);
+    }
+    let same = race(THREADS, || {
+        (0..ROUNDS).all(|_| nonce_text(&a).ok().as_deref() == Some(&reference))
+    });
+    if same.iter().all(|ok| *ok) {
+        Ok(())
+    } else {
+        Err(Violation::KeyMismatch)
+    }
+}
+
+/// N3: 欠け・使えないは `Err` で、空・仮の鍵の `Ok` にしない（HOST-23）。
+fn check_nonce_failures<N: NonceKeyProvider>(missing: &N, unavailable: &N) -> Verdict {
+    match run(missing.current_key()) {
+        Err(NonceKeyError::Missing) => {}
+        Ok(_) => return Err(Violation::MissingAccepted),
+        Err(NonceKeyError::Unavailable) => return Err(Violation::WrongFailure),
+    }
+    match run(unavailable.current_key()) {
+        Err(NonceKeyError::Unavailable) => Ok(()),
+        Ok(_) => Err(Violation::MissingAccepted),
+        Err(NonceKeyError::Missing) => Err(Violation::WrongFailure),
+    }
+}
+
+fn path(p: &str) -> RequestPath {
+    RequestPath::new(p).expect("path")
+}
+
+fn proof_htu(i: usize, htu: &str) -> super::signature::SignedProof {
+    signed(&base(i).p("htu", &q(htu)))
+}
+
+/// U1〜U3: 既知の path は `BASE + path` に解決し、未知の path は `Unresolvable`（AGCR-19）。
+/// `known` は `/t`・`/u` を持つ構成。
+fn check_resolver<P: PublicUrlResolver>(r: &P) -> Verdict {
+    for p in ["/t", "/u"] {
+        let url = r.resolve(&path(p)).map_err(|_| Violation::WrongFailure)?;
+        if check_htu(&proof_htu(700, &format!("{BASE}{p}")), url.as_str()).is_err() {
+            return Err(Violation::PathIgnored);
+        }
+        if check_htu(
+            &proof_htu(701, &format!("https://other.test{p}")),
+            url.as_str(),
+        ) != Err(DpopError::Htu)
+        {
+            return Err(Violation::OtherHostAccepted);
+        }
+    }
+    match r.resolve(&path("/zz")) {
+        Err(PublicUrlError::Unresolvable) => {}
+        Ok(_) => return Err(Violation::UnresolvableAccepted),
+        Err(PublicUrlError::Invalid) => return Err(Violation::WrongFailure),
+    }
+    let proof = proof_htu(702, &format!("{BASE}/t"));
+    let same = race(THREADS, || {
+        (0..ROUNDS).all(|_| {
+            r.resolve(&path("/t"))
+                .is_ok_and(|u| check_htu(&proof, u.as_str()).is_ok())
+        })
+    });
+    if same.iter().all(|ok| *ok) {
+        Ok(())
+    } else {
+        Err(Violation::NotDeterministic)
+    }
+}
+
+/// U4: 不正な構成は `Invalid`。
+fn check_resolver_invalid<P: PublicUrlResolver>(r: &P) -> Verdict {
+    match r.resolve(&path("/t")) {
+        Err(PublicUrlError::Invalid) => Ok(()),
+        _ => Err(Violation::WrongFailure),
+    }
+}
+
+fn known() -> ConfiguredPublicUrl {
+    ConfiguredPublicUrl::new(BASE, &["/t", "/u"])
+}
+
+// ---- 合格 ----
+
+#[test]
+fn host_25_replay_store_passes_contract() {
+    assert_eq!(check_replay_sequential(MemoryReplayStore::new), Ok(()));
+    assert_eq!(check_replay_concurrent(MemoryReplayStore::new), Ok(()));
+    assert_eq!(check_replay_failure(MemoryReplayStore::failing), Ok(()));
+}
+
+#[test]
+fn agcr_23_failure_does_not_consume_the_pair() {
+    for fault in ALL_REPLAY_FAULTS {
+        let failing = MemoryReplayStore::failing(fault);
+        let k = rkey(610, "c");
+        assert!(run(failing.record_once(&k, T)).is_err());
+        assert_eq!(failing.recorded_len(), 0);
+        assert_eq!(rec(&MemoryReplayStore::new(), &k, T), Ok(true));
+    }
+}
+
+#[test]
+fn agcr_25_nonce_key_provider_passes_contract() {
+    assert_eq!(
+        check_nonce_present(|| ConfiguredNonceKey::present("test-key-material")),
+        Ok(())
+    );
+    assert_eq!(
+        check_nonce_failures(
+            &ConfiguredNonceKey::missing(),
+            &ConfiguredNonceKey::unavailable()
+        ),
+        Ok(())
+    );
+    // 空の材料は空の鍵の `Ok` にならず、欠けとして返る。
+    assert_eq!(
+        check_nonce_failures(
+            &ConfiguredNonceKey::present(""),
+            &ConfiguredNonceKey::unavailable()
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn agcr_19_public_url_resolver_passes_contract() {
+    assert_eq!(check_resolver(&known()), Ok(()));
+    assert_eq!(
+        check_resolver_invalid(&ConfiguredPublicUrl::new("not a url", &["/t"])),
+        Ok(())
+    );
+}
+
+// ---- 変異（同じ検査関数が違反を返す） ----
+
+struct MutStore {
+    kind: Mut,
+    seen: Mutex<HashMap<[u8; 32], i64>>,
+    gate: Barrier,
+    calls: AtomicUsize,
+}
+
+#[derive(Clone, Copy)]
+enum Mut {
+    AlwaysRecorded,
+    JtiOnly,
+    ThumbOnly,
+    ReadThenWrite,
+    ShortRetention,
+    ForgetOnRewind,
+    IgnoreFault,
+}
+
+impl MutStore {
+    fn new(kind: Mut) -> Self {
+        Self {
+            kind,
+            seen: Mutex::new(HashMap::new()),
+            gate: Barrier::new(THREADS),
+            calls: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl ReplayStore for MutStore {
+    async fn record_once(
+        &self,
+        key: &ReplayKey,
+        now_ms: i64,
+    ) -> Result<RecordOutcome, ReplayStoreError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let id = match self.kind {
+            Mut::JtiOnly => *key.jti_sha256(),
+            Mut::ThumbOnly => *key.thumbprint_bytes(),
+            _ => {
+                let mut id = *key.jti_sha256();
+                for (a, b) in id.iter_mut().zip(key.thumbprint_bytes()) {
+                    *a ^= b.rotate_left(3);
+                }
+                id
+            }
+        };
+        if matches!(self.kind, Mut::AlwaysRecorded) {
+            return Ok(RecordOutcome::Recorded);
+        }
+        if matches!(self.kind, Mut::ReadThenWrite) {
+            let present = self.seen.lock().unwrap().contains_key(&id);
+            self.gate.wait();
+            return Ok(if present {
+                RecordOutcome::AlreadyUsed
+            } else {
+                self.seen.lock().unwrap().insert(id, now_ms);
+                RecordOutcome::Recorded
+            });
+        }
+        let mut seen = self.seen.lock().unwrap();
+        let forget = seen.get(&id).is_some_and(|t| match self.kind {
+            Mut::ShortRetention => now_ms - t > 30_000,
+            Mut::ForgetOnRewind => now_ms < *t,
+            _ => false,
+        });
+        if seen.contains_key(&id) && !forget {
+            return Ok(RecordOutcome::AlreadyUsed);
+        }
+        seen.insert(id, now_ms);
+        Ok(RecordOutcome::Recorded)
+    }
+}
+
+#[test]
+fn host_25_mutants_of_replay_store_are_detected() {
+    let seq = |kind| check_replay_sequential(move || MutStore::new(kind));
+    assert_eq!(seq(Mut::AlwaysRecorded), Err(Violation::ReplayAccepted));
+    assert_eq!(seq(Mut::JtiOnly), Err(Violation::KeysNotIndependent));
+    assert_eq!(seq(Mut::ThumbOnly), Err(Violation::KeysNotIndependent));
+    assert_eq!(seq(Mut::ShortRetention), Err(Violation::ForgotWithinWindow));
+    assert_eq!(
+        seq(Mut::ForgetOnRewind),
+        Err(Violation::ResurrectedByClockRewind)
+    );
+    assert_eq!(
+        check_replay_concurrent(|| MutStore::new(Mut::ReadThenWrite)),
+        Err(Violation::MultipleWinners)
+    );
+    assert_eq!(
+        check_replay_failure(|_| MutStore::new(Mut::IgnoreFault)),
+        Err(Violation::FailureMasked)
+    );
+    // 正しい実装は同じ関数を通る（陽性対照）。
+    assert_eq!(seq(Mut::IgnoreFault), Ok(()));
+}
+
+struct MutKey {
+    per_instance: Option<usize>,
+    placeholder_on_missing: bool,
+}
+
+static INSTANCES: AtomicUsize = AtomicUsize::new(0);
+
+impl NonceKeyProvider for MutKey {
+    async fn current_key(&self) -> Result<NonceKey, NonceKeyError> {
+        match self.per_instance {
+            Some(n) => Ok(NonceKey::new(SecretString::new(format!("m{n}"))).expect("key")),
+            None if self.placeholder_on_missing => {
+                Ok(NonceKey::new(SecretString::new("placeholder".to_string())).expect("key"))
+            }
+            None => Err(NonceKeyError::Missing),
+        }
+    }
+}
+
+#[test]
+fn agcr_25_mutants_of_nonce_key_provider_are_detected() {
+    let per_instance = || MutKey {
+        per_instance: Some(INSTANCES.fetch_add(1, Ordering::SeqCst)),
+        placeholder_on_missing: false,
+    };
+    assert_eq!(
+        check_nonce_present(per_instance),
+        Err(Violation::KeyMismatch)
+    );
+    let placeholder = MutKey {
+        per_instance: None,
+        placeholder_on_missing: true,
+    };
+    assert_eq!(
+        check_nonce_failures(&placeholder, &placeholder),
+        Err(Violation::MissingAccepted)
+    );
+}
+
+struct MutUrl {
+    ignore_path: bool,
+    default_for_unknown: bool,
+}
+
+impl PublicUrlResolver for MutUrl {
+    fn resolve(&self, p: &RequestPath) -> Result<TrustedPublicUrl, PublicUrlError> {
+        let known = HashSet::from(["/t", "/u"]).contains(p.as_str());
+        let target = if self.ignore_path || (!known && self.default_for_unknown) {
+            "/t"
+        } else {
+            p.as_str()
+        };
+        if !known && !self.default_for_unknown {
+            return Err(PublicUrlError::Unresolvable);
+        }
+        TrustedPublicUrl::new(&format!("{BASE}{target}"))
+    }
+}
+
+#[test]
+fn agcr_19_mutants_of_resolver_are_detected() {
+    let ignore = MutUrl {
+        ignore_path: true,
+        default_for_unknown: false,
+    };
+    assert_eq!(check_resolver(&ignore), Err(Violation::PathIgnored));
+    let default = MutUrl {
+        ignore_path: false,
+        default_for_unknown: true,
+    };
+    assert_eq!(
+        check_resolver(&default),
+        Err(Violation::UnresolvableAccepted)
+    );
+    assert_eq!(
+        check_resolver(&MutUrl {
+            ignore_path: false,
+            default_for_unknown: false
+        }),
+        Ok(())
+    );
+}
+
+#[test]
+fn agcr_27_violation_debug_is_the_kind_only() {
+    assert_eq!(format!("{:?}", Violation::KeyMismatch), "KeyMismatch");
+    for d in [
+        format!("{:?}", MemoryReplayStore::new()),
+        format!("{:?}", ConfiguredNonceKey::present("test-key-material")),
+        format!("{:?}", known()),
+    ] {
+        assert!(d.ends_with("(..)"), "{d}");
+    }
+}

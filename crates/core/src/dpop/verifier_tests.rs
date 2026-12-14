@@ -25,7 +25,7 @@ fn n(c: &Count) -> usize {
 }
 
 /// 暗号ではない決定的な偽の digest。
-struct StubSha;
+pub(super) struct StubSha;
 
 impl Sha256Port for StubSha {
     fn digest(&self, input: &[u8]) -> [u8; 32] {
