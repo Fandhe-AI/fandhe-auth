@@ -37,7 +37,12 @@ description: >
   - `fandhe-auth-core` の `IssuedBrowserBinding`・`BindingDigest`（`crates/core/src/external_login/binding.rs`。crate 内。`SecretString` を持つ。結び付けの値の発行と比較用の保存形。`BindingDigest` は `FlowState`・`BeginOutcome` が持つ。SECR-10・SECR-29）
   - `crates/core/src/external_login/binding_tests.rs` の `MapPort`（`SecretString` で提示された値を保持する試験専用の代替の口。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）
   - `fandhe-auth-core` の `CodeVerifier`（`crates/core/src/external_login/pkce.rs`。crate 内。`SecretString` を持つ。認可コードフローの `code_verifier`。`PLG-6`・`HOST-4`。SECR-10・SECR-29）
+  - `fandhe-auth-core` の `SealedCodeVerifier`（`crates/core/src/external_login/pkce.rs`。crate 内。`SecretString` を持つ。暗号化した `code_verifier` の保存形。`FlowState` が持つ。`PLG-6`・`AUDB-73`。SECR-10・SECR-29）
+  - `crates/core/src/external_login/pkce_tests.rs` の `MapCipher`（`SecretString` で渡された平文を保持する試験専用の代替の口。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）
   - `crates/core/src/external_login/pkce_tests.rs` の `Recording`（`SecretString` で受けた入力を保持する試験専用の代替の口。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）
+  - `crates/core/src/external_login/pkce_exchange_tests.rs` の `MapDigest`（`SecretString` で受けた入力を保持する試験専用の代替の口。SHA-256 を計算しない。試験 module 内の非公開の型。SECR-10・SECR-29・SECR-32）
+  - `crates/core/src/external_login/pkce_exchange_tests.rs` の `MockIdp`（`SecretString` で受けた verifier を `received` に保持する試験専用の模擬の IdP。試験 module 内の非公開の型。SECR-10・SECR-29・SECR-32）
+  - `crates/core/src/external_login/pkce_exchange_tests.rs` の `Rig`（`MapDigest` 経由で秘密値を持つ試験専用の入れ物。試験 module 内の非公開の型。SECR-10・SECR-29・SECR-32）
   - `fandhe-auth-core` の `StateToken`（`crates/core/src/external_login.rs`。`SecretString` を持つ。外部ログインの `state`。PLG-5・HOST-4）と、それを持つ `BeginOutcome`（SECR-10・SECR-29）
   - `fandhe-auth-core` の `StateKey`（`crates/core/src/external_login/flow_store.rs`。crate 内。`SecretString` を持つ。進行中の状態の保存の鍵。`Debug` は固定の文字列。SECR-10・SECR-29・SECR-34）と、`FlowState` を運ぶ `ConsumeOutcome`（同ファイル。`Debug` は固定の文字列。SECR-10・SECR-29）
   - `crates/core/src/external_login/memory_flow_store.rs` の `MemoryFlowStateStore`（`FlowState` と `StateKey` を持つ試験専用の保存先。`Debug` は実装しない。`#[cfg(test)]`。SECR-10・SECR-29・SECR-32）

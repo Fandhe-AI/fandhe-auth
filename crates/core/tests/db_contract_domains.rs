@@ -4,7 +4,14 @@ use fandhe_auth_core::db_contract::*;
 
 struct Unit;
 impl PrincipalStore for Unit {}
-impl CredentialStore for Unit {}
+impl CredentialStore for Unit {
+    fn register_credential(
+        &self,
+        _credential: &NewCredential,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl WebauthnStateStore for Unit {}
 impl AuthCodeStore for Unit {}
 impl TokenStore for Unit {}

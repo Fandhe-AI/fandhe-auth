@@ -18,14 +18,14 @@
 //!   契約の外の記録（`AuthEventSink`）で代えない。
 //! - 具体的な問い合わせ文・ロック・DB の誤りコード・DB の具象型を、引数・戻り値・誤り型に出さない
 //!   （AUDB-3・AUDB-5・DPOL-37・LIB-3）。
-//! - 契約の誤りの 3 分類は [`StoreError`]（AUDB-5・AUDB-30。TASK-586 1/6）。
+//! - 契約の誤りの 3 分類は [`StoreError`]、拒否の種類は [`Rejection`]（AUDB-5・AUDB-30。TASK-586 1/6・2/6）。
 //! - DB ドライバ・非同期ランタイムに依存しない（DPOL-1・LIB-2）。時刻は引数で受ける（AUDB-16・DPOL-3）。
 //!
 //! 運用・検査用の口は、組込み先が本番の依存から外せる別の crate か feature に置く（DPOL-38）。読み取り専用で書き込みを持たない（AUDB-1）。
 //! 領域の trait はその口を上位 trait に求めない。混ざらないことは `tests/db_contract_write_ops.rs` の R3 が見る。
 //!
 //! 置かないもの: 運用・検査用の口（置き場は組込み先。DPOL-38）、メモリの代替アダプター（LIB-6）、契約テスト本体。
-//! Plugin の登録簿を引く口（[`crate::external_login`]）は AUDB の契約ではないので、ここへ移さない。領域ごとの trait（14 個）を置いた。どれもメソッドを持たず、操作は後続の段で足す。
+//! Plugin の登録簿を引く口（[`crate::external_login`]）は AUDB の契約ではないので、ここへ移さない。領域ごとの trait（14 個）を置いた。操作は後続の段で足す（credential の登録は TASK-587 1/4 で足した）。
 //! 将来の非同期の操作は既存の port と同じ `fn …(…) -> impl Future<Output = …> + Send` の形で足す想定（申し送り。形の決定ではない）。
 //!
 //! 14 の trait を crate の外から名指しでき、`Send + Sync` の型が実装できる（AUDB-1）。
@@ -34,7 +34,11 @@
 //! use fandhe_auth_core::db_contract::*;
 //! struct Unit;
 //! impl PrincipalStore for Unit {}
-//! impl CredentialStore for Unit {}
+//! impl CredentialStore for Unit {
+//!     fn register_credential(&self, _: &NewCredential) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//! }
 //! impl WebauthnStateStore for Unit {}
 //! impl AuthCodeStore for Unit {}
 //! impl TokenStore for Unit {}
@@ -81,17 +85,17 @@ mod webauthn_state;
 
 pub use audit::AuditStore;
 pub use auth_code::AuthCodeStore;
-pub use credential::CredentialStore;
+pub use credential::{CredentialId, CredentialStore, NewCredential};
 pub use device_request::DeviceRequestStore;
 pub use invitation::InvitationStore;
 pub use issuance::IssuanceStore;
-pub use principal::PrincipalStore;
+pub use principal::{PrincipalId, PrincipalStore};
 pub use rate_limit::RateLimitStore;
 pub use recorded_change::{ChangeKind, ChangeRecord, Recorded};
 pub use recovery_code::RecoveryCodeStore;
 pub use revocation::RevocationStore;
 pub use session::SessionStore;
 pub use signing_key::SigningKeyStore;
-pub use store_error::StoreError;
+pub use store_error::{Rejection, StoreError};
 pub use token::TokenStore;
 pub use webauthn_state::WebauthnStateStore;

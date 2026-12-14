@@ -95,6 +95,16 @@ A1 と B2 の組を推す。
 
 2026-12-14 の追記: 上の表は、利用者が会話で推奨の組（A1・B2・C は既定で無効の feature・D は `crates/secret` の dev 依存）を選んだ答えを main が写したもの。spec の決定 ID は無い。
 
+#### 依存の監査の licenses の例外（2026-12-14）
+
+DPOL-20 に従い、理由・期限・対象を同じ場所に書く。2/4（#598）で依存を足す PR の中の同名の小節と同じ趣旨の受容の記録を、main にも置く。
+
+- 決めた人と日付: 利用者、2026-12-14。会話での個別の選択「期限つきの例外で通す」（spec の決定 ID は無い）。AI のレビューの指摘（依存を足すには 5 検査すべての成功が要る。DPOL-34）への応えで、AI が例外を決めたのではない（DPOL-35）。
+- 対象: `crates/secret` の optional の `serde` 1.0.230 と推移の `serde_core` 1.0.230、dev の `serde_json` 1.0.157 と推移の crate（`itoa`・`memchr`・`zmij`）。
+- 例外の中身: licenses の検査だけを、`deny.toml` が無いため参考結果のまま通す。advisories・bans・sources・cargo-audit は例外にしない。
+- 理由: `deny.toml` は TASK-668 で作る。この変更で新しい package は増えず（`Cargo.lock` に新しい `[[package]]` は無い）、既定のビルドに `serde` は入らない。
+- 期限: TASK-668 で `deny.toml` を入れて licenses を照合し直したとき。照合に落ちたら、feature を外すか利用者に伺う。
+
 ## 2/4 規則の実装（#598）
 
 8 節の選択（A1・B2・C・D）の形で実装した。確定ではなく、判定は人が記録する（ACPT-7・CG-2）。
