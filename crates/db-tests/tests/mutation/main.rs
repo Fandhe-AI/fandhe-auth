@@ -1,0 +1,65 @@
+//! TASK-585 1/4: 契約を壊した実装を差し込み、契約テストが不合格になることを確かめる枠（AUDB-2・AUDB-4）。
+//!
+//! 枠と壊した実装は `tests/` の中だけに置き、公開 API・feature・環境変数を足さない（DPOL-31）。
+//! 公開の提供形は TASK-718 で人が決める。2 形のうち `split_read_write` は #702、`separate_autocommit` は #703 で足した。
+
+mod frame;
+mod frame_tests;
+mod separate_autocommit;
+mod split_read_write;
+
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll, Waker};
+
+fn block_on<F: Future>(fut: F) -> F::Output {
+    let mut fut = std::pin::pin!(fut);
+    let mut cx = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
+            return v;
+        }
+    }
+}
+
+/// DB への 1 往復の待ちを表す。最初の poll で 1 回だけ順を譲る。
+fn yield_once() -> impl Future<Output = ()> + Send {
+    let mut yielded = false;
+    std::future::poll_fn(move |cx| {
+        if yielded {
+            Poll::Ready(())
+        } else {
+            yielded = true;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    })
+}
+
+type Slot<'a, T> = (Pin<Box<dyn Future<Output = T> + Send + 'a>>, Option<T>);
+
+/// 未完了の future を表の順に 1 回ずつ poll して回し、全部終わったら結果を表の順で返す。
+///
+/// 回す順が固定なので結果は毎回同じになる。本物の DB の並行性（複数の接続・プロセス）の代わりではなく、
+/// 64 並列などの試行は各領域の TASK が持つ（AUDB-15）。
+fn join_all<'a, T: Send + 'a>(
+    futs: Vec<Pin<Box<dyn Future<Output = T> + Send + 'a>>>,
+) -> impl Future<Output = Vec<T>> + Send + 'a {
+    let mut slots: Vec<Slot<'a, T>> = futs.into_iter().map(|f| (f, None)).collect();
+    std::future::poll_fn(move |cx| {
+        let mut pending = false;
+        for (fut, out) in slots.iter_mut() {
+            if out.is_none() {
+                match fut.as_mut().poll(cx) {
+                    Poll::Ready(v) => *out = Some(v),
+                    Poll::Pending => pending = true,
+                }
+            }
+        }
+        if pending {
+            Poll::Pending
+        } else {
+            Poll::Ready(slots.iter_mut().filter_map(|(_, o)| o.take()).collect())
+        }
+    })
+}

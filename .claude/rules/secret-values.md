@@ -30,11 +30,27 @@ description: >
   - `fandhe-auth-e2e-harness` の `LoginTarget`（`crates/e2e-harness/src/conformance_login.rs`。公開。POST の欄の値を `SecretString` で持ち、`expose` は送信の直前だけ。`Debug` は固定の文字列で、試験で値が出ないことを確かめる。SECR-10・SECR-29・SECR-30。試験専用の入れ物）
   - `fandhe-auth-e2e-harness` の `CurrentUrl`（`crates/e2e-harness/src/webdriver.rs`。公開。認可コードを含みうる URL を `SecretString` で持つ。値は crate 内の `as_str` だけで借りる。SECR-10・SECR-29・SECR-30。試験専用の入れ物。`Debug` は固定の文字列で、試験で値が出ないことを確かめる）
   - `crates/core/src/invitation/tests/redeem_tests.rs` の `FakeLookup`（crate 内の試験 module の非公開の型。`SecretString` を `seed`・`received` に持つ。SECR-10・SECR-29・SECR-32。試験専用の入れ物。`Debug` は固定の文字列の手書きで、試験で値が出ないことを確かめる〔SECR-13・SECR-30〕）
+  - `fandhe-auth-core` の `WebauthnStatePayload`・`WebauthnState`（`crates/core/src/db_contract/webauthn_state.rs`。公開。challenge を含みうる state の本体を `SecretString`（16 進）で持ち、`expose` だけで取り出す。`Debug` は固定の文字列、`PartialEq` は実装しない。TASK-588・SECR-10・SECR-29・SECR-30。秘密値扱いは暫定で、一覧に含めるかは人の判断待ち〔ACPT-7〕）
+  - `fandhe-auth-adapter-pg` の `ConsumeRow`（`crates/adapter-pg/src/webauthn_state.rs`。非公開。取得した state の payload を取得直後に `WebauthnStatePayload` へ包んで持つ。`Debug` は実装しない。TASK-588・SECR-10・SECR-29・SECR-30・SECR-33。試験専用の入れ物）
   - `fandhe-auth-core` の `ClientRegistration`（`crates/core/src/client_registry.rs`。crate 内。`client_secret_hash` に `SecretString` を持つ。SECR-10・SECR-29）
+  - `fandhe-auth-core` の `PresentedRecoveryCode`（`crates/core/src/db_contract/recovery_code.rs`。公開。秘密部を `SecretString` で持ち、`Debug` は固定の文字列。SECR-10・SECR-29・SECR-30）
+  - `crates/core/tests/db_contract_recovery_code.rs` の `Row`（`SecretString` を持つ試験専用の模擬の行。非公開で `Debug` は実装しない。SECR-10・SECR-29・SECR-32）
+  - `fandhe-auth-core` の `NonceKey`（`crates/core/src/dpop/nonce_key.rs`。crate 内。`SecretString` を持つ。DPoP の nonce の HMAC の鍵。`Debug` は固定の文字列。AGCR-25・SECR-9。SECR-10・SECR-29）
+  - `fandhe-auth-core` の `KeyMode`・`ConfiguredNonceKey`（`crates/core/src/dpop/port_fakes.rs`。crate 内の試験用の非公開の型。nonce の鍵材料を `SecretString` で持つ。`ConfiguredNonceKey` の `Debug` は固定の文字列の手書きで、`KeyMode` は `Debug` を実装しない。AGCR-25・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
+  - `fandhe-auth-core` の `MutKey`（`crates/core/src/dpop/port_contract_tests.rs`。crate 内の試験用の非公開の型。インスタンスごとの鍵材料を `SecretString` で持つ。`Debug` は実装しない。AGCR-25・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
   - `fandhe-auth-core` の `OutboundRequest`・`OutboundResponse`（`crates/core/src/outbound_http.rs`。ヘッダの値と本文に `SecretString` を持つ。SECR-10・SECR-29）
   - `fandhe-auth-core` の `BrowserBinding`（`crates/core/src/external_login.rs`。`SecretString` を持つ）と、それを持つ `BeginRequest`（SECR-10・SECR-29）
   - `fandhe-auth-core` の `IssuedBrowserBinding`・`BindingDigest`（`crates/core/src/external_login/binding.rs`。crate 内。`SecretString` を持つ。結び付けの値の発行と比較用の保存形。`BindingDigest` は `FlowState`・`BeginOutcome` が持つ。SECR-10・SECR-29）
   - `crates/core/src/external_login/binding_tests.rs` の `MapPort`（`SecretString` で提示された値を保持する試験専用の代替の口。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）
+  - `fandhe-auth-core` の `CodeVerifier`（`crates/core/src/external_login/pkce.rs`。crate 内。`SecretString` を持つ。認可コードフローの `code_verifier`。`PLG-6`・`HOST-4`。SECR-10・SECR-29）
+  - `fandhe-auth-core` の `IssuedNonce`・`NonceDigest`（`crates/core/src/external_login/nonce.rs`。crate 内。`SecretString` を持つ。OIDC の `nonce` の平文と比較用の保存形。`NonceDigest` は `FlowState` が持ち、`IssuedNonce` は `BeginOutcome` が持つ。`PLG-7`・`PLG-5`・`AUDB-73`・`HOST-13`。SECR-10・SECR-29）
+  - `crates/core/src/external_login/nonce_tests.rs` の `MapNoncePort`（`SecretString` で nonce の平文を `seen` に保持する試験専用の代替の口。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）
+  - `fandhe-auth-core` の `SealedCodeVerifier`（`crates/core/src/external_login/pkce.rs`。crate 内。`SecretString` を持つ。暗号化した `code_verifier` の保存形。`FlowState` が持つ。`PLG-6`・`AUDB-73`。SECR-10・SECR-29）
+  - `crates/core/src/external_login/pkce_tests.rs` の `MapCipher`（`SecretString` で渡された平文を保持する試験専用の代替の口。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）
+  - `crates/core/src/external_login/pkce_tests.rs` の `Recording`（`SecretString` で受けた入力を保持する試験専用の代替の口。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）
+  - `crates/core/src/external_login/pkce_exchange_tests.rs` の `MapDigest`（`SecretString` で受けた入力を保持する試験専用の代替の口。SHA-256 を計算しない。試験 module 内の非公開の型。SECR-10・SECR-29・SECR-32）
+  - `crates/core/src/external_login/pkce_exchange_tests.rs` の `MockIdp`（`SecretString` で受けた verifier を `received` に保持する試験専用の模擬の IdP。試験 module 内の非公開の型。SECR-10・SECR-29・SECR-32）
+  - `crates/core/src/external_login/pkce_exchange_tests.rs` の `Rig`（`MapDigest` 経由で秘密値を持つ試験専用の入れ物。試験 module 内の非公開の型。SECR-10・SECR-29・SECR-32）
   - `fandhe-auth-core` の `StateToken`（`crates/core/src/external_login.rs`。`SecretString` を持つ。外部ログインの `state`。PLG-5・HOST-4）と、それを持つ `BeginOutcome`（SECR-10・SECR-29）
   - `fandhe-auth-core` の `StateKey`（`crates/core/src/external_login/flow_store.rs`。crate 内。`SecretString` を持つ。進行中の状態の保存の鍵。`Debug` は固定の文字列。SECR-10・SECR-29・SECR-34）と、`FlowState` を運ぶ `ConsumeOutcome`（同ファイル。`Debug` は固定の文字列。SECR-10・SECR-29）
   - `crates/core/src/external_login/memory_flow_store.rs` の `MemoryFlowStateStore`（`FlowState` と `StateKey` を持つ試験専用の保存先。`Debug` は実装しない。`#[cfg(test)]`。SECR-10・SECR-29・SECR-32）
@@ -47,6 +63,8 @@ description: >
   - `crates/core/src/secret_provider.rs` の試験内の `Two`（`SecretString` を 2 つ持つ試験用プロバイダー。試験 module 内の非公開の型。SECR-10・SECR-29・SECR-32）
   - `crates/core/tests/plugin_stateless.rs` の `Flow`・`FakeIdp`（`Flow` は `SecretString` を 3 つ持ち、`FakeIdp` は `Flow` を持つ試験専用の入れ物。試験ファイル内の非公開の型。`Debug` は実装しない。SECR-10・SECR-29・SECR-32）
   - `crates/secret/src/lib.rs` の試験内の `Holder`・`Wrapped`・`Nested`（`SecretString` を包む試験専用の入れ物。試験 module 内の非公開の型。SECR-10・SECR-29・SECR-32）
+  - `crates/secret/src/tests/serialize_paths.rs` の `ResponseBody`・`LogRecord`・`AuditEntry`（`SecretString` を持つ試験専用の入れ物。手書きの `Serialize` は秘密の欄を書き出さない。試験 module 内の非公開の型。SECR-10・SECR-17・SECR-29・SECR-32）
+  - `crates/secret/src/tests/serialize_paths.rs` の `RawResponseBody`（`SecretString` を持つ陽性対照の試験専用の入れ物。`expose()` で書き出す。試験 module 内の非公開の型。SECR-10・SECR-17・SECR-29・SECR-32）
 - 例外: 試し実装の crate（`fandhe-auth-trial-deps`。試験専用で消す前提）の中の次の型は、その crate を消すまで一覧（SECR-10・SECR-29）の対象外
   （SECR-29 の 2026-11-20 追記・`D-2026-11-20-14` の (4)(e)）。対象の型の範囲は (4)(e) を超えず、他の crate の型には広げない。どれも秘密値の型を包まない間に限る。
   - `crates/trial-deps/tests/prop_debug.rs` の `Input`: `Debug` が固定の文字列を返す間（手書きの実装）

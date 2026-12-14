@@ -75,3 +75,9 @@ description: >
 - crate の区分・誤り応答: `./coding-rust.md` / 境界・段階: `./library-boundary.md`
 - 秘密値の列の形（ハッシュ・HMAC・KEK）: `./secret-values.md`
 - `sqlx` 等の依存の版: `./dependency-policy.md`
+
+2026-12-14 の追記（TASK-587 2/4・#714。上の文は記録した時点のもので、書き換えない）: credential 登録の PostgreSQL 参照実装は、試験専用の `crates/adapter-pg`（仮称。`publish = false`）に置いた。
+#714 のコメントの記録による置き場で、承認は確かめていない。名前・置き場は人が確定する。本番の DB 実装と migration は組込み先の担当のまま、契約の本体・trait は sqlx に依存させない（DPOL-37・DPOL-38）。
+
+2026-12-14 の追記（TASK-588 2/4・#719。上の文は記録した時点のもので、書き換えない）: WebAuthn の state の PostgreSQL 参照実装も、同じ `crates/adapter-pg`（仮称）に置いた。
+置き場は #714 の前例による。#719 についての確認はしていない。参照実装の合格は組込み先の実装の合格に数えず、`AUDB-9` を確定にしない（ACPT-7）。

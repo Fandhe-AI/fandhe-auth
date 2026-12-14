@@ -1,0 +1,25 @@
+[package]
+name = "fandhe-auth-adapter-pg"
+description = "credential 登録と WebAuthn の state の PostgreSQL 参照実装（試験専用。本番の DB 実装ではない）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# 試験専用（TASK-587 2/4・#714 のコメントの記録による。この承認は計画の作成者が確かめていない）。
+# 本番の crate からは依存されず、契約の本体（core・db-tests）は sqlx に依存しない（DPOL-37）。
+# sqlx は PoC の adapter-pg と同じ版に固定し、macros・migrate・native-tls は入れない（DPOL-18・DPOL-20）。
+# 名前・置き場は仮称で、人が確定する。
+[dependencies]
+fandhe-auth-core = { path = "../core" }
+sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "tls-rustls"] }
+
+[dev-dependencies]
+fandhe-auth-db-tests = { path = "../db-tests" }
+fandhe-auth-it-harness = { path = "../it-harness" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

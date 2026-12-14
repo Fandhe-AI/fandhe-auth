@@ -1,4 +1,4 @@
-//! DPoP proof の検証部（D1〜D9・D11・D12）の検査の区分と拒否の型。
+//! DPoP proof の検証部（D1〜D9・D11〜D14）の検査の区分と拒否の型。
 //!
 //! 役割: 本体の DPoP proof の検証部（自作。PoC-9 の `dpop` crate の後継）のうち、前半の検査 D1〜D6 を差し込む
 //! 「検査の枠」を持つ。対応は TASK-426、AGCR-11〜AGCR-16。呼び出し元は
@@ -13,12 +13,12 @@
 //!
 //! 順序: [`DpopCheck::FRONT_HALF`] は D1→D6 の一覧の順である。実行の順は spec に定めが無く、決まっているのは
 //! AGCR-17 の D7（署名の検証）がクレームの意味の検査より前であることだけ。D3 はクレームの有無と型だけを見る。
-//! クレームの意味の検査は、署名の検証の後に `SignedProof` を受けて行う。D8（`htm`）は `method`、D9（`htu`）は `htu`、D11（`iat`）は `iat`、D12（`ath`）は `ath` にある（AGCR-18〜AGCR-21）。
-//! D13 以降は後の段。対外の種類（`/token` の `invalid_dpop_proof`・下流の 401）への対応付けは `rejection` にある。
+//! クレームの意味の検査は、署名の検証の後に `SignedProof` を受けて行う。D8（`htm`）は `method`、D9（`htu`）は `htu`、D11（`iat`）は `iat`、D12（`ath`）は `ath`、D13（`cnf.jkt` の突き合わせ）は `cnf` にある（AGCR-18〜AGCR-22）。
+//! D14（`jti` の一度だけの使用。AGCR-23）の判定は `replay`。検査の順序の接続は後の段（TASK-777）。使用済み `jti` の保管の口と書き込みの段も `replay`、nonce の鍵の取得口は `nonce_key`、公開 URL の解決の口は `public_url`。時刻は検証の入口が `crate::ports::Clock` から 1 回読み、値（`now_ms`）で渡す。対外の種類（`/token` の `invalid_dpop_proof`・下流の 401）への対応付けは `rejection` にある。
 //!
 //! 作らないもの: この段に proof の受理を返す経路は無い（0 件）。依存（`Clock`・`ReplayStore` 等）を渡さずに
-//! 検証を呼ぶ入口も置かない（AGCR-56）。長さの上限の値は設定として TASK-428（AGCR-26）が宣言し、
-//! 応答に載せる固定の語は TASK-430（AGCR-27）が決める。
+//! 検証を呼ぶ入口も置かない（AGCR-56）。窓と保持の関係の検査は `limits`、長さの値の宣言は #541（TASK-428。AGCR-26）で、
+//! 応答に載せる固定の語は `response_word` が持つ（TASK-430・AGCR-27）。
 //!
 //! 未結線: D1〜D6 の判定は後段の検証の入口（TASK-427 等）へ繋げていない。`mod dpop` は非公開で、crate の外にも、
 //! 他の module にも出していない。検査器と後段のクレーム抽出で受理範囲がずれないことの確認と、自前の JSON・
@@ -29,20 +29,30 @@
 //! この型があることは AGCR-11〜AGCR-16 を満たしたことを意味しない（ACPT-7）。
 //!
 //! D1・D2 は `compact`、D3 は `claims`、D4・D5 は `header`、D6 の鍵の形は `jwk`、thumbprint は `thumbprint` にある。
-//! TODO(TASK-427): D13と、thumbprint の SHA-256・ES256 の検証の本番の実装の結線。TODO(TASK-428): D14 と長さの上限の設定。
-//! TODO(TASK-429): nonce の検査。TODO(TASK-430): 応答に載せる固定の語。
-//! TODO(TASK-777): 依存の口を受ける検証の入口。
+//! TODO(TASK-428): thumbprint の SHA-256・ES256 の検証の本番の実装の結線（crate は人が選ぶ）、長さの上限の宣言（#541）。
+//! TODO(TASK-429): nonce の検査。
+//! TODO(TASK-777): 依存の口を受ける検証の入口（4/6 で `verifier` に段を置いた。残りは後の段）。
+//!
+//! 2026-12-14 の追記（4/6）: 4 つの口を受ける段は `verifier`。入力は `&SignedProof` だけで、D1〜D6 の判定は入口へ繋げていない
+//! （TASK-431 の確認待ちは変わらない）。成功は受理ではなく、受理を返す経路は 0 件のまま。
 
 use core::fmt;
 
 mod ath;
-mod base64url;
+pub(crate) mod base64url;
 mod claims;
+mod cnf;
 mod compact;
 #[cfg(test)]
 mod d11_tests;
 #[cfg(test)]
 mod d12_tests;
+#[cfg(test)]
+mod d13_tests;
+#[cfg(test)]
+mod d14_start_tests;
+#[cfg(test)]
+mod d14_token_resource_tests;
 #[cfg(test)]
 mod d1_d2_tests;
 #[cfg(test)]
@@ -62,20 +72,56 @@ mod d9_negative_tests;
 #[cfg(test)]
 mod d9_tests;
 #[cfg(test)]
+mod failure_charset;
+#[cfg(test)]
+mod failure_charset_tests;
+#[cfg(test)]
+mod failure_record;
+#[cfg(test)]
+mod failure_record_tests;
+#[cfg(test)]
+mod failure_scan;
+#[cfg(test)]
+mod failure_scan_tests;
+#[cfg(test)]
 mod front_half_tests;
 mod header;
 mod htu;
 mod iat;
 mod json_shape;
 mod jwk;
+mod limits;
+#[cfg(test)]
+mod limits_tests;
 mod method;
+#[cfg(test)]
+mod multi_instance_replay_tests;
+mod nonce_key;
+#[cfg(test)]
+mod nonce_key_tests;
+#[cfg(test)]
+mod port_contract_tests;
+#[cfg(test)]
+mod port_fakes;
+#[cfg(test)]
+mod port_swap_tests;
+mod public_url;
+#[cfg(test)]
+mod public_url_tests;
 mod rejection;
+mod replay;
+#[cfg(test)]
+mod replay_tests;
+mod response_word;
 mod signature;
 #[cfg(test)]
 mod test_support;
-mod thumbprint;
+pub(crate) mod thumbprint;
 #[cfg(test)]
 mod thumbprint_tests;
+mod verifier;
+#[cfg(test)]
+mod verifier_tests;
 
 /// 前半の検査の区分（D1〜D6）。`FRONT_HALF` の並びは一覧の順（実行の順は spec に定めが無い）。
 ///
@@ -105,6 +151,10 @@ pub(crate) enum DpopCheck {
     Iat,
     /// D12: `ath` はアクセストークンの SHA-256 の base64url と完全一致（AGCR-21）。
     Ath,
+    /// D13: `cnf.jkt` は proof の鍵の thumbprint と完全一致（AGCR-22）。
+    CnfJkt,
+    /// D14: `jti` は一度だけ使える（AGCR-23）。
+    JtiOnce,
 }
 
 impl DpopCheck {
@@ -118,16 +168,18 @@ impl DpopCheck {
         DpopCheck::Jwk,
     ];
 
-    /// 後半の検査の一覧。D7〜D9・D11・D12 を置き、後の段が足す。
-    pub(crate) const BACK_HALF: [DpopCheck; 5] = [
+    /// 後半の検査の一覧。D7〜D9・D11〜D14 を置き、後の段が足す。
+    pub(crate) const BACK_HALF: [DpopCheck; 7] = [
         DpopCheck::Signature,
         DpopCheck::Htm,
         DpopCheck::Htu,
         DpopCheck::Iat,
         DpopCheck::Ath,
+        DpopCheck::CnfJkt,
+        DpopCheck::JtiOnce,
     ];
 
-    /// 検査の識別子（`D1`〜`D9`・`D11`・`D12`）。入力に依らない固定の文字列。
+    /// 検査の識別子（`D1`〜`D9`・`D11`〜`D14`）。入力に依らない固定の文字列。
     #[must_use]
     pub(crate) const fn id(self) -> &'static str {
         match self {
@@ -142,10 +194,12 @@ impl DpopCheck {
             DpopCheck::Htu => "D9",
             DpopCheck::Iat => "D11",
             DpopCheck::Ath => "D12",
+            DpopCheck::CnfJkt => "D13",
+            DpopCheck::JtiOnce => "D14",
         }
     }
 
-    /// 対応するビヘイビア ID（`AGCR-11`〜`AGCR-21`）。入力に依らない固定の文字列。
+    /// 対応するビヘイビア ID（`AGCR-11`〜`AGCR-23`）。入力に依らない固定の文字列。
     #[must_use]
     pub(crate) const fn behavior_id(self) -> &'static str {
         match self {
@@ -160,6 +214,8 @@ impl DpopCheck {
             DpopCheck::Htu => "AGCR-19",
             DpopCheck::Iat => "AGCR-20",
             DpopCheck::Ath => "AGCR-21",
+            DpopCheck::CnfJkt => "AGCR-22",
+            DpopCheck::JtiOnce => "AGCR-23",
         }
     }
 }
@@ -167,7 +223,7 @@ impl DpopCheck {
 /// DPoP proof の拒否の理由。区分（検査）ごとに分かれる。
 ///
 /// どの列挙子もフィールドを持たず、入力から作った値を運ばない（AGCR-27・SECR-23）。
-/// 外に出す応答の形と固定の語は組込み先と TASK-430 が決める。`Display` は仮の内部の文言で、応答の固定の語ではない。
+/// 応答の説明に載せる固定の語は [`DpopError::response_word`]。`Display` は仮の内部の文言で、応答の固定の語ではない。
 ///
 /// 後の段は細かい理由を新しい列挙子として足してよい。どの列挙子も [`DpopError::check`] で
 /// ちょうど 1 つの区分に戻る。
@@ -196,6 +252,10 @@ pub(crate) enum DpopError {
     Iat,
     /// D12 の拒否（`ath` が無い・アクセストークンの値と一致しない）。
     Ath,
+    /// D13 の拒否（`cnf.jkt` が無い・鍵の thumbprint と一致しない）。
+    CnfJkt,
+    /// D14 の拒否（`jti` が使用済み、または記録できない・成否不明）。
+    Jti,
 }
 
 impl DpopError {
@@ -214,12 +274,13 @@ impl DpopError {
             DpopError::Htu => DpopCheck::Htu,
             DpopError::Iat => DpopCheck::Iat,
             DpopError::Ath => DpopCheck::Ath,
+            DpopError::CnfJkt => DpopCheck::CnfJkt,
+            DpopError::Jti => DpopCheck::JtiOnce,
         }
     }
 }
 
-// TODO(TASK-430): 応答の固定の語ではない（D-2026-10-17-40 の (4) の語は TASK-430 で決める）。
-// 下の文言は仮の内部の文言。
+// 下の文言は内部の文言で、応答の固定の語ではない（応答の語は `response_word`）。
 impl fmt::Display for DpopError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let text = match self.check() {
@@ -234,6 +295,8 @@ impl fmt::Display for DpopError {
             DpopCheck::Htu => "dpop proof rejected (D9)",
             DpopCheck::Iat => "dpop proof rejected (D11)",
             DpopCheck::Ath => "dpop proof rejected (D12)",
+            DpopCheck::CnfJkt => "dpop proof rejected (D13)",
+            DpopCheck::JtiOnce => "dpop proof rejected (D14)",
         };
         f.write_str(text)
     }
@@ -245,7 +308,7 @@ impl core::error::Error for DpopError {}
 mod tests {
     use super::*;
 
-    const ALL_ERRORS: [DpopError; 11] = [
+    const ALL_ERRORS: [DpopError; 13] = [
         DpopError::HeaderCount,
         DpopError::MalformedJwt,
         DpopError::RequiredClaims,
@@ -257,6 +320,8 @@ mod tests {
         DpopError::Htu,
         DpopError::Iat,
         DpopError::Ath,
+        DpopError::CnfJkt,
+        DpopError::Jti,
     ];
 
     fn index(c: DpopCheck) -> usize {
@@ -272,6 +337,8 @@ mod tests {
             DpopCheck::Htu => 8,
             DpopCheck::Iat => 9,
             DpopCheck::Ath => 10,
+            DpopCheck::CnfJkt => 11,
+            DpopCheck::JtiOnce => 12,
         }
     }
 
@@ -323,6 +390,8 @@ mod tests {
             DpopCheck::Htu,
             DpopCheck::Iat,
             DpopCheck::Ath,
+            DpopCheck::CnfJkt,
+            DpopCheck::JtiOnce,
         ];
         for (err, check) in ALL_ERRORS.into_iter().zip(expected) {
             assert_eq!(err.check(), check);
@@ -335,7 +404,7 @@ mod tests {
         }
     }
 
-    // Display の文言は仮（TASK-430）。文言の完全一致ではなく、入力の値を運ばないことと
+    // Display の文言は内部用。文言の完全一致ではなく、入力の値を運ばないことと
     // 検査の D 番号を含むことを確かめる。
     #[test]
     fn agcr_27_display_carries_no_input_and_names_the_check() {
@@ -358,6 +427,8 @@ mod tests {
             "Htu",
             "Iat",
             "Ath",
+            "CnfJkt",
+            "Jti",
         ];
         for (e, dbg) in ALL_ERRORS.into_iter().zip(debug) {
             assert_eq!(format!("{e:?}"), dbg);

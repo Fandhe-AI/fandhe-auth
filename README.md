@@ -102,8 +102,8 @@ worktree はそれぞれ別の `target/` を持つため、不要になった wo
 
 前提は Rust toolchain（cargo・rustfmt・clippy）です。MSRV は 1.100、edition は 2024 と決まっています（`D-2026-11-20-12`）。そのため stable の 1.100 以上が要ります。ルートの `Cargo.toml` の `rust-version` で 1.100 を指定し、CI も 1.100 で検査します。
 
-workspace の members は 13 crate で、ルートの `Cargo.toml` に明示して並べています（glob にしません）。
-段階 1 の 5 crate（`core`・`secret`・`db-tests`・`client`・`plugin-oidc`）に、次の 8 つを足しています。
+workspace の members は 14 crate で、ルートの `Cargo.toml` に明示して並べています（glob にしません）。
+段階 1 の 5 crate（`core`・`secret`・`db-tests`・`client`・`plugin-oidc`）に、次の 9 つを足しています。
 段階 2 の `frontend`・`webauthn-wasm` と、組込み先が担当する crate（`server`・`db-pg`・`db-fandhe`・`db-migrate`）は
 この repo では置きません（`LIB-14`・`LIB-15`）。
 
@@ -116,6 +116,7 @@ workspace の members は 13 crate で、ルートの `Cargo.toml` に明示し�
 - `e2e-harness`（passkey の E2E のハーネスの枠。`TASK-11`）: 試験専用で、扱いは `rp-stub` と同じです。構成は `docs/harness/e2e.md` です。
 - `load-harness`（計測・負荷のハーネスの計測・集計・負荷の生成・対象の呼び出し・段階を変える実行・記録の出力の部品。`TASK-12`）: 試験専用で、どの crate からも依存されません。試験（dev）だけ `it-harness`・`rp-stub`・`secret`・`ring` に依存します。構成は `docs/harness/load.md` です。
 - `trial-deps`（依存選定の試し実装。`TASK-4`・#35）: 試験専用で、どの crate からも依存されません。`crates/trial-deps/fuzz` は別 workspace で、`exclude` に入れています。
+- `adapter-pg`（credential 登録の PostgreSQL 参照実装。`TASK-587`）: 試験専用（`publish = false`）で、本番の crate からは依存されません。本番の DB 実装・migration ではありません。名前と置き場は仮称で、人が確定します。
 - `minimal-host`（最小の組込み先・メモリの代替アダプター・模擬 Plugin の置き場。`TASK-716`）: 試験専用で、本番の crate・Plugin からは依存されません（試験専用の crate からの辺は後続で足しうる）。名前と置き場は仮称で、人が確定します。
 
 crate の段階と一覧の記録は `docs/records/task-714-crate-stages.md` にあります（判定は人が行います）。
@@ -148,7 +149,7 @@ crate の段階と一覧の記録は `docs/records/task-714-crate-stages.md` に
 | `make help` | `scripts/help.sh` | 操作の一覧を表示する |
 | `make doctor` | `scripts/doctor.sh` | 開発環境を診断する |
 | `make setup` | `scripts/setup.sh` | Git hooks 有効化と `.env` 雛形の配置 |
-| `make check` | `scripts/check.sh` | editorconfig-checker + shellcheck + 暗号の自作の走査（`make crypto-scan` と同じ）+ `ci-complete` の `needs` の検査（`make ci-needs` と同じ）+ 秘密値の型の実装の数の走査（`make secret-impl` と同じ。ソースは変更しない） |
+| `make check` | `scripts/check.sh` | editorconfig-checker + shellcheck + 暗号の自作の走査（`make crypto-scan` と同じ）+ `ci-complete` の `needs` の検査（`make ci-needs` と同じ）+ 秘密値の型の実装の数の走査（`make secret-impl` と同じ）+ 契約テストの語と汎用 CRUD の trait の走査（`make db-contract` と同じ。ソースは変更しない） |
 | `make fmt` | `cargo fmt --all` | rustfmt で整形を適用する（ソースを書き換える） |
 | `make lint` | `scripts/lint.sh` | rustfmt の差分検査 + clippy `-D warnings` + crate 間の依存の向きの検査 + vendored の検査 + 本体の禁止の依存の検査（`lib-deps`。CI の `lint` ジョブと同じ契約） |
 | `make crate-deps` | `scripts/check-crate-deps.sh` | crate 間の依存の向きを許可表と照合する（TASK-663 で拡張予定。外部の禁止 crate は `make lib-deps`） |
@@ -173,6 +174,7 @@ crate の段階と一覧の記録は `docs/records/task-714-crate-stages.md` に
 | `make ci-needs` | `scripts/check-ci-complete.sh` | `ci.yml` の `ci-complete` の `needs` が全ジョブと一致し、`if: always()` と skipped の許容の対が保たれているかの検査。`ci-complete` のジョブ全体と、`check` の `outputs:`・`id: changes` のステップ（`outputs.macos` の定義）と、同じディレクトリの `pr-title.yml` のファイル全体を script の正規形と照合し、一致しなければ終了コード 2（検査不能。`ci-complete` 以外の全ジョブのステップ単位の `continue-on-error`・`shell`・`defaults`・`working-directory`、ジョブ単位・最上位の `defaults`、許可リストにないステップの `if:`・`env:` のキー名、ジョブ単位の `uses:`、許可リスト（`名前@sha` の完全一致）に無いステップの `uses:`、許可リストに無い step のキー名・ジョブ単位のキー名、`runs-on:` の（ジョブ ID・値。許可リストに無いジョブ ID は `ubuntu-latest` だけで、値の形は `^[a-z0-9-]+$`。`secret-scan`・`ci-complete`・`pr-title` は単独の `gha-light-public` だけ（`check` は `ubuntu-latest`））・`permissions:` の値の不一致・最上位の `permissions:` が無い形、許可リストに無い（action 名:入力キー）の `with:`、steps の中のタブも 2。`ci.yml`・`pr-title.yml` が正しい UTF-8 でない形〔作業ツリーの変換で、読む中身がずれうる。`od` と `awk` で見る〕・`ci.yml`・`pr-title.yml` がシンボリックリンクの形も 2。同じディレクトリの別の workflow ファイル（`*.yml`・`*.yaml`）のジョブの check 名（`name` の値、無ければジョブ ID）が `ci-complete`・`pr-title.yml` の check 名と同じ形（ジョブ ID が `ci-complete` なら `name` の値によらず。`ci.yml` 内の同名のジョブを含む。大文字小文字・空白の連なりを畳む）、名前の式・`~`／`null` の `name`・閉じない引用符やフロー形式（深い行を含む）・`strategy`・読めない構造など照合できない形も 2（#6241 の 4 番目）。発見的な行の走査で、YAML を完全には解釈しない。解釈できない形は 2 に倒す。限界は script の冒頭に書いてある。`TASK-6` 10/10。`make check` からも呼ばれる。検査のみ。required の登録との照合はしない。名前は暫定） |
 | `make html-scan` | `scripts/check-safe-html.sh` | HTML の出力が `SafeHtml` に限られることを発見的に走査する（`UISF-2`・`UISF-18`・`TASK-771` 2/8）。合否は本番メンバーの H0（定義のファイルと子 module の指紋）・H1（定義の外の `Markup` と同名マクロの持ち込み）・H2（定義の外の `__from_markup`）・H3（`SafeHtml` を通さないタグの形のリテラルと HTML の取り込み）で、試験専用メンバーは参考の警告。限界（マクロ生成の識別子・ブロックコメント・表に無いタグ名など）はスクリプト冒頭に記す。`make check` への結線は #5802。発見的で人のレビュー（`TASK-83`）の代わりにならず、`UISF-2` を確定にしない。名前は暫定 |
 | `make secret-impl` | `scripts/check-secret-impl.sh` | 秘密値の型の実装の数の走査（合否は S1 がちょうど 1 件で crates/secret の下・S2 が 0 件。R1・R2 は参考。発見的で人のレビューの代わりにならない。make check からも呼ばれる。検査のみ）（`SECR-15`・`SECR-31`・`TASK-511` 7/8。`make check` からも呼ばれる＝8/8。名前は暫定） |
+| `make db-contract` | `scripts/check-db-contract.sh` | 契約テストの本体の DB 固有の語（W1）と汎用 CRUD の trait（G1〜G3）の走査（合否は W1・G1〜G3 が 0 件。X1・X2 は参考。自己試験つき。発見的で人のレビューの代わりにならない。make check からも呼ばれる。検査のみ）（`AUDB-1`・`AUDB-3`・`AUDB-81`・`TASK-584` 6/8・7/8。`make check` からも呼ばれる＝8/8。`AUDB-1`・`AUDB-3` を確定にしない。名前は暫定） |
 | `make plugin-args` | `scripts/check-plugin-args.sh` | `ExternalLoginPlugin` の各メソッドの引数が当該の接続と流れに限られることを発見的に走査する（`PLG-20`・`TASK-737` 2/6）。合否は P1（trait の範囲の禁止の語）・P2（包む型の欄の経路）・P3（`crates/plugin-*/` の参照）。trait が repo に無い間は P0 で検査不能（終了コード 2）。限界はスクリプト冒頭に記す。`make check`・CI へは結線しない。発見的で人のレビュー（`TASK-83`）の代わりにならず、`PLG-20` を確定にしない。名前は暫定 |
 | `make method-add` | `scripts/check-method-addition.sh` | 方式（`ExternalAuthMethod`）を足す変更に、検査表の行と契約テストの組が同時にそろうことを発見的に走査する（`PLG-37`・`PLG-41`〜`PLG-43`・`TASK-717` の追記）。合否は M1（表の行）・M2（組）・M3（`_ =>` の腕）・M4（`non_exhaustive`）。表と組が repo に無い間は検査不能（終了コード 2）。実行のたびに自己試験を先に流す。限界はスクリプト冒頭に記す。`make check`・CI へは結線しない。発見的で人のレビュー（`TASK-83`）の代わりにならず、`PLG-41` 等を確定にしない。名前は暫定 |
 

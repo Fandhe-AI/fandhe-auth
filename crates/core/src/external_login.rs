@@ -33,8 +33,8 @@
 //!
 //! やらないこと（受け先）: 処理 ID の生成（呼び出し元から受ける。`DPOL-3`）／
 //! 保存と一度だけの消費の契約は `flow_store` module に置く（TASK-729 5/10。メモリ実装は試験専用）。契約の公開と置き場 → `TASK-793`／期限の判定も同 module（`PLG-4`）／
-//! `return_to` → `TASK-774`／連結の目的での本人への結び付け → `TASK-752`／`nonce`・`code_verifier` → `TASK-730`／
-//! 接続の登録の検査・方式の列挙・有効化の側の未登録の Plugin の拒否（`PLG-23`）→ `TASK-743`／無効化された接続の拒否（`PLG-40`）→ `TASK-746`。
+//! `return_to` → `TASK-774`／連結の目的での本人への結び付け → `TASK-752`／`nonce`・`code_verifier` → `TASK-730`（`code_challenge` の付与は 3/8、暗号化した保存と交換での利用は 4/8、`nonce` の比較用の形での保管は 5/8 で crate 内に置いた。ID トークンとの照合は 6/8 で `nonce::verify_id_token_nonce` に置いた。公開は `TASK-793`）／
+//! 接続の登録の検査・方式の列挙・有効化の側の未登録の Plugin の拒否（`PLG-23`）→ `TASK-743`／完了の時点の無効化された接続の拒否（`PLG-40`）は `connection_status` module（`TASK-746` 4/6）、開始の側の早い拒否 → `TASK-743`。
 //!
 //! 完了の誤りの型（仮称 `CompleteError`。`PLG-32`・`PLG-38`）は `complete_error` module に置く（TASK-741 2/6）。
 //! Plugin の誤りの型（仮称 `PluginError`。`PLG-38`）は `plugin_error` module に置く（TASK-741 3/6）。
@@ -85,6 +85,8 @@
 //!     flow_id: FlowId::new("f").unwrap(),
 //!     purpose: FlowPurpose::Login,
 //!     binding: any(),
+//!     code_verifier: any(),
+//!     nonce: any(),
 //!     expires_at_ms: 0,
 //! };
 //! ```
@@ -138,6 +140,7 @@ use core::fmt;
 
 use fandhe_auth_secret::SecretString;
 
+use crate::dpop::thumbprint::Sha256Port;
 use crate::plugin_registry::PluginRegistry;
 use crate::ports::{Rng, RngError};
 
@@ -399,7 +402,7 @@ impl PinnedConnection {
 ///
 /// 欄は非公開で、作る口は crate 内の 1 つ（`FlowState::pin`。[`PinnedConnection`] を受ける）だけ。
 /// 要求の値から接続・Plugin を作る経路を持たない。`Default`・`PartialEq` は実装しない。
-/// 結び付けの値は比較用の形だけを持ち、返す口は置かない（照合は `verify_browser_binding`）。
+/// 結び付けの値と `nonce` は比較用の形だけを持ち、平文を返す口は置かない（照合は `verify_browser_binding` と `nonce::verify_id_token_nonce`。`PLG-5`・`PLG-7`・`AUDB-73`）。
 ///
 /// `#[non_exhaustive]` を付けない理由: 欄が非公開で、crate の外から構造体リテラルで作れないため。
 // TODO(TASK-793): 保存先から組み立て直す公開の口の形を人に確かめる（組込み先の保存の実装が返す必要がある）。
@@ -409,6 +412,8 @@ pub struct FlowState {
     flow_id: FlowId,
     purpose: FlowPurpose,
     binding: BindingDigest,
+    code_verifier: SealedCodeVerifier,
+    nonce: Option<NonceDigest>,
     expires_at_ms: i64,
 }
 
@@ -419,6 +424,8 @@ impl FlowState {
         flow_id: FlowId,
         purpose: FlowPurpose,
         binding: BindingDigest,
+        code_verifier: SealedCodeVerifier,
+        nonce: Option<NonceDigest>,
         expiry: FlowExpiry,
     ) -> Self {
         Self {
@@ -426,6 +433,8 @@ impl FlowState {
             flow_id,
             purpose,
             binding,
+            code_verifier,
+            nonce,
             expires_at_ms: expiry.as_millis(),
         }
     }
@@ -455,6 +464,31 @@ impl FlowState {
         self.purpose
     }
 
+    /// 暗号化した `code_verifier`。保存の実装と交換だけが読む（`AUDB-73`・`PLG-6`）。
+    // SAML を受けるとき `Option` にするかは `TASK-743` が決める（今は開始の時点で SAML を拒否する）。
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "crate-private until the exchange is wired (TASK-714, TASK-724, TASK-793); only tests read this yet"
+        )
+    )]
+    pub(crate) fn sealed_code_verifier(&self) -> &SealedCodeVerifier {
+        &self.code_verifier
+    }
+
+    /// `nonce` の比較用の形。OIDC だけが持つ（`PLG-7`・`PLG-42`）。照合（`verify_id_token_nonce`）だけが読む。
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "crate-private until the id_token check is wired (TASK-714, TASK-793); only tests and the unwired check read this"
+        )
+    )]
+    pub(crate) fn nonce_digest(&self) -> Option<&NonceDigest> {
+        self.nonce.as_ref()
+    }
+
     /// 期限（UTC のミリ秒）。
     pub fn expires_at_ms(&self) -> i64 {
         self.expires_at_ms
@@ -462,15 +496,55 @@ impl FlowState {
 }
 
 /// 開始の結果。
-// TODO(TASK-730): リダイレクト先・nonce・code_verifier を足す。
+// TODO(TASK-730): リダイレクト先を足す。
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct BeginOutcome {
     flow_state: FlowState,
     state: StateToken,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "crate-private until the authorization request is wired (TASK-714, TASK-793); only tests read this yet"
+        )
+    )]
+    nonce: Option<IssuedNonce>,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "crate-private until the authorization request is wired (TASK-714, TASK-793); only tests read this yet"
+        )
+    )]
+    code_challenge: CodeChallenge,
 }
 
 impl BeginOutcome {
+    /// 認可の要求へ付ける S256 の `code_challenge`（`PLG-6`）。公開は `TASK-793`。
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "crate-private until the authorization request is wired (TASK-714, TASK-793); only tests read this yet"
+        )
+    )]
+    pub(crate) fn code_challenge(&self) -> &CodeChallenge {
+        &self.code_challenge
+    }
+
+    /// 認可の要求へ付ける `nonce`（平文。OIDC だけ。`PLG-7`）。`FlowState` には入れない。公開は `TASK-793`。
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "crate-private until the authorization request is wired (TASK-714, TASK-793); only tests read this yet"
+        )
+    )]
+    pub(crate) fn nonce(&self) -> Option<&IssuedNonce> {
+        self.nonce.as_ref()
+    }
+
     /// IdP へ渡す `state`（秘密値）。`FlowState` には入れない。
     pub fn state(&self) -> &StateToken {
         &self.state
@@ -516,6 +590,12 @@ pub(crate) enum BeginRejectReason {
     BindingMissing,
     /// 結び付けの口が失敗した。種別は残さない。
     BindingUnavailable,
+    /// 方式が PKCE を扱えない（SAML。記述子の申告だけで必須の検査を省かない。`PLG-6`・`PLG-43`。受け先は `TASK-743`）。
+    MethodNotSupported,
+    /// `code_verifier` を暗号化できなかった（`PLG-6`・`AUDB-73`）。種別は残さない。
+    VerifierSealUnavailable,
+    /// `nonce` を比較用の形にできなかった（`PLG-7`・`AUDB-73`）。種別は残さない。
+    NonceProtectUnavailable,
     /// 状態を保存できなかった（鍵の口の失敗・保存の失敗・鍵の重複。`PLG-3`）。種別は残さない。
     StateStoreUnavailable,
 }
@@ -559,6 +639,16 @@ impl fmt::Debug for BeginError {
 
 impl std::error::Error for BeginError {}
 
+/// 開始が使う口（乱数・結び付けの保護・SHA-256）。引数の数を抑えるための束ね。
+#[derive(Clone, Copy)]
+pub(crate) struct BeginPorts<'a> {
+    pub(crate) rng: &'a dyn Rng,
+    pub(crate) binding: &'a dyn BrowserBindingPort,
+    pub(crate) digest: &'a dyn Sha256Port,
+    pub(crate) verifier_cipher: &'a dyn CodeVerifierCipherPort,
+    pub(crate) nonce: &'a dyn NonceDigestPort,
+}
+
 /// 外部ログインを開始する。登録済みの接続だけを選べる（`PLG-1`）。
 ///
 /// `pub(crate)`: `validate`（#5294）と数値の境界（#5295）が揃うまで crate の外に出さない（利用者の決定 2026-12-01。`PLG-4`・`HOST-17`）。
@@ -573,7 +663,12 @@ impl std::error::Error for BeginError {}
 /// Plugin の識別子は登録簿の結果から取り、要求からは取らない。
 /// 処理 ID は呼び出し元が渡し（`DPOL-3`）、期限は設定の検査を通した `FlowExpiry` で渡す（`PLG-4`）。
 /// `state` は `rng` から作る。乱数が使えなければ拒否する（`PLG-5`・`HOST-2`）。
-/// 結び付けの値は `binding_port` で比較用の形にして持ち、空・口の失敗は拒否する（`PLG-2`・`AUDB-73`）。
+/// 結び付けの値は `ports.binding` で比較用の形にして持ち、空・口の失敗は拒否する（`PLG-2`・`AUDB-73`）。
+///
+/// OIDC・OAuth では S256 の `code_challenge` を必ず作って結果に載せる（`PLG-6`）。SAML は開始しない（`PLG-43`）。
+/// OIDC では `nonce` も発行し、比較用の形だけを `FlowState` に持たせる（`PLG-7`。OAuth は持たない。`PLG-42`）。
+/// 乱数は state、`code_verifier`、`nonce` の順に取り、どれかが失敗したら何も返さない。`code_verifier` は `ports.verifier_cipher` で
+/// 暗号化して `FlowState` に持たせ、平文は持たない。暗号化に失敗したら何も返さない（`PLG-6`・`AUDB-73`）。
 #[cfg_attr(
     not(test),
     expect(
@@ -587,8 +682,7 @@ pub(crate) fn begin_external_login(
     plugins: &PluginRegistry,
     flow_id: FlowId,
     expiry: FlowExpiry,
-    rng: &dyn Rng,
-    binding_port: &dyn BrowserBindingPort,
+    ports: BeginPorts<'_>,
 ) -> Result<BeginOutcome, BeginError> {
     // IDLK-5・PLG-2: 本人への結び付けができるまで、ログイン以外の目的では状態を作らない。
     if request.purpose != FlowPurpose::Login {
@@ -607,9 +701,15 @@ pub(crate) fn begin_external_login(
         });
     }
     // PLG-23: 未登録の Plugin の接続では開始しない（乱数を使う前に拒否する）。
-    if !plugins.contains(&found.plugin_id) {
+    let Some(descriptor) = plugins.descriptor(&found.plugin_id) else {
         return Err(BeginError {
             reason: BeginRejectReason::PluginNotRegistered,
+        });
+    };
+    // PLG-6・PLG-43: PKCE を扱えない方式では開始しない（乱数を使う前に拒否する）。
+    if pkce::pkce_for_method(descriptor.method()).is_err() {
+        return Err(BeginError {
+            reason: BeginRejectReason::MethodNotSupported,
         });
     }
     // PLG-2: 空の結び付けでは始めない。比較用の形にできなければ始めない（fail-closed）。
@@ -618,15 +718,43 @@ pub(crate) fn begin_external_login(
             reason: BeginRejectReason::BindingMissing,
         });
     }
-    let Ok(digest) = binding_port.protect(&request.binding.value) else {
+    let Ok(digest) = ports.binding.protect(&request.binding.value) else {
         return Err(BeginError {
             reason: BeginRejectReason::BindingUnavailable,
         });
     };
     // HOST-2: 拒否の経路では乱数を使わず、取得に失敗したら状態を作らない。
-    let Ok(state) = generate_state(rng) else {
+    let Ok(state) = generate_state(ports.rng) else {
         return Err(BeginError {
             reason: BeginRejectReason::RandomUnavailable,
+        });
+    };
+    let Ok(verifier) = pkce::generate_code_verifier(ports.rng) else {
+        return Err(BeginError {
+            reason: BeginRejectReason::RandomUnavailable,
+        });
+    };
+    let code_challenge = pkce::code_challenge(&verifier, ports.digest);
+    // PLG-7・PLG-42: OIDC だけ `nonce` を発行し、比較用の形で持つ。失敗したら何も返さない（fail-closed）。
+    let (issued_nonce, nonce_digest) = if nonce::nonce_for_method(descriptor.method()) {
+        let Ok(issued) = nonce::issue_nonce(ports.rng) else {
+            return Err(BeginError {
+                reason: BeginRejectReason::RandomUnavailable,
+            });
+        };
+        let Ok(stored) = ports.nonce.protect(issued.as_secret()) else {
+            return Err(BeginError {
+                reason: BeginRejectReason::NonceProtectUnavailable,
+            });
+        };
+        (Some(issued), Some(stored))
+    } else {
+        (None, None)
+    };
+    // PLG-6・AUDB-73: 平文は暗号化の口へ渡すだけで、暗号化できなければ始めない（fail-closed）。
+    let Ok(sealed) = ports.verifier_cipher.seal(&flow_id, verifier.as_secret()) else {
+        return Err(BeginError {
+            reason: BeginRejectReason::VerifierSealUnavailable,
         });
     };
     let pinned = PinnedConnection {
@@ -635,28 +763,51 @@ pub(crate) fn begin_external_login(
     };
     Ok(BeginOutcome {
         state,
-        flow_state: FlowState::pin(pinned, flow_id, request.purpose, digest, expiry),
+        code_challenge,
+        nonce: issued_nonce,
+        flow_state: FlowState::pin(
+            pinned,
+            flow_id,
+            request.purpose,
+            digest,
+            sealed,
+            nonce_digest,
+            expiry,
+        ),
     })
 }
 
 mod binding;
 mod flow_store;
 mod flow_ttl;
+mod nonce;
+mod pkce;
+mod pkce_exchange;
 use flow_ttl::FlowExpiry;
+use pkce::{CodeChallenge, CodeVerifierCipherPort, SealedCodeVerifier};
 #[cfg(test)]
 mod memory_flow_store;
 use binding::{BindingDigest, BrowserBindingPort};
+use nonce::{IssuedNonce, NonceDigest, NonceDigestPort};
 mod complete_error;
 pub use complete_error::CompleteError;
 mod completion_target;
+mod connection_status;
 mod plugin_error;
 pub use plugin_error::PluginError;
+mod reauth;
+mod reauth_check;
+pub use reauth::ReauthRequirement;
 #[cfg(test)]
 mod begin_tests;
 #[cfg(test)]
 mod binding_tests;
 #[cfg(test)]
 mod completion_negative_tests;
+#[cfg(test)]
+mod connection_race_tests;
+#[cfg(test)]
+mod connection_status_tests;
 #[cfg(test)]
 mod flow_expiry_tests;
 #[cfg(test)]
@@ -668,9 +819,23 @@ mod flow_store_tests;
 #[cfg(test)]
 mod flow_ttl_tests;
 #[cfg(test)]
+mod nonce_tests;
+#[cfg(test)]
 mod output_secrecy_tests;
 #[cfg(test)]
+mod pkce_exchange_tests;
+#[cfg(test)]
+mod pkce_nonce_negative_tests;
+#[cfg(test)]
+mod pkce_request_tests;
+#[cfg(test)]
+mod pkce_tests;
+#[cfg(test)]
 mod plugin_check_tests;
+#[cfg(test)]
+mod reauth_check_tests;
+#[cfg(test)]
+mod reauth_tests;
 #[cfg(test)]
 mod secrecy_mutation_tests;
 #[cfg(test)]
@@ -706,8 +871,17 @@ mod tests {
             &super::plugin_check_tests::registry_of(&["plugin-a", "p"]),
             FlowId::new("flow-1").unwrap(),
             super::flow_ttl_tests::expiry_at(1_000),
-            &super::state_tests::Seq::new(),
-            &super::binding_tests::MapPort::new(),
+            BeginPorts {
+                rng: &super::state_tests::Seq::new(),
+
+                binding: &super::binding_tests::MapPort::new(),
+
+                digest: &super::pkce_tests::NullDigest,
+
+                verifier_cipher: &super::pkce_tests::MapCipher::new(),
+
+                nonce: &super::nonce_tests::MapNoncePort::new(),
+            },
         )
     }
 

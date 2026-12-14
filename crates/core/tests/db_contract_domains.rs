@@ -1,18 +1,103 @@
 //! TASK-584 2/8: 14 の領域の trait が crate の外から使える（AUDB-1）。
 
 use fandhe_auth_core::db_contract::*;
+use fandhe_auth_core::signing_alg::SigningAlg;
 
 struct Unit;
 impl PrincipalStore for Unit {}
-impl CredentialStore for Unit {}
-impl WebauthnStateStore for Unit {}
+impl CredentialStore for Unit {
+    fn register_credential(
+        &self,
+        _credential: &NewCredential,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl WebauthnStateStore for Unit {
+    fn issue_webauthn_state(
+        &self,
+        _state: &WebauthnState,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn consume_webauthn_state(
+        &self,
+        _id: &WebauthnStateId,
+        _now_ms: i64,
+    ) -> impl std::future::Future<Output = Result<Option<WebauthnState>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl AuthCodeStore for Unit {}
 impl TokenStore for Unit {}
 impl SessionStore for Unit {}
-impl DeviceRequestStore for Unit {}
+impl DeviceRequestStore for Unit {
+    fn start_device_request(
+        &self,
+        _request: &NewDeviceRequest,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn approve_device_request(
+        &self,
+        _id: &DeviceRequestId,
+        _now_ms: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn deny_device_request(
+        &self,
+        _id: &DeviceRequestId,
+        _now_ms: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn exchange_device_request(
+        &self,
+        _id: &DeviceRequestId,
+        _now_ms: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn device_request_state(
+        &self,
+        _id: &DeviceRequestId,
+        _now_ms: i64,
+    ) -> impl std::future::Future<Output = Result<Option<DeviceRequestState>, StoreError>> + Send
+    {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl InvitationStore for Unit {}
-impl RecoveryCodeStore for Unit {}
-impl SigningKeyStore for Unit {}
+impl RecoveryCodeStore for Unit {
+    fn consume_recovery_code(
+        &self,
+        _code: &PresentedRecoveryCode,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl SigningKeyStore for Unit {
+    fn register_signing_key(
+        &self,
+        _key: &NewSigningKey,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn switch_active_signing_key(
+        &self,
+        _key: &NewSigningKey,
+        _now_ms: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn active_signing_keys(
+        &self,
+        _alg: SigningAlg,
+    ) -> impl std::future::Future<Output = Result<Vec<SigningKeyId>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl AuditStore for Unit {}
 impl RevocationStore for Unit {}
 impl RateLimitStore for Unit {}

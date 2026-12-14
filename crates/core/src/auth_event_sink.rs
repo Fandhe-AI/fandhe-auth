@@ -9,14 +9,59 @@
 //! 失敗した試行の記録の失敗は [`record_attempt`] が戻り値で返す（`TASK-724` 3/10。`HOST-12`）。
 //! 外部ログインの種別は `TASK-724` 5/10、連結・解除の拒否の種別は 6/10 で足した（欄は `TASK-752` で足す）。
 //! 連結・解除の成功は `HOST-11` により契約の中で記録する（`ChangeKind::Link`・`Unlink`）。
-//! 扱わないもの: `AuthEvent` の欄と認証方式の種別（`HOST-13`。#5280）、代替アダプター（#5281）、契約テスト（`HOST-24`。#5282）、
-//! `HostDeps`（`HOST-21`）。`AAUD-30` の走査（`HOST-10` の操作の後半）も作らない。
+//! 認証方式の追加の種別は 7/10 で足した（欄は `TASK-768`）。API Key・TOTP の発行・失効・登録などの成功は `HOST-11` により契約の中で記録し、ここには置かない。
+//! 代替アダプターは `fake`（`#[cfg(test)]`。試験ビルドだけで、公開 API にも feature にも出さない）。
+//! 契約テストと記録の欠けの変異は `contract_tests`（`#[cfg(test)]`。`HOST-24`。TASK-724 9/10）。
+//! 扱わないもの: `AuthEvent` の欄、`HostDeps`（`HOST-21`）。`AAUD-30` の走査（`HOST-10` の操作の後半）も作らない。
 //! 契約の中で書く記録（`HOST-11`）は [`crate::db_contract::Recorded`] が受け持つ。
 //! この module があっても `HOST-10`〜`HOST-13` を満たしたことにはならない。
 //!
 //! 名前・置き場・種別の集合・欄の無い `AuthEvent` という形は提案で、人の確認待ち（ACPT-7）。
+//!
+//! # 使い方（組込み先向け。#5283）
+//!
+//! 組込み先は [`AuthEventSink`] を実装する。記録できないときは必ず `Err(SinkError)` を返し、黙って捨てて `Ok` を返さない。`Send + Sync` を満たす。
+//! 集約・保管・照会と、再送・期限・操作別の拒否／継続の表は組込み先の担当で、本体は持たない（`LIB-1`・`TASK-724`・`Q-2026-10-30-18`）。
+//! 本体は拒否で終わる試行を [`record_attempt`] で 1 回送り、外向きの結果と記録の成否を `into_parts` で分けて返す（`THRT-25`・`HOST-12`）。
+//! 状態を変える操作の記録は sink でなく [`crate::db_contract::Recorded`] で、操作と同じ単位で書く（`HOST-11`）。詳細は `docs/records/task-724-auth-event-sink.md`。
+//!
+//! `AuthEvent` は crate の外から作れないため、例は受け取った値を積む sink と、結果の分け方までを示す。
+//!
+//! ```
+//! use std::sync::Mutex;
+//! use fandhe_auth_core::auth_event_sink::{record_attempt, AuthEvent, AuthEventSink, SinkError};
+//! use fandhe_auth_core::db_contract::{ChangeKind, Recorded};
+//! use fandhe_auth_core::uniform_failure::UniformFailure;
+//!
+//! #[derive(Default)]
+//! struct QueueSink(Mutex<Vec<AuthEvent>>);
+//!
+//! impl AuthEventSink for QueueSink {
+//!     async fn record(&self, ev: AuthEvent) -> Result<(), SinkError> {
+//!         // 積めないときは捨てずに Err を返す。
+//!         self.0.lock().map_err(|_| SinkError::Unknown)?.push(ev);
+//!         Ok(())
+//!     }
+//! }
+//!
+//! async fn on_refused<S: AuthEventSink>(sink: &S, ev: AuthEvent) -> UniformFailure {
+//!     let (refused, recorded) = record_attempt(sink, ev, UniformFailure::new()).await.into_parts();
+//!     if let Err(_kind) = recorded {
+//!         // 再送・通知は組込み先が決める。利用者へは出さない。
+//!     }
+//!     refused
+//! }
+//! let _ = on_refused::<QueueSink>;
+//!
+//! let (_, recs) = Recorded::new((), ChangeKind::Link).into_parts();
+//! assert_eq!(recs[0].kind(), ChangeKind::Link);
+//! ```
 
 mod attempt;
+#[cfg(test)]
+mod contract_tests;
+#[cfg(test)]
+pub(crate) mod fake;
 
 use std::fmt;
 use std::future::Future;
@@ -26,7 +71,7 @@ pub use attempt::{AttemptOutcome, RefusedOutcome, record_attempt};
 /// 送る内容の型。本体が所有する（`HOST-10`）。
 ///
 /// 種別の集合は提案で、人の確認待ち（ACPT-7）。出典は各列挙子の doc。
-/// `HOST-11` により契約の中で記録する本人の作成（`LIFE-15`）・連結・解除の成功と、spec に種別名の無い管理操作の拒否（`HOST-15`）は入れない。
+/// `HOST-11` により契約の中で記録する本人の作成（`LIFE-15`）・連結・解除・方式の発行・失効・登録の成功と、spec に種別名の無い管理操作の拒否（`HOST-15`）は入れない。
 ///
 /// どの列挙子も欄を持たず、`#[non_exhaustive]` で crate の外から作れない。欄は追跡先の TASK で足す（互換を保つ追加。`LIB-22`）。
 /// 欄は `HOST-13` の「含めてよい項目」に限り、秘密値の型・任意の `String`・JSON を持たない。識別子・理由コードは列挙された型で持つ（`SECR-23`）。
@@ -55,6 +100,10 @@ pub use attempt::{AttemptOutcome, RefusedOutcome, record_attempt};
 ///         AuthEvent::ExternalLoginCompletionRejected { .. } => 9,
 ///         AuthEvent::ExternalIdentityLinkRejected { .. } => 10,
 ///         AuthEvent::ExternalIdentityUnlinkRejected { .. } => 11,
+///         AuthEvent::ApiKeyRejected { .. } => 12,
+///         AuthEvent::TotpRejected { .. } => 13,
+///         AuthEvent::DeliveredCodeSendRequested { .. } => 14,
+///         AuthEvent::DeliveredCodeRejected { .. } => 15,
 ///     }
 /// }
 /// ```
@@ -147,6 +196,22 @@ pub enum AuthEvent {
     // TODO(TASK-752): 本人の内部 ID・接続 ID・理由コードの欄
     #[non_exhaustive]
     ExternalIdentityUnlinkRejected {},
+    /// API Key・PAT の照合の拒否（`HOST-13`・`AMTH-18`・`AMTH-22`）。失敗の試行。
+    // TODO(TASK-768): キーの内部 ID・理由コードの欄
+    #[non_exhaustive]
+    ApiKeyRejected {},
+    /// TOTP の検証の拒否（`AMTH-22`・`AMTH-3`・`AMTH-4`）。失敗の試行。登録時の最初のコード（`AMTH-2`）を含むかは人の確認待ち。
+    // TODO(TASK-768): 本人の内部 ID・理由コードの欄
+    #[non_exhaustive]
+    TotpRejected {},
+    /// メール・SMS の認証コードの送出要求（`HOST-13`・`AMTH-11`）。参照。コードの保存（`AMTH-9`）との重なりは人の確認待ち。
+    // TODO(TASK-768): 本人の内部 ID・経路の欄（配送の口は TASK-765）
+    #[non_exhaustive]
+    DeliveredCodeSendRequested {},
+    /// メール・SMS の認証コードの検証の拒否（`AMTH-22`・`AMTH-9`）。失敗の試行。
+    // TODO(TASK-768): 本人の内部 ID・理由コードの欄
+    #[non_exhaustive]
+    DeliveredCodeRejected {},
 }
 
 /// 送出の失敗の種別（`HOST-5`・`HOST-12` の追記、`D-2026-11-21-8`）。種別の集合は提案。
@@ -226,7 +291,7 @@ pub trait AuthEventSink: Send + Sync {
 mod tests {
     use super::*;
 
-    fn all_events() -> [AuthEvent; 12] {
+    fn all_events() -> [AuthEvent; 16] {
         [
             AuthEvent::Rejected {},
             AuthEvent::CounterRegression {},
@@ -240,6 +305,10 @@ mod tests {
             AuthEvent::ExternalLoginCompletionRejected {},
             AuthEvent::ExternalIdentityLinkRejected {},
             AuthEvent::ExternalIdentityUnlinkRejected {},
+            AuthEvent::ApiKeyRejected {},
+            AuthEvent::TotpRejected {},
+            AuthEvent::DeliveredCodeSendRequested {},
+            AuthEvent::DeliveredCodeRejected {},
         ]
     }
 
@@ -257,6 +326,10 @@ mod tests {
             AuthEvent::ExternalLoginCompletionRejected {} => "HOST-13/PLG-32",
             AuthEvent::ExternalIdentityLinkRejected {}
             | AuthEvent::ExternalIdentityUnlinkRejected {} => "HOST-13/IDLK-7",
+            AuthEvent::ApiKeyRejected {} => "HOST-13/AMTH-18",
+            AuthEvent::TotpRejected {} => "AMTH-22/AMTH-3",
+            AuthEvent::DeliveredCodeSendRequested {} => "HOST-13/AMTH-11",
+            AuthEvent::DeliveredCodeRejected {} => "AMTH-22/AMTH-9",
         }
     }
 
@@ -287,6 +360,10 @@ mod tests {
             "ExternalLoginCompletionRejected",
             "ExternalIdentityLinkRejected",
             "ExternalIdentityUnlinkRejected",
+            "ApiKeyRejected",
+            "TotpRejected",
+            "DeliveredCodeSendRequested",
+            "DeliveredCodeRejected",
         ]) {
             assert_eq!(format!("{e:?}"), name);
             assert_eq!(format!("{e:#?}"), name);
@@ -299,6 +376,17 @@ mod tests {
         for e in all_events() {
             let n = format!("{e:?}");
             assert!(!n.ends_with("Linked") && !n.ends_with("Unlinked"), "{n}");
+        }
+    }
+
+    #[test]
+    fn method_state_changes_are_not_auth_events() {
+        // HOST-11: 方式の発行・失効・登録・消費の成功は契約の中で記録し、sink の種別に置かない。
+        for e in all_events() {
+            let n = format!("{e:?}");
+            for suffix in ["Issued", "Revoked", "Registered", "Enrolled", "Consumed"] {
+                assert!(!n.ends_with(suffix), "{n}");
+            }
         }
     }
 

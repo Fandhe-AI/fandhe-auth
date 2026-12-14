@@ -19,7 +19,7 @@ use super::memory_flow_store::MemoryFlowStateStore;
 use super::plugin_check_tests::registry_of;
 use super::state_tests::Seq;
 use super::{
-    BeginRequest, BrowserBinding, ConnectionId, FlowId, FlowPurpose, FlowState,
+    BeginPorts, BeginRequest, BrowserBinding, ConnectionId, FlowId, FlowPurpose, FlowState,
     begin_external_login,
 };
 
@@ -61,8 +61,15 @@ fn other_sample() -> FlowState {
         &registry_of(&["plugin-a"]),
         FlowId::new("flow-2").unwrap(),
         expiry_at(EXP),
-        &Seq::new(),
-        &MapPort::new(),
+        BeginPorts {
+            rng: &Seq::new(),
+
+            binding: &MapPort::new(),
+
+            digest: &super::pkce_tests::NullDigest,
+            verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            nonce: &super::nonce_tests::MapNoncePort::new(),
+        },
     )
     .unwrap()
     .into_flow_state()
@@ -95,6 +102,8 @@ fn same_content(a: &FlowState) -> bool {
         && a.plugin_id().as_str() == b.plugin_id().as_str()
         && a.purpose() == FlowPurpose::Login
         && a.expires_at_ms() == b.expires_at_ms()
+        && a.nonce_digest().map(|d| d.expose()) == b.nonce_digest().map(|d| d.expose())
+        && a.nonce_digest().is_some()
 }
 
 /// 逐次の契約（PLG-3・PLG-4・AUDB-16）。

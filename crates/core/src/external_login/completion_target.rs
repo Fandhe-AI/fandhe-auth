@@ -17,15 +17,36 @@
 
 use super::binding::BrowserBindingVerified;
 use super::complete_error::CompleteRejectReason;
-use super::{CompleteError, ConnectionId, FlowPurpose};
+use core::fmt;
+
+use super::{CompleteError, ConnectionId, FlowPurpose, FlowState};
+
+/// 接続・目的の照合を通した印。作る道は [`verify_completion_target`] の成功だけで、複製できない。
+/// 後続の検査（接続の状態など）はこの印を受け取り、照合の順序を型で強制する。
+pub(crate) struct CompletionTargetVerified<'a> {
+    flow_state: &'a FlowState,
+}
+
+impl<'a> CompletionTargetVerified<'a> {
+    /// 照合した流れ。
+    pub(crate) fn flow_state(&self) -> &'a FlowState {
+        self.flow_state
+    }
+}
+
+impl fmt::Debug for CompletionTargetVerified<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CompletionTargetVerified")
+    }
+}
 
 /// 完了のコールバックの接続・目的を、固定した値と照らす。
 /// 接続が違えば `ConnectionMismatch`、目的が違えば `PurposeMismatch`（外向きは `CompleteError` の 1 種類。`PLG-32`）。
-pub(crate) fn verify_completion_target(
-    verified: &BrowserBindingVerified<'_>,
+pub(crate) fn verify_completion_target<'a>(
+    verified: &BrowserBindingVerified<'a>,
     callback_connection: &ConnectionId,
     purpose: FlowPurpose,
-) -> Result<(), CompleteError> {
+) -> Result<CompletionTargetVerified<'a>, CompleteError> {
     let state = verified.flow_state();
     if state.connection_id().as_str().as_bytes() != callback_connection.as_str().as_bytes() {
         return Err(CompleteError::new(CompleteRejectReason::ConnectionMismatch));
@@ -33,5 +54,5 @@ pub(crate) fn verify_completion_target(
     if state.purpose() != purpose {
         return Err(CompleteError::new(CompleteRejectReason::PurposeMismatch));
     }
-    Ok(())
+    Ok(CompletionTargetVerified { flow_state: state })
 }
