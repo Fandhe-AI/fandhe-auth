@@ -18,6 +18,7 @@ use fandhe_auth_core::approval_summary::SummaryItem;
 
 const SUMMARY: &str = "src/approval_summary.rs";
 const CONFIRM: &str = "src/approval_confirmation.rs";
+const HUMAN_APPROVAL: &str = "src/host_authorizer/human_approval.rs";
 // 本番メンバー（`scripts/check-crypto-primitives.sh` の PROD_DIRS と同じ）。
 const PROD_SRC: [&str; 6] = [
     "src",
@@ -827,7 +828,7 @@ fn prod_files() -> Vec<PathBuf> {
     for dir in PROD_SRC {
         rs_files(Path::new(dir), &mut files);
     }
-    for want in [SUMMARY, CONFIRM] {
+    for want in [SUMMARY, CONFIRM, HUMAN_APPROVAL] {
         assert!(
             files.iter().any(|f| f == Path::new(want)),
             "走査した一覧に {want} が無い（パッケージの根で動いていない）"
@@ -938,6 +939,11 @@ fn uisf_14_summary_holds_no_judgement() {
 #[test]
 fn hapr_3_confirmation_has_no_automatic_approver_or_free_text() {
     assert_none("確認の入力", check_confirmation_inputs(&read(CONFIRM)));
+    // HOST-16・HAPR-1: 人の承認の判定も同じ規則（自動の承認者・自由文を欄に持たない）。
+    assert_none(
+        "人の承認の入力",
+        check_confirmation_inputs(&read(HUMAN_APPROVAL)),
+    );
 }
 
 fn mutated(file: &str, from: &str, to: &str) -> String {
@@ -1113,6 +1119,21 @@ fn scanner_positive_controls() {
         check_confirmation_inputs(&c(
             "    pub(crate) pending: bool,\n}",
             "    pub(crate) pending: bool,\n    pub(crate) note: &'static str,\n}",
+        )),
+    );
+    let h = |from: &str, to: &str| mutated(HUMAN_APPROVAL, from, to);
+    hit(
+        "人の承認の自動の承認者",
+        check_confirmation_inputs(&h(
+            "pub(crate) enum HumanConfirmationMethod {",
+            "pub(crate) enum HumanConfirmationMethod {\n    ApprovedByAi,",
+        )),
+    );
+    hit(
+        "人の承認の自由文の欄",
+        check_confirmation_inputs(&h(
+            "    pub(crate) method: Option<HumanConfirmationMethod>,\n}",
+            "    pub(crate) method: Option<HumanConfirmationMethod>,\n    pub(crate) note: &'static str,\n}",
         )),
     );
 }

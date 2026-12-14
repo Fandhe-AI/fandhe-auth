@@ -8,8 +8,9 @@
 //!
 //! 誤りを拒否へ畳む処理は [`authorize_admin_action`]（HOST-15。#5286）。
 //!
-//! 本段で扱わないもの: 人の承認を `Allow` だけで通さない規則
-//! （HOST-16・HAPR-1。#5287）、代替アダプター（#5288）、契約テスト（#5289）、`HostDeps` と `dyn` の取り方（TASK-714）。
+//! 人の承認を `Allow` だけで通さない判定は `human_approval`（HOST-16・HAPR-1。#5287。crate 内のみ）。
+//!
+//! 本段で扱わないもの: 代替アダプター（#5288）、契約テスト（#5289）、`HostDeps` と `dyn` の取り方（TASK-714）。
 //!
 //! # 型で閉じる道
 //!
@@ -71,6 +72,14 @@ use core::future::Future;
 use crate::external_login::IdentifierError;
 
 mod decide;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until admin operations land (TASK-789) and the placement of approval evidence is decided by a human"
+    )
+)]
+mod human_approval;
 pub use decide::{AdminActionDenied, HostAuthorized, authorize_admin_action};
 
 /// 操作する本人の不透明な識別子。空文字だけを拒否し、正規化しない（LIB-3）。
@@ -121,7 +130,7 @@ impl ResourceId {
 /// 認可を問う管理操作。HOST-14 の操作の欄が名指す 4 つに限る（集合は〔提案〕）。
 ///
 /// 値の文字列表現（監査のラベル等）は未定のため持たない。
-// TODO(#5287): HOST-16 が挙げる人の承認を要する操作（復旧の承認など）は別段で足す。
+// TODO(TASK-789): HOST-16 が挙げる人の承認を要する操作の契約と、復旧の承認などの追加。発行の規則は TODO(TASK-263)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum AdminAction {
@@ -140,7 +149,7 @@ pub enum AdminAction {
 /// `Default`・`From<bool>`・`FromStr` を実装せず、許可に倒れる暗黙の道を作らない（HOST-14）。
 /// `#[non_exhaustive]` を付けないのは 2 値に閉じるためで（付けない理由を文書に書くことは `LIB-22` が求める）、
 /// 網羅できる enum に列挙子を足すのは、Rust の semver の一般則で major になる。
-/// `Allow` は人の承認の型へ変換できない。`From`・`Into` を持たない（HOST-16・HAPR-1。規則は #5287）。
+/// `Allow` は人の承認の型へ変換できない。`From`・`Into` を持たない（HOST-16・HAPR-1。判定は `human_approval`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use]
 pub enum Decision {
