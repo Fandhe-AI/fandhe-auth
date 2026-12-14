@@ -23,16 +23,16 @@
 //! 進行中の状態 [`FlowState`]（TASK-729 2/10）は、登録簿から固定した接続（[`PinnedConnection`]）・処理 ID・目的（ログイン・連結・step-up の閉じた列挙。
 //! `PLG-2`）・ブラウザとの結び付けの値（`SecretString` で持ち取り出せない。`SECR-16`・`AUDB-73`・`PLG-2`）・期限を持つ。欄は非公開で
 //! 外から作れず、作る口は crate 内の 1 つだけ（`PLG-1`）。`FlowState` があることは `PLG-1`・`PLG-2` を満たしたことを意味しない
-//! （処理・接続・目的の拒否は #5390・#5394）。
+//! （処理・接続・目的の拒否は #5394）。
 //!
 //! ブラウザとの結び付け（TASK-729 4/10）は `binding` module に置く。値は `Rng` から発行し、`FlowState` は比較用の形だけを持つ。
 //! 提示された値の照合は組込み先の口で行い、一致しなければ（別のブラウザを含む）拒否する（`PLG-2` の (1)）。
 //!
 //! `state`（TASK-729 3/10）は [`StateToken`] で、`Rng` ポートから 128 ビット以上を作る（`PLG-5`・`HOST-2`）。乱数が使えなければ状態を作らず失敗を返す。
-//! `FlowState` には持たせず `BeginOutcome` で返す（保存の鍵の形は #5390）。
+//! `FlowState` には持たせず `BeginOutcome` で返す。保存の鍵は組込み先の口で `state` から作る（`flow_store`）。
 //!
 //! やらないこと（受け先）: 処理 ID の生成（呼び出し元から受ける。`DPOL-3`）／
-//! 保存と一度だけの消費 → #5390・`TASK-793`／期限の値と判定 → #5391・#5392／
+//! 保存と一度だけの消費の契約は `flow_store` module に置く（TASK-729 5/10。メモリ実装は試験専用）。契約の公開と置き場 → `TASK-793`／期限の値と判定 → #5391・#5392／
 //! `return_to` → `TASK-774`／連結の目的での本人への結び付け → `TASK-752`／`nonce`・`code_verifier` → `TASK-730`／
 //! 接続の登録の検査・方式の列挙 → `TASK-743`／Plugin の登録 → `TASK-738`／無効化された接続の拒否（`PLG-40`）→ `TASK-746`。
 //!
@@ -401,7 +401,7 @@ impl PinnedConnection {
 /// 結び付けの値は比較用の形だけを持ち、返す口は置かない（照合は `verify_browser_binding`）。
 ///
 /// `#[non_exhaustive]` を付けない理由: 欄が非公開で、crate の外から構造体リテラルで作れないため。
-// TODO(#5390): 保存先から組み立て直す公開の口の形を人に確かめる（組込み先の保存の実装が返す必要がある）。
+// TODO(TASK-793): 保存先から組み立て直す公開の口の形を人に確かめる（組込み先の保存の実装が返す必要がある）。
 // TODO(#5391): 期限は設定（`HOST-17`）の検査を通した値から導く。今は呼び出し元が渡す。
 #[derive(Debug, Clone)]
 pub struct FlowState {
@@ -463,7 +463,6 @@ impl FlowState {
 
 /// 開始の結果。
 // TODO(TASK-730): リダイレクト先・nonce・code_verifier を足す。
-// TODO(#5390): state から保存の鍵（鍵なし SHA-256。SECR-34・AUDB-73）を作る。
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct BeginOutcome {
@@ -515,6 +514,8 @@ pub(crate) enum BeginRejectReason {
     BindingMissing,
     /// 結び付けの口が失敗した。種別は残さない。
     BindingUnavailable,
+    /// 状態を保存できなかった（鍵の口の失敗・保存の失敗・鍵の重複。`PLG-3`）。種別は残さない。
+    StateStoreUnavailable,
 }
 
 /// 開始の拒否。`Display`・`Debug` とも理由によらず同じで、要求された ID を出さない（`PLG-32` の考え方・`THRT-25`）。
@@ -631,6 +632,9 @@ pub(crate) fn begin_external_login(
 }
 
 mod binding;
+mod flow_store;
+#[cfg(test)]
+mod memory_flow_store;
 use binding::{BindingDigest, BrowserBindingPort};
 mod complete_error;
 pub use complete_error::CompleteError;
@@ -642,6 +646,8 @@ mod begin_tests;
 mod binding_tests;
 #[cfg(test)]
 mod flow_state_tests;
+#[cfg(test)]
+mod flow_store_tests;
 #[cfg(test)]
 mod output_secrecy_tests;
 #[cfg(test)]
