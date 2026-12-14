@@ -9,16 +9,18 @@
 //!
 //! 変異の試験は、既定で無効の feature か別 crate に閉じ、環境変数だけで有効になる経路を
 //! 作らない（DPOL-31・AUDB-4）。メモリ実装は試験用で、本番のビルドの依存に現れない（LIB-6）。
-//! どちらも置き場と名前は未定。契約 trait の置き場も未定（TASK-584・TASK-684）。
+//! どちらも置き場と名前は未定。契約 trait は core の `db_contract` にある（TASK-584）。
 //!
 //! 期待を緩めて試験を通さない（AUDB-6・AUDB-69）。
 //!
-//! `runner`: 契約テストを複数の DB 実装で流す枠（TASK-9。ケースは空で、名前は仮称）。
+//! - `contract`: 契約テストの本体。領域ごとの契約 trait を境界にしたケース表（ケースは 0 件。名前は仮称）。
+//! - `runner`: 契約テストを複数の DB 実装で流す道具（TASK-9）。ケースの形は非同期（仮称）。
 
 #![forbid(unsafe_code)]
 
+pub mod contract;
 pub mod runner;
 
-// TODO(TASK-584): 契約 trait の骨組みと契約テストの本体の分離・走査を置く。
+// TODO(TASK-584): 語の走査・汎用 CRUD の走査・make への結線は残りの段で置く。
 // TODO(TASK-716): メモリの代替アダプターの置き場（試験用 feature または別 crate）を決める。
 // TODO(TASK-718): dev-dependencies で流せる提供形と変異を置く。
