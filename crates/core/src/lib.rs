@@ -22,7 +22,7 @@
 
 //! ログイン・ログアウトの戻り先 `return_to` の検査は [`return_to`] に置く（置き場は core の module とする案で、2026-12-02 に利用者が選んだ主エージェントの案。決定ではなく spec に記録なし。`D-2026-11-20-3` で未決。CSRF-33〜35）。
 
-//! DPoP proof の検証部（D1〜D9・D11・D12）の枠は `dpop` に置く（置き場と module 名は提案で、人の確認待ち）。
+//! DPoP proof の検証部（D1〜D9・D11〜D13）の枠は `dpop` に置く（置き場と module 名は提案で、人の確認待ち）。
 //! 決まるまで crate の外に出さない（TODO(TASK-777)）。
 
 #![forbid(unsafe_code)]
