@@ -57,8 +57,31 @@ fn count_c2(line: &str) -> Vec<&'static str> {
     C2.iter().copied().filter(|w| line.contains(w)).collect()
 }
 
-/// コメント行と `#[cfg(test)]` の項目（括弧の深さが 0 に戻るまで）を除いた (行番号, 行)。
+/// `#[cfg(test)]` の項目の終わりを探す。`{` が開いて閉じる、または `{` の前の `;` で終わる。
+/// 戻り値は項目が終わったか。状態は (opened, depth) に持つ。
+fn item_ended(text: &str, opened: &mut bool, depth: &mut i64) -> bool {
+    for c in text.chars() {
+        match c {
+            '{' => {
+                *depth += 1;
+                *opened = true;
+            }
+            '}' => {
+                *depth -= 1;
+                if *opened && *depth <= 0 {
+                    return true;
+                }
+            }
+            ';' if !*opened => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// コメント行と `#[cfg(test)]` の項目（`;` で終わる形・括弧の深さが 0 に戻るまでの形）を除いた (行番号, 行)。
 fn live_lines(src: &str) -> Vec<(usize, &str)> {
+    const ATTR: &str = "#[cfg(test)]";
     let mut out = Vec::new();
     let mut skipping = false;
     let mut opened = false;
@@ -66,25 +89,16 @@ fn live_lines(src: &str) -> Vec<(usize, &str)> {
     for (i, line) in src.lines().enumerate() {
         let t = line.trim_start();
         if skipping {
-            for c in line.chars() {
-                match c {
-                    '{' => {
-                        depth += 1;
-                        opened = true;
-                    }
-                    '}' => depth -= 1,
-                    _ => {}
-                }
-            }
-            if opened && depth <= 0 {
+            if item_ended(line, &mut opened, &mut depth) {
                 skipping = false;
             }
             continue;
         }
-        if t.starts_with("#[cfg(test)]") {
-            skipping = true;
+        if let Some(rest) = t.strip_prefix(ATTR) {
+            // 属性と同じ行に項目が続く形も、その行の残りで終わりを判定する
             opened = false;
             depth = 0;
+            skipping = !item_ended(rest, &mut opened, &mut depth);
             continue;
         }
         if t.starts_with("//") {
@@ -105,17 +119,28 @@ fn scan(src: &str) -> Vec<(&'static str, usize, &'static str)> {
     v
 }
 
+/// `.rs` を再帰的に集める（サブディレクトリのモジュールも走査に入れる。読めない場合は失敗させる）。
+fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+        .expect("read contract dir")
+        .map(|e| e.expect("read dir entry").path())
+        .collect();
+    entries.sort();
+    for p in entries {
+        if p.is_dir() {
+            collect_rs(&p, out);
+        } else if p.extension().is_some_and(|x| x == "rs") {
+            out.push(p);
+        }
+    }
+}
+
 fn contract_files() -> Vec<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = vec![root.join("db_contract.rs")];
     let dir = root.join("db_contract");
-    if let Ok(rd) = fs::read_dir(&dir) {
-        let mut sub: Vec<PathBuf> = rd
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().is_some_and(|x| x == "rs"))
-            .collect();
-        sub.sort();
-        files.extend(sub);
+    if dir.is_dir() {
+        collect_rs(&dir, &mut files);
     }
     files.retain(|p| p.is_file());
     files
@@ -170,4 +195,20 @@ fn scan_exclusions_end_correctly() {
     let hits = scan(src);
     assert_eq!(hits.len(), 1, "{hits:?}");
     assert_eq!(hits[0].1, 5);
+}
+
+#[test]
+fn scan_exclusions_handle_semicolon_and_single_line_items() {
+    // 波括弧を持たない項目で解除され、後続の行を数える
+    for head in [
+        "#[cfg(test)]\nmod t;\n",
+        "#[cfg(test)] mod t;\n",
+        "#[cfg(test)]\nuse x::y;\n",
+        "#[cfg(test)]\nfn f();\n",
+        "#[cfg(test)] mod t {}\n",
+        "#[cfg(test)] mod t { fn f() {} }\n",
+    ] {
+        let src = format!("{head}let a = \"23505\";\n");
+        assert_eq!(scan(&src).len(), 1, "{head}");
+    }
 }
