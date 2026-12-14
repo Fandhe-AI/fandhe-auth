@@ -71,14 +71,14 @@ fn agcr_27_issued_secrets_lists_four_kinds() {
     for kind in IssuedKind::ALL {
         let (x, y) = (issued(&a, kind).expose(), issued(&b, kind).expose());
         assert!(!x.is_empty() && !y.is_empty(), "{kind:?}");
-        assert_ne!(x, y, "{kind:?}");
+        assert!(x != y, "{kind:?}");
         if kind != IssuedKind::DpopPrivateKey {
             assert!(y.len() > x.len(), "{kind:?}");
         }
     }
     for (i, (_, v)) in a.iter().enumerate() {
         for (_, w) in a.iter().skip(i + 1) {
-            assert_ne!(v.expose(), w.expose());
+            assert!(v.expose() != w.expose(), "issued secrets collide");
         }
     }
 }

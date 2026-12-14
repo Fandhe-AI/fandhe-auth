@@ -245,10 +245,16 @@ pub(super) fn run_negative_cases(reg: &IssuedSecrets) -> FailureLog {
         let one = |p: &Proof| p.render();
         // D1
         log.record(DpopCheck::HeaderCount, place, check_header_count(&[]));
-        let two: [&[u8]; 2] = [b"a.b.c", b"d.e.f"];
+        let (h1, h2) = (one(&with_codes(i, reg)), one(&with_codes(i, reg)));
+        let two: [&[u8]; 2] = [h1.as_bytes(), h2.as_bytes()];
         log.record(DpopCheck::HeaderCount, place, check_header_count(&two));
-        // D2
-        log.record(DpopCheck::SingleJwt, place, check_compact_jwt(b"a.b", MAX));
+        // D2: 秘密値を含む不正形式（2 区切りだけ）の入力。
+        let bad = format!("a.{}", issued(reg, IssuedKind::DeviceCode).expose());
+        log.record(
+            DpopCheck::SingleJwt,
+            place,
+            check_compact_jwt(bad.as_bytes(), MAX),
+        );
         // D3
         let s = one(&with_codes(i, reg).p_del("jti"));
         let c = check_compact_jwt(s.as_bytes(), MAX).expect("D2");
