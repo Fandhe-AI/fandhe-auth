@@ -31,7 +31,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until the module name and placement are decided by a human; the rule lands in #5844"
+        reason = "crate-private until the module name and placement are decided by a human; the caller lands in TASK-177"
     )
 )]
 mod approval_confirmation;
