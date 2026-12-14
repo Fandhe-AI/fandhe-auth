@@ -5,15 +5,16 @@ use std::fmt;
 use fandhe_auth_core::db_contract::{CredentialStore, NewCredential, Rejection, StoreError};
 use sqlx::PgPool;
 
-const UNIQUE_CONSTRAINT: &str = "credentials_credential_id_key";
+pub(crate) const UNIQUE_CONSTRAINT: &str = "credentials_credential_id_key";
 
 /// 表の定義。一意は名前付きの一意制約で守る（AUDB-2）。時刻の列は持たない（AUDB-16）。
-const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS credentials (\
+pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS credentials (\
     credential_id bytea NOT NULL CHECK (octet_length(credential_id) > 0), \
     principal_id bytea NOT NULL CHECK (octet_length(principal_id) > 0), \
     CONSTRAINT credentials_credential_id_key UNIQUE (credential_id))";
 
-const INSERT: &str = "INSERT INTO credentials (credential_id, principal_id) VALUES ($1, $2)";
+pub(crate) const INSERT: &str =
+    "INSERT INTO credentials (credential_id, principal_id) VALUES ($1, $2)";
 
 /// 表を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
 pub async fn install_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
