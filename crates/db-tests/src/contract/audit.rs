@@ -1,6 +1,6 @@
 //! 領域「監査」の契約テストの本体（TASK-611 3/4。AUDB-50）。
 //!
-//! - [`append_cases`] は追記した欄が欠けず・埋まらずに読み返せることを確かめる。更新・削除の拒否は #847、失敗の監査の順序は TASK-601（AUDB-26）。
+//! - [`append_cases`] は追記した欄が欠けず・埋まらずに読み返せることを確かめる。[`append_only_cases`] は更新・削除の拒否（記録は `docs/records/task-611-append-only.md`）。失敗の監査の順序は TASK-601（AUDB-26）。
 //! - [`cases`] は TASK-601 の表で 0 件のまま。参照実装・偽の実装での合格を AUDB-50 の確定に数えない（ACPT-7）。
 //! - 種別ごとに必須にする欄は決めない（AAUD-2・AAUD-3・TASK-477 の側。未決）。
 
@@ -123,6 +123,47 @@ pub trait AuditReadBack: Send + Sync {
         kind: AuditKind,
     ) -> impl Future<Output = Result<Vec<ReadBackAuditEntry>, StoreError>> + Send;
 }
+
+/// 更新・削除の試行の結果。`Debug` は値を持たない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuditTamperOutcome {
+    /// 権限により拒否された。
+    Denied,
+    /// 文が実行された（0 行も含む）。
+    Applied {
+        /// 影響を受けた行数。
+        rows: u64,
+    },
+    /// 権限の拒否以外の失敗（成否不明）。
+    Failed,
+}
+
+/// 試験の確認専用の更新・削除の試行の口（仮称。人の確認待ち）。契約の操作ではない。既定の実装は置かない（HOST-23）。
+///
+/// 実装はアプリの資格情報で、指定の種別の既存の行に当たる正しい文を出す。
+/// 権限による拒否だけを `Denied` に写し、ほかの誤り（構文・制約・接続）は `Failed` に写す。
+pub trait AuditTamperProbe: Send + Sync {
+    /// 指定の種別の行の更新を試みる。
+    fn try_update_audit_entries(
+        &self,
+        kind: AuditKind,
+    ) -> impl Future<Output = AuditTamperOutcome> + Send;
+
+    /// 指定の種別の行の削除を試みる。
+    fn try_delete_audit_entries(
+        &self,
+        kind: AuditKind,
+    ) -> impl Future<Output = AuditTamperOutcome> + Send;
+}
+
+/// 更新・削除の各試行回数。試験の条件で要件の値ではない（ADB-22 の各 100 回に揃えた）。
+pub const APPEND_ONLY_ATTEMPTS: usize = 100;
+
+/// 更新・削除の拒否のケースが使う種別（試験の値）。
+pub const APPEND_ONLY_KIND: AuditKind = match AuditKind::new("adb_audit_append_only") {
+    Some(k) => k,
+    None => panic!("kind"),
+};
 
 const FIELDS_KIND: AuditKind = match AuditKind::new("adb_audit_fields") {
     Some(k) => k,
@@ -276,4 +317,113 @@ async fn round_trip<S: AuditStore + AuditReadBack>(
         return Err(format!("entry {i} differs in {fields:?}"));
     }
     Ok(())
+}
+
+/// 更新・削除の拒否のケース表。[0] アプリの資格情報からの更新・削除が全て拒否される（AUDB-50。id は仮称で人の確認待ち）。
+pub fn append_only_cases<S: AuditStore + AuditReadBack + AuditTamperProbe>() -> Vec<Case<S>> {
+    vec![Case {
+        id: "AUDB-50/append-only",
+        run: append_only::<S>,
+    }]
+}
+
+fn append_only<S: AuditStore + AuditReadBack + AuditTamperProbe>(store: &S) -> CaseFuture<'_> {
+    Box::pin(append_only_run(store))
+}
+
+/// 試行の前後で行が変わらないこと、拒否の後も追記できることまで確かめる。理由は件数と欄の名前だけ。
+async fn append_only_run<S: AuditStore + AuditReadBack + AuditTamperProbe>(
+    store: &S,
+) -> Result<(), String> {
+    let kind = APPEND_ONLY_KIND;
+    let seeds: Vec<NewAuditEntry> = fields_entries().iter().map(|e| rekind(e, kind)).collect();
+    for (i, e) in seeds.iter().enumerate() {
+        if store.append_audit_entry(e).await != Ok(()) {
+            return Err(format!("seed {i} was not accepted"));
+        }
+    }
+    let before = store
+        .read_back_audit_entries(kind)
+        .await
+        .map_err(|_| "read back failed".to_owned())?;
+    if before.len() != seeds.len() {
+        return Err(format!("seeded {} of {}", before.len(), seeds.len()));
+    }
+
+    let (mut upd, mut del) = ([0usize; 3], [0usize; 3]);
+    for _ in 0..APPEND_ONLY_ATTEMPTS {
+        upd[tally(store.try_update_audit_entries(kind).await)] += 1;
+        del[tally(store.try_delete_audit_entries(kind).await)] += 1;
+    }
+    for (name, c) in [("update", upd), ("delete", del)] {
+        if c[0] != APPEND_ONLY_ATTEMPTS {
+            return Err(format!(
+                "{name}: denied {}/{APPEND_ONLY_ATTEMPTS}, applied {}, failed {}",
+                c[0], c[1], c[2]
+            ));
+        }
+    }
+
+    let mut after = store
+        .read_back_audit_entries(kind)
+        .await
+        .map_err(|_| "read back failed".to_owned())?;
+    if after.len() != before.len() {
+        return Err(format!("rows {} -> {}", before.len(), after.len()));
+    }
+    for (i, want) in before.iter().enumerate() {
+        match after.iter().position(|g| g == want) {
+            Some(p) => {
+                after.swap_remove(p);
+            }
+            None => {
+                let fields = after
+                    .iter()
+                    .map(|g| diff(want, g))
+                    .min_by_key(Vec::len)
+                    .unwrap_or_default();
+                return Err(format!("row {i} changed in {fields:?}"));
+            }
+        }
+    }
+
+    let extra = NewAuditEntry::new(kind, 1_700_000_001_000);
+    if store.append_audit_entry(&extra).await != Ok(()) {
+        return Err("append after denial was not accepted".to_owned());
+    }
+    let n = store
+        .read_back_audit_entries(kind)
+        .await
+        .map_err(|_| "read back failed".to_owned())?
+        .len();
+    if n != before.len() + 1 {
+        return Err(format!("append after denial: {n} rows"));
+    }
+    Ok(())
+}
+
+fn tally(o: AuditTamperOutcome) -> usize {
+    match o {
+        AuditTamperOutcome::Denied => 0,
+        AuditTamperOutcome::Applied { .. } => 1,
+        AuditTamperOutcome::Failed => 2,
+    }
+}
+
+/// 種別だけを差し替えた写し。
+fn rekind(e: &NewAuditEntry, kind: AuditKind) -> NewAuditEntry {
+    let mut n = NewAuditEntry::new(kind, e.at_ms());
+    if let Some(a) = e.actor() {
+        n = n.with_actor(a.clone());
+    }
+    if let Some(t) = e.target() {
+        n = n.with_target(t.clone());
+    }
+    if let Some(d) = e.detail() {
+        n = n.with_detail(AuditDetail::new(d.as_str()).expect("detail"));
+    }
+    if let Some(s) = e.source() {
+        n = n.with_source(s.clone());
+    }
+    n
 }
