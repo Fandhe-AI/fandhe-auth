@@ -72,6 +72,7 @@ impl fmt::Debug for AdminActionDenied {
 impl std::error::Error for AdminActionDenied {}
 
 /// 組込み先の認可を通った印。人の承認を代えない（HOST-16）。外から作れず、複製できない。
+/// 人の承認の条件の判定は `human_approval` が持つ。
 ///
 /// 許可を得た本人・操作・対象を持ち、別の操作・対象へ使い回せない。
 ///
