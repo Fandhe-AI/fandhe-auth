@@ -57,24 +57,85 @@ fn count_c2(line: &str) -> Vec<&'static str> {
     C2.iter().copied().filter(|w| line.contains(w)).collect()
 }
 
+/// 字句の状態（行をまたぐ文字列・ブロックコメント用）。
+#[derive(Clone, Copy, Default)]
+enum Lex {
+    #[default]
+    Code,
+    Str,
+    Raw(usize),
+    Block(usize),
+}
+
 /// `#[cfg(test)]` の項目の終わりを探す。`{` が開いて閉じる、または `{` の前の `;` で終わる。
-/// 戻り値は項目が終わったか。状態は (opened, depth) に持つ。
-fn item_ended(text: &str, opened: &mut bool, depth: &mut i64) -> bool {
-    for c in text.chars() {
-        match c {
-            '{' => {
-                *depth += 1;
-                *opened = true;
-            }
-            '}' => {
-                *depth -= 1;
-                if *opened && *depth <= 0 {
-                    return true;
+/// 文字列・文字リテラル・コメント内の括弧は数えない（DPOL-37）。戻り値は項目が終わったか。
+/// 状態は (opened, depth, lex) に持つ。
+fn item_ended(text: &str, opened: &mut bool, depth: &mut i64, lex: &mut Lex) -> bool {
+    let c: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < c.len() {
+        match *lex {
+            Lex::Str => {
+                if c[i] == '\\' {
+                    i += 1;
+                } else if c[i] == '"' {
+                    *lex = Lex::Code;
                 }
             }
-            ';' if !*opened => return true,
-            _ => {}
+            Lex::Raw(n) => {
+                if c[i] == '"' && c[i + 1..].iter().take(n).filter(|&&h| h == '#').count() == n {
+                    *lex = Lex::Code;
+                    i += n;
+                }
+            }
+            Lex::Block(d) => {
+                if c[i] == '*' && c.get(i + 1) == Some(&'/') {
+                    *lex = if d <= 1 { Lex::Code } else { Lex::Block(d - 1) };
+                    i += 1;
+                } else if c[i] == '/' && c.get(i + 1) == Some(&'*') {
+                    *lex = Lex::Block(d + 1);
+                    i += 1;
+                }
+            }
+            Lex::Code => match c[i] {
+                '/' if c.get(i + 1) == Some(&'/') => return false,
+                '/' if c.get(i + 1) == Some(&'*') => {
+                    *lex = Lex::Block(1);
+                    i += 1;
+                }
+                '"' => *lex = Lex::Str,
+                'r' if c[i + 1..].iter().find(|&&h| h != '#') == Some(&'"')
+                    && (i == 0 || !(c[i - 1].is_alphanumeric() || c[i - 1] == '_')) =>
+                {
+                    let n = c[i + 1..].iter().take_while(|&&h| h == '#').count();
+                    *lex = Lex::Raw(n);
+                    i += n + 1;
+                }
+                '\'' => {
+                    // 文字リテラル（`'{'`・`'\\''` 等）は飛ばす。ライフタイムは閉じ引用符が無い。
+                    if c.get(i + 1) == Some(&'\\') {
+                        if let Some(k) = c[i + 2..].iter().position(|&h| h == '\'') {
+                            i += k + 3;
+                        }
+                    } else if c.get(i + 2) == Some(&'\'') {
+                        i += 2;
+                    }
+                }
+                '{' => {
+                    *depth += 1;
+                    *opened = true;
+                }
+                '}' => {
+                    *depth -= 1;
+                    if *opened && *depth <= 0 {
+                        return true;
+                    }
+                }
+                ';' if !*opened => return true,
+                _ => {}
+            },
         }
+        i += 1;
     }
     false
 }
@@ -86,10 +147,11 @@ fn live_lines(src: &str) -> Vec<(usize, &str)> {
     let mut skipping = false;
     let mut opened = false;
     let mut depth: i64 = 0;
+    let mut lex = Lex::Code;
     for (i, line) in src.lines().enumerate() {
         let t = line.trim_start();
         if skipping {
-            if item_ended(line, &mut opened, &mut depth) {
+            if item_ended(line, &mut opened, &mut depth, &mut lex) {
                 skipping = false;
             }
             continue;
@@ -98,7 +160,8 @@ fn live_lines(src: &str) -> Vec<(usize, &str)> {
             // 属性と同じ行に項目が続く形も、その行の残りで終わりを判定する
             opened = false;
             depth = 0;
-            skipping = !item_ended(rest, &mut opened, &mut depth);
+            lex = Lex::Code;
+            skipping = !item_ended(rest, &mut opened, &mut depth, &mut lex);
             continue;
         }
         if t.starts_with("//") {
@@ -211,4 +274,24 @@ fn scan_exclusions_handle_semicolon_and_single_line_items() {
         let src = format!("{head}let a = \"23505\";\n");
         assert_eq!(scan(&src).len(), 1, "{head}");
     }
+}
+
+#[test]
+fn scan_exclusions_ignore_braces_in_strings_and_comments() {
+    // 文字列・コメント・文字リテラル・raw 文字列の括弧は項目の終端判定に数えない
+    for head in [
+        "#[cfg(test)]\nmod t {\n    const S: &str = \"{\";\n}\n",
+        "#[cfg(test)]\nmod t {\n    // {\n}\n",
+        "#[cfg(test)]\nmod t {\n    /* { */\n}\n",
+        "#[cfg(test)]\nmod t {\n    const C: char = '{';\n}\n",
+        "#[cfg(test)]\nmod t {\n    const S: &str = r#\"{\"#;\n}\n",
+        "#[cfg(test)]\nmod t {\n    const S: &str = \"a\n{\";\n}\n",
+        "#[cfg(test)]\nmod t {\n    /* {\n { */\n}\n",
+    ] {
+        let src = format!("{head}let a = \"23505\";\n");
+        assert_eq!(scan(&src).len(), 1, "{head}");
+    }
+    // 項目内の `{` を含む文字列は閉じ括弧を隠さず、項目内の語は数えない
+    let src = "#[cfg(test)]\nmod t { const S: &str = \"}\"; fn f() { let _ = StoreError::Unknown; } }\nlet a = \"23505\";\n";
+    assert_eq!(scan(src).len(), 1);
 }
