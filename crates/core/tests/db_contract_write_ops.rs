@@ -27,13 +27,37 @@ const NOUNS: [&str; 10] = [
 const TX_WORDS: [&str; 6] = ["begin", "commit", "rollback", "lock", "unlock", "savepoint"];
 const TX_TYPES: [&str; 4] = ["Transaction", "Savepoint", "Connection", "Tx<"];
 
+/// AUDB-1・DPOL-38: raw 識別子の `r#` 接頭辞を外す（`r#"..."#` のような文字列リテラルは対象外）。
+fn strip_raw_ident(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let prev_ok = i == 0 || !(chars[i - 1].is_alphanumeric() || chars[i - 1] == '_');
+        if prev_ok
+            && chars[i] == 'r'
+            && chars.get(i + 1) == Some(&'#')
+            && chars
+                .get(i + 2)
+                .is_some_and(|c| c.is_alphabetic() || *c == '_')
+        {
+            i += 2;
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
 /// `//` で始まる行を除いたソースから、`fn <名前>` と署名（`;` か `{` まで）を集める。
 fn signatures(src: &str) -> Vec<(String, String)> {
-    let code: String = src
-        .lines()
-        .filter(|l| !l.trim_start().starts_with("//"))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let code: String = strip_raw_ident(
+        &src.lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
     let mut out = Vec::new();
     let mut rest = code.as_str();
     while let Some(i) = rest.find("fn ") {
@@ -128,6 +152,7 @@ fn r3_name_violation(name: &str) -> Option<&'static str> {
 fn decl_names(src: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in src.lines().filter(|l| !l.trim_start().starts_with("//")) {
+        let line = strip_raw_ident(line);
         let words: Vec<&str> = line
             .split(|c: char| !(c.is_alphanumeric() || c == '_'))
             .filter(|w| !w.is_empty())
@@ -437,6 +462,8 @@ fn r3_detector_catches_ops_shapes() {
         manifest_ops_violation("[dependencies.\"\\U0000006fps\"]\nversion = \"1\"\n").is_some()
     );
     assert!(manifest_ops_violation("[features]\n'\\u006fps' = []\n").is_none());
+    assert!(manifest_ops_violation("[\"f\\u0065atures\"]\nops = []\n").is_some());
+    assert!(manifest_ops_violation("[features.\"\\u006fps\"]\n").is_some());
     for h in [
         "[dependencies.foo-ops]",
         "[dependencies.ops]",
@@ -473,6 +500,25 @@ fn r3_pipeline_catches_synthetic_violation() {
     assert_eq!(r3_count("pub trait Ops {}\nmod ops;\n"), 2);
     let ok = "// pub trait Ops {}\npub trait SessionStore {\n    fn revoke_session(&self);\n}\n";
     assert_eq!(r3_count(ok), 0);
+}
+
+#[test]
+fn r3_detector_catches_raw_identifiers() {
+    // AUDB-1・DPOL-38: raw 識別子で書いた宣言・操作名も同じ名前として検査する。
+    assert_eq!(r3_count("pub trait r#Ops {}\n"), 1);
+    assert_eq!(
+        r3_count("pub trait X {\n    fn r#dump_text(&self);\n}\n"),
+        1
+    );
+    assert_eq!(r3_count("mod r#ops;\n"), 1);
+    assert_eq!(strip_raw_ident("trait r#Ops fn r#a"), "trait Ops fn a");
+    // 誤検出しない: 文字列リテラル・通常の識別子・語中の `r#`。
+    assert_eq!(strip_raw_ident("r#\"x\"#"), "r#\"x\"#");
+    assert_eq!(strip_raw_ident("for#x"), "for#x");
+    assert_eq!(
+        r3_count("pub trait r#SessionStore {\n    fn r#revoke_session(&self);\n}\n"),
+        0
+    );
 }
 
 #[test]
