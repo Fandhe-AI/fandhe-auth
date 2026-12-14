@@ -103,6 +103,7 @@ pub trait CredentialStore: Send + Sync {
     ///   トランザクション・接続・ロックを外に出さない（AUDB-3・DPOL-37）。
     /// - 同じ credential ID が既にあれば、どの本人からの要求でも登録しない。上書きも本人の付け替えもしない。
     ///   結果は [`StoreError::Rejected`]（[`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered)）で、契約の結果なので再試行しない（AUDB-5・AUDB-30）。
+    /// - 成否不明は [`StoreError::Unknown`] で返す。成功と読まない。登録は要求 ID を持たないので、そのまま繰り返さない（AUDB-28）。
     /// - 同時に出しても成功はちょうど 1 件（契約テストは #715）。
     /// - 誤りは DB の誤りコード・問い合わせ文・ロックの名前を運ばない（AUDB-5・LIB-3）。
     ///   拒否の種類は内部の分類で、利用者への応答にそのまま出さない（THRT-25）。
