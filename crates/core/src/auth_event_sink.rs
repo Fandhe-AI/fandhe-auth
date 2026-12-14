@@ -7,12 +7,12 @@
 //! I/O を伴うポートは `async fn` 相当の trait とする。`dyn` の取り方は未決（`TASK-714`）。
 //!
 //! 失敗した試行の記録の失敗は [`record_attempt`] が戻り値で返す（`TASK-724` 3/10。`HOST-12`）。
-//! 扱わないもの: `AuthEvent` の種別（`HOST-13`。#5277〜#5280）、代替アダプター（#5281）、契約テスト（`HOST-24`。#5282）、
+//! 扱わないもの: `AuthEvent` の欄と外部ログイン等の種別（`HOST-13`。#5278〜#5280）、代替アダプター（#5281）、契約テスト（`HOST-24`。#5282）、
 //! `HostDeps`（`HOST-21`）。`AAUD-30` の走査（`HOST-10` の操作の後半）も作らない。
 //! 契約の中で書く記録（`HOST-11`）は [`crate::db_contract::Recorded`] が受け持つ。
 //! この module があっても `HOST-10`〜`HOST-13` を満たしたことにはならない。
 //!
-//! 名前・置き場・種別の集合・空の `AuthEvent` という形は提案で、人の確認待ち（ACPT-7）。
+//! 名前・置き場・種別の集合・欄の無い `AuthEvent` という形は提案で、人の確認待ち（ACPT-7）。
 
 mod attempt;
 
@@ -23,10 +23,45 @@ pub use attempt::{AttemptOutcome, RefusedOutcome, record_attempt};
 
 /// 送る内容の型。本体が所有する（`HOST-10`）。
 ///
-/// 本段では列挙子を置かない。種別の集合は #5277〜#5280 で、人の確認が要る集合の決定のため、仮の種別を作らない。
-/// 各列挙子の欄は `HOST-13` の「含めてよい項目」に限る。秘密値の型（`SecretString` 等）と、
-/// 任意の `String`・JSON の欄を持たない。識別子・理由コードは列挙された型で持つ（`SECR-23`）。
-/// 直列化・表示は実装しない（種別を足す段で決める）。
+/// 種別の集合は提案で、人の確認待ち（ACPT-7）。出典は各列挙子の doc。
+/// `HOST-11` により契約の中で記録する本人の作成（`LIFE-15`）と、spec に種別名の無い管理操作の拒否（`HOST-15`）は入れない。
+///
+/// どの列挙子も欄を持たず、`#[non_exhaustive]` で crate の外から作れない。欄は追跡先の TASK で足す（互換を保つ追加。`LIB-22`）。
+/// 欄は `HOST-13` の「含めてよい項目」に限り、秘密値の型・任意の `String`・JSON を持たない。識別子・理由コードは列挙された型で持つ（`SECR-23`）。
+/// 直列化・表示は実装しない。`Debug` は列挙子名だけを出す。
+///
+/// 外の crate では値を作れず、網羅の `match` も書けない。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::auth_event_sink::AuthEvent;
+/// let _ = AuthEvent::Rejected {};
+/// ```
+///
+/// ```compile_fail
+/// use fandhe_auth_core::auth_event_sink::AuthEvent;
+/// fn f(e: AuthEvent) -> u8 {
+///     match e {
+///         AuthEvent::Rejected { .. } => 0,
+///         AuthEvent::CounterRegression { .. } => 1,
+///         AuthEvent::NoticeDestinationUnresolved { .. } => 2,
+///         AuthEvent::LedgerRecordWithoutActor { .. } => 3,
+///         AuthEvent::IssuanceHaltStarted { .. } => 4,
+///         AuthEvent::IssuanceHaltEnded { .. } => 5,
+///     }
+/// }
+/// ```
+///
+/// 陽性対照（`{ .. }` と `_` 付きは通る）。
+///
+/// ```
+/// use fandhe_auth_core::auth_event_sink::AuthEvent;
+/// fn f(e: AuthEvent) -> u8 {
+///     match e {
+///         AuthEvent::Rejected { .. } => 0,
+///         _ => 1,
+///     }
+/// }
+/// ```
 ///
 /// 秘密値を載せるコードはコンパイルで失敗する。次は型の不一致の確認にとどまり、欄の走査（`AAUD-30`）ではない。
 ///
@@ -46,10 +81,34 @@ pub use attempt::{AttemptOutcome, RefusedOutcome, record_attempt};
 ///     let _ = sink.record(ev).await;
 /// }
 /// ```
-// TODO(#5277): 既存の種別を列挙子で足す（HOST-13）
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AuthEvent {}
+pub enum AuthEvent {
+    /// 受け付けなかった試行（`PKEY-36`・`D-2026-11-30-5` の (3)(b)(c)）。失敗の試行。
+    // TODO(TASK-210): 理由の欄（`LoginFailureReason` の公開範囲は #6236）
+    #[non_exhaustive]
+    Rejected {},
+    /// 署名カウンタの後退による拒否（`PKEY-31`。置き場の予定は別 crate で、規則 1 の記録までは今の行が有効）。失敗の試行。
+    // TODO(TASK-205): 欄
+    #[non_exhaustive]
+    CounterRegression {},
+    /// 通知の宛先を解決できなかった事実（`HOST-13` の 2026-10-31 追記・`RVPG-18`）。診断。
+    // TODO(TASK-385): sector の ID・理由コードの欄
+    #[non_exhaustive]
+    NoticeDestinationUnresolved {},
+    /// 実行者のいない台帳の記録（`HOST-13` の 2026-10-31 追記・`ORST-4`）。診断。
+    // TODO(TASK-560): 台帳の通し番号・記録の種別の欄
+    #[non_exhaustive]
+    LedgerRecordWithoutActor {},
+    /// 発行の停止の開始（`HOST-13` の 2026-10-31 追記・`AVLB-39`）。診断。
+    // TODO(TASK-786): インスタンス ID・連番の欄
+    #[non_exhaustive]
+    IssuanceHaltStarted {},
+    /// 発行の停止の終了（同上）。診断。
+    // TODO(TASK-786): インスタンス ID・連番の欄
+    #[non_exhaustive]
+    IssuanceHaltEnded {},
+}
 
 /// 送出の失敗の種別（`HOST-5`・`HOST-12` の追記、`D-2026-11-21-8`）。種別の集合は提案。
 ///
@@ -127,6 +186,55 @@ pub trait AuthEventSink: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn all_events() -> [AuthEvent; 6] {
+        [
+            AuthEvent::Rejected {},
+            AuthEvent::CounterRegression {},
+            AuthEvent::NoticeDestinationUnresolved {},
+            AuthEvent::LedgerRecordWithoutActor {},
+            AuthEvent::IssuanceHaltStarted {},
+            AuthEvent::IssuanceHaltEnded {},
+        ]
+    }
+
+    /// 列挙子を足すとここがコンパイルで落ち、一覧の見直しを強いる。
+    fn source_id(e: &AuthEvent) -> &'static str {
+        match e {
+            AuthEvent::Rejected {} => "PKEY-36",
+            AuthEvent::CounterRegression {} => "PKEY-31",
+            AuthEvent::NoticeDestinationUnresolved {} => "RVPG-18",
+            AuthEvent::LedgerRecordWithoutActor {} => "ORST-4",
+            AuthEvent::IssuanceHaltStarted {} | AuthEvent::IssuanceHaltEnded {} => "AVLB-39",
+        }
+    }
+
+    #[test]
+    fn kinds_are_distinct_and_have_sources() {
+        let all = all_events();
+        for (i, a) in all.iter().enumerate() {
+            assert!(!source_id(a).is_empty());
+            assert_eq!(a, &a.clone());
+            for b in &all[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+    }
+
+    #[test]
+    fn debug_shows_only_the_variant_name() {
+        for (e, name) in all_events().iter().zip([
+            "Rejected",
+            "CounterRegression",
+            "NoticeDestinationUnresolved",
+            "LedgerRecordWithoutActor",
+            "IssuanceHaltStarted",
+            "IssuanceHaltEnded",
+        ]) {
+            assert_eq!(format!("{e:?}"), name);
+            assert_eq!(format!("{e:#?}"), name);
+        }
+    }
 
     #[test]
     fn display_is_fixed_and_distinct() {

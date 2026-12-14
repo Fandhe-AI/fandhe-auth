@@ -1,7 +1,7 @@
 //! D9 の試験（AGCR-19）。生成は決定的で、依存を足さない。
 //!
 //! 口は stub で暗号の計算をしない。合格は proof の受理でも〔実機〕の証拠でもない（ACPT-7）。
-//! 区分ごとの 100 件の負の試験と公開 URL の決め方の試験は後の段（TASK-427 の 5/8）。
+//! 区分ごとの 100 件の負の試験と公開 URL の決め方の試験は `d9_negative_tests`。
 
 use super::compact::check_compact_jwt;
 use super::htu::check_htu;

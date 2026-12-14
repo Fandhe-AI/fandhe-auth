@@ -8,7 +8,7 @@
 
 /// 同じ単位で残す記録の種別（`HOST-11` の前提と 2026-10-31 追記が挙げる操作）。
 ///
-/// `HOST-13` の `AuthEvent` の種別との重なりの整理は #5277〜#5280 で人が確かめる。
+/// `AuthEvent` の種別との重なりは人が確かめる。`PrincipalCreation` は `HOST-11` により契約の中で記録し、`AuthEvent` に入れていない（`LIFE-15` との食い違いは人の確認待ち）。
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChangeKind {
