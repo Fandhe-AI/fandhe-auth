@@ -76,7 +76,7 @@ fn begin(req: &BeginRequest, lookup: &Lookup, rng: &dyn Rng) -> Result<BeginOutc
         lookup,
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
         FlowId::new("flow-1").unwrap(),
-        1_000,
+        super::flow_ttl_tests::expiry_at(1_000),
         rng,
         &super::binding_tests::MapPort::new(),
     )
@@ -119,7 +119,7 @@ fn begin_rejections(reg: &Registry) -> Vec<BeginError> {
             &Lookup::Exact("corp-idp"),
             &super::plugin_check_tests::registry_of(&[]),
             FlowId::new("flow-1").unwrap(),
-            1_000,
+            super::flow_ttl_tests::expiry_at(1_000),
             &RandRng,
             &super::binding_tests::MapPort::new(),
         ),
