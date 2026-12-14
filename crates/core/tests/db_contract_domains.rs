@@ -1,6 +1,7 @@
 //! TASK-584 2/8: 14 の領域の trait が crate の外から使える（AUDB-1）。
 
 use fandhe_auth_core::db_contract::*;
+use fandhe_auth_core::signing_alg::SigningAlg;
 
 struct Unit;
 impl PrincipalStore for Unit {}
@@ -76,7 +77,27 @@ impl RecoveryCodeStore for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
-impl SigningKeyStore for Unit {}
+impl SigningKeyStore for Unit {
+    fn register_signing_key(
+        &self,
+        _key: &NewSigningKey,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn switch_active_signing_key(
+        &self,
+        _key: &NewSigningKey,
+        _now_ms: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn active_signing_keys(
+        &self,
+        _alg: SigningAlg,
+    ) -> impl std::future::Future<Output = Result<Vec<SigningKeyId>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl AuditStore for Unit {}
 impl RevocationStore for Unit {
     fn lease_outbox_notice(
