@@ -6,7 +6,8 @@
 use std::fmt;
 
 use fandhe_auth_core::db_contract::{
-    ChangeKind, Recorded, Rejection, SessionId, SessionRevocation, SessionStore, StoreError,
+    ChangeKind, Recorded, Rejection, SessionId, SessionOriginRevocation, SessionRevocation,
+    SessionStore, StoreError,
 };
 use sqlx::PgPool;
 
@@ -201,6 +202,14 @@ impl SessionStore for PgSessionStore {
                 .map_err(|e| classify_sqlx(&e))
                 .and_then(|r| revoked_from_rows(r.rows_affected(), n))
         }
+    }
+
+    // TODO(TASK-598): 接続 ID の列はまだ持たない。実装まで DB に触れず失敗にする（HOST-12。安全側）。
+    fn revoke_sessions_by_connection(
+        &self,
+        _revocation: Recorded<SessionOriginRevocation>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
     }
 }
 
