@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 契約テストの本体に DB 固有の語が 0 件であることを数える（TASK-584 (6/8)・AUDB-3・AUDB-81）。
+# 群 A: 契約テストの本体に DB 固有の語が 0 件であることを数える（TASK-584 (6/8)・AUDB-3・AUDB-81）。
+# 群 B: 汎用 CRUD の trait が 0 個であることを数える（TASK-584 (7/8)・AUDB-1。下の「群 B」）。
 # 発見的な走査で、人のレビュー（TASK-83）の代わりにならない。合格を AUDB-3 の確定の根拠にしない（CG-2・ACPT-7）。
 # 検査を外す引数・環境変数・個別ファイルの除外・例外の許可リストは作らない（DPOL-30〜32）。
 #
@@ -16,6 +17,18 @@
 # 限界: `#[cfg(test)]` の除外は、行頭の属性で、項目の終わりの `}`／`;` が行の最後にある形だけ（それ以外は範囲に数える）。
 #   `#[cfg(any(test, ..))]`・`#![cfg(test)]`・tests/ の全体・`mod x;` で分けたファイルは除外しない。
 #   行をまたぐ語・文字列の連結・concat!・マクロが作る語・Unicode エスケープ・小文字の SQL・引用符の無い SQLSTATE のコードは見えない。BSD awk は未検証。
+#
+# 群 B（AUDB-1。語の一覧は Claude の案で、決定ではない。誤検出は走査を緩めず名前・形を直すか人に伺う）:
+#   範囲 C: crates/core/src/db_contract.rs と crates/core/src/db_contract/ の下の *.rs（G1〜G3）。範囲 W: crates/ の全 *.rs（G1 だけ）。
+#   除くのはコメントと文字列の中身だけ（#[cfg(test)] は除かない）。
+#   G1（名前）: trait 名の語が crud・repository・repo・dao・entity・table・row・generic・kv など、key+value、
+#       store・storage・db 等だけの名前、any/all+store のどれか。末尾の Store は禁止しない。
+#   G2（範囲 C の見出し）: trait の型引数・const 引数（寿命は可）、関連型の名前に entity・row・table・column・item・model・key・value・any。
+#   G3（範囲 C の trait 本体の fn）: 引数名に table・column・sql・query・filter など選ぶ口の語、メソッドの型引数、impl／dyn の引数、
+#       署名に Any・Value・Row・Entity・Table・Column の識別子か serde_json。
+#   G0: crates/core/src/db_contract.rs が無い、または範囲 C に trait が 0 個なら検査不能（2）。
+#   終了コードは群 A と群 B で合わせ、どちらかが 1 なら 1、検査不能があれば 2。
+#   限界: マクロが作る trait・include!・#[path]・語の一覧の外の汎用の名前は見えない。where 句は見ない。BSD awk は未検証。
 # 出力は規則 ID・件数・相対パス:行・当たった語だけ（ソースの行の中身・絶対パスは出さない）。
 set -euo pipefail
 unset CDPATH
@@ -32,10 +45,12 @@ done
 
 TARGET_DIR='crates/db-tests/'
 SENTINEL='crates/db-tests/src/contract.rs'
+CSENTINEL='crates/core/src/db_contract.rs'
+CSCOPE='crates/core/src/db_contract.rs and crates/core/src/db_contract/**/*.rs'
 TMP_DIR="$(mktemp -d)" || exit 2
 trap 'rm -rf -- "${TMP_DIR}"' EXIT
 
-AWK_PROG="$(
+AWK_LEX="$(
   cat <<'AWK'
 function emit(c, k) {
   if (k == "c") { CODE = CODE c; SK = SK c; CM = CM " " }
@@ -114,6 +129,11 @@ function strip(line,   i, n, c, c2, n1, j, h, pc, pp, ok, e) {
   }
 }
 
+AWK
+)"
+
+AWK_A="$(
+  cat <<'AWK'
 # hits(text, tag, loc): 語の一覧と SQLSTATE のコードに当たったものを「tag \t loc \t 語」で出す。
 function hits(text, tag, loc,   k, t, rest, m, s, has) {
   if (text !~ /[A-Za-z_"]/) return
@@ -190,6 +210,204 @@ FNR == 1 {
 END { if (PF != "") finish(PF); print "FILES\t" NF_FILES + 0 }
 AWK
 )"
+AWK_PROG="${AWK_LEX}
+${AWK_A}"
+
+# 群 B（TASK-584 (7/8)・AUDB-1）: 汎用 CRUD の trait の走査。
+AWK_B="$(
+  cat <<'AWK'
+function wsplit(id,   i, n, c, p, nx, r) {
+  sub(/^r#/, "", id)
+  r = ""; n = length(id)
+  for (i = 1; i <= n; i++) {
+    c = substr(id, i, 1); p = (i > 1) ? substr(id, i - 1, 1) : ""; nx = substr(id, i + 1, 1)
+    if (c == "_") { r = r ","; continue }
+    if (c ~ /[A-Z]/ && p != "" && p != "_" && (p ~ /[a-z0-9]/ || (p ~ /[A-Z]/ && nx ~ /[a-z]/))) r = r ","
+    r = r tolower(c)
+  }
+  gsub(/,+/, ",", r); sub(/^,/, "", r); sub(/,$/, "", r)
+  return "," r ","
+}
+function inset(w, list,   a, n, k) {
+  n = split(list, a, ",")
+  for (k = 1; k <= n; k++) if (index(w, "," a[k] ",") > 0) return a[k]
+  return ""
+}
+function line_of(pos,   i) {
+  for (i = NL; i >= 1; i--) if (LS[i] <= pos) return i
+  return 1
+}
+# skipto(s, pos, o, c): s の pos にある o に対応する c の位置（無ければ 0）。-> の > は数えない。
+function skipto(s, pos, o, c,   k, n, ch, d) {
+  d = 0; n = length(s)
+  for (k = pos; k <= n; k++) {
+    ch = substr(s, k, 1)
+    if (ch == o) d++
+    else if (ch == c) {
+      if (c == ">" && substr(s, k - 1, 1) == "-") continue
+      d--
+      if (d == 0) return k
+    }
+  }
+  return 0
+}
+# endhdr(s, pos): pos から深さ 0 の最初の { か ; の位置（無ければ 0）。
+function endhdr(s, pos,   k, n, ch, d) {
+  d = 0; n = length(s)
+  for (k = pos; k <= n; k++) {
+    ch = substr(s, k, 1)
+    if (ch == "(" || ch == "[" || ch == "<") d++
+    else if (ch == ")" || ch == "]") d--
+    else if (ch == ">") { if (substr(s, k - 1, 1) != "-") d-- }
+    else if ((ch == "{" || ch == ";") && d <= 0) return k
+  }
+  return 0
+}
+# splittop(s, arr): 深さ 0 の , で分けた項を arr に入れ、個数を返す。
+function splittop(s, arr,   k, n, ch, d, cur, m) {
+  d = 0; n = length(s); cur = ""; m = 0
+  for (k = 1; k <= n; k++) {
+    ch = substr(s, k, 1)
+    if (ch == "(" || ch == "[" || ch == "<" || ch == "{") d++
+    else if (ch == ")" || ch == "]" || ch == "}") d--
+    else if (ch == ">") { if (substr(s, k - 1, 1) != "-") d-- }
+    if (ch == "," && d == 0) { arr[++m] = cur; cur = "" } else cur = cur ch
+  }
+  if (cur ~ /[^ \t]/) arr[++m] = cur
+  return m
+}
+# generic_bad(inner): 寿命でない項があれば 1。
+function generic_bad(inner,   it, n, k, t) {
+  delete it
+  n = splittop(inner, it)
+  for (k = 1; k <= n; k++) {
+    t = it[k]; sub(/^[ \t]+/, "", t)
+    if (t != "" && substr(t, 1, 1) != "'") return 1
+  }
+  return 0
+}
+function sigcheck(f, loc, fname, sig,   tk, n, k) {
+  gsub(/[^A-Za-z0-9_]/, " ", sig)
+  n = split(sig, tk, " ")
+  for (k = 1; k <= n; k++)
+    if (tk[k] ~ /^(Any|Value|JsonValue|Row|Rows|Entity|Table|Column|Columns|serde_json)$/) { print "G3\t" loc "\t" fname " type:" tk[k]; return }
+}
+function fns(B, bs, f,   rest, off, m, nm, p, q, gen, args, ret, it, n, k, a, ids, ni, j, e, loc, hit, w) {
+  rest = B; off = 0
+  while (match(rest, /(^|[^A-Za-z0-9_])fn[ \t]+(r#)?[A-Za-z_][A-Za-z0-9_]*/)) {
+    m = substr(rest, RSTART, RLENGTH)
+    nm = m; sub(/^.*fn[ \t]+/, "", nm); sub(/^r#/, "", nm)
+    p = off + RSTART + RLENGTH
+    off += RSTART + RLENGTH - 1
+    rest = substr(rest, RSTART + RLENGTH)
+    loc = f ":" line_of(bs + p)
+    gen = ""; args = ""; ret = ""
+    q = p
+    while (substr(B, q, 1) ~ /[ \t]/) q++
+    if (substr(B, q, 1) == "<") {
+      e = skipto(B, q, "<", ">")
+      if (e == 0) { print "ERR\t" f "\tsig"; continue }
+      gen = substr(B, q + 1, e - q - 1)
+      if (generic_bad(gen)) print "G3\t" loc "\t" nm " generic"
+      q = e + 1
+    }
+    while (substr(B, q, 1) ~ /[ \t]/) q++
+    if (substr(B, q, 1) != "(") { print "ERR\t" f "\tsig"; continue }
+    e = skipto(B, q, "(", ")")
+    if (e == 0) { print "ERR\t" f "\tsig"; continue }
+    args = substr(B, q + 1, e - q - 1)
+    if (args ~ /(^|[^A-Za-z0-9_])(impl|dyn)[ \t]/) print "G3\t" loc "\t" nm " impl-or-dyn"
+    delete it
+    n = splittop(args, it)
+    for (k = 1; k <= n; k++) {
+      a = it[k]; sub(/:.*$/, "", a)
+      gsub(/[^A-Za-z0-9_]/, " ", a)
+      ni = split(a, ids, " ")
+      hit = ""
+      for (j = 1; j <= ni; j++) {
+        w = wsplit(ids[j])
+        if (hit == "") hit = inset(w, ARGWORDS)
+      }
+      if (hit != "") print "G3\t" loc "\t" nm " arg:" hit
+    }
+    e = e + 1
+    j = endhdr(B, e)
+    ret = substr(B, e, (j == 0 ? length(B) + 1 : j) - e)
+    sigcheck(f, loc, nm, gen " " args " " ret)
+  }
+}
+function finish(f,   S, i, t, o1, c1, o2, c2, o3, c3, rest, off, m, nm, w, e, k, hdr, hc, body, bs, close_, inC, ntr, hit, g, re, nn) {
+  if (blk > 0 || instr || inraw) { print "ERR\t" f "\tunclosed"; return }
+  S = ""
+  for (i = 1; i <= NL; i++) { LS[i] = length(S) + 1; S = S AS[i] " " }
+  t = S
+  o1 = gsub(/[{]/, "", t); c1 = gsub(/[}]/, "", t)
+  o2 = gsub(/[(]/, "", t); c2 = gsub(/[)]/, "", t)
+  o3 = gsub(/[[]/, "", t); c3 = gsub(/[]]/, "", t)
+  if (o1 != c1 || o2 != c2 || o3 != c3) { print "ERR\t" f "\tunbalanced"; return }
+  inC = (f == CFILE || (index(f, CDIR) == 1 && f ~ /\.rs$/))
+  rest = S; off = 0; ntr = 0
+  while (match(rest, /(^|[^A-Za-z0-9_])trait[ \t]+(r#)?[A-Za-z_][A-Za-z0-9_]*/)) {
+    m = substr(rest, RSTART, RLENGTH)
+    nm = m; sub(/^.*trait[ \t]+/, "", nm); sub(/^r#/, "", nm)
+    e = off + RSTART + RLENGTH
+    off += RSTART + RLENGTH - 1
+    rest = substr(rest, RSTART + RLENGTH)
+    ntr++
+    loc = f ":" line_of(e - 1)
+    w = wsplit(nm)
+    hit = inset(w, NAMEWORDS)
+    if (hit == "" && index(w, ",key,value,") > 0) hit = "key,value"
+    if (hit == "" && (w == ",store," || w == ",storage," || w == ",persistence," || w == ",database," || w == ",db," || w == ",datastore," || w == ",data,store,")) hit = "generic-noun"
+    if (hit == "" && (index(w, ",any,") > 0 || index(w, ",all,") > 0) && (index(w, ",store,") > 0 || index(w, ",stores,") > 0 || index(w, ",storage,") > 0)) hit = "any-store"
+    if (hit != "") print "G1\t" loc "\t" nm " word:" hit
+    if (!inC) continue
+    k = endhdr(S, e)
+    if (k == 0) { print "ERR\t" f "\ttrait"; continue }
+    hdr = substr(S, e, k - e)
+    sub(/^[ \t]+/, "", hdr)
+    if (substr(hdr, 1, 1) == "<") {
+      hc = skipto(hdr, 1, "<", ">")
+      if (hc == 0) { print "ERR\t" f "\ttrait"; continue }
+      if (generic_bad(substr(hdr, 2, hc - 2))) print "G2\t" loc "\t" nm " generic"
+    }
+    if (substr(S, k, 1) != "{") continue
+    close_ = skipto(S, k, "{", "}")
+    if (close_ == 0) { print "ERR\t" f "\ttrait"; continue }
+    body = substr(S, k + 1, close_ - k - 1); bs = k
+    g = body
+    while (match(g, /(^|[^A-Za-z0-9_])type[ \t]+(r#)?[A-Za-z_][A-Za-z0-9_]*/)) {
+      m = substr(g, RSTART, RLENGTH)
+      nn = m; sub(/^.*type[ \t]+/, "", nn); sub(/^r#/, "", nn)
+      g = substr(g, RSTART + RLENGTH)
+      hit = inset(wsplit(nn), ASSOCWORDS)
+      if (hit != "") print "G2\t" loc "\t" nm " assoc:" nn
+    }
+    fns(body, bs, f)
+  }
+  if (inC) print "TRAITS\t" f "\t" ntr
+}
+
+BEGIN {
+  CFILE = "crates/core/src/db_contract.rs"; CDIR = "crates/core/src/db_contract/"
+  for (c = 32; c < 127; c++) PR = PR sprintf("%c", c)
+  NAMEWORDS = "crud,repository,repo,dao,entity,entities,table,tables,row,rows,generic,kv"
+  ASSOCWORDS = "entity,row,table,column,item,model,key,value,any"
+  ARGWORDS = "table,tables,column,columns,col,cols,entity,entities,collection,sql,query,field,fields,filter,predicate,where,row,rows"
+}
+FNR == 1 {
+  if (PF != "") finish(PF)
+  PF = FILENAME; NL = 0; blk = 0; instr = 0; inraw = 0; rawn = 0
+  delete AS; delete LS
+}
+{
+  NL = FNR; strip($0); AS[FNR] = SK
+}
+END { if (PF != "") finish(PF) }
+AWK
+)"
+AWK_PROG_B="${AWK_LEX}
+${AWK_B}"
 
 # scan <出力先> <file>...: 引数のファイル（cwd からの相対パス）を 1 回の awk に渡す。
 scan() {
@@ -197,6 +415,43 @@ scan() {
   shift
   [ "$#" -gt 0 ] || return 2
   awk "${AWK_PROG}" "$@" >"${out}" || return 2
+}
+
+# scan_b <出力先> <file>...: 群 B（汎用 CRUD の trait）の走査。
+scan_b() {
+  local out="$1"
+  shift
+  [ "$#" -gt 0 ] || return 2
+  awk "${AWK_PROG_B}" "$@" >"${out}" || return 2
+}
+
+V_G1=0 V_G2=0 V_G3=0 V_ERRB=0 V_TRAITS=0 V_CODE_B=2
+# verdict_b <群 B の走査の出力>: 件数と V_CODE_B（0/1/2）を決める。G0: 範囲 C に trait が 0 個なら検査不能。
+verdict_b() {
+  local counts
+  counts="$(awk -F'\t' '
+    $1 == "G1" { g1++ } $1 == "G2" { g2++ } $1 == "G3" { g3++ } $1 == "ERR" { er++ }
+    $1 == "TRAITS" { tr += $3 }
+    END { print g1 + 0, g2 + 0, g3 + 0, er + 0, tr + 0 }' "$1")" || return 2
+  read -r V_G1 V_G2 V_G3 V_ERRB V_TRAITS <<<"${counts}"
+  if [ $((V_G1 + V_G2 + V_G3)) -ge 1 ]; then
+    V_CODE_B=1
+  elif [ "${V_ERRB}" -ge 1 ] || [ "${V_TRAITS}" -lt 1 ]; then
+    V_CODE_B=2
+  else
+    V_CODE_B=0
+  fi
+}
+
+# combine <A の終了コード> <B の終了コード>: 1 を 2 より優先する。
+combine() {
+  if [ "$1" -eq 1 ] || [ "$2" -eq 1 ]; then
+    echo 1
+  elif [ "$1" -ne 0 ] || [ "$2" -ne 0 ]; then
+    echo 2
+  else
+    echo 0
+  fi
 }
 
 V_W1=0 V_X1=0 V_X2=0 V_ERR=0 V_CODE=2
@@ -242,7 +497,122 @@ st_run() { # <ラベル> <期待の終了コード> <期待の W1> <X1 の下限
   fi
 }
 
+# st_runb <ラベル> <期待の終了コード> <G1> <G2> <G3>: 群 B の自己試験（本走査と同じ awk と判定を通す）。
+st_runb() {
+  local label="$1" want="$2" g1="$3" g2="$4" g3="$5" out files=() f
+  out="$(mktemp "${TMP_DIR}/outb.XXXXXX")"
+  while IFS= read -r f; do files[${#files[@]}]="${f#./}"; done < <(find . -type f -name '*.rs' | sort)
+  if ! scan_b "${out}" "${files[@]}"; then
+    st_fail "selftest ${label}: scan failed"
+    return 0
+  fi
+  verdict_b "${out}" || V_CODE_B=2
+  if [ "${V_CODE_B}" -ne "${want}" ] || [ "${V_G1}" -ne "${g1}" ] || [ "${V_G2}" -ne "${g2}" ] || [ "${V_G3}" -ne "${g3}" ]; then
+    st_fail "selftest ${label}: code=${V_CODE_B} G1=${V_G1} G2=${V_G2} G3=${V_G3} (want ${want}/${g1}/${g2}/${g3})"
+  fi
+}
+# st_cfile <名前> <中身>: 範囲 C の見本ファイルを置く。
+st_cfile() {
+  mkdir -p crates/core/src/db_contract
+  printf '%s\n' "$2" >"crates/core/src/db_contract/$1.rs"
+}
+st_sentinel() {
+  mkdir -p crates/core/src
+  printf 'pub trait AuditStore {}\n' >crates/core/src/db_contract.rs
+}
+
+selftest_b() {
+  (
+    st_case b_ok
+    st_sentinel
+    st_cfile ok "pub trait SessionStore: Send + Sync {
+    type Error;
+    fn revoke_session<'a>(&self, s: &'a str) -> impl Future<Output = ()> + Send;
+    fn apply(&self, r: Recorded<u8>, rec: ChangeRecord);
+}
+pub trait Lt<'a> {}"
+    mkdir -p crates/other/src
+    cat >crates/other/src/lib.rs <<'EOF'
+pub trait BoundReceiver<R> {}
+trait OnceStore {}
+pub trait AmbiguousIfImpl<A> {}
+// trait Crud in a comment
+pub const S: &str = "pub trait Repository<T>";
+impl<C> Recorded<C> { pub fn new<X>(x: X) {} }
+EOF
+    st_runb b_ok 0 0 0 0
+  )
+  (
+    st_case b_g1
+    st_sentinel
+    mkdir -p crates/a/src crates/minimal-host/src
+    printf 'pub trait Repository {}\ntrait Store {}\npub trait AnyStore {}\npub trait DbRepo {}\npub trait r#Crud {}\npub trait\n    Crud {}\n' >crates/a/src/x.rs
+    printf 'trait TableAccess {}\ntrait KeyValueStore {}\n' >crates/minimal-host/src/a.rs
+    st_runb b_g1 1 8 0 0
+  )
+  (
+    st_case b_g2
+    st_sentinel
+    st_cfile g2 'pub trait SessionStore<T>: Send {}
+pub trait Other
+<T> {}
+pub trait Third { type Row; type Error; }'
+    st_runb b_g2 1 0 3 0
+  )
+  (
+    st_case b_raw
+    st_sentinel
+    st_cfile raw 'pub trait SessionStore { type r#Row; fn r#type(&self); }'
+    st_runb b_raw 1 0 1 0
+  )
+  (
+    st_case b_g3
+    st_sentinel
+    st_cfile g3 'pub trait S1 {
+    fn read(&self, table: &str);
+    fn get<E>(&self);
+    fn put(&self, v: impl Into<u8>);
+    fn dynf(&self, f: &dyn Fn());
+    fn json(&self) -> serde_json::Value;
+    fn rows(&self) -> Vec<Row>;
+    fn dflt(&self, query: u8) { }
+}'
+    st_runb b_g3 1 0 0 7
+  )
+  (
+    st_case b_nosent
+    mkdir -p crates/core/src
+    printf 'pub trait Ok1 {}\n' >crates/core/src/lib.rs
+    st_runb b_nosent 2 0 0 0
+    if sentinel_ok crates/core/src/db_contract.rs; then st_fail "selftest b_nosent: sentinel reported present"; fi
+  )
+  (
+    st_case b_notrait
+    mkdir -p crates/core/src
+    printf 'pub fn f() {}\n' >crates/core/src/db_contract.rs
+    st_runb b_notrait 2 0 0 0
+  )
+  (
+    st_case b_unbal
+    st_sentinel
+    st_cfile bad 'pub trait X {'
+    st_runb b_unbal 2 0 0 0
+  )
+  (
+    st_case b_prio
+    st_sentinel
+    st_cfile bad 'pub trait X {'
+    mkdir -p crates/a/src
+    printf 'trait Repository {}\n' >crates/a/src/x.rs
+    st_runb b_prio 1 1 0 0
+  )
+  (
+    if [ "$(combine 1 2)" != 1 ] || [ "$(combine 2 0)" != 2 ] || [ "$(combine 0 0)" != 0 ]; then st_fail "selftest combine"; fi
+  )
+}
+
 selftest() {
+  selftest_b
   (
     st_case excluded
     cat >src/lib.rs <<'EOF'
@@ -369,34 +739,47 @@ fi
 
 # --- 本走査 ---
 cd "${ROOT_DIR}"
-list="${TMP_DIR}/list"
-git ls-files -z --cached --others --exclude-standard -- "${TARGET_DIR}" >"${list}" || {
-  log "error: failed to list files; cannot inspect"
-  exit 2
-}
-rs_files=()
-while IFS= read -r -d '' f; do
-  case "${f}" in
-    *[[:cntrl:]]*)
-      log "error: a path contains a control character; cannot inspect"
-      exit 2
-      ;;
-  esac
-  if [ -L "${f}" ] || [ ! -f "${f}" ]; then
-    log "error: a path is not a regular file; cannot inspect"
+
+# list_rs <パス>: git ls-files のパスから *.rs を集めて配列 LIST_RS_OUT に入れる（名前参照を使わない。Bash 3.2 互換）。
+# 制御文字・通常でないファイルは検査不能（2）。
+LIST_RS_OUT=()
+list_rs() {
+  local list="${TMP_DIR}/list.rs" f
+  git ls-files -z --cached --others --exclude-standard -- "$1" >"${list}" || {
+    log "error: failed to list files; cannot inspect"
     exit 2
-  fi
-  case "${f}" in
-    *.rs) rs_files[${#rs_files[@]}]="${f}" ;;
-  esac
-done <"${list}"
+  }
+  LIST_RS_OUT=()
+  while IFS= read -r -d '' f; do
+    case "${f}" in
+      *[[:cntrl:]]*)
+        log "error: a path contains a control character; cannot inspect"
+        exit 2
+        ;;
+    esac
+    if [ -L "${f}" ] || [ ! -f "${f}" ]; then
+      log "error: a path is not a regular file; cannot inspect"
+      exit 2
+    fi
+    case "${f}" in
+      *.rs) LIST_RS_OUT[${#LIST_RS_OUT[@]}]="${f}" ;;
+    esac
+  done <"${list}"
+}
+
+rs_files=()
+list_rs "${TARGET_DIR}"
+rs_files=(${LIST_RS_OUT[@]+"${LIST_RS_OUT[@]}"})
+all_rs=()
+list_rs 'crates/'
+all_rs=(${LIST_RS_OUT[@]+"${LIST_RS_OUT[@]}"})
 
 if [ "${#rs_files[@]}" -eq 0 ] || ! sentinel_ok "${SENTINEL}"; then
   log "error: no target files or ${SENTINEL} is missing; cannot inspect"
   exit 2
 fi
 
-log "scope: include=all *.rs under ${TARGET_DIR} (git ls-files); exclude=(1) comments incl. doc comments (2) #[cfg(test)] items; definition per AUDB-81 (under review, TASK-798)"
+log "scope A: include=all *.rs under ${TARGET_DIR} (git ls-files); exclude=(1) comments incl. doc comments (2) #[cfg(test)] items; definition per AUDB-81 (under review, TASK-798)"
 out="${TMP_DIR}/scan.out"
 if ! scan "${out}" "${rs_files[@]}"; then
   log "error: scan failed; cannot inspect"
@@ -411,9 +794,31 @@ log "W1 (words in scope): ${V_W1}; scan errors: ${V_ERR}; files: ${#rs_files[@]}
 awk -F'\t' '$1 == "W1" || $1 == "ERR" { print "  " $1 ": " $2 ($3 != "" ? " " $3 : "") }' "${out}" >&2
 log "reference only (not counted): X1 (comments)=${V_X1} X2 (#[cfg(test)] items)=${V_X2}"
 awk -F'\t' '$1 == "X1" || $1 == "X2" { print "  " $1 ": " $2 " " $3 }' "${out}" >&2
-case "${V_CODE}" in
-  0) log "ok: no DB-specific words in the contract test body" ;;
-  1) log "violation: DB-specific words found in the contract test body" ;;
+
+# 群 B: 汎用 CRUD の trait（AUDB-1）。範囲 C = ${CSCOPE}（G1〜G3）、範囲 W = crates/ の全 *.rs（G1 だけ）。
+# 検査不能でも即 exit せず V_CODE_B=2 を置き、末尾の combine で A の 1 を優先して終了コードを決める。
+V_CODE_B=2
+if [ "${#all_rs[@]}" -eq 0 ] || ! sentinel_ok "${CSENTINEL}"; then
+  log "error: no files under crates/ or ${CSENTINEL} is missing; cannot inspect"
+else
+  log "scope B: C=${CSCOPE} (G1,G2,G3), W=all *.rs under crates/ (G1); exclude=comments and string contents only"
+  outb="${TMP_DIR}/scan-b.out"
+  if ! scan_b "${outb}" "${all_rs[@]}"; then
+    log "error: scan failed; cannot inspect"
+    V_CODE_B=2
+  elif ! verdict_b "${outb}"; then
+    log "error: cannot read the scan result"
+    V_CODE_B=2
+  else
+    log "G1: ${V_G1}; G2: ${V_G2}; G3: ${V_G3}; traits in scope C: ${V_TRAITS}; scan errors: ${V_ERRB}; files: ${#all_rs[@]}"
+    awk -F'\t' '$1 == "G1" || $1 == "G2" || $1 == "G3" || $1 == "ERR" { print "  " $1 ": " $2 ($3 != "" ? " " $3 : "") }' "${outb}" >&2
+  fi
+fi
+
+code="$(combine "${V_CODE}" "${V_CODE_B}")"
+case "${code}" in
+  0) log "ok: no DB-specific words in the contract test body; no generic CRUD trait" ;;
+  1) log "violation: DB-specific words or a generic CRUD trait found" ;;
   *) log "cannot inspect: the scan was incomplete" ;;
 esac
-exit "${V_CODE}"
+exit "${code}"
