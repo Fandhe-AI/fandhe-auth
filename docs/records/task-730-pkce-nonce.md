@@ -124,6 +124,24 @@
 - 確かめたコマンド: `make lint`・`make test`・`make check` がいずれも終了コード 0。試験の合格は `PLG-6` を満たした証拠ではなく、
   ステータスは検討中のまま（`CG-2`）。セキュリティ監査（`security-auditor`）は未実施（自己確認のみ）。
 
+## 4/8 トークン要求での code_verifier の利用（#5459）
+
+- 実装したもの（名前・置き場は仮称〔提案〕で人の確認待ち。すべて crate 内）: 暗号化の口 `CodeVerifierCipherPort`（`seal`・`open`）と暗号文の型
+  `SealedCodeVerifier`。開始（`begin_external_login`）は `code_verifier` を口で暗号化して `FlowState` に暗号文で持たせ、平文は持たない。
+  暗号化できなければ開始しない（`VerifierSealUnavailable`）。交換の入口 `exchange_authorization_code` は、結び付けの照合を通った印
+  （`BrowserBindingVerified`）を受け、交換のときだけ復号し、秘密値の型のまま交換の口 `CodeExchangePort` へ渡す。
+  復号の失敗・形の不正は `DependencyUnavailable`、口の `Err` は種別によらず `PluginRejected` に畳み、`Ok` のときだけ成功にする。
+- 満たした要件: R4 の本体の部分（契約と、平文を保存の形に持たないこと）、R5、R6 の本体の部分（受け入れなかった交換を成功にしない判定。照合するのは外部 IdP）、
+  R7 のうち型の表示と `FlowState` 等の出力に平文が現れないこと。
+- 〔提案〕で置いた点:
+  - 7 章の 3: 暗号化と復号の口を crate 内の口にした。`FlowId` を関連データとして渡す（暗号文を流れに結び付けるため。spec に要求は無い）。
+  - 復号した値の形の検査を生成の形（小文字の 16 進・長さ固定）に合わせた（7 章の 4 は未決）。
+  - 交換の口 `CodeExchangePort` は `TASK-714` までの仮の形。
+  - 新しい内部の分類 `VerifierSealUnavailable`。完了の側は既存の `DependencyUnavailable`・`PluginRejected` に畳んだ。
+  - SAML を受けるときの `Option` 化は `TASK-743` に送る。
+- 残り: 口の公開と保存の契約は `TASK-793`、結線は `TASK-714`・`TASK-724`、本物の IdP での確かめは MS-10、nonce は 5/8、負の試験のまとめは 7/8。
+- 確かめたコマンド: `make lint`・`make test`・`make check`・`make secret-scan` がいずれも終了コード 0。セキュリティ監査（`security-auditor`）は未実施（自己確認のみ）。試験の合格（〔モック〕）は `PLG-6` を満たした証拠ではなく、ステータスは検討中のまま（`CG-2`・`ACPT-7`）。
+
 ## 4/8 以降（見出しだけ）
 
 - 2/8（#5457）・3/8（#5458）: 前の節に書いた
