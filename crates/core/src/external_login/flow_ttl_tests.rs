@@ -93,6 +93,7 @@ fn plg_4_begin_expiry_comes_from_the_config_not_a_literal() {
         let out = super::begin_external_login(
             &req,
             &One,
+            &super::plugin_check_tests::registry_of(&["plugin-a"]),
             FlowId::new("flow-1").unwrap(),
             expiry,
             &super::state_tests::Seq::new(),
