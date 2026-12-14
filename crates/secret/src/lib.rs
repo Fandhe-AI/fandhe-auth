@@ -586,4 +586,8 @@ mod tests {
             .to_string();
         assert_eq!(matched_forms(&e, "12345678"), ["raw"]);
     }
+
+    // SECR-17・TASK-516 (3/4): 応答・ログ・監査の経路の直列化（4/4 が 4 形式の照合を足す）。
+    #[cfg(feature = "serde")]
+    mod serialize_paths;
 }
