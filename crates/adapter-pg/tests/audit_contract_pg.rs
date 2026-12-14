@@ -1,0 +1,165 @@
+//! 監査の追記の契約ケースを PostgreSQL 参照実装に流す（TASK-611 3/4。AUDB-50）。Docker が要るので `#[ignore]`。
+//! 参照実装での合格で、組込み先の実装の合格・AUDB-50 の確定に数えない（ACPT-7）。
+
+use std::future::Future;
+use std::net::IpAddr;
+
+use fandhe_auth_adapter_pg::{PgAuditStore, install_audit_schema};
+use fandhe_auth_core::db_contract::{
+    AuditActor, AuditKind, AuditSource, AuditStore, AuditTarget, CredentialId, DeviceRequestId,
+    NewAuditEntry, PrincipalId, SigningKeyId, StoreError,
+};
+use fandhe_auth_db_tests::contract::{
+    self,
+    audit::{AuditReadBack, ReadBackAuditEntry},
+};
+use fandhe_auth_db_tests::runner::run_cases;
+use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgRow, PgSslMode};
+use sqlx::{PgPool, Row};
+
+/// 孤児規則のための包み。追記は契約の操作へ、読み返しは参照実装の固有の SQL へ。
+struct Store(PgAuditStore, PgPool);
+
+impl AuditStore for Store {
+    fn append_audit_entry(
+        &self,
+        entry: &NewAuditEntry,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.0.append_audit_entry(entry)
+    }
+}
+
+fn ip(s: Option<String>) -> Result<Option<IpAddr>, StoreError> {
+    s.map(|v| v.parse().map_err(|_| StoreError::Unknown))
+        .transpose()
+}
+
+fn to_entry(r: &PgRow) -> Result<ReadBackAuditEntry, StoreError> {
+    let u = |_| StoreError::Unknown;
+    let kind: String = r.try_get("kind").map_err(u)?;
+    let at_ms: i64 = r.try_get("at_ms").map_err(u)?;
+    let mut e = ReadBackAuditEntry::new(kind, at_ms);
+    let actor_kind: Option<String> = r.try_get("actor_kind").map_err(u)?;
+    let actor_id: Option<Vec<u8>> = r.try_get("actor_id").map_err(u)?;
+    match (actor_kind.as_deref(), actor_id) {
+        (None, None) => {}
+        (Some("principal"), Some(id)) => {
+            let p = PrincipalId::new(id).ok_or(StoreError::Unknown)?;
+            e = e.with_actor(AuditActor::Principal(p));
+        }
+        _ => return Err(StoreError::Unknown),
+    }
+    let tk: Option<String> = r.try_get("target_kind").map_err(u)?;
+    let tid: Option<Vec<u8>> = r.try_get("target_id").map_err(u)?;
+    match (tk.as_deref(), tid) {
+        (None, None) => {}
+        (Some(k), Some(id)) => {
+            let t = match k {
+                "principal" => {
+                    AuditTarget::Principal(PrincipalId::new(id).ok_or(StoreError::Unknown)?)
+                }
+                "credential" => {
+                    AuditTarget::Credential(CredentialId::new(id).ok_or(StoreError::Unknown)?)
+                }
+                "signing_key" => {
+                    let s = String::from_utf8(id).map_err(|_| StoreError::Unknown)?;
+                    AuditTarget::SigningKey(SigningKeyId::new(s).ok_or(StoreError::Unknown)?)
+                }
+                "device_request" => {
+                    AuditTarget::DeviceRequest(DeviceRequestId::new(id).ok_or(StoreError::Unknown)?)
+                }
+                _ => return Err(StoreError::Unknown),
+            };
+            e = e.with_target(t);
+        }
+        _ => return Err(StoreError::Unknown),
+    }
+    let detail: Option<String> = r.try_get("detail").map_err(u)?;
+    if let Some(d) = detail {
+        e = e.with_detail(d);
+    }
+    let peer = ip(r.try_get("peer").map_err(u)?)?;
+    let client = ip(r.try_get("client").map_err(u)?)?;
+    match (peer, client) {
+        (None, None) => {}
+        (Some(p), c) => e = e.with_source(AuditSource::new(p, c)),
+        (None, Some(_)) => return Err(StoreError::Unknown),
+    }
+    Ok(e)
+}
+
+impl AuditReadBack for Store {
+    fn read_back_audit_entries(
+        &self,
+        kind: AuditKind,
+    ) -> impl Future<Output = Result<Vec<ReadBackAuditEntry>, StoreError>> + Send {
+        let pool = self.1.clone();
+        async move {
+            let rows = sqlx::query(concat!(
+                "SELECT kind, actor_kind, actor_id, target_kind, target_id, detail, ",
+                "host(source_peer) AS peer, host(source_client) AS client, at_ms ",
+                "FROM audit_entries WHERE kind = $1 ORDER BY id",
+            ))
+            .bind(kind.as_str())
+            .fetch_all(&pool)
+            .await
+            .map_err(|_| StoreError::Unknown)?;
+            rows.iter().map(to_entry).collect()
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn audit_append_cases_pass_on_the_reference_implementation() {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_audit_schema(&pool).await.expect("schema");
+    // 前の試験の行を持ち込まない。
+    sqlx::query("TRUNCATE audit_entries")
+        .execute(&pool)
+        .await
+        .expect("truncate");
+
+    let report = run_cases(
+        "adapter-pg",
+        || Store(PgAuditStore::new(pool.clone()), pool.clone()),
+        &contract::audit::append_cases(),
+    )
+    .await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (2, 0), "{report:?}");
+
+    // 読み返しに頼らない確認: 省いた欄の列は空文字・0 でなく NULL。
+    // 種別は契約側の欠けた欄のケースから取り、直書きの二重管理を避ける。
+    let missing = contract::audit::missing_entries();
+    let nulls: i64 = sqlx::query_scalar(concat!(
+        "SELECT count(*) FROM audit_entries WHERE kind = $1 AND at_ms = 0 ",
+        "AND actor_kind IS NULL AND actor_id IS NULL AND target_kind IS NULL ",
+        "AND target_id IS NULL AND detail IS NULL AND source_peer IS NULL ",
+        "AND source_client IS NULL",
+    ))
+    .bind(missing[0].kind().as_str())
+    .fetch_one(&pool)
+    .await
+    .expect("count");
+    assert_eq!(nulls, 1);
+
+    pool.close().await;
+    running.stop().expect("stops");
+}

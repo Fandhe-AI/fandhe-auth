@@ -1,7 +1,7 @@
 //! 領域「監査」の契約 trait と追記の入力の型（TASK-584 2/8・TASK-611 1/4。AUDB-1・AUDB-50・CSRF-46）。
 //!
 //! 名前・型・操作の形はすべて仮称で人の確認待ち（ACPT-7）。型を置いただけで AUDB-50 を満たしたことにはならず、
-//! 満たすかは DB ごとの実装（組込み先）と契約テスト（#846）で確かめる。
+//! 満たすかは DB ごとの実装（組込み先）と契約テスト（`fandhe-auth-db-tests` の `audit::append_cases`）で確かめる。
 //! 欄に任意の文字列・JSON・秘密値を持たせない（HOST-10・HOST-13・SECR-23・AAUD-30）。
 
 use std::fmt;
@@ -146,7 +146,7 @@ impl fmt::Debug for AuditSource {
 /// 追記する監査の 1 件（仮称）。欄は private。
 ///
 /// 種別と時刻は必須。actor・対象・詳細・接続元は省ける（運用コマンドなど接続の無い事象がある）。
-/// どの種別でどの欄を必須にするかは #846 と AAUD-2・AAUD-3 の側で決める。
+/// どの種別でどの欄を必須にするかは AAUD-2・AAUD-3・TASK-477 の側で決める（未決）。
 ///
 /// ```compile_fail
 /// use fandhe_auth_core::db_contract::NewAuditEntry;
