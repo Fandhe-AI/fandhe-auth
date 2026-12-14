@@ -12,6 +12,10 @@
 
 #![forbid(unsafe_code)]
 
+// TASK-517: 破棄後の領域を読む試験の道具。試験の build の Linux だけに入れる。
+#[cfg(all(test, target_os = "linux"))]
+mod freed_region;
+
 /// 文字列の秘密値。`Debug` は固定文字列で、値・長さ・ハッシュを出さない（SECR-11）。
 /// 構築は [`SecretString::new`]、取り出しは [`SecretString::expose`] だけ（SECR-14・SECR-16）。
 /// `Display`・`Serialize`・`PartialEq`・`Deref`・`AsRef<str>`・`Borrow<str>`・`From<SecretString> for String`・
