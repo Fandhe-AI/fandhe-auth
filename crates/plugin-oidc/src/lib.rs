@@ -19,6 +19,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod reauth;
+
 // TODO(TASK-739): discovery・JWKS の取得・code_challenge の計算と Google の設定を実装する（PLG-26・PLG-27）。
 // TODO(TASK-730): 認可コードフローの PKCE と nonce を実装する。
 // TODO(TASK-731): ID トークンの検証（署名・iss・aud・azp・exp・iat）を実装する（PLG-8〜PLG-10）。

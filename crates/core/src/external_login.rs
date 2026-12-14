@@ -651,6 +651,8 @@ pub use complete_error::CompleteError;
 mod completion_target;
 mod plugin_error;
 pub use plugin_error::PluginError;
+mod reauth;
+pub use reauth::ReauthRequirement;
 #[cfg(test)]
 mod begin_tests;
 #[cfg(test)]
@@ -671,6 +673,8 @@ mod flow_ttl_tests;
 mod output_secrecy_tests;
 #[cfg(test)]
 mod plugin_check_tests;
+#[cfg(test)]
+mod reauth_tests;
 #[cfg(test)]
 mod secrecy_mutation_tests;
 #[cfg(test)]
