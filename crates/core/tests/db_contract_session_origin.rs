@@ -1,6 +1,8 @@
 //! AUDB-78 の前提の形（接続 ID の有無）が使えることの確認〔モック〕。AUDB-78 の充足の根拠にしない。
 
-use fandhe_auth_core::db_contract::{SessionOrigin, SessionStore};
+use fandhe_auth_core::db_contract::{
+    Recorded, SessionId, SessionOrigin, SessionRevocation, SessionStore, StoreError,
+};
 use fandhe_auth_core::external_login::ConnectionId;
 
 fn cid(s: &str) -> ConnectionId {
@@ -40,9 +42,23 @@ fn debug_does_not_show_connection_id() {
 }
 
 #[test]
-fn session_store_gains_no_required_method() {
+fn session_origin_adds_no_session_store_method() {
     struct Unit;
-    impl SessionStore for Unit {}
+    impl SessionStore for Unit {
+        fn touch_session(
+            &self,
+            _: &SessionId,
+            _: i64,
+        ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+            std::future::ready(Err(StoreError::Unknown))
+        }
+        fn revoke_session(
+            &self,
+            _: Recorded<SessionRevocation>,
+        ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+            std::future::ready(Err(StoreError::Unknown))
+        }
+    }
     fn _assert<T: SessionStore>() {}
     _assert::<Unit>();
 }

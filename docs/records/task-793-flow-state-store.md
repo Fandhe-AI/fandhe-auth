@@ -101,7 +101,26 @@
 - (b) `AUDB-73` に沿っているか: 2〜4 章で、各項目・操作を `AUDB-73` の前提・操作・期待と並べた。差（Plugin の ID・誤りの型・組み立て直しの口）は 5 章。
 - (c) 一度だけの消費の期待: 3 章の `consume_once` の行と 4 章。
 
-## 2/6 契約の trait（予定）
+## 2/6 契約の trait（#5505）
+
+5 章 1〜4 に答えが無いため、今の crate 内の形（`crates/core/src/external_login/flow_store.rs`。`pub(crate)`）を変えず、
+`AUDB-73` と照らして確かめ、doc と形を固定する試験だけを足した（`ACPT-7`・6 章の申し送り）。名前は全て仮称〔提案〕。
+
+- 操作: `put`（`PutOutcome`: `Stored`・`AlreadyExists`）、`consume_once`（`ConsumeOutcome`: `Consumed`・`AlreadyConsumed`・`Expired`・`NotFound`）。誤りは `FlowStoreError`（`Retryable`・`Unknown`）。
+
+| 観点 | 今の形 | 証拠の試験 | 限界 |
+| --- | --- | --- | --- |
+| 消費の 4 区分（`PLG-3`） | `ConsumeOutcome` | `audb73_outcome_kinds_are_fixed`・`plg3_second_consume_is_rejected_by_contract_and_by_function` | - |
+| 期限は引数の時刻だけ（`AUDB-16`） | `now_ms` を引数で受ける | `plg4_expiry_boundary_uses_the_given_time_only` | - |
+| 判定と消費済みの印が 1 つの更新（`AUDB-2`） | trait の doc で要求 | `aud2_concurrent_consumes_have_exactly_one_winner`・契約テストの `Mutant` | 型では縛れない |
+| 既存の鍵を上書きしない | `AlreadyExists` | `put_never_overwrites_pending_or_consumed` | - |
+| 失敗を成功と読まない（`AUDB-5`・`AUDB-28`） | `Unknown` は fail-closed | `port_and_store_failures_are_rejected_fail_closed` | - |
+| `Send + Sync`・future が `Send` | trait 境界 | `futures_are_send` | - |
+
+- 足したもの: trait・module の doc の整理、`audb73_outcome_kinds_are_fixed`。
+- 変えていないもの: 置き場・公開の範囲・誤りの型・組み立て直しの口（5 章 1〜4）。答えが出たら別の段で行い、公開するなら破壊的変更の印の要否を確かめる。
+- 型や試験があることを `AUDB-73` を満たしたことと読まない（CG-2・`ACPT-7`）。
+- 受け入れ条件: (a) trait がある、(b) 保存と消費の操作を持つ、(c) ビルドは PR 本文の検証結果を引く。
 
 ## 3/6 メモリ実装（予定）
 
