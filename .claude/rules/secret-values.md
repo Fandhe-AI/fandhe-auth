@@ -31,7 +31,10 @@ description: >
   - `fandhe-auth-e2e-harness` の `CurrentUrl`（`crates/e2e-harness/src/webdriver.rs`。公開。認可コードを含みうる URL を `SecretString` で持つ。値は crate 内の `as_str` だけで借りる。SECR-10・SECR-29・SECR-30。試験専用の入れ物。`Debug` は固定の文字列で、試験で値が出ないことを確かめる）
   - `crates/core/src/invitation/tests/redeem_tests.rs` の `FakeLookup`（crate 内の試験 module の非公開の型。`SecretString` を `seed`・`received` に持つ。SECR-10・SECR-29・SECR-32。試験専用の入れ物。`Debug` は固定の文字列の手書きで、試験で値が出ないことを確かめる〔SECR-13・SECR-30〕）
   - `fandhe-auth-core` の `WebauthnStatePayload`・`WebauthnState`（`crates/core/src/db_contract/webauthn_state.rs`。公開。challenge を含みうる state の本体を `SecretString`（16 進）で持ち、`expose` だけで取り出す。`Debug` は固定の文字列、`PartialEq` は実装しない。TASK-588・SECR-10・SECR-29・SECR-30。秘密値扱いは暫定で、一覧に含めるかは人の判断待ち〔ACPT-7〕）
+  - `fandhe-auth-adapter-pg` の `ConsumeRow`（`crates/adapter-pg/src/webauthn_state.rs`。非公開。取得した state の payload を取得直後に `WebauthnStatePayload` へ包んで持つ。`Debug` は実装しない。TASK-588・SECR-10・SECR-29・SECR-30・SECR-33。試験専用の入れ物）
   - `fandhe-auth-core` の `ClientRegistration`（`crates/core/src/client_registry.rs`。crate 内。`client_secret_hash` に `SecretString` を持つ。SECR-10・SECR-29）
+  - `fandhe-auth-core` の `PresentedRecoveryCode`（`crates/core/src/db_contract/recovery_code.rs`。公開。秘密部を `SecretString` で持ち、`Debug` は固定の文字列。SECR-10・SECR-29・SECR-30）
+  - `crates/core/tests/db_contract_recovery_code.rs` の `Row`（`SecretString` を持つ試験専用の模擬の行。非公開で `Debug` は実装しない。SECR-10・SECR-29・SECR-32）
   - `fandhe-auth-core` の `NonceKey`（`crates/core/src/dpop/nonce_key.rs`。crate 内。`SecretString` を持つ。DPoP の nonce の HMAC の鍵。`Debug` は固定の文字列。AGCR-25・SECR-9。SECR-10・SECR-29）
   - `fandhe-auth-core` の `KeyMode`・`ConfiguredNonceKey`（`crates/core/src/dpop/port_fakes.rs`。crate 内の試験用の非公開の型。nonce の鍵材料を `SecretString` で持つ。`ConfiguredNonceKey` の `Debug` は固定の文字列の手書きで、`KeyMode` は `Debug` を実装しない。AGCR-25・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
   - `fandhe-auth-core` の `MutKey`（`crates/core/src/dpop/port_contract_tests.rs`。crate 内の試験用の非公開の型。インスタンスごとの鍵材料を `SecretString` で持つ。`Debug` は実装しない。AGCR-25・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
@@ -122,6 +125,15 @@ description: >
 - 新しい出力先を足したら走査の対象に加える。
 - Git・サンプル・試験の記録・フィクスチャへの混入防止は `./security.md`（05-tasks.md の方針）に従う。試験は実行時に
   生成した値を使い、コミットしない。
+
+2026-12-14 の追記（利用者の決定。会話での回答「例外を承認する」。実装 repo の運用で、spec に記録は無い。上の文は記録した時点のもので、書き換えない）:
+RFC 9449 の既知解の試験（PR #6737、TASK-428）の試験ファイルに、RFC 9449 の図 13 に載る公開の例の値（アクセストークンの例・jkt・証明の JWT）を置くことを、
+上の「試験は実行時に生成した値を使う」の例外として認める。本物の資格情報ではない。値はここに書かず、RFC と図の番号で引く。
+
+- 理由: 署名した DPoP 証明の `ath` がこの値に結び付いているため、実行時に生成すると既知解の試験として成り立たない。
+- 範囲: RFC 9449 の図 13 の公開の例の値を、TASK-428 の既知解の試験に置く場合に限る（ほかの RFC の例は、利用者が改めて決めるまで含まない）。本番のコード・ほかの試験の値には広げず、実行時生成の要求は変えない。
+- 人が確認したという記録ではなく、利用者の決定の記録である。
+- 期限と見直しの契機: 期限は置かず、この既知解の試験が存在する間の恒久の例外とする。RFC 9449 の改訂で図 13 が変わるとき、TASK-428 の試験を変えるとき、ほかの RFC の例の値を足すときは、改めて利用者に伺う（足すのは利用者の決定の後）。
 
 ## 関連 rule
 

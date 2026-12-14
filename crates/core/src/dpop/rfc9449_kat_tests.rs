@@ -41,6 +41,7 @@ const FIG13_SIG_SEG: &str = "\
     2oW9RP35yRqzhrtNP86L-Ey71EOptxRimPPToA1plemAgR6pxHF8y6-yqyVn\
     mcw6Fy1dqd-jfxSYoMxhAJpLjA";
 
+// RFC 9449 の図 13 の公開の例の値。秘密値ではない（.claude/rules/secret-values.md の 2026-12-14 の追記の例外。利用者の決定）。
 const RFC_ACCESS_VALUE: &str = "Kz~8mXK1EalYznwH-LC-1fBAo.4Ljp~zsPE_NeO.gxU";
 const RFC_JKT: &str = "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I";
 const FIG2_IAT_S: i64 = 1_562_262_616;

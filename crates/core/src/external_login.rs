@@ -825,6 +825,8 @@ mod output_secrecy_tests;
 #[cfg(test)]
 mod pkce_exchange_tests;
 #[cfg(test)]
+mod pkce_nonce_negative_tests;
+#[cfg(test)]
 mod pkce_request_tests;
 #[cfg(test)]
 mod pkce_tests;

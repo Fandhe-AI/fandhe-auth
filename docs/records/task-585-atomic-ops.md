@@ -41,7 +41,7 @@
 | ADB-12 | `SessionStore` | A（延長は未失効のときだけの条件付き更新。失効も 1 更新） | `AUDB-21` | `TASK-598` | M12-1 / ―（読んだ行の全体を書き戻す形で、`SplitReadThenWrite` に近い） | 0 |
 | ADB-13 | `RevocationStore` | B（失効の確定と通知の記録） | `AUDB-62` | `TASK-602` | M13-1 / `SeparateAutocommit` | 0 |
 | ADB-14 | `RevocationStore` | A（貸出の期限つきの取り出し。完了も 1 操作） | `AUDB-22` | `TASK-599` | M14-1・M14-2 / ― | 0 |
-| ADB-15 | `IssuanceStore` | A（要求 ID の一意つきの発行。再試行の前の照会は読み取りだけ） | `AUDB-28` | `TASK-604` | M15-1 / ― | 0 |
+| ADB-15 | `IssuanceStore` | A（要求 ID の一意つきの発行は 1 操作 `issue_with_request_id`。再試行の前の照会は読み取りだけで、操作は TASK-604 4/6） | `AUDB-28` | `TASK-604` | M15-1 / ― | 0 |
 | ADB-16 | ―（再試行はトランザクションの最初から。実行は組込み先） | C（契約の誤りの型は `TASK-586`。分類と上限は `TASK-605`） | `AUDB-29` | `TASK-605` | M16-1 / ― | 0 |
 | ADB-17 | `SigningKeyStore` | A（登録は 1 操作。切替も方式ごとに 1 操作） | `AUDB-24` | `TASK-600` | M17-1・M17-2 / ― | 0 |
 | ADB-18 | ―（復元の後の手順。台帳への追記は 1 操作） | C（台帳の操作は `AUDB-68`） | `ORST-18`・`AUDB-68` | `TASK-566`・`TASK-616`・`TASK-617` | M18-1 / ― | 0 |

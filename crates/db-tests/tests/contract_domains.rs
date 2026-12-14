@@ -4,11 +4,13 @@
 //! 表は 0 件で、0 件の実行は実測なし。契約の充足の根拠にならない（AUDB-6）。
 
 use fandhe_auth_core::db_contract::{
-    AuditStore, AuthCodeStore, CredentialStore, DeviceRequestStore, InvitationStore, IssuanceStore,
-    NewCredential, PrincipalStore, RateLimitStore, RecoveryCodeStore, RevocationStore,
-    SessionStore, SigningKeyStore, StoreError, TokenStore, WebauthnState, WebauthnStateId,
-    WebauthnStateStore,
+    AuditStore, AuthCodeStore, CredentialStore, DeviceRequestId, DeviceRequestState,
+    DeviceRequestStore, InvitationStore, IssuanceStore, NewCredential, NewDeviceRequest,
+    NewSigningKey, PresentedRecoveryCode, PrincipalStore, RateLimitStore, RecoveryCodeStore,
+    RevocationStore, SessionStore, SigningKeyId, SigningKeyStore, StoreError, TokenStore,
+    WebauthnState, WebauthnStateId, WebauthnStateStore,
 };
+use fandhe_auth_core::signing_alg::SigningAlg;
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::runner::{Case, Report, run_cases};
 use std::cell::Cell;
@@ -43,14 +45,86 @@ impl WebauthnStateStore for Unit {
 impl AuthCodeStore for Unit {}
 impl TokenStore for Unit {}
 impl SessionStore for Unit {}
-impl DeviceRequestStore for Unit {}
+impl DeviceRequestStore for Unit {
+    fn start_device_request(
+        &self,
+        _request: &NewDeviceRequest,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn approve_device_request(
+        &self,
+        _id: &DeviceRequestId,
+        _now_ms: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn deny_device_request(
+        &self,
+        _id: &DeviceRequestId,
+        _now_ms: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn exchange_device_request(
+        &self,
+        _id: &DeviceRequestId,
+        _now_ms: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn device_request_state(
+        &self,
+        _id: &DeviceRequestId,
+        _now_ms: i64,
+    ) -> impl std::future::Future<Output = Result<Option<DeviceRequestState>, StoreError>> + Send
+    {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl InvitationStore for Unit {}
-impl RecoveryCodeStore for Unit {}
-impl SigningKeyStore for Unit {}
+impl RecoveryCodeStore for Unit {
+    fn consume_recovery_code(
+        &self,
+        _code: &PresentedRecoveryCode,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl SigningKeyStore for Unit {
+    fn register_signing_key(
+        &self,
+        _key: &NewSigningKey,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn switch_active_signing_key(
+        &self,
+        _key: &NewSigningKey,
+        _now_ms: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn active_signing_keys(
+        &self,
+        _alg: SigningAlg,
+    ) -> impl std::future::Future<Output = Result<Vec<SigningKeyId>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl AuditStore for Unit {}
 impl RevocationStore for Unit {}
 impl RateLimitStore for Unit {}
-impl IssuanceStore for Unit {}
+impl IssuanceStore for Unit {
+    fn issue_with_request_id(
+        &self,
+        _: &fandhe_auth_core::db_contract::NewIssuance,
+    ) -> impl std::future::Future<
+        Output = Result<fandhe_auth_core::db_contract::IssuanceOutcome, StoreError>,
+    > + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 
 fn block_on<F: Future>(fut: F) -> F::Output {
     let mut fut = std::pin::pin!(fut);
@@ -75,13 +149,12 @@ fn run(table: Vec<Case<Unit>>) -> (Report, usize) {
     (report, calls.get())
 }
 
-// TODO(TASK-587): 操作が入った領域から、ケースを流す試験に書き直す。
+// TODO(TASK-587): 操作が入ったほかの領域から、ケースを流す試験に書き直す（credential は下の別の試験）。
 #[test]
 fn every_domain_table_is_bound_to_its_trait_and_empty() {
     let all = [
         run(contract::audit::cases()),
         run(contract::auth_code::cases()),
-        run(contract::credential::cases()),
         run(contract::device_request::cases()),
         run(contract::invitation::cases()),
         run(contract::issuance::cases()),
@@ -94,8 +167,15 @@ fn every_domain_table_is_bound_to_its_trait_and_empty() {
         run(contract::token::cases()),
         run(contract::webauthn_state::cases()),
     ];
-    assert_eq!(all.len(), 14);
+    assert_eq!(all.len(), 13);
     for (report, calls) in all {
         assert_eq!((report.executed(), report.failed(), calls), (0, 0, 0));
     }
+}
+
+#[test]
+fn credential_table_has_one_case_and_unknown_is_a_failure() {
+    // 成否不明（Unknown）を「登録済み」に数えない（AUDB-28・AUDB-30）。
+    let (report, calls) = run(contract::credential::cases());
+    assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
 }
