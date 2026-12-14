@@ -7,6 +7,7 @@ use super::pkce::{
 };
 use crate::dpop::thumbprint::Sha256Port;
 use crate::ports::{Rng, RngError};
+use fandhe_auth_secret::SecretString;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -35,11 +36,14 @@ impl Rng for Failing {
 }
 
 /// 入力を記録し、決まった 32 バイトを返す代替の口。
-struct Recording(Mutex<Vec<Vec<u8>>>, [u8; 32]);
+struct Recording(Mutex<Vec<SecretString>>, [u8; 32]);
 
 impl Sha256Port for Recording {
     fn digest(&self, input: &[u8]) -> [u8; 32] {
-        self.0.lock().unwrap().push(input.to_vec());
+        // SECR-10: 入力は verifier そのもの（ASCII）なので、秘密値の型で保持する。
+        self.0.lock().unwrap().push(SecretString::new(
+            String::from_utf8_lossy(input).into_owned(),
+        ));
         self.1
     }
 }
@@ -97,7 +101,7 @@ fn plg6_challenge_is_base64url_of_port_digest() {
     let c = code_challenge(&v, &port);
     let seen = port.0.lock().unwrap();
     assert_eq!(seen.len(), 1);
-    assert_eq!(seen[0], v.expose().as_bytes());
+    assert_eq!(seen[0].expose(), v.expose());
     let s = c.as_str();
     assert_eq!(s.len(), 43);
     assert!(!s.contains(['=', '+', '/']));
