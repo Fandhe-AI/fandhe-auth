@@ -1,7 +1,7 @@
 //! 契約テストの本体（AUDB-1・AUDB-3・DPOL-37）。領域ごとの契約 trait を境界にしたケース表を置く。
 //!
 //! - 契約の操作を呼び、戻り値だけで合否を決める。ケースの id は `ADB-N`。
-//! - 表への登録は各領域の TASK が行う（今あるのは credential だけ）。0 件の表は実測なしで、契約の充足の根拠にしない（AUDB-6）。
+//! - 表への登録は各領域の TASK が行う（今あるのは credential と webauthn_state）。0 件の表は実測なしで、契約の充足の根拠にしない（AUDB-6）。
 //! - 試験の道具（[`crate::runner`]）とは別に置く。`#[cfg(test)]` の項目を本体から参照しない（AUDB-81）。
 
 pub mod audit;
@@ -18,3 +18,32 @@ pub mod session;
 pub mod signing_key;
 pub mod token;
 pub mod webauthn_state;
+
+use std::future::Future;
+use std::pin::Pin;
+use std::task::Poll;
+
+type Slot<'a, T> = (Pin<Box<dyn Future<Output = T> + Send + 'a>>, Option<T>);
+
+/// ランタイムを持たない join。表の順に poll し、全部終わったら結果を順に返す。
+pub(crate) fn join_all<'a, T: Send + 'a>(
+    futs: Vec<Pin<Box<dyn Future<Output = T> + Send + 'a>>>,
+) -> impl Future<Output = Vec<T>> + Send + 'a {
+    let mut slots: Vec<Slot<'a, T>> = futs.into_iter().map(|f| (f, None)).collect();
+    std::future::poll_fn(move |cx| {
+        let mut pending = false;
+        for (fut, out) in slots.iter_mut() {
+            if out.is_none() {
+                match fut.as_mut().poll(cx) {
+                    Poll::Ready(v) => *out = Some(v),
+                    Poll::Pending => pending = true,
+                }
+            }
+        }
+        if pending {
+            Poll::Pending
+        } else {
+            Poll::Ready(slots.iter_mut().filter_map(|(_, o)| o.take()).collect())
+        }
+    })
+}
