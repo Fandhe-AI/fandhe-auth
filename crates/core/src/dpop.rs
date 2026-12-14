@@ -80,6 +80,12 @@ mod method;
 mod nonce_key;
 #[cfg(test)]
 mod nonce_key_tests;
+#[cfg(test)]
+mod port_contract_tests;
+#[cfg(test)]
+mod port_fakes;
+#[cfg(test)]
+mod port_swap_tests;
 mod public_url;
 #[cfg(test)]
 mod public_url_tests;

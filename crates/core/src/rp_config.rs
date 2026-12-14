@@ -7,7 +7,7 @@
 //!
 //! 区分ごとの許可の幅（`localhost`・http の origin・公開サフィックス）の検査は、`PKEY-40` の検査関数
 //! （仮称 `RpConfig::validate(profile)`）が受け持つ。開発の区分の規則は #404（TASK-197 の 3/8）で入った。
-//! 本番の区分の規則は #405（受理の条件。下記）と #406（localhost）・#408（http の origin）の名前の付いた拒否、型の本体と公開は TASK-781（#5445）が追う。名前（`RpProfile`・`Development`・`Production`）は仮称で、spec に定めが無い（人が決める）。
+//! 本番の区分の規則は #405（受理の条件。下記）と #406〜#408（名前の付いた拒否。#406〜#408 は実装済み）、型の本体と公開は TASK-781（#5445）が追う。名前（`RpProfile`・`Development`・`Production`）は仮称で、spec に定めが無い（人が決める）。
 //! 根拠の行は検討中のものを含み、この型があることは各行を満たしたことを意味しない（`ACPT-7`）。
 //!
 //! # 検査の結果の契約（TASK-197 の 2/8。`PKEY-17`・`PKEY-19`・`PKEY-40`）
@@ -19,7 +19,7 @@
 //! 本番の区分（`PKEY-17`・`PKEY-18`・`PKEY-40`）は、RP ID が正規形の DNS 名（2 ラベル以上・`localhost` でない）で、全ての origin が
 //! 正規形の `https://<host>[:<port>]` かつ host が RP ID と等しいか `.` + RP ID で終わる組だけを受理する。
 //! `localhost` と `*.localhost` の RP ID は `ProductionRpIdLocalhost` で拒否する（`PKEY-18`・`PKEY-24`）。
-//! 未実装の名前付き拒否（http の origin #408）は `ProductionRulesPending` で拒否する（fail-closed）。
+//! http の origin は `ProductionOriginNotHttps` で拒否する（`PKEY-19`。#408）。
 //! 公開サフィックスの RP ID（Public Suffix List の項目そのもの。ICANN・private の両方。`com`・`co.jp`・`herokuapp.com`・
 //! `cloudfront.net` 等と、1 ラベルの名前）は `psl` で判定し（下限は 2.1.278 で、版は Cargo.lock で固定する。psl を足すことは利用者の決定 2026-12-14。完全一致の固定をやめたのは監査の指摘による main の判断）、
 //! `ProductionRpIdPublicSuffix` で拒否する（`PKEY-19`。#407）。リストに無い末尾ラベル（`test` 等）の名前そのものも 1 ラベルなので拒否し、
@@ -83,8 +83,8 @@ pub(crate) enum RejectReason {
     DevelopmentOriginNotLocalhost,
     /// origin の許可リストが空。
     NoOrigin,
-    /// 本番の区分で名前の付いた規則が未実装の拒否（http の origin #408）。
-    ProductionRulesPending,
+    /// 本番の区分で origin の許可リストに http の origin がある（`PKEY-19`・`PKEY-40` (c)。#408）。
+    ProductionOriginNotHttps,
     /// 本番の区分で RP ID が `localhost` または `.localhost` で終わる名前（`PKEY-18`・`PKEY-24`・`PKEY-40` (b)）。
     /// `*.localhost` も含めるのは、狭めると PSL 上の登録可能名として受理に変わるため（fail-closed の維持）。
     ProductionRpIdLocalhost,
@@ -221,9 +221,9 @@ impl RpConfig {
                         None => return reject(RejectReason::ProductionOriginMalformed),
                     }
                 }
-                // TODO(#408): http の origin を名前の付いた理由に置き換える。
+                // PKEY-19・PKEY-40 (c): http の origin は host の一致の判定より先に拒否する。
                 if parsed.iter().any(|(https, _)| !https) {
-                    return reject(RejectReason::ProductionRulesPending);
+                    return reject(RejectReason::ProductionOriginNotHttps);
                 }
                 if !parsed
                     .iter()
@@ -584,17 +584,91 @@ mod tests {
         }
     }
 
-    // PKEY-19: http の origin は #408 が名前を付けるまで拒否。
+    // PKEY-19・PKEY-40 (c): http の origin を許可リストに入れた 10 組は全て拒否（TASK-197 7/8）。
     #[test]
-    fn production_rejects_http_origin_until_408() {
-        for origins in [
-            vec!["http://auth.example.test"],
-            vec!["https://auth.example.test", "http://auth.example.test"],
-        ] {
+    fn production_rejects_http_origin_pairs() {
+        let pairs: [(&str, &[&str]); 10] = [
+            ("auth.example.test", &["http://auth.example.test"]),
+            ("auth.example.test", &["http://auth.example.test:8080"]),
+            ("auth.example.test", &["http://app.auth.example.test"]),
+            (
+                "auth.example.test",
+                &["https://auth.example.test", "http://auth.example.test"],
+            ),
+            (
+                "auth.example.test",
+                &["http://auth.example.test", "https://auth.example.test"],
+            ),
+            (
+                "auth.example.test",
+                &[
+                    "https://app.auth.example.test",
+                    "https://auth.example.test:8443",
+                    "http://a.b.auth.example.test",
+                ],
+            ),
+            ("example.com", &["http://example.com"]),
+            ("example.com", &["http://auth.example.com:8443"]),
+            ("example.co.jp", &["http://a.example.co.jp"]),
+            ("foo.herokuapp.com", &["http://foo.herokuapp.com"]),
+        ];
+        assert_eq!(pairs.len(), 10);
+        for (rp_id, origins) in pairs {
             assert_eq!(
-                reason(prod("auth.example.test", &origins)),
-                RejectReason::ProductionRulesPending,
-                "{origins:?}"
+                reason(prod(rp_id, origins)),
+                RejectReason::ProductionOriginNotHttps,
+                "{rp_id} {origins:?}"
+            );
+            // 陽性対照: http だけを https に替えた組は受理される。
+            let https: Vec<String> = origins
+                .iter()
+                .map(|o| o.replacen("http://", "https://", 1))
+                .collect();
+            let https: Vec<&str> = https.iter().map(String::as_str).collect();
+            assert!(prod(rp_id, &https).is_ok(), "{rp_id} {https:?}");
+        }
+    }
+
+    // PKEY-19: http で host も RP ID の下位でない組は、http の理由が先に返る（判定の順序）。
+    #[test]
+    fn production_http_is_checked_before_suffix_match() {
+        assert_eq!(
+            reason(prod("auth.example.test", &["http://other.test"])),
+            RejectReason::ProductionOriginNotHttps
+        );
+    }
+
+    // 既定の port の明示は形式不正のまま（http の理由にならない）。
+    #[test]
+    fn production_http_default_port_is_malformed() {
+        assert_eq!(
+            reason(prod("auth.example.test", &["http://auth.example.test:80"])),
+            RejectReason::ProductionOriginMalformed
+        );
+    }
+
+    // PKEY-19・PKEY-40 (c): 公開サフィックスの RP ID の 10 組は全て拒否（TASK-197 6/8 の 10 組）。
+    #[test]
+    fn production_rejects_ten_public_suffix_pairs() {
+        let rp_ids = [
+            "com",
+            "test",
+            "jp",
+            "co.uk",
+            "co.jp",
+            "ne.jp",
+            "herokuapp.com",
+            "cloudfront.net",
+            "netlify.app",
+            "foo.kawasaki.jp",
+        ];
+        assert_eq!(rp_ids.len(), 10);
+        for rp_id in rp_ids {
+            let origin = format!("https://app.{rp_id}");
+            assert_eq!(
+                reason(prod(rp_id, &[origin.as_str()])),
+                RejectReason::ProductionRpIdPublicSuffix,
+                "{rp_id}"
             );
         }
     }
