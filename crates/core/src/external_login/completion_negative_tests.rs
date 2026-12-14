@@ -169,7 +169,7 @@ fn plg1_lookalike_connection_ids_are_rejected_by_exact_bytes() {
         let r = rig.complete(
             &presented(&out),
             Some(&bind("b-1")),
-            &ConnectionId::new(look).unwrap_or_else(|_| conn("x")),
+            &ConnectionId::new(look).unwrap(),
             FlowPurpose::Login,
         );
         assert_eq!(reason(r), R::ConnectionMismatch, "{look:?}");
