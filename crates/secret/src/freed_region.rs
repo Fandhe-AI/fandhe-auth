@@ -156,4 +156,59 @@ mod tests {
     fn window_too_long_panics() {
         count_value_windows(&[0u8; 4], &sample(4), 5);
     }
+
+    // --- SECR-22: 破棄後の領域に元の値が残らない試験と陽性対照（TASK-517 3/4）---
+
+    /// 0 を含まず、窓の繰り返しが少ない ASCII の値（94 バイト以内なら全バイトが異なる）。
+    fn ascii_value(n: usize) -> Vec<u8> {
+        (0..n)
+            .map(|i| u8::try_from(0x21 + (i * 37 + 11) % 94).unwrap())
+            .collect()
+    }
+
+    /// 破棄の前に領域を控えて全窓の存在を確かめ、破棄し、確保を挟まず読んで残った窓の数を返す。
+    fn windows_after_drop<T>(value: &[u8], holder: T, bytes_of: impl Fn(&T) -> &[u8]) -> usize {
+        let window = value.len().div_ceil(2);
+        let mut reader =
+            RegionReader::prepare(Region::of_bytes(bytes_of(&holder))).expect("prepare");
+        let before = count_value_windows(read_or_env_fail(&mut reader), value, window);
+        assert!(
+            before == value.len() - window + 1,
+            "value not found before drop: {before}"
+        );
+        drop(holder);
+        count_value_windows(read_or_env_fail(&mut reader), value, window)
+    }
+
+    fn secret_string_windows_after_drop(len: usize) -> usize {
+        let expected = ascii_value(len);
+        let s = String::from_utf8(expected.clone()).expect("ascii");
+        windows_after_drop(&expected, crate::SecretString::new(s), |s| {
+            s.expose().as_bytes()
+        })
+    }
+
+    fn plain_string_windows_after_drop(len: usize) -> usize {
+        let expected = ascii_value(len);
+        let s = String::from_utf8(expected.clone()).expect("ascii");
+        windows_after_drop(&expected, s, |s| s.as_bytes())
+    }
+
+    /// SECR-22: 消去しない素の `String` では値が見つかる（陽性対照。検出力の根拠）。
+    #[test]
+    fn plain_string_value_is_found_after_drop() {
+        for len in [64, 160] {
+            let n = plain_string_windows_after_drop(len);
+            assert!(n >= 1, "positive control found no windows (len={len})");
+        }
+    }
+
+    /// SECR-22: 同じ手順で `SecretString` の破棄後は値の窓が 0 件。
+    #[test]
+    fn secret_string_value_is_not_found_after_drop() {
+        for len in [64, 160] {
+            let n = secret_string_windows_after_drop(len);
+            assert!(n == 0, "remaining windows: {n} (len={len})");
+        }
+    }
 }
