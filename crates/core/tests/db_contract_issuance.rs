@@ -1,0 +1,149 @@
+//! TASK-604 1/6: 冪等な発行の契約の形が crate の外から実装・呼び出せる（AUDB-28）。
+//!
+//! 〔モック〕。形の確認だけで、AUDB-28 の充足の根拠にならない。切断の試験は #825、変異は #826。
+
+use std::collections::HashSet;
+use std::future::Future;
+use std::sync::Mutex;
+use std::task::{Context, Poll, Waker};
+
+use fandhe_auth_core::db_contract::{
+    IssuanceOutcome, IssuanceRequestId, IssuanceStore, NewIssuance, StoreError,
+};
+
+fn block_on<F: Future>(f: F) -> F::Output {
+    let mut f = std::pin::pin!(f);
+    let mut cx = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+            return v;
+        }
+    }
+}
+
+/// 切断の模擬: 書いてから、または書く前に `Unknown` を返す。
+#[derive(Clone, Copy, PartialEq)]
+enum Drop {
+    None,
+    AfterWrite,
+    BeforeWrite,
+}
+
+struct Mock {
+    rows: Mutex<HashSet<Vec<u8>>>,
+    drop_next: Mutex<Drop>,
+}
+
+impl Mock {
+    fn new(d: Drop) -> Self {
+        Self {
+            rows: Mutex::new(HashSet::new()),
+            drop_next: Mutex::new(d),
+        }
+    }
+    fn count(&self) -> usize {
+        self.rows.lock().unwrap().len()
+    }
+}
+
+impl IssuanceStore for Mock {
+    fn issue_with_request_id(
+        &self,
+        issuance: &NewIssuance,
+    ) -> impl Future<Output = Result<IssuanceOutcome, StoreError>> + Send {
+        let d = std::mem::replace(&mut *self.drop_next.lock().unwrap(), Drop::None);
+        let r = if d == Drop::BeforeWrite {
+            Err(StoreError::Unknown)
+        } else {
+            let fresh = self
+                .rows
+                .lock()
+                .unwrap()
+                .insert(issuance.request_id().as_bytes().to_vec());
+            if d == Drop::AfterWrite {
+                Err(StoreError::Unknown)
+            } else if fresh {
+                Ok(IssuanceOutcome::Issued)
+            } else {
+                Ok(IssuanceOutcome::AlreadyIssued)
+            }
+        };
+        std::future::ready(r)
+    }
+}
+
+fn issuance(b: &[u8]) -> NewIssuance {
+    NewIssuance::new(IssuanceRequestId::new(b.to_vec()).unwrap())
+}
+
+#[test]
+fn request_id_rejects_empty_and_keeps_bytes() {
+    assert!(IssuanceRequestId::new(vec![]).is_none());
+    let id = IssuanceRequestId::new(vec![1, 2, 3]).unwrap();
+    assert_eq!(id.as_bytes(), &[1, 2, 3]);
+}
+
+#[test]
+fn debug_does_not_show_request_id() {
+    let bytes = vec![0xAB, 0xCD, 0x7E, 0x91];
+    let n = NewIssuance::new(IssuanceRequestId::new(bytes.clone()).unwrap());
+    let out = format!("{:?} {:?}", n, n.request_id());
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    assert!(!out.to_lowercase().contains(&hex));
+    assert!(!out.contains("171, 205") && !out.contains("[171"));
+}
+
+#[test]
+fn same_request_id_is_issued_once() {
+    let m = Mock::new(Drop::None);
+    let i = issuance(b"req-1");
+    assert_eq!(
+        block_on(m.issue_with_request_id(&i)),
+        Ok(IssuanceOutcome::Issued)
+    );
+    assert_eq!(
+        block_on(m.issue_with_request_id(&i)),
+        Ok(IssuanceOutcome::AlreadyIssued)
+    );
+    assert_eq!(m.count(), 1);
+}
+
+#[test]
+fn unknown_after_write_is_not_success_and_retry_is_not_double() {
+    let m = Mock::new(Drop::AfterWrite);
+    let i = issuance(b"req-2");
+    assert_eq!(
+        block_on(m.issue_with_request_id(&i)),
+        Err(StoreError::Unknown)
+    );
+    assert_eq!(
+        block_on(m.issue_with_request_id(&i)),
+        Ok(IssuanceOutcome::AlreadyIssued)
+    );
+    assert_eq!(m.count(), 1);
+}
+
+#[test]
+fn unknown_before_write_then_retry_issues_once() {
+    let m = Mock::new(Drop::BeforeWrite);
+    let i = issuance(b"req-3");
+    assert_eq!(
+        block_on(m.issue_with_request_id(&i)),
+        Err(StoreError::Unknown)
+    );
+    assert_eq!(
+        block_on(m.issue_with_request_id(&i)),
+        Ok(IssuanceOutcome::Issued)
+    );
+    assert_eq!(m.count(), 1);
+}
+
+#[test]
+fn future_and_store_are_send_sync() {
+    fn assert_send<T: Send>(_: &T) {}
+    fn assert_ss<T: Send + Sync>() {}
+    assert_ss::<Mock>();
+    let m = Mock::new(Drop::None);
+    let i = issuance(b"x");
+    assert_send(&m.issue_with_request_id(&i));
+}
