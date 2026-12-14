@@ -14,7 +14,7 @@ fn new_has_seven_day_retention() {
     assert_eq!(c.change_feed_retention(), SEVEN_DAYS);
 }
 
-/// HOST-17・HOST-19・IDLK-22・RVPG-62: 未決・組込み先の値は未設定。
+/// HOST-17・HOST-19・IDLK-22・RVPG-62・PLG-4: 未決・組込み先の値は未設定。
 #[test]
 fn new_leaves_undecided_values_unset() {
     let c = AuthConfig::new();
@@ -22,6 +22,7 @@ fn new_leaves_undecided_values_unset() {
     assert_eq!(c.first_passkey_grant_ttl(), None);
     assert_eq!(c.status_probe_interval(), None);
     assert_eq!(c.status_snapshot_max_age(), None);
+    assert_eq!(c.external_login_flow_ttl(), None);
 }
 
 #[test]
@@ -55,7 +56,11 @@ fn with_setters_change_only_their_field() {
     assert_eq!(c.status_probe_interval(), Some(d));
     assert_eq!(c.status_snapshot_max_age(), None);
 
-    let c = base.with_status_snapshot_max_age(d);
+    let c = base.clone().with_status_snapshot_max_age(d);
     assert_eq!(c.status_snapshot_max_age(), Some(d));
     assert_eq!(c.status_probe_interval(), None);
+
+    let c = base.with_external_login_flow_ttl(d);
+    assert_eq!(c.external_login_flow_ttl(), Some(d));
+    assert_eq!(c.status_snapshot_max_age(), None);
 }

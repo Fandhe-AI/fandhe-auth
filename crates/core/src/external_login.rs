@@ -12,9 +12,9 @@
 //! 境界: I/O・時刻・乱数・ログを持たない（`DPOL-1`）。接続の登録簿は組込み先が [`ConnectionLookup`] で渡し、
 //! 呼び出し元は組込み先の開始のハンドラで、本体は判定だけを返す。
 //!
-//! 入口 `begin_external_login` は `pub(crate)` で crate の外から呼べない（利用者の決定 2026-12-01。M1）。期限 `expires_at_ms` を
-//! 検査せずに受け、`PLG-4`・`HOST-17` は検査（`validate`）を通した値から取ることを求めるため。検査を通した期限の型ができたら
-//! 公開し直す（期限の引数の型が変わる破壊的変更。TODO(#5391)）。入口が外に出ないので [`BeginRequest`]・[`BeginOutcome`]・
+//! 入口 `begin_external_login` は `pub(crate)` で crate の外から呼べない（利用者の決定 2026-12-01。M1）。期限は設定の項目の検査を
+//! 通した `FlowExpiry` で受けるが、`validate`（#5294）と数値の境界（#5295）がまだ無く、保存の契約も crate 内のため、
+//! 公開し直すのは両方が決まってから（TODO(TASK-793)）。入口が外に出ないので [`BeginRequest`]・[`BeginOutcome`]・
 //! [`FlowState`] などは今は外から作れないが、公開し直すときの型の名前・欄の形を変えないため公開のまま残し、下の `compile_fail` で確かめ続ける。
 //!
 //! 状態: 名前・置き場・module 名はすべて仮称で〔提案〕、人の確認待ち（ACPT-7）。この module があることは `PLG-1` を満たしたことを
@@ -32,7 +32,7 @@
 //! `FlowState` には持たせず `BeginOutcome` で返す。保存の鍵は組込み先の口で `state` から作る（`flow_store`）。
 //!
 //! やらないこと（受け先）: 処理 ID の生成（呼び出し元から受ける。`DPOL-3`）／
-//! 保存と一度だけの消費の契約は `flow_store` module に置く（TASK-729 5/10。メモリ実装は試験専用）。契約の公開と置き場 → `TASK-793`／期限の値と判定 → #5391・#5392／
+//! 保存と一度だけの消費の契約は `flow_store` module に置く（TASK-729 5/10。メモリ実装は試験専用）。契約の公開と置き場 → `TASK-793`／期限の判定 → #5392／
 //! `return_to` → `TASK-774`／連結の目的での本人への結び付け → `TASK-752`／`nonce`・`code_verifier` → `TASK-730`／
 //! 接続の登録の検査・方式の列挙 → `TASK-743`／Plugin の登録 → `TASK-738`／無効化された接続の拒否（`PLG-40`）→ `TASK-746`。
 //!
@@ -402,7 +402,6 @@ impl PinnedConnection {
 ///
 /// `#[non_exhaustive]` を付けない理由: 欄が非公開で、crate の外から構造体リテラルで作れないため。
 // TODO(TASK-793): 保存先から組み立て直す公開の口の形を人に確かめる（組込み先の保存の実装が返す必要がある）。
-// TODO(#5391): 期限は設定（`HOST-17`）の検査を通した値から導く。今は呼び出し元が渡す。
 #[derive(Debug, Clone)]
 pub struct FlowState {
     pinned: PinnedConnection,
@@ -413,20 +412,20 @@ pub struct FlowState {
 }
 
 impl FlowState {
-    /// 固定した接続から作る。crate 内だけ（`PLG-1`）。`expires_at_ms` は UTC のミリ秒（`AUDB-16`）。
+    /// 固定した接続から作る。crate 内だけ（`PLG-1`）。期限は設定の検査を通した値で、UTC のミリ秒で持つ（`AUDB-16`）。
     pub(crate) fn pin(
         pinned: PinnedConnection,
         flow_id: FlowId,
         purpose: FlowPurpose,
         binding: BindingDigest,
-        expires_at_ms: i64,
+        expiry: FlowExpiry,
     ) -> Self {
         Self {
             pinned,
             flow_id,
             purpose,
             binding,
-            expires_at_ms,
+            expires_at_ms: expiry.as_millis(),
         }
     }
 
@@ -559,9 +558,7 @@ impl std::error::Error for BeginError {}
 
 /// 外部ログインを開始する。登録済みの接続だけを選べる（`PLG-1`）。
 ///
-/// `pub(crate)`: 期限 `expires_at_ms` を検査せずに受けるため、crate の外に出さない（利用者の決定 2026-12-01。`PLG-4`・`HOST-17`）。
-/// 検査を通した期限の型ができてから公開し直す。
-// TODO(#5391): 検査を通した期限の型を受ける形にして、公開し直す。
+/// `pub(crate)`: `validate`（#5294）と数値の境界（#5295）が揃うまで crate の外に出さない（利用者の決定 2026-12-01。`PLG-4`・`HOST-17`）。
 ///
 /// 目的が [`FlowPurpose::Link`]・[`FlowPurpose::StepUp`] なら拒否する。本人（セッション）への結び付けが無いまま
 /// 状態を作らないため（`IDLK-5`・`PLG-2`。受け先は `TASK-752`）。外向きの形は他の拒否と同じ。
@@ -570,21 +567,21 @@ impl std::error::Error for BeginError {}
 /// 引けなければ拒否する。引けても、結果の接続 ID が要求とバイト列で完全に一致しなければ拒否する
 /// （組込み先の実装が大小文字を区別しない・前方一致で引く等でも、本体の側で完全一致を強制する）。
 /// Plugin の識別子は登録簿の結果から取り、要求からは取らない。
-/// 処理 ID は呼び出し元が渡し（`DPOL-3`）、期限は UTC のミリ秒で渡す（暫定。#5391）。
+/// 処理 ID は呼び出し元が渡し（`DPOL-3`）、期限は設定の検査を通した `FlowExpiry` で渡す（`PLG-4`）。
 /// `state` は `rng` から作る。乱数が使えなければ拒否する（`PLG-5`・`HOST-2`）。
 /// 結び付けの値は `binding_port` で比較用の形にして持ち、空・口の失敗は拒否する（`PLG-2`・`AUDB-73`）。
 #[cfg_attr(
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until the validated expiry type lands (#5391); only tests call this yet"
+        reason = "crate-private until validate and the bounds land (#5294, #5295); only tests call this yet"
     )
 )]
 pub(crate) fn begin_external_login(
     request: &BeginRequest,
     connections: &impl ConnectionLookup,
     flow_id: FlowId,
-    expires_at_ms: i64,
+    expiry: FlowExpiry,
     rng: &dyn Rng,
     binding_port: &dyn BrowserBindingPort,
 ) -> Result<BeginOutcome, BeginError> {
@@ -627,12 +624,14 @@ pub(crate) fn begin_external_login(
     };
     Ok(BeginOutcome {
         state,
-        flow_state: FlowState::pin(pinned, flow_id, request.purpose, digest, expires_at_ms),
+        flow_state: FlowState::pin(pinned, flow_id, request.purpose, digest, expiry),
     })
 }
 
 mod binding;
 mod flow_store;
+mod flow_ttl;
+use flow_ttl::FlowExpiry;
 #[cfg(test)]
 mod memory_flow_store;
 use binding::{BindingDigest, BrowserBindingPort};
@@ -648,6 +647,8 @@ mod binding_tests;
 mod flow_state_tests;
 #[cfg(test)]
 mod flow_store_tests;
+#[cfg(test)]
+mod flow_ttl_tests;
 #[cfg(test)]
 mod output_secrecy_tests;
 #[cfg(test)]
@@ -679,7 +680,7 @@ mod tests {
             request,
             reg,
             FlowId::new("flow-1").unwrap(),
-            1_000,
+            super::flow_ttl_tests::expiry_at(1_000),
             &super::state_tests::Seq::new(),
             &super::binding_tests::MapPort::new(),
         )

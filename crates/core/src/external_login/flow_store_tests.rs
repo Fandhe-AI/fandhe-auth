@@ -82,7 +82,7 @@ fn begin(seq: &Seq, binding: &str) -> BeginOutcome {
         &req,
         &One,
         FlowId::new("flow-1").unwrap(),
-        EXP,
+        super::flow_ttl_tests::expiry_at(EXP),
         seq,
         &MapPort::new(),
     )
@@ -158,7 +158,7 @@ fn begin_with_port(port: &MapPort) -> BeginOutcome {
         &req,
         &One,
         FlowId::new("flow-1").unwrap(),
-        EXP,
+        super::flow_ttl_tests::expiry_at(EXP),
         &Seq::new(),
         port,
     )

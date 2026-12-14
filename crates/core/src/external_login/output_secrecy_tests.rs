@@ -229,7 +229,7 @@ fn begin(req: &BeginRequest, lookup: &Lookup, rng: &dyn Rng) -> Result<BeginOutc
         req,
         lookup,
         FlowId::new("flow-1").unwrap(),
-        1_000,
+        super::flow_ttl_tests::expiry_at(1_000),
         rng,
         &super::binding_tests::MapPort::new(),
     )
