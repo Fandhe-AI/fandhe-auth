@@ -1,5 +1,5 @@
 //! ADB-1（AUDB-8）の同時登録ケースを、試験専用の偽の実装で確かめる（TASK-587 3/4）。
-//! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。一意制約を外す変異 M1-1 は #716。
+//! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。別の本人の登録は ADB-1 の中で強めた。変異 M1-1 は `tests/mutation/credential_m1_1.rs`。
 
 use fandhe_auth_core::db_contract::{CredentialStore, NewCredential, Rejection, StoreError};
 use fandhe_auth_db_tests::contract;
@@ -36,6 +36,27 @@ impl CredentialStore for Correct {
             .lock()
             .expect("lock")
             .insert(c.credential_id().as_bytes().to_vec());
+        std::future::ready(if fresh {
+            Ok(())
+        } else {
+            Err(StoreError::Rejected(Rejection::AlreadyRegistered))
+        })
+    }
+}
+
+/// 一意を (本人, ID) の組で見る。別の本人からの同じ ID を通してしまう。
+#[derive(Default)]
+struct PerPrincipalUnique(Mutex<HashSet<(Vec<u8>, Vec<u8>)>>);
+impl CredentialStore for PerPrincipalUnique {
+    fn register_credential(
+        &self,
+        c: &NewCredential,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let key = (
+            c.principal().as_bytes().to_vec(),
+            c.credential_id().as_bytes().to_vec(),
+        );
+        let fresh = self.0.lock().expect("lock").insert(key);
         std::future::ready(if fresh {
             Ok(())
         } else {
@@ -91,5 +112,11 @@ fn store_without_uniqueness_fails() {
 #[test]
 fn retryable_is_not_counted_as_already_registered() {
     let r = run(RetryableDup::default);
+    assert_eq!((r.executed(), r.failed()), (1, 1));
+}
+
+#[test]
+fn uniqueness_per_principal_fails() {
+    let r = run(PerPrincipalUnique::default);
     assert_eq!((r.executed(), r.failed()), (1, 1));
 }

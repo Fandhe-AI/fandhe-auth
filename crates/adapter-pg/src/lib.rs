@@ -2,15 +2,19 @@
 //!
 //! 本番のビルドには含めない。本番の DB 実装と migration は組込み先の担当で、ここでは作らない
 //! （DPOL-38・LIB-14）。名前・置き場は仮称で、人の確認待ち。
-//! WebAuthn の state の参照実装も同じ crate に置く（TASK-588 2/4。AUDB-9）。
-//! この実装の合格は組込み先の実装の合格に数えず、AUDB-8・AUDB-9・AUDB-13 の確定にもならない（ACPT-7）。
+//! WebAuthn の state の参照実装（TASK-588 2/4。AUDB-9）と、復旧コードの 1 コード 1 行の保存と消費（TASK-590 2/4。AUDB-12）も同じ crate に置く。
+//! この実装の合格は組込み先の実装の合格に数えず、AUDB-8・AUDB-9・AUDB-12・AUDB-13 の確定にもならない（ACPT-7）。
 
 #![forbid(unsafe_code)]
 
 mod credential;
 mod device_request;
+mod recovery_code;
 mod webauthn_state;
 
 pub use credential::{PgCredentialStore, install_schema};
 pub use device_request::{PgDeviceRequestStore, install_device_request_schema};
+pub use recovery_code::{
+    PgRecoveryCodeStore, consume_recovery_code_in, install_recovery_code_schema,
+};
 pub use webauthn_state::{PgWebauthnStateStore, install_webauthn_state_schema};
