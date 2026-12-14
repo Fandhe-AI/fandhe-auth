@@ -52,6 +52,8 @@ mod d13_tests;
 #[cfg(test)]
 mod d14_start_tests;
 #[cfg(test)]
+mod d14_token_resource_tests;
+#[cfg(test)]
 mod d1_d2_tests;
 #[cfg(test)]
 mod d3_tests;
