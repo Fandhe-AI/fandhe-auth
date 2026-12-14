@@ -346,4 +346,15 @@ fn host_13_external_login_event_kinds_do_not_print_secrets() {
     assert_clean("external-login-events", &outs, &reg);
 }
 
+// HOST-13: 連結・解除の拒否の種別も列挙子名だけの確認で、AAUD-30 を満たしたことではない。
+#[test]
+fn host_13_identity_link_event_kinds_do_not_print_secrets() {
+    use crate::auth_event_sink::AuthEvent as E;
+    let reg = registry();
+    let mut outs = Vec::new();
+    outs.extend(dumps(&E::ExternalIdentityLinkRejected {}));
+    outs.extend(dumps(&E::ExternalIdentityUnlinkRejected {}));
+    assert_clean("identity-link-events", &outs, &reg);
+}
+
 // TODO(TASK-752): 欄が入ったら、欄の値ごとの走査と値・長さへの非依存（assert_value_independent）に広げる。

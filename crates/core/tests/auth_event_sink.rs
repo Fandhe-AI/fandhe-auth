@@ -62,6 +62,8 @@ fn classify(ev: &AuthEvent) -> u8 {
         | AuthEvent::ExternalLoginBeginRejected { .. }
         | AuthEvent::ExternalLoginSucceeded { .. }
         | AuthEvent::ExternalLoginCompletionRejected { .. } => 2,
+        AuthEvent::ExternalIdentityLinkRejected { .. }
+        | AuthEvent::ExternalIdentityUnlinkRejected { .. } => 3,
         _ => 1,
     }
 }
