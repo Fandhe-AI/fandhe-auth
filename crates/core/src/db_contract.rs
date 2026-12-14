@@ -14,9 +14,14 @@
 //! - 書き込みの操作 1 つは、1 文の条件付き更新か 1 つのトランザクションで完結する（AUDB-2）。
 //!   「読んでから書く」の 2 呼び出しに割らず、トランザクション・接続・ロックの開始と終了を操作として外に出さない（AUDB-3・DPOL-37）。
 //!   一度だけの性質は DB の条件で守り（AUDB-15）、期限は引数で受けた時刻で判定する（AUDB-16）。領域ごとの単位は各 trait の doc を見る。
+//! - `HOST-11` が挙げる状態を変える操作は [`Recorded`] を引数に取り、状態と記録を同じ単位で書く。
+//!   契約の外の記録（`AuthEventSink`）で代えない。
 //! - 具体的な問い合わせ文・ロック・DB の誤りコード・DB の具象型を、引数・戻り値・誤り型に出さない
 //!   （AUDB-3・AUDB-5・DPOL-37・LIB-3）。
 //! - DB ドライバ・非同期ランタイムに依存しない（DPOL-1・LIB-2）。時刻は引数で受ける（AUDB-16・DPOL-3）。
+//!
+//! 運用・検査用の口は、組込み先が本番の依存から外せる別の crate か feature に置く（DPOL-38）。読み取り専用で書き込みを持たない（AUDB-1）。
+//! 領域の trait はその口を上位 trait に求めない。混ざらないことは `tests/db_contract_write_ops.rs` の R3 が見る。
 //!
 //! 置かないもの: 運用・検査用の口（置き場は組込み先。DPOL-38）、メモリの代替アダプター（LIB-6）、契約テスト本体。
 //! Plugin の登録簿を引く口（[`crate::external_login`]）は AUDB の契約ではないので、ここへ移さない。領域ごとの trait（14 個）を置いた。どれもメソッドを持たず、操作は後続の段で足す。
@@ -64,6 +69,7 @@ mod invitation;
 mod issuance;
 mod principal;
 mod rate_limit;
+mod recorded_change;
 mod recovery_code;
 mod revocation;
 mod session;
@@ -79,6 +85,7 @@ pub use invitation::InvitationStore;
 pub use issuance::IssuanceStore;
 pub use principal::PrincipalStore;
 pub use rate_limit::RateLimitStore;
+pub use recorded_change::{ChangeKind, ChangeRecord, Recorded};
 pub use recovery_code::RecoveryCodeStore;
 pub use revocation::RevocationStore;
 pub use session::SessionStore;

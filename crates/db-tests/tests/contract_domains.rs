@@ -1,0 +1,79 @@
+//! TASK-584 5/8: 14 領域の契約テストの表が契約 trait に結び付く（AUDB-1）。
+//!
+//! 空の型はストレージを持たず、メモリ実装（TASK-716）でも DB の実装でもない。
+//! 表は 0 件で、0 件の実行は実測なし。契約の充足の根拠にならない（AUDB-6）。
+
+use fandhe_auth_core::db_contract::{
+    AuditStore, AuthCodeStore, CredentialStore, DeviceRequestStore, InvitationStore, IssuanceStore,
+    PrincipalStore, RateLimitStore, RecoveryCodeStore, RevocationStore, SessionStore,
+    SigningKeyStore, TokenStore, WebauthnStateStore,
+};
+use fandhe_auth_db_tests::contract;
+use fandhe_auth_db_tests::runner::{Case, Report, run_cases};
+use std::cell::Cell;
+use std::future::Future;
+use std::task::{Context, Poll, Waker};
+
+struct Unit;
+impl PrincipalStore for Unit {}
+impl CredentialStore for Unit {}
+impl WebauthnStateStore for Unit {}
+impl AuthCodeStore for Unit {}
+impl TokenStore for Unit {}
+impl SessionStore for Unit {}
+impl DeviceRequestStore for Unit {}
+impl InvitationStore for Unit {}
+impl RecoveryCodeStore for Unit {}
+impl SigningKeyStore for Unit {}
+impl AuditStore for Unit {}
+impl RevocationStore for Unit {}
+impl RateLimitStore for Unit {}
+impl IssuanceStore for Unit {}
+
+fn block_on<F: Future>(fut: F) -> F::Output {
+    let mut fut = std::pin::pin!(fut);
+    let mut cx = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
+            return v;
+        }
+    }
+}
+
+fn run(table: Vec<Case<Unit>>) -> (Report, usize) {
+    let calls = Cell::new(0usize);
+    let report = block_on(run_cases(
+        "unit",
+        || {
+            calls.set(calls.get() + 1);
+            Unit
+        },
+        &table,
+    ));
+    (report, calls.get())
+}
+
+// TODO(TASK-587): 操作が入った領域から、ケースを流す試験に書き直す。
+#[test]
+fn every_domain_table_is_bound_to_its_trait_and_empty() {
+    let all = [
+        run(contract::audit::cases()),
+        run(contract::auth_code::cases()),
+        run(contract::credential::cases()),
+        run(contract::device_request::cases()),
+        run(contract::invitation::cases()),
+        run(contract::issuance::cases()),
+        run(contract::principal::cases()),
+        run(contract::rate_limit::cases()),
+        run(contract::recovery_code::cases()),
+        run(contract::revocation::cases()),
+        run(contract::session::cases()),
+        run(contract::signing_key::cases()),
+        run(contract::token::cases()),
+        run(contract::webauthn_state::cases()),
+    ];
+    assert_eq!(all.len(), 14);
+    for (report, calls) in all {
+        assert_eq!((report.executed(), report.failed(), calls), (0, 0, 0));
+    }
+}

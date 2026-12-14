@@ -63,15 +63,15 @@ pub(crate) enum CompleteRejectReason {
     StateMissing,
     /// 消費済みの `state` の再提示（`PLG-3`。`flow_store`・`TASK-793`）。
     StateConsumed,
-    /// 期限切れ（`PLG-3`・`PLG-32`。#5391・#5392）。
+    /// 期限切れ（`PLG-4`・`PLG-32`。`flow_store`）。
     StateExpired,
-    /// 別のブラウザ。結び付けの値の不一致（`PLG-2` の (1)。#5389・#5394）。
+    /// 別のブラウザ。結び付けの値の不一致（`PLG-2` の (1)。`binding`）。
     BindingMismatch,
-    /// 別の処理の `state`（`PLG-2` の (2)。#5394）。
+    /// 別の処理の `state`（`PLG-2` の (2)）。期待する処理 ID の口が未定で、まだ作る処理が無い（TODO(TASK-730)）。
     FlowMismatch,
-    /// 別の接続のコールバック（`PLG-1`・`PLG-2` の (3)。#5394）。
+    /// 別の接続のコールバック（`PLG-1`・`PLG-2` の (3)。`completion_target`）。
     ConnectionMismatch,
-    /// 別の目的（`PLG-2` の (4)。#5394）。
+    /// 別の目的（`PLG-2` の (4)。`completion_target`）。
     PurposeMismatch,
     /// 未登録の接続（`PLG-32`）。
     ConnectionUnknown,
@@ -105,12 +105,12 @@ pub struct CompleteError {
 
 impl CompleteError {
     /// 分類から作る。crate の外には出さない。
-    // TODO(TASK-724): 完了の処理（#5391〜#5394）ができたら本番から呼ぶ。それまでは試験だけが使う。
+    // TODO(TASK-724): 完了の処理ができたら本番から呼ぶ。それまでは試験だけが使う。
     #[cfg_attr(
         not(test),
         expect(
             dead_code,
-            reason = "no completion code constructs the error yet (TASK-724, #5391-#5394); only tests call this"
+            reason = "no completion code constructs the error yet (TASK-724); only tests call this"
         )
     )]
     pub(crate) fn new(reason: CompleteRejectReason) -> Self {

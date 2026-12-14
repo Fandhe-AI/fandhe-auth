@@ -1,7 +1,7 @@
 # TASK-790 自社発行クライアントの整合検査の記録
 
 `TASK-790`（親 Issue #5328、MS-2）の記録の置き場。対象のビヘイビアは `OCL-62`（Should）。
-1/6（Issue #5329）の節を埋め、2/6〜6/6 は見出しだけ置く。コードと試験は 2/6 以降で扱う。
+1/6（Issue #5329）の節を埋め、2/6〜6/6 は見出しだけ置く（2026-12-14 追記: 2/6〜6/6 の節も埋めた）。コードと試験は 2/6 以降で扱う。
 
 この文書は前提の記述であり、判定・値の決定・「確定」への変更は人が行う（`ACPT-7`）。
 `OCL-62`・`OCL-45` のステータスは検討中のまま変えない。spec の本文は転記せず、ID と位置で引く。
@@ -64,10 +64,144 @@
 
 ## 2/6 照合の入力の形（#5330）
 
+- 基準: origin/main の pin（`9d9f12c…`）の `OCL-62`・`OCL-45`。型は `crates/core/src/client_registry/consistency.rs`（crate 内。名前は全て仮称）。
+- 型: `RegisteredClient`（登録から `client_id`・sector・「自社 RP 向け」の印を借り、有効/無効を引数で受ける）、
+  `ListedClient`（一覧の 4 項目。読み取りだけで生成の口なし）、`ConsistencyInput`（登録と一覧のスライスを借りる）。
+- 登録の型（#6271 でマージ済み）を参照した。秘密値のハッシュは入力へ持ち込まず、`Debug` に出ないことを試験した（`SECR-23`）。
+- 受け入れ条件との対応: 登録と一覧は `ConsistencyInput::new` の引数で受ける。判定・結果の型・空を返す仮の検査関数は置かない（3/6 以降）。
+- 同じ `client_id` の重複や順序は畳まず残す（見逃しの防止）。`OCL-62` の期待は未達で、検知は 3/6・4/6。
+
+人の判断待ち（決まったものとして扱わない。`ACPT-7`）:
+
+1. 有効/無効の登録側の置き場（今は `RegisteredClient::new` の引数）。
+2. 日付 2 項目の型・単位（今は仮の `i64` UTC ミリ秒。比較・計算はしない）。
+3. 型・module の名前と公開の範囲。
+4. 置き場（今は core。`crate-provider` は予定で、`LIB-15` の判定の記録までは今の置き場。`D-2026-12-03-20`）。
+5. 新しく見つかった点: 同じ `client_id` が重複したときの扱い（3/6・4/6 の前に要る）。
+
+1/6 の「決まっていないこと」の 2・3（無効の効き方、登録に全く無い `client_id` の扱い）は未決のまま。
+
 ## 3/6 一覧にあり印の無いものの検知（#5331）
+
+- 基準: origin/main の pin（`9d9f12c…`）の `OCL-62`・`OCL-45`。コードは `crates/core/src/client_registry/consistency.rs`（crate 内。名前は全て仮称）。
+- 追加: `InconsistencyReason`（今は `ListedWithoutMark` だけ）、`Inconsistency`（`client_id` と理由だけ。読み取りだけで生成の口なし）、
+  `find_listed_without_mark`（(A) を一覧の順で全て返す。`client_id` は完全一致。登録側は対応表に畳み、総当たりにしない）。
+- 受け入れ条件との対応: 検知の試験は同ファイルの `mod tests`。結果は内部の値を持たず、`Debug` に sector・日付・秘密値のハッシュが出ないことを試験した（`SECR-23`）。
+- (A) だけを見るので、空の結果は整合を意味しない。`check_consistency`（仮称）は (B) を足す 4/6 で作る。`OCL-62` の期待は未達（検討中のまま）。
+- 人の判断待ちの仮の扱い（決めるのは人。`ACPT-7`。見逃し 0 件のため報告する側に倒した）:
+
+| 未決の点 | 3/6 の仮の扱い |
+| --- | --- |
+| 一覧の `client_id` が登録に全く無い | (A) として返す（理由の種別は分けない） |
+| 同じ `client_id` の重複 | 登録側は印の無い登録が 1 件でもあれば返す。一覧側は畳まず件数分返す |
+| 有効/無効の効き方 | 結果を抑える条件に使わない。意味づけと本格的な試験は 5/6 |
+
+- `TASK-720` を前提に持つ理由が原文から読めない件（1/6 の 5 章）は未解決のまま引き継ぐ。
 
 ## 4/6 印があり一覧に無いものの検知（#5332）
 
+- 基準: origin/main の pin（`9d9f12c…`）の `OCL-62`・`OCL-45`。コードは `crates/core/src/client_registry/consistency.rs`（crate 内。名前は全て仮称）。
+- 足したもの: 理由の種別 `MarkedWithoutListing`、`find_marked_without_listing`（(B) を登録の順で全て返す。一覧側は集合にして総当たりにしない）、
+  (A) の後に (B) を続けて返す `check_consistency`（仮称）。`ClientRegistry` の trait が未作成のため自由関数で置いた（置き場・名前は人が決める）。
+- 受け入れ条件との対応: (B) の検知の試験と合成の試験は同ファイルの `mod tests`。結果は `client_id` と理由だけで、`Debug` に sector・秘密値のハッシュが出ないことを試験した（`SECR-23`）。
+- `OCL-62` の期待は検知の形がそろったが、検討中のまま（確定は人が記録する。`ACPT-7`）。食い違い無しで空の試験と有効/無効の試験は 5/6。
+- 人の判断待ちの仮の扱い（決めるのは人。登録側は見逃し 0 件のため報告する側に倒したが、一覧側の無効の項目だけは報告する側でなく、有無だけを見る仮の扱い）:
+
+| 未決の点 | 4/6 の仮の扱い |
+| --- | --- |
+| 登録側の同じ `client_id` の重複 | 畳まず、印のある登録ごとに返す |
+| 登録側の有効/無効 | 結果を抑えない |
+| 一覧側の無効の項目 | 「一覧にある」と数える（有無だけを見る） |
+
+- `TASK-720` を前提に持つ理由が原文から読めない件は未解決のまま引き継ぐ。
+
 ## 5/6 無効の扱いの試験（#5333）
 
+- 基準: origin/main の pin（`9d9f12c…`）の `OCL-62`・`OCL-45`。コードは `crates/core/src/client_registry/consistency.rs` の `mod tests`（crate 内。名前は全て仮称）。
+- 足した試験（本番のコードは変えていない。3/6・4/6 の仮の扱いを固定するだけ）:
+  - 食い違いが無い組（一覧と登録の順を変えたもの、印も一覧も無い登録を含む）で `check_consistency` が空。
+  - 登録も一覧も空で `check_consistency` が空。
+  - 印あり・一覧ありの組が、登録側・一覧側の有効/無効の 4 通りすべてで空（食い違いを第 3 の理由として返さない）。
+  - 一覧側の無効の項目を、(B) が「一覧にある」と数える（`find_marked_without_listing` と `check_consistency` の両方が空）。
+  - 有効/無効が (A)(B) の結果を抑えない（全部有効・全部無効の 2 通りで、(A) が先・(B) が後の同じ結果）。
+  - 無効の登録も有効と同じ規則で判定する（一覧にあれば空、印が無ければ (A)、一覧に無ければ (B)）。
+- 受け入れ条件との対応: 食い違い無しで空・無効の扱いの試験は上のとおり。`OCL-62` は検討中のまま（確定は人が記録する。`ACPT-7`）。
+- 人の判断待ち（決めるのは人。試験は今の仮の扱いを固定するだけで、望ましい扱いを決めたものではない）:
+
+| 未決の点 | 今の仮の扱い（試験で固定） |
+| --- | --- |
+| 有効/無効の判定への効き方 | 登録側・一覧側とも (A)(B) の結果を抑えない |
+| 一覧側の無効の項目 | (B) では「一覧にある」と数える（報告する側に倒していない唯一の規則） |
+| 登録と一覧の有効/無効の食い違い | 第 3 の種類として返さない（`OCL-62` は 2 種類だけ） |
+| 有効/無効の登録側の置き場 | 今は `RegisteredClient::new` の引数 |
+
+- `TASK-720` を前提に持つ理由が原文から読めない件は未解決のまま引き継ぐ。
+
 ## 6/6 使い方と全体の確認（#5334）
+
+- 基準: origin/main（`1e3e458`）、spec の pin（`9d9f12c…`）の `OCL-62`・`OCL-45`。型・関数は `crates/core/src/client_registry/consistency.rs`（名前は全て仮称）。
+- この 6/6 は文書の追記だけで、Rust のソース・可視性・型・関数は変えていない。
+
+### 位置づけ
+
+- **`OCL-62` は Should の項目で、ステータスは検討中のまま**である。この文書と試験の合格は、行を満たしたことにも「確定」にもならない（`ACPT-7`）。確定は人が記録する。
+- 本体は判定・一覧の形・食い違いの定義だけを持つ。周期の実行と運用担当への通知は組込み先が行う（`OCL-45`・`D-2026-10-30-1`）。
+- 置き場の予定は `crate-provider`（仮の呼び名）だが、`LIB-15` の判定の記録までは今の置き場（core）で、行の要求は今のまま有効（`D-2026-12-03-20`）。
+
+### 使い方（今できること・まだできないこと）
+
+- できる: crate 内から、登録（`ClientRegistration`）ごとに `RegisteredClient::new` で有効/無効を添えて登録側の入力を作り、一覧の項目のスライスと一緒に `ConsistencyInput::new` へ渡し、`check_consistency` で (A)(B) を理由つきで受け取る。例は `consistency.rs` の `mod tests`（`ocl62_check_consistency_returns_both_kinds_with_reasons`・`ocl62_check_consistency_returns_empty_for_consistent_set`）。
+- できない: crate の外からの呼び出し（module は非公開、型と関数は `pub(crate)`）、`ListedClient` の生成（生成の口が無く、crate 内の試験だけが作る）、`ClientRegistry` の trait 経由の呼び出し（trait が未作成のため自由関数）。公開・置き場・名前は人が決める。
+
+手順（公開された後の形）:
+
+1. 組込み先が正本の一覧を受け取り、4 項目（`client_id`・有効/無効・所属の確認日・登録日）を入力の形に写す。一覧の中身は本体が持たず、本番の値・実在のクライアントを試験に置かない（`OCL-45`・`A-2026-10-28-2`）。
+2. 登録ごとに有効/無効を引数で添えて登録側の入力を作る（置き場は未決で、今は引数）。
+3. `check_consistency` を呼ぶ。I/O・時刻・環境変数を読まず、入力を変えない（`HOST-22` に沿う形）。
+4. 結果が空なら食い違い無し。空でなければ (A) が一覧の順、続いて (B) が登録の順で、畳まずに全件入る。
+5. 周期の実行と通知は組込み先が行う。結果は `client_id` と理由の種別だけなので、通知に内部の ID・sector・日付・秘密を足さない（`SECR-23`・`CLM-42` の趣旨）。
+
+### 読み違えの注意
+
+- `find_listed_without_mark`・`find_marked_without_listing` の単独の空は整合を意味しない。整合の判断には `check_consistency` を使う。
+- 一覧側の無効の項目は、(B) で「一覧にある」と数える。登録側・一覧側の有効/無効は (A)(B) を抑えない。登録と一覧の有効/無効の食い違いは第 3 の種類として返さない。
+- 登録に全く無い一覧の `client_id` は (A) として返す。重複は畳まない。`client_id` は完全一致で比べる。
+- 検査を外す設定・feature は無く、足さない（`DPOL-30`〜`DPOL-32` の趣旨）。
+- これらは全て仮の扱いで、試験は今の扱いを固定しているだけである（望ましい扱いを決めたものではない）。
+
+### 行と試験の対応
+
+| 行 | 本体で確かめたこと（`consistency.rs` の試験名） | 組込み先で確かめること | 残り |
+| --- | --- | --- | --- |
+| `OCL-62` の (A) | `ocl62_listed_without_mark_is_reported`・`all_mismatches_are_returned_in_listed_order`・`listed_without_registration_is_reported` | 一覧の取得 | 登録に無い `client_id` を (A) に含めるかは人が決める |
+| `OCL-62` の (B) | `ocl62_marked_without_listing_is_reported`・`all_marked_without_listing_are_returned_in_registration_order`・`empty_listing_reports_every_marked_registration` | 同上 | 重複の扱いは人が決める |
+| 2 種類を理由つきで全て返す | `ocl62_check_consistency_returns_both_kinds_with_reasons`・`check_consistency_exact_match_reports_both_sides` | 周期の実行・通知（`OCL-45`） | 実物の一覧での再試験は MS-10 の既存のタスク |
+| 食い違い無しで空 | `ocl62_check_consistency_returns_empty_for_consistent_set`・`ocl62_check_consistency_returns_empty_for_empty_input` | なし | なし |
+| 有効/無効の扱い | `ocl62_consistent_pair_is_empty_for_every_enabled_combination`・`ocl62_disabled_listed_entry_counts_as_listed_for_b`・`ocl62_disabled_flags_do_not_suppress_mismatches`・`ocl62_disabled_registration_is_judged_like_enabled` | なし | 効き方は人が決める |
+| `SECR-23`（結果に内部の値を出さない） | `secr23_debug_does_not_show_secret_hash`・`result_carries_only_id_and_reason_and_hides_internals`・`b_result_carries_only_id_and_reason_and_hides_internals` | 通知の本文 | なし |
+
+### 限界
+
+- 試験は〔仮想〕で、仮の一覧だけを使う。周期の実行と通知は本体で確かめていない。
+- 人のレビュー（`TASK-83`）の代わりにならない。
+
+### 人が決めること（1/6〜5/6 からの引き継ぎ。決まったものとして扱わない）
+
+- 有効/無効の登録側の置き場と判定への効き方、一覧側の無効の項目の扱い。
+- 同じ `client_id` の重複の扱い、登録に無い `client_id` を (A) に含めるか。
+- 日付 2 項目の型・単位（今は仮の `i64` UTC ミリ秒）。
+- 型・module・関数の名前と公開の範囲、`ClientRegistry` の trait に載せるか、置き場（`crate-provider` は予定。`LIB-15`）。
+- `TASK-720` を前提に持つ理由が原文から読めない件（`D-2026-11-21-12`）は未解決のまま。PR 本文と報告で利用者へ伝える。
+
+### 検証の記録
+
+| コマンド | 結果 |
+| --- | --- |
+| `cargo test -p fandhe-auth-core --locked --lib consistency`（rustc/cargo 1.100.0） | 終了コード 0、29 passed・0 failed |
+| `make test` | 終了コード 0、合計 1598 passed・0 failed |
+| `make check` | 終了コード 0 |
+| `make secret-scan` | 0 件 |
+
+### 判定
+
+（人が記入する。）

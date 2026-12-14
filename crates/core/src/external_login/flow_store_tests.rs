@@ -23,7 +23,7 @@ use super::{
     FlowId, FlowPurpose, FlowState, PluginId, RegisteredConnection, begin_external_login,
 };
 
-fn run<T>(f: impl Future<Output = T>) -> T {
+pub(super) fn run<T>(f: impl Future<Output = T>) -> T {
     let mut f = pin!(f);
     let mut cx = Context::from_waker(Waker::noop());
     loop {
@@ -37,7 +37,7 @@ fn assert_send<T: Send>(_: &T) {}
 
 /// 値ごとに番号を割り当てる代替の口。
 #[derive(Default)]
-struct KeyMap {
+pub(super) struct KeyMap {
     seen: Mutex<Vec<SecretString>>,
     fail: AtomicBool,
     calls: AtomicUsize,
@@ -61,7 +61,7 @@ impl StateKeyPort for KeyMap {
     }
 }
 
-struct One;
+pub(super) struct One;
 
 impl ConnectionLookup for One {
     fn lookup(&self, id: &ConnectionId) -> Option<RegisteredConnection> {
@@ -70,9 +70,9 @@ impl ConnectionLookup for One {
     }
 }
 
-const EXP: i64 = 10_000;
+pub(super) const EXP: i64 = 10_000;
 
-fn begin(seq: &Seq, binding: &str) -> BeginOutcome {
+pub(super) fn begin(seq: &Seq, binding: &str) -> BeginOutcome {
     let req = BeginRequest::new(
         ConnectionId::new("corp-idp").unwrap(),
         FlowPurpose::Login,
@@ -81,8 +81,9 @@ fn begin(seq: &Seq, binding: &str) -> BeginOutcome {
     begin_external_login(
         &req,
         &One,
+        &super::plugin_check_tests::registry_of(&["plugin-a"]),
         FlowId::new("flow-1").unwrap(),
-        EXP,
+        super::flow_ttl_tests::expiry_at(EXP),
         seq,
         &MapPort::new(),
     )
@@ -95,7 +96,7 @@ fn stored(store: &MemoryFlowStateStore, keys: &KeyMap) -> BeginOutcome {
     out
 }
 
-fn presented(out: &BeginOutcome) -> SecretString {
+pub(super) fn presented(out: &BeginOutcome) -> SecretString {
     SecretString::new(out.state().expose().to_string())
 }
 
@@ -157,8 +158,9 @@ fn begin_with_port(port: &MapPort) -> BeginOutcome {
     begin_external_login(
         &req,
         &One,
+        &super::plugin_check_tests::registry_of(&["plugin-a"]),
         FlowId::new("flow-1").unwrap(),
-        EXP,
+        super::flow_ttl_tests::expiry_at(EXP),
         &Seq::new(),
         port,
     )
@@ -274,7 +276,7 @@ fn missing_and_empty_values_are_rejected_without_the_port_for_empty() {
 }
 
 /// 保存が失敗する代替。
-struct Broken(FlowStoreError);
+pub(super) struct Broken(pub(super) FlowStoreError);
 
 impl FlowStateStore for Broken {
     async fn put(&self, _: &StateKey, _: FlowState) -> Result<PutOutcome, FlowStoreError> {
@@ -311,7 +313,7 @@ fn port_and_store_failures_are_rejected_fail_closed() {
 }
 
 /// 期限を見ずに返す代替。
-struct IgnoresExpiry(Mutex<Option<FlowState>>);
+pub(super) struct IgnoresExpiry(pub(super) Mutex<Option<FlowState>>);
 
 impl FlowStateStore for IgnoresExpiry {
     async fn put(&self, _: &StateKey, s: FlowState) -> Result<PutOutcome, FlowStoreError> {

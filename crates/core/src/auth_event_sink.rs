@@ -6,23 +6,78 @@
 //! 依存しないもの: ランタイム・I/O・ログ（`DPOL-1`・`HOST-22`）。形は `HOST-21` の追記（`D-2026-11-21-8`）に従い、
 //! I/O を伴うポートは `async fn` 相当の trait とする。`dyn` の取り方は未決（`TASK-714`）。
 //!
-//! 本段（`TASK-724` 1/10）で扱わないもの:
-//! 状態を変える操作と同じ単位での記録（`HOST-11`。#5275）、失敗の扱い（`HOST-12`。#5276）、
-//! `AuthEvent` の種別（`HOST-13`。#5277〜#5280）、代替アダプター（#5281）、契約テスト（`HOST-24`。#5282）、
+//! 失敗した試行の記録の失敗は [`record_attempt`] が戻り値で返す（`TASK-724` 3/10。`HOST-12`）。
+//! 外部ログインの種別は `TASK-724` 5/10、連結・解除の拒否の種別は 6/10 で足した（欄は `TASK-752` で足す）。
+//! 連結・解除の成功は `HOST-11` により契約の中で記録する（`ChangeKind::Link`・`Unlink`）。
+//! 認証方式の追加の種別は 7/10 で足した（欄は `TASK-768`）。API Key・TOTP の発行・失効・登録などの成功は `HOST-11` により契約の中で記録し、ここには置かない。
+//! 代替アダプターは `fake`（`#[cfg(test)]`。試験ビルドだけで、公開 API にも feature にも出さない）。
+//! 扱わないもの: `AuthEvent` の欄、契約テスト（`HOST-24`。#5282）、
 //! `HostDeps`（`HOST-21`）。`AAUD-30` の走査（`HOST-10` の操作の後半）も作らない。
+//! 契約の中で書く記録（`HOST-11`）は [`crate::db_contract::Recorded`] が受け持つ。
 //! この module があっても `HOST-10`〜`HOST-13` を満たしたことにはならない。
 //!
-//! 名前・置き場・種別の集合・空の `AuthEvent` という形は提案で、人の確認待ち（ACPT-7）。
+//! 名前・置き場・種別の集合・欄の無い `AuthEvent` という形は提案で、人の確認待ち（ACPT-7）。
+
+mod attempt;
+#[cfg(test)]
+pub(crate) mod fake;
 
 use std::fmt;
 use std::future::Future;
 
+pub use attempt::{AttemptOutcome, RefusedOutcome, record_attempt};
+
 /// 送る内容の型。本体が所有する（`HOST-10`）。
 ///
-/// 本段では列挙子を置かない。種別の集合は #5277〜#5280 で、人の確認が要る集合の決定のため、仮の種別を作らない。
-/// 各列挙子の欄は `HOST-13` の「含めてよい項目」に限る。秘密値の型（`SecretString` 等）と、
-/// 任意の `String`・JSON の欄を持たない。識別子・理由コードは列挙された型で持つ（`SECR-23`）。
-/// 直列化・表示は実装しない（種別を足す段で決める）。
+/// 種別の集合は提案で、人の確認待ち（ACPT-7）。出典は各列挙子の doc。
+/// `HOST-11` により契約の中で記録する本人の作成（`LIFE-15`）・連結・解除・方式の発行・失効・登録の成功と、spec に種別名の無い管理操作の拒否（`HOST-15`）は入れない。
+///
+/// どの列挙子も欄を持たず、`#[non_exhaustive]` で crate の外から作れない。欄は追跡先の TASK で足す（互換を保つ追加。`LIB-22`）。
+/// 欄は `HOST-13` の「含めてよい項目」に限り、秘密値の型・任意の `String`・JSON を持たない。識別子・理由コードは列挙された型で持つ（`SECR-23`）。
+/// 直列化・表示は実装しない。`Debug` は列挙子名だけを出す。
+///
+/// 外の crate では値を作れず、網羅の `match` も書けない。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::auth_event_sink::AuthEvent;
+/// let _ = AuthEvent::Rejected {};
+/// ```
+///
+/// ```compile_fail
+/// use fandhe_auth_core::auth_event_sink::AuthEvent;
+/// fn f(e: AuthEvent) -> u8 {
+///     match e {
+///         AuthEvent::Rejected { .. } => 0,
+///         AuthEvent::CounterRegression { .. } => 1,
+///         AuthEvent::NoticeDestinationUnresolved { .. } => 2,
+///         AuthEvent::LedgerRecordWithoutActor { .. } => 3,
+///         AuthEvent::IssuanceHaltStarted { .. } => 4,
+///         AuthEvent::IssuanceHaltEnded { .. } => 5,
+///         AuthEvent::ExternalLoginStarted { .. } => 6,
+///         AuthEvent::ExternalLoginBeginRejected { .. } => 7,
+///         AuthEvent::ExternalLoginSucceeded { .. } => 8,
+///         AuthEvent::ExternalLoginCompletionRejected { .. } => 9,
+///         AuthEvent::ExternalIdentityLinkRejected { .. } => 10,
+///         AuthEvent::ExternalIdentityUnlinkRejected { .. } => 11,
+///         AuthEvent::ApiKeyRejected { .. } => 12,
+///         AuthEvent::TotpRejected { .. } => 13,
+///         AuthEvent::DeliveredCodeSendRequested { .. } => 14,
+///         AuthEvent::DeliveredCodeRejected { .. } => 15,
+///     }
+/// }
+/// ```
+///
+/// 陽性対照（`{ .. }` と `_` 付きは通る）。
+///
+/// ```
+/// use fandhe_auth_core::auth_event_sink::AuthEvent;
+/// fn f(e: AuthEvent) -> u8 {
+///     match e {
+///         AuthEvent::Rejected { .. } => 0,
+///         _ => 1,
+///     }
+/// }
+/// ```
 ///
 /// 秘密値を載せるコードはコンパイルで失敗する。次は型の不一致の確認にとどまり、欄の走査（`AAUD-30`）ではない。
 ///
@@ -42,16 +97,88 @@ use std::future::Future;
 ///     let _ = sink.record(ev).await;
 /// }
 /// ```
-// TODO(#5277): 既存の種別を列挙子で足す（HOST-13）
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AuthEvent {}
+pub enum AuthEvent {
+    /// 受け付けなかった試行（`PKEY-36`・`D-2026-11-30-5` の (3)(b)(c)）。失敗の試行。
+    // TODO(TASK-210): 理由の欄（`LoginFailureReason` の公開範囲は #6236）
+    #[non_exhaustive]
+    Rejected {},
+    /// 署名カウンタの後退による拒否（`PKEY-31`。置き場の予定は別 crate で、規則 1 の記録までは今の行が有効）。失敗の試行。
+    // TODO(TASK-205): 欄
+    #[non_exhaustive]
+    CounterRegression {},
+    /// 通知の宛先を解決できなかった事実（`HOST-13` の 2026-10-31 追記・`RVPG-18`）。診断。
+    // TODO(TASK-385): sector の ID・理由コードの欄
+    #[non_exhaustive]
+    NoticeDestinationUnresolved {},
+    /// 実行者のいない台帳の記録（`HOST-13` の 2026-10-31 追記・`ORST-4`）。診断。
+    // TODO(TASK-560): 台帳の通し番号・記録の種別の欄
+    #[non_exhaustive]
+    LedgerRecordWithoutActor {},
+    /// 発行の停止の開始（`HOST-13` の 2026-10-31 追記・`AVLB-39`）。診断。
+    // TODO(TASK-786): インスタンス ID・連番の欄
+    #[non_exhaustive]
+    IssuanceHaltStarted {},
+    /// 発行の停止の終了（同上）。診断。
+    // TODO(TASK-786): インスタンス ID・連番の欄
+    #[non_exhaustive]
+    IssuanceHaltEnded {},
+    /// 外部ログインの開始（`HOST-13`・`PLG-1`）。参照。
+    // TODO(TASK-752): 接続 ID・目的・要求 ID の欄
+    #[non_exhaustive]
+    ExternalLoginStarted {},
+    /// 外部ログインの開始の拒否（`HOST-13`・`PLG-1`・`PLG-23`）。失敗の試行。
+    // TODO(TASK-752): 理由コードの欄（`BeginRejectReason` の公開の範囲は人が決める）
+    #[non_exhaustive]
+    ExternalLoginBeginRejected {},
+    /// 外部ログインの成功（`HOST-13`・`IDLK-7`）。参照。
+    ///
+    /// 発行の記録（`HOST-11`。`ChangeKind::Issuance`）と重なりうるが、その代わりにならない。重なりの扱いは人の確認待ち。
+    // TODO(TASK-752): 本人の内部 ID・接続 ID・目的の欄
+    #[non_exhaustive]
+    ExternalLoginSucceeded {},
+    /// 外部ログインの完了の拒否（`HOST-13`・`PLG-32`・`IDLK-7`）。失敗の試行。
+    ///
+    /// 開始の拒否と分ける案で、1 つに畳むかは人が決める。
+    // TODO(TASK-752): 理由コードの欄（`CompleteRejectReason` の公開の範囲は人が決める）
+    #[non_exhaustive]
+    ExternalLoginCompletionRejected {},
+    /// 外部 Identity の連結の拒否（`HOST-13`・`IDLK-7`。例は `IDLK-2`・`IDLK-5`・`IDLK-6`）。失敗の試行。
+    ///
+    /// 検証を通った後の連結の判定の段の拒否。完了の検証の段は [`Self::ExternalLoginCompletionRejected`]。
+    /// 両者を畳むかは人が決める。
+    // TODO(TASK-752): 本人の内部 ID・接続 ID・理由コードの欄（`IDLK-7` の「外部 Identity の内部 ID」と `HOST-13` の「含めてよい項目」の差は人に伺う）
+    #[non_exhaustive]
+    ExternalIdentityLinkRejected {},
+    /// 外部 Identity の解除の拒否（`HOST-13`・`IDLK-7`。例は `IDLK-9`）。失敗の試行。
+    // TODO(TASK-752): 本人の内部 ID・接続 ID・理由コードの欄
+    #[non_exhaustive]
+    ExternalIdentityUnlinkRejected {},
+    /// API Key・PAT の照合の拒否（`HOST-13`・`AMTH-18`・`AMTH-22`）。失敗の試行。
+    // TODO(TASK-768): キーの内部 ID・理由コードの欄
+    #[non_exhaustive]
+    ApiKeyRejected {},
+    /// TOTP の検証の拒否（`AMTH-22`・`AMTH-3`・`AMTH-4`）。失敗の試行。登録時の最初のコード（`AMTH-2`）を含むかは人の確認待ち。
+    // TODO(TASK-768): 本人の内部 ID・理由コードの欄
+    #[non_exhaustive]
+    TotpRejected {},
+    /// メール・SMS の認証コードの送出要求（`HOST-13`・`AMTH-11`）。参照。コードの保存（`AMTH-9`）との重なりは人の確認待ち。
+    // TODO(TASK-768): 本人の内部 ID・経路の欄（配送の口は TASK-765）
+    #[non_exhaustive]
+    DeliveredCodeSendRequested {},
+    /// メール・SMS の認証コードの検証の拒否（`AMTH-22`・`AMTH-9`）。失敗の試行。
+    // TODO(TASK-768): 本人の内部 ID・理由コードの欄
+    #[non_exhaustive]
+    DeliveredCodeRejected {},
+}
 
 /// 送出の失敗の種別（`HOST-5`・`HOST-12` の追記、`D-2026-11-21-8`）。種別の集合は提案。
 ///
 /// 欄（文字列・原因・`source`）を持たない（`SECR-23`）。名前は `AUDB-5` の `StoreError` と
 /// `OutboundError::Timeout` に揃える。この種別を利用者への応答に出さない（`THRT-25`。外向きの形は変えない）。
-/// 期限切れの成否の扱いと、操作別の拒否・継続の表は組込み先の担当（`Q-2026-10-30-18`）で、#5276 に送る。
+/// 種別は [`record_attempt`] が畳まず返す。操作別の拒否・継続の表と再送は組込み先の担当（`Q-2026-10-30-18`）。
+/// `Timeout`・`Unknown` は記録されていないと断定しない。
 ///
 /// 外の crate では網羅の `match` を書けない。
 ///
@@ -104,7 +231,7 @@ impl std::error::Error for SinkError {}
 /// イベント・監査の送出のポート（`HOST-10`）。
 ///
 /// 受け持つのはストレージ契約の外の記録（失敗の試行・参照・診断）で、契約の中で書く記録は受け持たない
-/// （`HOST-11`。#5275）。`HOST-23` の追記（既定の実装を置くなら安全側に限る）に沿い、安全側の既定も置かない（この repo の選択）。
+/// （`HOST-11`。[`crate::db_contract::Recorded`]）。`HOST-23` の追記（既定の実装を置くなら安全側に限る）に沿い、安全側の既定も置かない（この repo の選択）。
 ///
 /// 実装側の義務:
 /// - 記録できなかったときは必ず `Err` を返す。黙って捨てて `Ok` を返す経路を作らない。
@@ -122,6 +249,105 @@ pub trait AuthEventSink: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn all_events() -> [AuthEvent; 16] {
+        [
+            AuthEvent::Rejected {},
+            AuthEvent::CounterRegression {},
+            AuthEvent::NoticeDestinationUnresolved {},
+            AuthEvent::LedgerRecordWithoutActor {},
+            AuthEvent::IssuanceHaltStarted {},
+            AuthEvent::IssuanceHaltEnded {},
+            AuthEvent::ExternalLoginStarted {},
+            AuthEvent::ExternalLoginBeginRejected {},
+            AuthEvent::ExternalLoginSucceeded {},
+            AuthEvent::ExternalLoginCompletionRejected {},
+            AuthEvent::ExternalIdentityLinkRejected {},
+            AuthEvent::ExternalIdentityUnlinkRejected {},
+            AuthEvent::ApiKeyRejected {},
+            AuthEvent::TotpRejected {},
+            AuthEvent::DeliveredCodeSendRequested {},
+            AuthEvent::DeliveredCodeRejected {},
+        ]
+    }
+
+    /// 列挙子を足すとここがコンパイルで落ち、一覧の見直しを強いる。
+    fn source_id(e: &AuthEvent) -> &'static str {
+        match e {
+            AuthEvent::Rejected {} => "PKEY-36",
+            AuthEvent::CounterRegression {} => "PKEY-31",
+            AuthEvent::NoticeDestinationUnresolved {} => "RVPG-18",
+            AuthEvent::LedgerRecordWithoutActor {} => "ORST-4",
+            AuthEvent::IssuanceHaltStarted {} | AuthEvent::IssuanceHaltEnded {} => "AVLB-39",
+            AuthEvent::ExternalLoginStarted {} => "HOST-13/PLG-1",
+            AuthEvent::ExternalLoginBeginRejected {} => "HOST-13/PLG-23",
+            AuthEvent::ExternalLoginSucceeded {} => "HOST-13/IDLK-7",
+            AuthEvent::ExternalLoginCompletionRejected {} => "HOST-13/PLG-32",
+            AuthEvent::ExternalIdentityLinkRejected {}
+            | AuthEvent::ExternalIdentityUnlinkRejected {} => "HOST-13/IDLK-7",
+            AuthEvent::ApiKeyRejected {} => "HOST-13/AMTH-18",
+            AuthEvent::TotpRejected {} => "AMTH-22/AMTH-3",
+            AuthEvent::DeliveredCodeSendRequested {} => "HOST-13/AMTH-11",
+            AuthEvent::DeliveredCodeRejected {} => "AMTH-22/AMTH-9",
+        }
+    }
+
+    #[test]
+    fn kinds_are_distinct_and_have_sources() {
+        let all = all_events();
+        for (i, a) in all.iter().enumerate() {
+            assert!(!source_id(a).is_empty());
+            assert_eq!(a, &a.clone());
+            for b in &all[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+    }
+
+    #[test]
+    fn debug_shows_only_the_variant_name() {
+        for (e, name) in all_events().iter().zip([
+            "Rejected",
+            "CounterRegression",
+            "NoticeDestinationUnresolved",
+            "LedgerRecordWithoutActor",
+            "IssuanceHaltStarted",
+            "IssuanceHaltEnded",
+            "ExternalLoginStarted",
+            "ExternalLoginBeginRejected",
+            "ExternalLoginSucceeded",
+            "ExternalLoginCompletionRejected",
+            "ExternalIdentityLinkRejected",
+            "ExternalIdentityUnlinkRejected",
+            "ApiKeyRejected",
+            "TotpRejected",
+            "DeliveredCodeSendRequested",
+            "DeliveredCodeRejected",
+        ]) {
+            assert_eq!(format!("{e:?}"), name);
+            assert_eq!(format!("{e:#?}"), name);
+        }
+    }
+
+    #[test]
+    fn link_and_unlink_successes_are_not_auth_events() {
+        // HOST-11: 成功は契約の中で記録し、sink の種別に置かない。
+        for e in all_events() {
+            let n = format!("{e:?}");
+            assert!(!n.ends_with("Linked") && !n.ends_with("Unlinked"), "{n}");
+        }
+    }
+
+    #[test]
+    fn method_state_changes_are_not_auth_events() {
+        // HOST-11: 方式の発行・失効・登録・消費の成功は契約の中で記録し、sink の種別に置かない。
+        for e in all_events() {
+            let n = format!("{e:?}");
+            for suffix in ["Issued", "Revoked", "Registered", "Enrolled", "Consumed"] {
+                assert!(!n.ends_with(suffix), "{n}");
+            }
+        }
+    }
 
     #[test]
     fn display_is_fixed_and_distinct() {

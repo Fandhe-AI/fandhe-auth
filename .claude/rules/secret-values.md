@@ -18,6 +18,7 @@ description: >
 
 - 秘密値の型の実装は `fandhe-auth-secret`（`crates/secret`）に 1 つだけ置く（SECR-31・SECR-15）。
   PoC の 3 実装（PoC-1・PoC-11 の `Secret`、PoC の複製の `Token`）を写さない。新しい秘密値の型を別 crate に作らない。
+  実装の数は `make secret-impl` で発見的に数える（TASK-511 7/8。人のレビューの代わりにならない）。
 - `fandhe-auth-secret` は HTTP・DB・非同期ランタイムに依存しない小さな crate にする（DPOL-41。段階 1 の crate。`./library-boundary.md`）。
 - 秘密値を持つ全ての型（設定の型・入れ物の型・試験の入れ物を含む）が対象（SECR-10・SECR-29）。生の `String`・`Vec<u8>`・`[u8; N]` の
   フィールドに秘密値を持たせず、専用の秘密値の型で包む（SECR-30・SECR-21・SECR-33）。
@@ -41,6 +42,7 @@ description: >
   - `crates/core/src/external_login/flow_store_tests.rs` の `KeyMap`（`SecretString` で提示された `state` を保持する試験専用の代替の口。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）と `IgnoresExpiry`（`FlowState` を持つ試験専用の保存先。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）
   - `crates/core/src/external_login/flow_state_tests.rs` の `Holder`（`BrowserBinding` 経由で秘密値を持つ試験専用の入れ物。関数内の非公開の型。SECR-10・SECR-29・SECR-32）
   - `fandhe-auth-core` の `ConnectionSecrets`（`crates/core/src/secret_provider.rs`。`SecretString` を持つ。SECR-10・SECR-29）
+  - `fandhe-auth-core` の `Swapped<T>`（`crates/core/src/external_login/secrecy_mutation_tests.rs`。試験 module の非公開の型。実行時に作るダミー値だけを入れ、`SecretString` の版は 0 件、生の型の版は走査の陽性対照。SECR-10・SECR-29・SECR-32。試験専用の入れ物）
   - `crates/core/src/secret_provider.rs` の試験内の `Holder`（`ConnectionSecrets` 経由で秘密値を持つ試験専用の入れ物。関数内の非公開の型。SECR-10・SECR-29・SECR-32）
   - `crates/core/src/secret_provider.rs` の試験内の `Two`（`SecretString` を 2 つ持つ試験用プロバイダー。試験 module 内の非公開の型。SECR-10・SECR-29・SECR-32）
   - `crates/core/tests/plugin_stateless.rs` の `Flow`・`FakeIdp`（`Flow` は `SecretString` を 3 つ持ち、`FakeIdp` は `Flow` を持つ試験専用の入れ物。試験ファイル内の非公開の型。`Debug` は実装しない。SECR-10・SECR-29・SECR-32）
@@ -66,7 +68,7 @@ description: >
 - 暗黙の型変換・`Deref`・`AsRef<str>`・`From<Secret> for String`・公開フィールドで取り出せる経路を作らない（SECR-16）。
 - 呼び出し箇所の一覧を CI で作り、一覧の変更には人のレビューの承認を要する（SECR-16。検討中。メソッド名と形は実装の段階で決める）。
   取り出しは、ハッシュ化・署名・外への送信の直前に限る（spec の ID が無い推奨。SECR-16 はこれらの用途で取り出す箇所を前提にする）。
-- `zeroize` 相当は Could（SECR-22）。入れるなら共有の型 1 つに持たせる。
+- 消去は Could（SECR-22、検討中）。共有の型の `Drop` が持つ（標準ライブラリだけの最善努力）。別の型や別の場所に消去を作らない。`zeroize` の採否は未定（決める人は利用者）。
 
 ## 置き場所
 

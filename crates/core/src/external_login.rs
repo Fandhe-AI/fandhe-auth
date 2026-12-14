@@ -7,14 +7,14 @@
 //!
 //! 根拠: `PLG-1`（開始の時点で、接続と Plugin は登録の側から決まる）・`PLG-32` の考え方（`THRT-25` と同じ。外向きの形は理由によらず
 //! 同じにし、内部の分類は残す。`PLG-32` は完了の側の行で、開始の拒否に直接当てた規則ではない）・`PLG-41` の (1)・`A-2026-10-30-3`・
-//! `A-2026-10-30-7`・`D-2026-11-21-9` の (4)(g)(n)・`LIB-1`・`LIB-22`・`DPOL-1`。
+//! `A-2026-10-30-7`・`D-2026-11-21-9` の (4)(g)(n)・`PLG-23`（未登録の Plugin の接続は開始で拒否する）・`LIB-1`・`LIB-22`・`DPOL-1`。
 //!
 //! 境界: I/O・時刻・乱数・ログを持たない（`DPOL-1`）。接続の登録簿は組込み先が [`ConnectionLookup`] で渡し、
 //! 呼び出し元は組込み先の開始のハンドラで、本体は判定だけを返す。
 //!
-//! 入口 `begin_external_login` は `pub(crate)` で crate の外から呼べない（利用者の決定 2026-12-01。M1）。期限 `expires_at_ms` を
-//! 検査せずに受け、`PLG-4`・`HOST-17` は検査（`validate`）を通した値から取ることを求めるため。検査を通した期限の型ができたら
-//! 公開し直す（期限の引数の型が変わる破壊的変更。TODO(#5391)）。入口が外に出ないので [`BeginRequest`]・[`BeginOutcome`]・
+//! 入口 `begin_external_login` は `pub(crate)` で crate の外から呼べない（利用者の決定 2026-12-01。M1）。期限は設定の項目の検査を
+//! 通した `FlowExpiry` で受けるが、`validate`（#5294）と数値の境界（#5295）がまだ無く、保存の契約も crate 内のため、
+//! 公開し直すのは両方が決まってから（TODO(TASK-793)）。入口が外に出ないので [`BeginRequest`]・[`BeginOutcome`]・
 //! [`FlowState`] などは今は外から作れないが、公開し直すときの型の名前・欄の形を変えないため公開のまま残し、下の `compile_fail` で確かめ続ける。
 //!
 //! 状態: 名前・置き場・module 名はすべて仮称で〔提案〕、人の確認待ち（ACPT-7）。この module があることは `PLG-1` を満たしたことを
@@ -23,7 +23,7 @@
 //! 進行中の状態 [`FlowState`]（TASK-729 2/10）は、登録簿から固定した接続（[`PinnedConnection`]）・処理 ID・目的（ログイン・連結・step-up の閉じた列挙。
 //! `PLG-2`）・ブラウザとの結び付けの値（`SecretString` で持ち取り出せない。`SECR-16`・`AUDB-73`・`PLG-2`）・期限を持つ。欄は非公開で
 //! 外から作れず、作る口は crate 内の 1 つだけ（`PLG-1`）。`FlowState` があることは `PLG-1`・`PLG-2` を満たしたことを意味しない
-//! （処理・接続・目的の拒否は #5394）。
+//! （接続・目的の照合は `completion_target`。別の処理の拒否〔`FlowMismatch`〕は未実装）。
 //!
 //! ブラウザとの結び付け（TASK-729 4/10）は `binding` module に置く。値は `Rng` から発行し、`FlowState` は比較用の形だけを持つ。
 //! 提示された値の照合は組込み先の口で行い、一致しなければ（別のブラウザを含む）拒否する（`PLG-2` の (1)）。
@@ -32,9 +32,9 @@
 //! `FlowState` には持たせず `BeginOutcome` で返す。保存の鍵は組込み先の口で `state` から作る（`flow_store`）。
 //!
 //! やらないこと（受け先）: 処理 ID の生成（呼び出し元から受ける。`DPOL-3`）／
-//! 保存と一度だけの消費の契約は `flow_store` module に置く（TASK-729 5/10。メモリ実装は試験専用）。契約の公開と置き場 → `TASK-793`／期限の値と判定 → #5391・#5392／
+//! 保存と一度だけの消費の契約は `flow_store` module に置く（TASK-729 5/10。メモリ実装は試験専用）。契約の公開と置き場 → `TASK-793`／期限の判定も同 module（`PLG-4`）／
 //! `return_to` → `TASK-774`／連結の目的での本人への結び付け → `TASK-752`／`nonce`・`code_verifier` → `TASK-730`／
-//! 接続の登録の検査・方式の列挙 → `TASK-743`／Plugin の登録 → `TASK-738`／無効化された接続の拒否（`PLG-40`）→ `TASK-746`。
+//! 接続の登録の検査・方式の列挙・有効化の側の未登録の Plugin の拒否（`PLG-23`）→ `TASK-743`／無効化された接続の拒否（`PLG-40`）→ `TASK-746`。
 //!
 //! 完了の誤りの型（仮称 `CompleteError`。`PLG-32`・`PLG-38`）は `complete_error` module に置く（TASK-741 2/6）。
 //! Plugin の誤りの型（仮称 `PluginError`。`PLG-38`）は `plugin_error` module に置く（TASK-741 3/6）。
@@ -138,6 +138,7 @@ use core::fmt;
 
 use fandhe_auth_secret::SecretString;
 
+use crate::plugin_registry::PluginRegistry;
 use crate::ports::{Rng, RngError};
 
 /// 識別子の検査の誤り（空文字）。
@@ -254,7 +255,7 @@ impl FlowId {
     }
 }
 
-/// 進行中の流れの目的（`PLG-2`）。別の目的の完了に使い回せないよう、型で区別する（照合は #5394）。
+/// 進行中の流れの目的（`PLG-2`）。別の目的の完了に使い回せないよう、型で区別する（照合は `completion_target`）。
 /// 監査のラベルの文字列は持たない（値は別に決める。未定）。名前・種類は〔提案〕で、人の確認待ち。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -402,7 +403,6 @@ impl PinnedConnection {
 ///
 /// `#[non_exhaustive]` を付けない理由: 欄が非公開で、crate の外から構造体リテラルで作れないため。
 // TODO(TASK-793): 保存先から組み立て直す公開の口の形を人に確かめる（組込み先の保存の実装が返す必要がある）。
-// TODO(#5391): 期限は設定（`HOST-17`）の検査を通した値から導く。今は呼び出し元が渡す。
 #[derive(Debug, Clone)]
 pub struct FlowState {
     pinned: PinnedConnection,
@@ -413,20 +413,20 @@ pub struct FlowState {
 }
 
 impl FlowState {
-    /// 固定した接続から作る。crate 内だけ（`PLG-1`）。`expires_at_ms` は UTC のミリ秒（`AUDB-16`）。
+    /// 固定した接続から作る。crate 内だけ（`PLG-1`）。期限は設定の検査を通した値で、UTC のミリ秒で持つ（`AUDB-16`）。
     pub(crate) fn pin(
         pinned: PinnedConnection,
         flow_id: FlowId,
         purpose: FlowPurpose,
         binding: BindingDigest,
-        expires_at_ms: i64,
+        expiry: FlowExpiry,
     ) -> Self {
         Self {
             pinned,
             flow_id,
             purpose,
             binding,
-            expires_at_ms,
+            expires_at_ms: expiry.as_millis(),
         }
     }
 
@@ -505,6 +505,8 @@ pub(crate) enum BeginRejectReason {
     ConnectionUnknown,
     /// 登録簿の結果の接続 ID が、要求とバイト列で一致しない。
     LookupMismatch,
+    /// 接続が指す Plugin の識別子が `PluginRegistry` に無い（`PLG-23`）。
+    PluginNotRegistered,
     /// 目的が連結・step-up で、本人（セッション）への結び付けがまだ無い（`IDLK-5`・`PLG-2`）。
     // TODO(TASK-752): 連結の目的の本人への結び付けができたら、この拒否を外す。
     PurposeNotSupported,
@@ -559,9 +561,7 @@ impl std::error::Error for BeginError {}
 
 /// 外部ログインを開始する。登録済みの接続だけを選べる（`PLG-1`）。
 ///
-/// `pub(crate)`: 期限 `expires_at_ms` を検査せずに受けるため、crate の外に出さない（利用者の決定 2026-12-01。`PLG-4`・`HOST-17`）。
-/// 検査を通した期限の型ができてから公開し直す。
-// TODO(#5391): 検査を通した期限の型を受ける形にして、公開し直す。
+/// `pub(crate)`: `validate`（#5294）と数値の境界（#5295）が揃うまで crate の外に出さない（利用者の決定 2026-12-01。`PLG-4`・`HOST-17`）。
 ///
 /// 目的が [`FlowPurpose::Link`]・[`FlowPurpose::StepUp`] なら拒否する。本人（セッション）への結び付けが無いまま
 /// 状態を作らないため（`IDLK-5`・`PLG-2`。受け先は `TASK-752`）。外向きの形は他の拒否と同じ。
@@ -569,22 +569,24 @@ impl std::error::Error for BeginError {}
 ///
 /// 引けなければ拒否する。引けても、結果の接続 ID が要求とバイト列で完全に一致しなければ拒否する
 /// （組込み先の実装が大小文字を区別しない・前方一致で引く等でも、本体の側で完全一致を強制する）。
+/// 接続が指す Plugin が `plugins` に無ければ拒否する（`PLG-23`。空の登録簿では全て拒否）。
 /// Plugin の識別子は登録簿の結果から取り、要求からは取らない。
-/// 処理 ID は呼び出し元が渡し（`DPOL-3`）、期限は UTC のミリ秒で渡す（暫定。#5391）。
+/// 処理 ID は呼び出し元が渡し（`DPOL-3`）、期限は設定の検査を通した `FlowExpiry` で渡す（`PLG-4`）。
 /// `state` は `rng` から作る。乱数が使えなければ拒否する（`PLG-5`・`HOST-2`）。
 /// 結び付けの値は `binding_port` で比較用の形にして持ち、空・口の失敗は拒否する（`PLG-2`・`AUDB-73`）。
 #[cfg_attr(
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until the validated expiry type lands (#5391); only tests call this yet"
+        reason = "crate-private until validate and the bounds land (#5294, #5295); only tests call this yet"
     )
 )]
 pub(crate) fn begin_external_login(
     request: &BeginRequest,
     connections: &impl ConnectionLookup,
+    plugins: &PluginRegistry,
     flow_id: FlowId,
-    expires_at_ms: i64,
+    expiry: FlowExpiry,
     rng: &dyn Rng,
     binding_port: &dyn BrowserBindingPort,
 ) -> Result<BeginOutcome, BeginError> {
@@ -602,6 +604,12 @@ pub(crate) fn begin_external_login(
     if found.connection_id.as_str().as_bytes() != request.connection_id().as_str().as_bytes() {
         return Err(BeginError {
             reason: BeginRejectReason::LookupMismatch,
+        });
+    }
+    // PLG-23: 未登録の Plugin の接続では開始しない（乱数を使う前に拒否する）。
+    if !plugins.contains(&found.plugin_id) {
+        return Err(BeginError {
+            reason: BeginRejectReason::PluginNotRegistered,
         });
     }
     // PLG-2: 空の結び付けでは始めない。比較用の形にできなければ始めない（fail-closed）。
@@ -627,17 +635,20 @@ pub(crate) fn begin_external_login(
     };
     Ok(BeginOutcome {
         state,
-        flow_state: FlowState::pin(pinned, flow_id, request.purpose, digest, expires_at_ms),
+        flow_state: FlowState::pin(pinned, flow_id, request.purpose, digest, expiry),
     })
 }
 
 mod binding;
 mod flow_store;
+mod flow_ttl;
+use flow_ttl::FlowExpiry;
 #[cfg(test)]
 mod memory_flow_store;
 use binding::{BindingDigest, BrowserBindingPort};
 mod complete_error;
 pub use complete_error::CompleteError;
+mod completion_target;
 mod plugin_error;
 pub use plugin_error::PluginError;
 #[cfg(test)]
@@ -645,11 +656,25 @@ mod begin_tests;
 #[cfg(test)]
 mod binding_tests;
 #[cfg(test)]
+mod completion_negative_tests;
+#[cfg(test)]
+mod flow_expiry_tests;
+#[cfg(test)]
 mod flow_state_tests;
+#[cfg(test)]
+mod flow_store_contract_tests;
 #[cfg(test)]
 mod flow_store_tests;
 #[cfg(test)]
+mod flow_ttl_tests;
+#[cfg(test)]
 mod output_secrecy_tests;
+#[cfg(test)]
+mod plugin_check_tests;
+#[cfg(test)]
+mod secrecy_mutation_tests;
+#[cfg(test)]
+mod secrecy_scan;
 #[cfg(test)]
 mod state_tests;
 
@@ -678,8 +703,9 @@ mod tests {
         begin_external_login(
             request,
             reg,
+            &super::plugin_check_tests::registry_of(&["plugin-a", "p"]),
             FlowId::new("flow-1").unwrap(),
-            1_000,
+            super::flow_ttl_tests::expiry_at(1_000),
             &super::state_tests::Seq::new(),
             &super::binding_tests::MapPort::new(),
         )

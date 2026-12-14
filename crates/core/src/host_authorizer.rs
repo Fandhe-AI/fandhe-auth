@@ -6,8 +6,67 @@
 //! 口の形は `D-2026-11-21-8`（HOST-21 の追記）に従い、特定のランタイムに依存しない（DPOL-1）。`actor`・`resource` は
 //! 不透明な識別子で、組込み先の組織・所属の型を含まない（LIB-3）。
 //!
-//! 本段で扱わないもの: 誤りを拒否へ畳む処理と外向きの応答の同形化（HOST-15。#5286）、人の承認を `Allow` だけで通さない規則
-//! （HOST-16・HAPR-1。#5287）、代替アダプター（#5288）、契約テスト（#5289）、`HostDeps` と `dyn` の取り方（TASK-714）。
+//! 誤りを拒否へ畳む処理は [`authorize_admin_action`]（HOST-15。#5286）。
+//!
+//! 人の承認を `Allow` だけで通さない判定は `human_approval`（HOST-16・HAPR-1。#5287。crate 内のみ）。
+//!
+//! 代替アダプター（許可・拒否の固定値と失敗の注入）は `fake`（試験ビルドだけ。#5288）。
+//!
+//! 契約テストと許可に倒す変異の検知は `contract_tests`（試験ビルドだけ。#5289）。
+//!
+//! 本段で扱わないもの: `HostDeps` と `dyn` の取り方（TASK-714）。
+//!
+//! # 使い方（組込み先向け。#5290）
+//!
+//! 組込み先は [`HostAuthorizer`] を実装する。判定できないときは `Ok(Decision::Allow)` を返さず `Err` を返し、
+//! 期限は組込み先が持って超えたら [`AuthorizeError::Timeout`] を返す（HOST-14・HOST-15）。
+//! 本体は管理操作で `authorize` を直接呼ばず [`authorize_admin_action`] を通し、[`HostAuthorized`] の印を受けたときだけ
+//! 次の判定へ進む。拒否は理由を区別しない 1 種類の [`AdminActionDenied`] になる。`Allow` は人の承認を代えない（HOST-16）。
+//! 読み違えの注意と行・試験の対応は `docs/records/task-725-host-authorizer.md`。
+//!
+//! ```
+//! use core::future::Future;
+//! use core::pin::pin;
+//! use core::task::{Context, Poll, Waker};
+//! use fandhe_auth_core::host_authorizer::{
+//!     ActorId, AdminAction, AuthorizeError, Decision, HostAuthorizer, ResourceId,
+//!     authorize_admin_action,
+//! };
+//!
+//! struct MyAuthorizer;
+//!
+//! impl HostAuthorizer for MyAuthorizer {
+//!     async fn authorize(
+//!         &self,
+//!         actor: &ActorId,
+//!         _: AdminAction,
+//!         _: &ResourceId,
+//!     ) -> Result<Decision, AuthorizeError> {
+//!         match actor.as_str() {
+//!             "actor-1" => Ok(Decision::Allow),
+//!             "actor-2" => Ok(Decision::Deny),
+//!             _ => Err(AuthorizeError::Unavailable),
+//!         }
+//!     }
+//! }
+//!
+//! fn run<T>(f: impl Future<Output = T>) -> T {
+//!     let mut f = pin!(f);
+//!     match f.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+//!         Poll::Ready(v) => v,
+//!         Poll::Pending => panic!("not ready"),
+//!     }
+//! }
+//!
+//! let res = ResourceId::new("res-1").unwrap();
+//! let ok = ActorId::new("actor-1").unwrap();
+//! let mark = run(authorize_admin_action(&MyAuthorizer, &ok, AdminAction::Invite, &res)).unwrap();
+//! assert_eq!(mark.actor().as_str(), "actor-1");
+//! for other in ["actor-2", "actor-3"] {
+//!     let a = ActorId::new(other).unwrap();
+//!     assert!(run(authorize_admin_action(&MyAuthorizer, &a, AdminAction::Invite, &res)).is_err());
+//! }
+//! ```
 //!
 //! # 型で閉じる道
 //!
@@ -68,6 +127,21 @@ use core::future::Future;
 
 use crate::external_login::IdentifierError;
 
+#[cfg(test)]
+mod contract_tests;
+mod decide;
+#[cfg(test)]
+pub(crate) mod fake;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until admin operations land (TASK-789) and the placement of approval evidence is decided by a human"
+    )
+)]
+mod human_approval;
+pub use decide::{AdminActionDenied, HostAuthorized, authorize_admin_action};
+
 /// 操作する本人の不透明な識別子。空文字だけを拒否し、正規化しない（LIB-3）。
 ///
 /// 組込み先の組織・所属・権限の型を持たない。本人の内部 ID は監査に載せてよい項目のため
@@ -116,7 +190,7 @@ impl ResourceId {
 /// 認可を問う管理操作。HOST-14 の操作の欄が名指す 4 つに限る（集合は〔提案〕）。
 ///
 /// 値の文字列表現（監査のラベル等）は未定のため持たない。
-// TODO(#5287): HOST-16 が挙げる人の承認を要する操作（復旧の承認など）は別段で足す。
+// TODO(TASK-789): HOST-16 が挙げる人の承認を要する操作の契約と、復旧の承認などの追加。発行の規則は TODO(TASK-263)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum AdminAction {
@@ -135,7 +209,7 @@ pub enum AdminAction {
 /// `Default`・`From<bool>`・`FromStr` を実装せず、許可に倒れる暗黙の道を作らない（HOST-14）。
 /// `#[non_exhaustive]` を付けないのは 2 値に閉じるためで（付けない理由を文書に書くことは `LIB-22` が求める）、
 /// 網羅できる enum に列挙子を足すのは、Rust の semver の一般則で major になる。
-/// `Allow` は人の承認の型へ変換できない。`From`・`Into` を持たない（HOST-16・HAPR-1。規則は #5287）。
+/// `Allow` は人の承認の型へ変換できない。`From`・`Into` を持たない（HOST-16・HAPR-1。判定は `human_approval`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use]
 pub enum Decision {
@@ -148,7 +222,7 @@ pub enum Decision {
 /// 認可の呼び出しの失敗の種別。欄・`source`・文字列を持たない（SECR-23）。
 ///
 /// 外向きの応答に出さず、認可の拒否と区別しない同じ形にする。本体はどの種別も拒否として扱う
-/// （HOST-15。畳み込みの実装は #5286）。集合は〔提案〕。
+/// （HOST-15。畳み込みは [`authorize_admin_action`]）。集合は〔提案〕。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AuthorizeError {

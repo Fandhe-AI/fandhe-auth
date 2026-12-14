@@ -1,7 +1,7 @@
 //! D3 の試験（AGCR-13）。生成は決定的で、依存を足さない。
 //!
 //! 長さの上限 4096 と `jti` の 128 は AGCR-26・D-2026-10-17-33 の (2) の初期値を試験側で渡すもので、本番の定数ではない
-//! （TASK-428）。陽性対照は D3 を通るところまで。proof の受理の通しは #524・TASK-427 の持ち分。
+//! （TASK-428）。陽性対照は D3 を通るところまで。D1〜D6 の通しは `front_half_tests`、proof の受理は TASK-427 以降の持ち分。
 
 use super::claims::check_required_claims;
 use super::compact::{check_compact_jwt, check_header_count};

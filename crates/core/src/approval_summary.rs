@@ -39,7 +39,7 @@
 //! 8. HTML へ出すときは `SafeHtml` を返す口（`to_safe_html`・`name_html`・`id_html`・`to_safe_html_each`）を使い、生の値を HTML へ連結しない（`UISF-2`・`LGUI-14`）。
 //!    書式文字（双方向の制御文字など）はエスケープでは消えず、拒否は `DGRT-33`（`TODO(#3871)`）の側にある。
 //! 9. 観察（`UISF-37`）の実施は組込み先と人が行い、AI・自動処理に代えない（`D-2026-10-17-51` の (1)）。
-//!    観察の仕様は `TODO(#5847)`。
+//!    観察の仕様は `docs/records/task-776.md`、手順は `docs/human-evaluation/phishing.md`。
 //! 10. `UISF-38`（交換専用の scope を含む要求の別表示）は規則としてだけ置き、項目は持たない。
 //!     トークン交換は MS-12 に延期されている（`D-2026-11-06-4`）ので、今実装するかは人に伺う（`TODO(#5839)`）。
 //! 11. ステータス: `UISF-12`・`UISF-13`・`UISF-14`・`UISF-37`・`UISF-38` は検討中、`UISF-24` は確定の範囲つき。
@@ -289,6 +289,54 @@
 //!     s.client_id()
 //! }
 //! let _ = h;
+//! ```
+//!
+//! # 組込み先の使い方
+//!
+//! 手順と読み違えの注意は `docs/records/task-776.md` にある。
+//! 要約は crate の外からまだ作れないので、この例は読む側の型検査と出所の分け方だけを示す。
+//! 時刻の表示形式（ISO 8601 の UTC）は組込み先が整形する。
+//!
+//! ```
+//! use fandhe_auth_core::approval_summary::{ApprovalSummary, Provenance, SummaryItem, SummaryValue};
+//! use fandhe_auth_core::ui_safety::SafeHtml;
+//!
+//! // 未知の出所は「検証されていない」側へ倒す（UISF-12）。
+//! fn is_unverified(p: Provenance) -> bool {
+//!     !matches!(
+//!         p,
+//!         Provenance::Registered | Provenance::ServerRecorded | Provenance::ServerObserved
+//!     )
+//! }
+//!
+//! // 未知の項目は None。組込み先は承認の操作を出さない側へ倒す〔提案〕。
+//! fn cells(v: SummaryValue<'_>) -> Option<Vec<SafeHtml>> {
+//!     Some(match v {
+//!         SummaryValue::Client(c) => vec![c.name_html(), c.id_html()],
+//!         SummaryValue::Scopes(s) => s.to_safe_html_each().collect(),
+//!         SummaryValue::DeclaredEnvironment(d) => vec![d.to_safe_html()],
+//!         SummaryValue::StartedAt(t) => vec![SafeHtml::escape_text(&t.unix_millis_utc().to_string())],
+//!         SummaryValue::StartSource(s) => vec![SafeHtml::escape_text(&s.addr().to_string())],
+//!         _ => return None,
+//!     })
+//! }
+//!
+//! fn rows(s: &ApprovalSummary) -> Option<Vec<(SummaryItem, bool, Vec<SafeHtml>)>> {
+//!     SummaryItem::ALL
+//!         .into_iter()
+//!         .map(|i| {
+//!             let v = s.value(i);
+//!             Some((i, is_unverified(v.provenance()), cells(v)?))
+//!         })
+//!         .collect()
+//! }
+//! let _: fn(&ApprovalSummary) -> Option<Vec<(SummaryItem, bool, Vec<SafeHtml>)>> = rows;
+//!
+//! let unverified: Vec<_> = SummaryItem::ALL
+//!     .into_iter()
+//!     .filter(|i| is_unverified(i.provenance()))
+//!     .collect();
+//! assert_eq!(unverified, [SummaryItem::DeclaredEnvironment]);
 //! ```
 
 use std::net::IpAddr;

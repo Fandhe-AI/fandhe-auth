@@ -83,7 +83,83 @@ Conventional Commits の `!`・`BREAKING CHANGE:`（`.claude/rules/conventional-
 
 ## 2/8 検査の道具の選定（#5214）
 
-#5214 で記入する。
+事実と ID だけを書く。判定・「確定」への変更は人が行う（`ACPT-7`）。道具の使い方の入口は `make api-diff`（名前は暫定。`scripts/check-api-diff.sh`）。
+
+### 1. 目的と範囲
+
+`LIB-8` の「直前の公開版との API 差分の検査」の道具を選んで置く。前提は `D-2026-11-21-8` の (4)(d)。公開 API の一覧の共有は `D-2026-11-21-12`。
+CI への結線は 3/8（#5215）で、この段では `make check`・`make lint`・CI に入れない。
+
+### 2. 基準
+
+- repo の基準: origin/main `7951e4a`。実測日 2026-12-13。
+- 道具は `cargo install --locked --root <一時の場所>` で入れた（共有の `~/.cargo/bin` と `Cargo.toml`・`Cargo.lock` には入れない）。
+- `cargo-semver-checks` 0.52.0（ライセンス `Apache-2.0 OR MIT`・`rust-version` 1.93）。`cargo-public-api` 0.53.0（ライセンス `MIT`・`rust-version` は crates.io の表示で不明）。
+- nightly: `cargo public-api` が内部で使う。実測は rustc 1.102.0-nightly（2026-11-20）。
+
+### 3. 候補と選定の理由
+
+| 道具 | 役割 | 理由 |
+| --- | --- | --- |
+| `cargo-semver-checks` | 主 | `LIB-8` が例に挙げる。trait の必須メソッドの追加・列挙子の追加・関数の削除などを規則（lint）で拾う。 |
+| `cargo-public-api` | 補完 | 公開 API の一覧で、同じ経路の公開関数の署名の文字列が変わったものを数える。互換か破壊的かは判定しない（互換の規則を文字列で足さない）ので、数が 1 以上なら終了コード 3（人が互換かどうかを確かめる）。行の消失（経路ごと無い項目）は数えず主の担当。`async` の付け外し・引数名の変更・境界の増減・`'static` やライフタイムの変更も数える。表記の正規化は `const`・`unsafe` の修飾子の除去だけ。経路はジェネリクスの `<...>` を除いて照合する。`PoC-15` の手順 8 で主だけでは見逃した b2（引数の型の変更）を、主を持たない版でもここで拾う。 |
+
+他の候補との比較は行っていない（未実施）。
+
+### 4. 許可リスト・advisory・K11 の 4 点（参考結果）
+
+- ライセンスは上の 2 つとも `.claude/rules/dependency-policy.md` の許可の種類に収まる見込みだが、許可リストとの照合は未実施。DPOL-18・20〜25・33・34 は未評価。
+- 既知の advisory 0 件の確認（cargo-audit）は未検証（導入時の lock を残していない。取得の手順は dependency-policy に従う）。
+- `rust-version`: `cargo-semver-checks` 1.93 は MSRV 1.100 以下。`cargo-public-api` は不明。
+- feature は既定のまま入れた（最小化は未検討）。
+
+### 5. 使い方と終了コード
+
+`API_BASELINE_REV=<rev> make api-diff`。基準は必須で既定値は無い。対象は本体の 4 crate（`core`・`secret`・`db-tests`・`client`）。
+`cargo semver-checks` は `--release-type minor` 固定（major を許す口は無い）。基準の木に無い crate は外し、比べた数が足りなければ 2。
+終了コード: 0 破壊的変更も未判定の署名の変化も無い / 1 `cargo-semver-checks` が破壊的と判定、または自己試験の異常（3 と重なれば 1）/ 2 検査不能（基準の rev・道具・nightly が無い、比べた数の不足など）/ 3 主は検出しないが公開関数の署名が変わっていて、互換かどうかを人が確かめる（非 0 なので `make` は止まる。変わった経路と旧新の署名を出す）。実行のたびに自己試験を先に流す。
+
+### 6. 自己試験の結果（見本 crate・version 1.0.0）
+
+| ケース | 変更 | 期待 | semver-checks | public-api |
+| --- | --- | --- | --- | --- |
+| A1 | 公開の関数の追加 | 0 | 通過 | 通過 |
+| A2 | trait への既定の実装つきメソッドの追加 | 0 | 通過 | 通過 |
+| A3 | `non_exhaustive` の列挙への列挙子の追加 | 0 | 通過 | 通過 |
+| B1 | trait への必須メソッドの追加 | 1 | 検知 | 対象外 |
+| B2 | 引数の型の変更 | 3（semver-checks が検知する版では 1。補完が署名の変化を数えることも確かめる） | 版により検知せず | 署名の変化として数える |
+| B3 | 公開の関数の削除 | 1 | 検知 | 対象外（経路ごと無い） |
+| B4 | `non_exhaustive` でない列挙への列挙子の追加 | 1 | 検知 | 対象外 |
+| B5 | B2 と B3 が重なる（引数の型の変更と関数の削除） | 1 | 検知 | 署名の変化として数える（1 と 3 が重なれば 1。補完の検出も確かめる） |
+| C1 | 関数の `const` 化 | 0 | 通過 | 通過（修飾子の除去で同じとみなす） |
+| C2 | 関数から `unsafe` を外す | 0 | 通過 | 通過（修飾子の除去で同じとみなす） |
+
+実 repo での確かめ: `API_BASELINE_REV=HEAD` で 4 crate とも比べて 0。一時の worktree で core の公開関数の名前を変えると 1（lint は `function_missing`）。基準なし・存在しない rev・`-` で始まる値・道具が無い場合は 2。
+
+### 7. 実測の結果
+
+- `publish = false`・版 0.0.0 の crate でも、`-p` で明示して `--release-type minor` を渡すと比べる（4 crate とも比べたと数えられた）。
+- `cargo public-api` は nightly を要し、既定の nightly（上の日付）で動いた。nightly の固定は未決。
+- 簡略表示（`-sss`）で blanket impl の行を除いて比べる。
+
+### 8. 一覧の共有（`D-2026-11-21-7`・`D-2026-11-21-12` の S2）
+
+`cargo public-api` の一覧は 1 行 1 項目の文字列で出る。S2 の入力に使えるかは、項目の数え方が合うかを `LIB-1`・`LIB-3` の実装（#6330）で確かめる（この段では未確認）。
+
+（→ 2026-12-14: #6330 で確かめた。`make lib-api` が同じ呼び方（`cargo public-api -sss -p <pkg>`、既定の feature）の一覧を入力にし、数え方は下の「追記」の節のとおり #5214 の選定と食い違わない。上の文は記録した時点のもので、書き換えない）
+
+### 9. 未決・人が決めること
+
+- 比較の相手（直前の公開版が無い間の基準。7 章）。
+- 1.0 より前の版の扱いと、版を上げたときの `--release-type` の扱い。
+- nightly の固定の要否と日付。
+- 道具の版の確定と CI での入れ方（#5215）。advisory の確認。
+- `plugin-oidc` を合否に入れるか（今は対象外）。
+- `.claude/rules/verification.md`・`makefile.md` の表への `api-diff` の追記（`dotclaude-via-temp.md` の手順で配置する要対応）。
+
+### 10. 判定
+
+（人が記入する。AI・自動処理は記入しない。`ACPT-7`）
 
 ## 3/8 CI への結線（#5215）
 
@@ -108,3 +184,72 @@ Conventional Commits の `!`・`BREAKING CHANGE:`（`.claude/rules/conventional-
 ## 8/8 まとめ（#5220）
 
 #5220 で記入する。
+
+## 追記: `LIB-1`・`LIB-3` の分類と走査（#6330）
+
+事実と ID だけを書く。分類の確定・許可の集合・判定は人が行う（`ACPT-7`）。入口は `make lib-api`（名前は暫定。`scripts/check-lib-api.sh`）。判定の関数は `scripts/lib-api-lib.sh`、対応表は `scripts/lib-api-classes.txt`。
+
+### 1. 目的と範囲
+
+`D-2026-11-21-12` の (4)(a) で `TASK-717` が受けた S6（`LIB-1`・`LIB-3` の分類と走査）と S2（一覧の共有）を実装する。分類の形は `D-2026-11-21-7` の (4)(b)(c)(d)(l)（`library-boundary.md` の「2026-11-21 追記」の区分表と規則 1〜6）。対象は本体の 4 crate。`make check`・`make lint`・CI には入れない（結線は #5215 以降で人が決める）。
+
+### 2. 基準
+
+- repo の基準: origin/main `daa5f1a`。実測日 2026-12-14。道具は `cargo-public-api` 0.53.0（2/8 と同じ版。一時の場所へ入れた）と nightly。
+- 呼び方は `check-api-diff.sh` と同じ（`cargo public-api -sss -p <pkg>`、既定の feature、`LC_ALL=C` で sort）。
+
+### 3. 項目の数え方（#5214 の呼び方との一致）
+
+| 一覧の行 | `D-2026-11-21-7` の (4)(d) | 分類で数える | `LIB-3` の走査 |
+| --- | --- | --- | --- |
+| `pub struct`・`enum`・`union`・`type` | 型 | 数える | 見る |
+| `pub trait`（`unsafe`・`auto` を含む） | trait | 数える | 見る |
+| `pub fn`（`const`・`async`・`unsafe`・`extern` を含む）。型・trait の下のものはメソッド | 関数・メソッド | 数える | 見る |
+| `pub const <path>:` | 定数 | 数える | 見る |
+| `pub use` | 再エクスポート | 数える（下の注） | 見る |
+| `pub macro`・`pub static` | 名指しが無い | 数える（下の「人が決めること」） | 見る |
+| `pub mod` | 数えない（module の集合を得るのに使う） | 数えない | 見る |
+| フィールド・列挙子の行（`pub <path>::name: T`） | 数えない | 数えない | 見る |
+| `impl ... for ...` の行 | 数えない | 数えない | 見る |
+
+- 再エクスポートは、見本 crate の実測で `pub use` の行としては出ず、新しい経路の項目（`pub struct <新しい経路>`）として一覧に出た。この経路の module で分類する。`pub use` の行が出る場合に備えた規則も置いてある。
+- `-sss` は自動の derive・blanket impl・auto trait の impl を省く。手で書いた trait の impl のメソッド（`pub fn <型>::method`）は一覧に残り、型の module のメソッドとして数える（見本 crate で確認）。
+- 一覧の行の種類が上のどれにも当たらないときは検査不能（2）で止める。
+
+### 4. 対応表
+
+形式は `<crate>|<module>|<区分のキー>|<LIB-1 の要素>|<根拠の ID>`。区分のキーは区分表の 10 行（`type-judgment`・`self-issued`・`state`・`secret`・`outbound`・`event-audit`・`screen`・`operation`・`extension`・`contract-test`）で、「その他」は作らない（規則 4）。キーと要素の組が区分表と合わない行、未知のキー、行の重複、4 crate の外の crate、空の表は 2。crate 直下の行は直下の項目だけに当たり、module の行は下の module に最長一致で当たる。どの項目にも当たらない行は警告だけ。全ての行は書き手の分類〔提案〕。
+
+### 5. `LIB-3` の走査
+
+一覧の全ての行の型の経路の根（`::` が前に付かない識別子の `<root>::`）が、許可の集合（`std`・`core`・`alloc` と本体の 4 crate）の外なら違反として数える。名前（組織・課金など）では判定しない。4 crate は今は外部の依存が 0 件なので、集合に外部の crate は入れない。外部の型を公開 API に出す変更は、人が集合を見直すまで落ちる。既知の枠組み・ドライバーの根には区分名（`http`・`db`・`host`・`runtime`）を添えて出す（分かりやすさのためで、合否は集合で決まる）。
+
+### 6. 実測の結果（`make lib-api`。自己試験は 5 ケースとも期待どおり）
+
+| crate | 型 | trait | 関数・メソッド | 定数 | macro | 区分の無い項目 | `LIB-3` の違反 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| core | 99 | 21 | 208 | 15 | 1 | 0 | 0 |
+| secret | 1 | 0 | 4 | 0 | 0 | 0 | 0 |
+| db-tests | 4 | 0 | 18 | 0 | 0 | 0 | 0 |
+| client | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+
+2026-11-20 の試しの当てはめ（grep の概数 12 件。`secret` 3・`db-tests` 9）との差は、その後の実装で `core` に公開項目が入ったことによる（値として判定しない）。分類の結果 0 件は、対応表が実際の module に合わせて作られていることによるもので、分類が正しいことの証拠ではない。
+
+### 7. 限界
+
+- `LIB-1` の期待の後半（HTTP サーバー・DB 接続などを実装する公開項目が 0 件）は、この走査が全部は持たない。依存の面は `LIB-2`（`make lib-deps`）、残りは人のレビュー。
+- 責務表の「Plugin」列・「組込み先」列から禁止の型の一覧を導く案（規則 3）は、型の名前では判定しない形で置き換えている。
+- 許可リスト・advisory の照合は 2/8 と同じく未実施。`cargo-public-api` の nightly は固定していない。
+
+### 8. 未決・人が決めること
+
+- 対応表の全行の確定。とくに「要確認」と付けた行: `host_authorizer`・`ports`（依存の契約 (g) を持つ区分が通信・イベント監査の行だけ）、`security_headers`・`html_literal`（画面の行か）、`auth_event_sink`、`db-tests`（契約テスト・互換性の行か運用の行か。区分表の注）。
+- 試行制限の判定（(i)）は 2026-12-03 の線引きで外へ出る予定だが、受け先の記録までは今の表のまま扱う（`library-boundary.md` の規則 1）。
+- `pub macro`・`pub static` を数えるか（`D-2026-11-21-7` の (4)(d) に名指しが無い。今は数える側に倒している）。列挙子・フィールドの扱い。
+- `LIB-3` の許可の集合、組織・課金の型の名前の手がかりを参考の警告として足すか。
+- CI・`make check` への結線。nightly の固定。
+- `.claude/rules/verification.md`・`makefile.md` の表への `lib-api` の追記（`dotclaude-via-temp.md` の手順で配置する要対応）。
+
+### 9. 判定
+
+（人が記入する。AI・自動処理は記入しない。`ACPT-7`）

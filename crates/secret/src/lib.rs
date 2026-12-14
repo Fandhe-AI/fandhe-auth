@@ -8,9 +8,13 @@
 //! - crate 名 `fandhe-auth-secret`・置き場 `crates/secret` は TASK-2 の決定に従う（`D-2026-10-27-8`）。
 //!
 //! 現状は文字列の秘密値（トークン・assertion 等）だけ。バイト列の秘密値は今は持たない。要る TASK が出たら、
-//! 実装を 1 つに保つ（SECR-31）形を人に伺ってから足す（未定）。`zeroize`（SECR-22）は後続（TASK-517）。
+//! 実装を 1 つに保つ（SECR-31）形を人に伺ってから足す（未定）。破棄時は `Drop` で最善努力の消去をする（SECR-22）。
 
 #![forbid(unsafe_code)]
+
+// TASK-517: 破棄後の領域を読む試験の道具。試験の build の Linux だけに入れる。
+#[cfg(all(test, target_os = "linux"))]
+mod freed_region;
 
 /// 文字列の秘密値。`Debug` は固定文字列で、値・長さ・ハッシュを出さない（SECR-11）。
 /// 構築は [`SecretString::new`]、取り出しは [`SecretString::expose`] だけ（SECR-14・SECR-16）。
@@ -98,6 +102,22 @@ impl SecretString {
     }
 }
 
+/// 破棄時にバッファを 0 で上書きする最善努力の消去（SECR-22）。
+/// 最適化への耐性は保証しない。呼び出し元に残る元の値や `expose()` から作った複製には及ばない。
+/// コアダンプ・スワップへの書き出しは確かめ方が未定で、SECR-22 の期待に含めない（防ぐという意味ではない）。
+impl Drop for SecretString {
+    fn drop(&mut self) {
+        wipe(&mut std::mem::take(&mut self.inner).into_bytes());
+    }
+}
+
+/// 長さでなく容量の全体を 0 にする。容量の範囲内なので再確保しない。
+fn wipe(buf: &mut Vec<u8>) {
+    buf.clear();
+    buf.resize(buf.capacity(), 0);
+    std::hint::black_box(buf.as_mut_slice());
+}
+
 impl std::fmt::Debug for SecretString {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("SecretString(<redacted>)")
@@ -122,7 +142,7 @@ pub mod display_positive_control {}
 
 #[cfg(test)]
 mod tests {
-    use super::SecretString;
+    use super::{SecretString, wipe};
 
     #[derive(Debug)]
     struct Holder {
@@ -395,5 +415,46 @@ mod tests {
         assert_eq!(from_str.expose(), v);
         let cloned = from_string.clone();
         assert_eq!(cloned.expose(), from_string.expose());
+    }
+
+    // SECR-22: wipe は容量全体を同じ場所で 0 にする（長さの外の古い値も消える）。
+    #[test]
+    fn wipe_zeroes_whole_capacity_in_place() {
+        let mut buf: Vec<u8> = Vec::with_capacity(64);
+        buf.extend((0..47u8).map(|i| i | 1));
+        buf.truncate(20);
+        let (ptr, cap) = (buf.as_ptr(), buf.capacity());
+        assert!(buf.iter().any(|b| *b != 0));
+        wipe(&mut buf);
+        assert_eq!(buf.as_ptr(), ptr);
+        assert_eq!(buf.capacity(), cap);
+        assert_eq!(buf.len(), cap);
+        assert!(buf.iter().all(|b| *b == 0));
+    }
+
+    // SECR-22: 容量 0 でも panic しない。
+    #[test]
+    fn wipe_accepts_empty_vec() {
+        let mut buf: Vec<u8> = Vec::new();
+        wipe(&mut buf);
+        assert!(buf.is_empty());
+    }
+
+    // SECR-22: SecretString は Drop を実装している。
+    #[test]
+    fn secret_string_implements_drop() {
+        #[allow(drop_bounds)]
+        fn probe<T: Drop>() {}
+        probe::<SecretString>();
+    }
+
+    // SECR-22: 複製の片方を破棄しても、もう片方の値は残る。
+    #[test]
+    fn dropping_a_clone_keeps_the_other_value() {
+        let v: String = std::iter::repeat_n('z', 16).collect();
+        let a = SecretString::new(v.clone());
+        let b = a.clone();
+        drop(a);
+        assert_eq!(b.expose(), v);
     }
 }
