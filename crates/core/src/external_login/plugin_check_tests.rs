@@ -3,8 +3,9 @@
 //! 有効化の側の拒否は `TASK-743` で、ここでは確かめない。
 
 use super::{
-    BeginError, BeginOutcome, BeginRejectReason, BeginRequest, BrowserBinding, ConnectionId,
-    ConnectionLookup, FlowId, FlowPurpose, PluginId, RegisteredConnection, begin_external_login,
+    BeginError, BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding,
+    ConnectionId, ConnectionLookup, FlowId, FlowPurpose, PluginId, RegisteredConnection,
+    begin_external_login,
 };
 use crate::plugin_registry::{
     ExternalAuthMethod, PluginContractVersion, PluginDescriptor, PluginRegistry,
@@ -95,8 +96,13 @@ fn begin(
         plugins,
         FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(1_000),
-        rng,
-        &super::binding_tests::MapPort::new(),
+        BeginPorts {
+            rng,
+
+            binding: &super::binding_tests::MapPort::new(),
+
+            digest: &super::pkce_tests::NullDigest,
+        },
     )
 }
 
@@ -196,8 +202,13 @@ fn plg_23_existing_classifications_come_first() {
         &plugins,
         FlowId::new("f").unwrap(),
         super::flow_ttl_tests::expiry_at(1),
-        &rng,
-        &super::binding_tests::MapPort::new(),
+        BeginPorts {
+            rng: &rng,
+
+            binding: &super::binding_tests::MapPort::new(),
+
+            digest: &super::pkce_tests::NullDigest,
+        },
     )
     .unwrap_err();
     assert_eq!(mismatch.reason(), BeginRejectReason::LookupMismatch);
