@@ -53,6 +53,8 @@ mod d7_tests;
 #[cfg(test)]
 mod d8_tests;
 #[cfg(test)]
+mod d9_negative_tests;
+#[cfg(test)]
 mod d9_tests;
 #[cfg(test)]
 mod front_half_tests;
