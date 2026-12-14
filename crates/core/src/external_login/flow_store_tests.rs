@@ -91,6 +91,7 @@ pub(super) fn begin(seq: &Seq, binding: &str) -> BeginOutcome {
             binding: &MapPort::new(),
 
             digest: &super::pkce_tests::NullDigest,
+            verifier_cipher: &super::pkce_tests::MapCipher::new(),
         },
     )
     .unwrap()
@@ -173,6 +174,7 @@ fn begin_with_port(port: &MapPort) -> BeginOutcome {
             binding: port,
 
             digest: &super::pkce_tests::NullDigest,
+            verifier_cipher: &super::pkce_tests::MapCipher::new(),
         },
     )
     .unwrap()

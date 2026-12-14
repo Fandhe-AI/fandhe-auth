@@ -33,7 +33,7 @@
 //!
 //! やらないこと（受け先）: 処理 ID の生成（呼び出し元から受ける。`DPOL-3`）／
 //! 保存と一度だけの消費の契約は `flow_store` module に置く（TASK-729 5/10。メモリ実装は試験専用）。契約の公開と置き場 → `TASK-793`／期限の判定も同 module（`PLG-4`）／
-//! `return_to` → `TASK-774`／連結の目的での本人への結び付け → `TASK-752`／`nonce`・`code_verifier` → `TASK-730`（`code_challenge` の付与は 3/8 で済み。暗号化した `code_verifier` の保存と交換は 4/8〔#5459〕・`TASK-793`）／
+//! `return_to` → `TASK-774`／連結の目的での本人への結び付け → `TASK-752`／`nonce`・`code_verifier` → `TASK-730`（`code_challenge` の付与は 3/8、暗号化した保存と交換での利用は 4/8 で crate 内に置いた。公開は `TASK-793`）／
 //! 接続の登録の検査・方式の列挙・有効化の側の未登録の Plugin の拒否（`PLG-23`）→ `TASK-743`／完了の時点の無効化された接続の拒否（`PLG-40`）は `connection_status` module（`TASK-746` 4/6）、開始の側の早い拒否 → `TASK-743`。
 //!
 //! 完了の誤りの型（仮称 `CompleteError`。`PLG-32`・`PLG-38`）は `complete_error` module に置く（TASK-741 2/6）。
@@ -85,6 +85,7 @@
 //!     flow_id: FlowId::new("f").unwrap(),
 //!     purpose: FlowPurpose::Login,
 //!     binding: any(),
+//!     code_verifier: any(),
 //!     expires_at_ms: 0,
 //! };
 //! ```
@@ -410,6 +411,7 @@ pub struct FlowState {
     flow_id: FlowId,
     purpose: FlowPurpose,
     binding: BindingDigest,
+    code_verifier: SealedCodeVerifier,
     expires_at_ms: i64,
 }
 
@@ -420,6 +422,7 @@ impl FlowState {
         flow_id: FlowId,
         purpose: FlowPurpose,
         binding: BindingDigest,
+        code_verifier: SealedCodeVerifier,
         expiry: FlowExpiry,
     ) -> Self {
         Self {
@@ -427,6 +430,7 @@ impl FlowState {
             flow_id,
             purpose,
             binding,
+            code_verifier,
             expires_at_ms: expiry.as_millis(),
         }
     }
@@ -456,6 +460,19 @@ impl FlowState {
         self.purpose
     }
 
+    /// 暗号化した `code_verifier`。保存の実装と交換だけが読む（`AUDB-73`・`PLG-6`）。
+    // SAML を受けるとき `Option` にするかは `TASK-743` が決める（今は開始の時点で SAML を拒否する）。
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "crate-private until the exchange is wired (TASK-714, TASK-724, TASK-793); only tests read this yet"
+        )
+    )]
+    pub(crate) fn sealed_code_verifier(&self) -> &SealedCodeVerifier {
+        &self.code_verifier
+    }
+
     /// 期限（UTC のミリ秒）。
     pub fn expires_at_ms(&self) -> i64 {
         self.expires_at_ms
@@ -463,7 +480,7 @@ impl FlowState {
 }
 
 /// 開始の結果。
-// TODO(TASK-730): リダイレクト先・nonce（5/8）・暗号化した code_verifier（4/8）を足す。
+// TODO(TASK-730): リダイレクト先・nonce（5/8）を足す。
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct BeginOutcome {
@@ -539,6 +556,8 @@ pub(crate) enum BeginRejectReason {
     BindingUnavailable,
     /// 方式が PKCE を扱えない（SAML。記述子の申告だけで必須の検査を省かない。`PLG-6`・`PLG-43`。受け先は `TASK-743`）。
     MethodNotSupported,
+    /// `code_verifier` を暗号化できなかった（`PLG-6`・`AUDB-73`）。種別は残さない。
+    VerifierSealUnavailable,
     /// 状態を保存できなかった（鍵の口の失敗・保存の失敗・鍵の重複。`PLG-3`）。種別は残さない。
     StateStoreUnavailable,
 }
@@ -588,6 +607,7 @@ pub(crate) struct BeginPorts<'a> {
     pub(crate) rng: &'a dyn Rng,
     pub(crate) binding: &'a dyn BrowserBindingPort,
     pub(crate) digest: &'a dyn Sha256Port,
+    pub(crate) verifier_cipher: &'a dyn CodeVerifierCipherPort,
 }
 
 /// 外部ログインを開始する。登録済みの接続だけを選べる（`PLG-1`）。
@@ -607,7 +627,8 @@ pub(crate) struct BeginPorts<'a> {
 /// 結び付けの値は `ports.binding` で比較用の形にして持ち、空・口の失敗は拒否する（`PLG-2`・`AUDB-73`）。
 ///
 /// OIDC・OAuth では S256 の `code_challenge` を必ず作って結果に載せる（`PLG-6`）。SAML は開始しない（`PLG-43`）。
-/// 乱数は state、`code_verifier` の順に取り、どちらかが失敗したら何も返さない。平文の `code_verifier` は持たず捨てる。
+/// 乱数は state、`code_verifier` の順に取り、どちらかが失敗したら何も返さない。`code_verifier` は `ports.verifier_cipher` で
+/// 暗号化して `FlowState` に持たせ、平文は持たない。暗号化に失敗したら何も返さない（`PLG-6`・`AUDB-73`）。
 #[cfg_attr(
     not(test),
     expect(
@@ -674,8 +695,12 @@ pub(crate) fn begin_external_login(
         });
     };
     let code_challenge = pkce::code_challenge(&verifier, ports.digest);
-    // TODO(TASK-730): 4/8（#5459）で verifier を暗号化の口に渡し FlowState に暗号文で持たせる。それまでは開始の後に捨てる。
-    drop(verifier);
+    // PLG-6・AUDB-73: 平文は暗号化の口へ渡すだけで、暗号化できなければ始めない（fail-closed）。
+    let Ok(sealed) = ports.verifier_cipher.seal(&flow_id, verifier.as_secret()) else {
+        return Err(BeginError {
+            reason: BeginRejectReason::VerifierSealUnavailable,
+        });
+    };
     let pinned = PinnedConnection {
         connection_id: found.connection_id,
         plugin_id: found.plugin_id,
@@ -683,7 +708,7 @@ pub(crate) fn begin_external_login(
     Ok(BeginOutcome {
         state,
         code_challenge,
-        flow_state: FlowState::pin(pinned, flow_id, request.purpose, digest, expiry),
+        flow_state: FlowState::pin(pinned, flow_id, request.purpose, digest, sealed, expiry),
     })
 }
 
@@ -691,8 +716,9 @@ mod binding;
 mod flow_store;
 mod flow_ttl;
 mod pkce;
+mod pkce_exchange;
 use flow_ttl::FlowExpiry;
-use pkce::CodeChallenge;
+use pkce::{CodeChallenge, CodeVerifierCipherPort, SealedCodeVerifier};
 #[cfg(test)]
 mod memory_flow_store;
 use binding::{BindingDigest, BrowserBindingPort};
@@ -727,6 +753,8 @@ mod flow_store_tests;
 mod flow_ttl_tests;
 #[cfg(test)]
 mod output_secrecy_tests;
+#[cfg(test)]
+mod pkce_exchange_tests;
 #[cfg(test)]
 mod pkce_request_tests;
 #[cfg(test)]
@@ -778,6 +806,8 @@ mod tests {
                 binding: &super::binding_tests::MapPort::new(),
 
                 digest: &super::pkce_tests::NullDigest,
+
+                verifier_cipher: &super::pkce_tests::MapCipher::new(),
             },
         )
     }

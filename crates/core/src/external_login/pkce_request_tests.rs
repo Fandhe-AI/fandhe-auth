@@ -118,6 +118,7 @@ fn begin<L: ConnectionLookup>(
             rng,
             binding: &super::binding_tests::MapPort::new(),
             digest,
+            verifier_cipher: &super::pkce_tests::MapCipher::new(),
         },
     )
 }
