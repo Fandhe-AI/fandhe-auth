@@ -54,7 +54,7 @@ use std::fmt;
 /// use fandhe_auth_core::db_contract::StoreError;
 /// fn handle(e: StoreError) -> Result<(), StoreError> {
 ///     match e {
-///         StoreError::Retryable => Ok(()), // 実装の中で上限つきに再試行する
+///         StoreError::Retryable => Err(e), // 成功と読まない。上限つきの再試行は実装の中で済ませ、尽きたら失敗で返す
 ///         StoreError::Unknown => Err(e),   // 失敗として返す。成功として外へ返さない
 ///         _ => Err(e),
 ///     }

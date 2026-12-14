@@ -19,7 +19,7 @@ fn call_with_policy(fault: SimFault, max_attempts: u32) -> (Result<(), StoreErro
 #[test]
 fn retryable_is_retried() {
     let (r, n) = call_with_policy(SimFault::SerializationConflict, 3);
-    assert!(n >= 2);
+    assert!(n == 3);
     assert_eq!(r, Err(StoreError::Retryable));
 }
 
