@@ -47,3 +47,40 @@
 - `PKEY-17` と `PKEY-18` の食い違い（`rp_config.rs` の module doc に記載。人の確認待ち）。
 - 特別用途の TLD の下位の扱い（人が決める）。
 - `PKEY-19` は検討中のまま。
+
+## 対照と組ごとの結果（#409。2026-12-14 追記）
+
+- 対象: `TASK-197` の 8/8（#409）。行は `PKEY-17`・`PKEY-18`・`PKEY-24`・`PKEY-40`。記録を取った時点の base は `791a772`。spec の pin は上の記録と同じ（この worktree では spec を取得していない）。
+- 事実の記録で、判定・「確定」への変更は人が行う（`ACPT-7`）。型・理由の名前は仮称。`#409` は本追記で対応した。
+- 本体は検査関数の結果（`Ok` は受理、`Err(理由)` は拒否）までを持つ。`Err` を終了コード 2 に、`Ok` を受理に対応づけることと起動の停止は組込み先の担当で、この repo では未確認（`DPOL-1`・`HOST-22`）。
+
+### 組の結果
+
+| # | 区分 | 群 | RP ID | origin の許可リスト | 検査関数の結果 | 試験 | 行の期待との一致 |
+|---|---|---|---|---|---|---|---|
+| 1 | 開発 | (a) | `auth.example.test` | `https://localhost:18201` | `Err(DevelopmentRpIdNotLocalhost)` | `pkey40_pair_outcomes_by_profile` | 一致 |
+| 2 | 開発 | (a) | `auth.example.test` | `https://auth.example.test` | `Err(DevelopmentRpIdNotLocalhost)` | `pkey40_pair_outcomes_by_profile` | 一致 |
+| 3 | 本番 | (a) の対照 | `auth.example.test` | `https://auth.example.test` | `Ok` | `pkey40_pair_outcomes_by_profile` | 一致 |
+| 4 | 本番 | (a) の対照 | `auth.example.test` | `https://localhost:18201` | `Err(ProductionRpIdNotOriginSuffix)` | `pkey40_pair_outcomes_by_profile` | 不一致（下記） |
+| 5 | 本番 | (b) | `localhost` | `https://localhost` | `Err(ProductionRpIdLocalhost)` | `pkey40_pair_outcomes_by_profile` | 一致 |
+| 6 | 本番 | (b) | `auth.example.test` | `https://other.test` | `Err(ProductionRpIdNotOriginSuffix)` | `pkey40_pair_outcomes_by_profile` | 一致 |
+| 7 | 開発 | 対照 | `localhost` | `http://localhost` | `Ok` | `pkey40_pair_outcomes_by_profile` | 一致 |
+
+- suffix でない 10 組（本番はどれも `Err(ProductionRpIdNotOriginSuffix)`、開発はどれも `Err(DevelopmentRpIdNotLocalhost)`）: 兄弟・親・無関係・ラベルの境・後ろへの付け足し・localhost の origin・別 TLD・同じ private の接尾辞の兄弟・複数 origin のうち 1 つが外れる・公開サフィックスの境をまたぐ。陽性対照として origin を RP ID そのものにした組が本番で `Ok`。試験は `production_rejects_rp_id_not_origin_suffix_pairs`。
+- 開発の localhost の対照: RP ID `localhost` と origin `http://localhost`・`https://localhost:18201`・`http://localhost:8080` は開発で `Ok`、本番で `Err(ProductionRpIdLocalhost)`。試験は `development_accepts_localhost_control_pairs`。
+- (c) の 20 組は上の「20 組の結果」を参照し、再掲しない（同じ表を `pkey40_pair_outcomes_by_profile` が共有している）。
+- `D-2026-12-12-16` で足した開発の拒否（127.0.0.1・`[::1]`・localhost でない http の origin）は、既存の `development_rejects_non_localhost_origin_hosts` が持つ。コードは足していない。
+
+### 要約
+
+- `pkey40_pair_outcomes_by_profile` の合計は 27 組（受理 2 件、拒否 25 件）。表の件数はリテラルで比べている。
+- 行の期待と合わない組は 1 件（#4。`PKEY-17`・`PKEY-40` の対照は受理を期待、実装は `PKEY-18`・`PKEY-40` (b) に合わせて拒否）。人の確認待ちで、判定は変えていない（fail-closed）。
+- `webauthn-rs` は workspace に無く、`PKEY-18` の「ライブラリの検査」はこの repo では未検証。suffix でない組は本体の検査関数が拒否することだけを確かめた（Claude の読みで、決定ではない）。
+- `cargo test -p fandhe-auth-core --lib rp_config` を実行: 39 件が通り、失敗 0（終了コード 0）。
+
+### 残り
+
+- `PKEY-17` と `PKEY-18` の食い違い（人の確認）。
+- `webauthn-rs` 側の検査の確かめ（passkey の実装の TASK）。
+- 特別用途の TLD の下位の扱い（人が決める）。
+- `PKEY-19` は検討中のまま。公開の範囲は #5442。

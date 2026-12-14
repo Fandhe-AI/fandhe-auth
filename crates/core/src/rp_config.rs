@@ -361,6 +361,45 @@ fn host_matches_rp_id(host: &str, rp_id: &str) -> bool {
 mod tests {
     use super::{RejectReason, RpConfig, RpConfigRejected, RpProfile};
 
+    // 7/8 の 20 組の表。#409 の組ごとの結果の試験と共有する（値・順序は変えない）。
+    const PUBLIC_SUFFIX_TEN: [&str; 10] = [
+        "com",
+        "test",
+        "jp",
+        "co.uk",
+        "co.jp",
+        "ne.jp",
+        "herokuapp.com",
+        "cloudfront.net",
+        "netlify.app",
+        "foo.kawasaki.jp",
+    ];
+    const HTTP_ORIGIN_TEN: [(&str, &[&str]); 10] = [
+        ("auth.example.test", &["http://auth.example.test"]),
+        ("auth.example.test", &["http://auth.example.test:8080"]),
+        ("auth.example.test", &["http://app.auth.example.test"]),
+        (
+            "auth.example.test",
+            &["https://auth.example.test", "http://auth.example.test"],
+        ),
+        (
+            "auth.example.test",
+            &["http://auth.example.test", "https://auth.example.test"],
+        ),
+        (
+            "auth.example.test",
+            &[
+                "https://app.auth.example.test",
+                "https://auth.example.test:8443",
+                "http://a.b.auth.example.test",
+            ],
+        ),
+        ("example.com", &["http://example.com"]),
+        ("example.com", &["http://auth.example.com:8443"]),
+        ("example.co.jp", &["http://a.example.co.jp"]),
+        ("foo.herokuapp.com", &["http://foo.herokuapp.com"]),
+    ];
+
     fn dev(rp_id: &str, origins: &[&str]) -> Result<(), RpConfigRejected> {
         RpConfig::new(rp_id, origins.iter().copied()).validate(RpProfile::Development)
     }
@@ -587,31 +626,7 @@ mod tests {
     // PKEY-19・PKEY-40 (c): http の origin を許可リストに入れた 10 組は全て拒否（TASK-197 7/8）。
     #[test]
     fn production_rejects_http_origin_pairs() {
-        let pairs: [(&str, &[&str]); 10] = [
-            ("auth.example.test", &["http://auth.example.test"]),
-            ("auth.example.test", &["http://auth.example.test:8080"]),
-            ("auth.example.test", &["http://app.auth.example.test"]),
-            (
-                "auth.example.test",
-                &["https://auth.example.test", "http://auth.example.test"],
-            ),
-            (
-                "auth.example.test",
-                &["http://auth.example.test", "https://auth.example.test"],
-            ),
-            (
-                "auth.example.test",
-                &[
-                    "https://app.auth.example.test",
-                    "https://auth.example.test:8443",
-                    "http://a.b.auth.example.test",
-                ],
-            ),
-            ("example.com", &["http://example.com"]),
-            ("example.com", &["http://auth.example.com:8443"]),
-            ("example.co.jp", &["http://a.example.co.jp"]),
-            ("foo.herokuapp.com", &["http://foo.herokuapp.com"]),
-        ];
+        let pairs = HTTP_ORIGIN_TEN;
         assert_eq!(pairs.len(), 10);
         for (rp_id, origins) in pairs {
             assert_eq!(
@@ -650,18 +665,7 @@ mod tests {
     // PKEY-19・PKEY-40 (c): 公開サフィックスの RP ID の 10 組は全て拒否（TASK-197 6/8 の 10 組）。
     #[test]
     fn production_rejects_ten_public_suffix_pairs() {
-        let rp_ids = [
-            "com",
-            "test",
-            "jp",
-            "co.uk",
-            "co.jp",
-            "ne.jp",
-            "herokuapp.com",
-            "cloudfront.net",
-            "netlify.app",
-            "foo.kawasaki.jp",
-        ];
+        let rp_ids = PUBLIC_SUFFIX_TEN;
         assert_eq!(rp_ids.len(), 10);
         for rp_id in rp_ids {
             let origin = format!("https://app.{rp_id}");
@@ -909,6 +913,155 @@ mod tests {
             reason(prod("auth.example.test", &[])),
             RejectReason::NoOrigin
         );
+    }
+
+    fn outcome(r: Result<(), RpConfigRejected>) -> Result<(), RejectReason> {
+        r.map_err(|e| e.reason())
+    }
+
+    // PKEY-18・PKEY-40 (b)・TASK-197 8/8: RP ID が origin の suffix でない 10 組は本番で拒否される対照。
+    #[test]
+    fn production_rejects_rp_id_not_origin_suffix_pairs() {
+        let pairs: [(&str, &[&str]); 10] = [
+            ("auth.example.test", &["https://app.example.test"]),
+            ("auth.example.test", &["https://example.test"]),
+            ("auth.example.test", &["https://other.test"]),
+            ("auth.example.test", &["https://evilauth.example.test"]),
+            (
+                "auth.example.test",
+                &["https://auth.example.test.evil.test"],
+            ),
+            // PKEY-17 との食い違いの組（人の確認待ち。fail-closed で拒否のまま）。
+            ("auth.example.test", &["https://localhost:18201"]),
+            ("example.com", &["https://example.co.jp"]),
+            ("foo.herokuapp.com", &["https://bar.herokuapp.com"]),
+            (
+                "auth.example.test",
+                &["https://auth.example.test", "https://other.test"],
+            ),
+            ("kawasaki.jp", &["https://x.foo.kawasaki.jp"]),
+        ];
+        assert_eq!(pairs.len(), 10);
+        for (rp_id, origins) in pairs {
+            assert_eq!(
+                outcome(prod(rp_id, origins)),
+                Err(RejectReason::ProductionRpIdNotOriginSuffix),
+                "{rp_id} {origins:?}"
+            );
+            assert_eq!(
+                outcome(dev(rp_id, origins)),
+                Err(RejectReason::DevelopmentRpIdNotLocalhost),
+                "{rp_id} {origins:?}"
+            );
+            // 陽性対照: origin を RP ID そのものにした組は本番で受理される。
+            let own = format!("https://{rp_id}");
+            assert_eq!(outcome(prod(rp_id, &[own.as_str()])), Ok(()), "{rp_id}");
+        }
+    }
+
+    // PKEY-18・PKEY-24・PKEY-40: 開発の localhost の対照は開発で受理、本番で拒否。
+    #[test]
+    fn development_accepts_localhost_control_pairs() {
+        for origin in [
+            "http://localhost",
+            "https://localhost:18201",
+            "http://localhost:8080",
+        ] {
+            assert_eq!(outcome(dev("localhost", &[origin])), Ok(()), "{origin}");
+            assert_eq!(
+                outcome(prod("localhost", &[origin])),
+                Err(RejectReason::ProductionRpIdLocalhost),
+                "{origin}"
+            );
+        }
+    }
+
+    // PKEY-40 の組ごとの結果の表。受理 2 件・拒否 25 件（終了コードへの対応づけは組込み先）。
+    #[test]
+    fn pkey40_pair_outcomes_by_profile() {
+        use RejectReason::*;
+        type Row = (
+            RpProfile,
+            &'static str,
+            String,
+            Vec<String>,
+            Result<(), RejectReason>,
+        );
+        let mut rows: Vec<Row> = Vec::new();
+        let mut add = |p: RpProfile, g: &'static str, rp: &str, o: &[&str], e| {
+            rows.push((
+                p,
+                g,
+                rp.into(),
+                o.iter().map(|s| s.to_string()).collect(),
+                e,
+            ));
+        };
+        let (d, p) = (RpProfile::Development, RpProfile::Production);
+        add(
+            d,
+            "a",
+            "auth.example.test",
+            &["https://localhost:18201"],
+            Err(DevelopmentRpIdNotLocalhost),
+        );
+        add(
+            d,
+            "a",
+            "auth.example.test",
+            &["https://auth.example.test"],
+            Err(DevelopmentRpIdNotLocalhost),
+        );
+        add(
+            p,
+            "a-control",
+            "auth.example.test",
+            &["https://auth.example.test"],
+            Ok(()),
+        );
+        // PKEY-17 との食い違い: 行の対照は受理だが、PKEY-18・PKEY-40 (b) に合わせて拒否（人の確認待ち）。
+        add(
+            p,
+            "a-control",
+            "auth.example.test",
+            &["https://localhost:18201"],
+            Err(ProductionRpIdNotOriginSuffix),
+        );
+        add(
+            p,
+            "b",
+            "localhost",
+            &["https://localhost"],
+            Err(ProductionRpIdLocalhost),
+        );
+        add(
+            p,
+            "b",
+            "auth.example.test",
+            &["https://other.test"],
+            Err(ProductionRpIdNotOriginSuffix),
+        );
+        for rp in PUBLIC_SUFFIX_TEN {
+            add(
+                p,
+                "c",
+                rp,
+                &[format!("https://app.{rp}").as_str()],
+                Err(ProductionRpIdPublicSuffix),
+            );
+        }
+        for (rp, o) in HTTP_ORIGIN_TEN {
+            add(p, "c", rp, o, Err(ProductionOriginNotHttps));
+        }
+        add(d, "control", "localhost", &["http://localhost"], Ok(()));
+        let (mut ok, mut ng) = (0, 0);
+        for (profile, group, rp, origins, expected) in &rows {
+            let cfg = RpConfig::new(rp.as_str(), origins.iter().map(String::as_str));
+            let got = outcome(cfg.validate(*profile));
+            assert_eq!(&got, expected, "{group} {profile:?} {rp} {origins:?}");
+            if got.is_ok() { ok += 1 } else { ng += 1 }
+        }
+        assert_eq!((ok, ng), (2, 25));
     }
 
     #[test]
