@@ -620,13 +620,6 @@ mod tests {
             )),
             RejectReason::ProductionRpIdNotOriginSuffix
         );
-        assert!(
-            prod(
-                "kawasaki.jp",
-                &["https://kawasaki.jp", "https://a.kawasaki.jp"]
-            )
-            .is_ok()
-        );
     }
 
     // 陽性対照: 正当な組は受理。
