@@ -5,10 +5,11 @@
 
 use fandhe_auth_core::db_contract::{
     AuditStore, AuthCodeStore, CredentialStore, DeviceRequestId, DeviceRequestState,
-    DeviceRequestStore, InvitationStore, IssuanceStore, LeasedOutboxNotice, NewCredential,
-    NewDeviceRequest, NewSigningKey, OutboxEntryId, OutboxSenderId, PresentedRecoveryCode,
-    PrincipalStore, RateLimitStore, RecoveryCodeStore, RevocationStore, SessionStore, SigningKeyId,
-    SigningKeyStore, StoreError, TokenStore, WebauthnState, WebauthnStateId, WebauthnStateStore,
+    DeviceRequestStore, InvitationRedemption, InvitationStore, IssuanceStore, LeasedOutboxNotice,
+    NewCredential, NewDeviceRequest, NewSigningKey, OutboxEntryId, OutboxSenderId,
+    PresentedRecoveryCode, PrincipalStore, RateLimitStore, Recorded, RecoveryCodeStore,
+    RevocationStore, SessionStore, SigningKeyId, SigningKeyStore, StoreError, TokenStore,
+    WebauthnState, WebauthnStateId, WebauthnStateStore,
 };
 use fandhe_auth_core::signing_alg::SigningAlg;
 use fandhe_auth_db_tests::contract;
@@ -82,7 +83,15 @@ impl DeviceRequestStore for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
-impl InvitationStore for Unit {}
+impl InvitationStore for Unit {
+    fn redeem_invitation(
+        &self,
+        _: Recorded<InvitationRedemption>,
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl RecoveryCodeStore for Unit {
     fn consume_recovery_code(
         &self,
