@@ -7,7 +7,7 @@
 //!
 //! 区分ごとの許可の幅（`localhost`・http の origin・公開サフィックス）の検査は、`PKEY-40` の検査関数
 //! （仮称 `RpConfig::validate(profile)`）が受け持つ。開発の区分の規則は #404（TASK-197 の 3/8）で入った。
-//! 本番の区分の規則は #405（受理の条件。下記）と #406〜#408（名前の付いた拒否）、型の本体と公開は TASK-781（#5445）が追う。名前（`RpProfile`・`Development`・`Production`）は仮称で、spec に定めが無い（人が決める）。
+//! 本番の区分の規則は #405（受理の条件。下記）と #406（localhost）・#408（http の origin）の名前の付いた拒否、型の本体と公開は TASK-781（#5445）が追う。名前（`RpProfile`・`Development`・`Production`）は仮称で、spec に定めが無い（人が決める）。
 //! 根拠の行は検討中のものを含み、この型があることは各行を満たしたことを意味しない（`ACPT-7`）。
 //!
 //! # 検査の結果の契約（TASK-197 の 2/8。`PKEY-17`・`PKEY-19`・`PKEY-40`）
@@ -17,8 +17,9 @@
 //! 本体は終了コードの値・プロセスの制御を持たず、値を写さない（`DPOL-1`・`HOST-22`）。最初の規則（`PKEY-17`・`PKEY-40` の (a)）は、
 //! 開発の区分で RP ID と origin のホスト名が `localhost` の組だけを受理する（`D-2026-12-12-16`）。
 //! 本番の区分（`PKEY-17`・`PKEY-18`・`PKEY-40`）は、RP ID が正規形の DNS 名（2 ラベル以上・`localhost` でない）で、全ての origin が
-//! 正規形の `https://<host>[:<port>]` かつ host が RP ID と等しいか `.` + RP ID で終わる組だけを受理する。未実装の名前付き拒否
-//! （localhost #406・http #408）は `ProductionRulesPending` で拒否する（fail-closed）。
+//! 正規形の `https://<host>[:<port>]` かつ host が RP ID と等しいか `.` + RP ID で終わる組だけを受理する。
+//! `localhost` と `*.localhost` の RP ID は `ProductionRpIdLocalhost` で拒否する（`PKEY-18`・`PKEY-24`）。
+//! 未実装の名前付き拒否（http の origin #408）は `ProductionRulesPending` で拒否する（fail-closed）。
 //! 公開サフィックスの RP ID（Public Suffix List の項目そのもの。ICANN・private の両方。`com`・`co.jp`・`herokuapp.com`・
 //! `cloudfront.net` 等と、1 ラベルの名前）は `psl` で判定し（下限は 2.1.278 で、版は Cargo.lock で固定する。psl を足すことは利用者の決定 2026-12-14。完全一致の固定をやめたのは監査の指摘による main の判断）、
 //! `ProductionRpIdPublicSuffix` で拒否する（`PKEY-19`。#407）。リストに無い末尾ラベル（`test` 等）の名前そのものも 1 ラベルなので拒否し、
@@ -82,8 +83,11 @@ pub(crate) enum RejectReason {
     DevelopmentOriginNotLocalhost,
     /// origin の許可リストが空。
     NoOrigin,
-    /// 本番の区分で名前の付いた規則が未実装の拒否（localhost の RP ID #406・http の origin #408）。
+    /// 本番の区分で名前の付いた規則が未実装の拒否（http の origin #408）。
     ProductionRulesPending,
+    /// 本番の区分で RP ID が `localhost` または `.localhost` で終わる名前（`PKEY-18`・`PKEY-24`・`PKEY-40` (b)）。
+    /// `*.localhost` も含めるのは、狭めると PSL 上の登録可能名として受理に変わるため（fail-closed の維持）。
+    ProductionRpIdLocalhost,
     /// 本番の区分で RP ID が公開サフィックスそのもの（`PKEY-19`。1 ラベルの RP ID を含む）。
     ProductionRpIdPublicSuffix,
     /// 本番の区分で RP ID が正規形の DNS 名でない。
@@ -202,9 +206,9 @@ impl RpConfig {
                 if !is_dns_name(&self.rp_id) {
                     return reject(RejectReason::ProductionRpIdMalformed);
                 }
-                // TODO(#406): 本番の localhost と *.localhost の RP ID を名前の付いた理由に置き換える。
+                // PKEY-18・PKEY-24: 本番の区分は localhost と *.localhost の RP ID を拒否する。公開サフィックスの判定より先に行う。
                 if self.rp_id == "localhost" || self.rp_id.ends_with(".localhost") {
-                    return reject(RejectReason::ProductionRulesPending);
+                    return reject(RejectReason::ProductionRpIdLocalhost);
                 }
                 // PKEY-19: 公開サフィックスそのものの RP ID を拒否する。1 ラベルは常に公開サフィックスなので明示して拒否する。
                 if self.rp_id.split('.').count() < 2 || is_public_suffix(&self.rp_id) {
@@ -478,21 +482,51 @@ mod tests {
         RpConfig::new(rp_id, origins.iter().copied()).validate(RpProfile::Production)
     }
 
+    // PKEY-18・PKEY-24・PKEY-40 (b): 本番の localhost と *.localhost の RP ID は名前付きで拒否。
     #[test]
-    fn production_rejects_localhost_subdomain_rp_id_until_406() {
-        assert_eq!(
-            reason(prod("x.localhost", &["https://x.localhost"])),
-            RejectReason::ProductionRulesPending
-        );
+    fn production_rejects_localhost_subdomain_rp_id() {
+        for (rp_id, origin) in [
+            ("x.localhost", "https://x.localhost"),
+            ("a.b.localhost", "https://a.b.localhost"),
+        ] {
+            assert_eq!(
+                reason(prod(rp_id, &[origin])),
+                RejectReason::ProductionRpIdLocalhost,
+                "{rp_id}"
+            );
+        }
     }
 
-    // PKEY-18: 本番の localhost の RP ID は #406 が名前を付けるまで拒否のまま。
     #[test]
-    fn production_rejects_localhost_rp_id_until_406() {
-        assert_eq!(
-            reason(prod("localhost", &["https://localhost"])),
-            RejectReason::ProductionRulesPending
-        );
+    fn production_rejects_localhost_rp_id() {
+        for origins in [
+            vec!["https://localhost"],
+            vec!["https://localhost:18201"],
+            vec!["http://localhost"],
+            vec!["http://localhost:8080", "https://localhost"],
+            vec!["https://auth.example.test"],
+        ] {
+            assert_eq!(
+                reason(prod("localhost", &origins)),
+                RejectReason::ProductionRpIdLocalhost,
+                "{origins:?}"
+            );
+        }
+        // 開発の区分では同じ組が受理される（本番へ持ち込まない対照）。
+        assert!(dev("localhost", &["https://localhost:18201"]).is_ok());
+    }
+
+    // 優先順: 空の origin と形式不正が localhost の理由より先。
+    #[test]
+    fn production_localhost_check_order() {
+        assert_eq!(reason(prod("localhost", &[])), RejectReason::NoOrigin);
+        for rp_id in ["LOCALHOST", "Localhost", "localhost."] {
+            assert_eq!(
+                reason(prod(rp_id, &["https://localhost"])),
+                RejectReason::ProductionRpIdMalformed,
+                "{rp_id}"
+            );
+        }
     }
 
     // PKEY-17・PKEY-40: 開発で拒否した RP ID 名乗りの組が、origin が RP ID の host なら本番で受理される。
