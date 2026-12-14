@@ -121,7 +121,14 @@ impl SigningKeyStore for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
-impl AuditStore for Unit {}
+impl AuditStore for Unit {
+    fn append_audit_entry(
+        &self,
+        _entry: &fandhe_auth_core::db_contract::NewAuditEntry,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl RevocationStore for Unit {
     fn lease_outbox_notice(
         &self,
@@ -217,10 +224,10 @@ fn signing_key_table_has_one_case_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn device_request_table_has_one_case_and_unknown_is_a_failure() {
+fn device_request_table_has_four_cases_and_unknown_is_a_failure() {
     // 成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::device_request::cases());
-    assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
+    assert_eq!((report.executed(), report.failed(), calls), (4, 4, 4));
 }
 
 #[test]

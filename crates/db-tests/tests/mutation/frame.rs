@@ -13,6 +13,8 @@ pub enum Shape {
     SplitReadThenWrite,
     /// 複数の文を別々の自動 commit にする。
     SeparateAutocommit,
+    /// 遷移の条件付き更新から前の状態の条件を外す（AUDB-13）。
+    DropsStateCondition,
     /// 期限の比較をちょうどでも有効（`<=`）にする（AUDB-9・AUDB-16）。
     InclusiveExpiry,
 }
