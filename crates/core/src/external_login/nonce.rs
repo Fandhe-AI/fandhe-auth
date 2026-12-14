@@ -120,7 +120,7 @@ impl fmt::Debug for NoncePortFailed {
 }
 
 /// 組込み先が実装する口。既定の実装は置かない（`HOST-23`）。
-/// - 前提: `protect` は不可逆な形を返し（`AUDB-73`・`SECR-34`）、`matches` は定数時間で比べる（`DPOL-47`）。
+/// - 前提: `protect` は鍵なしの SHA-256 による不可逆な保存形だけを返し（128 ビット以上の値は鍵なし SHA-256 のみ。`AUDB-73`・`SECR-34`）、`matches` は定数時間で比べる（`DPOL-47`）。
 /// - 戻り値: 値・ハッシュをログに出さない（`SECR-23`・`HOST-13`）。失敗は `Err` で返し、一致扱いにしない。
 pub(crate) trait NonceDigestPort: Send + Sync {
     /// 発行した値から保存形を作る。

@@ -38,6 +38,7 @@ description: >
   - `crates/core/src/external_login/binding_tests.rs` の `MapPort`（`SecretString` で提示された値を保持する試験専用の代替の口。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）
   - `fandhe-auth-core` の `CodeVerifier`（`crates/core/src/external_login/pkce.rs`。crate 内。`SecretString` を持つ。認可コードフローの `code_verifier`。`PLG-6`・`HOST-4`。SECR-10・SECR-29）
   - `fandhe-auth-core` の `IssuedNonce`・`NonceDigest`（`crates/core/src/external_login/nonce.rs`。crate 内。`SecretString` を持つ。OIDC の `nonce` の平文と比較用の保存形。`NonceDigest` は `FlowState` が持ち、`IssuedNonce` は `BeginOutcome` が持つ。`PLG-7`・`PLG-5`・`AUDB-73`・`HOST-13`。SECR-10・SECR-29）
+  - `crates/core/src/external_login/nonce_tests.rs` の `MapNoncePort`（`SecretString` で nonce の平文を `seen` に保持する試験専用の代替の口。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）
   - `fandhe-auth-core` の `SealedCodeVerifier`（`crates/core/src/external_login/pkce.rs`。crate 内。`SecretString` を持つ。暗号化した `code_verifier` の保存形。`FlowState` が持つ。`PLG-6`・`AUDB-73`。SECR-10・SECR-29）
   - `crates/core/src/external_login/pkce_tests.rs` の `MapCipher`（`SecretString` で渡された平文を保持する試験専用の代替の口。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）
   - `crates/core/src/external_login/pkce_tests.rs` の `Recording`（`SecretString` で受けた入力を保持する試験専用の代替の口。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）
