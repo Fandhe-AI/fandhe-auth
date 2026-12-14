@@ -212,4 +212,31 @@ mod tests {
             assert!(!s.to_ascii_uppercase().contains("DELETE"));
         }
     }
+
+    #[test]
+    fn active_index_schema_names_the_classified_index() {
+        for part in [
+            "UNIQUE INDEX",
+            ACTIVE_INDEX,
+            "ON signing_keys (alg)",
+            "WHERE state = 'active'",
+        ] {
+            assert!(ACTIVE_INDEX_SCHEMA.contains(part), "{part}");
+        }
+    }
+
+    #[test]
+    fn unique_constraint_name_matches_schema() {
+        assert!(SCHEMA.contains(&format!("CONSTRAINT {UNIQUE_CONSTRAINT} UNIQUE (kid)")));
+    }
+
+    #[test]
+    fn switch_does_not_read_before_write() {
+        for s in [RETIRE_ACTIVE, INSERT_ACTIVE] {
+            let u = s.to_ascii_uppercase();
+            for w in ["SELECT", "FOR UPDATE", "LOCK"] {
+                assert!(!u.contains(w), "{w}");
+            }
+        }
+    }
 }
