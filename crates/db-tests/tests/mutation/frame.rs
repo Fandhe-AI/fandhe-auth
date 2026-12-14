@@ -15,6 +15,8 @@ pub enum Shape {
     SeparateAutocommit,
     /// 遷移の条件付き更新から前の状態の条件を外す（AUDB-13）。
     DropsStateCondition,
+    /// 照合の後の消費の更新から未消費の条件を外す（AUDB-12）。
+    DropsUnconsumedCondition,
     /// 期限の比較をちょうどでも有効（`<=`）にする（AUDB-9・AUDB-16）。
     InclusiveExpiry,
 }
