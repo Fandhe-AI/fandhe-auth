@@ -73,7 +73,7 @@
 
 | コマンド | 終了コード | 結果 |
 |---|---|---|
-| `cargo test -p fandhe-auth-core --locked --lib host_authorizer` | 0 | 15 passed・0 failed |
+| `cargo test -p fandhe-auth-core --locked --lib host_authorizer` | 0 | 35 passed・0 failed |
 | `cargo test -p fandhe-auth-core --locked --doc host_authorizer` | 0 | 実行する例 5 passed・`compile_fail` 9 passed・0 failed（追加した例を含む） |
 | `make test`（`cargo test --workspace --locked`） | 0 | 129 件の `test result` の合計で 1599 passed・0 failed |
 | `make lint` | 0 | 指摘 0 |
