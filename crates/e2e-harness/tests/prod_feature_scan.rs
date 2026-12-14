@@ -86,12 +86,12 @@ fn tree_hits(output: &str, roots: &[&str]) -> Result<Vec<String>, String> {
             }
             continue;
         }
-        if roots.contains(&name) {
-            seen_roots.insert(name.to_string());
-        }
         let Some((_, feats)) = line.rsplit_once('|') else {
             continue;
         };
+        if roots.contains(&name) {
+            seen_roots.insert(name.to_string());
+        }
         for f in feats.trim_end_matches(" (*)").split(',').map(str::trim) {
             if is_login_feature(f) {
                 hits.insert(format!("{name}: {f}"));
@@ -183,10 +183,11 @@ impl<'a> Meta<'a> {
         }
     }
 
-    fn dep_by_key(&self, p: &str, key: &str) -> Option<&'a serde_json::Value> {
+    fn dep_by_key(&self, p: &str, key: &str) -> Vec<&'a serde_json::Value> {
         self.deps(p)
             .into_iter()
-            .find(|d| d["rename"].as_str().or(d["name"].as_str()) == Some(key))
+            .filter(|d| d["rename"].as_str().or(d["name"].as_str()) == Some(key))
+            .collect()
     }
 
     fn feat(&mut self, p: &str, f: &str) {
@@ -201,21 +202,23 @@ impl<'a> Meta<'a> {
             .collect();
         for v in vals {
             if let Some(key) = v.strip_prefix("dep:") {
-                if let Some(d) = self.dep_by_key(p, key) {
+                for d in self.dep_by_key(p, key) {
                     self.request(d);
                 }
             } else if let Some((key, sub)) = v.split_once('/') {
                 // `x?/f` は安全側に `x/f` と同じ（依存を有効にする）扱い。
                 let key = key.trim_end_matches('?');
-                if let Some(d) = self.dep_by_key(p, key) {
+                for d in self.dep_by_key(p, key) {
                     let target = d["name"].as_str().unwrap_or("").to_string();
                     self.request(d);
                     self.request_feats(&target, &[sub.to_string()], false);
                 }
             } else if self.pkgs[p]["features"].get(&v).is_some() {
                 self.feat(p, &v);
-            } else if let Some(d) = self.dep_by_key(p, &v) {
-                self.request(d);
+            } else {
+                for d in self.dep_by_key(p, &v) {
+                    self.request(d);
+                }
             }
         }
     }
@@ -320,7 +323,7 @@ fn write_crate(dir: &Path, name: &str, toml_tail: &str) {
     std::fs::write(
         dir.join("Cargo.toml"),
         format!(
-            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n{toml_tail}"
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n{toml_tail}"
         ),
     )
     .expect("write manifest");
@@ -381,7 +384,7 @@ fn every_member_is_classified() {
 
 #[test]
 fn login_feature_is_absent_from_default_tree() {
-    let hits = run_tree(&workspace_root(), &PROD, &["--locked"]);
+    let hits = run_tree(&workspace_root(), &PROD, &["--locked", "--offline"]);
     assert!(hits.is_empty(), "login feature in default tree: {hits:?}");
 }
 
