@@ -32,7 +32,7 @@
 | ADB-3 | `AuthCodeStore`・`TokenStore` | B（交換はセッションの有効性の条件を含む 1 操作。再提示では系列の失効を同じ単位で行う） | `AUDB-10`・`AUDB-11` | `TASK-589` | M3-1〜M3-3 / ― | 0 |
 | ADB-4 | `RecoveryCodeStore` | A（照合は呼び出し側。消費は条件付きの 1 操作） | `AUDB-12` | `TASK-590` | M4-1・M4-2 / ― | 0 |
 | ADB-5 | `DeviceRequestStore` | A（遷移ごとに 1 操作） | `AUDB-13` | `TASK-591` | M5-1 / ― | 0 |
-| ADB-6 | `InvitationStore`・`PrincipalStore`・`CredentialStore`（置き場は `TASK-592`） | B（招待の消費・本人の作成・最初の credential の登録） | `AUDB-14` | `TASK-592` | M6-1 / `SeparateAutocommit` | 0 |
+| ADB-6 | `InvitationStore::redeem_invitation`（仮称。人の確認待ち） | B（招待の消費・本人の作成・最初の credential の登録） | `AUDB-14` | `TASK-592` | M6-1 / `SeparateAutocommit` | 0 |
 | ADB-7 | ―（ADB-2〜6 の消費に掛かる性質） | C（DB の条件が守る。プロセス内の排他に頼らない） | `AUDB-15` | `TASK-593` | M7-1 / ― | 0 |
 | ADB-8 | ―（期限は呼び出し元が渡す時刻で判定） | C（操作の引数の規約） | `AUDB-16` | `TASK-593` | M8-1 / ― | 0 |
 | ADB-9 | `TokenStore` | B（旧いものの消費と新しいものの発行） | `AUDB-17` | `TASK-594` | M9-1 / `SeparateAutocommit` | 0 |
