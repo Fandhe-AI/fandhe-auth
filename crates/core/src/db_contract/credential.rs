@@ -102,7 +102,7 @@ pub trait CredentialStore: Send + Sync {
     /// - 1 つの原子的な操作で、一意性は DB の条件（一意制約）で守る。読んでから書く 2 往復に分けない（AUDB-2・AUDB-15）。
     ///   トランザクション・接続・ロックを外に出さない（AUDB-3・DPOL-37）。
     /// - 同じ credential ID が既にあれば、どの本人からの要求でも登録しない。上書きも本人の付け替えもしない。
-    ///   結果は [`StoreError::Rejected`]（登録済み）で、契約の結果なので再試行しない（AUDB-5・AUDB-30）。
+    ///   結果は [`StoreError::Rejected`]（[`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered)）で、契約の結果なので再試行しない（AUDB-5・AUDB-30）。
     /// - 同時に出しても成功はちょうど 1 件（契約テストは #715）。
     /// - 誤りは DB の誤りコード・問い合わせ文・ロックの名前を運ばない（AUDB-5・LIB-3）。
     ///   拒否の種類は内部の分類で、利用者への応答にそのまま出さない（THRT-25）。
@@ -110,7 +110,6 @@ pub trait CredentialStore: Send + Sync {
     /// 型は原子性を縛れない。実装（組込み先）の義務で、契約テストで確かめる。
     ///
     /// 未決（決める人は利用者）: 登録を HOST-11 の同じ単位の記録の対象にするか、AUDB-79 (b) の許可の消費との同一トランザクションの関係。
-    // TODO(TASK-586): 拒否の種類（#707）が入ったら「登録済み」をその種類で表す。
     fn register_credential(
         &self,
         credential: &NewCredential,
