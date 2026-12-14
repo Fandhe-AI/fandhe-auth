@@ -3,8 +3,9 @@
 //! 代替の登録簿は試験ファイルの中だけに置く（DPOL-28〜32）。
 
 use super::{
-    BeginError, BeginOutcome, BeginRejectReason, BeginRequest, BrowserBinding, ConnectionId,
-    ConnectionLookup, FlowId, FlowPurpose, PluginId, RegisteredConnection, begin_external_login,
+    BeginError, BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding,
+    ConnectionId, ConnectionLookup, FlowId, FlowPurpose, PluginId, RegisteredConnection,
+    begin_external_login,
 };
 use fandhe_auth_secret::SecretString;
 use std::collections::HashMap;
@@ -26,8 +27,13 @@ fn begin(req: &BeginRequest, reg: &impl ConnectionLookup) -> Result<BeginOutcome
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
         FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(1_000),
-        &super::state_tests::Seq::new(),
-        &super::binding_tests::MapPort::new(),
+        BeginPorts {
+            rng: &super::state_tests::Seq::new(),
+
+            binding: &super::binding_tests::MapPort::new(),
+
+            digest: &super::pkce_tests::NullDigest,
+        },
     )
 }
 

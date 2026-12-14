@@ -33,7 +33,7 @@
 //!
 //! やらないこと（受け先）: 処理 ID の生成（呼び出し元から受ける。`DPOL-3`）／
 //! 保存と一度だけの消費の契約は `flow_store` module に置く（TASK-729 5/10。メモリ実装は試験専用）。契約の公開と置き場 → `TASK-793`／期限の判定も同 module（`PLG-4`）／
-//! `return_to` → `TASK-774`／連結の目的での本人への結び付け → `TASK-752`／`nonce`・`code_verifier` → `TASK-730`（`code_verifier` と `code_challenge` の生成は `pkce` module〔2/8〕。保存と結線は 3/8 以降）／
+//! `return_to` → `TASK-774`／連結の目的での本人への結び付け → `TASK-752`／`nonce`・`code_verifier` → `TASK-730`（`code_challenge` の付与は 3/8 で済み。暗号化した `code_verifier` の保存と交換は 4/8〔#5459〕・`TASK-793`）／
 //! 接続の登録の検査・方式の列挙・有効化の側の未登録の Plugin の拒否（`PLG-23`）→ `TASK-743`／無効化された接続の拒否（`PLG-40`）→ `TASK-746`。
 //!
 //! 完了の誤りの型（仮称 `CompleteError`。`PLG-32`・`PLG-38`）は `complete_error` module に置く（TASK-741 2/6）。
@@ -138,6 +138,7 @@ use core::fmt;
 
 use fandhe_auth_secret::SecretString;
 
+use crate::dpop::thumbprint::Sha256Port;
 use crate::plugin_registry::PluginRegistry;
 use crate::ports::{Rng, RngError};
 
@@ -462,15 +463,35 @@ impl FlowState {
 }
 
 /// 開始の結果。
-// TODO(TASK-730): リダイレクト先・nonce・code_verifier を足す。
+// TODO(TASK-730): リダイレクト先・nonce（5/8）・暗号化した code_verifier（4/8）を足す。
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct BeginOutcome {
     flow_state: FlowState,
     state: StateToken,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "crate-private until the authorization request is wired (TASK-714, TASK-793); only tests read this yet"
+        )
+    )]
+    code_challenge: CodeChallenge,
 }
 
 impl BeginOutcome {
+    /// 認可の要求へ付ける S256 の `code_challenge`（`PLG-6`）。公開は `TASK-793`。
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "crate-private until the authorization request is wired (TASK-714, TASK-793); only tests read this yet"
+        )
+    )]
+    pub(crate) fn code_challenge(&self) -> &CodeChallenge {
+        &self.code_challenge
+    }
+
     /// IdP へ渡す `state`（秘密値）。`FlowState` には入れない。
     pub fn state(&self) -> &StateToken {
         &self.state
@@ -516,6 +537,8 @@ pub(crate) enum BeginRejectReason {
     BindingMissing,
     /// 結び付けの口が失敗した。種別は残さない。
     BindingUnavailable,
+    /// 方式が PKCE を扱えない（SAML。記述子の申告だけで必須の検査を省かない。`PLG-6`・`PLG-43`。受け先は `TASK-743`）。
+    MethodNotSupported,
     /// 状態を保存できなかった（鍵の口の失敗・保存の失敗・鍵の重複。`PLG-3`）。種別は残さない。
     StateStoreUnavailable,
 }
@@ -559,6 +582,14 @@ impl fmt::Debug for BeginError {
 
 impl std::error::Error for BeginError {}
 
+/// 開始が使う口（乱数・結び付けの保護・SHA-256）。引数の数を抑えるための束ね。
+#[derive(Clone, Copy)]
+pub(crate) struct BeginPorts<'a> {
+    pub(crate) rng: &'a dyn Rng,
+    pub(crate) binding: &'a dyn BrowserBindingPort,
+    pub(crate) digest: &'a dyn Sha256Port,
+}
+
 /// 外部ログインを開始する。登録済みの接続だけを選べる（`PLG-1`）。
 ///
 /// `pub(crate)`: `validate`（#5294）と数値の境界（#5295）が揃うまで crate の外に出さない（利用者の決定 2026-12-01。`PLG-4`・`HOST-17`）。
@@ -573,7 +604,10 @@ impl std::error::Error for BeginError {}
 /// Plugin の識別子は登録簿の結果から取り、要求からは取らない。
 /// 処理 ID は呼び出し元が渡し（`DPOL-3`）、期限は設定の検査を通した `FlowExpiry` で渡す（`PLG-4`）。
 /// `state` は `rng` から作る。乱数が使えなければ拒否する（`PLG-5`・`HOST-2`）。
-/// 結び付けの値は `binding_port` で比較用の形にして持ち、空・口の失敗は拒否する（`PLG-2`・`AUDB-73`）。
+/// 結び付けの値は `ports.binding` で比較用の形にして持ち、空・口の失敗は拒否する（`PLG-2`・`AUDB-73`）。
+///
+/// OIDC・OAuth では S256 の `code_challenge` を必ず作って結果に載せる（`PLG-6`）。SAML は開始しない（`PLG-43`）。
+/// 乱数は state、`code_verifier` の順に取り、どちらかが失敗したら何も返さない。平文の `code_verifier` は持たず捨てる。
 #[cfg_attr(
     not(test),
     expect(
@@ -587,8 +621,7 @@ pub(crate) fn begin_external_login(
     plugins: &PluginRegistry,
     flow_id: FlowId,
     expiry: FlowExpiry,
-    rng: &dyn Rng,
-    binding_port: &dyn BrowserBindingPort,
+    ports: BeginPorts<'_>,
 ) -> Result<BeginOutcome, BeginError> {
     // IDLK-5・PLG-2: 本人への結び付けができるまで、ログイン以外の目的では状態を作らない。
     if request.purpose != FlowPurpose::Login {
@@ -607,9 +640,15 @@ pub(crate) fn begin_external_login(
         });
     }
     // PLG-23: 未登録の Plugin の接続では開始しない（乱数を使う前に拒否する）。
-    if !plugins.contains(&found.plugin_id) {
+    let Some(descriptor) = plugins.descriptor(&found.plugin_id) else {
         return Err(BeginError {
             reason: BeginRejectReason::PluginNotRegistered,
+        });
+    };
+    // PLG-6・PLG-43: PKCE を扱えない方式では開始しない（乱数を使う前に拒否する）。
+    if pkce::pkce_for_method(descriptor.method()).is_err() {
+        return Err(BeginError {
+            reason: BeginRejectReason::MethodNotSupported,
         });
     }
     // PLG-2: 空の結び付けでは始めない。比較用の形にできなければ始めない（fail-closed）。
@@ -618,23 +657,32 @@ pub(crate) fn begin_external_login(
             reason: BeginRejectReason::BindingMissing,
         });
     }
-    let Ok(digest) = binding_port.protect(&request.binding.value) else {
+    let Ok(digest) = ports.binding.protect(&request.binding.value) else {
         return Err(BeginError {
             reason: BeginRejectReason::BindingUnavailable,
         });
     };
     // HOST-2: 拒否の経路では乱数を使わず、取得に失敗したら状態を作らない。
-    let Ok(state) = generate_state(rng) else {
+    let Ok(state) = generate_state(ports.rng) else {
         return Err(BeginError {
             reason: BeginRejectReason::RandomUnavailable,
         });
     };
+    let Ok(verifier) = pkce::generate_code_verifier(ports.rng) else {
+        return Err(BeginError {
+            reason: BeginRejectReason::RandomUnavailable,
+        });
+    };
+    let code_challenge = pkce::code_challenge(&verifier, ports.digest);
+    // TODO(TASK-730): 4/8（#5459）で verifier を暗号化の口に渡し FlowState に暗号文で持たせる。それまでは開始の後に捨てる。
+    drop(verifier);
     let pinned = PinnedConnection {
         connection_id: found.connection_id,
         plugin_id: found.plugin_id,
     };
     Ok(BeginOutcome {
         state,
+        code_challenge,
         flow_state: FlowState::pin(pinned, flow_id, request.purpose, digest, expiry),
     })
 }
@@ -644,6 +692,7 @@ mod flow_store;
 mod flow_ttl;
 mod pkce;
 use flow_ttl::FlowExpiry;
+use pkce::CodeChallenge;
 #[cfg(test)]
 mod memory_flow_store;
 use binding::{BindingDigest, BrowserBindingPort};
@@ -673,6 +722,8 @@ mod flow_store_tests;
 mod flow_ttl_tests;
 #[cfg(test)]
 mod output_secrecy_tests;
+#[cfg(test)]
+mod pkce_request_tests;
 #[cfg(test)]
 mod pkce_tests;
 #[cfg(test)]
@@ -716,8 +767,13 @@ mod tests {
             &super::plugin_check_tests::registry_of(&["plugin-a", "p"]),
             FlowId::new("flow-1").unwrap(),
             super::flow_ttl_tests::expiry_at(1_000),
-            &super::state_tests::Seq::new(),
-            &super::binding_tests::MapPort::new(),
+            BeginPorts {
+                rng: &super::state_tests::Seq::new(),
+
+                binding: &super::binding_tests::MapPort::new(),
+
+                digest: &super::pkce_tests::NullDigest,
+            },
         )
     }
 
