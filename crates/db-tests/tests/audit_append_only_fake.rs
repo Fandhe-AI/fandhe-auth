@@ -165,11 +165,32 @@ fn mutants_fail() {
 
 #[test]
 fn failure_reasons_carry_no_values() {
-    let r = run(Mode::AllowsUpdate);
-    let msg = r.outcomes[0].failure.as_deref().expect("failed");
-    assert!(
-        !msg.contains("192.0.2") && !msg.contains("2001:db8"),
-        "{msg}"
-    );
-    assert!(!msg.contains("[1, 2, 3]"), "{msg}");
+    // シード（fields_entries）の値が理由文に出ないこと。全ての失敗の型で確かめる。
+    let seeds = [
+        "1700000000",
+        "adb_detail",
+        "adb-audit-kid",
+        "192.0.2",
+        "198.51.100",
+        "2001:db8",
+        "[1, 2, 3]",
+        "[4, 5]",
+        "[6, 7]",
+    ];
+    let modes = [
+        Mode::AllowsUpdate,
+        Mode::AllowsDelete,
+        Mode::AppliedNoRows,
+        Mode::FailedNotDenied,
+        Mode::DeniedButMutates,
+        Mode::AllowsFirstOnly,
+        Mode::AppendBlockedAfterProbe,
+    ];
+    for mode in modes {
+        let r = run(mode);
+        let msg = r.outcomes[0].failure.as_deref().expect("failed");
+        for s in seeds {
+            assert!(!msg.contains(s), "seed value {s} leaked: {msg}");
+        }
+    }
 }
