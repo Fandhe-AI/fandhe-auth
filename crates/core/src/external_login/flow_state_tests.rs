@@ -11,6 +11,10 @@ use super::{
 };
 use fandhe_auth_secret::SecretString;
 
+fn plugins() -> crate::plugin_registry::PluginRegistry {
+    super::plugin_check_tests::registry_of(&["plugin-a"])
+}
+
 fn seq() -> super::state_tests::Seq {
     super::state_tests::Seq::new()
 }
@@ -63,6 +67,7 @@ fn plg_1_flow_state_pins_connection_and_plugin_from_registry() {
     let out = begin_external_login(
         &req,
         &reg,
+        &plugins(),
         FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(42),
         &seq(),
@@ -83,6 +88,7 @@ fn plg_1_loose_registry_never_yields_a_flow_state() {
         begin_external_login(
             &req,
             &loose,
+            &plugins(),
             FlowId::new("f").unwrap(),
             super::flow_ttl_tests::expiry_at(1),
             &seq(),
@@ -102,6 +108,7 @@ fn plg_2_flow_state_carries_purpose_flow_id_and_expiry() {
         let rejected = begin_external_login(
             &req,
             &reg,
+            &plugins(),
             FlowId::new("flow-xyz").unwrap(),
             super::flow_ttl_tests::expiry_at(123_456),
             &seq(),
@@ -114,6 +121,7 @@ fn plg_2_flow_state_carries_purpose_flow_id_and_expiry() {
     let out = begin_external_login(
         &req,
         &reg,
+        &plugins(),
         FlowId::new("flow-xyz").unwrap(),
         super::flow_ttl_tests::expiry_at(123_456),
         &seq(),
@@ -180,6 +188,7 @@ fn secr_11_binding_value_is_not_in_any_debug_output() {
     let out = begin_external_login(
         &req,
         &One(registered()),
+        &plugins(),
         FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(1),
         &seq(),
@@ -205,6 +214,7 @@ fn secr_13_binding_value_is_not_in_rejection_output() {
     let err = begin_external_login(
         &req,
         &AlwaysOther(registered()),
+        &plugins(),
         FlowId::new("f").unwrap(),
         super::flow_ttl_tests::expiry_at(1),
         &seq(),

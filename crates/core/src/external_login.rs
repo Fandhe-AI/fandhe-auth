@@ -7,7 +7,7 @@
 //!
 //! 根拠: `PLG-1`（開始の時点で、接続と Plugin は登録の側から決まる）・`PLG-32` の考え方（`THRT-25` と同じ。外向きの形は理由によらず
 //! 同じにし、内部の分類は残す。`PLG-32` は完了の側の行で、開始の拒否に直接当てた規則ではない）・`PLG-41` の (1)・`A-2026-10-30-3`・
-//! `A-2026-10-30-7`・`D-2026-11-21-9` の (4)(g)(n)・`LIB-1`・`LIB-22`・`DPOL-1`。
+//! `A-2026-10-30-7`・`D-2026-11-21-9` の (4)(g)(n)・`PLG-23`（未登録の Plugin の接続は開始で拒否する）・`LIB-1`・`LIB-22`・`DPOL-1`。
 //!
 //! 境界: I/O・時刻・乱数・ログを持たない（`DPOL-1`）。接続の登録簿は組込み先が [`ConnectionLookup`] で渡し、
 //! 呼び出し元は組込み先の開始のハンドラで、本体は判定だけを返す。
@@ -34,7 +34,7 @@
 //! やらないこと（受け先）: 処理 ID の生成（呼び出し元から受ける。`DPOL-3`）／
 //! 保存と一度だけの消費の契約は `flow_store` module に置く（TASK-729 5/10。メモリ実装は試験専用）。契約の公開と置き場 → `TASK-793`／期限の判定 → #5392／
 //! `return_to` → `TASK-774`／連結の目的での本人への結び付け → `TASK-752`／`nonce`・`code_verifier` → `TASK-730`／
-//! 接続の登録の検査・方式の列挙 → `TASK-743`／Plugin の登録 → `TASK-738`／無効化された接続の拒否（`PLG-40`）→ `TASK-746`。
+//! 接続の登録の検査・方式の列挙・有効化の側の未登録の Plugin の拒否（`PLG-23`）→ `TASK-743`／無効化された接続の拒否（`PLG-40`）→ `TASK-746`。
 //!
 //! 完了の誤りの型（仮称 `CompleteError`。`PLG-32`・`PLG-38`）は `complete_error` module に置く（TASK-741 2/6）。
 //! Plugin の誤りの型（仮称 `PluginError`。`PLG-38`）は `plugin_error` module に置く（TASK-741 3/6）。
@@ -138,6 +138,7 @@ use core::fmt;
 
 use fandhe_auth_secret::SecretString;
 
+use crate::plugin_registry::PluginRegistry;
 use crate::ports::{Rng, RngError};
 
 /// 識別子の検査の誤り（空文字）。
@@ -504,6 +505,8 @@ pub(crate) enum BeginRejectReason {
     ConnectionUnknown,
     /// 登録簿の結果の接続 ID が、要求とバイト列で一致しない。
     LookupMismatch,
+    /// 接続が指す Plugin の識別子が `PluginRegistry` に無い（`PLG-23`）。
+    PluginNotRegistered,
     /// 目的が連結・step-up で、本人（セッション）への結び付けがまだ無い（`IDLK-5`・`PLG-2`）。
     // TODO(TASK-752): 連結の目的の本人への結び付けができたら、この拒否を外す。
     PurposeNotSupported,
@@ -566,6 +569,7 @@ impl std::error::Error for BeginError {}
 ///
 /// 引けなければ拒否する。引けても、結果の接続 ID が要求とバイト列で完全に一致しなければ拒否する
 /// （組込み先の実装が大小文字を区別しない・前方一致で引く等でも、本体の側で完全一致を強制する）。
+/// 接続が指す Plugin が `plugins` に無ければ拒否する（`PLG-23`。空の登録簿では全て拒否）。
 /// Plugin の識別子は登録簿の結果から取り、要求からは取らない。
 /// 処理 ID は呼び出し元が渡し（`DPOL-3`）、期限は設定の検査を通した `FlowExpiry` で渡す（`PLG-4`）。
 /// `state` は `rng` から作る。乱数が使えなければ拒否する（`PLG-5`・`HOST-2`）。
@@ -580,6 +584,7 @@ impl std::error::Error for BeginError {}
 pub(crate) fn begin_external_login(
     request: &BeginRequest,
     connections: &impl ConnectionLookup,
+    plugins: &PluginRegistry,
     flow_id: FlowId,
     expiry: FlowExpiry,
     rng: &dyn Rng,
@@ -599,6 +604,12 @@ pub(crate) fn begin_external_login(
     if found.connection_id.as_str().as_bytes() != request.connection_id().as_str().as_bytes() {
         return Err(BeginError {
             reason: BeginRejectReason::LookupMismatch,
+        });
+    }
+    // PLG-23: 未登録の Plugin の接続では開始しない（乱数を使う前に拒否する）。
+    if !plugins.contains(&found.plugin_id) {
+        return Err(BeginError {
+            reason: BeginRejectReason::PluginNotRegistered,
         });
     }
     // PLG-2: 空の結び付けでは始めない。比較用の形にできなければ始めない（fail-closed）。
@@ -652,6 +663,12 @@ mod flow_ttl_tests;
 #[cfg(test)]
 mod output_secrecy_tests;
 #[cfg(test)]
+mod plugin_check_tests;
+#[cfg(test)]
+mod secrecy_mutation_tests;
+#[cfg(test)]
+mod secrecy_scan;
+#[cfg(test)]
 mod state_tests;
 
 #[cfg(test)]
@@ -679,6 +696,7 @@ mod tests {
         begin_external_login(
             request,
             reg,
+            &super::plugin_check_tests::registry_of(&["plugin-a", "p"]),
             FlowId::new("flow-1").unwrap(),
             super::flow_ttl_tests::expiry_at(1_000),
             &super::state_tests::Seq::new(),

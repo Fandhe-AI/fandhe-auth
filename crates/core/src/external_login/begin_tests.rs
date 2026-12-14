@@ -23,6 +23,7 @@ fn begin(req: &BeginRequest, reg: &impl ConnectionLookup) -> Result<BeginOutcome
     begin_external_login(
         req,
         reg,
+        &super::plugin_check_tests::registry_of(&["plugin-a"]),
         FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(1_000),
         &super::state_tests::Seq::new(),

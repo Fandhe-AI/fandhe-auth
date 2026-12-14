@@ -82,6 +82,7 @@ fn begin(id: &str, rng: &dyn Rng) -> Result<super::BeginOutcome, super::BeginErr
     begin_external_login(
         &request(id),
         &One(registered()),
+        &super::plugin_check_tests::registry_of(&["plugin-a"]),
         FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(1),
         rng,
