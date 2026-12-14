@@ -132,7 +132,16 @@ impl RevocationStore for Unit {
     }
 }
 impl RateLimitStore for Unit {}
-impl IssuanceStore for Unit {}
+impl IssuanceStore for Unit {
+    fn issue_with_request_id(
+        &self,
+        _: &fandhe_auth_core::db_contract::NewIssuance,
+    ) -> impl std::future::Future<
+        Output = Result<fandhe_auth_core::db_contract::IssuanceOutcome, StoreError>,
+    > + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 
 fn block_on<F: Future>(fut: F) -> F::Output {
     let mut fut = std::pin::pin!(fut);

@@ -2,7 +2,9 @@
 //!
 //! 枠と壊した実装は `tests/` の中だけに置き、公開 API・feature・環境変数を足さない（DPOL-31）。
 //! 公開の提供形は TASK-718 で人が決める。2 形のうち `split_read_write` は #702、`separate_autocommit` は #703 で足した。
+//! credential の M1-1 は `credential_m1_1`（TASK-587 4/4）。
 
+mod credential_m1_1;
 mod frame;
 mod frame_tests;
 mod separate_autocommit;
