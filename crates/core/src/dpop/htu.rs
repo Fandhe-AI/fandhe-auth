@@ -45,10 +45,12 @@ fn char_ok(b: u8) -> bool {
 
 fn host_ok(host: &str) -> bool {
     !host.is_empty()
-        && !host.ends_with('.')
-        && host
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
 }
 
 fn parse_port(s: &str) -> Option<u16> {
@@ -84,11 +86,7 @@ pub(super) fn normalize(raw: &str) -> Option<NormalizedHtu> {
     let (host, port_str) = if let Some(inner) = authority.strip_prefix('[') {
         let close = inner.find(']')?;
         let lit = &inner[..close];
-        if lit.is_empty()
-            || !lit
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
-        {
+        if lit.parse::<core::net::Ipv6Addr>().is_err() {
             return None;
         }
         let after = &inner[close + 1..];
@@ -194,6 +192,12 @@ mod tests {
             "https://h.test:99999999999/t",
             "https://h.test:+1/t",
             "https://h.test./t",
+            "https://.h.test/t",
+            "https://h..test/t",
+            "https://[:::]/t",
+            "https://[1:2:3]/t",
+            "https://[[::1]]/t",
+            "https://[::1%25eth0]/t",
             "https://h%2etest/t",
             "https://h.test/t u",
             "https://h.test/\tt",
