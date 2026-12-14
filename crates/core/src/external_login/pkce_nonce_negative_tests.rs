@@ -53,14 +53,14 @@ impl Rng for Counter {
     }
 }
 
-/// 結び付けの値は試験の開始時に実行時で作り（直書きしない）、開始と照合で同じ値を使う。
+/// 結び付けの値は試験の開始時に注入した `Rng`（`Counter`）から作り（直書きしない。現在時刻・ID も読まない。DPOL-1・DPOL-3）、
+/// 開始と照合で同じ値を使う。
 fn binding_value() -> &'static SecretString {
     static VALUE: OnceLock<SecretString> = OnceLock::new();
     VALUE.get_or_init(|| {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        SecretString::new(format!("{:x}{:x}", nanos, std::process::id()))
+        let mut buf = [0u8; 16];
+        Counter::new().fill(&mut buf).expect("Counter never fails");
+        SecretString::new(buf.iter().map(|b| format!("{b:02x}")).collect::<String>())
     })
 }
 

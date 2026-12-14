@@ -168,7 +168,7 @@
   - 流れに保存形が無い（OAuth 等）ときは、提示の有無によらず `MethodConfused`。`None` 同士を一致にしない。方式の出所の照合は `TASK-743`。
   - `BrowserBindingVerified` を受ける形（`pkce_exchange` と同じ）。
   - 定数時間であることは型でも core の試験でも示せず、組込み先の口の実装と契約テストに頼る限界。core の試験は、判定が口の結果だけで決まることを確かめる。
-- 残り: 各 100 件の量の試験と負の試験のまとめは 7/8（#5462）、使い方の文書は 8/8（#5463）、公開は `TASK-793`、Plugin 側の結線は `TASK-714`・`TASK-739`・`TASK-731`、本物の IdP での確かめは MS-10。
+- 残り: 使い方の文書は 8/8（#5463）、公開は `TASK-793`、Plugin 側の結線は `TASK-714`・`TASK-739`・`TASK-731`、本物の IdP での確かめは MS-10。
   `CompleteRejectReason::FlowMismatch` の `TODO(TASK-730)`（`PLG-2` の (2)）は `nonce` の区分とは別で、この段では触らず、どの段に割り当てるかは人の判断。
 - 確かめたコマンド: `make lint`・`make test`・`make check`・`make secret-scan` がいずれも終了コード 0。セキュリティ監査（`security-auditor`）は未実施（自己確認のみ）。試験の合格（〔モック〕）は `PLG-7` を満たした証拠ではなく、ステータスは検討中のまま（`CG-2`・`ACPT-7`）。
 
@@ -193,7 +193,7 @@
 
 - 乱数の代替を `Counter`（呼び出し回数を書く）にした理由: 既存の `Seq` は 256 バイトで周期があり、流れどうしの値が重なって「別の流れの値」が一致扱いになりうる。
   前提として 100 の流れの `nonce` と challenge が互いに異なることも試験する。
-- 変異の確認: 別の流れの提示を自分の `nonce` に替えると `plg7_other_flow_nonce_rejected_100` が落ちることを手元で確かめた（確かめたら戻し、コミットしていない）。
+- 変異の確認: 別の流れの提示を自分の `nonce` に替えて `cargo test -p fandhe-auth-core --lib pkce_nonce_negative` を実行すると、`plg7_other_flow_nonce_rejected_100` だけが FAILED（10 passed・1 failed。終了コードは非 0）になることを確かめた（確かめたら戻し、コミットしていない）。
 - core の試験で確かめられない残り: 定数時間の比較（組込み先の口と契約テスト）、verifier を `FlowState` に残さずに送る Plugin（`TASK-714`・`TASK-739`）、S256 に対応しない IdP の登録の拒否（`TASK-743`）、本物の IdP（MS-10）、口の公開（`TASK-793`）。
   `CompleteRejectReason::FlowMismatch` の `TODO(TASK-730)` は触らない（どの段に当てるかは人の判断）。
 - 確かめたコマンド: `make lint`・`make test`・`make check`・`make secret-scan` がいずれも終了コード 0。セキュリティ監査（`security-auditor`）は未実施（自己確認のみ）。試験の合格（〔モック〕）は `PLG-6`・`PLG-7` を満たした証拠ではなく、ステータスは検討中のまま（`CG-2`・`ACPT-7`）。
