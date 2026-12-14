@@ -84,6 +84,7 @@ fn begin(req: &BeginRequest, lookup: &Lookup, rng: &dyn Rng) -> Result<BeginOutc
 
             digest: &super::pkce_tests::NullDigest,
             verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            nonce: &super::nonce_tests::MapNoncePort::new(),
         },
     )
 }
@@ -133,6 +134,7 @@ fn begin_rejections(reg: &Registry) -> Vec<BeginError> {
 
                 digest: &super::pkce_tests::NullDigest,
                 verifier_cipher: &super::pkce_tests::MapCipher::new(),
+                nonce: &super::nonce_tests::MapNoncePort::new(),
             },
         ),
     ]
@@ -227,12 +229,14 @@ fn plg_32_plg_38_begin_rejections_are_uniform_and_clean() {
             BeginRejectReason::RandomUnavailable => seen[3] = true,
             BeginRejectReason::PluginNotRegistered => seen[4] = true,
             // 結び付け・保存の拒否はこの試験の経路では出ない（binding_tests.rs・flow_store_tests.rs が確かめる）。
+            // NonceProtectUnavailable は nonce_tests.rs が確かめる。
             // MethodNotSupported も出ない。SAML の記述子は今は登録できない（D-2026-12-02-4）ので、
             // 開始の入口ではこの拒否に届かない。
             BeginRejectReason::BindingMissing
             | BeginRejectReason::BindingUnavailable
             | BeginRejectReason::MethodNotSupported
             | BeginRejectReason::VerifierSealUnavailable
+            | BeginRejectReason::NonceProtectUnavailable
             | BeginRejectReason::StateStoreUnavailable => {
                 panic!("unexpected binding, method or store rejection")
             }
