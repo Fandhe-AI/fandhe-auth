@@ -3,7 +3,7 @@
 //! SECR-11・SECR-13（結び付けの値を出力に出さない）。
 //! 4 種類の拒否（別のブラウザ・処理・接続・目的）の試験は #5394 で、ここには置かない。
 //! 代替の登録簿は試験ファイルの中だけに置く（DPOL-28〜32）。
-//! 入口が `pub(crate)` になったため crate の中の単体試験にした（#5391 まで）。
+//! 入口が `pub(crate)` になったため crate の中の単体試験にした（期限の公開まで）。
 
 use super::{
     BeginRequest, BrowserBinding, ConnectionId, ConnectionLookup, FlowId, FlowPurpose, PluginId,
@@ -69,7 +69,7 @@ fn plg_1_flow_state_pins_connection_and_plugin_from_registry() {
         &reg,
         &plugins(),
         FlowId::new("flow-1").unwrap(),
-        42,
+        super::flow_ttl_tests::expiry_at(42),
         &seq(),
         &super::binding_tests::MapPort::new(),
     )
@@ -90,7 +90,7 @@ fn plg_1_loose_registry_never_yields_a_flow_state() {
             &loose,
             &plugins(),
             FlowId::new("f").unwrap(),
-            1,
+            super::flow_ttl_tests::expiry_at(1),
             &seq(),
             &super::binding_tests::MapPort::new()
         )
@@ -110,7 +110,7 @@ fn plg_2_flow_state_carries_purpose_flow_id_and_expiry() {
             &reg,
             &plugins(),
             FlowId::new("flow-xyz").unwrap(),
-            123_456,
+            super::flow_ttl_tests::expiry_at(123_456),
             &seq(),
             &super::binding_tests::MapPort::new(),
         );
@@ -123,7 +123,7 @@ fn plg_2_flow_state_carries_purpose_flow_id_and_expiry() {
         &reg,
         &plugins(),
         FlowId::new("flow-xyz").unwrap(),
-        123_456,
+        super::flow_ttl_tests::expiry_at(123_456),
         &seq(),
         &super::binding_tests::MapPort::new(),
     )
@@ -190,7 +190,7 @@ fn secr_11_binding_value_is_not_in_any_debug_output() {
         &One(registered()),
         &plugins(),
         FlowId::new("flow-1").unwrap(),
-        1,
+        super::flow_ttl_tests::expiry_at(1),
         &seq(),
         &super::binding_tests::MapPort::new(),
     )
@@ -216,7 +216,7 @@ fn secr_13_binding_value_is_not_in_rejection_output() {
         &AlwaysOther(registered()),
         &plugins(),
         FlowId::new("f").unwrap(),
-        1,
+        super::flow_ttl_tests::expiry_at(1),
         &seq(),
         &super::binding_tests::MapPort::new(),
     )

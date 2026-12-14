@@ -94,7 +94,7 @@ fn begin(
         lookup,
         plugins,
         FlowId::new("flow-1").unwrap(),
-        1_000,
+        super::flow_ttl_tests::expiry_at(1_000),
         rng,
         &super::binding_tests::MapPort::new(),
     )
@@ -195,7 +195,7 @@ fn plg_23_existing_classifications_come_first() {
         &Loose(conn("plugin-a")),
         &plugins,
         FlowId::new("f").unwrap(),
-        1,
+        super::flow_ttl_tests::expiry_at(1),
         &rng,
         &super::binding_tests::MapPort::new(),
     )

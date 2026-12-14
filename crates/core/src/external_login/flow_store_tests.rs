@@ -83,7 +83,7 @@ fn begin(seq: &Seq, binding: &str) -> BeginOutcome {
         &One,
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
         FlowId::new("flow-1").unwrap(),
-        EXP,
+        super::flow_ttl_tests::expiry_at(EXP),
         seq,
         &MapPort::new(),
     )
@@ -160,7 +160,7 @@ fn begin_with_port(port: &MapPort) -> BeginOutcome {
         &One,
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
         FlowId::new("flow-1").unwrap(),
-        EXP,
+        super::flow_ttl_tests::expiry_at(EXP),
         &Seq::new(),
         port,
     )

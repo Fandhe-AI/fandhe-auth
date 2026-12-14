@@ -121,7 +121,7 @@ fn start(binding: BrowserBinding, port: &MapPort) -> Result<FlowState, super::Be
         &registry(),
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
         FlowId::new("flow-1").unwrap(),
-        1_000,
+        super::flow_ttl_tests::expiry_at(1_000),
         &Seq::new(),
         port,
     )
@@ -253,7 +253,7 @@ fn begin_rejects_empty_binding_and_port_failure_without_using_rng() {
         &registry(),
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
         FlowId::new("f").unwrap(),
-        1,
+        super::flow_ttl_tests::expiry_at(1),
         &rng,
         &MapPort::new(),
     )
@@ -277,7 +277,7 @@ fn secr11_nothing_prints_the_binding_value() {
         &registry(),
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
         FlowId::new("f").unwrap(),
-        1,
+        super::flow_ttl_tests::expiry_at(1),
         &Seq::new(),
         &port,
     )
