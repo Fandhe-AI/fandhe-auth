@@ -1,6 +1,6 @@
 //! ADB-12（AUDB-21）の失効と延長の競合のケースを、試験専用の偽の実装で確かめる（TASK-598 3/4）。
 //! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。この合格は〔モック〕の確認で、AUDB-21 の充足の根拠にしない（ACPT-7）。
-//! 変異 M12-1 の正式な登録は 4/4（#757）。
+//! 変異 M12-1 は `tests/mutation/session_m12_1.rs`（4/4）。
 
 use fandhe_auth_core::db_contract::{
     Recorded, Rejection, SessionId, SessionOriginRevocation, SessionRevocation, SessionStore,
