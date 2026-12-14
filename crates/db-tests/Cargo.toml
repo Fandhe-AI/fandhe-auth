@@ -13,3 +13,5 @@ workspace = true
 
 [dependencies]
 fandhe-auth-core = { path = "../core" }
+# PresentedRecoveryCode の秘密部の型（SecretString。SECR-30・SECR-31）。許可表の行は既にある。
+fandhe-auth-secret = { path = "../secret" }

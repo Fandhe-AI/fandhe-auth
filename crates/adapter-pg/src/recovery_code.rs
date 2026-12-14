@@ -1,7 +1,7 @@
 //! `RecoveryCodeStore` の PostgreSQL 実装（AUDB-12）。試験専用で、本番の DB 実装ではない。
 //!
 //! 秘密部は鍵なしの SHA-256 だけで保存する（SECR-4）。参照実装の合格は組込み先の合格に数えず、
-//! AUDB-12 の確定の範囲を広げない（ACPT-7）。同時消費・遅延の契約テストは #734・#735。
+//! AUDB-12 の確定の範囲を広げない（ACPT-7）。同時消費・遅延・変異 M4-1 の契約テストは `tests/recovery_code_contract_pg.rs`（#734・#735）。
 
 use std::fmt;
 

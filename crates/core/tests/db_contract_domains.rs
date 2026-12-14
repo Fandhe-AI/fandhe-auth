@@ -106,7 +106,14 @@ impl SigningKeyStore for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
-impl AuditStore for Unit {}
+impl AuditStore for Unit {
+    fn append_audit_entry(
+        &self,
+        _entry: &fandhe_auth_core::db_contract::NewAuditEntry,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl RevocationStore for Unit {
     fn lease_outbox_notice(
         &self,
@@ -131,6 +138,12 @@ impl IssuanceStore for Unit {
         &self,
         _: &NewIssuance,
     ) -> impl std::future::Future<Output = Result<IssuanceOutcome, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn issuance_exists(
+        &self,
+        _: &fandhe_auth_core::db_contract::IssuanceRequestId,
+    ) -> impl std::future::Future<Output = Result<bool, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }

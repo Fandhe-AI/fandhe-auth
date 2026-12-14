@@ -46,7 +46,7 @@ pub async fn install_signing_key_schema(pool: &PgPool) -> Result<(), sqlx::Error
 ///
 /// 退役は UPDATE で行い、行を物理削除する文を持たない（AUDB-24）。DB の誤りコード・文・値は外へ出さない（AUDB-5・SECR-23）。
 /// 方式ごとに有効な鍵が 1 つを超えないことは部分一意索引で守る。並行の切替で競合した側は
-/// `AlreadyRegistered` になり、トランザクション全体（退役を含む）が巻き戻る。並行の試験は #797。
+/// `AlreadyRegistered` になり、トランザクション全体（退役を含む）が巻き戻る。並行の試験は `tests/signing_key_pg.rs`。
 pub struct PgSigningKeyStore {
     pool: PgPool,
 }
@@ -210,6 +210,33 @@ mod tests {
             SELECT_ACTIVE,
         ] {
             assert!(!s.to_ascii_uppercase().contains("DELETE"));
+        }
+    }
+
+    #[test]
+    fn active_index_schema_names_the_classified_index() {
+        for part in [
+            "UNIQUE INDEX",
+            ACTIVE_INDEX,
+            "ON signing_keys (alg)",
+            "WHERE state = 'active'",
+        ] {
+            assert!(ACTIVE_INDEX_SCHEMA.contains(part), "{part}");
+        }
+    }
+
+    #[test]
+    fn unique_constraint_name_matches_schema() {
+        assert!(SCHEMA.contains(&format!("CONSTRAINT {UNIQUE_CONSTRAINT} UNIQUE (kid)")));
+    }
+
+    #[test]
+    fn switch_does_not_read_before_write() {
+        for s in [RETIRE_ACTIVE, INSERT_ACTIVE] {
+            let u = s.to_ascii_uppercase();
+            for w in ["SELECT", "FOR UPDATE", "LOCK"] {
+                assert!(!u.contains(w), "{w}");
+            }
         }
     }
 }

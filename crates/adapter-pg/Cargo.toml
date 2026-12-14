@@ -1,6 +1,6 @@
 [package]
 name = "fandhe-auth-adapter-pg"
-description = "credential 登録・WebAuthn の state・復旧コード消費・招待の消費の PostgreSQL 参照実装（試験専用。本番の DB 実装ではない）"
+description = "credential 登録・WebAuthn の state・復旧コード消費・outbox の貸出・招待の消費の PostgreSQL 参照実装（試験専用。本番の DB 実装ではない）"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
