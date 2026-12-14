@@ -82,7 +82,7 @@
 | 下流で同じ `jti` の 2 回目を全件拒否（`AGCR-23`） | 同上（`rejection_at(Resource)`） | `agcr_23_resource_*`・`agcr_23_ports_resource_*` |
 | 1 回目が受理される陽性対照 | 同上（`Ok`） | 各場所の `positive_control_100_accepted` |
 
-- 検査の順序: `/token` は D7・D8・D9・D11・D14、下流は D7・D8・D9・D11・D12・D13・D14。前の検査で落ちる proof は `record_once` を呼ばず `jti` を消費しない（0 回を試験で確かめる）。`/token` 用の proof を下流へ出すと D8 で落ち、記録は消費されない。
+- 検査の順序: `/token` は D7・D8・D9・D11・D14、下流は D7・D8・D9・D11・D12・D13・D14。前の検査で落ちる proof は `record_once` を呼ばず `jti` を消費しない（0 回を試験で確かめる）。`/token` 用の proof を下流へ出すと最初の検査（D8 の `DpopCheck::Htm`）で落ち、記録は消費されない。
 - 場所ごとに別の記録を使う（下流の stub はメモリ。`AGCR-23` の確定の範囲）。`/token` と下流が同じ記録を共有するとは主張しない。
 - 保存の失敗・成否不明は両方の場所で拒否し、再試行しない（`AUDB-28`・`AUDB-30`）。
 
