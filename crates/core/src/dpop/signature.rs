@@ -1,6 +1,6 @@
 //! D7: 署名の検証（AGCR-17）。proof の `jwk` の公開鍵に対して検証し、クレームの意味の検査より前に走らせる。
 //!
-//! 順序は型で縛る。後段（D8・D9・D11 以降）が受け取るのは [`SignedProof`] で、作れるのは
+//! 順序は型で縛る。後段（D8・D9・D11・D12 以降）が受け取るのは [`SignedProof`] で、作れるのは
 //! [`verify_proof_signature`] だけである。通った値は署名が合ったことだけを表し、proof の受理ではない（ACPT-7）。
 //! 暗号は自作せず（DPOL-47・LIB-21）、検証は口 [`Es256VerifyPort`] で受ける。本番の実装は人が crate を選んだ後に置く。
 //! 検証を省く実装・設定・feature は作らない（DPOL-30〜DPOL-32）。
@@ -38,7 +38,7 @@ pub(crate) trait Es256VerifyPort {
 
 /// D3〜D7 を通った proof の鍵とクレーム。フィールドは非公開で、作れるのは [`verify_proof_signature`] だけ。
 ///
-/// 後段の意味の検査（D8・D9・D11 以降）は [`ProofClaims`] ではなく `&SignedProof` を受け取る。
+/// 後段の意味の検査（D8・D9・D11・D12 以降）は [`ProofClaims`] ではなく `&SignedProof` を受け取る。
 pub(crate) struct SignedProof {
     key: ProofKey,
     claims: ProofClaims,

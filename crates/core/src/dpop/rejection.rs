@@ -48,7 +48,9 @@ impl DpopError {
             | DpopError::Signature
             | DpopError::Htm
             | DpopError::Htu
-            | DpopError::Iat => match place {
+            | DpopError::Iat
+            // D12 は下流の資源でだけ呼ぶ想定。`/token` の腕は網羅のため。
+            | DpopError::Ath => match place {
                 ProofPlace::TokenEndpoint => DpopRejection::InvalidDpopProof,
                 ProofPlace::Resource => DpopRejection::Unauthorized,
             },
