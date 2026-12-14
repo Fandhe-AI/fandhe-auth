@@ -18,7 +18,7 @@
 //!
 //! 作らないもの: この段に proof の受理を返す経路は無い（0 件）。依存（`Clock`・`ReplayStore` 等）を渡さずに
 //! 検証を呼ぶ入口も置かない（AGCR-56）。長さの上限の値は設定として TASK-428（AGCR-26）が宣言し、
-//! 応答に載せる固定の語は TASK-430（AGCR-27）が決める。
+//! 応答に載せる固定の語は `response_word` が持つ（TASK-430・AGCR-27）。
 //!
 //! 未結線: D1〜D6 の判定は後段の検証の入口（TASK-427 等）へ繋げていない。`mod dpop` は非公開で、crate の外にも、
 //! 他の module にも出していない。検査器と後段のクレーム抽出で受理範囲がずれないことの確認と、自前の JSON・
@@ -30,7 +30,7 @@
 //!
 //! D1・D2 は `compact`、D3 は `claims`、D4・D5 は `header`、D6 の鍵の形は `jwk`、thumbprint は `thumbprint` にある。
 //! TODO(TASK-428): thumbprint の SHA-256・ES256 の検証の本番の実装の結線（crate は人が選ぶ）、長さの上限の設定。
-//! TODO(TASK-429): nonce の検査。TODO(TASK-430): 応答に載せる固定の語。
+//! TODO(TASK-429): nonce の検査。
 //! TODO(TASK-777): 依存の口を受ける検証の入口（4/6 で `verifier` に段を置いた。残りは後の段）。
 //!
 //! 2026-12-14 の追記（4/6）: 4 つの口を受ける段は `verifier`。入力は `&SignedProof` だけで、D1〜D6 の判定は入口へ繋げていない
@@ -87,6 +87,7 @@ mod rejection;
 mod replay;
 #[cfg(test)]
 mod replay_tests;
+mod response_word;
 mod signature;
 #[cfg(test)]
 mod test_support;
@@ -197,7 +198,7 @@ impl DpopCheck {
 /// DPoP proof の拒否の理由。区分（検査）ごとに分かれる。
 ///
 /// どの列挙子もフィールドを持たず、入力から作った値を運ばない（AGCR-27・SECR-23）。
-/// 外に出す応答の形と固定の語は組込み先と TASK-430 が決める。`Display` は仮の内部の文言で、応答の固定の語ではない。
+/// 応答の説明に載せる固定の語は [`DpopError::response_word`]。`Display` は仮の内部の文言で、応答の固定の語ではない。
 ///
 /// 後の段は細かい理由を新しい列挙子として足してよい。どの列挙子も [`DpopError::check`] で
 /// ちょうど 1 つの区分に戻る。
@@ -254,8 +255,7 @@ impl DpopError {
     }
 }
 
-// TODO(TASK-430): 応答の固定の語ではない（D-2026-10-17-40 の (4) の語は TASK-430 で決める）。
-// 下の文言は仮の内部の文言。
+// 下の文言は内部の文言で、応答の固定の語ではない（応答の語は `response_word`）。
 impl fmt::Display for DpopError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let text = match self.check() {
@@ -379,7 +379,7 @@ mod tests {
         }
     }
 
-    // Display の文言は仮（TASK-430）。文言の完全一致ではなく、入力の値を運ばないことと
+    // Display の文言は内部用。文言の完全一致ではなく、入力の値を運ばないことと
     // 検査の D 番号を含むことを確かめる。
     #[test]
     fn agcr_27_display_carries_no_input_and_names_the_check() {
