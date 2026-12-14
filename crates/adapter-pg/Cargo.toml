@@ -22,6 +22,7 @@ ring = "0.17.14"
 sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "tls-rustls"] }
 
 [dev-dependencies]
+fandhe-auth-db-tests = { path = "../db-tests" }
 fandhe-auth-it-harness = { path = "../it-harness" }
 # 試験で秘密部の型（SecretString）を作る辺。許可表の行は人の確認待ち。
 fandhe-auth-secret = { path = "../secret" }

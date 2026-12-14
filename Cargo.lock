@@ -279,6 +279,7 @@ name = "fandhe-auth-adapter-pg"
 version = "0.0.0"
 dependencies = [
  "fandhe-auth-core",
+ "fandhe-auth-db-tests",
  "fandhe-auth-it-harness",
  "fandhe-auth-secret",
  "ring",

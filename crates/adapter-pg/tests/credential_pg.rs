@@ -1,5 +1,5 @@
 //! PostgreSQL 参照実装の一意制約の確認（TASK-587 2/4。AUDB-8）。Docker が要るので `#[ignore]`。
-//! 参照実装での合格で、組込み先の実装の合格に数えない（ACPT-7）。別の本人・並行は #715・#716。
+//! 参照実装での合格で、組込み先の実装の合格に数えない（ACPT-7）。別の本人は #716、並行は credential_contract_pg.rs。
 
 use fandhe_auth_adapter_pg::{PgCredentialStore, install_schema};
 use fandhe_auth_core::db_contract::{
