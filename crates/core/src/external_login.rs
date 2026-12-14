@@ -23,7 +23,7 @@
 //! 進行中の状態 [`FlowState`]（TASK-729 2/10）は、登録簿から固定した接続（[`PinnedConnection`]）・処理 ID・目的（ログイン・連結・step-up の閉じた列挙。
 //! `PLG-2`）・ブラウザとの結び付けの値（`SecretString` で持ち取り出せない。`SECR-16`・`AUDB-73`・`PLG-2`）・期限を持つ。欄は非公開で
 //! 外から作れず、作る口は crate 内の 1 つだけ（`PLG-1`）。`FlowState` があることは `PLG-1`・`PLG-2` を満たしたことを意味しない
-//! （処理・接続・目的の拒否は #5394）。
+//! （接続・目的の照合は `completion_target`。別の処理の拒否〔`FlowMismatch`〕は未実装）。
 //!
 //! ブラウザとの結び付け（TASK-729 4/10）は `binding` module に置く。値は `Rng` から発行し、`FlowState` は比較用の形だけを持つ。
 //! 提示された値の照合は組込み先の口で行い、一致しなければ（別のブラウザを含む）拒否する（`PLG-2` の (1)）。
@@ -255,7 +255,7 @@ impl FlowId {
     }
 }
 
-/// 進行中の流れの目的（`PLG-2`）。別の目的の完了に使い回せないよう、型で区別する（照合は #5394）。
+/// 進行中の流れの目的（`PLG-2`）。別の目的の完了に使い回せないよう、型で区別する（照合は `completion_target`）。
 /// 監査のラベルの文字列は持たない（値は別に決める。未定）。名前・種類は〔提案〕で、人の確認待ち。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -648,12 +648,15 @@ mod memory_flow_store;
 use binding::{BindingDigest, BrowserBindingPort};
 mod complete_error;
 pub use complete_error::CompleteError;
+mod completion_target;
 mod plugin_error;
 pub use plugin_error::PluginError;
 #[cfg(test)]
 mod begin_tests;
 #[cfg(test)]
 mod binding_tests;
+#[cfg(test)]
+mod completion_negative_tests;
 #[cfg(test)]
 mod flow_expiry_tests;
 #[cfg(test)]
