@@ -2,7 +2,7 @@
 //!
 //! 招待の消費・本人の作成・最初の credential の登録・記録を 1 トランザクションで書く。
 //! 招待の値は鍵なしの SHA-256 だけで保存する（SECR-4）。参照実装の合格は組込み先の合格に数えず、
-//! AUDB-14 の確定の範囲を広げない（ACPT-7）。失敗の注入・同時消費の契約テストは #751、変異は #752。
+//! AUDB-14 の確定の範囲を広げない（ACPT-7）。失敗の注入・同時消費の契約テストは `tests/invitation_contract_pg.rs`、変異は #752。
 
 use std::fmt;
 
@@ -60,6 +60,17 @@ pub async fn install_invitation_schema(pool: &PgPool) -> Result<(), sqlx::Error>
     Ok(())
 }
 
+/// 試験専用の失敗の注入点（仮称）。契約の操作の経路では常に注入なしで動く。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InvitationFault {
+    /// 招待の消費（文 1）の後。
+    AfterConsume,
+    /// 本人の作成（文 2）の後。
+    AfterPrincipal,
+    /// 記録まで全部を書いた後、commit の直前。
+    BeforeCommit,
+}
+
 /// `InvitationStore` の参照実装。
 ///
 /// 全文を 1 つの明示トランザクションに置き、どの誤りでも commit しない（AUDB-14・HOST-11・HOST-12）。
@@ -87,6 +98,55 @@ impl PgInvitationStore {
             .await
             .map(|_| ())
             .map_err(|e| classify_sqlx(&e))
+    }
+
+    /// 試験専用: `at` の位置で失敗させ、rollback の完了を待ってから `Unknown` を返す。
+    /// 契約の操作と同じ関数・同じ文を通る（文の写しを作らない）。
+    pub fn redeem_invitation_interrupted(
+        &self,
+        redemption: Recorded<InvitationRedemption>,
+        now_ms: i64,
+        at: InvitationFault,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        self.redeem_with(redemption, now_ms, Some(at))
+    }
+
+    fn redeem_with(
+        &self,
+        redemption: Recorded<InvitationRedemption>,
+        now_ms: i64,
+        stop: Option<InvitationFault>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        let pool = self.pool.clone();
+        let (change, records) = redemption.into_parts();
+        let hash = secret_sha256(change.invitation());
+        let principal = change.principal().as_bytes().to_vec();
+        let credential_id = change
+            .first_credential()
+            .credential_id()
+            .as_bytes()
+            .to_vec();
+        // 全記録を先に写す。1 件でも未知なら何も書かない（HOST-12）。
+        let kinds: Option<Vec<&'static str>> =
+            records.iter().map(|r| kind_name(r.kind())).collect();
+        async move {
+            let kinds = kinds.ok_or(StoreError::Unknown)?;
+            let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
+            let args = RedeemArgs {
+                hash: &hash,
+                principal: &principal,
+                credential_id: &credential_id,
+                kinds: &kinds,
+                now_ms,
+                stop,
+            };
+            // どの誤りでも rollback の完了を待ってから返す（AUDB-14）。drop だけに任せない。
+            if let Err(e) = redeem_statements(&mut tx, &args).await {
+                let _ = tx.rollback().await;
+                return Err(e);
+            }
+            tx.commit().await.map_err(|e| classify_sqlx(&e))
+        }
     }
 }
 
@@ -164,35 +224,7 @@ impl InvitationStore for PgInvitationStore {
         redemption: Recorded<InvitationRedemption>,
         now_ms: i64,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
-        let pool = self.pool.clone();
-        let (change, records) = redemption.into_parts();
-        let hash = secret_sha256(change.invitation());
-        let principal = change.principal().as_bytes().to_vec();
-        let credential_id = change
-            .first_credential()
-            .credential_id()
-            .as_bytes()
-            .to_vec();
-        // 全記録を先に写す。1 件でも未知なら何も書かない（HOST-12）。
-        let kinds: Option<Vec<&'static str>> =
-            records.iter().map(|r| kind_name(r.kind())).collect();
-        async move {
-            let kinds = kinds.ok_or(StoreError::Unknown)?;
-            let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
-            let args = RedeemArgs {
-                hash: &hash,
-                principal: &principal,
-                credential_id: &credential_id,
-                kinds: &kinds,
-                now_ms,
-            };
-            // どの誤りでも rollback の完了を待ってから返す（AUDB-14）。drop だけに任せない。
-            if let Err(e) = redeem_statements(&mut tx, &args).await {
-                let _ = tx.rollback().await;
-                return Err(e);
-            }
-            tx.commit().await.map_err(|e| classify_sqlx(&e))
-        }
+        self.redeem_with(redemption, now_ms, None)
     }
 }
 
@@ -202,6 +234,16 @@ struct RedeemArgs<'a> {
     credential_id: &'a [u8],
     kinds: &'a [&'static str],
     now_ms: i64,
+    stop: Option<InvitationFault>,
+}
+
+/// 注入点に当たったら `Unknown` で止める（試験専用。`None` では何もしない）。
+fn inject(a: &RedeemArgs<'_>, at: InvitationFault) -> Result<(), StoreError> {
+    if a.stop == Some(at) {
+        Err(StoreError::Unknown)
+    } else {
+        Ok(())
+    }
 }
 
 /// トランザクション内の全文。commit・rollback は呼び出し側が行う（AUDB-14）。
@@ -229,6 +271,7 @@ async fn redeem_statements(
         }
         _ => return Err(StoreError::Unknown),
     }
+    inject(a, InvitationFault::AfterConsume)?;
 
     // 文 2: 本人の作成。`ON CONFLICT` で握りつぶさない。
     let n = sqlx::query(INSERT_PRINCIPAL)
@@ -238,6 +281,7 @@ async fn redeem_statements(
         .map_err(|e| classify_sqlx(&e))?
         .rows_affected();
     expect_one(n)?;
+    inject(a, InvitationFault::AfterPrincipal)?;
 
     // 文 3: 最初の credential の登録。
     let n = sqlx::query(credential::INSERT)
@@ -260,7 +304,7 @@ async fn redeem_statements(
             .rows_affected();
         expect_one(n)?;
     }
-    Ok(())
+    inject(a, InvitationFault::BeforeCommit)
 }
 
 #[cfg(test)]

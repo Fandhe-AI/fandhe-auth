@@ -1,6 +1,6 @@
 //! 招待の消費・本人作成・初回 credential 登録の PostgreSQL 参照実装の確認（TASK-592 2/4。AUDB-14）。
 //! Docker が要るので `#[ignore]`。参照実装での合格で、組込み先の実装の合格に数えない（ACPT-7）。
-//! 失敗の注入・同時消費は #751、変異は #752。
+//! 失敗の注入・同時消費は `invitation_contract_pg.rs`、変異は #752。
 
 use std::hash::{BuildHasher, Hasher};
 
