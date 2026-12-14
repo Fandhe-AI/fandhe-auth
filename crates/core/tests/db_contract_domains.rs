@@ -106,7 +106,24 @@ impl AuditStore for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
-impl RevocationStore for Unit {}
+impl RevocationStore for Unit {
+    fn lease_outbox_notice(
+        &self,
+        _sender: &OutboxSenderId,
+        _now_ms: i64,
+        _lease_ms: std::num::NonZeroU32,
+    ) -> impl std::future::Future<Output = Result<Option<LeasedOutboxNotice>, StoreError>> + Send
+    {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn complete_outbox_notice(
+        &self,
+        _entry_id: &OutboxEntryId,
+        _now_ms: i64,
+    ) -> impl std::future::Future<Output = Result<bool, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl RateLimitStore for Unit {}
 impl IssuanceStore for Unit {
     fn issue_with_request_id(

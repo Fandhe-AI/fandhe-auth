@@ -316,8 +316,15 @@ mod tests {
             .with_target(AuditTarget::Principal(id))
             .with_source(v4);
         let s = format!("{e:?}");
-        assert!(!s.contains("192.0.2.7") && !s.contains("198.51.100.9"));
-        assert!(!s.contains("171") && !s.contains("205") && !s.contains("AB"));
+        // ID・接続元は値を出さず `(..)` に正規化される（全体の形で固定する）。
+        let want = [
+            "NewAuditEntry { kind: AuditKind(\"k\"),",
+            " actor: Some(Principal(PrincipalId(..))),",
+            " target: Some(Principal(PrincipalId(..))),",
+            " detail: None, source: Some(AuditSource(..)), at_ms: 1 }",
+        ]
+        .concat();
+        assert_eq!(s, want);
     }
 
     #[test]
