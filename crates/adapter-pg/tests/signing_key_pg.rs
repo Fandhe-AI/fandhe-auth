@@ -176,6 +176,31 @@ async fn kid_is_unique_and_retired_rows_are_kept() {
         ["b"]
     );
 
+    // 有効鍵のない方式への同時の切替: 有効鍵は 1 件だけ残り、負けた側は AlreadyRegistered（AUDB-24。並行の本試験は #797）。
+    sqlx::query("DELETE FROM signing_keys WHERE alg = 'RS256'")
+        .execute(&pool)
+        .await
+        .expect("reset");
+    let (ka, kb) = (key("c1", SigningAlg::Rs256), key("c2", SigningAlg::Rs256));
+    let (ra, rb) = tokio::join!(
+        store.switch_active_signing_key(&ka, 50),
+        store.switch_active_signing_key(&kb, 50)
+    );
+    assert!(
+        matches!(
+            (ra, rb),
+            (Ok(()), Ok(())) | (Ok(()), ALREADY) | (ALREADY, Ok(()))
+        ),
+        "racing switches"
+    );
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM signing_keys WHERE alg = 'RS256' AND state = 'active'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("active count");
+    assert_eq!(n, 1);
+
     pool.close().await;
     running.stop().expect("stops");
 }
