@@ -1,73 +1,22 @@
 //! 使用済み `jti` の保管の口の試験（AGCR-56・AGCR-23・SECR-11）。代替の口は形の確認用で、契約テストの本体ではない。
 
 use std::cell::Cell;
-use std::collections::HashSet;
-use std::future::Future;
-use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Waker};
 
 use super::iat::check_iat;
 use super::replay::{
     JtiUse, RecordOutcome, ReplayKey, ReplayStore, ReplayStoreError, record_proof_jti,
 };
-use super::test_support::{base, signed, window};
+use super::test_support::{MemStore, base, rec, run, signed, window};
 use super::thumbprint::Sha256Port;
 use crate::ports::Clock;
 use crate::ports::fixed::FixedClock;
-
-struct Recording(Mutex<Vec<Vec<u8>>>);
-
-impl Sha256Port for Recording {
-    fn digest(&self, input: &[u8]) -> [u8; 32] {
-        let mut seen = self.0.lock().unwrap();
-        seen.push(input.to_vec());
-        let mut out = [0u8; 32];
-        for (i, b) in input.iter().enumerate() {
-            out[i % 32] ^= b.wrapping_add(i as u8);
-        }
-        out[31] = out[31].wrapping_add(input.len() as u8);
-        out
-    }
-}
-
-fn rec() -> Recording {
-    Recording(Mutex::new(vec![]))
-}
-
-fn run<T>(f: impl Future<Output = T>) -> T {
-    let mut f = pin!(f);
-    let mut cx = Context::from_waker(Waker::noop());
-    loop {
-        if let std::task::Poll::Ready(v) = f.as_mut().poll(&mut cx) {
-            return v;
-        }
-    }
-}
 
 fn assert_send<T: Send>(_: &T) {}
 
 fn key(i: usize, jti: &str) -> ReplayKey {
     ReplayKey::from_signed(&signed(&base(i).p("jti", &format!("\"{jti}\""))), &rec())
-}
-
-#[derive(Default)]
-struct MemStore(Mutex<HashSet<([u8; 32], [u8; 32])>>);
-
-impl ReplayStore for MemStore {
-    async fn record_once(
-        &self,
-        key: &ReplayKey,
-        _now_ms: i64,
-    ) -> Result<RecordOutcome, ReplayStoreError> {
-        let k = (*key.thumbprint_bytes(), *key.jti_sha256());
-        Ok(if self.0.lock().unwrap().insert(k) {
-            RecordOutcome::Recorded
-        } else {
-            RecordOutcome::AlreadyUsed
-        })
-    }
 }
 
 struct Failing(bool);
