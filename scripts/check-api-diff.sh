@@ -196,8 +196,36 @@ fixture_src() {
     "${cfn}" "${keep}" "${ufn}" "${gone}" "${tmeth}" "${evar}" "${nvar}" "${extra}"
 }
 
-# B2（引数の型の変更）は主が見逃す版があるので、補完の署名比較で 3（人の確認）にする。B5 は B2 と B3 が重なるので 1（semver-checks の判定が先）。C1・C2（const 化・unsafe を外す）は互換で 0。
-SELF_CASES="A1:0 A2:0 A3:0 B1:1 B2:3 B3:1 B4:1 B5:1 C1:0 C2:0"
+# B2（引数の型の変更）は、主が見逃す版では 3（補完の署名比較で人の確認）、検知する版では 1。期待は "S"（semver の結果から決める。下の expect_for）で、
+# 補完が署名の変化を 1 件以上と数えることを必ず確かめる（SIG_CASES）。B5 は B2 と B3 が重なるので 1（B3 は主が必ず検知する）。C1・C2（const 化・unsafe を外す）は互換で 0。
+SELF_CASES="A1:0 A2:0 A3:0 B1:1 B2:S B3:1 B4:1 B5:1 C1:0 C2:0"
+SIG_CASES=" B2 B5 "
+# expect_for <期待>: S は semver=1 なら 1、semver=0 なら 3。ほかの値はそのまま。
+expect_for() {
+  if [ "$1" = "S" ]; then
+    if [ "${R_SEMVER}" -eq 1 ]; then echo 1; else echo 3; fi
+  else
+    echo "$1"
+  fi
+}
+# verdict の割り当ての単体試験（道具を使わない）: semver・public-api の結果から 0・1・2・3 が決まる。
+verdict_unit_test() {
+  local c got exp
+  # semver public-api 期待
+  for c in "0 0 0" "0 1 3" "1 0 1" "1 1 1" "2 0 2" "0 2 2" "1 2 2" "2 1 2"; do
+    read -r R_SEMVER R_PUBAPI exp <<EOT
+${c}
+EOT
+    got="$(verdict)"
+    [ "${got}" = "${exp}" ] || { echo "error: verdict unit test mismatch: ${c} got ${got}" >&2; exit 1; }
+  done
+  # B2 の期待: semver=1 なら 1、semver=0 なら 3。
+  R_SEMVER=1 R_PUBAPI=1
+  [ "$(expect_for S)" = "1" ] || { echo "error: expect_for S (semver=1)" >&2; exit 1; }
+  R_SEMVER=0 R_PUBAPI=1
+  [ "$(expect_for S)" = "3" ] || { echo "error: expect_for S (semver=0)" >&2; exit 1; }
+  R_SEMVER=0 R_PUBAPI=0 R_SIGCHG=0
+}
 self_test() {
   local fx="${TMP}/fixture" c exp got
   mkdir -p "${fx}/crates/fixture/src"
@@ -215,6 +243,7 @@ self_test() {
     fixture_src "${c}" >"${fx}/crates/fixture/src/lib.rs"
     api_check "${fx}" "${sha}" fandhe-auth-fixture
     got="$(verdict)"
+    exp="$(expect_for "${exp}")"
     log "self-test ${c}: semver=${R_SEMVER} public-api=${R_PUBAPI} verdict=${got} expected=${exp}"
     if [ "${got}" = "2" ]; then
       die2 "self-test ${c}: a tool failed (semver=${R_SEMVER} public-api=${R_PUBAPI})"
@@ -222,6 +251,14 @@ self_test() {
     if [ "${R_COMPARED}" -ne 1 ]; then
       die2 "self-test ${c}: cargo-semver-checks did not compare the fixture"
     fi
+    case "${SIG_CASES}" in
+      *" ${c} "*)
+        if [ "${R_SIGCHG}" -lt 1 ]; then
+          echo "error: self-test ${c}: cargo-public-api did not count a signature change (detector abnormal)" >&2
+          exit 1
+        fi
+        ;;
+    esac
     if [ "${got}" != "${exp}" ]; then
       echo "error: self-test ${c} mismatch (detector abnormal)" >&2
       exit 1
@@ -260,6 +297,7 @@ sig_unit_test() {
 }
 
 sig_unit_test
+verdict_unit_test
 self_test
 log "self-test passed"
 
