@@ -102,11 +102,11 @@ pub fn cases<
 >() -> Vec<Case<S>> {
     vec![
         Case {
-            id: "ADB-6",
+            id: "ADB-6/injection",
             run: failure_injection::<S>,
         },
         Case {
-            id: "ADB-6",
+            id: "ADB-6/concurrent",
             run: concurrent_redeem::<S>,
         },
     ]

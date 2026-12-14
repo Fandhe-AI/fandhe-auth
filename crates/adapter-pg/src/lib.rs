@@ -25,7 +25,9 @@ mod webauthn_state;
 pub use audit::{PgAuditStore, install_audit_schema};
 pub use credential::{PgCredentialStore, install_schema};
 pub use device_request::{PgDeviceRequestStore, install_device_request_schema};
-pub use invitation::{InvitationFault, PgInvitationStore, install_invitation_schema};
+#[cfg(feature = "fault-injection")]
+pub use invitation::InvitationFault;
+pub use invitation::{PgInvitationStore, install_invitation_schema};
 pub use issuance::{PgIssuanceStore, install_issuance_schema};
 pub use recovery_code::{
     PgRecoveryCodeStore, consume_recovery_code_in, install_recovery_code_schema,

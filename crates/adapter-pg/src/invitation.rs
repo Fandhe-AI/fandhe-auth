@@ -60,7 +60,10 @@ pub async fn install_invitation_schema(pool: &PgPool) -> Result<(), sqlx::Error>
     Ok(())
 }
 
-/// 試験専用の失敗の注入点（仮称）。契約の操作の経路では常に注入なしで動く。
+/// 試験専用の失敗の注入点（仮称）。`fault-injection` feature（既定で無効）の build だけに現れ、
+/// 既定の build の公開面にも本番の操作経路にも入らない。この feature は検証を外さず、止めた誤りは
+/// 必ず rollback して `Unknown` で返す（DPOL-30〜32・CSRF-7 の対象外。試験は `tests/invitation_contract_pg.rs`）。
+#[cfg(feature = "fault-injection")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InvitationFault {
     /// 招待の消費（文 1）の後。
@@ -100,8 +103,9 @@ impl PgInvitationStore {
             .map_err(|e| classify_sqlx(&e))
     }
 
-    /// 試験専用: `at` の位置で失敗させ、rollback の完了を待ってから `Unknown` を返す。
+    /// 試験専用（`fault-injection` feature）: `at` の位置で失敗させ、rollback の完了を待ってから `Unknown` を返す。
     /// 契約の操作と同じ関数・同じ文を通る（文の写しを作らない）。
+    #[cfg(feature = "fault-injection")]
     pub fn redeem_invitation_interrupted(
         &self,
         redemption: Recorded<InvitationRedemption>,
@@ -115,7 +119,7 @@ impl PgInvitationStore {
         &self,
         redemption: Recorded<InvitationRedemption>,
         now_ms: i64,
-        stop: Option<InvitationFault>,
+        #[cfg(feature = "fault-injection")] stop: Option<InvitationFault>,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
         let pool = self.pool.clone();
         let (change, records) = redemption.into_parts();
@@ -138,6 +142,7 @@ impl PgInvitationStore {
                 credential_id: &credential_id,
                 kinds: &kinds,
                 now_ms,
+                #[cfg(feature = "fault-injection")]
                 stop,
             };
             // どの誤りでも rollback の完了を待ってから返す（AUDB-14）。drop だけに任せない。
@@ -224,7 +229,12 @@ impl InvitationStore for PgInvitationStore {
         redemption: Recorded<InvitationRedemption>,
         now_ms: i64,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
-        self.redeem_with(redemption, now_ms, None)
+        self.redeem_with(
+            redemption,
+            now_ms,
+            #[cfg(feature = "fault-injection")]
+            None,
+        )
     }
 }
 
@@ -234,10 +244,12 @@ struct RedeemArgs<'a> {
     credential_id: &'a [u8],
     kinds: &'a [&'static str],
     now_ms: i64,
+    #[cfg(feature = "fault-injection")]
     stop: Option<InvitationFault>,
 }
 
-/// 注入点に当たったら `Unknown` で止める（試験専用。`None` では何もしない）。
+/// 注入点に当たったら `Unknown` で止める（`fault-injection` の build だけ。`None` では何もしない）。
+#[cfg(feature = "fault-injection")]
 fn inject(a: &RedeemArgs<'_>, at: InvitationFault) -> Result<(), StoreError> {
     if a.stop == Some(at) {
         Err(StoreError::Unknown)
@@ -271,6 +283,7 @@ async fn redeem_statements(
         }
         _ => return Err(StoreError::Unknown),
     }
+    #[cfg(feature = "fault-injection")]
     inject(a, InvitationFault::AfterConsume)?;
 
     // 文 2: 本人の作成。`ON CONFLICT` で握りつぶさない。
@@ -281,6 +294,7 @@ async fn redeem_statements(
         .map_err(|e| classify_sqlx(&e))?
         .rows_affected();
     expect_one(n)?;
+    #[cfg(feature = "fault-injection")]
     inject(a, InvitationFault::AfterPrincipal)?;
 
     // 文 3: 最初の credential の登録。
@@ -304,7 +318,9 @@ async fn redeem_statements(
             .rows_affected();
         expect_one(n)?;
     }
-    inject(a, InvitationFault::BeforeCommit)
+    #[cfg(feature = "fault-injection")]
+    inject(a, InvitationFault::BeforeCommit)?;
+    Ok(())
 }
 
 #[cfg(test)]
