@@ -2,7 +2,8 @@
 //!
 //! 接続 ID での失効（AUDB-78 の操作 (1)(2)(4) と失効直後の可視性）は戻り値だけで判定する。
 //! 失効したかは、失効の直後に各セッションへ `revoke_session` を 1 回ずつ出して読む（失効済みは `Rejected`、未失効は `Ok`）。
-//! 操作 (3)（失敗の注入。TASK-602）と (5)（変異・系譜の資格情報。TASK-795 5/6）は範囲外。
+//! 系譜の資格情報の失効は `lineage_revocation_cases` が持ち、変異 `A-C1` の検知は `tests/mutation/session_a_c1.rs`（TASK-795 5/6）。
+//! 操作 (3)（失敗の注入。TASK-602）は範囲外。
 //! 失敗の理由は段の名前と件数だけで、接続 ID・本人・セッション ID を出さない（SECR-23〜27）。
 
 mod race;
@@ -45,7 +46,29 @@ pub trait SessionSeed: Send + Sync {
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
 }
 
+/// 系譜の資格情報（refresh の系列など）の試験の準備と読み出し専用の口（仮称・人の確認待ち）。
+///
+/// 契約の操作ではない。core の `TokenStore` は TASK-594 の範囲で、失効の範囲は `Q-2026-10-30-11` で未決のため、core には足さない。
+/// 既定の実装は置かない（HOST-23）。
+// TODO(TASK-594): refresh の契約の操作が入ったら、その戻り値（回転・使用の拒否）で読む形に置き換える。
+pub trait SessionLineageSeed: Send + Sync {
+    /// 置いたセッション 1 件から派生した、未失効の系譜の資格情報を 1 件置く。
+    fn seed_lineage_credential(
+        &self,
+        session: &SessionId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// 系譜の資格情報そのものの失効の印を読む。セッションの失効の状態から導いてはならない
+    /// （導くと、セッションの失効に連動しただけの実装と区別できず、変異 `A-C1` を見逃す）。
+    fn lineage_credential_revoked(
+        &self,
+        session: &SessionId,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send;
+}
+
 /// 接続 ID での失効（AUDB-78）の契約のケース表（名前・id は仮称で人の確認待ち。`AUDB-78` に `ADB-N` は未割り当て）。
+///
+/// 系譜の資格情報の失効は `lineage_revocation_cases` の表が持つ。AUDB-78 の契約テストは両方の表を流して成り立つ。
 pub fn connection_revocation_cases<S: SessionStore + SessionSeed>() -> Vec<Case<S>> {
     vec![
         Case {
@@ -67,11 +90,23 @@ pub fn connection_revocation_cases<S: SessionStore + SessionSeed>() -> Vec<Case<
     ]
 }
 
+/// 系譜の資格情報の失効（AUDB-78。変異 `A-C1` を検知する）の契約のケース表（名前・id は仮称で人の確認待ち）。
+///
+/// `connection_revocation_cases` と合わせて流す。
+pub fn lineage_revocation_cases<S: SessionStore + SessionSeed + SessionLineageSeed>() -> Vec<Case<S>>
+{
+    vec![Case {
+        id: "AUDB-78/lineage",
+        run: lineage::<S>,
+    }]
+}
+
 /// ケースごとの印。表を共有する実装でもケースどうしで衝突させない。
 const TAG_CONNECTION: &str = "s78c";
 const TAG_PRINCIPAL: &str = "s78p";
 const TAG_REPEAT: &str = "s78r";
 const TAG_CONCURRENT: &str = "s78x";
+const TAG_LINEAGE: &str = "s78l";
 
 fn principal(tag: &str, n: u8) -> Result<PrincipalId, String> {
     let mut v = tag.as_bytes().to_vec();
@@ -280,4 +315,53 @@ fn concurrent<S: SessionStore + SessionSeed>(store: &S) -> CaseFuture<'_> {
         }
         probe(store, &groups).await
     })
+}
+
+/// AUDB-78 (1)・手順 16 に当たる観測: 接続 C の失効の後、C の系譜の資格情報は全て失効の印が立ち、D・passkey の系譜は立たないこと。
+/// 系譜は資格情報そのものの印で読み、セッションの失効からは導かない。系譜を先に読んでからセッションを確かめる。
+fn lineage<S: SessionStore + SessionSeed + SessionLineageSeed>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let (c, groups) = seed_standard(store, TAG_LINEAGE).await?;
+        for g in &groups {
+            for id in &g.ids {
+                if store.seed_lineage_credential(id).await.is_err() {
+                    return Err(format!("seed lineage {}: failed", g.name));
+                }
+            }
+        }
+        // 失効の前は全て未失効と読めること（常に失効と答える実装の誤検知を防ぐ）。
+        for g in &groups {
+            lineage_count(store, g, false).await?;
+        }
+        let r = revocation(SessionOrigin::ExternalLogin(c), None, AT_MS)?;
+        if store.revoke_sessions_by_connection(r).await.is_err() {
+            return Err("revoke: not ok".to_owned());
+        }
+        for g in &groups {
+            lineage_count(store, g, g.should_revoke).await?;
+        }
+        probe(store, &groups).await
+    })
+}
+
+/// 束の系譜の資格情報が全て `want_revoked` と読めることを確かめる。`Err` は成否不明で不合格（AUDB-28・AUDB-30）。
+async fn lineage_count<S: SessionLineageSeed>(
+    store: &S,
+    g: &Seeded,
+    want_revoked: bool,
+) -> Result<(), String> {
+    let mut revoked = 0usize;
+    for id in &g.ids {
+        match store.lineage_credential_revoked(id).await {
+            Ok(true) => revoked += 1,
+            Ok(false) => {}
+            Err(_) => return Err(format!("lineage {}: indeterminate", g.name)),
+        }
+    }
+    let total = g.ids.len();
+    let want = if want_revoked { total } else { 0 };
+    if revoked != want {
+        return Err(format!("lineage {}: revoked={revoked} of {total}", g.name));
+    }
+    Ok(())
 }
