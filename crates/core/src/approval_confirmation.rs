@@ -113,6 +113,8 @@ pub(crate) const fn judge_confirmation(input: ConfirmationInput) -> Confirmation
 mod tests {
     use super::*;
 
+    mod reuse_tests;
+
     fn assert_copy<T: Copy + 'static>() {}
 
     /// HAPR-9: 欄は bool と列挙だけ。足す・型を変えるとここがコンパイルで落ちる。
