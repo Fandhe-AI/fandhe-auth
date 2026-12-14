@@ -121,8 +121,16 @@ pub(super) struct RecordedFailure {
 
 /// core が渡す値だけから応答の模型を作る。
 pub(super) fn render_failure(err: DpopError, place: ProofPlace) -> RecordedFailure {
+    render_failure_with(err, place, err.response_word())
+}
+
+/// 応答の説明を引数で受ける版。4/4 の陽性対照が、本物の型板に写しを入れるために使う。
+pub(super) fn render_failure_with(
+    err: DpopError,
+    place: ProofPlace,
+    word: &str,
+) -> RecordedFailure {
     let kind = err.rejection_at(place);
-    let word = err.response_word();
     let (body, headers) = match kind.oauth_error() {
         Some(e) => (
             format!("{{\"error\":\"{e}\",\"error_description\":\"{word}\"}}"),
