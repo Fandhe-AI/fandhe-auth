@@ -201,19 +201,42 @@ fn scan(src: &str) -> Vec<(usize, &'static str)> {
         .collect()
 }
 
-/// 本番の行の `#[path = "..."]` が指すファイル（宣言したファイルのあるディレクトリからの相対。簡易）。
+/// 本番の行の `#[path = "..."]` が指すファイル。宣言したファイルのあるディレクトリに、
+/// 囲んでいるインラインモジュールの名前を足した位置からの相対で解く（rustfmt 前提で字下げから階層を追う）。
 fn path_attr_targets(src: &str, file: &Path) -> Vec<PathBuf> {
     let dir = file.parent().expect("親ディレクトリ");
-    production_lines(src)
-        .into_iter()
-        .filter_map(|(_, l)| {
-            let t = strip_line_comment(l).trim();
-            let rest = t.strip_prefix("#[path")?.trim_start().strip_prefix('=')?;
-            let (_, after) = rest.split_once('"')?;
-            let (rel, _) = after.split_once('"')?;
-            Some(dir.join(rel))
-        })
-        .collect()
+    let mut stack: Vec<(usize, String)> = Vec::new();
+    let mut out = Vec::new();
+    for (_, l) in production_lines(src) {
+        let t = strip_line_comment(l).trim();
+        let at = indent(l);
+        if t.starts_with('}') {
+            while stack.last().is_some_and(|(n, _)| *n >= at) {
+                stack.pop();
+            }
+        }
+        if let Some(rest) = t
+            .strip_prefix("#[path")
+            .and_then(|r| r.trim_start().strip_prefix('='))
+        {
+            if let Some((_, after)) = rest.split_once('"')
+                && let Some((rel, _)) = after.split_once('"')
+            {
+                let mut base = dir.to_path_buf();
+                for (_, m) in &stack {
+                    base.push(m);
+                }
+                out.push(base.join(rel));
+            }
+        } else if t.ends_with('{')
+            && let Some(name) = mod_decl_name(t)
+            && !name.is_empty()
+            && !name.contains(' ')
+        {
+            stack.push((at, name.to_string()));
+        }
+    }
+    out
 }
 
 /// `#[path]` で本番から参照されるファイルを、名前によらず対象へ足す（参照の先の参照も追う）。
@@ -443,4 +466,17 @@ fn path_attribute_target_with_test_name_is_scanned() {
         .collect();
     let _ = fs::remove_dir_all(&dir);
     assert_eq!(found, vec![(2, "google")]);
+}
+
+#[test]
+fn path_attribute_inside_inline_module_resolves_under_module_dir() {
+    let src = "mod nested {\n    #[path = \"x.rs\"]\n    mod y;\n}\n#[path = \"z.rs\"]\nmod z;\n";
+    let file = Path::new("/x/src/lib.rs");
+    assert_eq!(
+        path_attr_targets(src, file),
+        vec![
+            PathBuf::from("/x/src/nested/x.rs"),
+            PathBuf::from("/x/src/z.rs")
+        ]
+    );
 }
