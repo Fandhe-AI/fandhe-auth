@@ -32,7 +32,7 @@
 //! `FlowState` には持たせず `BeginOutcome` で返す。保存の鍵は組込み先の口で `state` から作る（`flow_store`）。
 //!
 //! やらないこと（受け先）: 処理 ID の生成（呼び出し元から受ける。`DPOL-3`）／
-//! 保存と一度だけの消費の契約は `flow_store` module に置く（TASK-729 5/10。メモリ実装は試験専用）。契約の公開と置き場 → `TASK-793`／期限の判定 → #5392／
+//! 保存と一度だけの消費の契約は `flow_store` module に置く（TASK-729 5/10。メモリ実装は試験専用）。契約の公開と置き場 → `TASK-793`／期限の判定も同 module（`PLG-4`）／
 //! `return_to` → `TASK-774`／連結の目的での本人への結び付け → `TASK-752`／`nonce`・`code_verifier` → `TASK-730`／
 //! 接続の登録の検査・方式の列挙・有効化の側の未登録の Plugin の拒否（`PLG-23`）→ `TASK-743`／無効化された接続の拒否（`PLG-40`）→ `TASK-746`。
 //!
@@ -654,6 +654,8 @@ pub use plugin_error::PluginError;
 mod begin_tests;
 #[cfg(test)]
 mod binding_tests;
+#[cfg(test)]
+mod flow_expiry_tests;
 #[cfg(test)]
 mod flow_state_tests;
 #[cfg(test)]
