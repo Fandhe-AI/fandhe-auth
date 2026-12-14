@@ -12,9 +12,10 @@ use super::connection_status::{
 use super::connection_status_tests::{Rig, conn, reason};
 use super::flow_store_tests::presented;
 use super::{CompleteError, ConnectionId};
+use fandhe_auth_secret::SecretString;
 
 type Seen = Vec<(u64, ConnectionStatus)>;
-type Run = (Rig, u64, Result<(), CompleteError>, Seen);
+type Run = (Rig, SecretString, u64, Result<(), CompleteError>, Seen);
 
 const ROUNDS: usize = 100;
 const WORKERS: usize = 8;
@@ -143,8 +144,9 @@ fn race(workers: usize) -> (u64, Vec<Run>) {
     });
     let out = rigs
         .into_iter()
+        .zip(states)
         .zip(out)
-        .map(|(rig, (s, r, seen))| (rig, s, r, seen))
+        .map(|((rig, st), (s, r, seen))| (rig, st, s, r, seen))
         .collect();
     (confirmed, out)
 }
@@ -153,7 +155,7 @@ fn race(workers: usize) -> (u64, Vec<Run>) {
 fn plg40_2_completion_started_after_disable_confirmed_never_succeeds() {
     for _ in 0..ROUNDS {
         let (confirmed, runs) = race(1);
-        for (rig, started, r, _) in &runs {
+        for (rig, _, started, r, _) in &runs {
             check_outcome(rig, r);
             if *started > confirmed {
                 assert!(matches!(r, Err(e) if e.reason() == R::ConnectionDisabled));
@@ -167,7 +169,7 @@ fn plg40_2_completion_started_after_disable_confirmed_never_succeeds() {
 fn plg40_2_outcome_follows_status_read_at_completion() {
     for _ in 0..ROUNDS {
         let (confirmed, runs) = race(WORKERS);
-        for (rig, started, r, seen) in &runs {
+        for (rig, _, started, r, seen) in &runs {
             check_outcome(rig, r);
             assert_eq!(seen.len(), 1, "口の呼び出しは 1 回");
             let (tick, status) = seen[0];
@@ -254,22 +256,22 @@ fn plg40_2_deterministic_interleavings() {
 
 #[test]
 fn plg40_2_3_replay_after_race_never_succeeds() {
+    // 競合した完了の `state` 自体を出し直す。成功した流れも拒否された流れも `StateConsumed`（R10）。
+    // 再有効化（`reenable`）の後でも成功は増えず、作成の数は競合の直後から変わらない。
     for reenable in [false, true] {
         let (_, runs) = race(WORKERS);
-        // 競合の後に同じ state を出し直す。成功した流れも拒否された流れも `StateConsumed`。
         let shared = RaceLookup::new();
         if !reenable {
             shared.disable();
         }
-        for (rig, _, _, _) in &runs {
+        for (rig, st, _, r, _) in &runs {
             let before = rig.created();
-            // `race` が state を持ち出さないため、同じ流れを開始し直して消費済みを作る。
-            let st = presented(&rig.start("flow-r"));
-            let view = View::new(&shared);
-            let first = rig.complete(&st, &conn("corp-idp"), &view);
-            let again = rig.complete(&st, &conn("corp-idp"), &View::new(&shared));
-            assert_eq!(reason(again), R::StateConsumed);
-            assert_eq!(rig.created(), before + usize::from(first.is_ok()));
+            assert_eq!(before, usize::from(r.is_ok()));
+            for _ in 0..2 {
+                let again = rig.complete(st, &conn("corp-idp"), &View::new(&shared));
+                assert_eq!(reason(again), R::StateConsumed);
+            }
+            assert_eq!(rig.created(), before);
         }
     }
 }
@@ -281,8 +283,16 @@ fn plg40_2_flapping_status_each_outcome_matches_what_was_read() {
         let rigs: Vec<Rig> = (0..WORKERS).map(|_| Rig::new()).collect();
         let states: Vec<_> = rigs.iter().map(|r| presented(&r.start("flow-1"))).collect();
         let stop = std::sync::atomic::AtomicBool::new(false);
+        // assert が panic しても `flapper` を止める（止まらないと `scope` が待ち続けてハングする）。
+        struct StopOnDrop<'a>(&'a std::sync::atomic::AtomicBool);
+        impl Drop for StopOnDrop<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
         let barrier = Barrier::new(WORKERS + 1);
         std::thread::scope(|sc| {
+            let _guard = StopOnDrop(&stop);
             let flapper = sc.spawn(|| {
                 barrier.wait();
                 let mut on = false;
@@ -316,7 +326,7 @@ fn plg40_2_flapping_status_each_outcome_matches_what_was_read() {
                 assert_eq!(r.is_ok(), seen[0].1 == ConnectionStatus::Enabled);
                 check_outcome(rig, &r);
             }
-            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            drop(_guard);
             flapper.join().unwrap();
         });
     }
@@ -326,21 +336,25 @@ fn plg40_2_flapping_status_each_outcome_matches_what_was_read() {
 fn plg32_race_rejections_look_the_same_and_leak_nothing() {
     let (_, runs) = race(WORKERS);
     let mut surfaces = Vec::new();
-    for (rig, _, r, _) in &runs {
-        let st = presented(&rig.start("flow-s"));
+    for (rig, st, _, r, _) in &runs {
+        // 競合した `state` 自体の出し直し（消費済みの拒否）。
         let shared = RaceLookup::new();
         shared.disable();
         let e = rig
-            .complete(&st, &conn("corp-idp"), &View::new(&shared))
+            .complete(st, &conn("corp-idp"), &View::new(&shared))
             .unwrap_err();
         surfaces.push((
             st.expose().to_string(),
             super::secrecy_scan::error_surface(&e),
         ));
+        // 競合で出た `ConnectionDisabled` の拒否そのもの。
         if let Err(e) = r
             && e.reason() == R::ConnectionDisabled
         {
-            surfaces.push((String::new(), super::secrecy_scan::error_surface(e)));
+            surfaces.push((
+                st.expose().to_string(),
+                super::secrecy_scan::error_surface(e),
+            ));
         }
     }
     let want = surfaces[0].1.clone();
@@ -348,9 +362,7 @@ fn plg32_race_rejections_look_the_same_and_leak_nothing() {
         assert_eq!(*s, want);
         for t in s {
             assert!(!t.contains("corp-idp"), "leaked");
-            if !state_value.is_empty() {
-                assert!(!t.contains(state_value.as_str()), "leaked");
-            }
+            assert!(!t.contains(state_value.as_str()), "leaked");
         }
     }
 }
