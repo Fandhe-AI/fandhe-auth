@@ -205,6 +205,11 @@ dependencies = [
 [[package]]
 name = "fandhe-auth-secret"
 version = "0.0.0"
+dependencies = [
+ "fandhe-auth-secret",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "fandhe-auth-trial-deps"
