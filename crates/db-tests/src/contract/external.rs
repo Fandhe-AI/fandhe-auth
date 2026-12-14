@@ -340,6 +340,26 @@ fn roundtrip<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
     })
 }
 
+/// 全ての `eyJ` の出現位置から JWT の 3 区切りの形を探す（先頭の短い `eyJ` で打ち切らない）。
+fn has_jwt_shape(text: &str) -> bool {
+    let seg = |s: &str| {
+        s.chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .count()
+    };
+    text.match_indices("eyJ").any(|(a, _)| {
+        let rest = &text[a + 3..];
+        let n1 = seg(rest);
+        if n1 < 8 {
+            return false;
+        }
+        match rest[n1..].strip_prefix(".eyJ") {
+            Some(b) => seg(b) >= 8 && b[seg(b)..].starts_with('.'),
+            None => false,
+        }
+    })
+}
+
 /// 秘密値の形の走査（AUDB-83 (5) の `list` の出力での言い換え）。形は書き手の読み。値・長さは報告しない。
 fn secret_form(text: &str) -> Option<&'static str> {
     let lower = text.to_ascii_lowercase();
@@ -352,23 +372,8 @@ fn secret_form(text: &str) -> Option<&'static str> {
     if text.contains("\"d\"") && text.contains(':') {
         return Some("jwk private member");
     }
-    if let Some(a) = text.find("eyJ") {
-        let rest = &text[a + 3..];
-        let seg = |s: &str| {
-            s.chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-                .count()
-        };
-        let n1 = seg(rest);
-        if n1 >= 8 {
-            let after = &rest[n1..];
-            if let Some(b) = after.strip_prefix(".eyJ")
-                && seg(b) >= 8
-                && b[seg(b)..].starts_with('.')
-            {
-                return Some("jwt shape");
-            }
-        }
+    if has_jwt_shape(text) {
+        return Some("jwt shape");
     }
     None
 }
@@ -427,6 +432,13 @@ mod tests {
         let pem = format!("-----{} RSA {}-----", "X", "PRIVATE KEY");
         assert_eq!(secret_form(&pem), Some("private key header"));
         assert_eq!(secret_form("My_Client_Secret"), Some("client_secret word"));
+    }
+
+    #[test]
+    fn jwt_after_a_short_eyj_prefix_is_detected() {
+        let seg = "A".repeat(10);
+        let text = format!("eyJabc x eyJ{seg}.eyJ{seg}.{seg}");
+        assert_eq!(secret_form(&text), Some("jwt shape"));
     }
 
     #[test]
