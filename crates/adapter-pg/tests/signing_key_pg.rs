@@ -1,5 +1,5 @@
 //! PostgreSQL 参照実装の署名鍵の確認（TASK-600 2/6。AUDB-24）。Docker が要るので `#[ignore]`。
-//! 逐次の範囲だけ。退役した kid の 100/100 は #795、部分一意索引は #796、並行は #797、変異は #798。
+//! 逐次の確認と、部分一意索引・有効鍵のない方式への同時の切替の確認まで。退役した kid の 100/100 は #795、並行の本試験は #797、変異は #798。
 //! 参照実装での合格で、組込み先の実装の合格に数えない（ACPT-7）。
 
 use fandhe_auth_adapter_pg::{PgSigningKeyStore, install_signing_key_schema};
