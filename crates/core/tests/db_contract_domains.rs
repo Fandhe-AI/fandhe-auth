@@ -1,4 +1,4 @@
-//! TASK-584 2/8: 14 の領域の trait が crate の外から使える（AUDB-1）。
+//! TASK-584 2/8: 14 の領域の trait（と TASK-800 2/6 の `ExternalStore`）が crate の外から使える（AUDB-1）。
 
 use fandhe_auth_core::db_contract::*;
 use fandhe_auth_core::signing_alg::SigningAlg;
@@ -167,6 +167,20 @@ impl IssuanceStore for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
+impl ExternalStore for Unit {
+    fn put_connection_registration(
+        &self,
+        _: &ExternalRegistration,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn list_connection_registrations(
+        &self,
+    ) -> impl std::future::Future<Output = Result<Vec<ExternalRegistration>, StoreError>> + Send
+    {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 
 fn assert_all<
     T: PrincipalStore
@@ -182,7 +196,8 @@ fn assert_all<
         + AuditStore
         + RevocationStore
         + RateLimitStore
-        + IssuanceStore,
+        + IssuanceStore
+        + ExternalStore,
 >() {
 }
 
