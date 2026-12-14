@@ -15,11 +15,11 @@
 //!    ならない。これらの操作（`{:?}`・`{:#?}`・`Display`）を準用した設計で、値を出さない `SECR-23` の趣旨に沿わせるだけである。
 //! 4. 組込み先は未知の列挙子を「注記を出さない」側へ倒さない。注記の欠けを安全側と見なさない（`UISF-15`）。
 //!
-//! 検査の所在（2/8。規則 4 は組込み先の振る舞いのため本体の検査は置かず、契約テストは #5837）: 規則 1・2 は型の大きさの表明
-//! （下の `const _`）・単位の形の `match`・`compile_fail`（列挙した変換だけを見る。足りない形は #5837 の変異）と、補助の
+//! 検査の所在（2/8。規則 4 は組込み先の振る舞いのため本体の検査は置かず、契約テストは `tests/recovery_notice_contract.rs`）: 規則 1・2 は型の大きさの表明
+//! （下の `const _`）・単位の形の `match`・`compile_fail`（列挙した変換だけを見る。足りない形は契約テストの変異）と、補助の
 //! `notice_debug_has_no_secret_kind_name`（`Debug` の名前に 4 種の名前が含まれないことだけを見る）。規則 3 は `Debug` の試験と
 //! `Display` の `compile_fail`。通知の種類の一覧は [`RecoveryNotice::ALL`]（名前は仮称）で、画面と段の列挙（[`crate::recovery_screen::RecoveryScreen::required_notices`]）・
-//! 契約テスト（#5837）が引く。
+//! 契約テストが引く。
 //!
 //! 状態: 型の名前は仮称で、module 名は提案（人の確認待ち）。`UISF-11`・`UISF-25` の確定の範囲は旧構成の〔仮想〕に限り、
 //! `UISF-15` は検討中。型を置いても各行を満たしたことにはならない（`ACPT-7`）。
@@ -58,7 +58,7 @@
 /// }
 /// ```
 /// 次の 3 つの `compile_fail` が見るのは、列挙した変換（`String`・`Vec<u8>`・`&[u8]` からの `From`）だけである。
-/// 変換を持たないことの証明ではなく、足りない形は #5837 の変異で確かめる。
+/// 変換を持たないことの証明ではなく、足りない形は契約テストの変異で確かめる。
 /// ```compile_fail
 /// use fandhe_auth_core::recovery_notice::RecoveryNotice;
 /// let _ = RecoveryNotice::from(String::new());
@@ -82,8 +82,9 @@
 /// let _n: RecoveryNotice = RecoveryNotice::VaultKeyNotRestored;
 /// ```
 // TODO(#4541): 復旧の完了の本人への通知（IRUI-16。TASK-163）を同じ型に足すかを人が決める。
-// TODO(#5838): 本体が UISF-25 の文言を定数で持つかは未決（現状は持たない）。
-// TODO(#5837): wildcard の腕で注記を出さない側に倒さないこと（UISF-15）を契約テストで確かめる。
+// TODO(#5830): 本体が UISF-25 の文言を定数で持つかは未決（現状は持たない。表示と文言は組込み先に置く向き。D-2026-12-05-4）。
+// 組込み先の wildcard の腕が注記を出さない側に倒れないこと（UISF-15）は `tests/recovery_notice_contract.rs` が古い版の模型で確かめる。
+// 実際の組込み先のコードの腕は、ここでは確かめていない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum RecoveryNotice {
@@ -92,7 +93,7 @@ pub enum RecoveryNotice {
 }
 
 impl RecoveryNotice {
-    /// 通知の種類の一覧（名前は仮称。人の確認待ち）。画面と段の列挙（`recovery_screen::RecoveryScreen::required_notices`）・契約テスト（#5837）が引く。
+    /// 通知の種類の一覧（名前は仮称。人の確認待ち）。画面と段の列挙（`recovery_screen::RecoveryScreen::required_notices`）・契約テストが引く。
     /// 列挙子を足したら、ここと試験の網羅の `match` を同じ変更で更新する。
     pub const ALL: [Self; 1] = [Self::VaultKeyNotRestored];
 }
@@ -106,7 +107,7 @@ const _: () = assert!(core::mem::size_of::<RecoveryNotice>() <= 1);
 /// 同じ 4 種を、通知の内容の規則 2（設計。〔提案〕）でも運ばない値として一覧にする（`SECR-23`）。
 ///
 /// 値そのものは持たず、種類の名前だけを表す。秘密値の型は `fandhe-auth-secret` の 1 つだけ
-/// （`SECR-31`）。後続の走査・契約テスト（#5836・#5837）が引く一覧として [`Self::ALL`] を置く。
+/// （`SECR-31`）。走査・契約テストが引く一覧として [`Self::ALL`] を置く。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum RecoverySecretKind {

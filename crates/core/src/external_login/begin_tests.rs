@@ -26,6 +26,7 @@ fn begin(req: &BeginRequest, reg: &impl ConnectionLookup) -> Result<BeginOutcome
         FlowId::new("flow-1").unwrap(),
         1_000,
         &super::state_tests::Seq::new(),
+        &super::binding_tests::MapPort::new(),
     )
 }
 
