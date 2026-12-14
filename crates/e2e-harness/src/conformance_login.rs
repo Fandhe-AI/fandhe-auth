@@ -386,6 +386,17 @@ pub fn login_once(
     plan: &LoginPlan,
     timeout: Duration,
 ) -> Result<LoginOutcome, E2eError> {
+    login_counted(handle, plan, timeout, &mut 0)
+}
+
+/// `login_once` の本体。押した回数を `clicks` に返す（誤りで終わった場合もそこまでの回数）。
+pub(crate) fn login_counted(
+    handle: &DriverHandle,
+    plan: &LoginPlan,
+    timeout: Duration,
+    clicks: &mut u32,
+) -> Result<LoginOutcome, E2eError> {
+    *clicks = 0;
     let first = match &plan.target.0 {
         Target::Get { url } => url,
         Target::Post {
@@ -423,7 +434,6 @@ pub fn login_once(
         }
     }
 
-    let mut clicks = 0u32;
     let mut clicked_at: Option<crate::webdriver::CurrentUrl> = None;
     while Instant::now() < deadline {
         let url = handle.current_url()?;
@@ -455,7 +465,7 @@ pub fn login_once(
                 .unwrap_or_default()
                 .first()
         {
-            if clicks >= MAX_CLICKS {
+            if *clicks >= MAX_CLICKS {
                 return Ok(LoginOutcome::ClickLimitExceeded);
             }
             // 押す直前に URL を再検査する。検査から click までの間の遷移は防げず、残る競合として受け入れる
@@ -469,13 +479,13 @@ pub fn login_once(
             }
             // 押した直後の遷移による一時的な失敗は、数えずに次のポーリングで再試行する。
             if handle.click(button).is_ok() {
-                clicks += 1;
+                *clicks += 1;
                 clicked_at = Some(url);
             }
         }
         sleep(POLL_INTERVAL.min(deadline.saturating_duration_since(Instant::now())));
     }
-    Ok(if clicks > 0 {
+    Ok(if *clicks > 0 {
         LoginOutcome::HarnessTimeout
     } else {
         LoginOutcome::LoginScreenNotFound
@@ -483,7 +493,7 @@ pub fn login_once(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     //! 偽のドライバ（loopback の定型応答）で命令の形と前検査を確かめる。通信の形の確認で、E2E の合格に数えない（ACPT-7）。
 
     use super::*;
@@ -493,9 +503,9 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
-    type Responder = Box<dyn Fn(&str, &str, &str) -> String + Send + 'static>;
+    pub(crate) type Responder = Box<dyn Fn(&str, &str, &str) -> String + Send + 'static>;
 
-    struct Fake {
+    pub(crate) struct Fake {
         port: u16,
         log: Arc<Mutex<Vec<String>>>,
         stop: Arc<AtomicBool>,
@@ -504,7 +514,7 @@ mod tests {
 
     impl Fake {
         /// `responder(method, path, body)` が返す文字列が応答の `value`（JSON）になる。
-        fn start(responder: Responder) -> Self {
+        pub(crate) fn start(responder: Responder) -> Self {
             let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
             l.set_nonblocking(true).unwrap();
             let port = l.local_addr().unwrap().port();
@@ -563,13 +573,13 @@ mod tests {
             }
         }
 
-        fn handle(&self) -> DriverHandle {
+        pub(crate) fn handle(&self) -> DriverHandle {
             let c = WebDriverClient::new(self.port, Duration::from_secs(5));
             let (session, _) = c.new_session(&json!({}), "fake").expect("session");
             DriverHandle::from_session(session)
         }
 
-        fn requests(&self) -> Vec<String> {
+        pub(crate) fn requests(&self) -> Vec<String> {
             self.log.lock().unwrap().clone()
         }
     }
@@ -583,10 +593,10 @@ mod tests {
         }
     }
 
-    const SESSION: &str =
+    pub(crate) const SESSION: &str =
         r#"{"sessionId":"abc-1","capabilities":{"browserName":"fake","browserVersion":"1"}}"#;
 
-    fn plan(target: LoginTarget) -> LoginPlan {
+    pub(crate) fn plan(target: LoginTarget) -> LoginPlan {
         let allowed =
             AllowedOrigins::new(&["http://localhost:4001", "http://localhost:4002"]).unwrap();
         let sel = LoginSelectors::new("#screen", Some("#reg"), Some("#auth")).unwrap();
@@ -594,7 +604,7 @@ mod tests {
         LoginPlan::new(allowed, target, sel, LoginAction::Register, cb).unwrap()
     }
 
-    fn el(id: &str) -> String {
+    pub(crate) fn el(id: &str) -> String {
         format!(r#"[{{"element-6066-11e4-a52e-4f735466cecf":"{id}"}}]"#)
     }
 

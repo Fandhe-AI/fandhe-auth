@@ -1,24 +1,25 @@
-//! DPoP proof の検証部（前半 D1〜D6）の検査の区分と拒否の型。
+//! DPoP proof の検証部（D1〜D7）の検査の区分と拒否の型。
 //!
 //! 役割: 本体の DPoP proof の検証部（自作。PoC-9 の `dpop` crate の後継）のうち、前半の検査 D1〜D6 を差し込む
-//! 「検査の枠」を持つ。対応は TASK-426、AGCR-11〜AGCR-16。呼び出し元は後続の段（#518〜#524）と、
-//! 後に作る検証の入口（TASK-427・TASK-428・TASK-777）。
+//! 「検査の枠」を持つ。対応は TASK-426、AGCR-11〜AGCR-16。呼び出し元は
+//! 後に作る検証の入口（TASK-427・TASK-428・TASK-777）。D1〜D6 の通しの試験は `front_half_tests` にある。
+//! D7（署名の検証。AGCR-17）は `signature` に口まで置き、本番の実装は無い（暗号の crate は人が選ぶ）。
 //!
 //! 境界: HTTP を受けない。ヘッダの値を全て集めて渡すのは組込み先である（AGCR-11 の前提）。時刻・乱数・I/O を読まない
 //! （DPOL-1・DPOL-3）。HTTP・JSON の型を公開の型に出さない（LIB-3）。暗号は自作しない（LIB-21・DPOL-47）。
 //! 署名の検証の部品と JSON・base64url の解析の依存は、後の段で人の確認を経て選ぶ。
-//! D1〜D4 は依存を足さず、`compact`・`claims`・`header` の自前の厳格な検査で置いた（採否は人の確認待ちのまま。
+//! D1〜D6 は依存を足さず、`compact`・`claims`・`header`・`jwk` の自前の厳格な検査で置いた（採否は人の確認待ちのまま。
 //! 自前の解析は人のレビュー〔AGCR-29・TASK-431〕の対象で、確認済みではない）。
 //!
 //! 順序: [`DpopCheck::FRONT_HALF`] は D1→D6 の一覧の順である。実行の順は spec に定めが無く、決まっているのは
 //! AGCR-17 の D7（署名の検証）がクレームの意味の検査より前であることだけ。D3 はクレームの有無と型だけを見る。
-//! クレームの意味の検査（D8・D9・D11）は、署名の検証の後に TASK-427 が行う。
+//! クレームの意味の検査（D8・D9・D11）は、署名の検証の後に TASK-427 が `SignedProof` を受けて行う。
 //!
 //! 作らないもの: この段に proof の受理を返す経路は無い（0 件）。依存（`Clock`・`ReplayStore` 等）を渡さずに
 //! 検証を呼ぶ入口も置かない（AGCR-56）。長さの上限の値は設定として TASK-428（AGCR-26）が宣言し、
 //! 応答に載せる固定の語は TASK-430（AGCR-27）が決める。
 //!
-//! 未結線: D1〜D4 の判定は後段の検証の入口（TASK-427 等）へ繋げていない。`mod dpop` は非公開で、crate の外にも、
+//! 未結線: D1〜D6 の判定は後段の検証の入口（TASK-427 等）へ繋げていない。`mod dpop` は非公開で、crate の外にも、
 //! 他の module にも出していない。検査器と後段のクレーム抽出で受理範囲がずれないことの確認と、自前の JSON・
 //! base64url の検査を採るか依存を使うかの採否は、人の確認待ち（TASK-431・AGCR-29）で、確認済みではない。
 //! 確認が済むまで、この判定を検証の入口へ繋げない。
@@ -26,9 +27,8 @@
 //! 状態: module 名・型の名前・置き場は仮称・提案で、人の確認待ち。決まるまで crate の外に出さない（`pub(crate)`）。
 //! この型があることは AGCR-11〜AGCR-16 を満たしたことを意味しない（ACPT-7）。
 //!
-//! D1・D2 は `compact`、D3 は `claims`、D4 は `header` にある。TODO(#521): D5。TODO(#522): D6。
-//! TODO(#523): 鍵の参照ヘッダと thumbprint。TODO(#524): 負の試験の 100 件。
-//! TODO(TASK-427): D7〜D9・D11〜D13。TODO(TASK-428): D14 と長さの上限の設定。
+//! D1・D2 は `compact`、D3 は `claims`、D4・D5 は `header`、D6 の鍵の形は `jwk`、thumbprint は `thumbprint` にある。
+//! TODO(TASK-427): D8・D9・D11〜D13と、thumbprint の SHA-256・ES256 の検証の本番の実装の結線。TODO(TASK-428): D14 と長さの上限の設定。
 //! TODO(TASK-429): nonce の検査。TODO(TASK-430): 応答に載せる固定の語。
 //! TODO(TASK-777): 依存の口を受ける検証の入口。
 
@@ -43,10 +43,23 @@ mod d1_d2_tests;
 mod d3_tests;
 #[cfg(test)]
 mod d4_tests;
+#[cfg(test)]
+mod d5_tests;
+#[cfg(test)]
+mod d6_tests;
+#[cfg(test)]
+mod d7_tests;
+#[cfg(test)]
+mod front_half_tests;
 mod header;
 mod json_shape;
+mod jwk;
+mod signature;
 #[cfg(test)]
 mod test_support;
+mod thumbprint;
+#[cfg(test)]
+mod thumbprint_tests;
 
 /// 前半の検査の区分（D1〜D6）。`FRONT_HALF` の並びは一覧の順（実行の順は spec に定めが無い）。
 ///
@@ -66,6 +79,8 @@ pub(crate) enum DpopCheck {
     Alg,
     /// D6: `jwk` は EC・P-256 の公開鍵だけ、鍵の参照ヘッダを拒否（AGCR-16）。
     Jwk,
+    /// D7: 署名は `jwk` の公開鍵に対して検証する（AGCR-17）。
+    Signature,
 }
 
 impl DpopCheck {
@@ -79,7 +94,10 @@ impl DpopCheck {
         DpopCheck::Jwk,
     ];
 
-    /// 検査の識別子（`D1`〜`D6`）。入力に依らない固定の文字列。
+    /// 後半の検査の一覧。D7 だけを置き、後の段が足す。
+    pub(crate) const BACK_HALF: [DpopCheck; 1] = [DpopCheck::Signature];
+
+    /// 検査の識別子（`D1`〜`D7`）。入力に依らない固定の文字列。
     #[must_use]
     pub(crate) const fn id(self) -> &'static str {
         match self {
@@ -89,10 +107,11 @@ impl DpopCheck {
             DpopCheck::Typ => "D4",
             DpopCheck::Alg => "D5",
             DpopCheck::Jwk => "D6",
+            DpopCheck::Signature => "D7",
         }
     }
 
-    /// 対応するビヘイビア ID（`AGCR-11`〜`AGCR-16`）。入力に依らない固定の文字列。
+    /// 対応するビヘイビア ID（`AGCR-11`〜`AGCR-17`）。入力に依らない固定の文字列。
     #[must_use]
     pub(crate) const fn behavior_id(self) -> &'static str {
         match self {
@@ -102,6 +121,7 @@ impl DpopCheck {
             DpopCheck::Typ => "AGCR-14",
             DpopCheck::Alg => "AGCR-15",
             DpopCheck::Jwk => "AGCR-16",
+            DpopCheck::Signature => "AGCR-17",
         }
     }
 }
@@ -128,6 +148,8 @@ pub(crate) enum DpopError {
     Alg,
     /// D6 の拒否。
     Jwk,
+    /// D7 の拒否（署名が合わない）。
+    Signature,
 }
 
 impl DpopError {
@@ -141,6 +163,7 @@ impl DpopError {
             DpopError::Typ => DpopCheck::Typ,
             DpopError::Alg => DpopCheck::Alg,
             DpopError::Jwk => DpopCheck::Jwk,
+            DpopError::Signature => DpopCheck::Signature,
         }
     }
 }
@@ -156,6 +179,7 @@ impl fmt::Display for DpopError {
             DpopCheck::Typ => "dpop proof rejected (D4)",
             DpopCheck::Alg => "dpop proof rejected (D5)",
             DpopCheck::Jwk => "dpop proof rejected (D6)",
+            DpopCheck::Signature => "dpop proof rejected (D7)",
         };
         f.write_str(text)
     }
@@ -167,13 +191,14 @@ impl core::error::Error for DpopError {}
 mod tests {
     use super::*;
 
-    const ALL_ERRORS: [DpopError; 6] = [
+    const ALL_ERRORS: [DpopError; 7] = [
         DpopError::HeaderCount,
         DpopError::MalformedJwt,
         DpopError::RequiredClaims,
         DpopError::Typ,
         DpopError::Alg,
         DpopError::Jwk,
+        DpopError::Signature,
     ];
 
     fn index(c: DpopCheck) -> usize {
@@ -184,6 +209,7 @@ mod tests {
             DpopCheck::Typ => 3,
             DpopCheck::Alg => 4,
             DpopCheck::Jwk => 5,
+            DpopCheck::Signature => 6,
         }
     }
 
@@ -197,7 +223,10 @@ mod tests {
     #[test]
     fn every_error_maps_to_a_listed_check() {
         for e in ALL_ERRORS {
-            assert!(DpopCheck::FRONT_HALF.contains(&e.check()));
+            assert!(
+                DpopCheck::FRONT_HALF.contains(&e.check())
+                    || DpopCheck::BACK_HALF.contains(&e.check())
+            );
         }
     }
 
@@ -227,11 +256,15 @@ mod tests {
             DpopCheck::Typ,
             DpopCheck::Alg,
             DpopCheck::Jwk,
+            DpopCheck::Signature,
         ];
         for (err, check) in ALL_ERRORS.into_iter().zip(expected) {
             assert_eq!(err.check(), check);
         }
-        for check in DpopCheck::FRONT_HALF {
+        for check in DpopCheck::FRONT_HALF
+            .into_iter()
+            .chain(DpopCheck::BACK_HALF)
+        {
             assert!(ALL_ERRORS.iter().any(|e| e.check() == check));
         }
     }
@@ -254,6 +287,7 @@ mod tests {
             "Typ",
             "Alg",
             "Jwk",
+            "Signature",
         ];
         for (e, dbg) in ALL_ERRORS.into_iter().zip(debug) {
             assert_eq!(format!("{e:?}"), dbg);

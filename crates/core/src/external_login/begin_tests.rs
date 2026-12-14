@@ -1,5 +1,5 @@
 //! 外部ログインの開始の入口の試験（TASK-729 1/10）。根拠: PLG-1・PLG-32 の考え方（THRT-25）。
-//! 入口が `pub(crate)` になったため crate の中の単体試験にした（#5391 まで。期待は変えていない）。
+//! 入口が `pub(crate)` になったため crate の中の単体試験にした（期限の公開まで。期待は変えていない）。
 //! 代替の登録簿は試験ファイルの中だけに置く（DPOL-28〜32）。
 
 use super::{
@@ -23,9 +23,11 @@ fn begin(req: &BeginRequest, reg: &impl ConnectionLookup) -> Result<BeginOutcome
     begin_external_login(
         req,
         reg,
+        &super::plugin_check_tests::registry_of(&["plugin-a"]),
         FlowId::new("flow-1").unwrap(),
-        1_000,
+        super::flow_ttl_tests::expiry_at(1_000),
         &super::state_tests::Seq::new(),
+        &super::binding_tests::MapPort::new(),
     )
 }
 
