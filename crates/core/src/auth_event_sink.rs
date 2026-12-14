@@ -7,7 +7,8 @@
 //! I/O を伴うポートは `async fn` 相当の trait とする。`dyn` の取り方は未決（`TASK-714`）。
 //!
 //! 失敗した試行の記録の失敗は [`record_attempt`] が戻り値で返す（`TASK-724` 3/10。`HOST-12`）。
-//! 扱わないもの: `AuthEvent` の欄と外部ログイン等の種別（`HOST-13`。#5278〜#5280）、代替アダプター（#5281）、契約テスト（`HOST-24`。#5282）、
+//! 外部ログインの種別は `TASK-724` 5/10 で足した（欄は `TASK-752` で足す）。
+//! 扱わないもの: `AuthEvent` の欄と連結・解除・認証方式の種別（`HOST-13`。#5279〜#5280）、代替アダプター（#5281）、契約テスト（`HOST-24`。#5282）、
 //! `HostDeps`（`HOST-21`）。`AAUD-30` の走査（`HOST-10` の操作の後半）も作らない。
 //! 契約の中で書く記録（`HOST-11`）は [`crate::db_contract::Recorded`] が受け持つ。
 //! この module があっても `HOST-10`〜`HOST-13` を満たしたことにはならない。
@@ -47,6 +48,10 @@ pub use attempt::{AttemptOutcome, RefusedOutcome, record_attempt};
 ///         AuthEvent::LedgerRecordWithoutActor { .. } => 3,
 ///         AuthEvent::IssuanceHaltStarted { .. } => 4,
 ///         AuthEvent::IssuanceHaltEnded { .. } => 5,
+///         AuthEvent::ExternalLoginStarted { .. } => 6,
+///         AuthEvent::ExternalLoginBeginRejected { .. } => 7,
+///         AuthEvent::ExternalLoginSucceeded { .. } => 8,
+///         AuthEvent::ExternalLoginCompletionRejected { .. } => 9,
 ///     }
 /// }
 /// ```
@@ -108,6 +113,26 @@ pub enum AuthEvent {
     // TODO(TASK-786): インスタンス ID・連番の欄
     #[non_exhaustive]
     IssuanceHaltEnded {},
+    /// 外部ログインの開始（`HOST-13`・`PLG-1`）。参照。
+    // TODO(TASK-752): 接続 ID・目的・要求 ID の欄
+    #[non_exhaustive]
+    ExternalLoginStarted {},
+    /// 外部ログインの開始の拒否（`HOST-13`・`PLG-1`・`PLG-23`）。失敗の試行。
+    // TODO(TASK-752): 理由コードの欄（`BeginRejectReason` の公開の範囲は人が決める）
+    #[non_exhaustive]
+    ExternalLoginBeginRejected {},
+    /// 外部ログインの成功（`HOST-13`・`IDLK-7`）。参照。
+    ///
+    /// 発行の記録（`HOST-11`。`ChangeKind::Issuance`）と重なりうるが、その代わりにならない。重なりの扱いは人の確認待ち。
+    // TODO(TASK-752): 本人の内部 ID・接続 ID・目的の欄
+    #[non_exhaustive]
+    ExternalLoginSucceeded {},
+    /// 外部ログインの完了の拒否（`HOST-13`・`PLG-32`・`IDLK-7`）。失敗の試行。
+    ///
+    /// 開始の拒否と分ける案で、1 つに畳むかは人が決める。
+    // TODO(TASK-752): 理由コードの欄（`CompleteRejectReason` の公開の範囲は人が決める）
+    #[non_exhaustive]
+    ExternalLoginCompletionRejected {},
 }
 
 /// 送出の失敗の種別（`HOST-5`・`HOST-12` の追記、`D-2026-11-21-8`）。種別の集合は提案。
@@ -187,7 +212,7 @@ pub trait AuthEventSink: Send + Sync {
 mod tests {
     use super::*;
 
-    fn all_events() -> [AuthEvent; 6] {
+    fn all_events() -> [AuthEvent; 10] {
         [
             AuthEvent::Rejected {},
             AuthEvent::CounterRegression {},
@@ -195,6 +220,10 @@ mod tests {
             AuthEvent::LedgerRecordWithoutActor {},
             AuthEvent::IssuanceHaltStarted {},
             AuthEvent::IssuanceHaltEnded {},
+            AuthEvent::ExternalLoginStarted {},
+            AuthEvent::ExternalLoginBeginRejected {},
+            AuthEvent::ExternalLoginSucceeded {},
+            AuthEvent::ExternalLoginCompletionRejected {},
         ]
     }
 
@@ -206,6 +235,10 @@ mod tests {
             AuthEvent::NoticeDestinationUnresolved {} => "RVPG-18",
             AuthEvent::LedgerRecordWithoutActor {} => "ORST-4",
             AuthEvent::IssuanceHaltStarted {} | AuthEvent::IssuanceHaltEnded {} => "AVLB-39",
+            AuthEvent::ExternalLoginStarted {} => "HOST-13/PLG-1",
+            AuthEvent::ExternalLoginBeginRejected {} => "HOST-13/PLG-23",
+            AuthEvent::ExternalLoginSucceeded {} => "HOST-13/IDLK-7",
+            AuthEvent::ExternalLoginCompletionRejected {} => "HOST-13/PLG-32",
         }
     }
 
@@ -230,6 +263,10 @@ mod tests {
             "LedgerRecordWithoutActor",
             "IssuanceHaltStarted",
             "IssuanceHaltEnded",
+            "ExternalLoginStarted",
+            "ExternalLoginBeginRejected",
+            "ExternalLoginSucceeded",
+            "ExternalLoginCompletionRejected",
         ]) {
             assert_eq!(format!("{e:?}"), name);
             assert_eq!(format!("{e:#?}"), name);
