@@ -2,7 +2,8 @@
 //!
 //! 戻り値だけで判定する。行の数・保存の全体は参照実装（組込み先）の試験が持ち、ここは `list` の件数と内容で言い換える。
 //! 3/6 で `list` だけのケース（空・全件）を足した。空の場合は「全件を返す」から導く書き手の読みで、期待を狭めない追加の確かめ。
-//! 3 方式の往復の全項目（E1）・秘密値の走査・失敗の注入・変異の検知は後続の段（4/6・5/6）で足す。
+//! 4/6 で 3 方式の往復の全項目（E1）と、`list` の出力の秘密値の形の走査（E5 の言い換え）を足した。
+//! 失敗の注入（E4）・変異の検知（E6）は 5/6、保存の全体の走査と注入は組込み先の試験の担当。
 //! 同じ ID で内容が異なる `put` は未決（`Q-2026-11-02-13`）で、ここでは試験しない。0 件の表や偽の実装の合格を充足の根拠にしない（AUDB-6）。
 
 use super::{StoreFuture, join_all};
@@ -35,6 +36,14 @@ pub fn cases<S: ExternalStore>() -> Vec<Case<S>> {
         Case {
             id: "AUDB-83/list-all",
             run: list_all::<S>,
+        },
+        Case {
+            id: "AUDB-83/roundtrip",
+            run: roundtrip::<S>,
+        },
+        Case {
+            id: "AUDB-83/no-secret-form",
+            run: no_secret_form::<S>,
         },
     ]
 }
@@ -211,4 +220,217 @@ fn list_all<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
         }
         Ok(())
     })
+}
+
+/// 目印の文字列だけで、ID・Plugin ID・方式・対応表を指定して登録を作る。
+fn registration_with(
+    id: &str,
+    plugin: &str,
+    method: ExternalAuthMethod,
+    pairs: &[(&str, &str)],
+) -> Result<ExternalRegistration, &'static str> {
+    let map = pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect();
+    Ok(ExternalRegistration::new(
+        ConnectionId::new(id.to_owned()).map_err(|_| "connection id")?,
+        PluginId::new(plugin.to_owned()).map_err(|_| "plugin id")?,
+        method,
+        map,
+    ))
+}
+
+/// 方式 3 種・SAML 2 件（対応表を変える）の 4 件。`prefix` で ID・Plugin ID を分ける。
+fn four_registrations(prefix: &str) -> Result<Vec<ExternalRegistration>, &'static str> {
+    Ok(vec![
+        registration_with(
+            &format!("{prefix}-oidc"),
+            &format!("{prefix}-plugin-oidc"),
+            ExternalAuthMethod::Oidc,
+            &[],
+        )?,
+        registration_with(
+            &format!("{prefix}-saml-a"),
+            &format!("{prefix}-plugin-saml-a"),
+            ExternalAuthMethod::Saml,
+            &[
+                ("audb83-a1", "audb83-lv-a1"),
+                ("audb83-a2", "audb83-lv-a2"),
+                ("audb83-a3", "audb83-lv-a3"),
+            ],
+        )?,
+        registration_with(
+            &format!("{prefix}-oauth"),
+            &format!("{prefix}-plugin-oauth"),
+            ExternalAuthMethod::OAuth,
+            &[],
+        )?,
+        registration_with(
+            &format!("{prefix}-saml-b"),
+            &format!("{prefix}-plugin-saml-b"),
+            ExternalAuthMethod::Saml,
+            &[("audb83-b1", "audb83-lv-b1"), ("audb83-b2", "audb83-lv-b2")],
+        )?,
+    ])
+}
+
+/// `list` の結果が `want` と集合として一致することを確かめる（順序は比べない）。値は出さず、欄の名前と番号だけを報告する。
+fn check_same_set(
+    listed: &[ExternalRegistration],
+    want: &[ExternalRegistration],
+    ctx: &str,
+) -> Result<(), String> {
+    if listed.len() != want.len() {
+        return Err(format!(
+            "{ctx}: total entries = {} (want {})",
+            listed.len(),
+            want.len()
+        ));
+    }
+    for (i, w) in want.iter().enumerate() {
+        let same: Vec<_> = listed
+            .iter()
+            .filter(|r| r.connection_id() == w.connection_id())
+            .collect();
+        let [got] = same.as_slice() else {
+            return Err(format!(
+                "{ctx}: entries with id {i} = {} (want 1)",
+                same.len()
+            ));
+        };
+        if got.plugin_id() != w.plugin_id() {
+            return Err(format!("{ctx}: entry {i}: plugin_id differs"));
+        }
+        if got.method() != w.method() {
+            return Err(format!("{ctx}: entry {i}: method differs"));
+        }
+        if got.authn_context_map() != w.authn_context_map() {
+            return Err(format!("{ctx}: entry {i}: authn_context_map differs"));
+        }
+    }
+    if listed
+        .iter()
+        .any(|r| !want.iter().any(|w| w.connection_id() == r.connection_id()))
+    {
+        return Err(format!("{ctx}: an entry that was not put"));
+    }
+    Ok(())
+}
+
+/// AUDB-83 (1): 方式 3 種（SAML は対応表の異なる 2 件）を `put` し、`list` で全項目が一致する。順序は比べない。
+/// 読み出しが状態を変えないことも、`list` をもう 1 回呼んで確かめる。
+fn roundtrip<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let want = four_registrations("audb83-rt")?;
+        for (i, reg) in want.iter().enumerate() {
+            store
+                .put_connection_registration(reg)
+                .await
+                .map_err(|_| format!("entry {i}: put failed"))?;
+        }
+        for pass in ["first list", "second list"] {
+            let listed = store
+                .list_connection_registrations()
+                .await
+                .map_err(|_| format!("{pass}: list failed"))?;
+            check_same_set(&listed, &want, pass)?;
+        }
+        Ok(())
+    })
+}
+
+/// 秘密値の形の走査（AUDB-83 (5) の `list` の出力での言い換え）。形は書き手の読み。値・長さは報告しない。
+fn secret_form(text: &str) -> Option<&'static str> {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("client_secret") {
+        return Some("client_secret word");
+    }
+    if text.contains("PRIVATE KEY") {
+        return Some("private key header");
+    }
+    if text.contains("\"d\"") && text.contains(':') {
+        return Some("jwk private member");
+    }
+    if let Some(a) = text.find("eyJ") {
+        let rest = &text[a + 3..];
+        let seg = |s: &str| {
+            s.chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                .count()
+        };
+        let n1 = seg(rest);
+        if n1 >= 8 {
+            let after = &rest[n1..];
+            if let Some(b) = after.strip_prefix(".eyJ")
+                && seg(b) >= 8
+                && b[seg(b)..].starts_with('.')
+            {
+                return Some("jwt shape");
+            }
+        }
+    }
+    None
+}
+
+fn entry_texts(r: &ExternalRegistration) -> Vec<&str> {
+    let mut v = vec![r.connection_id().as_str(), r.plugin_id().as_str()];
+    for (k, val) in r.authn_context_map() {
+        v.push(k);
+        v.push(val);
+    }
+    v
+}
+
+/// AUDB-83 (5) の言い換え: 保存した登録の `list` の出力を秘密値の形で走査し、一致 0。
+/// 保存の全体（行・ログ・ダンプ）の走査は組込み先の試験の担当で、ここはその充足を主張しない。
+fn no_secret_form<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for (i, reg) in four_registrations("audb83-ns")?.iter().enumerate() {
+            store
+                .put_connection_registration(reg)
+                .await
+                .map_err(|_| format!("entry {i}: put failed"))?;
+        }
+        let listed = store
+            .list_connection_registrations()
+            .await
+            .map_err(|_| "list failed".to_owned())?;
+        for (i, r) in listed.iter().enumerate() {
+            for t in entry_texts(r) {
+                if let Some(form) = secret_form(t) {
+                    return Err(format!("secret form: {form} in entry {i}"));
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::secret_form;
+
+    #[test]
+    fn marker_strings_pass() {
+        assert_eq!(secret_form("audb83-ctx-a"), None);
+        assert_eq!(secret_form("audb83-lv-b2"), None);
+    }
+
+    #[test]
+    fn each_form_is_detected() {
+        let seg = "A".repeat(10);
+        let jwt = format!("eyJ{seg}.eyJ{seg}.{seg}");
+        assert_eq!(secret_form(&jwt), Some("jwt shape"));
+        let jwk = format!("{{\"{}\":\"{}\"}}", "d", "x".repeat(20));
+        assert_eq!(secret_form(&jwk), Some("jwk private member"));
+        let pem = format!("-----{} RSA {}-----", "X", "PRIVATE KEY");
+        assert_eq!(secret_form(&pem), Some("private key header"));
+        assert_eq!(secret_form("My_Client_Secret"), Some("client_secret word"));
+    }
+
+    #[test]
+    fn short_jwt_prefix_is_not_a_match() {
+        assert_eq!(secret_form("eyJabc.eyJabc.x"), None);
+    }
 }
