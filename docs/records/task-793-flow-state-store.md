@@ -122,7 +122,28 @@
 - 型や試験があることを `AUDB-73` を満たしたことと読まない（CG-2・`ACPT-7`）。
 - 受け入れ条件: (a) trait がある、(b) 保存と消費の操作を持つ、(c) ビルドは PR 本文の検証結果を引く。
 
-## 3/6 メモリ実装（予定）
+## 3/6 メモリ実装
+
+置き場は `crates/core/src/external_login/memory_flow_store.rs`（`#[cfg(test)]`。TASK-729 5/10 で入ったもの）。新しく作らず、`AUDB-73` と照らして確かめ、
+足りない試験だけを足した（`ACPT-7`）。名前は全て仮称〔提案〕。
+
+| 観点 | 証拠の試験 | 限界 |
+| --- | --- | --- |
+| 二重消費の拒否（`PLG-3`） | `plg3_second_consume_is_rejected_by_contract_and_by_function`・`audb73_consumed_row_keeps_only_the_mark`（本段で追加） | - |
+| 同時消費で成功 1 件（`AUDB-2`） | `aud2_concurrent_consumes_have_exactly_one_winner`・`plg3_memory_store_passes_the_once_contract` | プロセス内だけ。2 プロセスの原子性の証拠にならない（`AUDB-15`・`LIB-6`） |
+| 期限の境界（`AUDB-16`） | `plg4_expiry_boundary_uses_the_given_time_only` | - |
+| 期限切れの試みで状態を変えない（`PLG-4`） | `plg4_expired_attempt_leaves_row_pending`（本段で追加） | - |
+| 上書きしない | `put_never_overwrites_pending_or_consumed`・`put_rejects_existing_key_without_touching_the_row`（本段で追加） | - |
+| ロックの失敗は fail-closed（`AUDB-5`・`AUDB-28`） | `audb28_poisoned_lock_is_unknown_not_success`（本段で追加） | - |
+| 消費の後は中身を残さず印だけ | `audb73_consumed_row_keeps_only_the_mark`（本段で追加） | - |
+
+- 足したもの: module doc の整理、上の 4 本の試験（同じ module の `mod tests`。中身を覗く口は足していない）。
+- 変えていないもの: 実装の振る舞い・置き場・公開の範囲・誤りの型・組み立て直しの口（5 章 1〜4）・既存の試験と変異の件数。
+- 限界: 4 章 (1) の 2 プロセス × 32 接続と (4) のダンプの走査は本段で確かめていない（4/6・5/6 の受け持ちで、4 章の表のまま）。
+- 4/6 への申し送り: trait が `pub(crate)` のままでは crate の外の参照実装から実装できず、5 章 1・2 の答えが要る。
+  メモリ実装を試験用 feature・別 crate へ出すかは `LIB-6` の読みと `D-2026-12-12-1` の (5)(a) とあわせて人が決める。
+- 型や試験があることを `AUDB-73` を満たしたことと読まない（CG-2・`ACPT-7`）。判定の欄は空のまま。
+- 受け入れ条件: (a) メモリ実装がある、(b) 同じ鍵の 2 回目の消費は拒否される（上の試験）、(c) 試験の結果は PR 本文の検証結果を引く。
 
 ## 4/6 参照実装（予定）
 

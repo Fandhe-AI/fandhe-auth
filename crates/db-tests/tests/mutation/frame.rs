@@ -27,6 +27,8 @@ pub enum Shape {
     DropsLease,
     /// 貸出の期限が切れた行を再び取り出さない（AUDB-22）。
     SkipsExpiredReclaim,
+    /// 要求 ID の一意制約と再試行の前の照会を外し、切断の後に同じ発行を再実行する（AUDB-28）。
+    DropsRequestIdUniqueness,
 }
 
 /// 壊した実装の記述。`targets` はこの変異を捕まえるべきケースの id（AUDB-4）。

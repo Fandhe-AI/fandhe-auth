@@ -1,7 +1,8 @@
 //! COMMIT の前後の切断で二重の発行が起きない確認（TASK-604 5/6。AUDB-28）。Docker が要るので `#[ignore]`。
 //!
 //! PostgreSQL 17（dev/postgres・データは tmpfs）の参照実装での合格で、組込み先の実装の合格に数えない（ACPT-7）。
-//! 確定の範囲は PostgreSQL に限り、commit の応答の後の耐久性は TASK-647 で扱う。変異（M15-1）の検知は 6/6（#826）。
+//! 確定の範囲は PostgreSQL に限り、commit の応答の後の耐久性は TASK-647 で扱う。
+//! 変異 M15-1 の検知は `m15_1_is_detected_by_commit_then_cut`（TASK-604 6/6）。
 //!
 //! 切断はハーネスの `DbFaultProxy`（TLS は素通し）で入れる。参照実装は自動 commit の 1 文なので次のように読む。
 //! - 相 A（COMMIT の直後）: 文が commit された後、応答が client に届く前に接続を切る。commit は直結の別プールで確かめる。
@@ -83,6 +84,8 @@ struct Tally {
     exists_mismatch: u32,
     retry_mismatch: u32,
     row_count_not_one: u32,
+    /// 成功を返したのに行が無い件数。
+    succeeded_missing: u32,
     stalled: u32,
     /// 1 回目が `Unknown`・`Retryable` だった件数（事実の記録。判定には使わない）。
     unknown: u32,
@@ -98,6 +101,7 @@ impl Tally {
             + self.exists_mismatch
             + self.retry_mismatch
             + self.row_count_not_one
+            + self.succeeded_missing
             + self.stalled
     }
 
@@ -111,8 +115,14 @@ impl Tally {
     }
 
     /// 再試行の前の照会と再試行。`committed` なら既に 1 行あり、そうでなければ 0 行から始まる。
-    async fn retry(&mut self, direct: &PgPool, phase: u8, n: u16, committed: bool) {
-        let store = PgIssuanceStore::new(direct.clone());
+    async fn retry<S: IssuanceStore>(
+        &mut self,
+        store: &S,
+        direct: &PgPool,
+        phase: u8,
+        n: u16,
+        committed: bool,
+    ) {
         let want_exists = Ok(committed);
         if store.issuance_exists(issuance(phase, n).request_id()).await != want_exists {
             self.exists_mismatch += 1;
@@ -191,15 +201,16 @@ async fn teardown(r: Rig) {
     r.running.stop().expect("stops");
 }
 
-/// 相 A: commit の後、応答が届く前に切る。
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires docker (dev/postgres); run via make it-db"]
-async fn commit_then_cut_never_double_issues() {
-    let mut r = rig().await;
+/// 相 A の本体。`make(proxied, direct)` が 1 回目の呼び出しと再試行に使う store を作る。
+async fn run_commit_then_cut<S, F>(r: &mut Rig, trials: u16, make: F) -> Tally
+where
+    S: IssuanceStore + Send + Sync + 'static,
+    F: Fn(PgPool, PgPool) -> S,
+{
     let mut t = Tally::default();
     let mut succeeded: Vec<u16> = vec![];
 
-    for n in 0..TRIALS {
+    for n in 0..trials {
         let pool = proxied_pool(&r.proxied_ep).await;
         // 文の準備（応答待ちの往復）を済ませ、遅延の後は 1 往復で commit まで進む形にする。
         let warm = PgIssuanceStore::new(pool.clone());
@@ -211,13 +222,13 @@ async fn commit_then_cut_never_double_issues() {
         tokio::time::sleep(Duration::from_millis(200)).await;
         let mut tl = timeline();
         r.proxy.delay(&mut tl, HOLD).expect("delay");
-        let store = PgIssuanceStore::new(pool.clone());
+        let store = make(pool.clone(), r.direct.clone());
         let new = issuance(0, n);
         let call = tokio::spawn(async move { store.issue_with_request_id(&new).await });
 
         // commit 済み（応答は遅延で未着）になるまで待ってから切る。早すぎる切断を合格にしない。
         let committed = wait_until(Duration::from_secs(4), || async {
-            count(&r.direct, 0, n).await == 1
+            count(&r.direct, 0, n).await >= 1
         })
         .await;
         if !committed {
@@ -242,19 +253,95 @@ async fn commit_then_cut_never_double_issues() {
         }
         pool.close().await;
         if committed {
-            t.retry(&r.direct, 0, n, true).await;
+            let retry_store = make(r.direct.clone(), r.direct.clone());
+            t.retry(&retry_store, &r.direct, 0, n, true).await;
         }
         finish(tl);
     }
 
     // 成功を返したのに DB に無い件数は 0（AUDB-28）。
     for n in succeeded {
-        assert_eq!(count(&r.direct, 0, n).await, 1);
+        if count(&r.direct, 0, n).await == 0 {
+            t.succeeded_missing += 1;
+        }
     }
+    t
+}
+
+/// 相 A: commit の後、応答が届く前に切る。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn commit_then_cut_never_double_issues() {
+    let mut r = rig().await;
+    let t = run_commit_then_cut(&mut r, TRIALS, |p, _| PgIssuanceStore::new(p)).await;
     // 件数だけの事実の出力（記録用）。
     eprintln!("phase A: {t:?}");
     assert_eq!(t.bad(), 0, "phase A: {t:?}");
     assert_eq!(t.unknown, u32::from(TRIALS), "phase A: {t:?}");
+    teardown(r).await;
+}
+
+/// 変異 M15-1（ADB-15・AUDB-28）: 発行の中の再試行の前の照会を外し、切断（I/O の誤り）の後に
+/// 同じ発行を直結で最大 3 回再実行して結果をそのまま返す。試験の中だけに置く（DPOL-31）。
+struct M15Store {
+    first: PgPool,
+    reconnect: PgPool,
+}
+
+impl IssuanceStore for M15Store {
+    fn issue_with_request_id(
+        &self,
+        issuance: &NewIssuance,
+    ) -> impl std::future::Future<Output = Result<IssuanceOutcome, StoreError>> + Send {
+        let (first, reconnect) = (self.first.clone(), self.reconnect.clone());
+        let issuance = issuance.clone();
+        async move {
+            let mut res = PgIssuanceStore::new(first)
+                .issue_with_request_id(&issuance)
+                .await;
+            let again = PgIssuanceStore::new(reconnect);
+            let mut tries = 0;
+            while res.is_err() && tries < 3 {
+                res = again.issue_with_request_id(&issuance).await;
+                tries += 1;
+            }
+            res
+        }
+    }
+
+    fn issuance_exists(
+        &self,
+        request_id: &IssuanceRequestId,
+    ) -> impl std::future::Future<Output = Result<bool, StoreError>> + Send {
+        let store = PgIssuanceStore::new(self.reconnect.clone());
+        let request_id = request_id.clone();
+        async move { store.issuance_exists(&request_id).await }
+    }
+}
+
+/// 変異 M15-1 を相 A に当てる。狙いの項目だけが落ち、ハーネスの不調が検知に化けないことも確かめる。
+/// 相 B には当てない（相 A が主な 2 項目に当たる）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn m15_1_is_detected_by_commit_then_cut() {
+    let mut r = rig().await;
+    // 一意制約を外す（固定文字列。AUDB-43）。
+    sqlx::query("ALTER TABLE issuances DROP CONSTRAINT issuances_request_id_key")
+        .execute(&r.direct)
+        .await
+        .expect("drop constraint");
+    let t = run_commit_then_cut(&mut r, TRIALS, |p, d| M15Store {
+        first: p,
+        reconnect: d,
+    })
+    .await;
+    eprintln!("M15-1 phase A: {t:?}");
+    let all = u32::from(TRIALS);
+    assert_eq!(t.stalled, 0, "M15-1 phase A: {t:?}");
+    assert_eq!(t.committed_not_seen, 0, "M15-1 phase A: {t:?}");
+    assert_eq!(t.first_succeeded, all, "M15-1 phase A: {t:?}");
+    assert_eq!(t.row_count_not_one, all, "M15-1 phase A: {t:?}");
+    assert_eq!(t.retry_mismatch, all, "M15-1 phase A: {t:?}");
     teardown(r).await;
 }
 
@@ -284,7 +371,14 @@ async fn cut_before_commit_never_double_issues() {
         }
         r.proxy.release_block(&mut tl).expect("release block");
         pool.close().await;
-        t.retry(&r.direct, 1, n, false).await;
+        t.retry(
+            &PgIssuanceStore::new(r.direct.clone()),
+            &r.direct,
+            1,
+            n,
+            false,
+        )
+        .await;
         finish(tl);
     }
 
@@ -369,7 +463,14 @@ async fn cut_while_statement_waits_before_commit() {
         }
         r.proxy.release_block(&mut tl).expect("release block");
         pool.close().await;
-        t.retry(&r.direct, 2, n, false).await;
+        t.retry(
+            &PgIssuanceStore::new(r.direct.clone()),
+            &r.direct,
+            2,
+            n,
+            false,
+        )
+        .await;
         finish(tl);
     }
 
