@@ -9,13 +9,19 @@ use std::sync::{Barrier, Mutex};
 
 use fandhe_auth_secret::SecretString;
 
+use super::binding_tests::MapPort;
 use super::flow_store::{
     ConsumeOutcome, FlowStateStore, FlowStoreError, PutOutcome, StateKey, StateKeyPort,
 };
-use super::flow_store_tests::{EXP, KeyMap, begin, run};
+use super::flow_store_tests::{EXP, KeyMap, One, begin, run};
+use super::flow_ttl_tests::expiry_at;
 use super::memory_flow_store::MemoryFlowStateStore;
+use super::plugin_check_tests::registry_of;
 use super::state_tests::Seq;
-use super::{FlowPurpose, FlowState};
+use super::{
+    BeginRequest, BrowserBinding, ConnectionId, FlowId, FlowPurpose, FlowState,
+    begin_external_login,
+};
 
 /// 同時に消費する件数と繰り返しの回数（PoC の値）。
 const CONCURRENT: usize = 100;
@@ -40,6 +46,26 @@ enum Violation {
 
 fn sample() -> FlowState {
     begin(&Seq::new(), "b-1").into_flow_state()
+}
+
+/// `sample()` と内容が異なる状態（上書きの検知用）。
+fn other_sample() -> FlowState {
+    let req = BeginRequest::new(
+        ConnectionId::new("corp-idp").unwrap(),
+        FlowPurpose::Login,
+        BrowserBinding::new(SecretString::new("b-1".to_string())),
+    );
+    begin_external_login(
+        &req,
+        &One,
+        &registry_of(&["plugin-a"]),
+        FlowId::new("flow-2").unwrap(),
+        expiry_at(EXP),
+        &Seq::new(),
+        &MapPort::new(),
+    )
+    .unwrap()
+    .into_flow_state()
 }
 
 fn key(keys: &KeyMap, name: &str) -> StateKey {
@@ -120,10 +146,15 @@ fn check_sequential<S: FlowStateStore>(make: &dyn Fn() -> S) -> Result<(), Viola
     // put は未消費・消費済みのどちらも上書きしない。
     let s = make();
     put_new(&s, &k)?;
-    if put(&s, &k)? != PutOutcome::AlreadyExists {
+    let dup = run(s.put(&k, other_sample())).map_err(|_: FlowStoreError| Violation::StoreFailed)?;
+    if dup != PutOutcome::AlreadyExists {
         return Err(Violation::Overwritten);
     }
-    consume(&s, &k, 1)?;
+    // 未消費の内容は、重複保存を拒んだ後も元のままでなければならない。
+    match consume(&s, &k, 1)? {
+        ConsumeOutcome::Consumed(got) if same_content(&got) => {}
+        _ => return Err(Violation::Overwritten),
+    }
     if put(&s, &k)? != PutOutcome::AlreadyExists {
         return Err(Violation::Overwritten);
     }
