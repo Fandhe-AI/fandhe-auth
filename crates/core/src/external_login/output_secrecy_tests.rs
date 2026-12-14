@@ -228,6 +228,7 @@ fn begin(req: &BeginRequest, lookup: &Lookup, rng: &dyn Rng) -> Result<BeginOutc
     begin_external_login(
         req,
         lookup,
+        &super::plugin_check_tests::registry_of(&["plugin-a"]),
         FlowId::new("flow-1").unwrap(),
         1_000,
         rng,
@@ -314,16 +315,26 @@ fn plg_32_plg_38_begin_rejections_are_uniform_and_clean() {
             &RandRng,
         ),
         begin(&login("corp-idp"), &Lookup::Exact("corp-idp"), &DownRng),
+        begin_external_login(
+            &login("corp-idp"),
+            &Lookup::Exact("corp-idp"),
+            &super::plugin_check_tests::registry_of(&[]),
+            FlowId::new("flow-1").unwrap(),
+            1_000,
+            &RandRng,
+            &super::binding_tests::MapPort::new(),
+        ),
     ]
     .map(Result::unwrap_err);
     // 全ての分類を通ったことを示す。
-    let mut seen = [false; 4];
+    let mut seen = [false; 5];
     for e in &errs {
         match e.reason() {
             BeginRejectReason::ConnectionUnknown => seen[0] = true,
             BeginRejectReason::LookupMismatch => seen[1] = true,
             BeginRejectReason::PurposeNotSupported => seen[2] = true,
             BeginRejectReason::RandomUnavailable => seen[3] = true,
+            BeginRejectReason::PluginNotRegistered => seen[4] = true,
             // 結び付け・保存の拒否はこの試験の経路では出ない（binding_tests.rs・flow_store_tests.rs が確かめる）。
             BeginRejectReason::BindingMissing
             | BeginRejectReason::BindingUnavailable

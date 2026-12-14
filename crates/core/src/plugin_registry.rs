@@ -26,7 +26,7 @@
 //! - Plugin の実体の保持・`begin`・`complete` の型: `TASK-714` の選定待ち（`D-2026-11-21-8` の D7）
 //! - 登録を凍結する型（起動後に追加を型で止める形）が要るかの判断: #5421（`TASK-738`）で人が決める（未決）
 //! - 接続の重複の検査: `TASK-743`
-//! - 未登録の Plugin の接続での開始の拒否（`PLG-23`。開始の入口 `begin_external_login` 側）: #6273（`TASK-738`）
+//! - 未登録の Plugin の接続での開始の拒否（`PLG-23`）は開始の入口 `begin_external_login` が `contains` で引く。有効化の側の拒否: `TASK-743`
 //!
 //! 状態: 名前・置き場は提案で、人の確認待ち（`D-2026-11-21-9` の (4)(n)・ACPT-7）。
 //! この module があることは `PLG-23`・`PLG-24` を満たしたことを意味しない。
@@ -100,7 +100,7 @@
 //! let _ = PluginContractVersion { major: 1, minor: 0 };
 //! ```
 
-// TODO(#6273): 開始と有効化の両方で、未登録の Plugin の接続を拒否する（PLG-23）。この登録簿は引く口だけを持つ。
+// TODO(TASK-743): 有効化の入口（`validate_connection` と結果を受ける口）で、接続の Plugin を `contains` で引き、未登録なら拒否する（PLG-23）。
 // TODO(TASK-732): subject の出所の欄を足す。
 // TODO(TASK-745): 必須の能力の検査を足す（`PLG-24` の期待は緩めない）。
 use std::collections::BTreeSet;
