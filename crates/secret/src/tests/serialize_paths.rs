@@ -2,7 +2,7 @@
 // 入れ物は試験専用で、`Serialize` は手書きにして秘密の欄を書き出さない（A1）。
 // 出力に値の 4 つの形（SECR-14 と同じ 7 通り）が現れないことと、その照合の検出力を確かめる。
 
-use super::{SecretString, match_values, matched_forms, sample_values};
+use super::{FIXED_VECTORS, SecretString, match_values, matched_forms, sample_values};
 use serde::ser::{Serialize, SerializeStruct, Serializer};
 use std::collections::HashMap;
 
@@ -270,23 +270,7 @@ fn serialized_outputs_match_no_value_form() {
 // 直列化の 4 つの入口を通った後も形ごとに検出できる。パディングありは、なしの形にも当たる。
 #[test]
 fn matcher_detects_each_form_through_json() {
-    let vectors: [(&str, &str, &[&str]); 10] = [
-        ("ab~c", "ab~c", &["raw"]),
-        ("ab~c", "YWJ+Yw==", &["base64 padded", "base64 unpadded"]),
-        ("ab~c", "YWJ+Yw", &["base64 unpadded"]),
-        (
-            "ab~c",
-            "YWJ-Yw==",
-            &["base64url padded", "base64url unpadded"],
-        ),
-        ("ab~c", "YWJ-Yw", &["base64url unpadded"]),
-        ("ab~c", "61627e63", &["hex lower"]),
-        ("ab~c", "61627E63", &["hex upper"]),
-        ("ab?d", "YWI/ZA", &["base64 unpadded"]),
-        ("ab?d", "YWI_ZA", &["base64url unpadded"]),
-        ("ab~c", "SecretString(<redacted>)", &[]),
-    ];
-    for (v, encoded, expected) in vectors {
+    for (v, encoded, expected) in FIXED_VECTORS {
         let body = || RawResponseBody {
             error: "login_failed",
             status: 401,

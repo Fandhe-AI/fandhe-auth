@@ -384,27 +384,29 @@ mod tests {
         }
     }
 
+    // 手書きの既知解（`value_forms` を通さない）。(値, 符号化済みの文字列, 当たる形)。直列化の試験も使う。
+    pub(super) const FIXED_VECTORS: [(&str, &str, &[&str]); 10] = [
+        ("ab~c", "ab~c", &["raw"]),
+        ("ab~c", "YWJ+Yw==", &["base64 padded", "base64 unpadded"]),
+        ("ab~c", "YWJ+Yw", &["base64 unpadded"]),
+        (
+            "ab~c",
+            "YWJ-Yw==",
+            &["base64url padded", "base64url unpadded"],
+        ),
+        ("ab~c", "YWJ-Yw", &["base64url unpadded"]),
+        ("ab~c", "61627e63", &["hex lower"]),
+        ("ab~c", "61627E63", &["hex upper"]),
+        ("ab?d", "YWI/ZA", &["base64 unpadded"]),
+        ("ab?d", "YWI_ZA", &["base64url unpadded"]),
+        ("ab~c", "SecretString(<redacted>)", &[]),
+    ];
+
     // SECR-14 の照合の検出力: 手書きの既知解（`value_forms` を通さない）を形ごとに検出する。
     // パディングありの出力はなしの形も含むため、2 つ当たる。
     #[test]
     fn matcher_detects_each_form_from_fixed_vectors() {
-        let vectors: [(&str, &str, &[&str]); 10] = [
-            ("ab~c", "ab~c", &["raw"]),
-            ("ab~c", "YWJ+Yw==", &["base64 padded", "base64 unpadded"]),
-            ("ab~c", "YWJ+Yw", &["base64 unpadded"]),
-            (
-                "ab~c",
-                "YWJ-Yw==",
-                &["base64url padded", "base64url unpadded"],
-            ),
-            ("ab~c", "YWJ-Yw", &["base64url unpadded"]),
-            ("ab~c", "61627e63", &["hex lower"]),
-            ("ab~c", "61627E63", &["hex upper"]),
-            ("ab?d", "YWI/ZA", &["base64 unpadded"]),
-            ("ab?d", "YWI_ZA", &["base64url unpadded"]),
-            ("ab~c", "SecretString(<redacted>)", &[]),
-        ];
-        for (v, encoded, expected) in vectors {
+        for (v, encoded, expected) in FIXED_VECTORS {
             let out = format!("Holder {{ s: {encoded} }}");
             assert_eq!(matched_forms(&out, v), expected, "{encoded}");
         }
