@@ -4,8 +4,9 @@
 //! 重複の送出（`jti` で数える）が 0 件・取りこぼしが 0 件であることを見る。
 //! SIGKILL からの回復は、送信者の駆動（`run_outbox_sender`）と集計（`tally_outbox_sends_after_kill`）を
 //! 本ファイルが持ち、子プロセスの起動と kill は `crates/adapter-pg/tests/outbox_lease_sigkill_pg.rs`（#788）。
-//! 強制終了ありの重複の送出は at-least-once として記録だけにし、合否に入れない。
-//! 変異 M14-1・M14-2 は `tests/mutation/outbox_lease_m14.rs`、回復時間は #790、重複の記録は #791。
+//! 強制終了ありの重複の送出は at-least-once として `duplicate_sends` に件数で記録し、合否に入れない。
+//! 失敗した送出の再送・打ち切りは貸出の契約の外（`RVPG-28`〜`RVPG-37`）で、本ファイルは扱わない。
+//! 変異 M14-1・M14-2 は `tests/mutation/outbox_lease_m14.rs`、回復時間の測定は adapter-pg の試験が持つ。
 //! 〔モック〕・参照実装での合格は `AUDB-22` の確定の根拠にしない（ACPT-7）。
 //! 不合格の理由は件数だけで、ID・`jti` を出さない（SECR-23〜27）。
 
