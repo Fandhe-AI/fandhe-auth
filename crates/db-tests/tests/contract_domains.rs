@@ -308,10 +308,10 @@ fn recovery_code_table_has_three_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn outbox_lease_table_has_one_case_and_unknown_is_a_failure() {
+fn outbox_lease_table_has_two_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::revocation::outbox_lease_cases());
-    assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
+    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
 }
 
 #[test]

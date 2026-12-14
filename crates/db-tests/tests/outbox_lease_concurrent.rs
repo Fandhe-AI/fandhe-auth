@@ -1,7 +1,7 @@
 //! ADB-14（AUDB-22）の多送信者の送出ケースを、試験専用の偽の実装で確かめる（TASK-599 4/8）。
 //! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。〔モック〕の合格で、SIGKILL ではない。
 //! 強制終了ありの集計（`tally_outbox_sends_after_kill`）が空振りしないことも、止まった送信者の再現で確かめる。
-//! 正式な変異（M14-1・M14-2）の検知は #789、SIGKILL の本番の流れは adapter-pg の試験（#788）。
+//! 正式な変異（M14-1・M14-2）の検知は `tests/mutation/outbox_lease_m14.rs`、SIGKILL の本番の流れは adapter-pg の試験（#788）。
 
 use fandhe_auth_core::db_contract::{
     LeasedOutboxNotice, OutboxEntryId, OutboxJti, OutboxSenderId, RevocationStore, StoreError,
@@ -171,7 +171,7 @@ impl RevocationStore for Unknown {
 #[test]
 fn correct_store_passes() {
     let r = run(Fake::correct);
-    assert_eq!((r.executed(), r.failed()), (1, 0));
+    assert_eq!((r.executed(), r.failed()), (2, 0));
 }
 
 #[test]
@@ -197,21 +197,28 @@ fn tally_of_a_correct_store_has_no_loss_and_no_duplicate() {
 fn complete_that_does_nothing_is_detected() {
     // 完了されない件は期限切れの後も貸せる（leftover）。
     let r = run(Fake::noop_complete);
-    assert_eq!((r.executed(), r.failed()), (1, 1));
+    assert_eq!((r.executed(), r.failed()), (2, 2));
 }
 
 #[test]
 fn lease_that_repeats_one_notice_is_detected_and_terminates() {
     // 同じ件を返し続ける実装は、重複と上限超過で不合格になり、ループは止まる。
     let r = run(Fake::no_claim);
-    assert_eq!((r.executed(), r.failed()), (1, 1));
+    assert_eq!((r.executed(), r.failed()), (2, 2));
+}
+
+#[test]
+fn store_that_never_reclaims_fails_only_the_abandoned_lease_case() {
+    // 強制終了なしの ADB-14 では合格し、止まった貸出の回収のケースだけが不合格になる。
+    let r = run(Fake::no_reclaim);
+    assert_eq!((r.executed(), r.failed()), (2, 1));
 }
 
 #[test]
 fn unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let r = run(|| Unknown);
-    assert_eq!((r.executed(), r.failed()), (1, 1));
+    assert_eq!((r.executed(), r.failed()), (2, 2));
 }
 
 const LEASE: u32 = 600_000;

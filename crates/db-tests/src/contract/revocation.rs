@@ -5,7 +5,7 @@
 //! SIGKILL からの回復は、送信者の駆動（`run_outbox_sender`）と集計（`tally_outbox_sends_after_kill`）を
 //! 本ファイルが持ち、子プロセスの起動と kill は `crates/adapter-pg/tests/outbox_lease_sigkill_pg.rs`（#788）。
 //! 強制終了ありの重複の送出は at-least-once として記録だけにし、合否に入れない。
-//! 変異は #789、回復時間は #790、重複の記録は #791。
+//! 変異 M14-1・M14-2 は `tests/mutation/outbox_lease_m14.rs`、回復時間は #790、重複の記録は #791。
 //! 〔モック〕・参照実装での合格は `AUDB-22` の確定の根拠にしない（ACPT-7）。
 //! 不合格の理由は件数だけで、ID・`jti` を出さない（SECR-23〜27）。
 
@@ -34,6 +34,12 @@ const ID_TAG: u8 = 0xB1;
 const NOW_MS: i64 = 1_700_000_000_000;
 /// 試験用の貸出の期限（要件の値ではない。AUDB-23）。
 const LEASE_MS: u32 = 600_000;
+/// 止まった貸出の回収のケースの印（ID・送信者 ID の先頭）。
+const ABANDON_TAG: u8 = 0xB7;
+/// 止まった貸出のケースで投入する件数（試験の値で要件の値ではない。AUDB-23）。
+const ABANDON_NOTICES: usize = 2_000;
+/// 止める側の送信者が、止まる前に完了する件数（同上）。
+const ABANDON_COMPLETED: usize = 100;
 
 /// 試験の準備専用の投入（仮称・人の確認待ち）。
 ///
@@ -54,12 +60,22 @@ pub fn cases<S: RevocationStore>() -> Vec<Case<S>> {
     Vec::new()
 }
 
-/// outbox の貸出の契約のケース表。[0] 多送信者の送出（ADB-14・AUDB-22。強制終了なし）。
+/// outbox の貸出の契約のケース表。
+///
+/// - [0] 多送信者の送出（ADB-14・AUDB-22。強制終了なし）
+/// - [1] 完了せずに止まった貸出を、期限が切れた後に生き残りが回収する（プロセス内で止める〔モック〕の再現。
+///   SIGKILL は adapter-pg の試験が持つ）
 pub fn outbox_lease_cases<S: RevocationStore + OutboxNoticeSeed>() -> Vec<Case<S>> {
-    vec![Case {
-        id: "ADB-14",
-        run: multi_sender_no_kill::<S>,
-    }]
+    vec![
+        Case {
+            id: "ADB-14",
+            run: multi_sender_no_kill::<S>,
+        },
+        Case {
+            id: "ADB-14/abandoned-lease",
+            run: abandoned_lease_recovered::<S>,
+        },
+    ]
 }
 
 /// 多送信者の送出の集計。欄は件数だけで、ID・`jti` を持たない（SECR-23〜27）。
@@ -265,8 +281,12 @@ impl fmt::Debug for OutboxSenderOutcome {
 }
 
 fn sender_id(proc_no: usize, sender_no: usize) -> Option<OutboxSenderId> {
+    sender_id_tagged(ID_TAG, proc_no, sender_no)
+}
+
+fn sender_id_tagged(tag: u8, proc_no: usize, sender_no: usize) -> Option<OutboxSenderId> {
     OutboxSenderId::new(vec![
-        ID_TAG,
+        tag,
         u8::try_from(proc_no).ok()?,
         u8::try_from(sender_no).ok()?,
     ])
@@ -572,6 +592,87 @@ fn multi_sender_no_kill<S: RevocationStore + OutboxNoticeSeed>(store: &S) -> Cas
             Ok(())
         } else {
             Err(format!("multi-sender send: {tally:?}"))
+        }
+    })
+}
+
+/// 止める側の送信者を完了せずに止め、期限が切れた後に生き残りの送信者が回収できることを見る。
+///
+/// 時刻は引数で渡し時計を読まない（AUDB-16）。生き残りは期限ちょうど（`lease_expires_at_ms <= now`）で動かす。
+/// 止める前の状態が作れない実行は `Err`（合格と読まない）。
+fn abandoned_lease_recovered<S: RevocationStore + OutboxNoticeSeed>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let seeded = seed_outbox_notices(store, ABANDON_TAG, ABANDON_NOTICES).await?;
+        let lease = NonZeroU32::new(LEASE_MS).ok_or_else(|| "lease".to_string())?;
+        let later = NOW_MS
+            .checked_add(i64::from(LEASE_MS))
+            .ok_or_else(|| "time".to_string())?;
+        let probe = later
+            .checked_add(i64::from(LEASE_MS) + 1)
+            .ok_or_else(|| "time".to_string())?;
+        let limit = seeded.len();
+        let mut victim_sent = Vec::new();
+        let mut held = Vec::new();
+        for s in 0..SENDERS {
+            let id = sender_id_tagged(ABANDON_TAG, 0, s).ok_or_else(|| "sender id".to_string())?;
+            let mut sent_here = 0usize;
+            let mut last = None;
+            let out = run_outbox_sender(
+                store,
+                &id,
+                &|| NOW_MS,
+                lease,
+                limit,
+                &mut |j: &OutboxJti| {
+                    sent_here += 1;
+                    victim_sent.push(j.clone());
+                    if sent_here > ABANDON_COMPLETED {
+                        last = Some(j.clone());
+                        OutboxSendStep::Abandon
+                    } else {
+                        OutboxSendStep::Complete
+                    }
+                },
+            )
+            .await;
+            if out.abandoned() != 1 || out.errors() != 0 {
+                return Err("abandoned lease: setup".to_string());
+            }
+            held.extend(last);
+        }
+        let mut survivor_sent = Vec::new();
+        let mut total = OutboxSenderOutcome::default();
+        for s in 0..SENDERS {
+            let id = sender_id_tagged(ABANDON_TAG, 1, s).ok_or_else(|| "sender id".to_string())?;
+            let out =
+                run_outbox_sender(store, &id, &|| later, lease, limit, &mut |j: &OutboxJti| {
+                    survivor_sent.push(j.clone());
+                    OutboxSendStep::Complete
+                })
+                .await;
+            total.merge(&out);
+        }
+        let mut leftover = 0;
+        let probe_id =
+            sender_id_tagged(ABANDON_TAG, 2, 0).ok_or_else(|| "sender id".to_string())?;
+        match store.lease_outbox_notice(&probe_id, probe, lease).await {
+            Ok(Some(_)) => leftover = 1,
+            Ok(None) => {}
+            Err(_) => total.errors += 1,
+        }
+        let tally = tally_outbox_sends_after_kill(
+            &seeded,
+            &victim_sent,
+            &survivor_sent,
+            &held,
+            &total,
+            leftover,
+            0,
+        );
+        if tally.is_clean_after_kill() {
+            Ok(())
+        } else {
+            Err(format!("abandoned lease: {tally:?}"))
         }
     })
 }
