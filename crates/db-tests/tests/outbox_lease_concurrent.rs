@@ -298,6 +298,31 @@ fn kill_tally_of_a_correct_store_recovers_held_notices() {
 }
 
 #[test]
+fn kill_tally_duplicates_do_not_hide_a_missing_notice() {
+    // 試験の数は要件の値ではない（AUDB-23）。重複は記録だけで、取りこぼしの判定は緩めない。
+    let j: Vec<OutboxJti> = (0..3u8)
+        .map(|n| OutboxJti::new(vec![0xC1, n]).expect("jti"))
+        .collect();
+    let survivor = [j[0].clone(), j[0].clone(), j[0].clone(), j[1].clone()];
+    let t = tally_outbox_sends_after_kill(
+        &j,
+        &[],
+        &survivor,
+        &[j[1].clone()],
+        &OutboxSenderOutcome::default(),
+        0,
+        0,
+    );
+    assert_eq!(t.duplicate_sends(), 2);
+    assert_eq!(t.missing(), 1);
+    assert!(!t.is_clean_after_kill(), "{t:?}");
+    assert!(!t.is_clean_without_kill(), "{t:?}");
+    let shown = format!("{t:?}");
+    assert!(shown.contains("duplicates=2"), "{shown}");
+    assert!(!shown.contains("c1"), "{shown}");
+}
+
+#[test]
 fn kill_tally_detects_a_store_that_never_reclaims_expired_leases() {
     // 止めた側の記録に行が残るので missing は 0 でも、貸出を持っていた件の回収で不合格になる。
     let t = kill_flow(&Fake::no_reclaim());
