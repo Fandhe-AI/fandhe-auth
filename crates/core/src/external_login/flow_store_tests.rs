@@ -19,8 +19,9 @@ use super::flow_store::{
 use super::memory_flow_store::MemoryFlowStateStore;
 use super::state_tests::Seq;
 use super::{
-    BeginOutcome, BeginRejectReason, BeginRequest, BrowserBinding, ConnectionId, ConnectionLookup,
-    FlowId, FlowPurpose, FlowState, PluginId, RegisteredConnection, begin_external_login,
+    BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding, ConnectionId,
+    ConnectionLookup, FlowId, FlowPurpose, FlowState, PluginId, RegisteredConnection,
+    begin_external_login,
 };
 
 pub(super) fn run<T>(f: impl Future<Output = T>) -> T {
@@ -84,8 +85,13 @@ pub(super) fn begin(seq: &Seq, binding: &str) -> BeginOutcome {
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
         FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(EXP),
-        seq,
-        &MapPort::new(),
+        BeginPorts {
+            rng: seq,
+
+            binding: &MapPort::new(),
+
+            digest: &super::pkce_tests::NullDigest,
+        },
     )
     .unwrap()
 }
@@ -161,8 +167,13 @@ fn begin_with_port(port: &MapPort) -> BeginOutcome {
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
         FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(EXP),
-        &Seq::new(),
-        port,
+        BeginPorts {
+            rng: &Seq::new(),
+
+            binding: port,
+
+            digest: &super::pkce_tests::NullDigest,
+        },
     )
     .unwrap()
 }

@@ -117,3 +117,12 @@ fn secr11_verifier_debug_redacted() {
         assert!(!out.contains(v.expose()));
     }
 }
+
+/// 固定の 32 バイトを返すだけの代替の口。開始の試験が SHA-256 を計算せずに済ませる（DPOL-47）。
+pub(super) struct NullDigest;
+
+impl Sha256Port for NullDigest {
+    fn digest(&self, _: &[u8]) -> [u8; 32] {
+        [0x42; 32]
+    }
+}

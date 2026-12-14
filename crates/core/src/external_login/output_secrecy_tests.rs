@@ -13,9 +13,9 @@ use super::secrecy_scan::{
     random_bytes, registry,
 };
 use super::{
-    BeginError, BeginOutcome, BeginRejectReason, BeginRequest, BrowserBinding, CompleteError,
-    ConnectionId, ConnectionLookup, FlowId, FlowPurpose, PluginId, RegisteredConnection,
-    begin_external_login,
+    BeginError, BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding,
+    CompleteError, ConnectionId, ConnectionLookup, FlowId, FlowPurpose, PluginId,
+    RegisteredConnection, begin_external_login,
 };
 use crate::outbound_http::{OutboundError, OutboundMethod, OutboundRequest, OutboundResponse};
 use crate::ports::{Rng, RngError};
@@ -77,8 +77,13 @@ fn begin(req: &BeginRequest, lookup: &Lookup, rng: &dyn Rng) -> Result<BeginOutc
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
         FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(1_000),
-        rng,
-        &super::binding_tests::MapPort::new(),
+        BeginPorts {
+            rng,
+
+            binding: &super::binding_tests::MapPort::new(),
+
+            digest: &super::pkce_tests::NullDigest,
+        },
     )
 }
 
@@ -120,8 +125,13 @@ fn begin_rejections(reg: &Registry) -> Vec<BeginError> {
             &super::plugin_check_tests::registry_of(&[]),
             FlowId::new("flow-1").unwrap(),
             super::flow_ttl_tests::expiry_at(1_000),
-            &RandRng,
-            &super::binding_tests::MapPort::new(),
+            BeginPorts {
+                rng: &RandRng,
+
+                binding: &super::binding_tests::MapPort::new(),
+
+                digest: &super::pkce_tests::NullDigest,
+            },
         ),
     ]
     .into_iter()
@@ -215,10 +225,13 @@ fn plg_32_plg_38_begin_rejections_are_uniform_and_clean() {
             BeginRejectReason::RandomUnavailable => seen[3] = true,
             BeginRejectReason::PluginNotRegistered => seen[4] = true,
             // 結び付け・保存の拒否はこの試験の経路では出ない（binding_tests.rs・flow_store_tests.rs が確かめる）。
+            // MethodNotSupported も出ない。SAML の記述子は今は登録できない（D-2026-12-02-4）ので、
+            // 開始の入口ではこの拒否に届かない。
             BeginRejectReason::BindingMissing
             | BeginRejectReason::BindingUnavailable
+            | BeginRejectReason::MethodNotSupported
             | BeginRejectReason::StateStoreUnavailable => {
-                panic!("unexpected binding or store rejection")
+                panic!("unexpected binding, method or store rejection")
             }
         }
     }
