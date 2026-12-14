@@ -60,13 +60,12 @@ fn run(table: Vec<Case<Unit>>) -> (Report, usize) {
     (report, calls.get())
 }
 
-// TODO(TASK-587): 操作が入った領域から、ケースを流す試験に書き直す。
+// TODO(TASK-587): 操作が入ったほかの領域から、ケースを流す試験に書き直す（credential は下の別の試験）。
 #[test]
 fn every_domain_table_is_bound_to_its_trait_and_empty() {
     let all = [
         run(contract::audit::cases()),
         run(contract::auth_code::cases()),
-        run(contract::credential::cases()),
         run(contract::device_request::cases()),
         run(contract::invitation::cases()),
         run(contract::issuance::cases()),
@@ -79,8 +78,15 @@ fn every_domain_table_is_bound_to_its_trait_and_empty() {
         run(contract::token::cases()),
         run(contract::webauthn_state::cases()),
     ];
-    assert_eq!(all.len(), 14);
+    assert_eq!(all.len(), 13);
     for (report, calls) in all {
         assert_eq!((report.executed(), report.failed(), calls), (0, 0, 0));
     }
+}
+
+#[test]
+fn credential_table_has_one_case_and_unknown_is_a_failure() {
+    // 成否不明（Unknown）を「登録済み」に数えない（AUDB-28・AUDB-30）。
+    let (report, calls) = run(contract::credential::cases());
+    assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
 }
