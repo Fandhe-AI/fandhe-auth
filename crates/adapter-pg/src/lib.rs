@@ -6,7 +6,8 @@
 //! 冪等な発行（TASK-604 2/6。AUDB-28）と署名鍵（TASK-600 2/6。AUDB-24）の参照実装も同じ crate に置く。
 //! outbox の貸出の参照実装も同じ crate に置く（TASK-599 2/8。AUDB-22）。
 //! 監査の追記の参照実装も同じ crate に置く（TASK-611 2/4。AUDB-50）。契約テストは #846、更新・削除の拒否は #847。
-//! この実装の合格は組込み先の実装の合格に数えず、AUDB-8・AUDB-9・AUDB-12・AUDB-13・AUDB-22・AUDB-24・AUDB-28・AUDB-50 の確定にもならない（ACPT-7）。
+//! 認証セッションの延長・失効の参照実装も同じ crate に置く（TASK-598 2/4。AUDB-21）。
+//! この実装の合格は組込み先の実装の合格に数えず、AUDB-8・AUDB-9・AUDB-12・AUDB-13・AUDB-21・AUDB-22・AUDB-24・AUDB-28・AUDB-50 の確定にもならない（ACPT-7）。
 
 #![forbid(unsafe_code)]
 
@@ -16,6 +17,7 @@ mod device_request;
 mod issuance;
 mod recovery_code;
 mod revocation;
+mod session;
 mod signing_key;
 mod webauthn_state;
 
@@ -27,5 +29,6 @@ pub use recovery_code::{
     PgRecoveryCodeStore, consume_recovery_code_in, install_recovery_code_schema,
 };
 pub use revocation::{PgRevocationStore, install_revocation_schema};
+pub use session::{PgSessionStore, install_session_schema};
 pub use signing_key::{PgSigningKeyStore, install_signing_key_schema};
 pub use webauthn_state::{PgWebauthnStateStore, install_webauthn_state_schema};
