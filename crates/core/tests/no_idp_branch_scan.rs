@@ -5,7 +5,7 @@
 //! 除くものは無い（コメント・`#[cfg(test)]` の項目・試験用の名前のファイルも走査する）。
 //! 方式の列挙（OIDC・OAuth・SAML）による分岐は数えない。結果が識別子で変わらないことは 6/8 の試験が見る。
 //!
-//! path 属性があれば失敗にする（走査の外のファイルを読み込む形を許さない。解決はしない）。
+//! 属性の中に識別子 `path` があれば、`=` の有無・コメントの位置によらず失敗にする（走査の外のファイルを読み込む形を許さない。解決はしない）。
 //! 外す口（許可リスト・環境変数・feature）は置かない（`DPOL-30`〜`DPOL-32`）。誤検出は語の一覧か名前を直して解く。
 //!
 //! 限界: 一覧に無い名前、`concat!`・マクロで組む名前、エスケープで書いた名前は見えない。
@@ -62,20 +62,106 @@ fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// 行末の `//` コメントを除く（path 属性の検出専用。文字列リテラルの中の `//` は残す。簡易）。
-fn strip_line_comment(line: &str) -> &str {
-    let b = line.as_bytes();
-    let (mut in_str, mut i) = (false, 0);
+fn is_ident(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_'
+}
+
+/// `"` で始まる文字列の直後の位置（閉じなければ末尾）。
+fn string_end(b: &[u8], i: usize) -> usize {
+    let mut j = i + 1;
+    while j < b.len() {
+        match b[j] {
+            b'\\' => j += 2,
+            b'"' => return j + 1,
+            _ => j += 1,
+        }
+    }
+    b.len()
+}
+
+/// 接頭辞（`r`・`br`・`cr`）の直後 `j` から raw 文字列が始まるなら、その直後の位置。
+fn raw_string_end(b: &[u8], j: usize) -> Option<usize> {
+    let mut k = j;
+    while b.get(k) == Some(&b'#') {
+        k += 1;
+    }
+    if b.get(k) != Some(&b'"') {
+        return None;
+    }
+    let hashes = k - j;
+    let mut m = k + 1;
+    while m < b.len() {
+        if b[m] == b'"' && b[m + 1..].iter().take_while(|&&c| c == b'#').count() >= hashes {
+            return Some(m + 1 + hashes);
+        }
+        m += 1;
+    }
+    Some(b.len())
+}
+
+/// `'` で始まる文字リテラルの直後の位置。ライフタイムなら `None`。
+fn char_end(src: &str, i: usize) -> Option<usize> {
+    let b = src.as_bytes();
+    if *b.get(i + 1)? == b'\\' {
+        let end = (i + 14).min(b.len());
+        return (i + 3..end).find(|&j| b[j] == b'\'').map(|j| j + 1);
+    }
+    let e = i + 1 + src[i + 1..].chars().next()?.len_utf8();
+    (b.get(e) == Some(&b'\'')).then_some(e + 1)
+}
+
+/// コメントを空白に置き換える（改行は残す）。文字列・raw 文字列・文字リテラルの中は触れない。
+/// path 属性の検出専用。
+fn blank_comments(src: &str) -> String {
+    let b = src.as_bytes();
+    let mut out = b.to_vec();
+    let mut i = 0;
     while i < b.len() {
         match b[i] {
-            b'\\' if in_str => i += 1,
-            b'"' => in_str = !in_str,
-            b'/' if !in_str && b.get(i + 1) == Some(&b'/') => return &line[..i],
-            _ => {}
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                while i < b.len() && b[i] != b'\n' {
+                    out[i] = b' ';
+                    i += 1;
+                }
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                let mut depth = 0usize;
+                while i < b.len() {
+                    let pair = (b[i], b.get(i + 1).copied());
+                    if pair == (b'/', Some(b'*')) {
+                        depth += 1;
+                        out[i..i + 2].fill(b' ');
+                        i += 2;
+                    } else if pair == (b'*', Some(b'/')) {
+                        depth -= 1;
+                        out[i..i + 2].fill(b' ');
+                        i += 2;
+                        if depth == 0 {
+                            break;
+                        }
+                    } else {
+                        if b[i] != b'\n' {
+                            out[i] = b' ';
+                        }
+                        i += 1;
+                    }
+                }
+            }
+            b'"' => i = string_end(b, i),
+            b'\'' => i = char_end(src, i).unwrap_or(i + 1),
+            c if is_ident(c) => {
+                let s = i;
+                while i < b.len() && is_ident(b[i]) {
+                    i += 1;
+                }
+                if matches!(&b[s..i], b"r" | b"br" | b"cr") {
+                    i = raw_string_end(b, i).unwrap_or(i);
+                }
+            }
+            _ => i += 1,
         }
-        i += 1;
     }
-    line
+    String::from_utf8(out).expect("コメントは ASCII の空白に置き換わる")
 }
 
 /// camelCase の語に切る（`GitHubPlugin` → git・hub・plugin）。
@@ -130,64 +216,89 @@ fn scan(src: &str) -> Vec<(usize, &'static str)> {
         .collect()
 }
 
-/// 全行にある path 属性（`#[path = ..]`・`#[cfg_attr(.., path = ..)]`・複数行に割れた形）の行番号。
-/// 属性の中の識別子 `path` の直後が `=` なら数える（文字列の中は除く）。広めに拒否する側に倒す。
-fn path_attr_lines(src: &str) -> Vec<usize> {
-    let mut hits = Vec::new();
-    let (mut depth, mut in_str) = (0usize, false);
-    let mut pending: Option<usize> = None;
-    for (n, line) in src.lines().enumerate().map(|(i, l)| (i + 1, l)) {
-        let b = strip_line_comment(line).as_bytes();
-        let mut i = 0;
-        while i < b.len() {
-            let c = b[i];
-            if depth == 0 {
-                if c == b'#' {
-                    let mut j = i + 1;
-                    while j < b.len() && (b[j] == b'!' || b[j].is_ascii_whitespace()) {
-                        j += 1;
-                    }
-                    if b.get(j) == Some(&b'[') {
-                        depth = 1;
-                        i = j;
-                    }
-                }
-            } else if in_str {
-                match c {
-                    b'\\' => i += 1,
-                    b'"' => in_str = false,
-                    _ => {}
-                }
-            } else {
-                match c {
-                    b'"' => in_str = true,
-                    b'[' => depth += 1,
-                    b']' => {
-                        depth -= 1;
-                        if depth == 0 {
-                            in_str = false;
-                            pending = None;
-                        }
-                    }
-                    b'\'' if b.get(i + 2) == Some(&b'\'') => i += 2,
-                    b'\'' if b.get(i + 1) == Some(&b'\\') && b.get(i + 3) == Some(&b'\'') => i += 3,
-                    _ if c.is_ascii_alphabetic() || c == b'_' => {
-                        let s = i;
-                        while i + 1 < b.len()
-                            && (b[i + 1].is_ascii_alphanumeric() || b[i + 1] == b'_')
-                        {
-                            i += 1;
-                        }
-                        pending = (&b[s..=i] == b"path").then_some(n);
-                    }
-                    b'=' if pending.is_some() && b.get(i + 1) != Some(&b'=') => {
-                        hits.push(pending.take().expect("pending"));
-                    }
-                    _ if c.is_ascii_whitespace() => {}
-                    _ => pending = None,
+/// 属性（`[` の位置 `start` から対応する `]` まで）の中の識別子 `path` の行番号を `hits` に足し、直後の位置を返す。
+fn scan_attr(t: &str, start: usize, hits: &mut Vec<usize>) -> usize {
+    let b = t.as_bytes();
+    let (mut i, mut depth) = (start, 0usize);
+    let line_of = |at: usize| b[..at].iter().filter(|&&c| c == b'\n').count() + 1;
+    while i < b.len() {
+        match b[i] {
+            b'[' => {
+                depth += 1;
+                i += 1;
+            }
+            b']' => {
+                depth -= 1;
+                i += 1;
+                if depth == 0 {
+                    return i;
                 }
             }
-            i += 1;
+            b'"' => i = string_end(b, i),
+            b'\'' => i = char_end(t, i).unwrap_or(i + 1),
+            c if is_ident(c) => {
+                let (s, mut e) = (i, i);
+                while e < b.len() && is_ident(b[e]) {
+                    e += 1;
+                }
+                let (mut name_s, mut name_e) = (s, e);
+                if matches!(&b[s..e], b"r" | b"br" | b"cr") {
+                    if let Some(end) = raw_string_end(b, e) {
+                        i = end;
+                        continue;
+                    }
+                    if &b[s..e] == b"r" && b.get(e) == Some(&b'#') {
+                        // raw 識別子 `r#path`
+                        name_s = e + 1;
+                        name_e = name_s;
+                        while name_e < b.len() && is_ident(b[name_e]) {
+                            name_e += 1;
+                        }
+                    }
+                }
+                if &b[name_s..name_e] == b"path" {
+                    hits.push(line_of(s));
+                }
+                i = name_e;
+            }
+            _ => i += 1,
+        }
+    }
+    i
+}
+
+/// 属性の中に識別子 `path`（raw 識別子を含む。単語の完全一致。文字列の中は除く）がある行番号。
+/// `=` の有無・コメントの位置・`cfg_attr` の入れ子によらず数える。広めに拒否する側に倒す。
+fn path_attr_lines(src: &str) -> Vec<usize> {
+    let t = blank_comments(src);
+    let b = t.as_bytes();
+    let mut hits = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'#' => {
+                let mut j = i + 1;
+                while j < b.len() && (b[j] == b'!' || b[j].is_ascii_whitespace()) {
+                    j += 1;
+                }
+                i = if b.get(j) == Some(&b'[') {
+                    scan_attr(&t, j, &mut hits)
+                } else {
+                    i + 1
+                };
+            }
+            b'"' => i = string_end(b, i),
+            b'\'' => i = char_end(&t, i).unwrap_or(i + 1),
+            c if is_ident(c) => {
+                let s = i;
+                while i < b.len() && is_ident(b[i]) {
+                    i += 1;
+                }
+                if matches!(&b[s..i], b"r" | b"br" | b"cr") {
+                    i = raw_string_end(b, i).unwrap_or(i);
+                }
+            }
+            _ => i += 1,
         }
     }
     hits
@@ -453,12 +564,37 @@ fn path_attributes_are_rejected_in_each_form() {
         "#[cfg(test)]\n#[path = \"x.rs\"]\nmod t;\n",
         "#[cfg(test)]\nmod tests {\n    #[path = \"x.rs\"]\n    mod m;\n}\n",
         "#[cfg(test)]\nmod t;\n#[path = \"x.rs\"]\nmod m;\n",
+        // コメントを挟む形
+        "#[path /* c */ = \"x.rs\"]\nmod m;\n",
+        "# /* c */ [path = \"x.rs\"]\nmod m;\n",
+        "#[/* c */ path = \"x.rs\"]\nmod m;\n",
+        "#[path /* a\n b */ = \"x.rs\"]\nmod m;\n",
+        "#[path // c\n = \"x.rs\"]\nmod m;\n",
+        "#[/* /* nested */ */ path = \"x.rs\"]\nmod m;\n",
+        "#[cfg_attr(unix, /* c */ path /* d */ = \"x.rs\")]\nmod m;\n",
+        "# // c\n [path = \"x.rs\"]\nmod m;\n",
+        // `=` が無い形・raw 識別子
+        "#[path]\nmod m;\n",
+        "#[cfg_attr(unix, path)]\nmod m;\n",
+        "#[path(\"x.rs\")]\nmod m;\n",
+        "#[r#path = \"x.rs\"]\nmod m;\n",
+        // 直前のリテラルをコメントや属性の開始と取り違えない
+        "fn f() { let _ = \"/*\"; }\n#[path = \"x.rs\"]\nmod m;\n",
+        "fn f() { let _ = \"http://x\"; } #[path = \"x.rs\"] mod m;\n",
+        "fn f() { let _ = r#\"/*\"#; }\n#[path = \"x.rs\"]\nmod m;\n",
+        "fn f() { let _ = '\"'; }\n#[path = \"x.rs\"]\nmod m;\n",
+        "fn f<'a>(x: &'a str) {}\n#[path = \"x.rs\"]\nmod m;\n",
+        "fn f() { let _ = '/'; let _ = '*'; }\n#[path = \"x.rs\"]\nmod m;\n",
     ] {
         assert!(!path_hits(src).is_empty(), "検出できない: {src}");
     }
     assert_eq!(
         path_hits("fn f() {}\n#[cfg_attr(\n  a,\n  path = \"x\"\n)]\nmod m;\n"),
         vec![4]
+    );
+    assert_eq!(
+        path_hits("/* a\n b */\n#[/* c */ path /* d */]\nmod m;\n"),
+        vec![3]
     );
 }
 
@@ -470,9 +606,27 @@ fn path_like_code_is_not_rejected() {
         "#[derive(Debug)]\nstruct S;\n",
         "#[cfg(feature = \"path\")]\nfn f() {}\n",
         "#[doc = \"path = x\"]\nfn f() {}\n",
+        "#[doc = r#\"path\"#]\nfn f() {}\n",
+        "#[cfg(path_like)]\nfn f() {}\n",
         "// #[path = \"x.rs\"]\nfn f() {}\n",
+        "/* #[path = \"x.rs\"] */\nfn f() {}\n",
+        "/* a\n #[path = \"x.rs\"]\n b */\nfn f() {}\n",
+        "/* /* #[path = \"x.rs\"] */ #[path = \"y.rs\"] */\nfn f() {}\n",
+        "#[doc = \"a\"] // #[path = \"x.rs\"]\nfn f() {}\n",
+        "fn f() { let _ = \"#[path = \\\"x.rs\\\"]\"; }\n",
         "use std::path::Path;\nfn f(_: &Path) {}\n",
     ] {
         assert!(path_hits(src).is_empty(), "誤検出: {src}");
     }
+}
+
+#[test]
+fn blank_comments_keeps_line_numbers_and_literals() {
+    let src = "a /* x\ny */ b // c\n\"//\" '/' r#\"/*\"# d\n/* /* n */ */ e\n";
+    let out = blank_comments(src);
+    assert_eq!(out.len(), src.len());
+    assert_eq!(out.matches('\n').count(), src.matches('\n').count());
+    assert!(!out.contains('x') && !out.contains('y') && !out.contains('n'));
+    assert!(out.contains("\"//\"") && out.contains("'/'") && out.contains("r#\"/*\"#"));
+    assert!(out.contains('a') && out.contains('b') && out.contains('d') && out.contains('e'));
 }
