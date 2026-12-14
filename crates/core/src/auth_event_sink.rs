@@ -17,6 +17,45 @@
 //! この module があっても `HOST-10`〜`HOST-13` を満たしたことにはならない。
 //!
 //! 名前・置き場・種別の集合・欄の無い `AuthEvent` という形は提案で、人の確認待ち（ACPT-7）。
+//!
+//! # 使い方（組込み先向け。#5283）
+//!
+//! 組込み先は [`AuthEventSink`] を実装する。記録できないときは必ず `Err(SinkError)` を返し、黙って捨てて `Ok` を返さない。`Send + Sync` を満たす。
+//! 集約・保管・照会と、再送・期限・操作別の拒否／継続の表は組込み先の担当で、本体は持たない（`LIB-1`・`TASK-724`・`Q-2026-10-30-18`）。
+//! 本体は拒否で終わる試行を [`record_attempt`] で 1 回送り、外向きの結果と記録の成否を `into_parts` で分けて返す（`THRT-25`・`HOST-12`）。
+//! 状態を変える操作の記録は sink でなく [`crate::db_contract::Recorded`] で、操作と同じ単位で書く（`HOST-11`）。詳細は `docs/records/task-724-auth-event-sink.md`。
+//!
+//! `AuthEvent` は crate の外から作れないため、例は受け取った値を積む sink と、結果の分け方までを示す。
+//!
+//! ```
+//! use std::sync::Mutex;
+//! use fandhe_auth_core::auth_event_sink::{record_attempt, AuthEvent, AuthEventSink, SinkError};
+//! use fandhe_auth_core::db_contract::{ChangeKind, Recorded};
+//! use fandhe_auth_core::uniform_failure::UniformFailure;
+//!
+//! #[derive(Default)]
+//! struct QueueSink(Mutex<Vec<AuthEvent>>);
+//!
+//! impl AuthEventSink for QueueSink {
+//!     async fn record(&self, ev: AuthEvent) -> Result<(), SinkError> {
+//!         // 積めないときは捨てずに Err を返す。
+//!         self.0.lock().map_err(|_| SinkError::Unknown)?.push(ev);
+//!         Ok(())
+//!     }
+//! }
+//!
+//! async fn on_refused<S: AuthEventSink>(sink: &S, ev: AuthEvent) -> UniformFailure {
+//!     let (refused, recorded) = record_attempt(sink, ev, UniformFailure::new()).await.into_parts();
+//!     if let Err(_kind) = recorded {
+//!         // 再送・通知は組込み先が決める。利用者へは出さない。
+//!     }
+//!     refused
+//! }
+//! let _ = on_refused::<QueueSink>;
+//!
+//! let (_, recs) = Recorded::new((), ChangeKind::Link).into_parts();
+//! assert_eq!(recs[0].kind(), ChangeKind::Link);
+//! ```
 
 mod attempt;
 #[cfg(test)]

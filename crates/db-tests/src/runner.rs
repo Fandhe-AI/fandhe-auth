@@ -16,7 +16,7 @@
 //! - 試験用の切り替えの feature・環境変数・設定を足さない（DPOL-30〜32）。
 //!
 //! 公開マクロ・dev-dependencies での提供形は TASK-718（LIB-11・LIB-12）、メモリ実装は TASK-716（LIB-6）、
-//! 変異による検知は TASK-585（AUDB-4）の範囲で、ここでは作らない。
+//! 変異による検知の枠は `tests/mutation/` にある（TASK-585。公開しない）。
 
 use std::future::Future;
 use std::pin::Pin;
