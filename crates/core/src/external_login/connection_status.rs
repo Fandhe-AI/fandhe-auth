@@ -1,0 +1,109 @@
+//! 完了の時点の接続の状態の検査（仮称。TASK-746 4/6。`PLG-40`・`IDLK-10`）。
+//!
+//! 役割: 消費・結び付け・接続と目的の照合を通した流れについて、固定した接続が今も有効かを組込み先の口から読み直す。
+//! 無効・未登録・口の失敗は全て拒否する（fail-closed）。通ったときだけ印 [`ConnectionActiveVerified`] を返す。
+//!
+//! 前提: 接続・目的の照合の印 [`CompletionTargetVerified`] を受け取り、順序を型で強制する。状態は呼ばれた時点の接続の設定から読む。本体は値を保持せず、開始で取った値を使わない（`PLG-40`・R6）。
+//! 引く ID は固定した接続だけで、コールバックの入力から選び直さない（`PLG-1`）。
+//! 外向きは `CompleteError` の 1 種類で、無効の分類は内部の理由にだけ残す（`PLG-32`・`THRT-25`）。
+//! 限界: 無効化と完了の競合（`PLG-40` (2)）の確認は 5/6。無効化の操作・既存セッションの失効は組込み先。
+//! この module があることは `PLG-40` を満たしたことを意味しない（`ACPT-7`）。
+
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until the completion entry point lands (TASK-724); only tests call this yet"
+    )
+)]
+
+use core::fmt;
+
+use super::complete_error::CompleteRejectReason;
+use super::completion_target::CompletionTargetVerified;
+use super::{CompleteError, ConnectionId, FlowState};
+
+/// 接続の状態。閉じた列挙で、`bool` への変換と `Default` を持たない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConnectionStatus {
+    Enabled,
+    Disabled,
+}
+
+/// 口が返す 1 件。接続 ID を持たせ、本体がバイト列の完全一致で確かめる（前方一致・大小文字無視の実装を弾く）。
+pub(crate) struct ConnectionStatusEntry {
+    connection_id: ConnectionId,
+    status: ConnectionStatus,
+}
+
+impl ConnectionStatusEntry {
+    pub(crate) fn new(connection_id: ConnectionId, status: ConnectionStatus) -> Self {
+        Self {
+            connection_id,
+            status,
+        }
+    }
+}
+
+/// 口の失敗。理由も値も運ばない。
+pub(crate) struct ConnectionStatusUnavailable;
+
+impl fmt::Debug for ConnectionStatusUnavailable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ConnectionStatusUnavailable")
+    }
+}
+
+/// 接続の状態を読む口。組込み先が実装する。既定の実装は置かない（`HOST-23`）。
+///
+/// 呼ばれた時点の接続の設定から読む。保持・キャッシュせず、開始で取った値を返してはならない。
+/// 引けなければ `Ok(None)`、読めなければ `Err`。値をログに出さない。
+pub(crate) trait ConnectionStatusLookup: Send + Sync {
+    fn status(
+        &self,
+        id: &ConnectionId,
+    ) -> Result<Option<ConnectionStatusEntry>, ConnectionStatusUnavailable>;
+}
+
+/// 接続が有効だと確かめた印。作る道は [`verify_connection_active`] の成功だけで、複製できない。
+// TODO(TASK-724): Plugin の検証・本人や連結の作成へ進む処理にこの印を要求させる。
+pub(crate) struct ConnectionActiveVerified<'a> {
+    flow_state: &'a FlowState,
+}
+
+impl<'a> ConnectionActiveVerified<'a> {
+    /// 確かめた流れ。
+    pub(crate) fn flow_state(&self) -> &'a FlowState {
+        self.flow_state
+    }
+}
+
+impl fmt::Debug for ConnectionActiveVerified<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ConnectionActiveVerified")
+    }
+}
+
+/// 固定した接続が今も有効かを完了の時点で読み直す（`PLG-40`）。
+/// 未登録・ID の不一致は `ConnectionUnknown`、無効は `ConnectionDisabled`、口の失敗は `DependencyUnavailable`。
+pub(crate) fn verify_connection_active<'a>(
+    verified: &CompletionTargetVerified<'a>,
+    connections: &dyn ConnectionStatusLookup,
+) -> Result<ConnectionActiveVerified<'a>, CompleteError> {
+    let reject = |r| CompleteError::new(r);
+    let state = verified.flow_state();
+    let id = state.connection_id();
+    match connections.status(id) {
+        Err(ConnectionStatusUnavailable) => {
+            Err(reject(CompleteRejectReason::DependencyUnavailable))
+        }
+        Ok(None) => Err(reject(CompleteRejectReason::ConnectionUnknown)),
+        Ok(Some(e)) if e.connection_id.as_str().as_bytes() != id.as_str().as_bytes() => {
+            Err(reject(CompleteRejectReason::ConnectionUnknown))
+        }
+        Ok(Some(e)) => match e.status {
+            ConnectionStatus::Enabled => Ok(ConnectionActiveVerified { flow_state: state }),
+            ConnectionStatus::Disabled => Err(reject(CompleteRejectReason::ConnectionDisabled)),
+        },
+    }
+}
