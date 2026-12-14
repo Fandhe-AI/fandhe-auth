@@ -90,6 +90,8 @@ mod limits;
 #[cfg(test)]
 mod limits_tests;
 mod method;
+#[cfg(test)]
+mod multi_instance_replay_tests;
 mod nonce_key;
 #[cfg(test)]
 mod nonce_key_tests;
