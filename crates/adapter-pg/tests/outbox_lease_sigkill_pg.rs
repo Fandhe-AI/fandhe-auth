@@ -327,15 +327,21 @@ fn spawn_sender_process(ep: &DatabaseEndpoint, proc_no: u8, park_after: usize) -
         .expect("spawn child");
     let mut stdin = child.stdin.take().expect("child stdin");
     let stdout = child.stdout.take().expect("child stdout");
-    let cfg = format!(
+    // SECR-10・SECR-30・SECR-33: パスワードの hex も設定の行も生成直後に包み、送信の引数だけで借りて直後に破棄する。
+    let pw_hex = SecretString::new(hex(ep.password.expose().as_bytes()));
+    let cfg = SecretString::new(format!(
         "{} {} {} {} {} {proc_no} {park_after}\n",
         hex(ep.host.as_bytes()),
         ep.port,
         hex(ep.user.as_bytes()),
         hex(ep.dbname.as_bytes()),
-        hex(ep.password.expose().as_bytes()),
-    );
-    stdin.write_all(cfg.as_bytes()).expect("write config");
+        pw_hex.expose(),
+    ));
+    drop(pw_hex);
+    stdin
+        .write_all(cfg.expose().as_bytes())
+        .expect("write config");
+    drop(cfg);
     stdin.flush().expect("flush config");
     let state = Arc::new(Mutex::new(ChildState::default()));
     let st = Arc::clone(&state);
