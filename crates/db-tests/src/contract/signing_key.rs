@@ -1,6 +1,6 @@
-//! 領域「署名鍵」の契約テストの本体（TASK-600。ADB-17 の登録の部分は 2/6）。
+//! 領域「署名鍵」の契約テストの本体（TASK-600。ADB-17 の登録は 2/6、退役した kid の拒否は 3/6）。
 //!
-//! 戻り値だけで判定する。退役行が残ることの確認と同時の切替は #795・#797・#798。
+//! 戻り値だけで判定する。行そのものが残ることの確認は参照実装の試験が持つ。同時の切替は #797、変異は #798。
 
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
@@ -8,13 +8,22 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_core::signing_alg::SigningAlg;
 
-// TODO(TASK-600): 残りのケースは #795（退役した kid の登録の拒否）・#797（切替の並行）・#798（変異）。
+// TODO(TASK-600): 残りのケースは #797（切替の並行）・#798（変異）。
+/// 退役した kid の登録を試す回数（ADB-17）。
+const ATTEMPTS: usize = 100;
+
 /// 署名鍵の契約のケース表。
 pub fn cases<S: SigningKeyStore>() -> Vec<Case<S>> {
-    vec![Case {
-        id: "ADB-17/register",
-        run: register_unique_kid::<S>,
-    }]
+    vec![
+        Case {
+            id: "ADB-17/register",
+            run: register_unique_kid::<S>,
+        },
+        Case {
+            id: "ADB-17/retired",
+            run: retired_kid_registration_fails::<S>,
+        },
+    ]
 }
 
 fn key(kid: &str, alg: SigningAlg) -> Result<NewSigningKey, String> {
@@ -48,5 +57,60 @@ fn register_unique_kid<S: SigningKeyStore>(store: &S) -> CaseFuture<'_> {
             Ok(_) => Err("standby kid became active".into()),
             Err(_) => Err("active_signing_keys failed".into()),
         }
+    })
+}
+
+/// ADB-17（AUDB-24・SIGN-23）: 退役した kid の登録は 100 回中 100 回「登録済み」で拒否され、拒否は行を変えない。
+/// 退役した行が消えていれば登録が通るので、行が残ることを戻り値から間接に示す（行そのものの確認は参照実装の試験）。
+/// 時刻は引数で渡す（AUDB-16）。`Ok`・`Retryable`・`Unknown`・ほかの拒否は全て不合格（AUDB-6・AUDB-28・AUDB-30）。
+fn retired_kid_registration_fails<S: SigningKeyStore>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        const ALREADY: Result<(), StoreError> =
+            Err(StoreError::Rejected(Rejection::AlreadyRegistered));
+        let mut rejected = 0usize;
+        let mut olds = Vec::with_capacity(ATTEMPTS);
+        for i in 0..ATTEMPTS {
+            let old = key(&format!("adb17-retired-old-{i}"), SigningAlg::Es256)?;
+            let new = key(&format!("adb17-retired-new-{i}"), SigningAlg::Es256)?;
+            let now = 1_000 + (i as i64) * 10;
+            if store.switch_active_signing_key(&old, now).await != Ok(()) {
+                return Err(format!("attempt {i}: first switch was not accepted"));
+            }
+            if store.switch_active_signing_key(&new, now + 1).await != Ok(()) {
+                return Err(format!("attempt {i}: second switch was not accepted"));
+            }
+            let other_alg = key(&format!("adb17-retired-old-{i}"), SigningAlg::Rs256)?;
+            if store.register_signing_key(&old).await != ALREADY {
+                return Err(format!(
+                    "attempt {i}: retired kid registration was not AlreadyRegistered"
+                ));
+            }
+            rejected += 1;
+            if store.register_signing_key(&other_alg).await != ALREADY {
+                return Err(format!(
+                    "attempt {i}: retired kid with another alg was not AlreadyRegistered"
+                ));
+            }
+            if store.switch_active_signing_key(&old, now + 2).await != ALREADY {
+                return Err(format!(
+                    "attempt {i}: switch to a retired kid was not AlreadyRegistered"
+                ));
+            }
+            match store.active_signing_keys(SigningAlg::Es256).await {
+                Ok(v) if v.len() == 1 && v[0] == *new.kid() => {}
+                _ => return Err(format!("attempt {i}: active keys changed")),
+            }
+            olds.push(old);
+        }
+        // 後から古い退役行が消えていないこと。
+        for (i, old) in olds.iter().enumerate() {
+            if store.register_signing_key(old).await != ALREADY {
+                return Err(format!("recheck {i}: retired kid was registrable"));
+            }
+        }
+        if rejected != ATTEMPTS {
+            return Err("rejection count was not 100/100".into());
+        }
+        Ok(())
     })
 }
