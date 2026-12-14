@@ -30,4 +30,7 @@
 - 偽の実装（`crates/db-tests/tests/outbox_lease_concurrent.rs`）と PostgreSQL 参照実装での合格は、`AUDB-22` の確定にも組込み先の合格にも数えない。
 - PostgreSQL 参照実装での実行（`outbox_lease_contract_pg`、`--ignored`、Docker）: 投入 10,000・送出 10,000・種類 10,000・重複 0・取りこぼし 0・
   上限超過 0・取り直しで貸せる件 0（1 回の実行の結果）。
+  実行: 2026-12-14、`cargo test -p fandhe-auth-adapter-pg --locked --test outbox_lease_contract_pg -- --ignored`（`make it-db` が流す試験の 1 本）、終了コード 0。
+  出力は `seeded=10000 sent=10000 distinct=10000 duplicates=0 missing=0 unexpected=0 complete_false=0 errors=0 over_limit=0 leftover=0`、1 passed。
+- 公開の契約の追加（互換を保たない追加。`LIB-12`）: `contract::revocation` の `outbox_lease_cases` と trait `OutboxNoticeSeed`。
 - 残り: SIGKILL（#788）・変異 M14-1・M14-2（#789）・回復時間（#790）・重複の記録と再送の範囲（#791）。
