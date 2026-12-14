@@ -232,6 +232,7 @@ fn begin(req: &BeginRequest, lookup: &Lookup, rng: &dyn Rng) -> Result<BeginOutc
         FlowId::new("flow-1").unwrap(),
         1_000,
         rng,
+        &super::binding_tests::MapPort::new(),
     )
 }
 
@@ -321,6 +322,7 @@ fn plg_32_plg_38_begin_rejections_are_uniform_and_clean() {
             FlowId::new("flow-1").unwrap(),
             1_000,
             &RandRng,
+            &super::binding_tests::MapPort::new(),
         ),
     ]
     .map(Result::unwrap_err);
@@ -333,6 +335,12 @@ fn plg_32_plg_38_begin_rejections_are_uniform_and_clean() {
             BeginRejectReason::PurposeNotSupported => seen[2] = true,
             BeginRejectReason::RandomUnavailable => seen[3] = true,
             BeginRejectReason::PluginNotRegistered => seen[4] = true,
+            // 結び付け・保存の拒否はこの試験の経路では出ない（binding_tests.rs・flow_store_tests.rs が確かめる）。
+            BeginRejectReason::BindingMissing
+            | BeginRejectReason::BindingUnavailable
+            | BeginRejectReason::StateStoreUnavailable => {
+                panic!("unexpected binding or store rejection")
+            }
         }
     }
     assert!(seen.iter().all(|s| *s), "not every rejection path was run");

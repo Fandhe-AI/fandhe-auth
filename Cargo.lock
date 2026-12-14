@@ -184,6 +184,9 @@ version = "0.0.0"
 [[package]]
 name = "fandhe-auth-plugin-oidc"
 version = "0.0.0"
+dependencies = [
+ "fandhe-auth-core",
+]
 
 [[package]]
 name = "fandhe-auth-rp-stub"

@@ -96,6 +96,7 @@ fn begin(
         FlowId::new("flow-1").unwrap(),
         1_000,
         rng,
+        &super::binding_tests::MapPort::new(),
     )
 }
 
@@ -196,6 +197,7 @@ fn plg_23_existing_classifications_come_first() {
         FlowId::new("f").unwrap(),
         1,
         &rng,
+        &super::binding_tests::MapPort::new(),
     )
     .unwrap_err();
     assert_eq!(mismatch.reason(), BeginRejectReason::LookupMismatch);

@@ -1,7 +1,22 @@
-//! パディングなしで正準な base64url の厳格な復号（AGCR-12）。
+//! パディングなしで正準な base64url の符号化と厳格な復号（AGCR-12）。
 //!
 //! 使える文字は `A-Z a-z 0-9 - _` だけ。`+`・`/`・`=`・空白は拒否する。
 //! 末尾の余りのビットが 0 でない符号化（正準でない形）も拒否する。暗号の処理ではなく符号化の検査である。
+
+const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+/// パディングなし・URL safe で符号化する。出力は `decode` が受け入れる正準の形だけ。
+pub(super) fn encode(data: &[u8]) -> String {
+    let mut out = String::with_capacity(data.len() / 3 * 4 + 3);
+    for chunk in data.chunks(3) {
+        let n = chunk.iter().fold(0u32, |a, b| (a << 8) | u32::from(*b)) << (8 * (3 - chunk.len()));
+        for k in 0..=chunk.len() {
+            let idx = usize::try_from((n >> (18 - 6 * k)) & 63).unwrap_or(0);
+            out.push(char::from(ALPHABET[idx]));
+        }
+    }
+    out
+}
 
 /// 厳格に復号する。空の入力は空のバイト列になる。拒否は `None`（入力を運ばない）。
 pub(super) fn decode(input: &[u8]) -> Option<Vec<u8>> {
@@ -40,7 +55,8 @@ fn sextet(b: u8) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::decode;
+    use super::{decode, encode};
+    use crate::dpop::test_support::enc;
 
     #[test]
     fn agcr_12_decodes_canonical_input() {
@@ -70,5 +86,28 @@ mod tests {
     fn agcr_12_rejects_non_canonical_trailing_bits() {
         assert_eq!(decode(b"QR"), None);
         assert_eq!(decode(b"QUJ"), None);
+    }
+
+    #[test]
+    fn agcr_12_encodes_known_values_without_padding() {
+        assert_eq!(encode(b""), "");
+        assert_eq!(encode(b"A"), "QQ");
+        assert_eq!(encode(b"AB"), "QUI");
+        assert_eq!(encode(b"ABC"), "QUJD");
+        assert_eq!(encode(&[0xfb, 0xff]), "-_8");
+    }
+
+    #[test]
+    fn agcr_12_encode_round_trips_and_matches_independent_encoder() {
+        for len in 0..68usize {
+            let v: Vec<u8> = (0..len)
+                .map(|k| ((k * 37 + len * 11) % 256) as u8)
+                .collect();
+            let s = encode(&v);
+            assert_eq!(s, enc(&v));
+            assert!(!s.contains('='));
+            assert_eq!(decode(s.as_bytes()), Some(v));
+        }
+        assert_eq!(encode(&[0u8; 32]).len(), 43);
     }
 }

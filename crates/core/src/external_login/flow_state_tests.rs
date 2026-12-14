@@ -71,6 +71,7 @@ fn plg_1_flow_state_pins_connection_and_plugin_from_registry() {
         FlowId::new("flow-1").unwrap(),
         42,
         &seq(),
+        &super::binding_tests::MapPort::new(),
     )
     .unwrap();
     let state = out.flow_state();
@@ -90,7 +91,8 @@ fn plg_1_loose_registry_never_yields_a_flow_state() {
             &plugins(),
             FlowId::new("f").unwrap(),
             1,
-            &seq()
+            &seq(),
+            &super::binding_tests::MapPort::new()
         )
         .is_err()
     );
@@ -110,6 +112,7 @@ fn plg_2_flow_state_carries_purpose_flow_id_and_expiry() {
             FlowId::new("flow-xyz").unwrap(),
             123_456,
             &seq(),
+            &super::binding_tests::MapPort::new(),
         );
         assert!(rejected.is_err());
     }
@@ -122,6 +125,7 @@ fn plg_2_flow_state_carries_purpose_flow_id_and_expiry() {
         FlowId::new("flow-xyz").unwrap(),
         123_456,
         &seq(),
+        &super::binding_tests::MapPort::new(),
     )
     .unwrap();
     let state = out.into_flow_state();
@@ -188,6 +192,7 @@ fn secr_11_binding_value_is_not_in_any_debug_output() {
         FlowId::new("flow-1").unwrap(),
         1,
         &seq(),
+        &super::binding_tests::MapPort::new(),
     )
     .unwrap();
     let state = out.flow_state().clone();
@@ -213,6 +218,7 @@ fn secr_13_binding_value_is_not_in_rejection_output() {
         FlowId::new("f").unwrap(),
         1,
         &seq(),
+        &super::binding_tests::MapPort::new(),
     )
     .unwrap_err();
     assert_not_leaked(&err.to_string(), &value);
