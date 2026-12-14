@@ -1,11 +1,11 @@
 //! TASK-585 1/4: 契約を壊した実装を差し込み、契約テストが不合格になることを確かめる枠（AUDB-2・AUDB-4）。
 //!
 //! 枠と壊した実装は `tests/` の中だけに置き、公開 API・feature・環境変数を足さない（DPOL-31）。
-//! 公開の提供形は TASK-718 で人が決める。2 形のうち `split_read_write` は #702 で足した。
-//! 残る `SeparateAutocommit` は #703 が別 module を足し、ここに `mod` の行を足す。
+//! 公開の提供形は TASK-718 で人が決める。2 形のうち `split_read_write` は #702、`separate_autocommit` は #703 で足した。
 
 mod frame;
 mod frame_tests;
+mod separate_autocommit;
 mod split_read_write;
 
 use std::future::Future;
