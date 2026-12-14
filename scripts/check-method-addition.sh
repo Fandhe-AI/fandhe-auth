@@ -12,7 +12,7 @@
 # 規則（違反が 1 件でもあれば 1。違反が 0 件で検査不能があれば 2）:
 #   M0 ExternalAuthMethod の enum がちょうど 1 件で、`{}` が対応し、列挙子が全て単純な識別子であること。基準の方式が全て残っていること（削除は make api-diff の担当）
 #   M0c 表・組の目印が各 0〜1 件で、直後が項目であること
-#   M1 足した方式ごとに、表の範囲に `ExternalAuthMethod::<名前>` のパターンの行（`=>` か `|` が続く）があること。表が無ければ全て欠け
+#   M1 足した方式ごとに、表の範囲の match の腕のパターン（`=>` の左。`|` の継続行を含む）に `ExternalAuthMethod::<名前>` があること。右辺・継続行の本体は数えない。表が無ければ全て欠け
 #   M2 足した方式ごとに、組の範囲に `ExternalAuthMethod::<名前>` があること。組が無ければ全て欠け
 #   M3 表の範囲に `_ =>` の腕が無いこと（網羅的な match。D-2026-11-21-9 の (4)(i)）
 #   M4 enum に #[non_exhaustive] が付いていること（無ければ方式の追加が major になり PLG-37 と食い違う）
@@ -85,15 +85,38 @@ function range(kind, mark,   cnt, mi, j) {
   MKL = N[mi]; MKF = F[mi]
   return 1
 }
-function inrange(s, e, name, patt,   j, re, x) {
-  re = "(^|[^A-Za-z0-9_])ExternalAuthMethod::" name "($|[^A-Za-z0-9_])"
+# 表の範囲の各行から、腕のパターンの部分だけを PT[] に取り出す（右辺・継続行の本体は除く。M1）
+# 状態: 0 = match の `{` の前、1 = パターン、2 = 腕の本体（`=>` の後。深さ 0 の `,` か `{` で始まる本体の閉じで終わる）、3 = match の終わり
+function mkpat(s, e,   j, k, c, st, d, first, sawm, line, pt) {
+  st = 0; d = 0; first = ""; sawm = 0
   for (j = s; j <= e; j++) {
-    if (T[j] !~ re) continue
-    if (!patt) return 1
-    # 検査表はパターン（`=>` より前、または `|` が続く行）だけを数える。右辺の参照は数えない（M1）
-    x = index(T[j], "=>")
-    if (x > 0) { if (substr(T[j], 1, x - 1) ~ re) return 1 }
-    else if (T[j] ~ /\|/) return 1
+    line = T[j]; pt = ""
+    for (k = 1; k <= length(line); k++) {
+      c = substr(line, k, 1)
+      if (st == 0) {
+        if (!sawm && substr(line, k) ~ /^match[^A-Za-z0-9_]/ && (k == 1 || substr(line, k - 1, 1) !~ /[A-Za-z0-9_]/)) sawm = 1
+        if (sawm && c == "{") st = 1
+      } else if (st == 1) {
+        if (c == "=" && substr(line, k + 1, 1) == ">") { st = 2; d = 0; first = ""; k++ }
+        else if (c == "}") st = 3
+        else pt = pt c
+      } else if (st == 2) {
+        if (first == "" && c !~ /[ \t]/) first = c
+        if (c == "(" || c == "[" || c == "{") d++
+        else if (c == ")" || c == "]") d--
+        else if (c == "}") { if (d == 0) st = 3; else { d--; if (d == 0 && first == "{") st = 1 } }
+        else if (c == "," && d == 0) st = 1
+      }
+    }
+    PT[j] = pt " "
+  }
+}
+function inrange(s, e, name, patt,   j, re) {
+  re = "(^|[^A-Za-z0-9_])ExternalAuthMethod::" name "($|[^A-Za-z0-9_])"
+  if (patt) mkpat(s, e)
+  for (j = s; j <= e; j++) {
+    if (patt) { if (PT[j] ~ re) return 1 }
+    else if (T[j] ~ re) return 1
   }
   return 0
 }
@@ -239,6 +262,12 @@ self_test() {
   st_case S14 2 "${b}" 1 "" 0 "" "${b}" 0 1 ""
   # M1: 既存方式の腕の右辺にだけ追加方式があっても行とみなさない
   st_case S16 1 "${f}" 1 "${b}" 0 "ExternalAuthMethod::Oidc => ExternalAuthMethod::Foo as u8," "${f}" 1 1 ""
+  # M1: 継続行の本体（矢印なしの行）でのビット OR は検査行とみなさない（PLG-41〜PLG-43）
+  st_case S18 1 "${f}" 1 "${b}" 0 "ExternalAuthMethod::Oidc => 1
+        | ExternalAuthMethod::Foo as u8," "${f}" 1 1 ""
+  # M1: 本物の複数行パターン（`|` の継続）は検査行に数える
+  st_case S19 0 "${f}" 1 "${b}" 0 "ExternalAuthMethod::Bar
+        | ExternalAuthMethod::Foo => 2," "${f}" 1 1 ""
   # M2: const の組の配列要素が構造体リテラルでも後続の要素を走査する
   st_case S17 0 "${f}" 1 "${f}" 0 "" "" 1 0 "${SUITE_MARK}
 const SUITE: &[S] = &[
