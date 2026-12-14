@@ -154,3 +154,19 @@ exit "${bad}"
   `cargo metadata` の `resolve` は workspace 全体で合流し、試験専用 crate の要求が本番に立つので合否に使わない。
 - 結果の読み方: 実 workspace には feature が未定義で、合格は「無い」ことの反映にすぎない。`DPOL-28`・`DPOL-29` を満たしたと書かない。判定は人が行う（`ACPT-7`）。
 - 限界: 名前の照合で表に無い名前は見つけない。既定の集合だけを見る（`--features` の明示は対象外）。有効化の経路は 3/4、組込み先の最終の成果物は対象外。`TASK-83` の代わりにならない。
+
+## 11. 3/4 の雛形（TASK-677 3/4。#1036）
+
+追記。上の文は記録した時点のもので、書き換えない。`DPOL-29` の検査としては未実施のまま。
+
+- 置いたもの: `crates/e2e-harness/tests/prod_activation_scan.rs`。使い捨ての fixture の実行ファイル 5 種で、環境変数・設定ファイル・コマンドの引数・要求のヘッダの 4 経路を照合する。
+  あわせて `prod_feature_scan.rs` に、本番 6 crate が試験用ログインの feature を宣言していない前提の検査を足した。
+- 流し方: `make test`。単独は `cargo test --locked -p fandhe-auth-e2e-harness --test prod_activation_scan`。外す引数・環境変数は無い。
+- 対照: feature なしの `clean` は中立と全刺激で off。`leaky_env`・`leaky_file`・`leaky_arg`・`leaky_header` は自分の経路の代表の刺激でだけ on。feature ありの `clean` は中立で on（観測が有効化を見分けられる対照）。
+- 採る場合の手順: 人の決定の記録（2 節の条件）→ 実名を表と刺激に足す → 照合の対象（`observe` の実行ファイル）を実物に差し替える → 前提の検査（`prod_crates_declare_no_login_feature`）を決定に合わせて直す → 10 節・5 節の検査を流す。
+  実物の対象（どの実行ファイルで確かめるか）は未定で、採用時に人が決める。前提の検査は、feature を足すと失敗する作りである。
+- 測定の事実（cargo 1.100.0）: fixture で `RUSTFLAGS` に `--cfg feature="…"` を渡すと、feature を指定しないビルドでも有効になり、`cargo tree` の feature 表示には現れなかった。
+- 人に伺う点: ビルド時の環境変数・`.cargo/config.toml` からの注入が `DPOL-29` の「環境変数・設定ファイル」に入るかは未決。照合の合格に含めない。
+- 分担: 本番のソースで環境変数・設定・引数・ヘッダの読み取りを走査するのは `TASK-676`。ここでは作らない。
+- 限界: 刺激は名前の表で、表に無い名前は見つけない。ヘッダは標準入力での代用で HTTP ではない。`leaky_*` は照合の仕組みの対照で、実物の証拠ではない。組込み先の最終の成果物は対象外。`TASK-83` の代わりにならない。
+- 状態: `DPOL-28`・`DPOL-29` を満たしたと書かない。判定は人が行う（`ACPT-7`）。

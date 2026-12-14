@@ -173,3 +173,10 @@ PoC-6 の (a') を一般化する。ホスト名・ポート・セレクタ・�
 
 - `crates/e2e-harness/tests/prod_feature_scan.rs` を置いた。内容と限界は `docs/records/task-677-login.md` の 10 節。
 - 今は feature を採っておらず、`DPOL-29` の検査としては未実施。判定は人が行う（`ACPT-7`）。
+
+## 16. 有効化の経路を調べる検査の雛形（TASK-677 3/4。#1036）
+
+追記。上の文は記録した時点のもので、書き換えない。
+
+- `crates/e2e-harness/tests/prod_activation_scan.rs` を置いた。内容と限界は `docs/records/task-677-login.md` の 11 節。
+- 今は feature を採っておらず、`DPOL-29` の検査としては未実施。判定は人が行う（`ACPT-7`）。
