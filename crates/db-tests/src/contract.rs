@@ -1,7 +1,7 @@
 //! 契約テストの本体（AUDB-1・AUDB-3・DPOL-37）。領域ごとの契約 trait を境界にしたケース表を置く。
 //!
 //! - 契約の操作を呼び、戻り値だけで合否を決める。ケースの id は `ADB-N`。
-//! - 表への登録は各領域の TASK が行う（今あるのは credential と webauthn_state）。0 件の表は実測なしで、契約の充足の根拠にしない（AUDB-6）。
+//! - 表への登録は各領域の TASK が行う（今あるのは credential・device_request・webauthn_state）。0 件の表は実測なしで、契約の充足の根拠にしない（AUDB-6）。
 //! - 試験の道具（[`crate::runner`]）とは別に置く。`#[cfg(test)]` の項目を本体から参照しない（AUDB-81）。
 
 pub mod audit;
@@ -19,10 +19,13 @@ pub mod signing_key;
 pub mod token;
 pub mod webauthn_state;
 
+use fandhe_auth_core::db_contract::StoreError;
 use std::future::Future;
 use std::pin::Pin;
 use std::task::Poll;
 
+/// 契約の操作の future（戻り値だけで合否を決めるケースが共有する）。
+pub(crate) type StoreFuture<'a> = Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>>;
 type Slot<'a, T> = (Pin<Box<dyn Future<Output = T> + Send + 'a>>, Option<T>);
 
 /// ランタイムを持たない join。表の順に poll し、全部終わったら結果を順に返す。
