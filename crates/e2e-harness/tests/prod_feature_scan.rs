@@ -4,6 +4,7 @@
 //! 使い捨ての fixture の workspace で、現れる形・現れない形の対照を取る。feature 名は `LOGIN_FEATURES` の表で照合する。
 //! 雛形であり `DPOL-29` の実施ではない（実 workspace には feature が無い）。採る場合は表に実名を足す。
 //! 限界: 名前の照合・既定の集合だけ（`--features` の明示は対象外）・組込み先の最終成果物は対象外。`TASK-83` の代わりにならない。
+//! 3/4 の前提として、本番 6 crate が試験用ログインの feature を宣言していないことも調べる（`declared_hits`）。
 //! 空の出力・分類漏れ・cargo の失敗はすべて失敗（fail-closed）。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -260,6 +261,26 @@ fn run_metadata(dir: &Path, roots: &[&str], extra: &[&str]) -> Vec<String> {
     default_hits(&v, roots)
 }
 
+/// 3/4 の前提: 起点の package の `features` の宣言に試験用ログインの名前があれば列挙する。起点の欠けは Err。
+fn declared_hits(metadata: &serde_json::Value, roots: &[&str]) -> Result<Vec<String>, String> {
+    let pkgs = metadata["packages"].as_array().ok_or("packages missing")?;
+    let mut hits = Vec::new();
+    for r in roots {
+        let p = pkgs
+            .iter()
+            .find(|p| p["name"] == *r)
+            .ok_or(format!("root package missing: {r}"))?;
+        let feats = p["features"].as_object().ok_or("features missing")?;
+        hits.extend(
+            feats
+                .keys()
+                .filter(|f| is_login_feature(f))
+                .map(|f| format!("{r}: {f}")),
+        );
+    }
+    Ok(hits)
+}
+
 const FEAT: &str = "poc6-test-login";
 
 /// (a の [features]、b の追加 TOML、検査 A・B が検出するか)
@@ -437,4 +458,41 @@ fn tree_parser_fails_closed() {
     assert_eq!(hit, vec!["a: test-login".to_string()]);
     let hit = tree_hits("a v0.1.0 (/x)|default\na feature \"testlogin\"\n", &["a"]).expect("parse");
     assert_eq!(hit.len(), 1);
+}
+
+#[test]
+fn prod_crates_declare_no_login_feature() {
+    let out = cargo_in(
+        &workspace_root(),
+        &[
+            "metadata",
+            "--no-deps",
+            "--format-version=1",
+            "--locked",
+            "--offline",
+        ],
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out).expect("metadata is not json");
+    let hits = declared_hits(&v, &PROD).expect("metadata shape");
+    assert!(
+        hits.is_empty(),
+        "login feature declared: {hits:?}; see docs/records/task-677-login.md section 11 (adoption steps)"
+    );
+}
+
+#[test]
+fn declaration_check_has_teeth() {
+    let m = |feats: &str| -> serde_json::Value {
+        serde_json::from_str(&format!(
+            r#"{{"packages":[{{"name":"a","features":{feats}}}]}}"#
+        ))
+        .expect("json")
+    };
+    assert_eq!(
+        declared_hits(&m(r#"{"poc6-test-login":[]}"#), &["a"]),
+        Ok(vec!["a: poc6-test-login".to_string()])
+    );
+    assert_eq!(declared_hits(&m(r#"{"x":[]}"#), &["a"]), Ok(vec![]));
+    assert!(declared_hits(&m("{}"), &["b"]).is_err());
+    assert!(declared_hits(&serde_json::json!({}), &["a"]).is_err());
 }
