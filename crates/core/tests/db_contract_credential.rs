@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
 use fandhe_auth_core::db_contract::{
-    CredentialId, CredentialStore, NewCredential, PrincipalId, StoreError,
+    CredentialId, CredentialStore, NewCredential, PrincipalId, Rejection, StoreError,
 };
 
 fn block_on<F: Future>(f: F) -> F::Output {
@@ -33,7 +33,7 @@ impl CredentialStore for Mem {
         let mut m = self.0.lock().unwrap();
         let key = c.credential_id().as_bytes().to_vec();
         let r = match m.entry(key) {
-            Entry::Occupied(_) => Err(StoreError::Rejected),
+            Entry::Occupied(_) => Err(StoreError::Rejected(Rejection::AlreadyRegistered)),
             Entry::Vacant(e) => {
                 e.insert(c.principal().as_bytes().to_vec());
                 Ok(())
@@ -73,11 +73,11 @@ fn second_registration_is_rejected_and_owner_unchanged() {
     assert_eq!(block_on(s.register_credential(&cred(b"p1", b"c1"))), Ok(()));
     assert_eq!(
         block_on(s.register_credential(&cred(b"p1", b"c1"))),
-        Err(StoreError::Rejected)
+        Err(StoreError::Rejected(Rejection::AlreadyRegistered))
     );
     assert_eq!(
         block_on(s.register_credential(&cred(b"p2", b"c1"))),
-        Err(StoreError::Rejected)
+        Err(StoreError::Rejected(Rejection::AlreadyRegistered))
     );
     assert_eq!(s.0.lock().unwrap().get(b"c1".as_slice()).unwrap(), b"p1");
 }
