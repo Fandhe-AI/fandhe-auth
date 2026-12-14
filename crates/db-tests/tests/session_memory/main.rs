@@ -1,6 +1,7 @@
 //! 接続 ID を保持するセッションのメモリ実装の試験（TASK-795 2/6。AUDB-78 の前提）。
 //! 〔モック〕の確認で、AUDB-78 の充足・確定の根拠にしない（ACPT-7）。
 
+mod by_connection;
 mod store;
 
 use fandhe_auth_core::db_contract::{

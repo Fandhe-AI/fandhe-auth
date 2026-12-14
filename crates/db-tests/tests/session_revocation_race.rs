@@ -43,7 +43,7 @@ enum Mode {
 }
 
 struct Row {
-    id: String,
+    id: SessionId,
     expires: i64,
     last_active: i64,
     revoked: Option<i64>,
@@ -64,7 +64,7 @@ impl Fake {
 
     fn touch(&self, id: &SessionId, now: i64) -> Result<(), StoreError> {
         let mut rows = self.rows.lock().expect("lock");
-        let Some(r) = rows.iter_mut().find(|r| r.id == id.expose()) else {
+        let Some(r) = rows.iter_mut().find(|r| r.id.expose() == id.expose()) else {
             return Err(StoreError::Rejected(Rejection::Expired));
         };
         let revoked = r.revoked.is_some() && self.mode != Mode::TouchIgnoresRevocation;
@@ -92,7 +92,7 @@ impl SessionExpirySeed for Fake {
         expires_at_ms: i64,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.rows.lock().expect("lock").push(Row {
-            id: id.expose().to_owned(),
+            id: id.clone(),
             expires: expires_at_ms,
             last_active: 0,
             revoked: None,
@@ -118,7 +118,7 @@ impl SessionStore for Fake {
         let mut rows = self.rows.lock().expect("lock");
         let r = match rows
             .iter_mut()
-            .find(|r| r.id == rev.id().expose() && r.revoked.is_none())
+            .find(|r| r.id.expose() == rev.id().expose() && r.revoked.is_none())
         {
             Some(row) => {
                 if self.mode != Mode::RevokeNoop {
@@ -150,7 +150,7 @@ impl SessionPausedTouch for Fake {
         let live = {
             let rows = self.rows.lock().expect("lock");
             rows.iter().any(|r| {
-                r.id == id.expose()
+                r.id.expose() == id.expose()
                     && now_ms < r.expires
                     && (r.revoked.is_none() || self.mode == Mode::TouchIgnoresRevocation)
             })
@@ -166,7 +166,7 @@ impl SessionPausedTouch for Fake {
             }
             if self.mode == Mode::PausedTouchRevives {
                 let mut rows = self.rows.lock().expect("lock");
-                if let Some(r) = rows.iter_mut().find(|r| r.id == id.expose()) {
+                if let Some(r) = rows.iter_mut().find(|r| r.id.expose() == id.expose()) {
                     r.revoked = None;
                 }
                 return Ok(());

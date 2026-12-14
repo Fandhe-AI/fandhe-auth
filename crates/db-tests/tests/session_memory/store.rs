@@ -9,6 +9,7 @@ use fandhe_auth_core::db_contract::{
     ChangeKind, PrincipalId, Recorded, Rejection, SessionId, SessionOrigin,
     SessionOriginRevocation, SessionRevocation, SessionStore, StoreError,
 };
+use fandhe_auth_db_tests::contract::session::SessionSeed;
 use std::future::Future;
 use std::sync::Mutex;
 
@@ -150,5 +151,22 @@ impl SessionStore for MemorySessionStore {
                 .extend(recs.iter().map(|c| c.kind()));
         }
         std::future::ready(Ok(()))
+    }
+}
+
+// 試験の準備専用。同じ ID が既にあれば上書きせず拒否する。
+impl SessionSeed for MemorySessionStore {
+    fn seed_session(
+        &self,
+        id: &SessionId,
+        principal: &PrincipalId,
+        origin: &SessionOrigin,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let ok = self.establish(Key::new(id.expose()), principal.clone(), origin.clone());
+        std::future::ready(if ok {
+            Ok(())
+        } else {
+            Err(StoreError::Rejected(Rejection::AlreadyRegistered))
+        })
     }
 }
