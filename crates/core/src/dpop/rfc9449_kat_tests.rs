@@ -20,6 +20,7 @@ use super::thumbprint::{Sha256Port, key_thumbprint};
 use super::verifier::{DpopPorts, PortCheckError, ProofRequest, ProofSite};
 use crate::ports::fixed::FixedClock;
 
+// RFC 9449 の図 2 の公開の例（DPoP 証明。アクセストークンは含まない）。例外は spec の D-2026-12-14-1 の (3)(b)。
 const PROOF_HEADER_SEG: &str = "\
     eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6\
     IkVDIiwieCI6Imw4dEZyaHgtMzR0VjNoUklDUkRZOXpDa0RscEJoRjQyVVFV\
@@ -41,7 +42,9 @@ const FIG13_SIG_SEG: &str = "\
     2oW9RP35yRqzhrtNP86L-Ey71EOptxRimPPToA1plemAgR6pxHF8y6-yqyVn\
     mcw6Fy1dqd-jfxSYoMxhAJpLjA";
 
-// RFC 9449 の図 13 の公開の例の値。秘密値ではない（.claude/rules/secret-values.md の 2026-12-14 の追記の例外。利用者の決定）。
+// RFC 9449 の図 2・図 13 の公開の例の値（上の `FIG2_*`・`FIG13_*` と下の値）。秘密値ではない。
+// 固定値で置く例外は spec の D-2026-12-14-1 の (3)(a)(b)（利用者の決定。範囲はこの試験ファイルの RFC の値）。
+// 規約の記録は .claude/rules/secret-values.md の 2026-12-14 の追記。
 const RFC_ACCESS_VALUE: &str = "Kz~8mXK1EalYznwH-LC-1fBAo.4Ljp~zsPE_NeO.gxU";
 const RFC_JKT: &str = "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I";
 const FIG2_IAT_S: i64 = 1_562_262_616;
