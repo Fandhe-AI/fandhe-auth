@@ -59,6 +59,7 @@ description: >
   - `crates/core/src/secret_provider.rs` の試験内の `Two`（`SecretString` を 2 つ持つ試験用プロバイダー。試験 module 内の非公開の型。SECR-10・SECR-29・SECR-32）
   - `crates/core/tests/plugin_stateless.rs` の `Flow`・`FakeIdp`（`Flow` は `SecretString` を 3 つ持ち、`FakeIdp` は `Flow` を持つ試験専用の入れ物。試験ファイル内の非公開の型。`Debug` は実装しない。SECR-10・SECR-29・SECR-32）
   - `crates/secret/src/lib.rs` の試験内の `Holder`・`Wrapped`・`Nested`（`SecretString` を包む試験専用の入れ物。試験 module 内の非公開の型。SECR-10・SECR-29・SECR-32）
+  - `crates/secret/src/tests/serialize_paths.rs` の `ResponseBody`・`LogRecord`・`AuditEntry`（`SecretString` を持つ試験専用の入れ物。手書きの `Serialize` は秘密の欄を書き出さない。試験 module 内の非公開の型。SECR-10・SECR-17・SECR-29・SECR-32）
 - 例外: 試し実装の crate（`fandhe-auth-trial-deps`。試験専用で消す前提）の中の次の型は、その crate を消すまで一覧（SECR-10・SECR-29）の対象外
   （SECR-29 の 2026-11-20 追記・`D-2026-11-20-14` の (4)(e)）。対象の型の範囲は (4)(e) を超えず、他の crate の型には広げない。どれも秘密値の型を包まない間に限る。
   - `crates/trial-deps/tests/prop_debug.rs` の `Input`: `Debug` が固定の文字列を返す間（手書きの実装）
