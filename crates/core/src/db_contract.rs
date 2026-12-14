@@ -18,6 +18,7 @@
 //!   契約の外の記録（`AuthEventSink`）で代えない。
 //! - 具体的な問い合わせ文・ロック・DB の誤りコード・DB の具象型を、引数・戻り値・誤り型に出さない
 //!   （AUDB-3・AUDB-5・DPOL-37・LIB-3）。
+//! - 契約の誤りの 3 分類は [`StoreError`]（AUDB-5・AUDB-30。TASK-586 1/6）。
 //! - DB ドライバ・非同期ランタイムに依存しない（DPOL-1・LIB-2）。時刻は引数で受ける（AUDB-16・DPOL-3）。
 //!
 //! 運用・検査用の口は、組込み先が本番の依存から外せる別の crate か feature に置く（DPOL-38）。読み取り専用で書き込みを持たない（AUDB-1）。
@@ -74,6 +75,7 @@ mod recovery_code;
 mod revocation;
 mod session;
 mod signing_key;
+mod store_error;
 mod token;
 mod webauthn_state;
 
@@ -90,5 +92,6 @@ pub use recovery_code::RecoveryCodeStore;
 pub use revocation::RevocationStore;
 pub use session::SessionStore;
 pub use signing_key::SigningKeyStore;
+pub use store_error::StoreError;
 pub use token::TokenStore;
 pub use webauthn_state::WebauthnStateStore;
