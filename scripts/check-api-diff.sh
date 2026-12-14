@@ -123,6 +123,28 @@ sig_changed() {
       if (match(t, " \\+ " a "($|[^A-Za-z0-9_])")) { m = substr(t, RSTART + RLENGTH - 1, 1); return substr(t, 1, RSTART - 1) (m ~ /[A-Za-z0-9_]/ ? "" : m) substr(t, RSTART + RLENGTH) }
       return t
     }
+    # s を最上位の " + " で割る（<>・()・[] の入れ子の中は割らない）。項数を返す。
+    function split_terms(s, a, k, d, ch, n, cur) {
+      n = 0; d = 0; cur = ""
+      for (k = 1; k <= length(s); k++) {
+        ch = substr(s, k, 1)
+        if (ch ~ /[<(\[]/) d++; else if (ch ~ /[>)\]]/ && !(ch == ">" && substr(s, k - 1, 1) == "-")) d--
+        if (d == 0 && substr(s, k, 3) == " + ") { a[++n] = cur; cur = ""; k += 2; continue }
+        cur = cur ch
+      }
+      a[++n] = cur
+      return n
+    }
+    # 戻り値の最上位の impl Trait（LIB-8）: 旧の境界の項が全て新に残り、増えた項があるだけなら互換。減る・置き換わる・入れ子の中の変更は違い。
+    # 増えた項が ? で始まる（?Sized 等。緩める境界）なら互換とみなさない。
+    function ret_grow(tb, tc, pre, ab, ac, nb, nc, i, j, f) {
+      pre = ") -> impl "
+      if (substr(tb, 1, length(pre)) != pre || substr(tc, 1, length(pre)) != pre) return 0
+      nb = split_terms(substr(tb, length(pre) + 1), ab); nc = split_terms(substr(tc, length(pre) + 1), ac)
+      for (i = 1; i <= nb; i++) { f = 0; for (j = 1; j <= nc; j++) if (ab[i] == ac[j]) f = 1; if (!f) return 0 }
+      for (j = 1; j <= nc; j++) { f = 0; for (i = 1; i <= nb; i++) if (ab[i] == ac[j]) f = 1; if (!f && ac[j] ~ /^\?/) return 0 }
+      return 1
+    }
     # 基準 b に対し c が互換か: 頭が同じで、戻り値側は同じ、または static を足して強めた形（外す向きは違い）で、引数ごとに同じ、または基準の引数の static 寿命だけを外した形（緩和は互換）。
     function compat(b, c, pb, pc, i, x, tb, tc, nb, nc, u, v) {
       parse(b, pb); parse(c, pc)
@@ -133,7 +155,9 @@ sig_changed() {
         nb = gsub(/\047static /, "", tb); nc = gsub(/\047static /, "", tc)
         # 自動トレイト（Send・Sync 等）の追加は互換、外す向きは違い。
         for (x in AUTO) { u = drop_auto(tb, x); v = drop_auto(tc, x); if (u != tb && v == tc) return 0; tb = u; tc = v }
-        if (tb != tc || nc < nb) return 0
+        if (nc < nb) return 0
+        # 戻り値の最上位の impl Trait は、境界が増えただけなら種類によらず互換（ret_grow）。
+        if (tb != tc && !ret_grow(tb, tc)) return 0
       }
       for (i = 1; i <= pb["n"]; i++) { x = pb[i]; gsub(/\047static /, "", x); if (pc[i] != pb[i] && pc[i] != x && !impl_relax(pb[i], pc[i])) return 0 }
       return 1
@@ -314,6 +338,19 @@ sig_unit_test() {
   printf 'pub fn k(a: u32, b: impl Clone) -> u32\n' >"${n}"
   got="$(sig_changed "${b}" "${n}")"
   [ "${got}" = "0" ] || { echo "error: sig unit test mismatch: second-arg impl relaxing got ${got}" >&2; exit 1; }
+  # 戻り値の impl Trait の境界の追加は種類によらず互換で 0。減る・置き換え・追加と削除の同時・?Sized の追加・入れ子の中の変更は 1。
+  for c in "impl Clone:impl Clone + Debug:0" "impl Clone + Debug:impl Clone:1" "impl Clone:impl Debug:1" "impl Clone + Debug:impl Clone + Display:1" "impl Clone:impl Clone + ?Sized:1" "impl Clone:impl Clone + 'a:0" "impl Iterator<Item = u8>:impl Iterator<Item = u8> + Debug:0" "impl Iterator<Item = u8>:impl Iterator<Item = u16> + Debug:1" "Option<impl Clone>:Option<impl Clone + Debug>:1" "impl Clone:Box<dyn Clone>:1"; do
+    printf 'pub fn q() -> %s\n' "${c%%:*}" >"${b}"
+    c="${c#*:}"
+    printf 'pub fn q() -> %s\n' "${c%:*}" >"${n}"
+    got="$(sig_changed "${b}" "${n}")"
+    [ "${got}" = "${c##*:}" ] || { echo "error: sig unit test mismatch: return impl bounds: ${c} got ${got}" >&2; exit 1; }
+  done
+  # 引数位置の impl Trait の強化は今までどおり 1（戻り値の規則を当てない）。
+  printf 'pub fn w(a: impl Clone) -> u32\n' >"${b}"
+  printf 'pub fn w(a: impl Clone + Debug) -> u32\n' >"${n}"
+  got="$(sig_changed "${b}" "${n}")"
+  [ "${got}" = "1" ] || { echo "error: sig unit test mismatch: arg impl tightening got ${got}" >&2; exit 1; }
 }
 
 sig_unit_test
