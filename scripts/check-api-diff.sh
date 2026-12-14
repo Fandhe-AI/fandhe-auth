@@ -80,7 +80,7 @@ ver_line cargo public-api
 log "${VER_LINE}"
 
 # sig_changed <base一覧> <今の一覧>: 同じ経路（最初の '(' の前まで）の公開関数で、const・unsafe を除いた署名（async の付け外しは違いに数える）が違うものの数を出す。
-# 引数ごとに 'static を外す（制約の緩和。一部の引数だけでもよい）は互換なので同じとみなす（逆の厳しくする向きは違いに数える）。const 化・unsafe を外す変更、where 節・型引数の境界（緩和は互換）、引数名の変更は互換なので正規化で除き、違いに数えない。経路ごと無い行は数えない（主の担当）。
+# 引数ごとに 'static を外す（制約の緩和。一部の引数だけでもよい）と、戻り値に 'static を足す（強化）は互換なので同じとみなす（逆の向きは違いに数える）。const 化・unsafe を外す変更、where 節・型引数の境界（緩和は互換）、引数名の変更は互換なので正規化で除き、違いに数えない。経路ごと無い行は数えない（主の担当）。
 # 限界（文字列の正規化）: 境界を厳しくする変更は補完では見えず、主の cargo-semver-checks の担当。入れ子の括弧を含む境界・複雑な型は取りこぼし・誤検知がありうる（docs/records/task-717-versioning.md の 3 章）。
 sig_changed() {
   awk '
@@ -106,10 +106,16 @@ sig_changed() {
       if (length(s) || m) p[++m] = s
       p["n"] = m
     }
-    # 基準 b に対し c が互換か: 頭・戻り値側が同じで、引数ごとに同じ、または基準の引数の static 寿命だけを外した形（緩和は互換）。
-    function compat(b, c, pb, pc, i, x) {
+    # 基準 b に対し c が互換か: 頭が同じで、戻り値側は同じ、または static を足して強めた形（外す向きは違い）で、引数ごとに同じ、または基準の引数の static 寿命だけを外した形（緩和は互換）。
+    function compat(b, c, pb, pc, i, x, tb, tc, nb, nc) {
       parse(b, pb); parse(c, pc)
-      if (pb["h"] != pc["h"] || pb["t"] != pc["t"] || pb["n"] != pc["n"]) return 0
+      if (pb["h"] != pc["h"] || pb["n"] != pc["n"]) return 0
+      if (pb["t"] != pc["t"]) {
+        # 戻り値側: static 寿命を強める（足す）変更は互換。外す向き・別の型は違いに数える。
+        tb = pb["t"]; tc = pc["t"]
+        nb = gsub(/\047static /, "", tb); nc = gsub(/\047static /, "", tc)
+        if (tb != tc || nc < nb) return 0
+      }
       for (i = 1; i <= pb["n"]; i++) { x = pb[i]; gsub(/\047static /, "", x); if (pc[i] != pb[i] && pc[i] != x) return 0 }
       return 1
     }
@@ -256,6 +262,15 @@ sig_unit_test() {
   printf "pub fn f(a: &'static str) -> u32\n" >"${n}"
   got="$(sig_changed "${b}" "${n}")"
   [ "${got}" = "1" ] || { echo "error: sig unit test mismatch: tightening got ${got}" >&2; exit 1; }
+  # 戻り値の 'static 強化は互換で 0、外す向きは 1。
+  printf 'pub fn g(a: &str) -> &str\n' >"${b}"
+  printf "pub fn g(a: &str) -> &'static str\n" >"${n}"
+  got="$(sig_changed "${b}" "${n}")"
+  [ "${got}" = "0" ] || { echo "error: sig unit test mismatch: return strengthening got ${got}" >&2; exit 1; }
+  printf "pub fn g(a: &str) -> &'static str\n" >"${b}"
+  printf 'pub fn g(a: &str) -> &str\n' >"${n}"
+  got="$(sig_changed "${b}" "${n}")"
+  [ "${got}" = "1" ] || { echo "error: sig unit test mismatch: return weakening got ${got}" >&2; exit 1; }
 }
 
 sig_unit_test
