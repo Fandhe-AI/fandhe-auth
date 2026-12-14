@@ -16,7 +16,7 @@ use fandhe_auth_core::signing_alg::SigningAlg;
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::contract::recovery_code::{RecoveryCodeDelayedConsume, RecoveryCodeSeed};
 use fandhe_auth_db_tests::contract::revocation::OutboxNoticeSeed;
-use fandhe_auth_db_tests::contract::session::SessionSeed;
+use fandhe_auth_db_tests::contract::session::{SessionLineageSeed, SessionSeed};
 use fandhe_auth_db_tests::runner::{Case, Report, run_cases};
 use std::cell::Cell;
 use std::future::Future;
@@ -207,6 +207,20 @@ impl SessionSeed for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
+impl SessionLineageSeed for Unit {
+    fn seed_lineage_credential(
+        &self,
+        _session: &SessionId,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn lineage_credential_revoked(
+        &self,
+        _session: &SessionId,
+    ) -> impl std::future::Future<Output = Result<bool, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl RateLimitStore for Unit {}
 impl IssuanceStore for Unit {
     fn issue_with_request_id(
@@ -272,6 +286,13 @@ fn session_connection_revocation_table_has_four_cases_and_unknown_is_a_failure()
     // seed の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::session::connection_revocation_cases());
     assert_eq!((report.executed(), report.failed(), calls), (4, 4, 4));
+}
+
+#[test]
+fn session_lineage_revocation_table_has_one_case_and_unknown_is_a_failure() {
+    // seed の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::session::lineage_revocation_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
 }
 
 #[test]
