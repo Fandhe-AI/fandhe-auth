@@ -19,7 +19,7 @@ use super::memory_flow_store::MemoryFlowStateStore;
 use super::plugin_check_tests::registry_of;
 use super::state_tests::Seq;
 use super::{
-    BeginRequest, BrowserBinding, ConnectionId, FlowId, FlowPurpose, FlowState,
+    BeginPorts, BeginRequest, BrowserBinding, ConnectionId, FlowId, FlowPurpose, FlowState,
     begin_external_login,
 };
 
@@ -61,8 +61,13 @@ fn other_sample() -> FlowState {
         &registry_of(&["plugin-a"]),
         FlowId::new("flow-2").unwrap(),
         expiry_at(EXP),
-        &Seq::new(),
-        &MapPort::new(),
+        BeginPorts {
+            rng: &Seq::new(),
+
+            binding: &MapPort::new(),
+
+            digest: &super::pkce_tests::NullDigest,
+        },
     )
     .unwrap()
     .into_flow_state()
