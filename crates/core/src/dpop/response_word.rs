@@ -176,6 +176,7 @@ mod tests {
     #[test]
     fn agcr_27_word_does_not_depend_on_proof_values() {
         const MARKS: [&str; 2] = ["Marker-Q9z", "Other-K3w"];
+        let mut checked = 0_usize;
         for (n, mark) in MARKS.iter().enumerate() {
             let proofs = [
                 base(n).h("typ", mark).render(),
@@ -185,16 +186,18 @@ mod tests {
                 base(n).h(mark, mark).render(),
             ];
             for text in proofs {
-                let Ok(proof) = check_compact_jwt(text.as_bytes(), 4096) else {
-                    continue;
-                };
-                let errs = [
-                    check_required_claims(&proof, 128).err(),
-                    check_typ(&proof).err(),
-                    check_alg(&proof).err(),
-                    check_jwk(&proof).err(),
-                ];
+                let mut errs = Vec::new();
+                match check_compact_jwt(text.as_bytes(), 4096) {
+                    Ok(proof) => {
+                        errs.push(check_required_claims(&proof, 128).err());
+                        errs.push(check_typ(&proof).err());
+                        errs.push(check_alg(&proof).err());
+                        errs.push(check_jwk(&proof).err());
+                    }
+                    Err(e) => errs.push(Some(e)),
+                }
                 for e in errs.into_iter().flatten() {
+                    checked += 1;
                     let w = e.response_word();
                     assert_eq!(w, e.check().response_word());
                     for m in MARKS {
@@ -203,6 +206,7 @@ mod tests {
                 }
             }
         }
+        assert!(checked > 0, "no failure was actually checked");
         assert!(check_header_count(&[]).is_err());
     }
 }
