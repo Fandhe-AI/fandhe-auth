@@ -1,0 +1,95 @@
+//! 使用済み `jti` の保管の口（AGCR-56・AGCR-23。名前は仮称・提案で、人の確認待ち）。
+//!
+//! 役割: 組込み先が実装する「一度だけ記録する」口の契約と、鍵の型を置く。時刻の口は既存の `crate::ports::Clock` を使い、
+//! 検証の入口（4/6）が 1 回読んで値で渡す（この module は時計を読まない。AUDB-16・DPOL-1）。
+//! 境界: SQL・通信を書かない。SHA-256 は `Sha256Port` で受ける（DPOL-47・LIB-21）。既定の実装は置かない（HOST-23）。
+//! 作らないもの: 保持の値と「保持 >= 窓」の検査、期限後の掃除、D14 の判定と検査の順序、口の接続。この型があることは
+//! AGCR-23・AGCR-56 を満たしたことを意味しない（ACPT-7）。
+//! TODO(TASK-428): 保持の値の宣言と検査、D14 の順序。TODO(TASK-613): 期限後の掃除の置き場。
+
+use core::fmt;
+use std::future::Future;
+
+use super::signature::SignedProof;
+use super::thumbprint::{Sha256Port, key_thumbprint};
+
+/// 使用済み記録の鍵 `(鍵の thumbprint, jti の SHA-256)`（AGCR-23・AUDB-71）。
+///
+/// 作れるのは署名の検証を通った [`SignedProof`] からだけで、未検証の proof の `jti` を使用済みにできない。
+/// `PartialEq`・`Hash`・`Display`・`Default` は付けない（一意性は保存の実装の制約で守る）。
+pub(crate) struct ReplayKey {
+    thumbprint: [u8; 32],
+    jti_sha256: [u8; 32],
+}
+
+impl ReplayKey {
+    /// `jti` は受信した文字列のバイト列そのままをハッシュする（正規化しない）。
+    pub(crate) fn from_signed(signed: &SignedProof, sha: &dyn Sha256Port) -> Self {
+        Self {
+            thumbprint: *key_thumbprint(signed.key(), sha).as_bytes(),
+            jti_sha256: sha.digest(signed.claims().jti().as_bytes()),
+        }
+    }
+
+    /// 鍵の thumbprint（32 バイト）。保存の実装が読む。
+    pub(crate) fn thumbprint_bytes(&self) -> &[u8; 32] {
+        &self.thumbprint
+    }
+
+    /// `jti` の SHA-256（32 バイト）。保存の実装が読む。
+    pub(crate) fn jti_sha256(&self) -> &[u8; 32] {
+        &self.jti_sha256
+    }
+}
+
+// SECR-11・AGCR-27: 値を出さない固定の文字列。
+impl fmt::Debug for ReplayKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ReplayKey(..)")
+    }
+}
+
+/// `record_once` の結果。
+pub(crate) enum RecordOutcome {
+    /// この呼び出しが初めて記録した。
+    Recorded,
+    /// 同じ組が既にある（上書きしない）。
+    AlreadyUsed,
+}
+
+impl fmt::Debug for RecordOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RecordOutcome(..)")
+    }
+}
+
+/// 保存の失敗の種別。原因・値は運ばない（SECR-23）。
+pub(crate) enum ReplayStoreError {
+    /// 接続できない・期限内に終わらない（HOST-24）。
+    Unavailable,
+    /// 成否が不明。成功と読まない（AUDB-28）。
+    Unknown,
+}
+
+impl fmt::Debug for ReplayStoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ReplayStoreError(..)")
+    }
+}
+
+/// 使用済み `jti` の保管の口。組込み先が実装する（HOST-21・HOST-25）。
+///
+/// - 前提: 重複なら何もしない「一度だけ」の 1 文の書き込みで、複数のインスタンスで共有する（AGCR-23・AUDB-2・AUDB-71）。
+///   「読んでから書く」2 呼び出しの形にしない。
+/// - 時刻: 引数の `now_ms`（UTC ミリ秒）だけを使い、時計を読まない（AUDB-16・AUDB-36）。
+/// - 戻り値: 初回だけ `Recorded`、2 回目以降は `AlreadyUsed`。
+/// - エラー: 失敗は `Err` で表し panic にしない。呼び出し側は `AlreadyUsed` も `Err` も拒否に倒し、再試行しない（AUDB-30）。
+/// - 保持: `iat` の窓以上（AGCR-26。値と検査は TASK-428）。鍵・値をログに出さない。
+pub(crate) trait ReplayStore: Send + Sync {
+    /// `key` を一度だけ記録する。
+    fn record_once(
+        &self,
+        key: &ReplayKey,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<RecordOutcome, ReplayStoreError>> + Send;
+}
