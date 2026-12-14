@@ -14,7 +14,7 @@ use std::fmt;
 /// - 契約の結果としての拒否: [`Rejected`](Self::Rejected)（種類は [`Rejection`]）。再試行しない契約（AUDB-30。試験は #711）
 /// - 成否不明: [`Unknown`](Self::Unknown)
 ///
-/// 欄を持たず、SQLSTATE・ロックの名前・秘密値を運べない（SECR-23）。
+/// 保持するのは欄を持たない [`Rejection`] だけで、SQLSTATE・ロックの名前・秘密値を運べない（SECR-23）。
 /// 内部の分類で、利用者への応答にそのまま出さない（THRT-25）。
 ///
 /// 外の crate では網羅の `match` を書けない（`LIB-22`）。
