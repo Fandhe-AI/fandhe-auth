@@ -3,8 +3,8 @@
 //! 役割: D7 を通った [`SignedProof`] に、D8・D9・D11・D12・D13 と、nonce の鍵の取得、D14 の記録を、4 つの口
 //! （`Clock`・`ReplayStore`・`NonceKeyProvider`・`PublicUrlResolver`）経由で順に掛ける。口は 4 つとも必須で、
 //! 既定の実装・省略できる形を置かない（HOST-23）。依存を渡さずに呼ぶ経路は型で 0 件にする（AGCR-56）。
-//! 作らないもの: D1〜D6 の接続（TASK-431・AGCR-29 の人の確認待ち）、nonce の検証（TASK-429）、窓・長さの値と
-//! 検査（TASK-428）、対外の種類への写し（TASK-430）。成功は受理ではなく、受理を返す経路は 0 件のまま（ACPT-7）。
+//! 作らないもの: D1〜D6 の接続（TASK-431・AGCR-29 の人の確認待ち）、nonce の検証（TASK-429）、長さの値の宣言
+//! （#541）、対外の種類への写し（TASK-430）。成功は受理ではなく、受理を返す経路は 0 件のまま（ACPT-7）。
 
 use core::fmt;
 use std::future::Future;
@@ -15,7 +15,8 @@ use super::DpopError;
 use super::ath::check_ath;
 use super::cnf::check_cnf_jkt;
 use super::htu::check_htu;
-use super::iat::{IatWindow, check_iat};
+use super::iat::check_iat;
+use super::limits::DpopLimits;
 use super::method::check_htm;
 use super::nonce_key::{NonceKeyError, NonceKeyProvider};
 use super::public_url::{PublicUrlResolver, RequestPath};
@@ -109,16 +110,16 @@ where
     ///
     /// - 入力は D7 を通った `signed` だけ（AGCR-17）。時計は 1 回だけ読む（AUDB-16）。
     /// - D14 の記録は最後で、他の検査で落ちる proof の `jti` を消費しない。どの口の失敗も拒否で、再試行しない。
-    /// - `window` は呼び出し側が渡す（既定値を持たない。TASK-428）。
+    /// - `limits` は窓と保持の関係を検査済みの組で、検査していない組は渡せない（AGCR-56 の (b)・AGCR-26）。既定値を持たない。
     pub(crate) fn check_with_ports<'a>(
         &'a self,
         signed: &SignedProof,
         request: &ProofRequest<'_>,
-        window: IatWindow,
+        limits: DpopLimits,
         sha: &dyn Sha256Port,
     ) -> impl Future<Output = Result<PortsChecked, PortCheckError>> + Send + use<'a, C, R, N, P> + 'a
     {
-        let sync_part = self.sync_checks(signed, request, window, sha);
+        let sync_part = self.sync_checks(signed, request, limits, sha);
         let nonce_key = &self.nonce_key;
         async move {
             let record = sync_part?;
@@ -142,7 +143,7 @@ where
         &'a self,
         signed: &SignedProof,
         request: &ProofRequest<'_>,
-        window: IatWindow,
+        limits: DpopLimits,
         sha: &dyn Sha256Port,
     ) -> Result<impl Future<Output = JtiUse> + Send + use<'a, C, R, N, P> + 'a, PortCheckError>
     {
@@ -153,7 +154,7 @@ where
             .resolve(request.path)
             .map_err(|_| PortCheckError::Proof(DpopError::Htu))?;
         check_htu(signed, trusted.as_str())?;
-        check_iat(signed, now_ms, window)?;
+        check_iat(signed, now_ms, limits.window())?;
         if let ProofSite::Resource {
             access_token,
             cnf_jkt,
