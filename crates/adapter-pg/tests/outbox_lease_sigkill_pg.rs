@@ -3,7 +3,8 @@
 //! 子プロセスは、この試験のバイナリを引数付きで起動し直したもの（`outbox_sender_child`）。接続先は stdin の 1 行で渡し、
 //! argv・環境変数に置かない（SECR-6）。役割を環境変数・feature で切り替えない（DPOL-30〜32）。
 //! 子の入口は argv に自分の名前があるときだけ動き、`make it-db` の `--ignored` の全件の流しでは何もしない。
-//! 規模・期限・止まるまでの件数は試験の値で要件の値ではない（AUDB-23）。回復時間の測定は #790、変異は #789。
+//! 規模・期限・止まるまでの件数は試験の値で要件の値ではない（AUDB-23）。(3) で回復時間の最大値を測る（#790）。
+//! 期限以下かは記録だけで合否に入れない（判定は人。ACPT-7）。
 //! 参照実装での合格は `AUDB-22` の確定にも組込み先の合格にも数えない（ACPT-7）。出力・失敗の文言は件数だけ（SECR-23〜27）。
 #![cfg(unix)]
 
@@ -48,6 +49,10 @@ const KILL_AFTER_SENT: usize = 2_000;
 const EV: &str = "outbox-event ";
 /// 子の送信者 ID の印（`outbox_lease_contract_pg` の 0xB1・0xB2 と分ける）。
 const SENDER_TAG: u8 = 0xB3;
+/// 回復時間の測定（(3)）の値。どれも試験の値で要件の値ではない（AUDB-23）。
+const RECOVERY_LEASES_MS: [u32; 3] = [2_000, 5_000, 10_000];
+const RECOVERY_ROUNDS: usize = 2;
+const RECOVERY_NOTICES: usize = 4_000;
 /// 待ちの上限。
 const WAIT_LIMIT: Duration = Duration::from_secs(120);
 
@@ -134,7 +139,7 @@ async fn pause(ms: u64) {
 
 /// 子の入口。親が引数付きで起動し直したときだけ動く。stdin の 1 行目の設定で、送信者 8 本を動かす。
 ///
-/// 設定は `host port user dbname password proc_no park_after`（欄は hex、数は 10 進）。stdin が閉じたら停止する。
+/// 設定は `host port user dbname password proc_no park_after lease_ms`（欄は hex、数は 10 進）。stdin が閉じたら停止する。
 /// `park_after` が 0 でなければ、各送信者はその件数を完了まで送った後の次の貸出で、完了せずに止まり続ける。
 #[test]
 #[ignore = "child entry: spawned by the parent test"]
@@ -147,13 +152,15 @@ fn outbox_sender_child() {
         return;
     }
     let f: Vec<&str> = line.split_whitespace().collect();
-    assert_eq!(f.len(), 7, "child config");
+    assert_eq!(f.len(), 8, "child config");
     let text = |i: usize| String::from_utf8(unhex(f[i]).expect("hex")).expect("utf8");
     let (host, user, dbname) = (text(0), text(2), text(3));
     let password = SecretString::new(text(4));
     let port: u16 = f[1].parse().expect("port");
     let proc_no: u8 = f[5].parse().expect("proc");
     let park_after: usize = f[6].parse().expect("park");
+    let lease_ms: u32 = f[7].parse().expect("lease");
+    let lease = NonZeroU32::new(lease_ms).expect("lease nonzero");
     // SECR-10・SECR-22: 設定の行（パスワードの hex を含む）は使い終えたら包んで破棄し、消去する。
     drop(f);
     drop(SecretString::new(line));
@@ -176,12 +183,13 @@ fn outbox_sender_child() {
             .connect_with(connect_options(&host, port, &user, &dbname, &password))
             .await
             .expect("connect");
+        emit("ready");
         let store = Arc::new(Store(PgRevocationStore::new(pool.clone())));
         let mut tasks = Vec::new();
         for s in 0..SENDERS {
             let (store, stop) = (Arc::clone(&store), Arc::clone(&stop));
             tasks.push(tokio::spawn(child_sender(
-                store, proc_no, s, park_after, stop,
+                store, proc_no, s, park_after, lease, stop,
             )));
         }
         let mut total = OutboxSenderOutcome::default();
@@ -211,11 +219,11 @@ async fn child_sender(
     proc_no: u8,
     s: usize,
     park_after: usize,
+    lease: NonZeroU32,
     stop: Arc<AtomicBool>,
 ) -> OutboxSenderOutcome {
     let id = OutboxSenderId::new(vec![SENDER_TAG, proc_no, u8::try_from(s).expect("small")])
         .expect("id");
-    let lease = NonZeroU32::new(LEASE_MS).expect("nonzero");
     let mut total = OutboxSenderOutcome::default();
     let mut sent_here = 0usize;
     loop {
@@ -255,6 +263,9 @@ async fn child_sender(
 #[derive(Default)]
 struct ChildState {
     sent: Vec<OutboxJti>,
+    /// `sent` と同じ順に、行を受け取った時刻。
+    sent_at: Vec<Instant>,
+    ready: bool,
     parked: usize,
     summary: Option<(usize, usize, usize)>,
     truncated: usize,
@@ -276,6 +287,7 @@ fn read_events(out: impl Read, state: &Mutex<ChildState>) {
             Ok(0) | Err(_) => return,
             Ok(_) => {}
         }
+        let got_at = Instant::now();
         let mut st = state.lock().expect("state");
         if buf.last() != Some(&b'\n') {
             // kill で切れた末尾の行は数えない（完了の前に書くので、その件は取り直しで再送される）。
@@ -294,7 +306,10 @@ fn read_events(out: impl Read, state: &Mutex<ChildState>) {
         if let Some(h) = body.strip_prefix("sent ") {
             if let Some(j) = unhex(h).and_then(OutboxJti::new) {
                 st.sent.push(j);
+                st.sent_at.push(got_at);
             }
+        } else if body == "ready" {
+            st.ready = true;
         } else if body == "parked" {
             st.parked += 1;
         } else if let Some(rest) = body.strip_prefix("summary ") {
@@ -309,7 +324,12 @@ fn read_events(out: impl Read, state: &Mutex<ChildState>) {
     }
 }
 
-fn spawn_sender_process(ep: &DatabaseEndpoint, proc_no: u8, park_after: usize) -> SenderProcess {
+fn spawn_sender_process(
+    ep: &DatabaseEndpoint,
+    proc_no: u8,
+    park_after: usize,
+    lease_ms: u32,
+) -> SenderProcess {
     let exe = std::env::current_exe().expect("current exe");
     let mut child = Command::new(exe)
         .args([
@@ -330,7 +350,7 @@ fn spawn_sender_process(ep: &DatabaseEndpoint, proc_no: u8, park_after: usize) -
     // SECR-10・SECR-30・SECR-33: パスワードの hex も設定の行も生成直後に包み、送信の引数だけで借りて直後に破棄する。
     let pw_hex = SecretString::new(hex(ep.password.expose().as_bytes()));
     let cfg = SecretString::new(format!(
-        "{} {} {} {} {} {proc_no} {park_after}\n",
+        "{} {} {} {} {} {proc_no} {park_after} {lease_ms}\n",
         hex(ep.host.as_bytes()),
         ep.port,
         hex(ep.user.as_bytes()),
@@ -423,21 +443,21 @@ async fn run_without_kill(pool: &PgPool, store: &Store, ep: &DatabaseEndpoint) -
     let seeded = seed_outbox_notices(store, 0xB4, NOTICES)
         .await
         .expect("seed");
-    let mut a = spawn_sender_process(ep, 0, 0);
-    let mut b = spawn_sender_process(ep, 1, 0);
+    let mut a = spawn_sender_process(ep, 0, 0, LEASE_MS);
+    let mut b = spawn_sender_process(ep, 1, 0, LEASE_MS);
     wait_for("drain", || async { open_count(pool).await == 0 }).await;
     let (sa, oa, ta) = a.stop_and_finish();
     let (sb, mut ob, tb) = b.stop_and_finish();
     ob.merge(&oa);
-    let leftover = probe_leftover(store).await;
+    let leftover = probe_leftover(store, LEASE_MS).await;
     tally_outbox_sends_after_kill(&seeded, &sa, &sb, &[], &ob, leftover, ta + tb)
 }
 
 /// 期限切れの取り直しでまだ貸せる件数（0 か 1）。
-async fn probe_leftover(store: &Store) -> usize {
+async fn probe_leftover(store: &Store, lease_ms: u32) -> usize {
     let id = OutboxSenderId::new(vec![0xB6]).expect("id");
-    let lease = NonZeroU32::new(LEASE_MS).expect("nonzero");
-    let at = wall_ms() + i64::from(LEASE_MS) + 1;
+    let lease = NonZeroU32::new(lease_ms).expect("nonzero");
+    let at = wall_ms() + i64::from(lease_ms) + 1;
     usize::from(
         store
             .lease_outbox_notice(&id, at, lease)
@@ -452,8 +472,8 @@ async fn run_with_sigkill(pool: &PgPool, store: &Store, ep: &DatabaseEndpoint) -
     let seeded = seed_outbox_notices(store, 0xB5, NOTICES)
         .await
         .expect("seed");
-    let mut survivor = spawn_sender_process(ep, 0, 0);
-    let mut victim = spawn_sender_process(ep, 1, PARK_AFTER);
+    let mut survivor = spawn_sender_process(ep, 0, 0, LEASE_MS);
+    let mut victim = spawn_sender_process(ep, 1, PARK_AFTER, LEASE_MS);
 
     // 止める前の状態: 8 本が止まり、貸出を持つ未完了の行があり、送出が規模の途中まで進んでいる。
     let start = Instant::now();
@@ -492,7 +512,7 @@ async fn run_with_sigkill(pool: &PgPool, store: &Store, ep: &DatabaseEndpoint) -
         let st = victim.state.lock().expect("state");
         (st.sent.clone(), st.truncated)
     };
-    let leftover = probe_leftover(store).await;
+    let leftover = probe_leftover(store, LEASE_MS).await;
 
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -512,6 +532,156 @@ async fn run_with_sigkill(pool: &PgPool, store: &Store, ep: &DatabaseEndpoint) -
         leftover,
         truncated_s + truncated_v,
     )
+}
+
+/// 回復時間の 1 回分の測定結果（件数と ms だけ。`jti` は持たない。SECR-23〜27）。
+struct RecoverySample {
+    held: usize,
+    max_after_kill_ms: u64,
+    max_after_expiry_ms: i64,
+    min_held_age_ms: i64,
+    within_lease: bool,
+}
+
+fn to_ms(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// 指定した送信者が貸出を持つ未完了の行の `jti` と、貸出の期限（壁時計の ms）。
+async fn held_with_expiry(pool: &PgPool, proc_no: u8) -> Vec<(OutboxJti, i64)> {
+    let rows: Vec<(Vec<u8>, i64)> = sqlx::query_as(
+        "SELECT jti, lease_expires_at_ms FROM outbox_notices WHERE leased_by = ANY($1) AND completed_at_ms IS NULL",
+    )
+    .bind(sender_ids(proc_no))
+    .fetch_all(pool)
+    .await
+    .expect("held with expiry");
+    rows.into_iter()
+        .filter_map(|(j, e)| OutboxJti::new(j).map(|j| (j, e)))
+        .collect()
+}
+
+/// SIGKILL から、止めた側の貸出の行が生き残り側の送出に現れるまでの時間を測る（AUDB-23）。
+/// 始点は `FaultTimeline` の事象の時刻、終点は親が `sent` の行を受け取った時刻。
+/// 長めに出る測り方で、kill の時機は調整しない。期限以下かは記録だけで合否に入れない（ACPT-7）。
+/// 測定が無効（標本 0・kill 前の取り直し・SIGKILL でない終了など）のときだけ panic する。
+async fn run_recovery_measurement(
+    pool: &PgPool,
+    store: &Store,
+    ep: &DatabaseEndpoint,
+    lease_ms: u32,
+) -> RecoverySample {
+    sqlx::query("DELETE FROM outbox_notices")
+        .execute(pool)
+        .await
+        .expect("reset");
+    let mut survivor = spawn_sender_process(ep, 2, 0, lease_ms);
+    let mut victim = spawn_sender_process(ep, 3, 1, lease_ms);
+    // 両方が起きてから投入する（先に投入すると、先に起きた側が全件を取りうる）。
+    let start = Instant::now();
+    while !(survivor.state.lock().expect("state").ready
+        && victim.state.lock().expect("state").ready)
+    {
+        assert!(start.elapsed() < WAIT_LIMIT, "timeout: children ready");
+        pause(20).await;
+    }
+    let seeded = seed_outbox_notices(store, 0xB7, RECOVERY_NOTICES)
+        .await
+        .expect("seed");
+    loop {
+        if victim.state.lock().expect("state").parked == SENDERS {
+            break;
+        }
+        assert!(start.elapsed() < WAIT_LIMIT, "timeout: pre-kill state");
+        pause(20).await;
+    }
+    let held = held_with_expiry(pool, 3).await;
+    assert!(!held.is_empty(), "no leased open notice before kill");
+
+    let origin = Instant::now();
+    let wall_at_origin = wall_ms();
+    let mut tl = FaultTimeline::start(origin, SystemTime::now()).expect("timeline");
+    assert!(
+        held.iter().all(|(_, e)| *e > wall_at_origin),
+        "lease expired before kill"
+    );
+    victim.handle.sigkill(&mut tl).expect("sigkill");
+    let exit = victim
+        .handle
+        .wait_exit(Duration::from_secs(30))
+        .expect("victim exits");
+    assert_eq!(
+        (exit.signal, exit.code),
+        (Some(9), None),
+        "victim killed by SIGKILL"
+    );
+    assert_eq!(
+        held_with_expiry(pool, 3).await.len(),
+        held.len(),
+        "held after kill"
+    );
+    victim.join_reader();
+
+    wait_for("recovery", || async { open_count(pool).await == 0 }).await;
+    let (survivor_sent, outcome, truncated_s) = survivor.stop_and_finish();
+    let first_sent: Vec<(OutboxJti, Instant)> = {
+        let st = survivor.state.lock().expect("state");
+        st.sent
+            .iter()
+            .cloned()
+            .zip(st.sent_at.iter().copied())
+            .collect()
+    };
+    let (victim_sent, truncated_v) = {
+        let st = victim.state.lock().expect("state");
+        (st.sent.clone(), st.truncated)
+    };
+    let leftover = probe_leftover(store, lease_ms).await;
+
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let record = tl
+        .finish(UtcTimestamp::from_unix_seconds(secs))
+        .map_err(|_| "finish")
+        .expect("timeline finish");
+    assert_eq!(record.events().len(), 1, "one injection");
+    let kill_off = Duration::from_millis(record.events()[0].offset_ms);
+    let kill_at = origin + kill_off;
+    let kill_wall = wall_at_origin.saturating_add(i64::try_from(kill_off.as_millis()).unwrap_or(0));
+
+    let mut max_after_kill = 0u64;
+    let mut max_after_expiry = i64::MIN;
+    let mut min_age = i64::MAX;
+    for (jti, expires) in &held {
+        let at = first_sent
+            .iter()
+            .find(|(j, _)| j == jti)
+            .map(|(_, t)| *t)
+            .expect("held notice not re-sent by survivor");
+        let after_kill = to_ms(at.saturating_duration_since(kill_at));
+        max_after_kill = max_after_kill.max(after_kill);
+        let since_kill = i64::try_from(after_kill).unwrap_or(i64::MAX);
+        max_after_expiry = max_after_expiry.max(kill_wall.saturating_add(since_kill) - expires);
+        min_age = min_age.min(kill_wall - (expires - i64::from(lease_ms)));
+    }
+    let tally = tally_outbox_sends_after_kill(
+        &seeded,
+        &victim_sent,
+        &survivor_sent,
+        &held.iter().map(|(j, _)| j.clone()).collect::<Vec<_>>(),
+        &outcome,
+        leftover,
+        truncated_s + truncated_v,
+    );
+    assert!(tally.is_clean_after_kill(), "{tally:?}");
+    RecoverySample {
+        held: held.len(),
+        max_after_kill_ms: max_after_kill,
+        max_after_expiry_ms: max_after_expiry,
+        min_held_age_ms: min_age,
+        within_lease: max_after_kill <= u64::from(lease_ms),
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -550,6 +720,28 @@ async fn outbox_recovers_from_sigkill_without_loss() {
     let t1 = run_with_sigkill(&pool, &store, &ep).await;
     eprintln!("outbox sigkill tally: {t1:?}");
     assert!(t1.is_clean_after_kill(), "{t1:?}");
+
+    // (3) 回復時間の最大値（#790）。同じバイナリの別の試験にすると並列に走って計時が乱れるので、
+    // (1)(2) の後に直列で流す。期限以下かは記録だけで、合否に入れない。
+    for lease_ms in RECOVERY_LEASES_MS {
+        let mut worst = 0u64;
+        for round in 0..RECOVERY_ROUNDS {
+            let r = run_recovery_measurement(&pool, &store, &ep, lease_ms).await;
+            worst = worst.max(r.max_after_kill_ms);
+            eprintln!(
+                "outbox recovery lease_ms={lease_ms} round={round} held={} max_after_kill_ms={} max_after_expiry_ms={} min_held_age_ms={} within_lease={}",
+                r.held,
+                r.max_after_kill_ms,
+                r.max_after_expiry_ms,
+                r.min_held_age_ms,
+                r.within_lease
+            );
+        }
+        eprintln!(
+            "outbox recovery summary lease_ms={lease_ms} max_after_kill_ms={worst} within_lease={}",
+            worst <= u64::from(lease_ms)
+        );
+    }
 
     // 参照実装だけが持つ確認: 未完了の行が残らない。
     assert_eq!(open_count(&pool).await, 0);
