@@ -3,13 +3,11 @@
 //! 同時登録のケース（ADB-1・AUDB-8）は戻り値だけで判定する。行数の確認は参照実装の試験が持つ。
 //! 実際の複数接続の並行は実装側（接続プール）が担い、ここは future を同時に poll して出す。
 
+use super::{StoreFuture, join_all};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     CredentialId, CredentialStore, NewCredential, PrincipalId, Rejection, StoreError,
 };
-use std::future::Future;
-use std::pin::Pin;
-use std::task::Poll;
 
 /// 同じ credential ID に同時に出す登録の本数（本人ごとに 1 本。128 人分は u8 に収まる）。
 const PARALLEL: usize = 64;
@@ -17,32 +15,6 @@ const PARALLEL: usize = 64;
 const ATTEMPTS: usize = 100;
 /// このケースの ID の先頭に置く印。ほかのケースと衝突させない。
 const ID_TAG: u8 = 0xA1;
-
-type StoreFuture<'a> = Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>>;
-type Slot<'a, T> = (Pin<Box<dyn Future<Output = T> + Send + 'a>>, Option<T>);
-
-/// ランタイムを持たない join。表の順に poll し、全部終わったら結果を順に返す。
-fn join_all<'a, T: Send + 'a>(
-    futs: Vec<Pin<Box<dyn Future<Output = T> + Send + 'a>>>,
-) -> impl Future<Output = Vec<T>> + Send + 'a {
-    let mut slots: Vec<Slot<'a, T>> = futs.into_iter().map(|f| (f, None)).collect();
-    std::future::poll_fn(move |cx| {
-        let mut pending = false;
-        for (fut, out) in slots.iter_mut() {
-            if out.is_none() {
-                match fut.as_mut().poll(cx) {
-                    Poll::Ready(v) => *out = Some(v),
-                    Poll::Pending => pending = true,
-                }
-            }
-        }
-        if pending {
-            Poll::Pending
-        } else {
-            Poll::Ready(slots.iter_mut().filter_map(|(_, o)| o.take()).collect())
-        }
-    })
-}
 
 /// credentialの契約のケース表。
 pub fn cases<S: CredentialStore>() -> Vec<Case<S>> {
