@@ -43,6 +43,7 @@ implement-review・implement-review-pr・create-pr 等）。サブエージェ�
 | HTML の出力の SafeHtml への限定 | `make html-scan` | `crates/` の本番メンバーで H0〜H3 が 0 件（終了コード 0）。発見的な走査で、人のレビュー（TASK-83）の代わりにならない。`make check` への結線は #5802（UISF-2・UISF-18・TASK-771。名前は暫定） |
 | 秘密値の型の実装の数 | `make secret-impl` | S1 がちょうど 1 件（`crates/secret`）・S2 が 0 件（終了コード 0）。発見的な走査で、人のレビュー（TASK-83）の代わりにならず、SECR-31 を確定にしない。`make check` にも入る（TASK-511 8/8。SECR-15・TASK-511。名前は暫定） |
 | 契約テストの本体の語・DB 契約の trait の形（`crates/db-tests/`・`crates/core/src/db_contract*`） | `make db-contract` | W1・G1〜G3 が 0 件で検査不能も無い（終了コード 0）。発見的な走査で、人のレビュー（TASK-83）の代わりにならず、AUDB-1・AUDB-3 を確定にしない。`make check` にも入る（TASK-584 8/8。名前は暫定） |
+| 監査の記録が持つ内部 ID の外への出口（`crates/*/src/`） | `make audit-ids` | R1〜R3 が 0 件で検査不能も無い（終了コード 0。1 = 違反か自己試験の失敗、2 = 検査不能）。発見的な走査で、人のレビュー（TASK-83）の代わりにならず、AAUD-42 を確定にしない。`make check` への結線は #5589（TASK-785 4/4）で、今は入らない（名前は暫定） |
 | Plugin の引数の範囲 | `make plugin-args` | 自己試験が通り、`crates/` の P1〜P3 が 0 件（終了コード 0。1 = 違反か自己試験の失敗、2 = 検査不能。trait が無い間は 2 で、合格として扱わない）。発見的な走査で、人のレビュー（TASK-83）の代わりにならない。`make check` には入れない（PLG-20・TASK-737 2/6。名前は暫定） |
 | cargo-audit が読む設定 | `make audit-cfg`（取得の前）・`make audit-cfg-nofetch`（`--no-fetch` の前） | 承認していない `audit.toml` が無いことの検査。後者は advisory-db の状態も確かめる（DPOL-33・DPOL-34・TASK-679。名前は暫定） |
 | `lefthook.yml`・`scripts/hooks/` の時間予算 | `time lefthook run pre-commit --all-files` | `./git-hooks.md` の時間予算の確認 |

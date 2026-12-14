@@ -74,3 +74,45 @@ base の木で、対象は core・secret・db-tests・client・plugin-oidc の `
 - 発見的な grep で、人のレビュー（`TASK-83`）の代わりにならない。型がある・無いことは外へ出ないことの証明ではなく、`AAUD-42` を満たしたことも意味しない。
 - 人が決める点: 区分の確定、`AuditReadBack`・`plugin-oidc`・adapter-pg を走査に含めるか、
   `AuditRecordView`・カーソルの型の追跡先、`AuthEvent` の将来の欄を外へ出す経路と読むか。
+
+## 2/4 走査の仕組み（#5587）
+
+`scripts/check-audit-ids.sh`（入口は `make audit-ids`。名前は暫定）を足した。基準の `origin/main` は `1ef84be2`。
+`make check`・CI への結線と結果の記録は 4/4（#5589）、違反を入れる負の試験は 3/4（#5588）で、この節では行わない。
+発見的な走査で、人のレビュー（`TASK-83`）の代わりにならず、`AAUD-42` を確定にしない（`ACPT-7`）。照会・エクスポートの口は組込み先が持ち、本体は持たない。
+
+### 規則（暫定。判定は人）
+
+| 規則 | 内容 | 合否 |
+| --- | --- | --- |
+| R0 | 番兵の型・ファイル（`PrincipalId`・`AuditActor`・`AuditTarget`・`AuditStore`・db-tests の `contract/audit.rs`）が無ければ検査不能（2） | 2 |
+| R1a | 境界 B の外の公開の口の fn の戻り値が T を含む | 合否 |
+| R1b | 境界 B の外の pub struct の pub の欄・pub enum の中身が T を含む | 合否 |
+| R1c | 名前が `View` で終わるか `Export` を含む型の定義と、その impl の公開の口の戻り値が T を含む（境界の内外を問わない） | 合否 |
+| R2 | 公開の口の fn・trait の名前が監査の照会・エクスポートの形。`crates/db-tests/src/contract*` のものは X2 | R2 は合否、X2 は参考 |
+| R3a〜R3d | Cursor を含む型が形を見せる・公開の口の戻り値・cursor 名の引数と欄の型が整数・タプル・T・定義が T を含む | 合否 |
+
+- 境界 B（保存の契約の口）: core の `db_contract.rs` と `db_contract/`、db-tests の `contract.rs` と `contract/`。内部 ID は保存の契約の口を通ってよい（`AAUD-2`・`AAUD-4`）。個別の例外の許可リストは作らない。
+- T: `PrincipalId`・`AuditActor`・`AuditTarget`、名前の形（`AuthEventId`・`Internal*Id`・`*InternalId`）、定義が T を含む型の閉包。
+- 範囲: `core`・`secret`・`db-tests`・`client`・`plugin-oidc`・`backend` の `src/`（本番）。試験専用メンバーは規則ごとの件数だけを参考に出す。
+
+### 今の木の結果
+
+- `scripts/check-audit-ids.sh`: 終了コード 0。R1a〜R3d はすべて 0 件、検査不能 0。
+- T は 9 名（上の基本 3 つと、閉包で入った `InvitationRedemption`・`NewAuditEntry`・`NewCredential`・`PresentedRecoveryCode`・`ReadBackAuditEntry`・`SessionOriginRevocation`）。
+- X2 は 2 件（db-tests の `AuditReadBack` と `read_back_audit_entries`。試験専用で、合否に入れていない）。
+- 対象の数: View・Export の型 4、Cursor の型 0。0 件の規則は「対象が無い」ことを表すだけで、満たした証明ではない。
+- 手で違反を入れた確認（worktree の中で一時的に足して戻した）: 境界の外の `pub fn` が T を返す形で R1a・R1c、`AuditStore` に `list_audit_entries` で R2、`pub struct ExportCursor { pub pos: u64 }` で R3a。いずれも終了コード 1。
+- 自己試験（陰性対照・規則ごとの陽性対照・番兵の欠け・括弧の不対応）は毎回先に流れ、期待を変えると終了コード 1 になることを確かめた。
+
+### 限界
+
+マクロが作る項目・`include!`・`#[path]`・`mod x;` で分けたファイル・where 句の中・`dyn Trait` の先で T を返す形・行頭にない `cfg(test)` の別形は見えない。
+秘密値（`AAUD-32`）と他の sector の値は範囲外。BSD awk は未検証。
+
+### 人が決めること（判定は人）
+
+- 境界 B の線引き、T の名前の形、規則 ID とターゲット名（判定: 人）。
+- `AuditReadBack`（試験専用）を合否に入れるか（判定: 人）。
+- `plugin-oidc`・`backend` を本番として数えたこと（`check-crypto-primitives.sh` の分類に合わせた。判定: 人）。
+- `AuditRecordView`・カーソルの型の追跡先と、`AuthEvent` に内部 ID の欄を足すとき（`TASK-752`）の扱い（判定: 人）。
