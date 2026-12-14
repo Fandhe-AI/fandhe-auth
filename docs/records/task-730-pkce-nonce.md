@@ -89,9 +89,26 @@
 - `BeginOutcome`・`FlowState` に欄を足すときは、既存の `compile_fail` の doctest と `flow_store` の契約の試験を通す。
 - 落ちた試験を通すために期待を緩めない（`AUDB-6`）。
 
+## 2/8 code_verifier と code_challenge の生成（#5457）
+
+置き場は `crates/core/src/external_login/pkce.rs`（仮称〔提案〕。crate 内で、公開は `TASK-793`）。`begin_external_login`・`FlowState` には結線していない。
+
+- 実装: `CodeVerifier`（`SecretString` を持つ。`Debug` は固定の文字列）・`generate_code_verifier`（`Rng` から取り、失敗なら何も作らず `RngError`）・
+  `ChallengeMethod`（列挙子は `S256` の 1 つだけ）・`CodeChallenge`・`code_challenge`（S256 固定）。
+- 満たした要件: R1（`PLG-6`・`HOST-2`）と、R2 の本体の部分（方式の選択・`plain`・緩める設定・feature を置かない）。
+- 未決を〔提案〕で置いた点（決まったものではない。`ACPT-7`）:
+  - 7 章の 1: `code_challenge` の計算を本体の部品として置いたが、Plugin 側の計算（`TODO(TASK-739)`）は消していない。
+  - 7 章の 2: SHA-256 の口に `dpop` の `Sha256Port` を共用した（`dpop` の `thumbprint`・`base64url` を crate 内で見えるようにした）。最終の形は人が決める。
+  - 7 章の 4: 乱数 32 バイト（16 進 64 文字）は仮の値。範囲（43〜128 文字・128 ビット以上）だけを const で縛った。
+  - 7 章の 5: 名前・置き場は仮称。
+- 残り: R3（認可の要求への付与）は 3/8、R4・R5（暗号化した保存・交換での利用）は 4/8 と `TASK-793`、nonce は 5/8 以降。
+- 確かめたコマンド: `make lint`・`make test`・`make check`・`make crypto-scan`・`make secret-scan` がいずれも終了コード 0。
+  試験の合格は `PLG-6` を満たした証拠ではなく、ステータスは検討中のまま（`CG-2`）。RFC 7636 付録 B の値での照合は入れていない。
+  セキュリティ監査（`security-auditor`）は未実施（自己確認のみ）。
+
 ## 2/8 以降（見出しだけ）
 
-- 2/8（#5457）
+- 2/8（#5457）: 前の節に書いた
 - 3/8（#5458）
 - 4/8（#5459）
 - 5/8（#5460）
