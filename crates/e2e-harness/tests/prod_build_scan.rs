@@ -19,13 +19,14 @@ const PROD: [&str; 6] = [
     "fandhe-auth-plugin-oidc",
     "fandhe-auth-backend",
 ];
-const TEST_ONLY: [&str; 7] = [
+const TEST_ONLY: [&str; 8] = [
     "fandhe-auth-rp-stub",
     "fandhe-auth-console-stub",
     "fandhe-auth-it-harness",
     "fandhe-auth-e2e-harness",
     "fandhe-auth-load-harness",
     "fandhe-auth-trial-deps",
+    "fandhe-auth-adapter-pg",
     "fandhe-auth-minimal-host",
 ];
 const HARNESS_MARKS: [&str; 5] = [

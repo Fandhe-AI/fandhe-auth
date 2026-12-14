@@ -17,3 +17,4 @@ require_cmd openssl
 cd "${ROOT_DIR}"
 
 cargo test -p fandhe-auth-it-harness --locked -- --ignored
+cargo test -p fandhe-auth-adapter-pg --locked -- --ignored
