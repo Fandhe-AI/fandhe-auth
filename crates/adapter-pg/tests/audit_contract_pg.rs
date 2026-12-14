@@ -220,7 +220,8 @@ impl AuditTamperProbe for AppOnly {
         let pool = self.app.clone();
         async move {
             outcome(
-                sqlx::query("UPDATE audit_entries SET detail = 'tampered' WHERE kind = $1")
+                sqlx::query("UPDATE audit_entries SET detail = $1 WHERE kind = $2")
+                    .bind("tampered")
                     .bind(kind.as_str())
                     .execute(&pool)
                     .await,

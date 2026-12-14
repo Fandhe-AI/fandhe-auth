@@ -21,9 +21,9 @@
 
 `ADB-22` と `TASK-638` は各 100 回、`TASK-498` は各 200 回で食い違う。本段は `ADB-22` の形に揃えて各 100 回とした。試験の条件で、要件の値ではない（`AUDB-50` の期待は「全て拒否」）。
 
-## 追加した公開の契約（互換を保つ追加。`LIB-12`）
+## 追加した公開の契約（破壊的変更の印の対象。`LIB-12`）
 
-`AuditTamperProbe`・`AuditTamperOutcome`・`append_only_cases`・`APPEND_ONLY_ATTEMPTS`・`APPEND_ONLY_KIND`。名前とケースの id は仮称で、人が確定する。
+`AuditTamperProbe`・`AuditTamperOutcome`・`append_only_cases`・`APPEND_ONLY_ATTEMPTS`・`APPEND_ONLY_KIND`。契約テストの追加は印の免除の対象ではないため、コミットの `!` と `BREAKING CHANGE:` で告知する。名前とケースの id は仮称で、人が確定する。
 
 ## 確かめ方
 
