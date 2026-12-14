@@ -186,3 +186,14 @@ pub(super) fn run_d7(p: &Proof) -> Result<SignedProof, DpopError> {
 pub(super) fn signed(p: &Proof) -> SignedProof {
     run_d7(p).expect("D7")
 }
+
+/// 外部の実行基盤なしで future を最後まで進める（口が即座に終わる試験用）。
+pub(super) fn run<T>(f: impl std::future::Future<Output = T>) -> T {
+    let mut f = std::pin::pin!(f);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    loop {
+        if let std::task::Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+            return v;
+        }
+    }
+}
