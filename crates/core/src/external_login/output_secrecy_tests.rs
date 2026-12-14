@@ -74,6 +74,7 @@ fn begin(req: &BeginRequest, lookup: &Lookup, rng: &dyn Rng) -> Result<BeginOutc
     begin_external_login(
         req,
         lookup,
+        &super::plugin_check_tests::registry_of(&["plugin-a"]),
         FlowId::new("flow-1").unwrap(),
         1_000,
         rng,
@@ -113,6 +114,15 @@ fn begin_rejections(reg: &Registry) -> Vec<BeginError> {
             &RandRng,
         ),
         begin(&login("corp-idp"), &Lookup::Exact("corp-idp"), &DownRng),
+        begin_external_login(
+            &login("corp-idp"),
+            &Lookup::Exact("corp-idp"),
+            &super::plugin_check_tests::registry_of(&[]),
+            FlowId::new("flow-1").unwrap(),
+            1_000,
+            &RandRng,
+            &super::binding_tests::MapPort::new(),
+        ),
     ]
     .into_iter()
     .map(Result::unwrap_err)
@@ -129,9 +139,9 @@ fn begin_rejection_surface(reg: &Registry) -> Vec<String> {
 /// 外部 IdP との交換を運ぶ型（秘密の入れ物・要求・応答・通信の誤り）の面。
 fn exchange_surface(reg: &Registry) -> Vec<String> {
     let v = |k| get(reg, k);
-    let state = v(Kind::State).expose();
     let secrets = ConnectionSecrets::new(cid("corp-idp"), v(Kind::ClientSecret).clone());
-    let url = format!("https://idp.example.test/token?state={state}");
+    // SECR-25: 秘密値を URL に載せない設計。URL には登録簿の値を入れない。
+    let url = "https://idp.example.test/token".to_owned();
     let req = OutboundRequest::new(OutboundMethod::Post, url)
         .with_header(
             "authorization",
@@ -181,6 +191,8 @@ fn exchange_surface(reg: &Registry) -> Vec<String> {
 fn plg_38_begin_success_outputs_carry_no_registered_value() {
     let mut reg = registry();
     let (outs, state) = begin_success_surface(&reg);
+    // registry() は既に Kind::State を持つ。重複させず、生成した state に差し替える。
+    reg.retain(|(k, _)| *k != Kind::State);
     reg.push((Kind::State, SecretString::new(state.clone())));
     assert_clean("begin-success", &outs, &reg);
     // 陽性対照: 登録簿の値を出す面があれば数えられる。
@@ -194,13 +206,14 @@ fn plg_32_plg_38_begin_rejections_are_uniform_and_clean() {
     let reg = registry();
     let errs = begin_rejections(&reg);
     // 全ての分類を通ったことを示す。
-    let mut seen = [false; 4];
+    let mut seen = [false; 5];
     for e in &errs {
         match e.reason() {
             BeginRejectReason::ConnectionUnknown => seen[0] = true,
             BeginRejectReason::LookupMismatch => seen[1] = true,
             BeginRejectReason::PurposeNotSupported => seen[2] = true,
             BeginRejectReason::RandomUnavailable => seen[3] = true,
+            BeginRejectReason::PluginNotRegistered => seen[4] = true,
             // 結び付け・保存の拒否はこの試験の経路では出ない（binding_tests.rs・flow_store_tests.rs が確かめる）。
             BeginRejectReason::BindingMissing
             | BeginRejectReason::BindingUnavailable

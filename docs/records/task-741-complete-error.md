@@ -171,17 +171,19 @@ spec の本文・PoC のコードは逐語で写さず、ID と仮称の型名�
 - 受け入れ条件との対応: (1) 走査がある（`secrecy_scan::scan`）、(2) 今のコードで 0 件（`output_secrecy_tests` の面の 5 試験。うち 3 試験は値・長さへの非依存も確かめる。ほかに補助の確認 1 件〔`registry_values_are_fresh_per_call`〕があり、計 6 件）、
   (3) 型の差し替えの検知（`aaud_31_string_swap_is_detected`・`aaud_31_bytes_swap_is_detected`・`aaud_31_encoded_swap_is_detected`・
   `plg_38_leaky_error_display_is_detected`・`plg_38_leaky_error_source_is_detected`・`secr_11_partial_and_length_leaks_are_detected`・`aaud_31_findings_carry_no_value`）。
-- 実際の型での変異（コミットしない手作業。複製で 1 件ずつ当てた結果）:
+- 実際の型での変異: 手作業で型を変えた結果の主張だった。実行したコマンド・差し替えた型と欄・終了コードの記録が無く、再現できないため、
+  下の表は全て「未確認（#5495 の全体の確かめで、型と欄・コマンド・終了コードを記録して確かめる）」とする（`verification.md`）。
+  合格の根拠は上の(3)の試験（疑似の型による検知）だけである。
 
 | 変異 | 結果 |
 | --- | --- |
-| `BrowserBinding` の `Debug` が値を出す | 走査が落ちた |
-| `StateToken` の `Debug` が値を出す | 走査が落ちた |
-| `StateToken` の `Debug` が先頭 6 文字だけ出す | 値を替えた比較が落ちた |
-| `ConnectionSecrets` の `Debug` が値を出す | 走査が落ちた |
-| `CompleteError` の `Debug` が分類を出す | 一様さの試験が落ちた |
-| `OutboundResponse` の本文を `String` に替える | 型が合わずコンパイルが落ちた（走査より前） |
-| `PluginError` に `String` の欄を足す | `Copy` の派生が合わずコンパイルが落ちた（走査より前） |
+| `BrowserBinding` の `Debug` が値を出す | 未確認（想定: 走査が落ちた） |
+| `StateToken` の `Debug` が値を出す | 未確認（想定: 走査が落ちた） |
+| `StateToken` の `Debug` が先頭 6 文字だけ出す | 未確認（想定: 値を替えた比較が落ちた） |
+| `ConnectionSecrets` の `Debug` が値を出す | 未確認（想定: 走査が落ちた） |
+| `CompleteError` の `Debug` が分類を出す | 未確認（想定: 一様さの試験が落ちた） |
+| `OutboundResponse` の本文を `String` に替える | 未確認（想定: 型が合わずコンパイルが落ちる） |
+| `PluginError` に `String` の欄を足す | 未確認（想定: `Copy` の派生が合わずコンパイルが落ちる） |
 
 - 限界: 走査は試験に並べた型だけを見る。新しい型の足し忘れは網羅 `match` では検知できず、型の一覧の検査（`TASK-512`・`TASK-514`）が受け先。
   部品は crate 内の試験専用で、crate をまたぐ共有は公開 API が増えるため行わない。形は固定の一覧で、percent-encoding などは含まない。

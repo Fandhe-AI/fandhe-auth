@@ -81,6 +81,7 @@ fn begin(seq: &Seq, binding: &str) -> BeginOutcome {
     begin_external_login(
         &req,
         &One,
+        &super::plugin_check_tests::registry_of(&["plugin-a"]),
         FlowId::new("flow-1").unwrap(),
         EXP,
         seq,
@@ -157,6 +158,7 @@ fn begin_with_port(port: &MapPort) -> BeginOutcome {
     begin_external_login(
         &req,
         &One,
+        &super::plugin_check_tests::registry_of(&["plugin-a"]),
         FlowId::new("flow-1").unwrap(),
         EXP,
         &Seq::new(),
