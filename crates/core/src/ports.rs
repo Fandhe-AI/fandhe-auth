@@ -14,7 +14,8 @@
 //! この module があることは `HOST-1`・`HOST-2` を満たしたことを意味しない。
 //!
 //! やらないことと受け先:
-//! - 固定時計・固定乱数の代替アダプターと試験用 feature の後ろへの配置: #5250
+//! - 固定時計・固定乱数の代替アダプターは `fixed`（`#[cfg(test)]`。試験ビルドだけ）。crate の外から使える形は未定で、
+//!   `Clock` の公開の形（#5251）と一緒に決める
 //! - 契約テスト（非減少・長さ分の充填・変異）: #5251。使い方の文書: #5252
 //!
 //! 乱数の供給元が使えないときは `Err` を返し、呼び出し側は処理を始めずに失敗を返す。
@@ -110,15 +111,12 @@ impl fmt::Display for RngError {
 impl std::error::Error for RngError {}
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+pub(crate) mod fixed;
 
-    struct Fixed(i64);
-    impl Clock for Fixed {
-        fn now(&self) -> i64 {
-            self.0
-        }
-    }
+#[cfg(test)]
+mod tests {
+    use super::fixed::FixedClock;
+    use super::*;
 
     struct Failing(RngError);
     impl Rng for Failing {
@@ -142,7 +140,7 @@ mod tests {
 
     #[test]
     fn host2_ports_are_dyn_compatible_and_shared() {
-        let c: Box<dyn Clock> = Box::new(Fixed(5));
+        let c: Box<dyn Clock> = Box::new(FixedClock::new(5));
         let r: &dyn Rng = &Failing(RngError::Timeout);
         assert_eq!(c.now(), 5);
         assert_eq!(r.fill(&mut [0u8; 4]), Err(RngError::Timeout));
@@ -162,7 +160,7 @@ mod tests {
 
     #[test]
     fn usage_example_clock_returns_given_value() {
-        assert_eq!(Fixed(1_700_000_000_123).now(), 1_700_000_000_123);
+        assert_eq!(FixedClock::new(1_700_000_000_123).now(), 1_700_000_000_123);
     }
 
     #[test]
@@ -170,8 +168,8 @@ mod tests {
         // 使い方の例（本体の判定を通らない）。AUDB-16 の境界の書き方を示す。
         let expires_at = 1_000;
         let valid = |c: &dyn Clock| c.now() < expires_at;
-        assert!(valid(&Fixed(999)));
-        assert!(!valid(&Fixed(1_000)));
-        assert!(!valid(&Fixed(1_001)));
+        assert!(valid(&FixedClock::new(999)));
+        assert!(!valid(&FixedClock::new(1_000)));
+        assert!(!valid(&FixedClock::new(1_001)));
     }
 }

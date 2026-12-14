@@ -225,7 +225,14 @@ fn request(id: &str, purpose: FlowPurpose, binding: &SecretString) -> BeginReque
 }
 
 fn begin(req: &BeginRequest, lookup: &Lookup, rng: &dyn Rng) -> Result<BeginOutcome, BeginError> {
-    begin_external_login(req, lookup, FlowId::new("flow-1").unwrap(), 1_000, rng)
+    begin_external_login(
+        req,
+        lookup,
+        FlowId::new("flow-1").unwrap(),
+        1_000,
+        rng,
+        &super::binding_tests::MapPort::new(),
+    )
 }
 
 // AAUD-30: 符号化の誤りで「0 件」が空振りしないよう、既知の対で確かめる（RFC 4648 の 10 節と 16 進）。
@@ -317,6 +324,12 @@ fn plg_32_plg_38_begin_rejections_are_uniform_and_clean() {
             BeginRejectReason::LookupMismatch => seen[1] = true,
             BeginRejectReason::PurposeNotSupported => seen[2] = true,
             BeginRejectReason::RandomUnavailable => seen[3] = true,
+            // 結び付け・保存の拒否はこの試験の経路では出ない（binding_tests.rs・flow_store_tests.rs が確かめる）。
+            BeginRejectReason::BindingMissing
+            | BeginRejectReason::BindingUnavailable
+            | BeginRejectReason::StateStoreUnavailable => {
+                panic!("unexpected binding or store rejection")
+            }
         }
     }
     assert!(seen.iter().all(|s| *s), "not every rejection path was run");
