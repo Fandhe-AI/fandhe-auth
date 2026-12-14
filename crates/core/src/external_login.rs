@@ -702,6 +702,7 @@ mod completion_target;
 mod plugin_error;
 pub use plugin_error::PluginError;
 mod reauth;
+mod reauth_check;
 pub use reauth::ReauthRequirement;
 #[cfg(test)]
 mod begin_tests;
@@ -727,6 +728,8 @@ mod pkce_request_tests;
 mod pkce_tests;
 #[cfg(test)]
 mod plugin_check_tests;
+#[cfg(test)]
+mod reauth_check_tests;
 #[cfg(test)]
 mod reauth_tests;
 #[cfg(test)]

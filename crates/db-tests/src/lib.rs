@@ -21,6 +21,6 @@
 pub mod contract;
 pub mod runner;
 
-// TODO(TASK-584): make への結線は残りの段（#685）で置く（語と汎用 CRUD の trait の走査は `scripts/check-db-contract.sh`）。
+// 語と汎用 CRUD の trait の走査は `scripts/check-db-contract.sh`（`make db-contract`・`make check`）。
 // TODO(TASK-716): メモリの代替アダプターの置き場（試験用 feature または別 crate）を決める。
 // TODO(TASK-718): dev-dependencies で流せる提供形と変異を置く。
