@@ -3,7 +3,7 @@
 # 発見的な走査で、人のレビュー（TASK-83）の代わりにならない。SECR-31 は検討中で、この走査の合格を確定の根拠にしない（CG-2・ACPT-7）。
 # 検査を外す引数・環境変数・例外の許可リストは作らない（DPOL-30〜32）。make check・CI への結線は未実施（#590 = TASK-511 8/8 で扱うかを決める）。
 #
-# 対象: `git ls-files --cached --others --exclude-standard -- crates/` の *.rs と Cargo.toml の全部（試験専用 crate と trial-deps/fuzz も合否に入れる）。
+# 対象: `git ls-files --cached --others --exclude-standard -- crates/` の *.rs と Cargo.toml の全部、およびルートの Cargo.toml（S2 のみ）（試験専用 crate と trial-deps/fuzz も合否に入れる）。
 #   前処理で、コメント・文字列・raw string・文字リテラルを行番号を保って除く。
 # 用語: 生の値の欄 = 本体に String・str・OsString・CString・Bytes・BytesMut・Vec<u8>・[u8 のどれかが出る（型引数つきの struct/enum を含む）。
 #       入れ物 = 本体に SecretString が出る型（SecretString 自身を除く）。入れ物は実装に数えない。
@@ -17,7 +17,7 @@
 # 終了コード: 0 = S1 がちょうど 1 件で crates/secret/src/ の下・S2 が 0 件。
 #   1 = S1 が 2 件以上・S1 が 1 件でも場所が違う・S2 が 1 件以上・自己試験の失敗。
 #   2 = 検査不能（S1 が 0 件＝走査が効いていない・括弧の不対応・対象 0 件・crates/secret/src/lib.rs が無い・git や awk の失敗・制御文字や通常でないパス）。
-#   違反（1）と検査不能（2）が両方あるときは、S1 の 2 件以上か S2 の違反があれば 1、無ければ 2。
+#   違反（1）と検査不能（2）が両方あるときは 1 を優先する（S1 が 2 件以上・S1 が 1 件で場所が違う・S2 が 1 件以上のどれかがあれば 1、無ければ 2）。
 # 限界: 名前が中立で expose も持たない型は S1 に出ない（R1 で一部を補う）。生の欄と SecretString を混ぜた型は S1 に出ない（R2）。
 #   マクロが作る型・`use String as S` の別名・`struct` と名前の間で改行した形は見えない。BSD awk（macOS）は未検証。
 # 出力は規則 ID・件数・相対パス:行・型名だけ（ソースの行の中身・絶対パスは出さない）。
@@ -130,15 +130,17 @@ function lastseg(tok,   a, m) {
   return a[m]
 }
 
-function cargo(line) {
+function cargo(line,   q, nm) {
   sub(/#.*/, "", line)
-  if (line ~ /^[ \t]*(secrecy|secstr|secret-vault|redact|veil)[ \t]*[=.]/ ||
-      line ~ /^[ \t]*[[][^]]*dependencies[.](secrecy|secstr|secret-vault|redact|veil)[ \t]*[]]/ ||
-      line ~ /package[ \t]*=[ \t]*"(secrecy|secstr|secret-vault|redact|veil)"/)
+  q = "[\"']?"
+  nm = "(secrecy|secstr|secret-vault|redact|veil)"
+  if (line ~ ("^[ \t]*" q nm q "[ \t]*[=.]") ||
+      line ~ ("^[ \t]*[[][^]]*dependencies[.]" q nm q "[ \t]*[]]") ||
+      line ~ ("package[ \t]*=[ \t]*[\"']" nm "[\"']"))
     print "S2\t" FILENAME ":" FNR
 }
 
-function finish(f,   i, j, t, o1, c1, o2, c2, o3, c3, np, parts, cr, line, p, mm, endp, w, kw, name, tmp, rawf, gen, cont, hdr, body, tail, k, d, ch, rtxt, nm, pos) {
+function finish(f,   i, j, t, o1, c1, o2, c2, o3, c3, np, parts, cr, line, p, mm, endp, w, kw, name, tmp, rawf, gen, cont, hdr, body, tail, k, d, ch, rtxt, nm, pos, from, ikw, pre) {
   o1 = c1 = o2 = c2 = o3 = c3 = 0
   for (i = 1; i <= NL; i++) {
     t = CL[i]
@@ -167,33 +169,39 @@ function finish(f,   i, j, t, o1, c1, o2, c2, o3, c3, np, parts, cr, line, p, mm
     }
   }
   for (i = 1; i <= NL; i++) {
-    if (CL[i] !~ IMPLRE) continue
-    pos = index(CL[i], "impl") + 4
-    grab(i, pos, "impl")
-    if (GOPEN == 0) continue
-    hdr = substr(GTXT, 1, GOPEN - 1); body = substr(GTXT, GOPEN)
-    if (match(hdr, FORRE)) {
-      tail = substr(hdr, RSTART + RLENGTH)
-      if (hdr ~ /(Debug|Display)[ \t]+for[ \t]/ && match(tail, /^[ \t]*[A-Za-z0-9_:]+/)) {
-        nm = substr(tail, RSTART, RLENGTH); gsub(/[ \t]/, "", nm); nm = lastseg(nm)
-        rtxt = ""
-        for (j = i; j <= GEND; j++) rtxt = rtxt RAW[j] " "
-        if (rtxt ~ /redacted|REDACTED|[*][*][*]|len=/) R1F[cr SUBSEP nm] = 1
-      }
-    } else {
-      tail = hdr; sub(/^[ \t]+/, "", tail)
-      if (substr(tail, 1, 1) == "<") {
-        d = 0
-        for (k = 1; k <= length(tail); k++) {
-          ch = substr(tail, k, 1)
-          if (ch == "<") d++
-          else if (ch == ">" && substr(tail, k - 1, 1) != "-") { d--; if (d == 0) break }
+    from = 1
+    while (from <= length(CL[i]) && match(substr(CL[i], from), IMPLRE)) {
+      ikw = from + RSTART - 1 + index(substr(CL[i], from + RSTART - 1, RLENGTH), "impl") - 1
+      from = ikw + 4
+      pre = substr(CL[i], 1, ikw - 1)
+      sub(/unsafe[ \t]*$/, "", pre); sub(/[ \t]+$/, "", pre)
+      if (pre != "" && substr(pre, length(pre), 1) !~ /[;{}\]]/) continue
+      grab(i, ikw + 4, "impl")
+      if (GOPEN == 0) continue
+      hdr = substr(GTXT, 1, GOPEN - 1); body = substr(GTXT, GOPEN)
+      if (match(hdr, FORRE)) {
+        tail = substr(hdr, RSTART + RLENGTH)
+        if (hdr ~ /(Debug|Display)[ \t]+for[ \t]/ && match(tail, /^[ \t]*[A-Za-z0-9_:]+/)) {
+          nm = substr(tail, RSTART, RLENGTH); gsub(/[ \t]/, "", nm); nm = lastseg(nm)
+          rtxt = ""
+          for (j = i; j <= GEND; j++) rtxt = rtxt RAW[j] " "
+          if (rtxt ~ /redacted|REDACTED|[*][*][*]|len=/) R1F[cr SUBSEP nm] = 1
         }
-        tail = substr(tail, k + 1)
-      }
-      if (match(tail, /^[ \t]*[A-Za-z0-9_:]+/) && body ~ EXPRE) {
-        nm = substr(tail, RSTART, RLENGTH); gsub(/[ \t]/, "", nm); nm = lastseg(nm)
-        EXPO[cr SUBSEP nm] = 1
+      } else {
+        tail = hdr; sub(/^[ \t]+/, "", tail)
+        if (substr(tail, 1, 1) == "<") {
+          d = 0
+          for (k = 1; k <= length(tail); k++) {
+            ch = substr(tail, k, 1)
+            if (ch == "<") d++
+            else if (ch == ">" && substr(tail, k - 1, 1) != "-") { d--; if (d == 0) break }
+          }
+          tail = substr(tail, k + 1)
+        }
+        if (match(tail, /^[ \t]*[A-Za-z0-9_:]+/) && body ~ EXPRE) {
+          nm = substr(tail, RSTART, RLENGTH); gsub(/[ \t]/, "", nm); nm = lastseg(nm)
+          EXPO[cr SUBSEP nm] = 1
+        }
       }
     }
   }
@@ -214,7 +222,7 @@ function report(   d, key, nameok, ex) {
 BEGIN {
   for (c = 32; c < 127; c++) PR = PR sprintf("%c", c)
   DEFRE = "(^|[^A-Za-z0-9_#])(struct|enum|union|type)[ \t]+[A-Za-z_][A-Za-z0-9_]*"
-  IMPLRE = "^[ \t]*(unsafe[ \t]+)?impl([^A-Za-z0-9_]|$)"
+  IMPLRE = "(^|[^A-Za-z0-9_])impl([^A-Za-z0-9_]|$)"
   FORRE = "(^|[^A-Za-z0-9_])for([^A-Za-z0-9_]|$)"
   EXPRE = "fn[ \t]+(expose|reveal)[A-Za-z0-9_]*[^;{]*[^A-Za-z0-9_]self"
   NAMERE = "^Secret|(Secret|Secrets|Password|Passphrase|Pepper|Token|PrivateKey|RecoveryCode|AuthCode|DeviceCode|UserCode|Kek|Sensitive|Redacted|Zeroizing|Opaque)$"
@@ -264,6 +272,7 @@ st_run() { # <ラベル> <期待の終了コード> <期待の S1> <期待の S2
   local label="$1" want="$2" w1="$3" w2="$4" out files=() f
   out="$(mktemp "${TMP_DIR}/out.XXXXXX")"
   while IFS= read -r f; do files[${#files[@]}]="${f}"; done < <(find crates -type f | sort)
+  [ -f Cargo.toml ] && files[${#files[@]}]="Cargo.toml"
   if ! scan "${out}" "${files[@]}"; then
     log "selftest ${label}: scan failed"
     return 0
@@ -376,11 +385,40 @@ EOF
     printf '[dependencies]\nsecstr = { version = "0.5" }\n' >crates/core/Cargo.toml
     st_run s2only 1 1 1
   )
+  # 陽性: 同じ行の型定義と impl・引用符つきの依存キー・テーブル名・ルートの別名定義
+  (
+    st_case sameline
+    mkdir -p crates/secret/src
+    printf 'pub struct Holder(String); impl Holder { pub fn expose(&self) -> &str { "" } }\n' >crates/secret/src/lib.rs
+    st_run sameline 0 1 0
+  )
+  (
+    st_case quotedkey
+    mkdir -p crates/secret/src crates/core
+    printf 'pub struct SecretA(String);\n' >crates/secret/src/lib.rs
+    printf '[dependencies]\n"secrecy" = "1"\n' >crates/core/Cargo.toml
+    st_run quotedkey 1 1 1
+  )
+  (
+    st_case quotedtable
+    mkdir -p crates/secret/src crates/core
+    printf 'pub struct SecretA(String);\n' >crates/secret/src/lib.rs
+    printf '[dependencies."secstr"]\nversion = "0.5"\n' >crates/core/Cargo.toml
+    st_run quotedtable 1 1 1
+  )
+  (
+    st_case rootalias
+    mkdir -p crates/secret/src
+    printf 'pub struct SecretA(String);\n' >crates/secret/src/lib.rs
+    printf '[workspace.dependencies]\nsafe = { package = "secrecy", version = "1" }\n' >Cargo.toml
+    st_run rootalias 1 1 1
+  )
 }
 
 st_log="${TMP_DIR}/selftest.log"
-selftest 2>"${st_log}" || true
-if [ -s "${st_log}" ]; then
+st_rc=0
+selftest 2>"${st_log}" || st_rc=$?
+if [ "${st_rc}" -ne 0 ] || [ -s "${st_log}" ]; then
   cat "${st_log}" >&2
   log "error: self-test failed; the detector is not trusted"
   exit 1
@@ -411,6 +449,12 @@ while IFS= read -r -d '' f; do
     */Cargo.toml) toml_files[${#toml_files[@]}]="${f}" ;;
   esac
 done <"${list}"
+# ルートの Cargo.toml の [workspace.dependencies]（別名定義の package = "..." を含む）も S2 の対象にする
+if [ -L Cargo.toml ] || { [ -e Cargo.toml ] && [ ! -f Cargo.toml ]; }; then
+  log "error: the root Cargo.toml is not a regular file; cannot inspect"
+  exit 2
+fi
+[ -f Cargo.toml ] && toml_files[${#toml_files[@]}]="Cargo.toml"
 
 if [ "${#rs_files[@]}" -eq 0 ] || [ ! -f "${SECRET_SRC_PREFIX}lib.rs" ]; then
   log "error: no target files or ${SECRET_SRC_PREFIX}lib.rs is missing; cannot inspect"
