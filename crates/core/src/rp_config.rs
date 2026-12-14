@@ -20,7 +20,7 @@
 //! 正規形の `https://<host>[:<port>]` かつ host が RP ID と等しいか `.` + RP ID で終わる組だけを受理する。未実装の名前付き拒否
 //! （localhost #406・http #408）は `ProductionRulesPending` で拒否する（fail-closed）。
 //! 公開サフィックスの RP ID（Public Suffix List の項目そのもの。ICANN・private の両方。`com`・`co.jp`・`herokuapp.com`・
-//! `cloudfront.net` 等と、1 ラベルの名前）は `psl` 2.1.278（版は固定。利用者の決定 2026-12-14）で判定し、
+//! `cloudfront.net` 等と、1 ラベルの名前）は `psl` で判定し（下限は 2.1.278 で、版は Cargo.lock で固定する。psl を足すことは利用者の決定 2026-12-14。完全一致の固定をやめたのは監査の指摘による main の判断）、
 //! `ProductionRpIdPublicSuffix` で拒否する（`PKEY-19`。#407）。リストに無い末尾ラベル（`test` 等）の名前そのものも 1 ラベルなので拒否し、
 //! その下位（`example.test` 以下）は登録可能なドメインとして受理する。公開サフィックスの一覧は `psl` の版で決まり、組込み先は lock の更新で新しくできる。古い一覧は新しい接尾辞を登録可能と判定する。
 //! 開発の区分は RP ID が `localhost` の 1 つだけを受理するため、公開サフィックスは常に拒否される（`localhost` は特例）。
@@ -610,6 +610,25 @@ mod tests {
         }
     }
 
+    // origin が複数で 1 つだけ境をまたぐ組は拒否。
+    #[test]
+    fn production_rejects_when_one_of_many_origins_crosses_suffix() {
+        assert_eq!(
+            reason(prod(
+                "kawasaki.jp",
+                &["https://kawasaki.jp", "https://x.foo.kawasaki.jp"]
+            )),
+            RejectReason::ProductionRpIdNotOriginSuffix
+        );
+        assert!(
+            prod(
+                "kawasaki.jp",
+                &["https://kawasaki.jp", "https://a.kawasaki.jp"]
+            )
+            .is_ok()
+        );
+    }
+
     // 陽性対照: 正当な組は受理。
     #[test]
     fn production_accepts_legitimate_pairs_across_suffix_check() {
@@ -618,6 +637,8 @@ mod tests {
             ("example.com", "https://example.com"),
             ("bar.foo.kawasaki.jp", "https://x.bar.foo.kawasaki.jp"),
             ("kawasaki.jp", "https://kawasaki.jp"),
+            // PSL の例外規則: `city.kawasaki.jp` は登録可能で、その下位も受理。
+            ("city.kawasaki.jp", "https://x.city.kawasaki.jp"),
             ("example.co.jp", "https://a.example.co.jp"),
         ] {
             assert!(prod(rp_id, &[origin]).is_ok(), "{rp_id} {origin}");
