@@ -157,7 +157,6 @@ fn every_domain_table_is_bound_to_its_trait_and_empty() {
         run(contract::auth_code::cases()),
         run(contract::device_request::cases()),
         run(contract::invitation::cases()),
-        run(contract::issuance::cases()),
         run(contract::principal::cases()),
         run(contract::rate_limit::cases()),
         run(contract::recovery_code::cases()),
@@ -167,7 +166,7 @@ fn every_domain_table_is_bound_to_its_trait_and_empty() {
         run(contract::token::cases()),
         run(contract::webauthn_state::cases()),
     ];
-    assert_eq!(all.len(), 13);
+    assert_eq!(all.len(), 12);
     for (report, calls) in all {
         assert_eq!((report.executed(), report.failed(), calls), (0, 0, 0));
     }
@@ -177,5 +176,12 @@ fn every_domain_table_is_bound_to_its_trait_and_empty() {
 fn credential_table_has_one_case_and_unknown_is_a_failure() {
     // 成否不明（Unknown）を「登録済み」に数えない（AUDB-28・AUDB-30）。
     let (report, calls) = run(contract::credential::cases());
+    assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
+}
+
+#[test]
+fn issuance_table_has_one_case_and_unknown_is_a_failure() {
+    // 成否不明（Unknown）を発行の成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::issuance::cases());
     assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
 }
