@@ -18,17 +18,21 @@
 //! 公開マクロ・dev-dependencies での提供形は TASK-718（LIB-11・LIB-12）、メモリ実装は TASK-716（LIB-6）、
 //! 変異による検知は TASK-585（AUDB-4）の範囲で、ここでは作らない。
 
-// TODO(TASK-584): `S` の境界を契約 trait にする。契約 trait の置き場は DPOL-38 で未定。
-// async になる場合も非同期ランタイムに依存しない形を TASK-584・TASK-4 で決める（LIB-2）。
-// 並行のケース（LIB-6・AUDB-2）で `S: Sync` やスレッドが要るかもそのとき決める。
-// TODO(TASK-584): ケース表（`cases`）に ADB-N のケースを入れる。
+use std::future::Future;
+use std::pin::Pin;
+
+// TODO(TASK-587): 並行のケース（LIB-6・AUDB-2）の流し方は、最初に要る領域の段で決める。表は順に 1 件ずつ流す。
+
+/// ケース 1 件の実行。呼び出し側のランタイムで進める（この crate はランタイムを持たない。LIB-2）。
+/// 形は仮称で人の確認待ち。
+pub type CaseFuture<'a> = Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
 
 /// 1 件のケース。`id` は後で `ADB-N` を入れる欄で、`run` は不合格の理由を `Err` で返す。
 pub struct Case<S> {
     /// ケースの識別子（`ADB-N` 等）。
     pub id: &'static str,
     /// 新しいインスタンスを受けて合否を返す関数。
-    pub run: fn(&S) -> Result<(), String>,
+    pub run: fn(&S) -> CaseFuture<'_>,
 }
 
 /// ケース 1 件の結果。
@@ -61,27 +65,20 @@ impl Report {
     }
 }
 
-/// ケース表。いまは空（TASK-584 で中身を入れる）。
-pub fn cases<S>() -> Vec<Case<S>> {
-    Vec::new()
-}
-
 /// 1 つの実装に表の全ケースを流す。ケースごとに `factory` で新しいインスタンスを作る。
-pub fn run_cases<S>(
+pub async fn run_cases<S>(
     implementation: &'static str,
     factory: impl Fn() -> S,
     table: &[Case<S>],
 ) -> Report {
-    let outcomes = table
-        .iter()
-        .map(|case| {
-            let instance = factory();
-            CaseOutcome {
-                id: case.id,
-                failure: (case.run)(&instance).err(),
-            }
-        })
-        .collect();
+    let mut outcomes = Vec::with_capacity(table.len());
+    for case in table {
+        let instance = factory();
+        outcomes.push(CaseOutcome {
+            id: case.id,
+            failure: (case.run)(&instance).await.err(),
+        });
+    }
     Report {
         implementation,
         outcomes,
@@ -89,33 +86,45 @@ pub fn run_cases<S>(
 }
 
 /// 複数の実装に同じ表を流す薄い補助。実装ごとの報告を返す。
-pub fn run_all<S>(
-    implementations: &[(&'static str, &dyn Fn() -> S)],
+pub async fn run_all<S>(
+    implementations: &[(&'static str, &(dyn Fn() -> S + Sync))],
     table: &[Case<S>],
 ) -> Vec<Report> {
-    implementations
-        .iter()
-        .map(|(name, factory)| run_cases(name, factory, table))
-        .collect()
+    let mut reports = Vec::with_capacity(implementations.len());
+    for (name, factory) in implementations {
+        reports.push(run_cases(name, factory, table).await);
+    }
+    reports
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::Cell;
+    use std::task::{Context, Poll, Waker};
+
+    fn block_on<F: Future>(fut: F) -> F::Output {
+        let mut fut = std::pin::pin!(fut);
+        let mut cx = Context::from_waker(Waker::noop());
+        loop {
+            if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
+                return v;
+            }
+        }
+    }
 
     // ストレージを持たない試験用の型（TASK-716 のメモリ実装ではない）。
     struct ImplA;
     struct ImplB;
 
-    fn pass_a(_: &ImplA) -> Result<(), String> {
-        Ok(())
+    fn pass_a(_: &ImplA) -> CaseFuture<'_> {
+        Box::pin(async { Ok(()) })
     }
-    fn fail_a(_: &ImplA) -> Result<(), String> {
-        Err("expected failure".to_string())
+    fn fail_a(_: &ImplA) -> CaseFuture<'_> {
+        Box::pin(async { Err("expected failure".to_string()) })
     }
-    fn pass_b(_: &ImplB) -> Result<(), String> {
-        Ok(())
+    fn pass_b(_: &ImplB) -> CaseFuture<'_> {
+        Box::pin(async { Ok(()) })
     }
 
     #[test]
@@ -141,11 +150,11 @@ mod tests {
                 run: pass_b,
             },
         ];
-        let a = run_cases("a", || ImplA, &table_a);
-        let b = run_cases("b", || ImplB, &table_b);
+        let a = block_on(run_cases("a", || ImplA, &table_a));
+        let b = block_on(run_cases("b", || ImplB, &table_b));
         assert_eq!((a.implementation, a.executed(), a.failed()), ("a", 2, 0));
         assert_eq!((b.implementation, b.executed(), b.failed()), ("b", 2, 0));
-        let both = run_all(&[("a", &|| ImplA), ("a2", &|| ImplA)], &table_a);
+        let both = block_on(run_all(&[("a", &|| ImplA), ("a2", &|| ImplA)], &table_a));
         assert_eq!(both.len(), 2);
         assert_eq!(both[1].implementation, "a2");
     }
@@ -173,14 +182,14 @@ mod tests {
                 run: pass_a,
             },
         ];
-        let reports = run_all(&[("bad", &|| ImplA)], &bad);
+        let reports = block_on(run_all(&[("bad", &|| ImplA)], &bad));
         assert_eq!(reports[0].executed(), 2);
         assert_eq!(reports[0].failed(), 1);
         assert_eq!(
             reports[0].outcomes[0].failure.as_deref(),
             Some("expected failure")
         );
-        let ok = run_cases("good", || ImplA, &good);
+        let ok = block_on(run_cases("good", || ImplA, &good));
         assert_eq!(ok.failed(), 0);
     }
 
@@ -201,14 +210,14 @@ mod tests {
                 run: pass_a,
             },
         ];
-        let r = run_cases(
+        let r = block_on(run_cases(
             "a",
             || {
                 calls.set(calls.get() + 1);
                 ImplA
             },
             &table,
-        );
+        ));
         assert_eq!(calls.get(), table.len());
         assert_eq!(r.executed(), table.len());
     }
@@ -216,9 +225,8 @@ mod tests {
     #[test]
     fn empty_table_reports_zero_executed_not_a_pass() {
         // AUDB-6: 0 件は件数 0 として見え、合格の bool は無い。
-        let table = cases::<ImplA>();
-        assert!(table.is_empty());
-        let r = run_cases("a", || ImplA, &table);
+        let table = Vec::<Case<ImplA>>::new();
+        let r = block_on(run_cases("a", || ImplA, &table));
         assert_eq!(r.executed(), 0);
         assert_eq!(r.failed(), 0);
     }
