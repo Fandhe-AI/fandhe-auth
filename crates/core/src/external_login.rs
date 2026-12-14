@@ -662,11 +662,11 @@ mod flow_store_tests;
 #[cfg(test)]
 mod output_secrecy_tests;
 #[cfg(test)]
+mod plugin_check_tests;
+#[cfg(test)]
 mod secrecy_mutation_tests;
 #[cfg(test)]
 mod secrecy_scan;
-#[cfg(test)]
-mod plugin_check_tests;
 #[cfg(test)]
 mod state_tests;
 
