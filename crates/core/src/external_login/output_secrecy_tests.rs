@@ -357,4 +357,18 @@ fn host_13_identity_link_event_kinds_do_not_print_secrets() {
     assert_clean("identity-link-events", &outs, &reg);
 }
 
+// HOST-13・AMTH-22: 方式の追加の種別も列挙子名だけの確認で、AAUD-30・AMTH-22 の走査を満たしたことではない。
+// 登録簿は外部ログインの値で、方式の秘密（TOTP の秘密・コード・API Key の値とハッシュ）の各形の走査は TASK-768。
+#[test]
+fn host_13_auth_method_event_kinds_do_not_print_secrets() {
+    use crate::auth_event_sink::AuthEvent as E;
+    let reg = registry();
+    let mut outs = Vec::new();
+    outs.extend(dumps(&E::ApiKeyRejected {}));
+    outs.extend(dumps(&E::TotpRejected {}));
+    outs.extend(dumps(&E::DeliveredCodeSendRequested {}));
+    outs.extend(dumps(&E::DeliveredCodeRejected {}));
+    assert_clean("auth-method-events", &outs, &reg);
+}
+
 // TODO(TASK-752): 欄が入ったら、欄の値ごとの走査と値・長さへの非依存（assert_value_independent）に広げる。
