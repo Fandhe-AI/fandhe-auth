@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 秘密値の型の実装が workspace に 1 つだけ（crates/secret）であることを数える（TASK-511 (7/8)・SECR-15・SECR-31）。
 # 発見的な走査で、人のレビュー（TASK-83）の代わりにならない。SECR-31 は検討中で、この走査の合格を確定の根拠にしない（CG-2・ACPT-7）。
-# 検査を外す引数・環境変数・例外の許可リストは作らない（DPOL-30〜32）。make check・CI への結線は未実施（#590 = TASK-511 8/8 で扱うかを決める）。
+# 検査を外す引数・環境変数・例外の許可リストは作らない（DPOL-30〜32）。`make check`（CI の check ジョブ）からも呼ぶ（TASK-511 8/8）。
 #
 # 対象: `git ls-files --cached --others --exclude-standard -- crates/` の *.rs と Cargo.toml の全部、およびルートの Cargo.toml（S2 のみ）（試験専用 crate と trial-deps/fuzz も合否に入れる）。
 #   前処理で、コメント・文字列・raw string・文字リテラルを行番号を保って除く。
