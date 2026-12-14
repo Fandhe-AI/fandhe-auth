@@ -264,7 +264,7 @@ function typedef(kind, nm, vis, body, pos, attrs, whole, tuple,   isv) {
 }
 
 # fnsig(h, pos, ctx, trpub, selft): fn の見出しを検査する。
-function fnsig(h, pos, vis, ck, trpub, selft,   nm, q, e, args, ret, gen, it, n, k, a, an, at, pubf, cv, hit) {
+function fnsig(h, pos, vis, ck, trpub, selft,   nm, q, e, args, ret, gen, it, n, k, a, an, at, pubf, cv, hit, x) {
   if (!match(h, /fn[ \t]+(r#)?[A-Za-z_][A-Za-z0-9_]*/)) return
   nm = substr(h, RSTART, RLENGTH); sub(/^fn[ \t]+(r#)?/, "", nm)
   pubf = 0
@@ -283,6 +283,8 @@ function fnsig(h, pos, vis, ck, trpub, selft,   nm, q, e, args, ret, gen, it, n,
   ret = substr(h, e + 1)
   if (match(ret, /^[ \t]*->/)) { ret = substr(ret, RLENGTH + 1); sub(/[ \t]where[ \t].*$/, "", ret) } else ret = ""
   if (MODE == "defs") return
+  # Self は impl の対象の型に解決して判定する（Self::Item のような関連型は解決しない）。
+  if (selft != "") { x = " " ret " "; while (match(x, /[^A-Za-z0-9_:]Self[^A-Za-z0-9_:]/)) x = substr(x, 1, RSTART) selft substr(x, RSTART + RLENGTH - 1); ret = x }
   hit = hasT(ret)
   if (selft ~ /View$/ || selft ~ /Export/) { if (hit != "") rep("R1c", pos, selft "::" nm " ret:" hit) }
   else if (!inB(CUR) && hit != "") rep("R1a", pos, nm " ret:" hit)
@@ -368,12 +370,14 @@ function blk_open(h, pos,   ho, nm, e, rest, ft, tr, ge, k, tp) {
   K[sp] = "skip"
 }
 
-function parse(f,   rest, off, pos, ch, hs, pd, h, ck, t, body, ho, top) {
-  off = 0; hs = 1; pd = 0; sp = 0; K[0] = "top"; PK[0] = "top"
+function parse(f,   rest, off, pos, ch, hs, pd, h, ck, t, body, ho, top, ud, uh) {
+  off = 0; hs = 1; pd = 0; ud = 0; sp = 0; K[0] = "top"; PK[0] = "top"
   rest = S
   while (match(rest, /[][{};()]/)) {
     ch = substr(rest, RSTART, 1); pos = off + RSTART
     rest = substr(rest, RSTART + 1); off = pos
+    # use 文の {...} は ; までを 1 つの見出しとして decl に渡す（as 別名を落とさない）。
+    if (ud > 0) { if (ch == "{") ud++; else if (ch == "}") ud--; continue }
     if (ch == "(" || ch == "[") { pd++; continue }
     if (ch == ")" || ch == "]") { pd--; continue }
     if (pd > 0) continue
@@ -388,6 +392,7 @@ function parse(f,   rest, off, pos, ch, hs, pd, h, ck, t, body, ho, top) {
     }
     if (ch == "{") {
       h = substr(S, hs, pos - hs)
+      if (vis_strip(attrs_strip(h)) ~ /^use[ \t]/) { ud = 1; continue }
       PK[sp + 1] = ck; PP[sp + 1] = KP[sp]; PT[sp + 1] = KT[sp]
       blk_open(h, pos)
       hs = pos + 1
@@ -594,6 +599,23 @@ pub fn f() -> Pid { todo!() }
 pub trait Tr { fn q(&self) -> (u8, PrincipalId); }
 pub struct Ix; impl Iterator for Ix { type Item = u8; fn next(&mut self) -> Option<PrincipalId> { None } }'
     st_check r1a 1 R1a=5
+  )
+  (
+    st_case r1aself
+    w crates/core/src/db_contract/principal.rs "${PRINC}"
+    w crates/core/src/a.rs 'pub struct W { p: PrincipalId }
+impl W { pub fn mk() -> Self { todo!() } pub fn opt(&self) -> Option<Self> { None } pub fn it(&self) -> Self::Item { todo!() } }
+pub struct Ok2 { n: u8 }
+impl Ok2 { pub fn mk() -> Self { todo!() } }'
+    st_check r1aself 1 R1a=2
+  )
+  (
+    st_case grpuse
+    w crates/core/src/db_contract/principal.rs "${PRINC}"
+    w crates/core/src/a.rs 'pub use crate::db_contract::principal::{PrincipalId as Pid};
+pub fn f() -> Pid { todo!() }
+pub use crate::x::{Foo as PageCursor, Bar};'
+    st_check grpuse 1 R1a=1 R3a=1
   )
   (
     st_case r1b
