@@ -391,7 +391,8 @@ fn entry_texts(r: &ExternalRegistration) -> Vec<&str> {
 /// 保存の全体（行・ログ・ダンプ）の走査は組込み先の試験の担当で、ここはその充足を主張しない。
 fn no_secret_form<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        for (i, reg) in four_registrations("audb83-ns")?.iter().enumerate() {
+        let regs = four_registrations("audb83-ns")?;
+        for (i, reg) in regs.iter().enumerate() {
             store
                 .put_connection_registration(reg)
                 .await
@@ -407,6 +408,14 @@ fn no_secret_form<S: ExternalStore>(store: &S) -> CaseFuture<'_> {
                     return Err(format!("secret form: {form} in entry {i}"));
                 }
             }
+        }
+        // AUDB-6: 欠けた一覧は走査が空振りするので、件数の不一致を失敗にする。
+        if listed.len() != regs.len() {
+            return Err(format!(
+                "list count mismatch: expected {}, got {}",
+                regs.len(),
+                listed.len()
+            ));
         }
         Ok(())
     })
