@@ -1,7 +1,7 @@
 # TASK-741 CompleteError の分類と外向きの表示の記録
 
 `TASK-741`（親 Issue #5489）の記録の置き場。対象のビヘイビアは `PLG-32`・`PLG-38`（Must・検討中）。
-1/6（Issue #5490）・2/6（Issue #5491）・3/6（Issue #5492）・4/6（Issue #5493）の節を埋めた。5/6・6/6 は見出しだけ置く。
+1/6（Issue #5490）・2/6（Issue #5491）・3/6（Issue #5492）・4/6（Issue #5493）・5/6（Issue #5494）の節を埋めた。6/6 は見出しだけ置く。
 
 この文書は設計の整理であり、判定・値の決定・「確定」への変更は人が行う（`ACPT-7`）。
 `PLG-32`・`PLG-38` のステータスは検討中のまま変えない。型があることを `PLG-32` を満たしたことと読まない（CG-2）。
@@ -154,13 +154,41 @@ spec の本文・PoC のコードは逐語で写さず、ID と仮称の型名�
 - 受け入れ条件との対応: (1)(2) `plg_38_*` の 3 試験、(3) `plg_32_plg_38_begin_rejections_are_uniform_and_clean`・`plg_32_plg_38_complete_error_is_uniform_and_clean`。
   走査の空振りの防止は `aaud_30_encoders_match_rfc4648_vectors`・`aaud_31_scanner_detects_every_form_and_jwt_shape`（最小の陽性対照）。
 - この段の範囲外と受け先: ログの捕獲（core はログを持たない）、イベント（`AuthEvent` は列挙子が 0。`TASK-724`・#5277）、Plugin の trait（`TASK-738`）、
-  `complete_external_login`（#5390〜#5394）、`nonce`・`code_verifier` の生成（`TASK-730`）、走査の汎用化と型を差し替える変異の検知（#5494）、
+  `complete_external_login`（#5390〜#5394）、`nonce`・`code_verifier` の生成（`TASK-730`）、走査の汎用化と型を差し替える変異の検知（5/6 で実施）、
   実環境の走査（組込み先。`AAUD-30`・`SECR-23`）。
 - 人が決める点: 登録簿の形の追加（percent-encoding など）、`AuthEvent` の種別と監査のラベル。
 
 ## 5/6 秘密値の走査（#5494）
 
-未着手。
+書き手の案で、型・試験の名前は仮称。走査の合格は `PLG-32`・`PLG-38` を満たしたことではない（CG-2・ACPT-7）。
+
+- 置き場（いずれも `crates/core/src/external_login/` の `#[cfg(test)]`。本番のコード・公開 API・依存は変えない）:
+  `secrecy_scan.rs`（走査の部品。4/6 の試験から移して汎用化）・`secrecy_mutation_tests.rs`（検出力と変異の検知）・
+  `output_secrecy_tests.rs`（面の組み立てと「0 件」）。
+- 走査: 登録簿は種類つき（`Kind`）で、値ごとに生・base64（あり・なし）・base64url・16 進（大小）・10 進のバイト列（`Vec<u8>` の派生 `Debug`。`{:?}`・`{:#?}`）と JWT の形を数える。
+  `Finding` は面の番号・種類・形・件数だけで、値も出力本文も持たない。空の登録簿・空の値・出力 0 件は失敗にする。
+  先頭の数文字・長さ・ハッシュなど形で拾えない漏れは、値と長さが違う 2 つの登録簿で同じ面を出して比べる（`assert_value_independent`）。
+- 受け入れ条件との対応: (1) 走査がある（`secrecy_scan::scan`）、(2) 今のコードで 0 件（`output_secrecy_tests` の面の 5 試験。うち 3 試験は値・長さへの非依存も確かめる。ほかに補助の確認 1 件〔`registry_values_are_fresh_per_call`〕があり、計 6 件）、
+  (3) 型の差し替えの検知（`aaud_31_string_swap_is_detected`・`aaud_31_bytes_swap_is_detected`・`aaud_31_encoded_swap_is_detected`・
+  `plg_38_leaky_error_display_is_detected`・`plg_38_leaky_error_source_is_detected`・`secr_11_partial_and_length_leaks_are_detected`・`aaud_31_findings_carry_no_value`）。
+- 実際の型での変異: 手作業で型を変えた結果の主張だった。実行したコマンド・差し替えた型と欄・終了コードの記録が無く、再現できないため、
+  下の表は全て「未確認（#5495 の全体の確かめで、型と欄・コマンド・終了コードを記録して確かめる）」とする（`verification.md`）。
+  合格の根拠は上の(3)の試験（疑似の型による検知）だけである。
+
+| 変異 | 結果 |
+| --- | --- |
+| `BrowserBinding` の `Debug` が値を出す | 未確認（想定: 走査が落ちた） |
+| `StateToken` の `Debug` が値を出す | 未確認（想定: 走査が落ちた） |
+| `StateToken` の `Debug` が先頭 6 文字だけ出す | 未確認（想定: 値を替えた比較が落ちた） |
+| `ConnectionSecrets` の `Debug` が値を出す | 未確認（想定: 走査が落ちた） |
+| `CompleteError` の `Debug` が分類を出す | 未確認（想定: 一様さの試験が落ちた） |
+| `OutboundResponse` の本文を `String` に替える | 未確認（想定: 型が合わずコンパイルが落ちる） |
+| `PluginError` に `String` の欄を足す | 未確認（想定: `Copy` の派生が合わずコンパイルが落ちる） |
+
+- 限界: 走査は試験に並べた型だけを見る。新しい型の足し忘れは網羅 `match` では検知できず、型の一覧の検査（`TASK-512`・`TASK-514`）が受け先。
+  部品は crate 内の試験専用で、crate をまたぐ共有は公開 API が増えるため行わない。形は固定の一覧で、percent-encoding などは含まない。
+- 範囲外と受け先: `AuthEvent` の種別（`TASK-724`）、Plugin の trait（`TASK-738`）、`complete_external_login`（#5390〜#5394）、使い方の文書と全体の確かめ（#5495）、実環境の走査（組込み先）。
+- 人が決める点: 形の追加（percent-encoding など）、名前（全て仮称）。
 
 ## 6/6 文書と全体の確かめ（#5495）
 

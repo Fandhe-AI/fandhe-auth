@@ -140,3 +140,17 @@ exit "${bad}"
 | 件数（off・on） | |
 | 終了コード | |
 | 判定（人が記入） | |
+
+## 10. 2/4 の雛形（TASK-677 2/4。#1035）
+
+追記。上の文は記録した時点のもので、書き換えない。`DPOL-29` の検査としては未実施のまま。
+
+- 置いたもの: `crates/e2e-harness/tests/prod_feature_scan.rs`。本番 6 crate を起点に、既定の feature 集合を 2 通りで調べる。
+  検査 A は `cargo tree -e features`、検査 B は `cargo metadata --no-deps` の宣言から `default` の閉包を求める。
+- 流し方: `make test`（CI の build-test に入る）。単独は `cargo test --locked -p fandhe-auth-e2e-harness --test prod_feature_scan`。外す引数・環境変数は無い。
+- 対照: 使い捨ての fixture の workspace 8 形（定義だけ・`default` 直接・`default` 経由・依存の要求・rename した依存・dev 依存・optional 依存・起点でない crate）で、A・B が同じ判定になることを確かめる。
+- 採る場合の手順: 実名を試験の `LOGIN_FEATURES` の表に足す → 本検査を流す → 5 節の手順 A・B を流す。2 節の前提は変わらない。
+- 測定の事実: 素の `cargo tree -e features` は起点の crate 自身の有効な feature を出さないので、`-f '{p}|{f}'` で package 行の feature を読む。
+  `cargo metadata` の `resolve` は workspace 全体で合流し、試験専用 crate の要求が本番に立つので合否に使わない。
+- 結果の読み方: 実 workspace には feature が未定義で、合格は「無い」ことの反映にすぎない。`DPOL-28`・`DPOL-29` を満たしたと書かない。判定は人が行う（`ACPT-7`）。
+- 限界: 名前の照合で表に無い名前は見つけない。既定の集合だけを見る（`--features` の明示は対象外）。有効化の経路は 3/4、組込み先の最終の成果物は対象外。`TASK-83` の代わりにならない。
