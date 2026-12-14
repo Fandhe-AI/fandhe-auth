@@ -18,3 +18,35 @@ pub mod session;
 pub mod signing_key;
 pub mod token;
 pub mod webauthn_state;
+
+use fandhe_auth_core::db_contract::StoreError;
+use std::future::Future;
+use std::pin::Pin;
+use std::task::Poll;
+
+/// 契約の操作の future（戻り値だけで合否を決めるケースが共有する）。
+pub(crate) type StoreFuture<'a> = Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>>;
+type Slot<'a, T> = (Pin<Box<dyn Future<Output = T> + Send + 'a>>, Option<T>);
+
+/// ランタイムを持たない join。表の順に poll し、全部終わったら結果を順に返す。
+pub(crate) fn join_all<'a, T: Send + 'a>(
+    futs: Vec<Pin<Box<dyn Future<Output = T> + Send + 'a>>>,
+) -> impl Future<Output = Vec<T>> + Send + 'a {
+    let mut slots: Vec<Slot<'a, T>> = futs.into_iter().map(|f| (f, None)).collect();
+    std::future::poll_fn(move |cx| {
+        let mut pending = false;
+        for (fut, out) in slots.iter_mut() {
+            if out.is_none() {
+                match fut.as_mut().poll(cx) {
+                    Poll::Ready(v) => *out = Some(v),
+                    Poll::Pending => pending = true,
+                }
+            }
+        }
+        if pending {
+            Poll::Pending
+        } else {
+            Poll::Ready(slots.iter_mut().filter_map(|(_, o)| o.take()).collect())
+        }
+    })
+}
