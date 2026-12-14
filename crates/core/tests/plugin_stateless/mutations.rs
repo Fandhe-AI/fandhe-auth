@@ -225,9 +225,9 @@ fn findings<P>(s: &Subject<P>) -> [usize; 4] {
     let wrong = |i: usize| ((Kind::WrongIssuer, i), Out::Complete(Err(Fail::Issuer)));
     let procs: [(Vec<_>, usize); 4] = [
         (vec![b(0), c(0)], 1),
-        (vec![b(0), c(0), b(1), c(1)], 100),
-        (vec![b(0), b(1), c(0), c(1)], 100),
-        (vec![wrong(0), c(1), c(0)], 100),
+        (vec![b(0), c(0), b(1), c(1)], ROUNDS),
+        (vec![b(0), b(1), c(0), c(1)], ROUNDS),
+        (vec![wrong(0), c(1), c(0)], ROUNDS),
     ];
     procs.map(|(cases, rounds)| count_mismatches(&(s.new)(), &cases, rounds, call))
 }
@@ -255,8 +255,11 @@ fn show(r: &Row) {
     );
 }
 
-/// 緩めない: 下限は `rounds - 1`。静的な状態は 1 回目の通過で消費されうる。
-const MIN_DETECTED: usize = 99;
+/// 繰り返し回数。`MIN_DETECTED` はこの値から導く。
+const ROUNDS: usize = 100;
+
+/// 緩めない: 下限は `ROUNDS - 1`。静的な状態は 1 回目の通過で消費されうる。
+const MIN_DETECTED: usize = ROUNDS - 1;
 
 #[test]
 fn plg_21_mutations_are_detected_and_baseline_is_not() {
