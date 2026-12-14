@@ -96,8 +96,13 @@ fn plg_4_begin_expiry_comes_from_the_config_not_a_literal() {
             &super::plugin_check_tests::registry_of(&["plugin-a"]),
             FlowId::new("flow-1").unwrap(),
             expiry,
-            &super::state_tests::Seq::new(),
-            &super::binding_tests::MapPort::new(),
+            super::BeginPorts {
+                rng: &super::state_tests::Seq::new(),
+
+                binding: &super::binding_tests::MapPort::new(),
+
+                digest: &super::pkce_tests::NullDigest,
+            },
         )
         .unwrap();
         assert_eq!(

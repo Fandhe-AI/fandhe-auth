@@ -9,8 +9,8 @@ use super::binding::{
 use super::complete_error::CompleteRejectReason;
 use super::state_tests::Seq;
 use super::{
-    BeginRejectReason, BeginRequest, BrowserBinding, ConnectionId, ConnectionLookup, FlowId,
-    FlowPurpose, FlowState, PluginId, RegisteredConnection, begin_external_login,
+    BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding, ConnectionId, ConnectionLookup,
+    FlowId, FlowPurpose, FlowState, PluginId, RegisteredConnection, begin_external_login,
 };
 use crate::ports::{Rng, RngError};
 use fandhe_auth_secret::SecretString;
@@ -122,8 +122,13 @@ fn start(binding: BrowserBinding, port: &MapPort) -> Result<FlowState, super::Be
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
         FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(1_000),
-        &Seq::new(),
-        port,
+        BeginPorts {
+            rng: &Seq::new(),
+
+            binding: port,
+
+            digest: &super::pkce_tests::NullDigest,
+        },
     )
     .map(super::BeginOutcome::into_flow_state)
 }
@@ -254,8 +259,13 @@ fn begin_rejects_empty_binding_and_port_failure_without_using_rng() {
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
         FlowId::new("f").unwrap(),
         super::flow_ttl_tests::expiry_at(1),
-        &rng,
-        &MapPort::new(),
+        BeginPorts {
+            rng: &rng,
+
+            binding: &MapPort::new(),
+
+            digest: &super::pkce_tests::NullDigest,
+        },
     )
     .unwrap_err();
     assert_eq!(e.reason(), BeginRejectReason::BindingMissing);
@@ -278,8 +288,13 @@ fn secr11_nothing_prints_the_binding_value() {
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
         FlowId::new("f").unwrap(),
         super::flow_ttl_tests::expiry_at(1),
-        &Seq::new(),
-        &port,
+        BeginPorts {
+            rng: &Seq::new(),
+
+            binding: &port,
+
+            digest: &super::pkce_tests::NullDigest,
+        },
     )
     .unwrap();
     let verified = verify_browser_binding(out.flow_state(), Some(&b.to_binding()), &port).unwrap();

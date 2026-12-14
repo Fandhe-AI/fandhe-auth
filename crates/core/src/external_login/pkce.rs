@@ -4,9 +4,12 @@
 //! 乱数が使えなければ何も作らず `Err`（fail-closed）。方式は S256 の 1 つだけで、選ぶ設定・feature・例外を置かない
 //! （`PLG-43`・`DPOL-30`〜`DPOL-32`）。SHA-256 は自作せず `dpop` と同じ口で受ける（`DPOL-47`・`LIB-21`）。
 //!
-//! やらないこと: 認可の要求へ付ける（3/8）／`FlowState` への暗号化した保存と交換での利用（4/8・`TASK-793`）／
-//! S256 非対応の IdP の拒否（`TASK-743`）。計算を本体と Plugin のどちらが持つかは未決（記録票 7 章の 1）で、
-//! この関数は本体の部品の〔提案〕にとどまり、Plugin 側の計算（`TASK-739`）を置き換えない。
+//! 3/8 の役割: 方式から PKCE の扱いを決め（[`pkce_for_method`]）、Plugin が組んだ認可の要求の引数が S256 の
+//! `code_challenge` を 1 つずつ持つことを照合する（[`check_authorization_pkce`]。`PLG-6` の R3 の本体の部分）。
+//!
+//! やらないこと: `FlowState` への暗号化した保存と交換での利用（4/8・`TASK-793`）／S256 非対応の IdP の拒否・
+//! 接続の方式との照合（`TASK-743`）／照合の結線（Plugin の `begin` の型は `TASK-714`）。計算を本体と Plugin のどちらが
+//! 持つかは未決（記録票 7 章の 1）で、この関数は本体の部品の〔提案〕にとどまり、Plugin 側の計算（`TASK-739`）を置き換えない。
 //! この module があることは `PLG-6` を満たしたことを意味しない（`ACPT-7`・`CG-2`）。
 
 #![cfg_attr(
@@ -24,6 +27,7 @@ use fandhe_auth_secret::SecretString;
 use super::random_hex;
 use crate::dpop::base64url;
 use crate::dpop::thumbprint::Sha256Port;
+use crate::plugin_registry::ExternalAuthMethod;
 use crate::ports::{Rng, RngError};
 
 /// `code_verifier` の乱数の量（バイト）。仮の値で、人が決める未決（記録票 7 章の 4）。
@@ -98,4 +102,104 @@ pub(crate) fn code_challenge(verifier: &CodeVerifier, digest: &dyn Sha256Port) -
     CodeChallenge {
         value: base64url::encode(&digest.digest(verifier.expose().as_bytes())),
     }
+}
+
+/// 方式が PKCE を扱えない（開始しない）。理由は 1 種類で、値を持たない。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PkceMethodUnsupported;
+
+/// 方式から PKCE の扱いを決める。OIDC・OAuth は必須（`Ok`）、SAML は開始しない。
+///
+/// 記述子の自己申告だけで必須の検査を省かない（`PLG-43`）。接続の方式との照合は `TASK-743` が受ける。
+/// 方式が増えるとワイルドカードなしの match がコンパイルで落ちる。
+pub(crate) const fn pkce_for_method(
+    method: ExternalAuthMethod,
+) -> Result<(), PkceMethodUnsupported> {
+    match method {
+        ExternalAuthMethod::Oidc | ExternalAuthMethod::OAuth => Ok(()),
+        ExternalAuthMethod::Saml => Err(PkceMethodUnsupported),
+    }
+}
+
+/// 認可の要求の PKCE の拒否の内部の分類。外向きの形は分類によらず同じ（`THRT-25`・`PLG-32` の考え方）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PkceRejectReason {
+    ChallengeMissing,
+    ChallengeDuplicated,
+    ChallengeMismatch,
+    MethodMissing,
+    MethodDuplicated,
+    MethodNotS256,
+}
+
+/// 認可の要求の PKCE の拒否。`Display`・`Debug` は分類によらず固定で、受け取った値を含めない。`PartialEq` は実装しない。
+#[derive(Clone, Copy)]
+pub(crate) struct PkceRequestRejected {
+    reason: PkceRejectReason,
+}
+
+impl PkceRequestRejected {
+    pub(crate) fn reason(&self) -> PkceRejectReason {
+        self.reason
+    }
+}
+
+impl fmt::Display for PkceRequestRejected {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("authorization request rejected")
+    }
+}
+
+impl fmt::Debug for PkceRequestRejected {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PkceRequestRejected")
+    }
+}
+
+impl std::error::Error for PkceRequestRejected {}
+
+fn only_one<'a>(
+    params: &[(&'a str, &'a str)],
+    name: &str,
+    missing: PkceRejectReason,
+    dup: PkceRejectReason,
+) -> Result<&'a str, PkceRequestRejected> {
+    let mut it = params.iter().filter(|(k, _)| *k == name);
+    let first = it.next().ok_or(PkceRequestRejected { reason: missing })?;
+    if it.next().is_some() {
+        return Err(PkceRequestRejected { reason: dup });
+    }
+    Ok(first.1)
+}
+
+/// Plugin が IdP へ送る認可の要求の引数（デコード済みの名前と値の組）が、期待の `code_challenge` と S256 を
+/// それぞれちょうど 1 つ、バイト列で完全一致して持つときだけ `Ok`（`PLG-6`）。欠け・重複・`plain`・別の値は拒否する。
+/// 接続・設定・方式で緩める引数は無い（`PLG-43`）。
+pub(crate) fn check_authorization_pkce(
+    params: &[(&str, &str)],
+    expected: &CodeChallenge,
+) -> Result<(), PkceRequestRejected> {
+    let challenge = only_one(
+        params,
+        "code_challenge",
+        PkceRejectReason::ChallengeMissing,
+        PkceRejectReason::ChallengeDuplicated,
+    )?;
+    let method = only_one(
+        params,
+        "code_challenge_method",
+        PkceRejectReason::MethodMissing,
+        PkceRejectReason::MethodDuplicated,
+    )?;
+    if method.as_bytes() != ChallengeMethod::S256.as_str().as_bytes() {
+        return Err(PkceRequestRejected {
+            reason: PkceRejectReason::MethodNotS256,
+        });
+    }
+    if challenge.as_bytes() != expected.as_str().as_bytes() {
+        return Err(PkceRequestRejected {
+            reason: PkceRejectReason::ChallengeMismatch,
+        });
+    }
+    Ok(())
 }
