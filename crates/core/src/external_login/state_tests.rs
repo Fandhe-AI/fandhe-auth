@@ -85,6 +85,7 @@ fn begin(id: &str, rng: &dyn Rng) -> Result<super::BeginOutcome, super::BeginErr
         FlowId::new("flow-1").unwrap(),
         1,
         rng,
+        &super::binding_tests::MapPort::new(),
     )
 }
 

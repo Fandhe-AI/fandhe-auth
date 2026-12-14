@@ -7,7 +7,7 @@
 //! 境界: HTTP を受けない。ヘッダの値を全て集めて渡すのは組込み先である（AGCR-11 の前提）。時刻・乱数・I/O を読まない
 //! （DPOL-1・DPOL-3）。HTTP・JSON の型を公開の型に出さない（LIB-3）。暗号は自作しない（LIB-21・DPOL-47）。
 //! 署名の検証の部品と JSON・base64url の解析の依存は、後の段で人の確認を経て選ぶ。
-//! D1〜D5 は依存を足さず、`compact`・`claims`・`header` の自前の厳格な検査で置いた（採否は人の確認待ちのまま。
+//! D1〜D6 は依存を足さず、`compact`・`claims`・`header`・`jwk` の自前の厳格な検査で置いた（採否は人の確認待ちのまま。
 //! 自前の解析は人のレビュー〔AGCR-29・TASK-431〕の対象で、確認済みではない）。
 //!
 //! 順序: [`DpopCheck::FRONT_HALF`] は D1→D6 の一覧の順である。実行の順は spec に定めが無く、決まっているのは
@@ -18,7 +18,7 @@
 //! 検証を呼ぶ入口も置かない（AGCR-56）。長さの上限の値は設定として TASK-428（AGCR-26）が宣言し、
 //! 応答に載せる固定の語は TASK-430（AGCR-27）が決める。
 //!
-//! 未結線: D1〜D5 の判定は後段の検証の入口（TASK-427 等）へ繋げていない。`mod dpop` は非公開で、crate の外にも、
+//! 未結線: D1〜D6 の判定は後段の検証の入口（TASK-427 等）へ繋げていない。`mod dpop` は非公開で、crate の外にも、
 //! 他の module にも出していない。検査器と後段のクレーム抽出で受理範囲がずれないことの確認と、自前の JSON・
 //! base64url の検査を採るか依存を使うかの採否は、人の確認待ち（TASK-431・AGCR-29）で、確認済みではない。
 //! 確認が済むまで、この判定を検証の入口へ繋げない。
@@ -26,8 +26,8 @@
 //! 状態: module 名・型の名前・置き場は仮称・提案で、人の確認待ち。決まるまで crate の外に出さない（`pub(crate)`）。
 //! この型があることは AGCR-11〜AGCR-16 を満たしたことを意味しない（ACPT-7）。
 //!
-//! D1・D2 は `compact`、D3 は `claims`、D4・D5 は `header` にある。TODO(#522): D6。
-//! TODO(#523): 鍵の参照ヘッダと thumbprint。TODO(#524): 負の試験の 100 件。
+//! D1・D2 は `compact`、D3 は `claims`、D4・D5 は `header`、D6 の鍵の形は `jwk` にある。
+//! TODO(#523): thumbprint（鍵の参照ヘッダ `jku`・`x5u`・`x5c` の拒否は `jwk` で実装済み）。TODO(#524): 負の試験の 100 件。
 //! TODO(TASK-427): D7〜D9・D11〜D13。TODO(TASK-428): D14 と長さの上限の設定。
 //! TODO(TASK-429): nonce の検査。TODO(TASK-430): 応答に載せる固定の語。
 //! TODO(TASK-777): 依存の口を受ける検証の入口。
@@ -45,8 +45,11 @@ mod d3_tests;
 mod d4_tests;
 #[cfg(test)]
 mod d5_tests;
+#[cfg(test)]
+mod d6_tests;
 mod header;
 mod json_shape;
+mod jwk;
 #[cfg(test)]
 mod test_support;
 
