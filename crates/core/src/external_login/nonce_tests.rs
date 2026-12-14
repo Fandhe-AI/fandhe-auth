@@ -2,20 +2,23 @@
 //! 根拠: PLG-5・PLG-7・PLG-42・HOST-2・AUDB-73・SECR-11・SECR-23。
 //! 代替の口は試験ファイルの中だけに置く（DPOL-28〜32）。暗号に似た計算は書かず、値ごとに不透明な番号を割り当てる。
 
+use super::binding::verify_browser_binding;
+use super::binding_tests::MapPort;
+use super::complete_error::CompleteRejectReason as R;
 use super::flow_store::{consume_flow_state, store_flow_state};
 use super::flow_store_tests::{EXP, KeyMap, One, run};
 use super::memory_flow_store::MemoryFlowStateStore;
 use super::nonce::{
-    IssuedNonce, NONCE_ENTROPY_BYTES, NonceDigest, NonceDigestPort, NonceMatch, NoncePortFailed,
-    issue_nonce, nonce_for_method,
+    IdTokenNonceVerified, IssuedNonce, NONCE_ENTROPY_BYTES, NonceDigest, NonceDigestPort,
+    NonceMatch, NoncePortFailed, issue_nonce, nonce_for_method, verify_id_token_nonce,
 };
 use super::pkce_tests::MapCipher;
 use super::plugin_check_tests::registry_of;
 use super::secrecy_scan::{B64, B64URL, base64_with, dumps, hex};
 use super::state_tests::Seq;
 use super::{
-    BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding, ConnectionId,
-    FlowId, FlowPurpose, PluginId, begin_external_login,
+    BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding, CompleteError,
+    ConnectionId, FlowId, FlowPurpose, PluginId, begin_external_login,
 };
 use crate::plugin_registry::{
     ExternalAuthMethod, PluginContractVersion, PluginDescriptor, PluginRegistry,
@@ -31,6 +34,8 @@ pub(super) struct MapNoncePort {
     seen: Mutex<Vec<SecretString>>,
     fail_protect: AtomicBool,
     protect_calls: AtomicUsize,
+    fail_matches: AtomicBool,
+    match_calls: AtomicUsize,
 }
 
 impl MapNoncePort {
@@ -39,6 +44,8 @@ impl MapNoncePort {
             seen: Mutex::default(),
             fail_protect: AtomicBool::new(false),
             protect_calls: AtomicUsize::new(0),
+            fail_matches: AtomicBool::new(false),
+            match_calls: AtomicUsize::new(0),
         }
     }
 }
@@ -65,6 +72,10 @@ impl NonceDigestPort for MapNoncePort {
         stored: &NonceDigest,
         presented: &SecretString,
     ) -> Result<NonceMatch, NoncePortFailed> {
+        self.match_calls.fetch_add(1, Ordering::Relaxed);
+        if self.fail_matches.load(Ordering::Relaxed) {
+            return Err(NoncePortFailed);
+        }
         let seen = self.seen.lock().unwrap();
         let hit = seen
             .iter()
@@ -270,6 +281,183 @@ fn plg7_nonce_is_only_for_oidc() {
     assert!(!nonce_for_method(ExternalAuthMethod::Saml));
 }
 
+const BINDING: &str = "binding-for-id-token-check";
+
+/// 結び付けの照合まで通る口の組。同じ口で開始と照合を流す。
+struct Rig {
+    bind: MapPort,
+    nonce: MapNoncePort,
+    cipher: MapCipher,
+    seq: Seq,
+}
+
+impl Rig {
+    fn new() -> Self {
+        Self {
+            bind: MapPort::new(),
+            nonce: MapNoncePort::new(),
+            cipher: MapCipher::new(),
+            seq: Seq::new(),
+        }
+    }
+
+    fn start(&self, flow: &str, plugins: &PluginRegistry) -> BeginOutcome {
+        let req = BeginRequest::new(
+            ConnectionId::new("corp-idp").unwrap(),
+            FlowPurpose::Login,
+            BrowserBinding::new(SecretString::new(BINDING.to_string())),
+        );
+        begin_external_login(
+            &req,
+            &One,
+            plugins,
+            FlowId::new(flow).unwrap(),
+            super::flow_ttl_tests::expiry_at(EXP),
+            BeginPorts {
+                rng: &self.seq,
+                binding: &self.bind,
+                digest: &super::pkce_tests::NullDigest,
+                verifier_cipher: &self.cipher,
+                nonce: &self.nonce,
+            },
+        )
+        .unwrap()
+    }
+
+    /// 結び付けの照合を通してから `nonce` を照らす。
+    fn check(
+        &self,
+        out: &BeginOutcome,
+        presented: Option<&SecretString>,
+    ) -> Result<(), CompleteError> {
+        let b = BrowserBinding::new(SecretString::new(BINDING.to_string()));
+        let verified = verify_browser_binding(out.flow_state(), Some(&b), &self.bind).unwrap();
+        let ok: IdTokenNonceVerified<'_> =
+            verify_id_token_nonce(&verified, presented, &self.nonce)?;
+        assert!(core::ptr::eq(ok.flow_state(), out.flow_state()));
+        Ok(())
+    }
+}
+
+fn reason_of(r: Result<(), CompleteError>) -> R {
+    r.expect_err("must be rejected").reason()
+}
+
+fn calls(rig: &Rig) -> usize {
+    rig.nonce.match_calls.load(Ordering::Relaxed)
+}
+
+// 各 100 件の量の試験と負の試験のまとめは 7/8（#5462）。
+#[test]
+fn plg7_matching_nonce_passes() {
+    let rig = Rig::new();
+    let out = rig.start("flow-1", &registry_of(&["plugin-a"]));
+    let n = SecretString::new(out.nonce().unwrap().expose().to_string());
+    assert!(rig.check(&out, Some(&n)).is_ok());
+    assert_eq!(calls(&rig), 1);
+}
+
+#[test]
+fn plg7_mismatched_nonce_is_rejected() {
+    let rig = Rig::new();
+    let out = rig.start("flow-1", &registry_of(&["plugin-a"]));
+    let other = SecretString::new("0".repeat(2 * NONCE_ENTROPY_BYTES));
+    assert_eq!(reason_of(rig.check(&out, Some(&other))), R::PluginRejected);
+}
+
+#[test]
+fn plg7_missing_nonce_is_rejected_without_port_call() {
+    let rig = Rig::new();
+    let out = rig.start("flow-1", &registry_of(&["plugin-a"]));
+    assert_eq!(reason_of(rig.check(&out, None)), R::PluginRejected);
+    let empty = SecretString::new(String::new());
+    assert_eq!(reason_of(rig.check(&out, Some(&empty))), R::PluginRejected);
+    assert_eq!(calls(&rig), 0);
+}
+
+#[test]
+fn plg7_other_flow_nonce_is_rejected() {
+    let rig = Rig::new();
+    let plugins = registry_of(&["plugin-a"]);
+    let a = rig.start("flow-a", &plugins);
+    let b = rig.start("flow-b", &plugins);
+    let na = SecretString::new(a.nonce().unwrap().expose().to_string());
+    let nb = SecretString::new(b.nonce().unwrap().expose().to_string());
+    assert_eq!(reason_of(rig.check(&a, Some(&nb))), R::PluginRejected);
+    assert_eq!(reason_of(rig.check(&b, Some(&na))), R::PluginRejected);
+    assert!(rig.check(&a, Some(&na)).is_ok());
+}
+
+// DPOL-47: 定数時間の比較は口の責務で、型・本試験では示せない。ここでは判定が口の結果だけで決まることを確かめる。
+#[test]
+fn dpol47_decision_follows_port_only() {
+    let rig = Rig::new();
+    let out = rig.start("flow-1", &registry_of(&["plugin-a"]));
+    let n = SecretString::new(out.nonce().unwrap().expose().to_string());
+    let (b, port) = (
+        BrowserBinding::new(SecretString::new(BINDING.to_string())),
+        AlwaysMismatch(AtomicUsize::new(0)),
+    );
+    let verified = verify_browser_binding(out.flow_state(), Some(&b), &rig.bind).unwrap();
+    let r = verify_id_token_nonce(&verified, Some(&n), &port);
+    assert_eq!(r.err().unwrap().reason(), R::PluginRejected);
+    assert_eq!(port.0.load(Ordering::Relaxed), 1);
+}
+
+struct AlwaysMismatch(AtomicUsize);
+
+impl NonceDigestPort for AlwaysMismatch {
+    fn protect(&self, _: &SecretString) -> Result<NonceDigest, NoncePortFailed> {
+        Err(NoncePortFailed)
+    }
+
+    fn matches(&self, _: &NonceDigest, _: &SecretString) -> Result<NonceMatch, NoncePortFailed> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Ok(NonceMatch::Mismatched)
+    }
+}
+
+#[test]
+fn nonce_port_failure_is_dependency_unavailable() {
+    let rig = Rig::new();
+    let out = rig.start("flow-1", &registry_of(&["plugin-a"]));
+    let n = SecretString::new(out.nonce().unwrap().expose().to_string());
+    rig.nonce.fail_matches.store(true, Ordering::Relaxed);
+    assert_eq!(
+        reason_of(rig.check(&out, Some(&n))),
+        R::DependencyUnavailable
+    );
+}
+
+#[test]
+fn plg42_oauth_flow_never_passes_nonce_check() {
+    let rig = Rig::new();
+    let out = rig.start("flow-1", &oauth_registry());
+    let any = SecretString::new("x".repeat(2 * NONCE_ENTROPY_BYTES));
+    assert_eq!(reason_of(rig.check(&out, Some(&any))), R::MethodConfused);
+    assert_eq!(reason_of(rig.check(&out, None)), R::MethodConfused);
+    assert_eq!(calls(&rig), 0);
+}
+
+#[test]
+fn secr11_nonce_check_outputs_are_fixed() {
+    let rig = Rig::new();
+    let out = rig.start("flow-1", &registry_of(&["plugin-a"]));
+    let n = SecretString::new(out.nonce().unwrap().expose().to_string());
+    let b = BrowserBinding::new(SecretString::new(BINDING.to_string()));
+    let verified = verify_browser_binding(out.flow_state(), Some(&b), &rig.bind).unwrap();
+    let ok = verify_id_token_nonce(&verified, Some(&n), &rig.nonce).unwrap();
+    assert_eq!(format!("{ok:?}"), "IdTokenNonceVerified");
+    assert_eq!(format!("{ok:#?}"), "IdTokenNonceVerified");
+    let other = SecretString::new("f".repeat(2 * NONCE_ENTROPY_BYTES));
+    let e = verify_id_token_nonce(&verified, Some(&other), &rig.nonce)
+        .err()
+        .unwrap();
+    for text in [e.to_string(), format!("{e:?}")] {
+        assert!(!text.contains(n.expose()) && !text.contains(other.expose()));
+    }
+}
+
 macro_rules! assert_not_impl {
     ($t:ty: $($bound:tt)+) => {
         const _: fn() = || {
@@ -289,3 +477,6 @@ assert_not_impl!(NonceDigest: core::fmt::Display);
 assert_not_impl!(IssuedNonce: PartialEq);
 assert_not_impl!(IssuedNonce: Default);
 assert_not_impl!(IssuedNonce: core::fmt::Display);
+assert_not_impl!(IdTokenNonceVerified<'static>: Clone);
+assert_not_impl!(IdTokenNonceVerified<'static>: Default);
+assert_not_impl!(IdTokenNonceVerified<'static>: PartialEq);

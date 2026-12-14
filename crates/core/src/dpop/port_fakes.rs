@@ -55,8 +55,9 @@ pub(super) enum ReplayFault {
 pub(super) const ALL_REPLAY_FAULTS: [ReplayFault; 2] =
     [ReplayFault::Unavailable, ReplayFault::Unknown];
 
-/// メモリの `ReplayStore`。1 回の lock の中で「無ければ入れる」を行い（AGCR-23・AUDB-2）、保持は無期限。
+/// メモリの `ReplayStore`。1 回の lock の中で「無ければ入れる」を行い（AGCR-23・AUDB-2）、保持は既定で無期限。
 pub(super) struct MemoryReplayStore {
+    retention_ms: Option<u64>,
     fault: Mutex<Option<ReplayFault>>,
     seen: Mutex<HashMap<Pair, i64>>,
     calls: Calls,
@@ -66,10 +67,19 @@ pub(super) struct MemoryReplayStore {
 impl MemoryReplayStore {
     pub(super) fn new() -> Self {
         Self {
+            retention_ms: None,
             fault: Mutex::new(None),
             seen: Mutex::new(HashMap::new()),
             calls: Calls::default(),
             recorded: Calls::default(),
+        }
+    }
+
+    /// 記録の時刻から `ms` を厳密に超えた記録を無いものとして扱う（保持。AUDB-71 の掃除の代わり）。
+    pub(super) fn with_retention_ms(ms: u64) -> Self {
+        Self {
+            retention_ms: Some(ms),
+            ..Self::new()
         }
     }
 
@@ -122,6 +132,12 @@ impl ReplayStore for MemoryReplayStore {
         // 毒は成功に倒さず、成否不明の失敗にする（AUDB-28）。
         let mut seen = self.seen.lock().map_err(|_| ReplayStoreError::Unknown)?;
         let k = (*key.thumbprint_bytes(), *key.jti_sha256());
+        if let (Some(ret), Some(at)) = (self.retention_ms, seen.get(&k).copied()) {
+            // 保持を厳密に超えたときだけ忘れる。時刻が戻っても忘れない。
+            if i128::from(now_ms) - i128::from(at) > i128::from(ret) {
+                seen.remove(&k);
+            }
+        }
         if let Entry::Vacant(e) = seen.entry(k) {
             e.insert(now_ms);
             self.recorded.fetch_add(1, Ordering::SeqCst);
@@ -221,5 +237,31 @@ impl PublicUrlResolver for ConfiguredPublicUrl {
 impl fmt::Debug for ConfiguredPublicUrl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("ConfiguredPublicUrl(..)")
+    }
+}
+
+/// 複数のインスタンスが 1 つの記録を共有する形の handle（AGCR-23）。`MemoryReplayStore` へ転送するだけ。
+#[derive(Clone)]
+pub(super) struct SharedReplayStore(Arc<MemoryReplayStore>);
+
+impl SharedReplayStore {
+    pub(super) fn new(inner: MemoryReplayStore) -> Self {
+        Self(Arc::new(inner))
+    }
+}
+
+impl ReplayStore for SharedReplayStore {
+    async fn record_once(
+        &self,
+        key: &ReplayKey,
+        now_ms: i64,
+    ) -> Result<RecordOutcome, ReplayStoreError> {
+        self.0.record_once(key, now_ms).await
+    }
+}
+
+impl fmt::Debug for SharedReplayStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SharedReplayStore(..)")
     }
 }

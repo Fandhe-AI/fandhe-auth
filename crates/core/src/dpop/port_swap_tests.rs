@@ -1,6 +1,6 @@
 //! 4 つの口の差し替えを `check_with_ports` 越しに流す試験（TASK-777 5/6。AGCR-56 の (a)(c)(d) と D14）。
 //! 流すのは今つながっている区分（D8・D9・D11〜D14）だけ。件数 100 は spec の操作の値を引くだけで、要件の値の決定ではない。
-//! (b) の設定の拒否は TASK-428、D1〜D7・D10 の区分はここでは流さない（`docs/records/task-777-dpop-ports.md`）。
+//! (b) の検査は `limits`（`limits_tests`）、D1〜D7・D10 の区分はここでは流さない（`docs/records/task-777-dpop-ports.md`）。
 //! 成功は受理ではない（ACPT-7）。
 
 use super::DpopError;
@@ -9,7 +9,7 @@ use super::port_fakes::{
     fresh_material,
 };
 use super::public_url::RequestPath;
-use super::test_support::{base, run, signed, window};
+use super::test_support::{base, limits, run, signed};
 use super::verifier::{DpopPorts, PortCheckError, ProofRequest, ProofSite};
 use super::verifier_tests::StubSha;
 use crate::ports::fixed::FixedClock;
@@ -53,7 +53,7 @@ fn check(p: &Ports, i: usize) -> Result<(), PortCheckError> {
         path: &path,
         site: ProofSite::TokenEndpoint,
     };
-    run(p.check_with_ports(&signed(&base(i)), &req, window(), &StubSha)).map(|_| ())
+    run(p.check_with_ports(&signed(&base(i)), &req, limits(), &StubSha)).map(|_| ())
 }
 
 /// 100 件が全て同じ拒否になること。
