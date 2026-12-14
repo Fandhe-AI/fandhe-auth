@@ -10,6 +10,7 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_secret::SecretString;
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// 同じ復旧コードに同時に出す消費の本数。
@@ -171,14 +172,25 @@ fn delayed_consume<
                 return Err(format!("attempt {attempt}: seed failed"));
             }
 
-            let started = Instant::now();
+            // 各消費を個別に計時し、最短の経過を遅延と比べる（1 本だけ待つ実装も不合格にする）。
+            let shortest = AtomicU64::new(u64::MAX);
+            let shortest = &shortest;
+            let code_ref = &code;
             let futs: Vec<StoreFuture<'_>> = (0..PARALLEL)
                 .map(|_| -> StoreFuture<'_> {
-                    Box::pin(store.consume_recovery_code_after_delay(&code, delay))
+                    Box::pin(async move {
+                        let started = Instant::now();
+                        let r = store
+                            .consume_recovery_code_after_delay(code_ref, delay)
+                            .await;
+                        let nanos = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                        shortest.fetch_min(nanos, Ordering::Relaxed);
+                        r
+                    })
                 })
                 .collect();
             let results = join_all(futs).await;
-            let elapsed = started.elapsed();
+            let elapsed = Duration::from_nanos(shortest.load(Ordering::Relaxed));
             let (ok, used) = count(&results);
             if ok != 1 || used != PARALLEL - 1 {
                 return Err(format!(
