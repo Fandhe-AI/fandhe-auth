@@ -58,6 +58,10 @@ fn classify(ev: &AuthEvent) -> u8 {
     // 外の crate では `{ .. }` と `_` で読む（HOST-13）。
     match ev {
         AuthEvent::Rejected { .. } => 0,
+        AuthEvent::ExternalLoginStarted { .. }
+        | AuthEvent::ExternalLoginBeginRejected { .. }
+        | AuthEvent::ExternalLoginSucceeded { .. }
+        | AuthEvent::ExternalLoginCompletionRejected { .. } => 2,
         _ => 1,
     }
 }
