@@ -31,14 +31,15 @@
 //!    デバイス認可への適用は `04-behavior/` に見つけていない。決定は #6235（人が決める）で、決まるまでは
 //!    広い読み（全クライアントに掛かる）を、公開の口を開ける条件にする。
 //! 6. 要約は出力専用で、承認・拒否の能力を持たない。確認の手順の判定は `DVUI-12`・`DVUI-13`・`DVUI-15`・
-//!    `HAPR-3` が正本で、画面は結果を受けるだけ（`UISF-14`）。
+//!    `HAPR-3` が正本で、画面は結果を受けるだけ（`UISF-14`）。契約と判定の置き場は `approval_confirmation`。
 //! 7. ユーザーコードを URL に含む案内の項目を持たない（`UISF-13`・`DGRT-2`）。ユーザーコードを要約に載せるかは
 //!    未決で、骨組みでは持たない。載せない既定として断定しない。根拠が割れている: 承認画面は表示を求め（`UISF-24`）、
 //!    エージェント側の表示と照合する案内も求める（`UISF-37`）。一方、低エントロピーの秘密値の扱いの `SECR-7`・`SECR-34` は
 //!    保存の形の行で、画面に出す可否を決めない。判断は人に預ける（`TODO(#5839)`）。
-//! 8. HTML へ出すときはエスケープする（`UISF-2`）。`SafeHtml` との結合は `TODO(#5842)`。
+//! 8. HTML へ出すときは `SafeHtml` を返す口（`to_safe_html`・`name_html`・`id_html`・`to_safe_html_each`）を使い、生の値を HTML へ連結しない（`UISF-2`・`LGUI-14`）。
+//!    書式文字（双方向の制御文字など）はエスケープでは消えず、拒否は `DGRT-33`（`TODO(#3871)`）の側にある。
 //! 9. 観察（`UISF-37`）の実施は組込み先と人が行い、AI・自動処理に代えない（`D-2026-10-17-51` の (1)）。
-//!    観察の仕様は `TODO(#5847)`。
+//!    観察の仕様は `docs/records/task-776.md`、手順は `docs/human-evaluation/phishing.md`。
 //! 10. `UISF-38`（交換専用の scope を含む要求の別表示）は規則としてだけ置き、項目は持たない。
 //!     トークン交換は MS-12 に延期されている（`D-2026-11-06-4`）ので、今実装するかは人に伺う（`TODO(#5839)`）。
 //! 11. ステータス: `UISF-12`・`UISF-13`・`UISF-14`・`UISF-37`・`UISF-38` は検討中、`UISF-24` は確定の範囲つき。
@@ -122,6 +123,7 @@
 //! ```
 //! use fandhe_auth_core::approval_summary::DeclaredEnvironment;
 //! let _: fn(&DeclaredEnvironment) -> &str = DeclaredEnvironment::as_unescaped_text;
+//! let _ = DeclaredEnvironment::to_safe_html;
 //! ```
 //!
 //! `#[non_exhaustive]` のため、wildcard なしの網羅的な match は通らない。
@@ -236,6 +238,9 @@
 //! let _: fn(&RegisteredClient) -> &str = RegisteredClient::name;
 //! let _: fn(&RegisteredClient) -> &str = RegisteredClient::id;
 //! let _: fn(&RecordedScopes) -> &[String] = RecordedScopes::as_slice;
+//! let _ = RegisteredClient::name_html;
+//! let _ = RegisteredClient::id_html;
+//! let _ = RecordedScopes::to_safe_html_each;
 //! let _: for<'a> fn(&'a ApprovalSummary, SummaryItem) -> SummaryValue<'a> = ApprovalSummary::value;
 //! fn g(v: &SummaryValue<'_>) -> (SummaryItem, Provenance) {
 //!     (v.item(), v.provenance())
@@ -287,6 +292,8 @@
 //! ```
 
 use std::net::IpAddr;
+
+use crate::ui_safety::SafeHtml;
 
 /// 要約の項目（`UISF-24`）。後続の走査・契約テストが [`SummaryItem::ALL`] で引く。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -369,8 +376,14 @@ impl DeclaredEnvironment {
         Self(text)
     }
 
-    /// エスケープ前の値を読む唯一の道。HTML へ出す前にエスケープする義務がある。
-    // TODO(#5842): `SafeHtml` と結ぶ。
+    /// HTML のテキストの文脈へ出すための、エスケープ済みの値（`UISF-2`・`UISF-12`・`ADLG-7`）。
+    ///
+    /// 書式文字は消さない（拒否は `DGRT-33` の検査の側。`TODO(#3871)`）。
+    pub fn to_safe_html(&self) -> SafeHtml {
+        SafeHtml::escape_text(&self.0)
+    }
+
+    /// エスケープ前の値を読む道。HTML へ出すときは [`Self::to_safe_html`] を使い、生の値を連結しない。
     pub fn as_unescaped_text(&self) -> &str {
         &self.0
     }
@@ -451,12 +464,22 @@ impl RegisteredClient {
         Self { name, id }
     }
 
-    /// クライアントの名前（エスケープ前。HTML へ出す前にエスケープする。`UISF-2`・`TODO(#5842)`）。
+    /// クライアントの名前の、エスケープ済みの値（`UISF-2`・`LGUI-14`）。
+    pub fn name_html(&self) -> SafeHtml {
+        SafeHtml::escape_text(&self.name)
+    }
+
+    /// クライアントの ID の、エスケープ済みの値（`UISF-2`・`LGUI-14`）。
+    pub fn id_html(&self) -> SafeHtml {
+        SafeHtml::escape_text(&self.id)
+    }
+
+    /// クライアントの名前（エスケープ前。HTML へ出すときは [`Self::name_html`] を使う）。
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// クライアントの ID（エスケープ前。同上）。
+    /// クライアントの ID（エスケープ前。HTML へ出すときは [`Self::id_html`] を使う）。
     pub fn id(&self) -> &str {
         &self.id
     }
@@ -499,7 +522,12 @@ impl RecordedScopes {
         Self(scopes)
     }
 
-    /// 記録した順の scope（エスケープ前。HTML へ出す前にエスケープする。`UISF-2`）。
+    /// 記録した順に 1 件ずつエスケープした scope（`UISF-2`）。区切り・連結はしない。
+    pub fn to_safe_html_each(&self) -> impl Iterator<Item = SafeHtml> + '_ {
+        self.0.iter().map(|s| SafeHtml::escape_text(s))
+    }
+
+    /// 記録した順の scope（エスケープ前。HTML へ出すときは [`Self::to_safe_html_each`] を使う）。
     pub fn as_slice(&self) -> &[String] {
         &self.0
     }
@@ -634,6 +662,113 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
     use std::net::Ipv4Addr;
+
+    // 攻撃の形（UISF-2 の操作の欄）。試験の範囲の中だけに置く。
+    const ATTACK: &str = "<img src=x onerror=alert(1)><script>a</script>\"'&";
+
+    fn unesc(s: &str) -> String {
+        s.replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#x27;", "'")
+            .replace("&amp;", "&")
+    }
+
+    fn assert_escaped(h: &SafeHtml, raw: &str) {
+        let out = h.as_str();
+        for ch in ['<', '>', '"', '\''] {
+            assert!(!out.contains(ch), "raw {ch:?} in {out}");
+        }
+        assert_eq!(unesc(out), raw);
+        assert_eq!(*h, SafeHtml::escape_text(raw));
+    }
+
+    fn summary_with(name: &str, id: &str, scopes: Vec<String>, env: &str) -> ApprovalSummary {
+        ApprovalSummary::new(
+            RegisteredClient::from_registration(name.to_string(), id.to_string()),
+            RecordedScopes::from_recorded_request(scopes),
+            DeclaredEnvironment::from_unverified_declaration(env.to_string()),
+            StartedAt::from_unix_millis_utc(0),
+            StartSource::from_observed_peer(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+        )
+    }
+
+    #[test]
+    fn declared_environment_is_escaped() {
+        // UISF-2・UISF-12
+        let e = DeclaredEnvironment::from_unverified_declaration(ATTACK.to_string());
+        assert_escaped(&e.to_safe_html(), ATTACK);
+    }
+
+    #[test]
+    fn client_name_and_id_are_escaped() {
+        // UISF-2・LGUI-14
+        let c = RegisteredClient::from_registration(ATTACK.to_string(), ATTACK.to_string());
+        assert_escaped(&c.name_html(), ATTACK);
+        assert_escaped(&c.id_html(), ATTACK);
+    }
+
+    #[test]
+    fn each_scope_is_escaped_in_order() {
+        // UISF-2: 1 件ずつ、記録した順
+        let raw = vec![ATTACK.to_string(), "b".to_string(), "<a>".to_string()];
+        let r = RecordedScopes::from_recorded_request(raw.clone());
+        let out: Vec<_> = r.to_safe_html_each().collect();
+        assert_eq!(out.len(), raw.len());
+        for (h, r) in out.iter().zip(&raw) {
+            assert_escaped(h, r);
+        }
+    }
+
+    #[test]
+    fn no_double_escape_in_summary_values() {
+        let e = DeclaredEnvironment::from_unverified_declaration("&amp;".to_string());
+        assert_eq!(e.to_safe_html().as_str(), "&amp;amp;");
+        assert_eq!(unesc(e.to_safe_html().as_str()), "&amp;");
+    }
+
+    #[test]
+    fn empty_and_non_ascii_values() {
+        let e = DeclaredEnvironment::from_unverified_declaration(String::new());
+        assert_eq!(e.to_safe_html().as_str(), "");
+        let c = RegisteredClient::from_registration("名前😀<".to_string(), "id".to_string());
+        assert_eq!(c.name_html().as_str(), "名前😀&lt;");
+    }
+
+    #[test]
+    fn every_text_item_has_an_escaped_path() {
+        // 列挙子が増えるとコンパイルが通らなくなり、口の漏れを固定する。
+        let s = summary_with(ATTACK, ATTACK, vec![ATTACK.to_string()], ATTACK);
+        for item in SummaryItem::ALL {
+            match s.value(item) {
+                SummaryValue::Client(c) => {
+                    assert_escaped(&c.name_html(), ATTACK);
+                    assert_escaped(&c.id_html(), ATTACK);
+                }
+                SummaryValue::Scopes(r) => {
+                    assert_eq!(r.to_safe_html_each().count(), 1);
+                    for h in r.to_safe_html_each() {
+                        assert_escaped(&h, ATTACK);
+                    }
+                }
+                SummaryValue::DeclaredEnvironment(e) => assert_escaped(&e.to_safe_html(), ATTACK),
+                // 文字列ではない（観測した数値と IP）ので、エスケープの口は持たない。
+                SummaryValue::StartedAt(_) | SummaryValue::StartSource(_) => {}
+            }
+        }
+    }
+
+    #[test]
+    fn escape_path_adds_no_user_code_or_url_item() {
+        // UISF-13・規則 7: 項目は 5 件のまま、口はテキストだけを返す。
+        assert_eq!(SummaryItem::ALL.len(), 5);
+        let e = DeclaredEnvironment::from_unverified_declaration(
+            "https://example.invalid/device?user_code=ABCD-EFGH".to_string(),
+        );
+        let out = e.to_safe_html();
+        assert!(!out.as_str().contains("<a"));
+        assert!(!out.as_str().contains("href="));
+    }
 
     #[test]
     fn client_debug_hides_name_and_shows_id() {

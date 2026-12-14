@@ -7,7 +7,7 @@
 //!
 //! 根拠: `PLG-1`（開始の時点で、接続と Plugin は登録の側から決まる）・`PLG-32` の考え方（`THRT-25` と同じ。外向きの形は理由によらず
 //! 同じにし、内部の分類は残す。`PLG-32` は完了の側の行で、開始の拒否に直接当てた規則ではない）・`PLG-41` の (1)・`A-2026-10-30-3`・
-//! `A-2026-10-30-7`・`D-2026-11-21-9` の (4)(g)(n)・`LIB-1`・`LIB-22`・`DPOL-1`。
+//! `A-2026-10-30-7`・`D-2026-11-21-9` の (4)(g)(n)・`PLG-23`（未登録の Plugin の接続は開始で拒否する）・`LIB-1`・`LIB-22`・`DPOL-1`。
 //!
 //! 境界: I/O・時刻・乱数・ログを持たない（`DPOL-1`）。接続の登録簿は組込み先が [`ConnectionLookup`] で渡し、
 //! 呼び出し元は組込み先の開始のハンドラで、本体は判定だけを返す。
@@ -23,17 +23,21 @@
 //! 進行中の状態 [`FlowState`]（TASK-729 2/10）は、登録簿から固定した接続（[`PinnedConnection`]）・処理 ID・目的（ログイン・連結・step-up の閉じた列挙。
 //! `PLG-2`）・ブラウザとの結び付けの値（`SecretString` で持ち取り出せない。`SECR-16`・`AUDB-73`・`PLG-2`）・期限を持つ。欄は非公開で
 //! 外から作れず、作る口は crate 内の 1 つだけ（`PLG-1`）。`FlowState` があることは `PLG-1`・`PLG-2` を満たしたことを意味しない
-//! （別のブラウザ・処理・接続・目的の拒否は #5389・#5390・#5394）。
+//! （処理・接続・目的の拒否は #5394）。
+//!
+//! ブラウザとの結び付け（TASK-729 4/10）は `binding` module に置く。値は `Rng` から発行し、`FlowState` は比較用の形だけを持つ。
+//! 提示された値の照合は組込み先の口で行い、一致しなければ（別のブラウザを含む）拒否する（`PLG-2` の (1)）。
 //!
 //! `state`（TASK-729 3/10）は [`StateToken`] で、`Rng` ポートから 128 ビット以上を作る（`PLG-5`・`HOST-2`）。乱数が使えなければ状態を作らず失敗を返す。
-//! `FlowState` には持たせず `BeginOutcome` で返す（保存の鍵の形は #5390）。
+//! `FlowState` には持たせず `BeginOutcome` で返す。保存の鍵は組込み先の口で `state` から作る（`flow_store`）。
 //!
 //! やらないこと（受け先）: 処理 ID の生成（呼び出し元から受ける。`DPOL-3`）／
-//! ブラウザとの結び付けの照合・ハッシュでの保存形 → #5389／保存と一度だけの消費 → #5390・`TASK-793`／期限の値と判定 → #5391・#5392／
+//! 保存と一度だけの消費の契約は `flow_store` module に置く（TASK-729 5/10。メモリ実装は試験専用）。契約の公開と置き場 → `TASK-793`／期限の値と判定 → #5391・#5392／
 //! `return_to` → `TASK-774`／連結の目的での本人への結び付け → `TASK-752`／`nonce`・`code_verifier` → `TASK-730`／
-//! 接続の登録の検査・方式の列挙 → `TASK-743`／Plugin の登録 → `TASK-738`／無効化された接続の拒否（`PLG-40`）→ `TASK-746`。
+//! 接続の登録の検査・方式の列挙・有効化の側の未登録の Plugin の拒否（`PLG-23`）→ `TASK-743`／無効化された接続の拒否（`PLG-40`）→ `TASK-746`。
 //!
 //! 完了の誤りの型（仮称 `CompleteError`。`PLG-32`・`PLG-38`）は `complete_error` module に置く（TASK-741 2/6）。
+//! Plugin の誤りの型（仮称 `PluginError`。`PLG-38`）は `plugin_error` module に置く（TASK-741 3/6）。
 //!
 //! 外から [`PinnedConnection`] を作れないことは次で確かめる（`compile_fail` は別の誤りでも合格になるため、同じ形で公開の型を
 //! 名指しする合格の例を先に置く。stable の rustdoc は誤りコードを照合しない）。
@@ -74,12 +78,13 @@
 //! };
 //! use fandhe_auth_secret::SecretString;
 //! // 全ての欄を列挙する（欄の欠けではなく非公開であることで落ちる）。
-//! let pinned: PinnedConnection = unreachable!();
+//! fn any<T>() -> T { unreachable!() }
+//! let pinned: PinnedConnection = any();
 //! let _ = FlowState {
 //!     pinned,
 //!     flow_id: FlowId::new("f").unwrap(),
 //!     purpose: FlowPurpose::Login,
-//!     binding: BrowserBinding::new(SecretString::new(std::iter::repeat_n('x', 8).collect::<String>())),
+//!     binding: any(),
 //!     expires_at_ms: 0,
 //! };
 //! ```
@@ -133,6 +138,7 @@ use core::fmt;
 
 use fandhe_auth_secret::SecretString;
 
+use crate::plugin_registry::PluginRegistry;
 use crate::ports::{Rng, RngError};
 
 /// 識別子の検査の誤り（空文字）。
@@ -268,12 +274,7 @@ pub enum FlowPurpose {
 /// `Display`・`PartialEq`・`Default`・`Deref`・`AsRef` は実装しない（`SECR-11`・`SECR-12`）。
 #[derive(Clone)]
 pub struct BrowserBinding {
-    // TODO(#5389): 生の `SecretString` を比較用のハッシュに置き換える（`PLG-5`・`AUDB-73`）。
-    // 置き換えたとき生の値を残さず、比較は定数時間にする。それまでは読まれない。
-    #[expect(
-        dead_code,
-        reason = "not read until the comparison and hashed storage form land (#5389)"
-    )]
+    // 開始のときに口で比較用の形へ変え、`FlowState` には残さない（`PLG-5`・`AUDB-73`）。
     value: SecretString,
 }
 
@@ -316,19 +317,23 @@ impl fmt::Debug for StateToken {
     }
 }
 
-/// `Rng` から [`STATE_ENTROPY_BYTES`] を取り、小文字の 16 進にして返す（HOST-2・PLG-5）。
-/// 取得に失敗したら何も作らず `Err`（部分的な値・0 埋めで始めない）。
-pub(crate) fn generate_state(rng: &dyn Rng) -> Result<StateToken, RngError> {
+/// `Rng` から `bytes` バイトを取り、小文字の 16 進にして返す。失敗したら何も作らず `Err`（部分的な値・0 埋めで始めない）。
+pub(crate) fn random_hex(rng: &dyn Rng, bytes: usize) -> Result<SecretString, RngError> {
     use fmt::Write as _;
-    let mut buf = [0u8; STATE_ENTROPY_BYTES];
+    let mut buf = vec![0u8; bytes];
     rng.fill(&mut buf)?;
-    let mut hex = String::with_capacity(STATE_ENTROPY_BYTES * 2);
+    let mut hex = String::with_capacity(bytes * 2);
     for b in buf {
         // String への書き込みは失敗しない。
         let _ = write!(hex, "{b:02x}");
     }
+    Ok(SecretString::new(hex))
+}
+
+/// `Rng` から [`STATE_ENTROPY_BYTES`] を取り、小文字の 16 進の `state` にして返す（HOST-2・PLG-5）。
+pub(crate) fn generate_state(rng: &dyn Rng) -> Result<StateToken, RngError> {
     Ok(StateToken {
-        value: SecretString::new(hex),
+        value: random_hex(rng, STATE_ENTROPY_BYTES)?,
     })
 }
 
@@ -394,19 +399,17 @@ impl PinnedConnection {
 ///
 /// 欄は非公開で、作る口は crate 内の 1 つ（`FlowState::pin`。[`PinnedConnection`] を受ける）だけ。
 /// 要求の値から接続・Plugin を作る経路を持たない。`Default`・`PartialEq` は実装しない。
-/// 結び付けの値を返す口は置かない（照合の口は #5389）。
+/// 結び付けの値は比較用の形だけを持ち、返す口は置かない（照合は `verify_browser_binding`）。
 ///
 /// `#[non_exhaustive]` を付けない理由: 欄が非公開で、crate の外から構造体リテラルで作れないため。
-// TODO(#5390): 保存先から組み立て直す公開の口の形を人に確かめる（組込み先の保存の実装が返す必要がある）。
+// TODO(TASK-793): 保存先から組み立て直す公開の口の形を人に確かめる（組込み先の保存の実装が返す必要がある）。
 // TODO(#5391): 期限は設定（`HOST-17`）の検査を通した値から導く。今は呼び出し元が渡す。
 #[derive(Debug, Clone)]
 pub struct FlowState {
     pinned: PinnedConnection,
     flow_id: FlowId,
     purpose: FlowPurpose,
-    // TODO(#5389): 照合の口ができたら読まれる。
-    #[expect(dead_code, reason = "not read until the comparison lands (#5389)")]
-    binding: BrowserBinding,
+    binding: BindingDigest,
     expires_at_ms: i64,
 }
 
@@ -416,7 +419,7 @@ impl FlowState {
         pinned: PinnedConnection,
         flow_id: FlowId,
         purpose: FlowPurpose,
-        binding: BrowserBinding,
+        binding: BindingDigest,
         expires_at_ms: i64,
     ) -> Self {
         Self {
@@ -461,7 +464,6 @@ impl FlowState {
 
 /// 開始の結果。
 // TODO(TASK-730): リダイレクト先・nonce・code_verifier を足す。
-// TODO(#5390): state から保存の鍵（鍵なし SHA-256。SECR-34・AUDB-73）を作る。
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct BeginOutcome {
@@ -504,11 +506,19 @@ pub(crate) enum BeginRejectReason {
     ConnectionUnknown,
     /// 登録簿の結果の接続 ID が、要求とバイト列で一致しない。
     LookupMismatch,
+    /// 接続が指す Plugin の識別子が `PluginRegistry` に無い（`PLG-23`）。
+    PluginNotRegistered,
     /// 目的が連結・step-up で、本人（セッション）への結び付けがまだ無い（`IDLK-5`・`PLG-2`）。
     // TODO(TASK-752): 連結の目的の本人への結び付けができたら、この拒否を外す。
     PurposeNotSupported,
     /// 乱数の供給元が使えない（`HOST-2`）。種別は残さない。
     RandomUnavailable,
+    /// 結び付けの値が空（`PLG-2`。空を許すと値の無い全ブラウザが一致する）。
+    BindingMissing,
+    /// 結び付けの口が失敗した。種別は残さない。
+    BindingUnavailable,
+    /// 状態を保存できなかった（鍵の口の失敗・保存の失敗・鍵の重複。`PLG-3`）。種別は残さない。
+    StateStoreUnavailable,
 }
 
 /// 開始の拒否。`Display`・`Debug` とも理由によらず同じで、要求された ID を出さない（`PLG-32` の考え方・`THRT-25`）。
@@ -562,9 +572,11 @@ impl std::error::Error for BeginError {}
 ///
 /// 引けなければ拒否する。引けても、結果の接続 ID が要求とバイト列で完全に一致しなければ拒否する
 /// （組込み先の実装が大小文字を区別しない・前方一致で引く等でも、本体の側で完全一致を強制する）。
+/// 接続が指す Plugin が `plugins` に無ければ拒否する（`PLG-23`。空の登録簿では全て拒否）。
 /// Plugin の識別子は登録簿の結果から取り、要求からは取らない。
 /// 処理 ID は呼び出し元が渡し（`DPOL-3`）、期限は UTC のミリ秒で渡す（暫定。#5391）。
 /// `state` は `rng` から作る。乱数が使えなければ拒否する（`PLG-5`・`HOST-2`）。
+/// 結び付けの値は `binding_port` で比較用の形にして持ち、空・口の失敗は拒否する（`PLG-2`・`AUDB-73`）。
 #[cfg_attr(
     not(test),
     expect(
@@ -575,9 +587,11 @@ impl std::error::Error for BeginError {}
 pub(crate) fn begin_external_login(
     request: &BeginRequest,
     connections: &impl ConnectionLookup,
+    plugins: &PluginRegistry,
     flow_id: FlowId,
     expires_at_ms: i64,
     rng: &dyn Rng,
+    binding_port: &dyn BrowserBindingPort,
 ) -> Result<BeginOutcome, BeginError> {
     // IDLK-5・PLG-2: 本人への結び付けができるまで、ログイン以外の目的では状態を作らない。
     if request.purpose != FlowPurpose::Login {
@@ -595,6 +609,23 @@ pub(crate) fn begin_external_login(
             reason: BeginRejectReason::LookupMismatch,
         });
     }
+    // PLG-23: 未登録の Plugin の接続では開始しない（乱数を使う前に拒否する）。
+    if !plugins.contains(&found.plugin_id) {
+        return Err(BeginError {
+            reason: BeginRejectReason::PluginNotRegistered,
+        });
+    }
+    // PLG-2: 空の結び付けでは始めない。比較用の形にできなければ始めない（fail-closed）。
+    if request.binding.value.expose().is_empty() {
+        return Err(BeginError {
+            reason: BeginRejectReason::BindingMissing,
+        });
+    }
+    let Ok(digest) = binding_port.protect(&request.binding.value) else {
+        return Err(BeginError {
+            reason: BeginRejectReason::BindingUnavailable,
+        });
+    };
     // HOST-2: 拒否の経路では乱数を使わず、取得に失敗したら状態を作らない。
     let Ok(state) = generate_state(rng) else {
         return Err(BeginError {
@@ -607,22 +638,35 @@ pub(crate) fn begin_external_login(
     };
     Ok(BeginOutcome {
         state,
-        flow_state: FlowState::pin(
-            pinned,
-            flow_id,
-            request.purpose,
-            request.binding.clone(),
-            expires_at_ms,
-        ),
+        flow_state: FlowState::pin(pinned, flow_id, request.purpose, digest, expires_at_ms),
     })
 }
 
+mod binding;
+mod flow_store;
+#[cfg(test)]
+mod memory_flow_store;
+use binding::{BindingDigest, BrowserBindingPort};
 mod complete_error;
 pub use complete_error::CompleteError;
+mod plugin_error;
+pub use plugin_error::PluginError;
 #[cfg(test)]
 mod begin_tests;
 #[cfg(test)]
+mod binding_tests;
+#[cfg(test)]
 mod flow_state_tests;
+#[cfg(test)]
+mod flow_store_tests;
+#[cfg(test)]
+mod output_secrecy_tests;
+#[cfg(test)]
+mod plugin_check_tests;
+#[cfg(test)]
+mod secrecy_mutation_tests;
+#[cfg(test)]
+mod secrecy_scan;
 #[cfg(test)]
 mod state_tests;
 
@@ -651,9 +695,11 @@ mod tests {
         begin_external_login(
             request,
             reg,
+            &super::plugin_check_tests::registry_of(&["plugin-a", "p"]),
             FlowId::new("flow-1").unwrap(),
             1_000,
             &super::state_tests::Seq::new(),
+            &super::binding_tests::MapPort::new(),
         )
     }
 

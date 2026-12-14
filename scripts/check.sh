@@ -4,6 +4,7 @@
 # - shellcheck: scripts/・dev/ 配下のシェルスクリプト
 # - 暗号の基本処理の自作の走査（TASK-715・LIB-21。scripts/check-crypto-primitives.sh。外す引数・環境変数は無い）
 # - ci-complete の needs の検査（TASK-6 10/10。scripts/check-ci-complete.sh。外す引数・環境変数は無い）
+# - 秘密値の型の実装の数の走査（TASK-511 8/8・SECR-15・SECR-31。scripts/check-secret-impl.sh。外す引数・環境変数は無い）
 # ツールが無い場合は「未検査で成功」にせず失敗させる。
 # 言語固有のチェック（fmt --check・lint・test 等）は派生リポジトリで追記する。
 set -euo pipefail
@@ -30,3 +31,6 @@ log "crypto-scan (scripts/check-crypto-primitives.sh)"
 
 log "ci-complete needs (scripts/check-ci-complete.sh)"
 "${DIR}/check-ci-complete.sh"
+
+log "secret-impl (scripts/check-secret-impl.sh)"
+"${DIR}/check-secret-impl.sh"

@@ -65,6 +65,18 @@
 /// ```compile_fail
 /// use fandhe_auth_secret::SecretString;
 /// let s = SecretString::new(std::iter::repeat_n('x', 8).collect::<String>());
+/// let _ = s.to_string();
+/// ```
+///
+/// ```compile_fail
+/// use fandhe_auth_secret::SecretString;
+/// let s = SecretString::new(std::iter::repeat_n('x', 8).collect::<String>());
+/// let _ = ToString::to_string(&s);
+/// ```
+///
+/// ```compile_fail
+/// use fandhe_auth_secret::SecretString;
+/// let s = SecretString::new(std::iter::repeat_n('x', 8).collect::<String>());
 /// let _ = s == s.clone();
 /// ```
 #[derive(Clone)]
@@ -91,6 +103,22 @@ impl std::fmt::Debug for SecretString {
         f.write_str("SecretString(<redacted>)")
     }
 }
+
+/// 試験の「`Display` が無い」検査が効くことの陽性対照（SECR-12）。公開 API の文書には出さない。
+/// `Display` を持つ型では同じ形が曖昧になり落ちる。
+///
+/// ```compile_fail
+/// trait AmbiguousIfDisplay<A> {
+///     fn probe() {}
+/// }
+/// struct Marker;
+/// impl<T: ?Sized> AmbiguousIfDisplay<()> for T {}
+/// impl<T: ?Sized + std::fmt::Display> AmbiguousIfDisplay<Marker> for T {}
+/// let _ = <String as AmbiguousIfDisplay<_>>::probe;
+/// ```
+#[cfg(doctest)]
+#[doc(hidden)]
+pub mod display_positive_control {}
 
 #[cfg(test)]
 mod tests {
@@ -133,6 +161,228 @@ mod tests {
             assert!(!out.contains("len"));
             assert!(!out.chars().any(|c| c.is_ascii_digit()));
         }
+    }
+
+    // 試験専用の入れ物（SECR-10・SECR-29・SECR-32）。派生 Debug は欄を読まないので `_` 始まり／dead_code 許可にする。
+    #[derive(Debug)]
+    #[allow(dead_code)]
+    struct Wrapped(SecretString);
+
+    #[derive(Debug)]
+    struct Nested {
+        _single: SecretString,
+        _maybe: Option<SecretString>,
+        _list: Vec<SecretString>,
+        _pair: (&'static str, SecretString),
+        _map: std::collections::HashMap<&'static str, SecretString>,
+        _inner: Wrapped,
+    }
+
+    // 値 1 つから、SecretString を包む入れ物の `{:?}`・`{:#?}` の出力を作る。
+    // 戻りは (入れ物の名前, 出力, 入れた SecretString の数)。HashMap は値側だけに置き 1 要素にする。
+    fn container_outputs(v: &str) -> Vec<(&'static str, String, usize)> {
+        let s = || SecretString::new(v);
+        let mut out = Vec::new();
+        let mut push = |name: &'static str, n: usize, a: String, b: String| {
+            out.push((name, a, n));
+            out.push((name, b, n));
+        };
+        let some = Some(s());
+        push("option", 1, format!("{some:?}"), format!("{some:#?}"));
+        let list = vec![s(), s()];
+        push("vec", 2, format!("{list:?}"), format!("{list:#?}"));
+        let tuple = (s(), s());
+        push("tuple", 2, format!("{tuple:?}"), format!("{tuple:#?}"));
+        let map = std::collections::HashMap::from([("key", s())]);
+        push("map", 1, format!("{map:?}"), format!("{map:#?}"));
+        let wrapped = Wrapped(s());
+        push(
+            "tuple-struct",
+            1,
+            format!("{wrapped:?}"),
+            format!("{wrapped:#?}"),
+        );
+        let nested = Nested {
+            _single: s(),
+            _maybe: Some(s()),
+            _list: vec![s(), s()],
+            _pair: ("label", s()),
+            _map: std::collections::HashMap::from([("key", s())]),
+            _inner: Wrapped(s()),
+        };
+        push("nested", 7, format!("{nested:?}"), format!("{nested:#?}"));
+        out
+    }
+
+    fn sample_values() -> [String; 2] {
+        [
+            (0..32u8).map(|i| char::from(b'a' + i % 26)).collect(),
+            (0..47u8).map(|i| char::from(b'A' + i % 26)).collect(),
+        ]
+    }
+
+    // SECR-11・SECR-13・SECR-30: Option・Vec・タプル・HashMap・構造体の欄に入れても、
+    // 値・先頭・末尾・長さが出ず、SecretString の Debug が入れた数だけ呼ばれている。
+    #[test]
+    fn wrapped_debug_has_no_value_or_length() {
+        for v in sample_values() {
+            let head = &v[..4];
+            let tail = &v[v.len() - 4..];
+            for (name, out, count) in container_outputs(&v) {
+                assert!(!out.contains(&v), "{name}: value");
+                assert!(!out.contains(head), "{name}: head");
+                assert!(!out.contains(tail), "{name}: tail");
+                assert!(!out.contains("len"), "{name}: len");
+                assert!(!out.chars().any(|c| c.is_ascii_digit()), "{name}: digit");
+                assert_eq!(
+                    out.matches("SecretString(<redacted>)").count(),
+                    count,
+                    "{name}: redacted count"
+                );
+            }
+        }
+    }
+
+    // SECR-11: 長さの異なる 2 値で、同じ入れ物の出力が完全に同じ（長さが出ない）。
+    #[test]
+    fn wrapped_debug_is_same_for_values_of_different_length() {
+        let [a, b] = sample_values();
+        assert_ne!(a.len(), b.len());
+        let (oa, ob) = (container_outputs(&a), container_outputs(&b));
+        assert_eq!(oa.len(), 12);
+        assert_eq!(oa, ob);
+    }
+
+    const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const B64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+    // 照合だけに使う符号化。本 crate の依存を 0 のまま保つため、依存を足さずに試験内に置く（SECR-31・DPOL-41）。
+    fn base64_with(data: &[u8], alphabet: &[u8; 64], pad: bool) -> String {
+        let mut out = String::new();
+        for chunk in data.chunks(3) {
+            let n =
+                chunk.iter().fold(0u32, |a, b| (a << 8) | u32::from(*b)) << (8 * (3 - chunk.len()));
+            for k in 0..4 {
+                if k <= chunk.len() {
+                    out.push(char::from(alphabet[((n >> (18 - 6 * k)) & 63) as usize]));
+                } else if pad {
+                    out.push('=');
+                }
+            }
+        }
+        out
+    }
+
+    // SECR-14 の値の 4 つの形。base64・base64url はパディングあり・なし、16 進は小文字・大文字に分ける。
+    fn value_forms(v: &str) -> [(&'static str, String); 7] {
+        let b = v.as_bytes();
+        [
+            ("raw", v.to_owned()),
+            ("base64 padded", base64_with(b, B64, true)),
+            ("base64 unpadded", base64_with(b, B64, false)),
+            ("base64url padded", base64_with(b, B64URL, true)),
+            ("base64url unpadded", base64_with(b, B64URL, false)),
+            ("hex lower", b.iter().map(|x| format!("{x:02x}")).collect()),
+            ("hex upper", b.iter().map(|x| format!("{x:02X}")).collect()),
+        ]
+    }
+
+    // `out` に現れた形の名前。失敗の文言に値を出さないため、名前だけを返す。
+    fn matched_forms(out: &str, v: &str) -> Vec<&'static str> {
+        value_forms(v)
+            .into_iter()
+            .filter(|(_, form)| out.contains(form.as_str()))
+            .map(|(name, _)| name)
+            .collect()
+    }
+
+    // `sample_values` だけでは base64 と base64url が同じ文字列になるため、3 文字目ごとに `~`・`?` を置いて
+    // 62・63 番目の文字（`+`・`/` と `-`・`_`）を出す値を足す。34 文字でパディングは 2 つ。
+    fn match_values() -> [String; 3] {
+        let [a, b] = sample_values();
+        let c = (0..34u8)
+            .map(|i| match i % 6 {
+                2 => '~',
+                5 => '?',
+                _ => char::from(b'a' + i % 26),
+            })
+            .collect();
+        [a, b, c]
+    }
+
+    // SECR-14: 派生 Debug の親型の出力に、値の 4 つの形（7 通り）のどれも現れない。
+    #[test]
+    fn wrapped_debug_matches_no_value_form() {
+        for v in match_values() {
+            let outs = container_outputs(&v);
+            assert_eq!(outs.len(), 12);
+            for (name, out, _) in outs {
+                let hits = matched_forms(&out, &v);
+                assert!(hits.is_empty(), "{name}: {hits:?}");
+            }
+        }
+    }
+
+    // SECR-14 の照合の検出力: 手書きの既知解（`value_forms` を通さない）を形ごとに検出する。
+    // パディングありの出力はなしの形も含むため、2 つ当たる。
+    #[test]
+    fn matcher_detects_each_form_from_fixed_vectors() {
+        let vectors: [(&str, &str, &[&str]); 10] = [
+            ("ab~c", "ab~c", &["raw"]),
+            ("ab~c", "YWJ+Yw==", &["base64 padded", "base64 unpadded"]),
+            ("ab~c", "YWJ+Yw", &["base64 unpadded"]),
+            (
+                "ab~c",
+                "YWJ-Yw==",
+                &["base64url padded", "base64url unpadded"],
+            ),
+            ("ab~c", "YWJ-Yw", &["base64url unpadded"]),
+            ("ab~c", "61627e63", &["hex lower"]),
+            ("ab~c", "61627E63", &["hex upper"]),
+            ("ab?d", "YWI/ZA", &["base64 unpadded"]),
+            ("ab?d", "YWI_ZA", &["base64url unpadded"]),
+            ("ab~c", "SecretString(<redacted>)", &[]),
+        ];
+        for (v, encoded, expected) in vectors {
+            let out = format!("Holder {{ s: {encoded} }}");
+            assert_eq!(matched_forms(&out, v), expected, "{encoded}");
+        }
+    }
+
+    // SECR-14 の照合の検出力: 生の文字列のまま std の入れ物に入れた Debug は「値そのもの」で検出する。
+    // 3 つ目の値は 7 通りが全て異なり、形の取り違えを隠さない。
+    #[test]
+    fn matcher_detects_raw_value_in_containers() {
+        let values = match_values();
+        for v in &values {
+            for out in [
+                format!("{:?}", Some(v)),
+                format!("{:#?}", vec![v]),
+                format!("{:?}", ("label", v)),
+            ] {
+                assert_eq!(matched_forms(&out, v), ["raw"]);
+            }
+        }
+        let distinct: std::collections::HashSet<String> = value_forms(&values[2])
+            .into_iter()
+            .map(|(_, f)| f)
+            .collect();
+        assert_eq!(distinct.len(), 7);
+    }
+
+    // SECR-12: Display を実装しない（{} と to_string() で文字列にできない）。
+    // Display を実装すると下の包括 impl と衝突して曖昧になり、コンパイルが落ちる。
+    #[test]
+    fn display_is_not_implemented() {
+        #[allow(dead_code)]
+        trait AmbiguousIfDisplay<A> {
+            fn probe() {}
+        }
+        #[allow(dead_code)]
+        struct Marker;
+        impl<T: ?Sized> AmbiguousIfDisplay<()> for T {}
+        impl<T: ?Sized + std::fmt::Display> AmbiguousIfDisplay<Marker> for T {}
+        let _ = <SecretString as AmbiguousIfDisplay<_>>::probe;
     }
 
     // SECR-14・SECR-16: 構築した値は expose で同じ内容を取り出せ、clone 後も同じ。

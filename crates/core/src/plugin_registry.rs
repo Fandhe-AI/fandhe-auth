@@ -13,14 +13,20 @@
 //! 登録済みの集合を変えない。必須の能力（`TASK-745`）と subject の出所（`TASK-732`）はまだ検査しないので、
 //! 登録の成功は記述子の検査の全てに合格した保証にならない。
 //!
+//! 信頼の範囲（`PLG-22`）: 登録する Plugin は、本体と同じプロセスで動く信頼済みのコードとして扱う。
+//! - 型や trait で渡すものを絞るのは誤りを防ぐためで、悪意のあるコードからの隔離にはならない。
+//! - 守る手段は、本体と同じ依存監査・レビューと契約テスト（`PLG-36`）である。この登録簿はどちらも確かめない。
+//! - 契約テストに合格していない Plugin を本番に登録しないのは、組込み先の責務である。
+//!
 //! やらないことと受け先:
 //! - subject の出所の欄と値の集合: `TASK-732`
 //! - 必須の能力が 0 件の間の検査（`PLG-24`）: `TASK-745`
 //! - 接続の方式との一致と方式ごとの検査（`PLG-42`・`PLG-43`）: `TASK-743`
 //! - 契約の版と本体の版の対応の記録と検査: #5217（`TASK-717`）
 //! - Plugin の実体の保持・`begin`・`complete` の型: `TASK-714` の選定待ち（`D-2026-11-21-8` の D7）
-//! - 登録を凍結する型（起動後に追加を型で止める形）が要るかの判断と、未登録の方式の扱いの網羅の試験: #5424
-//! - 未登録の Plugin の接続での開始の拒否（`PLG-23`。開始の入口 `begin_external_login` 側）: #6273（`TASK-738`）
+//! - 登録を凍結する型（起動後に追加を型で止める形）が要るかの判断: #5421（`TASK-738`）で人が決める（未決）
+//! - 接続の重複の検査: `TASK-743`
+//! - 未登録の Plugin の接続での開始の拒否（`PLG-23`）は開始の入口 `begin_external_login` が `contains` で引く。有効化の側の拒否: `TASK-743`
 //!
 //! 状態: 名前・置き場は提案で、人の確認待ち（`D-2026-11-21-9` の (4)(n)・ACPT-7）。
 //! この module があることは `PLG-23`・`PLG-24` を満たしたことを意味しない。
@@ -94,7 +100,7 @@
 //! let _ = PluginContractVersion { major: 1, minor: 0 };
 //! ```
 
-// TODO(#6273): 開始と有効化の両方で、未登録の Plugin の接続を拒否する（PLG-23）。この登録簿は引く口だけを持つ。
+// TODO(TASK-743): 有効化の入口（`validate_connection` と結果を受ける口）で、接続の Plugin を `contains` で引き、未登録なら拒否する（PLG-23）。
 // TODO(TASK-732): subject の出所の欄を足す。
 // TODO(TASK-745): 必須の能力の検査を足す（`PLG-24` の期待は緩めない）。
 use std::collections::BTreeSet;
@@ -228,7 +234,7 @@ impl std::error::Error for PluginRegisterError {}
 /// Plugin の登録簿。組込み先が起動時に [`register`](Self::register) で足す（`PLG-23`）。
 ///
 /// 登録順に持つ。[`PluginId`] は順序を持たないため `Vec` で保つ。
-/// 上書き 0・削除 0 で、追加は `&mut` を持つ側ならできる。凍結した型が要るかは #5424 で人が決める。
+/// 上書き 0・削除 0 で、追加は `&mut` を持つ側ならできる。凍結した型が要るかは #5421（`TASK-738`）で人が決める（未決）。
 ///
 /// `#[non_exhaustive]` は付けない。欄が非公開で外から構築できないため（`LIB-22`）。
 #[derive(Debug, Default)]
@@ -244,6 +250,7 @@ impl PluginRegistry {
 
     /// 記述子を検査して登録する。方式・契約の版・識別子の重複のどれかが不適格なら `Err` で、集合を変えない
     /// （上書き 0・削除 0）。追加は `&mut self` を持つ側ならいつでもできる（凍結はしない）。
+    /// 成功は、Plugin が安全であることや監査・契約テストに合格したことを意味しない（信頼の範囲は module の説明。`PLG-22`）。
     pub fn register(&mut self, descriptor: PluginDescriptor) -> Result<(), PluginRegisterError> {
         // SAML は扱いを決めるまで登録できない（`D-2026-12-02-4` の (3)(d)）。外す口は置かない（`DPOL-30`）。
         // 方式を追加したら、ここで受けるか拒否するかを選ぶ（網羅の match で、既定で受ける形にしない）。
@@ -293,6 +300,57 @@ impl PluginRegistry {
 #[cfg(test)]
 mod tests {
     use super::PluginContractVersion as V;
+    use super::{
+        ExternalAuthMethod, PluginDescriptor, PluginId, PluginRegisterError, PluginRegistry,
+    };
+    use std::collections::BTreeSet;
+
+    fn d(id: &str, m: ExternalAuthMethod) -> PluginDescriptor {
+        PluginDescriptor::new(PluginId::new(id).unwrap(), m, V::CURRENT, BTreeSet::new())
+    }
+
+    // 網羅の match: 方式を足すと、ここで受けるか拒否するかの選択を強制される（PLG-24）。
+    // 方式を足したら下の ALL にも足す（ALL は手書きで、漏れは型では検知できない）。
+    fn expected(m: ExternalAuthMethod) -> Result<(), PluginRegisterError> {
+        match m {
+            ExternalAuthMethod::Oidc | ExternalAuthMethod::OAuth => Ok(()),
+            ExternalAuthMethod::Saml => Err(PluginRegisterError::MethodNotRegistrable),
+        }
+    }
+
+    // 全方式の一覧。ExternalAuthMethod に列挙子を足したら expected と一緒に更新する。
+    const ALL: [ExternalAuthMethod; 3] = [
+        ExternalAuthMethod::Oidc,
+        ExternalAuthMethod::OAuth,
+        ExternalAuthMethod::Saml,
+    ];
+
+    // PLG-24: 全ての方式に、受けるか拒否するかの明示の結果がある。拒否では集合が変わらない。
+    #[test]
+    fn plg24_every_method_has_explicit_registration_outcome() {
+        for m in ALL {
+            let mut r = PluginRegistry::new();
+            r.register(d("keep", ExternalAuthMethod::Oidc)).unwrap();
+            let want = expected(m);
+            assert_eq!(r.register(d("x", m)), want);
+            let id = PluginId::new("x").unwrap();
+            if want.is_err() {
+                assert_eq!(r.len(), 1);
+                assert!(!r.contains(&id));
+            } else {
+                assert_eq!(r.len(), 2);
+                assert!(r.contains(&id));
+            }
+        }
+    }
+
+    // 拒否された方式の識別子は予約されない（提案。spec に無い）。
+    #[test]
+    fn rejected_method_does_not_reserve_plugin_id_proposal_not_in_spec() {
+        let mut r = PluginRegistry::new();
+        assert!(r.register(d("a", ExternalAuthMethod::Saml)).is_err());
+        assert_eq!(r.register(d("a", ExternalAuthMethod::Oidc)), Ok(()));
+    }
 
     // PLG-24・PLG-37: 同じ major で minor が本体以下なら受ける（本体 1.1 に Plugin 1.0）。
     #[test]

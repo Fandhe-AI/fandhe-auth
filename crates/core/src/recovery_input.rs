@@ -23,8 +23,8 @@
 
 use crate::recovery_notice::RecoverySecretKind;
 
-// TODO(#5835): 具体の画面の列挙と InputScreenClass への対応、復旧の画面の導線 0 件（UISF-16・UISF-17）。
-// TODO(#5837): 組込み先が wildcard の腕で置いてよい側に倒さないことの契約テスト。
+// 具体の画面から区分への対応と復旧の導線 0 件（UISF-16・UISF-17）は `recovery_screen` が持つ。
+// 組込み先の wildcard の腕が置いてよい側に倒れないことは `tests/recovery_notice_contract.rs` が古い版の模型で確かめる（実際の組込み先のコードは確かめていない）。
 
 /// 規則の対象になる入力欄の種類。値は持たない単位の列挙（`Display`・`From<&str>`・`FromStr`・`Default` は実装しない。`SECR-23`）。
 ///
@@ -67,7 +67,7 @@ pub enum RecoveryInputField {
 }
 
 /// 入力欄の規則が区別する画面の区分（`UISF-16`・`UISF-17` が名指すものだけ）。
-/// 具体の画面から区分への対応は #5835。
+/// 具体の画面から区分への対応は [`crate::recovery_screen::RecoveryScreen::input_class`]。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum InputScreenClass {
@@ -123,10 +123,15 @@ impl RecoveryInputField {
         if self.rule().allowed_on.contains(&screen) {
             return Ok(());
         }
-        Err(match self {
+        Err(self.violation())
+    }
+
+    /// 欄を置けないときの違反の理由。wildcard の腕を置かない。
+    pub(crate) const fn violation(self) -> InputFieldViolation {
+        match self {
             Self::RecoveryCode => InputFieldViolation::RecoveryCodeOutsideRecoveryScreen,
             Self::Contact => InputFieldViolation::ContactFieldNotAllowed,
-        })
+        }
     }
 }
 

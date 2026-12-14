@@ -22,11 +22,19 @@
 
 //! ログイン・ログアウトの戻り先 `return_to` の検査は [`return_to`] に置く（置き場は core の module とする案で、2026-12-02 に利用者が選んだ主エージェントの案。決定ではなく spec に記録なし。`D-2026-11-20-3` で未決。CSRF-33〜35）。
 
-//! DPoP proof の検証部の前半（D1〜D6）の枠は `dpop` に置く（置き場と module 名は提案で、人の確認待ち）。
+//! DPoP proof の検証部（D1〜D7）の枠は `dpop` に置く（置き場と module 名は提案で、人の確認待ち）。
 //! 決まるまで crate の外に出さない（TODO(TASK-777)）。
 
 #![forbid(unsafe_code)]
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until the module name and placement are decided by a human; the caller lands in TASK-177"
+    )
+)]
+mod approval_confirmation;
 pub mod approval_summary;
 pub mod auth_config;
 pub mod auth_event_sink;
@@ -56,6 +64,7 @@ pub mod plugin_registry;
 pub mod ports;
 pub mod recovery_input;
 pub mod recovery_notice;
+pub mod recovery_screen;
 pub mod return_to;
 pub mod rp_config;
 pub mod screen_access;
