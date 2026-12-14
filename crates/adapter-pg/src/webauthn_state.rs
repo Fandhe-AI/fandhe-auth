@@ -83,7 +83,14 @@ fn classify_sqlx(e: &sqlx::Error) -> StoreError {
 struct ConsumeRow {
     cur_consumed: Option<bool>,
     cur_exp: Option<i64>,
-    upd: Option<(i64, Vec<u8>)>,
+    /// 取得直後に専用型へ包んで持つ（SECR-30・SECR-33。生の `Vec<u8>` を持ち回らない）。
+    upd: Option<(i64, WebauthnStatePayload)>,
+}
+
+/// 取得した更新の行の payload を専用型へ包む。空は拒否（`Unknown`）。
+fn wrap_upd(exp: i64, bytes: Vec<u8>) -> Result<(i64, WebauthnStatePayload), StoreError> {
+    let payload = WebauthnStatePayload::new(bytes).ok_or(StoreError::Unknown)?;
+    Ok((exp, payload))
 }
 
 /// 結果の分類。`Some` を返す分岐は更新の行がある場合だけ。
@@ -92,8 +99,7 @@ fn classify_consume(
     now_ms: i64,
     row: ConsumeRow,
 ) -> Result<Option<WebauthnState>, StoreError> {
-    if let Some((exp, bytes)) = row.upd {
-        let payload = WebauthnStatePayload::new(bytes).ok_or(StoreError::Unknown)?;
+    if let Some((exp, payload)) = row.upd {
         return Ok(Some(WebauthnState::new(id.clone(), exp, payload)));
     }
     match (row.cur_consumed, row.cur_exp) {
@@ -145,7 +151,7 @@ impl WebauthnStateStore for PgWebauthnStateStore {
             let upd_exp: Option<i64> = r.try_get("upd_exp").map_err(col)?;
             let upd_payload: Option<Vec<u8>> = r.try_get("upd_payload").map_err(col)?;
             let upd = match (upd_exp, upd_payload) {
-                (Some(e), Some(p)) => Some((e, p)),
+                (Some(e), Some(p)) => Some(wrap_upd(e, p)?),
                 (None, None) => None,
                 _ => return Err(StoreError::Unknown),
             };
@@ -171,7 +177,7 @@ mod tests {
         ConsumeRow {
             cur_consumed: c,
             cur_exp: e,
-            upd,
+            upd: upd.map(|(x, b)| wrap_upd(x, b).expect("payload")),
         }
     }
 
@@ -212,8 +218,7 @@ mod tests {
 
     #[test]
     fn empty_payload_in_updated_row_is_unknown() {
-        let r = classify_consume(&id(), 5, row(Some(false), Some(10), Some((10, vec![]))));
-        assert_eq!(r.err(), Some(StoreError::Unknown));
+        assert_eq!(wrap_upd(10, vec![]).err(), Some(StoreError::Unknown));
     }
 
     #[test]
