@@ -161,7 +161,38 @@ CI への結線は 3/8（#5215）で、この段では `make check`・`make lint
 
 ## 3/8 CI への結線（#5215）
 
-#5215 で記入する。
+事実と ID だけを書く。判定・「確定」への変更・required の登録・例外の承認は人が行う（`ACPT-7`）。`LIB-8`・`LIB-18` の (2)。
+
+### 1. 結線の内容
+
+- ジョブ ID `api-diff`、check 名 `make api-diff (cargo-semver-checks + cargo-public-api)`。`ci.yml` に足し、`ci-complete` の `needs` に入れた（`make ci-needs` は 10 ジョブすべて covered）。
+- ジョブは `contents: read` のみ・`persist-credentials: false`・`timeout-minutes: 30`。ステップは checkout（`fetch-depth: 2`）・`scripts/install-msrv.sh`・`scripts/install-api-diff-tools.sh`・`make api-diff` の 4 つ。`continue-on-error`・ステップの `if:` は無い。
+- 検査は `API_BASELINE_REV="$(git rev-parse --verify HEAD^1)" make api-diff`。ローカルと同じ入口・同じ終了コード（0・1・2・3 はどれも 0 以外で失敗にする）。
+- 道具: `cargo-semver-checks` 0.52.0（ビルド済みの資産。版と SHA256 を `ci.yml` の `env` に宣言し検証。SHA256 は 2026-12-14 に資産を実測し、リリース API の digest と一致を確認）。`cargo-public-api` 0.53.0（リリース資産が無く、`cargo install --locked`）。`nightly-2026-11-20`（`rustup toolchain install`。`cargo public-api` が `rustup run nightly` を呼ぶため、`rustup run nightly` だけをこの日付版へ読み替える薄い shim を PATH の先頭に置く）。
+- キャッシュは入れていない（`check-api-diff.sh` は target を一時の場所に置く）。
+
+### 2. 基準（暫定・未決）
+
+- 基準は checkout の merge commit の第 1 親（PR では base の先端、main への push では直前の main）。直前の公開版の代わりに置いた暫定で、決定ではない。公開版の tag は 0 件（2026-12-14 に `git tag -l` で確認）。
+- 直近の main の first-parent 12 commit に、`HEAD^1` を基準として今の `check-api-diff.sh` を当てた手元の実測（2026-12-14、origin/main `daa5f1a` まで）: 11 件は破壊的変更も署名の変化も無し。1 件（`075cf9b`、`feat(db-tests)!`）は `cargo-semver-checks` が破壊的と判定（`function_missing`）、署名の変化 2 件で終了コード 1。
+- この基準のままだと、公開関数の署名を変える・消す PR は赤になる。`--release-type` は minor 固定で major を許す口が無い。major に上げた破壊的変更を通す道（LIB-8 の期待）は未実装で、比較の相手と合わせて 9 章（2/8）の未決のまま。
+
+### 3. 手元の確認（2026-12-14）
+
+- 道具を一時の場所へ入れ、`API_BASELINE_REV=HEAD^1 make api-diff` が 4 crate とも比べて通ることと、自己試験 11 ケースが期待どおりなことを確かめた。
+- `cargo public-api` は `rustup run nightly` を使い、MSRV の toolchain だけでは動かない。shim の読み替えは手元の nightly で確かめた。CI 上での導入・所要時間・`GITHUB_PATH` の効きは PR 上の実行で確かめる（未検証）。
+
+### 4. 未決・人が決めること
+
+- 比較の相手と、版を上げたときの `--release-type`（major を通す道）。
+- 手順 9 の例外の拡大: `cargo install`（`cargo-public-api`）と日付固定の nightly の導入。承認待ち。
+- 新しい check 名の required への登録（ruleset の変更。実施していない）。
+- 道具の許可リスト・advisory の確認（2/8 の 4 章から引き継ぎ。未実施）。
+- `.github/workflows/` の編集の保留（2026-12-02 の運用）が解除済みかの確認。
+
+### 5. 判定
+
+（人が記入する。AI・自動処理は記入しない。`ACPT-7`）
 
 ## 4/8 deprecated の検査（#5216）
 

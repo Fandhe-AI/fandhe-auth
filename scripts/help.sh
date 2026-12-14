@@ -44,11 +44,12 @@ cat <<'EOF'
   load-trial  scripts/load-trial.sh          計測・負荷のハーネスの小さな試し実行（Docker 不要・stub が相手・記録の本文を標準出力に出す・0 件は失敗。CI 外）
   ci-timing   scripts/ci-timing.sh report    CI のジョブごとの実行時間の記録を取る（読み取りのみ。gh の認証・jq・ネットワークが要る。CI 外）
   fault-trial scripts/fault-trial.sh         障害注入のハーネスの試し実行（Docker 不要・基準線と注入ありの 2 つの記録の本文を標準出力に出す・0 件は失敗。CI 外）
-  api-diff    scripts/check-api-diff.sh      直前の版との公開 API の差分の検査（API_BASELINE_REV で基準の rev を明示。無ければ 2。cargo-semver-checks（破壊的変更で 1）と cargo-public-api（署名の変化は互換か不明のため 3 で人が確認）が要る。自己試験つき。CI 外。検査のみ）
+  api-diff    scripts/check-api-diff.sh      直前の版との公開 API の差分の検査（API_BASELINE_REV で基準の rev を明示。無ければ 2。cargo-semver-checks（破壊的変更で 1）と cargo-public-api（署名の変化は互換か不明のため 3 で人が確認）が要る。自己試験つき。CI の api-diff ジョブでも流す。検査のみ）
 
 CI 向けに直接実行するコマンド:
 
   scripts/install-msrv.sh [COMPONENT...]  CI 向け。Cargo.toml の MSRV（scripts/msrv.sh が読む。終了コード 2 = 読めない）の toolchain を rustup で入れて既定にし、後続のステップへ RUSTUP_TOOLCHAIN で渡す（配布元の変数が設定済みなら 2。component は引数で渡す）
+  scripts/install-api-diff-tools.sh     CI 向け（api-diff ジョブ）。cargo-semver-checks（版と SHA256 を検証）・cargo-public-api（crates.io から --locked）・日付固定の nightly を入れて PATH に足す（env の宣言が要る。失敗は 2）
   scripts/secret-scan-ci.sh [PATH]      CI 向けの入口（PATH は走査対象のリポジトリのルート）。HEAD の tree から作った一時 index を --summary（件数のみ公開）で走査し、続けて陰性対照を実行。作業中の index は読まない。終了コード 0 = 検出なし / 1 = 検出、または陰性対照の失敗（検出器の異常）/ 2 = 検査不能
   scripts/ci-changes.sh                 CI 向け（check ジョブ）。フックに関わる変更の有無を macos=true / macos=false の 1 行で出す（main 向けの PR でフックに関わるファイルが変わっていないときだけ false。判定できなければ true。2026-12-08 から出力は macOS の 2 ジョブの起動の条件に使っていない）
   scripts/pr-base-check.sh              CI 向け（pr-title.yml）。PR の timeline の最新の base の付け替えの後に、head で ci.yml の run が作られたかを確かめる（gh・jq が要る。入力は環境変数。終了コード 0 = 付け替えなしか run あり / 1 = run なし / 2 = 検査不能）
