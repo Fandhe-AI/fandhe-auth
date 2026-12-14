@@ -110,7 +110,6 @@ pub trait CredentialStore: Send + Sync {
     /// 型は原子性を縛れない。実装（組込み先）の義務で、契約テストで確かめる。
     ///
     /// 未決（決める人は利用者）: 登録を HOST-11 の同じ単位の記録の対象にするか、AUDB-79 (b) の許可の消費との同一トランザクションの関係。
-    // TODO(TASK-586): 拒否の種類（#707）が入ったら「登録済み」をその種類で表す。
     fn register_credential(
         &self,
         credential: &NewCredential,
