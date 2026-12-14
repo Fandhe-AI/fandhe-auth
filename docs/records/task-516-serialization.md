@@ -133,6 +133,7 @@ A1 と B2 の組を推す。
 - 依存を足すことは、利用者の選択（2026-12-14。この記録の 8 節の B2・C・D）による。
 - licenses は `deny.toml` が無いため、TASK-668 の後に照合する。
 - 残る点: 手元の advisory-db に未追跡のファイルが 1 件あり、`--no-fetch` 側の検査は流せていない（この PR の変更とは別。TASK-679 の手順の整備で扱う）。
+  （→ 2026-12-14: 手元の advisory-db の未追跡の下書きファイルを退避し、`scripts/check-audit-config.sh no-fetch` が result: ok、`cargo audit --no-fetch` が終了コード 0〔1641 件・106 依存・検出なし〕になった。上の文は記録した時点のもので、書き換えない。）
 
 ### licenses の検査の例外（2026-12-14）
 
@@ -143,6 +144,8 @@ DPOL-20 に従い、理由・期限・対象を同じ場所に書く。
 - 例外の中身: licenses の検査だけを、`deny.toml` が無いため参考結果のまま通す。advisories・bans・sources は検出なしで、例外にしない。
 - 理由: `deny.toml` は TASK-668 で作る。この変更で新しい package は増えず（`Cargo.lock` に新しい `[[package]]` は無い）、既定のビルドに `serde` は入らない。
 - 期限: TASK-668 で `deny.toml` を入れて licenses を照合し直したとき。照合に落ちたら、feature を外すか利用者に伺う。
+
+（→ 2026-12-14: この受容の記録を main にも置いた（PR #6711。`docs/records/task-516-serialization.md` の 8 節の「依存の監査の licenses の例外」）。上の文は記録した時点のもので、書き換えない。）
 
 ## 3/4 各経路の試験（#599）
 
