@@ -31,7 +31,15 @@ impl AuthCodeStore for Unit {}
 impl TokenStore for Unit {}
 impl SessionStore for Unit {}
 impl DeviceRequestStore for Unit {}
-impl InvitationStore for Unit {}
+impl InvitationStore for Unit {
+    fn redeem_invitation(
+        &self,
+        _: Recorded<InvitationRedemption>,
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl RecoveryCodeStore for Unit {
     fn consume_recovery_code(
         &self,

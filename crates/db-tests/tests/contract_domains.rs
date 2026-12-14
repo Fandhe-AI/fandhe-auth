@@ -4,10 +4,10 @@
 //! 表は 0 件で、0 件の実行は実測なし。契約の充足の根拠にならない（AUDB-6）。
 
 use fandhe_auth_core::db_contract::{
-    AuditStore, AuthCodeStore, CredentialStore, DeviceRequestStore, InvitationStore, IssuanceStore,
-    NewCredential, PresentedRecoveryCode, PrincipalStore, RateLimitStore, RecoveryCodeStore,
-    RevocationStore, SessionStore, SigningKeyStore, StoreError, TokenStore, WebauthnState,
-    WebauthnStateId, WebauthnStateStore,
+    AuditStore, AuthCodeStore, CredentialStore, DeviceRequestStore, InvitationRedemption,
+    InvitationStore, IssuanceStore, NewCredential, PresentedRecoveryCode, PrincipalStore,
+    RateLimitStore, Recorded, RecoveryCodeStore, RevocationStore, SessionStore, SigningKeyStore,
+    StoreError, TokenStore, WebauthnState, WebauthnStateId, WebauthnStateStore,
 };
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::runner::{Case, Report, run_cases};
@@ -44,7 +44,15 @@ impl AuthCodeStore for Unit {}
 impl TokenStore for Unit {}
 impl SessionStore for Unit {}
 impl DeviceRequestStore for Unit {}
-impl InvitationStore for Unit {}
+impl InvitationStore for Unit {
+    fn redeem_invitation(
+        &self,
+        _: Recorded<InvitationRedemption>,
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl RecoveryCodeStore for Unit {
     fn consume_recovery_code(
         &self,
