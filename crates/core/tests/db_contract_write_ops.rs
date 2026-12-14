@@ -89,13 +89,17 @@ const DECL_KW: [&str; 5] = ["trait", "struct", "enum", "type", "mod"];
 fn tokens(name: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut cur = String::new();
-    for c in name.chars() {
+    let chars: Vec<char> = name.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
         if c == '_' || c == '-' {
             if !cur.is_empty() {
                 out.push(std::mem::take(&mut cur));
             }
         } else {
-            if c.is_uppercase() && !cur.is_empty() {
+            // 連続大文字（`OPS`・`DB_OPS`）は 1 トークン。`OpsTrait`・`DbOps` は大文字で区切る。
+            let prev_lower = i > 0 && !chars[i - 1].is_uppercase();
+            let next_lower = chars.get(i + 1).is_some_and(|n| n.is_lowercase());
+            if c.is_uppercase() && !cur.is_empty() && (prev_lower || next_lower) {
                 out.push(std::mem::take(&mut cur));
             }
             cur.extend(c.to_lowercase());
@@ -339,6 +343,7 @@ fn r3_detector_catches_ops_shapes() {
         "migrate",
         "read_all_tables",
         "ops_run",
+        "OPS_RUN",
     ] {
         assert!(r3_name_violation(n).is_some(), "{n} を検出できない");
     }
@@ -350,10 +355,10 @@ fn r3_detector_catches_ops_shapes() {
     ] {
         assert!(r3_name_violation(n).is_none(), "{n} を誤検出した");
     }
-    for n in ["Ops", "DbOps", "ops"] {
+    for n in ["Ops", "DbOps", "ops", "OPS", "DB_OPS", "OPSTrait"] {
         assert!(r3_decl_violation(n).is_some(), "{n} を検出できない");
     }
-    for n in ["SessionStore", "Options", "Operations"] {
+    for n in ["SessionStore", "Options", "Operations", "OPTIONS"] {
         assert!(r3_decl_violation(n).is_none(), "{n} を誤検出した");
     }
     assert!(manifest_ops_violation("[features]\nops = []\n").is_some());
