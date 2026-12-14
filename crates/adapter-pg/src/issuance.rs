@@ -50,8 +50,17 @@ fn classify(code: Option<&str>, constraint: Option<&str>) -> Result<IssuanceOutc
     }
 }
 
+/// 影響した行数から結果を決める。1 行を確かめたときだけ成功で、それ以外は成功に倒さない（AUDB-28）。
+fn outcome(rows_affected: u64) -> Result<IssuanceOutcome, StoreError> {
+    match rows_affected {
+        1 => Ok(IssuanceOutcome::Issued),
+        _ => Err(StoreError::Unknown),
+    }
+}
+
 fn classify_sqlx(e: &sqlx::Error) -> Result<IssuanceOutcome, StoreError> {
     match e {
+        // 接続の取得の時間切れで、文を送る前の失敗（sqlx-core 0.9.1 の pool/inner.rs）。
         sqlx::Error::PoolTimedOut => Err(StoreError::Retryable),
         sqlx::Error::Database(db) => classify(db.code().as_deref(), db.constraint()),
         _ => Err(StoreError::Unknown),
@@ -66,8 +75,10 @@ impl IssuanceStore for PgIssuanceStore {
         let pool = self.pool.clone();
         let rid = issuance.request_id().as_bytes().to_vec();
         async move {
+            // `execute` は応答を最後まで読んでから `Ok` を返す。commit 後の応答を受ける前に
+            // 接続が切れれば `Err` となり `Unknown` に倒れる（sqlx-postgres 0.9.1 の connection/executor.rs）。
             match sqlx::query(INSERT).bind(rid).execute(&pool).await {
-                Ok(_) => Ok(IssuanceOutcome::Issued),
+                Ok(r) => outcome(r.rows_affected()),
                 Err(e) => classify_sqlx(&e),
             }
         }
@@ -105,5 +116,46 @@ mod tests {
     fn unknown_codes_default_to_unknown() {
         assert_eq!(classify(Some("XX000"), None), Err(StoreError::Unknown));
         assert_eq!(classify(None, None), Err(StoreError::Unknown));
+    }
+
+    // AUDB-28: 1 行を確かめられない結果を成功にしない。
+    #[test]
+    fn only_one_affected_row_is_issued() {
+        assert_eq!(outcome(1), Ok(IssuanceOutcome::Issued));
+        assert_eq!(outcome(0), Err(StoreError::Unknown));
+        assert_eq!(outcome(2), Err(StoreError::Unknown));
+    }
+
+    // AUDB-28: 接続断・完了不明の SQLSTATE は再試行にも成功にも倒さない。
+    // 40003 は statement_completion_unknown、08007 は transaction_resolution_unknown、
+    // 08006 は connection_failure、57P01 は admin_shutdown。
+    #[test]
+    fn unresolved_sqlstates_are_unknown() {
+        for code in ["40003", "08007", "08006", "57P01"] {
+            assert_eq!(
+                classify(Some(code), None),
+                Err(StoreError::Unknown),
+                "{code}"
+            );
+        }
+    }
+
+    // AUDB-28・AUDB-5: 応答を確かめられない失敗は `Unknown`。
+    #[test]
+    fn lost_connection_errors_are_unknown() {
+        let io = |k| sqlx::Error::Io(std::io::Error::from(k));
+        for e in [
+            io(std::io::ErrorKind::ConnectionReset),
+            io(std::io::ErrorKind::UnexpectedEof),
+            sqlx::Error::Protocol(String::from("x")),
+            sqlx::Error::PoolClosed,
+            sqlx::Error::WorkerCrashed,
+        ] {
+            assert_eq!(classify_sqlx(&e), Err(StoreError::Unknown));
+        }
+        assert_eq!(
+            classify_sqlx(&sqlx::Error::PoolTimedOut),
+            Err(StoreError::Retryable)
+        );
     }
 }
