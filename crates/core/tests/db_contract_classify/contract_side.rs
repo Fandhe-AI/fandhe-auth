@@ -114,7 +114,12 @@ fn item_ended(text: &str, opened: &mut bool, depth: &mut i64, lex: &mut Lex) -> 
                 '\'' => {
                     // 文字リテラル（`'{'`・`'\\''` 等）は飛ばす。ライフタイムは閉じ引用符が無い。
                     if c.get(i + 1) == Some(&'\\') {
-                        if let Some(k) = c[i + 2..].iter().position(|&h| h == '\'') {
+                        // エスケープの次の文字（`c[i + 2]`）は飛ばし、`c[i + 3..]` から閉じ引用符を探す。
+                        // `i` は閉じ引用符の位置に置き、ループ末尾の `i += 1` で直後の文字から読む。
+                        if let Some(k) = c
+                            .get(i + 3..)
+                            .and_then(|r| r.iter().position(|&h| h == '\''))
+                        {
                             i += k + 3;
                         }
                     } else if c.get(i + 2) == Some(&'\'') {
@@ -287,6 +292,9 @@ fn scan_exclusions_ignore_braces_in_strings_and_comments() {
         "#[cfg(test)]\nmod t {\n    const S: &str = r#\"{\"#;\n}\n",
         "#[cfg(test)]\nmod t {\n    const S: &str = \"a\n{\";\n}\n",
         "#[cfg(test)]\nmod t {\n    /* {\n { */\n}\n",
+        // エスケープ付き文字リテラルの閉じ引用符の直後の `}` を読み飛ばさない
+        "#[cfg(test)]\nmod t { fn f() { let _ = '\\n'} }\n",
+        "#[cfg(test)]\nmod t { fn f() { let _ = '\\''} }\n",
     ] {
         let src = format!("{head}let a = \"23505\";\n");
         assert_eq!(scan(&src).len(), 1, "{head}");
