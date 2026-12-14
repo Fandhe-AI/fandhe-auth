@@ -104,7 +104,11 @@ fn agcr_19_port_mismatch_rejected_100() {
     });
     // 既定ポートを別の scheme に当てた形。
     run_class("port-cross-default", TOKEN, true, |i| {
-        format!("https://example.test:{}/token", 80 + i * 2 + 1)
+        if i % 2 == 0 {
+            format!("https://example.test:80/token?i={i}")
+        } else {
+            format!("http://example.test:443/token?i={i}")
+        }
     });
     run_class("port-http80-on-https", TOKEN, true, |i| {
         format!("http://example.test:80/token?i={i}")
@@ -160,17 +164,23 @@ fn agcr_19_userinfo_rejected_100() {
     for i in 0..100 {
         let htu = mk(i);
         assert!(seen.insert(htu.clone()));
-        if i % 4 == 2 {
-            // userinfo の紛らわしい形（path 側の `@`）は userinfo つきではなく、host の不一致で落ちる対照。
-            assert_rejected(i, &htu, TOKEN);
-        } else {
-            assert!(normalize(&htu).is_none(), "{htu}");
-            assert_rejected(i, &htu, TOKEN);
-            // 公開 URL の側が同じ userinfo でも拒否する。
-            assert_rejected(i, &htu, &htu);
-        }
+        // authority 内に `@` を持つ形も含め、全件が userinfo つきとして拒否される。
+        assert!(normalize(&htu).is_none(), "{htu}");
+        assert_rejected(i, &htu, TOKEN);
+        // 公開 URL の側が同じ userinfo でも拒否する。
+        assert_rejected(i, &htu, &htu);
     }
     assert_eq!(seen.len(), 100);
+}
+
+#[test]
+fn agcr_19_at_in_path_is_not_userinfo() {
+    // path 側の `@` は userinfo ではない。正規化はできるが、信頼値とは別資源なので拒否される。
+    for i in 0..100 {
+        let htu = format!("https://example.test/token@{i}");
+        assert!(normalize(&htu).is_some(), "{htu}");
+        assert_rejected(i, &htu, TOKEN);
+    }
 }
 
 #[test]
