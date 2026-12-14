@@ -72,6 +72,10 @@ mod d9_negative_tests;
 #[cfg(test)]
 mod d9_tests;
 #[cfg(test)]
+mod failure_charset;
+#[cfg(test)]
+mod failure_charset_tests;
+#[cfg(test)]
 mod failure_record;
 #[cfg(test)]
 mod failure_record_tests;
