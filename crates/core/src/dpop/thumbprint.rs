@@ -20,6 +20,11 @@ pub(crate) trait Sha256Port {
 pub(crate) struct KeyThumbprint([u8; 32]);
 
 impl KeyThumbprint {
+    /// 保存の鍵に使う 32 バイト。`cnf.jkt` との比較には使わず [`KeyThumbprint::matches_jkt`] を使う。
+    pub(super) fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
     /// `cnf.jkt` と同じ、パディングなしの base64url（43 文字）。
     pub(crate) fn to_base64url(&self) -> String {
         base64url::encode(&self.0)
