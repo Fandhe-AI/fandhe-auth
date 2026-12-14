@@ -59,11 +59,11 @@ use core::fmt;
 )]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CompleteRejectReason {
-    /// 進行中の状態が無い・見つからない（`PLG-3`・`PLG-32`。#5390・`TASK-793`）。
+    /// 進行中の状態が無い・見つからない（`PLG-3`・`PLG-32`。`flow_store`・`TASK-793`）。
     StateMissing,
-    /// 消費済みの `state` の再提示（`PLG-3`。#5390・`TASK-793`）。
+    /// 消費済みの `state` の再提示（`PLG-3`。`flow_store`・`TASK-793`）。
     StateConsumed,
-    /// 期限切れ（`PLG-3`・`PLG-32`。#5391・#5392）。
+    /// 期限切れ（`PLG-3`・`PLG-32`。#5392）。
     StateExpired,
     /// 別のブラウザ。結び付けの値の不一致（`PLG-2` の (1)。#5389・#5394）。
     BindingMismatch,
@@ -105,12 +105,12 @@ pub struct CompleteError {
 
 impl CompleteError {
     /// 分類から作る。crate の外には出さない。
-    // TODO(TASK-724): 完了の処理（#5390〜#5394）ができたら本番から呼ぶ。それまでは試験だけが使う。
+    // TODO(TASK-724): 完了の処理（#5392〜#5394）ができたら本番から呼ぶ。それまでは試験だけが使う。
     #[cfg_attr(
         not(test),
         expect(
             dead_code,
-            reason = "no completion code constructs the error yet (TASK-724, #5390-#5394); only tests call this"
+            reason = "no completion code constructs the error yet (TASK-724, #5392-#5394); only tests call this"
         )
     )]
     pub(crate) fn new(reason: CompleteRejectReason) -> Self {

@@ -1,4 +1,4 @@
-//! 適合性テストのログイン操作（`TASK-675` の 2/4）を確かめる試験用の画面と、ブラウザ共通の場面（シナリオ）。
+//! 適合性テストのログイン操作（`TASK-675` の 2/4・3/4）を確かめる試験用の画面と、ブラウザ共通の場面（シナリオ）。
 //!
 //! ここは試験用の fixture で、通常のログイン画面でも suite でもない。fixture での確認を、通常のログイン画面・suite での
 //! 合格に数えない（`docs/harness/conformance-login.md` の 7 節）。結果は〔仮想〕で、実機・人の操作に数えない（ACPT-7・ACPT-8）。
@@ -15,8 +15,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use fandhe_auth_e2e_harness::{
-    AllowedOrigins, CallbackMatcher, DriverHandle, LoginAction, LoginOutcome, LoginPlan,
-    LoginSelectors, LoginTarget, Protocol, Transport, VirtualAuthenticatorOptions, login_once,
+    AllowedOrigins, Browser, CallbackMatcher, DriverHandle, E2eError, LoginAction, LoginOutcome,
+    LoginPlan, LoginSelectors, LoginTarget, ModuleRunRecord, Protocol, RunningE2e, StepSupply,
+    Transport, VirtualAuthenticatorOptions, login_once, run_modules,
 };
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
@@ -171,6 +172,12 @@ fn route(role: Role, method: &str, path: &str, suite_port: u16, login_port: u16)
         (Role::Suite, "GET", "/start") => Resp {
             status: "302 Found",
             location: Some(format!("{login_origin}/login")),
+            ..page("", "'self'")
+        },
+        // 押さずに callback へ進む開始点（ログイン済みの扱いの形）。
+        (Role::Suite, "GET", "/pass") => Resp {
+            status: "302 Found",
+            location: Some("/callback?code=fixture-code&state=fixture-state".to_owned()),
             ..page("", "'self'")
         },
         (Role::Suite, "GET", "/post-source") => page(
@@ -340,4 +347,57 @@ pub fn run_fixture_scenarios(handle: &DriverHandle) {
     let outside = LoginTarget::get("http://example.invalid:80/").unwrap();
     let out = login_once(handle, &plan(&fx, outside, LoginAction::Register), t).expect("outside");
     assert_eq!(out, LoginOutcome::PreflightRejected, "(d) outside");
+}
+
+/// fixture に流すモジュール数。試験側の値で、suite のモジュール数ではない。
+pub const FIXTURE_MODULES: usize = 30;
+
+/// モジュールごとの形（4 種を順に混ぜる。配分は試験の都合の値）。
+/// 0: GET で登録、1: 登録の後に 2 つ目の URL で再認証、2: 登録の後に押さずに callback へ進む URL、3: POST の送信元から送って登録。
+fn fixture_step(fx: &ConformanceFixture, module: usize, step: u32) -> StepSupply {
+    let start = format!("{}/start", fx.suite_origin());
+    let get = |u: &str, a| StepSupply::Open(Box::new(plan(fx, LoginTarget::get(u).unwrap(), a)));
+    match (module % 4, step) {
+        (0..=2, 0) => get(&start, LoginAction::Register),
+        (1, 1) => get(&start, LoginAction::Reauthenticate),
+        (2, 1) => get(
+            &format!("{}/pass", fx.suite_origin()),
+            LoginAction::Register,
+        ),
+        (3, 0) => {
+            let post = LoginTarget::post(
+                &format!("{}/post-source", fx.suite_origin()),
+                &format!("{}/login", fx.login_origin()),
+                &[("ticket", "fixture-ticket")],
+            )
+            .unwrap();
+            StepSupply::Open(Box::new(plan(fx, post, LoginAction::Register)))
+        }
+        _ => StepSupply::Done,
+    }
+}
+
+/// fixture へ `FIXTURE_MODULES` 件を流し、記録を返す。`launch` はモジュールごとに新しいブラウザを起動する。
+/// fixture での確認で、suite での合格ではない。
+pub fn run_fixture_modules<L>(browser: Browser, launch: L) -> ModuleRunRecord
+where
+    L: FnMut() -> Result<(RunningE2e, DriverHandle), E2eError>,
+{
+    let fx = ConformanceFixture::start();
+    let options = VirtualAuthenticatorOptions {
+        protocol: Protocol::Ctap2,
+        transport: Transport::Internal,
+        has_resident_key: true,
+        has_user_verification: true,
+        is_user_verified: true,
+    };
+    run_modules(
+        browser,
+        FIXTURE_MODULES,
+        &options,
+        Duration::from_secs(30),
+        launch,
+        |m, s| fixture_step(&fx, m, s),
+    )
+    .expect("run modules")
 }
