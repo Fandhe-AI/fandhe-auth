@@ -128,6 +128,18 @@ fn expired_is_rejected_at_and_after_expiry() {
         block_on(s.consume_webauthn_state(&id(b"a"), 10)),
         Err(StoreError::Rejected(Rejection::Expired))
     );
+    for now_ms in [11, 1000, i64::MAX] {
+        assert_eq!(
+            block_on(s.consume_webauthn_state(&id(b"a"), now_ms)),
+            Err(StoreError::Rejected(Rejection::Expired))
+        );
+    }
+    // 期限切れは状態を変えない: 期限前の時刻ならまだ消費できる。
+    assert!(
+        block_on(s.consume_webauthn_state(&id(b"a"), 9))
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[test]
