@@ -74,53 +74,119 @@ fn production(src: &str) -> Result<&str, String> {
     Ok(head)
 }
 
-/// 文字列リテラルを取り除いた行と、リテラルの中身。
-fn strip_strings(line: &str) -> (String, Vec<String>) {
-    let (mut out, mut lits, mut cur) = (String::new(), Vec::new(), None::<String>);
-    let mut chars = line.chars();
-    while let Some(c) = chars.next() {
-        match (&mut cur, c) {
-            (None, '"') => cur = Some(String::new()),
-            (None, _) => out.push(c),
-            (Some(s), '\\') => {
-                s.push(c);
-                if let Some(n) = chars.next() {
-                    s.push(n);
-                }
-            }
-            (Some(_), '"') => {
-                lits.push(cur.take().unwrap());
-                out.push_str("\"\"");
-            }
-            (Some(s), _) => s.push(c),
-        }
-    }
-    if let Some(s) = cur {
-        lits.push(s);
-    }
-    (out, lits)
-}
-
 struct Clean {
-    /// 全行コメントと行末コメントとリテラルの中身を除いた、空でない行（字下げは残す）。
+    /// コメントとリテラルの中身を除いた、空でない行（字下げは残す）。リテラルは `""` に置く。
     lines: Vec<String>,
     literals: Vec<String>,
+    /// 読めない形（閉じない文字列など）。あれば走査を誤りにする。
+    error: Option<String>,
 }
 
-fn clean(src: &str) -> Clean {
-    let (mut lines, mut literals) = (Vec::new(), Vec::new());
-    for line in src.lines() {
-        if line.trim_start().starts_with("//") {
-            continue;
+/// `'` の位置が文字リテラルなら、その長さ（`'` を含む）を返す。ライフタイムは `None`。
+fn char_literal_len(cs: &[char], i: usize) -> Option<usize> {
+    match (cs.get(i + 1)?, cs.get(i + 2)) {
+        ('\\', _) => {
+            let end = cs[i + 2..].iter().position(|c| *c == '\'')?;
+            Some(end + 3)
         }
-        let (stripped, lits) = strip_strings(line);
-        literals.extend(lits);
-        let code = stripped.split("//").next().unwrap_or("").trim_end();
-        if !code.trim().is_empty() {
-            lines.push(code.to_string());
+        (_, Some('\'')) => Some(3),
+        _ => None,
+    }
+}
+
+/// 全体を 1 パスで読み、`//` コメント・文字列・raw string・文字リテラルを分ける。
+fn clean(src: &str) -> Clean {
+    let cs: Vec<char> = src.chars().collect();
+    let (mut code, mut literals, mut error) = (String::new(), Vec::new(), None);
+    let mut i = 0;
+    while i < cs.len() {
+        let c = cs[i];
+        let prev_ident = i > 0 && (cs[i - 1].is_ascii_alphanumeric() || cs[i - 1] == '_');
+        if c == '/' && cs.get(i + 1) == Some(&'/') {
+            while i < cs.len() && cs[i] != '\n' {
+                i += 1;
+            }
+        } else if c == 'r' && !prev_ident && matches!(cs.get(i + 1), Some('"' | '#')) {
+            let hashes = cs[i + 1..].iter().take_while(|c| **c == '#').count();
+            if cs.get(i + 1 + hashes) != Some(&'"') {
+                code.push(c);
+                i += 1;
+                continue;
+            }
+            let start = i + 2 + hashes;
+            let close: Vec<char> = std::iter::once('"')
+                .chain(std::iter::repeat_n('#', hashes))
+                .collect();
+            match (start..cs.len()).find(|j| cs[*j..].starts_with(&close)) {
+                Some(j) => {
+                    literals.push(cs[start..j].iter().collect());
+                    code.push_str("\"\"");
+                    i = j + close.len();
+                }
+                None => {
+                    error = Some("閉じない raw string がある".to_string());
+                    break;
+                }
+            }
+        } else if c == '"' {
+            let mut j = i + 1;
+            let mut lit = String::new();
+            let mut closed = false;
+            while j < cs.len() {
+                match cs[j] {
+                    '\\' => {
+                        lit.push('\\');
+                        if let Some(n) = cs.get(j + 1) {
+                            lit.push(*n);
+                        }
+                        j += 2;
+                    }
+                    '"' => {
+                        closed = true;
+                        j += 1;
+                        break;
+                    }
+                    ch => {
+                        lit.push(ch);
+                        j += 1;
+                    }
+                }
+            }
+            if !closed {
+                error = Some("閉じない文字列がある".to_string());
+                break;
+            }
+            literals.push(lit);
+            code.push_str("\"\"");
+            i = j;
+        } else if c == '\'' {
+            match char_literal_len(&cs, i) {
+                Some(n) => {
+                    literals.push(cs[i + 1..i + n - 1].iter().collect());
+                    code.push_str("''");
+                    i += n;
+                }
+                None => {
+                    code.push(c);
+                    i += 1;
+                }
+            }
+        } else {
+            code.push(c);
+            i += 1;
         }
     }
-    Clean { lines, literals }
+    let lines = code
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .map(str::to_string)
+        .collect();
+    Clean {
+        lines,
+        literals,
+        error,
+    }
 }
 
 /// 識別子（`[A-Za-z0-9_]` の連なり）をまるごと切り出す。部分文字列では照合しない。
@@ -182,6 +248,80 @@ fn impl_target(header: &str) -> Option<String> {
         None => header.trim_start_matches("impl"),
     };
     idents(t).first().map(|s| (*s).to_string())
+}
+
+/// `fn` の後ろ（名前から）の署名から、引数リストの閉じ括弧より後ろの `->` 以降を返す。
+/// 総称・引数の中の `->`（`Fn() -> X`）は戻り値に数えない。
+fn ret_part(rest: &str) -> &str {
+    let b = rest.as_bytes();
+    let (mut angle, mut i) = (0usize, 0);
+    while i < b.len() {
+        match b[i] {
+            b'-' if b.get(i + 1) == Some(&b'>') => i += 1,
+            b'<' => angle += 1,
+            b'>' => angle = angle.saturating_sub(1),
+            b'(' if angle == 0 => break,
+            _ => {}
+        }
+        i += 1;
+    }
+    let mut depth = 0usize;
+    while i < b.len() {
+        match b[i] {
+            b'(' => depth += 1,
+            b')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    i += 1;
+                    break;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    rest.get(i..)
+        .unwrap_or("")
+        .trim_start()
+        .strip_prefix("->")
+        .unwrap_or("")
+}
+
+/// 型の文字列の中で、`target` の識別子が参照（`&`・`&'a`・`&mut` の直後）でない位置にあるか。
+fn names_by_value(ty: &str, target: impl Fn(&str) -> bool) -> bool {
+    let b = ty.as_bytes();
+    let (mut i, mut found) = (0, false);
+    while i < b.len() {
+        if b[i].is_ascii_alphanumeric() || b[i] == b'_' {
+            let st = i;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            if target(&ty[st..i]) {
+                // 直前を、空白・`mut`・ライフタイムを飛ばして遡り、`&` なら参照。
+                let mut head = ty[..st].trim_end();
+                loop {
+                    if let Some(h) = head.strip_suffix("mut") {
+                        head = h.trim_end();
+                    } else if let Some(pos) = head.rfind('\'').filter(|p| {
+                        head[p + 1..]
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    }) {
+                        head = head[..pos].trim_end();
+                    } else {
+                        break;
+                    }
+                }
+                if !head.ends_with('&') {
+                    found = true;
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    found
 }
 
 /// 関数と定数を、可視性・属性・所属する `impl` の型つきで集める。
@@ -250,7 +390,7 @@ fn items(lines: &[String]) -> Vec<Item> {
             }
             let rest = &sig[sig.find("fn ").unwrap() + 3..];
             let name = rest.split(['(', '<']).next().unwrap().trim().to_string();
-            let ret = sig.split("->").nth(1).unwrap_or("");
+            let ret = ret_part(rest);
             let ret = ret.split(" where ").next().unwrap_or("");
             let ret = ret.split('{').next().unwrap_or("").trim().to_string();
             out.push(Item {
@@ -275,13 +415,23 @@ fn type_def(lines: &[String], keyword: &str, name: &str) -> Option<(Vec<String>,
         l.strip_prefix(&head)
             .is_some_and(|r| !r.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
     })?;
-    let mut derive = Vec::new();
-    let mut k = at;
-    while k > 0 && lines[k - 1].trim_start().starts_with("#[") {
-        if lines[k - 1].trim_start().starts_with("#[derive") {
-            derive.extend(idents(&lines[k - 1]).iter().map(|s| (*s).to_string()));
-        }
+    // 属性のブロック（複数行の `#[derive(...)]` を含む）を、`[` と `]` の対応で遡って集める。
+    let (mut derive, mut attr_text, mut open, mut k) = (Vec::new(), Vec::new(), 0i32, at);
+    while k > 0
+        && (open != 0
+            || lines[k - 1].trim_start().starts_with("#[")
+            || lines[k - 1].trim_end().ends_with(']'))
+    {
+        let l = &lines[k - 1];
+        open += l.matches(']').count() as i32 - l.matches('[').count() as i32;
+        attr_text.push(l.trim());
         k -= 1;
+    }
+    attr_text.reverse();
+    for seg in attr_text.join(" ").split("#[") {
+        if seg.trim_start().starts_with("derive") {
+            derive.extend(idents(seg).iter().map(|s| (*s).to_string()));
+        }
     }
     let mut body = Vec::new();
     for l in &lines[at..] {
@@ -325,6 +475,9 @@ fn struct_field_types(lines: &[String], name: &str) -> Option<Vec<String>> {
 fn prod_lines(src: &str) -> Result<Clean, String> {
     let prod = production(src)?;
     let c = clean(prod);
+    if let Some(e) = &c.error {
+        return Err(format!("走査できない形: {e}"));
+    }
     let raw = prod
         .lines()
         .filter(|l| !l.trim_start().starts_with("//"))
@@ -479,11 +632,11 @@ fn check_unverified_constructors(src: &str) -> Vec<String> {
         }
     }
     for i in its.iter().filter(|i| !CTORS.contains(&i.name.as_str())) {
-        let ids = idents(&i.ty);
         let in_sourced = i.impl_ty.as_deref().is_some_and(|t| SOURCED.contains(&t));
-        let names_sourced = ids.iter().any(|t| SOURCED.contains(t));
-        let by_value =
-            !i.ty.contains('&') && (names_sourced || (in_sourced && ids.contains(&"Self")));
+        // 戻り値の一部（`Result<T, &str>` の `T` など）が値で出所つきの型なら数える。
+        let by_value = names_by_value(&i.ty, |t| {
+            SOURCED.contains(&t) || (in_sourced && t == "Self")
+        });
         if by_value {
             v.push(format!("{} が出所つきの型を値で返す", i.name));
         }
@@ -990,6 +1143,34 @@ fn scanner_negative_controls() {
     let its = items(&clean(multi).lines);
     assert_eq!((its[0].name.as_str(), its[0].ty.trim()), ("new", "Self"));
     assert_eq!(its[0].impl_ty.as_deref(), Some("X"));
+}
+
+// 指摘への対照: 複合の戻り値・引数の `->`・字句の分離・複数行の derive。
+#[test]
+fn scanner_lexical_and_signature_controls() {
+    let ret = |sig: &str| items(&clean(sig).lines)[0].ty.clone();
+    assert_eq!(
+        ret("pub fn f(g: impl Fn() -> u8) -> Result<DeclaredEnvironment, &'static str> {\n}"),
+        "Result<DeclaredEnvironment, &'static str>"
+    );
+    assert_eq!(ret("pub fn f<F: Fn() -> u8>(g: F) -> Self {\n}"), "Self");
+    assert_eq!(ret("pub fn f(g: fn() -> u8) {\n}"), "");
+    let by_value = |t: &str| names_by_value(t, |i| i == "DeclaredEnvironment");
+    assert!(by_value("Result<DeclaredEnvironment, &'static str>"));
+    assert!(by_value("(&str, DeclaredEnvironment)"));
+    assert!(!by_value("&DeclaredEnvironment"));
+    assert!(!by_value("&'a mut DeclaredEnvironment"));
+    // コメント内の引用符・raw string・文字リテラル `'"'` が後続のコードを吸わない。
+    let c = clean("// \"\nlet a = r#\"x\" y\"#; let b = '\"'; let c = 1;\n");
+    assert!(c.error.is_none());
+    assert_eq!(c.lines, ["let a = \"\"; let b = ''; let c = 1;"]);
+    assert_eq!(c.literals, ["x\" y", "\""]);
+    assert!(clean("let a = \"open;\n").error.is_some());
+    assert!(prod_lines("\nlet a = \"open;\n\n#[cfg(test)]\nmod tests {\n}\n").is_err());
+    // 複数行の derive を読む。
+    let lines = clean("#[derive(\n    Debug,\n    Clone,\n)]\npub struct A;\n").lines;
+    let (derive, _) = type_def(&lines, "struct", "A").unwrap();
+    assert!(derive.contains(&"Debug".to_string()) && derive.contains(&"Clone".to_string()));
 }
 
 #[test]
