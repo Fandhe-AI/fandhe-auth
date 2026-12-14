@@ -35,7 +35,7 @@ impl fmt::Debug for NormalizedHtu {
     }
 }
 
-fn char_ok(b: u8) -> bool {
+pub(super) fn char_ok(b: u8) -> bool {
     b.is_ascii_graphic()
         && !matches!(
             b,
