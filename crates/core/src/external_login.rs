@@ -738,6 +738,8 @@ mod binding_tests;
 #[cfg(test)]
 mod completion_negative_tests;
 #[cfg(test)]
+mod connection_race_tests;
+#[cfg(test)]
 mod connection_status_tests;
 #[cfg(test)]
 mod flow_expiry_tests;

@@ -1,0 +1,83 @@
+//! TASK-587 1/4: credential の登録の操作が crate の外から実装・呼び出せる（AUDB-8）。
+//!
+//! 〔モック〕。契約の形が使えることの確認だけで、AUDB-8 の充足の根拠にならない。並列・変異は #715・#716。
+
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::future::Future;
+use std::pin::pin;
+use std::sync::Mutex;
+use std::task::{Context, Poll, Waker};
+
+use fandhe_auth_core::db_contract::{
+    CredentialId, CredentialStore, NewCredential, PrincipalId, StoreError,
+};
+
+fn block_on<F: Future>(f: F) -> F::Output {
+    let mut f = pin!(f);
+    let mut cx = Context::from_waker(Waker::noop());
+    match f.as_mut().poll(&mut cx) {
+        Poll::Ready(v) => v,
+        Poll::Pending => panic!("future must complete immediately"),
+    }
+}
+
+#[derive(Default)]
+struct Mem(Mutex<HashMap<Vec<u8>, Vec<u8>>>);
+
+impl CredentialStore for Mem {
+    fn register_credential(
+        &self,
+        c: &NewCredential,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let mut m = self.0.lock().unwrap();
+        let key = c.credential_id().as_bytes().to_vec();
+        let r = match m.entry(key) {
+            Entry::Occupied(_) => Err(StoreError::Rejected),
+            Entry::Vacant(e) => {
+                e.insert(c.principal().as_bytes().to_vec());
+                Ok(())
+            }
+        };
+        std::future::ready(r)
+    }
+}
+
+fn pid(b: &[u8]) -> PrincipalId {
+    PrincipalId::new(b.to_vec()).unwrap()
+}
+fn cred(p: &[u8], c: &[u8]) -> NewCredential {
+    NewCredential::new(pid(p), CredentialId::new(c.to_vec()).unwrap())
+}
+
+#[test]
+fn ids_reject_empty_and_keep_bytes() {
+    assert!(CredentialId::new(vec![]).is_none());
+    assert!(PrincipalId::new(vec![]).is_none());
+    assert_eq!(CredentialId::new(vec![1, 2]).unwrap().as_bytes(), &[1, 2]);
+    assert_eq!(pid(&[9]).as_bytes(), &[9]);
+}
+
+#[test]
+fn debug_does_not_print_values() {
+    let c = cred(&[171, 205], &[222, 173]);
+    let s = format!("{c:?} {:?}", pid(&[171]));
+    for bad in ["171", "205", "222", "173", "0xab", "0xde", "["] {
+        assert!(!s.contains(bad), "{s}");
+    }
+}
+
+#[test]
+fn second_registration_is_rejected_and_owner_unchanged() {
+    let s = Mem::default();
+    assert_eq!(block_on(s.register_credential(&cred(b"p1", b"c1"))), Ok(()));
+    assert_eq!(
+        block_on(s.register_credential(&cred(b"p1", b"c1"))),
+        Err(StoreError::Rejected)
+    );
+    assert_eq!(
+        block_on(s.register_credential(&cred(b"p2", b"c1"))),
+        Err(StoreError::Rejected)
+    );
+    assert_eq!(s.0.lock().unwrap().get(b"c1".as_slice()).unwrap(), b"p1");
+}

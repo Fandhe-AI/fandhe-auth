@@ -5,8 +5,8 @@
 
 use fandhe_auth_core::db_contract::{
     AuditStore, AuthCodeStore, CredentialStore, DeviceRequestStore, InvitationStore, IssuanceStore,
-    PrincipalStore, RateLimitStore, RecoveryCodeStore, RevocationStore, SessionStore,
-    SigningKeyStore, TokenStore, WebauthnStateStore,
+    NewCredential, PrincipalStore, RateLimitStore, RecoveryCodeStore, RevocationStore,
+    SessionStore, SigningKeyStore, StoreError, TokenStore, WebauthnStateStore,
 };
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::runner::{Case, Report, run_cases};
@@ -16,7 +16,14 @@ use std::task::{Context, Poll, Waker};
 
 struct Unit;
 impl PrincipalStore for Unit {}
-impl CredentialStore for Unit {}
+impl CredentialStore for Unit {
+    fn register_credential(
+        &self,
+        _credential: &NewCredential,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl WebauthnStateStore for Unit {}
 impl AuthCodeStore for Unit {}
 impl TokenStore for Unit {}
