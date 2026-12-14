@@ -133,8 +133,8 @@ impl Rig {
     ) -> Result<(), CompleteError> {
         let flow = run(consume_flow_state(state, EXP - 1, &self.keys, &self.store))?;
         let verified = verify_browser_binding(&flow, Some(&bind("b-1")), &self.port)?;
-        verify_completion_target(&verified, callback, FlowPurpose::Login)?;
-        let active = verify_connection_active(&verified, lookup)?;
+        let target = verify_completion_target(&verified, callback, FlowPurpose::Login)?;
+        let active = verify_connection_active(&target, lookup)?;
         assert_eq!(active.flow_state().connection_id().as_str(), "corp-idp");
         assert_eq!(format!("{active:?}"), "ConnectionActiveVerified");
         self.created.fetch_add(1, Ordering::SeqCst);
