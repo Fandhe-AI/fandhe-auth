@@ -1,16 +1,20 @@
 //! ADB-4（AUDB-12）の同時消費と再提示のケースを、試験専用の偽の実装で確かめる（TASK-590 3/4）。
-//! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。遅延と変異は #735。
+//! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。遅延は `RecoveryCodeDelayedConsume` の実装で、変異 M4-1 は `tests/mutation/recovery_code_m4_1.rs`（4/4）。
 
 use fandhe_auth_core::db_contract::{
     PresentedRecoveryCode, RecoveryCodeStore, Rejection, StoreError,
 };
-use fandhe_auth_db_tests::contract::{self, recovery_code::RecoveryCodeSeed};
+use fandhe_auth_db_tests::contract::{
+    self,
+    recovery_code::{RecoveryCodeDelayedConsume, RecoveryCodeSeed},
+};
 use fandhe_auth_db_tests::runner::{Report, run_cases};
 use fandhe_auth_secret::SecretString;
 use std::collections::HashSet;
 use std::future::Future;
 use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
+use std::time::{Duration, Instant};
 
 fn block_on<F: Future>(fut: F) -> F::Output {
     let mut fut = std::pin::pin!(fut);
@@ -22,7 +26,9 @@ fn block_on<F: Future>(fut: F) -> F::Output {
     }
 }
 
-fn run<S: RecoveryCodeStore + RecoveryCodeSeed>(make: impl Fn() -> S) -> Report {
+fn run<S: RecoveryCodeStore + RecoveryCodeSeed + RecoveryCodeDelayedConsume>(
+    make: impl Fn() -> S,
+) -> Report {
     block_on(run_cases("fake", make, &contract::recovery_code::cases()))
 }
 
@@ -44,6 +50,10 @@ enum Mode {
     NeverOk,
     /// 準備が成否不明。
     SeedUnknown,
+    /// 遅延の経路の更新から未消費の条件を外す（契約の操作は正しい）。
+    DelayedUnconditional,
+    /// 遅延の経路が待たない。
+    DelayIgnored,
 }
 
 struct Entry {
@@ -136,14 +146,75 @@ impl RecoveryCodeStore for Fake {
     }
 }
 
+/// 実時間で `delay` 待つ future（std だけ。busy poll の `block_on` で進む）。
+fn sleep(delay: Duration) -> impl Future<Output = ()> + Send {
+    let deadline = Instant::now() + delay;
+    std::future::poll_fn(move |cx| {
+        if Instant::now() >= deadline {
+            Poll::Ready(())
+        } else {
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    })
+}
+
+impl RecoveryCodeDelayedConsume for Fake {
+    fn consume_recovery_code_after_delay(
+        &self,
+        code: &PresentedRecoveryCode,
+        delay: Duration,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let matches = |e: &Entry| {
+            e.principal == code.principal().as_bytes()
+                && e.id == code.id().as_bytes()
+                && e.secret.expose() == code.secret().expose()
+        };
+        async move {
+            // 照合（1 回目のロック）。
+            let checked = {
+                let entries = self.entries.lock().expect("lock");
+                entries.iter().any(|e| matches(e) && !e.used)
+            };
+            if self.mode != Mode::DelayIgnored {
+                sleep(delay).await;
+            }
+            if !checked {
+                return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+            }
+            // 更新（2 回目のロック）。正しい実装は未消費のときだけ消費済みにする。
+            let mut entries = self.entries.lock().expect("lock");
+            match entries.iter_mut().find(|e| matches(e)) {
+                Some(e) if !e.used || self.mode == Mode::DelayedUnconditional => {
+                    e.used = true;
+                    Ok(())
+                }
+                _ => Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
+            }
+        }
+    }
+}
+
 #[test]
 fn correct_store_passes_with_ten_principals() {
-    // 1 つのストアでケースを 1 回だけ回し、同じストアで準備の本人の数を確かめる。
+    // 1 つのストアで 3 ケースを回し、同じストアで準備の本人の数を確かめる。
     let store = Fake::new(Mode::Correct);
-    let r = block_on((contract::recovery_code::cases::<Fake>()[0].run)(&store));
-    assert!(r.is_ok());
+    for case in contract::recovery_code::cases::<Fake>() {
+        assert!(block_on((case.run)(&store)).is_ok());
+    }
     // 準備は本人 10 通りで回る（同じ本人だけで通らない）。
     assert_eq!(store.principals(), 10);
+}
+
+#[test]
+fn delay_defects_fail_only_the_delayed_cases() {
+    for mode in [Mode::DelayedUnconditional, Mode::DelayIgnored] {
+        let r = run(|| Fake::new(mode));
+        let failed: Vec<usize> = (0..r.executed())
+            .filter(|i| r.outcomes[*i].failure.is_some())
+            .collect();
+        assert_eq!(failed, vec![1, 2]);
+    }
 }
 
 #[test]
@@ -157,14 +228,16 @@ fn broken_stores_fail() {
         Mode::NeverOk,
     ] {
         let r = run(|| Fake::new(mode));
-        assert_eq!((r.executed(), r.failed()), (1, 1));
+        assert_eq!(r.executed(), 3);
+        assert!(r.outcomes[0].failure.is_some());
+        // 遅延のケースの合否は壊し方による（契約の操作の壊れ方が再提示に出るかどうか）。
     }
 }
 
 #[test]
 fn unknown_seed_is_a_failure() {
     let r = run(|| Fake::new(Mode::SeedUnknown));
-    assert_eq!((r.executed(), r.failed()), (1, 1));
+    assert_eq!((r.executed(), r.failed()), (3, 3));
 }
 
 #[test]
