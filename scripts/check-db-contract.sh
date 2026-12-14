@@ -294,9 +294,9 @@ function sigcheck(f, loc, fname, sig,   tk, n, k) {
 }
 function fns(B, bs, f,   rest, off, m, nm, p, q, gen, args, ret, it, n, k, a, ids, ni, j, e, loc, hit, w) {
   rest = B; off = 0
-  while (match(rest, /(^|[^A-Za-z0-9_])fn[ \t]+[A-Za-z_][A-Za-z0-9_]*/)) {
+  while (match(rest, /(^|[^A-Za-z0-9_])fn[ \t]+(r#)?[A-Za-z_][A-Za-z0-9_]*/)) {
     m = substr(rest, RSTART, RLENGTH)
-    nm = m; sub(/^.*fn[ \t]+/, "", nm)
+    nm = m; sub(/^.*fn[ \t]+/, "", nm); sub(/^r#/, "", nm)
     p = off + RSTART + RLENGTH
     off += RSTART + RLENGTH - 1
     rest = substr(rest, RSTART + RLENGTH)
@@ -376,9 +376,9 @@ function finish(f,   S, i, t, o1, c1, o2, c2, o3, c3, rest, off, m, nm, w, e, k,
     if (close_ == 0) { print "ERR\t" f "\ttrait"; continue }
     body = substr(S, k + 1, close_ - k - 1); bs = k
     g = body
-    while (match(g, /(^|[^A-Za-z0-9_])type[ \t]+[A-Za-z_][A-Za-z0-9_]*/)) {
+    while (match(g, /(^|[^A-Za-z0-9_])type[ \t]+(r#)?[A-Za-z_][A-Za-z0-9_]*/)) {
       m = substr(g, RSTART, RLENGTH)
-      nn = m; sub(/^.*type[ \t]+/, "", nn)
+      nn = m; sub(/^.*type[ \t]+/, "", nn); sub(/^r#/, "", nn)
       g = substr(g, RSTART + RLENGTH)
       hit = inset(wsplit(nn), ASSOCWORDS)
       if (hit != "") print "G2\t" loc "\t" nm " assoc:" nn
@@ -560,6 +560,12 @@ pub trait Third { type Row; type Error; }'
     st_runb b_g2 1 0 3 0
   )
   (
+    st_case b_raw
+    st_sentinel
+    st_cfile raw 'pub trait SessionStore { type r#Row; fn r#type(&self); }'
+    st_runb b_raw 1 0 1 0
+  )
+  (
     st_case b_g3
     st_sentinel
     st_cfile g3 'pub trait S1 {
@@ -734,15 +740,16 @@ fi
 # --- 本走査 ---
 cd "${ROOT_DIR}"
 
-# list_rs <結果の配列名> <パス>: git ls-files のパスから *.rs を集める。制御文字・通常でないファイルは検査不能（2）。
+# list_rs <パス>: git ls-files のパスから *.rs を集めて配列 LIST_RS_OUT に入れる（名前参照を使わない。Bash 3.2 互換）。
+# 制御文字・通常でないファイルは検査不能（2）。
+LIST_RS_OUT=()
 list_rs() {
-  local -n _res="$1"
-  local list="${TMP_DIR}/list.$1" f
-  git ls-files -z --cached --others --exclude-standard -- "$2" >"${list}" || {
+  local list="${TMP_DIR}/list.rs" f
+  git ls-files -z --cached --others --exclude-standard -- "$1" >"${list}" || {
     log "error: failed to list files; cannot inspect"
     exit 2
   }
-  _res=()
+  LIST_RS_OUT=()
   while IFS= read -r -d '' f; do
     case "${f}" in
       *[[:cntrl:]]*)
@@ -755,15 +762,17 @@ list_rs() {
       exit 2
     fi
     case "${f}" in
-      *.rs) _res[${#_res[@]}]="${f}" ;;
+      *.rs) LIST_RS_OUT[${#LIST_RS_OUT[@]}]="${f}" ;;
     esac
   done <"${list}"
 }
 
 rs_files=()
-list_rs rs_files "${TARGET_DIR}"
+list_rs "${TARGET_DIR}"
+rs_files=("${LIST_RS_OUT[@]}")
 all_rs=()
-list_rs all_rs 'crates/'
+list_rs 'crates/'
+all_rs=("${LIST_RS_OUT[@]}")
 
 if [ "${#rs_files[@]}" -eq 0 ] || ! sentinel_ok "${SENTINEL}"; then
   log "error: no target files or ${SENTINEL} is missing; cannot inspect"
@@ -787,22 +796,24 @@ log "reference only (not counted): X1 (comments)=${V_X1} X2 (#[cfg(test)] items)
 awk -F'\t' '$1 == "X1" || $1 == "X2" { print "  " $1 ": " $2 " " $3 }' "${out}" >&2
 
 # 群 B: 汎用 CRUD の trait（AUDB-1）。範囲 C = ${CSCOPE}（G1〜G3）、範囲 W = crates/ の全 *.rs（G1 だけ）。
+# 検査不能でも即 exit せず V_CODE_B=2 を置き、末尾の combine で A の 1 を優先して終了コードを決める。
+V_CODE_B=2
 if [ "${#all_rs[@]}" -eq 0 ] || ! sentinel_ok "${CSENTINEL}"; then
   log "error: no files under crates/ or ${CSENTINEL} is missing; cannot inspect"
-  exit 2
+else
+  log "scope B: C=${CSCOPE} (G1,G2,G3), W=all *.rs under crates/ (G1); exclude=comments and string contents only"
+  outb="${TMP_DIR}/scan-b.out"
+  if ! scan_b "${outb}" "${all_rs[@]}"; then
+    log "error: scan failed; cannot inspect"
+    V_CODE_B=2
+  elif ! verdict_b "${outb}"; then
+    log "error: cannot read the scan result"
+    V_CODE_B=2
+  else
+    log "G1: ${V_G1}; G2: ${V_G2}; G3: ${V_G3}; traits in scope C: ${V_TRAITS}; scan errors: ${V_ERRB}; files: ${#all_rs[@]}"
+    awk -F'\t' '$1 == "G1" || $1 == "G2" || $1 == "G3" || $1 == "ERR" { print "  " $1 ": " $2 ($3 != "" ? " " $3 : "") }' "${outb}" >&2
+  fi
 fi
-log "scope B: C=${CSCOPE} (G1,G2,G3), W=all *.rs under crates/ (G1); exclude=comments and string contents only"
-outb="${TMP_DIR}/scan-b.out"
-if ! scan_b "${outb}" "${all_rs[@]}"; then
-  log "error: scan failed; cannot inspect"
-  exit 2
-fi
-verdict_b "${outb}" || {
-  log "error: cannot read the scan result"
-  exit 2
-}
-log "G1: ${V_G1}; G2: ${V_G2}; G3: ${V_G3}; traits in scope C: ${V_TRAITS}; scan errors: ${V_ERRB}; files: ${#all_rs[@]}"
-awk -F'\t' '$1 == "G1" || $1 == "G2" || $1 == "G3" || $1 == "ERR" { print "  " $1 ": " $2 ($3 != "" ? " " $3 : "") }' "${outb}" >&2
 
 code="$(combine "${V_CODE}" "${V_CODE_B}")"
 case "${code}" in
