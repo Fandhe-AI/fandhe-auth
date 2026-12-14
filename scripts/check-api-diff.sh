@@ -80,7 +80,7 @@ ver_line cargo public-api
 log "${VER_LINE}"
 
 # sig_changed <base一覧> <今の一覧>: 同じ経路（最初の '(' の前まで）の公開関数で、const・unsafe を除いた署名（async の付け外しは違いに数える）が違うものの数を出す。
-# 引数ごとに 'static を外す（制約の緩和。一部の引数だけでもよい）と、戻り値に 'static を足す（強化）は互換なので同じとみなす（逆の向きは違いに数える）。const 化・unsafe を外す変更、where 節・型引数の境界（緩和は互換）、引数名の変更は互換なので正規化で除き、違いに数えない。経路ごと無い行は数えない（主の担当）。
+# 引数ごとに 'static を外す（制約の緩和。一部の引数だけでもよい）と、戻り値に 'static を足す（強化）は互換なので同じとみなす（逆の向きは違いに数える）。const 化・unsafe を外す変更、where 節・型引数・引数の impl Trait の境界（緩和は互換）、引数名の変更は互換なので正規化で除き、違いに数えない。経路ごと無い行は数えない（主の担当）。
 # 限界（文字列の正規化）: 境界を厳しくする変更は補完では見えず、主の cargo-semver-checks の担当。入れ子の括弧を含む境界・複雑な型は取りこぼし・誤検知がありうる（docs/records/task-717-versioning.md の 3 章）。
 sig_changed() {
   awk '
@@ -106,6 +106,17 @@ sig_changed() {
       if (length(s) || m) p[++m] = s
       p["n"] = m
     }
+    # 引数位置の impl Trait: 前置（& / &mut）が同じで、c の境界の項が b の境界の項の部分集合（緩和は互換。強化・別の境界は違い）。
+    function impl_relax(b, c, pre, rb, rc, nb, nc, ab, ac, i, j, f) {
+      pre = ""
+      if (match(b, /^&(mut )?/)) pre = substr(b, 1, RLENGTH)
+      if (pre != "" && substr(c, 1, length(pre)) != pre) return 0
+      rb = substr(b, length(pre) + 1); rc = substr(c, length(pre) + 1)
+      if (rb !~ /^impl / || rc !~ /^impl /) return 0
+      nb = split(substr(rb, 6), ab, / \+ /); nc = split(substr(rc, 6), ac, / \+ /)
+      for (i = 1; i <= nc; i++) { f = 0; for (j = 1; j <= nb; j++) if (ac[i] == ab[j]) f = 1; if (!f) return 0 }
+      return 1
+    }
     # 基準 b に対し c が互換か: 頭が同じで、戻り値側は同じ、または static を足して強めた形（外す向きは違い）で、引数ごとに同じ、または基準の引数の static 寿命だけを外した形（緩和は互換）。
     function compat(b, c, pb, pc, i, x, tb, tc, nb, nc) {
       parse(b, pb); parse(c, pc)
@@ -116,7 +127,7 @@ sig_changed() {
         nb = gsub(/\047static /, "", tb); nc = gsub(/\047static /, "", tc)
         if (tb != tc || nc < nb) return 0
       }
-      for (i = 1; i <= pb["n"]; i++) { x = pb[i]; gsub(/\047static /, "", x); if (pc[i] != pb[i] && pc[i] != x) return 0 }
+      for (i = 1; i <= pb["n"]; i++) { x = pb[i]; gsub(/\047static /, "", x); if (pc[i] != pb[i] && pc[i] != x && !impl_relax(pb[i], pc[i])) return 0 }
       return 1
     }
     FNR == NR { if ($0 ~ /^pub (const |unsafe |async )*fn /) { n = norm($0); cur[n] = 1; k = key(n); ck[k] = 1; cl[k, ++cn[k]] = n } next }
@@ -262,6 +273,15 @@ sig_unit_test() {
   printf "pub fn f(a: &'static str) -> u32\n" >"${n}"
   got="$(sig_changed "${b}" "${n}")"
   [ "${got}" = "1" ] || { echo "error: sig unit test mismatch: tightening got ${got}" >&2; exit 1; }
+  # 引数の impl Trait の境界: 緩和は互換で 0、強化は 1。
+  printf 'pub fn h(a: impl Clone + Send) -> u32\n' >"${b}"
+  printf 'pub fn h(a: impl Clone) -> u32\n' >"${n}"
+  got="$(sig_changed "${b}" "${n}")"
+  [ "${got}" = "0" ] || { echo "error: sig unit test mismatch: impl relaxing got ${got}" >&2; exit 1; }
+  printf 'pub fn h(a: impl Clone) -> u32\n' >"${b}"
+  printf 'pub fn h(a: impl Clone + Send) -> u32\n' >"${n}"
+  got="$(sig_changed "${b}" "${n}")"
+  [ "${got}" = "1" ] || { echo "error: sig unit test mismatch: impl tightening got ${got}" >&2; exit 1; }
   # 戻り値の 'static 強化は互換で 0、外す向きは 1。
   printf 'pub fn g(a: &str) -> &str\n' >"${b}"
   printf "pub fn g(a: &str) -> &'static str\n" >"${n}"
