@@ -1,8 +1,10 @@
-//! 自社発行クライアントの整合検査の入力の型（TASK-790 の 2/6。`OCL-62`・`OCL-45`）。
+//! 自社発行クライアントの整合検査の入力の型と (A) の検知（TASK-790 の 2/6・3/6。`OCL-62`・`OCL-45`）。
 //!
-//! 登録と正本の一覧を借りて束ねるだけで、判定・結果の型・検査関数は持たない（3/6 以降）。
+//! 登録と正本の一覧を借りて束ね、(A) 一覧にあるが印の無いものを検知する（3/6。(B) は 4/6）。
 //! 周期の実行と通知は組込み先が持つ。I/O・時刻・環境変数を読まず、設定で検査を外す口も置かない。
 //! 名前・公開の範囲・日付の表し方は仮称・仮の表現で、人が決める。crate の外には出さない。
+
+use std::collections::BTreeMap;
 
 use super::{ClientId, ClientRegistration, SectorId};
 
@@ -106,6 +108,55 @@ impl<'a> ConsistencyInput<'a> {
     }
 }
 
+/// 食い違いの理由の種別（`OCL-62`。名前は仮称）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InconsistencyReason {
+    /// 一覧にあるが、登録に「自社 RP 向け」の印が無い。
+    ListedWithoutMark,
+}
+
+/// 食い違い 1 件。`client_id` と理由だけを持ち、内部の ID・sector・日付・秘密値を足さない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Inconsistency<'a> {
+    client_id: &'a ClientId,
+    reason: InconsistencyReason,
+}
+
+impl<'a> Inconsistency<'a> {
+    /// 食い違った `client_id`。
+    pub(crate) fn client_id(&self) -> &'a ClientId {
+        self.client_id
+    }
+    /// 理由。
+    pub(crate) fn reason(&self) -> InconsistencyReason {
+        self.reason
+    }
+}
+
+/// 一覧にあるが印の無いもの（`OCL-62` の (A)）を、一覧の順で全て返す。
+///
+/// (A) だけを見るので、空でも整合を意味しない（(B) は 4/6）。`client_id` は完全一致で比べる。
+/// 仮の扱い（決めるのは人）: 登録に無い `client_id` と、印の無い登録が 1 件でもある重複は返す。
+/// 有効/無効は結果を抑えない。一覧側の重複は畳まない。
+pub(crate) fn find_listed_without_mark<'a>(input: &ConsistencyInput<'a>) -> Vec<Inconsistency<'a>> {
+    let mut marked: BTreeMap<&ClientId, bool> = BTreeMap::new();
+    for r in input.registrations() {
+        marked
+            .entry(r.client_id())
+            .and_modify(|m| *m &= r.first_party_rp())
+            .or_insert(r.first_party_rp());
+    }
+    input
+        .listed()
+        .iter()
+        .filter(|l| marked.get(l.client_id()) != Some(&true))
+        .map(|l| Inconsistency {
+            client_id: l.client_id(),
+            reason: InconsistencyReason::ListedWithoutMark,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::ClientType;
@@ -189,6 +240,140 @@ mod tests {
                 !out.contains(secret.as_str()),
                 "debug output shows the hash"
             );
+        }
+    }
+
+    fn reg_marked(id: &str, mark: bool) -> ClientRegistration {
+        let mut c = base(id, ClientType::Public);
+        c.first_party_rp = mark;
+        c
+    }
+
+    fn ids(found: &[Inconsistency<'_>]) -> Vec<String> {
+        found
+            .iter()
+            .map(|f| f.client_id().as_str().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn ocl62_listed_without_mark_is_reported() {
+        let ok = reg_marked("ok", true);
+        let ng = reg_marked("ng", false);
+        let regs = [
+            RegisteredClient::new(&ok, true),
+            RegisteredClient::new(&ng, true),
+        ];
+        let l = [listed("ok", true, 1, 2), listed("ng", true, 3, 4)];
+        let found = find_listed_without_mark(&ConsistencyInput::new(&regs, &l));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].client_id().as_str(), "ng");
+        assert_eq!(found[0].reason(), InconsistencyReason::ListedWithoutMark);
+    }
+
+    #[test]
+    fn all_mismatches_are_returned_in_listed_order() {
+        let a = reg_marked("a", false);
+        let b = reg_marked("b", false);
+        let regs = [
+            RegisteredClient::new(&a, true),
+            RegisteredClient::new(&b, true),
+        ];
+        let l = [listed("b", true, 1, 2), listed("a", true, 1, 2)];
+        let found = find_listed_without_mark(&ConsistencyInput::new(&regs, &l));
+        assert_eq!(ids(&found), ["b", "a"]);
+    }
+
+    #[test]
+    fn listed_without_registration_is_reported() {
+        let l = [listed("none", true, 1, 2)];
+        let found = find_listed_without_mark(&ConsistencyInput::new(&[], &l));
+        assert_eq!(ids(&found), ["none"]);
+    }
+
+    #[test]
+    fn registration_duplicates_are_reported_in_any_order() {
+        let m = reg_marked("d", true);
+        let n = reg_marked("d", false);
+        let l = [listed("d", true, 1, 2)];
+        for regs in [
+            [
+                RegisteredClient::new(&m, true),
+                RegisteredClient::new(&n, true),
+            ],
+            [
+                RegisteredClient::new(&n, true),
+                RegisteredClient::new(&m, true),
+            ],
+        ] {
+            let found = find_listed_without_mark(&ConsistencyInput::new(&regs, &l));
+            assert_eq!(ids(&found), ["d"]);
+        }
+    }
+
+    #[test]
+    fn listed_duplicates_are_not_folded() {
+        let n = reg_marked("d", false);
+        let regs = [RegisteredClient::new(&n, true)];
+        let l = [listed("d", true, 1, 2), listed("d", false, 3, 4)];
+        let found = find_listed_without_mark(&ConsistencyInput::new(&regs, &l));
+        assert_eq!(ids(&found), ["d", "d"]);
+    }
+
+    #[test]
+    fn enabled_flags_do_not_suppress_the_report() {
+        let n = reg_marked("e", false);
+        for (reg_en, list_en) in [(true, true), (true, false), (false, true), (false, false)] {
+            let regs = [RegisteredClient::new(&n, reg_en)];
+            let l = [listed("e", list_en, 1, 2)];
+            let found = find_listed_without_mark(&ConsistencyInput::new(&regs, &l));
+            assert_eq!(ids(&found), ["e"]);
+        }
+    }
+
+    #[test]
+    fn client_id_comparison_is_exact() {
+        let m = reg_marked("abc", true);
+        let regs = [RegisteredClient::new(&m, true)];
+        let l = [listed("ABC", true, 1, 2)];
+        let found = find_listed_without_mark(&ConsistencyInput::new(&regs, &l));
+        assert_eq!(ids(&found), ["ABC"]);
+    }
+
+    #[test]
+    fn marked_but_not_listed_is_out_of_scope_here() {
+        let m = reg_marked("only", true);
+        let regs = [RegisteredClient::new(&m, true)];
+        let found = find_listed_without_mark(&ConsistencyInput::new(&regs, &[]));
+        assert!(found.is_empty());
+    }
+
+    #[test]
+    fn result_carries_only_id_and_reason_and_hides_internals() {
+        let mut c = base("h", ClientType::Confidential);
+        c.first_party_rp = false;
+        let secret: String = (0..16)
+            .map(|k| (b'a' + (k * 5 % 26) as u8) as char)
+            .collect();
+        c.client_secret_hash = Some(SecretString::new(secret.as_str()));
+        let regs = [RegisteredClient::new(&c, true)];
+        let sector = regs[0].sector_identifier().as_str().to_owned();
+        let l = [listed("h", true, 123_456_789, 987_654_321)];
+        let found = find_listed_without_mark(&ConsistencyInput::new(&regs, &l));
+        // 欄が増えたらここがビルドで落ちる。
+        let Inconsistency { client_id, reason } = found[0];
+        assert_eq!(client_id.as_str(), "h");
+        assert_eq!(reason, InconsistencyReason::ListedWithoutMark);
+        for out in [format!("{found:?}"), format!("{found:#?}")] {
+            assert!(
+                !out.contains(secret.as_str()),
+                "debug output shows the hash"
+            );
+            assert!(
+                !out.contains(sector.as_str()),
+                "debug output shows the sector"
+            );
+            assert!(!out.contains("123456789"), "debug output shows a date");
         }
     }
 }
