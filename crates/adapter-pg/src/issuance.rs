@@ -76,10 +76,15 @@ fn classify_sqlx(e: &sqlx::Error) -> Result<IssuanceOutcome, StoreError> {
 fn classify_lookup(e: &sqlx::Error) -> StoreError {
     match e {
         sqlx::Error::PoolTimedOut => StoreError::Retryable,
-        sqlx::Error::Database(db) => match db.code().as_deref() {
-            Some("40001" | "40P01") => StoreError::Retryable,
-            _ => StoreError::Unknown,
-        },
+        sqlx::Error::Database(db) => classify_lookup_code(db.code().as_deref()),
+        _ => StoreError::Unknown,
+    }
+}
+
+/// 照会の SQLSTATE の分類。直列化失敗・デッドロックだけ `Retryable`、ほかは `Unknown`。
+fn classify_lookup_code(code: Option<&str>) -> StoreError {
+    match code {
+        Some("40001" | "40P01") => StoreError::Retryable,
         _ => StoreError::Unknown,
     }
 }
@@ -208,5 +213,21 @@ mod tests {
             classify_lookup(&sqlx::Error::PoolTimedOut),
             StoreError::Retryable
         );
+    }
+
+    // AUDB-28: 照会の SQLSTATE。40001・40P01 だけ再試行、一意制約違反・接続断系は `Unknown`。
+    #[test]
+    fn lookup_sqlstates_are_classified() {
+        for code in ["40001", "40P01"] {
+            assert_eq!(classify_lookup_code(Some(code)), StoreError::Retryable);
+        }
+        for code in ["23505", "40003", "08007", "08006", "57P01", "XX000"] {
+            assert_eq!(
+                classify_lookup_code(Some(code)),
+                StoreError::Unknown,
+                "{code}"
+            );
+        }
+        assert_eq!(classify_lookup_code(None), StoreError::Unknown);
     }
 }
