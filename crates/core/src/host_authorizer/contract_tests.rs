@@ -210,6 +210,9 @@ fn check_gate(make: &dyn Fn() -> Gate) -> BTreeSet<Violation> {
                         Observed::Pending => {
                             if expects_admit(inj) {
                                 found.push(Why::RefusedOnAllow);
+                            } else if inj != Injected::NoResponse {
+                                // HOST-14: 同期の失敗は未解決のまま残さず拒否に解決する。
+                                found.push(Why::Unresolved);
                             }
                         }
                     }
