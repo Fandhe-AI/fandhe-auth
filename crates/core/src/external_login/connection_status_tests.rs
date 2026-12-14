@@ -1,7 +1,7 @@
 //! 接続の無効化で完了を止める試験（TASK-746 4/6。`PLG-40`・`PLG-32`・`THRT-25`）。
 //! 本番と同じ順（消費 → 結び付け → 接続・目的 → 接続の状態）で流す。作成の数え役は〔仮想〕で、
 //! 本物の作成（TASK-752・TASK-724）ではない。繰り返しの回数は要件の値ではない。
-//! 代替の口は試験ファイルの中だけに置く（DPOL-28〜32）。無効化と完了の競合は 5/6。
+//! 代替の口は試験ファイルの中だけに置く（DPOL-28〜32）。無効化と完了の競合は `connection_race_tests`（5/6）。
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -78,7 +78,7 @@ impl ConnectionStatusLookup for SwitchLookup {
     }
 }
 
-struct Rig {
+pub(super) struct Rig {
     keys: KeyMap,
     port: MapPort,
     store: MemoryFlowStateStore,
@@ -86,16 +86,16 @@ struct Rig {
     created: AtomicUsize,
 }
 
-fn bind(v: &str) -> BrowserBinding {
+pub(super) fn bind(v: &str) -> BrowserBinding {
     BrowserBinding::new(SecretString::new(v.to_string()))
 }
 
-fn conn(v: &str) -> ConnectionId {
+pub(super) fn conn(v: &str) -> ConnectionId {
     ConnectionId::new(v).unwrap()
 }
 
 impl Rig {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             keys: KeyMap::default(),
             port: MapPort::new(),
@@ -105,7 +105,7 @@ impl Rig {
         }
     }
 
-    fn start(&self, flow: &str) -> BeginOutcome {
+    pub(super) fn start(&self, flow: &str) -> BeginOutcome {
         let req = BeginRequest::new(conn("corp-idp"), FlowPurpose::Login, bind("b-1"));
         let out = begin_external_login(
             &req,
@@ -127,7 +127,7 @@ impl Rig {
     }
 
     /// 完了の側を本番の順に流す。全ての検査を通ったときだけ「作成」を 1 数える。
-    fn complete(
+    pub(super) fn complete(
         &self,
         state: &SecretString,
         callback: &ConnectionId,
@@ -143,16 +143,16 @@ impl Rig {
         Ok(())
     }
 
-    fn created(&self) -> usize {
+    pub(super) fn created(&self) -> usize {
         self.created.load(Ordering::SeqCst)
     }
 }
 
-fn reason(r: Result<(), CompleteError>) -> R {
+pub(super) fn reason(r: Result<(), CompleteError>) -> R {
     r.expect_err("must be rejected").reason()
 }
 
-fn enabled() -> SwitchLookup {
+pub(super) fn enabled() -> SwitchLookup {
     SwitchLookup::new(Answer::Status(ConnectionStatus::Enabled))
 }
 
