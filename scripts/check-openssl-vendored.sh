@@ -54,6 +54,7 @@ TEST_ONLY_PKGS=(
   fandhe-auth-e2e-harness
   fandhe-auth-load-harness
   fandhe-auth-trial-deps
+  fandhe-auth-adapter-pg
   fandhe-auth-minimal-host
 )
 EXCLUDE_ARGS=()
