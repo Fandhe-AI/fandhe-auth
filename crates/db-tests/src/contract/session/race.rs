@@ -17,7 +17,6 @@ use std::future::Future;
 use std::sync::Mutex;
 use std::task::Waker;
 
-// TODO(TASK-598): 4/4（#757）で変異 M12-1 を差し込み、間引きが競合の形を変えないことを確かめる。
 /// 繰り返す試行の回数（ADB-12 の PoC に合わせた試験の値で、要件の値ではない）。
 const ATTEMPTS: usize = 100;
 /// 失効の commit の後に同時に出す要求の本数（AUDB-21 の 8 並列）。

@@ -11,6 +11,8 @@ use fandhe_auth_db_tests::runner::{Case, Report, run_cases};
 pub enum Shape {
     /// 消費を「読んでから無条件に書く」2 操作に分ける。
     SplitReadThenWrite,
+    /// 延長を「行を読み、期限を延ばした行全体を書き戻す」形にする（AUDB-21・AUDB-3）。
+    RewritesWholeRow,
     /// 複数の文を別々の自動 commit にする。
     SeparateAutocommit,
     /// 遷移の条件付き更新から前の状態の条件を外す（AUDB-13）。
