@@ -67,7 +67,6 @@ fn retired_kid_registration_fails<S: SigningKeyStore>(store: &S) -> CaseFuture<'
     Box::pin(async move {
         const ALREADY: Result<(), StoreError> =
             Err(StoreError::Rejected(Rejection::AlreadyRegistered));
-        let mut rejected = 0usize;
         let mut olds = Vec::with_capacity(ATTEMPTS);
         for i in 0..ATTEMPTS {
             let old = key(&format!("adb17-retired-old-{i}"), SigningAlg::Es256)?;
@@ -85,7 +84,6 @@ fn retired_kid_registration_fails<S: SigningKeyStore>(store: &S) -> CaseFuture<'
                     "attempt {i}: retired kid registration was not AlreadyRegistered"
                 ));
             }
-            rejected += 1;
             if store.register_signing_key(&other_alg).await != ALREADY {
                 return Err(format!(
                     "attempt {i}: retired kid with another alg was not AlreadyRegistered"
@@ -107,9 +105,6 @@ fn retired_kid_registration_fails<S: SigningKeyStore>(store: &S) -> CaseFuture<'
             if store.register_signing_key(old).await != ALREADY {
                 return Err(format!("recheck {i}: retired kid was registrable"));
             }
-        }
-        if rejected != ATTEMPTS {
-            return Err("rejection count was not 100/100".into());
         }
         Ok(())
     })
