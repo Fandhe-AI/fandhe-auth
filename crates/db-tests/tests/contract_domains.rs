@@ -5,9 +5,9 @@
 
 use fandhe_auth_core::db_contract::{
     AuditStore, AuthCodeStore, CredentialStore, DeviceRequestStore, InvitationStore, IssuanceStore,
-    NewCredential, PresentedRecoveryCode, PrincipalStore, RateLimitStore, RecoveryCodeStore,
-    RevocationStore, SessionStore, SigningKeyStore, StoreError, TokenStore, WebauthnState,
-    WebauthnStateId, WebauthnStateStore,
+    LeasedOutboxNotice, NewCredential, OutboxEntryId, OutboxSenderId, PresentedRecoveryCode,
+    PrincipalStore, RateLimitStore, RecoveryCodeStore, RevocationStore, SessionStore,
+    SigningKeyStore, StoreError, TokenStore, WebauthnState, WebauthnStateId, WebauthnStateStore,
 };
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::runner::{Case, Report, run_cases};
@@ -55,7 +55,24 @@ impl RecoveryCodeStore for Unit {
 }
 impl SigningKeyStore for Unit {}
 impl AuditStore for Unit {}
-impl RevocationStore for Unit {}
+impl RevocationStore for Unit {
+    fn lease_outbox_notice(
+        &self,
+        _sender: &OutboxSenderId,
+        _now_ms: i64,
+        _lease_ms: std::num::NonZeroU32,
+    ) -> impl std::future::Future<Output = Result<Option<LeasedOutboxNotice>, StoreError>> + Send
+    {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn complete_outbox_notice(
+        &self,
+        _entry_id: &OutboxEntryId,
+        _now_ms: i64,
+    ) -> impl std::future::Future<Output = Result<bool, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl RateLimitStore for Unit {}
 impl IssuanceStore for Unit {}
 

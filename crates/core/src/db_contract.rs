@@ -25,7 +25,7 @@
 //! 領域の trait はその口を上位 trait に求めない。混ざらないことは `tests/db_contract_write_ops.rs` の R3 が見る。
 //!
 //! 置かないもの: 運用・検査用の口（置き場は組込み先。DPOL-38）、メモリの代替アダプター（LIB-6）、契約テスト本体。
-//! Plugin の登録簿を引く口（[`crate::external_login`]）は AUDB の契約ではないので、ここへ移さない。領域ごとの trait（14 個）を置いた。操作は後続の段で足す（credential の登録は TASK-587 1/4、WebAuthn の state は TASK-588 1/4、復旧コードの消費は TASK-590 1/4 で足した）。
+//! Plugin の登録簿を引く口（[`crate::external_login`]）は AUDB の契約ではないので、ここへ移さない。領域ごとの trait（14 個）を置いた。操作は後続の段で足す（credential の登録は TASK-587 1/4、WebAuthn の state は TASK-588 1/4、復旧コードの消費は TASK-590 1/4、outbox の貸出と完了は TASK-599 1/8 で足した）。
 //! 将来の非同期の操作は既存の port と同じ `fn …(…) -> impl Future<Output = …> + Send` の形で足す想定（申し送り。形の決定ではない）。
 //!
 //! 14 の trait を crate の外から名指しでき、`Send + Sync` の型が実装できる（AUDB-1）。
@@ -59,7 +59,14 @@
 //! }
 //! impl SigningKeyStore for Unit {}
 //! impl AuditStore for Unit {}
-//! impl RevocationStore for Unit {}
+//! impl RevocationStore for Unit {
+//!     fn lease_outbox_notice(&self, _: &OutboxSenderId, _: i64, _: std::num::NonZeroU32) -> impl std::future::Future<Output = Result<Option<LeasedOutboxNotice>, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn complete_outbox_notice(&self, _: &OutboxEntryId, _: i64) -> impl std::future::Future<Output = Result<bool, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//! }
 //! impl RateLimitStore for Unit {}
 //! impl IssuanceStore for Unit {}
 //! fn assert_all<T: PrincipalStore + CredentialStore + WebauthnStateStore + AuthCodeStore + TokenStore + SessionStore + DeviceRequestStore + InvitationStore + RecoveryCodeStore + SigningKeyStore + AuditStore + RevocationStore + RateLimitStore + IssuanceStore>() {}
@@ -104,7 +111,10 @@ pub use principal::{PrincipalId, PrincipalStore};
 pub use rate_limit::RateLimitStore;
 pub use recorded_change::{ChangeKind, ChangeRecord, Recorded};
 pub use recovery_code::{PresentedRecoveryCode, RecoveryCodeId, RecoveryCodeStore};
-pub use revocation::RevocationStore;
+pub use revocation::{
+    LeasedOutboxNotice, OutboxEntryId, OutboxJti, OutboxSenderId, RevocationStore,
+    outbox_lease_expires_at_ms,
+};
 pub use session::SessionStore;
 pub use signing_key::SigningKeyStore;
 pub use store_error::{Rejection, StoreError};
