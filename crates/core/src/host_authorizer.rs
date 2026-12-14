@@ -16,6 +16,58 @@
 //!
 //! 本段で扱わないもの: `HostDeps` と `dyn` の取り方（TASK-714）。
 //!
+//! # 使い方（組込み先向け。#5290）
+//!
+//! 組込み先は [`HostAuthorizer`] を実装する。判定できないときは `Ok(Decision::Allow)` を返さず `Err` を返し、
+//! 期限は組込み先が持って超えたら [`AuthorizeError::Timeout`] を返す（HOST-14・HOST-15）。
+//! 本体は管理操作で `authorize` を直接呼ばず [`authorize_admin_action`] を通し、[`HostAuthorized`] の印を受けたときだけ
+//! 次の判定へ進む。拒否は理由を区別しない 1 種類の [`AdminActionDenied`] になる。`Allow` は人の承認を代えない（HOST-16）。
+//! 読み違えの注意と行・試験の対応は `docs/records/task-725-host-authorizer.md`。
+//!
+//! ```
+//! use core::future::Future;
+//! use core::pin::pin;
+//! use core::task::{Context, Poll, Waker};
+//! use fandhe_auth_core::host_authorizer::{
+//!     ActorId, AdminAction, AuthorizeError, Decision, HostAuthorizer, ResourceId,
+//!     authorize_admin_action,
+//! };
+//!
+//! struct MyAuthorizer;
+//!
+//! impl HostAuthorizer for MyAuthorizer {
+//!     async fn authorize(
+//!         &self,
+//!         actor: &ActorId,
+//!         _: AdminAction,
+//!         _: &ResourceId,
+//!     ) -> Result<Decision, AuthorizeError> {
+//!         match actor.as_str() {
+//!             "actor-1" => Ok(Decision::Allow),
+//!             "actor-2" => Ok(Decision::Deny),
+//!             _ => Err(AuthorizeError::Unavailable),
+//!         }
+//!     }
+//! }
+//!
+//! fn run<T>(f: impl Future<Output = T>) -> T {
+//!     let mut f = pin!(f);
+//!     match f.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+//!         Poll::Ready(v) => v,
+//!         Poll::Pending => panic!("not ready"),
+//!     }
+//! }
+//!
+//! let res = ResourceId::new("res-1").unwrap();
+//! let ok = ActorId::new("actor-1").unwrap();
+//! let mark = run(authorize_admin_action(&MyAuthorizer, &ok, AdminAction::Invite, &res)).unwrap();
+//! assert_eq!(mark.actor().as_str(), "actor-1");
+//! for other in ["actor-2", "actor-3"] {
+//!     let a = ActorId::new(other).unwrap();
+//!     assert!(run(authorize_admin_action(&MyAuthorizer, &a, AdminAction::Invite, &res)).is_err());
+//! }
+//! ```
+//!
 //! # 型で閉じる道
 //!
 //! `Decision` に `Default`・`From<bool>` は無い。
