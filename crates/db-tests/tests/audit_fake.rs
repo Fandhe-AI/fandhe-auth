@@ -13,11 +13,13 @@ use std::task::{Context, Poll, Waker};
 fn block_on<F: Future>(fut: F) -> F::Output {
     let mut fut = std::pin::pin!(fut);
     let mut cx = Context::from_waker(Waker::noop());
-    loop {
+    // 偽の実装は即座に Ready を返す。Pending が続くなら無限に回さず失敗させる。
+    for _ in 0..1000 {
         if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
             return v;
         }
     }
+    panic!("future still pending after 1000 polls");
 }
 
 #[derive(Clone, Copy)]

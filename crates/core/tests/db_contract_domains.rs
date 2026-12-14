@@ -44,6 +44,12 @@ impl SessionStore for Unit {
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
+    fn revoke_sessions_by_connection(
+        &self,
+        _revocation: Recorded<SessionOriginRevocation>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
 }
 impl DeviceRequestStore for Unit {
     fn start_device_request(

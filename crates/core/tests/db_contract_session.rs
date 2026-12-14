@@ -10,7 +10,8 @@ use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
 use fandhe_auth_core::db_contract::{
-    ChangeKind, Recorded, Rejection, SessionId, SessionRevocation, SessionStore, StoreError,
+    ChangeKind, Recorded, Rejection, SessionId, SessionOriginRevocation, SessionRevocation,
+    SessionStore, StoreError,
 };
 
 fn block_on<F: Future>(f: F) -> F::Output {
@@ -70,6 +71,14 @@ impl SessionStore for Model {
             _ => Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
         };
         std::future::ready(r)
+    }
+
+    // この Model は接続を持たない。接続 ID の失効は未対応（TASK-795 3/6 は db-tests の試験で確かめる）。
+    fn revoke_sessions_by_connection(
+        &self,
+        _revocation: Recorded<SessionOriginRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
     }
 }
 

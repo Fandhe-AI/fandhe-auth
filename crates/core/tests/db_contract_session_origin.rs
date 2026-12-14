@@ -1,7 +1,8 @@
 //! AUDB-78 の前提の形（接続 ID の有無）が使えることの確認〔モック〕。AUDB-78 の充足の根拠にしない。
 
 use fandhe_auth_core::db_contract::{
-    Recorded, SessionId, SessionOrigin, SessionRevocation, SessionStore, StoreError,
+    PrincipalId, Recorded, SessionId, SessionOrigin, SessionOriginRevocation, SessionRevocation,
+    SessionStore, StoreError,
 };
 use fandhe_auth_core::external_login::ConnectionId;
 
@@ -42,7 +43,7 @@ fn debug_does_not_show_connection_id() {
 }
 
 #[test]
-fn session_origin_adds_no_session_store_method() {
+fn session_store_with_connection_revocation_is_implementable() {
     struct Unit;
     impl SessionStore for Unit {
         fn touch_session(
@@ -58,7 +59,38 @@ fn session_origin_adds_no_session_store_method() {
         ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
             std::future::ready(Err(StoreError::Unknown))
         }
+        fn revoke_sessions_by_connection(
+            &self,
+            _: Recorded<SessionOriginRevocation>,
+        ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+            std::future::ready(Err(StoreError::Unknown))
+        }
     }
     fn _assert<T: SessionStore>() {}
     _assert::<Unit>();
+}
+
+#[test]
+fn audb_78_origin_revocation_accepts_only_external_login() {
+    let ext = SessionOrigin::ExternalLogin(cid("c"));
+    let r = SessionOriginRevocation::new(ext.clone(), None, 7).unwrap();
+    assert_eq!(r.origin(), &ext);
+    assert!(r.principal().is_none());
+    assert_eq!(r.at_ms(), 7);
+    let p = PrincipalId::new(vec![1]).unwrap();
+    let r = SessionOriginRevocation::new(ext, Some(p.clone()), 8).unwrap();
+    assert_eq!(r.principal(), Some(&p));
+    assert!(SessionOriginRevocation::new(SessionOrigin::OtherMethod, None, 7).is_none());
+}
+
+#[test]
+fn origin_revocation_debug_does_not_show_values() {
+    let r = SessionOriginRevocation::new(
+        SessionOrigin::ExternalLogin(cid("SENTINEL-CONN")),
+        Some(PrincipalId::new(b"SENTINEL-PRINCIPAL".to_vec()).unwrap()),
+        1,
+    )
+    .unwrap();
+    let s = format!("{r:?}");
+    assert!(!s.contains("SENTINEL"));
 }

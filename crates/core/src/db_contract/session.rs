@@ -8,7 +8,7 @@ use std::future::Future;
 
 use fandhe_auth_secret::SecretString;
 
-use super::{Recorded, StoreError};
+use super::{Recorded, SessionOriginRevocation, StoreError};
 
 /// 認証セッションの内部識別子（不透明な文字列。仮称）。
 ///
@@ -72,13 +72,15 @@ impl SessionRevocation {
 ///
 /// 全領域を受ける汎用の読み書きの口ではない（AUDB-1）。共有して使う前提を `Send + Sync` で表す。
 ///
-/// 破壊的変更（TASK-598 1/4）: `touch_session`・`revoke_session` は既定の実装の無い必須メソッドで、
-/// 既存の実装者は 2 操作を足さないとコンパイルできない（HOST-23）。失効の操作の形は TASK-602 で変わりうる。
+/// 破壊的変更（TASK-598 1/4・TASK-795 3/6）: `touch_session`・`revoke_session`・`revoke_sessions_by_connection` は
+/// 既定の実装の無い必須メソッドで、既存の実装者は足さないとコンパイルできない（HOST-23）。失効の操作の形は TASK-602 で変わりうる。
 ///
 /// 原子的な単位: 延長は未失効のときだけの 1 つの条件付きの更新、失効も 1 更新（AUDB-21）。
 ///
 /// ```
-/// use fandhe_auth_core::db_contract::{Recorded, SessionId, SessionRevocation, SessionStore, StoreError};
+/// use fandhe_auth_core::db_contract::{
+///     Recorded, SessionId, SessionOriginRevocation, SessionRevocation, SessionStore, StoreError,
+/// };
 /// struct Unit;
 /// impl SessionStore for Unit {
 ///     fn touch_session(
@@ -91,6 +93,12 @@ impl SessionRevocation {
 ///     fn revoke_session(
 ///         &self,
 ///         _revocation: Recorded<SessionRevocation>,
+///     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+///         std::future::ready(Ok(()))
+///     }
+///     fn revoke_sessions_by_connection(
+///         &self,
+///         _revocation: Recorded<SessionOriginRevocation>,
 ///     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
 ///         std::future::ready(Ok(()))
 ///     }
@@ -145,5 +153,24 @@ pub trait SessionStore: Send + Sync {
     fn revoke_session(
         &self,
         revocation: Recorded<SessionRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// 接続 ID で確立したセッションを失効させる（AUDB-78・IDLK-9・IDLK-10。HOST-11 の同じ単位の記録の対象）。
+    ///
+    /// - 対象: 引数の `origin` の接続 ID で確立した未失効のセッション。`principal` が `Some` ならその本人の分だけ。
+    ///   他の接続・`OtherMethod`（passkey など）で確立したものは変えない（`Q-2026-10-30-11` の (a)）。
+    /// - 系譜の資格情報（refresh など）: 同じ接続で確立したものも同じ単位で失効させるのが AUDB-78 の期待。
+    ///   その結線は後続の段（TASK-795 5/6）で扱い、この操作だけで満たしたと読まない。
+    /// - 条件: `revoked_at` が無い行にだけ `revoked_at = at_ms` を立てる。既に立っている値は動かさず、戻さない。
+    /// - 記録: 状態の変更と [`Recorded`] の記録を 1 つの原子的な操作で書く。記録を書けないときは操作ごと失敗にし、
+    ///   状態を残さない（HOST-11・HOST-12・AUDB-47・AUDB-62）。呼び出し側は種別に `ChangeKind::Revocation` を含める。
+    /// - 結果: 対象が 0 件（2 回目の呼び出しを含む）は `Ok(())` で、行も記録も変えない（通知の記録を二重にしない）。
+    ///   0 件を `Ok` とする形は仮置きで人の確認待ち。連結の行は削除しない（IDLK-10）。
+    /// - 誤り: DB の誤りコード・問い合わせ文を出さない（AUDB-5）。時刻は引数だけ（AUDB-16）。成否不明は `Unknown`（AUDB-28）、再試行しない（AUDB-30）。
+    ///
+    /// AUDB-78 は検討中で、この宣言だけで充足・確定にしない（ACPT-7）。
+    fn revoke_sessions_by_connection(
+        &self,
+        revocation: Recorded<SessionOriginRevocation>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
 }
