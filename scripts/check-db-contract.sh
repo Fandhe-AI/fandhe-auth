@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 群 A: 契約テストの本体に DB 固有の語が 0 件であることを数える（TASK-584 (6/8)・AUDB-3・AUDB-81）。
 # 群 B: 汎用 CRUD の trait が 0 個であることを数える（TASK-584 (7/8)・AUDB-1。下の「群 B」）。
+# 入口は `make db-contract`。`make check`（scripts/check.sh）からも呼ばれる（TASK-584 8/8）。
 # 発見的な走査で、人のレビュー（TASK-83）の代わりにならない。合格を AUDB-3 の確定の根拠にしない（CG-2・ACPT-7）。
 # 検査を外す引数・環境変数・個別ファイルの除外・例外の許可リストは作らない（DPOL-30〜32）。
 #
