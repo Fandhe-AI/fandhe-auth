@@ -105,7 +105,14 @@ A1 と B2 の組を推す。
 - 試験（`crates/secret/src/lib.rs`）: `serde_feature_is_enabled_in_tests`・`serialize_is_not_implemented`・`deserialize_accepts_json_string`・`deserialize_in_std_containers`・`deserialize_error_has_no_input_value`・`error_check_detects_value_in_serde_error`、隠した doctest `serialize_controls`（陽性対照 2 件と `compile_fail` 1 件）。
 - 検証: `make lint`・`make check`・`make test`・`make test-hooks` が終了コード 0。`cargo tree -p fandhe-auth-secret -e features,normal,build --target all` は外部の依存 0 件。`--features serde` の clippy と `PROD_FEATURES=fandhe-auth-secret/serde` の `check-lib-deps.sh` も 0 件。
 - 限界: 書式の層（`serde_json` 等）の誤りと作業領域の消去は型の外にある。入れ物の型の直列化は #599、4 形式の照合は #600。
-- 未評価: DPOL の 18・20・21・22・24・25・33・34（`cargo deny`・`cargo audit` は流していない）。
+- 依存の確認（2026-12-14、依存を足す手順の暫定版。結果は参考結果で、規約の合否ではない）:
+  - `cargo deny --locked check --disable-fetch`: advisories ok・bans ok・sources ok・licenses FAILED（終了コード 4）。`deny.toml` が無く（TASK-668）、許可リストが空の既定の設定で全 crate が rejected になるため（56 件）、この変更に固有の失敗ではない。参考結果。
+  - `cargo-audit audit --file Cargo.lock`（取得を兼ねる）: 終了コード 0、検出の表示なし。`cargo-audit audit --no-fetch` も終了コード 0。ただし `scripts/check-audit-config.sh no-fetch` は「advisory-db has changes」で非 0（取得後の DB に未追跡 1 件）で、手順の前提を満たさないため、`--no-fetch` の結果は参考にとどまる。
+  - `git diff --exit-code Cargo.lock`: 差分なし（検査の実行による書き換えなし）。
+  - 逆引き: `rsa` は `did not match any packages`（一致なし）。`serde` は `Cargo.lock` に既にあり、追加の新しい crate は無い（`serde 1.0.230` と `serde_json 1.0.157` は既存の版）。
+  - 最小性: `serde` は optional・`default-features = false`・`alloc` だけ。feature 名は `serde` 1 つで、既定の build は依存 0。`--features serde` の本番の木は `serde` とその下回り（`serde_core`・`serde_derive`・`proc-macro2`・`quote`・`syn`・`unicode-ident`）。`derive` を使わない手書きの実装だが、`serde_derive` が木に入るかは `serde_core` 側の引き込みで、feature を切って小さくできるかは未確認。
+  - DB の取得日・版は記録していない（TASK-679）。
+- 未評価: DPOL の 18・20・21・22・24・25・33・34（`deny.toml` が無く、設定の確認の手順も決まるまで合否にしない。上の結果は参考）。
 
 ## 3/4 各経路の試験（#599）
 
