@@ -7,7 +7,8 @@
 //! 除くもの: 行頭が `//` の行、`#[cfg(test)]` の付く項目、試験専用のファイル（名前の規約は `is_test_file`）。
 //! 外す口（許可リスト・環境変数・feature）は置かない（`DPOL-30`〜`DPOL-32`）。誤検出は語の一覧か名前を直して解く。
 //!
-//! 限界: 一覧に無い名前、`concat!`・マクロで組む名前、エスケープで書いた名前、ブロックコメント内は見えない。
+//! 限界: 一覧に無い名前、`concat!`・マクロで組む名前、エスケープで書いた名前は見えない。
+//! ブロックコメント（`/* */`）内は除かず走査する（名前があれば誤検出になり、語か書き方を直して解く）。
 //! 語の一覧と試験用ファイルの名前の規約は提案で、人の確認待ち。SDK の依存は `make lib-deps` が受け持つ。
 //! 〔仮想〕の確認で、`PLG-25` を確定にせず（`ACPT-7`）、人のセキュリティレビュー（`TASK-83`）の代わりにならない。
 
@@ -71,6 +72,39 @@ fn is_test_file(rel: &Path) -> bool {
         .any(|c| is_test_name(c.as_os_str().to_str().unwrap_or("").trim_end_matches(".rs")))
 }
 
+/// 行末の `//` コメントを除く（文字列リテラルの中の `//` は残す。簡易）。
+fn strip_line_comment(line: &str) -> &str {
+    let b = line.as_bytes();
+    let (mut in_str, mut i) = (false, 0);
+    while i < b.len() {
+        match b[i] {
+            b'\\' if in_str => i += 1,
+            b'"' => in_str = !in_str,
+            b'/' if !in_str && b.get(i + 1) == Some(&b'/') => return &line[..i],
+            _ => {}
+        }
+        i += 1;
+    }
+    line
+}
+
+/// `mod` 宣言の名前（`pub`・`pub(crate)`・`pub(in path)` などの可視性と行末コメントを除く）。
+fn mod_decl_name(line: &str) -> Option<&str> {
+    let mut t = strip_line_comment(line).trim();
+    if let Some(r) = t.strip_prefix("pub") {
+        let r = r.trim_start();
+        t = if r.starts_with('(') {
+            r.split_once(')')?.1.trim_start()
+        } else if t.len() > r.len() + 3 || r.starts_with("mod ") {
+            r
+        } else {
+            return None;
+        };
+    }
+    let m = t.strip_prefix("mod ")?;
+    Some(m.trim_end_matches([';', '{', ' ']))
+}
+
 fn indent(line: &str) -> usize {
     line.len() - line.trim_start().len()
 }
@@ -92,7 +126,7 @@ fn production_lines(src: &str) -> Vec<(usize, &str)> {
             }
             let mut end = None;
             for (k, line) in lines.iter().enumerate().skip(j) {
-                let l = line.trim();
+                let l = strip_line_comment(line).trim();
                 let at = indent(line) == n;
                 let one_line = k == j && l.contains('{') && l.ends_with('}');
                 if one_line
@@ -202,10 +236,7 @@ fn plg25_no_idp_names_in_body_sources() {
         let src = fs::read_to_string(path).unwrap_or_else(|_| panic!("{name} を読めない"));
         // 試験用の名前の `mod` が本番に残ると、そのファイルが走査から外れるため失敗にする。
         for (n, l) in production_lines(&src) {
-            let t = l.trim();
-            let decl = t.strip_prefix("pub ").unwrap_or(t);
-            if let Some(m) = decl.strip_prefix("mod ") {
-                let m = m.trim_end_matches([';', '{', ' ']);
+            if let Some(m) = mod_decl_name(l) {
                 assert!(
                     !is_test_name(m),
                     "{name}:{n} 試験用の名前の mod が本番にある"
@@ -318,4 +349,41 @@ fn legitimate_code_has_no_hits() {
     ] {
         assert!(scan(line).is_empty(), "誤検出: {line}");
     }
+}
+
+#[test]
+fn trailing_comment_does_not_hide_following_production_code() {
+    let src = "\
+#[cfg(test)]
+use a::b; // 試験用
+fn p1() { let google = 1; }
+#[cfg(test)]
+mod t {
+    fn x() {}
+} // 終わり
+fn p2() { let okta = 1; }
+#[cfg(test)]
+const U: &str = \"https://x\"; // c
+fn p3() { let slack = 1; }
+";
+    let hit: Vec<_> = scan(src).into_iter().map(|(_, w)| w).collect();
+    assert_eq!(hit, vec!["google", "okta", "slack"]);
+}
+
+#[test]
+fn mod_declarations_with_visibility_or_comment_are_parsed() {
+    for (line, name) in [
+        ("mod tests;", "tests"),
+        ("pub mod tests;", "tests"),
+        ("pub(crate) mod test_support;", "test_support"),
+        ("pub(super) mod tests;", "tests"),
+        ("pub(in crate::a) mod x_tests {", "x_tests"),
+        ("pub(crate) mod tests; // 試験", "tests"),
+        ("    mod tests { // c", "tests"),
+    ] {
+        assert_eq!(mod_decl_name(line), Some(name), "{line}");
+        assert!(is_test_name(name));
+    }
+    assert_eq!(mod_decl_name("pub fn f() {}"), None);
+    assert_eq!(mod_decl_name("pub modem;"), None);
 }
