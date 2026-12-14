@@ -163,6 +163,54 @@ fn strip_comment(line: &str) -> &str {
     line
 }
 
+/// DPOL-38: TOML の基本文字列（`"..."`）内のエスケープ（`\uXXXX`・`\UXXXXXXXX`・`\n` 等）を復号する。
+/// リテラル文字列（`'...'`）は復号しない。引用符・バックスラッシュに復号される場合は `_` にして
+/// 引用符の対応を壊さない。
+fn decode_toml_escapes(line: &str) -> String {
+    let mut out = String::new();
+    let mut quote: Option<char> = None;
+    let mut it = line.chars().peekable();
+    while let Some(c) = it.next() {
+        match (quote, c) {
+            (None, '"' | '\'') => {
+                quote = Some(c);
+                out.push(c);
+            }
+            (Some(q), _) if c == q => {
+                quote = None;
+                out.push(c);
+            }
+            (Some('"'), '\\') => {
+                let Some(e) = it.next() else { break };
+                let n = match e {
+                    'u' => 4,
+                    'U' => 8,
+                    _ => 0,
+                };
+                let decoded = if n > 0 {
+                    let hex: String = (0..n).filter_map(|_| it.next()).collect();
+                    u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32)
+                } else {
+                    match e {
+                        'b' => Some('\u{8}'),
+                        't' => Some('\t'),
+                        'n' => Some('\n'),
+                        'f' => Some('\u{c}'),
+                        'r' => Some('\r'),
+                        _ => Some(e),
+                    }
+                };
+                out.push(match decoded {
+                    Some('"' | '\'' | '\\') | None => '_',
+                    Some(d) => d,
+                });
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 /// 節ヘッダ（`[dependencies.foo-ops]`・`[features.ops]`・`[target.*.dependencies.x]`）の
 /// 末尾の名前を返す。名前を持たない節ヘッダは `None`。
 fn header_name(line: &str) -> Option<String> {
@@ -192,7 +240,11 @@ fn header_name(line: &str) -> Option<String> {
 /// manifest の `[features]` と依存の節のキー・節ヘッダ名に `ops` のトークンがあれば理由を返す。
 fn manifest_ops_violation(toml: &str) -> Option<&'static str> {
     let mut in_keyed = false;
-    for line in toml.lines().map(|l| strip_comment(l).trim()) {
+    for line in toml
+        .lines()
+        .map(|l| decode_toml_escapes(strip_comment(l).trim()))
+    {
+        let line = line.as_str();
         if line.starts_with('[') {
             // DPOL-38: `[ features ]` のように `[` 直後の空白があっても節名を判定する。
             // 引用符付きの節名（`["features"]`）も同じく判定する。
@@ -378,6 +430,13 @@ fn r3_detector_catches_ops_shapes() {
     assert!(manifest_ops_violation("[\"features\"]\ndefault = []\n").is_none());
     assert!(manifest_ops_violation("[\"dependencies\"]\nfoo-ops = \"1\"\n").is_some());
     assert!(manifest_ops_violation("[\"dependencies\".\"ops\"]\nversion = \"1\"\n").is_some());
+    // DPOL-38: 基本文字列の Unicode エスケープを復号して検出する。リテラル文字列は復号しない。
+    assert!(manifest_ops_violation("[features]\n\"\\u006fps\" = []\n").is_some());
+    assert!(manifest_ops_violation("[dependencies]\n\"foo-\\u006fps\" = \"1\"\n").is_some());
+    assert!(
+        manifest_ops_violation("[dependencies.\"\\U0000006fps\"]\nversion = \"1\"\n").is_some()
+    );
+    assert!(manifest_ops_violation("[features]\n'\\u006fps' = []\n").is_none());
     for h in [
         "[dependencies.foo-ops]",
         "[dependencies.ops]",
