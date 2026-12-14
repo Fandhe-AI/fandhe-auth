@@ -25,7 +25,7 @@
 //! 領域の trait はその口を上位 trait に求めない。混ざらないことは `tests/db_contract_write_ops.rs` の R3 が見る。
 //!
 //! 置かないもの: 運用・検査用の口（置き場は組込み先。DPOL-38）、メモリの代替アダプター（LIB-6）、契約テスト本体。
-//! Plugin の登録簿を引く口（[`crate::external_login`]）は AUDB の契約ではないので、ここへ移さない。領域ごとの trait（14 個）を置いた。操作は後続の段で足す（credential の登録は TASK-587 1/4 で足した）。
+//! Plugin の登録簿を引く口（[`crate::external_login`]）は AUDB の契約ではないので、ここへ移さない。領域ごとの trait（14 個）を置いた。操作は後続の段で足す（credential の登録は TASK-587 1/4、復旧コードの消費は TASK-590 1/4 で足した）。
 //! 将来の非同期の操作は既存の port と同じ `fn …(…) -> impl Future<Output = …> + Send` の形で足す想定（申し送り。形の決定ではない）。
 //!
 //! 14 の trait を crate の外から名指しでき、`Send + Sync` の型が実装できる（AUDB-1）。
@@ -45,7 +45,11 @@
 //! impl SessionStore for Unit {}
 //! impl DeviceRequestStore for Unit {}
 //! impl InvitationStore for Unit {}
-//! impl RecoveryCodeStore for Unit {}
+//! impl RecoveryCodeStore for Unit {
+//!     fn consume_recovery_code(&self, _: &PresentedRecoveryCode) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//! }
 //! impl SigningKeyStore for Unit {}
 //! impl AuditStore for Unit {}
 //! impl RevocationStore for Unit {}
@@ -92,7 +96,7 @@ pub use issuance::IssuanceStore;
 pub use principal::{PrincipalId, PrincipalStore};
 pub use rate_limit::RateLimitStore;
 pub use recorded_change::{ChangeKind, ChangeRecord, Recorded};
-pub use recovery_code::RecoveryCodeStore;
+pub use recovery_code::{PresentedRecoveryCode, RecoveryCodeId, RecoveryCodeStore};
 pub use revocation::RevocationStore;
 pub use session::SessionStore;
 pub use signing_key::SigningKeyStore;
