@@ -32,7 +32,7 @@
 | ADB-3 | `AuthCodeStore`・`TokenStore` | B（交換はセッションの有効性の条件を含む 1 操作。再提示では系列の失効を同じ単位で行う） | `AUDB-10`・`AUDB-11` | `TASK-589` | M3-1〜M3-3 / ― | 0 |
 | ADB-4 | `RecoveryCodeStore` | A（照合は呼び出し側。消費は条件付きの 1 操作） | `AUDB-12` | `TASK-590` | M4-1・M4-2 / ― | 0 |
 | ADB-5 | `DeviceRequestStore` | A（遷移ごとに 1 操作） | `AUDB-13` | `TASK-591` | M5-1 / ― | 0 |
-| ADB-6 | `InvitationStore`・`PrincipalStore`・`CredentialStore`（置き場は `TASK-592`） | B（招待の消費・本人の作成・最初の credential の登録） | `AUDB-14` | `TASK-592` | M6-1 / `SeparateAutocommit` | 0 |
+| ADB-6 | `InvitationStore::redeem_invitation`（仮称。人の確認待ち） | B（招待の消費・本人の作成・最初の credential の登録） | `AUDB-14` | `TASK-592` | M6-1 / `SeparateAutocommit` | 0 |
 | ADB-7 | ―（ADB-2〜6 の消費に掛かる性質） | C（DB の条件が守る。プロセス内の排他に頼らない） | `AUDB-15` | `TASK-593` | M7-1 / ― | 0 |
 | ADB-8 | ―（期限は呼び出し元が渡す時刻で判定） | C（操作の引数の規約） | `AUDB-16` | `TASK-593` | M8-1 / ― | 0 |
 | ADB-9 | `TokenStore` | B（旧いものの消費と新しいものの発行） | `AUDB-17` | `TASK-594` | M9-1 / `SeparateAutocommit` | 0 |
@@ -41,14 +41,14 @@
 | ADB-12 | `SessionStore` | A（延長は未失効のときだけの条件付き更新。失効も 1 更新） | `AUDB-21` | `TASK-598` | M12-1 / ―（読んだ行の全体を書き戻す形で、`SplitReadThenWrite` に近い） | 0 |
 | ADB-13 | `RevocationStore` | B（失効の確定と通知の記録） | `AUDB-62` | `TASK-602` | M13-1 / `SeparateAutocommit` | 0 |
 | ADB-14 | `RevocationStore` | A（貸出の期限つきの取り出し。完了も 1 操作） | `AUDB-22` | `TASK-599` | M14-1・M14-2 / ― | 0 |
-| ADB-15 | `IssuanceStore` | A（要求 ID の一意つきの発行は 1 操作 `issue_with_request_id`。再試行の前の照会は読み取りだけで、操作は TASK-604 4/6） | `AUDB-28` | `TASK-604` | M15-1 / ― | 0 |
+| ADB-15 | `IssuanceStore` | A（要求 ID の一意つきの発行は 1 操作 `issue_with_request_id`。再試行の前の照会は読み取りだけの操作 `issuance_exists`（仮称）） | `AUDB-28` | `TASK-604` | M15-1 / ― | 0 |
 | ADB-16 | ―（再試行はトランザクションの最初から。実行は組込み先） | C（契約の誤りの型は `TASK-586`。分類と上限は `TASK-605`） | `AUDB-29` | `TASK-605` | M16-1 / ― | 0 |
 | ADB-17 | `SigningKeyStore` | A（登録は 1 操作。切替も方式ごとに 1 操作） | `AUDB-24` | `TASK-600` | M17-1・M17-2 / ― | 0 |
 | ADB-18 | ―（復元の後の手順。台帳への追記は 1 操作） | C（台帳の操作は `AUDB-68`） | `ORST-18`・`AUDB-68` | `TASK-566`・`TASK-616`・`TASK-617` | M18-1 / ― | 0 |
 | ADB-19 | ―（同上。削除した credential の墓標を台帳に持つ） | C（同上） | `ORST-18`・`AUDB-68` | `TASK-566`・`TASK-616`・`TASK-617` | M19-1 / ― | 0 |
 | ADB-20 | ―（migration） | C（`AUDP-23` は `db-deployment.md` の移管の行で、実行は組込み先） | `AUDP-23`（移管済み） | ― | M20-1〜M20-3 / ― | 0 |
 | ADB-21 | ―（型の往復。プール・TLS は組込み先） | C（時刻・型の規約は `AUDB-36`。接続まわりは移管済みで実行は組込み先） | `AUDB-36` | `TASK-593` | M21-1〜M21-3 / ― | 0 |
-| ADB-22 | `AuditStore` | A（追記は 1 操作。更新・削除の権限の分離は組込み先） | `AUDB-50` | `TASK-611` | M22-1・M22-2 / ― | 0 |
+| ADB-22 | `AuditStore` | A（追記は 1 操作 `append_audit_entry`〔TASK-611 1/4〕。更新・削除の権限の分離は組込み先） | `AUDB-50` | `TASK-611` | M22-1・M22-2 / ― | 0 |
 | ADB-23 | `AuditStore` | A（失敗の監査は 1 操作の追記。業務の巻き戻しの後に別の単位で書く） | `AUDB-26` | `TASK-601` | M23-1 / ― | 0 |
 | ADB-24 | `RateLimitStore`（置き場が組込み先へ移る予定。今の行として引く） | A（計数を読まない 1 文の加算） | `AUDB-27` | `TASK-603` | M24-1 / `SplitReadThenWrite` | 0 |
 | ADB-25 | ―（秘密値は呼び出し側でハッシュにしてから書く） | C（保存の形の規則） | `SECR-1`・`SECR-5` | `TASK-504`・`TASK-506` | M25-1・M25-2 / ― | 0 |

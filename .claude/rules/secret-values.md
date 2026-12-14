@@ -33,8 +33,11 @@ description: >
   - `fandhe-auth-core` の `WebauthnStatePayload`・`WebauthnState`（`crates/core/src/db_contract/webauthn_state.rs`。公開。challenge を含みうる state の本体を `SecretString`（16 進）で持ち、`expose` だけで取り出す。`Debug` は固定の文字列、`PartialEq` は実装しない。TASK-588・SECR-10・SECR-29・SECR-30。秘密値扱いは暫定で、一覧に含めるかは人の判断待ち〔ACPT-7〕）
   - `fandhe-auth-adapter-pg` の `ConsumeRow`（`crates/adapter-pg/src/webauthn_state.rs`。非公開。取得した state の payload を取得直後に `WebauthnStatePayload` へ包んで持つ。`Debug` は実装しない。TASK-588・SECR-10・SECR-29・SECR-30・SECR-33。試験専用の入れ物）
   - `fandhe-auth-core` の `ClientRegistration`（`crates/core/src/client_registry.rs`。crate 内。`client_secret_hash` に `SecretString` を持つ。SECR-10・SECR-29）
+  - `fandhe-auth-core` の `PresentedInvitation`・`InvitationRedemption`（`crates/core/src/db_contract/invitation.rs`。公開。招待の値を `SecretString` で持ち、`Debug` は固定の文字列。TASK-592・SECR-10・SECR-29・SECR-30）
   - `fandhe-auth-core` の `PresentedRecoveryCode`（`crates/core/src/db_contract/recovery_code.rs`。公開。秘密部を `SecretString` で持ち、`Debug` は固定の文字列。SECR-10・SECR-29・SECR-30）
+  - `crates/core/tests/db_contract_invitation.rs` の `Inv`（`SecretString` を持つ試験専用の模擬の行。非公開で `Debug` は実装しない。SECR-10・SECR-29・SECR-32）
   - `crates/core/tests/db_contract_recovery_code.rs` の `Row`（`SecretString` を持つ試験専用の模擬の行。非公開で `Debug` は実装しない。SECR-10・SECR-29・SECR-32）
+  - `crates/db-tests/tests/recovery_code_concurrent.rs` の `Entry`（`SecretString` を持つ試験専用の模擬の行。非公開で `Debug` は実装しない。SECR-10・SECR-29・SECR-32）
   - `fandhe-auth-core` の `NonceKey`（`crates/core/src/dpop/nonce_key.rs`。crate 内。`SecretString` を持つ。DPoP の nonce の HMAC の鍵。`Debug` は固定の文字列。AGCR-25・SECR-9。SECR-10・SECR-29）
   - `fandhe-auth-core` の `KeyMode`・`ConfiguredNonceKey`（`crates/core/src/dpop/port_fakes.rs`。crate 内の試験用の非公開の型。nonce の鍵材料を `SecretString` で持つ。`ConfiguredNonceKey` の `Debug` は固定の文字列の手書きで、`KeyMode` は `Debug` を実装しない。AGCR-25・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
   - `fandhe-auth-core` の `MutKey`（`crates/core/src/dpop/port_contract_tests.rs`。crate 内の試験用の非公開の型。インスタンスごとの鍵材料を `SecretString` で持つ。`Debug` は実装しない。AGCR-25・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
@@ -65,6 +68,8 @@ description: >
   - `crates/secret/src/lib.rs` の試験内の `Holder`・`Wrapped`・`Nested`（`SecretString` を包む試験専用の入れ物。試験 module 内の非公開の型。SECR-10・SECR-29・SECR-32）
   - `crates/secret/src/tests/serialize_paths.rs` の `ResponseBody`・`LogRecord`・`AuditEntry`（`SecretString` を持つ試験専用の入れ物。手書きの `Serialize` は秘密の欄を書き出さない。試験 module 内の非公開の型。SECR-10・SECR-17・SECR-29・SECR-32）
   - `crates/secret/src/tests/serialize_paths.rs` の `RawResponseBody`（`SecretString` を持つ陽性対照の試験専用の入れ物。`expose()` で書き出す。試験 module 内の非公開の型。SECR-10・SECR-17・SECR-29・SECR-32）
+  - `crates/db-tests/src/contract/session.rs` の `Seeded`（非公開。`SecretString` を包む `SessionId` を `ids` に持つ試験専用の入れ物。接続 ID の失効の契約テストで置いたセッションの束を保持する。SECR-10・SECR-29・SECR-32）
+  - `crates/db-tests/tests/session_revocation_race.rs` の `Row`（非公開。`SecretString` を包む `SessionId` を `id` に持つ試験専用の模擬の行。契約テストの検知力を確かめる試験の模擬の保存先で使う。SECR-10・SECR-29・SECR-32）
 - 例外: 試し実装の crate（`fandhe-auth-trial-deps`。試験専用で消す前提）の中の次の型は、その crate を消すまで一覧（SECR-10・SECR-29）の対象外
   （SECR-29 の 2026-11-20 追記・`D-2026-11-20-14` の (4)(e)）。対象の型の範囲は (4)(e) を超えず、他の crate の型には広げない。どれも秘密値の型を包まない間に限る。
   - `crates/trial-deps/tests/prop_debug.rs` の `Input`: `Debug` が固定の文字列を返す間（手書きの実装）

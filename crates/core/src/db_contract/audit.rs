@@ -1,11 +1,347 @@
-//! 領域「監査」の契約 trait（TASK-584 2/8。AUDB-1）。
+//! 領域「監査」の契約 trait と追記の入力の型（TASK-584 2/8・TASK-611 1/4。AUDB-1・AUDB-50・CSRF-46）。
 //!
-//! 名前は仮称で人の確認待ち。操作は後続の段（TASK-601・TASK-611）で足す。
+//! 名前・型・操作の形はすべて仮称で人の確認待ち（ACPT-7）。型を置いただけで AUDB-50 を満たしたことにはならず、
+//! 満たすかは DB ごとの実装（組込み先）と契約テスト（`fandhe-auth-db-tests` の `audit::append_cases`）で確かめる。
+//! 欄に任意の文字列・JSON・秘密値を持たせない（HOST-10・HOST-13・SECR-23・AAUD-30）。
 
-// TODO(TASK-601): 監査の操作を足す（原子的な操作の名前は領域の意味で付ける）。
+use std::fmt;
+use std::future::Future;
+use std::net::IpAddr;
+
+use super::{CredentialId, DeviceRequestId, PrincipalId, SigningKeyId, StoreError};
+
+/// コードの文字種の検査（先頭 `[a-z]`、残り `[a-z0-9_:]`、長さ 1〜64）。種別と詳細で共有する。
+const fn valid_code(code: &str) -> bool {
+    let b = code.as_bytes();
+    if b.is_empty() || b.len() > 64 || !b[0].is_ascii_lowercase() {
+        return false;
+    }
+    let mut i = 1;
+    while i < b.len() {
+        let c = b[i];
+        if !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b':') {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// 監査の種別（短い静的なコード。仮称）。
+///
+/// 値は `&'static str` に限り、実行時の入力・秘密値が入る経路を型で塞ぐ（HOST-10）。
+/// 種別の集合は決めない（AAUD-1〜AAUD-8・TASK-477 の群が決める。人の確認待ち）。
+/// `Box::leak` で実行時の文字列を渡す抜け道と、文字種に収まる値の中身は型では防げず、人のレビュー（TASK-83）と AAUD-30 の走査に委ねる。
+///
+/// ```
+/// use fandhe_auth_core::db_contract::AuditKind;
+/// assert!(AuditKind::new("login_failed").is_some());
+/// assert!(AuditKind::new("Login").is_none());
+/// assert!(AuditKind::new("a b").is_none());
+/// assert!(AuditKind::new("").is_none());
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AuditKind(&'static str);
+
+impl AuditKind {
+    /// 文字種（先頭 `[a-z]`、残り `[a-z0-9_:]`）と長さ（1〜64）の外なら `None`。
+    pub const fn new(code: &'static str) -> Option<Self> {
+        if valid_code(code) {
+            Some(Self(code))
+        } else {
+            None
+        }
+    }
+
+    /// コード。
+    pub const fn as_str(&self) -> &'static str {
+        self.0
+    }
+}
+
+/// 監査の詳細（理由コード。仮称）。
+///
+/// [`AuditKind`] と同じ規則の静的なコードだけを持ち、文字列・JSON・数値の自由な欄は持たない（HOST-10・AAUD-30）。
+/// 中身の拡張（理由コードの列挙など）は TASK-477 の群が決める（人の確認待ち）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AuditDetail(&'static str);
+
+impl AuditDetail {
+    /// 文字種と長さの規則は [`AuditKind::new`] と同じ。外なら `None`。
+    pub const fn new(code: &'static str) -> Option<Self> {
+        if valid_code(code) {
+            Some(Self(code))
+        } else {
+            None
+        }
+    }
+
+    /// コード。
+    pub const fn as_str(&self) -> &'static str {
+        self.0
+    }
+}
+
+/// 監査の対象（内部 ID だけ。仮称）。メールアドレス・表示名は載せない（HOST-13）。
+///
+/// 列挙子の追加は互換を保つ追加（`non_exhaustive`）。範囲は TASK-477 の群と人の確認待ち。
+/// 中の ID 型の `Debug` は値を出さない。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AuditTarget {
+    /// 本人。
+    Principal(PrincipalId),
+    /// credential。
+    Credential(CredentialId),
+    /// 署名鍵。
+    SigningKey(SigningKeyId),
+    /// デバイス要求。
+    DeviceRequest(DeviceRequestId),
+}
+
+/// 監査の actor（行為の主体。仮称）。
+///
+/// 運用者・エージェントなどの種類は TASK-477 の群と人の確認待ち。ログイン前の失敗など
+/// 本人を持てない事象は、[`NewAuditEntry`] の actor を省いて表す（AAUD-3）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AuditActor {
+    /// 本人。
+    Principal(PrincipalId),
+}
+
+/// 接続元（実の接続元とクライアントのアドレス。AUDB-50・CSRF-46。仮称）。欄は private。
+///
+/// 転送ヘッダからクライアントのアドレスを求める実行は組込み先の担当で（CSRF-40・CSRF-41。移管済み）、
+/// 本体は受け取った値を運ぶだけ。個人に結び付きうるので `Debug` はアドレスを出さない。
+#[derive(Clone, PartialEq, Eq)]
+pub struct AuditSource {
+    peer: IpAddr,
+    client: Option<IpAddr>,
+}
+
+impl AuditSource {
+    /// 実の接続元 `peer` と、求められたときのクライアントのアドレス `client` から作る。
+    pub fn new(peer: IpAddr, client: Option<IpAddr>) -> Self {
+        Self { peer, client }
+    }
+
+    /// 実の接続元。
+    pub fn peer(&self) -> IpAddr {
+        self.peer
+    }
+
+    /// クライアントのアドレス。
+    pub fn client(&self) -> Option<IpAddr> {
+        self.client
+    }
+}
+
+impl fmt::Debug for AuditSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AuditSource(..)")
+    }
+}
+
+/// 追記する監査の 1 件（仮称）。欄は private。
+///
+/// 種別と時刻は必須。actor・対象・詳細・接続元は省ける（運用コマンドなど接続の無い事象がある）。
+/// どの種別でどの欄を必須にするかは AAUD-2・AAUD-3・TASK-477 の側で決める（未決）。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::db_contract::NewAuditEntry;
+/// let _ = NewAuditEntry { at_ms: 0 };
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewAuditEntry {
+    kind: AuditKind,
+    actor: Option<AuditActor>,
+    target: Option<AuditTarget>,
+    detail: Option<AuditDetail>,
+    source: Option<AuditSource>,
+    at_ms: i64,
+}
+
+impl NewAuditEntry {
+    /// 種別と事象の時刻（UTC Unix ミリ秒。引数で受け、DB の時計を読まない。AUDB-16）から作る。
+    pub fn new(kind: AuditKind, at_ms: i64) -> Self {
+        Self {
+            kind,
+            actor: None,
+            target: None,
+            detail: None,
+            source: None,
+            at_ms,
+        }
+    }
+
+    /// actor を付ける。
+    #[must_use]
+    pub fn with_actor(mut self, actor: AuditActor) -> Self {
+        self.actor = Some(actor);
+        self
+    }
+
+    /// 対象を付ける。
+    #[must_use]
+    pub fn with_target(mut self, target: AuditTarget) -> Self {
+        self.target = Some(target);
+        self
+    }
+
+    /// 詳細を付ける。
+    #[must_use]
+    pub fn with_detail(mut self, detail: AuditDetail) -> Self {
+        self.detail = Some(detail);
+        self
+    }
+
+    /// 接続元を付ける。
+    #[must_use]
+    pub fn with_source(mut self, source: AuditSource) -> Self {
+        self.source = Some(source);
+        self
+    }
+
+    /// 種別。
+    pub fn kind(&self) -> AuditKind {
+        self.kind
+    }
+
+    /// actor。
+    pub fn actor(&self) -> Option<&AuditActor> {
+        self.actor.as_ref()
+    }
+
+    /// 対象。
+    pub fn target(&self) -> Option<&AuditTarget> {
+        self.target.as_ref()
+    }
+
+    /// 詳細。
+    pub fn detail(&self) -> Option<AuditDetail> {
+        self.detail
+    }
+
+    /// 接続元。
+    pub fn source(&self) -> Option<&AuditSource> {
+        self.source.as_ref()
+    }
+
+    /// 事象の時刻（UTC Unix ミリ秒）。
+    pub fn at_ms(&self) -> i64 {
+        self.at_ms
+    }
+}
+
+// TODO(TASK-601): 業務の巻き戻しの後に書く口と契約テストを足す（AUDB-26）。
 /// 監査の永続化の契約（仮称。人の確認待ち）。
 ///
 /// 全領域を受ける汎用の読み書きの口ではない（AUDB-1）。共有して使う前提を `Send + Sync` で表す。
 ///
 /// 原子的な単位: 追記は 1 操作。失敗の監査は業務の巻き戻しの後に書く（AUDB-26）。
-pub trait AuditStore: Send + Sync {}
+///
+/// ```
+/// use fandhe_auth_core::db_contract::{AuditStore, NewAuditEntry, StoreError};
+/// struct Unit;
+/// impl AuditStore for Unit {
+///     fn append_audit_entry(
+///         &self,
+///         _entry: &NewAuditEntry,
+///     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+///         std::future::ready(Ok(()))
+///     }
+/// }
+/// ```
+///
+/// 操作は必須で、本体の無い実装は通らない（既定の実装で緩めない。HOST-23）。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::db_contract::AuditStore;
+/// struct Unit;
+/// impl AuditStore for Unit {}
+/// ```
+pub trait AuditStore: Send + Sync {
+    /// 監査を 1 件追記する（AUDB-50）。
+    ///
+    /// 契約:
+    /// - 1 件の追記は 1 操作で完結する（AUDB-2）。既存の行を変えず、更新・削除の口は無い。
+    ///   追記だけの DB 権限による拒否の実行は組込み先の主体の分離で、#847 が結び付けて記録する。
+    /// - 時刻は引数の `at_ms` だけを使い、DB の時計を読まない（AUDB-16・DPOL-3）。
+    /// - 成否不明は [`StoreError::Unknown`]。要求 ID が無いので、そのまま繰り返さない（AUDB-28）。
+    /// - トランザクション・接続・ロック・DB の誤りコード・問い合わせ文を引数・戻り値・誤りに出さない（AUDB-3・AUDB-5・DPOL-37）。
+    ///
+    /// 型は原子性・権限を縛れない。実装（組込み先）の義務で、契約テストで確かめる。
+    fn append_audit_entry(
+        &self,
+        entry: &NewAuditEntry,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn code_boundaries() {
+        let ok64 = "a".repeat(64);
+        // 'static が要るのでリークして渡す（試験のみ）。
+        let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+        assert!(AuditKind::new("a").is_some());
+        assert!(AuditKind::new(leak(ok64)).is_some());
+        assert!(AuditKind::new(leak("a".repeat(65))).is_none());
+        assert!(AuditKind::new("").is_none());
+        assert!(AuditKind::new("A").is_none());
+        assert!(AuditKind::new("1a").is_none());
+        assert!(AuditKind::new("a b").is_none());
+        assert!(AuditKind::new("a:b_c9").is_some());
+        assert!(AuditKind::new("a-b").is_none());
+        assert!(AuditDetail::new("bad_code").is_some());
+        assert!(AuditDetail::new("Bad").is_none());
+    }
+
+    #[test]
+    fn debug_hides_values() {
+        let v4 = AuditSource::new(
+            "192.0.2.7".parse().unwrap(),
+            Some("198.51.100.9".parse().unwrap()),
+        );
+        let v6 = AuditSource::new("2001:db8::1".parse().unwrap(), None);
+        for s in [format!("{v4:?}"), format!("{v6:?}")] {
+            assert_eq!(s, "AuditSource(..)");
+        }
+        let id = PrincipalId::new(vec![0xAB, 0xCD]).unwrap();
+        let e = NewAuditEntry::new(AuditKind::new("k").unwrap(), 1)
+            .with_actor(AuditActor::Principal(id.clone()))
+            .with_target(AuditTarget::Principal(id))
+            .with_source(v4);
+        let s = format!("{e:?}");
+        // ID・接続元は値を出さず `(..)` に正規化される（全体の形で固定する）。
+        let want = [
+            "NewAuditEntry { kind: AuditKind(\"k\"),",
+            " actor: Some(Principal(PrincipalId(..))),",
+            " target: Some(Principal(PrincipalId(..))),",
+            " detail: None, source: Some(AuditSource(..)), at_ms: 1 }",
+        ]
+        .concat();
+        assert_eq!(s, want);
+    }
+
+    #[test]
+    fn builder_roundtrip() {
+        let kind = AuditKind::new("k").unwrap();
+        let bare = NewAuditEntry::new(kind, 5);
+        assert_eq!(bare.kind(), kind);
+        assert_eq!(bare.at_ms(), 5);
+        assert!(bare.actor().is_none() && bare.target().is_none());
+        assert!(bare.detail().is_none() && bare.source().is_none());
+        let src = AuditSource::new("192.0.2.1".parse().unwrap(), None);
+        let full = bare
+            .with_detail(AuditDetail::new("d").unwrap())
+            .with_source(src.clone());
+        assert_eq!(full.detail().unwrap().as_str(), "d");
+        assert_eq!(full.source(), Some(&src));
+        assert_eq!(src.peer().to_string(), "192.0.2.1");
+        assert!(src.client().is_none());
+    }
+}

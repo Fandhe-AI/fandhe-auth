@@ -4,14 +4,22 @@
 //! 表は 0 件で、0 件の実行は実測なし。契約の充足の根拠にならない（AUDB-6）。
 
 use fandhe_auth_core::db_contract::{
-    AuditStore, AuthCodeStore, CredentialStore, DeviceRequestId, DeviceRequestState,
-    DeviceRequestStore, InvitationStore, IssuanceStore, NewCredential, NewDeviceRequest,
-    NewSigningKey, PresentedRecoveryCode, PrincipalStore, RateLimitStore, RecoveryCodeStore,
-    RevocationStore, SessionStore, SigningKeyId, SigningKeyStore, StoreError, TokenStore,
-    WebauthnState, WebauthnStateId, WebauthnStateStore,
+    AuditKind, AuditStore, AuthCodeStore, CredentialStore, DeviceRequestId, DeviceRequestState,
+    DeviceRequestStore, InvitationRedemption, InvitationStore, IssuanceStore, LeasedOutboxNotice,
+    NewCredential, NewDeviceRequest, NewSigningKey, OutboxEntryId, OutboxJti, OutboxSenderId,
+    PresentedRecoveryCode, PrincipalId, PrincipalStore, RateLimitStore, Recorded,
+    RecoveryCodeStore, RevocationStore, SessionId, SessionOriginRevocation, SessionRevocation,
+    SessionStore, SigningKeyId, SigningKeyStore, StoreError, TokenStore, WebauthnState,
+    WebauthnStateId, WebauthnStateStore,
 };
 use fandhe_auth_core::signing_alg::SigningAlg;
 use fandhe_auth_db_tests::contract;
+use fandhe_auth_db_tests::contract::audit::{AuditReadBack, ReadBackAuditEntry};
+use fandhe_auth_db_tests::contract::recovery_code::{RecoveryCodeDelayedConsume, RecoveryCodeSeed};
+use fandhe_auth_db_tests::contract::revocation::OutboxNoticeSeed;
+use fandhe_auth_db_tests::contract::session::{
+    SessionExpirySeed, SessionPausedTouch, SessionSeed, TouchPause,
+};
 use fandhe_auth_db_tests::runner::{Case, Report, run_cases};
 use std::cell::Cell;
 use std::future::Future;
@@ -44,7 +52,27 @@ impl WebauthnStateStore for Unit {
 }
 impl AuthCodeStore for Unit {}
 impl TokenStore for Unit {}
-impl SessionStore for Unit {}
+impl SessionStore for Unit {
+    fn touch_session(
+        &self,
+        _id: &SessionId,
+        _now_ms: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn revoke_session(
+        &self,
+        _revocation: Recorded<SessionRevocation>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn revoke_sessions_by_connection(
+        &self,
+        _revocation: Recorded<SessionOriginRevocation>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl DeviceRequestStore for Unit {
     fn start_device_request(
         &self,
@@ -82,7 +110,53 @@ impl DeviceRequestStore for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
-impl InvitationStore for Unit {}
+impl InvitationStore for Unit {
+    fn redeem_invitation(
+        &self,
+        _: Recorded<InvitationRedemption>,
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl SessionExpirySeed for Unit {
+    fn seed_session_with_expiry(
+        &self,
+        _id: &SessionId,
+        _created_at_ms: i64,
+        _auth_time_ms: i64,
+        _expires_at_ms: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl SessionPausedTouch for Unit {
+    fn touch_session_paused(
+        &self,
+        _id: &SessionId,
+        _now_ms: i64,
+        _pause: &TouchPause,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl RecoveryCodeSeed for Unit {
+    fn seed_recovery_code(
+        &self,
+        _code: &PresentedRecoveryCode,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl RecoveryCodeDelayedConsume for Unit {
+    fn consume_recovery_code_after_delay(
+        &self,
+        _code: &PresentedRecoveryCode,
+        _delay: std::time::Duration,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl RecoveryCodeStore for Unit {
     fn consume_recovery_code(
         &self,
@@ -112,8 +186,59 @@ impl SigningKeyStore for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
-impl AuditStore for Unit {}
-impl RevocationStore for Unit {}
+impl AuditStore for Unit {
+    fn append_audit_entry(
+        &self,
+        _entry: &fandhe_auth_core::db_contract::NewAuditEntry,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl AuditReadBack for Unit {
+    fn read_back_audit_entries(
+        &self,
+        _kind: AuditKind,
+    ) -> impl std::future::Future<Output = Result<Vec<ReadBackAuditEntry>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl OutboxNoticeSeed for Unit {
+    fn seed_outbox_notice(
+        &self,
+        _entry_id: &OutboxEntryId,
+        _jti: &OutboxJti,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl RevocationStore for Unit {
+    fn lease_outbox_notice(
+        &self,
+        _sender: &OutboxSenderId,
+        _now_ms: i64,
+        _lease_ms: std::num::NonZeroU32,
+    ) -> impl std::future::Future<Output = Result<Option<LeasedOutboxNotice>, StoreError>> + Send
+    {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn complete_outbox_notice(
+        &self,
+        _entry_id: &OutboxEntryId,
+        _now_ms: i64,
+    ) -> impl std::future::Future<Output = Result<bool, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl SessionSeed for Unit {
+    fn seed_session(
+        &self,
+        _id: &SessionId,
+        _principal: &PrincipalId,
+        _origin: &fandhe_auth_core::db_contract::SessionOrigin,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl RateLimitStore for Unit {}
 impl IssuanceStore for Unit {
     fn issue_with_request_id(
@@ -122,6 +247,12 @@ impl IssuanceStore for Unit {
     ) -> impl std::future::Future<
         Output = Result<fandhe_auth_core::db_contract::IssuanceOutcome, StoreError>,
     > + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn issuance_exists(
+        &self,
+        _: &fandhe_auth_core::db_contract::IssuanceRequestId,
+    ) -> impl std::future::Future<Output = Result<bool, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
@@ -155,22 +286,24 @@ fn every_domain_table_is_bound_to_its_trait_and_empty() {
     let all = [
         run(contract::audit::cases()),
         run(contract::auth_code::cases()),
-        run(contract::device_request::cases()),
         run(contract::invitation::cases()),
-        run(contract::issuance::cases()),
         run(contract::principal::cases()),
         run(contract::rate_limit::cases()),
-        run(contract::recovery_code::cases()),
         run(contract::revocation::cases()),
         run(contract::session::cases()),
-        run(contract::signing_key::cases()),
         run(contract::token::cases()),
-        run(contract::webauthn_state::cases()),
     ];
-    assert_eq!(all.len(), 13);
+    assert_eq!(all.len(), 8);
     for (report, calls) in all {
         assert_eq!((report.executed(), report.failed(), calls), (0, 0, 0));
     }
+}
+
+#[test]
+fn session_connection_revocation_table_has_four_cases_and_unknown_is_a_failure() {
+    // seed の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::session::connection_revocation_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (4, 4, 4));
 }
 
 #[test]
@@ -178,4 +311,60 @@ fn credential_table_has_one_case_and_unknown_is_a_failure() {
     // 成否不明（Unknown）を「登録済み」に数えない（AUDB-28・AUDB-30）。
     let (report, calls) = run(contract::credential::cases());
     assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
+}
+
+#[test]
+fn issuance_table_has_two_cases_and_unknown_is_a_failure() {
+    // 成否不明（Unknown）を発行の成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::issuance::cases());
+    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+}
+
+#[test]
+fn signing_key_table_has_three_cases_and_unknown_is_a_failure() {
+    // 成否不明（Unknown）を「登録済み」に数えない（AUDB-28・AUDB-30）。
+    let (report, calls) = run(contract::signing_key::cases());
+    assert_eq!((report.executed(), report.failed(), calls), (3, 3, 3));
+}
+
+#[test]
+fn device_request_table_has_four_cases_and_unknown_is_a_failure() {
+    // 成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::device_request::cases());
+    assert_eq!((report.executed(), report.failed(), calls), (4, 4, 4));
+}
+
+#[test]
+fn webauthn_state_table_has_two_cases_and_unknown_is_a_failure() {
+    // 保存の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::webauthn_state::cases());
+    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+}
+
+#[test]
+fn session_revocation_race_table_has_three_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。止めの合図を呼ばない実装でもハングしない。
+    let (report, calls) = run(contract::session::revocation_race_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (3, 3, 3));
+}
+
+#[test]
+fn recovery_code_table_has_three_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::recovery_code::cases());
+    assert_eq!((report.executed(), report.failed(), calls), (3, 3, 3));
+}
+
+#[test]
+fn outbox_lease_table_has_two_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::revocation::outbox_lease_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+}
+
+#[test]
+fn audit_append_table_has_two_cases_and_unknown_is_a_failure() {
+    // 追記の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::audit::append_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
 }

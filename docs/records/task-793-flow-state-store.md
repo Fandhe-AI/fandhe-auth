@@ -1,0 +1,157 @@
+# TASK-793 進行中の状態の保存と一度だけの消費（`FlowStateStore`）の記録
+
+`TASK-793`（親 Issue #5503、MS-4）の記録の置き場。対象のビヘイビアは `AUDB-73`（Must・検討中）。
+1/6（Issue #5504）の節を埋め、2/6〜6/6 は見出しだけ置く。コードと試験は 2/6 以降、使い方の文書は 6/6 で扱う。
+
+この文書は設計の整理で、判定・値の決定・「確定」への変更は人が行う（`ACPT-7`）。
+型や試験があることを `AUDB-73` を満たしたことと読まない（CG-2）。spec の本文は転記せず、ID と位置で引く。
+名前（`FlowStateStore`・`put`・`consume_once`・`StateKey` ほか）は全て仮称〔提案〕。
+
+- 基準: `docs/spec` の pin（`9d9f12c…`）の `04-behavior/db-contract.md` の `AUDB-73` の行と「`AUDB-73` の項目ごとの保存形」の表、
+  `05-tasks.md` の `TASK-793`。実装は origin/main の `1884b33c` の `crates/core/src/external_login/` の仮の契約（`TASK-729` 5/10・8/10）を読んだ。
+
+## 1/6 契約の形の整理（#5504）
+
+### 1. 目的と分担
+
+- `AUDB-73` は、外部ログインの進行中の状態（`FlowState`）の保存と一度だけの消費の契約（`FlowStateStore::put`・`consume_once`）を求める。
+- 置き場は `split`（`AUDB-73` の 2026-12-05 追記。`D-2026-12-05-4`）。
+  - 本体に残る部分（core）: 契約 trait の操作の意味・原子性・契約テストの期待。
+  - 外へ移る部分（予定の置き場は組込み先）: 契約を満たすストレージ実装と、`code_verifier` を暗号化する鍵の保管。
+    受け先の行が同じ強さで持つことを人が確かめて 04 に記録するまで、行の要求値は今のまま有効（`D-2026-12-03-20` の (4)(c)(i)）。
+- 本体は I/O・時刻・ログを持たない（`DPOL-1`）。時刻は引数で受ける（`AUDB-16`）。
+
+### 2. 契約の項目の一覧（名前は全て仮称〔提案〕）
+
+| 項目 | `AUDB-73` の前提にあるか | 保存形（`AUDB-73` の表） | 取り出し・照合 | 今のコード | 根拠 |
+| --- | --- | --- | --- | --- | --- |
+| 保存の鍵 `state` | ある | 鍵なしの SHA-256 | 提示値のハッシュで引く。取り出さない | `StateKey`（組込み先の `StateKeyPort::derive` が作る秘密値の型。空は作れない） | `SECR-34`・`PLG-5` |
+| 期限 `expires_at` | ある（値は設定で未決） | UTC の Unix ミリ秒 | 消費の判定に使う | `FlowState` の `expires_at_ms`（`i64`） | `PLG-4`・`AUDB-16` |
+| 接続 ID | ある | 状態に固定 | 消費の結果で取り出せる | `PinnedConnection` の中 | `PLG-1` |
+| Plugin の ID | 列挙に無い | （表に無い） | 取り出せる | `PinnedConnection` の中にある | 差。足すかは 5 章 |
+| 目的 | ある（ログイン／連結／step-up） | 状態に固定 | 取り出せる | `FlowPurpose` | `PLG-1` |
+| 処理 ID | ある | （表に無い） | 取り出せる | `FlowId` | `PLG-2` |
+| ブラウザとの結び付けの値 | ある | 比較用のハッシュ | 取り出さず、提示値のハッシュと比べる | `BindingDigest` | `PLG-2` |
+| `nonce` | ある | 比較用のハッシュ | 取り出さず、提示値のハッシュと比べる | `Option<NonceDigest>`（OIDC だけ） | `PLG-7` |
+| `code_verifier` | ある | 組込み先の鍵で暗号化 | コード交換のときだけ復号。ログ・監査・イベントに出さない | `SealedCodeVerifier` | `PLG-6`・`HOST-13` |
+
+- 今の `FlowState` は欄が非公開で、作る口は crate 内の `FlowState::pin` だけ。
+  組込み先の保存の実装が、保存先から組み立て直す公開の口が無い（`external_login.rs` の `TODO(TASK-793)`）。5 章に入れる。
+
+### 3. 操作・結果・誤りの一覧
+
+| 操作 | 期待 | 結果・誤り | 今のコード |
+| --- | --- | --- | --- |
+| `put(key, state)` | 既存の鍵を上書きしない（消費済みを未消費に戻さない） | `Stored`／`AlreadyExists`。失敗は `FlowStoreError` | `store_flow_state` は `AlreadyExists` も失敗も fail-closed で拒否し、保存が成功するまで IdP へ進めない |
+| `consume_once(key, now_ms)` | 未消費で `now_ms < expires_at_ms` のときだけ中身を返し、同時に消費済みにする。判定と印は 1 つの条件付きの更新（`AUDB-2`）。消費の後は中身を残さず印だけ残す | `Consumed(FlowState)`・`AlreadyConsumed`・`Expired`・`NotFound`（`PLG-3`） | `consume_flow_state` が期限を確かめ直し（`PLG-4`）、外向きの失敗は `CompleteError` の 1 種類に畳む（`PLG-32`） |
+
+- 誤りの型: 今は `FlowStoreError { Retryable, Unknown }`。`Unknown` を成功と読まない（`AUDB-28`）。
+  `db_contract` の共通の `StoreError`（`Retryable`・`Rejected(Rejection)`・`Unknown`。`AUDB-5`・`AUDB-30`）とは別の型で、この差を 5 章で扱う。
+- `db_contract` の規則との照合:
+  - `AUDB-1`（汎用の CRUD を置かない。書き込みの操作は領域の意味を持つ名前）: 汎用 CRUD ではない。ただし `put` は領域の意味が薄く合わない可能性がある（先例は `issue_webauthn_state`・`consume_webauthn_state`）。名前は仮称で、置き場と一緒に人が決める。
+  - `AUDB-2`・`AUDB-3`（読んでから書く 2 呼び出しに割らない）: `consume_once` は 1 操作で、合う。
+  - `DPOL-37`・`LIB-3`（DB の具象型・トランザクションを出さない）: 今の trait は出していない。合う。
+- 先例は `db_contract/webauthn_state.rs`（`AUDB-9`）。`consume_webauthn_state(&id, now_ms) -> Result<Option<_>, StoreError>` は、
+  期限切れ・消費済みを `Rejected(..)` で返し、無ければ `Ok(None)` を返す。今の `ConsumeOutcome` の 4 区分とは形が違う。
+- `HOST-11`（状態を変える操作の記録を同じ単位で書く）が挙げるのは、発行・失効・連結・解除・本人の作成である。
+  進行中の状態の保存・消費が入るかは原文から読み切れない。先例の WebAuthn の state は `Recorded` を取らない。これは書き手の読みで、人が確かめる。
+
+### 4. 一度だけの消費の期待（受け入れ条件 (b)(c)）
+
+`AUDB-73` の操作 (1)〜(5) ごとの、期待・今の確かめ・受け持つ段。
+
+| 操作 | 期待 | 今の確かめ（`TASK-729`。crate 内） | 受け持つ段 |
+| --- | --- | --- | --- |
+| (1) 同じ `state` を同時に消費 | 成功はちょうど 1 件（`AUDB-15` と同じ形。2 プロセス × 32 接続） | プロセス内だけ（`aud2_concurrent_consumes_have_exactly_one_winner`・契約テスト）。メモリ実装はプロセスをまたぐ原子性の証拠にならない（`LIB-6`） | 3/6 メモリ、4/6 参照実装、5/6 契約テスト |
+| (2) 期限の境界 3 点と過去側・近傍・未来側の時刻 | 「有効・期限切れ・期限切れ」。結果は渡した時刻だけで決まる（`AUDB-16`） | 一部（`plg4_expiry_boundary_uses_the_given_time_only`・`flow_expiry_tests`） | 5/6 で契約テストへまとめる |
+| (3) 消費の後の再提示 | 成功 0 件（`AlreadyConsumed`） | 確かめ済み（`plg3_second_consume_is_rejected_by_contract_and_by_function`） | 5/6 で契約テストに含める |
+| (4) 保存の全体のダンプの走査 | `state`・`nonce`・結び付けの値・`code_verifier` の平文（各形）の一致が 0 件。`code_verifier` は暗号化した形で、コード交換のときだけ復号 | 確かめていない | 4/6・5/6 |
+| (5) 消費を「読んでから無条件に書く」2 操作に分ける変異 | 契約テストで検知される | メモリだけ（`plg3_split_consume_is_found_only_by_the_concurrent_check`） | 5/6 で参照実装にも当てる |
+
+- 接続・目的は消費の結果で取り出せる。結び付けの値と `nonce` は取り出さず、ハッシュで比べる。
+  別の接続・目的・ブラウザでの完了の拒否は本体の判定（`PLG-1`・`PLG-2`）で、契約の外。
+- 復元の後の失効し直し（候補）: `ORST-23` の 2026-12-12 の追記（`D-2026-12-12-15`）と `05-tasks.md` の `TASK-793` の 2026-12-12 の扱いは、
+  外部ログインの進行中の状態も、復元の後の手順 (b) で失効し直す対象に入るとする（Claude の案。`TASK-566` より後に着手するときは本タスクが対象と試験に足す）。
+  2026-12-14 時点で `TASK-566`（#3219）は着手前で、本タスクが先に着手する。まとめて失効し直す操作をこの契約に足すか、どの段で足すか、`TASK-566` に任せるかは人が決める（5 章）。
+  1/6 では操作を足さず、候補として挙げるだけにする。
+
+### 5. 決まっていないこと（人が決める。`ACPT-7`）
+
+1. 置き場: `external_login::flow_store`（crate 内）に残すか、`db_contract` の領域 trait として移すか。`db_contract` の説明は「Plugin の登録簿の口は AUDB の契約ではないので移さない」とするが、`FlowStateStore` は `AUDB-73` の契約である。crate を分けるかは `LIB-15` の判定の記録まで行わない（`D-2026-12-03-20` の (5)(d)・`DPOL-38`）。
+2. 公開の範囲: `pub(crate)` から `pub` へ変えるか。公開するなら、互換を壊す追加にあたるか（破壊的変更の印の要否）を確かめる。
+3. 誤りの型: `FlowStoreError` を残すか、`StoreError` に揃えるか。結果の 4 区分を列挙のまま残すか、先例の形（`Result<Option<_>, StoreError>`）に寄せるか。
+4. 組込み先が保存先から `FlowState` を組み立て直す公開の口の形と、その安全条件。要求の値から接続・Plugin を作る経路を持たないこと（`PLG-1`）を保つ。
+5. Plugin の ID を契約の項目として足すか（`AUDB-73` の列挙に無く、コードにはある）。
+6. `put` の `AlreadyExists` の扱い（今は fail-closed）を契約の期待にするか。
+7. 復元の後の失効し直しの操作（4 章の最後の項）。
+8. `HOST-11` の当てはめ（保存・消費の記録を同じ単位で書くか）。
+9. 期限の値（`PLG-4`。#5294・#5295 で追跡）。
+10. 名前・module は全て仮称。
+
+### 6. 2/6 以降への申し送り
+
+- 2/6（trait）は 5 章の 1〜4 の答えを待つ。答えが無い間は安全側をとり、今の crate 内の形を崩さず、期待を緩める変更をしない。
+- 3/6 はメモリ実装、4/6 は参照実装で、4 章の (1)(4)(5) を担う。5/6 は契約テストで (1)〜(5) を担い、期待を緩めない（`AUDB-6`）。
+- 6/6 は使い方の文書。
+- 値・鍵・`state`・`nonce`・`code_verifier` の実例を記録・試験名・ログに書かない（`SECR-23`）。
+
+### 受け入れ条件との対応
+
+- (a) 契約の項目の一覧: 2 章。
+- (b) `AUDB-73` に沿っているか: 2〜4 章で、各項目・操作を `AUDB-73` の前提・操作・期待と並べた。差（Plugin の ID・誤りの型・組み立て直しの口）は 5 章。
+- (c) 一度だけの消費の期待: 3 章の `consume_once` の行と 4 章。
+
+## 2/6 契約の trait（#5505）
+
+5 章 1〜4 に答えが無いため、今の crate 内の形（`crates/core/src/external_login/flow_store.rs`。`pub(crate)`）を変えず、
+`AUDB-73` と照らして確かめ、doc と形を固定する試験だけを足した（`ACPT-7`・6 章の申し送り）。名前は全て仮称〔提案〕。
+
+- 操作: `put`（`PutOutcome`: `Stored`・`AlreadyExists`）、`consume_once`（`ConsumeOutcome`: `Consumed`・`AlreadyConsumed`・`Expired`・`NotFound`）。誤りは `FlowStoreError`（`Retryable`・`Unknown`）。
+
+| 観点 | 今の形 | 証拠の試験 | 限界 |
+| --- | --- | --- | --- |
+| 消費の 4 区分（`PLG-3`） | `ConsumeOutcome` | `audb73_outcome_kinds_are_fixed`・`plg3_second_consume_is_rejected_by_contract_and_by_function` | - |
+| 期限は引数の時刻だけ（`AUDB-16`） | `now_ms` を引数で受ける | `plg4_expiry_boundary_uses_the_given_time_only` | - |
+| 判定と消費済みの印が 1 つの更新（`AUDB-2`） | trait の doc で要求 | `aud2_concurrent_consumes_have_exactly_one_winner`・契約テストの `Mutant` | 型では縛れない |
+| 既存の鍵を上書きしない | `AlreadyExists` | `put_never_overwrites_pending_or_consumed` | - |
+| 失敗を成功と読まない（`AUDB-5`・`AUDB-28`） | `Unknown` は fail-closed | `port_and_store_failures_are_rejected_fail_closed` | - |
+| `Send + Sync`・future が `Send` | trait 境界 | `futures_are_send` | - |
+
+- 足したもの: trait・module の doc の整理、`audb73_outcome_kinds_are_fixed`。
+- 変えていないもの: 置き場・公開の範囲・誤りの型・組み立て直しの口（5 章 1〜4）。答えが出たら別の段で行い、公開するなら破壊的変更の印の要否を確かめる。
+- 型や試験があることを `AUDB-73` を満たしたことと読まない（CG-2・`ACPT-7`）。
+- 受け入れ条件: (a) trait がある、(b) 保存と消費の操作を持つ、(c) ビルドは PR 本文の検証結果を引く。
+
+## 3/6 メモリ実装
+
+置き場は `crates/core/src/external_login/memory_flow_store.rs`（`#[cfg(test)]`。TASK-729 5/10 で入ったもの）。新しく作らず、`AUDB-73` と照らして確かめ、
+足りない試験だけを足した（`ACPT-7`）。名前は全て仮称〔提案〕。
+
+| 観点 | 証拠の試験 | 限界 |
+| --- | --- | --- |
+| 二重消費の拒否（`PLG-3`） | `plg3_second_consume_is_rejected_by_contract_and_by_function`・`audb73_consumed_row_keeps_only_the_mark`（本段で追加） | - |
+| 同時消費で成功 1 件（`AUDB-2`） | `aud2_concurrent_consumes_have_exactly_one_winner`・`plg3_memory_store_passes_the_once_contract` | プロセス内だけ。2 プロセスの原子性の証拠にならない（`AUDB-15`・`LIB-6`） |
+| 期限の境界（`AUDB-16`） | `plg4_expiry_boundary_uses_the_given_time_only` | - |
+| 期限切れの試みで状態を変えない（`PLG-4`） | `plg4_expired_attempt_leaves_row_pending`（本段で追加） | - |
+| 上書きしない | `put_never_overwrites_pending_or_consumed`・`put_rejects_existing_key_without_touching_the_row`（本段で追加） | - |
+| ロックの失敗は fail-closed（`AUDB-5`・`AUDB-28`） | `audb28_poisoned_lock_is_unknown_not_success`（本段で追加） | - |
+| 消費の後は中身を残さず印だけ | `audb73_consumed_row_keeps_only_the_mark`（本段で追加） | - |
+
+- 足したもの: module doc の整理、上の 4 本の試験（同じ module の `mod tests`。中身を覗く口は足していない）。
+- 変えていないもの: 実装の振る舞い・置き場・公開の範囲・誤りの型・組み立て直しの口（5 章 1〜4）・既存の試験と変異の件数。
+- 限界: 4 章 (1) の 2 プロセス × 32 接続と (4) のダンプの走査は本段で確かめていない（4/6・5/6 の受け持ちで、4 章の表のまま）。
+- 4/6 への申し送り: trait が `pub(crate)` のままでは crate の外の参照実装から実装できず、5 章 1・2 の答えが要る。
+  メモリ実装を試験用 feature・別 crate へ出すかは `LIB-6` の読みと `D-2026-12-12-1` の (5)(a) とあわせて人が決める。
+- 型や試験があることを `AUDB-73` を満たしたことと読まない（CG-2・`ACPT-7`）。判定の欄は空のまま。
+- 受け入れ条件: (a) メモリ実装がある、(b) 同じ鍵の 2 回目の消費は拒否される（上の試験）、(c) 試験の結果は PR 本文の検証結果を引く。
+
+## 4/6 参照実装（予定）
+
+## 5/6 契約テスト（予定）
+
+## 6/6 使い方の文書（予定）
+
+## 判定（人が記入。AI は埋めない）
+
+- 形の整理の扱い: 未記入
+- 5 章の 1〜10 への答え: 未記入

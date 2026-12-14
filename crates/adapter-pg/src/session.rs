@@ -1,0 +1,297 @@
+//! `SessionStore` の PostgreSQL 実装（TASK-598 2/4。AUDB-21）。試験専用で、本番の DB 実装ではない。
+//!
+//! セッション ID は鍵なしの SHA-256 だけで保存する（SESS-2・SECR-23）。参照実装の合格は組込み先の合格に数えず、
+//! AUDB-21 の確定の範囲を広げない（ACPT-7）。失効と延長の競合は #756、変異と間引きは #757。
+
+use std::fmt;
+
+use fandhe_auth_core::db_contract::{
+    ChangeKind, Recorded, Rejection, SessionId, SessionOriginRevocation, SessionRevocation,
+    SessionStore, StoreError,
+};
+use sqlx::PgPool;
+
+const UNIQUE_KEY: &str = "auth_sessions_session_id_key";
+
+/// 時刻は UTC ミリ秒の整数だけ（AUDB-16）。平文の ID の列は持たない（SESS-2・HOST-10）。
+const SCHEMA_SESSIONS: &str = "CREATE TABLE IF NOT EXISTS auth_sessions (\
+    row_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, \
+    session_id_sha256 bytea NOT NULL CHECK (octet_length(session_id_sha256) = 32), \
+    created_at_ms bigint NOT NULL, \
+    auth_time_ms bigint NOT NULL, \
+    expires_at_ms bigint NOT NULL, \
+    last_active_at_ms bigint NOT NULL, \
+    revoked_at_ms bigint NULL, \
+    CONSTRAINT auth_sessions_session_id_key UNIQUE (session_id_sha256))";
+
+/// 失効の記録（HOST-11）。自由な文字列・JSON・秘密値の欄を持たない（HOST-10）。
+const SCHEMA_RECORDS: &str = "CREATE TABLE IF NOT EXISTS session_change_records (\
+    session_row_id bigint NOT NULL REFERENCES auth_sessions (row_id), \
+    kind text NOT NULL CHECK (kind IN ('issuance','revocation','link','unlink',\
+'principal_creation','first_passkey_grant_issuance','first_passkey_grant_consumption')), \
+    at_ms bigint NOT NULL)";
+
+const SEED: &str = "INSERT INTO auth_sessions \
+    (session_id_sha256, created_at_ms, auth_time_ms, expires_at_ms, last_active_at_ms) \
+    VALUES ($1, $2, $3, $4, $2)";
+
+/// 1 文の条件付き更新。先に読まず、`last_active_at_ms` だけを書く（AUDB-2・AUDB-3・SESS-18）。
+/// 値を小さくしないのは `GREATEST` で表す。
+const TOUCH: &str = "UPDATE auth_sessions SET last_active_at_ms = GREATEST(last_active_at_ms, $2) \
+    WHERE session_id_sha256 = $1 AND revoked_at_ms IS NULL AND $2 < expires_at_ms";
+
+/// 1 文で状態と記録を書く。記録の挿入が失敗すれば更新も戻る（HOST-11・HOST-12）。
+const REVOKE: &str = "WITH rev AS (\
+    UPDATE auth_sessions SET revoked_at_ms = $2 \
+    WHERE session_id_sha256 = $1 AND revoked_at_ms IS NULL RETURNING row_id) \
+    INSERT INTO session_change_records (session_row_id, kind, at_ms) \
+    SELECT rev.row_id, k, $2 FROM rev CROSS JOIN unnest($3::text[]) AS k";
+
+/// 表を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
+pub async fn install_session_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
+    sqlx::query(SCHEMA_SESSIONS).execute(pool).await?;
+    sqlx::query(SCHEMA_RECORDS).execute(pool).await.map(|_| ())
+}
+
+/// セッション ID の SHA-256（鍵なし）。平文は DB へ送らない（SECR-23）。
+fn session_id_sha256(id: &SessionId) -> Vec<u8> {
+    // SECR-16: expose はハッシュ化の直前だけ。
+    ring::digest::digest(&ring::digest::SHA256, id.expose().as_bytes())
+        .as_ref()
+        .to_vec()
+}
+
+/// 未知の種別は `None`（`ChangeKind` は `non_exhaustive`）。
+fn kind_name(kind: ChangeKind) -> Option<&'static str> {
+    Some(match kind {
+        ChangeKind::Issuance => "issuance",
+        ChangeKind::Revocation => "revocation",
+        ChangeKind::Link => "link",
+        ChangeKind::Unlink => "unlink",
+        ChangeKind::PrincipalCreation => "principal_creation",
+        ChangeKind::FirstPasskeyGrantIssuance => "first_passkey_grant_issuance",
+        ChangeKind::FirstPasskeyGrantConsumption => "first_passkey_grant_consumption",
+        _ => return None,
+    })
+}
+
+/// 延長の行数から契約の結果へ。失効済み・期限切れ・未知は区別しない（THRT-25・SESS-21）。
+fn touched_from_rows(rows: u64) -> Result<(), StoreError> {
+    match rows {
+        1 => Ok(()),
+        0 => Err(StoreError::Rejected(Rejection::Expired)),
+        _ => Err(StoreError::Unknown),
+    }
+}
+
+/// 失効の挿入行数（記録の件数ぶん）から契約の結果へ。未知と失効済みは区別しない（THRT-25）。
+fn revoked_from_rows(rows: u64, kinds_len: usize) -> Result<(), StoreError> {
+    // 記録 0 件は更新だけが走って記録が残らない形なので、行数によらず成功にしない（HOST-11）。
+    if kinds_len == 0 {
+        Err(StoreError::Unknown)
+    } else if rows == 0 {
+        Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+    } else if rows == kinds_len as u64 {
+        Ok(())
+    } else {
+        Err(StoreError::Unknown)
+    }
+}
+
+/// SQLSTATE と制約名から契約の分類へ。既定は `Unknown`（AUDB-28）。
+fn classify(code: Option<&str>, constraint: Option<&str>) -> StoreError {
+    match (code, constraint) {
+        (Some("23505"), Some(UNIQUE_KEY)) => StoreError::Rejected(Rejection::AlreadyRegistered),
+        (Some("40001" | "40P01"), _) => StoreError::Retryable,
+        _ => StoreError::Unknown,
+    }
+}
+
+fn classify_sqlx(e: &sqlx::Error) -> StoreError {
+    match e {
+        sqlx::Error::PoolTimedOut => StoreError::Retryable,
+        sqlx::Error::Database(db) => classify(db.code().as_deref(), db.constraint()),
+        _ => StoreError::Unknown,
+    }
+}
+
+/// `SessionStore` の参照実装。
+///
+/// DB の誤りコード・文・値・ID は外へ出さない（AUDB-5・SECR-23）。時刻は引数だけを使う（AUDB-16）。
+pub struct PgSessionStore {
+    pool: PgPool,
+}
+
+impl PgSessionStore {
+    /// 接続プールから作る。
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    /// 試験の準備専用の 1 行の登録。発行の契約の操作ではない（発行は TASK-213 ほか）。
+    pub async fn seed_session(
+        &self,
+        id: &SessionId,
+        created_at_ms: i64,
+        auth_time_ms: i64,
+        expires_at_ms: i64,
+    ) -> Result<(), StoreError> {
+        sqlx::query(SEED)
+            .bind(session_id_sha256(id))
+            .bind(created_at_ms)
+            .bind(auth_time_ms)
+            .bind(expires_at_ms)
+            .execute(&self.pool)
+            .await
+            .map(|_| ())
+            .map_err(|e| classify_sqlx(&e))
+    }
+}
+
+impl fmt::Debug for PgSessionStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PgSessionStore(..)")
+    }
+}
+
+impl SessionStore for PgSessionStore {
+    fn touch_session(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        let pool = self.pool.clone();
+        let hash = session_id_sha256(id);
+        async move {
+            sqlx::query(TOUCH)
+                .bind(hash)
+                .bind(now_ms)
+                .execute(&pool)
+                .await
+                .map_err(|e| classify_sqlx(&e))
+                .and_then(|r| touched_from_rows(r.rows_affected()))
+        }
+    }
+
+    fn revoke_session(
+        &self,
+        revocation: Recorded<SessionRevocation>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        let pool = self.pool.clone();
+        let (change, records) = revocation.into_parts();
+        let hash = session_id_sha256(change.id());
+        let at_ms = change.at_ms();
+        let names: Option<Vec<String>> = records
+            .iter()
+            .map(|r| kind_name(r.kind()).map(str::to_owned))
+            .collect();
+        async move {
+            // HOST-12: 未知の種別は記録できないので、DB に触れず失敗にする。
+            let names = names.ok_or(StoreError::Unknown)?;
+            let n = names.len();
+            // HOST-11: 記録 0 件では状態だけが変わるので、DB に触れず失敗にする。
+            if n == 0 {
+                return Err(StoreError::Unknown);
+            }
+            sqlx::query(REVOKE)
+                .bind(hash)
+                .bind(at_ms)
+                .bind(names)
+                .execute(&pool)
+                .await
+                .map_err(|e| classify_sqlx(&e))
+                .and_then(|r| revoked_from_rows(r.rows_affected(), n))
+        }
+    }
+
+    // TODO(TASK-598): 接続 ID の列はまだ持たない。実装まで DB に触れず失敗にする（HOST-12。安全側）。
+    fn revoke_sessions_by_connection(
+        &self,
+        _revocation: Recorded<SessionOriginRevocation>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_branches() {
+        assert_eq!(
+            classify(Some("23505"), Some(UNIQUE_KEY)),
+            StoreError::Rejected(Rejection::AlreadyRegistered)
+        );
+        assert_eq!(classify(Some("23505"), Some("other")), StoreError::Unknown);
+        assert_eq!(classify(Some("23505"), None), StoreError::Unknown);
+        assert_eq!(classify(Some("40001"), None), StoreError::Retryable);
+        assert_eq!(classify(Some("40P01"), None), StoreError::Retryable);
+        assert_eq!(classify(Some("XX000"), None), StoreError::Unknown);
+        assert_eq!(classify(None, None), StoreError::Unknown);
+    }
+
+    #[test]
+    fn row_count_mapping() {
+        assert_eq!(touched_from_rows(1), Ok(()));
+        assert_eq!(
+            touched_from_rows(0),
+            Err(StoreError::Rejected(Rejection::Expired))
+        );
+        assert_eq!(touched_from_rows(2), Err(StoreError::Unknown));
+        assert_eq!(revoked_from_rows(2, 2), Ok(()));
+        assert_eq!(
+            revoked_from_rows(0, 1),
+            Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+        );
+        assert_eq!(revoked_from_rows(1, 2), Err(StoreError::Unknown));
+        assert_eq!(revoked_from_rows(0, 0), Err(StoreError::Unknown));
+        assert_eq!(revoked_from_rows(1, 0), Err(StoreError::Unknown));
+    }
+
+    #[test]
+    fn kind_names_match_check_constraint() {
+        let all = [
+            ChangeKind::Issuance,
+            ChangeKind::Revocation,
+            ChangeKind::Link,
+            ChangeKind::Unlink,
+            ChangeKind::PrincipalCreation,
+            ChangeKind::FirstPasskeyGrantIssuance,
+            ChangeKind::FirstPasskeyGrantConsumption,
+        ];
+        for k in all {
+            let n = kind_name(k).expect("known kind");
+            assert!(SCHEMA_RECORDS.contains(&format!("'{n}'")), "{n}");
+        }
+    }
+
+    #[test]
+    fn sql_shape_keeps_absolute_expiry_and_single_statement() {
+        assert!(TOUCH.starts_with("UPDATE"));
+        assert!(!TOUCH.contains("SELECT"));
+        let set = TOUCH
+            .split("SET ")
+            .nth(1)
+            .unwrap()
+            .split(" WHERE")
+            .next()
+            .unwrap();
+        assert!(set.starts_with("last_active_at_ms ="));
+        for sql in [TOUCH, REVOKE] {
+            for col in ["expires_at_ms =", "created_at_ms =", "auth_time_ms ="] {
+                assert!(!sql.contains(col), "{col}");
+            }
+        }
+        assert!(REVOKE.contains("revoked_at_ms IS NULL"));
+    }
+
+    #[test]
+    fn hash_is_32_bytes_and_deterministic() {
+        let a = SessionId::new("a-session-id-for-test").expect("id");
+        let b = SessionId::new("another-session-id").expect("id");
+        assert_eq!(session_id_sha256(&a).len(), 32);
+        assert_eq!(session_id_sha256(&a), session_id_sha256(&a.clone()));
+        assert_ne!(session_id_sha256(&a), session_id_sha256(&b));
+    }
+}

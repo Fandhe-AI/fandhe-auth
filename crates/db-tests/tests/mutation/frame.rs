@@ -13,6 +13,22 @@ pub enum Shape {
     SplitReadThenWrite,
     /// 複数の文を別々の自動 commit にする。
     SeparateAutocommit,
+    /// 遷移の条件付き更新から前の状態の条件を外す（AUDB-13）。
+    DropsStateCondition,
+    /// 照合の後の消費の更新から未消費の条件を外す（AUDB-12）。
+    DropsUnconsumedCondition,
+    /// 期限の比較をちょうどでも有効（`<=`）にする（AUDB-9・AUDB-16）。
+    InclusiveExpiry,
+    /// 退役を行の物理削除にする（AUDB-24）。
+    DeletesRetiredRow,
+    /// 方式ごとの有効な鍵の部分一意索引を外す（AUDB-24）。
+    DropsActiveIndex,
+    /// 取り出しから行ロックと貸出を外し、未完了の先頭を読むだけにする（AUDB-22）。
+    DropsLease,
+    /// 貸出の期限が切れた行を再び取り出さない（AUDB-22）。
+    SkipsExpiredReclaim,
+    /// 要求 ID の一意制約と再試行の前の照会を外し、切断の後に同じ発行を再実行する（AUDB-28）。
+    DropsRequestIdUniqueness,
 }
 
 /// 壊した実装の記述。`targets` はこの変異を捕まえるべきケースの id（AUDB-4）。
