@@ -1,5 +1,5 @@
 //! 復旧コードの PostgreSQL 参照実装の確認（TASK-590 2/4。AUDB-12）。Docker が要るので `#[ignore]`。
-//! 参照実装での合格で、組込み先の実装の合格に数えない（ACPT-7）。同時消費・遅延は #734・#735。
+//! 参照実装での合格で、組込み先の実装の合格に数えない（ACPT-7）。同時消費は `tests/recovery_code_contract_pg.rs`（#734）、遅延は #735。
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
