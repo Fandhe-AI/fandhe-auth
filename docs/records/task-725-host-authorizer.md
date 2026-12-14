@@ -1,0 +1,85 @@
+# TASK-725 組込み先の認可のポートの使い方・確認結果の記録
+
+## 位置づけ
+
+- 対象: `TASK-725`（#5284）の 1/6〜6/6（#5285〜#5290）。行は `HOST-14`・`HOST-15`・`HOST-16`（関連: `HAPR-1`・`HAPR-9`・`HAPR-10`・`HOST-24`・`HOST-25`・`LIB-3`・`DPOL-1`）。
+- base: `1e3e458`。spec の pin: `9d9f12c54e97c822b7a148be48b96ebbd5cec084`。
+- 全ての行は検討中のまま。この文書は「確定」への変更でも、規則 1 の確認の記録でもない（`ACPT-7`）。型・module の名前は仮称。
+- 使い方の短い版と通る例は `crates/core/src/host_authorizer.rs` の module doc（doctest）にある。
+
+## 使い方（組込み先向け）
+
+### 今できること
+
+- `HostAuthorizer` を実装する。義務は次の 3 つ（`HOST-14`・`HOST-15`・`HOST-25`）。
+  - 判定できないときは `Ok(Decision::Allow)` を返さず `Err` を返す。
+  - 期限は組込み先が持ち、超えたら `AuthorizeError::Timeout` を返す。
+  - `Send + Sync` を満たす。
+- `ActorId`・`ResourceId` は空文字だけを拒否し、正規化しない。渡すのは内部 ID に限り、メールアドレスなどを渡さない（`LIB-3`・`HOST-13`）。
+- 本体は管理操作で `authorize_admin_action` を通す。
+
+| 組込み先の返り値 | 本体の扱い |
+|---|---|
+| `Ok(Decision::Allow)` | `HostAuthorized` の印を返す。次の判定へ進める |
+| `Ok(Decision::Deny)` | `AdminActionDenied` |
+| `Err`（3 種別のどれも） | `AdminActionDenied` |
+| 応答なし | 本体も `Pending` のまま。本体はタイマーを持たない（期限は組込み先。`D-2026-11-21-8`） |
+
+`AdminActionDenied` は理由によらず同じ形で、外向きに理由を区別させない（`HOST-15`）。
+
+### まだできないこと（待ち先）
+
+- 契約テスト（`contract_tests`）と代替アダプター（`fake`）は `cfg(test)` で、crate の外から流せない。提供形は `TASK-718`。
+- 人の承認の判定 `judge_human_approval` は `pub(crate)`。公開と置き場は人の確認待ち（`D-2026-12-11-5` の (5)(c)）。
+- 人の承認を要する操作の契約は `TASK-789`。`HostDeps` と `dyn` の取り方は `TASK-714`。
+- 並行呼び出しの試験は `TASK-727`。拒否の理由の監査への受け渡しは `TASK-724`。
+- 確認の方法の正式な型は `TASK-456`。窓の判定は `TASK-238`。
+
+## 読み違えの注意
+
+- `Decision` に `Default`・`From<bool>` は無い。許可に倒れる既定を作らない。
+- `HostAuthorized` は人の承認の証拠ではない。`HumanApprovalOutcome::ConditionsMet` も承認の証拠ではなく、状態を変える側が原子的に確かめ直す（`HOST-16`・`HAPR-1`）。
+- `Allow` は人の承認を代えない。
+- `AdminActionDenied` の `Display`・`Debug` は理由によらず同じで、理由で比較できない。
+- `authorize` を直接呼ぶ誤用は型で止められない。管理操作が印を引数に取る形で塞ぐ。管理操作がまだ無いため、`HOST-14` の「呼ばない経路 0 件」は未検証。
+
+## 行と試験の対応
+
+試験名は `crates/core/src/host_authorizer.rs` と `host_authorizer/` の下の実名。
+
+| 行 | 本体で確かめたこと | 残り |
+|---|---|---|
+| `HOST-14` | `host_authorizer.rs` の単体試験と `compile_fail` の doctest、`decide.rs` の `mark_carries_granted_actor_action_resource`、`fake.rs` の `host_14_fixed_outcomes`・`host_14_script_exhausted_fails_closed` | 管理操作の呼び出し箇所（`TASK-789`）。行の〔未決〕の印と `Q-2026-10-30-2` |
+| `HOST-15` | `decide.rs` の `host_15_only_ok_allow_yields_mark`・`host_15_every_error_variant_is_covered`・`host_15_outward_form_is_identical_for_every_reason`、`contract_tests.rs` の `host_15_contract_holds_for_core_gate`・`host_15_contract_holds_for_reference_gate`・`host_15_gate_mutants_are_caught`・`host_15_all_error_kinds_are_listed`・`host_15_dropped_while_pending_never_admits` | 理由コードの監査（`TASK-724`）。外向きの応答の実行は組込み先 |
+| `HOST-16`・`HAPR-9` | `human_approval.rs` の `host_16_allow_alone_never_passes`・`host_16_exhaustive_table`・`host_16_non_human_subject_never_passes`・`hapr_9_unconfirmed_or_stale_auth_never_passes`・`hapr_9_identifiers_and_method_kind_do_not_change_outcome`、`contract_tests.rs` の `host_16_contract_holds_for_core_judge`・`host_16_allow_substitutes_human_mutants_are_caught` | 人の承認を要する操作の契約（`TASK-789`）。種別の判別（`TASK-781`・`TASK-457`） |
+| `HOST-24`（関連） | `contract_tests.rs` の `host_24_impl_fails_closed_under_injected_failures`・`host_24_impl_fail_open_adapters_are_caught`・`host_24_timeout_returns_timeout_kind`・`host_24_timeout_mutants_are_caught` | 組込み先が流せる形（`TASK-718`） |
+| `HOST-25` | `fake.rs` の `host_25_send_sync` | なし |
+
+## 限界
+
+- 試験は〔モック〕〔仮想〕で、行を満たした根拠にも「確定」にもならない（`ACPT-7`・`CG-2`）。
+- AI の監査は人のレビュー（`TASK-83`）の代わりにならない。
+
+## 人が決めること
+
+- 名前・置き場・`AdminAction` と `AuthorizeError` の集合（〔提案〕）。
+- `HOST-14` の〔未決〕の印と `Q-2026-10-30-2`。
+- `human_approval` の公開と置き場（`D-2026-12-11-5` の (5)(c)）。
+- 方法を求める操作の範囲（提案）。
+
+## 検証の記録
+
+作業ツリーで新しく流した結果。rustc 1.100.0・cargo 1.100.0。
+
+| コマンド | 終了コード | 結果 |
+|---|---|---|
+| `cargo test -p fandhe-auth-core --locked --lib host_authorizer` | 0 | 15 passed・0 failed |
+| `cargo test -p fandhe-auth-core --locked --doc host_authorizer` | 0 | 実行する例 5 passed・`compile_fail` 9 passed・0 failed（追加した例を含む） |
+| `make test`（`cargo test --workspace --locked`） | 0 | 129 件の `test result` の合計で 1599 passed・0 failed |
+| `make lint` | 0 | 指摘 0 |
+| `make check` | 0 | 指摘 0 |
+| `make secret-scan` | 0 | 0 件 |
+
+## 判定
+
+（人が記入する。）
