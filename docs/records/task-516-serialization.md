@@ -97,7 +97,15 @@ A1 と B2 の組を推す。
 
 ## 2/4 規則の実装（#598）
 
-#598 で記入する。
+8 節の選択（A1・B2・C・D）の形で実装した。確定ではなく、判定は人が記録する（ACPT-7・CG-2）。
+
+- `Serialize` は実装しない（A1）。`Deserialize` は `serde` feature（既定で無効）で手書きの 1 実装（B2）。`derive` は使わない。
+- 誤りは全て固定の英語の文言に置き換える。serde の型違いの誤りは入力の値を含むため、元の誤りは捨てる。
+- 依存: `serde`（optional・`default-features = false`・`alloc` で足りた）。dev 依存は自分自身（`serde` feature つき）と `serde_json`。版は `Cargo.lock` の既存の版で、ほかの項は変えていない。
+- 試験（`crates/secret/src/lib.rs`）: `serde_feature_is_enabled_in_tests`・`serialize_is_not_implemented`・`deserialize_accepts_json_string`・`deserialize_in_std_containers`・`deserialize_error_has_no_input_value`・`error_check_detects_value_in_serde_error`、隠した doctest `serialize_controls`（陽性対照 2 件と `compile_fail` 1 件）。
+- 検証: `make lint`・`make check`・`make test`・`make test-hooks` が終了コード 0。`cargo tree -p fandhe-auth-secret -e features,normal,build --target all` は外部の依存 0 件。`--features serde` の clippy と `PROD_FEATURES=fandhe-auth-secret/serde` の `check-lib-deps.sh` も 0 件。
+- 限界: 書式の層（`serde_json` 等）の誤りと作業領域の消去は型の外にある。入れ物の型の直列化は #599、4 形式の照合は #600。
+- 未評価: DPOL の 18・20・21・22・24・25・33・34（`cargo deny`・`cargo audit` は流していない）。
 
 ## 3/4 各経路の試験（#599）
 
