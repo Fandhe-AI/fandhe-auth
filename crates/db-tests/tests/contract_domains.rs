@@ -191,7 +191,8 @@ fn run(table: Vec<Case<Unit>>) -> (Report, usize) {
     (report, calls.get())
 }
 
-// TODO(TASK-587): 操作が入ったほかの領域から、ケースを流す試験に書き直す（credential は下の別の試験）。
+// TODO(TASK-587): 操作が入ったほかの領域から、ケースを流す試験に書き直す（credential・issuance は下の別の試験）。
+// issuance は 8 件に数えない。ケースが入った（空でない）ため、下の別の試験で 1 件・成否不明は失敗を確かめる（TASK-604 3/6。残りのケースは #824〜#826 で足す）。
 #[test]
 fn every_domain_table_is_bound_to_its_trait_and_empty() {
     let all = [

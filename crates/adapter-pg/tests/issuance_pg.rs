@@ -124,6 +124,8 @@ async fn unconfirmed_issue_is_unknown_and_writes_nothing() {
         .expect("connect");
     install_issuance_schema(&issuing).await.expect("schema");
 
+    // 未検証（TASK-604）: commit 後・応答を受ける前の接続断は、故障注入（応答を捨てる中継）が要るためここでは流さない。
+    // 単体の試験 `lost_connection_errors_are_unknown` で Io 等のエラーが `Unknown` になることだけ確かめる。5/6（#825）で足す。
     // 閉じた接続プールでは応答を確かめられない。成功にも再試行にも倒さず `Unknown`（AUDB-28）。
     issuing.close().await;
     let store = PgIssuanceStore::new(issuing);
