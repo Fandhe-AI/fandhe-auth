@@ -14,7 +14,7 @@
 //! 順序: [`DpopCheck::FRONT_HALF`] は D1→D6 の一覧の順である。実行の順は spec に定めが無く、決まっているのは
 //! AGCR-17 の D7（署名の検証）がクレームの意味の検査より前であることだけ。D3 はクレームの有無と型だけを見る。
 //! クレームの意味の検査は、署名の検証の後に `SignedProof` を受けて行う。D8（`htm`）は `method`、D9（`htu`）は `htu`、D11（`iat`）は `iat`、D12（`ath`）は `ath`、D13（`cnf.jkt` の突き合わせ）は `cnf` にある（AGCR-18〜AGCR-22）。
-//! D14 以降は後の段。使用済み `jti` の保管の口は `replay`。時刻は検証の入口が `crate::ports::Clock` から 1 回読み、値（`now_ms`）で渡す。対外の種類（`/token` の `invalid_dpop_proof`・下流の 401）への対応付けは `rejection` にある。
+//! D14 以降は後の段。使用済み `jti` の保管の口と書き込みの段は `replay`。時刻は検証の入口が `crate::ports::Clock` から 1 回読み、値（`now_ms`）で渡す。対外の種類（`/token` の `invalid_dpop_proof`・下流の 401）への対応付けは `rejection` にある。
 //!
 //! 作らないもの: この段に proof の受理を返す経路は無い（0 件）。依存（`Clock`・`ReplayStore` 等）を渡さずに
 //! 検証を呼ぶ入口も置かない（AGCR-56）。長さの上限の値は設定として TASK-428（AGCR-26）が宣言し、
