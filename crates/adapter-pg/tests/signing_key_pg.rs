@@ -1,5 +1,5 @@
 //! PostgreSQL 参照実装の署名鍵の確認（TASK-600 2/6。AUDB-24）。Docker が要るので `#[ignore]`。
-//! 逐次の確認と、部分一意索引・有効鍵のない方式への同時の切替の確認まで。退役した kid の 100/100 は #795、並行の本試験は #797、変異は #798。
+//! 逐次の確認と、部分一意索引・有効鍵のない方式への同時の切替の確認まで。退役した行が残る確認は 100 回の試験で行う。並行の本試験は #797、変異は #798。
 //! 参照実装での合格で、組込み先の実装の合格に数えない（ACPT-7）。
 
 use fandhe_auth_adapter_pg::{PgSigningKeyStore, install_signing_key_schema};
@@ -116,7 +116,7 @@ async fn kid_is_unique_and_retired_rows_are_kept() {
         ["b"]
     );
 
-    // 退役した kid の登録・切替は拒否され、巻き戻って今の有効な鍵は退役にならない（100/100 は #795）。
+    // 退役した kid の登録・切替は拒否され、巻き戻って今の有効な鍵は退役にならない。
     assert_eq!(
         store
             .register_signing_key(&key("a", SigningAlg::Es256))
@@ -200,6 +200,79 @@ async fn kid_is_unique_and_retired_rows_are_kept() {
     .await
     .expect("active count");
     assert_eq!(n, 1);
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 退役した kid の再登録が 100/100 で拒否され、退役の行が残る（TASK-600 3/6。ADB-17・AUDB-24・SIGN-23）。
+/// 参照実装での合格で、組込み先の実装の合格にも `AUDB-24` の確定にも数えない（ACPT-7）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn retired_kids_stay_as_rows_and_reregistration_fails_100_of_100() {
+    const N: usize = 100;
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_signing_key_schema(&pool).await.expect("schema");
+    let store = PgSigningKeyStore::new(pool.clone());
+
+    for i in 0..N {
+        let old = key(&format!("ret-old-{i}"), SigningAlg::Es256);
+        let new = key(&format!("ret-new-{i}"), SigningAlg::Es256);
+        let t = 1_000 + (i as i64) * 10;
+        assert_eq!(store.switch_active_signing_key(&old, t).await, Ok(()));
+        assert_eq!(store.switch_active_signing_key(&new, t + 1).await, Ok(()));
+        assert_eq!(
+            store.register_signing_key(&old).await,
+            ALREADY,
+            "attempt {i}"
+        );
+        let (state, at, alg): (String, Option<i64>, String) =
+            sqlx::query_as("SELECT state, retired_at, alg FROM signing_keys WHERE kid = $1")
+                .bind(format!("ret-old-{i}"))
+                .fetch_one(&pool)
+                .await
+                .expect("retired row");
+        assert_eq!(
+            (state.as_str(), at, alg.as_str()),
+            ("retired", Some(t + 1), "ES256")
+        );
+    }
+    let retired: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM signing_keys WHERE state = 'retired' AND retired_at IS NOT NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("retired count");
+    assert_eq!(retired, (2 * N - 1) as i64);
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM signing_keys")
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(total, (2 * N) as i64);
+    assert_eq!(
+        kids(
+            store
+                .active_signing_keys(SigningAlg::Es256)
+                .await
+                .expect("active")
+        ),
+        [format!("ret-new-{}", N - 1)]
+    );
 
     pool.close().await;
     running.stop().expect("stops");

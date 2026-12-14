@@ -1,4 +1,4 @@
-//! 署名鍵の登録の契約ケースを PostgreSQL 参照実装に流す（TASK-600 2/6。ADB-17・AUDB-24）。Docker が要るので `#[ignore]`。
+//! 署名鍵の登録と退役の契約ケースを PostgreSQL 参照実装に流す（TASK-600 3/6。ADB-17・AUDB-24）。Docker が要るので `#[ignore]`。
 //! 参照実装での合格で、組込み先の実装の合格・`AUDB-24` の確定に数えない（ACPT-7）。
 
 use fandhe_auth_adapter_pg::{PgSigningKeyStore, install_signing_key_schema};
@@ -36,7 +36,7 @@ async fn register_cases_pass_on_the_reference_implementation() {
     )
     .await;
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (1, 0));
+    assert_eq!((report.executed(), report.failed()), (2, 0));
 
     pool.close().await;
     running.stop().expect("stops");
