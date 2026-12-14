@@ -13,6 +13,8 @@ pub enum Shape {
     SplitReadThenWrite,
     /// 複数の文を別々の自動 commit にする。
     SeparateAutocommit,
+    /// 期限の比較をちょうどでも有効（`<=`）にする（AUDB-9・AUDB-16）。
+    InclusiveExpiry,
 }
 
 /// 壊した実装の記述。`targets` はこの変異を捕まえるべきケースの id（AUDB-4）。

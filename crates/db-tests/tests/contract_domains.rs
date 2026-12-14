@@ -5,10 +5,11 @@
 
 use fandhe_auth_core::db_contract::{
     AuditStore, AuthCodeStore, CredentialStore, DeviceRequestId, DeviceRequestState,
-    DeviceRequestStore, InvitationStore, IssuanceStore, NewCredential, NewDeviceRequest,
-    NewSigningKey, PresentedRecoveryCode, PrincipalStore, RateLimitStore, Recorded,
-    RecoveryCodeStore, RevocationStore, SessionId, SessionRevocation, SessionStore, SigningKeyId,
-    SigningKeyStore, StoreError, TokenStore, WebauthnState, WebauthnStateId, WebauthnStateStore,
+    DeviceRequestStore, InvitationRedemption, InvitationStore, IssuanceStore, LeasedOutboxNotice,
+    NewCredential, NewDeviceRequest, NewSigningKey, OutboxEntryId, OutboxSenderId,
+    PresentedRecoveryCode, PrincipalStore, RateLimitStore, Recorded, RecoveryCodeStore,
+    RevocationStore, SessionId, SessionRevocation, SessionStore, SigningKeyId, SigningKeyStore,
+    StoreError, TokenStore, WebauthnState, WebauthnStateId, WebauthnStateStore,
 };
 use fandhe_auth_core::signing_alg::SigningAlg;
 use fandhe_auth_db_tests::contract;
@@ -96,7 +97,15 @@ impl DeviceRequestStore for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
-impl InvitationStore for Unit {}
+impl InvitationStore for Unit {
+    fn redeem_invitation(
+        &self,
+        _: Recorded<InvitationRedemption>,
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl RecoveryCodeStore for Unit {
     fn consume_recovery_code(
         &self,
@@ -127,7 +136,24 @@ impl SigningKeyStore for Unit {
     }
 }
 impl AuditStore for Unit {}
-impl RevocationStore for Unit {}
+impl RevocationStore for Unit {
+    fn lease_outbox_notice(
+        &self,
+        _sender: &OutboxSenderId,
+        _now_ms: i64,
+        _lease_ms: std::num::NonZeroU32,
+    ) -> impl std::future::Future<Output = Result<Option<LeasedOutboxNotice>, StoreError>> + Send
+    {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn complete_outbox_notice(
+        &self,
+        _entry_id: &OutboxEntryId,
+        _now_ms: i64,
+    ) -> impl std::future::Future<Output = Result<bool, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl RateLimitStore for Unit {}
 impl IssuanceStore for Unit {
     fn issue_with_request_id(
@@ -169,7 +195,6 @@ fn every_domain_table_is_bound_to_its_trait_and_empty() {
     let all = [
         run(contract::audit::cases()),
         run(contract::auth_code::cases()),
-        run(contract::device_request::cases()),
         run(contract::invitation::cases()),
         run(contract::issuance::cases()),
         run(contract::principal::cases()),
@@ -180,7 +205,7 @@ fn every_domain_table_is_bound_to_its_trait_and_empty() {
         run(contract::signing_key::cases()),
         run(contract::token::cases()),
     ];
-    assert_eq!(all.len(), 12);
+    assert_eq!(all.len(), 11);
     for (report, calls) in all {
         assert_eq!((report.executed(), report.failed(), calls), (0, 0, 0));
     }
@@ -194,8 +219,15 @@ fn credential_table_has_one_case_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn webauthn_state_table_has_one_case_and_unknown_is_a_failure() {
+fn device_request_table_has_one_case_and_unknown_is_a_failure() {
+    // 成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::device_request::cases());
+    assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
+}
+
+#[test]
+fn webauthn_state_table_has_two_cases_and_unknown_is_a_failure() {
     // 保存の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::webauthn_state::cases());
-    assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
+    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
 }

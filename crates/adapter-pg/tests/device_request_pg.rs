@@ -1,5 +1,5 @@
 //! PostgreSQL 参照実装のデバイスコードの遷移の確認（TASK-591 2/4。AUDB-13）。Docker が要るので `#[ignore]`。
-//! 逐次の範囲だけ。同時・交換・変異は 3/4・4/4。参照実装での合格で、組込み先の実装の合格に数えない（ACPT-7）。
+//! 逐次の範囲だけ。同時の承認・拒否は `device_request_contract_pg.rs`、交換・変異は #747。参照実装での合格で、組込み先の実装の合格に数えない（ACPT-7）。
 
 use fandhe_auth_adapter_pg::{PgDeviceRequestStore, install_device_request_schema};
 use fandhe_auth_core::db_contract::{

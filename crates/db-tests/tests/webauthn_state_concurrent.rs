@@ -1,5 +1,5 @@
 //! ADB-2（AUDB-9）の同時消費と再提示のケースを、試験専用の偽の実装で確かめる（TASK-588 3/4）。
-//! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。期限の境界と変異 M2-1・M2-2 は #721。
+//! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。期限の境界は契約の 2 件目、変異は `tests/mutation/webauthn_state_m2.rs`。
 
 use fandhe_auth_core::db_contract::{
     Rejection, StoreError, WebauthnState, WebauthnStateId, WebauthnStatePayload, WebauthnStateStore,
@@ -119,31 +119,31 @@ impl WebauthnStateStore for Fake {
 #[test]
 fn correct_store_passes() {
     let r = run(|| Fake::new(Later::AlreadyConsumed));
-    assert_eq!((r.executed(), r.failed()), (1, 0));
+    assert_eq!((r.executed(), r.failed()), (2, 0));
 }
 
 #[test]
 fn store_that_never_consumes_fails() {
     let r = run(|| Fake::new(Later::Consumable));
-    assert_eq!((r.executed(), r.failed()), (1, 1));
+    assert_eq!((r.executed(), r.failed()), (2, 1));
 }
 
 #[test]
 fn losers_as_none_are_not_counted_as_consumed() {
     let r = run(|| Fake::new(Later::AsNone));
-    assert_eq!((r.executed(), r.failed()), (1, 1));
+    assert_eq!((r.executed(), r.failed()), (2, 1));
 }
 
 #[test]
 fn retryable_losers_are_not_counted_as_consumed() {
     let r = run(|| Fake::new(Later::Retryable));
-    assert_eq!((r.executed(), r.failed()), (1, 1));
+    assert_eq!((r.executed(), r.failed()), (2, 1));
 }
 
 #[test]
 fn expired_losers_are_not_counted_as_consumed() {
     let r = run(|| Fake::new(Later::Expired));
-    assert_eq!((r.executed(), r.failed()), (1, 1));
+    assert_eq!((r.executed(), r.failed()), (2, 1));
 }
 
 #[test]
@@ -152,7 +152,7 @@ fn unknown_issue_is_a_failure() {
         issue_unknown: true,
         ..Fake::new(Later::AlreadyConsumed)
     });
-    assert_eq!((r.executed(), r.failed()), (1, 1));
+    assert_eq!((r.executed(), r.failed()), (2, 2));
 }
 
 #[test]
@@ -161,5 +161,5 @@ fn winner_with_a_different_payload_fails() {
         wrong_payload: true,
         ..Fake::new(Later::AlreadyConsumed)
     });
-    assert_eq!((r.executed(), r.failed()), (1, 1));
+    assert_eq!((r.executed(), r.failed()), (2, 2));
 }
