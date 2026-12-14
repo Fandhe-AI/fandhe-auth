@@ -5,6 +5,8 @@
 //! - 値の取り出しは [`SecretString::expose`] だけに限る（SECR-16）。`Deref`・`AsRef`・`From<_> for String` は実装しない。
 //! - HTTP・DB・非同期ランタイムに依存しない小さな crate とし、他の crate から広く使われる（DPOL-41・LIB-2）。
 //!   workspace 内の依存先が空であることは `make crate-deps`、禁止の crate が 0 件であることは `make lib-deps` で確かめる。
+//! - `serde` feature（既定で無効）は `Deserialize` だけを実装し、`Serialize` は実装しない（SECR-17）。
+//!   誤りの文言は固定で、入力の値を含めない。
 //! - crate 名 `fandhe-auth-secret`・置き場 `crates/secret` は TASK-2 の決定に従う（`D-2026-10-27-8`）。
 //!
 //! 現状は文字列の秘密値（トークン・assertion 等）だけ。バイト列の秘密値は今は持たない。要る TASK が出たら、
@@ -118,6 +120,20 @@ fn wipe(buf: &mut Vec<u8>) {
     std::hint::black_box(buf.as_mut_slice());
 }
 
+/// `Deserialize` の誤りの文言。serde の型違いの誤りは入力の値を含むため、元の誤りを捨てて固定にする（SECR-17・SECR-11）。
+/// 書式の層（デシリアライザー）が出す誤りと作業領域の消去はこの型の外にある（SECR-22 は最善努力）。
+#[cfg(feature = "serde")]
+const DESERIALIZE_ERROR: &str = "invalid value for a secret string";
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for SecretString {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        <String as serde::Deserialize>::deserialize(d)
+            .map(SecretString::new)
+            .map_err(|_| <D::Error as serde::de::Error>::custom(DESERIALIZE_ERROR))
+    }
+}
+
 impl std::fmt::Debug for SecretString {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("SecretString(<redacted>)")
@@ -139,6 +155,31 @@ impl std::fmt::Debug for SecretString {
 #[cfg(doctest)]
 #[doc(hidden)]
 pub mod display_positive_control {}
+
+/// 試験の「`Serialize` が無い」検査が効くことの陽性対照（SECR-17）。`String` は `Serialize` を持つので曖昧になり落ちる。
+///
+/// ```
+/// fn needs<T: serde::Serialize>() {}
+/// needs::<String>();
+/// ```
+///
+/// ```compile_fail
+/// fn needs<T: serde::Serialize>() {}
+/// needs::<fandhe_auth_secret::SecretString>();
+/// ```
+///
+/// ```compile_fail
+/// trait AmbiguousIfSerialize<A> {
+///     fn probe() {}
+/// }
+/// struct Marker;
+/// impl<T: ?Sized> AmbiguousIfSerialize<()> for T {}
+/// impl<T: ?Sized + serde::Serialize> AmbiguousIfSerialize<Marker> for T {}
+/// let _ = <String as AmbiguousIfSerialize<_>>::probe;
+/// ```
+#[cfg(all(doctest, feature = "serde"))]
+#[doc(hidden)]
+pub mod serialize_controls {}
 
 #[cfg(test)]
 mod tests {
@@ -456,5 +497,93 @@ mod tests {
         let b = a.clone();
         drop(a);
         assert_eq!(b.expose(), v);
+    }
+
+    // 自分自身の dev 依存が効かなくなると serde 用の試験が黙って消えるので、有効なことを確かめる。
+    #[test]
+    fn serde_feature_is_enabled_in_tests() {
+        const { assert!(cfg!(feature = "serde")) };
+    }
+
+    // SECR-17: Serialize を実装しない。実装すると下の包括 impl と衝突して曖昧になり、コンパイルが落ちる。
+    #[cfg(feature = "serde")]
+    #[test]
+    fn serialize_is_not_implemented() {
+        #[allow(dead_code)]
+        trait AmbiguousIfSerialize<A> {
+            fn probe() {}
+        }
+        #[allow(dead_code)]
+        struct Marker;
+        impl<T: ?Sized> AmbiguousIfSerialize<()> for T {}
+        impl<T: ?Sized + serde::Serialize> AmbiguousIfSerialize<Marker> for T {}
+        let _ = <SecretString as AmbiguousIfSerialize<_>>::probe;
+    }
+
+    // SECR-17: JSON 文字列から借用・reader・所有の各経路で受け取れる。
+    #[cfg(feature = "serde")]
+    #[test]
+    fn deserialize_accepts_json_string() {
+        let v = "ab~c?d\\u00e9";
+        let json = serde_json::to_string(v).unwrap();
+        let a: SecretString = serde_json::from_str(&json).unwrap();
+        let b: SecretString = serde_json::from_reader(json.as_bytes()).unwrap();
+        let c: SecretString =
+            serde_json::from_value(serde_json::Value::String(v.to_owned())).unwrap();
+        for s in [a, b, c] {
+            assert_eq!(s.expose(), v);
+            assert_eq!(format!("{s:?}"), "SecretString(<redacted>)");
+        }
+    }
+
+    // SECR-17: 標準の入れ物の中でも受け取れる。
+    #[cfg(feature = "serde")]
+    #[test]
+    fn deserialize_in_std_containers() {
+        let o: Option<SecretString> = serde_json::from_str("null").unwrap();
+        assert!(o.is_none());
+        let o: Option<SecretString> = serde_json::from_str("\"x1\"").unwrap();
+        assert_eq!(o.unwrap().expose(), "x1");
+        let v: Vec<SecretString> = serde_json::from_str("[\"a1\",\"b2\"]").unwrap();
+        assert_eq!(
+            v.iter().map(SecretString::expose).collect::<Vec<_>>(),
+            ["a1", "b2"]
+        );
+        let m: std::collections::HashMap<String, SecretString> =
+            serde_json::from_str("{\"k\":\"c3\"}").unwrap();
+        assert_eq!(m["k"].expose(), "c3");
+    }
+
+    // SECR-17・SECR-11: 型違いの入力の誤りは固定の文言で、入力の値を含まない。
+    #[cfg(feature = "serde")]
+    #[test]
+    fn deserialize_error_has_no_input_value() {
+        let inputs = [
+            "12345678",
+            "1.5e3",
+            "true",
+            "null",
+            "[\"s3cr3tvalue\"]",
+            "{\"k\":\"s3cr3tvalue\"}",
+        ];
+        for input in inputs {
+            let e = serde_json::from_str::<SecretString>(input).unwrap_err();
+            for out in [e.to_string(), format!("{e:?}")] {
+                assert!(out.contains(super::DESERIALIZE_ERROR), "{input}: {out}");
+                for needle in ["s3cr3tvalue", "12345678", "1.5e3", "invalid type"] {
+                    assert!(!out.contains(needle), "{input}");
+                }
+            }
+        }
+    }
+
+    // SECR-17: 上の検査が値を見つけられることの陽性対照（String の誤りは入力の値を含む）。
+    #[cfg(feature = "serde")]
+    #[test]
+    fn error_check_detects_value_in_serde_error() {
+        let e = serde_json::from_str::<String>("12345678")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(matched_forms(&e, "12345678"), ["raw"]);
     }
 }
