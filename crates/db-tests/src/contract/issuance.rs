@@ -7,7 +7,8 @@ use fandhe_auth_core::db_contract::{
     IssuanceOutcome, IssuanceRequestId, IssuanceStore, NewIssuance,
 };
 
-// TODO(TASK-604): 変異のケースは 6/6（#826）で足す。成否不明（3/6）と切断（5/6）は故障を注入できないため、参照実装の試験（adapter-pg の `issuance_pg.rs`・`issuance_disconnect_pg.rs`）で確かめる。
+// 変異 M15-1 の模擬は `tests/mutation/issuance_m15_1.rs`、PG への当て方は adapter-pg の `issuance_disconnect_pg.rs`。
+// 成否不明（3/6）と切断（5/6）は故障を注入できないため、参照実装の試験（`issuance_pg.rs`・`issuance_disconnect_pg.rs`）で確かめる。
 /// 冪等な発行の契約のケース表。
 pub fn cases<S: IssuanceStore>() -> Vec<Case<S>> {
     vec![

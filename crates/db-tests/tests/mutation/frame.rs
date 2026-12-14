@@ -23,6 +23,8 @@ pub enum Shape {
     DeletesRetiredRow,
     /// 方式ごとの有効な鍵の部分一意索引を外す（AUDB-24）。
     DropsActiveIndex,
+    /// 要求 ID の一意制約と再試行の前の照会を外し、切断の後に同じ発行を再実行する（AUDB-28）。
+    DropsRequestIdUniqueness,
 }
 
 /// 壊した実装の記述。`targets` はこの変異を捕まえるべきケースの id（AUDB-4）。
