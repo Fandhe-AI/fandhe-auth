@@ -86,11 +86,11 @@ impl Serialize for AuditView<'_> {
     }
 }
 
-// 陽性対照: 生の値の欄を書き出す入れ物。
+// 陽性対照: 値を `SecretString` で持ち、書き出しの直前だけ `expose` で生の値を書き出す入れ物（生の `String` は持たない）。
 struct RawResponseBody {
     error: &'static str,
     status: u16,
-    presented: String,
+    presented: SecretString,
 }
 
 impl Serialize for RawResponseBody {
@@ -98,7 +98,7 @@ impl Serialize for RawResponseBody {
         let mut st = s.serialize_struct("RawResponseBody", 3)?;
         st.serialize_field("error", self.error)?;
         st.serialize_field("status", &self.status)?;
-        st.serialize_field("presented", &self.presented)?;
+        st.serialize_field("presented", self.presented.expose())?;
         st.end()
     }
 }
@@ -244,7 +244,7 @@ fn raw_field_serialization_contains_value() {
     let out = serde_json::to_string(&RawResponseBody {
         error: "login_failed",
         status: 401,
-        presented: v.clone(),
+        presented: SecretString::new(v.as_str()),
     })
     .unwrap();
     assert_eq!(matched_forms(&out, v), ["raw"]);
