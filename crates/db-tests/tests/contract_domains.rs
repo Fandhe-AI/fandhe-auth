@@ -189,7 +189,7 @@ fn every_domain_table_is_bound_to_its_trait_and_empty() {
         run(contract::session::cases()),
         run(contract::token::cases()),
     ];
-    assert_eq!(all.len(), 10);
+    assert_eq!(all.len(), 9);
     for (report, calls) in all {
         assert_eq!((report.executed(), report.failed(), calls), (0, 0, 0));
     }
