@@ -1,9 +1,9 @@
 //! D6: `jwk` は EC・P-256 の公開鍵だけ（AGCR-16 の鍵の形の部分）。
 //!
 //! 入力は D2 を通った [`CompactProof`] だけ。署名は未検証で、曲線上の点かは見ない（D7・AGCR-17）。
-//! 外から鍵を取る参照ヘッダ（`jku`・`x5u`・`x5c`）は最上位にあれば拒否する（SIGN-16）。thumbprint は #523。
-//! 拒否は全て [`DpopError::Jwk`]。
-//! `jwk` の中の重複メンバーも拒否する（安全側の追加。採否は人の確認待ち。TASK-431・AGCR-29）。
+//! 外から鍵を取る参照ヘッダ（`jku`・`x5u`・`x5c`）は最上位にあれば拒否する（SIGN-16）。
+//! 拒否は全て [`DpopError::Jwk`]。thumbprint は `thumbprint`。
+//! `jwk` の中の重複メンバーと参照メンバーも拒否する（安全側の追加。採否は人の確認待ち。TASK-431・AGCR-29）。
 
 use core::fmt;
 
@@ -13,8 +13,8 @@ use super::compact::CompactProof;
 use super::json_shape::{decode_string, top_level_members};
 
 // AGCR-16: 許す鍵の種類は固定。設定・引数・feature で広げない（DPOL-30〜DPOL-32）。
-const KEY_TYPE: &str = "EC";
-const KEY_CURVE: &str = "P-256";
+pub(super) const KEY_TYPE: &str = "EC";
+pub(super) const KEY_CURVE: &str = "P-256";
 /// 座標 `x`・`y` の固定長（バイト）。
 pub(crate) const EC_COORD_LEN: usize = 32;
 /// 外から鍵を取る・鍵を別の形で運ぶヘッダのメンバー名。あれば拒否する（SIGN-16）。
@@ -69,6 +69,12 @@ pub(crate) fn check_jwk(proof: &CompactProof<'_>) -> Result<ProofKey, DpopError>
         .map(|m| m.raw)
         .ok_or(DpopError::Jwk)?;
     let members = top_level_members(raw).ok_or(DpopError::Jwk)?;
+    if members
+        .iter()
+        .any(|m| KEY_REF_MEMBERS.contains(&m.key.as_str()))
+    {
+        return Err(DpopError::Jwk);
+    }
     if members
         .iter()
         .any(|m| SECRET_MEMBERS.contains(&m.key.as_str()))

@@ -1,7 +1,7 @@
 # TASK-737 Plugin の引数の範囲の検査の記録
 
 `TASK-737`（親 Issue #5414）の記録の置き場。対象のビヘイビアは `PLG-20`〜`PLG-22`（Must・検討中）。
-1/6（Issue #5415）・2/6・3/6（Issue #5417）・4/6（Issue #5418）の節を埋めた。5/6・6/6 は見出しだけ置く。
+1/6（Issue #5415）・2/6・3/6（Issue #5417）・4/6（Issue #5418）・5/6（Issue #5419）・6/6（Issue #5420）の節を埋めた。
 
 この文書は検査の観点の整理であり、判定・値の決定・「確定」への変更は人が行う（`ACPT-7`）。
 `PLG-20`〜`PLG-22` のステータスは検討中のまま変えない。spec の本文・疑似コード・PoC のシグネチャは逐語で写さず、ID と仮称の型名で引く。
@@ -214,8 +214,118 @@ static_mut       scan=1
 
 ## 5/6 信頼の範囲の文書（#5419）
 
-未着手。
+5/6 の時点の spec の pin は `9d9f12c`。この環境では `docs/spec` を取得できず、`PLG-22` の原文は読み直していない（ID で引くだけ）。判定は書かない（判定は人が行う）。
+
+### 足したもの
+
+- 書いた場所（文書と doc コメントだけ。公開 API・依存・script・CI は変えていない）:
+  - `crates/core/src/plugin_registry.rs`: module doc に「信頼の範囲」の段落、`register` の doc に 1 行
+  - `crates/plugin-oidc/src/lib.rs`: module doc に 2 行
+  - `README.md`: 「外部ログイン Plugin の信頼の範囲」の節
+- 既に書いてあった場所（今回は変えていない）: `crates/core/src/external_assertion.rs` の冒頭、`crates/core/src/outbound_http.rs` の `OutboundHttp` の doc。
+
+### 書いたことと `PLG-22` の対応
+
+- 信頼済みコードとして同じプロセスで動く: 3 か所とも明記。
+- 型・trait で絞るのは誤りを防ぐため、隔離にはならない: 3 か所とも明記。
+- 守る手段は本体と同じ依存監査・レビューと契約テスト、未合格の Plugin を本番に登録しないのは組込み先の責務: 登録簿の module doc と README。
+- 別プロセスの隔離は別の設計（`PLG-35`）: README。
+- 契約テストと依存監査の設定・結線が未提供であること: README に明記（`TASK-745`・`TASK-668`・`TASK-680`）。
+
+### 確認した結果
+
+- `git grep -n -i '隔離\|サンドボックス\|sandbox\|isolat'`（`docs/spec` を除く）の該当は、隔離を否定する文（上の 3 か所と既存の 2 か所、この記録の 1/6・4/6 の節）、
+  別設計だと述べる README の 1 文、無関係な Chrome の起動 flag（`docs/harness/e2e.md`）だけ。隔離を保証する文は 0 件。
+
+- `make plugin-args` は変更前後とも違反 3 件（`crates/plugin-oidc/tests/mock_third_plugin.rs` の P3）・検査不能 1 件で終了コード 1。この段の変更とは無関係で、`PLG-20` は未検証のまま。
+
+### 限界
+
+- 語の照合で、言い換えは見えない。文書があることは `PLG-22` を満たしたことを意味せず、ステータスは検討中のまま。
+- 依存監査（`TASK-668`・`TASK-680`）と契約テスト（`TASK-745`）の部分は未検証（まだ無い）。
+
+### 申し送り
+
+- trait を定義するときに、その doc にも同じ趣旨を書く。文書の走査を script にするかは人が決める。
+- 6/6（#5420）で検査を流し直す。
 
 ## 6/6 実行と記録（#5420）
 
-未着手。
+6/6 の時点の spec の pin は `9d9f12c`。この環境では `docs/spec` を取得できず、原文は読み直していない（ID で引くだけ）。
+基準は `origin/main` の `1c4504d`、`cargo 1.100.0`・`rustc 1.100.0`、実行日は 2026-12-14。
+検査はどれも発見的で、人のレビュー（`TASK-83`）の代わりにならない。結果は上の時点のもので、判定は書かない（判定は人が行う）。
+`PLG-20`〜`PLG-22` のステータスは検討中のまま変えない。1/6〜5/6 の節は時点の記録なので書き換えない。
+
+### 検査の一覧と流し方
+
+| 対象 | コマンド | 見るもの | 見ないもの（限界） |
+| --- | --- | --- | --- |
+| `PLG-20` | `scripts/check-plugin-args.sh`（直接実行）。`make plugin-args` は同じ script を呼ぶ | 自己試験の後に P0〜P3 を数える。終了コード 0 は違反も検査不能も無い、1 は違反あり、2 は検査不能 | 行ごとの走査で、ブロックコメント・文字列・マクロが作る型・外部 crate の型の中身は見ない。`make check`・CI へは結線していない |
+| `PLG-21` | `cargo test -p fandhe-auth-core --test plugin_stateless --locked -- --nocapture`（`make test` にも入る） | 模擬 Plugin の同一入力・接続の交互・失敗後の照合、変異の検知、`plugin-*` の `src` の走査 | 実物の Plugin は対象外（`TASK-745`）。キャッシュなど状態を持つ実装の扱いは人が決める |
+| `PLG-22` | `git grep -n -i '隔離\|サンドボックス\|sandbox\|isolat' -- . ':!docs/spec'` | 隔離を保証する文が無いこと（語の照合を目で分類する）。文書の置き場は `README.md` の「外部ログイン Plugin の信頼の範囲」、`plugin_registry.rs`・`plugin-oidc/src/lib.rs` の module doc | 言い換えは見えない。script・CI への結線は無い。依存監査（`TASK-668`・`TASK-680`）は未提供で未検証 |
+
+- `make` 経由では script の終了コード 1 も 2 も `make` の終了コード 2 になり、見分けられない。1 と 2 を見分けるには直接実行する。
+- 違反（P3）があると、検査不能の行（`I P0`）は出力にあるが終了コードには出ない（終了コード 1 に隠れる）。出力の `I` の行を別に読む。
+- 自己試験は本走査の前に毎回流れる。落ちると本走査をしない。
+
+### 変えるときの手順
+
+緩める向きの変更（対象を狭める・許可リストを足す・語を減らす）は、人に伺ってから行う。
+
+- trait を定義したとき: `scripts/check-plugin-args.sh` を実木で流し直して P0 の検査不能が解けるかを見る。模擬を実物に差し替え、doc に信頼の範囲を書く。
+- Plugin の crate・ソースを足したとき: `plugin-args`・`plugin_stateless`・語の照合を流し直す。
+- Plugin に状態（キャッシュなど）を足したいとき: `plugin_stateless` の走査に当たる。扱いは人が決める（検査を外して通さない）。
+- 禁止の語を足す・減らすとき: 足すなら自己試験と対照も足す。
+
+### 結果
+
+| # | コマンド | 終了コード | 件数と要点 |
+| --- | --- | --- | --- |
+| a | `scripts/check-plugin-args.sh` | 1 | 自己試験は通った。違反（P3）13 件、検査不能 1 件（P0。`ExternalLoginPlugin` の trait が repo に無い）。`summary: violations=13 inconclusive=1` |
+| b | `make plugin-args` | 2 | 同じ出力。`make` が script の 1 を 2 にする |
+| c | `plugin_stateless` | 0 | 12 件合格・失敗 0・ignored 0 |
+| d | `cargo test -p fandhe-auth-plugin-oidc --locked` | 0 | 合格 7 件（2 + 5）・失敗 0 |
+| e | 語の照合 | - | 下の分類のとおり |
+| f1 | `make check` | 0 | 暗号の自作の走査は違反 0 |
+| f2 | `make lint` | 0 | 本体の禁止の依存は 0 件 |
+| f3 | `make build` | 0 | - |
+| f4 | `make test` | 0 | 合格 1318・失敗 0・ignored 17 |
+| f5 | `make test-hooks` | 0 | `passed: 1997, failed: 0` |
+| f6 | `make secret-scan` | 0 | 0 件（追跡 2511 ファイル） |
+
+- a の P3 のファイル別: `crates/plugin-oidc/tests/mock_third_plugin.rs` が 3 件、`crates/plugin-oidc/tests/third_plugin_no_core_branch.rs` が 10 件。
+- c の変異の表（名前と語だけ）: `stateless` は全列 0・走査 0。`last_begin`（`RefCell`）・`first_issuer`（`OnceCell`）・`sticky_failure`（`Cell`）・`static_counter`（`AtomicU32`）・`thread_local`（`RefCell`・`thread_local`）・`once_flag`（`Once`）は試験の列か走査のどちらかで検知。
+  `keyed_cache`（`Mutex`）は試験の列が全て 0 で、走査だけが検知した。
+- e の分類: 隔離を否定する文（`README.md` 2 件・`external_assertion.rs`・`outbound_http.rs`・`plugin_registry.rs`・`plugin-oidc/src/lib.rs`・`check-plugin-args.sh` 冒頭・この記録の各節）、
+  `AGENTS.md` の観点（隔離を能力として保証すると書くことを止める側）、無関係なもの（`.gitignore` の worktree 配置先・`docs/harness/e2e.md` の Chrome の flag・`scripts/` の検査の子環境の隔離）。隔離を保証する文は 0 件。
+  5/6 の後に増えた文は上の 5/6 の分類に含まれる。
+- `cargo deny`・`cargo audit` は `deny.toml` と結線が未提供のため流していない。`PLG-22` の依存監査の部分は未検証。
+
+### 受け入れ条件との対応
+
+- 検査が全部通ること: **未達**。`plugin-args` は違反 13 件・検査不能 1 件で、`PLG-20` の引数の範囲の合否は未検証のまま。ほかの検査（c〜f）は上の表のとおり終了コード 0。
+  検査を通すための変更（対象を絞る・許可リストを足す・試験を移す）はしていない。
+- 結果の出力を残すこと: 上の「結果」の表と a・c の出力の要点。
+- 使い方の文書があること: 上の「検査の一覧と流し方」「変えるときの手順」。
+
+### 2/6・5/6 からの変化
+
+- 2/6 の時点の P3 は 0 件、5/6 の時点は 3 件だった。今回は 13 件で、増えた分は `crates/plugin-oidc/tests/third_plugin_no_core_branch.rs`（Issue #6617 の試験）と
+  `mock_third_plugin.rs` の `TASK-738` の試験（Issue #6602）が、組込み先の役として登録簿・接続の照合を使うようになったことに伴う。P3 は `crates/plugin-*/` の全 `*.rs` を数え、`tests/` も対象になる。
+- 書き手の読み: P3 は、組込み先の役をする試験と Plugin の実装を区別しない。誤検出だとは断定しない。
+
+### 残り（人が決める・後続）
+
+- P3 が Plugin の crate の `tests/` を数える扱い。案は並べるだけで選ばない: 今のまま残す／試験の置き場を変える（`crate-deps` の許可表の確認が要る）／P3 の対象を見直す（検査を緩める向き）。
+- trait の定義と、`PLG-20` の操作の後半（模擬 Plugin に他の接続の秘密を要求させる試験）。追跡は #5414。`dyn` の選定は `TASK-714`。
+- 1/6 の 3(c)・3(e)・3(h)、`plugin-args` の結線と名前、`PLG-22` の文書の走査を script にするか。
+- 実物の Plugin での `PLG-21`（`TASK-745`）、依存監査（`TASK-668`・`TASK-680`）、キャッシュの条件。
+- この Issue（#5420）がマージで閉じても、上の未達は解消しない。残りの追跡先は親 #5414。
+
+### 判定の欄（人が記入）
+
+| 項目 | 判定 |
+| --- | --- |
+| 検査の手順 | 未記入 |
+| 結果 | 未記入 |
+| P3 の `tests/` の扱い | 未記入 |
