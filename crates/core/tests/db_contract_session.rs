@@ -31,7 +31,7 @@ struct Row {
 
 #[derive(Default)]
 struct Model {
-    rows: Mutex<HashMap<Vec<u8>, Row>>,
+    rows: Mutex<HashMap<String, Row>>,
     records: Mutex<Vec<ChangeKind>>,
 }
 
@@ -42,7 +42,7 @@ impl SessionStore for Model {
         now_ms: i64,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let mut rows = self.rows.lock().unwrap();
-        let r = match rows.get_mut(id.as_bytes()) {
+        let r = match rows.get_mut(id.expose()) {
             Some(row) if row.revoked_at_ms.is_none() && now_ms < row.expires_at_ms => {
                 row.last_active_at_ms = row.last_active_at_ms.max(now_ms);
                 Ok(())
@@ -58,7 +58,7 @@ impl SessionStore for Model {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (rev, recs) = revocation.into_parts();
         let mut rows = self.rows.lock().unwrap();
-        let r = match rows.get_mut(rev.id().as_bytes()) {
+        let r = match rows.get_mut(rev.id().expose()) {
             Some(row) if row.revoked_at_ms.is_none() => {
                 row.revoked_at_ms = Some(rev.at_ms());
                 self.records
@@ -74,13 +74,13 @@ impl SessionStore for Model {
 }
 
 fn sid(b: u8) -> SessionId {
-    SessionId::new(vec![b]).unwrap()
+    SessionId::new(format!("s{b}")).unwrap()
 }
 
 fn setup() -> Model {
     let m = Model::default();
     m.rows.lock().unwrap().insert(
-        vec![1],
+        "s1".to_string(),
         Row {
             expires_at_ms: 1_000,
             last_active_at_ms: 100,
@@ -98,7 +98,7 @@ fn revoke(m: &Model, id: SessionId, at: i64) -> Result<(), StoreError> {
 }
 
 fn row(m: &Model) -> Row {
-    m.rows.lock().unwrap()[&vec![1u8]]
+    m.rows.lock().unwrap()["s1"]
 }
 
 #[test]
@@ -152,7 +152,7 @@ fn touch_after_revoke_is_rejected() {
 
 #[test]
 fn session_id_debug_hides_value_and_rejects_empty() {
-    assert!(SessionId::new(vec![]).is_none());
-    let s = format!("{:?}", SessionId::new(vec![123, 45]).unwrap());
+    assert!(SessionId::new("").is_none());
+    let s = format!("{:?}", SessionId::new("x-123").unwrap());
     assert_eq!(s, "SessionId(..)");
 }

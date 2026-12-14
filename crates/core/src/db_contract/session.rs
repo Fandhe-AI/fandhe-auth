@@ -6,27 +6,32 @@
 use std::fmt;
 use std::future::Future;
 
+use fandhe_auth_secret::SecretString;
+
 use super::{Recorded, StoreError};
 
-/// 認証セッションの内部識別子（不透明なバイト列。仮称）。
+/// 認証セッションの内部識別子（不透明な文字列。仮称）。
 ///
-/// セッション値そのものを入れない（SESS-2・SECR-23）。空は作れない。`Debug` は値を出さない。
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub struct SessionId(Vec<u8>);
+/// セッション値そのものを入れない（SESS-2・SECR-23）。空は作れない。秘密値の型で持ち（SECR-15・SECR-30）、
+/// 取り出しは [`SessionId::expose`] だけ（SECR-16）。`Debug` は値を出さない。
+/// DB 実装が列の値として取り出す経路は、人の判断が出るまで「要確認」（SECR-16・ACPT-7）。
+#[derive(Clone)]
+pub struct SessionId(SecretString);
 
 impl SessionId {
     /// 空なら `None`。
-    pub fn new(bytes: Vec<u8>) -> Option<Self> {
-        if bytes.is_empty() {
+    pub fn new(value: impl Into<String>) -> Option<Self> {
+        let value = value.into();
+        if value.is_empty() {
             None
         } else {
-            Some(Self(bytes))
+            Some(Self(SecretString::new(value)))
         }
     }
 
-    /// 元のバイト列。
-    pub fn as_bytes(&self) -> &[u8] {
-        &self.0
+    /// 値を明示的に取り出す唯一の経路（SECR-16）。照合・保存の直前だけで呼ぶ。
+    pub fn expose(&self) -> &str {
+        self.0.expose()
     }
 }
 
@@ -37,7 +42,7 @@ impl fmt::Debug for SessionId {
 }
 
 /// セッションの失効 1 件（仮称）。欄は private。失効の時刻は呼び出し側が渡す（AUDB-16）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct SessionRevocation {
     id: SessionId,
     at_ms: i64,
@@ -109,8 +114,9 @@ pub trait SessionStore: Send + Sync {
     /// 呼び出し側の義務: 同じ `now_ms` で有効と判定した認証の後にだけ呼ぶ。間引き（`T_touch`。SESS-20）は
     /// 呼び出し側が読んだ `last_active_at` で行い、この操作の条件は変えない。
     ///
-    /// 未決（決める人は利用者）: 無操作の期限（SESS-19）を条件に入れるか、間引きの置き場（SESS-20 の置き場の追記との揃え方）、
-    /// 一様の拒否に `Expired` を使うこと。
+    /// 未決（決める人は利用者。TASK-598 の計画で伺う）: 無操作の期限（SESS-19）を条件に入れるか、
+    /// 間引きの置き場（SESS-20 の置き場の追記との揃え方）。一様の拒否の種別（THRT-25 は種別を 1 つに揃えることだけを求める）は
+    /// 本書では `Expired` を仮置きするが、決まるまで実装側が従うべき必須要件にしない。
     fn touch_session(
         &self,
         id: &SessionId,
@@ -128,7 +134,8 @@ pub trait SessionStore: Send + Sync {
     ///   呼んだ後にその ID の未失効の行は残らない。
     /// - 誤り: DB の誤りコード・問い合わせ文・ロックを出さない（AUDB-5）。時刻は引数だけ（AUDB-16）。
     ///
-    /// 未決（決める人は利用者）: 一様の拒否に `AlreadyConsumed` を使うこと。
+    /// 未決（決める人は利用者。TASK-598 の計画で伺う）: 一様の拒否の種別。本書では `AlreadyConsumed` を仮置きするが、
+    /// 決まるまで必須要件にせず、未知と失効済みで差が出ないこと（THRT-25）だけを要件とする。
     fn revoke_session(
         &self,
         revocation: Recorded<SessionRevocation>,
