@@ -4,7 +4,7 @@
 //! （DPOL-38・LIB-14）。名前・置き場は仮称で、人の確認待ち。
 //! WebAuthn の state の参照実装も同じ crate に置く（TASK-588 2/4。AUDB-9）。
 //! 署名鍵の参照実装も同じ crate に置く（TASK-600 2/6。AUDB-24）。
-//! この実装の合格は組込み先の実装の合格に数えず、AUDB-8・AUDB-9・AUDB-13 の確定にもならない（ACPT-7）。
+//! この実装の合格は組込み先の実装の合格に数えず、AUDB-8・AUDB-9・AUDB-13・AUDB-24 の確定にもならない（ACPT-7）。
 
 #![forbid(unsafe_code)]
 
