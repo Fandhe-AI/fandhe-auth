@@ -13,18 +13,44 @@ use fandhe_auth_db_tests::contract::{
     recovery_code::{RecoveryCodeDelayedConsume, RecoveryCodeSeed},
 };
 use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_secret::SecretString;
 use std::future::Future;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-type Key = (Vec<u8>, Vec<u8>, String);
+/// 秘密部は `SecretString` で持ち、照合の比較の直前だけ `expose` する（SECR-10・SECR-16）。
+struct Key {
+    principal: Vec<u8>,
+    id: Vec<u8>,
+    secret: SecretString,
+}
+
+impl Key {
+    fn matches(&self, o: &Key) -> bool {
+        self.principal == o.principal
+            && self.id == o.id
+            && self.secret.expose() == o.secret.expose()
+    }
+}
 
 fn key(code: &PresentedRecoveryCode) -> Key {
-    (
-        code.principal().as_bytes().to_vec(),
-        code.id().as_bytes().to_vec(),
-        code.secret().expose().to_owned(),
-    )
+    Key {
+        principal: code.principal().as_bytes().to_vec(),
+        id: code.id().as_bytes().to_vec(),
+        secret: SecretString::new(code.secret().expose().to_owned()),
+    }
+}
+
+/// 実行時に生成する秘密部（SECR-26・SECR-27）。暗号用の乱数ではない（試験専用）。
+fn runtime_secret() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let part = |salt: u64| {
+        let mut h = RandomState::new().build_hasher();
+        h.write_u64(salt);
+        h.finish()
+    };
+    format!("{:016x}{:016x}", part(1), part(2))
 }
 
 /// 対照と変異の差は `drop_unconsumed` だけ。往復の中は原子的に適用する。
@@ -73,15 +99,15 @@ impl RecoveryCodeStore for Codes {
         let k = key(code);
         async move {
             let done = self
-                .round_trip(
-                    move |rows| match rows.iter_mut().find(|(r, used)| *r == k && !*used) {
+                .round_trip(move |rows| {
+                    match rows.iter_mut().find(|(r, used)| r.matches(&k) && !*used) {
                         Some((_, used)) => {
                             *used = true;
                             true
                         }
                         None => false,
-                    },
-                )
+                    }
+                })
                 .await;
             if done { Ok(()) } else { Err(already()) }
         }
@@ -98,7 +124,7 @@ impl RecoveryCodeDelayedConsume for Codes {
         async move {
             // 1 往復目: 照合（一致と未消費）。
             let matched = self
-                .round_trip(move |rows| rows.iter().any(|(r, used)| *r == k && !*used))
+                .round_trip(move |rows| rows.iter().any(|(r, used)| r.matches(&k) && !*used))
                 .await;
             let deadline = Instant::now() + delay;
             std::future::poll_fn(|cx| {
@@ -116,13 +142,15 @@ impl RecoveryCodeDelayedConsume for Codes {
             // 2 往復目: 更新。対照は未消費のときだけ、変異は条件なしで消費済みにする。
             let drop_cond = self.drop_unconsumed;
             let done = self
-                .round_trip(move |rows| match rows.iter_mut().find(|(r, _)| *r == k2) {
-                    Some((_, used)) if drop_cond || !*used => {
-                        *used = true;
-                        true
-                    }
-                    _ => false,
-                })
+                .round_trip(
+                    move |rows| match rows.iter_mut().find(|(r, _)| r.matches(&k2)) {
+                        Some((_, used)) if drop_cond || !*used => {
+                            *used = true;
+                            true
+                        }
+                        _ => false,
+                    },
+                )
                 .await;
             if done { Ok(()) } else { Err(already()) }
         }
@@ -200,7 +228,7 @@ fn m4_1_is_correct_without_delay_and_summary_records_it() {
         PresentedRecoveryCode::new(
             PrincipalId::new(vec![1; 16]).unwrap(),
             RecoveryCodeId::new(vec![9; 32]).unwrap(),
-            fandhe_auth_secret::SecretString::new("s".repeat(32)),
+            fandhe_auth_secret::SecretString::new(runtime_secret()),
         )
         .unwrap()
     };
