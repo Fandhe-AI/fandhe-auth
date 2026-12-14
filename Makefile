@@ -27,7 +27,7 @@ doctor: ## 開発環境を診断する（読み取りのみ・何も導入しな
 setup: ## Git hooks を有効化し .env を雛形から作成する（再実行可）。直接: scripts/setup.sh
 	@scripts/setup.sh
 
-check: ## editorconfig-checker + shellcheck + 暗号の自作の走査（crypto-scan）+ ci-complete の needs の検査（ci-needs。ソースは変更しない）。直接: scripts/check.sh
+check: ## editorconfig-checker + shellcheck + 暗号の自作の走査（crypto-scan）+ ci-complete の needs の検査（ci-needs）+ 秘密値の型の実装の数の走査（secret-impl。ソースは変更しない）。直接: scripts/check.sh
 	@scripts/check.sh
 
 test-hooks: ## scripts/hooks/ のフックスクリプト自体の回帰テスト（bash + git が基本。part 7 の crate-deps と part 12 の lib-deps だけ cargo、part 13 の ci-timing と part 15 の pr-base-check だけ jq が要り、無ければローカルは SKIP、CI では失敗）。直接: scripts/hooks/test-hooks.sh
@@ -86,8 +86,8 @@ ci-needs: ## ci-complete の needs と ci.yml の全ジョブの一致・if: alw
 html-scan: ## HTML の出力が SafeHtml に限られることの走査（合否は本番メンバーの H0〜H3。試験専用 crate は参考の警告。発見的で人のレビューの代わりにならない。検査のみ）。直接: scripts/check-safe-html.sh
 	@scripts/check-safe-html.sh
 
-# secret-impl は暫定の名前（人が決める）。make check・CI への結線は未実施（#590 = TASK-511 8/8 で扱うかを決める）。SECR-15・SECR-31・TASK-511 (7/8)。
-secret-impl: ## 秘密値の型の実装の数の走査（合否は S1 がちょうど 1 件で crates/secret の下・S2 が 0 件。R1・R2 は参考。発見的で人のレビューの代わりにならない。make check・CI への結線は未実施。検査のみ）。直接: scripts/check-secret-impl.sh
+# secret-impl は暫定の名前（人が決める）。make check（CI の check ジョブ）からも呼ばれる（TASK-511 8/8）。SECR-15・SECR-31・TASK-511 (7/8)。
+secret-impl: ## 秘密値の型の実装の数の走査（合否は S1 がちょうど 1 件で crates/secret の下・S2 が 0 件。R1・R2 は参考。発見的で人のレビューの代わりにならない。make check からも呼ばれる。検査のみ）。直接: scripts/check-secret-impl.sh
 	@scripts/check-secret-impl.sh
 
 # plugin-args は暫定の名前（人が決める）。make check・CI へは結線しない。PLG-20・TASK-737 (2/6)。
