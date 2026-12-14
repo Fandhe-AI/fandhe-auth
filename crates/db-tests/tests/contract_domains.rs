@@ -234,10 +234,10 @@ fn issuance_table_has_one_case_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn signing_key_table_has_two_cases_and_unknown_is_a_failure() {
+fn signing_key_table_has_three_cases_and_unknown_is_a_failure() {
     // 成否不明（Unknown）を「登録済み」に数えない（AUDB-28・AUDB-30）。
     let (report, calls) = run(contract::signing_key::cases());
-    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+    assert_eq!((report.executed(), report.failed(), calls), (3, 3, 3));
 }
 
 #[test]

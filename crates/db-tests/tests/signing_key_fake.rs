@@ -1,4 +1,4 @@
-//! ADB-17（AUDB-24）の退役した kid のケースを、試験専用の偽の実装で確かめる（TASK-600 3/6）。
+//! ADB-17（AUDB-24）の退役した kid と同時の切替のケースを、試験専用の偽の実装で確かめる（TASK-600 3/6・5/6）。
 //! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。変異フレームでの M17-1・M17-2 は #798。
 
 use fandhe_auth_core::db_contract::{
@@ -40,6 +40,8 @@ enum Mode {
     DeletesRetired,
     /// 退役した行だけ一意を見ない。
     ReRegistersRetired,
+    /// 切替で古い有効な行を退役にせず有効のまま残す。
+    KeepsOldActive,
 }
 
 struct Fake(Mode, Mutex<HashMap<String, (SigningAlg, State)>>);
@@ -59,7 +61,10 @@ impl SigningKeyStore for Fake {
         let mut m = self.1.lock().expect("lock");
         let kid = k.kid().as_str().to_owned();
         let dup = match m.get(&kid) {
-            Some((_, State::Retired)) => matches!(self.0, Mode::Correct | Mode::DeletesRetired),
+            Some((_, State::Retired)) => matches!(
+                self.0,
+                Mode::Correct | Mode::DeletesRetired | Mode::KeepsOldActive
+            ),
             Some(_) => true,
             None => false,
         };
@@ -87,6 +92,9 @@ impl SigningKeyStore for Fake {
             .map(|(n, _)| n.clone())
             .collect();
         for n in olds {
+            if matches!(self.0, Mode::KeepsOldActive) {
+                continue;
+            }
             if matches!(self.0, Mode::DeletesRetired) {
                 m.remove(&n);
             } else if let Some(e) = m.get_mut(&n) {
@@ -111,20 +119,40 @@ impl SigningKeyStore for Fake {
     }
 }
 
+fn failed_ids(r: &Report) -> Vec<&'static str> {
+    let mut v: Vec<_> = r
+        .outcomes
+        .iter()
+        .filter(|o| o.failure.is_some())
+        .map(|o| o.id)
+        .collect();
+    v.sort_unstable();
+    v
+}
+
+const RETIRED: &str = "ADB-17/retired";
+const CONCURRENT: &str = "ADB-17/concurrent-switch";
+
 #[test]
 fn correct_store_passes() {
     let r = run(|| Fake::new(Mode::Correct));
-    assert_eq!((r.executed(), r.failed()), (2, 0));
+    assert_eq!((r.executed(), r.failed()), (3, 0));
 }
 
 #[test]
-fn store_deleting_retired_rows_fails_only_the_retired_case() {
+fn store_deleting_retired_rows_fails_the_retired_and_concurrent_cases() {
     let r = run(|| Fake::new(Mode::DeletesRetired));
-    assert_eq!((r.executed(), r.failed()), (2, 1));
+    assert_eq!(failed_ids(&r), [CONCURRENT, RETIRED]);
 }
 
 #[test]
-fn store_reregistering_retired_kids_fails_only_the_retired_case() {
+fn store_reregistering_retired_kids_fails_the_retired_and_concurrent_cases() {
     let r = run(|| Fake::new(Mode::ReRegistersRetired));
-    assert_eq!((r.executed(), r.failed()), (2, 1));
+    assert_eq!(failed_ids(&r), [CONCURRENT, RETIRED]);
+}
+
+#[test]
+fn store_keeping_old_active_keys_fails_the_retired_and_concurrent_cases() {
+    let r = run(|| Fake::new(Mode::KeepsOldActive));
+    assert_eq!(failed_ids(&r), [CONCURRENT, RETIRED]);
 }
