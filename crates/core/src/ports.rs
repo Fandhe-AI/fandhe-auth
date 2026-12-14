@@ -7,7 +7,7 @@
 //! ジェネリクスで持つかは決めない（`TASK-714`）。必須のメソッドだけを置き、既定の実装つきのメソッドは置かない（`HOST-23`）。
 //!
 //! `Clock` は `pub(crate)` にとどめる。`now()` が失敗を返せない形で、`D-2026-11-21-8` の D8 の「期限切れの種別」と
-//! 食い違うため、人の判断待ち（TODO(#5251): 契約テストの作成時に公開の形を決め、`expect(dead_code)` を外す）。
+//! 食い違うため、人の判断待ち（TODO(#5234): 公開の形と失敗の種別は人が決めるまで `expect(dead_code)` を外さない）。
 //! `Rng`・`RngError` は公開のまま。
 //!
 //! 状態: 名前（`Clock`・`Rng`・`RngError`・`ports`）と置き場は提案で、人の確認待ち（`D-2026-11-21-8` の D11・ACPT-7）。
@@ -15,8 +15,8 @@
 //!
 //! やらないことと受け先:
 //! - 固定時計・固定乱数の代替アダプターは `fixed`（`#[cfg(test)]`。試験ビルドだけ）。crate の外から使える形は未定で、
-//!   `Clock` の公開の形（#5251）と一緒に決める
-//! - 契約テスト（非減少・長さ分の充填・変異）: #5251。使い方の文書: #5252
+//!   `Clock` の公開の形（#5234）と一緒に決める
+//! - 契約テスト（非減少・長さ分の充填・変異）は `contract_tests`（`#[cfg(test)]`）。使い方の文書: #5252
 //!
 //! 乱数の供給元が使えないときは `Err` を返し、呼び出し側は処理を始めずに失敗を返す。
 //! ```
@@ -53,7 +53,7 @@ use std::fmt;
 /// 現在時刻の口。呼ぶ側は本体、実装する側は組込み先（`HOST-1`）。
 ///
 /// 戻り値は Unix エポックからの UTC ミリ秒で、秒に丸めない（`AUDB-36`）。
-/// 同じプロセス内で値が減らないこと（非減少）は実装する側が保証する。減る実装は契約テスト（#5251）で不合格になる。
+/// 同じプロセス内で値が減らないこと（非減少）は実装する側が保証する。減る実装は `contract_tests` で不合格になる。
 ///
 /// 本体の期限の判定は渡された値だけで決まり、`now < expires_at` のときだけ有効とする（`AUDB-16`）。
 /// 時刻が戻っても消費済みを未消費に戻さない（消費の結果はストレージが持つ）。
@@ -61,7 +61,7 @@ use std::fmt;
     not(test),
     expect(
         dead_code,
-        reason = "kept crate-private until the Clock shape (failure kind, D-2026-11-21-8 D8) is decided by a human; contract tests land in #5251"
+        reason = "kept crate-private until the Clock shape (failure kind, D-2026-11-21-8 D8) is decided by a human; contract tests live in ports/contract_tests.rs"
     )
 )]
 pub(crate) trait Clock: Send + Sync {
@@ -110,6 +110,8 @@ impl fmt::Display for RngError {
 
 impl std::error::Error for RngError {}
 
+#[cfg(test)]
+mod contract_tests;
 #[cfg(test)]
 pub(crate) mod fixed;
 
