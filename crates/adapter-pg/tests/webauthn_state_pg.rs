@@ -1,5 +1,5 @@
 //! WebAuthn の state の PostgreSQL 参照実装の確認（TASK-588 2/4。AUDB-9）。Docker が要るので `#[ignore]`。
-//! 参照実装での合格で、組込み先の実装の合格に数えない（ACPT-7）。同時消費は #720、期限の変異は #721。
+//! 参照実装での合格で、組込み先の実装の合格に数えない（ACPT-7）。同時消費と再提示は webauthn_state_contract_pg.rs、期限の変異は #721。
 
 use fandhe_auth_adapter_pg::{PgWebauthnStateStore, install_webauthn_state_schema};
 use fandhe_auth_core::db_contract::{
