@@ -39,12 +39,26 @@ pub fn cases<S: RecoveryCodeStore + RecoveryCodeSeed>() -> Vec<Case<S>> {
     }]
 }
 
+/// 実行時に生成する秘密部（SECR-26・SECR-27）。固定文字列・試行番号から導かず、ソースにもコミットしない。
+/// プロセスごとにランダムに初期化される `RandomState` から 128 ビットを作る（試験専用。暗号用の乱数ではない）。
+fn runtime_secret(attempt: usize) -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let part = |salt: u64| {
+        let mut h = RandomState::new().build_hasher();
+        h.write_usize(attempt);
+        h.write_u64(salt);
+        h.finish()
+    };
+    format!("{:016x}{:016x}", part(1), part(2))
+}
+
 fn code_for(attempt: usize) -> Option<PresentedRecoveryCode> {
     let mut raw = vec![ID_TAG; 32];
     raw[24..].copy_from_slice(&(attempt as u64).to_be_bytes());
     let principal = PrincipalId::new(vec![(attempt % PRINCIPALS + 1) as u8; 16])?;
     let id = RecoveryCodeId::new(raw)?;
-    let secret = SecretString::new(format!("contract-case-{attempt:04}"));
+    let secret = SecretString::new(runtime_secret(attempt));
     PresentedRecoveryCode::new(principal, id, secret)
 }
 

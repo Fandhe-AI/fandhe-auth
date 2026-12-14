@@ -178,7 +178,13 @@ fn failure_reasons_do_not_contain_secret_parts() {
         let r = run(|| Fake::new(mode));
         for o in &r.outcomes {
             let msg = o.failure.as_deref().unwrap_or("");
-            assert!(!msg.contains("contract-case"));
+            // 失敗の理由は試行の番号と件数だけ。32 桁以上の 16 進の連なり（秘密部）を含まない。
+            let longest = msg
+                .split(|c: char| !c.is_ascii_hexdigit())
+                .map(str::len)
+                .max()
+                .unwrap_or(0);
+            assert!(longest < 32);
         }
     }
 }
