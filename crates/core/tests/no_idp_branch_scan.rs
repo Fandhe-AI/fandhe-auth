@@ -1,16 +1,15 @@
 //! 接続先ごとの専用の分岐が本体に無いことの走査（`TASK-738` の 7/8・#5428。参照: `PLG-25`・`PLG-41`・`LIB-1`・`LIB-2`）。
 //!
-//! 読み方: 本体 4 crate（`core`・`secret`・`db-tests`・`client`）の `src/` の本番コードに、
+//! 読み方: 本体 4 crate（`core`・`secret`・`db-tests`・`client`）の `src/` の全 `.rs` ファイルの全行に、
 //! 個別の接続先（IdP）の名前が語として 0 件であることを、ソースの走査（発見的）で確かめる。
+//! 除くものは無い（コメント・`#[cfg(test)]` の項目・試験用の名前のファイルも走査する）。
 //! 方式の列挙（OIDC・OAuth・SAML）による分岐は数えない。結果が識別子で変わらないことは 6/8 の試験が見る。
 //!
-//! 除くもの: 行頭が `//` の行、`#[cfg(test)]` の付く項目、試験専用のファイル（名前の規約は `is_test_file`）。
-//! 本番の行に path 属性があれば失敗にする（走査の外のファイルを読み込む形を許さない。解決はしない）。
+//! path 属性があれば失敗にする（走査の外のファイルを読み込む形を許さない。解決はしない）。
 //! 外す口（許可リスト・環境変数・feature）は置かない（`DPOL-30`〜`DPOL-32`）。誤検出は語の一覧か名前を直して解く。
 //!
 //! 限界: 一覧に無い名前、`concat!`・マクロで組む名前、エスケープで書いた名前は見えない。
-//! ブロックコメント（`/* */`）内は除かず走査する（名前があれば誤検出になり、語か書き方を直して解く）。
-//! 語の一覧と試験用ファイルの名前の規約は提案で、人の確認待ち。SDK の依存は `make lib-deps` が受け持つ。
+//! 語の一覧は提案で、人の確認待ち。SDK の依存は `make lib-deps` が受け持つ。
 //! 〔仮想〕の確認で、`PLG-25` を確定にせず（`ACPT-7`）、人のセキュリティレビュー（`TASK-83`）の代わりにならない。
 
 use std::fs;
@@ -63,17 +62,7 @@ fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn is_test_name(name: &str) -> bool {
-    name == "tests" || name == "test_support" || name.ends_with("_tests")
-}
-
-/// `src/` からの相対パスで、試験専用のファイルか（名前の規約）。
-fn is_test_file(rel: &Path) -> bool {
-    rel.components()
-        .any(|c| is_test_name(c.as_os_str().to_str().unwrap_or("").trim_end_matches(".rs")))
-}
-
-/// 行末の `//` コメントを除く（文字列リテラルの中の `//` は残す。簡易）。
+/// 行末の `//` コメントを除く（path 属性の検出専用。文字列リテラルの中の `//` は残す。簡易）。
 fn strip_line_comment(line: &str) -> &str {
     let b = line.as_bytes();
     let (mut in_str, mut i) = (false, 0);
@@ -87,66 +76,6 @@ fn strip_line_comment(line: &str) -> &str {
         i += 1;
     }
     line
-}
-
-/// `mod` 宣言の名前（`pub`・`pub(crate)`・`pub(in path)` などの可視性と行末コメントを除く）。
-fn mod_decl_name(line: &str) -> Option<&str> {
-    let mut t = strip_line_comment(line).trim();
-    if let Some(r) = t.strip_prefix("pub") {
-        let r = r.trim_start();
-        t = if r.starts_with('(') {
-            r.split_once(')')?.1.trim_start()
-        } else if t.len() > r.len() + 3 || r.starts_with("mod ") {
-            r
-        } else {
-            return None;
-        };
-    }
-    let m = t.strip_prefix("mod ")?;
-    Some(m.trim_end_matches([';', '{', ' ']))
-}
-
-fn indent(line: &str) -> usize {
-    line.len() - line.trim_start().len()
-}
-
-/// 本番の行（元の行番号つき）。`//` の行と `#[cfg(test)]` の付く 1 項目を除く。
-/// 項目の終わりは、属性と同じ字下げの「`;`・`,` で終わる行」か「`}`・`};`・`},` だけの行」（rustfmt 前提）。
-/// 終わりが見つからなければ失敗する。
-fn production_lines(src: &str) -> Vec<(usize, &str)> {
-    let lines: Vec<&str> = src.lines().collect();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < lines.len() {
-        let t = lines[i].trim();
-        if t == "#[cfg(test)]" {
-            let n = indent(lines[i]);
-            let mut j = i + 1;
-            while j < lines.len() && lines[j].trim_start().starts_with("#[") {
-                j += 1;
-            }
-            let mut end = None;
-            for (k, line) in lines.iter().enumerate().skip(j) {
-                let l = strip_line_comment(line).trim();
-                let at = indent(line) == n;
-                let one_line = k == j && l.contains('{') && l.ends_with('}');
-                if one_line
-                    || (at
-                        && (l.ends_with(';') || l.ends_with(',') || matches!(l, "}" | "};" | "},")))
-                {
-                    end = Some(k);
-                    break;
-                }
-            }
-            i = end.expect("#[cfg(test)] の項目の終わりが見つからない") + 1;
-            continue;
-        }
-        if !t.starts_with("//") {
-            out.push((i + 1, lines[i]));
-        }
-        i += 1;
-    }
-    out
 }
 
 /// camelCase の語に切る（`GitHubPlugin` → git・hub・plugin）。
@@ -195,19 +124,19 @@ fn hits(line: &str) -> Vec<&'static str> {
 }
 
 fn scan(src: &str) -> Vec<(usize, &'static str)> {
-    production_lines(src)
-        .into_iter()
-        .flat_map(|(n, l)| hits(l).into_iter().map(move |w| (n, w)))
+    src.lines()
+        .enumerate()
+        .flat_map(|(i, l)| hits(l).into_iter().map(move |w| (i + 1, w)))
         .collect()
 }
 
-/// 本番の行にある path 属性（`#[path = ..]`・`#[cfg_attr(.., path = ..)]`・複数行に割れた形）の行番号。
+/// 全行にある path 属性（`#[path = ..]`・`#[cfg_attr(.., path = ..)]`・複数行に割れた形）の行番号。
 /// 属性の中の識別子 `path` の直後が `=` なら数える（文字列の中は除く）。広めに拒否する側に倒す。
-fn path_attr_lines(lines: &[(usize, &str)]) -> Vec<usize> {
+fn path_attr_lines(src: &str) -> Vec<usize> {
     let mut hits = Vec::new();
     let (mut depth, mut in_str) = (0usize, false);
     let mut pending: Option<usize> = None;
-    for &(n, line) in lines {
+    for (n, line) in src.lines().enumerate().map(|(i, l)| (i + 1, l)) {
         let b = strip_line_comment(line).as_bytes();
         let mut i = 0;
         while i < b.len() {
@@ -264,20 +193,49 @@ fn path_attr_lines(lines: &[(usize, &str)]) -> Vec<usize> {
     hits
 }
 
-fn body_files() -> Vec<(String, PathBuf)> {
+fn violations_in_text(name: &str, src: &str) -> Vec<String> {
+    let mut v: Vec<String> = path_attr_lines(src)
+        .into_iter()
+        .map(|n| format!("{name}:{n} path 属性（走査の外を読み込みうる）"))
+        .collect();
+    v.extend(
+        scan(src)
+            .into_iter()
+            .map(|(n, w)| format!("{name}:{n} {w}")),
+    );
+    v
+}
+
+/// `src` 配下の全 `.rs` ファイル（名前による除外なし）。
+fn src_files(src: &Path) -> Vec<(String, PathBuf)> {
+    let mut files = Vec::new();
+    rs_files(src, &mut files);
+    files.sort();
+    files
+        .into_iter()
+        .map(|f| {
+            let rel = f.strip_prefix(src).expect("src 配下").display().to_string();
+            (rel, f)
+        })
+        .collect()
+}
+
+fn violations_in_dir(label: &str, src: &Path) -> Vec<String> {
+    let mut v = Vec::new();
+    for (rel, path) in src_files(src) {
+        let name = format!("{label}/src/{rel}");
+        let text = fs::read_to_string(&path).unwrap_or_else(|_| panic!("{name} を読めない"));
+        v.extend(violations_in_text(&name, &text));
+    }
+    v
+}
+
+fn body_files() -> Vec<String> {
     let mut v = Vec::new();
     for c in BODY_CRATES {
-        let src = crates_dir().join(c).join("src");
-        let mut files = Vec::new();
-        rs_files(&src, &mut files);
-        let before = v.len();
-        for f in files {
-            let rel = f.strip_prefix(&src).expect("src 配下").to_path_buf();
-            if !is_test_file(&rel) {
-                v.push((format!("{c}/src/{}", rel.display()), f));
-            }
-        }
-        assert!(v.len() > before, "{c}: 走査するファイルが 0 件");
+        let files = src_files(&crates_dir().join(c).join("src"));
+        assert!(!files.is_empty(), "{c}: 走査するファイルが 0 件");
+        v.extend(files.into_iter().map(|(rel, _)| format!("{c}/src/{rel}")));
     }
     v
 }
@@ -291,28 +249,13 @@ fn plg25_no_idp_names_in_body_sources() {
         "core/src/external_login.rs",
     ] {
         assert!(
-            files.iter().any(|(n, _)| n == needed),
+            files.iter().any(|n| n == needed),
             "{needed} が走査の対象に無い"
         );
     }
     let mut violations = Vec::new();
-    for (name, path) in &files {
-        let src = fs::read_to_string(path).unwrap_or_else(|_| panic!("{name} を読めない"));
-        // 試験用の名前の `mod` が本番に残ると、そのファイルが走査から外れるため失敗にする。
-        for (n, l) in production_lines(&src) {
-            if let Some(m) = mod_decl_name(l) {
-                assert!(
-                    !is_test_name(m),
-                    "{name}:{n} 試験用の名前の mod が本番にある"
-                );
-            }
-        }
-        for n in path_attr_lines(&production_lines(&src)) {
-            violations.push(format!("{name}:{n} path 属性（走査の外を読み込みうる）"));
-        }
-        for (n, w) in scan(&src) {
-            violations.push(format!("{name}:{n} {w}"));
-        }
+    for c in BODY_CRATES {
+        violations.extend(violations_in_dir(c, &crates_dir().join(c).join("src")));
     }
     assert!(
         violations.is_empty(),
@@ -374,7 +317,7 @@ fn branch_added_to_real_registry_is_detected() {
 }
 
 #[test]
-fn violation_after_cfg_test_items_is_detected_with_line() {
+fn names_are_detected_everywhere_with_line_numbers() {
     let src = "\
 #[cfg(test)]
 mod a;
@@ -390,17 +333,37 @@ mod tests {
         let okta = 1;
     }
 }
-fn prod() {
-    let slack = 1;
-}
+// slack は例
+/// yahoo は例
+fn prod() {}
+#[cfg(test)]
+// azure
+const X: u8 = 1;
+#[cfg(test)]
+// azure
+fn after_comment() {}
+fn tail() { let discord = 1; }
 ";
-    assert_eq!(scan(src), vec![(16, "slack")]);
+    let got: Vec<_> = scan(src);
+    assert_eq!(
+        got,
+        vec![
+            (5, "google"),
+            (8, "github"),
+            (12, "okta"),
+            (15, "slack"),
+            (16, "yahoo"),
+            (19, "azure"),
+            (22, "azure"),
+            (24, "discord"),
+        ]
+    );
 }
 
 #[test]
-#[should_panic(expected = "終わりが見つからない")]
-fn unclosed_cfg_test_item_panics() {
-    let _ = production_lines("#[cfg(test)]\nfn a() {\n    let x = 1;\n");
+fn name_on_line_right_after_cfg_test_item_is_detected() {
+    let src = "#[cfg(test)]\nfn t() {}\nlet apple = 1;\n";
+    assert_eq!(scan(src), vec![(3, "apple")]);
 }
 
 #[test]
@@ -411,56 +374,72 @@ fn legitimate_code_has_no_hits() {
         "let h = x.wrapping_mul(31);",
         "let ok_target = 1;",
         "use aws_lc_rs::digest;",
-        "// google は例",
-        "/// GitHub は例",
     ] {
         assert!(scan(line).is_empty(), "誤検出: {line}");
     }
 }
 
-#[test]
-fn trailing_comment_does_not_hide_following_production_code() {
-    let src = "\
-#[cfg(test)]
-use a::b; // 試験用
-fn p1() { let google = 1; }
-#[cfg(test)]
-mod t {
-    fn x() {}
-} // 終わり
-fn p2() { let okta = 1; }
-#[cfg(test)]
-const U: &str = \"https://x\"; // c
-fn p3() { let slack = 1; }
-";
-    let hit: Vec<_> = scan(src).into_iter().map(|(_, w)| w).collect();
-    assert_eq!(hit, vec!["google", "okta", "slack"]);
+fn temp_src(tag: &str) -> PathBuf {
+    let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("no_idp_scan_{tag}"));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).expect("temp dir");
+    d
 }
 
 #[test]
-fn mod_declarations_with_visibility_or_comment_are_parsed() {
-    for (line, name) in [
-        ("mod tests;", "tests"),
-        ("pub mod tests;", "tests"),
-        ("pub(crate) mod test_support;", "test_support"),
-        ("pub(super) mod tests;", "tests"),
-        ("pub(in crate::a) mod x_tests {", "x_tests"),
-        ("pub(crate) mod tests; // 試験", "tests"),
-        ("    mod tests { // c", "tests"),
+fn test_named_files_are_enumerated() {
+    let d = temp_src("enum");
+    fs::create_dir_all(d.join("test_support")).expect("dir");
+    fs::create_dir_all(d.join("tests")).expect("dir");
+    for f in [
+        "lib.rs",
+        "tests.rs",
+        "x_tests.rs",
+        "test_support/a.rs",
+        "tests/b.rs",
     ] {
-        assert_eq!(mod_decl_name(line), Some(name), "{line}");
-        assert!(is_test_name(name));
+        fs::write(d.join(f), "fn f() {}\n").expect("write");
     }
-    assert_eq!(mod_decl_name("pub fn f() {}"), None);
-    assert_eq!(mod_decl_name("pub modem;"), None);
+    let names: Vec<String> = src_files(&d).into_iter().map(|(r, _)| r).collect();
+    for f in [
+        "lib.rs",
+        "tests.rs",
+        "x_tests.rs",
+        "test_support/a.rs",
+        "tests/b.rs",
+    ] {
+        assert!(names.iter().any(|n| n == f), "列挙に無い: {f} / {names:?}");
+    }
+}
+
+#[test]
+fn name_in_test_named_files_is_detected() {
+    // `mod r#tests;` の参照先の tests.rs・他の試験用の名前のファイルの名前も数える。
+    let d = temp_src("files");
+    fs::create_dir_all(d.join("test_support")).expect("dir");
+    fs::write(d.join("lib.rs"), "#[cfg(test)]\nmod r#tests;\n").expect("write");
+    fs::write(d.join("tests.rs"), "fn t() { let google = 1; }\n").expect("write");
+    fs::write(d.join("x_tests.rs"), "fn t() { let okta = 1; }\n").expect("write");
+    fs::write(d.join("test_support/a.rs"), "fn t() { let slack = 1; }\n").expect("write");
+    let v = violations_in_dir("t", &d);
+    for (file, w) in [
+        ("tests.rs:1", "google"),
+        ("x_tests.rs:1", "okta"),
+        ("test_support/a.rs:1", "slack"),
+    ] {
+        assert!(
+            v.iter().any(|m| m.contains(file) && m.ends_with(w)),
+            "検出できない: {file} {w} / {v:?}"
+        );
+    }
 }
 
 fn path_hits(src: &str) -> Vec<usize> {
-    path_attr_lines(&production_lines(src))
+    path_attr_lines(src)
 }
 
 #[test]
-fn path_attributes_in_production_are_rejected_in_each_form() {
+fn path_attributes_are_rejected_in_each_form() {
     for src in [
         "#[path=\"x.rs\"]\nmod m;\n",
         "#[path = \"x.rs\"]\nmod m;\n",
@@ -471,6 +450,8 @@ fn path_attributes_in_production_are_rejected_in_each_form() {
         "#[cfg_attr(a, cfg_attr(b, path = \"x.rs\"))]\nmod m;\n",
         "#![path = \"x.rs\"]\n",
         "mod a {\n    #[path = \"x.rs\"]\n    mod m;\n}\n",
+        "#[cfg(test)]\n#[path = \"x.rs\"]\nmod t;\n",
+        "#[cfg(test)]\nmod tests {\n    #[path = \"x.rs\"]\n    mod m;\n}\n",
         "#[cfg(test)]\nmod t;\n#[path = \"x.rs\"]\nmod m;\n",
     ] {
         assert!(!path_hits(src).is_empty(), "検出できない: {src}");
@@ -484,8 +465,6 @@ fn path_attributes_in_production_are_rejected_in_each_form() {
 #[test]
 fn path_like_code_is_not_rejected() {
     for src in [
-        "#[cfg(test)]\n#[path = \"x.rs\"]\nmod t;\n",
-        "#[cfg(test)]\nmod tests {\n    #[path = \"x.rs\"]\n    mod m;\n}\n",
         "fn f(path: &str) {\n    let path = path.len();\n    let _ = path == 1;\n}\n",
         "struct S {\n    path: String,\n}\nfn g(s: &S) -> bool { s.path == s.path }\n",
         "#[derive(Debug)]\nstruct S;\n",
