@@ -9,56 +9,9 @@ use std::collections::HashSet;
 use super::compact::check_compact_jwt;
 use super::method::check_htm;
 use super::rejection::{DpopRejection, ProofPlace};
-use super::signature::{
-    Es256VerifyPort, SignatureRejected, SignedProof, UNCOMPRESSED_POINT_LEN, verify_proof_signature,
-};
-use super::test_support::{Proof, base, bytes};
+use super::signature::{UNCOMPRESSED_POINT_LEN, verify_proof_signature};
+use super::test_support::{Exact, MAX, MAX_JTI, Proof, base, bytes, signed};
 use super::{DpopCheck, DpopError};
-
-const MAX: usize = 4096;
-const MAX_JTI: usize = 128;
-
-struct Exact {
-    key: [u8; UNCOMPRESSED_POINT_LEN],
-    input: Vec<u8>,
-    sig: Vec<u8>,
-}
-
-impl Es256VerifyPort for Exact {
-    fn verify_es256(
-        &self,
-        public_key: &[u8; UNCOMPRESSED_POINT_LEN],
-        signing_input: &[u8],
-        signature: &[u8; 64],
-    ) -> Result<(), SignatureRejected> {
-        if *public_key == self.key && signing_input == self.input && signature[..] == self.sig[..] {
-            Ok(())
-        } else {
-            Err(SignatureRejected)
-        }
-    }
-}
-
-/// `jwk` を差し替えない proof を D7 まで通す。
-fn run_d7(p: &Proof) -> Result<SignedProof, DpopError> {
-    let v = p.render();
-    let mut key = [0u8; UNCOMPRESSED_POINT_LEN];
-    key[0] = 0x04;
-    key[1..33].copy_from_slice(&bytes(p.i, 0, 32));
-    key[33..].copy_from_slice(&bytes(p.i, 1, 32));
-    let dot = v.rfind('.').expect("dot");
-    let port = Exact {
-        key,
-        input: v.as_bytes()[..dot].to_vec(),
-        sig: p.sig.clone(),
-    };
-    let proof = check_compact_jwt(v.as_bytes(), MAX).expect("D2");
-    verify_proof_signature(&proof, MAX_JTI, &port)
-}
-
-fn signed(p: &Proof) -> SignedProof {
-    run_d7(p).expect("D7")
-}
 
 fn with_htm(i: usize, htm: &str) -> Proof {
     base(i).p("htm", &format!("\"{htm}\""))
@@ -180,6 +133,7 @@ fn agcr_18_rejection_kinds_for_all_checks() {
         DpopError::Jwk,
         DpopError::Signature,
         DpopError::Htm,
+        DpopError::Htu,
     ];
     for e in all {
         let t = e.rejection_at(ProofPlace::TokenEndpoint);

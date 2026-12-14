@@ -70,9 +70,9 @@ impl ConnectionLookup for One {
     }
 }
 
-const EXP: i64 = 10_000;
+pub(super) const EXP: i64 = 10_000;
 
-fn begin(seq: &Seq, binding: &str) -> BeginOutcome {
+pub(super) fn begin(seq: &Seq, binding: &str) -> BeginOutcome {
     let req = BeginRequest::new(
         ConnectionId::new("corp-idp").unwrap(),
         FlowPurpose::Login,
