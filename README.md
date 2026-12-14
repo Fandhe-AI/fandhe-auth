@@ -40,7 +40,7 @@ MIT OR Apache-2.0 のデュアルライセンスです（[LICENSE-MIT](./LICENSE
 | `Cargo.toml`・`Cargo.lock`・`crates/` | Cargo の workspace（virtual workspace）と段階 1 の crate 雛形（`crates/<名前>`、crate 名は `fandhe-auth-<名前>`）。members は明示列挙する（後述の「ビルド」） |
 | `Makefile` | `scripts/` を呼ぶだけの薄い入口（`make help` で一覧） |
 | `rustfmt.toml` | rustfmt の設定（edition のみ。値は 2024。`D-2026-11-20-12`） |
-| `scripts/` | 処理の実体（`help` / `doctor` / `setup` / `check` / `lint` / `check-crate-deps` / `check-lib-deps` / `check-openssl-vendored` / `check-crypto-primitives` / `check-safe-html` / `check-plugin-args` / `check-secret-impl` / `check-db-contract` / `check-ci-complete` / `dev-pg-check` / `it-db` / `it-db-ci` / `e2e-chrome`）。Make なしでも直接実行できる |
+| `scripts/` | 処理の実体（`help` / `doctor` / `setup` / `check` / `lint` / `check-crate-deps` / `check-lib-deps` / `check-openssl-vendored` / `check-crypto-primitives` / `check-safe-html` / `check-plugin-args` / `check-method-addition` / `check-secret-impl` / `check-db-contract` / `check-ci-complete` / `dev-pg-check` / `it-db` / `it-db-ci` / `e2e-chrome`）。Make なしでも直接実行できる |
 | `scripts/hooks/` | lefthook から呼ばれる Git hooks の実体 |
 | `dev/postgres/` | 開発・検証用 PostgreSQL の Docker 構成（`TASK-5`）。契約テストを流す参照実装向けで、本番では Docker を必須にしない。手順は [dev/postgres/README.md](./dev/postgres/README.md) |
 | `lefthook.yml` | Git hooks 定義（pre-commit / commit-msg） |
@@ -173,6 +173,7 @@ crate の段階と一覧の記録は `docs/records/task-714-crate-stages.md` に
 | `make html-scan` | `scripts/check-safe-html.sh` | HTML の出力が `SafeHtml` に限られることを発見的に走査する（`UISF-2`・`UISF-18`・`TASK-771` 2/8）。合否は本番メンバーの H0（定義のファイルと子 module の指紋）・H1（定義の外の `Markup` と同名マクロの持ち込み）・H2（定義の外の `__from_markup`）・H3（`SafeHtml` を通さないタグの形のリテラルと HTML の取り込み）で、試験専用メンバーは参考の警告。限界（マクロ生成の識別子・ブロックコメント・表に無いタグ名など）はスクリプト冒頭に記す。`make check` への結線は #5802。発見的で人のレビュー（`TASK-83`）の代わりにならず、`UISF-2` を確定にしない。名前は暫定 |
 | `make secret-impl` | `scripts/check-secret-impl.sh` | 秘密値の型の実装の数の走査（合否は S1 がちょうど 1 件で crates/secret の下・S2 が 0 件。R1・R2 は参考。発見的で人のレビューの代わりにならない。make check からも呼ばれる。検査のみ）（`SECR-15`・`SECR-31`・`TASK-511` 7/8。`make check` からも呼ばれる＝8/8。名前は暫定） |
 | `make plugin-args` | `scripts/check-plugin-args.sh` | `ExternalLoginPlugin` の各メソッドの引数が当該の接続と流れに限られることを発見的に走査する（`PLG-20`・`TASK-737` 2/6）。合否は P1（trait の範囲の禁止の語）・P2（包む型の欄の経路）・P3（`crates/plugin-*/` の参照）。trait が repo に無い間は P0 で検査不能（終了コード 2）。限界はスクリプト冒頭に記す。`make check`・CI へは結線しない。発見的で人のレビュー（`TASK-83`）の代わりにならず、`PLG-20` を確定にしない。名前は暫定 |
+| `make method-add` | `scripts/check-method-addition.sh` | 方式（`ExternalAuthMethod`）を足す変更に、検査表の行と契約テストの組が同時にそろうことを発見的に走査する（`PLG-37`・`PLG-41`〜`PLG-43`・`TASK-717` の追記）。合否は M1（表の行）・M2（組）・M3（`_ =>` の腕）・M4（`non_exhaustive`）。表と組が repo に無い間は検査不能（終了コード 2）。実行のたびに自己試験を先に流す。限界はスクリプト冒頭に記す。`make check`・CI へは結線しない。発見的で人のレビュー（`TASK-83`）の代わりにならず、`PLG-41` 等を確定にしない。名前は暫定 |
 
 ## 外部ログイン Plugin の信頼の範囲
 
