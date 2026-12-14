@@ -93,7 +93,12 @@ fn agcr_27_copied_proof_value_is_caught_by_the_charset_check() {
                 (f.record, f.check, f.place),
                 (0, DpopCheck::HeaderCount, place)
             );
-            assert_eq!(f.len, desc.len());
+            // SECR-11: 説明の長さも Debug と失敗の文言へ出さない。
+            let len_text = desc.len().to_string();
+            let dbg = format!("{f:?}");
+            assert!(!dbg.contains(&len_text) && !dbg.contains("len"));
+            let msg = panic_text(|| assert_charset_clean("copied", &rec)).expect("panic");
+            assert!(!msg.contains(&len_text) && !msg.contains(desc.as_str()));
             assert_eq!(
                 f.shape,
                 if place == ProofPlace::Resource {

@@ -35,7 +35,6 @@ pub(super) struct CharsetFinding {
     pub(super) place: ProofPlace,
     pub(super) shape: DescShape,
     pub(super) violation: Violation,
-    pub(super) len: usize,
 }
 
 const BODY_PREFIX: &str = "{\"error\":\"";
@@ -108,27 +107,26 @@ pub(super) fn charset_findings(records: &[RecordedFailure]) -> (Vec<CharsetFindi
     let mut findings = vec![];
     let mut checked = 0;
     for (i, r) in records.iter().enumerate() {
-        let mut push = |shape, violation, len| {
+        let mut push = |shape, violation| {
             findings.push(CharsetFinding {
                 record: i,
                 check: r.check,
                 place: r.place,
                 shape,
                 violation,
-                len,
             });
         };
         let descs = extract_descriptions(r);
         if descs.is_empty() {
-            push(DescShape::Body, Violation::Unparseable, 0);
+            push(DescShape::Body, Violation::Unparseable);
         }
         for d in descs {
             match d {
-                Err(shape) => push(shape, Violation::Unparseable, 0),
+                Err(shape) => push(shape, Violation::Unparseable),
                 Ok((shape, desc)) => {
                     checked += 1;
                     for v in check_description(r.check, desc) {
-                        push(shape, v, desc.len());
+                        push(shape, v);
                     }
                 }
             }
