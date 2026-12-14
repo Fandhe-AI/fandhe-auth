@@ -5,15 +5,22 @@ use fandhe_auth_core::db_contract::StoreError;
 
 /// 上限つきの模擬の呼び出し元。`Retryable` だけ繰り返し、それ以外は繰り返さず失敗で返す。
 /// 戻り値は（結果、試行回数）。
-fn call_with_policy(fault: SimFault, max_attempts: u32) -> (Result<(), StoreError>, u32) {
+pub(crate) fn call_with_retry<F: FnMut() -> Result<(), StoreError>>(
+    mut op: F,
+    max_attempts: u32,
+) -> (Result<(), StoreError>, u32) {
     let mut attempts = 0;
     loop {
         attempts += 1;
-        match classify(&fault) {
-            StoreError::Retryable if attempts < max_attempts => continue,
-            e => return (Err(e), attempts),
+        match op() {
+            Err(StoreError::Retryable) if attempts < max_attempts => continue,
+            r => return (r, attempts),
         }
     }
+}
+
+fn call_with_policy(fault: SimFault, max_attempts: u32) -> (Result<(), StoreError>, u32) {
+    call_with_retry(|| Err(classify(&fault)), max_attempts)
 }
 
 #[test]
