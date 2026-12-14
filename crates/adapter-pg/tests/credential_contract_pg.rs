@@ -1,5 +1,5 @@
 //! 同時登録の契約ケースを PostgreSQL 参照実装に流す（TASK-587 3/4。ADB-1・AUDB-8）。Docker が要るので `#[ignore]`。
-//! 参照実装での合格で、組込み先の実装の合格・`AUDB-8` の確定に数えない（ACPT-7）。別の本人・M1-1 は #716。
+//! 参照実装での合格で、組込み先の実装の合格・`AUDB-8` の確定に数えない（ACPT-7）。M1-1 は db-tests の変異の枠（tests/mutation/credential_m1_1.rs）が持つ。
 //! 契約ケースは戻り値だけを見る。行数の確認はここだけが持つ。
 
 use fandhe_auth_adapter_pg::{PgCredentialStore, install_schema};
@@ -44,7 +44,8 @@ async fn concurrent_registration_leaves_one_row_per_credential_id() {
         .fetch_one(&pool)
         .await
         .expect("count");
-    assert_eq!(total, 100);
+    // 各試行で別々の 2 つの credential ID（別の本人の登録と同じ本人の登録）が 1 行ずつ入る。
+    assert_eq!(total, 200);
     let dup_ids: i64 = sqlx::query_scalar(concat!(
         "SELECT count(*) FROM (SELECT credential_id FROM credentials ",
         "GROUP BY credential_id HAVING count(*) <> 1) t"

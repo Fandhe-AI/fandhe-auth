@@ -101,7 +101,14 @@ impl SigningKeyStore for Unit {
 impl AuditStore for Unit {}
 impl RevocationStore for Unit {}
 impl RateLimitStore for Unit {}
-impl IssuanceStore for Unit {}
+impl IssuanceStore for Unit {
+    fn issue_with_request_id(
+        &self,
+        _: &NewIssuance,
+    ) -> impl std::future::Future<Output = Result<IssuanceOutcome, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 
 fn assert_all<
     T: PrincipalStore
