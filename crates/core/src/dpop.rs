@@ -1,4 +1,4 @@
-//! DPoP proof の検証部（D1〜D9・D11・D12）の検査の区分と拒否の型。
+//! DPoP proof の検証部（D1〜D9・D11〜D13）の検査の区分と拒否の型。
 //!
 //! 役割: 本体の DPoP proof の検証部（自作。PoC-9 の `dpop` crate の後継）のうち、前半の検査 D1〜D6 を差し込む
 //! 「検査の枠」を持つ。対応は TASK-426、AGCR-11〜AGCR-16。呼び出し元は
@@ -13,8 +13,8 @@
 //!
 //! 順序: [`DpopCheck::FRONT_HALF`] は D1→D6 の一覧の順である。実行の順は spec に定めが無く、決まっているのは
 //! AGCR-17 の D7（署名の検証）がクレームの意味の検査より前であることだけ。D3 はクレームの有無と型だけを見る。
-//! クレームの意味の検査は、署名の検証の後に `SignedProof` を受けて行う。D8（`htm`）は `method`、D9（`htu`）は `htu`、D11（`iat`）は `iat`、D12（`ath`）は `ath` にある（AGCR-18〜AGCR-21）。
-//! D13 以降は後の段。対外の種類（`/token` の `invalid_dpop_proof`・下流の 401）への対応付けは `rejection` にある。
+//! クレームの意味の検査は、署名の検証の後に `SignedProof` を受けて行う。D8（`htm`）は `method`、D9（`htu`）は `htu`、D11（`iat`）は `iat`、D12（`ath`）は `ath`、D13（`cnf.jkt` の突き合わせ）は `cnf` にある（AGCR-18〜AGCR-22）。
+//! D14 以降は後の段。対外の種類（`/token` の `invalid_dpop_proof`・下流の 401）への対応付けは `rejection` にある。
 //!
 //! 作らないもの: この段に proof の受理を返す経路は無い（0 件）。依存（`Clock`・`ReplayStore` 等）を渡さずに
 //! 検証を呼ぶ入口も置かない（AGCR-56）。長さの上限の値は設定として TASK-428（AGCR-26）が宣言し、
@@ -29,7 +29,7 @@
 //! この型があることは AGCR-11〜AGCR-16 を満たしたことを意味しない（ACPT-7）。
 //!
 //! D1・D2 は `compact`、D3 は `claims`、D4・D5 は `header`、D6 の鍵の形は `jwk`、thumbprint は `thumbprint` にある。
-//! TODO(TASK-427): D13と、thumbprint の SHA-256・ES256 の検証の本番の実装の結線。TODO(TASK-428): D14 と長さの上限の設定。
+//! TODO(TASK-428): thumbprint の SHA-256・ES256 の検証の本番の実装の結線（crate は人が選ぶ）、D14 と長さの上限の設定。
 //! TODO(TASK-429): nonce の検査。TODO(TASK-430): 応答に載せる固定の語。
 //! TODO(TASK-777): 依存の口を受ける検証の入口。
 
@@ -38,11 +38,14 @@ use core::fmt;
 mod ath;
 mod base64url;
 mod claims;
+mod cnf;
 mod compact;
 #[cfg(test)]
 mod d11_tests;
 #[cfg(test)]
 mod d12_tests;
+#[cfg(test)]
+mod d13_tests;
 #[cfg(test)]
 mod d1_d2_tests;
 #[cfg(test)]
@@ -105,6 +108,8 @@ pub(crate) enum DpopCheck {
     Iat,
     /// D12: `ath` はアクセストークンの SHA-256 の base64url と完全一致（AGCR-21）。
     Ath,
+    /// D13: `cnf.jkt` は proof の鍵の thumbprint と完全一致（AGCR-22）。
+    CnfJkt,
 }
 
 impl DpopCheck {
@@ -118,16 +123,17 @@ impl DpopCheck {
         DpopCheck::Jwk,
     ];
 
-    /// 後半の検査の一覧。D7〜D9・D11・D12 を置き、後の段が足す。
-    pub(crate) const BACK_HALF: [DpopCheck; 5] = [
+    /// 後半の検査の一覧。D7〜D9・D11〜D13 を置き、後の段が足す。
+    pub(crate) const BACK_HALF: [DpopCheck; 6] = [
         DpopCheck::Signature,
         DpopCheck::Htm,
         DpopCheck::Htu,
         DpopCheck::Iat,
         DpopCheck::Ath,
+        DpopCheck::CnfJkt,
     ];
 
-    /// 検査の識別子（`D1`〜`D9`・`D11`・`D12`）。入力に依らない固定の文字列。
+    /// 検査の識別子（`D1`〜`D9`・`D11`〜`D13`）。入力に依らない固定の文字列。
     #[must_use]
     pub(crate) const fn id(self) -> &'static str {
         match self {
@@ -142,10 +148,11 @@ impl DpopCheck {
             DpopCheck::Htu => "D9",
             DpopCheck::Iat => "D11",
             DpopCheck::Ath => "D12",
+            DpopCheck::CnfJkt => "D13",
         }
     }
 
-    /// 対応するビヘイビア ID（`AGCR-11`〜`AGCR-21`）。入力に依らない固定の文字列。
+    /// 対応するビヘイビア ID（`AGCR-11`〜`AGCR-22`）。入力に依らない固定の文字列。
     #[must_use]
     pub(crate) const fn behavior_id(self) -> &'static str {
         match self {
@@ -160,6 +167,7 @@ impl DpopCheck {
             DpopCheck::Htu => "AGCR-19",
             DpopCheck::Iat => "AGCR-20",
             DpopCheck::Ath => "AGCR-21",
+            DpopCheck::CnfJkt => "AGCR-22",
         }
     }
 }
@@ -196,6 +204,8 @@ pub(crate) enum DpopError {
     Iat,
     /// D12 の拒否（`ath` が無い・アクセストークンの値と一致しない）。
     Ath,
+    /// D13 の拒否（`cnf.jkt` が無い・鍵の thumbprint と一致しない）。
+    CnfJkt,
 }
 
 impl DpopError {
@@ -214,6 +224,7 @@ impl DpopError {
             DpopError::Htu => DpopCheck::Htu,
             DpopError::Iat => DpopCheck::Iat,
             DpopError::Ath => DpopCheck::Ath,
+            DpopError::CnfJkt => DpopCheck::CnfJkt,
         }
     }
 }
@@ -234,6 +245,7 @@ impl fmt::Display for DpopError {
             DpopCheck::Htu => "dpop proof rejected (D9)",
             DpopCheck::Iat => "dpop proof rejected (D11)",
             DpopCheck::Ath => "dpop proof rejected (D12)",
+            DpopCheck::CnfJkt => "dpop proof rejected (D13)",
         };
         f.write_str(text)
     }
@@ -245,7 +257,7 @@ impl core::error::Error for DpopError {}
 mod tests {
     use super::*;
 
-    const ALL_ERRORS: [DpopError; 11] = [
+    const ALL_ERRORS: [DpopError; 12] = [
         DpopError::HeaderCount,
         DpopError::MalformedJwt,
         DpopError::RequiredClaims,
@@ -257,6 +269,7 @@ mod tests {
         DpopError::Htu,
         DpopError::Iat,
         DpopError::Ath,
+        DpopError::CnfJkt,
     ];
 
     fn index(c: DpopCheck) -> usize {
@@ -272,6 +285,7 @@ mod tests {
             DpopCheck::Htu => 8,
             DpopCheck::Iat => 9,
             DpopCheck::Ath => 10,
+            DpopCheck::CnfJkt => 11,
         }
     }
 
@@ -323,6 +337,7 @@ mod tests {
             DpopCheck::Htu,
             DpopCheck::Iat,
             DpopCheck::Ath,
+            DpopCheck::CnfJkt,
         ];
         for (err, check) in ALL_ERRORS.into_iter().zip(expected) {
             assert_eq!(err.check(), check);
@@ -358,6 +373,7 @@ mod tests {
             "Htu",
             "Iat",
             "Ath",
+            "CnfJkt",
         ];
         for (e, dbg) in ALL_ERRORS.into_iter().zip(debug) {
             assert_eq!(format!("{e:?}"), dbg);
