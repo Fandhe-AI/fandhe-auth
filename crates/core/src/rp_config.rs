@@ -19,7 +19,9 @@
 //! 本番の区分（`PKEY-17`・`PKEY-18`・`PKEY-40`）は、RP ID が正規形の DNS 名（2 ラベル以上・`localhost` でない）で、全ての origin が
 //! 正規形の `https://<host>[:<port>]` かつ host が RP ID と等しいか `.` + RP ID で終わる組だけを受理する。未実装の名前付き拒否
 //! （localhost #406・1 ラベル #407・http #408）は `ProductionRulesPending` で拒否する（fail-closed）。
-//! 公開サフィックスは #407 まで完全には判定できない。既知の 2 ラベルの形（`co.uk` 等）だけ拒否し、それ以外は受理されうる（`PKEY-19`）。本体は本番のホスト名の値を持たず、
+//! 公開サフィックスは #407 まで完全には判定できない。判定できるまでは fail-closed とし、3 ラベル未満の RP ID を全て拒否する
+//! （`co.uk`・`github.io` 等の 2 ラベルの公開サフィックスを漏れなく拒否し、2 ラベルの通常の登録ドメインも #407 まで拒否される）。
+//! 3 ラベル以上の公開サフィックス（例: `compute.amazonaws.com`）は #407 まで拒否できない既知の限界（`PKEY-19`）。本体は本番のホスト名の値を持たず、
 //! 値は組込み先が設定で渡す（当て込みは `TASK-200`）。試験の `auth.example.test` は仮の値。
 //! 開発の区分で拒否する「本番の RP ID を名乗り origin が localhost の組」は、`PKEY-18`・`PKEY-40` (b) の suffix の拒否と
 //! 衝突するため本番でも拒否のまま残す（`PKEY-17` の「同じ組は本番で受理」との食い違いは人の確認待ち）。
@@ -200,8 +202,9 @@ impl RpConfig {
                 if self.rp_id == "localhost" || self.rp_id.ends_with(".localhost") {
                     return reject(RejectReason::ProductionRulesPending);
                 }
-                // TODO(#407): 公開サフィックスの判定で置き換える。1 ラベルの RP ID と、既知の 2 ラベルの公開サフィックスの形を拒否する。
-                if !self.rp_id.contains('.') || looks_like_two_label_public_suffix(&self.rp_id) {
+                // TODO(#407): 公開サフィックスの判定（Public Suffix List）で置き換える。判定できるまでは fail-closed とし、
+                // 3 ラベル未満の RP ID（1 ラベル・`co.uk`・`github.io` 等の 2 ラベル）を全て拒否する（PKEY-19）。
+                if self.rp_id.split('.').count() < 3 {
                     return reject(RejectReason::ProductionRulesPending);
                 }
                 let mut parsed = Vec::with_capacity(self.origins.len());
@@ -224,16 +227,6 @@ impl RpConfig {
                 Ok(())
             }
         }
-    }
-}
-
-/// PKEY-19: `co.uk` のような ccTLD 配下の 2 ラベルの公開サフィックスの形（網羅ではない。完全な判定は #407）。
-/// 判定できない形は受理側に残るため、拒否の漏れは #407 まで既知の限界とする。
-fn looks_like_two_label_public_suffix(rp_id: &str) -> bool {
-    const SECOND_LEVEL: [&str; 8] = ["co", "com", "org", "net", "gov", "edu", "ac", "or"];
-    match rp_id.split_once('.') {
-        Some((sld, tld)) => tld.len() == 2 && !tld.contains('.') && SECOND_LEVEL.contains(&sld),
-        None => false,
     }
 }
 
@@ -545,7 +538,13 @@ mod tests {
     // PKEY-19: 2 ラベルの公開サフィックスの形は #407 が名前を付けるまで拒否。
     #[test]
     fn production_rejects_two_label_public_suffix_rp_id_until_407() {
-        for (rp_id, origin) in [("co.uk", "https://app.co.uk"), ("com.au", "https://com.au")] {
+        for (rp_id, origin) in [
+            ("co.uk", "https://app.co.uk"),
+            ("com.au", "https://com.au"),
+            ("github.io", "https://app.github.io"),
+            ("ne.jp", "https://app.ne.jp"),
+            ("go.jp", "https://app.go.jp"),
+        ] {
             assert_eq!(
                 reason(prod(rp_id, &[origin])),
                 RejectReason::ProductionRulesPending,
