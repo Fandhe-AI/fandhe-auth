@@ -5,6 +5,7 @@
 //! 方式の列挙（OIDC・OAuth・SAML）による分岐は数えない。結果が識別子で変わらないことは 6/8 の試験が見る。
 //!
 //! 除くもの: 行頭が `//` の行、`#[cfg(test)]` の付く項目、試験専用のファイル（名前の規約は `is_test_file`）。
+//! ただし本番の行の `#[path = "..."]` が指すファイルは、名前によらず走査する（`path_attr_targets`）。
 //! 外す口（許可リスト・環境変数・feature）は置かない（`DPOL-30`〜`DPOL-32`）。誤検出は語の一覧か名前を直して解く。
 //!
 //! 限界: 一覧に無い名前、`concat!`・マクロで組む名前、エスケープで書いた名前は見えない。
@@ -200,6 +201,37 @@ fn scan(src: &str) -> Vec<(usize, &'static str)> {
         .collect()
 }
 
+/// 本番の行の `#[path = "..."]` が指すファイル（宣言したファイルのあるディレクトリからの相対。簡易）。
+fn path_attr_targets(src: &str, file: &Path) -> Vec<PathBuf> {
+    let dir = file.parent().expect("親ディレクトリ");
+    production_lines(src)
+        .into_iter()
+        .filter_map(|(_, l)| {
+            let t = strip_line_comment(l).trim();
+            let rest = t.strip_prefix("#[path")?.trim_start().strip_prefix('=')?;
+            let (_, after) = rest.split_once('"')?;
+            let (rel, _) = after.split_once('"')?;
+            Some(dir.join(rel))
+        })
+        .collect()
+}
+
+/// `#[path]` で本番から参照されるファイルを、名前によらず対象へ足す（参照の先の参照も追う）。
+fn with_path_targets(mut files: Vec<(String, PathBuf)>) -> Vec<(String, PathBuf)> {
+    let mut i = 0;
+    while i < files.len() {
+        let (name, path) = files[i].clone();
+        let src = fs::read_to_string(&path).unwrap_or_else(|_| panic!("{name} を読めない"));
+        for t in path_attr_targets(&src, &path) {
+            if !files.iter().any(|(_, p)| p == &t) {
+                files.push((format!("{name} -> {}", t.display()), t));
+            }
+        }
+        i += 1;
+    }
+    files
+}
+
 fn body_files() -> Vec<(String, PathBuf)> {
     let mut v = Vec::new();
     for c in BODY_CRATES {
@@ -215,7 +247,7 @@ fn body_files() -> Vec<(String, PathBuf)> {
         }
         assert!(v.len() > before, "{c}: 走査するファイルが 0 件");
     }
-    v
+    with_path_targets(v)
 }
 
 #[test]
@@ -386,4 +418,29 @@ fn mod_declarations_with_visibility_or_comment_are_parsed() {
     }
     assert_eq!(mod_decl_name("pub fn f() {}"), None);
     assert_eq!(mod_decl_name("pub modem;"), None);
+}
+
+#[test]
+fn path_attribute_target_with_test_name_is_scanned() {
+    let src = "#[path = \"tests.rs\"]\nmod helper;\n#[cfg(test)]\n#[path = \"other.rs\"]\nmod o;\n";
+    let file = Path::new("/x/src/lib.rs");
+    assert_eq!(
+        path_attr_targets(src, file),
+        vec![PathBuf::from("/x/src/tests.rs")]
+    );
+
+    let dir = std::env::temp_dir().join(format!("no_idp_scan_{}", std::process::id()));
+    fs::create_dir_all(&dir).expect("temp dir");
+    let lib = dir.join("lib.rs");
+    let tests = dir.join("tests.rs");
+    fs::write(&lib, "#[path = \"tests.rs\"]\nmod helper;\n").expect("lib");
+    fs::write(&tests, "fn f() {\n    let google = 1;\n}\n").expect("tests");
+    let files = with_path_targets(vec![("lib.rs".into(), lib)]);
+    let found: Vec<_> = files
+        .iter()
+        .filter(|(_, p)| p == &tests)
+        .flat_map(|(_, p)| scan(&fs::read_to_string(p).expect("read")))
+        .collect();
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(found, vec![(2, "google")]);
 }
