@@ -80,8 +80,8 @@ ver_line cargo public-api
 log "${VER_LINE}"
 
 # sig_changed <base一覧> <今の一覧>: 同じ経路（最初の '(' の前まで）の公開関数で、const・unsafe を除いた署名（async の付け外しは違いに数える）が違うものの数を出す。
-# 引数の 'static を外す（制約の緩和）は互換なので同じとみなす（逆の厳しくする向きは違いに数える）。const 化・unsafe を外す変更、where 節・型引数の境界（緩和は互換）、引数名の変更は互換なので正規化で除き、違いに数えない。経路ごと無い行は数えない（主の担当）。
-# 限界（文字列の正規化）: 複数の 'static のうち一部だけ外す緩和は誤検知になる。境界を厳しくする変更は補完では見えず、主の cargo-semver-checks の担当。入れ子の括弧を含む境界・複雑な型は取りこぼし・誤検知がありうる（docs/records/task-717-versioning.md の 3 章）。
+# 引数ごとに 'static を外す（制約の緩和。一部の引数だけでもよい）は互換なので同じとみなす（逆の厳しくする向きは違いに数える）。const 化・unsafe を外す変更、where 節・型引数の境界（緩和は互換）、引数名の変更は互換なので正規化で除き、違いに数えない。経路ごと無い行は数えない（主の担当）。
+# 限界（文字列の正規化）: 境界を厳しくする変更は補完では見えず、主の cargo-semver-checks の担当。入れ子の括弧を含む境界・複雑な型は取りこぼし・誤検知がありうる（docs/records/task-717-versioning.md の 3 章）。
 sig_changed() {
   awk '
     function norm(l, i, h, t) {
@@ -92,10 +92,32 @@ sig_changed() {
       return l
     }
     function key(l, i) { sub(/^pub async fn /, "pub fn ", l); i = index(l, "("); return i ? substr(l, 1, i - 1) : l }
-    # 引数側だけの static 寿命を除く（戻り値は除かない）。基準の引数が static で今が緩い（互換）形を同じとみなす用。
-    function strip(l, j, a) { j = index(l, ") -> "); a = j ? substr(l, 1, j) : l; gsub(/\047static /, "", a); return j ? a substr(l, j + 1) : a }
-    FNR == NR { if ($0 ~ /^pub (const |unsafe |async )*fn /) { n = norm($0); cur[n] = 1; ck[key(n)] = 1 } next }
-    $0 ~ /^pub (const |unsafe |async )*fn / { n = norm($0); if ((key(n) in ck) && !(n in cur) && !(strip(n) in cur)) c++ }
+    # 署名を 頭・引数列・戻り値側 に分け、引数は最上位のカンマで割る（<>・()・[] の入れ子は割らない）。
+    function parse(l, p, i, j, k, d, ch, m, s) {
+      i = index(l, "("); p["h"] = substr(l, 1, i - 1); l = substr(l, i + 1)
+      j = index(l, ") -> "); if (!j) { j = 0; for (k = length(l); k > 0; k--) if (substr(l, k, 1) == ")") { j = k; break } }
+      p["t"] = substr(l, j); l = substr(l, 1, j - 1)
+      m = 0; d = 0; s = ""
+      for (k = 1; k <= length(l); k++) {
+        ch = substr(l, k, 1)
+        if (ch ~ /[<(\[]/) d++; else if (ch ~ /[>)\]]/ && !(ch == ">" && substr(l, k - 1, 1) == "-")) d--
+        if (ch == "," && d == 0) { p[++m] = s; s = "" } else s = s ch
+      }
+      if (length(s) || m) p[++m] = s
+      p["n"] = m
+    }
+    # 基準 b に対し c が互換か: 頭・戻り値側が同じで、引数ごとに同じ、または基準の引数の static 寿命だけを外した形（緩和は互換）。
+    function compat(b, c, pb, pc, i, x) {
+      parse(b, pb); parse(c, pc)
+      if (pb["h"] != pc["h"] || pb["t"] != pc["t"] || pb["n"] != pc["n"]) return 0
+      for (i = 1; i <= pb["n"]; i++) { x = pb[i]; gsub(/\047static /, "", x); if (pc[i] != pb[i] && pc[i] != x) return 0 }
+      return 1
+    }
+    FNR == NR { if ($0 ~ /^pub (const |unsafe |async )*fn /) { n = norm($0); cur[n] = 1; k = key(n); ck[k] = 1; cl[k, ++cn[k]] = n } next }
+    $0 ~ /^pub (const |unsafe |async )*fn / {
+      n = norm($0); k = key(n)
+      if ((k in ck) && !(n in cur)) { ok = 0; for (q = 1; q <= cn[k] && !ok; q++) if (compat(n, cl[k, q])) ok = 1; if (!ok) c++ }
+    }
     END { print c + 0 }
   ' "$2" "$1"
 }
@@ -221,6 +243,22 @@ self_test() {
   rm -rf "${fx}"
 }
 
+# 署名比較の単体の試験: 引数ごとの 'static の緩和（全部・一部）は互換で 0、厳しくする向き・別の型は 1。
+sig_unit_test() {
+  local b="${TMP}/sig-b.txt" n="${TMP}/sig-n.txt" got
+  printf "pub fn f(a: &'static str, b: &'static str) -> u32\n" >"${b}"
+  for c in "pub fn f(a: &str, b: &'static str) -> u32:0" "pub fn f(a: &'static str, b: &str) -> u32:0" "pub fn f(a: &str, b: &str) -> u32:0" "pub fn f(a: &'static str, b: &'static str) -> u32:0" "pub fn f(a: &str, b: &String) -> u32:1"; do
+    printf '%s\n' "${c%:*}" >"${n}"
+    got="$(sig_changed "${b}" "${n}")"
+    [ "${got}" = "${c##*:}" ] || { echo "error: sig unit test mismatch: ${c} got ${got}" >&2; exit 1; }
+  done
+  printf 'pub fn f(a: &str) -> u32\n' >"${b}"
+  printf "pub fn f(a: &'static str) -> u32\n" >"${n}"
+  got="$(sig_changed "${b}" "${n}")"
+  [ "${got}" = "1" ] || { echo "error: sig unit test mismatch: tightening got ${got}" >&2; exit 1; }
+}
+
+sig_unit_test
 self_test
 log "self-test passed"
 
