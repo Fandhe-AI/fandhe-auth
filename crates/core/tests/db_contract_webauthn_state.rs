@@ -75,7 +75,7 @@ fn id_and_payload_reject_empty_and_keep_bytes() {
     assert!(WebauthnStatePayload::new(vec![]).is_none());
     assert_eq!(id(&[1, 2]).as_bytes(), &[1, 2]);
     let s = state(b"a", 5, &[7, 8]);
-    assert_eq!(s.payload().as_bytes(), &[7, 8]);
+    assert_eq!(s.payload().expose(), vec![7, 8]);
     assert_eq!(s.expires_at_ms(), 5);
 }
 
@@ -83,6 +83,7 @@ fn id_and_payload_reject_empty_and_keep_bytes() {
 fn debug_does_not_print_values() {
     let s = state(&[171, 205], 99, &[222, 173]);
     let out = format!("{s:?} {:?} {:?}", id(&[171]), s.payload());
+    assert!(!out.contains("dead"), "{out}");
     for bad in ["171", "205", "222", "173", "0xab", "0xde", "["] {
         assert!(!out.contains(bad), "{out}");
     }
@@ -99,10 +100,12 @@ fn second_issue_is_rejected_and_first_kept() {
         block_on(s.issue_webauthn_state(&state(b"a", 99, b"y"))),
         Err(StoreError::Rejected(Rejection::AlreadyRegistered))
     );
-    assert_eq!(
-        block_on(s.consume_webauthn_state(&id(b"a"), 0)),
-        Ok(Some(state(b"a", 10, b"x")))
-    );
+    let got = block_on(s.consume_webauthn_state(&id(b"a"), 0))
+        .unwrap()
+        .unwrap();
+    assert_eq!(got.id().as_bytes(), b"a");
+    assert_eq!(got.expires_at_ms(), 10);
+    assert_eq!(got.payload().expose(), b"x".to_vec());
 }
 
 #[test]
@@ -114,25 +117,25 @@ fn consume_is_once_only() {
             .unwrap()
             .is_some()
     );
-    assert_eq!(
+    assert!(matches!(
         block_on(s.consume_webauthn_state(&id(b"a"), 9)),
         Err(StoreError::Rejected(Rejection::AlreadyConsumed))
-    );
+    ));
 }
 
 #[test]
 fn expired_is_rejected_at_and_after_expiry() {
     let s = Mem::default();
     block_on(s.issue_webauthn_state(&state(b"a", 10, b"x"))).unwrap();
-    assert_eq!(
+    assert!(matches!(
         block_on(s.consume_webauthn_state(&id(b"a"), 10)),
         Err(StoreError::Rejected(Rejection::Expired))
-    );
+    ));
     for now_ms in [11, 1000, i64::MAX] {
-        assert_eq!(
+        assert!(matches!(
             block_on(s.consume_webauthn_state(&id(b"a"), now_ms)),
             Err(StoreError::Rejected(Rejection::Expired))
-        );
+        ));
     }
     // 期限切れは状態を変えない: 期限前の時刻ならまだ消費できる。
     assert!(
@@ -145,5 +148,8 @@ fn expired_is_rejected_at_and_after_expiry() {
 #[test]
 fn unknown_id_is_none() {
     let s = Mem::default();
-    assert_eq!(block_on(s.consume_webauthn_state(&id(b"z"), 0)), Ok(None));
+    assert!(matches!(
+        block_on(s.consume_webauthn_state(&id(b"z"), 0)),
+        Ok(None)
+    ));
 }

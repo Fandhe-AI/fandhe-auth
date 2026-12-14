@@ -8,6 +8,8 @@
 use std::fmt;
 use std::future::Future;
 
+use fandhe_auth_secret::SecretString;
+
 use super::StoreError;
 
 /// state の ID（不透明なバイト列。仮称。`PKEY-9` の `state_id`）。比較はバイト列の完全一致。
@@ -38,27 +40,47 @@ impl fmt::Debug for WebauthnStateId {
     }
 }
 
-/// state の本体（challenge を含みうる不透明なバイト列。仮称）。
+/// state の本体（challenge を含みうる不透明なバイト列。仮称）。秘密値として扱う（暫定。人の判断待ち）。
 ///
-/// 空は作れない。`Debug` は値・長さを出さない（SECR-23）。`Display`・`Serialize` は実装しない。
+/// 空は作れない。値は `fandhe-auth-secret` の秘密値の型（`SecretString`）に 16 進で包んで持ち、生の `Vec<u8>` を欄に持たない
+/// （SECR-30・SECR-33）。取り出しは [`WebauthnStatePayload::expose`] だけ（SECR-16）。
+/// `Debug` は固定の文字列で値・長さを出す経路を持たず、`Display`・`Serialize`・`PartialEq` は実装しない（SECR-11・SECR-12・SECR-17）。
 /// 中身の形（種類・本人・webauthn-rs の state）は TASK-190 が決める。
-/// 未決（決める人は利用者）: challenge を秘密値の一覧（SECR-10・SECR-29）に入れるか。ここでは `Debug` を伏せるだけにしている。
-#[derive(Clone, PartialEq, Eq)]
-pub struct WebauthnStatePayload(Vec<u8>);
+/// 未決（決める人は利用者。ACPT-7）: challenge を秘密値の一覧（SECR-10・SECR-29）に入れるか。
+/// ここでは安全側で秘密値扱いにしており、暫定である。比較が要るなら定数時間の比較を secret 側に置く（この段では足さない）。
+#[derive(Clone)]
+pub struct WebauthnStatePayload(SecretString);
+
+const HEX: &[u8; 16] = b"0123456789abcdef";
 
 impl WebauthnStatePayload {
     /// 空なら `None`。
     pub fn new(bytes: Vec<u8>) -> Option<Self> {
         if bytes.is_empty() {
-            None
-        } else {
-            Some(Self(bytes))
+            return None;
         }
+        let mut hex = String::with_capacity(bytes.len() * 2);
+        for b in &bytes {
+            hex.push(char::from(HEX[usize::from(b >> 4)]));
+            hex.push(char::from(HEX[usize::from(b & 0x0f)]));
+        }
+        Some(Self(SecretString::new(hex)))
     }
 
-    /// 元のバイト列。
-    pub fn as_bytes(&self) -> &[u8] {
-        &self.0
+    /// 値を明示的に取り出す唯一の経路（SECR-16）。保存の直前だけで呼び、戻り値をログ・誤り・記録に渡さない。
+    pub fn expose(&self) -> Vec<u8> {
+        let h = self.0.expose().as_bytes();
+        (0..h.len())
+            .step_by(2)
+            .map(|i| (nibble(h[i]) << 4) | nibble(h[i + 1]))
+            .collect()
+    }
+}
+
+fn nibble(c: u8) -> u8 {
+    match c {
+        b'0'..=b'9' => c - b'0',
+        _ => c - b'a' + 10,
     }
 }
 
@@ -70,8 +92,8 @@ impl fmt::Debug for WebauthnStatePayload {
 
 /// 保存する state（仮称）。欄は private。
 ///
-/// 期限は UTC の Unix ミリ秒。`now_ms < expires_at_ms` のときだけ有効（AUDB-9）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 本体が秘密値扱いのため `PartialEq` は実装しない。期限は UTC の Unix ミリ秒。`now_ms < expires_at_ms` のときだけ有効（AUDB-9）。
+#[derive(Debug, Clone)]
 pub struct WebauthnState {
     id: WebauthnStateId,
     expires_at_ms: i64,
