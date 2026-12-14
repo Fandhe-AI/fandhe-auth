@@ -17,3 +17,20 @@
 
 - `AUDB-23` の 2026-12-03 の追記の「既定の値」を置くか（出典のある数値が無い）。
 - 数値の下限・上限（#5295）、全項目の一覧への追加（#5293）、`validate` からの呼び出しと拒否された設定で起動しないこと（#5294。実行は組込み先）。
+
+## 4/8（#787）多送信者の送出
+
+- ケース `ADB-14`（`outbox_lease_cases`）: 10,000 件を投入し、2 プロセス × 8 送信者が貸出 → 送出 → 完了を繰り返す（`AUDB-22` の強制終了なし）。
+  規模は `TASK-599`・PoC-1 の形。値は試験の値で要件の値ではない（`AUDB-23`）。時刻は固定で渡し、時計は読まない（`AUDB-16`）。
+- 合格の条件: 重複の送出（`jti` で数える）・取りこぼし・投入していない `jti`・完了の `false`・誤り・上限超過が 0 件、
+  全送信者の終了後に期限切れの取り直しで貸せる件が 0 件、送出の回数と `jti` の種類が投入の件数と一致。不合格の理由は件数だけを載せる。
+- 投入は試験準備専用の `OutboxNoticeSeed`（契約の操作ではない。記録の操作は `TASK-602`）。`cases()` の境界は変えていない。
+- 「2 プロセス」は、PostgreSQL の試験では接続プールを分けた 2 つの store で表す。OS のプロセスの分離は未実施で、SIGKILL の #788 で足す。
+  受け入れ条件の「2 プロセス」を満たしたかの判定は人に委ねる（`ACPT-7`）。
+- 偽の実装（`crates/db-tests/tests/outbox_lease_concurrent.rs`）と PostgreSQL 参照実装での合格は、`AUDB-22` の確定にも組込み先の合格にも数えない。
+- PostgreSQL 参照実装での実行（`outbox_lease_contract_pg`、`--ignored`、Docker）: 投入 10,000・送出 10,000・種類 10,000・重複 0・取りこぼし 0・
+  上限超過 0・取り直しで貸せる件 0（1 回の実行の結果）。
+  実行: 2026-12-14、`cargo test -p fandhe-auth-adapter-pg --locked --test outbox_lease_contract_pg -- --ignored`（`make it-db` が流す試験の 1 本）、終了コード 0。
+  出力は `seeded=10000 sent=10000 distinct=10000 duplicates=0 missing=0 unexpected=0 complete_false=0 errors=0 over_limit=0 leftover=0`、1 passed。
+- 公開の契約の追加（互換を保たない追加。`LIB-12`）: `contract::revocation` の `outbox_lease_cases` と trait `OutboxNoticeSeed`。
+- 残り: SIGKILL（#788）・変異 M14-1・M14-2（#789）・回復時間（#790）・重複の記録と再送の範囲（#791）。

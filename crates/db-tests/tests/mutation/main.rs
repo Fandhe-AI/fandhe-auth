@@ -6,6 +6,7 @@
 //! device_request の M5-1 は `device_request_m5_1`（TASK-591 4/4）。
 //! recovery_code の M4-1 は `recovery_code_m4_1`（TASK-590 4/4）。
 //! webauthn_state の M2-1・M2-2 は `webauthn_state_m2`（TASK-588 4/4）。
+//! signing_key の M17-1・M17-2 は `signing_key_m17`（TASK-600 6/6）。
 
 mod credential_m1_1;
 mod device_request_m5_1;
@@ -13,6 +14,7 @@ mod frame;
 mod frame_tests;
 mod recovery_code_m4_1;
 mod separate_autocommit;
+mod signing_key_m17;
 mod split_read_write;
 mod webauthn_state_m2;
 
