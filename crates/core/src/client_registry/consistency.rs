@@ -547,4 +547,112 @@ mod tests {
         let found = check_consistency(&ConsistencyInput::new(&regs, &l));
         assert_eq!(ids(&found), ["ABC", "abc"]);
     }
+
+    // 以降の ocl62_ 試験は、有効/無効の仮の扱いを固定する（OCL-62。決めるのは人。ACPT-7）。
+    fn kinds(found: &[Inconsistency<'_>]) -> Vec<(String, InconsistencyReason)> {
+        found
+            .iter()
+            .map(|f| (f.client_id().as_str().to_owned(), f.reason()))
+            .collect()
+    }
+
+    #[test]
+    fn ocl62_check_consistency_returns_empty_for_consistent_set() {
+        // 仮の扱いを固定する試験。一覧の順と登録の順を変える。
+        let a = reg_marked("a", true);
+        let b = reg_marked("b", true);
+        let c = reg_marked("c", true);
+        let n = reg_marked("n", false);
+        let regs = [
+            RegisteredClient::new(&a, true),
+            RegisteredClient::new(&b, true),
+            RegisteredClient::new(&n, true),
+            RegisteredClient::new(&c, true),
+        ];
+        let l = [
+            listed("c", true, 1, 2),
+            listed("a", true, 3, 4),
+            listed("b", true, 5, 6),
+        ];
+        assert!(check_consistency(&ConsistencyInput::new(&regs, &l)).is_empty());
+    }
+
+    #[test]
+    fn ocl62_check_consistency_returns_empty_for_empty_input() {
+        // 仮の扱いを固定する試験。
+        assert!(check_consistency(&ConsistencyInput::new(&[], &[])).is_empty());
+    }
+
+    #[test]
+    fn ocl62_consistent_pair_is_empty_for_every_enabled_combination() {
+        // 仮の扱い: 登録と一覧の有効/無効の食い違いを第 3 の理由として返さない。
+        let a = reg_marked("a", true);
+        for reg_enabled in [true, false] {
+            for listed_enabled in [true, false] {
+                let regs = [RegisteredClient::new(&a, reg_enabled)];
+                let l = [listed("a", listed_enabled, 1, 2)];
+                let input = ConsistencyInput::new(&regs, &l);
+                assert!(
+                    check_consistency(&input).is_empty(),
+                    "reg_enabled={reg_enabled} listed_enabled={listed_enabled}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ocl62_disabled_listed_entry_counts_as_listed_for_b() {
+        // 仮の扱い: 一覧側の無効の項目も (B) では「一覧にある」と数える（報告する側に倒していない規則）。
+        let a = reg_marked("a", true);
+        let regs = [RegisteredClient::new(&a, true)];
+        let l = [listed("a", false, 1, 2)];
+        let input = ConsistencyInput::new(&regs, &l);
+        assert!(find_marked_without_listing(&input).is_empty());
+        assert!(check_consistency(&input).is_empty());
+    }
+
+    #[test]
+    fn ocl62_disabled_flags_do_not_suppress_mismatches() {
+        // 仮の扱い: 有効/無効は (A)(B) の結果を抑えない。
+        let x = reg_marked("x", false);
+        let y = reg_marked("y", true);
+        for enabled in [true, false] {
+            let regs = [
+                RegisteredClient::new(&x, enabled),
+                RegisteredClient::new(&y, enabled),
+            ];
+            let l = [listed("x", enabled, 1, 2)];
+            let found = check_consistency(&ConsistencyInput::new(&regs, &l));
+            assert_eq!(
+                kinds(&found),
+                [
+                    ("x".to_owned(), InconsistencyReason::ListedWithoutMark),
+                    ("y".to_owned(), InconsistencyReason::MarkedWithoutListing),
+                ],
+                "enabled={enabled}"
+            );
+        }
+    }
+
+    #[test]
+    fn ocl62_disabled_registration_is_judged_like_enabled() {
+        // 仮の扱い: 無効の登録も有効と同じ規則で判定する。
+        let on = reg_marked("on", true);
+        let off = reg_marked("off", true);
+        let plain = reg_marked("plain", false);
+        let regs = [
+            RegisteredClient::new(&on, false),
+            RegisteredClient::new(&off, false),
+            RegisteredClient::new(&plain, false),
+        ];
+        let l = [listed("on", true, 1, 2), listed("plain", true, 3, 4)];
+        let found = check_consistency(&ConsistencyInput::new(&regs, &l));
+        assert_eq!(
+            kinds(&found),
+            [
+                ("plain".to_owned(), InconsistencyReason::ListedWithoutMark),
+                ("off".to_owned(), InconsistencyReason::MarkedWithoutListing),
+            ]
+        );
+    }
 }
