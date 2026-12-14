@@ -1,5 +1,5 @@
 //! PostgreSQL 参照実装の一意制約の確認（TASK-587 2/4。AUDB-8）。Docker が要るので `#[ignore]`。
-//! 参照実装での合格で、組込み先の実装の合格に数えない（ACPT-7）。別の本人は #716、並行は credential_contract_pg.rs。
+//! 参照実装での合格で、組込み先の実装の合格に数えない（ACPT-7）。並行は credential_contract_pg.rs。
 
 use fandhe_auth_adapter_pg::{PgCredentialStore, install_schema};
 use fandhe_auth_core::db_contract::{
@@ -65,6 +65,11 @@ async fn duplicate_credential_id_is_rejected_by_unique_constraint() {
     // (b) 重複は登録済みの拒否。
     assert_eq!(
         store.register_credential(&new_cred(1, 7)).await,
+        Err(StoreError::Rejected(Rejection::AlreadyRegistered))
+    );
+    // 別の本人からの同じ ID も登録済みの拒否。
+    assert_eq!(
+        store.register_credential(&new_cred(2, 7)).await,
         Err(StoreError::Rejected(Rejection::AlreadyRegistered))
     );
 
