@@ -1,5 +1,5 @@
 //! ADB-17（AUDB-24）の退役した kid と同時の切替のケースを、試験専用の偽の実装で確かめる（TASK-600 3/6・5/6）。
-//! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。変異フレームでの M17-1・M17-2 は #798。
+//! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。変異フレームでの M17-1・M17-2 は `tests/mutation/signing_key_m17.rs`。
 
 use fandhe_auth_core::db_contract::{
     NewSigningKey, Rejection, SigningKeyId, SigningKeyStore, StoreError,

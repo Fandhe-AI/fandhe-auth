@@ -1,6 +1,6 @@
 //! 領域「署名鍵」の契約テストの本体（TASK-600。ADB-17 の登録は 2/6、退役した kid の拒否は 3/6、同時の切替は 5/6）。
 //!
-//! 戻り値だけで判定する。行そのものと退役時刻の鎖は参照実装の試験が持つ。変異は #798。
+//! 戻り値だけで判定する。行そのものと退役時刻の鎖は参照実装の試験が持つ。変異 M17-1・M17-2 は `tests/mutation/signing_key_m17.rs`。
 
 use super::{StoreFuture, join_all};
 use crate::runner::{Case, CaseFuture};
@@ -9,7 +9,6 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_core::signing_alg::SigningAlg;
 
-// TODO(TASK-600): 残りは #798（変異）。
 /// 退役した kid の登録・同時の切替を試す回数（ADB-17）。
 const ATTEMPTS: usize = 100;
 /// 同時に出す切替の本数（ADB-17）。
