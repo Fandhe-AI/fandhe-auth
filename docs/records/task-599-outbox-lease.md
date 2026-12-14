@@ -33,7 +33,7 @@
   実行: 2026-12-14、`cargo test -p fandhe-auth-adapter-pg --locked --test outbox_lease_contract_pg -- --ignored`（`make it-db` が流す試験の 1 本）、終了コード 0。
   出力は `seeded=10000 sent=10000 distinct=10000 duplicates=0 missing=0 unexpected=0 complete_false=0 errors=0 over_limit=0 leftover=0`、1 passed。
 - 公開の契約の追加（互換を保たない追加。`LIB-12`）: `contract::revocation` の `outbox_lease_cases` と trait `OutboxNoticeSeed`。
-- 残り: SIGKILL（#788）・変異 M14-1・M14-2（#789）・回復時間（#790）・重複の記録と再送の範囲（#791）。
+- 残り: SIGKILL（#788）・変異 M14-1・M14-2（#789。下の 6/8 で済み）・回復時間（#790）・重複の記録と再送の範囲（#791）。
 
 ## 5/8（#788）SIGKILL からの回復
 
@@ -56,3 +56,20 @@
 - 未実施・未検証: 回復時間の最大値と期限以下かの記録は #790（`AUDB-23`）、変異の検知は #789、重複の記録と再送の範囲は #791。
 - 参照実装・偽の実装での合格は、`AUDB-22` の確定にも組込み先の合格にも数えない（`ACPT-7`）。「2 プロセス」の充足と名前の確定の判定は人に委ねる。
 - 公開の契約の追加（互換を保たない追加。`LIB-12`）: `run_outbox_sender`・`OutboxSendStep`・`OutboxSenderOutcome`・`OutboxKillTally`・`tally_outbox_sends_after_kill`。
+
+## 6/8（#789）変異 M14-1・M14-2
+
+- 足したケース: `ADB-14/abandoned-lease`（`outbox_lease_cases` の 2 件目。id・名前は仮称で人が確定する）。
+  止める側 8 本が各 100 件を完了した後の次の貸出で完了せずに止まり、期限ちょうど（`now = NOW_MS + 貸出の期限`）で生き残り 8 本が回収する。
+  止めた時に貸出を持っていた全件が生き残りの送出に現れ、取り直しで貸せる件が 0 であることを `is_clean_after_kill` で見る。止める前の状態が作れない実行は不合格にする。
+  プロセス内で止める〔モック〕の再現で、SIGKILL は #788 の adapter-pg の試験が持つ。試験の値（投入 2,000 件・100 件・8 本）は要件の値ではない（`AUDB-23`）。
+- 足した理由: 今の表（`ADB-14` だけ）は強制終了なしで期限切れの未完了の行が生じず、M14-2 が合格する。偽の実装 `Fake::no_reclaim` は `ADB-14` に合格し、
+  新ケースだけが不合格になる（`outbox_lease_concurrent` の `store_that_never_reclaims_fails_only_the_abandoned_lease_case`）。契約テストの是正で、変異は緩めていない（`AUDB-4`）。
+- 変異（PoC の表どおり。`tests/mutation/outbox_lease_m14.rs`）: M14-1 は取り出しから行ロックと貸出を外し未完了の先頭を読むだけにする、M14-2 は期限が切れた行を再び取り出さない。
+- 検知の結果（模擬の保存。対照は 2 件全て合格）: M14-1 は `ADB-14` で不合格、M14-2 は `ADB-14/abandoned-lease` だけで不合格。対照を変異として流すと未検知。
+  実行: `cargo test -p fandhe-auth-db-tests --locked --test mutation outbox`、終了コード 0、5 passed。
+- 〔モック〕での検知で、`AUDB-22` の確定にも組込み先の合格にも数えない（`ACPT-7`）。PG の表に当てる検知の全数は `TASK-627`。
+- PostgreSQL 参照実装（`outbox_lease_contract_pg`、`--ignored`、Docker）: 表 2 件とも合格、続く 2 プロセス版も重複 0・取りこぼし 0。
+  実行: 2026-12-14、終了コード 0、1 passed。
+- 公開の契約の変更（互換を保たない変更。`LIB-12`）: `outbox_lease_cases` のケースが 1 件から 2 件になった。件数を固定する実装側の試験は `(2, 0)` に直した。
+- 残り: 回復時間（#790）、重複の記録と再送の範囲（#791）。
