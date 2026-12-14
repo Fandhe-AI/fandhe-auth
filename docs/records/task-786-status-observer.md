@@ -102,6 +102,36 @@
 
 ## 2/10 型と trait（#5687）
 
+`crates/core/src/status_observer.rs`（module 名は仮称）に型と `observe` だけの trait を置いた。名前は全て仮称〔提案〕で、
+この型があることは `RVPG-62`・`AVLB-39` を満たしたことを意味しない（CG-2・`ACPT-7`）。
+
+### 作ったもの
+
+| 型・trait（仮称） | 出典 | 備考 |
+| --- | --- | --- |
+| `AuthStatusObserver::observe` | `RVPG-62` (1)(6)(7) | `&self` だけを取り、`AuthStatus` を返す。保存のポート・`Clock`・`Rng` を引数に取らず、失敗しない。`probe` と既定の実装つきのメソッドは置かない（`HOST-23`） |
+| `StatusSnapshot` | `RVPG-62` (3) | DB の状態・件数・失効の状態・作った時刻（UTC ミリ秒）。`Default` なし |
+| `DbState`・`PendingNotices`・`RevocationState` | `RVPG-62` (3) | 4 値・不明を 0 と区別する件数・世代と版（不明あり）。`#[non_exhaustive]` |
+| `RevocationGeneration`・`AppliedVersion` | `RVPG-62` (3) | 中身は仮の `u64`。形は 5/10 で決める |
+| `AuthStatus`・`SnapshotAge` | `RVPG-62` (6)・`AVLB-39` (1) | `Result` で包まない。インスタンス ID は両方の行を満たすため含める |
+| `IssuanceHalt`・`HaltReason`・`HaltedOperation(s)` | `AVLB-39` (1)(2)・`AVLB-15`〜`AVLB-18`・`ORST-17` | 止めた操作は整列・重複なし・空を拒む |
+| `InstanceId` | `AVLB-39` (2) | `Rng` から 16 バイト。失敗時は値を作らない（`HOST-2`）。表示は小文字の 16 進 32 文字 |
+
+crate 内（`pub(crate)`）にとどめた。置き場と公開の判断（1/10 の 5 章 1・2）が人の判断待ちで、公開は公開 API の追加になるため。
+
+### 作らなかったもの（受け持つ段）
+
+`probe`（3/10・4/10）、古さの計算（6/10）、世代と版の形（5/10）、設定の検査（7/10）、イベントの欄と再送（8/10）、
+契約テスト（9/10）、使い方の文書（10/10）、停止の判定そのもの。
+
+### 未決（人が決める）
+
+- 置き場・公開・`Clock` の受け方（1/10 の 5 章 1・2 のまま）。
+- 停止の状態を誰が書くか（同 5 章 5）。
+- 古さで不明にする対象に停止の状態を含めるか（行の間の差。6/10 で伺う。今は古さで包まない独立の欄）。
+- `HaltedOperation` に `AVLB-16` の 2026-12-12 追記の対象を足すか（`CLAUDE.md` の「規約に反映しない点」との関係を伺う。列挙は `#[non_exhaustive]` で、足すのは互換を保つ追加）。
+- 16 進の大文字小文字は spec に無く、小文字を選んだ（Claude の選択）。
+
 ## 3/10 `probe`（#5688）
 
 ## 4/10 `probe` の同時実行（#5689）
