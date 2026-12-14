@@ -172,11 +172,32 @@
   `CompleteRejectReason::FlowMismatch` の `TODO(TASK-730)`（`PLG-2` の (2)）は `nonce` の区分とは別で、この段では触らず、どの段に割り当てるかは人の判断。
 - 確かめたコマンド: `make lint`・`make test`・`make check`・`make secret-scan` がいずれも終了コード 0。セキュリティ監査（`security-auditor`）は未実施（自己確認のみ）。試験の合格（〔モック〕）は `PLG-7` を満たした証拠ではなく、ステータスは検討中のまま（`CG-2`・`ACPT-7`）。
 
-## 7/8 以降（見出しだけ）
+## 7/8 PKCE と nonce の負の試験（#5462）
 
-- 2/8（#5457）・3/8（#5458）・4/8（#5459）・5/8（#5460）・6/8（#5461）: 前の節に書いた
-- 7/8（#5462）
-- 8/8（#5463）
+- 足したもの: `crates/core/src/external_login/pkce_nonce_negative_tests.rs`（名前は仮称〔提案〕。試験だけで、本番のコードは変えていない）。
+  100 は `PLG-7` の操作の件数。`PLG-6` 側は同じ数に揃えた試験の量で、要件の値ではない。値は実行時に作り、ソースに直書きしない。
+- 試験と操作の対応（負の場合はすべて受理 0 件。対照の正の場合は全件通る）:
+
+| 操作 | 今回の試験 | 既にある試験 |
+| --- | --- | --- |
+| `PLG-7` 一致（対照） | `plg7_matching_nonce_passes_100` | `plg7_matching_nonce_passes` |
+| `PLG-7` 不一致 | `plg7_mismatched_nonce_rejected_100` | `plg7_mismatched_nonce_is_rejected` |
+| `PLG-7` 欠落・空 | `plg7_missing_nonce_rejected_100`（口は呼ばれない） | `plg7_missing_nonce_is_rejected_without_port_call` |
+| `PLG-7` 別の流れの値 | `plg7_other_flow_nonce_rejected_100` | `plg7_other_flow_nonce_is_rejected` |
+| `PLG-42` OAuth の流れ | `plg42_oauth_flow_rejects_any_nonce_100` | `plg42_oauth_flow_never_passes_nonce_check` |
+| `PLG-6` 交換の一致（対照） | `plg6_matching_verifier_exchange_accepted_100` | `plg6_roundtrip_exchange_succeeds` |
+| `PLG-6` 不一致の verifier | `plg6_mismatched_verifier_exchange_never_accepted_100` | `plg6_mismatched_verifier_is_not_accepted` |
+| `PLG-6` 復号の失敗・形の不正 | `plg6_unopenable_or_malformed_verifier_fails_closed` | `plg6_open_failure_and_malformed_fail_closed` |
+| `PLG-6` 認可の要求の S256 と challenge | `plg6_authorization_request_without_valid_s256_rejected_100`（17 の不正な形） | `plg6_authorization_request_requires_exactly_s256_and_matching_challenge` |
+| `PLG-32`・`THRT-25` 外向きの形 | `plg32_rejection_surface_is_uniform_across_reasons` | 同 |
+
+- 乱数の代替を `Counter`（呼び出し回数を書く）にした理由: 既存の `Seq` は 256 バイトで周期があり、流れどうしの値が重なって「別の流れの値」が一致扱いになりうる。
+  前提として 100 の流れの `nonce` と challenge が互いに異なることも試験する。
+- 変異の確認: 別の流れの提示を自分の `nonce` に替えると `plg7_other_flow_nonce_rejected_100` が落ちることを手元で確かめた（確かめたら戻し、コミットしていない）。
+- core の試験で確かめられない残り: 定数時間の比較（組込み先の口と契約テスト）、verifier を `FlowState` に残さずに送る Plugin（`TASK-714`・`TASK-739`）、S256 に対応しない IdP の登録の拒否（`TASK-743`）、本物の IdP（MS-10）、口の公開（`TASK-793`）。
+  `CompleteRejectReason::FlowMismatch` の `TODO(TASK-730)` は触らない（どの段に当てるかは人の判断）。
+- 確かめたコマンド: `make lint`・`make test`・`make check`・`make secret-scan` がいずれも終了コード 0。セキュリティ監査（`security-auditor`）は未実施（自己確認のみ）。試験の合格（〔モック〕）は `PLG-6`・`PLG-7` を満たした証拠ではなく、ステータスは検討中のまま（`CG-2`・`ACPT-7`）。
+- 8/8（#5463）: 使い方の文書（見出しだけ）。
 
 ## 判定（人が記入。AI は埋めない）
 
