@@ -42,6 +42,7 @@ description: >
   - `crates/core/src/external_login/flow_store_tests.rs` の `KeyMap`（`SecretString` で提示された `state` を保持する試験専用の代替の口。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）と `IgnoresExpiry`（`FlowState` を持つ試験専用の保存先。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）
   - `crates/core/src/external_login/flow_state_tests.rs` の `Holder`（`BrowserBinding` 経由で秘密値を持つ試験専用の入れ物。関数内の非公開の型。SECR-10・SECR-29・SECR-32）
   - `fandhe-auth-core` の `ConnectionSecrets`（`crates/core/src/secret_provider.rs`。`SecretString` を持つ。SECR-10・SECR-29）
+  - `fandhe-auth-core` の `Swapped<T>`（`crates/core/src/external_login/secrecy_mutation_tests.rs`。試験 module の非公開の型。実行時に作るダミー値だけを入れ、`SecretString` の版は 0 件、生の型の版は走査の陽性対照。SECR-10・SECR-29・SECR-32。試験専用の入れ物）
   - `crates/core/src/secret_provider.rs` の試験内の `Holder`（`ConnectionSecrets` 経由で秘密値を持つ試験専用の入れ物。関数内の非公開の型。SECR-10・SECR-29・SECR-32）
   - `crates/core/src/secret_provider.rs` の試験内の `Two`（`SecretString` を 2 つ持つ試験用プロバイダー。試験 module 内の非公開の型。SECR-10・SECR-29・SECR-32）
   - `crates/core/tests/plugin_stateless.rs` の `Flow`・`FakeIdp`（`Flow` は `SecretString` を 3 つ持ち、`FakeIdp` は `Flow` を持つ試験専用の入れ物。試験ファイル内の非公開の型。`Debug` は実装しない。SECR-10・SECR-29・SECR-32）
