@@ -37,14 +37,14 @@ async fn contract_case_passes_and_leaves_one_row_per_request_id() {
     )
     .await;
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (1, 0));
+    assert_eq!((report.executed(), report.failed()), (2, 0));
 
-    // ケースは 2 つの要求 ID を発行し、どちらも 1 行のまま。
+    // ケースは 3 つの要求 ID を発行し（発行 2・照会 1）、どれも 1 行のまま。照会は書かない。
     let total: i64 = sqlx::query_scalar("SELECT count(*) FROM issuances")
         .fetch_one(&pool)
         .await
         .expect("count");
-    assert_eq!(total, 2);
+    assert_eq!(total, 3);
     let dup: i64 = sqlx::query_scalar(concat!(
         "SELECT count(*) FROM (SELECT request_id FROM issuances ",
         "GROUP BY request_id HAVING count(*) <> 1) t"

@@ -185,6 +185,12 @@ impl IssuanceStore for Unit {
     > + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
+    fn issuance_exists(
+        &self,
+        _: &fandhe_auth_core::db_contract::IssuanceRequestId,
+    ) -> impl std::future::Future<Output = Result<bool, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
 }
 
 fn block_on<F: Future>(fut: F) -> F::Output {
@@ -237,10 +243,10 @@ fn credential_table_has_one_case_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn issuance_table_has_one_case_and_unknown_is_a_failure() {
+fn issuance_table_has_two_cases_and_unknown_is_a_failure() {
     // 成否不明（Unknown）を発行の成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::issuance::cases());
-    assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
+    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
 }
 
 #[test]
