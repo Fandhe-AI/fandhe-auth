@@ -173,6 +173,9 @@ pub(crate) fn outbox_lease_ms(config: &AuthConfig) -> Result<NonZeroU32, OutboxL
 ///
 /// 操作は必須で、本体の無い実装は通らない（既定の実装で緩めない。HOST-23）。
 ///
+/// 通知は at-least-once で、重複の送出はありうる。受け側は `jti` で冪等にする（`AUDB-23`）。
+/// 失敗した送出の再送・試行の回数・打ち切りはこの trait に持たない（`AUDB-22` が `RVPG-28`〜`RVPG-37` へ分ける）。
+///
 /// ```compile_fail
 /// use fandhe_auth_core::db_contract::RevocationStore;
 /// struct Unit;

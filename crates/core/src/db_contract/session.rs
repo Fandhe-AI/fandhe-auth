@@ -160,7 +160,8 @@ pub trait SessionStore: Send + Sync {
     /// - 対象: 引数の `origin` の接続 ID で確立した未失効のセッション。`principal` が `Some` ならその本人の分だけ。
     ///   他の接続・`OtherMethod`（passkey など）で確立したものは変えない（`Q-2026-10-30-11` の (a)）。
     /// - 系譜の資格情報（refresh など）: 同じ接続で確立したものも同じ単位で失効させるのが AUDB-78 の期待。
-    ///   その結線は後続の段（TASK-795 5/6）で扱い、この操作だけで満たしたと読まない。
+    ///   系譜の失効の確かめは db-tests の `lineage_revocation_cases`（`AUDB-78/lineage`）と変異 `A-C1` の検知の試験が持つ。
+    ///   系譜の資格情報の契約の操作は TASK-594 で足す。この操作だけで満たしたと読まない。
     /// - 条件: `revoked_at` が無い行にだけ `revoked_at = at_ms` を立てる。既に立っている値は動かさず、戻さない。
     /// - 記録: 状態の変更と [`Recorded`] の記録を 1 つの原子的な操作で書く。記録を書けないときは操作ごと失敗にし、
     ///   状態を残さない（HOST-11・HOST-12・AUDB-47・AUDB-62）。呼び出し側は種別に `ChangeKind::Revocation` を含める。

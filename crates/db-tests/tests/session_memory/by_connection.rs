@@ -7,7 +7,9 @@ use fandhe_auth_core::db_contract::{
     ChangeKind, PrincipalId, Recorded, SessionId, SessionOrigin, SessionOriginRevocation,
     SessionRevocation, SessionStore, StoreError,
 };
-use fandhe_auth_db_tests::contract::session::{SessionSeed, connection_revocation_cases};
+use fandhe_auth_db_tests::contract::session::{
+    SessionLineageSeed, SessionSeed, connection_revocation_cases, lineage_revocation_cases,
+};
 use fandhe_auth_db_tests::runner::{Report, run_cases};
 use std::future::Future;
 
@@ -28,6 +30,16 @@ fn contract_connection_revocation_cases_pass_on_memory() {
     let r = run(MemorySessionStore::new);
     assert_eq!(r.executed(), 4, "{:?}", r.outcomes);
     assert_eq!(r.failed(), 0, "{:?}", r.outcomes);
+}
+
+#[test]
+fn contract_lineage_revocation_cases_pass_on_memory() {
+    let r = block_on(run_cases(
+        "memory",
+        MemorySessionStore::new,
+        &lineage_revocation_cases(),
+    ));
+    assert_eq!((r.executed(), r.failed()), (1, 0), "{:?}", r.outcomes);
 }
 
 /// 内側の実装を包み、失効の操作だけを差し替える試験用の型。
@@ -52,6 +64,22 @@ impl SessionSeed for Wrapped {
         origin: &SessionOrigin,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.inner.seed_session(id, principal, origin)
+    }
+}
+
+impl SessionLineageSeed for Wrapped {
+    fn seed_lineage_credential(
+        &self,
+        session: &SessionId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.seed_lineage_credential(session)
+    }
+
+    fn lineage_credential_revoked(
+        &self,
+        session: &SessionId,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        self.inner.lineage_credential_revoked(session)
     }
 }
 
@@ -113,4 +141,17 @@ fn revocation_that_ignores_connection_fails_connection_case() {
     });
     let failed = failed_ids(&r);
     assert!(failed.contains(&"AUDB-78/connection"), "{:?}", r.outcomes);
+}
+
+#[test]
+fn noop_revocation_fails_the_lineage_case() {
+    let r = block_on(run_cases(
+        "memory",
+        || Wrapped {
+            inner: MemorySessionStore::new(),
+            mode: Mode::Noop,
+        },
+        &lineage_revocation_cases(),
+    ));
+    assert_eq!((r.executed(), r.failed()), (1, 1), "{:?}", r.outcomes);
 }

@@ -31,6 +31,8 @@ pub enum Shape {
     SkipsExpiredReclaim,
     /// 要求 ID の一意制約と再試行の前の照会を外し、切断の後に同じ発行を再実行する（AUDB-28）。
     DropsRequestIdUniqueness,
+    /// 接続の無効化でセッションは失効させ、系譜の資格情報を失効させない（AUDB-78。変異 A-C1）。
+    SkipsLineageRevocation,
 }
 
 /// 壊した実装の記述。`targets` はこの変異を捕まえるべきケースの id（AUDB-4）。
