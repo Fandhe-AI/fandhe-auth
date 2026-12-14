@@ -65,7 +65,7 @@ base の木で、対象は core・secret・db-tests・client・plugin-oidc の `
 | (c) 認証イベント ID | `auth_?event_?id｜AuthEventId｜認証イベント ID｜evt` | 0 件 |
 | (d) 外へ出す形・カーソル | `AuditRecordView｜Cursor｜カーソル` | 0 件 |
 | (e) 照会の口 | `fn (read｜list｜query｜export｜find｜get)…audit` | `read_back_audit_entries` の 1 件（試験専用） |
-| (g) 公開 API の道具での一覧 | `cargo public-api` | 未検証（道具が無い。2/4 で扱う） |
+| (f) 公開 API の道具での一覧 | `cargo public-api` | 未検証（道具が無い。2/4 で扱う） |
 
 行数は `git grep -n` の行の数で、`#[cfg(test)]` の中の行を含みうる。ファイル別の数は再実行で照合できる。
 
