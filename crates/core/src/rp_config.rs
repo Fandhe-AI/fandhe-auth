@@ -22,7 +22,7 @@
 //! 公開サフィックスの RP ID（Public Suffix List の項目そのもの。ICANN・private の両方。`com`・`co.jp`・`herokuapp.com`・
 //! `cloudfront.net` 等と、1 ラベルの名前）は `psl` 2.1.278（版は固定。利用者の決定 2026-12-14）で判定し、
 //! `ProductionRpIdPublicSuffix` で拒否する（`PKEY-19`。#407）。リストに無い末尾ラベル（`test` 等）の名前そのものも 1 ラベルなので拒否し、
-//! その下位（`example.test` 以下）は登録可能なドメインとして受理する。リストは `psl` の版に固定される（更新は依存の更新で行う）。
+//! その下位（`example.test` 以下）は登録可能なドメインとして受理する。公開サフィックスの一覧は `psl` の版で決まり、組込み先は lock の更新で新しくできる。古い一覧は新しい接尾辞を登録可能と判定する。
 //! 開発の区分は RP ID が `localhost` の 1 つだけを受理するため、公開サフィックスは常に拒否される（`localhost` は特例）。
 //! 本体は本番のホスト名の値を持たず、値は組込み先が設定で渡す（当て込みは `TASK-200`）。試験の `auth.example.test` は仮の値。
 //! 開発の区分で拒否する「本番の RP ID を名乗り origin が localhost の組」は、`PKEY-18`・`PKEY-40` (b) の suffix の拒否と
@@ -206,8 +206,8 @@ impl RpConfig {
                 if self.rp_id == "localhost" || self.rp_id.ends_with(".localhost") {
                     return reject(RejectReason::ProductionRulesPending);
                 }
-                // PKEY-19: 公開サフィックスそのものの RP ID を拒否する。
-                if is_public_suffix(&self.rp_id) {
+                // PKEY-19: 公開サフィックスそのものの RP ID を拒否する。1 ラベルは常に公開サフィックスなので明示して拒否する。
+                if self.rp_id.split('.').count() < 2 || is_public_suffix(&self.rp_id) {
                     return reject(RejectReason::ProductionRpIdPublicSuffix);
                 }
                 let mut parsed = Vec::with_capacity(self.origins.len());
@@ -227,6 +227,13 @@ impl RpConfig {
                 {
                     return reject(RejectReason::ProductionRpIdNotOriginSuffix);
                 }
+                // PKEY-18: RP ID が origin の host の公開サフィックスより短い（境をまたぐ）組は拒否する。
+                if !parsed
+                    .iter()
+                    .all(|(_, host)| rp_id_covers_registrable_domain(host, &self.rp_id))
+                {
+                    return reject(RejectReason::ProductionRpIdNotOriginSuffix);
+                }
                 Ok(())
             }
         }
@@ -242,6 +249,18 @@ impl RpConfig {
 fn is_public_suffix(name: &str) -> bool {
     use psl::Psl;
     psl::List.domain(name.as_bytes()).is_none()
+}
+
+/// RP ID のラベル数が host の公開サフィックスのラベル数より多い（登録可能なドメイン以下を指す）なら `true`。
+/// `host_matches_rp_id` が真の組に対し、公開サフィックスの境をまたぐ RP ID（例: ワイルドカード規則の親）を除く。
+/// 公開サフィックスを求められない形は `false`（fail-closed）。
+fn rp_id_covers_registrable_domain(host: &str, rp_id: &str) -> bool {
+    use psl::Psl;
+    let Some(suffix) = psl::List.suffix(host.as_bytes()) else {
+        return false;
+    };
+    let suffix_labels = suffix.as_bytes().split(|b| *b == b'.').count();
+    rp_id.split('.').count() > suffix_labels
 }
 
 /// `http(s)://localhost` と、明示する場合は正規形の port（1〜65535。既定 port の明示と先頭の 0 は不可）だけを受理する。
@@ -277,7 +296,7 @@ fn is_canonical_port(port: &str, default_port: &str) -> bool {
 }
 
 /// 小文字の ASCII 英数字と `-` のラベル（各 1〜63 文字、先頭・末尾は `-` でない）を `.` で連ねた DNS 名。
-/// 全体は 253 文字以下で、最後のラベルが数字だけの形（IPv4）は不可。
+/// 全体は 253 文字以下で、最後のラベルが数字だけ・`0x` + 16 進の形（IPv4 の別表記）は不可。
 fn is_dns_name(s: &str) -> bool {
     if s.is_empty() || s.len() > 253 {
         return false;
@@ -295,7 +314,16 @@ fn is_dns_name(s: &str) -> bool {
         }
         last = label;
     }
-    !last.bytes().all(|b| b.is_ascii_digit())
+    !ends_in_a_number(last)
+}
+
+/// WHATWG の ends-in-a-number に当たる最後のラベル（10 進の数字だけ、または `0x` に 16 進が続く。`0x` だけも含む）。
+/// IPv4 の別表記（`127.0.0.0x1` 等）を DNS 名として受けないために拒否する。
+fn ends_in_a_number(last: &str) -> bool {
+    last.bytes().all(|b| b.is_ascii_digit())
+        || last
+            .strip_prefix("0x")
+            .is_some_and(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// 正規形の `http(s)://<host>[:<port>]` を `(https か, host)` に分ける。形が合わなければ `None`（fail-closed）。
@@ -565,6 +593,72 @@ mod tests {
                 "{rp_id}"
             );
         }
+    }
+
+    // PKEY-18: origin の host の公開サフィックスをまたぐ RP ID は拒否（ワイルドカード規則の親）。
+    #[test]
+    fn production_rejects_rp_id_crossing_origin_public_suffix() {
+        for (rp_id, origin) in [
+            ("kawasaki.jp", "https://x.foo.kawasaki.jp"),
+            ("kobe.jp", "https://x.y.kobe.jp"),
+        ] {
+            assert_eq!(
+                reason(prod(rp_id, &[origin])),
+                RejectReason::ProductionRpIdNotOriginSuffix,
+                "{rp_id} {origin}"
+            );
+        }
+    }
+
+    // 陽性対照: 正当な組は受理。
+    #[test]
+    fn production_accepts_legitimate_pairs_across_suffix_check() {
+        for (rp_id, origin) in [
+            ("example.com", "https://auth.example.com"),
+            ("example.com", "https://example.com"),
+            ("bar.foo.kawasaki.jp", "https://x.bar.foo.kawasaki.jp"),
+            ("kawasaki.jp", "https://kawasaki.jp"),
+            ("example.co.jp", "https://a.example.co.jp"),
+        ] {
+            assert!(prod(rp_id, &[origin]).is_ok(), "{rp_id} {origin}");
+        }
+    }
+
+    // punycode の公開サフィックスは拒否、その下位は受理。
+    #[test]
+    fn production_punycode_public_suffix() {
+        assert_eq!(
+            reason(prod("xn--ehqz56n.jp", &["https://app.xn--ehqz56n.jp"])),
+            RejectReason::ProductionRpIdPublicSuffix
+        );
+        assert!(
+            prod(
+                "example.xn--ehqz56n.jp",
+                &["https://example.xn--ehqz56n.jp"]
+            )
+            .is_ok()
+        );
+    }
+
+    // IPv4 の別表記（最後のラベルが 0x + 16 進）は DNS 名として受けない。
+    #[test]
+    fn production_rejects_hex_ipv4_forms() {
+        for rp_id in [
+            "127.0.0.0x1",
+            "0x7f.0x0.0x0.0x1",
+            "example.0x",
+            "example.0xff",
+        ] {
+            assert_eq!(
+                reason(prod(rp_id, &["https://auth.example.test"])),
+                RejectReason::ProductionRpIdMalformed,
+                "{rp_id}"
+            );
+        }
+        assert_eq!(
+            reason(prod("auth.example.test", &["https://127.0.0.0x1"])),
+            RejectReason::ProductionOriginMalformed
+        );
     }
 
     // PKEY-19: 公開サフィックスの判定は origin の検査より前で、origin が正しくても拒否する。
