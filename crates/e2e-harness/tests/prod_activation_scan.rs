@@ -129,7 +129,11 @@ fn parse_login(out: &[u8]) -> Result<bool, String> {
 
 /// 実行ファイルと刺激を受けて on／off を返す。実物に差し替えるときはこの関数の対象を替える。
 fn observe(exe: &Path, work: &Path, st: Option<&Stim>) -> Result<bool, String> {
-    let _ = std::fs::remove_dir_all(work);
+    match std::fs::remove_dir_all(work) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err("cleanup failed".to_string()),
+    }
     std::fs::create_dir_all(work).map_err(|_| "mkdir failed".to_string())?;
     let mut cmd = Command::new(exe);
     cmd.env_clear()
@@ -149,7 +153,9 @@ fn observe(exe: &Path, work: &Path, st: Option<&Stim>) -> Result<bool, String> {
     let mut child = cmd.spawn().map_err(|_| "spawn failed".to_string())?;
     let mut stdin = child.stdin.take().ok_or("no stdin")?;
     if let Some(i) = st.and_then(|s| s.stdin) {
-        let _ = stdin.write_all(i.as_bytes());
+        stdin
+            .write_all(i.as_bytes())
+            .map_err(|_| "stdin write failed".to_string())?;
     }
     drop(stdin);
     let out = child
