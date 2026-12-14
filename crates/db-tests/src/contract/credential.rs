@@ -69,6 +69,25 @@ async fn register_from_distinct_principals<S: CredentialStore>(
         let p = principal(k).ok_or("principal id")?;
         news.push(NewCredential::new(p, credential_id.clone()));
     }
+    register_all(store, &news).await
+}
+
+/// 同じ credential ID を、同じ 1 人の本人から 64 本同時に登録し、(成功の件数, 「登録済み」の件数) を返す。
+async fn register_from_same_principal<S: CredentialStore>(
+    store: &S,
+    credential_id: &CredentialId,
+) -> Result<(usize, usize), &'static str> {
+    let p = principal(0).ok_or("principal id")?;
+    let news: Vec<NewCredential> = (0..PARALLEL)
+        .map(|_| NewCredential::new(p.clone(), credential_id.clone()))
+        .collect();
+    register_all(store, &news).await
+}
+
+async fn register_all<S: CredentialStore>(
+    store: &S,
+    news: &[NewCredential],
+) -> Result<(usize, usize), &'static str> {
     let futs: Vec<StoreFuture<'_>> = news
         .iter()
         .map(|new| -> StoreFuture<'_> { Box::pin(store.register_credential(new)) })
@@ -82,10 +101,12 @@ async fn register_from_distinct_principals<S: CredentialStore>(
     Ok((ok, dup))
 }
 
-/// ADB-1（AUDB-8）: 各試行で次の 2 段を行う。
+/// ADB-1（AUDB-8）: 各試行で次の 3 段を行う。
 /// (i) 同じ credential ID を 64 の別々の本人から同時に登録し、成功がちょうど 1 件、残りは全て「登録済み」。
 /// (ii) 登録後に、同じ ID を (i) と別の 64 の本人から同時に登録し、成功 0 件、全て「登録済み」
-/// （別の本人への付け替え・上書きが 0）。これを 100 回行う。
+/// （別の本人への付け替え・上書きが 0）。
+/// (iii) 別の credential ID を同じ 1 人の本人から 64 本同時に登録し、成功がちょうど 1 件、残りは全て「登録済み」。
+/// これを 100 回行う。
 /// `Retryable`・`Unknown`・ほかの拒否は「登録済み」に数えず不合格にする（AUDB-6・AUDB-28・AUDB-30）。
 /// 行数と所有者の確認は参照実装の試験が持つ。
 fn concurrent_registration<S: CredentialStore>(store: &S) -> CaseFuture<'_> {
@@ -105,6 +126,15 @@ fn concurrent_registration<S: CredentialStore>(store: &S) -> CaseFuture<'_> {
             if ok != 0 || dup != PARALLEL {
                 return Err(format!(
                     "attempt {attempt} after registration: success={ok} already_registered={dup} of {PARALLEL}"
+                ));
+            }
+            let mut same = vec![ID_TAG ^ 0xFF; 32];
+            same[24..].copy_from_slice(&(attempt as u64).to_be_bytes());
+            let same_id = CredentialId::new(same).ok_or("credential id")?;
+            let (ok, dup) = register_from_same_principal(store, &same_id).await?;
+            if ok != 1 || dup != PARALLEL - 1 {
+                return Err(format!(
+                    "attempt {attempt} same principal: success={ok} already_registered={dup} of {PARALLEL}"
                 ));
             }
         }
