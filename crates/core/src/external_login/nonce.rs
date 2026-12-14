@@ -4,7 +4,8 @@
 //! `FlowState` には比較用の形 [`NonceDigest`] だけを持たせる。平文は認可の要求に載せる直前だけ使う。
 //!
 //! 境界: ハッシュ化と定数時間の比較は組込み先が [`NonceDigestPort`] の中で行う（`DPOL-47`。保存の形は `SECR-34`）。
-//! 本体は秘密値を `==` で比べない。ID トークンとの照合（一致・不一致・欠落・別の流れ）は 6/8 で足す。
+//! 本体は秘密値を `==` で比べない。ID トークンとの照合（一致・不一致・欠落・別の流れ。6/8）は
+//! [`verify_id_token_nonce`] が口の結果だけで決め、通ったときだけ印を返す（fail-closed）。
 //! OAuth 2.0（ID トークンなし）には当てない（`PLG-42`）。
 //!
 //! 限界: 口が不可逆で定数時間であることは型では縛れず、組込み先の実装と契約テストに頼る。
@@ -14,7 +15,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until the id_token check (TASK-730 6/8) and the begin entry point are wired (TASK-793); only tests call these yet"
+        reason = "crate-private until the id_token check and the begin entry point are wired (TASK-714, TASK-793); only tests call these yet"
     )
 )]
 
@@ -22,7 +23,9 @@ use core::fmt;
 
 use fandhe_auth_secret::SecretString;
 
-use super::random_hex;
+use super::binding::BrowserBindingVerified;
+use super::complete_error::CompleteRejectReason;
+use super::{CompleteError, FlowState, random_hex};
 use crate::plugin_registry::ExternalAuthMethod;
 use crate::ports::{Rng, RngError};
 
@@ -131,4 +134,46 @@ pub(crate) trait NonceDigestPort: Send + Sync {
         stored: &NonceDigest,
         presented: &SecretString,
     ) -> Result<NonceMatch, NoncePortFailed>;
+}
+
+/// `nonce` の照合が通った印。同じ `FlowState` を指し、複製できない。作る道は [`verify_id_token_nonce`] の成功だけ。
+pub(crate) struct IdTokenNonceVerified<'a> {
+    flow_state: &'a FlowState,
+}
+
+impl<'a> IdTokenNonceVerified<'a> {
+    /// 照合した流れ。
+    pub(crate) fn flow_state(&self) -> &'a FlowState {
+        self.flow_state
+    }
+}
+
+impl fmt::Debug for IdTokenNonceVerified<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("IdTokenNonceVerified")
+    }
+}
+
+/// ID トークンの `nonce` を、開始で保存した形と照らす（`PLG-7`）。結び付けの照合を通った流れにだけ掛けられる。
+/// - 前提: 比較は `port.matches` に委ね（定数時間。`DPOL-47`）、本体は値を自分で比べない。
+/// - 保存形なし（OAuth 等）は `MethodConfused`。`None` 同士を一致にしない。
+/// - 欠落・空・不一致（別の流れの値を含む）は `PluginRejected`、口の失敗は `DependencyUnavailable`。通るのは `Matched` だけ。
+pub(crate) fn verify_id_token_nonce<'a>(
+    verified: &BrowserBindingVerified<'a>,
+    presented: Option<&SecretString>,
+    port: &dyn NonceDigestPort,
+) -> Result<IdTokenNonceVerified<'a>, CompleteError> {
+    let reject = CompleteError::new;
+    let state = verified.flow_state();
+    let Some(stored) = state.nonce_digest() else {
+        return Err(reject(CompleteRejectReason::MethodConfused));
+    };
+    let Some(presented) = presented.filter(|n| !n.expose().is_empty()) else {
+        return Err(reject(CompleteRejectReason::PluginRejected));
+    };
+    match port.matches(stored, presented) {
+        Ok(NonceMatch::Matched) => Ok(IdTokenNonceVerified { flow_state: state }),
+        Ok(NonceMatch::Mismatched) => Err(reject(CompleteRejectReason::PluginRejected)),
+        Err(NoncePortFailed) => Err(reject(CompleteRejectReason::DependencyUnavailable)),
+    }
 }
