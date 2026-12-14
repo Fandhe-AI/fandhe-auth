@@ -13,6 +13,7 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_core::signing_alg::SigningAlg;
 use fandhe_auth_db_tests::contract;
+use fandhe_auth_db_tests::contract::recovery_code::RecoveryCodeSeed;
 use fandhe_auth_db_tests::runner::{Case, Report, run_cases};
 use std::cell::Cell;
 use std::future::Future;
@@ -88,6 +89,14 @@ impl InvitationStore for Unit {
         &self,
         _: Recorded<InvitationRedemption>,
         _: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl RecoveryCodeSeed for Unit {
+    fn seed_recovery_code(
+        &self,
+        _code: &PresentedRecoveryCode,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
@@ -191,7 +200,6 @@ fn every_domain_table_is_bound_to_its_trait_and_empty() {
         run(contract::invitation::cases()),
         run(contract::principal::cases()),
         run(contract::rate_limit::cases()),
-        run(contract::recovery_code::cases()),
         run(contract::revocation::cases()),
         run(contract::session::cases()),
         run(contract::token::cases()),
@@ -235,4 +243,11 @@ fn webauthn_state_table_has_two_cases_and_unknown_is_a_failure() {
     // 保存の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::webauthn_state::cases());
     assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+}
+
+#[test]
+fn recovery_code_table_has_one_case_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::recovery_code::cases());
+    assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
 }
