@@ -4,6 +4,8 @@
 //! 同じインスタンスで 2 つの接続の流れを交互に流して結果が変わらないことと、
 //! `plugin-*` crate のソースに可変状態・ファイル・DB の語が無いことを確かめる。
 //!
+//! 状態を持つ変異の検知は `plugin_stateless/mutations.rs`（4/6・#5418）。
+//!
 //! 限界: 模擬の合格は照合の仕組みが動くことの確認で、実物の Plugin の証拠ではない（未検証）。
 //! 走査は語の照合で、ブロックコメント・マクロ生成・外部 crate 内の状態は見えない。
 //! 100 回は `PLG-21` の操作の回数で、要件の値ではない。〔モック〕の合格を確定の根拠にしない（`ACPT-7`）。
@@ -245,7 +247,7 @@ fn plg_21_failure_leaves_no_state() {
 
 #[test]
 fn plg_21_count_mismatches_detects_stateful_plugin() {
-    // 照合の関数が空振りしないことの陽性対照（変異の本番の確認は 4/6）。
+    // 照合の関数が空振りしないことの陽性対照（変異による確認は `mutations.rs`）。
     let calls = std::cell::Cell::new(0u32);
     let cases = [(1u32, 1u32), (2, 2)];
     // 呼び出しの回数が結果に混ざる（状態を持つ）模擬は、2 回目以降で不一致になる。
@@ -280,7 +282,7 @@ fn plg_21_stateful_mock_is_detected_and_stateless_is_not() {
 
 // ---- ソースの走査 ----
 
-const STATE_WORDS: [&str; 15] = [
+const STATE_WORDS: [&str; 17] = [
     "thread_local",
     "lazy_static",
     "once_cell",
@@ -291,6 +293,8 @@ const STATE_WORDS: [&str; 15] = [
     "OnceLock",
     "LazyCell",
     "LazyLock",
+    "Once",
+    "mpsc",
     "Mutex",
     "RwLock",
     "fs",
@@ -416,3 +420,6 @@ fn plg_21_plugin_sources_have_no_persistent_state() {
         found.len()
     );
 }
+
+#[path = "plugin_stateless/mutations.rs"]
+mod mutations;

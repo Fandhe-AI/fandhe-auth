@@ -1,7 +1,7 @@
 # TASK-737 Plugin の引数の範囲の検査の記録
 
 `TASK-737`（親 Issue #5414）の記録の置き場。対象のビヘイビアは `PLG-20`〜`PLG-22`（Must・検討中）。
-1/6（Issue #5415）・2/6・3/6（Issue #5417）の節を埋めた。4/6〜6/6 は見出しだけ置く。
+1/6（Issue #5415）・2/6・3/6（Issue #5417）・4/6（Issue #5418）の節を埋めた。5/6・6/6 は見出しだけ置く。
 
 この文書は検査の観点の整理であり、判定・値の決定・「確定」への変更は人が行う（`ACPT-7`）。
 `PLG-20`〜`PLG-22` のステータスは検討中のまま変えない。spec の本文・疑似コード・PoC のシグネチャは逐語で写さず、ID と仮称の型名で引く。
@@ -144,7 +144,73 @@
 
 ## 4/6 変異による検査の確認（#5418）
 
-未着手。
+4/6 の時点の spec の pin は `9d9f12c`。判定は書かない（判定は人が行う）。
+
+### 足したもの
+
+- `crates/core/tests/plugin_stateless/mutations.rs`（新規。`plugin_stateless.rs` の末尾から `#[path]` で読む。新しい試験バイナリ・依存・公開 API・script・CI は変えていない）。
+  状態を持つ模擬 Plugin（変異）を 7 つ、基準（状態なし）を 1 つ持つ。trait は作らない。実行するコードと走査するソースは、同じマクロの本体から作る。
+- 手順は 4 つ（新しいインスタンスで流す）: 単独（A の開始と完了を 1 回）・順次 100 回（A 開始・A 完了・B 開始・B 完了）・
+  互い違い 100 回（A 開始・B 開始・A 完了・B 完了）・失敗を挟む 100 回（A を誤った issuer で完了・B の完了・A の完了）。期待はリテラルの表で持つ。
+- `plugin_stateless.rs` の走査の語に `Once`・`mpsc` を足した（15 語から 17 語。検査を強める向きだけ）。
+  `Once` の変異は、足す前は走査を抜けて試験が落ちた（`once_flag: 走査が Once を数えない`。終了コード 101）。
+- 試験（`plg_21_*`）: 変異の表（基準は全手順 0 件・走査 0 件、各変異は単独 0 件・狙う手順で `rounds - 1` 件以上・期待の語を走査が数える）、
+  開始と完了の互い違いが要ること、走査だけの形（ファイル・DB・`static mut`）。
+
+### 実行した結果
+
+`cargo test -p fandhe-auth-core --test plugin_stateless --locked -- --nocapture`: 12 件合格（失敗 0）。`--nocapture` の出力（名前・件数・語だけ）:
+
+```
+stateless        solo=0 sequential=0 alternating=0 failure=0 scan={}
+last_begin       solo=0 sequential=0 alternating=100 failure=0 scan={"RefCell"}
+first_issuer     solo=0 sequential=100 alternating=100 failure=200 scan={"OnceCell"}
+sticky_failure   solo=0 sequential=0 alternating=0 failure=299 scan={"Cell"}
+static_counter   solo=0 sequential=200 alternating=200 failure=200 scan={"AtomicU32"}
+thread_local     solo=0 sequential=0 alternating=100 failure=100 scan={"RefCell", "thread_local"}
+once_flag        solo=0 sequential=200 alternating=200 failure=200 scan={"Once"}
+keyed_cache      solo=0 sequential=0 alternating=0 failure=0 scan={"Mutex"}
+file             scan=3
+db               scan=1
+static_mut       scan=1
+```
+
+同じ試験を 6 回流し、件数は毎回同じだった（行の出る順だけが並列で入れ替わる）。
+
+### 変異と検知した検査
+
+| 変異 | 振る舞いの照合 | 走査 |
+| --- | --- | --- |
+| 直前の開始の issuer を完了で使う | 互い違いで検知。順次では 0 件 | `RefCell` |
+| 最初の接続の issuer を使い回す | 順次・互い違い・失敗で検知 | `OnceCell` |
+| 失敗の後ずっと失敗する | 失敗を挟む手順で検知 | `Cell` |
+| プロセス全体の静的な計数 | 順次以降で検知 | `AtomicU32` |
+| スレッドローカルに直前の開始を残す | 互い違い・失敗で検知。順次では 0 件 | `thread_local`・`RefCell` |
+| `Once` の旗 | 順次以降で検知 | `Once`（語を足した後） |
+| 接続ごとのキャッシュ（結果は正しい） | 検知しない（全て 0 件） | `Mutex` |
+| ファイル・DB・`static mut`（実行しない） | なし | 3 形とも検知 |
+
+### 検査を弱めたときの確認
+
+使い捨てで検査を弱め、試験が落ちることを確かめた（終了コードはすべて 101。その後、元に戻した）。
+
+- `count_mismatches` が常に 0 を返す: 4 件が失敗（変異の表・互い違い・既存の 2 件の陽性対照）。
+- `scan` が常に空を返す: 3 件が失敗（変異の表・走査だけの形・語ごとの陽性対照）。
+- 互い違いの手順を順次に変える: 2 件が失敗（変異の表・互い違いが要ることの試験）。
+- `crates/plugin-oidc/src/lib.rs` に静的な `AtomicU32` を 1 行足す: `plg_21_plugin_sources_have_no_persistent_state` が失敗（実木の走査の結線の確認）。
+
+### 限界
+
+- 〔モック〕の確認で、実物の Plugin の `PLG-21` は未検証。`PLG-21` は検討中のまま。
+- 走査は語の照合で、一覧に無い型・ブロックコメント・マクロ生成・外部 crate 内の状態は見えない。`&mut self` と普通の欄だけで持つ状態は語に当たらず、
+  今の照合は `&P` を取るので渡せない。100 回を超えてから効く状態も見えない。
+- 接続ごとのキャッシュは振る舞いでは見えず、走査だけが検知する。期限・誤った鍵の再利用は未確認のまま（期限の値は未決で置かない）。
+- 静的・スレッドローカルの変異は実行順で件数が変わるため、1 つの試験からだけ使う。
+
+### 申し送り
+
+- trait が決まったら、この手順（開始と完了の互い違いを含む）を実物の Plugin に流し直す（6/6 #5420。契約テストは `TASK-745`）。
+- `make plugin-args` は trait が無いため検査不能（終了コード 2）のままで、この段の合否には使わない。
 
 ## 5/6 信頼の範囲の文書（#5419）
 
