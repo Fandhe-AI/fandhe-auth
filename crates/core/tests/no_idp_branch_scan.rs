@@ -5,7 +5,7 @@
 //! 方式の列挙（OIDC・OAuth・SAML）による分岐は数えない。結果が識別子で変わらないことは 6/8 の試験が見る。
 //!
 //! 除くもの: 行頭が `//` の行、`#[cfg(test)]` の付く項目、試験専用のファイル（名前の規約は `is_test_file`）。
-//! ただし本番の行の `#[path = "..."]` が指すファイルは、名前によらず走査する（`path_attr_targets`）。
+//! 本番の行に path 属性があれば失敗にする（走査の外のファイルを読み込む形を許さない。解決はしない）。
 //! 外す口（許可リスト・環境変数・feature）は置かない（`DPOL-30`〜`DPOL-32`）。誤検出は語の一覧か名前を直して解く。
 //!
 //! 限界: 一覧に無い名前、`concat!`・マクロで組む名前、エスケープで書いた名前は見えない。
@@ -201,58 +201,67 @@ fn scan(src: &str) -> Vec<(usize, &'static str)> {
         .collect()
 }
 
-/// 本番の行の `#[path = "..."]` が指すファイル。宣言したファイルのあるディレクトリに、
-/// 囲んでいるインラインモジュールの名前を足した位置からの相対で解く（rustfmt 前提で字下げから階層を追う）。
-fn path_attr_targets(src: &str, file: &Path) -> Vec<PathBuf> {
-    let dir = file.parent().expect("親ディレクトリ");
-    let mut stack: Vec<(usize, String)> = Vec::new();
-    let mut out = Vec::new();
-    for (_, l) in production_lines(src) {
-        let t = strip_line_comment(l).trim();
-        let at = indent(l);
-        if t.starts_with('}') {
-            while stack.last().is_some_and(|(n, _)| *n >= at) {
-                stack.pop();
-            }
-        }
-        if let Some(rest) = t
-            .strip_prefix("#[path")
-            .and_then(|r| r.trim_start().strip_prefix('='))
-        {
-            if let Some((_, after)) = rest.split_once('"')
-                && let Some((rel, _)) = after.split_once('"')
-            {
-                let mut base = dir.to_path_buf();
-                for (_, m) in &stack {
-                    base.push(m);
+/// 本番の行にある path 属性（`#[path = ..]`・`#[cfg_attr(.., path = ..)]`・複数行に割れた形）の行番号。
+/// 属性の中の識別子 `path` の直後が `=` なら数える（文字列の中は除く）。広めに拒否する側に倒す。
+fn path_attr_lines(lines: &[(usize, &str)]) -> Vec<usize> {
+    let mut hits = Vec::new();
+    let (mut depth, mut in_str) = (0usize, false);
+    let mut pending: Option<usize> = None;
+    for &(n, line) in lines {
+        let b = strip_line_comment(line).as_bytes();
+        let mut i = 0;
+        while i < b.len() {
+            let c = b[i];
+            if depth == 0 {
+                if c == b'#' {
+                    let mut j = i + 1;
+                    while j < b.len() && (b[j] == b'!' || b[j].is_ascii_whitespace()) {
+                        j += 1;
+                    }
+                    if b.get(j) == Some(&b'[') {
+                        depth = 1;
+                        i = j;
+                    }
                 }
-                out.push(base.join(rel));
+            } else if in_str {
+                match c {
+                    b'\\' => i += 1,
+                    b'"' => in_str = false,
+                    _ => {}
+                }
+            } else {
+                match c {
+                    b'"' => in_str = true,
+                    b'[' => depth += 1,
+                    b']' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            in_str = false;
+                            pending = None;
+                        }
+                    }
+                    b'\'' if b.get(i + 2) == Some(&b'\'') => i += 2,
+                    b'\'' if b.get(i + 1) == Some(&b'\\') && b.get(i + 3) == Some(&b'\'') => i += 3,
+                    _ if c.is_ascii_alphabetic() || c == b'_' => {
+                        let s = i;
+                        while i + 1 < b.len()
+                            && (b[i + 1].is_ascii_alphanumeric() || b[i + 1] == b'_')
+                        {
+                            i += 1;
+                        }
+                        pending = (&b[s..=i] == b"path").then_some(n);
+                    }
+                    b'=' if pending.is_some() && b.get(i + 1) != Some(&b'=') => {
+                        hits.push(pending.take().expect("pending"));
+                    }
+                    _ if c.is_ascii_whitespace() => {}
+                    _ => pending = None,
+                }
             }
-        } else if t.ends_with('{')
-            && let Some(name) = mod_decl_name(t)
-            && !name.is_empty()
-            && !name.contains(' ')
-        {
-            stack.push((at, name.to_string()));
+            i += 1;
         }
     }
-    out
-}
-
-/// `#[path]` で本番から参照されるファイルを、名前によらず対象へ足す（参照の先の参照も追う）。
-fn with_path_targets(mut files: Vec<(String, PathBuf)>) -> Vec<(String, PathBuf)> {
-    let mut i = 0;
-    while i < files.len() {
-        let (name, path) = files[i].clone();
-        let src = fs::read_to_string(&path).unwrap_or_else(|_| panic!("{name} を読めない"));
-        for t in path_attr_targets(&src, &path) {
-            if !files.iter().any(|(_, p)| p == &t) {
-                files.push((format!("{name} -> {}", t.display()), t));
-            }
-        }
-        i += 1;
-    }
-    files
+    hits
 }
 
 fn body_files() -> Vec<(String, PathBuf)> {
@@ -270,7 +279,7 @@ fn body_files() -> Vec<(String, PathBuf)> {
         }
         assert!(v.len() > before, "{c}: 走査するファイルが 0 件");
     }
-    with_path_targets(v)
+    v
 }
 
 #[test]
@@ -297,6 +306,9 @@ fn plg25_no_idp_names_in_body_sources() {
                     "{name}:{n} 試験用の名前の mod が本番にある"
                 );
             }
+        }
+        for n in path_attr_lines(&production_lines(&src)) {
+            violations.push(format!("{name}:{n} path 属性（走査の外を読み込みうる）"));
         }
         for (n, w) in scan(&src) {
             violations.push(format!("{name}:{n} {w}"));
@@ -443,40 +455,45 @@ fn mod_declarations_with_visibility_or_comment_are_parsed() {
     assert_eq!(mod_decl_name("pub modem;"), None);
 }
 
-#[test]
-fn path_attribute_target_with_test_name_is_scanned() {
-    let src = "#[path = \"tests.rs\"]\nmod helper;\n#[cfg(test)]\n#[path = \"other.rs\"]\nmod o;\n";
-    let file = Path::new("/x/src/lib.rs");
-    assert_eq!(
-        path_attr_targets(src, file),
-        vec![PathBuf::from("/x/src/tests.rs")]
-    );
-
-    let dir = std::env::temp_dir().join(format!("no_idp_scan_{}", std::process::id()));
-    fs::create_dir_all(&dir).expect("temp dir");
-    let lib = dir.join("lib.rs");
-    let tests = dir.join("tests.rs");
-    fs::write(&lib, "#[path = \"tests.rs\"]\nmod helper;\n").expect("lib");
-    fs::write(&tests, "fn f() {\n    let google = 1;\n}\n").expect("tests");
-    let files = with_path_targets(vec![("lib.rs".into(), lib)]);
-    let found: Vec<_> = files
-        .iter()
-        .filter(|(_, p)| p == &tests)
-        .flat_map(|(_, p)| scan(&fs::read_to_string(p).expect("read")))
-        .collect();
-    let _ = fs::remove_dir_all(&dir);
-    assert_eq!(found, vec![(2, "google")]);
+fn path_hits(src: &str) -> Vec<usize> {
+    path_attr_lines(&production_lines(src))
 }
 
 #[test]
-fn path_attribute_inside_inline_module_resolves_under_module_dir() {
-    let src = "mod nested {\n    #[path = \"x.rs\"]\n    mod y;\n}\n#[path = \"z.rs\"]\nmod z;\n";
-    let file = Path::new("/x/src/lib.rs");
+fn path_attributes_in_production_are_rejected_in_each_form() {
+    for src in [
+        "#[path=\"x.rs\"]\nmod m;\n",
+        "#[path = \"x.rs\"]\nmod m;\n",
+        "# [ path = \"x.rs\" ]\nmod m;\n",
+        "#[cfg_attr(unix, path = \"x.rs\")]\nmod m;\n",
+        "#[cfg_attr(\n    unix,\n    path = \"x.rs\"\n)]\nmod m;\n",
+        "#[cfg_attr(\n    unix,\n    path\n        = \"x.rs\"\n)]\nmod m;\n",
+        "#[cfg_attr(a, cfg_attr(b, path = \"x.rs\"))]\nmod m;\n",
+        "#![path = \"x.rs\"]\n",
+        "mod a {\n    #[path = \"x.rs\"]\n    mod m;\n}\n",
+        "#[cfg(test)]\nmod t;\n#[path = \"x.rs\"]\nmod m;\n",
+    ] {
+        assert!(!path_hits(src).is_empty(), "検出できない: {src}");
+    }
     assert_eq!(
-        path_attr_targets(src, file),
-        vec![
-            PathBuf::from("/x/src/nested/x.rs"),
-            PathBuf::from("/x/src/z.rs")
-        ]
+        path_hits("fn f() {}\n#[cfg_attr(\n  a,\n  path = \"x\"\n)]\nmod m;\n"),
+        vec![4]
     );
+}
+
+#[test]
+fn path_like_code_is_not_rejected() {
+    for src in [
+        "#[cfg(test)]\n#[path = \"x.rs\"]\nmod t;\n",
+        "#[cfg(test)]\nmod tests {\n    #[path = \"x.rs\"]\n    mod m;\n}\n",
+        "fn f(path: &str) {\n    let path = path.len();\n    let _ = path == 1;\n}\n",
+        "struct S {\n    path: String,\n}\nfn g(s: &S) -> bool { s.path == s.path }\n",
+        "#[derive(Debug)]\nstruct S;\n",
+        "#[cfg(feature = \"path\")]\nfn f() {}\n",
+        "#[doc = \"path = x\"]\nfn f() {}\n",
+        "// #[path = \"x.rs\"]\nfn f() {}\n",
+        "use std::path::Path;\nfn f(_: &Path) {}\n",
+    ] {
+        assert!(path_hits(src).is_empty(), "誤検出: {src}");
+    }
 }
