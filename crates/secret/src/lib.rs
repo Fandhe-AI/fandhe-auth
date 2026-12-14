@@ -104,6 +104,7 @@ impl SecretString {
 
 /// 破棄時にバッファを 0 で上書きする最善努力の消去（SECR-22）。
 /// 最適化への耐性は保証しない。呼び出し元に残る元の値や `expose()` から作った複製には及ばない。
+/// コアダンプ・スワップへの書き出しは確かめ方が未定で、SECR-22 の期待に含めない（防ぐという意味ではない）。
 impl Drop for SecretString {
     fn drop(&mut self) {
         wipe(&mut std::mem::take(&mut self.inner).into_bytes());
