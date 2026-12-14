@@ -91,6 +91,7 @@ fn begin(id: &str, rng: &dyn Rng) -> Result<super::BeginOutcome, super::BeginErr
             binding: &super::binding_tests::MapPort::new(),
 
             digest: &super::pkce_tests::NullDigest,
+            verifier_cipher: &super::pkce_tests::MapCipher::new(),
         },
     )
 }

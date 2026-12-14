@@ -204,9 +204,9 @@ impl Sha256Port for Recording {
         seen.push(input.to_vec());
         let mut out = [0u8; 32];
         for (i, b) in input.iter().enumerate() {
-            out[i % 32] ^= b.wrapping_add(i as u8);
+            out[i % 32] ^= b ^ (i as u8);
         }
-        out[31] = out[31].wrapping_add(input.len() as u8);
+        out[31] ^= input.len() as u8;
         out
     }
 }

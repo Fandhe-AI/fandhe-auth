@@ -117,6 +117,7 @@ impl Rig {
                 rng: &self.seq,
                 binding: &self.port,
                 digest: &super::pkce_tests::NullDigest,
+                verifier_cipher: &super::pkce_tests::MapCipher::new(),
             },
         )
         .unwrap();

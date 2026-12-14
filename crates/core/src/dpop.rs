@@ -31,7 +31,10 @@
 //! D1・D2 は `compact`、D3 は `claims`、D4・D5 は `header`、D6 の鍵の形は `jwk`、thumbprint は `thumbprint` にある。
 //! TODO(TASK-428): thumbprint の SHA-256・ES256 の検証の本番の実装の結線（crate は人が選ぶ）、長さの上限の設定。
 //! TODO(TASK-429): nonce の検査。TODO(TASK-430): 応答に載せる固定の語。
-//! TODO(TASK-777): 依存の口を受ける検証の入口。
+//! TODO(TASK-777): 依存の口を受ける検証の入口（4/6 で `verifier` に段を置いた。残りは後の段）。
+//!
+//! 2026-12-14 の追記（4/6）: 4 つの口を受ける段は `verifier`。入力は `&SignedProof` だけで、D1〜D6 の判定は入口へ繋げていない
+//! （TASK-431 の確認待ちは変わらない）。成功は受理ではなく、受理を返す経路は 0 件のまま。
 
 use core::fmt;
 
@@ -90,6 +93,9 @@ mod test_support;
 pub(crate) mod thumbprint;
 #[cfg(test)]
 mod thumbprint_tests;
+mod verifier;
+#[cfg(test)]
+mod verifier_tests;
 
 /// 前半の検査の区分（D1〜D6）。`FRONT_HALF` の並びは一覧の順（実行の順は spec に定めが無い）。
 ///

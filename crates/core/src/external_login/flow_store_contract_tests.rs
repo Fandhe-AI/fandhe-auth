@@ -67,6 +67,7 @@ fn other_sample() -> FlowState {
             binding: &MapPort::new(),
 
             digest: &super::pkce_tests::NullDigest,
+            verifier_cipher: &super::pkce_tests::MapCipher::new(),
         },
     )
     .unwrap()
