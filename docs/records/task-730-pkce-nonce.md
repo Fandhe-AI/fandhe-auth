@@ -199,6 +199,96 @@
 - 確かめたコマンド: `make lint`・`make test`・`make check`・`make secret-scan` がいずれも終了コード 0。セキュリティ監査（`security-auditor`）は未実施（自己確認のみ）。試験の合格（〔モック〕）は `PLG-6`・`PLG-7` を満たした証拠ではなく、ステータスは検討中のまま（`CG-2`・`ACPT-7`）。
 - 8/8（#5463）: 使い方の文書（見出しだけ）。
 
+## 8/8 使い方と全体の確かめ（#5463）
+
+### 段ごとの対応
+
+| 段 | Issue | PR | 置き場（`crates/core/src/external_login/` 下） | 主な試験 |
+| --- | --- | --- | --- | --- |
+| 1/8 要件の整理 | #5456 | #6674 | 本文書 | - |
+| 2/8 生成 | #5457 | #6683 | `pkce.rs` | `pkce_tests` |
+| 3/8 認可の要求 | #5458 | #6691 | `pkce.rs`・`external_login.rs` の `begin_external_login` | `pkce_request_tests`・`begin_tests` |
+| 4/8 トークン要求 | #5459 | #6699 | `pkce.rs`・`pkce_exchange.rs` | `pkce_exchange_tests` |
+| 5/8 nonce の保管 | #5460 | #6709 | `nonce.rs` | `nonce_tests` |
+| 6/8 nonce の照合 | #5461 | #6725 | `nonce.rs` の `verify_id_token_nonce` | `nonce_tests` |
+| 7/8 負の試験 | #5462 | #6732 | 試験のみ | `pkce_nonce_negative_tests` |
+
+親の成果物（`TASK-730`。05 の欄を ID で引く）との対応: PKCE の検証は 2/8〜4/8、nonce の検証は 5/8・6/8、負の試験は 7/8 と各段の負の場合。
+
+### 使い方
+
+今呼べるものと、結線されたときの役割分担を分ける。組込み先が今すぐ呼べる手順ではない。
+
+1. 今の公開の範囲
+    - `pkce`・`nonce`・`pkce_exchange` の module は private で、中の項目は全て `pub(crate)`。`begin_external_login` も `pub(crate)`。
+      公開は `TASK-793`。名前は全て仮称で〔提案〕。
+2. 結線されたときの役割分担
+    - 組込み先が持つもの: `Rng`（`HOST-2`）、`Sha256Port`（`dpop` と共用。`DPOL-47`）、`CodeVerifierCipherPort`（`code_verifier` の暗号化と復号。鍵は組込み先。`AUDB-73`）、
+      `NonceDigestPort`（不可逆の比較用の形と定数時間の比較）、`BrowserBindingPort`、保存の実装、応答の実行。
+    - Plugin が持つもの（`TASK-714`・`TASK-739`）: 認可の要求の組み立てと URL のエンコード、`CodeExchangePort`（今は仮の形）、ID トークンから `nonce` を取り出すこと。
+    - 本体が持つもの: 判定と型（`DPOL-1`）。
+3. 呼び出しの順（結線されたときの想定。決めるのは `TASK-714`・`TASK-724`・`TASK-793`）
+    1. 開始: `begin_external_login`（`BeginPorts` に `rng`・`binding`・`digest`・`verifier_cipher`・`nonce` を束ねる）。
+      OIDC・OAuth は S256 の `code_challenge` を返し、OIDC だけ `nonce` も返す（OAuth は持たない。`PLG-42`）。
+      SAML は `MethodNotSupported` で、乱数を使う前に拒否する。`FlowState` が持つのは暗号文の `code_verifier` と比較用の `nonce` だけ。
+    2. 認可の要求: Plugin が組んだ引数を `check_authorization_pkce(params, expected)` で照合する。通るのは S256 と challenge がそれぞれ 1 つで完全一致のときだけ（`PLG-43`）。
+    3. 完了: 消費 → 結び付けの照合（`BrowserBindingVerified`）→ `exchange_authorization_code(verified, cipher, exchanger).await`（交換のときだけ復号。`Ok` のときだけ成功）
+      → OIDC なら `verify_id_token_nonce(verified, presented, port)`（通るのは `Matched` だけ）。
+    4. 外向きの失敗は `CompleteError` の 1 種類に畳む（`PLG-32`・`THRT-25`）。
+4. 試験の流し方
+    - `cargo test -p fandhe-auth-core --lib --locked external_login::pkce`
+    - `cargo test -p fandhe-auth-core --lib --locked external_login::nonce`
+    - どちらも `make test` に入る。
+5. 変えるときの手順
+    - 方式を足すと網羅の `match` がコンパイルで止まる。そこで判定と試験を合わせる。
+    - 口の実装を足すときは、定数時間・不可逆・暗号文を流れに結び付けることを、組込み先の契約テストで確かめる。
+    - 落ちた試験を通すために期待を緩めない（`AUDB-6`）。緩める変更は人に伺う。
+
+### 結果（2026-12-14 に新しく実行した値）
+
+基準は `363e820`（#6730 のマージ）。`cargo 1.100.0`・`rustc 1.100.0`。
+
+| 順 | コマンド | 終了コード | 要点 |
+| --- | --- | --- | --- |
+| 1 | `cargo test -p fandhe-auth-core --lib --locked external_login::pkce` | 0 | 33 passed・0 failed |
+| 2 | `cargo test -p fandhe-auth-core --lib --locked external_login::nonce` | 0 | 18 passed・0 failed |
+| 3 | `cargo test -p fandhe-auth-core --lib --locked external_login` | 0 | 184 passed・0 failed。`pkce_tests` 6・`pkce_request_tests` 9・`pkce_exchange_tests` 7・`begin_tests` 8・`nonce_tests` 18・`pkce_nonce_negative_tests` 11 件が ok |
+| 4 | `make build` | 0 | 成功 |
+| 5 | `make test` | 0 | 全 test result の合計 1983 passed・0 failed |
+| 6 | `make lint` | 0 | 成功 |
+
+- `make check`・`make secret-scan` は、この文書を `git add` した後に流した（下の「確かめたコマンド」）。
+- 7/8 の変異の確認は、この段では流し直していない。
+- 確かめたコマンド（文書を `git add` した後）: `make check`・`make secret-scan` がいずれも終了コード 0（0 件）。セキュリティ監査（`security-auditor`）は未実施（文書だけの変更で、自己確認のみ）。
+
+### 受け入れ条件との対応
+
+| 条件 | 状態 |
+| --- | --- |
+| 使い方の文書 | この節の「使い方」 |
+| `cargo test` が通る | 上の 1〜3・5 で通った |
+| 結果の出力の記録 | 上の「結果」 |
+
+### 限界・残り
+
+- 未決: 1/8 の 7 章の未決 1〜5（challenge を計算する側・SHA-256 の口・暗号化の口の形・長さと文字種・名前と公開）は〔提案〕のまま。
+- RFC 7636 付録 B の値での照合は入っていない（2/8 の記録のまま）。
+- 定数時間の比較・不可逆の形は、組込み先の口と契約テストに頼る。core の試験では示せない。
+- 受け先: 公開・保存の契約は `TASK-793`、Plugin の型と結線は `TASK-714`・`TASK-739`、ID トークンの検証は `TASK-731`、
+  接続の方式との照合と S256 非対応の IdP の登録拒否は `TASK-743`、誤りの分類の粒度は `TASK-724`、本物の IdP での確かめは MS-10。
+- `TASK-730` を指す `TODO` が 3 件残る（この段では消さず、付け替えもしない）: `external_login.rs` の `BeginOutcome`（リダイレクト先）、
+  `complete_error.rs` の `FlowMismatch`（`PLG-2` の (2)）、`plugin-oidc/src/lib.rs`（Plugin 側の PKCE と nonce）。
+  親 #5455 を閉じるとこの 3 件は追跡先を失う。付け替えの要否は人の判断。
+- 合格は〔モック〕で、`PLG-6`・`PLG-7` を満たした証拠ではなく、ステータスは検討中のまま（`CG-2`・`ACPT-7`）。
+  この文書は規則 1 の確認の記録ではない。
+- この Issue が閉じても上の残りは解消しない。追跡は親 #5455。
+
+### 判定（人が記入。AI は埋めない）
+
+- 使い方の文書の扱い: 未記入
+- 結果の扱い: 未記入
+- 残り（`TODO` 3 件を含む）の扱い: 未記入
+
 ## 判定（人が記入。AI は埋めない）
 
 - 要件の一覧の扱い: 未記入
