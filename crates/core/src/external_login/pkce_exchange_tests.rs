@@ -139,6 +139,7 @@ impl Rig {
                 binding: &self.port,
                 digest: &self.digest,
                 verifier_cipher: &self.cipher,
+                nonce: &super::nonce_tests::MapNoncePort::new(),
             },
         )
     }

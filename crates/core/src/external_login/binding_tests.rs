@@ -129,6 +129,7 @@ fn start(binding: BrowserBinding, port: &MapPort) -> Result<FlowState, super::Be
 
             digest: &super::pkce_tests::NullDigest,
             verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            nonce: &super::nonce_tests::MapNoncePort::new(),
         },
     )
     .map(super::BeginOutcome::into_flow_state)
@@ -267,6 +268,7 @@ fn begin_rejects_empty_binding_and_port_failure_without_using_rng() {
 
             digest: &super::pkce_tests::NullDigest,
             verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            nonce: &super::nonce_tests::MapNoncePort::new(),
         },
     )
     .unwrap_err();
@@ -297,6 +299,7 @@ fn secr11_nothing_prints_the_binding_value() {
 
             digest: &super::pkce_tests::NullDigest,
             verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            nonce: &super::nonce_tests::MapNoncePort::new(),
         },
     )
     .unwrap();

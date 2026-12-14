@@ -103,6 +103,7 @@ fn plg_4_begin_expiry_comes_from_the_config_not_a_literal() {
 
                 digest: &super::pkce_tests::NullDigest,
                 verifier_cipher: &super::pkce_tests::MapCipher::new(),
+                nonce: &super::nonce_tests::MapNoncePort::new(),
             },
         )
         .unwrap();

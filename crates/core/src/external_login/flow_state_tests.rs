@@ -77,6 +77,7 @@ fn plg_1_flow_state_pins_connection_and_plugin_from_registry() {
 
             digest: &super::pkce_tests::NullDigest,
             verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            nonce: &super::nonce_tests::MapNoncePort::new(),
         },
     )
     .unwrap();
@@ -104,6 +105,7 @@ fn plg_1_loose_registry_never_yields_a_flow_state() {
 
                 digest: &super::pkce_tests::NullDigest,
                 verifier_cipher: &super::pkce_tests::MapCipher::new(),
+                nonce: &super::nonce_tests::MapNoncePort::new(),
             },
         )
         .is_err()
@@ -130,6 +132,7 @@ fn plg_2_flow_state_carries_purpose_flow_id_and_expiry() {
 
                 digest: &super::pkce_tests::NullDigest,
                 verifier_cipher: &super::pkce_tests::MapCipher::new(),
+                nonce: &super::nonce_tests::MapNoncePort::new(),
             },
         );
         assert!(rejected.is_err());
@@ -149,6 +152,7 @@ fn plg_2_flow_state_carries_purpose_flow_id_and_expiry() {
 
             digest: &super::pkce_tests::NullDigest,
             verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            nonce: &super::nonce_tests::MapNoncePort::new(),
         },
     )
     .unwrap();
@@ -222,6 +226,7 @@ fn secr_11_binding_value_is_not_in_any_debug_output() {
 
             digest: &super::pkce_tests::NullDigest,
             verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            nonce: &super::nonce_tests::MapNoncePort::new(),
         },
     )
     .unwrap();
@@ -254,6 +259,7 @@ fn secr_13_binding_value_is_not_in_rejection_output() {
 
             digest: &super::pkce_tests::NullDigest,
             verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            nonce: &super::nonce_tests::MapNoncePort::new(),
         },
     )
     .unwrap_err();
