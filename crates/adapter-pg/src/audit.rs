@@ -38,7 +38,7 @@ pub async fn install_audit_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
 /// `AuditStore` の参照実装。
 ///
 /// 追記だけで、更新・削除の文を持たない（AUDB-2・AUDB-50）。時刻は引数の値をそのまま書く（AUDB-16）。
-/// 追記だけの DB 権限の分離は組込み先の担当で、#847 が結び付ける。DB の誤りコード・文・値は外へ出さない（AUDB-5・SECR-23）。
+/// 追記だけの DB 権限の分離は組込み先の担当で、`docs/records/task-611-append-only.md` が結び付ける。DB の誤りコード・文・値は外へ出さない（AUDB-5・SECR-23）。
 pub struct PgAuditStore {
     pool: PgPool,
 }

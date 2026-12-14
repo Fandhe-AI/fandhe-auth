@@ -266,7 +266,7 @@ pub trait AuditStore: Send + Sync {
     ///
     /// 契約:
     /// - 1 件の追記は 1 操作で完結する（AUDB-2）。既存の行を変えず、更新・削除の口は無い。
-    ///   追記だけの DB 権限による拒否の実行は組込み先の主体の分離で、#847 が結び付けて記録する。
+    ///   追記だけの DB 権限による拒否の実行は組込み先の主体の分離で、契約ケース `fandhe_auth_db_tests::contract::audit::append_only_cases` と `docs/records/task-611-append-only.md` が結び付ける。
     /// - 時刻は引数の `at_ms` だけを使い、DB の時計を読まない（AUDB-16・DPOL-3）。
     /// - 成否不明は [`StoreError::Unknown`]。要求 ID が無いので、そのまま繰り返さない（AUDB-28）。
     /// - トランザクション・接続・ロック・DB の誤りコード・問い合わせ文を引数・戻り値・誤りに出さない（AUDB-3・AUDB-5・DPOL-37）。
