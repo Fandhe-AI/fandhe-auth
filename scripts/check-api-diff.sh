@@ -9,6 +9,9 @@
 # 実行のたびに自己試験（workspace 外の見本 crate での陰性・陽性対照）を先に流し、検出器が常に 0 を返す状態を防ぐ。
 # 道具の版は出すだけで止めない（版は人が確定する）。基準の木・target は mktemp の下だけに置き、作業ツリーを変えない。
 # 出力は crate 名・道具名・件数・lint 名・判定と、変わった公開関数の経路・旧新の署名だけ（生の出力・絶対パスは出さない）。
+# CI では API_DIFF_SEMVER_ONLY=1 で cargo-semver-checks だけを流す（cargo-public-api と nightly は CI に載せない。利用者の決定 2026-12-14）。
+# cargo-public-api の補完（署名の変化の人の確認）はローカルで人が確かめる補助のまま残す。API_DIFF_SEMVER_ONLY=1 のときは補完を流さず、終了コード 3 は出ない（署名の変化は検査されない。0 は「semver-checks が破壊的変更を検出しなかった」だけを指す）。
+# 値は 1 だけを受け付ける（ほかは 2）。道具を減らす口はこの 1 つだけで、major を許す・crate を減らす口ではない。
 # 終了コード: 0 破壊的変更も未判定の署名の変化も無い / 1 cargo-semver-checks が破壊的と判定、または自己試験の異常（3 と重なれば 1）/ 2 検査不能（fail-closed）/ 3 semver-checks は検出しないが公開関数の署名が変わっていて、互換かどうかを人が確かめる（非 0 なので make は止まる）。
 set -euo pipefail
 unset CDPATH
@@ -51,7 +54,15 @@ die2() {
 require_cmd git || exit 2
 require_cmd cargo || exit 2
 require_cmd cargo-semver-checks || exit 2
-require_cmd cargo-public-api || exit 2
+SEMVER_ONLY=0
+case "${API_DIFF_SEMVER_ONLY-}" in
+  "") ;;
+  1) SEMVER_ONLY=1 ;;
+  *) die2 "API_DIFF_SEMVER_ONLY must be unset or 1" ;;
+esac
+if [ "${SEMVER_ONLY}" -eq 0 ]; then
+  require_cmd cargo-public-api || exit 2
+fi
 require_cmd sort || exit 2
 
 REV_IN="${API_BASELINE_REV:-}"
@@ -77,8 +88,12 @@ ver_line() {
 }
 ver_line cargo semver-checks
 log "${VER_LINE}"
-ver_line cargo public-api
-log "${VER_LINE}"
+if [ "${SEMVER_ONLY}" -eq 0 ]; then
+  ver_line cargo public-api
+  log "${VER_LINE}"
+else
+  log "API_DIFF_SEMVER_ONLY=1: cargo-public-api is not run (signature changes are not checked; verify locally with make api-diff)"
+fi
 
 # sig_list <base一覧> <今の一覧>: 同じ経路（最初の '(' の前まで。ジェネリクスの <...> は除く）の公開関数で、署名の文字列が違うものを「経路<TAB>旧<TAB>新（複数なら ' | ' 区切り）」で 1 行ずつ出す。
 # 互換かどうかは判定しない（人が確かめる）。表記の正規化は const・unsafe の修飾子の除去だけ（C1・C2。async の付け外しは違いに数える）。
@@ -141,6 +156,9 @@ api_check() {
     fi
     # 補完: cargo-public-api。同じ経路の公開関数で、署名の文字列が違うものを数える（互換かどうかは判定しない。B2）。
     # 行が消えただけ（経路ごと無い）は主が見るので数えない。道具が動かない・出力が空のときは 2（fail-closed）。
+    if [ "${SEMVER_ONLY}" -eq 1 ]; then
+      continue
+    fi
     if (cd "${ACTIVE_WT}" && cargo public-api -sss -p "${pkg}") 2>/dev/null | sort >"${work}/base.txt" \
       && (cd "${repo}" && cargo public-api -sss -p "${pkg}") 2>/dev/null | sort >"${work}/cur.txt" \
       && [ -s "${work}/base.txt" ] && [ -s "${work}/cur.txt" ]; then
@@ -203,7 +221,7 @@ SIG_CASES=" B2 B5 "
 # expect_for <期待>: S は semver=1 なら 1、semver=0 なら 3。ほかの値はそのまま。
 expect_for() {
   if [ "$1" = "S" ]; then
-    if [ "${R_SEMVER}" -eq 1 ]; then echo 1; else echo 3; fi
+    if [ "${R_SEMVER}" -eq 1 ]; then echo 1; elif [ "${SEMVER_ONLY}" -eq 1 ]; then echo 0; else echo 3; fi
   else
     echo "$1"
   fi
@@ -222,8 +240,13 @@ EOT
   # B2 の期待: semver=1 なら 1、semver=0 なら 3。
   R_SEMVER=1 R_PUBAPI=1
   [ "$(expect_for S)" = "1" ] || { echo "error: expect_for S (semver=1)" >&2; exit 1; }
+  # semver=0 の期待は、補完を流すなら 3、semver-only なら 0（署名の変化は検査されない）。
   R_SEMVER=0 R_PUBAPI=1
-  [ "$(expect_for S)" = "3" ] || { echo "error: expect_for S (semver=0)" >&2; exit 1; }
+  if [ "${SEMVER_ONLY}" -eq 1 ]; then
+    [ "$(expect_for S)" = "0" ] || { echo "error: expect_for S (semver-only)" >&2; exit 1; }
+  else
+    [ "$(expect_for S)" = "3" ] || { echo "error: expect_for S (semver=0)" >&2; exit 1; }
+  fi
   R_SEMVER=0 R_PUBAPI=0 R_SIGCHG=0
 }
 self_test() {
@@ -253,7 +276,7 @@ self_test() {
     fi
     case "${SIG_CASES}" in
       *" ${c} "*)
-        if [ "${R_SIGCHG}" -lt 1 ]; then
+        if [ "${SEMVER_ONLY}" -eq 0 ] && [ "${R_SIGCHG}" -lt 1 ]; then
           echo "error: self-test ${c}: cargo-public-api did not count a signature change (detector abnormal)" >&2
           exit 1
         fi
@@ -322,5 +345,9 @@ fi
 if [ "${V}" = "3" ]; then
   log "needs human review: cargo-semver-checks found no breaking change, but ${R_SIGCHG} public function signature(s) changed; confirm whether each change is compatible"
   exit 3
+fi
+if [ "${SEMVER_ONLY}" -eq 1 ]; then
+  log "no breaking change detected by cargo-semver-checks against the baseline (signature changes were not checked)"
+  exit 0
 fi
 log "no breaking change and no unresolved signature change against the baseline"

@@ -22,7 +22,7 @@ CI 独自のロジックは持たず、ローカルと同じ `make` / `scripts/`
 
 | ファイル | ジョブ（check 名） | トリガー | runs-on |
 | --- | --- | --- | --- |
-| `ci.yml` | `make check (...)` / `make build + make test` / `make lint (...)` / `secret scan (tracked files)` / `make it-db-ci (DB integration frame)` / `deps audit frame (tool install only; ...)` / `make api-diff (cargo-semver-checks + cargo-public-api)` / `hook script tests (ubuntu-latest)` / `hook script tests (macos-latest)` / `hook script tests (macOS bash 3.2)` / `ci-complete` | `pull_request`（`opened` / `synchronize` / `reopened`。`edited` は持たない〔「PR タイトルの検査（`pr-title.yml`）」の節〕。job 単位の `if:` で skip するのは、例外 1 の macOS の 2 ジョブを PR で省くときだけ）・`push`（`main` のみ） | `ubuntu-latest`（`secret-scan`・`ci-complete` のみ `gha-light-public`〔「例外 3」。`check` は shellcheck が軽量 runner のメモリ上限で落ちるため `ubuntu-latest`〕、`test-hooks-macos` と `test-hooks-bash32` のみ `macos-latest`） |
+| `ci.yml` | `make check (...)` / `make build + make test` / `make lint (...)` / `secret scan (tracked files)` / `make it-db-ci (DB integration frame)` / `deps audit frame (tool install only; ...)` / `make api-diff (cargo-semver-checks)` / `hook script tests (ubuntu-latest)` / `hook script tests (macos-latest)` / `hook script tests (macOS bash 3.2)` / `ci-complete` | `pull_request`（`opened` / `synchronize` / `reopened`。`edited` は持たない〔「PR タイトルの検査（`pr-title.yml`）」の節〕。job 単位の `if:` で skip するのは、例外 1 の macOS の 2 ジョブを PR で省くときだけ）・`push`（`main` のみ） | `ubuntu-latest`（`secret-scan`・`ci-complete` のみ `gha-light-public`〔「例外 3」。`check` は shellcheck が軽量 runner のメモリ上限で落ちるため `ubuntu-latest`〕、`test-hooks-macos` と `test-hooks-bash32` のみ `macos-latest`） |
 | `pr-title.yml` | `PR title (Conventional Commits)`（ジョブ `pr-title` の 1 つだけ） | `pull_request`（`opened` / `synchronize` / `reopened` / `edited`。`push` は持たない） | `gha-light-public`（「例外 3」） |
 | `ai-review.yml` | `ai-review / ai-review-gate`（集約。必須はこの 1 本）と、provider ごとの `ai-review / codex / *`・`ai-review / antigravity / *`・local LLM の `ai-review / local-llm / *`（Fandhe-AI/actions の `ai-review-multi.yml` を呼ぶ） | `pull_request`（base が `main`。`opened` / `synchronize` / `reopened`） | preflight・post_feedback・gate は `ubuntu-latest`（wrapper で `post-feedback-runner`・`gate-runner` に `gha-light-public` を指定してよい。「例外 3」）、review は provider ごとの self-hosted（ラベルは provider 名。local LLM は `llm`。「例外 2」） |
 | `scheduled.yml` | `scheduled frame (no checks wired; TASK-681)` | `workflow_dispatch` のみ（`schedule` は持たない。足すときに例外を見直す（TASK-681）。`pull_request`・`push` は持たない） | `gha-light-public`（「例外 3」） |
@@ -34,7 +34,7 @@ CI 独自のロジックは持たず、ローカルと同じ `make` / `scripts/`
 MSRV の値そのものは `.claude/rules/coding-rust.md` の「unsafe・MSRV・edition・整形」を正とし、ここには写さない。
 新しい stable での検査は無く、足すかは未定。入れ方の例外は「ジョブ・ワークフローを追加するときのチェックリスト」の 9 を参照する。
 
-`api-diff` ジョブ（TASK-717 3/8）は、`cargo-semver-checks` を版 + SHA256 で入れ、`cargo-public-api` を `cargo install --locked`、日付固定の nightly を `scripts/install-api-diff-tools.sh` で入れる。後の 2 つは 9 の例外の拡大に当たり、利用者の承認待ち（承認済みではない）。check 名の required への登録も未実施（ruleset の変更で、利用者の指示を待つ）。
+`api-diff` ジョブ（TASK-717 3/8）は、`cargo-semver-checks` だけを版 + SHA256 で `scripts/install-api-diff-tools.sh` により入れ（9 の既存の方式で、新しい例外は無い）、`API_DIFF_SEMVER_ONLY=1` で流す。`cargo-public-api` と日付固定の nightly は CI に載せない（利用者の決定 2026-12-14。補完はローカルで人が確かめる）。check 名の required への登録も未実施（ruleset の変更で、利用者の指示を待つ）。
 
 ## PR ごとの実行と定期の実行の振り分け（TASK-6 7/10。#54）
 
