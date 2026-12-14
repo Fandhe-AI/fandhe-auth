@@ -135,7 +135,14 @@ impl SigningKeyStore for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
-impl AuditStore for Unit {}
+impl AuditStore for Unit {
+    fn append_audit_entry(
+        &self,
+        _entry: &fandhe_auth_core::db_contract::NewAuditEntry,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl RevocationStore for Unit {
     fn lease_outbox_notice(
         &self,
@@ -202,10 +209,9 @@ fn every_domain_table_is_bound_to_its_trait_and_empty() {
         run(contract::recovery_code::cases()),
         run(contract::revocation::cases()),
         run(contract::session::cases()),
-        run(contract::signing_key::cases()),
         run(contract::token::cases()),
     ];
-    assert_eq!(all.len(), 11);
+    assert_eq!(all.len(), 10);
     for (report, calls) in all {
         assert_eq!((report.executed(), report.failed(), calls), (0, 0, 0));
     }
@@ -215,6 +221,13 @@ fn every_domain_table_is_bound_to_its_trait_and_empty() {
 fn credential_table_has_one_case_and_unknown_is_a_failure() {
     // 成否不明（Unknown）を「登録済み」に数えない（AUDB-28・AUDB-30）。
     let (report, calls) = run(contract::credential::cases());
+    assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
+}
+
+#[test]
+fn signing_key_table_has_one_case_and_unknown_is_a_failure() {
+    // 成否不明（Unknown）を「登録済み」に数えない（AUDB-28・AUDB-30）。
+    let (report, calls) = run(contract::signing_key::cases());
     assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
 }
 
