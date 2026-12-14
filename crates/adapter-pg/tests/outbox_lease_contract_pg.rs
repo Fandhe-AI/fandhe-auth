@@ -79,7 +79,7 @@ async fn multi_sender_send_has_no_duplicate_and_no_loss() {
     )
     .await;
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (1, 0));
+    assert_eq!((report.executed(), report.failed()), (2, 0));
 
     // (ii) 接続プールを分けた 2 つの store を「2 プロセス」として流す。
     let pool_a = connect(10).await.expect("connect a");

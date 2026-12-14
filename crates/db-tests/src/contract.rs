@@ -8,6 +8,7 @@ pub mod audit;
 pub mod auth_code;
 pub mod credential;
 pub mod device_request;
+pub mod external;
 pub mod invitation;
 pub mod issuance;
 pub mod principal;
