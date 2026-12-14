@@ -8,6 +8,7 @@
 //! webauthn_state の M2-1・M2-2 は `webauthn_state_m2`（TASK-588 4/4）。
 //! outbox の M14-1・M14-2 は `outbox_lease_m14`（TASK-599 6/8）。
 //! issuance の M15-1 は `issuance_m15_1`（TASK-604 6/6）。
+//! session の A-C1 は `session_a_c1`（TASK-795 5/6）。
 //! signing_key の M17-1・M17-2 は `signing_key_m17`（TASK-600 6/6）。
 
 mod credential_m1_1;
@@ -18,6 +19,7 @@ mod issuance_m15_1;
 mod outbox_lease_m14;
 mod recovery_code_m4_1;
 mod separate_autocommit;
+mod session_a_c1;
 mod signing_key_m17;
 mod split_read_write;
 mod webauthn_state_m2;
