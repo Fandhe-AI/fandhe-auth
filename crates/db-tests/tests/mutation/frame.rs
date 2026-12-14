@@ -23,6 +23,10 @@ pub enum Shape {
     DeletesRetiredRow,
     /// 方式ごとの有効な鍵の部分一意索引を外す（AUDB-24）。
     DropsActiveIndex,
+    /// 取り出しから行ロックと貸出を外し、未完了の先頭を読むだけにする（AUDB-22）。
+    DropsLease,
+    /// 貸出の期限が切れた行を再び取り出さない（AUDB-22）。
+    SkipsExpiredReclaim,
 }
 
 /// 壊した実装の記述。`targets` はこの変異を捕まえるべきケースの id（AUDB-4）。
