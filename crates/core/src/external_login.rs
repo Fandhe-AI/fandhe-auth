@@ -659,6 +659,8 @@ mod flow_expiry_tests;
 #[cfg(test)]
 mod flow_state_tests;
 #[cfg(test)]
+mod flow_store_contract_tests;
+#[cfg(test)]
 mod flow_store_tests;
 #[cfg(test)]
 mod flow_ttl_tests;
