@@ -6,12 +6,12 @@
 ## 位置づけ
 
 - この文書は設計の段の整理である。判定・確定への変更は人が行う（`ACPT-7`）。`AUDB-2` の充足・確定は主張しない。
-- 今は core の契約 trait（`crates/core/src/db_contract/`）にメソッドが無く、`crates/db-tests` の契約テストの表も空である。
+- 今は core の契約 trait（`crates/core/src/db_contract/`）のうち、メソッドがあるのは `CredentialStore::register_credential`（`TASK-587` の 1/4）だけで、ほかの 13 trait にはメソッドが無い。`crates/db-tests` の契約テストの表も空である。
   0 件の表を充足の根拠にしない（`AUDB-6`）。
 - 根拠は、各 trait の doc の「原子的な単位」と、PoC-1〔実機〕（旧構成・PostgreSQL の範囲。ADB-1〜26 を契約の操作として書き、変異 38/38 を検知。ADB-19 は台帳を足す是正の後に成立）である。
   新しい構成での実測ではなく、確定の範囲は PoC-1 の範囲のまま広げない。
 - 新しい構成での確かめは、各領域の TASK（操作を足すときにこの表の行を実際の操作の名前へ直す）と `TASK-627`（全変異の検知）が持つ。
-- trait の名前は core の仮称（人の確認待ち）で、操作の名前はまだ無い。
+- trait の名前は core の仮称（人の確認待ち）で、操作の名前は `CredentialStore::register_credential` だけが入っている。ほかは未定で、表の「形」の括弧書きは操作の名前ではない。
 - 形は自分の言葉で短く書き、spec の本文・他所有者の値は写さず ID で引く。置き場が移る予定の行（`D-2026-12-03-20`）も今の行として引く。
 
 ## 操作の形の区分
@@ -27,10 +27,10 @@
 
 | ADB | 領域の trait（仮称） | 形 | 引く行 | 実装する TASK | 変異と Shape | 分割が避けられなかった |
 | --- | --- | --- | --- | --- | --- | --- |
-| ADB-1 | `CredentialStore` | A（登録は 1 操作。一意の違反を「登録済み」に写す） | `AUDB-8` | `TASK-587` | M1-1 / `SplitReadThenWrite` | 0 |
-| ADB-2 | `WebauthnStateStore` | A（期限の判定を含む 1 文の消費） | `AUDB-9` | `TASK-588` | M2-1 / `SplitReadThenWrite` | 0 |
+| ADB-1 | `CredentialStore` | A（登録は 1 操作 `register_credential`。一意の違反を「登録済み」に写す） | `AUDB-8` | `TASK-587` | M1-1 / `SplitReadThenWrite` | 0 |
+| ADB-2 | `WebauthnStateStore` | A（期限の判定を含む 1 文の消費） | `AUDB-9` | `TASK-588` | M2-1・M2-2 / `SplitReadThenWrite` | 0 |
 | ADB-3 | `AuthCodeStore`・`TokenStore` | B（交換はセッションの有効性の条件を含む 1 操作。再提示では系列の失効を同じ単位で行う） | `AUDB-10`・`AUDB-11` | `TASK-589` | M3-1〜M3-3 / ― | 0 |
-| ADB-4 | `RecoveryCodeStore` | A（照合は呼び出し側。消費は条件付きの 1 操作） | `AUDB-12` | `TASK-590` | M4-1 / ― | 0 |
+| ADB-4 | `RecoveryCodeStore` | A（照合は呼び出し側。消費は条件付きの 1 操作） | `AUDB-12` | `TASK-590` | M4-1・M4-2 / ― | 0 |
 | ADB-5 | `DeviceRequestStore` | A（遷移ごとに 1 操作） | `AUDB-13` | `TASK-591` | M5-1 / ― | 0 |
 | ADB-6 | `InvitationStore`・`PrincipalStore`・`CredentialStore`（置き場は `TASK-592`） | B（招待の消費・本人の作成・最初の credential の登録） | `AUDB-14` | `TASK-592` | M6-1 / `SeparateAutocommit` | 0 |
 | ADB-7 | ―（ADB-2〜6 の消費に掛かる性質） | C（DB の条件が守る。プロセス内の排他に頼らない） | `AUDB-15` | `TASK-593` | M7-1 / ― | 0 |
@@ -46,7 +46,7 @@
 | ADB-17 | `SigningKeyStore` | A（登録は 1 操作。切替も方式ごとに 1 操作） | `AUDB-24` | `TASK-600` | M17-1・M17-2 / ― | 0 |
 | ADB-18 | ―（復元の後の手順。台帳への追記は 1 操作） | C（台帳の操作は `AUDB-68`） | `ORST-18`・`AUDB-68` | `TASK-566`・`TASK-616`・`TASK-617` | M18-1 / ― | 0 |
 | ADB-19 | ―（同上。削除した credential の墓標を台帳に持つ） | C（同上） | `ORST-18`・`AUDB-68` | `TASK-566`・`TASK-616`・`TASK-617` | M19-1 / ― | 0 |
-| ADB-20 | ―（migration） | C（`AUDP-23` は移管済み。実行は組込み先） | `AUDP-23`（移管済み） | ― | M20-1〜M20-3 / ― | 0 |
+| ADB-20 | ―（migration） | C（`AUDP-23` は `db-deployment.md` の移管の行で、実行は組込み先） | `AUDP-23`（移管済み） | ― | M20-1〜M20-3 / ― | 0 |
 | ADB-21 | ―（型の往復。プール・TLS は組込み先） | C（時刻・型の規約は `AUDB-36`。接続まわりは移管済みで実行は組込み先） | `AUDB-36` | `TASK-593` | M21-1〜M21-3 / ― | 0 |
 | ADB-22 | `AuditStore` | A（追記は 1 操作。更新・削除の権限の分離は組込み先） | `AUDB-50` | `TASK-611` | M22-1・M22-2 / ― | 0 |
 | ADB-23 | `AuditStore` | A（失敗の監査は 1 操作の追記。業務の巻き戻しの後に別の単位で書く） | `AUDB-26` | `TASK-601` | M23-1 / ― | 0 |
