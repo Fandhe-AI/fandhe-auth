@@ -86,8 +86,8 @@ struct Clean {
 fn char_literal_len(cs: &[char], i: usize) -> Option<usize> {
     match (cs.get(i + 1)?, cs.get(i + 2)) {
         ('\\', _) => {
-            let end = cs[i + 2..].iter().position(|c| *c == '\'')?;
-            Some(end + 3)
+            let end = cs[i + 3..].iter().position(|c| *c == '\'')?;
+            Some(end + 4)
         }
         (_, Some('\'')) => Some(3),
         _ => None,
@@ -1165,6 +1165,10 @@ fn scanner_lexical_and_signature_controls() {
     assert!(c.error.is_none());
     assert_eq!(c.lines, ["let a = \"\"; let b = ''; let c = 1;"]);
     assert_eq!(c.literals, ["x\" y", "\""]);
+    // 文字リテラル `'\''` の閉じ引用符を取り違えない。
+    let c = clean("let a = '\\''; let b = 1;\n");
+    assert_eq!(c.lines, ["let a = ''; let b = 1;"]);
+    assert_eq!(c.literals, ["\\'"]);
     assert!(clean("let a = \"open;\n").error.is_some());
     assert!(prod_lines("\nlet a = \"open;\n\n#[cfg(test)]\nmod tests {\n}\n").is_err());
     // 複数行の derive を読む。
