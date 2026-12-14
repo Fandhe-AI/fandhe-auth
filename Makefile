@@ -16,7 +16,7 @@
 
 .DEFAULT_GOAL := help
 
-.PHONY: help doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps no-vendored crypto-scan ci-needs html-scan plugin-args secret-impl db-contract audit-cfg audit-cfg-nofetch pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial fault-trial api-diff lib-api ci-timing
+.PHONY: help doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps no-vendored crypto-scan ci-needs html-scan plugin-args method-add secret-impl db-contract audit-cfg audit-cfg-nofetch pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial fault-trial api-diff lib-api ci-timing
 
 help: ## このヘルプを表示する（Make 非依存の一覧: scripts/help.sh）
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## /{printf "  \033[36mmake %-11s\033[0m %s\n", $$1, $$2}' $(firstword $(MAKEFILE_LIST))
@@ -97,6 +97,10 @@ db-contract: ## 契約テストの本体の DB 固有の語（W1）と汎用 CRU
 # plugin-args は暫定の名前（人が決める）。make check・CI へは結線しない。PLG-20・TASK-737 (2/6)。
 plugin-args: ## Plugin の引数が当該の接続と流れに限られることの走査（合否は P1〜P3。trait が repo に無い間は検査不能で終了コード 2。発見的で人のレビューの代わりにならない。検査のみ）。直接: scripts/check-plugin-args.sh
 	@scripts/check-plugin-args.sh
+
+# method-add は暫定の名前（人が決める）。make check・CI へは結線しない（検査表と組が repo に無い間は 2。結線は TASK-743・TASK-718 の後に人が決める）。PLG-37・PLG-41〜PLG-43・TASK-717 の追記（#6331）。
+method-add: ## 方式の追加に検査表の行と契約テストの組が同時にそろうことの走査（合否は M0〜M4。表と組が repo に無い間は検査不能で終了コード 2。発見的で人のレビューの代わりにならない。検査のみ）。直接: scripts/check-method-addition.sh
+	@scripts/check-method-addition.sh
 
 # pg-check は暫定の名前（人が確定する）。起動・停止の make ターゲットは置かない
 # （make の子プロセスは生成したパスワードを呼び出し元のシェルへ export できず、保存へ流れるため。SECR-6）。
