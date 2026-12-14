@@ -179,62 +179,88 @@ impl InvitationStore for PgInvitationStore {
         async move {
             let kinds = kinds.ok_or(StoreError::Unknown)?;
             let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
-
-            // 文 1: 招待の条件付き消費。0 行なら何も書かずに捨てる（ロールバック）。
-            let consumed = sqlx::query(CONSUME)
-                .bind(&hash)
-                .bind(now_ms)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| classify_sqlx(&e))?
-                .rows_affected();
-            match consumed {
-                1 => {}
-                0 => {
-                    let row: Option<(bool, i64)> = sqlx::query_as(CLASSIFY_READ)
-                        .bind(&hash)
-                        .fetch_optional(&mut *tx)
-                        .await
-                        .map_err(|e| classify_sqlx(&e))?;
-                    return Err(StoreError::Rejected(rejection_for(row, now_ms)));
-                }
-                _ => return Err(StoreError::Unknown),
+            let args = RedeemArgs {
+                hash: &hash,
+                principal: &principal,
+                credential_id: &credential_id,
+                kinds: &kinds,
+                now_ms,
+            };
+            // どの誤りでも rollback の完了を待ってから返す（AUDB-14）。drop だけに任せない。
+            if let Err(e) = redeem_statements(&mut tx, &args).await {
+                let _ = tx.rollback().await;
+                return Err(e);
             }
-
-            // 文 2: 本人の作成。`ON CONFLICT` で握りつぶさない。
-            let n = sqlx::query(INSERT_PRINCIPAL)
-                .bind(&principal)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| classify_sqlx(&e))?
-                .rows_affected();
-            expect_one(n)?;
-
-            // 文 3: 最初の credential の登録。
-            let n = sqlx::query(credential::INSERT)
-                .bind(&credential_id)
-                .bind(&principal)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| classify_sqlx(&e))?
-                .rows_affected();
-            expect_one(n)?;
-
-            // 文 4: 記録。
-            for kind in kinds {
-                let n = sqlx::query(INSERT_RECORD)
-                    .bind(&principal)
-                    .bind(kind)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|e| classify_sqlx(&e))?
-                    .rows_affected();
-                expect_one(n)?;
-            }
-
             tx.commit().await.map_err(|e| classify_sqlx(&e))
         }
     }
+}
+
+struct RedeemArgs<'a> {
+    hash: &'a [u8],
+    principal: &'a [u8],
+    credential_id: &'a [u8],
+    kinds: &'a [&'static str],
+    now_ms: i64,
+}
+
+/// トランザクション内の全文。commit・rollback は呼び出し側が行う（AUDB-14）。
+async fn redeem_statements(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    a: &RedeemArgs<'_>,
+) -> Result<(), StoreError> {
+    // 文 1: 招待の条件付き消費。0 行なら何も書かずに捨てる（ロールバック）。
+    let consumed = sqlx::query(CONSUME)
+        .bind(a.hash)
+        .bind(a.now_ms)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?
+        .rows_affected();
+    match consumed {
+        1 => {}
+        0 => {
+            let row: Option<(bool, i64)> = sqlx::query_as(CLASSIFY_READ)
+                .bind(a.hash)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(|e| classify_sqlx(&e))?;
+            return Err(StoreError::Rejected(rejection_for(row, a.now_ms)));
+        }
+        _ => return Err(StoreError::Unknown),
+    }
+
+    // 文 2: 本人の作成。`ON CONFLICT` で握りつぶさない。
+    let n = sqlx::query(INSERT_PRINCIPAL)
+        .bind(a.principal)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?
+        .rows_affected();
+    expect_one(n)?;
+
+    // 文 3: 最初の credential の登録。
+    let n = sqlx::query(credential::INSERT)
+        .bind(a.credential_id)
+        .bind(a.principal)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?
+        .rows_affected();
+    expect_one(n)?;
+
+    // 文 4: 記録。
+    for kind in a.kinds {
+        let n = sqlx::query(INSERT_RECORD)
+            .bind(a.principal)
+            .bind(kind)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| classify_sqlx(&e))?
+            .rows_affected();
+        expect_one(n)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
