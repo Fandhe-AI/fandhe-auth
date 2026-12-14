@@ -1,0 +1,179 @@
+//! 招待の消費・本人作成・初回 credential 登録の PostgreSQL 参照実装の確認（TASK-592 2/4。AUDB-14）。
+//! Docker が要るので `#[ignore]`。参照実装での合格で、組込み先の実装の合格に数えない（ACPT-7）。
+//! 失敗の注入・同時消費は #751、変異は #752。
+
+use std::hash::{BuildHasher, Hasher};
+
+use fandhe_auth_adapter_pg::{PgInvitationStore, install_invitation_schema};
+use fandhe_auth_core::db_contract::{
+    ChangeKind, CredentialId, InvitationRedemption, InvitationStore, PresentedInvitation,
+    PrincipalId, Recorded, Rejection, StoreError,
+};
+use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
+use fandhe_auth_secret::SecretString;
+use sqlx::PgPool;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
+
+/// SECR-23: 模擬の招待値は実行ごとに変わる値から作る（リテラルを書かない）。
+fn invitation(tag: &str) -> PresentedInvitation {
+    let r = std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish();
+    PresentedInvitation::new(SecretString::new(format!("{tag}{r:016x}"))).expect("non-empty")
+}
+
+fn redemption(inv: &PresentedInvitation, p: u8, c: u8) -> InvitationRedemption {
+    // 招待は複製できないので、同じ値を作り直せるよう呼び出し側が別の入れ物で渡す。
+    let again = PresentedInvitation::new(SecretString::new(inv.secret().expose().to_owned()))
+        .expect("non-empty");
+    InvitationRedemption::new(
+        again,
+        PrincipalId::new(vec![p; 4]).expect("principal"),
+        CredentialId::new(vec![c; 4]).expect("credential"),
+    )
+}
+
+fn recorded(inv: &PresentedInvitation, p: u8, c: u8) -> Recorded<InvitationRedemption> {
+    Recorded::new(redemption(inv, p, c), ChangeKind::PrincipalCreation)
+}
+
+async fn count(pool: &PgPool, sql: &'static str) -> i64 {
+    sqlx::query_scalar(sql)
+        .fetch_one(pool)
+        .await
+        .expect("count")
+}
+
+async fn counts(pool: &PgPool) -> [i64; 3] {
+    [
+        count(pool, "SELECT count(*) FROM principals").await,
+        count(pool, "SELECT count(*) FROM credentials").await,
+        count(pool, "SELECT count(*) FROM change_records").await,
+    ]
+}
+
+async fn consumed_flags(pool: &PgPool) -> Vec<bool> {
+    sqlx::query_scalar("SELECT consumed FROM invitations ORDER BY expires_at_ms")
+        .fetch_all(pool)
+        .await
+        .expect("flags")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn invitation_redeem_on_postgres() {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_invitation_schema(&pool).await.expect("schema");
+
+    // 列の型: 期限は bigint、ID・ハッシュは bytea。
+    for (table, col, want) in [
+        ("invitations", "expires_at_ms", "bigint"),
+        ("invitations", "secret_sha256", "bytea"),
+        ("principals", "principal_id", "bytea"),
+        ("credentials", "credential_id", "bytea"),
+    ] {
+        let ty: String = sqlx::query_scalar(
+            "SELECT data_type FROM information_schema.columns WHERE table_name = $1 AND column_name = $2",
+        )
+        .bind(table)
+        .bind(col)
+        .fetch_one(&pool)
+        .await
+        .expect("column type");
+        assert_eq!(ty, want);
+    }
+
+    let store = PgInvitationStore::new(pool.clone());
+
+    // 正常系: 全部が 1 行ずつ残り、招待は消費済み。
+    let inv1 = invitation("one");
+    store.seed_invitation(&inv1, 1000).await.expect("seed");
+    store
+        .redeem_invitation(recorded(&inv1, 1, 1), 999)
+        .await
+        .expect("redeem");
+    assert_eq!(counts(&pool).await, [1, 1, 1]);
+    assert_eq!(consumed_flags(&pool).await, vec![true]);
+    let owner: Vec<u8> = sqlx::query_scalar("SELECT principal_id FROM credentials")
+        .fetch_one(&pool)
+        .await
+        .expect("owner");
+    assert_eq!(owner, vec![1u8; 4]);
+    let kind: String = sqlx::query_scalar("SELECT kind FROM change_records")
+        .fetch_one(&pool)
+        .await
+        .expect("kind");
+    assert_eq!(kind, "principal_creation");
+
+    // 再提示: 消費済みで、何も変わらない。
+    assert_eq!(
+        store.redeem_invitation(recorded(&inv1, 2, 2), 999).await,
+        Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+    );
+    assert_eq!(counts(&pool).await, [1, 1, 1]);
+
+    // 存在しない招待も同じ拒否で、何も変わらない（THRT-25）。
+    let missing = invitation("missing");
+    assert_eq!(
+        store.redeem_invitation(recorded(&missing, 3, 3), 0).await,
+        Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+    );
+    assert_eq!(counts(&pool).await, [1, 1, 1]);
+
+    // 期限: exp-1 は成功、exp と exp+1 は期限切れで未消費のまま（AUDB-16）。
+    let inv2 = invitation("two");
+    store.seed_invitation(&inv2, 2000).await.expect("seed 2");
+    for now in [2000, 2001] {
+        assert_eq!(
+            store.redeem_invitation(recorded(&inv2, 4, 4), now).await,
+            Err(StoreError::Rejected(Rejection::Expired))
+        );
+        assert_eq!(counts(&pool).await, [1, 1, 1]);
+        assert_eq!(consumed_flags(&pool).await, vec![true, false]);
+    }
+    // 記録が 2 件なら 2 行（本人 1・credential 1）。
+    let two = Recorded::new(redemption(&inv2, 4, 4), ChangeKind::PrincipalCreation)
+        .with_kind(ChangeKind::FirstPasskeyGrantConsumption);
+    store.redeem_invitation(two, 1999).await.expect("redeem 2");
+    assert_eq!(counts(&pool).await, [2, 2, 3]);
+
+    // 既存の本人 ID・credential ID は AlreadyRegistered で、招待は未消費のまま、行は増えない。
+    let inv3 = invitation("three");
+    store.seed_invitation(&inv3, 3000).await.expect("seed 3");
+    assert_eq!(
+        store.redeem_invitation(recorded(&inv3, 1, 9), 0).await,
+        Err(StoreError::Rejected(Rejection::AlreadyRegistered))
+    );
+    assert_eq!(
+        store.redeem_invitation(recorded(&inv3, 9, 1), 0).await,
+        Err(StoreError::Rejected(Rejection::AlreadyRegistered))
+    );
+    assert_eq!(counts(&pool).await, [2, 2, 3]);
+    assert_eq!(consumed_flags(&pool).await, vec![true, true, false]);
+
+    // 拒否が解消すれば同じ招待で成功する（未消費のままだった証拠）。
+    store
+        .redeem_invitation(recorded(&inv3, 9, 9), 0)
+        .await
+        .expect("redeem 3");
+    assert_eq!(counts(&pool).await, [3, 3, 4]);
+
+    pool.close().await;
+    running.stop().expect("stops");
+}

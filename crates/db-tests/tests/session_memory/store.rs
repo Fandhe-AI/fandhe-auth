@@ -2,13 +2,14 @@
 //!
 //! TASK-716 のメモリ実装ではなく、移しは人の判断を待つ（LIB-6・LIB-15）。本番の代わりに使わない。
 //! プロセス内のロックだけで守るので原子性の証拠にならない（AUDB-15）。この合格は〔モック〕の確認で、
-//! AUDB-78 の充足の根拠にしない（ACPT-7）。系譜の資格情報（refresh など）はまだ持たない。
+//! AUDB-78 の充足の根拠にしない（ACPT-7）。系譜の資格情報は試験専用の口（`SessionLineageSeed`）だけで持つ。
 //! 名前は仮称で人の確認待ち。
 
 use fandhe_auth_core::db_contract::{
     ChangeKind, PrincipalId, Recorded, Rejection, SessionId, SessionOrigin,
     SessionOriginRevocation, SessionRevocation, SessionStore, StoreError,
 };
+use fandhe_auth_db_tests::contract::session::{SessionLineageSeed, SessionSeed};
 use std::future::Future;
 use std::sync::Mutex;
 
@@ -34,6 +35,8 @@ struct Entry {
     principal: PrincipalId,
     origin: SessionOrigin,
     revoked_at_ms: Option<i64>,
+    /// 系譜の資格情報の失効の印。外側 `None` は未設置、内側は失効の時刻。セッションの失効からは導かない。
+    lineage: Option<Option<i64>>,
 }
 
 /// 接続 ID（確立の手段）をセッションごとに保持するメモリ実装。
@@ -59,6 +62,7 @@ impl MemorySessionStore {
             principal,
             origin,
             revoked_at_ms: None,
+            lineage: None,
         });
         true
     }
@@ -140,6 +144,9 @@ impl SessionStore for MemorySessionStore {
             let principal_ok = rev.principal().is_none_or(|p| p == &e.principal);
             if e.revoked_at_ms.is_none() && e.origin == *rev.origin() && principal_ok {
                 e.revoked_at_ms = Some(rev.at_ms());
+                if let Some(l) = e.lineage.as_mut() {
+                    l.get_or_insert(rev.at_ms());
+                }
                 changed += 1;
             }
         }
@@ -150,5 +157,54 @@ impl SessionStore for MemorySessionStore {
                 .extend(recs.iter().map(|c| c.kind()));
         }
         std::future::ready(Ok(()))
+    }
+}
+
+// 試験の準備専用。同じ ID が既にあれば上書きせず拒否する。
+impl SessionSeed for MemorySessionStore {
+    fn seed_session(
+        &self,
+        id: &SessionId,
+        principal: &PrincipalId,
+        origin: &SessionOrigin,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let ok = self.establish(Key::new(id.expose()), principal.clone(), origin.clone());
+        std::future::ready(if ok {
+            Ok(())
+        } else {
+            Err(StoreError::Rejected(Rejection::AlreadyRegistered))
+        })
+    }
+}
+
+// 試験の準備専用。系譜の印はセッションの失効とは別に持つ。
+impl SessionLineageSeed for MemorySessionStore {
+    fn seed_lineage_credential(
+        &self,
+        session: &SessionId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let mut g = self.rows.lock().expect("lock");
+        let r = match g.iter_mut().find(|e| e.key.0 == session.expose()) {
+            Some(e) if e.lineage.is_none() => {
+                e.lineage = Some(None);
+                Ok(())
+            }
+            _ => Err(StoreError::Rejected(Rejection::AlreadyRegistered)),
+        };
+        std::future::ready(r)
+    }
+
+    fn lineage_credential_revoked(
+        &self,
+        session: &SessionId,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        let g = self.rows.lock().expect("lock");
+        let r = match g.iter().find(|e| e.key.0 == session.expose()) {
+            Some(Entry {
+                lineage: Some(l), ..
+            }) => Ok(l.is_some()),
+            _ => Err(StoreError::Unknown),
+        };
+        std::future::ready(r)
     }
 }

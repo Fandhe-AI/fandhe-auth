@@ -11,6 +11,8 @@ use fandhe_auth_db_tests::runner::{Case, Report, run_cases};
 pub enum Shape {
     /// 消費を「読んでから無条件に書く」2 操作に分ける。
     SplitReadThenWrite,
+    /// 延長を「行を読み、期限を延ばした行全体を書き戻す」形にする（AUDB-21・AUDB-3）。
+    RewritesWholeRow,
     /// 複数の文を別々の自動 commit にする。
     SeparateAutocommit,
     /// 遷移の条件付き更新から前の状態の条件を外す（AUDB-13）。
@@ -29,6 +31,8 @@ pub enum Shape {
     SkipsExpiredReclaim,
     /// 要求 ID の一意制約と再試行の前の照会を外し、切断の後に同じ発行を再実行する（AUDB-28）。
     DropsRequestIdUniqueness,
+    /// 接続の無効化でセッションは失効させ、系譜の資格情報を失効させない（AUDB-78。変異 A-C1）。
+    SkipsLineageRevocation,
 }
 
 /// 壊した実装の記述。`targets` はこの変異を捕まえるべきケースの id（AUDB-4）。
