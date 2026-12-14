@@ -78,7 +78,7 @@ function strip(line,   i, n, c, c2, n1, j, h, pc, pp, ok, e) {
     if (c == "r") {
       pc = (i > 1) ? substr(line, i - 1, 1) : ""
       pp = (i > 2) ? substr(line, i - 2, 1) : ""
-      ok = (pc == "" || pc !~ /[A-Za-z0-9_]/ || (pc == "b" && (pp == "" || pp !~ /[A-Za-z0-9_]/)))
+      ok = (pc == "" || pc !~ /[A-Za-z0-9_]/ || ((pc == "b" || pc == "c") && (pp == "" || pp !~ /[A-Za-z0-9_]/)))
       if (ok) {
         j = i + 1; h = 0
         while (substr(line, j, 1) == "#") { h++; j++ }
@@ -223,17 +223,22 @@ st_case() { # <名前> : ケースのディレクトリを作って cd する（
   mkdir -p -- "${TMP_DIR}/case-$1/src/contract" "${TMP_DIR}/case-$1/tests"
   cd -- "${TMP_DIR}/case-$1"
 }
+# st_fail <メッセージ>: 自己試験の失敗を、ログの出力先に依存しないフラグファイルで親へ伝える（fail-closed）。
+st_fail() {
+  : >>"${TMP_DIR}/selftest.failed"
+  log "$@"
+}
 st_run() { # <ラベル> <期待の終了コード> <期待の W1> <X1 の下限> <X2 の下限>
   local label="$1" want="$2" w1="$3" x1="$4" x2="$5" out files=() f
   out="$(mktemp "${TMP_DIR}/out.XXXXXX")"
   while IFS= read -r f; do files[${#files[@]}]="${f}"; done < <(find . -type f -name '*.rs' | sort)
   if ! scan "${out}" "${files[@]}"; then
-    log "selftest ${label}: scan failed"
+    st_fail "selftest ${label}: scan failed"
     return 0
   fi
   verdict "${out}" || V_CODE=2
   if [ "${V_CODE}" -ne "${want}" ] || [ "${V_W1}" -ne "${w1}" ] || [ "${V_X1}" -lt "${x1}" ] || [ "${V_X2}" -lt "${x2}" ]; then
-    log "selftest ${label}: code=${V_CODE} W1=${V_W1} X1=${V_X1} X2=${V_X2} (want ${want}/${w1}/>=${x1}/>=${x2})"
+    st_fail "selftest ${label}: code=${V_CODE} W1=${V_W1} X1=${V_X1} X2=${V_X2} (want ${want}/${w1}/>=${x1}/>=${x2})"
   fi
 }
 
@@ -277,6 +282,14 @@ pub const B: &[u8] = b"RETURNING";
 pub const C: &str = "say \"40P01\" now";
 EOF
     st_run rawbyte 1 3 0 0
+  )
+  (
+    st_case rawcstr
+    cat >src/contract/c.rs <<'EOF'
+pub const A: &std::ffi::CStr = cr#"a " // RETURNING"#;
+pub const B: &str = "ok";
+EOF
+    st_run rawcstr 1 1 0 0
   )
   (
     st_case mixedcase
@@ -341,14 +354,14 @@ EOF
   )
   (
     st_case nosentinel
-    if sentinel_ok src/contract.rs; then log "selftest nosentinel: sentinel reported present"; fi
+    if sentinel_ok src/contract.rs; then st_fail "selftest nosentinel: sentinel reported present"; fi
   )
 }
 
 st_log="${TMP_DIR}/selftest.log"
 st_rc=0
 selftest 2>"${st_log}" || st_rc=$?
-if [ "${st_rc}" -ne 0 ] || [ -s "${st_log}" ]; then
+if [ "${st_rc}" -ne 0 ] || [ -s "${st_log}" ] || [ -e "${TMP_DIR}/selftest.failed" ]; then
   cat "${st_log}" >&2
   log "error: self-test failed; the detector is not trusted"
   exit 1
