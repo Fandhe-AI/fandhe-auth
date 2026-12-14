@@ -52,17 +52,19 @@ function viol(rule, where, extra) { V++; print rule " " where extra }
 function inc(msg) { I++; print "I " msg }
 function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
 # 行 i から本体の終わりの行を返す。見つからなければ 0
-function endof(i,   j, k, s, c, depth, brk, started) {
+function endof(i,   j, k, s, c, depth, brk, started, isconst) {
   depth = 0; brk = 0; started = 0
+  # const・static は `}` で終えず、depth == 0 && brk <= 0 の `;` で終える（配列要素の構造体リテラルの `}` を越える）
+  isconst = (T[i] ~ /(^|[^A-Za-z0-9_])(const|static)[ \t]/ && T[i] !~ /(^|[^A-Za-z0-9_])fn[ \t]/)
   for (j = i; j <= n && F[j] == F[i]; j++) {
     s = T[j]
     for (k = 1; k <= length(s); k++) {
       c = substr(s, k, 1)
       if (c == "{") { depth++; started = 1 }
-      else if (c == "}") { depth--; if (started && depth <= 0) return j }
+      else if (c == "}") { depth--; if (!isconst && started && depth <= 0) return j }
       else if (c == "[") brk++
       else if (c == "]") brk--
-      else if (c == ";" && depth == 0 && brk <= 0) { if (!started) return j }
+      else if (c == ";" && depth == 0 && brk <= 0) { if (isconst || !started) return j }
     }
   }
   return 0
@@ -83,11 +85,15 @@ function range(kind, mark,   cnt, mi, j) {
   MKL = N[mi]; MKF = F[mi]
   return 1
 }
-function inrange(s, e, name, patt,   j, re) {
+function inrange(s, e, name, patt,   j, re, x) {
   re = "(^|[^A-Za-z0-9_])ExternalAuthMethod::" name "($|[^A-Za-z0-9_])"
   for (j = s; j <= e; j++) {
     if (T[j] !~ re) continue
-    if (!patt || T[j] ~ /(=>|\|)/) return 1
+    if (!patt) return 1
+    # 検査表はパターン（`=>` より前、または `|` が続く行）だけを数える。右辺の参照は数えない（M1）
+    x = index(T[j], "=>")
+    if (x > 0) { if (substr(T[j], 1, x - 1) ~ re) return 1 }
+    else if (T[j] ~ /\|/) return 1
   }
   return 0
 }
@@ -231,6 +237,14 @@ self_test() {
   st_case S12 2 "Oidc OAuth" 1 "Oidc OAuth" 0 "" "Oidc OAuth" 1 1 ""
   st_case S13 2 "${b} Foo(u8)" 1 "${b}" 0 "" "${b}" 1 1 ""
   st_case S14 2 "${b}" 1 "" 0 "" "${b}" 0 1 ""
+  # M1: 既存方式の腕の右辺にだけ追加方式があっても行とみなさない
+  st_case S16 1 "${f}" 1 "${b}" 0 "ExternalAuthMethod::Oidc => ExternalAuthMethod::Foo as u8," "${f}" 1 1 ""
+  # M2: const の組の配列要素が構造体リテラルでも後続の要素を走査する
+  st_case S17 0 "${f}" 1 "${f}" 0 "" "" 1 0 "${SUITE_MARK}
+const SUITE: &[S] = &[
+    S { m: ExternalAuthMethod::Oidc },
+    S { m: ExternalAuthMethod::Foo },
+];"
   # 方式の追加は minor（PLG-37）: 契約の版や既存の方式の行を変えずに通ること（S2 が同じ形）
   st_case S15 0 "${f} Bar" 1 "${f} Bar" 0 "" "${f} Bar" 1 1 ""
   if [ "${ST_FAILS}" -gt 0 ]; then
