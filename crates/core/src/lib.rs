@@ -24,6 +24,7 @@
 
 //! DPoP proof の検証部（D1〜D9・D11〜D14）の枠は `dpop` に置く（置き場と module 名は提案で、人の確認待ち）。
 //! 決まるまで crate の外に出さない（TODO(TASK-777)）。
+//! 状態の観測の型と `observe` の trait（`RVPG-62`・`AVLB-39`）は `status_observer` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-786）。
 
 #![forbid(unsafe_code)]
 
@@ -71,6 +72,14 @@ pub mod screen_access;
 pub mod secret_provider;
 pub mod security_headers;
 pub mod signing_alg;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until placement and publicity are decided by a human (TASK-786 1/10 section 5); probe lands in #5688"
+    )
+)]
+mod status_observer;
 pub mod ui_safety;
 pub mod uniform_failure;
 
