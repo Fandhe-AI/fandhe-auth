@@ -5,6 +5,12 @@
 #![allow(dead_code)]
 
 #[cfg(unix)]
+pub mod conformance;
+#[cfg(unix)]
+pub mod invite_host;
+#[cfg(unix)]
+pub mod invite_record;
+#[cfg(unix)]
 pub mod passkey;
 
 use std::io::{Read, Write};

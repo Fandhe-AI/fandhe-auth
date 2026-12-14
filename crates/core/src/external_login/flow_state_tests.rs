@@ -60,7 +60,15 @@ fn request(id: &str, purpose: FlowPurpose, value: &str) -> BeginRequest {
 fn plg_1_flow_state_pins_connection_and_plugin_from_registry() {
     let reg = One(registered());
     let req = request("corp-idp", FlowPurpose::Login, &runtime_binding_value());
-    let out = begin_external_login(&req, &reg, FlowId::new("flow-1").unwrap(), 42, &seq()).unwrap();
+    let out = begin_external_login(
+        &req,
+        &reg,
+        FlowId::new("flow-1").unwrap(),
+        42,
+        &seq(),
+        &super::binding_tests::MapPort::new(),
+    )
+    .unwrap();
     let state = out.flow_state();
     assert_eq!(state.connection_id().as_str(), "corp-idp");
     assert_eq!(state.plugin_id().as_str(), "plugin-a");
@@ -71,7 +79,17 @@ fn plg_1_flow_state_pins_connection_and_plugin_from_registry() {
 fn plg_1_loose_registry_never_yields_a_flow_state() {
     let loose = AlwaysOther(registered());
     let req = request("other", FlowPurpose::Login, &runtime_binding_value());
-    assert!(begin_external_login(&req, &loose, FlowId::new("f").unwrap(), 1, &seq()).is_err());
+    assert!(
+        begin_external_login(
+            &req,
+            &loose,
+            FlowId::new("f").unwrap(),
+            1,
+            &seq(),
+            &super::binding_tests::MapPort::new()
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -87,6 +105,7 @@ fn plg_2_flow_state_carries_purpose_flow_id_and_expiry() {
             FlowId::new("flow-xyz").unwrap(),
             123_456,
             &seq(),
+            &super::binding_tests::MapPort::new(),
         );
         assert!(rejected.is_err());
     }
@@ -98,6 +117,7 @@ fn plg_2_flow_state_carries_purpose_flow_id_and_expiry() {
         FlowId::new("flow-xyz").unwrap(),
         123_456,
         &seq(),
+        &super::binding_tests::MapPort::new(),
     )
     .unwrap();
     let state = out.into_flow_state();
@@ -163,6 +183,7 @@ fn secr_11_binding_value_is_not_in_any_debug_output() {
         FlowId::new("flow-1").unwrap(),
         1,
         &seq(),
+        &super::binding_tests::MapPort::new(),
     )
     .unwrap();
     let state = out.flow_state().clone();
@@ -187,6 +208,7 @@ fn secr_13_binding_value_is_not_in_rejection_output() {
         FlowId::new("f").unwrap(),
         1,
         &seq(),
+        &super::binding_tests::MapPort::new(),
     )
     .unwrap_err();
     assert_not_leaked(&err.to_string(), &value);
