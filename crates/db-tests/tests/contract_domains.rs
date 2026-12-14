@@ -7,15 +7,16 @@ use fandhe_auth_core::db_contract::{
     AuditStore, AuthCodeStore, CredentialStore, DeviceRequestId, DeviceRequestState,
     DeviceRequestStore, InvitationRedemption, InvitationStore, IssuanceStore, LeasedOutboxNotice,
     NewCredential, NewDeviceRequest, NewSigningKey, OutboxEntryId, OutboxJti, OutboxSenderId,
-    PresentedRecoveryCode, PrincipalStore, RateLimitStore, Recorded, RecoveryCodeStore,
-    RevocationStore, SessionId, SessionOriginRevocation, SessionRevocation, SessionStore,
-    SigningKeyId, SigningKeyStore, StoreError, TokenStore, WebauthnState, WebauthnStateId,
-    WebauthnStateStore,
+    PresentedRecoveryCode, PrincipalId, PrincipalStore, RateLimitStore, Recorded,
+    RecoveryCodeStore, RevocationStore, SessionId, SessionOriginRevocation, SessionRevocation,
+    SessionStore, SigningKeyId, SigningKeyStore, StoreError, TokenStore, WebauthnState,
+    WebauthnStateId, WebauthnStateStore,
 };
 use fandhe_auth_core::signing_alg::SigningAlg;
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::contract::recovery_code::{RecoveryCodeDelayedConsume, RecoveryCodeSeed};
 use fandhe_auth_db_tests::contract::revocation::OutboxNoticeSeed;
+use fandhe_auth_db_tests::contract::session::SessionSeed;
 use fandhe_auth_db_tests::runner::{Case, Report, run_cases};
 use std::cell::Cell;
 use std::future::Future;
@@ -196,6 +197,16 @@ impl RevocationStore for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
+impl SessionSeed for Unit {
+    fn seed_session(
+        &self,
+        _id: &SessionId,
+        _principal: &PrincipalId,
+        _origin: &fandhe_auth_core::db_contract::SessionOrigin,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl RateLimitStore for Unit {}
 impl IssuanceStore for Unit {
     fn issue_with_request_id(
@@ -254,6 +265,13 @@ fn every_domain_table_is_bound_to_its_trait_and_empty() {
     for (report, calls) in all {
         assert_eq!((report.executed(), report.failed(), calls), (0, 0, 0));
     }
+}
+
+#[test]
+fn session_connection_revocation_table_has_four_cases_and_unknown_is_a_failure() {
+    // seed の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::session::connection_revocation_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (4, 4, 4));
 }
 
 #[test]
