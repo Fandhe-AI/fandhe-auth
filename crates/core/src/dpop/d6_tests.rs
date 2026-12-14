@@ -309,6 +309,11 @@ fn sign_16_escaped_and_combined_reference_names_are_rejected() {
         format!(r#"{{"jku":"a","x5u":"b","jwk":{key}}}"#),
         format!(r#"{{"jku":"a","x5u":"b","x5c":[],"jwk":{key}}}"#),
         format!(r#"{{"jwk":{key},"x5c":["AAAA"],"jku":"a"}}"#),
+        // 最上位ヘッダ名の \u エスケープ（復元して拒否する）。
+        format!(r#"{{"jku":"x","jwk":{key}}}"#),
+        format!(r#"{{"x5u":"x","jwk":{key}}}"#),
+        format!(r#"{{"x5c":[],"jwk":{key}}}"#),
+        format!(r#"{{"jwk":{key},"jku":"a"}}"#),
     ] {
         assert_eq!(run_d6(&h).unwrap_err(), DpopError::Jwk, "{h}");
     }
