@@ -17,6 +17,10 @@ pub enum Shape {
     DropsStateCondition,
     /// 期限の比較をちょうどでも有効（`<=`）にする（AUDB-9・AUDB-16）。
     InclusiveExpiry,
+    /// 退役を行の物理削除にする（AUDB-24）。
+    DeletesRetiredRow,
+    /// 方式ごとの有効な鍵の部分一意索引を外す（AUDB-24）。
+    DropsActiveIndex,
 }
 
 /// 壊した実装の記述。`targets` はこの変異を捕まえるべきケースの id（AUDB-4）。
