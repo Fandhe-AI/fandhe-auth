@@ -70,7 +70,7 @@ fn store_without_uniqueness_fails() {
 }
 
 #[test]
-fn always_unknown_fails() {
+fn duplicate_as_unknown_fails() {
     let r = run(|| Fake::new(Some(Err(StoreError::Unknown))));
     assert_eq!((r.executed(), r.failed()), (1, 1));
 }
