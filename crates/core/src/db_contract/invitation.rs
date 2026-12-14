@@ -118,8 +118,11 @@ impl fmt::Debug for InvitationRedemption {
 /// ```
 /// use fandhe_auth_core::db_contract::{CredentialId, InvitationRedemption, PresentedInvitation, PrincipalId};
 /// use fandhe_auth_secret::SecretString;
+/// use std::hash::{BuildHasher, Hasher};
+/// // 模擬値は実行ごとに変わる値から作る（SECR-23。リテラルを書かない）。
+/// let mock = format!("{:016x}", std::collections::hash_map::RandomState::new().build_hasher().finish());
 /// let r = InvitationRedemption::new(
-///     PresentedInvitation::new(SecretString::new(std::iter::repeat_n('x', 8).collect::<String>())).unwrap(),
+///     PresentedInvitation::new(SecretString::new(mock)).unwrap(),
 ///     PrincipalId::new(vec![1]).unwrap(),
 ///     CredentialId::new(vec![2]).unwrap(),
 /// );
