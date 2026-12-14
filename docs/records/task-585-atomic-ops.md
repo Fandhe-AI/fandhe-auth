@@ -48,7 +48,7 @@
 | ADB-19 | ―（同上。削除した credential の墓標を台帳に持つ） | C（同上） | `ORST-18`・`AUDB-68` | `TASK-566`・`TASK-616`・`TASK-617` | M19-1 / ― | 0 |
 | ADB-20 | ―（migration） | C（`AUDP-23` は `db-deployment.md` の移管の行で、実行は組込み先） | `AUDP-23`（移管済み） | ― | M20-1〜M20-3 / ― | 0 |
 | ADB-21 | ―（型の往復。プール・TLS は組込み先） | C（時刻・型の規約は `AUDB-36`。接続まわりは移管済みで実行は組込み先） | `AUDB-36` | `TASK-593` | M21-1〜M21-3 / ― | 0 |
-| ADB-22 | `AuditStore` | A（追記は 1 操作。更新・削除の権限の分離は組込み先） | `AUDB-50` | `TASK-611` | M22-1・M22-2 / ― | 0 |
+| ADB-22 | `AuditStore` | A（追記は 1 操作 `append_audit_entry`〔TASK-611 1/4〕。更新・削除の権限の分離は組込み先） | `AUDB-50` | `TASK-611` | M22-1・M22-2 / ― | 0 |
 | ADB-23 | `AuditStore` | A（失敗の監査は 1 操作の追記。業務の巻き戻しの後に別の単位で書く） | `AUDB-26` | `TASK-601` | M23-1 / ― | 0 |
 | ADB-24 | `RateLimitStore`（置き場が組込み先へ移る予定。今の行として引く） | A（計数を読まない 1 文の加算） | `AUDB-27` | `TASK-603` | M24-1 / `SplitReadThenWrite` | 0 |
 | ADB-25 | ―（秘密値は呼び出し側でハッシュにしてから書く） | C（保存の形の規則） | `SECR-1`・`SECR-5` | `TASK-504`・`TASK-506` | M25-1・M25-2 / ― | 0 |
