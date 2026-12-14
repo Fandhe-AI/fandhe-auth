@@ -212,8 +212,8 @@ fn device_request_table_has_one_case_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn webauthn_state_table_has_one_case_and_unknown_is_a_failure() {
+fn webauthn_state_table_has_two_cases_and_unknown_is_a_failure() {
     // 保存の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::webauthn_state::cases());
-    assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
+    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
 }
