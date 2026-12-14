@@ -8,8 +8,9 @@ use fandhe_auth_core::db_contract::{
     DeviceRequestStore, InvitationRedemption, InvitationStore, IssuanceStore, LeasedOutboxNotice,
     NewCredential, NewDeviceRequest, NewSigningKey, OutboxEntryId, OutboxJti, OutboxSenderId,
     PresentedRecoveryCode, PrincipalStore, RateLimitStore, Recorded, RecoveryCodeStore,
-    RevocationStore, SessionId, SessionRevocation, SessionStore, SigningKeyId, SigningKeyStore,
-    StoreError, TokenStore, WebauthnState, WebauthnStateId, WebauthnStateStore,
+    RevocationStore, SessionId, SessionOriginRevocation, SessionRevocation, SessionStore,
+    SigningKeyId, SigningKeyStore, StoreError, TokenStore, WebauthnState, WebauthnStateId,
+    WebauthnStateStore,
 };
 use fandhe_auth_core::signing_alg::SigningAlg;
 use fandhe_auth_db_tests::contract;
@@ -58,6 +59,12 @@ impl SessionStore for Unit {
     fn revoke_session(
         &self,
         _revocation: Recorded<SessionRevocation>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn revoke_sessions_by_connection(
+        &self,
+        _revocation: Recorded<SessionOriginRevocation>,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
