@@ -6,7 +6,7 @@
 use fandhe_auth_core::db_contract::{
     AuditStore, AuthCodeStore, CredentialStore, DeviceRequestId, DeviceRequestState,
     DeviceRequestStore, InvitationRedemption, InvitationStore, IssuanceStore, LeasedOutboxNotice,
-    NewCredential, NewDeviceRequest, NewSigningKey, OutboxEntryId, OutboxSenderId,
+    NewCredential, NewDeviceRequest, NewSigningKey, OutboxEntryId, OutboxJti, OutboxSenderId,
     PresentedRecoveryCode, PrincipalStore, RateLimitStore, Recorded, RecoveryCodeStore,
     RevocationStore, SessionStore, SigningKeyId, SigningKeyStore, StoreError, TokenStore,
     WebauthnState, WebauthnStateId, WebauthnStateStore,
@@ -14,6 +14,7 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_core::signing_alg::SigningAlg;
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::contract::recovery_code::RecoveryCodeSeed;
+use fandhe_auth_db_tests::contract::revocation::OutboxNoticeSeed;
 use fandhe_auth_db_tests::runner::{Case, Report, run_cases};
 use std::cell::Cell;
 use std::future::Future;
@@ -138,6 +139,15 @@ impl AuditStore for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
+impl OutboxNoticeSeed for Unit {
+    fn seed_outbox_notice(
+        &self,
+        _entry_id: &OutboxEntryId,
+        _jti: &OutboxJti,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl RevocationStore for Unit {
     fn lease_outbox_notice(
         &self,
@@ -204,7 +214,7 @@ fn every_domain_table_is_bound_to_its_trait_and_empty() {
         run(contract::session::cases()),
         run(contract::token::cases()),
     ];
-    assert_eq!(all.len(), 9);
+    assert_eq!(all.len(), 8);
     for (report, calls) in all {
         assert_eq!((report.executed(), report.failed(), calls), (0, 0, 0));
     }
@@ -249,5 +259,12 @@ fn webauthn_state_table_has_two_cases_and_unknown_is_a_failure() {
 fn recovery_code_table_has_one_case_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::recovery_code::cases());
+    assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
+}
+
+#[test]
+fn outbox_lease_table_has_one_case_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::revocation::outbox_lease_cases());
     assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
 }

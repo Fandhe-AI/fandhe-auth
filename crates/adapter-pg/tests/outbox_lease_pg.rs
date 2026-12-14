@@ -1,5 +1,5 @@
 //! outbox の貸出の PostgreSQL 参照実装の確認（TASK-599 2/8。AUDB-22）。Docker が要るので `#[ignore]`。
-//! 参照実装での合格で、組込み先の実装の合格に数えない（ACPT-7）。多送信者の本試験は #787、SIGKILL は #788、変異は #789。
+//! 参照実装での合格で、組込み先の実装の合格に数えない（ACPT-7）。多送信者の本試験は `outbox_lease_contract_pg.rs`、SIGKILL は #788、変異は #789。
 
 use std::collections::HashSet;
 use std::num::NonZeroU32;
