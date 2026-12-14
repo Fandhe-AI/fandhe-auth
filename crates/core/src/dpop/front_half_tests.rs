@@ -11,121 +11,13 @@ use std::collections::HashSet;
 use super::DpopCheck;
 use super::claims::check_required_claims;
 use super::compact::{check_compact_jwt, check_header_count};
-use super::d6_tests::{jwk_with, q};
+use super::d6_tests::q;
 use super::header::{check_alg, check_typ};
 use super::jwk::check_jwk;
-use super::test_support::enc;
+use super::test_support::{Proof, base, enc, jwk_of};
 
 const MAX: usize = 4096;
 const MAX_JTI: usize = 128;
-
-type Members = Vec<(String, String)>;
-
-fn put(m: &mut Members, k: &str, v: &str) {
-    match m.iter_mut().find(|e| e.0 == k) {
-        Some(e) => e.1 = v.to_string(),
-        None => m.push((k.to_string(), v.to_string())),
-    }
-}
-
-fn json(m: &Members, i: usize) -> String {
-    let sp = if i.is_multiple_of(2) { "" } else { " " };
-    let mut parts: Vec<String> = m.iter().map(|(k, v)| format!("\"{k}\":{sp}{v}")).collect();
-    if !parts.is_empty() {
-        let n = i % parts.len();
-        parts.rotate_left(n);
-    }
-    format!("{{{sp}{}{sp}}}", parts.join(&format!(",{sp}")))
-}
-
-fn bytes(i: usize, tag: usize, len: usize) -> Vec<u8> {
-    (0..len)
-        .map(|k| ((i * 7 + k * 13 + tag * 31) % 251) as u8)
-        .collect()
-}
-
-fn jwk_of(i: usize, xlen: usize, ylen: usize, extra: &str) -> String {
-    let x = q(&enc(&bytes(i, 0, xlen)));
-    let y = q(&enc(&bytes(i, 1, ylen)));
-    jwk_with(i, &q("EC"), &q("P-256"), &x, &y, extra)
-}
-
-/// 1 か所ずつ差し替えられる proof。`i` で `jti`・座標・署名・並び・空白が変わる。
-#[derive(Clone)]
-struct Proof {
-    i: usize,
-    header: Members,
-    payload: Members,
-    sig: Vec<u8>,
-    pad: usize,
-}
-
-impl Proof {
-    fn h(mut self, k: &str, v: &str) -> Self {
-        put(&mut self.header, k, v);
-        self
-    }
-    fn h_del(mut self, k: &str) -> Self {
-        self.header.retain(|e| e.0 != k);
-        self
-    }
-    fn p(mut self, k: &str, v: &str) -> Self {
-        put(&mut self.payload, k, v);
-        self
-    }
-    fn p_del(mut self, k: &str) -> Self {
-        self.payload.retain(|e| e.0 != k);
-        self
-    }
-    fn sig(mut self, sig: Vec<u8>) -> Self {
-        self.sig = sig;
-        self
-    }
-    fn segments(&self) -> [String; 3] {
-        let payload = format!("{}{}", json(&self.payload, self.i), " ".repeat(self.pad));
-        [
-            enc(json(&self.header, self.i).as_bytes()),
-            enc(payload.as_bytes()),
-            enc(&self.sig),
-        ]
-    }
-    fn render(&self) -> String {
-        self.segments().join(".")
-    }
-    /// 全体が `target` 文字以上になる最小の余白で描く。
-    fn render_at_least(mut self, target: usize) -> String {
-        self.pad = (target.saturating_sub(self.render().len())) * 3 / 4;
-        while self.pad > 0 && self.render().len() >= target {
-            self.pad -= 1;
-        }
-        while self.render().len() < target {
-            self.pad += 1;
-        }
-        self.render()
-    }
-}
-
-fn base(i: usize) -> Proof {
-    let header = vec![
-        ("typ".to_string(), q("dpop+jwt")),
-        ("alg".to_string(), q("ES256")),
-        ("jwk".to_string(), jwk_of(i, 32, 32, "")),
-    ];
-    let payload = vec![
-        ("jti".to_string(), q(&format!("id-{i}"))),
-        ("htm".to_string(), q("POST")),
-        ("htu".to_string(), q("https://example.test/t")),
-        ("iat".to_string(), (1_700_000_000 + i).to_string()),
-    ];
-    let sig = (0..64).map(|k| ((i * 31 + k * 7) % 256) as u8).collect();
-    Proof {
-        i,
-        header,
-        payload,
-        sig,
-        pad: 0,
-    }
-}
 
 /// D1・D2 が落ちたらその区分だけを、通ったら D3〜D6 を独立に流して落ちた区分を返す。
 fn failing_checks(values: &[&[u8]], max_len: usize) -> Vec<DpopCheck> {
