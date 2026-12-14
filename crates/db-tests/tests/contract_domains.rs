@@ -7,14 +7,18 @@ use fandhe_auth_core::db_contract::{
     AuditKind, AuditStore, AuthCodeStore, CredentialStore, DeviceRequestId, DeviceRequestState,
     DeviceRequestStore, InvitationRedemption, InvitationStore, IssuanceStore, LeasedOutboxNotice,
     NewCredential, NewDeviceRequest, NewSigningKey, OutboxEntryId, OutboxJti, OutboxSenderId,
-    PresentedRecoveryCode, PrincipalId, PrincipalStore, RateLimitStore, Recorded,
-    RecoveryCodeStore, RevocationStore, SessionId, SessionOriginRevocation, SessionRevocation,
-    SessionStore, SigningKeyId, SigningKeyStore, StoreError, TokenStore, WebauthnState,
-    WebauthnStateId, WebauthnStateStore,
+    PresentedInvitation, PresentedRecoveryCode, PrincipalId, PrincipalStore, RateLimitStore,
+    Recorded, RecoveryCodeStore, RevocationStore, SessionId, SessionOriginRevocation,
+    SessionRevocation, SessionStore, SigningKeyId, SigningKeyStore, StoreError, TokenStore,
+    WebauthnState, WebauthnStateId, WebauthnStateStore,
 };
 use fandhe_auth_core::signing_alg::SigningAlg;
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::contract::audit::{AuditReadBack, ReadBackAuditEntry};
+use fandhe_auth_db_tests::contract::invitation::{
+    InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed, RedeemInjection,
+    RedemptionEffects,
+};
 use fandhe_auth_db_tests::contract::recovery_code::{RecoveryCodeDelayedConsume, RecoveryCodeSeed};
 use fandhe_auth_db_tests::contract::revocation::OutboxNoticeSeed;
 use fandhe_auth_db_tests::contract::session::{
@@ -116,6 +120,33 @@ impl InvitationStore for Unit {
         _: Recorded<InvitationRedemption>,
         _: i64,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl InvitationSeed for Unit {
+    fn seed_invitation(
+        &self,
+        _: &PresentedInvitation,
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl InvitationInterruptedRedeem for Unit {
+    fn redeem_invitation_interrupted(
+        &self,
+        _: Recorded<InvitationRedemption>,
+        _: i64,
+        _: RedeemInjection,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl InvitationReadBack for Unit {
+    fn count_redemption_effects(
+        &self,
+        _: &[PrincipalId],
+    ) -> impl std::future::Future<Output = Result<RedemptionEffects, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
@@ -300,14 +331,13 @@ fn every_domain_table_is_bound_to_its_trait_and_empty() {
     let all = [
         run(contract::audit::cases()),
         run(contract::auth_code::cases()),
-        run(contract::invitation::cases()),
         run(contract::principal::cases()),
         run(contract::rate_limit::cases()),
         run(contract::revocation::cases()),
         run(contract::session::cases()),
         run(contract::token::cases()),
     ];
-    assert_eq!(all.len(), 8);
+    assert_eq!(all.len(), 7);
     for (report, calls) in all {
         assert_eq!((report.executed(), report.failed(), calls), (0, 0, 0));
     }
@@ -387,5 +417,12 @@ fn outbox_lease_table_has_two_cases_and_unknown_is_a_failure() {
 fn audit_append_table_has_two_cases_and_unknown_is_a_failure() {
     // 追記の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::audit::append_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+}
+
+#[test]
+fn invitation_table_has_two_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::invitation::cases());
     assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
 }
