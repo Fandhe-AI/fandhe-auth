@@ -10,6 +10,7 @@ use super::DpopError;
 use super::compact::check_compact_jwt;
 use super::d6_tests::{jwk_with, q};
 use super::iat::IatWindow;
+use super::limits::{DpopLimits, JtiRetention};
 use super::replay::{RecordOutcome, ReplayKey, ReplayStore, ReplayStoreError};
 use super::signature::{
     Es256VerifyPort, SignatureRejected, SignedProof, UNCOMPRESSED_POINT_LEN, verify_proof_signature,
@@ -25,6 +26,13 @@ pub(super) const WF: u32 = 5;
 
 pub(super) const fn window() -> IatWindow {
     IatWindow::new(WP, WF)
+}
+
+/// 保持を窓の受理幅ちょうどにした検査済みの組（試験用。値の宣言は #541）。
+pub(super) fn limits() -> DpopLimits {
+    let w = window();
+    DpopLimits::new(w, JtiRetention::from_millis(w.acceptance_span_ms()))
+        .expect("retention >= window")
 }
 
 pub(super) const ALPHABET: &[u8; 64] =
