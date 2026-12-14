@@ -25,7 +25,7 @@ type ConsumeResult = Result<Option<WebauthnState>, StoreError>;
 type ConsumeFuture<'a> = Pin<Box<dyn Future<Output = ConsumeResult> + Send + 'a>>;
 
 // TODO(TASK-588): 期限の境界 3 点のケースを足す（#721）。
-/// WebAuthn の stateの契約のケース表。0 件の間は実測なしで、契約の充足の根拠にならない（AUDB-6）。
+/// WebAuthn の stateの契約のケース表。同時消費と再提示の 1 件だけで、期限の境界は #721 で足すまで未実測（AUDB-6）。
 pub fn cases<S: WebauthnStateStore>() -> Vec<Case<S>> {
     vec![Case {
         id: "ADB-2",
