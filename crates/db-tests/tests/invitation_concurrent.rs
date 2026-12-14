@@ -1,5 +1,5 @@
 //! ADB-6（AUDB-14）の失敗の注入と同時消費のケースを、試験専用の偽の実装で確かめる（TASK-592 3/4）。
-//! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。正式な変異 M6-1 の登録は 4/4（#752）が持つ。
+//! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。正式な変異 M6-1 は `tests/mutation/invitation_m6_1.rs`（4/4）が持つ。
 
 use fandhe_auth_core::db_contract::{
     InvitationRedemption, InvitationStore, PresentedInvitation, PrincipalId, Recorded, Rejection,
