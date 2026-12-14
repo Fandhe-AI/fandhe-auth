@@ -1,0 +1,290 @@
+//! 進行中の状態の保存先の契約テスト（TASK-729 8/10）。実装を差し替えて同じ検査を流せる形にする。
+//! 根拠: PLG-3・PLG-4・AUDB-2・AUDB-15・AUDB-16・AUDB-6・SECR-23・DPOL-31。
+//!
+//! 検査関数は保存先を作るファクトリを受け、違反は種別だけを返す（state・鍵・中身を持たない）。
+//! 変異は試験の中だけに置き、feature・環境変数では有効にしない（DPOL-31）。回数は PoC の値で要件の値ではない。
+//! 限界: プロセス内の同時実行だけを見る。2 プロセスの形（AUDB-15）と〔実機〕の確認は含まない（ACPT-7）。
+
+use std::sync::{Barrier, Mutex};
+
+use fandhe_auth_secret::SecretString;
+
+use super::flow_store::{
+    ConsumeOutcome, FlowStateStore, FlowStoreError, PutOutcome, StateKey, StateKeyPort,
+};
+use super::flow_store_tests::{EXP, KeyMap, begin, run};
+use super::memory_flow_store::MemoryFlowStateStore;
+use super::state_tests::Seq;
+use super::{FlowPurpose, FlowState};
+
+/// 同時に消費する件数と繰り返しの回数（PoC の値）。
+const CONCURRENT: usize = 100;
+const ROUNDS: usize = 20;
+
+/// 契約の違反。種別だけを持つ（SECR-23）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Violation {
+    MultipleWinners,
+    NoWinner,
+    UnexpectedOutcome,
+    ReplayAccepted,
+    ContentChanged,
+    ExpiredBoundary,
+    ExpiryMutatedState,
+    ResurrectedByClockRewind,
+    Overwritten,
+    MissingNotReported,
+    StoreFailed,
+}
+
+fn sample() -> FlowState {
+    begin(&Seq::new(), "b-1").into_flow_state()
+}
+
+fn key(keys: &KeyMap, name: &str) -> StateKey {
+    keys.derive(&SecretString::new(name.to_string())).unwrap()
+}
+
+fn put<S: FlowStateStore>(s: &S, k: &StateKey) -> Result<PutOutcome, Violation> {
+    run(s.put(k, sample())).map_err(|_: FlowStoreError| Violation::StoreFailed)
+}
+
+fn consume<S: FlowStateStore>(s: &S, k: &StateKey, now: i64) -> Result<ConsumeOutcome, Violation> {
+    run(s.consume_once(k, now)).map_err(|_: FlowStoreError| Violation::StoreFailed)
+}
+
+fn same_content(a: &FlowState) -> bool {
+    let b = sample();
+    a.flow_id().as_str() == b.flow_id().as_str()
+        && a.connection_id().as_str() == b.connection_id().as_str()
+        && a.plugin_id().as_str() == b.plugin_id().as_str()
+        && a.purpose() == FlowPurpose::Login
+        && a.expires_at_ms() == b.expires_at_ms()
+}
+
+/// 逐次の契約（PLG-3・PLG-4・AUDB-16）。
+fn check_sequential<S: FlowStateStore>(make: &dyn Fn() -> S) -> Result<(), Violation> {
+    let keys = KeyMap::default();
+    let k = key(&keys, "k");
+
+    // 保存・取り出し・再提示・未保存。
+    let s = make();
+    if !matches!(consume(&s, &k, 1)?, ConsumeOutcome::NotFound) {
+        return Err(Violation::MissingNotReported);
+    }
+    put(&s, &k)?;
+    match consume(&s, &k, EXP - 1)? {
+        ConsumeOutcome::Consumed(got) if same_content(&got) => {}
+        ConsumeOutcome::Consumed(_) => return Err(Violation::ContentChanged),
+        _ => return Err(Violation::UnexpectedOutcome),
+    }
+    if !matches!(consume(&s, &k, EXP - 1)?, ConsumeOutcome::AlreadyConsumed) {
+        return Err(Violation::ReplayAccepted);
+    }
+
+    // 期限の境界。
+    for (now, valid) in [(EXP - 1, true), (EXP, false), (EXP + 1, false)] {
+        let s = make();
+        put(&s, &k)?;
+        match (consume(&s, &k, now)?, valid) {
+            (ConsumeOutcome::Consumed(_), true) | (ConsumeOutcome::Expired, false) => {}
+            _ => return Err(Violation::ExpiredBoundary),
+        }
+    }
+
+    // 期限切れの試みは何も変えず、消費済みは時刻によらず消費済み。
+    let s = make();
+    put(&s, &k)?;
+    if !matches!(consume(&s, &k, EXP + 5)?, ConsumeOutcome::Expired) {
+        return Err(Violation::ExpiredBoundary);
+    }
+    if !matches!(consume(&s, &k, EXP - 1)?, ConsumeOutcome::Consumed(_)) {
+        return Err(Violation::ExpiryMutatedState);
+    }
+    if !matches!(consume(&s, &k, EXP + 5)?, ConsumeOutcome::AlreadyConsumed) {
+        return Err(Violation::ReplayAccepted);
+    }
+    if !matches!(consume(&s, &k, 0)?, ConsumeOutcome::AlreadyConsumed) {
+        return Err(Violation::ResurrectedByClockRewind);
+    }
+
+    // put は未消費・消費済みのどちらも上書きしない。
+    let s = make();
+    put(&s, &k)?;
+    if put(&s, &k)? != PutOutcome::AlreadyExists {
+        return Err(Violation::Overwritten);
+    }
+    consume(&s, &k, 1)?;
+    if put(&s, &k)? != PutOutcome::AlreadyExists {
+        return Err(Violation::Overwritten);
+    }
+    if !matches!(consume(&s, &k, 1)?, ConsumeOutcome::AlreadyConsumed) {
+        return Err(Violation::Overwritten);
+    }
+    Ok(())
+}
+
+/// 同時の消費は成功がちょうど 1 件（PLG-3・AUDB-2。プロセス内の形）。
+fn check_concurrent_once<S: FlowStateStore>(make: &dyn Fn() -> S) -> Result<(), Violation> {
+    let keys = KeyMap::default();
+    let k = key(&keys, "k");
+    for _ in 0..ROUNDS {
+        let s = make();
+        put(&s, &k)?;
+        let barrier = Barrier::new(CONCURRENT);
+        let results: Vec<_> = std::thread::scope(|sc| {
+            let hs: Vec<_> = (0..CONCURRENT)
+                .map(|_| {
+                    sc.spawn(|| {
+                        barrier.wait();
+                        run(s.consume_once(&k, 1))
+                    })
+                })
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let (mut won, mut lost) = (0, 0);
+        for r in &results {
+            match r {
+                Ok(ConsumeOutcome::Consumed(_)) => won += 1,
+                Ok(ConsumeOutcome::AlreadyConsumed) => lost += 1,
+                _ => return Err(Violation::UnexpectedOutcome),
+            }
+        }
+        match won {
+            0 => return Err(Violation::NoWinner),
+            1 => debug_assert_eq!(lost, CONCURRENT - 1),
+            _ => return Err(Violation::MultipleWinners),
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum Mutation {
+    /// 読んでから無条件に書く 2 操作の消費（PLG-3 の変異）。
+    SplitConsume,
+    NoConsumedMark,
+    DeleteOnConsume,
+    OverwritingPut,
+    ExpiryInclusive,
+}
+
+enum Row {
+    Pending(FlowState),
+    Consumed,
+}
+
+/// 試験専用の壊れた保存先。`gate` があれば、全員が読み終えるまで誰も書かない（検知を決定的にする）。
+struct Mutant {
+    kind: Mutation,
+    gate: Option<Barrier>,
+    rows: Mutex<Vec<(StateKey, Row)>>,
+}
+
+impl Mutant {
+    fn new(kind: Mutation) -> Self {
+        Self {
+            kind,
+            gate: None,
+            rows: Mutex::default(),
+        }
+    }
+
+    fn gated_split() -> Self {
+        Self {
+            gate: Some(Barrier::new(CONCURRENT)),
+            ..Self::new(Mutation::SplitConsume)
+        }
+    }
+}
+
+impl FlowStateStore for Mutant {
+    async fn put(&self, key: &StateKey, state: FlowState) -> Result<PutOutcome, FlowStoreError> {
+        let mut rows = self.rows.lock().unwrap();
+        if let Some(row) = rows.iter_mut().find(|(k, _)| k.expose() == key.expose()) {
+            if matches!(self.kind, Mutation::OverwritingPut) {
+                row.1 = Row::Pending(state);
+                return Ok(PutOutcome::Stored);
+            }
+            return Ok(PutOutcome::AlreadyExists);
+        }
+        rows.push((key.clone(), Row::Pending(state)));
+        Ok(PutOutcome::Stored)
+    }
+
+    async fn consume_once(
+        &self,
+        key: &StateKey,
+        now_ms: i64,
+    ) -> Result<ConsumeOutcome, FlowStoreError> {
+        let read = {
+            let rows = self.rows.lock().unwrap();
+            match rows.iter().find(|(k, _)| k.expose() == key.expose()) {
+                None => return Ok(ConsumeOutcome::NotFound),
+                Some((_, Row::Consumed)) => return Ok(ConsumeOutcome::AlreadyConsumed),
+                Some((_, Row::Pending(s))) => {
+                    let expired = if matches!(self.kind, Mutation::ExpiryInclusive) {
+                        now_ms > s.expires_at_ms()
+                    } else {
+                        now_ms >= s.expires_at_ms()
+                    };
+                    if expired {
+                        return Ok(ConsumeOutcome::Expired);
+                    }
+                    s.clone()
+                }
+            }
+        };
+        // 変異: 判定と印の間でロックを外す。
+        if let Some(gate) = &self.gate {
+            gate.wait();
+        }
+        let mut rows = self.rows.lock().unwrap();
+        match self.kind {
+            Mutation::NoConsumedMark => {}
+            Mutation::DeleteOnConsume => rows.retain(|(k, _)| k.expose() != key.expose()),
+            _ => {
+                if let Some(row) = rows.iter_mut().find(|(k, _)| k.expose() == key.expose()) {
+                    row.1 = Row::Consumed;
+                }
+            }
+        }
+        Ok(ConsumeOutcome::Consumed(read))
+    }
+}
+
+#[test]
+fn plg3_memory_store_passes_the_once_contract() {
+    let make = MemoryFlowStateStore::default;
+    assert_eq!(check_sequential(&make), Ok(()));
+    assert_eq!(check_concurrent_once(&make), Ok(()));
+}
+
+#[test]
+fn plg3_split_consume_is_found_only_by_the_concurrent_check() {
+    // 関門なしの 2 操作は逐次では見つからない。
+    assert_eq!(
+        check_sequential(&|| Mutant::new(Mutation::SplitConsume)),
+        Ok(())
+    );
+    // 関門ありだと全員が未消費を読んでから書くので、必ず複数の成功が出る（AUDB-2）。
+    assert_eq!(
+        check_concurrent_once(&Mutant::gated_split),
+        Err(Violation::MultipleWinners)
+    );
+}
+
+#[test]
+fn plg3_plg4_other_mutants_are_found_by_the_sequential_check() {
+    // 変異の件数は 4 件から減らさない（AUDB-6）。
+    let cases = [
+        (Mutation::NoConsumedMark, Violation::ReplayAccepted),
+        (Mutation::DeleteOnConsume, Violation::ReplayAccepted),
+        (Mutation::OverwritingPut, Violation::Overwritten),
+        (Mutation::ExpiryInclusive, Violation::ExpiredBoundary),
+    ];
+    for (kind, want) in cases {
+        assert_eq!(check_sequential(&|| Mutant::new(kind)), Err(want));
+    }
+}
