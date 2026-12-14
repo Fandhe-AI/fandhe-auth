@@ -104,6 +104,7 @@ sig_changed() {
         if (ch == "," && d == 0) { p[++m] = s; s = "" } else s = s ch
       }
       if (length(s) || m) p[++m] = s
+      for (k = 1; k <= m; k++) sub(/^ +/, "", p[k])
       p["n"] = m
     }
     # 引数位置の impl Trait: 前置（& / &mut）が同じで、c の境界の項が b の境界の項の部分集合（緩和は互換。強化・別の境界は違い）。
@@ -117,19 +118,27 @@ sig_changed() {
       for (i = 1; i <= nc; i++) { f = 0; for (j = 1; j <= nb; j++) if (ac[i] == ab[j]) f = 1; if (!f) return 0 }
       return 1
     }
+    # t から " + <a>" の項を 1 つ外す（無ければ t のまま）。
+    function drop_auto(t, a, m) {
+      if (match(t, " \\+ " a "($|[^A-Za-z0-9_])")) { m = substr(t, RSTART + RLENGTH - 1, 1); return substr(t, 1, RSTART - 1) (m ~ /[A-Za-z0-9_]/ ? "" : m) substr(t, RSTART + RLENGTH) }
+      return t
+    }
     # 基準 b に対し c が互換か: 頭が同じで、戻り値側は同じ、または static を足して強めた形（外す向きは違い）で、引数ごとに同じ、または基準の引数の static 寿命だけを外した形（緩和は互換）。
-    function compat(b, c, pb, pc, i, x, tb, tc, nb, nc) {
+    function compat(b, c, pb, pc, i, x, tb, tc, nb, nc, u, v) {
       parse(b, pb); parse(c, pc)
       if (pb["h"] != pc["h"] || pb["n"] != pc["n"]) return 0
       if (pb["t"] != pc["t"]) {
         # 戻り値側: static 寿命を強める（足す）変更は互換。外す向き・別の型は違いに数える。
         tb = pb["t"]; tc = pc["t"]
         nb = gsub(/\047static /, "", tb); nc = gsub(/\047static /, "", tc)
+        # 自動トレイト（Send・Sync 等）の追加は互換、外す向きは違い。
+        for (x in AUTO) { u = drop_auto(tb, x); v = drop_auto(tc, x); if (u != tb && v == tc) return 0; tb = u; tc = v }
         if (tb != tc || nc < nb) return 0
       }
       for (i = 1; i <= pb["n"]; i++) { x = pb[i]; gsub(/\047static /, "", x); if (pc[i] != pb[i] && pc[i] != x && !impl_relax(pb[i], pc[i])) return 0 }
       return 1
     }
+    BEGIN { AUTO["Send"]; AUTO["Sync"]; AUTO["Unpin"]; AUTO["UnwindSafe"]; AUTO["RefUnwindSafe"] }
     FNR == NR { if ($0 ~ /^pub (const |unsafe |async )*fn /) { n = norm($0); cur[n] = 1; k = key(n); ck[k] = 1; cl[k, ++cn[k]] = n } next }
     $0 ~ /^pub (const |unsafe |async )*fn / {
       n = norm($0); k = key(n)
@@ -291,6 +300,20 @@ sig_unit_test() {
   printf 'pub fn g(a: &str) -> &str\n' >"${n}"
   got="$(sig_changed "${b}" "${n}")"
   [ "${got}" = "1" ] || { echo "error: sig unit test mismatch: return weakening got ${got}" >&2; exit 1; }
+  # 戻り値の自動トレイトの追加は互換で 0、外す向きは 1。
+  printf 'pub fn r() -> impl Clone\n' >"${b}"
+  printf 'pub fn r() -> impl Clone + Send\n' >"${n}"
+  got="$(sig_changed "${b}" "${n}")"
+  [ "${got}" = "0" ] || { echo "error: sig unit test mismatch: auto trait added got ${got}" >&2; exit 1; }
+  printf 'pub fn r() -> impl Clone + Send\n' >"${b}"
+  printf 'pub fn r() -> impl Clone\n' >"${n}"
+  got="$(sig_changed "${b}" "${n}")"
+  [ "${got}" = "1" ] || { echo "error: sig unit test mismatch: auto trait removed got ${got}" >&2; exit 1; }
+  # 第 2 引数以降の impl Trait の緩和は互換で 0。
+  printf 'pub fn k(a: u32, b: impl Clone + Send) -> u32\n' >"${b}"
+  printf 'pub fn k(a: u32, b: impl Clone) -> u32\n' >"${n}"
+  got="$(sig_changed "${b}" "${n}")"
+  [ "${got}" = "0" ] || { echo "error: sig unit test mismatch: second-arg impl relaxing got ${got}" >&2; exit 1; }
 }
 
 sig_unit_test
