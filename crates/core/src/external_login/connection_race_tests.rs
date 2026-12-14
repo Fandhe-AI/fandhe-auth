@@ -23,7 +23,6 @@ const WORKERS: usize = 8;
 struct Inner {
     status: ConnectionStatus,
     tick: u64,
-    disabled_at: Option<u64>,
 }
 
 /// 状態と論理時計を 1 つの錠で守る共有の口の本体。
@@ -34,7 +33,6 @@ impl RaceLookup {
         Self(Mutex::new(Inner {
             status: ConnectionStatus::Enabled,
             tick: 0,
-            disabled_at: None,
         }))
     }
     /// 戻った時点を無効化の確定とし、その印を返す。
@@ -42,9 +40,7 @@ impl RaceLookup {
         let mut g = self.0.lock().unwrap();
         g.status = ConnectionStatus::Disabled;
         g.tick += 1;
-        let t = g.tick;
-        g.disabled_at = Some(t);
-        t
+        g.tick
     }
     fn set(&self, s: ConnectionStatus) {
         let mut g = self.0.lock().unwrap();
@@ -356,6 +352,21 @@ fn plg32_race_rejections_look_the_same_and_leak_nothing() {
                 super::secrecy_scan::error_surface(e),
             ));
         }
+    }
+    // 競合の結果によらず、無効化の確定後の完了の拒否（`ConnectionDisabled`）を確定的に 1 件加える。
+    {
+        let rig = Rig::new();
+        let st = presented(&rig.start("flow-1"));
+        let shared = RaceLookup::new();
+        shared.disable();
+        let e = rig
+            .complete(&st, &conn("corp-idp"), &View::new(&shared))
+            .unwrap_err();
+        assert_eq!(e.reason(), R::ConnectionDisabled);
+        surfaces.push((
+            st.expose().to_string(),
+            super::secrecy_scan::error_surface(&e),
+        ));
     }
     let want = surfaces[0].1.clone();
     for (state_value, s) in &surfaces {
