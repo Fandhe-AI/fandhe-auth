@@ -6,9 +6,10 @@
 //! 名前は仮称で人の確認待ち。
 
 use fandhe_auth_core::db_contract::{
-    PrincipalId, Recorded, Rejection, SessionId, SessionOrigin, SessionRevocation, SessionStore,
-    StoreError,
+    ChangeKind, PrincipalId, Recorded, Rejection, SessionId, SessionOrigin,
+    SessionOriginRevocation, SessionRevocation, SessionStore, StoreError,
 };
+use std::future::Future;
 use std::sync::Mutex;
 
 // TODO(TASK-598): SessionId が契約に入ったら鍵の型を揃える。
@@ -32,15 +33,15 @@ struct Entry {
     key: Key,
     principal: PrincipalId,
     origin: SessionOrigin,
-    /// 絶対期限（UTC ミリ秒）。`None` は期限なし（試験の都合）。
-    expires_at_ms: Option<i64>,
-    last_active_ms: Option<i64>,
     revoked_at_ms: Option<i64>,
 }
 
 /// 接続 ID（確立の手段）をセッションごとに保持するメモリ実装。
 #[derive(Default)]
-pub struct MemorySessionStore(Mutex<Vec<Entry>>);
+pub struct MemorySessionStore {
+    rows: Mutex<Vec<Entry>>,
+    records: Mutex<Vec<ChangeKind>>,
+}
 
 impl MemorySessionStore {
     pub fn new() -> Self {
@@ -49,7 +50,7 @@ impl MemorySessionStore {
 
     /// 同じ鍵が既にあれば何も変えず `false`（確立の手段を上書きしない）。
     pub fn establish(&self, key: Key, principal: PrincipalId, origin: SessionOrigin) -> bool {
-        let mut g = self.0.lock().expect("lock");
+        let mut g = self.rows.lock().expect("lock");
         if g.iter().any(|e| e.key == key) {
             return false;
         }
@@ -57,46 +58,31 @@ impl MemorySessionStore {
             key,
             principal,
             origin,
-            expires_at_ms: None,
-            last_active_ms: None,
             revoked_at_ms: None,
         });
         true
     }
 
-    /// 絶対期限を設ける（未知の鍵は `false`）。
-    pub fn set_expiry(&self, key: &Key, expires_at_ms: i64) -> bool {
-        let mut g = self.0.lock().expect("lock");
-        match g.iter_mut().find(|e| &e.key == key) {
-            Some(e) => {
-                e.expires_at_ms = Some(expires_at_ms);
-                true
-            }
-            None => false,
-        }
+    pub fn origin_of(&self, key: &Key) -> Option<SessionOrigin> {
+        let g = self.rows.lock().expect("lock");
+        g.iter().find(|e| &e.key == key).map(|e| e.origin.clone())
     }
 
-    pub fn last_active_of(&self, key: &Key) -> Option<i64> {
-        let g = self.0.lock().expect("lock");
-        g.iter()
-            .find(|e| &e.key == key)
-            .and_then(|e| e.last_active_ms)
-    }
-
+    /// 失効の時刻（未失効・未知は `None`）。
     pub fn revoked_at_of(&self, key: &Key) -> Option<i64> {
-        let g = self.0.lock().expect("lock");
+        let g = self.rows.lock().expect("lock");
         g.iter()
             .find(|e| &e.key == key)
             .and_then(|e| e.revoked_at_ms)
     }
 
-    pub fn origin_of(&self, key: &Key) -> Option<SessionOrigin> {
-        let g = self.0.lock().expect("lock");
-        g.iter().find(|e| &e.key == key).map(|e| e.origin.clone())
+    /// 書かれた変更記録の件数。
+    pub fn record_count(&self) -> usize {
+        self.records.lock().expect("lock").len()
     }
 
     pub fn principal_of(&self, key: &Key) -> Option<PrincipalId> {
-        let g = self.0.lock().expect("lock");
+        let g = self.rows.lock().expect("lock");
         g.iter()
             .find(|e| &e.key == key)
             .map(|e| e.principal.clone())
@@ -109,40 +95,60 @@ impl std::fmt::Debug for MemorySessionStore {
     }
 }
 
-// AUDB-21: 延長・失効は 1 つのロックの中の条件付き更新。未知・失効済み・期限切れは区別しない（THRT-25）。
 impl SessionStore for MemorySessionStore {
+    // TODO(TASK-598): 鍵の型を SessionId に揃えるときに延長を扱う。このメモリ実装は期限を持たない。
     fn touch_session(
         &self,
-        id: &SessionId,
-        now_ms: i64,
-    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
-        let key = Key::new(id.expose());
-        let mut g = self.0.lock().expect("lock");
-        let r = match g.iter_mut().find(|e| e.key == key) {
-            Some(e) if e.revoked_at_ms.is_none() && e.expires_at_ms.is_none_or(|x| now_ms < x) => {
-                // 値は小さくしない。
-                e.last_active_ms = Some(e.last_active_ms.map_or(now_ms, |v| v.max(now_ms)));
-                Ok(())
-            }
-            _ => Err(StoreError::Rejected(Rejection::Expired)),
-        };
-        std::future::ready(r)
+        _id: &SessionId,
+        _now_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
     }
 
     fn revoke_session(
         &self,
         revocation: Recorded<SessionRevocation>,
-    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
-        let (rev, _records) = revocation.into_parts();
-        let key = Key::new(rev.id().expose());
-        let mut g = self.0.lock().expect("lock");
-        let r = match g.iter_mut().find(|e| e.key == key) {
-            Some(e) if e.revoked_at_ms.is_none() => {
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (rev, recs) = revocation.into_parts();
+        let mut g = self.rows.lock().expect("lock");
+        let r = match g
+            .iter_mut()
+            .find(|e| e.key.0 == rev.id().expose() && e.revoked_at_ms.is_none())
+        {
+            Some(e) => {
                 e.revoked_at_ms = Some(rev.at_ms());
+                self.records
+                    .lock()
+                    .expect("lock")
+                    .extend(recs.iter().map(|c| c.kind()));
                 Ok(())
             }
-            _ => Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
+            None => Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
         };
         std::future::ready(r)
+    }
+
+    // AUDB-78: 接続 ID（と任意の本人）に一致する未失効の行だけを失効させる。0 件は記録も変えない。
+    fn revoke_sessions_by_connection(
+        &self,
+        revocation: Recorded<SessionOriginRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (rev, recs) = revocation.into_parts();
+        let mut g = self.rows.lock().expect("lock");
+        let mut changed = 0usize;
+        for e in g.iter_mut() {
+            let principal_ok = rev.principal().is_none_or(|p| p == &e.principal);
+            if e.revoked_at_ms.is_none() && e.origin == *rev.origin() && principal_ok {
+                e.revoked_at_ms = Some(rev.at_ms());
+                changed += 1;
+            }
+        }
+        if changed > 0 {
+            self.records
+                .lock()
+                .expect("lock")
+                .extend(recs.iter().map(|c| c.kind()));
+        }
+        std::future::ready(Ok(()))
     }
 }

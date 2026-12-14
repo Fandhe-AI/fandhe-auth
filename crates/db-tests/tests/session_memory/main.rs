@@ -4,11 +4,26 @@
 mod store;
 
 use fandhe_auth_core::db_contract::{
-    ChangeKind, PrincipalId, Recorded, Rejection, SessionId, SessionOrigin, SessionRevocation,
-    SessionStore, StoreError,
+    ChangeKind, PrincipalId, Recorded, SessionOrigin, SessionOriginRevocation, SessionStore,
 };
 use fandhe_auth_core::external_login::ConnectionId;
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
 use store::{Key, MemorySessionStore};
+
+fn block_on<F: Future>(f: F) -> F::Output {
+    let mut f = pin!(f);
+    match f.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(v) => v,
+        Poll::Pending => panic!("future must complete immediately"),
+    }
+}
+
+fn revoke(s: &MemorySessionStore, c: &str, p: Option<PrincipalId>, at: i64) {
+    let r = SessionOriginRevocation::new(SessionOrigin::ExternalLogin(conn(c)), p, at).unwrap();
+    block_on(s.revoke_sessions_by_connection(Recorded::new(r, ChangeKind::Revocation))).unwrap();
+}
 
 fn conn(s: &str) -> ConnectionId {
     ConnectionId::new(s).unwrap()
@@ -122,72 +137,78 @@ fn memory_store_satisfies_session_store() {
     assert_store::<MemorySessionStore>();
 }
 
-/// ready な future を 1 回の poll で取り出す（試験用）。
-fn now<T>(f: impl std::future::Future<Output = T>) -> T {
-    let mut f = std::pin::pin!(f);
-    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-    match f.as_mut().poll(&mut cx) {
-        std::task::Poll::Ready(v) => v,
-        std::task::Poll::Pending => panic!("pending"),
+fn seed(s: &MemorySessionStore) {
+    for i in 0..3 {
+        s.establish(
+            Key::new(&format!("c{i}")),
+            who(1),
+            SessionOrigin::ExternalLogin(conn("C")),
+        );
+        s.establish(
+            Key::new(&format!("d{i}")),
+            who(1),
+            SessionOrigin::ExternalLogin(conn("D")),
+        );
+        s.establish(
+            Key::new(&format!("p{i}")),
+            who(1),
+            SessionOrigin::OtherMethod,
+        );
     }
 }
 
-fn sid(s: &str) -> SessionId {
-    SessionId::new(s).unwrap()
-}
-
-fn revocation(s: &str, at: i64) -> Recorded<SessionRevocation> {
-    Recorded::new(SessionRevocation::new(sid(s), at), ChangeKind::Revocation)
-}
-
-fn is_rejected(r: &Result<(), StoreError>, want: Rejection) -> bool {
-    matches!(r, Err(StoreError::Rejected(x)) if *x == want)
+#[test]
+fn audb_78_revoke_by_connection_leaves_other_connections_and_methods() {
+    let s = MemorySessionStore::new();
+    seed(&s);
+    revoke(&s, "C", None, 100);
+    for i in 0..3 {
+        assert_eq!(s.revoked_at_of(&Key::new(&format!("c{i}"))), Some(100));
+        assert_eq!(s.revoked_at_of(&Key::new(&format!("d{i}"))), None);
+        assert_eq!(s.revoked_at_of(&Key::new(&format!("p{i}"))), None);
+    }
+    assert_eq!(s.record_count(), 1);
 }
 
 #[test]
-fn touch_updates_and_never_decreases() {
+fn audb_78_revoke_with_principal_touches_only_that_principal() {
     let s = MemorySessionStore::new();
-    s.establish(Key::new("a"), who(1), SessionOrigin::OtherMethod);
-    s.set_expiry(&Key::new("a"), 100);
-    assert!(now(s.touch_session(&sid("a"), 10)).is_ok());
-    assert!(now(s.touch_session(&sid("a"), 5)).is_ok());
-    assert_eq!(s.last_active_of(&Key::new("a")), Some(10));
+    s.establish(
+        Key::new("pc"),
+        who(1),
+        SessionOrigin::ExternalLogin(conn("C")),
+    );
+    s.establish(
+        Key::new("qc"),
+        who(2),
+        SessionOrigin::ExternalLogin(conn("C")),
+    );
+    s.establish(
+        Key::new("pd"),
+        who(1),
+        SessionOrigin::ExternalLogin(conn("D")),
+    );
+    revoke(&s, "C", Some(who(1)), 5);
+    assert_eq!(s.revoked_at_of(&Key::new("pc")), Some(5));
+    assert_eq!(s.revoked_at_of(&Key::new("qc")), None);
+    assert_eq!(s.revoked_at_of(&Key::new("pd")), None);
 }
 
 #[test]
-fn touch_rejects_expired_unknown_and_revoked_alike() {
+fn audb_78_revoke_twice_keeps_first_time_and_records_once() {
     let s = MemorySessionStore::new();
-    s.establish(Key::new("a"), who(1), SessionOrigin::OtherMethod);
-    s.set_expiry(&Key::new("a"), 100);
-    // now == expires_at は期限切れ。
-    assert!(is_rejected(
-        &now(s.touch_session(&sid("a"), 100)),
-        Rejection::Expired
-    ));
-    assert!(is_rejected(
-        &now(s.touch_session(&sid("zz"), 1)),
-        Rejection::Expired
-    ));
-    assert!(now(s.revoke_session(revocation("a", 20))).is_ok());
-    assert!(is_rejected(
-        &now(s.touch_session(&sid("a"), 30)),
-        Rejection::Expired
-    ));
-    assert_eq!(s.last_active_of(&Key::new("a")), None);
+    seed(&s);
+    revoke(&s, "C", None, 100);
+    revoke(&s, "C", None, 200);
+    assert_eq!(s.revoked_at_of(&Key::new("c0")), Some(100));
+    assert_eq!(s.record_count(), 1);
 }
 
 #[test]
-fn revoke_keeps_first_time_and_rejects_repeat_and_unknown() {
+fn audb_78_revoke_unknown_connection_is_ok_and_changes_nothing() {
     let s = MemorySessionStore::new();
-    s.establish(Key::new("a"), who(1), SessionOrigin::OtherMethod);
-    assert!(now(s.revoke_session(revocation("a", 20))).is_ok());
-    assert!(is_rejected(
-        &now(s.revoke_session(revocation("a", 30))),
-        Rejection::AlreadyConsumed
-    ));
-    assert!(is_rejected(
-        &now(s.revoke_session(revocation("zz", 30))),
-        Rejection::AlreadyConsumed
-    ));
-    assert_eq!(s.revoked_at_of(&Key::new("a")), Some(20));
+    seed(&s);
+    revoke(&s, "ZZ", None, 100);
+    assert_eq!(s.record_count(), 0);
+    assert_eq!(s.revoked_at_of(&Key::new("c0")), None);
 }
