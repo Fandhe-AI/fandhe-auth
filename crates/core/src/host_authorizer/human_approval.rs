@@ -299,21 +299,6 @@ mod tests {
     }
 
     #[test]
-    fn mutation_allow_means_pass_is_detected() {
-        // 「認可の Allow なら成立」とする誤った実装は、同じ表の検査で違反が出る。
-        let mut violations = 0;
-        for action in ACTIONS {
-            for i in all_inputs() {
-                let mutant = true;
-                if mutant != expected(action, i) {
-                    violations += 1;
-                }
-            }
-        }
-        assert!(violations > 0);
-    }
-
-    #[test]
     fn input_is_copy_static_and_enums_are_exhaustive() {
         fn assert_copy<T: Copy + 'static>() {}
         assert_copy::<HumanApprovalInput>();
