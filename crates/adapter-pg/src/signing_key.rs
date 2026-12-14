@@ -46,7 +46,7 @@ pub async fn install_signing_key_schema(pool: &PgPool) -> Result<(), sqlx::Error
 ///
 /// 退役は UPDATE で行い、行を物理削除する文を持たない（AUDB-24）。DB の誤りコード・文・値は外へ出さない（AUDB-5・SECR-23）。
 /// 方式ごとに有効な鍵が 1 つを超えないことは部分一意索引で守る。並行の切替で競合した側は
-/// `AlreadyRegistered` になり、トランザクション全体（退役を含む）が巻き戻る。並行の試験は #797。
+/// `AlreadyRegistered` になり、トランザクション全体（退役を含む）が巻き戻る。並行の試験は `tests/signing_key_pg.rs`。
 pub struct PgSigningKeyStore {
     pool: PgPool,
 }

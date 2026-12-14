@@ -1,5 +1,5 @@
 //! PostgreSQL 参照実装の署名鍵の確認（TASK-600 2/6。AUDB-24）。Docker が要るので `#[ignore]`。
-//! 逐次の確認と、部分一意索引の形・素の SQL での拒否・有効鍵のある方式への同時の切替の確認まで（4/6）。退役した行が残る確認は 100 回の試験で行う。並行の本試験は #797、変異は #798。
+//! 逐次の確認と、部分一意索引の形・素の SQL での拒否・有効鍵のある方式への同時の切替の確認まで（4/6）。退役した行が残る確認は 100 回の試験で行う。64 並列 x 100 試行の同時の切替は 5/6（末尾の試験）、変異は #798。
 //! 参照実装での合格で、組込み先の実装の合格に数えない（ACPT-7）。
 
 use fandhe_auth_adapter_pg::{PgSigningKeyStore, install_signing_key_schema};
@@ -176,7 +176,7 @@ async fn kid_is_unique_and_retired_rows_are_kept() {
         ["b"]
     );
 
-    // 有効鍵のない方式への同時の切替: 有効鍵は 1 件だけ残り、負けた側は AlreadyRegistered（AUDB-24。並行の本試験は #797）。
+    // 有効鍵のない方式への同時の切替: 有効鍵は 1 件だけ残り、負けた側は AlreadyRegistered（AUDB-24。64 並列の本試験は末尾の試験）。
     sqlx::query("DELETE FROM signing_keys WHERE alg = 'RS256'")
         .execute(&pool)
         .await
@@ -376,7 +376,7 @@ async fn active_alg_index_is_partial_unique_and_backs_the_switch() {
         .expect("retired rows are not limited");
     }
 
-    // (c) 有効鍵のある方式への同時の切替。64 並列 x 100 試行は #797。
+    // (c) 有効鍵のある方式への同時の切替。64 並列 x 100 試行は末尾の試験。
     sqlx::query("DELETE FROM signing_keys")
         .execute(&pool)
         .await
@@ -451,6 +451,133 @@ async fn active_alg_index_is_partial_unique_and_backs_the_switch() {
             assert_eq!(gone, 0);
         }
     }
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 64 並列 x 100 試行の同時の切替（TASK-600 5/6。ADB-17・AUDB-24）。
+/// 方式ごとに有効な行は 1 件で、成功した切替は `retired_at` で一本の鎖になる（直列に成功した並び）。
+/// 参照実装での合格で、組込み先の実装の合格にも `AUDB-24` の確定にも数えない（ACPT-7）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn concurrent_switches_keep_one_active_key_and_form_a_serial_chain_64x100() {
+    const N: usize = 100;
+    const P: usize = 64;
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
+        .max_connections(64)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_signing_key_schema(&pool).await.expect("schema");
+    let store = PgSigningKeyStore::new(pool.clone());
+
+    for i in 0..N {
+        let alg = SigningAlg::ALL[i % 2];
+        let t0 = 1_000_000 + (i as i64) * 1_000;
+        let base = format!("chain-{i}-base");
+        assert_eq!(
+            store.switch_active_signing_key(&key(&base, alg), t0).await,
+            Ok(())
+        );
+        let mut tasks = Vec::with_capacity(P);
+        for j in 0..P {
+            let s = PgSigningKeyStore::new(pool.clone());
+            let k = key(&format!("chain-{i}-{j}"), alg);
+            let now = t0 + 1 + j as i64;
+            tasks.push(tokio::spawn(async move {
+                s.switch_active_signing_key(&k, now).await
+            }));
+        }
+        let mut won: Vec<usize> = Vec::new();
+        for (j, t) in tasks.into_iter().enumerate() {
+            match t.await.expect("task") {
+                Ok(()) => won.push(j),
+                r if r == ALREADY => {}
+                r => panic!("attempt {i}: unexpected result {r:?}"),
+            }
+        }
+        assert!(!won.is_empty(), "attempt {i}: no switch succeeded");
+
+        // 有効な行はその方式で 1 件だけで、成功した走者のもの。
+        let active: Vec<String> = kids(store.active_signing_keys(alg).await.expect("active"));
+        let raw: Vec<String> =
+            sqlx::query_scalar("SELECT kid FROM signing_keys WHERE alg = $1 AND state = 'active'")
+                .bind(alg.header_name())
+                .fetch_all(&pool)
+                .await
+                .expect("raw active");
+        assert_eq!(raw.len(), 1, "attempt {i}");
+        assert_eq!(active, raw);
+        let last = raw[0]
+            .strip_prefix(&format!("chain-{i}-"))
+            .and_then(|x| x.parse::<usize>().ok())
+            .expect("active is a runner");
+        assert!(won.contains(&last), "attempt {i}: active is not a winner");
+
+        // 負けた走者の行は無い。
+        let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM signing_keys WHERE kid LIKE $1")
+            .bind(format!("chain-{i}-%"))
+            .fetch_one(&pool)
+            .await
+            .expect("rows");
+        assert_eq!(
+            rows as usize,
+            won.len() + 1,
+            "attempt {i}: loser left a row"
+        );
+
+        // 退役の行: 件数は成功の件数と同じで、retired_at は成功した走者の now と 1 対 1。
+        let retired: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT kid, retired_at FROM signing_keys WHERE kid LIKE $1 AND state = 'retired'",
+        )
+        .bind(format!("chain-{i}-%"))
+        .fetch_all(&pool)
+        .await
+        .expect("retired");
+        assert_eq!(retired.len(), won.len(), "attempt {i}");
+        let mut expect: Vec<i64> = won.iter().map(|j| t0 + 1 + *j as i64).collect();
+        expect.sort_unstable();
+        let mut got: Vec<i64> = retired.iter().map(|(_, at)| *at).collect();
+        got.sort_unstable();
+        assert_eq!(got, expect, "attempt {i}: retired_at set");
+
+        // 鎖: 基準の鍵を退役させた走者へ、その走者が退役させた走者へと辿ると、
+        // 成功した全部を 1 回ずつ通って有効な鍵に着く（直列に成功した並び）。
+        let at_of: std::collections::HashMap<&str, i64> =
+            retired.iter().map(|(k, at)| (k.as_str(), *at)).collect();
+        let mut cur = base.clone();
+        let mut steps = 0;
+        while let Some(at) = at_of.get(cur.as_str()) {
+            cur = format!("chain-{i}-{}", *at - t0 - 1);
+            steps += 1;
+            assert!(steps <= won.len(), "attempt {i}: chain loops");
+        }
+        assert_eq!(steps, won.len(), "attempt {i}: chain skips a switch");
+        assert_eq!(
+            cur, raw[0],
+            "attempt {i}: chain does not end at the active key"
+        );
+    }
+
+    let over: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM (SELECT alg FROM signing_keys WHERE state = 'active' GROUP BY alg HAVING count(*) > 1) t",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("over");
+    assert_eq!(over, 0);
 
     pool.close().await;
     running.stop().expect("stops");
