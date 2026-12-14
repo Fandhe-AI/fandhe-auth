@@ -202,6 +202,21 @@ fn sender_id(proc_no: usize, sender_no: usize) -> Option<OutboxSenderId> {
     ])
 }
 
+/// 1 回だけ Pending を返して他の送信者へ制御を渡す（AUDB-22: 貸出の後・完了の前に他の送信者を進める）。
+async fn yield_once() {
+    let mut yielded = false;
+    std::future::poll_fn(|cx| {
+        if yielded {
+            std::task::Poll::Ready(())
+        } else {
+            yielded = true;
+            cx.waker().wake_by_ref();
+            std::task::Poll::Pending
+        }
+    })
+    .await;
+}
+
 async fn run_sender<S: RevocationStore>(
     store: &S,
     sender: OutboxSenderId,
@@ -218,6 +233,7 @@ async fn run_sender<S: RevocationStore>(
                     return log;
                 }
                 log.sent.push(n.jti().clone());
+                yield_once().await;
                 match store.complete_outbox_notice(n.entry_id(), now_ms).await {
                     Ok(true) => {}
                     Ok(false) => log.complete_false += 1,
@@ -281,13 +297,17 @@ pub async fn send_with_senders<S: RevocationStore + Sync>(
     let unexpected = counts.keys().filter(|j| !known.contains(*j)).count();
 
     let mut leftover = 0;
-    if let (Some(first), Some(id)) = (processes.first(), sender_id(processes.len(), 0)) {
-        let probe = now_ms.saturating_add(i64::from(lease_ms.get()));
-        match first.lease_outbox_notice(&id, probe, lease_ms).await {
-            Ok(Some(_)) => leftover = 1,
-            Ok(None) => {}
-            Err(_) => errors += 1,
+    match (processes.first(), sender_id(processes.len(), 0)) {
+        (Some(first), Some(id)) => {
+            let probe = now_ms.saturating_add(i64::from(lease_ms.get()));
+            match first.lease_outbox_notice(&id, probe, lease_ms).await {
+                Ok(Some(_)) => leftover = 1,
+                Ok(None) => {}
+                Err(_) => errors += 1,
+            }
         }
+        // 取り直しの確認ができない形は黙って飛ばさず異常として数える。
+        _ => errors += 1,
     }
     OutboxSendTally {
         seeded: seeded.len(),
