@@ -76,6 +76,10 @@ mod failure_record;
 #[cfg(test)]
 mod failure_record_tests;
 #[cfg(test)]
+mod failure_scan;
+#[cfg(test)]
+mod failure_scan_tests;
+#[cfg(test)]
 mod front_half_tests;
 mod header;
 mod htu;
