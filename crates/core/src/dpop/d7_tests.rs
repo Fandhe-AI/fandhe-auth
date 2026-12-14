@@ -331,8 +331,9 @@ const N: usize = 100;
 /// 壊す前は通り、壊した入力は `expected` で拒否され、口の呼び出しが `calls` 回で、100 件が互いに異なる。
 fn run_d7_class(expected: DpopError, calls: usize, mut make: impl FnMut(usize, Proof) -> String) {
     let mut seen = HashSet::new();
+    let port = KnownSet::new();
     for i in 0..N {
-        let port = KnownSet::new();
+        port.calls.set(0);
         let ok = base(i).render();
         verify_proof_signature(&parse(&ok), MAX_JTI, &port).expect("positive control");
         port.calls.set(0);
@@ -348,10 +349,11 @@ fn run_d7_class(expected: DpopError, calls: usize, mut make: impl FnMut(usize, P
 
 #[test]
 fn agcr_17_positive_control_passes_d7_100_times() {
+    let port = KnownSet::new();
     for i in 0..N {
+        port.calls.set(0);
         let p = base(i);
         let v = p.render();
-        let port = KnownSet::new();
         let signed = verify_proof_signature(&parse(&v), MAX_JTI, &port).expect("D7");
         assert_eq!(port.calls.get(), 1, "i={i}");
         assert_eq!(signed.key().x(), &bytes_of(i, 0)[..], "i={i}");
@@ -398,8 +400,9 @@ fn agcr_17_off_curve_point_is_rejected_by_the_port_100_times() {
     // 曲線外であることは計算していない。y の 1 ビット反転で、元の点とも -y とも異なる点になる。
     let reference = good();
     let mut seen = HashSet::new();
+    let port = KnownSet::new();
     for i in 0..N {
-        let port = KnownSet::new();
+        port.calls.set(0);
         verify_proof_signature(&parse(&reference), MAX_JTI, &port).expect("positive control");
         port.calls.set(0);
         let mut y = decode_sig(Y);
