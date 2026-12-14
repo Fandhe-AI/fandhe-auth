@@ -39,8 +39,8 @@ pub fn cases<S: RecoveryCodeStore + RecoveryCodeSeed>() -> Vec<Case<S>> {
     }]
 }
 
-/// 実行時に生成する秘密部（SECR-26・SECR-27）。固定文字列・試行番号から導かず、ソースにもコミットしない。
-/// プロセスごとにランダムに初期化される `RandomState` から 128 ビットを作る（試験専用。暗号用の乱数ではない）。
+/// 実行時に生成する秘密部（SECR-26・SECR-27）。ソースにコミットしない。
+/// 試行番号とプロセス内の乱数鍵（`RandomState`）から決まる疑似の秘密部で、暗号用の乱数ではない（試験専用）。
 fn runtime_secret(attempt: usize) -> String {
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher, Hasher};

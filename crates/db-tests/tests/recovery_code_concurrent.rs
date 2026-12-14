@@ -138,16 +138,11 @@ impl RecoveryCodeStore for Fake {
 
 #[test]
 fn correct_store_passes_with_ten_principals() {
+    // 1 つのストアでケースを 1 回だけ回し、同じストアで準備の本人の数を確かめる。
     let store = Fake::new(Mode::Correct);
-    let r = block_on(run_cases(
-        "fake",
-        || Fake::new(Mode::Correct),
-        &contract::recovery_code::cases(),
-    ));
-    assert_eq!((r.executed(), r.failed()), (1, 0));
+    let r = block_on((contract::recovery_code::cases::<Fake>()[0].run)(&store));
+    assert!(r.is_ok());
     // 準備は本人 10 通りで回る（同じ本人だけで通らない）。
-    let r2 = block_on((contract::recovery_code::cases::<Fake>()[0].run)(&store));
-    assert!(r2.is_ok());
     assert_eq!(store.principals(), 10);
 }
 
