@@ -33,7 +33,7 @@
 //!
 //! やらないこと（受け先）: 処理 ID の生成（呼び出し元から受ける。`DPOL-3`）／
 //! 保存と一度だけの消費の契約は `flow_store` module に置く（TASK-729 5/10。メモリ実装は試験専用）。契約の公開と置き場 → `TASK-793`／期限の判定も同 module（`PLG-4`）／
-//! `return_to` → `TASK-774`／連結の目的での本人への結び付け → `TASK-752`／`nonce`・`code_verifier` → `TASK-730`／
+//! `return_to` → `TASK-774`／連結の目的での本人への結び付け → `TASK-752`／`nonce`・`code_verifier` → `TASK-730`（`code_verifier` と `code_challenge` の生成は `pkce` module〔2/8〕。保存と結線は 3/8 以降）／
 //! 接続の登録の検査・方式の列挙・有効化の側の未登録の Plugin の拒否（`PLG-23`）→ `TASK-743`／無効化された接続の拒否（`PLG-40`）→ `TASK-746`。
 //!
 //! 完了の誤りの型（仮称 `CompleteError`。`PLG-32`・`PLG-38`）は `complete_error` module に置く（TASK-741 2/6）。
@@ -642,6 +642,7 @@ pub(crate) fn begin_external_login(
 mod binding;
 mod flow_store;
 mod flow_ttl;
+mod pkce;
 use flow_ttl::FlowExpiry;
 #[cfg(test)]
 mod memory_flow_store;
@@ -669,6 +670,8 @@ mod flow_store_tests;
 mod flow_ttl_tests;
 #[cfg(test)]
 mod output_secrecy_tests;
+#[cfg(test)]
+mod pkce_tests;
 #[cfg(test)]
 mod plugin_check_tests;
 #[cfg(test)]

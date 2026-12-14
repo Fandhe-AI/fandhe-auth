@@ -36,7 +36,7 @@
 use core::fmt;
 
 mod ath;
-mod base64url;
+pub(crate) mod base64url;
 mod claims;
 mod cnf;
 mod compact;
@@ -79,7 +79,7 @@ mod replay_tests;
 mod signature;
 #[cfg(test)]
 mod test_support;
-mod thumbprint;
+pub(crate) mod thumbprint;
 #[cfg(test)]
 mod thumbprint_tests;
 
