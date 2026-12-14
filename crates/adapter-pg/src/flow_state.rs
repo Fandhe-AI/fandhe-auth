@@ -6,6 +6,7 @@
 
 use std::fmt;
 
+use fandhe_auth_secret::SecretString;
 use sqlx::{PgPool, Row};
 
 /// 表の定義。期限は UTC ミリ秒の整数で、時刻の関数は使わない（AUDB-16・AUDB-36）。
@@ -27,6 +28,7 @@ const INSERT: &str = "INSERT INTO flow_states (state_key, expires_at_ms, payload
 /// 消費。成功は `upd` が行を返したときだけ出す（AUDB-2）。
 /// `UPDATE ... RETURNING` は更新後の値（NULL）を返すため、本体は同じ文のスナップショットの `cur` から取る。
 /// `upd` が更新できたなら、そのスナップショットで行は未消費で、本体は消費まで変わらない。
+/// 更新が成立しなかったとき（期限切れ・競合の敗北・消費済み）は本体を返さない（SECR-30・SECR-33）。
 const CONSUME: &str = "WITH cur AS (\
     SELECT consumed, expires_at_ms, payload FROM flow_states WHERE state_key = $1\
 ), upd AS (\
@@ -36,11 +38,12 @@ const CONSUME: &str = "WITH cur AS (\
 ) \
 SELECT (SELECT consumed FROM cur) AS cur_consumed, \
     (SELECT expires_at_ms FROM cur) AS cur_exp, \
-    (SELECT payload FROM cur) AS cur_payload, \
+    CASE WHEN (SELECT expires_at_ms FROM upd) IS NOT NULL THEN (SELECT payload FROM cur) END AS cur_payload, \
     (SELECT expires_at_ms FROM upd) AS upd_exp";
 
-/// 保存の鍵のバイト列。組込み先が作った不可逆な鍵を受ける想定（SECR-34）。空は作れない。
-pub struct PgFlowKey(Vec<u8>);
+/// 保存の鍵。組込み先が作った不可逆な鍵を受ける想定（SECR-34）。空は作れない。
+/// バイト列は 16 進にして `SecretString` で持ち、DB へ渡す直前だけ crate 内で戻す（SECR-10・SECR-29・SECR-30）。
+pub struct PgFlowKey(SecretString);
 
 impl PgFlowKey {
     /// 空なら `None`。
@@ -48,8 +51,13 @@ impl PgFlowKey {
         if bytes.is_empty() {
             None
         } else {
-            Some(Self(bytes))
+            Some(Self(SecretString::new(to_hex(&bytes))))
         }
+    }
+
+    /// DB への bind の直前だけで使う（crate 内。取り出しは `expose` に一本化する。SECR-16）。
+    fn db_bytes(&self) -> Result<Vec<u8>, PgFlowStoreError> {
+        from_hex(self.0.expose()).ok_or(PgFlowStoreError::Unknown)
     }
 }
 
@@ -60,7 +68,8 @@ impl fmt::Debug for PgFlowKey {
 }
 
 /// 状態の本体の不透明なバイト列。中身の形は core の直列化の担当で、この crate は解釈しない。空は作れない。
-pub struct PgFlowPayload(Vec<u8>);
+/// 16 進にして `SecretString` で持つ（SECR-10・SECR-29・SECR-30）。
+pub struct PgFlowPayload(SecretString);
 
 impl PgFlowPayload {
     /// 空なら `None`。
@@ -68,13 +77,18 @@ impl PgFlowPayload {
         if bytes.is_empty() {
             None
         } else {
-            Some(Self(bytes))
+            Some(Self(SecretString::new(to_hex(&bytes))))
         }
     }
 
-    /// 中身の複製を返す。
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.0.clone()
+    /// 値を明示的に取り出す唯一の経路（16 進。SECR-16）。ログ・誤り・記録に渡さない。
+    pub fn expose(&self) -> &str {
+        self.0.expose()
+    }
+
+    /// DB への bind の直前だけで使う（crate 内）。
+    fn db_bytes(&self) -> Result<Vec<u8>, PgFlowStoreError> {
+        from_hex(self.0.expose()).ok_or(PgFlowStoreError::Unknown)
     }
 }
 
@@ -82,6 +96,32 @@ impl fmt::Debug for PgFlowPayload {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("PgFlowPayload(..)")
     }
+}
+
+const HEX: &[u8; 16] = b"0123456789abcdef";
+
+fn to_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push(char::from(HEX[usize::from(b >> 4)]));
+        out.push(char::from(HEX[usize::from(b & 0x0f)]));
+    }
+    out
+}
+
+fn from_hex(s: &str) -> Option<Vec<u8>> {
+    if !s.len().is_multiple_of(2) {
+        return None;
+    }
+    let nib = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        _ => None,
+    };
+    s.as_bytes()
+        .chunks(2)
+        .map(|p| Some(nib(p[0])? << 4 | nib(p[1])?))
+        .collect()
 }
 
 /// 保存の結果。
@@ -144,9 +184,11 @@ impl PgFlowStateStore {
         payload: &PgFlowPayload,
     ) -> impl std::future::Future<Output = Result<PgPutOutcome, PgFlowStoreError>> + Send {
         let pool = self.pool.clone();
-        let key = key.0.clone();
-        let payload = payload.to_bytes();
+        let bound = key
+            .db_bytes()
+            .and_then(|k| payload.db_bytes().map(|p| (k, p)));
         async move {
+            let (key, payload) = bound?;
             let r = sqlx::query(INSERT)
                 .bind(key)
                 .bind(expires_at_ms)
@@ -169,8 +211,9 @@ impl PgFlowStateStore {
         now_ms: i64,
     ) -> impl std::future::Future<Output = Result<PgConsumeOutcome, PgFlowStoreError>> + Send {
         let pool = self.pool.clone();
-        let key = key.0.clone();
+        let bound = key.db_bytes();
         async move {
+            let key = bound?;
             let r = sqlx::query(CONSUME)
                 .bind(key)
                 .bind(now_ms)
@@ -181,7 +224,10 @@ impl PgFlowStateStore {
             let row = ConsumeRow {
                 cur_consumed: r.try_get("cur_consumed").map_err(col)?,
                 cur_exp: r.try_get("cur_exp").map_err(col)?,
-                cur_payload: r.try_get("cur_payload").map_err(col)?,
+                cur_payload: r
+                    .try_get::<Option<Vec<u8>>, _>("cur_payload")
+                    .map_err(col)?
+                    .and_then(PgFlowPayload::new),
                 upd_exp: r.try_get("upd_exp").map_err(col)?,
             };
             classify_consume(now_ms, row)
@@ -211,21 +257,18 @@ fn classify_sqlx(e: &sqlx::Error) -> PgFlowStoreError {
     }
 }
 
-/// 消費の 1 文の結果の写し。
+/// 消費の 1 文の結果の写し。本体は取得直後に `PgFlowPayload` へ包んで持つ（`Debug` は実装しない。SECR-10・SECR-29）。
 struct ConsumeRow {
     cur_consumed: Option<bool>,
     cur_exp: Option<i64>,
-    cur_payload: Option<Vec<u8>>,
+    cur_payload: Option<PgFlowPayload>,
     upd_exp: Option<i64>,
 }
 
 /// 結果の分類。`Consumed` は更新の行がある場合だけ。
 fn classify_consume(now_ms: i64, row: ConsumeRow) -> Result<PgConsumeOutcome, PgFlowStoreError> {
     if let Some(exp) = row.upd_exp {
-        let payload = row
-            .cur_payload
-            .and_then(PgFlowPayload::new)
-            .ok_or(PgFlowStoreError::Unknown)?;
+        let payload = row.cur_payload.ok_or(PgFlowStoreError::Unknown)?;
         return Ok(PgConsumeOutcome::Consumed {
             expires_at_ms: exp,
             payload,
@@ -249,7 +292,7 @@ mod tests {
         ConsumeRow {
             cur_consumed: c,
             cur_exp: e,
-            cur_payload: p,
+            cur_payload: p.and_then(PgFlowPayload::new),
             upd_exp: u,
         }
     }
@@ -275,7 +318,7 @@ mod tests {
                 payload,
             }) => {
                 assert_eq!(expires_at_ms, 10);
-                assert_eq!(payload.to_bytes(), vec![9]);
+                assert_eq!(payload.expose(), "09");
             }
             other => panic!("unexpected: {other:?}"),
         }
@@ -327,6 +370,14 @@ mod tests {
     fn inconsistent_columns_are_unknown() {
         let r = classify_consume(9, row(Some(false), None, None, None));
         assert_eq!(r.err(), Some(PgFlowStoreError::Unknown));
+    }
+
+    #[test]
+    fn hex_round_trips_and_rejects_bad_input() {
+        let b = vec![0, 1, 0xab, 0xff];
+        assert_eq!(from_hex(&to_hex(&b)), Some(b));
+        assert_eq!(from_hex("abc"), None);
+        assert_eq!(from_hex("zz"), None);
     }
 
     #[test]

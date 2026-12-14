@@ -85,7 +85,7 @@ async fn flow_state_put_and_consume_on_postgres() {
             payload: p,
         }) => {
             assert_eq!(expires_at_ms, 1000);
-            assert_eq!(p.to_bytes(), vec![1, 1, 2, 3]);
+            assert_eq!(p.expose(), "01010203");
         }
         other => panic!("unexpected: {other:?}"),
     }
@@ -198,7 +198,7 @@ async fn flow_state_concurrent_consume_has_exactly_one_winner_and_no_plaintext()
             executed += 1;
             match t.await.expect("join") {
                 Ok(PgConsumeOutcome::Consumed { payload, .. }) => {
-                    assert_eq!(payload.to_bytes(), vec![n, 7, 7]);
+                    assert_eq!(payload.expose(), format!("{n:02x}0707"));
                     won += 1;
                 }
                 Ok(PgConsumeOutcome::AlreadyConsumed) => lost += 1,

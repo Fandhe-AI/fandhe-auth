@@ -17,6 +17,8 @@ workspace = true
 # 名前・置き場は仮称で、人が確定する。
 [dependencies]
 fandhe-auth-core = { path = "../core" }
+# 外部ログインの状態の鍵・本体を秘密値の型で持つ（SECR-10・SECR-29・SECR-30。TASK-793 4/6・#5507）。辺は secret の小さな葉で、core も依存する。
+fandhe-auth-secret = { path = "../secret" }
 # ring は復旧コードの秘密部の SHA-256 用（SECR-4。TASK-590 2/4・#733。自前の暗号は書かない。DPOL-47）。この依存は利用者の承認済み（2026-12-14。PR #6741 のコメント）。
 ring = "0.17.14"
 sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "tls-rustls"] }
@@ -24,6 +26,4 @@ sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-toki
 [dev-dependencies]
 fandhe-auth-db-tests = { path = "../db-tests" }
 fandhe-auth-it-harness = { path = "../it-harness" }
-# 試験で秘密部の型（SecretString）を作る辺。許可表の行は利用者の承認済み（2026-12-14。PR #6741 のコメント）。
-fandhe-auth-secret = { path = "../secret" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
