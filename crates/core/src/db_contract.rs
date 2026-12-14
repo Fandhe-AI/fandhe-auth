@@ -137,6 +137,7 @@ mod recorded_change;
 mod recovery_code;
 mod revocation;
 mod session;
+mod session_origin;
 mod signing_key;
 mod store_error;
 mod token;
@@ -161,6 +162,7 @@ pub use revocation::{
     outbox_lease_expires_at_ms,
 };
 pub use session::SessionStore;
+pub use session_origin::SessionOrigin;
 pub use signing_key::{NewSigningKey, SigningKeyId, SigningKeyStore};
 pub use store_error::{Rejection, StoreError};
 pub use token::TokenStore;
