@@ -86,9 +86,8 @@ impl MemoryReplayStore {
     }
 
     fn set_fault(&self, f: Option<ReplayFault>) {
-        if let Ok(mut g) = self.fault.lock() {
-            *g = f;
-        }
+        // Mutex の poison は黙って無視せず、試験を失敗させる。
+        *self.fault.lock().expect("fault lock poisoned") = f;
     }
 
     /// 記録した件数の handle（口を `DpopPorts` に渡した後も読める。値は返さない）。
@@ -102,7 +101,7 @@ impl MemoryReplayStore {
 
     /// 記録の件数だけを返す（値は返さない）。
     pub(super) fn recorded_len(&self) -> usize {
-        self.seen.lock().map_or(usize::MAX, |g| g.len())
+        self.seen.lock().expect("seen lock poisoned").len()
     }
 }
 
