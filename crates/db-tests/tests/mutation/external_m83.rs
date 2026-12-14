@@ -158,7 +158,8 @@ fn mode_of(m: &Mutant) -> Mode {
         "m83-drop-method" => Mode::DropsMethod,
         "m83-list-drop-last" => Mode::ListDropsLast,
         "m83-list-drop-saml" => Mode::ListDropsSaml,
-        _ => Mode::SplitReadThenWrite,
+        "m83-split-put" => Mode::SplitReadThenWrite,
+        other => unreachable!("未知の変異 ID: {other}"),
     }
 }
 
