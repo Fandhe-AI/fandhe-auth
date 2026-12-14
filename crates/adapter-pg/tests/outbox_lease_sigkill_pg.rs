@@ -28,6 +28,7 @@ use fandhe_auth_db_tests::contract::revocation::{
 use fandhe_auth_it_harness::fault::{FaultTimeline, InstanceFaultHandle};
 use fandhe_auth_it_harness::record::UtcTimestamp;
 use fandhe_auth_it_harness::{Database, DatabaseConfig, DatabaseEndpoint, Harness, HarnessConfig};
+use fandhe_auth_secret::SecretString;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 
@@ -95,14 +96,14 @@ fn connect_options(
     port: u16,
     user: &str,
     dbname: &str,
-    password: &str,
+    password: &SecretString,
 ) -> PgConnectOptions {
     PgConnectOptions::new()
         .host(host)
         .port(port)
         .username(user)
         .database(dbname)
-        .password(password)
+        .password(password.expose())
         .ssl_mode(PgSslMode::Require)
 }
 
@@ -148,10 +149,14 @@ fn outbox_sender_child() {
     let f: Vec<&str> = line.split_whitespace().collect();
     assert_eq!(f.len(), 7, "child config");
     let text = |i: usize| String::from_utf8(unhex(f[i]).expect("hex")).expect("utf8");
-    let (host, user, dbname, password) = (text(0), text(2), text(3), text(4));
+    let (host, user, dbname) = (text(0), text(2), text(3));
+    let password = SecretString::new(text(4));
     let port: u16 = f[1].parse().expect("port");
     let proc_no: u8 = f[5].parse().expect("proc");
     let park_after: usize = f[6].parse().expect("park");
+    // SECR-10・SECR-22: 設定の行（パスワードの hex を含む）は使い終えたら包んで破棄し、消去する。
+    drop(f);
+    drop(SecretString::new(line));
 
     let stop = Arc::new(AtomicBool::new(false));
     let stop_w = Arc::clone(&stop);
@@ -518,7 +523,7 @@ async fn outbox_recovers_from_sigkill_without_loss() {
             ep.port,
             &ep.user,
             &ep.dbname,
-            ep.password.expose(),
+            &ep.password,
         ))
         .await
         .expect("connect");
