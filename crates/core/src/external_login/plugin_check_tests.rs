@@ -102,6 +102,7 @@ fn begin(
             binding: &super::binding_tests::MapPort::new(),
 
             digest: &super::pkce_tests::NullDigest,
+            verifier_cipher: &super::pkce_tests::MapCipher::new(),
         },
     )
 }
@@ -208,6 +209,7 @@ fn plg_23_existing_classifications_come_first() {
             binding: &super::binding_tests::MapPort::new(),
 
             digest: &super::pkce_tests::NullDigest,
+            verifier_cipher: &super::pkce_tests::MapCipher::new(),
         },
     )
     .unwrap_err();

@@ -83,6 +83,7 @@ fn begin(req: &BeginRequest, lookup: &Lookup, rng: &dyn Rng) -> Result<BeginOutc
             binding: &super::binding_tests::MapPort::new(),
 
             digest: &super::pkce_tests::NullDigest,
+            verifier_cipher: &super::pkce_tests::MapCipher::new(),
         },
     )
 }
@@ -131,6 +132,7 @@ fn begin_rejections(reg: &Registry) -> Vec<BeginError> {
                 binding: &super::binding_tests::MapPort::new(),
 
                 digest: &super::pkce_tests::NullDigest,
+                verifier_cipher: &super::pkce_tests::MapCipher::new(),
             },
         ),
     ]
@@ -230,6 +232,7 @@ fn plg_32_plg_38_begin_rejections_are_uniform_and_clean() {
             BeginRejectReason::BindingMissing
             | BeginRejectReason::BindingUnavailable
             | BeginRejectReason::MethodNotSupported
+            | BeginRejectReason::VerifierSealUnavailable
             | BeginRejectReason::StateStoreUnavailable => {
                 panic!("unexpected binding, method or store rejection")
             }
