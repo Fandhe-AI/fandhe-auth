@@ -46,7 +46,8 @@ impl DpopError {
             | DpopError::Alg
             | DpopError::Jwk
             | DpopError::Signature
-            | DpopError::Htm => match place {
+            | DpopError::Htm
+            | DpopError::Htu => match place {
                 ProofPlace::TokenEndpoint => DpopRejection::InvalidDpopProof,
                 ProofPlace::Resource => DpopRejection::Unauthorized,
             },

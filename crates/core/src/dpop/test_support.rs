@@ -1,6 +1,14 @@
 //! DPoP 試験の共有の補助（base64url の符号化・JWT と proof の組み立て）。生成は決定的で、依存を足さない。
 
+use super::DpopError;
+use super::compact::check_compact_jwt;
 use super::d6_tests::{jwk_with, q};
+use super::signature::{
+    Es256VerifyPort, SignatureRejected, SignedProof, UNCOMPRESSED_POINT_LEN, verify_proof_signature,
+};
+
+pub(super) const MAX: usize = 4096;
+pub(super) const MAX_JTI: usize = 128;
 
 pub(super) const ALPHABET: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -126,4 +134,46 @@ pub(super) fn base(i: usize) -> Proof {
         sig,
         pad: 0,
     }
+}
+
+pub(super) struct Exact {
+    pub(super) key: [u8; UNCOMPRESSED_POINT_LEN],
+    pub(super) input: Vec<u8>,
+    pub(super) sig: Vec<u8>,
+}
+
+impl Es256VerifyPort for Exact {
+    fn verify_es256(
+        &self,
+        public_key: &[u8; UNCOMPRESSED_POINT_LEN],
+        signing_input: &[u8],
+        signature: &[u8; 64],
+    ) -> Result<(), SignatureRejected> {
+        if *public_key == self.key && signing_input == self.input && signature[..] == self.sig[..] {
+            Ok(())
+        } else {
+            Err(SignatureRejected)
+        }
+    }
+}
+
+/// `jwk` を差し替えない proof を D7 まで通す。
+pub(super) fn run_d7(p: &Proof) -> Result<SignedProof, DpopError> {
+    let v = p.render();
+    let mut key = [0u8; UNCOMPRESSED_POINT_LEN];
+    key[0] = 0x04;
+    key[1..33].copy_from_slice(&bytes(p.i, 0, 32));
+    key[33..].copy_from_slice(&bytes(p.i, 1, 32));
+    let dot = v.rfind('.').expect("dot");
+    let port = Exact {
+        key,
+        input: v.as_bytes()[..dot].to_vec(),
+        sig: p.sig.clone(),
+    };
+    let proof = check_compact_jwt(v.as_bytes(), MAX).expect("D2");
+    verify_proof_signature(&proof, MAX_JTI, &port)
+}
+
+pub(super) fn signed(p: &Proof) -> SignedProof {
+    run_d7(p).expect("D7")
 }
