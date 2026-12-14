@@ -1,7 +1,7 @@
 //! 破棄後のメモリ領域を読む試験の道具（TASK-517 2/4・SECR-22）。試験の build の Linux だけに入り、公開 API には出ない。
 //!
 //! `unsafe` は使わず、`/proc/self/mem` を位置指定で読む。使い方は 2 段で、破棄の前に [`RegionReader::prepare`] で
-//! 領域を控え、破棄の後に [`RegionReader::read`] だけを呼ぶ（間に確保を挟むと再利用で結果が乱れる）。
+//! 領域を控え（`SecretString` の領域は `expose()` が返す参照の先頭と長さで呼び出し側が作り、この道具は内部のバッファへ直接触れない）、破棄の後に [`RegionReader::read`] だけを呼ぶ（間に確保を挟むと再利用で結果が乱れる）。
 //! 読めないときは `Err` を返し、「値が残っていない」と区別する。
 //! 限界: 解放直後のチャンク先頭にアロケータが管理用の値を書くため値の全体では探せず、部分の窓で探す
 //! （[`count_value_windows`]）。他スレッドの確保・複製・スタック・コアダンプ・スワップには及ばない。
@@ -25,14 +25,6 @@ impl Region {
             len: bytes.len(),
         }
     }
-
-    /// `SecretString` が保持するバッファの領域。長さは容量（消去が容量全体に及ぶのに合わせる）。
-    pub(crate) fn of_secret(s: &crate::SecretString) -> Self {
-        Self {
-            addr: u64::try_from(s.inner.as_ptr().addr()).expect("address fits in u64"),
-            len: s.inner.capacity(),
-        }
-    }
 }
 
 /// `/proc/self/mem` の手元と読み出し先のバッファ。`Debug` は実装しない（読んだ値を出さない）。
@@ -40,6 +32,13 @@ pub(crate) struct RegionReader {
     mem: File,
     buf: Vec<u8>,
     region: Region,
+}
+
+impl Drop for RegionReader {
+    /// SECR-22: 読んだ値の写しを手元に残さない（試験の道具の後始末。最適化で消える可能性は限界に含む）。
+    fn drop(&mut self) {
+        self.buf.fill(0);
+    }
 }
 
 impl RegionReader {
@@ -62,11 +61,13 @@ impl RegionReader {
 }
 
 /// `value` の長さ `window` の連続する部分列のうち、`haystack` に現れるものの数。
-/// `window` が `1..=value.len()` の外なら panic する（試験の書き誤りを隠さない）。
+/// 偶然の一致で件数が増えないよう、窓は値の長さの半分以上に限る。
+/// `window` が `value.len().div_ceil(2)..=value.len()` の外なら panic する（試験の書き誤りを隠さない）。
 pub(crate) fn count_value_windows(haystack: &[u8], value: &[u8], window: usize) -> usize {
     assert!(
-        (1..=value.len()).contains(&window),
-        "window out of range: 1..={}",
+        (value.len().div_ceil(2).max(1)..=value.len()).contains(&window),
+        "window out of range: {}..={}",
+        value.len().div_ceil(2).max(1),
         value.len()
     );
     value
@@ -78,7 +79,6 @@ pub(crate) fn count_value_windows(haystack: &[u8], value: &[u8], window: usize) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::SecretString;
 
     fn sample(n: usize) -> Vec<u8> {
         (0..n)
@@ -86,11 +86,25 @@ mod tests {
             .collect()
     }
 
+    /// 読めない環境（seccomp 付きのコンテナ等）では、環境由来と分かる理由で失敗させる。期待は緩めない。
+    fn read_or_env_fail(r: &mut RegionReader) -> &[u8] {
+        match r.read() {
+            Ok(b) => b,
+            Err(e) => panic!(
+                "environment cannot read /proc/self/mem (kind={:?}); run where ptrace-style memory reads are allowed",
+                e.kind()
+            ),
+        }
+    }
+
     #[test]
     fn reads_live_bytes_back() {
         let v = sample(64);
         let mut r = RegionReader::prepare(Region::of_bytes(&v)).expect("prepare");
-        assert!(r.read().expect("read") == v.as_slice(), "live bytes differ");
+        assert!(
+            read_or_env_fail(&mut r) == v.as_slice(),
+            "live bytes differ"
+        );
     }
 
     #[test]
@@ -112,7 +126,7 @@ mod tests {
         let region = Region::of_bytes(&v);
         let mut r = RegionReader::prepare(region).expect("prepare");
         drop(v);
-        assert_eq!(r.read().expect("read").len(), 64);
+        assert_eq!(read_or_env_fail(&mut r).len(), 64);
     }
 
     #[test]
@@ -121,7 +135,6 @@ mod tests {
         let mut hay = vec![0u8; 8];
         hay.extend_from_slice(&value[4..12]);
         assert_eq!(count_value_windows(&hay, &value, 8), 1);
-        assert!(count_value_windows(&hay, &value, 1) >= 8);
         assert_eq!(count_value_windows(&[0u8; 32], &value, 8), 0);
         assert_eq!(count_value_windows(&value, &value, 16), 1);
     }
@@ -134,18 +147,13 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "window out of range")]
-    fn window_too_long_panics() {
-        count_value_windows(&[0u8; 4], &sample(4), 5);
+    fn window_below_half_panics() {
+        count_value_windows(&[0u8; 32], &sample(16), 7);
     }
 
     #[test]
-    fn secret_region_matches_exposed_buffer() {
-        let s = SecretString::new(String::from_utf8(vec![b'q'; 24]).unwrap());
-        let region = Region::of_secret(&s);
-        assert_eq!(
-            region.addr,
-            u64::try_from(s.expose().as_ptr().addr()).unwrap()
-        );
-        assert!(region.len >= s.expose().len());
+    #[should_panic(expected = "window out of range")]
+    fn window_too_long_panics() {
+        count_value_windows(&[0u8; 4], &sample(4), 5);
     }
 }
