@@ -18,11 +18,13 @@
 //! 開発の区分で RP ID と origin のホスト名が `localhost` の組だけを受理する（`D-2026-12-12-16`）。
 //! 本番の区分（`PKEY-17`・`PKEY-18`・`PKEY-40`）は、RP ID が正規形の DNS 名（2 ラベル以上・`localhost` でない）で、全ての origin が
 //! 正規形の `https://<host>[:<port>]` かつ host が RP ID と等しいか `.` + RP ID で終わる組だけを受理する。未実装の名前付き拒否
-//! （localhost #406・1 ラベル #407・http #408）は `ProductionRulesPending` で拒否する（fail-closed）。
-//! 公開サフィックスは #407 まで完全には判定できない。判定できるまでは fail-closed とし、3 ラベル未満の RP ID を全て拒否する
-//! （`co.uk`・`github.io` 等の 2 ラベルの公開サフィックスを漏れなく拒否し、2 ラベルの通常の登録ドメインも #407 まで拒否される）。
-//! 3 ラベル以上の公開サフィックス（例: `compute.amazonaws.com`）は #407 まで拒否できない既知の限界（`PKEY-19`）。本体は本番のホスト名の値を持たず、
-//! 値は組込み先が設定で渡す（当て込みは `TASK-200`）。試験の `auth.example.test` は仮の値。
+//! （localhost #406・http #408）は `ProductionRulesPending` で拒否する（fail-closed）。
+//! 公開サフィックスの RP ID（Public Suffix List の項目そのもの。ICANN・private の両方。`com`・`co.jp`・`herokuapp.com`・
+//! `cloudfront.net` 等と、1 ラベルの名前）は `psl` 2.1.278（版は固定。利用者の決定 2026-12-14）で判定し、
+//! `ProductionRpIdPublicSuffix` で拒否する（`PKEY-19`。#407）。リストに無い末尾ラベル（`test` 等）の名前そのものも 1 ラベルなので拒否し、
+//! その下位（`example.test` 以下）は登録可能なドメインとして受理する。リストは `psl` の版に固定される（更新は依存の更新で行う）。
+//! 開発の区分は RP ID が `localhost` の 1 つだけを受理するため、公開サフィックスは常に拒否される（`localhost` は特例）。
+//! 本体は本番のホスト名の値を持たず、値は組込み先が設定で渡す（当て込みは `TASK-200`）。試験の `auth.example.test` は仮の値。
 //! 開発の区分で拒否する「本番の RP ID を名乗り origin が localhost の組」は、`PKEY-18`・`PKEY-40` (b) の suffix の拒否と
 //! 衝突するため本番でも拒否のまま残す（`PKEY-17` の「同じ組は本番で受理」との食い違いは人の確認待ち）。
 //! 名前（`RpConfig`・`validate`）と公開の範囲は人が決める。
@@ -80,8 +82,10 @@ pub(crate) enum RejectReason {
     DevelopmentOriginNotLocalhost,
     /// origin の許可リストが空。
     NoOrigin,
-    /// 本番の区分で名前の付いた規則が未実装の拒否（localhost の RP ID #406・1 ラベルの RP ID #407・http の origin #408）。
+    /// 本番の区分で名前の付いた規則が未実装の拒否（localhost の RP ID #406・http の origin #408）。
     ProductionRulesPending,
+    /// 本番の区分で RP ID が公開サフィックスそのもの（`PKEY-19`。1 ラベルの RP ID を含む）。
+    ProductionRpIdPublicSuffix,
     /// 本番の区分で RP ID が正規形の DNS 名でない。
     ProductionRpIdMalformed,
     /// 本番の区分で origin が正規形の `http(s)://<DNS 名>[:<port>]` でない（host の DNS 名・port の検査を含む）。
@@ -202,10 +206,9 @@ impl RpConfig {
                 if self.rp_id == "localhost" || self.rp_id.ends_with(".localhost") {
                     return reject(RejectReason::ProductionRulesPending);
                 }
-                // TODO(#407): 公開サフィックスの判定（Public Suffix List）で置き換える。判定できるまでは fail-closed とし、
-                // 3 ラベル未満の RP ID（1 ラベル・`co.uk`・`github.io` 等の 2 ラベル）を全て拒否する（PKEY-19）。
-                if self.rp_id.split('.').count() < 3 {
-                    return reject(RejectReason::ProductionRulesPending);
+                // PKEY-19: 公開サフィックスそのものの RP ID を拒否する。
+                if is_public_suffix(&self.rp_id) {
+                    return reject(RejectReason::ProductionRpIdPublicSuffix);
                 }
                 let mut parsed = Vec::with_capacity(self.origins.len());
                 for o in &self.origins {
@@ -228,6 +231,17 @@ impl RpConfig {
             }
         }
     }
+}
+
+/// `name` が公開サフィックス（Public Suffix List の項目）そのもの、または登録可能なドメインを持たない名前なら `true`（`PKEY-19`）。
+///
+/// 呼び出し前に `is_dns_name` を満たす小文字の正規形であること。ICANN の項目と private の項目（`herokuapp.com` 等）の両方を対象にする。
+/// リストに無い末尾ラベルは最後のラベルを接尾辞として扱う（PSL の既定の規則）ため、1 ラベルの名前は常に `true`。
+/// 一方 `auth.example.test` のようにリストに無い末尾ラベルの下位は、登録可能なドメインを持つので `false`（受理側）。
+/// 判定できない形（`None`）は拒否側に倒す。
+fn is_public_suffix(name: &str) -> bool {
+    use psl::Psl;
+    psl::List.domain(name.as_bytes()).is_none()
 }
 
 /// `http(s)://localhost` と、明示する場合は正規形の port（1〜65535。既定 port の明示と先頭の 0 は不可）だけを受理する。
@@ -523,34 +537,90 @@ mod tests {
         }
     }
 
-    // PKEY-19: 1 ラベルの RP ID は #407 が名前を付けるまで拒否。
+    // PKEY-19: 公開サフィックスそのもの（1 ラベル・多段・private・ワイルドカード規則）は本番で拒否。
     #[test]
-    fn production_rejects_single_label_rp_id_until_407() {
-        for rp_id in ["com", "test"] {
+    fn production_rejects_public_suffix_rp_ids() {
+        for rp_id in [
+            "com",
+            "test",
+            "uk",
+            "jp",
+            "co.uk",
+            "com.au",
+            "co.jp",
+            "ne.jp",
+            "go.jp",
+            "herokuapp.com",
+            "blogspot.com",
+            "cloudfront.net",
+            "netlify.app",
+            "foo.ck",
+            "foo.kawasaki.jp",
+        ] {
+            let origin = format!("https://app.{rp_id}");
+            let r = prod(rp_id, &[origin.as_str()]);
             assert_eq!(
-                reason(prod(rp_id, &["https://auth.example.test"])),
-                RejectReason::ProductionRulesPending,
+                reason(r),
+                RejectReason::ProductionRpIdPublicSuffix,
                 "{rp_id}"
             );
         }
     }
 
-    // PKEY-19: 2 ラベルの公開サフィックスの形は #407 が名前を付けるまで拒否。
+    // PKEY-19: 公開サフィックスの判定は origin の検査より前で、origin が正しくても拒否する。
     #[test]
-    fn production_rejects_two_label_public_suffix_rp_id_until_407() {
+    fn production_public_suffix_rejected_even_with_matching_origin() {
+        assert_eq!(
+            reason(prod("co.jp", &["https://co.jp", "https://app.co.jp"])),
+            RejectReason::ProductionRpIdPublicSuffix
+        );
+    }
+
+    // PKEY-19 の陰性対照: 登録可能なドメインとそのサブドメインは受理（2 ラベルの通常のドメインを含む）。
+    #[test]
+    fn production_accepts_registrable_domains_and_subdomains() {
         for (rp_id, origin) in [
-            ("co.uk", "https://app.co.uk"),
-            ("com.au", "https://com.au"),
-            ("github.io", "https://app.github.io"),
-            ("ne.jp", "https://app.ne.jp"),
-            ("go.jp", "https://app.go.jp"),
+            ("example.com", "https://example.com"),
+            ("auth.example.com", "https://app.auth.example.com"),
+            ("example.co.jp", "https://example.co.jp"),
+            ("auth.example.co.jp", "https://auth.example.co.jp:8443"),
+            ("example.co.uk", "https://example.co.uk"),
+            ("foo.herokuapp.com", "https://foo.herokuapp.com"),
+            ("app.foo.herokuapp.com", "https://app.foo.herokuapp.com"),
+            ("example.test", "https://example.test"),
+            ("auth.example.test", "https://auth.example.test"),
+            // PSL の例外規則（`!city.kawasaki.jp`）と、ワイルドカード規則の親（`kawasaki.jp` は suffix でない）。
+            ("city.kawasaki.jp", "https://city.kawasaki.jp"),
+            ("kawasaki.jp", "https://kawasaki.jp"),
+            ("bar.foo.kawasaki.jp", "https://bar.foo.kawasaki.jp"),
         ] {
+            assert!(prod(rp_id, &[origin]).is_ok(), "{rp_id}");
+        }
+    }
+
+    // 大文字・末尾のドット・IP は公開サフィックスの判定に届く前に形式不正で拒否（正規形だけを判定に渡す）。
+    #[test]
+    fn production_non_canonical_suffix_spellings_are_malformed() {
+        for rp_id in ["CO.JP", "Co.Jp", "co.jp.", "com.", "127.0.0.1", "1.2.3.4"] {
             assert_eq!(
-                reason(prod(rp_id, &[origin])),
-                RejectReason::ProductionRulesPending,
+                reason(prod(rp_id, &["https://auth.example.test"])),
+                RejectReason::ProductionRpIdMalformed,
                 "{rp_id}"
             );
         }
+    }
+
+    // 開発の区分は localhost 以外の RP ID を全て拒否するので、公開サフィックスも拒否される（localhost は特例で受理）。
+    #[test]
+    fn development_rejects_public_suffix_rp_ids() {
+        for rp_id in ["com", "co.jp", "herokuapp.com", "test"] {
+            assert_eq!(
+                reason(dev(rp_id, &["http://localhost"])),
+                RejectReason::DevelopmentRpIdNotLocalhost,
+                "{rp_id}"
+            );
+        }
+        assert!(dev("localhost", &["http://localhost"]).is_ok());
     }
 
     // 形式不正の *.localhost は Malformed が先。
