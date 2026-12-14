@@ -1,4 +1,4 @@
-//! 領域「冪等な発行」の契約（TASK-584 2/8・TASK-604 1/6。AUDB-1・AUDB-28）。
+//! 領域「冪等な発行」の契約（TASK-584 2/8・TASK-604 1/6・4/6。AUDB-1・AUDB-28）。
 //!
 //! 名前・型・操作の形はすべて仮称で人の確認待ち（ACPT-7）。型を置いただけで AUDB-28 を満たしたことにはならず、
 //! 満たすかは DB ごとの実装（組込み先）と契約テストで確かめる。
@@ -93,7 +93,6 @@ pub enum IssuanceOutcome {
     AlreadyIssued,
 }
 
-// TODO(TASK-604): 要求 ID による照会の操作は 4/6（#824）で足す。
 /// 冪等な発行の永続化の契約（仮称。人の確認待ち）。
 ///
 /// 全領域を受ける汎用の読み書きの口ではない（AUDB-1）。共有して使う前提を `Send + Sync` で表す。
@@ -109,6 +108,12 @@ pub enum IssuanceOutcome {
 ///         _issuance: &NewIssuance,
 ///     ) -> impl std::future::Future<Output = Result<IssuanceOutcome, StoreError>> + Send {
 ///         std::future::ready(Ok(IssuanceOutcome::Issued))
+///     }
+///     fn issuance_exists(
+///         &self,
+///         _request_id: &fandhe_auth_core::db_contract::IssuanceRequestId,
+///     ) -> impl std::future::Future<Output = Result<bool, StoreError>> + Send {
+///         std::future::ready(Ok(false))
 ///     }
 /// }
 /// ```
@@ -127,7 +132,7 @@ pub trait IssuanceStore: Send + Sync {
     ///   トランザクション・接続・ロックを外に出さず、台帳（`operation_id`）を使わない（AUDB-2・AUDB-3・AUDB-28・DPOL-37）。
     /// - 同じ要求 ID が既にあれば書かずに `Ok(AlreadyIssued)` を返す。上書きせず、要求 ID ごとの行数は 1 のまま。
     /// - commit の応答が得られない等で成否が分からないときは `Err(StoreError::Unknown)` を返す。成功と読まず、
-    ///   そのまま繰り返さず、再試行の前に要求 ID で照会する（照会の操作は 4/6 で足す）。
+    ///   そのまま繰り返さず、再試行の前に [`IssuanceStore::issuance_exists`] で要求 ID を照会する。
     ///   照会の後に同じ要求 ID で出し直して `AlreadyIssued` になっても二重の発行ではない（AUDB-28）。
     /// - 分類できない失敗は `Unknown` に倒す。誤りは DB の誤りコード・問い合わせ文・ロックの名前を運ばない（AUDB-5・LIB-3）。
     ///   結果の種類を利用者への応答にそのまま出さない（THRT-25）。
@@ -140,4 +145,20 @@ pub trait IssuanceStore: Send + Sync {
         &self,
         issuance: &NewIssuance,
     ) -> impl Future<Output = Result<IssuanceOutcome, StoreError>> + Send;
+
+    /// 要求 ID の発行が反映済みかを照会する（読み取りだけ。仮称）。
+    ///
+    /// - `Ok(true)` は反映済み、`Ok(false)` は確かめた未反映。比較はバイト列の完全一致で、前方一致にしない。
+    /// - 書き込まない。要求 ID ごとの行数を変えない。1 文の読み取りで、トランザクション・接続・ロックを外に出さない
+    ///   （AUDB-2・AUDB-3・DPOL-37）。
+    /// - 照会が失敗したら `Ok(false)` にも `Ok(true)` にも倒さず `Err`（`Retryable` か `Unknown`）を返す。
+    /// - 結果を利用者への応答にそのまま出さない（THRT-25）。
+    ///
+    /// 二重の発行の防止は一意制約が担い、照会はそれに代わらない。再試行のループは組込み先の担当。
+    ///
+    /// 未決（決める人は利用者）: 名前と、戻り値を `bool` にするか結果型にするか。
+    fn issuance_exists(
+        &self,
+        request_id: &IssuanceRequestId,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send;
 }

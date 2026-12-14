@@ -113,6 +113,9 @@
 //!     fn issue_with_request_id(&self, _: &NewIssuance) -> impl std::future::Future<Output = Result<IssuanceOutcome, StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
+//!     fn issuance_exists(&self, _: &fandhe_auth_core::db_contract::IssuanceRequestId) -> impl std::future::Future<Output = Result<bool, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
 //! }
 //! fn assert_all<T: PrincipalStore + CredentialStore + WebauthnStateStore + AuthCodeStore + TokenStore + SessionStore + DeviceRequestStore + InvitationStore + RecoveryCodeStore + SigningKeyStore + AuditStore + RevocationStore + RateLimitStore + IssuanceStore>() {}
 //! assert_all::<Unit>();
