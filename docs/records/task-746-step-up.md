@@ -1,7 +1,7 @@
 # TASK-746 再認証の要求と接続の無効化の記録
 
 `TASK-746`（親 Issue #5496）の記録の置き場。対象のビヘイビアは `PLG-39`（Should・検討中）・`PLG-40`（Must・検討中）。
-1/6（Issue #5497）〜4/6（Issue #5500）の節を埋めた。5/6・6/6 は見出しだけを置く。
+1/6（Issue #5497）〜5/6（Issue #5501）の節を埋めた。6/6 は見出しだけを置く。
 
 この文書は設計の整理であり、判定・値の決定・「確定」への変更は人が行う（`ACPT-7`）。
 `PLG-39`・`PLG-40` のステータスは検討中のまま変えない。文書があることを両行を満たしたことと読まない（CG-2）。
@@ -187,7 +187,26 @@ spec の本文・PoC のコードは逐語で写さず、ID と仮称で引く�
 
 ## 5/6 無効化との競合の試験（#5501）
 
-（未記入）
+試験は `crates/core/src/external_login/connection_race_tests.rs`。前後は時刻やスリープでなく、錠の中で進める論理時計で判定する
+（無効化の確定の印と、各完了が口を読んだ印・開始の印を比べる）。繰り返しは 100 回で、`PLG-40` の (2) の操作の回数。
+
+| 試験 | 確かめる点 |
+| --- | --- |
+| `plg40_2_completion_started_after_disable_confirmed_never_succeeds` | 確定の後に始まった完了は必ず `ConnectionDisabled`、作成 0（R9） |
+| `plg40_2_outcome_follows_status_read_at_completion` | 8 本の完了。成功か拒否かは、完了の時点で読んだ状態と読みの印だけで決まる。口の呼び出しは 1 回（R6） |
+| `plg40_2_concurrent_presentations_of_one_state_win_at_most_once` | 同じ `state` の同時の提示。成功は高々 1、作成の数は成功の数と一致 |
+| `plg40_2_deterministic_interleavings` | (a) 読む前に確定なら必ず拒否。(b) 有効を読んだ後・作成の前に確定なら成功しうる（窓の記録） |
+| `plg40_2_3_replay_after_race_never_succeeds` | 競合の後の出し直しは `StateConsumed`、再有効化しても作成は増えない（R10） |
+| `plg40_2_flapping_status_each_outcome_matches_what_was_read` | 状態が揺れても、結果は完了の時点で読んだ状態とだけ一致する |
+| `plg32_race_rejections_look_the_same_and_leak_nothing` | 競合での拒否の外向きの面が 1 種類で、`state`・接続 ID を含まない |
+
+壊して確かめた: 口が常に有効を返す形（キャッシュの再現）に一時的に差し替えると、7 件中 5 件が落ちた（戻してある）。
+
+限界（隠さない）:
+
+- 本体が確かめるのは「口が、呼ばれた時点の無効化の確定を反映して答える」前提の判定。複数インスタンスでの見え方や、古い値を返す口は本体から検出できず、組込み先の口の契約に属する。`ConnectionStatusLookup` の doc への追記の採否は人が決める。
+- 検査と作成の間の窓は残る（上の (b)）。結線と通しの確認は `TASK-724`・`TASK-752`。
+- 合格は〔仮想〕で、作成の数え役は本物の作成ではない。`PLG-40` は検討中のまま（`ACPT-7`）。
 
 ## 6/6 使い方と全体の確かめ（#5502）
 
