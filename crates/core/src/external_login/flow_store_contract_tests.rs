@@ -35,6 +35,7 @@ enum Violation {
     Overwritten,
     MissingNotReported,
     StoreFailed,
+    KeysNotIndependent,
 }
 
 fn sample() -> FlowState {
@@ -47,6 +48,14 @@ fn key(keys: &KeyMap, name: &str) -> StateKey {
 
 fn put<S: FlowStateStore>(s: &S, k: &StateKey) -> Result<PutOutcome, Violation> {
     run(s.put(k, sample())).map_err(|_: FlowStoreError| Violation::StoreFailed)
+}
+
+/// 初回の保存は `Stored` でなければならない。
+fn put_new<S: FlowStateStore>(s: &S, k: &StateKey) -> Result<(), Violation> {
+    match put(s, k)? {
+        PutOutcome::Stored => Ok(()),
+        _ => Err(Violation::UnexpectedOutcome),
+    }
 }
 
 fn consume<S: FlowStateStore>(s: &S, k: &StateKey, now: i64) -> Result<ConsumeOutcome, Violation> {
@@ -72,7 +81,7 @@ fn check_sequential<S: FlowStateStore>(make: &dyn Fn() -> S) -> Result<(), Viola
     if !matches!(consume(&s, &k, 1)?, ConsumeOutcome::NotFound) {
         return Err(Violation::MissingNotReported);
     }
-    put(&s, &k)?;
+    put_new(&s, &k)?;
     match consume(&s, &k, EXP - 1)? {
         ConsumeOutcome::Consumed(got) if same_content(&got) => {}
         ConsumeOutcome::Consumed(_) => return Err(Violation::ContentChanged),
@@ -85,7 +94,7 @@ fn check_sequential<S: FlowStateStore>(make: &dyn Fn() -> S) -> Result<(), Viola
     // 期限の境界。
     for (now, valid) in [(EXP - 1, true), (EXP, false), (EXP + 1, false)] {
         let s = make();
-        put(&s, &k)?;
+        put_new(&s, &k)?;
         match (consume(&s, &k, now)?, valid) {
             (ConsumeOutcome::Consumed(_), true) | (ConsumeOutcome::Expired, false) => {}
             _ => return Err(Violation::ExpiredBoundary),
@@ -94,7 +103,7 @@ fn check_sequential<S: FlowStateStore>(make: &dyn Fn() -> S) -> Result<(), Viola
 
     // 期限切れの試みは何も変えず、消費済みは時刻によらず消費済み。
     let s = make();
-    put(&s, &k)?;
+    put_new(&s, &k)?;
     if !matches!(consume(&s, &k, EXP + 5)?, ConsumeOutcome::Expired) {
         return Err(Violation::ExpiredBoundary);
     }
@@ -110,7 +119,7 @@ fn check_sequential<S: FlowStateStore>(make: &dyn Fn() -> S) -> Result<(), Viola
 
     // put は未消費・消費済みのどちらも上書きしない。
     let s = make();
-    put(&s, &k)?;
+    put_new(&s, &k)?;
     if put(&s, &k)? != PutOutcome::AlreadyExists {
         return Err(Violation::Overwritten);
     }
@@ -121,6 +130,20 @@ fn check_sequential<S: FlowStateStore>(make: &dyn Fn() -> S) -> Result<(), Viola
     if !matches!(consume(&s, &k, 1)?, ConsumeOutcome::AlreadyConsumed) {
         return Err(Violation::Overwritten);
     }
+
+    // 鍵ごとに独立: 片方の消費はもう片方に影響しない。
+    let s = make();
+    let k2 = key(&keys, "k2");
+    put_new(&s, &k)?;
+    put_new(&s, &k2)?;
+    if !matches!(consume(&s, &k, 1)?, ConsumeOutcome::Consumed(_))
+        || !matches!(consume(&s, &k2, 1)?, ConsumeOutcome::Consumed(_))
+    {
+        return Err(Violation::KeysNotIndependent);
+    }
+    if !matches!(consume(&s, &k, 1)?, ConsumeOutcome::AlreadyConsumed) {
+        return Err(Violation::ReplayAccepted);
+    }
     Ok(())
 }
 
@@ -130,7 +153,7 @@ fn check_concurrent_once<S: FlowStateStore>(make: &dyn Fn() -> S) -> Result<(), 
     let k = key(&keys, "k");
     for _ in 0..ROUNDS {
         let s = make();
-        put(&s, &k)?;
+        put_new(&s, &k)?;
         let barrier = Barrier::new(CONCURRENT);
         let results: Vec<_> = std::thread::scope(|sc| {
             let hs: Vec<_> = (0..CONCURRENT)
