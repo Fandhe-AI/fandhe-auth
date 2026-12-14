@@ -12,7 +12,9 @@
 //!
 //! 代替アダプター（許可・拒否の固定値と失敗の注入）は `fake`（試験ビルドだけ。#5288）。
 //!
-//! 本段で扱わないもの: 契約テスト（#5289）、`HostDeps` と `dyn` の取り方（TASK-714）。
+//! 契約テストと許可に倒す変異の検知は `contract_tests`（試験ビルドだけ。#5289）。
+//!
+//! 本段で扱わないもの: `HostDeps` と `dyn` の取り方（TASK-714）。
 //!
 //! # 型で閉じる道
 //!
@@ -73,6 +75,8 @@ use core::future::Future;
 
 use crate::external_login::IdentifierError;
 
+#[cfg(test)]
+mod contract_tests;
 mod decide;
 #[cfg(test)]
 pub(crate) mod fake;
