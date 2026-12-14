@@ -10,7 +10,7 @@ use super::fixed::{FixedClock, FixedRng};
 use super::{Clock, Rng, RngError};
 use std::collections::HashSet;
 use std::hash::{BuildHasher, DefaultHasher, Hasher, RandomState};
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering::SeqCst};
+use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Barrier, Mutex};
 use std::thread::{self, ThreadId};
 
@@ -176,13 +176,16 @@ impl Clock for TickingClock {
 }
 
 /// 標準ライブラリの `RandomState` を使う独立の乱数（`FixedRng` の式に合わせた検査でないことを示す）。
-struct HashRng;
+struct HashRng(AtomicU64);
 
 impl Rng for HashRng {
     fn fill(&self, buf: &mut [u8]) -> Result<(), RngError> {
+        // 呼び出しごとの通し番号も混ぜ、`RandomState` の鍵の扱いに依らず列が変わるようにする。
+        let call = self.0.fetch_add(1, SeqCst);
         let state = RandomState::new();
         for (i, chunk) in buf.chunks_mut(8).enumerate() {
             let mut h = state.build_hasher();
+            h.write_u64(call);
             h.write_usize(i);
             chunk.copy_from_slice(&h.finish().to_le_bytes()[..chunk.len()]);
         }
@@ -283,8 +286,8 @@ fn host1_clocks_pass_sequential_and_concurrent() {
 fn host2_rngs_pass_fill_and_concurrent() {
     assert_eq!(check_rng_fill(&FixedRng::new(1)), Ok(()));
     assert_eq!(check_rng_concurrent(&FixedRng::new(1)), Ok(()));
-    assert_eq!(check_rng_fill(&HashRng), Ok(()));
-    assert_eq!(check_rng_concurrent(&HashRng), Ok(()));
+    assert_eq!(check_rng_fill(&HashRng(AtomicU64::new(0))), Ok(()));
+    assert_eq!(check_rng_concurrent(&HashRng(AtomicU64::new(0))), Ok(()));
 }
 
 #[test]
