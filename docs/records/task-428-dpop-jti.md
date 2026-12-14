@@ -174,13 +174,13 @@ D11 は `iat` が `[now - Wp, now + Wf]`（両端を含む）のとき受理す�
 
 ## 6/8 RFC 9449 の既知解の試験（#540）
 
-`crates/core/src/dpop/rfc9449_kat_tests.rs`。RFC 9449 の本文の Figure 2（`/token`）と Figure 13（下流）の proof を、本物の SHA-256 と ES256 の検証（試験専用の `ring`）と代替の 4 つの口で流す。`cargo test`（`make test`）に入り、CI の `build-test` で毎回流れる。`#[ignore]`・feature・環境変数による切り替えは無い。
+`crates/core/src/dpop/rfc9449_kat_tests.rs`。RFC 9449 の本文の Figure 2（`/token`）と Figure 13（下流）の proof を、本物の SHA-256 と ES256 の検証（試験専用の `ring`）と代替の 4 つの口で流す。`cargo test`（`make test`）に入る通常の試験で、CI の `build-test` で毎回流れる想定（CI での実行は PR の CI の結果で確かめる。ローカルの実行: `cargo test --locked -p fandhe-auth-core --lib dpop::rfc9449` で 9 件合格・終了コード 0）。`#[ignore]`・feature・環境変数による切り替えは無い。
 
 | 受け入れ条件 | 試験 |
 | --- | --- |
 | 2 つの proof が受理される（D1〜D14 のうち、今ある検査と口） | `figure_2_passes_with_real_crypto`・`figure_13_passes_with_real_crypto` |
 | thumbprint が本文の値と一致する | `thumbprint_matches_the_rfc_value`（両 proof の鍵） |
-| CI で毎回流れる | 通常の `#[test]`。workflow は変えていない |
+| CI で毎回流れる | 通常の `#[test]`。workflow は変えていない。CI の実行の確認は PR の `build-test` の結果待ち |
 
 空振りを防ぐ対照: 別のアクセストークン（D12）・別の `cnf.jkt`（D13）・時計のずれ（D11）・署名の 1 文字の差・別の proof の署名・同じ proof の再送（D14）を、それぞれ拒否として確かめる。
 
@@ -192,7 +192,12 @@ D11 は `iat` が `[now - Wp, now + Wf]`（両端を含む）のとき受理す�
 - 受理を返す本番の経路は増えていない。D1〜D6 の入口への接続は TASK-431・`AGCR-29`（人）。
 - 2026-12-12 の追記（`D-2026-12-12-15`・`D-2026-12-12-16`・`ORST-23`）は根拠にしていない。
 - 残り: 長さ・窓・保持の値の宣言 #541、決めた値での流し直し #542。
-- core への `ring` の dev 依存の追加は、`.claude/rules/dependency-policy.md` の「依存を足す・更新するときの確認手順」のうち逆依存の確認を下のとおり流した（参考結果。規約の合否ではない）。
+- core への `ring` の dev 依存の追加の確認（`.claude/rules/dependency-policy.md` の手順。すべて参考結果で、DPOL-18・DPOL-20・DPOL-21・DPOL-22・DPOL-24・DPOL-25・DPOL-33・DPOL-34 は未評価。取得日・DB の版は未記録〔TASK-679 で決める〕）:
+  - `cargo deny fetch` 終了コード 0、`scripts/check-audit-config.sh fetch|no-fetch` 終了コード 0（承認済みの設定は無し）。
+  - `cargo deny --locked check --disable-fetch`: advisories・bans・sources は ok、licenses は FAILED（終了コード 4）。`deny.toml` が無い（TASK-668）ため、`ring` を足していない `main` でも同じく FAILED で、この変更で増えた失敗ではない。許可リストの例外は足していない。
+  - `cargo-audit audit --file Cargo.lock`・`--no-fetch` とも終了コード 0（検出の表示なし）。`git diff --exit-code Cargo.lock` は 0（`Cargo.lock` の差分は `ring` の依存の行の追加だけで、`ring` 0.17.14 は他の crate の経由で既に木にある）。
+  - `cargo tree --locked -p fandhe-auth-core -e normal,build -i ring`: `nothing to print`（core の本番の木に入らない）。`rsa` の逆引きは今回の変更の対象外。
+  - 上の DPOL の未評価の項目と、`ring` を試験専用に採ることの人の判定は残り（下の表）。
 
 ### 依存の追加の確認（参考結果）
 
@@ -208,7 +213,7 @@ D11 は `iat` が `[now - Wp, now + Wf]`（両端を含む）のとき受理す�
 
 - 試験用依存の別の確認: 上の 5 件を `-e normal,build,dev` でも流し、同じ結果だった（`dev` を足しても一致なし）。
 - `ring`（0.17.14）の逆引き（`-e normal,build`）: 根は `fandhe-auth-rp-stub`（`it-harness` 経由）と `rustls`・`rustls-webpki`（`sqlx` 経由。`adapter-pg`）で、`fandhe-auth-core` は含まれない。`-e normal,build,dev` では `fandhe-auth-core` が `[dev-dependencies]` として加わる。`ring` は版が同じ 1 つの木で、core の dev 依存が新しい版を引き込んでいない。
-- 未実施・未評価: `cargo deny fetch`・`cargo deny check`・`cargo-audit`（advisory DB の取得と監査）は流していない。K11 の 4 つ（最新の安定版・既知の advisory 0 件・feature は必要最小・依存の `rust-version` が MSRV 以下）は確かめていない。`DPOL-18`・`DPOL-20`・`DPOL-21`・`DPOL-22`・`DPOL-24`・`DPOL-25`・`DPOL-33`・`DPOL-34` は未評価（規約の手順のとおり）。`ring` を試験の道具として選ぶことは選定の記録（`D-2026-11-20-7`〜`14`）に無く、足す前に利用者へ確かめる対象で、マージの可否は人が決める。
+- 未評価: `cargo deny`・`cargo-audit` の結果は上の参考結果だけで、K11 の 4 つ（最新の安定版・既知の advisory 0 件・feature は必要最小・依存の `rust-version` が MSRV 以下）は確かめていない（advisory 0 件は上の `cargo-audit` の参考結果のみ）。`DPOL-18`・`DPOL-20`・`DPOL-21`・`DPOL-22`・`DPOL-24`・`DPOL-25`・`DPOL-33`・`DPOL-34` は未評価（規約の手順のとおり）。`ring` を試験の道具として選ぶことは選定の記録（`D-2026-11-20-7`〜`14`）に無く、足す前に利用者へ確かめる対象で、マージの可否は人が決める。
 - 本番の `Sha256Port`・`Es256VerifyPort` の実装の crate の選びは別で、ここでは行わない。
 
 ### 人の判定（未記入。AI は埋めない）
