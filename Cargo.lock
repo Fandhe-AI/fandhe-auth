@@ -146,6 +146,9 @@ dependencies = [
 [[package]]
 name = "fandhe-auth-db-tests"
 version = "0.0.0"
+dependencies = [
+ "fandhe-auth-core",
+]
 
 [[package]]
 name = "fandhe-auth-e2e-harness"
