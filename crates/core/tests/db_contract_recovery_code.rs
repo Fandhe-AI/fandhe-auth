@@ -23,14 +23,14 @@ fn gen_secret(tag: &str) -> String {
     format!("{tag}{:016x}", h.finish())
 }
 
-fn good() -> &'static str {
-    static V: OnceLock<String> = OnceLock::new();
-    V.get_or_init(|| gen_secret("g"))
+fn good() -> &'static SecretString {
+    static V: OnceLock<SecretString> = OnceLock::new();
+    V.get_or_init(|| SecretString::new(gen_secret("g")))
 }
 
-fn bad() -> &'static str {
-    static V: OnceLock<String> = OnceLock::new();
-    V.get_or_init(|| gen_secret("b"))
+fn bad() -> &'static SecretString {
+    static V: OnceLock<SecretString> = OnceLock::new();
+    V.get_or_init(|| SecretString::new(gen_secret("b")))
 }
 
 fn block_on<F: Future>(f: F) -> F::Output {
@@ -129,7 +129,7 @@ fn code(p: &[u8], id: &[u8], s: &str) -> PresentedRecoveryCode {
 
 fn store() -> Mem {
     let m = Mem::default();
-    m.seed(b"p1", b"id1", good());
+    m.seed(b"p1", b"id1", good().expose());
     m
 }
 
@@ -149,9 +149,9 @@ fn empty_parts_are_rejected_and_bytes_kept() {
 
 #[test]
 fn debug_does_not_print_values() {
-    let c = code(&[171], &[222, 173], good());
+    let c = code(&[171], &[222, 173], good().expose());
     let s = format!("{c:?} {:#?} {:?}", c, c.id());
-    for needle in ["171", "222", "173", good(), "0xab", "9", "["] {
+    for needle in ["171", "222", "173", good().expose(), "0xab", "9", "["] {
         assert!(!s.contains(needle), "{s}");
     }
 }
@@ -160,11 +160,11 @@ fn debug_does_not_print_values() {
 fn second_consumption_is_rejected() {
     let s = store();
     assert_eq!(
-        block_on(s.consume_recovery_code(&code(b"p1", b"id1", good()))),
+        block_on(s.consume_recovery_code(&code(b"p1", b"id1", good().expose()))),
         Ok(())
     );
     assert_eq!(
-        block_on(s.consume_recovery_code(&code(b"p1", b"id1", good()))),
+        block_on(s.consume_recovery_code(&code(b"p1", b"id1", good().expose()))),
         REJECT
     );
 }
@@ -173,11 +173,11 @@ fn second_consumption_is_rejected() {
 fn wrong_secret_is_rejected_without_consuming() {
     let s = store();
     assert_eq!(
-        block_on(s.consume_recovery_code(&code(b"p1", b"id1", bad()))),
+        block_on(s.consume_recovery_code(&code(b"p1", b"id1", bad().expose()))),
         REJECT
     );
     assert_eq!(
-        block_on(s.consume_recovery_code(&code(b"p1", b"id1", good()))),
+        block_on(s.consume_recovery_code(&code(b"p1", b"id1", good().expose()))),
         Ok(())
     );
 }
@@ -186,11 +186,11 @@ fn wrong_secret_is_rejected_without_consuming() {
 fn other_principal_is_rejected_and_owner_can_still_use() {
     let s = store();
     assert_eq!(
-        block_on(s.consume_recovery_code(&code(b"p2", b"id1", good()))),
+        block_on(s.consume_recovery_code(&code(b"p2", b"id1", good().expose()))),
         REJECT
     );
     assert_eq!(
-        block_on(s.consume_recovery_code(&code(b"p1", b"id1", good()))),
+        block_on(s.consume_recovery_code(&code(b"p1", b"id1", good().expose()))),
         Ok(())
     );
 }
@@ -199,7 +199,7 @@ fn other_principal_is_rejected_and_owner_can_still_use() {
 fn unknown_id_is_rejected_uniformly() {
     let s = store();
     assert_eq!(
-        block_on(s.consume_recovery_code(&code(b"p1", b"nope", good()))),
+        block_on(s.consume_recovery_code(&code(b"p1", b"nope", good().expose()))),
         REJECT
     );
 }
@@ -207,7 +207,7 @@ fn unknown_id_is_rejected_uniformly() {
 #[test]
 fn consume_and_session_are_one_unit_in_the_mock() {
     let s = store();
-    let c = code(b"p1", b"id1", good());
+    let c = code(b"p1", b"id1", good().expose());
     assert_eq!(s.start_with_session(&c, true), Err(StoreError::Unknown));
     assert_eq!(s.0.lock().unwrap().sessions, 0);
     assert_eq!(s.start_with_session(&c, false), Ok(()));
