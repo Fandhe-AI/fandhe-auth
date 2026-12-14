@@ -2,14 +2,16 @@
 //! 根拠: PLG-6（S256 のみ）・HOST-2（乱数は `Rng` から。失敗なら作らない）・DPOL-47（SHA-256 は試験でも計算しない）・SECR-11。
 //! 代替の `Rng`・`Sha256Port` は試験ファイルの中だけに置く（DPOL-28〜32）。
 
+use super::FlowId;
 use super::pkce::{
-    CODE_VERIFIER_ENTROPY_BYTES, ChallengeMethod, code_challenge, generate_code_verifier,
+    CODE_VERIFIER_ENTROPY_BYTES, ChallengeMethod, CodeVerifierCipherPort, SealedCodeVerifier,
+    VerifierCipherFailed, code_challenge, generate_code_verifier,
 };
 use crate::dpop::thumbprint::Sha256Port;
 use crate::ports::{Rng, RngError};
 use fandhe_auth_secret::SecretString;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// 全部同じ値で埋める代替。長さを記録する。
 struct Const(u8, Mutex<Vec<usize>>);
@@ -124,5 +126,92 @@ pub(super) struct NullDigest;
 impl Sha256Port for NullDigest {
     fn digest(&self, _: &[u8]) -> [u8; 32] {
         [0x42; 32]
+    }
+}
+
+/// 試験用の暗号化の口。暗号は実装せず、値ごとに番号を割り当てて番号を暗号文にする（DPOL-47）。
+/// 暗号文に平文を含めない。`Debug` は実装しない。
+pub(super) struct MapCipher {
+    rows: Mutex<Vec<(FlowId, SecretString)>>,
+    pub(super) fail_seal: AtomicBool,
+    pub(super) fail_open: AtomicBool,
+    pub(super) seal_calls: AtomicUsize,
+    pub(super) open_calls: AtomicUsize,
+    /// 設定すると `open` が平文の代わりにこの値を返す（口が別の値を返す変異）。
+    pub(super) tamper_open: Mutex<Option<SecretString>>,
+}
+
+impl MapCipher {
+    pub(super) fn new() -> Self {
+        Self {
+            rows: Mutex::default(),
+            fail_seal: AtomicBool::new(false),
+            fail_open: AtomicBool::new(false),
+            seal_calls: AtomicUsize::new(0),
+            open_calls: AtomicUsize::new(0),
+            tamper_open: Mutex::default(),
+        }
+    }
+
+    /// 流れの ID を指定して復号する（別の流れでの復号の試験用）。
+    pub(super) fn open_for_test(
+        &self,
+        flow: &FlowId,
+        sealed: &SealedCodeVerifier,
+    ) -> Result<SecretString, VerifierCipherFailed> {
+        self.open(flow, sealed)
+    }
+
+    /// `seal` に渡された平文を番号順に返す（試験の照合用）。
+    pub(super) fn sealed_plaintexts(&self) -> Vec<SecretString> {
+        let rows = self.rows.lock().unwrap();
+        rows.iter()
+            .map(|(_, v)| SecretString::new(v.expose().to_string()))
+            .collect()
+    }
+}
+
+impl CodeVerifierCipherPort for MapCipher {
+    fn seal(
+        &self,
+        flow: &FlowId,
+        verifier: &SecretString,
+    ) -> Result<SealedCodeVerifier, VerifierCipherFailed> {
+        self.seal_calls.fetch_add(1, Ordering::Relaxed);
+        if self.fail_seal.load(Ordering::Relaxed) {
+            return Err(VerifierCipherFailed);
+        }
+        let mut rows = self.rows.lock().unwrap();
+        rows.push((
+            flow.clone(),
+            SecretString::new(verifier.expose().to_string()),
+        ));
+        SealedCodeVerifier::new(SecretString::new(format!("sealed{}", rows.len() - 1)))
+            .ok_or(VerifierCipherFailed)
+    }
+
+    fn open(
+        &self,
+        flow: &FlowId,
+        sealed: &SealedCodeVerifier,
+    ) -> Result<SecretString, VerifierCipherFailed> {
+        self.open_calls.fetch_add(1, Ordering::Relaxed);
+        if self.fail_open.load(Ordering::Relaxed) {
+            return Err(VerifierCipherFailed);
+        }
+        if let Some(t) = self.tamper_open.lock().unwrap().as_ref() {
+            return Ok(SecretString::new(t.expose().to_string()));
+        }
+        let idx: usize = sealed
+            .expose()
+            .strip_prefix("sealed")
+            .and_then(|n| n.parse().ok())
+            .ok_or(VerifierCipherFailed)?;
+        let rows = self.rows.lock().unwrap();
+        let (f, v) = rows.get(idx).ok_or(VerifierCipherFailed)?;
+        if f.as_str() != flow.as_str() {
+            return Err(VerifierCipherFailed);
+        }
+        Ok(SecretString::new(v.expose().to_string()))
     }
 }

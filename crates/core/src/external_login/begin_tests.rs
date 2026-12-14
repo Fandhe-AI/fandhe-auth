@@ -33,6 +33,7 @@ fn begin(req: &BeginRequest, reg: &impl ConnectionLookup) -> Result<BeginOutcome
             binding: &super::binding_tests::MapPort::new(),
 
             digest: &super::pkce_tests::NullDigest,
+            verifier_cipher: &super::pkce_tests::MapCipher::new(),
         },
     )
 }
