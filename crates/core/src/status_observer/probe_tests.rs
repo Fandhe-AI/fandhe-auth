@@ -334,6 +334,13 @@ fn rvpg62_observe_survives_poisoned_lock() {
     assert!(joined.is_err());
     assert!(o.snapshot_lock().is_poisoned());
     assert_eq!(o.observe().db_state(), DbState::Ok);
+    set_plan(
+        &o,
+        Plan {
+            pending: Ok(9),
+            ..GOOD
+        },
+    );
     run(o.probe());
-    assert_eq!(o.observe().pending(), PendingNotices::Count(3));
+    assert_eq!(o.observe().pending(), PendingNotices::Count(9));
 }
