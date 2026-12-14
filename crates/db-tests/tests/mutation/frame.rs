@@ -1,0 +1,116 @@
+//! 壊した実装を差し込む枠（AUDB-2・AUDB-4・AUDB-6・LIB-13・DPOL-31）。
+//!
+//! 正しい実装（対照）と壊した実装に同じ契約テストを流し、壊した側で狙いのケースが不合格になれば検知とする。
+//! 領域ごとの壊した実装は各領域の TASK が足し、全数の検知は TASK-627 で確かめる。
+//! 不合格の理由にはケースの id と固定の文言だけを入れる（SECR-23〜27）。
+
+use fandhe_auth_db_tests::runner::{Case, Report, run_cases};
+
+/// 壊し方の形（AUDB-2）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // 各形の実装は #702・#703 が足す。
+pub enum Shape {
+    /// 消費を「読んでから無条件に書く」2 操作に分ける。
+    SplitReadThenWrite,
+    /// 複数の文を別々の自動 commit にする。
+    SeparateAutocommit,
+}
+
+/// 壊した実装の記述。`targets` はこの変異を捕まえるべきケースの id（AUDB-4）。
+#[derive(Debug, Clone, Copy)]
+pub struct Mutant {
+    pub id: &'static str,
+    pub shape: Shape,
+    pub targets: &'static [&'static str],
+}
+
+/// 検知の判定。合格を表す bool は置かない（AUDB-6）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Detection {
+    /// 対照は全て合格し、狙いのケースのどれかが不合格になった。
+    Detected { failed: Vec<&'static str> },
+    /// 狙いのケースが全て合格した。ほかのケースだけが落ちた場合も含む。
+    Undetected { failed: Vec<&'static str> },
+    /// 流した件数が 0。実測なしで、検知と読まない。
+    NoCases,
+    /// 対照が不合格。表が壊れているので、検知と読まない。
+    BaselineFailed { failed: Vec<&'static str> },
+    /// 2 つの報告のケース id の並びが違う、狙いが空、または狙いが表に無い。
+    Mismatched,
+}
+
+fn failed_ids(report: &Report) -> Vec<&'static str> {
+    report
+        .outcomes
+        .iter()
+        .filter(|o| o.failure.is_some())
+        .map(|o| o.id)
+        .collect()
+}
+
+/// 対照と変異の報告から検知を判定する。
+pub fn assess(baseline: &Report, mutant: &Report, targets: &[&str]) -> Detection {
+    if baseline.executed() == 0 || mutant.executed() == 0 {
+        return Detection::NoCases;
+    }
+    let same_ids = baseline.executed() == mutant.executed()
+        && baseline
+            .outcomes
+            .iter()
+            .zip(&mutant.outcomes)
+            .all(|(a, b)| a.id == b.id);
+    let targets_known = !targets.is_empty()
+        && targets
+            .iter()
+            .all(|t| baseline.outcomes.iter().any(|o| o.id == *t));
+    if !same_ids || !targets_known {
+        return Detection::Mismatched;
+    }
+    let base_failed = failed_ids(baseline);
+    if !base_failed.is_empty() {
+        return Detection::BaselineFailed {
+            failed: base_failed,
+        };
+    }
+    let failed = failed_ids(mutant);
+    if failed.iter().any(|id| targets.contains(id)) {
+        Detection::Detected { failed }
+    } else {
+        Detection::Undetected { failed }
+    }
+}
+
+/// 対照と変異に同じ契約テストを流して判定する。差し替えは factory で行い、ケースごとに新しく作る。
+pub async fn run_mutant<B, M>(
+    baseline: (&'static str, impl Fn() -> B, &[Case<B>]),
+    mutant: (&Mutant, impl Fn() -> M, &[Case<M>]),
+) -> Detection {
+    let base = run_cases(baseline.0, baseline.1, baseline.2).await;
+    let mutated = run_cases(mutant.0.id, mutant.1, mutant.2).await;
+    assess(&base, &mutated, mutant.0.targets)
+}
+
+/// 変異ごとの結果の一覧。流した件数と未検知の件数を別々に返し、0 件は実測なしとして読む。
+#[derive(Debug, Default)]
+pub struct MutationSummary {
+    pub results: Vec<(&'static str, Shape, Detection)>,
+}
+
+impl MutationSummary {
+    pub fn push(&mut self, mutant: &Mutant, detection: Detection) {
+        self.results.push((mutant.id, mutant.shape, detection));
+    }
+
+    /// 流した変異の件数。
+    pub fn executed(&self) -> usize {
+        self.results.len()
+    }
+
+    /// 検知できなかった件数（`Detected` 以外の全て）。
+    pub fn undetected(&self) -> usize {
+        self.results
+            .iter()
+            .filter(|(_, _, d)| !matches!(d, Detection::Detected { .. }))
+            .count()
+    }
+}
