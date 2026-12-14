@@ -63,7 +63,13 @@ else
   fail "method-add: argument is rejected" "want rc=2, got rc=${ma_rc}: ${ma_out}"
 fi
 
-# 実 repo では表と組がまだ無く、検査不能（2）で表の欠けが出る
-ma_expect "real repo is not inspectable while table and suite are absent" 2 "${ma_src}" "M1"
+# 実 repo は表と組の配置前後で 0（そろった）か 2（目印が無い）になる。どちらも許し、欠け（1）と未知の終了コードだけを失敗にする
+ma_rc=0
+ma_out="$("${HOOK_BASH}" "${ma_src}" 2>&1 < /dev/null)" || ma_rc=$?
+if [ "${ma_rc}" -eq 0 ] || [ "${ma_rc}" -eq 2 ]; then
+  pass "method-add: real repo is clean (0) or not inspectable (2)"
+else
+  fail "method-add: real repo is clean (0) or not inspectable (2)" "got rc=${ma_rc}: ${ma_out}"
+fi
 
 finish "part 18"
