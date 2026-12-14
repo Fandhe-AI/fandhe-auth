@@ -145,7 +145,34 @@
 - 型や試験があることを `AUDB-73` を満たしたことと読まない（CG-2・`ACPT-7`）。判定の欄は空のまま。
 - 受け入れ条件: (a) メモリ実装がある、(b) 同じ鍵の 2 回目の消費は拒否される（上の試験）、(c) 試験の結果は PR 本文の検証結果を引く。
 
-## 4/6 参照実装（予定）
+## 4/6 参照実装
+
+置き場は `crates/adapter-pg`（仮称。`publish = false`。#714 の前例を当てた Claude の読みで、本段では確かめていない）の `flow_state.rs`。
+core の `FlowStateStore`・`StateKey`・各結果の型は `pub(crate)` で、`FlowState` を保存先から組み立て直す公開の口も無く、5 章 1〜4 は人の判断待ちである。
+そのため trait にはつないでいない。行の水準（鍵・期限・不透明な本体のバイト列）の同じ意味の操作を crate 内の型で作った。
+答えが出たら薄い `impl FlowStateStore` で 1 対 1 に写せる形にしてある。名前は全て仮称〔提案〕。
+
+| crate 内の型 | core の型 |
+| --- | --- |
+| `PgPutOutcome` | `PutOutcome` |
+| `PgConsumeOutcome`（4 区分） | `ConsumeOutcome` |
+| `PgFlowStoreError` | `FlowStoreError` |
+| `PgFlowKey` | `StateKey`（組込み先が作る不可逆な鍵のバイト列。`SECR-34`） |
+
+| 観点 | 証拠の試験（`tests/flow_state_pg.rs`・`mod tests`） | 限界 |
+| --- | --- | --- |
+| 同時消費で成功 1 件（4 章 (1)。`AUDB-2`・`AUDB-15` の形） | `flow_state_concurrent_consume_has_exactly_one_winner_and_no_plaintext`（2 つのプール × 32 接続、20 鍵、成功 1・`AlreadyConsumed` 63、実行件数も表明） | 2 プロセスは接続プールを分けた 2 つの store で表す。OS のプロセスの分離は 5/6 |
+| 再提示（4 章 (3)） | `flow_state_put_and_consume_on_postgres` | - |
+| 期限の境界と過去側・未来側の時刻（`AUDB-16`） | 同上と `mod tests` の分類関数 | - |
+| 上書きしない・消費済みを戻さない | 同上 | - |
+| 消費の後は印だけ残す | 同上（表の CHECK でも縛る） | - |
+| 全表の走査（4 章 (4) の一部） | 上の同時消費の試験（`state` の平文の生と 16 進の一致 0 件） | `nonce`・結び付けの値・`code_verifier` の保存形は core の直列化の担当で未確認 |
+| 誤りの分類（`AUDB-28`） | `mod tests` の `classify` | 原因・SQLSTATE を運ばない |
+
+- 受け入れ条件: (a) 参照実装がある。ただし契約の trait にはつないでいないため、一部の充足。(b) 消費は 1 文の条件付き更新で、同時消費の試験で成功 1 件。(c) 開発用 DB の試験は PR 本文の検証結果を引く。
+- 変えていないもの: core の公開の範囲・誤りの型・組み立て直しの口・依存の辺。`ORST-23` の失効し直しの操作は足していない（`TASK-566` は着手前で、5 章 7 が人の判断待ち）。
+- 5/6 への申し送り: trait への結線は 5 章 1・2 の答え待ち。OS のプロセスを分けた同時消費、「読んでから無条件に書く」変異の参照実装への適用（4 章 (5)）、`code_verifier` の暗号化した形の走査（core の直列化の後）。
+- 型や試験があることを `AUDB-73` を満たしたことと読まない（CG-2・`ACPT-7`）。判定の欄は空のまま。
 
 ## 5/6 契約テスト（予定）
 
