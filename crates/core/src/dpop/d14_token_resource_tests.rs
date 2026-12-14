@@ -57,12 +57,23 @@ fn present_token<S: ReplayStore>(p: &Proof, store: &S) -> Result<(), DpopError> 
 /// D7 → D8 → D9 → D11 → D12 → D13 → D14。
 fn present_resource<S: ReplayStore>(p: &Proof, token: usize, store: &S) -> Result<(), DpopError> {
     let s = signed(p);
+    let jkt = key_thumbprint(s.key(), &rec()).to_base64url();
+    present_resource_bound(p, token, &jkt, store)
+}
+
+/// `cnf.jkt` を外から渡す版（D13 の失敗の試験用）。
+fn present_resource_bound<S: ReplayStore>(
+    p: &Proof,
+    token: usize,
+    jkt: &str,
+    store: &S,
+) -> Result<(), DpopError> {
+    let s = signed(p);
     check_htm(&s, "GET")?;
     check_htu(&s, RESOURCE_URL)?;
     check_iat(&s, now_ms(p.i), window())?;
     check_ath(&s, &access_token(token), &rec())?;
-    let jkt = key_thumbprint(s.key(), &rec()).to_base64url();
-    check_cnf_jkt(&s, Some(&jkt), &rec())?;
+    check_cnf_jkt(&s, Some(jkt), &rec())?;
     run(check_jti_once(&s, &rec(), store, now_ms(p.i)))
 }
 
@@ -196,9 +207,29 @@ fn agcr_23_resource_failed_proof_does_not_consume_jti() {
                 .check(),
             *c
         );
+        assert_eq!(
+            present_resource(p, *tok, &store)
+                .expect_err("early")
+                .check(),
+            *c
+        );
     }
     assert_eq!(calls(&counting), 0);
     assert!(present_resource(&good, 3, &store).is_ok());
+}
+
+#[test]
+fn agcr_23_resource_cnf_jkt_mismatch_does_not_consume_jti() {
+    let counting = Counting(AtomicUsize::new(0));
+    let store = MemStore::default();
+    let good = resource_proof(4);
+    let wrong = enc(&rec().digest(b"other-key"));
+    let e = present_resource_bound(&good, 4, &wrong, &counting).expect_err("cnf");
+    assert_eq!(e.check(), DpopCheck::CnfJkt);
+    let e = present_resource_bound(&good, 4, &wrong, &store).expect_err("cnf");
+    assert_eq!(e.check(), DpopCheck::CnfJkt);
+    assert_eq!(calls(&counting), 0);
+    assert!(present_resource(&good, 4, &store).is_ok());
 }
 
 #[test]
