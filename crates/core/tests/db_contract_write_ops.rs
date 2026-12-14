@@ -148,22 +148,24 @@ fn r3_name_violation(name: &str) -> Option<&'static str> {
     None
 }
 
-/// 行頭が `//` の行を除いたソースから、宣言（`trait` 等）の名前を集める。
+/// 行頭が `//` の行を除いた全文を 1 つの語列にし、宣言（`trait` 等）の次の語を集める。
+/// 宣言と名前の間の改行・コメント行があっても見落とさない。
 fn decl_names(src: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for line in src.lines().filter(|l| !l.trim_start().starts_with("//")) {
-        let line = strip_raw_ident(line);
-        let words: Vec<&str> = line
-            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-            .filter(|w| !w.is_empty())
-            .collect();
-        for w in words.windows(2) {
-            if DECL_KW.contains(&w[0]) {
-                out.push(w[1].to_string());
-            }
-        }
-    }
-    out
+    let body = strip_raw_ident(
+        &src.lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    let words: Vec<&str> = body
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    words
+        .windows(2)
+        .filter(|w| DECL_KW.contains(&w[0]))
+        .map(|w| w[1].to_string())
+        .collect()
 }
 
 /// R3 の宣言名の違反の理由を返す（`Ops` のトークンを含む名前。部分文字列では照合しない）。
@@ -236,72 +238,65 @@ fn decode_toml_escapes(line: &str) -> String {
     out
 }
 
-/// 節ヘッダ（`[dependencies.foo-ops]`・`[features.ops]`・`[target.*.dependencies.x]`）の
-/// 末尾の名前を返す。名前を持たない節ヘッダは `None`。
-fn header_name(line: &str) -> Option<String> {
-    // DPOL-38: `[dependencies . ops]` のようにキー区切り前後の空白があっても同じ表記として扱う。
+/// 引用符の外の `seps` で分ける（引用符は残す）。
+fn split_outside_quotes(s: &str, seps: &[char]) -> Vec<String> {
+    let mut out = vec![String::new()];
     let mut quote: Option<char> = None;
-    let mut compact = String::new();
-    for c in strip_comment(line).trim().chars() {
+    for c in s.chars() {
         match (quote, c) {
             (None, '"' | '\'') => quote = Some(c),
             (Some(q), _) if c == q => quote = None,
-            (None, c) if c.is_whitespace() => continue,
+            (None, c) if seps.contains(&c) => {
+                out.push(String::new());
+                continue;
+            }
             _ => {}
         }
-        compact.push(c);
+        out.last_mut().unwrap().push(c);
     }
-    // DPOL-38: `["features"]`・`["dependencies"."ops"]` のように節名が引用符付きでも同じ表記として扱う。
-    let unquoted = compact.replace(['"', '\''], "");
-    let inner = unquoted.trim_start_matches('[').trim_end_matches(']');
-    let name = if let Some(i) = inner.rfind("dependencies.") {
-        &inner[i + "dependencies.".len()..]
-    } else {
-        inner.strip_prefix("features.")?
-    };
-    Some(name.trim_matches(|c| c == '"' || c == '\'').to_string())
+    out
 }
 
-/// manifest の `[features]` と依存の節のキー・節ヘッダ名に `ops` のトークンがあれば理由を返す。
-fn manifest_ops_violation(toml: &str) -> Option<&'static str> {
-    let mut in_keyed = false;
-    for line in toml
-        .lines()
-        .map(|l| decode_toml_escapes(strip_comment(l).trim()))
-    {
-        let line = line.as_str();
-        if line.starts_with('[') {
-            // DPOL-38: `[ features ]` のように `[` 直後の空白があっても節名を判定する。
-            // 引用符付きの節名（`["features"]`）も同じく判定する。
-            let unquoted = line.replace(['"', '\''], "");
-            let sect = unquoted.trim_start_matches('[').trim_start();
-            in_keyed = sect.starts_with("features")
-                || sect.contains("dependencies")
-                || sect.starts_with("target");
-            if in_keyed && header_name(line).is_some_and(|n| tokens(&n).iter().any(|p| p == "ops"))
-            {
-                return Some("R3: manifest の節ヘッダ名に ops");
-            }
-            continue;
-        }
-        if in_keyed
-            && let Some((k, _)) = line.split_once('=')
-            && tokens(
-                // `foo-ops.workspace = true` の先頭セグメントを引用符を除いて見る。
-                k.trim()
-                    .split('.')
-                    .next()
-                    .unwrap_or("")
+/// 1 行に現れる全てのキー（節ヘッダの各部分、`=` の左のドット区切りの各部分、
+/// インライン表の中のキー）を引用符を外して返す。
+fn line_keys(line: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    let line = line.trim();
+    let key_texts: Vec<String> = if line.starts_with('[') {
+        vec![line.trim_matches(|c| c == '[' || c == ']').to_string()]
+    } else {
+        split_outside_quotes(line, &['{', '}', ','])
+            .into_iter()
+            .filter_map(|seg| {
+                let mut it = split_outside_quotes(&seg, &['=']).into_iter();
+                let k = it.next()?;
+                it.next().map(|_| k)
+            })
+            .collect()
+    };
+    for k in key_texts {
+        for part in split_outside_quotes(&k, &['.']) {
+            keys.push(
+                part.trim()
+                    .trim_matches(|c| c == '"' || c == '\'')
                     .trim()
-                    .trim_matches(|c| c == '"' || c == '\''),
-            )
-            .iter()
-            .any(|p| p == "ops")
-        {
-            return Some("R3: manifest の feature・依存のキーに ops");
+                    .to_string(),
+            );
         }
     }
-    None
+    keys
+}
+
+/// DPOL-38: manifest の節を問わず、全てのキーと節ヘッダの各部分に `ops` のトークンがあれば理由を返す。
+fn manifest_ops_violation(toml: &str) -> Option<&'static str> {
+    toml.lines()
+        .map(|l| decode_toml_escapes(strip_comment(l).trim()))
+        .any(|l| {
+            line_keys(&l)
+                .iter()
+                .any(|k| tokens(k).iter().any(|p| p == "ops"))
+        })
+        .then_some("R3: manifest のキー・節ヘッダ名に ops")
 }
 
 /// 抽出から判定までを通した違反の件数（実物と合成の入力で同じ経路を使う）。
@@ -439,6 +434,18 @@ fn r3_detector_catches_ops_shapes() {
         assert!(r3_decl_violation(n).is_none(), "{n} を誤検出した");
     }
     assert!(manifest_ops_violation("[features]\nops = []\n").is_some());
+    // DPOL-38: ルートのドット区切り・インライン表の中のキーも検出する。
+    assert!(manifest_ops_violation("features.ops = []\n").is_some());
+    assert!(manifest_ops_violation("dependencies.ops = \"1\"\n").is_some());
+    assert!(manifest_ops_violation("dependencies.foo-ops.version = \"1\"\n").is_some());
+    assert!(manifest_ops_violation("\"\\u006fps\".x = 1\n").is_some());
+    assert!(
+        manifest_ops_violation("[dependencies]\nfoo = { version = \"1\", foo-ops = 1 }\n")
+            .is_some()
+    );
+    assert!(manifest_ops_violation("[package]\nfoo = { ops = 1 }\n").is_some());
+    assert!(manifest_ops_violation("dependencies.serde.version = \"1\"\n").is_none());
+    assert!(manifest_ops_violation("[dependencies]\nfoo = { package = \"ops\" }\n").is_none());
     assert!(manifest_ops_violation("[features]\ndb-ops = []\n").is_some());
     assert!(manifest_ops_violation("[features]\ndefault = []\n").is_none());
     // DPOL-38: 単一引用符キー・行末コメント・`.` 区切りキーも検出する。
@@ -511,6 +518,11 @@ fn r3_detector_catches_raw_identifiers() {
         1
     );
     assert_eq!(r3_count("mod r#ops;\n"), 1);
+    // AUDB-1: 宣言と名前の間に改行・コメント行があっても検出する。
+    assert_eq!(r3_count("pub trait\nOps {}\n"), 1);
+    assert_eq!(r3_count("pub struct\n// c\n\nDbOps;\n"), 1);
+    assert_eq!(r3_count("pub\nenum\n  Ops {}\n"), 1);
+    assert_eq!(r3_count("pub trait\n// Ops\nSessionStore {}\n"), 0);
     assert_eq!(strip_raw_ident("trait r#Ops fn r#a"), "trait Ops fn a");
     // 誤検出しない: 文字列リテラル・通常の識別子・語中の `r#`。
     assert_eq!(strip_raw_ident("r#\"x\"#"), "r#\"x\"#");
