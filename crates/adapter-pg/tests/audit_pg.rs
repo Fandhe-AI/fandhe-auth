@@ -1,5 +1,5 @@
 //! PostgreSQL 参照実装の監査の追記の確認（TASK-611 2/4。AUDB-50）。Docker が要るので `#[ignore]`。
-//! 参照実装での合格で、組込み先の実装の合格・AUDB-50 の確定に数えない（ACPT-7）。契約テストは #846、更新・削除の拒否は #847。
+//! 参照実装での合格で、組込み先の実装の合格・AUDB-50 の確定に数えない（ACPT-7）。契約テストは `audit_contract_pg.rs`、更新・削除の拒否は #847。
 
 use fandhe_auth_adapter_pg::{PgAuditStore, install_audit_schema};
 use fandhe_auth_core::db_contract::{

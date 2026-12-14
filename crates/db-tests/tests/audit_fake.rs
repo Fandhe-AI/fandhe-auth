@@ -1,0 +1,148 @@
+//! AUDB-50 の追記のケースを、試験専用の偽の実装で確かめる（TASK-611 3/4）。
+//! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。
+
+use fandhe_auth_core::db_contract::{
+    AuditKind, AuditSource, AuditStore, NewAuditEntry, StoreError,
+};
+use fandhe_auth_db_tests::contract::audit::{AuditReadBack, ReadBackAuditEntry, append_cases};
+use fandhe_auth_db_tests::runner::{Report, run_cases};
+use std::future::Future;
+use std::sync::Mutex;
+use std::task::{Context, Poll, Waker};
+
+fn block_on<F: Future>(fut: F) -> F::Output {
+    let mut fut = std::pin::pin!(fut);
+    let mut cx = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
+            return v;
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Mode {
+    Correct,
+    /// 接続元の client を落とす。
+    DropsClient,
+    /// 対象を落とす。
+    DropsTarget,
+    /// 欠けた詳細を固定のコードで埋める。
+    FillsDetail,
+    /// actor の無い追記を拒む。
+    RejectsWithoutActor,
+    /// 全ての追記が Retryable。
+    Retryable,
+    /// 読み返しが失敗する。
+    ReadBackFails,
+    /// 1 件だけ保存しない。
+    LosesOne,
+}
+
+struct Fake(Mode, Mutex<Vec<ReadBackAuditEntry>>);
+
+/// 変異の形に応じて欄を落とす・埋めて保存する。
+fn stored(mode: Mode, e: &NewAuditEntry) -> ReadBackAuditEntry {
+    let mut r = ReadBackAuditEntry::new(e.kind().as_str(), e.at_ms());
+    if let Some(a) = e.actor() {
+        r = r.with_actor(a.clone());
+    }
+    if let Some(t) = e.target()
+        && !matches!(mode, Mode::DropsTarget)
+    {
+        r = r.with_target(t.clone());
+    }
+    match (e.detail(), mode) {
+        (Some(d), _) => r = r.with_detail(d.as_str()),
+        (None, Mode::FillsDetail) => r = r.with_detail("filled"),
+        _ => {}
+    }
+    if let Some(s) = e.source() {
+        let client = if matches!(mode, Mode::DropsClient) {
+            None
+        } else {
+            s.client()
+        };
+        r = r.with_source(AuditSource::new(s.peer(), client));
+    }
+    r
+}
+
+impl AuditStore for Fake {
+    fn append_audit_entry(
+        &self,
+        entry: &NewAuditEntry,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let mut m = self.1.lock().expect("lock");
+        let res = match self.0 {
+            Mode::Retryable => Err(StoreError::Retryable),
+            Mode::RejectsWithoutActor if entry.actor().is_none() => Err(StoreError::Unknown),
+            Mode::LosesOne if m.len() == 2 => Ok(()),
+            mode => {
+                m.push(stored(mode, entry));
+                Ok(())
+            }
+        };
+        std::future::ready(res)
+    }
+}
+
+impl AuditReadBack for Fake {
+    fn read_back_audit_entries(
+        &self,
+        kind: AuditKind,
+    ) -> impl Future<Output = Result<Vec<ReadBackAuditEntry>, StoreError>> + Send {
+        let res = if matches!(self.0, Mode::ReadBackFails) {
+            Err(StoreError::Unknown)
+        } else {
+            let m = self.1.lock().expect("lock");
+            Ok(m.iter()
+                .filter(|e| e.kind() == kind.as_str())
+                .cloned()
+                .collect())
+        };
+        std::future::ready(res)
+    }
+}
+
+fn run(mode: Mode) -> Report {
+    block_on(run_cases(
+        "fake",
+        || Fake(mode, Mutex::new(Vec::new())),
+        &append_cases(),
+    ))
+}
+
+fn failed(r: &Report) -> Vec<bool> {
+    r.outcomes.iter().map(|o| o.failure.is_some()).collect()
+}
+
+#[test]
+fn correct_fake_passes_both_cases() {
+    let r = run(Mode::Correct);
+    assert_eq!((r.executed(), r.failed()), (2, 0));
+}
+
+#[test]
+fn mutants_fail_the_case_they_hit() {
+    assert_eq!(failed(&run(Mode::DropsClient)), [true, true]);
+    assert_eq!(failed(&run(Mode::DropsTarget)), [true, true]);
+    assert_eq!(failed(&run(Mode::FillsDetail)), [false, true]);
+    assert_eq!(failed(&run(Mode::RejectsWithoutActor)), [false, true]);
+    assert_eq!(failed(&run(Mode::Retryable)), [true, true]);
+    assert_eq!(failed(&run(Mode::ReadBackFails)), [true, true]);
+    assert_eq!(failed(&run(Mode::LosesOne)), [true, true]);
+}
+
+#[test]
+fn failure_reasons_carry_no_values() {
+    let r = run(Mode::DropsClient);
+    for o in &r.outcomes {
+        let msg = o.failure.as_deref().expect("failed");
+        assert!(
+            !msg.contains("192.0.2") && !msg.contains("2001:db8"),
+            "{msg}"
+        );
+        assert!(!msg.contains("[1, 2, 3]"), "{msg}");
+    }
+}

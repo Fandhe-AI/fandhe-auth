@@ -4,7 +4,7 @@
 //! 表は 0 件で、0 件の実行は実測なし。契約の充足の根拠にならない（AUDB-6）。
 
 use fandhe_auth_core::db_contract::{
-    AuditStore, AuthCodeStore, CredentialStore, DeviceRequestId, DeviceRequestState,
+    AuditKind, AuditStore, AuthCodeStore, CredentialStore, DeviceRequestId, DeviceRequestState,
     DeviceRequestStore, InvitationRedemption, InvitationStore, IssuanceStore, LeasedOutboxNotice,
     NewCredential, NewDeviceRequest, NewSigningKey, OutboxEntryId, OutboxJti, OutboxSenderId,
     PresentedRecoveryCode, PrincipalStore, RateLimitStore, Recorded, RecoveryCodeStore,
@@ -13,6 +13,7 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_core::signing_alg::SigningAlg;
 use fandhe_auth_db_tests::contract;
+use fandhe_auth_db_tests::contract::audit::{AuditReadBack, ReadBackAuditEntry};
 use fandhe_auth_db_tests::contract::recovery_code::{RecoveryCodeDelayedConsume, RecoveryCodeSeed};
 use fandhe_auth_db_tests::contract::revocation::OutboxNoticeSeed;
 use fandhe_auth_db_tests::runner::{Case, Report, run_cases};
@@ -145,6 +146,14 @@ impl AuditStore for Unit {
         &self,
         _entry: &fandhe_auth_core::db_contract::NewAuditEntry,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl AuditReadBack for Unit {
+    fn read_back_audit_entries(
+        &self,
+        _kind: AuditKind,
+    ) -> impl std::future::Future<Output = Result<Vec<ReadBackAuditEntry>, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
@@ -282,4 +291,11 @@ fn outbox_lease_table_has_one_case_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::revocation::outbox_lease_cases());
     assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
+}
+
+#[test]
+fn audit_append_table_has_two_cases_and_unknown_is_a_failure() {
+    // 追記の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::audit::append_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
 }
