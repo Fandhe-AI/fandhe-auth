@@ -135,7 +135,7 @@ function cargo(line,   q, nm) {
   q = "[\"']?"
   nm = "(secrecy|secstr|secret-vault|redact|veil)"
   if (line ~ ("^[ \t]*" q nm q "[ \t]*[=.]") ||
-      line ~ ("^[ \t]*[[][^]]*dependencies[.]" q nm q "[ \t]*[]]") ||
+      line ~ ("^[ \t]*[[][^]]*dependencies" q "[ \t]*[.][ \t]*" q nm q "[ \t]*[]]") ||
       line ~ ("package[ \t]*=[ \t]*[\"']" nm "[\"']"))
     print "S2\t" FILENAME ":" FNR
 }
@@ -405,6 +405,20 @@ EOF
     printf 'pub struct SecretA(String);\n' >crates/secret/src/lib.rs
     printf '[dependencies."secstr"]\nversion = "0.5"\n' >crates/core/Cargo.toml
     st_run quotedtable 1 1 1
+  )
+  (
+    st_case quotedsection
+    mkdir -p crates/secret/src crates/core
+    printf 'pub struct SecretA(String);\n' >crates/secret/src/lib.rs
+    printf '["dependencies"."secrecy"]\nversion = "1"\n' >crates/core/Cargo.toml
+    st_run quotedsection 1 1 1
+  )
+  (
+    st_case spacedsection
+    mkdir -p crates/secret/src crates/core
+    printf 'pub struct SecretA(String);\n' >crates/secret/src/lib.rs
+    printf '[ dependencies . "secrecy" ]\nversion = "1"\n' >crates/core/Cargo.toml
+    st_run spacedsection 1 1 1
   )
   (
     st_case rootalias
