@@ -798,6 +798,8 @@ pub use plugin_error::PluginError;
 mod reauth;
 mod reauth_check;
 pub use reauth::ReauthRequirement;
+mod registration;
+pub use registration::ExternalRegistration;
 #[cfg(test)]
 mod begin_tests;
 #[cfg(test)]

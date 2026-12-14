@@ -381,7 +381,8 @@ fn audb_scan_is_not_vacuous() {
         .iter()
         .map(|(_, s)| s.matches("pub trait ").count())
         .sum();
-    assert_eq!(traits, 14, "pub trait の数が 14 ではない");
+    // 14 の領域（TASK-584）に AUDB-83 の ExternalStore（TASK-800 2/6）を足して 15。
+    assert_eq!(traits, 15, "pub trait の数が 15 ではない");
 }
 
 #[test]
