@@ -217,6 +217,9 @@ fn missing_round_trip<S: AuditStore + AuditReadBack>(store: &S) -> CaseFuture<'_
 
 fn diff(a: &ReadBackAuditEntry, b: &ReadBackAuditEntry) -> Vec<&'static str> {
     let mut v = Vec::new();
+    if a.kind != b.kind {
+        v.push("kind");
+    }
     if a.actor != b.actor {
         v.push("actor");
     }
