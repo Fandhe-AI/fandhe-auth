@@ -5,6 +5,10 @@
 //! 操作 (3)（失敗の注入。TASK-602）と (5)（変異・系譜の資格情報。TASK-795 5/6）は範囲外。
 //! 失敗の理由は段の名前と件数だけで、接続 ID・本人・セッション ID を出さない（SECR-23〜27）。
 
+mod race;
+
+pub use race::{SessionExpirySeed, SessionPausedTouch, TouchPause, revocation_race_cases};
+
 use super::{StoreFuture, join_all};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{

@@ -17,7 +17,9 @@ use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::contract::audit::{AuditReadBack, ReadBackAuditEntry};
 use fandhe_auth_db_tests::contract::recovery_code::{RecoveryCodeDelayedConsume, RecoveryCodeSeed};
 use fandhe_auth_db_tests::contract::revocation::OutboxNoticeSeed;
-use fandhe_auth_db_tests::contract::session::SessionSeed;
+use fandhe_auth_db_tests::contract::session::{
+    SessionExpirySeed, SessionPausedTouch, SessionSeed, TouchPause,
+};
 use fandhe_auth_db_tests::runner::{Case, Report, run_cases};
 use std::cell::Cell;
 use std::future::Future;
@@ -113,6 +115,27 @@ impl InvitationStore for Unit {
         &self,
         _: Recorded<InvitationRedemption>,
         _: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl SessionExpirySeed for Unit {
+    fn seed_session_with_expiry(
+        &self,
+        _id: &SessionId,
+        _created_at_ms: i64,
+        _auth_time_ms: i64,
+        _expires_at_ms: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl SessionPausedTouch for Unit {
+    fn touch_session_paused(
+        &self,
+        _id: &SessionId,
+        _now_ms: i64,
+        _pause: &TouchPause,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
@@ -316,6 +339,13 @@ fn webauthn_state_table_has_two_cases_and_unknown_is_a_failure() {
     // 保存の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::webauthn_state::cases());
     assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+}
+
+#[test]
+fn session_revocation_race_table_has_three_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。止めの合図を呼ばない実装でもハングしない。
+    let (report, calls) = run(contract::session::revocation_race_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (3, 3, 3));
 }
 
 #[test]
