@@ -1,0 +1,143 @@
+//! 写しを作る `probe` と、写しだけを読む `observe` の実装（`RVPG-62`・`AVLB-39`。TASK-786 3/10）。
+//!
+//! 役割: `probe` が状態の口（`StatusSource`）を呼んで写しを作る唯一の経路で、`observe` は写しだけを読む。
+//! 本体は周期・タイマー・スレッド・ランタイムを持たず、組込み先が自分の周期で 1 回ずつ `probe().await` を呼ぶ（`DPOL-1`）。
+//!
+//! 契約: 失敗は `Result` で返さず写しの `DbState`・`Unknown` に出す。前の写しの値を持ち越さない。
+//!
+//! 作らないもの: 同時実行 1 の保証（#5689）・古さによる不明化（#5691）・世代と版の形（#5690）。
+//!
+//! 状態: 名前・形は仮称で人の確認待ち。`probe` は具象の型の固有のメソッドで、trait には置かない（dyn 互換を保つため）。
+
+use std::sync::RwLock;
+
+use super::{
+    AppliedVersion, AuthStatus, AuthStatusObserver, DbState, InstanceId, IssuanceHalt,
+    PendingNotices, RevocationGeneration, RevocationState, SnapshotAge, StatusSnapshot,
+};
+use crate::ports::{Clock, Rng, RngError};
+
+/// 状態の口の失敗の種別。欄・文字列・原因を持たない（`SECR-23`）。期限は組込み先が持ち、超えたら `Timeout`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub(crate) enum StatusSourceError {
+    Error,
+    Timeout,
+}
+
+/// 写しの材料を読む口。実装は組込み先（形・名前・`NoticeOutbox` との共用は未決。1/10 の 5 章 3）。
+/// 既定の実装つきのメソッドを置かない（`HOST-23`）。
+pub(crate) trait StatusSource: Send + Sync {
+    /// DB に届くかの確認。
+    fn check_db(&self) -> impl Future<Output = Result<(), StatusSourceError>> + Send;
+
+    /// 未配送の失効通知の件数。
+    fn count_pending_notices(&self) -> impl Future<Output = Result<u64, StatusSourceError>> + Send;
+
+    /// 失効の世代と最後に反映した版。
+    fn read_revocation_state(
+        &self,
+    ) -> impl Future<Output = Result<(RevocationGeneration, AppliedVersion), StatusSourceError>> + Send;
+}
+
+/// `probe` で写しを作り `observe` で読む観測器。写しを書く経路は `probe` だけ。
+pub(crate) struct SnapshotObserver<S, C> {
+    source: S,
+    clock: C,
+    instance_id: InstanceId,
+    // TODO(#5685): 停止の状態の書き手は未決。今は作るときに受けた値を返すだけ。
+    halt: IssuanceHalt,
+    snapshot: RwLock<Option<StatusSnapshot>>,
+}
+
+impl<S: StatusSource, C: Clock> SnapshotObserver<S, C> {
+    /// インスタンス ID を `rng` で採る。失敗時は値を作らずそのまま返す（`HOST-2`）。
+    ///
+    /// # Errors
+    ///
+    /// `rng` の失敗をそのまま返す。
+    pub(crate) fn new(
+        source: S,
+        clock: C,
+        rng: &dyn Rng,
+        halt: IssuanceHalt,
+    ) -> Result<Self, RngError> {
+        Ok(Self {
+            source,
+            clock,
+            instance_id: InstanceId::generate(rng)?,
+            halt,
+            snapshot: RwLock::new(None),
+        })
+    }
+
+    /// 1 回呼ぶと 1 回確認して写しを置き換える。呼ぶ周期は組込み先が持つ。
+    ///
+    /// 作った時刻は開始時点に寄せる（古さが大きく出る安全側）。DB が `Ok` でなければ件数と失効の状態は読まず不明にする。
+    /// TODO(#5689): 同時実行 1 は未保証。並行に呼ぶと古い結果が新しい結果を上書きしうる。
+    pub(crate) async fn probe(&self) {
+        let created_at_ms = self.clock.now();
+        let db_state = match self.source.check_db().await {
+            Ok(()) => DbState::Ok,
+            Err(StatusSourceError::Timeout) => DbState::Timeout,
+            Err(_) => DbState::Error,
+        };
+        let (pending, revocation) = if db_state == DbState::Ok {
+            let pending = match self.source.count_pending_notices().await {
+                Ok(n) => PendingNotices::Count(n),
+                Err(_) => PendingNotices::Unknown,
+            };
+            let revocation = match self.source.read_revocation_state().await {
+                Ok((generation, last_applied_version)) => RevocationState::Known {
+                    generation,
+                    last_applied_version,
+                },
+                Err(_) => RevocationState::Unknown,
+            };
+            (pending, revocation)
+        } else {
+            (PendingNotices::Unknown, RevocationState::Unknown)
+        };
+        let snapshot = StatusSnapshot::new(db_state, pending, revocation, created_at_ms);
+        // ロックは全ての `.await` の後に取り、代入だけして離す。
+        *self
+            .snapshot
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(snapshot);
+    }
+}
+
+#[cfg(test)]
+impl<S, C> SnapshotObserver<S, C> {
+    /// 試験から写しのロックを毒化させるための口。
+    pub(super) fn snapshot_lock(&self) -> &RwLock<Option<StatusSnapshot>> {
+        &self.snapshot
+    }
+
+    pub(super) fn source(&self) -> &S {
+        &self.source
+    }
+}
+
+impl<S: StatusSource, C: Clock> AuthStatusObserver for SnapshotObserver<S, C> {
+    fn observe(&self) -> AuthStatus {
+        let snapshot = *self
+            .snapshot
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(snapshot) = snapshot else {
+            return AuthStatus::before_first_probe(self.instance_id, self.halt.clone());
+        };
+        // TODO(#5691): 有効期間を超えたときに不明にする。今は古さを返すだけ。時計の巻き戻りは 0 とする暫定。
+        let age =
+            u64::try_from(self.clock.now().saturating_sub(snapshot.created_at_ms())).unwrap_or(0);
+        AuthStatus::new(
+            snapshot.db_state(),
+            snapshot.pending(),
+            snapshot.revocation(),
+            SnapshotAge::Millis(age),
+            self.halt.clone(),
+            self.instance_id,
+        )
+    }
+}

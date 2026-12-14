@@ -11,10 +11,12 @@
 //! session の M12-1 は `session_m12_1`（TASK-598 4/4）。
 //! session の A-C1 は `session_a_c1`（TASK-795 5/6）。
 //! invitation の M6-1 は `invitation_m6_1`（TASK-592 4/4）。
+//! external の変異は `external_m83`（TASK-800 5/6）。
 //! signing_key の M17-1・M17-2 は `signing_key_m17`（TASK-600 6/6）。
 
 mod credential_m1_1;
 mod device_request_m5_1;
+mod external_m83;
 mod frame;
 mod frame_tests;
 mod invitation_m6_1;
