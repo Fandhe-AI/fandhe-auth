@@ -159,7 +159,11 @@ DPOL-20 に従い、理由・期限・対象を同じ場所に書く。
 
 ## 3/4 各経路の試験（#599）
 
-#599 で記入する。
+- 形: 試験専用の入れ物（`ResponseBody`・`LogRecord`・`AuditEntry`）に手書きの `Serialize` を置き、秘密の欄を書き出さない。入れ子は `AuditEntry` の `response` で確かめる。欄を持たない出力用の型は `AuditView`。陽性対照は `RawResponseBody`（生の値の欄を書き出す）。
+- 置き場: `crates/secret/src/tests/serialize_paths.rs`（`serde` feature の試験だけ）。経路ごとの出力は `serialized_outputs` が (経路名, 出力) で返し、4/4 が照合を足せる。
+- 手書きにした理由: dev の `serde` に `derive` が無く、足すと licenses の例外の対象外の crate（`serde_derive` など）が入る。derive を使う形は利用者の判断が要る。`Cargo.toml`・`Cargo.lock` は変えていない。
+- 試験: `serialize_paths_write_expected_keys`・`serialized_outputs_cover_each_path`・`serialized_outputs_have_no_raw_value`・`serialized_outputs_are_same_for_values_of_different_length`・`raw_field_serialization_contains_value`。
+- 限界: 本体の実際の応答・ログ・監査の型ではなく、試験専用の入れ物である。`HOST-20` の設定の型は対象外。4 形式の照合は 4/4（#600）。`SECR-17` を満たしたとは読まない（ACPT-7・CG-2）。
 
 ## 4/4 4 形式の照合（#600）
 
