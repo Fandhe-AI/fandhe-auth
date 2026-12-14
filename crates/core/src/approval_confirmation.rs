@@ -9,6 +9,8 @@
 //! 組込み先が判別できない状態は偽として渡す。欠けが 1 つのときの理由は対応する 1 つ。
 //! 2 つ以上欠けたときは [`judge_confirmation`] の順で 1 つ返す（暫定・提案。呼び出し元は順に依存しない）。
 //!
+//! 契約テスト（別実装・確認を省いた変異を同じ検査に通す）は `tests/contract_tests.rs`（`TASK-776`）。
+//!
 //! 作らないもの: 承認の証拠の型（結果は誰でも作れる列挙で、承認・権限の根拠にしない）。窓の判定と値、HTTP・状態コード・文言。
 //! 判定と状態遷移の間に隙間があるため、遷移の側が保留中と照会者を原子的にもう一度確かめる（`DGRT-10`）。
 //!
@@ -113,6 +115,7 @@ pub(crate) const fn judge_confirmation(input: ConfirmationInput) -> Confirmation
 mod tests {
     use super::*;
 
+    mod contract_tests;
     mod reuse_tests;
 
     fn assert_copy<T: Copy + 'static>() {}
