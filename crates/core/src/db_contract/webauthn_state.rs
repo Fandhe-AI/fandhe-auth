@@ -182,7 +182,7 @@ pub trait WebauthnStateStore: Send + Sync {
     /// - 期限は引数の `now_ms` だけで判定し、DB・プロセスの時計を読まない（AUDB-16）。`now_ms == expires_at_ms` は期限切れ。
     /// - 消費済みは時刻によらず `Rejected(AlreadyConsumed)`。未消費で期限切れは `Rejected(Expired)` で、状態を変えない。
     /// - 保存されていない ID は `Ok(None)`。成功と読まない（`Rejection` に該当の種類を足すかは未決で、決める人は利用者）。
-    /// - 同時に出しても成功はちょうど 1 件。消費の後の再提示の成功は 0 件（契約テストは #720）。
+    /// - 同時に出しても成功はちょうど 1 件。消費の後の再提示の成功は 0 件（契約テストは `fandhe-auth-db-tests` の `contract::webauthn_state`。ADB-2）。
     /// - 成否不明は `Unknown`。成功と読まない（AUDB-28）。拒否の種類は利用者への応答にそのまま出さない（THRT-25）。
     ///
     /// 型は原子性を縛れない。実装（組込み先）の義務で、契約テストで確かめる。
