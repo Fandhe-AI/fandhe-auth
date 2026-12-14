@@ -1,11 +1,12 @@
 //! 失敗の注入と同時消費の契約ケースを PostgreSQL 参照実装に流す（TASK-592 3/4。ADB-6・AUDB-14）。Docker が要るので `#[ignore]`。
 //! 参照実装での合格で、組込み先の実装の合格・`AUDB-14` の確定の範囲の拡大に数えない（ACPT-7）。
 //! 契約ケースは戻り値と読み返しだけを見る。表の全体の数え直しはここだけが持つ。
+//! 変異 M6-1（4 文を別々の自動 commit にする）は試験の中の包み `M6Store` で PostgreSQL に流す（TASK-592 4/4）。
 
 use fandhe_auth_adapter_pg::{InvitationFault, PgInvitationStore, install_invitation_schema};
 use fandhe_auth_core::db_contract::{
     ChangeKind, CredentialId, InvitationRedemption, InvitationStore, PresentedInvitation,
-    PrincipalId, Recorded, StoreError,
+    PrincipalId, Recorded, Rejection, StoreError,
 };
 use fandhe_auth_db_tests::contract::{
     self,
@@ -106,6 +107,132 @@ impl InvitationReadBack for Store {
                 records: n[2],
             })
         }
+    }
+}
+
+const CONSUME: &str = concat!(
+    "UPDATE invitations SET consumed = TRUE ",
+    "WHERE secret_sha256 = $1 AND consumed = FALSE AND $2 < expires_at_ms"
+);
+
+/// 変異 M6-1: 参照実装と同じ文を、トランザクションなしで 1 文ずつ自動 commit で流す。
+/// 変異は試験の中だけに置き、`src/` と `fault-injection` feature は広げない（DPOL-30〜32）。
+struct M6Store {
+    store: Store,
+}
+
+impl M6Store {
+    fn new(pool: &PgPool) -> Self {
+        Self {
+            store: Store::new(pool),
+        }
+    }
+
+    async fn redeem(
+        &self,
+        redemption: Recorded<InvitationRedemption>,
+        now_ms: i64,
+        stop: Option<RedeemInjection>,
+    ) -> Result<(), StoreError> {
+        let (change, records) = redemption.into_parts();
+        let kinds: Option<Vec<&'static str>> = records
+            .iter()
+            .map(|r| match r.kind() {
+                ChangeKind::PrincipalCreation => Some("principal_creation"),
+                _ => None,
+            })
+            .collect();
+        let kinds = kinds.ok_or(StoreError::Unknown)?;
+        // SECR-4・SECR-16: expose はハッシュ化の直前だけ。
+        let hash = ring::digest::digest(
+            &ring::digest::SHA256,
+            change.invitation().secret().expose().as_bytes(),
+        )
+        .as_ref()
+        .to_vec();
+        let pool = &self.store.pool;
+        let principal = change.principal().as_bytes();
+        let unknown = |_: sqlx::Error| StoreError::Unknown;
+        let injected = Err(StoreError::Unknown);
+        let n = sqlx::query(CONSUME)
+            .bind(&hash)
+            .bind(now_ms)
+            .execute(pool)
+            .await
+            .map_err(unknown)?
+            .rows_affected();
+        if n == 0 {
+            return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+        }
+        if stop == Some(RedeemInjection::AfterConsume) {
+            return injected;
+        }
+        sqlx::query("INSERT INTO principals (principal_id) VALUES ($1)")
+            .bind(principal)
+            .execute(pool)
+            .await
+            .map_err(unknown)?;
+        if stop == Some(RedeemInjection::AfterPrincipal) {
+            return injected;
+        }
+        sqlx::query("INSERT INTO credentials (credential_id, principal_id) VALUES ($1, $2)")
+            .bind(change.first_credential().credential_id().as_bytes())
+            .bind(principal)
+            .execute(pool)
+            .await
+            .map_err(unknown)?;
+        for kind in kinds {
+            sqlx::query("INSERT INTO change_records (principal_id, kind) VALUES ($1, $2)")
+                .bind(principal)
+                .bind(kind)
+                .execute(pool)
+                .await
+                .map_err(unknown)?;
+        }
+        if stop == Some(RedeemInjection::BeforeCommit) {
+            return injected;
+        }
+        Ok(())
+    }
+}
+
+impl InvitationStore for M6Store {
+    fn redeem_invitation(
+        &self,
+        redemption: Recorded<InvitationRedemption>,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.redeem(redemption, now_ms, None)
+    }
+}
+
+impl InvitationSeed for M6Store {
+    fn seed_invitation(
+        &self,
+        invitation: &PresentedInvitation,
+        expires_at_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.store.seed_invitation(invitation, expires_at_ms)
+    }
+}
+
+impl InvitationInterruptedRedeem for M6Store {
+    fn redeem_invitation_interrupted(
+        &self,
+        redemption: Recorded<InvitationRedemption>,
+        now_ms: i64,
+        at: RedeemInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.redeem(redemption, now_ms, Some(at))
+    }
+}
+
+impl InvitationReadBack for M6Store {
+    fn count_redemption_effects(
+        &self,
+        principals: &[PrincipalId],
+    ) -> impl Future<Output = Result<RedemptionEffects, StoreError>> + Send {
+        self.store.count_redemption_effects(principals)
     }
 }
 
@@ -245,6 +372,28 @@ async fn injection_leaves_no_partial_rows_on_postgres() {
             assert_eq!(before, after, "partial rows at {at:?} attempt {attempt}");
         }
     }
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 変異 M6-1 を PostgreSQL で流すと、注入のケースだけが不合格になること（ADB-6）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn m6_1_is_caught_by_the_injection_case() {
+    let (running, pool) = start().await;
+
+    let report = run_cases(
+        "adapter-pg-m6-1",
+        || M6Store::new(&pool),
+        &contract::invitation::cases(),
+    )
+    .await;
+    let failed: Vec<usize> = (0..report.executed())
+        .filter(|i| report.outcomes[*i].failure.is_some())
+        .collect();
+    assert_eq!(report.executed(), 2);
+    assert_eq!(failed, vec![0]);
 
     pool.close().await;
     running.stop().expect("stops");
