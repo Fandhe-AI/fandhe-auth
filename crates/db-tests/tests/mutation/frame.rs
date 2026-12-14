@@ -8,7 +8,6 @@ use fandhe_auth_db_tests::runner::{Case, Report, run_cases};
 
 /// 壊し方の形（AUDB-2）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // `SeparateAutocommit` の実装は #703 が足す。
 pub enum Shape {
     /// 消費を「読んでから無条件に書く」2 操作に分ける。
     SplitReadThenWrite,
