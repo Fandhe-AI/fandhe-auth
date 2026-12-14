@@ -77,7 +77,7 @@ base の木で、対象は core・secret・db-tests・client・plugin-oidc の `
 
 ## 2/4 走査の仕組み（#5587）
 
-`scripts/check-audit-ids.sh`（入口は `make audit-ids`。名前は暫定）を足した。基準の `origin/main` は `1ef84be2`。
+`scripts/check-audit-ids.sh`（入口は `make audit-ids`。名前は暫定）を足した。基準の `origin/main` は `e69b7560`。
 `make check`・CI への結線と結果の記録は 4/4（#5589）、違反を入れる負の試験は 3/4（#5588）で、この節では行わない。
 発見的な走査で、人のレビュー（`TASK-83`）の代わりにならず、`AAUD-42` を確定にしない（`ACPT-7`）。照会・エクスポートの口は組込み先が持ち、本体は持たない。
 
