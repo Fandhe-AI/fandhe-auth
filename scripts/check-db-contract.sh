@@ -769,10 +769,10 @@ list_rs() {
 
 rs_files=()
 list_rs "${TARGET_DIR}"
-rs_files=("${LIST_RS_OUT[@]}")
+rs_files=(${LIST_RS_OUT[@]+"${LIST_RS_OUT[@]}"})
 all_rs=()
 list_rs 'crates/'
-all_rs=("${LIST_RS_OUT[@]}")
+all_rs=(${LIST_RS_OUT[@]+"${LIST_RS_OUT[@]}"})
 
 if [ "${#rs_files[@]}" -eq 0 ] || ! sentinel_ok "${SENTINEL}"; then
   log "error: no target files or ${SENTINEL} is missing; cannot inspect"
