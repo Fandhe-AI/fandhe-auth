@@ -1,4 +1,6 @@
-//! DPoP 試験の共有の補助（base64url の符号化と JWT の組み立て）。生成は決定的で、依存を足さない。
+//! DPoP 試験の共有の補助（base64url の符号化・JWT と proof の組み立て）。生成は決定的で、依存を足さない。
+
+use super::d6_tests::{jwk_with, q};
 
 pub(super) const ALPHABET: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -16,4 +18,112 @@ pub(super) fn enc(data: &[u8]) -> String {
 
 pub(super) fn jwt(h: &[u8], p: &[u8], s: &[u8]) -> String {
     format!("{}.{}.{}", enc(h), enc(p), enc(s))
+}
+
+pub(super) type Members = Vec<(String, String)>;
+
+pub(super) fn put(m: &mut Members, k: &str, v: &str) {
+    match m.iter_mut().find(|e| e.0 == k) {
+        Some(e) => e.1 = v.to_string(),
+        None => m.push((k.to_string(), v.to_string())),
+    }
+}
+
+pub(super) fn json(m: &Members, i: usize) -> String {
+    let sp = if i.is_multiple_of(2) { "" } else { " " };
+    let mut parts: Vec<String> = m.iter().map(|(k, v)| format!("\"{k}\":{sp}{v}")).collect();
+    if !parts.is_empty() {
+        let n = i % parts.len();
+        parts.rotate_left(n);
+    }
+    format!("{{{sp}{}{sp}}}", parts.join(&format!(",{sp}")))
+}
+
+pub(super) fn bytes(i: usize, tag: usize, len: usize) -> Vec<u8> {
+    (0..len)
+        .map(|k| ((i * 7 + k * 13 + tag * 31) % 251) as u8)
+        .collect()
+}
+
+pub(super) fn jwk_of(i: usize, xlen: usize, ylen: usize, extra: &str) -> String {
+    let x = q(&enc(&bytes(i, 0, xlen)));
+    let y = q(&enc(&bytes(i, 1, ylen)));
+    jwk_with(i, &q("EC"), &q("P-256"), &x, &y, extra)
+}
+
+/// 1 か所ずつ差し替えられる proof。`i` で `jti`・座標・署名・並び・空白が変わる。
+#[derive(Clone)]
+pub(super) struct Proof {
+    pub(super) i: usize,
+    pub(super) header: Members,
+    pub(super) payload: Members,
+    pub(super) sig: Vec<u8>,
+    pub(super) pad: usize,
+}
+
+impl Proof {
+    pub(super) fn h(mut self, k: &str, v: &str) -> Self {
+        put(&mut self.header, k, v);
+        self
+    }
+    pub(super) fn h_del(mut self, k: &str) -> Self {
+        self.header.retain(|e| e.0 != k);
+        self
+    }
+    pub(super) fn p(mut self, k: &str, v: &str) -> Self {
+        put(&mut self.payload, k, v);
+        self
+    }
+    pub(super) fn p_del(mut self, k: &str) -> Self {
+        self.payload.retain(|e| e.0 != k);
+        self
+    }
+    pub(super) fn sig(mut self, sig: Vec<u8>) -> Self {
+        self.sig = sig;
+        self
+    }
+    pub(super) fn segments(&self) -> [String; 3] {
+        let payload = format!("{}{}", json(&self.payload, self.i), " ".repeat(self.pad));
+        [
+            enc(json(&self.header, self.i).as_bytes()),
+            enc(payload.as_bytes()),
+            enc(&self.sig),
+        ]
+    }
+    pub(super) fn render(&self) -> String {
+        self.segments().join(".")
+    }
+    /// 全体が `target` 文字以上になる最小の余白で描く。
+    pub(super) fn render_at_least(mut self, target: usize) -> String {
+        self.pad = (target.saturating_sub(self.render().len())) * 3 / 4;
+        while self.pad > 0 && self.render().len() >= target {
+            self.pad -= 1;
+        }
+        while self.render().len() < target {
+            self.pad += 1;
+        }
+        self.render()
+    }
+}
+
+pub(super) fn base(i: usize) -> Proof {
+    let header = vec![
+        ("typ".to_string(), q("dpop+jwt")),
+        ("alg".to_string(), q("ES256")),
+        ("jwk".to_string(), jwk_of(i, 32, 32, "")),
+    ];
+    let payload = vec![
+        ("jti".to_string(), q(&format!("id-{i}"))),
+        ("htm".to_string(), q("POST")),
+        ("htu".to_string(), q("https://example.test/t")),
+        ("iat".to_string(), (1_700_000_000 + i).to_string()),
+    ];
+    let sig = (0..64).map(|k| ((i * 31 + k * 7) % 256) as u8).collect();
+    Proof {
+        i,
+        header,
+        payload,
+        sig,
+        pad: 0,
+    }
 }
