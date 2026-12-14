@@ -1,7 +1,7 @@
 //! TASK-599 1/8: outbox の貸出と完了の操作が crate の外から実装・呼び出せる（AUDB-22）。
 //!
 //! 〔モック〕。契約の形が使えることの確認だけで、AUDB-22・AUDB-23 の充足の根拠にならない。
-//! 同時・SIGKILL・変異は #787〜#789。
+//! 同時・SIGKILL・変異は #787〜#789（SIGKILL は adapter-pg の `outbox_lease_sigkill_pg.rs`）。
 
 use std::future::Future;
 use std::num::NonZeroU32;
