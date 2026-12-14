@@ -29,6 +29,10 @@ pub(super) fn calls(c: &Calls) -> usize {
 type Pair = ([u8; 32], [u8; 32]);
 
 /// 試験用の鍵材料を実行時に作る（SECR-23: 固定の値をコミットしない）。暗号用の乱数ではなく、試験の入れ物の中身だけに使う。
+///
+/// 十分性の根拠: 値は代替アダプターの内部に閉じ、本番の鍵・署名・MAC には使わない（DPOL-4・DPOL-47 の自作暗号に当たらない）。
+/// 試験で要るのは「実行ごと・インスタンスごとに異なり、固定の値がコミットされない」ことだけで、予測困難性は要らない。
+/// 生成経路はこの関数 1 つだけで、ほかの試験も `fresh_material()` を呼ぶ。
 pub(super) fn fresh_material() -> SecretString {
     static SEQ: AtomicUsize = AtomicUsize::new(0);
     let state = std::collections::hash_map::RandomState::new();
