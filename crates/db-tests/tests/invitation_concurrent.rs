@@ -119,7 +119,6 @@ impl Fake {
             .filter(|i| !s.invitations[*i].consumed)
             .ok_or(StoreError::Rejected(Rejection::AlreadyConsumed))?;
         let eager = self.mode == Mode::NoRollback;
-        let mut work = Vec::new();
         for step in [
             RedeemInjection::AfterConsume,
             RedeemInjection::AfterPrincipal,
@@ -130,13 +129,11 @@ impl Fake {
                     if eager {
                         s.invitations[i].consumed = true;
                     }
-                    work.push(0);
                 }
                 RedeemInjection::AfterPrincipal => {
                     if eager {
                         s.principals.push(principal.clone());
                     }
-                    work.push(1);
                 }
                 RedeemInjection::BeforeCommit => {
                     if eager {
@@ -145,7 +142,6 @@ impl Fake {
                             s.records.push(principal.clone());
                         }
                     }
-                    work.push(2);
                 }
             }
             if stop == Some(step) {

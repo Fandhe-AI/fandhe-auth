@@ -196,9 +196,10 @@ async fn injection_leaves_no_partial_rows_on_postgres() {
             let r = std::collections::hash_map::RandomState::new()
                 .build_hasher()
                 .finish();
-            let secret = format!("{n}{attempt}{r:016x}");
-            let inv = |s: &str| {
-                PresentedInvitation::new(SecretString::new(s.to_owned())).expect("non-empty")
+            let secret = SecretString::new(format!("{n}{attempt}{r:016x}"));
+            let inv = |s: &SecretString| {
+                PresentedInvitation::new(SecretString::new(s.expose().to_owned()))
+                    .expect("non-empty")
             };
             let mut p = vec![0xC1, n as u8];
             p.extend_from_slice(&attempt.to_be_bytes());
