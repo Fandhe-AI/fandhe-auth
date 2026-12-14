@@ -1,0 +1,191 @@
+//! 同時消費と再提示の契約ケースを PostgreSQL 参照実装に流す（TASK-590 3/4。ADB-4・AUDB-12）。Docker が要るので `#[ignore]`。
+//! 参照実装での合格で、組込み先の実装の合格・`AUDB-12` の確定の範囲の拡大に数えない（ACPT-7）。
+//! 契約ケースは戻り値だけを見る。行数の確認はここだけが持つ。
+
+use fandhe_auth_adapter_pg::{
+    PgRecoveryCodeStore, consume_recovery_code_in, install_recovery_code_schema,
+};
+use fandhe_auth_core::db_contract::{
+    PresentedRecoveryCode, RecoveryCodeStore, Rejection, StoreError,
+};
+use fandhe_auth_db_tests::contract::{
+    self,
+    recovery_code::{RecoveryCodeDelayedConsume, RecoveryCodeSeed},
+};
+use fandhe_auth_db_tests::runner::run_cases;
+use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
+use sqlx::PgPool;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
+use std::future::Future;
+use std::time::Duration;
+
+/// 孤児規則のための包み。準備は参照実装の固有の登録へ、消費は契約の操作へ委譲する。
+/// 遅延の消費は「照合の SELECT、`pg_sleep`、参照実装と同じ条件付き UPDATE」を別々の文で行う（1 つの
+/// トランザクションで包まない）。`unconditional` のときだけ最後の UPDATE から未消費の条件を外す（変異 M4-1）。
+struct Store {
+    inner: PgRecoveryCodeStore,
+    pool: PgPool,
+    unconditional: bool,
+}
+
+impl Store {
+    fn new(pool: &PgPool, unconditional: bool) -> Self {
+        Self {
+            inner: PgRecoveryCodeStore::new(pool.clone()),
+            pool: pool.clone(),
+            unconditional,
+        }
+    }
+}
+
+const MATCH: &str = "SELECT 1 FROM recovery_codes \
+    WHERE code_id = $1 AND principal_id = $2 AND secret_sha256 = $3 AND consumed = FALSE";
+const UNCONDITIONAL: &str = "UPDATE recovery_codes SET consumed = TRUE WHERE code_id = $1";
+
+fn unknown<E>(_: E) -> StoreError {
+    StoreError::Unknown
+}
+
+impl RecoveryCodeDelayedConsume for Store {
+    fn consume_recovery_code_after_delay(
+        &self,
+        code: &PresentedRecoveryCode,
+        delay: Duration,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let id = code.id().as_bytes().to_vec();
+        let principal = code.principal().as_bytes().to_vec();
+        let hash = ring::digest::digest(&ring::digest::SHA256, code.secret().expose().as_bytes())
+            .as_ref()
+            .to_vec();
+        async move {
+            let matched = sqlx::query(MATCH)
+                .bind(&id)
+                .bind(&principal)
+                .bind(&hash)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(unknown)?;
+            sqlx::query("SELECT pg_sleep($1)")
+                .bind(delay.as_secs_f64())
+                .execute(&self.pool)
+                .await
+                .map_err(unknown)?;
+            if matched.is_none() {
+                return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+            }
+            if self.unconditional {
+                let r = sqlx::query(UNCONDITIONAL)
+                    .bind(&id)
+                    .execute(&self.pool)
+                    .await
+                    .map_err(unknown)?;
+                return if r.rows_affected() == 1 {
+                    Ok(())
+                } else {
+                    Err(StoreError::Unknown)
+                };
+            }
+            consume_recovery_code_in(&self.pool, code).await
+        }
+    }
+}
+
+impl RecoveryCodeStore for Store {
+    fn consume_recovery_code(
+        &self,
+        code: &PresentedRecoveryCode,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.consume_recovery_code(code)
+    }
+}
+
+impl RecoveryCodeSeed for Store {
+    fn seed_recovery_code(
+        &self,
+        code: &PresentedRecoveryCode,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.seed_recovery_code(code)
+    }
+}
+
+async fn start() -> (fandhe_auth_it_harness::RunningHarness, PgPool) {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    // 64 本が複数の接続から同時に出るよう、接続数を並列数に合わせる。
+    let pool = PgPoolOptions::new()
+        .max_connections(64)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_recovery_code_schema(&pool).await.expect("schema");
+    (running, pool)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn concurrent_consume_leaves_every_code_consumed() {
+    let (running, pool) = start().await;
+
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool, false),
+        &contract::recovery_code::cases(),
+    )
+    .await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (3, 0));
+
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM recovery_codes")
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(total, 300);
+    let unconsumed: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM recovery_codes WHERE consumed = FALSE")
+            .fetch_one(&pool)
+            .await
+            .expect("unconsumed count");
+    assert_eq!(unconsumed, 0);
+    let principals: i64 =
+        sqlx::query_scalar("SELECT count(DISTINCT principal_id) FROM recovery_codes")
+            .fetch_one(&pool)
+            .await
+            .expect("principal count");
+    assert_eq!(principals, 10);
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 変異 M4-1（未消費の条件を外した更新）は、遅延の 2 ケースで不合格になる（AUDB-12）。
+/// 照合だけでは 1 件に絞れず、未消費を条件にした更新が絞ることの確かめ。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn m4_1_is_caught_by_the_delayed_cases() {
+    let (running, pool) = start().await;
+
+    let report = run_cases(
+        "adapter-pg-m4-1",
+        || Store::new(&pool, true),
+        &contract::recovery_code::cases(),
+    )
+    .await;
+    assert_eq!(report.executed(), 3);
+    let failed: Vec<usize> = (0..report.executed())
+        .filter(|i| report.outcomes[*i].failure.is_some())
+        .collect();
+    assert_eq!(failed, vec![1, 2]);
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
