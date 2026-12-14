@@ -225,11 +225,13 @@ fn plg_32_plg_38_begin_rejections_are_uniform_and_clean() {
             BeginRejectReason::RandomUnavailable => seen[3] = true,
             BeginRejectReason::PluginNotRegistered => seen[4] = true,
             // 結び付け・保存の拒否はこの試験の経路では出ない（binding_tests.rs・flow_store_tests.rs が確かめる）。
+            // MethodNotSupported も出ない。SAML の記述子は今は登録できない（D-2026-12-02-4）ので、
+            // 開始の入口ではこの拒否に届かない。
             BeginRejectReason::BindingMissing
             | BeginRejectReason::BindingUnavailable
             | BeginRejectReason::MethodNotSupported
             | BeginRejectReason::StateStoreUnavailable => {
-                panic!("unexpected binding or store rejection")
+                panic!("unexpected binding, method or store rejection")
             }
         }
     }

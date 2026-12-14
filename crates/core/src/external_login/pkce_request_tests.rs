@@ -198,18 +198,39 @@ fn host2_verifier_rng_failure_after_state_starts_nothing() {
     assert_eq!(format!("{e:?}"), "BeginError");
 }
 
+/// 要求と異なる接続 ID の登録を返す代替（`LookupMismatch` の経路）。
+struct Mismatch;
+
+impl ConnectionLookup for Mismatch {
+    fn lookup(&self, _id: &ConnectionId) -> Option<RegisteredConnection> {
+        Some(RegisteredConnection::new(
+            ConnectionId::new("different").unwrap(),
+            PluginId::new("p").unwrap(),
+        ))
+    }
+}
+
 #[test]
 fn plg6_rejections_consume_neither_rng_nor_digest() {
     let ok = registry(ExternalAuthMethod::Oidc);
-    let cases: [(&str, Box<dyn ConnectionLookup>, &PluginRegistry); 3] = [
-        ("unknown", Box::new(Exact("other")), &ok),
-        ("c", Box::new(Any(PluginId::new("absent").unwrap())), &ok),
-        ("p-id", Box::new(Exact("other")), &ok),
+    let cases: [(&str, Box<dyn ConnectionLookup>, BeginRejectReason); 3] = [
+        (
+            "unknown",
+            Box::new(Exact("other")),
+            BeginRejectReason::ConnectionUnknown,
+        ),
+        (
+            "c",
+            Box::new(Any(PluginId::new("absent").unwrap())),
+            BeginRejectReason::PluginNotRegistered,
+        ),
+        ("c", Box::new(Mismatch), BeginRejectReason::LookupMismatch),
     ];
-    for (id, lookup, plugins) in &cases {
+    for (id, lookup, reason) in &cases {
         let rng = Calls(AtomicUsize::new(0));
         let digest = Recording(Mutex::new(vec![]));
-        assert!(begin(id, lookup, plugins, &rng, &digest).is_err());
+        let e = begin(id, lookup, &ok, &rng, &digest).unwrap_err();
+        assert_eq!(e.reason(), *reason);
         assert_eq!(rng.0.load(Ordering::Relaxed), 0);
         assert!(digest.0.lock().unwrap().is_empty());
     }
