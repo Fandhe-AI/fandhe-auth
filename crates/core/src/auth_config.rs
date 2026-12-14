@@ -181,9 +181,7 @@ impl AuthConfig {
     pub fn external_login_flow_ttl(&self) -> Option<Duration> {
         self.external_login_flow_ttl
     }
-}
 
-impl AuthConfig {
     /// outbox の貸出の期限の長さ。未設定は `None`。
     #[must_use]
     pub fn outbox_lease(&self) -> Option<Duration> {
