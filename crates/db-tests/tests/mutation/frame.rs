@@ -15,6 +15,8 @@ pub enum Shape {
     SeparateAutocommit,
     /// 遷移の条件付き更新から前の状態の条件を外す（AUDB-13）。
     DropsStateCondition,
+    /// 期限の比較をちょうどでも有効（`<=`）にする（AUDB-9・AUDB-16）。
+    InclusiveExpiry,
 }
 
 /// 壊した実装の記述。`targets` はこの変異を捕まえるべきケースの id（AUDB-4）。
