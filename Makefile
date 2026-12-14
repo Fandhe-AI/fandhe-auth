@@ -89,6 +89,7 @@ html-scan: ## HTML の出力が SafeHtml に限られることの走査（合否
 # secret-impl は暫定の名前（人が決める）。make check・CI への結線は未実施（#590 = TASK-511 8/8 で扱うかを決める）。SECR-15・SECR-31・TASK-511 (7/8)。
 secret-impl: ## 秘密値の型の実装の数の走査（合否は S1 がちょうど 1 件で crates/secret の下・S2 が 0 件。R1・R2 は参考。発見的で人のレビューの代わりにならない。make check・CI への結線は未実施。検査のみ）。直接: scripts/check-secret-impl.sh
 	@scripts/check-secret-impl.sh
+
 # plugin-args は暫定の名前（人が決める）。make check・CI へは結線しない。PLG-20・TASK-737 (2/6)。
 plugin-args: ## Plugin の引数が当該の接続と流れに限られることの走査（合否は P1〜P3。trait が repo に無い間は検査不能で終了コード 2。発見的で人のレビューの代わりにならない。検査のみ）。直接: scripts/check-plugin-args.sh
 	@scripts/check-plugin-args.sh
