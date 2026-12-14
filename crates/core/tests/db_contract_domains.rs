@@ -30,7 +30,43 @@ impl WebauthnStateStore for Unit {
 impl AuthCodeStore for Unit {}
 impl TokenStore for Unit {}
 impl SessionStore for Unit {}
-impl DeviceRequestStore for Unit {}
+impl DeviceRequestStore for Unit {
+    fn start_device_request(
+        &self,
+        _request: &NewDeviceRequest,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn approve_device_request(
+        &self,
+        _id: &DeviceRequestId,
+        _now_ms: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn deny_device_request(
+        &self,
+        _id: &DeviceRequestId,
+        _now_ms: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn exchange_device_request(
+        &self,
+        _id: &DeviceRequestId,
+        _now_ms: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn device_request_state(
+        &self,
+        _id: &DeviceRequestId,
+        _now_ms: i64,
+    ) -> impl std::future::Future<Output = Result<Option<DeviceRequestState>, StoreError>> + Send
+    {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl InvitationStore for Unit {
     fn redeem_invitation(
         &self,

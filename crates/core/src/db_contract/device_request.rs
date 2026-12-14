@@ -1,7 +1,13 @@
 //! 領域「デバイスコード」の契約 trait（TASK-584 2/8。AUDB-1）。
 //!
-//! 名前は仮称で人の確認待ち。操作は後続の段（TASK-591）で足す。
+//! 名前・型・操作の形はすべて仮称で人の確認待ち（ACPT-7）。型を置いただけで AUDB-13 を満たしたことにはならず、
+//! 原子性は DB ごとの実装（組込み先）の義務で、契約テスト（TASK-591 3/4・4/4）で確かめる。
 //! 任意の別 crate へ移る予定（B-store）。`LIB-15` の判定の記録までは今の置き場で扱う。
+
+use std::fmt;
+use std::future::Future;
+
+use super::StoreError;
 
 /// デバイスコードの要求の状態（AUDB-13。名前は仮称で人の確認待ち）。
 ///
@@ -64,7 +70,8 @@ impl DeviceRequestState {
     ///
     /// 根拠は AUDB-13・DGRT-10。承認後に未交換のまま期限を過ぎた要求を期限切れとするのは
     /// DGRT-34 による。DGRT-10 の字句との緊張は Claude の読みで、決定ではない（決める人は利用者）。
-    /// 期限切れを保存する状態にするか、時刻から導くかは未決（TASK-591 2/4 で扱う）。
+    /// 期限切れを保存する状態にするか、時刻から導くかは未決（決める人は利用者）。契約は観測できる形だけで縛る
+    /// （期限に達した `Pending`・`Approved` はどの遷移も成功せず、読む口では `Expired` と見える。TASK-591 2/4）。
     /// 型と表だけでは AUDB-13 を満たしたことにならず、原子性も縛らない（AUDB-2・AUDB-15）。
     ///
     /// ```
@@ -94,10 +101,146 @@ impl DeviceRequestState {
     }
 }
 
-// TODO(TASK-591): デバイスコードの操作を足す（状態の型と表は 1/4 で置いた。原子的な操作の名前は領域の意味で付ける）。
+/// 要求の内部 ID（不透明なバイト列。仮称。PoC-9 の `request_id` に当たる）。比較はバイト列の完全一致。
+///
+/// 空は作れない。`Debug` は値・長さを出さない（SECR-23）。デバイスコード・ユーザーコードそのものは鍵にしない
+/// （3 つの鍵の結び付けは `AUDB-51`。この段では扱わない）。
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct DeviceRequestId(Vec<u8>);
+
+impl DeviceRequestId {
+    /// 空なら `None`。
+    pub fn new(bytes: Vec<u8>) -> Option<Self> {
+        if bytes.is_empty() {
+            None
+        } else {
+            Some(Self(bytes))
+        }
+    }
+
+    /// 元のバイト列。
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for DeviceRequestId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DeviceRequestId(..)")
+    }
+}
+
+/// 待機で作る要求（仮称）。期限は UTC の Unix ミリ秒。`now_ms < expires_at_ms` の間だけ有効（AUDB-16）。
+#[derive(Debug, Clone)]
+pub struct NewDeviceRequest {
+    id: DeviceRequestId,
+    expires_at_ms: i64,
+}
+
+impl NewDeviceRequest {
+    /// ID と期限から作る。
+    pub fn new(id: DeviceRequestId, expires_at_ms: i64) -> Self {
+        Self { id, expires_at_ms }
+    }
+
+    /// 要求の ID。
+    pub fn id(&self) -> &DeviceRequestId {
+        &self.id
+    }
+
+    /// 期限（UTC の Unix ミリ秒）。
+    pub fn expires_at_ms(&self) -> i64 {
+        self.expires_at_ms
+    }
+}
+
 /// デバイスコードの永続化の契約（仮称。人の確認待ち）。
 ///
 /// 全領域を受ける汎用の読み書きの口ではない（AUDB-1）。共有して使う前提を `Send + Sync` で表す。
 ///
-/// 原子的な単位: 承認・拒否・交換は一方向の遷移で、それぞれ 1 操作（AUDB-13）。
-pub trait DeviceRequestStore: Send + Sync {}
+/// 原子的な単位: 承認・拒否・交換は一方向の遷移で、それぞれ 1 つの条件付きの更新（AUDB-13）。
+/// 判定と書き込みを分けず、トランザクション・接続・ロックを外に出さない（AUDB-2・AUDB-3・AUDB-15）。
+///
+/// 遷移の操作の共通の契約:
+/// - 成功: 保存された状態が [`DeviceRequestState::after`] の許す元の状態で、かつ `now_ms < expires_at_ms` のときだけ `Ok(())`。
+///   同時に出しても成功はちょうど 1 件で、成功しなかった操作は状態を変えない。
+/// - 期限: 引数の `now_ms` だけで判定し、DB・プロセスの時計を読まない。`now_ms == expires_at_ms` は期限切れ（AUDB-16）。
+///   期限に達した `Pending`・`Approved` は [`Rejection::Expired`](super::Rejection::Expired)（DGRT-34）。状態は変えない。
+/// - それ以外の拒否（終端・許さない元の状態・保存されていない ID）は区別せず
+///   [`Rejection::AlreadyConsumed`](super::Rejection::AlreadyConsumed)。どの行も変えない（THRT-25）。
+///   この種類の流用と、HOST-11 の同じ単位の記録を取るかは未決（決める人は利用者）。契約の結果なので再試行しない（AUDB-30）。
+/// - 成否不明は [`StoreError::Unknown`]。成功と読まない（AUDB-28）。誤りは DB の誤りコード・文・ロックの名前を運ばない（AUDB-5・LIB-3）。
+/// - 発行してよいかは [`exchange_device_request`](Self::exchange_device_request) の成功だけで決め、
+///   [`device_request_state`](Self::device_request_state) の値では決めない。
+///
+/// ```
+/// use fandhe_auth_core::db_contract::{
+///     DeviceRequestId, DeviceRequestState, DeviceRequestStore, NewDeviceRequest, StoreError,
+/// };
+/// struct Unit;
+/// impl DeviceRequestStore for Unit {
+///     fn start_device_request(&self, _: &NewDeviceRequest) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+///         std::future::ready(Ok(()))
+///     }
+///     fn approve_device_request(&self, _: &DeviceRequestId, _: i64) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+///         std::future::ready(Ok(()))
+///     }
+///     fn deny_device_request(&self, _: &DeviceRequestId, _: i64) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+///         std::future::ready(Ok(()))
+///     }
+///     fn exchange_device_request(&self, _: &DeviceRequestId, _: i64) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+///         std::future::ready(Ok(()))
+///     }
+///     fn device_request_state(&self, _: &DeviceRequestId, _: i64) -> impl std::future::Future<Output = Result<Option<DeviceRequestState>, StoreError>> + Send {
+///         std::future::ready(Ok(None))
+///     }
+/// }
+/// ```
+///
+/// 操作は必須で、本体の無い実装は通らない（既定の実装で緩めない。HOST-23）。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::db_contract::DeviceRequestStore;
+/// struct Unit;
+/// impl DeviceRequestStore for Unit {}
+/// ```
+pub trait DeviceRequestStore: Send + Sync {
+    /// 待機で保存する（AUDB-13）。
+    ///
+    /// 同じ ID が既にあれば保存せず上書きしない。結果は
+    /// [`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered)（AUDB-30）。
+    fn start_device_request(
+        &self,
+        request: &NewDeviceRequest,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// `Pending` → `Approved`（共通の契約は trait の doc）。
+    fn approve_device_request(
+        &self,
+        id: &DeviceRequestId,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// `Pending` → `Denied`（共通の契約は trait の doc）。
+    fn deny_device_request(
+        &self,
+        id: &DeviceRequestId,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// `Approved` → `Exchanged`。一度だけの消費（DGRT-9・DGRT-10。共通の契約は trait の doc）。
+    fn exchange_device_request(
+        &self,
+        id: &DeviceRequestId,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// 今の状態を読む。保存されていなければ `None`。
+    ///
+    /// 期限に達した `Pending`・`Approved` は `Some(Expired)` と見える。書き込みは持たない。
+    fn device_request_state(
+        &self,
+        id: &DeviceRequestId,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<Option<DeviceRequestState>, StoreError>> + Send;
+}
