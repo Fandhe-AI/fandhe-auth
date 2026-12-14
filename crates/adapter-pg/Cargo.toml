@@ -1,6 +1,6 @@
 [package]
 name = "fandhe-auth-adapter-pg"
-description = "credential 登録の PostgreSQL 参照実装（試験専用。本番の DB 実装ではない）"
+description = "credential 登録・復旧コード消費の PostgreSQL 参照実装（試験専用。本番の DB 実装ではない）"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,8 +17,12 @@ workspace = true
 # 名前・置き場は仮称で、人が確定する。
 [dependencies]
 fandhe-auth-core = { path = "../core" }
+# ring は復旧コードの秘密部の SHA-256 用（SECR-4。TASK-590 2/4・#733。自前の暗号は書かない。DPOL-47）。この依存は人の確認待ち。
+ring = "0.17.14"
 sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "tls-rustls"] }
 
 [dev-dependencies]
 fandhe-auth-it-harness = { path = "../it-harness" }
+# 試験で秘密部の型（SecretString）を作る辺。許可表の行は人の確認待ち。
+fandhe-auth-secret = { path = "../secret" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

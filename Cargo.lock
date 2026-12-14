@@ -280,6 +280,8 @@ version = "0.0.0"
 dependencies = [
  "fandhe-auth-core",
  "fandhe-auth-it-harness",
+ "fandhe-auth-secret",
+ "ring",
  "sqlx",
  "tokio",
 ]
