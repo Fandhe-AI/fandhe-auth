@@ -3,12 +3,21 @@
 use super::DpopError;
 use super::compact::check_compact_jwt;
 use super::d6_tests::{jwk_with, q};
+use super::iat::IatWindow;
 use super::signature::{
     Es256VerifyPort, SignatureRejected, SignedProof, UNCOMPRESSED_POINT_LEN, verify_proof_signature,
 };
 
 pub(super) const MAX: usize = 4096;
 pub(super) const MAX_JTI: usize = 128;
+
+/// D11 の試験の窓。PoC-9 の値で要件の値ではない（値の宣言は TASK-428・AGCR-26）。
+pub(super) const WP: u32 = 60;
+pub(super) const WF: u32 = 5;
+
+pub(super) const fn window() -> IatWindow {
+    IatWindow::new(WP, WF)
+}
 
 pub(super) const ALPHABET: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";

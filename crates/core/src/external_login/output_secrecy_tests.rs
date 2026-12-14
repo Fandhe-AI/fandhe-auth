@@ -333,4 +333,17 @@ fn registry_values_are_fresh_per_call() {
     assert!(hex(&[1, 2], false) == "0102");
 }
 
-// TODO(TASK-724): AuthEvent に種別を足したら、この登録簿の走査を各種別に掛ける（HOST-10・HOST-13）。
+// HOST-13: 外部ログインの種別の表示に登録簿の値が出ない。欄が無いので列挙子名だけの確認で、AAUD-30 を満たしたことではない。
+#[test]
+fn host_13_external_login_event_kinds_do_not_print_secrets() {
+    use crate::auth_event_sink::AuthEvent as E;
+    let reg = registry();
+    let mut outs = Vec::new();
+    outs.extend(dumps(&E::ExternalLoginStarted {}));
+    outs.extend(dumps(&E::ExternalLoginBeginRejected {}));
+    outs.extend(dumps(&E::ExternalLoginSucceeded {}));
+    outs.extend(dumps(&E::ExternalLoginCompletionRejected {}));
+    assert_clean("external-login-events", &outs, &reg);
+}
+
+// TODO(TASK-752): 欄が入ったら、欄の値ごとの走査と値・長さへの非依存（assert_value_independent）に広げる。
