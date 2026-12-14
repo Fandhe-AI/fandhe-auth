@@ -6,17 +6,20 @@
 //! 依存しないもの: ランタイム・I/O・ログ（`DPOL-1`・`HOST-22`）。形は `HOST-21` の追記（`D-2026-11-21-8`）に従い、
 //! I/O を伴うポートは `async fn` 相当の trait とする。`dyn` の取り方は未決（`TASK-714`）。
 //!
-//! 本段（`TASK-724` 1/10）で扱わないもの:
-//! 失敗の扱い（`HOST-12`。#5276）、
-//! `AuthEvent` の種別（`HOST-13`。#5277〜#5280）、代替アダプター（#5281）、契約テスト（`HOST-24`。#5282）、
+//! 失敗した試行の記録の失敗は [`record_attempt`] が戻り値で返す（`TASK-724` 3/10。`HOST-12`）。
+//! 扱わないもの: `AuthEvent` の種別（`HOST-13`。#5277〜#5280）、代替アダプター（#5281）、契約テスト（`HOST-24`。#5282）、
 //! `HostDeps`（`HOST-21`）。`AAUD-30` の走査（`HOST-10` の操作の後半）も作らない。
 //! 契約の中で書く記録（`HOST-11`）は [`crate::db_contract::Recorded`] が受け持つ。
 //! この module があっても `HOST-10`〜`HOST-13` を満たしたことにはならない。
 //!
 //! 名前・置き場・種別の集合・空の `AuthEvent` という形は提案で、人の確認待ち（ACPT-7）。
 
+mod attempt;
+
 use std::fmt;
 use std::future::Future;
+
+pub use attempt::{AttemptOutcome, RefusedOutcome, record_attempt};
 
 /// 送る内容の型。本体が所有する（`HOST-10`）。
 ///
@@ -52,7 +55,8 @@ pub enum AuthEvent {}
 ///
 /// 欄（文字列・原因・`source`）を持たない（`SECR-23`）。名前は `AUDB-5` の `StoreError` と
 /// `OutboundError::Timeout` に揃える。この種別を利用者への応答に出さない（`THRT-25`。外向きの形は変えない）。
-/// 期限切れの成否の扱いと、操作別の拒否・継続の表は組込み先の担当（`Q-2026-10-30-18`）で、#5276 に送る。
+/// 種別は [`record_attempt`] が畳まず返す。操作別の拒否・継続の表と再送は組込み先の担当（`Q-2026-10-30-18`）。
+/// `Timeout`・`Unknown` は記録されていないと断定しない。
 ///
 /// 外の crate では網羅の `match` を書けない。
 ///
