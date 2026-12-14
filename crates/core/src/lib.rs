@@ -76,7 +76,7 @@ pub mod signing_alg;
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until placement and publicity are decided by a human (TASK-786 1/10 section 5); probe lands in #5688"
+        reason = "crate-private until placement and publicity are decided by a human (TASK-786 1/10 section 5); probe skeleton is in; caller lands after placement is decided; single-flight in #5689"
     )
 )]
 mod status_observer;

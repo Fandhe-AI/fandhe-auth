@@ -10,10 +10,12 @@
 //! issuance の M15-1 は `issuance_m15_1`（TASK-604 6/6）。
 //! session の M12-1 は `session_m12_1`（TASK-598 4/4）。
 //! session の A-C1 は `session_a_c1`（TASK-795 5/6）。
+//! external の変異は `external_m83`（TASK-800 5/6）。
 //! signing_key の M17-1・M17-2 は `signing_key_m17`（TASK-600 6/6）。
 
 mod credential_m1_1;
 mod device_request_m5_1;
+mod external_m83;
 mod frame;
 mod frame_tests;
 mod issuance_m15_1;
