@@ -132,7 +132,66 @@ E1・E5 は 4/6、E4 は 4/6 か 5/6、E6 は 5/6、`list` だけのケース（
 
 ## 5/6 変異（#5378）
 
-未記入（#5378 で埋める）。
+対象は E6（`AUDB-83` の操作 (6) の 3 種の変異の検知。`AUDB-4`）。自動運転で伺えなかったため、**利用者の承認は得ていない仮の形で、決定ではない**（`ACPT-7`）。
+`AUDB-83` は検討中のままで、この節は充足を主張しない。〔モック〕の検知で、充足・確定の根拠にしない（`AUDB-6`）。spec の pin `9d9f12c` で `AUDB-83` の行を原文で読んだ。
+
+### 足したもの（すべて仮称）
+
+- `crates/db-tests/tests/mutation/external_m83.rs`: 対照と変異 6 件の模擬の `ExternalStore`。往復ごとに順を譲り、結果は毎回同じ（`AUDB-15`）。
+- `frame.rs` の `Shape` に `DropsField`・`DropsListedEntries` を足した。`SplitReadThenWrite` は `put` にも当てる。
+- 変異の表（id・shape・狙いのケース）:
+
+| id | shape | 狙い |
+| --- | --- | --- |
+| `m83-drop-map` | `DropsField`（`authn_context_map` を空にする） | `roundtrip` |
+| `m83-drop-plugin` | `DropsField`（`plugin_id` を固定の目印に置き換える） | `roundtrip` |
+| `m83-drop-method` | `DropsField`（`method` を OIDC に置き換える） | `roundtrip` |
+| `m83-list-drop-last` | `DropsListedEntries`（最後の 1 件を返さない） | `list-all`・`roundtrip` |
+| `m83-list-drop-saml` | `DropsListedEntries`（SAML を返さない） | `list-all`・`roundtrip` |
+| `m83-split-put` | `SplitReadThenWrite`（`put` を読んでから書く 2 往復に分ける） | `concurrent-put` |
+
+- 「落とす」は、型に省略できる欄が無いので固定の値への置き換えとして書いた（書き手の読み）。落とす対象は `connection_id` を除く 3 項目の全部。
+
+### 検知の結果（実測。不合格になったケース id は assert で完全一致に固定）
+
+| 試験 | 実装 | 結果 |
+| --- | --- | --- |
+| `control_passes_contract_table` | 対照 | 6 件とも合格 |
+| `control_as_mutant_is_undetected` | 対照を変異として当てる | 未検知（枠の健全性） |
+| `drop_map`・`drop_plugin`・`drop_method` の各 `_is_detected` | 項目を落とす 3 件 | 検知。`reput-idempotent`・`concurrent-put`・`roundtrip` が不合格 |
+| `list_drop_last`・`list_drop_saml` の各 `_is_detected` | list を落とす 2 件 | 検知。`list-empty` 以外の 5 件が不合格 |
+| `split_put_is_detected` | `put` を 2 往復に分けた版 | 検知。`concurrent-put` だけが不合格 |
+| `split_put_is_correct_sequentially` | 分けた版を 1 本ずつ呼ぶ | 再 `put` でも件数 1（自明に壊れた変異ではない） |
+| `drops_are_effective_on_the_first_put` | 項目を落とす 3 件 | 最初の `put` の直後から値が違う |
+| `summary_records_external_m83` | - | 6 件を流し、未検知 0 |
+
+### ほかの変異の検知が下がっていないこと
+
+- 既存の変異のモジュールは無変更。`frame.rs` は `Shape` の列挙子 2 つと doc の 1 行、`main.rs` は `mod` と注の 1 行ずつの追加だけ。
+- 変異の試験の数は、この段の前の 76 件から後の 87 件へ、`external_m83.rs` の 11 件だけ増えた。
+
+### 実行の結果（事実。合否の判定ではない）
+
+- 実行: 2026-12-14、`cargo test -p fandhe-auth-db-tests --locked --test mutation`、87 passed・0 failed。
+- 実行: 2026-12-14、同 `--test external_fake`、16 passed・0 failed。同 `--test contract_domains`、12 passed・0 failed。
+- 実行: 2026-12-14、`make lint`・`make test`・`make check` とも終了コード 0。
+
+### 残り（足していないもの）
+
+- E4（失敗の注入。操作 (4)）: **未充足**。戻り値だけの契約テストでは `put` の途中の失敗を注入できず、部分的な登録が `list` に出ないことも観測できない。
+  試験専用の注入の口を db-tests に足すと契約の面が増え、人の確認が要るため、自動運転では足していない。組込み先の試験と 6/6 の手順の前提に引き継ぐ。足すかは人が決める。
+- 受け入れ条件の「更新の場合」（P5）は 4/6 の節のとおり未充足（`Q-2026-11-02-13`）。
+- PostgreSQL と組込み先の実装には当てていない（未検証）。全数の常設は `TASK-627`、提供形は `TASK-718`。
+
+### 注
+
+- 変異は `tests/` の中だけにあり、feature・環境変数では有効にならない（`DPOL-31`）。不合格の理由にはケース id と固定の文言だけを入れ、ID・値は入れない（`SECR-23`〜`27`）。
+
+### 人が確かめる点
+
+- `Shape` の名前・変異の id（仮称）。
+- 「落とす」を固定の値への置き換えと読んだこと、落とす対象を 3 項目にしたこと。
+- E4 を未充足として残し、注入の口を足さなかったこと。
 
 ## 6/6 手順の文書（#5379）
 
