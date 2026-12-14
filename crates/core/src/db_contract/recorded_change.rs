@@ -8,7 +8,7 @@
 
 /// 同じ単位で残す記録の種別（`HOST-11` の前提と 2026-10-31 追記が挙げる操作）。
 ///
-/// `AuthEvent` の種別との重なりは人が確かめる。`PrincipalCreation` は `HOST-11` により契約の中で記録し、`AuthEvent` に入れていない（`LIFE-15` との食い違いは人の確認待ち）。
+/// `AuthEvent` の種別との重なりは人が確かめる。`Link`・`Unlink` は契約の中で記録し、`AuthEvent` には成功の種別を置かず拒否の種別（`ExternalIdentityLinkRejected`・`ExternalIdentityUnlinkRejected`）だけを置く（人の確認待ち）。`PrincipalCreation` は `HOST-11` により契約の中で記録し、`AuthEvent` に入れていない（`LIFE-15` との食い違いは人の確認待ち）。
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChangeKind {

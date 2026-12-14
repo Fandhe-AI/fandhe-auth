@@ -7,8 +7,9 @@
 //! I/O を伴うポートは `async fn` 相当の trait とする。`dyn` の取り方は未決（`TASK-714`）。
 //!
 //! 失敗した試行の記録の失敗は [`record_attempt`] が戻り値で返す（`TASK-724` 3/10。`HOST-12`）。
-//! 外部ログインの種別は `TASK-724` 5/10 で足した（欄は `TASK-752` で足す）。
-//! 扱わないもの: `AuthEvent` の欄と連結・解除・認証方式の種別（`HOST-13`。#5279〜#5280）、代替アダプター（#5281）、契約テスト（`HOST-24`。#5282）、
+//! 外部ログインの種別は `TASK-724` 5/10、連結・解除の拒否の種別は 6/10 で足した（欄は `TASK-752` で足す）。
+//! 連結・解除の成功は `HOST-11` により契約の中で記録する（`ChangeKind::Link`・`Unlink`）。
+//! 扱わないもの: `AuthEvent` の欄と認証方式の種別（`HOST-13`。#5280）、代替アダプター（#5281）、契約テスト（`HOST-24`。#5282）、
 //! `HostDeps`（`HOST-21`）。`AAUD-30` の走査（`HOST-10` の操作の後半）も作らない。
 //! 契約の中で書く記録（`HOST-11`）は [`crate::db_contract::Recorded`] が受け持つ。
 //! この module があっても `HOST-10`〜`HOST-13` を満たしたことにはならない。
@@ -25,7 +26,7 @@ pub use attempt::{AttemptOutcome, RefusedOutcome, record_attempt};
 /// 送る内容の型。本体が所有する（`HOST-10`）。
 ///
 /// 種別の集合は提案で、人の確認待ち（ACPT-7）。出典は各列挙子の doc。
-/// `HOST-11` により契約の中で記録する本人の作成（`LIFE-15`）と、spec に種別名の無い管理操作の拒否（`HOST-15`）は入れない。
+/// `HOST-11` により契約の中で記録する本人の作成（`LIFE-15`）・連結・解除の成功と、spec に種別名の無い管理操作の拒否（`HOST-15`）は入れない。
 ///
 /// どの列挙子も欄を持たず、`#[non_exhaustive]` で crate の外から作れない。欄は追跡先の TASK で足す（互換を保つ追加。`LIB-22`）。
 /// 欄は `HOST-13` の「含めてよい項目」に限り、秘密値の型・任意の `String`・JSON を持たない。識別子・理由コードは列挙された型で持つ（`SECR-23`）。
@@ -52,6 +53,8 @@ pub use attempt::{AttemptOutcome, RefusedOutcome, record_attempt};
 ///         AuthEvent::ExternalLoginBeginRejected { .. } => 7,
 ///         AuthEvent::ExternalLoginSucceeded { .. } => 8,
 ///         AuthEvent::ExternalLoginCompletionRejected { .. } => 9,
+///         AuthEvent::ExternalIdentityLinkRejected { .. } => 10,
+///         AuthEvent::ExternalIdentityUnlinkRejected { .. } => 11,
 ///     }
 /// }
 /// ```
@@ -133,6 +136,17 @@ pub enum AuthEvent {
     // TODO(TASK-752): 理由コードの欄（`CompleteRejectReason` の公開の範囲は人が決める）
     #[non_exhaustive]
     ExternalLoginCompletionRejected {},
+    /// 外部 Identity の連結の拒否（`HOST-13`・`IDLK-7`。例は `IDLK-2`・`IDLK-5`・`IDLK-6`）。失敗の試行。
+    ///
+    /// 検証を通った後の連結の判定の段の拒否。完了の検証の段は [`Self::ExternalLoginCompletionRejected`]。
+    /// 両者を畳むかは人が決める。
+    // TODO(TASK-752): 本人の内部 ID・接続 ID・理由コードの欄（`IDLK-7` の「外部 Identity の内部 ID」と `HOST-13` の「含めてよい項目」の差は人に伺う）
+    #[non_exhaustive]
+    ExternalIdentityLinkRejected {},
+    /// 外部 Identity の解除の拒否（`HOST-13`・`IDLK-7`。例は `IDLK-9`）。失敗の試行。
+    // TODO(TASK-752): 本人の内部 ID・接続 ID・理由コードの欄
+    #[non_exhaustive]
+    ExternalIdentityUnlinkRejected {},
 }
 
 /// 送出の失敗の種別（`HOST-5`・`HOST-12` の追記、`D-2026-11-21-8`）。種別の集合は提案。
@@ -212,7 +226,7 @@ pub trait AuthEventSink: Send + Sync {
 mod tests {
     use super::*;
 
-    fn all_events() -> [AuthEvent; 10] {
+    fn all_events() -> [AuthEvent; 12] {
         [
             AuthEvent::Rejected {},
             AuthEvent::CounterRegression {},
@@ -224,6 +238,8 @@ mod tests {
             AuthEvent::ExternalLoginBeginRejected {},
             AuthEvent::ExternalLoginSucceeded {},
             AuthEvent::ExternalLoginCompletionRejected {},
+            AuthEvent::ExternalIdentityLinkRejected {},
+            AuthEvent::ExternalIdentityUnlinkRejected {},
         ]
     }
 
@@ -239,6 +255,8 @@ mod tests {
             AuthEvent::ExternalLoginBeginRejected {} => "HOST-13/PLG-23",
             AuthEvent::ExternalLoginSucceeded {} => "HOST-13/IDLK-7",
             AuthEvent::ExternalLoginCompletionRejected {} => "HOST-13/PLG-32",
+            AuthEvent::ExternalIdentityLinkRejected {}
+            | AuthEvent::ExternalIdentityUnlinkRejected {} => "HOST-13/IDLK-7",
         }
     }
 
@@ -267,9 +285,20 @@ mod tests {
             "ExternalLoginBeginRejected",
             "ExternalLoginSucceeded",
             "ExternalLoginCompletionRejected",
+            "ExternalIdentityLinkRejected",
+            "ExternalIdentityUnlinkRejected",
         ]) {
             assert_eq!(format!("{e:?}"), name);
             assert_eq!(format!("{e:#?}"), name);
+        }
+    }
+
+    #[test]
+    fn link_and_unlink_successes_are_not_auth_events() {
+        // HOST-11: 成功は契約の中で記録し、sink の種別に置かない。
+        for e in all_events() {
+            let n = format!("{e:?}");
+            assert!(!n.ends_with("Linked") && !n.ends_with("Unlinked"), "{n}");
         }
     }
 
