@@ -4,7 +4,7 @@
 //! （仮称 `AuthConfig::validate`）を呼ぶ。実際の値の保持と読み込み（環境変数・ファイル）は組込み先の担当で、本体は行わない
 //! （`HOST-17`・`HOST-22`・`A-2026-10-30-6`・`D-2026-10-30-1`・`LIB-1`）。
 //! 本体に置く数値は、出典が本体の各領域の ID を持つものだけ（`HOST-17` の線引き）。想定する最大の分断の長さ B は
-//! 組込み先の値で複製しない（`HOST-19`）。未決の値（`IDLK-22` の期限・`RVPG-62` の周期と有効期間・`PLG-4` の外部ログインの期限）は
+//! 組込み先の値で複製しない（`HOST-19`）。未決の値（`IDLK-22` の期限・`RVPG-62` の周期と有効期間・`PLG-4` の外部ログインの期限・`AUDB-23` の outbox の貸出の期限）は
 //! 既定値を置かず未設定（`None`）で表し、未設定のまま検査に渡れば拒否される形にする（拒否の実装は #5294）。
 //!
 //! この型の値は検証前のデータで、境界の合格を意味しない。秘密値は持たず、接続 ID などの参照で表して
@@ -27,7 +27,7 @@
 //! assert_eq!(c.max_partition(), Some(Duration::from_secs(60)));
 //! assert_eq!(c.first_passkey_grant_ttl(), None);
 //! ```
-//! 欄は非公開で構造体リテラルから作れない。次の `compile_fail` は 7 欄すべてを書き、落ちる理由を欄の非公開（E0451）
+//! 欄は非公開で構造体リテラルから作れない。次の `compile_fail` は 8 欄すべてを書き、落ちる理由を欄の非公開（E0451）
 //! だけにしてある。ただし誤りの番号は照合されず、別の理由の誤りでも通る弱い確認なので、欄の名前・型を変えたらこの例も直す。
 //! ```compile_fail
 //! use fandhe_auth_core::auth_config::AuthConfig;
@@ -40,6 +40,7 @@
 //!     status_probe_interval: None,
 //!     status_snapshot_max_age: None,
 //!     external_login_flow_ttl: None,
+//!     outbox_lease: None,
 //! };
 //! ```
 
@@ -63,10 +64,11 @@ pub struct AuthConfig {
     status_probe_interval: Option<Duration>,
     status_snapshot_max_age: Option<Duration>,
     external_login_flow_ttl: Option<Duration>,
+    outbox_lease: Option<Duration>,
 }
 
 impl AuthConfig {
-    /// 既定値の設定を返す。R・F は 7 日、他の 5 欄は未設定（`RVPG-30`・`HOST-19`・`IDLK-22`・`RVPG-62`・`PLG-4`）。
+    /// 既定値の設定を返す。R・F は 7 日、他の 6 欄は未設定（`RVPG-30`・`HOST-19`・`IDLK-22`・`RVPG-62`・`PLG-4`・`AUDB-23`）。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -77,6 +79,7 @@ impl AuthConfig {
             status_probe_interval: None,
             status_snapshot_max_age: None,
             external_login_flow_ttl: None,
+            outbox_lease: None,
         }
     }
 
@@ -129,6 +132,14 @@ impl AuthConfig {
         self
     }
 
+    /// outbox の貸出の期限の長さ（`AUDB-22`・`AUDB-23`）を設定する。値は組込み先が設定で渡し、既定値は無い
+    /// （可用性の目標と失効の伝播の条件から決める。`HOST-17`・`HOST-19`）。
+    #[must_use]
+    pub fn with_outbox_lease(mut self, value: Duration) -> Self {
+        self.outbox_lease = Some(value);
+        self
+    }
+
     /// 再送の打ち切りの時間 R。
     #[must_use]
     pub fn notice_retry_cutoff(&self) -> Duration {
@@ -169,6 +180,14 @@ impl AuthConfig {
     #[must_use]
     pub fn external_login_flow_ttl(&self) -> Option<Duration> {
         self.external_login_flow_ttl
+    }
+}
+
+impl AuthConfig {
+    /// outbox の貸出の期限の長さ。未設定は `None`。
+    #[must_use]
+    pub fn outbox_lease(&self) -> Option<Duration> {
+        self.outbox_lease
     }
 }
 
