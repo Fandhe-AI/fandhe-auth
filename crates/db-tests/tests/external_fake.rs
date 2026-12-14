@@ -3,6 +3,7 @@
 
 use fandhe_auth_core::db_contract::{ExternalRegistration, ExternalStore, Rejection, StoreError};
 use fandhe_auth_core::external_login::{ConnectionId, PluginId};
+use fandhe_auth_core::plugin_registry::ExternalAuthMethod;
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::runner::{Report, run_cases};
 use std::collections::BTreeMap;
@@ -51,6 +52,14 @@ enum Mode {
     DropsMapOnReput,
     /// `list` が失敗する。
     ListFails,
+    /// 空のとき `list` が保存していない登録を 1 件返す。
+    PhantomWhenEmpty,
+    /// 空のとき `list` が `Unknown` で失敗する。
+    EmptyListErrs,
+    /// `list` が最後の 1 件を落とす。
+    ListDropsOne,
+    /// `list` が先頭の 1 件を 2 回返す。
+    ListDuplicatesOne,
 }
 
 struct Fake(Mode, Mutex<Vec<ExternalRegistration>>);
@@ -86,7 +95,11 @@ impl ExternalStore for Fake {
             Mode::Correct
             | Mode::CorrectRejectsDup
             | Mode::RetryableOnReput
-            | Mode::DropsMapOnReput => {
+            | Mode::DropsMapOnReput
+            | Mode::PhantomWhenEmpty
+            | Mode::EmptyListErrs
+            | Mode::ListDropsOne
+            | Mode::ListDuplicatesOne => {
                 let mut m = self.1.lock().expect("lock");
                 if !has(&m, reg.connection_id()) {
                     m.push(reg.clone());
@@ -116,10 +129,28 @@ impl ExternalStore for Fake {
     fn list_connection_registrations(
         &self,
     ) -> impl Future<Output = Result<Vec<ExternalRegistration>, StoreError>> + Send {
-        std::future::ready(if matches!(self.0, Mode::ListFails) {
-            Err(StoreError::Unknown)
-        } else {
-            Ok(self.1.lock().expect("lock").clone())
+        let stored = self.1.lock().expect("lock").clone();
+        std::future::ready(match self.0 {
+            Mode::ListFails => Err(StoreError::Unknown),
+            Mode::EmptyListErrs if stored.is_empty() => Err(StoreError::Unknown),
+            Mode::PhantomWhenEmpty if stored.is_empty() => ConnectionId::new("audb83-phantom")
+                .and_then(|id| PluginId::new("audb83-plugin").map(|p| (id, p)))
+                .map(|(id, p)| {
+                    vec![ExternalRegistration::new(
+                        id,
+                        p,
+                        ExternalAuthMethod::Oidc,
+                        BTreeMap::new(),
+                    )]
+                })
+                .map_err(|_| StoreError::Unknown),
+            Mode::ListDropsOne => Ok(stored[..stored.len().saturating_sub(1)].to_vec()),
+            Mode::ListDuplicatesOne => {
+                let mut v = stored.clone();
+                v.extend(stored.first().cloned());
+                Ok(v)
+            }
+            _ => Ok(stored),
         })
     }
 }
@@ -145,17 +176,19 @@ fn failed_ids(r: &Report) -> Vec<&'static str> {
 
 const REPUT: &str = "AUDB-83/reput-idempotent";
 const CONCURRENT: &str = "AUDB-83/concurrent-put";
+const LIST_EMPTY: &str = "AUDB-83/list-empty";
+const LIST_ALL: &str = "AUDB-83/list-all";
 
 #[test]
 fn correct_store_passes() {
     let r = run(Mode::Correct);
-    assert_eq!((r.executed(), r.failed()), (2, 0));
+    assert_eq!((r.executed(), r.failed()), (4, 0));
 }
 
 #[test]
 fn store_rejecting_duplicates_passes() {
     let r = run(Mode::CorrectRejectsDup);
-    assert_eq!((r.executed(), r.failed()), (2, 0));
+    assert_eq!((r.executed(), r.failed()), (4, 0));
 }
 
 #[test]
@@ -183,7 +216,31 @@ fn store_dropping_the_map_on_reput_fails_the_reput_case() {
 }
 
 #[test]
-fn store_failing_list_fails_both_cases() {
+fn store_failing_list_fails_all_cases() {
     let r = run(Mode::ListFails);
-    assert_eq!(failed_ids(&r), [CONCURRENT, REPUT]);
+    assert_eq!(failed_ids(&r), [CONCURRENT, LIST_ALL, LIST_EMPTY, REPUT]);
+}
+
+#[test]
+fn store_listing_a_phantom_entry_fails_the_empty_case() {
+    let r = run(Mode::PhantomWhenEmpty);
+    assert!(failed_ids(&r).contains(&LIST_EMPTY));
+}
+
+#[test]
+fn store_erring_on_empty_list_fails_the_empty_case() {
+    let r = run(Mode::EmptyListErrs);
+    assert!(failed_ids(&r).contains(&LIST_EMPTY));
+}
+
+#[test]
+fn store_dropping_one_listed_entry_fails_the_list_all_case() {
+    let r = run(Mode::ListDropsOne);
+    assert!(failed_ids(&r).contains(&LIST_ALL));
+}
+
+#[test]
+fn store_listing_an_entry_twice_fails_the_list_all_case() {
+    let r = run(Mode::ListDuplicatesOne);
+    assert!(failed_ids(&r).contains(&LIST_ALL));
 }
