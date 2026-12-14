@@ -196,7 +196,7 @@ D11 は `iat` が `[now - Wp, now + Wf]`（両端を含む）のとき受理す�
   - `cargo deny fetch` 終了コード 0、`scripts/check-audit-config.sh fetch|no-fetch` 終了コード 0（承認済みの設定は無し）。
   - `cargo deny --locked check --disable-fetch`: advisories・bans・sources は ok、licenses は FAILED（終了コード 4）。`deny.toml` が無い（TASK-668）ため、`ring` を足していない `main` でも同じく FAILED で、この変更で増えた失敗ではない。許可リストの例外は足していない。
   - `cargo-audit audit --file Cargo.lock`・`--no-fetch` とも終了コード 0（検出の表示なし）。`git diff --exit-code Cargo.lock` は 0（`Cargo.lock` の差分は `ring` の依存の行の追加だけで、`ring` 0.17.14 は他の crate の経由で既に木にある）。
-  - `cargo tree --locked -p fandhe-auth-core -e normal,build -i ring`: `nothing to print`（core の本番の木に入らない）。`rsa` の逆引きは今回の変更の対象外。
+  - `cargo tree --locked -p fandhe-auth-core -e normal,build -i ring`: `nothing to print`（core の本番の木に入らない）。`rsa` ほかの禁止・注意の依存の逆引きは下の表。
   - 上の DPOL の未評価の項目と、`ring` を試験専用に採ることの人の判定は残り（下の表）。
 
 ### 依存の追加の確認（参考結果）
