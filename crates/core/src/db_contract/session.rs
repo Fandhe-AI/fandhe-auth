@@ -1,11 +1,149 @@
-//! 領域「認証セッション」の契約 trait（TASK-584 2/8。AUDB-1）。
+//! 領域「認証セッション」の契約 trait（TASK-584 2/8・TASK-598 1/4。AUDB-1・AUDB-21）。
 //!
-//! 名前は仮称で人の確認待ち。操作は後続の段（TASK-598・TASK-213）で足す。
+//! 名前・型・操作の形はすべて仮称で人の確認待ち（ACPT-7）。型を置いただけで AUDB-21 を満たしたことにはならず、
+//! 満たすかは DB ごとの実装（組込み先）と契約テスト（#756・#757）で確かめる。
 
-// TODO(TASK-598): 認証セッションの操作を足す（原子的な操作の名前は領域の意味で付ける）。
+use std::fmt;
+use std::future::Future;
+
+use fandhe_auth_secret::SecretString;
+
+use super::{Recorded, StoreError};
+
+/// 認証セッションの内部識別子（不透明な文字列。仮称）。
+///
+/// セッション値そのものを入れない（SESS-2・SECR-23）。空は作れない。秘密値の型で持ち（SECR-15・SECR-30）、
+/// 取り出しは [`SessionId::expose`] だけ（SECR-16）。`Debug` は値を出さない。
+/// DB 実装が列の値として取り出す経路は、人の判断が出るまで「要確認」（SECR-16・ACPT-7）。
+///
+/// 等値比較は持たない（`SecretString` が `PartialEq` を持たないため。SECR-10）。`expose()` の `&str` 同士の比較で
+/// 照合せず、列の値との照合は DB の条件付き更新の中で行う。定数時間の比較が要るかと置き場は未定（TASK-598 の計画で決める。決める人は利用者）。
+#[derive(Clone)]
+pub struct SessionId(SecretString);
+
+impl SessionId {
+    /// 空なら `None`。
+    pub fn new(value: impl Into<String>) -> Option<Self> {
+        let value = value.into();
+        if value.is_empty() {
+            None
+        } else {
+            Some(Self(SecretString::new(value)))
+        }
+    }
+
+    /// 値を明示的に取り出す唯一の経路（SECR-16）。照合・保存の直前だけで呼ぶ。
+    pub fn expose(&self) -> &str {
+        self.0.expose()
+    }
+}
+
+impl fmt::Debug for SessionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SessionId(..)")
+    }
+}
+
+/// セッションの失効 1 件（仮称）。欄は private。失効の時刻は呼び出し側が渡す（AUDB-16）。
+#[derive(Debug, Clone)]
+pub struct SessionRevocation {
+    id: SessionId,
+    at_ms: i64,
+}
+
+impl SessionRevocation {
+    /// 失効の対象と時刻（UTC ミリ秒）から作る。
+    pub fn new(id: SessionId, at_ms: i64) -> Self {
+        Self { id, at_ms }
+    }
+
+    /// 失効の対象。
+    pub fn id(&self) -> &SessionId {
+        &self.id
+    }
+
+    /// 失効の時刻（UTC ミリ秒）。
+    pub fn at_ms(&self) -> i64 {
+        self.at_ms
+    }
+}
+
 /// 認証セッションの永続化の契約（仮称。人の確認待ち）。
 ///
 /// 全領域を受ける汎用の読み書きの口ではない（AUDB-1）。共有して使う前提を `Send + Sync` で表す。
 ///
+/// 破壊的変更（TASK-598 1/4）: `touch_session`・`revoke_session` は既定の実装の無い必須メソッドで、
+/// 既存の実装者は 2 操作を足さないとコンパイルできない（HOST-23）。失効の操作の形は TASK-602 で変わりうる。
+///
 /// 原子的な単位: 延長は未失効のときだけの 1 つの条件付きの更新、失効も 1 更新（AUDB-21）。
-pub trait SessionStore: Send + Sync {}
+///
+/// ```
+/// use fandhe_auth_core::db_contract::{Recorded, SessionId, SessionRevocation, SessionStore, StoreError};
+/// struct Unit;
+/// impl SessionStore for Unit {
+///     fn touch_session(
+///         &self,
+///         _id: &SessionId,
+///         _now_ms: i64,
+///     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+///         std::future::ready(Ok(()))
+///     }
+///     fn revoke_session(
+///         &self,
+///         _revocation: Recorded<SessionRevocation>,
+///     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+///         std::future::ready(Ok(()))
+///     }
+/// }
+/// ```
+///
+/// 操作は必須で、本体の無い実装は通らない（既定の実装で緩めない。HOST-23）。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::db_contract::SessionStore;
+/// struct Unit;
+/// impl SessionStore for Unit {}
+/// ```
+// TODO(TASK-602): 失効と通知の記録（outbox）を 1 つの操作にする（AUDB-62）。失効の操作の形が変わりうる。
+pub trait SessionStore: Send + Sync {
+    /// セッションを延長する（`last_active_at` の更新。SESS-20・AUDB-21）。
+    ///
+    /// - 条件: 1 つの条件付き更新の 1 文で、未失効かつ `now_ms < expires_at`（絶対期限）のときだけ
+    ///   `last_active_at` を更新する。値は小さくしない（`now_ms` が記録より前なら変えない）。
+    ///   読んでから書く 2 往復に割らず、行全体を書き戻さない（AUDB-2・AUDB-3・DPOL-37）。
+    /// - 不変: 絶対期限・作成時刻・`auth_time` は変えない（SESS-18）。
+    /// - 時刻: 引数の `now_ms` だけで判定し、DB・プロセスの時計を読まない（AUDB-16）。`now_ms == expires_at` は期限切れ。
+    /// - 拒否: 失効済み・期限切れ・未知の ID は区別せず同じ
+    ///   [`StoreError::Rejected`]（[`Rejection::Expired`](super::Rejection::Expired)）を返し、どの行も変えない
+    ///   （SESS-21・THRT-25）。再試行しない（AUDB-30）。成否不明は `Unknown`（AUDB-28）。
+    ///
+    /// 呼び出し側の義務: 同じ `now_ms` で有効と判定した認証の後にだけ呼ぶ。間引き（`T_touch`。SESS-20）は
+    /// 呼び出し側が読んだ `last_active_at` で行い、この操作の条件は変えない。
+    ///
+    /// 未決（決める人は利用者。TASK-598 の計画で伺う）: 無操作の期限（SESS-19）を条件に入れるか、
+    /// 間引きの置き場（SESS-20 の置き場の追記との揃え方）。一様の拒否の種別（THRT-25 は種別を 1 つに揃えることだけを求める）は
+    /// 本書では `Expired` を仮置きするが、決まるまで実装側が従うべき必須要件にしない。
+    fn touch_session(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// セッションを失効させる（AUDB-21。失効は HOST-11 の同じ単位の記録の対象）。
+    ///
+    /// - 条件: `revoked_at` が無い行にだけ `revoked_at = at_ms` を立てる 1 文の条件付き更新。
+    ///   既に立っている値は動かさない（最初の失効の時刻を保つ）。
+    /// - 記録: 状態の変更と [`Recorded`] の記録を 1 つの原子的な操作で書く。記録を書けないときは操作ごと失敗にし、
+    ///   状態を残さない（HOST-11・HOST-12）。呼び出し側は種別に `ChangeKind::Revocation` を含める（型では縛れない）。
+    /// - 結果: 状態を変えたら `Ok(())`。未知の ID・失効済みは区別せず同じ
+    ///   [`StoreError::Rejected`]（[`Rejection::AlreadyConsumed`](super::Rejection::AlreadyConsumed)）を返し、行も記録も変えない。
+    ///   呼んだ後にその ID の未失効の行は残らない。
+    /// - 誤り: DB の誤りコード・問い合わせ文・ロックを出さない（AUDB-5）。時刻は引数だけ（AUDB-16）。
+    ///
+    /// 未決（決める人は利用者。TASK-598 の計画で伺う）: 一様の拒否の種別。本書では `AlreadyConsumed` を仮置きするが、
+    /// 決まるまで必須要件にせず、未知と失効済みで差が出ないこと（THRT-25）だけを要件とする。
+    fn revoke_session(
+        &self,
+        revocation: Recorded<SessionRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+}
