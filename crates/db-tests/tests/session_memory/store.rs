@@ -5,7 +5,9 @@
 //! AUDB-78 の充足の根拠にしない（ACPT-7）。系譜の資格情報（refresh など）はまだ持たない。
 //! 名前は仮称で人の確認待ち。
 
-use fandhe_auth_core::db_contract::{PrincipalId, SessionOrigin, SessionStore};
+use fandhe_auth_core::db_contract::{
+    PrincipalId, Recorded, SessionId, SessionOrigin, SessionRevocation, SessionStore, StoreError,
+};
 use std::sync::Mutex;
 
 // TODO(TASK-598): SessionId が契約に入ったら鍵の型を揃える。
@@ -73,5 +75,21 @@ impl std::fmt::Debug for MemorySessionStore {
     }
 }
 
-// 契約の操作は後続の段で足す。ここでは空の trait を満たすだけ。
-impl SessionStore for MemorySessionStore {}
+// 延長と失効の挙動は PostgreSQL 実装（TASK-598 2/4）が持つ。このメモリ実装は期限を持たないので、
+// 契約の操作は常に `Unknown` を返し、状態を変えない（安全側。HOST-12）。
+impl SessionStore for MemorySessionStore {
+    fn touch_session(
+        &self,
+        _id: &SessionId,
+        _now_ms: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+
+    fn revoke_session(
+        &self,
+        _revocation: Recorded<SessionRevocation>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}

@@ -85,7 +85,10 @@ fn touched_from_rows(rows: u64) -> Result<(), StoreError> {
 
 /// 失効の挿入行数（記録の件数ぶん）から契約の結果へ。未知と失効済みは区別しない（THRT-25）。
 fn revoked_from_rows(rows: u64, kinds_len: usize) -> Result<(), StoreError> {
-    if rows == 0 {
+    // 記録 0 件は更新だけが走って記録が残らない形なので、行数によらず成功にしない（HOST-11）。
+    if kinds_len == 0 {
+        Err(StoreError::Unknown)
+    } else if rows == 0 {
         Err(StoreError::Rejected(Rejection::AlreadyConsumed))
     } else if rows == kinds_len as u64 {
         Ok(())
@@ -185,6 +188,10 @@ impl SessionStore for PgSessionStore {
             // HOST-12: 未知の種別は記録できないので、DB に触れず失敗にする。
             let names = names.ok_or(StoreError::Unknown)?;
             let n = names.len();
+            // HOST-11: 記録 0 件では状態だけが変わるので、DB に触れず失敗にする。
+            if n == 0 {
+                return Err(StoreError::Unknown);
+            }
             sqlx::query(REVOKE)
                 .bind(hash)
                 .bind(at_ms)
@@ -229,6 +236,8 @@ mod tests {
             Err(StoreError::Rejected(Rejection::AlreadyConsumed))
         );
         assert_eq!(revoked_from_rows(1, 2), Err(StoreError::Unknown));
+        assert_eq!(revoked_from_rows(0, 0), Err(StoreError::Unknown));
+        assert_eq!(revoked_from_rows(1, 0), Err(StoreError::Unknown));
     }
 
     #[test]
