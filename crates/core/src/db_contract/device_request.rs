@@ -22,6 +22,8 @@ pub enum DeviceRequestState {
 }
 
 /// 状態を進める種類（AUDB-13）。`Expire` は渡した時刻で期限に達したことを表す（AUDB-16）。
+///
+/// 集合は 4 つで閉じている。契約テストで網羅の `match` を使うため `non_exhaustive` にしない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DeviceRequestStep {
     /// 承認する。
