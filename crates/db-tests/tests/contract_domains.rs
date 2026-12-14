@@ -164,9 +164,8 @@ fn every_domain_table_is_bound_to_its_trait_and_empty() {
         run(contract::session::cases()),
         run(contract::signing_key::cases()),
         run(contract::token::cases()),
-        run(contract::webauthn_state::cases()),
     ];
-    assert_eq!(all.len(), 12);
+    assert_eq!(all.len(), 11);
     for (report, calls) in all {
         assert_eq!((report.executed(), report.failed(), calls), (0, 0, 0));
     }
@@ -183,5 +182,12 @@ fn credential_table_has_one_case_and_unknown_is_a_failure() {
 fn device_request_table_has_one_case_and_unknown_is_a_failure() {
     // 成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::device_request::cases());
+    assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
+}
+
+#[test]
+fn webauthn_state_table_has_one_case_and_unknown_is_a_failure() {
+    // 保存の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::webauthn_state::cases());
     assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
 }
