@@ -28,7 +28,7 @@ use crate::dpop::thumbprint::Sha256Port;
 use crate::ports::{Rng, RngError};
 
 /// 入力ごとに番号を割り当てて 32 バイトに入れる代替。SHA-256 を計算しない（DPOL-47）。
-struct MapDigest(Mutex<Vec<SecretString>>);
+pub(super) struct MapDigest(pub(super) Mutex<Vec<SecretString>>);
 
 impl Sha256Port for MapDigest {
     fn digest(&self, input: &[u8]) -> [u8; 32] {
@@ -46,16 +46,16 @@ impl Sha256Port for MapDigest {
 }
 
 /// 開始で受けた `code_challenge` を覚え、交換で渡された verifier から同じ手順で challenge を作って照らす模擬の IdP。
-struct MockIdp<'a> {
+pub(super) struct MockIdp<'a> {
     digest: &'a MapDigest,
     expected: Mutex<Option<String>>,
     force_err: Option<PluginError>,
-    calls: AtomicUsize,
+    pub(super) calls: AtomicUsize,
     received: Mutex<Vec<SecretString>>,
 }
 
 impl<'a> MockIdp<'a> {
-    fn new(digest: &'a MapDigest) -> Self {
+    pub(super) fn new(digest: &'a MapDigest) -> Self {
         Self {
             digest,
             expected: Mutex::new(None),
@@ -65,7 +65,7 @@ impl<'a> MockIdp<'a> {
         }
     }
 
-    fn expect_challenge_of(&self, out: &BeginOutcome) {
+    pub(super) fn expect_challenge_of(&self, out: &BeginOutcome) {
         *self.expected.lock().unwrap() = Some(out.code_challenge().as_str().to_string());
     }
 }
