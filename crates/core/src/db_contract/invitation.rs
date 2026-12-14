@@ -119,7 +119,7 @@ impl fmt::Debug for InvitationRedemption {
 /// use fandhe_auth_core::db_contract::{CredentialId, InvitationRedemption, PresentedInvitation, PrincipalId};
 /// use fandhe_auth_secret::SecretString;
 /// let r = InvitationRedemption::new(
-///     PresentedInvitation::new(SecretString::new("x")).unwrap(),
+///     PresentedInvitation::new(SecretString::new(std::iter::repeat_n('x', 8).collect::<String>())).unwrap(),
 ///     PrincipalId::new(vec![1]).unwrap(),
 ///     CredentialId::new(vec![2]).unwrap(),
 /// );
@@ -153,13 +153,16 @@ pub trait InvitationStore: Send + Sync {
     /// - 招待の条件付きの消費・本人の作成・最初の credential の登録・`Recorded` の全ての記録の書き込みを、
     ///   1 つのトランザクションで行う。成功なら全部が残り、失敗なら全部が無かったことになる（AUDB-2・HOST-11・HOST-12）。
     ///   読んでから書く 2 往復に分けない。消費は未消費・未失効のときだけの条件付き更新で守る（AUDB-15）。
-    /// - 招待が無い・消費済み・失効は区別せず、同じ [`StoreError::Rejected`]
+    /// - 招待が無い・消費済みは区別せず、同じ [`StoreError::Rejected`]
     ///   （[`Rejection::AlreadyConsumed`](super::Rejection::AlreadyConsumed)）を返す（THRT-25）。
-    ///   未消費でも `now_ms >= expires_at` なら（ちょうども）[`Rejection::Expired`](super::Rejection::Expired)（AUDB-16）。
+    ///   存在し未消費だが `now_ms >= expires_at`（ちょうども）の期限切れだけは
+    ///   [`Rejection::Expired`](super::Rejection::Expired)（AUDB-16）。分類はこの 2 つで一意に決まる。
     ///   期限は渡した `now_ms`（UTC の Unix ミリ秒）だけで判定し、DB・プロセスの時計を読まない。
     /// - 本人 ID または credential ID が既にあれば [`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered)
     ///   を返す（AUDB-8・AUDB-30）。上書き・付け替えはしない。
-    /// - どの拒否・失敗でも、部分的に残る行は 0 件で、招待は未消費のまま残る。
+    /// - 原子性: 成功なら全部が残り、拒否（`Rejected`）で確定したときは既存の状態を一切変えず、部分的に残る行は 0 件。
+    ///   未消費の招待は未消費のまま残る（消費済みの招待を再提示した拒否では、消費済みのまま変えない）。
+    ///   `Unknown` では反映の有無が全体として不明で、未消費のままとは保証しない（上の原子性は保たれ、全部か無しのどちらか）。
     /// - 同じ招待を同時に出しても、成功と作られる本人はちょうど 1 件（契約テストは TASK-592 3/4）。
     /// - `Retryable` は実装の中でトランザクションの最初から再試行してよい。`Unknown` は成功と読まず、
     ///   要求 ID を持たないのでそのまま繰り返さない（AUDB-28）。
