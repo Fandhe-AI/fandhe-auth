@@ -70,6 +70,21 @@ impl IssuanceStore for Mock {
         };
         std::future::ready(r)
     }
+
+    fn issuance_exists(
+        &self,
+        request_id: &IssuanceRequestId,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        std::future::ready(Ok(self
+            .rows
+            .lock()
+            .unwrap()
+            .contains(request_id.as_bytes())))
+    }
+}
+
+fn rid(b: &[u8]) -> IssuanceRequestId {
+    IssuanceRequestId::new(b.to_vec()).unwrap()
 }
 
 fn issuance(b: &[u8]) -> NewIssuance {
@@ -146,4 +161,58 @@ fn future_and_store_are_send_sync() {
     let m = Mock::new(Drop::None);
     let i = issuance(b"x");
     assert_send(&m.issue_with_request_id(&i));
+}
+
+#[test]
+fn lookup_after_unknown_write_is_true_and_retry_is_not_double() {
+    let m = Mock::new(Drop::AfterWrite);
+    let i = issuance(b"req-4");
+    assert_eq!(
+        block_on(m.issue_with_request_id(&i)),
+        Err(StoreError::Unknown)
+    );
+    assert_eq!(block_on(m.issuance_exists(&rid(b"req-4"))), Ok(true));
+    assert_eq!(
+        block_on(m.issue_with_request_id(&i)),
+        Ok(IssuanceOutcome::AlreadyIssued)
+    );
+    assert_eq!(m.count(), 1);
+}
+
+#[test]
+fn lookup_after_unknown_before_write_is_false_and_retry_issues_once() {
+    let m = Mock::new(Drop::BeforeWrite);
+    let i = issuance(b"req-5");
+    assert_eq!(
+        block_on(m.issue_with_request_id(&i)),
+        Err(StoreError::Unknown)
+    );
+    assert_eq!(block_on(m.issuance_exists(&rid(b"req-5"))), Ok(false));
+    assert_eq!(
+        block_on(m.issue_with_request_id(&i)),
+        Ok(IssuanceOutcome::Issued)
+    );
+    assert_eq!(m.count(), 1);
+}
+
+#[test]
+fn lookup_does_not_change_row_count() {
+    let m = Mock::new(Drop::None);
+    for _ in 0..3 {
+        assert_eq!(block_on(m.issuance_exists(&rid(b"req-6"))), Ok(false));
+    }
+    assert_eq!(m.count(), 0);
+    block_on(m.issue_with_request_id(&issuance(b"req-6"))).unwrap();
+    for _ in 0..3 {
+        assert_eq!(block_on(m.issuance_exists(&rid(b"req-6"))), Ok(true));
+    }
+    assert_eq!(m.count(), 1);
+}
+
+#[test]
+fn lookup_future_is_send() {
+    fn assert_send<T: Send>(_: &T) {}
+    let m = Mock::new(Drop::None);
+    let r = rid(b"x");
+    assert_send(&m.issuance_exists(&r));
 }

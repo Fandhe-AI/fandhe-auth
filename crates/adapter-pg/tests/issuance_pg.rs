@@ -1,5 +1,5 @@
 //! PostgreSQL 参照実装の冪等な発行の確認（TASK-604 2/6。AUDB-28）。Docker が要るので `#[ignore]`。
-//! 逐次の正常系と、接続を確かめられない発行（3/6）。参照実装での合格で、組込み先の実装の合格に数えない（ACPT-7）。
+//! 逐次の正常系と、接続を確かめられない発行（3/6）と照会（4/6）。参照実装での合格で、組込み先の実装の合格に数えない（ACPT-7）。
 
 use fandhe_auth_adapter_pg::{PgIssuanceStore, install_issuance_schema};
 use fandhe_auth_core::db_contract::{
@@ -71,9 +71,24 @@ async fn issue_is_idempotent_on_the_request_id_unique_constraint() {
 
     let store = PgIssuanceStore::new(pool.clone());
     let mut succeeded = vec![];
+    // 照会（4/6）: 発行の前は false、読み取りだけで行を作らない。
+    for _ in 0..2 {
+        assert_eq!(
+            store.issuance_exists(issuance(1).request_id()).await,
+            Ok(false)
+        );
+    }
+    assert_eq!(count(&pool, 1).await, 0);
     let first = store.issue_with_request_id(&issuance(1)).await;
     assert_eq!(first, Ok(IssuanceOutcome::Issued));
     succeeded.push(1u8);
+    for _ in 0..2 {
+        assert_eq!(
+            store.issuance_exists(issuance(1).request_id()).await,
+            Ok(true)
+        );
+    }
+    assert_eq!(count(&pool, 1).await, 1);
     for _ in 0..2 {
         assert_eq!(
             store.issue_with_request_id(&issuance(1)).await,
@@ -134,6 +149,21 @@ async fn unconfirmed_issue_is_unknown_and_writes_nothing() {
         Err(StoreError::Unknown)
     );
     assert_eq!(count(&checking, 9).await, 0);
+    // 閉じたプールでの照会は `false` に倒さず `Unknown`。別のプールでは未反映が `false`。
+    assert_eq!(
+        store.issuance_exists(issuance(9).request_id()).await,
+        Err(StoreError::Unknown)
+    );
+    let fresh = PgIssuanceStore::new(checking.clone());
+    assert_eq!(
+        fresh.issuance_exists(issuance(9).request_id()).await,
+        Ok(false)
+    );
+    assert_eq!(
+        fresh.issue_with_request_id(&issuance(9)).await,
+        Ok(IssuanceOutcome::Issued)
+    );
+    assert_eq!(count(&checking, 9).await, 1);
 
     checking.close().await;
     running.stop().expect("stops");

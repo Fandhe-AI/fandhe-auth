@@ -2,7 +2,7 @@
 //! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。
 
 use fandhe_auth_core::db_contract::{
-    IssuanceOutcome, IssuanceStore, NewIssuance, Rejection, StoreError,
+    IssuanceOutcome, IssuanceRequestId, IssuanceStore, NewIssuance, Rejection, StoreError,
 };
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::runner::{Report, run_cases};
@@ -25,18 +25,37 @@ fn run<S: IssuanceStore>(make: impl Fn() -> S) -> Report {
     block_on(run_cases("fake", make, &contract::issuance::cases()))
 }
 
-/// 重複のときの結果を差し替えられる偽の実装。`dup` が `None` なら一意を守らない。
+/// 照会の振る舞いの差し替え。
+#[derive(Clone, Copy)]
+enum Lookup {
+    Correct,
+    AlwaysFalse,
+    AlwaysTrue,
+    /// 照会が書いてしまう。
+    Writes,
+    Fails(StoreError),
+}
+
+/// 重複のときの結果と照会の振る舞いを差し替えられる偽の実装。`dup` が `None` なら一意を守らない。
 struct Fake {
     seen: Mutex<HashSet<Vec<u8>>>,
     dup: Option<Result<IssuanceOutcome, StoreError>>,
+    lookup: Lookup,
 }
 
 impl Fake {
     fn new(dup: Option<Result<IssuanceOutcome, StoreError>>) -> Self {
+        Self::with_lookup(dup, Lookup::Correct)
+    }
+    fn with_lookup(dup: Option<Result<IssuanceOutcome, StoreError>>, lookup: Lookup) -> Self {
         Self {
             seen: Mutex::default(),
             dup,
+            lookup,
         }
+    }
+    fn ok_dup() -> Option<Result<IssuanceOutcome, StoreError>> {
+        Some(Ok(IssuanceOutcome::AlreadyIssued))
     }
 }
 
@@ -55,24 +74,39 @@ impl IssuanceStore for Fake {
             (Some(r), false) => *r,
         })
     }
+
+    fn issuance_exists(
+        &self,
+        id: &IssuanceRequestId,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        let mut seen = self.seen.lock().expect("lock");
+        let r = match self.lookup {
+            Lookup::Correct => Ok(seen.contains(id.as_bytes())),
+            Lookup::AlwaysFalse => Ok(false),
+            Lookup::AlwaysTrue => Ok(true),
+            Lookup::Writes => Ok(!seen.insert(id.as_bytes().to_vec())),
+            Lookup::Fails(e) => Err(e),
+        };
+        std::future::ready(r)
+    }
 }
 
 #[test]
 fn correct_store_passes() {
-    let r = run(|| Fake::new(Some(Ok(IssuanceOutcome::AlreadyIssued))));
-    assert_eq!((r.executed(), r.failed()), (1, 0));
+    let r = run(|| Fake::new(Fake::ok_dup()));
+    assert_eq!((r.executed(), r.failed()), (2, 0));
 }
 
 #[test]
 fn store_without_uniqueness_fails() {
     let r = run(|| Fake::new(None));
-    assert_eq!((r.executed(), r.failed()), (1, 1));
+    assert_eq!((r.executed(), r.failed()), (2, 2));
 }
 
 #[test]
 fn duplicate_as_unknown_fails() {
     let r = run(|| Fake::new(Some(Err(StoreError::Unknown))));
-    assert_eq!((r.executed(), r.failed()), (1, 1));
+    assert_eq!((r.executed(), r.failed()), (2, 2));
 }
 
 #[test]
@@ -82,11 +116,38 @@ fn duplicate_as_rejected_fails() {
             Rejection::AlreadyRegistered,
         ))))
     });
-    assert_eq!((r.executed(), r.failed()), (1, 1));
+    assert_eq!((r.executed(), r.failed()), (2, 2));
 }
 
 #[test]
 fn duplicate_as_retryable_fails() {
     let r = run(|| Fake::new(Some(Err(StoreError::Retryable))));
-    assert_eq!((r.executed(), r.failed()), (1, 1));
+    assert_eq!((r.executed(), r.failed()), (2, 2));
+}
+
+/// 照会が正しくない実装は、照会のケースが不合格になる（発行のケースは合格のまま）。
+fn lookup_fails(l: Lookup) {
+    let r = run(|| Fake::with_lookup(Fake::ok_dup(), l));
+    assert_eq!((r.executed(), r.failed()), (2, 1));
+}
+
+#[test]
+fn lookup_always_false_fails() {
+    lookup_fails(Lookup::AlwaysFalse);
+}
+
+#[test]
+fn lookup_always_true_fails() {
+    lookup_fails(Lookup::AlwaysTrue);
+}
+
+#[test]
+fn lookup_that_writes_fails() {
+    lookup_fails(Lookup::Writes);
+}
+
+#[test]
+fn lookup_returning_unknown_or_retryable_fails() {
+    lookup_fails(Lookup::Fails(StoreError::Unknown));
+    lookup_fails(Lookup::Fails(StoreError::Retryable));
 }

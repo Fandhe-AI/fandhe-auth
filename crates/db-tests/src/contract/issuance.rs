@@ -7,13 +7,19 @@ use fandhe_auth_core::db_contract::{
     IssuanceOutcome, IssuanceRequestId, IssuanceStore, NewIssuance,
 };
 
-// TODO(TASK-604): 照会・切断・変異のケースは 4/6〜6/6（#824〜#826）で足す。成否不明（3/6）は故障を注入できないため、参照実装の試験（adapter-pg）で確かめる。
+// TODO(TASK-604): 切断・変異のケースは 5/6・6/6（#825・#826）で足す。成否不明（3/6）は故障を注入できないため、参照実装の試験（adapter-pg）で確かめる。
 /// 冪等な発行の契約のケース表。
 pub fn cases<S: IssuanceStore>() -> Vec<Case<S>> {
-    vec![Case {
-        id: "ADB-15/issue",
-        run: issue_once_per_request_id::<S>,
-    }]
+    vec![
+        Case {
+            id: "ADB-15/issue",
+            run: issue_once_per_request_id::<S>,
+        },
+        Case {
+            id: "ADB-15/lookup",
+            run: lookup_by_request_id::<S>,
+        },
+    ]
 }
 
 /// このケースの要求 ID の印。ほかのケースと衝突させない。
@@ -55,6 +61,38 @@ fn issue_once_per_request_id<S: IssuanceStore>(store: &S) -> CaseFuture<'_> {
                 Ok(got) if got == want => {}
                 _ => return Err(msg.to_string()),
             }
+        }
+        Ok(())
+    })
+}
+
+/// 照会（AUDB-28）: 照会は読み取りだけで、発行の前後で `false`→`true`、何度照会しても結果と発行の結果が変わらない。
+/// 別の要求 ID・先頭だけ同じ要求 ID は `false`（完全一致）。`Err` は不合格に数える（AUDB-6）。
+fn lookup_by_request_id<S: IssuanceStore>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let c = issuance(3)?;
+        let d = issuance(4)?;
+        if store.issuance_exists(c.request_id()).await != Ok(false) {
+            return Err("lookup before issue was not false".to_string());
+        }
+        if store.issue_with_request_id(&c).await != Ok(IssuanceOutcome::Issued) {
+            return Err("issue after lookup was not Issued".to_string());
+        }
+        for _ in 0..2 {
+            if store.issuance_exists(c.request_id()).await != Ok(true) {
+                return Err("lookup after issue was not true".to_string());
+            }
+        }
+        if store.issue_with_request_id(&c).await != Ok(IssuanceOutcome::AlreadyIssued) {
+            return Err("reissue after lookups was not AlreadyIssued".to_string());
+        }
+        if store.issuance_exists(d.request_id()).await != Ok(false) {
+            return Err("lookup of a request id never issued was not false".to_string());
+        }
+        let prefix =
+            IssuanceRequestId::new(c.request_id().as_bytes()[..31].to_vec()).ok_or("request id")?;
+        if store.issuance_exists(&prefix).await != Ok(false) {
+            return Err("lookup of a prefix of the request id was not false".to_string());
         }
         Ok(())
     })
