@@ -305,6 +305,7 @@ version = "0.0.0"
 dependencies = [
  "fandhe-auth-secret",
  "psl",
+ "ring",
 ]
 
 [[package]]

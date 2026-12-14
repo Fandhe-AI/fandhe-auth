@@ -171,3 +171,32 @@ D11 は `iat` が `[now - Wp, now + Wf]`（両端を含む）のとき受理す�
 | 4/8 の本体の側の読み |  |  |
 | 窓の長さの読み（Wp + Wf） |  |  |
 | 5/8 の本体の側の読み |  |  |
+
+## 6/8 RFC 9449 の既知解の試験（#540）
+
+`crates/core/src/dpop/rfc9449_kat_tests.rs`。RFC 9449 の本文の Figure 2（`/token`）と Figure 13（下流）の proof を、本物の SHA-256 と ES256 の検証（試験専用の `ring`）と代替の 4 つの口で流す。`cargo test`（`make test`）に入り、CI の `build-test` で毎回流れる。`#[ignore]`・feature・環境変数による切り替えは無い。
+
+| 受け入れ条件 | 試験 |
+| --- | --- |
+| 2 つの proof が受理される（D1〜D14 のうち、今ある検査と口） | `figure_2_passes_with_real_crypto`・`figure_13_passes_with_real_crypto` |
+| thumbprint が本文の値と一致する | `thumbprint_matches_the_rfc_value`（両 proof の鍵） |
+| CI で毎回流れる | 通常の `#[test]`。workflow は変えていない |
+
+空振りを防ぐ対照: 別のアクセストークン（D12）・別の `cnf.jkt`（D13）・時計のずれ（D11）・署名の 1 文字の差・別の proof の署名・同じ proof の再送（D14）を、それぞれ拒否として確かめる。
+
+### 範囲
+
+- `ring` は `crates/core` の `[dev-dependencies]` だけ（試験専用。本番の依存の木に入らない）。本番の `Sha256Port`・`Es256VerifyPort` の実装の crate の選びは行わず、人が決める（`dpop.rs` の `TODO(TASK-428)`）。
+- 試験は〔仮想〕〔モック〕の口と本物の暗号の組み合わせで、確定の証拠にしない。`AGCR-24` の確定の範囲は広げない（`ACPT-7`）。
+- PoC の確認 ID のうち、この試験が受け持つのは DP-KAT-1〜4 に当たる範囲。DP-D1〜D9・D11〜D13 の個別の確認は既存の `d*_tests` が stub の口で持ち、対応表は作っていない（全部合格とは読まない）。
+- 受理を返す本番の経路は増えていない。D1〜D6 の入口への接続は TASK-431・`AGCR-29`（人）。
+- 2026-12-12 の追記（`D-2026-12-12-15`・`D-2026-12-12-16`・`ORST-23`）は根拠にしていない。
+- 残り: 長さ・窓・保持の値の宣言 #541、決めた値での流し直し #542。
+- core への `ring` の dev 依存の追加は、依存の追加前の確認（`.claude/rules/dependency-policy.md`）が未実施で、マージ前に人が確かめる。
+
+### 人の判定（未記入。AI は埋めない）
+
+| 項目 | 判定 | 記録者・日付 |
+| --- | --- | --- |
+| 6/8 の本体の側の読み |  |  |
+| core への `ring` の dev 依存 |  |  |

@@ -12,5 +12,10 @@ publish.workspace = true
 fandhe-auth-secret = { path = "../secret" }
 psl = { version = "2.1.278", default-features = false }
 
+[dev-dependencies]
+# 試験専用: RFC 9449 の既知解（AGCR-24）を本物の SHA-256・ES256 で流す。本番の暗号 crate の採否の決定ではない（人が選ぶ。
+# DPOL-10・DPOL-11・K7）。本番の依存の木に入れない。
+ring = "0.17.14"
+
 [lints]
 workspace = true
