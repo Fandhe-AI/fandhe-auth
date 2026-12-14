@@ -1,7 +1,7 @@
 //! D3: 必須のクレーム（`jti`・`htm`・`htu`・`iat`）の有無と型、`jti` の長さ（AGCR-13）。
 //!
 //! 入力は D2 を通った [`CompactProof`] だけ。取り出した値は署名を検証していない（D7 は後の段）。
-//! クレームの意味の検査（D8・D9・D11）は署名の検証の後に TASK-427 が行う。
+//! クレームの意味の検査（D8・D9・D11・D12）は署名の検証の後に TASK-427 が行う。
 //! 取り出しは D2 と同じ `json_shape` の走査で行い、受理の範囲をずらさない。
 
 use core::fmt;
@@ -16,6 +16,7 @@ pub(crate) struct ProofClaims {
     htm: String,
     htu: String,
     iat: i64,
+    ath: Option<String>,
 }
 
 impl ProofClaims {
@@ -30,6 +31,10 @@ impl ProofClaims {
     }
     pub(crate) fn iat(&self) -> i64 {
         self.iat
+    }
+    /// `ath`。無い・文字列でない・復号できない値は `None`（D12 が拒否する。D3 は拒否しない）。
+    pub(crate) fn ath(&self) -> Option<&str> {
+        self.ath.as_deref()
     }
 }
 
@@ -59,7 +64,15 @@ pub(crate) fn check_required_claims(
     let htm = decode_string(find("htm").ok_or(bad)?).ok_or(bad)?;
     let htu = decode_string(find("htu").ok_or(bad)?).ok_or(bad)?;
     let iat = parse_integer(find("iat").ok_or(bad)?).ok_or(bad)?;
-    Ok(ProofClaims { jti, htm, htu, iat })
+    // `/token` の proof に `ath` は要らないため、D3 は `ath` の有無・型で拒否しない（D12 が見る）。
+    let ath = find("ath").and_then(decode_string);
+    Ok(ProofClaims {
+        jti,
+        htm,
+        htu,
+        iat,
+        ath,
+    })
 }
 
 /// JSON の整数の字句 `-?(0|[1-9][0-9]*)` だけを `i64` として読む。
