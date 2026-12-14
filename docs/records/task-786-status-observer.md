@@ -164,6 +164,36 @@ crate 内（`pub(crate)`）にとどめた。置き場と公開の判断（1/10 
 
 ## 4/10 `probe` の同時実行（#5689）
 
+`probe` が同時に 1 つだけ動く制御を `crates/core/src/status_observer/probe.rs` に入れた。公開 API は変えない（全て `pub(crate)`）。
+この段で `RVPG-62`・`AVLB-39` を満たした・確定にしたとは読まない（CG-2・`ACPT-7`）。
+
+### 作ったもの
+
+| 名前（仮称） | 出典 | 中身 |
+| --- | --- | --- |
+| `probing`（`AtomicBool`） | `RVPG-62` (2) | `compare_exchange` の 1 操作で取る。取れなければ状態の口にも時計にも触れず返る |
+| `ProbeGuard` | `RVPG-62` (2)(h) | `Drop` で旗を戻す。future の取り消し・状態の口の panic でも解放される |
+| `ProbeOutcome`（`Ran`・`Skipped`） | 同上 | `probe` の戻り値。試験から飛ばしたことを確かめる |
+
+- 待たずに飛ばす方式。core はランタイムを持たず（`DPOL-1`）、待つ仕組みを作らない。
+- `observe` は旗を見ず写しを読むだけで、`probe` が止まっていても返る。
+
+### 試験と受け入れ条件
+
+| 受け入れ条件 | 試験 |
+| --- | --- |
+| 2 つの `probe` が同時に動かない | `rvpg62_second_probe_skipped_while_first_running`（決定的）・`rvpg62_concurrent_probes_max_one`（発見的。8 スレッド） |
+| 競合・取り消し・panic で壊れない | `rvpg62_cancelled_probe_releases_slot`・`rvpg62_panicking_source_releases_slot`・`rvpg62_concurrent_probes_max_one`（join が全て `Ok`） |
+| 多数の並行の `observe` が全て返る | `rvpg62_observe_returns_while_probe_parked` |
+
+時間の数値では合否を決めない。
+
+### 未決（人が決める）
+
+- 飛ばすか待つか（Claude の選択。PoC-15 と同じ形）。
+- 飛ばしたことを呼ぶ側に返すか、`ProbeOutcome` の名前。
+- 状態の口が返らないまま future も落とされないと、以後の `probe` は全て飛ばされる。期限は組込み先が持ち、古さの不明化は 6/10 に依存する。
+
 ## 5/10 世代と版（#5690）
 
 ## 6/10 古さの扱い（#5691）

@@ -5,11 +5,14 @@
 //!
 //! 契約: 失敗は `Result` で返さず写しの `DbState`・`Unknown` に出す。前の写しの値を持ち越さない。
 //!
-//! 作らないもの: 同時実行 1 の保証（#5689）・古さによる不明化（#5691）・世代と版の形（#5690）。
+//! 同時実行: `probe` は同時に 1 つだけ実行し、実行中の呼び出しは何もせず `Skipped` を返す（`RVPG-62` の (2)）。
+//!
+//! 作らないもの: 古さによる不明化（#5691）・世代と版の形（#5690）。
 //!
 //! 状態: 名前・形は仮称で人の確認待ち。`probe` は具象の型の固有のメソッドで、trait には置かない（dyn 互換を保つため）。
 
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{
     AppliedVersion, AuthStatus, AuthStatusObserver, DbState, InstanceId, IssuanceHalt,
@@ -48,6 +51,24 @@ pub(crate) struct SnapshotObserver<S, C> {
     // TODO(#5685): 停止の状態の書き手は未決。今は作るときに受けた値を返すだけ。
     halt: IssuanceHalt,
     snapshot: RwLock<Option<StatusSnapshot>>,
+    probing: AtomicBool,
+}
+
+/// `probe` の結果。実行したか、実行中の別の呼び出しがあって飛ばしたか。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub(crate) enum ProbeOutcome {
+    Ran,
+    Skipped,
+}
+
+/// 実行中の旗を `Drop` で戻す。future の取り消しや状態の口の panic でも解放される。
+struct ProbeGuard<'a>(&'a AtomicBool);
+
+impl Drop for ProbeGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 impl<S: StatusSource, C: Clock> SnapshotObserver<S, C> {
@@ -68,14 +89,25 @@ impl<S: StatusSource, C: Clock> SnapshotObserver<S, C> {
             instance_id: InstanceId::generate(rng)?,
             halt,
             snapshot: RwLock::new(None),
+            probing: AtomicBool::new(false),
         })
     }
 
     /// 1 回呼ぶと 1 回確認して写しを置き換える。呼ぶ周期は組込み先が持つ。
     ///
     /// 作った時刻は開始時点に寄せる（古さが大きく出る安全側）。DB が `Ok` でなければ件数と失効の状態は読まず不明にする。
-    /// TODO(#5689): 同時実行 1 は未保証。並行に呼ぶと古い結果が新しい結果を上書きしうる。
-    pub(crate) async fn probe(&self) {
+    ///
+    /// 同時に実行されるのは 1 つだけ。実行中に呼ぶと状態の口にも時計にも触れず `Skipped` を返す。
+    /// future を落としても状態の口が panic しても、旗は戻る（`RVPG-62`）。
+    pub(crate) async fn probe(&self) -> ProbeOutcome {
+        if self
+            .probing
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            return ProbeOutcome::Skipped;
+        }
+        let _guard = ProbeGuard(&self.probing);
         let created_at_ms = self.clock.now();
         let db_state = match self.source.check_db().await {
             Ok(()) => DbState::Ok,
@@ -104,6 +136,7 @@ impl<S: StatusSource, C: Clock> SnapshotObserver<S, C> {
             .snapshot
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(snapshot);
+        ProbeOutcome::Ran
     }
 }
 

@@ -1,12 +1,12 @@
 //! `probe` の骨組みの確認（`RVPG-62`・`AVLB-39`。TASK-786 3/10）。契約テストは 9/10。
 
 use std::pin::pin;
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::thread;
 
-use super::probe::{SnapshotObserver, StatusSource, StatusSourceError};
+use super::probe::{ProbeOutcome, SnapshotObserver, StatusSource, StatusSourceError};
 use super::*;
 use super::{HaltReason, HaltedOperation, HaltedOperations};
 use crate::ports::fixed::FixedRng;
@@ -343,4 +343,202 @@ fn rvpg62_observe_survives_poisoned_lock() {
     );
     run(o.probe());
     assert_eq!(o.observe().pending(), PendingNotices::Count(9));
+}
+
+// 以下は同時実行 1 の確認（`RVPG-62` の (2)(h)。TASK-786 4/10）。
+
+#[derive(Default)]
+struct Gauge {
+    calls: AtomicUsize,
+    running: AtomicUsize,
+    max: AtomicUsize,
+}
+
+/// 門が開き、数えた回数だけ `Pending` を返した後に `Ready` になる確認の future。落とされたら実行中の数を戻す。
+struct GateFuture {
+    gate: Arc<AtomicBool>,
+    spins: u32,
+    gauge: Arc<Gauge>,
+}
+
+impl Future for GateFuture {
+    type Output = Result<(), StatusSourceError>;
+
+    fn poll(mut self: std::pin::Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if self.spins > 0 {
+            self.spins -= 1;
+            thread::yield_now();
+            return Poll::Pending;
+        }
+        if self.gate.load(Ordering::SeqCst) {
+            Poll::Ready(Ok(()))
+        } else {
+            thread::yield_now();
+            Poll::Pending
+        }
+    }
+}
+
+impl Drop for GateFuture {
+    fn drop(&mut self) {
+        self.gauge.running.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+struct GatedSource {
+    gate: Arc<AtomicBool>,
+    spins: u32,
+    panic_on_check: Arc<AtomicBool>,
+    gauge: Arc<Gauge>,
+}
+
+impl StatusSource for GatedSource {
+    fn check_db(&self) -> impl Future<Output = Result<(), StatusSourceError>> + Send {
+        assert!(
+            !self.panic_on_check.load(Ordering::SeqCst),
+            "source failure"
+        );
+        self.gauge.calls.fetch_add(1, Ordering::SeqCst);
+        let now = self.gauge.running.fetch_add(1, Ordering::SeqCst) + 1;
+        self.gauge.max.fetch_max(now, Ordering::SeqCst);
+        GateFuture {
+            gate: Arc::clone(&self.gate),
+            spins: self.spins,
+            gauge: Arc::clone(&self.gauge),
+        }
+    }
+
+    fn count_pending_notices(&self) -> impl Future<Output = Result<u64, StatusSourceError>> + Send {
+        std::future::ready(Ok(3))
+    }
+
+    fn read_revocation_state(
+        &self,
+    ) -> impl Future<Output = Result<(RevocationGeneration, AppliedVersion), StatusSourceError>> + Send
+    {
+        std::future::ready(Ok((RevocationGeneration::new(7), AppliedVersion::new(5))))
+    }
+}
+
+struct Gated {
+    observer: SnapshotObserver<GatedSource, Arc<StepClock>>,
+    gate: Arc<AtomicBool>,
+    panic_on_check: Arc<AtomicBool>,
+    gauge: Arc<Gauge>,
+}
+
+fn build_gated(open: bool, spins: u32) -> Gated {
+    let gate = Arc::new(AtomicBool::new(open));
+    let panic_on_check = Arc::new(AtomicBool::new(false));
+    let gauge = Arc::new(Gauge::default());
+    let source = GatedSource {
+        gate: Arc::clone(&gate),
+        spins,
+        panic_on_check: Arc::clone(&panic_on_check),
+        gauge: Arc::clone(&gauge),
+    };
+    let clock = Arc::new(StepClock(AtomicI64::new(1_000)));
+    let observer = SnapshotObserver::new(source, clock, &FixedRng::new(1), IssuanceHalt::Running)
+        .expect("fixed rng does not fail");
+    Gated {
+        observer,
+        gate,
+        panic_on_check,
+        gauge,
+    }
+}
+
+fn poll_once<F: Future>(f: &mut std::pin::Pin<&mut F>) -> Poll<F::Output> {
+    f.as_mut().poll(&mut Context::from_waker(Waker::noop()))
+}
+
+#[test]
+fn rvpg62_second_probe_skipped_while_first_running() {
+    let g = build_gated(false, 0);
+    let o = &g.observer;
+    let mut first = pin!(o.probe());
+    assert!(poll_once(&mut first).is_pending());
+    assert_eq!(run(o.probe()), ProbeOutcome::Skipped);
+    assert_eq!(g.gauge.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(o.observe().age(), SnapshotAge::NoSnapshot);
+    g.gate.store(true, Ordering::SeqCst);
+    assert_eq!(run(first), ProbeOutcome::Ran);
+    assert_eq!(o.observe().db_state(), DbState::Ok);
+    assert_eq!(run(o.probe()), ProbeOutcome::Ran);
+    assert_eq!(g.gauge.max.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn rvpg62_cancelled_probe_releases_slot() {
+    let g = build_gated(false, 0);
+    let o = &g.observer;
+    {
+        let mut first = pin!(o.probe());
+        assert!(poll_once(&mut first).is_pending());
+    }
+    g.gate.store(true, Ordering::SeqCst);
+    assert_eq!(run(o.probe()), ProbeOutcome::Ran);
+}
+
+#[test]
+fn rvpg62_panicking_source_releases_slot() {
+    let g = build_gated(true, 0);
+    let o = &g.observer;
+    g.panic_on_check.store(true, Ordering::SeqCst);
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(o.probe())));
+    assert!(r.is_err());
+    g.panic_on_check.store(false, Ordering::SeqCst);
+    assert_eq!(run(o.probe()), ProbeOutcome::Ran);
+}
+
+#[test]
+fn rvpg62_concurrent_probes_max_one() {
+    // 発見的な試験。主張の根拠は決定的な試験に置く。
+    const THREADS: usize = 8;
+    let g = build_gated(true, 20);
+    let barrier = Barrier::new(THREADS);
+    let ran = AtomicUsize::new(0);
+    thread::scope(|scope| {
+        let handles: Vec<_> = (0..THREADS)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    for _ in 0..50 {
+                        if run(g.observer.probe()) == ProbeOutcome::Ran {
+                            ran.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            assert!(h.join().is_ok());
+        }
+    });
+    assert_eq!(g.gauge.max.load(Ordering::SeqCst), 1);
+    assert!(ran.load(Ordering::SeqCst) >= 1);
+    assert_eq!(g.gauge.running.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn rvpg62_observe_returns_while_probe_parked() {
+    let g = build_gated(false, 0);
+    let o = &g.observer;
+    let mut first = pin!(o.probe());
+    assert!(poll_once(&mut first).is_pending());
+    thread::scope(|scope| {
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    for _ in 0..100 {
+                        assert_eq!(o.observe().age(), SnapshotAge::NoSnapshot);
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            assert!(h.join().is_ok());
+        }
+    });
+    assert_eq!(g.gauge.calls.load(Ordering::SeqCst), 1);
 }
