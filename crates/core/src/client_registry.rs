@@ -20,6 +20,9 @@
 //! TODO(#6292): 表示名の項目 `client_name`（必須。`D-2026-12-11-1` の (3)(問5)(i)）を一覧と型に、名前の検査（`OCL-63`）を検証関数（仮称 `AuthConfig::validate`。まだ無い）に足す。
 //! 名前の検査は `OCL-63` の 2026-12-01 追記・2026-12-11 の注と追記、`D-2026-12-11-1` の (3)(問5)、`D-2026-12-11-3` の (3)(表8) に従い、どれも狭めない。
 //! 足すまで要求に実装が追いついていない。中身の未決と伺う時期は `D-2026-12-11-3` の (5)(c)(d)。
+//! 整合検査の入力の型は `consistency`（TASK-790。`OCL-62`）。
+
+mod consistency;
 
 use std::collections::BTreeSet;
 
@@ -279,7 +282,7 @@ mod tests {
         items.iter().map(|s| (*s).to_owned()).collect()
     }
 
-    fn base(id: &str, ty: ClientType) -> ClientRegistration {
+    pub(super) fn base(id: &str, ty: ClientType) -> ClientRegistration {
         ClientRegistration {
             client_id: ClientId(id.to_owned()),
             client_type: ty,
