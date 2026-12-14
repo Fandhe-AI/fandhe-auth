@@ -36,8 +36,9 @@ const CHILD_NAME: &str = "outbox_sender_child";
 /// 1 プロセスあたりの送信者の数・投入の件数（PoC-1 の形。試験の値）。
 const SENDERS: usize = 8;
 const NOTICES: usize = 10_000;
-/// 貸出の期限（試験の値。AUDB-23）。
-const LEASE_MS: u32 = 5_000;
+/// 貸出の期限（試験の値。AUDB-23）。止める前の待ちが遅い CI で延びても、生き残り側が
+/// 止める側の貸出を SIGKILL の前に取り直さない長さにする。
+const LEASE_MS: u32 = 20_000;
 /// 止められる側の送信者が、完了まで送ってから止まるまでの件数（試験の値）。
 const PARK_AFTER: usize = 100;
 /// 止める条件の、送出の合計の下限（規模の途中で止める。試験の値）。
