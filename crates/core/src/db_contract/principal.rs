@@ -3,6 +3,36 @@
 //! 名前は仮称で人の確認待ち。操作は後続の段（TASK-592）で足す。
 //! 04 の仮称 `UserStateStore`（lifecycle）との関係は未決。
 
+use std::fmt;
+
+/// 本人の識別子（不透明なバイト列。仮称。表現・置き場・名前は人の確認待ち）。
+///
+/// 空は作れない。`Debug` は値を出さない（SECR-23）。UUID などの形は前提にしない。
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct PrincipalId(Vec<u8>);
+
+impl PrincipalId {
+    /// 空なら `None`。
+    pub fn new(bytes: Vec<u8>) -> Option<Self> {
+        if bytes.is_empty() {
+            None
+        } else {
+            Some(Self(bytes))
+        }
+    }
+
+    /// 元のバイト列。
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for PrincipalId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PrincipalId(..)")
+    }
+}
+
 // TODO(TASK-592): 本人の操作を足す（原子的な操作の名前は領域の意味で付ける）。
 /// 本人の永続化の契約（仮称。人の確認待ち）。
 ///
