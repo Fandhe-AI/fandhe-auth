@@ -2,7 +2,7 @@
 //!
 //! 呼び出し元は組込み先の DB 実装と契約テスト。分類は DB ごとの実装の中で行い、この型は DB の誤りコード・
 //! ロックの名前・問い合わせ文を持たない（AUDB-5・AUDB-3・DPOL-37）。
-//! 拒否の種類は [`Rejection`]（TASK-586 2/6）。成否不明の扱いは [`StoreError::Unknown`] の doc（TASK-586 5/6。AUDB-28）、拒否を再試行しない試験は #711 で足す。
+//! 拒否の種類は [`Rejection`]（TASK-586 2/6）。成否不明の扱いは [`StoreError::Unknown`] の doc（TASK-586 5/6。AUDB-28）、拒否を再試行しない試験は `tests/db_contract_classify/rejection_not_retried.rs`（〔モック〕）。
 //! DB ごとの分類の枠の例は `tests/db_contract_classify/`（TASK-586 3/6。〔モック〕。実際の実装は組込み先）。
 //! 名前・置き場・列挙子の名前は仮称で、人の確認待ち（ACPT-7）。型を置いただけで AUDB-5・AUDB-30 を満たしたことにはならない。
 
@@ -11,7 +11,7 @@ use std::fmt;
 /// 契約の誤りの 3 分類。
 ///
 /// - 再試行で解ける失敗: [`Retryable`](Self::Retryable)
-/// - 契約の結果としての拒否: [`Rejected`](Self::Rejected)（種類は [`Rejection`]）。再試行しない契約（AUDB-30。試験は #711）
+/// - 契約の結果としての拒否: [`Rejected`](Self::Rejected)（種類は [`Rejection`]）。再試行しない契約（AUDB-30）
 /// - 成否不明: [`Unknown`](Self::Unknown)
 ///
 /// 保持するのは欄を持たない [`Rejection`] だけで、SQLSTATE・ロックの名前・秘密値を運べない（SECR-23）。

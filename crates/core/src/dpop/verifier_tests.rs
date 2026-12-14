@@ -12,7 +12,7 @@ use super::d6_tests::q;
 use super::nonce_key::{NonceKey, NonceKeyError, NonceKeyProvider};
 use super::public_url::{PublicUrlError, PublicUrlResolver, RequestPath, TrustedPublicUrl};
 use super::replay::{RecordOutcome, ReplayKey, ReplayStore, ReplayStoreError};
-use super::test_support::{base, enc, run, signed, window};
+use super::test_support::{base, enc, limits, run, signed};
 use super::thumbprint::{Sha256Port, key_thumbprint};
 use super::verifier::{DpopPorts, PortCheckError, PortsChecked, ProofRequest, ProofSite};
 use crate::ports::Clock;
@@ -180,7 +180,7 @@ fn check(
         path: &path,
         site,
     };
-    run(p.check_with_ports(proof, &req, window(), &StubSha))
+    run(p.check_with_ports(proof, &req, limits(), &StubSha))
 }
 
 fn resource_proof(i: usize) -> (super::signature::SignedProof, String) {
@@ -345,6 +345,6 @@ fn agcr_56_future_is_send() {
         path: &path,
         site: ProofSite::TokenEndpoint,
     };
-    let fut = p.check_with_ports(&proof, &req, window(), &StubSha);
+    let fut = p.check_with_ports(&proof, &req, limits(), &StubSha);
     assert_send(&fut);
 }

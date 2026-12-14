@@ -15,7 +15,7 @@ use super::nonce_key::{NonceKey, NonceKeyError, NonceKeyProvider};
 use super::public_url::{PublicUrlError, PublicUrlResolver, RequestPath, TrustedPublicUrl};
 use super::rejection::{DpopRejection, ProofPlace};
 use super::replay::{RecordOutcome, ReplayKey, ReplayStore, ReplayStoreError, check_jti_once};
-use super::test_support::{MemStore, Proof, base, enc, rec, run, signed, window};
+use super::test_support::{MemStore, Proof, base, enc, limits, rec, run, signed, window};
 use super::thumbprint::{Sha256Port, key_thumbprint};
 use super::verifier::{DpopPorts, PortCheckError, ProofRequest, ProofSite};
 use super::{DpopCheck, DpopError};
@@ -307,7 +307,7 @@ fn agcr_23_ports_token_replay_100_all_refused() {
             path: &path,
             site: ProofSite::TokenEndpoint,
         };
-        run(ports.check_with_ports(&s, &req, window(), &rec()))
+        run(ports.check_with_ports(&s, &req, limits(), &rec()))
     };
     for i in 0..100 {
         assert!(go(i).is_ok(), "{i}");
@@ -333,7 +333,7 @@ fn agcr_23_ports_resource_replay_100_all_refused() {
                 cnf_jkt: Some(&jkt),
             },
         };
-        run(ports.check_with_ports(&s, &req, window(), &rec()))
+        run(ports.check_with_ports(&s, &req, limits(), &rec()))
     };
     for i in 0..100 {
         assert!(go(i).is_ok(), "{i}");
