@@ -192,11 +192,28 @@ D11 は `iat` が `[now - Wp, now + Wf]`（両端を含む）のとき受理す�
 - 受理を返す本番の経路は増えていない。D1〜D6 の入口への接続は TASK-431・`AGCR-29`（人）。
 - 2026-12-12 の追記（`D-2026-12-12-15`・`D-2026-12-12-16`・`ORST-23`）は根拠にしていない。
 - 残り: 長さ・窓・保持の値の宣言 #541、決めた値での流し直し #542。
-- core への `ring` の dev 依存の追加は、依存の追加前の確認（`.claude/rules/dependency-policy.md`）が未実施で、マージ前に人が確かめる。
+- core への `ring` の dev 依存の追加は、`.claude/rules/dependency-policy.md` の「依存を足す・更新するときの確認手順」のうち逆依存の確認を下のとおり流した（参考結果。規約の合否ではない）。
+
+### 依存の追加の確認（参考結果）
+
+`cargo tree --locked --workspace -e normal,build --target all -i <名前>` の結果（`--features` は空。`PROD_FEATURES` が空の本体の構成）。
+
+| 対象 | 結果 | 読み |
+| --- | --- | --- |
+| `rsa` | `did not match any packages` | 一致なし（absent） |
+| `native-tls` | 同上 | 一致なし（absent） |
+| `openssl` | 同上 | 一致なし（absent） |
+| `reqwest` | 同上 | 一致なし（absent） |
+| `web-sys` | 終了コード 0 の `nothing to print` | 一致なし（`--exclude` は使っていない） |
+
+- 試験用依存の別の確認: 上の 5 件を `-e normal,build,dev` でも流し、同じ結果だった（`dev` を足しても一致なし）。
+- `ring`（0.17.14）の逆引き（`-e normal,build`）: 根は `fandhe-auth-rp-stub`（`it-harness` 経由）と `rustls`・`rustls-webpki`（`sqlx` 経由。`adapter-pg`）で、`fandhe-auth-core` は含まれない。`-e normal,build,dev` では `fandhe-auth-core` が `[dev-dependencies]` として加わる。`ring` は版が同じ 1 つの木で、core の dev 依存が新しい版を引き込んでいない。
+- 未実施・未評価: `cargo deny fetch`・`cargo deny check`・`cargo-audit`（advisory DB の取得と監査）は流していない。K11 の 4 つ（最新の安定版・既知の advisory 0 件・feature は必要最小・依存の `rust-version` が MSRV 以下）は確かめていない。`DPOL-18`・`DPOL-20`・`DPOL-21`・`DPOL-22`・`DPOL-24`・`DPOL-25`・`DPOL-33`・`DPOL-34` は未評価（規約の手順のとおり）。`ring` を試験の道具として選ぶことは選定の記録（`D-2026-11-20-7`〜`14`）に無く、足す前に利用者へ確かめる対象で、マージの可否は人が決める。
+- 本番の `Sha256Port`・`Es256VerifyPort` の実装の crate の選びは別で、ここでは行わない。
 
 ### 人の判定（未記入。AI は埋めない）
 
 | 項目 | 判定 | 記録者・日付 |
 | --- | --- | --- |
 | 6/8 の本体の側の読み |  |  |
-| core への `ring` の dev 依存 |  |  |
+| core への `ring` の dev 依存（上の参考結果を踏まえた判定） |  |  |
