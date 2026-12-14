@@ -1,7 +1,7 @@
 # TASK-746 再認証の要求と接続の無効化の記録
 
 `TASK-746`（親 Issue #5496）の記録の置き場。対象のビヘイビアは `PLG-39`（Should・検討中）・`PLG-40`（Must・検討中）。
-1/6（Issue #5497）〜5/6（Issue #5501）の節を埋めた。6/6 は見出しだけを置く。
+1/6（Issue #5497）〜6/6（Issue #5502）の節を埋めた。
 
 この文書は設計の整理であり、判定・値の決定・「確定」への変更は人が行う（`ACPT-7`）。
 `PLG-39`・`PLG-40` のステータスは検討中のまま変えない。文書があることを両行を満たしたことと読まない（CG-2）。
@@ -210,4 +210,87 @@ spec の本文・PoC のコードは逐語で写さず、ID と仮称で引く�
 
 ## 6/6 使い方と全体の確かめ（#5502）
 
-（未記入）
+### 段ごとの対応
+
+| 段 | Issue | PR | 置き場（`crates/` 下） | 主な試験 |
+| --- | --- | --- | --- | --- |
+| 1/6 要件の整理 | #5497 | #6675 | 本文書 | - |
+| 2/6 要求 | #5498 | #6685 | `core/src/external_login/reauth.rs`・`plugin-oidc/src/reauth.rs` | `reauth_tests`・`plugin-oidc/tests/reauth_request.rs` |
+| 3/6 結果の検査 | #5499 | #6690 | `core/src/external_login/reauth_check.rs` | `reauth_check_tests` |
+| 4/6 無効化で止める | #5500 | #6693 | `core/src/external_login/connection_status.rs` | `connection_status_tests` |
+| 5/6 競合の試験 | #5501 | #6704 | 試験のみ | `connection_race_tests` |
+
+親の成果物（`TASK-746`。05 の欄を ID で引く）との対応: step-up の試験は `reauth_tests`・`reauth_check_tests`・`reauth_request`、
+無効化との競合の試験は `connection_status_tests`・`connection_race_tests`。
+
+### 使い方
+
+今呼べるものと、結線されたときの役割分担を分ける。組込み先が今すぐ呼べる手順ではない。
+
+1. 今の公開の範囲
+    - `pub` は core の `ReauthRequirement`（`#[non_exhaustive]`。crate の外は `is_required()` で判断）と `FlowPurpose::reauth_requirement`、
+      `plugin-oidc` の `reauth_params`・`OidcReauthParams`（`prompt()`・`max_age_secs()`・`query_pairs()`）だけ。
+    - `check_step_up_result`・`VerifiedAuthTime`・`StepUpSatisfied`・`StepUpNotSatisfied`・`ConnectionStatusLookup`・`verify_connection_active`・
+      `ConnectionActiveVerified` は `pub(crate)` で、本番の経路からは呼ばれない。結線は各ファイルの `TODO(TASK-724)`・`TODO(TASK-743)`・
+      `TODO(TASK-752)`・`TODO(TASK-739)` が追う。名前は全て仮称で〔提案〕。
+2. 結線されたときの役割分担
+    - 組込み先が持つもの: 再認証の窓と `max_age` の値（既存の再認証の規則 `SESS-13`〜`SESS-15` から設定で渡す。`HOST-17`。ここに値は書かない）、
+      接続の状態を読む口の実装（呼ばれた時点の無効化の確定を反映して答える。5/6 の限界）、接続の無効化の操作と既存セッションの失効
+      （`Q-2026-10-30-11`。未決）、応答の実行。
+    - 本体が持つもの: 判定と型（`DPOL-1`）。
+3. 呼び出しの順（結線されたときの想定。決めるのは `TASK-724`・`TASK-752`）
+    1. 開始: 目的から `reauth_requirement()` を読み、OIDC では `reauth_params` の結果を認可要求に載せる。`prompt=login` は外せず、`max_age` は渡したときだけ載る。
+    2. 完了: 消費 → 結び付け → 接続・目的 → `verify_connection_active`（完了の時点で口を引く）。
+    3. 目的が step-up なら `check_step_up_result`（3/6 の表の順で fail-closed）。
+    4. 外向きの失敗は `CompleteError` の 1 種類に畳む（`PLG-32`・`THRT-25`）。
+4. 試験の流し方
+    - `cargo test -p fandhe-auth-core --lib --locked external_login`
+    - `cargo test -p fandhe-auth-plugin-oidc --locked`
+    - どちらも `make test` に入る。
+5. 変えるときの手順
+    - 目的・方式を足すと網羅の `match` がコンパイルで止まる。そこで判定と試験を合わせる。
+    - 口の実装を足すときは `connection_status_tests`・`connection_race_tests` の前提を満たす。
+    - 落ちた試験を通すために期待を緩めない（`AUDB-6`）。緩める変更は人に伺う。
+
+### 結果（2026-12-14 に新しく実行した値）
+
+基準は origin/main の `fbcc141`。`cargo 1.100.0`・`rustc 1.100.0`。
+
+| 順 | コマンド | 終了コード | 要点 |
+| --- | --- | --- | --- |
+| 1 | `cargo test -p fandhe-auth-core --lib --locked external_login` | 0 | 155 passed・0 failed。`reauth_tests`・`reauth_check_tests`・`connection_status_tests`・`connection_race_tests` の試験名が計 26 行出る |
+| 2 | `cargo test -p fandhe-auth-plugin-oidc --locked` | 0 | 全 test result が ok・failed 0。`tests/reauth_request.rs` は 5 passed |
+| 3 | `make build` | 0 | 成功 |
+| 4 | `make test` | 101 | 失敗。`crates/core/tests/db_contract_credential.rs`（#6706）が型の不一致 5 件でコンパイルできない |
+| 5 | 4 の対象を除いた全試験（workspace の core 以外・core の `--lib`・`db_contract_credential` 以外の統合試験・doc） | 0 | 合計 1824 passed・0 failed |
+| 6 | `make lint` | 2 | 失敗。clippy が 4 と同じ `db_contract_credential` のコンパイル失敗で止まる |
+
+- 4・6 の失敗は `TASK-746` の変更の外にあり、この Issue では直さない。受け先は #6706 の側（outOfScope に記録）。
+  このため「`make test` が通る」は未達で、5 は代替の確かめである。
+- `make check`（終了コード 0）・`make secret-scan`（0 件。終了コード 0）は、この文書を `git add` した後に流した。
+- 5/6 の「壊して確かめた」（7 件中 5 件が落ちた）は、この段では流し直していない。
+
+### 受け入れ条件との対応
+
+| 条件 | 状態 |
+| --- | --- |
+| 使い方の文書 | この節の「使い方」 |
+| `cargo test` が通る | 1・2・5 は通った。`make test` 全体は上の 4 の理由で未達 |
+| 結果の出力の記録 | 上の「結果」 |
+
+### 限界・残り
+
+- 結線: 開始での `StepUp` の拒否を外す・要求の時刻の保存は `TASK-752`。完了の入口・`CompleteError` への畳み込み・印の要求は `TASK-724`。
+  検証済みの根拠への時刻と「不明」の欄・開始の側の早い拒否は `TASK-743`。URL の組み立てと ID トークンからの取り出しは `TASK-730`・`TASK-739`。
+- OAuth 型・SAML の受け先の crate は名前が未決（`D-2026-12-03-20` の (5)(d)）で、この repo では作らない。
+- 論点 A〜F（1/6 の 4 章）は未決。とくに A（`auth_time` の読み）と C（`prompt`・`max_age` の送り方）は〔提案〕のまま。
+- 検査と作成の間の窓（5/6 の限界）と、複数インスタンスでの見え方（口の契約）が残る。
+- 合格は〔仮想〕で、作成の数え役は本物の作成ではない。AI の監査・試験の合格を安全の確定と読まない（CG-2）。
+- `PLG-39` は `split` の予定で、受け先が同じ強さで持つことを人が記録するまで今の要求値が有効（`D-2026-12-03-20` の (4)(c)(i)）。
+- この Issue が閉じても上の残りは解消しない。追跡は親 #5496。
+
+### 判定（人が記入。AI は埋めない）
+
+- 使い方の文書の扱い: 未記入
+- 結果の扱い（`make test` の失敗を含む）: 未記入
+- 残りの扱い: 未記入
