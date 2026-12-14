@@ -166,3 +166,10 @@ PoC-6 の (a') を一般化する。ホスト名・ポート・セレクタ・�
 
 - 手順は `docs/records/task-677-login.md` に置いた。feature なしの release の成果物に試験用の経路の印が無いことを、feature あり・なしの対照で調べる。
 - 今は feature を採っておらず、`DPOL-29` の検査としては未実施。`DPOL-28` と規約の扱いが決まるまで足さない。判定は人が行う（`ACPT-7`）。
+
+## 15. feature の集合を調べる検査の雛形（TASK-677 2/4。#1035）
+
+追記。上の文は記録した時点のもので、書き換えない。
+
+- `crates/e2e-harness/tests/prod_feature_scan.rs` を置いた。内容と限界は `docs/records/task-677-login.md` の 10 節。
+- 今は feature を採っておらず、`DPOL-29` の検査としては未実施。判定は人が行う（`ACPT-7`）。
