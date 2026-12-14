@@ -71,8 +71,8 @@ impl Rig {
         purpose: FlowPurpose,
     ) -> Result<(), CompleteError> {
         let flow = run(consume_flow_state(state, EXP - 1, &self.keys, &self.store))?;
-        verify_browser_binding(&flow, binding, &self.port)?;
-        verify_completion_target(&flow, callback, purpose)
+        let verified = verify_browser_binding(&flow, binding, &self.port)?;
+        verify_completion_target(&verified, callback, purpose)
     }
 }
 
