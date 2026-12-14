@@ -34,7 +34,7 @@
 //! やらないこと（受け先）: 処理 ID の生成（呼び出し元から受ける。`DPOL-3`）／
 //! 保存と一度だけの消費の契約は `flow_store` module に置く（TASK-729 5/10。メモリ実装は試験専用）。契約の公開と置き場 → `TASK-793`／期限の判定も同 module（`PLG-4`）／
 //! `return_to` → `TASK-774`／連結の目的での本人への結び付け → `TASK-752`／`nonce`・`code_verifier` → `TASK-730`（`code_verifier` と `code_challenge` の生成は `pkce` module〔2/8〕。保存と結線は 3/8 以降）／
-//! 接続の登録の検査・方式の列挙・有効化の側の未登録の Plugin の拒否（`PLG-23`）→ `TASK-743`／無効化された接続の拒否（`PLG-40`）→ `TASK-746`。
+//! 接続の登録の検査・方式の列挙・有効化の側の未登録の Plugin の拒否（`PLG-23`）→ `TASK-743`／完了の時点の無効化された接続の拒否（`PLG-40`）は `connection_status` module（`TASK-746` 4/6）、開始の側の早い拒否 → `TASK-743`。
 //!
 //! 完了の誤りの型（仮称 `CompleteError`。`PLG-32`・`PLG-38`）は `complete_error` module に置く（TASK-741 2/6）。
 //! Plugin の誤りの型（仮称 `PluginError`。`PLG-38`）は `plugin_error` module に置く（TASK-741 3/6）。
@@ -650,6 +650,7 @@ use binding::{BindingDigest, BrowserBindingPort};
 mod complete_error;
 pub use complete_error::CompleteError;
 mod completion_target;
+mod connection_status;
 mod plugin_error;
 pub use plugin_error::PluginError;
 mod reauth;
@@ -661,6 +662,8 @@ mod begin_tests;
 mod binding_tests;
 #[cfg(test)]
 mod completion_negative_tests;
+#[cfg(test)]
+mod connection_status_tests;
 #[cfg(test)]
 mod flow_expiry_tests;
 #[cfg(test)]
