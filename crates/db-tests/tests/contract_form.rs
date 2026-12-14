@@ -3,7 +3,7 @@
 //! ここで定義する契約は試験の中だけの例で、core の契約ではない。操作の名前は推測で置いていない。
 //! 壊れた実装は `tests/` の中だけに置き、公開 API に出さない（DPOL-30〜32）。
 
-use fandhe_auth_db_tests::runner::{Case, CaseFuture, run_cases};
+use fandhe_auth_db_tests::runner::{Case, CaseFuture, run_all, run_cases};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -100,5 +100,15 @@ fn run_cases_future_is_send() {
     fn assert_send<T: Send>(_: &T) {}
     let table = cases::<Correct>();
     let fut = run_cases("send", || Correct(AtomicBool::new(false)), &table);
+    assert_send(&fut);
+}
+
+#[test]
+fn run_all_future_is_send() {
+    fn assert_send<T: Send>(_: &T) {}
+    let table = cases::<Correct>();
+    let make = || Correct(AtomicBool::new(false));
+    let implementations: [(&'static str, &(dyn Fn() -> Correct + Sync)); 1] = [("send", &make)];
+    let fut = run_all(&implementations, &table);
     assert_send(&fut);
 }

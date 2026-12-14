@@ -87,7 +87,7 @@ pub async fn run_cases<S>(
 
 /// 複数の実装に同じ表を流す薄い補助。実装ごとの報告を返す。
 pub async fn run_all<S>(
-    implementations: &[(&'static str, &dyn Fn() -> S)],
+    implementations: &[(&'static str, &(dyn Fn() -> S + Sync))],
     table: &[Case<S>],
 ) -> Vec<Report> {
     let mut reports = Vec::with_capacity(implementations.len());
