@@ -54,6 +54,7 @@ fn begin_at(start: i64, binding: &str, port: &MapPort) -> BeginOutcome {
 
             digest: &super::pkce_tests::NullDigest,
             verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            nonce: &super::nonce_tests::MapNoncePort::new(),
         },
     )
     .unwrap()

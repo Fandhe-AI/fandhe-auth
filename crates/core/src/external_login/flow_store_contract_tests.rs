@@ -68,6 +68,7 @@ fn other_sample() -> FlowState {
 
             digest: &super::pkce_tests::NullDigest,
             verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            nonce: &super::nonce_tests::MapNoncePort::new(),
         },
     )
     .unwrap()
@@ -101,6 +102,8 @@ fn same_content(a: &FlowState) -> bool {
         && a.plugin_id().as_str() == b.plugin_id().as_str()
         && a.purpose() == FlowPurpose::Login
         && a.expires_at_ms() == b.expires_at_ms()
+        && a.nonce_digest().map(|d| d.expose()) == b.nonce_digest().map(|d| d.expose())
+        && a.nonce_digest().is_some()
 }
 
 /// 逐次の契約（PLG-3・PLG-4・AUDB-16）。
