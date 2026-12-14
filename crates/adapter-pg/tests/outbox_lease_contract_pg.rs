@@ -1,6 +1,6 @@
 //! 多送信者の送出の契約ケースを PostgreSQL 参照実装に流す（TASK-599 4/8。ADB-14・AUDB-22）。Docker が要るので `#[ignore]`。
 //! 参照実装での合格で、組込み先の実装の合格・`AUDB-22` の確定に数えない（ACPT-7）。
-//! 「2 プロセス」は接続プールを分けた 2 つの store で表す。OS のプロセスの分離は未実施（SIGKILL の #788 で足す）。
+//! 「2 プロセス」は接続プールを分けた 2 つの store で表す。OS のプロセスの分離は `outbox_lease_sigkill_pg.rs`（#788）が行う。
 
 use std::future::Future;
 use std::num::NonZeroU32;
@@ -79,7 +79,7 @@ async fn multi_sender_send_has_no_duplicate_and_no_loss() {
     )
     .await;
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (1, 0));
+    assert_eq!((report.executed(), report.failed()), (2, 0));
 
     // (ii) 接続プールを分けた 2 つの store を「2 プロセス」として流す。
     let pool_a = connect(10).await.expect("connect a");

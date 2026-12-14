@@ -416,3 +416,33 @@ fn futures_are_send() {
     assert_send(&store_flow_state(&out, &keys, &store));
     assert_send(&consume_flow_state(&p, 1, &keys, &store));
 }
+
+/// AUDB-73: 結果の区分が増減したらここが壊れる（ワイルドカードを使わない）。
+#[test]
+fn audb73_outcome_kinds_are_fixed() {
+    fn consume(o: &ConsumeOutcome) -> u8 {
+        match o {
+            ConsumeOutcome::Consumed(_) => 0,
+            ConsumeOutcome::AlreadyConsumed => 1,
+            ConsumeOutcome::Expired => 2,
+            ConsumeOutcome::NotFound => 3,
+        }
+    }
+    fn put(o: PutOutcome) -> u8 {
+        match o {
+            PutOutcome::Stored => 0,
+            PutOutcome::AlreadyExists => 1,
+        }
+    }
+    fn err(e: FlowStoreError) -> u8 {
+        match e {
+            FlowStoreError::Retryable => 0,
+            FlowStoreError::Unknown => 1,
+        }
+    }
+    assert_eq!(consume(&ConsumeOutcome::AlreadyConsumed), 1);
+    assert_eq!(consume(&ConsumeOutcome::Expired), 2);
+    assert_eq!(consume(&ConsumeOutcome::NotFound), 3);
+    assert_eq!(put(PutOutcome::AlreadyExists), 1);
+    assert_eq!(err(FlowStoreError::Unknown), 1);
+}

@@ -1,12 +1,15 @@
 //! ADB-14（AUDB-22）の多送信者の送出ケースを、試験専用の偽の実装で確かめる（TASK-599 4/8）。
-//! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。SIGKILL は #788、変異は #789。
+//! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。〔モック〕の合格で、SIGKILL ではない。
+//! 強制終了ありの集計（`tally_outbox_sends_after_kill`）が空振りしないことも、止まった送信者の再現で確かめる。
+//! 正式な変異（M14-1・M14-2）の検知は `tests/mutation/outbox_lease_m14.rs`、SIGKILL の本番の流れは adapter-pg の試験（#788）。
 
 use fandhe_auth_core::db_contract::{
     LeasedOutboxNotice, OutboxEntryId, OutboxJti, OutboxSenderId, RevocationStore, StoreError,
     outbox_lease_expires_at_ms,
 };
 use fandhe_auth_db_tests::contract::revocation::{
-    OutboxNoticeSeed, outbox_lease_cases, seed_outbox_notices, send_with_senders,
+    OutboxNoticeSeed, OutboxSendStep, OutboxSenderOutcome, outbox_lease_cases, run_outbox_sender,
+    seed_outbox_notices, send_with_senders, tally_outbox_sends_after_kill,
 };
 use fandhe_auth_db_tests::runner::{Report, run_cases};
 use std::future::Future;
@@ -40,6 +43,7 @@ struct Fake {
     slots: Mutex<Vec<Slot>>,
     complete_marks_done: bool,
     lease_always_first: bool,
+    reclaim_expired: bool,
 }
 
 impl Fake {
@@ -48,6 +52,14 @@ impl Fake {
             slots: Mutex::new(Vec::new()),
             complete_marks_done: true,
             lease_always_first: false,
+            reclaim_expired: true,
+        }
+    }
+    /// 期限切れの貸出を取り直さない（M14-2 に当たる形。正式な検知は #789）。
+    fn no_reclaim() -> Self {
+        Self {
+            reclaim_expired: false,
+            ..Self::correct()
         }
     }
     /// 完了が何もしない。期限切れの後も未完了のまま残る。
@@ -93,7 +105,11 @@ impl RevocationStore for Fake {
         let exp = outbox_lease_expires_at_ms(now_ms, lease_ms);
         let found = slots.iter_mut().find(|s| {
             self.lease_always_first
-                || (!s.done && s.lease_expires_at_ms.is_none_or(|e| e <= now_ms))
+                || (!s.done
+                    && match s.lease_expires_at_ms {
+                        None => true,
+                        Some(e) => self.reclaim_expired && e <= now_ms,
+                    })
         });
         let out = match (found, exp) {
             (Some(s), Some(exp)) => {
@@ -155,7 +171,7 @@ impl RevocationStore for Unknown {
 #[test]
 fn correct_store_passes() {
     let r = run(Fake::correct);
-    assert_eq!((r.executed(), r.failed()), (1, 0));
+    assert_eq!((r.executed(), r.failed()), (2, 0));
 }
 
 #[test]
@@ -181,19 +197,156 @@ fn tally_of_a_correct_store_has_no_loss_and_no_duplicate() {
 fn complete_that_does_nothing_is_detected() {
     // 完了されない件は期限切れの後も貸せる（leftover）。
     let r = run(Fake::noop_complete);
-    assert_eq!((r.executed(), r.failed()), (1, 1));
+    assert_eq!((r.executed(), r.failed()), (2, 2));
 }
 
 #[test]
 fn lease_that_repeats_one_notice_is_detected_and_terminates() {
     // 同じ件を返し続ける実装は、重複と上限超過で不合格になり、ループは止まる。
     let r = run(Fake::no_claim);
-    assert_eq!((r.executed(), r.failed()), (1, 1));
+    assert_eq!((r.executed(), r.failed()), (2, 2));
+}
+
+#[test]
+fn store_that_never_reclaims_fails_only_the_abandoned_lease_case() {
+    // 強制終了なしの ADB-14 では合格し、止まった貸出の回収のケースだけが不合格になる。
+    let r = run(Fake::no_reclaim);
+    assert_eq!((r.executed(), r.failed()), (2, 1));
 }
 
 #[test]
 fn unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let r = run(|| Unknown);
-    assert_eq!((r.executed(), r.failed()), (1, 1));
+    assert_eq!((r.executed(), r.failed()), (2, 2));
+}
+
+const LEASE: u32 = 600_000;
+
+/// 3 件目で完了せずに止まる送信者を 2 本動かし（貸出を持つ未完了の行を作る）、
+/// 期限が切れた後に生き残り側が送り直す流れを集計する。
+fn kill_flow(store: &Fake) -> fandhe_auth_db_tests::contract::revocation::OutboxKillTally {
+    let lease = NonZeroU32::new(LEASE).expect("nonzero");
+    block_on(async {
+        let seeded = seed_outbox_notices(store, 0xB3, 200).await.expect("seed");
+        let mut victim_sent = Vec::new();
+        let mut held = Vec::new();
+        for s in 0..2u8 {
+            let id = OutboxSenderId::new(vec![1, s]).expect("id");
+            let mut sent_here = 0;
+            let mut last = None;
+            let out = run_outbox_sender(store, &id, &|| 1_000, lease, 200, &mut |j: &OutboxJti| {
+                sent_here += 1;
+                victim_sent.push(j.clone());
+                if sent_here >= 3 {
+                    last = Some(j.clone());
+                    OutboxSendStep::Abandon
+                } else {
+                    OutboxSendStep::Complete
+                }
+            })
+            .await;
+            assert_eq!(out.abandoned(), 1);
+            held.extend(last);
+        }
+        let mut survivor_sent = Vec::new();
+        let mut total = OutboxSenderOutcome::default();
+        for s in 0..4u8 {
+            let id = OutboxSenderId::new(vec![2, s]).expect("id");
+            let out = run_outbox_sender(
+                store,
+                &id,
+                &|| 1_000 + i64::from(LEASE),
+                lease,
+                200,
+                &mut |j: &OutboxJti| {
+                    survivor_sent.push(j.clone());
+                    OutboxSendStep::Complete
+                },
+            )
+            .await;
+            total.merge(&out);
+        }
+        let probe = OutboxSenderId::new(vec![3]).expect("id");
+        let leftover = usize::from(
+            store
+                .lease_outbox_notice(&probe, 1_000 + 2 * i64::from(LEASE) + 1, lease)
+                .await
+                .expect("lease")
+                .is_some(),
+        );
+        tally_outbox_sends_after_kill(
+            &seeded,
+            &victim_sent,
+            &survivor_sent,
+            &held,
+            &total,
+            leftover,
+            0,
+        )
+    })
+}
+
+#[test]
+fn kill_tally_of_a_correct_store_recovers_held_notices() {
+    let t = kill_flow(&Fake::correct());
+    assert!(t.is_clean_after_kill(), "{t:?}");
+    assert_eq!((t.held_at_kill(), t.held_recovered()), (2, 2));
+    // 止まった送信者が送った件が再送されるので、重複は出るが合否に入れない。
+    assert_eq!(t.duplicate_sends(), 2);
+    assert!(!t.is_clean_without_kill());
+}
+
+#[test]
+fn kill_tally_duplicates_do_not_hide_a_missing_notice() {
+    // 試験の数は要件の値ではない（AUDB-23）。重複は記録だけで、取りこぼしの判定は緩めない。
+    let j: Vec<OutboxJti> = (0..3u8)
+        .map(|n| OutboxJti::new(vec![0xC1, n]).expect("jti"))
+        .collect();
+    let survivor = [j[0].clone(), j[0].clone(), j[0].clone(), j[1].clone()];
+    let t = tally_outbox_sends_after_kill(
+        &j,
+        &[],
+        &survivor,
+        &[j[1].clone()],
+        &OutboxSenderOutcome::default(),
+        0,
+        0,
+    );
+    assert_eq!(t.duplicate_sends(), 2);
+    assert_eq!(t.missing(), 1);
+    assert!(!t.is_clean_after_kill(), "{t:?}");
+    assert!(!t.is_clean_without_kill(), "{t:?}");
+    let shown = format!("{t:?}");
+    assert!(shown.contains("duplicates=2"), "{shown}");
+    assert!(!shown.contains("c1"), "{shown}");
+}
+
+#[test]
+fn kill_tally_detects_a_store_that_never_reclaims_expired_leases() {
+    // 止めた側の記録に行が残るので missing は 0 でも、貸出を持っていた件の回収で不合格になる。
+    let t = kill_flow(&Fake::no_reclaim());
+    assert!(!t.is_clean_after_kill(), "{t:?}");
+    assert_eq!((t.held_at_kill(), t.held_recovered()), (2, 0));
+}
+
+#[test]
+fn kill_tally_without_held_notices_is_not_clean() {
+    // 止める前の状態が作れなかった実行を合格と読まない。
+    let seeded = block_on(async {
+        seed_outbox_notices(&Fake::correct(), 0xB4, 3)
+            .await
+            .expect("seed")
+    });
+    let t = tally_outbox_sends_after_kill(
+        &seeded,
+        &[],
+        &seeded,
+        &[],
+        &OutboxSenderOutcome::default(),
+        0,
+        0,
+    );
+    assert_eq!(t.held_at_kill(), 0);
+    assert!(!t.is_clean_after_kill(), "{t:?}");
 }

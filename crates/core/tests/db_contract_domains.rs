@@ -1,4 +1,4 @@
-//! TASK-584 2/8: 14 の領域の trait が crate の外から使える（AUDB-1）。
+//! TASK-584 2/8: 14 の領域の trait（と TASK-800 2/6 の `ExternalStore`）が crate の外から使える（AUDB-1）。
 
 use fandhe_auth_core::db_contract::*;
 use fandhe_auth_core::signing_alg::SigningAlg;
@@ -30,7 +30,27 @@ impl WebauthnStateStore for Unit {
 }
 impl AuthCodeStore for Unit {}
 impl TokenStore for Unit {}
-impl SessionStore for Unit {}
+impl SessionStore for Unit {
+    fn touch_session(
+        &self,
+        _id: &SessionId,
+        _now_ms: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn revoke_session(
+        &self,
+        _revocation: Recorded<SessionRevocation>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn revoke_sessions_by_connection(
+        &self,
+        _revocation: Recorded<SessionOriginRevocation>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl DeviceRequestStore for Unit {
     fn start_device_request(
         &self,
@@ -147,6 +167,20 @@ impl IssuanceStore for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
+impl ExternalStore for Unit {
+    fn put_connection_registration(
+        &self,
+        _: &ExternalRegistration,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn list_connection_registrations(
+        &self,
+    ) -> impl std::future::Future<Output = Result<Vec<ExternalRegistration>, StoreError>> + Send
+    {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 
 fn assert_all<
     T: PrincipalStore
@@ -162,7 +196,8 @@ fn assert_all<
         + AuditStore
         + RevocationStore
         + RateLimitStore
-        + IssuanceStore,
+        + IssuanceStore
+        + ExternalStore,
 >() {
 }
 
