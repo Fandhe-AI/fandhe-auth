@@ -161,7 +161,7 @@ fn agcr_19_userinfo_rejected_100() {
         let htu = mk(i);
         assert!(seen.insert(htu.clone()));
         if i % 4 == 2 {
-            // `@` が userinfo ではなく authority の外にある形は、authority が一致しないので不一致で落ちる。
+            // userinfo の紛らわしい形（path 側の `@`）は userinfo つきではなく、host の不一致で落ちる対照。
             assert_rejected(i, &htu, TOKEN);
         } else {
             assert!(normalize(&htu).is_none(), "{htu}");
@@ -186,22 +186,25 @@ fn agcr_19_other_resource_rejected_100() {
         "/token",
     ];
     for trusted in [TOKEN, RES] {
+        let host = if trusted == RES {
+            "api.example.test"
+        } else {
+            "example.test"
+        };
+        // 信頼値と同じ資源になる要素は除き、残りの 100 件全てが拒否されることを確かめる。
+        let diff: Vec<&str> = others
+            .iter()
+            .copied()
+            .filter(|o| normalize(&format!("https://{host}{o}")) != normalize(trusted))
+            .collect();
+        assert!(!diff.is_empty());
         let mut seen = HashSet::new();
         for i in 0..100 {
-            let host = if trusted == RES {
-                "api.example.test"
-            } else {
-                "example.test"
-            };
-            let htu = format!("https://{host}{}?i={i}", others[i % others.len()]);
-            let same = normalize(&htu) == normalize(trusted);
-            if same {
-                continue;
-            }
-            seen.insert(i);
+            let htu = format!("https://{host}{}?i={i}", diff[i % diff.len()]);
+            assert!(seen.insert(htu.clone()));
             assert_rejected(i, &htu, trusted);
         }
-        assert!(seen.len() >= 85, "{trusted}: {}", seen.len());
+        assert_eq!(seen.len(), 100);
     }
     // token エンドポイント用の htu を資源に、資源用の htu を token エンドポイントに当てる。
     for i in 0..100 {
@@ -232,12 +235,12 @@ fn agcr_19_inner_urls_are_not_the_public_url() {
     let mut seen = HashSet::new();
     for i in 0..100 {
         let htu = match i % 4 {
-            0 => "http://example.test/t".to_string(),
+            0 => format!("http://example.test/t?i={i}"),
             1 => format!("https://backend{i}.test/t"),
             2 => format!("https://example.test:{}/t", 8000 + i),
             _ => format!("https://192.0.2.{}/t", i + 1),
         };
-        assert!(seen.insert(htu.clone()) || i % 4 == 0);
+        assert!(seen.insert(htu.clone()));
         assert_rejected(i, &htu, public);
         // 組込み先が内側の URL を信頼値として渡す誤りでも、公開 URL の htu は通らない。
         assert_rejected(i, public, &htu);
