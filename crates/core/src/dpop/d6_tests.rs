@@ -14,13 +14,13 @@ const PAYLOAD: &str =
     r#"{"jti":"id-1","htm":"POST","htu":"https://example.test/t","iat":1700000000}"#;
 const SECRET_NAMES: [&str; 8] = ["d", "p", "q", "dp", "dq", "qi", "oth", "k"];
 
-fn coord(i: usize, tag: usize) -> Vec<u8> {
+pub(super) fn coord(i: usize, tag: usize) -> Vec<u8> {
     (0..EC_COORD_LEN)
         .map(|k| ((i * 7 + k * 13 + tag * 31) % 251) as u8)
         .collect()
 }
 
-fn run_d6(header: &str) -> Result<ProofKey, DpopError> {
+pub(super) fn run_d6(header: &str) -> Result<ProofKey, DpopError> {
     let v = jwt(header.as_bytes(), PAYLOAD.as_bytes(), &[1u8; 64]);
     let one: [&[u8]; 1] = [v.as_bytes()];
     let value = check_header_count(&one).expect("D1");
@@ -28,11 +28,11 @@ fn run_d6(header: &str) -> Result<ProofKey, DpopError> {
     check_jwk(&proof)
 }
 
-fn header_with(jwk: &str) -> String {
+pub(super) fn header_with(jwk: &str) -> String {
     format!(r#"{{"typ":"dpop+jwt","alg":"ES256","jwk":{jwk}}}"#)
 }
 
-fn jwk_with(i: usize, kty: &str, crv: &str, x: &str, y: &str, extra: &str) -> String {
+pub(super) fn jwk_with(i: usize, kty: &str, crv: &str, x: &str, y: &str, extra: &str) -> String {
     let sp = if i.is_multiple_of(2) { "" } else { " " };
     let mut parts = vec![
         format!("\"kty\":{sp}{kty}"),
@@ -49,11 +49,11 @@ fn jwk_with(i: usize, kty: &str, crv: &str, x: &str, y: &str, extra: &str) -> St
     format!("{{{sp}{}{sp}}}", parts.join(&format!(",{sp}")))
 }
 
-fn q(s: &str) -> String {
+pub(super) fn q(s: &str) -> String {
     format!("\"{s}\"")
 }
 
-fn good(i: usize) -> String {
+pub(super) fn good(i: usize) -> String {
     jwk_with(
         i,
         "\"EC\"",
@@ -255,6 +255,95 @@ fn agcr_16_members_outside_jwk_cannot_substitute() {
         ),
     ] {
         assert_eq!(run_d6(&h).unwrap_err(), DpopError::Jwk, "{h}");
+    }
+}
+
+const REF_NAMES: [&str; 3] = ["jku", "x5u", "x5c"];
+const REF_VALUES: [&str; 8] = [
+    r#""https://example.invalid/k""#,
+    r#""""#,
+    "null",
+    "1",
+    "true",
+    r#"["AAAA"]"#,
+    "[]",
+    r#"{"a":1}"#,
+];
+
+// SIGN-16: 参照ヘッダは種類ごとに 100 件以上、値・位置・空白を変えて全て拒否する。
+#[test]
+fn sign_16_key_reference_headers_are_rejected_100_times_each() {
+    for name in REF_NAMES {
+        let mut n = 0;
+        for (vi, value) in REF_VALUES.iter().enumerate() {
+            for pos in 0..3 {
+                for sp in ["", " "] {
+                    for k in 0..3 {
+                        n += 1;
+                        let m = format!("\"{name}\"{sp}:{sp}{value}");
+                        let jwk = format!("\"jwk\":{}", good(vi * 10 + pos + k));
+                        let a = r#""typ":"dpop+jwt""#.to_string();
+                        let b = r#""alg":"ES256""#.to_string();
+                        let parts = match pos {
+                            0 => [m, a, b, jwk],
+                            1 => [a, m, b, jwk],
+                            _ => [a, b, jwk, m],
+                        };
+                        let h = format!("{{{}}}", parts.join(&format!(",{sp}")));
+                        assert_eq!(run_d6(&h).unwrap_err(), DpopError::Jwk, "{h}");
+                    }
+                }
+            }
+        }
+        assert!(n >= 100, "{name}: {n}");
+    }
+}
+
+#[test]
+fn sign_16_escaped_and_combined_reference_names_are_rejected() {
+    let key = good(2);
+    for h in [
+        format!(r#"{{"jku":"x","jwk":{key}}}"#),
+        format!(r#"{{"x5u":"x","jwk":{key}}}"#),
+        format!(r#"{{"x5c":[],"jwk":{key}}}"#),
+        format!(r#"{{"jku":"a","x5u":"b","jwk":{key}}}"#),
+        format!(r#"{{"jku":"a","x5u":"b","x5c":[],"jwk":{key}}}"#),
+        format!(r#"{{"jwk":{key},"x5c":["AAAA"],"jku":"a"}}"#),
+    ] {
+        assert_eq!(run_d6(&h).unwrap_err(), DpopError::Jwk, "{h}");
+    }
+}
+
+// 安全側の追加（採否は人の確認待ち。TASK-431・AGCR-29）: jwk の中の参照メンバーも拒否する。
+#[test]
+fn sign_16_reference_members_inside_jwk_are_rejected_100_times() {
+    let (x, y) = (q(&enc(&coord(1, 0))), q(&enc(&coord(1, 1))));
+    let mut n = 0;
+    for name in ["jku", "x5u", "x5c", "\\u006aku", "x5\\u0075", "x5\\u0063"] {
+        for value in REF_VALUES {
+            for first in [true, false] {
+                for sp in ["", " "] {
+                    n += 1;
+                    let m = format!("\"{name}\"{sp}:{sp}{value}");
+                    let jwk = if first {
+                        format!(r#"{{{m},"kty":"EC","crv":"P-256","x":{x},"y":{y}}}"#)
+                    } else {
+                        format!(r#"{{"kty":"EC","crv":"P-256","x":{x},"y":{y},{m}}}"#)
+                    };
+                    assert_rejected(&jwk);
+                }
+            }
+        }
+    }
+    assert!(n >= 100);
+}
+
+// 陽性対照: 参照メンバーを除いた同じ組み立ては通る。
+#[test]
+fn sign_16_same_shape_without_reference_members_passes() {
+    for i in 0..20 {
+        let h = header_with(&good(i));
+        assert!(run_d6(&h).is_ok(), "{h}");
     }
 }
 
