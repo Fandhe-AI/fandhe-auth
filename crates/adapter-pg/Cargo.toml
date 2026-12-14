@@ -21,7 +21,13 @@ fandhe-auth-core = { path = "../core" }
 ring = "0.17.14"
 sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "tls-rustls"] }
 
+# 試験専用の失敗の注入（招待の消費。TASK-592 3/4）。既定で無効で、検証を外さない（DPOL-30〜32）。
+[features]
+fault-injection = []
+
 [dev-dependencies]
+# 試験の build だけで自分の fault-injection を有効にする（既定の build には入らない。secret の serde と同じ形）。
+fandhe-auth-adapter-pg = { path = ".", features = ["fault-injection"] }
 fandhe-auth-db-tests = { path = "../db-tests" }
 fandhe-auth-it-harness = { path = "../it-harness" }
 # 試験で秘密部の型（SecretString）を作る辺。許可表の行は利用者の承認済み（2026-12-14。PR #6741 のコメント）。
