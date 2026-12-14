@@ -15,6 +15,9 @@ use super::{Recorded, StoreError};
 /// セッション値そのものを入れない（SESS-2・SECR-23）。空は作れない。秘密値の型で持ち（SECR-15・SECR-30）、
 /// 取り出しは [`SessionId::expose`] だけ（SECR-16）。`Debug` は値を出さない。
 /// DB 実装が列の値として取り出す経路は、人の判断が出るまで「要確認」（SECR-16・ACPT-7）。
+///
+/// 等値比較は持たない（`SecretString` が `PartialEq` を持たないため。SECR-10）。`expose()` の `&str` 同士の比較で
+/// 照合せず、列の値との照合は DB の条件付き更新の中で行う。定数時間の比較が要るかと置き場は未定（TASK-598 の計画で決める。決める人は利用者）。
 #[derive(Clone)]
 pub struct SessionId(SecretString);
 
@@ -68,6 +71,9 @@ impl SessionRevocation {
 /// 認証セッションの永続化の契約（仮称。人の確認待ち）。
 ///
 /// 全領域を受ける汎用の読み書きの口ではない（AUDB-1）。共有して使う前提を `Send + Sync` で表す。
+///
+/// 破壊的変更（TASK-598 1/4）: `touch_session`・`revoke_session` は既定の実装の無い必須メソッドで、
+/// 既存の実装者は 2 操作を足さないとコンパイルできない（HOST-23）。失効の操作の形は TASK-602 で変わりうる。
 ///
 /// 原子的な単位: 延長は未失効のときだけの 1 つの条件付きの更新、失効も 1 更新（AUDB-21）。
 ///
