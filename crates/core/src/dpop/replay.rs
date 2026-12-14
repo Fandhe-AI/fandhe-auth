@@ -96,6 +96,7 @@ pub(crate) trait ReplayStore: Send + Sync {
 }
 
 /// 書き込みの段の結果（AGCR-23）。値を運ばない。
+#[must_use]
 pub(crate) enum JtiUse {
     /// この呼び出しが初めて記録した。
     Fresh,
@@ -120,7 +121,7 @@ pub(crate) fn record_proof_jti<'a, S: ReplayStore>(
     sha: &dyn Sha256Port,
     store: &'a S,
     now_ms: i64,
-) -> impl Future<Output = JtiUse> + Send + 'a {
+) -> impl Future<Output = JtiUse> + Send + use<'a, S> + 'a {
     let key = ReplayKey::from_signed(signed, sha);
     async move {
         match store.record_once(&key, now_ms).await {
