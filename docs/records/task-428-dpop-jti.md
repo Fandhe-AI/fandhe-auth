@@ -213,7 +213,8 @@ D11 は `iat` が `[now - Wp, now + Wf]`（両端を含む）のとき受理す�
 
 - 試験用依存の別の確認: 上の 5 件を `-e normal,build,dev` でも流し、同じ結果だった（`dev` を足しても一致なし）。
 - `ring`（0.17.14）の逆引き（`-e normal,build`）: 根は `fandhe-auth-rp-stub`（`it-harness` 経由）と `rustls`・`rustls-webpki`（`sqlx` 経由。`adapter-pg`）で、`fandhe-auth-core` は含まれない。`-e normal,build,dev` では `fandhe-auth-core` が `[dev-dependencies]` として加わる。`ring` は版が同じ 1 つの木で、core の dev 依存が新しい版を引き込んでいない。
-- 未評価: `cargo deny`・`cargo-audit` の結果は上の参考結果だけで、K11 の 4 つ（最新の安定版・既知の advisory 0 件・feature は必要最小・依存の `rust-version` が MSRV 以下）は確かめていない（advisory 0 件は上の `cargo-audit` の参考結果のみ）。`DPOL-18`・`DPOL-20`・`DPOL-21`・`DPOL-22`・`DPOL-24`・`DPOL-25`・`DPOL-33`・`DPOL-34` は未評価（規約の手順のとおり）。`ring` を試験の道具として選ぶことは選定の記録（`D-2026-11-20-7`〜`14`）に無く、足す前に利用者へ確かめる対象で、マージの可否は人が決める。
+- K11 の 4 つの確認（`D-2026-11-20-14` の (4)(a)(b)(d)。参考結果）: 最新の安定版は crates.io で 0.17.14 で、足した版と一致（pre-release なし）。既知の advisory 0 件は上の `cargo-audit` の参考結果（検出の表示なし）。feature は `default-features = false` にして、この試験に要る機能を足さずに 9 件が合格した（`alloc`・`dev_urandom_fallback` は core の宣言では有効にしない。workspace の木では他の crate の経由で有効になる）。依存の `rust-version` は 1.66.0 で MSRV（1.100）以下。
+- 未評価: `DPOL-18`・`DPOL-20`・`DPOL-21`・`DPOL-22`・`DPOL-24`・`DPOL-25`・`DPOL-33`・`DPOL-34` は未評価（規約の手順のとおり）。`ring` は選定の記録（`D-2026-11-20-7`〜`14`）の対象外の依存で、試験の道具として採ることの利用者への確認は、この記録の人の判定の欄が空のままで未了。判定は人が行い、マージの可否は利用者が決める（AI は埋めない）。
 - 本番の `Sha256Port`・`Es256VerifyPort` の実装の crate の選びは別で、ここでは行わない。
 
 ### 人の判定（未記入。AI は埋めない）
