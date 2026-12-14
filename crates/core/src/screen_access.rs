@@ -159,7 +159,52 @@
 //!   `UISF-3`・`UISF-27`・`UISF-28` は検討中で、満たしたとも確定とも書かない（`ACPT-7`）。
 //!   組込み先の画面の走査は外へ移る部分で、行の要求は受け先の記録まで有効（規則 1）。
 //!
-//! 負の試験は `tests/screen_access_negative.rs`（#5791）、契約テストは `tests/screen_access_contract.rs`（#5792）。後続の sub-issue: 使い方の文書（#5793）。
+//! 負の試験は `tests/screen_access_negative.rs`（#5791）、契約テストは `tests/screen_access_contract.rs`（#5792）。使い方と全体の確認は `docs/records/task-770.md`。
+//!
+//! # 組込み先の使い方
+//!
+//! 知らない判定は、描画しない・拒否する側へ倒す〔提案〕。`Render` はセッションの条件だけの結果で、
+//! 招待の値などの検査は含まない。拒否はサーバー側で行う。
+//!
+//! ```
+//! use fandhe_auth_core::screen_access::{
+//!     AccessDecision, ExistingIdentityEntry, RegistrationEntry, RegistrationEntryDecision,
+//!     RegistrationEntryRule, Screen, SessionState,
+//! };
+//!
+//! fn may_draw(screen: Screen, state: SessionState) -> bool {
+//!     matches!(screen.access_rule().decide(state), AccessDecision::Render)
+//! }
+//!
+//! // 次に行う検査。どの導線も、検査を通るまで登録に進めない。
+//! #[derive(Debug, PartialEq)]
+//! enum Flow {
+//!     CheckInvitation,
+//!     CheckRecoverySession,
+//!     CheckReinvite,
+//!     Refuse,
+//! }
+//!
+//! fn flow(entry: Option<RegistrationEntry>) -> Flow {
+//!     use RegistrationEntryDecision::{BindToExistingIdentity, CreateIdentity};
+//!     match RegistrationEntryRule::decide(entry) {
+//!         CreateIdentity => Flow::CheckInvitation,
+//!         BindToExistingIdentity(ExistingIdentityEntry::Recovery) => Flow::CheckRecoverySession,
+//!         BindToExistingIdentity(ExistingIdentityEntry::Reinvite) => Flow::CheckReinvite,
+//!         // Refuse と、知らない列挙子（fail-closed）。
+//!         _ => Flow::Refuse,
+//!     }
+//! }
+//!
+//! for screen in Screen::ALL {
+//!     assert!(may_draw(screen, SessionState::Valid));
+//!     assert!(!may_draw(screen, SessionState::NoCookie));
+//! }
+//! assert_eq!(flow(None), Flow::Refuse);
+//! assert_eq!(flow(Some(RegistrationEntry::Invitation)), Flow::CheckInvitation);
+//! assert_eq!(flow(Some(RegistrationEntry::Recovery)), Flow::CheckRecoverySession);
+//! assert_eq!(flow(Some(RegistrationEntry::Reinvite)), Flow::CheckReinvite);
+//! ```
 
 /// 画面の要求時の認証セッションの状態（`UISF-1` の 5 状態）。
 ///
