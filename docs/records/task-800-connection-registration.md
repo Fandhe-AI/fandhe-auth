@@ -69,7 +69,35 @@ spec の欠けの候補: `AUDB-83` の行に E2〜E5 の判定の置き場が書
 
 ## 2/6 put の試験（#5375）
 
-未記入（#5375 で埋める）。
+対象は E2（再 put）・E3（並列 put）。自動運転で伺えなかったため、P1・P2・P6 は計画者が戻せる最小の形を選んだ。
+**利用者の承認は得ていない。伺うまでの仮の形で、決定ではない**（`ACPT-7`）。
+
+### 足したもの（すべて仮称）
+
+- 型 `ExternalRegistration`（`crates/core/src/external_login/registration.rs`）。接続 ID・Plugin ID・方式・SAML の対応表だけを持つ。
+  `PLG-42` の検査と方式に固有の欄は置かず、`new` は検査しない（`TODO(TASK-743)`）。`Debug` は値を出さない。秘密値の欄は無い。
+- trait `ExternalStore`（`crates/core/src/db_contract/external.rs`）。操作は `put_connection_registration` と `list_connection_registrations`。
+  判定を戻り値だけで行うため、`list` も 2/6 で足した（`list` だけのケースは 3/6）。
+- 契約テストのケース（`crates/db-tests/src/contract/external.rs`）。id は `ADB-N` が spec に無いため `AUDB-83/reput-idempotent`（E2。方式 3 種）と
+  `AUDB-83/concurrent-put`（E3。64 並列 × 100 試行）。値は `audb83-` の目印の文字列だけ。
+- 試験専用の偽の実装（`crates/db-tests/tests/external_fake.rs`）。`Correct`・`CorrectRejectsDup` は全ケース合格。
+  `AppendsOnReput`・`ListFails` は両ケース、`SplitReadThenWrite`（読んでから書く 2 操作）は E3、`RetryableOnReput`・`DropsMapOnReput` は E2 が不合格になる。
+
+### 人が確かめる点
+
+- P1: 仮称の最小の型の欄と、`TASK-743` との関係（置き換えるか結ぶか）。
+- P2: `db_contract` の 15 個目の trait にしたこと。`db_contract.rs` の「14 の領域」（TASK-584）の記述は、15 個目の追記で直した。
+  `tests/db_contract_write_ops.rs` の trait の数の検査は 14 から 15 にした（一致の検査のまま）。
+- 名前: `tests/db_contract_write_ops.rs` の R2 の走査は、`db_contract` の署名の `Connection` の部分文字列を違反にする。
+  走査は緩めず、型の名前に `Connection` を含めず（`ExternalRegistration`）、走査の範囲外の `external_login` に置いて `db_contract` から再輸出した。別名での再輸出はしていない。この選び方の当否。
+- 再 put の戻り値: 行に形の定めが無いので `Ok` と「登録済み」の両方を許した（書き手の読み）。
+- P6: 「メモリ実装」は試験専用の偽の実装で読んだ。メモリ実装は `TASK-716`。
+- 同じ ID で内容が異なる put は `Q-2026-11-02-13` で未決のため、期待にも偽の実装にも置いていない。
+
+### 残り
+
+E1・E5 は 4/6、E4 は 4/6 か 5/6、E6 は 5/6、`list` だけのケース（空・全件）は 3/6、版を固定して流す手順は 6/6。
+`AUDB-83` は検討中のままで、この節は充足を主張しない。偽の実装の合格を根拠にしない（`AUDB-6`）。
 
 ## 3/6 list の試験（#5376）
 

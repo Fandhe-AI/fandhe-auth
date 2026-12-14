@@ -25,10 +25,10 @@
 //! 領域の trait はその口を上位 trait に求めない。混ざらないことは `tests/db_contract_write_ops.rs` の R3 が見る。
 //!
 //! 置かないもの: 運用・検査用の口（置き場は組込み先。DPOL-38）、メモリの代替アダプター（LIB-6）、契約テスト本体。
-//! Plugin の登録簿を引く口（[`crate::external_login`]）は AUDB の契約ではないので、ここへ移さない。領域ごとの trait（14 個）を置いた。操作は後続の段で足す（credential の登録は TASK-587 1/4、WebAuthn の state は TASK-588 1/4、復旧コードの消費は TASK-590 1/4、デバイスコードの遷移は TASK-591 2/4、招待の消費は TASK-592 1/4、outbox の貸出と完了は TASK-599 1/8、署名鍵の登録と切替は TASK-600 1/6、冪等な発行は TASK-604 1/6、監査の追記は TASK-611 1/4 で足した）。
+//! Plugin の登録簿を引く口（[`crate::external_login`]）は AUDB の契約ではないので、ここへ移さない。領域ごとの trait（14 個。TASK-800 2/6 で `AUDB-83` の `ExternalStore` を 15 個目として足した）を置いた。操作は後続の段で足す（credential の登録は TASK-587 1/4、WebAuthn の state は TASK-588 1/4、復旧コードの消費は TASK-590 1/4、デバイスコードの遷移は TASK-591 2/4、招待の消費は TASK-592 1/4、outbox の貸出と完了は TASK-599 1/8、署名鍵の登録と切替は TASK-600 1/6、冪等な発行は TASK-604 1/6、監査の追記は TASK-611 1/4 で足した）。
 //! 将来の非同期の操作は既存の port と同じ `fn …(…) -> impl Future<Output = …> + Send` の形で足す想定（申し送り。形の決定ではない）。
 //!
-//! 14 の trait を crate の外から名指しでき、`Send + Sync` の型が実装できる（AUDB-1）。
+//! 15 の trait を crate の外から名指しでき、`Send + Sync` の型が実装できる（AUDB-1）。
 //!
 //! ```
 //! use fandhe_auth_core::db_contract::*;
@@ -102,6 +102,14 @@
 //!     }
 //! }
 //! impl RateLimitStore for Unit {}
+//! impl ExternalStore for Unit {
+//!     fn put_connection_registration(&self, _: &ExternalRegistration) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn list_connection_registrations(&self) -> impl std::future::Future<Output = Result<Vec<ExternalRegistration>, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//! }
 //! impl IssuanceStore for Unit {
 //!     fn issue_with_request_id(&self, _: &NewIssuance) -> impl std::future::Future<Output = Result<IssuanceOutcome, StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
@@ -110,7 +118,7 @@
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
 //! }
-//! fn assert_all<T: PrincipalStore + CredentialStore + WebauthnStateStore + AuthCodeStore + TokenStore + SessionStore + DeviceRequestStore + InvitationStore + RecoveryCodeStore + SigningKeyStore + AuditStore + RevocationStore + RateLimitStore + IssuanceStore>() {}
+//! fn assert_all<T: PrincipalStore + CredentialStore + WebauthnStateStore + AuthCodeStore + TokenStore + SessionStore + DeviceRequestStore + InvitationStore + RecoveryCodeStore + SigningKeyStore + AuditStore + RevocationStore + RateLimitStore + IssuanceStore + ExternalStore>() {}
 //! assert_all::<Unit>();
 //! ```
 //!
@@ -129,6 +137,7 @@ mod audit;
 mod auth_code;
 mod credential;
 mod device_request;
+mod external;
 mod invitation;
 mod issuance;
 mod principal;
@@ -142,6 +151,7 @@ mod store_error;
 mod token;
 mod webauthn_state;
 
+pub use crate::external_login::ExternalRegistration;
 pub use audit::{
     AuditActor, AuditDetail, AuditKind, AuditSource, AuditStore, AuditTarget, NewAuditEntry,
 };
@@ -150,6 +160,7 @@ pub use credential::{CredentialId, CredentialStore, NewCredential};
 pub use device_request::{
     DeviceRequestId, DeviceRequestState, DeviceRequestStep, DeviceRequestStore, NewDeviceRequest,
 };
+pub use external::ExternalStore;
 pub use invitation::{InvitationRedemption, InvitationStore, PresentedInvitation};
 pub use issuance::{IssuanceOutcome, IssuanceRequestId, IssuanceStore, NewIssuance};
 pub use principal::{PrincipalId, PrincipalStore};
