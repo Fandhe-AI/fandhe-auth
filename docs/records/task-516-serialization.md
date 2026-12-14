@@ -167,7 +167,10 @@ DPOL-20 に従い、理由・期限・対象を同じ場所に書く。
 
 ## 4/4 4 形式の照合（#600）
 
-#600 で記入する。
+- 形: 照合は `crates/secret/src/lib.rs` の試験内の `match_values`（3 値。3 つ目は base64 と base64url を分ける）・`value_forms`（7 通り）・`matched_forms` を使う。3 値 × 7 経路（`serialized_outputs`）× 7 通りで、当たりが 0 件であることを確かめる。陽性対照は、手書きの既知解（10 件）を `RawResponseBody` の欄に入れ、`to_string`・`to_string_pretty`・`to_vec`・`to_value` の 4 つの入口を通した後も形ごとに検出できることを確かめる。`raw_field_serialization_contains_value` も 3 値に広げた。
+- 試験: `serialized_outputs_match_no_value_form`・`matcher_detects_each_form_through_json`・`raw_field_serialization_contains_value`。失敗の文言は経路名と形の名前だけで、値を出さない。
+- 限界: 照合は JSON の文字列への部分一致で、`"`・`\`・制御文字・非 ASCII を含む値はエスケープされて `raw` の照合をすり抜けうる（今の試験値はエスケープ不要の文字だけ）。対象は試験専用の入れ物で、本体の実際の応答・ログ・監査の型ではない。書式は JSON（`serde_json`）だけ。値は固定のダミーで、乱数・100 試行の形（`HOST-4`・`ACPT-26`）ではない。`SECR-17` を満たしたとは読まない（ACPT-7・CG-2）。
+- 検証: `make lint`・`make test`・`make check` はいずれも終了コード 0。`cargo test -p fandhe-auth-secret --locked` で新しい試験が走り 36 件合格。手元で `ResponseBody` が `presented` を書き出す変更を一時的に入れると `serialized_outputs_match_no_value_form` が落ちることを確かめ、戻した（コミットしていない）。`Cargo.toml`・`Cargo.lock` は変えていない。
 
 ## 判定
 

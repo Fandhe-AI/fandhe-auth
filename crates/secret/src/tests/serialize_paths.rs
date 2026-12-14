@@ -1,7 +1,8 @@
-// SECR-17・TASK-516 (3/4): 応答・ログ・監査の各経路で、秘密の欄を書き出さない形の直列化を確かめる。
-// 入れ物は試験専用で、`Serialize` は手書きにして秘密の欄を書き出さない（A1）。4 形式の照合は 4/4 が足す。
+// SECR-17・TASK-516 (3/4・4/4): 応答・ログ・監査の各経路で、秘密の欄を書き出さない形の直列化を確かめる。
+// 入れ物は試験専用で、`Serialize` は手書きにして秘密の欄を書き出さない（A1）。
+// 出力に値の 4 つの形（SECR-14 と同じ 7 通り）が現れないことと、その照合の検出力を確かめる。
 
-use super::{SecretString, matched_forms, sample_values};
+use super::{SecretString, match_values, matched_forms, sample_values};
 use serde::ser::{Serialize, SerializeStruct, Serializer};
 use std::collections::HashMap;
 
@@ -240,12 +241,65 @@ fn serialized_outputs_are_same_for_values_of_different_length() {
 // 陽性対照: 生の値の欄を書き出す形では、検査が値を見つける。
 #[test]
 fn raw_field_serialization_contains_value() {
-    let v = &sample_values()[0];
-    let out = serde_json::to_string(&RawResponseBody {
-        error: "login_failed",
-        status: 401,
-        presented: SecretString::new(v.as_str()),
-    })
-    .unwrap();
-    assert_eq!(matched_forms(&out, v), ["raw"]);
+    for v in match_values() {
+        let out = serde_json::to_string(&RawResponseBody {
+            error: "login_failed",
+            status: 401,
+            presented: SecretString::new(v.as_str()),
+        })
+        .unwrap();
+        assert_eq!(matched_forms(&out, &v), ["raw"]);
+    }
+}
+
+// SECR-17: 各経路の出力に、値の 4 つの形（7 通り）のどれも現れない。
+// 失敗の文言は経路名と形の名前だけにし、値を出さない。
+#[test]
+fn serialized_outputs_match_no_value_form() {
+    for v in match_values() {
+        let outs = serialized_outputs(&v);
+        assert_eq!(outs.len(), 7);
+        for (name, out) in outs {
+            let hits = matched_forms(&out, &v);
+            assert!(hits.is_empty(), "{name}: {hits:?}");
+        }
+    }
+}
+
+// 検出力: 符号化済みの既知解（手書き。`value_forms` を通さない）を `RawResponseBody` の欄に入れ、
+// 直列化の 4 つの入口を通った後も形ごとに検出できる。パディングありは、なしの形にも当たる。
+#[test]
+fn matcher_detects_each_form_through_json() {
+    let vectors: [(&str, &str, &[&str]); 10] = [
+        ("ab~c", "ab~c", &["raw"]),
+        ("ab~c", "YWJ+Yw==", &["base64 padded", "base64 unpadded"]),
+        ("ab~c", "YWJ+Yw", &["base64 unpadded"]),
+        (
+            "ab~c",
+            "YWJ-Yw==",
+            &["base64url padded", "base64url unpadded"],
+        ),
+        ("ab~c", "YWJ-Yw", &["base64url unpadded"]),
+        ("ab~c", "61627e63", &["hex lower"]),
+        ("ab~c", "61627E63", &["hex upper"]),
+        ("ab?d", "YWI/ZA", &["base64 unpadded"]),
+        ("ab?d", "YWI_ZA", &["base64url unpadded"]),
+        ("ab~c", "SecretString(<redacted>)", &[]),
+    ];
+    for (v, encoded, expected) in vectors {
+        let body = || RawResponseBody {
+            error: "login_failed",
+            status: 401,
+            presented: SecretString::new(encoded),
+        };
+        let outs = [
+            serde_json::to_string(&body()).unwrap(),
+            serde_json::to_string_pretty(&body()).unwrap(),
+            String::from_utf8(serde_json::to_vec(&body()).unwrap()).unwrap(),
+            serde_json::to_value(body()).unwrap().to_string(),
+        ];
+        for out in outs {
+            assert_eq!(matched_forms(&out, v), expected, "{encoded}");
+        }
+    }
 }
