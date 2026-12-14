@@ -3,14 +3,15 @@
 //! 役割: 組込み先が実装する「一度だけ記録する」口の契約と、鍵の型を置く。時刻の口は既存の `crate::ports::Clock` を使い、
 //! 検証の入口（4/6）が 1 回読んで値で渡す（この module は時計を読まない。AUDB-16・DPOL-1）。
 //! 境界: SQL・通信を書かない。SHA-256 は `Sha256Port` で受ける（DPOL-47・LIB-21）。既定の実装は置かない（HOST-23）。
-//! 作らないもの: 保持の値と「保持 >= 窓」の検査、期限後の掃除、D14 の判定と検査の順序、口の接続。この型があることは
+//! 作らないもの: 保持の値と「保持 >= 窓」の検査、期限後の掃除、検査の順序の接続、口の接続。この型があることは
 //! AGCR-23・AGCR-56 を満たしたことを意味しない（ACPT-7）。
 //! 書き込みの段（`record_proof_jti`）も置く。呼び出し側は他の検査を全て通した後にだけ呼ぶ（順序は後の段）。
-//! TODO(TASK-428): 保持の値の宣言と検査、D14 の順序。TODO(TASK-613): 期限後の掃除の置き場。
+//! TODO(TASK-428): 保持の値の宣言と検査。TODO(TASK-777): 検査の順序の接続。TODO(TASK-613): 期限後の掃除の置き場。
 
 use core::fmt;
 use std::future::Future;
 
+use super::DpopError;
 use super::signature::SignedProof;
 use super::thumbprint::{Sha256Port, key_thumbprint};
 
@@ -127,6 +128,26 @@ pub(crate) fn record_proof_jti<'a, S: ReplayStore>(
         match store.record_once(&key, now_ms).await {
             Ok(RecordOutcome::Recorded) => JtiUse::Fresh,
             Ok(RecordOutcome::AlreadyUsed) | Err(_) => JtiUse::Refused,
+        }
+    }
+}
+
+/// D14: `jti` を一度だけ使えるようにする判定（AGCR-23）。
+///
+/// - 前提: 他の検査（D7〜D13）を全て通した後にだけ呼ぶ。`SignedProof` を受け、D7 の前には呼べない（AGCR-17）。
+/// - 戻り値: 初回だけ `Ok`。使用済み・保存の失敗・成否不明は全て `Err(DpopError::Jti)`（AUDB-28・AUDB-30・HOST-24）。
+/// - 未決: 保存の障害を別の対外の種類に分けるかは人の判定待ちで、ここでは新しい種類を作らない。
+pub(crate) fn check_jti_once<'a, S: ReplayStore>(
+    signed: &SignedProof,
+    sha: &dyn Sha256Port,
+    store: &'a S,
+    now_ms: i64,
+) -> impl Future<Output = Result<(), DpopError>> + Send + use<'a, S> + 'a {
+    let used = record_proof_jti(signed, sha, store, now_ms);
+    async move {
+        match used.await {
+            JtiUse::Fresh => Ok(()),
+            JtiUse::Refused => Err(DpopError::Jti),
         }
     }
 }
