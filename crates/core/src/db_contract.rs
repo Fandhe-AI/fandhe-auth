@@ -86,7 +86,7 @@ mod webauthn_state;
 pub use audit::AuditStore;
 pub use auth_code::AuthCodeStore;
 pub use credential::{CredentialId, CredentialStore, NewCredential};
-pub use device_request::DeviceRequestStore;
+pub use device_request::{DeviceRequestState, DeviceRequestStep, DeviceRequestStore};
 pub use invitation::InvitationStore;
 pub use issuance::IssuanceStore;
 pub use principal::{PrincipalId, PrincipalStore};
