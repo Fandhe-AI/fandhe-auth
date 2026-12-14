@@ -54,7 +54,7 @@ impl IssuedKind {
 /// 発行した秘密値の一覧（`secrecy_scan::Registry` と同じ形）。
 pub(super) type IssuedSecrets = Vec<(IssuedKind, SecretString)>;
 
-fn random_bytes(n: usize) -> Vec<u8> {
+pub(super) fn random_bytes(n: usize) -> Vec<u8> {
     let state = RandomState::new();
     let mut out = Vec::with_capacity(n + 8);
     let mut i = 0u64;
