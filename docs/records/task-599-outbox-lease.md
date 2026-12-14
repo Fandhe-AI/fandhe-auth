@@ -34,3 +34,25 @@
   出力は `seeded=10000 sent=10000 distinct=10000 duplicates=0 missing=0 unexpected=0 complete_false=0 errors=0 over_limit=0 leftover=0`、1 passed。
 - 公開の契約の追加（互換を保たない追加。`LIB-12`）: `contract::revocation` の `outbox_lease_cases` と trait `OutboxNoticeSeed`。
 - 残り: SIGKILL（#788）・変異 M14-1・M14-2（#789）・回復時間（#790）・重複の記録と再送の範囲（#791）。
+
+## 5/8（#788）SIGKILL からの回復
+
+- 試験: `crates/adapter-pg/tests/outbox_lease_sigkill_pg.rs`（`outbox_recovers_from_sigkill_without_loss`、`--ignored`、Docker）。
+  契約の側の部品は `contract::revocation` の `run_outbox_sender`・`OutboxKillTally`・`tally_outbox_sends_after_kill`（名前は仮称で人が確定する）。
+- 子プロセス: この試験のバイナリを `outbox_sender_child --exact --ignored` で起動し直す。接続先は stdin の 1 行で渡し、argv・環境変数に置かない。
+  役割を環境変数・feature で切り替えない。子の入口は argv に自分の名前があるときだけ動き、`--ignored` の全件の流しでは何もしない。
+  子は送出のたびに 1 行（`jti` を hex で）を stdout へ出して flush してから完了する。親は行を集め、kill で切れた末尾の行は数えず件数だけ記録する。
+- 止める前の状態: 止められる側の 8 本は、各 100 件を送って完了した後の次の貸出で、完了せずに止まる（送出の途中の再現）。
+  親は、8 本が止まったこと、止められる側が貸出を持つ未完了の行を DB で持つこと（`$n` のパラメータの SQL）、送出の合計が 2,000 件以上であることを待ってから SIGKILL する。
+  止めた後は `signal == 9` を確かめ、貸出の期限が切れる前に未完了の行を読み直して件数が一致することを確かめる。貸出を持つ行が 0 件なら不合格にする。
+- 合格の条件（`is_clean_after_kill`）: 取りこぼし・投入していない `jti`・完了の `false`・誤り・上限超過・終了後の取り直しで貸せる件が 0 件、
+  `jti` の種類が投入の件数と一致、止める時に貸出を持っていた全件が生き残り側の送出に現れる。重複の送出は at-least-once として記録だけで、合否に入れない。
+- 試験の値（要件の値ではない。`AUDB-23`）: 10,000 件、2 プロセス × 8 送信者、貸出の期限 20,000 ミリ秒、止まるまで 100 件。時刻は壁時計で、駆動の関数自身は時計を読まない（`AUDB-16`）。
+- 強制終了なしの 2 つの OS プロセス版（#787 の引き継ぎ）も同じ仕組みで流し、重複 0・取りこぼし 0 を判定に入れる。
+- 偽の実装（`outbox_lease_concurrent.rs`）では、止まった送信者の再現で集計が空振りしないことだけを確かめた（〔モック〕。正式な変異 M14-1・M14-2 は #789）。
+- 実行: 2026-12-14、`cargo test -p fandhe-auth-adapter-pg --locked --test outbox_lease_sigkill_pg -- --ignored --nocapture`、終了コード 0、2 passed。出力（件数だけ）:
+  - 強制終了なし: `seeded=10000 sent=10000 distinct=10000 duplicates=0 missing=0 unexpected=0 complete_false=0 errors=0 over_limit=0 leftover=0`
+  - SIGKILL あり: `seeded=10000 sent=10008 distinct=10000 duplicates=8 missing=0 unexpected=0 complete_false=0 errors=0 over_limit=0 leftover=0 held_at_kill=8 held_recovered=8 truncated_lines=0`
+- 未実施・未検証: 回復時間の最大値と期限以下かの記録は #790（`AUDB-23`）、変異の検知は #789、重複の記録と再送の範囲は #791。
+- 参照実装・偽の実装での合格は、`AUDB-22` の確定にも組込み先の合格にも数えない（`ACPT-7`）。「2 プロセス」の充足と名前の確定の判定は人に委ねる。
+- 公開の契約の追加（互換を保たない追加。`LIB-12`）: `run_outbox_sender`・`OutboxSendStep`・`OutboxSenderOutcome`・`OutboxKillTally`・`tally_outbox_sends_after_kill`。

@@ -1,6 +1,6 @@
 //! 多送信者の送出の契約ケースを PostgreSQL 参照実装に流す（TASK-599 4/8。ADB-14・AUDB-22）。Docker が要るので `#[ignore]`。
 //! 参照実装での合格で、組込み先の実装の合格・`AUDB-22` の確定に数えない（ACPT-7）。
-//! 「2 プロセス」は接続プールを分けた 2 つの store で表す。OS のプロセスの分離は未実施（SIGKILL の #788 で足す）。
+//! 「2 プロセス」は接続プールを分けた 2 つの store で表す。OS のプロセスの分離は `outbox_lease_sigkill_pg.rs`（#788）が行う。
 
 use std::future::Future;
 use std::num::NonZeroU32;
