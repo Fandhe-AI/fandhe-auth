@@ -233,7 +233,8 @@ async fn commit_then_cut_never_double_issues() {
                     succeeded.push(n);
                 }
                 t.note_first(&res);
-                if res != Err(StoreError::Unknown) {
+                // 相 A では Retryable も不正（note_first は他の Err と成功を計上済みで、二重に数えない）。
+                if res == Err(StoreError::Retryable) {
                     t.first_not_unknown += 1;
                 }
             }
