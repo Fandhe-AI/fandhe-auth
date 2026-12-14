@@ -15,6 +15,7 @@ use super::htu::check_htu;
 use super::nonce_key::{NonceKey, NonceKeyError, NonceKeyProvider};
 use super::port_fakes::{
     ALL_REPLAY_FAULTS, ConfiguredNonceKey, ConfiguredPublicUrl, MemoryReplayStore, ReplayFault,
+    fresh_material,
 };
 use super::public_url::{PublicUrlError, PublicUrlResolver, RequestPath, TrustedPublicUrl};
 use super::replay::{RecordOutcome, ReplayKey, ReplayStore, ReplayStoreError};
@@ -145,21 +146,23 @@ fn check_replay_failure<S: ReplayStore>(mk: impl Fn(ReplayFault) -> S) -> Verdic
     Ok(())
 }
 
-fn nonce_text<N: NonceKeyProvider>(n: &N) -> Result<String, Violation> {
-    run(n.current_key())
-        .map(|k| k.secret().expose().to_string())
-        .map_err(|_| Violation::WrongFailure)
+fn nonce_of<N: NonceKeyProvider>(n: &N) -> Result<NonceKey, Violation> {
+    run(n.current_key()).map_err(|_| Violation::WrongFailure)
+}
+
+fn same_key(a: &NonceKey, b: &NonceKey) -> bool {
+    a.secret().expose() == b.secret().expose()
 }
 
 /// N1・N2: 空でない同じ鍵が全インスタンス・並行の呼び出しで返る（AGCR-25）。
 fn check_nonce_present<N: NonceKeyProvider>(mk: impl Fn() -> N) -> Verdict {
     let (a, b) = (mk(), mk());
-    let reference = nonce_text(&a)?;
-    if reference.is_empty() || nonce_text(&b)? != reference {
+    let reference = nonce_of(&a)?;
+    if reference.secret().expose().is_empty() || !same_key(&nonce_of(&b)?, &reference) {
         return Err(Violation::KeyMismatch);
     }
     let same = race(THREADS, || {
-        (0..ROUNDS).all(|_| nonce_text(&a).ok().as_deref() == Some(&reference))
+        (0..ROUNDS).all(|_| nonce_of(&a).is_ok_and(|k| same_key(&k, &reference)))
     });
     if same.iter().all(|ok| *ok) {
         Ok(())
@@ -253,14 +256,19 @@ fn agcr_23_failure_does_not_consume_the_pair() {
         let k = rkey(610, "c");
         assert!(run(failing.record_once(&k, T)).is_err());
         assert_eq!(failing.recorded_len(), 0);
-        assert_eq!(rec(&MemoryReplayStore::new(), &k, T), Ok(true));
+        // 同じインスタンスで失敗を外すと、組が未消費のまま記録できる。
+        failing.clear_fault();
+        assert_eq!(rec(&failing, &k, T), Ok(true));
     }
 }
 
 #[test]
 fn agcr_25_nonce_key_provider_passes_contract() {
     assert_eq!(
-        check_nonce_present(|| ConfiguredNonceKey::present("test-key-material")),
+        {
+            let material = fresh_material();
+            check_nonce_present(move || ConfiguredNonceKey::present(material.clone()))
+        },
         Ok(())
     );
     assert_eq!(
@@ -273,7 +281,7 @@ fn agcr_25_nonce_key_provider_passes_contract() {
     // 空の材料は空の鍵の `Ok` にならず、欠けとして返る。
     assert_eq!(
         check_nonce_failures(
-            &ConfiguredNonceKey::present(""),
+            &ConfiguredNonceKey::present(SecretString::new(String::new())),
             &ConfiguredNonceKey::unavailable()
         ),
         Ok(())
@@ -389,18 +397,16 @@ fn host_25_mutants_of_replay_store_are_detected() {
 }
 
 struct MutKey {
-    per_instance: Option<usize>,
+    per_instance: Option<SecretString>,
     placeholder_on_missing: bool,
 }
 
-static INSTANCES: AtomicUsize = AtomicUsize::new(0);
-
 impl NonceKeyProvider for MutKey {
     async fn current_key(&self) -> Result<NonceKey, NonceKeyError> {
-        match self.per_instance {
-            Some(n) => Ok(NonceKey::new(SecretString::new(format!("m{n}"))).expect("key")),
+        match &self.per_instance {
+            Some(m) => Ok(NonceKey::new(m.clone()).expect("key")),
             None if self.placeholder_on_missing => {
-                Ok(NonceKey::new(SecretString::new("placeholder".to_string())).expect("key"))
+                Ok(NonceKey::new(fresh_material()).expect("key"))
             }
             None => Err(NonceKeyError::Missing),
         }
@@ -410,7 +416,7 @@ impl NonceKeyProvider for MutKey {
 #[test]
 fn agcr_25_mutants_of_nonce_key_provider_are_detected() {
     let per_instance = || MutKey {
-        per_instance: Some(INSTANCES.fetch_add(1, Ordering::SeqCst)),
+        per_instance: Some(fresh_material()),
         placeholder_on_missing: false,
     };
     assert_eq!(
@@ -476,7 +482,7 @@ fn agcr_27_violation_debug_is_the_kind_only() {
     assert_eq!(format!("{:?}", Violation::KeyMismatch), "KeyMismatch");
     for d in [
         format!("{:?}", MemoryReplayStore::new()),
-        format!("{:?}", ConfiguredNonceKey::present("test-key-material")),
+        format!("{:?}", ConfiguredNonceKey::present(fresh_material())),
         format!("{:?}", known()),
     ] {
         assert!(d.ends_with("(..)"), "{d}");

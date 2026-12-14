@@ -9,6 +9,7 @@
 use core::fmt;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::hash::{BuildHasher, Hasher};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -27,6 +28,19 @@ pub(super) fn calls(c: &Calls) -> usize {
 
 type Pair = ([u8; 32], [u8; 32]);
 
+/// 試験用の鍵材料を実行時に作る（SECR-23: 固定の値をコミットしない）。暗号用の乱数ではなく、試験の入れ物の中身だけに使う。
+pub(super) fn fresh_material() -> SecretString {
+    static SEQ: AtomicUsize = AtomicUsize::new(0);
+    let state = std::collections::hash_map::RandomState::new();
+    let mut out = String::new();
+    for _ in 0..4 {
+        let mut h = state.build_hasher();
+        h.write_usize(SEQ.fetch_add(1, Ordering::SeqCst));
+        out.push_str(&format!("{:016x}", h.finish()));
+    }
+    SecretString::new(out)
+}
+
 /// `ReplayStore` に注入する失敗。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReplayFault {
@@ -39,26 +53,43 @@ pub(super) const ALL_REPLAY_FAULTS: [ReplayFault; 2] =
 
 /// メモリの `ReplayStore`。1 回の lock の中で「無ければ入れる」を行い（AGCR-23・AUDB-2）、保持は無期限。
 pub(super) struct MemoryReplayStore {
-    fault: Option<ReplayFault>,
+    fault: Mutex<Option<ReplayFault>>,
     seen: Mutex<HashMap<Pair, i64>>,
     calls: Calls,
+    recorded: Calls,
 }
 
 impl MemoryReplayStore {
     pub(super) fn new() -> Self {
         Self {
-            fault: None,
+            fault: Mutex::new(None),
             seen: Mutex::new(HashMap::new()),
             calls: Calls::default(),
+            recorded: Calls::default(),
         }
     }
 
     /// 常に `Err` を返し、何も記録しない。
     pub(super) fn failing(fault: ReplayFault) -> Self {
-        Self {
-            fault: Some(fault),
-            ..Self::new()
+        let s = Self::new();
+        s.set_fault(Some(fault));
+        s
+    }
+
+    /// 注入した失敗を外す（同じインスタンスで未消費を確かめるため）。
+    pub(super) fn clear_fault(&self) {
+        self.set_fault(None);
+    }
+
+    fn set_fault(&self, f: Option<ReplayFault>) {
+        if let Ok(mut g) = self.fault.lock() {
+            *g = f;
         }
+    }
+
+    /// 記録した件数の handle（口を `DpopPorts` に渡した後も読める。値は返さない）。
+    pub(super) fn recorded(&self) -> Calls {
+        self.recorded.clone()
     }
 
     pub(super) fn calls(&self) -> Calls {
@@ -78,7 +109,9 @@ impl ReplayStore for MemoryReplayStore {
         now_ms: i64,
     ) -> Result<RecordOutcome, ReplayStoreError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        match self.fault {
+        // 毒は成功に倒さず、成否不明の失敗にする（AUDB-28）。
+        let fault = *self.fault.lock().map_err(|_| ReplayStoreError::Unknown)?;
+        match fault {
             Some(ReplayFault::Unavailable) => return Err(ReplayStoreError::Unavailable),
             Some(ReplayFault::Unknown) => return Err(ReplayStoreError::Unknown),
             None => {}
@@ -88,6 +121,7 @@ impl ReplayStore for MemoryReplayStore {
         let k = (*key.thumbprint_bytes(), *key.jti_sha256());
         if let Entry::Vacant(e) = seen.entry(k) {
             e.insert(now_ms);
+            self.recorded.fetch_add(1, Ordering::SeqCst);
             Ok(RecordOutcome::Recorded)
         } else {
             Ok(RecordOutcome::AlreadyUsed)
@@ -102,7 +136,7 @@ impl fmt::Debug for MemoryReplayStore {
 }
 
 enum KeyMode {
-    Present(String),
+    Present(SecretString),
     Missing,
     Unavailable,
 }
@@ -114,9 +148,9 @@ pub(super) struct ConfiguredNonceKey {
 }
 
 impl ConfiguredNonceKey {
-    /// 材料は試験用の固定の短い値にする。空は `Missing` に倒れる。
-    pub(super) fn present(material: &str) -> Self {
-        Self::with(KeyMode::Present(material.to_string()))
+    /// 材料は `SecretString` で受ける（SECR-30）。空は `Missing` に倒れる。
+    pub(super) fn present(material: SecretString) -> Self {
+        Self::with(KeyMode::Present(material))
     }
 
     pub(super) fn missing() -> Self {
@@ -143,9 +177,7 @@ impl NonceKeyProvider for ConfiguredNonceKey {
     async fn current_key(&self) -> Result<NonceKey, NonceKeyError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         match &self.mode {
-            KeyMode::Present(m) => {
-                NonceKey::new(SecretString::new(m.clone())).ok_or(NonceKeyError::Missing)
-            }
+            KeyMode::Present(m) => NonceKey::new(m.clone()).ok_or(NonceKeyError::Missing),
             KeyMode::Missing => Err(NonceKeyError::Missing),
             KeyMode::Unavailable => Err(NonceKeyError::Unavailable),
         }

@@ -6,6 +6,7 @@
 use super::DpopError;
 use super::port_fakes::{
     ALL_REPLAY_FAULTS, Calls, ConfiguredNonceKey, ConfiguredPublicUrl, MemoryReplayStore, calls,
+    fresh_material,
 };
 use super::public_url::RequestPath;
 use super::test_support::{base, run, signed, window};
@@ -14,13 +15,13 @@ use super::verifier_tests::StubSha;
 use crate::ports::fixed::FixedClock;
 
 const N: usize = 100;
-const KEY: &str = "test-key-material";
 
 type Ports = DpopPorts<FixedClock, MemoryReplayStore, ConfiguredNonceKey, ConfiguredPublicUrl>;
 
 struct Handles {
     store: Calls,
     key: Calls,
+    recorded: Calls,
 }
 
 fn build(
@@ -32,6 +33,7 @@ fn build(
     let h = Handles {
         store: store.calls(),
         key: key.calls(),
+        recorded: store.recorded(),
     };
     (DpopPorts::new(FixedClock::new(now_ms), store, key, url), h)
 }
@@ -71,7 +73,7 @@ fn agcr_56_positive_control_and_replay_rejected() {
         let (p, h) = build(
             at(i),
             MemoryReplayStore::new(),
-            ConfiguredNonceKey::present(KEY),
+            ConfiguredNonceKey::present(fresh_material()),
             good_url(),
         );
         assert!(check(&p, i).is_ok(), "case {i}");
@@ -87,7 +89,7 @@ fn agcr_56_a_clock_outside_window_rejects_before_other_ports() {
             build(
                 at(i) + 3_600_000,
                 MemoryReplayStore::new(),
-                ConfiguredNonceKey::present(KEY),
+                ConfiguredNonceKey::present(fresh_material()),
                 good_url(),
             )
         },
@@ -126,7 +128,7 @@ fn agcr_56_d_wrong_or_unresolvable_public_url_rejects() {
                 build(
                     at(i),
                     MemoryReplayStore::new(),
-                    ConfiguredNonceKey::present(KEY),
+                    ConfiguredNonceKey::present(fresh_material()),
                     u,
                 )
             },
@@ -146,11 +148,13 @@ fn agcr_23_store_failures_reject_and_do_not_consume() {
             let (p, h) = build(
                 at(i),
                 MemoryReplayStore::failing(fault),
-                ConfiguredNonceKey::present(KEY),
+                ConfiguredNonceKey::present(fresh_material()),
                 good_url(),
             );
             assert_eq!(check(&p, i), Err(PortCheckError::ReplayRefused), "case {i}");
             assert_eq!(calls(&h.store), 1);
+            // 未消費: 失敗した呼び出しは何も記録しない（AGCR-23）。
+            assert_eq!(calls(&h.recorded), 0, "case {i}");
         }
     }
 }
