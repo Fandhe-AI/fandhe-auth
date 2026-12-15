@@ -12,6 +12,7 @@
 //! session の A-C1 は `session_a_c1`（TASK-795 5/6）。
 //! invitation の M6-1 は `invitation_m6_1`（TASK-592 4/4）。
 //! external の変異は `external_m83`（TASK-800 5/6）。
+//! revocation notice の M13-1 は `revocation_notice_m13_1`（TASK-602 4/6）。
 //! signing_key の M17-1・M17-2 は `signing_key_m17`（TASK-600 6/6）。
 
 mod credential_m1_1;
@@ -23,6 +24,7 @@ mod invitation_m6_1;
 mod issuance_m15_1;
 mod outbox_lease_m14;
 mod recovery_code_m4_1;
+mod revocation_notice_m13_1;
 mod separate_autocommit;
 mod session_a_c1;
 mod session_m12_1;
