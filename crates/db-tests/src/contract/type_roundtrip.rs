@@ -287,6 +287,11 @@ fn run_text<S: TypeRoundTrip + Sync>(s: &S) -> CaseFuture<'_> {
 }
 
 /// 型の往復のケース表（`RoundTripKind::ALL` の順に 4 件。AUDB-36）。
+///
+/// 変更記録（LIB-12。契約テストの追加）: 本関数のケース表の追加・`run_type_roundtrip` の実装差し替え・
+/// `Shape` への variant 追加は、公開される契約テストの追加で、互換を保つ追加の免除に当てない。
+/// 影響範囲は `db-tests` を使う実装（契約テストの利用側）で、変異 M21-2 の置き場は
+/// `tests/mutation/type_roundtrip_m21_2.rs`。
 pub fn cases<S: TypeRoundTrip + Sync>() -> Vec<Case<S>> {
     vec![
         Case {
