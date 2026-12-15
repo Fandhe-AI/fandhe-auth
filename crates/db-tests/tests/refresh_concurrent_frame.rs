@@ -8,7 +8,7 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_db_tests::contract::token::concurrent::{
     ConcurrentPresentConfig, DEFAULT_TRIALS, Parallelism, check_revocation_records, present_all,
-    present_once, trial_jtis,
+    present_and_judge_all, present_once, trial_jtis,
 };
 use fandhe_auth_db_tests::contract::token::{
     RefreshReuseEffects, RefreshReuseReadBack, RefreshSeed,
@@ -49,6 +49,12 @@ enum Mode {
     RecordMissesWinner,
     /// 再利用で系列を失効するが、記録を書かない。
     NoRecord,
+    /// 消費を見ずに全件を成功にする（非原子的な消費）。
+    AllWin,
+    /// 負けを再利用でなく拒否にする。
+    LoserRejected,
+    /// 負けを再利用と返すが系列を失効しない。
+    ReuseWithoutRevoke,
 }
 
 /// 系列ごとの jti と失効の状態（読み返し用）。
@@ -155,7 +161,8 @@ impl TokenStore for Fake {
                 Mode::RotateRetryable => Err(StoreError::Retryable),
                 Mode::RotateRejected => Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
                 _ => {
-                    let first_time = self.consumed.lock().unwrap().insert(from);
+                    let first_time = self.consumed.lock().unwrap().insert(from)
+                        || matches!(self.mode, Mode::AllWin);
                     let mut st = self.state.lock().unwrap();
                     let owner = st.by_digest.get(&from).cloned();
                     if first_time {
@@ -165,6 +172,10 @@ impl TokenStore for Fake {
                             st.by_digest.insert(next_digest, (id, next_jti));
                         }
                         Ok(RefreshRotationOutcome::Rotated)
+                    } else if matches!(self.mode, Mode::LoserRejected) {
+                        Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+                    } else if matches!(self.mode, Mode::ReuseWithoutRevoke) {
+                        Ok(RefreshRotationOutcome::ReuseDetected)
                     } else {
                         if let Some((id, _)) = owner {
                             st.lineages[id].revoked = true;
@@ -341,4 +352,46 @@ fn trial_jtis_cover_the_first_value_and_every_next_value() {
     assert_eq!(trial_jtis(&c, 0).expect("jtis").len(), 65);
     assert_ne!(trial_jtis(&c, 0), trial_jtis(&c, 1));
     assert!(trial_jtis(&c, 2).is_err());
+}
+
+#[test]
+fn exactly_one_rotation_and_relogin_pass_at_both_widths() {
+    for p in Parallelism::ALL {
+        let fake = Fake::new(Mode::Normal);
+        let report = block_on(present_and_judge_all(&fake, cfg(p, DEFAULT_TRIALS))).expect("run");
+        report.verdict().expect("verdict");
+        assert_eq!(report.relogin_trials(), DEFAULT_TRIALS);
+    }
+}
+
+#[test]
+fn judge_rejects_wrong_outcomes() {
+    for (mode, needle) in [
+        (Mode::AllWin, "rotated"),
+        (Mode::LoserRejected, "rejected"),
+        (Mode::RotateRetryable, "rejected or failed"),
+    ] {
+        for p in Parallelism::ALL {
+            let fake = Fake::new(mode);
+            let e = block_on(present_and_judge_all(&fake, cfg(p, 2))).expect_err("must fail");
+            assert!(e.contains(needle), "{e}");
+            assert!(!e.contains("cc00") && !e.contains("cd00"), "{e}");
+        }
+    }
+}
+
+#[test]
+fn reuse_without_lineage_revocation_is_detected() {
+    for p in Parallelism::ALL {
+        let fake = Fake::new(Mode::ReuseWithoutRevoke);
+        let e = block_on(present_and_judge_all(&fake, cfg(p, 2))).expect_err("must fail");
+        assert!(e.contains("trial 0"), "{e}");
+    }
+}
+
+#[test]
+fn below_contract_scale_is_not_a_verdict() {
+    let fake = Fake::new(Mode::Normal);
+    let report = block_on(present_and_judge_all(&fake, cfg(Parallelism::Two, 5))).expect("run");
+    assert!(report.verdict().is_err());
 }
