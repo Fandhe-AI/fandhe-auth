@@ -144,7 +144,7 @@ impl fmt::Debug for AuditSource {
     }
 }
 
-/// 発行の記録の識別子 3 種（不透明なバイト列。仮称。AAUD-2・AAUD-4・AAUD-42）。
+/// 記録の識別子（不透明なバイト列。仮称。AAUD-2・AAUD-4・AAUD-42）。
 ///
 /// 空は作れない。`Debug` は値を出さない（SECR-23）。自由な文字列・JSON は持たない（HOST-10）。
 macro_rules! audit_bytes_id {
