@@ -107,3 +107,14 @@ fn issued_clients_of_principal(
 - 確かめたこと: `make lint`・`make test`・`make check`（`audit-ids` を含む）が終了コード 0。`git grep` で新メソッドの使用箇所が `crates/core`・`crates/db-tests`・`crates/adapter-pg` の中だけであること。`make it-db` と `make lib-api` は未検証。発見的な確かめで、`AUDB-67`・`AAUD-42` の確定の根拠にしない（`CG-2`・`ACPT-7`）。
 - 未決のまま: `IssuedClientId` を `check-audit-ids.sh` の内部 ID の集合に足すか（人に伺う）、並び順・上限、R1 の結線。
 - 件数の扱い（未決。決める人は利用者）: 上限・ページ送り・カーソルは決めておらず、今の契約は本人の記録を全件返す。件数が多い本人でも切り詰めず、1 回の読み取りで全件を返す。通知の宛先の決定で想定する規模は未確定で、上限やカーソルの契約は決定の記録の後に足す。
+
+## 4/6（#1543）発行と同じ原子的な操作で書く試験
+
+- 足した契約ケース（`crates/db-tests/src/contract/issuance.rs`）: `AUDB-67/hundred-issues-one-record`（(a)。同じ組へ別の要求 ID で 100 回発行しても全て `Issued`、引くと 1 件）と、`AUDB-67/issued-implies-recorded`（(b) のうち契約から見える部分。`Issued` を返した 100 の別々のクライアントが引いた記録とちょうど一致）。失敗の注入は契約の側からできず、参照実装の試験が持つ。回数は試験の条件で要件の値ではない（`THRT-29`）。
+- 偽の実装（`tests/issuance_fake.rs`）: 「`Issued` を返すのに組を記録しない」変種を足し、新ケースで不合格になることを確かめる。引く操作の変種は、不合格になるケースの ID の集合を明示して比べる形に直した。ケースの件数は 4 から 6。
+- PostgreSQL 参照実装（`crates/adapter-pg/tests/issuance_record_tx_pg.rs`。`#[ignore]`）:
+  - 試験 A: 同じ組で 100 回発行して記録は 1 行、発行の行は 100、`first_issued_at_ms` は 1 回目のまま。
+  - 試験 B: 試験ファイルの中だけの DDL（制御の表とトリガー）で、`issuances` と記録の表の BEFORE・AFTER の 4 点に失敗を注入する。新しい組で各点 100 回、既存の組（記録を書かない経路）で 3 点各 100 回。全て `Err(Unknown)`、発行の行・記録とも残らず、記録は不変。「発行したのに記録が無い」件数は 0。CTE 内の 2 つの書き込みの順序は保証されないので、4 点全部に注入して順序を断定しない。
+  - 対照: 2 文に分けた書き手では同じ数え方が 1 件を数える。数え方の確かめで、参照実装の集計には含めない。
+- 確かめたこと: `make lint`・`make test`・`make check` と、`cargo test -p fandhe-auth-adapter-pg --locked --test issuance_record_tx_pg -- --ignored`・`--test issuance_contract_pg -- --ignored`（結果は PR 前の確認に記す）。合格は参照実装の範囲で、`AUDB-67` の確定の根拠にしない（`CG-2`・`ACPT-7`）。
+- 範囲外・未決（決める人は利用者）: 同時の発行と停止・削除との競合は 5/6、4 通りの一式と `RVPG-25` への対応づけは 6/6。ほかの発行の口は記録の欄を持たず、この試験の範囲外のまま。
