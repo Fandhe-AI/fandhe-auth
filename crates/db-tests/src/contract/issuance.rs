@@ -2,15 +2,19 @@
 //!
 //! 判定は戻り値だけで行う。行数の確認は参照実装の試験が持つ。
 
+use super::join_all;
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    IssuanceOutcome, IssuanceRequestId, IssuanceStore, IssuedClientId, NewIssuance,
-    PrincipalClientIssuance, PrincipalId,
+    ChangeKind, IssuanceOutcome, IssuanceRequestId, IssuanceStore, IssuedClientId, NewIssuance,
+    PrincipalClientIssuance, PrincipalId, PrincipalRevocation, Recorded, RevocationStore,
+    StoreError,
 };
+use std::future::Future;
 
 // 引く操作（TASK-615 3/6）は本人 0xA4〜0xA6・クライアント 0xC4〜0xC6・要求 ID の末尾 20〜24 を使う。
 // 変異 M15-1 の模擬は `tests/mutation/issuance_m15_1.rs`、PG への当て方は adapter-pg の `issuance_disconnect_pg.rs`。
 // 4/6 の 2 ケースは本人 0xA7・0xA8、クライアント 0xC7 と、0〜99 の n を全バイトに敷いたもの（`issued_implies_recorded`）、要求 ID の 30 バイト目の印 0x67・0x68 を使う。
+// 5/6 は本人 0xA9・クライアント 0xC9（確定の前の発行）と 0xCA（確定と競う発行）、要求 ID の 30 バイト目の印 0x69〜0x6B を使い、末尾 2 バイトを「ケースの印・試行の番号」にする。
 // 成否不明（3/6）と切断（5/6）は故障を注入できないため、参照実装の試験（`issuance_pg.rs`・`issuance_disconnect_pg.rs`）で確かめる。
 /// 冪等な発行の契約のケース表。
 pub fn cases<S: IssuanceStore>() -> Vec<Case<S>> {
@@ -272,4 +276,201 @@ fn issued_implies_recorded<S: IssuanceStore>(store: &S) -> CaseFuture<'_> {
             Err(_) => Err("read of recorded clients failed".to_string()),
         }
     })
+}
+
+/// 試験の準備専用（仮称・人の確認待ち。契約の操作ではない）。既定の実装は置かない（HOST-23）。
+pub trait IssuanceStopSeed: Send + Sync {
+    /// 本人単位の失効が未知の本人として拒否しないよう、本人を置く。
+    fn seed_stop_principal(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+}
+
+/// 停止（削除）の確定と別クライアントの発行を競わせる契約のケース表（TASK-615 5/6。AUDB-67 (c)・RVPG-25）。
+///
+/// - 確定は本人単位の失効 `revoke_principal_with_notice`（`RVPG-3` の停止・削除が起こす失効）で代理する。書き手の読みで、決定ではない。
+/// - (c) の期待（`Issued` を返した発行は後で引いた記録に含まれる）は、spec 上も書き手の読みである。
+/// - 見られないこと: 宛先を決めた後に書かれた発行の漏れ（`A-2026-10-16-20` の (3) の競合）。失効が記録を読む結線（案 R1）は未結線で、`TASK-386`・`TASK-389` が扱う。
+/// - 拒否の種別は未決（`THRT-25`）なので、`Rejected` は種別を問わず可とし、拒否した発行の記録が残れば不合格にする。
+/// - 後で引く形は確定の後も記録が残ることを暗に求める。記録の保持・削除は未決で、決定として扱わない。
+/// - 合格は `AUDB-67` の確定の根拠にしない（CG-2・ACPT-7）。回数は試験の条件で要件の値ではない（THRT-29）。
+pub fn stop_race_cases<S: IssuanceStore + RevocationStore + IssuanceStopSeed>() -> Vec<Case<S>> {
+    vec![
+        Case {
+            id: "AUDB-67/stop-race",
+            run: stop_race_concurrent::<S>,
+        },
+        Case {
+            id: "AUDB-67/issue-then-stop",
+            run: stop_race_issue_first::<S>,
+        },
+        Case {
+            id: "AUDB-67/stop-then-issue",
+            run: stop_race_stop_first::<S>,
+        },
+    ]
+}
+
+/// 試行の回数（試験の条件で要件の値ではない）。
+const STOP_TRIALS: u8 = 100;
+
+#[derive(Clone, Copy)]
+enum Order {
+    Concurrent,
+    IssueFirst,
+    StopFirst,
+}
+
+impl Order {
+    /// 要求 ID の 30 バイト目の印と、本人・クライアントの末尾の「ケースの印」。
+    fn marks(self) -> (u8, u8) {
+        match self {
+            Order::Concurrent => (0x69, 0),
+            Order::IssueFirst => (0x6A, 1),
+            Order::StopFirst => (0x6B, 2),
+        }
+    }
+}
+
+fn stop_race_concurrent<S: IssuanceStore + RevocationStore + IssuanceStopSeed>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(stop_trials(store, Order::Concurrent))
+}
+
+fn stop_race_issue_first<S: IssuanceStore + RevocationStore + IssuanceStopSeed>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(stop_trials(store, Order::IssueFirst))
+}
+
+fn stop_race_stop_first<S: IssuanceStore + RevocationStore + IssuanceStopSeed>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(stop_trials(store, Order::StopFirst))
+}
+
+enum Done {
+    Stop(Result<(), StoreError>),
+    Issue(Result<IssuanceOutcome, StoreError>),
+}
+
+async fn stop_trials<S: IssuanceStore + RevocationStore + IssuanceStopSeed>(
+    store: &S,
+    order: Order,
+) -> Result<(), String> {
+    for n in 0..STOP_TRIALS {
+        stop_trial(store, order, n)
+            .await
+            .map_err(|e| format!("trial {n}: {e}"))?;
+    }
+    Ok(())
+}
+
+/// 本人・クライアント・要求 ID を、ケースの印・試行の番号・用途で一意に作る。
+fn stop_issuance(order: Order, n: u8, client_fill: u8, sub: u8) -> Result<NewIssuance, String> {
+    let (tag, mark) = order.marks();
+    let mut id = vec![ID_TAG; 32];
+    id[29] = sub;
+    id[30] = tag;
+    id[31] = n;
+    let id = IssuanceRequestId::new(id).ok_or("request id")?;
+    let principal = stop_principal(order, n)?;
+    let mut client = vec![client_fill; 16];
+    client[14] = mark;
+    client[15] = n;
+    let client = IssuedClientId::new(client).ok_or("client")?;
+    Ok(NewIssuance::new(
+        id,
+        PrincipalClientIssuance::new(principal, client, 1_000),
+    ))
+}
+
+fn stop_principal(order: Order, n: u8) -> Result<PrincipalId, String> {
+    let mut p = vec![0xA9; 16];
+    p[14] = order.marks().1;
+    p[15] = n;
+    PrincipalId::new(p).ok_or_else(|| "principal".to_string())
+}
+
+async fn stop_trial<S: IssuanceStore + RevocationStore + IssuanceStopSeed>(
+    store: &S,
+    order: Order,
+    n: u8,
+) -> Result<(), String> {
+    let principal = stop_principal(order, n)?;
+    store
+        .seed_stop_principal(&principal)
+        .await
+        .map_err(|_| "seed failed".to_string())?;
+    let pre = stop_issuance(order, n, 0xC9, 0)?;
+    if store.issue_with_request_id(&pre).await != Ok(IssuanceOutcome::Issued) {
+        return Err("issue before the stop was not Issued".to_string());
+    }
+    let main = stop_issuance(order, n, 0xCA, 1)?;
+    let revocation = || {
+        Recorded::new(
+            PrincipalRevocation::new(principal.clone(), 2_000),
+            ChangeKind::Revocation,
+        )
+    };
+    let (stop, issue) = match order {
+        Order::Concurrent => {
+            let futs: Vec<std::pin::Pin<Box<dyn Future<Output = Done> + Send + '_>>> = vec![
+                Box::pin(async {
+                    Done::Stop(store.revoke_principal_with_notice(revocation()).await)
+                }),
+                Box::pin(async { Done::Issue(store.issue_with_request_id(&main).await) }),
+            ];
+            let mut stop = Err(StoreError::Unknown);
+            let mut issue = Err(StoreError::Unknown);
+            for d in join_all(futs).await {
+                match d {
+                    Done::Stop(r) => stop = r,
+                    Done::Issue(r) => issue = r,
+                }
+            }
+            (stop, issue)
+        }
+        Order::IssueFirst => {
+            let issue = store.issue_with_request_id(&main).await;
+            (
+                store.revoke_principal_with_notice(revocation()).await,
+                issue,
+            )
+        }
+        Order::StopFirst => {
+            let stop = store.revoke_principal_with_notice(revocation()).await;
+            (stop, store.issue_with_request_id(&main).await)
+        }
+    };
+    if stop != Ok(()) {
+        return Err("stop was not Ok".to_string());
+    }
+    let issued = match issue {
+        Ok(IssuanceOutcome::Issued) => true,
+        Err(StoreError::Rejected(_)) => false,
+        _ => return Err("issue was neither Issued nor Rejected".to_string()),
+    };
+    let got = store
+        .issued_clients_of_principal(&principal)
+        .await
+        .map_err(|_| "read of recorded clients failed".to_string())?;
+    let pre_client = pre.record().client();
+    let main_client = main.record().client();
+    if !got.contains(pre_client) {
+        return Err("issue before the stop is missing from the records".to_string());
+    }
+    if got.contains(main_client) != issued {
+        return Err(if issued {
+            "issued client is missing from the records".to_string()
+        } else {
+            "rejected issue left a record".to_string()
+        });
+    }
+    if got.len() != 1 + usize::from(issued) {
+        return Err("records were not exactly the expected clients".to_string());
+    }
+    Ok(())
 }
