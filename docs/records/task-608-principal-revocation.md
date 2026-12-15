@@ -200,6 +200,32 @@ fn list_principal_sessions(
 
 この段の実行結果（〔モック〕・〔仮想〕。事実だけで、合否の判定ではない）: `cargo test -p fandhe-auth-db-tests --test principal_scope_fake` 9 件成功（契約ケース 7 件の合格と陰性対照 8 件）。`cargo test -p fandhe-auth-adapter-pg --features fault-injection --test principal_scope_pg -- --ignored`（Docker）3 件成功（契約ケース 7 件・系列の回転と通知・認証手段と登録の系列）。
 
+## 4/8（#1479）確定と通知の同時性
+
+本人単位の 2 つの口で、確定と通知の記録が両方残ることを契約ケースにした。名前・ケースの id・型はすべて仮称で人の確認待ち。`AUDB-47`・`RVPG-3`・`RVPG-4` を確定にしない（`ACPT-7`）。本番コードと `RevocationStore` の署名は変えていない。
+
+足したもの:
+
+- 契約テスト（`crates/db-tests` の `principal_notice`）: ケース `AUDB-47/principal-notices`・`principal-sessions-notices`・`revoked-owner-notices`・`revoked-keep-notices`。通知の件数は `PrincipalNoticeReadBack`（outbox に実在する通知で数える）、準備は `PrincipalNoticeSeed`（束の各セッションにクライアントを結び付ける）。件数だけの型で、ID・セッション値は持たない。
+  - 操作の前後の失効の印から「新しく失効した対象」を導き、通知の件数とも明示の表とも照らす。`keep_session`・他の本人・先に印だけで失効していたセッションの `sid` 行には通知が無く、記録は 1 件で、2 回目で通知が増えない。
+  - 束は `PrincipalScopeFixture` に非公開の欄 `session_clients` を足して持つ（追加だけ）。
+- 偽の実装（`principal_scope_fake.rs`）: 通知と記録の状態と、陰性対照 7 つ（系列の通知なし・セッションの通知なし・`keep_session` にも通知・2 回目の積み直し・記録なし・他の本人にも通知・失効済みのセッションにも通知）。
+- 参照実装（`principal_scope_pg.rs`）: 2 つの trait の実装と、ケース表の実行。参照実装に固有の確かめとして、1 回の失効で書かれた 22 行（失効・記録・outbox・宛先）の `xmin` が 1 種類であることを見る。契約ではなく、組込み先の合格に数えない。セーブポイントを使わない実装が前提。
+- 契約の doc（`crates/core`）: 「数え方は仮置き」の注を、仮置きのままで決める人は利用者、契約ケースが見る、と直した。意味と署名は変えていない。
+
+仮置きと所見:
+
+- 系列の通知の数え方は仮置き（新しく失効した系列ごとに 1 件）。試験では `expected_lineage_notices` の 1 か所にまとめた。決まったらここだけ直す。
+- `revoked-owner-notices` は判断の材料。系列の通知を別に積まない案を採ると、持ち主の通知が無いまま系列が失効する形になる。
+- 所見: 系列の通知（`refresh_lineage_notice_targets`）に宛先のクライアントが無い。持ち方は未決。
+- 前の段までの参照実装の試験は `session_token_clients` を準備していなかったため、セッションの `sid` 行ごとの通知は 0 件で、「通知が残る」は空の確かめだった。この段でクライアントを結び付けて 0 件でない確かめにした。
+
+証拠の限界: 正常系で両方が残ることまで。同じトランザクションの契約上の証拠は注入（6/8）・通知だけが残る状態の確認（7/8）・変異 M13-1 が持つ。`xmin` の確かめは参照実装に限る。
+
+未決の再掲（決める人はすべて利用者）: 系列の通知の数え方（節 4）、系列と本人の結び付き（節 3）、A1 と A2、名前・置き場・ケースの id、系列の通知の宛先クライアントの持ち方。
+
+この段の実行結果（〔モック〕・〔仮想〕。事実だけで、合否の判定ではない）: `cargo test -p fandhe-auth-db-tests --test principal_scope_fake` 17 件成功。`cargo test -p fandhe-auth-adapter-pg --features fault-injection --test principal_scope_pg -- --ignored`（Docker）5 件成功。
+
 ## 実行の結果（事実。合否の判定ではない）
 
 - 1/8 の時点: 変更は本ファイルだけで、Rust のソースと `Cargo.toml` は変えていない。cargo の build・test・lint は対象外で未実行。2/8 以降は上の節のとおり。

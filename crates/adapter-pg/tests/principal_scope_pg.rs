@@ -1,4 +1,4 @@
-//! 本人単位の失効の範囲（系列・登録・他の本人。AUDB-47）の契約ケースを PostgreSQL 参照実装に流す（TASK-608 3/8）。Docker が要るので `#[ignore]`。
+//! 本人単位の失効の範囲（系列・登録・他の本人。AUDB-47）と通知・記録の契約ケースを PostgreSQL 参照実装に流す（TASK-608 3/8・4/8）。Docker が要るので `#[ignore]`。
 //! 参照実装での合格で、組込み先の合格にも `AUDB-47` の確定にも数えない（ACPT-7）。系列と本人の結び付けは仮置きの (i) の形で、決める人は利用者。
 //! 試験の数値は要件の値ではない（AUDB-23）。失敗の文に ID・セッション値・`jti` を出さない（SECR-23〜27）。
 
@@ -13,6 +13,10 @@ use fandhe_auth_core::db_contract::{
     LeasedOutboxNotice, NewCredential, OutboxEntryId, OutboxSenderId, PresentedRefresh,
     PrincipalRevocation, PrincipalSessionsRevocation, Recorded, RefreshRotation,
     RefreshRotationOutcome, RevocationStore, SessionRevocation, StoreError, TokenStore,
+};
+use fandhe_auth_db_tests::contract::revocation::principal_notice::{
+    PrincipalNoticeCounts, PrincipalNoticeMarks, PrincipalNoticeReadBack, PrincipalNoticeSeed,
+    principal_notice_cases,
 };
 use fandhe_auth_db_tests::contract::revocation::principal_scope::{
     PrincipalScopeFixture, PrincipalScopeMarks, PrincipalScopeReadBack, PrincipalScopeSeed,
@@ -197,6 +201,82 @@ impl PrincipalScopeReadBack for Store {
     }
 }
 
+/// 通知の数は outbox に実在する通知で数える（宛先の表は outbox への外部キーを持つ）。平文のセッション値は DB へ送らない（SECR-16）。
+const SESSION_NOTICES: &str = "SELECT count(*) FROM revocation_notice_targets t \
+    JOIN outbox_notices o ON o.entry_id = t.entry_id \
+    JOIN auth_sessions s ON s.row_id = t.session_row_id WHERE s.session_id_sha256 = $1";
+const AGENT_NOTICES: &str = "SELECT count(*) FROM revocation_notice_targets t \
+    JOIN outbox_notices o ON o.entry_id = t.entry_id WHERE t.agent_registration_id = $1";
+const SESSION_LINEAGE_NOTICES: &str = "SELECT count(*) FROM refresh_lineage_notice_targets t \
+    JOIN outbox_notices o ON o.entry_id = t.entry_id \
+    JOIN refresh_lineage_owners w ON w.lineage_id = t.lineage_id \
+    JOIN auth_sessions s ON s.row_id = w.session_row_id WHERE s.session_id_sha256 = $1";
+const AGENT_LINEAGE_NOTICES: &str = "SELECT count(*) FROM refresh_lineage_notice_targets t \
+    JOIN outbox_notices o ON o.entry_id = t.entry_id \
+    JOIN refresh_lineage_owners w ON w.lineage_id = t.lineage_id WHERE w.agent_registration_id = $1";
+const RECORDS_AT: &str = "SELECT count(*) FROM revocation_change_records WHERE at_ms = $1";
+
+async fn notices(pool: &PgPool, sql: &'static str, key: &[u8]) -> Result<usize, StoreError> {
+    let n: i64 = sqlx::query_scalar(sql)
+        .bind(key)
+        .fetch_one(pool)
+        .await
+        .map_err(|_| StoreError::Unknown)?;
+    usize::try_from(n).map_err(|_| StoreError::Unknown)
+}
+
+#[allow(clippy::manual_async_fn)]
+impl PrincipalNoticeSeed for Store {
+    fn seed_session_clients(
+        &self,
+        fx: &PrincipalScopeFixture,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        async move {
+            for who in 0..2 {
+                for (slot, id) in fx.sessions(who).iter().enumerate() {
+                    self.inner
+                        .seed_session_client(id, fx.session_client_id(who, slot))
+                        .await?;
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+#[allow(clippy::manual_async_fn)]
+impl PrincipalNoticeReadBack for Store {
+    fn count_principal_notices(
+        &self,
+        fx: &PrincipalScopeFixture,
+        op_at_ms: i64,
+    ) -> impl Future<Output = Result<PrincipalNoticeCounts, StoreError>> + Send {
+        async move {
+            let mut out = PrincipalNoticeCounts::default();
+            for (who, slot_out) in out.who.iter_mut().enumerate() {
+                let mut m = PrincipalNoticeMarks::default();
+                for (i, id) in fx.sessions(who).iter().enumerate() {
+                    let h = sha256(id.expose());
+                    m.sessions[i] = notices(&self.pool, SESSION_NOTICES, &h).await?;
+                    m.session_lineages[i] =
+                        notices(&self.pool, SESSION_LINEAGE_NOTICES, &h).await?;
+                }
+                let a = fx.agent(who).as_bytes();
+                m.agent = notices(&self.pool, AGENT_NOTICES, a).await?;
+                m.agent_lineage = notices(&self.pool, AGENT_LINEAGE_NOTICES, a).await?;
+                *slot_out = m;
+            }
+            let n: i64 = sqlx::query_scalar(RECORDS_AT)
+                .bind(op_at_ms)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(|_| StoreError::Unknown)?;
+            out.records = usize::try_from(n).map_err(|_| StoreError::Unknown)?;
+            Ok(out)
+        }
+    }
+}
+
 async fn start() -> (fandhe_auth_it_harness::RunningHarness, PgPool) {
     let db = Database::new(DatabaseConfig::new());
     let handle = db.endpoint_handle();
@@ -232,6 +312,57 @@ async fn principal_scope_cases_pass_on_postgres() {
     let report = run_cases("adapter-pg", || Store::new(&pool), &principal_scope_cases()).await;
     // 0 件を合格と読まない（AUDB-6）。
     assert_eq!((report.executed(), report.failed()), (7, 0));
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn principal_notice_cases_pass_on_postgres() {
+    let (running, pool) = start().await;
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &principal_notice_cases(),
+    )
+    .await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (4, 0));
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 本人単位の失効 1 回で書かれた行の `xmin` が 1 種類（同じトランザクション）。参照実装の確かめで、契約ではない
+/// （組込み先の合格に数えない）。セーブポイントを使わない実装が前提で、同じ行を同じトランザクションで 2 回更新しても `xmin` は 1 つ。
+const WRITTEN_XMIN: &str = "SELECT count(*), count(DISTINCT x) FROM (\
+    SELECT xmin::text AS x FROM auth_sessions WHERE revoked_at_ms IS NOT NULL \
+    UNION ALL SELECT xmin::text FROM agent_registrations WHERE revoked_at_ms IS NOT NULL \
+    UNION ALL SELECT xmin::text FROM refresh_lineages WHERE revoked_at_ms IS NOT NULL \
+    UNION ALL SELECT xmin::text FROM revocation_change_records \
+    UNION ALL SELECT xmin::text FROM refresh_change_records WHERE kind = 'revocation' \
+    UNION ALL SELECT xmin::text FROM outbox_notices \
+    UNION ALL SELECT xmin::text FROM revocation_notice_targets \
+    UNION ALL SELECT xmin::text FROM refresh_lineage_notice_targets) u";
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn principal_revocation_writes_in_one_transaction_on_postgres() {
+    let (running, pool) = start().await;
+    let store = Store::new(&pool);
+    let fx = principal_scope_fixture(99).expect("fixture");
+    store.seed_principal_scope(&fx).await.expect("seed");
+    store.seed_session_clients(&fx).await.expect("clients");
+    let r = PrincipalRevocation::new(fx.principal(0).clone(), fx.at_ms() + 1);
+    store
+        .revoke_principal_with_notice(Recorded::new(r, ChangeKind::Revocation))
+        .await
+        .expect("revoke");
+    let (rows, kinds): (i64, i64) = sqlx::query_as(WRITTEN_XMIN)
+        .fetch_one(&pool)
+        .await
+        .expect("xmin");
+    // セッション 2・登録 1・系列 3・記録 1・系列の jti の記録 3・通知 6 と宛先 3・3 の計 22 行（空の確かめにしない）。
+    assert_eq!((rows, kinds), (22, 1));
     pool.close().await;
     running.stop().expect("stops");
 }
