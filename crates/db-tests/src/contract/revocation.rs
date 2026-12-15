@@ -12,6 +12,7 @@
 
 pub mod credential_delete;
 pub mod notice;
+pub mod principal_injection;
 pub mod principal_notice;
 pub mod principal_scope;
 
