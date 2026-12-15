@@ -33,6 +33,7 @@ pub struct PrincipalScopeFixture {
     agents: [AgentRegistrationId; 2],
     credentials: [CredentialId; 2],
     client_ids: [Vec<u8>; 2],
+    session_clients: [[Vec<u8>; 2]; 2],
     refresh: [[SecretString; 3]; 2],
     at_ms: i64,
 }
@@ -57,6 +58,10 @@ impl PrincipalScopeFixture {
     /// 本人の登録のクライアント。
     pub fn client_id(&self, who: usize) -> &[u8] {
         &self.client_ids[who]
+    }
+    /// 本人のセッション `slot`（0・1）でトークンを交換したクライアント（通知の宛先の準備用）。
+    pub fn session_client_id(&self, who: usize, slot: usize) -> &[u8] {
+        &self.session_clients[who][slot]
     }
     /// 失効の時刻。
     pub fn at_ms(&self) -> i64 {
@@ -206,6 +211,10 @@ pub fn principal_scope_fixture(seq: usize) -> Option<PrincipalScopeFixture> {
             CredentialId::new(id16(seq, 5, 1))?,
         ],
         client_ids: [id16(seq, 4, 0), id16(seq, 4, 1)],
+        session_clients: [
+            [id16(seq, 6, 0), id16(seq, 7, 0)],
+            [id16(seq, 6, 1), id16(seq, 7, 1)],
+        ],
         refresh: [
             [rf(0, 0), rf(0, 1), rf(0, 2)],
             [rf(1, 0), rf(1, 1), rf(1, 2)],
