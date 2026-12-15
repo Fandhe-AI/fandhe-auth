@@ -5,13 +5,14 @@
 
 use fandhe_auth_core::db_contract::{
     AuditKind, AuditStore, AuthCodeBinding, AuthCodeGrant, AuthCodeStore, AuthCodeValue,
-    CredentialStore, DeviceRequestId, DeviceRequestState, DeviceRequestStore, InvitationRedemption,
-    InvitationStore, IssuanceStore, IssuedTokenSet, LeasedOutboxNotice, NewAuthCode, NewCredential,
-    NewDeviceRequest, NewSigningKey, OutboxEntryId, OutboxJti, OutboxSenderId, PresentedInvitation,
-    PresentedRecoveryCode, PrincipalId, PrincipalStore, RateLimitStore, Recorded,
-    RecoveryCodeStore, RefreshRotation, RefreshRotationOutcome, RevocationStore, SessionId,
-    SessionOriginRevocation, SessionRevocation, SessionStore, SigningKeyId, SigningKeyStore,
-    StoreError, TokenStore, WebauthnState, WebauthnStateId, WebauthnStateStore,
+    CredentialStore, DeviceRequestId, DeviceRequestState, DeviceRequestStore, HeldPendingAuthz,
+    InvitationRedemption, InvitationStore, IssuanceStore, IssuedTokenSet, LeasedOutboxNotice,
+    NewAuthCode, NewCredential, NewDeviceRequest, NewPendingAuthz, NewSigningKey, OutboxEntryId,
+    OutboxJti, OutboxSenderId, PendingAuthzCapacity, PendingAuthzKey, PendingAuthzStore,
+    PresentedInvitation, PresentedRecoveryCode, PrincipalId, PrincipalStore, RateLimitStore,
+    Recorded, RecoveryCodeStore, RefreshRotation, RefreshRotationOutcome, RevocationStore,
+    SessionId, SessionOriginRevocation, SessionRevocation, SessionStore, SigningKeyId,
+    SigningKeyStore, StoreError, TokenStore, WebauthnState, WebauthnStateId, WebauthnStateStore,
 };
 use fandhe_auth_core::signing_alg::SigningAlg;
 use fandhe_auth_db_tests::contract;
@@ -111,6 +112,37 @@ impl CredentialStore for Unit {
         &self,
         _credential: &NewCredential,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl PendingAuthzStore for Unit {
+    fn hold_pending_authz(
+        &self,
+        _: &NewPendingAuthz,
+        _: PendingAuthzCapacity,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn find_pending_authz(
+        &self,
+        _: &PendingAuthzKey,
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<Option<HeldPendingAuthz>, StoreError>> + Send
+    {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn resume_pending_authz(
+        &self,
+        _: &PendingAuthzKey,
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<Option<HeldPendingAuthz>, StoreError>> + Send
+    {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn purge_expired_pending_authz(
+        &self,
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<u64, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
@@ -859,6 +891,13 @@ fn webauthn_state_table_has_two_cases_and_unknown_is_a_failure() {
     // 保存の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::webauthn_state::cases());
     assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+}
+
+#[test]
+fn pending_authz_table_has_five_cases_and_unknown_is_a_failure() {
+    // 保存・取り出しの成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::pending_authz::cases());
+    assert_eq!((report.executed(), report.failed(), calls), (5, 5, 5));
 }
 
 #[test]

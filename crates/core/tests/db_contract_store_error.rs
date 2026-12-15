@@ -10,6 +10,7 @@ fn classify(k: u8) -> StoreError {
         2 => StoreError::Rejected(Rejection::AlreadyConsumed),
         3 => StoreError::Rejected(Rejection::Expired),
         4 => StoreError::Rejected(Rejection::Reused),
+        5 => StoreError::Rejected(Rejection::CapacityReached),
         _ => StoreError::Unknown,
     }
 }
@@ -32,6 +33,7 @@ fn rejection_kinds_are_readable_outside_crate() {
         Rejection::AlreadyConsumed,
         Rejection::Expired,
         Rejection::Reused,
+        Rejection::CapacityReached,
     ];
     for (i, w) in want.into_iter().enumerate() {
         let e = classify(u8::try_from(i + 1).unwrap());
