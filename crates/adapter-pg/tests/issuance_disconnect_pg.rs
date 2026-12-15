@@ -16,7 +16,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use fandhe_auth_adapter_pg::{PgIssuanceStore, install_issuance_schema};
 use fandhe_auth_core::db_contract::{
-    IssuanceOutcome, IssuanceRequestId, IssuanceStore, NewIssuance, StoreError,
+    IssuanceOutcome, IssuanceRequestId, IssuanceStore, IssuedClientId, NewIssuance,
+    PrincipalClientIssuance, PrincipalId, StoreError,
 };
 use fandhe_auth_it_harness::fault::DbFaultProxy;
 use fandhe_auth_it_harness::record::UtcTimestamp;
@@ -42,7 +43,14 @@ fn rid(phase: u8, n: u16) -> Vec<u8> {
 }
 
 fn issuance(phase: u8, n: u16) -> NewIssuance {
-    NewIssuance::new(IssuanceRequestId::new(rid(phase, n)).expect("id"))
+    NewIssuance::new(
+        IssuanceRequestId::new(rid(phase, n)).expect("id"),
+        PrincipalClientIssuance::new(
+            PrincipalId::new(vec![0xA5; 16]).expect("principal"),
+            IssuedClientId::new(vec![0xC5; 16]).expect("client"),
+            1_000,
+        ),
+    )
 }
 
 fn opts(ep: &DatabaseEndpoint) -> PgConnectOptions {
