@@ -8,7 +8,8 @@
 //! 監査の追記の参照実装も同じ crate に置く（TASK-611 2/4。AUDB-50）。契約テストは #846、更新・削除の拒否は #847。
 //! 認証セッションの延長・失効の参照実装も同じ crate に置く（TASK-598 2/4。AUDB-21）。
 //! 認可コードの発行の参照実装も同じ crate に置く（TASK-589 2/8。AUDB-10・AUDB-11）。交換は #770・#771、契約テストは #772・#773、変異は #774 まで未充足。
-//! この実装の合格は組込み先の実装の合格に数えず、AUDB-8・AUDB-9・AUDB-10・AUDB-11・AUDB-12・AUDB-13・AUDB-14・AUDB-21・AUDB-22・AUDB-24・AUDB-28・AUDB-50 の確定にもならない（ACPT-7）。
+//! refresh の回転の参照実装も同じ crate に置く（TASK-594 2/6。AUDB-17）。再利用の検知と系列の失効は #780（AUDB-18）まで未充足。
+//! この実装の合格は組込み先の実装の合格に数えず、AUDB-8・AUDB-9・AUDB-10・AUDB-11・AUDB-12・AUDB-13・AUDB-14・AUDB-17・AUDB-21・AUDB-22・AUDB-24・AUDB-28・AUDB-50 の確定にもならない（ACPT-7）。
 
 #![forbid(unsafe_code)]
 
@@ -22,6 +23,7 @@ mod recovery_code;
 mod revocation;
 mod session;
 mod signing_key;
+mod token;
 mod webauthn_state;
 
 pub use audit::{PgAuditStore, install_audit_schema};
@@ -38,6 +40,7 @@ pub use recovery_code::{
 pub use revocation::{PgRevocationStore, install_revocation_schema};
 pub use session::{PgSessionStore, install_session_schema};
 pub use signing_key::{PgSigningKeyStore, install_signing_key_schema};
+pub use token::{PgTokenStore, install_token_schema};
 pub use webauthn_state::{PgWebauthnStateStore, install_webauthn_state_schema};
 
 #[cfg(test)]

@@ -1,0 +1,373 @@
+//! `TokenStore` の PostgreSQL 実装のうち、refresh の回転（AUDB-17）。試験専用で、本番の DB 実装ではない。
+//!
+//! 旧いものの条件付きの消費・新しいものの発行・記録を 1 トランザクションで書く。値は鍵なしの SHA-256 だけで保存する
+//! （SECR-1・SECR-4）。再利用の検知と系列の失効は #780（AUDB-18）まで未充足で、消費済みの再提示は `Unknown` で閉じる。
+//! 参照実装の合格は組込み先の合格に数えず、AUDB-17 を確定にしない（ACPT-7）。
+
+use std::fmt;
+
+use fandhe_auth_core::db_contract::{
+    ChangeKind, NewRefresh, Recorded, RefreshRotation, RefreshRotationOutcome, Rejection,
+    StoreError, TokenStore,
+};
+use sqlx::PgPool;
+
+/// 系列。失効の列は #780 で表の形を変えずに済むよう今から持つ。
+const LINEAGES_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS refresh_lineages (\
+    lineage_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, \
+    revoked_at_ms bigint)";
+
+/// refresh。平文・可逆な形の列を持たない（SECR-1・SECR-4）。時刻は UTC ミリ秒の整数だけ（AUDB-16）。
+const TOKENS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS refresh_tokens (\
+    refresh_sha256 bytea NOT NULL CHECK (octet_length(refresh_sha256) = 32), \
+    jti bytea NOT NULL CHECK (octet_length(jti) > 0), \
+    lineage_id bigint NOT NULL REFERENCES refresh_lineages (lineage_id), \
+    expires_at_ms bigint NOT NULL, \
+    consumed_at_ms bigint, \
+    CONSTRAINT refresh_tokens_sha256_key PRIMARY KEY (refresh_sha256), \
+    CONSTRAINT refresh_tokens_jti_key UNIQUE (jti))";
+
+/// 記録の観測用の表。文字列・秘密値の自由な欄を持たない（HOST-10・SECR-23）。
+const RECORDS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS refresh_change_records (\
+    lineage_id bigint NOT NULL REFERENCES refresh_lineages (lineage_id), \
+    kind text NOT NULL CHECK (kind IN ('issuance', 'revocation')), \
+    at_ms bigint NOT NULL)";
+
+const INSERT_LINEAGE: &str = "INSERT INTO refresh_lineages DEFAULT VALUES RETURNING lineage_id";
+const INSERT_TOKEN: &str = "INSERT INTO refresh_tokens \
+    (refresh_sha256, jti, lineage_id, expires_at_ms) VALUES ($1, $2, $3, $4)";
+
+/// 条件付きの 1 文の消費。読んでから書かない（AUDB-2）。系列を先に共有ロックしてから refresh を更新し、
+/// ロックの順を「系列、refresh」に固定する（#780 の失効と順をそろえる）。DB の時計は使わない（AUDB-16）。
+const CONSUME: &str = "WITH l AS (SELECT l.lineage_id FROM refresh_lineages l \
+    JOIN refresh_tokens t ON t.lineage_id = l.lineage_id \
+    WHERE t.refresh_sha256 = $1 AND l.revoked_at_ms IS NULL FOR SHARE OF l) \
+    UPDATE refresh_tokens t SET consumed_at_ms = $2 FROM l \
+    WHERE t.refresh_sha256 = $1 AND t.lineage_id = l.lineage_id \
+    AND t.consumed_at_ms IS NULL AND $2 < t.expires_at_ms \
+    RETURNING t.lineage_id";
+
+/// 0 行だったときの分類専用の読み取り。何も書かない。
+const CLASSIFY_READ: &str =
+    "SELECT consumed_at_ms IS NOT NULL FROM refresh_tokens WHERE refresh_sha256 = $1";
+
+const INSERT_RECORD: &str =
+    "INSERT INTO refresh_change_records (lineage_id, kind, at_ms) VALUES ($1, $2, $3)";
+
+/// 表を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
+pub async fn install_token_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
+    for ddl in [LINEAGES_SCHEMA, TOKENS_SCHEMA, RECORDS_SCHEMA] {
+        sqlx::query(ddl).execute(pool).await?;
+    }
+    Ok(())
+}
+
+/// `TokenStore` の参照実装。
+///
+/// 全文を 1 つの明示トランザクションに置き、どの誤りでも commit しない（AUDB-17・HOST-11・HOST-12）。
+/// 成否不明は `Unknown` で成功に倒さない（AUDB-28）。DB の誤りコード・文・値は外へ出さない（AUDB-5・SECR-23）。
+pub struct PgTokenStore {
+    pool: PgPool,
+}
+
+impl PgTokenStore {
+    /// 接続プールから作る。
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    /// 新しい系列を始め、未消費の refresh を 1 件置く。試験の準備専用で、契約の操作ではない。
+    /// 最初の発行の記録は書かない（認可コードの交換の範囲。TASK-589）。
+    pub async fn seed_refresh(&self, first: &NewRefresh) -> Result<(), StoreError> {
+        let hash = refresh_sha256(first);
+        let jti = first.jti().as_bytes().to_vec();
+        let expires = first.expires_at_ms();
+        let mut tx = self.pool.begin().await.map_err(|e| classify_sqlx(&e))?;
+        let r = seed_statements(&mut tx, &hash, &jti, expires).await;
+        match r {
+            Ok(()) => tx.commit().await.map_err(|e| classify_sqlx(&e)),
+            Err(e) => {
+                let _ = tx.rollback().await;
+                Err(e)
+            }
+        }
+    }
+}
+
+async fn seed_statements(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    hash: &[u8],
+    jti: &[u8],
+    expires: i64,
+) -> Result<(), StoreError> {
+    let lineage: i64 = sqlx::query_scalar(INSERT_LINEAGE)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?;
+    let n = sqlx::query(INSERT_TOKEN)
+        .bind(hash)
+        .bind(jti)
+        .bind(lineage)
+        .bind(expires)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?
+        .rows_affected();
+    expect_one(n)
+}
+
+impl fmt::Debug for PgTokenStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PgTokenStore(..)")
+    }
+}
+
+/// refresh の SHA-256（鍵なし。SECR-4）。平文は DB へ送らない（SECR-23）。
+fn sha256_of(plain: &str) -> Vec<u8> {
+    ring::digest::digest(&ring::digest::SHA256, plain.as_bytes())
+        .as_ref()
+        .to_vec()
+}
+
+fn refresh_sha256(r: &NewRefresh) -> Vec<u8> {
+    // SECR-16: expose はハッシュ化の直前だけ。
+    sha256_of(r.secret().expose())
+}
+
+/// 記録の種別名。未知の種別は `None`（`non_exhaustive`。飛ばさず操作ごと失敗させる。HOST-12）。
+fn kind_name(kind: ChangeKind) -> Option<&'static str> {
+    Some(match kind {
+        ChangeKind::Issuance => "issuance",
+        ChangeKind::Revocation => "revocation",
+        _ => return None,
+    })
+}
+
+/// 記録の種別を写し、成立の経路に要る `Issuance` が無ければ `None`（HOST-11・HOST-12）。
+/// 回転は発行にあたるので、状態を変える前に検査して、記録の無い変更を作らない。
+fn rotation_kinds(kinds: impl IntoIterator<Item = ChangeKind>) -> Option<Vec<&'static str>> {
+    let names: Vec<&'static str> = kinds
+        .into_iter()
+        .map(kind_name)
+        .collect::<Option<Vec<_>>>()?;
+    names.contains(&"issuance").then_some(names)
+}
+
+/// 1 行の更新・挿入の行数から契約の結果へ。1 以外は成功に倒さない（AUDB-28）。
+fn expect_one(rows_affected: u64) -> Result<(), StoreError> {
+    if rows_affected == 1 {
+        Ok(())
+    } else {
+        Err(StoreError::Unknown)
+    }
+}
+
+/// SQLSTATE から契約の分類へ。既定は `Unknown`（AUDB-28）。
+fn classify(code: Option<&str>) -> StoreError {
+    match code {
+        Some("40001" | "40P01") => StoreError::Retryable,
+        _ => StoreError::Unknown,
+    }
+}
+
+fn classify_sqlx(e: &sqlx::Error) -> StoreError {
+    match e {
+        sqlx::Error::PoolTimedOut => StoreError::Retryable,
+        sqlx::Error::Database(db) => classify(db.code().as_deref()),
+        _ => StoreError::Unknown,
+    }
+}
+
+/// 消費が 0 行だったときの結果。消費済みの再提示は #780 まで `Unknown` で閉じる（`Ok` を偽らない）。
+/// それ以外（未知・不一致・期限切れ・系列の失効済み）は区別しない（THRT-25）。
+fn rejection_for(consumed: Option<bool>) -> StoreError {
+    match consumed {
+        // TODO(TASK-594): #780 で再利用の検知と系列の失効を実装する。
+        Some(true) => StoreError::Unknown,
+        _ => StoreError::Rejected(Rejection::Expired),
+    }
+}
+
+struct RotateArgs<'a> {
+    presented: &'a [u8],
+    next_hash: &'a [u8],
+    next_jti: &'a [u8],
+    next_expires: i64,
+    kinds: &'a [&'static str],
+    now_ms: i64,
+}
+
+impl TokenStore for PgTokenStore {
+    fn rotate_refresh(
+        &self,
+        rotation: Recorded<RefreshRotation>,
+    ) -> impl std::future::Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
+        let pool = self.pool.clone();
+        let (change, records) = rotation.into_parts();
+        // 平文は future に持ち込まない（SECR-16・SECR-23）。
+        let presented = sha256_of(change.presented().secret().expose());
+        let next_hash = refresh_sha256(change.next());
+        let next_jti = change.next().jti().as_bytes().to_vec();
+        let next_expires = change.next().expires_at_ms();
+        let now_ms = change.now_ms();
+        let kinds = rotation_kinds(records.iter().map(|r| r.kind()));
+        async move {
+            let kinds = kinds.ok_or(StoreError::Unknown)?;
+            let args = RotateArgs {
+                presented: &presented,
+                next_hash: &next_hash,
+                next_jti: &next_jti,
+                next_expires,
+                kinds: &kinds,
+                now_ms,
+            };
+            let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
+            // どの誤りでも rollback の完了を待ってから返す。drop だけに任せない。
+            if let Err(e) = rotate_statements(&mut tx, &args).await {
+                let _ = tx.rollback().await;
+                return Err(e);
+            }
+            tx.commit().await.map_err(|e| classify_sqlx(&e))?;
+            Ok(RefreshRotationOutcome::Rotated)
+        }
+    }
+}
+
+/// トランザクション内の全文。commit・rollback は呼び出し側が行う。
+async fn rotate_statements(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    a: &RotateArgs<'_>,
+) -> Result<(), StoreError> {
+    // 文 1: 旧いものの条件付き消費。0 行なら何も書かずに捨てる。
+    let lineages: Vec<i64> = sqlx::query_scalar(CONSUME)
+        .bind(a.presented)
+        .bind(a.now_ms)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?;
+    let lineage = match lineages.as_slice() {
+        [one] => *one,
+        [] => {
+            let consumed: Option<bool> = sqlx::query_scalar(CLASSIFY_READ)
+                .bind(a.presented)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(|e| classify_sqlx(&e))?;
+            return Err(rejection_for(consumed));
+        }
+        _ => return Err(StoreError::Unknown),
+    };
+
+    // 文 2: 新しいものの発行（同じ系列）。
+    let n = sqlx::query(INSERT_TOKEN)
+        .bind(a.next_hash)
+        .bind(a.next_jti)
+        .bind(lineage)
+        .bind(a.next_expires)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?
+        .rows_affected();
+    expect_one(n)?;
+
+    // 文 3: 記録。回転は発行にあたる。
+    for kind in a.kinds.iter().filter(|k| **k == "issuance") {
+        let n = sqlx::query(INSERT_RECORD)
+            .bind(lineage)
+            .bind(kind)
+            .bind(a.now_ms)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| classify_sqlx(&e))?
+            .rows_affected();
+        expect_one(n)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use fandhe_auth_core::db_contract::RefreshJti;
+    use fandhe_auth_secret::SecretString;
+
+    use super::*;
+    use crate::test_util::rand_secret;
+
+    fn next(s: &str) -> NewRefresh {
+        NewRefresh::new(
+            RefreshJti::new(vec![1; 16]).expect("jti"),
+            SecretString::new(s.to_owned()),
+            10,
+        )
+        .expect("refresh")
+    }
+
+    #[test]
+    fn classify_branches() {
+        assert_eq!(classify(Some("40001")), StoreError::Retryable);
+        assert_eq!(classify(Some("40P01")), StoreError::Retryable);
+        assert_eq!(classify(Some("23505")), StoreError::Unknown);
+        assert_eq!(classify(None), StoreError::Unknown);
+    }
+
+    #[test]
+    fn expect_one_only_accepts_one() {
+        assert_eq!(expect_one(1), Ok(()));
+        assert_eq!(expect_one(0), Err(StoreError::Unknown));
+        assert_eq!(expect_one(2), Err(StoreError::Unknown));
+    }
+
+    #[test]
+    fn rejection_is_uniform_and_consumed_is_not_reported_as_success() {
+        let uniform = StoreError::Rejected(Rejection::Expired);
+        assert_eq!(rejection_for(None), uniform);
+        assert_eq!(rejection_for(Some(false)), uniform);
+        assert_eq!(rejection_for(Some(true)), StoreError::Unknown);
+    }
+
+    #[test]
+    fn record_kinds_need_issuance_and_known_kinds() {
+        assert_eq!(
+            rotation_kinds([ChangeKind::Issuance, ChangeKind::Revocation]),
+            Some(vec!["issuance", "revocation"])
+        );
+        assert_eq!(
+            rotation_kinds([ChangeKind::Issuance]),
+            Some(vec!["issuance"])
+        );
+        assert_eq!(rotation_kinds([ChangeKind::Revocation]), None);
+        assert_eq!(rotation_kinds([ChangeKind::Link]), None);
+        assert_eq!(rotation_kinds([]), None);
+    }
+
+    #[test]
+    fn kind_names_are_distinct() {
+        assert_ne!(
+            kind_name(ChangeKind::Issuance),
+            kind_name(ChangeKind::Revocation)
+        );
+    }
+
+    #[test]
+    fn hash_is_32_bytes_deterministic_and_not_plaintext() {
+        let s = rand_secret();
+        let h = refresh_sha256(&next(&s));
+        assert_eq!(h.len(), 32);
+        assert_eq!(h, refresh_sha256(&next(&s)));
+        assert_ne!(h, refresh_sha256(&next(&rand_secret())));
+        assert_ne!(h, s.as_bytes());
+    }
+
+    #[test]
+    fn consume_statement_has_every_condition_and_no_db_clock() {
+        for want in [
+            "consumed_at_ms IS NULL",
+            "revoked_at_ms IS NULL",
+            "$2 < t.expires_at_ms",
+            "FOR SHARE OF l",
+        ] {
+            assert!(CONSUME.contains(want), "missing condition");
+        }
+        assert!(!CONSUME.to_lowercase().contains("now()"));
+    }
+}
