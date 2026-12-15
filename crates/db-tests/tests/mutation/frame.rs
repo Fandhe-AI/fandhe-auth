@@ -41,6 +41,8 @@ pub enum Shape {
     SkipsReplayRevocation,
     /// セッションの有効性の確認を交換の文から外し、前の別の読みにする（AUDB-11）。
     SeparateSessionRead,
+    /// 署名カウンタの更新が WebAuthn の state を消費済みにする（AUDB-9・AUDB-45）。
+    TouchesWebauthnState,
 }
 
 /// 壊した実装の記述。`targets` はこの変異を捕まえるべきケースの id（AUDB-4）。
