@@ -1,5 +1,7 @@
 //! 領域「認証セッション」の契約 trait（TASK-584 2/8・TASK-598 1/4。AUDB-1・AUDB-21）。
 //!
+//! 再認証の時刻とスコープの操作は TASK-610 3/8（AUDB-49）で足した。
+//!
 //! 名前・型・操作の形はすべて仮称で人の確認待ち（ACPT-7）。型を置いただけで AUDB-21 を満たしたことにはならず、
 //! 満たすかは DB ごとの実装（組込み先）と契約テスト（#756・#757）で確かめる。
 
@@ -8,7 +10,10 @@ use std::future::Future;
 
 use fandhe_auth_secret::SecretString;
 
-use super::{Recorded, SessionOriginRevocation, StoreError};
+use super::{
+    Recorded, SessionAuthentication, SessionOriginRevocation, SessionReauthentication,
+    SessionScopeAssignment, StoreError,
+};
 
 /// 認証セッションの内部識別子（不透明な文字列。仮称）。
 ///
@@ -74,12 +79,14 @@ impl SessionRevocation {
 ///
 /// 破壊的変更（TASK-598 1/4・TASK-795 3/6）: `touch_session`・`revoke_session`・`revoke_sessions_by_connection` は
 /// 既定の実装の無い必須メソッドで、既存の実装者は足さないとコンパイルできない（HOST-23）。失効の操作の形は TASK-602 で変わりうる。
+/// TASK-610 3/8 で `record_session_reauthentication`・`session_authentication`・`assign_session_scope` も同じ形の必須メソッドとして足した。
 ///
 /// 原子的な単位: 延長は未失効のときだけの 1 つの条件付きの更新、失効も 1 更新（AUDB-21）。
 ///
 /// ```
 /// use fandhe_auth_core::db_contract::{
-///     Recorded, SessionId, SessionOriginRevocation, SessionRevocation, SessionStore, StoreError,
+///     Recorded, SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
+///     SessionRevocation, SessionScopeAssignment, SessionStore, StoreError,
 /// };
 /// struct Unit;
 /// impl SessionStore for Unit {
@@ -101,6 +108,25 @@ impl SessionRevocation {
 ///         _revocation: Recorded<SessionOriginRevocation>,
 ///     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
 ///         std::future::ready(Ok(()))
+///     }
+///     fn record_session_reauthentication(
+///         &self,
+///         _r: Recorded<SessionReauthentication>,
+///     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+///         std::future::ready(Err(StoreError::Unknown))
+///     }
+///     fn session_authentication(
+///         &self,
+///         _id: &SessionId,
+///         _now_ms: i64,
+///     ) -> impl std::future::Future<Output = Result<Option<SessionAuthentication>, StoreError>> + Send {
+///         std::future::ready(Err(StoreError::Unknown))
+///     }
+///     fn assign_session_scope(
+///         &self,
+///         _a: Recorded<SessionScopeAssignment>,
+///     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+///         std::future::ready(Err(StoreError::Unknown))
 ///     }
 /// }
 /// ```
@@ -174,5 +200,60 @@ pub trait SessionStore: Send + Sync {
     fn revoke_sessions_by_connection(
         &self,
         revocation: Recorded<SessionOriginRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// セッションの再認証の時刻を記録する（AUDB-49・SESS-13。HOST-11 の同じ単位の記録の対象）。
+    ///
+    /// - 条件: 1 つの条件付き更新の 1 文で、未失効かつ `at_ms < expires_at` の行にだけ
+    ///   `auth_time = max(auth_time, at_ms)` を書く。値は小さくしない（AUDB-2・AUDB-3）。
+    /// - 不変: `created_at`・`expires_at`・`last_active_at` と保存済みのスコープは変えない。再認証は絶対期限を延ばさず
+    ///   （SESS-13・SESS-18）、復旧セッションを通常のセッションへ広げない（LIFE-29）。
+    /// - 記録: 状態の変更と [`Recorded`] の記録を 1 つの原子的な操作で書く。記録を書けないときは操作ごと失敗にし、
+    ///   状態を残さない（HOST-11・HOST-12）。型では原子性を縛れず、実装（組込み先）の義務である。
+    /// - 拒否: 未知・失効済み・期限切れ（`at_ms == expires_at` を含む）は区別せず同じ
+    ///   [`StoreError::Rejected`]（[`Rejection::Expired`](super::Rejection::Expired)）を返し、行も記録も変えない（THRT-25・SESS-21）。
+    ///   成否不明は `Unknown`（AUDB-28）、再試行しない（AUDB-30）。時刻は引数だけ（AUDB-16）。
+    ///
+    /// 呼び出し側の義務: UV を伴う assertion の検証の後にだけ呼ぶ。最初の passkey の登録（PKEY-42・IDLK-24）と
+    /// 外部ログインの step-up（IDLK-5・IDLK-17）では呼ばない。再認証は本人の操作で、AI・自動処理が代わりに呼ぶ経路を作らない
+    /// （SESS-38・HAPR-1・HAPR-3）。値の回転（SESS-10・SESS-12）はこの操作の範囲外。
+    ///
+    /// 未決（決める人は利用者）: 拒否の種別（`Expired` は仮置き）、`Recorded` で受けるかと記録の種別。
+    /// 鮮度の窓の判定は TASK-236・TASK-237 で、ここでは行わない。AUDB-49 は検討中で、この宣言だけで充足にしない（ACPT-7）。
+    fn record_session_reauthentication(
+        &self,
+        reauthentication: Recorded<SessionReauthentication>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// セッションの認証時刻とスコープを読む（AUDB-49・SESS-40）。読み取り専用で、行を変えない。
+    ///
+    /// - 戻り値: 未失効かつ `now_ms < expires_at` のときだけ `Some`。未知・失効済み・期限切れ（`now_ms == expires_at` を含む）は
+    ///   区別せず `None`（THRT-25）。`auth_time_ms` はログインの認証時刻と再認証の時刻のうち新しい方。
+    /// - 時刻: 引数の `now_ms` だけで判定する（AUDB-16）。鮮度の判定はしない（TASK-236・TASK-237）。
+    ///
+    /// 呼び出し側の義務（fail-closed）: `scope` が `None`（未保存）のセッションを制限の無いセッションとして扱わない。
+    /// 重要な操作には `Some(Standard)` を要求する。
+    fn session_authentication(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<Option<SessionAuthentication>, StoreError>> + Send;
+
+    /// セッションのスコープを一度だけ保存する（AUDB-49・LIFE-29。HOST-11 の同じ単位の記録の対象）。
+    ///
+    /// - 条件: スコープが未保存の、未失効かつ `at_ms < expires_at` の行にだけ書く 1 文の条件付き更新（AUDB-15）。
+    ///   上書きしない。
+    /// - 拒否: 既にスコープがあれば、同じ値でも [`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered)
+    ///   を返し値を変えない（復旧のスコープを広げる経路を作らない。LIFE-29）。未知・失効済み・期限切れは区別せず
+    ///   [`Rejection::Expired`](super::Rejection::Expired)（仮置き）。どちらも行も記録も変えない。成否不明は `Unknown`。
+    /// - 記録: 状態の変更と [`Recorded`] の記録を 1 つの原子的な操作で書く（HOST-11・HOST-12）。型では縛れず、実装の義務である。
+    /// - 時刻: 引数だけ（AUDB-16）。
+    ///
+    /// 未決（決める人は利用者）: スコープに別の期限を持つか（今はセッションの絶対期限で読む。LIFE-17）、値の集合。
+    // TODO(TASK-621): 復旧セッションの発行と同じ単位でスコープを書く形は TASK-257・TASK-621 で足す。
+    // それまで保存は発行と別の操作で、間の窓は読み出しの fail-closed（未保存を制限なしと読まない）で守る。
+    fn assign_session_scope(
+        &self,
+        assignment: Recorded<SessionScopeAssignment>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
 }
