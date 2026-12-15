@@ -88,6 +88,7 @@ mod ddl_time_columns {
         audit::SCHEMA,
         auth_code::SCHEMA,
         auth_code::ISSUED_SCHEMA,
+        auth_code::RECORDS_SCHEMA,
         credential::SCHEMA,
         credential::HANDLES_SCHEMA,
         device_request::SCHEMA,

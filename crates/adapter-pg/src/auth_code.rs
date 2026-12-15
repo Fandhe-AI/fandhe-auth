@@ -1,7 +1,8 @@
 //! `AuthCodeStore` の PostgreSQL 実装のうち、認可コードの発行と交換（AUDB-10・AUDB-11）。試験専用で、本番の DB 実装ではない。
 //!
 //! コードは鍵なしの SHA-256 だけで保存する（SECR-1・SECR-2・SECR-34）。発行の条件と有効期間は Provider の側のもので、ここでは持たない。
-//! 交換は消費と発行物の保存を 1 トランザクションで行い、再提示は失効を確定させてから拒否する。系列（TASK-594）との結び付けは未充足。
+//! 交換は消費と発行物の保存と発行の記録を 1 トランザクションで行い、再提示は失効と失効の記録を確定させてから拒否する（AUDB-52・HOST-11）。
+//! 系列（TASK-594）との結び付けは未充足。
 //! 参照実装の合格は組込み先の合格に数えず、AUDB-10・AUDB-11 を確定にしない（ACPT-7）。
 
 use std::fmt;
@@ -9,9 +10,11 @@ use std::fmt;
 use fandhe_auth_core::db_contract::{
     AuthCodeBinding, AuthCodeClientId, AuthCodeGrant, AuthCodeGrantId, AuthCodeRedirectUri,
     AuthCodeScope, AuthCodeStore, AuthCodeValue, IssuedTokenSet, NewAuthCode, PkceS256Challenge,
-    Rejection, StoreError,
+    Recorded, Rejection, StoreError,
 };
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
+
+use crate::token::issuance_kinds;
 
 const PRIMARY_KEY: &str = "auth_codes_code_sha256_key";
 
@@ -74,10 +77,26 @@ const REVOKE_ISSUED: &str = "UPDATE auth_code_issued_tokens i \
     FROM auth_codes c WHERE i.code_sha256 = $1 AND c.code_sha256 = i.code_sha256 \
     AND c.consumed = TRUE RETURNING i.code_sha256";
 
+/// 記録の観測用の表（仮置き。人の確認待ち）。コード 1 つにつき種別ごとに最大 1 行。
+/// 文字列・秘密値の自由な欄を持たず、時刻は引数の `now_ms` だけ（HOST-10・SECR-23・AUDB-16）。
+pub(crate) const RECORDS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS auth_code_change_records (\
+    code_sha256 bytea NOT NULL REFERENCES auth_codes (code_sha256), \
+    kind text NOT NULL CHECK (kind IN ('issuance', 'revocation')), \
+    at_ms bigint NOT NULL, \
+    CONSTRAINT auth_code_change_records_key UNIQUE (code_sha256, kind))";
+
+const INSERT_ISSUANCE_RECORD: &str =
+    "INSERT INTO auth_code_change_records (code_sha256, kind, at_ms) VALUES ($1, $2, $3)";
+
+/// 再提示は繰り返し起こりうるので、最初の記録を保つ（発行物の失効の冪等に合わせる）。
+const INSERT_REVOCATION_RECORD: &str = "INSERT INTO auth_code_change_records (code_sha256, kind, at_ms) \
+    VALUES ($1, $2, $3) ON CONFLICT (code_sha256, kind) DO NOTHING";
+
 /// 表を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
 pub async fn install_auth_code_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
     sqlx::query(SCHEMA).execute(pool).await?;
-    sqlx::query(ISSUED_SCHEMA).execute(pool).await.map(|_| ())
+    sqlx::query(ISSUED_SCHEMA).execute(pool).await?;
+    sqlx::query(RECORDS_SCHEMA).execute(pool).await.map(|_| ())
 }
 
 /// refresh の SHA-256（鍵なし）。
@@ -234,16 +253,17 @@ impl AuthCodeStore for PgAuthCodeStore {
         }
     }
 
-    /// 成功は消費と発行物の保存を 1 トランザクションで確定する。
-    /// 消費済みの再提示は発行物の失効を確定させてから `AlreadyConsumed`（AUDB-10）。失効の失敗は拒否に見せない（AUDB-28）。
+    /// 成功は消費・発行物の保存・発行の記録を 1 トランザクションで確定する。
+    /// 消費済みの再提示は発行物の失効と失効の記録を確定させてから `AlreadyConsumed`（AUDB-10・AUDB-52）。書き込みの失敗は拒否に見せない（AUDB-28）。
     fn exchange_auth_code(
         &self,
         code: &AuthCodeValue,
         presented: &AuthCodeBinding,
         now_ms: i64,
-        issued: &IssuedTokenSet,
+        issued: Recorded<&IssuedTokenSet>,
     ) -> impl std::future::Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
         let pool = self.pool.clone();
+        let (issued, records) = issued.into_parts();
         let p_client = presented.client().as_bytes().to_vec();
         let p_uri = presented.redirect_uri().map(|u| u.as_str().to_owned());
         let p_pkce = presented.pkce().map(|c| c.as_bytes().to_vec());
@@ -255,55 +275,139 @@ impl AuthCodeStore for PgAuthCodeStore {
             issued.refresh_expires_at_ms(),
             issued.access_expires_at_ms(),
         );
+        // 成功は発行、再提示は失効の記録を要る。経路は DB を読むまで分からないので、両方が無い入力は DB に触れず拒む（AUDB-52）。
+        let kinds =
+            issuance_kinds(records.iter().map(|r| r.kind())).filter(|k| k.contains(&"revocation"));
         async move {
+            kinds.ok_or(StoreError::Unknown)?;
+            let args = ExchangeArgs {
+                code_hash: &code_hash,
+                now_ms,
+                refresh_hash: &refresh_hash,
+                jti: &jti,
+                refresh_exp,
+                access_exp,
+                p_client: &p_client,
+                p_uri: p_uri.as_deref(),
+                p_pkce: p_pkce.as_deref(),
+            };
             let mut tx = pool.begin().await.map_err(|e| db_err(&e))?;
-            let rows: Vec<ExchangedRow> = sqlx::query_as(EXCHANGE)
-                .bind(&code_hash)
-                .bind(now_ms)
-                .bind(p_client)
-                .bind(p_uri)
-                .bind(p_pkce)
-                .fetch_all(&mut *tx)
-                .await
-                .map_err(|e| db_err(&e))?;
-            if let Some((grant, mismatch)) = exchanged_from_rows(rows)? {
-                if mismatch {
-                    // 消費だけを確定し、発行物は書かない（AUDB-48・OPRV-32）。
-                    tx.commit().await.map_err(|e| db_err(&e))?;
-                    return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+            // どの誤りでも rollback の完了を待ってから返す。
+            let outcome = match exchange_statements(&mut tx, &args).await {
+                Ok(o) => o,
+                Err(e) => {
+                    let _ = tx.rollback().await;
+                    return Err(e);
                 }
-                let r = sqlx::query(INSERT_ISSUED)
-                    .bind(&code_hash)
-                    .bind(refresh_hash)
-                    .bind(jti)
-                    .bind(refresh_exp)
-                    .bind(access_exp)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|e| db_err(&e))?;
-                issued_from_rows(r.rows_affected())?;
-                tx.commit().await.map_err(|e| db_err(&e))?;
-                return Ok(grant);
+            };
+            match outcome {
+                Exchanged::Granted(grant) => {
+                    tx.commit().await.map_err(|e| db_err(&e))?;
+                    Ok(grant)
+                }
+                Exchanged::Replayed => {
+                    tx.commit().await.map_err(|e| db_err(&e))?;
+                    Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+                }
+                Exchanged::Unclaimed(e) => {
+                    let _ = tx.rollback().await;
+                    Err(e)
+                }
             }
-            // 分類の読み取りの前に、消費済みの発行物を条件付きで失効させる（AUDB-2）。
-            let revoked: Vec<(Vec<u8>,)> = sqlx::query_as(REVOKE_ISSUED)
-                .bind(&code_hash)
-                .bind(now_ms)
-                .fetch_all(&mut *tx)
-                .await
-                .map_err(|e| db_err(&e))?;
-            if revoked_from_rows(revoked.len())? {
-                tx.commit().await.map_err(|e| db_err(&e))?;
-                return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
-            }
-            let state: Option<(bool, bool)> = sqlx::query_as(CLASSIFY)
-                .bind(&code_hash)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(|e| db_err(&e))?;
-            let _ = tx.rollback().await;
-            Err(unclaimed_outcome(state))
         }
+    }
+}
+
+struct ExchangeArgs<'a> {
+    code_hash: &'a [u8],
+    now_ms: i64,
+    refresh_hash: &'a [u8],
+    jti: &'a [u8],
+    refresh_exp: i64,
+    access_exp: i64,
+    p_client: &'a [u8],
+    p_uri: Option<&'a str>,
+    p_pkce: Option<&'a [u8]>,
+}
+
+enum Exchanged {
+    Granted(AuthCodeGrant),
+    /// 再提示、または提示の不一致（消費だけ確定して拒否する）。
+    Replayed,
+    Unclaimed(StoreError),
+}
+
+/// 交換のトランザクションの中の文。commit・rollback は呼び出し側が行う。
+/// 成功では発行の記録、再提示の失効では失効の記録を、状態の変更と同じ単位で書く（AUDB-52）。
+async fn exchange_statements(
+    tx: &mut Transaction<'_, Postgres>,
+    a: &ExchangeArgs<'_>,
+) -> Result<Exchanged, StoreError> {
+    let rows: Vec<ExchangedRow> = sqlx::query_as(EXCHANGE)
+        .bind(a.code_hash)
+        .bind(a.now_ms)
+        .bind(a.p_client)
+        .bind(a.p_uri)
+        .bind(a.p_pkce)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|e| db_err(&e))?;
+    if let Some((grant, mismatch)) = exchanged_from_rows(rows)? {
+        if mismatch {
+            // 消費だけを確定し、発行物と記録は書かない（AUDB-48・OPRV-32）。
+            return Ok(Exchanged::Replayed);
+        }
+        let r = sqlx::query(INSERT_ISSUED)
+            .bind(a.code_hash)
+            .bind(a.refresh_hash)
+            .bind(a.jti)
+            .bind(a.refresh_exp)
+            .bind(a.access_exp)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| db_err(&e))?;
+        issued_from_rows(r.rows_affected())?;
+        write_record(tx, a, INSERT_ISSUANCE_RECORD, "issuance").await?;
+        return Ok(Exchanged::Granted(grant));
+    }
+    // 分類の読み取りの前に、消費済みの発行物を条件付きで失効させる（AUDB-2）。
+    let revoked: Vec<(Vec<u8>,)> = sqlx::query_as(REVOKE_ISSUED)
+        .bind(a.code_hash)
+        .bind(a.now_ms)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|e| db_err(&e))?;
+    if revoked_from_rows(revoked.len())? {
+        // 入口で `Revocation` を要求済みなので、失効と記録は必ず同じトランザクションで確定する（AUDB-52）。
+        write_record(tx, a, INSERT_REVOCATION_RECORD, "revocation").await?;
+        return Ok(Exchanged::Replayed);
+    }
+    let state: Option<(bool, bool)> = sqlx::query_as(CLASSIFY)
+        .bind(a.code_hash)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|e| db_err(&e))?;
+    Ok(Exchanged::Unclaimed(unclaimed_outcome(state)))
+}
+
+/// 記録を 1 行書く。失敗は拒否に見せない（AUDB-28）。
+async fn write_record(
+    tx: &mut Transaction<'_, Postgres>,
+    a: &ExchangeArgs<'_>,
+    sql: &'static str,
+    kind: &'static str,
+) -> Result<(), StoreError> {
+    let r = sqlx::query(sql)
+        .bind(a.code_hash)
+        .bind(kind)
+        .bind(a.now_ms)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| db_err(&e))?;
+    // 再提示の記録は既に在れば 0 行（冪等）。発行の記録は必ず 1 行。
+    match (kind, r.rows_affected()) {
+        (_, 1) | ("revocation", 0) => Ok(()),
+        _ => Err(StoreError::Unknown),
     }
 }
 
@@ -382,6 +486,23 @@ mod tests {
             StoreError::Rejected(Rejection::AlreadyConsumed)
         );
         assert_eq!(unclaimed_outcome(Some((true, false))), StoreError::Unknown);
+    }
+
+    #[test]
+    fn record_statements_are_clockless_and_schema_is_constrained() {
+        for sql in [
+            INSERT_ISSUANCE_RECORD,
+            INSERT_REVOCATION_RECORD,
+            RECORDS_SCHEMA,
+        ] {
+            let l = sql.to_lowercase();
+            for clock in ["now(", "current_timestamp", "clock_timestamp"] {
+                assert!(!l.contains(clock));
+            }
+        }
+        assert!(RECORDS_SCHEMA.contains("CHECK (kind IN"));
+        assert!(RECORDS_SCHEMA.contains("UNIQUE (code_sha256, kind)"));
+        assert!(INSERT_REVOCATION_RECORD.contains("ON CONFLICT (code_sha256, kind) DO NOTHING"));
     }
 
     #[test]

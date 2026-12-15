@@ -165,7 +165,7 @@ impl AuthCodeStore for Fake {
         code: &AuthCodeValue,
         presented: &AuthCodeBinding,
         now_ms: i64,
-        _issued: &IssuedTokenSet,
+        _issued: Recorded<&IssuedTokenSet>,
     ) -> impl Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
         let mut t = self.t.lock().expect("lock");
         let Tables {
