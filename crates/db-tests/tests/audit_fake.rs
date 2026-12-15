@@ -2,7 +2,8 @@
 //! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。
 
 use fandhe_auth_core::db_contract::{
-    AuditKind, AuditSource, AuditStore, NewAuditEntry, StoreError,
+    AuditAuthnEventId, AuditAuthnEventPair, AuditIssuance, AuditKind, AuditSectorAuthnEventId,
+    AuditSource, AuditStore, NewAuditEntry, StoreError,
 };
 use fandhe_auth_db_tests::contract::audit::{AuditReadBack, ReadBackAuditEntry, append_cases};
 use fandhe_auth_db_tests::runner::{Report, run_cases};
@@ -31,6 +32,8 @@ enum Mode {
     DropsTarget,
     /// 発行の 3 項目を落とす。
     DropsIssuance,
+    /// 内部の値と sector ごとの値を入れ替えて保存する。
+    SwapsAuthEvent,
     /// 欠けた詳細を固定のコードで埋める。
     FillsDetail,
     /// actor の無い追記を拒む。
@@ -44,6 +47,18 @@ enum Mode {
 }
 
 struct Fake(Mode, Mutex<Vec<ReadBackAuditEntry>>);
+
+fn swapped(i: &AuditIssuance) -> AuditIssuance {
+    let p = i.auth_event();
+    AuditIssuance::new(
+        i.client().clone(),
+        i.sid().clone(),
+        AuditAuthnEventPair::new(
+            AuditAuthnEventId::new(p.sector().as_bytes().to_vec()).expect("id"),
+            AuditSectorAuthnEventId::new(p.internal().as_bytes().to_vec()).expect("id"),
+        ),
+    )
+}
 
 /// 変異の形に応じて欄を落とす・埋めて保存する。
 fn stored(mode: Mode, e: &NewAuditEntry) -> ReadBackAuditEntry {
@@ -59,7 +74,12 @@ fn stored(mode: Mode, e: &NewAuditEntry) -> ReadBackAuditEntry {
     if let Some(i) = e.issuance()
         && !matches!(mode, Mode::DropsIssuance)
     {
-        r = r.with_issuance(i.clone());
+        let kept = if matches!(mode, Mode::SwapsAuthEvent) {
+            swapped(i)
+        } else {
+            i.clone()
+        };
+        r = r.with_issuance(kept);
     }
     match (e.detail(), mode) {
         (Some(d), _) => r = r.with_detail(d.as_str()),
@@ -137,6 +157,7 @@ fn mutants_fail_the_case_they_hit() {
     assert_eq!(failed(&run(Mode::DropsClient)), [true, true]);
     assert_eq!(failed(&run(Mode::DropsTarget)), [true, true]);
     assert_eq!(failed(&run(Mode::DropsIssuance)), [true, true]);
+    assert_eq!(failed(&run(Mode::SwapsAuthEvent)), [true, true]);
     assert_eq!(failed(&run(Mode::FillsDetail)), [false, true]);
     assert_eq!(failed(&run(Mode::RejectsWithoutActor)), [false, true]);
     assert_eq!(failed(&run(Mode::Retryable)), [true, true]);

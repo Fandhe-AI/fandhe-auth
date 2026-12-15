@@ -11,7 +11,8 @@ use std::collections::HashMap;
 use super::test_support::{Mock, block_on};
 use super::{AuditEvent, AuditEventKind, AuditWriter};
 use crate::db_contract::{
-    AuditAuthnEventId, AuditClientId, AuditIssuance, AuditSid, NewAuditEntry, PrincipalId,
+    AuditAuthnEventId, AuditAuthnEventPair, AuditClientId, AuditIssuance, AuditSectorAuthnEventId,
+    AuditSid, NewAuditEntry, PrincipalId,
 };
 
 pub(super) const USERS: usize = 100;
@@ -73,7 +74,11 @@ fn issuance(user: usize, client: u8, seq: usize) -> AuditIssuance {
     AuditIssuance::new(
         AuditClientId::new(vec![0xC0, client]).unwrap(),
         AuditSid::new(vec![0x50, u, client]).unwrap(),
-        AuditAuthnEventId::new(vec![0xE0, s[0], s[1]]).unwrap(),
+        AuditAuthnEventPair::new(
+            AuditAuthnEventId::new(vec![0xE0, s[0], s[1]]).unwrap(),
+            // 試験の値。導出ではない（CLM-31 の導出は本体に書かない）。
+            AuditSectorAuthnEventId::new(vec![0x5E, client, s[0], s[1]]).unwrap(),
+        ),
     )
 }
 
@@ -242,8 +247,17 @@ mod tests {
             .map(|e| e.issuance().unwrap().clone())
             .collect();
         assert_eq!(issues.len(), 130);
-        let authn: HashSet<_> = issues.iter().map(|i| i.auth_event().clone()).collect();
+        let authn: HashSet<_> = issues
+            .iter()
+            .map(|i| i.auth_event().internal().clone())
+            .collect();
         assert_eq!(authn.len(), 130);
+        // AAUD-4: 全ての発行が両方の値を持ち、同じバイト列の組は 0 件。
+        let same = issues
+            .iter()
+            .filter(|i| i.auth_event().internal().as_bytes() == i.auth_event().sector().as_bytes())
+            .count();
+        assert_eq!(same, 0);
         let sids: HashSet<_> = issues.iter().map(|i| i.sid().clone()).collect();
         // 本人 100 人 + 発行（B）の 30 人分。
         assert_eq!(sids.len(), 130);

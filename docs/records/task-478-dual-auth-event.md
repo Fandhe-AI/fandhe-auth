@@ -29,3 +29,11 @@
 - バイト列の長さの上限・値の範囲。
 - sector の識別子そのものを記録に持たせるか（今はクライアント ID から引ける前提）。
 - `scripts/check-audit-ids.sh` の内部 ID の集合に、内部の認証イベント ID の型を入れるか（4/4・TASK-493）。
+
+## 2/4 発行の記録への組み込み（#1363）
+
+- `AuditIssuance` の第 3 項を `AuditAuthnEventPair` に替えた（公開 API の破壊的変更）。内部の値だけの発行の記録は型の上で作れず、`compile_fail` の doctest で固定した。
+- 参照実装（`adapter-pg`）の列は `issuance_auth_event_internal`・`issuance_auth_event_sector` の 2 列。発行の 4 列が揃って NULL か揃って非 NULL かを CHECK で縛る。値は `$n` のパラメータだけで渡す。
+- 契約テストの値は内部 `[0x30, n]`・sector `[0x40, n]` と別にし、fake の変異 `SwapsAuthEvent`（入れ替え）で取り違えを検知する。`replay` は 130 件の発行で、両方の値が揃い同じバイト列の組が 0 件であることを確かめる。値は試験の値で、導出ではない。
+- 〔モック〕・参照実装での確認で、`AAUD-4` を確定にしない（ACPT-7）。
+- 残り: 2 種類のクライアントの筋書き（3/4）、応答の走査（4/4・TASK-493）、`CLM-31` の (1)〜(3) の導出と単位、長さの上限（人に伺う点のまま）。
