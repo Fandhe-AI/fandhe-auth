@@ -1,9 +1,10 @@
 //! 渡す時刻で期限を判定する枠の自己試験（AUDB-16・ADB-8。TASK-593 4/8）。偽の判定だけで流し、DB は使わない。
 
-use fandhe_auth_core::db_contract::{Rejection, StoreError};
+use fandhe_auth_core::db_contract::{RefreshRotationOutcome, Rejection, StoreError};
 use fandhe_auth_db_tests::contract::expiry_boundary::{
     BoundaryPoint, ExpiryProbe, ExpiryTarget, ExpiryVerdict, ProbeFuture, REPEATS, Side, TimeInput,
-    TimePlacement, Validity, classify_expiry_ok, classify_state_expiry, probes, run_expiry_probes,
+    TimePlacement, Validity, classify_expiry_ok, classify_refresh_expiry, classify_state_expiry,
+    judge_boundary, probes, run_expiry_probes, run_expiry_probes_by_value,
 };
 use std::future::Future;
 use std::task::{Context, Poll, Waker};
@@ -209,4 +210,88 @@ fn unclassified_results_are_never_valid_or_expired() {
         ExpiryVerdict::Expired
     );
     assert_eq!(classify_expiry_ok(&Ok(())), ExpiryVerdict::Valid);
+}
+
+#[test]
+fn refresh_classification_reads_only_rotated_and_expired() {
+    use RefreshRotationOutcome::{ReuseDetected, Rotated};
+    assert_eq!(classify_refresh_expiry(&Ok(Rotated)), ExpiryVerdict::Valid);
+    assert_eq!(
+        classify_refresh_expiry(&Ok(ReuseDetected)),
+        ExpiryVerdict::Other
+    );
+    assert_eq!(
+        classify_refresh_expiry(&Err(StoreError::Rejected(Rejection::Expired))),
+        ExpiryVerdict::Expired
+    );
+    for e in [
+        StoreError::Rejected(Rejection::AlreadyConsumed),
+        StoreError::Unknown,
+        StoreError::Retryable,
+    ] {
+        assert_eq!(classify_refresh_expiry(&Err(e)), ExpiryVerdict::Other);
+    }
+}
+
+fn run_exclusive(
+    target: ExpiryTarget,
+    repeats: usize,
+    now: i64,
+) -> fandhe_auth_db_tests::contract::expiry_boundary::ExpiryTally {
+    block_on(run_expiry_probes(target, repeats, now, exclusive))
+}
+
+#[test]
+fn judge_accepts_only_a_fully_aligned_run() {
+    for t in ExpiryTarget::ALL {
+        if t == ExpiryTarget::RecoveryCode {
+            continue;
+        }
+        let tally = run_exclusive(t, REPEATS, REF_NOW);
+        assert_eq!(judge_boundary(t, &tally, REPEATS), Ok(()));
+        // 繰り返しの数が合わない集計は合格にしない。
+        assert!(judge_boundary(t, &tally, REPEATS + 1).is_err());
+        assert!(judge_boundary(t, &tally, 0).is_err());
+    }
+}
+
+#[test]
+fn judge_rejects_inclusive_other_and_broken_placement() {
+    let t = ExpiryTarget::State;
+    let inc = block_on(run_expiry_probes(t, REPEATS, REF_NOW, inclusive));
+    assert!(judge_boundary(t, &inc, REPEATS).is_err());
+    // 分類外が 1 件でも混じれば不合格。
+    let other = block_on(run_expiry_probes(t, REPEATS, REF_NOW, |p| {
+        Box::pin(async move {
+            if p.point == BoundaryPoint::Exactly {
+                ExpiryVerdict::Other
+            } else {
+                judge(p, false)
+            }
+        })
+    }));
+    assert!(judge_boundary(t, &other, REPEATS).is_err());
+    // 置き方が崩れた基準時刻の集計は不合格（流していない置き方がある）。
+    let shifted = run_exclusive(t, REPEATS, -300_000_000_000);
+    assert!(judge_boundary(t, &shifted, REPEATS).is_err());
+}
+
+#[test]
+fn judge_never_passes_a_target_without_time_input() {
+    let t = ExpiryTarget::RecoveryCode;
+    let tally = block_on(run_expiry_probes(t, REPEATS, REF_NOW, never));
+    let msg = judge_boundary(t, &tally, REPEATS).expect_err("must not pass");
+    assert!(msg.contains("not expressible"), "{msg}");
+}
+
+#[test]
+fn by_value_runner_matches_the_borrowed_one() {
+    let by_ref = run_exclusive(ExpiryTarget::Refresh, REPEATS, REF_NOW);
+    let by_val = block_on(run_expiry_probes_by_value(
+        ExpiryTarget::Refresh,
+        REPEATS,
+        REF_NOW,
+        |p| Box::pin(async move { judge(&p, false) }),
+    ));
+    assert_eq!(by_ref, by_val);
 }
