@@ -244,6 +244,7 @@ impl AuthCodeStore for Sim {
     ) -> Result<AuthCodeGrant, StoreError> {
         let (_, records) = issued.into_parts();
         let ok = records.iter().any(|r| r.kind() == ChangeKind::Issuance)
+            && records.iter().any(|r| r.kind() == ChangeKind::Revocation)
             && records
                 .iter()
                 .all(|r| matches!(r.kind(), ChangeKind::Issuance | ChangeKind::Revocation));
@@ -442,7 +443,7 @@ fn m3_3() -> Sim {
     Sim::new(Mode::SeparateSessionRead)
 }
 
-/// [0] 同時交換、[1] 再提示、[2] 失効の後の交換、[3] 書き込みの直前で止めて失効。
+/// [0] 同時交換、[1] 再提示、[2] 記録の種別の欠落・未知、[3] 失効の後の交換、[4] 書き込みの直前で止めて失効。
 fn table() -> Vec<Case<Sim>> {
     let mut v = cases::<Sim>();
     v.extend(session_validity_cases::<Sim>());

@@ -114,6 +114,7 @@ impl AuthCodeStore for Fake {
     ) -> impl Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
         let (_, records) = issued.into_parts();
         let kinds_ok = records.iter().any(|r| r.kind() == ChangeKind::Issuance)
+            && records.iter().any(|r| r.kind() == ChangeKind::Revocation)
             && records
                 .iter()
                 .all(|r| matches!(r.kind(), ChangeKind::Issuance | ChangeKind::Revocation));

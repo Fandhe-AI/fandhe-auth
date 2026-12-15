@@ -464,7 +464,7 @@ async fn revoke<S: SessionStore>(store: &S, session: &SessionId) -> bool {
         .is_ok()
 }
 
-/// ADB-3（AUDB-52・HOST-11・HOST-12）: `Issuance` を含まない・知らない種別を渡した交換は `Unknown` で、発行物を保存せず、
+/// ADB-3（AUDB-52・HOST-11・HOST-12）: `Issuance` と `Revocation` の両方を含まない（単独を含む）・知らない種別を渡した交換は `Unknown` で、発行物を保存せず、
 /// コードも消費しない（後の正しい交換が成功する）こと。拒否・成功に見せない（AUDB-28）。
 fn bad_kinds_leave_nothing<S: AuthCodeStore + SessionExpirySeed + AuthCodeIssuedReadBack>(
     store: &S,
@@ -474,6 +474,7 @@ fn bad_kinds_leave_nothing<S: AuthCodeStore + SessionExpirySeed + AuthCodeIssued
             let seeded = seed(store, TAG_BAD_KINDS, attempt).await?;
             let set = issued_set(TAG_BAD_KINDS, attempt, 0).ok_or("issued")?;
             let bad = [
+                Recorded::new(&set, ChangeKind::Issuance),
                 Recorded::new(&set, ChangeKind::Revocation),
                 Recorded::new(&set, ChangeKind::Link),
                 Recorded::new(&set, ChangeKind::Issuance).with_kind(ChangeKind::Link),
