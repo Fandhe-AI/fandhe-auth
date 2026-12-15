@@ -2,7 +2,10 @@
 
 use std::fmt;
 
-use fandhe_auth_core::db_contract::{CredentialStore, NewCredential, Rejection, StoreError};
+use fandhe_auth_core::db_contract::{
+    CredentialId, CredentialName, CredentialStore, NewCredential, PrincipalHandle, PrincipalId,
+    Rejection, StoreError, StoredCredential,
+};
 use sqlx::PgPool;
 
 pub(crate) const UNIQUE_CONSTRAINT: &str = "credentials_credential_id_key";
@@ -63,6 +66,38 @@ fn classify_sqlx(e: &sqlx::Error) -> StoreError {
 }
 
 impl CredentialStore for PgCredentialStore {
+    fn list_credentials(
+        &self,
+        _principal: &PrincipalId,
+    ) -> impl std::future::Future<Output = Result<Vec<StoredCredential>, StoreError>> + Send {
+        // TODO(TASK-606): 実装は #829（一覧・引き当て）・#830（カウンタ・名前の変更）。成功や 0 件と読まれる値は返さない。
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn update_sign_count(
+        &self,
+        _principal: &PrincipalId,
+        _credential_id: &CredentialId,
+        _sign_count: u32,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        // TODO(TASK-606): 実装は #829（一覧・引き当て）・#830（カウンタ・名前の変更）。成功や 0 件と読まれる値は返さない。
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn find_principal_by_handle(
+        &self,
+        _handle: &PrincipalHandle,
+    ) -> impl std::future::Future<Output = Result<Option<PrincipalId>, StoreError>> + Send {
+        // TODO(TASK-606): 実装は #829（一覧・引き当て）・#830（カウンタ・名前の変更）。成功や 0 件と読まれる値は返さない。
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn rename_credential(
+        &self,
+        _principal: &PrincipalId,
+        _credential_id: &CredentialId,
+        _name: &CredentialName,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        // TODO(TASK-606): 実装は #829（一覧・引き当て）・#830（カウンタ・名前の変更）。成功や 0 件と読まれる値は返さない。
+        std::future::ready(Err(StoreError::Unknown))
+    }
     fn register_credential(
         &self,
         credential: &NewCredential,
