@@ -229,6 +229,40 @@ crate 内（`pub(crate)`）にとどめた。置き場と公開の判断（1/10 
 
 ## 6/10 古さの扱い（#5691）
 
+`SnapshotObserver::observe`（`crates/core/src/status_observer/probe.rs`）が、写しの古さが有効期間を超えたら 3 欄（DB の状態・件数・失効の状態）を不明にする。
+名前・形は全て仮称〔提案〕で、これがあることは `RVPG-62`・`AVLB-39` を満たしたことを意味しない（CG-2・`ACPT-7`）。
+
+### 作ったもの
+
+| 名前（仮称） | 出典 ID | 中身 |
+| --- | --- | --- |
+| `SnapshotObserver::new` の `max_age: Duration` | `RVPG-62` (5)、`HOST-17` | 有効期間。非 `Option` で必ず受け、既定値・定数を持たない。`ValidConfig` からの結線と関係式の検査は 7/10（`TODO(#5692)`） |
+| `observe` の判定 | `RVPG-62` (4)(g) | 古さ `>` 有効期間で 3 欄を不明にする。内側とちょうどは写しの値。古さの欄は実際の値を返す |
+| `SnapshotAge::Indeterminate` | `RVPG-62` (4) | 時計が写しの作成時刻より前のとき。古さを計れず、3 欄も不明にする |
+
+- 時刻は `Clock` だけから得る。`observe` は `&self` のままで、状態の口は呼ばない。`status_observer` に `SystemTime`・`Instant` は無い。
+- 写しを読んだ後に時刻を読む。発行の停止の状態とインスタンス ID は古さで変えない。
+
+### 試験と受け入れ条件
+
+| 確かめること | 試験 |
+| --- | --- |
+| 有効期間を超えると 3 欄が不明（超えたのに値を返す件数 0） | `rvpg62_snapshot_past_max_age_is_unknown` |
+| 境界 3 点（内側・ちょうど・超え。`probe` を挟まず時計だけ進める） | `rvpg62_snapshot_inside_max_age_returns_values`・`rvpg62_snapshot_at_max_age_returns_values`・上の試験 |
+| 古くなっても `observe` は口を呼ばない | `rvpg62_stale_observe_calls_no_port` |
+| 古くなった後の `probe` で値が戻る | `rvpg62_probe_after_stale_restores_values` |
+| 毒化したロックでも古さの判定が掛かる | `rvpg62_poisoned_lock_still_applies_max_age` |
+| 時計の巻き戻りは不明 | `rvpg62_clock_rewind_is_unknown` |
+| 有効期間 0・1 ms 未満の端数 | `rvpg62_zero_max_age_only_exact_returns_values`・`rvpg62_sub_millisecond_max_age_truncates_to_stricter` |
+
+### 未決（人が決める）
+
+- 有効期間の値（置かない）と、`ValidConfig` からの結線・周期との関係式（7/10）。
+- 時計の巻き戻りを不明にする選択と、古さの欄を `Indeterminate` で表すこと（Claude の選択）。
+- 停止の状態を古さで包まないこと（行の間の差。1/10 の 5 章 4）。
+- 有効期間の 1 ms 未満の端数の切り捨て（厳しい側。Claude の選択）。
+- 古さを計る間に `probe` が止まっている場合は、写しが置き換わらないので同じ判定になる（専用の試験は置かない）。
+
 ## 7/10 設定の検査（#5692）
 
 ## 8/10 イベントの欄と再送（#5693）
