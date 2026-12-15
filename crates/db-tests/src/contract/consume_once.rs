@@ -1,13 +1,15 @@
 //! 一度だけ消費できる契約を、複数のプロセス × 複数の接続から同時に呼ぶ試験の枠（AUDB-15・ADB-7。TASK-593 1/8）。
 //!
-//! - 枠だけを持つ。「成功がちょうど 1 件」の判定は 2/8、プロセスの中のロックだけで守る形（M7-1）の検知は 3/8 が足す。
+//! - 「成功がちょうど 1 件」の判定は [`judge_exactly_one`]（2/8）。プロセスの中のロックだけで守る形（M7-1）の検知は 3/8 が足す。
 //! - 本物の別プロセスは実装側の試験が起動し、件数だけを返す。同じプロセスの別のインスタンスで代える流しは
 //!   [`race_consume_once`]（PoC-15 の代え方）。
 //! - 規模は試験の値で要件の値ではない（AUDB-23）。結果は件数だけで、ID・秘密値を持たない（SECR-23〜27）。
 //! - 枠が動いたことは AUDB-15 の充足・確定の根拠にしない（AUDB-6・ACPT-7）。
 
 use super::{StoreFuture, join_all};
-use fandhe_auth_core::db_contract::{Rejection, StoreError};
+use fandhe_auth_core::db_contract::{
+    AuthCodeGrantId, RefreshRotationOutcome, Rejection, StoreError,
+};
 use std::future::Future;
 use std::pin::Pin;
 
@@ -27,7 +29,7 @@ pub enum ConsumeOnceTarget {
     RecoveryCode,
     /// デバイスコードの交換（`DeviceRequestStore::exchange_device_request`）。
     DeviceCode,
-    /// 招待の消費（`InvitationStore`。作られた本人の数は 2/8 で読み戻す）。
+    /// 招待の消費（`InvitationStore`。作られた本人の数は実装側の試験が読み戻す）。
     Invitation,
     /// refresh の回転（`TokenStore::rotate_refresh`）。
     Refresh,
@@ -81,7 +83,7 @@ pub enum ConsumeAttempt {
     Succeeded,
     /// 消費済みとして拒否された。
     AlreadyConsumed,
-    /// 別の理由で拒否された。refresh の再利用もここに数える（2/8 で分け方を決める）。
+    /// 別の理由で拒否された。refresh の再利用（`ReuseDetected`）もここに数える（契約が拒否として返す形。AUDB-18）。
     Rejected,
     /// 再試行・成否不明・分類外。成功と読まない（AUDB-5・AUDB-28）。
     Failed,
@@ -96,6 +98,41 @@ impl ConsumeAttempt {
             Err(StoreError::Rejected(_)) => Self::Rejected,
             Err(_) => Self::Failed,
         }
+    }
+}
+
+/// state の消費の戻り値から分類する。`Ok(None)`（保存されていない）は成功と読まない。
+pub fn classify_state<T>(r: &Result<Option<T>, StoreError>) -> ConsumeAttempt {
+    match r {
+        Ok(Some(_)) => ConsumeAttempt::Succeeded,
+        Ok(None) => ConsumeAttempt::Failed,
+        Err(StoreError::Rejected(Rejection::AlreadyConsumed)) => ConsumeAttempt::AlreadyConsumed,
+        Err(StoreError::Rejected(_)) => ConsumeAttempt::Rejected,
+        Err(_) => ConsumeAttempt::Failed,
+    }
+}
+
+/// 認可コードの交換の戻り値から分類する。期待した付与以外が返ったら成功と読まない。
+pub fn classify_auth_code(
+    r: &Result<AuthCodeGrantId, StoreError>,
+    expected: &AuthCodeGrantId,
+) -> ConsumeAttempt {
+    match r {
+        Ok(g) if g == expected => ConsumeAttempt::Succeeded,
+        Ok(_) => ConsumeAttempt::Failed,
+        Err(StoreError::Rejected(Rejection::AlreadyConsumed)) => ConsumeAttempt::AlreadyConsumed,
+        Err(StoreError::Rejected(_)) => ConsumeAttempt::Rejected,
+        Err(_) => ConsumeAttempt::Failed,
+    }
+}
+
+/// refresh の回転の戻り値から分類する。`ReuseDetected` は拒否に数える。
+/// 消費済みの提示は `Err` ではなく `ReuseDetected` で返るのが契約で、`Err(Rejected(_))` は分類外（`Failed`）。
+pub fn classify_refresh(r: &Result<RefreshRotationOutcome, StoreError>) -> ConsumeAttempt {
+    match r {
+        Ok(RefreshRotationOutcome::Rotated) => ConsumeAttempt::Succeeded,
+        Ok(RefreshRotationOutcome::ReuseDetected) => ConsumeAttempt::Rejected,
+        _ => ConsumeAttempt::Failed,
     }
 }
 
@@ -214,6 +251,9 @@ impl ConsumeOnceTally {
 
 type AttemptFuture<'a> = Pin<Box<dyn Future<Output = (usize, ConsumeAttempt)> + Send + 'a>>;
 
+/// 分類済みの結果を返す呼び出しの future。
+pub type AttemptOp<'a> = Pin<Box<dyn Future<Output = ConsumeAttempt> + Send + 'a>>;
+
 /// 全てのプロセス × 接続の呼び出しを同時に poll し、プロセスごとに数える。
 ///
 /// `op(store, proc_no, conn_no)` が 1 回の消費の呼び出しを返す。プロセスの数か `per_process` が 0 のときは
@@ -224,6 +264,19 @@ pub async fn race_consume_once<S: Sync>(
     per_process: usize,
     op: impl for<'a> Fn(&'a S, usize, usize) -> StoreFuture<'a>,
 ) -> ConsumeOnceTally {
+    race_consume_attempts(processes, per_process, |s, p, c| {
+        let fut = op(s, p, c);
+        Box::pin(async move { ConsumeAttempt::classify(&fut.await) })
+    })
+    .await
+}
+
+/// [`race_consume_once`] の、呼び出し側が分類まで済ませる版（戻り値が `()` でない契約用）。
+pub async fn race_consume_attempts<S: Sync>(
+    processes: &[&S],
+    per_process: usize,
+    op: impl for<'a> Fn(&'a S, usize, usize) -> AttemptOp<'a>,
+) -> ConsumeOnceTally {
     let mut tally = ConsumeOnceTally::default();
     if processes.is_empty() || processes.len() > PROCESSES || per_process == 0 {
         tally.failed = 1;
@@ -233,13 +286,45 @@ pub async fn race_consume_once<S: Sync>(
     for (p, store) in processes.iter().enumerate() {
         for c in 0..per_process {
             let fut = op(store, p, c);
-            futs.push(Box::pin(async move {
-                (p, ConsumeAttempt::classify(&fut.await))
-            }));
+            futs.push(Box::pin(async move { (p, fut.await) }));
         }
     }
     for (p, a) in join_all(futs).await {
         tally.record(p, a);
     }
     tally
+}
+
+/// 「成功がちょうど 1 件」の判定（AUDB-15。ADB-7）。合格なら `Ok`、不合格は件数だけの文言（SECR-23〜27）。
+///
+/// 全プロセス × 全接続が呼んだこと・成功 1・`failed` 0（成否不明は成功の数を言えなくする。AUDB-28）・
+/// 負けた側が対象ごとの分類にそろうこと（refresh は `ReuseDetected` = `rejected`、ほかは `already_consumed`）を全部満たす。
+/// 0 件・欠けた参加を合格にしない（AUDB-6）。合格は AUDB-15 の確定にも組込み先の合格にも数えない（ACPT-7）。
+pub fn judge_exactly_one(target: ConsumeOnceTarget, t: &ConsumeOnceTally) -> Result<(), String> {
+    let name = target.label();
+    if !t.every_process_called(PROCESSES, CONNECTIONS_PER_PROCESS) {
+        return Err(format!(
+            "{name}: not every process called (per_process={:?})",
+            t.calls_per_process()
+        ));
+    }
+    if t.succeeded() != 1 {
+        return Err(format!("{name}: succeeded={} (want 1)", t.succeeded()));
+    }
+    if t.failed() != 0 {
+        return Err(format!("{name}: failed={} (want 0)", t.failed()));
+    }
+    let losers = t.calls() - 1;
+    let (want_already, want_rejected) = match target {
+        ConsumeOnceTarget::Refresh => (0, losers),
+        _ => (losers, 0),
+    };
+    if t.already_consumed() != want_already || t.rejected() != want_rejected {
+        return Err(format!(
+            "{name}: losers already={} rejected={} (want {want_already}/{want_rejected})",
+            t.already_consumed(),
+            t.rejected()
+        ));
+    }
+    Ok(())
 }
