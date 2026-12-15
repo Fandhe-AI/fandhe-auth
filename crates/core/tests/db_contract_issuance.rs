@@ -8,7 +8,8 @@ use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
 use fandhe_auth_core::db_contract::{
-    IssuanceOutcome, IssuanceRequestId, IssuanceStore, NewIssuance, StoreError,
+    IssuanceOutcome, IssuanceRequestId, IssuanceStore, IssuedClientId, NewIssuance,
+    PrincipalClientIssuance, PrincipalId, StoreError,
 };
 
 fn block_on<F: Future>(f: F) -> F::Output {
@@ -87,8 +88,16 @@ fn rid(b: &[u8]) -> IssuanceRequestId {
     IssuanceRequestId::new(b.to_vec()).unwrap()
 }
 
+fn record() -> PrincipalClientIssuance {
+    PrincipalClientIssuance::new(
+        PrincipalId::new(vec![0x11; 8]).unwrap(),
+        IssuedClientId::new(vec![0x22; 8]).unwrap(),
+        1_000,
+    )
+}
+
 fn issuance(b: &[u8]) -> NewIssuance {
-    NewIssuance::new(IssuanceRequestId::new(b.to_vec()).unwrap())
+    NewIssuance::new(IssuanceRequestId::new(b.to_vec()).unwrap(), record())
 }
 
 #[test]
@@ -101,7 +110,7 @@ fn request_id_rejects_empty_and_keeps_bytes() {
 #[test]
 fn debug_does_not_show_request_id() {
     let bytes = vec![0xAB, 0xCD, 0x7E, 0x91];
-    let n = NewIssuance::new(IssuanceRequestId::new(bytes.clone()).unwrap());
+    let n = NewIssuance::new(IssuanceRequestId::new(bytes.clone()).unwrap(), record());
     let out = format!("{:?} {:?}", n, n.request_id());
     let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
     assert!(!out.to_lowercase().contains(&hex));
@@ -215,4 +224,15 @@ fn lookup_future_is_send() {
     let m = Mock::new(Drop::None);
     let r = rid(b"x");
     assert_send(&m.issuance_exists(&r));
+}
+
+#[test]
+fn client_id_rejects_empty_and_debug_hides_value() {
+    assert!(IssuedClientId::new(vec![]).is_none());
+    let c = IssuedClientId::new(vec![0x7E, 0x91]).unwrap();
+    assert_eq!(c.as_bytes(), &[0x7E, 0x91]);
+    assert_eq!(format!("{c:?}"), "IssuedClientId(..)");
+    let n = issuance(b"req-1");
+    assert!(!format!("{n:?}").contains("34, 34"));
+    assert_eq!(n.record().at_ms(), 1_000);
 }

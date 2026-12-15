@@ -80,6 +80,9 @@
 //!     }
 //! }
 //! impl SessionStore for Unit {
+//!     fn authenticate_session(&self, _: &PresentedSession, _: i64) -> impl std::future::Future<Output = Result<Option<AuthenticatedSession>, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
 //!     fn touch_session(&self, _: &SessionId, _: i64) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
@@ -267,7 +270,10 @@ pub use invitation::{
     InvitationRedemption, InvitationStore, PresentedInvitation, PresentedReinvitation,
     RegistrationAttempt, RegistrationBinding, RegistrationReplay, ReinvitationRedemption,
 };
-pub use issuance::{IssuanceOutcome, IssuanceRequestId, IssuanceStore, NewIssuance};
+pub use issuance::{
+    IssuanceOutcome, IssuanceRequestId, IssuanceStore, IssuedClientId, NewIssuance,
+    PrincipalClientIssuance,
+};
 pub use principal::{
     Contact, ContactRegistration, PrincipalId, PrincipalRole, PrincipalStore, RoleAssignment,
 };
@@ -282,7 +288,10 @@ pub use revocation::{
     OutboxEntryId, OutboxJti, OutboxSenderId, PrincipalRevocation, PrincipalSessionsRevocation,
     RevocationStore, outbox_lease_expires_at_ms,
 };
-pub use session::{PrincipalSessionSummary, SessionId, SessionRevocation, SessionStore};
+pub use session::{
+    AuthenticatedSession, PresentedSession, PrincipalSessionSummary, SessionId, SessionRevocation,
+    SessionStore,
+};
 pub use session_auth::{
     SessionAuthentication, SessionReauthentication, SessionScope, SessionScopeAssignment,
 };

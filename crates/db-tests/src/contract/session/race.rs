@@ -2,7 +2,7 @@
 //!
 //! 失効と延長の競合（ADB-12・AUDB-21）を戻り値だけで判定する。行の確認は参照実装の試験が持つ。
 //!
-//! - 「認証」の操作は契約に無い（TASK-213・TASK-625 で足す予定）。有効かどうかは `touch_session` の成功で代理する
+//! - 「認証」の操作（`authenticate_session`）は契約にあるが、この試験では使わない（確認は TASK-625 4/6）。有効かどうかは `touch_session` の成功で代理する
 //!   （SESS-20 は失効後に更新が成功する件数 0 を AUDB-21 に預けている）。セッション値による認証そのものはここでは未確認。
 //! - 拒否の種別は問わず `Rejected(_)` を拒否に数える（種別は未決。THRT-25）。`Unknown`・`Retryable` は不合格（AUDB-28・AUDB-30）。
 //! - 失敗の理由は段の名前・試行の番号・件数だけで、セッション値を出さない（SECR-23〜27）。
@@ -269,8 +269,8 @@ fn paused_touch_then_revoke<S: SessionStore + SessionExpirySeed + SessionPausedT
 }
 
 /// ADB-12（AUDB-21）: 失効が成功した（commit 済み）後に、延長を 8 本同時に出す試行を 100 回行い、成功が 0 件で全て拒否であること。
-/// 失効の前の延長は全試行で成功する（陽性対照）。「認証」は契約に操作が無いため延長で代理する。
-/// セッション値による認証の確認は TASK-213・TASK-625（AUDB-59）へ持ち越す。
+/// 失効の前の延長は全試行で成功する（陽性対照）。「認証」はこの試験では延長で代理する。
+/// セッション値による認証の確認は TASK-625 4/6（AUDB-59）へ持ち越す。
 fn requests_after_revoke_commit<S: SessionStore + SessionExpirySeed + SessionPausedTouch>(
     store: &S,
 ) -> CaseFuture<'_> {
