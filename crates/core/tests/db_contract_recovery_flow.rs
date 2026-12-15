@@ -8,6 +8,20 @@ use fandhe_auth_core::db_contract::{
     StoreError,
 };
 use fandhe_auth_secret::SecretString;
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// 試験用の値を実行時に作る（SECR-23・SECR-26・SECR-27: 固定の値をコミットしない）。
+///
+/// 十分性の根拠: 値は試験の入れ物の中身だけに使い、本番の鍵・署名・MAC には使わない（DPOL-4・DPOL-47 の自作暗号に当たらない）。
+/// 要るのは実行ごと・呼び出しごとに異なることだけで、予測困難性は要らない。重複識別部の確認は識別部（`RecoveryCodeId`）で行い、秘密部の値に依存しない。
+fn fresh_value() -> String {
+    static SEQ: AtomicUsize = AtomicUsize::new(0);
+    let mut h = RandomState::new().build_hasher();
+    h.write_usize(SEQ.fetch_add(1, Ordering::SeqCst));
+    format!("{:016x}", h.finish())
+}
 
 fn principal() -> PrincipalId {
     PrincipalId::new(vec![1; 16]).expect("principal")
@@ -16,7 +30,7 @@ fn principal() -> PrincipalId {
 fn code(tag: u8) -> NewRecoveryCode {
     NewRecoveryCode::new(
         RecoveryCodeId::new(vec![tag]).expect("id"),
-        SecretString::new(format!("s{tag}")),
+        SecretString::new(fresh_value()),
     )
     .expect("code")
 }
@@ -25,7 +39,7 @@ fn presented() -> PresentedRecoveryCode {
     PresentedRecoveryCode::new(
         principal(),
         RecoveryCodeId::new(vec![9]).expect("id"),
-        SecretString::new("x"),
+        SecretString::new(fresh_value()),
     )
     .expect("presented")
 }
@@ -35,7 +49,7 @@ fn credential() -> NewCredential {
 }
 
 fn session() -> SessionId {
-    SessionId::new("sess").expect("session")
+    SessionId::new(fresh_value()).expect("session")
 }
 
 #[test]
