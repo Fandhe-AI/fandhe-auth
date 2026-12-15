@@ -269,7 +269,7 @@ where
     })
 }
 
-/// (c) 2 回目の再提示も `ReuseDetected` で、記録も通知も増えない。
+/// (c) 2 回目の再提示も `ReuseDetected` で、通知の件数が増えない（変更記録の件数は読み返さない）。
 fn idempotent<S>(store: &S) -> CaseFuture<'_>
 where
     S: TokenStore + RefreshSeed + AgentLineageSeed + AgentReuseReadBack,
