@@ -767,10 +767,10 @@ fn client_mismatch_race<S: AuthCodeStore + SessionExpirySeed + AuthCodeIssuedRea
                 ));
             }
             let c = counts(store, &seeded.value, "race", attempt).await?;
-            if c.stored != owner_ok {
+            if c.stored != owner_ok || c.live_refresh != owner_ok || c.live_access_jti != owner_ok {
                 return Err(format!(
-                    "attempt {attempt} race: stored={} of {owner_ok}",
-                    c.stored
+                    "attempt {attempt} race: stored={} live_refresh={} live_jti={} of {owner_ok}",
+                    c.stored, c.live_refresh, c.live_access_jti
                 ));
             }
         }
