@@ -126,43 +126,28 @@ fn should_restart(class: RetryClass) -> bool {
     }
 }
 
-/// 再試行の対象の失敗のあいだ `attempt` を最初から繰り返す共通のループ。
+/// 1 回の試行の結果から、ループを終えるか（`Some`）続けるか（`None`）を決める。
 /// 再試行の判定と上限の扱いはここだけが持つ（AUDB-29・AUDB-82 の (3)）。
-async fn restart_loop<T, S, SFut>(
+fn judge_attempt<T>(
     policy: &RetryPolicy,
-    mut attempt: impl AsyncFnMut() -> Result<T, AttemptError>,
-    mut sleep: S,
-) -> RetryRun<T>
-where
-    S: FnMut(Duration) -> SFut,
-    SFut: Future<Output = ()>,
-{
-    let mut attempts = NonZeroU32::MIN;
-    loop {
-        match attempt().await {
-            Ok(v) => {
-                return RetryRun {
-                    result: Ok(v),
-                    attempts,
-                };
-            }
-            Err(e) if should_restart(e.class) => {
-                if attempts >= policy.max_attempts {
-                    return RetryRun {
-                        result: Err(StoreError::Retryable),
-                        attempts,
-                    };
-                }
-                sleep(policy.interval).await;
-                attempts = attempts.saturating_add(1);
-            }
-            Err(e) => {
-                return RetryRun {
-                    result: Err(e.error),
-                    attempts,
-                };
-            }
+    attempts: NonZeroU32,
+    outcome: Result<T, AttemptError>,
+) -> Option<RetryRun<T>> {
+    match outcome {
+        Ok(v) => Some(RetryRun {
+            result: Ok(v),
+            attempts,
+        }),
+        Err(e) if should_restart(e.class) => {
+            (attempts >= policy.max_attempts).then_some(RetryRun {
+                result: Err(StoreError::Retryable),
+                attempts,
+            })
         }
+        Err(e) => Some(RetryRun {
+            result: Err(e.error),
+            attempts,
+        }),
     }
 }
 
@@ -187,7 +172,16 @@ where
     S: FnMut(Duration) -> SFut,
     SFut: Future<Output = ()>,
 {
-    restart_loop(policy, async || attempt().await, sleep).await
+    // `AsyncFnMut` を介さず、`attempt` の future をそのまま持つ。各部が `Send` なら返す future も `Send`。
+    let mut sleep = sleep;
+    let mut attempts = NonZeroU32::MIN;
+    loop {
+        if let Some(run) = judge_attempt(policy, attempts, attempt().await) {
+            return run;
+        }
+        sleep(policy.interval).await;
+        attempts = attempts.saturating_add(1);
+    }
 }
 
 /// 試行のトランザクションの分離レベル。`Default` は実装せず、呼び出し側が選ぶ。
@@ -272,12 +266,16 @@ where
     S: FnMut(Duration) -> SFut,
     SFut: Future<Output = ()>,
 {
-    restart_loop(
-        policy,
-        async || tx_attempt(pool, isolation, &mut body).await,
-        sleep,
-    )
-    .await
+    let mut sleep = sleep;
+    let mut attempts = NonZeroU32::MIN;
+    loop {
+        let outcome = tx_attempt(pool, isolation, &mut body).await;
+        if let Some(run) = judge_attempt(policy, attempts, outcome) {
+            return run;
+        }
+        sleep(policy.interval).await;
+        attempts = attempts.saturating_add(1);
+    }
 }
 
 #[cfg(test)]

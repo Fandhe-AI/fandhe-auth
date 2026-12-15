@@ -44,10 +44,6 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 
 // ---------------------------------------------------------------- 試験の値（要件の値ではない。AUDB-23）
 
-/// 実行しないケース。再発行は値で受けるため外側の包みでは再試行できず、ストア内部への結線は未定のため、ここでは流さない。
-/// 合格に数えず、実行しなかった件数として出力する。流すのは TASK-605 8/8（#1471。全表の実行）で、結線の要否もそこで利用者に伺う。
-const NOT_RUN_CASE: &str = "AUDB-49/reissue-concurrent";
-
 /// 1 回の呼び出しの試行の上限。同時の呼び出しの数（64）を上回らせ、同じ行への衝突が続いても尽きないようにする。
 const MAX_ATTEMPTS: u32 = 128;
 /// 試行の間隔。
@@ -498,8 +494,7 @@ impl RefreshSeed for RefreshStore {
     }
 }
 
-/// `Retryable` の間、操作を最初から繰り返す（上限・間隔は `retry!` と同じ試験値）。
-/// trait の戻り値は `Send` の証明が要るため、ここでは `run_from_start` の代わりに同じ規則の手書きの繰り返しを使う。
+/// `Retryable` の間、操作を最初から繰り返す。`retry!` と同じく `run_from_start` を通す（再試行の規則を試験側で持たない）。
 async fn restart<T, Fut>(
     dist: &RetryDistribution,
     target: &'static str,
@@ -508,16 +503,19 @@ async fn restart<T, Fut>(
 where
     Fut: std::future::Future<Output = Result<T, StoreError>>,
 {
-    let mut attempts = 0u32;
-    let result = loop {
-        attempts += 1;
-        match op().await {
-            Err(StoreError::Retryable) if attempts < MAX_ATTEMPTS => {
-                tokio::time::sleep(INTERVAL).await;
-            }
-            other => break other,
-        }
-    };
+    let max = NonZeroU32::new(MAX_ATTEMPTS).expect("non-zero");
+    let policy = RetryPolicy::new(max, INTERVAL);
+    let run = run_from_start(
+        &policy,
+        || {
+            let f = op();
+            async move { f.await.map_err(to_attempt) }
+        },
+        |d| tokio::time::sleep(d),
+    )
+    .await;
+    let attempts = run.attempts().get();
+    let result = run.into_result();
     dist.record(
         target,
         attempts,
@@ -647,13 +645,6 @@ impl RecoveryCodeStore for RecoveryStore {
     ) -> Result<(), StoreError> {
         self.inner.reissue_recovery_codes(reissue).await
     }
-}
-
-/// 再発行のケース表から `NOT_RUN_CASE` を除いた表。
-fn reissue_cases_to_run() -> Vec<fandhe_auth_db_tests::runner::Case<RecoveryStore>> {
-    let mut cases = contract::recovery_code::reissue_cases();
-    cases.retain(|c| c.id != NOT_RUN_CASE);
-    cases
 }
 
 // ---------------------------------------------------------------- 試験
@@ -799,14 +790,12 @@ async fn audb29_serializable_contract_cases_pass() {
             inner: PgRecoveryCodeStore::new(pool.clone()),
             dist: Arc::clone(&dist),
         },
-        &reissue_cases_to_run(),
+        &contract::recovery_code::reissue_cases(),
     )
     .await;
     for o in r.outcomes.iter().filter(|o| o.failure.is_some()) {
         println!("case-failure {} {:?}", o.id, o.failure);
     }
-    // 再発行は値で受けるため外側から再試行できない。同時の再発行のケースは合格に数えず、流さない（NOT_RUN_CASE）。
-    println!("not-run case={NOT_RUN_CASE}");
     summary.push(("recovery_reissue", r.executed(), r.failed()));
 
     for line in dist.lines() {
