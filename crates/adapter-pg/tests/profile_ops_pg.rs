@@ -1,7 +1,7 @@
 //! TASK-610 5/8: 追加した操作（復旧コードの所有者・失効・再発行、再招待、登録の冪等、再認証・スコープ、連絡先・role）を
 //! PostgreSQL 参照実装に流す（AUDB-49）。Docker が要るので `#[ignore]`。
 //! 参照実装での合格で、組込み先の合格にも `AUDB-49`（検討中）の確定にも数えない（ACPT-7）。
-//! 契約テストの本体は #840・#841、一連の流れで契約の外の書き込みが 0 件であることの記録は #842。
+//! 契約テストの本体は #840・#841、一連の流れの結果の記録は `docs/records/task-610-profile-ops.md`（#842）。
 //! 書き込みの記録は試験の準備（トリガ）で、migration ではない。試験の秘密値は実行ごとに変わる値から作る（SECR-23）。
 
 mod common;
@@ -668,6 +668,286 @@ async fn contact_role_and_registration_attempt() {
     );
     assert_eq!(count(&pool, "registration_attempts").await, 1);
     assert!(seen.load(Ordering::SeqCst) > 0);
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+const PROBE_DDL: [&str; 3] = [
+    "CREATE TABLE outside_contract_probe (n int NOT NULL)",
+    "CREATE TRIGGER profile_rows AFTER INSERT OR UPDATE OR DELETE ON outside_contract_probe \
+        FOR EACH ROW EXECUTE FUNCTION profile_log_write()",
+    "CREATE TRIGGER profile_truncate AFTER TRUNCATE ON outside_contract_probe \
+        FOR EACH STATEMENT EXECUTE FUNCTION profile_log_write()",
+];
+
+async fn log_counts(pool: &PgPool) -> std::collections::BTreeMap<String, i64> {
+    let rows: Vec<(String, i64)> =
+        sqlx::query_as("SELECT tbl, count(*) FROM profile_write_log GROUP BY tbl")
+            .fetch_all(pool)
+            .await
+            .expect("log");
+    rows.into_iter().collect()
+}
+
+/// 前後のログの差（段ごとの書き込み）。表名と件数だけを返す。
+fn delta(
+    before: &std::collections::BTreeMap<String, i64>,
+    after: &std::collections::BTreeMap<String, i64>,
+) -> std::collections::BTreeMap<String, i64> {
+    after
+        .iter()
+        .filter_map(|(t, n)| {
+            let d = n - before.get(t).copied().unwrap_or(0);
+            (d > 0).then(|| (t.clone(), d))
+        })
+        .collect()
+}
+
+/// AUDB-49: 一連の流れを 1 つのログ窓で流し、契約の外の表への書き込みが 0 件であることを確かめる。
+/// 許可表は試験の宣言。拒否になる呼び出しも窓の中で流す。陽性対照は別の窓で行う（ACPT-7・AUDB-6）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn whole_flow_writes_only_contract_tables() {
+    let (running, pool) = start().await;
+    let principals = PgPrincipalStore::new(pool.clone());
+    let invitations = PgInvitationStore::new(pool.clone());
+    let sessions = PgSessionStore::new(pool.clone());
+    let codes = PgRecoveryCodeStore::new(pool.clone());
+
+    // 準備（監視の外）。再招待の発行は TASK-263 の範囲で、seed で代える。
+    for p in [1, 2, 3] {
+        principals.seed_principal(&pid(p)).await.expect("seed");
+    }
+    let s_id = SessionId::new(rand_secret()).expect("id");
+    let s2_id = SessionId::new(rand_secret()).expect("id");
+    sessions
+        .seed_session(&s_id, 100, 90, 1_000)
+        .await
+        .expect("seed");
+    sessions
+        .seed_session(&s2_id, 100, 90, 1_000)
+        .await
+        .expect("seed");
+    let (c1, c2, c9) = (rand_secret(), rand_secret(), rand_secret());
+    codes
+        .seed_recovery_code(&present(2, 1, &c1))
+        .await
+        .expect("seed");
+    codes
+        .seed_recovery_code(&present(2, 2, &c2))
+        .await
+        .expect("seed");
+    codes
+        .seed_recovery_code(&present(3, 9, &c9))
+        .await
+        .expect("seed");
+    let rein = rand_secret();
+    invitations
+        .seed_reinvitation(&reinvitation(&rein), &pid(2), 1_000)
+        .await
+        .expect("seed");
+    for ddl in PROBE_DDL {
+        sqlx::query(ddl).execute(&pool).await.expect("probe");
+    }
+    sqlx::query("TRUNCATE profile_write_log")
+        .execute(&pool)
+        .await
+        .expect("clear");
+
+    let union: Vec<&str> = [RECOVERY, REINVITATION, SESSION, PRINCIPAL].concat();
+    let mut stages: Vec<(&str, &[&str], std::collections::BTreeMap<String, i64>)> = Vec::new();
+    let mut prev = log_counts(&pool).await;
+    let mut mark = |name: &'static str, allowed: &'static [&'static str], pool_counts| {
+        let d = delta(&prev, &pool_counts);
+        prev = pool_counts;
+        stages.push((name, allowed, d));
+    };
+
+    // 段 a: 役割と連絡先。連絡先の一意で拒否になる呼び出しも流す。
+    assert_eq!(
+        principals
+            .assign_principal_role(role(1, PrincipalRole::Administrator))
+            .await,
+        Ok(())
+    );
+    assert_eq!(
+        principals
+            .assign_principal_role(role(2, PrincipalRole::Member))
+            .await,
+        Ok(())
+    );
+    let contact_value = format!("{}@example.invalid", rand_secret());
+    assert_eq!(
+        principals
+            .register_principal_contact(register(2, &contact_value))
+            .await,
+        Ok(())
+    );
+    assert_eq!(
+        principals
+            .register_principal_contact(register(3, &contact_value))
+            .await,
+        Err(REJECT_REGISTERED)
+    );
+    mark("a_role_contact", PRINCIPAL, log_counts(&pool).await);
+
+    // 段 b: 重要操作の前の再認証。時刻の記録と参照だけを見る（鮮度の判定は TASK-236・TASK-237）。
+    let reauth = |sid: &SessionId, at: i64| {
+        Recorded::new(
+            SessionReauthentication::new(sid.clone(), at),
+            ChangeKind::Issuance,
+        )
+    };
+    assert_eq!(
+        sessions
+            .record_session_reauthentication(reauth(&s_id, 500))
+            .await,
+        Ok(())
+    );
+    let a = sessions
+        .session_authentication(&s_id, 600)
+        .await
+        .expect("read")
+        .expect("some");
+    assert_eq!(a.auth_time_ms(), 500);
+    mark("b_reauthentication", SESSION, log_counts(&pool).await);
+
+    // 段 c: 復旧コードの再発行。旧い 2 本は受理されず、新しい 8 本は所有者で引け、別の本人は変わらない。
+    let fresh: Vec<(u8, String)> = (10u8..18).map(|i| (i, rand_secret())).collect();
+    let fresh_ref: Vec<(u8, &str)> = fresh.iter().map(|(i, s)| (*i, s.as_str())).collect();
+    assert_eq!(
+        codes.reissue_recovery_codes(reissue(2, &fresh_ref)).await,
+        Ok(())
+    );
+    for (id, s) in [(1u8, &c1), (2, &c2)] {
+        assert_eq!(
+            codes.find_recovery_code_owner(&rid(id), &secret(s)).await,
+            Ok(None)
+        );
+        assert_eq!(
+            codes.consume_recovery_code(&present(2, id, s)).await,
+            Err(REJECT_CONSUMED)
+        );
+    }
+    for (id, s) in &fresh {
+        assert_eq!(
+            codes.find_recovery_code_owner(&rid(*id), &secret(s)).await,
+            Ok(Some(pid(2)))
+        );
+    }
+    assert_eq!(
+        codes.find_recovery_code_owner(&rid(9), &secret(&c9)).await,
+        Ok(Some(pid(3)))
+    );
+    mark("c_recovery_reissue", RECOVERY, log_counts(&pool).await);
+
+    // 段 d: 管理者による再招待の消費。本人 ID は変わらず、本人は増えない。2 回目は拒否される。
+    let principals_before = count(&pool, "principals").await;
+    assert_eq!(
+        invitations.redeem_reinvitation(redeem(&rein, 1), 500).await,
+        Ok(pid(2))
+    );
+    assert_eq!(count(&pool, "principals").await, principals_before);
+    assert_eq!(
+        invitations.redeem_reinvitation(redeem(&rein, 2), 500).await,
+        Err(REJECT_CONSUMED)
+    );
+    mark("d_reinvitation", REINVITATION, log_counts(&pool).await);
+    // 参照実装での観測（契約の期待ではない）: 連絡先と role の行は消費で変わらない。
+    let kept: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM principal_contacts), (SELECT count(*) FROM principal_roles)",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("kept");
+    assert_eq!(kept, (1, 2));
+
+    // 段 e: 復旧用のセッションのスコープと、登録の冪等の記録。
+    let assign = Recorded::new(
+        SessionScopeAssignment::new(
+            s2_id.clone(),
+            SessionScope::RecoveryPasskeyRegistration,
+            600,
+        ),
+        ChangeKind::Issuance,
+    );
+    assert_eq!(sessions.assign_session_scope(assign).await, Ok(()));
+    let (inv, bind) = (rand_secret(), rand_secret());
+    assert_eq!(
+        invitations
+            .record_registration_attempt(attempt(1, &inv, 5, &bind, 3))
+            .await,
+        Ok(())
+    );
+    assert_eq!(
+        invitations
+            .match_registration_attempt(&replay(1, &inv, 5, &bind))
+            .await,
+        Ok(Some(pid(3)))
+    );
+    mark(
+        "e_scope_registration",
+        &[
+            "auth_sessions",
+            "session_change_records",
+            "registration_attempts",
+            "change_records",
+        ],
+        log_counts(&pool).await,
+    );
+
+    // 段 f: 2 回目の再認証。時刻が進む。
+    assert_eq!(
+        sessions
+            .record_session_reauthentication(reauth(&s_id, 700))
+            .await,
+        Ok(())
+    );
+    let a = sessions
+        .session_authentication(&s_id, 800)
+        .await
+        .expect("read")
+        .expect("some");
+    assert_eq!(a.auth_time_ms(), 700);
+    mark("f_reauthentication_again", SESSION, log_counts(&pool).await);
+
+    // 判定。表名と件数だけを出す（記録ファイルへの転記用。秘密値は出さない）。
+    let mut outside = 0i64;
+    for (name, allowed, d) in &stages {
+        assert!(!d.is_empty(), "stage {name} wrote nothing");
+        eprintln!("stage {name}: {d:?}");
+        for (t, n) in d {
+            assert!(
+                allowed.contains(&t.as_str()),
+                "stage {name}: write outside its tables"
+            );
+            if !union.contains(&t.as_str()) {
+                outside += n;
+            }
+        }
+    }
+    let total = log_counts(&pool).await;
+    eprintln!("flow total: {total:?}; outside: {outside}");
+    assert_eq!(outside, 0);
+    assert!(
+        total.keys().all(|t| union.contains(&t.as_str())),
+        "write outside the declared union"
+    );
+
+    // 陽性対照: 別の窓で、契約の外の表への書き込みが数えられることを示す。
+    sqlx::query("TRUNCATE profile_write_log")
+        .execute(&pool)
+        .await
+        .expect("clear");
+    sqlx::query("INSERT INTO outside_contract_probe (n) VALUES (1)")
+        .execute(&pool)
+        .await
+        .expect("probe");
+    let probe = log_counts(&pool).await;
+    eprintln!("positive control: {probe:?}");
+    assert_eq!(probe.get("outside_contract_probe").copied(), Some(1));
+    assert_eq!(probe.len(), 1);
+
     pool.close().await;
     running.stop().expect("stops");
 }
