@@ -3,7 +3,8 @@
 //! 戻り値だけで合否を決める。失敗の理由は件数と段の名前だけで、鍵・nonce・state の値を出さない（SECR-23〜27）。
 //! `Unknown`・`Retryable`・想定外の拒否は合格に数えない（AUDB-6・AUDB-28・AUDB-30）。
 //!
-//! - `capacity` は store を占有する前提で、最初に `purge_expired_pending_authz(i64::MAX)` で空にする。
+//! - `capacity` は store を占有する前提（全体の件数を数えるため）。最初に `purge_expired_pending_authz(EXPIRES)` で、
+//!   このスイートが残した行（期限が `EXPIRES` 以下）だけを消す。期限がそれより後の他者の行は消さず、残っていれば件数の期待が崩れて不合格になる。
 //! - 上限 C は試験のパラメータで N ではない。実際の N での上限の試験の代わりにならない（OPRV-24。N の決定の後に流す）。
 
 use super::join_all;
@@ -67,7 +68,8 @@ fn salt() -> String {
 }
 
 fn key(salt: &str, tag: &str, i: usize) -> Result<PendingAuthzKey, String> {
-    PendingAuthzKey::new(SecretString::new(format!("{salt}-{tag}-{i}"))).ok_or_else(|| "key".into())
+    PendingAuthzKey::new(SecretString::new(format!("{salt}-{tag}-{i:04}")))
+        .ok_or_else(|| "key".into())
 }
 
 fn request(full: bool, salt: &str) -> Result<PendingAuthzRequest, String> {
@@ -243,7 +245,7 @@ fn expiry_boundary<S: PendingAuthzStore>(store: &S) -> CaseFuture<'_> {
 fn capacity<S: PendingAuthzStore>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         let salt = salt();
-        if store.purge_expired_pending_authz(i64::MAX).await.is_err() {
+        if store.purge_expired_pending_authz(EXPIRES).await.is_err() {
             return Err("purge before capacity failed".to_owned());
         }
         let c = CAP as usize;
@@ -283,7 +285,7 @@ fn capacity<S: PendingAuthzStore>(store: &S) -> CaseFuture<'_> {
         if store.hold_pending_authz(&over, cap(CAP)).await.is_err() {
             return Err("hold after freeing a slot failed".to_owned());
         }
-        if store.purge_expired_pending_authz(i64::MAX).await.is_err() {
+        if store.purge_expired_pending_authz(EXPIRES).await.is_err() {
             return Err("purge before parallel failed".to_owned());
         }
         let pendings: Vec<NewPendingAuthz> = (0..PARALLEL)
@@ -308,8 +310,9 @@ fn capacity<S: PendingAuthzStore>(store: &S) -> CaseFuture<'_> {
             let found = store
                 .find_pending_authz(&key(&salt, "par", i)?, CREATED + 1)
                 .await;
-            let present = matches!(found, Ok(Some(_)));
-            if present != r.is_ok() {
+            // 保存成功は Ok(Some)、拒否は Ok(None) だけ。読み取りの失敗は不合格（AUDB-6・AUDB-28）。
+            let ok = matches!((r.is_ok(), &found), (true, Ok(Some(_))) | (false, Ok(None)));
+            if !ok {
                 return Err(format!("parallel #{i}: row presence differs from result"));
             }
         }
@@ -322,7 +325,7 @@ fn purge<S: PendingAuthzStore>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         let salt = salt();
         let now = EXPIRES;
-        if store.purge_expired_pending_authz(i64::MAX).await.is_err() {
+        if store.purge_expired_pending_authz(EXPIRES).await.is_err() {
             return Err("purge before purge case failed".to_owned());
         }
         for (i, exp) in [now - 1, now, now + 1].into_iter().enumerate() {
@@ -346,6 +349,13 @@ fn purge<S: PendingAuthzStore>(store: &S) -> CaseFuture<'_> {
             if !matches!(gone, Ok(None)) {
                 return Err(format!("expired row {i} still present"));
             }
+        }
+        // 期限内の行を残すと、後続の capacity の件数の期待を崩す。自分の行だけを再開で片付ける。
+        if !matches!(
+            store.resume_pending_authz(&key(&salt, "pg", 2)?, now).await,
+            Ok(Some(_))
+        ) {
+            return Err("cleanup of unexpired row failed".to_owned());
         }
         Ok(())
     })

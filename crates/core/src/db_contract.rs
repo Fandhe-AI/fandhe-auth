@@ -297,8 +297,9 @@ pub use issuance::{
     PrincipalClientIssuance,
 };
 pub use pending_authz::{
-    HeldPendingAuthz, NewPendingAuthz, PendingAuthzCapacity, PendingAuthzKey, PendingAuthzNonce,
-    PendingAuthzPrompt, PendingAuthzRequest, PendingAuthzState, PendingAuthzStore,
+    HeldPendingAuthz, NewPendingAuthz, PENDING_AUTHZ_KEY_MIN_CHARS, PendingAuthzCapacity,
+    PendingAuthzKey, PendingAuthzNonce, PendingAuthzPrompt, PendingAuthzRequest, PendingAuthzState,
+    PendingAuthzStore,
 };
 pub use principal::{
     Contact, ContactRegistration, PrincipalId, PrincipalRole, PrincipalStore, RoleAssignment,

@@ -164,11 +164,12 @@ fn decode(row: &PgRow) -> Result<HeldPendingAuthz, StoreError> {
     };
     let created: i64 = row.try_get("created_at_ms").map_err(u)?;
     let exp: i64 = row.try_get("expires_at_ms").map_err(u)?;
-    Ok(HeldPendingAuthz::new(
+    HeldPendingAuthz::new(
         PendingAuthzRequest::new(client, uri, pkce, scope, nonce, state, max_age, prompt),
         created,
         exp,
-    ))
+    )
+    .ok_or(StoreError::Unknown)
 }
 
 impl PendingAuthzStore for PgPendingAuthzStore {

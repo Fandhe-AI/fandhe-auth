@@ -13,16 +13,23 @@ use fandhe_auth_secret::SecretString;
 
 use super::{AuthCodeClientId, AuthCodeRedirectUri, AuthCodeScope, PkceS256Challenge, StoreError};
 
-/// 保留の鍵（`req`。仮称）。空は作れない。
+/// 保留の鍵の最短の文字数（仮の値。人の確認待ち）。
 ///
-/// `Debug` は固定の文字列で、`Display`・`PartialEq`・`Clone`・`Serialize` は実装しない。
+/// 128 ビット以上の乱数（SECR-1）を、一般的な ASCII の符号化（base64url）で表せる最短の長さ。
+/// 下限であって十分条件ではない。エントロピーは暗号論的な乱数で作る呼び出し側の義務（HOST-2）。
+pub const PENDING_AUTHZ_KEY_MIN_CHARS: usize = 22;
+
+/// 保留の鍵（`req`。仮称）。[`PENDING_AUTHZ_KEY_MIN_CHARS`] 文字未満は作れない。
+///
 /// 保存は鍵なしの SHA-256 だけで、平文は保存しない（実装の義務。SECR-1・SECR-34）。
+/// 鍵なしのハッシュは低エントロピーの値を辞書で復元されうるため、鍵は 128 ビット以上の乱数にする（呼び出し側の義務）。
+/// `Debug` は固定の文字列で、`Display`・`PartialEq`・`Clone`・`Serialize` は実装しない。
 pub struct PendingAuthzKey(SecretString);
 
 impl PendingAuthzKey {
-    /// 空なら `None`。
+    /// 空、または [`PENDING_AUTHZ_KEY_MIN_CHARS`] 文字未満なら `None`。
     pub fn new(value: SecretString) -> Option<Self> {
-        (!value.expose().is_empty()).then_some(Self(value))
+        (value.expose().chars().count() >= PENDING_AUTHZ_KEY_MIN_CHARS).then_some(Self(value))
     }
 
     /// 中身。`expose` はハッシュ化の直前だけで呼ぶ（SECR-16）。
@@ -248,13 +255,17 @@ pub struct HeldPendingAuthz {
 }
 
 impl HeldPendingAuthz {
-    /// 項目と時刻から作る。
-    pub fn new(request: PendingAuthzRequest, created_at_ms: i64, expires_at_ms: i64) -> Self {
-        Self {
+    /// 項目と時刻から作る。`expires_at_ms <= created_at_ms` なら `None`（[`NewPendingAuthz::new`] と同じ）。
+    pub fn new(
+        request: PendingAuthzRequest,
+        created_at_ms: i64,
+        expires_at_ms: i64,
+    ) -> Option<Self> {
+        (expires_at_ms > created_at_ms).then_some(Self {
             request,
             created_at_ms,
             expires_at_ms,
-        }
+        })
     }
 
     /// 保留した項目。

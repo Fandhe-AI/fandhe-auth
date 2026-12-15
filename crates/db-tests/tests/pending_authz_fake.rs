@@ -76,6 +76,7 @@ impl Fake {
             h.created_at_ms(),
             h.expires_at_ms(),
         )
+        .expect("held")
     }
 }
 
@@ -94,7 +95,8 @@ impl PendingAuthzStore for Fake {
         } else {
             m.insert(
                 k,
-                HeldPendingAuthz::new(p.request().clone(), p.created_at_ms(), p.expires_at_ms()),
+                HeldPendingAuthz::new(p.request().clone(), p.created_at_ms(), p.expires_at_ms())
+                    .expect("held"),
             );
             Ok(())
         };

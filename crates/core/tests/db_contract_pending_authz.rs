@@ -9,7 +9,7 @@ use std::num::NonZeroU32;
 use std::sync::Mutex;
 
 fn key(b: u8) -> PendingAuthzKey {
-    PendingAuthzKey::new(SecretString::new(format!("k-{b}-{}", rand_tag()))).expect("key")
+    PendingAuthzKey::new(SecretString::new(format!("k-{b}-{}-pad", rand_tag()))).expect("key")
 }
 
 fn rand_tag() -> String {
@@ -38,6 +38,9 @@ fn request(nonce: &str) -> PendingAuthzRequest {
 #[test]
 fn constructors_reject_empty_and_bad_ranges() {
     assert!(PendingAuthzKey::new(SecretString::new("")).is_none());
+    let min = PENDING_AUTHZ_KEY_MIN_CHARS;
+    assert!(PendingAuthzKey::new(SecretString::new("a".repeat(min - 1))).is_none());
+    assert!(PendingAuthzKey::new(SecretString::new("a".repeat(min))).is_some());
     assert!(PendingAuthzNonce::new(SecretString::new("")).is_none());
     assert!(PendingAuthzState::new(SecretString::new("")).is_none());
     assert!(PendingAuthzPrompt::new(Vec::<String>::new()).is_none());
@@ -47,17 +50,21 @@ fn constructors_reject_empty_and_bad_ranges() {
     let r = request("n");
     assert!(NewPendingAuthz::new(key(1), r.clone(), 10, 10).is_none());
     assert!(NewPendingAuthz::new(key(1), r.clone(), 10, 9).is_none());
-    assert!(NewPendingAuthz::new(key(1), r, 10, 11).is_some());
+    assert!(NewPendingAuthz::new(key(1), r.clone(), 10, 11).is_some());
+    assert!(HeldPendingAuthz::new(r.clone(), 10, 10).is_none());
+    assert!(HeldPendingAuthz::new(r.clone(), 10, 9).is_none());
+    assert!(HeldPendingAuthz::new(r, 10, 11).is_some());
 }
 
 #[test]
 fn debug_never_shows_values() {
     let nonce = format!("nonce-{}", rand_tag());
     let r = request(&nonce);
-    let k = PendingAuthzKey::new(SecretString::new(format!("key-{}", rand_tag()))).expect("key");
+    let k =
+        PendingAuthzKey::new(SecretString::new(format!("key-{}-pad", rand_tag()))).expect("key");
     let k_text = format!("{k:?}");
     let new = NewPendingAuthz::new(k, r.clone(), 1, 2).expect("new");
-    let held = HeldPendingAuthz::new(r.clone(), 1, 2);
+    let held = HeldPendingAuthz::new(r.clone(), 1, 2).expect("held");
     let all = format!(
         "{:?}{:?}{:?}{:?}{:?}{:?}{k_text}",
         r,
@@ -103,7 +110,8 @@ impl PendingAuthzStore for Mem {
                         p.request().clone(),
                         p.created_at_ms(),
                         p.expires_at_ms(),
-                    ),
+                    )
+                    .expect("held"),
                     (),
                 ),
             );
