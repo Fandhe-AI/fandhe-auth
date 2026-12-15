@@ -4,8 +4,9 @@
 //! 競合・変異は #772〜#774。
 
 use std::future::Future;
+use std::hash::{BuildHasher, Hasher};
 use std::pin::pin;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::task::{Context, Poll, Waker};
 
 use fandhe_auth_core::db_contract::{
@@ -91,24 +92,44 @@ impl AuthCodeStore for Model {
     }
 }
 
-const SECRET: &str = "zz-auth-code-secret-value";
+/// SECR-23: 模擬の秘密値は実行時に作り、ソースにリテラルを置かない。
+fn gen_secret(tag: &str) -> String {
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write(tag.as_bytes());
+    format!("{tag}{:016x}", h.finish())
+}
+
+fn code_secret() -> &'static str {
+    static V: OnceLock<String> = OnceLock::new();
+    V.get_or_init(|| gen_secret("c"))
+}
+
+fn session_secret() -> &'static str {
+    static V: OnceLock<String> = OnceLock::new();
+    V.get_or_init(|| gen_secret("s"))
+}
+
+fn refresh_secret() -> &'static str {
+    static V: OnceLock<String> = OnceLock::new();
+    V.get_or_init(|| gen_secret("r"))
+}
 
 fn value() -> AuthCodeValue {
-    AuthCodeValue::new(SecretString::new(SECRET.to_owned())).unwrap()
+    AuthCodeValue::new(SecretString::new(code_secret().to_owned())).unwrap()
 }
 
 fn new_code(expires: i64) -> NewAuthCode {
     NewAuthCode::new(
         value(),
         AuthCodeGrantId::new(b"grant-1".to_vec()).unwrap(),
-        SessionId::new("zz-session-secret").unwrap(),
+        SessionId::new(session_secret()).unwrap(),
         expires,
     )
 }
 
 fn issued() -> IssuedTokenSet {
     IssuedTokenSet::new(
-        SecretString::new("zz-refresh-secret".to_owned()),
+        SecretString::new(refresh_secret().to_owned()),
         AccessTokenJti::new(b"jti-1".to_vec()).unwrap(),
         2_000,
         1_500,
@@ -149,9 +170,9 @@ fn debug_does_not_show_values() {
         AccessTokenJti::new(b"jti-1".to_vec()).unwrap(),
     );
     for s in [
-        SECRET,
-        "zz-session-secret",
-        "zz-refresh-secret",
+        code_secret(),
+        session_secret(),
+        refresh_secret(),
         "grant-1",
         "jti-1",
     ] {
