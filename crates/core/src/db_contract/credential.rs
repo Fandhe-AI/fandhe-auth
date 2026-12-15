@@ -221,6 +221,9 @@ impl StoredCredential {
 ///
 /// 操作は必須で、本体の無い実装は通らない（既定の実装で緩めない。HOST-23）。
 ///
+/// 破壊的変更（LIB-12）: `list_credentials`・`update_sign_count`・`find_principal_by_handle`・`rename_credential`（AUDB-45。TASK-606）を必須メソッドとして足した。
+/// このトレイトを実装する側（組込み先のストレージ実装・`adapter-pg`・試験用の見本）は、4 操作を実装するまでコンパイルできない。
+///
 /// ```compile_fail
 /// use fandhe_auth_core::db_contract::CredentialStore;
 /// struct Unit;
