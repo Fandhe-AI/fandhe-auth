@@ -135,3 +135,34 @@ spec の本文・件数の列・組込み先の名前・ID・値は写さず、I
 ### 基準
 
 基準は `origin/main` の `cfbde6b6`。この worktree では spec の submodule を取得しておらず、`docs/spec` の原文は未照合（計画段階で pin `287e549` を照合済みと計画に記載）。
+
+## 3/8 登録とログイン系の記録（#851）
+
+判定・値の決定は人が行う（`ACPT-7`）。口を置いただけで `AAUD-1`〜`AAUD-3`・`AAUD-5`・`AAUD-9`・`HOST-11` を満たしたことにはならない。
+試験は〔モック〕の単体試験で、充足の根拠にしない。
+
+### 置いたもの
+
+- `crates/core/src/audit_writer/login.rs`（仮称。`pub(crate)`）。`AuditEvent` の作り方 4 つ:
+  `register_ok`・`login_ok`（区分 A。`PrincipalId` を必須で受け `actor` に入れる）、
+  `login_start_unknown_handle`・`auth_principal_mismatch`（区分 B。本人 ID・ハンドル・credential を受けず、種類と時刻だけ）。
+- 新しい種類のコードは足していない（2/8 の 7 種類のまま）。対象（`target`）と詳細（`detail`）は埋めない。
+- 実際の流れ（登録・ログイン成功を判定して終える処理）は `crates/core` に無いため結線していない。
+
+### 線引き（Claude の案で、決定ではない）
+
+- 1/8 の表は区分 B の 2 種類の受け持ちを 5/8 としているが、#851 の受け入れ条件が「失敗」と 2 種類の区別を含むため、この 2 種類の作り方と区別の試験は 3/8 で置いた（1/8 の表は書き換えない）。
+- 5/8 に残す: クライアント認証の失敗・エージェント側など、ほかの本人 ID を持てない事象と、`AAUD-3` の観点の全体。4/8 に残す: トークン・セッション系と `NewAuditEntry` への欄の追加。
+- #851 は 2 種類の区別の根拠を `AAUD-2` と書くが、行で区別を求めているのは `AAUD-5`（原文は未照合）。
+
+### 未決（人が決める点）
+
+- 書く経路（`AuditStore` 直接／`Recorded`／`AuthEvent`）と `HOST-11`・`AAUD-9` の両立。
+- `login_start_unknown_handle` と `auth_rejected:unknown_handle` の関係（一本化・結線していない）。
+- 別の人の passkey での署名を 1 種類にするか、理由ごとに分けるか。
+- 名前・公開範囲。`AuditEvent::new` から区分 A の種類を本人 ID 無しで作れる道を絞るか。
+- 登録・ログイン成功に対象（credential など）を持たせるか。
+
+### 基準
+
+基準は `origin/main` の `b505d5fb`。`docs/spec` は未取得で、原文は未照合。

@@ -42,7 +42,7 @@ pub mod approval_summary;
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until the module name, placement and publicity are decided by a human; callers land in TASK-477 3/8-5/8"
+        reason = "crate-private until the module name, placement and publicity are decided by a human; no caller flow exists yet; kind-specific constructors land in TASK-477 3/8-5/8"
     )
 )]
 mod audit_writer;
