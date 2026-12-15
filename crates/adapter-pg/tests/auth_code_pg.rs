@@ -577,5 +577,52 @@ async fn exchange_writes_its_change_records_in_the_same_operation() {
     assert!(!consumed_of(&pool, &c2).await);
     assert_eq!(issued_count(&pool, &c2).await, 0);
     assert_eq!(record_count(&pool, &c2, "issuance").await, 0);
+
+    // Issuance だけ（Revocation 無し）: 成功は通り、再提示は Unknown で発行物の失効も失効の記録も残らない。
+    // 期限切れ・未知の値は Revocation 無しでも拒否の種類のまま返る。
+    let c3 = rand_secret();
+    assert_eq!(
+        store.issue_auth_code(&new_code(&c3, 8, &sess, 5_000)).await,
+        Ok(())
+    );
+    let set3 = issued();
+    let only_issuance = || Recorded::new(&set3, ChangeKind::Issuance);
+    assert!(
+        store
+            .exchange_auth_code(&value_of(&c3), 1_000, only_issuance())
+            .await
+            .is_ok()
+    );
+    assert_eq!(
+        store
+            .exchange_auth_code(&value_of(&c3), 1_001, only_issuance())
+            .await
+            .err(),
+        Some(StoreError::Unknown)
+    );
+    assert_eq!(record_count(&pool, &c3, "revocation").await, 0);
+    let revoked: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM auth_code_issued_tokens WHERE code_sha256 = $1 AND revoked_at_ms IS NOT NULL",
+    )
+    .bind(sha256(&c3))
+    .fetch_one(&pool)
+    .await
+    .expect("revoked");
+    assert_eq!(revoked, 0);
+    assert_eq!(
+        store
+            .exchange_auth_code(&value_of(&late), 5_000, only_issuance())
+            .await
+            .err(),
+        Some(EXPIRED)
+    );
+    let unknown = rand_secret();
+    assert_eq!(
+        store
+            .exchange_auth_code(&value_of(&unknown), 1_000, only_issuance())
+            .await
+            .err(),
+        Some(CONSUMED)
+    );
     running.stop().expect("stops");
 }

@@ -325,8 +325,6 @@ async fn exchange_statements(
         write_record(tx, a, INSERT_ISSUANCE_RECORD, "issuance").await?;
         return Ok(Exchanged::Granted(grant));
     }
-    // 失効の記録が無い再提示は、状態を変える前に Unknown で失敗させる（AUDB-52・HOST-11）。
-    require_revocation_kind(a.kinds)?;
     // 分類の読み取りの前に、消費済みの発行物を条件付きで失効させる（AUDB-2）。
     let revoked: Vec<(Vec<u8>,)> = sqlx::query_as(REVOKE_ISSUED)
         .bind(a.code_hash)
@@ -335,6 +333,8 @@ async fn exchange_statements(
         .await
         .map_err(|e| db_err(&e))?;
     if revoked_from_rows(revoked.len())? {
+        // 再提示と分かった経路だけ失効の記録を要る。無ければ呼び出し側が rollback し、失効も残さない（AUDB-52・HOST-11）。
+        require_revocation_kind(a.kinds)?;
         write_record(tx, a, INSERT_REVOCATION_RECORD, "revocation").await?;
         return Ok(Exchanged::Replayed);
     }
