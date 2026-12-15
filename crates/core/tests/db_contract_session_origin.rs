@@ -46,6 +46,18 @@ fn debug_does_not_show_connection_id() {
 fn session_store_with_connection_revocation_is_implementable() {
     struct Unit;
     impl SessionStore for Unit {
+        fn authenticate_session(
+            &self,
+            _presented: &fandhe_auth_core::db_contract::PresentedSession,
+            _now_ms: i64,
+        ) -> impl std::future::Future<
+            Output = Result<
+                Option<fandhe_auth_core::db_contract::AuthenticatedSession>,
+                fandhe_auth_core::db_contract::StoreError,
+            >,
+        > + Send {
+            std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+        }
         fn list_principal_sessions(
             &self,
             _: &fandhe_auth_core::db_contract::PrincipalId,

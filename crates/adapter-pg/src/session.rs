@@ -235,6 +235,18 @@ impl fmt::Debug for PgSessionStore {
 }
 
 impl SessionStore for PgSessionStore {
+    fn authenticate_session(
+        &self,
+        _presented: &fandhe_auth_core::db_contract::PresentedSession,
+        _now_ms: i64,
+    ) -> impl std::future::Future<
+        Output = Result<
+            Option<fandhe_auth_core::db_contract::AuthenticatedSession>,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
     fn touch_session(
         &self,
         id: &SessionId,
