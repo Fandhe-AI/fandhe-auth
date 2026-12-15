@@ -7,8 +7,9 @@ use fandhe_auth_adapter_pg::{
     PgAuthCodeStore, PgSessionStore, install_auth_code_schema, install_session_schema,
 };
 use fandhe_auth_core::db_contract::{
-    AuthCodeGrantId, AuthCodeStore, AuthCodeValue, IssuedTokenSet, NewAuthCode, Recorded,
-    Rejection, SessionId, SessionOriginRevocation, SessionRevocation, SessionStore, StoreError,
+    AuthCodeBinding, AuthCodeGrant, AuthCodeStore, AuthCodeValue, IssuedTokenSet, NewAuthCode,
+    Recorded, Rejection, SessionId, SessionOriginRevocation, SessionRevocation, SessionStore,
+    StoreError,
 };
 use fandhe_auth_db_tests::contract::{
     self,
@@ -49,10 +50,12 @@ impl AuthCodeStore for Store {
     fn exchange_auth_code(
         &self,
         code: &AuthCodeValue,
+        presented: &AuthCodeBinding,
         now_ms: i64,
         issued: &IssuedTokenSet,
-    ) -> impl Future<Output = Result<AuthCodeGrantId, StoreError>> + Send {
-        self.codes.exchange_auth_code(code, now_ms, issued)
+    ) -> impl Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
+        self.codes
+            .exchange_auth_code(code, presented, now_ms, issued)
     }
 }
 
@@ -158,10 +161,11 @@ impl AuthCodePausedExchange for Store {
     fn exchange_auth_code_paused(
         &self,
         code: &AuthCodeValue,
+        presented: &AuthCodeBinding,
         now_ms: i64,
         issued: &IssuedTokenSet,
         pause: &ExchangePause,
-    ) -> impl Future<Output = Result<AuthCodeGrantId, StoreError>> + Send {
+    ) -> impl Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
         let hash = sha256(code.secret().expose());
         async move {
             let live: i64 = sqlx::query_scalar(READ_LIVE)
@@ -175,7 +179,9 @@ impl AuthCodePausedExchange for Store {
             if live == 0 {
                 return Err(StoreError::Rejected(Rejection::Expired));
             }
-            self.codes.exchange_auth_code(code, now_ms, issued).await
+            self.codes
+                .exchange_auth_code(code, presented, now_ms, issued)
+                .await
         }
     }
 }

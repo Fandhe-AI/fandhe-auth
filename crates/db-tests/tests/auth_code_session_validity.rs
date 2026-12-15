@@ -3,8 +3,9 @@
 //! 正式な変異（M3-x）は `tests/mutation/auth_code_m3.rs`。
 
 use fandhe_auth_core::db_contract::{
-    AuthCodeGrantId, AuthCodeStore, AuthCodeValue, IssuedTokenSet, NewAuthCode, Recorded,
-    Rejection, SessionId, SessionOriginRevocation, SessionRevocation, SessionStore, StoreError,
+    AuthCodeBinding, AuthCodeGrant, AuthCodeStore, AuthCodeValue, IssuedTokenSet, NewAuthCode,
+    Recorded, Rejection, SessionId, SessionOriginRevocation, SessionRevocation, SessionStore,
+    StoreError,
 };
 use fandhe_auth_db_tests::contract::{
     self,
@@ -62,7 +63,7 @@ struct Session {
 
 struct Code {
     value: SecretString,
-    grant: Vec<u8>,
+    grant: AuthCodeGrant,
     session: SecretString,
     consumed: bool,
     stored: usize,
@@ -107,8 +108,9 @@ impl Fake {
     fn write(
         &self,
         code: &AuthCodeValue,
+        presented: &AuthCodeBinding,
         check_session: bool,
-    ) -> Result<AuthCodeGrantId, StoreError> {
+    ) -> Result<AuthCodeGrant, StoreError> {
         let mut st = self.state.lock().expect("lock");
         let State { sessions, codes } = &mut *st;
         let Some(c) = codes
@@ -137,8 +139,11 @@ impl Fake {
             });
         }
         c.consumed = true;
+        if !c.grant.matches(presented) {
+            return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+        }
         c.stored += 1;
-        Ok(AuthCodeGrantId::new(c.grant.clone()).expect("grant"))
+        Ok(c.grant.clone())
     }
 }
 
@@ -246,7 +251,7 @@ impl AuthCodeStore for Fake {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.state.lock().expect("lock").codes.push(Code {
             value: SecretString::new(code.value().secret().expose().to_owned()),
-            grant: code.grant().as_bytes().to_vec(),
+            grant: code.grant().clone(),
             session: SecretString::new(code.session().expose().to_owned()),
             consumed: false,
             stored: 0,
@@ -257,10 +262,11 @@ impl AuthCodeStore for Fake {
     fn exchange_auth_code(
         &self,
         code: &AuthCodeValue,
+        presented: &AuthCodeBinding,
         _now_ms: i64,
         _issued: &IssuedTokenSet,
-    ) -> impl Future<Output = Result<AuthCodeGrantId, StoreError>> + Send {
-        std::future::ready(self.write(code, self.mode != Mode::IgnoresSession))
+    ) -> impl Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
+        std::future::ready(self.write(code, presented, self.mode != Mode::IgnoresSession))
     }
 }
 
@@ -268,10 +274,11 @@ impl AuthCodePausedExchange for Fake {
     fn exchange_auth_code_paused(
         &self,
         code: &AuthCodeValue,
+        presented: &AuthCodeBinding,
         _now_ms: i64,
         _issued: &IssuedTokenSet,
         pause: &ExchangePause,
-    ) -> impl Future<Output = Result<AuthCodeGrantId, StoreError>> + Send {
+    ) -> impl Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
         let live = self.live(code);
         async move {
             if self.mode != Mode::NeverArrives {
@@ -283,7 +290,7 @@ impl AuthCodePausedExchange for Fake {
             if self.mode == Mode::StalePreRead && !live {
                 return Err(StoreError::Rejected(Rejection::Expired));
             }
-            self.write(code, check)
+            self.write(code, presented, check)
         }
     }
 }

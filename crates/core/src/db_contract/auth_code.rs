@@ -4,6 +4,7 @@
 //! 型を置いただけで AUDB-10・AUDB-11 を満たしたことにはならず、満たすかは DB ごとの実装（組込み先）と契約テスト（`crates/db-tests`）・変異（`tests/mutation/auth_code_m3.rs`）で確かめる。結果は `docs/records/task-589-auth-code.md`。
 //! 任意の別 crate へ移る予定（B-store）。`LIB-15` の判定の記録までは今の置き場で扱う。
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::future::Future;
 
@@ -41,7 +42,7 @@ impl fmt::Debug for AuthCodeValue {
 
 /// 認可コードが結び付く付与の内部 ID（不透明なバイト列。仮称）。空は作れない。
 ///
-/// 付与の中身（クライアント・scope・PKCE など）は Provider の側で、この領域は ID だけを持つ。`Debug` は値を出さない（SECR-23）。
+/// `Debug` は値を出さない（SECR-23）。
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct AuthCodeGrantId(Vec<u8>);
 
@@ -67,12 +68,239 @@ impl fmt::Debug for AuthCodeGrantId {
     }
 }
 
+/// 認可コードに結び付くクライアントの内部 ID（不透明なバイト列。仮称）。空は作れない。`Debug` は値を出さない（SECR-23）。
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct AuthCodeClientId(Vec<u8>);
+
+impl AuthCodeClientId {
+    /// 空なら `None`。
+    pub fn new(bytes: Vec<u8>) -> Option<Self> {
+        if bytes.is_empty() {
+            None
+        } else {
+            Some(Self(bytes))
+        }
+    }
+
+    /// 元のバイト列。
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for AuthCodeClientId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AuthCodeClientId(..)")
+    }
+}
+
+/// 認可要求の `redirect_uri`（仮称）。空は作れない。正規化せず、比較は完全一致（OPRV-34）。`Debug` は値を出さない。
+#[derive(Clone, PartialEq, Eq)]
+pub struct AuthCodeRedirectUri(String);
+
+impl AuthCodeRedirectUri {
+    /// 空なら `None`。
+    pub fn new(value: String) -> Option<Self> {
+        if value.is_empty() {
+            None
+        } else {
+            Some(Self(value))
+        }
+    }
+
+    /// 元の文字列。
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for AuthCodeRedirectUri {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AuthCodeRedirectUri(..)")
+    }
+}
+
+/// PKCE の S256 の challenge（SHA-256 の 32 バイト。仮称）。`Debug` は値を出さない。
+///
+/// 呼び出し側が `code_challenge` を復号した値、または `code_verifier` の SHA-256 を渡す。この型は比べるだけで、暗号を実装しない（DPOL-47）。
+#[derive(Clone, PartialEq, Eq)]
+pub struct PkceS256Challenge([u8; 32]);
+
+impl PkceS256Challenge {
+    /// 長さが 32 以外なら `None`。
+    pub fn new(bytes: &[u8]) -> Option<Self> {
+        <[u8; 32]>::try_from(bytes).ok().map(Self)
+    }
+
+    /// 元のバイト列。
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for PkceS256Challenge {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PkceS256Challenge(..)")
+    }
+}
+
+/// 認可コードが結び付く scope（RFC 6749 3.3 のトークンの重複なしの集合。仮称）。空の集合は作れない。
+#[derive(Clone, PartialEq, Eq)]
+pub struct AuthCodeScope(BTreeSet<String>);
+
+impl AuthCodeScope {
+    /// 空の集合、または空・範囲外の文字（`%x21` `%x23-5B` `%x5D-7E` の外）を含むトークンがあれば `None`。
+    pub fn new<I: IntoIterator<Item = String>>(tokens: I) -> Option<Self> {
+        let set: BTreeSet<String> = tokens.into_iter().collect();
+        let ok = !set.is_empty()
+            && set.iter().all(|t| {
+                !t.is_empty()
+                    && t.bytes().all(|b| {
+                        b == 0x21 || (0x23..=0x5B).contains(&b) || (0x5D..=0x7E).contains(&b)
+                    })
+            });
+        ok.then_some(Self(set))
+    }
+
+    /// トークンを辞書順に返す。
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(String::as_str)
+    }
+}
+
+impl fmt::Debug for AuthCodeScope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AuthCodeScope(..)")
+    }
+}
+
+/// 交換の要求が提示する値（仮称）。`redirect_uri` と PKCE の省略・形式違反は `None` で、不一致として扱う（OPRV-32）。
+#[derive(Clone, PartialEq, Eq)]
+pub struct AuthCodeBinding {
+    client: AuthCodeClientId,
+    redirect_uri: Option<AuthCodeRedirectUri>,
+    pkce: Option<PkceS256Challenge>,
+}
+
+impl AuthCodeBinding {
+    /// 提示の値から作る。`pkce` は提示された `code_verifier` の SHA-256。
+    pub fn new(
+        client: AuthCodeClientId,
+        redirect_uri: Option<AuthCodeRedirectUri>,
+        pkce: Option<PkceS256Challenge>,
+    ) -> Self {
+        Self {
+            client,
+            redirect_uri,
+            pkce,
+        }
+    }
+
+    /// 提示のクライアント。
+    pub fn client(&self) -> &AuthCodeClientId {
+        &self.client
+    }
+
+    /// 提示の `redirect_uri`。省略・形式違反は `None`。
+    pub fn redirect_uri(&self) -> Option<&AuthCodeRedirectUri> {
+        self.redirect_uri.as_ref()
+    }
+
+    /// 提示の PKCE（`code_verifier` の SHA-256）。省略・形式違反は `None`。
+    pub fn pkce(&self) -> Option<&PkceS256Challenge> {
+        self.pkce.as_ref()
+    }
+}
+
+impl fmt::Debug for AuthCodeBinding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AuthCodeBinding(..)")
+    }
+}
+
+/// 認可コードに結び付く付与（仮称）。発行で保存し、交換の成功で返す。`auth_time_ms` は発行の時点の値で固定し、交換では読み直さない。
+#[derive(Clone, PartialEq, Eq)]
+pub struct AuthCodeGrant {
+    id: AuthCodeGrantId,
+    client: AuthCodeClientId,
+    redirect_uri: AuthCodeRedirectUri,
+    pkce: PkceS256Challenge,
+    scope: AuthCodeScope,
+    auth_time_ms: i64,
+}
+
+impl AuthCodeGrant {
+    /// 付与の ID・クライアント・`redirect_uri`・PKCE の challenge・scope・認証時刻（UTC ミリ秒）から作る。
+    pub fn new(
+        id: AuthCodeGrantId,
+        client: AuthCodeClientId,
+        redirect_uri: AuthCodeRedirectUri,
+        pkce: PkceS256Challenge,
+        scope: AuthCodeScope,
+        auth_time_ms: i64,
+    ) -> Self {
+        Self {
+            id,
+            client,
+            redirect_uri,
+            pkce,
+            scope,
+            auth_time_ms,
+        }
+    }
+
+    /// 付与の ID。
+    pub fn id(&self) -> &AuthCodeGrantId {
+        &self.id
+    }
+
+    /// 結び付いたクライアント。
+    pub fn client(&self) -> &AuthCodeClientId {
+        &self.client
+    }
+
+    /// 結び付いた `redirect_uri`。
+    pub fn redirect_uri(&self) -> &AuthCodeRedirectUri {
+        &self.redirect_uri
+    }
+
+    /// 結び付いた PKCE の challenge。
+    pub fn pkce(&self) -> &PkceS256Challenge {
+        &self.pkce
+    }
+
+    /// 付与された scope。
+    pub fn scope(&self) -> &AuthCodeScope {
+        &self.scope
+    }
+
+    /// 認証時刻（UTC ミリ秒）。
+    pub fn auth_time_ms(&self) -> i64 {
+        self.auth_time_ms
+    }
+
+    /// 提示の値が、クライアント・`redirect_uri`・PKCE の全部で保存値と一致するときだけ真。`None` は偽。
+    ///
+    /// メモリ・偽の実装が使う。DB の実装は、消費と同じ 1 操作の中で同じ比較をする。
+    pub fn matches(&self, presented: &AuthCodeBinding) -> bool {
+        self.client == presented.client
+            && presented.redirect_uri.as_ref() == Some(&self.redirect_uri)
+            && presented.pkce.as_ref() == Some(&self.pkce)
+    }
+}
+
+impl fmt::Debug for AuthCodeGrant {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AuthCodeGrant(<redacted>)")
+    }
+}
+
 /// 発行する認可コード 1 件（仮称。欄は private）。時刻は UTC の Unix ミリ秒。
 ///
 /// 値・付与・発行した認証セッション（AUDB-11 の結び付け）・期限を持つ。`Debug` は固定の文字列で、`Clone` は実装しない。
 pub struct NewAuthCode {
     value: AuthCodeValue,
-    grant: AuthCodeGrantId,
+    grant: AuthCodeGrant,
     session: SessionId,
     expires_at_ms: i64,
 }
@@ -81,7 +309,7 @@ impl NewAuthCode {
     /// 値・付与・発行したセッション・期限から作る。
     pub fn new(
         value: AuthCodeValue,
-        grant: AuthCodeGrantId,
+        grant: AuthCodeGrant,
         session: SessionId,
         expires_at_ms: i64,
     ) -> Self {
@@ -98,8 +326,8 @@ impl NewAuthCode {
         &self.value
     }
 
-    /// 結び付く付与。
-    pub fn grant(&self) -> &AuthCodeGrantId {
+    /// 結び付く付与（クライアント・`redirect_uri`・PKCE・scope・認証時刻を含む）。
+    pub fn grant(&self) -> &AuthCodeGrant {
         &self.grant
     }
 
@@ -128,7 +356,8 @@ impl fmt::Debug for NewAuthCode {
 ///
 /// ```
 /// use fandhe_auth_core::db_contract::{
-///     AuthCodeGrantId, AuthCodeStore, AuthCodeValue, IssuedTokenSet, NewAuthCode, StoreError,
+///     AuthCodeBinding, AuthCodeGrant, AuthCodeStore, AuthCodeValue, IssuedTokenSet, NewAuthCode,
+///     StoreError,
 /// };
 /// struct Unit;
 /// impl AuthCodeStore for Unit {
@@ -141,9 +370,10 @@ impl fmt::Debug for NewAuthCode {
 ///     fn exchange_auth_code(
 ///         &self,
 ///         _code: &AuthCodeValue,
+///         _presented: &AuthCodeBinding,
 ///         _now_ms: i64,
 ///         _issued: &IssuedTokenSet,
-///     ) -> impl std::future::Future<Output = Result<AuthCodeGrantId, StoreError>> + Send {
+///     ) -> impl std::future::Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
 ///         std::future::ready(Err(StoreError::Unknown))
 ///     }
 /// }
@@ -172,9 +402,13 @@ pub trait AuthCodeStore: Send + Sync {
         code: &NewAuthCode,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
 
-    /// 認可コードを交換する（AUDB-10・AUDB-11）。成功では付与の ID を返す。
+    /// 認可コードを交換する（AUDB-10・AUDB-11・AUDB-48）。成功では発行時に保存した付与を返す。
     ///
     /// 契約:
+    /// - 提示の値（`presented`）が付与のクライアント・`redirect_uri`・PKCE の全部と一致するときだけ成功する（OPRV-32・OPRV-34。`None` は不一致）。
+    ///   比較は消費と同じ 1 操作の中で行う。未消費・期限内・セッション有効のコードで不一致なら、消費だけを確定して
+    ///   [`Rejection::AlreadyConsumed`](super::Rejection::AlreadyConsumed) で拒否し、`issued` は保存しない。その後の正しい提示も拒否で、`Unknown` にしない。
+    ///   クライアント認証の失敗は呼び出し側が先に拒否し、この操作を呼ばない（OPRV-33）。前に読んで確かめる口は足さない（AUDB-11・AUDB-15・DPOL-37）。
     /// - 成功の条件は、コードが未消費で `now_ms < expires_at_ms`、かつ結び付いた認証セッションが同じ文
     ///   （1 つの条件付き更新か 1 つのトランザクション）の中で有効（未失効で期限内）であること。
     ///   このときだけ消費済みにし、同じ単位で `issued` を「このコードの最初の交換の発行物」として保存し（系列の開始）、`Ok(grant)` を返す。
@@ -198,10 +432,13 @@ pub trait AuthCodeStore: Send + Sync {
     /// - 期限の後・セッション無効の後の再提示でも失効させること（安全側の案）。
     /// - 発行・交換・再提示の失効を HOST-11 の同じ単位の記録の対象にするか（先例は未決のまま取っていない。取ると決まれば破壊的変更）。
     /// - [`IssuedTokenSet`] の形と TASK-594 との共有。
+    /// - グラントの仮置き（TASK-609 2/8）: 提示の照合を交換の引数にする形、PKCE を必須にすること、不一致に `AlreadyConsumed` を使うこと、
+    ///   `nonce`・`state` を持たないこと。詳細は `docs/records` の TASK-609 の記録。
     fn exchange_auth_code(
         &self,
         code: &AuthCodeValue,
+        presented: &AuthCodeBinding,
         now_ms: i64,
         issued: &IssuedTokenSet,
-    ) -> impl Future<Output = Result<AuthCodeGrantId, StoreError>> + Send;
+    ) -> impl Future<Output = Result<AuthCodeGrant, StoreError>> + Send;
 }

@@ -28,13 +28,14 @@ use fandhe_auth_adapter_pg::{
     install_token_schema, install_webauthn_state_schema,
 };
 use fandhe_auth_core::db_contract::{
-    AccessTokenJti, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, ChangeKind, CredentialId,
-    DeviceRequestId, DeviceRequestStore, InvitationRedemption, InvitationStore, IssuedTokenSet,
-    NewAuthCode, NewDeviceRequest, NewRefresh, PresentedInvitation, PresentedRecoveryCode,
-    PresentedRefresh, PrincipalId, Recorded, RecoveryCodeId, RecoveryCodeStore, RefreshJti,
-    RefreshRotation, Rejection, SessionId, StoreError, TokenStore, WebauthnState, WebauthnStateId,
-    WebauthnStatePayload, WebauthnStateStore,
+    AccessTokenJti, AuthCodeGrant, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, ChangeKind,
+    CredentialId, DeviceRequestId, DeviceRequestStore, InvitationRedemption, InvitationStore,
+    IssuedTokenSet, NewAuthCode, NewDeviceRequest, NewRefresh, PresentedInvitation,
+    PresentedRecoveryCode, PresentedRefresh, PrincipalId, Recorded, RecoveryCodeId,
+    RecoveryCodeStore, RefreshJti, RefreshRotation, Rejection, SessionId, StoreError, TokenStore,
+    WebauthnState, WebauthnStateId, WebauthnStatePayload, WebauthnStateStore,
 };
+use fandhe_auth_db_tests::contract::auth_code::{binding_for, test_grant};
 use fandhe_auth_db_tests::contract::consume_once::{
     AttemptOp, CONNECTIONS_PER_PROCESS, ConsumeAttempt, ConsumeOnceTally, ConsumeOnceTarget,
     PROCESSES, classify_auth_code, classify_refresh, classify_state, judge_exactly_one,
@@ -366,7 +367,7 @@ impl Ctx {
                     return ConsumeAttempt::Failed;
                 };
                 let r = PgAuthCodeStore::new(pool)
-                    .exchange_auth_code(&v, NOW, &set)
+                    .exchange_auth_code(&v, &binding_for(&want), NOW, &set)
                     .await;
                 classify_auth_code(&r, &want)
             }),
@@ -443,8 +444,8 @@ fn session_id(sd: &str) -> SessionId {
 fn auth_code_value(sd: &str) -> Option<AuthCodeValue> {
     AuthCodeValue::new(dsecret(sd, "code", 0))
 }
-fn grant(sd: &str) -> Option<AuthCodeGrantId> {
-    AuthCodeGrantId::new(d32(sd, "grant", 0))
+fn grant(sd: &str) -> Option<AuthCodeGrant> {
+    test_grant(AuthCodeGrantId::new(d32(sd, "grant", 0))?, 5)
 }
 fn issued_set(sd: &str, g: usize) -> Option<IssuedTokenSet> {
     IssuedTokenSet::new(
