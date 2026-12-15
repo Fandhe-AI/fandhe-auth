@@ -1,6 +1,7 @@
 //! 列の型の検査と、uuid・bytea・ミリ秒の整数・text の往復を PostgreSQL 参照実装に流す（TASK-593 7/8。AUDB-36・ADB-21）。
 //! Docker が要るので `#[ignore]`。参照実装での合格は、組込み先の実装の合格・`AUDB-36` の確定に数えない（ACPT-7）。
-//! 変異 M21-2 と契約テスト一式への登録は 8/8。結果は件数と表名・列名だけで、値を出さない（SECR-23〜27）。
+//! 8/8: 一式は `contract_cases_pass_on_reference`、変異 M21-2（ミリ秒を秒に丸める）の検知は `m21_2_is_detected`。
+//! 検知も `AUDB-36` の確定に数えない（ACPT-7）。結果は件数と表名・列名だけで、値を出さない（SECR-23〜27）。
 
 use fandhe_auth_adapter_pg::{
     install_audit_schema, install_auth_code_schema, install_device_request_schema,
@@ -11,8 +12,10 @@ use fandhe_auth_adapter_pg::{
 };
 use fandhe_auth_core::db_contract::StoreError;
 use fandhe_auth_db_tests::contract::type_roundtrip::{
-    RoundTripSamples, TypeRoundTrip, judge_roundtrip, run_type_roundtrip,
+    CASE_SEED, RoundTripKind, RoundTripSamples, TypeRoundTrip, cases, judge_roundtrip,
+    run_type_roundtrip,
 };
+use fandhe_auth_db_tests::runner::{CaseOutcome, Report, run_cases};
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::{PgPool, Row};
@@ -26,6 +29,9 @@ const INSERT_BYTEA: &str = "INSERT INTO type_round_trips (seq, u, b, ms, t) \
     SELECT s, '00000000-0000-0000-0000-000000000000'::uuid, b, 0, '' FROM unnest($1::integer[], $2::bytea[]) AS x(s, b)";
 const INSERT_MILLIS: &str = "INSERT INTO type_round_trips (seq, u, b, ms, t) \
     SELECT s, '00000000-0000-0000-0000-000000000000'::uuid, ''::bytea, m, '' FROM unnest($1::integer[], $2::bigint[]) AS x(s, m)";
+/// 変異 M21-2: 書き込みで秒に丸める（整数の割り算だけ。PoC の `(t / 1000) * 1000`）。
+const INSERT_MILLIS_M21_2: &str = "INSERT INTO type_round_trips (seq, u, b, ms, t) \
+    SELECT s, '00000000-0000-0000-0000-000000000000'::uuid, ''::bytea, (m / 1000) * 1000, '' FROM unnest($1::integer[], $2::bigint[]) AS x(s, m)";
 const INSERT_TEXT: &str = "INSERT INTO type_round_trips (seq, u, b, ms, t) \
     SELECT s, '00000000-0000-0000-0000-000000000000'::uuid, ''::bytea, 0, t FROM unnest($1::integer[], $2::text[]) AS x(s, t)";
 const TRUNCATE: &str = "TRUNCATE type_round_trips";
@@ -139,6 +145,74 @@ impl TypeRoundTrip for PgRoundTrip {
         rows.iter()
             .map(|r| r.try_get(0).map_err(store_err))
             .collect()
+    }
+}
+
+/// 変異 M21-2。時刻の型の規約（AUDB-36）に意図して反するので、本番の実装に持ち込まない。
+struct M212RoundTrip {
+    inner: PgRoundTrip,
+}
+
+impl TypeRoundTrip for M212RoundTrip {
+    async fn round_trip_uuid(&self, values: &[[u8; 16]]) -> Result<Vec<[u8; 16]>, StoreError> {
+        self.inner.round_trip_uuid(values).await
+    }
+
+    async fn round_trip_bytea(&self, values: &[Vec<u8>]) -> Result<Vec<Vec<u8>>, StoreError> {
+        self.inner.round_trip_bytea(values).await
+    }
+
+    async fn round_trip_millis(&self, values: &[i64]) -> Result<Vec<i64>, StoreError> {
+        let pool = &self.inner.pool;
+        self.inner.reset().await?;
+        sqlx::query(INSERT_MILLIS_M21_2)
+            .bind(seqs(values.len()))
+            .bind(values)
+            .execute(pool)
+            .await
+            .map_err(store_err)?;
+        let rows = sqlx::query(READ_MILLIS)
+            .fetch_all(pool)
+            .await
+            .map_err(store_err)?;
+        rows.iter()
+            .map(|r| r.try_get(0).map_err(store_err))
+            .collect()
+    }
+
+    async fn round_trip_text(&self, values: &[String]) -> Result<Vec<String>, StoreError> {
+        self.inner.round_trip_text(values).await
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum M212Reading {
+    Detected,
+    Undetected,
+    /// 実測なし。検知に数えない（AUDB-6）。
+    NoMeasure,
+}
+
+fn failed_ids(r: &Report) -> Vec<&'static str> {
+    r.outcomes
+        .iter()
+        .filter(|o: &&CaseOutcome| o.failure.is_some())
+        .map(|o| o.id)
+        .collect()
+}
+
+fn read_m21_2(control: &Report, mutant: &Report, expected_millis_diff: usize) -> M212Reading {
+    if control.executed() != 4
+        || mutant.executed() != 4
+        || control.failed() != 0
+        || expected_millis_diff == 0
+    {
+        return M212Reading::NoMeasure;
+    }
+    if failed_ids(mutant) == ["ADB-21/millis"] {
+        M212Reading::Detected
+    } else {
+        M212Reading::Undetected
     }
 }
 
@@ -274,9 +348,111 @@ async fn uuid_bytea_millis_text_round_trip_10000_each() {
         .execute(&pool)
         .await
         .expect("round trip table");
-    let samples = RoundTripSamples::generate(0x5EED_0593);
+    let samples = RoundTripSamples::generate(CASE_SEED);
     let tally = run_type_roundtrip(&PgRoundTrip { pool }, &samples).await;
     if let Err(e) = judge_roundtrip(&tally) {
         panic!("round trip: {e}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn contract_cases_pass_on_reference() {
+    let (_running, pool) = connect().await;
+    sqlx::query(ROUNDTRIP_DDL)
+        .execute(&pool)
+        .await
+        .expect("round trip table");
+    let report = run_cases(
+        "pg",
+        || PgRoundTrip { pool: pool.clone() },
+        &cases::<PgRoundTrip>(),
+    )
+    .await;
+    let failures: Vec<String> = report
+        .outcomes
+        .iter()
+        .filter_map(|o| o.failure.clone())
+        .collect();
+    assert_eq!(report.executed(), 4);
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn m21_2_is_detected() {
+    let (_running, pool) = connect().await;
+    sqlx::query(ROUNDTRIP_DDL)
+        .execute(&pool)
+        .await
+        .expect("round trip table");
+    let samples = RoundTripSamples::generate(CASE_SEED);
+    let non_second = samples.millis.iter().filter(|v| *v % 1000 != 0).count();
+
+    let control = run_cases(
+        "pg",
+        || PgRoundTrip { pool: pool.clone() },
+        &cases::<PgRoundTrip>(),
+    )
+    .await;
+    let mutant_store = || M212RoundTrip {
+        inner: PgRoundTrip { pool: pool.clone() },
+    };
+    let mutant = run_cases("pg-m21-2", mutant_store, &cases::<M212RoundTrip>()).await;
+
+    // 署名: 不一致はミリ秒だけで、秒の倍数でない値の件数と等しい。
+    let t = run_type_roundtrip(&mutant_store(), &samples).await;
+    let m = t.of(RoundTripKind::MillisInt);
+    assert_eq!(m.mismatches, non_second);
+    assert_eq!((m.errored, m.returned), (0, m.sent));
+    for k in [
+        RoundTripKind::Uuid,
+        RoundTripKind::Bytea,
+        RoundTripKind::Text,
+    ] {
+        assert_eq!(t.of(k).mismatches, 0);
+    }
+    assert_eq!(
+        read_m21_2(&control, &mutant, non_second),
+        M212Reading::Detected
+    );
+}
+
+fn report(ids_failed: &[&'static str], n: usize) -> Report {
+    let all = [
+        "ADB-21/uuid",
+        "ADB-21/bytea",
+        "ADB-21/millis",
+        "ADB-21/text",
+    ];
+    Report {
+        implementation: "t",
+        outcomes: all
+            .iter()
+            .take(n)
+            .map(|id| CaseOutcome {
+                id,
+                failure: ids_failed.contains(id).then(|| "x".to_string()),
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn reading_requires_a_complete_run() {
+    let ok = report(&[], 4);
+    let millis = report(&["ADB-21/millis"], 4);
+    assert_eq!(read_m21_2(&ok, &millis, 1), M212Reading::Detected);
+    assert_eq!(
+        read_m21_2(&report(&[], 0), &millis, 1),
+        M212Reading::NoMeasure
+    );
+    assert_eq!(read_m21_2(&ok, &report(&[], 0), 1), M212Reading::NoMeasure);
+    assert_eq!(read_m21_2(&millis, &millis, 1), M212Reading::NoMeasure);
+    assert_eq!(read_m21_2(&ok, &millis, 0), M212Reading::NoMeasure);
+    assert_eq!(read_m21_2(&ok, &ok, 1), M212Reading::Undetected);
+    let other = report(&["ADB-21/uuid"], 4);
+    assert_eq!(read_m21_2(&ok, &other, 1), M212Reading::Undetected);
+    let both = report(&["ADB-21/uuid", "ADB-21/millis"], 4);
+    assert_eq!(read_m21_2(&ok, &both, 1), M212Reading::Undetected);
 }

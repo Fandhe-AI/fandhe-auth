@@ -2,7 +2,7 @@
 
 use fandhe_auth_core::db_contract::StoreError;
 use fandhe_auth_db_tests::contract::type_roundtrip::{
-    ROUNDTRIP_COUNT, RoundTripKind, RoundTripSamples, TypeRoundTrip, judge_roundtrip,
+    ROUNDTRIP_COUNT, RoundTripKind, RoundTripSamples, TypeRoundTrip, cases, judge_roundtrip,
     run_type_roundtrip,
 };
 use std::future::Future;
@@ -105,7 +105,22 @@ fn samples_cover_edges() {
     assert!(s.byteas.iter().any(|b| b.len() == 256));
     assert!(s.texts.iter().all(|t| !t.contains('\0')));
     assert!(s.texts.iter().any(|t| !t.is_ascii()));
-    // 秒に丸めると変わる値が十分ある（8/8 の変異 M21-2 を検知できる）。
+    // 秒に丸めると変わる値が十分ある（変異 M21-2（`tests/mutation/type_roundtrip_m21_2.rs`）を検知できる）。
     let non_second = s.millis.iter().filter(|v| *v % 1000 != 0).count();
     assert!(non_second >= 9_000, "{non_second}");
+}
+
+#[test]
+fn cases_table_has_four_kinds_in_order() {
+    use fandhe_auth_db_tests::runner::run_cases;
+    let table = cases::<Mem>();
+    let ids: Vec<&str> = table.iter().map(|c| c.id).collect();
+    let want: Vec<&str> = RoundTripKind::ALL.iter().map(|k| k.case_id()).collect();
+    assert_eq!(ids, want);
+    let ok = block_on(run_cases("mem", || Mem(Fault::None), &table));
+    assert_eq!((ok.executed(), ok.failed()), (4, 0));
+    for f in [Fault::Alter, Fault::Drop, Fault::Fail] {
+        let r = block_on(run_cases("mem", || Mem(f), &table));
+        assert_eq!((r.executed(), r.failed()), (4, 4));
+    }
 }

@@ -5,8 +5,12 @@
 //! - 枠が動いたことは AUDB-36 の充足・確定の根拠にしない（AUDB-6・ACPT-7）。名前は仮称。
 //! - 変異 M21-2 と `Case<S>` 表への登録は 8/8。結果は件数だけで、値を持たない（SECR-23〜27）。
 
+use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::StoreError;
 use std::future::Future;
+
+/// 表のケースが使う値の種（試験の値。要件の値ではない）。
+pub const CASE_SEED: u64 = 0x5EED_0593;
 
 /// 種ごとの往復の件数。減らす口は作らない（DPOL-30〜32）。
 pub const ROUNDTRIP_COUNT: usize = 10_000;
@@ -199,47 +203,106 @@ fn tally<T: PartialEq>(sent: &[T], got: Result<Vec<T>, StoreError>) -> KindTally
     }
 }
 
+/// 1 種を往復させて数える。
+pub async fn run_kind<S: TypeRoundTrip>(
+    store: &S,
+    samples: &RoundTripSamples,
+    kind: RoundTripKind,
+) -> KindTally {
+    match kind {
+        RoundTripKind::Uuid => tally(&samples.uuids, store.round_trip_uuid(&samples.uuids).await),
+        RoundTripKind::Bytea => tally(
+            &samples.byteas,
+            store.round_trip_bytea(&samples.byteas).await,
+        ),
+        RoundTripKind::MillisInt => tally(
+            &samples.millis,
+            store.round_trip_millis(&samples.millis).await,
+        ),
+        RoundTripKind::Text => tally(&samples.texts, store.round_trip_text(&samples.texts).await),
+    }
+}
+
 /// 4 種を往復させて数える。
 pub async fn run_type_roundtrip<S: TypeRoundTrip>(
     store: &S,
     samples: &RoundTripSamples,
 ) -> RoundTripTally {
     let mut t = RoundTripTally::default();
-    t.kinds[RoundTripKind::Uuid.index()] =
-        tally(&samples.uuids, store.round_trip_uuid(&samples.uuids).await);
-    t.kinds[RoundTripKind::Bytea.index()] = tally(
-        &samples.byteas,
-        store.round_trip_bytea(&samples.byteas).await,
-    );
-    t.kinds[RoundTripKind::MillisInt.index()] = tally(
-        &samples.millis,
-        store.round_trip_millis(&samples.millis).await,
-    );
-    t.kinds[RoundTripKind::Text.index()] =
-        tally(&samples.texts, store.round_trip_text(&samples.texts).await);
+    for kind in RoundTripKind::ALL {
+        t.kinds[kind.index()] = run_kind(store, samples, kind).await;
+    }
     t
+}
+
+/// 1 種が `ROUNDTRIP_COUNT` 件を送り、全件が戻り、不一致も誤りも 0 件のときだけ合格（AUDB-6）。理由は件数だけ。
+pub fn judge_kind(kind: RoundTripKind, k: &KindTally) -> Result<(), String> {
+    if k.sent != ROUNDTRIP_COUNT || k.returned != k.sent || k.mismatches != 0 || k.errored != 0 {
+        Err(format!(
+            "{}: sent={} returned={} mismatches={} errored={}",
+            kind.case_id(),
+            k.sent,
+            k.returned,
+            k.mismatches,
+            k.errored
+        ))
+    } else {
+        Ok(())
+    }
 }
 
 /// 4 種とも `ROUNDTRIP_COUNT` 件を送り、全件が戻り、不一致も誤りも 0 件のときだけ合格（AUDB-6）。
 pub fn judge_roundtrip(tally: &RoundTripTally) -> Result<(), String> {
-    let mut bad = Vec::new();
-    for kind in RoundTripKind::ALL {
-        let k = tally.of(kind);
-        if k.sent != ROUNDTRIP_COUNT || k.returned != k.sent || k.mismatches != 0 || k.errored != 0
-        {
-            bad.push(format!(
-                "{}: sent={} returned={} mismatches={} errored={}",
-                kind.case_id(),
-                k.sent,
-                k.returned,
-                k.mismatches,
-                k.errored
-            ));
-        }
-    }
+    let bad: Vec<String> = RoundTripKind::ALL
+        .iter()
+        .filter_map(|&kind| judge_kind(kind, &tally.of(kind)).err())
+        .collect();
     if bad.is_empty() {
         Ok(())
     } else {
         Err(bad.join("; "))
     }
+}
+
+fn run_one<S: TypeRoundTrip + Sync>(s: &S, kind: RoundTripKind) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let samples = RoundTripSamples::generate(CASE_SEED);
+        let t = run_kind(s, &samples, kind).await;
+        judge_kind(kind, &t)
+    })
+}
+
+fn run_uuid<S: TypeRoundTrip + Sync>(s: &S) -> CaseFuture<'_> {
+    run_one(s, RoundTripKind::Uuid)
+}
+fn run_bytea<S: TypeRoundTrip + Sync>(s: &S) -> CaseFuture<'_> {
+    run_one(s, RoundTripKind::Bytea)
+}
+fn run_millis<S: TypeRoundTrip + Sync>(s: &S) -> CaseFuture<'_> {
+    run_one(s, RoundTripKind::MillisInt)
+}
+fn run_text<S: TypeRoundTrip + Sync>(s: &S) -> CaseFuture<'_> {
+    run_one(s, RoundTripKind::Text)
+}
+
+/// 型の往復のケース表（`RoundTripKind::ALL` の順に 4 件。AUDB-36）。
+pub fn cases<S: TypeRoundTrip + Sync>() -> Vec<Case<S>> {
+    vec![
+        Case {
+            id: RoundTripKind::Uuid.case_id(),
+            run: run_uuid::<S>,
+        },
+        Case {
+            id: RoundTripKind::Bytea.case_id(),
+            run: run_bytea::<S>,
+        },
+        Case {
+            id: RoundTripKind::MillisInt.case_id(),
+            run: run_millis::<S>,
+        },
+        Case {
+            id: RoundTripKind::Text.case_id(),
+            run: run_text::<S>,
+        },
+    ]
 }
