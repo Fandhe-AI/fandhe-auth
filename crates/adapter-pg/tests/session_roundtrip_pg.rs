@@ -64,6 +64,12 @@ fn statement_lines(container: &str) -> Vec<String> {
         .args(["logs", container])
         .output()
         .expect("docker logs");
+    // 標準エラーの本文は出さない（SECR-23・SECR-24）。
+    assert!(
+        out.status.success(),
+        "docker logs failed: status={}",
+        out.status
+    );
     String::from_utf8_lossy(&out.stderr)
         .lines()
         .filter(|l| l.contains("LOG:  execute ") || l.contains("LOG:  statement: "))
@@ -136,9 +142,8 @@ async fn round_trips_drop_from_three_to_two() {
 
     let me = PrincipalId::new(vec![1; 8]).expect("principal");
     seeds.seed_principal(&me).await.expect("p");
-    let secret = SecretString::new(common::rand_secret());
     let presented =
-        PresentedSession::new(SecretString::new(secret.expose().to_owned())).expect("presented");
+        PresentedSession::new(SecretString::new(common::rand_secret())).expect("presented");
     let id = sessions.session_id_for_presented(&presented);
     sessions
         .seed_session(&id, 100, 90, 1_000)
@@ -186,7 +191,12 @@ async fn round_trips_drop_from_three_to_two() {
     marker(&pool, "SELECT 'fa-task625-end-new'").await;
     marker(&pool, "RESET log_statement").await;
 
-    // 窓の外（log off）。数に入らないことを総数で確かめる。
+    // 窓の外（log off）。ログの到達を待たず、設定が none に戻ったことを直接確かめる。
+    let mode: String = sqlx::query_scalar("SHOW log_statement")
+        .fetch_one(&pool)
+        .await
+        .expect("show");
+    assert_eq!(mode, "none");
     for _ in 0..OUTSIDE_REQUESTS {
         new_request().await;
     }
