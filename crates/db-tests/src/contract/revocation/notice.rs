@@ -440,12 +440,19 @@ fn normal_paths<
                     .count_revocation_effects(&fx)
                     .await
                     .map_err(|_| read())?;
-                // 本人の 2 回目は記録の件数が増えてよい（参照実装の現在の振る舞い。trait は記録に触れない）。
-                let same = RevocationEffects {
-                    records: first.records,
-                    ..second
+                // 本人の 2 回目だけ記録の件数が増えてよい（参照実装の現在の振る舞い。AUDB-6）。
+                // 拒否の 3 種別は記録も含めて不変（THRT-25・AUDB-62）。
+                let unchanged = match kind {
+                    RevocationTargetKind::Principal => {
+                        RevocationEffects {
+                            records: first.records,
+                            ..second
+                        } == first
+                            && second.records >= first.records
+                    }
+                    _ => second == first,
                 };
-                if same != first {
+                if !unchanged {
                     return Err(format!("{label}: second revoke changed rows"));
                 }
             }
