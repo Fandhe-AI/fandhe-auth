@@ -6,8 +6,9 @@ use std::net::IpAddr;
 
 use fandhe_auth_adapter_pg::{PgAuditStore, install_audit_schema};
 use fandhe_auth_core::db_contract::{
-    AuditActor, AuditKind, AuditSource, AuditStore, AuditTarget, CredentialId, DeviceRequestId,
-    NewAuditEntry, PrincipalId, SigningKeyId, StoreError,
+    AuditActor, AuditAuthnEventId, AuditClientId, AuditIssuance, AuditKind, AuditSid, AuditSource,
+    AuditStore, AuditTarget, CredentialId, DeviceRequestId, NewAuditEntry, PrincipalId,
+    SigningKeyId, StoreError,
 };
 use fandhe_auth_db_tests::contract::{
     self,
@@ -86,6 +87,20 @@ fn to_entry(r: &PgRow) -> Result<ReadBackAuditEntry, StoreError> {
         (Some(p), c) => e = e.with_source(AuditSource::new(p, c)),
         (None, Some(_)) => return Err(StoreError::Unknown),
     }
+    let ic: Option<Vec<u8>> = r.try_get("issuance_client").map_err(u)?;
+    let is: Option<Vec<u8>> = r.try_get("issuance_sid").map_err(u)?;
+    let ie: Option<Vec<u8>> = r.try_get("issuance_auth_event").map_err(u)?;
+    match (ic, is, ie) {
+        (None, None, None) => {}
+        (Some(c), Some(s), Some(v)) => {
+            e = e.with_issuance(AuditIssuance::new(
+                AuditClientId::new(c).ok_or(StoreError::Unknown)?,
+                AuditSid::new(s).ok_or(StoreError::Unknown)?,
+                AuditAuthnEventId::new(v).ok_or(StoreError::Unknown)?,
+            ));
+        }
+        _ => return Err(StoreError::Unknown),
+    }
     Ok(e)
 }
 
@@ -98,7 +113,8 @@ impl AuditReadBack for Store {
         async move {
             let rows = sqlx::query(concat!(
                 "SELECT kind, actor_kind, actor_id, target_kind, target_id, detail, ",
-                "host(source_peer) AS peer, host(source_client) AS client, at_ms ",
+                "host(source_peer) AS peer, host(source_client) AS client, ",
+                "issuance_client, issuance_sid, issuance_auth_event, at_ms ",
                 "FROM audit_entries WHERE kind = $1 ORDER BY id",
             ))
             .bind(kind.as_str())
@@ -152,7 +168,8 @@ async fn audit_append_cases_pass_on_the_reference_implementation() {
         "SELECT count(*) FROM audit_entries WHERE kind = $1 AND at_ms = 0 ",
         "AND actor_kind IS NULL AND actor_id IS NULL AND target_kind IS NULL ",
         "AND target_id IS NULL AND detail IS NULL AND source_peer IS NULL ",
-        "AND source_client IS NULL",
+        "AND source_client IS NULL AND issuance_client IS NULL ",
+        "AND issuance_sid IS NULL AND issuance_auth_event IS NULL",
     ))
     .bind(missing[0].kind().as_str())
     .fetch_one(&pool)

@@ -6,8 +6,9 @@
 
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    AuditActor, AuditDetail, AuditKind, AuditSource, AuditStore, AuditTarget, CredentialId,
-    DeviceRequestId, NewAuditEntry, PrincipalId, SigningKeyId, StoreError,
+    AuditActor, AuditAuthnEventId, AuditClientId, AuditDetail, AuditIssuance, AuditKind, AuditSid,
+    AuditSource, AuditStore, AuditTarget, CredentialId, DeviceRequestId, NewAuditEntry,
+    PrincipalId, SigningKeyId, StoreError,
 };
 use std::future::Future;
 
@@ -25,6 +26,7 @@ pub struct ReadBackAuditEntry {
     target: Option<AuditTarget>,
     detail: Option<String>,
     source: Option<AuditSource>,
+    issuance: Option<AuditIssuance>,
     at_ms: i64,
 }
 
@@ -37,6 +39,7 @@ impl ReadBackAuditEntry {
             target: None,
             detail: None,
             source: None,
+            issuance: None,
             at_ms,
         }
     }
@@ -69,6 +72,13 @@ impl ReadBackAuditEntry {
         self
     }
 
+    /// 発行の 3 項目を付ける。
+    #[must_use]
+    pub fn with_issuance(mut self, issuance: AuditIssuance) -> Self {
+        self.issuance = Some(issuance);
+        self
+    }
+
     /// 種別のコード。
     pub fn kind(&self) -> &str {
         &self.kind
@@ -94,6 +104,11 @@ impl ReadBackAuditEntry {
         self.source.as_ref()
     }
 
+    /// 発行の 3 項目。
+    pub fn issuance(&self) -> Option<&AuditIssuance> {
+        self.issuance.as_ref()
+    }
+
     /// 時刻（UTC Unix ミリ秒）。
     pub fn at_ms(&self) -> i64 {
         self.at_ms
@@ -108,6 +123,7 @@ impl From<&NewAuditEntry> for ReadBackAuditEntry {
             target: e.target().cloned(),
             detail: e.detail().map(|d| d.as_str().to_owned()),
             source: e.source().cloned(),
+            issuance: e.issuance().cloned(),
             at_ms: e.at_ms(),
         }
     }
@@ -189,6 +205,15 @@ fn src(peer: &str, client: Option<&str>) -> AuditSource {
     )
 }
 
+/// 発行の 3 項目（件ごとにバイト列を変える。試験の値）。
+fn issuance(n: u8) -> AuditIssuance {
+    AuditIssuance::new(
+        AuditClientId::new(vec![0x10, n]).expect("id"),
+        AuditSid::new(vec![0x20, n]).expect("id"),
+        AuditAuthnEventId::new(vec![0x30, n]).expect("id"),
+    )
+}
+
 /// 全ての欄を持つ追記（対象の 4 種を 1 件ずつ、IPv6 の接続元を 1 件。試験の値）。
 pub fn fields_entries() -> Vec<NewAuditEntry> {
     let targets = [
@@ -206,6 +231,7 @@ pub fn fields_entries() -> Vec<NewAuditEntry> {
                 .with_target(t)
                 .with_detail(DETAIL)
                 .with_source(src("192.0.2.7", Some("198.51.100.9")))
+                .with_issuance(issuance(i as u8))
         })
         .collect();
     out.push(
@@ -213,7 +239,8 @@ pub fn fields_entries() -> Vec<NewAuditEntry> {
             .with_actor(AuditActor::Principal(principal()))
             .with_target(AuditTarget::Principal(principal()))
             .with_detail(DETAIL)
-            .with_source(src("2001:db8::1", Some("2001:db8::2"))),
+            .with_source(src("2001:db8::1", Some("2001:db8::2")))
+            .with_issuance(issuance(9)),
     );
     out
 }
@@ -231,6 +258,10 @@ pub fn missing_entries() -> Vec<NewAuditEntry> {
         NewAuditEntry::new(k, 4)
             .with_actor(AuditActor::Principal(principal()))
             .with_source(src("192.0.2.9", Some("198.51.100.10"))),
+        NewAuditEntry::new(k, 5).with_issuance(issuance(1)),
+        NewAuditEntry::new(k, 6)
+            .with_actor(AuditActor::Principal(principal()))
+            .with_issuance(issuance(2)),
     ]
 }
 
@@ -272,6 +303,9 @@ fn diff(a: &ReadBackAuditEntry, b: &ReadBackAuditEntry) -> Vec<&'static str> {
     }
     if a.source != b.source {
         v.push("source");
+    }
+    if a.issuance != b.issuance {
+        v.push("issuance");
     }
     if a.at_ms != b.at_ms {
         v.push("at_ms");
@@ -424,6 +458,9 @@ fn rekind(e: &NewAuditEntry, kind: AuditKind) -> NewAuditEntry {
     }
     if let Some(s) = e.source() {
         n = n.with_source(s.clone());
+    }
+    if let Some(i) = e.issuance() {
+        n = n.with_issuance(i.clone());
     }
     n
 }

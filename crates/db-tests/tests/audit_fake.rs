@@ -29,6 +29,8 @@ enum Mode {
     DropsClient,
     /// 対象を落とす。
     DropsTarget,
+    /// 発行の 3 項目を落とす。
+    DropsIssuance,
     /// 欠けた詳細を固定のコードで埋める。
     FillsDetail,
     /// actor の無い追記を拒む。
@@ -53,6 +55,11 @@ fn stored(mode: Mode, e: &NewAuditEntry) -> ReadBackAuditEntry {
         && !matches!(mode, Mode::DropsTarget)
     {
         r = r.with_target(t.clone());
+    }
+    if let Some(i) = e.issuance()
+        && !matches!(mode, Mode::DropsIssuance)
+    {
+        r = r.with_issuance(i.clone());
     }
     match (e.detail(), mode) {
         (Some(d), _) => r = r.with_detail(d.as_str()),
@@ -129,6 +136,7 @@ fn correct_fake_passes_both_cases() {
 fn mutants_fail_the_case_they_hit() {
     assert_eq!(failed(&run(Mode::DropsClient)), [true, true]);
     assert_eq!(failed(&run(Mode::DropsTarget)), [true, true]);
+    assert_eq!(failed(&run(Mode::DropsIssuance)), [true, true]);
     assert_eq!(failed(&run(Mode::FillsDetail)), [false, true]);
     assert_eq!(failed(&run(Mode::RejectsWithoutActor)), [false, true]);
     assert_eq!(failed(&run(Mode::Retryable)), [true, true]);
