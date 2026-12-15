@@ -140,6 +140,30 @@ spec の本文は写さず ID で引く。基準は pin 済みの spec の `287e
 
 ## 3/8（#1524）
 
+認可要求の保留の契約の操作と参照実装を足した。名前・形はすべて仮称で、下の仮置きは決定ではなく、人の確認待ち（ACPT-7）。
+
+### 足したもの
+
+- core（`crates/core/src/db_contract/pending_authz.rs`）: `PendingAuthzStore`（16 個目の領域 trait）。操作は `hold_pending_authz`（数えることと保存を 1 単位で行う）・`find_pending_authz`（消費しない読み）・`resume_pending_authz`（一度だけの消費）・`purge_expired_pending_authz`。
+- 型: `PendingAuthzKey`・`PendingAuthzNonce`・`PendingAuthzState`（秘密値の型で包む）・`PendingAuthzPrompt`・`PendingAuthzRequest`・`NewPendingAuthz`・`HeldPendingAuthz`・`PendingAuthzCapacity`（0 を表せず、既定値なし）。`Debug` は固定の文字列。
+- `Rejection::CapacityReached` を足した（`Rejection` は `non_exhaustive`。数えて列挙する試験を 5 種に直した）。
+- 契約テスト（`crates/db-tests/src/contract/pending_authz.rs`）: 5 件（往復・find 後の再開が 1 回だけ・期限の境界・上限・掃除）。64 本の同時の再開と保存を含む。偽の実装は正しい版の合格と 4 種の壊れた版の検知（上限なし・再開が消さない・期限の境界のずれ・nonce の欠落）を確かめる。
+- 参照実装（`crates/adapter-pg`）: 表 `pending_authz_requests`。鍵は鍵なしの SHA-256 だけを保存する。保存は 1 つのトランザクションの中で advisory lock を取り、数えて挿入する 1 文を実行する。再開は期限内のときだけ消して返す 1 文の `DELETE ... RETURNING`。
+
+### 仮置き（人の確認待ち）
+
+- `find` と `resume` を分ける（画面の分岐の前に読む口と、コードを出す判断に使う消費の口。`OPRV-23`）。コードを出す判断は `resume` の戻り値でする。
+- 上限 N は引数で受け、期限切れで未掃除の行も数える。N と保留の期限 T の値は置かない。
+- `PendingAuthzNonce`・`PendingAuthzState` を秘密値の型で包む（安全側。一覧に載るかは未決）。PKCE は必須。
+- 再開で行を消す（印を付けるのでなく）。同じ鍵の再保存は `AlreadyRegistered`。
+- `CapacityReached` を `Rejection` に足すかと、全ての名前は未決。
+
+### 申し送り
+
+- 実際の N での上限の試験・掃除のジョブ・送信元ごとの計数・`T ≥ PKEY-12` の検査は未着手（組込み先の前段・設定の検査の担当を含む）。
+- 読んでから書く形の変異（分割した読み書き）の検知は未着手。8/8 で扱う。
+- 参照実装の合格は組込み先の合格に数えず、`AUDB-48`・`OPRV-17`・`OPRV-23`・`OPRV-24` を確定にしない（`ACPT-7`・`CG-2`）。
+
 ## 4/8（#1525）
 
 ## 5/8（#1526）

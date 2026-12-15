@@ -381,8 +381,8 @@ fn audb_scan_is_not_vacuous() {
         .iter()
         .map(|(_, s)| s.matches("pub trait ").count())
         .sum();
-    // 14 の領域（TASK-584）に AUDB-83 の ExternalStore（TASK-800 2/6）と、復旧の開始と完了の RecoveryFlowStore（TASK-621 2/6）を足して 16。
-    assert_eq!(traits, 16, "pub trait の数が 16 ではない");
+    // 14 の領域（TASK-584）に ExternalStore（TASK-800 2/6）・PendingAuthzStore（TASK-609 3/8）・RecoveryFlowStore（TASK-621 2/6）を足して 17。
+    assert_eq!(traits, 17, "pub trait の数が 17 ではない");
 }
 
 #[test]

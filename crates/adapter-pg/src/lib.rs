@@ -12,9 +12,10 @@
 //! refresh の回転の参照実装も同じ crate に置く（TASK-594 2/6。AUDB-17）。再利用の検知・系列の失効・失効の通知の記録（#780）と失敗の注入（3/6）は実装済み。通知の宛先と内容は未充足。
 //! 追加した操作（復旧コードの所有者・失効・再発行、再招待、登録の冪等、再認証・スコープ、連絡先・role）の参照実装も同じ crate に置く（TASK-610 5/8。AUDB-49。検討中のまま）。契約テストは #840・#841、一連の流れの結果は `docs/records/task-610-profile-ops.md`（#842）。
 //! 復旧の開始と完了の参照実装も同じ crate に置く（TASK-621 2/6。AUDB-54。検討中のまま）。
+//! 認可要求の保留の参照実装も同じ crate に置く（TASK-609 3/8。AUDB-48）。
 //! 再試行の扱いの分類も同じ crate に置く（TASK-605 1/8。AUDB-29。値は持たない）。
 //! 上限つきで最初から再試行するループも同じ crate に置く（TASK-605 2/8。AUDB-29。値は持たない）。
-//! この実装の合格は組込み先の実装の合格に数えず、AUDB-8・AUDB-9・AUDB-10・AUDB-11・AUDB-12・AUDB-13・AUDB-14・AUDB-17・AUDB-18・AUDB-21・AUDB-22・AUDB-24・AUDB-28・AUDB-29・AUDB-49・AUDB-50・AUDB-54・AUDB-59 の確定にもならない（ACPT-7）。
+//! この実装の合格は組込み先の実装の合格に数えず、AUDB-8・AUDB-9・AUDB-10・AUDB-11・AUDB-12・AUDB-13・AUDB-14・AUDB-17・AUDB-18・AUDB-21・AUDB-22・AUDB-24・AUDB-28・AUDB-29・AUDB-48・AUDB-49・AUDB-50・AUDB-54・AUDB-59 の確定にもならない（ACPT-7）。
 
 #![forbid(unsafe_code)]
 
@@ -24,6 +25,7 @@ mod credential;
 mod device_request;
 mod invitation;
 mod issuance;
+mod pending_authz;
 mod principal;
 mod recovery_code;
 mod recovery_flow;
@@ -43,6 +45,7 @@ pub use device_request::{PgDeviceRequestStore, install_device_request_schema};
 pub use invitation::InvitationFault;
 pub use invitation::{PgInvitationStore, install_invitation_schema};
 pub use issuance::{PgIssuanceStore, install_issuance_schema};
+pub use pending_authz::{PgPendingAuthzStore, install_pending_authz_schema};
 pub use principal::{PgPrincipalStore, install_principal_schema};
 pub use recovery_code::{
     PgRecoveryCodeStore, consume_recovery_code_in, install_recovery_code_schema,
@@ -95,6 +98,7 @@ mod ddl_time_columns {
         invitation::CHANGE_RECORDS_SCHEMA,
         issuance::SCHEMA,
         issuance::RECORD_SCHEMA,
+        pending_authz::SCHEMA,
         principal::CONTACTS_SCHEMA,
         principal::ROLES_SCHEMA,
         recovery_code::SCHEMA,
