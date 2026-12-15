@@ -7,8 +7,8 @@ use fandhe_auth_core::db_contract::{
     TokenStore,
 };
 use fandhe_auth_db_tests::contract::token::concurrent::{
-    ConcurrentPresentConfig, DEFAULT_TRIALS, Parallelism, check_revocation_records, present_all,
-    present_and_judge_all, present_once, trial_jtis,
+    ConcurrentPresentConfig, DEFAULT_TRIALS, Parallelism, check_relogin_required,
+    check_revocation_records, present_all, present_and_judge_all, present_once, trial_jtis,
 };
 use fandhe_auth_db_tests::contract::token::{
     RefreshReuseEffects, RefreshReuseReadBack, RefreshSeed,
@@ -402,4 +402,18 @@ fn below_contract_scale_is_not_a_verdict() {
     let fake = Fake::new(Mode::Normal);
     let report = block_on(present_and_judge_all(&fake, cfg(Parallelism::Two, 5))).expect("run");
     assert!(report.verdict().is_err());
+}
+
+#[test]
+fn relogin_check_detects_missing_storage_and_remaining_active() {
+    // stored != 2: 何も提示していない（保存が 0 件）。
+    let fake = Fake::new(Mode::Normal);
+    let c = cfg(Parallelism::Two, 1);
+    let e = block_on(check_relogin_required(&fake, &c, 0)).expect_err("stored");
+    assert!(e.contains("stored count"), "{e}");
+    // active != 0: 負けを再利用と返すが系列を失効しない。
+    let fake = Fake::new(Mode::ReuseWithoutRevoke);
+    block_on(present_once(&fake, &c, 0)).expect("once");
+    let e = block_on(check_relogin_required(&fake, &c, 0)).expect_err("active");
+    assert!(e.contains("active refresh remains"), "{e}");
 }

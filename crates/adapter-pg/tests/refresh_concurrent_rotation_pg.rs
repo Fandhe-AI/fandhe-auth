@@ -7,15 +7,12 @@
 
 use fandhe_auth_adapter_pg::{PgTokenStore, install_token_schema};
 use fandhe_auth_core::db_contract::{
-    NewRefresh, Recorded, RefreshJti, RefreshRotation, RefreshRotationOutcome, StoreError,
-    TokenStore,
+    NewRefresh, Recorded, RefreshJti, RefreshLineageRevocation, RefreshRotation,
+    RefreshRotationOutcome, StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::token::{
     RefreshReuseEffects, RefreshReuseReadBack, RefreshSeed,
-    concurrent::{
-        ConcurrentPresentConfig, Parallelism, check_relogin_required, check_revocation_records,
-        judge_exactly_one_rotation, present_once,
-    },
+    concurrent::{ConcurrentPresentConfig, Parallelism, present_and_judge_once},
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use sqlx::PgPool;
@@ -46,6 +43,13 @@ impl TokenStore for Store {
         rotation: Recorded<RefreshRotation>,
     ) -> impl Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
         self.inner.rotate_refresh(rotation)
+    }
+
+    fn revoke_refresh_lineage(
+        &self,
+        revocation: Recorded<RefreshLineageRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.revoke_refresh_lineage(revocation)
     }
 }
 
@@ -148,13 +152,7 @@ async fn exactly_one_rotation_and_relogin_at_both_widths() {
         let config = ConcurrentPresentConfig::new(p);
         let mut relogin = 0u32;
         for t in 0..config.trials() {
-            let one = async {
-                let tally = present_once(&store, &config, t).await?;
-                judge_exactly_one_rotation(&config, t, &tally)?;
-                check_revocation_records(&store, &config, t, &tally).await?;
-                check_relogin_required(&store, &config, t).await
-            };
-            tokio::time::timeout(WAIT_LIMIT, one)
+            tokio::time::timeout(WAIT_LIMIT, present_and_judge_once(&store, &config, t))
                 .await
                 .expect("within wait limit")
                 .unwrap_or_else(|e| panic!("{e}"));
