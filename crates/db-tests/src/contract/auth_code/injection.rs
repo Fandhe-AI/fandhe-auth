@@ -106,7 +106,7 @@ async fn state<S: AuthCodeIssuedReadBack + AuthCodeRecordReadBack>(
     stage: &str,
     at: ExchangeInjection,
     attempt: usize,
-) -> Result<(usize, usize, RecordCounts), String> {
+) -> Result<(usize, usize, usize, RecordCounts), String> {
     let fail = |what: &str| format!("{at:?} attempt {attempt} {stage}: {what} read back failed");
     let issued = store
         .count_issued(value)
@@ -116,7 +116,12 @@ async fn state<S: AuthCodeIssuedReadBack + AuthCodeRecordReadBack>(
         .count_records(value)
         .await
         .map_err(|_| fail("records"))?;
-    Ok((issued.stored, issued.live_refresh, records))
+    Ok((
+        issued.stored,
+        issued.live_refresh,
+        issued.live_access_jti,
+        records,
+    ))
 }
 
 /// 成功の経路: 注入で失敗しても、発行物 0・発行の記録 0・失効の記録 0（「発行だけ」「記録だけ」が 0 件）。
@@ -147,11 +152,11 @@ fn issue_path<
                 if !injected(&r) {
                     return Err(format!("{at:?} attempt {attempt}: injection not effective"));
                 }
-                let (stored, live, rec) =
+                let (stored, live, jti, rec) =
                     state(store, &seeded.value, "after fault", at, attempt).await?;
-                if (stored, live, rec.issuance, rec.revocation) != (0, 0, 0, 0) {
+                if (stored, live, jti, rec.issuance, rec.revocation) != (0, 0, 0, 0, 0) {
                     return Err(format!(
-                        "{at:?} attempt {attempt}: stored={stored} live={live} issuance_records={} revocation_records={} of 0",
+                        "{at:?} attempt {attempt}: stored={stored} live={live} access_jti={jti} issuance_records={} revocation_records={} of 0",
                         rec.issuance, rec.revocation
                     ));
                 }
@@ -167,10 +172,11 @@ fn issue_path<
                 if !matches!(&ok, Ok(g) if *g == seeded.grant) {
                     return Err(format!("{at:?} attempt {attempt}: retry exchange not ok"));
                 }
-                let (stored, live, rec) = state(store, &seeded.value, "retry", at, attempt).await?;
-                if (stored, live, rec.issuance, rec.revocation) != (1, 1, 1, 0) {
+                let (stored, live, jti, rec) =
+                    state(store, &seeded.value, "retry", at, attempt).await?;
+                if (stored, live, jti, rec.issuance, rec.revocation) != (1, 1, 1, 1, 0) {
                     return Err(format!(
-                        "{at:?} attempt {attempt} retry: stored={stored} live={live} issuance_records={} revocation_records={}",
+                        "{at:?} attempt {attempt} retry: stored={stored} live={live} access_jti={jti} issuance_records={} revocation_records={}",
                         rec.issuance, rec.revocation
                     ));
                 }
@@ -220,11 +226,11 @@ fn replay_path<
                 if !injected(&r) {
                     return Err(format!("{at:?} attempt {attempt}: injection not effective"));
                 }
-                let (stored, live, rec) =
+                let (stored, live, jti, rec) =
                     state(store, &seeded.value, "after fault", at, attempt).await?;
-                if (stored, live, rec.issuance, rec.revocation) != (1, 1, 1, 0) {
+                if (stored, live, jti, rec.issuance, rec.revocation) != (1, 1, 1, 1, 0) {
                     return Err(format!(
-                        "{at:?} attempt {attempt}: stored={stored} live={live} issuance_records={} revocation_records={} of (1,1,1,0)",
+                        "{at:?} attempt {attempt}: stored={stored} live={live} access_jti={jti} issuance_records={} revocation_records={} of (1,1,1,1,0)",
                         rec.issuance, rec.revocation
                     ));
                 }
@@ -242,11 +248,11 @@ fn replay_path<
                         "{at:?} attempt {attempt}: replay not already_consumed"
                     ));
                 }
-                let (stored, live, rec) =
+                let (stored, live, jti, rec) =
                     state(store, &seeded.value, "replay", at, attempt).await?;
-                if (stored, live, rec.issuance, rec.revocation) != (1, 0, 1, 1) {
+                if (stored, live, jti, rec.issuance, rec.revocation) != (1, 0, 0, 1, 1) {
                     return Err(format!(
-                        "{at:?} attempt {attempt} replay: stored={stored} live={live} issuance_records={} revocation_records={}",
+                        "{at:?} attempt {attempt} replay: stored={stored} live={live} access_jti={jti} issuance_records={} revocation_records={}",
                         rec.issuance, rec.revocation
                     ));
                 }

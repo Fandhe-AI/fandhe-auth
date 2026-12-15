@@ -100,6 +100,7 @@ description: >
   - `crates/db-tests/src/contract/auth_code.rs` の `Seeded`（非公開。`SecretString` を包む `AuthCodeValue` を `value` に、`SessionId`（`SecretString` を包む）を `session` に持つ試験専用の入れ物。同時交換と再提示の契約テストで発行したコードを保持する。TASK-589・SECR-10・SECR-29・SECR-32）
   - `crates/db-tests/tests/auth_code_concurrent.rs` の `Entry`・`Fake`（`Entry` は `SecretString` を持つ試験専用の模擬の行、`Fake` は `Entry` を持つ模擬の保存先。非公開で `Debug` は実装しない。TASK-589・SECR-10・SECR-29・SECR-32）
   - `crates/db-tests/tests/auth_code_injection_fake.rs` の `Entry`・`Fake`（`Entry` は `SecretString` を持つ試験専用の模擬の行、`Fake` は `Entry` を持つ模擬の保存先。非公開で `Debug` は実装しない。TASK-619・SECR-10・SECR-29・SECR-32）
+  - `fandhe-auth-adapter-pg` の `Seeded`（`crates/adapter-pg/tests/auth_code_injection_pg.rs`。試験の非公開の型。`SecretString` を包む `AuthCodeValue` を `value` に持つ試験専用の入れ物。`Debug` は実装しない。TASK-619 3/4・SECR-10・SECR-29・SECR-32）
   - `crates/db-tests/tests/auth_code_session_validity.rs` の `Session`・`Code`・`State`・`Fake`（`Session`・`Code` は `SecretString` を持つ試験専用の模擬の行、`State` は両方の行を持ち、`Fake` は `State` を持つ模擬の保存先。非公開で `Debug` は実装しない。TASK-589・SECR-10・SECR-29・SECR-32）
   - `crates/db-tests/tests/mutation/auth_code_m3.rs` の `SessionRow`・`CodeRow`・`State`・`Sim`（`SecretString` を持つ試験専用の模擬の行と保存先。非公開で `Debug` は実装しない。TASK-589 7/8・SECR-10・SECR-29・SECR-32）
   - `fandhe-auth-db-tests` の `NoticeFixture`（`crates/db-tests/src/contract/revocation/notice.rs`。公開。`SessionId` を 2 件持つ試験専用の入れ物で、欄は private。`Debug` は固定の文字列。TASK-602・SECR-10・SECR-29・SECR-32）
