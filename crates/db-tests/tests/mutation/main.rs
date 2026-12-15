@@ -20,6 +20,7 @@
 //! refresh の M9-1・M10-1 は `token_m9_m10`（TASK-594 6/6）。
 //! consume_once の M7-1 のモデルは `consume_once_m7_1`（TASK-593 3/8。本命は adapter-pg の複数プロセスの試験）。
 //! 期限判定の M8-1 のモデルは `expiry_m8_1`（TASK-593 6/8。本命は adapter-pg の `expiry_boundary_pg`）。
+//! refresh の同時提示の M11-1 のモデルは `refresh_concurrent_m11_1`（TASK-595 6/8。本命は adapter-pg の `refresh_concurrent_m11_1_pg`）。
 //! 型の往復の M21-2 のモデルは `type_roundtrip_m21_2`（TASK-593 8/8。本命は adapter-pg の `type_roundtrip_pg`）。
 
 mod audit_failure_m23_1;
@@ -36,6 +37,7 @@ mod invitation_m6_1;
 mod issuance_m15_1;
 mod outbox_lease_m14;
 mod recovery_code_m4_1;
+mod refresh_concurrent_m11_1;
 mod revocation_notice_m13_1;
 mod separate_autocommit;
 mod session_a_c1;

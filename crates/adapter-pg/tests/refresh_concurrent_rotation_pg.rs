@@ -3,112 +3,22 @@
 //! Docker が要るので `#[ignore]`（`make it-db`）。分離レベルは既定（READ COMMITTED）。
 //!
 //! 試行回数は試験の値で要件の値ではない（AUDB-23）。出力は件数・並列数だけ（SECR-23〜27）。
-//! デッドロック 0 件は 6/8、計測は 7/8。参照実装の合格は `AUDB-19` の確定にも組込み先の合格にも数えない（ACPT-7）。
+//! デッドロック 0 件は `refresh_deadlock_free_pg`、M11-1 は `refresh_concurrent_m11_1_pg`（6/8）、計測は 7/8。参照実装の合格は `AUDB-19` の確定にも組込み先の合格にも数えない（ACPT-7）。
 
-use fandhe_auth_adapter_pg::{PgTokenStore, install_token_schema};
-use fandhe_auth_core::db_contract::{
-    NewRefresh, Recorded, RefreshJti, RefreshLineageRevocation, RefreshRotation,
-    RefreshRotationOutcome, StoreError, TokenStore,
-};
-use fandhe_auth_db_tests::contract::token::{
-    RefreshReuseEffects, RefreshReuseReadBack, RefreshSeed,
-    concurrent::{ConcurrentPresentConfig, Parallelism, present_and_judge_once},
+use fandhe_auth_adapter_pg::install_token_schema;
+use fandhe_auth_db_tests::contract::token::concurrent::{
+    ConcurrentPresentConfig, Parallelism, present_and_judge_once,
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
+mod common;
+
+use common::refresh::Store;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
-use std::future::Future;
 use std::time::Duration;
 
 const WAIT_LIMIT: Duration = Duration::from_secs(300);
 const POOL: u32 = 70;
-
-struct Store {
-    inner: PgTokenStore,
-    pool: PgPool,
-}
-
-impl Store {
-    fn new(pool: &PgPool) -> Self {
-        Self {
-            inner: PgTokenStore::new(pool.clone()),
-            pool: pool.clone(),
-        }
-    }
-}
-
-impl TokenStore for Store {
-    fn rotate_refresh(
-        &self,
-        rotation: Recorded<RefreshRotation>,
-    ) -> impl Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
-        self.inner.rotate_refresh(rotation)
-    }
-
-    fn revoke_refresh_lineage(
-        &self,
-        revocation: Recorded<RefreshLineageRevocation>,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        self.inner.revoke_refresh_lineage(revocation)
-    }
-}
-
-impl RefreshSeed for Store {
-    fn seed_refresh(
-        &self,
-        first: &NewRefresh,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        self.inner.seed_refresh(first)
-    }
-}
-
-/// 読み返し（試験専用）。`$n` 束縛だけで、時刻は引数で渡す（AUDB-16）。
-impl RefreshReuseReadBack for Store {
-    async fn count_refresh_effects(
-        &self,
-        jtis: &[RefreshJti],
-        now_ms: i64,
-    ) -> Result<RefreshReuseEffects, StoreError> {
-        let ids: Vec<Vec<u8>> = jtis.iter().map(|j| j.as_bytes().to_vec()).collect();
-        let count = |sql: &'static str, with_now: bool| {
-            let ids = ids.clone();
-            let pool = self.pool.clone();
-            async move {
-                let mut q = sqlx::query_scalar::<_, i64>(sql).bind(ids);
-                if with_now {
-                    q = q.bind(now_ms);
-                }
-                let c = q.fetch_one(&pool).await.map_err(|_| StoreError::Unknown)?;
-                usize::try_from(c).map_err(|_| StoreError::Unknown)
-            }
-        };
-        Ok(RefreshReuseEffects {
-            stored: count(
-                "SELECT count(*) FROM refresh_tokens WHERE jti = ANY($1)",
-                false,
-            )
-            .await?,
-            active: count(
-                concat!(
-                    "SELECT count(*) FROM refresh_tokens t ",
-                    "JOIN refresh_lineages l ON l.lineage_id = t.lineage_id ",
-                    "WHERE t.jti = ANY($1) AND t.consumed_at_ms IS NULL ",
-                    "AND l.revoked_at_ms IS NULL AND $2 < t.expires_at_ms"
-                ),
-                true,
-            )
-            .await?,
-            revoked_records: count(
-                concat!(
-                    "SELECT count(DISTINCT jti) FROM refresh_change_records ",
-                    "WHERE kind = 'revocation' AND jti = ANY($1)"
-                ),
-                false,
-            )
-            .await?,
-        })
-    }
-}
 
 async fn connect(max: u32) -> (fandhe_auth_it_harness::RunningHarness, PgPool) {
     let db = Database::new(DatabaseConfig::new());
