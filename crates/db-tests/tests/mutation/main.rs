@@ -18,9 +18,11 @@
 //! auth_code の M3-1〜M3-3 は `auth_code_m3`（TASK-589 7/8）。
 //! signing_key の M17-1・M17-2 は `signing_key_m17`（TASK-600 6/6）。
 //! refresh の M9-1・M10-1 は `token_m9_m10`（TASK-594 6/6）。
+//! consume_once の M7-1 のモデルは `consume_once_m7_1`（TASK-593 3/8。本命は adapter-pg の複数プロセスの試験）。
 
 mod audit_failure_m23_1;
 mod auth_code_m3;
+mod consume_once_m7_1;
 mod credential_counter_race;
 mod credential_m1_1;
 mod device_request_m5_1;
