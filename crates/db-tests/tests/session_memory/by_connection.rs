@@ -121,6 +121,30 @@ impl SessionStore for Wrapped {
             Ok(())
         }
     }
+
+    fn record_session_reauthentication(
+        &self,
+        reauthentication: Recorded<fandhe_auth_core::db_contract::SessionReauthentication>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.record_session_reauthentication(reauthentication)
+    }
+
+    fn session_authentication(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+    ) -> impl Future<
+        Output = Result<Option<fandhe_auth_core::db_contract::SessionAuthentication>, StoreError>,
+    > + Send {
+        self.inner.session_authentication(id, now_ms)
+    }
+
+    fn assign_session_scope(
+        &self,
+        assignment: Recorded<fandhe_auth_core::db_contract::SessionScopeAssignment>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.assign_session_scope(assignment)
+    }
 }
 
 #[test]

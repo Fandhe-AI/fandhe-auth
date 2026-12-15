@@ -147,6 +147,30 @@ impl SessionStore for Sessions {
         }
         std::future::ready(Ok(()))
     }
+
+    fn record_session_reauthentication(
+        &self,
+        _reauthentication: Recorded<fandhe_auth_core::db_contract::SessionReauthentication>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+
+    fn session_authentication(
+        &self,
+        _id: &SessionId,
+        _now_ms: i64,
+    ) -> impl Future<
+        Output = Result<Option<fandhe_auth_core::db_contract::SessionAuthentication>, StoreError>,
+    > + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+
+    fn assign_session_scope(
+        &self,
+        _assignment: Recorded<fandhe_auth_core::db_contract::SessionScopeAssignment>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
 }
 
 const A_C1: Mutant = Mutant {
