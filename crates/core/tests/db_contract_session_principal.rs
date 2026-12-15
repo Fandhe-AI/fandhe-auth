@@ -69,9 +69,9 @@ impl SessionStore for Model {
         now_ms: i64,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let g = self.rows.lock().unwrap();
-        let ok = g
-            .iter()
-            .any(|r| r.id.expose() == id.expose() && r.revoked_at_ms.is_none() && now_ms < r.expires_at_ms);
+        let ok = g.iter().any(|r| {
+            r.id.expose() == id.expose() && r.revoked_at_ms.is_none() && now_ms < r.expires_at_ms
+        });
         std::future::ready(if ok {
             Ok(())
         } else {
