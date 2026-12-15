@@ -91,6 +91,30 @@ impl RecoveryCodeDelayedConsume for Store {
 }
 
 impl RecoveryCodeStore for Store {
+    fn find_recovery_code_owner(
+        &self,
+        id: &fandhe_auth_core::db_contract::RecoveryCodeId,
+        secret: &fandhe_auth_secret::SecretString,
+    ) -> impl Future<Output = Result<Option<fandhe_auth_core::db_contract::PrincipalId>, StoreError>>
+    + Send {
+        self.inner.find_recovery_code_owner(id, secret)
+    }
+    fn revoke_unused_recovery_codes(
+        &self,
+        revocation: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::RecoveryCodeRevocation,
+        >,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.revoke_unused_recovery_codes(revocation)
+    }
+    fn reissue_recovery_codes(
+        &self,
+        reissue: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::RecoveryCodeReissue,
+        >,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.reissue_recovery_codes(reissue)
+    }
     fn consume_recovery_code(
         &self,
         code: &PresentedRecoveryCode,

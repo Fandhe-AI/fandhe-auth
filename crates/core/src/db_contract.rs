@@ -109,6 +109,15 @@
 //!     fn consume_recovery_code(&self, _: &PresentedRecoveryCode) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
+//!     fn find_recovery_code_owner(&self, _: &RecoveryCodeId, _: &fandhe_auth_secret::SecretString) -> impl std::future::Future<Output = Result<Option<PrincipalId>, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn revoke_unused_recovery_codes(&self, _: Recorded<RecoveryCodeRevocation>) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn reissue_recovery_codes(&self, _: Recorded<RecoveryCodeReissue>) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
 //! }
 //! impl SigningKeyStore for Unit {
 //!     fn register_signing_key(&self, _: &NewSigningKey) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
@@ -209,12 +218,17 @@ pub use device_request::{
     DeviceRequestId, DeviceRequestState, DeviceRequestStep, DeviceRequestStore, NewDeviceRequest,
 };
 pub use external::ExternalStore;
+/// 復旧コードの秘密部の型。実装する側（secret を直接の依存にしない試験用の参照実装）が名前を引くための再公開で、新しい型ではない（SECR-31）。
+pub use fandhe_auth_secret::SecretString;
 pub use invitation::{InvitationRedemption, InvitationStore, PresentedInvitation};
 pub use issuance::{IssuanceOutcome, IssuanceRequestId, IssuanceStore, NewIssuance};
 pub use principal::{PrincipalId, PrincipalStore};
 pub use rate_limit::RateLimitStore;
 pub use recorded_change::{ChangeKind, ChangeRecord, Recorded};
-pub use recovery_code::{PresentedRecoveryCode, RecoveryCodeId, RecoveryCodeStore};
+pub use recovery_code::{
+    NewRecoveryCode, PresentedRecoveryCode, RecoveryCodeId, RecoveryCodeReissue,
+    RecoveryCodeRevocation, RecoveryCodeStore,
+};
 pub use revocation::{
     AgentRegistrationId, AgentRegistrationRevocation, CredentialRevocation, LeasedOutboxNotice,
     OutboxEntryId, OutboxJti, OutboxSenderId, PrincipalRevocation, RevocationStore,
