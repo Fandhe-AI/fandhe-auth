@@ -164,10 +164,9 @@ impl PrincipalStore for PgPrincipalStore {
                 .execute(&pool)
                 .await
                 .map_err(|e| classify_sqlx(&e))
-                // THRT-25・SECR-23: 本人が居ない 0 行も、連絡先の一意の衝突（`classify`）と同じ
-                // `AlreadyRegistered` にする。核の契約の文（本人が無いときは `AlreadyConsumed`）とは
-                // 食い違う。`Rejection` の意味の確定は人が行う（未決。ACPT-7）。
-                .and_then(|r| from_rows(r.rows_affected(), n, Rejection::AlreadyRegistered))
+                // AUDB-49・LIFE-5: 本人が居ない 0 行は契約どおり `AlreadyConsumed`。連絡先の一意の衝突は
+                // 一意違反として `classify_sqlx` が `AlreadyRegistered` にする。
+                .and_then(|r| from_rows(r.rows_affected(), n, Rejection::AlreadyConsumed))
         }
     }
 

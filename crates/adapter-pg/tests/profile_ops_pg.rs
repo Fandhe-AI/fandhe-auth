@@ -597,7 +597,7 @@ async fn contact_role_and_registration_attempt() {
         principals
             .register_principal_contact(register(99, &other))
             .await,
-        Err(REJECT_REGISTERED)
+        Err(REJECT_CONSUMED)
     );
     assert_eq!(count(&pool, "principal_contacts").await, n);
 
