@@ -52,6 +52,7 @@ description: >
   - `crates/core/tests/db_contract_recovery_code.rs` の `Row`（`SecretString` を持つ試験専用の模擬の行。非公開で `Debug` は実装しない。SECR-10・SECR-29・SECR-32）
   - `crates/core/tests/db_contract_recovery_code_reissue.rs` の `Row`（`SecretString` を持つ試験専用の模擬の行。非公開で `Debug` は実装しない。TASK-610 1/8・SECR-10・SECR-29・SECR-32）
   - `crates/core/tests/db_contract_token.rs` の `Row`（`SecretString` を持つ試験専用の模擬の行。非公開で `Debug` は実装しない。TASK-594・SECR-10・SECR-29・SECR-32）
+  - `crates/core/tests/db_contract_principal_sessions.rs` の `Row`・`Model`（`Row` は `SessionId` を持ち、`Model` は `Row` を入れる。どちらも試験専用の模擬。非公開で `Debug` は実装しない。TASK-608 2/8・SECR-10・SECR-29・SECR-32）
   - `crates/db-tests/tests/recovery_code_concurrent.rs` の `Entry`（`SecretString` を持つ試験専用の模擬の行。非公開で `Debug` は実装しない。SECR-10・SECR-29・SECR-32）
   - `crates/db-tests/tests/invitation_concurrent.rs` の `Row`（`SecretString` を持つ試験専用の模擬の行。非公開で `Debug` は実装しない。TASK-592・SECR-10・SECR-29・SECR-32）
   - `fandhe-auth-core` の `NonceKey`（`crates/core/src/dpop/nonce_key.rs`。crate 内。`SecretString` を持つ。DPoP の nonce の HMAC の鍵。`Debug` は固定の文字列。AGCR-25・SECR-9。SECR-10・SECR-29）
