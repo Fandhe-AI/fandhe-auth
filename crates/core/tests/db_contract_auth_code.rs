@@ -1,7 +1,7 @@
 //! TASK-589 1/8: 認可コードの発行・交換の操作が crate の外から実装・呼び出せる（AUDB-10・AUDB-11）。
 //!
 //! 〔モック〕。契約の形が使えることの確認だけで、AUDB-10・AUDB-11 の充足の根拠にならない。
-//! 競合・変異は #772〜#774。
+//! 競合・変異は `crates/db-tests`。
 
 use std::future::Future;
 use std::hash::{BuildHasher, Hasher};
