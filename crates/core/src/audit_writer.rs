@@ -6,9 +6,11 @@
 //! 名前・置き場・公開範囲・仮称コードはすべて仮称で人の確認待ち。種類の一覧は `docs/records/task-477-audit-kinds.md`。
 //! 登録・ログイン系の `AuditEvent` の作り方は子 module `login`（3/8）、トークン・セッション失効は `token`（4/8）に置く。
 //! 失敗の監査を業務の後に書く書き手は子 module `failed_attempt`（TASK-601 2/4。AUDB-26）に置く。
+//! 本人 ID を持てない事象（区分 B）の作り方と欠けの検査は子 module `principal_absent`（5/8。AAUD-3）に置く。
 
 mod failed_attempt;
 mod login;
+mod principal_absent;
 mod token;
 
 use std::fmt;
@@ -60,6 +62,22 @@ impl AuditEventKind {
         Self::FailedAttemptReuseDetected,
     ];
 
+    /// 種類の区分（AAUD-2・AAUD-3）。
+    pub(crate) const fn class(self) -> AuditClass {
+        match self {
+            Self::RegisterOk
+            | Self::LoginOk
+            | Self::TokenIssued
+            | Self::TokenRefreshed
+            | Self::SessionRevoked => AuditClass::PrincipalRequired,
+            Self::LoginStartUnknownHandle
+            | Self::AuthPrincipalMismatch
+            | Self::FailedAttemptInvalidPasskey
+            | Self::FailedAttemptExpiredCode
+            | Self::FailedAttemptReuseDetected => AuditClass::PrincipalAbsent,
+        }
+    }
+
     /// 契約へ渡す種別のコード。
     pub(crate) const fn code(self) -> AuditKind {
         match self {
@@ -75,6 +93,16 @@ impl AuditEventKind {
             Self::FailedAttemptReuseDetected => code("failed_attempt:reuse_detected"),
         }
     }
+}
+
+/// 本人 ID の要否の区分（AAUD-2・AAUD-3。仮称で人の確認待ち）。区分 C は今の列挙に無い。
+/// 足す種類も区分を付ける（`class` は網羅の match で、付け忘れはコンパイルで落ちる）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AuditClass {
+    /// 本人 ID が必須（区分 A。AAUD-2）。
+    PrincipalRequired,
+    /// 本人 ID を持てない（区分 B。AAUD-3）。
+    PrincipalAbsent,
 }
 
 /// 追記する 1 件。種類は [`AuditEventKind`] だけで、`AuditKind` を直接渡す口は無い。
