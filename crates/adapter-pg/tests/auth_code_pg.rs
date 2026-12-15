@@ -58,7 +58,7 @@ async fn auth_code_is_issued_hashed_and_never_overwritten() {
     // 認証セッションの表は作らない: 発行はセッションの有効性を条件にしない（AUDB-11）。
     install_auth_code_schema(&pool).await.expect("schema");
 
-    // (a) 列は 11 で平文の列が無く、型は bytea・bigint・boolean、主キーは 1 件。
+    // (a) 列は 11 で平文の列が無く、型は bytea・bigint・boolean・text・ARRAY、主キーは 1 件。
     let cols: Vec<(String, String)> = sqlx::query_as(concat!(
         "SELECT column_name::text, data_type::text FROM information_schema.columns ",
         "WHERE table_name = 'auth_codes' ORDER BY column_name"

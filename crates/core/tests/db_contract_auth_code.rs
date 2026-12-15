@@ -198,7 +198,7 @@ fn empty_values_are_rejected() {
 #[test]
 fn debug_does_not_show_values() {
     let all = format!(
-        "{:?}{:?}{:?}{:?}{:?}{:?}{:?}",
+        "{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}",
         value(),
         new_code(1_000),
         grant(),
@@ -206,6 +206,10 @@ fn debug_does_not_show_values() {
         issued(),
         AuthCodeGrantId::new(b"grant-1".to_vec()).unwrap(),
         AccessTokenJti::new(b"jti-1".to_vec()).unwrap(),
+        client(b"client-1"),
+        redirect(),
+        pkce(7),
+        AuthCodeScope::new(["openid".to_owned(), "email".to_owned()]).unwrap(),
     );
     for s in [
         code_secret(),
@@ -216,6 +220,7 @@ fn debug_does_not_show_values() {
         "client-1",
         "rp.example",
         "openid",
+        "email",
     ] {
         assert!(!all.contains(s));
     }
