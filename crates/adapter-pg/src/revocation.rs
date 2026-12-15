@@ -476,11 +476,12 @@ pub enum RevocationFault {
     BeforeCommit,
 }
 
-/// 注入の指定。既定の build では常に何も止めない（`()`）。
+/// 注入の指定。既定の build では常に何も止めない（値を持たない型。`()` だと clippy::unit_arg に当たる）。
 #[cfg(feature = "fault-injection")]
 type Stop = Option<RevocationFault>;
 #[cfg(not(feature = "fault-injection"))]
-type Stop = ();
+#[derive(Default, Clone, Copy)]
+struct Stop;
 
 #[derive(Clone, Copy)]
 enum Point {
