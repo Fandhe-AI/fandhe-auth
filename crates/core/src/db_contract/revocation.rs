@@ -471,6 +471,9 @@ pub trait RevocationStore: Send + Sync {
     ///   2 回目の呼び出しで通知を二重にしない。
     /// - 失効済みの認証手段への 2 回目の呼び出し: 未知と区別せず [`StoreError::Rejected`] を返し、行も記録も通知も変えない
     ///   （仮置き。`Ok(())` にするかは未決で、決める人は利用者）。
+    /// - 系列（TASK-608 3/8）: 失効させたセッションに属する未失効の系列も同じ操作で失効させ（`jti` の記録も同じ単位）、
+    ///   通知は新しく失効した系列ごとに 1 件（数え方は仮置き。TASK-608 4/8）。`keep_session` の系列と登録に属する系列は変えない。
+    ///   `keep_session` が失効済みなら残す対象にならず、その系列も失効させる。
     /// - 原子性・`jti`・時刻・誤りは [`Self::revoke_session_with_notice`] と同じ。
     fn revoke_credential_with_notice(
         &self,
@@ -481,6 +484,8 @@ pub trait RevocationStore: Send + Sync {
     ///
     /// - 対象: その登録と、系列の refresh・アクセストークンの `jti` の失効。通知は 1 件。
     ///   系列の資格情報の契約の操作は未定義で、ここは義務の宣言だけ（この宣言で満たしたと読まない）。
+    /// - 系列（TASK-608 3/8）: 登録に属する未失効の系列も同じ操作で失効させ（`jti` の記録も同じ単位）、
+    ///   通知は新しく失効した系列ごとに 1 件（数え方は仮置き。TASK-608 4/8）。ほかの登録・セッションの系列は変えない。
     /// - 結果: 未知の ID・失効済みは区別せず同じ [`StoreError::Rejected`] を返し、行も記録も通知も変えない（THRT-25）。
     /// - 原子性・`jti`・時刻・誤りは [`Self::revoke_session_with_notice`] と同じ。
     fn revoke_agent_registration_with_notice(

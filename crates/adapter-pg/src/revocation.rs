@@ -101,6 +101,11 @@ const REVOKE_OTHER_SESSION_LINEAGES: &str = "UPDATE refresh_lineages l SET revok
     WHERE p.principal_id = $1 AND ($3::bytea IS NULL \
     OR NOT (s.session_id_sha256 = $3::bytea AND s.revoked_at_ms IS NULL))) \
     RETURNING l.lineage_id";
+/// 登録 1 件に属する未失効の系列の失効（登録の失効と同じ操作。AUDB-47）。
+const REVOKE_AGENT_LINEAGES: &str = "UPDATE refresh_lineages l SET revoked_at_ms = $2 \
+    FROM refresh_lineage_owners o \
+    WHERE o.lineage_id = l.lineage_id AND l.revoked_at_ms IS NULL AND o.agent_registration_id = $1 \
+    RETURNING l.lineage_id";
 /// 失効した系列の jti の全件の記録（AUDB-18 と同じ単位）。
 const INSERT_LINEAGE_REVOCATION_RECORDS: &str = "INSERT INTO refresh_change_records \
     (lineage_id, kind, at_ms, jti) \
@@ -663,6 +668,14 @@ async fn revoke_other_session_lineages(
     run_lineage_revoke(tx, q, at_ms).await
 }
 
+/// 登録 1 件に属する系列を失効させる（`$1` 登録・`$2` 時刻）。
+async fn revoke_agent_lineages(tx: &mut Tx, id: &[u8], at_ms: i64) -> Result<Vec<i64>, StoreError> {
+    let q = sqlx::query_scalar(REVOKE_AGENT_LINEAGES)
+        .bind(id)
+        .bind(at_ms);
+    run_lineage_revoke(tx, q, at_ms).await
+}
+
 /// 束縛済みの失効の文を実行し、失効した系列の jti の全件を記録する。0 件なら記録しない。
 async fn run_lineage_revoke<'q>(
     tx: &mut Tx,
@@ -1000,10 +1013,12 @@ async fn revoke_credential_statements(
         .fetch_all(&mut **tx)
         .await
         .map_err(|e| classify_revoke_sqlx(&e))?;
+    // 失効させたセッションの系列も同じトランザクションで失効させる（`keep_session` の系列は変えない）。
+    let lineages = revoke_other_session_lineages(tx, a.principal, a.keep, a.at_ms).await?;
     let revoked = Revoked {
         sessions,
         agents: Vec::new(),
-        lineages: Vec::new(),
+        lineages,
     };
     record_and_notify(tx, "credential", a.kinds, a.at_ms, &revoked, a.stop).await
 }
@@ -1026,10 +1041,11 @@ async fn revoke_agent_statements(
         1 => clients.into_iter().next().ok_or(StoreError::Unknown)?,
         _ => return Err(StoreError::Unknown),
     };
+    let lineages = revoke_agent_lineages(tx, id, at_ms).await?;
     let revoked = Revoked {
         sessions: Vec::new(),
         agents: vec![(id.to_vec(), client)],
-        lineages: Vec::new(),
+        lineages,
     };
     record_and_notify(tx, "agent_registration", kinds, at_ms, &revoked, stop).await
 }

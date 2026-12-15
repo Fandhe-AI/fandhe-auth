@@ -48,6 +48,8 @@ enum Mode {
     SkipRevokedOwner,
     /// (n5) 失効済みの `keep_session` の系列を残す。
     KeepRevokedLineage,
+    /// (n6) 登録の失効が、その登録の系列を失効させない。
+    AgentKeepsLineage,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -198,9 +200,27 @@ impl RevocationStore for Fake {
     }
     fn revoke_agent_registration_with_notice(
         &self,
-        _: Recorded<AgentRegistrationRevocation>,
+        r: Recorded<AgentRegistrationRevocation>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
+        let (c, _) = r.into_parts();
+        let a = agent_key(c.id().as_bytes());
+        let res = (|| {
+            let mut s = self.state.lock().map_err(|_| StoreError::Unknown)?;
+            match s.agents.iter_mut().find(|e| e.1 == a && !e.2) {
+                Some(e) => e.2 = true,
+                None => return Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
+            }
+            if self.mode != Mode::NoLineages {
+                for l in s.lineages.iter_mut() {
+                    // (n6) 登録の失効が系列を失効させない。
+                    if l.owner == Owner::Agent(a) && self.mode != Mode::AgentKeepsLineage {
+                        l.revoked = true;
+                    }
+                }
+            }
+            Ok(())
+        })();
+        ready(res)
     }
 }
 
@@ -287,13 +307,13 @@ fn failed_ids(r: &Report) -> Vec<&'static str> {
 #[test]
 fn correct_fake_passes_every_case() {
     let r = run(Mode::Correct);
-    assert_eq!((r.executed(), r.failed()), (4, 0));
+    assert_eq!((r.executed(), r.failed()), (5, 0));
 }
 
 #[test]
 fn no_lineages_is_caught() {
     let r = run(Mode::NoLineages);
-    assert_eq!(r.failed(), 4);
+    assert_eq!(r.failed(), 5);
 }
 
 #[test]
@@ -321,4 +341,10 @@ fn skipped_revoked_owner_lineage_is_caught() {
 fn revoked_keep_session_lineage_is_caught() {
     let r = run(Mode::KeepRevokedLineage);
     assert_eq!(failed_ids(&r), vec!["AUDB-47/revoked-keep-lineage"]);
+}
+
+#[test]
+fn agent_registration_lineage_left_alone_is_caught() {
+    let r = run(Mode::AgentKeepsLineage);
+    assert_eq!(failed_ids(&r), vec!["AUDB-47/agent-lineage"]);
 }

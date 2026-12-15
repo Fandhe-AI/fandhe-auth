@@ -185,20 +185,20 @@ fn list_principal_sessions(
 足したもの:
 
 - 契約（`crates/core`）: 署名は変えず、`revoke_principal_with_notice` と `revoke_principal_sessions_with_notice` の義務を強めた（案 A1。破壊的変更）。前者は本人に属する refresh の系列の全件（失効済みのセッションに属する分を含む）を、後者は `keep_session` 以外のセッションに属する系列を、同じ操作で失効させ、`jti` の全件を記録する。本人の未失効の `keep_session` の系列と登録の系列は後者では変えない（失効済みの `keep_session` は残す対象にならず、その系列も失効させる）。他の本人は変えない。
-- 契約テスト（`crates/db-tests` の `principal_scope`）: 本人 A・B の束で、A の系列・登録・セッションの全失効と B の不変、`keep_session` の扱い、持ち主が先に失効していても系列を取りこぼさないことを見る。系列の印は系列そのものを読む。結び付きは準備用 trait の実装が持ち、公開の型に入れない。偽の実装の陰性対照 5 つ（系列を失効させない・他の本人も失効させる・`keep` の系列も失効させる・失効済みの持ち主を飛ばす・失効済みの `keep` の系列を残す）で、当たるケースが不合格になる。
+- 契約テスト（`crates/db-tests` の `principal_scope`）: 本人 A・B の束で、A の系列・登録・セッションの全失効と B の不変、`keep_session` の扱い、持ち主が先に失効していても系列を取りこぼさないことを見る。系列の印は系列そのものを読む。結び付きは準備用 trait の実装が持ち、公開の型に入れない。登録 1 件の失効（`agent-lineage`）のケースも足した。偽の実装の陰性対照 6 つ（系列を失効させない・他の本人も失効させる・`keep` の系列も失効させる・失効済みの持ち主を飛ばす・失効済みの `keep` の系列を残す・登録の系列を残す）で、当たるケースが不合格になる。
 - 参照実装（`crates/adapter-pg`）: 表 `refresh_lineage_owners`（系列はセッションか登録のどちらか 1 つに属する。(i) の形の仮置き）。系列の失効・`jti` の記録・系列ごと 1 件の通知（仮置き。節 4 の最終は 4/8）を、既存の失効と同じトランザクションで書く（既存の注入点の全部が巻き戻す。新しい注入点は足していない）。
 
 ロックの順の読み: 失効は「セッション → 登録 → 系列」、回転は「系列（共有ロック）→ refresh」で輪にならない。回転が先なら系列の更新はその commit を待ち、後の記録の文は新しい `jti` を拾う。失効が先なら回転は失効済みの系列を除いて拒否になる。
 
 対象外・限界:
 
-- 登録 1 件の失効の口（`revoke_agent_registration_with_notice`）の系列の義務は宣言のまま（`TASK-602`・`TASK-622`）。認証手段の口は 5/8、失敗の注入の追加は 6/8、通知だけが残る状態の確認は 7/8。
+- 登録 1 件の失効の口（`revoke_agent_registration_with_notice`）は、その登録の系列を同じ操作で失効させる（契約文と契約ケース `agent-lineage`）。認証手段の口（`revoke_credential_with_notice`）も、失効させたセッションの系列を `keep_session` 以外について失効させる（契約文と参照実装。契約ケースは認証手段の準備の口が無く未追加で、参照実装の固有の試験だけで確かめる。共通の契約ケースにするのは 5/8）。系列ごとの通知の数え方は仮置き（4/8）。失敗の注入の追加は 6/8、通知だけが残る状態の確認は 7/8。
 - 認可コードの交換で出した最初の発行物（`auth_code_issued_tokens`）は別の表で、この段の対象外（`TASK-589`・`TASK-594`・`TASK-609`）。
 - (i) の形では、持ち主の無い系列（`PgTokenStore::seed_refresh` で作る系列）は本人へ辿れず、本人の失効で残る。(ii)・(iii) なら塞げる。決めるときの材料。
 
 未決の再掲（決める人はすべて利用者）: A1 と A2、系列と本人の結び付き（節 3）、系列の通知の数え方（節 4）。
 
-この段の実行結果（〔モック〕・〔仮想〕。事実だけで、合否の判定ではない）: `cargo test -p fandhe-auth-db-tests --test principal_scope_fake` 6 件成功。`cargo test -p fandhe-auth-adapter-pg --features fault-injection --test principal_scope_pg -- --ignored`（Docker）2 件成功。
+この段の実行結果（〔モック〕・〔仮想〕。事実だけで、合否の判定ではない）: `cargo test -p fandhe-auth-db-tests --test principal_scope_fake` 7 件成功（契約ケース 5 件の合格と陰性対照 6 件）。`cargo test -p fandhe-auth-adapter-pg --features fault-injection --test principal_scope_pg -- --ignored`（Docker）3 件成功（契約ケース 5 件・系列の回転と通知・認証手段と登録の系列）。
 
 ## 実行の結果（事実。合否の判定ではない）
 

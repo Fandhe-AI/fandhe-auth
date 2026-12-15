@@ -8,9 +8,9 @@
 
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    AgentRegistrationId, ChangeKind, NewRefresh, PrincipalId, PrincipalRevocation,
-    PrincipalSessionsRevocation, Recorded, RefreshJti, RevocationStore, SessionId,
-    SessionRevocation, StoreError,
+    AgentRegistrationId, AgentRegistrationRevocation, ChangeKind, NewRefresh, PrincipalId,
+    PrincipalRevocation, PrincipalSessionsRevocation, Recorded, RefreshJti, RevocationStore,
+    SessionId, SessionRevocation, StoreError,
 };
 use fandhe_auth_secret::SecretString;
 use std::fmt;
@@ -135,6 +135,10 @@ pub fn principal_scope_cases<S: RevocationStore + PrincipalScopeSeed + Principal
         Case {
             id: "AUDB-47/revoked-keep-lineage",
             run: revoked_keep_lineage::<S>,
+        },
+        Case {
+            id: "AUDB-47/agent-lineage",
+            run: agent_lineage::<S>,
         },
     ]
 }
@@ -367,6 +371,30 @@ fn revoked_keep_lineage<S: RevocationStore + PrincipalScopeSeed + PrincipalScope
                 agent: false,
                 session_lineages: [true, true],
                 agent_lineage: false,
+            };
+            expect_state(store, &fx, &label, only_a(a)).await?;
+        }
+        Ok(())
+    })
+}
+
+/// 登録 1 件の失効で、その登録の系列も失効し、本人のセッション・その系列と他の本人は変わらない。
+fn agent_lineage<S: RevocationStore + PrincipalScopeSeed + PrincipalScopeReadBack>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for n in 0..ATTEMPTS {
+            let label = format!("agent-lineage attempt {n}");
+            let fx = setup(store, 4001 + n, &label).await?;
+            let r = AgentRegistrationRevocation::new(fx.agent(0).clone(), fx.at_ms());
+            if store.revoke_agent_registration_with_notice(rec(r)).await != Ok(()) {
+                return Err(format!("{label}: revoke failed"));
+            }
+            let a = PrincipalScopeMarks {
+                sessions: [false, false],
+                agent: true,
+                session_lineages: [false, false],
+                agent_lineage: true,
             };
             expect_state(store, &fx, &label, only_a(a)).await?;
         }

@@ -198,7 +198,7 @@ async fn principal_scope_cases_pass_on_postgres() {
     let (running, pool) = start().await;
     let report = run_cases("adapter-pg", || Store::new(&pool), &principal_scope_cases()).await;
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (4, 0));
+    assert_eq!((report.executed(), report.failed()), (5, 0));
     pool.close().await;
     running.stop().expect("stops");
 }
@@ -274,6 +274,73 @@ async fn lineages_are_unusable_recorded_and_notified_on_postgres() {
     assert_eq!(
         count(&pool, "SELECT count(*) FROM refresh_lineage_notice_targets").await,
         3
+    );
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 認証手段の失効は、失効させたセッションの系列を同じ操作で失効させ（`keep_session` と登録の系列は変えない）、
+/// 登録 1 件の失効は、その登録の系列だけを失効させる。どちらも新しく失効した系列ごとに通知 1 件で、2 回目で増えない。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn credential_and_agent_revocation_revoke_lineages_on_postgres() {
+    let (running, pool) = start().await;
+    let store = Store::new(&pool);
+    let fx = principal_scope_fixture(88).expect("fixture");
+    store.seed_principal_scope(&fx).await.expect("seed");
+    let cid = fandhe_auth_core::db_contract::CredentialId::new(vec![0xC8; 16]).expect("cid");
+    sqlx::query("INSERT INTO credentials (credential_id, principal_id) VALUES ($1, $2)")
+        .bind(cid.as_bytes().to_vec())
+        .bind(fx.principal(0).as_bytes().to_vec())
+        .execute(&pool)
+        .await
+        .expect("credential");
+
+    let c = CredentialRevocation::new(
+        fx.principal(0).clone(),
+        cid.clone(),
+        Some(fx.sessions(0)[0].clone()),
+        fx.at_ms(),
+    );
+    store
+        .revoke_credential_with_notice(Recorded::new(c, ChangeKind::Revocation))
+        .await
+        .expect("credential revoke");
+    let a = PrincipalScopeMarks {
+        sessions: [false, true],
+        agent: false,
+        session_lineages: [false, true],
+        agent_lineage: false,
+    };
+    let got = store.read_principal_scope(&fx).await.expect("read");
+    assert_eq!(got.who[0], a, "credential: only non-keep session lineage");
+    assert_eq!(got.who[1], PrincipalScopeMarks::default());
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM refresh_lineage_notice_targets").await,
+        1
+    );
+
+    let g = AgentRegistrationRevocation::new(fx.agent(0).clone(), fx.at_ms() + 1);
+    store
+        .revoke_agent_registration_with_notice(Recorded::new(g, ChangeKind::Revocation))
+        .await
+        .expect("agent revoke");
+    let got = store.read_principal_scope(&fx).await.expect("read");
+    assert!(got.who[0].agent && got.who[0].agent_lineage);
+    assert_eq!(got.who[0].session_lineages, [false, true]);
+    assert_eq!(got.who[1], PrincipalScopeMarks::default());
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM refresh_lineage_notice_targets").await,
+        2
+    );
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM refresh_change_records WHERE kind = 'revocation'"
+        )
+        .await,
+        2
     );
 
     pool.close().await;
