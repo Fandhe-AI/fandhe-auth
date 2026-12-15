@@ -1,7 +1,7 @@
 //! `AuthCodeStore` の PostgreSQL 実装のうち、認可コードの発行と交換（AUDB-10・AUDB-11）。試験専用で、本番の DB 実装ではない。
 //!
 //! コードは鍵なしの SHA-256 だけで保存する（SECR-1・SECR-2・SECR-34）。発行の条件と有効期間は Provider の側のもので、ここでは持たない。
-//! 交換は #770 で条件付き更新として実装した（1 文でセッションの有効性まで判定する）。発行物の保存と再提示の失効は #771。
+//! 交換の消費は #770 の条件付き更新で、契約の交換は発行物の保存と再提示の失効（#771）まで失敗に倒す（成功も消費も確定しない）。
 //! 参照実装の合格は組込み先の合格に数えず、AUDB-10・AUDB-11 を確定にしない（ACPT-7）。
 
 use std::fmt;
@@ -139,6 +139,7 @@ impl AuthCodeStore for PgAuthCodeStore {
     }
 
     // TODO(#771): 成功時の `issued` の保存と、消費済みの再提示での refresh・jti の失効を足す。
+    // それまでは契約の保存・失効を満たせないので、何も確定せず `Unknown` で失敗に倒す（AUDB-2・AUDB-10・AUDB-11）。
     fn exchange_auth_code(
         &self,
         code: &AuthCodeValue,
@@ -149,23 +150,64 @@ impl AuthCodeStore for PgAuthCodeStore {
         let code_hash = code_sha256(code);
         async move {
             let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
-            let rows: Vec<(Vec<u8>,)> = sqlx::query_as(EXCHANGE)
-                .bind(&code_hash)
-                .bind(now_ms)
-                .fetch_all(&mut *tx)
-                .await
-                .map_err(|e| classify_sqlx(&e))?;
-            let grant = exchanged_from_rows(rows.into_iter().map(|r| r.0).collect())?;
-            let Some(grant) = grant else {
-                let state: Option<(bool,)> = sqlx::query_as(CLASSIFY)
-                    .bind(&code_hash)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(|e| classify_sqlx(&e))?;
-                return Err(rejection_from_state(state.map(|s| s.0)));
-            };
-            tx.commit().await.map_err(|e| classify_sqlx(&e))?;
-            Ok(grant)
+            match claim(&mut tx, &code_hash, now_ms).await? {
+                // 発行物を保存できないので、消費も確定せず戻す。
+                Ok(_) => {
+                    let _ = tx.rollback().await;
+                    Err(StoreError::Unknown)
+                }
+                Err(state) => match rejection_from_state(state) {
+                    // 消費済みの再提示は系列の失効が要るが未実装なので、拒否で返さず失敗にする（AUDB-11）。
+                    StoreError::Rejected(Rejection::AlreadyConsumed) if state == Some(true) => {
+                        Err(StoreError::Unknown)
+                    }
+                    other => Err(other),
+                },
+            }
+        }
+    }
+}
+
+/// 条件付き更新で 1 回だけ消費する。成功は `Ok(Ok(grant))`、0 行は読んだ状態を `Ok(Err(state))` で返す。
+async fn claim(
+    tx: &mut sqlx::PgConnection,
+    code_hash: &[u8],
+    now_ms: i64,
+) -> Result<Result<AuthCodeGrantId, Option<bool>>, StoreError> {
+    let rows: Vec<(Vec<u8>,)> = sqlx::query_as(EXCHANGE)
+        .bind(code_hash)
+        .bind(now_ms)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?;
+    if let Some(grant) = exchanged_from_rows(rows.into_iter().map(|r| r.0).collect())? {
+        return Ok(Ok(grant));
+    }
+    let state: Option<(bool,)> = sqlx::query_as(CLASSIFY)
+        .bind(code_hash)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?;
+    Ok(Err(state.map(|s| s.0)))
+}
+
+impl PgAuthCodeStore {
+    /// 試験専用: 消費の条件付き更新だけを確定する（発行物の保存・失効は含まない。契約の交換ではない）。
+    /// 同時交換で成功がちょうど 1 件であること（AUDB-10）を確かめるために使う。#771 で契約の交換に置き換える。
+    #[doc(hidden)]
+    pub async fn claim_once_for_test(
+        &self,
+        code: &AuthCodeValue,
+        now_ms: i64,
+    ) -> Result<AuthCodeGrantId, StoreError> {
+        let code_hash = code_sha256(code);
+        let mut tx = self.pool.begin().await.map_err(|e| classify_sqlx(&e))?;
+        match claim(&mut tx, &code_hash, now_ms).await? {
+            Ok(grant) => {
+                tx.commit().await.map_err(|e| classify_sqlx(&e))?;
+                Ok(grant)
+            }
+            Err(state) => Err(rejection_from_state(state)),
         }
     }
 }

@@ -230,18 +230,29 @@ async fn exchange_is_once_only_and_requires_a_live_session() {
         store.issue_auth_code(&new_code(&c, 5, &sess, 5_000)).await,
         Ok(())
     );
-    let got = store
-        .exchange_auth_code(&value_of(&c), 1_000, &issued())
-        .await;
+    // 契約の交換は、発行物の保存（#771）まで成功も消費も確定せず失敗する。
+    assert_eq!(
+        store
+            .exchange_auth_code(&value_of(&c), 1_000, &issued())
+            .await
+            .err(),
+        Some(StoreError::Unknown)
+    );
+    assert!(!consumed_of(&pool, &c).await);
+    let got = store.claim_once_for_test(&value_of(&c), 1_000).await;
     assert_eq!(got.expect("exchanged").as_bytes(), &[5u8; 16][..]);
     assert!(consumed_of(&pool, &c).await);
 
-    // (f) 消費済みの再提示は拒否（失効は #771）。
+    // (f) 消費済みの再提示は、失効（#771）が未実装なので拒否ではなく失敗で返す。
     assert_eq!(
         store
             .exchange_auth_code(&value_of(&c), 1_001, &issued())
             .await
             .err(),
+        Some(StoreError::Unknown)
+    );
+    assert_eq!(
+        store.claim_once_for_test(&value_of(&c), 1_001).await.err(),
         Some(CONSUMED)
     );
 
@@ -257,7 +268,7 @@ async fn exchange_is_once_only_and_requires_a_live_session() {
             let st = PgAuthCodeStore::new(pool.clone());
             let v = value_of(&c);
             tasks.push(tokio::spawn(async move {
-                st.exchange_auth_code(&v, 1_000, &issued()).await.is_ok()
+                st.claim_once_for_test(&v, 1_000).await.is_ok()
             }));
         }
         let mut ok = 0;
