@@ -3,7 +3,8 @@
 //! - `uuid`・`bytea`・UTC ミリ秒の整数・`text` を各 [`ROUNDTRIP_COUNT`] 件書いて読み戻し、不一致 0 件を判定する。
 //! - 値は試験の値で、暗号ではない決定的な生成器で作る。要件の値ではない。
 //! - 枠が動いたことは AUDB-36 の充足・確定の根拠にしない（AUDB-6・ACPT-7）。名前は仮称。
-//! - 変異 M21-2 と `Case<S>` 表への登録は 8/8。結果は件数だけで、値を持たない（SECR-23〜27）。
+//! - `Case<S>` 表への登録は [`cases`] で済み（TASK-593 8/8）。変異 M21-2（ミリ秒を秒に丸める）の検知は `tests/mutation/type_roundtrip_m21_2.rs` が置き場。
+//! - 結果は件数だけで、値を持たない（SECR-23〜27）。
 
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::StoreError;
