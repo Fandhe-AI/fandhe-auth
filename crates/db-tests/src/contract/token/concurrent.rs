@@ -7,7 +7,7 @@
 //! 契約テストと設定型の公開追加は互換追加の例外に含まれず、破壊的変更の印（`!`）を付ける（LIB-12）。
 //! 枠が動いたことは `AUDB-19` の充足の根拠にならない（AUDB-6・ACPT-7）。名前は仮称で人の確認待ち。
 //! 4/8 の `check_revocation_records` は、試行の後の記録と系列の失効の整合だけを読み返しの件数で見る（AUDB-18・AUDB-19）。
-//! 変異 M11-1 の検知とデッドロック 0 件は 6/8。合格は `AUDB-19` の確定にも組込み先の合格にも数えない（ACPT-7）。
+//! 変異 M11-1 の検知は adapter-pg の `refresh_concurrent_m11_1_pg`、デッドロック 0 件は `refresh_deadlock_free_pg`（6/8）。合格は `AUDB-19` の確定にも組込み先の合格にも数えない（ACPT-7）。
 
 use super::{Refresh, RefreshReuseReadBack, RefreshSeed, T, recorded};
 use crate::contract::join_all;

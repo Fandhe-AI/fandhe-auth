@@ -8,147 +8,21 @@
 //! 試行回数は試験の値で要件の値ではない（AUDB-23）。出力は件数と時間だけ（SECR-23〜27）。
 //! 参照実装での結果は `AUDB-19`・`AUDB-33` の確定にも組込み先の合格にも数えない（ACPT-7）。CI は it-db を流さない。
 
+mod common;
+
+use common::refresh::{PreFixShareLockStore, deadlocks};
 use fandhe_auth_adapter_pg::{PgTokenStore, install_token_schema};
-use fandhe_auth_core::db_contract::{
-    NewRefresh, Recorded, RefreshRotation, RefreshRotationOutcome, Rejection, StoreError,
-    TokenStore,
-};
-use fandhe_auth_db_tests::contract::token::{
-    RefreshSeed,
-    concurrent::{ConcurrentPresentConfig, Parallelism, PresentTally, present_once},
+use fandhe_auth_db_tests::contract::token::concurrent::{
+    ConcurrentPresentConfig, Parallelism, PresentTally, present_once,
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
-use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
-use std::future::Future;
 use std::time::{Duration, Instant};
 
 /// 試行回数（試験の値）。
 const REPRO_TRIALS: u32 = 3;
 /// 全体の待ちの上限（試験の値）。
 const WAIT_LIMIT: Duration = Duration::from_secs(300);
-
-/// 直す前の消費。系列を共有ロックで取り、ロックを持ったまま後の系列の UPDATE で排他へ格上げする。
-const PRE_FIX_CONSUME: &str = "WITH l AS (SELECT l.lineage_id FROM refresh_lineages l \
-    JOIN refresh_tokens t ON t.lineage_id = l.lineage_id \
-    WHERE t.refresh_sha256 = $1 AND l.revoked_at_ms IS NULL FOR SHARE OF l) \
-    UPDATE refresh_tokens t SET consumed_at_ms = $2 FROM l \
-    WHERE t.refresh_sha256 = $1 AND t.lineage_id = l.lineage_id \
-    AND t.consumed_at_ms IS NULL AND $2 < t.expires_at_ms \
-    RETURNING t.lineage_id";
-const PRE_FIX_CLASSIFY: &str =
-    "SELECT consumed_at_ms IS NOT NULL, lineage_id FROM refresh_tokens WHERE refresh_sha256 = $1";
-const PRE_FIX_REVOKE: &str = "UPDATE refresh_lineages SET revoked_at_ms = $2 \
-    WHERE lineage_id = $1 AND revoked_at_ms IS NULL";
-const PRE_FIX_INSERT: &str = "INSERT INTO refresh_tokens \
-    (refresh_sha256, jti, lineage_id, expires_at_ms) VALUES ($1, $2, $3, $4)";
-
-/// 直す前の形の store。値は SHA-256 だけを DB へ送る（SECR-1・SECR-4）。文は `$n` の束縛だけ（AUDB-43）。
-struct PreFixShareLockStore {
-    pool: PgPool,
-    seeder: PgTokenStore,
-}
-
-fn sha256(plain: &str) -> Vec<u8> {
-    ring::digest::digest(&ring::digest::SHA256, plain.as_bytes())
-        .as_ref()
-        .to_vec()
-}
-
-async fn pre_fix_rotate(
-    pool: &PgPool,
-    rotation: Recorded<RefreshRotation>,
-) -> Result<Result<RefreshRotationOutcome, StoreError>, sqlx::Error> {
-    let (change, _records) = rotation.into_parts();
-    let presented = sha256(change.presented().secret().expose());
-    let next_hash = sha256(change.next().secret().expose());
-    let next_jti = change.next().jti().as_bytes().to_vec();
-    let now_ms = change.now_ms();
-    let mut tx = pool.begin().await?;
-    let won: Vec<i64> = sqlx::query_scalar(PRE_FIX_CONSUME)
-        .bind(&presented)
-        .bind(now_ms)
-        .fetch_all(&mut *tx)
-        .await?;
-    let outcome = if let [lineage] = won.as_slice() {
-        sqlx::query(PRE_FIX_INSERT)
-            .bind(&next_hash)
-            .bind(&next_jti)
-            .bind(*lineage)
-            .bind(change.next().expires_at_ms())
-            .execute(&mut *tx)
-            .await?;
-        RefreshRotationOutcome::Rotated
-    } else {
-        let row: Option<(bool, i64)> = sqlx::query_as(PRE_FIX_CLASSIFY)
-            .bind(&presented)
-            .fetch_optional(&mut *tx)
-            .await?;
-        match row {
-            Some((true, lineage)) => {
-                sqlx::query(PRE_FIX_REVOKE)
-                    .bind(lineage)
-                    .bind(now_ms)
-                    .execute(&mut *tx)
-                    .await?;
-                RefreshRotationOutcome::ReuseDetected
-            }
-            _ => {
-                tx.rollback().await?;
-                return Ok(Err(StoreError::Rejected(Rejection::Expired)));
-            }
-        }
-    };
-    tx.commit().await?;
-    Ok(Ok(outcome))
-}
-
-impl TokenStore for PreFixShareLockStore {
-    fn rotate_refresh(
-        &self,
-        rotation: Recorded<RefreshRotation>,
-    ) -> impl Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
-        let pool = self.pool.clone();
-        async move {
-            // 40001・40P01 は再試行可に畳む（契約と同じ。AUDB-28）。
-            match pre_fix_rotate(&pool, rotation).await {
-                Ok(r) => r,
-                Err(sqlx::Error::Database(db))
-                    if matches!(db.code().as_deref(), Some("40001" | "40P01")) =>
-                {
-                    Err(StoreError::Retryable)
-                }
-                Err(_) => Err(StoreError::Unknown),
-            }
-        }
-    }
-
-    fn revoke_refresh_lineage(
-        &self,
-        revocation: Recorded<fandhe_auth_core::db_contract::RefreshLineageRevocation>,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        self.seeder.revoke_refresh_lineage(revocation)
-    }
-}
-
-impl RefreshSeed for PreFixShareLockStore {
-    fn seed_refresh(
-        &self,
-        first: &NewRefresh,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        self.seeder.seed_refresh(first)
-    }
-}
-
-/// この DB のデッドロックの累計。自動コミットの 1 文で読む。
-async fn deadlocks(pool: &PgPool) -> i64 {
-    sqlx::query_scalar::<_, i64>(
-        "SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()",
-    )
-    .fetch_one(pool)
-    .await
-    .expect("read deadlocks")
-}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
