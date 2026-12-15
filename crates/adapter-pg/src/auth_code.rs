@@ -120,18 +120,10 @@ impl AuthCodeStore for PgAuthCodeStore {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::hash_map::RandomState;
-    use std::hash::{BuildHasher, Hasher};
-
     use fandhe_auth_secret::SecretString;
 
     use super::*;
-
-    fn rand_secret() -> String {
-        (0..4)
-            .map(|_| format!("{:016x}", RandomState::new().build_hasher().finish()))
-            .collect()
-    }
+    use crate::test_util::rand_secret;
 
     fn value(s: &str) -> AuthCodeValue {
         AuthCodeValue::new(SecretString::new(s.to_owned())).expect("value")

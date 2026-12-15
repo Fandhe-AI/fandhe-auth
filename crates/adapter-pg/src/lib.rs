@@ -39,3 +39,16 @@ pub use revocation::{PgRevocationStore, install_revocation_schema};
 pub use session::{PgSessionStore, install_session_schema};
 pub use signing_key::{PgSigningKeyStore, install_signing_key_schema};
 pub use webauthn_state::{PgWebauthnStateStore, install_webauthn_state_schema};
+
+#[cfg(test)]
+mod test_util {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+
+    /// 単体試験用のランダムな秘密値（SECR-23）。
+    pub(crate) fn rand_secret() -> String {
+        (0..4)
+            .map(|_| format!("{:016x}", RandomState::new().build_hasher().finish()))
+            .collect()
+    }
+}

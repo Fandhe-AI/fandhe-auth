@@ -1,9 +1,9 @@
 //! 認可コードの発行の PostgreSQL 参照実装の確認（TASK-589 2/8。AUDB-10・AUDB-11）。Docker が要るので `#[ignore]`。
 //! 参照実装での合格で、組込み先の実装の合格に数えない（ACPT-7）。交換は #770・#771、契約テストは #772・#773。
 
-use std::collections::hash_map::RandomState;
-use std::hash::{BuildHasher, Hasher};
+mod common;
 
+use common::{rand_secret, sha256};
 use fandhe_auth_adapter_pg::{PgAuthCodeStore, install_auth_code_schema};
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, IssuedTokenSet, NewAuthCode,
@@ -12,12 +12,6 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use fandhe_auth_secret::SecretString;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
-
-fn rand_secret() -> String {
-    (0..4)
-        .map(|_| format!("{:016x}", RandomState::new().build_hasher().finish()))
-        .collect()
-}
 
 fn new_code(value: &str, grant: u8, session: &str, expires: i64) -> NewAuthCode {
     NewAuthCode::new(
@@ -90,34 +84,28 @@ async fn auth_code_is_issued_hashed_and_never_overwritten() {
         store.issue_auth_code(&new_code(&c1, 1, &s1, 5_000)).await,
         Ok(())
     );
-    let ok: bool = sqlx::query_scalar(concat!(
-        "SELECT code_sha256 = sha256(convert_to($1, 'UTF8')) ",
-        "AND session_id_sha256 = sha256(convert_to($2, 'UTF8')) ",
-        "AND grant_id = $3 AND expires_at_ms = 5000 AND consumed = FALSE ",
-        "FROM auth_codes WHERE code_sha256 = sha256(convert_to($1, 'UTF8'))"
-    ))
-    .bind(&c1)
-    .bind(&s1)
-    .bind(vec![1u8; 16])
-    .fetch_one(&pool)
-    .await
-    .expect("row");
-    assert!(ok);
-    let leaked: i64 = sqlx::query_scalar(concat!(
-        "SELECT count(*) FROM auth_codes WHERE ",
-        "position(convert_to($1, 'UTF8') IN code_sha256) > 0 ",
-        "OR position(convert_to($1, 'UTF8') IN grant_id) > 0 ",
-        "OR position(convert_to($1, 'UTF8') IN session_id_sha256) > 0 ",
-        "OR position(convert_to($2, 'UTF8') IN code_sha256) > 0 ",
-        "OR position(convert_to($2, 'UTF8') IN grant_id) > 0 ",
-        "OR position(convert_to($2, 'UTF8') IN session_id_sha256) > 0"
-    ))
-    .bind(&c1)
-    .bind(&s1)
-    .fetch_one(&pool)
-    .await
-    .expect("leak");
-    assert_eq!(leaked, 0);
+    // 期待の SHA-256 は Rust 側で計算し、平文は DB へ送らない（SECR-23）。
+    let (code_hash, grant, session_hash, exp, consumed): (Vec<u8>, Vec<u8>, Vec<u8>, i64, bool) =
+        sqlx::query_as(
+            "SELECT code_sha256, grant_id, session_id_sha256, expires_at_ms, consumed FROM auth_codes",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("row");
+    assert_eq!(code_hash, sha256(&c1));
+    assert_eq!(session_hash, sha256(&s1));
+    assert_eq!(
+        (grant.as_slice(), exp, consumed),
+        (&[1u8; 16][..], 5_000, false)
+    );
+    for plain in [&c1, &s1] {
+        for col in [&code_hash, &grant, &session_hash] {
+            assert!(
+                !col.windows(plain.len()).any(|w| w == plain.as_bytes()),
+                "平文がどの列にも無い"
+            );
+        }
+    }
 
     // (c) 同じコードの再発行は別の付与・セッション・期限でも拒否され、行は元のまま 1 件（AUDB-30）。
     assert_eq!(
