@@ -164,6 +164,10 @@ macro_rules! audit_bytes_id {
             }
 
             /// 元のバイト列。
+            ///
+            /// 保存の実装（組込み先のアダプター。別 crate）が列へ書くためだけの口で、`pub(crate)` にできない。
+            /// 秘密値の型ではなく（`expose()` の対象外。SECR-16・SECR-10）、`Debug` は値を出さず（SECR-23）、
+            /// 外へ返す応答・ログに使わない（AAUD-42・AAUD-30）。値の範囲は未定（TASK-478 で決める）。
             pub fn as_bytes(&self) -> &[u8] {
                 &self.0
             }
@@ -185,6 +189,7 @@ audit_bytes_id!(
     /// クライアントごとのセッションの識別子（OIDC の `sid`。仮称）。
     ///
     /// セッション値そのもの・`SessionId` の値を入れない（SESS-2・SECR-23・AAUD-30）。
+    /// 型では塞げない（非空のバイト列を受ける）。長さの上限・値の範囲は未定（TASK-478 で決める）。
     AuditSid
 );
 audit_bytes_id!(

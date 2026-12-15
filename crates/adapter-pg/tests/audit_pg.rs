@@ -3,8 +3,9 @@
 
 use fandhe_auth_adapter_pg::{PgAuditStore, install_audit_schema};
 use fandhe_auth_core::db_contract::{
-    AuditActor, AuditDetail, AuditKind, AuditSource, AuditStore, AuditTarget, CredentialId,
-    DeviceRequestId, NewAuditEntry, PrincipalId, SigningKeyId,
+    AuditActor, AuditAuthnEventId, AuditClientId, AuditDetail, AuditIssuance, AuditKind, AuditSid,
+    AuditSource, AuditStore, AuditTarget, CredentialId, DeviceRequestId, NewAuditEntry,
+    PrincipalId, SigningKeyId,
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
@@ -100,7 +101,12 @@ async fn audit_entries_are_appended_with_all_columns() {
             .with_actor(AuditActor::Principal(pid.clone()))
             .with_target(t.clone())
             .with_detail(AuditDetail::new("bad_code").unwrap())
-            .with_source(src.clone());
+            .with_source(src.clone())
+            .with_issuance(AuditIssuance::new(
+                AuditClientId::new(vec![9, 8, 7]).expect("client"),
+                AuditSid::new(vec![6]).expect("sid"),
+                AuditAuthnEventId::new(vec![5, 4]).expect("event"),
+            ));
         assert_eq!(store.append_audit_entry(&e).await, Ok(()));
     }
     let got = rows(&pool).await;
@@ -129,6 +135,15 @@ async fn audit_entries_are_appended_with_all_columns() {
             r.get::<Option<String>, _>("client").as_deref(),
             Some("198.51.100.9")
         );
+        assert_eq!(
+            r.get::<Option<Vec<u8>>, _>("issuance_client"),
+            Some(vec![9, 8, 7])
+        );
+        assert_eq!(r.get::<Option<Vec<u8>>, _>("issuance_sid"), Some(vec![6]));
+        assert_eq!(
+            r.get::<Option<Vec<u8>>, _>("issuance_auth_event"),
+            Some(vec![5, 4])
+        );
         assert_eq!(r.get::<i64, _>("at_ms"), 1_700_000_000_000);
     }
     sqlx::query("TRUNCATE audit_entries")
@@ -150,6 +165,9 @@ async fn audit_entries_are_appended_with_all_columns() {
     }
     assert!(r.get::<Option<Vec<u8>>, _>("actor_id").is_none());
     assert!(r.get::<Option<Vec<u8>>, _>("target_id").is_none());
+    for c in ["issuance_client", "issuance_sid", "issuance_auth_event"] {
+        assert!(r.get::<Option<Vec<u8>>, _>(c).is_none(), "{c}");
+    }
     sqlx::query("TRUNCATE audit_entries")
         .execute(&pool)
         .await
