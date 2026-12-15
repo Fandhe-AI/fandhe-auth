@@ -259,23 +259,26 @@ pub async fn run_tx_from_start<T, S, SFut>(
     pool: &sqlx::PgPool,
     isolation: TxIsolation,
     policy: &RetryPolicy,
-    mut body: impl AsyncFnMut(&mut sqlx::PgConnection) -> Result<T, AttemptError>,
+    body: impl AsyncFnMut(&mut sqlx::PgConnection) -> Result<T, AttemptError>,
     sleep: S,
 ) -> RetryRun<T>
 where
     S: FnMut(Duration) -> SFut,
     SFut: Future<Output = ()>,
 {
-    let mut sleep = sleep;
-    let mut attempts = NonZeroU32::MIN;
-    loop {
-        let outcome = tx_attempt(pool, isolation, &mut body).await;
-        if let Some(run) = judge_attempt(policy, attempts, outcome) {
-            return run;
-        }
-        sleep(policy.interval).await;
-        attempts = attempts.saturating_add(1);
-    }
+    // 骨組みは `run_from_start` の 1 か所。試行は順に流れるので、`body` の借用は重ならない。
+    let slot = std::cell::Cell::new(Some(body));
+    run_from_start(
+        policy,
+        || async {
+            let mut body = slot.take().expect("attempts run one at a time");
+            let out = tx_attempt(pool, isolation, &mut body).await;
+            slot.set(Some(body));
+            out
+        },
+        sleep,
+    )
+    .await
 }
 
 #[cfg(test)]

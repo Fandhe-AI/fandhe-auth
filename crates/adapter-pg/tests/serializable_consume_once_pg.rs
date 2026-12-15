@@ -126,7 +126,7 @@ fn to_attempt(e: StoreError) -> AttemptError {
 }
 
 /// `$e`（`Result<_, StoreError>` を返す future の式）を `run_from_start` に通し、回数を分布へ記録する。
-/// 式は試行ごとに評価し直す（入力を作り直す）。`run_from_start` の future は `Send` を証明できないので、`block_on` の中で使う。
+/// 式は試行ごとに評価し直す（入力を作り直す）。呼び出し側は専用のスレッドの `block_on` の中で使い、future に `Send` を求めない。
 macro_rules! retry {
     ($d:expr, $t:expr, $e:expr) => {
         async {
@@ -337,7 +337,7 @@ async fn prepare(pool: &PgPool, target: ConsumeOnceTarget, sd: &str) -> Result<(
     }
 }
 
-/// 接続 `g` の 1 回の消費。専用のスレッドの `block_on` で流す（再試行のループの future が `Send` でないため）。
+/// 接続 `g` の 1 回の消費。専用のスレッドの `block_on` で流す（`retry!` の future に `Send` を求めないため）。
 fn attempt(
     pool: &PgPool,
     target: ConsumeOnceTarget,
