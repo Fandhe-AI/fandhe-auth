@@ -23,7 +23,7 @@ const INVITATIONS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS invitations (\
     consumed boolean NOT NULL DEFAULT FALSE, \
     CONSTRAINT invitations_secret_sha256_key PRIMARY KEY (secret_sha256))";
 
-const PRINCIPALS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS principals (\
+pub(crate) const PRINCIPALS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS principals (\
     principal_id bytea NOT NULL CHECK (octet_length(principal_id) > 0), \
     CONSTRAINT principals_principal_id_key PRIMARY KEY (principal_id))";
 
