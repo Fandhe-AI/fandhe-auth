@@ -1,7 +1,7 @@
 # TASK-785 監査の記録が持つ内部 ID の所在の記録
 
 `TASK-785`（親 Issue #5585）の記録の置き場。対象のビヘイビアは `AAUD-42`（Must・検討中）。関連は `AAUD-2`・`AAUD-4`・`AAUD-32`・`HOST-13`・`AUDB-67`。
-1/4（Issue #5586）の節を埋めた。2/4（#5587）〜4/4（#5589）は後から節を足す。
+1/4（Issue #5586）の節を埋めた。2/4（#5587）〜4/4（#5589）は後から節を足した（4/4 の節で 4 つとも済み）。
 
 この文書は洗い出しの整理であり、判定・値の決定・「確定」への変更は人が行う（`ACPT-7`）。
 `AAUD-42` のステータスは検討中のままで、規則 1 の確認の記録でもない。型の名前（`AuditRecordView` など）は仮称。
@@ -129,3 +129,18 @@ base の木で、対象は core・secret・db-tests・client・plugin-oidc の `
   - C1 番兵の欠け・C2 分類漏れ・C3 引数は、いずれも 2（検査不能。負の試験の件数に数えない）。
 - 限界: 合成した最小の木での試験。実 repo の木での結果と `make check`・CI への結線は 4/4（#5589）。発見的な走査で、人のレビュー（TASK-83）の代わりにならず、`AAUD-42` を確定にしない（`ACPT-7`）。BSD awk は未検証。
 - 人が決めること: 2/4 の節のとおり。新しい判定は足していない。
+
+## 4/4 検査への結線と結果（#5589）
+
+- 基準: `origin/main` の `dc5f9bfa`（2026-12-15 に足した節）。
+- 結線: `scripts/check.sh` の末尾（db-contract の後）から `scripts/check-audit-ids.sh` を呼ぶ。外す引数・環境変数・例外の許可リストは無い。CI の `check` ジョブは `make check` を流すので CI でも流れる。`.github/workflows/` とジョブ名は変えていない（required の登録名は人が決める）。説明は `Makefile`・`scripts/help.sh`・`README.md`・`.claude/rules/makefile.md`・`.claude/rules/verification.md` を追随させた。
+- 結線後の `make check` の結果（終了コード 0。出力は規則 ID・件数・相対パスだけ）:
+  - T の名前 10 件。R1a・R1b・R1c・R2・R3a・R3b・R3c・R3d はすべて 0、`scan errors: 0`。
+  - 参考（合否に数えない）: X2 は 2 件（`crates/db-tests/src/contract/audit.rs` の `AuditReadBack` と `read_back_audit_entries`）。
+  - 検査した型: 閲覧・エクスポートの型 4、カーソルの型 0（0 は対象が無いことで、満たしていることの証明ではない）。
+  - 試験専用メンバー（75 ファイル）の参考の件数はすべて 0。
+- 結線が効くことの確認: 作業木で一時的に `crates/client/src/lib.rs` に `PrincipalId` を返す公開関数を足すと、`make check` は終了コード 2（make のレシピ失敗）で落ち、`R1a: 1` が出た。戻した後に `git status` で意図しない差分が無いことと、`make check` が終了コード 0 に戻ることを確かめた。
+- `make test-hooks`: part 19 は passed 16・failed 0、全体は passed 2041・failed 0。
+- 照会・エクスポートの口は組込み先が持ち、本体は持たない（`TASK-785` の内容）。本体に照会の口が現れれば R2 が、カーソルを外へ見せる形が現れれば R3 が検出する。`AuditReadBack` は試験専用の確認の口で、照会の契約の操作ではない（X2 の参考）。
+- 限界: 発見的な走査で人のレビュー（`TASK-83`）の代わりにならず、`AAUD-42` を確定にしない（`ACPT-7`・`CG-2`）。BSD awk・macOS での `make check` は未検証（CI の `check` ジョブは ubuntu のみ）。PR の head が走査や `check.sh` を書き換えて検査を外しうる点は、既存の走査と同じ構造の限界。head の CI の結果は PR で確かめる（未検証）。
+- 人が決めること: 載せ先（check か lint か）・ターゲット名・規則 ID・境界 B・T の判定、`AuditReadBack` を合否に入れるか、`AuthEvent` に内部 ID の欄を足すとき（`TASK-752`）の扱い。
