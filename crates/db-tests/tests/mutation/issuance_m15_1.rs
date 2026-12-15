@@ -85,13 +85,13 @@ fn m15_1_is_detected_by_both_issuance_cases() {
         }
     );
     let r = block_on(run_cases("m15-1", m15_1, &contract::issuance::cases()));
-    assert_eq!((r.executed(), r.failed()), (2, 2));
+    assert_eq!((r.executed(), r.failed()), (3, 2));
 }
 
 #[test]
 fn unique_store_passes_and_is_undetected_as_mutant() {
     let r = block_on(run_cases("unique", unique, &contract::issuance::cases()));
-    assert_eq!((r.executed(), r.failed()), (2, 0));
+    assert_eq!((r.executed(), r.failed()), (3, 0));
     let d = block_on(run_mutant(
         ("unique", unique, &contract::issuance::cases()),
         (&M15_1, unique, &contract::issuance::cases()),
