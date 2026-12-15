@@ -43,6 +43,8 @@ pub enum Shape {
     SeparateSessionRead,
     /// 署名カウンタの更新が WebAuthn の state を消費済みにする（AUDB-9・AUDB-45）。
     TouchesWebauthnState,
+    /// 失敗の監査を業務の単位に相乗りさせ、業務の巻き戻しで一緒に消える形にする（AUDB-26。変異 M23-1）。
+    AuditJoinsBusinessUnit,
 }
 
 /// 壊した実装の記述。`targets` はこの変異を捕まえるべきケースの id（AUDB-4）。

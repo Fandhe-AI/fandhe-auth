@@ -14,10 +14,12 @@
 //! invitation の M6-1 は `invitation_m6_1`（TASK-592 4/4）。
 //! external の変異は `external_m83`（TASK-800 5/6）。
 //! revocation notice の M13-1 は `revocation_notice_m13_1`（TASK-602 4/6）。
+//! audit の M23-1 は `audit_failure_m23_1`（TASK-601 4/4）。
 //! auth_code の M3-1〜M3-3 は `auth_code_m3`（TASK-589 7/8）。
 //! signing_key の M17-1・M17-2 は `signing_key_m17`（TASK-600 6/6）。
 //! refresh の M9-1・M10-1 は `token_m9_m10`（TASK-594 6/6）。
 
+mod audit_failure_m23_1;
 mod auth_code_m3;
 mod credential_counter_race;
 mod credential_m1_1;

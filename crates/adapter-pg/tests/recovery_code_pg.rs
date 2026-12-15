@@ -46,7 +46,7 @@ async fn recovery_code_is_hashed_and_consumed_once() {
         .expect("connect");
     install_recovery_code_schema(&pool).await.expect("schema");
 
-    // (a) 列は 4 つで平文の列が無く、型は bytea・boolean、主キーは 1 件。
+    // (a) 列は 5 つで平文の列が無く、型は bytea・boolean、主キーは 1 件。
     let cols: Vec<(String, String)> = sqlx::query_as(concat!(
         "SELECT column_name::text, data_type::text FROM information_schema.columns ",
         "WHERE table_name = 'recovery_codes' ORDER BY column_name"
@@ -58,6 +58,7 @@ async fn recovery_code_is_hashed_and_consumed_once() {
         ("code_id", "bytea"),
         ("consumed", "boolean"),
         ("principal_id", "bytea"),
+        ("revoked", "boolean"),
         ("secret_sha256", "bytea"),
     ];
     assert_eq!(cols.len(), want.len());
