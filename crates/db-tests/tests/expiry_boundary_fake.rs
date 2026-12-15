@@ -49,7 +49,7 @@ struct Row {
 
 #[derive(Default)]
 struct Tables {
-    states: HashMap<u64, Row>,
+    states: HashMap<u64, (Row, WebauthnStatePayload)>,
     sessions: HashMap<u64, i64>,
     codes: HashMap<u64, (u64, Row)>,
     devices: HashMap<u64, (Row, bool)>,
@@ -95,11 +95,14 @@ impl WebauthnStateStore for Fake {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.t.lock().expect("lock").states.insert(
             digest(state.id().as_bytes()),
-            Row {
-                exp: state.expires_at_ms(),
-                used: false,
-                extra: state.payload().expose(),
-            },
+            (
+                Row {
+                    exp: state.expires_at_ms(),
+                    used: false,
+                    extra: Vec::new(),
+                },
+                state.payload().clone(),
+            ),
         );
         ready(Ok(()))
     }
@@ -112,12 +115,11 @@ impl WebauthnStateStore for Fake {
         let mut t = self.t.lock().expect("lock");
         let r = match t.states.get_mut(&digest(id.as_bytes())) {
             None => Ok(None),
-            Some(row) if row.used => Err(Self::consumed()),
-            Some(row) if !self.valid(now_ms, row.exp) => Err(Self::expired()),
-            Some(row) => {
+            Some((row, _)) if row.used => Err(Self::consumed()),
+            Some((row, _)) if !self.valid(now_ms, row.exp) => Err(Self::expired()),
+            Some((row, p)) => {
                 row.used = true;
-                Ok(WebauthnStatePayload::new(row.extra.clone())
-                    .map(|p| WebauthnState::new(id.clone(), row.exp, p)))
+                Ok(Some(WebauthnState::new(id.clone(), row.exp, p.clone())))
             }
         };
         ready(r)
