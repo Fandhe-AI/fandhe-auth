@@ -27,7 +27,7 @@ use fandhe_auth_db_tests::contract::credential::lifecycle::{
 };
 use fandhe_auth_db_tests::contract::invitation::{
     InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed, RedeemInjection,
-    RedemptionEffects,
+    RedemptionEffects, ReinvitationSeed,
 };
 use fandhe_auth_db_tests::contract::principal::{PrincipalContactProbe, PrincipalSeed};
 use fandhe_auth_db_tests::contract::recovery_code::{RecoveryCodeDelayedConsume, RecoveryCodeSeed};
@@ -370,6 +370,16 @@ impl InvitationSeed for Unit {
     fn seed_invitation(
         &self,
         _: &PresentedInvitation,
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl ReinvitationSeed for Unit {
+    fn seed_reinvitation(
+        &self,
+        _: &fandhe_auth_core::db_contract::PresentedReinvitation,
+        _: &fandhe_auth_core::db_contract::PrincipalId,
         _: i64,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
@@ -890,6 +900,20 @@ fn invitation_table_has_two_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::invitation::cases());
     assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+}
+
+#[test]
+fn reinvitation_table_has_three_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::invitation::reinvitation_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (3, 3, 3));
+}
+
+#[test]
+fn session_reauthentication_table_has_four_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::session::reauthentication_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (4, 4, 4));
 }
 
 #[test]
