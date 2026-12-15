@@ -5,12 +5,16 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::thread;
+use std::time::Duration;
 
 use super::probe::{ProbeOutcome, SnapshotObserver, StatusSource, StatusSourceError};
 use super::*;
 use super::{HaltReason, HaltedOperation, HaltedOperations};
 use crate::ports::fixed::FixedRng;
 use crate::ports::{Clock, Rng, RngError};
+
+/// 試験用の有効期間。PoC-15 の試験値と同じで、要件の値ではない。
+const TEST_MAX_AGE: Duration = Duration::from_millis(3_000);
 
 fn run<T>(f: impl Future<Output = T>) -> T {
     let mut f = pin!(f);
@@ -130,8 +134,14 @@ fn build_with(
     if track_time {
         source.clock = Some(Arc::clone(&clock));
     }
-    let observer = SnapshotObserver::new(source, Arc::clone(&clock), &FixedRng::new(1), halt)
-        .expect("fixed rng does not fail");
+    let observer = SnapshotObserver::new(
+        source,
+        Arc::clone(&clock),
+        &FixedRng::new(1),
+        halt,
+        TEST_MAX_AGE,
+    )
+    .expect("fixed rng does not fail");
     (observer, calls, clock)
 }
 
@@ -294,7 +304,13 @@ fn avlb39_new_propagates_rng_error() {
     }
     let (source, _) = FakeSource::new(GOOD);
     let clock = Arc::new(StepClock(AtomicI64::new(0)));
-    let r = SnapshotObserver::new(source, clock, &FailingRng, IssuanceHalt::Running);
+    let r = SnapshotObserver::new(
+        source,
+        clock,
+        &FailingRng,
+        IssuanceHalt::Running,
+        TEST_MAX_AGE,
+    );
     assert!(matches!(r, Err(RngError::Timeout)));
 }
 
@@ -438,8 +454,14 @@ fn build_gated(open: bool, spins: u32) -> Gated {
         gauge: Arc::clone(&gauge),
     };
     let clock = Arc::new(StepClock(AtomicI64::new(1_000)));
-    let observer = SnapshotObserver::new(source, clock, &FixedRng::new(1), IssuanceHalt::Running)
-        .expect("fixed rng does not fail");
+    let observer = SnapshotObserver::new(
+        source,
+        clock,
+        &FixedRng::new(1),
+        IssuanceHalt::Running,
+        TEST_MAX_AGE,
+    )
+    .expect("fixed rng does not fail");
     Gated {
         observer,
         gate,
@@ -541,4 +563,126 @@ fn rvpg62_observe_returns_while_probe_parked() {
         }
     });
     assert_eq!(g.gauge.calls.load(Ordering::SeqCst), 1);
+}
+
+fn build_aged(max_age: Duration) -> (Observer, Arc<Calls>, Arc<StepClock>) {
+    let clock = Arc::new(StepClock(AtomicI64::new(1_000)));
+    let (source, calls) = FakeSource::new(GOOD);
+    let observer = SnapshotObserver::new(
+        source,
+        Arc::clone(&clock),
+        &FixedRng::new(1),
+        IssuanceHalt::Running,
+        max_age,
+    )
+    .expect("fixed rng does not fail");
+    (observer, calls, clock)
+}
+
+fn assert_all_unknown(s: &AuthStatus) {
+    assert_eq!(s.db_state(), DbState::Unknown);
+    assert_eq!(s.pending(), PendingNotices::Unknown);
+    assert_eq!(s.revocation(), RevocationState::Unknown);
+}
+
+#[test]
+fn rvpg62_snapshot_inside_max_age_returns_values() {
+    let (o, _, clock) = build_aged(TEST_MAX_AGE);
+    run(o.probe());
+    clock.advance(2_999);
+    let s = o.observe();
+    assert_eq!(s.db_state(), DbState::Ok);
+    assert_eq!(s.pending(), PendingNotices::Count(3));
+    assert_eq!(s.age(), SnapshotAge::Millis(2_999));
+}
+
+#[test]
+fn rvpg62_snapshot_at_max_age_returns_values() {
+    let (o, _, clock) = build_aged(TEST_MAX_AGE);
+    run(o.probe());
+    clock.advance(3_000);
+    let s = o.observe();
+    assert_eq!(s.db_state(), DbState::Ok);
+    assert_eq!(s.age(), SnapshotAge::Millis(3_000));
+}
+
+#[test]
+fn rvpg62_snapshot_past_max_age_is_unknown() {
+    let (o, _, clock) = build_aged(TEST_MAX_AGE);
+    run(o.probe());
+    clock.advance(3_001);
+    let s = o.observe();
+    assert_all_unknown(&s);
+    assert_eq!(s.age(), SnapshotAge::Millis(3_001));
+    assert_eq!(s.halt(), &IssuanceHalt::Running);
+}
+
+#[test]
+fn rvpg62_stale_observe_calls_no_port() {
+    let (o, calls, clock) = build_aged(TEST_MAX_AGE);
+    run(o.probe());
+    clock.advance(10_000);
+    let before = calls.total();
+    for _ in 0..100 {
+        assert_all_unknown(&o.observe());
+    }
+    assert_eq!(calls.total(), before);
+}
+
+#[test]
+fn rvpg62_probe_after_stale_restores_values() {
+    let (o, _, clock) = build_aged(TEST_MAX_AGE);
+    run(o.probe());
+    clock.advance(10_000);
+    assert_all_unknown(&o.observe());
+    run(o.probe());
+    assert_eq!(o.observe().db_state(), DbState::Ok);
+}
+
+#[test]
+fn rvpg62_poisoned_lock_still_applies_max_age() {
+    let (o, _, clock) = build_aged(TEST_MAX_AGE);
+    run(o.probe());
+    let o = Arc::new(o);
+    let poisoner = Arc::clone(&o);
+    let joined = thread::spawn(move || {
+        let _guard = poisoner
+            .snapshot_lock()
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        panic!("poison");
+    })
+    .join();
+    assert!(joined.is_err());
+    clock.advance(3_001);
+    assert_all_unknown(&o.observe());
+}
+
+#[test]
+fn rvpg62_clock_rewind_is_unknown() {
+    let (o, _, clock) = build_aged(TEST_MAX_AGE);
+    run(o.probe());
+    clock.advance(-1);
+    let s = o.observe();
+    assert_all_unknown(&s);
+    assert_eq!(s.age(), SnapshotAge::Indeterminate);
+}
+
+#[test]
+fn rvpg62_zero_max_age_only_exact_returns_values() {
+    let (o, _, clock) = build_aged(Duration::ZERO);
+    run(o.probe());
+    assert_eq!(o.observe().db_state(), DbState::Ok);
+    clock.advance(1);
+    assert_all_unknown(&o.observe());
+}
+
+#[test]
+fn rvpg62_sub_millisecond_max_age_truncates_to_stricter() {
+    let (o, _, clock) = build_aged(Duration::from_micros(1_999));
+    run(o.probe());
+    clock.advance(1);
+    assert_eq!(o.observe().db_state(), DbState::Ok);
+    clock.advance(1);
+    assert_all_unknown(&o.observe());
 }

@@ -7,12 +7,15 @@
 //!
 //! 同時実行: `probe` は同時に 1 つだけ実行し、実行中の呼び出しは何もせず `Skipped` を返す（`RVPG-62` の (2)）。
 //!
-//! 作らないもの: 古さによる不明化（#5691）。世代と版の形は未決で、人が決める（TODO(#5685)）。
+//! 古さ: 写しの古さが有効期間を超えたら 3 欄を不明にする（`RVPG-62` (4)）。時刻は `Clock` だけから得る。
+//!
+//! 作らないもの: 世代と版の形は未決で、人が決める（TODO(#5685)）。
 //!
 //! 状態: 名前・形は仮称で人の確認待ち。`probe` は具象の型の固有のメソッドで、trait には置かない（dyn 互換を保つため）。
 
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use super::{
     AppliedVersion, AuthStatus, AuthStatusObserver, DbState, InstanceId, IssuanceHalt,
@@ -50,6 +53,8 @@ pub(crate) struct SnapshotObserver<S, C> {
     instance_id: InstanceId,
     // TODO(#5685): 停止の状態の書き手は未決。今は作るときに受けた値を返すだけ。
     halt: IssuanceHalt,
+    // TODO(#5692): `ValidConfig` の有効期間からの結線と、周期との関係式の検査。
+    max_age: Duration,
     snapshot: RwLock<Option<StatusSnapshot>>,
     probing: AtomicBool,
 }
@@ -74,6 +79,8 @@ impl Drop for ProbeGuard<'_> {
 impl<S: StatusSource, C: Clock> SnapshotObserver<S, C> {
     /// インスタンス ID を `rng` で採る。失敗時は値を作らずそのまま返す（`HOST-2`）。
     ///
+    /// `max_age` は写しの有効期間で、既定値を持たず必ず受ける（`RVPG-62` (5)）。
+    ///
     /// # Errors
     ///
     /// `rng` の失敗をそのまま返す。
@@ -82,12 +89,14 @@ impl<S: StatusSource, C: Clock> SnapshotObserver<S, C> {
         clock: C,
         rng: &dyn Rng,
         halt: IssuanceHalt,
+        max_age: Duration,
     ) -> Result<Self, RngError> {
         Ok(Self {
             source,
             clock,
             instance_id: InstanceId::generate(rng)?,
             halt,
+            max_age,
             snapshot: RwLock::new(None),
             probing: AtomicBool::new(false),
         })
@@ -153,6 +162,10 @@ impl<S, C> SnapshotObserver<S, C> {
 }
 
 impl<S: StatusSource, C: Clock> AuthStatusObserver for SnapshotObserver<S, C> {
+    /// 古さが有効期間を超えたら 3 欄を不明にする。内側とちょうどは写しの値を返す（`RVPG-62` (4)）。
+    ///
+    /// 時計が写しの時刻より前を指すとき（`Clock` の契約違反）は古さを計れないので、同じく不明にする。
+    /// 有効期間の 1 ms 未満の端数は切り捨てる（厳しい側）。状態の口は呼ばない。
     fn observe(&self) -> AuthStatus {
         let snapshot = *self
             .snapshot
@@ -161,14 +174,33 @@ impl<S: StatusSource, C: Clock> AuthStatusObserver for SnapshotObserver<S, C> {
         let Some(snapshot) = snapshot else {
             return AuthStatus::before_first_probe(self.instance_id, self.halt.clone());
         };
-        // TODO(#5691): 有効期間を超えたときに不明にする。今は古さを返すだけ。時計の巻き戻りは 0 とする暫定。
-        let age =
-            u64::try_from(self.clock.now().saturating_sub(snapshot.created_at_ms())).unwrap_or(0);
+        // 写しを読んだ後に時刻を読む（先に読むと間に書かれた写しより前の時刻になりうる）。
+        let elapsed = self.clock.now().saturating_sub(snapshot.created_at_ms());
+        let (age, stale) = match u64::try_from(elapsed) {
+            Ok(ms) => (
+                SnapshotAge::Millis(ms),
+                u128::from(ms) > self.max_age.as_millis(),
+            ),
+            Err(_) => (SnapshotAge::Indeterminate, true),
+        };
+        let (db_state, pending, revocation) = if stale {
+            (
+                DbState::Unknown,
+                PendingNotices::Unknown,
+                RevocationState::Unknown,
+            )
+        } else {
+            (
+                snapshot.db_state(),
+                snapshot.pending(),
+                snapshot.revocation(),
+            )
+        };
         AuthStatus::new(
-            snapshot.db_state(),
-            snapshot.pending(),
-            snapshot.revocation(),
-            SnapshotAge::Millis(age),
+            db_state,
+            pending,
+            revocation,
+            age,
             self.halt.clone(),
             self.instance_id,
         )
