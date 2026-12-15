@@ -126,23 +126,14 @@ fn should_restart(class: RetryClass) -> bool {
     }
 }
 
-/// `attempt` を、再試行の対象の失敗のあいだ最初から繰り返す（AUDB-29）。
-///
-/// `attempt` の契約: 呼ばれるたびに新しいトランザクションを開始し、`commit` が成功したときだけ
-/// `Ok` を返す。失敗のときは `rollback` の完了を待ってから `Err` を返す。
-/// 入力は各試行で作り直せる形（参照か複製）で渡す。
-///
-/// 上限に達したら `StoreError::Retryable` を返す（AUDB-82 の (3)。検討中）。
-/// `Unknown`（AUDB-28）・`Rejected`（AUDB-30）は 1 回で止め、誤りを変えない。
-/// `sleep` は待ちの注入で、呼び出し側がランタイムの待ちを渡す。
-pub async fn run_from_start<T, F, Fut, S, SFut>(
+/// 再試行の対象の失敗のあいだ `attempt` を最初から繰り返す共通のループ。
+/// 再試行の判定と上限の扱いはここだけが持つ（AUDB-29・AUDB-82 の (3)）。
+async fn restart_loop<T, S, SFut>(
     policy: &RetryPolicy,
-    mut attempt: F,
+    mut attempt: impl AsyncFnMut() -> Result<T, AttemptError>,
     mut sleep: S,
 ) -> RetryRun<T>
 where
-    F: FnMut() -> Fut,
-    Fut: Future<Output = Result<T, AttemptError>>,
     S: FnMut(Duration) -> SFut,
     SFut: Future<Output = ()>,
 {
@@ -173,6 +164,110 @@ where
             }
         }
     }
+}
+
+/// `attempt` を、再試行の対象の失敗のあいだ最初から繰り返す（AUDB-29）。
+///
+/// `attempt` の契約: 呼ばれるたびに新しいトランザクションを開始し、`commit` が成功したときだけ
+/// `Ok` を返す。失敗のときは `rollback` の完了を待ってから `Err` を返す。
+/// 入力は各試行で作り直せる形（参照か複製）で渡す。
+/// トランザクションを持ち、この契約をループの側で強いる入口は [`run_tx_from_start`]。
+///
+/// 上限に達したら `StoreError::Retryable` を返す（AUDB-82 の (3)。検討中）。
+/// `Unknown`（AUDB-28）・`Rejected`（AUDB-30）は 1 回で止め、誤りを変えない。
+/// `sleep` は待ちの注入で、呼び出し側がランタイムの待ちを渡す。
+pub async fn run_from_start<T, F, Fut, S, SFut>(
+    policy: &RetryPolicy,
+    mut attempt: F,
+    sleep: S,
+) -> RetryRun<T>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, AttemptError>>,
+    S: FnMut(Duration) -> SFut,
+    SFut: Future<Output = ()>,
+{
+    restart_loop(policy, async || attempt().await, sleep).await
+}
+
+/// 試行のトランザクションの分離レベル。`Default` は実装せず、呼び出し側が選ぶ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TxIsolation {
+    /// DB の既定のまま。
+    DbDefault,
+    /// 各試行の `BEGIN` の直後に `SERIALIZABLE` へ上げる。
+    Serializable,
+}
+
+/// 本体と `commit` の結果から、外へ出す結果を決める（AUDB-29）。
+///
+/// 本体の値は `commit` が成功したときだけ返す。`commit` の失敗では値を捨て、誤りは
+/// SQLSTATE で分類する（`40001`・`40P01` は再試行、接続断などは `Unknown` で再試行しない。AUDB-28）。
+/// 本体の失敗では `commit` を呼ばない。
+async fn settle_attempt<T, C, CFut>(
+    body: Result<T, AttemptError>,
+    commit: C,
+) -> Result<T, AttemptError>
+where
+    C: FnOnce() -> CFut,
+    CFut: Future<Output = Result<(), sqlx::Error>>,
+{
+    let v = body?;
+    match commit().await {
+        Ok(()) => Ok(v),
+        Err(e) => Err(AttemptError::from_sqlx(&e, StoreError::Unknown)),
+    }
+}
+
+/// 1 回の試行をトランザクションの中で流し、値は `commit` の成功の後にだけ返す（AUDB-29）。
+async fn tx_attempt<T>(
+    pool: &sqlx::PgPool,
+    isolation: TxIsolation,
+    body: &mut impl AsyncFnMut(&mut sqlx::PgConnection) -> Result<T, AttemptError>,
+) -> Result<T, AttemptError> {
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| AttemptError::from_sqlx(&e, StoreError::Retryable))?;
+    if isolation == TxIsolation::Serializable {
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| AttemptError::from_sqlx(&e, StoreError::Unknown))?;
+    }
+    match body(&mut tx).await {
+        Ok(v) => settle_attempt(Ok(v), || tx.commit()).await,
+        Err(e) => {
+            // 元の誤りを保つ。rollback の失敗で上書きしない。
+            let _ = tx.rollback().await;
+            Err(e)
+        }
+    }
+}
+
+/// トランザクションを持つ再試行の入口（AUDB-29）。
+///
+/// 各試行で開始・`commit`・`rollback` をこの関数が持ち、`body` はその接続だけを使う。
+/// `body` の値は `commit` が成功した後にだけ返り、巻き戻った試行で読んだ値は成功として返らない。
+/// 先に読んだ値を試行の外で持ち回らないこと。再試行の判定・上限・間隔は [`run_from_start`] と同じ。
+/// 参照実装で、AUDB-29 を確定にしない（ACPT-7）。
+pub async fn run_tx_from_start<T, S, SFut>(
+    pool: &sqlx::PgPool,
+    isolation: TxIsolation,
+    policy: &RetryPolicy,
+    mut body: impl AsyncFnMut(&mut sqlx::PgConnection) -> Result<T, AttemptError>,
+    sleep: S,
+) -> RetryRun<T>
+where
+    S: FnMut(Duration) -> SFut,
+    SFut: Future<Output = ()>,
+{
+    restart_loop(
+        policy,
+        async || tx_attempt(pool, isolation, &mut body).await,
+        sleep,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -305,5 +400,123 @@ mod tests {
     async fn audb29_failed_attempt_values_never_returned() {
         let (r, _) = run(&policy(5), |n| if n < 3 { Err(restart()) } else { Ok(n) }).await;
         assert_eq!(r.into_result().ok(), Some(3));
+    }
+
+    #[derive(Debug)]
+    struct FakeDbError(&'static str);
+    impl std::fmt::Display for FakeDbError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("fake")
+        }
+    }
+    impl std::error::Error for FakeDbError {}
+    impl sqlx::error::DatabaseError for FakeDbError {
+        fn message(&self) -> &str {
+            "fake"
+        }
+        fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+            Some(self.0.into())
+        }
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::Other
+        }
+    }
+
+    fn db_err(code: &'static str) -> sqlx::Error {
+        sqlx::Error::Database(Box::new(FakeDbError(code)))
+    }
+
+    #[tokio::test]
+    async fn audb29_commit_ok_returns_body_value() {
+        let r = settle_attempt(Ok(7), || async { Ok(()) }).await;
+        assert_eq!(r.ok(), Some(7));
+    }
+
+    #[tokio::test]
+    async fn audb29_commit_serialization_failure_drops_value_and_restarts() {
+        let e = settle_attempt(Ok(7), || async { Err(db_err("40001")) })
+            .await
+            .expect_err("value must not be returned");
+        assert_eq!(e.class(), RetryClass::RestartTransaction);
+        let e = settle_attempt(Ok(7), || async { Err(db_err("40P01")) })
+            .await
+            .expect_err("value must not be returned");
+        assert_eq!(e.class(), RetryClass::RestartTransaction);
+    }
+
+    #[tokio::test]
+    async fn audb28_commit_connection_loss_is_unknown_not_retried() {
+        let io = sqlx::Error::Io(std::io::Error::other("x"));
+        let e = settle_attempt(Ok(7), || async { Err(io) })
+            .await
+            .expect_err("value must not be returned");
+        assert_eq!(e.class(), RetryClass::NotRetried);
+        assert!(matches!(e.error(), StoreError::Unknown));
+    }
+
+    #[tokio::test]
+    async fn audb29_body_failure_does_not_commit() {
+        let called = Cell::new(false);
+        let r: Result<u32, AttemptError> = settle_attempt(Err(restart()), || {
+            called.set(true);
+            async { Ok(()) }
+        })
+        .await;
+        assert!(!called.get());
+        assert_eq!(r.expect_err("err").class(), RetryClass::RestartTransaction);
+    }
+
+    /// M16-1 のモデル〔モック〕。PG での検知の根拠は tests/serialization_rollback_pg.rs。
+    /// 2 つの消費が同じ時点を読み、片方の commit だけが通る。正しい形は再試行の後に拒否され、
+    /// 変異（失敗のとき先に読んだ値を成功として返す）は成功が 2 件になる。
+    #[tokio::test]
+    async fn m16_1_model_correct_form_one_success_mutant_two() {
+        // 共有の行: 未消費。2 つ目の commit は直列化の失敗。
+        for mutant in [false, true] {
+            let consumed = Cell::new(false);
+            let successes = Cell::new(0u32);
+            // 先頭の消費 A: 読む → commit が通る。
+            let read_a = !consumed.get();
+            consumed.set(true);
+            if read_a {
+                successes.set(successes.get() + 1);
+            }
+            // 後の消費 B: A と同じ時点（未消費）を読んだが commit が直列化の失敗。
+            let stale = true;
+            let n = Cell::new(0u32);
+            let r = run_from_start(
+                &policy(3),
+                || {
+                    n.set(n.get() + 1);
+                    let first = n.get() == 1;
+                    let seen = if first { stale } else { !consumed.get() };
+                    let out = if first {
+                        if mutant { Ok(seen) } else { Err(restart()) }
+                    } else {
+                        Ok(seen)
+                    };
+                    async move { out }
+                },
+                |_| async {},
+            )
+            .await;
+            if r.into_result().ok() == Some(true) {
+                successes.set(successes.get() + 1);
+            }
+            assert_eq!(
+                successes.get(),
+                if mutant { 2 } else { 1 },
+                "mutant={mutant}"
+            );
+        }
     }
 }

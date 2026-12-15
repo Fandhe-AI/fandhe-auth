@@ -45,7 +45,9 @@ pub use principal::{PgPrincipalStore, install_principal_schema};
 pub use recovery_code::{
     PgRecoveryCodeStore, consume_recovery_code_in, install_recovery_code_schema,
 };
-pub use retry::{AttemptError, RetryPolicy, RetryRun, run_from_start};
+pub use retry::{
+    AttemptError, RetryPolicy, RetryRun, TxIsolation, run_from_start, run_tx_from_start,
+};
 pub use retry_class::{RetryClass, reclassify_aborted, retry_class};
 #[cfg(feature = "fault-injection")]
 pub use revocation::RevocationFault;

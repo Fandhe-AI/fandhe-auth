@@ -32,3 +32,19 @@
 - 値は `commit` の成功した試行からだけ返り、失敗した試行の値は返さない。
 - 後続: 各ストアへの結線と SERIALIZABLE の契約一式は 4/8、巻き戻った値の専用の試験は 3/8、`55P03`・`25P02` は 5/8、`53300` は 6/8、分布の記録は 8/8。
 - 参照実装の合格は組込み先の合格に数えず、`AUDB-29`・`AUDB-82` を確定にしない（`ACPT-7`）。
+
+## 3/8 巻き戻った試行の値を返さない
+
+置き場は `crates/adapter-pg/src/retry.rs`（入口 `run_tx_from_start`・分離レベル `TxIsolation`）。依存は足していない。
+
+- 各試行の開始・`commit`・`rollback` をループの側が持ち、本体（`AsyncFnMut(&mut PgConnection)`）の値は `commit` が成功した後にだけ外へ出す（`AUDB-29`）。
+  `commit` の失敗では値を捨てる。`40001`・`40P01` は最初から再試行し、接続断などは `NotRetried` で `StoreError::Unknown`（`AUDB-28`）。
+  本体の失敗では `commit` を呼ばず、`rollback` の完了を待ち、元の誤りを保つ。
+- 再試行の判定と上限は内側の共通のループ 1 か所（`should_restart`・上限で `Retryable`）。`run_from_start` の外から見た振る舞いは変えていない。
+- 分離レベルは `TxIsolation`。`Default` は置かず、呼び出し側が選ぶ。`Serializable` は各試行の `BEGIN` の直後に固定の文で上げる。
+- 変異 M16-1（巻き戻った後に先に読んだ値を成功として返す）は `tests/serialization_rollback_pg.rs` の非公開の関数だけに置く。feature・公開 API で切り替えない（`DPOL-30`〜`32`）。
+- `40001` の起こし方: A が SERIALIZABLE で最初の読みを流す → B が同じ state を消費して commit → A が条件付きの更新を流す。合図は 1 回目の試行だけで待つ。
+  対照は A の試行が 2 回・拒否が `AlreadyConsumed`・成功が B の 1 件、変異は成功 2 件になることを同じ判定で比べる。注入できなかった回は不合格にする。
+- Docker 不要の単体試験は `settle_attempt` の 4 経路と M16-1 のモデル〔モック〕。検知の根拠は PostgreSQL の結合試験（`make it-db`。CI 外）。
+- 参照実装の合格は組込み先の合格に数えず、`AUDB-29`・`AUDB-82` を確定にしない（`ACPT-7`）。
+- 後続: 各ストアへの結線と SERIALIZABLE の契約一式は 4/8、`55P03`・`25P02` は 5/8、`53300` は 6/8、値の決定は 7/8、分布の記録は 8/8。
