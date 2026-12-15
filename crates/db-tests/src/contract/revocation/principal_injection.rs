@@ -106,7 +106,7 @@ pub trait PrincipalInterruptedRevoke: Send + Sync {
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
 }
 
-trait Stores:
+pub(super) trait Stores:
     RevocationStore
     + PrincipalScopeSeed
     + PrincipalScopeReadBack
@@ -154,14 +154,14 @@ pub fn principal_injection_cases<
 }
 
 #[derive(Clone, Copy)]
-enum Op {
+pub(super) enum Op {
     Principal,
     Sessions,
     Credential,
 }
 
 impl Op {
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Op::Principal => "principal",
             Op::Sessions => "principal-sessions",
@@ -287,7 +287,7 @@ async fn check<S: Stores>(
     Ok(())
 }
 
-async fn interrupted<S: Stores>(
+pub(super) async fn interrupted<S: Stores>(
     store: &S,
     fx: &PrincipalScopeFixture,
     op: Op,
@@ -325,7 +325,7 @@ async fn interrupted<S: Stores>(
     }
 }
 
-async fn finish<S: Stores>(
+pub(super) async fn finish<S: Stores>(
     store: &S,
     fx: &PrincipalScopeFixture,
     op: Op,
@@ -362,7 +362,7 @@ async fn finish<S: Stores>(
     }
 }
 
-fn point_name(at: P) -> &'static str {
+pub(super) fn point_name(at: P) -> &'static str {
     match at {
         P::AfterCredentialMark => "after-credential-mark",
         P::AfterSessions => "after-sessions",
