@@ -2,7 +2,7 @@
 //!
 //! 完了の各段の後と commit の直前で失敗を注入し、全部が元に戻ることを戻り値と読み返しで判定する。
 //! 型・trait・ケースの名前は仮称で、人の確認待ち。失敗の理由は点の名前・試行・項目名・件数だけ（SECR-23〜27）。
-//! 開始の注入は 6/6、同じ復旧セッションでの再試行の正式な試験は 4/6 の範囲。
+//! 4/6 は失敗の後の再試行（同じ復旧セッション）と、切れた後の残りのコードでの始め直し。開始の注入は 6/6 の範囲。
 //! 参照実装・偽の実装での合格は、組込み先の合格にも `AUDB-54` の確定にも数えない（ACPT-7）。
 
 use crate::runner::{Case, CaseFuture};
@@ -27,6 +27,13 @@ const OLD_CODES: usize = 3;
 /// ケースごとの ID の先頭の印。
 const CASE_CONTROL: u8 = 0xC1;
 const CASE_INJECT: u8 = 0xC2;
+const CASE_RETRY: u8 = 0xC3;
+const CASE_RESTART: u8 = 0xC4;
+/// 再試行の点ごとの回数（試験の値で要件の値ではない。AUDB-23）。
+const RETRY_ATTEMPTS: usize = 5;
+/// 短い期限と、それより後の時刻。
+const SHORT_EXPIRES: i64 = NOW + 50;
+const LATER: i64 = NOW + 100;
 
 /// 完了で失敗を注入する位置（仮称・人の確認待ち）。位置は文の番号でなく契約の意味で決める。
 ///
@@ -127,7 +134,8 @@ pub trait RecoveryFlowReadBack: Send + Sync {
     ) -> impl Future<Output = Result<RecoveryObservation, StoreError>> + Send;
 }
 
-/// 復旧の完了の契約のケース表。[0] 注入なしの対照、[1] 各段の後と commit 直前の失敗の注入（AUDB-54）。
+/// 復旧の完了の契約のケース表。[0] 注入なしの対照、[1] 各段の後と commit 直前の失敗の注入、
+/// [2] 失敗の後の同じ復旧セッションでの再試行、[3] 切れた後の残りのコードでの始め直し（AUDB-54）。
 pub fn cases<
     S: RecoveryFlowStore + RecoveryFlowSeed + RecoveryFlowInterruptedComplete + RecoveryFlowReadBack,
 >() -> Vec<Case<S>> {
@@ -139,6 +147,14 @@ pub fn cases<
         Case {
             id: "AUDB-54/complete-injection",
             run: complete_injection::<S>,
+        },
+        Case {
+            id: "AUDB-54/complete-retry-same-session",
+            run: complete_retry::<S>,
+        },
+        Case {
+            id: "AUDB-54/restart-after-session-expiry",
+            run: restart_after_expiry::<S>,
         },
     ]
 }
@@ -228,19 +244,42 @@ impl RecoveryFlowFixture {
     }
 
     fn recovery_session(&self) -> Option<SessionId> {
-        SessionId::new(runtime_hex(self.case, self.attempt, 0xA1))
+        self.recovery_session_n(0xA1)
+    }
+
+    fn recovery_session_n(&self, n: u8) -> Option<SessionId> {
+        SessionId::new(runtime_hex(self.case, self.attempt, n))
     }
 
     fn start(&self, session: &SessionId) -> Option<Recorded<RecoveryStart>> {
+        self.start_with(0, session, EXPIRES, NOW)
+    }
+
+    fn start_with(
+        &self,
+        code_index: usize,
+        session: &SessionId,
+        expires_at_ms: i64,
+        at_ms: i64,
+    ) -> Option<Recorded<RecoveryStart>> {
         Some(record(RecoveryStart::new(
-            self.code(0)?,
+            self.code(code_index)?,
             session.clone(),
-            EXPIRES,
-            NOW,
+            expires_at_ms,
+            at_ms,
         )?))
     }
 
     fn completion(&self, session: &SessionId) -> Option<Recorded<RecoveryCompletion>> {
+        self.completion_at(session, COMPLETE_AT)
+    }
+
+    /// 完了の入力は複製できないので、再試行のたびに同じ識別部で作り直す。
+    fn completion_at(
+        &self,
+        session: &SessionId,
+        at_ms: i64,
+    ) -> Option<Recorded<RecoveryCompletion>> {
         let credential = NewCredential::new(self.principal()?, CredentialId::new(self.id(4, 0))?);
         let codes: Vec<NewRecoveryCode> = (0..NEW_CODES as u8)
             .map(|n| {
@@ -254,7 +293,7 @@ impl RecoveryFlowFixture {
             session.clone(),
             credential,
             codes,
-            COMPLETE_AT,
+            at_ms,
         )?))
     }
 }
@@ -267,6 +306,7 @@ fn record<C>(c: C) -> Recorded<C> {
 async fn prepare<S: RecoveryFlowStore + RecoveryFlowSeed + RecoveryFlowReadBack>(
     store: &S,
     fx: &RecoveryFlowFixture,
+    session: &SessionId,
     label: &str,
 ) -> Result<(Recorded<RecoveryCompletion>, RecoveryObservation), String> {
     let principal = fx.principal().ok_or("principal")?;
@@ -274,19 +314,18 @@ async fn prepare<S: RecoveryFlowStore + RecoveryFlowSeed + RecoveryFlowReadBack>
         .seed_recovery_flow(fx.plan().ok_or("plan")?)
         .await
         .map_err(|_| format!("{label}: seed failed"))?;
-    let session = fx.recovery_session().ok_or("session")?;
     store
-        .start_recovery(fx.start(&session).ok_or("start")?)
+        .start_recovery(fx.start(session).ok_or("start")?)
         .await
         .map_err(|_| format!("{label}: start failed"))?;
     let before = store
         .observe_recovery(&principal)
         .await
         .map_err(|_| format!("{label}: read back failed"))?;
-    Ok((fx.completion(&session).ok_or("completion")?, before))
+    Ok((fx.completion(session).ok_or("completion")?, before))
 }
 
-/// 注入のケースの「事前と等しい」判定が空振りしない確認（再試行の試験ではない）:
+/// 注入のケースの「事前と等しい」判定が空振りしない確認（再試行は [2]・[3]）:
 /// 注入なしの完了が成功し、新しい passkey・新しいコードが入り、旧いものと復旧セッションが無効になること。
 fn complete_control<
     S: RecoveryFlowStore + RecoveryFlowSeed + RecoveryFlowInterruptedComplete + RecoveryFlowReadBack,
@@ -296,7 +335,8 @@ fn complete_control<
     Box::pin(async move {
         let fx = RecoveryFlowFixture::new(CASE_CONTROL, 0, 0);
         let principal = fx.principal().ok_or("principal")?;
-        let (completion, before) = prepare(store, &fx, "control").await?;
+        let session = fx.recovery_session().ok_or("session")?;
+        let (completion, before) = prepare(store, &fx, &session, "control").await?;
         store
             .complete_recovery(completion)
             .await
@@ -346,7 +386,8 @@ fn complete_injection<
                 let label = format!("{at:?} attempt {attempt}");
                 let fx = RecoveryFlowFixture::new(CASE_INJECT, sub, attempt);
                 let principal = fx.principal().ok_or("principal")?;
-                let (completion, before) = prepare(store, &fx, &label).await?;
+                let session = fx.recovery_session().ok_or("session")?;
+                let (completion, before) = prepare(store, &fx, &session, &label).await?;
 
                 let interrupted = store.complete_recovery_interrupted(completion, at).await;
                 if interrupted.is_ok() || matches!(interrupted, Err(StoreError::Rejected(_))) {
@@ -380,5 +421,195 @@ fn complete_injection<
             }
         }
         Ok(())
+    })
+}
+
+/// 完了を失敗させた後、同じ復旧セッションで完了を出し直すと成功すること（AUDB-54。読み替えは `D-2026-12-12-13` の (3)(b)）。
+/// 失敗を繰り返しても復旧セッションを使い切らず、成功は 1 回だけで、使ったコードは戻らない。
+fn complete_retry<
+    S: RecoveryFlowStore + RecoveryFlowSeed + RecoveryFlowInterruptedComplete + RecoveryFlowReadBack,
+>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for (i, (at, sub)) in POINTS.into_iter().enumerate() {
+            let second = POINTS[(i + 1) % POINTS.len()].0;
+            for attempt in 0..RETRY_ATTEMPTS {
+                let label = format!("retry {at:?} attempt {attempt}");
+                let fx = RecoveryFlowFixture::new(CASE_RETRY, sub, attempt);
+                let principal = fx.principal().ok_or("principal")?;
+                let session = fx.recovery_session().ok_or("session")?;
+                let (first, before) = prepare(store, &fx, &session, &label).await?;
+                let mut first = Some(first);
+
+                for point in [at, second] {
+                    let completion = match first.take() {
+                        Some(c) => c,
+                        None => fx.completion(&session).ok_or("completion")?,
+                    };
+                    let r = store.complete_recovery_interrupted(completion, point).await;
+                    if r.is_ok() || matches!(r, Err(StoreError::Rejected(_))) {
+                        return Err(format!("{label}: injection not effective"));
+                    }
+                    let now = observe(store, &principal, &label).await?;
+                    if now != before {
+                        return Err(format!("{label}: not rolled back: state_changed"));
+                    }
+                }
+
+                store
+                    .complete_recovery(fx.completion(&session).ok_or("completion")?)
+                    .await
+                    .map_err(|_| format!("{label}: retry failed"))?;
+                let after = observe(store, &principal, &label).await?;
+                let mut bad: Vec<&str> = Vec::new();
+                if after.valid_credentials != 1 {
+                    bad.push("valid_credentials");
+                }
+                if after.unused_codes != NEW_CODES {
+                    bad.push("unused_codes");
+                }
+                if after.active_recovery_sessions != 0 {
+                    bad.push("active_recovery_sessions");
+                }
+                if after.active_other_sessions != 0 {
+                    bad.push("active_other_sessions");
+                }
+                if after.credential_rows != before.credential_rows + 1 {
+                    bad.push("credential_rows");
+                }
+                if after.consumed_codes != before.consumed_codes {
+                    bad.push("consumed_codes");
+                }
+                if !bad.is_empty() {
+                    return Err(format!("{label}: unexpected state: {}", bad.join(",")));
+                }
+
+                let again = store
+                    .complete_recovery(fx.completion(&session).ok_or("completion")?)
+                    .await;
+                if !matches!(again, Err(StoreError::Rejected(_))) {
+                    return Err(format!("{label}: session reused"));
+                }
+                if observe(store, &principal, &label).await? != after {
+                    return Err(format!("{label}: state_changed after reuse"));
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+async fn observe<S: RecoveryFlowReadBack>(
+    store: &S,
+    principal: &PrincipalId,
+    label: &str,
+) -> Result<RecoveryObservation, String> {
+    store
+        .observe_recovery(principal)
+        .await
+        .map_err(|_| format!("{label}: read back failed"))
+}
+
+/// 復旧セッションが切れた後は、使ったコードでは始められず、残りのコードで始め直して完了できること
+/// （AUDB-54。「復旧コードで再試行」は `D-2026-12-12-13` の (3)(b) により復旧セッションでの再試行と読む）。
+fn restart_after_expiry<
+    S: RecoveryFlowStore + RecoveryFlowSeed + RecoveryFlowInterruptedComplete + RecoveryFlowReadBack,
+>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let fx = RecoveryFlowFixture::new(CASE_RESTART, 0, 0);
+        let principal = fx.principal().ok_or("principal")?;
+        store
+            .seed_recovery_flow(fx.plan().ok_or("plan")?)
+            .await
+            .map_err(|_| "restart: seed failed".to_owned())?;
+        let s1 = fx.recovery_session().ok_or("session")?;
+        store
+            .start_recovery(fx.start_with(0, &s1, SHORT_EXPIRES, NOW).ok_or("start")?)
+            .await
+            .map_err(|_| "restart: first start failed".to_owned())?;
+        let started = observe(store, &principal, "restart").await?;
+
+        let r = store
+            .complete_recovery_interrupted(
+                fx.completion(&s1).ok_or("completion")?,
+                CompleteInjection::BeforeCommit,
+            )
+            .await;
+        if r.is_ok() || matches!(r, Err(StoreError::Rejected(_))) {
+            return Err("restart: injection not effective".to_owned());
+        }
+        if observe(store, &principal, "restart").await? != started {
+            return Err("restart: not rolled back: state_changed".to_owned());
+        }
+
+        let late = store
+            .complete_recovery(fx.completion_at(&s1, LATER).ok_or("completion")?)
+            .await;
+        if !matches!(late, Err(StoreError::Rejected(_))) {
+            return Err("restart: expired session completed".to_owned());
+        }
+        if observe(store, &principal, "restart").await? != started {
+            return Err("restart: state_changed after expired complete".to_owned());
+        }
+
+        let s_reuse = fx.recovery_session_n(0xA3).ok_or("session")?;
+        let reuse = store
+            .start_recovery(fx.start_with(0, &s_reuse, EXPIRES, LATER).ok_or("start")?)
+            .await;
+        if !matches!(reuse, Err(StoreError::Rejected(_))) {
+            return Err("restart: consumed code reused".to_owned());
+        }
+        if observe(store, &principal, "restart").await? != started {
+            return Err("restart: state_changed after code reuse".to_owned());
+        }
+
+        let s2 = fx.recovery_session_n(0xA2).ok_or("session")?;
+        store
+            .start_recovery(fx.start_with(1, &s2, EXPIRES, LATER).ok_or("start")?)
+            .await
+            .map_err(|_| "restart: second start failed".to_owned())?;
+        let restarted = observe(store, &principal, "restart").await?;
+        let mut bad: Vec<&str> = Vec::new();
+        if restarted.unused_codes + 1 != started.unused_codes {
+            bad.push("unused_codes");
+        }
+        if restarted.consumed_codes != started.consumed_codes + 1 {
+            bad.push("consumed_codes");
+        }
+        if !bad.is_empty() {
+            return Err(format!(
+                "restart: unexpected state after start: {}",
+                bad.join(",")
+            ));
+        }
+
+        store
+            .complete_recovery(fx.completion_at(&s2, LATER + 1).ok_or("completion")?)
+            .await
+            .map_err(|_| "restart: complete failed".to_owned())?;
+        let after = observe(store, &principal, "restart").await?;
+        if after.valid_credentials != 1 {
+            bad.push("valid_credentials");
+        }
+        if after.unused_codes != NEW_CODES {
+            bad.push("unused_codes");
+        }
+        if after.active_recovery_sessions != 0 {
+            bad.push("active_recovery_sessions");
+        }
+        if after.active_other_sessions != 0 {
+            bad.push("active_other_sessions");
+        }
+        if after.consumed_codes != restarted.consumed_codes {
+            bad.push("consumed_codes");
+        }
+        if bad.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("restart: unexpected state: {}", bad.join(",")))
+        }
     })
 }
