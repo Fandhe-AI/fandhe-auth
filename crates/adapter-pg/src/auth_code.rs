@@ -8,8 +8,9 @@
 use std::fmt;
 
 use fandhe_auth_core::db_contract::{
-    AuthCodeGrantId, AuthCodeStore, AuthCodeValue, ChangeKind, IssuedTokenSet, NewAuthCode,
-    Recorded, Rejection, StoreError,
+    AuthCodeBinding, AuthCodeClientId, AuthCodeGrant, AuthCodeGrantId, AuthCodeRedirectUri,
+    AuthCodeScope, AuthCodeStore, AuthCodeValue, ChangeKind, IssuedTokenSet, NewAuthCode,
+    PkceS256Challenge, Recorded, Rejection, StoreError,
 };
 use sqlx::{PgPool, Postgres, Transaction};
 
@@ -22,27 +23,37 @@ const PRIMARY_KEY: &str = "auth_codes_code_sha256_key";
 pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS auth_codes (\
     code_sha256 bytea NOT NULL CHECK (octet_length(code_sha256) = 32), \
     grant_id bytea NOT NULL CHECK (octet_length(grant_id) > 0), \
+    client_id bytea NOT NULL CHECK (octet_length(client_id) > 0), \
+    redirect_uri text NOT NULL CHECK (length(redirect_uri) > 0), \
+    pkce_s256 bytea NOT NULL CHECK (octet_length(pkce_s256) = 32), \
+    scope text[] NOT NULL, \
+    auth_time_ms bigint NOT NULL, \
     session_id_sha256 bytea NOT NULL CHECK (octet_length(session_id_sha256) = 32), \
     expires_at_ms bigint NOT NULL, \
     consumed boolean NOT NULL DEFAULT FALSE, \
+    binding_mismatch boolean NOT NULL DEFAULT FALSE, \
     CONSTRAINT auth_codes_code_sha256_key PRIMARY KEY (code_sha256))";
 
 /// 素の 1 文の INSERT。重複は上書きせず主キー違反にする（AUDB-2・AUDB-30）。
-const INSERT: &str = "INSERT INTO auth_codes (code_sha256, grant_id, session_id_sha256, expires_at_ms) \
-    VALUES ($1, $2, $3, $4)";
+const INSERT: &str = "INSERT INTO auth_codes (code_sha256, grant_id, client_id, redirect_uri, \
+    pkce_s256, scope, auth_time_ms, session_id_sha256, expires_at_ms) \
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)";
 
 /// 交換: 未消費・期限内・セッション有効を 1 文で判定して消費する（AUDB-10・AUDB-11）。
 /// セッションの判定は `session.rs` の `TOUCH` と同じ形で、`FOR SHARE` により評価から書き込みまでの失効を待たせる。
-/// 時刻は `$2` だけで判定し DB の時計は使わない（AUDB-16）。
-const EXCHANGE: &str = "UPDATE auth_codes c SET consumed = TRUE \
+/// 提示（`$3` クライアント・`$4` `redirect_uri`・`$5` PKCE。省略は NULL）との照合も同じ文の中で行い、不一致でも消費は確定させる（AUDB-48・OPRV-32）。
+/// NULL との比較は NULL なので、`COALESCE` で不一致に倒す。時刻は `$2` だけで判定し DB の時計は使わない（AUDB-16）。
+const EXCHANGE: &str = "UPDATE auth_codes c SET consumed = TRUE, \
+    binding_mismatch = NOT COALESCE(c.client_id = $3 AND c.redirect_uri = $4 AND c.pkce_s256 = $5, FALSE) \
     WHERE c.code_sha256 = $1 AND c.consumed = FALSE AND $2 < c.expires_at_ms \
     AND EXISTS (SELECT 1 FROM auth_sessions s \
     WHERE s.session_id_sha256 = c.session_id_sha256 \
     AND s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms FOR SHARE OF s) \
-    RETURNING c.grant_id";
+    RETURNING c.grant_id, c.client_id, c.redirect_uri, c.pkce_s256, c.scope, c.auth_time_ms, \
+    c.binding_mismatch";
 
 /// 消費が 0 行だったときだけ、拒否の種類を決めるために読む。成否の判定には使わない。
-const CLASSIFY: &str = "SELECT consumed FROM auth_codes WHERE code_sha256 = $1";
+const CLASSIFY: &str = "SELECT consumed, binding_mismatch FROM auth_codes WHERE code_sha256 = $1";
 
 /// 最初の交換の発行物。refresh は SHA-256 だけを持つ（SECR-1）。`revoked_at_ms` は refresh と `jti` の失効の時刻（`now_ms`）。
 /// 表の名前・列・`jti` を一意にしないことは仮置き（人の確認待ち）。
@@ -148,21 +159,36 @@ fn inserted_from_rows(rows_affected: u64) -> Result<(), StoreError> {
     }
 }
 
-/// 0 行かつ失効 0 行のときの結果。未消費は `Expired`、行なしは `AlreadyConsumed`（契約の仮置き。THRT-25）。
-/// 消費済みなのに発行物が無いのは不変条件の破れで、拒否に見せず `Unknown`（fail closed）。
-fn unclaimed_outcome(state: Option<bool>) -> StoreError {
+/// 0 行かつ失効 0 行のときの結果。未消費は `Expired`、行なしと不一致で消費済みは `AlreadyConsumed`（契約の仮置き。THRT-25）。
+/// 消費済みで不一致の印も発行物も無いのは不変条件の破れで、拒否に見せず `Unknown`（fail closed）。
+fn unclaimed_outcome(state: Option<(bool, bool)>) -> StoreError {
     match state {
-        Some(false) => StoreError::Rejected(Rejection::Expired),
-        None => StoreError::Rejected(Rejection::AlreadyConsumed),
-        Some(true) => StoreError::Unknown,
+        Some((false, _)) => StoreError::Rejected(Rejection::Expired),
+        None | Some((true, true)) => StoreError::Rejected(Rejection::AlreadyConsumed),
+        Some((true, false)) => StoreError::Unknown,
     }
 }
 
-/// 消費の結果の行から grant へ。0 行は呼び出し側で分類し、2 行以上は成功に倒さない（AUDB-28）。
-fn exchanged_from_rows(mut grants: Vec<Vec<u8>>) -> Result<Option<AuthCodeGrantId>, StoreError> {
-    match (grants.len(), grants.pop()) {
+/// 消費の結果の行（付与の ID・クライアント・`redirect_uri`・PKCE・scope・認証時刻・不一致の印）。
+type ExchangedRow = (Vec<u8>, Vec<u8>, String, Vec<u8>, Vec<String>, i64, bool);
+
+/// 消費した行から付与と不一致の印へ。0 行は呼び出し側で分類し、2 行以上と型の検査に通らない値は成功に倒さない（AUDB-28）。
+fn exchanged_from_rows(
+    mut rows: Vec<ExchangedRow>,
+) -> Result<Option<(AuthCodeGrant, bool)>, StoreError> {
+    match (rows.len(), rows.pop()) {
         (0, _) => Ok(None),
-        (1, Some(g)) => AuthCodeGrantId::new(g).map(Some).ok_or(StoreError::Unknown),
+        (1, Some((id, client, uri, pkce, scope, auth_time_ms, mismatch))) => {
+            let grant = AuthCodeGrant::new(
+                AuthCodeGrantId::new(id).ok_or(StoreError::Unknown)?,
+                AuthCodeClientId::new(client).ok_or(StoreError::Unknown)?,
+                AuthCodeRedirectUri::new(uri).ok_or(StoreError::Unknown)?,
+                PkceS256Challenge::new(&pkce).ok_or(StoreError::Unknown)?,
+                AuthCodeScope::new(scope).ok_or(StoreError::Unknown)?,
+                auth_time_ms,
+            );
+            Ok(Some((grant, mismatch)))
+        }
         _ => Err(StoreError::Unknown),
     }
 }
@@ -210,13 +236,24 @@ impl AuthCodeStore for PgAuthCodeStore {
         let pool = self.pool.clone();
         // 平文は future に持ち込まない（SECR-16・SECR-23）。
         let code_hash = code_sha256(code.value());
-        let grant = code.grant().as_bytes().to_vec();
+        let g = code.grant();
+        let grant = g.id().as_bytes().to_vec();
+        let client = g.client().as_bytes().to_vec();
+        let redirect_uri = g.redirect_uri().as_str().to_owned();
+        let pkce = g.pkce().as_bytes().to_vec();
+        let scope: Vec<String> = g.scope().iter().map(str::to_owned).collect();
+        let auth_time = g.auth_time_ms();
         let session_hash = super::session::session_id_sha256(code.session());
         let expires = code.expires_at_ms();
         async move {
             sqlx::query(INSERT)
                 .bind(code_hash)
                 .bind(grant)
+                .bind(client)
+                .bind(redirect_uri)
+                .bind(pkce)
+                .bind(scope)
+                .bind(auth_time)
                 .bind(session_hash)
                 .bind(expires)
                 .execute(&pool)
@@ -231,11 +268,15 @@ impl AuthCodeStore for PgAuthCodeStore {
     fn exchange_auth_code(
         &self,
         code: &AuthCodeValue,
+        presented: &AuthCodeBinding,
         now_ms: i64,
         issued: Recorded<&IssuedTokenSet>,
-    ) -> impl std::future::Future<Output = Result<AuthCodeGrantId, StoreError>> + Send {
+    ) -> impl std::future::Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
         let pool = self.pool.clone();
         let (issued, records) = issued.into_parts();
+        let p_client = presented.client().as_bytes().to_vec();
+        let p_uri = presented.redirect_uri().map(|u| u.as_str().to_owned());
+        let p_pkce = presented.pkce().map(|c| c.as_bytes().to_vec());
         // 平文は future に持ち込まない（SECR-16・SECR-23）。
         let code_hash = code_sha256(code);
         let refresh_hash = refresh_sha256(issued);
@@ -255,6 +296,9 @@ impl AuthCodeStore for PgAuthCodeStore {
                 refresh_exp,
                 access_exp,
                 kinds: &kinds,
+                p_client: &p_client,
+                p_uri: p_uri.as_deref(),
+                p_pkce: p_pkce.as_deref(),
             };
             let mut tx = pool.begin().await.map_err(|e| db_err(&e))?;
             // どの誤りでも rollback の完了を待ってから返す。
@@ -291,10 +335,14 @@ struct ExchangeArgs<'a> {
     refresh_exp: i64,
     access_exp: i64,
     kinds: &'a [&'static str],
+    p_client: &'a [u8],
+    p_uri: Option<&'a str>,
+    p_pkce: Option<&'a [u8]>,
 }
 
 enum Exchanged {
-    Granted(AuthCodeGrantId),
+    Granted(AuthCodeGrant),
+    /// 再提示、または提示の不一致（消費だけ確定して拒否する）。
     Replayed,
     Unclaimed(StoreError),
 }
@@ -305,13 +353,20 @@ async fn exchange_statements(
     tx: &mut Transaction<'_, Postgres>,
     a: &ExchangeArgs<'_>,
 ) -> Result<Exchanged, StoreError> {
-    let rows: Vec<(Vec<u8>,)> = sqlx::query_as(EXCHANGE)
+    let rows: Vec<ExchangedRow> = sqlx::query_as(EXCHANGE)
         .bind(a.code_hash)
         .bind(a.now_ms)
+        .bind(a.p_client)
+        .bind(a.p_uri)
+        .bind(a.p_pkce)
         .fetch_all(&mut **tx)
         .await
         .map_err(|e| db_err(&e))?;
-    if let Some(grant) = exchanged_from_rows(rows.into_iter().map(|r| r.0).collect())? {
+    if let Some((grant, mismatch)) = exchanged_from_rows(rows)? {
+        if mismatch {
+            // 消費だけを確定し、発行物と記録は書かない（AUDB-48・OPRV-32）。
+            return Ok(Exchanged::Replayed);
+        }
         let r = sqlx::query(INSERT_ISSUED)
             .bind(a.code_hash)
             .bind(a.refresh_hash)
@@ -338,12 +393,12 @@ async fn exchange_statements(
         write_record(tx, a, INSERT_REVOCATION_RECORD, "revocation").await?;
         return Ok(Exchanged::Replayed);
     }
-    let state: Option<(bool,)> = sqlx::query_as(CLASSIFY)
+    let state: Option<(bool, bool)> = sqlx::query_as(CLASSIFY)
         .bind(a.code_hash)
         .fetch_optional(&mut **tx)
         .await
         .map_err(|e| db_err(&e))?;
-    Ok(Exchanged::Unclaimed(unclaimed_outcome(state.map(|s| s.0))))
+    Ok(Exchanged::Unclaimed(unclaimed_outcome(state)))
 }
 
 /// 再提示の経路は `Revocation` の記録を必須とする。無ければ `Unknown`。
@@ -421,6 +476,10 @@ mod tests {
             "s.revoked_at_ms IS NULL",
             "$2 < s.expires_at_ms",
             "FOR SHARE",
+            "binding_mismatch = NOT COALESCE(",
+            "c.client_id = $3",
+            "c.redirect_uri = $4",
+            "c.pkce_s256 = $5",
         ] {
             assert!(EXCHANGE.contains(needle), "{needle}");
         }
@@ -439,10 +498,14 @@ mod tests {
             StoreError::Rejected(Rejection::AlreadyConsumed)
         );
         assert_eq!(
-            unclaimed_outcome(Some(false)),
+            unclaimed_outcome(Some((false, false))),
             StoreError::Rejected(Rejection::Expired)
         );
-        assert_eq!(unclaimed_outcome(Some(true)), StoreError::Unknown);
+        assert_eq!(
+            unclaimed_outcome(Some((true, true))),
+            StoreError::Rejected(Rejection::AlreadyConsumed)
+        );
+        assert_eq!(unclaimed_outcome(Some((true, false))), StoreError::Unknown);
     }
 
     #[test]
@@ -555,17 +618,54 @@ mod tests {
         assert_ne!(h, refresh_sha256(&mk(rand_secret())));
     }
 
+    fn row(pkce_len: usize, scope: &[&str]) -> ExchangedRow {
+        (
+            vec![1; 16],
+            vec![2; 8],
+            "https://rp.example/cb".to_owned(),
+            vec![3; pkce_len],
+            scope.iter().map(|s| (*s).to_owned()).collect(),
+            1_234,
+            false,
+        )
+    }
+
     #[test]
     fn exchanged_rows_zero_one_many() {
         assert_eq!(exchanged_from_rows(vec![]), Ok(None));
-        assert!(matches!(
-            exchanged_from_rows(vec![vec![1; 16]]),
-            Ok(Some(_))
-        ));
+        let one = exchanged_from_rows(vec![row(32, &["openid"])]);
+        assert!(matches!(one, Ok(Some((_, false)))));
         assert_eq!(
-            exchanged_from_rows(vec![vec![1], vec![2]]),
+            exchanged_from_rows(vec![row(32, &["openid"]), row(32, &["openid"])]),
             Err(StoreError::Unknown)
         );
+    }
+
+    #[test]
+    fn exchanged_row_failing_type_checks_is_unknown() {
+        assert_eq!(
+            exchanged_from_rows(vec![row(31, &["openid"])]),
+            Err(StoreError::Unknown)
+        );
+        assert_eq!(
+            exchanged_from_rows(vec![row(32, &[])]),
+            Err(StoreError::Unknown)
+        );
+        assert_eq!(
+            exchanged_from_rows(vec![row(32, &["a b"])]),
+            Err(StoreError::Unknown)
+        );
+    }
+
+    #[test]
+    fn all_sql_is_clockless_and_parameterised() {
+        for sql in [INSERT, EXCHANGE, CLASSIFY, SCHEMA] {
+            let l = sql.to_lowercase();
+            for clock in ["now(", "current_timestamp", "clock_timestamp"] {
+                assert!(!l.contains(clock));
+            }
+        }
+        assert!(INSERT.contains("$9"));
     }
 
     #[test]

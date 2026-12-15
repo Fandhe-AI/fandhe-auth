@@ -11,6 +11,8 @@ use fandhe_auth_db_tests::runner::{Case, Report, run_cases};
 pub enum Shape {
     /// 1 つの操作（消費・put）を「読んでから無条件に書く」2 操作に分ける。
     SplitReadThenWrite,
+    /// ミリ秒の時刻の書き込みを秒に丸める（AUDB-36。変異 M21-2）。
+    RoundsMillisToSeconds,
     /// 延長を「行を読み、期限を延ばした行全体を書き戻す」形にする（AUDB-21・AUDB-3）。
     RewritesWholeRow,
     /// 複数の文を別々の自動 commit にする。

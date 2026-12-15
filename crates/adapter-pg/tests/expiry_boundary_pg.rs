@@ -11,9 +11,9 @@ use fandhe_auth_adapter_pg::{
     install_webauthn_state_schema,
 };
 use fandhe_auth_core::db_contract::{
-    AuthCodeGrantId, AuthCodeStore, AuthCodeValue, InvitationRedemption, InvitationStore,
-    IssuedTokenSet, NewAuthCode, NewRefresh, PresentedInvitation, PrincipalId, Recorded,
-    RefreshRotation, RefreshRotationOutcome, RegistrationAttempt, RegistrationReplay,
+    AuthCodeBinding, AuthCodeGrant, AuthCodeStore, AuthCodeValue, InvitationRedemption,
+    InvitationStore, IssuedTokenSet, NewAuthCode, NewRefresh, PresentedInvitation, PrincipalId,
+    Recorded, RefreshRotation, RefreshRotationOutcome, RegistrationAttempt, RegistrationReplay,
     ReinvitationRedemption, Rejection, SessionId, StoreError, TokenStore, WebauthnState,
     WebauthnStateId, WebauthnStatePayload, WebauthnStateStore,
 };
@@ -47,10 +47,12 @@ impl AuthCodeStore for CodeStore {
     fn exchange_auth_code(
         &self,
         code: &AuthCodeValue,
+        presented: &AuthCodeBinding,
         now_ms: i64,
         issued: Recorded<&IssuedTokenSet>,
-    ) -> impl Future<Output = Result<AuthCodeGrantId, StoreError>> + Send {
-        self.codes.exchange_auth_code(code, now_ms, issued)
+    ) -> impl Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
+        self.codes
+            .exchange_auth_code(code, presented, now_ms, issued)
     }
 }
 

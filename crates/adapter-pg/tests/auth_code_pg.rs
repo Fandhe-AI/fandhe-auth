@@ -8,18 +8,27 @@ use fandhe_auth_adapter_pg::{
     PgAuthCodeStore, PgSessionStore, install_auth_code_schema, install_session_schema,
 };
 use fandhe_auth_core::db_contract::{
-    AccessTokenJti, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, ChangeKind, IssuedTokenSet,
-    NewAuthCode, Recorded, Rejection, SessionId, SessionRevocation, SessionStore, StoreError,
+    AccessTokenJti, AuthCodeBinding, AuthCodeGrant, AuthCodeGrantId, AuthCodeStore, AuthCodeValue,
+    ChangeKind, IssuedTokenSet, NewAuthCode, Recorded, Rejection, SessionId, SessionRevocation,
+    SessionStore, StoreError,
 };
-use fandhe_auth_db_tests::contract::auth_code::recorded_issued;
+use fandhe_auth_db_tests::contract::auth_code::{binding_for, recorded_issued, test_grant};
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use fandhe_auth_secret::SecretString;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 
+fn grant_of(tag: u8) -> AuthCodeGrant {
+    test_grant(AuthCodeGrantId::new(vec![tag; 16]).expect("grant"), tag).expect("grant")
+}
+
+fn binding_of(tag: u8) -> AuthCodeBinding {
+    binding_for(&grant_of(tag))
+}
+
 fn new_code(value: &str, grant: u8, session: &str, expires: i64) -> NewAuthCode {
     NewAuthCode::new(
         AuthCodeValue::new(SecretString::new(value.to_owned())).expect("value"),
-        AuthCodeGrantId::new(vec![grant; 16]).expect("grant"),
+        grant_of(grant),
         SessionId::new(session).expect("session"),
         expires,
     )
@@ -49,7 +58,7 @@ async fn auth_code_is_issued_hashed_and_never_overwritten() {
     // 認証セッションの表は作らない: 発行はセッションの有効性を条件にしない（AUDB-11）。
     install_auth_code_schema(&pool).await.expect("schema");
 
-    // (a) 列は 5 つで平文の列が無く、型は bytea・bigint・boolean、主キーは 1 件。
+    // (a) 列は 11 で平文の列が無く、型は bytea・bigint・boolean・text・ARRAY、主キーは 1 件。
     let cols: Vec<(String, String)> = sqlx::query_as(concat!(
         "SELECT column_name::text, data_type::text FROM information_schema.columns ",
         "WHERE table_name = 'auth_codes' ORDER BY column_name"
@@ -58,10 +67,16 @@ async fn auth_code_is_issued_hashed_and_never_overwritten() {
     .await
     .expect("columns");
     let want = [
+        ("auth_time_ms", "bigint"),
+        ("binding_mismatch", "boolean"),
+        ("client_id", "bytea"),
         ("code_sha256", "bytea"),
         ("consumed", "boolean"),
         ("expires_at_ms", "bigint"),
         ("grant_id", "bytea"),
+        ("pkce_s256", "bytea"),
+        ("redirect_uri", "text"),
+        ("scope", "ARRAY"),
         ("session_id_sha256", "bytea"),
     ];
     assert_eq!(cols.len(), want.len());
@@ -215,6 +230,117 @@ async fn consumed_of(pool: &sqlx::PgPool, code: &str) -> bool {
         .expect("consumed")
 }
 
+/// グラントの照合の確認（TASK-609 2/8。AUDB-48・OPRV-32・OPRV-34）。参照実装での合格で、組込み先の合格に数えず確定にしない（ACPT-7）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn exchange_matches_the_stored_grant_and_consumes_on_mismatch() {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
+        .max_connections(4)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_session_schema(&pool).await.expect("sessions");
+    install_auth_code_schema(&pool).await.expect("codes");
+    let store = PgAuthCodeStore::new(pool.clone());
+    let sessions = PgSessionStore::new(pool.clone());
+    let issue = async |tag: u8| {
+        let sess = rand_secret();
+        sessions
+            .seed_session(
+                &SessionId::new(sess.clone()).expect("session"),
+                100,
+                90,
+                10_000,
+            )
+            .await
+            .expect("seed");
+        let c = rand_secret();
+        assert_eq!(
+            store
+                .issue_auth_code(&new_code(&c, tag, &sess, 5_000))
+                .await,
+            Ok(())
+        );
+        c
+    };
+    let grant = grant_of(3);
+    let other = grant_of(4);
+    let wrong_client = AuthCodeBinding::new(
+        other.client().clone(),
+        Some(grant.redirect_uri().clone()),
+        Some(grant.pkce().clone()),
+    );
+    let wrong_uri = AuthCodeBinding::new(
+        grant.client().clone(),
+        Some(other.redirect_uri().clone()),
+        Some(grant.pkce().clone()),
+    );
+    let wrong_pkce = AuthCodeBinding::new(
+        grant.client().clone(),
+        Some(grant.redirect_uri().clone()),
+        Some(other.pkce().clone()),
+    );
+    let no_uri = AuthCodeBinding::new(grant.client().clone(), None, Some(grant.pkce().clone()));
+    let no_pkce = AuthCodeBinding::new(
+        grant.client().clone(),
+        Some(grant.redirect_uri().clone()),
+        None,
+    );
+
+    // (a) 一致する提示は、発行時の付与を全部同じ値で返す。
+    let c = issue(3).await;
+    let got = store
+        .exchange_auth_code(
+            &value_of(&c),
+            &binding_of(3),
+            1_000,
+            recorded_issued(&issued()),
+        )
+        .await;
+    assert_eq!(got.expect("exchanged"), grant);
+
+    // (b) 不一致の提示は拒否され、消費は確定し、発行物は 0 件で、その後の正しい提示も拒否される。
+    for bad in [&wrong_client, &wrong_uri, &wrong_pkce, &no_uri, &no_pkce] {
+        let c = issue(3).await;
+        let total_before = issued_total(&pool).await;
+        assert_eq!(
+            store
+                .exchange_auth_code(&value_of(&c), bad, 1_000, recorded_issued(&issued()))
+                .await
+                .err(),
+            Some(CONSUMED)
+        );
+        assert!(consumed_of(&pool, &c).await);
+        assert_eq!(issued_total(&pool).await, total_before);
+        assert_eq!(
+            store
+                .exchange_auth_code(
+                    &value_of(&c),
+                    &binding_of(3),
+                    1_001,
+                    recorded_issued(&issued())
+                )
+                .await
+                .err(),
+            Some(CONSUMED)
+        );
+        assert_eq!(issued_total(&pool).await, total_before);
+    }
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
 /// 交換の確認（TASK-589 3/8。AUDB-10・AUDB-11・AUDB-16）。参照実装での合格で、組込み先の合格に数えず確定にしない（ACPT-7）。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
@@ -259,11 +385,12 @@ async fn exchange_is_once_only_and_requires_a_live_session() {
     let got = store
         .exchange_auth_code(
             &value_of(&c),
+            &binding_of(5),
             1_000,
             recorded_issued(&issued_with(&first_refresh, 7)),
         )
         .await;
-    assert_eq!(got.expect("exchanged").as_bytes(), &[5u8; 16][..]);
+    assert_eq!(got.expect("exchanged"), grant_of(5));
     assert!(consumed_of(&pool, &c).await);
     // 発行物は 1 行で、refresh は独立に計算した SHA-256 だけが入り、未失効。
     let want = (sha256(&first_refresh), vec![7u8; 16], 10_000, 11_000, None);
@@ -274,6 +401,7 @@ async fn exchange_is_once_only_and_requires_a_live_session() {
     let err = store
         .exchange_auth_code(
             &value_of(&c),
+            &binding_of(5),
             1_001,
             recorded_issued(&issued_with(&second_refresh, 8)),
         )
@@ -296,7 +424,12 @@ async fn exchange_is_once_only_and_requires_a_live_session() {
     // (f2) もう一度の再提示でも拒否で、最初の失効の時刻のまま。
     assert_eq!(
         store
-            .exchange_auth_code(&value_of(&c), 9_999_999, recorded_issued(&issued()))
+            .exchange_auth_code(
+                &value_of(&c),
+                &binding_of(5),
+                9_999_999,
+                recorded_issued(&issued())
+            )
             .await
             .err(),
         Some(CONSUMED)
@@ -313,7 +446,12 @@ async fn exchange_is_once_only_and_requires_a_live_session() {
     );
     assert!(
         store
-            .exchange_auth_code(&value_of(&c5), 1_000, recorded_issued(&issued()))
+            .exchange_auth_code(
+                &value_of(&c5),
+                &binding_of(4),
+                1_000,
+                recorded_issued(&issued())
+            )
             .await
             .is_ok()
     );
@@ -324,7 +462,12 @@ async fn exchange_is_once_only_and_requires_a_live_session() {
     assert_eq!(sessions.revoke_session(rec).await, Ok(()));
     assert_eq!(
         store
-            .exchange_auth_code(&value_of(&c5), 1_500, recorded_issued(&issued()))
+            .exchange_auth_code(
+                &value_of(&c5),
+                &binding_of(4),
+                1_500,
+                recorded_issued(&issued())
+            )
             .await
             .err(),
         Some(CONSUMED)
@@ -344,7 +487,7 @@ async fn exchange_is_once_only_and_requires_a_live_session() {
             let st = PgAuthCodeStore::new(pool.clone());
             let v = value_of(&c);
             tasks.push(tokio::spawn(async move {
-                st.exchange_auth_code(&v, 1_000, recorded_issued(&issued()))
+                st.exchange_auth_code(&v, &binding_of(6), 1_000, recorded_issued(&issued()))
                     .await
                     .is_ok()
             }));
@@ -376,7 +519,12 @@ async fn exchange_is_once_only_and_requires_a_live_session() {
     assert_eq!(sessions.revoke_session(rec).await, Ok(()));
     assert_eq!(
         store
-            .exchange_auth_code(&value_of(&c2), 1_000, recorded_issued(&issued()))
+            .exchange_auth_code(
+                &value_of(&c2),
+                &binding_of(7),
+                1_000,
+                recorded_issued(&issued())
+            )
             .await
             .err(),
         Some(EXPIRED)
@@ -395,7 +543,12 @@ async fn exchange_is_once_only_and_requires_a_live_session() {
     );
     assert_eq!(
         store
-            .exchange_auth_code(&value_of(&c3), 2_000, recorded_issued(&issued()))
+            .exchange_auth_code(
+                &value_of(&c3),
+                &binding_of(8),
+                2_000,
+                recorded_issued(&issued())
+            )
             .await
             .err(),
         Some(EXPIRED)
@@ -409,7 +562,12 @@ async fn exchange_is_once_only_and_requires_a_live_session() {
     );
     assert_eq!(
         store
-            .exchange_auth_code(&value_of(&c4), 3_000, recorded_issued(&issued()))
+            .exchange_auth_code(
+                &value_of(&c4),
+                &binding_of(9),
+                3_000,
+                recorded_issued(&issued())
+            )
             .await
             .err(),
         Some(EXPIRED)
@@ -433,7 +591,12 @@ async fn exchange_is_once_only_and_requires_a_live_session() {
         .expect("count");
     assert_eq!(
         store
-            .exchange_auth_code(&value_of(&rand_secret()), 1, recorded_issued(&issued()))
+            .exchange_auth_code(
+                &value_of(&rand_secret()),
+                &binding_of(1),
+                1,
+                recorded_issued(&issued())
+            )
             .await
             .err(),
         Some(CONSUMED)
@@ -519,7 +682,12 @@ async fn exchange_writes_its_change_records_in_the_same_operation() {
     );
     assert!(
         store
-            .exchange_auth_code(&value_of(&c), 1_000, recorded_issued(&issued()))
+            .exchange_auth_code(
+                &value_of(&c),
+                &binding_of(5),
+                1_000,
+                recorded_issued(&issued())
+            )
             .await
             .is_ok()
     );
@@ -531,7 +699,12 @@ async fn exchange_writes_its_change_records_in_the_same_operation() {
     for now in [1_001, 1_002] {
         assert_eq!(
             store
-                .exchange_auth_code(&value_of(&c), now, recorded_issued(&issued()))
+                .exchange_auth_code(
+                    &value_of(&c),
+                    &binding_of(5),
+                    now,
+                    recorded_issued(&issued())
+                )
                 .await
                 .err(),
             Some(CONSUMED)
@@ -550,7 +723,12 @@ async fn exchange_writes_its_change_records_in_the_same_operation() {
     );
     assert_eq!(
         store
-            .exchange_auth_code(&value_of(&late), 5_000, recorded_issued(&issued()))
+            .exchange_auth_code(
+                &value_of(&late),
+                &binding_of(6),
+                5_000,
+                recorded_issued(&issued())
+            )
             .await
             .err(),
         Some(EXPIRED)
@@ -569,7 +747,7 @@ async fn exchange_writes_its_change_records_in_the_same_operation() {
     let only_revocation = Recorded::new(&set, ChangeKind::Revocation);
     assert_eq!(
         store
-            .exchange_auth_code(&value_of(&c2), 1_000, only_revocation)
+            .exchange_auth_code(&value_of(&c2), &binding_of(7), 1_000, only_revocation)
             .await
             .err(),
         Some(StoreError::Unknown)
@@ -589,13 +767,13 @@ async fn exchange_writes_its_change_records_in_the_same_operation() {
     let only_issuance = || Recorded::new(&set3, ChangeKind::Issuance);
     assert!(
         store
-            .exchange_auth_code(&value_of(&c3), 1_000, only_issuance())
+            .exchange_auth_code(&value_of(&c3), &binding_of(8), 1_000, only_issuance())
             .await
             .is_ok()
     );
     assert_eq!(
         store
-            .exchange_auth_code(&value_of(&c3), 1_001, only_issuance())
+            .exchange_auth_code(&value_of(&c3), &binding_of(8), 1_001, only_issuance())
             .await
             .err(),
         Some(StoreError::Unknown)
@@ -611,7 +789,7 @@ async fn exchange_writes_its_change_records_in_the_same_operation() {
     assert_eq!(revoked, 0);
     assert_eq!(
         store
-            .exchange_auth_code(&value_of(&late), 5_000, only_issuance())
+            .exchange_auth_code(&value_of(&late), &binding_of(6), 5_000, only_issuance())
             .await
             .err(),
         Some(EXPIRED)
@@ -619,7 +797,7 @@ async fn exchange_writes_its_change_records_in_the_same_operation() {
     let unknown = rand_secret();
     assert_eq!(
         store
-            .exchange_auth_code(&value_of(&unknown), 1_000, only_issuance())
+            .exchange_auth_code(&value_of(&unknown), &binding_of(1), 1_000, only_issuance())
             .await
             .err(),
         Some(CONSUMED)

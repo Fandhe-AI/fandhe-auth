@@ -162,6 +162,10 @@ fn auth_code_one<'s, S: AuthCodeStore + SessionExpirySeed>(
         {
             return ExpiryVerdict::Other;
         }
+        let Some(grant) = crate::contract::auth_code::test_grant(grant, 9) else {
+            return ExpiryVerdict::Other;
+        };
+        let presented = crate::contract::auth_code::binding_for(&grant);
         let new = NewAuthCode::new(stored, grant, session, p.expires_at_ms);
         if store.issue_auth_code(&new).await.is_err() {
             return ExpiryVerdict::Other;
@@ -171,13 +175,13 @@ fn auth_code_one<'s, S: AuthCodeStore + SessionExpirySeed>(
         };
         let first = classify_expiry_ok(
             &store
-                .exchange_auth_code(&value, p.now_ms, recorded_issued(&a))
+                .exchange_auth_code(&value, &presented, p.now_ms, recorded_issued(&a))
                 .await,
         );
         backed(first, p.expires_at_ms, |t| async move {
             classify_expiry_ok(
                 &store
-                    .exchange_auth_code(&value, t, recorded_issued(&b))
+                    .exchange_auth_code(&value, &presented, t, recorded_issued(&b))
                     .await,
             )
         })

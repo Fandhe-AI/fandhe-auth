@@ -1,4 +1,4 @@
-//! TASK-584 2/8: 14 の領域の trait（と TASK-800 2/6 の `ExternalStore`）が crate の外から使える（AUDB-1）。
+//! TASK-584 2/8: 14 の領域の trait（と TASK-800 2/6 の `ExternalStore`、TASK-609 3/8 の `PendingAuthzStore`）が crate の外から使える（AUDB-1）。
 
 use fandhe_auth_core::db_contract::*;
 use fandhe_auth_core::signing_alg::SigningAlg;
@@ -91,9 +91,10 @@ impl AuthCodeStore for Unit {
     fn exchange_auth_code(
         &self,
         _code: &AuthCodeValue,
+        _presented: &AuthCodeBinding,
         _now_ms: i64,
         _issued: Recorded<&IssuedTokenSet>,
-    ) -> impl std::future::Future<Output = Result<AuthCodeGrantId, StoreError>> + Send {
+    ) -> impl std::future::Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
@@ -417,6 +418,38 @@ impl ExternalStore for Unit {
     }
 }
 
+impl PendingAuthzStore for Unit {
+    fn hold_pending_authz(
+        &self,
+        _: &NewPendingAuthz,
+        _: PendingAuthzCapacity,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn find_pending_authz(
+        &self,
+        _: &PendingAuthzKey,
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<Option<HeldPendingAuthz>, StoreError>> + Send
+    {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn resume_pending_authz(
+        &self,
+        _: &PendingAuthzKey,
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<Option<HeldPendingAuthz>, StoreError>> + Send
+    {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn purge_expired_pending_authz(
+        &self,
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<u64, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
 fn assert_all<
     T: PrincipalStore
         + CredentialStore
@@ -432,7 +465,8 @@ fn assert_all<
         + RevocationStore
         + RateLimitStore
         + IssuanceStore
-        + ExternalStore,
+        + ExternalStore
+        + PendingAuthzStore,
 >() {
 }
 

@@ -8,14 +8,14 @@
 use super::frame::{Detection, Mutant, MutationSummary, Shape, run_mutant};
 use super::{block_on, yield_once};
 use fandhe_auth_core::db_contract::{
-    AccessTokenJti, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, IssuedTokenSet, NewAuthCode,
-    Recorded, Rejection, SessionId, SessionOriginRevocation, SessionRevocation, SessionStore,
-    StoreError,
+    AccessTokenJti, AuthCodeBinding, AuthCodeGrant, AuthCodeGrantId, AuthCodeStore, AuthCodeValue,
+    IssuedTokenSet, NewAuthCode, Recorded, Rejection, SessionId, SessionOriginRevocation,
+    SessionRevocation, SessionStore, StoreError,
 };
 use fandhe_auth_db_tests::contract::{
     auth_code::{
-        AuthCodeIssuedReadBack, AuthCodePausedExchange, ExchangePause, IssuedCounts, cases,
-        recorded_issued, session_validity_cases,
+        AuthCodeIssuedReadBack, AuthCodePausedExchange, ExchangePause, IssuedCounts, binding_for,
+        cases, recorded_issued, session_validity_cases, test_grant,
     },
     session::SessionExpirySeed,
 };
@@ -78,7 +78,7 @@ struct SessionRow {
 
 struct CodeRow {
     value: SecretString,
-    grant: Vec<u8>,
+    grant: AuthCodeGrant,
     session: SecretString,
     expires_ms: i64,
     consumed: bool,
@@ -116,9 +116,10 @@ impl State {
     fn exchange(
         &mut self,
         value: &SecretString,
+        presented: &AuthCodeBinding,
         now: i64,
         rules: Rules,
-    ) -> Result<AuthCodeGrantId, StoreError> {
+    ) -> Result<AuthCodeGrant, StoreError> {
         let Some(i) = self
             .codes
             .iter()
@@ -139,8 +140,11 @@ impl State {
         }
         let code = &mut self.codes[i];
         code.consumed = true;
+        if !code.grant.matches(presented) {
+            return Err(rejected(Rejection::AlreadyConsumed));
+        }
         code.issued.push(false);
-        AuthCodeGrantId::new(code.grant.clone()).ok_or(StoreError::Unknown)
+        Ok(code.grant.clone())
     }
 
     /// 別の読み。未消費のコードに結び付いたセッションが無効かを返す。
@@ -169,11 +173,14 @@ impl Sim {
     async fn write(
         &self,
         value: &AuthCodeValue,
+        presented: &AuthCodeBinding,
         now: i64,
         rules: Rules,
-    ) -> Result<AuthCodeGrantId, StoreError> {
+    ) -> Result<AuthCodeGrant, StoreError> {
         let v = copy(value.secret());
-        self.round_trip(move |st| st.exchange(&v, now, rules)).await
+        let p = presented.clone();
+        self.round_trip(move |st| st.exchange(&v, &p, now, rules))
+            .await
     }
 
     /// 別の読みの往復（M3-3 のセッション確認）。
@@ -187,13 +194,14 @@ impl Sim {
     async fn after_read(
         &self,
         value: &AuthCodeValue,
+        presented: &AuthCodeBinding,
         now: i64,
         invalid: bool,
-    ) -> Result<AuthCodeGrantId, StoreError> {
+    ) -> Result<AuthCodeGrant, StoreError> {
         if self.mode == Mode::SeparateSessionRead && invalid {
             return Err(rejected(Rejection::Expired));
         }
-        self.write(value, now, self.mode.rules()).await
+        self.write(value, presented, now, self.mode.rules()).await
     }
 }
 
@@ -204,7 +212,7 @@ impl AuthCodeStore for Sim {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let row = CodeRow {
             value: copy(code.value().secret()),
-            grant: code.grant().as_bytes().to_vec(),
+            grant: code.grant().clone(),
             session: SecretString::new(code.session().expose().to_owned()),
             expires_ms: code.expires_at_ms(),
             consumed: false,
@@ -230,14 +238,15 @@ impl AuthCodeStore for Sim {
     async fn exchange_auth_code(
         &self,
         code: &AuthCodeValue,
+        presented: &AuthCodeBinding,
         now_ms: i64,
         _issued: Recorded<&IssuedTokenSet>,
-    ) -> Result<AuthCodeGrantId, StoreError> {
+    ) -> Result<AuthCodeGrant, StoreError> {
         if self.mode == Mode::SeparateSessionRead {
             let invalid = self.read_session_invalid(code, now_ms).await;
-            self.after_read(code, now_ms, invalid).await
+            self.after_read(code, presented, now_ms, invalid).await
         } else {
-            self.write(code, now_ms, self.mode.rules()).await
+            self.write(code, presented, now_ms, self.mode.rules()).await
         }
     }
 }
@@ -246,15 +255,16 @@ impl AuthCodePausedExchange for Sim {
     async fn exchange_auth_code_paused(
         &self,
         code: &AuthCodeValue,
+        presented: &AuthCodeBinding,
         now_ms: i64,
         _issued: Recorded<&IssuedTokenSet>,
         pause: &ExchangePause,
-    ) -> Result<AuthCodeGrantId, StoreError> {
+    ) -> Result<AuthCodeGrant, StoreError> {
         // 条件の読み（1 往復）。M3-3 はこの読みを持ち越す。
         let invalid = self.read_session_invalid(code, now_ms).await;
         pause.arrive();
         pause.released().await;
-        self.after_read(code, now_ms, invalid).await
+        self.after_read(code, presented, now_ms, invalid).await
     }
 }
 
@@ -521,12 +531,13 @@ fn issued(n: u8) -> IssuedTokenSet {
 }
 
 /// 競合の無い直列の発行 → 交換 → 再提示で得た (最初の交換, 再提示, 再提示後の件数)。
-fn serial(make: fn() -> Sim) -> (bool, Result<AuthCodeGrantId, StoreError>, IssuedCounts) {
+fn serial(make: fn() -> Sim) -> (bool, Result<AuthCodeGrant, StoreError>, IssuedCounts) {
     block_on(async {
         let s = make();
         let session = SessionId::new(runtime_secret(0xE2, 1)).unwrap();
         let code = AuthCodeValue::new(SecretString::new(runtime_secret(0xE3, 2))).unwrap();
-        let grant = AuthCodeGrantId::new(vec![7; 8]).unwrap();
+        let grant = test_grant(AuthCodeGrantId::new(vec![7; 8]).unwrap(), 7).unwrap();
+        let presented = binding_for(&grant);
         s.seed_session_with_expiry(&session, NOW - 1_000, NOW - 1_000, NOW + 3_600_000)
             .await
             .unwrap();
@@ -538,10 +549,10 @@ fn serial(make: fn() -> Sim) -> (bool, Result<AuthCodeGrantId, StoreError>, Issu
         );
         s.issue_auth_code(&new).await.unwrap();
         let first = s
-            .exchange_auth_code(&code, NOW, recorded_issued(&issued(0)))
+            .exchange_auth_code(&code, &presented, NOW, recorded_issued(&issued(0)))
             .await;
         let replay = s
-            .exchange_auth_code(&code, NOW, recorded_issued(&issued(1)))
+            .exchange_auth_code(&code, &presented, NOW, recorded_issued(&issued(1)))
             .await;
         let counts = s.count_issued(&code).await.unwrap();
         (matches!(first, Ok(g) if g == grant), replay, counts)

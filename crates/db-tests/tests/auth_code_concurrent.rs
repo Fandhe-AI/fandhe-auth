@@ -2,8 +2,8 @@
 //! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。正式な変異（M3-x）は `tests/mutation/auth_code_m3.rs`。
 
 use fandhe_auth_core::db_contract::{
-    AuthCodeGrantId, AuthCodeStore, AuthCodeValue, IssuedTokenSet, NewAuthCode, Recorded,
-    Rejection, SessionId, StoreError,
+    AuthCodeBinding, AuthCodeGrant, AuthCodeStore, AuthCodeValue, IssuedTokenSet, NewAuthCode,
+    Recorded, Rejection, SessionId, StoreError,
 };
 use fandhe_auth_db_tests::contract::{
     self,
@@ -50,7 +50,7 @@ enum Mode {
 
 struct Entry {
     value: SecretString,
-    grant: Vec<u8>,
+    grant: AuthCodeGrant,
     consumed: bool,
     stored: usize,
     revoked: bool,
@@ -93,7 +93,7 @@ impl AuthCodeStore for Fake {
         } else {
             self.entries.lock().expect("lock").push(Entry {
                 value: SecretString::new(code.value().secret().expose().to_owned()),
-                grant: code.grant().as_bytes().to_vec(),
+                grant: code.grant().clone(),
                 consumed: false,
                 stored: 0,
                 revoked: false,
@@ -106,19 +106,24 @@ impl AuthCodeStore for Fake {
     fn exchange_auth_code(
         &self,
         code: &AuthCodeValue,
+        presented: &AuthCodeBinding,
         _now_ms: i64,
         _issued: Recorded<&IssuedTokenSet>,
-    ) -> impl Future<Output = Result<AuthCodeGrantId, StoreError>> + Send {
+    ) -> impl Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
         let mut entries = self.entries.lock().expect("lock");
         let r = match entries
             .iter_mut()
             .find(|e| e.value.expose() == code.secret().expose())
         {
             None => Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
+            Some(e) if !e.consumed && !e.grant.matches(presented) => {
+                e.consumed = true;
+                Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+            }
             Some(e) if !e.consumed || self.mode == Mode::ExchangeTwice => {
                 e.consumed = true;
                 e.stored += 1;
-                Ok(AuthCodeGrantId::new(e.grant.clone()).expect("grant"))
+                Ok(e.grant.clone())
             }
             Some(e) => {
                 if self.mode == Mode::StoreReplay {

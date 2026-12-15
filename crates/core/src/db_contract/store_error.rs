@@ -99,6 +99,7 @@ pub enum StoreError {
 ///         Rejection::AlreadyConsumed => 1,
 ///         Rejection::Expired => 2,
 ///         Rejection::Reused => 3,
+///         Rejection::CapacityReached => 4,
 ///     }
 /// }
 /// ```
@@ -125,6 +126,8 @@ pub enum Rejection {
     Expired,
     /// 再利用。
     Reused,
+    /// 全体の上限に達した（仮称。`Rejection` に足すかは未決。TASK-609 3/8）。
+    CapacityReached,
 }
 
 impl fmt::Display for Rejection {
@@ -135,6 +138,7 @@ impl fmt::Display for Rejection {
             Self::AlreadyConsumed => "already consumed",
             Self::Expired => "expired",
             Self::Reused => "reused",
+            Self::CapacityReached => "capacity reached",
         })
     }
 }
@@ -156,19 +160,21 @@ impl std::error::Error for StoreError {}
 mod tests {
     use super::*;
 
-    fn every_rejection() -> [Rejection; 4] {
+    fn every_rejection() -> [Rejection; 5] {
         // 網羅の match: 列挙子が増えるとここでコンパイルが止まる
         let probe = |r: Rejection| match r {
             Rejection::AlreadyRegistered
             | Rejection::AlreadyConsumed
             | Rejection::Expired
-            | Rejection::Reused => r,
+            | Rejection::Reused
+            | Rejection::CapacityReached => r,
         };
         [
             probe(Rejection::AlreadyRegistered),
             probe(Rejection::AlreadyConsumed),
             probe(Rejection::Expired),
             probe(Rejection::Reused),
+            probe(Rejection::CapacityReached),
         ]
     }
 
@@ -210,7 +216,7 @@ mod tests {
     #[test]
     fn variants_are_distinct() {
         let all = every_kind();
-        assert_eq!(all.len(), 6);
+        assert_eq!(all.len(), 7);
         for (i, a) in all.iter().enumerate() {
             for b in &all[i + 1..] {
                 assert_ne!(a, b);
