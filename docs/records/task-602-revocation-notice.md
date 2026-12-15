@@ -69,9 +69,10 @@
 | `cargo test -p fandhe-auth-adapter-pg --locked --test revocation_notice_contract_pg --test revocation_notice_pg -- --ignored`（PG 参照実装。Docker） | `2 passed; 0 failed`（`revocation_notice_contract_pg`。失敗の注入と正常系）・`1 passed; 0 failed`（`revocation_notice_pg`） | 0 |
 | `make lint` | 指摘 0 件 | 0 |
 | `make test` | 合計 2494 passed、0 failed | 0 |
+| `make check` | 指摘 0 件 | 0 |
 
 - PG の実測は 4 種 × 注入点 3 の失敗注入の契約ケースと、正常系の 1 本。出力に ID・`jti`・セッション値・接続文字列は出ていない。
-- `make check` は下の「確認」の節の実行で確かめる。`make api-diff` は流していない（未実行）。
+- `make check` は上の表のとおり終了コード 0。`make api-diff` は流していない（未実行）。
 
 ### 成果物との対応
 
