@@ -12,7 +12,7 @@ use std::task::{Context, Poll, Waker};
 
 use fandhe_auth_core::db_contract::{
     ChangeKind, CredentialId, InvitationRedemption, InvitationStore, PresentedInvitation,
-    PrincipalId, Recorded, Rejection, StoreError,
+    PrincipalId, Recorded, RegistrationBinding, Rejection, StoreError, WebauthnStateId,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -158,6 +158,8 @@ fn redemption(secret: &SecretString, p: &[u8], c: &[u8]) -> Recorded<InvitationR
             PresentedInvitation::new(SecretString::new(secret.expose())).unwrap(),
             PrincipalId::new(p.to_vec()).unwrap(),
             CredentialId::new(c.to_vec()).unwrap(),
+            WebauthnStateId::new([b"s".as_slice(), c].concat()).unwrap(),
+            RegistrationBinding::new(SecretString::new(format!("b{}", secret.expose()))).unwrap(),
         ),
         ChangeKind::PrincipalCreation,
     )

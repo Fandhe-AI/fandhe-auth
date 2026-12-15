@@ -38,28 +38,46 @@ impl fmt::Debug for PresentedInvitation {
     }
 }
 
-/// 招待の消費・本人の作成・最初の credential の登録の入力（仮称）。欄は private。
+/// 招待の消費・本人の作成・最初の credential の登録・冪等の記録の入力（仮称）。欄は private。
 ///
 /// 作る本人と credential の持ち主は同じ `principal` から導くので、食い違う値は作れない。
+/// 冪等の記録（AUDB-53・LIFE-11）は `state` と `binding` を必須で受け、残りの値（招待・本人・credential）は
+/// 同じ入力から導く。連絡先と role は入力に持たない（連絡先は招待の行から、role は member に固定。LIFE-10・LIFE-18）。
 /// `Clone`・`PartialEq` は実装せず、`Debug` は固定の文字列（秘密値を含むため。SECR-11）。
 pub struct InvitationRedemption {
     invitation: PresentedInvitation,
     principal: PrincipalId,
     first_credential: CredentialId,
+    state: WebauthnStateId,
+    binding: RegistrationBinding,
 }
 
 impl InvitationRedemption {
-    /// 招待・作る本人・最初の credential の識別子から作る。
+    /// 招待・作る本人・最初の credential の識別子と、冪等の記録のキー（`state`・`binding`）から作る。
     pub fn new(
         invitation: PresentedInvitation,
         principal: PrincipalId,
         first_credential: CredentialId,
+        state: WebauthnStateId,
+        binding: RegistrationBinding,
     ) -> Self {
         Self {
             invitation,
             principal,
             first_credential,
+            state,
+            binding,
         }
+    }
+
+    /// 冪等のキー（AUDB-53・LIFE-11）。
+    pub fn state(&self) -> &WebauthnStateId {
+        &self.state
+    }
+
+    /// 登録を開始したブラウザへの結び付け。
+    pub fn binding(&self) -> &RegistrationBinding {
+        &self.binding
     }
 
     /// 提示された招待。
@@ -362,22 +380,28 @@ impl fmt::Debug for RegistrationReplay {
 /// 欄は private で、構造体リテラルでは作れない（`new` で作る）。
 ///
 /// ```
-/// use fandhe_auth_core::db_contract::{CredentialId, InvitationRedemption, PresentedInvitation, PrincipalId};
+/// use fandhe_auth_core::db_contract::{
+///     CredentialId, InvitationRedemption, PresentedInvitation, PrincipalId, RegistrationBinding, WebauthnStateId,
+/// };
 /// use fandhe_auth_secret::SecretString;
 /// use std::hash::{BuildHasher, Hasher};
 /// // 模擬値は実行ごとに変わる値から作る（SECR-23。リテラルを書かない）。
 /// let mock = format!("{:016x}", std::collections::hash_map::RandomState::new().build_hasher().finish());
 /// let r = InvitationRedemption::new(
-///     PresentedInvitation::new(SecretString::new(mock)).unwrap(),
+///     PresentedInvitation::new(SecretString::new(mock.clone())).unwrap(),
 ///     PrincipalId::new(vec![1]).unwrap(),
 ///     CredentialId::new(vec![2]).unwrap(),
+///     WebauthnStateId::new(vec![3]).unwrap(),
+///     RegistrationBinding::new(SecretString::new(format!("b{mock}"))).unwrap(),
 /// );
 /// assert_eq!(r.first_credential().principal(), r.principal());
 /// ```
 ///
 /// ```compile_fail
 /// use fandhe_auth_core::db_contract::InvitationRedemption;
-/// let _ = InvitationRedemption { invitation: todo!(), principal: todo!(), first_credential: todo!() };
+/// let _ = InvitationRedemption {
+///     invitation: todo!(), principal: todo!(), first_credential: todo!(), state: todo!(), binding: todo!(),
+/// };
 /// ```
 ///
 /// 招待の値は複製できない。
@@ -432,6 +456,14 @@ pub trait InvitationStore: Send + Sync {
     /// - 招待の条件付きの消費・本人の作成・最初の credential の登録・`Recorded` の全ての記録の書き込みを、
     ///   1 つのトランザクションで行う。成功なら全部が残り、失敗なら全部が無かったことになる（AUDB-2・HOST-11・HOST-12）。
     ///   読んでから書く 2 往復に分けない。消費は未消費・未失効のときだけの条件付き更新で守る（AUDB-15）。
+    /// - 同じトランザクションで、連絡先（招待に結び付いていれば）・role（`Member` に固定）・冪等の記録（`state` で一意）も書く
+    ///   （AUDB-53・LIFE-12）。成功なら全部が残り、失敗なら全部が無かったことになる。
+    ///   連絡先は招待の行から実装が引き、呼び出し側は渡せない（LIFE-18）。role は呼び出し側が選べない（LIFE-10。
+    ///   管理者の付与は別の操作の担当）。招待に連絡先が無いときに拒否するかは未決で、今は連絡先の無い本人を作る
+    ///   （IDLK-26。決める人は利用者）。
+    /// - `state` が既に記録されている・連絡先が別の本人と重なるときは [`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered)
+    ///   を返して全体を巻き戻す。上書きしない（AUDB-15）。この分類は契約の内側で、連絡先が他の本人にあることの手掛かりに
+    ///   なりうるので利用者への応答にそのまま出さない（THRT-25）。一様の拒否に揃えるかは未決（決める人は利用者）。
     /// - 招待が無い・消費済みは区別せず、同じ [`StoreError::Rejected`]
     ///   （[`Rejection::AlreadyConsumed`](super::Rejection::AlreadyConsumed)）を返す（THRT-25）。
     ///   存在し未消費だが `now_ms >= expires_at`（ちょうども）の期限切れだけは
@@ -450,9 +482,10 @@ pub trait InvitationStore: Send + Sync {
     ///
     /// 型は原子性を縛れない。実装（組込み先）の義務で、契約テストで確かめる。
     ///
-    /// 記録の種別は `ChangeKind::PrincipalCreation` を使う。型で縛るかは未決（決める人は利用者）。
+    /// 記録の種別は `ChangeKind::PrincipalCreation` を使う。連絡先・role・冪等の記録ごとの種別は足さない。型で縛るかは未決（決める人は利用者）。
     /// 未決（決める人は利用者）: 名前・置き場、一様の拒否に `AlreadyConsumed` を使うこと、
-    /// ハンドル（LIFE-13）を入力に入れるか（TASK-620・TASK-247 と合わせて決める）。
+    /// ハンドル（LIFE-13）を入力に入れるか（TASK-620・TASK-247 と合わせて決める）、WebAuthn の state の消費を同じ単位に入れるか。
+    // TODO(TASK-253): IDLK-26 の値が決まったら、連絡先の無い招待の扱いをここで直す。
     fn redeem_invitation(
         &self,
         redemption: Recorded<InvitationRedemption>,
@@ -505,9 +538,9 @@ pub trait InvitationStore: Send + Sync {
     /// - `Unknown` は成功と読まず、そのまま繰り返さない（AUDB-28）。
     ///   トランザクション・DB の誤りコード・問い合わせ文・秘密値を誤りに出さない（AUDB-3・AUDB-5・SECR-23）。
     ///
-    /// 招待の消費と同じトランザクションにするのは TASK-620（AUDB-53）まで別の操作で、その間は途中失敗で記録だけが残りうる。
+    /// 登録の完了の経路では `redeem_invitation` が同じ記録を同じトランザクションで書くので、この操作を使わない（AUDB-53。TASK-620 2/4）。
     /// 型は原子性を縛れない。実装（組込み先）の義務で、契約テストで確かめる。記録の種別は未決（決める人は利用者）。
-    // TODO(TASK-620): 招待の消費と同じ単位にし、途中失敗と再試行の契約テストを足す。
+    // TODO(TASK-620): 3/4・4/4 の試験を足した後で、この単独の口を残すかを利用者に伺う。
     fn record_registration_attempt(
         &self,
         attempt: Recorded<RegistrationAttempt>,

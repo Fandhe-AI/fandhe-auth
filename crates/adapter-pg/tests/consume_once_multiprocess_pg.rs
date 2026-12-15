@@ -32,8 +32,9 @@ use fandhe_auth_core::db_contract::{
     CredentialId, DeviceRequestId, DeviceRequestStore, InvitationRedemption, InvitationStore,
     IssuedTokenSet, NewAuthCode, NewDeviceRequest, NewRefresh, PresentedInvitation,
     PresentedRecoveryCode, PresentedRefresh, PrincipalId, Recorded, RecoveryCodeId,
-    RecoveryCodeStore, RefreshJti, RefreshRotation, Rejection, SessionId, StoreError, TokenStore,
-    WebauthnState, WebauthnStateId, WebauthnStatePayload, WebauthnStateStore,
+    RecoveryCodeStore, RefreshJti, RefreshRotation, RegistrationBinding, Rejection, SessionId,
+    StoreError, TokenStore, WebauthnState, WebauthnStateId, WebauthnStatePayload,
+    WebauthnStateStore,
 };
 use fandhe_auth_db_tests::contract::auth_code::{binding_for, test_grant};
 use fandhe_auth_db_tests::contract::consume_once::{
@@ -392,15 +393,17 @@ impl Ctx {
                 )
             }),
             ConsumeOnceTarget::Invitation => Box::pin(async move {
-                let (Some(inv), Some(principal), Some(cred)) = (
+                let (Some(inv), Some(principal), Some(cred), Some(state), Some(binding)) = (
                     invitation(sd),
                     PrincipalId::new(d16(sd, "principal", g)),
                     CredentialId::new(d16(sd, "credential", g)),
+                    WebauthnStateId::new(d16(sd, "state", g)),
+                    RegistrationBinding::new(dsecret(sd, "binding", g)),
                 ) else {
                     return ConsumeAttempt::Failed;
                 };
                 let r = Recorded::new(
-                    InvitationRedemption::new(inv, principal, cred),
+                    InvitationRedemption::new(inv, principal, cred, state, binding),
                     ChangeKind::PrincipalCreation,
                 );
                 ConsumeAttempt::classify(

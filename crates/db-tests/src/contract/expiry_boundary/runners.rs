@@ -19,8 +19,8 @@ use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, ChangeKind, CredentialId,
     DeviceRequestId, DeviceRequestStore, InvitationRedemption, InvitationStore, IssuedTokenSet,
     NewAuthCode, NewDeviceRequest, NewRefresh, PresentedInvitation, PresentedRefresh, PrincipalId,
-    Recorded, RefreshJti, RefreshRotation, SessionId, TokenStore, WebauthnState, WebauthnStateId,
-    WebauthnStatePayload, WebauthnStateStore,
+    Recorded, RefreshJti, RefreshRotation, RegistrationBinding, SessionId, TokenStore,
+    WebauthnState, WebauthnStateId, WebauthnStatePayload, WebauthnStateStore,
 };
 use fandhe_auth_secret::SecretString;
 use std::future::Future;
@@ -242,6 +242,8 @@ fn redemption(n: u32) -> Option<Recorded<InvitationRedemption>> {
             PresentedInvitation::new(SecretString::new(runtime_value(TAG_INVITATION, n, 1)))?,
             PrincipalId::new(id_bytes(16, TAG_INVITATION, n, 2))?,
             CredentialId::new(id_bytes(16, TAG_INVITATION, n, 3))?,
+            WebauthnStateId::new(id_bytes(16, TAG_INVITATION, n, 4))?,
+            RegistrationBinding::new(SecretString::new(runtime_value(TAG_INVITATION, n, 5)))?,
         ),
         ChangeKind::PrincipalCreation,
     ))

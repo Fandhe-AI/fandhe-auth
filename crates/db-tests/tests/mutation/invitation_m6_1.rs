@@ -7,8 +7,8 @@
 use super::frame::{Detection, Mutant, MutationSummary, Shape, run_mutant};
 use super::{block_on, yield_once};
 use fandhe_auth_core::db_contract::{
-    InvitationRedemption, InvitationStore, PresentedInvitation, PrincipalId, Recorded, Rejection,
-    StoreError,
+    InvitationRedemption, InvitationStore, PresentedInvitation, PrincipalId, Recorded,
+    RegistrationBinding, Rejection, StoreError, WebauthnStateId,
 };
 use fandhe_auth_db_tests::contract::{
     self,
@@ -292,7 +292,13 @@ fn redemption(
     let p = PrincipalId::new(vec![0xD1, tag, 1]).expect("principal");
     let c = CredentialId::new(vec![0xD2, tag, 2]).expect("credential");
     let r = Recorded::new(
-        InvitationRedemption::new(inv(), p.clone(), c),
+        InvitationRedemption::new(
+            inv(),
+            p.clone(),
+            c,
+            WebauthnStateId::new(vec![0xD3, tag, 3]).expect("state"),
+            RegistrationBinding::new(SecretString::new(format!("b{secret}"))).expect("binding"),
+        ),
         ChangeKind::PrincipalCreation,
     );
     (inv(), r, p)
