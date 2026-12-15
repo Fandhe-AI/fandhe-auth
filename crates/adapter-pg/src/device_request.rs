@@ -13,7 +13,7 @@ const UNIQUE_CONSTRAINT: &str = "device_requests_request_id_key";
 
 /// 表の定義。一意は名前付きの一意制約で守る（AUDB-2）。期限は UTC ミリ秒の整数で持つ（AUDB-16）。
 /// 期限切れは状態として保存せず、時刻から導く。
-const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS device_requests (\
+pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS device_requests (\
     request_id bytea NOT NULL CHECK (octet_length(request_id) > 0), \
     state text NOT NULL CHECK (state IN ('pending', 'approved', 'denied', 'exchanged')), \
     expires_at bigint NOT NULL, \

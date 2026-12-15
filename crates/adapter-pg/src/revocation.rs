@@ -47,30 +47,30 @@ RETURNING o.entry_id, o.jti, o.lease_expires_at_ms";
 const COMPLETE: &str = "UPDATE outbox_notices SET completed_at_ms = $2 WHERE entry_id = $1 AND completed_at_ms IS NULL";
 
 /// その `sid` でトークンを交換したクライアント。通知 1 件の単位（SESS-31・RVPG-1）。
-const SCHEMA_SESSION_CLIENTS: &str = "CREATE TABLE IF NOT EXISTS session_token_clients (\
+pub(crate) const SCHEMA_SESSION_CLIENTS: &str = "CREATE TABLE IF NOT EXISTS session_token_clients (\
     session_row_id bigint NOT NULL REFERENCES auth_sessions (row_id), \
     client_id bytea NOT NULL CHECK (octet_length(client_id) > 0), \
     UNIQUE (session_row_id, client_id))";
 
-const SCHEMA_CREDENTIAL_REVOCATIONS: &str = "CREATE TABLE IF NOT EXISTS credential_revocations (\
+pub(crate) const SCHEMA_CREDENTIAL_REVOCATIONS: &str = "CREATE TABLE IF NOT EXISTS credential_revocations (\
     credential_id bytea PRIMARY KEY, \
     revoked_at_ms bigint NOT NULL)";
 
-const SCHEMA_AGENT_REGISTRATIONS: &str = "CREATE TABLE IF NOT EXISTS agent_registrations (\
+pub(crate) const SCHEMA_AGENT_REGISTRATIONS: &str = "CREATE TABLE IF NOT EXISTS agent_registrations (\
     registration_id bytea PRIMARY KEY CHECK (octet_length(registration_id) > 0), \
     principal_id bytea NOT NULL CHECK (octet_length(principal_id) > 0), \
     client_id bytea NOT NULL CHECK (octet_length(client_id) > 0), \
     revoked_at_ms bigint NULL)";
 
 /// 失効の記録。自由な文字列・JSON・秘密値の欄を持たない（HOST-10・SECR-23）。
-const SCHEMA_CHANGE_RECORDS: &str = "CREATE TABLE IF NOT EXISTS revocation_change_records (\
+pub(crate) const SCHEMA_CHANGE_RECORDS: &str = "CREATE TABLE IF NOT EXISTS revocation_change_records (\
     operation text NOT NULL CHECK (operation IN ('session','principal','principal_sessions','credential','agent_registration')), \
     kind text NOT NULL CHECK (kind IN ('issuance','revocation','link','unlink',\
 'principal_creation','first_passkey_grant_issuance','first_passkey_grant_consumption')), \
     at_ms bigint NOT NULL)";
 
 /// 通知 1 件がどの失効のどの宛先の分かを表す（`outbox_notices` の列は変えない）。
-const SCHEMA_NOTICE_TARGETS: &str = "CREATE TABLE IF NOT EXISTS revocation_notice_targets (\
+pub(crate) const SCHEMA_NOTICE_TARGETS: &str = "CREATE TABLE IF NOT EXISTS revocation_notice_targets (\
     entry_id bytea PRIMARY KEY REFERENCES outbox_notices (entry_id), \
     session_row_id bigint NULL REFERENCES auth_sessions (row_id), \
     agent_registration_id bytea NULL REFERENCES agent_registrations (registration_id), \
@@ -79,7 +79,7 @@ const SCHEMA_NOTICE_TARGETS: &str = "CREATE TABLE IF NOT EXISTS revocation_notic
 
 /// 系列の持ち主（仮置き。TASK-608 3/8 の (i) の形。決める人は利用者）。系列はセッションか登録のどちらか 1 つに属し、
 /// 本人へはそれを経由して辿る。自由な文字列・秘密値の欄を持たない（HOST-10・SECR-23）。
-const SCHEMA_LINEAGE_OWNERS: &str = "CREATE TABLE IF NOT EXISTS refresh_lineage_owners (\
+pub(crate) const SCHEMA_LINEAGE_OWNERS: &str = "CREATE TABLE IF NOT EXISTS refresh_lineage_owners (\
     lineage_id bigint PRIMARY KEY REFERENCES refresh_lineages (lineage_id), \
     session_row_id bigint NULL REFERENCES auth_sessions (row_id), \
     agent_registration_id bytea NULL REFERENCES agent_registrations (registration_id), \
