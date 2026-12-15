@@ -102,3 +102,12 @@ fn missing_process_is_detected_and_tallies_merge() {
         (1, 63, 64)
     );
 }
+
+#[test]
+fn out_of_range_process_number_is_counted_as_failure_without_allocation() {
+    // AUDB-6: 範囲外の番号は確保せず失敗に計上し、合格と読ませない。
+    let t = ConsumeOnceTally::for_process(usize::MAX, 32, 1, 0, 0, 0);
+    assert!(t.calls_per_process().is_empty());
+    assert_eq!((t.succeeded(), t.failed()), (0, 1));
+    assert!(!t.every_process_called(2, 32));
+}

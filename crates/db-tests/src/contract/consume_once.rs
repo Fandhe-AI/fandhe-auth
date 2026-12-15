@@ -136,12 +136,20 @@ impl ConsumeOnceTally {
         rejected: usize,
         failed: usize,
     ) -> Self {
-        let mut v = vec![0; proc_no.saturating_add(1)];
+        // 範囲外の番号は確保せず、失敗に計上する（合格と読ませない。AUDB-6）。
+        if proc_no >= PROCESSES {
+            return Self::from_counts(Vec::new(), 0, 0, 0, failed.saturating_add(1));
+        }
+        let mut v = vec![0; proc_no + 1];
         v[proc_no] = calls;
         Self::from_counts(v, succeeded, already_consumed, rejected, failed)
     }
 
     fn record(&mut self, proc_no: usize, a: ConsumeAttempt) {
+        if proc_no >= PROCESSES {
+            self.failed += 1;
+            return;
+        }
         if self.calls.len() <= proc_no {
             self.calls.resize(proc_no + 1, 0);
         }
