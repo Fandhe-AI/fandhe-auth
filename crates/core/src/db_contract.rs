@@ -255,8 +255,9 @@ mod webauthn_state;
 
 pub use crate::external_login::ExternalRegistration;
 pub use audit::{
-    AuditActor, AuditAuthnEventId, AuditClientId, AuditDetail, AuditIssuance, AuditKind, AuditSid,
-    AuditSource, AuditStore, AuditTarget, NewAuditEntry,
+    AuditActor, AuditAuthnEventId, AuditAuthnEventPair, AuditClientId, AuditDetail, AuditIssuance,
+    AuditKind, AuditSectorAuthnEventId, AuditSid, AuditSource, AuditStore, AuditTarget,
+    NewAuditEntry,
 };
 pub use audit_failure::{FailureAudited, append_failure_audit_after};
 pub use auth_code::{AuthCodeGrantId, AuthCodeStore, AuthCodeValue, NewAuthCode};
