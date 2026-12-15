@@ -4,9 +4,9 @@
 //! 表は 0 件で、0 件の実行は実測なし。契約の充足の根拠にならない（AUDB-6）。
 
 use fandhe_auth_core::db_contract::{
-    AuditKind, AuditStore, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, CredentialStore,
-    DeviceRequestId, DeviceRequestState, DeviceRequestStore, InvitationRedemption, InvitationStore,
-    IssuanceStore, IssuedTokenSet, LeasedOutboxNotice, NewAuthCode, NewCredential,
+    AuditKind, AuditStore, AuthCodeBinding, AuthCodeGrant, AuthCodeStore, AuthCodeValue,
+    CredentialStore, DeviceRequestId, DeviceRequestState, DeviceRequestStore, InvitationRedemption,
+    InvitationStore, IssuanceStore, IssuedTokenSet, LeasedOutboxNotice, NewAuthCode, NewCredential,
     NewDeviceRequest, NewSigningKey, OutboxEntryId, OutboxJti, OutboxSenderId, PresentedInvitation,
     PresentedRecoveryCode, PrincipalId, PrincipalStore, RateLimitStore, Recorded,
     RecoveryCodeStore, RefreshRotation, RefreshRotationOutcome, RevocationStore, SessionId,
@@ -161,9 +161,10 @@ impl AuthCodeStore for Unit {
     fn exchange_auth_code(
         &self,
         _code: &AuthCodeValue,
+        _presented: &AuthCodeBinding,
         _now_ms: i64,
         _issued: &IssuedTokenSet,
-    ) -> impl std::future::Future<Output = Result<AuthCodeGrantId, StoreError>> + Send {
+    ) -> impl std::future::Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
@@ -441,10 +442,11 @@ impl AuthCodePausedExchange for Unit {
     fn exchange_auth_code_paused(
         &self,
         _code: &AuthCodeValue,
+        _presented: &AuthCodeBinding,
         _now_ms: i64,
         _issued: &IssuedTokenSet,
         _pause: &ExchangePause,
-    ) -> impl std::future::Future<Output = Result<AuthCodeGrantId, StoreError>> + Send {
+    ) -> impl std::future::Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }

@@ -116,6 +116,28 @@ spec の本文は写さず ID で引く。基準は pin 済みの spec の `287e
 
 ## 2/8（#1523）
 
+グラントの契約の操作と参照実装を足した。名前・形はすべて仮称で、下の仮置きは決定ではなく、人の確認待ち（ACPT-7）。
+
+### 足したもの
+
+- core（`crates/core/src/db_contract/auth_code.rs`）: `AuthCodeClientId`・`AuthCodeRedirectUri`・`PkceS256Challenge`・`AuthCodeScope`・`AuthCodeGrant`（付与の ID・クライアント・`redirect_uri`・PKCE の S256・scope・`auth_time_ms`）・`AuthCodeBinding`（提示の値）。
+- `NewAuthCode::new` は `AuthCodeGrant` を受ける。`AuthCodeStore::exchange_auth_code` は `presented: &AuthCodeBinding` を受け、成功で `AuthCodeGrant` を返す（破壊的変更）。
+- 不一致（クライアント・`redirect_uri`・PKCE のどれか、または省略）は、消費だけを確定して `Rejection::AlreadyConsumed`、発行物は保存しない。その後の正しい提示も同じ拒否（`AUDB-48`・`OPRV-32`・`OPRV-34`）。判定は消費と同じ 1 操作の中。期限切れ・セッション無効は今のまま `Expired` でどの行も変えない。消費済みの再提示は提示によらず `AUDB-10` のまま。
+- 参照実装（`crates/adapter-pg`）: `auth_codes` に `client_id`・`redirect_uri`・`pkce_s256`・`scope`・`auth_time_ms`・`binding_mismatch` を足し、`EXCHANGE` の 1 文の中で `$3`〜`$5`（省略は NULL）と比べる（`COALESCE` で不一致に倒す）。
+- 契約テスト・偽の実装・変異（`crates/db-tests`）を新しい署名に直した。ケースの中身と合否は変えていない。
+
+### 仮置き（人の確認待ち）
+
+- 照合の形は X1（交換の引数に提示を足す）。`auth_time_ms` は発行時に固定し、交換で読み直さない。
+- PKCE は必須（challenge 無しのグラントは作れない）。`OPRV-10` の登録の扱いは未決。
+- 不一致の拒否に `AlreadyConsumed` を使う（`Rejection` に足さない）。外の応答にはそのまま出さない（`THRT-25`）。
+- scope は RFC 6749 3.3 の文字の集合の重複なしの集合で、空は作れない。`nonce`・`state` は扱わない。
+
+### 申し送り
+
+- 4/8: `auth_code_issued_tokens` と系列の結び付けは未着手。認可要求の保留は 3/8。100 件の不一致の契約テストは 5/8。
+- 参照実装の合格は組込み先の合格に数えず、`AUDB-48`・`OPRV-32`・`OPRV-34` を確定にしない（`ACPT-7`・`CG-2`）。
+
 ## 3/8（#1524）
 
 ## 4/8（#1525）

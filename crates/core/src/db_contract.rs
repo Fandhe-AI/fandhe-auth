@@ -70,7 +70,7 @@
 //!     fn issue_auth_code(&self, _: &NewAuthCode) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
-//!     fn exchange_auth_code(&self, _: &AuthCodeValue, _: i64, _: &IssuedTokenSet) -> impl std::future::Future<Output = Result<AuthCodeGrantId, StoreError>> + Send {
+//!     fn exchange_auth_code(&self, _: &AuthCodeValue, _: &AuthCodeBinding, _: i64, _: &IssuedTokenSet) -> impl std::future::Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
 //! }
@@ -260,7 +260,10 @@ pub use audit::{
     NewAuditEntry,
 };
 pub use audit_failure::{FailureAudited, append_failure_audit_after};
-pub use auth_code::{AuthCodeGrantId, AuthCodeStore, AuthCodeValue, NewAuthCode};
+pub use auth_code::{
+    AuthCodeBinding, AuthCodeClientId, AuthCodeGrant, AuthCodeGrantId, AuthCodeRedirectUri,
+    AuthCodeScope, AuthCodeStore, AuthCodeValue, NewAuthCode, PkceS256Challenge,
+};
 pub use credential::{
     CredentialId, CredentialName, CredentialStore, NewCredential, PrincipalHandle, StoredCredential,
 };

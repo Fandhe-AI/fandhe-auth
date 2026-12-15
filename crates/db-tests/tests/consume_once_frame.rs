@@ -3,6 +3,7 @@
 use fandhe_auth_core::db_contract::{
     AuthCodeGrantId, RefreshRotationOutcome, Rejection, StoreError,
 };
+use fandhe_auth_db_tests::contract::auth_code::test_grant;
 use fandhe_auth_db_tests::contract::consume_once::{
     CONNECTIONS_PER_PROCESS, ConsumeAttempt, ConsumeOnceTally, ConsumeOnceTarget, PROCESSES,
     classify_auth_code, classify_refresh, classify_state, judge_exactly_one, race_consume_attempts,
@@ -178,8 +179,8 @@ fn classifiers_follow_the_contract() {
         classify_refresh(&Err(StoreError::Unknown)),
         ConsumeAttempt::Failed
     );
-    let g = AuthCodeGrantId::new(vec![1, 2, 3]).expect("id");
-    let other = AuthCodeGrantId::new(vec![9]).expect("id");
+    let g = test_grant(AuthCodeGrantId::new(vec![1, 2, 3]).expect("id"), 1).expect("grant");
+    let other = test_grant(AuthCodeGrantId::new(vec![9]).expect("id"), 1).expect("grant");
     assert_eq!(
         classify_auth_code(&Ok(g.clone()), &g),
         ConsumeAttempt::Succeeded
