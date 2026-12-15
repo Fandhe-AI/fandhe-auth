@@ -127,7 +127,7 @@ impl TokenStore for PreFixShareLockStore {
         &self,
         revocation: Recorded<fandhe_auth_core::db_contract::RefreshLineageRevocation>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        self.inner.revoke_refresh_lineage(revocation)
+        self.seeder.revoke_refresh_lineage(revocation)
     }
 }
 

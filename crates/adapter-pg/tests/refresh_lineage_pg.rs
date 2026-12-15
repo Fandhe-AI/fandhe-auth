@@ -147,6 +147,11 @@ async fn lineage_revocation_is_atomic_idempotent_and_uniform() {
         Err(REJECTED)
     );
     assert_eq!(counts(&pool).await, (0, 2, 1));
+    let second: i64 = sqlx::query_scalar("SELECT revoked_at_ms FROM refresh_lineages LIMIT 1")
+        .fetch_one(&pool)
+        .await
+        .expect("time");
+    assert_eq!(second, 30);
     // 失効後の回転は拒否。
     assert_eq!(
         store.rotate_refresh(rotate(&r1, 3, &r2, 50)).await,
@@ -181,7 +186,7 @@ async fn rotation_requires_a_valid_owner_session() {
     );
 
     // 期限の境界: exp-1 は成立、exp と exp+1 は一様の拒否で行は変わらない。
-    let (s2, b0, b1, b2) = (rand_secret(), rand_secret(), rand_secret(), rand_secret());
+    let (s2, b0, b1) = (rand_secret(), rand_secret(), rand_secret());
     sessions
         .seed_session(&sid(&s2), 1, 1, exp)
         .await
@@ -199,7 +204,6 @@ async fn rotation_requires_a_valid_owner_session() {
         store.rotate_refresh(rotate(&b0, 21, &b1, exp - 1)).await,
         Ok(RefreshRotationOutcome::Rotated)
     );
-    let _ = b2;
 
     // セッションの失効（系列を失効させない口）の後の回転は拒否。行は変わらない。
     let (s3, c0, c1) = (rand_secret(), rand_secret(), rand_secret());
