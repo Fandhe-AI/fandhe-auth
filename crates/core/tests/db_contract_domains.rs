@@ -91,9 +91,10 @@ impl AuthCodeStore for Unit {
     fn exchange_auth_code(
         &self,
         _code: &AuthCodeValue,
+        _presented: &AuthCodeBinding,
         _now_ms: i64,
         _issued: &IssuedTokenSet,
-    ) -> impl std::future::Future<Output = Result<AuthCodeGrantId, StoreError>> + Send {
+    ) -> impl std::future::Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
