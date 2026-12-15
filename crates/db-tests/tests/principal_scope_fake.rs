@@ -18,6 +18,7 @@ use fandhe_auth_db_tests::contract::revocation::principal_notice::{
     PrincipalNoticeCounts, PrincipalNoticeMarks, PrincipalNoticeReadBack, PrincipalNoticeSeed,
     principal_notice_cases,
 };
+use fandhe_auth_db_tests::contract::revocation::principal_notice_only::principal_notice_only_cases;
 use fandhe_auth_db_tests::contract::revocation::principal_scope::{
     PrincipalScopeFixture, PrincipalScopeMarks, PrincipalScopeReadBack, PrincipalScopeSeed,
     PrincipalScopeState, principal_scope_cases,
@@ -94,6 +95,16 @@ enum Mode {
     IgnoresStop,
     /// (n23) 止めたとき、書き込みは戻すが `Rejected` を返す。
     StopAsRejected,
+    /// (n24) 止めたとき、状態は戻すが積んだ通知だけを残す。
+    NoticeSurvivesStop,
+    /// (n25) (n24) の系列の通知だけ。
+    LineageNoticeSurvivesStop,
+    /// (n26) 止めたとき、記録だけを残す。
+    RecordSurvivesStop,
+    /// (n27) 認証手段の拒否の経路で、A の通知を積んでから拒否する。
+    RejectedStillNotices,
+    /// (n28) 拒否の経路で記録を積む。
+    RejectedStillRecords,
 }
 
 type P = PrincipalRevokeInjection;
@@ -167,6 +178,9 @@ impl Fake {
         let known = s.sessions.iter().any(|e| e.0 == principal)
             || s.agents.iter().any(|e| e.0 == principal);
         if !known {
+            if self.mode == Mode::RejectedStillRecords {
+                s.records.push(at_ms);
+            }
             return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
         }
         let mode = self.mode;
@@ -426,6 +440,20 @@ impl Fake {
                     if self.mode == Mode::RejectedStillRevokes {
                         let _ = revoke_all(self);
                     }
+                    if let Ok(mut s) = self.state.lock() {
+                        if self.mode == Mode::RejectedStillRecords {
+                            s.records.push(c.at_ms());
+                        }
+                        if self.mode == Mode::RejectedStillNotices {
+                            let extra: Vec<Notice> = s
+                                .sessions
+                                .iter()
+                                .filter(|e| e.0 == p && !e.2 && s.clients.contains(&e.1))
+                                .map(|e| Notice::Session(e.1))
+                                .collect();
+                            s.notices.extend(extra);
+                        }
+                    }
                     Err(StoreError::Rejected(Rejection::AlreadyConsumed))
                 }
             }
@@ -444,7 +472,22 @@ impl Fake {
         if res.is_ok() || matches!(self.mode, Mode::PartialAt(p) if p == at) {
             return res;
         }
-        *self.state.lock().map_err(|_| StoreError::Unknown)? = before;
+        let mut s = self.state.lock().map_err(|_| StoreError::Unknown)?;
+        let failed = s.clone();
+        let (n0, r0) = (before.notices.len(), before.records.len());
+        *s = before;
+        match self.mode {
+            Mode::NoticeSurvivesStop => s.notices.extend(failed.notices[n0..].iter().copied()),
+            Mode::LineageNoticeSurvivesStop => s.notices.extend(
+                failed.notices[n0..]
+                    .iter()
+                    .copied()
+                    .filter(|n| matches!(n, Notice::SessionLineage(_) | Notice::AgentLineage(_))),
+            ),
+            Mode::RecordSurvivesStop => s.records.extend(failed.records[r0..].iter().copied()),
+            _ => {}
+        }
+        drop(s);
         match self.mode {
             Mode::StopAsRejected => Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
             _ => res,
@@ -872,4 +915,77 @@ fn ignored_stop_is_caught() {
 #[test]
 fn stop_reported_as_rejection_is_caught() {
     assert_eq!(run_injection(Mode::StopAsRejected).failed(), 3);
+}
+
+fn run_notice_only(mode: Mode) -> Report {
+    block_on(run_cases(
+        "fake",
+        || Fake::new(mode),
+        &principal_notice_only_cases(),
+    ))
+}
+
+fn failure_of<'a>(r: &'a Report, id: &str) -> Option<&'a str> {
+    r.outcomes
+        .iter()
+        .find(|o| o.id == id)
+        .and_then(|o| o.failure.as_deref())
+}
+
+const NO_PRINCIPAL: &str = "AUDB-47/notice-only-principal";
+const NO_SESSIONS: &str = "AUDB-47/notice-only-principal-sessions";
+const NO_CREDENTIAL: &str = "AUDB-47/notice-only-credential-delete";
+const NO_REJECTED: &str = "AUDB-47/notice-only-rejected";
+
+#[test]
+fn correct_fake_passes_every_notice_only_case() {
+    let r = run_notice_only(Mode::Correct);
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((r.executed(), r.failed()), (4, 0));
+}
+
+#[test]
+fn notice_surviving_a_stop_is_caught_on_every_operation() {
+    for (mode, what) in [
+        (Mode::NoticeSurvivesStop, "notice without revoke"),
+        (Mode::LineageNoticeSurvivesStop, "notice without revoke"),
+        (Mode::RecordSurvivesStop, "record without revoke"),
+    ] {
+        let r = run_notice_only(mode);
+        for id in [NO_PRINCIPAL, NO_SESSIONS, NO_CREDENTIAL] {
+            let f = failure_of(&r, id);
+            assert!(f.is_some_and(|m| m.contains(what)), "survivor not caught");
+        }
+        assert_eq!(failure_of(&r, NO_REJECTED), None);
+    }
+}
+
+#[test]
+fn notices_on_rejected_calls_are_caught() {
+    for mode in [Mode::RejectedStillNotices, Mode::RejectedStillRecords] {
+        let r = run_notice_only(mode);
+        assert_eq!(failed_ids(&r), vec![NO_REJECTED]);
+    }
+}
+
+#[test]
+fn notice_to_unrevoked_target_is_caught_on_redo() {
+    for mode in [
+        Mode::KeepNotice,
+        Mode::OtherPrincipalNotices,
+        Mode::MarkedSessionNotice,
+    ] {
+        let r = run_notice_only(mode);
+        assert!(r.failed() > 0, "notice to unrevoked target not caught");
+    }
+}
+
+#[test]
+fn partial_revoke_is_not_misread_as_notice_only() {
+    // 失効だけが残る形は 6/8 の担当。通知だけとは分類しない。
+    // 認証手段の口は印が残り呼び直しが拒否される（6/8 の表でも同じ）ので、理由が「失効の失敗」であることだけを見る。
+    let r = run_notice_only(Mode::PartialAt(P::AfterSessions));
+    assert_eq!(failed_ids(&r), vec![NO_CREDENTIAL]);
+    let f = failure_of(&r, NO_CREDENTIAL).unwrap_or_default();
+    assert!(f.ends_with("revoke failed"), "misread as notice-only");
 }
