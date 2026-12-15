@@ -2,15 +2,21 @@
 //!
 //! - 期限のある 6 契約に、渡す時刻と期限の置き方（[`TimePlacement`]）と境界の 3 点（[`BoundaryPoint`]）を組み合わせて流す。
 //! - 時計は読まない。現在時刻は呼び出し側が [`TimePlacement::check_against`] に渡し、置き方の向きが崩れた実行を不合格にする（AUDB-6）。
-//! - 各契約での境界の判定と DB の現在時刻に依らない確認は 5/8、変異は 6/8。合否の判定関数はここに置かない。
+//! - 合否は [`judge_boundary`]（TASK-593 5/8）、各契約の実行は [`runners`]。変異は 6/8。
 //! - 値は試験の値で要件の値ではない（AUDB-23）。結果は件数だけで、ID・秘密値を持たない（SECR-23〜27）。
 //! - 枠が動いたことは AUDB-16 の充足・確定の根拠にしない（AUDB-6・ACPT-7）。名前は仮称で人の確認待ち。
 
-use fandhe_auth_core::db_contract::{Rejection, StoreError};
+use fandhe_auth_core::db_contract::{RefreshRotationOutcome, Rejection, StoreError};
 use std::future::Future;
 use std::pin::Pin;
 
 use super::join_all;
+
+pub mod runners;
+pub use runners::{
+    run_auth_code_expiry, run_device_code_expiry, run_invitation_expiry, run_refresh_expiry,
+    run_state_expiry,
+};
 
 /// 1 つの組を流す回数の既定（試験の値）。
 pub const REPEATS: usize = 5;
@@ -358,6 +364,57 @@ impl ExpiryTally {
     }
 }
 
+/// 実行前の検査。流せない形は件数だけを持つ集計で返す（空の合格にしない。AUDB-6）。
+fn prepare(target: ExpiryTarget, repeats: usize) -> Result<Vec<ExpiryProbe>, ExpiryTally> {
+    let mut tally = ExpiryTally::default();
+    if target.time_input() == TimeInput::NotInContract {
+        tally.not_expressible = 1;
+        return Err(tally);
+    }
+    if repeats == 0 {
+        tally.failed = 1;
+        return Err(tally);
+    }
+    let all = probes(target);
+    if all.len() != TimePlacement::ALL.len() * BoundaryPoint::ALL.len() {
+        tally.failed += 1;
+    }
+    Ok(all)
+}
+
+/// 置き方が基準時刻に対して保たれるか。崩れていれば `failed` に数えて流さない。
+fn placement_holds(
+    tally: &mut ExpiryTally,
+    placement: TimePlacement,
+    reference_now_ms: i64,
+) -> bool {
+    let ok = placement.check_against(reference_now_ms).is_ok();
+    if !ok {
+        tally.failed += 1;
+    }
+    ok
+}
+
+/// 1 セット（境界 3 点）の判定を数える。
+fn record_set(tally: &mut ExpiryTally, set: &[&ExpiryProbe], verdicts: &[ExpiryVerdict]) {
+    let mut aligned = verdicts.len() == BoundaryPoint::ALL.len();
+    for (p, v) in set.iter().zip(verdicts) {
+        let c = tally.cell_mut(p.placement, p.point);
+        match v {
+            ExpiryVerdict::Valid => c.valid += 1,
+            ExpiryVerdict::Expired => c.expired += 1,
+            ExpiryVerdict::Other => c.other += 1,
+        }
+        let want = match p.point.expected() {
+            Validity::Valid => ExpiryVerdict::Valid,
+            Validity::Expired => ExpiryVerdict::Expired,
+        };
+        aligned &= *v == want;
+    }
+    tally.sets += 1;
+    tally.aligned_sets += usize::from(aligned);
+}
+
 /// 対象を 3 置き方 × 境界 3 点で `repeats` 回ずつ流して数える。
 ///
 /// `reference_now_ms` は呼び出し側が渡す現在時刻で、置き方の向きが崩れた置き方は流さず `failed` に数える。
@@ -368,45 +425,118 @@ pub async fn run_expiry_probes(
     reference_now_ms: i64,
     probe: impl for<'a> Fn(&'a ExpiryProbe) -> ProbeFuture<'a>,
 ) -> ExpiryTally {
+    let all = match prepare(target, repeats) {
+        Ok(a) => a,
+        Err(t) => return t,
+    };
     let mut tally = ExpiryTally::default();
-    if target.time_input() == TimeInput::NotInContract {
-        tally.not_expressible = 1;
-        return tally;
-    }
-    if repeats == 0 {
-        tally.failed = 1;
-        return tally;
-    }
-    let all = probes(target);
     if all.len() != TimePlacement::ALL.len() * BoundaryPoint::ALL.len() {
         tally.failed += 1;
     }
     for placement in TimePlacement::ALL {
-        if placement.check_against(reference_now_ms).is_err() {
-            tally.failed += 1;
+        if !placement_holds(&mut tally, placement, reference_now_ms) {
             continue;
         }
         let set: Vec<&ExpiryProbe> = all.iter().filter(|p| p.placement == placement).collect();
         for _ in 0..repeats {
             let futs: Vec<_> = set.iter().map(|p| probe(p)).collect();
             let verdicts = join_all(futs).await;
-            let mut aligned = verdicts.len() == BoundaryPoint::ALL.len();
-            for (p, v) in set.iter().zip(&verdicts) {
-                let c = tally.cell_mut(p.placement, p.point);
-                match v {
-                    ExpiryVerdict::Valid => c.valid += 1,
-                    ExpiryVerdict::Expired => c.expired += 1,
-                    ExpiryVerdict::Other => c.other += 1,
-                }
-                let want = match p.point.expected() {
-                    Validity::Valid => ExpiryVerdict::Valid,
-                    Validity::Expired => ExpiryVerdict::Expired,
-                };
-                aligned &= *v == want;
-            }
-            tally.sets += 1;
-            tally.aligned_sets += usize::from(aligned);
+            record_set(&mut tally, &set, &verdicts);
         }
     }
     tally
+}
+
+/// [`run_expiry_probes`] の、組を値で渡す変種。future が呼び出し側の借用（`&'s` のストア）を持てる。
+pub async fn run_expiry_probes_by_value<'s>(
+    target: ExpiryTarget,
+    repeats: usize,
+    reference_now_ms: i64,
+    probe: impl Fn(ExpiryProbe) -> ProbeFuture<'s>,
+) -> ExpiryTally {
+    let all = match prepare(target, repeats) {
+        Ok(a) => a,
+        Err(t) => return t,
+    };
+    let mut tally = ExpiryTally::default();
+    if all.len() != TimePlacement::ALL.len() * BoundaryPoint::ALL.len() {
+        tally.failed += 1;
+    }
+    for placement in TimePlacement::ALL {
+        if !placement_holds(&mut tally, placement, reference_now_ms) {
+            continue;
+        }
+        let set: Vec<&ExpiryProbe> = all.iter().filter(|p| p.placement == placement).collect();
+        for _ in 0..repeats {
+            let futs: Vec<_> = set.iter().map(|p| probe(**p)).collect();
+            let verdicts = join_all(futs).await;
+            record_set(&mut tally, &set, &verdicts);
+        }
+    }
+    tally
+}
+
+/// refresh の回転の戻り値から分類する。有効は `Rotated`、期限切れは一様の拒否（`Expired`）。
+/// `ReuseDetected`・ほかの拒否・再試行・成否不明は `Other`（AUDB-6・AUDB-28）。
+pub fn classify_refresh_expiry(r: &Result<RefreshRotationOutcome, StoreError>) -> ExpiryVerdict {
+    match r {
+        Ok(RefreshRotationOutcome::Rotated) => ExpiryVerdict::Valid,
+        Ok(_) => ExpiryVerdict::Other,
+        Err(e) => classify_err(e),
+    }
+}
+
+/// 合否を決める。`repeats` 回ずつ流した結果が、全ての置き方で「有効・期限切れ・期限切れ」に揃ったときだけ `Ok`。
+///
+/// - 時刻の口が無い対象・繰り返し 0・実行できなかった組・分類外が 1 件でもあれば `Err`（AUDB-6）。
+/// - 「表せない」は合格と区別できる固定の文言で返す。
+/// - 文言は対象の名前・置き方・点・件数だけで、ID・値を出さない（SECR-23〜27）。
+pub fn judge_boundary(
+    target: ExpiryTarget,
+    tally: &ExpiryTally,
+    repeats: usize,
+) -> Result<(), String> {
+    let label = target.label();
+    if target.time_input() == TimeInput::NotInContract {
+        return Err(format!("{label}: not expressible in contract"));
+    }
+    if repeats == 0 {
+        return Err(format!("{label}: zero repeats"));
+    }
+    if tally.failed() != 0 || tally.not_expressible() != 0 {
+        return Err(format!(
+            "{label}: run incomplete (failed={}, not_expressible={})",
+            tally.failed(),
+            tally.not_expressible()
+        ));
+    }
+    let want_sets = TimePlacement::ALL.len() * repeats;
+    if tally.sets() != want_sets || tally.aligned_sets() != tally.sets() {
+        return Err(format!(
+            "{label}: aligned {} of {} sets (expected {want_sets})",
+            tally.aligned_sets(),
+            tally.sets()
+        ));
+    }
+    for placement in TimePlacement::ALL {
+        for point in BoundaryPoint::ALL {
+            let c = tally.cell(placement, point);
+            let ok = c.other == 0
+                && match point.expected() {
+                    Validity::Valid => c.valid == repeats && c.expired == 0,
+                    Validity::Expired => c.expired == repeats && c.valid == 0,
+                };
+            if !ok {
+                return Err(format!(
+                    "{label}: {} {}: valid={} expired={} other={} (repeats={repeats})",
+                    placement.label(),
+                    point.label(),
+                    c.valid,
+                    c.expired,
+                    c.other
+                ));
+            }
+        }
+    }
+    Ok(())
 }
