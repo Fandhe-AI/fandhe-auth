@@ -1,4 +1,5 @@
 //! 本人単位の失効の範囲（系列・登録・他の本人。AUDB-47）と通知・記録・途中失敗の注入の契約ケースを PostgreSQL 参照実装に流す（TASK-608 3/8〜6/8）。Docker が要るので `#[ignore]`。
+//! 8/8: 5 つの表を一式で流す（`principal_revocation_suite_passes_on_postgres`）。
 //! 参照実装での合格で、組込み先の合格にも `AUDB-47` の確定にも数えない（ACPT-7）。系列と本人の結び付けは仮置きの (i) の形で、決める人は利用者。
 //! 試験の数値は要件の値ではない（AUDB-23）。失敗の文に ID・セッション値・`jti` を出さない（SECR-23〜27）。
 
@@ -19,13 +20,14 @@ use fandhe_auth_db_tests::contract::revocation::credential_delete::{
     CredentialDeleteReadBack, credential_delete_cases,
 };
 use fandhe_auth_db_tests::contract::revocation::principal_injection::{
-    PRINCIPAL_POINTS, PrincipalInterruptedRevoke, PrincipalRevokeInjection,
-    principal_injection_cases,
+    CREDENTIAL_POINTS, PRINCIPAL_POINTS, PrincipalInterruptedRevoke, PrincipalRevokeInjection,
+    SESSIONS_POINTS, principal_injection_cases,
 };
 use fandhe_auth_db_tests::contract::revocation::principal_notice::{
     PrincipalNoticeCounts, PrincipalNoticeMarks, PrincipalNoticeReadBack, PrincipalNoticeSeed,
     principal_notice_cases,
 };
+use fandhe_auth_db_tests::contract::revocation::principal_notice_only::principal_notice_only_cases;
 use fandhe_auth_db_tests::contract::revocation::principal_scope::{
     PrincipalScopeFixture, PrincipalScopeMarks, PrincipalScopeReadBack, PrincipalScopeSeed,
     PrincipalScopeState, principal_scope_cases, principal_scope_fixture,
@@ -677,4 +679,140 @@ async fn principal_injection_leaves_no_rows_on_postgres() {
     }
     pool.close().await;
     running.stop().expect("stops");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn principal_notice_only_cases_pass_on_postgres() {
+    let (running, pool) = start().await;
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &principal_notice_only_cases(),
+    )
+    .await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (4, 0));
+    // 参照実装の確かめで、契約ではない（組込み先の合格に数えない）。通知だけの行が DB 全体で 0 件。
+    assert!(count(&pool, NOTICE_TARGET_ROWS).await > 0, "empty check");
+    assert_eq!(count(&pool, ORPHAN_NOTICES).await, 0, "orphan notices");
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 宛先の行の総数（空の確かめにしない）。
+const NOTICE_TARGET_ROWS: &str = "SELECT (SELECT count(*) FROM revocation_notice_targets) \
+    + (SELECT count(*) FROM refresh_lineage_notice_targets)";
+
+/// 宛先の無い通知、未失効の対象を指す宛先の合計。
+const ORPHAN_NOTICES: &str = "SELECT (SELECT count(*) FROM outbox_notices o \
+    WHERE NOT EXISTS (SELECT 1 FROM revocation_notice_targets t WHERE t.entry_id = o.entry_id) \
+    AND NOT EXISTS (SELECT 1 FROM refresh_lineage_notice_targets l WHERE l.entry_id = o.entry_id)) \
+    + (SELECT count(*) FROM revocation_notice_targets t \
+    JOIN auth_sessions s ON s.row_id = t.session_row_id WHERE s.revoked_at_ms IS NULL) \
+    + (SELECT count(*) FROM revocation_notice_targets t \
+    JOIN agent_registrations a ON a.registration_id = t.agent_registration_id \
+    WHERE a.revoked_at_ms IS NULL) \
+    + (SELECT count(*) FROM refresh_lineage_notice_targets l \
+    JOIN refresh_lineages r ON r.lineage_id = l.lineage_id WHERE r.revoked_at_ms IS NULL)";
+
+/// 参照実装の確かめで、契約ではない（組込み先の合格に数えない）。全セッションの口と認証手段の口も、
+/// 各点で止めて書き込み先の行数が増えない（本人の口は上の試験）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn sessions_and_credential_injection_leave_no_rows_on_postgres() {
+    let (running, pool) = start().await;
+    let store = Store::new(&pool);
+    for (i, at) in SESSIONS_POINTS.iter().enumerate() {
+        let fx = principal_scope_fixture(1100 + 4 * i).expect("fixture");
+        store.seed_principal_scope(&fx).await.expect("seed");
+        store.seed_session_clients(&fx).await.expect("clients");
+        let before = count(&pool, ALL_ROWS).await;
+        let r = PrincipalSessionsRevocation::new(
+            fx.principal(0).clone(),
+            Some(fx.sessions(0)[0].clone()),
+            fx.at_ms() + 1,
+        );
+        let res = store
+            .revoke_principal_sessions_interrupted(Recorded::new(r, ChangeKind::Revocation), *at)
+            .await;
+        assert_eq!(res, Err(StoreError::Unknown), "injection not effective");
+        assert_eq!(count(&pool, ALL_ROWS).await, before, "rows left behind");
+    }
+    for (i, at) in CREDENTIAL_POINTS.iter().enumerate() {
+        let fx = principal_scope_fixture(1200 + 4 * i).expect("fixture");
+        store.seed_principal_scope(&fx).await.expect("seed");
+        store.seed_session_clients(&fx).await.expect("clients");
+        let before = count(&pool, ALL_ROWS).await;
+        let r = CredentialRevocation::new(
+            fx.principal(0).clone(),
+            fx.credential(0).clone(),
+            None,
+            fx.at_ms() + 1,
+        );
+        let res = store
+            .revoke_credential_interrupted(Recorded::new(r, ChangeKind::Revocation), *at)
+            .await;
+        assert_eq!(res, Err(StoreError::Unknown), "injection not effective");
+        assert_eq!(count(&pool, ALL_ROWS).await, before, "rows left behind");
+    }
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+// 8/8: 5 つの表を一式で流す。
+const SUITE_IDS: [&str; 21] = [
+    "AUDB-47/principal-lineages",
+    "AUDB-47/principal-sessions-lineages",
+    "AUDB-47/revoked-owner-lineage",
+    "AUDB-47/revoked-keep-lineage",
+    "AUDB-47/agent-lineage",
+    "AUDB-47/session-lineage",
+    "AUDB-47/credential-lineages",
+    "AUDB-47/principal-notices",
+    "AUDB-47/principal-sessions-notices",
+    "AUDB-47/revoked-owner-notices",
+    "AUDB-47/revoked-keep-notices",
+    "AUDB-47/credential-delete-all-sessions",
+    "AUDB-47/credential-delete-twice",
+    "AUDB-47/credential-delete-rejected",
+    "AUDB-47/principal-injection",
+    "AUDB-47/principal-sessions-injection",
+    "AUDB-47/credential-delete-injection",
+    "AUDB-47/notice-only-principal",
+    "AUDB-47/notice-only-principal-sessions",
+    "AUDB-47/notice-only-credential-delete",
+    "AUDB-47/notice-only-rejected",
+];
+
+/// 表ごとに新しい DB へ流し、全報告を ID で照らす。各 ID がちょうど 1 回流れ、不合格が 0 件であること。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn principal_revocation_suite_passes_on_postgres() {
+    let mut reports = Vec::new();
+    for table in 0..5u8 {
+        let (running, pool) = start().await;
+        let make = || Store::new(&pool);
+        let report = match table {
+            0 => run_cases("adapter-pg", make, &principal_scope_cases()).await,
+            1 => run_cases("adapter-pg", make, &principal_notice_cases()).await,
+            2 => run_cases("adapter-pg", make, &credential_delete_cases()).await,
+            3 => run_cases("adapter-pg", make, &principal_injection_cases()).await,
+            _ => run_cases("adapter-pg", make, &principal_notice_only_cases()).await,
+        };
+        reports.push(report);
+        pool.close().await;
+        running.stop().expect("stops");
+    }
+    for id in SUITE_IDS {
+        let n = reports
+            .iter()
+            .flat_map(|r| r.outcomes.iter())
+            .filter(|o| o.id == id)
+            .count();
+        assert_eq!(n, 1, "case {id} not executed exactly once");
+    }
+    let executed: usize = reports.iter().map(|r| r.executed()).sum();
+    assert_eq!(executed, SUITE_IDS.len(), "unexpected extra cases");
+    assert_eq!(reports.iter().map(|r| r.failed()).sum::<usize>(), 0);
 }

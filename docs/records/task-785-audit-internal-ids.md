@@ -144,3 +144,5 @@ base の木で、対象は core・secret・db-tests・client・plugin-oidc の `
 - 照会・エクスポートの口は組込み先が持ち、本体は持たない（`TASK-785` の内容）。本体に照会の口が現れれば R2 が、カーソルを外へ見せる形が現れれば R3 が検出する。`AuditReadBack` は試験専用の確認の口で、照会の契約の操作ではない（X2 の参考）。
 - 限界: 発見的な走査で人のレビュー（`TASK-83`）の代わりにならず、`AAUD-42` を確定にしない（`ACPT-7`・`CG-2`）。BSD awk・macOS での `make check` は未検証（CI の `check` ジョブは ubuntu のみ）。PR の head が走査や `check.sh` を書き換えて検査を外しうる点は、既存の走査と同じ構造の限界。head の CI の結果は PR で確かめる（未検証）。
 - 人が決めること: 載せ先（check か lint か）・ターゲット名・規則 ID・境界 B・T の判定、`AuditReadBack` を合否に入れるか、`AuthEvent` に内部 ID の欄を足すとき（`TASK-752`）の扱い。
+
+2026-12-15 の追記（上の表 B は記録した時点の文で、書き換えない）: `TASK-478` で内部の認証イベント ID の型（`AuditAuthnEventId`）ができ、4/4（#1365）で走査の T に固定の名前で足した。詳細は `task-478-dual-auth-event.md` の 4/4 の節。

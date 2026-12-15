@@ -10,7 +10,7 @@ use sqlx::PgPool;
 /// 表の定義（試験の準備専用で migration ではない）。
 /// 時刻は引数の UTC ミリ秒の整数で、既定値・DB の時計を持たない（AUDB-16・DPOL-3）。
 /// 一意制約・外部キーは置かない。同じ事象の 2 回の追記は 2 行になる。
-const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS audit_entries (\
+pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS audit_entries (\
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, \
     kind text COLLATE \"C\" NOT NULL CHECK (kind ~ '^[a-z][a-z0-9_:]{0,63}$'), \
     actor_kind text CHECK (actor_kind IN ('principal')), \
