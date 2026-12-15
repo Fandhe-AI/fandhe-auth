@@ -39,7 +39,9 @@ pub enum CompleteInjection {
     AfterRevokeCredentials,
     /// 新しい passkey の登録の後。
     AfterRegisterCredential,
-    /// 残りのコードの失効と新しいコードの保存の後。
+    /// 残りのコードの失効の後、新しいコードの保存の前。
+    AfterRevokeCodes,
+    /// 新しいコードの保存の後。
     AfterReissueCodes,
     /// セッション等の失効と通知の記録の後。
     AfterRevocation,
@@ -47,13 +49,14 @@ pub enum CompleteInjection {
     BeforeCommit,
 }
 
-const POINTS: [(CompleteInjection, u8); 6] = [
+const POINTS: [(CompleteInjection, u8); 7] = [
     (CompleteInjection::AfterMarkUsed, 0),
     (CompleteInjection::AfterRevokeCredentials, 1),
     (CompleteInjection::AfterRegisterCredential, 2),
-    (CompleteInjection::AfterReissueCodes, 3),
-    (CompleteInjection::AfterRevocation, 4),
-    (CompleteInjection::BeforeCommit, 5),
+    (CompleteInjection::AfterRevokeCodes, 3),
+    (CompleteInjection::AfterReissueCodes, 4),
+    (CompleteInjection::AfterRevocation, 5),
+    (CompleteInjection::BeforeCommit, 6),
 ];
 
 /// 準備の内容（仮称）。本人・旧い passkey・未使用のコード・本人に結び付く他セッションを 1 度に入れる。

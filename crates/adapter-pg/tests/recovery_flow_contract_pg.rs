@@ -45,6 +45,7 @@ fn fault(at: CompleteInjection) -> RecoveryFault {
         CompleteInjection::AfterMarkUsed => RecoveryFault::AfterMarkUsed,
         CompleteInjection::AfterRevokeCredentials => RecoveryFault::AfterRevokeCredentials,
         CompleteInjection::AfterRegisterCredential => RecoveryFault::AfterRegisterCredential,
+        CompleteInjection::AfterRevokeCodes => RecoveryFault::AfterRevokeCodes,
         CompleteInjection::AfterReissueCodes => RecoveryFault::AfterReissueCodes,
         CompleteInjection::AfterRevocation => RecoveryFault::AfterRevocation,
         CompleteInjection::BeforeCommit => RecoveryFault::BeforeCommit,

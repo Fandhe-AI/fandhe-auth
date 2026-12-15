@@ -78,7 +78,7 @@ impl Fake {
         let split = self.mode == Mode::SplitCommit;
         let stop = |p: CompleteInjection| at == Some(p) && self.mode != Mode::IgnoreInjection;
         type Step = (CompleteInjection, fn(&mut Counts) -> bool);
-        let steps: [Step; 5] = [
+        let steps: [Step; 6] = [
             (CompleteInjection::AfterMarkUsed, |s| {
                 if s.recovery == 0 {
                     return false;
@@ -96,8 +96,12 @@ impl Fake {
                 s.rows += 1;
                 true
             }),
-            (CompleteInjection::AfterReissueCodes, |s| {
+            (CompleteInjection::AfterRevokeCodes, |s| {
                 s.revoked += s.unused;
+                s.unused = 0;
+                true
+            }),
+            (CompleteInjection::AfterReissueCodes, |s| {
                 s.unused = 8;
                 s.records += 1;
                 true

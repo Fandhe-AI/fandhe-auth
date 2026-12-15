@@ -14,14 +14,14 @@ use sqlx::PgPool;
 use crate::credential;
 use crate::recovery_code::{
     classify_sqlx, consume_recovery_code_in, finish, install_recovery_code_schema, lock_principal,
-    reissue_statements, sha256,
+    revoke_for_reissue, sha256, store_reissued,
 };
 use crate::revocation::{Tx, install_revocation_schema, kinds_of, revoke_principal_in};
 use crate::session::session_id_sha256;
 
 /// 試験専用の完了の失敗の注入点（仮称）。`fault-injection` feature（既定で無効）の build だけに現れ、
 /// 既定の build の公開面にも本番の操作経路にも入らない。検証を外さず、止めた誤りは必ず rollback して
-/// `Unknown` で返す（DPOL-30〜32・CSRF-7 の対象外）。C と F は 1 かたまりの文なので 1 点。
+/// `Unknown` で返す（DPOL-30〜32・CSRF-7 の対象外）。旧コードの失効（C）と新コードの保存（F）は別の文で、間にも 1 点を置く。
 #[cfg(feature = "fault-injection")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoveryFault {
@@ -31,7 +31,9 @@ pub enum RecoveryFault {
     AfterRevokeCredentials,
     /// 新しい passkey の登録（E）の後。
     AfterRegisterCredential,
-    /// 残りのコードの失効と新コードの保存（C＋F）の後。
+    /// 残りのコードの失効（C）の後、新コードの保存（F）の前。
+    AfterRevokeCodes,
+    /// 新コードの保存（F）の後。
     AfterReissueCodes,
     /// セッション等の失効と通知の記録（G）の後。
     AfterRevocation,
@@ -51,6 +53,7 @@ enum Point {
     AfterMarkUsed,
     AfterRevokeCredentials,
     AfterRegisterCredential,
+    AfterRevokeCodes,
     AfterReissueCodes,
     AfterRevocation,
     BeforeCommit,
@@ -63,6 +66,7 @@ fn inject(stop: Stop, at: Point) -> Result<(), StoreError> {
         Point::AfterMarkUsed => RecoveryFault::AfterMarkUsed,
         Point::AfterRevokeCredentials => RecoveryFault::AfterRevokeCredentials,
         Point::AfterRegisterCredential => RecoveryFault::AfterRegisterCredential,
+        Point::AfterRevokeCodes => RecoveryFault::AfterRevokeCodes,
         Point::AfterReissueCodes => RecoveryFault::AfterReissueCodes,
         Point::AfterRevocation => RecoveryFault::AfterRevocation,
         Point::BeforeCommit => RecoveryFault::BeforeCommit,
@@ -246,7 +250,7 @@ async fn start_statements(
     write_session_records(tx, row_id, start.at_ms(), kinds).await
 }
 
-/// 完了の全段。順序は H → D → E → C＋F → G（commit は呼び出し側）。
+/// 完了の全段。順序は H → D → E → C → F → G（commit は呼び出し側）。
 async fn complete_statements(
     tx: &mut Tx,
     completion: &RecoveryCompletion,
@@ -284,7 +288,9 @@ async fn complete_statements(
         .iter()
         .map(|c| sha256(c.secret()))
         .collect();
-    reissue_statements(tx, principal, at_ms, ids, hashes, names_of(kinds)).await?;
+    revoke_for_reissue(tx, principal).await?;
+    inject(stop, Point::AfterRevokeCodes)?;
+    store_reissued(tx, principal, at_ms, ids, hashes, names_of(kinds)).await?;
     inject(stop, Point::AfterReissueCodes)?;
     revoke_principal_in(tx, principal, at_ms, kinds).await?;
     inject(stop, Point::AfterRevocation)?;

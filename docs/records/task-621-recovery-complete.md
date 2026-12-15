@@ -153,7 +153,7 @@ pub trait RecoveryFlowStore: Send + Sync {
   既存の trait は変えない（互換を保つ追加）。既定の実装は置かない（`HOST-23`）。
   1/6 の下書きの操作名 `begin_recovery` は `start_recovery` にした。`tests/db_contract_write_ops.rs` の R2 が `begin` を含む名前を拒否するため。
 - 参照実装: `PgRecoveryFlowStore`（`crates/adapter-pg/src/recovery_flow.rs`）。新しい表・DDL は足していない。
-- 完了の文の順序（1 つの明示トランザクション）: 本人単位の advisory lock → H 復旧セッションの条件付き使用済み化と記録 → D 旧い passkey の全削除（失効の印）→ E 新しい passkey の登録 → C＋F 残りの旧いコードの失効と新しいコードの保存と記録（既存の再発行の文を再利用）→ G 本人のセッション・登録・系列の失効と通知の記録（既存の文を再利用）。
+- 完了の文の順序（1 つの明示トランザクション）: 本人単位の advisory lock → H 復旧セッションの条件付き使用済み化と記録 → D 旧い passkey の全削除（失効の印）→ E 新しい passkey の登録 → C 残りの旧いコードの失効 → F 新しいコードの保存と記録（既存の再発行の文を再利用）→ G 本人のセッション・登録・系列の失効と通知の記録（既存の文を再利用）。
 - 開始の文の順序: advisory lock → A コードの条件付き消費（既存の `consume_recovery_code_in`）→ B 復旧セッションの INSERT・本人の結び付け・記録。
 - 拒否はコード・復旧セッションの不一致、期限切れ、スコープ違い、使用済み、別の本人を区別せず `Rejected(AlreadyConsumed)`。新しい passkey の衝突は `AlreadyRegistered` のまま返す。
 
@@ -197,8 +197,8 @@ pub trait RecoveryFlowStore: Send + Sync {
 
 ### 注入点
 
-完了の注入点は 6 つ: H の後・D の後・E の後・C＋F の後・G の後・commit の直前。
-1/6 の設計記録は C と F を別の点にしていたが、参照実装では C＋F が再発行の 1 かたまりの文なので 1 点にまとめた（設計記録の 7 点が 6 点になる）。
+完了の注入点は 7 つ: H の後・D の後・E の後・C の後（旧コード失効の直後、新コード保存の前）・F の後・G の後・commit の直前。
+1/6 の設計記録の 7 点のとおり C と F を別の点にした。参照実装の再発行は失効と保存が別の文で、失効後・保存前の失敗の原子性も確かめる（AUDB-54）。
 
 ### 実装したもの
 
