@@ -1,6 +1,7 @@
 //! 領域「refresh とアクセストークン」の契約テストの本体（TASK-594。回転は 2/6、失敗の注入と連鎖は 3/6、再利用の検知は 5/6〔#781〕）。
 //!
 //! 判定は戻り値と、試験専用の読み返し（`RefreshReuseReadBack`。契約の操作ではない）で行う。不合格の理由は段の名前だけで、値・jti を出さない（SECR-23〜27）。
+//! 同じ refresh の同時の提示の枠は [`concurrent`]（AUDB-19。TASK-595 1/8）。
 
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
@@ -9,6 +10,8 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_secret::SecretString;
 use std::future::Future;
+
+pub mod concurrent;
 
 /// 回転のケースごとの jti の印。同じ表を使うケースどうしで衝突させない。
 const TAG_ROTATE: u8 = 0xC1;
