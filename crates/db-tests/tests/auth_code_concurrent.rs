@@ -2,8 +2,8 @@
 //! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。正式な変異（M3-x）は `tests/mutation/auth_code_m3.rs`。
 
 use fandhe_auth_core::db_contract::{
-    AuthCodeGrantId, AuthCodeStore, AuthCodeValue, IssuedTokenSet, NewAuthCode, Rejection,
-    SessionId, StoreError,
+    AuthCodeGrantId, AuthCodeStore, AuthCodeValue, IssuedTokenSet, NewAuthCode, Recorded,
+    Rejection, SessionId, StoreError,
 };
 use fandhe_auth_db_tests::contract::{
     self,
@@ -107,7 +107,7 @@ impl AuthCodeStore for Fake {
         &self,
         code: &AuthCodeValue,
         _now_ms: i64,
-        _issued: &IssuedTokenSet,
+        _issued: Recorded<&IssuedTokenSet>,
     ) -> impl Future<Output = Result<AuthCodeGrantId, StoreError>> + Send {
         let mut entries = self.entries.lock().expect("lock");
         let r = match entries

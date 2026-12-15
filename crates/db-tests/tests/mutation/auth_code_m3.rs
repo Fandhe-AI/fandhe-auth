@@ -15,7 +15,7 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_db_tests::contract::{
     auth_code::{
         AuthCodeIssuedReadBack, AuthCodePausedExchange, ExchangePause, IssuedCounts, cases,
-        session_validity_cases,
+        recorded_issued, session_validity_cases,
     },
     session::SessionExpirySeed,
 };
@@ -231,7 +231,7 @@ impl AuthCodeStore for Sim {
         &self,
         code: &AuthCodeValue,
         now_ms: i64,
-        _issued: &IssuedTokenSet,
+        _issued: Recorded<&IssuedTokenSet>,
     ) -> Result<AuthCodeGrantId, StoreError> {
         if self.mode == Mode::SeparateSessionRead {
             let invalid = self.read_session_invalid(code, now_ms).await;
@@ -247,7 +247,7 @@ impl AuthCodePausedExchange for Sim {
         &self,
         code: &AuthCodeValue,
         now_ms: i64,
-        _issued: &IssuedTokenSet,
+        _issued: Recorded<&IssuedTokenSet>,
         pause: &ExchangePause,
     ) -> Result<AuthCodeGrantId, StoreError> {
         // 条件の読み（1 往復）。M3-3 はこの読みを持ち越す。
@@ -537,8 +537,12 @@ fn serial(make: fn() -> Sim) -> (bool, Result<AuthCodeGrantId, StoreError>, Issu
             NOW + 60_000,
         );
         s.issue_auth_code(&new).await.unwrap();
-        let first = s.exchange_auth_code(&code, NOW, &issued(0)).await;
-        let replay = s.exchange_auth_code(&code, NOW, &issued(1)).await;
+        let first = s
+            .exchange_auth_code(&code, NOW, recorded_issued(&issued(0)))
+            .await;
+        let replay = s
+            .exchange_auth_code(&code, NOW, recorded_issued(&issued(1)))
+            .await;
         let counts = s.count_issued(&code).await.unwrap();
         (matches!(first, Ok(g) if g == grant), replay, counts)
     })

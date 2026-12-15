@@ -9,7 +9,7 @@ use std::future::Future;
 
 use fandhe_auth_secret::SecretString;
 
-use super::{IssuedTokenSet, SessionId, StoreError};
+use super::{IssuedTokenSet, Recorded, SessionId, StoreError};
 
 /// 認可コードの値（仮称）。[`SecretString`] だけを持つ（SECR-30・SECR-33）。
 ///
@@ -128,7 +128,8 @@ impl fmt::Debug for NewAuthCode {
 ///
 /// ```
 /// use fandhe_auth_core::db_contract::{
-///     AuthCodeGrantId, AuthCodeStore, AuthCodeValue, IssuedTokenSet, NewAuthCode, StoreError,
+///     AuthCodeGrantId, AuthCodeStore, AuthCodeValue, IssuedTokenSet, NewAuthCode, Recorded,
+///     StoreError,
 /// };
 /// struct Unit;
 /// impl AuthCodeStore for Unit {
@@ -142,7 +143,7 @@ impl fmt::Debug for NewAuthCode {
 ///         &self,
 ///         _code: &AuthCodeValue,
 ///         _now_ms: i64,
-///         _issued: &IssuedTokenSet,
+///         _issued: Recorded<&IssuedTokenSet>,
 ///     ) -> impl std::future::Future<Output = Result<AuthCodeGrantId, StoreError>> + Send {
 ///         std::future::ready(Err(StoreError::Unknown))
 ///     }
@@ -191,17 +192,27 @@ pub trait AuthCodeStore: Send + Sync {
     /// - トランザクション・接続・ロック・DB の誤りコード・問い合わせ文を引数・戻り値・誤りに出さない（AUDB-3・AUDB-5・DPOL-37）。
     ///   誤りと `Debug` に値を出さない（SECR-23・SECR-24）。
     ///
+    /// 記録（HOST-11・HOST-12・AUDB-52。仮置き。人の確認待ち）:
+    /// - 成功（消費と発行物の保存）は発行、再提示による発行物の失効は失効にあたる。
+    ///   呼び出し側は `Recorded::new(&issued, ChangeKind::Issuance).with_kind(ChangeKind::Revocation)` で両方の種別を渡す（型では縛れない）。
+    /// - 実装は、通った経路に合う種別の記録を、状態の変更と同じトランザクションで書く。書けないときは操作ごと
+    ///   [`StoreError::Retryable`] か [`StoreError::Unknown`] で失敗にして状態を残さず、拒否に見せない（AUDB-28）。
+    /// - `Issuance` を含まない、または知らない種別を含むときは、DB に触れず [`StoreError::Unknown`]。
+    /// - 期限切れ・セッション無効・未知の値の拒否では、状態を変えないので記録を書かない。
+    ///
     /// 型は原子性を縛れない。実装（組込み先）の義務で、契約テストと変異で確かめる。
     ///
     /// 未決（決める人は利用者）:
     /// - セッション無効に `Expired`、未知の値に `AlreadyConsumed` を使うこと（先例に揃えた仮置き。`Rejection` に足すかも未決）。
     /// - 期限の後・セッション無効の後の再提示でも失効させること（安全側の案）。
     /// - 発行・交換・再提示の失効を HOST-11 の同じ単位の記録の対象にするか（先例は未決のまま取っていない。取ると決まれば破壊的変更）。
+    ///   2026-12-15 追記（TASK-619 2/4）: 交換と再提示の失効は記録の対象にした（AUDB-52・HOST-11。Claude の読み）。
+    ///   発行（`issue_auth_code`）は未決のまま。両方の種別を渡す形と、参照を包む形は人の確認待ち。
     /// - [`IssuedTokenSet`] の形と TASK-594 との共有。
     fn exchange_auth_code(
         &self,
         code: &AuthCodeValue,
         now_ms: i64,
-        issued: &IssuedTokenSet,
+        issued: Recorded<&IssuedTokenSet>,
     ) -> impl Future<Output = Result<AuthCodeGrantId, StoreError>> + Send;
 }

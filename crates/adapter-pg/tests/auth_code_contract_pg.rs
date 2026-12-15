@@ -50,7 +50,7 @@ impl AuthCodeStore for Store {
         &self,
         code: &AuthCodeValue,
         now_ms: i64,
-        issued: &IssuedTokenSet,
+        issued: Recorded<&IssuedTokenSet>,
     ) -> impl Future<Output = Result<AuthCodeGrantId, StoreError>> + Send {
         self.codes.exchange_auth_code(code, now_ms, issued)
     }
@@ -159,7 +159,7 @@ impl AuthCodePausedExchange for Store {
         &self,
         code: &AuthCodeValue,
         now_ms: i64,
-        issued: &IssuedTokenSet,
+        issued: Recorded<&IssuedTokenSet>,
         pause: &ExchangePause,
     ) -> impl Future<Output = Result<AuthCodeGrantId, StoreError>> + Send {
         let hash = sha256(code.secret().expose());

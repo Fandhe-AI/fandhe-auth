@@ -12,6 +12,7 @@ use super::{
     ExpiryProbe, ExpiryTally, ExpiryTarget, ExpiryVerdict, ProbeFuture, classify_expiry_ok,
     classify_refresh_expiry, classify_state_expiry, run_expiry_probes_by_value,
 };
+use crate::contract::auth_code::recorded_issued;
 use crate::contract::invitation::InvitationSeed;
 use crate::contract::session::SessionExpirySeed;
 use crate::contract::token::RefreshSeed;
@@ -168,9 +169,17 @@ fn auth_code_one<'s, S: AuthCodeStore + SessionExpirySeed>(
         let (Some(a), Some(b)) = (issued_set(&p, n, 4), issued_set(&p, n, 5)) else {
             return ExpiryVerdict::Other;
         };
-        let first = classify_expiry_ok(&store.exchange_auth_code(&value, p.now_ms, &a).await);
+        let first = classify_expiry_ok(
+            &store
+                .exchange_auth_code(&value, p.now_ms, recorded_issued(&a))
+                .await,
+        );
         backed(first, p.expires_at_ms, |t| async move {
-            classify_expiry_ok(&store.exchange_auth_code(&value, t, &b).await)
+            classify_expiry_ok(
+                &store
+                    .exchange_auth_code(&value, t, recorded_issued(&b))
+                    .await,
+            )
         })
         .await
     })

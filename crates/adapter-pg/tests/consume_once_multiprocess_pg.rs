@@ -35,6 +35,7 @@ use fandhe_auth_core::db_contract::{
     RefreshRotation, Rejection, SessionId, StoreError, TokenStore, WebauthnState, WebauthnStateId,
     WebauthnStatePayload, WebauthnStateStore,
 };
+use fandhe_auth_db_tests::contract::auth_code::recorded_issued;
 use fandhe_auth_db_tests::contract::consume_once::{
     AttemptOp, CONNECTIONS_PER_PROCESS, ConsumeAttempt, ConsumeOnceTally, ConsumeOnceTarget,
     PROCESSES, classify_auth_code, classify_refresh, classify_state, judge_exactly_one,
@@ -366,7 +367,7 @@ impl Ctx {
                     return ConsumeAttempt::Failed;
                 };
                 let r = PgAuthCodeStore::new(pool)
-                    .exchange_auth_code(&v, NOW, &set)
+                    .exchange_auth_code(&v, NOW, recorded_issued(&set))
                     .await;
                 classify_auth_code(&r, &want)
             }),

@@ -102,7 +102,7 @@ pub trait AuthCodePausedExchange: Send + Sync {
         &self,
         code: &AuthCodeValue,
         now_ms: i64,
-        issued: &IssuedTokenSet,
+        issued: Recorded<&IssuedTokenSet>,
         pause: &ExchangePause,
     ) -> impl Future<Output = Result<AuthCodeGrantId, StoreError>> + Send;
 }
@@ -162,6 +162,11 @@ fn grant_for(tag: u8, attempt: usize) -> Option<AuthCodeGrantId> {
     let mut raw = vec![tag; 32];
     raw[24..].copy_from_slice(&(attempt as u64).to_be_bytes());
     AuthCodeGrantId::new(raw)
+}
+
+/// 交換の引数。成功の発行と再提示の失効の両方の種別を渡す（AUDB-52。仮置き）。
+pub fn recorded_issued(set: &IssuedTokenSet) -> Recorded<&IssuedTokenSet> {
+    Recorded::new(set, ChangeKind::Issuance).with_kind(ChangeKind::Revocation)
 }
 
 fn issued_set(tag: u8, attempt: usize, n: usize) -> Option<IssuedTokenSet> {
@@ -231,7 +236,9 @@ async fn exchange_parallel<S: AuthCodeStore>(
         std::pin::Pin<Box<dyn Future<Output = Result<AuthCodeGrantId, StoreError>> + Send + 'a>>;
     let futs: Vec<Fut<'_>> = sets
         .iter()
-        .map(|s| -> Fut<'_> { Box::pin(store.exchange_auth_code(value, now_ms, s)) })
+        .map(|s| -> Fut<'_> {
+            Box::pin(store.exchange_auth_code(value, now_ms, recorded_issued(s)))
+        })
         .collect();
     join_all(futs).await
 }
@@ -292,7 +299,7 @@ fn concurrent_exchange<S: AuthCodeStore + SessionExpirySeed + AuthCodeIssuedRead
 
             let again = issued_set(TAG_CONCURRENT, attempt, PARALLEL).ok_or("issued")?;
             let replay = store
-                .exchange_auth_code(&seeded.value, NOW_MS, &again)
+                .exchange_auth_code(&seeded.value, NOW_MS, recorded_issued(&again))
                 .await;
             if !is_already_consumed(&replay) {
                 return Err(format!("attempt {attempt} replay: not already_consumed"));
@@ -319,7 +326,7 @@ fn replay_revokes_issued<S: AuthCodeStore + SessionExpirySeed + AuthCodeIssuedRe
             let seeded = seed(store, TAG_REPLAY, attempt).await?;
             let first = issued_set(TAG_REPLAY, attempt, 0).ok_or("issued")?;
             match store
-                .exchange_auth_code(&seeded.value, NOW_MS, &first)
+                .exchange_auth_code(&seeded.value, NOW_MS, recorded_issued(&first))
                 .await
             {
                 Ok(g) if g == seeded.grant => {}
@@ -340,7 +347,7 @@ fn replay_revokes_issued<S: AuthCodeStore + SessionExpirySeed + AuthCodeIssuedRe
 
             let second = issued_set(TAG_REPLAY, attempt, 1).ok_or("issued")?;
             let r = store
-                .exchange_auth_code(&seeded.value, NOW_MS, &second)
+                .exchange_auth_code(&seeded.value, NOW_MS, recorded_issued(&second))
                 .await;
             if !is_already_consumed(&r) {
                 return Err(format!("attempt {attempt} replay: not already_consumed"));
@@ -355,7 +362,7 @@ fn replay_revokes_issued<S: AuthCodeStore + SessionExpirySeed + AuthCodeIssuedRe
 
             let third = issued_set(TAG_REPLAY, attempt, 2).ok_or("issued")?;
             let r = store
-                .exchange_auth_code(&seeded.value, LATER_MS, &third)
+                .exchange_auth_code(&seeded.value, LATER_MS, recorded_issued(&third))
                 .await;
             if !is_already_consumed(&r) {
                 return Err(format!(
@@ -462,7 +469,9 @@ fn revoked_session_exchange<
             }
 
             let one = issued_set(TAG_REVOKED, attempt, 0).ok_or("issued")?;
-            let r = store.exchange_auth_code(&target.value, NOW_MS, &one).await;
+            let r = store
+                .exchange_auth_code(&target.value, NOW_MS, recorded_issued(&one))
+                .await;
             if !is_rejected(&r) {
                 return Err(format!("attempt {attempt} revoked: not rejected"));
             }
@@ -470,7 +479,7 @@ fn revoked_session_exchange<
 
             let two = issued_set(TAG_REVOKED, attempt, 1).ok_or("issued")?;
             let r = store
-                .exchange_auth_code(&target.value, LATER_MS, &two)
+                .exchange_auth_code(&target.value, LATER_MS, recorded_issued(&two))
                 .await;
             if !is_rejected(&r) {
                 return Err(format!("attempt {attempt} later: not rejected"));
@@ -487,7 +496,9 @@ fn revoked_session_exchange<
             nothing_stored(store, &target.value, "parallel", attempt).await?;
 
             let set = issued_set(TAG_REVOKED_CONTROL, attempt, 0).ok_or("issued")?;
-            let first = store.exchange_auth_code(&control.value, NOW_MS, &set).await;
+            let first = store
+                .exchange_auth_code(&control.value, NOW_MS, recorded_issued(&set))
+                .await;
             control_exchange_ok(store, &control, first, attempt).await?;
         }
         Ok(())
@@ -516,7 +527,12 @@ fn paused_exchange_then_revoke<
             let first = {
                 let ex: ControlFut<'_> = Box::pin(async {
                     let r = store
-                        .exchange_auth_code_paused(&control.value, NOW_MS, &cset, &pause)
+                        .exchange_auth_code_paused(
+                            &control.value,
+                            NOW_MS,
+                            recorded_issued(&cset),
+                            &pause,
+                        )
                         .await;
                     pause.0.finish();
                     Some(r)
@@ -541,7 +557,12 @@ fn paused_exchange_then_revoke<
 
             let exchange: StoreFuture<'_> = Box::pin(async move {
                 let r = store
-                    .exchange_auth_code_paused(&target_ref.value, NOW_MS, tset_ref, pause_ref)
+                    .exchange_auth_code_paused(
+                        &target_ref.value,
+                        NOW_MS,
+                        recorded_issued(tset_ref),
+                        pause_ref,
+                    )
                     .await;
                 pause_ref.0.finish();
                 *result_ref.lock().expect("result") = Some(r);
@@ -574,7 +595,7 @@ fn paused_exchange_then_revoke<
 
             let after = issued_set(TAG_PAUSED, attempt, 1).ok_or("issued")?;
             let r = store
-                .exchange_auth_code(&target.value, NOW_MS, &after)
+                .exchange_auth_code(&target.value, NOW_MS, recorded_issued(&after))
                 .await;
             if !is_rejected(&r) {
                 return Err(format!("attempt {attempt} after paused: not rejected"));

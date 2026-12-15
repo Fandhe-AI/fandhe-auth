@@ -92,7 +92,7 @@ impl AuthCodeStore for Unit {
         &self,
         _code: &AuthCodeValue,
         _now_ms: i64,
-        _issued: &IssuedTokenSet,
+        _issued: Recorded<&IssuedTokenSet>,
     ) -> impl std::future::Future<Output = Result<AuthCodeGrantId, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }

@@ -213,7 +213,7 @@ fn refresh_sha256(r: &NewRefresh) -> Vec<u8> {
 }
 
 /// 記録の種別名。未知の種別は `None`（`non_exhaustive`。飛ばさず操作ごと失敗させる。HOST-12）。
-fn kind_name(kind: ChangeKind) -> Option<&'static str> {
+pub(crate) fn kind_name(kind: ChangeKind) -> Option<&'static str> {
     Some(match kind {
         ChangeKind::Issuance => "issuance",
         ChangeKind::Revocation => "revocation",
