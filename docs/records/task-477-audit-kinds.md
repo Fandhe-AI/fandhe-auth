@@ -103,3 +103,35 @@ spec の本文・件数の列・組込み先の名前・ID・値は写さず、I
 | --- | --- | --- |
 | `AuthEvent` の列挙子（`auth_event_sink.rs` で `{` を持つもの） | `git grep -c '^    [A-Z][A-Za-z]* *{' crates/core/src/auth_event_sink.rs` | 16 |
 | `AuditKind::new(` の呼び出し（`crates/` 全体。大半は試験とコメント） | `git grep -n 'AuditKind::new' -- crates \| wc -l` | 22 |
+
+## 2/8 書き手と種類の列挙（#850）
+
+判定・値の決定は人が行う（`ACPT-7`）。型を置いただけで `AAUD-1`〜`AAUD-3`・`AAUD-5`・`AAUD-9`・`HOST-11` を満たしたことにはならない。
+試験は〔モック〕の単体試験で、充足の根拠にしない。
+
+### 置いたもの
+
+- `crates/core/src/audit_writer.rs`（module 名・型名はすべて仮称。crate 内の `pub(crate)`。`lib.rs` に `expect(dead_code)` 付きで 1 項目）。
+  - `AuditEventKind`: 1/8 の表のうち 3/8〜5/8 の 7 種類だけの列挙（`ALL` に全列挙子。コードは `AuditKind::new` の const 検査を通る）。
+  - `AuditEvent`: 種類（列挙）と時刻から作る 1 件。`AuditKind` を直接渡す口は無い。欄は `TASK-611` の既存の型だけ（`HOST-10`・`HOST-13`）。
+  - `AuditWriter<S: AuditStore>`: `append_audit_entry` を 1 回だけ呼ぶ。誤りはそのまま返し再試行しない（`AUDB-28`）。
+- `db_contract/` の下には置かない（契約 trait の置き場で `make db-contract` の範囲）。公開にするかは人が決める。
+- store は値で持つ（`&T` への `AuditStore` の実装が無いため）。
+
+### 7 種類と仮称コード
+
+`register_ok`・`login_ok`・`token_issued`・`token_refreshed`・`session_revoked`（区分 A）、`login_start_unknown_handle`・`auth_principal_mismatch`（区分 B）。
+区分は型に入れていない。ほかの TASK が受け持つ種類は各 TASK が足す（crate 内の列挙なので互換は壊れない）。
+
+### 未決（人が決める点）
+
+- 書く経路: 状態を変える操作の記録は契約の 1 つの原子的な操作の中で書く要求（`HOST-11`・`AAUD-9`）があり、
+  `AuditStore` を別に呼ぶこの書き手では満たさない。どの種類をこの書き手で書くか、`Recorded`・`AuthEvent` を使うかは 3/8〜5/8 の前に決める。
+- `login_start_unknown_handle` と `uniform_failure` のラベル `auth_rejected:unknown_handle`（`PKEY-36`・`TASK-210`）の関係。一本化していない。
+- 名前・公開範囲・区分 A／B／C。
+- `NewAuditEntry` へのクライアント ID・`sid`・認証イベント ID の欄（`AAUD-2`）の追加は 4/8 の担当。欄は private で `AuditTarget`・`AuditActor` は
+  `non_exhaustive` のため、足し方によっては互換を保つ追加になりうる。判断は 4/8 で行う。
+
+### 基準
+
+基準は `origin/main` の `cfbde6b6`。この worktree では spec の submodule を取得しておらず、`docs/spec` の原文は未照合（計画段階で pin `287e549` を照合済みと計画に記載）。
