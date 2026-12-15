@@ -1,0 +1,163 @@
+//! TASK-602 1/6: 失効と通知の記録を 1 操作にする口が crate の外から実装・呼び出せる（AUDB-62）。
+//!
+//! 〔モック〕。契約の形が使えることの確認だけで、AUDB-62 の充足の根拠にならない。
+//! 原子性の確認は #802、変異は #803。試験の数値は要件の値ではない。
+
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::pin::pin;
+use std::sync::Mutex;
+use std::task::{Context, Poll, Waker};
+
+use fandhe_auth_core::db_contract::{
+    AgentRegistrationId, AgentRegistrationRevocation, ChangeKind, CredentialId,
+    CredentialRevocation, PrincipalId, PrincipalRevocation, Recorded, Rejection, RevocationStore,
+    SessionId, SessionRevocation, StoreError,
+};
+use std::num::NonZeroU32;
+
+use fandhe_auth_core::db_contract::{LeasedOutboxNotice, OutboxEntryId, OutboxSenderId};
+
+fn block_on<F: Future>(f: F) -> F::Output {
+    let mut f = pin!(f);
+    let mut cx = Context::from_waker(Waker::noop());
+    match f.as_mut().poll(&mut cx) {
+        Poll::Ready(v) => v,
+        Poll::Pending => panic!("future must complete immediately"),
+    }
+}
+
+/// 失効と通知を 1 つの `Mutex` の中で書くモック。`(失効済み, 通知の数)` を持つ。
+#[derive(Default)]
+struct Mock(Mutex<(BTreeSet<Vec<u8>>, usize)>);
+
+impl Mock {
+    fn revoke(&self, key: Vec<u8>) -> Result<(), StoreError> {
+        let mut g = self.0.lock().unwrap();
+        if !g.0.insert(key) {
+            return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+        }
+        g.1 += 1;
+        Ok(())
+    }
+}
+
+impl RevocationStore for Mock {
+    fn lease_outbox_notice(
+        &self,
+        _: &OutboxSenderId,
+        _: i64,
+        _: NonZeroU32,
+    ) -> impl Future<Output = Result<Option<LeasedOutboxNotice>, StoreError>> + Send {
+        std::future::ready(Ok(None))
+    }
+    fn complete_outbox_notice(
+        &self,
+        _: &OutboxEntryId,
+        _: i64,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        std::future::ready(Ok(false))
+    }
+    fn revoke_session_with_notice(
+        &self,
+        r: Recorded<SessionRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let key = [&b"s"[..], r.into_parts().0.id().expose().as_bytes()].concat();
+        std::future::ready(self.revoke(key))
+    }
+    fn revoke_principal_with_notice(
+        &self,
+        r: Recorded<PrincipalRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let key = [&b"p"[..], r.into_parts().0.principal().as_bytes()].concat();
+        std::future::ready(self.revoke(key))
+    }
+    fn revoke_credential_with_notice(
+        &self,
+        r: Recorded<CredentialRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let key = [&b"c"[..], r.into_parts().0.credential_id().as_bytes()].concat();
+        std::future::ready(self.revoke(key))
+    }
+    fn revoke_agent_registration_with_notice(
+        &self,
+        r: Recorded<AgentRegistrationRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let key = [&b"a"[..], r.into_parts().0.id().as_bytes()].concat();
+        std::future::ready(self.revoke(key))
+    }
+}
+
+fn session(x: &str) -> Recorded<SessionRevocation> {
+    Recorded::new(
+        SessionRevocation::new(SessionId::new(x).unwrap(), 1),
+        ChangeKind::Revocation,
+    )
+}
+
+fn pid(b: u8) -> PrincipalId {
+    PrincipalId::new(vec![b]).unwrap()
+}
+
+#[test]
+fn four_operations_are_callable() {
+    let m = Mock::default();
+    block_on(m.revoke_session_with_notice(session("a"))).unwrap();
+    let p = Recorded::new(PrincipalRevocation::new(pid(1), 1), ChangeKind::Revocation);
+    block_on(m.revoke_principal_with_notice(p)).unwrap();
+    let c = CredentialRevocation::new(
+        pid(1),
+        CredentialId::new(vec![9]).unwrap(),
+        Some(SessionId::new("keep").unwrap()),
+        1,
+    );
+    block_on(m.revoke_credential_with_notice(Recorded::new(c, ChangeKind::Revocation))).unwrap();
+    let a = AgentRegistrationRevocation::new(AgentRegistrationId::new(vec![7]).unwrap(), 1);
+    block_on(m.revoke_agent_registration_with_notice(Recorded::new(a, ChangeKind::Revocation)))
+        .unwrap();
+    assert_eq!(m.0.lock().unwrap().1, 4);
+}
+
+#[test]
+fn second_revocation_of_one_item_is_uniform_rejection() {
+    let m = Mock::default();
+    block_on(m.revoke_session_with_notice(session("a"))).unwrap();
+    let again = block_on(m.revoke_session_with_notice(session("a")));
+    assert!(matches!(
+        again,
+        Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+    ));
+    assert_eq!(m.0.lock().unwrap().1, 1);
+}
+
+#[test]
+fn agent_registration_id_rejects_empty() {
+    assert!(AgentRegistrationId::new(vec![]).is_none());
+}
+
+#[test]
+fn new_types_do_not_print_values() {
+    let id = AgentRegistrationId::new(vec![0xAB, 0xCD]).unwrap();
+    assert_eq!(format!("{id:?}"), "AgentRegistrationId(..)");
+    let c = CredentialRevocation::new(
+        pid(0xAB),
+        CredentialId::new(vec![0xCD]).unwrap(),
+        Some(SessionId::new("secretvalue").unwrap()),
+        5,
+    );
+    let d = format!("{c:?}");
+    assert!(!d.contains("secretvalue") && !d.contains("171") && !d.contains("205"));
+}
+
+#[test]
+fn getters_return_inputs() {
+    let c = CredentialRevocation::new(pid(1), CredentialId::new(vec![2]).unwrap(), None, 42);
+    assert_eq!(c.principal().as_bytes(), &[1]);
+    assert_eq!(c.credential_id().as_bytes(), &[2]);
+    assert!(c.keep_session().is_none());
+    assert_eq!(c.at_ms(), 42);
+    let p = PrincipalRevocation::new(pid(3), 7);
+    assert_eq!((p.principal().as_bytes(), p.at_ms()), (&[3][..], 7));
+    let a = AgentRegistrationRevocation::new(AgentRegistrationId::new(vec![4]).unwrap(), 8);
+    assert_eq!((a.id().as_bytes(), a.at_ms()), (&[4][..], 8));
+}

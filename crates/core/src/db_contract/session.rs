@@ -112,7 +112,8 @@ impl SessionRevocation {
 /// struct Unit;
 /// impl SessionStore for Unit {}
 /// ```
-// TODO(TASK-602): 失効と通知の記録（outbox）を 1 つの操作にする（AUDB-62）。失効の操作の形が変わりうる。
+// TODO(TASK-602): 失効の 2 操作（`revoke_session`・`revoke_sessions_by_connection`）を残すか畳むか、通知の義務を足すかは未決。
+// 通知の記録を伴う失効は `RevocationStore::revoke_session_with_notice`（AUDB-62）。それまで既存の 2 操作は通知の記録を約束しない。
 pub trait SessionStore: Send + Sync {
     /// セッションを延長する（`last_active_at` の更新。SESS-20・AUDB-21）。
     ///
