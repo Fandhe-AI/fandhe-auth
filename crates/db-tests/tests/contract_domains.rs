@@ -653,6 +653,13 @@ fn credential_lifecycle_table_has_one_case_and_unknown_is_a_failure() {
 }
 
 #[test]
+fn credential_counter_race_table_has_one_case_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::credential::counter_race::counter_race_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
+}
+
+#[test]
 fn issuance_table_has_two_cases_and_unknown_is_a_failure() {
     // 成否不明（Unknown）を発行の成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::issuance::cases());
