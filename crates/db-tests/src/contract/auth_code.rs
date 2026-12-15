@@ -829,7 +829,7 @@ fn client_mismatch<S: AuthCodeStore + SessionExpirySeed + AuthCodeIssuedReadBack
 
 /// AUDB-48・OPRV-32: 同じコードに、別クライアントの提示 32 本と持ち主の提示 32 本を同時に出す試行を 100 回行う。
 /// 別クライアントの成功が 0 件で、持ち主の成功は 0 件か 1 件（先に別クライアントが着けば消費済み）。
-/// 成功以外は全て「消費済み」で、保存された発行物は持ち主の成功の件数と等しい。順序に依る結果は合否に数えない。
+/// 成功以外は全て「消費済み」で、保存された発行物は持ち主の成功の件数と等しく、有効な発行物は成功の件数以下（再提示時の失効は合否に数えない）。順序に依る結果は合否に数えない。
 fn client_mismatch_race<S: AuthCodeStore + SessionExpirySeed + AuthCodeIssuedReadBack>(
     store: &S,
 ) -> CaseFuture<'_> {
@@ -872,7 +872,11 @@ fn client_mismatch_race<S: AuthCodeStore + SessionExpirySeed + AuthCodeIssuedRea
                 ));
             }
             let c = counts(store, &seeded.value, "race", attempt).await?;
-            if c.stored != owner_ok || c.live_refresh != owner_ok || c.live_access_jti != owner_ok {
+            // 保存件数は成功件数と等しい。有効な発行物は、成功が 0 件なら 0 件、1 件なら
+            // 再提示時の失効（AUDB-10）の後の 0 か 1 を許し、失効の有無は合否に使わない。
+            let live_limit = owner_ok;
+            if c.stored != owner_ok || c.live_refresh > live_limit || c.live_access_jti > live_limit
+            {
                 return Err(format!(
                     "attempt {attempt} race: stored={} live_refresh={} live_jti={} of {owner_ok}",
                     c.stored, c.live_refresh, c.live_access_jti
