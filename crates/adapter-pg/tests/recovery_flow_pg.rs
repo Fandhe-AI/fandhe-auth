@@ -208,6 +208,15 @@ async fn complete_success_changes_everything_in_one_unit() {
         .await
         .expect("complete");
 
+    // 公開の一覧は新しい passkey だけを返す（失効済みは除く。AUDB-54）。
+    {
+        use fandhe_auth_core::db_contract::CredentialStore;
+        let listed = PgCredentialStore::new(pool.clone())
+            .list_credentials(&pid(1))
+            .await
+            .expect("list");
+        assert_eq!(listed.len(), 1);
+    }
     // 復旧セッションが使用済み。旧い passkey 2 件に失効の印があり、新しい passkey に印は無い。
     assert_eq!(count(&pool, "SELECT count(*) FROM auth_sessions WHERE scope = 'recovery_passkey_registration' AND revoked_at_ms IS NOT NULL ").await, 1);
     assert_eq!(
