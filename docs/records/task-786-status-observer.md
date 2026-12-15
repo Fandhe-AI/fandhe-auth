@@ -196,6 +196,37 @@ crate 内（`pub(crate)`）にとどめた。置き場と公開の判断（1/10 
 
 ## 5/10 世代と版（#5690）
 
+`observe` が写しだけを読むことの試験を `crates/core/src/status_observer/observe_tests.rs` に足した。製品のコードは変えない（コメントの直しだけ）。
+この段で `RVPG-62`・`AVLB-39` を満たした・確定にしたとは読まない（CG-2・`ACPT-7`）。契約テストは 9/10 で、ここは crate 内の試験。
+
+### 作ったもの
+
+- 状態の口の 3 つのメソッド（`check_db`・`count_pending_notices`・`read_revocation_state`）の呼び出しを 1 つの数に合計する試験用の口。
+  `observe` の前後の増分で判定する（絶対値では判定しない）。
+- 遅延は「止まった後に戻る」、遮断は「止まったまま戻らず future を落とす」で表す。時間の数値で合否を決めない。
+
+### 試験と受け入れ条件
+
+| 確かめること | 試験 |
+| --- | --- |
+| `RVPG-62` (a) 失敗（3 か所 × `Error`・`Timeout`）で 100 回呼んでも増分 0、値は写しのまま | `rvpg62_observe_calls_no_port_when_source_fails` |
+| 同 遮断（各段で止めて future を落とす。写しの有無の両方）で増分 0 | `rvpg62_observe_calls_no_port_while_probe_stalled_and_after_cancel` |
+| 同 遅延（止めている間と戻った後）で増分 0。戻った後は新しい写し | `rvpg62_observe_calls_no_port_while_probe_delayed_and_after_it_returns` |
+| 最初の `probe` の前で増分 0 | `rvpg62_observe_calls_no_port_before_first_probe` |
+| 口が変わっても `probe` なしでは確認し直さない | `rvpg62_observe_does_not_recheck_after_source_changes` |
+| 止めている間の複数スレッドの `observe`（発見的） | `rvpg62_concurrent_observe_calls_no_port_while_probe_stalled` |
+| `RVPG-62` (i) 世代と版が写しの値と一致する（境界値を含む） | `rvpg62_observe_returns_generation_and_version_of_snapshot` |
+
+### 数える対象の範囲
+
+- 数えたのは観測器が持つ `StatusSource` の 3 メソッドだけ。`NoticeOutbox`・`CredentialStore` は観測器が持たず、構造の上で呼べない（この試験が確かめたことではない）。
+- 古さによる不明化は 6/10、契約テストは 9/10 の範囲で、ここでは確かめない。
+
+### 未決（人が決める）
+
+- 世代と版の中身の形。仮の `u64` のまま。04 に形の規定は見当たらず、この段では決めない。
+- 遅延と遮断を上の 2 つの形で表した読み（Claude の選択）。
+
 ## 6/10 古さの扱い（#5691）
 
 ## 7/10 設定の検査（#5692）
