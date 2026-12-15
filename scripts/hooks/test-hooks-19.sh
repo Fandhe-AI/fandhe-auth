@@ -45,13 +45,13 @@ ai_run() {
   git -C "${root}" add -A
   out="$("${HOOK_BASH}" "${root}/scripts/check-audit-ids.sh" 2>&1 < /dev/null)" || rc=$?
   if [ "${rc}" -ne "${want}" ]; then ok=0; fi
-  for line in "$@"; do
+  for line in ${@+"$@"}; do
     if ! printf '%s\n' "${out}" | grep -qxF -- "${line}"; then ok=0; fi
   done
   if [ "${ok}" -eq 1 ]; then
     pass "audit-ids: ${label}"
   else
-    fail "audit-ids: ${label}" "want rc=${want} lines='$*', got rc=${rc}: ${out}"
+    fail "audit-ids: ${label}" "want rc=${want} lines='${*:-}', got rc=${rc}: ${out}"
   fi
   AI_LAST_OUT="${out}"
 }
@@ -87,10 +87,9 @@ t="$(ai_tree n1)"
 ai_add "${t}" crates/core/src/session.rs \
   'use crate::db_contract::principal::PrincipalId;' \
   'pub struct Session { owner: PrincipalId }' \
-  'impl Session { pub fn owner(&self) -> &PrincipalId { &self.owner } }' \
-  'pub const M: &str = "leak-marker";'
+  'impl Session { pub fn owner(&self) -> &PrincipalId { &self.owner } } // leak-marker'
 ai_viol "N1 R1a principal id in return value" "${t}" R1a 1
-if [[ "${AI_LAST_OUT}" == *"leak-marker"* ]] || [[ "${AI_LAST_OUT}" == *"${work_dir}"* ]]; then
+if [[ "${AI_LAST_OUT}" == *"leak-marker"* ]] || [[ "${AI_LAST_OUT}" == *"&self.owner"* ]] || [[ "${AI_LAST_OUT}" == *"${work_dir}"* ]]; then
   fail "audit-ids: output has no source text or absolute path" "leaked: ${AI_LAST_OUT}"
 else
   pass "audit-ids: output has no source text or absolute path"
