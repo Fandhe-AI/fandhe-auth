@@ -1,6 +1,6 @@
 //! 期限判定の実行関数と判定関数を、偽の実装で確かめる（AUDB-16・ADB-8。TASK-593 5/8）。DB・時計は使わない。
 //! 偽の実装は引数の `now_ms` だけで判定し、値は保持せずハッシュ値（試験専用）だけを持つ。
-//! 偽の実装での合格は、組込み先の合格にも AUDB-16 の確定にも数えない（ACPT-7）。DB の時刻で判定する変異は 6/8。
+//! 偽の実装での合格は、組込み先の合格にも AUDB-16 の確定にも数えない（ACPT-7）。DB の時刻で判定する変異 M8-1 は `mutation/expiry_m8_1.rs` と adapter-pg の `expiry_boundary_pg`（6/8）。
 
 use fandhe_auth_core::db_contract::{
     AuthCodeGrantId, AuthCodeStore, AuthCodeValue, DeviceRequestId, DeviceRequestState,

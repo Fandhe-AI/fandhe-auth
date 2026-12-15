@@ -47,6 +47,8 @@ pub enum Shape {
     AuditJoinsBusinessUnit,
     /// 一度だけの消費の条件を外し、プロセスの中のロックだけで守る（AUDB-15。変異 M7-1）。
     ProcessLocalLockOnly,
+    /// 期限の比較で、渡した時刻の代わりに保存側の現在時刻を使う（AUDB-16。変異 M8-1）。
+    UsesStoreClock,
 }
 
 /// 壊した実装の記述。`targets` はこの変異を捕まえるべきケースの id（AUDB-4）。
