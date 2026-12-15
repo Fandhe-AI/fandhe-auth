@@ -7,7 +7,9 @@ use fandhe_auth_core::db_contract::{
     TokenStore,
 };
 use fandhe_auth_db_tests::contract;
-use fandhe_auth_db_tests::contract::token::RefreshSeed;
+use fandhe_auth_db_tests::contract::token::{
+    RefreshInterruptedRotate, RefreshSeed, RotateInjection,
+};
 use fandhe_auth_db_tests::runner::{Report, run_cases};
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
@@ -44,6 +46,10 @@ enum Mode {
     InclusiveExpiry,
     /// 拒否のときにも発行する。
     IssueOnReject,
+    /// 注入の位置までの段を確定してから失敗を返す（文ごとに別のトランザクション）。
+    SeparateCommits,
+    /// 注入を無視して普通に回す。
+    IgnoreInjection,
 }
 
 struct Fake {
@@ -74,11 +80,48 @@ impl RefreshSeed for Fake {
     }
 }
 
+impl RefreshInterruptedRotate for Fake {
+    fn rotate_refresh_interrupted(
+        &self,
+        rotation: Recorded<RefreshRotation>,
+        at: RotateInjection,
+    ) -> impl Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
+        match self.mode {
+            Mode::IgnoreInjection => return self.rotate(rotation),
+            Mode::SeparateCommits => {
+                let (change, _) = rotation.into_parts();
+                let key = digest(change.presented().secret().expose());
+                let mut rows = self.rows.lock().expect("lock");
+                if let Some(row) = rows.get_mut(&key) {
+                    row.1 = true;
+                }
+                if at != RotateInjection::AfterConsume {
+                    rows.insert(
+                        digest(change.next().secret().expose()),
+                        (change.next().expires_at_ms(), false),
+                    );
+                }
+            }
+            _ => {}
+        }
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
 impl TokenStore for Fake {
     fn rotate_refresh(
         &self,
         rotation: Recorded<RefreshRotation>,
     ) -> impl Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
+        self.rotate(rotation)
+    }
+}
+
+impl Fake {
+    fn rotate(
+        &self,
+        rotation: Recorded<RefreshRotation>,
+    ) -> std::future::Ready<Result<RefreshRotationOutcome, StoreError>> {
         let (change, _) = rotation.into_parts();
         let key = digest(change.presented().secret().expose());
         let next = (
@@ -151,4 +194,33 @@ fn store_with_inclusive_expiry_fails_the_boundary_case() {
 #[test]
 fn store_that_issues_on_reject_fails_the_reject_case() {
     assert_eq!(failed(&run(Mode::IssueOnReject)), vec![1]);
+}
+
+fn run_injection(mode: Mode) -> Report {
+    block_on(run_cases(
+        "fake",
+        || Fake::new(mode),
+        &contract::token::injection_cases(),
+    ))
+}
+
+#[test]
+fn correct_store_passes_the_injection_table() {
+    let r = run_injection(Mode::Correct);
+    assert_eq!((r.executed(), r.failed()), (2, 0));
+}
+
+#[test]
+fn store_that_commits_statements_separately_fails_the_injection_case() {
+    assert_eq!(failed(&run_injection(Mode::SeparateCommits)), vec![0]);
+}
+
+#[test]
+fn store_that_ignores_the_injection_fails_the_injection_case() {
+    assert_eq!(failed(&run_injection(Mode::IgnoreInjection)), vec![0]);
+}
+
+#[test]
+fn store_that_does_not_issue_fails_the_injection_and_chain_cases() {
+    assert_eq!(failed(&run_injection(Mode::NoIssue)), vec![0, 1]);
 }
