@@ -272,3 +272,69 @@ async fn principal_client_record_is_one_row_per_pair() {
     pool.close().await;
     running.stop().expect("stops");
 }
+
+/// AUDB-67・RVPG-25: 本人の記録だけを引き、未発行の本人は空で、引いても行は変わらない。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn issued_clients_are_read_per_principal_without_writes() {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_issuance_schema(&pool).await.expect("schema");
+
+    let store = PgIssuanceStore::new(pool.clone());
+    for (b, p, c) in [
+        (1u8, 0xA4u8, 0xC4u8),
+        (2, 0xA4, 0xC4),
+        (3, 0xA5, 0xC4),
+        (4, 0xA5, 0xC5),
+    ] {
+        assert_eq!(
+            store.issue_with_request_id(&issuance_for(b, p, c)).await,
+            Ok(IssuanceOutcome::Issued)
+        );
+    }
+    let rows = |pool: sqlx::PgPool| async move {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM principal_client_issuances")
+            .fetch_one(&pool)
+            .await
+            .expect("rows")
+    };
+    let before = rows(pool.clone()).await;
+    let principal = |b: u8| PrincipalId::new(vec![b; 16]).expect("principal");
+    let client = |b: u8| IssuedClientId::new(vec![b; 16]).expect("client");
+
+    let got = store
+        .issued_clients_of_principal(&principal(0xA4))
+        .await
+        .expect("read");
+    assert_eq!(got, vec![client(0xC4)]);
+    let mut got = store
+        .issued_clients_of_principal(&principal(0xA5))
+        .await
+        .expect("read");
+    got.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+    assert_eq!(got, vec![client(0xC4), client(0xC5)]);
+    assert_eq!(
+        store.issued_clients_of_principal(&principal(0xA6)).await,
+        Ok(Vec::new())
+    );
+    assert_eq!(rows(pool.clone()).await, before);
+
+    pool.close().await;
+    running.stop().expect("stops");
+}

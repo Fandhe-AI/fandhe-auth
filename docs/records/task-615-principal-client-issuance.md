@@ -96,3 +96,14 @@ fn issued_clients_of_principal(
 - 顕在化した未決（決める人は利用者）: 同じ要求 ID で記録の中身が違う発行は、今は `AlreadyIssued` で記録を足さない。同じ組・別の時刻の発行は、先に書いた行を残す。
 - 他の発行の口（`exchange_auth_code` など）には記録の欄が無い。`Recorded` も足していない。
 - 確かめたこと: 契約ケース `AUDB-67/record-same-pair`、偽の実装（組の重複を拒否に写す変種で不合格）、PG の `make it-db`（同じ組で 5 回発行して 1 行・再発行で増えない・別の組は別の行）。合格を `AUDB-67` の確定の根拠にせず、参照実装の合格を組込み先の合格に数えない（`CG-2`・`ACPT-7`）。
+
+## 3/6（#1542）引く操作の実装
+
+- 置き場は `IssuanceStore`（節 2 の下書きのとおり。Claude の案で、決定ではない。節 4 の未決は残る）。必須メソッド `issued_clients_of_principal(&PrincipalId) -> Result<Vec<IssuedClientId>, StoreError>`（仮称）を足した。既定の実装は置かない（`HOST-23`）。新しい型は足していない。
+- 契約: 読み取りだけ。その本人の記録のクライアント ID だけを返し、他の本人の行を含まない（`AUDB-67` の (d)）。同じクライアントは 1 回だけ。未知の本人は `Ok(vec![])` で区別しない（`THRT-25`）。失敗は空に倒さず `Err`（`RVPG-25`・`AUDB-28`）。並び順・件数の上限・ページ送りは置かない（未決）。
+- 外へ返す口・逆引き・複数の本人をまとめて引く口は作っていない。本体の中の使い道は本人単位の通知の宛先の決定に限る。案 R1（失効の操作の中で読む）への結線は 5/6 以降。
+- 契約ケース `AUDB-67/read-own-records`（本人 0xA4〜0xA6・クライアント 0xC4〜0xC6・要求 ID の末尾 20〜24）。集合で比べ、他の本人の行・重複・`Err` を不合格に数える。偽の実装の変種（全部を返す・常に空・重複・失敗）はこのケースだけが不合格になる。
+- PostgreSQL 参照実装: `principal_client_issuances` から `principal_id = $1` の `client_id` を引く 1 文。変換できない値は捨てず `Unknown`、誤りは既存の `classify_lookup`。
+- 確かめたこと: `make lint`・`make test`・`make check`（`audit-ids` を含む）が終了コード 0。`git grep` で新メソッドの使用箇所が `crates/core`・`crates/db-tests`・`crates/adapter-pg` の中だけであること。`make it-db` と `make lib-api` は未検証。発見的な確かめで、`AUDB-67`・`AAUD-42` の確定の根拠にしない（`CG-2`・`ACPT-7`）。
+- 未決のまま: `IssuedClientId` を `check-audit-ids.sh` の内部 ID の集合に足すか（人に伺う）、並び順・上限、R1 の結線。
+- 件数の扱い（未決。決める人は利用者）: 上限・ページ送り・カーソルは決めておらず、今の契約は本人の記録を全件返す。件数が多い本人でも切り詰めず、1 回の読み取りで全件を返す。通知の宛先の決定で想定する規模は未確定で、上限やカーソルの契約は決定の記録の後に足す。

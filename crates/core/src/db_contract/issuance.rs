@@ -186,6 +186,14 @@ pub enum IssuanceOutcome {
 ///     ) -> impl std::future::Future<Output = Result<bool, StoreError>> + Send {
 ///         std::future::ready(Ok(false))
 ///     }
+///     fn issued_clients_of_principal(
+///         &self,
+///         _principal: &fandhe_auth_core::db_contract::PrincipalId,
+///     ) -> impl std::future::Future<
+///         Output = Result<Vec<fandhe_auth_core::db_contract::IssuedClientId>, StoreError>,
+///     > + Send {
+///         std::future::ready(Ok(Vec::new()))
+///     }
 /// }
 /// ```
 ///
@@ -237,4 +245,21 @@ pub trait IssuanceStore: Send + Sync {
         &self,
         request_id: &IssuanceRequestId,
     ) -> impl Future<Output = Result<bool, StoreError>> + Send;
+
+    /// 本人の発行の記録のクライアント ID を引く（読み取りだけ。AUDB-67・RVPG-25。仮称）。
+    ///
+    /// - 返すのはその本人の記録のクライアント ID だけで、他の本人の行は 1 件も含めない。同じクライアントは 1 回だけ返す
+    ///   （組に一意）。並び順は約束せず、件数の上限・ページ送り・カーソルは置かない。
+    /// - 発行の記録が無い本人（未知の本人を含む）は `Ok(vec![])` で、未知かどうかを区別しない（THRT-25）。
+    /// - 書き込まない。1 文の読み取りで、トランザクション・接続・ロックを外に出さない（AUDB-2・AUDB-3・DPOL-37）。
+    ///   この一覧を読んでから失効・通知を別の呼び出しで書く 2 往復の入力にしない。
+    /// - 失敗を空に倒さず `Err`（`Retryable` か `Unknown`）を返す。空に倒すと通知の宛先が漏れる（RVPG-25・AUDB-28）。
+    ///   誤りは DB の誤りコード・問い合わせ文を運ばない（AUDB-5・LIB-3）。
+    /// - 本体の中の使い道は本人単位の通知の宛先の決定に限る。外へ返す口・逆引き・複数の本人をまとめて引く口は作らない。
+    ///
+    /// 未決（決める人は利用者）: 名前・置き場・並び順と件数の上限・クライアント ID の型。
+    fn issued_clients_of_principal(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<Vec<IssuedClientId>, StoreError>> + Send;
 }
