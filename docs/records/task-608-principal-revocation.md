@@ -1,0 +1,163 @@
+# TASK-608 本人単位の失効（資格情報・セッション・系列・登録）
+
+`TASK-608`（#1475。`AUDB-47`）の記録。1/8（#1476）で、対象の一覧と契約の操作名・引数の下書きを足した。2/8 以降も、このファイルに節を追記する。
+名前・型・形はすべて仮称で、人の確認待ち。この記録は `AUDB-47`・`RVPG-3`・`RVPG-4`・`SESS-28`・`AGCR-40` を確定にしない（`ACPT-7`）。
+spec の本文は写さず ID で引く。基準は pin 済みの spec の `287e549`。組込み先の名前・ID・値は書かない。
+この段はコードを変えない。trait に必須メソッドを足すと `RevocationStore` の実装箇所が全て壊れ、2/8・3/8 の範囲と重なるため、設計だけを記録する。
+
+## 1/8（#1476）現状
+
+- `RevocationStore`（`crates/core/src/db_contract/revocation.rs`）には、`TASK-602` で入った 4 つの口がある。
+  - `revoke_principal_with_notice`: 本人の未失効のセッション全件と、登録の全件が対象。登録を含めるのは厳しい側の仮置き。refresh の系列は対象外。
+  - `revoke_credential_with_notice`: 認証手段と、`keep_session` を除く同じ本人のセッションが対象。登録は変えない（`AGCR-41`）。
+  - `revoke_session_with_notice`・`revoke_agent_registration_with_notice`: 登録の口の系列の失効は、義務の宣言だけで満たしていない（TASK-602 の記録の「境界」）。
+- `TokenStore`（`token.rs`）の上に `TODO(TASK-608)` がある（本人単位の失効を系列込みで 1 操作にする。`AUDB-62` の 4 種の外）。
+- `SessionStore` には、本人単位の一覧も「操作中以外の全セッション」の失効も無い。`SessionId` は秘密値の型で、参照実装は `session_id_sha256` だけを保存するため、一覧で `SessionId` を返す形は取れない。既存の失効 2 操作の扱いは未決（`TODO(TASK-376)`）。
+- 参照実装の `refresh_lineages` は `lineage_id` と失効時刻しか持たず、系列と本人・セッション・クライアントの結び付きが無い（追跡先は `TASK-378`・`TASK-589`）。
+- 対応表の仮称: `AUDB-47` は `RevocationStore::revoke_user`、`RVPG-3`・`SESS-32`・`SESS-33`・`LIFE-32`・`LIFE-51`〜`LIFE-53` は `Revoker::revoke_user_all`、`SESS-28` は `Session::revoke_others`、`AGCR-40` は `AgentRegistrationStore::revoke_all_for_principal`。
+
+## 1/8 節 1: 対象の一覧
+
+| 対象 | 引く行 | 今の契約の口 | 今の口で足りない点 | 受け持つ段 |
+| --- | --- | --- | --- | --- |
+| 本人の全認証セッション | `AUDB-47`・`SESS-32`・`RVPG-3` | `revoke_principal_with_notice` | なし | 3/8・4/8 で確かめる |
+| 本人の、操作中の 1 件を除く全セッション | `SESS-28`・`LGUI-19`・`D-2026-10-16-12` の (1) | 認証手段の口（`keep_session`）にだけある | 認証手段を伴わない口が無い | 2/8 |
+| 本人のセッションの一覧 | `AUDB-47`・`SESS-28` の前提 | 無い | 一覧の口そのもの | 2/8 |
+| refresh の系列 | `AUDB-47`・`SESS-32`（`OPRV-55` を引く）・`AGCR-40`・`AUDB-18` と同じ単位 | 無い（`TODO(TASK-608)`） | 本人と系列の結び付きが契約にも参照実装にも無い | 3/8 |
+| エージェントの登録 | `AGCR-40`・`RVPG-4` | `revoke_principal_with_notice`（仮置き） | 系列の失効を伴うこと | 3/8 |
+| 認証手段（passkey の削除） | `SESS-33`・`SESS-34`・`AGCR-41`・`RVPG-4` | `revoke_credential_with_notice` | 失効したセッションに属する系列の扱い、「削除」と「失効」の語の揃え | 5/8 |
+
+対象外（境界）:
+
+- 最後の 1 つの削除の判定（`AUDB-66`）。
+- 墓標・台帳（`AUDB-68`・`LIFE-54`・`ORST-9`）と復旧コードの扱い（`LIFE-54`）。
+- 操作中のセッションを残す判断（`SESS-34`・`TASK-234`。ここでは決めない）。
+- 既存の `SessionStore` の失効 2 操作の扱い（`TASK-376`）。
+
+## 1/8 節 2: 操作名と引数の下書き
+
+擬似シグネチャで、コンパイルしない。すべて仮称。
+
+### (A) 本人の全ての資格情報の失効（`AUDB-47`・`RVPG-3`・`SESS-32`・`AGCR-40`）
+
+- 案 A1（Claude の推す案。決定ではない）: 署名は変えず `RevocationStore::revoke_principal_with_notice(Recorded<PrincipalRevocation>)` を使い、対象に「本人に属する refresh の系列の全件（系列内の refresh と失効した `jti` の記録。`AUDB-18` と同じ単位）」を足して義務を強める。
+- 案 A2: 新しい口 `revoke_principal_credentials_with_notice` を足し、既存の口は残す。
+- A1 を推す理由: 弱い口と強い口が並ぶと呼び出し側が弱い方を選びうる。A1 は署名を変えないが意味は強くなり、既存の実装は新しい契約テストに落ちうる。3/8 で `!` と変更記録（`LIB-12`）を要する。
+
+### (B) 本人の全セッションの失効（`AUDB-47`・`SESS-28`）
+
+```rust
+// RevocationStore（仮称。既存の仮称は Session::revoke_others）
+fn revoke_principal_sessions_with_notice(
+    &self,
+    rec: Recorded<PrincipalSessionsRevocation>,
+) -> Result<(), StoreError>;
+
+// PrincipalSessionsRevocation::new(principal: PrincipalId, keep_session: Option<SessionId>, at_ms: i64)
+// 欄は private。Debug は値を出さない。
+```
+
+- 対象（仮置き）: その本人の未失効のセッションのうち `keep_session` 以外と、それらに属する系列（厳しい側）。登録は変えない。
+- 通知は、失効したセッションの `sid` の行ごとに付ける。
+- 対象が 0 件（2 回目の呼び出しを含む）でも `Ok(())` で、通知は二重にしない。
+- 未知の本人は `Rejected` で何も変えない（`revoke_principal_with_notice` に揃える）。
+- `keep_session` が本人の未失効のセッションでないときは無視し、全件を失効させる（失効を多くする側。認証手段の口と同じ形）。
+- `keep_session` は本人で絞った後に除外する。他の本人のセッションを残す手段にしない。
+- 置き場は `RevocationStore`。通知の記録を伴う口を 1 つの trait に集める既存の方針（`AUDB-62`）による。通知だけを単独で記録する口は足さない。
+
+### (C) 本人のセッションの一覧（`AUDB-47`・`SESS-28` の前提）
+
+```rust
+// SessionStore（仮称）
+fn list_principal_sessions(
+    &self,
+    principal: &PrincipalId,
+    current: Option<&SessionId>,
+    now_ms: i64,
+) -> Result<Vec<PrincipalSessionSummary>, StoreError>;
+```
+
+- 要約の欄: `created_at_ms`・`auth_time_ms`・`last_active_at_ms`・`expires_at_ms`・`is_current: bool`。
+- セッション値・`SessionId`・ハッシュは返さない（`SESS-2`・`SESS-3`・`SECR-23`）。
+- 読み取りだけで、未失効かつ `now_ms < expires_at` の行を返す（`AUDB-16`）。
+- 未知の本人は `Ok(vec![])`（`list_credentials` と同じ形。`THRT-25`）。
+- 並び順は保証しない（未決）。
+- 一覧の結果を (B) の入力にしない。一覧を読んでから失効を書く 2 往復の形を作らない（`AUDB-2`）。
+- 個別の失効に使う識別子は未決（経路の名前は `D-2026-10-17-54` で持ち越し）。
+
+### (D) passkey の削除から全セッションの失効まで（`SESS-33`・`AGCR-41`）
+
+- 既存の `revoke_credential_with_notice` の署名は変えない。
+- 失効したセッションに属する系列も同じ単位で失効させるかを、5/8 で決める論点として置く。厳しい側の仮置きは「含める」。
+
+### 共通の契約（どの口も同じ。ID で引く）
+
+- 引数は `Recorded<…>` で受け、種別は `ChangeKind::Revocation`（`HOST-11`・`HOST-12`）。
+- 1 つのトランザクションで完結させ、トランザクションを外に出さない（`AUDB-2`・`AUDB-3`・`DPOL-37`）。
+- 時刻は引数だけ（`AUDB-16`）。
+- 成否不明は `Unknown`（`AUDB-28`）、拒否は再試行しない（`AUDB-30`）、DB の誤りを運ばない（`AUDB-5`）。
+- 既定の実装は置かない（`HOST-23`）。
+- 通知の `jti` は通知ごとに一意で、再送で変えない（`RVPG-8`）。
+- 本人単位の口は他の本人の行を変えない（3/8 の受け入れ条件）。
+
+## 1/8 節 3: 系列と本人の結び付き（未決。決める人は利用者）
+
+並べるだけで決めない。
+
+- (i) 系列はセッション（認可コードの交換の `sid`）か登録に属し、本人へはそれを経由して辿る。
+- (ii) 系列に本人を直接持たせる。
+- (iii) その両方。
+
+選択肢ごとに、`TASK-589`（グラントの結び付け）・`TASK-609`（失効したセッションの系列の回転が 0 件。`OPRV-23`・`OPRV-24`）・`TASK-378` との関係と、他の本人に及ばないことの試験のしやすさを、3/8 の着手前に比べる。
+(ii) は試験が書きやすいが、列と移行が増える。(i) は列が増えないが、結び付きが欠けた系列を見落とす危険がある。(iii) は両方の欠点を持つが、不整合を試験で検知できる。
+3/8 は、この点が決まるまで系列の部分を完了にできない。
+
+## 1/8 節 4: 通知の数え方（仮置きと未決）
+
+- セッションは `sid` の行ごと、登録は登録ごとに数える（既存の形）。
+- 系列について、所属するセッション・登録の通知とは別に 1 件積むか（再利用の経路 `AUDB-18` は系列ごとに 1 件）は未決。
+- 少なくとも 1 回の配送で `jti` による冪等が前提（`AUDB-23`）なので、重複は安全側。通知の無い失効が 0 件であることを優先する。
+
+## 1/8 節 5: 失敗の注入点の下書き（6/8・7/8 向け）
+
+- 注入点: セッションの更新の後／系列の更新の後／登録の更新の後／記録の後／outbox の後・commit の前。
+- 期待: 一部だけが失効した状態も、通知だけが残る状態も 0 件。
+- 既存の注入の形に揃えるかは 6/8 で決める。
+
+## 1/8 節 6: 仮称の対応表
+
+| spec 側の仮称 | 下書き |
+| --- | --- |
+| `RevocationStore::revoke_user` | (A)（案 A1 なら既存の `revoke_principal_with_notice` の強化） |
+| `Revoker::revoke_user_all` | (A) と (B) の組（実行は組込み先。本体は契約の口まで） |
+| `Session::revoke_others` | (B) |
+| `AgentRegistrationStore::revoke_all_for_principal` | (A) の登録の部分 |
+
+最終の名前は人が付ける。
+
+## 1/8 節 7: 段との対応と人が決める点
+
+| 段 | 受け持つ下書き |
+| --- | --- |
+| 2/8（#1477） | (B)・(C) |
+| 3/8（#1478） | (A) の系列と登録。他の本人に及ばないこと |
+| 4/8（#1479） | 確定と通知の同時性（節 4） |
+| 5/8（#1480） | (D)。保持の形は `TASK-234` に委ねる |
+| 6/8（#1481） | 節 5 の注入 |
+| 7/8（#1482） | 通知だけが残る状態が 0 件 |
+| 8/8（#1483） | 一式の実行と `RVPG-1`〜`RVPG-6` への対応づけ |
+
+未決（決める人はすべて利用者）:
+
+- A1 と A2 のどちらにするか。
+- (B) の置き場、未知の本人と `keep_session` の扱い。
+- 一覧の欄・並び順・個別の失効の識別子。
+- 系列の結び付き（節 3）。
+- 系列の通知を別に数えるか（節 4）。
+- (D) で系列を含めるか。
+- 既存の `SessionStore` の失効 2 操作の扱い（`TASK-376`）。
+
+## 実行の結果（事実。合否の判定ではない）
+
+- 変更は本ファイルだけで、Rust のソースと `Cargo.toml` は変えていない。cargo の build・test・lint は対象外で未実行。
+- 本記録の合格を `AUDB-47` などの充足の根拠にしない。
