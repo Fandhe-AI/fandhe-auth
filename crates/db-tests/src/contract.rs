@@ -5,7 +5,7 @@
 //! - 一度だけの消費の同時呼び出しの枠は [`consume_once`]（AUDB-15。判定は `judge_exactly_one`、M7-1 の検知は adapter-pg の複数プロセスの試験と `tests/mutation/consume_once_m7_1.rs`）。
 //! - 渡す時刻で期限を判定する契約の試験の枠は [`expiry_boundary`]（AUDB-16。境界の判定は 5/8、変異 M8-1 は 6/8）。
 //! - 同じ refresh を同時に出す枠は [`token::concurrent`]（AUDB-19。判定は 5/8）。
-//! - DB の型の往復の枠は [`type_roundtrip`]（AUDB-36。変異 M21-2 と表への登録は 8/8）。
+//! - DB の型の往復の枠と表は [`type_roundtrip`]（AUDB-36。表は `type_roundtrip::cases`、M21-2 の検知は `tests/mutation/type_roundtrip_m21_2.rs` と adapter-pg の `type_roundtrip_pg`）。
 //! - 試験の道具（[`crate::runner`]）とは別に置く。`#[cfg(test)]` の項目を本体から参照しない（AUDB-81）。
 
 pub mod audit;
