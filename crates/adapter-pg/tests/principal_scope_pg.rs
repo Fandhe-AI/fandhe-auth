@@ -1,4 +1,5 @@
 //! 本人単位の失効の範囲（系列・登録・他の本人。AUDB-47）と通知・記録・途中失敗の注入の契約ケースを PostgreSQL 参照実装に流す（TASK-608 3/8〜6/8）。Docker が要るので `#[ignore]`。
+//! 8/8: 5 つの表を一式で流す（`principal_revocation_suite_passes_on_postgres`）。
 //! 参照実装での合格で、組込み先の合格にも `AUDB-47` の確定にも数えない（ACPT-7）。系列と本人の結び付けは仮置きの (i) の形で、決める人は利用者。
 //! 試験の数値は要件の値ではない（AUDB-23）。失敗の文に ID・セッション値・`jti` を出さない（SECR-23〜27）。
 
@@ -757,4 +758,61 @@ async fn sessions_and_credential_injection_leave_no_rows_on_postgres() {
     }
     pool.close().await;
     running.stop().expect("stops");
+}
+
+// 8/8: 5 つの表を一式で流す。
+const SUITE_IDS: [&str; 21] = [
+    "AUDB-47/principal-lineages",
+    "AUDB-47/principal-sessions-lineages",
+    "AUDB-47/revoked-owner-lineage",
+    "AUDB-47/revoked-keep-lineage",
+    "AUDB-47/agent-lineage",
+    "AUDB-47/session-lineage",
+    "AUDB-47/credential-lineages",
+    "AUDB-47/principal-notices",
+    "AUDB-47/principal-sessions-notices",
+    "AUDB-47/revoked-owner-notices",
+    "AUDB-47/revoked-keep-notices",
+    "AUDB-47/credential-delete-all-sessions",
+    "AUDB-47/credential-delete-twice",
+    "AUDB-47/credential-delete-rejected",
+    "AUDB-47/principal-injection",
+    "AUDB-47/principal-sessions-injection",
+    "AUDB-47/credential-delete-injection",
+    "AUDB-47/notice-only-principal",
+    "AUDB-47/notice-only-principal-sessions",
+    "AUDB-47/notice-only-credential-delete",
+    "AUDB-47/notice-only-rejected",
+];
+
+/// 表ごとに新しい DB へ流し、全報告を ID で照らす。各 ID がちょうど 1 回流れ、不合格が 0 件であること。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn principal_revocation_suite_passes_on_postgres() {
+    let mut reports = Vec::new();
+    for table in 0..5u8 {
+        let (running, pool) = start().await;
+        let make = || Store::new(&pool);
+        let report = match table {
+            0 => run_cases("adapter-pg", make, &principal_scope_cases()).await,
+            1 => run_cases("adapter-pg", make, &principal_notice_cases()).await,
+            2 => run_cases("adapter-pg", make, &credential_delete_cases()).await,
+            3 => run_cases("adapter-pg", make, &principal_injection_cases()).await,
+            _ => run_cases("adapter-pg", make, &principal_notice_only_cases()).await,
+        };
+        reports.push(report);
+        pool.close().await;
+        running.stop().expect("stops");
+    }
+    for id in SUITE_IDS {
+        let n = reports
+            .iter()
+            .flat_map(|r| r.outcomes.iter())
+            .filter(|o| o.id == id)
+            .count();
+        assert_eq!(n, 1, "case {id} not executed exactly once");
+    }
+    let executed: usize = reports.iter().map(|r| r.executed()).sum();
+    assert_eq!(executed, SUITE_IDS.len(), "unexpected extra cases");
+    assert_eq!(reports.iter().map(|r| r.failed()).sum::<usize>(), 0);
 }
