@@ -40,14 +40,17 @@ const LIST: &str = "SELECT c.credential_id, c.name, c.sign_count FROM credential
 const FIND_BY_HANDLE: &str = "SELECT principal_id FROM principal_handles WHERE handle = $1 LIMIT 2";
 
 /// カウンタの更新。本人と ID の一致と「保存値 < 新しい値」を WHERE で 1 文にする。
+/// 失効の印のある認証手段は更新に当たらない（AUDB-54。拒否の理由は区別しない）。
 /// 0 と 0 だけは行の版を書くが値は変わらない。同時の更新は再評価され、保存値は減らない（PKEY-31）。
 const UPDATE_SIGN_COUNT: &str = "UPDATE credentials SET sign_count = $3 \
     WHERE credential_id = $1 AND principal_id = $2 \
-    AND (sign_count < $3 OR (sign_count = 0 AND $3 = 0))";
+    AND (sign_count < $3 OR (sign_count = 0 AND $3 = 0)) \
+    AND NOT EXISTS (SELECT 1 FROM credential_revocations r WHERE r.credential_id = credentials.credential_id)";
 
-/// 名前の変更。本人と ID の一致だけを条件にし、同じ名前への変更も 1 行に当たる。
-const RENAME: &str =
-    "UPDATE credentials SET name = $3 WHERE credential_id = $1 AND principal_id = $2";
+/// 名前の変更。本人と ID の一致と失効の印が無いことを条件にし、同じ名前への変更も 1 行に当たる。
+const RENAME: &str = "UPDATE credentials SET name = $3 \
+    WHERE credential_id = $1 AND principal_id = $2 \
+    AND NOT EXISTS (SELECT 1 FROM credential_revocations r WHERE r.credential_id = credentials.credential_id)";
 
 pub(crate) const INSERT: &str =
     "INSERT INTO credentials (credential_id, principal_id) VALUES ($1, $2)";
