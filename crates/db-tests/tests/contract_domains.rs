@@ -944,6 +944,13 @@ fn auth_code_binding_mismatch_table_has_two_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
+fn auth_code_grant_reflection_table_has_one_case_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::auth_code::grant_reflection_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
+}
+
+#[test]
 fn recovery_code_table_has_three_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::recovery_code::cases());

@@ -210,6 +210,25 @@ spec の本文は写さず ID で引く。基準は pin 済みの spec の `287e
 
 ## 6/8（#1527）
 
+### 足したもの
+
+- 契約テスト（`crates/db-tests/src/contract/auth_code.rs`）: `grant_reflection_cases`。
+  - `AUDB-48/grant_reflection`: クライアント・`redirect_uri`・PKCE・scope・`auth_time` が全て異なる 2 つのコード（A・B）を発行し、B を先に、A を後に、全一致の提示で交換する。これを 100 回行う。各戻り値の 5 欄と `id` を欄ごとに発行時の値と比べ、失敗の理由には欄名・試行番号だけを出す。交換の後、発行物が 1 件ずつ有効に残ることも確かめる。
+- 偽の実装の試験（`crates/db-tests/tests/auth_code_grant_reflection.rs`）: 正しい版の合格と、9 種の壊れた版（scope を固定・scope の要素を落とす・`auth_time` をずらす・`auth_time` に交換時刻を使う・最後に発行した値を返す・別コードの `redirect_uri`・PKCE を 0 埋め・別のクライアント・保存しない）の検知。
+- 参照実装への統合試験（`crates/adapter-pg/tests/auth_code_contract_pg.rs`）: `grant_values_round_trip_through_exchange`。
+
+### 仮置き（人の確認待ち）
+
+- 「トークンへの反映」は、交換の戻り値のグラントの欄が発行時の値と一致することで読む。クレームの決め方は `token-claims.md` の行の担当で、ここでは決めない。
+- `auth_time` は発行時に固定する（T1。2/8 の仮置きのまま）。交換時に読む形（T2）に変わると期待も変わる。
+- scope は集合として比べる（順序の違いは検知しない）。名前・表の ID は仮。
+
+### 申し送り
+
+- 変異として `tests/mutation/` に正式に足すこと・全体の実行・`AUDB-48` への対応づけは 8/8（#1529）。
+- `nonce`・`state` の反映は未着手（保存の形が未決）。
+- 参照実装の合格は組込み先の合格に数えず、`AUDB-48`・`OPRV-23`・`OPRV-32` を確定にしない（`ACPT-7`・`CG-2`）。
+
 ## 7/8（#1528）
 
 ## 8/8（#1529）
