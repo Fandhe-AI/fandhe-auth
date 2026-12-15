@@ -128,6 +128,8 @@ impl ConsumeOnceTally {
     }
 
     /// 1 プロセスぶんの件数から作る（別プロセスの行の取り込み用）。
+    ///
+    /// `proc_no >= PROCESSES` のときは確保せず、`failed` に 1 件足した空の集計を返す（合格と読ませない。AUDB-6）。
     pub fn for_process(
         proc_no: usize,
         calls: usize,
@@ -222,7 +224,7 @@ pub async fn race_consume_once<S: Sync>(
     op: impl for<'a> Fn(&'a S, usize, usize) -> StoreFuture<'a>,
 ) -> ConsumeOnceTally {
     let mut tally = ConsumeOnceTally::default();
-    if processes.is_empty() || per_process == 0 {
+    if processes.is_empty() || processes.len() > PROCESSES || per_process == 0 {
         tally.failed = 1;
         return tally;
     }

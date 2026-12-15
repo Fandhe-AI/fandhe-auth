@@ -101,13 +101,19 @@ fn consume_once_child() {
     }
     let stdin = std::io::stdin();
     let mut input = stdin.lock();
-    let mut line = String::new();
-    if input.read_line(&mut line).unwrap_or(0) == 0 {
+    let mut raw = String::new();
+    if input.read_line(&mut raw).unwrap_or(0) == 0 {
         return;
     }
-    let f: Vec<&str> = line.split_whitespace().collect();
+    // SECR-23・SECR-10: パスワードの hex を含む行は検証の前に包む（panic でもゼロ化される）。
+    let line = SecretString::new(raw);
+    let f: Vec<&str> = line.expose().split_whitespace().collect();
     assert_eq!(f.len(), 7, "child config");
-    let text = |i: usize| String::from_utf8(unhex(f[i]).expect("hex")).expect("utf8");
+    // 変換の失敗は固定の文言だけで落とす（FromUtf8Error の Debug に生バイト列が出るため。SECR-23）。
+    let text = |i: usize| {
+        let bytes = unhex(f[i]).unwrap_or_else(|| panic!("child config: hex"));
+        String::from_utf8(bytes).unwrap_or_else(|_| panic!("child config: utf8"))
+    };
     let (host, user, dbname) = (text(0), text(2), text(3));
     let password = SecretString::new(text(4));
     let port: u16 = f[1].parse().expect("port");
@@ -115,7 +121,7 @@ fn consume_once_child() {
     let conns: u32 = f[6].parse().expect("connections");
     // SECR-10・SECR-22: パスワードの hex を含む設定の行は、使い終えたら包んで破棄する。
     drop(f);
-    drop(SecretString::new(line));
+    drop(line);
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -291,8 +297,10 @@ impl ConsumeProcess {
                 }
             }
             if let Ok(exit) = self.handle.wait_exit(Duration::ZERO) {
-                // 読み取りスレッドが残りの出力を取り込むのを待ってから、もう一度だけ確かめる。
-                std::thread::sleep(Duration::from_millis(200));
+                // 読み取りスレッドが残りの出力を読み切る（EOF）のを join で待ってから、もう一度だけ確かめる。
+                if let Some(r) = self.reader.take() {
+                    r.join().expect("reader");
+                }
                 let st = self.state.lock().expect("state");
                 assert_eq!(st.errors, 0, "child reported an error: {what}");
                 if cond(&st) {
