@@ -341,6 +341,68 @@ crate 内（`pub(crate)`）にとどめた。置き場と公開の判断（1/10 
 
 ## 9/10 契約テスト（#5694）
 
+検査関数 `check` を 1 つ置き、本物（代替アダプターの上の `SnapshotObserver`）に当てて違反 0 を、変異に当てて出るべき違反だけを見る
+（空の検査にしない。`HOST-24`）。期待は本番の実装から導かず、リテラルで持つ。名前・置き場は全て仮称〔提案〕。
+
+### 作ったもの
+
+| 場所 | 中身 |
+| --- | --- |
+| `crates/core/src/status_observer/fake.rs`（`#[cfg(test)]`） | `MemoryStatusSource`（3 つの口の結果の差し替え・段ごとの門・呼び出し数・実行中の数と最大値）、`StepClock`、`SwitchSink`（結果を実行時に切り替え、`Ok` を返した分だけ保管） |
+| `crates/core/src/status_observer/contract_tests.rs`（`#[cfg(test)]`） | 試験用の窓 `Subject`、`check`、本物への適用、変異 15 件 |
+
+### ケースと試験の対応
+
+| 出典 | ケース | 違反 |
+| --- | --- | --- |
+| `RVPG-62` (a) | `a-fail-*`・`a-delay-*`・`a-block-*`・`a-before-first-probe`（`observe` を 100 回呼び、状態の口の呼び出しの増分が 0） | `ObserveCalledPort` |
+| `RVPG-62` (b)(c)(d)(i) | `b-db-*`・`c-pending`・`d-unreachable-*`・`i-revocation` | `WrongDbState`・`WrongPending`・`StaleValueReturned`・`WrongRevocation` |
+| `RVPG-62` (h) | `h-probe-concurrency`（実行中の最大が 1）・`h-observe-many`（8 スレッドの `observe` が全て返る） | `ConcurrentProbe`・`ObserveDidNotReturn` |
+| `RVPG-62` (e)・`AVLB-39` (a)(b) | `e-halt-*`（`HaltReason` の 4 値） | `HaltMismatch` |
+| `AVLB-39` (c) | `avlb-c-resend-*`（送出失敗 3 種の後、成功後の `probe` で開始が 1 件） | `HaltDroppedOnSendFailure`・`EventLost`・`RepeatedEvent` |
+| `AVLB-39` (d) | `avlb-d-repeat`（同じ状態の繰り返しで開始・終了が各 1 件） | `RepeatedEvent` |
+| `RVPG-62` (f)・`AVLB-39` (e)(f) | `f-instances`・`f-restart` | `InstanceCoupled`・`SameInstanceId` |
+| `RVPG-62` (g) | 6/10 の試験が持つ（ここでは作り直さない） | - |
+| `RVPG-62` (j) | 7/10 の試験が持つ（ここでは作り直さない） | - |
+
+### 変異
+
+| 変異 | 出る違反 |
+| --- | --- |
+| `observe` が毎回・DB が `Ok` でないとき・最初の `probe` の前だけ、状態の口を呼ぶ（3 件） | `ObserveCalledPort`（場合の集合はリテラルで照合） |
+| 届かない間に前の件数を持ち越す | `StaleValueReturned` |
+| `probe` の同時実行を許す | `ConcurrentProbe` |
+| 停止を隠す | `HaltMismatch`・`HaltDroppedOnSendFailure` |
+| 同じ状態の繰り返しを新しい遷移にする | `RepeatedEvent` |
+| 送出の失敗を成功とみなして捨てる | `EventLost` |
+| インスタンス ID を固定する／停止の状態をインスタンス間で共有する | `SameInstanceId`／`InstanceCoupled` |
+| 送出失敗で停止の状態を戻す | `HaltDroppedOnSendFailure` |
+| 並行の `observe` が止まる | `ObserveDidNotReturn` |
+| DB の状態・件数・失効の欄の誤り（3 件） | `WrongDbState`・`WrongPending`・`WrongRevocation` |
+
+全ての違反の種別が少なくとも 1 つの変異で出ること、変異が 15 件以上あることを試験する。
+
+### 数える対象の範囲
+
+数えたのは `StatusSource` の 3 つの口の呼び出し（future を作った時点）だけで、`NoticeOutbox`（`RVPG-60`）の未配送の件数ではない。
+件数は代替アダプターが返す値である。
+
+### 限界
+
+- 停止は `report_halted`・`report_running` からだけ起こす。`ORST-17` の状態を作る判定は core に無い（1/10 の 5 章 5）。
+  `AVLB-39` (a) の「再適用と世代の同期で再開」は、遷移の口で表した代わりの形である。
+- 「送出に失敗しても発行の成功が 0 件」は、発行の経路が結線されていないため、停止の状態が戻らないことでしか確かめていない。
+- 受け手の重複除去は試験の中の参照の実装で、重複の違反（同じ（ID・連番）の複数件）は直接の単体試験（`receiver_dedup_counts_by_instance_and_sequence`）で見る。
+- 秘密を含む記録が 0 件であることは、8/10 の `host13_debug_of_halt_event_shows_only_the_name` と、違反が値を持たない形で見ている。
+- `ORST-17`・`ORST-23` の 2026-12-12 の追記は根拠にしていない。
+- 〔モック〕の単体試験で、通ることは `RVPG-62`・`AVLB-39` を満たしたことも確定にしたことも意味しない（CG-2・`ACPT-7`）。
+
+### 未決（人が決める）
+
+- 代替アダプター・窓・変異の名前と置き場（仮称）。
+- 遅延・遮断を段の門と future の drop で表したこと（Claude の選択）。
+- 新しいインスタンスを seed の差で表したこと。実際の `Rng` で ID が互いに異なることは `HOST-2` の範囲である。
+
 ## 10/10 使い方の文書（#5695）
 
 ## 判定（人が記入。AI は埋めない）

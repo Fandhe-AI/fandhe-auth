@@ -12,7 +12,7 @@
 //!
 //! 発行の停止の開始・終了のイベントの欄は `HaltEventDetail`（8/10）。送出と再送は `probe.rs`。
 //!
-//! 作らないもの: 停止の判定と、誰が停止の状態を書くかの結線（1/10 の 5 章 5。未決）。契約テストは後の段（#5694・#5695）。
+//! 作らないもの: 停止の判定と、誰が停止の状態を書くかの結線（1/10 の 5 章 5。未決）。契約テストと代替アダプターは `contract_tests`・`fake`（9/10）、使い方の文書は 10/10。
 //! 世代と版の中身の形は未決で、人が決める。既定の実装つきのメソッドを置かない（`HOST-23`）。
 //!
 //! 状態: module 名・型の名前・置き場は仮称・提案で、人の確認待ち。公開は `InstanceId` と `HaltEventDetail`（読み取りは 2 つ）だけで、
@@ -391,6 +391,10 @@ pub(crate) trait AuthStatusObserver: Send + Sync {
 mod probe;
 mod timing;
 
+#[cfg(test)]
+mod contract_tests;
+#[cfg(test)]
+mod fake;
 #[cfg(test)]
 mod halt_event_tests;
 #[cfg(test)]
