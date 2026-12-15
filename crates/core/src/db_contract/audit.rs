@@ -195,9 +195,60 @@ audit_bytes_id!(
 audit_bytes_id!(
     /// 内部の認証イベント ID（発行ごと。仮称）。外へ出さない（AAUD-42）。
     ///
-    /// sector ごとの値は持たない（AAUD-4・TASK-478）。
+    /// sector ごとの値は [`AuditSectorAuthnEventId`] に持ち、対は [`AuditAuthnEventPair`]（AAUD-4・TASK-478）。
+    /// 単位は AAUD-2 の根拠の構成による「発行ごと」で、CLM-31 の単位とは並べて読む。この型は単位を縛らない。
     AuditAuthnEventId
 );
+audit_bytes_id!(
+    /// 発行した sector ごとの認証イベントの値（仮称。AAUD-4・CLM-31）。
+    ///
+    /// sector に属さないクライアントにも、そのクライアント単位の値がある。導出は持たない
+    /// （導出は CLM-31 を実装する側の担当。暗号は core に書かない。DPOL-47・LIB-21）。
+    /// 外へ返す応答に何を出すかは AAUD-42・TASK-493 が決める。
+    AuditSectorAuthnEventId
+);
+
+/// 内部の認証イベント ID と sector ごとの値の対（仮称。AAUD-4）。
+///
+/// 両方を必須の引数で作り、片方だけの値は作れない。欄・口の名前はクレーム名から取らない（TASK-14）。
+/// 発行の記録（[`AuditIssuance`]）への組み込みは TASK-478 2/4。型を置いただけで AAUD-4 を満たしたことにはならない（ACPT-7）。
+///
+/// ```
+/// use fandhe_auth_core::db_contract::{AuditAuthnEventId, AuditAuthnEventPair, AuditSectorAuthnEventId};
+/// let p = AuditAuthnEventPair::new(
+///     AuditAuthnEventId::new(vec![1]).unwrap(),
+///     AuditSectorAuthnEventId::new(vec![2]).unwrap(),
+/// );
+/// assert_eq!(p.internal().as_bytes(), [1]);
+/// assert_eq!(p.sector().as_bytes(), [2]);
+/// ```
+///
+/// ```compile_fail
+/// use fandhe_auth_core::db_contract::{AuditAuthnEventId, AuditAuthnEventPair};
+/// let _ = AuditAuthnEventPair::new(AuditAuthnEventId::new(vec![1]).unwrap());
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditAuthnEventPair {
+    internal: AuditAuthnEventId,
+    sector: AuditSectorAuthnEventId,
+}
+
+impl AuditAuthnEventPair {
+    /// 内部の値と sector ごとの値から作る。
+    pub fn new(internal: AuditAuthnEventId, sector: AuditSectorAuthnEventId) -> Self {
+        Self { internal, sector }
+    }
+
+    /// 内部の認証イベント ID。
+    pub fn internal(&self) -> &AuditAuthnEventId {
+        &self.internal
+    }
+
+    /// sector ごとの値。
+    pub fn sector(&self) -> &AuditSectorAuthnEventId {
+        &self.sector
+    }
+}
 
 /// トークンの発行・更新の記録が持つ 3 項目の組（クライアント ID・`sid`・認証イベント ID。仮称。AAUD-2）。
 ///
@@ -409,6 +460,33 @@ mod tests {
         assert!(AuditKind::new("a-b").is_none());
         assert!(AuditDetail::new("bad_code").is_some());
         assert!(AuditDetail::new("Bad").is_none());
+    }
+
+    #[test]
+    fn sector_event_rejects_empty() {
+        assert!(AuditSectorAuthnEventId::new(Vec::new()).is_none());
+    }
+
+    #[test]
+    fn pair_holds_both_values() {
+        let p = AuditAuthnEventPair::new(
+            AuditAuthnEventId::new(vec![1, 2]).unwrap(),
+            AuditSectorAuthnEventId::new(vec![3]).unwrap(),
+        );
+        assert_eq!(p.internal().as_bytes(), [1, 2]);
+        assert_eq!(p.sector().as_bytes(), [3]);
+    }
+
+    #[test]
+    fn pair_debug_hides_values_and_fixes_item_names() {
+        let p = AuditAuthnEventPair::new(
+            AuditAuthnEventId::new(vec![0xAB, 0xCD]).unwrap(),
+            AuditSectorAuthnEventId::new(vec![0xEF]).unwrap(),
+        );
+        assert_eq!(
+            format!("{p:?}"),
+            "AuditAuthnEventPair { internal: AuditAuthnEventId(..), sector: AuditSectorAuthnEventId(..) }"
+        );
     }
 
     #[test]
