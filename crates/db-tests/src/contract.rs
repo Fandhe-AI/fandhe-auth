@@ -2,10 +2,12 @@
 //!
 //! - 契約の操作を呼び、戻り値だけで合否を決める。ケースの id は `ADB-N`、または根拠の行を引く `AUDB-N/<名前>`。
 //! - 表への登録は各領域の TASK が行う（今あるのは auth_code（`auth_code::cases`・`auth_code::session_validity_cases`）・credential（`credential::lifecycle::lifecycle_cases` の一連と `credential::counter_race::counter_race_cases` の競合を含む）・device_request・invitation・recovery_code・audit の追記（`audit::append_cases`）・audit の失敗の監査（`audit::failure_cases`）・revocation の outbox の貸出（`outbox_lease_cases`）・revocation の失効と通知の原子性（`revocation::notice::notice_cases`）・session の接続 ID の失効（`session::connection_revocation_cases`・`session::lineage_revocation_cases`）・signing_key・token の回転（`token::rotation_cases`）と失敗の注入・連鎖（`token::injection_cases`）と再利用の検知（`token::reuse_cases`）・webauthn_state）。0 件の表は実測なしで、契約の充足の根拠にしない（AUDB-6）。
+//! - 一度だけの消費の同時呼び出しの枠は [`consume_once`]（AUDB-15。判定と変異は後続）。
 //! - 試験の道具（[`crate::runner`]）とは別に置く。`#[cfg(test)]` の項目を本体から参照しない（AUDB-81）。
 
 pub mod audit;
 pub mod auth_code;
+pub mod consume_once;
 pub mod credential;
 pub mod device_request;
 pub mod external;
