@@ -393,6 +393,14 @@ impl IssuanceStore for Unit {
     ) -> impl std::future::Future<Output = Result<bool, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
+    fn issued_clients_of_principal(
+        &self,
+        _: &fandhe_auth_core::db_contract::PrincipalId,
+    ) -> impl std::future::Future<
+        Output = Result<Vec<fandhe_auth_core::db_contract::IssuedClientId>, StoreError>,
+    > + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
 }
 impl ExternalStore for Unit {
     fn put_connection_registration(

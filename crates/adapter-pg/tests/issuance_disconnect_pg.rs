@@ -325,6 +325,17 @@ impl IssuanceStore for M15Store {
         let request_id = request_id.clone();
         async move { store.issuance_exists(&request_id).await }
     }
+
+    fn issued_clients_of_principal(
+        &self,
+        principal: &fandhe_auth_core::db_contract::PrincipalId,
+    ) -> impl std::future::Future<
+        Output = Result<Vec<fandhe_auth_core::db_contract::IssuedClientId>, StoreError>,
+    > + Send {
+        let store = PgIssuanceStore::new(self.reconnect.clone());
+        let principal = principal.clone();
+        async move { store.issued_clients_of_principal(&principal).await }
+    }
 }
 
 /// 変異 M15-1 を相 A に当てる。狙いの項目だけが落ち、ハーネスの不調が検知に化けないことも確かめる。

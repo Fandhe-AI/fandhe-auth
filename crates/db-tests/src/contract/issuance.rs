@@ -1,4 +1,4 @@
-//! 領域「冪等な発行」の契約テストの本体（TASK-604。AUDB-28）。
+//! 領域「冪等な発行」の契約テストの本体（TASK-604・TASK-615 3/6。AUDB-28・AUDB-67）。
 //!
 //! 判定は戻り値だけで行う。行数の確認は参照実装の試験が持つ。
 
@@ -8,6 +8,7 @@ use fandhe_auth_core::db_contract::{
     PrincipalClientIssuance, PrincipalId,
 };
 
+// 引く操作（TASK-615 3/6）は本人 0xA4〜0xA6・クライアント 0xC4〜0xC6・要求 ID の末尾 20〜24 を使う。
 // 変異 M15-1 の模擬は `tests/mutation/issuance_m15_1.rs`、PG への当て方は adapter-pg の `issuance_disconnect_pg.rs`。
 // 成否不明（3/6）と切断（5/6）は故障を注入できないため、参照実装の試験（`issuance_pg.rs`・`issuance_disconnect_pg.rs`）で確かめる。
 /// 冪等な発行の契約のケース表。
@@ -24,6 +25,10 @@ pub fn cases<S: IssuanceStore>() -> Vec<Case<S>> {
         Case {
             id: "AUDB-67/record-same-pair",
             run: record_same_pair::<S>,
+        },
+        Case {
+            id: "AUDB-67/read-own-records",
+            run: read_own_records::<S>,
         },
     ]
 }
@@ -145,6 +150,58 @@ fn record_same_pair<S: IssuanceStore>(store: &S) -> CaseFuture<'_> {
             if store.issue_with_request_id(new).await != Ok(IssuanceOutcome::Issued) {
                 return Err((*msg).to_string());
             }
+        }
+        Ok(())
+    })
+}
+
+/// 引く操作（AUDB-67・RVPG-25）: 本人の記録のクライアントだけを返し、他の本人の行を含まず、重複も無く、
+/// 記録の無い本人は空。引いても行は変わらない。比較は集合で、並び順に依らない。`Err` は不合格に数える（AUDB-6）。
+fn read_own_records<S: IssuanceStore>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let (p, q, r) = (
+            PrincipalId::new(vec![0xA4; 16]).ok_or("principal")?,
+            PrincipalId::new(vec![0xA5; 16]).ok_or("principal")?,
+            PrincipalId::new(vec![0xA6; 16]).ok_or("principal")?,
+        );
+        let c4 = IssuedClientId::new(vec![0xC4; 16]).ok_or("client")?;
+        let c5 = IssuedClientId::new(vec![0xC5; 16]).ok_or("client")?;
+        let issues = [
+            issuance_for(20, 0xA4, 0xC4)?,
+            issuance_for(21, 0xA4, 0xC4)?,
+            issuance_for(22, 0xA5, 0xC5)?,
+            issuance_for(23, 0xA5, 0xC4)?,
+        ];
+        for new in &issues {
+            if store.issue_with_request_id(new).await != Ok(IssuanceOutcome::Issued) {
+                return Err("setup issue was not Issued".to_string());
+            }
+        }
+        for _ in 0..2 {
+            match store.issued_clients_of_principal(&p).await {
+                Ok(got) if got.len() == 1 && got[0] == c4 => {}
+                Ok(_) => return Err("own records were not exactly the own client".to_string()),
+                Err(_) => return Err("read of own records failed".to_string()),
+            }
+        }
+        match store.issued_clients_of_principal(&q).await {
+            Ok(got) if got.len() == 2 && got.contains(&c4) && got.contains(&c5) => {}
+            Ok(_) => {
+                return Err("records of another principal were not exactly its own".to_string());
+            }
+            Err(_) => return Err("read of another principal failed".to_string()),
+        }
+        match store.issued_clients_of_principal(&r).await {
+            Ok(got) if got.is_empty() => {}
+            Ok(_) => return Err("principal without records was not empty".to_string()),
+            Err(_) => return Err("read of a principal without records failed".to_string()),
+        }
+        if store
+            .issue_with_request_id(&issuance_for(24, 0xA4, 0xC6)?)
+            .await
+            != Ok(IssuanceOutcome::Issued)
+        {
+            return Err("issue after reads was not Issued".to_string());
         }
         Ok(())
     })

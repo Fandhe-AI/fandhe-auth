@@ -32,6 +32,7 @@ enum Drop {
 
 struct Mock {
     rows: Mutex<HashSet<Vec<u8>>>,
+    pairs: Mutex<HashSet<(Vec<u8>, Vec<u8>)>>,
     drop_next: Mutex<Drop>,
 }
 
@@ -39,6 +40,7 @@ impl Mock {
     fn new(d: Drop) -> Self {
         Self {
             rows: Mutex::new(HashSet::new()),
+            pairs: Mutex::new(HashSet::new()),
             drop_next: Mutex::new(d),
         }
     }
@@ -61,6 +63,12 @@ impl IssuanceStore for Mock {
                 .lock()
                 .unwrap()
                 .insert(issuance.request_id().as_bytes().to_vec());
+            if fresh {
+                self.pairs.lock().unwrap().insert((
+                    issuance.record().principal().as_bytes().to_vec(),
+                    issuance.record().client().as_bytes().to_vec(),
+                ));
+            }
             if d == Drop::AfterWrite {
                 Err(StoreError::Unknown)
             } else if fresh {
@@ -81,6 +89,21 @@ impl IssuanceStore for Mock {
             .lock()
             .unwrap()
             .contains(request_id.as_bytes())))
+    }
+
+    fn issued_clients_of_principal(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<Vec<IssuedClientId>, StoreError>> + Send {
+        let v = self
+            .pairs
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(p, _)| p.as_slice() == principal.as_bytes())
+            .filter_map(|(_, c)| IssuedClientId::new(c.clone()))
+            .collect();
+        std::future::ready(Ok(v))
     }
 }
 
@@ -235,4 +258,39 @@ fn client_id_rejects_empty_and_debug_hides_value() {
     let n = issuance(b"req-1");
     assert!(!format!("{n:?}").contains("34, 34"));
     assert_eq!(n.record().at_ms(), 1_000);
+}
+
+fn issuance_for(rid_b: &[u8], principal: u8, client: u8) -> NewIssuance {
+    NewIssuance::new(
+        IssuanceRequestId::new(rid_b.to_vec()).unwrap(),
+        PrincipalClientIssuance::new(
+            PrincipalId::new(vec![principal; 8]).unwrap(),
+            IssuedClientId::new(vec![client; 8]).unwrap(),
+            1_000,
+        ),
+    )
+}
+
+#[test]
+fn issued_clients_exclude_other_principals_and_unknown_is_empty() {
+    let m = Mock::new(Drop::None);
+    block_on(m.issue_with_request_id(&issuance_for(b"r1", 0x11, 0x21))).unwrap();
+    block_on(m.issue_with_request_id(&issuance_for(b"r2", 0x12, 0x22))).unwrap();
+    let p = PrincipalId::new(vec![0x11; 8]).unwrap();
+    let got = block_on(m.issued_clients_of_principal(&p)).unwrap();
+    assert_eq!(got, vec![IssuedClientId::new(vec![0x21; 8]).unwrap()]);
+    let unknown = PrincipalId::new(vec![0x99; 8]).unwrap();
+    assert!(
+        block_on(m.issued_clients_of_principal(&unknown))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn issued_clients_future_is_send() {
+    fn assert_send<T: Send>(_: &T) {}
+    let m = Mock::new(Drop::None);
+    let p = PrincipalId::new(vec![0x11; 8]).unwrap();
+    assert_send(&m.issued_clients_of_principal(&p));
 }
