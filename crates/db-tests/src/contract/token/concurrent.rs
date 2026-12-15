@@ -187,11 +187,10 @@ pub async fn present_once<S: TokenStore + RefreshSeed>(
             .map_err(|_| format!("parallel {label} trial {trial}: build failed"))?;
         futs.push(Box::pin(store.rotate_refresh(rec)));
     }
-    let mut tally = PresentTally {
-        presented: p.count(),
-        ..PresentTally::default()
-    };
+    let mut tally = PresentTally::default();
     for r in join_all(futs).await {
+        // 実際に完了した件数を数える（欠けた参加を合格にしない。AUDB-6）。
+        tally.presented += 1;
         match r {
             Ok(RefreshRotationOutcome::Rotated) => tally.rotated += 1,
             Ok(RefreshRotationOutcome::ReuseDetected) => tally.reuse_detected += 1,
