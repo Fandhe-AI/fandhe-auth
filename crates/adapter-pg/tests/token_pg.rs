@@ -1,10 +1,10 @@
 //! refresh の回転の PostgreSQL 参照実装の確認（TASK-594 2/6。AUDB-17）。Docker が要るので `#[ignore]`。
-//! 参照実装での合格で、組込み先の実装の合格に数えない（ACPT-7）。失効の通知は #780 の残り、失敗の注入は #779。
+//! 参照実装での合格で、組込み先の実装の合格に数えない（ACPT-7）。失効の通知は #780 の残り。失敗の注入の行の不変は 3/6（#779）。
 
 mod common;
 
 use common::{rand_secret, sha256};
-use fandhe_auth_adapter_pg::{PgTokenStore, install_token_schema};
+use fandhe_auth_adapter_pg::{PgTokenStore, RefreshFault, install_token_schema};
 use fandhe_auth_core::db_contract::{
     ChangeKind, NewRefresh, PresentedRefresh, Recorded, RefreshJti, RefreshRotation,
     RefreshRotationOutcome, Rejection, StoreError, TokenStore,
@@ -290,6 +290,61 @@ async fn rotation_is_one_transaction_hashed_and_uniformly_rejected() {
         ROTATED
     );
 
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 注入点ごとに 100 回: 失敗の後は 3 表とも変わらず（旧いものは未消費、新しいものも記録も無い）、同じ値で回転できる（AUDB-17）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn injection_leaves_no_partial_rows_on_postgres() {
+    let (running, pool) = start().await;
+    let store = PgTokenStore::new(pool.clone());
+    let points = [
+        RefreshFault::AfterConsume,
+        RefreshFault::AfterIssue,
+        RefreshFault::BeforeCommit,
+    ];
+    for (p, at) in points.into_iter().enumerate() {
+        for n in 0..100u32 {
+            let jti = |role: u8| {
+                let mut v = vec![p as u8, role, 0, 0];
+                v.extend_from_slice(&n.to_be_bytes());
+                v.extend_from_slice(&[0; 8]);
+                RefreshJti::new(v).expect("jti")
+            };
+            let (old, new) = (rand_secret(), rand_secret());
+            let first =
+                NewRefresh::new(jti(0), SecretString::new(old.clone()), 10_000).expect("refresh");
+            store.seed_refresh(&first).await.expect("seed");
+            let mk = || {
+                both(
+                    RefreshRotation::new(
+                        PresentedRefresh::new(SecretString::new(old.clone())).expect("presented"),
+                        NewRefresh::new(jti(1), SecretString::new(new.clone()), 20_000)
+                            .expect("refresh"),
+                        100,
+                    )
+                    .expect("rotation"),
+                )
+            };
+            let before = snapshot(&pool).await;
+            assert_eq!(
+                store.rotate_refresh_interrupted(mk(), at).await,
+                Err(StoreError::Unknown),
+                "{at:?} attempt {n}: not interrupted"
+            );
+            assert!(
+                snapshot(&pool).await == before,
+                "{at:?} attempt {n}: rows changed"
+            );
+            assert_eq!(
+                store.rotate_refresh(mk()).await,
+                ROTATED,
+                "{at:?} attempt {n}: retry failed"
+            );
+        }
+    }
     pool.close().await;
     running.stop().expect("stops");
 }

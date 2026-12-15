@@ -2,6 +2,7 @@
 //!
 //! 旧いものの条件付きの消費・新しいものの発行・記録を 1 トランザクションで書く。値は鍵なしの SHA-256 だけで保存する
 //! （SECR-1・SECR-4）。消費済みの再提示は、系列の失効と失効した jti の記録を同じトランザクションで確定して `ReuseDetected` を返す（AUDB-18）。失効の通知は #780 の残り（TASK-602）まで未充足。
+//! 失敗の注入は `fault-injection` feature（既定で無効）の `RefreshFault` で行う（#779）。
 //! 参照実装の合格は組込み先の合格に数えず、AUDB-17 を確定にしない（ACPT-7）。
 
 use std::fmt;
@@ -126,6 +127,20 @@ async fn seed_statements(
     expect_one(n)
 }
 
+/// 試験専用の失敗の注入点（仮称）。`fault-injection` feature（既定で無効）の build だけに現れ、
+/// 既定の build の公開面にも本番の操作経路にも入らない。この feature は検証を外さず、止めた誤りは
+/// 必ず rollback して `Unknown` で返す（DPOL-30〜32・CSRF-7 の対象外。試験は `tests/token_contract_pg.rs`）。
+#[cfg(feature = "fault-injection")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefreshFault {
+    /// 旧いものの消費の後。
+    AfterConsume,
+    /// 新しいものの発行の後。
+    AfterIssue,
+    /// 全部を書いた後、commit の直前。
+    BeforeCommit,
+}
+
 impl fmt::Debug for PgTokenStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("PgTokenStore(..)")
@@ -203,12 +218,36 @@ struct RotateArgs<'a> {
     next_expires: i64,
     kinds: &'a [&'static str],
     now_ms: i64,
+    #[cfg(feature = "fault-injection")]
+    stop: Option<RefreshFault>,
 }
 
-impl TokenStore for PgTokenStore {
-    fn rotate_refresh(
+/// 注入点に当たったら `Unknown` で止める（`fault-injection` の build だけ。`None` では何もしない）。
+#[cfg(feature = "fault-injection")]
+fn inject(a: &RotateArgs<'_>, at: RefreshFault) -> Result<(), StoreError> {
+    if a.stop == Some(at) {
+        Err(StoreError::Unknown)
+    } else {
+        Ok(())
+    }
+}
+
+impl PgTokenStore {
+    /// 試験専用（`fault-injection` feature）: `at` の位置で失敗させ、rollback の完了を待ってから `Unknown` を返す。
+    /// 契約の操作と同じ関数・同じ文を通る（文の写しを作らない）。
+    #[cfg(feature = "fault-injection")]
+    pub fn rotate_refresh_interrupted(
         &self,
         rotation: Recorded<RefreshRotation>,
+        at: RefreshFault,
+    ) -> impl std::future::Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
+        self.rotate_with(rotation, Some(at))
+    }
+
+    fn rotate_with(
+        &self,
+        rotation: Recorded<RefreshRotation>,
+        #[cfg(feature = "fault-injection")] stop: Option<RefreshFault>,
     ) -> impl std::future::Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
         let pool = self.pool.clone();
         let (change, records) = rotation.into_parts();
@@ -228,6 +267,8 @@ impl TokenStore for PgTokenStore {
                 next_expires,
                 kinds: &kinds,
                 now_ms,
+                #[cfg(feature = "fault-injection")]
+                stop,
             };
             let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
             // どの誤りでも rollback の完了を待ってから返す。drop だけに任せない。
@@ -242,6 +283,19 @@ impl TokenStore for PgTokenStore {
             tx.commit().await.map_err(|e| classify_sqlx(&e))?;
             Ok(outcome)
         }
+    }
+}
+
+impl TokenStore for PgTokenStore {
+    fn rotate_refresh(
+        &self,
+        rotation: Recorded<RefreshRotation>,
+    ) -> impl std::future::Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
+        self.rotate_with(
+            rotation,
+            #[cfg(feature = "fault-injection")]
+            None,
+        )
     }
 }
 
@@ -272,6 +326,8 @@ async fn rotate_statements(
         }
         _ => return Err(StoreError::Unknown),
     };
+    #[cfg(feature = "fault-injection")]
+    inject(a, RefreshFault::AfterConsume)?;
 
     // 文 2: 新しいものの発行（同じ系列）。
     let n = sqlx::query(INSERT_TOKEN)
@@ -284,6 +340,8 @@ async fn rotate_statements(
         .map_err(|e| classify_sqlx(&e))?
         .rows_affected();
     expect_one(n)?;
+    #[cfg(feature = "fault-injection")]
+    inject(a, RefreshFault::AfterIssue)?;
 
     // 文 3: 記録。回転は発行にあたる。
     for kind in a.kinds.iter().filter(|k| **k == "issuance") {
@@ -297,6 +355,8 @@ async fn rotate_statements(
             .rows_affected();
         expect_one(n)?;
     }
+    #[cfg(feature = "fault-injection")]
+    inject(a, RefreshFault::BeforeCommit)?;
     Ok(RefreshRotationOutcome::Rotated)
 }
 
