@@ -2,7 +2,7 @@
 //!
 //! 開始・完了とも 1 つの明示トランザクションで、失敗したら使用済みの印を含む全部が戻る。
 //! 参照実装の合格は組込み先の合格に数えず、AUDB-54・LIFE-30〜LIFE-33 の確定にもならない（ACPT-7）。
-//! 各段の失敗の注入は 3/6、復旧セッションでの再試行の正式な試験は 4/6 の範囲。
+//! 完了の各段の後の失敗の注入は `fault-injection` feature 限定（3/6）。再試行の正式な試験は 4/6 の範囲。
 
 use std::fmt;
 
@@ -18,6 +18,66 @@ use crate::recovery_code::{
 };
 use crate::revocation::{Tx, install_revocation_schema, kinds_of, revoke_principal_in};
 use crate::session::session_id_sha256;
+
+/// 試験専用の完了の失敗の注入点（仮称）。`fault-injection` feature（既定で無効）の build だけに現れ、
+/// 既定の build の公開面にも本番の操作経路にも入らない。検証を外さず、止めた誤りは必ず rollback して
+/// `Unknown` で返す（DPOL-30〜32・CSRF-7 の対象外）。C と F は 1 かたまりの文なので 1 点。
+#[cfg(feature = "fault-injection")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryFault {
+    /// 復旧セッションの使用済み化（H）の後。
+    AfterMarkUsed,
+    /// 旧い passkey の全削除（D）の後。
+    AfterRevokeCredentials,
+    /// 新しい passkey の登録（E）の後。
+    AfterRegisterCredential,
+    /// 残りのコードの失効と新コードの保存（C＋F）の後。
+    AfterReissueCodes,
+    /// セッション等の失効と通知の記録（G）の後。
+    AfterRevocation,
+    /// 全部を書いた後、commit の直前。
+    BeforeCommit,
+}
+
+/// 注入の指定。既定の build では常に何も止めない（値を持たない型）。
+#[cfg(feature = "fault-injection")]
+type Stop = Option<RecoveryFault>;
+#[cfg(not(feature = "fault-injection"))]
+#[derive(Default, Clone, Copy)]
+struct Stop;
+
+#[derive(Clone, Copy)]
+enum Point {
+    AfterMarkUsed,
+    AfterRevokeCredentials,
+    AfterRegisterCredential,
+    AfterReissueCodes,
+    AfterRevocation,
+    BeforeCommit,
+}
+
+/// 注入点に当たったら `Unknown` で止める（`fault-injection` の build だけ）。
+#[cfg(feature = "fault-injection")]
+fn inject(stop: Stop, at: Point) -> Result<(), StoreError> {
+    let here = match at {
+        Point::AfterMarkUsed => RecoveryFault::AfterMarkUsed,
+        Point::AfterRevokeCredentials => RecoveryFault::AfterRevokeCredentials,
+        Point::AfterRegisterCredential => RecoveryFault::AfterRegisterCredential,
+        Point::AfterReissueCodes => RecoveryFault::AfterReissueCodes,
+        Point::AfterRevocation => RecoveryFault::AfterRevocation,
+        Point::BeforeCommit => RecoveryFault::BeforeCommit,
+    };
+    if stop == Some(here) {
+        Err(StoreError::Unknown)
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(feature = "fault-injection"))]
+fn inject(_: Stop, _: Point) -> Result<(), StoreError> {
+    Ok(())
+}
 
 /// 復旧セッションを条件付きで 1 回だけ使用済みにする。本人・スコープ・未失効・期限内を 1 文の条件に含める（AUDB-2・AUDB-15）。
 /// DB の時計は読まない（AUDB-16）。
@@ -191,6 +251,7 @@ async fn complete_statements(
     tx: &mut Tx,
     completion: &RecoveryCompletion,
     kinds: &[&'static str],
+    stop: Stop,
 ) -> Result<(), StoreError> {
     let principal = completion.credential().principal().as_bytes();
     let at_ms = completion.at_ms();
@@ -203,13 +264,16 @@ async fn complete_statements(
         kinds,
     )
     .await?;
+    inject(stop, Point::AfterMarkUsed)?;
     stage_revoke_credentials(tx, principal, at_ms).await?;
+    inject(stop, Point::AfterRevokeCredentials)?;
     stage_register_credential(
         tx,
         completion.credential().credential_id().as_bytes(),
         principal,
     )
     .await?;
+    inject(stop, Point::AfterRegisterCredential)?;
     let ids = completion
         .codes()
         .iter()
@@ -221,7 +285,35 @@ async fn complete_statements(
         .map(|c| sha256(c.secret()))
         .collect();
     reissue_statements(tx, principal, at_ms, ids, hashes, names_of(kinds)).await?;
-    revoke_principal_in(tx, principal, at_ms, kinds).await
+    inject(stop, Point::AfterReissueCodes)?;
+    revoke_principal_in(tx, principal, at_ms, kinds).await?;
+    inject(stop, Point::AfterRevocation)?;
+    inject(stop, Point::BeforeCommit)
+}
+
+impl PgRecoveryFlowStore {
+    async fn complete_with(
+        pool: PgPool,
+        completion: Recorded<RecoveryCompletion>,
+        stop: Stop,
+    ) -> Result<(), StoreError> {
+        let (change, records) = completion.into_parts();
+        let kinds = kinds_of(&records).ok_or(StoreError::Unknown)?;
+        let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
+        let r = complete_statements(&mut tx, &change, &kinds, stop).await;
+        finish(tx, r).await
+    }
+
+    /// 試験専用（`fault-injection` feature）: `at` の位置で失敗させ、rollback の完了を待ってから `Unknown` を返す。
+    /// 契約の `complete_recovery` と同じ文の並びを通る。
+    #[cfg(feature = "fault-injection")]
+    pub fn complete_recovery_interrupted(
+        &self,
+        completion: Recorded<RecoveryCompletion>,
+        at: RecoveryFault,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        Self::complete_with(self.pool.clone(), completion, Some(at))
+    }
 }
 
 impl RecoveryFlowStore for PgRecoveryFlowStore {
@@ -245,15 +337,7 @@ impl RecoveryFlowStore for PgRecoveryFlowStore {
         &self,
         completion: Recorded<RecoveryCompletion>,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
-        let pool = self.pool.clone();
-        let (change, records) = completion.into_parts();
-        let kinds = kinds_of(&records);
-        async move {
-            let kinds = kinds.ok_or(StoreError::Unknown)?;
-            let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
-            let r = complete_statements(&mut tx, &change, &kinds).await;
-            finish(tx, r).await
-        }
+        Self::complete_with(self.pool.clone(), completion, Stop::default())
     }
 }
 

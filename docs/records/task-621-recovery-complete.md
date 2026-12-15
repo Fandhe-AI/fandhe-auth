@@ -182,3 +182,38 @@ pub trait RecoveryFlowStore: Send + Sync {
 
 - `cargo test -p fandhe-auth-core --locked`（doctest を含む）: 全て成功。
 - `cargo test -p fandhe-auth-adapter-pg --locked --test recovery_flow_pg -- --ignored`: 5 件成功（完了の成功・拒否の一様性と無変化・失敗時の全戻しと再試行・同時の完了がちょうど 1 件・開始の消費と発行と同時の開始）。
+
+## 3/6 の結果: 完了の各段の後・commit 直前の失敗注入の契約テスト
+
+対象は `TASK-621`（#1628）の 3/6（#1631）。`AUDB-54`・`LIFE-30`〜`LIFE-33` は検討中のままで、充足・確定は主張しない。
+参照実装・偽の実装の合格は組込み先の合格に数えない。名前（`RecoveryFault`・`CompleteInjection`・ケースの id）はどれも仮称で、決める人は利用者である。
+
+### 受け入れ条件の字句と読み替え（`D-2026-12-13-1` の (3)(a)・(4)(a)）
+
+- 字句: 「コードは消費済みで新しい passkey が無い状態が 0 件」。
+- 読み替え（`D-2026-12-12-13` の (3)(b)）: 「旧い passkey を消したのに新しい passkey が無い状態が 0 件」と「途中の失敗で旧い passkey と残りの復旧コードが失われた件数 0 件」。
+  試験は読み替えの側を、項目名つきで独立に確かめる（有効な passkey が 1 件以上かつ事前と同数・未使用のコードが事前と同数・復旧セッションが未使用のまま・新しい passkey の行が増えない）。
+  コードの消費は開始へ移ったため、完了の失敗で「消費済みで新しい passkey が無い」状態は構造上起きない。これは字句を満たしたという主張ではない。
+
+### 注入点
+
+完了の注入点は 6 つ: H の後・D の後・E の後・C＋F の後・G の後・commit の直前。
+1/6 の設計記録は C と F を別の点にしていたが、参照実装では C＋F が再発行の 1 かたまりの文なので 1 点にまとめた（設計記録の 7 点が 6 点になる）。
+
+### 実装したもの
+
+- 参照実装: `fault-injection` feature 限定の `RecoveryFault` と `PgRecoveryFlowStore::complete_recovery_interrupted`。契約の `complete_recovery` と同じ `complete_statements` を通る（文の写しは無い）。既定の build の公開面には出ない。
+- 契約テスト: `crates/db-tests/src/contract/recovery_flow.rs`。`AUDB-54/complete-control`（注入なしの完了が成功し状態が変わること。注入のケースの「事前と等しい」判定が空振りしない確認で、再試行の試験ではない）と
+  `AUDB-54/complete-injection`（点ごとに 20 回。試験の値で要件の値ではない）。事後の観測が事前と完全に等しいことを判定する。
+- 偽の実装（`crates/db-tests/tests/recovery_flow_fake.rs`）の陰性対照: 各段を別々に確定する・使用済みの印だけ戻さない・旧い passkey の失効を戻さない・注入が効かず成功する。いずれも不合格になり、理由に項目名が出る。
+- PostgreSQL（`crates/adapter-pg/tests/recovery_flow_contract_pg.rs`）: 2 ケース合格と、全ケースの後に有効な passkey が無い本人が 0 件であることの総点検。
+
+### 対象外（兄弟の issue）
+
+開始の注入は 6/6、同じ復旧セッションでの再試行の正式な試験は 4/6、全削除と通知の同一トランザクション・通知の数え方は 5/6、一式と同時の試験・`list_credentials` の網羅は 6/6。
+変異「操作を別々のトランザクションに戻す」の対応づけは `TASK-624`。1/6 の未決 8 点は触れていない。
+
+### 実行したコマンド
+
+- `cargo test -p fandhe-auth-db-tests --locked --test recovery_flow_fake`: 5 件成功。
+- `cargo test -p fandhe-auth-adapter-pg --locked --test recovery_flow_contract_pg -- --ignored`: 1 件成功（`executed == 2`・`failed == 0`）。
