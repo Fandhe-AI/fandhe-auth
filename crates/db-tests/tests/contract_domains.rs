@@ -15,7 +15,10 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_core::signing_alg::SigningAlg;
 use fandhe_auth_db_tests::contract;
-use fandhe_auth_db_tests::contract::audit::{AuditReadBack, ReadBackAuditEntry};
+use fandhe_auth_db_tests::contract::audit::{
+    AuditBusinessReadBack, AuditBusinessUnit, AuditReadBack, AuditedBusiness, BusinessUnitEnd,
+    BusinessUnitOutcome, ReadBackAuditEntry,
+};
 use fandhe_auth_db_tests::contract::auth_code::{
     AuthCodeIssuedReadBack, AuthCodePausedExchange, ExchangePause, IssuedCounts,
 };
@@ -492,6 +495,24 @@ impl AuditReadBack for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
+impl AuditBusinessUnit for Unit {
+    fn run_audited_business(
+        &self,
+        _unit: &AuditedBusiness,
+        _now_ms: i64,
+        _end: BusinessUnitEnd,
+    ) -> impl std::future::Future<Output = Result<BusinessUnitOutcome, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl AuditBusinessReadBack for Unit {
+    fn count_business_writes(
+        &self,
+        _key: i64,
+    ) -> impl std::future::Future<Output = Result<usize, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl OutboxNoticeSeed for Unit {
     fn seed_outbox_notice(
         &self,
@@ -813,6 +834,13 @@ fn audit_append_table_has_two_cases_and_unknown_is_a_failure() {
     // 追記の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::audit::append_cases());
     assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+}
+
+#[test]
+fn audit_failure_table_has_three_cases_and_unknown_is_a_failure() {
+    // 業務の単位の成否不明（Unknown）を成功にも失敗の記録の対象にも数えない（AUDB-28）。
+    let (report, calls) = run(contract::audit::failure_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (3, 3, 3));
 }
 
 #[test]

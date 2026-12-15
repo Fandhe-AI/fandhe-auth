@@ -218,3 +218,24 @@ spec の本文・件数の列・組込み先の名前・ID・値は写さず、I
 - refresh の再利用の検知を、同じ単位の失効の記録とこの失敗の記録のどちらで数えるか。
 - `AuditStore` と `AuthEventSink` の 2 経路の関係。
 - 公開にするか（#860 の契約テストが crate の外から 3 種を使う必要が出た段で伺う）。
+
+## TASK-601 3/4 の契約テスト（#860）
+
+名前・id・型はすべて仮称で人の確認待ち。〔モック〕と参照実装の合格は `AUDB-26` の確定にも組込み先の合格にも数えない（ACPT-7・CG-2）。
+
+### 足したもの
+
+- `fandhe-auth-db-tests` の `contract::audit::failure_cases`（3 件）。DB の語は持たず、試験専用の口 `AuditBusinessUnit`・`AuditBusinessReadBack` で業務の単位を流す（既定の実装なし。HOST-23）。
+  - `ADB-23/rollback`: 業務の巻き戻し 100 回。結果が `Ok(RolledBack)`・業務と成功の監査が 0・失敗の監査が直後に 1 件。
+  - `ADB-23/expired`: `now == expires` の 100 回。結果が `Rejected(Expired)`・業務と成功の監査が 0・失敗の監査が直後に 1 件。
+  - `ADB-23/success-count`: 確定と巻き戻しを各 100 回。確定した数と成功の監査の数の食い違い 0 件・失敗の監査が 100 件。
+- 失敗の監査は公開の `append_failure_audit_after` で追記する。core の 3 種（`FailedAttempt`）は公開していない。公開するかは未決で、決める人は利用者（2/4 の「#860 で伺う」点は自動運転のため伺えていない）。
+- 巻き戻しを `Ok(RolledBack)` で返すのは、確定した失敗として、2/4 が記録しない `Unknown` と区別するため。`Rejection` に注入用の種類は足さない。
+- 成否不明（`Unknown`・`Retryable`）と読み返しの失敗は、成功にも失敗の記録の対象にも数えず不合格にする（AUDB-28）。
+- 偽の実装（`tests/audit_failure_fake.rs`）と参照実装（`adapter-pg/tests/audit_failure_contract_pg.rs`。Docker が要る `#[ignore]`）に流す。
+
+### 持ち越し
+
+- 変異 M23-1 の検知は #861。`rollback` ケースの直後の読み返しで落とす想定（案で、決定ではない）。
+- ADB-23 の PoC の 200 件は `rollback` と `expired` の各 100 件の和で見る。
+- 3 種のコード名と `auth_rejected:*` の一本化、2 経路の関係、実際の流れへの結線、組込み先での実測と `AUDB-26` の確定（人が記録する）。
