@@ -129,3 +129,21 @@ fn issued_clients_of_principal(
 - PostgreSQL 参照実装（`crates/adapter-pg/tests/issuance_stop_race_pg.rs`。`#[ignore]`）: 表を 3 ケースで流して不合格 0。実並行（別タスク・別接続で 100 試行）は、含まれた 100・拒否 0・漏れ 0・その他 0。参照実装は停止済みの本人への発行の拒否を持たないので、拒否の分岐は通らなかった。
 - 未決（決める人は利用者）: 停止・削除が確定した本人への発行の拒否の義務と種別、記録の保持・削除、型・ケースの名前（すべて仮称）。4 通りの一式と `RVPG-25` への対応づけは 6/6（#1545）。
 - 合格は参照実装の範囲で、`AUDB-67` の確定の根拠にしない（`CG-2`・`ACPT-7`）。
+
+## 6/6（#1545）4 通りの一式の実行と `RVPG-25` への対応づけ
+
+- 一式の入口: 既存の 2 つの表（`issuance::cases`・`issuance::stop_race_cases`）を同じ実装に流し、4 通りの各ケース ID がちょうど 1 回実行され、不合格 0 であることを ID で照らす試験を足した（件数で代えない。`AUDB-6`）。公開 API は足していない。
+- 4 通りと試験の対応:
+
+| 通り | 契約のケース ID | 参照実装の試験（`crates/adapter-pg/tests/`。`#[ignore]`） |
+|---|---|---|
+| (a) | `AUDB-67/hundred-issues-one-record` | `issuance_record_tx_pg.rs::hundred_issues_of_one_pair_keep_one_record_row`、`issuance_pg.rs::principal_client_record_is_one_row_per_pair` |
+| (b) | `AUDB-67/issued-implies-recorded`（契約から見える部分） | `issuance_record_tx_pg.rs::injected_failure_never_leaves_issue_without_record`（失敗の注入。本体） |
+| (c) | `AUDB-67/stop-race`・`AUDB-67/issue-then-stop`・`AUDB-67/stop-then-issue` | `issuance_stop_race_pg.rs::contract_cases_pass`・`real_concurrency_never_loses_an_issued_record` |
+| (d) | `AUDB-67/read-own-records` | `issuance_pg.rs::issued_clients_are_read_per_principal_without_writes` |
+
+  `AUDB-67/record-same-pair` は書く操作の前提で (a) の補助。4 通りには数えない。一式の試験は偽の実装が `issuance_stop_race_fake.rs::record_suite_*`、PostgreSQL が `issuance_stop_race_pg.rs::record_suite_passes_on_one_database`（記録の表の組の重複 0 も確かめる）。
+- `RVPG-25` への対応づけ（本人単位の通知の宛先は発行の記録で決める。書き手の読み）: (a) は宛先の重複の元を作らない。(b) は記録の漏れで宛先から落ちることが無い。(c) は確定と競う発行が宛先から漏れない（宛先を決めた後の発行は見られない）。(d) は他の本人のクライアントへ誤送せず、未発行のクライアントを返さない。
+- 範囲: `TASK-615` が供給するのは記録と本人ごとに引く操作だけ。失効の操作が記録を読んで宛先を決める結線・絞り込み・送出は `TASK-386`・`TASK-389`。`RVPG-25` のセッション単位の半分も範囲外。`AUDB-67`・`RVPG-25` は検討中のままで、確定は人が行う（`ACPT-7`・`CG-2`）。
+- 実行結果: `cargo test -p fandhe-auth-db-tests --locked --test issuance_stop_race_fake` は 9 passed, 0 failed。`cargo test -p fandhe-auth-adapter-pg --locked --test issuance_contract_pg --test issuance_pg --test issuance_record_tx_pg --test issuance_stop_race_pg -- --ignored` は 1・4・2・3 passed、failed 0（実並行は recorded=100 rejected=0 leaked=0 other=0）。合格は参照実装の範囲で、確定の根拠にしない。
+- 未決は 1/6 節 4 と 5/6 のとおり（停止した本人への発行の拒否の義務と種別、記録の保持と削除、件数の上限、名前は仮称、ほかの発行の口に記録の欄が無いこと）。
