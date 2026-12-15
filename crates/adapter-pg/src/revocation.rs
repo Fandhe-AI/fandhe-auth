@@ -1,15 +1,23 @@
-//! `RevocationStore` の PostgreSQL 実装（TASK-599 2/8。AUDB-22）。試験専用で、合格は確定の根拠にしない（ACPT-7）。
+//! `RevocationStore` の PostgreSQL 実装（TASK-599 2/8・TASK-602 2/6。AUDB-22・AUDB-62）。試験専用で、合格は確定の根拠にしない（ACPT-7）。
 //!
+//! 失効 4 口は、失効の確定・`Recorded` の記録・outbox への通知を 1 つの明示トランザクションに置く（原子性の失敗注入は #802、変異は #803）。
+//! 表の名前・ID の付け方・拒否の形・記録を 0 件の対象でも書くことは仮置きで、人の確認待ち。
+//! 系列（refresh・アクセストークンの `jti`）の失効は契約の操作が無く、満たしていない。
 //! 配送・再送の実行は組込み先の担当で、ここでは作らない。
 
 use std::fmt;
 use std::num::NonZeroU32;
 
 use fandhe_auth_core::db_contract::{
-    LeasedOutboxNotice, OutboxEntryId, OutboxJti, OutboxSenderId, Rejection, RevocationStore,
-    StoreError, outbox_lease_expires_at_ms,
+    AgentRegistrationId, AgentRegistrationRevocation, ChangeRecord, CredentialRevocation,
+    LeasedOutboxNotice, OutboxEntryId, OutboxJti, OutboxSenderId, PrincipalId, PrincipalRevocation,
+    Recorded, Rejection, RevocationStore, SessionId, SessionRevocation, StoreError,
+    outbox_lease_expires_at_ms,
 };
-use sqlx::{PgPool, Row};
+use ring::rand::{SecureRandom, SystemRandom};
+use sqlx::{PgPool, Postgres, Row, Transaction};
+
+use crate::{credential, invitation, session};
 
 /// 表の定義。時刻は UTC ミリ秒の整数で、時刻の関数は使わない（AUDB-16・AUDB-36）。
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS outbox_notices (\
@@ -38,12 +46,111 @@ RETURNING o.entry_id, o.jti, o.lease_expires_at_ms";
 
 const COMPLETE: &str = "UPDATE outbox_notices SET completed_at_ms = $2 WHERE entry_id = $1 AND completed_at_ms IS NULL";
 
+/// セッションの持ち主の本人（試験の準備で入れる。SESS-2 により平文の ID は持たず `row_id` で引く）。
+const SCHEMA_SESSION_PRINCIPALS: &str = "CREATE TABLE IF NOT EXISTS session_principals (\
+    session_row_id bigint PRIMARY KEY REFERENCES auth_sessions (row_id), \
+    principal_id bytea NOT NULL CHECK (octet_length(principal_id) > 0))";
+
+/// その `sid` でトークンを交換したクライアント。通知 1 件の単位（SESS-31・RVPG-1）。
+const SCHEMA_SESSION_CLIENTS: &str = "CREATE TABLE IF NOT EXISTS session_token_clients (\
+    session_row_id bigint NOT NULL REFERENCES auth_sessions (row_id), \
+    client_id bytea NOT NULL CHECK (octet_length(client_id) > 0), \
+    UNIQUE (session_row_id, client_id))";
+
+const SCHEMA_CREDENTIAL_REVOCATIONS: &str = "CREATE TABLE IF NOT EXISTS credential_revocations (\
+    credential_id bytea PRIMARY KEY, \
+    revoked_at_ms bigint NOT NULL)";
+
+const SCHEMA_AGENT_REGISTRATIONS: &str = "CREATE TABLE IF NOT EXISTS agent_registrations (\
+    registration_id bytea PRIMARY KEY CHECK (octet_length(registration_id) > 0), \
+    principal_id bytea NOT NULL CHECK (octet_length(principal_id) > 0), \
+    client_id bytea NOT NULL CHECK (octet_length(client_id) > 0), \
+    revoked_at_ms bigint NULL)";
+
+/// 失効の記録。自由な文字列・JSON・秘密値の欄を持たない（HOST-10・SECR-23）。
+const SCHEMA_CHANGE_RECORDS: &str = "CREATE TABLE IF NOT EXISTS revocation_change_records (\
+    operation text NOT NULL CHECK (operation IN ('session','principal','credential','agent_registration')), \
+    kind text NOT NULL CHECK (kind IN ('issuance','revocation','link','unlink',\
+'principal_creation','first_passkey_grant_issuance','first_passkey_grant_consumption')), \
+    at_ms bigint NOT NULL)";
+
+/// 通知 1 件がどの失効のどの宛先の分かを表す（`outbox_notices` の列は変えない）。
+const SCHEMA_NOTICE_TARGETS: &str = "CREATE TABLE IF NOT EXISTS revocation_notice_targets (\
+    entry_id bytea PRIMARY KEY REFERENCES outbox_notices (entry_id), \
+    session_row_id bigint NULL REFERENCES auth_sessions (row_id), \
+    agent_registration_id bytea NULL REFERENCES agent_registrations (registration_id), \
+    client_id bytea NOT NULL CHECK (octet_length(client_id) > 0), \
+    CHECK ((session_row_id IS NULL) <> (agent_registration_id IS NULL)))";
+
+const SEED_PRINCIPAL: &str = "INSERT INTO principals (principal_id) VALUES ($1)";
+const SEED_SESSION_PRINCIPAL: &str = "INSERT INTO session_principals (session_row_id, principal_id) \
+    SELECT row_id, $2 FROM auth_sessions WHERE session_id_sha256 = $1";
+const SEED_SESSION_CLIENT: &str = "INSERT INTO session_token_clients (session_row_id, client_id) \
+    SELECT row_id, $2 FROM auth_sessions WHERE session_id_sha256 = $1";
+const SEED_AGENT: &str = "INSERT INTO agent_registrations (registration_id, principal_id, client_id) VALUES ($1, $2, $3)";
+
+/// 失効の確定。最初の文は条件付き更新で、読んでから書かない（AUDB-2）。
+const REVOKE_SESSION: &str = "UPDATE auth_sessions SET revoked_at_ms = $2 \
+    WHERE session_id_sha256 = $1 AND revoked_at_ms IS NULL RETURNING row_id";
+const REVOKE_PRINCIPAL_SESSIONS: &str = "UPDATE auth_sessions s SET revoked_at_ms = $2 \
+    FROM session_principals p \
+    WHERE p.session_row_id = s.row_id AND p.principal_id = $1 AND s.revoked_at_ms IS NULL \
+    RETURNING s.row_id";
+const REVOKE_PRINCIPAL_AGENTS: &str = "UPDATE agent_registrations SET revoked_at_ms = $2 \
+    WHERE principal_id = $1 AND revoked_at_ms IS NULL RETURNING registration_id, client_id";
+const REVOKE_CREDENTIAL: &str = "INSERT INTO credential_revocations (credential_id, revoked_at_ms) \
+    SELECT credential_id, $3 FROM credentials WHERE credential_id = $1 AND principal_id = $2 \
+    ON CONFLICT (credential_id) DO NOTHING RETURNING credential_id";
+const REVOKE_OTHER_SESSIONS: &str = "UPDATE auth_sessions s SET revoked_at_ms = $2 \
+    FROM session_principals p \
+    WHERE p.session_row_id = s.row_id AND p.principal_id = $1 AND s.revoked_at_ms IS NULL \
+    AND ($3::bytea IS NULL OR s.session_id_sha256 <> $3::bytea) RETURNING s.row_id";
+const REVOKE_AGENT: &str = "UPDATE agent_registrations SET revoked_at_ms = $2 \
+    WHERE registration_id = $1 AND revoked_at_ms IS NULL RETURNING client_id";
+
+/// 本人の判定専用の読み取り（書いた対象が 0 件のときだけ、同じトランザクションで行う。何も書かない）。
+const PRINCIPAL_KNOWN: &str = "SELECT EXISTS (SELECT 1 FROM principals WHERE principal_id = $1) \
+    OR EXISTS (SELECT 1 FROM session_principals WHERE principal_id = $1) \
+    OR EXISTS (SELECT 1 FROM agent_registrations WHERE principal_id = $1)";
+
+const INSERT_RECORDS: &str = "INSERT INTO revocation_change_records (operation, kind, at_ms) \
+    SELECT $1, k, $2 FROM unnest($3::text[]) AS k";
+const SESSION_CLIENTS: &str = "SELECT session_row_id, client_id FROM session_token_clients \
+    WHERE session_row_id = ANY($1::bigint[]) ORDER BY session_row_id, client_id";
+const INSERT_OUTBOX: &str = "INSERT INTO outbox_notices (entry_id, jti) \
+    SELECT * FROM unnest($1::bytea[], $2::bytea[])";
+const INSERT_SESSION_TARGETS: &str = "INSERT INTO revocation_notice_targets \
+    (entry_id, session_row_id, client_id) \
+    SELECT * FROM unnest($1::bytea[], $2::bigint[], $3::bytea[])";
+const INSERT_AGENT_TARGETS: &str = "INSERT INTO revocation_notice_targets \
+    (entry_id, agent_registration_id, client_id) \
+    SELECT * FROM unnest($1::bytea[], $2::bytea[], $3::bytea[])";
+
 /// 表を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
+/// 失効 4 口が触れる既存の表（セッション・認証手段・本人）も、同じ定義で先に作る。
 pub async fn install_revocation_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
-    sqlx::query(SCHEMA).execute(pool).await.map(|_| ())
+    for ddl in [
+        session::SCHEMA_SESSIONS,
+        session::SCHEMA_RECORDS,
+        credential::SCHEMA,
+        invitation::PRINCIPALS_SCHEMA,
+        SCHEMA,
+        SCHEMA_SESSION_PRINCIPALS,
+        SCHEMA_SESSION_CLIENTS,
+        SCHEMA_CREDENTIAL_REVOCATIONS,
+        SCHEMA_AGENT_REGISTRATIONS,
+        SCHEMA_CHANGE_RECORDS,
+        SCHEMA_NOTICE_TARGETS,
+    ] {
+        sqlx::query(ddl).execute(pool).await?;
+    }
+    Ok(())
 }
 
 /// `RevocationStore` の参照実装。貸出の順序は保証しない。
+///
+/// 失効 4 口は 1 つの明示トランザクションで、失効の確定 → 記録 → outbox の順に書く（TASK-602 2/6。AUDB-62）。
+/// 拒否は `Rejected(AlreadyConsumed)`（仮置き）。系列の失効は未充足。合格は `AUDB-62` の確定にも組込み先の合格にも数えない（ACPT-7）。
 ///
 /// 完了は持ち主・期限を照合しない（trait の暫定）。DB の誤りコード・文・制約名・値は外へ出さない（AUDB-5・LIB-3）。
 pub struct PgRevocationStore {
@@ -69,6 +176,67 @@ impl PgRevocationStore {
             .await
             .map(|_| ())
             .map_err(|e| classify_sqlx(&e))
+    }
+
+    /// 試験の準備専用: 本人を入れる。契約の操作ではない。
+    pub async fn seed_principal(&self, principal: &PrincipalId) -> Result<(), StoreError> {
+        self.exec_seed(sqlx::query(SEED_PRINCIPAL).bind(principal.as_bytes().to_vec()))
+            .await
+    }
+
+    /// 試験の準備専用: 入れ済みのセッション（`PgSessionStore::seed_session`）の持ち主を入れる。契約の操作ではない。
+    pub async fn seed_session_principal(
+        &self,
+        id: &SessionId,
+        principal: &PrincipalId,
+    ) -> Result<(), StoreError> {
+        self.exec_seed(
+            sqlx::query(SEED_SESSION_PRINCIPAL)
+                .bind(session::session_id_sha256(id))
+                .bind(principal.as_bytes().to_vec()),
+        )
+        .await
+    }
+
+    /// 試験の準備専用: セッションでトークンを交換したクライアントを入れる。契約の操作ではない。
+    pub async fn seed_session_client(
+        &self,
+        id: &SessionId,
+        client_id: &[u8],
+    ) -> Result<(), StoreError> {
+        self.exec_seed(
+            sqlx::query(SEED_SESSION_CLIENT)
+                .bind(session::session_id_sha256(id))
+                .bind(client_id.to_vec()),
+        )
+        .await
+    }
+
+    /// 試験の準備専用: エージェントの登録を入れる。契約の操作ではない。
+    pub async fn seed_agent_registration(
+        &self,
+        id: &AgentRegistrationId,
+        principal: &PrincipalId,
+        client_id: &[u8],
+    ) -> Result<(), StoreError> {
+        self.exec_seed(
+            sqlx::query(SEED_AGENT)
+                .bind(id.as_bytes().to_vec())
+                .bind(principal.as_bytes().to_vec())
+                .bind(client_id.to_vec()),
+        )
+        .await
+    }
+
+    async fn exec_seed<'q>(
+        &self,
+        q: sqlx::query::Query<'q, Postgres, sqlx::postgres::PgArguments>,
+    ) -> Result<(), StoreError> {
+        let r = q
+            .execute(&self.pool)
+            .await
+            .map_err(|e| classify_revoke_sqlx(&e))?;
+        expect_rows(r.rows_affected(), 1)
     }
 }
 
@@ -119,6 +287,154 @@ fn wrap_leased(
         Some(e) if e == want_exp => Ok(LeasedOutboxNotice::new(entry_id, jti, e)),
         _ => Err(StoreError::Unknown),
     }
+}
+
+/// 失効の経路の誤りの分類。乱数 ID の衝突などの一意違反は契約の拒否ではなく `Unknown`（AUDB-28）。
+fn classify_revoke(code: Option<&str>) -> StoreError {
+    match code {
+        Some("40001" | "40P01") => StoreError::Retryable,
+        _ => StoreError::Unknown,
+    }
+}
+
+fn classify_revoke_sqlx(e: &sqlx::Error) -> StoreError {
+    match e {
+        sqlx::Error::PoolTimedOut => StoreError::Retryable,
+        sqlx::Error::Database(db) => classify_revoke(db.code().as_deref()),
+        _ => StoreError::Unknown,
+    }
+}
+
+/// 行数が想定と一致したときだけ成功。食い違いは成功に倒さない（AUDB-28）。
+fn expect_rows(actual: u64, want: usize) -> Result<(), StoreError> {
+    if actual == want as u64 {
+        Ok(())
+    } else {
+        Err(StoreError::Unknown)
+    }
+}
+
+/// 失効の条件付き更新が 0 行のときの拒否。未知と失効済みは区別しない（THRT-25）。
+fn rejected() -> StoreError {
+    StoreError::Rejected(Rejection::AlreadyConsumed)
+}
+
+/// 通知の ID（16 バイト）。OS の乱数から作り、DB の関数・時計は使わない（RVPG-8。仮置き）。
+fn new_id() -> Result<Vec<u8>, StoreError> {
+    let mut b = [0u8; 16];
+    SystemRandom::new()
+        .fill(&mut b)
+        .map_err(|_| StoreError::Unknown)?;
+    Ok(b.to_vec())
+}
+
+/// 記録の種別名を全部写す。未知か 0 件なら `None`（HOST-11・HOST-12。DB に触れず失敗にする）。
+fn kinds_of(records: &[ChangeRecord]) -> Option<Vec<&'static str>> {
+    if records.is_empty() {
+        return None;
+    }
+    records
+        .iter()
+        .map(|r| session::kind_name(r.kind()))
+        .collect()
+}
+
+type Tx = Transaction<'static, Postgres>;
+
+/// どの誤りでも rollback の完了を待ってから返す（AUDB-62）。drop だけに任せない。
+async fn settle(tx: Tx, res: Result<(), StoreError>) -> Result<(), StoreError> {
+    match res {
+        Ok(()) => tx.commit().await.map_err(|e| classify_revoke_sqlx(&e)),
+        Err(e) => {
+            let _ = tx.rollback().await;
+            Err(e)
+        }
+    }
+}
+
+/// 失効の対象。通知の宛先になる。
+struct Revoked {
+    /// 失効したセッションの `row_id`。
+    sessions: Vec<i64>,
+    /// 失効した登録の（登録 ID, クライアント ID）。
+    agents: Vec<(Vec<u8>, Vec<u8>)>,
+}
+
+/// 記録の文と outbox の文（失効の確定の後）。
+async fn record_and_notify(
+    tx: &mut Tx,
+    operation: &str,
+    kinds: &[&'static str],
+    at_ms: i64,
+    revoked: &Revoked,
+) -> Result<(), StoreError> {
+    let r = sqlx::query(INSERT_RECORDS)
+        .bind(operation)
+        .bind(at_ms)
+        .bind(
+            kinds
+                .iter()
+                .map(|k| (*k).to_owned())
+                .collect::<Vec<String>>(),
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| classify_revoke_sqlx(&e))?;
+    expect_rows(r.rows_affected(), kinds.len())?;
+
+    let pairs: Vec<(i64, Vec<u8>)> = if revoked.sessions.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as(SESSION_CLIENTS)
+            .bind(&revoked.sessions)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(|e| classify_revoke_sqlx(&e))?
+    };
+    let total = pairs.len() + revoked.agents.len();
+    if total == 0 {
+        return Ok(());
+    }
+    let mut entries = Vec::with_capacity(total);
+    let mut jtis = Vec::with_capacity(total);
+    for _ in 0..total {
+        entries.push(new_id()?);
+        jtis.push(new_id()?);
+    }
+    let r = sqlx::query(INSERT_OUTBOX)
+        .bind(&entries)
+        .bind(&jtis)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| classify_revoke_sqlx(&e))?;
+    expect_rows(r.rows_affected(), total)?;
+
+    let n = pairs.len();
+    if n > 0 {
+        let rows: Vec<i64> = pairs.iter().map(|p| p.0).collect();
+        let clients: Vec<Vec<u8>> = pairs.into_iter().map(|p| p.1).collect();
+        let r = sqlx::query(INSERT_SESSION_TARGETS)
+            .bind(&entries[..n])
+            .bind(rows)
+            .bind(clients)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| classify_revoke_sqlx(&e))?;
+        expect_rows(r.rows_affected(), n)?;
+    }
+    if !revoked.agents.is_empty() {
+        let ids: Vec<Vec<u8>> = revoked.agents.iter().map(|a| a.0.clone()).collect();
+        let clients: Vec<Vec<u8>> = revoked.agents.iter().map(|a| a.1.clone()).collect();
+        let r = sqlx::query(INSERT_AGENT_TARGETS)
+            .bind(&entries[n..])
+            .bind(ids)
+            .bind(clients)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| classify_revoke_sqlx(&e))?;
+        expect_rows(r.rows_affected(), revoked.agents.len())?;
+    }
+    Ok(())
 }
 
 impl RevocationStore for PgRevocationStore {
@@ -172,39 +488,203 @@ impl RevocationStore for PgRevocationStore {
             completed_from_rows(r.rows_affected())
         }
     }
-    // TODO(#801): 以下の失効 4 種の口は、失効と outbox を同じトランザクションで書く（AUDB-62）。
     fn revoke_session_with_notice(
         &self,
-        _: fandhe_auth_core::db_contract::Recorded<
-            fandhe_auth_core::db_contract::SessionRevocation,
-        >,
+        revocation: Recorded<SessionRevocation>,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
-        std::future::ready(Err(StoreError::Unknown))
+        let pool = self.pool.clone();
+        let (change, records) = revocation.into_parts();
+        let hash = session::session_id_sha256(change.id());
+        let at_ms = change.at_ms();
+        let kinds = kinds_of(&records);
+        async move {
+            let kinds = kinds.ok_or(StoreError::Unknown)?;
+            let mut tx = pool.begin().await.map_err(|e| classify_revoke_sqlx(&e))?;
+            let res = revoke_session_statements(&mut tx, &hash, at_ms, &kinds).await;
+            settle(tx, res).await
+        }
     }
+
     fn revoke_principal_with_notice(
         &self,
-        _: fandhe_auth_core::db_contract::Recorded<
-            fandhe_auth_core::db_contract::PrincipalRevocation,
-        >,
+        revocation: Recorded<PrincipalRevocation>,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
-        std::future::ready(Err(StoreError::Unknown))
+        let pool = self.pool.clone();
+        let (change, records) = revocation.into_parts();
+        let principal = change.principal().as_bytes().to_vec();
+        let at_ms = change.at_ms();
+        let kinds = kinds_of(&records);
+        async move {
+            let kinds = kinds.ok_or(StoreError::Unknown)?;
+            let mut tx = pool.begin().await.map_err(|e| classify_revoke_sqlx(&e))?;
+            let res = revoke_principal_statements(&mut tx, &principal, at_ms, &kinds).await;
+            settle(tx, res).await
+        }
     }
+
     fn revoke_credential_with_notice(
         &self,
-        _: fandhe_auth_core::db_contract::Recorded<
-            fandhe_auth_core::db_contract::CredentialRevocation,
-        >,
+        revocation: Recorded<CredentialRevocation>,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
-        std::future::ready(Err(StoreError::Unknown))
+        let pool = self.pool.clone();
+        let (change, records) = revocation.into_parts();
+        let principal = change.principal().as_bytes().to_vec();
+        let credential = change.credential_id().as_bytes().to_vec();
+        let keep = change.keep_session().map(session::session_id_sha256);
+        let at_ms = change.at_ms();
+        let kinds = kinds_of(&records);
+        async move {
+            let kinds = kinds.ok_or(StoreError::Unknown)?;
+            let mut tx = pool.begin().await.map_err(|e| classify_revoke_sqlx(&e))?;
+            let a = CredentialArgs {
+                principal: &principal,
+                credential: &credential,
+                keep: keep.as_deref(),
+                at_ms,
+                kinds: &kinds,
+            };
+            let res = revoke_credential_statements(&mut tx, &a).await;
+            settle(tx, res).await
+        }
     }
+
     fn revoke_agent_registration_with_notice(
         &self,
-        _: fandhe_auth_core::db_contract::Recorded<
-            fandhe_auth_core::db_contract::AgentRegistrationRevocation,
-        >,
+        revocation: Recorded<AgentRegistrationRevocation>,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
-        std::future::ready(Err(StoreError::Unknown))
+        let pool = self.pool.clone();
+        let (change, records) = revocation.into_parts();
+        let id = change.id().as_bytes().to_vec();
+        let at_ms = change.at_ms();
+        let kinds = kinds_of(&records);
+        async move {
+            let kinds = kinds.ok_or(StoreError::Unknown)?;
+            let mut tx = pool.begin().await.map_err(|e| classify_revoke_sqlx(&e))?;
+            let res = revoke_agent_statements(&mut tx, &id, at_ms, &kinds).await;
+            settle(tx, res).await
+        }
     }
+}
+
+/// 文 1: 失効の確定（0 行は拒否。1 行を超えたら `Unknown`）。文 2・3: 記録と outbox。commit・rollback は呼び出し側。
+async fn revoke_session_statements(
+    tx: &mut Tx,
+    hash: &[u8],
+    at_ms: i64,
+    kinds: &[&'static str],
+) -> Result<(), StoreError> {
+    let rows: Vec<i64> = sqlx::query_scalar(REVOKE_SESSION)
+        .bind(hash)
+        .bind(at_ms)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|e| classify_revoke_sqlx(&e))?;
+    match rows.len() {
+        0 => return Err(rejected()),
+        1 => {}
+        _ => return Err(StoreError::Unknown),
+    }
+    let revoked = Revoked {
+        sessions: rows,
+        agents: Vec::new(),
+    };
+    record_and_notify(tx, "session", kinds, at_ms, &revoked).await
+}
+
+async fn revoke_principal_statements(
+    tx: &mut Tx,
+    principal: &[u8],
+    at_ms: i64,
+    kinds: &[&'static str],
+) -> Result<(), StoreError> {
+    let sessions: Vec<i64> = sqlx::query_scalar(REVOKE_PRINCIPAL_SESSIONS)
+        .bind(principal)
+        .bind(at_ms)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|e| classify_revoke_sqlx(&e))?;
+    let agents: Vec<(Vec<u8>, Vec<u8>)> = sqlx::query_as(REVOKE_PRINCIPAL_AGENTS)
+        .bind(principal)
+        .bind(at_ms)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|e| classify_revoke_sqlx(&e))?;
+    if sessions.is_empty() && agents.is_empty() {
+        // 対象が 0 件のときだけ、未知の本人かを同じトランザクションで読む（何も書いていない）。
+        let known: bool = sqlx::query_scalar(PRINCIPAL_KNOWN)
+            .bind(principal)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(|e| classify_revoke_sqlx(&e))?;
+        if !known {
+            return Err(rejected());
+        }
+    }
+    let revoked = Revoked { sessions, agents };
+    record_and_notify(tx, "principal", kinds, at_ms, &revoked).await
+}
+
+struct CredentialArgs<'a> {
+    principal: &'a [u8],
+    credential: &'a [u8],
+    keep: Option<&'a [u8]>,
+    at_ms: i64,
+    kinds: &'a [&'static str],
+}
+
+async fn revoke_credential_statements(
+    tx: &mut Tx,
+    a: &CredentialArgs<'_>,
+) -> Result<(), StoreError> {
+    // 未知・他人のもの・失効済みは同じ拒否（THRT-25）。
+    let marked: Vec<Vec<u8>> = sqlx::query_scalar(REVOKE_CREDENTIAL)
+        .bind(a.credential)
+        .bind(a.principal)
+        .bind(a.at_ms)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|e| classify_revoke_sqlx(&e))?;
+    match marked.len() {
+        0 => return Err(rejected()),
+        1 => {}
+        _ => return Err(StoreError::Unknown),
+    }
+    let sessions: Vec<i64> = sqlx::query_scalar(REVOKE_OTHER_SESSIONS)
+        .bind(a.principal)
+        .bind(a.at_ms)
+        .bind(a.keep)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|e| classify_revoke_sqlx(&e))?;
+    let revoked = Revoked {
+        sessions,
+        agents: Vec::new(),
+    };
+    record_and_notify(tx, "credential", a.kinds, a.at_ms, &revoked).await
+}
+
+async fn revoke_agent_statements(
+    tx: &mut Tx,
+    id: &[u8],
+    at_ms: i64,
+    kinds: &[&'static str],
+) -> Result<(), StoreError> {
+    let clients: Vec<Vec<u8>> = sqlx::query_scalar(REVOKE_AGENT)
+        .bind(id)
+        .bind(at_ms)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|e| classify_revoke_sqlx(&e))?;
+    let client = match clients.len() {
+        0 => return Err(rejected()),
+        1 => clients.into_iter().next().ok_or(StoreError::Unknown)?,
+        _ => return Err(StoreError::Unknown),
+    };
+    let revoked = Revoked {
+        sessions: Vec::new(),
+        agents: vec![(id.to_vec(), client)],
+    };
+    record_and_notify(tx, "agent_registration", kinds, at_ms, &revoked).await
 }
 
 #[cfg(test)]
@@ -265,5 +745,48 @@ mod tests {
             wrap_leased(vec![1], vec![2], None, 5).err(),
             Some(StoreError::Unknown)
         );
+    }
+
+    #[test]
+    fn revoke_classification_never_reports_registration() {
+        assert_eq!(classify_revoke(Some("23505")), StoreError::Unknown);
+        assert_eq!(classify_revoke(Some("40001")), StoreError::Retryable);
+        assert_eq!(classify_revoke(Some("40P01")), StoreError::Retryable);
+        assert_eq!(classify_revoke(Some("XX000")), StoreError::Unknown);
+        assert_eq!(classify_revoke(None), StoreError::Unknown);
+    }
+
+    #[test]
+    fn expected_rows_must_match() {
+        assert_eq!(expect_rows(2, 2), Ok(()));
+        assert_eq!(expect_rows(1, 2), Err(StoreError::Unknown));
+        assert_eq!(expect_rows(3, 2), Err(StoreError::Unknown));
+        assert_eq!(rejected(), StoreError::Rejected(Rejection::AlreadyConsumed));
+    }
+
+    #[test]
+    fn record_kinds_match_check_constraint() {
+        use fandhe_auth_core::db_contract::ChangeKind;
+        let all = [
+            ChangeKind::Issuance,
+            ChangeKind::Revocation,
+            ChangeKind::Link,
+            ChangeKind::Unlink,
+            ChangeKind::PrincipalCreation,
+            ChangeKind::FirstPasskeyGrantIssuance,
+            ChangeKind::FirstPasskeyGrantConsumption,
+        ];
+        for k in all {
+            let n = session::kind_name(k).expect("known kind");
+            assert!(SCHEMA_CHANGE_RECORDS.contains(&format!("'{n}'")), "{n}");
+        }
+    }
+
+    #[test]
+    fn generated_ids_are_16_bytes_and_differ() {
+        let a = new_id().expect("id");
+        let b = new_id().expect("id");
+        assert_eq!(a.len(), 16);
+        assert_ne!(a, b);
     }
 }

@@ -157,7 +157,7 @@ impl AgentRegistrationRevocation {
 
 /// 貸出の結果（仮称）。欄は private。
 ///
-/// 通知の本文は持たない。本文の型は TASK-602 の 2/6 以降（#801〜）で決め、欄を足すと
+/// 通知の本文は持たない。本文の型は #801 では決めておらず、欄を足すと
 /// コンストラクタが変わりうる（申し送り）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeasedOutboxNotice {
@@ -304,8 +304,8 @@ pub(crate) fn outbox_lease_ms(config: &AuthConfig) -> Result<NonZeroU32, OutboxL
 ///
 /// 記録（[`Recorded`]）の無い失効は渡せない（HOST-11）。
 ///
-/// 破壊的変更: 失効の 4 口は必須で、既存の実装（参照実装と組込み先）は 4 口の実装が必須になる（追跡は TASK-602・#801）。
-/// 参照実装は #801 まで 4 口が未実装で [`StoreError::Unknown`] を返すので、それまで呼ばない。
+/// 破壊的変更: 失効の 4 口は必須で、既存の実装（参照実装と組込み先）は 4 口の実装が必須になる（追跡は TASK-602）。
+/// 参照実装（adapter-pg）は 4 口を実装した（#801）。原子性の失敗注入は #802、変異は #803。
 ///
 /// ```compile_fail
 /// use fandhe_auth_core::db_contract::{RevocationStore, SessionId, SessionRevocation};

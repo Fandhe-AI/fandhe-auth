@@ -14,7 +14,7 @@ use sqlx::PgPool;
 const UNIQUE_KEY: &str = "auth_sessions_session_id_key";
 
 /// 時刻は UTC ミリ秒の整数だけ（AUDB-16）。平文の ID の列は持たない（SESS-2・HOST-10）。
-const SCHEMA_SESSIONS: &str = "CREATE TABLE IF NOT EXISTS auth_sessions (\
+pub(crate) const SCHEMA_SESSIONS: &str = "CREATE TABLE IF NOT EXISTS auth_sessions (\
     row_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, \
     session_id_sha256 bytea NOT NULL CHECK (octet_length(session_id_sha256) = 32), \
     created_at_ms bigint NOT NULL, \
@@ -25,7 +25,7 @@ const SCHEMA_SESSIONS: &str = "CREATE TABLE IF NOT EXISTS auth_sessions (\
     CONSTRAINT auth_sessions_session_id_key UNIQUE (session_id_sha256))";
 
 /// 失効の記録（HOST-11）。自由な文字列・JSON・秘密値の欄を持たない（HOST-10）。
-const SCHEMA_RECORDS: &str = "CREATE TABLE IF NOT EXISTS session_change_records (\
+pub(crate) const SCHEMA_RECORDS: &str = "CREATE TABLE IF NOT EXISTS session_change_records (\
     session_row_id bigint NOT NULL REFERENCES auth_sessions (row_id), \
     kind text NOT NULL CHECK (kind IN ('issuance','revocation','link','unlink',\
 'principal_creation','first_passkey_grant_issuance','first_passkey_grant_consumption')), \
@@ -54,7 +54,7 @@ pub async fn install_session_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
 }
 
 /// セッション ID の SHA-256（鍵なし）。平文は DB へ送らない（SECR-23）。
-fn session_id_sha256(id: &SessionId) -> Vec<u8> {
+pub(crate) fn session_id_sha256(id: &SessionId) -> Vec<u8> {
     // SECR-16: expose はハッシュ化の直前だけ。
     ring::digest::digest(&ring::digest::SHA256, id.expose().as_bytes())
         .as_ref()
@@ -62,7 +62,7 @@ fn session_id_sha256(id: &SessionId) -> Vec<u8> {
 }
 
 /// 未知の種別は `None`（`ChangeKind` は `non_exhaustive`）。
-fn kind_name(kind: ChangeKind) -> Option<&'static str> {
+pub(crate) fn kind_name(kind: ChangeKind) -> Option<&'static str> {
     Some(match kind {
         ChangeKind::Issuance => "issuance",
         ChangeKind::Revocation => "revocation",
