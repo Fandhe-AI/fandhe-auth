@@ -19,6 +19,7 @@
 //! signing_key の M17-1・M17-2 は `signing_key_m17`（TASK-600 6/6）。
 //! refresh の M9-1・M10-1 は `token_m9_m10`（TASK-594 6/6）。
 //! consume_once の M7-1 のモデルは `consume_once_m7_1`（TASK-593 3/8。本命は adapter-pg の複数プロセスの試験）。
+//! 期限判定の M8-1 のモデルは `expiry_m8_1`（TASK-593 6/8。本命は adapter-pg の `expiry_boundary_pg`）。
 
 mod audit_failure_m23_1;
 mod auth_code_m3;
@@ -26,6 +27,7 @@ mod consume_once_m7_1;
 mod credential_counter_race;
 mod credential_m1_1;
 mod device_request_m5_1;
+mod expiry_m8_1;
 mod external_m83;
 mod frame;
 mod frame_tests;
