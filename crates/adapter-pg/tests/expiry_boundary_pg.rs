@@ -386,6 +386,10 @@ async fn reading_requires_a_complete_run_and_a_wrong_acceptance() {
     // 実行できない集計（繰り返し 0）は実測なし。
     let empty = run_state_expiry(&Rejecting, 0, 1_800_000_000_000).await;
     assert_eq!(read_m8_1(&empty), M81Reading::NoMeasure);
+
+    // 完走しても未来側の誤受理が無ければ実測なし（AUDB-6）。
+    let full = run_state_expiry(&Rejecting, REPEATS, 1_800_000_000_000).await;
+    assert_eq!(read_m8_1(&full), M81Reading::NoMeasure);
 }
 
 /// 何も保存・消費しない偽の保存（読みの単体試験用）。
