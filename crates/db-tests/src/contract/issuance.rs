@@ -10,6 +10,7 @@ use fandhe_auth_core::db_contract::{
 
 // 引く操作（TASK-615 3/6）は本人 0xA4〜0xA6・クライアント 0xC4〜0xC6・要求 ID の末尾 20〜24 を使う。
 // 変異 M15-1 の模擬は `tests/mutation/issuance_m15_1.rs`、PG への当て方は adapter-pg の `issuance_disconnect_pg.rs`。
+// 4/6 の 2 ケースは本人 0xA7・0xA8、クライアント 0xC7 と、0〜99 の n を全バイトに敷いたもの（`issued_implies_recorded`）、要求 ID の 30 バイト目の印 0x67・0x68 を使う。
 // 成否不明（3/6）と切断（5/6）は故障を注入できないため、参照実装の試験（`issuance_pg.rs`・`issuance_disconnect_pg.rs`）で確かめる。
 /// 冪等な発行の契約のケース表。
 pub fn cases<S: IssuanceStore>() -> Vec<Case<S>> {
@@ -30,6 +31,14 @@ pub fn cases<S: IssuanceStore>() -> Vec<Case<S>> {
             id: "AUDB-67/read-own-records",
             run: read_own_records::<S>,
         },
+        Case {
+            id: "AUDB-67/hundred-issues-one-record",
+            run: hundred_issues_one_record::<S>,
+        },
+        Case {
+            id: "AUDB-67/issued-implies-recorded",
+            run: issued_implies_recorded::<S>,
+        },
     ]
 }
 
@@ -44,6 +53,20 @@ fn issuance(last: u8) -> Result<NewIssuance, String> {
 fn issuance_for(last: u8, principal: u8, client: u8) -> Result<NewIssuance, String> {
     let mut id = vec![ID_TAG; 32];
     id[31] = last;
+    let id = IssuanceRequestId::new(id).ok_or("request id")?;
+    let principal = PrincipalId::new(vec![principal; 16]).ok_or("principal")?;
+    let client = IssuedClientId::new(vec![client; 16]).ok_or("client")?;
+    Ok(NewIssuance::new(
+        id,
+        PrincipalClientIssuance::new(principal, client, 1_000),
+    ))
+}
+
+/// 4/6 用: 要求 ID の 30 バイト目に印、末尾に n を置く。本人・クライアントは全 16 バイトを同じ値で埋める。
+fn issuance_tagged(tag: u8, n: u8, principal: u8, client: u8) -> Result<NewIssuance, String> {
+    let mut id = vec![ID_TAG; 32];
+    id[30] = tag;
+    id[31] = n;
     let id = IssuanceRequestId::new(id).ok_or("request id")?;
     let principal = PrincipalId::new(vec![principal; 16]).ok_or("principal")?;
     let client = IssuedClientId::new(vec![client; 16]).ok_or("client")?;
@@ -204,5 +227,49 @@ fn read_own_records<S: IssuanceStore>(store: &S) -> CaseFuture<'_> {
             return Err("issue after reads was not Issued".to_string());
         }
         Ok(())
+    })
+}
+
+/// 記録の一意（AUDB-67 (a)）: 同じ（本人, クライアント）へ別の要求 ID で 100 回発行しても、すべて `Issued` で、
+/// 引いた記録はそのクライアント 1 件だけ。回数は試験の条件で要件の値ではない（THRT-29）。行数は参照実装の試験が持つ。
+fn hundred_issues_one_record<S: IssuanceStore>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for n in 0..100u8 {
+            let new = issuance_tagged(0x67, n, 0xA7, 0xC7)?;
+            if store.issue_with_request_id(&new).await != Ok(IssuanceOutcome::Issued) {
+                return Err("issue of the repeated pair was not Issued".to_string());
+            }
+        }
+        let principal = PrincipalId::new(vec![0xA7; 16]).ok_or("principal")?;
+        let client = IssuedClientId::new(vec![0xC7; 16]).ok_or("client")?;
+        match store.issued_clients_of_principal(&principal).await {
+            Ok(got) if got.len() == 1 && got[0] == client => Ok(()),
+            Ok(_) => Err("repeated pair was not recorded exactly once".to_string()),
+            Err(_) => Err("read of the repeated pair failed".to_string()),
+        }
+    })
+}
+
+/// 発行と記録の対（AUDB-67 (b) のうち契約から見える部分）: `Issued` を返した 100 の別々のクライアントが、
+/// 引いた記録とちょうど一致する（漏れ・余り・重複 0）。失敗の注入は契約からできず、参照実装の試験が持つ。
+fn issued_implies_recorded<S: IssuanceStore>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let mut issued = Vec::new();
+        for n in 0..100u8 {
+            let new = issuance_tagged(0x68, n, 0xA8, n)?;
+            let client = IssuedClientId::new(vec![n; 16]).ok_or("client")?;
+            if store.issue_with_request_id(&new).await != Ok(IssuanceOutcome::Issued) {
+                return Err("issue for a distinct client was not Issued".to_string());
+            }
+            issued.push(client);
+        }
+        let principal = PrincipalId::new(vec![0xA8; 16]).ok_or("principal")?;
+        match store.issued_clients_of_principal(&principal).await {
+            Ok(got) if got.len() == issued.len() && issued.iter().all(|c| got.contains(c)) => {
+                Ok(())
+            }
+            Ok(_) => Err("issued clients and recorded clients differ".to_string()),
+            Err(_) => Err("read of recorded clients failed".to_string()),
+        }
     })
 }
