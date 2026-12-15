@@ -837,7 +837,10 @@ fn mutants() -> Vec<MutantSpec> {
         MutantSpec {
             name: "halt shared between instances",
             build: Box::new(move |rig| {
-                *lock(&shared) = None;
+                // 検査の単位（seed 1 の外側を作るとき）ごとに消す。再起動で作り直しても停止状態を引き継ぐ。
+                if rig.seed == 1 {
+                    *lock(&shared) = None;
+                }
                 Mutated::build(
                     Op::CoupleHalt,
                     rig,
@@ -923,6 +926,17 @@ fn rvpg62_avlb39_contract_detects_each_mutant() {
         let expected: BTreeSet<Why> = m.expect.iter().copied().collect();
         assert_eq!(whys(&violations(&*m.build)), expected, "{}", m.name);
     }
+}
+
+#[test]
+fn rvpg62_contract_detects_halt_carried_over_restart() {
+    let m = mutants()
+        .into_iter()
+        .find(|m| m.name == "halt shared between instances")
+        .expect("mutant exists");
+    let v = violations(&*m.build);
+    assert!(v.contains(&(Why::InstanceCoupled, "f-instances".to_owned())));
+    assert!(v.contains(&(Why::InstanceCoupled, "f-restart".to_owned())));
 }
 
 #[test]

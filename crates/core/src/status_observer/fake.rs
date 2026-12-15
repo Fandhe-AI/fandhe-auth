@@ -2,7 +2,8 @@
 //!
 //! 試験ビルドだけの module で、公開 API にも feature にも出さない（`DPOL-28`）。名前・置き場は〔提案〕で人の確認待ち。
 //! 状態の口の呼び出しと実行中の数を数え、段ごとに止められる。〔モック〕の合格を確定に数えない（`ACPT-7`）。
-//! `Default` を持たず、`Mutex` の毒・帳簿の書き込み失敗は `Ok` に倒さない。
+//! `Default` を持たない。`SwitchSink` は `Mutex` の毒・帳簿の書き込み失敗を `Ok` に倒さない。
+//! `MemoryStatusSource` の設定用の値は毒を取り込んで読み続ける（`PoisonError::into_inner`）。
 
 use core::future::Future;
 use core::task::Poll;
