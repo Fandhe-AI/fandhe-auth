@@ -133,6 +133,32 @@ fn classify_sqlx(e: &sqlx::Error) -> StoreError {
 }
 
 impl RecoveryCodeStore for PgRecoveryCodeStore {
+    // TODO(TASK-610): 実装は #839。成功・0 件・None と読まれる値は返さない。
+    fn find_recovery_code_owner(
+        &self,
+        _id: &fandhe_auth_core::db_contract::RecoveryCodeId,
+        _secret: &fandhe_auth_core::db_contract::SecretString,
+    ) -> impl std::future::Future<
+        Output = Result<Option<fandhe_auth_core::db_contract::PrincipalId>, StoreError>,
+    > + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn revoke_unused_recovery_codes(
+        &self,
+        _revocation: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::RecoveryCodeRevocation,
+        >,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn reissue_recovery_codes(
+        &self,
+        _reissue: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::RecoveryCodeReissue,
+        >,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
     fn consume_recovery_code(
         &self,
         code: &PresentedRecoveryCode,
@@ -150,8 +176,8 @@ mod tests {
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher, Hasher};
 
+    use fandhe_auth_core::db_contract::SecretString;
     use fandhe_auth_core::db_contract::{PrincipalId, RecoveryCodeId};
-    use fandhe_auth_secret::SecretString;
 
     use super::*;
 
