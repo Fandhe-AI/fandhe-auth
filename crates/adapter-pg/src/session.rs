@@ -1,14 +1,16 @@
 //! `SessionStore` の PostgreSQL 実装（TASK-598 2/4。AUDB-21）。試験専用で、本番の DB 実装ではない。
 //!
 //! セッション ID は鍵なしの SHA-256 だけで保存する（SESS-2・SECR-23）。参照実装の合格は組込み先の合格に数えず、
-//! AUDB-21 の確定の範囲を広げない（ACPT-7）。失効と延長の競合は #756、変異と間引きは #757。
+//! AUDB-21 の確定の範囲を広げない（ACPT-7）。
+//! 提示された値から 1 文で（セッション ID, 本人）を引く操作は TASK-625 2/6（AUDB-59。導出は参照実装の仮置き）。失効と延長の競合は #756、変異と間引きは #757。
 
 use std::fmt;
 
 use fandhe_auth_core::db_contract::{
-    ChangeKind, PrincipalId, PrincipalSessionSummary, Recorded, Rejection, SessionAuthentication,
-    SessionId, SessionOriginRevocation, SessionReauthentication, SessionRevocation, SessionScope,
-    SessionScopeAssignment, SessionStore, StoreError,
+    AuthenticatedSession, ChangeKind, PresentedSession, PrincipalId, PrincipalSessionSummary,
+    Recorded, Rejection, SessionAuthentication, SessionId, SessionOriginRevocation,
+    SessionReauthentication, SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore,
+    StoreError,
 };
 use sqlx::{PgPool, Row};
 
@@ -71,6 +73,12 @@ const REAUTH: &str = "WITH upd AS (\
 const READ_AUTH: &str = "SELECT auth_time_ms, scope FROM auth_sessions \
     WHERE session_id_sha256 = $1 AND revoked_at_ms IS NULL AND $2 < expires_at_ms";
 
+/// 提示された値の 1 文の引き当て（読み取り専用。延長しない。時刻は引数だけ。AUDB-16・AUDB-59）。
+/// `$1` は [`presented_session_id`] の `SessionId` の SHA-256。
+const AUTHENTICATE: &str = "SELECT p.principal_id FROM auth_sessions s \
+    JOIN session_principals p ON p.session_row_id = s.row_id \
+    WHERE s.session_id_sha256 = $1 AND s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms";
+
 /// スコープは 1 度だけ書く（`scope IS NULL` の条件付き更新）。上書きしない（LIFE-29）。
 const ASSIGN_SCOPE: &str = "WITH upd AS (\
     UPDATE auth_sessions SET scope = $2 \
@@ -99,6 +107,20 @@ pub(crate) fn session_id_sha256(id: &SessionId) -> Vec<u8> {
     ring::digest::digest(&ring::digest::SHA256, id.expose().as_bytes())
         .as_ref()
         .to_vec()
+}
+
+/// 提示された値から `SessionId` を導く（参照実装の仮置き。人の確認待ち。ACPT-7）。
+///
+/// 値と `SessionId` の関係とハッシュの種類は未決（TASK-213・TASK-504・SECR-34）。ここでは値の SHA-256 の
+/// 小文字 16 進を `SessionId` とし、値そのものを `SessionId` に入れない（SESS-2・SECR-23）。組込み先への要求ではない。
+pub(crate) fn presented_session_id(presented: &PresentedSession) -> SessionId {
+    // SECR-16: expose はハッシュ化の直前だけ。
+    let digest = ring::digest::digest(
+        &ring::digest::SHA256,
+        presented.secret().expose().as_bytes(),
+    );
+    let hex: String = digest.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    SessionId::new(hex).expect("hex digest is never empty")
 }
 
 /// 未知の種別は `None`（`ChangeKind` は `non_exhaustive`）。
@@ -226,6 +248,11 @@ impl PgSessionStore {
             .map(|_| ())
             .map_err(|e| classify_sqlx(&e))
     }
+
+    /// 試験の準備専用: 提示された値に対応する `SessionId`（`seed_session` などに渡す）。契約の操作ではない。
+    pub fn session_id_for_presented(&self, presented: &PresentedSession) -> SessionId {
+        presented_session_id(presented)
+    }
 }
 
 impl fmt::Debug for PgSessionStore {
@@ -237,15 +264,30 @@ impl fmt::Debug for PgSessionStore {
 impl SessionStore for PgSessionStore {
     fn authenticate_session(
         &self,
-        _presented: &fandhe_auth_core::db_contract::PresentedSession,
-        _now_ms: i64,
-    ) -> impl std::future::Future<
-        Output = Result<
-            Option<fandhe_auth_core::db_contract::AuthenticatedSession>,
-            fandhe_auth_core::db_contract::StoreError,
-        >,
-    > + Send {
-        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+        presented: &PresentedSession,
+        now_ms: i64,
+    ) -> impl std::future::Future<Output = Result<Option<AuthenticatedSession>, StoreError>> + Send
+    {
+        let pool = self.pool.clone();
+        let id = presented_session_id(presented);
+        let hash = session_id_sha256(&id);
+        async move {
+            let rows: Vec<(Vec<u8>,)> = sqlx::query_as(AUTHENTICATE)
+                .bind(hash)
+                .bind(now_ms)
+                .fetch_all(&pool)
+                .await
+                .map_err(|e| classify_sqlx(&e))?;
+            // 失効・期限切れ・未知・本人なしは区別せず `None`（THRT-25・SESS-21）。
+            match rows.as_slice() {
+                [] => Ok(None),
+                // 保存値が本人として読めないときも fail-closed で `None`。
+                [(bytes,)] => Ok(PrincipalId::new(bytes.clone())
+                    .map(|principal| AuthenticatedSession::new(id, principal))),
+                // UNIQUE と PK で起きない形。認証済みとして扱わない（AUDB-28）。
+                _ => Err(StoreError::Unknown),
+            }
+        }
     }
     fn touch_session(
         &self,
@@ -462,6 +504,44 @@ async fn assign_statements(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fandhe_auth_secret::SecretString;
+
+    #[test]
+    fn authenticate_is_one_read_only_statement() {
+        let q = AUTHENTICATE.to_ascii_lowercase();
+        assert!(q.starts_with("select "));
+        for w in ["update", "insert", "delete", "now()", ";"] {
+            assert!(!q.contains(w), "{w}");
+        }
+        assert!(q.contains("revoked_at_ms is null"));
+        assert!(q.contains("$2 < s.expires_at_ms"));
+        assert!(q.contains("join session_principals"));
+        assert!(!q.contains("$3"));
+    }
+
+    #[test]
+    fn presented_id_is_derived_hex_digest() {
+        let v = SecretString::new(crate::test_util::rand_secret());
+        let a = PresentedSession::new(SecretString::new(v.expose().to_owned())).expect("p");
+        let b = PresentedSession::new(SecretString::new(v.expose().to_owned())).expect("p");
+        let c =
+            PresentedSession::new(SecretString::new(crate::test_util::rand_secret())).expect("p");
+        let (ia, ib, ic) = (
+            presented_session_id(&a),
+            presented_session_id(&b),
+            presented_session_id(&c),
+        );
+        assert!(ia.expose() == ib.expose());
+        assert!(ia.expose() != ic.expose());
+        assert_eq!(ia.expose().len(), 64);
+        assert!(
+            ia.expose()
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        );
+        assert!(ia.expose() != v.expose());
+        assert_eq!(session_id_sha256(&ia).len(), 32);
+    }
 
     #[test]
     fn classify_branches() {
