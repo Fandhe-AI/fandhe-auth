@@ -52,6 +52,12 @@ async fn update_consume(c: &mut PgConnection, id: &[u8]) -> Result<bool, sqlx::E
     Ok(r.is_some())
 }
 
+fn is_40001(e: &sqlx::Error) -> bool {
+    e.as_database_error()
+        .and_then(|d| d.code())
+        .is_some_and(|c| c == "40001")
+}
+
 async fn wait(n: &Notify) {
     tokio::time::timeout(WAIT, n.notified())
         .await
@@ -112,9 +118,11 @@ async fn consume_m16_1(pool: &PgPool, id: &[u8], read: &Notify, done: &Notify) -
         return (Err(StoreError::Rejected(Rejection::AlreadyConsumed)), false);
     }
     let upd = update_consume(&mut tx, id).await;
+    // 注入できたのは SQLSTATE 40001 のときだけ数える（他の失敗・Ok(false) は注入と読まない）。
     let failed = match upd {
-        Ok(true) => tx.commit().await.is_err(),
-        _ => true,
+        Ok(true) => tx.commit().await.err().is_some_and(|e| is_40001(&e)),
+        Ok(false) => false,
+        Err(e) => is_40001(&e),
     };
     (Ok(Some(())), failed)
 }
