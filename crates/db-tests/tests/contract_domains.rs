@@ -29,7 +29,9 @@ use fandhe_auth_db_tests::contract::revocation::notice::{
 use fandhe_auth_db_tests::contract::session::{
     SessionExpirySeed, SessionLineageSeed, SessionPausedTouch, SessionSeed, TouchPause,
 };
-use fandhe_auth_db_tests::contract::token::RefreshSeed;
+use fandhe_auth_db_tests::contract::token::{
+    RefreshInterruptedRotate, RefreshSeed, RotateInjection,
+};
 use fandhe_auth_db_tests::runner::{Case, Report, run_cases};
 use std::cell::Cell;
 use std::future::Future;
@@ -120,6 +122,15 @@ impl TokenStore for Unit {
     fn rotate_refresh(
         &self,
         _: Recorded<RefreshRotation>,
+    ) -> impl std::future::Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl RefreshInterruptedRotate for Unit {
+    fn rotate_refresh_interrupted(
+        &self,
+        _: Recorded<RefreshRotation>,
+        _: RotateInjection,
     ) -> impl std::future::Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
@@ -519,6 +530,13 @@ fn session_lineage_revocation_table_has_one_case_and_unknown_is_a_failure() {
 fn token_rotation_table_has_two_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::token::rotation_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+}
+
+#[test]
+fn token_injection_table_has_two_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::token::injection_cases());
     assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
 }
 
