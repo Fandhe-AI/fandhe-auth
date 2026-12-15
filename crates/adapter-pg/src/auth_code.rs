@@ -325,6 +325,8 @@ async fn exchange_statements(
         write_record(tx, a, INSERT_ISSUANCE_RECORD, "issuance").await?;
         return Ok(Exchanged::Granted(grant));
     }
+    // 失効の記録が無い再提示は、状態を変える前に Unknown で失敗させる（AUDB-52・HOST-11）。
+    require_revocation_kind(a.kinds)?;
     // 分類の読み取りの前に、消費済みの発行物を条件付きで失効させる（AUDB-2）。
     let revoked: Vec<(Vec<u8>,)> = sqlx::query_as(REVOKE_ISSUED)
         .bind(a.code_hash)
@@ -333,9 +335,7 @@ async fn exchange_statements(
         .await
         .map_err(|e| db_err(&e))?;
     if revoked_from_rows(revoked.len())? {
-        if a.kinds.contains(&"revocation") {
-            write_record(tx, a, INSERT_REVOCATION_RECORD, "revocation").await?;
-        }
+        write_record(tx, a, INSERT_REVOCATION_RECORD, "revocation").await?;
         return Ok(Exchanged::Replayed);
     }
     let state: Option<(bool,)> = sqlx::query_as(CLASSIFY)
@@ -344,6 +344,15 @@ async fn exchange_statements(
         .await
         .map_err(|e| db_err(&e))?;
     Ok(Exchanged::Unclaimed(unclaimed_outcome(state.map(|s| s.0))))
+}
+
+/// 再提示の経路は `Revocation` の記録を必須とする。無ければ `Unknown`。
+fn require_revocation_kind(kinds: &[&'static str]) -> Result<(), StoreError> {
+    if kinds.contains(&"revocation") {
+        Ok(())
+    } else {
+        Err(StoreError::Unknown)
+    }
 }
 
 /// 記録を 1 行書く。失敗は拒否に見せない（AUDB-28）。
@@ -434,6 +443,15 @@ mod tests {
             StoreError::Rejected(Rejection::Expired)
         );
         assert_eq!(unclaimed_outcome(Some(true)), StoreError::Unknown);
+    }
+
+    #[test]
+    fn replay_requires_revocation_kind() {
+        assert!(require_revocation_kind(&["issuance", "revocation"]).is_ok());
+        assert!(matches!(
+            require_revocation_kind(&["issuance"]),
+            Err(StoreError::Unknown)
+        ));
     }
 
     #[test]
