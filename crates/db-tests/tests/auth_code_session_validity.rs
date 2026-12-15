@@ -1,6 +1,6 @@
 //! ADB-3（AUDB-11）のセッション有効性のケースを、試験専用の偽の実装で確かめる（TASK-589 6/8）。
 //! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。この合格は〔モック〕の確認で、AUDB-11 の充足・確定の根拠にしない（ACPT-7）。
-//! 正式な変異（M3-x）は #774 で `tests/mutation/` に置く。
+//! 正式な変異（M3-x）は `tests/mutation/auth_code_m3.rs`。
 
 use fandhe_auth_core::db_contract::{
     AuthCodeGrantId, AuthCodeStore, AuthCodeValue, IssuedTokenSet, NewAuthCode, Recorded,
