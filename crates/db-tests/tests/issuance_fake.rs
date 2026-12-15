@@ -81,17 +81,18 @@ impl IssuanceStore for Fake {
             .lock()
             .expect("lock")
             .insert(i.request_id().as_bytes().to_vec());
+        // AUDB-67: 要求 ID の重複で返すときは記録（組）を足さない
+        if let (Some(r), false) = (&self.dup, fresh) {
+            return std::future::ready(*r);
+        }
         let pair = (
             i.record().principal().as_bytes().to_vec(),
             i.record().client().as_bytes().to_vec(),
         );
         let new_pair = self.pairs.lock().expect("lock").insert(pair);
-        std::future::ready(match (&self.dup, fresh) {
+        std::future::ready(match (&self.pair_dup, new_pair) {
             (Some(r), false) => *r,
-            _ => match (&self.pair_dup, new_pair) {
-                (Some(r), false) => *r,
-                _ => Ok(IssuanceOutcome::Issued),
-            },
+            _ => Ok(IssuanceOutcome::Issued),
         })
     }
 
