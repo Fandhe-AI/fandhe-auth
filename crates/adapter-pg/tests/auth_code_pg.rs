@@ -756,8 +756,7 @@ async fn exchange_writes_its_change_records_in_the_same_operation() {
     assert_eq!(issued_count(&pool, &c2).await, 0);
     assert_eq!(record_count(&pool, &c2, "issuance").await, 0);
 
-    // Issuance だけ（Revocation 無し）: 成功は通り、再提示は Unknown で、発行物の失効は確定し（AUDB-10）、失効の記録は書けない。
-    // 期限切れ・未知の値は Revocation 無しでも拒否の種類のまま返る。
+    // Issuance だけ（Revocation 無し）: 経路によらず DB に触れず Unknown で、コードは未消費のまま（AUDB-52）。
     let c3 = rand_secret();
     assert_eq!(
         store.issue_auth_code(&new_code(&c3, 8, &sess, 5_000)).await,
@@ -765,34 +764,23 @@ async fn exchange_writes_its_change_records_in_the_same_operation() {
     );
     let set3 = issued();
     let only_issuance = || Recorded::new(&set3, ChangeKind::Issuance);
-    assert!(
-        store
-            .exchange_auth_code(&value_of(&c3), &binding_of(8), 1_000, only_issuance())
-            .await
-            .is_ok()
-    );
     assert_eq!(
         store
-            .exchange_auth_code(&value_of(&c3), &binding_of(8), 1_001, only_issuance())
+            .exchange_auth_code(&value_of(&c3), &binding_of(8), 1_000, only_issuance())
             .await
             .err(),
         Some(StoreError::Unknown)
     );
+    assert!(!consumed_of(&pool, &c3).await);
+    assert_eq!(issued_count(&pool, &c3).await, 0);
+    assert_eq!(record_count(&pool, &c3, "issuance").await, 0);
     assert_eq!(record_count(&pool, &c3, "revocation").await, 0);
-    let revoked: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM auth_code_issued_tokens WHERE code_sha256 = $1 AND revoked_at_ms IS NOT NULL",
-    )
-    .bind(sha256(&c3))
-    .fetch_one(&pool)
-    .await
-    .expect("revoked");
-    assert_eq!(revoked, 1);
     assert_eq!(
         store
             .exchange_auth_code(&value_of(&late), &binding_of(6), 5_000, only_issuance())
             .await
             .err(),
-        Some(EXPIRED)
+        Some(StoreError::Unknown)
     );
     let unknown = rand_secret();
     assert_eq!(
@@ -800,7 +788,7 @@ async fn exchange_writes_its_change_records_in_the_same_operation() {
             .exchange_auth_code(&value_of(&unknown), &binding_of(1), 1_000, only_issuance())
             .await
             .err(),
-        Some(CONSUMED)
+        Some(StoreError::Unknown)
     );
     running.stop().expect("stops");
 }

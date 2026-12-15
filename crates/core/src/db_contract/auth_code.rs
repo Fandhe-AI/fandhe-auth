@@ -431,10 +431,8 @@ pub trait AuthCodeStore: Send + Sync {
     ///   呼び出し側は `Recorded::new(&issued, ChangeKind::Issuance).with_kind(ChangeKind::Revocation)` で両方の種別を渡す（型では縛れない）。
     /// - 実装は、通った経路に合う種別の記録を、状態の変更と同じトランザクションで書く。書けないときは操作ごと
     ///   [`StoreError::Retryable`] か [`StoreError::Unknown`] で失敗にして状態を残さず、拒否に見せない（AUDB-28）。
-    /// - `Issuance` を含まない、または知らない種別を含むときは、DB に触れず [`StoreError::Unknown`]。
-    /// - 再提示（消費済みで発行物がある）と分かった経路だけ `Revocation` を要る。無くても発行物の失効は確定させ（AUDB-10。
-    ///   呼び出し側の渡し方で最初の発行物を有効のまま残さない）、記録は書けないので [`StoreError::Unknown`] で返す。
-    ///   期限切れ・未知の値の拒否には要らない。
+    /// - `Issuance` と `Revocation` の両方を含まない、または知らない種別を含むときは、経路によらず DB に触れず [`StoreError::Unknown`]。
+    ///   どの経路になるかは DB を読むまで分からず、再提示の失効を記録なしで確定させないため（AUDB-52）。
     /// - 提示の不一致（`binding_mismatch`）では消費だけを確定し、発行物も発行・失効の記録も書かない（AUDB-48・OPRV-32）。
     /// - 期限切れ・セッション無効・未知の値の拒否では、状態を変えないので記録を書かない。
     ///

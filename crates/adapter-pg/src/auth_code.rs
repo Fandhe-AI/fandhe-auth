@@ -275,9 +275,11 @@ impl AuthCodeStore for PgAuthCodeStore {
             issued.refresh_expires_at_ms(),
             issued.access_expires_at_ms(),
         );
-        let kinds = issuance_kinds(records.iter().map(|r| r.kind()));
+        // 成功は発行、再提示は失効の記録を要る。経路は DB を読むまで分からないので、両方が無い入力は DB に触れず拒む（AUDB-52）。
+        let kinds =
+            issuance_kinds(records.iter().map(|r| r.kind())).filter(|k| k.contains(&"revocation"));
         async move {
-            let kinds = kinds.ok_or(StoreError::Unknown)?;
+            kinds.ok_or(StoreError::Unknown)?;
             let args = ExchangeArgs {
                 code_hash: &code_hash,
                 now_ms,
@@ -285,7 +287,6 @@ impl AuthCodeStore for PgAuthCodeStore {
                 jti: &jti,
                 refresh_exp,
                 access_exp,
-                kinds: &kinds,
                 p_client: &p_client,
                 p_uri: p_uri.as_deref(),
                 p_pkce: p_pkce.as_deref(),
@@ -308,10 +309,6 @@ impl AuthCodeStore for PgAuthCodeStore {
                     tx.commit().await.map_err(|e| db_err(&e))?;
                     Err(StoreError::Rejected(Rejection::AlreadyConsumed))
                 }
-                Exchanged::RevokedUnrecorded => {
-                    tx.commit().await.map_err(|e| db_err(&e))?;
-                    Err(StoreError::Unknown)
-                }
                 Exchanged::Unclaimed(e) => {
                     let _ = tx.rollback().await;
                     Err(e)
@@ -328,7 +325,6 @@ struct ExchangeArgs<'a> {
     jti: &'a [u8],
     refresh_exp: i64,
     access_exp: i64,
-    kinds: &'a [&'static str],
     p_client: &'a [u8],
     p_uri: Option<&'a str>,
     p_pkce: Option<&'a [u8]>,
@@ -338,8 +334,6 @@ enum Exchanged {
     Granted(AuthCodeGrant),
     /// 再提示、または提示の不一致（消費だけ確定して拒否する）。
     Replayed,
-    /// 再提示で発行物の失効は確定させるが、呼び出し側が `Revocation` を渡さなかったので記録は書けない（`Unknown` で返す）。
-    RevokedUnrecorded,
     Unclaimed(StoreError),
 }
 
@@ -384,11 +378,7 @@ async fn exchange_statements(
         .await
         .map_err(|e| db_err(&e))?;
     if revoked_from_rows(revoked.len())? {
-        // 失効は種別の検査より前に確定させる。呼び出し側の渡し方で最初の発行物を有効のまま残せない（AUDB-10・AUDB-2）。
-        // 種別が無ければ記録は書けないので、失効は commit し、結果は `Unknown`（成功にも拒否にも見せない。AUDB-28）。
-        if !a.kinds.contains(&"revocation") {
-            return Ok(Exchanged::RevokedUnrecorded);
-        }
+        // 入口で `Revocation` を要求済みなので、失効と記録は必ず同じトランザクションで確定する（AUDB-52）。
         write_record(tx, a, INSERT_REVOCATION_RECORD, "revocation").await?;
         return Ok(Exchanged::Replayed);
     }
