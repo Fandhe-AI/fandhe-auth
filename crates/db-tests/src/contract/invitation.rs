@@ -9,7 +9,7 @@ use super::{StoreFuture, join_all};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ChangeKind, CredentialId, InvitationRedemption, InvitationStore, PresentedInvitation,
-    PrincipalId, Recorded, Rejection, StoreError,
+    PresentedReinvitation, PrincipalId, Recorded, ReinvitationRedemption, Rejection, StoreError,
 };
 use fandhe_auth_secret::SecretString;
 use std::future::Future;
@@ -24,6 +24,11 @@ const EXPIRES: i64 = 1_000_000;
 /// ケースごとの ID の先頭の印。
 const CASE_INJECT: u8 = 0xB1;
 const CASE_CONCURRENT: u8 = 0xB2;
+const CASE_REINV_FLOW: u8 = 0xB3;
+const CASE_REINV_REJECT: u8 = 0xB4;
+const CASE_REINV_CONCURRENT: u8 = 0xB5;
+/// 再招待の流れ・拒否のケースの繰り返しの回数（同時のケースは `ATTEMPTS`）。
+const FLOW_ATTEMPTS: usize = 10;
 
 /// 失敗を注入する位置（仮称・人の確認待ち）。位置は文の番号でなく契約の意味で決める。
 ///
@@ -301,3 +306,310 @@ fn concurrent_redeem<
         Ok(())
     })
 }
+
+/// 試験の準備専用の再招待の保存（仮称）。再招待の発行の契約の操作ではない（発行は TASK-263）。
+/// 結び付ける本人は呼び出し側が先に用意する。既定の実装は置かない（HOST-23）。
+pub trait ReinvitationSeed: Send + Sync {
+    /// 未消費の再招待を、`principal` に結び付けて 1 件保存する。
+    fn seed_reinvitation(
+        &self,
+        reinvitation: &PresentedReinvitation,
+        principal: &PrincipalId,
+        expires_at_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+}
+
+/// 再招待の消費の後に残る行（本人 1・credential 2・記録 2。AUDB-49・LIFE-5）。
+const REINVITED: RedemptionEffects = RedemptionEffects {
+    principals: 1,
+    credentials: 2,
+    records: 2,
+};
+
+/// 再招待の契約のケース表（AUDB-49）。[0] 本人 ID の不変、[1] 拒否は何も書かない、[2] 同時消費。
+///
+/// `sub` の不変は本人 ID の不変から読む（LIFE-57。`sub` の直接の比較は `CLM-30` が検討中）。
+/// 拒否の種別・記録の種別・戻り値で本人 ID を返す形は未決（決める人は利用者）。決まったら合わせて直す。
+pub fn reinvitation_cases<
+    S: InvitationStore + InvitationSeed + ReinvitationSeed + InvitationReadBack,
+>() -> Vec<Case<S>> {
+    vec![
+        Case {
+            id: "AUDB-49/reinvitation-keeps-principal",
+            run: reinvitation_keeps_principal::<S>,
+        },
+        Case {
+            id: "AUDB-49/reinvitation-rejection-writes-nothing",
+            run: reinvitation_rejection::<S>,
+        },
+        Case {
+            id: "AUDB-49/reinvitation-concurrent",
+            run: reinvitation_concurrent::<S>,
+        },
+    ]
+}
+
+fn pid(case: u8, sub: u8, attempt: usize) -> Option<PrincipalId> {
+    PrincipalId::new(id16(case, sub, attempt, 0, 1))
+}
+
+fn cid(case: u8, sub: u8, attempt: usize, worker: usize) -> Option<CredentialId> {
+    CredentialId::new(id16(case, sub, attempt, worker, 2))
+}
+
+/// 招待の消費で本人（`sub` 番）と最初の credential を作る。
+async fn create_principal<S: InvitationStore + InvitationSeed>(
+    store: &S,
+    case: u8,
+    sub: u8,
+    attempt: usize,
+) -> Result<PrincipalId, String> {
+    let secret = runtime_secret(case ^ 0x80 ^ sub, attempt);
+    let inv = invitation(&secret).ok_or("invitation")?;
+    if store.seed_invitation(&inv, EXPIRES).await.is_err() {
+        return Err("setup: seed invitation failed".to_owned());
+    }
+    let ids = Ids {
+        principal: pid(case, sub, attempt).ok_or("ids")?,
+        credential: cid(case, sub, attempt, 0).ok_or("ids")?,
+    };
+    let principal = ids.principal.clone();
+    if store
+        .redeem_invitation(redemption(&secret, &ids).ok_or("redemption")?, NOW)
+        .await
+        .is_err()
+    {
+        return Err("setup: create principal failed".to_owned());
+    }
+    Ok(principal)
+}
+
+fn reinv_redemption(
+    secret: &SecretString,
+    credential: CredentialId,
+) -> Option<Recorded<ReinvitationRedemption>> {
+    let presented = PresentedReinvitation::new(SecretString::new(secret.expose().to_owned()))?;
+    Some(Recorded::new(
+        ReinvitationRedemption::new(presented, credential),
+        ChangeKind::Link,
+    ))
+}
+
+async fn seed_reinv<S: ReinvitationSeed>(
+    store: &S,
+    secret: &SecretString,
+    principal: &PrincipalId,
+    expires_at_ms: i64,
+) -> Result<(), String> {
+    let presented = PresentedReinvitation::new(SecretString::new(secret.expose().to_owned()))
+        .ok_or("reinvitation")?;
+    store
+        .seed_reinvitation(&presented, principal, expires_at_ms)
+        .await
+        .map_err(|_| "setup: seed reinvitation failed".to_owned())
+}
+
+fn rejected_with<T>(r: &Result<T, StoreError>, want: Rejection) -> bool {
+    matches!(r, Err(StoreError::Rejected(x)) if *x == want)
+}
+
+async fn effects_of<S: InvitationReadBack>(
+    store: &S,
+    principal: &PrincipalId,
+) -> Result<RedemptionEffects, String> {
+    store
+        .count_redemption_effects(std::slice::from_ref(principal))
+        .await
+        .map_err(|_| "read back failed".to_owned())
+}
+
+/// AUDB-49・LIFE-5・LIFE-57: 再招待の消費は結び付いた本人 ID を返し、本人の行を増やさず credential を 1 件足す。
+/// 同じ再招待を別の credential で再提示すると「消費済み」で、行数は変わらない。
+fn reinvitation_keeps_principal<
+    S: InvitationStore + InvitationSeed + ReinvitationSeed + InvitationReadBack,
+>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for attempt in 0..FLOW_ATTEMPTS {
+            let p = create_principal(store, CASE_REINV_FLOW, 0, attempt).await?;
+            let secret = runtime_secret(CASE_REINV_FLOW, attempt);
+            seed_reinv(store, &secret, &p, EXPIRES).await?;
+            let c2 = cid(CASE_REINV_FLOW, 1, attempt, 1).ok_or("ids")?;
+            let got = store
+                .redeem_reinvitation(reinv_redemption(&secret, c2).ok_or("redemption")?, NOW)
+                .await;
+            match got {
+                Ok(owner) if owner == p => {}
+                Ok(_) => return Err(format!("attempt {attempt}: principal changed")),
+                Err(_) => return Err(format!("attempt {attempt}: redeem not ok")),
+            }
+            if effects_of(store, &p).await? != REINVITED {
+                return Err(format!("attempt {attempt}: rows after reinvitation"));
+            }
+            let c3 = cid(CASE_REINV_FLOW, 2, attempt, 2).ok_or("ids")?;
+            let replay = store
+                .redeem_reinvitation(reinv_redemption(&secret, c3).ok_or("redemption")?, NOW)
+                .await;
+            if !rejected_with(&replay, Rejection::AlreadyConsumed) {
+                return Err(format!("attempt {attempt}: replay not already_consumed"));
+            }
+            if effects_of(store, &p).await? != REINVITED {
+                return Err(format!("attempt {attempt}: replay changed rows"));
+            }
+        }
+        Ok(())
+    })
+}
+
+/// AUDB-49・LIFE-5・THRT-25・AUDB-16・AUDB-8: 未知・消費済み・本人が無い再招待は区別のない同じ拒否で、本人を作らない。
+/// `now == expires` は期限切れ、既にある credential ID は登録済みで、どれも行を変えない。
+fn reinvitation_rejection<
+    S: InvitationStore + InvitationSeed + ReinvitationSeed + InvitationReadBack,
+>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for attempt in 0..FLOW_ATTEMPTS {
+            let case = CASE_REINV_REJECT;
+            let p = create_principal(store, case, 0, attempt).await?;
+            let p2 = create_principal(store, case, 1, attempt).await?;
+            let q = pid(case, 2, attempt).ok_or("ids")?;
+            let fresh = |w: usize| cid(case, 3, attempt, w).ok_or("ids");
+
+            // 未知の再提示。
+            let unknown = runtime_secret(case, attempt);
+            let r = store
+                .redeem_reinvitation(
+                    reinv_redemption(&unknown, fresh(1)?).ok_or("redemption")?,
+                    NOW,
+                )
+                .await;
+            if !rejected_with(&r, Rejection::AlreadyConsumed) {
+                return Err(format!("attempt {attempt}: unknown not already_consumed"));
+            }
+
+            // 消費済み。
+            let used = runtime_secret(case ^ 1, attempt);
+            seed_reinv(store, &used, &p2, EXPIRES).await?;
+            let first = store
+                .redeem_reinvitation(reinv_redemption(&used, fresh(2)?).ok_or("redemption")?, NOW)
+                .await;
+            if first.is_err() {
+                return Err(format!("attempt {attempt}: setup redeem failed"));
+            }
+            let r = store
+                .redeem_reinvitation(reinv_redemption(&used, fresh(3)?).ok_or("redemption")?, NOW)
+                .await;
+            if !rejected_with(&r, Rejection::AlreadyConsumed) {
+                return Err(format!("attempt {attempt}: used not already_consumed"));
+            }
+
+            // 結び付いた本人が無い。本人を作らない（LIFE-5）。
+            let orphan = runtime_secret(case ^ 2, attempt);
+            seed_reinv(store, &orphan, &q, EXPIRES).await?;
+            let r = store
+                .redeem_reinvitation(
+                    reinv_redemption(&orphan, fresh(4)?).ok_or("redemption")?,
+                    NOW,
+                )
+                .await;
+            if !rejected_with(&r, Rejection::AlreadyConsumed) {
+                return Err(format!("attempt {attempt}: orphan not already_consumed"));
+            }
+            if effects_of(store, &q).await? != NONE {
+                return Err(format!("attempt {attempt}: orphan created rows"));
+            }
+
+            // 期限の境界。
+            let edge = runtime_secret(case ^ 3, attempt);
+            seed_reinv(store, &edge, &p, NOW).await?;
+            let r = store
+                .redeem_reinvitation(reinv_redemption(&edge, fresh(5)?).ok_or("redemption")?, NOW)
+                .await;
+            if !rejected_with(&r, Rejection::Expired) {
+                return Err(format!("attempt {attempt}: boundary not expired"));
+            }
+            if effects_of(store, &p).await? != ONE {
+                return Err(format!("attempt {attempt}: expired changed rows"));
+            }
+
+            // 別の本人が持つ credential ID は付け替えず、拒否では消費されない。
+            let clash = runtime_secret(case ^ 4, attempt);
+            seed_reinv(store, &clash, &p, EXPIRES).await?;
+            let taken = cid(case, 1, attempt, 0).ok_or("ids")?;
+            let r = store
+                .redeem_reinvitation(reinv_redemption(&clash, taken).ok_or("redemption")?, NOW)
+                .await;
+            if !rejected_with(&r, Rejection::AlreadyRegistered) {
+                return Err(format!("attempt {attempt}: clash not already_registered"));
+            }
+            if effects_of(store, &p).await? != ONE {
+                return Err(format!("attempt {attempt}: clash changed owner rows"));
+            }
+            if effects_of(store, &p2).await? != REINVITED {
+                return Err(format!("attempt {attempt}: clash changed other rows"));
+            }
+            let retry = store
+                .redeem_reinvitation(
+                    reinv_redemption(&clash, fresh(6)?).ok_or("redemption")?,
+                    NOW,
+                )
+                .await;
+            if retry.is_err() {
+                return Err(format!(
+                    "attempt {attempt}: rejection consumed reinvitation"
+                ));
+            }
+            if effects_of(store, &p).await? != REINVITED {
+                return Err(format!("attempt {attempt}: retry rows"));
+            }
+        }
+        Ok(())
+    })
+}
+
+/// AUDB-49・AUDB-15・AUDB-28: 同じ再招待を別々の credential で 64 本同時に消費しても、成功はちょうど 1 件で
+/// 本人 ID は変わらない。残りは全て「消費済み」で、`Retryable`・`Unknown` は不合格にする。
+fn reinvitation_concurrent<
+    S: InvitationStore + InvitationSeed + ReinvitationSeed + InvitationReadBack,
+>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for attempt in 0..ATTEMPTS {
+            let case = CASE_REINV_CONCURRENT;
+            let p = create_principal(store, case, 0, attempt).await?;
+            let secret = runtime_secret(case, attempt);
+            seed_reinv(store, &secret, &p, EXPIRES).await?;
+            let mut futs: Vec<ReinvFuture<'_>> = Vec::with_capacity(PARALLEL);
+            for w in 1..=PARALLEL {
+                let r = reinv_redemption(&secret, cid(case, 1, attempt, w).ok_or("ids")?)
+                    .ok_or("redemption")?;
+                futs.push(Box::pin(store.redeem_reinvitation(r, NOW)));
+            }
+            let results = join_all(futs).await;
+            let ok: Vec<&PrincipalId> = results.iter().filter_map(|r| r.as_ref().ok()).collect();
+            let used = results
+                .iter()
+                .filter(|r| rejected_with(r, Rejection::AlreadyConsumed))
+                .count();
+            if ok.len() != 1 || used != PARALLEL - 1 {
+                return Err(format!(
+                    "attempt {attempt}: success={} already_consumed={used} of {PARALLEL}",
+                    ok.len()
+                ));
+            }
+            if *ok[0] != p {
+                return Err(format!("attempt {attempt}: principal changed"));
+            }
+            if effects_of(store, &p).await? != REINVITED {
+                return Err(format!("attempt {attempt}: rows after concurrent redeem"));
+            }
+        }
+        Ok(())
+    })
+}
+
+type ReinvFuture<'a> =
+    std::pin::Pin<Box<dyn Future<Output = Result<PrincipalId, StoreError>> + Send + 'a>>;
