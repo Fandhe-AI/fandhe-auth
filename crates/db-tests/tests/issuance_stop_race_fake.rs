@@ -1,5 +1,6 @@
 //! 停止（削除）の確定と別クライアントの発行の競合ケース（TASK-615 5/6。AUDB-67 (c)）を、試験専用の偽の実装で確かめる。
 //! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。合格は〔モック〕で、`AUDB-67` の確定の根拠にしない（ACPT-7）。
+//! 6/6: 4 通り (a)〜(d) を `RVPG-25` の前提として一式で流す入口（`RECORD_SUITE`）を持つ。
 
 use fandhe_auth_core::db_contract::{
     AgentRegistrationRevocation, CredentialRevocation, IssuanceOutcome, IssuanceRequestId,
@@ -251,4 +252,60 @@ fn rejected_issue_that_leaves_a_record_fails() {
 #[test]
 fn existing_issuance_cases_are_untouched() {
     assert_eq!(contract::issuance::cases::<Fake>().len(), 6);
+}
+
+/// 4 通り (a)〜(d) のケース ID（AUDB-67。`RVPG-25` の本人単位の宛先の前提）。
+const RECORD_SUITE: [(&str, &str); 6] = [
+    ("a", "AUDB-67/hundred-issues-one-record"),
+    ("b", "AUDB-67/issued-implies-recorded"),
+    ("c", "AUDB-67/stop-race"),
+    ("c", "AUDB-67/issue-then-stop"),
+    ("c", "AUDB-67/stop-then-issue"),
+    ("d", "AUDB-67/read-own-records"),
+];
+
+/// 一式を流し、4 通りの全 ID が実行された上で、実行した全ケースの不合格 ID を返す（絞り込まない。AUDB-6）。
+fn run_suite(variant: Variant) -> Vec<&'static str> {
+    let base = block_on(run_cases(
+        "fake",
+        || Fake::new(variant),
+        &contract::issuance::cases(),
+    ));
+    let race = run(variant);
+    let mut failed = failed_ids(&base);
+    failed.extend(failed_ids(&race));
+    for (kind, id) in RECORD_SUITE {
+        let n = [&base, &race]
+            .iter()
+            .flat_map(|r| r.outcomes.iter())
+            .filter(|o| o.id == id)
+            .count();
+        // 0 件を合格と読まない（AUDB-6）。
+        assert_eq!(n, 1, "kind {kind}: case not executed exactly once");
+    }
+    failed
+}
+
+#[test]
+fn record_suite_runs_all_four_kinds_and_passes() {
+    assert_eq!(run_suite(Variant::Correct), Vec::<&str>::new());
+    let kinds: HashSet<_> = RECORD_SUITE.iter().map(|(k, _)| *k).collect();
+    assert_eq!(kinds.len(), 4);
+}
+
+#[test]
+fn record_suite_detects_stop_erasing_records() {
+    let failed = run_suite(Variant::StopErasesRecords);
+    for id in [
+        "AUDB-67/stop-race",
+        "AUDB-67/issue-then-stop",
+        "AUDB-67/stop-then-issue",
+    ] {
+        assert!(failed.contains(&id));
+    }
+}
+
+#[test]
+fn record_suite_detects_issue_without_record_after_stop() {
+    assert!(run_suite(Variant::DropsAfterStop).contains(&"AUDB-67/stop-then-issue"));
 }
