@@ -198,7 +198,7 @@ async fn principal_scope_cases_pass_on_postgres() {
     let (running, pool) = start().await;
     let report = run_cases("adapter-pg", || Store::new(&pool), &principal_scope_cases()).await;
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (3, 0));
+    assert_eq!((report.executed(), report.failed()), (4, 0));
     pool.close().await;
     running.stop().expect("stops");
 }

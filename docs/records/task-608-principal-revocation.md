@@ -198,7 +198,7 @@ fn list_principal_sessions(
 
 未決の再掲（決める人はすべて利用者）: A1 と A2、系列と本人の結び付き（節 3）、系列の通知の数え方（節 4）。
 
-この段の実行結果（〔モック〕・〔仮想〕。事実だけで、合否の判定ではない）: `cargo test -p fandhe-auth-db-tests --test principal_scope_fake` 5 件成功。`cargo test -p fandhe-auth-adapter-pg --features fault-injection --test principal_scope_pg -- --ignored`（Docker）2 件成功。
+この段の実行結果（〔モック〕・〔仮想〕。事実だけで、合否の判定ではない）: `cargo test -p fandhe-auth-db-tests --test principal_scope_fake` 6 件成功。`cargo test -p fandhe-auth-adapter-pg --features fault-injection --test principal_scope_pg -- --ignored`（Docker）2 件成功。
 
 ## 実行の結果（事実。合否の判定ではない）
 
