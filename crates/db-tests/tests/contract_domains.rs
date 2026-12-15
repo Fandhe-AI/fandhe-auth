@@ -4,13 +4,14 @@
 //! 表は 0 件で、0 件の実行は実測なし。契約の充足の根拠にならない（AUDB-6）。
 
 use fandhe_auth_core::db_contract::{
-    AuditKind, AuditStore, AuthCodeStore, CredentialStore, DeviceRequestId, DeviceRequestState,
-    DeviceRequestStore, InvitationRedemption, InvitationStore, IssuanceStore, LeasedOutboxNotice,
-    NewCredential, NewDeviceRequest, NewSigningKey, OutboxEntryId, OutboxJti, OutboxSenderId,
-    PresentedInvitation, PresentedRecoveryCode, PrincipalId, PrincipalStore, RateLimitStore,
-    Recorded, RecoveryCodeStore, RevocationStore, SessionId, SessionOriginRevocation,
-    SessionRevocation, SessionStore, SigningKeyId, SigningKeyStore, StoreError, TokenStore,
-    WebauthnState, WebauthnStateId, WebauthnStateStore,
+    AuditKind, AuditStore, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, CredentialStore,
+    DeviceRequestId, DeviceRequestState, DeviceRequestStore, InvitationRedemption, InvitationStore,
+    IssuanceStore, IssuedTokenSet, LeasedOutboxNotice, NewAuthCode, NewCredential,
+    NewDeviceRequest, NewSigningKey, OutboxEntryId, OutboxJti, OutboxSenderId, PresentedInvitation,
+    PresentedRecoveryCode, PrincipalId, PrincipalStore, RateLimitStore, Recorded,
+    RecoveryCodeStore, RevocationStore, SessionId, SessionOriginRevocation, SessionRevocation,
+    SessionStore, SigningKeyId, SigningKeyStore, StoreError, TokenStore, WebauthnState,
+    WebauthnStateId, WebauthnStateStore,
 };
 use fandhe_auth_core::signing_alg::SigningAlg;
 use fandhe_auth_db_tests::contract;
@@ -54,7 +55,22 @@ impl WebauthnStateStore for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
-impl AuthCodeStore for Unit {}
+impl AuthCodeStore for Unit {
+    fn issue_auth_code(
+        &self,
+        _code: &NewAuthCode,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn exchange_auth_code(
+        &self,
+        _code: &AuthCodeValue,
+        _now_ms: i64,
+        _issued: &IssuedTokenSet,
+    ) -> impl std::future::Future<Output = Result<AuthCodeGrantId, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl TokenStore for Unit {}
 impl SessionStore for Unit {
     fn touch_session(
