@@ -12,7 +12,7 @@ use fandhe_auth_db_tests::contract::{
     self,
     invitation::{
         InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed, RedeemInjection,
-        RedemptionEffects,
+        RedemptionEffects, ReinvitationSeed,
     },
 };
 use fandhe_auth_db_tests::runner::run_cases;
@@ -94,6 +94,18 @@ impl InvitationSeed for Store {
         expires_at_ms: i64,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.inner.seed_invitation(invitation, expires_at_ms)
+    }
+}
+
+impl ReinvitationSeed for Store {
+    fn seed_reinvitation(
+        &self,
+        reinvitation: &fandhe_auth_core::db_contract::PresentedReinvitation,
+        principal: &PrincipalId,
+        expires_at_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner
+            .seed_reinvitation(reinvitation, principal, expires_at_ms)
     }
 }
 
@@ -360,6 +372,36 @@ async fn injection_and_concurrent_cases_pass_on_postgres() {
         };
         assert_eq!(count(&pool, sql).await, 400);
     }
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 再招待の契約ケース（AUDB-49）を流す。再招待は本人を作らないので、表の本人の行数は消費した招待の数と一致する。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn reinvitation_cases_pass_on_reference_impl() {
+    let (running, pool) = start().await;
+
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::invitation::reinvitation_cases(),
+    )
+    .await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (3, 0));
+
+    // 本人は招待の消費だけが作る。流れ 10・拒否 10 × 2・同時 100 の計 130 人（P2 を含む）。
+    assert_eq!(count(&pool, "SELECT count(*) FROM principals").await, 130);
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM invitations WHERE consumed = FALSE"
+        )
+        .await,
+        0
+    );
 
     pool.close().await;
     running.stop().expect("stops");

@@ -7,8 +7,10 @@
 //! 失敗の理由は段の名前と件数だけで、接続 ID・本人・セッション ID を出さない（SECR-23〜27）。
 
 mod race;
+mod reauth;
 
 pub use race::{SessionExpirySeed, SessionPausedTouch, TouchPause, revocation_race_cases};
+pub use reauth::reauthentication_cases;
 
 use super::{StoreFuture, join_all};
 use crate::runner::{Case, CaseFuture};
