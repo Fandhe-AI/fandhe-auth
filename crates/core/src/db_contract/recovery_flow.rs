@@ -1,0 +1,207 @@
+//! 領域「復旧の開始と完了」の契約 trait（TASK-621 2/6。AUDB-54）。
+//!
+//! 名前・型・操作の形はすべて仮置きで、未決。決める人は利用者（ACPT-7）。型を置いただけで AUDB-54 を満たしたことにはならず、
+//! AUDB-54・LIFE-30〜LIFE-33 は検討中のまま。満たすかは DB ごとの実装（組込み先）と契約テストで確かめる。
+//!
+//! 読みの二重書き（`D-2026-12-13-1` の (3)(a)・(4)(a)）: 字句の AUDB-54 は復旧コードの消費を完了の 1 操作に含める。
+//! 読み替え（`D-2026-12-12-13` の (3)(b)・`D-2026-12-12-14` の (3)(a)）は、消費を開始の 1 操作へ移し、
+//! 完了では復旧セッションを条件付きで 1 回だけ使用済みにする。ここは読み替えの形で、どちらも決定ではなく利用者に伺う。
+
+use std::fmt;
+use std::future::Future;
+
+use super::{
+    NewCredential, NewRecoveryCode, PresentedRecoveryCode, Recorded, SessionId, StoreError,
+};
+
+/// 復旧の開始 1 回分（仮置き）。欄は private。
+///
+/// 提示された復旧コード・新しい復旧セッションの ID・その期限・時刻（UTC ミリ秒。AUDB-16）を持つ。
+/// 期限が時刻以前なら作れない。`Debug` は固定の文字列で、`Display`・`PartialEq`・`Clone` は実装しない（SECR-11・SECR-23・SECR-30）。
+///
+/// 復旧セッションの ID と期限の持ち方は、セッション発行の契約（TASK-257）との境界を含めて未決（決める人は利用者）。
+pub struct RecoveryStart {
+    code: PresentedRecoveryCode,
+    session: SessionId,
+    expires_at_ms: i64,
+    at_ms: i64,
+}
+
+impl RecoveryStart {
+    /// `expires_at_ms <= at_ms` なら `None`。
+    pub fn new(
+        code: PresentedRecoveryCode,
+        session: SessionId,
+        expires_at_ms: i64,
+        at_ms: i64,
+    ) -> Option<Self> {
+        if expires_at_ms <= at_ms {
+            return None;
+        }
+        Some(Self {
+            code,
+            session,
+            expires_at_ms,
+            at_ms,
+        })
+    }
+
+    /// 提示された復旧コード。
+    pub fn code(&self) -> &PresentedRecoveryCode {
+        &self.code
+    }
+
+    /// 新しい復旧セッションの ID。
+    pub fn session(&self) -> &SessionId {
+        &self.session
+    }
+
+    /// 復旧セッションの期限（UTC ミリ秒）。
+    pub fn expires_at_ms(&self) -> i64 {
+        self.expires_at_ms
+    }
+
+    /// 開始の時刻（UTC ミリ秒）。
+    pub fn at_ms(&self) -> i64 {
+        self.at_ms
+    }
+}
+
+impl fmt::Debug for RecoveryStart {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RecoveryStart(<redacted>)")
+    }
+}
+
+/// 復旧の完了 1 回分（仮置き）。欄は private。
+///
+/// 復旧セッションの ID・新しい passkey・新しい復旧コードの組・時刻（UTC ミリ秒）を持つ。本人は新しい passkey の本人だけで持ち、
+/// 別に受けない（本人の食い違いを型で作れなくする。条件には必ず本人を含める）。組が空、または識別部が重複するときは作れない。
+/// 本数は契約の型では固定せず、発行の側が検査する（`RecoveryCodeReissue` と同じ）。
+/// `Debug` は固定の文字列で、`Display`・`PartialEq`・`Clone` は実装しない（SECR-11・SECR-23・SECR-30）。
+pub struct RecoveryCompletion {
+    session: SessionId,
+    credential: NewCredential,
+    codes: Vec<NewRecoveryCode>,
+    at_ms: i64,
+}
+
+impl RecoveryCompletion {
+    /// 組が空、または識別部が重複するときは `None`。
+    pub fn new(
+        session: SessionId,
+        credential: NewCredential,
+        codes: Vec<NewRecoveryCode>,
+        at_ms: i64,
+    ) -> Option<Self> {
+        if codes.is_empty() {
+            return None;
+        }
+        for (i, c) in codes.iter().enumerate() {
+            if codes[..i].iter().any(|d| d.id() == c.id()) {
+                return None;
+            }
+        }
+        Some(Self {
+            session,
+            credential,
+            codes,
+            at_ms,
+        })
+    }
+
+    /// 使用済みにする復旧セッションの ID。
+    pub fn session(&self) -> &SessionId {
+        &self.session
+    }
+
+    /// 新しい passkey。本人はここから導く。
+    pub fn credential(&self) -> &NewCredential {
+        &self.credential
+    }
+
+    /// 新しい復旧コードの組。
+    pub fn codes(&self) -> &[NewRecoveryCode] {
+        &self.codes
+    }
+
+    /// 完了の時刻（UTC ミリ秒）。
+    pub fn at_ms(&self) -> i64 {
+        self.at_ms
+    }
+}
+
+impl fmt::Debug for RecoveryCompletion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RecoveryCompletion(<redacted>)")
+    }
+}
+
+/// 復旧の開始と完了の契約（仮置き。人の確認待ち）。
+///
+/// 複数の表にまたがる 2 操作を、既存の trait を壊さない新しい trait に置く（互換を保つ追加）。
+/// 既定の実装は置かない（HOST-23）。共有して使う前提を `Send + Sync` で表す。
+///
+/// 契約（どちらにも共通）:
+/// - 1 つの原子的な操作で、途中で失敗したら使用済みの印を含む全部が元に戻る。成否不明は `Unknown` で、成功と読まない（AUDB-28）。
+/// - 条件には必ず本人を含める。コード・復旧セッションの不一致、期限切れ、スコープ違い、使用済み、別の本人は区別せず、
+///   同じ [`StoreError::Rejected`]（[`Rejection::AlreadyConsumed`](super::Rejection::AlreadyConsumed)。仮置き）を返し、
+///   どの行も記録も変えない（THRT-25・LIFE-24）。契約の結果なので再試行しない（AUDB-30）。
+/// - 時刻は引数だけで受ける（AUDB-16）。トランザクション・接続・ロック・DB の誤りコード・問い合わせ文を引数・戻り値・誤りに出さない
+///   （AUDB-3・AUDB-5・DPOL-37）。誤りと `Debug` に秘密部・本人・セッション値を出さない（SECR-23・SECR-24）。
+/// - 記録の種別は呼び出し側が [`Recorded`] に含める。記録を書けない形は DB に触れず失敗にする（HOST-11・HOST-12）。
+///
+/// 型は原子性を縛れない。実装（組込み先）の義務で、契約テストで確かめる。
+///
+/// 未決（決める人は利用者）: 置き場、全削除を失効の印で表すこと、使用済みを失効と同じ印にすること、
+/// コードの消費・復旧セッションの発行の記録の種別、通知の数え方、再招待の道による `LIFE-30` の読み、組込み先側の確認。
+///
+/// ```
+/// use fandhe_auth_core::db_contract::{
+///     Recorded, RecoveryCompletion, RecoveryFlowStore, RecoveryStart, StoreError,
+/// };
+/// struct Unit;
+/// impl RecoveryFlowStore for Unit {
+///     fn start_recovery(
+///         &self,
+///         _start: Recorded<RecoveryStart>,
+///     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+///         std::future::ready(Err(StoreError::Unknown))
+///     }
+///     fn complete_recovery(
+///         &self,
+///         _completion: Recorded<RecoveryCompletion>,
+///     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+///         std::future::ready(Err(StoreError::Unknown))
+///     }
+/// }
+/// ```
+///
+/// 操作は必須で、本体の無い実装は通らない（既定の実装で緩めない。HOST-23）。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::db_contract::RecoveryFlowStore;
+/// struct Unit;
+/// impl RecoveryFlowStore for Unit {}
+/// ```
+pub trait RecoveryFlowStore: Send + Sync {
+    /// 復旧コードの条件付き消費と復旧セッションの発行を、同じ単位で行う（AUDB-54。`D-2026-12-12-14` の (3)(a)）。
+    ///
+    /// 同じコードを同時に出しても、成功と発行される復旧セッションはちょうど 1 件（AUDB-12）。
+    /// 片方だけが起きる状態を残さない。
+    fn start_recovery(
+        &self,
+        start: Recorded<RecoveryStart>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// 復旧を完了する（AUDB-54。`D-2026-12-12-13` の (3)(b)）。
+    ///
+    /// 復旧セッションの条件付き使用済み化・残りの旧いコードの失効・旧い passkey の全削除・新しい passkey の登録・
+    /// 新しいコードの保存・セッション等の失効と通知の記録を 1 つの原子的な操作で行う。
+    /// 復旧セッションは、本人の一致・復旧のスコープ・未使用・期限内のときだけ使え、同じセッションまたは同じ本人の
+    /// 別のセッションから同時に出しても成功はちょうど 1 件。失敗したら使用済みの印も戻り、同じ復旧セッションでやり直せる。
+    fn complete_recovery(
+        &self,
+        completion: Recorded<RecoveryCompletion>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+}
