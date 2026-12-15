@@ -54,7 +54,7 @@ pub async fn install_session_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
 }
 
 /// セッション ID の SHA-256（鍵なし）。平文は DB へ送らない（SECR-23）。
-fn session_id_sha256(id: &SessionId) -> Vec<u8> {
+pub(crate) fn session_id_sha256(id: &SessionId) -> Vec<u8> {
     // SECR-16: expose はハッシュ化の直前だけ。
     ring::digest::digest(&ring::digest::SHA256, id.expose().as_bytes())
         .as_ref()
