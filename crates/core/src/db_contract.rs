@@ -270,7 +270,10 @@ pub use invitation::{
     InvitationRedemption, InvitationStore, PresentedInvitation, PresentedReinvitation,
     RegistrationAttempt, RegistrationBinding, RegistrationReplay, ReinvitationRedemption,
 };
-pub use issuance::{IssuanceOutcome, IssuanceRequestId, IssuanceStore, NewIssuance};
+pub use issuance::{
+    IssuanceOutcome, IssuanceRequestId, IssuanceStore, IssuedClientId, NewIssuance,
+    PrincipalClientIssuance,
+};
 pub use principal::{
     Contact, ContactRegistration, PrincipalId, PrincipalRole, PrincipalStore, RoleAssignment,
 };
