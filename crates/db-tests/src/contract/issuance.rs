@@ -10,7 +10,7 @@ use fandhe_auth_core::db_contract::{
 
 // 引く操作（TASK-615 3/6）は本人 0xA4〜0xA6・クライアント 0xC4〜0xC6・要求 ID の末尾 20〜24 を使う。
 // 変異 M15-1 の模擬は `tests/mutation/issuance_m15_1.rs`、PG への当て方は adapter-pg の `issuance_disconnect_pg.rs`。
-// 4/6 の 2 ケースは本人 0xA7・0xA8、クライアント 0xC7・0xC8（末尾が n）、要求 ID の 30 バイト目の印 0x67・0x68 を使う。
+// 4/6 の 2 ケースは本人 0xA7・0xA8、クライアント 0xC7 と、0〜99 の n を全バイトに敷いたもの（`issued_implies_recorded`）、要求 ID の 30 バイト目の印 0x67・0x68 を使う。
 // 成否不明（3/6）と切断（5/6）は故障を注入できないため、参照実装の試験（`issuance_pg.rs`・`issuance_disconnect_pg.rs`）で確かめる。
 /// 冪等な発行の契約のケース表。
 pub fn cases<S: IssuanceStore>() -> Vec<Case<S>> {
@@ -62,7 +62,7 @@ fn issuance_for(last: u8, principal: u8, client: u8) -> Result<NewIssuance, Stri
     ))
 }
 
-/// 4/6 用: 要求 ID の 30 バイト目に印、末尾に n を置く。クライアントは末尾バイトだけ変える。
+/// 4/6 用: 要求 ID の 30 バイト目に印、末尾に n を置く。本人・クライアントは全 16 バイトを同じ値で埋める。
 fn issuance_tagged(tag: u8, n: u8, principal: u8, client: u8) -> Result<NewIssuance, String> {
     let mut id = vec![ID_TAG; 32];
     id[30] = tag;
@@ -256,16 +256,8 @@ fn issued_implies_recorded<S: IssuanceStore>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         let mut issued = Vec::new();
         for n in 0..100u8 {
-            let new = issuance_tagged(0x68, n, 0xA8, 0)?;
+            let new = issuance_tagged(0x68, n, 0xA8, n)?;
             let client = IssuedClientId::new(vec![n; 16]).ok_or("client")?;
-            let new = NewIssuance::new(
-                new.request_id().clone(),
-                PrincipalClientIssuance::new(
-                    PrincipalId::new(vec![0xA8; 16]).ok_or("principal")?,
-                    client.clone(),
-                    1_000,
-                ),
-            );
             if store.issue_with_request_id(&new).await != Ok(IssuanceOutcome::Issued) {
                 return Err("issue for a distinct client was not Issued".to_string());
             }
