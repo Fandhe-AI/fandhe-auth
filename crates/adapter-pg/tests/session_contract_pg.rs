@@ -51,6 +51,18 @@ impl SessionExpirySeed for Store {
 }
 
 impl SessionStore for Store {
+    fn authenticate_session(
+        &self,
+        _presented: &fandhe_auth_core::db_contract::PresentedSession,
+        _now_ms: i64,
+    ) -> impl std::future::Future<
+        Output = Result<
+            Option<fandhe_auth_core::db_contract::AuthenticatedSession>,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
     fn list_principal_sessions(
         &self,
         _: &fandhe_auth_core::db_contract::PrincipalId,
