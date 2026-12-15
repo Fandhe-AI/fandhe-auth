@@ -26,6 +26,7 @@ use fandhe_auth_db_tests::contract::invitation::{
     InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed, RedeemInjection,
     RedemptionEffects,
 };
+use fandhe_auth_db_tests::contract::principal::{PrincipalContactProbe, PrincipalSeed};
 use fandhe_auth_db_tests::contract::recovery_code::{RecoveryCodeDelayedConsume, RecoveryCodeSeed};
 use fandhe_auth_db_tests::contract::revocation::OutboxNoticeSeed;
 use fandhe_auth_db_tests::contract::revocation::notice::{
@@ -36,7 +37,8 @@ use fandhe_auth_db_tests::contract::session::{
     SessionExpirySeed, SessionLineageSeed, SessionPausedTouch, SessionSeed, TouchPause,
 };
 use fandhe_auth_db_tests::contract::token::{
-    RefreshInterruptedRotate, RefreshSeed, RotateInjection,
+    RefreshInterruptedRotate, RefreshReuseEffects, RefreshReuseReadBack, RefreshSeed,
+    RotateInjection,
 };
 use fandhe_auth_db_tests::runner::{Case, Report, run_cases};
 use std::cell::Cell;
@@ -186,6 +188,15 @@ impl RefreshSeed for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
+impl RefreshReuseReadBack for Unit {
+    fn count_refresh_effects(
+        &self,
+        _: &[fandhe_auth_core::db_contract::RefreshJti],
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<RefreshReuseEffects, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl SessionStore for Unit {
     fn touch_session(
         &self,
@@ -269,6 +280,27 @@ impl DeviceRequestStore for Unit {
     }
 }
 impl InvitationStore for Unit {
+    fn record_registration_attempt(
+        &self,
+        _: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::RegistrationAttempt,
+        >,
+    ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
+    {
+        // TODO(TASK-610): 実装は #839。成功と読まれる値は返さない。
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
+    fn match_registration_attempt(
+        &self,
+        _: &fandhe_auth_core::db_contract::RegistrationReplay,
+    ) -> impl std::future::Future<
+        Output = Result<
+            Option<fandhe_auth_core::db_contract::PrincipalId>,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
     fn redeem_reinvitation(
         &self,
         _: fandhe_auth_core::db_contract::Recorded<
@@ -286,6 +318,23 @@ impl InvitationStore for Unit {
         _: Recorded<InvitationRedemption>,
         _: i64,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl PrincipalSeed for Unit {
+    fn seed_principal(
+        &self,
+        _: &PrincipalId,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl PrincipalContactProbe for Unit {
+    fn count_contact_holders(
+        &self,
+        _: &fandhe_auth_core::db_contract::Contact,
+        _: &[PrincipalId],
+    ) -> impl std::future::Future<Output = Result<usize, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
@@ -622,16 +671,22 @@ fn run(table: Vec<Case<Unit>>) -> (Report, usize) {
 fn every_domain_table_is_bound_to_its_trait_and_empty() {
     let all = [
         run(contract::audit::cases()),
-        run(contract::principal::cases()),
         run(contract::rate_limit::cases()),
         run(contract::revocation::cases()),
         run(contract::session::cases()),
         run(contract::token::cases()),
     ];
-    assert_eq!(all.len(), 6);
+    assert_eq!(all.len(), 5);
     for (report, calls) in all {
         assert_eq!((report.executed(), report.failed(), calls), (0, 0, 0));
     }
+}
+
+#[test]
+fn principal_table_has_two_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::principal::cases());
+    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
 }
 
 #[test]
@@ -660,6 +715,13 @@ fn token_injection_table_has_two_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::token::injection_cases());
     assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+}
+
+#[test]
+fn token_reuse_table_has_one_case_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::token::reuse_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
 }
 
 #[test]

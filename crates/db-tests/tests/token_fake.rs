@@ -3,16 +3,17 @@
 //! 変異 M9-1 の本試験は #782。ここは表そのものの検知力の確認。
 
 use fandhe_auth_core::db_contract::{
-    NewRefresh, Recorded, RefreshRotation, RefreshRotationOutcome, Rejection, StoreError,
-    TokenStore,
+    NewRefresh, Recorded, RefreshJti, RefreshRotation, RefreshRotationOutcome, Rejection,
+    StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::contract::token::{
-    RefreshInterruptedRotate, RefreshSeed, RotateInjection,
+    RefreshInterruptedRotate, RefreshReuseEffects, RefreshReuseReadBack, RefreshSeed,
+    RotateInjection,
 };
 use fandhe_auth_db_tests::runner::{Report, run_cases};
-use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::hash::{Hash, Hasher};
 use std::sync::Mutex;
@@ -50,19 +51,41 @@ enum Mode {
     SeparateCommits,
     /// 注入を無視して普通に回す。
     IgnoreInjection,
+    /// 再提示を拒否で返し、何も変えない。
+    RejectOnReuse,
+    /// `ReuseDetected` を返すが系列を失効しない。
+    NoLineageRevoke,
+    /// 提示された jti だけを失効に記録する。
+    PartialRecords,
+    /// 再利用の経路でも新しいものを発行する。
+    IssueOnReuse,
+}
+
+struct Row {
+    jti: Vec<u8>,
+    lineage: u64,
+    exp: i64,
+    consumed: bool,
+}
+
+#[derive(Default)]
+struct State {
+    rows: HashMap<u64, Row>,
+    revoked_lineages: HashSet<u64>,
+    records: HashSet<Vec<u8>>,
+    next_lineage: u64,
 }
 
 struct Fake {
     mode: Mode,
-    /// ハッシュ値から (期限, 消費済みか)。
-    rows: Mutex<HashMap<u64, (i64, bool)>>,
+    state: Mutex<State>,
 }
 
 impl Fake {
     fn new(mode: Mode) -> Self {
         Self {
             mode,
-            rows: Mutex::default(),
+            state: Mutex::default(),
         }
     }
 }
@@ -72,9 +95,17 @@ impl RefreshSeed for Fake {
         &self,
         first: &NewRefresh,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        self.rows.lock().expect("lock").insert(
+        let mut st = self.state.lock().expect("lock");
+        st.next_lineage += 1;
+        let lineage = st.next_lineage;
+        st.rows.insert(
             digest(first.secret().expose()),
-            (first.expires_at_ms(), false),
+            Row {
+                jti: first.jti().as_bytes().to_vec(),
+                lineage,
+                exp: first.expires_at_ms(),
+                consumed: false,
+            },
         );
         std::future::ready(Ok(()))
     }
@@ -91,14 +122,20 @@ impl RefreshInterruptedRotate for Fake {
             Mode::SeparateCommits => {
                 let (change, _) = rotation.into_parts();
                 let key = digest(change.presented().secret().expose());
-                let mut rows = self.rows.lock().expect("lock");
-                if let Some(row) = rows.get_mut(&key) {
-                    row.1 = true;
+                let mut st = self.state.lock().expect("lock");
+                let lineage = st.rows.get(&key).map(|r| r.lineage).unwrap_or(0);
+                if let Some(row) = st.rows.get_mut(&key) {
+                    row.consumed = true;
                 }
                 if at != RotateInjection::AfterConsume {
-                    rows.insert(
+                    st.rows.insert(
                         digest(change.next().secret().expose()),
-                        (change.next().expires_at_ms(), false),
+                        Row {
+                            jti: change.next().jti().as_bytes().to_vec(),
+                            lineage,
+                            exp: change.next().expires_at_ms(),
+                            consumed: false,
+                        },
                     );
                 }
             }
@@ -117,6 +154,35 @@ impl TokenStore for Fake {
     }
 }
 
+impl RefreshReuseReadBack for Fake {
+    fn count_refresh_effects(
+        &self,
+        jtis: &[RefreshJti],
+        now_ms: i64,
+    ) -> impl Future<Output = Result<RefreshReuseEffects, StoreError>> + Send {
+        let st = self.state.lock().expect("lock");
+        let mut out = RefreshReuseEffects {
+            stored: 0,
+            active: 0,
+            revoked_records: 0,
+        };
+        for j in jtis {
+            let b = j.as_bytes();
+            if let Some(row) = st.rows.values().find(|r| r.jti == b) {
+                out.stored += 1;
+                if !row.consumed && !st.revoked_lineages.contains(&row.lineage) && now_ms < row.exp
+                {
+                    out.active += 1;
+                }
+            }
+            if st.records.contains(b) {
+                out.revoked_records += 1;
+            }
+        }
+        std::future::ready(Ok(out))
+    }
+}
+
 impl Fake {
     fn rotate(
         &self,
@@ -124,31 +190,64 @@ impl Fake {
     ) -> std::future::Ready<Result<RefreshRotationOutcome, StoreError>> {
         let (change, _) = rotation.into_parts();
         let key = digest(change.presented().secret().expose());
-        let next = (
-            digest(change.next().secret().expose()),
-            (change.next().expires_at_ms(), false),
-        );
+        let next_key = digest(change.next().secret().expose());
+        let next_jti = change.next().jti().as_bytes().to_vec();
+        let next_exp = change.next().expires_at_ms();
         let now = change.now_ms();
-        let mut rows = self.rows.lock().expect("lock");
-        let live = rows.get(&key).is_some_and(|(exp, consumed)| {
-            let fresh = if self.mode == Mode::InclusiveExpiry {
-                now <= *exp
-            } else {
-                now < *exp
+        let mut guard = self.state.lock().expect("lock");
+        let st = &mut *guard;
+        let new_row = |lineage| Row {
+            jti: next_jti.clone(),
+            lineage,
+            exp: next_exp,
+            consumed: false,
+        };
+        let Some((lineage, consumed, exp)) =
+            st.rows.get(&key).map(|r| (r.lineage, r.consumed, r.exp))
+        else {
+            if self.mode == Mode::IssueOnReject {
+                st.rows.insert(next_key, new_row(0));
+            }
+            return std::future::ready(Err(StoreError::Rejected(Rejection::Expired)));
+        };
+        if consumed {
+            let r = match self.mode {
+                Mode::RejectOnReuse => Err(StoreError::Rejected(Rejection::Expired)),
+                mode => {
+                    if mode != Mode::NoLineageRevoke {
+                        st.revoked_lineages.insert(lineage);
+                    }
+                    for (k, row) in st.rows.iter().filter(|(_, r)| r.lineage == lineage) {
+                        if mode == Mode::PartialRecords && *k != key {
+                            continue;
+                        }
+                        st.records.insert(row.jti.clone());
+                    }
+                    if mode == Mode::IssueOnReuse {
+                        st.rows.insert(next_key, new_row(lineage));
+                    }
+                    Ok(RefreshRotationOutcome::ReuseDetected)
+                }
             };
-            !consumed && fresh
-        });
+            return std::future::ready(r);
+        }
+        let fresh = if self.mode == Mode::InclusiveExpiry {
+            now <= exp
+        } else {
+            now < exp
+        };
+        let live = fresh && !st.revoked_lineages.contains(&lineage);
         let r = if live {
             if self.mode != Mode::NoConsume {
-                rows.get_mut(&key).expect("row").1 = true;
+                st.rows.get_mut(&key).expect("row").consumed = true;
             }
             if self.mode != Mode::NoIssue {
-                rows.insert(next.0, next.1);
+                st.rows.insert(next_key, new_row(lineage));
             }
             Ok(RefreshRotationOutcome::Rotated)
         } else {
             if self.mode == Mode::IssueOnReject {
-                rows.insert(next.0, next.1);
+                st.rows.insert(next_key, new_row(lineage));
             }
             Err(StoreError::Rejected(Rejection::Expired))
         };
@@ -223,4 +322,35 @@ fn store_that_ignores_the_injection_fails_the_injection_case() {
 #[test]
 fn store_that_does_not_issue_fails_the_injection_and_chain_cases() {
     assert_eq!(failed(&run_injection(Mode::NoIssue)), vec![0, 1]);
+}
+
+fn run_reuse(mode: Mode) -> Report {
+    block_on(run_cases(
+        "fake",
+        || Fake::new(mode),
+        &contract::token::reuse_cases(),
+    ))
+}
+
+#[test]
+fn correct_store_passes_the_reuse_table() {
+    let r = run_reuse(Mode::Correct);
+    assert_eq!((r.executed(), r.failed()), (1, 0));
+}
+
+#[test]
+fn stores_that_break_reuse_detection_fail_the_reuse_case() {
+    for mode in [
+        Mode::RejectOnReuse,
+        Mode::NoLineageRevoke,
+        Mode::PartialRecords,
+        Mode::IssueOnReuse,
+    ] {
+        assert_eq!(failed(&run_reuse(mode)), vec![0]);
+    }
+}
+
+#[test]
+fn store_that_rejects_a_replay_also_fails_the_rotation_case() {
+    assert_eq!(failed(&run(Mode::RejectOnReuse)), vec![0]);
 }

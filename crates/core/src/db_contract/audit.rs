@@ -1,4 +1,5 @@
 //! 領域「監査」の契約 trait と追記の入力の型（TASK-584 2/8・TASK-611 1/4。AUDB-1・AUDB-50・CSRF-46）。
+//! 失敗の監査を業務の単位の後に書く口は [`append_failure_audit_after`](super::append_failure_audit_after)（TASK-601 1/4。AUDB-26）。
 //!
 //! 名前・型・操作の形はすべて仮称で人の確認待ち（ACPT-7）。型を置いただけで AUDB-50 を満たしたことにはならず、
 //! 満たすかは DB ごとの実装（組込み先）と契約テスト（`fandhe-auth-db-tests` の `audit::append_cases`）で確かめる。
@@ -334,12 +335,16 @@ impl NewAuditEntry {
     }
 }
 
-// TODO(TASK-601): 業務の巻き戻しの後に書く口と契約テストを足す（AUDB-26）。
+// TODO(TASK-601): 3 種の失敗の記録（#859）・契約テスト（#860）・変異 M23-1（#861）を足す。
 /// 監査の永続化の契約（仮称。人の確認待ち）。
 ///
 /// 全領域を受ける汎用の読み書きの口ではない（AUDB-1）。共有して使う前提を `Send + Sync` で表す。
 ///
 /// 原子的な単位: 追記は 1 操作。失敗の監査は業務の巻き戻しの後に書く（AUDB-26）。
+///
+/// 追記は、それだけで完結する別の単位である。ほかの操作の単位に相乗りせず、その単位の終わりまで遅らせず、その巻き戻しで一緒に消えない。
+/// 本体の側の順序は [`append_failure_audit_after`](super::append_failure_audit_after) で表す。成功の監査・状態を変える操作の記録は、この口でなく操作と同じ単位で書く（AUDB-52・HOST-11）。
+/// 型は単位の独立を縛れず、満たすかは実装（組込み先）と契約テストで確かめる。口を置いただけで AUDB-26 を満たしたことにはならない（ACPT-7）。
 ///
 /// ```
 /// use fandhe_auth_core::db_contract::{AuditStore, NewAuditEntry, StoreError};
@@ -370,6 +375,8 @@ pub trait AuditStore: Send + Sync {
     /// - 時刻は引数の `at_ms` だけを使い、DB の時計を読まない（AUDB-16・DPOL-3）。
     /// - 成否不明は [`StoreError::Unknown`]。要求 ID が無いので、そのまま繰り返さない（AUDB-28）。
     /// - トランザクション・接続・ロック・DB の誤りコード・問い合わせ文を引数・戻り値・誤りに出さない（AUDB-3・AUDB-5・DPOL-37）。
+    ///
+    /// - 失敗の監査では、業務の単位が終わった後の別の単位として書く（AUDB-26）。
     ///
     /// 型は原子性・権限を縛れない。実装（組込み先）の義務で、契約テストで確かめる。
     fn append_audit_entry(

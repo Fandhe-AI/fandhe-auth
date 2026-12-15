@@ -25,7 +25,7 @@
 //! 領域の trait はその口を上位 trait に求めない。混ざらないことは `tests/db_contract_write_ops.rs` の R3 が見る。
 //!
 //! 置かないもの: 運用・検査用の口（置き場は組込み先。DPOL-38）、メモリの代替アダプター（LIB-6）、契約テスト本体。
-//! Plugin の登録簿を引く口（[`crate::external_login`]）は AUDB の契約ではないので、ここへ移さない。領域ごとの trait（14 個。TASK-800 2/6 で `AUDB-83` の `ExternalStore` を 15 個目として足した）を置いた。操作は後続の段で足す（credential の登録は TASK-587 1/4、passkey 管理の追加操作は TASK-606 1/6、WebAuthn の state は TASK-588 1/4、認可コードの発行と交換は TASK-589 1/8、復旧コードの消費は TASK-590 1/4、デバイスコードの遷移は TASK-591 2/4、招待の消費は TASK-592 1/4、再招待の消費と連絡先・role の保存は TASK-610 2/8、認証セッションの延長と失効は TASK-598 1/4（接続 ID による失効は TASK-795 3/6）、再認証の時刻とセッションのスコープは TASK-610 3/8、outbox の貸出と完了は TASK-599 1/8、失効と通知の記録は TASK-602 1/6、署名鍵の登録と切替は TASK-600 1/6、冪等な発行は TASK-604 1/6、refresh の回転は TASK-594 1/6、監査の追記は TASK-611 1/4 で足した）。
+//! Plugin の登録簿を引く口（[`crate::external_login`]）は AUDB の契約ではないので、ここへ移さない。領域ごとの trait（14 個。TASK-800 2/6 で `AUDB-83` の `ExternalStore` を 15 個目として足した）を置いた。操作は後続の段で足す（credential の登録は TASK-587 1/4、passkey 管理の追加操作は TASK-606 1/6、WebAuthn の state は TASK-588 1/4、認可コードの発行と交換は TASK-589 1/8、復旧コードの消費は TASK-590 1/4、デバイスコードの遷移は TASK-591 2/4、招待の消費は TASK-592 1/4、再招待の消費と連絡先・role の保存は TASK-610 2/8、登録の冪等の記録は TASK-610 4/8、認証セッションの延長と失効は TASK-598 1/4（接続 ID による失効は TASK-795 3/6）、再認証の時刻とセッションのスコープは TASK-610 3/8、outbox の貸出と完了は TASK-599 1/8、失効と通知の記録は TASK-602 1/6、署名鍵の登録と切替は TASK-600 1/6、冪等な発行は TASK-604 1/6、refresh の回転は TASK-594 1/6、監査の追記は TASK-611 1/4 で足した）。
 //! 将来の非同期の操作は既存の port と同じ `fn …(…) -> impl Future<Output = …> + Send` の形で足す想定（申し送り。形の決定ではない）。
 //!
 //! 15 の trait を crate の外から名指しでき、`Send + Sync` の型が実装できる（AUDB-1）。
@@ -123,6 +123,12 @@
 //!     fn redeem_reinvitation(&self, _: Recorded<ReinvitationRedemption>, _: i64) -> impl std::future::Future<Output = Result<PrincipalId, StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
+//!     fn record_registration_attempt(&self, _: Recorded<RegistrationAttempt>) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn match_registration_attempt(&self, _: &RegistrationReplay) -> impl std::future::Future<Output = Result<Option<PrincipalId>, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
 //! }
 //! impl RecoveryCodeStore for Unit {
 //!     fn consume_recovery_code(&self, _: &PresentedRecoveryCode) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
@@ -215,6 +221,7 @@
 // TODO(TASK-684): DPOL-37・DPOL-38 の依存の検査の対象に含める（中身は TASK-684 を正とする）。
 
 mod audit;
+mod audit_failure;
 mod auth_code;
 mod credential;
 mod device_request;
@@ -239,6 +246,7 @@ pub use audit::{
     AuditActor, AuditAuthnEventId, AuditClientId, AuditDetail, AuditIssuance, AuditKind, AuditSid,
     AuditSource, AuditStore, AuditTarget, NewAuditEntry,
 };
+pub use audit_failure::{FailureAudited, append_failure_audit_after};
 pub use auth_code::{AuthCodeGrantId, AuthCodeStore, AuthCodeValue, NewAuthCode};
 pub use credential::{
     CredentialId, CredentialName, CredentialStore, NewCredential, PrincipalHandle, StoredCredential,
@@ -251,7 +259,7 @@ pub use external::ExternalStore;
 pub use fandhe_auth_secret::SecretString;
 pub use invitation::{
     InvitationRedemption, InvitationStore, PresentedInvitation, PresentedReinvitation,
-    ReinvitationRedemption,
+    RegistrationAttempt, RegistrationBinding, RegistrationReplay, ReinvitationRedemption,
 };
 pub use issuance::{IssuanceOutcome, IssuanceRequestId, IssuanceStore, NewIssuance};
 pub use principal::{
