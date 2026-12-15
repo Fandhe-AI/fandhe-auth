@@ -2,7 +2,7 @@
 //!
 //! 旧いものの条件付きの消費・新しいものの発行・記録を 1 トランザクションで書く。値は鍵なしの SHA-256 だけで保存する
 //! （SECR-1・SECR-4）。消費済みの再提示は、系列の失効・失効した jti の記録・失効の通知の記録（outbox）を同じトランザクションで確定して `ReuseDetected` を返す（AUDB-18。#780）。
-//! 持ち主が未失効の登録の系列なら、登録の失効・他の系列・通知も同じトランザクションで書く（AUDB-55。暫定のロック順は「系列、登録」で、TASK-622 3/6 で揃える）。
+//! 持ち主が未失効の登録の系列なら、登録の失効・他の系列・通知も同じトランザクションで書く（AUDB-55。ロック順は登録の失効と同じ「登録、系列」。TASK-622 3/6）。
 //! 通知の宛先（クライアント・`sid`）と内容は未充足で、系列との結び付けの表は仮置き。
 //! 回転は系列の持ち主のセッションが有効なときだけ成立し、持ち主の無い系列は拒否する（AUDB-48。TASK-609 4/8）。系列 1 本の失効は `revoke_refresh_lineage`。
 //! 失敗の注入は `fault-injection` feature（既定で無効）の `RefreshFault`・`ReuseFault` で行う（#779・#780）。
@@ -62,11 +62,19 @@ const LOCK_OWNER_SESSION: &str = "SELECT s.row_id FROM refresh_tokens t \
     JOIN auth_sessions s ON s.row_id = o.session_row_id \
     WHERE t.refresh_sha256 = $1 FOR SHARE OF s";
 
+/// 持ち主が登録の系列で、系列より先に登録の行を排他（`FOR NO KEY UPDATE`）でロックする（結果は判定に使わない）。
+/// 登録の失効の「登録、系列」の順にそろえ、逆順の待ち（40P01）を避ける。共有から格上げしない（AUDB-19・AUDB-55）。
+/// 持ち主が登録でなければ 0 行で何もロックしない。
+const LOCK_OWNER_REGISTRATION: &str = "SELECT a.registration_id FROM refresh_tokens t \
+    JOIN refresh_lineage_owners o ON o.lineage_id = t.lineage_id \
+    JOIN agent_registrations a ON a.registration_id = o.agent_registration_id \
+    WHERE t.refresh_sha256 = $1 FOR NO KEY UPDATE OF a";
+
 /// 提示の値から系列を引く（書かない）。
 const LOOKUP_LINEAGE: &str = "SELECT lineage_id FROM refresh_tokens WHERE refresh_sha256 = $1";
 
 /// 条件付きの 1 文の消費。読んでから書かない（AUDB-2）。持ち主のセッションを `LOCK_OWNER_SESSION` で先に共有ロックし、
-/// 系列を排他（`FOR NO KEY UPDATE`）で 1 回だけロックしてから refresh を更新する（順は「セッション、系列、refresh」。AUDB-33・AUDB-19）。
+/// 系列を排他（`FOR NO KEY UPDATE`）で 1 回だけロックしてから refresh を更新する（順は「セッション、登録、系列、refresh」。登録は `LOCK_OWNER_REGISTRATION` で先に取る。AUDB-33・AUDB-19・AUDB-55）。
 /// 持ち主が認証セッションなら未失効かつ `$2 < s.expires_at_ms`、登録なら行があること、持ち主が無ければ 0 行（AUDB-48）。DB の時計は使わない（AUDB-16）。
 const CONSUME: &str = "WITH l AS (SELECT l.lineage_id FROM refresh_lineages l \
     JOIN refresh_tokens t ON t.lineage_id = l.lineage_id \
@@ -504,6 +512,7 @@ async fn revoke_by_presented(
     #[cfg(feature = "fault-injection")] stop: Option<ReuseFault>,
 ) -> Result<(), StoreError> {
     lock_owner_session(tx, presented).await?;
+    lock_owner_registration(tx, presented).await?;
     let lineage: Option<i64> = sqlx::query_scalar(LOOKUP_LINEAGE)
         .bind(presented)
         .fetch_optional(&mut **tx)
@@ -540,6 +549,19 @@ async fn lock_owner_session(
     Ok(())
 }
 
+/// 持ち主の登録の行を排他ロックだけする（結果を判定に使わない）。系列より先に呼ぶ。
+async fn lock_owner_registration(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    presented: &[u8],
+) -> Result<(), StoreError> {
+    sqlx::query(LOCK_OWNER_REGISTRATION)
+        .bind(presented)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?;
+    Ok(())
+}
+
 /// トランザクション内の全文。commit・rollback は呼び出し側が行う。
 async fn rotate_statements(
     tx: &mut Tx,
@@ -547,6 +569,8 @@ async fn rotate_statements(
 ) -> Result<RefreshRotationOutcome, StoreError> {
     // 文 0: 持ち主のセッションのロックだけ（失効の経路と順をそろえる。判定には使わない）。
     lock_owner_session(tx, a.presented).await?;
+    // 文 0b: 持ち主が登録なら登録の行を系列より先にロックする（登録の失効と同じ順。判定には使わない）。
+    lock_owner_registration(tx, a.presented).await?;
     // 文 1: 旧いものの条件付き消費。0 行なら何も書かずに捨てる。
     let lineages: Vec<i64> = sqlx::query_scalar(CONSUME)
         .bind(a.presented)
@@ -819,10 +843,19 @@ mod tests {
         ] {
             assert!(CONSUME.contains(want), "missing condition");
         }
-        for q in [CONSUME, LOCK_OWNER_SESSION, LOOKUP_LINEAGE, SEED_SESSION] {
+        for q in [
+            CONSUME,
+            LOCK_OWNER_SESSION,
+            LOCK_OWNER_REGISTRATION,
+            LOOKUP_LINEAGE,
+            SEED_SESSION,
+        ] {
             assert!(!q.to_lowercase().contains("now()"));
         }
         assert!(LOCK_OWNER_SESSION.contains("FOR SHARE OF s"));
+        assert!(LOCK_OWNER_REGISTRATION.contains("FOR NO KEY UPDATE OF a"));
+        assert!(LOCK_OWNER_REGISTRATION.contains("agent_registrations"));
+        assert!(LOCK_OWNER_REGISTRATION.contains("$1"));
         assert!(!CONSUME.contains("FOR SHARE"), "no lock upgrade");
     }
 
