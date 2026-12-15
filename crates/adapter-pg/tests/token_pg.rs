@@ -452,6 +452,28 @@ async fn reuse_injection_leaves_no_partial_rows_on_postgres() {
                 .collect();
             assert_eq!(revoked.len(), 1, "{at:?} attempt {n}: revoked lineages");
             assert_eq!(revoked, targeted, "{at:?} attempt {n}: notice lineage");
+            // 失効した jti の記録は、系列の保存済みの jti と集合で一致し、重複が無い（AUDB-18。TASK-595 4/8）。
+            let lineage = revoked[0];
+            let stored: Vec<Vec<u8>> = after
+                .0
+                .iter()
+                .filter(|t| t.2 == lineage)
+                .map(|t| t.1.clone())
+                .collect();
+            let recorded: Vec<Vec<u8>> = sqlx::query_scalar(concat!(
+                "SELECT jti FROM refresh_change_records ",
+                "WHERE lineage_id = $1 AND kind = 'revocation' ORDER BY jti"
+            ))
+            .bind(lineage)
+            .fetch_all(&pool)
+            .await
+            .expect("revocation records");
+            let mut stored = stored;
+            stored.sort();
+            assert!(
+                recorded == stored,
+                "{at:?} attempt {n}: revocation records differ from stored jtis"
+            );
         }
     }
     pool.close().await;

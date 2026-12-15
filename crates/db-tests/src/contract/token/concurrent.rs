@@ -6,10 +6,11 @@
 //! 規模は試験の値で要件の値ではない（AUDB-23）。結果は件数だけで jti・値を持たない（SECR-23〜27）。
 //! 契約テストと設定型の公開追加は互換追加の例外に含まれず、破壊的変更の印（`!`）を付ける（LIB-12）。
 //! 枠が動いたことは `AUDB-19` の充足の根拠にならない（AUDB-6・ACPT-7）。名前は仮称で人の確認待ち。
+//! 4/8 の `check_revocation_records` は、試行の後の記録と系列の失効の整合だけを読み返しの件数で見る（AUDB-18・AUDB-19）。成功 1 件の判定は 5/8。
 
-use super::{Refresh, RefreshSeed, T, recorded};
+use super::{Refresh, RefreshReuseReadBack, RefreshSeed, T, recorded};
 use crate::contract::join_all;
-use fandhe_auth_core::db_contract::{RefreshRotationOutcome, StoreError, TokenStore};
+use fandhe_auth_core::db_contract::{RefreshJti, RefreshRotationOutcome, StoreError, TokenStore};
 use std::future::Future;
 use std::pin::Pin;
 
@@ -158,6 +159,11 @@ impl ConcurrentPresentRun {
     }
 }
 
+/// 1 試行で使う値。`role` 0 が最初の値、1 以降が各本数の新しい値。`present_once` と `trial_jtis` が同じ値を作る。
+fn trial_refresh(p: Parallelism, role: u8, trial: u32) -> Refresh {
+    Refresh::numbered(p.tag(), role, trial)
+}
+
 type Outcome<'a> =
     Pin<Box<dyn Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send + 'a>>;
 
@@ -174,7 +180,7 @@ pub async fn present_once<S: TokenStore + RefreshSeed>(
     if trial >= config.trials {
         return Err(format!("parallel {label} trial {trial}: out of range"));
     }
-    let first = Refresh::numbered(p.tag(), 0, trial);
+    let first = trial_refresh(p, 0, trial);
     let issued = first
         .issue(T + 10_000)
         .map_err(|_| format!("parallel {label} trial {trial}: build failed"))?;
@@ -184,7 +190,7 @@ pub async fn present_once<S: TokenStore + RefreshSeed>(
     let mut futs: Vec<Outcome<'_>> = Vec::with_capacity(p.count());
     for i in 0..p.count() {
         let role = u8::try_from(i + 1).map_err(|_| format!("parallel {label}: role overflow"))?;
-        let next = Refresh::numbered(p.tag(), role, trial);
+        let next = trial_refresh(p, role, trial);
         let rec = recorded(&first, &next, T + 10_000, T)
             .map_err(|_| format!("parallel {label} trial {trial}: build failed"))?;
         futs.push(Box::pin(store.rotate_refresh(rec)));
@@ -214,4 +220,57 @@ pub async fn present_all<S: TokenStore + RefreshSeed>(
         trials.push(present_once(store, &config, trial).await?);
     }
     Ok(ConcurrentPresentRun { config, trials })
+}
+
+/// 試行 1 回で使う jti（最初の値と、各本数の新しい値）。値・平文は持たない。範囲外の試行は `Err`。
+pub fn trial_jtis(config: &ConcurrentPresentConfig, trial: u32) -> Result<Vec<RefreshJti>, String> {
+    let p = config.parallelism;
+    let label = p.label();
+    if trial >= config.trials {
+        return Err(format!("parallel {label} trial {trial}: out of range"));
+    }
+    let mut out = Vec::with_capacity(p.count() + 1);
+    for role in 0..=p.count() {
+        let role = u8::try_from(role).map_err(|_| format!("parallel {label}: role overflow"))?;
+        let jti = RefreshJti::new(trial_refresh(p, role, trial).jti)
+            .ok_or_else(|| format!("parallel {label} trial {trial}: build failed"))?;
+        out.push(jti);
+    }
+    Ok(out)
+}
+
+/// 試行の後の、失効した jti の記録と系列の失効の整合（AUDB-18・AUDB-19。TASK-595 4/8）。読み返しの件数だけで見る。
+///
+/// - 記録は 0 件か、保存済みの jti の全件（勝者が commit した新しい jti を含む）のどちらかで、途中の件数を許さない。
+/// - 有効な refresh が 0 件で保存済みがある（系列が失効）ことと、記録が全件あることは同値。
+/// - 再利用が 1 件でも返ったなら、記録は全件。
+///
+/// 重複の検査は SQL が要るので参照実装の側の試験に置く。不合格の文言は並列数・試行・段の名前だけ（SECR-23〜27）。
+pub async fn check_revocation_records<S: RefreshReuseReadBack>(
+    store: &S,
+    config: &ConcurrentPresentConfig,
+    trial: u32,
+    tally: &PresentTally,
+) -> Result<(), String> {
+    let label = config.parallelism.label();
+    let ctx = |what: &str| format!("parallel {label} trial {trial}: {what}");
+    let jtis = trial_jtis(config, trial)?;
+    let eff = store
+        .count_refresh_effects(&jtis, T + 1)
+        .await
+        .map_err(|_| ctx("read-back failed"))?;
+    if eff.stored == 0 {
+        return Err(ctx("nothing stored"));
+    }
+    let all_recorded = eff.revoked_records == eff.stored;
+    if eff.revoked_records != 0 && !all_recorded {
+        return Err(ctx("revocation records are partial"));
+    }
+    if (eff.active == 0) != all_recorded {
+        return Err(ctx("lineage revocation and records disagree"));
+    }
+    if tally.reuse_detected() > 0 && !all_recorded {
+        return Err(ctx("reuse detected without records"));
+    }
+    Ok(())
 }

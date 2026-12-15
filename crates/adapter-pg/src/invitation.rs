@@ -102,6 +102,7 @@ pub async fn install_invitation_schema(pool: &PgPool) -> Result<(), sqlx::Error>
         INVITATIONS_SCHEMA,
         PRINCIPALS_SCHEMA,
         credential::SCHEMA,
+        crate::revocation::SCHEMA_CREDENTIAL_REVOCATIONS,
         CHANGE_RECORDS_SCHEMA,
         REINVITATIONS_SCHEMA,
         ATTEMPTS_SCHEMA,

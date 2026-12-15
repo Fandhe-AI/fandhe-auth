@@ -6,6 +6,7 @@
 //! 回転は系列の持ち主のセッションが有効なときだけ成立し、持ち主の無い系列は拒否する（AUDB-48。TASK-609 4/8）。系列 1 本の失効は `revoke_refresh_lineage`。
 //! 失敗の注入は `fault-injection` feature（既定で無効）の `RefreshFault`・`ReuseFault` で行う（#779・#780）。
 //! 系列のロックは排他の 1 回で、順は「系列、refresh」に固定する（AUDB-33。参照実装での形で、R は未決）。
+//! 同時提示・途中失敗のもとでの記録と失効の整合は `tests/refresh_revocation_records_pg.rs` で読み返す（TASK-595 4/8）。
 //! 参照実装の合格は組込み先の合格に数えず、AUDB-17・AUDB-18・AUDB-48 を確定にしない（ACPT-7）。
 
 use std::fmt;
@@ -87,6 +88,8 @@ const REVOKE_LINEAGE: &str = "UPDATE refresh_lineages SET revoked_at_ms = $2 \
     WHERE lineage_id = $1 AND revoked_at_ms IS NULL";
 
 /// 失効した jti の記録（AUDB-18）。系列内の jti を全件、系列の失効と同じトランザクションで書く。
+/// 失効の文の後の別の文にするのは、系列のロックを取った後のスナップショットで読み、先に commit した勝者の新しい jti も入れるため
+/// （1 文の CTE は文頭のスナップショットで読み、取りこぼしうる）。SERIALIZABLE では refresh の行の競合が 40001 になり、再試行で再利用の経路に入る。
 const INSERT_REVOCATION_RECORD: &str = "INSERT INTO refresh_change_records \
     (lineage_id, kind, at_ms, jti) \
     SELECT lineage_id, 'revocation', $2, jti FROM refresh_tokens WHERE lineage_id = $1";
@@ -708,6 +711,13 @@ mod tests {
             10,
         )
         .expect("refresh")
+    }
+
+    #[test]
+    fn revocation_record_statement_binds_lineage_and_no_db_clock() {
+        assert!(INSERT_REVOCATION_RECORD.contains("lineage_id = $1"));
+        assert!(INSERT_REVOCATION_RECORD.contains("'revocation', $2"));
+        assert!(!INSERT_REVOCATION_RECORD.to_lowercase().contains("now()"));
     }
 
     #[test]
