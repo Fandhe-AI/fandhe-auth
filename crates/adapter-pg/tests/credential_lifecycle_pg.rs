@@ -254,7 +254,7 @@ async fn start() -> (fandhe_auth_it_harness::RunningHarness, PgPool) {
         .password(ep.password.expose())
         .ssl_mode(PgSslMode::Require);
     let pool = PgPoolOptions::new()
-        .max_connections(4)
+        .max_connections(8)
         .connect_with(opts)
         .await
         .expect("connect");
@@ -283,6 +283,26 @@ async fn lifecycle_runs_on_contract_operations_only() {
     assert_eq!((report.executed(), report.failed()), (1, 0));
     // 窓ごとの数え直しは契約ケースの中にある。監視が効いている（何も記録されていないなら試験が空振り）。
     assert!(seen.load(Ordering::SeqCst) > 0);
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// カウンタの更新と state の消費の競合（AUDB-45。TASK-606 5/6）を、複数の接続で参照実装に流す。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn counter_race_runs_on_pg() {
+    let (running, pool) = start().await;
+
+    let seen = Arc::new(AtomicU64::new(0));
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool, &seen),
+        &contract::credential::counter_race::counter_race_cases(),
+    )
+    .await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (1, 0));
 
     pool.close().await;
     running.stop().expect("stops");
