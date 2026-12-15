@@ -2,6 +2,7 @@
 //!
 //! 旧いものの条件付きの消費・新しいものの発行・記録を 1 トランザクションで書く。値は鍵なしの SHA-256 だけで保存する
 //! （SECR-1・SECR-4）。消費済みの再提示は、系列の失効・失効した jti の記録・失効の通知の記録（outbox）を同じトランザクションで確定して `ReuseDetected` を返す（AUDB-18。#780）。
+//! 持ち主が未失効の登録の系列なら、登録の失効・他の系列・通知も同じトランザクションで書く（AUDB-55。暫定のロック順は「系列、登録」で、TASK-622 3/6 で揃える）。
 //! 通知の宛先（クライアント・`sid`）と内容は未充足で、系列との結び付けの表は仮置き。
 //! 回転は系列の持ち主のセッションが有効なときだけ成立し、持ち主の無い系列は拒否する（AUDB-48。TASK-609 4/8）。系列 1 本の失効は `revoke_refresh_lineage`。
 //! 失敗の注入は `fault-injection` feature（既定で無効）の `RefreshFault`・`ReuseFault` で行う（#779・#780）。
@@ -17,7 +18,10 @@ use fandhe_auth_core::db_contract::{
 };
 use sqlx::PgPool;
 
-use crate::revocation::{OUTBOX_SCHEMA, SCHEMA_AGENT_REGISTRATIONS, SCHEMA_LINEAGE_OWNERS, new_id};
+use crate::revocation::{
+    OUTBOX_SCHEMA, SCHEMA_AGENT_REGISTRATIONS, SCHEMA_LINEAGE_OWNERS, Tx,
+    install_revocation_schema, new_id, revoke_registration_of_lineage,
+};
 use crate::session::SCHEMA_SESSIONS;
 
 /// 系列。失効の列は #780 で表の形を変えずに済むよう今から持つ。
@@ -100,7 +104,9 @@ const INSERT_NOTICE_TARGET: &str =
     "INSERT INTO refresh_lineage_notice_targets (entry_id, lineage_id) VALUES ($1, $2)";
 
 /// 表を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
+/// 再利用で登録も失効するので、登録・持ち主・記録・通知の結び付けの表も作る（AUDB-55）。
 pub async fn install_token_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
+    install_revocation_schema(pool).await?;
     for ddl in [
         SCHEMA_SESSIONS,
         SCHEMA_AGENT_REGISTRATIONS,
@@ -536,7 +542,7 @@ async fn lock_owner_session(
 
 /// トランザクション内の全文。commit・rollback は呼び出し側が行う。
 async fn rotate_statements(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut Tx,
     a: &RotateArgs<'_>,
 ) -> Result<RefreshRotationOutcome, StoreError> {
     // 文 0: 持ち主のセッションのロックだけ（失効の経路と順をそろえる。判定には使わない）。
@@ -600,7 +606,7 @@ async fn rotate_statements(
 /// 消費済みの提示: 系列を失効し、系列内の jti を全件記録し、失効の通知を記録する。新しいものは発行しない（AUDB-18）。
 /// 全部を呼び出し側の同じトランザクションで書き、どれかが書けなければ呼び出し側が rollback する。
 async fn revoke_on_reuse(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut Tx,
     a: &RotateArgs<'_>,
     lineage: i64,
 ) -> Result<RefreshRotationOutcome, StoreError> {
@@ -612,6 +618,8 @@ async fn revoke_on_reuse(
         a.reuse_stop,
     )
     .await?;
+    // AUDB-55: 持ち主が未失効の登録なら、同じトランザクションで登録も失効する。系列が失効済みでも閉じる。
+    revoke_registration_of_lineage(tx, lineage, a.now_ms, a.kinds).await?;
     Ok(RefreshRotationOutcome::ReuseDetected)
 }
 
