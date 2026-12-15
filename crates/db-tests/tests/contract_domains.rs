@@ -845,6 +845,14 @@ fn recovery_code_table_has_three_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
+fn recovery_code_reissue_table_has_four_cases_and_unknown_is_a_failure() {
+    // 再発行の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::recovery_code::reissue_cases());
+    assert_eq!((report.executed(), report.failed()), (4, 4));
+    assert!(calls >= 4);
+}
+
+#[test]
 fn outbox_lease_table_has_two_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::revocation::outbox_lease_cases());

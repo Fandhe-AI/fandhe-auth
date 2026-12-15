@@ -1,12 +1,15 @@
-//! 一度だけの消費の契約を 2 つの OS プロセス × 32 接続から同時に呼ぶ枠（AUDB-15・ADB-7。TASK-593 1/8）。Docker が要る試験は `#[ignore]`。
+//! 一度だけの消費の 6 つの契約を 2 つの OS プロセス × 32 接続から同時に呼び、成功がちょうど 1 件になることを確かめる（AUDB-15・ADB-7。TASK-593 2/8）。Docker が要る試験は `#[ignore]`。
 //!
-//! この段は枠だけ。各プロセスが別々の 32 接続を同時に持つことを確かめる。「成功がちょうど 1 件」の判定は 2/8、変異は 3/8。
+//! 各プロセスが別々の 32 接続を同時に持つこと（1/8）と、対象ごとの判定（`judge_exactly_one`）。変異は 3/8。
+//! 入力は親が試行ごとに実行時に作る seed から導き、子へは stdin だけで渡す（リテラルを書かない。SECR-23・SECR-26）。
 //! 子はこの試験のバイナリを引数付きで起動し直したもの（`consume_once_child`）。接続先は stdin の 1 行で渡し、
 //! argv・環境変数に置かない（SECR-6）。役割を環境変数・feature で切り替えない（DPOL-30〜32）。
 //! 子の入口は argv に自分の名前があるときだけ動き、`make it-db` の `--ignored` の全件の流しでは何もしない。
 //! 規模・待ちの上限は試験の値で要件の値ではない（AUDB-23）。出力・失敗の文言は件数と番号だけ（SECR-23〜27）。
 //! 参照実装での合格は `AUDB-15` の確定にも組込み先の合格にも数えない（ACPT-7）。
 #![cfg(unix)]
+
+mod common;
 
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -15,12 +18,29 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use fandhe_auth_adapter_pg::{
+    PgAuthCodeStore, PgDeviceRequestStore, PgInvitationStore, PgRecoveryCodeStore, PgSessionStore,
+    PgTokenStore, PgWebauthnStateStore, install_auth_code_schema, install_device_request_schema,
+    install_invitation_schema, install_recovery_code_schema, install_session_schema,
+    install_token_schema, install_webauthn_state_schema,
+};
+use fandhe_auth_core::db_contract::{
+    AccessTokenJti, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, ChangeKind, CredentialId,
+    DeviceRequestId, DeviceRequestStore, InvitationRedemption, InvitationStore, IssuedTokenSet,
+    NewAuthCode, NewDeviceRequest, NewRefresh, PresentedInvitation, PresentedRecoveryCode,
+    PresentedRefresh, PrincipalId, Recorded, RecoveryCodeId, RecoveryCodeStore, RefreshJti,
+    RefreshRotation, SessionId, TokenStore, WebauthnState, WebauthnStateId, WebauthnStatePayload,
+    WebauthnStateStore,
+};
 use fandhe_auth_db_tests::contract::consume_once::{
-    CONNECTIONS_PER_PROCESS, ConsumeOnceTally, PROCESSES,
+    AttemptOp, CONNECTIONS_PER_PROCESS, ConsumeAttempt, ConsumeOnceTally, ConsumeOnceTarget,
+    PROCESSES, classify_auth_code, classify_refresh, classify_state, judge_exactly_one,
+    race_consume_attempts,
 };
 use fandhe_auth_it_harness::fault::InstanceFaultHandle;
 use fandhe_auth_it_harness::{Database, DatabaseConfig, DatabaseEndpoint, Harness, HarnessConfig};
 use fandhe_auth_secret::SecretString;
+use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 
 /// 子の試験名。argv にこの名前があるときだけ子として動く。
@@ -64,10 +84,16 @@ fn unhex_secret(s: &str) -> Option<SecretString> {
     Some(SecretString::new(out))
 }
 
-/// 子の集計の行。2/8 で子の結果を親が取り込む入口。
-fn format_tally_line(proc_no: usize, t: &ConsumeOnceTally) -> String {
+/// 子の集計の行。親が `(target, trial)` を照合して取り込む。
+fn format_tally_line(
+    proc_no: usize,
+    target: ConsumeOnceTarget,
+    trial: u32,
+    t: &ConsumeOnceTally,
+) -> String {
     format!(
-        "tally proc={proc_no} calls={} succeeded={} already={} rejected={} failed={}",
+        "tally proc={proc_no} target={} trial={trial} calls={} succeeded={} already={} rejected={} failed={}",
+        target.label(),
         t.calls(),
         t.succeeded(),
         t.already_consumed(),
@@ -76,26 +102,267 @@ fn format_tally_line(proc_no: usize, t: &ConsumeOnceTally) -> String {
     )
 }
 
-fn parse_tally_line(line: &str) -> Option<ConsumeOnceTally> {
+/// 集計の行を読む。範囲外の番号・知らない対象・欠けた欄は受けない。知らない欄は無視する。
+fn parse_tally_line(line: &str) -> Option<(usize, ConsumeOnceTarget, u32, ConsumeOnceTally)> {
     let rest = line.strip_prefix("tally ")?;
     let mut f = std::collections::HashMap::new();
     for kv in rest.split_whitespace() {
         let (k, v) = kv.split_once('=')?;
-        f.insert(k, v.parse::<usize>().ok()?);
+        f.insert(k, v);
     }
+    let num = |k: &str| f.get(k)?.parse::<usize>().ok();
     // 試験の道具の確保が子の出力で膨らまないよう、範囲外の番号は受けない。
-    let proc_no = *f.get("proc")?;
+    let proc_no = num("proc")?;
     if proc_no >= PROCESSES {
         return None;
     }
-    Some(ConsumeOnceTally::for_process(
+    let target = ConsumeOnceTarget::from_label(f.get("target")?)?;
+    let trial = u32::try_from(num("trial")?).ok()?;
+    Some((
         proc_no,
-        *f.get("calls")?,
-        *f.get("succeeded")?,
-        *f.get("already")?,
-        *f.get("rejected")?,
-        *f.get("failed")?,
+        target,
+        trial,
+        ConsumeOnceTally::for_process(
+            proc_no,
+            num("calls")?,
+            num("succeeded")?,
+            num("already")?,
+            num("rejected")?,
+            num("failed")?,
+        ),
     ))
+}
+
+// ---------------------------------------------------------------- 入力の導き方（親と子で同じ）
+
+/// 試験の値（要件の値ではない。AUDB-23）。時刻は固定で、時計を読まない（AUDB-16）。
+const TRIALS: u32 = 100;
+const NOW: i64 = 1_700_000_000_000;
+const EXPIRES: i64 = NOW + 3_600_000;
+const SESSION_EXPIRES: i64 = NOW + 7_200_000;
+const TOKEN_EXPIRES: i64 = NOW + 86_400_000;
+
+/// seed・ラベル・番号から決まる 32 バイト（`ring` の SHA-256。暗号は自作しない。DPOL-47）。
+fn d32(seed: &str, label: &str, n: usize) -> Vec<u8> {
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    ctx.update(seed.as_bytes());
+    ctx.update(b"|");
+    ctx.update(label.as_bytes());
+    ctx.update(b"|");
+    ctx.update(&(n as u64).to_be_bytes());
+    ctx.finish().as_ref().to_vec()
+}
+
+fn dsecret(seed: &str, label: &str, n: usize) -> SecretString {
+    SecretString::new(dstring(seed, label, n))
+}
+
+/// 導出した値の `String` を返す。呼び出し側は複製せず、所有権をそのまま秘密値の型へ移す（SECR-10・SECR-22）。
+fn dstring(seed: &str, label: &str, n: usize) -> String {
+    let mut s = String::with_capacity(64);
+    push_hex(&mut s, &d32(seed, label, n));
+    s
+}
+
+fn d16(seed: &str, label: &str, n: usize) -> Vec<u8> {
+    d32(seed, label, n)[..16].to_vec()
+}
+
+/// 1 つの試行・1 つの対象の入力と実行。親は準備と読み戻し、子は呼び出しに使う。
+struct Ctx {
+    pool: PgPool,
+    target: ConsumeOnceTarget,
+    seed: SecretString,
+    /// 呼び出しの通し番号の基点（`proc_no * 接続数`）。
+    base: usize,
+}
+
+impl Ctx {
+    fn seed(&self) -> &str {
+        self.seed.expose()
+    }
+
+    /// 対象を 1 件置く。準備の失敗（`Unknown` を含む）は呼び出し側が不合格にする。
+    async fn prepare(&self) -> Result<(), String> {
+        let sd = self.seed();
+        let pool = self.pool.clone();
+        let fail = |_| "prepare failed".to_owned();
+        match self.target {
+            ConsumeOnceTarget::State => {
+                let id = WebauthnStateId::new(d32(sd, "sid", 0)).ok_or("id")?;
+                let payload = WebauthnStatePayload::new(d32(sd, "pl", 0)).ok_or("payload")?;
+                PgWebauthnStateStore::new(pool)
+                    .issue_webauthn_state(&WebauthnState::new(id, EXPIRES, payload))
+                    .await
+                    .map_err(fail)
+            }
+            ConsumeOnceTarget::AuthCode => {
+                let sess = SessionStoreSeed::new(&pool);
+                sess.seed(&session_id(sd)).await.map_err(fail)?;
+                let new = NewAuthCode::new(
+                    auth_code_value(sd).ok_or("code")?,
+                    grant(sd).ok_or("grant")?,
+                    session_id(sd),
+                    NOW + 60_000,
+                );
+                PgAuthCodeStore::new(pool)
+                    .issue_auth_code(&new)
+                    .await
+                    .map_err(fail)
+            }
+            ConsumeOnceTarget::RecoveryCode => PgRecoveryCodeStore::new(pool)
+                .seed_recovery_code(&recovery_code(sd).ok_or("code")?)
+                .await
+                .map_err(fail),
+            ConsumeOnceTarget::DeviceCode => {
+                let id = device_id(sd).ok_or("id")?;
+                let store = PgDeviceRequestStore::new(pool);
+                store
+                    .start_device_request(&NewDeviceRequest::new(id.clone(), EXPIRES))
+                    .await
+                    .map_err(fail)?;
+                store.approve_device_request(&id, NOW).await.map_err(fail)
+            }
+            ConsumeOnceTarget::Invitation => PgInvitationStore::new(pool)
+                .seed_invitation(&invitation(sd).ok_or("inv")?, EXPIRES)
+                .await
+                .map_err(fail),
+            ConsumeOnceTarget::Refresh => PgTokenStore::new(pool)
+                .seed_refresh(&new_refresh(sd, "first", 0).ok_or("refresh")?)
+                .await
+                .map_err(fail),
+        }
+    }
+
+    /// 接続 `c` の 1 回の呼び出し。成功・消費済み・拒否・失敗のどれかに分類する。
+    fn attempt(&self, c: usize) -> AttemptOp<'_> {
+        let g = self.base + c;
+        let sd = self.seed();
+        let pool = self.pool.clone();
+        match self.target {
+            ConsumeOnceTarget::State => Box::pin(async move {
+                let Some(id) = WebauthnStateId::new(d32(sd, "sid", 0)) else {
+                    return ConsumeAttempt::Failed;
+                };
+                let r = PgWebauthnStateStore::new(pool)
+                    .consume_webauthn_state(&id, NOW)
+                    .await;
+                classify_state(&r)
+            }),
+            ConsumeOnceTarget::AuthCode => Box::pin(async move {
+                let (Some(v), Some(want), Some(set)) =
+                    (auth_code_value(sd), grant(sd), issued_set(sd, g))
+                else {
+                    return ConsumeAttempt::Failed;
+                };
+                let r = PgAuthCodeStore::new(pool)
+                    .exchange_auth_code(&v, NOW, &set)
+                    .await;
+                classify_auth_code(&r, &want)
+            }),
+            ConsumeOnceTarget::RecoveryCode => Box::pin(async move {
+                let Some(code) = recovery_code(sd) else {
+                    return ConsumeAttempt::Failed;
+                };
+                ConsumeAttempt::classify(
+                    &PgRecoveryCodeStore::new(pool)
+                        .consume_recovery_code(&code)
+                        .await,
+                )
+            }),
+            ConsumeOnceTarget::DeviceCode => Box::pin(async move {
+                let Some(id) = device_id(sd) else {
+                    return ConsumeAttempt::Failed;
+                };
+                ConsumeAttempt::classify(
+                    &PgDeviceRequestStore::new(pool)
+                        .exchange_device_request(&id, NOW)
+                        .await,
+                )
+            }),
+            ConsumeOnceTarget::Invitation => Box::pin(async move {
+                let (Some(inv), Some(principal), Some(cred)) = (
+                    invitation(sd),
+                    PrincipalId::new(d16(sd, "principal", g)),
+                    CredentialId::new(d16(sd, "credential", g)),
+                ) else {
+                    return ConsumeAttempt::Failed;
+                };
+                let r = Recorded::new(
+                    InvitationRedemption::new(inv, principal, cred),
+                    ChangeKind::PrincipalCreation,
+                );
+                ConsumeAttempt::classify(
+                    &PgInvitationStore::new(pool).redeem_invitation(r, NOW).await,
+                )
+            }),
+            ConsumeOnceTarget::Refresh => Box::pin(async move {
+                let (Some(from), Some(next)) = (
+                    PresentedRefresh::new(dsecret(sd, "first", 0)),
+                    new_refresh(sd, "next", g),
+                ) else {
+                    return ConsumeAttempt::Failed;
+                };
+                let Some(rot) = RefreshRotation::new(from, next, NOW) else {
+                    return ConsumeAttempt::Failed;
+                };
+                let rec =
+                    Recorded::new(rot, ChangeKind::Issuance).with_kind(ChangeKind::Revocation);
+                classify_refresh(&PgTokenStore::new(pool).rotate_refresh(rec).await)
+            }),
+        }
+    }
+}
+
+struct SessionStoreSeed(PgSessionStore);
+
+impl SessionStoreSeed {
+    fn new(pool: &PgPool) -> Self {
+        Self(PgSessionStore::new(pool.clone()))
+    }
+    async fn seed(&self, id: &SessionId) -> Result<(), fandhe_auth_core::db_contract::StoreError> {
+        self.0
+            .seed_session(id, NOW - 1_000, NOW - 1_000, SESSION_EXPIRES)
+            .await
+    }
+}
+
+fn session_id(sd: &str) -> SessionId {
+    SessionId::new(dstring(sd, "session", 0)).expect("session id")
+}
+fn auth_code_value(sd: &str) -> Option<AuthCodeValue> {
+    AuthCodeValue::new(dsecret(sd, "code", 0))
+}
+fn grant(sd: &str) -> Option<AuthCodeGrantId> {
+    AuthCodeGrantId::new(d32(sd, "grant", 0))
+}
+fn issued_set(sd: &str, g: usize) -> Option<IssuedTokenSet> {
+    IssuedTokenSet::new(
+        dsecret(sd, "set-refresh", g),
+        AccessTokenJti::new(d32(sd, "set-jti", g)[..24].to_vec())?,
+        TOKEN_EXPIRES,
+        TOKEN_EXPIRES,
+    )
+}
+fn recovery_code(sd: &str) -> Option<PresentedRecoveryCode> {
+    PresentedRecoveryCode::new(
+        PrincipalId::new(d16(sd, "rc-principal", 0))?,
+        RecoveryCodeId::new(d32(sd, "rc-id", 0))?,
+        dsecret(sd, "rc-secret", 0),
+    )
+}
+fn device_id(sd: &str) -> Option<DeviceRequestId> {
+    DeviceRequestId::new(d32(sd, "device", 0))
+}
+fn invitation(sd: &str) -> Option<PresentedInvitation> {
+    PresentedInvitation::new(dsecret(sd, "invitation", 0))
+}
+fn new_refresh(sd: &str, label: &str, n: usize) -> Option<NewRefresh> {
+    NewRefresh::new(
+        RefreshJti::new(d16(sd, &format!("{label}-jti"), n))?,
+        dsecret(sd, label, n),
+        TOKEN_EXPIRES,
+    )
 }
 
 /// 1 行を 1 回の書き込みで出して flush する。
@@ -109,7 +376,7 @@ fn emit(body: &str) {
 
 /// 子の入口。stdin の 1 行目の設定（`host port user dbname password proc_no connections`。文字列は hex）で接続を
 /// 全部同時に取って保持し、`ready` を出す。続く行のコマンドで動く。知らないコマンドは非 0 で終わる。
-/// 2/8 で `round <対象> <値>` を足す。stdin が閉じたら正常に終わる。
+/// `prepare <対象> <試行> <seed>`・`probe`・`go` で 1 つの対象を流す。stdin が閉じたら正常に終わる。
 #[test]
 #[ignore = "child entry: spawned by the parent test"]
 fn consume_once_child() {
@@ -164,11 +431,55 @@ fn consume_once_child() {
             held.push(pool.acquire().await.expect("acquire"));
         }
         emit("ready");
-        let mut cmd = String::new();
+        // 再確保でゼロ化されない複製を残さないよう、容量を先に確保する。
+        let mut cmd = String::with_capacity(4096);
+        let mut armed: Option<(Ctx, ConsumeOnceTarget, u32)> = None;
         loop {
             cmd.clear();
             if input.read_line(&mut cmd).unwrap_or(0) == 0 {
                 break;
+            }
+            // seed を含む行は読んだ直後に包む（SECR-6・SECR-10）。
+            if cmd.starts_with("prepare ") {
+                // SECR-10・SECR-22: seed は別の `String` へ複製せず、読んだ行の先頭を詰めて所有権のまま包む。
+                // 詰めた後の残りの領域も、包んだ値の破棄時に容量の全体がゼロ化される。
+                let mut line = std::mem::replace(&mut cmd, String::with_capacity(4096));
+                line.truncate(line.trim_end().len());
+                let head = {
+                    let mut it = line.splitn(4, ' ');
+                    match (it.next(), it.next(), it.next(), it.next()) {
+                        (Some(_), Some(label), Some(trial), Some(seed))
+                            if !seed.is_empty() && !seed.contains(char::is_whitespace) =>
+                        {
+                            ConsumeOnceTarget::from_label(label)
+                                .zip(trial.parse::<u32>().ok())
+                                .map(|(t, n)| (t, n, line.len() - seed.len()))
+                        }
+                        _ => None,
+                    }
+                };
+                let parsed = head.map(|(t, n, off)| {
+                    line.drain(..off);
+                    (t, n, SecretString::new(line))
+                });
+                let Some((target, trial, seed)) = parsed else {
+                    emit("error bad-prepare");
+                    std::process::exit(2);
+                };
+                // 接続を全部返してから、呼び出しごとに取れるようにする（プールの上限が接続数のため）。
+                held.clear();
+                let ctx = Ctx {
+                    pool: pool.clone(),
+                    target,
+                    seed,
+                    base: proc_no * CONNECTIONS_PER_PROCESS,
+                };
+                armed = Some((ctx, target, trial));
+                emit(&format!(
+                    "armed proc={proc_no} target={} trial={trial}",
+                    target.label()
+                ));
+                continue;
             }
             match cmd.trim() {
                 "probe" => {
@@ -185,6 +496,19 @@ fn consume_once_child() {
                         std::process::id(),
                         pids.join(",")
                     ));
+                }
+                "go" => {
+                    let Some((ctx, target, trial)) = armed.take() else {
+                        emit("error go-before-prepare");
+                        std::process::exit(2);
+                    };
+                    let t = race_consume_attempts(
+                        &[&ctx],
+                        CONNECTIONS_PER_PROCESS,
+                        |c: &Ctx, _, conn| c.attempt(conn),
+                    )
+                    .await;
+                    emit(&format_tally_line(proc_no, target, trial, &t));
                 }
                 _ => {
                     emit("error unknown-command");
@@ -203,6 +527,8 @@ fn consume_once_child() {
 struct ChildState {
     ready: bool,
     probe: Option<(u32, Vec<i32>)>,
+    armed: Option<(String, u32)>,
+    tally: Option<(usize, ConsumeOnceTarget, u32, ConsumeOnceTally)>,
     errors: usize,
 }
 
@@ -245,6 +571,22 @@ fn read_events(out: impl Read, state: &Mutex<ChildState>) {
                 .map(|v| v.split(',').filter_map(|p| p.parse::<i32>().ok()).collect());
             if let (Some(os), Some(b)) = (os, backends) {
                 st.probe = Some((os, b));
+            }
+        } else if let Some(rest) = body.strip_prefix("armed ") {
+            let field = |k: &str| {
+                rest.split_whitespace()
+                    .find_map(|kv| kv.strip_prefix(k))
+                    .map(str::to_owned)
+            };
+            if let (Some(t), Some(n)) = (
+                field("target="),
+                field("trial=").and_then(|v| v.parse::<u32>().ok()),
+            ) {
+                st.armed = Some((t, n));
+            }
+        } else if body.starts_with("tally ") {
+            if let Some((p, target, trial, t)) = parse_tally_line(body) {
+                st.tally = Some((p, target, trial, t));
             }
         } else if body.starts_with("error ") {
             st.errors += 1;
@@ -342,9 +684,9 @@ impl ConsumeProcess {
 
     fn send(&mut self, cmd: &str) {
         let stdin = self.stdin.as_mut().expect("stdin open");
-        stdin
-            .write_all(format!("{cmd}\n").as_bytes())
-            .expect("send");
+        // 行を組み立て直さず、そのまま書き出す（秘密を含みうる複製を作らない。SECR-10）。
+        stdin.write_all(cmd.as_bytes()).expect("send");
+        stdin.write_all(b"\n").expect("send");
         stdin.flush().expect("flush");
     }
 
@@ -362,21 +704,228 @@ impl ConsumeProcess {
 #[test]
 fn tally_line_round_trips() {
     let t = ConsumeOnceTally::for_process(1, 32, 1, 30, 0, 1);
-    let parsed = parse_tally_line(&format_tally_line(1, &t)).expect("parses");
-    assert_eq!(parsed, t);
+    let line = format_tally_line(1, ConsumeOnceTarget::Refresh, 7, &t);
+    let (p, target, trial, parsed) = parse_tally_line(&line).expect("parses");
+    assert_eq!(
+        (p, target, trial, &parsed),
+        (1, ConsumeOnceTarget::Refresh, 7, &t)
+    );
     assert_eq!(parse_tally_line("tally proc=1 calls=3"), None);
     assert_eq!(
-        parse_tally_line("tally proc=x calls=1 succeeded=1 already=0 rejected=0 failed=0"),
+        parse_tally_line(
+            "tally proc=x target=state trial=0 calls=1 succeeded=1 already=0 rejected=0 failed=0"
+        ),
+        None
+    );
+    assert_eq!(
+        parse_tally_line(
+            "tally proc=0 target=nope trial=0 calls=1 succeeded=1 already=0 rejected=0 failed=0"
+        ),
         None
     );
     assert_eq!(parse_tally_line("probe proc=0"), None);
     assert_eq!(
         parse_tally_line(
-            "tally proc=99999999999 calls=1 succeeded=1 already=0 rejected=0 failed=0"
+            "tally proc=99999999999 target=state trial=0 calls=1 succeeded=1 already=0 rejected=0 failed=0"
         ),
         None
     );
 }
+
+#[test]
+fn derived_inputs_are_stable_and_distinct() {
+    assert_eq!(d32("a", "x", 0), d32("a", "x", 0));
+    assert_ne!(d32("a", "x", 0), d32("a", "x", 1));
+    assert_ne!(d32("a", "x", 0), d32("b", "x", 0));
+    assert_eq!(d16("a", "x", 0).len(), 16);
+}
+
+const COUNT_PRINCIPALS: &str = "SELECT count(*) FROM principals WHERE principal_id = ANY($1)";
+const COUNT_CREDENTIALS: &str = "SELECT count(*) FROM credentials WHERE principal_id = ANY($1)";
+const COUNT_RECORDS: &str = "SELECT count(*) FROM change_records WHERE principal_id = ANY($1)";
+
+/// 招待で作られた本人・credential・記録が、全部ちょうど 1 件であること（AUDB-15）。
+async fn invitation_effects_are_one(pool: &PgPool, seed: &str) -> Result<(), String> {
+    let ids: Vec<Vec<u8>> = (0..PROCESSES * CONNECTIONS_PER_PROCESS)
+        .map(|g| d16(seed, "principal", g))
+        .collect();
+    let mut n = [0i64; 3];
+    for (slot, sql) in n
+        .iter_mut()
+        .zip([COUNT_PRINCIPALS, COUNT_CREDENTIALS, COUNT_RECORDS])
+    {
+        *slot = sqlx::query_scalar(sql)
+            .bind(&ids)
+            .fetch_one(pool)
+            .await
+            .map_err(|_| "read back failed".to_owned())?;
+    }
+    if n == [1, 1, 1] {
+        Ok(())
+    } else {
+        Err(format!(
+            "principals={} credentials={} records={}",
+            n[0], n[1], n[2]
+        ))
+    }
+}
+
+async fn run_target(target: ConsumeOnceTarget) {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
+        .max_connections(4)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_webauthn_state_schema(&pool).await.expect("schema");
+    install_session_schema(&pool).await.expect("schema");
+    install_auth_code_schema(&pool).await.expect("schema");
+    install_recovery_code_schema(&pool).await.expect("schema");
+    install_device_request_schema(&pool).await.expect("schema");
+    install_invitation_schema(&pool).await.expect("schema");
+    install_token_schema(&pool).await.expect("schema");
+
+    let mut procs: Vec<ConsumeProcess> = (0..PROCESSES)
+        .map(|p| spawn_consume_process(&ep, p, CONNECTIONS_PER_PROCESS))
+        .collect();
+    for p in procs.iter_mut() {
+        p.wait_until("ready", |s| s.ready);
+    }
+    // 別々の OS プロセスの 64 本の別々の接続で流すことを、流す前に確かめる（1/8 と同じ確かめ）。
+    for p in procs.iter_mut() {
+        p.send("probe");
+    }
+    let mut oses = Vec::new();
+    let mut backends_all = Vec::new();
+    for p in procs.iter_mut() {
+        p.wait_until("probe", |s| s.probe.is_some());
+        let (os, b) = p.state.lock().expect("state").probe.clone().expect("probe");
+        oses.push(os);
+        backends_all.extend(b);
+    }
+    oses.sort_unstable();
+    oses.dedup();
+    backends_all.sort_unstable();
+    backends_all.dedup();
+    assert_eq!(oses.len(), PROCESSES, "distinct os processes");
+    assert_eq!(
+        backends_all.len(),
+        PROCESSES * CONNECTIONS_PER_PROCESS,
+        "distinct backends"
+    );
+
+    let mut failures: Vec<String> = Vec::new();
+    for trial in 0..TRIALS {
+        // 生成直後に包む（SECR-10）。親はこの 1 つだけを持つ。
+        let ctx = Ctx {
+            pool: pool.clone(),
+            target,
+            seed: SecretString::new(common::rand_secret()),
+            base: 0,
+        };
+        if let Err(e) = ctx.prepare().await {
+            failures.push(format!("trial {trial}: {e}"));
+            break;
+        }
+        for p in procs.iter_mut() {
+            {
+                let mut st = p.state.lock().expect("state");
+                st.armed = None;
+                st.tally = None;
+            }
+            // seed を含む行は、親でも包んで送る（SECR-6）。
+            let line =
+                SecretString::new(format!("prepare {} {trial} {}", target.label(), ctx.seed()));
+            p.send(line.expose());
+        }
+        for p in procs.iter_mut() {
+            let (label, n) = (target.label().to_owned(), trial);
+            p.wait_until("armed", |s| s.armed == Some((label.clone(), n)));
+        }
+        for p in procs.iter_mut() {
+            p.send("go");
+        }
+        let mut merged = ConsumeOnceTally::default();
+        for (i, p) in procs.iter_mut().enumerate() {
+            p.wait_until("tally", |s| s.tally.is_some());
+            let (proc_no, t, n, tally) = {
+                let st = p.state.lock().expect("state");
+                let (a, b, c, d) = st.tally.clone().expect("tally");
+                (a, b, c, d)
+            };
+            if (proc_no, t, n) != (i, target, trial) {
+                failures.push(format!("trial {trial}: tally for another trial or process"));
+            }
+            merged.merge(&tally);
+        }
+        if let Err(e) = judge_exactly_one(target, &merged) {
+            failures.push(format!("trial {trial}: {e}"));
+        }
+        if target == ConsumeOnceTarget::Invitation
+            && let Err(e) = invitation_effects_are_one(&pool, ctx.seed()).await
+        {
+            failures.push(format!("trial {trial}: {e}"));
+        }
+        // 最初の失敗で止める（失敗した試行の後は、残った処理が次の試行を詰まらせうる）。
+        if !failures.is_empty() {
+            break;
+        }
+    }
+
+    for p in procs.iter_mut() {
+        p.finish();
+    }
+    pool.close().await;
+    running.stop().expect("stops");
+    assert!(
+        failures.is_empty(),
+        "{} failed trial(s) of {TRIALS}: {}",
+        failures.len(),
+        failures
+            .iter()
+            .take(5)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("; ")
+    );
+}
+
+macro_rules! target_test {
+    ($name:ident, $target:expr) => {
+        #[tokio::test(flavor = "multi_thread")]
+        #[ignore = "requires docker (dev/postgres); run via make it-db"]
+        async fn $name() {
+            run_target($target).await;
+        }
+    };
+}
+
+target_test!(state_exactly_one_success, ConsumeOnceTarget::State);
+target_test!(auth_code_exactly_one_success, ConsumeOnceTarget::AuthCode);
+target_test!(
+    recovery_code_exactly_one_success,
+    ConsumeOnceTarget::RecoveryCode
+);
+target_test!(
+    device_code_exactly_one_success,
+    ConsumeOnceTarget::DeviceCode
+);
+target_test!(
+    invitation_exactly_one_success,
+    ConsumeOnceTarget::Invitation
+);
+target_test!(refresh_exactly_one_success, ConsumeOnceTarget::Refresh);
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
