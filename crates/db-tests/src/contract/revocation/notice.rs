@@ -200,7 +200,7 @@ pub trait RevocationNoticeReadBack: Send + Sync {
 
 /// 失効と通知の原子性のケース表。[0] 失敗の注入、[1] 正常系（どちらも `AUDB-62`）。
 ///
-/// 空の `cases()` とは別の表で、`TODO(TASK-602)` の置き換えは #805 が扱う。
+/// 空の `cases()` とは別の表で、`cases()` は空のまま残す（理由は `revocation.rs`）。
 pub fn notice_cases<
     S: RevocationStore + RevocationNoticeSeed + RevocationInterruptedRevoke + RevocationNoticeReadBack,
 >() -> Vec<Case<S>> {

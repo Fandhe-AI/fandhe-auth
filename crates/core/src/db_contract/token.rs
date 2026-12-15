@@ -312,7 +312,7 @@ pub enum RefreshRotationOutcome {
 /// struct Unit;
 /// impl TokenStore for Unit {}
 /// ```
-// TODO(TASK-602): 失効と通知の記録（outbox）を同じ単位にする（AUDB-62）。
+// TODO(TASK-608): 系列の失効と通知の記録（outbox）を同じ単位にする（AUDB-47。AUDB-62 の 4 種の外）。
 pub trait TokenStore: Send + Sync {
     /// refresh を回転する（旧いものの消費と新しいものの発行。AUDB-17・AUDB-2）。
     ///
