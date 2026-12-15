@@ -28,10 +28,10 @@ const REF_NOW: i64 = 1_800_000_000_000;
 fn block_on<F: Future>(fut: F) -> F::Output {
     let mut fut = std::pin::pin!(fut);
     let mut cx = Context::from_waker(Waker::noop());
-    loop {
-        if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
-            return v;
-        }
+    // 偽の実装は常に即時に完了する。Pending はハングでなく失敗として返す。
+    match fut.as_mut().poll(&mut cx) {
+        Poll::Ready(v) => v,
+        Poll::Pending => panic!("fake store future must not be pending"),
     }
 }
 

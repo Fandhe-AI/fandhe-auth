@@ -140,6 +140,8 @@ async fn db_now_ms(pool: &PgPool) -> i64 {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+// Docker が要るため通常の `cargo test` では流さず `make it-db` で流す（本 crate の PG 契約試験と同じ扱い。
+// 追跡: TASK-593・DPOL-20。対象は期限判定の 5 種の置き場）。
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn expiry_is_judged_from_the_passed_time_only() {
     let db = Database::new(DatabaseConfig::new());
@@ -171,10 +173,20 @@ async fn expiry_is_judged_from_the_passed_time_only() {
         .expect("invitation schema");
     install_token_schema(&pool).await.expect("token schema");
 
-    // 置き方の向き（過去・近い過去・未来）が DB の実時計に対して保たれることを先に確かめる（AUDB-6）。
-    let reference = db_now_ms(&pool).await;
+    // 基準時刻は試験プロセス側の単一ソースにし、判定は渡した時刻だけで行う（AUDB-3・AUDB-16）。
+    // DB の時計は、置き方の向き（過去・近い過去・未来）の整合確認にだけ使う（AUDB-6）。
+    let reference = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_millis(),
+    )
+    .expect("fits i64");
+    let db_reference = db_now_ms(&pool).await;
     for placement in TimePlacement::ALL {
-        placement.check_against(reference).expect("placement holds");
+        placement
+            .check_against(db_reference)
+            .expect("placement holds");
     }
 
     let state = PgWebauthnStateStore::new(pool.clone());
