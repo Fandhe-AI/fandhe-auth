@@ -19,6 +19,9 @@ use fandhe_auth_db_tests::contract::audit::{AuditReadBack, ReadBackAuditEntry};
 use fandhe_auth_db_tests::contract::auth_code::{
     AuthCodeIssuedReadBack, AuthCodePausedExchange, ExchangePause, IssuedCounts,
 };
+use fandhe_auth_db_tests::contract::credential::lifecycle::{
+    CredentialLifecycleSeed, CredentialLifecycleWriteWatch,
+};
 use fandhe_auth_db_tests::contract::invitation::{
     InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed, RedeemInjection,
     RedemptionEffects,
@@ -117,6 +120,28 @@ impl WebauthnStateStore for Unit {
         _id: &WebauthnStateId,
         _now_ms: i64,
     ) -> impl std::future::Future<Output = Result<Option<WebauthnState>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl CredentialLifecycleSeed for Unit {
+    fn seed_principal_handle(
+        &self,
+        _handle: &fandhe_auth_core::db_contract::PrincipalHandle,
+        _principal: &PrincipalId,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl CredentialLifecycleWriteWatch for Unit {
+    fn begin_write_watch(
+        &self,
+        _window: fandhe_auth_db_tests::contract::credential::lifecycle::WatchWindow,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn writes_outside_contract(
+        &self,
+    ) -> impl std::future::Future<Output = Result<u64, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
@@ -617,6 +642,13 @@ fn token_injection_table_has_two_cases_and_unknown_is_a_failure() {
 fn credential_table_has_one_case_and_unknown_is_a_failure() {
     // 成否不明（Unknown）を「登録済み」に数えない（AUDB-28・AUDB-30）。
     let (report, calls) = run(contract::credential::cases());
+    assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
+}
+
+#[test]
+fn credential_lifecycle_table_has_one_case_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::credential::lifecycle::lifecycle_cases());
     assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
 }
 
