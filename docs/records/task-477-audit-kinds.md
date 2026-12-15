@@ -166,3 +166,26 @@ spec の本文・件数の列・組込み先の名前・ID・値は写さず、I
 ### 基準
 
 基準は `origin/main` の `b505d5fb`。`docs/spec` は未取得で、原文は未照合。
+
+## TASK-601 2/4 で足した種類（#859）
+
+失敗した試行 3 種を足した（`AuditEventKind` は 10 種類。上の 7 種類の記述は記録した時点の文として残す）。名前・コードはすべて仮称で人の確認待ち。
+
+| 種類 | 仮称コード | 区分 |
+| --- | --- | --- |
+| `FailedAttemptInvalidPasskey` | `failed_attempt:invalid_passkey` | B（`AAUD-3`） |
+| `FailedAttemptExpiredCode` | `failed_attempt:expired_code` | B |
+| `FailedAttemptReuseDetected` | `failed_attempt:reuse_detected` | B |
+
+- 書き手は `crates/core/src/audit_writer/failed_attempt.rs` の `AuditWriter::record_failed_attempt_after`。公開の `append_failure_audit_after`（`AUDB-26`）の上で、業務の単位が終わった後に 1 回だけ追記する（`AUDB-28`）。欄は種類・時刻・任意の接続元だけ。
+- 成功の記録はこの口で書かず、状態を変える操作と同じ単位で書く（`HOST-11`・`AUDB-52`）。試験は成功の記録の数と成功の数の一致、巻き戻しでは成功の記録が残らないことを〔モック〕で見る。
+- 実際の流れ（passkey の検証・コードの交換）は `crates/core` に無いため結線していない。〔モック〕の試験で、`AUDB-26` の充足の根拠にしない（ACPT-7・CG-2）。
+
+### 未決（人が決める点）
+
+- 3 種のコードの名前と、`auth_rejected:*`・`code_replay`（`AAUD-8`）との一本化。
+- 各領域の結果（拒否の種別の仮置き・`Ok(None)`）から 3 種への当て方。
+- `StoreError::Unknown`・`Retryable` を記録しない仮置き。
+- refresh の再利用の検知を、同じ単位の失効の記録とこの失敗の記録のどちらで数えるか。
+- `AuditStore` と `AuthEventSink` の 2 経路の関係。
+- 公開にするか（#860 の契約テストが crate の外から 3 種を使う必要が出た段で伺う）。
