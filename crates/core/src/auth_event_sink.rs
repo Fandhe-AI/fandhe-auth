@@ -12,11 +12,11 @@
 //! 認証方式の追加の種別は 7/10 で足した（欄は `TASK-768`）。API Key・TOTP の発行・失効・登録などの成功は `HOST-11` により契約の中で記録し、ここには置かない。
 //! 代替アダプターは `fake`（`#[cfg(test)]`。試験ビルドだけで、公開 API にも feature にも出さない）。
 //! 契約テストと記録の欠けの変異は `contract_tests`（`#[cfg(test)]`。`HOST-24`。TASK-724 9/10）。
-//! 扱わないもの: `AuthEvent` の欄、`HostDeps`（`HOST-21`）。`AAUD-30` の走査（`HOST-10` の操作の後半）も作らない。
+//! 扱わないもの: 発行の停止の 2 種（`IssuanceHaltStarted`・`IssuanceHaltEnded`）以外の `AuthEvent` の欄、`HostDeps`（`HOST-21`）。発行の停止の 2 種は `detail` 欄を持つ。`AAUD-30` の走査（`HOST-10` の操作の後半）も作らない。
 //! 契約の中で書く記録（`HOST-11`）は [`crate::db_contract::Recorded`] が受け持つ。
 //! この module があっても `HOST-10`〜`HOST-13` を満たしたことにはならない。
 //!
-//! 名前・置き場・種別の集合・欄の無い `AuthEvent` という形は提案で、人の確認待ち（ACPT-7）。
+//! 名前・置き場・種別の集合・`AuthEvent` の形（発行の停止の 2 種は `detail` 欄を持ち、ほかは欄が無い）は提案で、人の確認待ち（ACPT-7）。
 //!
 //! # 使い方（組込み先向け。#5283）
 //!

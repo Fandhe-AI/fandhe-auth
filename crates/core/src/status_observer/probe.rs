@@ -260,7 +260,6 @@ impl<S: StatusSource, C: Clock, K: AuthEventSink> SnapshotObserver<S, C, K> {
         reason: HaltReason,
         operations: HaltedOperations,
     ) -> HaltReport {
-        let now = self.clock.now();
         let (transition, exhausted) = {
             let mut book = self.lock_book();
             let id = self.instance_id;
@@ -271,6 +270,8 @@ impl<S: StatusSource, C: Clock, K: AuthEventSink> SnapshotObserver<S, C, K> {
                     ..
                 } if r == reason && o == operations => (HaltTransition::Unchanged, false),
                 old => {
+                    // 時刻はロックを取った後に読む。連番と時刻の順を逆転させない（`AVLB-39`）。
+                    let now = self.clock.now();
                     let mut ok = true;
                     let transition = if let IssuanceHalt::Halted {
                         reason: r,
@@ -298,7 +299,6 @@ impl<S: StatusSource, C: Clock, K: AuthEventSink> SnapshotObserver<S, C, K> {
 
     /// 再開したと報告する。
     pub(crate) async fn report_running(&self) -> HaltReport {
-        let now = self.clock.now();
         let (transition, exhausted) = {
             let mut book = self.lock_book();
             let id = self.instance_id;
@@ -307,6 +307,8 @@ impl<S: StatusSource, C: Clock, K: AuthEventSink> SnapshotObserver<S, C, K> {
                 IssuanceHalt::Halted {
                     reason, operations, ..
                 } => {
+                    // 時刻はロックを取った後に読む（`AVLB-39`）。
+                    let now = self.clock.now();
                     let ok = book.push(id, HaltEventKind::Ended, now, reason, operations);
                     book.halt = IssuanceHalt::Running;
                     (HaltTransition::Ended, !ok)
