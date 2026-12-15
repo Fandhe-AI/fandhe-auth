@@ -1,5 +1,5 @@
 //! 認可コードの発行の PostgreSQL 参照実装の確認（TASK-589 2/8。AUDB-10・AUDB-11）。Docker が要るので `#[ignore]`。
-//! 参照実装での合格で、組込み先の実装の合格に数えない（ACPT-7）。交換は同ファイルの exchange_*（#770）、発行物の保存と再提示の失効は #771、契約テストは #772・#773。
+//! 参照実装での合格で、組込み先の実装の合格に数えない（ACPT-7）。交換・発行物の保存・再提示の失効は同ファイルの exchange_*（#770・#771）、契約テストは #772・#773。
 
 mod common;
 
@@ -165,14 +165,38 @@ async fn auth_code_is_issued_hashed_and_never_overwritten() {
     running.stop().expect("stops");
 }
 
-fn issued() -> IssuedTokenSet {
+fn issued_with(refresh: &str, jti: u8) -> IssuedTokenSet {
     IssuedTokenSet::new(
-        SecretString::new(rand_secret()),
-        AccessTokenJti::new(vec![7; 16]).expect("jti"),
+        SecretString::new(refresh.to_owned()),
+        AccessTokenJti::new(vec![jti; 16]).expect("jti"),
         10_000,
-        10_000,
+        11_000,
     )
     .expect("issued")
+}
+
+fn issued() -> IssuedTokenSet {
+    issued_with(&rand_secret(), 7)
+}
+
+type IssuedRow = (Vec<u8>, Vec<u8>, i64, i64, Option<i64>);
+
+async fn issued_rows(pool: &sqlx::PgPool, code: &str) -> Vec<IssuedRow> {
+    sqlx::query_as(concat!(
+        "SELECT refresh_sha256, access_jti, refresh_expires_at_ms, access_expires_at_ms, revoked_at_ms ",
+        "FROM auth_code_issued_tokens WHERE code_sha256 = $1"
+    ))
+    .bind(sha256(code))
+    .fetch_all(pool)
+    .await
+    .expect("issued rows")
+}
+
+async fn issued_total(pool: &sqlx::PgPool) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM auth_code_issued_tokens")
+        .fetch_one(pool)
+        .await
+        .expect("count")
 }
 
 fn value_of(s: &str) -> AuthCodeValue {
@@ -230,33 +254,76 @@ async fn exchange_is_once_only_and_requires_a_live_session() {
         store.issue_auth_code(&new_code(&c, 5, &sess, 5_000)).await,
         Ok(())
     );
-    // 契約の交換は、発行物の保存（#771）まで成功も消費も確定せず失敗する。
-    assert_eq!(
-        store
-            .exchange_auth_code(&value_of(&c), 1_000, &issued())
-            .await
-            .err(),
-        Some(StoreError::Unknown)
-    );
-    assert!(!consumed_of(&pool, &c).await);
-    let got = store.claim_once_for_test(&value_of(&c), 1_000).await;
+    let first_refresh = rand_secret();
+    let got = store
+        .exchange_auth_code(&value_of(&c), 1_000, &issued_with(&first_refresh, 7))
+        .await;
     assert_eq!(got.expect("exchanged").as_bytes(), &[5u8; 16][..]);
     assert!(consumed_of(&pool, &c).await);
+    // 発行物は 1 行で、refresh は独立に計算した SHA-256 だけが入り、未失効。
+    let want = (sha256(&first_refresh), vec![7u8; 16], 10_000, 11_000, None);
+    assert_eq!(issued_rows(&pool, &c).await, vec![want.clone()]);
 
-    // (f) 消費済みの再提示は、失効（#771）が未実装なので拒否ではなく失敗で返す。
+    // (f) 消費済みの再提示は、時刻によらず拒否され、最初の発行物が失効する。渡した issued は保存しない。
+    let second_refresh = rand_secret();
+    let err = store
+        .exchange_auth_code(&value_of(&c), 1_001, &issued_with(&second_refresh, 8))
+        .await
+        .err();
+    assert_eq!(err, Some(CONSUMED));
+    assert!(!format!("{err:?}").contains(&c));
+    assert_eq!(
+        issued_rows(&pool, &c).await,
+        vec![(want.0.clone(), want.1.clone(), 10_000, 11_000, Some(1_001))]
+    );
+    let stray: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM auth_code_issued_tokens WHERE refresh_sha256 = $1",
+    )
+    .bind(sha256(&second_refresh))
+    .fetch_one(&pool)
+    .await
+    .expect("stray");
+    assert_eq!(stray, 0);
+    // (f2) もう一度の再提示でも拒否で、最初の失効の時刻のまま。
     assert_eq!(
         store
-            .exchange_auth_code(&value_of(&c), 1_001, &issued())
+            .exchange_auth_code(&value_of(&c), 9_999_999, &issued())
             .await
             .err(),
-        Some(StoreError::Unknown)
-    );
-    assert_eq!(
-        store.claim_once_for_test(&value_of(&c), 1_001).await.err(),
         Some(CONSUMED)
     );
+    assert_eq!(issued_rows(&pool, &c).await[0].4, Some(1_001));
+    // (f3) セッション失効の後の再提示も拒否で、発行物は失効する。
+    let sess4 = seed(10_000).await;
+    let c5 = rand_secret();
+    assert_eq!(
+        store
+            .issue_auth_code(&new_code(&c5, 4, &sess4, 5_000))
+            .await,
+        Ok(())
+    );
+    assert!(
+        store
+            .exchange_auth_code(&value_of(&c5), 1_000, &issued())
+            .await
+            .is_ok()
+    );
+    let rec = Recorded::new(
+        SessionRevocation::new(SessionId::new(sess4.clone()).expect("session"), 500),
+        ChangeKind::Revocation,
+    );
+    assert_eq!(sessions.revoke_session(rec).await, Ok(()));
+    assert_eq!(
+        store
+            .exchange_auth_code(&value_of(&c5), 1_500, &issued())
+            .await
+            .err(),
+        Some(CONSUMED)
+    );
+    assert_eq!(issued_rows(&pool, &c5).await[0].4, Some(1_500));
 
     // (b) 同じコードの同時交換は成功がちょうど 1 件（AUDB-10）。
+    // 負けた側の再提示が勝った側の発行物を失効させる（契約の文の帰結）。
     for _ in 0..10 {
         let c = rand_secret();
         assert_eq!(
@@ -268,7 +335,7 @@ async fn exchange_is_once_only_and_requires_a_live_session() {
             let st = PgAuthCodeStore::new(pool.clone());
             let v = value_of(&c);
             tasks.push(tokio::spawn(async move {
-                st.claim_once_for_test(&v, 1_000).await.is_ok()
+                st.exchange_auth_code(&v, 1_000, &issued()).await.is_ok()
             }));
         }
         let mut ok = 0;
@@ -277,6 +344,9 @@ async fn exchange_is_once_only_and_requires_a_live_session() {
         }
         assert_eq!(ok, 1);
         assert!(consumed_of(&pool, &c).await);
+        let rows = issued_rows(&pool, &c).await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].4, Some(1_000));
     }
 
     // (c) 失効したセッションのコードは成功 0 件で、行は未消費のまま（AUDB-11）。
@@ -301,6 +371,7 @@ async fn exchange_is_once_only_and_requires_a_live_session() {
         Some(EXPIRED)
     );
     assert!(!consumed_of(&pool, &c2).await);
+    assert!(issued_rows(&pool, &c2).await.is_empty());
 
     // (d) 期限ちょうどは期限切れ（セッション・コードの両方。AUDB-16）。行は未消費。
     let sess3 = seed(2_000).await;
@@ -319,6 +390,7 @@ async fn exchange_is_once_only_and_requires_a_live_session() {
         Some(EXPIRED)
     );
     assert!(!consumed_of(&pool, &c3).await);
+    assert!(issued_rows(&pool, &c3).await.is_empty());
     let c4 = rand_secret();
     assert_eq!(
         store.issue_auth_code(&new_code(&c4, 9, &sess, 3_000)).await,
@@ -332,8 +404,18 @@ async fn exchange_is_once_only_and_requires_a_live_session() {
         Some(EXPIRED)
     );
     assert!(!consumed_of(&pool, &c4).await);
+    assert!(issued_rows(&pool, &c4).await.is_empty());
 
     // (e) 保存されていない値は拒否で、どの行も変わらない。
+    let (total_before, revoked_before) = (
+        issued_total(&pool).await,
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM auth_code_issued_tokens WHERE revoked_at_ms IS NOT NULL",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("revoked"),
+    );
     let before: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_codes WHERE consumed = FALSE")
         .fetch_one(&pool)
         .await
@@ -350,6 +432,14 @@ async fn exchange_is_once_only_and_requires_a_live_session() {
         .await
         .expect("count");
     assert_eq!(before, after);
+    assert_eq!(issued_total(&pool).await, total_before);
+    let revoked_after: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM auth_code_issued_tokens WHERE revoked_at_ms IS NOT NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("revoked");
+    assert_eq!(revoked_after, revoked_before);
 
     pool.close().await;
     running.stop().expect("stops");
