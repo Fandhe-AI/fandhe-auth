@@ -40,7 +40,7 @@ enum State {
 struct Row {
     owner: Vec<u8>,
     id: Vec<u8>,
-    secret: String,
+    secret: SecretString,
     state: State,
 }
 
@@ -64,7 +64,7 @@ impl RecoveryCodeStore for Mem {
         let r = match g.rows.iter_mut().find(|r| {
             r.id == code.id().as_bytes()
                 && r.owner == code.principal().as_bytes()
-                && r.secret == code.secret().expose()
+                && r.secret.expose() == code.secret().expose()
                 && r.state == State::Unused
         }) {
             Some(r) => {
@@ -86,7 +86,9 @@ impl RecoveryCodeStore for Mem {
             .rows
             .iter()
             .find(|r| {
-                r.id == id.as_bytes() && r.secret == secret.expose() && r.state == State::Unused
+                r.id == id.as_bytes()
+                    && r.secret.expose() == secret.expose()
+                    && r.state == State::Unused
             })
             .map(|r| PrincipalId::new(r.owner.clone()).unwrap());
         std::future::ready(Ok(owner))
@@ -137,7 +139,7 @@ impl RecoveryCodeStore for Mem {
             g.rows.push(Row {
                 owner: re.principal().as_bytes().to_vec(),
                 id: c.id().as_bytes().to_vec(),
-                secret: c.secret().expose().to_owned(),
+                secret: SecretString::new(c.secret().expose()),
                 state: State::Unused,
             });
         }
@@ -155,21 +157,27 @@ fn rid(b: &[u8]) -> RecoveryCodeId {
 }
 
 /// 本人 `p` に、識別部 `<prefix>0..n` の新しいコード n 本と、その秘密部を返す。
-fn batch(prefix: &str, n: usize) -> Vec<(Vec<u8>, String)> {
+type Code = (Vec<u8>, SecretString);
+
+fn dup(c: &Code) -> Code {
+    (c.0.clone(), SecretString::new(c.1.expose()))
+}
+
+fn batch(prefix: &str, n: usize) -> Vec<Code> {
     (0..n)
         .map(|i| {
             (
                 format!("{prefix}{i}").into_bytes(),
-                gen_secret(&format!("s{prefix}{i}")),
+                SecretString::new(gen_secret(&format!("s{prefix}{i}"))),
             )
         })
         .collect()
 }
 
-fn reissue_of(p: u8, codes: &[(Vec<u8>, String)], at: i64) -> Recorded<RecoveryCodeReissue> {
+fn reissue_of(p: u8, codes: &[Code], at: i64) -> Recorded<RecoveryCodeReissue> {
     let news = codes
         .iter()
-        .map(|(i, s)| NewRecoveryCode::new(rid(i), SecretString::new(s.as_str())).unwrap())
+        .map(|(i, s)| NewRecoveryCode::new(rid(i), SecretString::new(s.expose())).unwrap())
         .collect();
     Recorded::new(
         RecoveryCodeReissue::new(pid(p), news, at).unwrap(),
@@ -182,12 +190,12 @@ fn presented(p: u8, id: &[u8], s: &str) -> PresentedRecoveryCode {
     PresentedRecoveryCode::new(pid(p), rid(id), SecretString::new(s)).unwrap()
 }
 
-fn consume(m: &Mem, p: u8, c: &(Vec<u8>, String)) -> Result<(), StoreError> {
-    block_on(m.consume_recovery_code(&presented(p, &c.0, &c.1)))
+fn consume(m: &Mem, p: u8, c: &Code) -> Result<(), StoreError> {
+    block_on(m.consume_recovery_code(&presented(p, &c.0, c.1.expose())))
 }
 
-fn owner(m: &Mem, c: &(Vec<u8>, String)) -> Option<PrincipalId> {
-    block_on(m.find_recovery_code_owner(&rid(&c.0), &SecretString::new(c.1.as_str()))).unwrap()
+fn owner(m: &Mem, c: &Code) -> Option<PrincipalId> {
+    block_on(m.find_recovery_code_owner(&rid(&c.0), &SecretString::new(c.1.expose()))).unwrap()
 }
 
 #[test]
@@ -242,7 +250,7 @@ fn reissue_collision_changes_nothing() {
     block_on(m.reissue_recovery_codes(reissue_of(1, &old, 1))).unwrap();
     let before = m.0.lock().unwrap().kinds.len();
     let mut clash = batch("n", 2);
-    clash.push(old[1].clone());
+    clash.push(dup(&old[1]));
     let r = block_on(m.reissue_recovery_codes(reissue_of(1, &clash, 2)));
     assert_eq!(r, Err(StoreError::Rejected(Rejection::AlreadyRegistered)));
     let g = m.0.lock().unwrap();
@@ -295,8 +303,8 @@ fn owner_lookup_is_uniform_and_read_only() {
     let a = batch("a", 3);
     block_on(m.reissue_recovery_codes(reissue_of(1, &a, 1))).unwrap();
     assert_eq!(owner(&m, &a[0]).unwrap().as_bytes(), pid(1).as_bytes());
-    let wrong = (a[0].0.clone(), gen_secret("w"));
-    let none = (b"zz".to_vec(), a[0].1.clone());
+    let wrong = (a[0].0.clone(), SecretString::new(gen_secret("w")));
+    let none = (b"zz".to_vec(), SecretString::new(a[0].1.expose()));
     consume(&m, 1, &a[1]).unwrap();
     assert!(owner(&m, &wrong).is_none());
     assert!(owner(&m, &none).is_none());
