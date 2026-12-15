@@ -43,6 +43,10 @@ enum Mode {
     BurnAllCodesOnStart,
     /// 切れた復旧セッションでの完了を通す。
     IgnoreExpiry,
+    /// 成功の完了で失効の通知を記録しない。
+    DropNotice,
+    /// 失敗した完了で通知の増分だけ戻さない。
+    NoticeSurvivesRollback,
 }
 
 /// 値を持たず、同じ値の比較だけに使う（秘密値を保持しない）。
@@ -92,6 +96,7 @@ impl Fake {
         let mut all = self.state.lock().expect("lock");
         let live = all.entry(key).or_default();
         let mut work = live.clone();
+        let notices0 = live.notices;
         let sid = digest(c.session().expose());
         let alive = work.sessions.iter().position(|(d, exp)| {
             *d == sid && (self.mode == Mode::IgnoreExpiry || c.at_ms() < *exp)
@@ -140,6 +145,9 @@ impl Fake {
             if !f(&mut work) {
                 return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
             }
+            if self.mode == Mode::DropNotice {
+                work.notices = notices0;
+            }
             if split {
                 *live = work.clone();
             }
@@ -147,12 +155,16 @@ impl Fake {
                 match self.mode {
                     Mode::KeepUsedMark => live.sessions = work.sessions.clone(),
                     Mode::KeepRevoked => live.valid = work.valid,
+                    Mode::NoticeSurvivesRollback => live.notices = work.notices,
                     _ => {}
                 }
                 return Err(StoreError::Unknown);
             }
         }
         if stop(CompleteInjection::BeforeCommit) {
+            if self.mode == Mode::NoticeSurvivesRollback {
+                live.notices = work.notices;
+            }
             return Err(StoreError::Unknown);
         }
         *live = work;
@@ -259,7 +271,7 @@ fn run(mode: Mode) -> Report {
 }
 
 fn failed_at(r: &Report) -> Vec<usize> {
-    assert_eq!(r.executed(), 4, "0 件や欠けを合格と読まない（AUDB-6）");
+    assert_eq!(r.executed(), 5, "0 件や欠けを合格と読まない（AUDB-6）");
     r.outcomes
         .iter()
         .enumerate()
@@ -280,7 +292,7 @@ fn correct_store_passes_all_cases() {
 #[test]
 fn split_commit_is_detected() {
     let r = run(Mode::SplitCommit);
-    assert_eq!(failed_at(&r), vec![1, 2, 3]);
+    assert_eq!(failed_at(&r), vec![1, 2, 3, 4]);
     assert!(reason(&r, 1).contains("not rolled back"));
 }
 
@@ -295,14 +307,15 @@ fn kept_used_mark_is_detected() {
 #[test]
 fn kept_revocation_is_detected() {
     let r = run(Mode::KeepRevoked);
-    assert_eq!(failed_at(&r), vec![1, 2]);
+    assert_eq!(failed_at(&r), vec![1, 2, 4]);
+    assert!(reason(&r, 4).contains("revocation_without_notice"));
     assert!(reason(&r, 1).contains("valid_credentials"));
 }
 
 #[test]
 fn ignored_injection_is_detected() {
     let r = run(Mode::IgnoreInjection);
-    assert_eq!(failed_at(&r), vec![1, 2, 3]);
+    assert_eq!(failed_at(&r), vec![1, 2, 3, 4]);
     assert!(reason(&r, 1).contains("injection not effective"));
     assert!(reason(&r, 2).contains("injection not effective"));
 }
@@ -326,4 +339,19 @@ fn ignored_expiry_is_detected() {
     let r = run(Mode::IgnoreExpiry);
     assert_eq!(failed_at(&r), vec![3]);
     assert!(reason(&r, 3).contains("expired session completed"));
+}
+
+#[test]
+fn dropped_notice_is_detected_only_by_the_notice_case() {
+    let r = run(Mode::DropNotice);
+    assert_eq!(failed_at(&r), vec![4]);
+    assert!(reason(&r, 4).contains("notices_recorded"));
+}
+
+#[test]
+fn notice_surviving_rollback_is_detected() {
+    let r = run(Mode::NoticeSurvivesRollback);
+    let failed = failed_at(&r);
+    assert!(failed.contains(&4), "{failed:?}");
+    assert!(reason(&r, 4).contains("notice_without_revocation"));
 }

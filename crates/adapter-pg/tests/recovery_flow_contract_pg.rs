@@ -120,6 +120,8 @@ const RECOVERY: &str = "SELECT count(*) FROM auth_sessions s JOIN session_princi
 /// 通知と記録は表全体の数で、直列の前後比較でだけ意味を持つ。
 const NOTICES: &str = "SELECT count(*) FROM outbox_notices";
 const RECORDS: &str = "SELECT (SELECT count(*) FROM session_change_records) + (SELECT count(*) FROM recovery_code_change_records) + (SELECT count(*) FROM revocation_change_records)";
+/// 失効の通知の宛先に結び付かない通知（通知だけが孤児で残った状態）。
+const ORPHAN_NOTICES: &str = "SELECT count(*) FROM outbox_notices n WHERE NOT EXISTS (SELECT 1 FROM revocation_notice_targets t WHERE t.entry_id = n.entry_id)";
 /// 旧い passkey が全部失効しているのに、有効な passkey が 1 件も無い本人。
 const LOCKED_OUT: &str = "SELECT count(DISTINCT c.principal_id) FROM credentials c WHERE NOT EXISTS (SELECT 1 FROM credentials c2 WHERE c2.principal_id = c.principal_id AND NOT EXISTS (SELECT 1 FROM credential_revocations r WHERE r.credential_id = c2.credential_id))";
 
@@ -189,7 +191,7 @@ async fn recovery_complete_retry_contract_passes_on_reference_impl() {
     }
     assert_eq!(
         (report.executed(), report.failed()),
-        (4, 0),
+        (5, 0),
         "0 件の実行を合格と読まない（AUDB-6）"
     );
 
@@ -199,5 +201,10 @@ async fn recovery_complete_retry_contract_passes_on_reference_impl() {
         .await
         .expect("count");
     assert_eq!(locked, 0, "locked-out principals");
+    let orphans: i64 = sqlx::query_scalar(ORPHAN_NOTICES)
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(orphans, 0, "orphan notices");
     running.stop().expect("stops");
 }

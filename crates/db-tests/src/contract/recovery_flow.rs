@@ -3,6 +3,7 @@
 //! 完了の各段の後と commit の直前で失敗を注入し、全部が元に戻ることを戻り値と読み返しで判定する。
 //! 型・trait・ケースの名前は仮称で、人の確認待ち。失敗の理由は点の名前・試行・項目名・件数だけ（SECR-23〜27）。
 //! 4/6 は失敗の後の再試行（同じ復旧セッション）と、切れた後の残りのコードでの始め直し。開始の注入は 6/6 の範囲。
+//! 5/6 は旧い passkey の全削除（失効の印）と失効の通知の記録が同じトランザクションで残る・戻ること。
 //! 参照実装・偽の実装での合格は、組込み先の合格にも `AUDB-54` の確定にも数えない（ACPT-7）。
 
 use crate::runner::{Case, CaseFuture};
@@ -29,6 +30,11 @@ const CASE_CONTROL: u8 = 0xC1;
 const CASE_INJECT: u8 = 0xC2;
 const CASE_RETRY: u8 = 0xC3;
 const CASE_RESTART: u8 = 0xC4;
+const CASE_NOTICE: u8 = 0xC5;
+/// 準備で入れる旧い passkey の本数（`RecoveryFlowFixture::plan` と同じ）。
+const OLD_CREDENTIALS: usize = 2;
+/// 注入なしの成功の識別部（注入点の番号と重ならない）。
+const SUB_SUCCESS: u8 = 7;
 /// 再試行の点ごとの回数（試験の値で要件の値ではない。AUDB-23）。
 const RETRY_ATTEMPTS: usize = 5;
 /// 短い期限と、それより後の時刻。
@@ -135,7 +141,8 @@ pub trait RecoveryFlowReadBack: Send + Sync {
 }
 
 /// 復旧の完了の契約のケース表。[0] 注入なしの対照、[1] 各段の後と commit 直前の失敗の注入、
-/// [2] 失敗の後の同じ復旧セッションでの再試行、[3] 切れた後の残りのコードでの始め直し（AUDB-54）。
+/// [2] 失敗の後の同じ復旧セッションでの再試行、[3] 切れた後の残りのコードでの始め直し、
+/// [4] 全削除の印と失効の通知の記録が同時にそろう・同時に無い（AUDB-54）。
 pub fn cases<
     S: RecoveryFlowStore + RecoveryFlowSeed + RecoveryFlowInterruptedComplete + RecoveryFlowReadBack,
 >() -> Vec<Case<S>> {
@@ -155,6 +162,10 @@ pub fn cases<
         Case {
             id: "AUDB-54/restart-after-session-expiry",
             run: restart_after_expiry::<S>,
+        },
+        Case {
+            id: "AUDB-54/credential-revocation-and-notice-same-tx",
+            run: revocation_and_notice::<S>,
         },
     ]
 }
@@ -610,6 +621,93 @@ fn restart_after_expiry<
             Ok(())
         } else {
             Err(format!("restart: unexpected state: {}", bad.join(",")))
+        }
+    })
+}
+
+/// 失効の印の数（旧い passkey の全削除の痕）。有効が行数を超える矛盾は `None`。
+fn revoked_marks(o: &RecoveryObservation) -> Option<usize> {
+    o.credential_rows.checked_sub(o.valid_credentials)
+}
+
+/// 印と通知の増分の組が揃っているか。片方だけの増加を項目名で返す。
+fn pair_state(before: &RecoveryObservation, after: &RecoveryObservation) -> Vec<&'static str> {
+    let (Some(b), Some(a)) = (revoked_marks(before), revoked_marks(after)) else {
+        return vec!["inconsistent_observation"];
+    };
+    let dm = a != b;
+    let dn = after.notices != before.notices;
+    let mut bad = Vec::new();
+    if dm && !dn {
+        bad.push("revocation_without_notice");
+    }
+    if dn && !dm {
+        bad.push("notice_without_revocation");
+    }
+    bad
+}
+
+/// 全削除の印と失効の通知の記録が同じトランザクションで残ること（AUDB-54。通知の記録だけが欠ける状態 0 件）。
+/// 失敗の注入では印も通知も増えない。注入なしの成功では印が旧い passkey の本数、通知が 1 件以上になる。
+/// 通知の個数の厳密値は固定しない（数え方は 1/6 の未決 5）。
+fn revocation_and_notice<
+    S: RecoveryFlowStore + RecoveryFlowSeed + RecoveryFlowInterruptedComplete + RecoveryFlowReadBack,
+>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for (at, sub) in POINTS {
+            for attempt in 0..RETRY_ATTEMPTS {
+                let label = format!("notice {at:?} attempt {attempt}");
+                let fx = RecoveryFlowFixture::new(CASE_NOTICE, sub, attempt);
+                let principal = fx.principal().ok_or("principal")?;
+                let session = fx.recovery_session().ok_or("session")?;
+                let (completion, before) = prepare(store, &fx, &session, &label).await?;
+                let r = store.complete_recovery_interrupted(completion, at).await;
+                if r.is_ok() || matches!(r, Err(StoreError::Rejected(_))) {
+                    return Err(format!("{label}: injection not effective"));
+                }
+                let after = observe(store, &principal, &label).await?;
+                let mut bad = pair_state(&before, &after);
+                if revoked_marks(&after) != revoked_marks(&before) {
+                    bad.push("revocation_marks_changed");
+                }
+                if after.notices != before.notices {
+                    bad.push("notices_changed");
+                }
+                if !bad.is_empty() {
+                    return Err(format!("{label}: not rolled back: {}", bad.join(",")));
+                }
+            }
+        }
+
+        let label = "notice success";
+        let fx = RecoveryFlowFixture::new(CASE_NOTICE, SUB_SUCCESS, 0);
+        let principal = fx.principal().ok_or("principal")?;
+        let session = fx.recovery_session().ok_or("session")?;
+        let (completion, before) = prepare(store, &fx, &session, label).await?;
+        store
+            .complete_recovery(completion)
+            .await
+            .map_err(|_| format!("{label}: complete failed"))?;
+        let after = observe(store, &principal, label).await?;
+        let mut bad = pair_state(&before, &after);
+        let delta = revoked_marks(&after)
+            .zip(revoked_marks(&before))
+            .and_then(|(a, b)| a.checked_sub(b));
+        if delta != Some(OLD_CREDENTIALS) {
+            bad.push("revocation_marks");
+        }
+        if after.notices <= before.notices {
+            bad.push("notices_recorded");
+        }
+        if after.valid_credentials != 1 {
+            bad.push("valid_credentials");
+        }
+        if bad.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("{label}: unexpected state: {}", bad.join(",")))
         }
     })
 }
