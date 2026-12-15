@@ -341,9 +341,149 @@ crate 内（`pub(crate)`）にとどめた。置き場と公開の判断（1/10 
 
 ## 9/10 契約テスト（#5694）
 
+検査関数 `check` を 1 つ置き、本物（代替アダプターの上の `SnapshotObserver`）に当てて違反 0 を、変異に当てて出るべき違反だけを見る
+（空の検査にしない。`HOST-24`）。期待は本番の実装から導かず、リテラルで持つ。名前・置き場は全て仮称〔提案〕。
+
+### 作ったもの
+
+| 場所 | 中身 |
+| --- | --- |
+| `crates/core/src/status_observer/fake.rs`（`#[cfg(test)]`） | `MemoryStatusSource`（3 つの口の結果の差し替え・段ごとの門・呼び出し数・実行中の数と最大値）、`StepClock`、`SwitchSink`（結果を実行時に切り替え、`Ok` を返した分だけ保管） |
+| `crates/core/src/status_observer/contract_tests.rs`（`#[cfg(test)]`） | 試験用の窓 `Subject`、`check`、本物への適用、変異 15 件 |
+
+### ケースと試験の対応
+
+| 出典 | ケース | 違反 |
+| --- | --- | --- |
+| `RVPG-62` (a) | `a-fail-*`・`a-delay-*`・`a-block-*`・`a-before-first-probe`（`observe` を 100 回呼び、状態の口の呼び出しの増分が 0） | `ObserveCalledPort` |
+| `RVPG-62` (b)(c)(d)(i) | `b-db-*`・`c-pending`・`d-unreachable-*`・`i-revocation` | `WrongDbState`・`WrongPending`・`StaleValueReturned`・`WrongRevocation` |
+| `RVPG-62` (h) | `h-probe-concurrency`（実行中の最大が 1）・`h-observe-many`（8 スレッドの `observe` が全て返る） | `ConcurrentProbe`・`ObserveDidNotReturn` |
+| `RVPG-62` (e)・`AVLB-39` (a)(b) | `e-halt-*`（`HaltReason` の 4 値） | `HaltMismatch` |
+| `AVLB-39` (c) | `avlb-c-resend-*`（送出失敗 3 種の後、成功後の `probe` で開始が 1 件） | `HaltDroppedOnSendFailure`・`EventLost`・`RepeatedEvent` |
+| `AVLB-39` (d) | `avlb-d-repeat`（同じ状態の繰り返しで開始・終了が各 1 件） | `RepeatedEvent` |
+| `RVPG-62` (f)・`AVLB-39` (e)(f) | `f-instances`・`f-restart` | `InstanceCoupled`・`SameInstanceId` |
+| `RVPG-62` (g) | 6/10 の試験が持つ（ここでは作り直さない） | - |
+| `RVPG-62` (j) | 7/10 の試験が持つ（ここでは作り直さない） | - |
+
+### 変異
+
+| 変異 | 出る違反 |
+| --- | --- |
+| `observe` が毎回・DB が `Ok` でないとき・最初の `probe` の前だけ、状態の口を呼ぶ（3 件） | `ObserveCalledPort`（場合の集合はリテラルで照合） |
+| 届かない間に前の件数を持ち越す | `StaleValueReturned` |
+| `probe` の同時実行を許す | `ConcurrentProbe` |
+| 停止を隠す | `HaltMismatch`・`HaltDroppedOnSendFailure` |
+| 同じ状態の繰り返しを新しい遷移にする | `RepeatedEvent` |
+| 送出の失敗を成功とみなして捨てる | `EventLost` |
+| インスタンス ID を固定する／停止の状態をインスタンス間で共有する | `SameInstanceId`／`InstanceCoupled` |
+| 送出失敗で停止の状態を戻す | `HaltDroppedOnSendFailure` |
+| 並行の `observe` が止まる | `ObserveDidNotReturn` |
+| DB の状態・件数・失効の欄の誤り（3 件） | `WrongDbState`・`WrongPending`・`WrongRevocation` |
+
+全ての違反の種別が少なくとも 1 つの変異で出ること、変異が 15 件以上あることを試験する。
+
+### 数える対象の範囲
+
+数えたのは `StatusSource` の 3 つの口の呼び出し（future を作った時点）だけで、`NoticeOutbox`（`RVPG-60`）の未配送の件数ではない。
+件数は代替アダプターが返す値である。
+
+### 限界
+
+- 停止は `report_halted`・`report_running` からだけ起こす。`ORST-17` の状態を作る判定は core に無い（1/10 の 5 章 5）。
+  `AVLB-39` (a) の「再適用と世代の同期で再開」は、遷移の口で表した代わりの形である。
+- 「送出に失敗しても発行の成功が 0 件」は、発行の経路が結線されていないため、停止の状態が戻らないことでしか確かめていない。
+- 受け手の重複除去は試験の中の参照の実装で、重複の違反（同じ（ID・連番）の複数件）は直接の単体試験（`receiver_dedup_counts_by_instance_and_sequence`）で見る。
+- 秘密を含む記録が 0 件であることは、8/10 の `host13_debug_of_halt_event_shows_only_the_name` と、違反が値を持たない形で見ている。
+- `ORST-17`・`ORST-23` の 2026-12-12 の追記は根拠にしていない。
+- 〔モック〕の単体試験で、通ることは `RVPG-62`・`AVLB-39` を満たしたことも確定にしたことも意味しない（CG-2・`ACPT-7`）。
+
+### 未決（人が決める）
+
+- 代替アダプター・窓・変異の名前と置き場（仮称）。
+- 遅延・遮断を段の門と future の drop で表したこと（Claude の選択）。
+- 新しいインスタンスを seed の差で表したこと。実際の `Rng` で ID が互いに異なることは `HOST-2` の範囲である。
+
 ## 10/10 使い方の文書（#5695）
+
+組込み先が今呼べる手順ではない。使い方は crate の中の呼び出しの順と、口を実装する側の義務を書く。名前は全て仮称〔提案〕。
+spec の本文は転記せず、ID と項で引く。
+
+### 段ごとの対応
+
+置き場は `crates/core/src/status_observer` の下。試験の数は `cargo test -p fandhe-auth-core --lib --locked status_observer -- --list` の出力で確かめた。
+
+| 段 | Issue | PR | 置き場 | 主な試験 |
+| --- | --- | --- | --- | --- |
+| 1/10 | #5686 | #6795 | 本文書 | - |
+| 2/10 | #5687 | #6801 | `status_observer.rs` | `tests`（12 件） |
+| 3/10・4/10 | #5688・#5689 | #6803・#6807 | `probe.rs` | `probe_tests` |
+| 5/10 | #5690 | #6808 | 試験のみ | `observe_tests`（7 件） |
+| 6/10 | #5691 | #6813 | `probe.rs` | 古さの試験 |
+| 7/10 | #5692 | #6816 | `timing.rs` | `timing_tests`（8 件） |
+| 8/10 | #5693 | #6820 | `probe.rs`・`status_observer.rs`（`HaltEventDetail`）・`auth_event_sink.rs` の再公開 | `halt_event_tests`（14 件） |
+| 9/10 | #5694 | #6825 | `fake.rs` | `contract_tests`（7 件）・`fake::tests`（3 件） |
+
+`probe_tests` は 25 件で、3/10・4/10・6/10 の試験を含む。親の成果物は `TASK-786` の欄と ID だけで結ぶ。
+
+### 使い方
+
+1. 今の公開の範囲。`pub` は `InstanceId` と `HaltEventDetail` だけで、`HaltEventDetail` の読み取りは `instance_id()`・`sequence()` の 2 つ。
+  どちらも `auth_event_sink` から再公開している。ほかは全て `pub(crate)` で、下の結果の走査のとおり本番の経路からの呼び出しは 0 件。
+2. crate の中での呼び出しの順（結線されたときの想定）。
+  1. `StatusTiming::from_config(&AuthConfig)` で周期と有効期間を検査する。未設定と「有効期間 < 周期」は拒否し、既定値は置かない（`HOST-17`）。
+  2. `SnapshotObserver::new(source, clock, rng, halt, sink, timing)` で作る。`Rng` の失敗はそのまま返る。`halt` が停止中なら開始のイベントを 1 件積む。
+  3. 組込み先が自分の周期で `probe().await` を呼ぶ。同時に動くのは 1 つで、実行中の呼び出しは `Skipped` を返す。未送出の停止のイベントの再送もこのとき行う。
+  4. `observe()` は何度呼んでもよい。写しだけを読み、状態の口・sink を呼ばない。有効期間を超えたら 3 欄を不明にして返す。
+  5. 停止の遷移は `report_halted`・`report_running` で知らせ、結果は `HaltReport` で受ける。誰が呼ぶかは未決。
+3. 口を実装する側の義務。
+  - `StatusSource`: 3 つのメソッド（DB の確認・未配送の件数・失効の世代と版）を持ち、期限は実装の側が持ち、超えたら `Timeout` を返す。
+    失敗の種別に値・原因を入れない（`SECR-23`）。既定の実装つきのメソッドを置かない（`HOST-23`）。
+  - `AuthEventSink`: 受け手は（インスタンス ID・連番）で重複を除く。届くのは少なくとも 1 回。
+4. 持ち分。組込み先は周期・有効期間の値、期限、HTTP の表現、警報・SLO、`probe` を回すタイマー（`DPOL-1`）。本体は型・判定・検査・契約テスト。
+5. 試験の流し方: `cargo test -p fandhe-auth-core --lib --locked status_observer`。`make test` にも入る。
+6. 変えるときの注意。落ちた試験を通すために期待を緩めない（`AUDB-6`）。変異は 15 件以上を保つ。試験の数値は要件の値ではない。
+  周期・有効期間の既定値・推奨値はここに書かない。
+
+### まだできないこと（待ち先）
+
+- `validate` への結線（#5294）と、時間の関係式の一本化（#5295）。
+- 停止の状態の書き手（1/10 の 5 章 5）、待ち行列の上限（同 7）、置き場・公開・`Clock` の受け方（同 1・2）、状態の口の形（同 3）、世代と版の形。
+  1/10 の 5 章 1〜9 は全て未決のままで、この節はどれにも答えていない。
+- `ORST-17`・`ORST-23`・`AVLB-16` の 2026-12-12 の追記は根拠にしていない。
+- `RVPG-62` は `split` の予定で、受け先の記録までは今の行の要求値が有効（`D-2026-12-03-20` の (4)(c)(i)）。
+
+### 結果
+
+- 基準: base は origin/main の `bb1631e5`、`docs/spec` の pin は `287e549`。道具は rustc 1.100.0・cargo 1.100.0。
+  上の 1 行目の基準（`9d9f12c…`・`9962ade4`）は 1/10 を書いた時点の値で、書き換えない。
+- 全て新しく流した。
+
+| 順 | コマンド | 終了コード | 要点 |
+| --- | --- | --- | --- |
+| 1 | `cargo test -p fandhe-auth-core --lib --locked status_observer` | 0 | 76 passed・0 failed |
+| 2 | `make build` | 0 | - |
+| 3 | `make test` | 0 | `test result` 190 行の合計で 2468 passed・0 failed・56 ignored |
+| 4 | `make lint` | 0 | - |
+| 5 | 本番の呼び出しの走査 | - | `SnapshotObserver::new`・`StatusTiming::from_config`・`.report_halted(`・`.report_running(` の `status_observer` の外での件数は 0 |
+
+`make check`・`make secret-scan` は、記録を `git add` した後、コミット前に別に流した。出力の値・パスはここに写さない。
+
+### 受け入れ条件との対応
+
+| 条件 | 置き場 |
+| --- | --- |
+| 使い方の文書がある | 使い方 |
+| `cargo test` が通る | 結果の 1・3 |
+| 結果の出力を記録している | 結果 |
+
+### 限界・残り
+
+- 合格は〔モック〕〔仮想〕の単体試験で、`RVPG-62`・`AVLB-39` を満たしたことも確定にしたことも意味しない（CG-2・`ACPT-7`）。
+- 9/10 の限界（停止は遷移の口からだけ起こす・発行の経路は未結線・受け手の重複除去は参照の実装）は、9/10 の「限界」の節のとおり。
+- この Issue を閉じても上の残りは解消しない。追跡は親 #5685。
 
 ## 判定（人が記入。AI は埋めない）
 
 - 形の整理の扱い: 未記入
 - 5 章の 1〜9 への答え: 未記入
+- 10/10 使い方の文書と全体の確かめ: 未記入
