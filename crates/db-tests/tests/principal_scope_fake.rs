@@ -11,6 +11,9 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_db_tests::contract::revocation::credential_delete::{
     CredentialDeleteReadBack, credential_delete_cases,
 };
+use fandhe_auth_db_tests::contract::revocation::principal_injection::{
+    PrincipalInterruptedRevoke, PrincipalRevokeInjection, principal_injection_cases,
+};
 use fandhe_auth_db_tests::contract::revocation::principal_notice::{
     PrincipalNoticeCounts, PrincipalNoticeMarks, PrincipalNoticeReadBack, PrincipalNoticeSeed,
     principal_notice_cases,
@@ -85,7 +88,15 @@ enum Mode {
     CredentialRevokesAgent,
     /// (n20) 失効済みの認証手段への 2 回目が `Ok` で、通知と記録を積み直す。
     CredentialRepeat,
+    /// (n21) 注入で止めた点までの書き込みを戻さず `Unknown` を返す（原子的でない実装）。
+    PartialAt(P),
+    /// (n22) 注入つきの口が止まらずに完走して `Ok` を返す。
+    IgnoresStop,
+    /// (n23) 止めたとき、書き込みは戻すが `Rejected` を返す。
+    StopAsRejected,
 }
+
+type P = PrincipalRevokeInjection;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Notice {
@@ -101,13 +112,14 @@ enum Owner {
     Agent(u64),
 }
 
+#[derive(Clone)]
 struct Lineage {
     principal: Vec<u8>,
     owner: Owner,
     revoked: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct State {
     /// (本人, 印, 失効済みか)。
     sessions: Vec<(Vec<u8>, u64, bool)>,
@@ -148,7 +160,9 @@ impl Fake {
         with_agents: bool,
         with_lineages: bool,
         at_ms: i64,
+        stop: Option<P>,
     ) -> Result<(), StoreError> {
+        let halt = |at: P| (stop == Some(at)).then_some(StoreError::Unknown);
         let mut s = self.state.lock().map_err(|_| StoreError::Unknown)?;
         let known = s.sessions.iter().any(|e| e.0 == principal)
             || s.agents.iter().any(|e| e.0 == principal);
@@ -166,6 +180,9 @@ impl Fake {
                 }
                 e.2 = true;
             }
+        }
+        if let Some(e) = halt(P::AfterSessions) {
+            return Err(e);
         }
         notices.extend(newly_sessions.iter().map(|k| Notice::Session(*k)));
         if mode == Mode::KeepNotice {
@@ -211,6 +228,9 @@ impl Fake {
             }
             notices.extend(newly.into_iter().map(Notice::Agent));
         }
+        if let Some(e) = halt(P::AfterAgents) {
+            return Err(e);
+        }
         if mode != Mode::NoLineages && with_lineages {
             let mut lineage_notices = Vec::new();
             for l in s.lineages.iter_mut() {
@@ -244,15 +264,29 @@ impl Fake {
                 notices.extend(lineage_notices);
             }
         }
+        // 偽の実装には系列の `jti` の記録が無いので、2 つの点は同じ位置。
+        for at in [P::AfterLineages, P::AfterLineageRecords] {
+            if let Some(e) = halt(at) {
+                return Err(e);
+            }
+        }
         // 通知は、クライアントを結び付けたセッションの分だけ（クライアントの無い `sid` 行は 0 件）。
         let clients = s.clients.clone();
         notices.retain(|n| match n {
             Notice::Session(k) => clients.contains(k) && mode != Mode::NoSessionNotices,
             _ => true,
         });
-        s.notices.extend(notices);
         if mode != Mode::NoRecord {
             s.records.push(at_ms);
+        }
+        if let Some(e) = halt(P::AfterRecord) {
+            return Err(e);
+        }
+        s.notices.extend(notices);
+        for at in [P::AfterNotice, P::BeforeCommit] {
+            if let Some(e) = halt(at) {
+                return Err(e);
+            }
         }
         Ok(())
     }
@@ -310,7 +344,7 @@ impl RevocationStore for Fake {
         r: Recorded<PrincipalRevocation>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (c, _) = r.into_parts();
-        ready(self.revoke(c.principal().as_bytes(), None, true, true, c.at_ms()))
+        ready(self.revoke(c.principal().as_bytes(), None, true, true, c.at_ms(), None))
     }
     fn revoke_principal_sessions_with_notice(
         &self,
@@ -318,51 +352,14 @@ impl RevocationStore for Fake {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (c, _) = r.into_parts();
         let keep = c.keep_session().map(key);
-        ready(self.revoke(c.principal().as_bytes(), keep, false, true, c.at_ms()))
+        ready(self.revoke(c.principal().as_bytes(), keep, false, true, c.at_ms(), None))
     }
     fn revoke_credential_with_notice(
         &self,
         r: Recorded<CredentialRevocation>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (c, _) = r.into_parts();
-        let cred = agent_key(c.credential_id().as_bytes());
-        let keep = c.keep_session().map(key);
-        let res = (|| {
-            let p = c.principal().as_bytes();
-            let found = {
-                let mut s = self.state.lock().map_err(|_| StoreError::Unknown)?;
-                match s.credentials.iter_mut().find(|e| e.0 == p && e.1 == cred) {
-                    Some(e) if !e.2 => {
-                        e.2 = self.mode != Mode::CredentialSkipsMark;
-                        Some(false)
-                    }
-                    Some(_) => Some(true),
-                    None => None,
-                }
-            };
-            let with_agents = self.mode == Mode::CredentialRevokesAgent;
-            let revoke_all = |this: &Self| {
-                this.revoke(
-                    p,
-                    keep,
-                    with_agents,
-                    this.mode != Mode::CredentialKeepsLineage,
-                    c.at_ms(),
-                )
-            };
-            match found {
-                Some(false) if self.mode == Mode::CredentialMarkOnly => Ok(()),
-                Some(false) => revoke_all(self),
-                Some(true) if self.mode == Mode::CredentialRepeat => revoke_all(self),
-                _ => {
-                    if self.mode == Mode::RejectedStillRevokes {
-                        let _ = revoke_all(self);
-                    }
-                    Err(StoreError::Rejected(Rejection::AlreadyConsumed))
-                }
-            }
-        })();
-        ready(res)
+        ready(self.credential_op(&c, None))
     }
     fn revoke_agent_registration_with_notice(
         &self,
@@ -387,6 +384,103 @@ impl RevocationStore for Fake {
             Ok(())
         })();
         ready(res)
+    }
+}
+
+impl Fake {
+    fn credential_op(&self, c: &CredentialRevocation, stop: Option<P>) -> Result<(), StoreError> {
+        let cred = agent_key(c.credential_id().as_bytes());
+        let keep = c.keep_session().map(key);
+        {
+            let p = c.principal().as_bytes();
+            let found = {
+                let mut s = self.state.lock().map_err(|_| StoreError::Unknown)?;
+                match s.credentials.iter_mut().find(|e| e.0 == p && e.1 == cred) {
+                    Some(e) if !e.2 => {
+                        e.2 = self.mode != Mode::CredentialSkipsMark;
+                        Some(false)
+                    }
+                    Some(_) => Some(true),
+                    None => None,
+                }
+            };
+            if found == Some(false) && stop == Some(P::AfterCredentialMark) {
+                return Err(StoreError::Unknown);
+            }
+            let with_agents = self.mode == Mode::CredentialRevokesAgent;
+            let revoke_all = |this: &Self| {
+                this.revoke(
+                    p,
+                    keep,
+                    with_agents,
+                    this.mode != Mode::CredentialKeepsLineage,
+                    c.at_ms(),
+                    stop,
+                )
+            };
+            match found {
+                Some(false) if self.mode == Mode::CredentialMarkOnly => Ok(()),
+                Some(false) => revoke_all(self),
+                Some(true) if self.mode == Mode::CredentialRepeat => revoke_all(self),
+                _ => {
+                    if self.mode == Mode::RejectedStillRevokes {
+                        let _ = revoke_all(self);
+                    }
+                    Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+                }
+            }
+        }
+    }
+
+    /// 注入つきの操作。止めた点で、正しい形は書き込みを戻して `Unknown`、陰性対照は壊れた形を返す。
+    fn interrupted(
+        &self,
+        at: P,
+        run: impl FnOnce(Option<P>) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
+        let before = self.state.lock().map_err(|_| StoreError::Unknown)?.clone();
+        let stop = (self.mode != Mode::IgnoresStop).then_some(at);
+        let res = run(stop);
+        if res.is_ok() || matches!(self.mode, Mode::PartialAt(p) if p == at) {
+            return res;
+        }
+        *self.state.lock().map_err(|_| StoreError::Unknown)? = before;
+        match self.mode {
+            Mode::StopAsRejected => Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
+            _ => res,
+        }
+    }
+}
+
+impl PrincipalInterruptedRevoke for Fake {
+    fn revoke_principal_interrupted(
+        &self,
+        r: Recorded<PrincipalRevocation>,
+        at: P,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (c, _) = r.into_parts();
+        ready(self.interrupted(at, |stop| {
+            self.revoke(c.principal().as_bytes(), None, true, true, c.at_ms(), stop)
+        }))
+    }
+    fn revoke_principal_sessions_interrupted(
+        &self,
+        r: Recorded<PrincipalSessionsRevocation>,
+        at: P,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (c, _) = r.into_parts();
+        let keep = c.keep_session().map(key);
+        ready(self.interrupted(at, |stop| {
+            self.revoke(c.principal().as_bytes(), keep, false, true, c.at_ms(), stop)
+        }))
+    }
+    fn revoke_credential_interrupted(
+        &self,
+        r: Recorded<CredentialRevocation>,
+        at: P,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (c, _) = r.into_parts();
+        ready(self.interrupted(at, |stop| self.credential_op(&c, stop)))
     }
 }
 
@@ -722,4 +816,52 @@ fn credential_delete_negative_controls_are_caught() {
             assert!(!failed.contains(&id), "negative control hit wrong case");
         }
     }
+}
+
+fn run_injection(mode: Mode) -> Report {
+    block_on(run_cases(
+        "fake",
+        || Fake::new(mode),
+        &principal_injection_cases(),
+    ))
+}
+
+const INJ_PRINCIPAL: &str = "AUDB-47/principal-injection";
+const INJ_SESSIONS: &str = "AUDB-47/principal-sessions-injection";
+const INJ_CREDENTIAL: &str = "AUDB-47/credential-delete-injection";
+
+#[test]
+fn correct_fake_passes_every_injection_case() {
+    let r = run_injection(Mode::Correct);
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((r.executed(), r.failed()), (3, 0));
+}
+
+#[test]
+fn partial_writes_at_each_stage_are_caught() {
+    for (at, want) in [
+        (P::AfterCredentialMark, vec![INJ_CREDENTIAL]),
+        (
+            P::AfterSessions,
+            vec![INJ_PRINCIPAL, INJ_SESSIONS, INJ_CREDENTIAL],
+        ),
+        (P::AfterAgents, vec![INJ_PRINCIPAL]),
+        (
+            P::AfterLineages,
+            vec![INJ_PRINCIPAL, INJ_SESSIONS, INJ_CREDENTIAL],
+        ),
+    ] {
+        let r = run_injection(Mode::PartialAt(at));
+        assert_eq!(failed_ids(&r), want, "partial point not caught");
+    }
+}
+
+#[test]
+fn ignored_stop_is_caught() {
+    assert_eq!(run_injection(Mode::IgnoresStop).failed(), 3);
+}
+
+#[test]
+fn stop_reported_as_rejection_is_caught() {
+    assert_eq!(run_injection(Mode::StopAsRejected).failed(), 3);
 }
