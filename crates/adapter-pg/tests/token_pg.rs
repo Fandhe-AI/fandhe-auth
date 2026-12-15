@@ -437,12 +437,21 @@ async fn reuse_injection_leaves_no_partial_rows_on_postgres() {
             let after = snapshot(&pool).await;
             assert_eq!(after.3, before.3 + 1, "{at:?} attempt {n}: notice missing");
             assert_eq!(after.4.len(), before.4.len() + 1);
-            assert!(
-                after
-                    .1
-                    .iter()
-                    .all(|l| l.1.is_some() || before.1.contains(l))
-            );
+            // 確定後に失効した系列はちょうど 1 つで、通知の結び付けが増えた系列と一致する。
+            let revoked: Vec<i64> = after
+                .1
+                .iter()
+                .filter(|l| l.1.is_some() && !before.1.contains(l))
+                .map(|l| l.0)
+                .collect();
+            let targeted: Vec<i64> = after
+                .4
+                .iter()
+                .filter(|t| !before.4.contains(t))
+                .copied()
+                .collect();
+            assert_eq!(revoked.len(), 1, "{at:?} attempt {n}: revoked lineages");
+            assert_eq!(revoked, targeted, "{at:?} attempt {n}: notice lineage");
         }
     }
     pool.close().await;
