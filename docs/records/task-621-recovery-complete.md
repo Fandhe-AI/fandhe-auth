@@ -73,7 +73,7 @@ H を先頭に置くのは、G が復旧セッション自身を失効させる�
 
 ```rust
 // 仮称。欄は private。Debug は固定文字列（SECR-23）。Display・PartialEq・Clone は実装しない。
-pub struct RecoveryStart { /* PresentedRecoveryCode, 新しい復旧セッションの ID, 失効の時刻, at_ms */ }
+pub struct RecoveryStart { /* PresentedRecoveryCode, 新しい復旧セッションの ID, 期限, at_ms */ }
 pub struct RecoveryCompletion {
     /* 本人, 復旧セッションの ID, 新しい NewCredential, Vec<NewRecoveryCode>, at_ms */
 }
