@@ -1,9 +1,10 @@
 //! `TokenStore` の PostgreSQL 実装のうち、refresh の回転（AUDB-17）。試験専用で、本番の DB 実装ではない。
 //!
 //! 旧いものの条件付きの消費・新しいものの発行・記録を 1 トランザクションで書く。値は鍵なしの SHA-256 だけで保存する
-//! （SECR-1・SECR-4）。消費済みの再提示は、系列の失効と失効した jti の記録を同じトランザクションで確定して `ReuseDetected` を返す（AUDB-18）。失効の通知は #780 の残り（TASK-602）まで未充足。
-//! 失敗の注入は `fault-injection` feature（既定で無効）の `RefreshFault` で行う（#779）。
-//! 参照実装の合格は組込み先の合格に数えず、AUDB-17 を確定にしない（ACPT-7）。
+//! （SECR-1・SECR-4）。消費済みの再提示は、系列の失効・失効した jti の記録・失効の通知の記録（outbox）を同じトランザクションで確定して `ReuseDetected` を返す（AUDB-18。#780）。
+//! 通知の宛先（クライアント・`sid`）と内容は未充足で、系列との結び付けの表は仮置き。
+//! 失敗の注入は `fault-injection` feature（既定で無効）の `RefreshFault`・`ReuseFault` で行う（#779・#780）。
+//! 参照実装の合格は組込み先の合格に数えず、AUDB-17・AUDB-18 を確定にしない（ACPT-7）。
 
 use std::fmt;
 
@@ -12,6 +13,8 @@ use fandhe_auth_core::db_contract::{
     StoreError, TokenStore,
 };
 use sqlx::PgPool;
+
+use crate::revocation::{OUTBOX_SCHEMA, new_id};
 
 /// 系列。失効の列は #780 で表の形を変えずに済むよう今から持つ。
 const LINEAGES_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS refresh_lineages (\
@@ -34,6 +37,11 @@ const RECORDS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS refresh_change_records 
     kind text NOT NULL CHECK (kind IN ('issuance', 'revocation')), \
     at_ms bigint NOT NULL, \
     jti bytea)";
+
+/// 系列と失効の通知の結び付け（仮置き）。系列 1 つにつき通知 1 件。宛先・内容の欄は持たない（HOST-10・SECR-23）。
+const NOTICE_TARGETS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS refresh_lineage_notice_targets (\
+    entry_id bytea PRIMARY KEY REFERENCES outbox_notices (entry_id), \
+    lineage_id bigint NOT NULL UNIQUE REFERENCES refresh_lineages (lineage_id))";
 
 const INSERT_LINEAGE: &str = "INSERT INTO refresh_lineages DEFAULT VALUES RETURNING lineage_id";
 const INSERT_TOKEN: &str = "INSERT INTO refresh_tokens \
@@ -65,9 +73,20 @@ const INSERT_REVOCATION_RECORD: &str = "INSERT INTO refresh_change_records \
     (lineage_id, kind, at_ms, jti) \
     SELECT lineage_id, 'revocation', $2, jti FROM refresh_tokens WHERE lineage_id = $1";
 
+/// 失効の通知の記録（AUDB-18）。同じトランザクションで outbox に 1 行と系列の結び付けを書く。
+const INSERT_NOTICE: &str = "INSERT INTO outbox_notices (entry_id, jti) VALUES ($1, $2)";
+const INSERT_NOTICE_TARGET: &str =
+    "INSERT INTO refresh_lineage_notice_targets (entry_id, lineage_id) VALUES ($1, $2)";
+
 /// 表を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
 pub async fn install_token_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
-    for ddl in [LINEAGES_SCHEMA, TOKENS_SCHEMA, RECORDS_SCHEMA] {
+    for ddl in [
+        LINEAGES_SCHEMA,
+        TOKENS_SCHEMA,
+        RECORDS_SCHEMA,
+        OUTBOX_SCHEMA,
+        NOTICE_TARGETS_SCHEMA,
+    ] {
         sqlx::query(ddl).execute(pool).await?;
     }
     Ok(())
@@ -139,6 +158,18 @@ pub enum RefreshFault {
     AfterIssue,
     /// 全部を書いた後、commit の直前。
     BeforeCommit,
+}
+
+/// 試験専用の失敗の注入点（再利用の経路。仮称）。`RefreshFault` と同じ扱いで、止めた誤りは必ず rollback して `Unknown` で返す。
+#[cfg(feature = "fault-injection")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReuseFault {
+    /// 系列の失効の後。
+    AfterRevokeLineage,
+    /// 失効した jti の記録の後。
+    AfterRevocationRecords,
+    /// 失効の通知の記録の後。
+    AfterNotice,
 }
 
 impl fmt::Debug for PgTokenStore {
@@ -220,6 +251,8 @@ struct RotateArgs<'a> {
     now_ms: i64,
     #[cfg(feature = "fault-injection")]
     stop: Option<RefreshFault>,
+    #[cfg(feature = "fault-injection")]
+    reuse_stop: Option<ReuseFault>,
 }
 
 /// 注入点に当たったら `Unknown` で止める（`fault-injection` の build だけ。`None` では何もしない）。
@@ -232,7 +265,27 @@ fn inject(a: &RotateArgs<'_>, at: RefreshFault) -> Result<(), StoreError> {
     }
 }
 
+/// 再利用の経路の注入点。
+#[cfg(feature = "fault-injection")]
+fn inject_reuse(a: &RotateArgs<'_>, at: ReuseFault) -> Result<(), StoreError> {
+    if a.reuse_stop == Some(at) {
+        Err(StoreError::Unknown)
+    } else {
+        Ok(())
+    }
+}
+
 impl PgTokenStore {
+    /// 試験専用（`fault-injection` feature）: 再利用の経路の `at` の位置で失敗させる。消費済みの値を提示したときだけ当たる。
+    #[cfg(feature = "fault-injection")]
+    pub fn rotate_refresh_reuse_interrupted(
+        &self,
+        rotation: Recorded<RefreshRotation>,
+        at: ReuseFault,
+    ) -> impl std::future::Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
+        self.rotate_with(rotation, None, Some(at))
+    }
+
     /// 試験専用（`fault-injection` feature）: `at` の位置で失敗させ、rollback の完了を待ってから `Unknown` を返す。
     /// 契約の操作と同じ関数・同じ文を通る（文の写しを作らない）。
     #[cfg(feature = "fault-injection")]
@@ -241,13 +294,14 @@ impl PgTokenStore {
         rotation: Recorded<RefreshRotation>,
         at: RefreshFault,
     ) -> impl std::future::Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
-        self.rotate_with(rotation, Some(at))
+        self.rotate_with(rotation, Some(at), None)
     }
 
     fn rotate_with(
         &self,
         rotation: Recorded<RefreshRotation>,
         #[cfg(feature = "fault-injection")] stop: Option<RefreshFault>,
+        #[cfg(feature = "fault-injection")] reuse_stop: Option<ReuseFault>,
     ) -> impl std::future::Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
         let pool = self.pool.clone();
         let (change, records) = rotation.into_parts();
@@ -269,6 +323,8 @@ impl PgTokenStore {
                 now_ms,
                 #[cfg(feature = "fault-injection")]
                 stop,
+                #[cfg(feature = "fault-injection")]
+                reuse_stop,
             };
             let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
             // どの誤りでも rollback の完了を待ってから返す。drop だけに任せない。
@@ -293,6 +349,8 @@ impl TokenStore for PgTokenStore {
     ) -> impl std::future::Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
         self.rotate_with(
             rotation,
+            #[cfg(feature = "fault-injection")]
+            None,
             #[cfg(feature = "fault-injection")]
             None,
         )
@@ -320,7 +378,7 @@ async fn rotate_statements(
                 .await
                 .map_err(|e| classify_sqlx(&e))?;
             return match row {
-                Some((true, lineage, _)) => revoke_on_reuse(tx, a.now_ms, lineage).await,
+                Some((true, lineage, _)) => revoke_on_reuse(tx, a, lineage).await,
                 _ => Err(uniform_rejection()),
             };
         }
@@ -360,36 +418,85 @@ async fn rotate_statements(
     Ok(RefreshRotationOutcome::Rotated)
 }
 
-/// 消費済みの提示: 系列を失効し、系列内の jti を全件記録する。新しいものは発行しない（AUDB-18）。
+/// 消費済みの提示: 系列を失効し、系列内の jti を全件記録し、失効の通知を記録する。新しいものは発行しない（AUDB-18）。
+/// 全部を呼び出し側の同じトランザクションで書き、どれかが書けなければ呼び出し側が rollback する。
 async fn revoke_on_reuse(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    now_ms: i64,
+    a: &RotateArgs<'_>,
     lineage: i64,
 ) -> Result<RefreshRotationOutcome, StoreError> {
     let revoked = sqlx::query(REVOKE_LINEAGE)
         .bind(lineage)
-        .bind(now_ms)
+        .bind(a.now_ms)
         .execute(&mut **tx)
         .await
-        .map_err(|e| classify_sqlx(&e))?
+        .map_err(|e| classify_reuse_sqlx(&e))?
         .rows_affected();
-    // 既に失効済みなら記録は重ねない。
+    #[cfg(feature = "fault-injection")]
+    inject_reuse(a, ReuseFault::AfterRevokeLineage)?;
+    // 既に失効済みなら記録も通知も重ねない。
     if revoked == 1 {
         let n = sqlx::query(INSERT_REVOCATION_RECORD)
             .bind(lineage)
-            .bind(now_ms)
+            .bind(a.now_ms)
             .execute(&mut **tx)
             .await
-            .map_err(|e| classify_sqlx(&e))?
+            .map_err(|e| classify_reuse_sqlx(&e))?
             .rows_affected();
         // 系列には最低 1 件ある（提示された値）。0 件は不整合。
         if n == 0 {
             return Err(StoreError::Unknown);
         }
+        #[cfg(feature = "fault-injection")]
+        inject_reuse(a, ReuseFault::AfterRevocationRecords)?;
+        record_notice(tx, lineage).await?;
+        #[cfg(feature = "fault-injection")]
+        inject_reuse(a, ReuseFault::AfterNotice)?;
     } else if revoked != 0 {
         return Err(StoreError::Unknown);
     }
     Ok(RefreshRotationOutcome::ReuseDetected)
+}
+
+/// 失効の通知を outbox に 1 行書き、系列と結び付ける。ID は OS の乱数（RVPG-8。仮置き）。
+async fn record_notice(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    lineage: i64,
+) -> Result<(), StoreError> {
+    let entry_id = new_id()?;
+    let jti = new_id()?;
+    let n = sqlx::query(INSERT_NOTICE)
+        .bind(&entry_id)
+        .bind(&jti)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| classify_reuse_sqlx(&e))?
+        .rows_affected();
+    expect_one(n)?;
+    let n = sqlx::query(INSERT_NOTICE_TARGET)
+        .bind(&entry_id)
+        .bind(lineage)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| classify_reuse_sqlx(&e))?
+        .rows_affected();
+    expect_one(n)
+}
+
+/// 再利用の経路の分類。一意違反（乱数 ID の衝突など）は確定した拒否にせず `Unknown`（AUDB-28）。
+fn classify_reuse(code: Option<&str>) -> StoreError {
+    match code {
+        Some("40001" | "40P01") => StoreError::Retryable,
+        _ => StoreError::Unknown,
+    }
+}
+
+fn classify_reuse_sqlx(e: &sqlx::Error) -> StoreError {
+    match e {
+        sqlx::Error::PoolTimedOut => StoreError::Retryable,
+        sqlx::Error::Database(db) => classify_reuse(db.code().as_deref()),
+        _ => StoreError::Unknown,
+    }
 }
 
 #[cfg(test)]
@@ -418,6 +525,23 @@ mod tests {
             StoreError::Rejected(Rejection::AlreadyRegistered)
         );
         assert_eq!(classify(None), StoreError::Unknown);
+    }
+
+    #[test]
+    fn reuse_classification_never_rejects() {
+        assert_eq!(classify_reuse(Some("40001")), StoreError::Retryable);
+        assert_eq!(classify_reuse(Some("40P01")), StoreError::Retryable);
+        assert_eq!(classify_reuse(Some("23505")), StoreError::Unknown);
+        assert_eq!(classify_reuse(None), StoreError::Unknown);
+    }
+
+    #[test]
+    fn notice_statements_use_no_db_clock_and_bind_ids() {
+        for q in [INSERT_NOTICE, INSERT_NOTICE_TARGET, NOTICE_TARGETS_SCHEMA] {
+            assert!(!q.to_lowercase().contains("now()"));
+        }
+        assert!(INSERT_NOTICE.contains("entry_id") && INSERT_NOTICE.contains("jti"));
+        assert!(NOTICE_TARGETS_SCHEMA.contains("lineage_id bigint NOT NULL UNIQUE"));
     }
 
     #[test]

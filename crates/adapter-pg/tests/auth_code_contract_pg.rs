@@ -96,6 +96,31 @@ impl SessionStore for Store {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.sessions.revoke_sessions_by_connection(revocation)
     }
+
+    fn record_session_reauthentication(
+        &self,
+        reauthentication: Recorded<fandhe_auth_core::db_contract::SessionReauthentication>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.sessions
+            .record_session_reauthentication(reauthentication)
+    }
+
+    fn session_authentication(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+    ) -> impl Future<
+        Output = Result<Option<fandhe_auth_core::db_contract::SessionAuthentication>, StoreError>,
+    > + Send {
+        self.sessions.session_authentication(id, now_ms)
+    }
+
+    fn assign_session_scope(
+        &self,
+        assignment: Recorded<fandhe_auth_core::db_contract::SessionScopeAssignment>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.sessions.assign_session_scope(assignment)
+    }
 }
 
 /// 交換の条件の読み 1 回（自動 commit。トランザクションもロックも張らない）。
