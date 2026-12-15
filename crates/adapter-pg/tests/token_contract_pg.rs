@@ -32,6 +32,13 @@ impl TokenStore for Store {
     ) -> impl Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
         self.inner.rotate_refresh(rotation)
     }
+
+    fn revoke_refresh_lineage(
+        &self,
+        revocation: Recorded<fandhe_auth_core::db_contract::RefreshLineageRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.revoke_refresh_lineage(revocation)
+    }
 }
 
 impl RefreshInterruptedRotate for Store {
@@ -159,6 +166,18 @@ async fn rotation_contract_cases_pass() {
             pool: pool.clone(),
         },
         &contract::token::reuse_cases(),
+    )
+    .await;
+    assert_eq!((report.executed(), report.failed()), (1, 0));
+
+    // 系列 1 本の失効（TASK-609 4/8。AUDB-48）。
+    let report = run_cases(
+        "adapter-pg",
+        || Store {
+            inner: PgTokenStore::new(pool.clone()),
+            pool: pool.clone(),
+        },
+        &contract::token::lineage_revocation_cases(),
     )
     .await;
     assert_eq!((report.executed(), report.failed()), (1, 0));
