@@ -286,7 +286,10 @@ async fn sign_count_update_is_conditional() {
         }));
     }
     for t in tasks {
-        let _ = t.await.expect("join");
+        match t.await.expect("join") {
+            Ok(()) => {}
+            r => assert_eq!(r, reused),
+        }
     }
     assert_eq!(counts(&store, 2).await[0].2, 40);
 
