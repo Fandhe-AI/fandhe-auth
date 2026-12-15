@@ -10,15 +10,19 @@
 //!
 //! 周期と有効期間の検査は `timing.rs`（7/10）。
 //!
-//! 作らないもの: イベントの欄・停止の判定は後の段（#5693〜#5695）。
+//! 発行の停止の開始・終了のイベントの欄は `HaltEventDetail`（8/10）。送出と再送は `probe.rs`。
+//!
+//! 作らないもの: 停止の判定と、誰が停止の状態を書くかの結線（1/10 の 5 章 5。未決）。契約テストは後の段（#5694・#5695）。
 //! 世代と版の中身の形は未決で、人が決める。既定の実装つきのメソッドを置かない（`HOST-23`）。
 //!
-//! 状態: module 名・型の名前・置き場は仮称・提案で、人の確認待ち。crate 内にとどめる（`pub(crate)`）。
+//! 状態: module 名・型の名前・置き場は仮称・提案で、人の確認待ち。公開は `InstanceId` と `HaltEventDetail`（読み取りは 2 つ）だけで、
+//! ほかは crate 内にとどめる（`pub(crate)`）。
 //! この型があることは `RVPG-62`・`AVLB-39` を満たしたことを意味しない（CG-2・`ACPT-7`）。
 //! TODO(#5685): 置き場・公開・`Clock` の受け方の人の確認（`docs/records/task-786-status-observer.md` の 1/10 の 5 章）。
 
 use core::fmt;
 
+use crate::auth_event_sink::AuthEvent;
 use crate::ports::{Rng, RngError};
 
 /// DB の状態（`RVPG-62` (3)）。
@@ -186,7 +190,7 @@ pub(crate) enum IssuanceHalt {
 
 /// インスタンス ID。起動のたびに `Rng` から採る 128 ビット（`AVLB-39` (2)）。配備の情報を含まない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct InstanceId([u8; 16]);
+pub struct InstanceId([u8; 16]);
 
 impl InstanceId {
     /// 16 バイトを `rng` で埋める。失敗時は値を作らずそのまま返す（`HOST-2`）。
@@ -208,6 +212,100 @@ impl fmt::Display for InstanceId {
             write!(f, "{b:02x}")?;
         }
         Ok(())
+    }
+}
+
+/// 発行の停止の開始・終了のイベントの欄（`AVLB-39` (2)・`HOST-13`）。外の crate からは作れない。
+///
+/// 持つのは（インスタンス ID・連番）と時刻・理由・止めた操作で、秘密・本人の識別情報・任意の文字列を持たない（`SECR-23`）。
+/// 受け手は（インスタンス ID・連番）で重複を除く。連番はインスタンスごとに単調で、再送でも同じ値。
+/// `at_ms` は、開始では開始の時刻、終了では終了の時刻。公開する読み取りは重複除去に要る 2 つだけで、残りは人が決める。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HaltEventDetail {
+    instance_id: InstanceId,
+    sequence: u64,
+    at_ms: i64,
+    reason: HaltReason,
+    operations: HaltedOperations,
+}
+
+impl HaltEventDetail {
+    pub(crate) const fn new(
+        instance_id: InstanceId,
+        sequence: u64,
+        at_ms: i64,
+        reason: HaltReason,
+        operations: HaltedOperations,
+    ) -> Self {
+        Self {
+            instance_id,
+            sequence,
+            at_ms,
+            reason,
+            operations,
+        }
+    }
+
+    /// イベントを出した観測器のインスタンス ID。
+    #[must_use]
+    pub const fn instance_id(&self) -> InstanceId {
+        self.instance_id
+    }
+
+    /// インスタンスごとに単調な連番。再送でも同じ値。
+    #[must_use]
+    pub const fn sequence(&self) -> u64 {
+        self.sequence
+    }
+
+    pub(crate) const fn at_ms(&self) -> i64 {
+        self.at_ms
+    }
+
+    pub(crate) const fn reason(&self) -> HaltReason {
+        self.reason
+    }
+
+    pub(crate) const fn operations(&self) -> &HaltedOperations {
+        &self.operations
+    }
+
+    /// 試験用の値。
+    #[cfg(test)]
+    pub(crate) fn sample() -> Self {
+        let operations = HaltedOperations::new(vec![HaltedOperation::Login])
+            .expect("one operation is not empty");
+        Self::new(
+            InstanceId([0xab; 16]),
+            1,
+            1_000,
+            HaltReason::GenerationMismatch,
+            operations,
+        )
+    }
+}
+
+/// 送出の待ち行列の 1 件の種別。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HaltEventKind {
+    Started,
+    Ended,
+}
+
+/// 送出の待ち行列の 1 件。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HaltEvent {
+    pub(crate) kind: HaltEventKind,
+    pub(crate) detail: HaltEventDetail,
+}
+
+impl HaltEvent {
+    pub(crate) fn to_auth_event(&self) -> AuthEvent {
+        let detail = self.detail.clone();
+        match self.kind {
+            HaltEventKind::Started => AuthEvent::IssuanceHaltStarted { detail },
+            HaltEventKind::Ended => AuthEvent::IssuanceHaltEnded { detail },
+        }
     }
 }
 
@@ -293,6 +391,8 @@ pub(crate) trait AuthStatusObserver: Send + Sync {
 mod probe;
 mod timing;
 
+#[cfg(test)]
+mod halt_event_tests;
 #[cfg(test)]
 mod observe_tests;
 #[cfg(test)]

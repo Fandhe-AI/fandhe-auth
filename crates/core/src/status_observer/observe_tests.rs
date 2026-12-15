@@ -13,6 +13,7 @@ use std::time::Duration;
 use super::probe::{ProbeOutcome, SnapshotObserver, StatusSource, StatusSourceError};
 use super::timing::test_timing;
 use super::*;
+use crate::auth_event_sink::fake::{FakeAuthEventSink, Injected};
 use crate::ports::fixed::{FixedClock, FixedRng};
 
 /// 試験用の有効期間。要件の値ではない。
@@ -144,7 +145,7 @@ impl StatusSource for CountingSource {
     }
 }
 
-type Observer = SnapshotObserver<CountingSource, FixedClock>;
+type Observer = SnapshotObserver<CountingSource, FixedClock, FakeAuthEventSink>;
 
 const GOOD: (u64, (u64, u64)) = (3, (7, 5));
 
@@ -159,6 +160,7 @@ fn build(behavior: Behavior) -> Observer {
         FixedClock::new(1_000),
         &FixedRng::new(1),
         IssuanceHalt::Running,
+        FakeAuthEventSink::always(Injected::Accept),
         test_timing(TEST_INTERVAL, TEST_MAX_AGE),
     )
     .expect("fixed rng does not fail")

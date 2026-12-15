@@ -296,6 +296,49 @@ crate 内（`pub(crate)`）にとどめた。置き場と公開の判断（1/10 
 
 ## 8/10 イベントの欄と再送（#5693）
 
+発行の停止の開始・終了のイベントを `AuthEventSink` へ送る（`AVLB-39` (2)(3)・`HOST-12`・`HOST-13`）。名前・形は全て仮称〔提案〕で、
+これがあることは `RVPG-62`・`AVLB-39` を満たしたことを意味しない（CG-2・`ACPT-7`）。契約テストは 9/10、使い方の文書は 10/10。
+
+### 作ったもの
+
+| 名前（仮称） | 出典 ID | 中身 |
+| --- | --- | --- |
+| `HaltEventDetail`（`pub`。`auth_event_sink` から再公開） | `AVLB-39` (2)、`HOST-13` | 欄は非公開で外から作れない。インスタンス ID・連番・時刻・理由・止めた操作。公開の読み取りは `instance_id()`・`sequence()` だけ |
+| `InstanceId`（`pub` に上げた） | `AVLB-39` (2) | 受け手が重複を除くために `Display`・`Hash`・`Eq` を使える。`generate` は crate 内のまま |
+| `AuthEvent::IssuanceHaltStarted`・`IssuanceHaltEnded` の欄 `detail` | `HOST-13` | 互換を保つ追加（`non_exhaustive` の変種への欄）。`Debug` は手書きで列挙子名だけを出す |
+| `SnapshotObserver::report_halted`・`report_running` | `AVLB-39` (3)・`HOST-12` | 遷移を連番つきで待ち行列に積んで送る。判定そのものは持たない。同じ状態の繰り返しはイベントを作らない |
+| `HaltReport` | `HOST-12` | 遷移の種類・送出の結果（失敗の種別）・連番が尽きたか。失敗を握りつぶさない |
+| `probe` の末尾の再送 | `AVLB-39` (2) | 後続のイベントが無くても `probe` のたびに先頭から連番の順で再送する。取り除くのは `Ok` の後で、連番が同じときだけ |
+
+- 状態の書き換え・連番の採番・待ち行列への追加は 1 つのロックの中で行い、ロックは `.await` の前に離す（`HOST-25`）。
+- 送出の失敗で停止の状態を戻さない。`observe` は待ち行列にも sink にも触れない。
+- 連番は 1 から。尽きたら状態は書き換えるがイベントは作らず、`HaltReport` で知らせる（同じ値を使い回さない）。
+
+### 試験と受け入れ条件
+
+| 確かめること | 試験（`halt_event_tests.rs`） |
+| --- | --- |
+| 開始・終了が 1 件ずつ届き、値が報告と `observe` に一致 | `avlb39_started_event_matches_reported_state`・`avlb39_ended_event_follows_started` |
+| 同じ状態の繰り返しで増えない | `avlb39_repeating_same_state_makes_no_event` |
+| 失敗 3 種で保持し、遷移なしの `probe` で再送。受け手の重複除去で 1 件 | `avlb39_failed_send_is_kept_and_resent_by_probe_without_new_events` |
+| 連番の順の再送 | `avlb39_events_resent_in_sequence_order` |
+| future を落としても欠落せず、同時の送出で取り除きは 1 回 | `avlb39_dropped_send_keeps_event_and_next_probe_delivers`・`avlb39_concurrent_sends_remove_head_once` |
+| `observe` は sink を呼ばない | `avlb39_observe_does_not_touch_sink` |
+| インスタンスごとに独立 | `avlb39_instances_do_not_share_state_or_ids` |
+| 初期値が停止なら最初の `probe` で開始が届く | `avlb39_initial_halt_sends_started_on_first_probe` |
+| 停止中に理由が変わると終了と開始が続く | `avlb39_changed_reason_ends_old_and_starts_new` |
+| 連番が尽きても使い回さない | `avlb39_exhausted_sequence_is_reported_and_never_reused` |
+| `Send`・`Debug` | `host25_observer_and_futures_are_send`・`host13_debug_of_halt_event_shows_only_the_name` |
+
+### 未決（人が決める）
+
+- 公開の範囲。`HaltEventDetail`・`InstanceId` と 2 つの読み取りを公開したことは、1/10 の 5 章 1 への答えではない。時刻・理由・操作の読み取りを公開するか。
+- 停止の状態の書き手（判定の呼び手の結線。5 章 5）と、待ち行列の上限（5 章 7。上限を置かず、停止と再開の繰り返しで伸びうる）。
+- 停止中に理由・操作が変わったときの扱い、連番の始まりと尽きたときの扱い（Claude の選択）。
+- `HOST-13` の「含めてよい項目」と `AVLB-39` (2) の「止めた操作の種別」の差（解かず、期待を狭めない側で含めた）。
+- 送出が応答しない間は `probe` も返らず、写しが古くなって `observe` は不明を返す（安全側）。期限は組込み先が持つ（`SinkError::Timeout`）。
+- 開始と終了で `at_ms` の意味を分けた形。
+
 ## 9/10 契約テスト（#5694）
 
 ## 10/10 使い方の文書（#5695）

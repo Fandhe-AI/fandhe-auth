@@ -1,7 +1,8 @@
-//! `AuthCodeStore` の PostgreSQL 実装のうち、認可コードの発行（AUDB-10・AUDB-11）。試験専用で、本番の DB 実装ではない。
+//! `AuthCodeStore` の PostgreSQL 実装のうち、認可コードの発行と交換（AUDB-10・AUDB-11）。試験専用で、本番の DB 実装ではない。
 //!
 //! コードは鍵なしの SHA-256 だけで保存する（SECR-1・SECR-2・SECR-34）。発行の条件と有効期間は Provider の側のもので、ここでは持たない。
-//! 交換は #770・#771 で実装する。参照実装の合格は組込み先の合格に数えず、AUDB-10・AUDB-11 を確定にしない（ACPT-7）。
+//! 交換の消費は #770 の条件付き更新で、契約の交換は発行物の保存と再提示の失効（#771）まで失敗に倒す（成功も消費も確定しない）。
+//! 参照実装の合格は組込み先の合格に数えず、AUDB-10・AUDB-11 を確定にしない（ACPT-7）。
 
 use std::fmt;
 
@@ -27,6 +28,19 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS auth_codes (\
 const INSERT: &str = "INSERT INTO auth_codes (code_sha256, grant_id, session_id_sha256, expires_at_ms) \
     VALUES ($1, $2, $3, $4)";
 
+/// 交換: 未消費・期限内・セッション有効を 1 文で判定して消費する（AUDB-10・AUDB-11）。
+/// セッションの判定は `session.rs` の `TOUCH` と同じ形で、`FOR SHARE` により評価から書き込みまでの失効を待たせる。
+/// 時刻は `$2` だけで判定し DB の時計は使わない（AUDB-16）。
+const EXCHANGE: &str = "UPDATE auth_codes c SET consumed = TRUE \
+    WHERE c.code_sha256 = $1 AND c.consumed = FALSE AND $2 < c.expires_at_ms \
+    AND EXISTS (SELECT 1 FROM auth_sessions s \
+    WHERE s.session_id_sha256 = c.session_id_sha256 \
+    AND s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms FOR SHARE OF s) \
+    RETURNING c.grant_id";
+
+/// 消費が 0 行だったときだけ、拒否の種類を決めるために読む。成否の判定には使わない。
+const CLASSIFY: &str = "SELECT consumed FROM auth_codes WHERE code_sha256 = $1";
+
 /// 表を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
 pub async fn install_auth_code_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
     sqlx::query(SCHEMA).execute(pool).await.map(|_| ())
@@ -44,6 +58,23 @@ fn code_sha256(value: &AuthCodeValue) -> Vec<u8> {
 fn inserted_from_rows(rows_affected: u64) -> Result<(), StoreError> {
     match rows_affected {
         1 => Ok(()),
+        _ => Err(StoreError::Unknown),
+    }
+}
+
+/// 0 行のときの拒否の種類。行なし・消費済みは `AlreadyConsumed`、未消費は `Expired`（契約の仮置き。利用者へは出さない。THRT-25）。
+fn rejection_from_state(state: Option<bool>) -> StoreError {
+    match state {
+        Some(false) => StoreError::Rejected(Rejection::Expired),
+        Some(true) | None => StoreError::Rejected(Rejection::AlreadyConsumed),
+    }
+}
+
+/// 消費の結果の行から grant へ。0 行は呼び出し側で分類し、2 行以上は成功に倒さない（AUDB-28）。
+fn exchanged_from_rows(mut grants: Vec<Vec<u8>>) -> Result<Option<AuthCodeGrantId>, StoreError> {
+    match (grants.len(), grants.pop()) {
+        (0, _) => Ok(None),
+        (1, Some(g)) => AuthCodeGrantId::new(g).map(Some).ok_or(StoreError::Unknown),
         _ => Err(StoreError::Unknown),
     }
 }
@@ -107,14 +138,77 @@ impl AuthCodeStore for PgAuthCodeStore {
         }
     }
 
-    // TODO(TASK-589): 交換は #770（3/8）・#771（4/8）で実装する。実装まで DB に触れず失敗にする（安全側）。
+    // TODO(#771): 成功時の `issued` の保存と、消費済みの再提示での refresh・jti の失効を足す。
+    // それまでは契約の保存・失効を満たせないので、何も確定せず `Unknown` で失敗に倒す（AUDB-2・AUDB-10・AUDB-11）。
     fn exchange_auth_code(
         &self,
-        _code: &AuthCodeValue,
-        _now_ms: i64,
+        code: &AuthCodeValue,
+        now_ms: i64,
         _issued: &IssuedTokenSet,
     ) -> impl std::future::Future<Output = Result<AuthCodeGrantId, StoreError>> + Send {
-        std::future::ready(Err(StoreError::Unknown))
+        let pool = self.pool.clone();
+        let code_hash = code_sha256(code);
+        async move {
+            let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
+            match claim(&mut tx, &code_hash, now_ms).await? {
+                // 発行物を保存できないので、消費も確定せず戻す。
+                Ok(_) => {
+                    let _ = tx.rollback().await;
+                    Err(StoreError::Unknown)
+                }
+                Err(state) => match rejection_from_state(state) {
+                    // 消費済みの再提示は系列の失効が要るが未実装なので、拒否で返さず失敗にする（AUDB-11）。
+                    StoreError::Rejected(Rejection::AlreadyConsumed) if state == Some(true) => {
+                        Err(StoreError::Unknown)
+                    }
+                    other => Err(other),
+                },
+            }
+        }
+    }
+}
+
+/// 条件付き更新で 1 回だけ消費する。成功は `Ok(Ok(grant))`、0 行は読んだ状態を `Ok(Err(state))` で返す。
+async fn claim(
+    tx: &mut sqlx::PgConnection,
+    code_hash: &[u8],
+    now_ms: i64,
+) -> Result<Result<AuthCodeGrantId, Option<bool>>, StoreError> {
+    let rows: Vec<(Vec<u8>,)> = sqlx::query_as(EXCHANGE)
+        .bind(code_hash)
+        .bind(now_ms)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?;
+    if let Some(grant) = exchanged_from_rows(rows.into_iter().map(|r| r.0).collect())? {
+        return Ok(Ok(grant));
+    }
+    let state: Option<(bool,)> = sqlx::query_as(CLASSIFY)
+        .bind(code_hash)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?;
+    Ok(Err(state.map(|s| s.0)))
+}
+
+impl PgAuthCodeStore {
+    /// 試験専用: 消費の条件付き更新だけを確定する（発行物の保存・失効は含まない。契約の交換ではない）。
+    /// 同時交換で成功がちょうど 1 件であること（AUDB-10）を確かめるために使う。#771 で契約の交換に置き換える。
+    #[doc(hidden)]
+    pub async fn claim_once_for_test(
+        &self,
+        code: &AuthCodeValue,
+        now_ms: i64,
+    ) -> Result<AuthCodeGrantId, StoreError> {
+        let code_hash = code_sha256(code);
+        let mut tx = self.pool.begin().await.map_err(|e| classify_sqlx(&e))?;
+        match claim(&mut tx, &code_hash, now_ms).await? {
+            Ok(grant) => {
+                tx.commit().await.map_err(|e| classify_sqlx(&e))?;
+                Ok(grant)
+            }
+            Err(state) => Err(rejection_from_state(state)),
+        }
     }
 }
 
@@ -152,6 +246,50 @@ mod tests {
         assert_eq!(inserted_from_rows(1), Ok(()));
         assert_eq!(inserted_from_rows(0), Err(StoreError::Unknown));
         assert_eq!(inserted_from_rows(2), Err(StoreError::Unknown));
+    }
+
+    #[test]
+    fn exchange_is_one_conditional_update_with_session_condition() {
+        assert!(EXCHANGE.starts_with("UPDATE auth_codes"));
+        for needle in [
+            "c.consumed = FALSE",
+            "$2 < c.expires_at_ms",
+            "s.revoked_at_ms IS NULL",
+            "$2 < s.expires_at_ms",
+            "FOR SHARE",
+        ] {
+            assert!(EXCHANGE.contains(needle), "{needle}");
+        }
+        for sql in [EXCHANGE, CLASSIFY] {
+            let l = sql.to_lowercase();
+            for clock in ["now(", "current_timestamp", "clock_timestamp"] {
+                assert!(!l.contains(clock));
+            }
+        }
+    }
+
+    #[test]
+    fn rejection_kinds() {
+        let consumed = StoreError::Rejected(Rejection::AlreadyConsumed);
+        assert_eq!(rejection_from_state(None), consumed);
+        assert_eq!(rejection_from_state(Some(true)), consumed);
+        assert_eq!(
+            rejection_from_state(Some(false)),
+            StoreError::Rejected(Rejection::Expired)
+        );
+    }
+
+    #[test]
+    fn exchanged_rows_zero_one_many() {
+        assert_eq!(exchanged_from_rows(vec![]), Ok(None));
+        assert!(matches!(
+            exchanged_from_rows(vec![vec![1; 16]]),
+            Ok(Some(_))
+        ));
+        assert_eq!(
+            exchanged_from_rows(vec![vec![1], vec![2]]),
+            Err(StoreError::Unknown)
+        );
     }
 
     #[test]
