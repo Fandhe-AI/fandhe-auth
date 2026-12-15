@@ -1,20 +1,24 @@
 //! 領域「認可コード」の契約テストの本体（TASK-589 5/8。ADB-3・AUDB-10）。
 //!
 //! 同時交換と再提示のケースは戻り値と、試験専用の読み出し（[`AuthCodeIssuedReadBack`]）で判定する。
-//! 範囲外（#773・#774）: セッション失効後の交換、書き込みの直前で止める競合、変異。
+//! セッションの失効後の交換と、書き込みの直前で止める競合は [`session_validity_cases`]（TASK-589 6/8。AUDB-11）。
+//! 新しい口と表は仮称で人の確認待ち。範囲外（#774）: 変異。
 //! 未決（契約の doc のとおり）: 期限の後・セッション無効の後の再提示での失効と、拒否の種類。合否に入れない。
 //! 同時交換で負けた側が勝った側の発行物を失効させるかは人の確認待ちで、同時交換の合否に使わない。
 //! 失敗の理由は段の名前・試行の番号・件数だけで、値・jti・セッション値を出さない（SECR-23〜27）。
 
-use super::join_all;
+use super::pause::PauseGate;
 use super::session::SessionExpirySeed;
+use super::{StoreFuture, join_all};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    AccessTokenJti, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, IssuedTokenSet, NewAuthCode,
-    Rejection, SessionId, StoreError,
+    AccessTokenJti, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, ChangeKind, IssuedTokenSet,
+    NewAuthCode, Recorded, Rejection, SessionId, SessionRevocation, SessionStore, StoreError,
 };
 use fandhe_auth_secret::SecretString;
 use std::future::Future;
+use std::pin::Pin;
+use std::sync::Mutex;
 
 /// 同じコードに同時に出す交換の本数（試験の値で、要件の値ではない）。
 const PARALLEL: usize = 64;
@@ -31,6 +35,10 @@ const LATER_MS: i64 = NOW_MS + 1_000;
 /// ケースごとの印。同じ表を使うケースどうしで衝突させない。
 const TAG_CONCURRENT: u8 = 0xD3;
 const TAG_REPLAY: u8 = 0xD4;
+const TAG_REVOKED: u8 = 0xD5;
+const TAG_REVOKED_CONTROL: u8 = 0xD6;
+const TAG_PAUSED: u8 = 0xD7;
+const TAG_PAUSED_CONTROL: u8 = 0xD8;
 
 /// 発行物の件数（値・jti は持たない）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +65,48 @@ pub trait AuthCodeIssuedReadBack: Send + Sync {
     ) -> impl Future<Output = Result<IssuedCounts, StoreError>> + Send;
 }
 
+/// 止められる交換の合図（仮称・人の確認待ち）。秘密値を持たない。
+pub struct ExchangePause(PauseGate);
+
+impl std::fmt::Debug for ExchangePause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ExchangePause")
+    }
+}
+
+impl ExchangePause {
+    fn new() -> Self {
+        Self(PauseGate::new())
+    }
+
+    /// 実装側が、交換の条件を読み終えたときに必ず 1 回呼ぶ。
+    pub fn arrive(&self) {
+        self.0.arrive();
+    }
+
+    /// 実装側が、書き込みの前に待つ future。解放されると終わる。
+    pub fn released(&self) -> impl Future<Output = ()> + Send + '_ {
+        self.0.released()
+    }
+}
+
+/// 止められる交換の試験専用の口（仮称・人の確認待ち。契約の操作ではない）。
+///
+/// 交換の条件（コードとセッションの状態）を 1 回読み、結果によらず [`ExchangePause::arrive`] を呼ぶ。
+/// [`ExchangePause::released`] が済むまで待ち、その後に契約の `exchange_auth_code` と同じ 1 つの操作で交換する。
+/// 待つ間にトランザクション・ロック・接続を握らない（握ると失効が待たされる）。
+/// 読みで対象外なら、待った後に拒否を返してよい。既定の実装は置かない（HOST-23）。
+pub trait AuthCodePausedExchange: Send + Sync {
+    /// 条件を読んだ後で止まり、解放されてから交換する。
+    fn exchange_auth_code_paused(
+        &self,
+        code: &AuthCodeValue,
+        now_ms: i64,
+        issued: &IssuedTokenSet,
+        pause: &ExchangePause,
+    ) -> impl Future<Output = Result<AuthCodeGrantId, StoreError>> + Send;
+}
+
 /// 認可コードの契約のケース表。[0] 同時交換、[1] 再提示による失効（どちらも ADB-3・AUDB-10）。
 pub fn cases<S: AuthCodeStore + SessionExpirySeed + AuthCodeIssuedReadBack>() -> Vec<Case<S>> {
     vec![
@@ -67,6 +117,28 @@ pub fn cases<S: AuthCodeStore + SessionExpirySeed + AuthCodeIssuedReadBack>() ->
         Case {
             id: "ADB-3",
             run: replay_revokes_issued::<S>,
+        },
+    ]
+}
+
+/// セッションの有効性のケース表。[0] 失効の後の交換、[1] 書き込みの直前で止めて失効する（どちらも ADB-3・AUDB-11）。
+///
+/// 正しい 1 文の実装では [1] は [0] と同じ結果になる。前の読みを持ち越す実装の検知は、偽実装の試験と #774 の変異が持つ。
+pub fn session_validity_cases<
+    S: AuthCodeStore
+        + SessionStore
+        + SessionExpirySeed
+        + AuthCodeIssuedReadBack
+        + AuthCodePausedExchange,
+>() -> Vec<Case<S>> {
+    vec![
+        Case {
+            id: "ADB-3",
+            run: revoked_session_exchange::<S>,
+        },
+        Case {
+            id: "ADB-3",
+            run: paused_exchange_then_revoke::<S>,
         },
     ]
 }
@@ -108,6 +180,7 @@ fn issued_set(tag: u8, attempt: usize, n: usize) -> Option<IssuedTokenSet> {
 struct Seeded {
     value: AuthCodeValue,
     grant: AuthCodeGrantId,
+    session: SessionId,
 }
 
 /// セッションを置いてコードを発行する。準備の失敗（`Unknown` を含む）は不合格（AUDB-28）。
@@ -130,13 +203,17 @@ async fn seed<S: AuthCodeStore + SessionExpirySeed>(
     let new = NewAuthCode::new(
         AuthCodeValue::new(SecretString::new(value.secret().expose().to_owned())).ok_or("code")?,
         grant.clone(),
-        session,
+        session.clone(),
         CODE_EXPIRES_MS,
     );
     if store.issue_auth_code(&new).await.is_err() {
         return Err(format!("attempt {attempt}: issue failed"));
     }
-    Ok(Seeded { value, grant })
+    Ok(Seeded {
+        value,
+        grant,
+        session,
+    })
 }
 
 fn is_already_consumed(r: &Result<AuthCodeGrantId, StoreError>) -> bool {
@@ -302,6 +379,207 @@ fn replay_revokes_issued<S: AuthCodeStore + SessionExpirySeed + AuthCodeIssuedRe
             if !revoked_counts(c) {
                 return Err(format!("attempt {attempt} replay parallel: counts changed"));
             }
+        }
+        Ok(())
+    })
+}
+
+type ControlFut<'a> =
+    Pin<Box<dyn Future<Output = Option<Result<AuthCodeGrantId, StoreError>>> + Send + 'a>>;
+
+/// 拒否だけを「拒否」に数える。種類は問わない（セッション無効の拒否の種類は契約の doc で未決）。
+/// `Ok`・`Unknown`・`Retryable` は拒否ではない（AUDB-28・AUDB-30）。
+fn is_rejected(r: &Result<AuthCodeGrantId, StoreError>) -> bool {
+    matches!(r, Err(StoreError::Rejected(_)))
+}
+
+async fn revoke<S: SessionStore>(store: &S, session: &SessionId) -> bool {
+    store
+        .revoke_session(Recorded::new(
+            SessionRevocation::new(session.clone(), NOW_MS),
+            ChangeKind::Revocation,
+        ))
+        .await
+        .is_ok()
+}
+
+/// 発行物が 1 件も保存されていないこと。
+async fn nothing_stored<S: AuthCodeIssuedReadBack>(
+    store: &S,
+    value: &AuthCodeValue,
+    stage: &str,
+    attempt: usize,
+) -> Result<(), String> {
+    let c = counts(store, value, stage, attempt).await?;
+    if c.stored != 0 {
+        return Err(format!(
+            "attempt {attempt} {stage}: stored={} of 0",
+            c.stored
+        ));
+    }
+    Ok(())
+}
+
+/// 陽性対照: 失効させないセッションのコードの交換は成功し、発行物が 1 件残る。
+/// 常に拒否する実装を空の合格にしない（AUDB-6）。
+async fn control_exchange_ok<S: AuthCodeStore + AuthCodeIssuedReadBack>(
+    store: &S,
+    seeded: &Seeded,
+    first: Result<AuthCodeGrantId, StoreError>,
+    attempt: usize,
+) -> Result<(), String> {
+    match first {
+        Ok(g) if g == seeded.grant => {}
+        _ => return Err(format!("attempt {attempt} control: exchange not ok")),
+    }
+    let c = counts(store, &seeded.value, "control", attempt).await?;
+    if c.stored != 1 {
+        return Err(format!(
+            "attempt {attempt} control: stored={} of 1",
+            c.stored
+        ));
+    }
+    Ok(())
+}
+
+/// ADB-3（AUDB-11）: セッションを失効させてからコードを交換する試行を 100 回行い、同じ時刻・後の時刻・64 本の同時の交換が
+/// どれも拒否で、発行物が保存されないこと。失効させないセッションのコードは成功する（陽性対照）。
+fn revoked_session_exchange<
+    S: AuthCodeStore
+        + SessionStore
+        + SessionExpirySeed
+        + AuthCodeIssuedReadBack
+        + AuthCodePausedExchange,
+>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for attempt in 0..ATTEMPTS {
+            let target = seed(store, TAG_REVOKED, attempt).await?;
+            let control = seed(store, TAG_REVOKED_CONTROL, attempt).await?;
+            if !revoke(store, &target.session).await {
+                return Err(format!("attempt {attempt}: revoke not ok"));
+            }
+
+            let one = issued_set(TAG_REVOKED, attempt, 0).ok_or("issued")?;
+            let r = store.exchange_auth_code(&target.value, NOW_MS, &one).await;
+            if !is_rejected(&r) {
+                return Err(format!("attempt {attempt} revoked: not rejected"));
+            }
+            nothing_stored(store, &target.value, "revoked", attempt).await?;
+
+            let two = issued_set(TAG_REVOKED, attempt, 1).ok_or("issued")?;
+            let r = store
+                .exchange_auth_code(&target.value, LATER_MS, &two)
+                .await;
+            if !is_rejected(&r) {
+                return Err(format!("attempt {attempt} later: not rejected"));
+            }
+
+            let sets = sets_for(TAG_REVOKED, attempt + ATTEMPTS)?;
+            let results = exchange_parallel(store, &target.value, NOW_MS, &sets).await;
+            let rejected = results.iter().filter(|r| is_rejected(r)).count();
+            if rejected != PARALLEL {
+                return Err(format!(
+                    "attempt {attempt} parallel: rejected={rejected} of {PARALLEL}"
+                ));
+            }
+            nothing_stored(store, &target.value, "parallel", attempt).await?;
+
+            let set = issued_set(TAG_REVOKED_CONTROL, attempt, 0).ok_or("issued")?;
+            let first = store.exchange_auth_code(&control.value, NOW_MS, &set).await;
+            control_exchange_ok(store, &control, first, attempt).await?;
+        }
+        Ok(())
+    })
+}
+
+/// ADB-3（AUDB-11）: 交換が条件を読んだ後・書き込みの前で止まり、その間にセッションを失効させて解放する試行を 100 回行う。
+/// 止まっていた交換は拒否で、発行物は保存されず、続く交換も拒否。止めても失効させない対照の交換は成功する（陽性対照）。
+fn paused_exchange_then_revoke<
+    S: AuthCodeStore
+        + SessionStore
+        + SessionExpirySeed
+        + AuthCodeIssuedReadBack
+        + AuthCodePausedExchange,
+>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for attempt in 0..ATTEMPTS {
+            let target = seed(store, TAG_PAUSED, attempt).await?;
+            let control = seed(store, TAG_PAUSED_CONTROL, attempt).await?;
+
+            // 陽性対照: 止めて、失効させずに解放する。
+            let cset = issued_set(TAG_PAUSED_CONTROL, attempt, 0).ok_or("issued")?;
+            let pause = ExchangePause::new();
+            let first = {
+                let ex: ControlFut<'_> = Box::pin(async {
+                    let r = store
+                        .exchange_auth_code_paused(&control.value, NOW_MS, &cset, &pause)
+                        .await;
+                    pause.0.finish();
+                    Some(r)
+                });
+                let rel: ControlFut<'_> = Box::pin(async {
+                    if pause.0.arrived_or_finished().await {
+                        pause.0.release();
+                    }
+                    None
+                });
+                join_all(vec![ex, rel]).await.into_iter().flatten().next()
+            };
+            let first = first.ok_or("control")?;
+            control_exchange_ok(store, &control, first, attempt).await?;
+
+            let tset = issued_set(TAG_PAUSED, attempt, 0).ok_or("issued")?;
+            let pause = ExchangePause::new();
+            let result: Mutex<Option<Result<AuthCodeGrantId, StoreError>>> = Mutex::new(None);
+            let failure: Mutex<Option<String>> = Mutex::new(None);
+            let (pause_ref, result_ref, fail_ref) = (&pause, &result, &failure);
+            let (target_ref, tset_ref) = (&target, &tset);
+
+            let exchange: StoreFuture<'_> = Box::pin(async move {
+                let r = store
+                    .exchange_auth_code_paused(&target_ref.value, NOW_MS, tset_ref, pause_ref)
+                    .await;
+                pause_ref.0.finish();
+                *result_ref.lock().expect("result") = Some(r);
+                Ok(())
+            });
+            let revoker: StoreFuture<'_> = Box::pin(async move {
+                if !pause_ref.0.arrived_or_finished().await {
+                    *fail_ref.lock().expect("failure") =
+                        Some(format!("attempt {attempt}: exchange never reached pause"));
+                    return Ok(());
+                }
+                let ok = revoke(store, &target_ref.session).await;
+                pause_ref.0.release();
+                if !ok {
+                    *fail_ref.lock().expect("failure") =
+                        Some(format!("attempt {attempt}: revoke while paused not ok"));
+                }
+                Ok(())
+            });
+            join_all(vec![exchange, revoker]).await;
+
+            if let Some(msg) = failure.into_inner().expect("failure") {
+                return Err(msg);
+            }
+            let paused = result.into_inner().expect("result");
+            if !paused.as_ref().is_some_and(is_rejected) {
+                return Err(format!("attempt {attempt} paused: not rejected"));
+            }
+            nothing_stored(store, &target.value, "paused", attempt).await?;
+
+            let after = issued_set(TAG_PAUSED, attempt, 1).ok_or("issued")?;
+            let r = store
+                .exchange_auth_code(&target.value, NOW_MS, &after)
+                .await;
+            if !is_rejected(&r) {
+                return Err(format!("attempt {attempt} after paused: not rejected"));
+            }
+            nothing_stored(store, &target.value, "after", attempt).await?;
         }
         Ok(())
     })
