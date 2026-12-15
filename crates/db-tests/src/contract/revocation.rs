@@ -10,6 +10,7 @@
 //! 〔モック〕・参照実装での合格は `AUDB-22` の確定の根拠にしない（ACPT-7）。
 //! 不合格の理由は件数だけで、ID・`jti` を出さない（SECR-23〜27）。
 
+pub mod credential_delete;
 pub mod notice;
 pub mod principal_notice;
 pub mod principal_scope;

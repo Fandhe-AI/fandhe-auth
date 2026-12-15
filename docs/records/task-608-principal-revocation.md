@@ -226,6 +226,30 @@ fn list_principal_sessions(
 
 この段の実行結果（〔モック〕・〔仮想〕。事実だけで、合否の判定ではない）: `cargo test -p fandhe-auth-db-tests --test principal_scope_fake` 17 件成功。`cargo test -p fandhe-auth-adapter-pg --features fault-injection --test principal_scope_pg -- --ignored`（Docker）5 件成功。
 
+## 5/8（#1480）passkey の削除と全セッションの失効
+
+認証手段の口を `keep_session = None`（操作中のセッションも含めて全て失効させる形。`SESS-33` の確定の範囲の形）で呼ぶ契約ケースを足した。名前・ケースの id・型はすべて仮称で人の確認待ち。`AUDB-47`・`SESS-33` を確定にしない（`ACPT-7`）。本番コードと `RevocationStore` の署名は変えていない（契約の doc の注記だけ足した）。
+
+足したもの:
+
+- 契約テスト（`crates/db-tests` の `credential_delete`）: ケース `AUDB-47/credential-delete-all-sessions`（1 回の呼び出しで、認証手段の印・A の全セッションと系列の失効・通知・記録がそろい、登録とその系列と B は変わらない）・`credential-delete-twice`（失効済みへの 2 回目は拒否で、印・通知・2 回目の時刻の記録は増えない）・`credential-delete-rejected`（他の本人の認証手段・未知の認証手段は拒否で、認証手段もセッションも系列も通知も記録も変わらない）。読み返しは `CredentialDeleteReadBack`（認証手段の失効の印）。
+- 偽の実装: 陰性対照 5 つ（印だけ・印なし・拒否なのに失効・登録も失効・2 回目が `Ok`）。既存の「系列を失効させない」の対照も新しい束で落ちる。
+- 参照実装: 読み返しの実装、ケース表の実行、認証手段の口 1 回で書かれた行の `xmin` が 1 種類であることの確かめ（参照実装に限る。契約ではなく、組込み先の合格に数えない。セーブポイントを使わない実装が前提）。
+
+証拠の限界: 正常系と拒否の結果だけを見る。同じトランザクションの契約上の証拠は注入（`notice.rs`・6/8）と変異 M13-1 が持ち、`notice.rs` の認証手段の束は系列を含まない形である。
+
+範囲外（追跡先）: `keep_session` を残す形と再認証（`SESS-34`・`SESS-38`・`TASK-234`）、最後の 1 つの削除の拒否（`AUDB-66`・`PKEY-28`・`TASK-614`）、削除済みの credential でのログイン拒否・一覧からの除外・カウンタ更新の拒否（`PKEY-26`・`TASK-201`）、新しい注入点（6/8）、通知だけが残る状態の確認（7/8）。
+
+所見（決める人はすべて利用者）:
+
+1. `list_credentials`・`update_sign_count`（参照実装）は `credential_revocations` を見ない。削除の後も一覧に出て、カウンタも更新できる（`PKEY-26` の範囲）。
+2. 削除を物理的な削除で表すか失効の印で表すかの語の揃え。
+3. 失効済みで `keep` でないセッションの系列を認証手段の口が失効させるかは、doc の文（「失効させたセッションに属する系列」）と参照実装（`keep` 以外の全セッションの系列）の読みに差がありうる。この段では契約ケースにしない。
+
+未決の再掲: 系列の通知の数え方、系列と本人の結び付き、A1 と A2、名前・置き場・ケースの id。
+
+この段の実行結果（〔モック〕・〔仮想〕。事実だけで、合否の判定ではない）: `cargo test -p fandhe-auth-db-tests --test principal_scope_fake` 19 件成功。`cargo test -p fandhe-auth-adapter-pg --features fault-injection --test principal_scope_pg -- --ignored`（Docker）7 件成功。
+
 ## 実行の結果（事実。合否の判定ではない）
 
 - 1/8 の時点: 変更は本ファイルだけで、Rust のソースと `Cargo.toml` は変えていない。cargo の build・test・lint は対象外で未実行。2/8 以降は上の節のとおり。
