@@ -2,14 +2,16 @@
 //! 参照実装での合格で、組込み先の実装の合格・`AUDB-21` の確定の範囲の拡大に数えない（ACPT-7）。
 //! 契約ケースは戻り値だけを見る。行数の確認はここだけが持つ。
 
-use fandhe_auth_adapter_pg::{PgSessionStore, install_session_schema};
+use fandhe_auth_adapter_pg::{
+    PgRevocationStore, PgSessionStore, install_revocation_schema, install_session_schema,
+};
 use fandhe_auth_core::db_contract::{
     Recorded, Rejection, SessionId, SessionOriginRevocation, SessionRevocation, SessionStore,
     StoreError,
 };
 use fandhe_auth_db_tests::contract::{
     self,
-    session::{SessionExpirySeed, SessionPausedTouch, TouchPause},
+    session::{SessionExpirySeed, SessionPausedTouch, SessionPresentedSeed, TouchPause},
 };
 use fandhe_auth_db_tests::runner::run_cases;
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
@@ -47,6 +49,29 @@ impl SessionExpirySeed for Store {
         let inner = &self.inner;
         let (id, c, a, e) = (id.clone(), created_at_ms, auth_time_ms, expires_at_ms);
         async move { inner.seed_session(&id, c, a, e).await }
+    }
+}
+
+impl SessionPresentedSeed for Store {
+    fn seed_presented_session(
+        &self,
+        presented: &fandhe_auth_core::db_contract::PresentedSession,
+        principal: &fandhe_auth_core::db_contract::PrincipalId,
+        created_at_ms: i64,
+        auth_time_ms: i64,
+        expires_at_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let id = self.inner.session_id_for_presented(presented);
+        let principal = principal.clone();
+        let inner = &self.inner;
+        let owners = PgRevocationStore::new(self.pool.clone());
+        async move {
+            inner
+                .seed_session(&id, created_at_ms, auth_time_ms, expires_at_ms)
+                .await?;
+            owners.seed_principal(&principal).await?;
+            owners.seed_session_principal(&id, &principal).await
+        }
     }
 }
 
@@ -236,6 +261,52 @@ async fn reauthentication_cases_pass_on_reference_impl() {
     .await;
     // 0 件を合格と読まない（AUDB-6）。
     assert_eq!((report.executed(), report.failed()), (4, 0));
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 失効したセッションの値の認証の契約ケース（AUDB-59・AUDB-21。TASK-625 4/6）を流す。
+/// 参照実装での合格で、組込み先の合格・AUDB-59 の確定に数えない（ACPT-7）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn revoked_authentication_cases_pass_on_reference_impl() {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
+        .max_connections(16)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_session_schema(&pool).await.expect("schema");
+    install_revocation_schema(&pool).await.expect("schema");
+
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::session::revoked_authentication_cases(),
+    )
+    .await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (3, 0));
+
+    // 失効の後に未失効で残るのは、[2] の未失効の 1 件と期限の境界の 1 件だけ（試行ごと。[0]・[1] は 0 件）。
+    let live: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM auth_sessions WHERE revoked_at_ms IS NULL")
+            .fetch_one(&pool)
+            .await
+            .expect("live count");
+    assert_eq!(live, 200);
 
     pool.close().await;
     running.stop().expect("stops");
