@@ -282,11 +282,43 @@ pub enum RefreshRotationOutcome {
     ReuseDetected,
 }
 
+/// refresh の系列 1 本の失効の依頼（仮称。TASK-609 4/8。欄は private）。
+///
+/// 系列は提示された refresh の値で引く（契約は系列の ID を戻り値に出さない。OPRV-53）。時刻は呼び出し側が渡す（AUDB-16）。
+/// `Debug` は固定の文字列で、`Clone`・`PartialEq` は実装しない（SECR-11・SECR-30）。
+pub struct RefreshLineageRevocation {
+    presented: PresentedRefresh,
+    at_ms: i64,
+}
+
+impl RefreshLineageRevocation {
+    /// 提示された値と失効の時刻（UTC ミリ秒）から作る。
+    pub fn new(presented: PresentedRefresh, at_ms: i64) -> Self {
+        Self { presented, at_ms }
+    }
+
+    /// 提示された値。
+    pub fn presented(&self) -> &PresentedRefresh {
+        &self.presented
+    }
+
+    /// 失効の時刻（UTC ミリ秒）。
+    pub fn at_ms(&self) -> i64 {
+        self.at_ms
+    }
+}
+
+impl fmt::Debug for RefreshLineageRevocation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RefreshLineageRevocation(<redacted>)")
+    }
+}
+
 /// refresh とアクセストークンの永続化の契約（仮称。人の確認待ち）。
 ///
 /// 全領域を受ける汎用の読み書きの口ではない（AUDB-1）。共有して使う前提を `Send + Sync` で表す。
 ///
-/// 破壊的変更（TASK-594 1/6）: `rotate_refresh` は既定の実装の無い必須メソッドで、既存の実装者は足さないとコンパイルできない（HOST-23）。
+/// 破壊的変更（TASK-594 1/6・TASK-609 4/8）: `rotate_refresh`・`revoke_refresh_lineage` は既定の実装の無い必須メソッドで、既存の実装者は足さないとコンパイルできない（HOST-23）。
 ///
 /// 破壊的変更（TASK-622 2/6）: 再利用の検知で、持ち主が未失効の登録なら登録の失効・他の系列の失効・jti と通知の記録も同じ単位で行う義務が足された（AUDB-55）。
 /// 署名は不変だが意味が変わり、既存の実装者は失効の処理を足さないと新しい契約テストに落ちる（LIB-12）。
@@ -295,7 +327,8 @@ pub enum RefreshRotationOutcome {
 ///
 /// ```
 /// use fandhe_auth_core::db_contract::{
-///     Recorded, RefreshRotation, RefreshRotationOutcome, StoreError, TokenStore,
+///     Recorded, RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome, StoreError,
+///     TokenStore,
 /// };
 /// struct Unit;
 /// impl TokenStore for Unit {
@@ -303,6 +336,12 @@ pub enum RefreshRotationOutcome {
 ///         &self,
 ///         _rotation: Recorded<RefreshRotation>,
 ///     ) -> impl std::future::Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
+///         std::future::ready(Err(StoreError::Unknown))
+///     }
+///     fn revoke_refresh_lineage(
+///         &self,
+///         _revocation: Recorded<RefreshLineageRevocation>,
+///     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
 ///         std::future::ready(Err(StoreError::Unknown))
 ///     }
 /// }
@@ -315,7 +354,7 @@ pub enum RefreshRotationOutcome {
 /// struct Unit;
 /// impl TokenStore for Unit {}
 /// ```
-// 本人単位の系列の失効は `RevocationStore` の本人単位の 2 口が持つ（TASK-608 3/8。結び付きの形は未決）。
+// 本人単位の系列の失効は `RevocationStore` の本人単位の 2 口が持つ（TASK-608 3/8）。系列 1 本の失効はここの `revoke_refresh_lineage`（TASK-609 4/8）。
 pub trait TokenStore: Send + Sync {
     /// refresh を回転する（旧いものの消費と新しいものの発行。AUDB-17・AUDB-2）。
     ///
@@ -325,7 +364,10 @@ pub trait TokenStore: Send + Sync {
     /// - 再利用: 消費済みの値の提示は、系列が失効済みかどうかによらず `Ok(ReuseDetected)`。系列の全ての refresh の失効と、失効した jti の全件の記録と失効の通知の記録を同じ単位で書く。持ち主が未失効の登録の系列なら、その登録の失効と、登録に属する他の未失効の系列の失効・jti の記録・通知の記録も同じ単位で書く（AUDB-55。系列が失効済みでも登録が未失効なら失効させ、登録が失効済みなら変えない。持ち主が登録でない系列は登録に触れない。契約の義務の追加で署名は不変。既存の実装は新しい契約テストに落ちうる。LIB-12）
     ///   （AUDB-18）。その後、系列からの新規の発行は 0 件になる。
     ///   系列が既に失効していても同じで、失効は冪等で最初の時刻を保つ（仮置き）。
-    /// - 一様の拒否: 未消費の提示のうち、未知・ハッシュの不一致・期限切れ・系列が失効済みのものは区別せず同じ
+    /// - セッション: 系列の持ち主が認証セッションなら、そのセッションが未失効で `now_ms < expires_at` のときだけ成立する（AUDB-48。仮置き）。
+    ///   持ち主が無い系列は成立させない（安全側）。エージェントの登録が持ち主の系列は今のまま（登録の失効は `RevocationStore` が系列も失効させる）。
+    ///   消費済みの提示の再利用の判定はセッションの状態によらない。
+    /// - 一様の拒否: 未消費の提示のうち、未知・ハッシュの不一致・期限切れ・系列が失効済み・持ち主のセッションが無効のものは区別せず同じ
     ///   [`StoreError::Rejected`]（[`Rejection::Expired`](super::Rejection::Expired)）を返し、どの行も変えない（THRT-25）。
     ///   種別は仮置きで必須要件にしない。再試行しない（AUDB-30）。成否不明は `Unknown`（AUDB-28）。
     /// - 時刻: 引数の `now_ms` だけで判定し、`now_ms == expires_at` は期限切れ（AUDB-16）。
@@ -342,4 +384,17 @@ pub trait TokenStore: Send + Sync {
         &self,
         rotation: Recorded<RefreshRotation>,
     ) -> impl Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send;
+
+    /// 系列 1 本を失効させる（AUDB-48・OPRV-53。仮置き）。
+    ///
+    /// - 前提: 提示の値のハッシュが保存された refresh のどれかと一致し、その系列が未失効。消費済み・期限切れの値でも失効させる（失効を広くとる側）。
+    /// - 成立: 系列の失効・系列の全 jti の失効の記録・失効の通知の記録を同じ原子的な単位で書き `Ok(())` を返す（AUDB-18 と同じ単位）。
+    /// - 一様の拒否: 未知・不一致・系列が失効済みは区別せず [`StoreError::Rejected`]（[`Rejection::Expired`](super::Rejection::Expired)。仮置き）
+    ///   で、どの行・記録・通知も変えない（THRT-25）。失効は冪等で最初の時刻を保つ。再試行しない（AUDB-30）。
+    /// - 記録: 失効にあたり、`Recorded` に `ChangeKind::Revocation` が無ければ状態を変える前に `Unknown`（HOST-11・HOST-12）。
+    /// - 時刻: `at_ms` だけを使う（AUDB-16）。成否不明は `Unknown`（AUDB-28）。誤り・`Debug` に値・jti を出さない（SECR-23・SECR-24）。
+    fn revoke_refresh_lineage(
+        &self,
+        revocation: Recorded<RefreshLineageRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
 }

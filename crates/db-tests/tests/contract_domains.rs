@@ -198,12 +198,20 @@ impl AuthCodeStore for Unit {
         _code: &AuthCodeValue,
         _presented: &AuthCodeBinding,
         _now_ms: i64,
-        _issued: &IssuedTokenSet,
+        _issued: Recorded<&IssuedTokenSet>,
     ) -> impl std::future::Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
 impl TokenStore for Unit {
+    fn revoke_refresh_lineage(
+        &self,
+        _: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::RefreshLineageRevocation,
+        >,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
     fn rotate_refresh(
         &self,
         _: Recorded<RefreshRotation>,
@@ -513,7 +521,7 @@ impl AuthCodePausedExchange for Unit {
         _code: &AuthCodeValue,
         _presented: &AuthCodeBinding,
         _now_ms: i64,
-        _issued: &IssuedTokenSet,
+        _issued: Recorded<&IssuedTokenSet>,
         _pause: &ExchangePause,
     ) -> impl std::future::Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
@@ -889,6 +897,13 @@ fn token_agent_reuse_table_has_five_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
+fn token_lineage_revocation_table_has_one_case_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::token::lineage_revocation_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
+}
+
+#[test]
 fn credential_table_has_one_case_and_unknown_is_a_failure() {
     // 成否不明（Unknown）を「登録済み」に数えない（AUDB-28・AUDB-30）。
     let (report, calls) = run(contract::credential::cases());
@@ -952,16 +967,23 @@ fn session_revocation_race_table_has_three_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn auth_code_table_has_two_cases_and_unknown_is_a_failure() {
+fn auth_code_table_has_three_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::auth_code::cases());
-    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+    assert_eq!((report.executed(), report.failed(), calls), (3, 3, 3));
 }
 
 #[test]
 fn auth_code_session_validity_table_has_two_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。止める口が到達しなくてもハングしない。
     let (report, calls) = run(contract::auth_code::session_validity_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+}
+
+#[test]
+fn auth_code_binding_mismatch_table_has_two_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::auth_code::binding_mismatch_cases());
     assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
 }
 

@@ -6,8 +6,8 @@
 
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    ChangeKind, NewRefresh, PresentedRefresh, Recorded, RefreshJti, RefreshRotation,
-    RefreshRotationOutcome, Rejection, StoreError, TokenStore,
+    ChangeKind, NewRefresh, PresentedRefresh, Recorded, RefreshJti, RefreshLineageRevocation,
+    RefreshRotation, RefreshRotationOutcome, Rejection, StoreError, TokenStore,
 };
 use fandhe_auth_secret::SecretString;
 use std::future::Future;
@@ -22,6 +22,8 @@ const TAG_REJECT: u8 = 0xC2;
 const TAG_CHAIN: u8 = 0xC6;
 /// 再利用の検知の印。
 const TAG_REUSE: u8 = 0xC7;
+/// 系列の失効の印。
+const TAG_LINEAGE: u8 = 0xC8;
 /// 注入の試行回数（点ごと。AUDB-17）。
 const ATTEMPTS: u32 = 100;
 /// 連鎖の回数（AUDB-17）。
@@ -120,6 +122,16 @@ pub fn reuse_cases<S: TokenStore + RefreshSeed + RefreshReuseReadBack>() -> Vec<
     vec![Case {
         id: "ADB-10/reuse",
         run: reuse_detected::<S>,
+    }]
+}
+
+/// 系列の失効の契約のケース表（TASK-609 4/8。AUDB-48・OPRV-53）。[0] 系列 1 本の失効の口（仮置き）。0 件を合格と読まない（AUDB-6）。
+/// 失効したセッションに属する系列の回転の拒否は 7/8 の担当で、ここでは確かめない。
+pub fn lineage_revocation_cases<S: TokenStore + RefreshSeed + RefreshReuseReadBack>() -> Vec<Case<S>>
+{
+    vec![Case {
+        id: "AUDB-48/lineage-revoke",
+        run: lineage_revoked::<S>,
     }]
 }
 
@@ -469,6 +481,84 @@ fn reuse_detected<S: TokenStore + RefreshSeed + RefreshReuseReadBack>(store: &S)
                 eff(3, 0, 3),
             )
             .await?;
+        }
+        Ok(())
+    })
+}
+
+/// 系列 1 本の失効（AUDB-48・OPRV-53）: 消費済みの旧い値の提示で系列が失効し、系列の全 jti に失効の記録が付き、その後の回転は一様の拒否で発行しない。
+/// 未知の値と失効済みの系列への再度の失効は一様の拒否で何も変えない。記録に `Revocation` が無い依頼は成立しない。
+/// 失効の前の状態（有効 1 件・記録 0 件）も確かめ、0 件の期待が空振りでないことを示す（AUDB-6）。
+fn lineage_revoked<S: TokenStore + RefreshSeed + RefreshReuseReadBack>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let exp = T + 10_000;
+        let eff = |stored, active, revoked_records| RefreshReuseEffects {
+            stored,
+            active,
+            revoked_records,
+        };
+        let revoke = |r: &Refresh, kind: ChangeKind, at: i64| -> Result<_, String> {
+            let rev = RefreshLineageRevocation::new(r.present()?, at);
+            Ok(store.revoke_refresh_lineage(Recorded::new(rev, kind)))
+        };
+        let (u, un) = (
+            Refresh::numbered(TAG_LINEAGE, 0xF0, 0),
+            Refresh::numbered(TAG_LINEAGE, 0xF1, 0),
+        );
+        let Err(StoreError::Rejected(base)) = rotate(store, &u, &un, exp, T)?.await else {
+            return Err("baseline: unknown value was not rejected".to_owned());
+        };
+        for n in 0..10u32 {
+            let (r0, r1, next, stranger) = (
+                Refresh::numbered(TAG_LINEAGE, 0, n),
+                Refresh::numbered(TAG_LINEAGE, 1, n),
+                Refresh::numbered(TAG_LINEAGE, 2, n),
+                Refresh::numbered(TAG_LINEAGE, 3, n),
+            );
+            let ctx = |what: &str| format!("attempt {n}: {what}");
+            if store.seed_refresh(&r0.issue(exp)?).await.is_err() {
+                return Err(ctx("seed failed"));
+            }
+            if rotate(store, &r0, &r1, exp, T)?.await != Ok(RefreshRotationOutcome::Rotated) {
+                return Err(ctx("rotation was not Rotated"));
+            }
+            let all = [&r0, &r1];
+            expect_effects(store, &ctx("before revoke"), &all, T + 1, eff(2, 1, 0)).await?;
+            // 失効の記録の種別が無い依頼と、未知の値は何も変えない。
+            if revoke(&r1, ChangeKind::Issuance, T + 2)?.await.is_ok() {
+                return Err(ctx("revocation without a Revocation record succeeded"));
+            }
+            if revoke(&stranger, ChangeKind::Revocation, T + 2)?.await
+                != Err(StoreError::Rejected(base))
+            {
+                return Err(ctx("unknown value was not the uniform rejection"));
+            }
+            expect_effects(store, &ctx("after no-op"), &all, T + 3, eff(2, 1, 0)).await?;
+            // 消費済みの旧い値の提示でも失効させる。
+            if revoke(&r0, ChangeKind::Revocation, T + 4)?.await != Ok(()) {
+                return Err(ctx("revocation by a consumed value was not Ok"));
+            }
+            expect_effects(store, &ctx("after revoke"), &all, T + 5, eff(2, 0, 2)).await?;
+            // 失効済みの系列への再度の失効は一様の拒否。
+            if revoke(&r1, ChangeKind::Revocation, T + 6)?.await != Err(StoreError::Rejected(base))
+            {
+                return Err(ctx("second revocation was not the uniform rejection"));
+            }
+            // 失効の後は回転できず、新しいものも発行されない。
+            if rotate(store, &r1, &next, exp, T + 7)?.await != Err(StoreError::Rejected(base)) {
+                return Err(ctx("rotation after revocation was not rejected"));
+            }
+            expect_effects(
+                store,
+                &ctx("rotation issued"),
+                &[&next],
+                T + 8,
+                eff(0, 0, 0),
+            )
+            .await?;
+            expect_effects(store, &ctx("after second"), &all, T + 9, eff(2, 0, 2)).await?;
         }
         Ok(())
     })

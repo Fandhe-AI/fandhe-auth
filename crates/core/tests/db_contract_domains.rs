@@ -93,7 +93,7 @@ impl AuthCodeStore for Unit {
         _code: &AuthCodeValue,
         _presented: &AuthCodeBinding,
         _now_ms: i64,
-        _issued: &IssuedTokenSet,
+        _issued: Recorded<&IssuedTokenSet>,
     ) -> impl std::future::Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
@@ -103,6 +103,12 @@ impl TokenStore for Unit {
         &self,
         _: Recorded<RefreshRotation>,
     ) -> impl std::future::Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn revoke_refresh_lineage(
+        &self,
+        _: Recorded<RefreshLineageRevocation>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }

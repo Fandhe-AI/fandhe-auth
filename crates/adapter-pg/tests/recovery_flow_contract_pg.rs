@@ -1,0 +1,203 @@
+//! 復旧の完了の失敗の注入の契約ケースを PostgreSQL 参照実装に流す（TASK-621 3/6。AUDB-54）。Docker が要るので `#[ignore]`。
+//! 参照実装での合格で、組込み先の実装の合格・`AUDB-54` の確定の範囲の拡大に数えない（ACPT-7）。
+//! 契約ケースは戻り値と読み返しだけを見る。試験の数値は要件の値ではない。失敗の理由に ID・秘密部の値を出さない（SECR-23〜27）。
+
+use fandhe_auth_adapter_pg::{
+    PgCredentialStore, PgRecoveryCodeStore, PgRecoveryFlowStore, PgRevocationStore, PgSessionStore,
+    RecoveryFault, install_recovery_flow_schema,
+};
+use fandhe_auth_core::db_contract::{
+    CredentialStore, NewCredential, PrincipalId, Recorded, RecoveryCompletion, RecoveryFlowStore,
+    RecoveryStart, StoreError,
+};
+use fandhe_auth_db_tests::contract::{
+    self,
+    recovery_flow::{
+        CompleteInjection, RecoveryFlowInterruptedComplete, RecoveryFlowReadBack, RecoveryFlowSeed,
+        RecoveryObservation, RecoverySeedPlan,
+    },
+};
+use fandhe_auth_db_tests::runner::run_cases;
+use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
+use sqlx::PgPool;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
+use std::future::Future;
+
+const EXPIRES: i64 = 1_000_000;
+
+/// 孤児規則のための包み。注入は参照実装の固有の口へ、ほかは契約の操作・固有の準備へ委譲する。
+struct Store {
+    inner: PgRecoveryFlowStore,
+    pool: PgPool,
+}
+
+impl Store {
+    fn new(pool: &PgPool) -> Self {
+        Self {
+            inner: PgRecoveryFlowStore::new(pool.clone()),
+            pool: pool.clone(),
+        }
+    }
+}
+
+fn fault(at: CompleteInjection) -> RecoveryFault {
+    match at {
+        CompleteInjection::AfterMarkUsed => RecoveryFault::AfterMarkUsed,
+        CompleteInjection::AfterRevokeCredentials => RecoveryFault::AfterRevokeCredentials,
+        CompleteInjection::AfterRegisterCredential => RecoveryFault::AfterRegisterCredential,
+        CompleteInjection::AfterRevokeCodes => RecoveryFault::AfterRevokeCodes,
+        CompleteInjection::AfterReissueCodes => RecoveryFault::AfterReissueCodes,
+        CompleteInjection::AfterRevocation => RecoveryFault::AfterRevocation,
+        CompleteInjection::BeforeCommit => RecoveryFault::BeforeCommit,
+    }
+}
+
+impl RecoveryFlowStore for Store {
+    fn start_recovery(
+        &self,
+        start: Recorded<RecoveryStart>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.start_recovery(start)
+    }
+    fn complete_recovery(
+        &self,
+        completion: Recorded<RecoveryCompletion>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.complete_recovery(completion)
+    }
+}
+
+impl RecoveryFlowSeed for Store {
+    fn seed_recovery_flow(
+        &self,
+        plan: RecoverySeedPlan,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let pool = self.pool.clone();
+        async move {
+            let creds = PgCredentialStore::new(pool.clone());
+            for id in &plan.credentials {
+                creds
+                    .register_credential(&NewCredential::new(plan.principal.clone(), id.clone()))
+                    .await?;
+            }
+            let codes = PgRecoveryCodeStore::new(pool.clone());
+            for code in &plan.codes {
+                codes.seed_recovery_code(code).await?;
+            }
+            PgSessionStore::new(pool.clone())
+                .seed_session(&plan.other_session, 1, 1, EXPIRES)
+                .await?;
+            let revoc = PgRevocationStore::new(pool);
+            revoc
+                .seed_session_principal(&plan.other_session, &plan.principal)
+                .await?;
+            revoc
+                .seed_session_client(&plan.other_session, &plan.other_client)
+                .await
+        }
+    }
+}
+
+impl RecoveryFlowInterruptedComplete for Store {
+    fn complete_recovery_interrupted(
+        &self,
+        completion: Recorded<RecoveryCompletion>,
+        at: CompleteInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner
+            .complete_recovery_interrupted(completion, fault(at))
+    }
+}
+
+const VALID: &str = "SELECT count(*) FROM credentials c WHERE c.principal_id = $1 AND NOT EXISTS (SELECT 1 FROM credential_revocations r WHERE r.credential_id = c.credential_id)";
+const ROWS: &str = "SELECT count(*) FROM credentials WHERE principal_id = $1";
+const UNUSED: &str =
+    "SELECT count(*) FROM recovery_codes WHERE principal_id = $1 AND NOT revoked AND NOT consumed";
+const CONSUMED: &str = "SELECT count(*) FROM recovery_codes WHERE principal_id = $1 AND consumed";
+const REVOKED: &str = "SELECT count(*) FROM recovery_codes WHERE principal_id = $1 AND revoked";
+const OTHER: &str = "SELECT count(*) FROM auth_sessions s JOIN session_principals p ON p.session_row_id = s.row_id WHERE p.principal_id = $1 AND s.revoked_at_ms IS NULL AND (s.scope IS NULL OR s.scope <> 'recovery_passkey_registration')";
+const RECOVERY: &str = "SELECT count(*) FROM auth_sessions s JOIN session_principals p ON p.session_row_id = s.row_id WHERE p.principal_id = $1 AND s.revoked_at_ms IS NULL AND s.scope = 'recovery_passkey_registration'";
+/// 通知と記録は表全体の数で、直列の前後比較でだけ意味を持つ。
+const NOTICES: &str = "SELECT count(*) FROM outbox_notices";
+const RECORDS: &str = "SELECT (SELECT count(*) FROM session_change_records) + (SELECT count(*) FROM recovery_code_change_records) + (SELECT count(*) FROM revocation_change_records)";
+/// 旧い passkey が全部失効しているのに、有効な passkey が 1 件も無い本人。
+const LOCKED_OUT: &str = "SELECT count(DISTINCT c.principal_id) FROM credentials c WHERE NOT EXISTS (SELECT 1 FROM credentials c2 WHERE c2.principal_id = c.principal_id AND NOT EXISTS (SELECT 1 FROM credential_revocations r WHERE r.credential_id = c2.credential_id))";
+
+impl RecoveryFlowReadBack for Store {
+    fn observe_recovery(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<RecoveryObservation, StoreError>> + Send {
+        let pool = self.pool.clone();
+        let id = principal.as_bytes().to_vec();
+        async move {
+            let mut n = [0usize; 9];
+            for (slot, sql) in n.iter_mut().zip([
+                VALID, ROWS, UNUSED, CONSUMED, REVOKED, OTHER, RECOVERY, NOTICES, RECORDS,
+            ]) {
+                let q = sqlx::query_scalar::<_, i64>(sql);
+                let q = if sql.contains("$1") { q.bind(&id) } else { q };
+                let c = q.fetch_one(&pool).await.map_err(|_| StoreError::Unknown)?;
+                *slot = usize::try_from(c).map_err(|_| StoreError::Unknown)?;
+            }
+            Ok(RecoveryObservation {
+                valid_credentials: n[0],
+                credential_rows: n[1],
+                unused_codes: n[2],
+                consumed_codes: n[3],
+                revoked_codes: n[4],
+                active_other_sessions: n[5],
+                active_recovery_sessions: n[6],
+                notices: n[7],
+                records: n[8],
+            })
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn recovery_complete_injection_contract_passes_on_reference_impl() {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
+        .max_connections(10)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_recovery_flow_schema(&pool).await.expect("schema");
+
+    let report = run_cases(
+        "pg",
+        || Store::new(&pool),
+        &contract::recovery_flow::cases(),
+    )
+    .await;
+    for o in &report.outcomes {
+        if let Some(f) = &o.failure {
+            eprintln!("case {} failed: {f}", o.id);
+        }
+    }
+    assert_eq!(
+        (report.executed(), report.failed()),
+        (2, 0),
+        "0 件の実行を合格と読まない（AUDB-6）"
+    );
+
+    // 全ケースの後に、旧い passkey を消したのに有効な passkey が無い本人が残っていない。
+    let locked: i64 = sqlx::query_scalar(LOCKED_OUT)
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(locked, 0, "locked-out principals");
+    running.stop().expect("stops");
+}

@@ -264,7 +264,7 @@ impl AuthCodeStore for Fake {
         code: &AuthCodeValue,
         presented: &AuthCodeBinding,
         _now_ms: i64,
-        _issued: &IssuedTokenSet,
+        _issued: Recorded<&IssuedTokenSet>,
     ) -> impl Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
         std::future::ready(self.write(code, presented, self.mode != Mode::IgnoresSession))
     }
@@ -276,7 +276,7 @@ impl AuthCodePausedExchange for Fake {
         code: &AuthCodeValue,
         presented: &AuthCodeBinding,
         _now_ms: i64,
-        _issued: &IssuedTokenSet,
+        _issued: Recorded<&IssuedTokenSet>,
         pause: &ExchangePause,
     ) -> impl Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
         let live = self.live(code);
