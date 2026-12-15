@@ -110,7 +110,7 @@ pub fn rotation_cases<S: TokenStore + RefreshSeed>() -> Vec<Case<S>> {
 }
 
 /// refresh の再利用の検知の契約のケース表。[0] 消費済みの再提示 100 回（ADB-10・AUDB-18）。0 件を合格と読まない（AUDB-6）。
-/// 変異（M10-1 ほか）の検知は #782 の範囲。
+/// 変異 M10-1 の検知は `tests/mutation/token_m9_m10.rs`。
 pub fn reuse_cases<S: TokenStore + RefreshSeed + RefreshReuseReadBack>() -> Vec<Case<S>> {
     vec![Case {
         id: "ADB-10/reuse",
@@ -119,7 +119,7 @@ pub fn reuse_cases<S: TokenStore + RefreshSeed + RefreshReuseReadBack>() -> Vec<
 }
 
 /// refresh の失敗の注入と連鎖の契約のケース表。[0] 注入 3 点を各 100 回、[1] 5 回の連鎖（どちらも AUDB-17）。
-/// 0 件を合格と読まない（AUDB-6）。再利用の契約テストは `reuse_cases`、変異の検知は #782 の範囲。
+/// 0 件を合格と読まない（AUDB-6）。再利用の契約テストは `reuse_cases`、変異 M9-1 の検知は `tests/mutation/token_m9_m10.rs`。
 pub fn injection_cases<S: TokenStore + RefreshSeed + RefreshInterruptedRotate>() -> Vec<Case<S>> {
     vec![
         Case {

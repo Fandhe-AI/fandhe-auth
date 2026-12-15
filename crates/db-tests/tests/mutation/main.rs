@@ -16,6 +16,7 @@
 //! revocation notice の M13-1 は `revocation_notice_m13_1`（TASK-602 4/6）。
 //! auth_code の M3-1〜M3-3 は `auth_code_m3`（TASK-589 7/8）。
 //! signing_key の M17-1・M17-2 は `signing_key_m17`（TASK-600 6/6）。
+//! refresh の M9-1・M10-1 は `token_m9_m10`（TASK-594 6/6）。
 
 mod auth_code_m3;
 mod credential_counter_race;
@@ -34,6 +35,7 @@ mod session_a_c1;
 mod session_m12_1;
 mod signing_key_m17;
 mod split_read_write;
+mod token_m9_m10;
 mod webauthn_state_m2;
 
 use std::future::Future;
