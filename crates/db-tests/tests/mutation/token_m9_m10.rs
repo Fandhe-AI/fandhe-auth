@@ -344,21 +344,21 @@ fn control_as_mutant_is_undetected() {
 }
 
 struct Pair {
-    plain: String,
+    plain: SecretString,
     jti: Vec<u8>,
 }
 
 impl Pair {
     fn new(n: u8) -> Self {
         Self {
-            plain: format!("sim-{:016x}", digest(&format!("pair-{n}"))),
+            plain: SecretString::new(format!("sim-{:016x}", digest(&format!("pair-{n}")))),
             jti: vec![n; 16],
         }
     }
 
     fn issue(&self, exp: i64) -> NewRefresh {
         let jti = RefreshJti::new(self.jti.clone()).expect("jti");
-        NewRefresh::new(jti, SecretString::new(self.plain.clone()), exp).expect("refresh")
+        NewRefresh::new(jti, self.plain.clone(), exp).expect("refresh")
     }
 
     fn jti(&self) -> RefreshJti {
@@ -367,8 +367,7 @@ impl Pair {
 }
 
 fn rotate(s: &Refreshes, from: &Pair, to: &Pair, now: i64) -> Outcome {
-    let presented =
-        PresentedRefresh::new(SecretString::new(from.plain.clone())).expect("presented");
+    let presented = PresentedRefresh::new(from.plain.clone()).expect("presented");
     let rotation = RefreshRotation::new(presented, to.issue(1_000_000), now).expect("rotation");
     let rec = Recorded::new(rotation, ChangeKind::Issuance).with_kind(ChangeKind::Revocation);
     block_on(s.rotate_refresh(rec))
