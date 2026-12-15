@@ -2,6 +2,8 @@
 //!
 //! 再認証の時刻とスコープの操作は TASK-610 3/8（AUDB-49）で足した。
 //!
+//! セッションの値から（セッション ID, 本人）を 1 回で引く操作は TASK-625 1/6（AUDB-59）で足した。
+//!
 //! 名前・型・操作の形はすべて仮称で人の確認待ち（ACPT-7）。型を置いただけで AUDB-21 を満たしたことにはならず、
 //! 満たすかは DB ごとの実装（組込み先）と契約テスト（#756・#757）で確かめる。
 
@@ -46,6 +48,70 @@ impl SessionId {
 impl fmt::Debug for SessionId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("SessionId(..)")
+    }
+}
+
+/// 提示されたセッションの値（仮称。`AUDB-59`）。欄は private。空は作れない。
+///
+/// 秘密値の型で持ち（SECR-15・SECR-30）、`Debug` は固定の文字列、`Display`・`PartialEq`・`Clone` は持たない（SECR-10・SECR-11）。
+/// ハッシュ化と照会は実装（組込み先）が行い、core は暗号を持たない（DPOL-47）。`expose` はハッシュ化の直前だけで呼ぶ（SECR-16）。
+/// 値と [`SessionId`] の関係とハッシュの種類は未決（TASK-213・TASK-504。決める人は利用者）。
+pub struct PresentedSession(SecretString);
+
+impl PresentedSession {
+    /// 空なら `None`。
+    pub fn new(secret: SecretString) -> Option<Self> {
+        if secret.expose().is_empty() {
+            None
+        } else {
+            Some(Self(secret))
+        }
+    }
+
+    /// 値を持つ秘密値（取り出しは `expose` だけ。SECR-16）。
+    pub fn secret(&self) -> &SecretString {
+        &self.0
+    }
+}
+
+impl fmt::Debug for PresentedSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PresentedSession(<redacted>)")
+    }
+}
+
+/// セッションの値から 1 回で引けた（セッション ID, 本人）の組（仮称。`AUDB-59`）。欄は private。
+///
+/// `session()` は、他の `SessionStore` の操作が受け付ける識別子。spec の言う「セッション ID」との対応は未決（決める人は利用者）。
+/// スコープは持たない。復旧セッション（LIFE-29）を通常として扱わず、重要な操作は `session_authentication` で確かめる。
+/// `Debug` は値を出さない（SECR-11）。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::db_contract::{AuthenticatedSession, PrincipalId, SessionId};
+/// fn f(session: SessionId, principal: PrincipalId) {
+///     let _ = AuthenticatedSession { session, principal };
+/// }
+/// ```
+#[derive(Debug, Clone)]
+pub struct AuthenticatedSession {
+    session: SessionId,
+    principal: PrincipalId,
+}
+
+impl AuthenticatedSession {
+    /// セッションと本人から作る。
+    pub fn new(session: SessionId, principal: PrincipalId) -> Self {
+        Self { session, principal }
+    }
+
+    /// 他の `SessionStore` の操作が受け付ける識別子。
+    pub fn session(&self) -> &SessionId {
+        &self.session
+    }
+
+    /// セッションの本人。
+    pub fn principal(&self) -> &PrincipalId {
+        &self.principal
     }
 }
 
@@ -139,6 +205,7 @@ impl PrincipalSessionSummary {
 /// TASK-610 3/8 で `record_session_reauthentication`・`session_authentication`・`assign_session_scope` も同じ形の必須メソッドとして足した。
 ///
 /// TASK-608 2/8 で `list_principal_sessions` も同じ形の必須メソッドとして足した。
+/// TASK-625 1/6 で `authenticate_session` も同じ形の必須メソッドとして足した。
 ///
 /// 原子的な単位: 延長は未失効のときだけの 1 つの条件付きの更新、失効も 1 更新（AUDB-21）。
 ///
@@ -147,9 +214,17 @@ impl PrincipalSessionSummary {
 ///     PrincipalId, PrincipalSessionSummary, Recorded, SessionAuthentication, SessionId, SessionOriginRevocation,
 ///     SessionReauthentication,
 ///     SessionRevocation, SessionScopeAssignment, SessionStore, StoreError,
+///     AuthenticatedSession, PresentedSession,
 /// };
 /// struct Unit;
 /// impl SessionStore for Unit {
+///     fn authenticate_session(
+///         &self,
+///         _presented: &PresentedSession,
+///         _now_ms: i64,
+///     ) -> impl std::future::Future<Output = Result<Option<AuthenticatedSession>, StoreError>> + Send {
+///         std::future::ready(Err(StoreError::Unknown))
+///     }
 ///     fn touch_session(
 ///         &self,
 ///         _id: &SessionId,
@@ -209,6 +284,28 @@ impl PrincipalSessionSummary {
 // TODO(TASK-376): 失効の 2 操作（`revoke_session`・`revoke_sessions_by_connection`）を残すか畳むか、通知の義務を足すかは未決（決める人は利用者）。
 // 通知の記録を伴う失効は `RevocationStore::revoke_session_with_notice`（AUDB-62）。それまで既存の 2 操作は通知の記録を約束しない。
 pub trait SessionStore: Send + Sync {
+    /// 提示されたセッションの値から（セッション ID, 本人）を 1 回の操作で引く（`AUDB-59`。検討中）。
+    ///
+    /// - 読み取り専用: 行も記録も変えない。延長（`touch_session`）はしない。
+    /// - 戻り値: 未失効で `now_ms < expires_at` の行に一致したときだけ `Some`。未知の値・失効済み・期限切れ
+    ///   （`now_ms == expires_at` を含む）は区別せず `None`（THRT-25・SESS-21・AUDB-21）。本人を引けない行も `None`（fail-closed。仮置き）。
+    /// - 時刻: 引数の `now_ms` だけで判定し、DB・プロセスの時計を読まない（AUDB-16）。
+    /// - 1 回: セッションと本人は 1 つの操作（1 文）で引き、行を読んでから本人を読む 2 往復に割らない（AUDB-2・AUDB-59）。
+    ///   型では縛れない実装の義務で、確かめは TASK-625 の後続の段が持つ。
+    /// - 誤り: 成否不明は `Unknown` で返し、認証済みとして扱わず再試行しない（AUDB-28・AUDB-30）。
+    ///   DB の誤りコード・問い合わせ文を出さない（AUDB-5）。
+    ///
+    /// 呼び出し側の義務: 要求ごとに呼び、結果をキャッシュしない（SESS-9）。スコープは返さないので、復旧セッション（LIFE-29）を
+    /// 通常として扱わず、重要な操作は `session_authentication` でスコープを確かめる。
+    ///
+    /// 未決（決める人は利用者）: 名前、入力の型とハッシュ化の置き場、返す組に `last_active_at`・スコープを含めるか、拒否の区別の形。
+    /// この宣言だけで AUDB-59 を満たしたと読まない（ACPT-7）。
+    fn authenticate_session(
+        &self,
+        presented: &PresentedSession,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<Option<AuthenticatedSession>, StoreError>> + Send;
+
     /// セッションを延長する（`last_active_at` の更新。SESS-20・AUDB-21）。
     ///
     /// - 条件: 1 つの条件付き更新の 1 文で、未失効かつ `now_ms < expires_at`（絶対期限）のときだけ
