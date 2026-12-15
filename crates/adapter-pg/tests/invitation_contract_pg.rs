@@ -47,6 +47,18 @@ fn fault(at: RedeemInjection) -> InvitationFault {
 }
 
 impl InvitationStore for Store {
+    fn redeem_reinvitation(
+        &self,
+        redemption: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::ReinvitationRedemption,
+        >,
+        now_ms: i64,
+    ) -> impl std::future::Future<
+        Output = Result<fandhe_auth_core::db_contract::PrincipalId, StoreError>,
+    > + Send {
+        // TODO(TASK-610): inner の実装は #839 まで未対応の誤りを返す。委譲は #839 の追従漏れを防ぐ。
+        self.inner.redeem_reinvitation(redemption, now_ms)
+    }
     fn redeem_invitation(
         &self,
         redemption: Recorded<InvitationRedemption>,
@@ -197,6 +209,18 @@ impl M6Store {
 }
 
 impl InvitationStore for M6Store {
+    fn redeem_reinvitation(
+        &self,
+        _: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::ReinvitationRedemption,
+        >,
+        _: i64,
+    ) -> impl std::future::Future<
+        Output = Result<fandhe_auth_core::db_contract::PrincipalId, StoreError>,
+    > + Send {
+        // TODO(TASK-610): 実装は #839。成功・本人 ID と読まれる値は返さない。
+        std::future::ready(Err(StoreError::Unknown))
+    }
     fn redeem_invitation(
         &self,
         redemption: Recorded<InvitationRedemption>,

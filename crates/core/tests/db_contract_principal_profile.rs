@@ -1,0 +1,152 @@
+//! TASK-610 2/8: 連絡先と role を既存の本人へ 1 度だけ保存する口の形が使える（AUDB-49・LIFE-18）。
+//!
+//! 〔モック〕のメモリの参照モデル。AUDB-49 の充足の根拠にならない（ACPT-7）。
+//! 連絡先の一意の制約の試験は #838、実 DB の確認は #841。
+
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::future::Future;
+use std::pin::pin;
+use std::sync::Mutex;
+use std::task::{Context, Poll, Waker};
+
+use fandhe_auth_core::db_contract::{
+    ChangeKind, Contact, ContactRegistration, PrincipalId, PrincipalRole, PrincipalStore, Recorded,
+    Rejection, RoleAssignment, StoreError,
+};
+
+fn block_on<F: Future>(f: F) -> F::Output {
+    let mut f = pin!(f);
+    let mut cx = Context::from_waker(Waker::noop());
+    match f.as_mut().poll(&mut cx) {
+        Poll::Ready(v) => v,
+        Poll::Pending => panic!("future must complete immediately"),
+    }
+}
+
+#[derive(Default)]
+struct State {
+    principals: Vec<Vec<u8>>,
+    contacts: HashMap<Vec<u8>, String>,
+    roles: HashMap<Vec<u8>, PrincipalRole>,
+}
+
+struct Mem(Mutex<State>);
+
+impl PrincipalStore for Mem {
+    fn register_principal_contact(
+        &self,
+        registration: Recorded<ContactRegistration>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let mut st = self.0.lock().unwrap();
+        let (r, _records) = registration.into_parts();
+        let key = r.principal().as_bytes().to_vec();
+        let res = if !st.principals.contains(&key) {
+            Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+        } else if st.contacts.contains_key(&key)
+            || st.contacts.values().any(|c| c == r.contact().as_str())
+        {
+            Err(StoreError::Rejected(Rejection::AlreadyRegistered))
+        } else {
+            st.contacts.insert(key, r.contact().as_str().to_owned());
+            Ok(())
+        };
+        std::future::ready(res)
+    }
+
+    fn assign_principal_role(
+        &self,
+        assignment: Recorded<RoleAssignment>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let mut st = self.0.lock().unwrap();
+        let (r, _records) = assignment.into_parts();
+        let key = r.principal().as_bytes().to_vec();
+        let known = st.principals.contains(&key);
+        let res = match st.roles.entry(key) {
+            _ if !known => Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
+            Entry::Occupied(_) => Err(StoreError::Rejected(Rejection::AlreadyRegistered)),
+            Entry::Vacant(e) => {
+                e.insert(r.role());
+                Ok(())
+            }
+        };
+        std::future::ready(res)
+    }
+}
+
+fn store() -> Mem {
+    Mem(Mutex::new(State {
+        principals: vec![vec![1], vec![2]],
+        ..State::default()
+    }))
+}
+
+fn pid(b: u8) -> PrincipalId {
+    PrincipalId::new(vec![b]).unwrap()
+}
+
+fn contact_op(p: u8, c: &str) -> Recorded<ContactRegistration> {
+    Recorded::new(
+        ContactRegistration::new(pid(p), Contact::new(c.to_owned()).unwrap(), 0),
+        ChangeKind::Issuance,
+    )
+}
+
+fn role_op(p: u8, role: PrincipalRole) -> Recorded<RoleAssignment> {
+    Recorded::new(RoleAssignment::new(pid(p), role, 0), ChangeKind::Issuance)
+}
+
+/// AUDB-49・LIFE-18: 初回は成功し、同じ本人の 2 回目・別の本人の同じ連絡先は拒否。本人が無ければ行を作らない。
+#[test]
+fn contact_is_inserted_once_and_unique() {
+    let m = store();
+    assert!(block_on(m.register_principal_contact(contact_op(1, "a@example.test"))).is_ok());
+    let again = block_on(m.register_principal_contact(contact_op(1, "b@example.test")));
+    assert!(matches!(
+        again,
+        Err(StoreError::Rejected(Rejection::AlreadyRegistered))
+    ));
+    assert_eq!(m.0.lock().unwrap().contacts[&vec![1]], "a@example.test");
+    let dup = block_on(m.register_principal_contact(contact_op(2, "a@example.test")));
+    assert!(matches!(
+        dup,
+        Err(StoreError::Rejected(Rejection::AlreadyRegistered))
+    ));
+    let none = block_on(m.register_principal_contact(contact_op(9, "c@example.test")));
+    assert!(none.is_err());
+    assert_eq!(m.0.lock().unwrap().contacts.len(), 1);
+}
+
+/// AUDB-49: role は上書きしない。本人が無ければ拒否する。
+#[test]
+fn role_is_inserted_once() {
+    let m = store();
+    assert!(block_on(m.assign_principal_role(role_op(1, PrincipalRole::Member))).is_ok());
+    let again = block_on(m.assign_principal_role(role_op(1, PrincipalRole::Administrator)));
+    assert!(matches!(
+        again,
+        Err(StoreError::Rejected(Rejection::AlreadyRegistered))
+    ));
+    assert_eq!(m.0.lock().unwrap().roles[&vec![1]], PrincipalRole::Member);
+    assert!(block_on(m.assign_principal_role(role_op(9, PrincipalRole::Member))).is_err());
+    assert_eq!(m.0.lock().unwrap().roles.len(), 1);
+}
+
+/// LIFE-18 の変種を作る段で落とす。`Debug` に連絡先が出ない（SECR-23）。
+#[test]
+fn contact_rejects_odd_values_and_hides_debug() {
+    for bad in [
+        "",
+        " a@example.test",
+        "a b@example.test",
+        "a\t@example.test",
+        "a\n@example.test",
+        "a\u{0}@example.test",
+    ] {
+        assert!(Contact::new(bad.to_owned()).is_none(), "{bad:?}");
+    }
+    let c = Contact::new("a@example.test".to_owned()).unwrap();
+    assert!(!format!("{c:?}").contains("example"));
+    let reg = ContactRegistration::new(pid(1), c, 0);
+    assert!(!format!("{reg:?}").contains("example"));
+}
