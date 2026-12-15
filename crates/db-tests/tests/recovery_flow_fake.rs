@@ -1,6 +1,6 @@
-//! AUDB-54 の完了の失敗の注入のケースを、試験専用の偽の実装で確かめる（TASK-621 3/6）。
+//! AUDB-54 の完了の失敗の注入・再試行・始め直しのケースを、試験専用の偽の実装で確かめる（TASK-621 3/6・4/6）。
 //! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。合格は組込み先の合格にも `AUDB-54` の確定にも数えない（ACPT-7）。
-//! 陰性対照は、各段を別々の確定にする・戻さない・注入が効かない実装が不合格になること。
+//! 陰性対照は、各段を別々の確定にする・戻さない・注入が効かない・使ったコードが戻る・コードを使い切る・期限を見ない実装が不合格になること。
 
 use fandhe_auth_core::db_contract::{
     Recorded, RecoveryCompletion, RecoveryFlowStore, RecoveryStart, Rejection, StoreError,
@@ -37,6 +37,20 @@ enum Mode {
     KeepRevoked,
     /// 注入が効かず成功を返す。
     IgnoreInjection,
+    /// 使用済みのコードでの開始を通す。
+    ReuseConsumedCode,
+    /// 開始が残りのコードも全部使えなくする。
+    BurnAllCodesOnStart,
+    /// 切れた復旧セッションでの完了を通す。
+    IgnoreExpiry,
+}
+
+/// 値を持たず、同じ値の比較だけに使う（秘密値を保持しない）。
+fn digest(s: &str) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
 }
 
 #[derive(Clone, Default)]
@@ -47,9 +61,12 @@ struct Counts {
     consumed: usize,
     revoked: usize,
     other: usize,
-    recovery: usize,
     notices: usize,
     records: usize,
+    /// 復旧セッションの（値の要約, 期限）。
+    sessions: Vec<(u64, i64)>,
+    /// 未使用のコードの識別部。
+    unused_ids: Vec<Vec<u8>>,
 }
 
 struct Fake {
@@ -75,15 +92,19 @@ impl Fake {
         let mut all = self.state.lock().expect("lock");
         let live = all.entry(key).or_default();
         let mut work = live.clone();
+        let sid = digest(c.session().expose());
+        let alive = work.sessions.iter().position(|(d, exp)| {
+            *d == sid && (self.mode == Mode::IgnoreExpiry || c.at_ms() < *exp)
+        });
+        let Some(pos) = alive else {
+            return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+        };
+        work.sessions.remove(pos);
         let split = self.mode == Mode::SplitCommit;
         let stop = |p: CompleteInjection| at == Some(p) && self.mode != Mode::IgnoreInjection;
         type Step = (CompleteInjection, fn(&mut Counts) -> bool);
         let steps: [Step; 6] = [
             (CompleteInjection::AfterMarkUsed, |s| {
-                if s.recovery == 0 {
-                    return false;
-                }
-                s.recovery -= 1;
                 s.records += 1;
                 true
             }),
@@ -99,6 +120,7 @@ impl Fake {
             (CompleteInjection::AfterRevokeCodes, |s| {
                 s.revoked += s.unused;
                 s.unused = 0;
+                s.unused_ids.clear();
                 true
             }),
             (CompleteInjection::AfterReissueCodes, |s| {
@@ -108,6 +130,7 @@ impl Fake {
             }),
             (CompleteInjection::AfterRevocation, |s| {
                 s.other = 0;
+                s.sessions.clear();
                 s.notices += 1;
                 s.records += 1;
                 true
@@ -122,7 +145,7 @@ impl Fake {
             }
             if stop(p) {
                 match self.mode {
-                    Mode::KeepUsedMark => live.recovery = work.recovery,
+                    Mode::KeepUsedMark => live.sessions = work.sessions.clone(),
                     Mode::KeepRevoked => live.valid = work.valid,
                     _ => {}
                 }
@@ -146,13 +169,23 @@ impl RecoveryFlowStore for Fake {
         let key = s.code().principal().as_bytes().to_vec();
         let mut all = self.state.lock().expect("lock");
         let c = all.entry(key).or_default();
-        let r = if c.unused == 0 {
+        let code_id = s.code().id().as_bytes().to_vec();
+        let known = c.unused_ids.contains(&code_id);
+        let r = if !known && self.mode != Mode::ReuseConsumedCode {
             Err(StoreError::Rejected(Rejection::AlreadyConsumed))
         } else {
-            c.unused -= 1;
-            c.consumed += 1;
-            c.recovery += 1;
+            if known {
+                c.unused_ids.retain(|i| *i != code_id);
+                c.unused -= 1;
+                c.consumed += 1;
+            }
+            if self.mode == Mode::BurnAllCodesOnStart {
+                c.unused_ids.clear();
+                c.unused = 0;
+            }
             c.records += 1;
+            c.sessions
+                .push((digest(s.session().expose()), s.expires_at_ms()));
             Ok(())
         };
         std::future::ready(r)
@@ -176,6 +209,11 @@ impl RecoveryFlowSeed for Fake {
         c.valid = plan.credentials.len();
         c.rows = plan.credentials.len();
         c.unused = plan.codes.len();
+        c.unused_ids = plan
+            .codes
+            .iter()
+            .map(|k| k.id().as_bytes().to_vec())
+            .collect();
         c.other = 1;
         std::future::ready(Ok(()))
     }
@@ -205,7 +243,7 @@ impl RecoveryFlowReadBack for Fake {
             consumed_codes: c.consumed,
             revoked_codes: c.revoked,
             active_other_sessions: c.other,
-            active_recovery_sessions: c.recovery,
+            active_recovery_sessions: c.sessions.len(),
             notices: c.notices,
             records: c.records,
         }))
@@ -221,7 +259,7 @@ fn run(mode: Mode) -> Report {
 }
 
 fn failed_at(r: &Report) -> Vec<usize> {
-    assert_eq!(r.executed(), 2, "0 件や欠けを合格と読まない（AUDB-6）");
+    assert_eq!(r.executed(), 4, "0 件や欠けを合格と読まない（AUDB-6）");
     r.outcomes
         .iter()
         .enumerate()
@@ -235,34 +273,57 @@ fn reason(r: &Report, i: usize) -> String {
 }
 
 #[test]
-fn correct_store_passes_both_cases() {
+fn correct_store_passes_all_cases() {
     assert_eq!(failed_at(&run(Mode::Correct)), Vec::<usize>::new());
 }
 
 #[test]
 fn split_commit_is_detected() {
     let r = run(Mode::SplitCommit);
-    assert_eq!(failed_at(&r), vec![1]);
+    assert_eq!(failed_at(&r), vec![1, 2, 3]);
     assert!(reason(&r, 1).contains("not rolled back"));
 }
 
 #[test]
 fn kept_used_mark_is_detected() {
     let r = run(Mode::KeepUsedMark);
-    assert_eq!(failed_at(&r), vec![1]);
+    assert_eq!(failed_at(&r), vec![1, 2]);
     assert!(reason(&r, 1).contains("recovery_session_used"));
+    assert!(reason(&r, 2).contains("state_changed"));
 }
 
 #[test]
 fn kept_revocation_is_detected() {
     let r = run(Mode::KeepRevoked);
-    assert_eq!(failed_at(&r), vec![1]);
+    assert_eq!(failed_at(&r), vec![1, 2]);
     assert!(reason(&r, 1).contains("valid_credentials"));
 }
 
 #[test]
 fn ignored_injection_is_detected() {
     let r = run(Mode::IgnoreInjection);
-    assert_eq!(failed_at(&r), vec![1]);
+    assert_eq!(failed_at(&r), vec![1, 2, 3]);
     assert!(reason(&r, 1).contains("injection not effective"));
+    assert!(reason(&r, 2).contains("injection not effective"));
+}
+
+#[test]
+fn reused_consumed_code_is_detected() {
+    let r = run(Mode::ReuseConsumedCode);
+    assert_eq!(failed_at(&r), vec![3]);
+    assert!(reason(&r, 3).contains("consumed code reused"));
+}
+
+#[test]
+fn burning_all_codes_on_start_is_detected() {
+    let r = run(Mode::BurnAllCodesOnStart);
+    assert_eq!(failed_at(&r), vec![3]);
+    assert!(reason(&r, 3).contains("second start failed"));
+}
+
+#[test]
+fn ignored_expiry_is_detected() {
+    let r = run(Mode::IgnoreExpiry);
+    assert_eq!(failed_at(&r), vec![3]);
+    assert!(reason(&r, 3).contains("expired session completed"));
 }
