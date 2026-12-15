@@ -78,6 +78,9 @@
 //!     fn rotate_refresh(&self, _: Recorded<RefreshRotation>) -> impl std::future::Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
+//!     fn revoke_refresh_lineage(&self, _: Recorded<RefreshLineageRevocation>) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
 //! }
 //! impl SessionStore for Unit {
 //!     fn authenticate_session(&self, _: &PresentedSession, _: i64) -> impl std::future::Future<Output = Result<Option<AuthenticatedSession>, StoreError>> + Send {
@@ -326,8 +329,8 @@ pub use session_origin::{SessionOrigin, SessionOriginRevocation};
 pub use signing_key::{NewSigningKey, SigningKeyId, SigningKeyStore};
 pub use store_error::{Rejection, StoreError};
 pub use token::{
-    AccessTokenJti, IssuedTokenSet, NewRefresh, PresentedRefresh, RefreshJti, RefreshRotation,
-    RefreshRotationOutcome, TokenStore,
+    AccessTokenJti, IssuedTokenSet, NewRefresh, PresentedRefresh, RefreshJti,
+    RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome, TokenStore,
 };
 pub use webauthn_state::{
     WebauthnState, WebauthnStateId, WebauthnStatePayload, WebauthnStateStore,

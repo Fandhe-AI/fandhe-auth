@@ -39,6 +39,13 @@ impl TokenStore for Store {
     ) -> impl Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
         self.inner.rotate_refresh(rotation)
     }
+
+    fn revoke_refresh_lineage(
+        &self,
+        revocation: Recorded<fandhe_auth_core::db_contract::RefreshLineageRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.revoke_refresh_lineage(revocation)
+    }
 }
 
 impl RefreshSeed for Store {

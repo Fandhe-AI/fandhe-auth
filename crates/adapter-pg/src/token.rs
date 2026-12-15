@@ -3,18 +3,20 @@
 //! 旧いものの条件付きの消費・新しいものの発行・記録を 1 トランザクションで書く。値は鍵なしの SHA-256 だけで保存する
 //! （SECR-1・SECR-4）。消費済みの再提示は、系列の失効・失効した jti の記録・失効の通知の記録（outbox）を同じトランザクションで確定して `ReuseDetected` を返す（AUDB-18。#780）。
 //! 通知の宛先（クライアント・`sid`）と内容は未充足で、系列との結び付けの表は仮置き。
+//! 回転は系列の持ち主のセッションが有効なときだけ成立し、持ち主の無い系列は拒否する（AUDB-48。TASK-609 4/8）。系列 1 本の失効は `revoke_refresh_lineage`。
 //! 失敗の注入は `fault-injection` feature（既定で無効）の `RefreshFault`・`ReuseFault` で行う（#779・#780）。
-//! 参照実装の合格は組込み先の合格に数えず、AUDB-17・AUDB-18 を確定にしない（ACPT-7）。
+//! 参照実装の合格は組込み先の合格に数えず、AUDB-17・AUDB-18・AUDB-48 を確定にしない（ACPT-7）。
 
 use std::fmt;
 
 use fandhe_auth_core::db_contract::{
-    ChangeKind, NewRefresh, Recorded, RefreshRotation, RefreshRotationOutcome, Rejection,
-    StoreError, TokenStore,
+    ChangeKind, NewRefresh, Recorded, RefreshLineageRevocation, RefreshRotation,
+    RefreshRotationOutcome, Rejection, StoreError, TokenStore,
 };
 use sqlx::PgPool;
 
-use crate::revocation::{OUTBOX_SCHEMA, new_id};
+use crate::revocation::{OUTBOX_SCHEMA, SCHEMA_AGENT_REGISTRATIONS, SCHEMA_LINEAGE_OWNERS, new_id};
+use crate::session::SCHEMA_SESSIONS;
 
 /// 系列。失効の列は #780 で表の形を変えずに済むよう今から持つ。
 pub(crate) const LINEAGES_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS refresh_lineages (\
@@ -47,11 +49,26 @@ const INSERT_LINEAGE: &str = "INSERT INTO refresh_lineages DEFAULT VALUES RETURN
 const INSERT_TOKEN: &str = "INSERT INTO refresh_tokens \
     (refresh_sha256, jti, lineage_id, expires_at_ms) VALUES ($1, $2, $3, $4)";
 
-/// 条件付きの 1 文の消費。読んでから書かない（AUDB-2）。系列を先に共有ロックしてから refresh を更新し、
-/// ロックの順を「系列、refresh」に固定する（#780 の失効と順をそろえる）。DB の時計は使わない（AUDB-16）。
+/// 持ち主のセッションを先に共有ロックする（結果は判定に使わない）。失効の経路の「セッション、系列」の順にそろえ、
+/// `CONSUME` の系列のロックとの逆順（40P01）を避ける。判定は `CONSUME` の条件だけで行う（AUDB-2・AUDB-33）。
+const LOCK_OWNER_SESSION: &str = "SELECT s.row_id FROM refresh_tokens t \
+    JOIN refresh_lineage_owners o ON o.lineage_id = t.lineage_id \
+    JOIN auth_sessions s ON s.row_id = o.session_row_id \
+    WHERE t.refresh_sha256 = $1 FOR SHARE OF s";
+
+/// 提示の値から系列を引く（書かない）。
+const LOOKUP_LINEAGE: &str = "SELECT lineage_id FROM refresh_tokens WHERE refresh_sha256 = $1";
+
+/// 条件付きの 1 文の消費。読んでから書かない（AUDB-2）。持ち主のセッションを `LOCK_OWNER_SESSION` で先に共有ロックし、
+/// 系列、refresh の順で更新する（失効の経路と順をそろえる）。持ち主が認証セッションなら未失効かつ `$2 < s.expires_at_ms`、
+/// 登録なら行があること、持ち主が無ければ 0 行（AUDB-48）。DB の時計は使わない（AUDB-16）。
 const CONSUME: &str = "WITH l AS (SELECT l.lineage_id FROM refresh_lineages l \
     JOIN refresh_tokens t ON t.lineage_id = l.lineage_id \
-    WHERE t.refresh_sha256 = $1 AND l.revoked_at_ms IS NULL FOR SHARE OF l) \
+    WHERE t.refresh_sha256 = $1 AND l.revoked_at_ms IS NULL \
+    AND EXISTS (SELECT 1 FROM refresh_lineage_owners o \
+    LEFT JOIN auth_sessions s ON s.row_id = o.session_row_id \
+    WHERE o.lineage_id = l.lineage_id AND (o.agent_registration_id IS NOT NULL \
+    OR (s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms))) FOR SHARE OF l) \
     UPDATE refresh_tokens t SET consumed_at_ms = $2 FROM l \
     WHERE t.refresh_sha256 = $1 AND t.lineage_id = l.lineage_id \
     AND t.consumed_at_ms IS NULL AND $2 < t.expires_at_ms \
@@ -81,7 +98,10 @@ const INSERT_NOTICE_TARGET: &str =
 /// 表を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
 pub async fn install_token_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
     for ddl in [
+        SCHEMA_SESSIONS,
+        SCHEMA_AGENT_REGISTRATIONS,
         LINEAGES_SCHEMA,
+        SCHEMA_LINEAGE_OWNERS,
         TOKENS_SCHEMA,
         RECORDS_SCHEMA,
         OUTBOX_SCHEMA,
@@ -107,6 +127,7 @@ impl PgTokenStore {
     }
 
     /// 新しい系列を始め、未消費の refresh を 1 件置く。試験の準備専用で、契約の操作ではない。
+    /// 期限が `i64::MAX` で未失効の合成のセッションを作り、系列の持ち主にする（回転できる系列を 1 本作る）。
     /// 最初の発行の記録は書かない（認可コードの交換の範囲。TASK-589）。
     pub async fn seed_refresh(&self, first: &NewRefresh) -> Result<(), StoreError> {
         let hash = refresh_sha256(first);
@@ -146,12 +167,27 @@ pub(crate) async fn seed_lineage_tx(
     Ok(lineage)
 }
 
+/// 合成のセッション。ID のハッシュは OS の乱数で作る（実際のセッション ID ではない）。
+const SEED_SESSION: &str = "INSERT INTO auth_sessions \
+    (session_id_sha256, created_at_ms, auth_time_ms, expires_at_ms, last_active_at_ms) \
+    VALUES ($1, 0, 0, $2, 0) RETURNING row_id";
+const SEED_OWNER: &str =
+    "INSERT INTO refresh_lineage_owners (lineage_id, session_row_id) VALUES ($1, $2)";
+
 async fn seed_statements(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     hash: &[u8],
     jti: &[u8],
     expires: i64,
 ) -> Result<(), StoreError> {
+    let mut sid = new_id()?;
+    sid.extend(new_id()?);
+    let session: i64 = sqlx::query_scalar(SEED_SESSION)
+        .bind(sid)
+        .bind(i64::MAX)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?;
     let lineage: i64 = sqlx::query_scalar(INSERT_LINEAGE)
         .fetch_one(&mut **tx)
         .await
@@ -161,6 +197,14 @@ async fn seed_statements(
         .bind(jti)
         .bind(lineage)
         .bind(expires)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?
+        .rows_affected();
+    expect_one(n)?;
+    let n = sqlx::query(SEED_OWNER)
+        .bind(lineage)
+        .bind(session)
         .execute(&mut **tx)
         .await
         .map_err(|e| classify_sqlx(&e))?
@@ -289,8 +333,8 @@ fn inject(a: &RotateArgs<'_>, at: RefreshFault) -> Result<(), StoreError> {
 
 /// 再利用の経路の注入点。
 #[cfg(feature = "fault-injection")]
-fn inject_reuse(a: &RotateArgs<'_>, at: ReuseFault) -> Result<(), StoreError> {
-    if a.reuse_stop == Some(at) {
+fn inject_reuse(stop: Option<ReuseFault>, at: ReuseFault) -> Result<(), StoreError> {
+    if stop == Some(at) {
         Err(StoreError::Unknown)
     } else {
         Ok(())
@@ -317,6 +361,50 @@ impl PgTokenStore {
         at: RefreshFault,
     ) -> impl std::future::Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
         self.rotate_with(rotation, Some(at), None)
+    }
+
+    /// 試験専用（`fault-injection` feature）: 系列の失効の `at` の位置で失敗させる。契約の操作と同じ関数・同じ文を通る。
+    #[cfg(feature = "fault-injection")]
+    pub fn revoke_refresh_lineage_interrupted(
+        &self,
+        revocation: Recorded<RefreshLineageRevocation>,
+        at: ReuseFault,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        self.revoke_with(revocation, Some(at))
+    }
+
+    fn revoke_with(
+        &self,
+        revocation: Recorded<RefreshLineageRevocation>,
+        #[cfg(feature = "fault-injection")] stop: Option<ReuseFault>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        let pool = self.pool.clone();
+        let (change, records) = revocation.into_parts();
+        // 平文は future に持ち込まない（SECR-16・SECR-23）。
+        let presented = sha256_of(change.presented().secret().expose());
+        let at_ms = change.at_ms();
+        let known = records_have_revocation(records.iter().map(|r| r.kind()));
+        async move {
+            if !known {
+                return Err(StoreError::Unknown);
+            }
+            let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
+            let res = revoke_by_presented(
+                &mut tx,
+                &presented,
+                at_ms,
+                #[cfg(feature = "fault-injection")]
+                stop,
+            )
+            .await;
+            match res {
+                Ok(()) => tx.commit().await.map_err(|e| classify_sqlx(&e)),
+                Err(e) => {
+                    let _ = tx.rollback().await;
+                    Err(e)
+                }
+            }
+        }
     }
 
     fn rotate_with(
@@ -377,6 +465,67 @@ impl TokenStore for PgTokenStore {
             None,
         )
     }
+
+    fn revoke_refresh_lineage(
+        &self,
+        revocation: Recorded<RefreshLineageRevocation>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        self.revoke_with(
+            revocation,
+            #[cfg(feature = "fault-injection")]
+            None,
+        )
+    }
+}
+
+/// 記録に `Revocation` があり、全ての種別が既知か（HOST-11・HOST-12。状態を変える前に検査する）。
+fn records_have_revocation(kinds: impl IntoIterator<Item = ChangeKind>) -> bool {
+    let names: Option<Vec<&'static str>> = kinds.into_iter().map(kind_name).collect();
+    names.is_some_and(|n| n.contains(&"revocation"))
+}
+
+/// 提示の値で系列を引いて失効させる。未知・失効済みは何も書かず一様の拒否（THRT-25）。
+async fn revoke_by_presented(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    presented: &[u8],
+    at_ms: i64,
+    #[cfg(feature = "fault-injection")] stop: Option<ReuseFault>,
+) -> Result<(), StoreError> {
+    lock_owner_session(tx, presented).await?;
+    let lineage: Option<i64> = sqlx::query_scalar(LOOKUP_LINEAGE)
+        .bind(presented)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?;
+    let Some(lineage) = lineage else {
+        return Err(uniform_rejection());
+    };
+    let done = revoke_lineage_tx(
+        tx,
+        lineage,
+        at_ms,
+        #[cfg(feature = "fault-injection")]
+        stop,
+    )
+    .await?;
+    if done {
+        Ok(())
+    } else {
+        Err(uniform_rejection())
+    }
+}
+
+/// 持ち主のセッションを共有ロックだけする（結果を判定に使わない）。
+async fn lock_owner_session(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    presented: &[u8],
+) -> Result<(), StoreError> {
+    sqlx::query(LOCK_OWNER_SESSION)
+        .bind(presented)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?;
+    Ok(())
 }
 
 /// トランザクション内の全文。commit・rollback は呼び出し側が行う。
@@ -384,6 +533,8 @@ async fn rotate_statements(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     a: &RotateArgs<'_>,
 ) -> Result<RefreshRotationOutcome, StoreError> {
+    // 文 0: 持ち主のセッションのロックだけ（失効の経路と順をそろえる。判定には使わない）。
+    lock_owner_session(tx, a.presented).await?;
     // 文 1: 旧いものの条件付き消費。0 行なら何も書かずに捨てる。
     let lineages: Vec<i64> = sqlx::query_scalar(CONSUME)
         .bind(a.presented)
@@ -447,20 +598,38 @@ async fn revoke_on_reuse(
     a: &RotateArgs<'_>,
     lineage: i64,
 ) -> Result<RefreshRotationOutcome, StoreError> {
+    revoke_lineage_tx(
+        tx,
+        lineage,
+        a.now_ms,
+        #[cfg(feature = "fault-injection")]
+        a.reuse_stop,
+    )
+    .await?;
+    Ok(RefreshRotationOutcome::ReuseDetected)
+}
+
+/// 系列の失効・jti の失効の記録・通知を同じトランザクションで書く。今回失効させたら `true`、既に失効済みなら何も書かず `false`。
+async fn revoke_lineage_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    lineage: i64,
+    at_ms: i64,
+    #[cfg(feature = "fault-injection")] stop: Option<ReuseFault>,
+) -> Result<bool, StoreError> {
     let revoked = sqlx::query(REVOKE_LINEAGE)
         .bind(lineage)
-        .bind(a.now_ms)
+        .bind(at_ms)
         .execute(&mut **tx)
         .await
         .map_err(|e| classify_reuse_sqlx(&e))?
         .rows_affected();
     #[cfg(feature = "fault-injection")]
-    inject_reuse(a, ReuseFault::AfterRevokeLineage)?;
+    inject_reuse(stop, ReuseFault::AfterRevokeLineage)?;
     // 既に失効済みなら記録も通知も重ねない。
     if revoked == 1 {
         let n = sqlx::query(INSERT_REVOCATION_RECORD)
             .bind(lineage)
-            .bind(a.now_ms)
+            .bind(at_ms)
             .execute(&mut **tx)
             .await
             .map_err(|e| classify_reuse_sqlx(&e))?
@@ -470,14 +639,16 @@ async fn revoke_on_reuse(
             return Err(StoreError::Unknown);
         }
         #[cfg(feature = "fault-injection")]
-        inject_reuse(a, ReuseFault::AfterRevocationRecords)?;
+        inject_reuse(stop, ReuseFault::AfterRevocationRecords)?;
         record_notice(tx, lineage).await?;
         #[cfg(feature = "fault-injection")]
-        inject_reuse(a, ReuseFault::AfterNotice)?;
-    } else if revoked != 0 {
-        return Err(StoreError::Unknown);
+        inject_reuse(stop, ReuseFault::AfterNotice)?;
+        Ok(true)
+    } else if revoked == 0 {
+        Ok(false)
+    } else {
+        Err(StoreError::Unknown)
     }
-    Ok(RefreshRotationOutcome::ReuseDetected)
 }
 
 /// 失効の通知を outbox に 1 行書き、系列と結び付ける。ID は OS の乱数（RVPG-8。仮置き）。
@@ -621,9 +792,27 @@ mod tests {
             "revoked_at_ms IS NULL",
             "$2 < t.expires_at_ms",
             "FOR SHARE OF l",
+            "s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms",
+            "o.agent_registration_id IS NOT NULL",
+            "refresh_lineage_owners o",
         ] {
             assert!(CONSUME.contains(want), "missing condition");
         }
-        assert!(!CONSUME.to_lowercase().contains("now()"));
+        for q in [CONSUME, LOCK_OWNER_SESSION, LOOKUP_LINEAGE, SEED_SESSION] {
+            assert!(!q.to_lowercase().contains("now()"));
+        }
+        assert!(LOCK_OWNER_SESSION.contains("FOR SHARE OF s"));
+    }
+
+    #[test]
+    fn lineage_revocation_needs_revocation_kind() {
+        assert!(records_have_revocation([ChangeKind::Revocation]));
+        assert!(records_have_revocation([
+            ChangeKind::Issuance,
+            ChangeKind::Revocation
+        ]));
+        assert!(!records_have_revocation([ChangeKind::Issuance]));
+        assert!(!records_have_revocation([ChangeKind::Link]));
+        assert!(!records_have_revocation([]));
     }
 }

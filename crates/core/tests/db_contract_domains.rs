@@ -105,6 +105,12 @@ impl TokenStore for Unit {
     ) -> impl std::future::Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
+    fn revoke_refresh_lineage(
+        &self,
+        _: Recorded<RefreshLineageRevocation>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
 }
 impl SessionStore for Unit {
     fn authenticate_session(

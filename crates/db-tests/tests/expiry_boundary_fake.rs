@@ -344,6 +344,14 @@ impl RefreshSeed for Fake {
 }
 
 impl TokenStore for Fake {
+    fn revoke_refresh_lineage(
+        &self,
+        _: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::RefreshLineageRevocation,
+        >,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
     fn rotate_refresh(
         &self,
         rotation: Recorded<RefreshRotation>,

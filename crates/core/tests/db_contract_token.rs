@@ -10,8 +10,8 @@ use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
 use fandhe_auth_core::db_contract::{
-    ChangeKind, NewRefresh, PresentedRefresh, Recorded, RefreshJti, RefreshRotation,
-    RefreshRotationOutcome, Rejection, StoreError, TokenStore,
+    ChangeKind, NewRefresh, PresentedRefresh, Recorded, RefreshJti, RefreshLineageRevocation,
+    RefreshRotation, RefreshRotationOutcome, Rejection, StoreError, TokenStore,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -114,6 +114,79 @@ impl TokenStore for Model {
         };
         std::future::ready(r)
     }
+
+    fn revoke_refresh_lineage(
+        &self,
+        revocation: Recorded<RefreshLineageRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (rev, recs) = revocation.into_parts();
+        let mut st = self.0.lock().unwrap();
+        let key = rev.presented().secret().expose();
+        let hit = st
+            .rows
+            .iter()
+            .position(|r| r.secret.expose() == key && !r.revoked);
+        let has_kind = recs.iter().any(|r| r.kind() == ChangeKind::Revocation);
+        let r = match hit {
+            _ if !has_kind => Err(StoreError::Unknown),
+            Some(_) => {
+                for row in st.rows.iter_mut() {
+                    row.revoked = true;
+                }
+                st.records.push(ChangeKind::Revocation);
+                Ok(())
+            }
+            None => Err(StoreError::Rejected(Rejection::Expired)),
+        };
+        std::future::ready(r)
+    }
+}
+
+fn revocation(v: &str, at: i64) -> Recorded<RefreshLineageRevocation> {
+    let p = PresentedRefresh::new(SecretString::new(v.to_owned())).unwrap();
+    Recorded::new(RefreshLineageRevocation::new(p, at), ChangeKind::Revocation)
+}
+
+#[test]
+fn lineage_revocation_is_idempotent_and_uniform() {
+    let (a, b, c) = (gen_secret("a"), gen_secret("b"), gen_secret("c"));
+    let m = Model::default();
+    m.seed(&a, 1000);
+    block_on(m.rotate_refresh(rotation(&a, &b, 10, 2000))).unwrap();
+    // 消費済みの値でも失効させられる。
+    assert_eq!(
+        block_on(m.revoke_refresh_lineage(revocation(&a, 20))),
+        Ok(())
+    );
+    assert_eq!(m.live(), 0);
+    let rej = Err(StoreError::Rejected(Rejection::Expired));
+    assert_eq!(block_on(m.revoke_refresh_lineage(revocation(&b, 21))), rej);
+    assert_eq!(block_on(m.revoke_refresh_lineage(revocation(&c, 22))), rej);
+    assert_eq!(
+        m.0.lock().unwrap().records,
+        vec![ChangeKind::Issuance, ChangeKind::Revocation]
+    );
+    assert_eq!(
+        block_on(m.rotate_refresh(rotation(&b, &c, 30, 2000))),
+        Err(StoreError::Rejected(Rejection::Expired))
+    );
+}
+
+#[test]
+fn lineage_revocation_needs_revocation_kind_and_hides_value() {
+    let a = gen_secret("a");
+    let m = Model::default();
+    m.seed(&a, 1000);
+    let p = PresentedRefresh::new(SecretString::new(a.clone())).unwrap();
+    let rev = RefreshLineageRevocation::new(p, 5);
+    assert_eq!(rev.at_ms(), 5);
+    assert!(!format!("{rev:?}").contains(&a));
+    let bad = Recorded::new(rev, ChangeKind::Issuance);
+    assert_eq!(
+        block_on(m.revoke_refresh_lineage(bad)),
+        Err(StoreError::Unknown)
+    );
+    assert_eq!(m.live(), 1);
 }
 
 fn rotation(old: &str, new: &str, now: i64, exp: i64) -> Recorded<RefreshRotation> {
