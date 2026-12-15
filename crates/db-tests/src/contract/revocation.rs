@@ -10,6 +10,8 @@
 //! 〔モック〕・参照実装での合格は `AUDB-22` の確定の根拠にしない（ACPT-7）。
 //! 不合格の理由は件数だけで、ID・`jti` を出さない（SECR-23〜27）。
 
+pub mod notice;
+
 use super::{StoreFuture, join_all};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
@@ -57,6 +59,7 @@ pub trait OutboxNoticeSeed: Send + Sync {
 
 // TODO(TASK-602): ケースを足す。
 /// 失効と送信の契約のケース表。0 件の間は実測なしで、契約の充足の根拠にならない（AUDB-6）。
+/// 失効と通知の原子性の表は [`notice::notice_cases`]。
 pub fn cases<S: RevocationStore>() -> Vec<Case<S>> {
     Vec::new()
 }

@@ -1,6 +1,6 @@
 //! `RevocationStore` の PostgreSQL 実装（TASK-599 2/8・TASK-602 2/6。AUDB-22・AUDB-62）。試験専用で、合格は確定の根拠にしない（ACPT-7）。
 //!
-//! 失効 4 口は、失効の確定・`Recorded` の記録・outbox への通知を 1 つの明示トランザクションに置く（原子性の失敗注入は #802、変異は #803）。
+//! 失効 4 口は、失効の確定・`Recorded` の記録・outbox への通知を 1 つの明示トランザクションに置く（原子性の失敗注入は `tests/revocation_notice_contract_pg.rs`、変異は #803）。
 //! 表の名前・ID の付け方・拒否の形・記録を 0 件の対象でも書くことは仮置きで、人の確認待ち。
 //! 系列（refresh・アクセストークンの `jti`）の失効は契約の操作が無く、満たしていない。
 //! 配送・再送の実行は組込み先の担当で、ここでは作らない。
@@ -229,6 +229,126 @@ impl PgRevocationStore {
         .await
     }
 
+    /// 試験専用（`fault-injection` feature）: `at` の位置で失敗させ、rollback の完了を待ってから `Unknown` を返す。
+    #[cfg(feature = "fault-injection")]
+    pub fn revoke_session_with_notice_interrupted(
+        &self,
+        revocation: Recorded<SessionRevocation>,
+        at: RevocationFault,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        self.revoke_session_with(revocation, Some(at))
+    }
+
+    /// 試験専用（`fault-injection` feature）: `at` の位置で失敗させ、rollback の完了を待ってから `Unknown` を返す。
+    #[cfg(feature = "fault-injection")]
+    pub fn revoke_principal_with_notice_interrupted(
+        &self,
+        revocation: Recorded<PrincipalRevocation>,
+        at: RevocationFault,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        self.revoke_principal_with(revocation, Some(at))
+    }
+
+    /// 試験専用（`fault-injection` feature）: `at` の位置で失敗させ、rollback の完了を待ってから `Unknown` を返す。
+    #[cfg(feature = "fault-injection")]
+    pub fn revoke_credential_with_notice_interrupted(
+        &self,
+        revocation: Recorded<CredentialRevocation>,
+        at: RevocationFault,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        self.revoke_credential_with(revocation, Some(at))
+    }
+
+    /// 試験専用（`fault-injection` feature）: `at` の位置で失敗させ、rollback の完了を待ってから `Unknown` を返す。
+    #[cfg(feature = "fault-injection")]
+    pub fn revoke_agent_registration_with_notice_interrupted(
+        &self,
+        revocation: Recorded<AgentRegistrationRevocation>,
+        at: RevocationFault,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        self.revoke_agent_registration_with(revocation, Some(at))
+    }
+
+    // 失効 4 口の本体。契約の操作は `Stop` の既定（止めない）で、試験専用の口は注入点を渡す。同じ文の並びを通る。
+    fn revoke_session_with(
+        &self,
+        revocation: Recorded<SessionRevocation>,
+        stop: Stop,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        let pool = self.pool.clone();
+        let (change, records) = revocation.into_parts();
+        let hash = session::session_id_sha256(change.id());
+        let at_ms = change.at_ms();
+        let kinds = kinds_of(&records);
+        async move {
+            let kinds = kinds.ok_or(StoreError::Unknown)?;
+            let mut tx = pool.begin().await.map_err(|e| classify_revoke_sqlx(&e))?;
+            let res = revoke_session_statements(&mut tx, &hash, at_ms, &kinds, stop).await;
+            settle(tx, res).await
+        }
+    }
+    fn revoke_principal_with(
+        &self,
+        revocation: Recorded<PrincipalRevocation>,
+        stop: Stop,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        let pool = self.pool.clone();
+        let (change, records) = revocation.into_parts();
+        let principal = change.principal().as_bytes().to_vec();
+        let at_ms = change.at_ms();
+        let kinds = kinds_of(&records);
+        async move {
+            let kinds = kinds.ok_or(StoreError::Unknown)?;
+            let mut tx = pool.begin().await.map_err(|e| classify_revoke_sqlx(&e))?;
+            let res = revoke_principal_statements(&mut tx, &principal, at_ms, &kinds, stop).await;
+            settle(tx, res).await
+        }
+    }
+    fn revoke_credential_with(
+        &self,
+        revocation: Recorded<CredentialRevocation>,
+        stop: Stop,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        let pool = self.pool.clone();
+        let (change, records) = revocation.into_parts();
+        let principal = change.principal().as_bytes().to_vec();
+        let credential = change.credential_id().as_bytes().to_vec();
+        let keep = change.keep_session().map(session::session_id_sha256);
+        let at_ms = change.at_ms();
+        let kinds = kinds_of(&records);
+        async move {
+            let kinds = kinds.ok_or(StoreError::Unknown)?;
+            let mut tx = pool.begin().await.map_err(|e| classify_revoke_sqlx(&e))?;
+            let a = CredentialArgs {
+                principal: &principal,
+                credential: &credential,
+                keep: keep.as_deref(),
+                at_ms,
+                kinds: &kinds,
+                stop,
+            };
+            let res = revoke_credential_statements(&mut tx, &a).await;
+            settle(tx, res).await
+        }
+    }
+    fn revoke_agent_registration_with(
+        &self,
+        revocation: Recorded<AgentRegistrationRevocation>,
+        stop: Stop,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        let pool = self.pool.clone();
+        let (change, records) = revocation.into_parts();
+        let id = change.id().as_bytes().to_vec();
+        let at_ms = change.at_ms();
+        let kinds = kinds_of(&records);
+        async move {
+            let kinds = kinds.ok_or(StoreError::Unknown)?;
+            let mut tx = pool.begin().await.map_err(|e| classify_revoke_sqlx(&e))?;
+            let res = revoke_agent_statements(&mut tx, &id, at_ms, &kinds, stop).await;
+            settle(tx, res).await
+        }
+    }
+
     async fn exec_seed<'q>(
         &self,
         q: sqlx::query::Query<'q, Postgres, sqlx::postgres::PgArguments>,
@@ -342,6 +462,54 @@ fn kinds_of(records: &[ChangeRecord]) -> Option<Vec<&'static str>> {
 
 type Tx = Transaction<'static, Postgres>;
 
+/// 試験専用の失敗の注入点（仮称）。`fault-injection` feature（既定で無効）の build だけに現れ、
+/// 既定の build の公開面にも本番の操作経路にも入らない。この feature は検証を外さず、止めた誤りは
+/// 必ず rollback して `Unknown` で返す（DPOL-30〜32・CSRF-7 の対象外）。
+#[cfg(feature = "fault-injection")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RevocationFault {
+    /// 失効の確定の後（記録・通知の前）。
+    AfterRevoke,
+    /// 通知の記録の後。
+    AfterNotice,
+    /// 全部を書いた後、commit の直前。
+    BeforeCommit,
+}
+
+/// 注入の指定。既定の build では常に何も止めない（値を持たない型。`()` だと clippy::unit_arg に当たる）。
+#[cfg(feature = "fault-injection")]
+type Stop = Option<RevocationFault>;
+#[cfg(not(feature = "fault-injection"))]
+#[derive(Default, Clone, Copy)]
+struct Stop;
+
+#[derive(Clone, Copy)]
+enum Point {
+    AfterRevoke,
+    AfterNotice,
+    BeforeCommit,
+}
+
+/// 注入点に当たったら `Unknown` で止める（`fault-injection` の build だけ。`None` では何もしない）。
+#[cfg(feature = "fault-injection")]
+fn inject(stop: Stop, at: Point) -> Result<(), StoreError> {
+    let here = match at {
+        Point::AfterRevoke => RevocationFault::AfterRevoke,
+        Point::AfterNotice => RevocationFault::AfterNotice,
+        Point::BeforeCommit => RevocationFault::BeforeCommit,
+    };
+    if stop == Some(here) {
+        Err(StoreError::Unknown)
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(feature = "fault-injection"))]
+fn inject(_: Stop, _: Point) -> Result<(), StoreError> {
+    Ok(())
+}
+
 /// どの誤りでも rollback の完了を待ってから返す（AUDB-62）。drop だけに任せない。
 async fn settle(tx: Tx, res: Result<(), StoreError>) -> Result<(), StoreError> {
     match res {
@@ -368,7 +536,9 @@ async fn record_and_notify(
     kinds: &[&'static str],
     at_ms: i64,
     revoked: &Revoked,
+    stop: Stop,
 ) -> Result<(), StoreError> {
+    inject(stop, Point::AfterRevoke)?;
     let r = sqlx::query(INSERT_RECORDS)
         .bind(operation)
         .bind(at_ms)
@@ -394,7 +564,8 @@ async fn record_and_notify(
     };
     let total = pairs.len() + revoked.agents.len();
     if total == 0 {
-        return Ok(());
+        inject(stop, Point::AfterNotice)?;
+        return inject(stop, Point::BeforeCommit);
     }
     let mut entries = Vec::with_capacity(total);
     let mut jtis = Vec::with_capacity(total);
@@ -409,6 +580,7 @@ async fn record_and_notify(
         .await
         .map_err(|e| classify_revoke_sqlx(&e))?;
     expect_rows(r.rows_affected(), total)?;
+    inject(stop, Point::AfterNotice)?;
 
     let n = pairs.len();
     if n > 0 {
@@ -435,7 +607,7 @@ async fn record_and_notify(
             .map_err(|e| classify_revoke_sqlx(&e))?;
         expect_rows(r.rows_affected(), revoked.agents.len())?;
     }
-    Ok(())
+    inject(stop, Point::BeforeCommit)
 }
 
 impl RevocationStore for PgRevocationStore {
@@ -493,77 +665,28 @@ impl RevocationStore for PgRevocationStore {
         &self,
         revocation: Recorded<SessionRevocation>,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
-        let pool = self.pool.clone();
-        let (change, records) = revocation.into_parts();
-        let hash = session::session_id_sha256(change.id());
-        let at_ms = change.at_ms();
-        let kinds = kinds_of(&records);
-        async move {
-            let kinds = kinds.ok_or(StoreError::Unknown)?;
-            let mut tx = pool.begin().await.map_err(|e| classify_revoke_sqlx(&e))?;
-            let res = revoke_session_statements(&mut tx, &hash, at_ms, &kinds).await;
-            settle(tx, res).await
-        }
+        self.revoke_session_with(revocation, Default::default())
     }
 
     fn revoke_principal_with_notice(
         &self,
         revocation: Recorded<PrincipalRevocation>,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
-        let pool = self.pool.clone();
-        let (change, records) = revocation.into_parts();
-        let principal = change.principal().as_bytes().to_vec();
-        let at_ms = change.at_ms();
-        let kinds = kinds_of(&records);
-        async move {
-            let kinds = kinds.ok_or(StoreError::Unknown)?;
-            let mut tx = pool.begin().await.map_err(|e| classify_revoke_sqlx(&e))?;
-            let res = revoke_principal_statements(&mut tx, &principal, at_ms, &kinds).await;
-            settle(tx, res).await
-        }
+        self.revoke_principal_with(revocation, Default::default())
     }
 
     fn revoke_credential_with_notice(
         &self,
         revocation: Recorded<CredentialRevocation>,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
-        let pool = self.pool.clone();
-        let (change, records) = revocation.into_parts();
-        let principal = change.principal().as_bytes().to_vec();
-        let credential = change.credential_id().as_bytes().to_vec();
-        let keep = change.keep_session().map(session::session_id_sha256);
-        let at_ms = change.at_ms();
-        let kinds = kinds_of(&records);
-        async move {
-            let kinds = kinds.ok_or(StoreError::Unknown)?;
-            let mut tx = pool.begin().await.map_err(|e| classify_revoke_sqlx(&e))?;
-            let a = CredentialArgs {
-                principal: &principal,
-                credential: &credential,
-                keep: keep.as_deref(),
-                at_ms,
-                kinds: &kinds,
-            };
-            let res = revoke_credential_statements(&mut tx, &a).await;
-            settle(tx, res).await
-        }
+        self.revoke_credential_with(revocation, Default::default())
     }
 
     fn revoke_agent_registration_with_notice(
         &self,
         revocation: Recorded<AgentRegistrationRevocation>,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
-        let pool = self.pool.clone();
-        let (change, records) = revocation.into_parts();
-        let id = change.id().as_bytes().to_vec();
-        let at_ms = change.at_ms();
-        let kinds = kinds_of(&records);
-        async move {
-            let kinds = kinds.ok_or(StoreError::Unknown)?;
-            let mut tx = pool.begin().await.map_err(|e| classify_revoke_sqlx(&e))?;
-            let res = revoke_agent_statements(&mut tx, &id, at_ms, &kinds).await;
-            settle(tx, res).await
-        }
+        self.revoke_agent_registration_with(revocation, Default::default())
     }
 }
 
@@ -573,6 +696,7 @@ async fn revoke_session_statements(
     hash: &[u8],
     at_ms: i64,
     kinds: &[&'static str],
+    stop: Stop,
 ) -> Result<(), StoreError> {
     let rows: Vec<i64> = sqlx::query_scalar(REVOKE_SESSION)
         .bind(hash)
@@ -589,7 +713,7 @@ async fn revoke_session_statements(
         sessions: rows,
         agents: Vec::new(),
     };
-    record_and_notify(tx, "session", kinds, at_ms, &revoked).await
+    record_and_notify(tx, "session", kinds, at_ms, &revoked, stop).await
 }
 
 async fn revoke_principal_statements(
@@ -597,6 +721,7 @@ async fn revoke_principal_statements(
     principal: &[u8],
     at_ms: i64,
     kinds: &[&'static str],
+    stop: Stop,
 ) -> Result<(), StoreError> {
     let sessions: Vec<i64> = sqlx::query_scalar(REVOKE_PRINCIPAL_SESSIONS)
         .bind(principal)
@@ -622,7 +747,7 @@ async fn revoke_principal_statements(
         }
     }
     let revoked = Revoked { sessions, agents };
-    record_and_notify(tx, "principal", kinds, at_ms, &revoked).await
+    record_and_notify(tx, "principal", kinds, at_ms, &revoked, stop).await
 }
 
 struct CredentialArgs<'a> {
@@ -631,6 +756,7 @@ struct CredentialArgs<'a> {
     keep: Option<&'a [u8]>,
     at_ms: i64,
     kinds: &'a [&'static str],
+    stop: Stop,
 }
 
 async fn revoke_credential_statements(
@@ -661,7 +787,7 @@ async fn revoke_credential_statements(
         sessions,
         agents: Vec::new(),
     };
-    record_and_notify(tx, "credential", a.kinds, a.at_ms, &revoked).await
+    record_and_notify(tx, "credential", a.kinds, a.at_ms, &revoked, a.stop).await
 }
 
 async fn revoke_agent_statements(
@@ -669,6 +795,7 @@ async fn revoke_agent_statements(
     id: &[u8],
     at_ms: i64,
     kinds: &[&'static str],
+    stop: Stop,
 ) -> Result<(), StoreError> {
     let clients: Vec<Vec<u8>> = sqlx::query_scalar(REVOKE_AGENT)
         .bind(id)
@@ -685,7 +812,7 @@ async fn revoke_agent_statements(
         sessions: Vec::new(),
         agents: vec![(id.to_vec(), client)],
     };
-    record_and_notify(tx, "agent_registration", kinds, at_ms, &revoked).await
+    record_and_notify(tx, "agent_registration", kinds, at_ms, &revoked, stop).await
 }
 
 #[cfg(test)]

@@ -35,6 +35,8 @@ pub use issuance::{PgIssuanceStore, install_issuance_schema};
 pub use recovery_code::{
     PgRecoveryCodeStore, consume_recovery_code_in, install_recovery_code_schema,
 };
+#[cfg(feature = "fault-injection")]
+pub use revocation::RevocationFault;
 pub use revocation::{PgRevocationStore, install_revocation_schema};
 pub use session::{PgSessionStore, install_session_schema};
 pub use signing_key::{PgSigningKeyStore, install_signing_key_schema};
