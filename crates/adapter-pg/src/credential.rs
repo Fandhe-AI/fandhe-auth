@@ -141,7 +141,7 @@ fn classify(code: Option<&str>, constraint: Option<&str>) -> StoreError {
     }
 }
 
-fn classify_sqlx(e: &sqlx::Error) -> StoreError {
+pub(crate) fn classify_sqlx(e: &sqlx::Error) -> StoreError {
     match e {
         sqlx::Error::PoolTimedOut => StoreError::Retryable,
         sqlx::Error::Database(db) => classify(db.code().as_deref(), db.constraint()),

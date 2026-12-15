@@ -415,8 +415,8 @@ pub trait SessionStore: Send + Sync {
     /// - 時刻: 引数だけ（AUDB-16）。
     ///
     /// 未決（決める人は利用者）: スコープに別の期限を持つか（今はセッションの絶対期限で読む。LIFE-17）、値の集合。
-    // TODO(TASK-621): 復旧セッションの発行と同じ単位でスコープを書く形は TASK-257・TASK-621 で足す。
-    // それまで保存は発行と別の操作で、間の窓は読み出しの fail-closed（未保存を制限なしと読まない）で守る。
+    // 復旧セッションの発行は `RecoveryFlowStore::start_recovery`（TASK-621 2/6）が行う。一般のセッションの発行は TASK-257 の範囲で、
+    // その間は保存が発行と別の操作で、間の窓は読み出しの fail-closed（未保存を制限なしと読まない）で守る。
     fn assign_session_scope(
         &self,
         assignment: Recorded<SessionScopeAssignment>,

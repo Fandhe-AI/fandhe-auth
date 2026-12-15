@@ -576,7 +576,7 @@ pub(crate) fn new_id() -> Result<Vec<u8>, StoreError> {
 }
 
 /// 記録の種別名を全部写す。未知か 0 件なら `None`（HOST-11・HOST-12。DB に触れず失敗にする）。
-fn kinds_of(records: &[ChangeRecord]) -> Option<Vec<&'static str>> {
+pub(crate) fn kinds_of(records: &[ChangeRecord]) -> Option<Vec<&'static str>> {
     if records.is_empty() {
         return None;
     }
@@ -586,7 +586,7 @@ fn kinds_of(records: &[ChangeRecord]) -> Option<Vec<&'static str>> {
         .collect()
 }
 
-type Tx = Transaction<'static, Postgres>;
+pub(crate) type Tx = Transaction<'static, Postgres>;
 
 /// 試験専用の失敗の注入点（仮称）。`fault-injection` feature（既定で無効）の build だけに現れ、
 /// 既定の build の公開面にも本番の操作経路にも入らない。この feature は検証を外さず、止めた誤りは
@@ -1002,6 +1002,16 @@ async fn revoke_principal_statements(
         lineages,
     };
     record_and_notify(tx, "principal", kinds, at_ms, &revoked, stop).await
+}
+
+/// 本人の全セッション・登録・系列の失効と通知の記録を、呼び出し側のトランザクションの中で行う。自分では commit しない（TASK-621）。
+pub(crate) async fn revoke_principal_in(
+    tx: &mut Tx,
+    principal: &[u8],
+    at_ms: i64,
+    kinds: &[&'static str],
+) -> Result<(), StoreError> {
+    revoke_principal_statements(tx, principal, at_ms, kinds, Default::default()).await
 }
 
 struct PrincipalSessionsArgs<'a> {

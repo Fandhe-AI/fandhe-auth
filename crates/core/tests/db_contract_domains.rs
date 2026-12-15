@@ -418,6 +418,23 @@ impl ExternalStore for Unit {
     }
 }
 
+impl RecoveryFlowStore for Unit {
+    fn start_recovery(
+        &self,
+        _: fandhe_auth_core::db_contract::Recorded<fandhe_auth_core::db_contract::RecoveryStart>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn complete_recovery(
+        &self,
+        _: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::RecoveryCompletion,
+        >,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
 fn assert_all<
     T: PrincipalStore
         + CredentialStore
@@ -433,7 +450,8 @@ fn assert_all<
         + RevocationStore
         + RateLimitStore
         + IssuanceStore
-        + ExternalStore,
+        + ExternalStore
+        + RecoveryFlowStore,
 >() {
 }
 
