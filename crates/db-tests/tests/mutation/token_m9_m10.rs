@@ -224,7 +224,7 @@ impl RefreshReuseReadBack for Refreshes {
     }
 }
 
-/// 回転・注入・連鎖・再利用の 4 つの表を 1 つにしたもの（5 件）。
+/// 回転・注入・再利用の 3 つの表を 1 つにしたもの（5 件）。
 fn all_cases() -> Vec<Case<Refreshes>> {
     let mut cases = contract::token::rotation_cases::<Refreshes>();
     cases.extend(contract::token::injection_cases::<Refreshes>());
