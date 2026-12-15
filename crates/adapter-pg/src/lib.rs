@@ -7,7 +7,7 @@
 //! outbox の貸出の参照実装も同じ crate に置く（TASK-599 2/8。AUDB-22）。
 //! 監査の追記の参照実装も同じ crate に置く（TASK-611 2/4。AUDB-50）。契約テストは #846、更新・削除の拒否は #847。
 //! 認証セッションの延長・失効の参照実装も同じ crate に置く（TASK-598 2/4。AUDB-21）。
-//! 認可コードの発行の参照実装も同じ crate に置く（TASK-589 2/8。AUDB-10・AUDB-11）。交換は #770 で実装、発行物の保存と再提示の失効は #771、契約テストは #772・#773、変異は #774 まで未充足。
+//! 認可コードの発行の参照実装も同じ crate に置く（TASK-589 2/8。AUDB-10・AUDB-11）。交換・発行物の保存・再提示の失効は #770・#771 で実装、契約テストは #772・#773、変異は #774 まで未充足。系列（TASK-594）との結び付けは未充足。
 //! refresh の回転の参照実装も同じ crate に置く（TASK-594 2/6。AUDB-17）。再利用の検知と系列の失効は実装済みで、失効の通知は #780（TASK-602）まで未充足。
 //! この実装の合格は組込み先の実装の合格に数えず、AUDB-8・AUDB-9・AUDB-10・AUDB-11・AUDB-12・AUDB-13・AUDB-14・AUDB-17・AUDB-21・AUDB-22・AUDB-24・AUDB-28・AUDB-50 の確定にもならない（ACPT-7）。
 
@@ -37,6 +37,8 @@ pub use issuance::{PgIssuanceStore, install_issuance_schema};
 pub use recovery_code::{
     PgRecoveryCodeStore, consume_recovery_code_in, install_recovery_code_schema,
 };
+#[cfg(feature = "fault-injection")]
+pub use revocation::RevocationFault;
 pub use revocation::{PgRevocationStore, install_revocation_schema};
 pub use session::{PgSessionStore, install_session_schema};
 pub use signing_key::{PgSigningKeyStore, install_signing_key_schema};
