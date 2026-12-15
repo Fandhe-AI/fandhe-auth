@@ -162,7 +162,7 @@ impl Fake {
             notices.extend(
                 s.sessions
                     .iter()
-                    .filter(|e| e.0 == principal && Some(e.1) != keep && e.2)
+                    .filter(|e| e.0 == principal && Some(e.1) != keep && was_revoked.contains(&e.1))
                     .map(|e| Notice::Session(e.1)),
             );
         }
