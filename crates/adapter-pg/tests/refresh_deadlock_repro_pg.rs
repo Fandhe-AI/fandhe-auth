@@ -1,16 +1,17 @@
-//! 今の失効の実装で、同じ refresh の 64 並列の提示がデッドロックを起こすことを再現する（AUDB-19・AUDB-33・ADB-11。TASK-595 2/8）。Docker が要るので `#[ignore]`。
+//! 直す前の形（系列を共有ロックで取り、負けが排他へ格上げする）が、同じ refresh の 64 並列の提示でデッドロックを起こすことを再現する
+//! （AUDB-19・AUDB-33・ADB-11。TASK-595 2/8・3/8）。Docker が要るので `#[ignore]`。
 //!
-//! 負けた側が系列の共有ロックを持ったまま失効の UPDATE で排他へ上げようとし、2 件以上が互いに待つ、という仮説を
-//! `pg_stat_database.deadlocks` の増分で数える（契約は 40P01 を再試行可に畳むので、戻り値の失敗数では証明にならない）。
-//! 所要時間は試行ごとに `Instant` で測って出力するだけで、R・合否の判定には使わない（AUDB-33。計測点は 7/8）。
+//! 今の `PgTokenStore` は系列を排他の 1 回で取る固定順序に直した。直す前の形は、この試験の中の非公開の store にだけ置く
+//! （本番の経路に切り替えの口を作らない。DPOL-30〜32）。記録・通知の書き込みは再現に要らないので省く。
+//! 数えるのは `pg_stat_database.deadlocks` の増分（契約は 40P01 を再試行可に畳むので、戻り値の失敗数では証明にならない）。
+//! 0 件の判定は 6/8（#1437）、計測点は 7/8（#1438）で、所要時間は出力するだけで R・合否には使わない（AUDB-33）。
 //! 試行回数は試験の値で要件の値ではない（AUDB-23）。出力は件数と時間だけ（SECR-23〜27）。
-//! 参照実装での結果は `AUDB-19`・`AUDB-33` の確定にも組込み先の合格にも数えない（ACPT-7）。
-//! 3/8（#1434）が失効を 1 文にするとデッドロックは起きなくなるので、そのときはこの試験を、直す前の形を試験の中の非公開の関数へ移すか
-//! 6/8 の 0 件の試験へ置き換える（本番の経路に切り替えの口を作らない。DPOL-30〜32）。CI は it-db を流さないので壊れても気づかない。
+//! 参照実装での結果は `AUDB-19`・`AUDB-33` の確定にも組込み先の合格にも数えない（ACPT-7）。CI は it-db を流さない。
 
 use fandhe_auth_adapter_pg::{PgTokenStore, install_token_schema};
 use fandhe_auth_core::db_contract::{
-    NewRefresh, Recorded, RefreshRotation, RefreshRotationOutcome, StoreError, TokenStore,
+    NewRefresh, Recorded, RefreshRotation, RefreshRotationOutcome, Rejection, StoreError,
+    TokenStore,
 };
 use fandhe_auth_db_tests::contract::token::{
     RefreshSeed,
@@ -27,17 +28,99 @@ const REPRO_TRIALS: u32 = 3;
 /// 全体の待ちの上限（試験の値）。
 const WAIT_LIMIT: Duration = Duration::from_secs(300);
 
-/// 孤児規則のための包み。
-struct Store {
-    inner: PgTokenStore,
+/// 直す前の消費。系列を共有ロックで取り、ロックを持ったまま後の系列の UPDATE で排他へ格上げする。
+const PRE_FIX_CONSUME: &str = "WITH l AS (SELECT l.lineage_id FROM refresh_lineages l \
+    JOIN refresh_tokens t ON t.lineage_id = l.lineage_id \
+    WHERE t.refresh_sha256 = $1 AND l.revoked_at_ms IS NULL FOR SHARE OF l) \
+    UPDATE refresh_tokens t SET consumed_at_ms = $2 FROM l \
+    WHERE t.refresh_sha256 = $1 AND t.lineage_id = l.lineage_id \
+    AND t.consumed_at_ms IS NULL AND $2 < t.expires_at_ms \
+    RETURNING t.lineage_id";
+const PRE_FIX_CLASSIFY: &str =
+    "SELECT consumed_at_ms IS NOT NULL, lineage_id FROM refresh_tokens WHERE refresh_sha256 = $1";
+const PRE_FIX_REVOKE: &str = "UPDATE refresh_lineages SET revoked_at_ms = $2 \
+    WHERE lineage_id = $1 AND revoked_at_ms IS NULL";
+const PRE_FIX_INSERT: &str = "INSERT INTO refresh_tokens \
+    (refresh_sha256, jti, lineage_id, expires_at_ms) VALUES ($1, $2, $3, $4)";
+
+/// 直す前の形の store。値は SHA-256 だけを DB へ送る（SECR-1・SECR-4）。文は `$n` の束縛だけ（AUDB-43）。
+struct PreFixShareLockStore {
+    pool: PgPool,
+    seeder: PgTokenStore,
 }
 
-impl TokenStore for Store {
+fn sha256(plain: &str) -> Vec<u8> {
+    ring::digest::digest(&ring::digest::SHA256, plain.as_bytes())
+        .as_ref()
+        .to_vec()
+}
+
+async fn pre_fix_rotate(
+    pool: &PgPool,
+    rotation: Recorded<RefreshRotation>,
+) -> Result<Result<RefreshRotationOutcome, StoreError>, sqlx::Error> {
+    let (change, _records) = rotation.into_parts();
+    let presented = sha256(change.presented().secret().expose());
+    let next_hash = sha256(change.next().secret().expose());
+    let next_jti = change.next().jti().as_bytes().to_vec();
+    let now_ms = change.now_ms();
+    let mut tx = pool.begin().await?;
+    let won: Vec<i64> = sqlx::query_scalar(PRE_FIX_CONSUME)
+        .bind(&presented)
+        .bind(now_ms)
+        .fetch_all(&mut *tx)
+        .await?;
+    let outcome = if let [lineage] = won.as_slice() {
+        sqlx::query(PRE_FIX_INSERT)
+            .bind(&next_hash)
+            .bind(&next_jti)
+            .bind(*lineage)
+            .bind(change.next().expires_at_ms())
+            .execute(&mut *tx)
+            .await?;
+        RefreshRotationOutcome::Rotated
+    } else {
+        let row: Option<(bool, i64)> = sqlx::query_as(PRE_FIX_CLASSIFY)
+            .bind(&presented)
+            .fetch_optional(&mut *tx)
+            .await?;
+        match row {
+            Some((true, lineage)) => {
+                sqlx::query(PRE_FIX_REVOKE)
+                    .bind(lineage)
+                    .bind(now_ms)
+                    .execute(&mut *tx)
+                    .await?;
+                RefreshRotationOutcome::ReuseDetected
+            }
+            _ => {
+                tx.rollback().await?;
+                return Ok(Err(StoreError::Rejected(Rejection::Expired)));
+            }
+        }
+    };
+    tx.commit().await?;
+    Ok(Ok(outcome))
+}
+
+impl TokenStore for PreFixShareLockStore {
     fn rotate_refresh(
         &self,
         rotation: Recorded<RefreshRotation>,
     ) -> impl Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
-        self.inner.rotate_refresh(rotation)
+        let pool = self.pool.clone();
+        async move {
+            // 40001・40P01 は再試行可に畳む（契約と同じ。AUDB-28）。
+            match pre_fix_rotate(&pool, rotation).await {
+                Ok(r) => r,
+                Err(sqlx::Error::Database(db))
+                    if matches!(db.code().as_deref(), Some("40001" | "40P01")) =>
+                {
+                    Err(StoreError::Retryable)
+                }
+                Err(_) => Err(StoreError::Unknown),
+            }
+        }
     }
 
     fn revoke_refresh_lineage(
@@ -48,12 +131,12 @@ impl TokenStore for Store {
     }
 }
 
-impl RefreshSeed for Store {
+impl RefreshSeed for PreFixShareLockStore {
     fn seed_refresh(
         &self,
         first: &NewRefresh,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        self.inner.seed_refresh(first)
+        self.seeder.seed_refresh(first)
     }
 }
 
@@ -69,7 +152,7 @@ async fn deadlocks(pool: &PgPool) -> i64 {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
-async fn current_revocation_deadlocks_under_64_parallel() {
+async fn pre_fix_share_lock_form_deadlocks_under_64_parallel() {
     let db = Database::new(DatabaseConfig::new());
     let handle = db.endpoint_handle();
     let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
@@ -104,8 +187,9 @@ async fn current_revocation_deadlocks_under_64_parallel() {
     }
 
     let before = deadlocks(&stats).await;
-    let store = Store {
-        inner: PgTokenStore::new(pool.clone()),
+    let store = PreFixShareLockStore {
+        pool: pool.clone(),
+        seeder: PgTokenStore::new(pool.clone()),
     };
     let config = ConcurrentPresentConfig::new(Parallelism::SixtyFour)
         .with_trials(REPRO_TRIALS)
@@ -171,7 +255,7 @@ async fn current_revocation_deadlocks_under_64_parallel() {
             .all(|t| t.presented() == parallel && t.total() == parallel),
         "every present counted"
     );
-    // 今の実装で 40P01 が起きる（再現）。0 件なら緩めずに止めて人に見せる。
+    // 直す前の形で 40P01 が起きる（検出の道具が数えられることの対照）。0 件なら緩めずに止めて人に見せる。
     assert!(delta >= 1, "deadlocks observed: {delta}");
     drop(running);
 }

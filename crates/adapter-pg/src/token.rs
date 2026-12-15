@@ -5,6 +5,7 @@
 //! 通知の宛先（クライアント・`sid`）と内容は未充足で、系列との結び付けの表は仮置き。
 //! 回転は系列の持ち主のセッションが有効なときだけ成立し、持ち主の無い系列は拒否する（AUDB-48。TASK-609 4/8）。系列 1 本の失効は `revoke_refresh_lineage`。
 //! 失敗の注入は `fault-injection` feature（既定で無効）の `RefreshFault`・`ReuseFault` で行う（#779・#780）。
+//! 系列のロックは排他の 1 回で、順は「系列、refresh」に固定する（AUDB-33。参照実装での形で、R は未決）。
 //! 参照実装の合格は組込み先の合格に数えず、AUDB-17・AUDB-18・AUDB-48 を確定にしない（ACPT-7）。
 
 use std::fmt;
@@ -60,15 +61,15 @@ const LOCK_OWNER_SESSION: &str = "SELECT s.row_id FROM refresh_tokens t \
 const LOOKUP_LINEAGE: &str = "SELECT lineage_id FROM refresh_tokens WHERE refresh_sha256 = $1";
 
 /// 条件付きの 1 文の消費。読んでから書かない（AUDB-2）。持ち主のセッションを `LOCK_OWNER_SESSION` で先に共有ロックし、
-/// 系列、refresh の順で更新する（失効の経路と順をそろえる）。持ち主が認証セッションなら未失効かつ `$2 < s.expires_at_ms`、
-/// 登録なら行があること、持ち主が無ければ 0 行（AUDB-48）。DB の時計は使わない（AUDB-16）。
+/// 系列を排他（`FOR NO KEY UPDATE`）で 1 回だけロックしてから refresh を更新する（順は「セッション、系列、refresh」。AUDB-33・AUDB-19）。
+/// 持ち主が認証セッションなら未失効かつ `$2 < s.expires_at_ms`、登録なら行があること、持ち主が無ければ 0 行（AUDB-48）。DB の時計は使わない（AUDB-16）。
 const CONSUME: &str = "WITH l AS (SELECT l.lineage_id FROM refresh_lineages l \
     JOIN refresh_tokens t ON t.lineage_id = l.lineage_id \
     WHERE t.refresh_sha256 = $1 AND l.revoked_at_ms IS NULL \
     AND EXISTS (SELECT 1 FROM refresh_lineage_owners o \
     LEFT JOIN auth_sessions s ON s.row_id = o.session_row_id \
     WHERE o.lineage_id = l.lineage_id AND (o.agent_registration_id IS NOT NULL \
-    OR (s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms))) FOR SHARE OF l) \
+    OR (s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms))) FOR NO KEY UPDATE OF l) \
     UPDATE refresh_tokens t SET consumed_at_ms = $2 FROM l \
     WHERE t.refresh_sha256 = $1 AND t.lineage_id = l.lineage_id \
     AND t.consumed_at_ms IS NULL AND $2 < t.expires_at_ms \
@@ -791,7 +792,7 @@ mod tests {
             "consumed_at_ms IS NULL",
             "revoked_at_ms IS NULL",
             "$2 < t.expires_at_ms",
-            "FOR SHARE OF l",
+            "FOR NO KEY UPDATE OF l",
             "s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms",
             "o.agent_registration_id IS NOT NULL",
             "refresh_lineage_owners o",
@@ -802,6 +803,7 @@ mod tests {
             assert!(!q.to_lowercase().contains("now()"));
         }
         assert!(LOCK_OWNER_SESSION.contains("FOR SHARE OF s"));
+        assert!(!CONSUME.contains("FOR SHARE"), "no lock upgrade");
     }
 
     #[test]
