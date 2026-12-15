@@ -116,3 +116,16 @@ base の木で、対象は core・secret・db-tests・client・plugin-oidc の `
 - `AuditReadBack`（試験専用）を合否に入れるか（判定: 人）。
 - `plugin-oidc`・`backend` を本番として数えたこと（`check-crypto-primitives.sh` の分類に合わせた。判定: 人）。
 - `AuditRecordView`・カーソルの型の追跡先と、`AuthEvent` に内部 ID の欄を足すとき（`TASK-752`）の扱い（判定: 人）。
+
+## 3/4 走査の負の試験（#5588）
+
+- 基準: `origin/main` の `5208928e`。
+- 置き場: `scripts/hooks/test-hooks-19.sh`（part 19）。`make test-hooks`・CI の test-hooks ジョブで流れる。
+- 方法: `scripts/check-audit-ids.sh` を使い捨ての git の木へ複製し、本物の入口を流す（`git init` と `git add` が要る）。
+- ケース（期待は終了コードと規則の件数。当たらない規則は 0、`scan errors: 0`）:
+  - P0 基準の木は 0。
+  - N1〜N10 は違反を入れた木で、すべて 1。N1 R1a（戻り値）・N2 R1a（認証イベント ID の名前の形）・N3 R1a（境界の中の型）・N4 R1b・N5 R1c・N6 R2・N7 R3a・N8 R3c・N9 R3d・N10 R3b。
+  - N1 では出力にソースの行の中身と絶対パスが出ないことも確かめる。
+  - C1 番兵の欠け・C2 分類漏れ・C3 引数は、いずれも 2（検査不能。負の試験の件数に数えない）。
+- 限界: 合成した最小の木での試験。実 repo の木での結果と `make check`・CI への結線は 4/4（#5589）。発見的な走査で、人のレビュー（TASK-83）の代わりにならず、`AAUD-42` を確定にしない（`ACPT-7`）。BSD awk は未検証。
+- 人が決めること: 2/4 の節のとおり。新しい判定は足していない。
