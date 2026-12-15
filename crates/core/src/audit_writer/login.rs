@@ -32,44 +32,10 @@ impl AuditEvent {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-    use std::future::Future;
-    use std::sync::{Arc, Mutex};
-    use std::task::{Context, Poll, Waker};
-
     use super::*;
     use crate::audit_writer::AuditWriter;
-    use crate::db_contract::{AuditStore, NewAuditEntry, StoreError};
-
-    fn block_on<F: Future>(f: F) -> F::Output {
-        let mut f = std::pin::pin!(f);
-        let mut cx = Context::from_waker(Waker::noop());
-        loop {
-            if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
-                return v;
-            }
-        }
-    }
-
-    /// 受け取った追記を貯める模擬（〔モック〕。契約の充足の根拠にしない）。
-    #[derive(Clone, Default)]
-    struct Mock {
-        seen: Arc<Mutex<Vec<NewAuditEntry>>>,
-    }
-
-    impl AuditStore for Mock {
-        fn append_audit_entry(
-            &self,
-            entry: &NewAuditEntry,
-        ) -> impl Future<Output = Result<(), StoreError>> + Send {
-            self.seen.lock().unwrap().push(entry.clone());
-            std::future::ready(Ok(()))
-        }
-    }
-
-    fn pid() -> PrincipalId {
-        PrincipalId::new(vec![1, 2]).unwrap()
-    }
+    use crate::audit_writer::test_support::{Mock, block_on, pid};
+    use std::collections::HashMap;
 
     #[test]
     fn class_a_carries_principal() {
@@ -120,7 +86,7 @@ mod tests {
     #[test]
     fn counts_match_records_per_kind() {
         // 小さな規模の件数の一致（〔モック〕。100 人分の再現と全種類の検査は 6/8・7/8）。
-        let m = Mock::default();
+        let m = Mock::new(Ok(()));
         let w = AuditWriter::new(m.clone());
         let plan: [(AuditEventKind, usize); 4] = [
             (AuditEventKind::RegisterOk, 3),

@@ -137,15 +137,15 @@ impl<S: AuditStore> fmt::Debug for AuditWriter<S> {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::HashSet;
+mod test_support {
+    use std::future::Future;
     use std::sync::{Arc, Mutex};
     use std::task::{Context, Poll, Waker};
 
     use super::*;
-    use crate::db_contract::{PrincipalId, Rejection};
+    use crate::db_contract::PrincipalId;
 
-    fn block_on<F: Future>(f: F) -> F::Output {
+    pub(super) fn block_on<F: Future>(f: F) -> F::Output {
         let mut f = std::pin::pin!(f);
         let mut cx = Context::from_waker(Waker::noop());
         loop {
@@ -157,13 +157,13 @@ mod tests {
 
     /// 受け取った追記と、返す結果を持つ模擬（〔モック〕。契約の充足の根拠にしない）。
     #[derive(Clone)]
-    struct Mock {
-        seen: Arc<Mutex<Vec<NewAuditEntry>>>,
+    pub(super) struct Mock {
+        pub(super) seen: Arc<Mutex<Vec<NewAuditEntry>>>,
         result: Result<(), StoreError>,
     }
 
     impl Mock {
-        fn new(result: Result<(), StoreError>) -> Self {
+        pub(super) fn new(result: Result<(), StoreError>) -> Self {
             Self {
                 seen: Arc::new(Mutex::new(Vec::new())),
                 result,
@@ -181,9 +181,17 @@ mod tests {
         }
     }
 
-    fn pid() -> PrincipalId {
+    pub(super) fn pid() -> PrincipalId {
         PrincipalId::new(vec![1, 2]).unwrap()
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::{Mock, block_on, pid};
+    use super::*;
+    use crate::db_contract::Rejection;
+    use std::collections::HashSet;
 
     #[test]
     fn codes_are_valid_and_unique() {
