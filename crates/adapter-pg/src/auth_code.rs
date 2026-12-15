@@ -445,14 +445,12 @@ async fn exchange_statements(
         .await
         .map_err(|e| db_err(&e))?;
     let claimed = exchanged_from_rows(rows)?;
-    if claimed.is_some() {
-        inject(a.stop, Point::Consumed)?;
-    }
     if let Some((grant, mismatch)) = claimed {
         if mismatch {
-            // 消費だけを確定し、発行物と記録は書かない（AUDB-48・OPRV-32）。
+            // 消費だけを確定し、発行物と記録は書かない（AUDB-48・OPRV-32）。注入の対象外。
             return Ok(Exchanged::Replayed);
         }
+        inject(a.stop, Point::Consumed)?;
         let r = sqlx::query(INSERT_ISSUED)
             .bind(a.code_hash)
             .bind(a.refresh_hash)

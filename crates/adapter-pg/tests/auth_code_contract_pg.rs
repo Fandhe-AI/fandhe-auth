@@ -312,7 +312,7 @@ async fn concurrent_exchange_and_replay_leave_no_live_issued_tokens() {
         &contract::auth_code::cases(),
     )
     .await;
-    // 0 件を合格と読まない（AUDB-6）。
+    // 0 件を合格と読まない（AUDB-6）。cases() は [0] 同時交換・[1] 再提示・[2] 種別の不備（ADB-3）の 3 件。
     assert_eq!((report.executed(), report.failed()), (3, 0));
 
     let total: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_codes")
