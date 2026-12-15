@@ -38,6 +38,8 @@ mod token;
 mod webauthn_state;
 
 pub use audit::{PgAuditStore, install_audit_schema};
+#[cfg(feature = "fault-injection")]
+pub use auth_code::AuthCodeFault;
 pub use auth_code::{PgAuthCodeStore, install_auth_code_schema};
 pub use credential::{PgCredentialStore, install_schema};
 pub use device_request::{PgDeviceRequestStore, install_device_request_schema};

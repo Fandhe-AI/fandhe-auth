@@ -3,6 +3,7 @@
 //! コードは鍵なしの SHA-256 だけで保存する（SECR-1・SECR-2・SECR-34）。発行の条件と有効期間は Provider の側のもので、ここでは持たない。
 //! 交換は消費と発行物の保存と発行の記録を 1 トランザクションで行い、再提示は失効と失効の記録を確定させてから拒否する（AUDB-52・HOST-11）。
 //! 系列（TASK-594）との結び付けは未充足。
+//! 途中失敗の注入は `fault-injection` feature 限定（既定で無効。TASK-619 3/4）。
 //! 参照実装の合格は組込み先の合格に数えず、AUDB-10・AUDB-11 を確定にしない（ACPT-7）。
 
 use std::fmt;
@@ -15,6 +16,68 @@ use fandhe_auth_core::db_contract::{
 use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::token::issuance_kinds;
+
+/// 試験専用の交換の失敗の注入点（仮称）。`fault-injection` feature（既定で無効）の build だけに現れ、
+/// 既定の build の公開面にも本番の操作経路にも入らない。検証を外さず、止めた誤りは必ず rollback して
+/// `Unknown` で返す（DPOL-30〜32・CSRF-7 の対象外）。
+#[cfg(feature = "fault-injection")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthCodeFault {
+    /// 成功の経路: コードの消費の後。
+    AfterConsume,
+    /// 成功の経路: 発行物の保存の後、発行の記録の前。
+    AfterIssue,
+    /// 成功の経路: 発行の記録の後、commit の直前。
+    AfterIssueRecord,
+    /// 再提示の経路: 発行物の失効の後、失効の記録の前。
+    AfterRevoke,
+    /// 再提示の経路: 失効の記録の後、commit の直前。
+    AfterRevocationRecord,
+}
+
+/// 注入の指定。既定の build では常に何も止めない（値を持たない型）。
+#[cfg(feature = "fault-injection")]
+type Stop = Option<AuthCodeFault>;
+#[cfg(not(feature = "fault-injection"))]
+#[derive(Clone, Copy)]
+struct Stop;
+
+/// 契約の操作が使う、何も止めない指定。
+#[cfg(feature = "fault-injection")]
+const NO_STOP: Stop = None;
+#[cfg(not(feature = "fault-injection"))]
+const NO_STOP: Stop = Stop;
+
+#[derive(Clone, Copy)]
+enum Point {
+    Consumed,
+    Issued,
+    IssueRecorded,
+    Revoked,
+    RevocationRecorded,
+}
+
+/// 注入点に当たったら `Unknown` で止める（`fault-injection` の build だけ）。
+#[cfg(feature = "fault-injection")]
+fn inject(stop: Stop, at: Point) -> Result<(), StoreError> {
+    let here = match at {
+        Point::Consumed => AuthCodeFault::AfterConsume,
+        Point::Issued => AuthCodeFault::AfterIssue,
+        Point::IssueRecorded => AuthCodeFault::AfterIssueRecord,
+        Point::Revoked => AuthCodeFault::AfterRevoke,
+        Point::RevocationRecorded => AuthCodeFault::AfterRevocationRecord,
+    };
+    if stop == Some(here) {
+        Err(StoreError::Unknown)
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(feature = "fault-injection"))]
+fn inject(_: Stop, _: Point) -> Result<(), StoreError> {
+    Ok(())
+}
 
 const PRIMARY_KEY: &str = "auth_codes_code_sha256_key";
 
@@ -262,6 +325,33 @@ impl AuthCodeStore for PgAuthCodeStore {
         now_ms: i64,
         issued: Recorded<&IssuedTokenSet>,
     ) -> impl std::future::Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
+        self.exchange_with(code, presented, now_ms, issued, NO_STOP)
+    }
+}
+
+impl PgAuthCodeStore {
+    /// 試験専用（`fault-injection` feature）: `at` の位置で失敗させ、rollback の完了を待ってから `Unknown` を返す。
+    /// 契約の `exchange_auth_code` と同じ文の並びを通る。
+    #[cfg(feature = "fault-injection")]
+    pub fn exchange_auth_code_interrupted(
+        &self,
+        code: &AuthCodeValue,
+        presented: &AuthCodeBinding,
+        now_ms: i64,
+        issued: Recorded<&IssuedTokenSet>,
+        at: AuthCodeFault,
+    ) -> impl std::future::Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
+        self.exchange_with(code, presented, now_ms, issued, Some(at))
+    }
+
+    fn exchange_with(
+        &self,
+        code: &AuthCodeValue,
+        presented: &AuthCodeBinding,
+        now_ms: i64,
+        issued: Recorded<&IssuedTokenSet>,
+        stop: Stop,
+    ) -> impl std::future::Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
         let pool = self.pool.clone();
         let (issued, records) = issued.into_parts();
         let p_client = presented.client().as_bytes().to_vec();
@@ -290,6 +380,7 @@ impl AuthCodeStore for PgAuthCodeStore {
                 p_client: &p_client,
                 p_uri: p_uri.as_deref(),
                 p_pkce: p_pkce.as_deref(),
+                stop,
             };
             let mut tx = pool.begin().await.map_err(|e| db_err(&e))?;
             // どの誤りでも rollback の完了を待ってから返す。
@@ -328,6 +419,7 @@ struct ExchangeArgs<'a> {
     p_client: &'a [u8],
     p_uri: Option<&'a str>,
     p_pkce: Option<&'a [u8]>,
+    stop: Stop,
 }
 
 enum Exchanged {
@@ -352,7 +444,11 @@ async fn exchange_statements(
         .fetch_all(&mut **tx)
         .await
         .map_err(|e| db_err(&e))?;
-    if let Some((grant, mismatch)) = exchanged_from_rows(rows)? {
+    let claimed = exchanged_from_rows(rows)?;
+    if claimed.is_some() {
+        inject(a.stop, Point::Consumed)?;
+    }
+    if let Some((grant, mismatch)) = claimed {
         if mismatch {
             // 消費だけを確定し、発行物と記録は書かない（AUDB-48・OPRV-32）。
             return Ok(Exchanged::Replayed);
@@ -367,7 +463,9 @@ async fn exchange_statements(
             .await
             .map_err(|e| db_err(&e))?;
         issued_from_rows(r.rows_affected())?;
+        inject(a.stop, Point::Issued)?;
         write_record(tx, a, INSERT_ISSUANCE_RECORD, "issuance").await?;
+        inject(a.stop, Point::IssueRecorded)?;
         return Ok(Exchanged::Granted(grant));
     }
     // 分類の読み取りの前に、消費済みの発行物を条件付きで失効させる（AUDB-2）。
@@ -378,8 +476,10 @@ async fn exchange_statements(
         .await
         .map_err(|e| db_err(&e))?;
     if revoked_from_rows(revoked.len())? {
+        inject(a.stop, Point::Revoked)?;
         // 入口で `Revocation` を要求済みなので、失効と記録は必ず同じトランザクションで確定する（AUDB-52）。
         write_record(tx, a, INSERT_REVOCATION_RECORD, "revocation").await?;
+        inject(a.stop, Point::RevocationRecorded)?;
         return Ok(Exchanged::Replayed);
     }
     let state: Option<(bool, bool)> = sqlx::query_as(CLASSIFY)
