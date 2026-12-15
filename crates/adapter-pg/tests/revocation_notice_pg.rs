@@ -179,13 +179,12 @@ async fn revoke_with_notice_happy_paths() {
         Ok(())
     );
     assert_eq!(revoked_sessions(&pool).await, 2); // sids[0] と sids[2]
-    let kept: Option<i64> = sqlx::query_scalar(
-        "SELECT revoked_at_ms FROM auth_sessions WHERE session_id_sha256 = sha256(convert_to($1, 'UTF8'))",
-    )
-    .bind(&raw_sids[1])
-    .fetch_one(&pool)
-    .await
-    .expect("kept");
+    let kept: Option<i64> =
+        sqlx::query_scalar("SELECT revoked_at_ms FROM auth_sessions WHERE session_id_sha256 = $1")
+            .bind(common::sha256(&raw_sids[1]))
+            .fetch_one(&pool)
+            .await
+            .expect("kept");
     assert_eq!(kept, None);
     assert_eq!(counts(&pool).await, (0, 2, 4, 4));
     assert_eq!(
