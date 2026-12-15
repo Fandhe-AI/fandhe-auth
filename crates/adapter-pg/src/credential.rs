@@ -1,4 +1,4 @@
-//! `CredentialStore` の PostgreSQL 実装（AUDB-8）。
+//! `CredentialStore` の PostgreSQL 実装（AUDB-8・AUDB-45）。
 
 use std::fmt;
 
@@ -37,6 +37,16 @@ const LIST: &str = "SELECT credential_id, name, sign_count FROM credentials \
 /// 2 件以上の一致を見分けるため 2 件まで読む。
 const FIND_BY_HANDLE: &str = "SELECT principal_id FROM principal_handles WHERE handle = $1 LIMIT 2";
 
+/// カウンタの更新。本人と ID の一致と「保存値 < 新しい値」を WHERE で 1 文にする。
+/// 0 と 0 だけは行の版を書くが値は変わらない。同時の更新は再評価され、保存値は減らない（PKEY-31）。
+const UPDATE_SIGN_COUNT: &str = "UPDATE credentials SET sign_count = $3 \
+    WHERE credential_id = $1 AND principal_id = $2 \
+    AND (sign_count < $3 OR (sign_count = 0 AND $3 = 0))";
+
+/// 名前の変更。本人と ID の一致だけを条件にし、同じ名前への変更も 1 行に当たる。
+const RENAME: &str =
+    "UPDATE credentials SET name = $3 WHERE credential_id = $1 AND principal_id = $2";
+
 pub(crate) const INSERT: &str =
     "INSERT INTO credentials (credential_id, principal_id) VALUES ($1, $2)";
 
@@ -72,10 +82,20 @@ fn single_principal(mut rows: Vec<Vec<u8>>) -> Result<Option<PrincipalId>, Store
     pid.map(Some).ok_or(StoreError::Unknown)
 }
 
+/// 更新の影響行数を契約の結果へ。0 は拒否（理由は区別しない。THRT-25）、想定外の件数は成功に倒さない。
+fn update_outcome(rows: u64, rejection: Rejection) -> Result<(), StoreError> {
+    match rows {
+        1 => Ok(()),
+        0 => Err(StoreError::Rejected(rejection)),
+        _ => Err(StoreError::Unknown),
+    }
+}
+
 /// `CredentialStore` の参照実装。
 ///
 /// 登録は自動 commit の 1 文で、読んでから書かず、`ON CONFLICT` で握りつぶさない（AUDB-2・AUDB-15）。
 /// 重複は `Rejected(AlreadyRegistered)`（AUDB-30）、分類できない失敗は `Unknown`（AUDB-28）。
+/// カウンタの更新と名前の変更も自動 commit の条件付きの 1 文で、state には触れない（AUDB-45・AUDB-9）。
 /// DB の誤りコード・文・値は外へ出さない（AUDB-5・SECR-23）。
 pub struct PgCredentialStore {
     pool: PgPool,
@@ -150,12 +170,24 @@ impl CredentialStore for PgCredentialStore {
     }
     fn update_sign_count(
         &self,
-        _principal: &PrincipalId,
-        _credential_id: &CredentialId,
-        _sign_count: u32,
+        principal: &PrincipalId,
+        credential_id: &CredentialId,
+        sign_count: u32,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
-        // TODO(TASK-606): 実装は #830。成功と読まれる値は返さない。
-        std::future::ready(Err(StoreError::Unknown))
+        // 未知の ID・ほかの本人・進まない値は区別せず `Reused`（THRT-25・PKEY-31）。
+        let pool = self.pool.clone();
+        let cid = credential_id.as_bytes().to_vec();
+        let pid = principal.as_bytes().to_vec();
+        async move {
+            let r = sqlx::query(UPDATE_SIGN_COUNT)
+                .bind(cid)
+                .bind(pid)
+                .bind(i64::from(sign_count))
+                .execute(&pool)
+                .await
+                .map_err(|e| classify_sqlx(&e))?;
+            update_outcome(r.rows_affected(), Rejection::Reused)
+        }
     }
     fn find_principal_by_handle(
         &self,
@@ -175,12 +207,25 @@ impl CredentialStore for PgCredentialStore {
     }
     fn rename_credential(
         &self,
-        _principal: &PrincipalId,
-        _credential_id: &CredentialId,
-        _name: &CredentialName,
+        principal: &PrincipalId,
+        credential_id: &CredentialId,
+        name: &CredentialName,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
-        // TODO(TASK-606): 実装は #830。成功と読まれる値は返さない。
-        std::future::ready(Err(StoreError::Unknown))
+        // 名前は束縛だけで渡し、誤り・ログに出さない（SECR-23）。拒否の種別は仮置き（未決）。
+        let pool = self.pool.clone();
+        let cid = credential_id.as_bytes().to_vec();
+        let pid = principal.as_bytes().to_vec();
+        let name = name.as_str().to_owned();
+        async move {
+            let r = sqlx::query(RENAME)
+                .bind(cid)
+                .bind(pid)
+                .bind(name)
+                .execute(&pool)
+                .await
+                .map_err(|e| classify_sqlx(&e))?;
+            update_outcome(r.rows_affected(), Rejection::AlreadyConsumed)
+        }
     }
     fn register_credential(
         &self,
@@ -236,6 +281,23 @@ mod tests {
             Ok(PrincipalId::new(vec![1; 16]))
         );
         assert_eq!(single_principal(vec![vec![]]), Err(StoreError::Unknown));
+    }
+
+    #[test]
+    fn update_rows_map_to_outcome() {
+        assert_eq!(update_outcome(1, Rejection::Reused), Ok(()));
+        assert_eq!(
+            update_outcome(0, Rejection::Reused),
+            Err(StoreError::Rejected(Rejection::Reused))
+        );
+        assert_eq!(
+            update_outcome(0, Rejection::AlreadyConsumed),
+            Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+        );
+        assert_eq!(
+            update_outcome(2, Rejection::Reused),
+            Err(StoreError::Unknown)
+        );
     }
 
     #[test]
