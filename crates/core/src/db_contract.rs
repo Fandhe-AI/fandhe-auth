@@ -215,6 +215,7 @@
 // TODO(TASK-684): DPOL-37・DPOL-38 の依存の検査の対象に含める（中身は TASK-684 を正とする）。
 
 mod audit;
+mod audit_failure;
 mod auth_code;
 mod credential;
 mod device_request;
@@ -238,6 +239,7 @@ pub use crate::external_login::ExternalRegistration;
 pub use audit::{
     AuditActor, AuditDetail, AuditKind, AuditSource, AuditStore, AuditTarget, NewAuditEntry,
 };
+pub use audit_failure::{FailureAudited, append_failure_audit_after};
 pub use auth_code::{AuthCodeGrantId, AuthCodeStore, AuthCodeValue, NewAuthCode};
 pub use credential::{
     CredentialId, CredentialName, CredentialStore, NewCredential, PrincipalHandle, StoredCredential,
