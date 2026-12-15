@@ -1,7 +1,7 @@
 //! `TokenStore` の PostgreSQL 実装のうち、refresh の回転（AUDB-17）。試験専用で、本番の DB 実装ではない。
 //!
 //! 旧いものの条件付きの消費・新しいものの発行・記録を 1 トランザクションで書く。値は鍵なしの SHA-256 だけで保存する
-//! （SECR-1・SECR-4）。再利用の検知と系列の失効は #780（AUDB-18）まで未充足で、消費済みの再提示は `Unknown` で閉じる。
+//! （SECR-1・SECR-4）。消費済みの再提示は、系列の失効と失効した jti の記録を同じトランザクションで確定して `ReuseDetected` を返す（AUDB-18）。失効の通知は #780 の残り（TASK-602）まで未充足。
 //! 参照実装の合格は組込み先の合格に数えず、AUDB-17 を確定にしない（ACPT-7）。
 
 use std::fmt;
@@ -31,7 +31,8 @@ const TOKENS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS refresh_tokens (\
 const RECORDS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS refresh_change_records (\
     lineage_id bigint NOT NULL REFERENCES refresh_lineages (lineage_id), \
     kind text NOT NULL CHECK (kind IN ('issuance', 'revocation')), \
-    at_ms bigint NOT NULL)";
+    at_ms bigint NOT NULL, \
+    jti bytea)";
 
 const INSERT_LINEAGE: &str = "INSERT INTO refresh_lineages DEFAULT VALUES RETURNING lineage_id";
 const INSERT_TOKEN: &str = "INSERT INTO refresh_tokens \
@@ -48,11 +49,19 @@ const CONSUME: &str = "WITH l AS (SELECT l.lineage_id FROM refresh_lineages l \
     RETURNING t.lineage_id";
 
 /// 0 行だったときの分類専用の読み取り。何も書かない。
-const CLASSIFY_READ: &str =
-    "SELECT consumed_at_ms IS NOT NULL FROM refresh_tokens WHERE refresh_sha256 = $1";
+const CLASSIFY_READ: &str = "SELECT consumed_at_ms IS NOT NULL, lineage_id, jti \
+    FROM refresh_tokens WHERE refresh_sha256 = $1";
 
 const INSERT_RECORD: &str =
     "INSERT INTO refresh_change_records (lineage_id, kind, at_ms) VALUES ($1, $2, $3)";
+
+/// 再利用時の系列の失効。既に失効済みなら 0 行で、時刻を上書きしない。
+const REVOKE_LINEAGE: &str = "UPDATE refresh_lineages SET revoked_at_ms = $2 \
+    WHERE lineage_id = $1 AND revoked_at_ms IS NULL";
+
+/// 失効した jti の記録（AUDB-18）。
+const INSERT_REVOCATION_RECORD: &str = "INSERT INTO refresh_change_records \
+    (lineage_id, kind, at_ms, jti) VALUES ($1, 'revocation', $2, $3)";
 
 /// 表を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
 pub async fn install_token_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
@@ -180,14 +189,10 @@ fn classify_sqlx(e: &sqlx::Error) -> StoreError {
     }
 }
 
-/// 消費が 0 行だったときの結果。消費済みの再提示は #780 まで `Unknown` で閉じる（`Ok` を偽らない）。
-/// それ以外（未知・不一致・期限切れ・系列の失効済み）は区別しない（THRT-25）。
-fn rejection_for(consumed: Option<bool>) -> StoreError {
-    match consumed {
-        // TODO(TASK-594): #780 で再利用の検知と系列の失効を実装する。
-        Some(true) => StoreError::Unknown,
-        _ => StoreError::Rejected(Rejection::Expired),
-    }
+/// 消費が 0 行だったときの拒否。未知・不一致・期限切れ・系列の失効済みは区別しない（THRT-25）。
+/// 消費済みの再提示は呼び出し側が再利用として扱う（AUDB-18）。
+fn uniform_rejection() -> StoreError {
+    StoreError::Rejected(Rejection::Expired)
 }
 
 struct RotateArgs<'a> {
@@ -225,12 +230,16 @@ impl TokenStore for PgTokenStore {
             };
             let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
             // どの誤りでも rollback の完了を待ってから返す。drop だけに任せない。
-            if let Err(e) = rotate_statements(&mut tx, &args).await {
-                let _ = tx.rollback().await;
-                return Err(e);
-            }
+            let outcome = match rotate_statements(&mut tx, &args).await {
+                Ok(o) => o,
+                Err(e) => {
+                    let _ = tx.rollback().await;
+                    return Err(e);
+                }
+            };
+            // 再利用でも失効と記録を commit する（巻き戻さない。AUDB-18）。
             tx.commit().await.map_err(|e| classify_sqlx(&e))?;
-            Ok(RefreshRotationOutcome::Rotated)
+            Ok(outcome)
         }
     }
 }
@@ -239,7 +248,7 @@ impl TokenStore for PgTokenStore {
 async fn rotate_statements(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     a: &RotateArgs<'_>,
-) -> Result<(), StoreError> {
+) -> Result<RefreshRotationOutcome, StoreError> {
     // 文 1: 旧いものの条件付き消費。0 行なら何も書かずに捨てる。
     let lineages: Vec<i64> = sqlx::query_scalar(CONSUME)
         .bind(a.presented)
@@ -250,12 +259,15 @@ async fn rotate_statements(
     let lineage = match lineages.as_slice() {
         [one] => *one,
         [] => {
-            let consumed: Option<bool> = sqlx::query_scalar(CLASSIFY_READ)
+            let row: Option<(bool, i64, Vec<u8>)> = sqlx::query_as(CLASSIFY_READ)
                 .bind(a.presented)
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(|e| classify_sqlx(&e))?;
-            return Err(rejection_for(consumed));
+            return match row {
+                Some((true, lineage, jti)) => revoke_on_reuse(tx, a.now_ms, lineage, &jti).await,
+                _ => Err(uniform_rejection()),
+            };
         }
         _ => return Err(StoreError::Unknown),
     };
@@ -284,7 +296,38 @@ async fn rotate_statements(
             .rows_affected();
         expect_one(n)?;
     }
-    Ok(())
+    Ok(RefreshRotationOutcome::Rotated)
+}
+
+/// 消費済みの提示: 系列を失効し、対象 jti を記録する。新しいものは発行しない（AUDB-18）。
+async fn revoke_on_reuse(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    now_ms: i64,
+    lineage: i64,
+    jti: &[u8],
+) -> Result<RefreshRotationOutcome, StoreError> {
+    let revoked = sqlx::query(REVOKE_LINEAGE)
+        .bind(lineage)
+        .bind(now_ms)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?
+        .rows_affected();
+    // 既に失効済みなら記録は重ねない。
+    if revoked == 1 {
+        let n = sqlx::query(INSERT_REVOCATION_RECORD)
+            .bind(lineage)
+            .bind(now_ms)
+            .bind(jti)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| classify_sqlx(&e))?
+            .rows_affected();
+        expect_one(n)?;
+    } else if revoked != 0 {
+        return Err(StoreError::Unknown);
+    }
+    Ok(RefreshRotationOutcome::ReuseDetected)
 }
 
 #[cfg(test)]
@@ -323,11 +366,11 @@ mod tests {
     }
 
     #[test]
-    fn rejection_is_uniform_and_consumed_is_not_reported_as_success() {
-        let uniform = StoreError::Rejected(Rejection::Expired);
-        assert_eq!(rejection_for(None), uniform);
-        assert_eq!(rejection_for(Some(false)), uniform);
-        assert_eq!(rejection_for(Some(true)), StoreError::Unknown);
+    fn rejection_is_uniform() {
+        assert_eq!(
+            uniform_rejection(),
+            StoreError::Rejected(Rejection::Expired)
+        );
     }
 
     #[test]

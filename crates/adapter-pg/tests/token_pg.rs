@@ -1,5 +1,5 @@
 //! refresh の回転の PostgreSQL 参照実装の確認（TASK-594 2/6。AUDB-17）。Docker が要るので `#[ignore]`。
-//! 参照実装での合格で、組込み先の実装の合格に数えない（ACPT-7）。再利用と系列の失効は #780、失敗の注入は #779。
+//! 参照実装での合格で、組込み先の実装の合格に数えない（ACPT-7）。失効の通知は #780 の残り、失敗の注入は #779。
 
 mod common;
 
@@ -119,6 +119,7 @@ async fn rotation_is_one_transaction_hashed_and_uniformly_rejected() {
         got,
         vec![
             ("refresh_change_records", "at_ms", "bigint"),
+            ("refresh_change_records", "jti", "bytea"),
             ("refresh_change_records", "kind", "text"),
             ("refresh_change_records", "lineage_id", "bigint"),
             ("refresh_lineages", "lineage_id", "bigint"),
@@ -210,14 +211,41 @@ async fn rotation_is_one_transaction_hashed_and_uniformly_rejected() {
         .expect("restore");
     assert_eq!(snapshot(&pool).await, before);
 
-    // (d) 消費済みの再提示は Unknown で、どの表も変わらない（#780 までの暫定）。
-    // TODO(TASK-594): #780 で ReuseDetected と系列の失効に直す。
+    // (d) 消費済みの再提示は ReuseDetected。系列の失効と jti の記録を commit し、新しいものは発行しない。
     assert_eq!(
         store
             .rotate_refresh(both(rotation(&r0, 6, &rand_secret(), 30_000, 200)))
             .await,
-        Err(StoreError::Unknown)
+        Ok(RefreshRotationOutcome::ReuseDetected)
     );
+    let (tokens_after, lineages_after, _) = snapshot(&pool).await;
+    assert_eq!(tokens_after, before.0);
+    assert_eq!(lineages_after, vec![(old.2, Some(200))]);
+    let revoked_jti: Vec<(String, Option<Vec<u8>>)> =
+        sqlx::query_as("SELECT kind, jti FROM refresh_change_records WHERE kind = 'revocation'")
+            .fetch_all(&pool)
+            .await
+            .expect("revocation records");
+    assert_eq!(
+        revoked_jti,
+        vec![("revocation".to_owned(), Some(vec![1u8; 16]))]
+    );
+    // 失効後は、同系列の新しいものでも回転できない。
+    assert_eq!(
+        store
+            .rotate_refresh(both(rotation(&r1, 10, &rand_secret(), 30_000, 300)))
+            .await,
+        REJECTED
+    );
+    // 以降の確認のため、系列の失効と記録を元に戻す。
+    sqlx::query("UPDATE refresh_lineages SET revoked_at_ms = NULL")
+        .execute(&pool)
+        .await
+        .expect("restore");
+    sqlx::query("DELETE FROM refresh_change_records WHERE kind = 'revocation'")
+        .execute(&pool)
+        .await
+        .expect("restore records");
     assert_eq!(snapshot(&pool).await, before);
 
     // (e) 記録に Issuance が無い・未知の種別では Unknown で、どの表も変わらない。
@@ -245,7 +273,7 @@ async fn rotation_is_one_transaction_hashed_and_uniformly_rejected() {
         store
             .rotate_refresh(both(rotation(&r1, 2, &rand_secret(), 30_000, 200)))
             .await,
-        Err(StoreError::Unknown)
+        Err(StoreError::Rejected(Rejection::AlreadyRegistered))
     );
     assert_eq!(snapshot(&pool).await, before);
     assert_eq!(
