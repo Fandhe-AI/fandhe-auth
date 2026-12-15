@@ -122,6 +122,13 @@ impl TokenStore for PreFixShareLockStore {
             }
         }
     }
+
+    fn revoke_refresh_lineage(
+        &self,
+        revocation: Recorded<fandhe_auth_core::db_contract::RefreshLineageRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.seeder.revoke_refresh_lineage(revocation)
+    }
 }
 
 impl RefreshSeed for PreFixShareLockStore {

@@ -201,6 +201,14 @@ impl AuthCodeStore for Unit {
     }
 }
 impl TokenStore for Unit {
+    fn revoke_refresh_lineage(
+        &self,
+        _: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::RefreshLineageRevocation,
+        >,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
     fn rotate_refresh(
         &self,
         _: Recorded<RefreshRotation>,
@@ -841,6 +849,13 @@ fn token_injection_table_has_two_cases_and_unknown_is_a_failure() {
 fn token_reuse_table_has_one_case_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::token::reuse_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
+}
+
+#[test]
+fn token_lineage_revocation_table_has_one_case_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::token::lineage_revocation_cases());
     assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
 }
 

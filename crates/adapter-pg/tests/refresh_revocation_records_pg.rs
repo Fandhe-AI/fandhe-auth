@@ -7,8 +7,8 @@
 
 use fandhe_auth_adapter_pg::{PgTokenStore, ReuseFault, install_token_schema};
 use fandhe_auth_core::db_contract::{
-    NewRefresh, Recorded, RefreshJti, RefreshRotation, RefreshRotationOutcome, StoreError,
-    TokenStore,
+    NewRefresh, Recorded, RefreshJti, RefreshLineageRevocation, RefreshRotation,
+    RefreshRotationOutcome, StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::token::{
     RefreshReuseEffects, RefreshReuseReadBack, RefreshSeed,
@@ -76,6 +76,13 @@ impl TokenStore for Store {
                 None => inner.rotate_refresh(rotation).await,
             }
         }
+    }
+
+    fn revoke_refresh_lineage(
+        &self,
+        revocation: Recorded<RefreshLineageRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.revoke_refresh_lineage(revocation)
     }
 }
 
