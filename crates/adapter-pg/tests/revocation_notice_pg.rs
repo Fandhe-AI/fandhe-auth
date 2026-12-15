@@ -4,6 +4,9 @@
 
 use std::num::NonZeroU32;
 
+mod common;
+use common::rand_secret;
+
 use fandhe_auth_adapter_pg::{
     PgCredentialStore, PgRevocationStore, PgSessionStore, install_revocation_schema,
 };
@@ -89,8 +92,11 @@ async fn revoke_with_notice_happy_paths() {
     // 本人 A: セッション 3 件 × クライアント 2 件、認証手段 1 件、登録 2 件。本人 B: セッション 1 件。
     let (a, b) = (pid(1), pid(2));
     let mut sids = Vec::new();
-    for (i, owner) in [(0, &a), (1, &a), (2, &a), (3, &b)] {
-        let sid = SessionId::new(format!("session-for-test-{i}")).expect("sid");
+    let mut raw_sids = Vec::new();
+    for owner in [&a, &a, &a, &b] {
+        let raw = rand_secret(); // SECR-23: 実行時に生成する
+        let sid = SessionId::new(raw.clone()).expect("sid");
+        raw_sids.push(raw);
         sessions
             .seed_session(&sid, 1, 1, 100_000)
             .await
@@ -138,7 +144,7 @@ async fn revoke_with_notice_happy_paths() {
             .await,
         REJECTED
     );
-    let unknown = SessionId::new("unknown-session-for-test").expect("sid");
+    let unknown = SessionId::new(rand_secret()).expect("sid");
     assert_eq!(
         store
             .revoke_session_with_notice(rec(SessionRevocation::new(unknown, 11)))
@@ -176,7 +182,7 @@ async fn revoke_with_notice_happy_paths() {
     let kept: Option<i64> = sqlx::query_scalar(
         "SELECT revoked_at_ms FROM auth_sessions WHERE session_id_sha256 = sha256(convert_to($1, 'UTF8'))",
     )
-    .bind("session-for-test-1")
+    .bind(&raw_sids[1])
     .fetch_one(&pool)
     .await
     .expect("kept");

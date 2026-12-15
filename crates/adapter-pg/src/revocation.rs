@@ -111,7 +111,8 @@ const REVOKE_AGENT: &str = "UPDATE agent_registrations SET revoked_at_ms = $2 \
 /// 本人の判定専用の読み取り（書いた対象が 0 件のときだけ、同じトランザクションで行う。何も書かない）。
 const PRINCIPAL_KNOWN: &str = "SELECT EXISTS (SELECT 1 FROM principals WHERE principal_id = $1) \
     OR EXISTS (SELECT 1 FROM session_principals WHERE principal_id = $1) \
-    OR EXISTS (SELECT 1 FROM agent_registrations WHERE principal_id = $1)";
+    OR EXISTS (SELECT 1 FROM agent_registrations WHERE principal_id = $1) \
+    OR EXISTS (SELECT 1 FROM credentials WHERE principal_id = $1)";
 
 const INSERT_RECORDS: &str = "INSERT INTO revocation_change_records (operation, kind, at_ms) \
     SELECT $1, k, $2 FROM unnest($3::text[]) AS k";
