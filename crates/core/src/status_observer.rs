@@ -8,8 +8,8 @@
 //!
 //! `probe` と写しを持つ観測器は `probe.rs`（3/10）。
 //!
-//! 作らないもの: 同時実行 1・古さの計算・世代と版の中身・設定の検査・イベントの欄・停止の判定は後の段
-//! （#5689〜#5695）。既定の実装つきのメソッドを置かない（`HOST-23`）。
+//! 作らないもの: 古さの計算・設定の検査・イベントの欄・停止の判定は後の段（#5691〜#5695）。
+//! 世代と版の中身の形は未決で、人が決める。既定の実装つきのメソッドを置かない（`HOST-23`）。
 //!
 //! 状態: module 名・型の名前・置き場は仮称・提案で、人の確認待ち。crate 内にとどめる（`pub(crate)`）。
 //! この型があることは `RVPG-62`・`AVLB-39` を満たしたことを意味しない（CG-2・`ACPT-7`）。
@@ -38,7 +38,7 @@ pub(crate) enum PendingNotices {
     Unknown,
 }
 
-/// 失効の世代。中身の形は未決で 5/10 で決める（仮の `u64`）。
+/// 失効の世代。中身の形は未決で人が決める（仮の `u64`。TODO(#5685)）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RevocationGeneration(u64);
 
@@ -48,7 +48,7 @@ impl RevocationGeneration {
     }
 }
 
-/// 最後に反映した版。中身の形は未決で 5/10 で決める（仮の `u64`）。
+/// 最後に反映した版。中身の形は未決で人が決める（仮の `u64`。TODO(#5685)）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct AppliedVersion(u64);
 
@@ -288,6 +288,8 @@ pub(crate) trait AuthStatusObserver: Send + Sync {
 
 mod probe;
 
+#[cfg(test)]
+mod observe_tests;
 #[cfg(test)]
 mod probe_tests;
 #[cfg(test)]
