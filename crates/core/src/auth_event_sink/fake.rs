@@ -138,7 +138,9 @@ mod tests {
         [
             AuthEvent::Rejected {},
             AuthEvent::TotpRejected {},
-            AuthEvent::IssuanceHaltStarted {},
+            AuthEvent::IssuanceHaltStarted {
+                detail: crate::auth_event_sink::HaltEventDetail::sample(),
+            },
         ]
     }
 
