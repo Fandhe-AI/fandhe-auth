@@ -521,9 +521,9 @@ mod tests {
 
     #[test]
     fn presented_id_is_derived_hex_digest() {
-        let v = crate::test_util::rand_secret();
-        let a = PresentedSession::new(SecretString::new(v.clone())).expect("p");
-        let b = PresentedSession::new(SecretString::new(v.clone())).expect("p");
+        let v = SecretString::new(crate::test_util::rand_secret());
+        let a = PresentedSession::new(SecretString::new(v.expose().to_owned())).expect("p");
+        let b = PresentedSession::new(SecretString::new(v.expose().to_owned())).expect("p");
         let c =
             PresentedSession::new(SecretString::new(crate::test_util::rand_secret())).expect("p");
         let (ia, ib, ic) = (
@@ -539,7 +539,7 @@ mod tests {
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         );
-        assert!(ia.expose() != v);
+        assert!(ia.expose() != v.expose());
         assert_eq!(session_id_sha256(&ia).len(), 32);
     }
 

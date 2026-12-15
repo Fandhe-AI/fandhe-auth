@@ -170,13 +170,16 @@ async fn authenticate_session_in_one_statement() {
     );
 
     // 平文（生・16 進）が DB に無い（SESS-2・AAUD-30）。
-    for needle in [v.expose().to_owned(), id.expose().to_owned()] {
+    for needle in [
+        SecretString::new(v.expose().to_owned()),
+        SecretString::new(id.expose().to_owned()),
+    ] {
         let leaked: i64 = sqlx::query_scalar(concat!(
             "SELECT count(*) FROM auth_sessions a ",
             "WHERE position(convert_to($1, 'UTF8') IN a.session_id_sha256) > 0 ",
             "OR position($1 IN a::text) > 0"
         ))
-        .bind(&needle)
+        .bind(needle.expose())
         .fetch_one(&pool)
         .await
         .expect("leak");
