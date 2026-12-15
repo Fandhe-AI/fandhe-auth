@@ -1,6 +1,6 @@
 //! 失敗の監査を業務の単位の後に書く口（TASK-601 1/4。AUDB-26）。
 //!
-//! 名前・型・操作の形はすべて仮称で人の確認待ち（ACPT-7）。3 種の種類と書き手は crate 内の `audit_writer` に置いた（#859）。契約テストは `fandhe-auth-db-tests` の `contract::audit::failure_cases`（#860）。範囲外: 変異 M23-1（#861）。
+//! 名前・型・操作の形はすべて仮称で人の確認待ち（ACPT-7）。3 種の種類と書き手は crate 内の `audit_writer` に置いた（#859）。契約テストは `fandhe-auth-db-tests` の `contract::audit::failure_cases`（#860）。変異 M23-1 は同 crate の `tests/mutation/audit_failure_m23_1.rs`（#861）。
 //! 口を置いただけで AUDB-26 を満たしたことにはならず、満たすかは DB ごとの実装（組込み先）と契約テストで確かめる。
 
 use std::future::Future;

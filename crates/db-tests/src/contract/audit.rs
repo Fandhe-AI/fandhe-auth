@@ -570,7 +570,7 @@ const MIXED_KIND: AuditKind = match AuditKind::new("adb_failure_mixed") {
 };
 
 /// 失敗の監査のケース表。[0] 業務の巻き戻し 100 回 [1] 期限切れ 100 回 [2] 確定と巻き戻しの混在で成功の数が一致（AUDB-26。id は仮称で人の確認待ち）。
-/// 0 件を合格と読まない（AUDB-6）。変異 M23-1 の検知は TASK-601 4/4（#861）。
+/// 0 件を合格と読まない（AUDB-6）。変異 M23-1 の検知は `tests/mutation/audit_failure_m23_1.rs`（TASK-601 4/4）。
 pub fn failure_cases<S>() -> Vec<Case<S>>
 where
     S: AuditStore + AuditReadBack + AuditBusinessUnit + AuditBusinessReadBack,
