@@ -238,6 +238,7 @@ fn expiry_boundary<S: PendingAuthzStore>(store: &S) -> CaseFuture<'_> {
 }
 
 /// OPRV-24: 全体の上限 C まで保存でき、C+1 件目は `CapacityReached` で行が増えない。再開で枠が空く。
+/// 上限到達中の同じ鍵は `AlreadyRegistered`。
 /// 64 本の同時の保存を上限 C で流すと、成功はちょうど C 件、残りは `CapacityReached`。
 fn capacity<S: PendingAuthzStore>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
@@ -264,6 +265,12 @@ fn capacity<S: PendingAuthzStore>(store: &S) -> CaseFuture<'_> {
             Ok(None)
         ) {
             return Err("rejected hold left a row".to_owned());
+        }
+        // 上限に達している間の同じ鍵は、上限でなく AlreadyRegistered（同じ鍵の判定が先）。
+        let dup = new_pending(&salt, "cap", 0, false, CREATED, EXPIRES)?;
+        let r = store.hold_pending_authz(&dup, cap(CAP)).await;
+        if !is_rej(&r, Rejection::AlreadyRegistered) {
+            return Err("same key at capacity not rejected as AlreadyRegistered".to_owned());
         }
         if !matches!(
             store

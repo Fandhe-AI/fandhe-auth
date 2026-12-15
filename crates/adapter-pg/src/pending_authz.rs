@@ -41,6 +41,9 @@ const INSERT_IF_ROOM: &str = "INSERT INTO pending_authz_requests (key_sha256, cl
     $9::text[], $10::bigint, $11::bigint \
     WHERE (SELECT count(*) FROM pending_authz_requests) < $12::bigint";
 
+/// 挿入が 0 行だったときだけ、同じ鍵の行の有無を同じトランザクション（ロック下）で読む。
+const KEY_EXISTS: &str = "SELECT 1 FROM pending_authz_requests WHERE key_sha256 = $1";
+
 const FIND: &str = "SELECT client_id, redirect_uri, pkce_s256, scope, nonce, state, max_age_s, prompt, \
     created_at_ms, expires_at_ms FROM pending_authz_requests WHERE key_sha256 = $1";
 
@@ -101,11 +104,13 @@ fn classify_sqlx(e: &sqlx::Error) -> StoreError {
     }
 }
 
-/// 挿入の行数から契約の結果へ。0 行は上限、1 行だけが成功。
-fn hold_outcome(rows: u64) -> Result<(), StoreError> {
-    match rows {
-        1 => Ok(()),
-        0 => Err(StoreError::Rejected(Rejection::CapacityReached)),
+/// 挿入の行数と同じ鍵の有無から契約の結果へ。1 行だけが成功。
+/// 0 行は、同じ鍵があれば `AlreadyRegistered`、無ければ上限（同じ鍵の判定を上限より先にする。契約の優先順位）。
+fn hold_outcome(rows: u64, key_exists: bool) -> Result<(), StoreError> {
+    match (rows, key_exists) {
+        (1, _) => Ok(()),
+        (0, true) => Err(StoreError::Rejected(Rejection::AlreadyRegistered)),
+        (0, false) => Err(StoreError::Rejected(Rejection::CapacityReached)),
         _ => Err(StoreError::Unknown),
     }
 }
@@ -174,6 +179,7 @@ impl PendingAuthzStore for PgPendingAuthzStore {
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
         let pool = self.pool.clone();
         let hash = key_sha256(pending.key());
+        let hash_again = hash.clone();
         let r = pending.request();
         let client = r.client().as_bytes().to_vec();
         let uri = r.redirect_uri().as_str().to_owned();
@@ -207,10 +213,22 @@ impl PendingAuthzStore for PgPendingAuthzStore {
                 .bind(limit)
                 .execute(&mut *tx)
                 .await;
-            match inserted
-                .map_err(|e| classify_sqlx(&e))
-                .and_then(|r| hold_outcome(r.rows_affected()))
-            {
+            let outcome = match inserted {
+                Err(e) => Err(classify_sqlx(&e)),
+                Ok(r) if r.rows_affected() == 0 => {
+                    // 0 行は上限か同じ鍵。ロック下の同じトランザクションで鍵の有無を読んで分ける。
+                    match sqlx::query(KEY_EXISTS)
+                        .bind(hash_again)
+                        .fetch_optional(&mut *tx)
+                        .await
+                    {
+                        Ok(row) => hold_outcome(0, row.is_some()),
+                        Err(e) => Err(classify_sqlx(&e)),
+                    }
+                }
+                Ok(r) => hold_outcome(r.rows_affected(), false),
+            };
+            match outcome {
                 Ok(()) => tx.commit().await.map_err(|_| StoreError::Unknown),
                 Err(e) => {
                     let _ = tx.rollback().await;
@@ -295,12 +313,17 @@ mod tests {
 
     #[test]
     fn hold_rows_map_to_outcomes() {
-        assert_eq!(hold_outcome(1), Ok(()));
+        assert_eq!(hold_outcome(1, false), Ok(()));
         assert_eq!(
-            hold_outcome(0),
+            hold_outcome(0, false),
             Err(StoreError::Rejected(Rejection::CapacityReached))
         );
-        assert_eq!(hold_outcome(2), Err(StoreError::Unknown));
+        // 上限到達中でも同じ鍵は AlreadyRegistered（同じ鍵の判定が先）。
+        assert_eq!(
+            hold_outcome(0, true),
+            Err(StoreError::Rejected(Rejection::AlreadyRegistered))
+        );
+        assert_eq!(hold_outcome(2, false), Err(StoreError::Unknown));
     }
 
     #[test]

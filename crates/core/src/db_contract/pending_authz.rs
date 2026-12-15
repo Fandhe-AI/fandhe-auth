@@ -355,6 +355,7 @@ pub trait PendingAuthzStore: Send + Sync {
     /// - 数えることと挿入を 1 つの原子的な単位で行う。保存済みの行数（期限切れで未掃除の行を含む）が `capacity` 以上なら
     ///   保存せず [`Rejection::CapacityReached`](super::Rejection::CapacityReached) で拒否し、行は増えない。
     /// - 同じ鍵の行があれば上書きせず [`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered)。
+    ///   上限に達していても同じ鍵なら `AlreadyRegistered`（同じ鍵の判定を上限の判定より先にする）。
     /// - 送信元ごとの計数は組込み先の前段の担当で、この操作に含めない（THRT-26）。前段の制限が無い構成を本体の要求を満たす構成と読まない。
     ///
     /// 型は原子性を縛れない。実装（組込み先）の義務で、契約テストで確かめる。
