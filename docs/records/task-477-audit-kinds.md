@@ -361,5 +361,5 @@ pin `287e549` の原文で照合した。#851 が区別の根拠に引く `AAUD-
 - 書く経路の結線と、状態変更と同じ単位で書くこと（`HOST-11`・`AAUD-9`・`AUDB-52`）: `TASK-480` ほか。経路の選び方は人が決める。
 - `login_start_unknown_handle` と `auth_rejected:unknown_handle` の関係: `TASK-210`。
 - 応答の統一: `TASK-473`。
-- `crates/core/src/lib.rs` の `expect(dead_code)` の reason が古い（結線するときに直す）。
+- `crates/core/src/lib.rs` の `expect(dead_code)` の reason が古い（書く経路を結線する `TASK-480` ほかで直す）。
 - 人が決める点: 前の節の未決（名前・公開範囲・区分 C・`AuditEvent::new` の道を絞るか・`session_revoked` の境目）。
