@@ -125,8 +125,33 @@ impl PrincipalScopeSeed for Store {
             Ok(())
         }
     }
+
+    fn revoke_session_mark_only(
+        &self,
+        fx: &PrincipalScopeFixture,
+        who: usize,
+        slot: usize,
+        at_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        async move {
+            // 平文のセッション値は DB へ送らず、SHA-256 だけを渡す（SECR-16）。
+            let h = sha256(fx.sessions(who)[slot].expose());
+            let done = sqlx::query(MARK_SESSION_ONLY)
+                .bind(&h)
+                .bind(at_ms)
+                .execute(&self.pool)
+                .await
+                .map_err(|_| StoreError::Unknown)?;
+            if done.rows_affected() == 1 {
+                Ok(())
+            } else {
+                Err(StoreError::Unknown)
+            }
+        }
+    }
 }
 
+const MARK_SESSION_ONLY: &str = "UPDATE auth_sessions SET revoked_at_ms = $2 WHERE session_id_sha256 = $1 AND revoked_at_ms IS NULL";
 const SESSION_REVOKED: &str =
     "SELECT revoked_at_ms IS NOT NULL FROM auth_sessions WHERE session_id_sha256 = $1";
 const AGENT_REVOKED: &str =

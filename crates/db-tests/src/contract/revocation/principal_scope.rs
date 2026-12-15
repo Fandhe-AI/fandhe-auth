@@ -111,6 +111,15 @@ pub trait PrincipalScopeSeed: Send + Sync {
         &self,
         fixture: &PrincipalScopeFixture,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// セッション `slot`（0・1）の失効の印だけを立て、系列は変えない（契約の操作では作れない「持ち主だけ失効済み」の準備。AUDB-47）。
+    fn revoke_session_mark_only(
+        &self,
+        fixture: &PrincipalScopeFixture,
+        who: usize,
+        slot: usize,
+        at_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
 }
 
 /// 試験専用の読み返し（仮称・観測専用）。既定の実装は置かない（HOST-23）。
@@ -342,7 +351,7 @@ fn principal_sessions_lineages<S: RevocationStore + PrincipalScopeSeed + Princip
     })
 }
 
-/// 持ち主のセッションが先に失効していても、本人単位の失効が系列を取りこぼさない。
+/// 持ち主のセッションだけが先に失効していて系列が未失効でも、本人単位の失効が系列を取りこぼさない。
 fn revoked_owner_lineage<S: RevocationStore + PrincipalScopeSeed + PrincipalScopeReadBack>(
     store: &S,
 ) -> CaseFuture<'_> {
@@ -350,10 +359,15 @@ fn revoked_owner_lineage<S: RevocationStore + PrincipalScopeSeed + PrincipalScop
         for n in 0..ATTEMPTS {
             let label = format!("revoked-owner-lineage attempt {n}");
             let fx = setup(store, 2001 + n, &label).await?;
-            let s = SessionRevocation::new(fx.sessions(0)[1].clone(), fx.at_ms());
-            if store.revoke_session_with_notice(rec(s)).await != Ok(()) {
-                return Err(format!("{label}: session revoke failed"));
-            }
+            store
+                .revoke_session_mark_only(&fx, 0, 1, fx.at_ms())
+                .await
+                .map_err(|_| format!("{label}: prepare failed"))?;
+            let pre = PrincipalScopeMarks {
+                sessions: [false, true],
+                ..PrincipalScopeMarks::default()
+            };
+            expect_state(store, &fx, &format!("{label} pre"), only_a(pre)).await?;
             let r = PrincipalRevocation::new(fx.principal(0).clone(), fx.at_ms() + 1);
             if store.revoke_principal_with_notice(rec(r)).await != Ok(()) {
                 return Err(format!("{label}: revoke failed"));
@@ -364,7 +378,7 @@ fn revoked_owner_lineage<S: RevocationStore + PrincipalScopeSeed + PrincipalScop
     })
 }
 
-/// 残すセッションが先に失効していたら、それは残す対象にならず、その系列も失効する。
+/// 残すセッションだけが先に失効していて系列が未失効なら、それは残す対象にならず、その系列も失効する。
 fn revoked_keep_lineage<S: RevocationStore + PrincipalScopeSeed + PrincipalScopeReadBack>(
     store: &S,
 ) -> CaseFuture<'_> {
@@ -372,10 +386,15 @@ fn revoked_keep_lineage<S: RevocationStore + PrincipalScopeSeed + PrincipalScope
         for n in 0..ATTEMPTS {
             let label = format!("revoked-keep-lineage attempt {n}");
             let fx = setup(store, 3001 + n, &label).await?;
-            let s = SessionRevocation::new(fx.sessions(0)[0].clone(), fx.at_ms());
-            if store.revoke_session_with_notice(rec(s)).await != Ok(()) {
-                return Err(format!("{label}: session revoke failed"));
-            }
+            store
+                .revoke_session_mark_only(&fx, 0, 0, fx.at_ms())
+                .await
+                .map_err(|_| format!("{label}: prepare failed"))?;
+            let pre = PrincipalScopeMarks {
+                sessions: [true, false],
+                ..PrincipalScopeMarks::default()
+            };
+            expect_state(store, &fx, &format!("{label} pre"), only_a(pre)).await?;
             let r = PrincipalSessionsRevocation::new(
                 fx.principal(0).clone(),
                 Some(fx.sessions(0)[0].clone()),

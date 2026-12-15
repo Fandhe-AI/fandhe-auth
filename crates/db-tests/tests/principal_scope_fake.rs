@@ -299,6 +299,29 @@ impl PrincipalScopeSeed for Fake {
         })();
         ready(res)
     }
+    fn revoke_session_mark_only(
+        &self,
+        fx: &PrincipalScopeFixture,
+        who: usize,
+        slot: usize,
+        _at_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(self.mark_session_only(&fx.sessions(who)[slot]))
+    }
+}
+
+impl Fake {
+    fn mark_session_only(&self, id: &SessionId) -> Result<(), StoreError> {
+        let k = key(id);
+        let mut s = self.state.lock().map_err(|_| StoreError::Unknown)?;
+        match s.sessions.iter_mut().find(|e| e.1 == k) {
+            Some(e) => {
+                e.2 = true;
+                Ok(())
+            }
+            None => Err(StoreError::Unknown),
+        }
+    }
 }
 
 impl PrincipalScopeReadBack for Fake {
