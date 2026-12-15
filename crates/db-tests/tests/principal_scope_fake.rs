@@ -46,6 +46,8 @@ enum Mode {
     KeepLineage,
     /// (n4) 失効済みの持ち主の系列を飛ばす。
     SkipRevokedOwner,
+    /// (n5) 失効済みの `keep_session` の系列を残す。
+    KeepRevokedLineage,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -124,7 +126,9 @@ impl Fake {
                     if mode == Mode::SkipRevokedOwner && was_revoked.contains(&k) {
                         false
                     } else {
-                        mode == Mode::KeepLineage || Some(k) != keep
+                        mode == Mode::KeepLineage
+                            || Some(k) != keep
+                            || (mode != Mode::KeepRevokedLineage && was_revoked.contains(&k))
                     }
                 }
                 Owner::Agent(_) => with_agents,
@@ -283,13 +287,13 @@ fn failed_ids(r: &Report) -> Vec<&'static str> {
 #[test]
 fn correct_fake_passes_every_case() {
     let r = run(Mode::Correct);
-    assert_eq!((r.executed(), r.failed()), (3, 0));
+    assert_eq!((r.executed(), r.failed()), (4, 0));
 }
 
 #[test]
 fn no_lineages_is_caught() {
     let r = run(Mode::NoLineages);
-    assert_eq!(r.failed(), 3);
+    assert_eq!(r.failed(), 4);
 }
 
 #[test]
@@ -308,5 +312,13 @@ fn keep_session_lineage_is_caught() {
 #[test]
 fn skipped_revoked_owner_lineage_is_caught() {
     let r = run(Mode::SkipRevokedOwner);
-    assert_eq!(failed_ids(&r), vec!["AUDB-47/revoked-owner-lineage"]);
+    let failed = failed_ids(&r);
+    assert!(failed.contains(&"AUDB-47/revoked-owner-lineage"));
+    assert!(!failed.contains(&"AUDB-47/principal-sessions-lineages"));
+}
+
+#[test]
+fn revoked_keep_session_lineage_is_caught() {
+    let r = run(Mode::KeepRevokedLineage);
+    assert_eq!(failed_ids(&r), vec!["AUDB-47/revoked-keep-lineage"]);
 }

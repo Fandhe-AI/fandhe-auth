@@ -132,6 +132,10 @@ pub fn principal_scope_cases<S: RevocationStore + PrincipalScopeSeed + Principal
             id: "AUDB-47/revoked-owner-lineage",
             run: revoked_owner_lineage::<S>,
         },
+        Case {
+            id: "AUDB-47/revoked-keep-lineage",
+            run: revoked_keep_lineage::<S>,
+        },
     ]
 }
 
@@ -333,6 +337,38 @@ fn revoked_owner_lineage<S: RevocationStore + PrincipalScopeSeed + PrincipalScop
                 return Err(format!("{label}: revoke failed"));
             }
             expect_state(store, &fx, &label, only_a(all(true))).await?;
+        }
+        Ok(())
+    })
+}
+
+/// 残すセッションが先に失効していたら、それは残す対象にならず、その系列も失効する。
+fn revoked_keep_lineage<S: RevocationStore + PrincipalScopeSeed + PrincipalScopeReadBack>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for n in 0..ATTEMPTS {
+            let label = format!("revoked-keep-lineage attempt {n}");
+            let fx = setup(store, 3001 + n, &label).await?;
+            let s = SessionRevocation::new(fx.sessions(0)[0].clone(), fx.at_ms());
+            if store.revoke_session_with_notice(rec(s)).await != Ok(()) {
+                return Err(format!("{label}: session revoke failed"));
+            }
+            let r = PrincipalSessionsRevocation::new(
+                fx.principal(0).clone(),
+                Some(fx.sessions(0)[0].clone()),
+                fx.at_ms() + 1,
+            );
+            if store.revoke_principal_sessions_with_notice(rec(r)).await != Ok(()) {
+                return Err(format!("{label}: revoke failed"));
+            }
+            let a = PrincipalScopeMarks {
+                sessions: [true, true],
+                agent: false,
+                session_lineages: [true, true],
+                agent_lineage: false,
+            };
+            expect_state(store, &fx, &label, only_a(a)).await?;
         }
         Ok(())
     })

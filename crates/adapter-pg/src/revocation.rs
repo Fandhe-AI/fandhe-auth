@@ -92,12 +92,14 @@ const REVOKE_PRINCIPAL_LINEAGES: &str = "UPDATE refresh_lineages l SET revoked_a
     o.session_row_id IN (SELECT session_row_id FROM session_principals WHERE principal_id = $1) \
     OR o.agent_registration_id IN (SELECT registration_id FROM agent_registrations WHERE principal_id = $1)) \
     RETURNING l.lineage_id";
-/// `keep` のセッション以外の、本人のセッションに属する未失効の系列だけ（登録の系列は変えない）。
+/// 本人の未失効の `keep` のセッション以外のセッションに属する未失効の系列だけ（登録の系列は変えない）。
+/// 失効済みの `keep` は残す対象にならず、その系列も失効させる。
 const REVOKE_OTHER_SESSION_LINEAGES: &str = "UPDATE refresh_lineages l SET revoked_at_ms = $2 \
     FROM refresh_lineage_owners o \
     WHERE o.lineage_id = l.lineage_id AND l.revoked_at_ms IS NULL AND o.session_row_id IN (\
     SELECT p.session_row_id FROM session_principals p JOIN auth_sessions s ON s.row_id = p.session_row_id \
-    WHERE p.principal_id = $1 AND ($3::bytea IS NULL OR s.session_id_sha256 <> $3::bytea)) \
+    WHERE p.principal_id = $1 AND ($3::bytea IS NULL \
+    OR NOT (s.session_id_sha256 = $3::bytea AND s.revoked_at_ms IS NULL))) \
     RETURNING l.lineage_id";
 /// 失効した系列の jti の全件の記録（AUDB-18 と同じ単位）。
 const INSERT_LINEAGE_REVOCATION_RECORDS: &str = "INSERT INTO refresh_change_records \

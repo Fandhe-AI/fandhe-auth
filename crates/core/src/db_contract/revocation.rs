@@ -451,7 +451,9 @@ pub trait RevocationStore: Send + Sync {
     /// - 結果: 対象が 0 件（2 回目の呼び出しを含む）でも `Ok(())` で通知を二重にしない。
     ///   未知の本人は [`StoreError::Rejected`]（仮置き）で、行も記録も通知も変えない。
     /// - 系列（TASK-608 3/8）: `keep_session` 以外の本人のセッションに属する系列も同じ操作で失効させる（`jti` の記録も同じ単位）。
-    ///   `keep_session` の系列と、登録に属する系列は変えない。結び付きの持ち方は実装に委ね、未決。
+    ///   通知は新しく失効した系列ごとに 1 件（数え方は仮置き。TASK-608 4/8）で、`keep_session` の系列の分は 0 件。
+    ///   本人の未失効の `keep_session` の系列と、登録に属する系列は変えない。`keep_session` が失効済みなら残す対象にならず、その系列も失効させる。
+    ///   結び付きの持ち方は実装に委ね、未決。
     /// - 一覧（`SessionStore::list_principal_sessions`）の結果をこの操作の入力にしない（AUDB-2）。
     /// - 原子性・`jti`・時刻・誤りは [`Self::revoke_session_with_notice`] と同じ。
     ///
