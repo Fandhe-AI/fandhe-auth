@@ -217,7 +217,8 @@ type AttemptFuture<'a> = Pin<Box<dyn Future<Output = (usize, ConsumeAttempt)> + 
 /// 全てのプロセス × 接続の呼び出しを同時に poll し、プロセスごとに数える。
 ///
 /// `op(store, proc_no, conn_no)` が 1 回の消費の呼び出しを返す。プロセスの数か `per_process` が 0 のときは
-/// 空の集計を合格にせず、`failed` に 1 件数える（AUDB-6）。本物の接続の並行は実装側の接続プールが担う。
+/// 空の集計を合格にせず、`failed` に 1 件数える（AUDB-6）。`processes` が `PROCESSES` 個を超えるときも実行せず、同じく
+/// `failed` に 1 件数える。本物の接続の並行は実装側の接続プールが担う。
 pub async fn race_consume_once<S: Sync>(
     processes: &[&S],
     per_process: usize,

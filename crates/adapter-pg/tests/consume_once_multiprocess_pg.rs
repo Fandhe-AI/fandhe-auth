@@ -47,6 +47,23 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
+/// hex を直接 `SecretString` へ復号する（SECR-10・SECR-22）。途中の `Vec<u8>`・`String` を作らず、
+/// 容量を先に確保して再確保（ゼロ化されない複製）を避ける。ASCII 以外・不正な hex は固定の文言で `None`。
+fn unhex_secret(s: &str) -> Option<SecretString> {
+    if s.is_empty() || !s.len().is_multiple_of(2) || !s.is_ascii() {
+        return None;
+    }
+    let mut out = String::with_capacity(s.len() / 2);
+    for i in (0..s.len()).step_by(2) {
+        let b = u8::from_str_radix(&s[i..i + 2], 16).ok()?;
+        if !b.is_ascii() {
+            return None;
+        }
+        out.push(char::from(b));
+    }
+    Some(SecretString::new(out))
+}
+
 /// 子の集計の行。2/8 で子の結果を親が取り込む入口。
 fn format_tally_line(proc_no: usize, t: &ConsumeOnceTally) -> String {
     format!(
@@ -115,7 +132,7 @@ fn consume_once_child() {
         String::from_utf8(bytes).unwrap_or_else(|_| panic!("child config: utf8"))
     };
     let (host, user, dbname) = (text(0), text(2), text(3));
-    let password = SecretString::new(text(4));
+    let password = unhex_secret(f[4]).unwrap_or_else(|| panic!("child config: password"));
     let port: u16 = f[1].parse().expect("port");
     let proc_no: usize = f[5].parse().expect("proc");
     let conns: u32 = f[6].parse().expect("connections");
