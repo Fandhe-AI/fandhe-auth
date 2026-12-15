@@ -1,17 +1,18 @@
-//! 同時交換と再提示の契約ケースを PostgreSQL 参照実装に流す（TASK-589 5/8。ADB-3・AUDB-10）。Docker が要るので `#[ignore]`。
-//! 参照実装での合格で、組込み先の実装の合格・`AUDB-10` の確定の範囲の拡大に数えない（ACPT-7）。
+//! 同時交換と再提示（TASK-589 5/8。AUDB-10）、セッションの失効後と書き込み直前の失効（6/8。AUDB-11）の契約ケースを
+//! PostgreSQL 参照実装に流す（ADB-3）。Docker が要るので `#[ignore]`。
+//! 参照実装での合格で、組込み先の実装の合格・`AUDB-10`・`AUDB-11` の確定の範囲の拡大に数えない（ACPT-7）。
 //! 契約ケースは戻り値と試験専用の読み出しだけを見る。行数の確認はここだけが持つ。
 
 use fandhe_auth_adapter_pg::{
     PgAuthCodeStore, PgSessionStore, install_auth_code_schema, install_session_schema,
 };
 use fandhe_auth_core::db_contract::{
-    AuthCodeGrantId, AuthCodeStore, AuthCodeValue, IssuedTokenSet, NewAuthCode, SessionId,
-    StoreError,
+    AuthCodeGrantId, AuthCodeStore, AuthCodeValue, IssuedTokenSet, NewAuthCode, Recorded,
+    Rejection, SessionId, SessionOriginRevocation, SessionRevocation, SessionStore, StoreError,
 };
 use fandhe_auth_db_tests::contract::{
     self,
-    auth_code::{AuthCodeIssuedReadBack, IssuedCounts},
+    auth_code::{AuthCodeIssuedReadBack, AuthCodePausedExchange, ExchangePause, IssuedCounts},
     session::SessionExpirySeed,
 };
 use fandhe_auth_db_tests::runner::run_cases;
@@ -73,6 +74,62 @@ impl SessionExpirySeed for Store {
     }
 }
 
+impl SessionStore for Store {
+    fn touch_session(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.sessions.touch_session(id, now_ms)
+    }
+
+    fn revoke_session(
+        &self,
+        revocation: Recorded<SessionRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.sessions.revoke_session(revocation)
+    }
+
+    fn revoke_sessions_by_connection(
+        &self,
+        revocation: Recorded<SessionOriginRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.sessions.revoke_sessions_by_connection(revocation)
+    }
+}
+
+/// 交換の条件の読み 1 回（自動 commit。トランザクションもロックも張らない）。
+const READ_LIVE: &str = "SELECT count(*) FROM auth_codes c \
+    JOIN auth_sessions s ON s.session_id_sha256 = c.session_id_sha256 \
+    WHERE c.code_sha256 = $1 AND c.consumed = FALSE AND $2 < c.expires_at_ms \
+    AND s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms";
+
+impl AuthCodePausedExchange for Store {
+    fn exchange_auth_code_paused(
+        &self,
+        code: &AuthCodeValue,
+        now_ms: i64,
+        issued: &IssuedTokenSet,
+        pause: &ExchangePause,
+    ) -> impl Future<Output = Result<AuthCodeGrantId, StoreError>> + Send {
+        let hash = sha256(code.secret().expose());
+        async move {
+            let live: i64 = sqlx::query_scalar(READ_LIVE)
+                .bind(hash)
+                .bind(now_ms)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(|_| StoreError::Unknown)?;
+            pause.arrive();
+            pause.released().await;
+            if live == 0 {
+                return Err(StoreError::Rejected(Rejection::Expired));
+            }
+            self.codes.exchange_auth_code(code, now_ms, issued).await
+        }
+    }
+}
+
 /// refresh と jti は同じ行・同じ失効の列なので、2 つの件数は同じ値になる（仮置きの表の形）。
 const COUNT: &str = "SELECT count(*), count(*) FILTER (WHERE revoked_at_ms IS NULL) \
     FROM auth_code_issued_tokens WHERE code_sha256 = $1";
@@ -109,9 +166,8 @@ fn sha256(s: &str) -> Vec<u8> {
         .to_vec()
 }
 
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires docker (dev/postgres); run via make it-db"]
-async fn concurrent_exchange_and_replay_leave_no_live_issued_tokens() {
+/// 起動して接続し、表を作る。接続数は並列数に合わせる。
+async fn start() -> (fandhe_auth_it_harness::RunningHarness, PgPool) {
     let db = Database::new(DatabaseConfig::new());
     let handle = db.endpoint_handle();
     let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
@@ -131,6 +187,13 @@ async fn concurrent_exchange_and_replay_leave_no_live_issued_tokens() {
         .expect("connect");
     install_session_schema(&pool).await.expect("session schema");
     install_auth_code_schema(&pool).await.expect("schema");
+    (running, pool)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn concurrent_exchange_and_replay_leave_no_live_issued_tokens() {
+    let (running, pool) = start().await;
 
     let report = run_cases(
         "adapter-pg",
@@ -164,6 +227,55 @@ async fn concurrent_exchange_and_replay_leave_no_live_issued_tokens() {
     .await
     .expect("live count");
     assert_eq!(live, 0);
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn revoked_or_paused_session_exchange_issues_nothing() {
+    let (running, pool) = start().await;
+
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::auth_code::session_validity_cases(),
+    )
+    .await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (2, 0));
+
+    // 対象 200・対照 200。拒否されたコードは変わらず、発行物は対照の分だけ。
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_codes")
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(total, 400);
+    let unconsumed: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM auth_codes WHERE consumed = FALSE")
+            .fetch_one(&pool)
+            .await
+            .expect("unconsumed count");
+    assert_eq!(unconsumed, 200);
+    let issued: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_code_issued_tokens")
+        .fetch_one(&pool)
+        .await
+        .expect("issued count");
+    assert_eq!(issued, 200);
+    let live: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM auth_code_issued_tokens WHERE revoked_at_ms IS NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("live count");
+    assert_eq!(live, 200);
+    let revoked: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM auth_sessions WHERE revoked_at_ms IS NOT NULL")
+            .fetch_one(&pool)
+            .await
+            .expect("revoked count");
+    assert_eq!(revoked, 200);
 
     pool.close().await;
     running.stop().expect("stops");

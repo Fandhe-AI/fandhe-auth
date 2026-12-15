@@ -16,7 +16,9 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_core::signing_alg::SigningAlg;
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::contract::audit::{AuditReadBack, ReadBackAuditEntry};
-use fandhe_auth_db_tests::contract::auth_code::{AuthCodeIssuedReadBack, IssuedCounts};
+use fandhe_auth_db_tests::contract::auth_code::{
+    AuthCodeIssuedReadBack, AuthCodePausedExchange, ExchangePause, IssuedCounts,
+};
 use fandhe_auth_db_tests::contract::invitation::{
     InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed, RedeemInjection,
     RedemptionEffects,
@@ -245,6 +247,17 @@ impl SessionPausedTouch for Unit {
         _now_ms: i64,
         _pause: &TouchPause,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl AuthCodePausedExchange for Unit {
+    fn exchange_auth_code_paused(
+        &self,
+        _code: &AuthCodeValue,
+        _now_ms: i64,
+        _issued: &IssuedTokenSet,
+        _pause: &ExchangePause,
+    ) -> impl std::future::Future<Output = Result<AuthCodeGrantId, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
@@ -601,6 +614,13 @@ fn session_revocation_race_table_has_three_cases_and_unknown_is_a_failure() {
 fn auth_code_table_has_two_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::auth_code::cases());
+    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+}
+
+#[test]
+fn auth_code_session_validity_table_has_two_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。止める口が到達しなくてもハングしない。
+    let (report, calls) = run(contract::auth_code::session_validity_cases());
     assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
 }
 
