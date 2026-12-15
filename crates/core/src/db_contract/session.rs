@@ -11,7 +11,7 @@ use std::future::Future;
 use fandhe_auth_secret::SecretString;
 
 use super::{
-    Recorded, SessionAuthentication, SessionOriginRevocation, SessionReauthentication,
+    PrincipalId, Recorded, SessionAuthentication, SessionOriginRevocation, SessionReauthentication,
     SessionScopeAssignment, StoreError,
 };
 
@@ -73,6 +73,63 @@ impl SessionRevocation {
     }
 }
 
+/// 本人のセッションの一覧の 1 行（仮称。`AUDB-47`・`SESS-28`）。欄は private。
+///
+/// セッション値・`SessionId`・ハッシュ・本人 ID は持たない（SESS-2・SESS-3・SECR-23）。
+/// 欄は仮置きで、個別の失効に使う識別子は未決（決める人は利用者）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrincipalSessionSummary {
+    created_at_ms: i64,
+    auth_time_ms: i64,
+    last_active_at_ms: i64,
+    expires_at_ms: i64,
+    is_current: bool,
+}
+
+impl PrincipalSessionSummary {
+    /// 各時刻（UTC ミリ秒）と、操作中のセッションかから作る。
+    pub fn new(
+        created_at_ms: i64,
+        auth_time_ms: i64,
+        last_active_at_ms: i64,
+        expires_at_ms: i64,
+        is_current: bool,
+    ) -> Self {
+        Self {
+            created_at_ms,
+            auth_time_ms,
+            last_active_at_ms,
+            expires_at_ms,
+            is_current,
+        }
+    }
+
+    /// 作成時刻。
+    pub fn created_at_ms(&self) -> i64 {
+        self.created_at_ms
+    }
+
+    /// 認証時刻。
+    pub fn auth_time_ms(&self) -> i64 {
+        self.auth_time_ms
+    }
+
+    /// 最後の操作の時刻。
+    pub fn last_active_at_ms(&self) -> i64 {
+        self.last_active_at_ms
+    }
+
+    /// 絶対期限。
+    pub fn expires_at_ms(&self) -> i64 {
+        self.expires_at_ms
+    }
+
+    /// 呼び出し側が渡した操作中のセッションの行か。
+    pub fn is_current(&self) -> bool {
+        self.is_current
+    }
+}
+
 /// 認証セッションの永続化の契約（仮称。人の確認待ち）。
 ///
 /// 全領域を受ける汎用の読み書きの口ではない（AUDB-1）。共有して使う前提を `Send + Sync` で表す。
@@ -81,11 +138,14 @@ impl SessionRevocation {
 /// 既定の実装の無い必須メソッドで、既存の実装者は足さないとコンパイルできない（HOST-23）。失効の操作の形は TASK-602 で変わりうる。
 /// TASK-610 3/8 で `record_session_reauthentication`・`session_authentication`・`assign_session_scope` も同じ形の必須メソッドとして足した。
 ///
+/// TASK-608 2/8 で `list_principal_sessions` も同じ形の必須メソッドとして足した。
+///
 /// 原子的な単位: 延長は未失効のときだけの 1 つの条件付きの更新、失効も 1 更新（AUDB-21）。
 ///
 /// ```
 /// use fandhe_auth_core::db_contract::{
-///     Recorded, SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
+///     PrincipalId, PrincipalSessionSummary, Recorded, SessionAuthentication, SessionId, SessionOriginRevocation,
+///     SessionReauthentication,
 ///     SessionRevocation, SessionScopeAssignment, SessionStore, StoreError,
 /// };
 /// struct Unit;
@@ -126,6 +186,14 @@ impl SessionRevocation {
 ///         &self,
 ///         _a: Recorded<SessionScopeAssignment>,
 ///     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+///         std::future::ready(Err(StoreError::Unknown))
+///     }
+///     fn list_principal_sessions(
+///         &self,
+///         _principal: &PrincipalId,
+///         _current: Option<&SessionId>,
+///         _now_ms: i64,
+///     ) -> impl std::future::Future<Output = Result<Vec<PrincipalSessionSummary>, StoreError>> + Send {
 ///         std::future::ready(Err(StoreError::Unknown))
 ///     }
 /// }
@@ -256,4 +324,22 @@ pub trait SessionStore: Send + Sync {
         &self,
         assignment: Recorded<SessionScopeAssignment>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// 本人の有効なセッションを一覧する（AUDB-47・SESS-28）。読み取り専用で、行も記録も変えない。
+    ///
+    /// - 戻り値: その本人の、未失効かつ `now_ms < expires_at`（`now_ms == expires_at` は期限切れ。AUDB-16）の行だけ。
+    ///   未知の本人は `Ok(vec![])`（THRT-25）。並び順は保証しない（未決）。
+    /// - `is_current`: `current` が返す行のどれかと一致したときだけ `true`。他の本人のセッションや無効なセッションを
+    ///   渡してもどの行も `true` にならず、存在も分からない。照合は DB の条件の中で行う（`SessionId` は等値比較を持たない）。
+    /// - 失効の入力にしない: 一覧を読んでから失効を書く 2 往復の形を作らない（AUDB-2。失効は
+    ///   `RevocationStore::revoke_principal_sessions_with_notice`）。
+    /// - 成否不明は `Unknown`（空と読まない。AUDB-28）。誤りに DB の誤りコード・問い合わせ文を出さない（AUDB-5）。
+    ///
+    /// 未決（決める人は利用者）: 欄・並び順・個別の失効の識別子、無操作の期限（SESS-19）を条件に入れるか。AUDB-47 は検討中。
+    fn list_principal_sessions(
+        &self,
+        principal: &PrincipalId,
+        current: Option<&SessionId>,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<Vec<PrincipalSessionSummary>, StoreError>> + Send;
 }

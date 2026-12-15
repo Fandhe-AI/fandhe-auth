@@ -157,7 +157,28 @@ fn list_principal_sessions(
 - (D) で系列を含めるか。
 - 既存の `SessionStore` の失効 2 操作の扱い（`TASK-376`）。
 
+## 2/8（#1477）全セッションの失効と一覧
+
+1/8 の (B)・(C) の仮置きを、コードにした。名前・形はすべて仮称で、人の確認待ち。`AUDB-47`・`SESS-28` を確定にしない（`ACPT-7`）。
+
+足したもの:
+
+- `RevocationStore::revoke_principal_sessions_with_notice(Recorded<PrincipalSessionsRevocation>)`（必須。既定の実装なし。`HOST-23`）。`PrincipalSessionsRevocation` は本人・`keep_session`・時刻を持ち、`Debug` は値を出さない。
+  - 対象は本人の未失効のセッションのうち `keep_session` 以外（本人で絞った後に除く）。通知は失効した `sid` の行ごと。0 件は `Ok(())` で通知を二重にしない。未知の本人は `Rejected(AlreadyConsumed)`（仮置き）。
+- `SessionStore::list_principal_sessions(&PrincipalId, Option<&SessionId>, now_ms)`（必須）。`PrincipalSessionSummary` は 4 つの時刻と `is_current` だけを持つ（セッション値・ハッシュ・本人 ID は持たない）。未失効かつ `now_ms < expires_at` の行だけ。未知の本人は空。`is_current` は DB の条件の中で照合する。
+- 参照実装（`crates/adapter-pg`）: 失効は既存の本人単位の口と同じ 1 トランザクション。記録の `operation` に `principal_sessions` を足した（既存の値を流用しない）。一覧は 1 文の SELECT。`session_principals` の定義を `session.rs` へ移し、`install_session_schema` からも作る。
+- 全ての実装者に、2 メソッドの `Err(StoreError::Unknown)` の受け口を足した（一覧も空にしない）。破壊的変更（`!`）。
+
+満たしていない義務（義務の宣言だけ）:
+
+- 系列（refresh）の失効: 本人・セッションと系列の結び付きが契約に無い（節 3。3/8）。
+- 原子性の失敗注入（6/8）・通知だけが残る状態が 0 件の確認（7/8）。この段は `Stop` の注入口を足していない。
+
+未決の再掲（決める人はすべて利用者）: 名前と置き場、未知の本人と `keep_session` の扱い、一覧の欄・並び順・個別の失効の識別子、無操作の期限（`SESS-19`）を条件に入れるか、記録の `operation` の名前、系列の結び付き（節 3）と通知の数え方（節 4）。
+
+この段の実行結果（〔モック〕・〔仮想〕。事実だけで、合否の判定ではない）: `cargo test -p fandhe-auth-core --test db_contract_principal_sessions` 6 件成功。`cargo test -p fandhe-auth-adapter-pg --test revocation_notice_pg -- --ignored`（Docker）2 件成功。
+
 ## 実行の結果（事実。合否の判定ではない）
 
-- 変更は本ファイルだけで、Rust のソースと `Cargo.toml` は変えていない。cargo の build・test・lint は対象外で未実行。
+- 1/8 の時点: 変更は本ファイルだけで、Rust のソースと `Cargo.toml` は変えていない。cargo の build・test・lint は対象外で未実行。2/8 以降は上の節のとおり。
 - 本記録の合格を `AUDB-47` などの充足の根拠にしない。

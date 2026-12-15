@@ -106,6 +106,19 @@ impl TokenStore for Unit {
     }
 }
 impl SessionStore for Unit {
+    fn list_principal_sessions(
+        &self,
+        _: &fandhe_auth_core::db_contract::PrincipalId,
+        _: Option<&fandhe_auth_core::db_contract::SessionId>,
+        _: i64,
+    ) -> impl std::future::Future<
+        Output = Result<
+            Vec<fandhe_auth_core::db_contract::PrincipalSessionSummary>,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
     fn touch_session(
         &self,
         _id: &SessionId,
@@ -292,6 +305,15 @@ impl AuditStore for Unit {
     }
 }
 impl RevocationStore for Unit {
+    fn revoke_principal_sessions_with_notice(
+        &self,
+        _: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::PrincipalSessionsRevocation,
+        >,
+    ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
+    {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
     fn lease_outbox_notice(
         &self,
         _sender: &OutboxSenderId,

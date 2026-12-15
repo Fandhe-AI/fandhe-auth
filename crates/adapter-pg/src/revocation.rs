@@ -11,8 +11,8 @@ use std::num::NonZeroU32;
 use fandhe_auth_core::db_contract::{
     AgentRegistrationId, AgentRegistrationRevocation, ChangeRecord, CredentialRevocation,
     LeasedOutboxNotice, OutboxEntryId, OutboxJti, OutboxSenderId, PrincipalId, PrincipalRevocation,
-    Recorded, Rejection, RevocationStore, SessionId, SessionRevocation, StoreError,
-    outbox_lease_expires_at_ms,
+    PrincipalSessionsRevocation, Recorded, Rejection, RevocationStore, SessionId,
+    SessionRevocation, StoreError, outbox_lease_expires_at_ms,
 };
 use ring::rand::{SecureRandom, SystemRandom};
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -46,11 +46,6 @@ RETURNING o.entry_id, o.jti, o.lease_expires_at_ms";
 
 const COMPLETE: &str = "UPDATE outbox_notices SET completed_at_ms = $2 WHERE entry_id = $1 AND completed_at_ms IS NULL";
 
-/// セッションの持ち主の本人（試験の準備で入れる。SESS-2 により平文の ID は持たず `row_id` で引く）。
-const SCHEMA_SESSION_PRINCIPALS: &str = "CREATE TABLE IF NOT EXISTS session_principals (\
-    session_row_id bigint PRIMARY KEY REFERENCES auth_sessions (row_id), \
-    principal_id bytea NOT NULL CHECK (octet_length(principal_id) > 0))";
-
 /// その `sid` でトークンを交換したクライアント。通知 1 件の単位（SESS-31・RVPG-1）。
 const SCHEMA_SESSION_CLIENTS: &str = "CREATE TABLE IF NOT EXISTS session_token_clients (\
     session_row_id bigint NOT NULL REFERENCES auth_sessions (row_id), \
@@ -69,7 +64,7 @@ const SCHEMA_AGENT_REGISTRATIONS: &str = "CREATE TABLE IF NOT EXISTS agent_regis
 
 /// 失効の記録。自由な文字列・JSON・秘密値の欄を持たない（HOST-10・SECR-23）。
 const SCHEMA_CHANGE_RECORDS: &str = "CREATE TABLE IF NOT EXISTS revocation_change_records (\
-    operation text NOT NULL CHECK (operation IN ('session','principal','credential','agent_registration')), \
+    operation text NOT NULL CHECK (operation IN ('session','principal','principal_sessions','credential','agent_registration')), \
     kind text NOT NULL CHECK (kind IN ('issuance','revocation','link','unlink',\
 'principal_creation','first_passkey_grant_issuance','first_passkey_grant_consumption')), \
     at_ms bigint NOT NULL)";
@@ -136,7 +131,7 @@ pub async fn install_revocation_schema(pool: &PgPool) -> Result<(), sqlx::Error>
         credential::SCHEMA,
         invitation::PRINCIPALS_SCHEMA,
         OUTBOX_SCHEMA,
-        SCHEMA_SESSION_PRINCIPALS,
+        session::SCHEMA_SESSION_PRINCIPALS,
         SCHEMA_SESSION_CLIENTS,
         SCHEMA_CREDENTIAL_REVOCATIONS,
         SCHEMA_AGENT_REGISTRATIONS,
@@ -301,6 +296,31 @@ impl PgRevocationStore {
             let kinds = kinds.ok_or(StoreError::Unknown)?;
             let mut tx = pool.begin().await.map_err(|e| classify_revoke_sqlx(&e))?;
             let res = revoke_principal_statements(&mut tx, &principal, at_ms, &kinds, stop).await;
+            settle(tx, res).await
+        }
+    }
+    fn revoke_principal_sessions_with(
+        &self,
+        revocation: Recorded<PrincipalSessionsRevocation>,
+        stop: Stop,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        let pool = self.pool.clone();
+        let (change, records) = revocation.into_parts();
+        let principal = change.principal().as_bytes().to_vec();
+        let keep = change.keep_session().map(session::session_id_sha256);
+        let at_ms = change.at_ms();
+        let kinds = kinds_of(&records);
+        async move {
+            let kinds = kinds.ok_or(StoreError::Unknown)?;
+            let mut tx = pool.begin().await.map_err(|e| classify_revoke_sqlx(&e))?;
+            let a = PrincipalSessionsArgs {
+                principal: &principal,
+                keep: keep.as_deref(),
+                at_ms,
+                kinds: &kinds,
+                stop,
+            };
+            let res = revoke_principal_sessions_statements(&mut tx, &a).await;
             settle(tx, res).await
         }
     }
@@ -675,6 +695,13 @@ impl RevocationStore for PgRevocationStore {
         self.revoke_principal_with(revocation, Default::default())
     }
 
+    fn revoke_principal_sessions_with_notice(
+        &self,
+        revocation: Recorded<PrincipalSessionsRevocation>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        self.revoke_principal_sessions_with(revocation, Default::default())
+    }
+
     fn revoke_credential_with_notice(
         &self,
         revocation: Recorded<CredentialRevocation>,
@@ -748,6 +775,43 @@ async fn revoke_principal_statements(
     }
     let revoked = Revoked { sessions, agents };
     record_and_notify(tx, "principal", kinds, at_ms, &revoked, stop).await
+}
+
+struct PrincipalSessionsArgs<'a> {
+    principal: &'a [u8],
+    keep: Option<&'a [u8]>,
+    at_ms: i64,
+    kinds: &'a [&'static str],
+    stop: Stop,
+}
+
+/// `keep` は本人で絞った後に除く（他の本人のセッションを残す手段にしない）。対象 0 件でも既知の本人なら成功。
+async fn revoke_principal_sessions_statements(
+    tx: &mut Tx,
+    a: &PrincipalSessionsArgs<'_>,
+) -> Result<(), StoreError> {
+    let sessions: Vec<i64> = sqlx::query_scalar(REVOKE_OTHER_SESSIONS)
+        .bind(a.principal)
+        .bind(a.at_ms)
+        .bind(a.keep)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|e| classify_revoke_sqlx(&e))?;
+    if sessions.is_empty() {
+        let known: bool = sqlx::query_scalar(PRINCIPAL_KNOWN)
+            .bind(a.principal)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(|e| classify_revoke_sqlx(&e))?;
+        if !known {
+            return Err(rejected());
+        }
+    }
+    let revoked = Revoked {
+        sessions,
+        agents: Vec::new(),
+    };
+    record_and_notify(tx, "principal_sessions", a.kinds, a.at_ms, &revoked, a.stop).await
 }
 
 struct CredentialArgs<'a> {

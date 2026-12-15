@@ -7,10 +7,16 @@
 //! 登録・ログイン系の `AuditEvent` の作り方は子 module `login`（3/8）、トークン・セッション失効は `token`（4/8）に置く。
 //! 失敗の監査を業務の後に書く書き手は子 module `failed_attempt`（TASK-601 2/4。AUDB-26）に置く。
 //! 本人 ID を持てない事象（区分 B）の作り方と欠けの検査は子 module `principal_absent`（5/8。AAUD-3）に置く。
+//! 利用者 100 人の操作の再現は試験専用の子 module `replay`（6/8）に置く。
+//! 件数の比較と表に無い種類の検査は試験専用の子 module `tally`（7/8）に置く。
 
 mod failed_attempt;
 mod login;
 mod principal_absent;
+#[cfg(test)]
+mod replay;
+#[cfg(test)]
+mod tally;
 mod token;
 
 use std::fmt;
