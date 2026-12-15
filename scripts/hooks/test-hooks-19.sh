@@ -141,6 +141,13 @@ ai_add "${t}" crates/core/src/cur.rs \
   'pub struct ResumeCursor { last: PrincipalId }'
 ai_viol "N9 R3d cursor holds internal id" "${t}" R3d 1
 
+# N10 R3b カーソル型の公開の口の戻り値が整数
+t="$(ai_tree n10)"
+ai_add "${t}" crates/core/src/pagecur.rs \
+  'pub struct PageCursor(Vec<u8>);' \
+  'impl PageCursor { pub fn pos(&self) -> u64 { 0 } }'
+ai_viol "N10 R3b cursor method returns integer" "${t}" R3b 1
+
 # C1〜C3 検査不能（検知されないまま合格しない）
 t="$(ai_tree c1)"
 rm "${t}/crates/core/src/db_contract/principal.rs"
