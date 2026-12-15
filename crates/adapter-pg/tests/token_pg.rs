@@ -1,0 +1,295 @@
+//! refresh の回転の PostgreSQL 参照実装の確認（TASK-594 2/6。AUDB-17）。Docker が要るので `#[ignore]`。
+//! 参照実装での合格で、組込み先の実装の合格に数えない（ACPT-7）。失効の通知は #780 の残り、失敗の注入は #779。
+
+mod common;
+
+use common::{rand_secret, sha256};
+use fandhe_auth_adapter_pg::{PgTokenStore, install_token_schema};
+use fandhe_auth_core::db_contract::{
+    ChangeKind, NewRefresh, PresentedRefresh, Recorded, RefreshJti, RefreshRotation,
+    RefreshRotationOutcome, Rejection, StoreError, TokenStore,
+};
+use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
+use fandhe_auth_secret::SecretString;
+use sqlx::PgPool;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
+
+const REJECTED: Result<RefreshRotationOutcome, StoreError> =
+    Err(StoreError::Rejected(Rejection::Expired));
+const ROTATED: Result<RefreshRotationOutcome, StoreError> = Ok(RefreshRotationOutcome::Rotated);
+
+fn new_refresh(jti: u8, plain: &str, exp: i64) -> NewRefresh {
+    NewRefresh::new(
+        RefreshJti::new(vec![jti; 16]).expect("jti"),
+        SecretString::new(plain.to_owned()),
+        exp,
+    )
+    .expect("refresh")
+}
+
+fn rotation(from: &str, jti: u8, to: &str, to_exp: i64, now: i64) -> RefreshRotation {
+    RefreshRotation::new(
+        PresentedRefresh::new(SecretString::new(from.to_owned())).expect("presented"),
+        new_refresh(jti, to, to_exp),
+        now,
+    )
+    .expect("rotation")
+}
+
+fn both(r: RefreshRotation) -> Recorded<RefreshRotation> {
+    Recorded::new(r, ChangeKind::Issuance).with_kind(ChangeKind::Revocation)
+}
+
+async fn start() -> (fandhe_auth_it_harness::RunningHarness, PgPool) {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_token_schema(&pool).await.expect("schema");
+    (running, pool)
+}
+
+type TokenRow = (Vec<u8>, Vec<u8>, i64, i64, Option<i64>);
+
+/// 3 表の全行の写し。拒否のあとに何も変わらないことの比較に使う。
+async fn snapshot(
+    pool: &PgPool,
+) -> (
+    Vec<TokenRow>,
+    Vec<(i64, Option<i64>)>,
+    Vec<(i64, String, i64)>,
+) {
+    let tokens = sqlx::query_as(concat!(
+        "SELECT refresh_sha256, jti, lineage_id, expires_at_ms, consumed_at_ms ",
+        "FROM refresh_tokens ORDER BY refresh_sha256"
+    ))
+    .fetch_all(pool)
+    .await
+    .expect("tokens");
+    let lineages = sqlx::query_as(
+        "SELECT lineage_id, revoked_at_ms FROM refresh_lineages ORDER BY lineage_id",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("lineages");
+    let records = sqlx::query_as(
+        "SELECT lineage_id, kind, at_ms FROM refresh_change_records ORDER BY lineage_id, kind, at_ms",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("records");
+    (tokens, lineages, records)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn rotation_is_one_transaction_hashed_and_uniformly_rejected() {
+    let (running, pool) = start().await;
+    let store = PgTokenStore::new(pool.clone());
+
+    // (g) Debug は固定の文字列。
+    assert_eq!(format!("{store:?}"), "PgTokenStore(..)");
+
+    // (a) 3 表の列と型、制約名、平文の列が無いこと。
+    let cols: Vec<(String, String, String)> = sqlx::query_as(concat!(
+        "SELECT table_name::text, column_name::text, data_type::text FROM information_schema.columns ",
+        "WHERE table_name IN ('refresh_lineages', 'refresh_tokens', 'refresh_change_records') ",
+        "ORDER BY table_name, column_name"
+    ))
+    .fetch_all(&pool)
+    .await
+    .expect("columns");
+    let got: Vec<(&str, &str, &str)> = cols
+        .iter()
+        .map(|c| (c.0.as_str(), c.1.as_str(), c.2.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("refresh_change_records", "at_ms", "bigint"),
+            ("refresh_change_records", "jti", "bytea"),
+            ("refresh_change_records", "kind", "text"),
+            ("refresh_change_records", "lineage_id", "bigint"),
+            ("refresh_lineages", "lineage_id", "bigint"),
+            ("refresh_lineages", "revoked_at_ms", "bigint"),
+            ("refresh_tokens", "consumed_at_ms", "bigint"),
+            ("refresh_tokens", "expires_at_ms", "bigint"),
+            ("refresh_tokens", "jti", "bytea"),
+            ("refresh_tokens", "lineage_id", "bigint"),
+            ("refresh_tokens", "refresh_sha256", "bytea"),
+        ]
+    );
+    let names: Vec<String> = sqlx::query_scalar(concat!(
+        "SELECT constraint_name::text FROM information_schema.table_constraints ",
+        "WHERE table_name = 'refresh_tokens' AND constraint_type IN ('PRIMARY KEY', 'UNIQUE') ",
+        "ORDER BY constraint_name"
+    ))
+    .fetch_all(&pool)
+    .await
+    .expect("constraints");
+    assert_eq!(
+        names,
+        ["refresh_tokens_jti_key", "refresh_tokens_sha256_key"]
+    );
+
+    // (b) 回転: 旧いものは消費済み、新しいものは同じ系列にハッシュで入り、発行の記録が 1 行。
+    let (r0, r1) = (rand_secret(), rand_secret());
+    store
+        .seed_refresh(&new_refresh(1, &r0, 10_000))
+        .await
+        .expect("seed");
+    assert_eq!(
+        store
+            .rotate_refresh(both(rotation(&r0, 2, &r1, 20_000, 100)))
+            .await,
+        ROTATED
+    );
+    let (tokens, lineages, records) = snapshot(&pool).await;
+    assert_eq!(tokens.len(), 2);
+    let old = tokens.iter().find(|t| t.0 == sha256(&r0)).expect("old");
+    let new = tokens.iter().find(|t| t.0 == sha256(&r1)).expect("new");
+    assert_eq!((old.4, old.3), (Some(100), 10_000));
+    assert_eq!(
+        (new.4, new.3, new.1.as_slice()),
+        (None, 20_000, &[2u8; 16][..])
+    );
+    assert_eq!(old.2, new.2);
+    assert_eq!(lineages, vec![(old.2, None)]);
+    assert_eq!(records, vec![(old.2, "issuance".to_owned(), 100)]);
+    for plain in [&r0, &r1] {
+        for col in [&old.0, &old.1, &new.0, &new.1] {
+            assert!(!col.windows(plain.len()).any(|w| w == plain.as_bytes()));
+        }
+    }
+
+    // (c) 一様の拒否では、どの表も変わらない。
+    let before = snapshot(&pool).await;
+    let (rx, nx) = (rand_secret(), rand_secret());
+    assert_eq!(
+        store
+            .rotate_refresh(both(rotation(&rx, 3, &nx, 20_000, 100)))
+            .await,
+        REJECTED
+    );
+    // 期限 20_000 の r1 は now == exp・now > exp で拒否される。
+    for now in [20_000, 20_001] {
+        assert_eq!(
+            store
+                .rotate_refresh(both(rotation(&r1, 4, &rand_secret(), now + 5_000, now)))
+                .await,
+            REJECTED
+        );
+    }
+    // 系列の失効済み（試験から直接作る）。
+    sqlx::query("UPDATE refresh_lineages SET revoked_at_ms = 150")
+        .execute(&pool)
+        .await
+        .expect("revoke");
+    let revoked_before = snapshot(&pool).await;
+    assert_eq!(
+        store
+            .rotate_refresh(both(rotation(&r1, 5, &rand_secret(), 30_000, 200)))
+            .await,
+        REJECTED
+    );
+    assert_eq!(snapshot(&pool).await, revoked_before);
+    sqlx::query("UPDATE refresh_lineages SET revoked_at_ms = NULL")
+        .execute(&pool)
+        .await
+        .expect("restore");
+    assert_eq!(snapshot(&pool).await, before);
+
+    // (d) 消費済みの再提示は ReuseDetected。系列の失効と jti の記録を commit し、新しいものは発行しない。
+    assert_eq!(
+        store
+            .rotate_refresh(both(rotation(&r0, 6, &rand_secret(), 30_000, 200)))
+            .await,
+        Ok(RefreshRotationOutcome::ReuseDetected)
+    );
+    let (tokens_after, lineages_after, _) = snapshot(&pool).await;
+    assert_eq!(tokens_after, before.0);
+    assert_eq!(lineages_after, vec![(old.2, Some(200))]);
+    let revoked_jti: Vec<(String, Option<Vec<u8>>)> =
+        sqlx::query_as("SELECT kind, jti FROM refresh_change_records WHERE kind = 'revocation'")
+            .fetch_all(&pool)
+            .await
+            .expect("revocation records");
+    // 系列内の jti が全件（提示された旧値と後続値の両方）記録される。
+    let mut lineage_jtis: Vec<Option<Vec<u8>>> =
+        sqlx::query_scalar("SELECT jti FROM refresh_tokens")
+            .fetch_all(&pool)
+            .await
+            .expect("jtis");
+    let mut recorded: Vec<Option<Vec<u8>>> = revoked_jti.into_iter().map(|(_, j)| j).collect();
+    lineage_jtis.sort();
+    recorded.sort();
+    assert!(lineage_jtis.len() >= 2);
+    assert_eq!(recorded, lineage_jtis);
+    // 失効後は、同系列の新しいものでも回転できない。
+    assert_eq!(
+        store
+            .rotate_refresh(both(rotation(&r1, 10, &rand_secret(), 30_000, 300)))
+            .await,
+        REJECTED
+    );
+    // 以降の確認のため、系列の失効と記録を元に戻す。
+    sqlx::query("UPDATE refresh_lineages SET revoked_at_ms = NULL")
+        .execute(&pool)
+        .await
+        .expect("restore");
+    sqlx::query("DELETE FROM refresh_change_records WHERE kind = 'revocation'")
+        .execute(&pool)
+        .await
+        .expect("restore records");
+    assert_eq!(snapshot(&pool).await, before);
+
+    // (e) 記録に Issuance が無い・未知の種別では Unknown で、どの表も変わらない。
+    let only_rev = Recorded::new(
+        rotation(&r1, 7, &rand_secret(), 30_000, 200),
+        ChangeKind::Revocation,
+    );
+    assert_eq!(
+        store.rotate_refresh(only_rev).await,
+        Err(StoreError::Unknown)
+    );
+    let with_link = Recorded::new(
+        rotation(&r1, 8, &rand_secret(), 30_000, 200),
+        ChangeKind::Issuance,
+    )
+    .with_kind(ChangeKind::Link);
+    assert_eq!(
+        store.rotate_refresh(with_link).await,
+        Err(StoreError::Unknown)
+    );
+    assert_eq!(snapshot(&pool).await, before);
+
+    // (f) 発行の文が失敗すると消費も巻き戻る（同じトランザクション）。新しい jti を既にある jti と同じにする。
+    assert_eq!(
+        store
+            .rotate_refresh(both(rotation(&r1, 2, &rand_secret(), 30_000, 200)))
+            .await,
+        Err(StoreError::Rejected(Rejection::AlreadyRegistered))
+    );
+    assert_eq!(snapshot(&pool).await, before);
+    assert_eq!(
+        store
+            .rotate_refresh(both(rotation(&r1, 9, &rand_secret(), 30_000, 200)))
+            .await,
+        ROTATED
+    );
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
