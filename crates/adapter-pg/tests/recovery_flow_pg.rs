@@ -423,7 +423,7 @@ async fn start_consumes_code_and_issues_one_recovery_session() {
     for (p, id, secret) in [
         (1u8, 1u8, sa[0].clone()),
         (1, 2, rand_secret()),
-        (2, 1, sa[1].clone()),
+        (2, 2, sa[1].clone()),
         (1, 99, rand_secret()),
     ] {
         let s2 = SessionId::new(rand_secret()).expect("sid");
@@ -431,6 +431,16 @@ async fn start_consumes_code_and_issues_one_recovery_session() {
         assert_eq!(flow.start_recovery(rec(st)).await, REJECTED);
     }
     assert_eq!(snapshot(&pool).await, before);
+    // 別の本人の提示は拒否され、本人 1 の未消費のコードは消費済みにならない（LIFE-24・THRT-25）。
+    assert_eq!(
+        scalar(
+            &pool,
+            "SELECT count(*) FROM recovery_codes WHERE principal_id = $1 AND consumed",
+            pid(1).as_bytes()
+        )
+        .await,
+        1
+    );
 
     // セッション ID の衝突で失敗したら、コードは未消費のまま。
     let clash =
