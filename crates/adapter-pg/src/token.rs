@@ -166,6 +166,8 @@ fn expect_one(rows_affected: u64) -> Result<(), StoreError> {
 fn classify(code: Option<&str>) -> StoreError {
     match code {
         Some("40001" | "40P01") => StoreError::Retryable,
+        // 一意制約違反は確定した拒否（登録済み）。成否不明に倒さない（AUDB-5・AUDB-30）。
+        Some("23505") => StoreError::Rejected(Rejection::AlreadyRegistered),
         _ => StoreError::Unknown,
     }
 }
@@ -306,7 +308,10 @@ mod tests {
     fn classify_branches() {
         assert_eq!(classify(Some("40001")), StoreError::Retryable);
         assert_eq!(classify(Some("40P01")), StoreError::Retryable);
-        assert_eq!(classify(Some("23505")), StoreError::Unknown);
+        assert_eq!(
+            classify(Some("23505")),
+            StoreError::Rejected(Rejection::AlreadyRegistered)
+        );
         assert_eq!(classify(None), StoreError::Unknown);
     }
 

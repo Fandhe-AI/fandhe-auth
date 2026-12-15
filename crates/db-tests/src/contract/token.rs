@@ -47,7 +47,7 @@ pub fn rotation_cases<S: TokenStore + RefreshSeed>() -> Vec<Case<S>> {
 
 /// 実行時に生成する値（SECR-26・SECR-27）。ソースにコミットしない。
 /// 印・番号とプロセス内の乱数鍵（`RandomState`）から決まる疑似の値で、暗号用の乱数ではない（試験専用）。
-fn runtime_secret(tag: u8, n: u8) -> String {
+fn runtime_secret(tag: u8, n: u8) -> SecretString {
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher, Hasher};
     let part = |salt: u64| {
@@ -57,12 +57,12 @@ fn runtime_secret(tag: u8, n: u8) -> String {
         h.write_u64(salt);
         h.finish()
     };
-    format!("{:016x}{:016x}", part(1), part(2))
+    SecretString::new(format!("{:016x}{:016x}", part(1), part(2)))
 }
 
 /// 値と jti の組。`n` ごとに別の値・別の jti。
 struct Refresh {
-    plain: String,
+    plain: SecretString,
     jti: Vec<u8>,
 }
 
@@ -76,12 +76,16 @@ impl Refresh {
 
     fn issue(&self, expires_at_ms: i64) -> Result<NewRefresh, String> {
         let jti = RefreshJti::new(self.jti.clone()).ok_or("jti")?;
-        NewRefresh::new(jti, SecretString::new(self.plain.clone()), expires_at_ms)
-            .ok_or_else(|| "new refresh".to_owned())
+        NewRefresh::new(
+            jti,
+            SecretString::new(self.plain.expose().to_owned()),
+            expires_at_ms,
+        )
+        .ok_or_else(|| "new refresh".to_owned())
     }
 
     fn present(&self) -> Result<PresentedRefresh, String> {
-        PresentedRefresh::new(SecretString::new(self.plain.clone()))
+        PresentedRefresh::new(SecretString::new(self.plain.expose().to_owned()))
             .ok_or_else(|| "presented refresh".to_owned())
     }
 }
