@@ -85,7 +85,12 @@ impl TokenStore for Model {
                 for row in st.rows.iter_mut() {
                     row.revoked = true;
                 }
-                st.records.push(recs[recs.len() - 1].kind());
+                st.records.push(
+                    recs.iter()
+                        .map(|r| r.kind())
+                        .find(|k| *k == ChangeKind::Revocation)
+                        .unwrap(),
+                );
                 Ok(RefreshRotationOutcome::ReuseDetected)
             }
             Some((i, row)) if !row.revoked && now < row.expires_at_ms => {
@@ -97,7 +102,12 @@ impl TokenStore for Model {
                     consumed: false,
                     revoked: false,
                 });
-                st.records.push(recs[0].kind());
+                st.records.push(
+                    recs.iter()
+                        .map(|r| r.kind())
+                        .find(|k| *k == ChangeKind::Issuance)
+                        .unwrap(),
+                );
                 Ok(RefreshRotationOutcome::Rotated)
             }
             _ => Err(StoreError::Rejected(Rejection::Expired)),
