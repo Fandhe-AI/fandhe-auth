@@ -191,6 +191,36 @@ async fn concurrent_consume_leaves_every_code_consumed() {
     running.stop().expect("stops");
 }
 
+/// 再発行・失効のケース（AUDB-49）を参照実装に流す。参照実装での合格は `AUDB-49` の確定に数えない（ACPT-7）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn reissue_cases_pass_on_reference_impl() {
+    let (running, pool) = start().await;
+
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool, false),
+        &contract::recovery_code::reissue_cases(),
+    )
+    .await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (4, 0));
+
+    // 参照実装に固有の確認: 同時の再発行のケース（識別部の先頭の印 0xAA）は、10 試行とも未使用が 1 組 8 本だけ残る。
+    let unused: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM recovery_codes \
+WHERE consumed = FALSE AND revoked = FALSE AND substring(code_id from 1 for 1) = $1",
+    )
+    .bind(vec![0xAAu8])
+    .fetch_one(&pool)
+    .await
+    .expect("unused count");
+    assert_eq!(unused, 80);
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
 /// 変異 M4-1（未消費の条件を外した更新）は、遅延の 2 ケースで不合格になる（AUDB-12）。
 /// 照合だけでは 1 件に絞れず、未消費を条件にした更新が絞ることの確かめ。
 #[tokio::test(flavor = "multi_thread")]
