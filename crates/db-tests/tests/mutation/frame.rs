@@ -45,6 +45,8 @@ pub enum Shape {
     TouchesWebauthnState,
     /// 失敗の監査を業務の単位に相乗りさせ、業務の巻き戻しで一緒に消える形にする（AUDB-26。変異 M23-1）。
     AuditJoinsBusinessUnit,
+    /// 一度だけの消費の条件を外し、プロセスの中のロックだけで守る（AUDB-15。変異 M7-1）。
+    ProcessLocalLockOnly,
 }
 
 /// 壊した実装の記述。`targets` はこの変異を捕まえるべきケースの id（AUDB-4）。
