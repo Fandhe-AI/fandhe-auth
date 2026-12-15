@@ -108,7 +108,7 @@ fn rotate<'a, S: TokenStore>(
 const T: i64 = 1_000_000;
 
 /// 正常系（AUDB-17）: R0 から R1、R1 から R2 の回転が `Rotated`。R0 の再提示は `Rotated` でない（消費済み）。
-/// 再提示の厳密な期待（`ReuseDetected`）は #781 で締める。`Retryable`・`Unknown`・拒否は合格に数えない（AUDB-6・AUDB-30）。
+/// 再提示の厳密な期待（`ReuseDetected`）は #781 で締める。`Retryable`・`Unknown`・`Rotated` は合格に数えない（AUDB-6・AUDB-30）。
 fn rotate_twice<S: TokenStore + RefreshSeed>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         let (r0, r1, r2, r3) = (
@@ -131,8 +131,12 @@ fn rotate_twice<S: TokenStore + RefreshSeed>(store: &S) -> CaseFuture<'_> {
         }
         // TODO(TASK-594): 厳密な期待（ReuseDetected）は #781 で締める。
         let replay = rotate(store, &r0, &r3, T + 10_000, T + 2)?.await;
-        if replay == Ok(RefreshRotationOutcome::Rotated) {
-            return Err("consumed value was rotated again".to_owned());
+        // 許容は再利用の検知（ReuseDetected）か一様の拒否だけ。Rotated・Retryable・Unknown では消費の確認が完了しない（AUDB-6・AUDB-28・AUDB-30）。
+        if !matches!(
+            replay,
+            Ok(RefreshRotationOutcome::ReuseDetected) | Err(StoreError::Rejected(_))
+        ) {
+            return Err("replay of a consumed value was not ReuseDetected or rejected".to_owned());
         }
         Ok(())
     })
