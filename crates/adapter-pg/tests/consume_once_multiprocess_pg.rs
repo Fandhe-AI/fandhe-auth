@@ -1,6 +1,9 @@
 //! 一度だけの消費の 6 つの契約を 2 つの OS プロセス × 32 接続から同時に呼び、成功がちょうど 1 件になることを確かめる（AUDB-15・ADB-7。TASK-593 2/8）。Docker が要る試験は `#[ignore]`。
 //!
-//! 各プロセスが別々の 32 接続を同時に持つこと（1/8）と、対象ごとの判定（`judge_exactly_one`）。変異は 3/8。
+//! 各プロセスが別々の 32 接続を同時に持つこと（1/8）と、対象ごとの判定（`judge_exactly_one`）。
+//! 変異 M7-1（一度だけの消費の条件を外し、プロセス内の `Mutex` だけで守る形）は state にだけ当て、
+//! 1 プロセスでは通り 2 プロセスでだけ破れることを `m7_1_state_is_detected_only_across_processes` が確かめる（3/8）。
+//! 変異は試験の中の非公開の関数で、子へ渡す stdin のコマンドで選ぶ（環境変数・feature で切り替えない。DPOL-30〜32）。
 //! 入力は親が試行ごとに実行時に作る seed から導き、子へは stdin だけで渡す（リテラルを書かない。SECR-23・SECR-26）。
 //! 子はこの試験のバイナリを引数付きで起動し直したもの（`consume_once_child`）。接続先は stdin の 1 行で渡し、
 //! argv・環境変数に置かない（SECR-6）。役割を環境変数・feature で切り替えない（DPOL-30〜32）。
@@ -29,8 +32,8 @@ use fandhe_auth_core::db_contract::{
     DeviceRequestId, DeviceRequestStore, InvitationRedemption, InvitationStore, IssuedTokenSet,
     NewAuthCode, NewDeviceRequest, NewRefresh, PresentedInvitation, PresentedRecoveryCode,
     PresentedRefresh, PrincipalId, Recorded, RecoveryCodeId, RecoveryCodeStore, RefreshJti,
-    RefreshRotation, SessionId, TokenStore, WebauthnState, WebauthnStateId, WebauthnStatePayload,
-    WebauthnStateStore,
+    RefreshRotation, Rejection, SessionId, StoreError, TokenStore, WebauthnState, WebauthnStateId,
+    WebauthnStatePayload, WebauthnStateStore,
 };
 use fandhe_auth_db_tests::contract::consume_once::{
     AttemptOp, CONNECTIONS_PER_PROCESS, ConsumeAttempt, ConsumeOnceTally, ConsumeOnceTarget,
@@ -40,8 +43,8 @@ use fandhe_auth_db_tests::contract::consume_once::{
 use fandhe_auth_it_harness::fault::InstanceFaultHandle;
 use fandhe_auth_it_harness::{Database, DatabaseConfig, DatabaseEndpoint, Harness, HarnessConfig};
 use fandhe_auth_secret::SecretString;
-use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
+use sqlx::{PgPool, Row};
 
 /// 子の試験名。argv にこの名前があるときだけ子として動く。
 const CHILD_NAME: &str = "consume_once_child";
@@ -49,6 +52,109 @@ const CHILD_NAME: &str = "consume_once_child";
 const EV: &str = "consume-once-event ";
 /// 待ちの上限（試験の値）。
 const WAIT_LIMIT: Duration = Duration::from_secs(120);
+
+/// 子が使う実装。`M71` は state の消費だけに当てる変異 M7-1（AUDB-15）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Impl {
+    Contract,
+    M71,
+}
+
+impl Impl {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Contract => "contract",
+            Self::M71 => "m7-1",
+        }
+    }
+
+    fn from_label(s: &str) -> Option<Self> {
+        match s {
+            "contract" => Some(Self::Contract),
+            "m7-1" => Some(Self::M71),
+            _ => None,
+        }
+    }
+}
+
+/// 子が受ける `prepare <対象> <試行> <実装> <seed>` の先頭を読み、seed の開始位置を返す。
+/// seed は空・空白入りを受けず、M7-1 は state 以外と組めない。
+fn parse_prepare_head(line: &str) -> Option<(ConsumeOnceTarget, u32, Impl, usize)> {
+    let mut it = line.splitn(5, ' ');
+    let (Some("prepare"), Some(label), Some(trial), Some(imp), Some(seed)) =
+        (it.next(), it.next(), it.next(), it.next(), it.next())
+    else {
+        return None;
+    };
+    if seed.is_empty() || seed.contains(char::is_whitespace) {
+        return None;
+    }
+    let target = ConsumeOnceTarget::from_label(label)?;
+    let imp = Impl::from_label(imp)?;
+    if imp == Impl::M71 && target != ConsumeOnceTarget::State {
+        return None;
+    }
+    Some((target, trial.parse().ok()?, imp, line.len() - seed.len()))
+}
+
+/// M7-1 のプロセス内ロック。static なので OS プロセスごとに 1 つになる（別プロセスは守らない）。
+static M7_1_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// M7-1 が読む文と書く文の間に置く待ち（試験の値。要件の値ではない。AUDB-23）。
+const M7_1_GAP: Duration = Duration::from_millis(50);
+
+/// 変異 M7-1: 未消費・期限の条件を DB に持たせず、読んだ後に無条件で書く。重なりをロックだけで防ぐ。
+async fn m7_1_consume_state(
+    pool: &PgPool,
+    id: &WebauthnStateId,
+    now_ms: i64,
+) -> Result<Option<()>, StoreError> {
+    let unknown = |_| StoreError::Unknown;
+    let _guard = M7_1_LOCK.lock().await;
+    let row =
+        sqlx::query("SELECT consumed, expires_at_ms FROM webauthn_states WHERE state_id = $1")
+            .bind(id.as_bytes().to_vec())
+            .fetch_optional(pool)
+            .await
+            .map_err(unknown)?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let consumed: bool = row.try_get("consumed").map_err(unknown)?;
+    let expires: i64 = row.try_get("expires_at_ms").map_err(unknown)?;
+    if consumed {
+        return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+    }
+    if now_ms >= expires {
+        return Err(StoreError::Rejected(Rejection::Expired));
+    }
+    tokio::time::sleep(M7_1_GAP).await;
+    sqlx::query("UPDATE webauthn_states SET consumed = TRUE WHERE state_id = $1")
+        .bind(id.as_bytes().to_vec())
+        .execute(pool)
+        .await
+        .map_err(unknown)?;
+    Ok(Some(()))
+}
+
+/// M7-1 を当てた 1 試行の読み（検知・未検知・実測なし）。タイムアウト・誤りは検知に数えない（AUDB-6・AUDB-28）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum M71Reading {
+    Detected,
+    Undetected,
+    NoMeasure,
+}
+
+fn read_m7_1(t: &ConsumeOnceTally) -> M71Reading {
+    if !t.every_process_called(PROCESSES, CONNECTIONS_PER_PROCESS) || t.failed() != 0 {
+        return M71Reading::NoMeasure;
+    }
+    let judged = judge_exactly_one(ConsumeOnceTarget::State, t);
+    match (t.succeeded(), judged) {
+        (1, Ok(())) => M71Reading::Undetected,
+        (n, Err(_)) if n >= 2 => M71Reading::Detected,
+        _ => M71Reading::NoMeasure,
+    }
+}
 
 /// hex を既存の文字列へ追記する（新しい `String` を作らない。パスワードの変換にも使う）。
 fn push_hex(out: &mut String, bytes: &[u8]) {
@@ -172,6 +278,7 @@ fn d16(seed: &str, label: &str, n: usize) -> Vec<u8> {
 struct Ctx {
     pool: PgPool,
     target: ConsumeOnceTarget,
+    imp: Impl,
     seed: SecretString,
     /// 呼び出しの通し番号の基点（`proc_no * 接続数`）。
     base: usize,
@@ -244,6 +351,9 @@ impl Ctx {
                 let Some(id) = WebauthnStateId::new(d32(sd, "sid", 0)) else {
                     return ConsumeAttempt::Failed;
                 };
+                if self.imp == Impl::M71 {
+                    return classify_state(&m7_1_consume_state(&pool, &id, NOW).await);
+                }
                 let r = PgWebauthnStateStore::new(pool)
                     .consume_webauthn_state(&id, NOW)
                     .await;
@@ -376,7 +486,7 @@ fn emit(body: &str) {
 
 /// 子の入口。stdin の 1 行目の設定（`host port user dbname password proc_no connections`。文字列は hex）で接続を
 /// 全部同時に取って保持し、`ready` を出す。続く行のコマンドで動く。知らないコマンドは非 0 で終わる。
-/// `prepare <対象> <試行> <seed>`・`probe`・`go` で 1 つの対象を流す。stdin が閉じたら正常に終わる。
+/// `prepare <対象> <試行> <実装> <seed>`・`probe`・`go` で 1 つの対象を流す。stdin が閉じたら正常に終わる。
 #[test]
 #[ignore = "child entry: spawned by the parent test"]
 fn consume_once_child() {
@@ -445,24 +555,11 @@ fn consume_once_child() {
                 // 詰めた後の残りの領域も、包んだ値の破棄時に容量の全体がゼロ化される。
                 let mut line = std::mem::replace(&mut cmd, String::with_capacity(4096));
                 line.truncate(line.trim_end().len());
-                let head = {
-                    let mut it = line.splitn(4, ' ');
-                    match (it.next(), it.next(), it.next(), it.next()) {
-                        (Some(_), Some(label), Some(trial), Some(seed))
-                            if !seed.is_empty() && !seed.contains(char::is_whitespace) =>
-                        {
-                            ConsumeOnceTarget::from_label(label)
-                                .zip(trial.parse::<u32>().ok())
-                                .map(|(t, n)| (t, n, line.len() - seed.len()))
-                        }
-                        _ => None,
-                    }
-                };
-                let parsed = head.map(|(t, n, off)| {
+                let parsed = parse_prepare_head(&line).map(|(t, n, imp, off)| {
                     line.drain(..off);
-                    (t, n, SecretString::new(line))
+                    (t, n, imp, SecretString::new(line))
                 });
-                let Some((target, trial, seed)) = parsed else {
+                let Some((target, trial, imp, seed)) = parsed else {
                     emit("error bad-prepare");
                     std::process::exit(2);
                 };
@@ -471,13 +568,15 @@ fn consume_once_child() {
                 let ctx = Ctx {
                     pool: pool.clone(),
                     target,
+                    imp,
                     seed,
                     base: proc_no * CONNECTIONS_PER_PROCESS,
                 };
                 armed = Some((ctx, target, trial));
                 emit(&format!(
-                    "armed proc={proc_no} target={} trial={trial}",
-                    target.label()
+                    "armed proc={proc_no} target={} trial={trial} impl={}",
+                    target.label(),
+                    imp.label()
                 ));
                 continue;
             }
@@ -527,7 +626,7 @@ fn consume_once_child() {
 struct ChildState {
     ready: bool,
     probe: Option<(u32, Vec<i32>)>,
-    armed: Option<(String, u32)>,
+    armed: Option<(String, u32, String)>,
     tally: Option<(usize, ConsumeOnceTarget, u32, ConsumeOnceTally)>,
     errors: usize,
 }
@@ -578,11 +677,12 @@ fn read_events(out: impl Read, state: &Mutex<ChildState>) {
                     .find_map(|kv| kv.strip_prefix(k))
                     .map(str::to_owned)
             };
-            if let (Some(t), Some(n)) = (
+            if let (Some(t), Some(n), Some(i)) = (
                 field("target="),
                 field("trial=").and_then(|v| v.parse::<u32>().ok()),
+                field("impl="),
             ) {
-                st.armed = Some((t, n));
+                st.armed = Some((t, n, i));
             }
         } else if body.starts_with("tally ") {
             if let Some((p, target, trial, t)) = parse_tally_line(body) {
@@ -733,6 +833,61 @@ fn tally_line_round_trips() {
 }
 
 #[test]
+fn impl_labels_round_trip() {
+    for i in [Impl::Contract, Impl::M71] {
+        assert_eq!(Impl::from_label(i.label()), Some(i));
+    }
+    assert_eq!(Impl::from_label("nope"), None);
+}
+
+#[test]
+fn prepare_head_needs_five_fields_and_a_known_impl() {
+    let ok = "prepare state 3 m7-1 abcd";
+    let (t, n, i, off) = parse_prepare_head(ok).expect("parses");
+    assert_eq!(
+        (t, n, i, &ok[off..]),
+        (ConsumeOnceTarget::State, 3, Impl::M71, "abcd")
+    );
+    assert!(parse_prepare_head("prepare state 3 contract abcd").is_some());
+    assert!(parse_prepare_head("prepare state 3 abcd").is_none());
+    assert!(parse_prepare_head("prepare state 3 other abcd").is_none());
+    assert!(parse_prepare_head("prepare state x contract abcd").is_none());
+    assert!(parse_prepare_head("prepare state 3 contract ab cd").is_none());
+    assert!(parse_prepare_head("prepare state 3 contract ").is_none());
+    assert!(parse_prepare_head("prepare refresh 3 m7-1 abcd").is_none());
+}
+
+#[test]
+fn m7_1_reading_counts_only_overlapping_successes() {
+    let read = |per: [(usize, usize, usize, usize); 2]| {
+        let mut t = ConsumeOnceTally::default();
+        for (p, (calls, ok, already, failed)) in per.into_iter().enumerate() {
+            t.merge(&ConsumeOnceTally::for_process(
+                p, calls, ok, already, 0, failed,
+            ));
+        }
+        read_m7_1(&t)
+    };
+    assert_eq!(read([(32, 1, 31, 0), (32, 1, 31, 0)]), M71Reading::Detected);
+    assert_eq!(
+        read([(32, 1, 31, 0), (32, 0, 32, 0)]),
+        M71Reading::Undetected
+    );
+    assert_eq!(
+        read([(32, 1, 30, 1), (32, 1, 31, 0)]),
+        M71Reading::NoMeasure
+    );
+    assert_eq!(
+        read([(32, 1, 31, 0), (31, 1, 30, 0)]),
+        M71Reading::NoMeasure
+    );
+    assert_eq!(
+        read([(32, 0, 32, 0), (32, 0, 32, 0)]),
+        M71Reading::NoMeasure
+    );
+}
+
+#[test]
 fn derived_inputs_are_stable_and_distinct() {
     assert_eq!(d32("a", "x", 0), d32("a", "x", 0));
     assert_ne!(d32("a", "x", 0), d32("a", "x", 1));
@@ -770,39 +925,14 @@ async fn invitation_effects_are_one(pool: &PgPool, seed: &str) -> Result<(), Str
     }
 }
 
-async fn run_target(target: ConsumeOnceTarget) {
-    let db = Database::new(DatabaseConfig::new());
-    let handle = db.endpoint_handle();
-    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
-    let ep = handle.get().expect("endpoint");
-
-    let opts = PgConnectOptions::new()
-        .host(&ep.host)
-        .port(ep.port)
-        .username(&ep.user)
-        .database(&ep.dbname)
-        .password(ep.password.expose())
-        .ssl_mode(PgSslMode::Require);
-    let pool = PgPoolOptions::new()
-        .max_connections(4)
-        .connect_with(opts)
-        .await
-        .expect("connect");
-    install_webauthn_state_schema(&pool).await.expect("schema");
-    install_session_schema(&pool).await.expect("schema");
-    install_auth_code_schema(&pool).await.expect("schema");
-    install_recovery_code_schema(&pool).await.expect("schema");
-    install_device_request_schema(&pool).await.expect("schema");
-    install_invitation_schema(&pool).await.expect("schema");
-    install_token_schema(&pool).await.expect("schema");
-
+/// 子を起こし、別々の OS プロセスの 64 本の別々の接続で流せることを、流す前に確かめる（1/8 と同じ確かめ）。
+fn start_children(ep: &DatabaseEndpoint) -> Vec<ConsumeProcess> {
     let mut procs: Vec<ConsumeProcess> = (0..PROCESSES)
-        .map(|p| spawn_consume_process(&ep, p, CONNECTIONS_PER_PROCESS))
+        .map(|p| spawn_consume_process(ep, p, CONNECTIONS_PER_PROCESS))
         .collect();
     for p in procs.iter_mut() {
         p.wait_until("ready", |s| s.ready);
     }
-    // 別々の OS プロセスの 64 本の別々の接続で流すことを、流す前に確かめる（1/8 と同じ確かめ）。
     for p in procs.iter_mut() {
         p.send("probe");
     }
@@ -824,53 +954,107 @@ async fn run_target(target: ConsumeOnceTarget) {
         PROCESSES * CONNECTIONS_PER_PROCESS,
         "distinct backends"
     );
+    procs
+}
+
+async fn connect_pool(ep: &DatabaseEndpoint, max: u32) -> PgPool {
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    PgPoolOptions::new()
+        .max_connections(max)
+        .connect_with(opts)
+        .await
+        .expect("connect")
+}
+
+/// 試行ごとの入力（生成直後に包む。SECR-10）。親はこの 1 つだけを持つ。
+fn new_ctx(pool: &PgPool, target: ConsumeOnceTarget, imp: Impl) -> Ctx {
+    Ctx {
+        pool: pool.clone(),
+        target,
+        imp,
+        seed: SecretString::new(common::rand_secret()),
+        base: 0,
+    }
+}
+
+/// 1 試行を 2 つの子で流し、合算した集計を返す。他の試行・プロセスの集計が来たら誤り。
+fn run_trial(
+    procs: &mut [ConsumeProcess],
+    ctx: &Ctx,
+    trial: u32,
+) -> Result<ConsumeOnceTally, String> {
+    let (target, imp) = (ctx.target, ctx.imp);
+    for p in procs.iter_mut() {
+        {
+            let mut st = p.state.lock().expect("state");
+            st.armed = None;
+            st.tally = None;
+        }
+        // seed を含む行は、親でも包んで送る（SECR-6）。
+        let line = SecretString::new(format!(
+            "prepare {} {trial} {} {}",
+            target.label(),
+            imp.label(),
+            ctx.seed()
+        ));
+        p.send(line.expose());
+    }
+    for p in procs.iter_mut() {
+        let want = (target.label().to_owned(), trial, imp.label().to_owned());
+        p.wait_until("armed", |s| s.armed.as_ref() == Some(&want));
+    }
+    for p in procs.iter_mut() {
+        p.send("go");
+    }
+    let mut merged = ConsumeOnceTally::default();
+    for (i, p) in procs.iter_mut().enumerate() {
+        p.wait_until("tally", |s| s.tally.is_some());
+        let (proc_no, t, n, tally) = p.state.lock().expect("state").tally.clone().expect("tally");
+        if (proc_no, t, n) != (i, target, trial) {
+            return Err(format!("trial {trial}: tally for another trial or process"));
+        }
+        merged.merge(&tally);
+    }
+    Ok(merged)
+}
+
+async fn run_target(target: ConsumeOnceTarget) {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+
+    let pool = connect_pool(&ep, 4).await;
+    install_webauthn_state_schema(&pool).await.expect("schema");
+    install_session_schema(&pool).await.expect("schema");
+    install_auth_code_schema(&pool).await.expect("schema");
+    install_recovery_code_schema(&pool).await.expect("schema");
+    install_device_request_schema(&pool).await.expect("schema");
+    install_invitation_schema(&pool).await.expect("schema");
+    install_token_schema(&pool).await.expect("schema");
+
+    let mut procs = start_children(&ep);
 
     let mut failures: Vec<String> = Vec::new();
     for trial in 0..TRIALS {
-        // 生成直後に包む（SECR-10）。親はこの 1 つだけを持つ。
-        let ctx = Ctx {
-            pool: pool.clone(),
-            target,
-            seed: SecretString::new(common::rand_secret()),
-            base: 0,
-        };
+        let ctx = new_ctx(&pool, target, Impl::Contract);
         if let Err(e) = ctx.prepare().await {
             failures.push(format!("trial {trial}: {e}"));
             break;
         }
-        for p in procs.iter_mut() {
-            {
-                let mut st = p.state.lock().expect("state");
-                st.armed = None;
-                st.tally = None;
+        match run_trial(&mut procs, &ctx, trial) {
+            Err(e) => failures.push(e),
+            Ok(merged) => {
+                if let Err(e) = judge_exactly_one(target, &merged) {
+                    failures.push(format!("trial {trial}: {e}"));
+                }
             }
-            // seed を含む行は、親でも包んで送る（SECR-6）。
-            let line =
-                SecretString::new(format!("prepare {} {trial} {}", target.label(), ctx.seed()));
-            p.send(line.expose());
-        }
-        for p in procs.iter_mut() {
-            let (label, n) = (target.label().to_owned(), trial);
-            p.wait_until("armed", |s| s.armed == Some((label.clone(), n)));
-        }
-        for p in procs.iter_mut() {
-            p.send("go");
-        }
-        let mut merged = ConsumeOnceTally::default();
-        for (i, p) in procs.iter_mut().enumerate() {
-            p.wait_until("tally", |s| s.tally.is_some());
-            let (proc_no, t, n, tally) = {
-                let st = p.state.lock().expect("state");
-                let (a, b, c, d) = st.tally.clone().expect("tally");
-                (a, b, c, d)
-            };
-            if (proc_no, t, n) != (i, target, trial) {
-                failures.push(format!("trial {trial}: tally for another trial or process"));
-            }
-            merged.merge(&tally);
-        }
-        if let Err(e) = judge_exactly_one(target, &merged) {
-            failures.push(format!("trial {trial}: {e}"));
         }
         if target == ConsumeOnceTarget::Invitation
             && let Err(e) = invitation_effects_are_one(&pool, ctx.seed()).await
@@ -899,6 +1083,85 @@ async fn run_target(target: ConsumeOnceTarget) {
             .collect::<Vec<_>>()
             .join("; ")
     );
+}
+
+/// M7-1 の試行数（試験の値。要件の値ではない。AUDB-23）。
+const M7_1_TRIALS: u32 = 20;
+
+/// M7-1: 1 プロセスでは通り、2 プロセスでだけ破れる（AUDB-15。ADB-2 では通り ADB-7 でだけ落ちる形）。
+/// 対照（正しい実装）は同じ環境で合格する。合格は AUDB-15 の確定にも組込み先の合格にも数えない（ACPT-7）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn m7_1_state_is_detected_only_across_processes() {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+    let target = ConsumeOnceTarget::State;
+
+    let pool = connect_pool(&ep, 4).await;
+    install_webauthn_state_schema(&pool).await.expect("schema");
+
+    // (b) 変異・1 プロセス: 2 つの枠が同じ static ロックを共有するので成功は 1 件になる。
+    // 子の接続（64 本）を増やす前に流し、終えたら接続を返す。
+    let single = connect_pool(&ep, 32).await;
+    let mut single_failures = 0usize;
+    for _ in 0..M7_1_TRIALS {
+        let ctx = new_ctx(&single, target, Impl::M71);
+        ctx.prepare().await.expect("prepare");
+        let t = race_consume_attempts(
+            &[&ctx, &ctx],
+            CONNECTIONS_PER_PROCESS,
+            |c: &Ctx, _, conn| c.attempt(conn),
+        )
+        .await;
+        if judge_exactly_one(target, &t).is_err() {
+            single_failures += 1;
+        }
+    }
+    single.close().await;
+
+    let mut procs = start_children(&ep);
+
+    // (a) 対照・2 プロセス。
+    let mut control_failures = 0usize;
+    for trial in 0..M7_1_TRIALS {
+        let ctx = new_ctx(&pool, target, Impl::Contract);
+        ctx.prepare().await.expect("prepare");
+        match run_trial(&mut procs, &ctx, trial) {
+            Ok(t) if judge_exactly_one(target, &t).is_ok() => {}
+            _ => control_failures += 1,
+        }
+    }
+
+    // (c) 変異・2 プロセス。
+    let (mut detected, mut undetected, mut no_measure) = (0usize, 0usize, 0usize);
+    for trial in 0..M7_1_TRIALS {
+        let ctx = new_ctx(&pool, target, Impl::M71);
+        ctx.prepare().await.expect("prepare");
+        match run_trial(&mut procs, &ctx, trial) {
+            Ok(t) => match read_m7_1(&t) {
+                M71Reading::Detected => detected += 1,
+                M71Reading::Undetected => undetected += 1,
+                M71Reading::NoMeasure => no_measure += 1,
+            },
+            Err(_) => no_measure += 1,
+        }
+    }
+
+    for p in procs.iter_mut() {
+        p.finish();
+    }
+    pool.close().await;
+    running.stop().expect("stops");
+    eprintln!(
+        "m7-1 trials={M7_1_TRIALS} single_failed={single_failures} control_failed={control_failures}"
+    );
+    eprintln!("m7-1 detected={detected} undetected={undetected} no_measure={no_measure}");
+    assert_eq!(single_failures, 0, "m7-1 must pass in one process");
+    assert_eq!(control_failures, 0, "control must pass across processes");
+    assert_eq!(no_measure, 0, "m7-1 trials without a measurement");
+    assert!(detected >= 1, "m7-1 not detected across processes");
 }
 
 macro_rules! target_test {
