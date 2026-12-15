@@ -156,6 +156,19 @@ fn concurrent<S: PrincipalStore + PrincipalSeed + PrincipalContactProbe>(
             if holders != 1 {
                 return Err(format!("attempt {attempt}: holders={holders}"));
             }
+            // 成功した 1 件の本人が持ち主であること（別の本人が持ち主になっていないこと）。
+            let winner = results
+                .iter()
+                .position(|r| r.is_ok())
+                .and_then(|i| all.get(i))
+                .ok_or("winner")?;
+            let winner_holds = store
+                .count_contact_holders(&c, std::slice::from_ref(winner))
+                .await
+                .map_err(|_| format!("attempt {attempt}: read back failed"))?;
+            if winner_holds != 1 {
+                return Err(format!("attempt {attempt}: winner is not the holder"));
+            }
         }
         Ok(())
     })

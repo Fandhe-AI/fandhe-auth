@@ -49,24 +49,23 @@ fn fault(at: RedeemInjection) -> InvitationFault {
 impl InvitationStore for Store {
     fn record_registration_attempt(
         &self,
-        _: fandhe_auth_core::db_contract::Recorded<
+        attempt: fandhe_auth_core::db_contract::Recorded<
             fandhe_auth_core::db_contract::RegistrationAttempt,
         >,
     ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
     {
-        // TODO(TASK-610): 実装は #839。成功と読まれる値は返さない。
-        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+        self.inner.record_registration_attempt(attempt)
     }
     fn match_registration_attempt(
         &self,
-        _: &fandhe_auth_core::db_contract::RegistrationReplay,
+        replay: &fandhe_auth_core::db_contract::RegistrationReplay,
     ) -> impl std::future::Future<
         Output = Result<
             Option<fandhe_auth_core::db_contract::PrincipalId>,
             fandhe_auth_core::db_contract::StoreError,
         >,
     > + Send {
-        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+        self.inner.match_registration_attempt(replay)
     }
     fn redeem_reinvitation(
         &self,
@@ -232,24 +231,23 @@ impl M6Store {
 impl InvitationStore for M6Store {
     fn record_registration_attempt(
         &self,
-        _: fandhe_auth_core::db_contract::Recorded<
+        attempt: fandhe_auth_core::db_contract::Recorded<
             fandhe_auth_core::db_contract::RegistrationAttempt,
         >,
     ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
     {
-        // TODO(TASK-610): 実装は #839。成功と読まれる値は返さない。
-        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+        self.store.inner.record_registration_attempt(attempt)
     }
     fn match_registration_attempt(
         &self,
-        _: &fandhe_auth_core::db_contract::RegistrationReplay,
+        replay: &fandhe_auth_core::db_contract::RegistrationReplay,
     ) -> impl std::future::Future<
         Output = Result<
             Option<fandhe_auth_core::db_contract::PrincipalId>,
             fandhe_auth_core::db_contract::StoreError,
         >,
     > + Send {
-        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+        self.store.inner.match_registration_attempt(replay)
     }
     fn redeem_reinvitation(
         &self,

@@ -2,8 +2,8 @@
 //! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。合格は組込み先の合格に数えない（ACPT-7）。
 
 use fandhe_auth_core::db_contract::{
-    ChangeKind, Contact, ContactRegistration, PrincipalId, PrincipalStore, Recorded, Rejection,
-    RoleAssignment, StoreError,
+    Contact, ContactRegistration, PrincipalId, PrincipalStore, Recorded, Rejection, RoleAssignment,
+    StoreError,
 };
 use fandhe_auth_db_tests::contract::{
     self,
@@ -151,7 +151,6 @@ impl PrincipalStore for Fake {
         &self,
         _: Recorded<RoleAssignment>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        let _ = ChangeKind::Issuance;
         std::future::ready(Err(StoreError::Unknown))
     }
 }

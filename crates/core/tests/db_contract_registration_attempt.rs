@@ -100,14 +100,14 @@ impl InvitationStore for Mem {
 }
 
 struct Vals {
-    inv: String,
-    bind: String,
+    inv: SecretString,
+    bind: SecretString,
 }
 
 fn vals() -> Vals {
     Vals {
-        inv: gen_val("i"),
-        bind: gen_val("b"),
+        inv: SecretString::new(gen_val("i")),
+        bind: SecretString::new(gen_val("b")),
     }
 }
 
@@ -119,10 +119,10 @@ fn attempt(state: u8, principal: u8, v: &Vals) -> Recorded<RegistrationAttempt> 
     Recorded::new(
         RegistrationAttempt::new(
             sid(state),
-            PresentedInvitation::new(SecretString::new(v.inv.clone())).unwrap(),
+            PresentedInvitation::new(SecretString::new(v.inv.expose().to_owned())).unwrap(),
             PrincipalId::new(vec![principal]).unwrap(),
             CredentialId::new(vec![9]).unwrap(),
-            RegistrationBinding::new(SecretString::new(v.bind.clone())).unwrap(),
+            RegistrationBinding::new(SecretString::new(v.bind.expose().to_owned())).unwrap(),
             0,
         ),
         ChangeKind::Issuance,
@@ -168,16 +168,17 @@ fn match_requires_all_fields_and_hides_which_one_differs() {
     let m = store();
     let v = vals();
     block_on(m.record_registration_attempt(attempt(1, 1, &v))).unwrap();
-    let same = block_on(m.match_registration_attempt(&replay(1, 9, &v.inv, &v.bind)))
-        .unwrap()
-        .unwrap();
+    let same =
+        block_on(m.match_registration_attempt(&replay(1, 9, v.inv.expose(), v.bind.expose())))
+            .unwrap()
+            .unwrap();
     assert_eq!(same.as_bytes(), &[1]);
     let other = gen_val("x");
     let misses = [
-        replay(1, 9, &other, &v.bind),
-        replay(1, 8, &v.inv, &v.bind),
-        replay(1, 9, &v.inv, &other),
-        replay(2, 9, &v.inv, &v.bind),
+        replay(1, 9, &other, v.bind.expose()),
+        replay(1, 8, v.inv.expose(), v.bind.expose()),
+        replay(1, 9, v.inv.expose(), &other),
+        replay(2, 9, v.inv.expose(), v.bind.expose()),
     ];
     for r in &misses {
         assert!(matches!(
@@ -192,9 +193,9 @@ fn match_requires_all_fields_and_hides_which_one_differs() {
 fn debug_hides_secret_parts() {
     let v = vals();
     let a = attempt(1, 1, &v).into_parts().0;
-    let r = replay(1, 9, &v.inv, &v.bind);
+    let r = replay(1, 9, v.inv.expose(), v.bind.expose());
     let out = format!("{a:?} {r:?} {:?}", a.binding());
-    assert!(!out.contains(&v.inv) && !out.contains(&v.bind));
+    assert!(!out.contains(v.inv.expose()) && !out.contains(v.bind.expose()));
 }
 
 /// 空の結び付けは作れない。
