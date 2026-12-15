@@ -1,10 +1,10 @@
 //! refresh の回転の PostgreSQL 参照実装の確認（TASK-594 2/6。AUDB-17）。Docker が要るので `#[ignore]`。
-//! 参照実装での合格で、組込み先の実装の合格に数えない（ACPT-7）。失効の通知は #780 の残り。失敗の注入の行の不変は 3/6（#779）。
+//! 参照実装での合格で、組込み先の実装の合格に数えない（ACPT-7）。失効の通知の記録は 4/6（#780）。失敗の注入の行の不変は 3/6（#779）。
 
 mod common;
 
 use common::{rand_secret, sha256};
-use fandhe_auth_adapter_pg::{PgTokenStore, RefreshFault, install_token_schema};
+use fandhe_auth_adapter_pg::{PgTokenStore, RefreshFault, ReuseFault, install_token_schema};
 use fandhe_auth_core::db_contract::{
     ChangeKind, NewRefresh, PresentedRefresh, Recorded, RefreshJti, RefreshRotation,
     RefreshRotationOutcome, Rejection, StoreError, TokenStore,
@@ -63,14 +63,16 @@ async fn start() -> (fandhe_auth_it_harness::RunningHarness, PgPool) {
 
 type TokenRow = (Vec<u8>, Vec<u8>, i64, i64, Option<i64>);
 
-/// 3 表の全行の写し。拒否のあとに何も変わらないことの比較に使う。
-async fn snapshot(
-    pool: &PgPool,
-) -> (
+type Snapshot = (
     Vec<TokenRow>,
     Vec<(i64, Option<i64>)>,
     Vec<(i64, String, i64)>,
-) {
+    i64,
+    Vec<i64>,
+);
+
+/// 3 表と失効の通知（outbox の件数・系列との結び付け）の写し。拒否のあとに何も変わらないことの比較に使う。
+async fn snapshot(pool: &PgPool) -> Snapshot {
     let tokens = sqlx::query_as(concat!(
         "SELECT refresh_sha256, jti, lineage_id, expires_at_ms, consumed_at_ms ",
         "FROM refresh_tokens ORDER BY refresh_sha256"
@@ -90,7 +92,17 @@ async fn snapshot(
     .fetch_all(pool)
     .await
     .expect("records");
-    (tokens, lineages, records)
+    let notices = sqlx::query_scalar("SELECT count(*) FROM outbox_notices")
+        .fetch_one(pool)
+        .await
+        .expect("notices");
+    let targets = sqlx::query_scalar(
+        "SELECT lineage_id FROM refresh_lineage_notice_targets ORDER BY lineage_id",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("targets");
+    (tokens, lineages, records, notices, targets)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -156,7 +168,7 @@ async fn rotation_is_one_transaction_hashed_and_uniformly_rejected() {
             .await,
         ROTATED
     );
-    let (tokens, lineages, records) = snapshot(&pool).await;
+    let (tokens, lineages, records, _, _) = snapshot(&pool).await;
     assert_eq!(tokens.len(), 2);
     let old = tokens.iter().find(|t| t.0 == sha256(&r0)).expect("old");
     let new = tokens.iter().find(|t| t.0 == sha256(&r1)).expect("new");
@@ -218,9 +230,11 @@ async fn rotation_is_one_transaction_hashed_and_uniformly_rejected() {
             .await,
         Ok(RefreshRotationOutcome::ReuseDetected)
     );
-    let (tokens_after, lineages_after, _) = snapshot(&pool).await;
+    let (tokens_after, lineages_after, _, notices_after, targets_after) = snapshot(&pool).await;
     assert_eq!(tokens_after, before.0);
     assert_eq!(lineages_after, vec![(old.2, Some(200))]);
+    // 失効の通知が同じトランザクションで 1 件記録され、その系列に結び付く（AUDB-18）。
+    assert_eq!((notices_after, targets_after), (1, vec![old.2]));
     let revoked_jti: Vec<(String, Option<Vec<u8>>)> =
         sqlx::query_as("SELECT kind, jti FROM refresh_change_records WHERE kind = 'revocation'")
             .fetch_all(&pool)
@@ -237,6 +251,15 @@ async fn rotation_is_one_transaction_hashed_and_uniformly_rejected() {
     recorded.sort();
     assert!(lineage_jtis.len() >= 2);
     assert_eq!(recorded, lineage_jtis);
+    // 失効済みの系列への再提示でも ReuseDetected のまま、記録も通知も重ねない（冪等）。
+    let settled = snapshot(&pool).await;
+    assert_eq!(
+        store
+            .rotate_refresh(both(rotation(&r0, 11, &rand_secret(), 30_000, 250)))
+            .await,
+        Ok(RefreshRotationOutcome::ReuseDetected)
+    );
+    assert_eq!(snapshot(&pool).await, settled);
     // 失効後は、同系列の新しいものでも回転できない。
     assert_eq!(
         store
@@ -253,6 +276,15 @@ async fn rotation_is_one_transaction_hashed_and_uniformly_rejected() {
         .execute(&pool)
         .await
         .expect("restore records");
+    for ddl in [
+        "DELETE FROM refresh_lineage_notice_targets",
+        "DELETE FROM outbox_notices",
+    ] {
+        sqlx::query(ddl)
+            .execute(&pool)
+            .await
+            .expect("restore notices");
+    }
     assert_eq!(snapshot(&pool).await, before);
 
     // (e) 記録に Issuance が無い・未知の種別では Unknown で、どの表も変わらない。
@@ -342,6 +374,74 @@ async fn injection_leaves_no_partial_rows_on_postgres() {
                 store.rotate_refresh(mk()).await,
                 ROTATED,
                 "{at:?} attempt {n}: retry failed"
+            );
+        }
+    }
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 再利用の経路の注入点ごとに 100 回: 失敗の後は系列の失効・jti の記録・通知が 1 行も残らず、
+/// 同じ旧値の再提示は 3 つとも揃って確定する（AUDB-18）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn reuse_injection_leaves_no_partial_rows_on_postgres() {
+    let (running, pool) = start().await;
+    let store = PgTokenStore::new(pool.clone());
+    let points = [
+        ReuseFault::AfterRevokeLineage,
+        ReuseFault::AfterRevocationRecords,
+        ReuseFault::AfterNotice,
+    ];
+    for (p, at) in points.into_iter().enumerate() {
+        for n in 0..100u32 {
+            let jti = |role: u8| {
+                let mut v = vec![p as u8, role, 0, 0];
+                v.extend_from_slice(&n.to_be_bytes());
+                v.extend_from_slice(&[0; 8]);
+                RefreshJti::new(v).expect("jti")
+            };
+            let (old, new) = (rand_secret(), rand_secret());
+            let first =
+                NewRefresh::new(jti(0), SecretString::new(old.clone()), 10_000).expect("refresh");
+            store.seed_refresh(&first).await.expect("seed");
+            let rotate = both(
+                RefreshRotation::new(
+                    PresentedRefresh::new(SecretString::new(old.clone())).expect("presented"),
+                    NewRefresh::new(jti(1), SecretString::new(new), 20_000).expect("refresh"),
+                    100,
+                )
+                .expect("rotation"),
+            );
+            assert_eq!(
+                store.rotate_refresh(rotate).await,
+                ROTATED,
+                "{at:?} {n}: rotate"
+            );
+            let mk = || both(rotation(&old, 200, &rand_secret(), 30_000, 200));
+            let before = snapshot(&pool).await;
+            assert_eq!(
+                store.rotate_refresh_reuse_interrupted(mk(), at).await,
+                Err(StoreError::Unknown),
+                "{at:?} attempt {n}: not interrupted"
+            );
+            assert!(
+                snapshot(&pool).await == before,
+                "{at:?} attempt {n}: rows changed"
+            );
+            assert_eq!(
+                store.rotate_refresh(mk()).await,
+                Ok(RefreshRotationOutcome::ReuseDetected),
+                "{at:?} attempt {n}: reuse not detected"
+            );
+            let after = snapshot(&pool).await;
+            assert_eq!(after.3, before.3 + 1, "{at:?} attempt {n}: notice missing");
+            assert_eq!(after.4.len(), before.4.len() + 1);
+            assert!(
+                after
+                    .1
+                    .iter()
+                    .all(|l| l.1.is_some() || before.1.contains(l))
             );
         }
     }

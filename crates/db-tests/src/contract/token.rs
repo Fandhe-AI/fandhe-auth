@@ -41,7 +41,7 @@ const POINTS: [(RotateInjection, u8); 3] = [
 
 /// 試験専用の注入つきの回転（仮称）。契約の操作と同じ文の並びを同じトランザクションで流し、
 /// `at` の位置で失敗させて commit しない。文を写した別の経路で代えない。既定の実装は置かない（HOST-23）。
-/// 注入は回転の成立の経路だけに掛かる（再利用の経路は #780・#781）。
+/// 注入は回転の成立の経路だけに掛かる（再利用の経路の契約テストは #781）。
 pub trait RefreshInterruptedRotate: Send + Sync {
     /// `at` で失敗させる回転。成功を返さず、全てを無かったことにする。
     fn rotate_refresh_interrupted(
