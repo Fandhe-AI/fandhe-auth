@@ -44,7 +44,14 @@ impl AuthCodeStore for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
-impl TokenStore for Unit {}
+impl TokenStore for Unit {
+    fn rotate_refresh(
+        &self,
+        _: Recorded<RefreshRotation>,
+    ) -> impl std::future::Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl SessionStore for Unit {
     fn touch_session(
         &self,

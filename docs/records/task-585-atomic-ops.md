@@ -35,8 +35,8 @@
 | ADB-6 | `InvitationStore::redeem_invitation`（仮称。人の確認待ち） | B（招待の消費・本人の作成・最初の credential の登録） | `AUDB-14` | `TASK-592` | M6-1 / `SeparateAutocommit` | 0 |
 | ADB-7 | ―（ADB-2〜6 の消費に掛かる性質） | C（DB の条件が守る。プロセス内の排他に頼らない） | `AUDB-15` | `TASK-593` | M7-1 / ― | 0 |
 | ADB-8 | ―（期限は呼び出し元が渡す時刻で判定） | C（操作の引数の規約） | `AUDB-16` | `TASK-593` | M8-1 / ― | 0 |
-| ADB-9 | `TokenStore` | B（旧いものの消費と新しいものの発行） | `AUDB-17` | `TASK-594` | M9-1 / `SeparateAutocommit` | 0 |
-| ADB-10 | `TokenStore`・`RevocationStore` | B（系列の失効と失効の記録） | `AUDB-18` | `TASK-594` | M10-1 / ― | 0 |
+| ADB-9 | `TokenStore::rotate_refresh`（仮称。人の確認待ち） | B（旧いものの消費と新しいものの発行） | `AUDB-17` | `TASK-594` | M9-1 / `SeparateAutocommit` | 0 |
+| ADB-10 | `TokenStore::rotate_refresh`（仮称。人の確認待ち）・`RevocationStore` | B（系列の失効と失効の記録） | `AUDB-18` | `TASK-594` | M10-1 / ― | 0 |
 | ADB-11 | `TokenStore` | A（ADB-9 の条件付きの消費。負けた側は再利用として ADB-10 へ） | `AUDB-19` | `TASK-595` | M11-1 / `SplitReadThenWrite` | 0 |
 | ADB-12 | `SessionStore` | A（延長は未失効のときだけの条件付き更新。失効も 1 更新） | `AUDB-21` | `TASK-598` | M12-1 / ―（読んだ行の全体を書き戻す形で、`SplitReadThenWrite` に近い） | 0 |
 | ADB-13 | `RevocationStore` | B（失効の確定と通知の記録） | `AUDB-62` | `TASK-602` | M13-1 / `SeparateAutocommit` | 0 |

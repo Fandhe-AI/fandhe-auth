@@ -1,12 +1,17 @@
-//! 領域「refresh とアクセストークン」の契約 trait（TASK-584 2/8。AUDB-1）。
+//! 領域「refresh とアクセストークン」の契約 trait（TASK-584 2/8・TASK-594 1/6。AUDB-1・AUDB-17）
 //!
-//! 名前は仮称で人の確認待ち。操作は後続の段（TASK-594）で足す。
-//! 認可コードの交換で発行する組の型（TASK-589 1/8）は、ここに置く。
+//! 認可コードの交換で発行する組の型（TASK-589 1/8）もここに置く。
+//!
+//! 名前・型・操作の形はすべて仮称で人の確認待ち（ACPT-7）。型を置いただけで AUDB-17・AUDB-18 を満たしたことにはならず、
+//! 満たすかは DB ごとの実装（組込み先）と契約テスト（#778〜#782）で確かめる。
 //! 任意の別 crate へ移る予定（B-store）。`LIB-15` の判定の記録までは今の置き場で扱う。
 
 use std::fmt;
+use std::future::Future;
 
 use fandhe_auth_secret::SecretString;
+
+use super::{Recorded, StoreError};
 
 /// アクセストークンの `jti`（不透明なバイト列。仮称）。比較はバイト列の完全一致。空は作れない。
 ///
@@ -96,10 +101,242 @@ impl fmt::Debug for IssuedTokenSet {
     }
 }
 
-// TODO(TASK-594): refresh とアクセストークンの操作を足す（原子的な操作の名前は領域の意味で付ける）。
+/// refresh の識別子 jti（不透明なバイト列。仮称）。比較はバイト列の完全一致。
+///
+/// 空は作れない。`Debug` は値を出さない（SECR-23）。
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct RefreshJti(Vec<u8>);
+
+impl RefreshJti {
+    /// 空なら `None`。
+    pub fn new(bytes: Vec<u8>) -> Option<Self> {
+        if bytes.is_empty() {
+            None
+        } else {
+            Some(Self(bytes))
+        }
+    }
+
+    /// 元のバイト列。
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for RefreshJti {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RefreshJti(..)")
+    }
+}
+
+/// 提示された refresh の値（仮称）。
+///
+/// 平文の [`SecretString`] で受け、ハッシュ化と照合は実装（組込み先）が行う（SECR-4。core に暗号の依存を足さない。DPOL-47・LIB-2）。
+/// 空は作れない。`Debug` は固定の文字列で、`Display`・`PartialEq`・`Clone` は実装しない（SECR-30）。
+pub struct PresentedRefresh(SecretString);
+
+impl PresentedRefresh {
+    /// 空なら `None`。
+    pub fn new(secret: SecretString) -> Option<Self> {
+        if secret.expose().is_empty() {
+            None
+        } else {
+            Some(Self(secret))
+        }
+    }
+
+    /// 値。`expose` はハッシュ化の直前だけで呼ぶ（SECR-16）。
+    pub fn secret(&self) -> &SecretString {
+        &self.0
+    }
+}
+
+impl fmt::Debug for PresentedRefresh {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PresentedRefresh(<redacted>)")
+    }
+}
+
+/// 新しく発行する refresh（仮称）。欄は private。
+///
+/// 値（平文。保存はハッシュ。SECR-4）・jti・期限（UTC ミリ秒）を持つ。`Debug` は固定の文字列で、`Clone`・`PartialEq` は実装しない（SECR-30）。
+pub struct NewRefresh {
+    jti: RefreshJti,
+    secret: SecretString,
+    expires_at_ms: i64,
+}
+
+impl NewRefresh {
+    /// 値が空なら `None`。
+    pub fn new(jti: RefreshJti, secret: SecretString, expires_at_ms: i64) -> Option<Self> {
+        if secret.expose().is_empty() {
+            None
+        } else {
+            Some(Self {
+                jti,
+                secret,
+                expires_at_ms,
+            })
+        }
+    }
+
+    /// jti。
+    pub fn jti(&self) -> &RefreshJti {
+        &self.jti
+    }
+
+    /// 値。`expose` はハッシュ化の直前だけで呼ぶ（SECR-16）。
+    pub fn secret(&self) -> &SecretString {
+        &self.secret
+    }
+
+    /// 期限（UTC ミリ秒）。
+    pub fn expires_at_ms(&self) -> i64 {
+        self.expires_at_ms
+    }
+}
+
+impl fmt::Debug for NewRefresh {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("NewRefresh(<redacted>)")
+    }
+}
+
+/// refresh の回転 1 件（仮称）。欄は private。時刻は呼び出し側が渡す（AUDB-16）。
+///
+/// 提示された値・新しく発行する値・判定の時刻の組。`Debug` は固定の文字列。
+pub struct RefreshRotation {
+    presented: PresentedRefresh,
+    next: NewRefresh,
+    now_ms: i64,
+}
+
+impl RefreshRotation {
+    /// 発行する値の期限が `now_ms` 以下なら `None`（期限切れの発行は作れない）。
+    pub fn new(presented: PresentedRefresh, next: NewRefresh, now_ms: i64) -> Option<Self> {
+        if next.expires_at_ms() <= now_ms {
+            None
+        } else {
+            Some(Self {
+                presented,
+                next,
+                now_ms,
+            })
+        }
+    }
+
+    /// 提示された値。
+    pub fn presented(&self) -> &PresentedRefresh {
+        &self.presented
+    }
+
+    /// 新しく発行する値。
+    pub fn next(&self) -> &NewRefresh {
+        &self.next
+    }
+
+    /// 判定の時刻（UTC ミリ秒）。
+    pub fn now_ms(&self) -> i64 {
+        self.now_ms
+    }
+}
+
+impl fmt::Debug for RefreshRotation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RefreshRotation(<redacted>)")
+    }
+}
+
+/// refresh の回転が `Ok` で返す結果（仮称）。`#[non_exhaustive]`。呼び出し側は `_` の腕を拒否として書く。
+///
+/// 内部の ID を戻り値に出さないので欄を持たない。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::db_contract::RefreshRotationOutcome;
+/// fn f(o: RefreshRotationOutcome) -> bool {
+///     match o {
+///         RefreshRotationOutcome::Rotated => true,
+///         RefreshRotationOutcome::ReuseDetected => false,
+///     }
+/// }
+/// ```
+///
+/// ```
+/// use fandhe_auth_core::db_contract::RefreshRotationOutcome;
+/// fn f(o: RefreshRotationOutcome) -> bool {
+///     match o {
+///         RefreshRotationOutcome::Rotated => true,
+///         _ => false,
+///     }
+/// }
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RefreshRotationOutcome {
+    /// 旧いものを消費済みにし、新しいものを同じ系列で発行した。
+    Rotated,
+    /// 消費済みの提示を再利用と判定した（AUDB-18）。
+    ///
+    /// 系列の全ての refresh の失効と失効した jti の記録を、この呼び出しの中で同じ原子的な単位としてコミット済みで、巻き戻さない。
+    /// 新しいものは発行していない。呼び出し側は拒否として扱い、トークンを出さず、再試行しない。
+    ReuseDetected,
+}
+
 /// refresh とアクセストークンの永続化の契約（仮称。人の確認待ち）。
 ///
 /// 全領域を受ける汎用の読み書きの口ではない（AUDB-1）。共有して使う前提を `Send + Sync` で表す。
 ///
-/// 原子的な単位: 回転は旧いものの消費と新しいものの発行を 1 操作にする。再利用の検知は系列の失効と失効の記録を 1 操作にする（AUDB-17〜AUDB-19）。
-pub trait TokenStore: Send + Sync {}
+/// 破壊的変更（TASK-594 1/6）: `rotate_refresh` は既定の実装の無い必須メソッドで、既存の実装者は足さないとコンパイルできない（HOST-23）。
+///
+/// 原子的な単位: 回転は旧いものの消費と新しいものの発行を 1 操作にする。再利用の検知は系列の失効と失効の記録を、回転と同じ操作の中で行う（AUDB-17〜AUDB-19）。
+///
+/// ```
+/// use fandhe_auth_core::db_contract::{
+///     Recorded, RefreshRotation, RefreshRotationOutcome, StoreError, TokenStore,
+/// };
+/// struct Unit;
+/// impl TokenStore for Unit {
+///     fn rotate_refresh(
+///         &self,
+///         _rotation: Recorded<RefreshRotation>,
+///     ) -> impl std::future::Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
+///         std::future::ready(Err(StoreError::Unknown))
+///     }
+/// }
+/// ```
+///
+/// 操作は必須で、本体の無い実装は通らない（既定の実装で緩めない。HOST-23）。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::db_contract::TokenStore;
+/// struct Unit;
+/// impl TokenStore for Unit {}
+/// ```
+// TODO(TASK-602): 失効と通知の記録（outbox）を同じ単位にする（AUDB-62）。
+pub trait TokenStore: Send + Sync {
+    /// refresh を回転する（旧いものの消費と新しいものの発行。AUDB-17・AUDB-2）。
+    ///
+    /// - 成立: 提示の値のハッシュが一致し、未消費で、系列が未失効で、`now_ms < expires_at` のときだけ、
+    ///   旧いものの消費と新しいものの発行を 1 つのトランザクションで行い `Ok(Rotated)` を返す。
+    ///   「旧いものが消費済みで新しいものが無い」状態を残さない（途中で失敗したら、どちらも無かったことにする）。
+    /// - 再利用: 消費済みの値の提示は、系列が失効済みかどうかによらず `Ok(ReuseDetected)`。系列の全ての refresh の失効と、失効した jti の全件の記録を同じ単位で書く
+    ///   （AUDB-18）。その後、系列からの新規の発行は 0 件になる。
+    ///   系列が既に失効していても同じで、失効は冪等で最初の時刻を保つ（仮置き）。
+    /// - 一様の拒否: 未消費の提示のうち、未知・ハッシュの不一致・期限切れ・系列が失効済みのものは区別せず同じ
+    ///   [`StoreError::Rejected`]（[`Rejection::Expired`](super::Rejection::Expired)）を返し、どの行も変えない（THRT-25）。
+    ///   種別は仮置きで必須要件にしない。再試行しない（AUDB-30）。成否不明は `Unknown`（AUDB-28）。
+    /// - 時刻: 引数の `now_ms` だけで判定し、`now_ms == expires_at` は期限切れ（AUDB-16）。
+    /// - 記録: 回転は発行、再利用は失効にあたる（HOST-11・HOST-12）。呼び出し側は
+    ///   `Recorded::new(rotation, ChangeKind::Issuance).with_kind(ChangeKind::Revocation)` で両方の種別を渡す（型では縛れない）。
+    ///   実装は通った経路に合う種別の記録を状態の変更と同じ単位で書き、書けないときは操作ごと失敗にして状態を残さない。
+    ///   両方を渡す形は人の確認待ち。
+    /// - 誤り: トランザクション・接続・ロック・DB の誤りコード・問い合わせ文を出さない（AUDB-3・AUDB-5・DPOL-37）。
+    ///   誤り・`Debug` に値・jti を出さない（SECR-23・SECR-24）。保存は値のハッシュだけ（SECR-4）。
+    ///
+    /// 同時の提示で成功がちょうど 1 件になること（AUDB-15・AUDB-19）は実装の義務で、TASK-595 で確かめる。
+    /// 再利用の検知と登録の失効の分離（AUDB-55）は TASK-622 の範囲で、この操作に入れない。
+    fn rotate_refresh(
+        &self,
+        rotation: Recorded<RefreshRotation>,
+    ) -> impl Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send;
+}

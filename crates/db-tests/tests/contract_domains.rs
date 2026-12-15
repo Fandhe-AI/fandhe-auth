@@ -9,9 +9,9 @@ use fandhe_auth_core::db_contract::{
     IssuanceStore, IssuedTokenSet, LeasedOutboxNotice, NewAuthCode, NewCredential,
     NewDeviceRequest, NewSigningKey, OutboxEntryId, OutboxJti, OutboxSenderId, PresentedInvitation,
     PresentedRecoveryCode, PrincipalId, PrincipalStore, RateLimitStore, Recorded,
-    RecoveryCodeStore, RevocationStore, SessionId, SessionOriginRevocation, SessionRevocation,
-    SessionStore, SigningKeyId, SigningKeyStore, StoreError, TokenStore, WebauthnState,
-    WebauthnStateId, WebauthnStateStore,
+    RecoveryCodeStore, RefreshRotation, RefreshRotationOutcome, RevocationStore, SessionId,
+    SessionOriginRevocation, SessionRevocation, SessionStore, SigningKeyId, SigningKeyStore,
+    StoreError, TokenStore, WebauthnState, WebauthnStateId, WebauthnStateStore,
 };
 use fandhe_auth_core::signing_alg::SigningAlg;
 use fandhe_auth_db_tests::contract;
@@ -71,7 +71,14 @@ impl AuthCodeStore for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
-impl TokenStore for Unit {}
+impl TokenStore for Unit {
+    fn rotate_refresh(
+        &self,
+        _: Recorded<RefreshRotation>,
+    ) -> impl std::future::Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl SessionStore for Unit {
     fn touch_session(
         &self,
