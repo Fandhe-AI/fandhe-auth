@@ -3,7 +3,6 @@
 //! 〔モック〕。契約の形が使えることの確認だけで、AUDB-17・AUDB-18 の充足の根拠にならない。
 //! 失敗の注入・連鎖・変異は #779〜#782。
 
-use std::collections::HashMap;
 use std::future::Future;
 use std::hash::{BuildHasher, Hasher};
 use std::pin::pin;
@@ -32,7 +31,9 @@ fn block_on<F: Future>(f: F) -> F::Output {
     }
 }
 
+/// SECR-10: 試験の入れ物も秘密値を `SecretString` で持つ。`Debug` は実装しない。
 struct Row {
+    secret: SecretString,
     expires_at_ms: i64,
     consumed: bool,
     revoked: bool,
@@ -40,7 +41,7 @@ struct Row {
 
 #[derive(Default)]
 struct State {
-    rows: HashMap<String, Row>,
+    rows: Vec<Row>,
     records: Vec<ChangeKind>,
 }
 
@@ -50,27 +51,22 @@ struct Model(Mutex<State>);
 
 impl Model {
     fn seed(&self, value: &str, expires_at_ms: i64) {
-        self.0.lock().unwrap().rows.insert(
-            value.to_owned(),
-            Row {
-                expires_at_ms,
-                consumed: false,
-                revoked: false,
-            },
-        );
+        self.0.lock().unwrap().rows.push(Row {
+            secret: SecretString::new(value.to_owned()),
+            expires_at_ms,
+            consumed: false,
+            revoked: false,
+        });
     }
 
     fn live(&self) -> usize {
         let st = self.0.lock().unwrap();
-        st.rows
-            .values()
-            .filter(|r| !r.consumed && !r.revoked)
-            .count()
+        st.rows.iter().filter(|r| !r.consumed && !r.revoked).count()
     }
 
     fn revoked_jtis(&self) -> usize {
         let st = self.0.lock().unwrap();
-        st.rows.values().filter(|r| r.revoked).count()
+        st.rows.iter().filter(|r| r.revoked).count()
     }
 }
 
@@ -81,27 +77,26 @@ impl TokenStore for Model {
     ) -> impl Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
         let (rot, recs) = rotation.into_parts();
         let mut st = self.0.lock().unwrap();
-        let key = rot.presented().secret().expose().to_owned();
+        let key = rot.presented().secret().expose();
         let now = rot.now_ms();
-        let r = match st.rows.get(&key) {
-            Some(row) if row.consumed => {
-                for row in st.rows.values_mut() {
+        let pos = st.rows.iter().position(|r| r.secret.expose() == key);
+        let r = match pos.map(|i| (i, &st.rows[i])) {
+            Some((_, row)) if row.consumed => {
+                for row in st.rows.iter_mut() {
                     row.revoked = true;
                 }
                 st.records.push(recs[recs.len() - 1].kind());
                 Ok(RefreshRotationOutcome::ReuseDetected)
             }
-            Some(row) if !row.revoked && now < row.expires_at_ms => {
-                st.rows.get_mut(&key).unwrap().consumed = true;
+            Some((i, row)) if !row.revoked && now < row.expires_at_ms => {
+                st.rows[i].consumed = true;
                 let n = rot.next();
-                st.rows.insert(
-                    n.secret().expose().to_owned(),
-                    Row {
-                        expires_at_ms: n.expires_at_ms(),
-                        consumed: false,
-                        revoked: false,
-                    },
-                );
+                st.rows.push(Row {
+                    secret: SecretString::new(n.secret().expose().to_owned()),
+                    expires_at_ms: n.expires_at_ms(),
+                    consumed: false,
+                    revoked: false,
+                });
                 st.records.push(recs[0].kind());
                 Ok(RefreshRotationOutcome::Rotated)
             }
@@ -201,4 +196,6 @@ fn debug_output_hides_values() {
     let out = format!("{rot:?}{:?}{:?}{j}", rot.presented(), rot.next());
     assert!(!out.contains(&v));
     assert!(!out.contains("jti-bytes"));
+    // jti は Vec<u8> なので、漏れれば数値の配列で出る。固定の文字列との一致で確かめる。
+    assert_eq!(j, "RefreshJti(..)");
 }
