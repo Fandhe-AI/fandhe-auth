@@ -11,12 +11,12 @@ use sqlx::PgPool;
 const UNIQUE_CONSTRAINT: &str = "issuances_request_id_key";
 
 /// 表の定義。要求 ID の一意制約で冪等を守る（AUDB-2）。台帳（`operation_id`）と時刻の列は持たない。
-const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS issuances (\
+pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS issuances (\
     request_id bytea NOT NULL CHECK (octet_length(request_id) > 0), \
     CONSTRAINT issuances_request_id_key UNIQUE (request_id))";
 
 /// 本人とクライアントの組に一意な記録の表（AUDB-67）。試験の準備専用で migration ではない。
-const RECORD_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS principal_client_issuances (\
+pub(crate) const RECORD_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS principal_client_issuances (\
     principal_id bytea NOT NULL CHECK (octet_length(principal_id) > 0), \
     client_id bytea NOT NULL CHECK (octet_length(client_id) > 0), \
     first_issued_at_ms bigint NOT NULL, \
