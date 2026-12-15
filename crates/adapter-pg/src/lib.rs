@@ -66,3 +66,90 @@ mod test_util {
             .collect()
     }
 }
+
+/// DDL の時刻の列の型の検査（AUDB-36・ADB-21。TASK-593 7/8）。Docker 不要で、`make test` で常に流れる。
+/// 発見的な走査で、PostgreSQL のカタログでの実測は `tests/type_roundtrip_pg.rs`。どちらも組込み先の実装の合格・AUDB-36 の確定に数えない（ACPT-7）。
+#[cfg(test)]
+mod ddl_time_columns {
+    use super::*;
+
+    const ALL_DDL: &[&str] = &[
+        audit::SCHEMA,
+        auth_code::SCHEMA,
+        auth_code::ISSUED_SCHEMA,
+        credential::SCHEMA,
+        credential::HANDLES_SCHEMA,
+        device_request::SCHEMA,
+        invitation::REINVITATIONS_SCHEMA,
+        invitation::ATTEMPTS_SCHEMA,
+        invitation::INVITATIONS_SCHEMA,
+        invitation::PRINCIPALS_SCHEMA,
+        invitation::CHANGE_RECORDS_SCHEMA,
+        issuance::SCHEMA,
+        issuance::RECORD_SCHEMA,
+        principal::CONTACTS_SCHEMA,
+        principal::ROLES_SCHEMA,
+        recovery_code::SCHEMA,
+        recovery_code::RECORDS_SCHEMA,
+        revocation::OUTBOX_SCHEMA,
+        revocation::SCHEMA_SESSION_CLIENTS,
+        revocation::SCHEMA_CREDENTIAL_REVOCATIONS,
+        revocation::SCHEMA_AGENT_REGISTRATIONS,
+        revocation::SCHEMA_CHANGE_RECORDS,
+        revocation::SCHEMA_NOTICE_TARGETS,
+        revocation::SCHEMA_LINEAGE_OWNERS,
+        session::SCHEMA_SESSIONS,
+        session::SCHEMA_RECORDS,
+        session::SCHEMA_SESSION_PRINCIPALS,
+        signing_key::SCHEMA,
+        signing_key::ACTIVE_INDEX_SCHEMA,
+        token::LINEAGES_SCHEMA,
+        token::TOKENS_SCHEMA,
+        token::RECORDS_SCHEMA,
+        token::NOTICE_TARGETS_SCHEMA,
+        webauthn_state::SCHEMA,
+    ];
+
+    const SQL_TYPES: &[&str] = &[
+        "bigint", "integer", "int", "smallint", "text", "bytea", "boolean", "uuid", "numeric",
+        "real", "varchar",
+    ];
+
+    fn tokens(s: &str) -> Vec<String> {
+        s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .filter(|t| !t.is_empty())
+            .map(str::to_ascii_lowercase)
+            .collect()
+    }
+
+    fn is_time_column(name: &str) -> bool {
+        name.ends_with("_ms") || name.ends_with("_at") || name.contains("_at_")
+    }
+
+    #[test]
+    fn time_columns_are_bigint_and_no_timestamp_types() {
+        assert!(ALL_DDL.len() >= 30, "ddl collected: {}", ALL_DDL.len());
+        let mut time_columns = 0;
+        for ddl in ALL_DDL {
+            let t = tokens(ddl);
+            for banned in [
+                "timestamptz",
+                "timestamp",
+                "timetz",
+                "date",
+                "time",
+                "interval",
+            ] {
+                assert!(!t.iter().any(|x| x == banned), "banned type {banned}");
+            }
+            for w in t.windows(2) {
+                // 列の宣言（名前の直後が型の語）だけを見る。CHECK 内の参照は対象外。
+                if is_time_column(&w[0]) && SQL_TYPES.contains(&w[1].as_str()) {
+                    time_columns += 1;
+                    assert_eq!(w[1], "bigint", "time column {} is not bigint", w[0]);
+                }
+            }
+        }
+        assert!(time_columns >= 20, "time columns found: {time_columns}");
+    }
+}

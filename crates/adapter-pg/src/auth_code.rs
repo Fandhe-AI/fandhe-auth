@@ -16,7 +16,7 @@ const PRIMARY_KEY: &str = "auth_codes_code_sha256_key";
 
 /// 1 コード 1 行。平文・可逆な形の列と、Provider の側の条件・DB の時計の列は持たない（SECR-1・AUDB-16）。
 /// セッションの外部キーは張らない: 発行の時点ではセッションの有効性を条件にせず、交換の文で判定する（AUDB-11）。
-const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS auth_codes (\
+pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS auth_codes (\
     code_sha256 bytea NOT NULL CHECK (octet_length(code_sha256) = 32), \
     grant_id bytea NOT NULL CHECK (octet_length(grant_id) > 0), \
     session_id_sha256 bytea NOT NULL CHECK (octet_length(session_id_sha256) = 32), \
@@ -43,7 +43,7 @@ const CLASSIFY: &str = "SELECT consumed FROM auth_codes WHERE code_sha256 = $1";
 
 /// 最初の交換の発行物。refresh は SHA-256 だけを持つ（SECR-1）。`revoked_at_ms` は refresh と `jti` の失効の時刻（`now_ms`）。
 /// 表の名前・列・`jti` を一意にしないことは仮置き（人の確認待ち）。
-const ISSUED_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS auth_code_issued_tokens (\
+pub(crate) const ISSUED_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS auth_code_issued_tokens (\
     code_sha256 bytea NOT NULL REFERENCES auth_codes (code_sha256), \
     refresh_sha256 bytea NOT NULL CHECK (octet_length(refresh_sha256) = 32), \
     access_jti bytea NOT NULL CHECK (octet_length(access_jti) > 0), \

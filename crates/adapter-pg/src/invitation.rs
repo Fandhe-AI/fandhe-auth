@@ -20,7 +20,7 @@ const ATTEMPT_CONSTRAINT: &str = "registration_attempts_state_id_key";
 
 /// 再招待。本人は行に結び付き、呼び出し側は選べない（LIFE-5）。平文・可逆な形の列は持たない（SECR-4）。
 /// `revoked` を書く契約の操作はこの段に無く（TASK-263・TASK-264）、消費の条件に入れるためだけに置く。
-const REINVITATIONS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS reinvitations (\
+pub(crate) const REINVITATIONS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS reinvitations (\
     secret_sha256 bytea NOT NULL CHECK (octet_length(secret_sha256) = 32), \
     principal_id bytea NOT NULL CHECK (octet_length(principal_id) > 0), \
     expires_at_ms bigint NOT NULL, \
@@ -29,7 +29,7 @@ const REINVITATIONS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS reinvitations (\
     CONSTRAINT reinvitations_secret_sha256_key PRIMARY KEY (secret_sha256))";
 
 /// 登録の冪等の記録（LIFE-11）。キーは `state`。招待・結び付けはハッシュだけで持つ（SECR-4）。
-const ATTEMPTS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS registration_attempts (\
+pub(crate) const ATTEMPTS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS registration_attempts (\
     state_id bytea NOT NULL CHECK (octet_length(state_id) > 0), \
     invitation_sha256 bytea NOT NULL CHECK (octet_length(invitation_sha256) = 32), \
     principal_id bytea NOT NULL CHECK (octet_length(principal_id) > 0), \
@@ -66,7 +66,7 @@ const MATCH_ATTEMPT: &str = "SELECT principal_id FROM registration_attempts \
     WHERE state_id = $1 AND invitation_sha256 = $2 AND credential_id = $3 AND binding_sha256 = $4";
 
 /// 招待。平文・可逆な形の列は持たない（SECR-4）。時刻は UTC ミリ秒の整数だけ（AUDB-16）。
-const INVITATIONS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS invitations (\
+pub(crate) const INVITATIONS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS invitations (\
     secret_sha256 bytea NOT NULL CHECK (octet_length(secret_sha256) = 32), \
     expires_at_ms bigint NOT NULL, \
     consumed boolean NOT NULL DEFAULT FALSE, \
