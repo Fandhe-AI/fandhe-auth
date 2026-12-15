@@ -20,7 +20,7 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 use crate::{credential, invitation, session};
 
 /// 表の定義。時刻は UTC ミリ秒の整数で、時刻の関数は使わない（AUDB-16・AUDB-36）。
-const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS outbox_notices (\
+pub(crate) const OUTBOX_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS outbox_notices (\
     entry_id bytea NOT NULL CHECK (octet_length(entry_id) > 0), \
     jti bytea NOT NULL CHECK (octet_length(jti) > 0), \
     leased_by bytea NULL CHECK (leased_by IS NULL OR octet_length(leased_by) > 0), \
@@ -135,7 +135,7 @@ pub async fn install_revocation_schema(pool: &PgPool) -> Result<(), sqlx::Error>
         session::SCHEMA_RECORDS,
         credential::SCHEMA,
         invitation::PRINCIPALS_SCHEMA,
-        SCHEMA,
+        OUTBOX_SCHEMA,
         SCHEMA_SESSION_PRINCIPALS,
         SCHEMA_SESSION_CLIENTS,
         SCHEMA_CREDENTIAL_REVOCATIONS,
@@ -441,7 +441,7 @@ fn rejected() -> StoreError {
 }
 
 /// 通知の ID（16 バイト）。OS の乱数から作り、DB の関数・時計は使わない（RVPG-8。仮置き）。
-fn new_id() -> Result<Vec<u8>, StoreError> {
+pub(crate) fn new_id() -> Result<Vec<u8>, StoreError> {
     let mut b = [0u8; 16];
     SystemRandom::new()
         .fill(&mut b)
