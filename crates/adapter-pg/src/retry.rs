@@ -219,21 +219,31 @@ where
     }
 }
 
+/// `BEGIN` の失敗。DB の誤りでない失敗（プールの枯渇など）は何も始まっていないので `Retryable`。
+fn begin_error(e: &sqlx::Error) -> AttemptError {
+    AttemptError::from_sqlx(e, StoreError::Retryable)
+}
+
+/// 分離レベルの設定の失敗。開始済みのトランザクションの状態が分からないので `Unknown`。
+fn set_isolation_error(e: &sqlx::Error) -> AttemptError {
+    AttemptError::from_sqlx(e, StoreError::Unknown)
+}
+
 /// 1 回の試行をトランザクションの中で流し、値は `commit` の成功の後にだけ返す（AUDB-29）。
 async fn tx_attempt<T>(
     pool: &sqlx::PgPool,
     isolation: TxIsolation,
     body: &mut impl AsyncFnMut(&mut sqlx::PgConnection) -> Result<T, AttemptError>,
 ) -> Result<T, AttemptError> {
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|e| AttemptError::from_sqlx(&e, StoreError::Retryable))?;
-    if isolation == TxIsolation::Serializable {
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+    let mut tx = pool.begin().await.map_err(|e| begin_error(&e))?;
+    if isolation == TxIsolation::Serializable
+        && let Err(e) = sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
             .execute(&mut *tx)
             .await
-            .map_err(|e| AttemptError::from_sqlx(&e, StoreError::Unknown))?;
+    {
+        // 契約どおり rollback の完了を待ってから返す。失敗で元の誤りを上書きしない。
+        let _ = tx.rollback().await;
+        return Err(set_isolation_error(&e));
     }
     match body(&mut tx).await {
         Ok(v) => settle_attempt(Ok(v), || tx.commit()).await,
@@ -473,6 +483,17 @@ mod tests {
         .await;
         assert!(!called.get());
         assert_eq!(r.expect_err("err").class(), RetryClass::RestartTransaction);
+    }
+
+    /// `begin` の失敗は `Retryable`、分離レベル設定の失敗は `Unknown`（AUDB-28）。
+    #[test]
+    fn begin_and_set_failures_use_distinct_fallbacks() {
+        let b = begin_error(&sqlx::Error::PoolTimedOut);
+        let s = set_isolation_error(&sqlx::Error::PoolTimedOut);
+        assert_eq!(b.class(), RetryClass::NotRetried);
+        assert_eq!(s.class(), RetryClass::NotRetried);
+        assert_eq!(b.error(), &StoreError::Retryable);
+        assert_eq!(s.error(), &StoreError::Unknown);
     }
 
     /// M16-1 のモデル〔モック〕。PG での検知の根拠は tests/serialization_rollback_pg.rs。
