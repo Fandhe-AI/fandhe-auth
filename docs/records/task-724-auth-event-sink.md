@@ -140,3 +140,7 @@
 ## 判定
 
 （人が記入する。）
+
+## 追記（2026-12-15。TASK-786 8/10・#5693）
+
+`IssuanceHaltStarted`・`IssuanceHaltEnded` は欄 `detail`（`HaltEventDetail`）を持つ形に変えた（互換を保つ追加）。上の表の行は記録した時点のもので、書き換えない。詳細は `task-786-status-observer.md`。
