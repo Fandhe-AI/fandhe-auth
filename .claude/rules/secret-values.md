@@ -42,6 +42,8 @@ description: >
   - `fandhe-auth-core` の `IssuedTokenSet`（`crates/core/src/db_contract/token.rs`。公開。refresh を `SecretString` で持ち、`Debug` は固定の文字列。TASK-589・SECR-10・SECR-29・SECR-30）
   - `crates/core/tests/db_contract_auth_code.rs` の `Row`（`SecretString` を持つ試験専用の模擬。非公開で `Debug` を実装しない。SECR-32）
   - `crates/db-tests/tests/mutation/invitation_m6_1.rs` の `Row`（`SecretString` を持つ試験専用の模擬の行。非公開で `Debug` は実装しない。TASK-592 4/4・SECR-10・SECR-29・SECR-32）
+  - `fandhe-auth-core` の `RegistrationBinding`・`RegistrationAttempt`・`RegistrationReplay`（`crates/core/src/db_contract/invitation.rs`。公開。結び付けの値と招待を `SecretString` で持ち、`Debug` は固定の文字列。TASK-610 4/8・SECR-10・SECR-29・SECR-30）
+  - `crates/core/tests/db_contract_registration_attempt.rs` の `Row`（`SecretString` を持つ試験専用の模擬の行。非公開で `Debug` は実装しない。SECR-10・SECR-29・SECR-32）
   - `crates/core/tests/db_contract_invitation.rs` の `Inv`（`SecretString` を持つ試験専用の模擬の行。非公開で `Debug` は実装しない。SECR-10・SECR-29・SECR-32）
   - `crates/core/tests/db_contract_reinvitation.rs` の `Re`（`SecretString` を持つ試験専用の模擬の行。非公開で `Debug` は実装しない。TASK-610 2/8・SECR-10・SECR-29・SECR-32）
   - `crates/core/tests/db_contract_recovery_code.rs` の `Row`（`SecretString` を持つ試験専用の模擬の行。非公開で `Debug` は実装しない。SECR-10・SECR-29・SECR-32）

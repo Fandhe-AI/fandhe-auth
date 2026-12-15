@@ -1,4 +1,4 @@
-//! 領域「招待」の契約 trait（TASK-584 2/8・TASK-592 1/4・TASK-610 2/8。AUDB-1・AUDB-14・AUDB-49）。
+//! 領域「招待」の契約 trait（TASK-584 2/8・TASK-592 1/4・TASK-610 2/8・4/8。AUDB-1・AUDB-14・AUDB-49）。
 //!
 //! 名前・型・置き場はすべて仮称で人の確認待ち（ACPT-7）。型を置いただけで AUDB-14 を満たしたことにはならず、
 //! 満たすかは DB ごとの実装（組込み先）と契約テスト（TASK-592 3/4・4/4）で確かめる。
@@ -8,7 +8,7 @@ use std::future::Future;
 
 use fandhe_auth_secret::SecretString;
 
-use super::{CredentialId, NewCredential, PrincipalId, Recorded, StoreError};
+use super::{CredentialId, NewCredential, PrincipalId, Recorded, StoreError, WebauthnStateId};
 
 /// 提示された招待の値（仮称）。平文を [`SecretString`] で受ける。
 ///
@@ -149,6 +149,162 @@ impl fmt::Debug for ReinvitationRedemption {
     }
 }
 
+/// 登録を開始したブラウザへの結び付けの値（仮称）。平文を [`SecretString`] で受ける。
+///
+/// ハッシュ化と照会は実装（組込み先）が行う（DPOL-47・LIB-2）。
+/// `Debug` は固定の文字列で、`Display`・`PartialEq`・`Clone` は実装しない（SECR-11・SECR-30）。
+pub struct RegistrationBinding(SecretString);
+
+impl RegistrationBinding {
+    /// 空なら `None`。
+    pub fn new(secret: SecretString) -> Option<Self> {
+        if secret.expose().is_empty() {
+            None
+        } else {
+            Some(Self(secret))
+        }
+    }
+
+    /// 結び付けの値。`expose` はハッシュ化の直前だけで呼ぶ（SECR-16）。
+    pub fn secret(&self) -> &SecretString {
+        &self.0
+    }
+}
+
+impl fmt::Debug for RegistrationBinding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RegistrationBinding(<redacted>)")
+    }
+}
+
+/// 登録の冪等の記録の書き込みの入力（仮称）。欄は private。
+///
+/// 冪等のキーは `state`。結び付けは必須で、無いまま照合を通す経路を作らない。
+/// `Clone`・`PartialEq` は実装せず、`Debug` は固定の文字列（SECR-11）。
+///
+/// 構造体リテラルでは作れず、複製できない。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::db_contract::RegistrationAttempt;
+/// fn f(a: RegistrationAttempt) { let _ = a.clone(); }
+/// ```
+pub struct RegistrationAttempt {
+    state: WebauthnStateId,
+    invitation: PresentedInvitation,
+    principal: PrincipalId,
+    credential: CredentialId,
+    binding: RegistrationBinding,
+    at_ms: i64,
+}
+
+impl RegistrationAttempt {
+    /// 状態・招待・登録された本人と credential・結び付け・時刻（UTC の Unix ミリ秒）から作る。
+    pub fn new(
+        state: WebauthnStateId,
+        invitation: PresentedInvitation,
+        principal: PrincipalId,
+        credential: CredentialId,
+        binding: RegistrationBinding,
+        at_ms: i64,
+    ) -> Self {
+        Self {
+            state,
+            invitation,
+            principal,
+            credential,
+            binding,
+            at_ms,
+        }
+    }
+
+    /// 冪等のキー。
+    pub fn state(&self) -> &WebauthnStateId {
+        &self.state
+    }
+
+    /// 登録に使った招待。
+    pub fn invitation(&self) -> &PresentedInvitation {
+        &self.invitation
+    }
+
+    /// 登録された本人。
+    pub fn principal(&self) -> &PrincipalId {
+        &self.principal
+    }
+
+    /// 登録された credential。
+    pub fn credential(&self) -> &CredentialId {
+        &self.credential
+    }
+
+    /// 登録を開始したブラウザへの結び付け。
+    pub fn binding(&self) -> &RegistrationBinding {
+        &self.binding
+    }
+
+    /// 時刻（UTC の Unix ミリ秒）。
+    pub fn at_ms(&self) -> i64 {
+        self.at_ms
+    }
+}
+
+impl fmt::Debug for RegistrationAttempt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RegistrationAttempt(<redacted>)")
+    }
+}
+
+/// 登録の再送の照合の入力（仮称）。欄は private。`Debug` は固定の文字列（SECR-11）。
+pub struct RegistrationReplay {
+    state: WebauthnStateId,
+    invitation: PresentedInvitation,
+    credential: CredentialId,
+    binding: RegistrationBinding,
+}
+
+impl RegistrationReplay {
+    /// 再送された状態・招待・credential・結び付けから作る。
+    pub fn new(
+        state: WebauthnStateId,
+        invitation: PresentedInvitation,
+        credential: CredentialId,
+        binding: RegistrationBinding,
+    ) -> Self {
+        Self {
+            state,
+            invitation,
+            credential,
+            binding,
+        }
+    }
+
+    /// 冪等のキー。
+    pub fn state(&self) -> &WebauthnStateId {
+        &self.state
+    }
+
+    /// 再送された招待。
+    pub fn invitation(&self) -> &PresentedInvitation {
+        &self.invitation
+    }
+
+    /// 再送された credential。
+    pub fn credential(&self) -> &CredentialId {
+        &self.credential
+    }
+
+    /// 再送した側の結び付け。
+    pub fn binding(&self) -> &RegistrationBinding {
+        &self.binding
+    }
+}
+
+impl fmt::Debug for RegistrationReplay {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RegistrationReplay(<redacted>)")
+    }
+}
+
 /// 招待の永続化の契約（仮称。人の確認待ち）。
 ///
 /// 全領域を受ける汎用の読み書きの口ではない（AUDB-1）。共有して使う前提を `Send + Sync` で表す。
@@ -157,10 +313,12 @@ impl fmt::Debug for ReinvitationRedemption {
 /// 本人を単独で作る操作は `PrincipalStore` に置かない。
 ///
 /// 破壊的変更（TASK-610 2/8）: 必須メソッド `redeem_reinvitation` を足した。既存の実装者は足さないとコンパイルできない。
+/// 破壊的変更（TASK-610 4/8）: 必須メソッド `record_registration_attempt`・`match_registration_attempt` を足した。同様に足さないとコンパイルできない。
 ///
 /// ```
 /// use fandhe_auth_core::db_contract::{
-///     InvitationRedemption, InvitationStore, PrincipalId, Recorded, ReinvitationRedemption, StoreError,
+///     InvitationRedemption, InvitationStore, PrincipalId, Recorded, RegistrationAttempt, RegistrationReplay,
+///     ReinvitationRedemption, StoreError,
 /// };
 /// struct Unit;
 /// impl InvitationStore for Unit {
@@ -176,6 +334,18 @@ impl fmt::Debug for ReinvitationRedemption {
 ///         _redemption: Recorded<ReinvitationRedemption>,
 ///         _now_ms: i64,
 ///     ) -> impl std::future::Future<Output = Result<PrincipalId, StoreError>> + Send {
+///         std::future::ready(Err(StoreError::Unknown))
+///     }
+///     fn record_registration_attempt(
+///         &self,
+///         _attempt: Recorded<RegistrationAttempt>,
+///     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+///         std::future::ready(Err(StoreError::Unknown))
+///     }
+///     fn match_registration_attempt(
+///         &self,
+///         _replay: &RegistrationReplay,
+///     ) -> impl std::future::Future<Output = Result<Option<PrincipalId>, StoreError>> + Send {
 ///         std::future::ready(Err(StoreError::Unknown))
 ///     }
 /// }
@@ -323,4 +493,36 @@ pub trait InvitationStore: Send + Sync {
         redemption: Recorded<ReinvitationRedemption>,
         now_ms: i64,
     ) -> impl Future<Output = Result<PrincipalId, StoreError>> + Send;
+
+    /// 登録の冪等の記録を 1 度だけ書く（AUDB-49・LIFE-11）。
+    ///
+    /// 契約:
+    /// - 状態と `Recorded` の記録を 1 つの原子的な操作で書く（HOST-11・HOST-12・AUDB-2）。時刻は引数だけで受ける（AUDB-16）。
+    /// - 一意は `state` に置き、DB の条件で守る。読んでから書く 2 往復にしない（AUDB-15・AUDB-3）。
+    /// - 同じ `state` が既にあれば [`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered)。上書きしない。
+    /// - 本人が無ければ [`Rejection::AlreadyConsumed`](super::Rejection::AlreadyConsumed) を返し、行を作らない
+    ///   （本人を作る経路にしない。LIFE-5）。分類は未決（決める人は利用者）。
+    /// - `Unknown` は成功と読まず、そのまま繰り返さない（AUDB-28）。
+    ///   トランザクション・DB の誤りコード・問い合わせ文・秘密値を誤りに出さない（AUDB-3・AUDB-5・SECR-23）。
+    ///
+    /// 招待の消費と同じトランザクションにするのは TASK-620（AUDB-53）まで別の操作で、その間は途中失敗で記録だけが残りうる。
+    /// 型は原子性を縛れない。実装（組込み先）の義務で、契約テストで確かめる。記録の種別は未決（決める人は利用者）。
+    // TODO(TASK-620): 招待の消費と同じ単位にし、途中失敗と再試行の契約テストを足す。
+    fn record_registration_attempt(
+        &self,
+        attempt: Recorded<RegistrationAttempt>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// 登録の再送が記録と全て一致するかを照合し、一致したときだけ記録済みの本人を返す（LIFE-11）。
+    ///
+    /// 契約:
+    /// - 読み取りだけで、1 文で行う。トランザクション・接続・ロックを外に出さない（AUDB-2・AUDB-3・DPOL-37）。
+    /// - `state`・招待・credential・結び付けの全てが一致したときだけ `Some`。比較は実装がハッシュで行う。
+    /// - 記録が無いときと一部だけ一致したときは、どちらも `None` で区別しない（THRT-25）。
+    /// - 照会の失敗は `None` に倒さず `Err` を返す。セッションを発行する経路は持たない（LIFE-11）。
+    /// - 結果を利用者への応答にそのまま出さない。
+    fn match_registration_attempt(
+        &self,
+        replay: &RegistrationReplay,
+    ) -> impl Future<Output = Result<Option<PrincipalId>, StoreError>> + Send;
 }

@@ -40,7 +40,7 @@ impl fmt::Debug for PrincipalId {
 ///
 /// 個人情報なので `Debug` は値を出さず、`Display` は実装しない（SECR-23）。
 /// 空・空白類・制御文字を含む値は作れない（LIFE-18 の変種を作る段で落とす）。
-/// 比較は正規化前の完全一致。大文字小文字などの正規形は TASK-253・#838 が決める（未決。決める人は利用者）。
+/// 比較は正規化前の完全一致。大文字小文字などの正規形は TASK-253 が決める（未決。決める人は利用者）。
 #[derive(Clone, PartialEq, Eq)]
 pub struct Contact(String);
 
@@ -189,7 +189,7 @@ pub trait PrincipalStore: Send + Sync {
     ///   （本人を作る経路にしない。LIFE-5）。分類は未決（決める人は利用者）。
     /// - その本人に連絡先が既にあれば、または別の本人が同じ連絡先を持てば
     ///   [`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered)。上書きしない。
-    ///   一意は DB の条件で守る（AUDB-15）。正規形と一意の制約の試験は #838・TASK-253 で足す。
+    ///   一意は DB の条件で守る（AUDB-15）。一意の制約は db-tests の契約ケース（`contract::principal`）で確かめ、正規形の試験は TASK-253 で足す。
     /// - 連絡先で本人を引く口は足さない（LIFE-18・LIFE-19）。
     ///
     /// 型は原子性を縛れない。実装（組込み先）の義務で、契約テストで確かめる。
