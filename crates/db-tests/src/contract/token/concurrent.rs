@@ -1,12 +1,13 @@
 //! 同じ refresh を同時に出す契約テストの枠（AUDB-19・ADB-11。TASK-595 1/8）。
 //!
 //! この段が持つのは「同じ旧い値を N 本同時に出し、戻り値を区分ごとに数える」ことだけ。
-//! 成功 1 件・系列の失効の判定は 5/8、計測は 7/8（`present_once` を囲む）が持つ。
+//! 成功 1 件と再ログインの判定（5/8）は `present_and_judge_*`、計測は 7/8（`present_and_judge_once` を囲む）が持つ。
 //! 本物の並行は実装側の接続プールが担う（PG ではプールが並列数以上要る）。ここは `join_all` で同時に poll する。
 //! 規模は試験の値で要件の値ではない（AUDB-23）。結果は件数だけで jti・値を持たない（SECR-23〜27）。
 //! 契約テストと設定型の公開追加は互換追加の例外に含まれず、破壊的変更の印（`!`）を付ける（LIB-12）。
 //! 枠が動いたことは `AUDB-19` の充足の根拠にならない（AUDB-6・ACPT-7）。名前は仮称で人の確認待ち。
-//! 4/8 の `check_revocation_records` は、試行の後の記録と系列の失効の整合だけを読み返しの件数で見る（AUDB-18・AUDB-19）。成功 1 件の判定は 5/8。
+//! 4/8 の `check_revocation_records` は、試行の後の記録と系列の失効の整合だけを読み返しの件数で見る（AUDB-18・AUDB-19）。
+//! 変異 M11-1 の検知とデッドロック 0 件は 6/8。合格は `AUDB-19` の確定にも組込み先の合格にも数えない（ACPT-7）。
 
 use super::{Refresh, RefreshReuseReadBack, RefreshSeed, T, recorded};
 use crate::contract::join_all;
@@ -148,7 +149,7 @@ impl ConcurrentPresentRun {
     }
 
     /// 設定の試行回数がそろい、各試行で全本数が 4 区分のどれかに数えられたか（区分の網羅性の確認）。
-    /// 出した本数は戻り値の数で数えるため、参加が欠けないことの証明ではない。成功 1 件などの判定は 5/8 で足す（AUDB-6）。
+    /// 出した本数は戻り値の数で数えるため、参加が欠けないことの証明ではない。成功 1 件などの判定は `judge_exactly_one_rotation`（AUDB-6）。
     pub fn every_trial_presented(&self) -> bool {
         let count = self.config.parallelism.count();
         self.trials.len() == self.config.trials as usize
@@ -273,4 +274,127 @@ pub async fn check_revocation_records<S: RefreshReuseReadBack>(
         return Err(ctx("reuse detected without records"));
     }
     Ok(())
+}
+
+/// 1 試行の判定: 回転の成功がちょうど 1 件で、残りが全て再利用（AUDB-19）。
+///
+/// 拒否・失敗は成功にも再利用にも数えない（成否不明は成功の数を言えなくする。AUDB-28・AUDB-6）。文言は件数と試行だけ（SECR-23〜27）。
+pub fn judge_exactly_one_rotation(
+    config: &ConcurrentPresentConfig,
+    trial: u32,
+    tally: &PresentTally,
+) -> Result<(), String> {
+    let count = config.parallelism.count();
+    let ctx = |what: &str| {
+        format!(
+            "parallel {} trial {trial}: {what}",
+            config.parallelism.label()
+        )
+    };
+    if tally.presented() != count || tally.total() != count {
+        return Err(ctx("presented count mismatch"));
+    }
+    if tally.rejected() != 0 || tally.failed() != 0 {
+        return Err(ctx("rejected or failed outcome"));
+    }
+    if tally.rotated() != 1 {
+        return Err(ctx("rotated count is not exactly one"));
+    }
+    if tally.reuse_detected() != count - 1 {
+        return Err(ctx("losers are not all reuse detected"));
+    }
+    Ok(())
+}
+
+/// 同時の提示の後に系列へ有効な refresh が残らず（本人は再ログイン。AUDB-19）、保存が最初の値と勝者の値の 2 件だけであること。
+pub async fn check_relogin_required<S: RefreshReuseReadBack>(
+    store: &S,
+    config: &ConcurrentPresentConfig,
+    trial: u32,
+) -> Result<(), String> {
+    let ctx = |what: &str| {
+        format!(
+            "parallel {} trial {trial}: {what}",
+            config.parallelism.label()
+        )
+    };
+    let jtis = trial_jtis(config, trial)?;
+    let eff = store
+        .count_refresh_effects(&jtis, T + 1)
+        .await
+        .map_err(|_| ctx("read-back failed"))?;
+    if eff.stored != 2 {
+        return Err(ctx("stored count is not the first and the winner only"));
+    }
+    if eff.active != 0 {
+        return Err(ctx("an active refresh remains"));
+    }
+    Ok(())
+}
+
+/// 1 試行を流して全ての判定を通す。6/8・7/8 がこれを囲んで計測・繰り返しを足す。
+pub async fn present_and_judge_once<S: TokenStore + RefreshSeed + RefreshReuseReadBack>(
+    store: &S,
+    config: &ConcurrentPresentConfig,
+    trial: u32,
+) -> Result<PresentTally, String> {
+    let tally = present_once(store, config, trial).await?;
+    judge_exactly_one_rotation(config, trial, &tally)?;
+    check_revocation_records(store, config, trial, &tally).await?;
+    check_relogin_required(store, config, trial).await?;
+    Ok(tally)
+}
+
+/// 全試行の判定の結果。件数だけ持つ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConcurrentRotationReport {
+    config: ConcurrentPresentConfig,
+    trials: u32,
+    relogin_trials: u32,
+}
+
+impl ConcurrentRotationReport {
+    /// 実行の設定。
+    pub const fn config(&self) -> &ConcurrentPresentConfig {
+        &self.config
+    }
+    /// 流した試行数。
+    pub const fn trials(&self) -> u32 {
+        self.trials
+    }
+    /// 再ログインになった試行数。
+    pub const fn relogin_trials(&self) -> u32 {
+        self.relogin_trials
+    }
+    /// 既定以上の試行回数で、全試行が再ログインになったか（AUDB-19。試行数に満たない結果は判定に使わない。AUDB-6）。
+    pub fn verdict(&self) -> Result<(), String> {
+        let label = self.config.parallelism.label();
+        if !self.config.is_contract_scale() {
+            return Err(format!("parallel {label}: below contract scale"));
+        }
+        if self.trials != self.config.trials || self.relogin_trials != self.trials {
+            return Err(format!(
+                "parallel {label}: relogin trials {}/{}",
+                self.relogin_trials, self.config.trials
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// 設定の試行回数だけ順に流す。最初の不合格で止める。
+pub async fn present_and_judge_all<S: TokenStore + RefreshSeed + RefreshReuseReadBack>(
+    store: &S,
+    config: ConcurrentPresentConfig,
+) -> Result<ConcurrentRotationReport, String> {
+    let mut passed = 0u32;
+    for trial in 0..config.trials {
+        present_and_judge_once(store, &config, trial).await?;
+        passed += 1;
+    }
+    Ok(ConcurrentRotationReport {
+        config,
+        trials: config.trials,
+        relogin_trials: passed,
+    })
 }
