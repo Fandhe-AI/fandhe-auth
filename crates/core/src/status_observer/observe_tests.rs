@@ -11,11 +11,13 @@ use std::thread;
 use std::time::Duration;
 
 use super::probe::{ProbeOutcome, SnapshotObserver, StatusSource, StatusSourceError};
+use super::timing::test_timing;
 use super::*;
 use crate::ports::fixed::{FixedClock, FixedRng};
 
 /// 試験用の有効期間。要件の値ではない。
 const TEST_MAX_AGE: Duration = Duration::from_millis(3_000);
+const TEST_INTERVAL: Duration = Duration::from_millis(1_000);
 
 #[derive(Clone, Copy)]
 enum Mode<T> {
@@ -157,7 +159,7 @@ fn build(behavior: Behavior) -> Observer {
         FixedClock::new(1_000),
         &FixedRng::new(1),
         IssuanceHalt::Running,
-        TEST_MAX_AGE,
+        test_timing(TEST_INTERVAL, TEST_MAX_AGE),
     )
     .expect("fixed rng does not fail")
 }

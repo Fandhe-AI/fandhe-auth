@@ -17,6 +17,7 @@ use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use super::timing::StatusTiming;
 use super::{
     AppliedVersion, AuthStatus, AuthStatusObserver, DbState, InstanceId, IssuanceHalt,
     PendingNotices, RevocationGeneration, RevocationState, SnapshotAge, StatusSnapshot,
@@ -53,7 +54,7 @@ pub(crate) struct SnapshotObserver<S, C> {
     instance_id: InstanceId,
     // TODO(#5685): 停止の状態の書き手は未決。今は作るときに受けた値を返すだけ。
     halt: IssuanceHalt,
-    // TODO(#5692): `ValidConfig` の有効期間からの結線と、周期との関係式の検査。
+    // 検査済みの設定から受ける（`timing.rs`。`RVPG-62` (5)）。
     max_age: Duration,
     snapshot: RwLock<Option<StatusSnapshot>>,
     probing: AtomicBool,
@@ -79,7 +80,7 @@ impl Drop for ProbeGuard<'_> {
 impl<S: StatusSource, C: Clock> SnapshotObserver<S, C> {
     /// インスタンス ID を `rng` で採る。失敗時は値を作らずそのまま返す（`HOST-2`）。
     ///
-    /// `max_age` は写しの有効期間で、既定値を持たず必ず受ける（`RVPG-62` (5)）。
+    /// `timing` は検査を通した周期と有効期間で、既定値を持たず必ず受ける（`RVPG-62` (5)）。
     ///
     /// # Errors
     ///
@@ -89,14 +90,14 @@ impl<S: StatusSource, C: Clock> SnapshotObserver<S, C> {
         clock: C,
         rng: &dyn Rng,
         halt: IssuanceHalt,
-        max_age: Duration,
+        timing: StatusTiming,
     ) -> Result<Self, RngError> {
         Ok(Self {
             source,
             clock,
             instance_id: InstanceId::generate(rng)?,
             halt,
-            max_age,
+            max_age: timing.max_age(),
             snapshot: RwLock::new(None),
             probing: AtomicBool::new(false),
         })
