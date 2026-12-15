@@ -405,7 +405,85 @@ crate 内（`pub(crate)`）にとどめた。置き場と公開の判断（1/10 
 
 ## 10/10 使い方の文書（#5695）
 
+組込み先が今呼べる手順ではない。使い方は crate の中の呼び出しの順と、口を実装する側の義務を書く。名前は全て仮称〔提案〕。
+spec の本文は転記せず、ID と項で引く。
+
+### 段ごとの対応
+
+置き場は `crates/core/src/status_observer` の下。試験の数は `cargo test -p fandhe-auth-core --lib --locked status_observer -- --list` の出力で確かめた。
+
+| 段 | Issue | PR | 置き場 | 主な試験 |
+| --- | --- | --- | --- | --- |
+| 1/10 | #5686 | #6795 | 本文書 | - |
+| 2/10 | #5687 | #6801 | `status_observer.rs` | `tests`（12 件） |
+| 3/10・4/10 | #5688・#5689 | #6803・#6807 | `probe.rs` | `probe_tests` |
+| 5/10 | #5690 | #6808 | 試験のみ | `observe_tests`（7 件） |
+| 6/10 | #5691 | #6813 | `probe.rs` | 古さの試験 |
+| 7/10 | #5692 | #6816 | `timing.rs` | `timing_tests`（8 件） |
+| 8/10 | #5693 | #6820 | `probe.rs`・`status_observer.rs`（`HaltEventDetail`）・`auth_event_sink.rs` の再公開 | `halt_event_tests`（14 件） |
+| 9/10 | #5694 | #6825 | `fake.rs` | `contract_tests`（7 件）・`fake::tests`（3 件） |
+
+`probe_tests` は 25 件で、3/10・4/10・6/10 の試験を含む。親の成果物は `TASK-786` の欄と ID だけで結ぶ。
+
+### 使い方
+
+1. 今の公開の範囲。`pub` は `InstanceId` と `HaltEventDetail` だけで、`HaltEventDetail` の読み取りは `instance_id()`・`sequence()` の 2 つ。
+  どちらも `auth_event_sink` から再公開している。ほかは全て `pub(crate)` で、下の結果の走査のとおり本番の経路からの呼び出しは 0 件。
+2. crate の中での呼び出しの順（結線されたときの想定）。
+  1. `StatusTiming::from_config(&AuthConfig)` で周期と有効期間を検査する。未設定と「有効期間 < 周期」は拒否し、既定値は置かない（`HOST-17`）。
+  2. `SnapshotObserver::new(source, clock, rng, halt, sink, timing)` で作る。`Rng` の失敗はそのまま返る。`halt` が停止中なら開始のイベントを 1 件積む。
+  3. 組込み先が自分の周期で `probe().await` を呼ぶ。同時に動くのは 1 つで、実行中の呼び出しは `Skipped` を返す。未送出の停止のイベントの再送もこのとき行う。
+  4. `observe()` は何度呼んでもよい。写しだけを読み、状態の口・sink を呼ばない。有効期間を超えたら 3 欄を不明にして返す。
+  5. 停止の遷移は `report_halted`・`report_running` で知らせ、結果は `HaltReport` で受ける。誰が呼ぶかは未決。
+3. 口を実装する側の義務。
+  - `StatusSource`: 3 つのメソッド（DB の確認・未配送の件数・失効の世代と版）を持ち、期限は実装の側が持ち、超えたら `Timeout` を返す。
+    失敗の種別に値・原因を入れない（`SECR-23`）。既定の実装つきのメソッドを置かない（`HOST-23`）。
+  - `AuthEventSink`: 受け手は（インスタンス ID・連番）で重複を除く。届くのは少なくとも 1 回。
+4. 持ち分。組込み先は周期・有効期間の値、期限、HTTP の表現、警報・SLO、`probe` を回すタイマー（`DPOL-1`）。本体は型・判定・検査・契約テスト。
+5. 試験の流し方: `cargo test -p fandhe-auth-core --lib --locked status_observer`。`make test` にも入る。
+6. 変えるときの注意。落ちた試験を通すために期待を緩めない（`AUDB-6`）。変異は 15 件以上を保つ。試験の数値は要件の値ではない。
+  周期・有効期間の既定値・推奨値はここに書かない。
+
+### まだできないこと（待ち先）
+
+- `validate` への結線（#5294）と、時間の関係式の一本化（#5295）。
+- 停止の状態の書き手（1/10 の 5 章 5）、待ち行列の上限（同 7）、置き場・公開・`Clock` の受け方（同 1・2）、状態の口の形（同 3）、世代と版の形。
+  1/10 の 5 章 1〜9 は全て未決のままで、この節はどれにも答えていない。
+- `ORST-17`・`ORST-23`・`AVLB-16` の 2026-12-12 の追記は根拠にしていない。
+- `RVPG-62` は `split` の予定で、受け先の記録までは今の行の要求値が有効（`D-2026-12-03-20` の (4)(c)(i)）。
+
+### 結果
+
+- 基準: base は origin/main の `bb1631e5`、`docs/spec` の pin は `287e549`。道具は rustc 1.100.0・cargo 1.100.0。
+  上の 1 行目の基準（`9d9f12c…`・`9962ade4`）は 1/10 を書いた時点の値で、書き換えない。
+- 全て新しく流した。
+
+| 順 | コマンド | 終了コード | 要点 |
+| --- | --- | --- | --- |
+| 1 | `cargo test -p fandhe-auth-core --lib --locked status_observer` | 0 | 76 passed・0 failed |
+| 2 | `make build` | 0 | - |
+| 3 | `make test` | 0 | `test result` 190 行の合計で 2468 passed・0 failed・56 ignored |
+| 4 | `make lint` | 0 | - |
+| 5 | 本番の呼び出しの走査 | - | `SnapshotObserver::new`・`StatusTiming::from_config`・`.report_halted(`・`.report_running(` の `status_observer` の外での件数は 0 |
+
+`make check`・`make secret-scan` は、記録を `git add` した後、コミット前に別に流した。出力の値・パスはここに写さない。
+
+### 受け入れ条件との対応
+
+| 条件 | 置き場 |
+| --- | --- |
+| 使い方の文書がある | 使い方 |
+| `cargo test` が通る | 結果の 1・3 |
+| 結果の出力を記録している | 結果 |
+
+### 限界・残り
+
+- 合格は〔モック〕〔仮想〕の単体試験で、`RVPG-62`・`AVLB-39` を満たしたことも確定にしたことも意味しない（CG-2・`ACPT-7`）。
+- 9/10 の限界（停止は遷移の口からだけ起こす・発行の経路は未結線・受け手の重複除去は参照の実装）は、9/10 の「限界」の節のとおり。
+- この Issue を閉じても上の残りは解消しない。追跡は親 #5685。
+
 ## 判定（人が記入。AI は埋めない）
 
 - 形の整理の扱い: 未記入
 - 5 章の 1〜9 への答え: 未記入
+- 10/10 使い方の文書と全体の確かめ: 未記入
