@@ -30,11 +30,11 @@ const EV: &str = "consume-once-event ";
 /// 待ちの上限（試験の値）。
 const WAIT_LIMIT: Duration = Duration::from_secs(120);
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().fold(String::new(), |mut s, b| {
-        let _ = write!(s, "{b:02x}");
-        s
-    })
+/// hex を既存の文字列へ追記する（新しい `String` を作らない。パスワードの変換にも使う）。
+fn push_hex(out: &mut String, bytes: &[u8]) {
+    for b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
 }
 
 fn unhex(s: &str) -> Option<Vec<u8>> {
@@ -118,7 +118,8 @@ fn consume_once_child() {
     }
     let stdin = std::io::stdin();
     let mut input = stdin.lock();
-    let mut raw = String::new();
+    // 設定の行は容量を先に確保して読む（再確保でゼロ化されない複製を残さない）。読んだ直後に包む。
+    let mut raw = String::with_capacity(4096);
     if input.read_line(&mut raw).unwrap_or(0) == 0 {
         return;
     }
@@ -273,17 +274,23 @@ fn spawn_consume_process(
         .expect("spawn child");
     let mut stdin = child.stdin.take().expect("child stdin");
     let stdout = child.stdout.take().expect("child stdout");
-    // SECR-10・SECR-30・SECR-33: パスワードの hex も設定の行も生成直後に包み、送信の引数だけで借りて直後に破棄する。
-    let pw_hex = SecretString::new(hex(ep.password.expose().as_bytes()));
-    let cfg = SecretString::new(format!(
-        "{} {} {} {} {} {proc_no} {connections}\n",
-        hex(ep.host.as_bytes()),
-        ep.port,
-        hex(ep.user.as_bytes()),
-        hex(ep.dbname.as_bytes()),
-        pw_hex.expose(),
-    ));
-    drop(pw_hex);
+    // SECR-10・SECR-22・SECR-30・SECR-33: パスワードの hex は生の `String` を経ず、容量を先に確保した設定の行へ
+    // 直接書く（再確保で残るゼロ化されない複製を作らない）。書き終えたら 1 回だけ包み、送信の引数で借りて直後に破棄する。
+    let cfg = {
+        let pw = ep.password.expose().as_bytes();
+        let cap = (ep.host.len() + ep.user.len() + ep.dbname.len() + pw.len()) * 2 + 64;
+        let mut line = String::with_capacity(cap);
+        push_hex(&mut line, ep.host.as_bytes());
+        let _ = write!(line, " {} ", ep.port);
+        push_hex(&mut line, ep.user.as_bytes());
+        line.push(' ');
+        push_hex(&mut line, ep.dbname.as_bytes());
+        line.push(' ');
+        push_hex(&mut line, pw);
+        let _ = writeln!(line, " {proc_no} {connections}");
+        assert!(line.len() <= cap, "config line capacity");
+        SecretString::new(line)
+    };
     stdin
         .write_all(cfg.expose().as_bytes())
         .expect("write config");
