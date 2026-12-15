@@ -542,7 +542,10 @@ fn failure_reasons_do_not_contain_secret_parts() {
                 .unwrap_or(0);
             // SECR-23〜27: 秘密値（16 進 32 桁）は全体でなく一部（接頭辞・接尾辞）も出さない。
             // 8 桁以上の 16 進の連なりを 1 つも含まない。
-            assert!(longest < 8, "{name}: hex run of {longest} in failure reason");
+            assert!(
+                longest < 8,
+                "{name}: hex run of {longest} in failure reason"
+            );
         }
     }
 }
