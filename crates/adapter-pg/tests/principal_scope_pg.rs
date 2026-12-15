@@ -1,4 +1,4 @@
-//! 本人単位の失効の範囲（系列・登録・他の本人。AUDB-47）と通知・記録の契約ケースを PostgreSQL 参照実装に流す（TASK-608 3/8・4/8・5/8）。Docker が要るので `#[ignore]`。
+//! 本人単位の失効の範囲（系列・登録・他の本人。AUDB-47）と通知・記録・途中失敗の注入の契約ケースを PostgreSQL 参照実装に流す（TASK-608 3/8〜6/8）。Docker が要るので `#[ignore]`。
 //! 参照実装での合格で、組込み先の合格にも `AUDB-47` の確定にも数えない（ACPT-7）。系列と本人の結び付けは仮置きの (i) の形で、決める人は利用者。
 //! 試験の数値は要件の値ではない（AUDB-23）。失敗の文に ID・セッション値・`jti` を出さない（SECR-23〜27）。
 
@@ -6,7 +6,8 @@ mod common;
 use common::sha256;
 
 use fandhe_auth_adapter_pg::{
-    PgCredentialStore, PgRevocationStore, PgSessionStore, PgTokenStore, install_revocation_schema,
+    PgCredentialStore, PgRevocationStore, PgSessionStore, PgTokenStore, RevocationFault,
+    install_revocation_schema,
 };
 use fandhe_auth_core::db_contract::{
     AgentRegistrationRevocation, ChangeKind, CredentialRevocation, CredentialStore,
@@ -16,6 +17,10 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_db_tests::contract::revocation::credential_delete::{
     CredentialDeleteReadBack, credential_delete_cases,
+};
+use fandhe_auth_db_tests::contract::revocation::principal_injection::{
+    PRINCIPAL_POINTS, PrincipalInterruptedRevoke, PrincipalRevokeInjection,
+    principal_injection_cases,
 };
 use fandhe_auth_db_tests::contract::revocation::principal_notice::{
     PrincipalNoticeCounts, PrincipalNoticeMarks, PrincipalNoticeReadBack, PrincipalNoticeSeed,
@@ -97,6 +102,46 @@ impl RevocationStore for Store {
         r: Recorded<AgentRegistrationRevocation>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.inner.revoke_agent_registration_with_notice(r)
+    }
+}
+
+fn fault(at: PrincipalRevokeInjection) -> RevocationFault {
+    match at {
+        PrincipalRevokeInjection::AfterCredentialMark => RevocationFault::AfterCredentialMark,
+        PrincipalRevokeInjection::AfterSessions => RevocationFault::AfterSessions,
+        PrincipalRevokeInjection::AfterAgents => RevocationFault::AfterAgents,
+        PrincipalRevokeInjection::AfterLineages => RevocationFault::AfterLineages,
+        PrincipalRevokeInjection::AfterLineageRecords => RevocationFault::AfterRevoke,
+        PrincipalRevokeInjection::AfterRecord => RevocationFault::AfterRecord,
+        PrincipalRevokeInjection::AfterNotice => RevocationFault::AfterNotice,
+        PrincipalRevokeInjection::BeforeCommit => RevocationFault::BeforeCommit,
+    }
+}
+
+impl PrincipalInterruptedRevoke for Store {
+    fn revoke_principal_interrupted(
+        &self,
+        r: Recorded<PrincipalRevocation>,
+        at: PrincipalRevokeInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner
+            .revoke_principal_with_notice_interrupted(r, fault(at))
+    }
+    fn revoke_principal_sessions_interrupted(
+        &self,
+        r: Recorded<PrincipalSessionsRevocation>,
+        at: PrincipalRevokeInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner
+            .revoke_principal_sessions_with_notice_interrupted(r, fault(at))
+    }
+    fn revoke_credential_interrupted(
+        &self,
+        r: Recorded<CredentialRevocation>,
+        at: PrincipalRevokeInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner
+            .revoke_credential_with_notice_interrupted(r, fault(at))
     }
 }
 
@@ -584,6 +629,52 @@ async fn credential_delete_writes_in_one_transaction_on_postgres() {
         .expect("xmin");
     // 固定の入力（principal 0 のセッション・系列と通知）に対する計 16 行（空の確かめにしない）。実測で確かめた値。
     assert_eq!((rows, kinds), (16, 1));
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn principal_injection_cases_pass_on_postgres() {
+    let (running, pool) = start().await;
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &principal_injection_cases(),
+    )
+    .await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (3, 0));
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 書き込み先の全表の行数。`refresh_change_records` は系列の `jti` の記録の書き込み先
+/// （`INSERT_LINEAGE_REVOCATION_RECORDS`）で、この和に含まれる。
+const ALL_ROWS: &str = "SELECT (SELECT count(*) FROM revocation_change_records) \
+    + (SELECT count(*) FROM refresh_change_records) + (SELECT count(*) FROM outbox_notices) \
+    + (SELECT count(*) FROM revocation_notice_targets) \
+    + (SELECT count(*) FROM refresh_lineage_notice_targets)";
+
+/// 参照実装の確かめで、契約ではない（組込み先の合格に数えない）。本人の口を各点で止めても、
+/// 契約の読み返しで見えない系列の `jti` の記録を含め、書き込み先の行数が増えない。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn principal_injection_leaves_no_rows_on_postgres() {
+    let (running, pool) = start().await;
+    let store = Store::new(&pool);
+    for (i, at) in PRINCIPAL_POINTS.iter().enumerate() {
+        let fx = principal_scope_fixture(900 + 4 * i).expect("fixture");
+        store.seed_principal_scope(&fx).await.expect("seed");
+        store.seed_session_clients(&fx).await.expect("clients");
+        let before = count(&pool, ALL_ROWS).await;
+        let r = PrincipalRevocation::new(fx.principal(0).clone(), fx.at_ms() + 1);
+        let res = store
+            .revoke_principal_interrupted(Recorded::new(r, ChangeKind::Revocation), *at)
+            .await;
+        assert_eq!(res, Err(StoreError::Unknown), "injection not effective");
+        assert_eq!(count(&pool, ALL_ROWS).await, before, "rows left behind");
+    }
     pool.close().await;
     running.stop().expect("stops");
 }

@@ -250,6 +250,18 @@ fn list_principal_sessions(
 
 この段の実行結果（〔モック〕・〔仮想〕。事実だけで、合否の判定ではない）: `cargo test -p fandhe-auth-db-tests --test principal_scope_fake` 19 件成功。`cargo test -p fandhe-auth-adapter-pg --features fault-injection --test principal_scope_pg -- --ignored`（Docker）7 件成功。
 
+## 6/8（#1481）途中失敗の注入
+
+- 足したもの: `principal_injection.rs`（db-tests）。注入点 `PrincipalRevokeInjection`（認証手段の印・セッション・登録・系列の印・系列の `jti` の記録・失効の記録・通知・commit の前の 8 点）、注入つきの口 `PrincipalInterruptedRevoke`、ケース 3 件（`AUDB-47/principal-injection`・`principal-sessions-injection`・`credential-delete-injection`）。
+- 操作と点の組: 本人は 7 点、全セッションは 6 点、認証手段は 7 点（当たらない点は流さない）。各点で止めた後に A・B の印・認証手段の印・通知・記録が 0 件であること、呼び直しで期待どおりそろうことを見る。点ごとに 20 回（試験の値）。
+- 参照実装: `RevocationFault` に列挙子 5 つを足した（`non_exhaustive` でない公開の列挙への追加で、互換を壊す追加として `!` を付ける。`fault-injection` feature の陰の試験専用の型）。全セッションの注入つきの口を足した。
+- 偽の実装: 陰性対照 3 つ（途中までの書き込みを残す・止まらない・止めたのに拒否を返す）で、段の間の各点が効くことを確かめた。
+- 参照実装に固有の確かめ（契約ではない）: 本人の口を 7 点で止めても、系列の `jti` の記録を含む書き込み先の行数が増えない。
+- 実行したコマンドと終了コード（事実。合否の判定ではない。直しの巡で新規に実行）: `cargo test -p fandhe-auth-db-tests --test principal_scope_fake` は 23 件成功・終了コード 0。陰性対照に `AfterRecord`・`AfterNotice` を足した。`cargo test -p fandhe-auth-adapter-pg --features fault-injection --test principal_scope_pg -- --ignored`（Docker を要する参照実装。Docker は利用可能で実行した）は 9 件成功。`cargo fmt --check` は直しの後に `cargo fmt` で整形した。
+- 参照実装の行数の確かめの対象表: `ALL_ROWS` は `refresh_change_records`（系列の `jti` の記録の書き込み先）を数える。
+- 証拠の限界: 偽の実装は〔モック〕、参照実装は〔仮想〕で、組込み先の合格に数えず `AUDB-47` を確定にしない（ACPT-7）。「通知だけが残る状態が 0 件」の主張は 7/8、一式の実行は 8/8。
+- 未決（決める人は利用者）: 名前・ケースの id・注入点の名前（仮称）、系列と本人の結び付け、系列の通知の数え方。
+
 ## 実行の結果（事実。合否の判定ではない）
 
 - 1/8 の時点: 変更は本ファイルだけで、Rust のソースと `Cargo.toml` は変えていない。cargo の build・test・lint は対象外で未実行。2/8 以降は上の節のとおり。

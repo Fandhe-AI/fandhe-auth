@@ -342,6 +342,16 @@ impl PgRevocationStore {
 
     /// 試験専用（`fault-injection` feature）: `at` の位置で失敗させ、rollback の完了を待ってから `Unknown` を返す。
     #[cfg(feature = "fault-injection")]
+    pub fn revoke_principal_sessions_with_notice_interrupted(
+        &self,
+        revocation: Recorded<PrincipalSessionsRevocation>,
+        at: RevocationFault,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        self.revoke_principal_sessions_with(revocation, Some(at))
+    }
+
+    /// 試験専用（`fault-injection` feature）: `at` の位置で失敗させ、rollback の完了を待ってから `Unknown` を返す。
+    #[cfg(feature = "fault-injection")]
     pub fn revoke_credential_with_notice_interrupted(
         &self,
         revocation: Recorded<CredentialRevocation>,
@@ -584,8 +594,18 @@ type Tx = Transaction<'static, Postgres>;
 #[cfg(feature = "fault-injection")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RevocationFault {
-    /// 失効の確定の後（記録・通知の前）。
+    /// 認証手段の失効の印の後（認証手段の口だけ）。
+    AfterCredentialMark,
+    /// セッションの失効の後。
+    AfterSessions,
+    /// 登録の失効の後（本人の口だけ）。
+    AfterAgents,
+    /// 系列の失効の印の後、系列の `jti` の記録の前。
+    AfterLineages,
+    /// 失効の確定の後（記録・通知の前）。系列の `jti` の記録の後。
     AfterRevoke,
+    /// 失効の記録の後、outbox の前。
+    AfterRecord,
     /// 通知の記録の後。
     AfterNotice,
     /// 全部を書いた後、commit の直前。
@@ -601,7 +621,12 @@ struct Stop;
 
 #[derive(Clone, Copy)]
 enum Point {
+    AfterCredentialMark,
+    AfterSessions,
+    AfterAgents,
+    AfterLineages,
     AfterRevoke,
+    AfterRecord,
     AfterNotice,
     BeforeCommit,
 }
@@ -610,7 +635,12 @@ enum Point {
 #[cfg(feature = "fault-injection")]
 fn inject(stop: Stop, at: Point) -> Result<(), StoreError> {
     let here = match at {
+        Point::AfterCredentialMark => RevocationFault::AfterCredentialMark,
+        Point::AfterSessions => RevocationFault::AfterSessions,
+        Point::AfterAgents => RevocationFault::AfterAgents,
+        Point::AfterLineages => RevocationFault::AfterLineages,
         Point::AfterRevoke => RevocationFault::AfterRevoke,
+        Point::AfterRecord => RevocationFault::AfterRecord,
         Point::AfterNotice => RevocationFault::AfterNotice,
         Point::BeforeCommit => RevocationFault::BeforeCommit,
     };
@@ -652,11 +682,12 @@ async fn revoke_principal_lineages(
     tx: &mut Tx,
     principal: &[u8],
     at_ms: i64,
+    stop: Stop,
 ) -> Result<Vec<i64>, StoreError> {
     let q = sqlx::query_scalar(REVOKE_PRINCIPAL_LINEAGES)
         .bind(principal)
         .bind(at_ms);
-    run_lineage_revoke(tx, q, at_ms).await
+    run_lineage_revoke(tx, q, at_ms, stop).await
 }
 
 /// `keep` 以外の本人のセッションの系列を失効させる（`$1` 本人・`$2` 時刻・`$3` keep）。
@@ -665,12 +696,13 @@ async fn revoke_other_session_lineages(
     principal: &[u8],
     keep: Option<&[u8]>,
     at_ms: i64,
+    stop: Stop,
 ) -> Result<Vec<i64>, StoreError> {
     let q = sqlx::query_scalar(REVOKE_OTHER_SESSION_LINEAGES)
         .bind(principal)
         .bind(at_ms)
         .bind(keep);
-    run_lineage_revoke(tx, q, at_ms).await
+    run_lineage_revoke(tx, q, at_ms, stop).await
 }
 
 /// セッション 1 件に属する系列を失効させる（`$1` セッションの `row_id`・`$2` 時刻）。
@@ -678,19 +710,25 @@ async fn revoke_session_lineages(
     tx: &mut Tx,
     row_id: i64,
     at_ms: i64,
+    stop: Stop,
 ) -> Result<Vec<i64>, StoreError> {
     let q = sqlx::query_scalar(REVOKE_SESSION_LINEAGES)
         .bind(row_id)
         .bind(at_ms);
-    run_lineage_revoke(tx, q, at_ms).await
+    run_lineage_revoke(tx, q, at_ms, stop).await
 }
 
 /// 登録 1 件に属する系列を失効させる（`$1` 登録・`$2` 時刻）。
-async fn revoke_agent_lineages(tx: &mut Tx, id: &[u8], at_ms: i64) -> Result<Vec<i64>, StoreError> {
+async fn revoke_agent_lineages(
+    tx: &mut Tx,
+    id: &[u8],
+    at_ms: i64,
+    stop: Stop,
+) -> Result<Vec<i64>, StoreError> {
     let q = sqlx::query_scalar(REVOKE_AGENT_LINEAGES)
         .bind(id)
         .bind(at_ms);
-    run_lineage_revoke(tx, q, at_ms).await
+    run_lineage_revoke(tx, q, at_ms, stop).await
 }
 
 /// 束縛済みの失効の文を実行し、失効した系列の jti の全件を記録する。0 件なら記録しない。
@@ -698,11 +736,13 @@ async fn run_lineage_revoke<'q>(
     tx: &mut Tx,
     q: sqlx::query::QueryScalar<'q, sqlx::Postgres, i64, sqlx::postgres::PgArguments>,
     at_ms: i64,
+    stop: Stop,
 ) -> Result<Vec<i64>, StoreError> {
     let lineages: Vec<i64> = q
         .fetch_all(&mut **tx)
         .await
         .map_err(|e| classify_revoke_sqlx(&e))?;
+    inject(stop, Point::AfterLineages)?;
     if !lineages.is_empty() {
         sqlx::query(INSERT_LINEAGE_REVOCATION_RECORDS)
             .bind(&lineages)
@@ -737,6 +777,7 @@ async fn record_and_notify(
         .await
         .map_err(|e| classify_revoke_sqlx(&e))?;
     expect_rows(r.rows_affected(), kinds.len())?;
+    inject(stop, Point::AfterRecord)?;
 
     let pairs: Vec<(i64, Vec<u8>)> = if revoked.sessions.is_empty() {
         Vec::new()
@@ -912,7 +953,7 @@ async fn revoke_session_statements(
     }
     // 失効したセッションの系列も同じトランザクションで失効させる（ロックの順: セッション → 系列）。
     let row_id = *rows.first().ok_or(StoreError::Unknown)?;
-    let lineages = revoke_session_lineages(tx, row_id, at_ms).await?;
+    let lineages = revoke_session_lineages(tx, row_id, at_ms, stop).await?;
     let revoked = Revoked {
         sessions: rows,
         agents: Vec::new(),
@@ -934,14 +975,16 @@ async fn revoke_principal_statements(
         .fetch_all(&mut **tx)
         .await
         .map_err(|e| classify_revoke_sqlx(&e))?;
+    inject(stop, Point::AfterSessions)?;
     let agents: Vec<(Vec<u8>, Vec<u8>)> = sqlx::query_as(REVOKE_PRINCIPAL_AGENTS)
         .bind(principal)
         .bind(at_ms)
         .fetch_all(&mut **tx)
         .await
         .map_err(|e| classify_revoke_sqlx(&e))?;
+    inject(stop, Point::AfterAgents)?;
     // 系列は本人のセッションと登録の失効の後に、同じトランザクションで失効させる（ロックの順: セッション → 登録 → 系列）。
-    let lineages = revoke_principal_lineages(tx, principal, at_ms).await?;
+    let lineages = revoke_principal_lineages(tx, principal, at_ms, stop).await?;
     if sessions.is_empty() && agents.is_empty() && lineages.is_empty() {
         // 対象が 0 件のときだけ、未知の本人かを同じトランザクションで読む（何も書いていない）。
         let known: bool = sqlx::query_scalar(PRINCIPAL_KNOWN)
@@ -981,7 +1024,8 @@ async fn revoke_principal_sessions_statements(
         .fetch_all(&mut **tx)
         .await
         .map_err(|e| classify_revoke_sqlx(&e))?;
-    let lineages = revoke_other_session_lineages(tx, a.principal, a.keep, a.at_ms).await?;
+    inject(a.stop, Point::AfterSessions)?;
+    let lineages = revoke_other_session_lineages(tx, a.principal, a.keep, a.at_ms, a.stop).await?;
     if sessions.is_empty() && lineages.is_empty() {
         let known: bool = sqlx::query_scalar(PRINCIPAL_KNOWN)
             .bind(a.principal)
@@ -1026,6 +1070,7 @@ async fn revoke_credential_statements(
         1 => {}
         _ => return Err(StoreError::Unknown),
     }
+    inject(a.stop, Point::AfterCredentialMark)?;
     let sessions: Vec<i64> = sqlx::query_scalar(REVOKE_OTHER_SESSIONS)
         .bind(a.principal)
         .bind(a.at_ms)
@@ -1033,8 +1078,9 @@ async fn revoke_credential_statements(
         .fetch_all(&mut **tx)
         .await
         .map_err(|e| classify_revoke_sqlx(&e))?;
+    inject(a.stop, Point::AfterSessions)?;
     // 失効させたセッションの系列も同じトランザクションで失効させる（`keep_session` の系列は変えない）。
-    let lineages = revoke_other_session_lineages(tx, a.principal, a.keep, a.at_ms).await?;
+    let lineages = revoke_other_session_lineages(tx, a.principal, a.keep, a.at_ms, a.stop).await?;
     let revoked = Revoked {
         sessions,
         agents: Vec::new(),
@@ -1061,7 +1107,7 @@ async fn revoke_agent_statements(
         1 => clients.into_iter().next().ok_or(StoreError::Unknown)?,
         _ => return Err(StoreError::Unknown),
     };
-    let lineages = revoke_agent_lineages(tx, id, at_ms).await?;
+    let lineages = revoke_agent_lineages(tx, id, at_ms, stop).await?;
     let revoked = Revoked {
         sessions: Vec::new(),
         agents: vec![(id.to_vec(), client)],
