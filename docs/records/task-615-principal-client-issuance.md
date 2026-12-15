@@ -87,3 +87,12 @@ fn issued_clients_of_principal(
 | 4/6（#1543） | (a) 100 回発行して 1 行、(b) 途中失敗の注入で「発行したのに記録が無い」0 件 |
 | 5/6（#1544） | (c) 停止（削除）の確定と別クライアントの発行の同時 100 試行。期待は書き手の読みと注記 |
 | 6/6（#1545） | 4 通りの一式の実行と `RVPG-25` への対応づけ |
+
+## 2/6（#1541）書く操作の実装
+
+- 採った形は案 W1（Claude の案で、決定ではない。節 4 の未決は残る）。`NewIssuance` が記録 `PrincipalClientIssuance`（本人・クライアント・時刻）を必須の欄で持ち、`IssuanceStore::issue_with_request_id` が同じ原子的な操作の中で記録を書く。trait の署名は変えていない。
+- 型の名前はすべて仮称で人の確認待ち。クライアント ID は節 4 の選択肢 (i) の不透明な型 `IssuedClientId`（空は作れない・`Debug` は固定の文字列）。記録を外へ返す口は作っていない（節 3）。
+- PostgreSQL 参照実装（試験の準備専用の表。migration ではない）: 記録の表 `principal_client_issuances` に `(principal_id, client_id)` の一意制約を置き、発行は data-modifying CTE の 1 文で書く。記録の重複は `DO NOTHING` で吸収する。外側の `issuances` の 1 行だけが影響行数になるので、同じ組の 2 回目以降も `Issued` になり、既存の `outcome`・`classify` が使える。要求 ID の重複は文全体が巻き戻り、記録は増えず `AlreadyIssued` になる。
+- 顕在化した未決（決める人は利用者）: 同じ要求 ID で記録の中身が違う発行は、今は `AlreadyIssued` で記録を足さない。同じ組・別の時刻の発行は、先に書いた行を残す。
+- 他の発行の口（`exchange_auth_code` など）には記録の欄が無い。`Recorded` も足していない。
+- 確かめたこと: 契約ケース `AUDB-67/record-same-pair`、偽の実装（組の重複を拒否に写す変種で不合格）、PG の `make it-db`（同じ組で 5 回発行して 1 行・再発行で増えない・別の組は別の行）。合格を `AUDB-67` の確定の根拠にせず、参照実装の合格を組込み先の合格に数えない（`CG-2`・`ACPT-7`）。

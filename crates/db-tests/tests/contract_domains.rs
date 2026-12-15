@@ -201,6 +201,18 @@ impl RefreshReuseReadBack for Unit {
     }
 }
 impl SessionStore for Unit {
+    fn authenticate_session(
+        &self,
+        _presented: &fandhe_auth_core::db_contract::PresentedSession,
+        _now_ms: i64,
+    ) -> impl std::future::Future<
+        Output = Result<
+            Option<fandhe_auth_core::db_contract::AuthenticatedSession>,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
     fn list_principal_sessions(
         &self,
         _: &fandhe_auth_core::db_contract::PrincipalId,
@@ -789,10 +801,10 @@ fn credential_counter_race_table_has_one_case_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn issuance_table_has_two_cases_and_unknown_is_a_failure() {
+fn issuance_table_has_three_cases_and_unknown_is_a_failure() {
     // 成否不明（Unknown）を発行の成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::issuance::cases());
-    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+    assert_eq!((report.executed(), report.failed(), calls), (3, 3, 3));
 }
 
 #[test]

@@ -39,6 +39,10 @@ enum Lookup {
 /// 重複のときの結果と照会の振る舞いを差し替えられる偽の実装。`dup` が `None` なら一意を守らない。
 struct Fake {
     seen: Mutex<HashSet<Vec<u8>>>,
+    /// 記録した（本人, クライアント）の組。
+    pairs: Mutex<HashSet<(Vec<u8>, Vec<u8>)>>,
+    /// 組が既にあるときの結果。`None` なら重複を吸収する（正しい実装）。
+    pair_dup: Option<Result<IssuanceOutcome, StoreError>>,
     dup: Option<Result<IssuanceOutcome, StoreError>>,
     lookup: Lookup,
 }
@@ -50,8 +54,16 @@ impl Fake {
     fn with_lookup(dup: Option<Result<IssuanceOutcome, StoreError>>, lookup: Lookup) -> Self {
         Self {
             seen: Mutex::default(),
+            pairs: Mutex::default(),
+            pair_dup: None,
             dup,
             lookup,
+        }
+    }
+    fn with_pair_dup(r: Result<IssuanceOutcome, StoreError>) -> Self {
+        Self {
+            pair_dup: Some(r),
+            ..Self::new(Self::ok_dup())
         }
     }
     fn ok_dup() -> Option<Result<IssuanceOutcome, StoreError>> {
@@ -69,9 +81,18 @@ impl IssuanceStore for Fake {
             .lock()
             .expect("lock")
             .insert(i.request_id().as_bytes().to_vec());
-        std::future::ready(match (&self.dup, fresh) {
-            (_, true) | (None, _) => Ok(IssuanceOutcome::Issued),
+        // AUDB-67: 要求 ID の重複で返すときは記録（組）を足さない
+        if let (Some(r), false) = (&self.dup, fresh) {
+            return std::future::ready(*r);
+        }
+        let pair = (
+            i.record().principal().as_bytes().to_vec(),
+            i.record().client().as_bytes().to_vec(),
+        );
+        let new_pair = self.pairs.lock().expect("lock").insert(pair);
+        std::future::ready(match (&self.pair_dup, new_pair) {
             (Some(r), false) => *r,
+            _ => Ok(IssuanceOutcome::Issued),
         })
     }
 
@@ -94,19 +115,19 @@ impl IssuanceStore for Fake {
 #[test]
 fn correct_store_passes() {
     let r = run(|| Fake::new(Fake::ok_dup()));
-    assert_eq!((r.executed(), r.failed()), (2, 0));
+    assert_eq!((r.executed(), r.failed()), (3, 0));
 }
 
 #[test]
 fn store_without_uniqueness_fails() {
     let r = run(|| Fake::new(None));
-    assert_eq!((r.executed(), r.failed()), (2, 2));
+    assert_eq!((r.executed(), r.failed()), (3, 2));
 }
 
 #[test]
 fn duplicate_as_unknown_fails() {
     let r = run(|| Fake::new(Some(Err(StoreError::Unknown))));
-    assert_eq!((r.executed(), r.failed()), (2, 2));
+    assert_eq!((r.executed(), r.failed()), (3, 2));
 }
 
 #[test]
@@ -116,19 +137,19 @@ fn duplicate_as_rejected_fails() {
             Rejection::AlreadyRegistered,
         ))))
     });
-    assert_eq!((r.executed(), r.failed()), (2, 2));
+    assert_eq!((r.executed(), r.failed()), (3, 2));
 }
 
 #[test]
 fn duplicate_as_retryable_fails() {
     let r = run(|| Fake::new(Some(Err(StoreError::Retryable))));
-    assert_eq!((r.executed(), r.failed()), (2, 2));
+    assert_eq!((r.executed(), r.failed()), (3, 2));
 }
 
 /// 照会が正しくない実装は、照会のケースが不合格になる（発行のケースは合格のまま）。
 fn lookup_fails(l: Lookup) {
     let r = run(|| Fake::with_lookup(Fake::ok_dup(), l));
-    assert_eq!((r.executed(), r.failed()), (2, 1));
+    assert_eq!((r.executed(), r.failed()), (3, 1));
 }
 
 #[test]
@@ -150,4 +171,31 @@ fn lookup_that_writes_fails() {
 fn lookup_returning_unknown_or_retryable_fails() {
     lookup_fails(Lookup::Fails(StoreError::Unknown));
     lookup_fails(Lookup::Fails(StoreError::Retryable));
+}
+
+#[test]
+fn correct_store_keeps_one_row_per_pair() {
+    let f = Fake::new(Fake::ok_dup());
+    let cases = contract::issuance::cases::<Fake>();
+    let case = cases
+        .iter()
+        .find(|c| c.id == "AUDB-67/record-same-pair")
+        .expect("case");
+    assert_eq!(block_on((case.run)(&f)), Ok(()));
+    // 同じ組を 3 回書いても 1 件のまま。ほかに別の組が 2 件。
+    assert_eq!(f.pairs.lock().expect("lock").len(), 3);
+}
+
+/// 組の重複を拒否・AlreadyIssued に写す実装は、記録のケースが不合格になる（AUDB-67）。
+#[test]
+fn pair_duplicate_rejected_or_already_issued_fails() {
+    for dup in [
+        Ok(IssuanceOutcome::AlreadyIssued),
+        Err(StoreError::Rejected(Rejection::AlreadyRegistered)),
+    ] {
+        let r = run(|| Fake::with_pair_dup(dup));
+        assert_eq!(r.executed(), 3);
+        let failed = |id: &str| r.outcomes.iter().any(|o| o.id == id && o.failure.is_some());
+        assert!(failed("AUDB-67/record-same-pair"));
+    }
 }
