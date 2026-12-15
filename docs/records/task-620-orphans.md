@@ -61,6 +61,8 @@
 
 ## 付録 実装者の一覧（2/4 の破壊的変更の影響範囲）
 
+破壊的変更の内容: `InvitationRedemption::new` に必須引数 `state`・`binding` を足した。既存の実装者・呼び出し側は、この 2 引数を渡すように直す（コミット件名に `!`、本文に `BREAKING CHANGE:` を付けてある）。
+
 `InvitationStore`・`PrincipalStore` を実装している箇所（印 `!` が要る変更の影響先）。
 
 - `crates/adapter-pg/src/invitation.rs`・`crates/adapter-pg/src/principal.rs`
