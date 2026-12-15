@@ -299,3 +299,67 @@ spec の本文・件数の列・組込み先の名前・ID・値は写さず、I
 人が決める点: 流さない種類を表に足す段、`session_revoked` に passkey の削除の連鎖を含めるか、書く経路の結線（`HOST-11`・`AAUD-9`）。
 
 〔モック〕の検査で、`AAUD-1` の充足・確定の根拠にならず、規則 1 の確認の記録でもない（`ACPT-7`）。基準は `origin/main` の実装時点のコミット。試験結果の引用は 8/8（#856）。
+
+## 8/8 結果の記録（#856）
+
+1/8〜8/8 の節がそろった。この節は事実の記録で、`AAUD-1`〜`AAUD-5` を満たした・確定にしたとは書かない（`ACPT-7`・`CG-2`）。
+
+### 実行の結果（事実。合否の判定ではない）
+
+実行日は 2026-12-15。基準は `origin/main` の `c97ec248`。`docs/spec` の pin は `287e549` で、この worktree では submodule を取得していない（spec は計画の段階で git から照合済み）。
+
+| コマンド | 結果行 | 終了コード |
+| --- | --- | --- |
+| `cargo test -p fandhe-auth-core --locked --lib audit_writer` | 44 passed; 0 failed | 0 |
+| `cargo test -p fandhe-auth-core --locked --test db_contract_audit` | 1 passed; 0 failed | 0 |
+| `cargo test -p fandhe-auth-db-tests --locked --test audit_fake --test audit_failure_fake --test audit_append_only_fake` | 3 + 3 + 3 passed; 0 failed | 0 |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test audit_contract_pg --test audit_pg -- --ignored`（PG の参照実装。Docker 利用） | 2 passed; 0 failed と 1 passed; 0 failed | 0 |
+| `make lint` | 指摘 0 件 | 0 |
+| `make test` | 失敗 0 件 | 0 |
+
+44 件の内訳（module ごと）: 書き手 7・`login` 5・`token` 5・`failed_attempt` 6・`principal_absent` 7・`replay` 6・`tally` 8。`make api-diff` は流していない（未検証。公開 API はこの節で変えていない）。
+
+### 05 の内容の各文と試験の対応
+
+- 種類の区別（未知のハンドルと別の人の passkey）: `unknown_handle_and_mismatch_are_distinct`・`failure_kinds_are_distinct`。
+- 発行・更新の 5 項目: `issue_and_refresh_carry_five_items`。契約テストは `AUDB-50/fields`・`AUDB-50/missing`（偽の実装と PG の参照実装）。
+- 本人を特定できる種類で本人 ID の欠けが 0: `principal_absent_rejects_class_a`・`class_a_carries_principal`・`class_a_always_has_principal`。
+- 本人 ID を持てない事象が種類と時刻だけを持つ: `principal_absent_has_only_kind_and_time`・`class_b_has_only_kind_and_time`。
+- 100 人の再現: `replays_one_hundred_users`（ほか `replay` の 5 件）。
+- 差の絶対値の合計 0・表に無い種類 0: `replay_kind_diff_sum_is_zero`・`replay_has_no_unlisted_kinds`・`table_matches_op_counts`（正の 3 件）と、変異 5 件（`dropping_a_record_is_detected`・`duplicating_a_record_is_detected`・`swapping_kind_keeps_total_but_is_detected`・`defined_but_unlisted_kind_is_detected`・`undefined_kind_is_detected`）。
+
+### 成果物との対応
+
+- 監査の書き手と種類の定義: `crates/core/src/audit_writer.rs`、`login.rs`・`token.rs`・`principal_absent.rs`、`db_contract/audit.rs` の発行の 3 項目（2/8〜5/8。#6845・#6847・#6853・#6857）。1/8 の洗い出しは #6841。
+- 100 人分の件数一致の自動試験: `replay.rs`・`tally.rs`（6/8・7/8。#6861・#6863）。
+- `failed_attempt` の 3 種（#6852）は TASK-601 の成果物で、`TASK-477` の成果物ではない。
+
+### 公開の契約の変更（`LIB-12`）
+
+4/8 で足した公開の型と口: `AuditClientId`・`AuditSid`・`AuditAuthnEventId`・`AuditIssuance`・`NewAuditEntry::with_issuance`・`issuance()`、契約テストの期待の追加。
+4/8 の節は「`!` を付けた」と書くが、main の squash の件名（`342e57be`）には `!` も `BREAKING CHANGE:` も無い。印の要否は人が決める点で、迷うなら印を付ける側に倒す（`conventional-commits.md`）。
+8/8 の変更は文書だけで、公開 API は変えていない。
+
+### 外への応答の統一は別のビヘイビア
+
+`AAUD-5` が求めるのは記録の側で種類を区別することだけである。外への応答の統一（列挙対策）は `THRT-25`〜`THRT-29` の行が扱い、`THRT-25`・`THRT-27`・`THRT-28` の追跡先は `TASK-473`。
+`TASK-477` は外への応答を変えておらず、試験もしていない。記録の区別を応答の区別と読まない。
+
+### issue の ID の照合（日付付きの注。2026-12-15）
+
+pin `287e549` の原文で照合した。#851 が区別の根拠に引く `AAUD-2` は行の上では `AAUD-5` に当たり、#853 が件数一致の根拠に引く `AAUD-5` は `AAUD-3` に当たる。3/8・5/8 の節の「原文は未照合」は記録した時点の文として残す。
+
+### `ACPT-7`
+
+〔モック〕・偽の実装・PG の参照実装での合格は、`AAUD-1`〜`AAUD-5` の確定にも組込み先の合格にも数えない。行のステータスは変えていない。名前・コードは仮称で人の確認待ち。規則 1 の確認の記録でもない。親 #848 の第 2 条件（成果物が spec とそろっている）の判定は人が行う。
+
+### 残り（追跡先付き）
+
+- passkey の追加・削除、エージェントの登録・失効、デバイス、失効の原因別の件数（`AAUD-1` の前提の残り・`AAUD-14`・`AAUD-15`）: `TASK-484`。
+- クライアント認証の失敗・認可の拒否・コードの再使用（`AAUD-3` の一部・`AAUD-6`〜`AAUD-8`）: `TASK-479`。
+- sector ごとの値（`AAUD-4`）: `TASK-478`。
+- 書く経路の結線と、状態変更と同じ単位で書くこと（`HOST-11`・`AAUD-9`・`AUDB-52`）: `TASK-480` ほか。経路の選び方は人が決める。
+- `login_start_unknown_handle` と `auth_rejected:unknown_handle` の関係: `TASK-210`。
+- 応答の統一: `TASK-473`。
+- `crates/core/src/lib.rs` の `expect(dead_code)` の reason が古い（書く経路を結線する `TASK-480` ほかで直す）。
+- 人が決める点: 前の節の未決（名前・公開範囲・区分 C・`AuditEvent::new` の道を絞るか・`session_revoked` の境目）。
