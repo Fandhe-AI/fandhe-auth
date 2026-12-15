@@ -1,0 +1,105 @@
+# TASK-477 監査の記録の種類と項目の記録
+
+`TASK-477`（親 Issue #848）の記録の置き場。対象のビヘイビアは `AAUD-1`・`AAUD-2`・`AAUD-3`・`AAUD-5`。
+関連は `AAUD-4`・`AAUD-6`・`AAUD-8`・`AAUD-14`・`AAUD-15`・`AAUD-19`・`AAUD-30`・`HOST-10`・`HOST-11`・`HOST-13`・`PKEY-36`。
+1/8（Issue #849）の節を埋めた。2/8（#850）〜8/8（#856）は後から節を足す。
+
+この文書は洗い出しの整理であり、判定・値の決定・「確定」への変更は人が行う（`ACPT-7`）。
+一覧は確定ではなく、規則 1 の確認の記録でもない。種類のコードは全て仮称で、要件の値ではない。
+spec の本文・件数の列・組込み先の名前・ID・値は写さず、ID で引く（件数は 6/8 が `AAUD-1` の原文を読む）。
+
+- 基準: `origin/main` は `fe734a77`、`docs/spec` の pin は `287e549`（この worktree では submodule を取得しておらず、spec の原文は未照合）。
+
+## 1/8 記録する種類と項目（#849）
+
+### 1. 範囲と受け持ち
+
+`TASK-477` が持つのは、基本の種類（登録・ログイン成功・未知のハンドル・別の人の passkey での署名・トークンの発行と更新・セッションの失効）と、
+本人 ID の有無の区分（`AAUD-2`・`AAUD-3`）。`AAUD-1` の範囲は `TASK-477` の内容より広く、ほかの TASK が持つ種類も区分を付けるために表に載せる。
+
+| 受け持ち | 中身 |
+| --- | --- |
+| `TASK-477` 3/8（#851） | 登録・ログイン系 |
+| `TASK-477` 4/8（#852） | トークン・セッションの失効 |
+| `TASK-477` 5/8（#853） | 本人 ID を持てない事象 |
+| `TASK-479` | 認可の拒否・コードの再使用・クライアント認証の失敗（`AAUD-6`〜`AAUD-8`） |
+| `TASK-484` | セッションの失効の原因別の件数・passkey・エージェント・デバイス（`AAUD-14`・`AAUD-15`） |
+| `TASK-485` | 署名鍵の操作 |
+| `TASK-478` | sector ごとの値（`AAUD-4`） |
+| `TASK-210` | `auth_rejected:` のラベル（`PKEY-36`） |
+
+### 2. 種類の表
+
+区分 A は本人 ID が必須（`AAUD-2` の列挙）、区分 B は本人 ID を持てない（`AAUD-3`。種類と時刻は必須）、
+区分 C は A・B のどちらにも明示が無く人が決める。区分は〔提案〕。
+
+| 種類（仮称） | 意味 | 区分 | 受け持ち | 出典 | 判定 |
+| --- | --- | --- | --- | --- | --- |
+| `register_ok` | 登録の成功 | A | 3/8 | `AAUD-2` | （人） |
+| `login_ok` | ログインの成功 | A | 3/8 | `AAUD-2` | （人） |
+| `token_issued` | トークンの発行 | A | 4/8 | `AAUD-2` | （人） |
+| `token_refreshed` | トークンの更新 | A | 4/8 | `AAUD-2` | （人） |
+| `session_revoked` | セッションの失効 | A | 4/8（原因別の件数は `TASK-484`） | `AAUD-2`・`AAUD-14` | （人） |
+| `passkey_added`・`passkey_deleted` | passkey の追加・削除 | A | `TASK-484` | `AAUD-15` | （人） |
+| `agent_revoked:user` | 本人の操作によるエージェントの失効 | A | `TASK-484` | `AAUD-15` | （人） |
+| `login_start_unknown_handle` | 未知のハンドルでのログイン開始 | B | 5/8 | `AAUD-3`・`AAUD-5` | （人） |
+| `auth_principal_mismatch` | 別の人の passkey での署名 | B | 5/8 | `AAUD-3`・`AAUD-5` | （人） |
+| `client_auth_failed:secret` | クライアント認証の失敗 | B | 種類の定義は `TASK-479`、`AAUD-3` の観点は 5/8 | `AAUD-3`・`AAUD-8` | （人） |
+| `code_replay`・`authz_denied:invalid_scope` | ログイン前の失敗 | B | `TASK-479` | `AAUD-6`・`AAUD-7` | （人） |
+| `agent_registered`・`device_started`・`agent_revoked`（エージェント側） | エージェント側の記録 | B | `TASK-484` | `AAUD-15` | （人） |
+| `device_approved` | デバイスの承認（承認者の actor は `AAUD-19`） | C | `TASK-484` | `AAUD-19` | （人） |
+| `credential_deleted` | credential の削除 | C | `TASK-484` | `AAUD-15` | （人） |
+| `key_registered`・`key_state_changed` | 署名鍵の登録・状態変更（運用者が主体） | C | `TASK-485` | — | （人） |
+
+- 未知のハンドルと別の人の passkey での署名は別の種類として区別する（`AAUD-5`）。記録の区別は、外への応答の区別にならない（応答の統一は `THRT-25` ほかの行が持つ）。
+- コードは仮称。別の人の passkey での署名の `auth_principal_mismatch` は例で、名前は人が決める。
+
+### 3. 項目の表
+
+| 区分 | 必須の項目 | 補足 |
+| --- | --- | --- |
+| A（`token_issued`・`token_refreshed`） | 本人 ID（内部）・時刻・クライアント ID・`sid`・認証イベント ID | 5 項目が必須（`AAUD-2`） |
+| A（上以外） | 本人 ID（内部）・時刻 | 対象・詳細は種類ごと |
+| B | 種類・時刻 | 本人 ID の欠けは `AAUD-2` の欠けに数えない（`AAUD-3`） |
+| C | 人が決める | — |
+
+- 対象の例: passkey は credential、鍵は署名鍵、デバイスはデバイス要求。詳細は理由コード（`:secret`・`:user` の部分）。
+- 欄に自由な文字列・JSON・秘密値を持たせない。本人 ID は内部 ID に限り、メールアドレス・表示名を書かない（`HOST-10`・`HOST-13`・`AAUD-30`・`SECR-23`）。
+
+### 4. 今の契約の欄との対応と欠け
+
+`crates/core/src/db_contract/audit.rs` の `NewAuditEntry` が持つ欄は kind・actor・target・detail・source・at_ms。
+次は欠けとして記録するだけで、設計はしない（2/8・4/8 へ渡す）。
+
+- クライアント ID・`sid`・認証イベント ID の欄が無い。
+- `AuditTarget` にセッション・クライアント・エージェントの列挙子が無い（今は本人・credential・署名鍵・デバイス要求）。
+- `AuditActor` は本人だけ。
+- 認証イベント ID の型は本体に無い（`docs/records/` の `TASK-785` の記録（監査の記録が持つ内部 ID の所在）の表 B）。
+
+`AuditTarget`・`AuditActor` は `non_exhaustive`、`NewAuditEntry` の欄は private なので、足すのは互換を保つ追加になりうる。
+ただし判断は 2/8 で行う（`conventional-commits.md` の破壊的変更の追記）。
+
+### 5. 既存の種別の型との対応
+
+- `AuthEvent`（`crates/core/src/auth_event_sink.rs`）: `Rejected` が `PKEY-36`・`TASK-210` に当たる。別の人の passkey での署名・未知のハンドルとの関係は人が決める。
+- `ChangeKind`（`crates/core/src/db_contract/recorded_change.rs`）: `Issuance`・`Revocation` が `token_issued`・`session_revoked` に近い（`HOST-11`）。
+- どの記録をどの経路（`AuditStore` に直接書く／`Recorded`／`AuthEvent`）で残すかは決めない。人が決める点に回す。
+
+### 6. 人が決める点
+
+- 種類のコードの名前（全て仮称）。
+- 別の人の passkey での署名を 1 種類にするか、理由ごとの複数の種類にするか。
+- `login_start_unknown_handle` と、利用者の決定の値 `auth_rejected:unknown_handle`（`D-2026-12-01-3`・`TASK-210`）の関係。
+- 区分 C の各種類の区分、本人の操作でない `agent_revoked` の区分。
+- `session_revoked` の数え方の境目（`TASK-477` と `TASK-484`）。
+- 書く経路（`AuditStore`／`Recorded`／`AuthEvent`）。
+- 契約に欠けている欄の足し方。
+
+### 7. 数え方
+
+発見的な確認で、人のレビュー（`TASK-83`）の代わりにならない。base の木（`fe734a77`）での値。
+
+| 数えたもの | コマンド | 値 |
+| --- | --- | --- |
+| `AuthEvent` の列挙子（`auth_event_sink.rs` で `{` を持つもの） | `git grep -c '^    [A-Z][A-Za-z]* *{' crates/core/src/auth_event_sink.rs` | 16 |
+| `AuditKind::new(` の呼び出し（`crates/` 全体。大半は試験とコメント） | `git grep -n 'AuditKind::new' -- crates \| wc -l` | 22 |
