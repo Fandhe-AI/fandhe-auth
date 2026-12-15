@@ -16,6 +16,7 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_core::signing_alg::SigningAlg;
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::contract::audit::{AuditReadBack, ReadBackAuditEntry};
+use fandhe_auth_db_tests::contract::auth_code::{AuthCodeIssuedReadBack, IssuedCounts};
 use fandhe_auth_db_tests::contract::invitation::{
     InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed, RedeemInjection,
     RedemptionEffects,
@@ -235,6 +236,14 @@ impl SessionPausedTouch for Unit {
         _now_ms: i64,
         _pause: &TouchPause,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl AuthCodeIssuedReadBack for Unit {
+    fn count_issued(
+        &self,
+        _code: &AuthCodeValue,
+    ) -> impl std::future::Future<Output = Result<IssuedCounts, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
@@ -479,14 +488,13 @@ fn run(table: Vec<Case<Unit>>) -> (Report, usize) {
 fn every_domain_table_is_bound_to_its_trait_and_empty() {
     let all = [
         run(contract::audit::cases()),
-        run(contract::auth_code::cases()),
         run(contract::principal::cases()),
         run(contract::rate_limit::cases()),
         run(contract::revocation::cases()),
         run(contract::session::cases()),
         run(contract::token::cases()),
     ];
-    assert_eq!(all.len(), 7);
+    assert_eq!(all.len(), 6);
     for (report, calls) in all {
         assert_eq!((report.executed(), report.failed(), calls), (0, 0, 0));
     }
@@ -546,6 +554,13 @@ fn session_revocation_race_table_has_three_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。止めの合図を呼ばない実装でもハングしない。
     let (report, calls) = run(contract::session::revocation_race_cases());
     assert_eq!((report.executed(), report.failed(), calls), (3, 3, 3));
+}
+
+#[test]
+fn auth_code_table_has_two_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::auth_code::cases());
+    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
 }
 
 #[test]
