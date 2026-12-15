@@ -22,6 +22,10 @@ use fandhe_auth_db_tests::contract::invitation::{
 };
 use fandhe_auth_db_tests::contract::recovery_code::{RecoveryCodeDelayedConsume, RecoveryCodeSeed};
 use fandhe_auth_db_tests::contract::revocation::OutboxNoticeSeed;
+use fandhe_auth_db_tests::contract::revocation::notice::{
+    NoticeFixture, RevocationEffects, RevocationInterruptedRevoke, RevocationNoticeReadBack,
+    RevocationNoticeSeed, RevokeInjection as RevokeAt,
+};
 use fandhe_auth_db_tests::contract::session::{
     SessionExpirySeed, SessionLineageSeed, SessionPausedTouch, SessionSeed, TouchPause,
 };
@@ -319,6 +323,52 @@ impl RevocationStore for Unit {
         std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
     }
 }
+impl RevocationNoticeSeed for Unit {
+    fn seed_notice_fixture(
+        &self,
+        _: &NoticeFixture,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl RevocationNoticeReadBack for Unit {
+    fn count_revocation_effects(
+        &self,
+        _: &NoticeFixture,
+    ) -> impl std::future::Future<Output = Result<RevocationEffects, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl RevocationInterruptedRevoke for Unit {
+    fn revoke_session_with_notice_interrupted(
+        &self,
+        _: Recorded<SessionRevocation>,
+        _: RevokeAt,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn revoke_principal_with_notice_interrupted(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::PrincipalRevocation>,
+        _: RevokeAt,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn revoke_credential_with_notice_interrupted(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::CredentialRevocation>,
+        _: RevokeAt,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn revoke_agent_registration_with_notice_interrupted(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::AgentRegistrationRevocation>,
+        _: RevokeAt,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl SessionSeed for Unit {
     fn seed_session(
         &self,
@@ -483,5 +533,12 @@ fn audit_append_table_has_two_cases_and_unknown_is_a_failure() {
 fn invitation_table_has_two_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::invitation::cases());
+    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+}
+
+#[test]
+fn revocation_notice_table_has_two_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::revocation::notice::notice_cases());
     assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
 }
