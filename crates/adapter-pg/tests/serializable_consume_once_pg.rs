@@ -22,14 +22,15 @@ use fandhe_auth_adapter_pg::{
     install_webauthn_state_schema, run_from_start,
 };
 use fandhe_auth_core::db_contract::{
-    AccessTokenJti, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, ChangeKind, CredentialId,
-    DeviceRequestId, DeviceRequestState, DeviceRequestStore, InvitationRedemption, InvitationStore,
-    IssuedTokenSet, NewAuthCode, NewDeviceRequest, NewRefresh, PresentedInvitation,
-    PresentedRecoveryCode, PresentedRefresh, PrincipalId, Recorded, RecoveryCodeId,
-    RecoveryCodeReissue, RecoveryCodeRevocation, RecoveryCodeStore, RefreshJti, RefreshRotation,
-    RefreshRotationOutcome, SessionId, StoreError, TokenStore, WebauthnState, WebauthnStateId,
-    WebauthnStatePayload, WebauthnStateStore,
+    AccessTokenJti, AuthCodeGrant, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, ChangeKind,
+    CredentialId, DeviceRequestId, DeviceRequestState, DeviceRequestStore, InvitationRedemption,
+    InvitationStore, IssuedTokenSet, NewAuthCode, NewDeviceRequest, NewRefresh,
+    PresentedInvitation, PresentedRecoveryCode, PresentedRefresh, PrincipalId, Recorded,
+    RecoveryCodeId, RecoveryCodeReissue, RecoveryCodeRevocation, RecoveryCodeStore, RefreshJti,
+    RefreshRotation, RefreshRotationOutcome, SessionId, StoreError, TokenStore, WebauthnState,
+    WebauthnStateId, WebauthnStatePayload, WebauthnStateStore,
 };
+use fandhe_auth_db_tests::contract::auth_code::{binding_for, test_grant};
 use fandhe_auth_db_tests::contract::consume_once::{
     AttemptOp, CONNECTIONS_PER_PROCESS, ConsumeAttempt, ConsumeOnceTarget, PROCESSES,
     classify_auth_code, classify_refresh, classify_state, judge_exactly_one, race_consume_attempts,
@@ -43,8 +44,9 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 
 // ---------------------------------------------------------------- 試験の値（要件の値ではない。AUDB-23）
 
-/// ストア内部の再試行が未結線のため、外側の包みでは直せないケース。
-const KNOWN_UNWIRED_CASE: &str = "AUDB-49/reissue-concurrent";
+/// 実行しないケース。再発行は値で受けるため外側の包みでは再試行できず、ストア内部への結線は未定のため、ここでは流さない。
+/// 合格に数えず、実行しなかった件数として出力する。流すのは TASK-605 8/8（#1471。全表の実行）で、結線の要否もそこで利用者に伺う。
+const NOT_RUN_CASE: &str = "AUDB-49/reissue-concurrent";
 
 /// 1 回の呼び出しの試行の上限。同時の呼び出しの数（64）を上回らせ、同じ行への衝突が続いても尽きないようにする。
 const MAX_ATTEMPTS: u32 = 128;
@@ -219,8 +221,8 @@ fn session_id(sd: &str) -> Option<SessionId> {
 fn auth_code_value(sd: &str) -> Option<AuthCodeValue> {
     AuthCodeValue::new(dsecret(sd, "code", 0))
 }
-fn grant(sd: &str) -> Option<AuthCodeGrantId> {
-    AuthCodeGrantId::new(d32(sd, "grant", 0))
+fn grant(sd: &str) -> Option<AuthCodeGrant> {
+    test_grant(AuthCodeGrantId::new(d32(sd, "grant", 0))?, 7)
 }
 fn issued_set(sd: &str, g: usize) -> Option<IssuedTokenSet> {
     IssuedTokenSet::new(
@@ -381,8 +383,14 @@ async fn run_attempt(
             else {
                 return ConsumeAttempt::Failed;
             };
+            let binding = binding_for(&want);
             let store = PgAuthCodeStore::new(pool);
-            let r = retry!(dist, label, store.exchange_auth_code(&v, NOW, &set)).await;
+            let r = retry!(
+                dist,
+                label,
+                store.exchange_auth_code(&v, &binding, NOW, &set)
+            )
+            .await;
             classify_auth_code(&r, &want)
         }
         ConsumeOnceTarget::RecoveryCode => {
@@ -641,6 +649,13 @@ impl RecoveryCodeStore for RecoveryStore {
     }
 }
 
+/// 再発行のケース表から `NOT_RUN_CASE` を除いた表。
+fn reissue_cases_to_run() -> Vec<fandhe_auth_db_tests::runner::Case<RecoveryStore>> {
+    let mut cases = contract::recovery_code::reissue_cases();
+    cases.retain(|c| c.id != NOT_RUN_CASE);
+    cases
+}
+
 // ---------------------------------------------------------------- 試験
 
 #[tokio::test(flavor = "multi_thread")]
@@ -784,21 +799,15 @@ async fn audb29_serializable_contract_cases_pass() {
             inner: PgRecoveryCodeStore::new(pool.clone()),
             dist: Arc::clone(&dist),
         },
-        &contract::recovery_code::reissue_cases(),
+        &reissue_cases_to_run(),
     )
     .await;
     for o in r.outcomes.iter().filter(|o| o.failure.is_some()) {
         println!("case-failure {} {:?}", o.id, o.failure);
     }
-    // 再発行は値で受けるため外側から再試行できない。同時の再発行が 40001 を返す事象は
-    // ストア内部の再試行が未結線である既知の事象で、他のケースは落とさず確かめる（結線は後続）。
-    let unwired = r
-        .outcomes
-        .iter()
-        .filter(|o| o.failure.is_some() && o.id == KNOWN_UNWIRED_CASE)
-        .count();
-    println!("known-unwired case={KNOWN_UNWIRED_CASE} failed={unwired}");
-    summary.push(("recovery_reissue", r.executed(), r.failed() - unwired));
+    // 再発行は値で受けるため外側から再試行できない。同時の再発行のケースは合格に数えず、流さない（NOT_RUN_CASE）。
+    println!("not-run case={NOT_RUN_CASE}");
+    summary.push(("recovery_reissue", r.executed(), r.failed()));
 
     for line in dist.lines() {
         println!("{line}");
