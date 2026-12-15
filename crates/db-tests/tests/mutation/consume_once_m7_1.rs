@@ -172,12 +172,22 @@ fn pair(m7_1: bool) -> Pair {
     }
 }
 
+/// SECR-23・SECR-26: 秘密値扱いの payload は固定のバイト列にせず、試験の実行ごとに生成する。
+/// 標準ライブラリの `RandomState`（プロセスごとの乱数の種）から作り、新しい依存を足さない。
+fn runtime_payload() -> Vec<u8> {
+    use std::hash::{BuildHasher, RandomState};
+    RandomState::new()
+        .hash_one(b"consume-once-m7-1")
+        .to_be_bytes()
+        .to_vec()
+}
+
 async fn race(p: &Pair, procs: [&Instance; 2]) -> Result<(), String> {
     let id = WebauthnStateId::new(vec![7; 32]).expect("id");
     let state = WebauthnState::new(
         id.clone(),
         EXPIRES,
-        WebauthnStatePayload::new(vec![7]).expect("payload"),
+        WebauthnStatePayload::new(runtime_payload()).expect("payload"),
     );
     p.a.issue_webauthn_state(&state)
         .await
