@@ -77,6 +77,8 @@ description: >
   - `crates/secret/src/tests/serialize_paths.rs` の `RawResponseBody`（`SecretString` を持つ陽性対照の試験専用の入れ物。`expose()` で書き出す。試験 module 内の非公開の型。SECR-10・SECR-17・SECR-29・SECR-32）
   - `crates/db-tests/src/contract/session.rs` の `Seeded`（非公開。`SecretString` を包む `SessionId` を `ids` に持つ試験専用の入れ物。接続 ID の失効の契約テストで置いたセッションの束を保持する。SECR-10・SECR-29・SECR-32）
   - `crates/db-tests/tests/session_revocation_race.rs` の `Row`（非公開。`SecretString` を包む `SessionId` を `id` に持つ試験専用の模擬の行。契約テストの検知力を確かめる試験の模擬の保存先で使う。SECR-10・SECR-29・SECR-32）
+  - `crates/db-tests/src/contract/auth_code.rs` の `Seeded`（非公開。`SecretString` を包む `AuthCodeValue` を `value` に持つ試験専用の入れ物。同時交換と再提示の契約テストで発行したコードを保持する。TASK-589・SECR-10・SECR-29・SECR-32）
+  - `crates/db-tests/tests/auth_code_concurrent.rs` の `Entry`・`Fake`（`Entry` は `SecretString` を持つ試験専用の模擬の行、`Fake` は `Entry` を持つ模擬の保存先。非公開で `Debug` は実装しない。TASK-589・SECR-10・SECR-29・SECR-32）
   - `fandhe-auth-db-tests` の `NoticeFixture`（`crates/db-tests/src/contract/revocation/notice.rs`。公開。`SessionId` を 2 件持つ試験専用の入れ物で、欄は private。`Debug` は固定の文字列。TASK-602・SECR-10・SECR-29・SECR-32）
 - 例外: 試し実装の crate（`fandhe-auth-trial-deps`。試験専用で消す前提）の中の次の型は、その crate を消すまで一覧（SECR-10・SECR-29）の対象外
   （SECR-29 の 2026-11-20 追記・`D-2026-11-20-14` の (4)(e)）。対象の型の範囲は (4)(e) を超えず、他の crate の型には広げない。どれも秘密値の型を包まない間に限る。
