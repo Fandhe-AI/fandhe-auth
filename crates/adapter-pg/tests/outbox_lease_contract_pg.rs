@@ -37,6 +37,42 @@ impl RevocationStore for Store {
     ) -> impl Future<Output = Result<bool, StoreError>> + Send {
         self.0.complete_outbox_notice(entry_id, now_ms)
     }
+    fn revoke_session_with_notice(
+        &self,
+        r: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::SessionRevocation,
+        >,
+    ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
+    {
+        self.0.revoke_session_with_notice(r)
+    }
+    fn revoke_principal_with_notice(
+        &self,
+        r: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::PrincipalRevocation,
+        >,
+    ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
+    {
+        self.0.revoke_principal_with_notice(r)
+    }
+    fn revoke_credential_with_notice(
+        &self,
+        r: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::CredentialRevocation,
+        >,
+    ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
+    {
+        self.0.revoke_credential_with_notice(r)
+    }
+    fn revoke_agent_registration_with_notice(
+        &self,
+        r: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::AgentRegistrationRevocation,
+        >,
+    ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
+    {
+        self.0.revoke_agent_registration_with_notice(r)
+    }
 }
 
 impl OutboxNoticeSeed for Store {
