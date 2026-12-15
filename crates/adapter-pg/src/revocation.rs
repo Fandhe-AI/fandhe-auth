@@ -172,7 +172,7 @@ impl RevocationStore for PgRevocationStore {
             completed_from_rows(r.rows_affected())
         }
     }
-    // TODO(#801): 失効と outbox を同じトランザクションで書く（AUDB-62）。
+    // TODO(#801): 以下の失効 4 種の口は、失効と outbox を同じトランザクションで書く（AUDB-62）。
     fn revoke_session_with_notice(
         &self,
         _: fandhe_auth_core::db_contract::Recorded<
@@ -181,7 +181,6 @@ impl RevocationStore for PgRevocationStore {
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
-    // TODO(#801): 失効と outbox を同じトランザクションで書く（AUDB-62）。
     fn revoke_principal_with_notice(
         &self,
         _: fandhe_auth_core::db_contract::Recorded<
@@ -190,7 +189,6 @@ impl RevocationStore for PgRevocationStore {
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
-    // TODO(#801): 失効と outbox を同じトランザクションで書く（AUDB-62）。
     fn revoke_credential_with_notice(
         &self,
         _: fandhe_auth_core::db_contract::Recorded<
@@ -199,7 +197,6 @@ impl RevocationStore for PgRevocationStore {
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
-    // TODO(#801): 失効と outbox を同じトランザクションで書く（AUDB-62）。
     fn revoke_agent_registration_with_notice(
         &self,
         _: fandhe_auth_core::db_contract::Recorded<

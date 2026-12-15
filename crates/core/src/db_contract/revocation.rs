@@ -398,6 +398,8 @@ pub trait RevocationStore: Send + Sync {
     ///   `keep_session` は失効させず、その `sid` の通知も 0 件。エージェントの登録は変えない（AGCR-41・RVPG-4）。
     /// - 結果: 本人に属さない・未知の認証手段は [`StoreError::Rejected`] で、行も記録も通知も変えない（形は仮置き）。
     ///   2 回目の呼び出しで通知を二重にしない。
+    /// - 失効済みの認証手段への 2 回目の呼び出し: 未知と区別せず [`StoreError::Rejected`] を返し、行も記録も通知も変えない
+    ///   （仮置き。`Ok(())` にするかは未決で、決める人は利用者）。
     /// - 原子性・`jti`・時刻・誤りは [`Self::revoke_session_with_notice`] と同じ。
     fn revoke_credential_with_notice(
         &self,
