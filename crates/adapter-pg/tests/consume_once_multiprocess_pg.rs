@@ -371,7 +371,7 @@ fn emit(body: &str) {
 
 /// 子の入口。stdin の 1 行目の設定（`host port user dbname password proc_no connections`。文字列は hex）で接続を
 /// 全部同時に取って保持し、`ready` を出す。続く行のコマンドで動く。知らないコマンドは非 0 で終わる。
-/// `release`・`prepare <対象> <試行> <seed>`・`go` で 1 つの対象を流す。stdin が閉じたら正常に終わる。
+/// `prepare <対象> <試行> <seed>`・`probe`・`go` で 1 つの対象を流す。stdin が閉じたら正常に終わる。
 #[test]
 #[ignore = "child entry: spawned by the parent test"]
 fn consume_once_child() {
@@ -426,7 +426,8 @@ fn consume_once_child() {
             held.push(pool.acquire().await.expect("acquire"));
         }
         emit("ready");
-        let mut cmd = String::new();
+        // 再確保でゼロ化されない複製を残さないよう、容量を先に確保する。
+        let mut cmd = String::with_capacity(4096);
         let mut armed: Option<(Ctx, ConsumeOnceTarget, u32)> = None;
         loop {
             cmd.clear();
@@ -435,7 +436,8 @@ fn consume_once_child() {
             }
             // seed を含む行は読んだ直後に包む（SECR-6・SECR-10）。
             if cmd.starts_with("prepare ") {
-                let line = SecretString::new(std::mem::take(&mut cmd));
+                let line =
+                    SecretString::new(std::mem::replace(&mut cmd, String::with_capacity(4096)));
                 let f: Vec<&str> = line.expose().split_whitespace().collect();
                 let parsed = (f.len() == 4)
                     .then(|| {
@@ -480,10 +482,6 @@ fn consume_once_child() {
                         std::process::id(),
                         pids.join(",")
                     ));
-                }
-                "release" => {
-                    held.clear();
-                    emit("released");
                 }
                 "go" => {
                     let Some((ctx, target, trial)) = armed.take() else {
@@ -672,9 +670,9 @@ impl ConsumeProcess {
 
     fn send(&mut self, cmd: &str) {
         let stdin = self.stdin.as_mut().expect("stdin open");
-        stdin
-            .write_all(format!("{cmd}\n").as_bytes())
-            .expect("send");
+        // 行を組み立て直さず、そのまま書き出す（秘密を含みうる複製を作らない。SECR-10）。
+        stdin.write_all(cmd.as_bytes()).expect("send");
+        stdin.write_all(b"\n").expect("send");
         stdin.flush().expect("flush");
     }
 
@@ -815,11 +813,11 @@ async fn run_target(target: ConsumeOnceTarget) {
 
     let mut failures: Vec<String> = Vec::new();
     for trial in 0..TRIALS {
-        let seed = common::rand_secret();
+        // 生成直後に包む（SECR-10）。親はこの 1 つだけを持つ。
         let ctx = Ctx {
             pool: pool.clone(),
             target,
-            seed: SecretString::new(seed.clone()),
+            seed: SecretString::new(common::rand_secret()),
             base: 0,
         };
         if let Err(e) = ctx.prepare().await {
@@ -833,7 +831,8 @@ async fn run_target(target: ConsumeOnceTarget) {
                 st.tally = None;
             }
             // seed を含む行は、親でも包んで送る（SECR-6）。
-            let line = SecretString::new(format!("prepare {} {trial} {seed}", target.label()));
+            let line =
+                SecretString::new(format!("prepare {} {trial} {}", target.label(), ctx.seed()));
             p.send(line.expose());
         }
         for p in procs.iter_mut() {
@@ -860,7 +859,7 @@ async fn run_target(target: ConsumeOnceTarget) {
             failures.push(format!("trial {trial}: {e}"));
         }
         if target == ConsumeOnceTarget::Invitation
-            && let Err(e) = invitation_effects_are_one(&pool, &seed).await
+            && let Err(e) = invitation_effects_are_one(&pool, ctx.seed()).await
         {
             failures.push(format!("trial {trial}: {e}"));
         }
