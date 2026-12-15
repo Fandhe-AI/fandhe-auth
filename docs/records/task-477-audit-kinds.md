@@ -166,3 +166,55 @@ spec の本文・件数の列・組込み先の名前・ID・値は写さず、I
 ### 基準
 
 基準は `origin/main` の `b505d5fb`。`docs/spec` は未取得で、原文は未照合。
+
+## 4/8 トークンとセッション失効の記録（#852）
+
+名前はすべて仮称で人の確認待ち。判定は人が行う（ACPT-7）。試験は〔モック〕と参照実装で、`AAUD-2` を確定・充足にしない。規則 1 の確認の記録でもない。
+
+置いたもの:
+
+- `db_contract/audit.rs`: `AuditClientId`・`AuditSid`・`AuditAuthnEventId`（空を拒否し、`Debug` は値を出さない）と、3 つを必須で束ねる `AuditIssuance`。`NewAuditEntry` に `with_issuance`・`issuance()`。
+  認証イベント ID は内部 ID で外へ出さない（AAUD-42）。sector ごとの値は持たない（AAUD-4・TASK-478）。`sid` に `SessionId` の値を入れない（SESS-2・SECR-23）。
+  型名は `AuthEvent` を含まない形にした（契約の外の記録の語の走査 `contract_sources_do_not_reference_event_sink` との衝突を避けるため）。
+- `audit_writer/token.rs`: `token_issued`・`token_refreshed`（本人 ID・3 項目・時刻が全て必須の引数）、`session_revoked`（本人は target、actor なし）。
+- 契約テスト `AUDB-50/fields`・`AUDB-50/missing` が発行の 3 項目の読み返しも求める。PG の参照実装は 3 列と「全部か無しか」の制約を持つ。
+
+線引き（Claude の案）:
+
+- issue の第 2 条件の根拠は `AAUD-3` ではなく `AAUD-2` の第 2 文。
+- 失効は運用でも起こる（AAUD-14）ので本人を行為の主体にしない。actor と原因別の数え方は TASK-484。
+- 流れへは結線しない（HOST-11・AAUD-9・AUDB-52。検討中）。`AuditTarget` に Session は足さない。
+
+人が決める点:
+
+- 書く経路（`AuditStore` 直接／`Recorded`／`AuthEvent`）と、状態変更と同じ原子的な単位で書くこと。
+- `HOST-13` の「含めてよい項目」にクライアント ID・`sid`・認証イベント ID が無いことと `AAUD-2` の関係（どちらも有効で、ここでは解かない）。
+- `AuditEvent::new` から区分 A の種類を本人 ID 無しで作れる道を絞るか。
+- 3 つの型の名前と長さの上限（今は空だけを拒否）。
+- 失効の actor と原因（TASK-484）。
+- 契約テストの追加を破壊的変更とする印の要否（`!` を付けた）。
+
+基準は `origin/main` の `c259f226`。`docs/spec` は未取得で、原文は未照合（行の ID は計画による）。
+
+## TASK-601 2/4 で足した種類（#859）
+
+失敗した試行 3 種を足した（`AuditEventKind` は 10 種類。上の 7 種類の記述は記録した時点の文として残す）。名前・コードはすべて仮称で人の確認待ち。
+
+| 種類 | 仮称コード | 区分 |
+| --- | --- | --- |
+| `FailedAttemptInvalidPasskey` | `failed_attempt:invalid_passkey` | B（`AAUD-3`） |
+| `FailedAttemptExpiredCode` | `failed_attempt:expired_code` | B |
+| `FailedAttemptReuseDetected` | `failed_attempt:reuse_detected` | B |
+
+- 書き手は `crates/core/src/audit_writer/failed_attempt.rs` の `AuditWriter::record_failed_attempt_after`。公開の `append_failure_audit_after`（`AUDB-26`）の上で、業務の単位が終わった後に 1 回だけ追記する（`AUDB-28`）。欄は種類・時刻・任意の接続元だけ。
+- 成功の記録はこの口で書かず、状態を変える操作と同じ単位で書く（`HOST-11`・`AUDB-52`）。試験は成功の記録の数と成功の数の一致、巻き戻しでは成功の記録が残らないことを〔モック〕で見る。
+- 実際の流れ（passkey の検証・コードの交換）は `crates/core` に無いため結線していない。〔モック〕の試験で、`AUDB-26` の充足の根拠にしない（ACPT-7・CG-2）。
+
+### 未決（人が決める点）
+
+- 3 種のコードの名前と、`auth_rejected:*`・`code_replay`（`AAUD-8`）との一本化。
+- 各領域の結果（拒否の種別の仮置き・`Ok(None)`）から 3 種への当て方。
+- `StoreError::Unknown`・`Retryable` を記録しない仮置き。
+- refresh の再利用の検知を、同じ単位の失効の記録とこの失敗の記録のどちらで数えるか。
+- `AuditStore` と `AuthEventSink` の 2 経路の関係。
+- 公開にするか（#860 の契約テストが crate の外から 3 種を使う必要が出た段で伺う）。

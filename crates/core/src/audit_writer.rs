@@ -4,16 +4,19 @@
 //! この型を置いても AAUD-1〜AAUD-3・AAUD-5・AAUD-9・HOST-11 を満たしたことにはならない（ACPT-7・CG-2）。
 //! 状態を変える操作と同じ原子的な単位で書く経路（HOST-11・AAUD-9）は未決で、どの種類をこの経路で書くかも人が決める。
 //! 名前・置き場・公開範囲・仮称コードはすべて仮称で人の確認待ち。種類の一覧は `docs/records/task-477-audit-kinds.md`。
-//! 登録・ログイン系の `AuditEvent` の作り方は子 module `login`（3/8）に置く。
+//! 登録・ログイン系の `AuditEvent` の作り方は子 module `login`（3/8）、トークン・セッション失効は `token`（4/8）に置く。
+//! 失敗の監査を業務の後に書く書き手は子 module `failed_attempt`（TASK-601 2/4。AUDB-26）に置く。
 
+mod failed_attempt;
 mod login;
+mod token;
 
 use std::fmt;
 use std::future::Future;
 
 use crate::db_contract::{
-    AuditActor, AuditDetail, AuditKind, AuditSource, AuditStore, AuditTarget, NewAuditEntry,
-    StoreError,
+    AuditActor, AuditDetail, AuditIssuance, AuditKind, AuditSource, AuditStore, AuditTarget,
+    NewAuditEntry, StoreError,
 };
 
 const fn code(c: &'static str) -> AuditKind {
@@ -23,7 +26,7 @@ const fn code(c: &'static str) -> AuditKind {
     }
 }
 
-/// 監査の種類（TASK-477 が受け持つ 7 種類。仮称）。ほかの種類は各 TASK が足す。
+/// 監査の種類（TASK-477 の 7 種類と TASK-601 の失敗 3 種。仮称）。ほかの種類は各 TASK が足す。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum AuditEventKind {
     RegisterOk,
@@ -35,10 +38,16 @@ pub(crate) enum AuditEventKind {
     LoginStartUnknownHandle,
     /// 別の人の passkey での署名（AAUD-5）。
     AuthPrincipalMismatch,
+    /// 不正な passkey の試行（TASK-601。コードは仮称で、`auth_rejected:*` との関係は未決）。
+    FailedAttemptInvalidPasskey,
+    /// 期限切れのコードの試行（TASK-601。仮称）。
+    FailedAttemptExpiredCode,
+    /// 再利用の検知（TASK-601。仮称。`code_replay`・AAUD-8 との関係は未決）。
+    FailedAttemptReuseDetected,
 }
 
 impl AuditEventKind {
-    pub(crate) const ALL: [Self; 7] = [
+    pub(crate) const ALL: [Self; 10] = [
         Self::RegisterOk,
         Self::LoginOk,
         Self::TokenIssued,
@@ -46,6 +55,9 @@ impl AuditEventKind {
         Self::SessionRevoked,
         Self::LoginStartUnknownHandle,
         Self::AuthPrincipalMismatch,
+        Self::FailedAttemptInvalidPasskey,
+        Self::FailedAttemptExpiredCode,
+        Self::FailedAttemptReuseDetected,
     ];
 
     /// 契約へ渡す種別のコード。
@@ -58,6 +70,9 @@ impl AuditEventKind {
             Self::SessionRevoked => code("session_revoked"),
             Self::LoginStartUnknownHandle => code("login_start_unknown_handle"),
             Self::AuthPrincipalMismatch => code("auth_principal_mismatch"),
+            Self::FailedAttemptInvalidPasskey => code("failed_attempt:invalid_passkey"),
+            Self::FailedAttemptExpiredCode => code("failed_attempt:expired_code"),
+            Self::FailedAttemptReuseDetected => code("failed_attempt:reuse_detected"),
         }
     }
 }
@@ -99,6 +114,12 @@ impl AuditEvent {
     #[must_use]
     pub(crate) fn with_source(mut self, source: AuditSource) -> Self {
         self.entry = self.entry.with_source(source);
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_issuance(mut self, issuance: AuditIssuance) -> Self {
+        self.entry = self.entry.with_issuance(issuance);
         self
     }
 
@@ -213,10 +234,13 @@ mod tests {
                 | AuditEventKind::TokenRefreshed
                 | AuditEventKind::SessionRevoked
                 | AuditEventKind::LoginStartUnknownHandle
-                | AuditEventKind::AuthPrincipalMismatch => {}
+                | AuditEventKind::AuthPrincipalMismatch
+                | AuditEventKind::FailedAttemptInvalidPasskey
+                | AuditEventKind::FailedAttemptExpiredCode
+                | AuditEventKind::FailedAttemptReuseDetected => {}
             }
         }
-        assert_eq!(AuditEventKind::ALL.len(), 7);
+        assert_eq!(AuditEventKind::ALL.len(), 10);
     }
 
     #[test]
