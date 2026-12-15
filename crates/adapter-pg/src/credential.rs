@@ -211,7 +211,8 @@ impl CredentialStore for PgCredentialStore {
         credential_id: &CredentialId,
         name: &CredentialName,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
-        // 名前は束縛だけで渡し、誤り・ログに出さない（SECR-23）。拒否の種別は仮置き（未決）。
+        // 名前は束縛だけで渡し、誤り・ログに出さない（SECR-23）。拒否の種別 `AlreadyConsumed` は契約（`rename_credential` の rustdoc。AUDB-45・TASK-606）が定めた仮置きで、
+        // 意味は「条件に合わない」。専用の種別は未定（決める人は利用者）で、呼び出し側は消費の失敗と読まず区別しない（THRT-25）。
         let pool = self.pool.clone();
         let cid = credential_id.as_bytes().to_vec();
         let pid = principal.as_bytes().to_vec();
