@@ -6,9 +6,9 @@
 
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    AuditActor, AuditAuthnEventId, AuditClientId, AuditDetail, AuditIssuance, AuditKind, AuditSid,
-    AuditSource, AuditStore, AuditTarget, CredentialId, DeviceRequestId, NewAuditEntry,
-    PrincipalId, SigningKeyId, StoreError,
+    AuditActor, AuditAuthnEventId, AuditAuthnEventPair, AuditClientId, AuditDetail, AuditIssuance,
+    AuditKind, AuditSectorAuthnEventId, AuditSid, AuditSource, AuditStore, AuditTarget,
+    CredentialId, DeviceRequestId, NewAuditEntry, PrincipalId, SigningKeyId, StoreError,
 };
 use fandhe_auth_core::db_contract::{Rejection, append_failure_audit_after};
 use std::future::Future;
@@ -206,12 +206,16 @@ fn src(peer: &str, client: Option<&str>) -> AuditSource {
     )
 }
 
-/// 発行の 3 項目（件ごとにバイト列を変える。試験の値）。
+/// 発行の 3 項目（認証イベント ID は内部と sector の対。件ごとにバイト列を変える。試験の値）。
 fn issuance(n: u8) -> AuditIssuance {
     AuditIssuance::new(
         AuditClientId::new(vec![0x10, n]).expect("id"),
         AuditSid::new(vec![0x20, n]).expect("id"),
-        AuditAuthnEventId::new(vec![0x30, n]).expect("id"),
+        // 内部の値と sector ごとの値は別の値にする（取り違え・片方の複写を差分で見つける。AAUD-4）。
+        AuditAuthnEventPair::new(
+            AuditAuthnEventId::new(vec![0x30, n]).expect("id"),
+            AuditSectorAuthnEventId::new(vec![0x40, n]).expect("id"),
+        ),
     )
 }
 

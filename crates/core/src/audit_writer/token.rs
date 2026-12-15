@@ -1,6 +1,6 @@
 //! トークンの発行・更新とセッション失効の記録の作り方（TASK-477 4/8。AAUD-2・AAUD-4・AAUD-42）。
 //!
-//! 発行・更新は本人 ID・クライアント ID・`sid`・認証イベント ID を全て必須の引数にし（時刻は共通）、
+//! 発行・更新は本人 ID・クライアント ID・`sid`・認証イベント ID（内部の値と sector ごとの値の対）を全て必須の引数にし（時刻は共通）、
 //! 欠けた組は作れない。失効は本人を対象に置き、actor は付けない（失効は運用でも起こる。AAUD-14。
 //! actor と原因別の数え方は TASK-484）。書く経路（HOST-11・AAUD-9）は未決で、作り方だけを置く。名前はすべて仮称。
 
@@ -42,14 +42,19 @@ mod tests {
     use super::*;
     use crate::audit_writer::AuditWriter;
     use crate::audit_writer::test_support::{Mock, block_on, pid};
-    use crate::db_contract::{AuditAuthnEventId, AuditClientId, AuditSid};
+    use crate::db_contract::{
+        AuditAuthnEventId, AuditAuthnEventPair, AuditClientId, AuditSectorAuthnEventId, AuditSid,
+    };
     use std::collections::HashMap;
 
     fn iss() -> AuditIssuance {
         AuditIssuance::new(
             AuditClientId::new(vec![1, 1]).unwrap(),
             AuditSid::new(vec![2, 2]).unwrap(),
-            AuditAuthnEventId::new(vec![3, 3]).unwrap(),
+            AuditAuthnEventPair::new(
+                AuditAuthnEventId::new(vec![3, 3]).unwrap(),
+                AuditSectorAuthnEventId::new(vec![4, 4]).unwrap(),
+            ),
         )
     }
 
@@ -70,6 +75,10 @@ mod tests {
             assert_eq!(e.kind(), kind.code());
             assert_eq!(e.actor(), Some(&AuditActor::Principal(pid())));
             assert_eq!(e.issuance(), Some(&iss()));
+            // AAUD-4: 内部の値と sector ごとの値の両方を持つ。
+            let pair = e.issuance().unwrap().auth_event();
+            assert_eq!(pair.internal().as_bytes(), [3, 3]);
+            assert_eq!(pair.sector().as_bytes(), [4, 4]);
             assert_eq!(e.at_ms(), 7);
         }
     }
@@ -146,6 +155,7 @@ mod tests {
             "AuditClientId(..)",
             "AuditSid(..)",
             "AuditAuthnEventId(..)",
+            "AuditSectorAuthnEventId(..)",
         ] {
             assert!(s.contains(w), "{w}");
         }
