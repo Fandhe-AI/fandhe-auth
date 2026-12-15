@@ -635,18 +635,38 @@ struct Revoked {
     lineages: Vec<i64>,
 }
 
-/// 系列を失効させる文（`sql`）と、失効した系列の jti の全件の記録。0 件なら記録しない。
-async fn revoke_lineages(
+/// 本人の全系列を失効させる（`$1` 本人・`$2` 時刻）。失効した系列の jti の全件を記録する。
+async fn revoke_principal_lineages(
     tx: &mut Tx,
-    sql: &'static str,
+    principal: &[u8],
+    at_ms: i64,
+) -> Result<Vec<i64>, StoreError> {
+    let q = sqlx::query_scalar(REVOKE_PRINCIPAL_LINEAGES)
+        .bind(principal)
+        .bind(at_ms);
+    run_lineage_revoke(tx, q, at_ms).await
+}
+
+/// `keep` 以外の本人のセッションの系列を失効させる（`$1` 本人・`$2` 時刻・`$3` keep）。
+async fn revoke_other_session_lineages(
+    tx: &mut Tx,
     principal: &[u8],
     keep: Option<&[u8]>,
     at_ms: i64,
 ) -> Result<Vec<i64>, StoreError> {
-    let mut q = sqlx::query_scalar(sql).bind(principal).bind(at_ms);
-    if sql == REVOKE_OTHER_SESSION_LINEAGES {
-        q = q.bind(keep);
-    }
+    let q = sqlx::query_scalar(REVOKE_OTHER_SESSION_LINEAGES)
+        .bind(principal)
+        .bind(at_ms)
+        .bind(keep);
+    run_lineage_revoke(tx, q, at_ms).await
+}
+
+/// 束縛済みの失効の文を実行し、失効した系列の jti の全件を記録する。0 件なら記録しない。
+async fn run_lineage_revoke<'q>(
+    tx: &mut Tx,
+    q: sqlx::query::QueryScalar<'q, sqlx::Postgres, i64, sqlx::postgres::PgArguments>,
+    at_ms: i64,
+) -> Result<Vec<i64>, StoreError> {
     let lineages: Vec<i64> = q
         .fetch_all(&mut **tx)
         .await
@@ -886,7 +906,7 @@ async fn revoke_principal_statements(
         .await
         .map_err(|e| classify_revoke_sqlx(&e))?;
     // 系列は本人のセッションと登録の失効の後に、同じトランザクションで失効させる（ロックの順: セッション → 登録 → 系列）。
-    let lineages = revoke_lineages(tx, REVOKE_PRINCIPAL_LINEAGES, principal, None, at_ms).await?;
+    let lineages = revoke_principal_lineages(tx, principal, at_ms).await?;
     if sessions.is_empty() && agents.is_empty() && lineages.is_empty() {
         // 対象が 0 件のときだけ、未知の本人かを同じトランザクションで読む（何も書いていない）。
         let known: bool = sqlx::query_scalar(PRINCIPAL_KNOWN)
@@ -926,14 +946,7 @@ async fn revoke_principal_sessions_statements(
         .fetch_all(&mut **tx)
         .await
         .map_err(|e| classify_revoke_sqlx(&e))?;
-    let lineages = revoke_lineages(
-        tx,
-        REVOKE_OTHER_SESSION_LINEAGES,
-        a.principal,
-        a.keep,
-        a.at_ms,
-    )
-    .await?;
+    let lineages = revoke_other_session_lineages(tx, a.principal, a.keep, a.at_ms).await?;
     if sessions.is_empty() && lineages.is_empty() {
         let known: bool = sqlx::query_scalar(PRINCIPAL_KNOWN)
             .bind(a.principal)
