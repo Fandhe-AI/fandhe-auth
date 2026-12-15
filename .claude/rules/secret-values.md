@@ -84,6 +84,7 @@ description: >
   - `crates/db-tests/src/contract/auth_code.rs` の `Seeded`（非公開。`SecretString` を包む `AuthCodeValue` を `value` に、`SessionId`（`SecretString` を包む）を `session` に持つ試験専用の入れ物。同時交換と再提示の契約テストで発行したコードを保持する。TASK-589・SECR-10・SECR-29・SECR-32）
   - `crates/db-tests/tests/auth_code_concurrent.rs` の `Entry`・`Fake`（`Entry` は `SecretString` を持つ試験専用の模擬の行、`Fake` は `Entry` を持つ模擬の保存先。非公開で `Debug` は実装しない。TASK-589・SECR-10・SECR-29・SECR-32）
   - `crates/db-tests/tests/auth_code_session_validity.rs` の `Session`・`Code`・`State`・`Fake`（`Session`・`Code` は `SecretString` を持つ試験専用の模擬の行、`State` は両方の行を持ち、`Fake` は `State` を持つ模擬の保存先。非公開で `Debug` は実装しない。TASK-589・SECR-10・SECR-29・SECR-32）
+  - `crates/db-tests/tests/mutation/auth_code_m3.rs` の `SessionRow`・`CodeRow`・`State`・`Sim`（`SecretString` を持つ試験専用の模擬の行と保存先。非公開で `Debug` は実装しない。TASK-589 7/8・SECR-10・SECR-29・SECR-32）
   - `fandhe-auth-db-tests` の `NoticeFixture`（`crates/db-tests/src/contract/revocation/notice.rs`。公開。`SessionId` を 2 件持つ試験専用の入れ物で、欄は private。`Debug` は固定の文字列。TASK-602・SECR-10・SECR-29・SECR-32）
 - 例外: 試し実装の crate（`fandhe-auth-trial-deps`。試験専用で消す前提）の中の次の型は、その crate を消すまで一覧（SECR-10・SECR-29）の対象外
   （SECR-29 の 2026-11-20 追記・`D-2026-11-20-14` の (4)(e)）。対象の型の範囲は (4)(e) を超えず、他の crate の型には広げない。どれも秘密値の型を包まない間に限る。

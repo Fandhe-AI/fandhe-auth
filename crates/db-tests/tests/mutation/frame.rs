@@ -17,7 +17,7 @@ pub enum Shape {
     SeparateAutocommit,
     /// 遷移の条件付き更新から前の状態の条件を外す（AUDB-13）。
     DropsStateCondition,
-    /// 照合の後の消費の更新から未消費の条件を外す（AUDB-12）。
+    /// 照合の後の消費の更新から未消費の条件を外す（AUDB-12。認可コードの交換の文の M3-1・AUDB-10 にも使う）。
     DropsUnconsumedCondition,
     /// 期限の比較をちょうどでも有効（`<=`）にする（AUDB-9・AUDB-16）。
     InclusiveExpiry,
@@ -37,6 +37,10 @@ pub enum Shape {
     DropsField,
     /// `list` が保存済みの登録の一部を返さない（AUDB-83）。
     DropsListedEntries,
+    /// 再提示を拒否するが、最初の交換の発行物を失効させない（AUDB-10）。
+    SkipsReplayRevocation,
+    /// セッションの有効性の確認を交換の文から外し、前の別の読みにする（AUDB-11）。
+    SeparateSessionRead,
 }
 
 /// 壊した実装の記述。`targets` はこの変異を捕まえるべきケースの id（AUDB-4）。

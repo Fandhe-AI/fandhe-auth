@@ -1,5 +1,5 @@
 //! ADB-3（AUDB-10）の同時交換と再提示のケースを、試験専用の偽の実装で確かめる（TASK-589 5/8）。
-//! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。正式な変異（M3-x）は #774 で `tests/mutation/` に置く。
+//! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。正式な変異（M3-x）は `tests/mutation/auth_code_m3.rs`。
 
 use fandhe_auth_core::db_contract::{
     AuthCodeGrantId, AuthCodeStore, AuthCodeValue, IssuedTokenSet, NewAuthCode, Rejection,
