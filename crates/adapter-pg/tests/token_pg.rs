@@ -226,10 +226,17 @@ async fn rotation_is_one_transaction_hashed_and_uniformly_rejected() {
             .fetch_all(&pool)
             .await
             .expect("revocation records");
-    assert_eq!(
-        revoked_jti,
-        vec![("revocation".to_owned(), Some(vec![1u8; 16]))]
-    );
+    // 系列内の jti が全件（提示された旧値と後続値の両方）記録される。
+    let mut lineage_jtis: Vec<Option<Vec<u8>>> =
+        sqlx::query_scalar("SELECT jti FROM refresh_tokens")
+            .fetch_all(&pool)
+            .await
+            .expect("jtis");
+    let mut recorded: Vec<Option<Vec<u8>>> = revoked_jti.into_iter().map(|(_, j)| j).collect();
+    lineage_jtis.sort();
+    recorded.sort();
+    assert!(lineage_jtis.len() >= 2);
+    assert_eq!(recorded, lineage_jtis);
     // 失効後は、同系列の新しいものでも回転できない。
     assert_eq!(
         store

@@ -59,9 +59,10 @@ const INSERT_RECORD: &str =
 const REVOKE_LINEAGE: &str = "UPDATE refresh_lineages SET revoked_at_ms = $2 \
     WHERE lineage_id = $1 AND revoked_at_ms IS NULL";
 
-/// 失効した jti の記録（AUDB-18）。
+/// 失効した jti の記録（AUDB-18）。系列内の jti を全件、系列の失効と同じトランザクションで書く。
 const INSERT_REVOCATION_RECORD: &str = "INSERT INTO refresh_change_records \
-    (lineage_id, kind, at_ms, jti) VALUES ($1, 'revocation', $2, $3)";
+    (lineage_id, kind, at_ms, jti) \
+    SELECT lineage_id, 'revocation', $2, jti FROM refresh_tokens WHERE lineage_id = $1";
 
 /// 表を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
 pub async fn install_token_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
@@ -265,7 +266,7 @@ async fn rotate_statements(
                 .await
                 .map_err(|e| classify_sqlx(&e))?;
             return match row {
-                Some((true, lineage, jti)) => revoke_on_reuse(tx, a.now_ms, lineage, &jti).await,
+                Some((true, lineage, _)) => revoke_on_reuse(tx, a.now_ms, lineage).await,
                 _ => Err(uniform_rejection()),
             };
         }
@@ -299,12 +300,11 @@ async fn rotate_statements(
     Ok(RefreshRotationOutcome::Rotated)
 }
 
-/// 消費済みの提示: 系列を失効し、対象 jti を記録する。新しいものは発行しない（AUDB-18）。
+/// 消費済みの提示: 系列を失効し、系列内の jti を全件記録する。新しいものは発行しない（AUDB-18）。
 async fn revoke_on_reuse(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     now_ms: i64,
     lineage: i64,
-    jti: &[u8],
 ) -> Result<RefreshRotationOutcome, StoreError> {
     let revoked = sqlx::query(REVOKE_LINEAGE)
         .bind(lineage)
@@ -318,12 +318,14 @@ async fn revoke_on_reuse(
         let n = sqlx::query(INSERT_REVOCATION_RECORD)
             .bind(lineage)
             .bind(now_ms)
-            .bind(jti)
             .execute(&mut **tx)
             .await
             .map_err(|e| classify_sqlx(&e))?
             .rows_affected();
-        expect_one(n)?;
+        // 系列には最低 1 件ある（提示された値）。0 件は不整合。
+        if n == 0 {
+            return Err(StoreError::Unknown);
+        }
     } else if revoked != 0 {
         return Err(StoreError::Unknown);
     }
