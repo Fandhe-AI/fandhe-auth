@@ -476,6 +476,8 @@ pub trait RevocationStore: Send + Sync {
     /// - 系列（TASK-608 3/8）: 失効させたセッションに属する未失効の系列も同じ操作で失効させ（`jti` の記録も同じ単位）、
     ///   通知は新しく失効した系列ごとに 1 件（数え方は仮置きで、決める人は利用者。契約ケース `AUDB-47/*-notices` が見る）。`keep_session` の系列と登録に属する系列は変えない。
     ///   `keep_session` が失効済みなら残す対象にならず、その系列も失効させる。
+    /// - passkey の削除（SESS-33）はこの失効で表す（物理的な削除か失効の印かの語と形は仮置きで、決める人は利用者）。
+    ///   `keep_session` を残す形は SESS-34・TASK-234 が決める。契約ケース `AUDB-47/credential-delete-*` が全セッション失効の形を見る。
     /// - 原子性・`jti`・時刻・誤りは [`Self::revoke_session_with_notice`] と同じ。
     fn revoke_credential_with_notice(
         &self,

@@ -8,6 +8,9 @@ use fandhe_auth_core::db_contract::{
     OutboxSenderId, PrincipalRevocation, PrincipalSessionsRevocation, Recorded, Rejection,
     RevocationStore, SessionId, SessionRevocation, StoreError,
 };
+use fandhe_auth_db_tests::contract::revocation::credential_delete::{
+    CredentialDeleteReadBack, credential_delete_cases,
+};
 use fandhe_auth_db_tests::contract::revocation::principal_notice::{
     PrincipalNoticeCounts, PrincipalNoticeMarks, PrincipalNoticeReadBack, PrincipalNoticeSeed,
     principal_notice_cases,
@@ -72,6 +75,16 @@ enum Mode {
     OtherPrincipalNotices,
     /// (n15) 先に印だけで失効していたセッションにも通知を積む（1 回だけ）。
     MarkedSessionNotice,
+    /// (n16) 認証手段の印だけを立て、セッション・系列を失効させない。
+    CredentialMarkOnly,
+    /// (n17) セッション・系列は失効させるが、認証手段の印を立てない。
+    CredentialSkipsMark,
+    /// (n18) 本人に属さない・未知の認証手段でも、本人のセッションを失効させてから拒否する。
+    RejectedStillRevokes,
+    /// (n19) 認証手段の失効が、登録とその系列も失効させる。
+    CredentialRevokesAgent,
+    /// (n20) 失効済みの認証手段への 2 回目が `Ok` で、通知と記録を積み直す。
+    CredentialRepeat,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -315,25 +328,39 @@ impl RevocationStore for Fake {
         let cred = agent_key(c.credential_id().as_bytes());
         let keep = c.keep_session().map(key);
         let res = (|| {
-            {
+            let p = c.principal().as_bytes();
+            let found = {
                 let mut s = self.state.lock().map_err(|_| StoreError::Unknown)?;
-                let p = c.principal().as_bytes();
-                match s
-                    .credentials
-                    .iter_mut()
-                    .find(|e| e.0 == p && e.1 == cred && !e.2)
-                {
-                    Some(e) => e.2 = true,
-                    None => return Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
+                match s.credentials.iter_mut().find(|e| e.0 == p && e.1 == cred) {
+                    Some(e) if !e.2 => {
+                        e.2 = self.mode != Mode::CredentialSkipsMark;
+                        Some(false)
+                    }
+                    Some(_) => Some(true),
+                    None => None,
+                }
+            };
+            let with_agents = self.mode == Mode::CredentialRevokesAgent;
+            let revoke_all = |this: &Self| {
+                this.revoke(
+                    p,
+                    keep,
+                    with_agents,
+                    this.mode != Mode::CredentialKeepsLineage,
+                    c.at_ms(),
+                )
+            };
+            match found {
+                Some(false) if self.mode == Mode::CredentialMarkOnly => Ok(()),
+                Some(false) => revoke_all(self),
+                Some(true) if self.mode == Mode::CredentialRepeat => revoke_all(self),
+                _ => {
+                    if self.mode == Mode::RejectedStillRevokes {
+                        let _ = revoke_all(self);
+                    }
+                    Err(StoreError::Rejected(Rejection::AlreadyConsumed))
                 }
             }
-            self.revoke(
-                c.principal().as_bytes(),
-                keep,
-                false,
-                self.mode != Mode::CredentialKeepsLineage,
-                c.at_ms(),
-            )
         })();
         ready(res)
     }
@@ -496,6 +523,22 @@ impl PrincipalNoticeReadBack for Fake {
     }
 }
 
+impl CredentialDeleteReadBack for Fake {
+    fn read_credential_marks(
+        &self,
+        fx: &PrincipalScopeFixture,
+    ) -> impl Future<Output = Result<[bool; 2], StoreError>> + Send {
+        let res = (|| {
+            let s = self.state.lock().map_err(|_| StoreError::Unknown)?;
+            Ok([0, 1].map(|who| {
+                let c = agent_key(fx.credential(who).as_bytes());
+                s.credentials.iter().any(|e| e.1 == c && e.2)
+            }))
+        })();
+        ready(res)
+    }
+}
+
 fn run(mode: Mode) -> Report {
     block_on(run_cases(
         "fake",
@@ -640,4 +683,43 @@ fn notice_for_already_revoked_session_is_caught() {
     let failed = failed_ids(&r);
     assert!(failed.contains(&"AUDB-47/revoked-owner-notices"));
     assert!(!failed.contains(&"AUDB-47/principal-notices"));
+}
+
+fn run_delete(mode: Mode) -> Report {
+    block_on(run_cases(
+        "fake",
+        || Fake::new(mode),
+        &credential_delete_cases(),
+    ))
+}
+
+#[test]
+fn correct_fake_passes_every_credential_delete_case() {
+    let r = run_delete(Mode::Correct);
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((r.executed(), r.failed()), (3, 0));
+}
+
+#[test]
+fn credential_delete_negative_controls_are_caught() {
+    let all = "AUDB-47/credential-delete-all-sessions";
+    let twice = "AUDB-47/credential-delete-twice";
+    let rejected = "AUDB-47/credential-delete-rejected";
+    for (mode, must_fail, must_pass) in [
+        (Mode::CredentialMarkOnly, vec![all], vec![rejected]),
+        (Mode::CredentialSkipsMark, vec![all], vec![rejected]),
+        (Mode::CredentialKeepsLineage, vec![all], vec![rejected]),
+        (Mode::CredentialRevokesAgent, vec![all], vec![rejected]),
+        (Mode::RejectedStillRevokes, vec![rejected], vec![all]),
+        (Mode::CredentialRepeat, vec![twice], vec![all, rejected]),
+    ] {
+        let r = run_delete(mode);
+        let failed = failed_ids(&r);
+        for id in must_fail {
+            assert!(failed.contains(&id), "negative control missed");
+        }
+        for id in must_pass {
+            assert!(!failed.contains(&id), "negative control hit wrong case");
+        }
+    }
 }
