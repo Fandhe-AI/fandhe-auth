@@ -50,6 +50,10 @@ enum Mode {
     KeepRevokedLineage,
     /// (n6) 登録の失効が、その登録の系列を失効させない。
     AgentKeepsLineage,
+    /// (n7) セッション 1 件の失効が、そのセッションの系列を失効させない。
+    SessionKeepsLineage,
+    /// (n8) 認証手段の失効が、失効させたセッションの系列を失効させない。
+    CredentialKeepsLineage,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -69,6 +73,8 @@ struct State {
     /// (本人, 印, 失効済みか)。
     sessions: Vec<(Vec<u8>, u64, bool)>,
     agents: Vec<(Vec<u8>, u64, bool)>,
+    /// (本人, 認証手段, 失効済みか)。
+    credentials: Vec<(Vec<u8>, u64, bool)>,
     lineages: Vec<Lineage>,
 }
 
@@ -96,6 +102,7 @@ impl Fake {
         principal: &[u8],
         keep: Option<u64>,
         with_agents: bool,
+        with_lineages: bool,
     ) -> Result<(), StoreError> {
         let mut s = self.state.lock().map_err(|_| StoreError::Unknown)?;
         let known = s.sessions.iter().any(|e| e.0 == principal)
@@ -114,7 +121,7 @@ impl Fake {
                 e.2 = true;
             }
         }
-        if self.mode == Mode::NoLineages {
+        if self.mode == Mode::NoLineages || !with_lineages {
             return Ok(());
         }
         let mode = self.mode;
@@ -168,12 +175,25 @@ impl RevocationStore for Fake {
         let res = (|| {
             let mut s = self.state.lock().map_err(|_| StoreError::Unknown)?;
             match s.sessions.iter_mut().find(|e| e.1 == k && !e.2) {
-                Some(e) => {
-                    e.2 = true;
-                    Ok(())
-                }
-                None => Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
+                Some(e) => e.2 = true,
+                None => return Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
             }
+            // 失効させたセッションの系列も同じ操作で失効させる。(n4)(n5) は旧い形（系列を残す）の模型。
+            let leaves = matches!(
+                self.mode,
+                Mode::NoLineages
+                    | Mode::SessionKeepsLineage
+                    | Mode::SkipRevokedOwner
+                    | Mode::KeepRevokedLineage
+            );
+            if !leaves {
+                for l in s.lineages.iter_mut() {
+                    if l.owner == Owner::Session(k) {
+                        l.revoked = true;
+                    }
+                }
+            }
+            Ok(())
         })();
         ready(res)
     }
@@ -182,7 +202,7 @@ impl RevocationStore for Fake {
         r: Recorded<PrincipalRevocation>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (c, _) = r.into_parts();
-        ready(self.revoke(c.principal().as_bytes(), None, true))
+        ready(self.revoke(c.principal().as_bytes(), None, true, true))
     }
     fn revoke_principal_sessions_with_notice(
         &self,
@@ -190,13 +210,36 @@ impl RevocationStore for Fake {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (c, _) = r.into_parts();
         let keep = c.keep_session().map(key);
-        ready(self.revoke(c.principal().as_bytes(), keep, false))
+        ready(self.revoke(c.principal().as_bytes(), keep, false, true))
     }
     fn revoke_credential_with_notice(
         &self,
-        _: Recorded<CredentialRevocation>,
+        r: Recorded<CredentialRevocation>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
+        let (c, _) = r.into_parts();
+        let cred = agent_key(c.credential_id().as_bytes());
+        let keep = c.keep_session().map(key);
+        let res = (|| {
+            {
+                let mut s = self.state.lock().map_err(|_| StoreError::Unknown)?;
+                let p = c.principal().as_bytes();
+                match s
+                    .credentials
+                    .iter_mut()
+                    .find(|e| e.0 == p && e.1 == cred && !e.2)
+                {
+                    Some(e) => e.2 = true,
+                    None => return Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
+                }
+            }
+            self.revoke(
+                c.principal().as_bytes(),
+                keep,
+                false,
+                self.mode != Mode::CredentialKeepsLineage,
+            )
+        })();
+        ready(res)
     }
     fn revoke_agent_registration_with_notice(
         &self,
@@ -242,6 +285,8 @@ impl PrincipalScopeSeed for Fake {
                         revoked: false,
                     });
                 }
+                let c = agent_key(fx.credential(who).as_bytes());
+                s.credentials.push((p.clone(), c, false));
                 let a = agent_key(fx.agent(who).as_bytes());
                 s.agents.push((p.clone(), a, false));
                 s.lineages.push(Lineage {
@@ -307,13 +352,13 @@ fn failed_ids(r: &Report) -> Vec<&'static str> {
 #[test]
 fn correct_fake_passes_every_case() {
     let r = run(Mode::Correct);
-    assert_eq!((r.executed(), r.failed()), (5, 0));
+    assert_eq!((r.executed(), r.failed()), (7, 0));
 }
 
 #[test]
 fn no_lineages_is_caught() {
     let r = run(Mode::NoLineages);
-    assert_eq!(r.failed(), 5);
+    assert_eq!(r.failed(), 7);
 }
 
 #[test]
@@ -326,7 +371,13 @@ fn other_principal_lineages_are_caught() {
 #[test]
 fn keep_session_lineage_is_caught() {
     let r = run(Mode::KeepLineage);
-    assert_eq!(failed_ids(&r), vec!["AUDB-47/principal-sessions-lineages"]);
+    assert_eq!(
+        failed_ids(&r),
+        vec![
+            "AUDB-47/principal-sessions-lineages",
+            "AUDB-47/credential-lineages"
+        ]
+    );
 }
 
 #[test]
@@ -340,11 +391,23 @@ fn skipped_revoked_owner_lineage_is_caught() {
 #[test]
 fn revoked_keep_session_lineage_is_caught() {
     let r = run(Mode::KeepRevokedLineage);
-    assert_eq!(failed_ids(&r), vec!["AUDB-47/revoked-keep-lineage"]);
+    assert!(failed_ids(&r).contains(&"AUDB-47/revoked-keep-lineage"));
 }
 
 #[test]
 fn agent_registration_lineage_left_alone_is_caught() {
     let r = run(Mode::AgentKeepsLineage);
     assert_eq!(failed_ids(&r), vec!["AUDB-47/agent-lineage"]);
+}
+
+#[test]
+fn session_revocation_leaving_lineage_is_caught() {
+    let r = run(Mode::SessionKeepsLineage);
+    assert_eq!(failed_ids(&r), vec!["AUDB-47/session-lineage"]);
+}
+
+#[test]
+fn credential_revocation_leaving_lineage_is_caught() {
+    let r = run(Mode::CredentialKeepsLineage);
+    assert_eq!(failed_ids(&r), vec!["AUDB-47/credential-lineages"]);
 }

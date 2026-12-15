@@ -6,13 +6,13 @@ mod common;
 use common::sha256;
 
 use fandhe_auth_adapter_pg::{
-    PgRevocationStore, PgSessionStore, PgTokenStore, install_revocation_schema,
+    PgCredentialStore, PgRevocationStore, PgSessionStore, PgTokenStore, install_revocation_schema,
 };
 use fandhe_auth_core::db_contract::{
-    AgentRegistrationRevocation, ChangeKind, CredentialRevocation, LeasedOutboxNotice,
-    OutboxEntryId, OutboxSenderId, PresentedRefresh, PrincipalRevocation,
-    PrincipalSessionsRevocation, Recorded, RefreshRotation, RefreshRotationOutcome,
-    RevocationStore, SessionRevocation, StoreError, TokenStore,
+    AgentRegistrationRevocation, ChangeKind, CredentialRevocation, CredentialStore,
+    LeasedOutboxNotice, NewCredential, OutboxEntryId, OutboxSenderId, PresentedRefresh,
+    PrincipalRevocation, PrincipalSessionsRevocation, Recorded, RefreshRotation,
+    RefreshRotationOutcome, RevocationStore, SessionRevocation, StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::revocation::principal_scope::{
     PrincipalScopeFixture, PrincipalScopeMarks, PrincipalScopeReadBack, PrincipalScopeSeed,
@@ -30,6 +30,7 @@ use std::num::NonZeroU32;
 struct Store {
     inner: PgRevocationStore,
     sessions: PgSessionStore,
+    credentials: PgCredentialStore,
     pool: PgPool,
 }
 
@@ -38,6 +39,7 @@ impl Store {
         Self {
             inner: PgRevocationStore::new(pool.clone()),
             sessions: PgSessionStore::new(pool.clone()),
+            credentials: PgCredentialStore::new(pool.clone()),
             pool: pool.clone(),
         }
     }
@@ -100,6 +102,12 @@ impl PrincipalScopeSeed for Store {
         async move {
             for who in 0..2 {
                 self.inner.seed_principal(fx.principal(who)).await?;
+                self.credentials
+                    .register_credential(&NewCredential::new(
+                        fx.principal(who).clone(),
+                        fx.credential(who).clone(),
+                    ))
+                    .await?;
                 for (slot, id) in fx.sessions(who).iter().enumerate() {
                     self.sessions.seed_session(id, 1, 1, 100_000_000).await?;
                     self.inner
@@ -198,7 +206,7 @@ async fn principal_scope_cases_pass_on_postgres() {
     let (running, pool) = start().await;
     let report = run_cases("adapter-pg", || Store::new(&pool), &principal_scope_cases()).await;
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (5, 0));
+    assert_eq!((report.executed(), report.failed()), (7, 0));
     pool.close().await;
     running.stop().expect("stops");
 }

@@ -8,9 +8,10 @@
 
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    AgentRegistrationId, AgentRegistrationRevocation, ChangeKind, NewRefresh, PrincipalId,
-    PrincipalRevocation, PrincipalSessionsRevocation, Recorded, RefreshJti, RevocationStore,
-    SessionId, SessionRevocation, StoreError,
+    AgentRegistrationId, AgentRegistrationRevocation, ChangeKind, CredentialId,
+    CredentialRevocation, NewRefresh, PrincipalId, PrincipalRevocation,
+    PrincipalSessionsRevocation, Recorded, RefreshJti, RevocationStore, SessionId,
+    SessionRevocation, StoreError,
 };
 use fandhe_auth_secret::SecretString;
 use std::fmt;
@@ -25,11 +26,12 @@ const REFRESH_EXP_MS: i64 = 4_000_000_000_000;
 
 /// 本人 2 人（0 = 失効の対象 A、1 = 他の本人 B）の束。欄は private。`Debug` は固定の文字列（SECR-11）。
 ///
-/// 各本人: セッション 2 件・エージェントの登録 1 件。系列はセッション 0・1 と登録に 1 本ずつ（準備用の実装が置く）。
+/// 各本人: セッション 2 件・エージェントの登録 1 件・認証手段 1 件。系列はセッション 0・1 と登録に 1 本ずつ（準備用の実装が置く）。
 pub struct PrincipalScopeFixture {
     principals: [PrincipalId; 2],
     sessions: [[SessionId; 2]; 2],
     agents: [AgentRegistrationId; 2],
+    credentials: [CredentialId; 2],
     client_ids: [Vec<u8>; 2],
     refresh: [[SecretString; 3]; 2],
     at_ms: i64,
@@ -47,6 +49,10 @@ impl PrincipalScopeFixture {
     /// 本人のエージェントの登録。
     pub fn agent(&self, who: usize) -> &AgentRegistrationId {
         &self.agents[who]
+    }
+    /// 本人の認証手段。
+    pub fn credential(&self, who: usize) -> &CredentialId {
+        &self.credentials[who]
     }
     /// 本人の登録のクライアント。
     pub fn client_id(&self, who: usize) -> &[u8] {
@@ -100,7 +106,7 @@ pub struct PrincipalScopeState {
 
 /// 試験の準備専用（仮称）。束と系列を置く。契約の操作ではない。既定の実装は置かない（HOST-23）。
 pub trait PrincipalScopeSeed: Send + Sync {
-    /// 束の本人・セッション・登録・系列を保存する。系列の持ち主の結び付けは実装が持つ（未決）。
+    /// 束の本人・セッション・登録・認証手段・系列を保存する。系列の持ち主の結び付けは実装が持つ（未決）。
     fn seed_principal_scope(
         &self,
         fixture: &PrincipalScopeFixture,
@@ -140,6 +146,14 @@ pub fn principal_scope_cases<S: RevocationStore + PrincipalScopeSeed + Principal
             id: "AUDB-47/agent-lineage",
             run: agent_lineage::<S>,
         },
+        Case {
+            id: "AUDB-47/session-lineage",
+            run: session_lineage::<S>,
+        },
+        Case {
+            id: "AUDB-47/credential-lineages",
+            run: credential_lineages::<S>,
+        },
     ]
 }
 
@@ -177,6 +191,10 @@ pub fn principal_scope_fixture(seq: usize) -> Option<PrincipalScopeFixture> {
         agents: [
             AgentRegistrationId::new(id16(seq, 3, 0))?,
             AgentRegistrationId::new(id16(seq, 3, 1))?,
+        ],
+        credentials: [
+            CredentialId::new(id16(seq, 5, 0))?,
+            CredentialId::new(id16(seq, 5, 1))?,
         ],
         client_ids: [id16(seq, 4, 0), id16(seq, 4, 1)],
         refresh: [
@@ -395,6 +413,59 @@ fn agent_lineage<S: RevocationStore + PrincipalScopeSeed + PrincipalScopeReadBac
                 agent: true,
                 session_lineages: [false, false],
                 agent_lineage: true,
+            };
+            expect_state(store, &fx, &label, only_a(a)).await?;
+        }
+        Ok(())
+    })
+}
+
+/// セッション 1 件の失効で、そのセッションの系列も失効し、同じ本人のほかのセッション・登録・他の本人は変わらない。
+fn session_lineage<S: RevocationStore + PrincipalScopeSeed + PrincipalScopeReadBack>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for n in 0..ATTEMPTS {
+            let label = format!("session-lineage attempt {n}");
+            let fx = setup(store, 5001 + n, &label).await?;
+            let s = SessionRevocation::new(fx.sessions(0)[1].clone(), fx.at_ms());
+            if store.revoke_session_with_notice(rec(s)).await != Ok(()) {
+                return Err(format!("{label}: revoke failed"));
+            }
+            let a = PrincipalScopeMarks {
+                sessions: [false, true],
+                agent: false,
+                session_lineages: [false, true],
+                agent_lineage: false,
+            };
+            expect_state(store, &fx, &label, only_a(a)).await?;
+        }
+        Ok(())
+    })
+}
+
+/// 認証手段の失効で、`keep_session` 以外のセッションとその系列が失効し、`keep_session` の系列・登録・他の本人は変わらない。
+fn credential_lineages<S: RevocationStore + PrincipalScopeSeed + PrincipalScopeReadBack>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for n in 0..ATTEMPTS {
+            let label = format!("credential-lineages attempt {n}");
+            let fx = setup(store, 6001 + n, &label).await?;
+            let r = CredentialRevocation::new(
+                fx.principal(0).clone(),
+                fx.credential(0).clone(),
+                Some(fx.sessions(0)[0].clone()),
+                fx.at_ms(),
+            );
+            if store.revoke_credential_with_notice(rec(r)).await != Ok(()) {
+                return Err(format!("{label}: revoke failed"));
+            }
+            let a = PrincipalScopeMarks {
+                sessions: [false, true],
+                agent: false,
+                session_lineages: [false, true],
+                agent_lineage: false,
             };
             expect_state(store, &fx, &label, only_a(a)).await?;
         }

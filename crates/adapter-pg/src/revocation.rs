@@ -101,6 +101,11 @@ const REVOKE_OTHER_SESSION_LINEAGES: &str = "UPDATE refresh_lineages l SET revok
     WHERE p.principal_id = $1 AND ($3::bytea IS NULL \
     OR NOT (s.session_id_sha256 = $3::bytea AND s.revoked_at_ms IS NULL))) \
     RETURNING l.lineage_id";
+/// セッション 1 件に属する未失効の系列の失効（セッションの失効と同じ操作。AUDB-47）。
+const REVOKE_SESSION_LINEAGES: &str = "UPDATE refresh_lineages l SET revoked_at_ms = $2 \
+    FROM refresh_lineage_owners o \
+    WHERE o.lineage_id = l.lineage_id AND l.revoked_at_ms IS NULL AND o.session_row_id = $1 \
+    RETURNING l.lineage_id";
 /// 登録 1 件に属する未失効の系列の失効（登録の失効と同じ操作。AUDB-47）。
 const REVOKE_AGENT_LINEAGES: &str = "UPDATE refresh_lineages l SET revoked_at_ms = $2 \
     FROM refresh_lineage_owners o \
@@ -668,6 +673,18 @@ async fn revoke_other_session_lineages(
     run_lineage_revoke(tx, q, at_ms).await
 }
 
+/// セッション 1 件に属する系列を失効させる（`$1` セッションの `row_id`・`$2` 時刻）。
+async fn revoke_session_lineages(
+    tx: &mut Tx,
+    row_id: i64,
+    at_ms: i64,
+) -> Result<Vec<i64>, StoreError> {
+    let q = sqlx::query_scalar(REVOKE_SESSION_LINEAGES)
+        .bind(row_id)
+        .bind(at_ms);
+    run_lineage_revoke(tx, q, at_ms).await
+}
+
 /// 登録 1 件に属する系列を失効させる（`$1` 登録・`$2` 時刻）。
 async fn revoke_agent_lineages(tx: &mut Tx, id: &[u8], at_ms: i64) -> Result<Vec<i64>, StoreError> {
     let q = sqlx::query_scalar(REVOKE_AGENT_LINEAGES)
@@ -893,10 +910,13 @@ async fn revoke_session_statements(
         1 => {}
         _ => return Err(StoreError::Unknown),
     }
+    // 失効したセッションの系列も同じトランザクションで失効させる（ロックの順: セッション → 系列）。
+    let row_id = *rows.first().ok_or(StoreError::Unknown)?;
+    let lineages = revoke_session_lineages(tx, row_id, at_ms).await?;
     let revoked = Revoked {
         sessions: rows,
         agents: Vec::new(),
-        lineages: Vec::new(),
+        lineages,
     };
     record_and_notify(tx, "session", kinds, at_ms, &revoked, stop).await
 }
