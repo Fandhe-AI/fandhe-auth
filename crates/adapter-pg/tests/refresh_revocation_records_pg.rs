@@ -155,14 +155,20 @@ async fn assert_lineage_consistent(pool: &PgPool, first: &RefreshJti, ctx: &str)
             .fetch_all(pool)
             .await
             .expect("tokens");
-    let records: Vec<Vec<u8>> = sqlx::query_scalar(concat!(
+    // jti が NULL の失効記録も取り込み、あれば不合格にする（見逃さない）。
+    let raw_records: Vec<Option<Vec<u8>>> = sqlx::query_scalar(concat!(
         "SELECT jti FROM refresh_change_records ",
-        "WHERE lineage_id = $1 AND kind = 'revocation' AND jti IS NOT NULL ORDER BY jti"
+        "WHERE lineage_id = $1 AND kind = 'revocation' ORDER BY jti"
     ))
     .bind(lineage)
     .fetch_all(pool)
     .await
     .expect("records");
+    assert!(
+        raw_records.iter().all(Option::is_some),
+        "{ctx}: revocation record without jti"
+    );
+    let records: Vec<Vec<u8>> = raw_records.into_iter().flatten().collect();
     let targets: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM refresh_lineage_notice_targets WHERE lineage_id = $1",
     )
@@ -210,11 +216,13 @@ async fn connect(max: u32, serializable: bool) -> (fandhe_auth_it_harness::Runni
 }
 
 /// 接続を先に張り、勝者が先に終わって負けが直列になる事態を減らす。
+/// 全部を同時に保持してから戻すので、プールには `n` 本の接続が張られたまま残る（戻した接続は閉じない）。
 async fn warm_up(pool: &PgPool, n: usize) {
     let mut held = Vec::with_capacity(n);
     for _ in 0..n {
         held.push(pool.acquire().await.expect("warm up"));
     }
+    drop(held);
 }
 
 const POOL: u32 = 70;
@@ -281,6 +289,7 @@ async fn partial_failures_in_losers_keep_records_and_revocation_consistent() {
     ];
     let mut from = 0;
     for at in points {
+        let mut odd_revoked = 0;
         for p in Parallelism::ALL {
             // 全員が失敗: 系列は失効せず、記録も通知も 0 件。
             let r = run_width(&pool, Route::All(at), p, from, 3, &format!("all {at:?}")).await;
@@ -296,8 +305,15 @@ async fn partial_failures_in_losers_keep_records_and_revocation_consistent() {
             )
             .await;
             eprintln!("odd {at:?} parallel {} revoked_trials={r}", p.label());
+            odd_revoked += r;
             from += 6;
         }
+        // 注入の当否は呼び出し番号（役の順）の偶奇で決まる。成功した負けがいる試行が全並列で 0 件なら
+        // 「記録が全件揃う」の確認が空になるので不合格にする（0 件の素通りを合格と読まない）。
+        assert!(
+            odd_revoked > 0,
+            "odd {at:?}: no trial with a successful loser"
+        );
     }
     pool.close().await;
     running.stop().expect("stops");
