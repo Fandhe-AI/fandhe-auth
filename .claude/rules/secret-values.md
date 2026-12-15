@@ -90,7 +90,10 @@ description: >
   - `crates/secret/src/tests/serialize_paths.rs` の `ResponseBody`・`LogRecord`・`AuditEntry`（`SecretString` を持つ試験専用の入れ物。手書きの `Serialize` は秘密の欄を書き出さない。試験 module 内の非公開の型。SECR-10・SECR-17・SECR-29・SECR-32）
   - `crates/secret/src/tests/serialize_paths.rs` の `RawResponseBody`（`SecretString` を持つ陽性対照の試験専用の入れ物。`expose()` で書き出す。試験 module 内の非公開の型。SECR-10・SECR-17・SECR-29・SECR-32）
   - `crates/db-tests/src/contract/session.rs` の `Seeded`（非公開。`SecretString` を包む `SessionId` を `ids` に持つ試験専用の入れ物。接続 ID の失効の契約テストで置いたセッションの束を保持する。SECR-10・SECR-29・SECR-32）
+  - `crates/db-tests/src/contract/revocation/principal_scope.rs` の `PrincipalScopeFixture`（公開。`SessionId` と `SecretString`（refresh の値）を持つ試験専用の束。欄は private で、`Debug` は固定の文字列。TASK-608 3/8・SECR-10・SECR-29・SECR-30。値は実行時に作る）
   - `crates/db-tests/tests/session_revocation_race.rs` の `Row`（非公開。`SecretString` を包む `SessionId` を `id` に持つ試験専用の模擬の行。契約テストの検知力を確かめる試験の模擬の保存先で使う。SECR-10・SECR-29・SECR-32）
+  - `crates/db-tests/tests/session_reauth_fake.rs` の `Row`（非公開。`SecretString` を包む `SessionId` を `id` に持つ試験専用の模擬の行。再認証・スコープの契約テストの検知力を確かめる試験の模擬の保存先で使う。TASK-610 7/8・SECR-10・SECR-29・SECR-32）
+  - `crates/db-tests/tests/reinvitation_fake.rs` の `Reinvitation`・`Invitation`（非公開。`SecretString` を持つ試験専用の模擬の行。`Debug` は実装しない。再招待の契約テストの検知力を確かめる試験の模擬の保存先で使う。TASK-610 7/8・SECR-10・SECR-29・SECR-32）
   - `crates/db-tests/src/contract/auth_code.rs` の `Seeded`（非公開。`SecretString` を包む `AuthCodeValue` を `value` に、`SessionId`（`SecretString` を包む）を `session` に持つ試験専用の入れ物。同時交換と再提示の契約テストで発行したコードを保持する。TASK-589・SECR-10・SECR-29・SECR-32）
   - `crates/db-tests/tests/auth_code_concurrent.rs` の `Entry`・`Fake`（`Entry` は `SecretString` を持つ試験専用の模擬の行、`Fake` は `Entry` を持つ模擬の保存先。非公開で `Debug` は実装しない。TASK-589・SECR-10・SECR-29・SECR-32）
   - `crates/db-tests/tests/auth_code_session_validity.rs` の `Session`・`Code`・`State`・`Fake`（`Session`・`Code` は `SecretString` を持つ試験専用の模擬の行、`State` は両方の行を持ち、`Fake` は `State` を持つ模擬の保存先。非公開で `Debug` は実装しない。TASK-589・SECR-10・SECR-29・SECR-32）
