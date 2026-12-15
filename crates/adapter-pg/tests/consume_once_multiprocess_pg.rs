@@ -66,8 +66,13 @@ fn parse_tally_line(line: &str) -> Option<ConsumeOnceTally> {
         let (k, v) = kv.split_once('=')?;
         f.insert(k, v.parse::<usize>().ok()?);
     }
+    // 試験の道具の確保が子の出力で膨らまないよう、範囲外の番号は受けない。
+    let proc_no = *f.get("proc")?;
+    if proc_no >= PROCESSES {
+        return None;
+    }
     Some(ConsumeOnceTally::for_process(
-        *f.get("proc")?,
+        proc_no,
         *f.get("calls")?,
         *f.get("succeeded")?,
         *f.get("already")?,
@@ -274,7 +279,8 @@ fn spawn_consume_process(
 }
 
 impl ConsumeProcess {
-    fn wait_until(&self, what: &str, cond: impl Fn(&ChildState) -> bool) {
+    /// 条件を待つ。子が条件の成立前に終了したら、待ち続けずに失敗する。
+    fn wait_until(&mut self, what: &str, cond: impl Fn(&ChildState) -> bool) {
         let start = Instant::now();
         loop {
             {
@@ -283,6 +289,19 @@ impl ConsumeProcess {
                 if cond(&st) {
                     return;
                 }
+            }
+            if let Ok(exit) = self.handle.wait_exit(Duration::ZERO) {
+                // 読み取りスレッドが残りの出力を取り込むのを待ってから、もう一度だけ確かめる。
+                std::thread::sleep(Duration::from_millis(200));
+                let st = self.state.lock().expect("state");
+                assert_eq!(st.errors, 0, "child reported an error: {what}");
+                if cond(&st) {
+                    return;
+                }
+                panic!(
+                    "child exited before: {what} (code={:?}, signal={:?})",
+                    exit.code, exit.signal
+                );
             }
             assert!(start.elapsed() < WAIT_LIMIT, "timeout: {what}");
             std::thread::sleep(Duration::from_millis(20));
@@ -319,6 +338,12 @@ fn tally_line_round_trips() {
         None
     );
     assert_eq!(parse_tally_line("probe proc=0"), None);
+    assert_eq!(
+        parse_tally_line(
+            "tally proc=99999999999 calls=1 succeeded=1 already=0 rejected=0 failed=0"
+        ),
+        None
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -332,7 +357,7 @@ async fn two_processes_hold_32_connections_each() {
     let mut procs: Vec<ConsumeProcess> = (0..PROCESSES)
         .map(|p| spawn_consume_process(&ep, p, CONNECTIONS_PER_PROCESS))
         .collect();
-    for p in &procs {
+    for p in procs.iter_mut() {
         p.wait_until("ready", |s| s.ready);
     }
     for p in procs.iter_mut() {
@@ -340,7 +365,7 @@ async fn two_processes_hold_32_connections_each() {
     }
     let mut oses = Vec::new();
     let mut all_backends = Vec::new();
-    for p in &procs {
+    for p in procs.iter_mut() {
         p.wait_until("probe", |s| s.probe.is_some());
         let (os, backends) = p.state.lock().expect("state").probe.clone().expect("probe");
         assert_eq!(backends.len(), CONNECTIONS_PER_PROCESS, "connections held");
