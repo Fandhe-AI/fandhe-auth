@@ -266,7 +266,7 @@ pub trait CredentialStore: Send + Sync {
     /// - 保存値はどんな同時の呼び出しの下でも減らない。同じ値を同時に出して進める成功は多くて 1 件。
     /// - 拒否したときはどの行も変えない。credential を自動で使えなくする経路は 0 件（`PKEY-31`）。本人への通知は組込み先の担当。
     /// - 結果の種別は仮置き（決める人は利用者）。他の本人の credential・未知の ID も `Reused` を仮置きで使う。保存値も新しい値も 0 なら変えずに `Ok(())`。
-    ///   進まないとき（0 と 0 を除く）と ID が未知のときは区別せず `Rejected(`[`Reused`](super::Rejection::Reused)`)`。
+    ///   進まないとき（0 と 0 を除く）と ID が未知のときは区別せず `Rejected` の [`Reused`](super::Rejection::Reused)。
     ///   後退の判定（0 と 0 を含む）は `PKEY-31` の担当で未決。
     /// - WebAuthn の state を読まず・消費せず・戻さない。リプレイの防止は state の一度だけの消費（AUDB-9）が担い、
     ///   この操作はその代わりにならない。呼び出しの順序の想定は state の消費、応答の検証、カウンタの更新（申し送り）。
@@ -283,6 +283,9 @@ pub trait CredentialStore: Send + Sync {
     ///
     /// 契約:
     /// - 一致があれば `Ok(Some(..))`、無ければ `Ok(None)`。どの行も変えない。
+    /// - ハンドルは本人ごとに一意でなければならない（AUDB-2）。同じハンドルに複数の本人が一致する状態を実装が作らない。
+    ///   万一複数に一致したときは、どれか 1 人を返さず、`None` と同じ扱い（`Ok(None)`）にする（THRT-25）。
+    ///   大文字小文字・Unicode 正規化の同一視の規則は未決（TASK-606 の後続段で決める。決める人は利用者）。
     /// - 呼び出し側は `None` を応答の違いとして外へ出さない（THRT-25・THRT-28）。
     ///
     /// 未決（決める人は利用者）: ハンドルを書き込む契約の操作が無い（`redeem_invitation` の入力と合わせて決める）。
@@ -296,7 +299,7 @@ pub trait CredentialStore: Send + Sync {
     /// 契約:
     /// - 条件付きの更新の 1 文で行い、条件は credential ID が一致しかつ本人が一致すること。
     /// - 未知の ID とほかの本人の credential は区別せず、どちらもどの行も変えずに拒否する（THRT-25）。
-    ///   拒否の種別は仮置きで `Rejected(`[`AlreadyConsumed`](super::Rejection::AlreadyConsumed)`)`（専用の種別は未定。決める人は利用者。意味は「消費済み」でなく「条件に合わない」）。
+    ///   拒否の種別は仮置きで `Rejected` の [`AlreadyConsumed`](super::Rejection::AlreadyConsumed)（専用の種別は未定。決める人は利用者。意味は「消費済み」でなく「条件に合わない」）。
     /// - 同じ名前への変更は `Ok(())`。名前を消す操作は置かない（未決）。一覧・カウンタ・state には触れない。
     /// - 成否不明は [`StoreError::Unknown`] で、成功と読まない（AUDB-28）。
     ///

@@ -39,8 +39,14 @@ impl CredentialStore for Mem {
         &self,
         c: &NewCredential,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        self.rows.lock().unwrap().insert(
-            c.credential_id().as_bytes().to_vec(),
+        let mut rows = self.rows.lock().unwrap();
+        let key = c.credential_id().as_bytes().to_vec();
+        // AUDB-8: 既にある ID は上書きせず拒否する。
+        if rows.contains_key(&key) {
+            return std::future::ready(Err(StoreError::Rejected(Rejection::AlreadyRegistered)));
+        }
+        rows.insert(
+            key,
             Row {
                 owner: c.principal().as_bytes().to_vec(),
                 name: None,
