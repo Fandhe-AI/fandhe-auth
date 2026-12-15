@@ -66,6 +66,7 @@ pub(crate) mod fake;
 use std::fmt;
 use std::future::Future;
 
+pub use crate::status_observer::{HaltEventDetail, InstanceId};
 pub use attempt::{AttemptOutcome, RefusedOutcome, record_attempt};
 
 /// 送る内容の型。本体が所有する（`HOST-10`）。
@@ -73,9 +74,9 @@ pub use attempt::{AttemptOutcome, RefusedOutcome, record_attempt};
 /// 種別の集合は提案で、人の確認待ち（ACPT-7）。出典は各列挙子の doc。
 /// `HOST-11` により契約の中で記録する本人の作成（`LIFE-15`）・連結・解除・方式の発行・失効・登録の成功と、spec に種別名の無い管理操作の拒否（`HOST-15`）は入れない。
 ///
-/// どの列挙子も欄を持たず、`#[non_exhaustive]` で crate の外から作れない。欄は追跡先の TASK で足す（互換を保つ追加。`LIB-22`）。
+/// 発行の停止の 2 種は欄 `detail`（`HaltEventDetail`）を持つ。ほかの列挙子は欄を持たず、`#[non_exhaustive]` で crate の外から作れない。欄は追跡先の TASK で足す（互換を保つ追加。`LIB-22`）。
 /// 欄は `HOST-13` の「含めてよい項目」に限り、秘密値の型・任意の `String`・JSON を持たない。識別子・理由コードは列挙された型で持つ（`SECR-23`）。
-/// 直列化・表示は実装しない。`Debug` は列挙子名だけを出す。
+/// 直列化・表示は実装しない。`Debug`（手書き）は列挙子名だけを出す。
 ///
 /// 外の crate では値を作れず、網羅の `match` も書けない。
 ///
@@ -120,6 +121,31 @@ pub use attempt::{AttemptOutcome, RefusedOutcome, record_attempt};
 /// }
 /// ```
 ///
+/// 発行の停止の 2 種の欄は外から作れず、読めるのはインスタンス ID と連番だけ。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::auth_event_sink::{AuthEvent, HaltEventDetail};
+/// fn f(d: HaltEventDetail) -> AuthEvent {
+///     AuthEvent::IssuanceHaltStarted { detail: d }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use fandhe_auth_core::auth_event_sink::HaltEventDetail;
+/// fn f(d: &HaltEventDetail) -> i64 {
+///     d.at_ms()
+/// }
+/// ```
+///
+/// 陽性対照（重複除去に要る 2 つは読める）。
+///
+/// ```
+/// use fandhe_auth_core::auth_event_sink::HaltEventDetail;
+/// fn f(d: &HaltEventDetail) -> (String, u64) {
+///     (d.instance_id().to_string(), d.sequence())
+/// }
+/// ```
+///
 /// 秘密値を載せるコードはコンパイルで失敗する。次は型の不一致の確認にとどまり、欄の走査（`AAUD-30`）ではない。
 ///
 /// ```compile_fail
@@ -139,7 +165,7 @@ pub use attempt::{AttemptOutcome, RefusedOutcome, record_attempt};
 /// }
 /// ```
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum AuthEvent {
     /// 受け付けなかった試行（`PKEY-36`・`D-2026-11-30-5` の (3)(b)(c)）。失敗の試行。
     // TODO(TASK-210): 理由の欄（`LoginFailureReason` の公開範囲は #6236）
@@ -158,13 +184,11 @@ pub enum AuthEvent {
     #[non_exhaustive]
     LedgerRecordWithoutActor {},
     /// 発行の停止の開始（`HOST-13` の 2026-10-31 追記・`AVLB-39`）。診断。
-    // TODO(TASK-786): インスタンス ID・連番の欄
     #[non_exhaustive]
-    IssuanceHaltStarted {},
+    IssuanceHaltStarted { detail: HaltEventDetail },
     /// 発行の停止の終了（同上）。診断。
-    // TODO(TASK-786): インスタンス ID・連番の欄
     #[non_exhaustive]
-    IssuanceHaltEnded {},
+    IssuanceHaltEnded { detail: HaltEventDetail },
     /// 外部ログインの開始（`HOST-13`・`PLG-1`）。参照。
     // TODO(TASK-752): 接続 ID・目的・要求 ID の欄
     #[non_exhaustive]
@@ -212,6 +236,30 @@ pub enum AuthEvent {
     // TODO(TASK-768): 本人の内部 ID・理由コードの欄
     #[non_exhaustive]
     DeliveredCodeRejected {},
+}
+
+/// `Debug` は列挙子名だけを出す（欄の値を出さない。`SECR-23`）。
+impl fmt::Debug for AuthEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Rejected { .. } => "Rejected",
+            Self::CounterRegression { .. } => "CounterRegression",
+            Self::NoticeDestinationUnresolved { .. } => "NoticeDestinationUnresolved",
+            Self::LedgerRecordWithoutActor { .. } => "LedgerRecordWithoutActor",
+            Self::IssuanceHaltStarted { .. } => "IssuanceHaltStarted",
+            Self::IssuanceHaltEnded { .. } => "IssuanceHaltEnded",
+            Self::ExternalLoginStarted { .. } => "ExternalLoginStarted",
+            Self::ExternalLoginBeginRejected { .. } => "ExternalLoginBeginRejected",
+            Self::ExternalLoginSucceeded { .. } => "ExternalLoginSucceeded",
+            Self::ExternalLoginCompletionRejected { .. } => "ExternalLoginCompletionRejected",
+            Self::ExternalIdentityLinkRejected { .. } => "ExternalIdentityLinkRejected",
+            Self::ExternalIdentityUnlinkRejected { .. } => "ExternalIdentityUnlinkRejected",
+            Self::ApiKeyRejected { .. } => "ApiKeyRejected",
+            Self::TotpRejected { .. } => "TotpRejected",
+            Self::DeliveredCodeSendRequested { .. } => "DeliveredCodeSendRequested",
+            Self::DeliveredCodeRejected { .. } => "DeliveredCodeRejected",
+        })
+    }
 }
 
 /// 送出の失敗の種別（`HOST-5`・`HOST-12` の追記、`D-2026-11-21-8`）。種別の集合は提案。
@@ -297,8 +345,12 @@ mod tests {
             AuthEvent::CounterRegression {},
             AuthEvent::NoticeDestinationUnresolved {},
             AuthEvent::LedgerRecordWithoutActor {},
-            AuthEvent::IssuanceHaltStarted {},
-            AuthEvent::IssuanceHaltEnded {},
+            AuthEvent::IssuanceHaltStarted {
+                detail: HaltEventDetail::sample(),
+            },
+            AuthEvent::IssuanceHaltEnded {
+                detail: HaltEventDetail::sample(),
+            },
             AuthEvent::ExternalLoginStarted {},
             AuthEvent::ExternalLoginBeginRejected {},
             AuthEvent::ExternalLoginSucceeded {},
@@ -319,7 +371,9 @@ mod tests {
             AuthEvent::CounterRegression {} => "PKEY-31",
             AuthEvent::NoticeDestinationUnresolved {} => "RVPG-18",
             AuthEvent::LedgerRecordWithoutActor {} => "ORST-4",
-            AuthEvent::IssuanceHaltStarted {} | AuthEvent::IssuanceHaltEnded {} => "AVLB-39",
+            AuthEvent::IssuanceHaltStarted { .. } | AuthEvent::IssuanceHaltEnded { .. } => {
+                "AVLB-39"
+            }
             AuthEvent::ExternalLoginStarted {} => "HOST-13/PLG-1",
             AuthEvent::ExternalLoginBeginRejected {} => "HOST-13/PLG-23",
             AuthEvent::ExternalLoginSucceeded {} => "HOST-13/IDLK-7",

@@ -9,19 +9,27 @@
 //!
 //! 古さ: 写しの古さが有効期間を超えたら 3 欄を不明にする（`RVPG-62` (4)）。時刻は `Clock` だけから得る。
 //!
-//! 作らないもの: 世代と版の形は未決で、人が決める（TODO(#5685)）。
+//! 発行の停止の開始・終了のイベント（8/10）: 遷移を待ち行列に積み、`AuthEventSink` へ送る。送れなかった分は残し、
+//! `probe` のたびに連番の順で再送する（少なくとも 1 回。重複は受け手が（インスタンス ID・連番）で除く。`AVLB-39` (2)）。
+//! 送出の失敗で停止の状態を戻さない（`HOST-12`）。`observe` は待ち行列にも sink にも触れない。
+//! 送出が応答しない間は `probe` も返らず、写しは古くなって `observe` は不明を返す（安全側）。期限は組込み先が持つ。
+//!
+//! 作らないもの: 世代と版の形は未決で、人が決める（TODO(#5685)）。停止の判定と、遷移の口の呼び手の結線も未決（TODO(#5685)）。待ち行列の上限は未決で、数値を置かない。
 //!
 //! 状態: 名前・形は仮称で人の確認待ち。`probe` は具象の型の固有のメソッドで、trait には置かない（dyn 互換を保つため）。
 
-use std::sync::RwLock;
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, RwLock};
 use std::time::Duration;
 
 use super::timing::StatusTiming;
 use super::{
-    AppliedVersion, AuthStatus, AuthStatusObserver, DbState, InstanceId, IssuanceHalt,
-    PendingNotices, RevocationGeneration, RevocationState, SnapshotAge, StatusSnapshot,
+    AppliedVersion, AuthStatus, AuthStatusObserver, DbState, HaltEvent, HaltEventDetail,
+    HaltEventKind, HaltReason, HaltedOperations, InstanceId, IssuanceHalt, PendingNotices,
+    RevocationGeneration, RevocationState, SnapshotAge, StatusSnapshot,
 };
+use crate::auth_event_sink::{AuthEventSink, SinkError};
 use crate::ports::{Clock, Rng, RngError};
 
 /// 状態の口の失敗の種別。欄・文字列・原因を持たない（`SECR-23`）。期限は組込み先が持ち、超えたら `Timeout`。
@@ -47,13 +55,78 @@ pub(crate) trait StatusSource: Send + Sync {
     ) -> impl Future<Output = Result<(RevocationGeneration, AppliedVersion), StatusSourceError>> + Send;
 }
 
+/// 停止の状態と未配送のイベント。1 つのロックで持ち、状態の書き換え・採番・待ち行列への追加を 1 回で行う。
+struct HaltBook {
+    halt: IssuanceHalt,
+    /// 次に使う連番。尽きたら `None`（同じ値を使い回さない）。
+    next_sequence: Option<u64>,
+    outbox: VecDeque<HaltEvent>,
+}
+
+impl HaltBook {
+    fn push(
+        &mut self,
+        instance_id: InstanceId,
+        kind: HaltEventKind,
+        at_ms: i64,
+        reason: HaltReason,
+        operations: HaltedOperations,
+    ) -> bool {
+        let Some(sequence) = self.next_sequence else {
+            return false;
+        };
+        self.next_sequence = sequence.checked_add(1);
+        let detail = HaltEventDetail::new(instance_id, sequence, at_ms, reason, operations);
+        self.outbox.push_back(HaltEvent { kind, detail });
+        true
+    }
+}
+
+/// 遷移の口が起こした遷移。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub(crate) enum HaltTransition {
+    /// 同じ状態の繰り返し。イベントを作らない。
+    Unchanged,
+    Started,
+    Ended,
+    /// 停止中に理由か操作が変わった（終了と開始を続けて作る）。
+    Changed,
+}
+
+/// 遷移の口の結果。送出の失敗を握りつぶさず返す（`HOST-12`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub(crate) struct HaltReport {
+    transition: HaltTransition,
+    delivery: Result<(), SinkError>,
+    sequence_exhausted: bool,
+}
+
+impl HaltReport {
+    pub(crate) const fn transition(&self) -> HaltTransition {
+        self.transition
+    }
+
+    /// 待ち行列を送り切れたか。失敗なら残りは次の `probe` で再送する。
+    pub(crate) const fn delivery(&self) -> Result<(), SinkError> {
+        self.delivery
+    }
+
+    /// 連番が尽きて、イベントを作れなかった。状態は書き換えてある。
+    pub(crate) const fn sequence_exhausted(&self) -> bool {
+        self.sequence_exhausted
+    }
+}
+
 /// `probe` で写しを作り `observe` で読む観測器。写しを書く経路は `probe` だけ。
-pub(crate) struct SnapshotObserver<S, C> {
+pub(crate) struct SnapshotObserver<S, C, K> {
     source: S,
     clock: C,
+    sink: K,
     instance_id: InstanceId,
-    // TODO(#5685): 停止の状態の書き手は未決。今は作るときに受けた値を返すだけ。
-    halt: IssuanceHalt,
+    // TODO(#5685): 停止の状態の書き手（判定の呼び手）は未決。遷移の口は `report_halted`・`report_running`。
+    book: Mutex<HaltBook>,
     // 検査済みの設定から受ける（`timing.rs`。`RVPG-62` (5)）。
     max_age: Duration,
     snapshot: RwLock<Option<StatusSnapshot>>,
@@ -77,8 +150,10 @@ impl Drop for ProbeGuard<'_> {
     }
 }
 
-impl<S: StatusSource, C: Clock> SnapshotObserver<S, C> {
+impl<S: StatusSource, C: Clock, K: AuthEventSink> SnapshotObserver<S, C, K> {
     /// インスタンス ID を `rng` で採る。失敗時は値を作らずそのまま返す（`HOST-2`）。
+    ///
+    /// 初期値が `Halted` なら開始のイベント（連番 1）を待ち行列に積む。送るのは最初の `probe` か遷移の口。
     ///
     /// `timing` は検査を通した周期と有効期間で、既定値を持たず必ず受ける（`RVPG-62` (5)）。
     ///
@@ -90,13 +165,35 @@ impl<S: StatusSource, C: Clock> SnapshotObserver<S, C> {
         clock: C,
         rng: &dyn Rng,
         halt: IssuanceHalt,
+        sink: K,
         timing: StatusTiming,
     ) -> Result<Self, RngError> {
+        let instance_id = InstanceId::generate(rng)?;
+        let mut book = HaltBook {
+            halt: halt.clone(),
+            next_sequence: Some(1),
+            outbox: VecDeque::new(),
+        };
+        if let IssuanceHalt::Halted {
+            started_at_ms,
+            reason,
+            operations,
+        } = halt
+        {
+            book.push(
+                instance_id,
+                HaltEventKind::Started,
+                started_at_ms,
+                reason,
+                operations,
+            );
+        }
         Ok(Self {
             source,
             clock,
-            instance_id: InstanceId::generate(rng)?,
-            halt,
+            sink,
+            instance_id,
+            book: Mutex::new(book),
             max_age: timing.max_age(),
             snapshot: RwLock::new(None),
             probing: AtomicBool::new(false),
@@ -146,12 +243,128 @@ impl<S: StatusSource, C: Clock> SnapshotObserver<S, C> {
             .snapshot
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(snapshot);
+        // 後続のイベントが無くても、残りを再送する（`AVLB-39` (2)）。失敗は残して次の `probe` へ。
+        let _ = self.flush_halt_events().await;
         ProbeOutcome::Ran
+    }
+
+    fn lock_book(&self) -> MutexGuard<'_, HaltBook> {
+        self.book
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// 停止に入った（または理由・操作が変わった）と報告する。判定は呼び手が行い、ここは遷移を記録して送る。
+    pub(crate) async fn report_halted(
+        &self,
+        reason: HaltReason,
+        operations: HaltedOperations,
+    ) -> HaltReport {
+        let now = self.clock.now();
+        let (transition, exhausted) = {
+            let mut book = self.lock_book();
+            let id = self.instance_id;
+            match book.halt.clone() {
+                IssuanceHalt::Halted {
+                    reason: r,
+                    operations: o,
+                    ..
+                } if r == reason && o == operations => (HaltTransition::Unchanged, false),
+                old => {
+                    let mut ok = true;
+                    let transition = if let IssuanceHalt::Halted {
+                        reason: r,
+                        operations: o,
+                        ..
+                    } = old
+                    {
+                        ok &= book.push(id, HaltEventKind::Ended, now, r, o);
+                        HaltTransition::Changed
+                    } else {
+                        HaltTransition::Started
+                    };
+                    ok &= book.push(id, HaltEventKind::Started, now, reason, operations.clone());
+                    book.halt = IssuanceHalt::Halted {
+                        started_at_ms: now,
+                        reason,
+                        operations,
+                    };
+                    (transition, !ok)
+                }
+            }
+        };
+        self.finish(transition, exhausted).await
+    }
+
+    /// 再開したと報告する。
+    pub(crate) async fn report_running(&self) -> HaltReport {
+        let now = self.clock.now();
+        let (transition, exhausted) = {
+            let mut book = self.lock_book();
+            let id = self.instance_id;
+            match book.halt.clone() {
+                IssuanceHalt::Running => (HaltTransition::Unchanged, false),
+                IssuanceHalt::Halted {
+                    reason, operations, ..
+                } => {
+                    let ok = book.push(id, HaltEventKind::Ended, now, reason, operations);
+                    book.halt = IssuanceHalt::Running;
+                    (HaltTransition::Ended, !ok)
+                }
+            }
+        };
+        self.finish(transition, exhausted).await
+    }
+
+    async fn finish(&self, transition: HaltTransition, sequence_exhausted: bool) -> HaltReport {
+        HaltReport {
+            transition,
+            delivery: self.flush_halt_events().await,
+            sequence_exhausted,
+        }
+    }
+
+    /// 待ち行列を先頭から送る。取り除くのは `Ok` の後で、連番が同じときだけ。失敗したら後続も残して止める。
+    /// future を落とされても、同時に 2 つ走っても欠落しない（二重の送出は受け手が除く）。
+    async fn flush_halt_events(&self) -> Result<(), SinkError> {
+        loop {
+            let head = self.lock_book().outbox.front().cloned();
+            let Some(head) = head else {
+                return Ok(());
+            };
+            // ロックは `.await` の前に離している（`HOST-25`）。
+            self.sink.record(head.to_auth_event()).await?;
+            let mut book = self.lock_book();
+            if book
+                .outbox
+                .front()
+                .is_some_and(|f| f.detail.sequence() == head.detail.sequence())
+            {
+                book.outbox.pop_front();
+            }
+        }
+    }
+
+    /// 未配送のイベントの件数。
+    pub(crate) fn undelivered_halt_events(&self) -> usize {
+        self.lock_book().outbox.len()
     }
 }
 
 #[cfg(test)]
-impl<S, C> SnapshotObserver<S, C> {
+impl<S, C, K> SnapshotObserver<S, C, K> {
+    /// 試験から連番の次の値を差し替える口。
+    pub(super) fn set_next_sequence(&self, next: Option<u64>) {
+        self.book
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .next_sequence = next;
+    }
+
+    pub(super) fn sink(&self) -> &K {
+        &self.sink
+    }
+
     /// 試験から写しのロックを毒化させるための口。
     pub(super) fn snapshot_lock(&self) -> &RwLock<Option<StatusSnapshot>> {
         &self.snapshot
@@ -162,7 +375,17 @@ impl<S, C> SnapshotObserver<S, C> {
     }
 }
 
-impl<S: StatusSource, C: Clock> AuthStatusObserver for SnapshotObserver<S, C> {
+impl<S, C, K> SnapshotObserver<S, C, K> {
+    fn halt(&self) -> IssuanceHalt {
+        self.book
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .halt
+            .clone()
+    }
+}
+
+impl<S: StatusSource, C: Clock, K: AuthEventSink> AuthStatusObserver for SnapshotObserver<S, C, K> {
     /// 古さが有効期間を超えたら 3 欄を不明にする。内側とちょうどは写しの値を返す（`RVPG-62` (4)）。
     ///
     /// 時計が写しの時刻より前を指すとき（`Clock` の契約違反）は古さを計れないので、同じく不明にする。
@@ -173,7 +396,7 @@ impl<S: StatusSource, C: Clock> AuthStatusObserver for SnapshotObserver<S, C> {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(snapshot) = snapshot else {
-            return AuthStatus::before_first_probe(self.instance_id, self.halt.clone());
+            return AuthStatus::before_first_probe(self.instance_id, self.halt());
         };
         // 写しを読んだ後に時刻を読む（先に読むと間に書かれた写しより前の時刻になりうる）。
         // i128 の厳密な差分にする（飽和させず、負は try_from の Err で不明に落ちる）。
@@ -203,7 +426,7 @@ impl<S: StatusSource, C: Clock> AuthStatusObserver for SnapshotObserver<S, C> {
             pending,
             revocation,
             age,
-            self.halt.clone(),
+            self.halt(),
             self.instance_id,
         )
     }

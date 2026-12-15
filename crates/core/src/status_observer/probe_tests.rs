@@ -11,6 +11,7 @@ use super::probe::{ProbeOutcome, SnapshotObserver, StatusSource, StatusSourceErr
 use super::timing::test_timing;
 use super::*;
 use super::{HaltReason, HaltedOperation, HaltedOperations};
+use crate::auth_event_sink::fake::{FakeAuthEventSink, Injected};
 use crate::ports::fixed::FixedRng;
 use crate::ports::{Clock, Rng, RngError};
 
@@ -134,7 +135,7 @@ impl Clock for Arc<StepClock> {
     }
 }
 
-type Observer = SnapshotObserver<FakeSource, Arc<StepClock>>;
+type Observer = SnapshotObserver<FakeSource, Arc<StepClock>, FakeAuthEventSink>;
 
 fn build_with(
     plan: Plan,
@@ -151,6 +152,7 @@ fn build_with(
         Arc::clone(&clock),
         &FixedRng::new(1),
         halt,
+        FakeAuthEventSink::always(Injected::Accept),
         test_timing(TEST_INTERVAL, TEST_MAX_AGE),
     )
     .expect("fixed rng does not fail");
@@ -321,6 +323,7 @@ fn avlb39_new_propagates_rng_error() {
         clock,
         &FailingRng,
         IssuanceHalt::Running,
+        FakeAuthEventSink::always(Injected::Accept),
         test_timing(TEST_INTERVAL, TEST_MAX_AGE),
     );
     assert!(matches!(r, Err(RngError::Timeout)));
@@ -449,7 +452,7 @@ impl StatusSource for GatedSource {
 }
 
 struct Gated {
-    observer: SnapshotObserver<GatedSource, Arc<StepClock>>,
+    observer: SnapshotObserver<GatedSource, Arc<StepClock>, FakeAuthEventSink>,
     gate: Arc<AtomicBool>,
     panic_on_check: Arc<AtomicBool>,
     gauge: Arc<Gauge>,
@@ -471,6 +474,7 @@ fn build_gated(open: bool, spins: u32) -> Gated {
         clock,
         &FixedRng::new(1),
         IssuanceHalt::Running,
+        FakeAuthEventSink::always(Injected::Accept),
         test_timing(TEST_INTERVAL, TEST_MAX_AGE),
     )
     .expect("fixed rng does not fail");
@@ -585,6 +589,7 @@ fn build_aged(max_age: Duration) -> (Observer, Arc<Calls>, Arc<StepClock>) {
         Arc::clone(&clock),
         &FixedRng::new(1),
         IssuanceHalt::Running,
+        FakeAuthEventSink::always(Injected::Accept),
         test_timing(interval_for(max_age), max_age),
     )
     .expect("fixed rng does not fail");
