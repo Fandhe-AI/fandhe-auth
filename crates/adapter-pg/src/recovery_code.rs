@@ -249,6 +249,13 @@ async fn revoke_statements(
     revoked_from_rows(rows, n)
 }
 
+fn reject_empty_reissue(codes: usize) -> Result<(), StoreError> {
+    if codes == 0 {
+        return Err(StoreError::Unknown);
+    }
+    Ok(())
+}
+
 async fn reissue_statements(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     principal: &[u8],
@@ -343,6 +350,8 @@ impl RecoveryCodeStore for PgRecoveryCodeStore {
         let names = record_names(records.iter());
         async move {
             let names = names.ok_or(StoreError::Unknown)?;
+            // AUDB-28: 挿入するコードが 0 件なら、旧コードの失効より前に DB へ触れず拒否する
+            reject_empty_reissue(ids.len())?;
             let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
             let r = reissue_statements(&mut tx, &principal, at_ms, ids, hashes, names).await;
             finish(tx, r).await
@@ -388,6 +397,12 @@ mod tests {
             SecretString::new(secret.to_owned()),
         )
         .expect("code")
+    }
+
+    #[test]
+    fn empty_reissue_is_rejected() {
+        assert!(matches!(reject_empty_reissue(0), Err(StoreError::Unknown)));
+        assert!(reject_empty_reissue(1).is_ok());
     }
 
     #[test]
