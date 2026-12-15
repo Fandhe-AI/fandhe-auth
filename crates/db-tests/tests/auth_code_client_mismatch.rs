@@ -3,7 +3,7 @@
 
 use fandhe_auth_core::db_contract::{
     AuthCodeBinding, AuthCodeGrant, AuthCodeStore, AuthCodeValue, IssuedTokenSet, NewAuthCode,
-    Rejection, SessionId, StoreError,
+    Recorded, Rejection, SessionId, StoreError,
 };
 use fandhe_auth_db_tests::contract::{
     self,
@@ -105,7 +105,7 @@ impl AuthCodeStore for Fake {
         code: &AuthCodeValue,
         presented: &AuthCodeBinding,
         _now_ms: i64,
-        _issued: &IssuedTokenSet,
+        _issued: Recorded<&IssuedTokenSet>,
     ) -> impl Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
         let mut entries = self.entries.lock().expect("lock");
         let used = Err(StoreError::Rejected(Rejection::AlreadyConsumed));

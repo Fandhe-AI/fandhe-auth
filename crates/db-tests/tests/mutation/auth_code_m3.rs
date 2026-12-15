@@ -9,13 +9,13 @@ use super::frame::{Detection, Mutant, MutationSummary, Shape, run_mutant};
 use super::{block_on, yield_once};
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeBinding, AuthCodeGrant, AuthCodeGrantId, AuthCodeStore, AuthCodeValue,
-    IssuedTokenSet, NewAuthCode, Recorded, Rejection, SessionId, SessionOriginRevocation,
-    SessionRevocation, SessionStore, StoreError,
+    ChangeKind, IssuedTokenSet, NewAuthCode, Recorded, Rejection, SessionId,
+    SessionOriginRevocation, SessionRevocation, SessionStore, StoreError,
 };
 use fandhe_auth_db_tests::contract::{
     auth_code::{
         AuthCodeIssuedReadBack, AuthCodePausedExchange, ExchangePause, IssuedCounts, binding_for,
-        cases, session_validity_cases, test_grant,
+        cases, recorded_issued, session_validity_cases, test_grant,
     },
     session::SessionExpirySeed,
 };
@@ -240,8 +240,17 @@ impl AuthCodeStore for Sim {
         code: &AuthCodeValue,
         presented: &AuthCodeBinding,
         now_ms: i64,
-        _issued: &IssuedTokenSet,
+        issued: Recorded<&IssuedTokenSet>,
     ) -> Result<AuthCodeGrant, StoreError> {
+        let (_, records) = issued.into_parts();
+        let ok = records.iter().any(|r| r.kind() == ChangeKind::Issuance)
+            && records.iter().any(|r| r.kind() == ChangeKind::Revocation)
+            && records
+                .iter()
+                .all(|r| matches!(r.kind(), ChangeKind::Issuance | ChangeKind::Revocation));
+        if !ok {
+            return Err(StoreError::Unknown);
+        }
         if self.mode == Mode::SeparateSessionRead {
             let invalid = self.read_session_invalid(code, now_ms).await;
             self.after_read(code, presented, now_ms, invalid).await
@@ -257,7 +266,7 @@ impl AuthCodePausedExchange for Sim {
         code: &AuthCodeValue,
         presented: &AuthCodeBinding,
         now_ms: i64,
-        _issued: &IssuedTokenSet,
+        _issued: Recorded<&IssuedTokenSet>,
         pause: &ExchangePause,
     ) -> Result<AuthCodeGrant, StoreError> {
         // 条件の読み（1 往復）。M3-3 はこの読みを持ち越す。
@@ -434,14 +443,14 @@ fn m3_3() -> Sim {
     Sim::new(Mode::SeparateSessionRead)
 }
 
-/// [0] 同時交換、[1] 再提示、[2] 失効の後の交換、[3] 書き込みの直前で止めて失効。
+/// [0] 同時交換、[1] 再提示、[2] 記録の種別の欠落・未知、[3] 失効の後の交換、[4] 書き込みの直前で止めて失効。
 fn table() -> Vec<Case<Sim>> {
     let mut v = cases::<Sim>();
     v.extend(session_validity_cases::<Sim>());
     v
 }
 
-/// 止める試験（[3]）を含まない表。
+/// 止める試験（[4]）を含まない表。
 fn table_without_pause() -> Vec<Case<Sim>> {
     let mut v = cases::<Sim>();
     v.extend(session_validity_cases::<Sim>().into_iter().take(1));
@@ -468,7 +477,7 @@ fn detect(m: &Mutant, make: fn() -> Sim) -> Detection {
 #[test]
 fn conditional_passes_all_cases_and_is_undetected_as_mutant() {
     let r = run_table("conditional", conditional);
-    assert_eq!((r.executed(), r.failed()), (4, 0));
+    assert_eq!((r.executed(), r.failed()), (5, 0));
     let d = block_on(run_mutant(
         ("conditional", conditional, &table()),
         (&M3_3, conditional, &table()),
@@ -491,8 +500,8 @@ fn m3_2_is_detected() {
 #[test]
 fn m3_3_is_detected_only_by_the_paused_case() {
     assert!(matches!(detect(&M3_3, m3_3), Detection::Detected { .. }));
-    // 同時交換・再提示・失効の後の交換は合格し、止めて失効させる [3] だけが落ちる。
-    assert_eq!(failed_positions(&run_table("m3-3", m3_3)), vec![3]);
+    // 同時交換・再提示・失効の後の交換は合格し、止めて失効させる [4] だけが落ちる。
+    assert_eq!(failed_positions(&run_table("m3-3", m3_3)), vec![4]);
 }
 
 #[test]
@@ -549,10 +558,10 @@ fn serial(make: fn() -> Sim) -> (bool, Result<AuthCodeGrant, StoreError>, Issued
         );
         s.issue_auth_code(&new).await.unwrap();
         let first = s
-            .exchange_auth_code(&code, &presented, NOW, &issued(0))
+            .exchange_auth_code(&code, &presented, NOW, recorded_issued(&issued(0)))
             .await;
         let replay = s
-            .exchange_auth_code(&code, &presented, NOW, &issued(1))
+            .exchange_auth_code(&code, &presented, NOW, recorded_issued(&issued(1)))
             .await;
         let counts = s.count_issued(&code).await.unwrap();
         (matches!(first, Ok(g) if g == grant), replay, counts)

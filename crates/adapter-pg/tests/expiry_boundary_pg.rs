@@ -49,7 +49,7 @@ impl AuthCodeStore for CodeStore {
         code: &AuthCodeValue,
         presented: &AuthCodeBinding,
         now_ms: i64,
-        issued: &IssuedTokenSet,
+        issued: Recorded<&IssuedTokenSet>,
     ) -> impl Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
         self.codes
             .exchange_auth_code(code, presented, now_ms, issued)

@@ -70,7 +70,7 @@
 //!     fn issue_auth_code(&self, _: &NewAuthCode) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
-//!     fn exchange_auth_code(&self, _: &AuthCodeValue, _: &AuthCodeBinding, _: i64, _: &IssuedTokenSet) -> impl std::future::Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
+//!     fn exchange_auth_code(&self, _: &AuthCodeValue, _: &AuthCodeBinding, _: i64, _: Recorded<&IssuedTokenSet>) -> impl std::future::Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
 //! }
