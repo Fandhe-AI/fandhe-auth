@@ -108,7 +108,7 @@ impl PgCredentialStore {
     }
 
     /// ハンドルを 1 件入れる。試験の準備専用で、契約の操作ではない
-    /// （ハンドルを書き込む契約の操作は未決。#831 で扱う）。
+    /// （ハンドルを書き込む契約の操作は未決で、一連の試験の準備に使う。TODO(TASK-620)）。
     pub async fn seed_handle(
         &self,
         handle: &PrincipalHandle,
