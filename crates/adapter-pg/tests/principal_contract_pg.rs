@@ -1,5 +1,7 @@
 //! 連絡先の一意の契約ケースを PostgreSQL 参照実装に流す（TASK-610 6/8。AUDB-49）。Docker が要るので `#[ignore]`。
 //! 参照実装での合格は組込み先の合格にも `AUDB-49` の確定にも数えない（ACPT-7）。
+//! 受け入れ条件「連絡先が一意である」（#840）の分で、範囲外ではない。流す `contract::principal`・`PgPrincipalStore`・
+//! `install_principal_schema` は main に既にあり、この変更はテストの追加だけである。
 
 use fandhe_auth_adapter_pg::{PgPrincipalStore, install_principal_schema};
 use fandhe_auth_core::db_contract::{
