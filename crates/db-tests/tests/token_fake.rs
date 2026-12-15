@@ -1,6 +1,6 @@
 //! refresh の回転の契約ケース（AUDB-17）を、試験専用の偽の実装で確かめる（TASK-594 2/6）。
 //! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。値は保持せず、std のハッシュ値（試験専用で暗号用ではない）だけを持つ。
-//! 変異 M9-1 の本試験は #782。ここは表そのものの検知力の確認。
+//! 変異 M9-1・M10-1 の本試験は `mutation/token_m9_m10.rs`。ここは表そのものの検知力の確認。
 
 use fandhe_auth_core::db_contract::{
     NewRefresh, Recorded, RefreshJti, RefreshRotation, RefreshRotationOutcome, Rejection,

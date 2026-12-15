@@ -1,7 +1,7 @@
 //! TASK-594 1/6: refresh の回転の操作が crate の外から実装・呼び出せる（AUDB-17・AUDB-18）。
 //!
 //! 〔モック〕。契約の形が使えることの確認だけで、AUDB-17・AUDB-18 の充足の根拠にならない。
-//! 失敗の注入・連鎖・変異は #779〜#782。
+//! 失敗の注入・連鎖は db-tests の契約の表、変異は `crates/db-tests/tests/mutation/token_m9_m10.rs`。
 
 use std::future::Future;
 use std::hash::{BuildHasher, Hasher};
