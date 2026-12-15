@@ -32,7 +32,7 @@ fn sid(label: &str) -> SessionId {
 }
 
 struct Row {
-    label: String,
+    label: SessionId,
     principal: u8,
     clients: usize,
     expires_at_ms: i64,
@@ -50,7 +50,7 @@ struct Model {
 impl Model {
     fn add(&self, label: &str, principal: u8, clients: usize, expires_at_ms: i64) {
         self.rows.lock().unwrap().push(Row {
-            label: label.to_owned(),
+            label: sid(label),
             principal,
             clients,
             expires_at_ms,
@@ -126,7 +126,7 @@ impl SessionStore for Model {
             })
             .map(|r| {
                 // 照合は行の中で行い、現在のセッションの値は返さない。
-                let is_current = current.is_some_and(|c| c.expose() == r.label);
+                let is_current = current.is_some_and(|c| c.expose() == r.label.expose());
                 PrincipalSessionSummary::new(1, 2, 3, r.expires_at_ms, is_current)
             })
             .collect();
@@ -178,7 +178,10 @@ impl RevocationStore for Model {
         }
         let mut notices = 0;
         for r in rows.iter_mut().filter(|r| r.principal == who && !r.revoked) {
-            if change.keep_session().is_some_and(|k| k.expose() == r.label) {
+            if change
+                .keep_session()
+                .is_some_and(|k| k.expose() == r.label.expose())
+            {
                 continue;
             }
             r.revoked = true;

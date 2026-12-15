@@ -360,7 +360,7 @@ async fn principal_sessions_revoke_and_list() {
             .is_empty()
     );
 
-    // 他の本人の keep では守られず、本人 B の行は変わらない。失効は未失効の 3 件（期限切れも未失効）の
+    // 本人 B の行は変わらない。失効は未失効の 3 件（期限切れも未失効）の
     // うち keep 以外で、通知はクライアントごと。
     assert_eq!(
         store
