@@ -1,13 +1,15 @@
 //! 認可コードの発行の PostgreSQL 参照実装の確認（TASK-589 2/8。AUDB-10・AUDB-11）。Docker が要るので `#[ignore]`。
-//! 参照実装での合格で、組込み先の実装の合格に数えない（ACPT-7）。交換は #770・#771、契約テストは #772・#773。
+//! 参照実装での合格で、組込み先の実装の合格に数えない（ACPT-7）。交換は同ファイルの exchange_*（#770）、発行物の保存と再提示の失効は #771、契約テストは #772・#773。
 
 mod common;
 
 use common::{rand_secret, sha256};
-use fandhe_auth_adapter_pg::{PgAuthCodeStore, install_auth_code_schema};
+use fandhe_auth_adapter_pg::{
+    PgAuthCodeStore, PgSessionStore, install_auth_code_schema, install_session_schema,
+};
 use fandhe_auth_core::db_contract::{
-    AccessTokenJti, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, IssuedTokenSet, NewAuthCode,
-    Rejection, SessionId, StoreError,
+    AccessTokenJti, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, ChangeKind, IssuedTokenSet,
+    NewAuthCode, Recorded, Rejection, SessionId, SessionRevocation, SessionStore, StoreError,
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use fandhe_auth_secret::SecretString;
@@ -150,36 +152,193 @@ async fn auth_code_is_issued_hashed_and_never_overwritten() {
         );
     }
 
-    // (f) 交換は #770・#771 まで仮置きで、失敗を返しどの行も変えない（TODO(TASK-589)）。
-    let unconsumed: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM auth_codes WHERE consumed = FALSE")
-            .fetch_one(&pool)
-            .await
-            .expect("count");
-    let issued = IssuedTokenSet::new(
-        SecretString::new(rand_secret()),
-        AccessTokenJti::new(vec![7; 16]).expect("jti"),
-        10_000,
-        10_000,
-    )
-    .expect("issued");
-    let value = AuthCodeValue::new(SecretString::new(rand_secret())).expect("value");
-    assert_eq!(
-        store.exchange_auth_code(&value, 1, &issued).await,
-        Err(StoreError::Unknown)
-    );
-    let after: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_codes WHERE consumed = FALSE")
-        .fetch_one(&pool)
-        .await
-        .expect("count");
-    assert_eq!(after, unconsumed);
+    // 交換は別の試験（exchange_*）で確かめる。
 
-    // (g) 誤りの Debug にコードやセッションの値は出ない。
+    // (f) 誤りの Debug にコードやセッションの値は出ない。
     let dbg = format!(
         "{:?}",
         store.issue_auth_code(&new_code(&c1, 1, &s1, 1)).await
     );
     assert!(!dbg.contains(&c1) && !dbg.contains(&s1));
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+fn issued() -> IssuedTokenSet {
+    IssuedTokenSet::new(
+        SecretString::new(rand_secret()),
+        AccessTokenJti::new(vec![7; 16]).expect("jti"),
+        10_000,
+        10_000,
+    )
+    .expect("issued")
+}
+
+fn value_of(s: &str) -> AuthCodeValue {
+    AuthCodeValue::new(SecretString::new(s.to_owned())).expect("value")
+}
+
+const CONSUMED: StoreError = StoreError::Rejected(Rejection::AlreadyConsumed);
+const EXPIRED: StoreError = StoreError::Rejected(Rejection::Expired);
+
+async fn consumed_of(pool: &sqlx::PgPool, code: &str) -> bool {
+    sqlx::query_scalar("SELECT consumed FROM auth_codes WHERE code_sha256 = $1")
+        .bind(sha256(code))
+        .fetch_one(pool)
+        .await
+        .expect("consumed")
+}
+
+/// 交換の確認（TASK-589 3/8。AUDB-10・AUDB-11・AUDB-16）。参照実装での合格で、組込み先の合格に数えず確定にしない（ACPT-7）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn exchange_is_once_only_and_requires_a_live_session() {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
+        .max_connections(16)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_session_schema(&pool).await.expect("sessions");
+    install_auth_code_schema(&pool).await.expect("codes");
+    let store = PgAuthCodeStore::new(pool.clone());
+    let sessions = PgSessionStore::new(pool.clone());
+    let seed = async |exp: i64| {
+        let s = rand_secret();
+        sessions
+            .seed_session(&SessionId::new(s.clone()).expect("session"), 100, 90, exp)
+            .await
+            .expect("seed");
+        s
+    };
+
+    // (a) 有効なセッションのコードは交換でき、付与が返り、行は消費済みになる。
+    let sess = seed(10_000).await;
+    let c = rand_secret();
+    assert_eq!(
+        store.issue_auth_code(&new_code(&c, 5, &sess, 5_000)).await,
+        Ok(())
+    );
+    let got = store
+        .exchange_auth_code(&value_of(&c), 1_000, &issued())
+        .await;
+    assert_eq!(got.expect("exchanged").as_bytes(), &[5u8; 16][..]);
+    assert!(consumed_of(&pool, &c).await);
+
+    // (f) 消費済みの再提示は拒否（失効は #771）。
+    assert_eq!(
+        store
+            .exchange_auth_code(&value_of(&c), 1_001, &issued())
+            .await
+            .err(),
+        Some(CONSUMED)
+    );
+
+    // (b) 同じコードの同時交換は成功がちょうど 1 件（AUDB-10）。
+    for _ in 0..10 {
+        let c = rand_secret();
+        assert_eq!(
+            store.issue_auth_code(&new_code(&c, 6, &sess, 5_000)).await,
+            Ok(())
+        );
+        let mut tasks = Vec::new();
+        for _ in 0..8 {
+            let st = PgAuthCodeStore::new(pool.clone());
+            let v = value_of(&c);
+            tasks.push(tokio::spawn(async move {
+                st.exchange_auth_code(&v, 1_000, &issued()).await.is_ok()
+            }));
+        }
+        let mut ok = 0;
+        for t in tasks {
+            ok += usize::from(t.await.expect("join"));
+        }
+        assert_eq!(ok, 1);
+        assert!(consumed_of(&pool, &c).await);
+    }
+
+    // (c) 失効したセッションのコードは成功 0 件で、行は未消費のまま（AUDB-11）。
+    let sess2 = seed(10_000).await;
+    let c2 = rand_secret();
+    assert_eq!(
+        store
+            .issue_auth_code(&new_code(&c2, 7, &sess2, 5_000))
+            .await,
+        Ok(())
+    );
+    let rec = Recorded::new(
+        SessionRevocation::new(SessionId::new(sess2.clone()).expect("session"), 500),
+        ChangeKind::Revocation,
+    );
+    assert_eq!(sessions.revoke_session(rec).await, Ok(()));
+    assert_eq!(
+        store
+            .exchange_auth_code(&value_of(&c2), 1_000, &issued())
+            .await
+            .err(),
+        Some(EXPIRED)
+    );
+    assert!(!consumed_of(&pool, &c2).await);
+
+    // (d) 期限ちょうどは期限切れ（セッション・コードの両方。AUDB-16）。行は未消費。
+    let sess3 = seed(2_000).await;
+    let c3 = rand_secret();
+    assert_eq!(
+        store
+            .issue_auth_code(&new_code(&c3, 8, &sess3, 5_000))
+            .await,
+        Ok(())
+    );
+    assert_eq!(
+        store
+            .exchange_auth_code(&value_of(&c3), 2_000, &issued())
+            .await
+            .err(),
+        Some(EXPIRED)
+    );
+    assert!(!consumed_of(&pool, &c3).await);
+    let c4 = rand_secret();
+    assert_eq!(
+        store.issue_auth_code(&new_code(&c4, 9, &sess, 3_000)).await,
+        Ok(())
+    );
+    assert_eq!(
+        store
+            .exchange_auth_code(&value_of(&c4), 3_000, &issued())
+            .await
+            .err(),
+        Some(EXPIRED)
+    );
+    assert!(!consumed_of(&pool, &c4).await);
+
+    // (e) 保存されていない値は拒否で、どの行も変わらない。
+    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_codes WHERE consumed = FALSE")
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(
+        store
+            .exchange_auth_code(&value_of(&rand_secret()), 1, &issued())
+            .await
+            .err(),
+        Some(CONSUMED)
+    );
+    let after: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_codes WHERE consumed = FALSE")
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(before, after);
 
     pool.close().await;
     running.stop().expect("stops");
