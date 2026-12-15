@@ -32,12 +32,28 @@ pub trait CredentialLifecycleSeed: Send + Sync {
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
 }
 
+/// 1 回の契約の操作を包む監視窓の種類。窓ごとに書いてよい保存先が違う（区切りは実装が持つ）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WatchWindow {
+    /// 読み取りだけの操作（一覧・ハンドルの引き当て）。書き込みは 0 件でなければならない。
+    ReadOnly,
+    /// credential の登録・カウンタの更新・命名。
+    CredentialWrite,
+    /// WebAuthn の state の発行・消費。
+    StateWrite,
+    /// credential の失効と、その通知の記録。
+    Revocation,
+}
+
 /// 書き込みの監視。保存先の区切りは実装が持つ（数え方は実装側の試験にある）。
 pub trait CredentialLifecycleWriteWatch: Send + Sync {
-    /// 以後の書き込みを数え始める。
-    fn begin_write_watch(&self) -> impl Future<Output = Result<(), StoreError>> + Send;
+    /// 以後の書き込みを、`window` の持ち物として数え始める。前の窓の記録は捨てる。
+    fn begin_write_watch(
+        &self,
+        window: WatchWindow,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
 
-    /// 監視を始めてから、呼んだ契約の操作の持ち物でない保存先への書き込みの件数。
+    /// 監視を始めてから、現在の窓の持ち物でない保存先への書き込みの件数。
     fn writes_outside_contract(&self) -> impl Future<Output = Result<u64, StoreError>> + Send;
 }
 
@@ -98,7 +114,7 @@ fn sorted(mut v: Vec<StoredCredential>) -> Vec<StoredCredential> {
     v
 }
 
-/// 一覧が期待の ID の集合と一致し、名前の有無とカウンタが期待どおりか。
+/// 一覧に載った credential_id を昇順に並べて返す（名前・カウンタは見ない）。
 fn listed_ids(list: &[StoredCredential]) -> Vec<Vec<u8>> {
     sorted(list.to_vec())
         .iter()
@@ -106,15 +122,49 @@ fn listed_ids(list: &[StoredCredential]) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// 1 回の操作を `window` の監視窓で包み、窓の外への書き込みが 0 件のときだけ結果を返す。
+///
+/// 操作は窓を開いた後に作る（実装が呼んだ時点で書き始めても窓の中に入れるため）。
+async fn watched<S: CredentialLifecycleWriteWatch, T, F: Future<Output = T>>(
+    store: &S,
+    window: WatchWindow,
+    op: impl FnOnce() -> F,
+) -> Result<T, String> {
+    store
+        .begin_write_watch(window)
+        .await
+        .map_err(|_| "stage watch-begin".to_owned())?;
+    let out = op().await;
+    let outside = store
+        .writes_outside_contract()
+        .await
+        .map_err(|_| "stage watch-count".to_owned())?;
+    if outside != 0 {
+        return Err(format!("writes outside window {window:?}: {outside}"));
+    }
+    Ok(out)
+}
+
 fn find<'a>(list: &'a [StoredCredential], id: &CredentialId) -> Option<&'a StoredCredential> {
     list.iter().find(|c| c.credential_id() == id)
 }
 
-async fn consume_ok<S: WebauthnStateStore>(store: &S, st: &WebauthnState) -> bool {
-    matches!(
-        store.consume_webauthn_state(st.id(), NOW_MS).await,
-        Ok(Some(_))
-    )
+async fn consume_ok<S: WebauthnStateStore + CredentialLifecycleWriteWatch>(
+    store: &S,
+    st: &WebauthnState,
+) -> Result<bool, String> {
+    let r = watched(store, WatchWindow::StateWrite, || {
+        store.consume_webauthn_state(st.id(), NOW_MS)
+    })
+    .await?;
+    Ok(matches!(r, Ok(Some(_))))
+}
+
+/// 1 回の契約の操作を窓で包んで流し、`StoreError` を返す形で結果を取り出す。窓の外への書き込みは `?` で不合格にする。
+macro_rules! w {
+    ($s:expr, $w:ident, $e:expr) => {
+        watched($s, WatchWindow::$w, || $e).await?
+    };
 }
 
 /// 一連の流れ。時刻は引数で渡す。どの段も `Retryable`・`Unknown`・想定と違う拒否は不合格にする（AUDB-6・AUDB-28・AUDB-30）。
@@ -133,25 +183,25 @@ fn lifecycle<
         let handle = PrincipalHandle::new("lifecycle-handle").ok_or("handle")?;
         let unknown_handle = PrincipalHandle::new("lifecycle-unknown").ok_or("handle")?;
 
-        // 0. 準備（契約の外）。監視は準備の後から。
+        // 0. 準備（契約の外）。監視は操作ごとの窓で、準備は窓の外。
         store
             .seed_principal_handle(&handle, &p)
             .await
             .map_err(|_| "stage seed".to_owned())?;
-        store
-            .begin_write_watch()
-            .await
-            .map_err(|_| "stage watch-begin".to_owned())?;
 
         // 1. 登録。
         let (s_reg, s_pending, s_login) = (state(1)?, state(2)?, state(3)?);
         stage(
-            store.issue_webauthn_state(&s_reg).await.is_ok(),
+            w!(store, StateWrite, store.issue_webauthn_state(&s_reg)).is_ok(),
             "issue-reg",
         )?;
-        stage(consume_ok(store, &s_reg).await, "consume-reg")?;
+        stage(consume_ok(store, &s_reg).await?, "consume-reg")?;
         stage(
-            is_already_consumed(&store.consume_webauthn_state(s_reg.id(), NOW_MS).await),
+            is_already_consumed(&w!(
+                store,
+                StateWrite,
+                store.consume_webauthn_state(s_reg.id(), NOW_MS)
+            )),
             "reconsume-reg",
         )?;
         for (who, id, name) in [
@@ -159,29 +209,30 @@ fn lifecycle<
             (&p, &c2, "reg-c2"),
             (&q, &c3, "reg-c3"),
         ] {
-            let r = store
-                .register_credential(&NewCredential::new(who.clone(), id.clone()))
-                .await;
+            let new = NewCredential::new(who.clone(), id.clone());
+            let r = w!(store, CredentialWrite, store.register_credential(&new));
             stage(r.is_ok(), name)?;
         }
 
         // 2. ログイン（応答の検証は契約の外）。
-        let found = store.find_principal_by_handle(&handle).await;
+        let found = w!(store, ReadOnly, store.find_principal_by_handle(&handle));
         stage(matches!(&found, Ok(Some(x)) if x == &p), "find-handle")?;
         stage(
             matches!(
-                store.find_principal_by_handle(&unknown_handle).await,
+                w!(
+                    store,
+                    ReadOnly,
+                    store.find_principal_by_handle(&unknown_handle)
+                ),
                 Ok(None)
             ),
             "find-unknown-handle",
         )?;
         stage(
-            store.issue_webauthn_state(&s_pending).await.is_ok(),
+            w!(store, StateWrite, store.issue_webauthn_state(&s_pending)).is_ok(),
             "issue-pending",
         )?;
-        let list = store
-            .list_credentials(&p)
-            .await
+        let list = w!(store, ReadOnly, store.list_credentials(&p))
             .map_err(|_| "stage list-p".to_owned())?;
         let mut want = vec![c1.as_bytes().to_vec(), c2.as_bytes().to_vec()];
         want.sort();
@@ -192,29 +243,39 @@ fn lifecycle<
             "list-p-initial",
         )?;
         stage(
-            store.issue_webauthn_state(&s_login).await.is_ok(),
+            w!(store, StateWrite, store.issue_webauthn_state(&s_login)).is_ok(),
             "issue-login",
         )?;
-        stage(consume_ok(store, &s_login).await, "consume-login")?;
+        stage(consume_ok(store, &s_login).await?, "consume-login")?;
         stage(
-            store.update_sign_count(&p, &c1, 5).await.is_ok(),
+            w!(store, CredentialWrite, store.update_sign_count(&p, &c1, 5)).is_ok(),
             "counter-advance",
         )?;
         stage(
-            is_already_consumed(&store.consume_webauthn_state(s_login.id(), NOW_MS).await),
+            is_already_consumed(&w!(
+                store,
+                StateWrite,
+                store.consume_webauthn_state(s_login.id(), NOW_MS)
+            )),
             "reconsume-login",
         )?;
         stage(
-            is_rejected(&store.update_sign_count(&p, &c1, 5).await),
+            is_rejected(&w!(
+                store,
+                CredentialWrite,
+                store.update_sign_count(&p, &c1, 5)
+            )),
             "counter-repeat",
         )?;
         stage(
-            is_rejected(&store.update_sign_count(&q, &c1, 9).await),
+            is_rejected(&w!(
+                store,
+                CredentialWrite,
+                store.update_sign_count(&q, &c1, 9)
+            )),
             "counter-other-principal",
         )?;
-        let list = store
-            .list_credentials(&p)
-            .await
+        let list = w!(store, ReadOnly, store.list_credentials(&p))
             .map_err(|_| "stage list-p2".to_owned())?;
         stage(
             find(&list, &c1).is_some_and(|c| c.sign_count() == 5),
@@ -222,9 +283,7 @@ fn lifecycle<
         )?;
 
         // 3. 一覧の分離。
-        let list_q = store
-            .list_credentials(&q)
-            .await
+        let list_q = w!(store, ReadOnly, store.list_credentials(&q))
             .map_err(|_| "stage list-q".to_owned())?;
         stage(
             listed_ids(&list_q) == vec![c3.as_bytes().to_vec()],
@@ -232,7 +291,7 @@ fn lifecycle<
         )?;
         let unknown = pid(9)?;
         stage(
-            matches!(store.list_credentials(&unknown).await, Ok(v) if v.is_empty()),
+            matches!(w!(store, ReadOnly, store.list_credentials(&unknown)), Ok(v) if v.is_empty()),
             "list-unknown",
         )?;
 
@@ -240,16 +299,23 @@ fn lifecycle<
         let name = CredentialName::new("lifecycle-name").ok_or("name")?;
         let other = CredentialName::new("lifecycle-other").ok_or("name")?;
         stage(
-            store.rename_credential(&p, &c2, &name).await.is_ok(),
+            w!(
+                store,
+                CredentialWrite,
+                store.rename_credential(&p, &c2, &name)
+            )
+            .is_ok(),
             "rename",
         )?;
         stage(
-            is_rejected(&store.rename_credential(&q, &c2, &other).await),
+            is_rejected(&w!(
+                store,
+                CredentialWrite,
+                store.rename_credential(&q, &c2, &other)
+            )),
             "rename-other-principal",
         )?;
-        let list = store
-            .list_credentials(&p)
-            .await
+        let list = w!(store, ReadOnly, store.list_credentials(&p))
             .map_err(|_| "stage list-p3".to_owned())?;
         stage(
             find(&list, &c2).is_some_and(|c| c.name().is_some_and(|n| n.as_str() == name.as_str())),
@@ -261,43 +327,41 @@ fn lifecycle<
         )?;
 
         // 5. 一覧・更新・命名が state を消費していない（AUDB-9）。
-        stage(consume_ok(store, &s_pending).await, "pending-consumable")?;
+        stage(consume_ok(store, &s_pending).await?, "pending-consumable")?;
         stage(
-            is_already_consumed(&store.consume_webauthn_state(s_pending.id(), NOW_MS).await),
+            is_already_consumed(&w!(
+                store,
+                StateWrite,
+                store.consume_webauthn_state(s_pending.id(), NOW_MS)
+            )),
             "pending-once",
         )?;
 
         // 6. 削除（失効）。
         // TODO(TASK-614): 最後の 1 つを守る削除。TODO(TASK-201): 失効後に一覧から外れる・更新を拒むのは契約の約束にない。
-        let revoke = |who: &PrincipalId, id: &CredentialId| {
-            store.revoke_credential_with_notice(Recorded::new(
-                CredentialRevocation::new(who.clone(), id.clone(), None, NOW_MS),
-                ChangeKind::Revocation,
-            ))
+        let revoke = async |who: &PrincipalId, id: &CredentialId| {
+            watched(store, WatchWindow::Revocation, || {
+                store.revoke_credential_with_notice(Recorded::new(
+                    CredentialRevocation::new(who.clone(), id.clone(), None, NOW_MS),
+                    ChangeKind::Revocation,
+                ))
+            })
+            .await
         };
-        stage(revoke(&p, &c2).await.is_ok(), "revoke")?;
-        stage(is_rejected(&revoke(&p, &c2).await), "revoke-twice")?;
+        stage(revoke(&p, &c2).await?.is_ok(), "revoke")?;
+        stage(is_rejected(&revoke(&p, &c2).await?), "revoke-twice")?;
         stage(
-            is_rejected(&revoke(&p, &c3).await),
+            is_rejected(&revoke(&p, &c3).await?),
             "revoke-other-principal",
         )?;
-        let list = store
-            .list_credentials(&p)
-            .await
+        let list = w!(store, ReadOnly, store.list_credentials(&p))
             .map_err(|_| "stage list-p4".to_owned())?;
         stage(
             find(&list, &c1).is_some_and(|c| c.sign_count() == 5),
             "kept-after-revoke",
         )?;
 
-        // 7. 契約の外への書き込みが 0 件。
-        let outside = store
-            .writes_outside_contract()
-            .await
-            .map_err(|_| "stage watch-count".to_owned())?;
-        if outside != 0 {
-            return Err(format!("writes outside contract: {outside}"));
-        }
+        // 契約の外への書き込みは、上の各操作の窓ごとに 0 件を確かめた（`watched`）。
         Ok(())
     })
 }

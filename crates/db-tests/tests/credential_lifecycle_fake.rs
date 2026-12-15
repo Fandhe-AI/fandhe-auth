@@ -9,7 +9,7 @@ use fandhe_auth_core::db_contract::{
     WebauthnStateStore,
 };
 use fandhe_auth_db_tests::contract::credential::lifecycle::{
-    CredentialLifecycleSeed, CredentialLifecycleWriteWatch, lifecycle_cases,
+    CredentialLifecycleSeed, CredentialLifecycleWriteWatch, WatchWindow, lifecycle_cases,
 };
 use fandhe_auth_db_tests::runner::run_cases;
 use std::collections::{HashMap, HashSet};
@@ -33,6 +33,8 @@ enum Fault {
     None,
     /// 名前の変更が契約の外の器にも書く。
     RenameWritesOutside,
+    /// 一覧が読み取り専用の窓の中で書き込む。
+    ListWrites,
     /// 一覧が未消費の state を消費済みにする。
     ListConsumesState,
     /// 一覧がほかの本人の credential を混ぜる。
@@ -108,6 +110,9 @@ impl CredentialStore for Fake {
             for (consumed, _) in g.states.values_mut() {
                 *consumed = true;
             }
+        }
+        if self.fault == Fault::ListWrites && g.watching {
+            g.outside += 1;
         }
         let mix = self.fault == Fault::ListMixesPrincipals;
         let out = g
@@ -288,7 +293,10 @@ impl CredentialLifecycleSeed for Fake {
 }
 
 impl CredentialLifecycleWriteWatch for Fake {
-    fn begin_write_watch(&self) -> impl Future<Output = Result<(), StoreError>> + Send {
+    fn begin_write_watch(
+        &self,
+        _window: WatchWindow,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let mut g = self.lock();
         g.watching = true;
         g.outside = 0;
@@ -331,4 +339,9 @@ fn list_mixing_principals_is_caught() {
 #[test]
 fn counter_ignoring_principal_is_caught() {
     assert_eq!(run(Fault::CounterIgnoresPrincipal), (1, 1));
+}
+
+#[test]
+fn write_in_a_read_only_window_is_caught() {
+    assert_eq!(run(Fault::ListWrites), (1, 1));
 }

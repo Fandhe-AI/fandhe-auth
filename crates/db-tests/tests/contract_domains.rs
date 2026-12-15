@@ -120,6 +120,7 @@ impl CredentialLifecycleSeed for Unit {
 impl CredentialLifecycleWriteWatch for Unit {
     fn begin_write_watch(
         &self,
+        _window: fandhe_auth_db_tests::contract::credential::lifecycle::WatchWindow,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
