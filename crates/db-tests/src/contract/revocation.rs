@@ -14,6 +14,7 @@ pub mod credential_delete;
 pub mod notice;
 pub mod principal_injection;
 pub mod principal_notice;
+pub mod principal_notice_only;
 pub mod principal_scope;
 
 use super::{StoreFuture, join_all};
