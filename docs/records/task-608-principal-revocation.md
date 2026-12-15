@@ -178,6 +178,28 @@ fn list_principal_sessions(
 
 この段の実行結果（〔モック〕・〔仮想〕。事実だけで、合否の判定ではない）: `cargo test -p fandhe-auth-core --test db_contract_principal_sessions` 6 件成功。`cargo test -p fandhe-auth-adapter-pg --test revocation_notice_pg -- --ignored`（Docker）2 件成功。
 
+## 3/8（#1478）本人の系列と登録
+
+1/8 の (A) のうち系列と登録を、コードにした。名前・形・結び付けはすべて仮置きで、人の確認待ち。`AUDB-47`・`RVPG-3`・`RVPG-4`・`AGCR-40` を確定にしない（`ACPT-7`）。この段は、系列の部分の結び付きが未決のため、本記録のいう完了に当たらない。
+
+足したもの:
+
+- 契約（`crates/core`）: 署名は変えず、`revoke_principal_with_notice` と `revoke_principal_sessions_with_notice` の義務を強めた（案 A1。破壊的変更）。前者は本人に属する refresh の系列の全件（失効済みのセッションに属する分を含む）を、後者は `keep_session` 以外のセッションに属する系列を、同じ操作で失効させ、`jti` の全件を記録する。`keep_session` の系列と登録の系列は後者では変えない。他の本人は変えない。
+- 契約テスト（`crates/db-tests` の `principal_scope`）: 本人 A・B の束で、A の系列・登録・セッションの全失効と B の不変、`keep_session` の扱い、持ち主が先に失効していても系列を取りこぼさないことを見る。系列の印は系列そのものを読む。結び付きは準備用 trait の実装が持ち、公開の型に入れない。偽の実装の陰性対照 4 つ（系列を失効させない・他の本人も失効させる・`keep` の系列も失効させる・失効済みの持ち主を飛ばす）で、当たるケースが不合格になる。
+- 参照実装（`crates/adapter-pg`）: 表 `refresh_lineage_owners`（系列はセッションか登録のどちらか 1 つに属する。(i) の形の仮置き）。系列の失効・`jti` の記録・系列ごと 1 件の通知（仮置き。節 4 の最終は 4/8）を、既存の失効と同じトランザクションで書く（既存の注入点の全部が巻き戻す。新しい注入点は足していない）。
+
+ロックの順の読み: 失効は「セッション → 登録 → 系列」、回転は「系列（共有ロック）→ refresh」で輪にならない。回転が先なら系列の更新はその commit を待ち、後の記録の文は新しい `jti` を拾う。失効が先なら回転は失効済みの系列を除いて拒否になる。
+
+対象外・限界:
+
+- 登録 1 件の失効の口（`revoke_agent_registration_with_notice`）の系列の義務は宣言のまま（`TASK-602`・`TASK-622`）。認証手段の口は 5/8、失敗の注入の追加は 6/8、通知だけが残る状態の確認は 7/8。
+- 認可コードの交換で出した最初の発行物（`auth_code_issued_tokens`）は別の表で、この段の対象外（`TASK-589`・`TASK-594`・`TASK-609`）。
+- (i) の形では、持ち主の無い系列（`PgTokenStore::seed_refresh` で作る系列）は本人へ辿れず、本人の失効で残る。(ii)・(iii) なら塞げる。決めるときの材料。
+
+未決の再掲（決める人はすべて利用者）: A1 と A2、系列と本人の結び付き（節 3）、系列の通知の数え方（節 4）。
+
+この段の実行結果（〔モック〕・〔仮想〕。事実だけで、合否の判定ではない）: `cargo test -p fandhe-auth-db-tests --test principal_scope_fake` 5 件成功。`cargo test -p fandhe-auth-adapter-pg --features fault-injection --test principal_scope_pg -- --ignored`（Docker）2 件成功。
+
 ## 実行の結果（事実。合否の判定ではない）
 
 - 1/8 の時点: 変更は本ファイルだけで、Rust のソースと `Cargo.toml` は変えていない。cargo の build・test・lint は対象外で未実行。2/8 以降は上の節のとおり。

@@ -17,12 +17,12 @@ use sqlx::PgPool;
 use crate::revocation::{OUTBOX_SCHEMA, new_id};
 
 /// 系列。失効の列は #780 で表の形を変えずに済むよう今から持つ。
-const LINEAGES_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS refresh_lineages (\
+pub(crate) const LINEAGES_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS refresh_lineages (\
     lineage_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, \
     revoked_at_ms bigint)";
 
 /// refresh。平文・可逆な形の列を持たない（SECR-1・SECR-4）。時刻は UTC ミリ秒の整数だけ（AUDB-16）。
-const TOKENS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS refresh_tokens (\
+pub(crate) const TOKENS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS refresh_tokens (\
     refresh_sha256 bytea NOT NULL CHECK (octet_length(refresh_sha256) = 32), \
     jti bytea NOT NULL CHECK (octet_length(jti) > 0), \
     lineage_id bigint NOT NULL REFERENCES refresh_lineages (lineage_id), \
@@ -32,14 +32,14 @@ const TOKENS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS refresh_tokens (\
     CONSTRAINT refresh_tokens_jti_key UNIQUE (jti))";
 
 /// 記録の観測用の表。文字列・秘密値の自由な欄を持たない（HOST-10・SECR-23）。
-const RECORDS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS refresh_change_records (\
+pub(crate) const RECORDS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS refresh_change_records (\
     lineage_id bigint NOT NULL REFERENCES refresh_lineages (lineage_id), \
     kind text NOT NULL CHECK (kind IN ('issuance', 'revocation')), \
     at_ms bigint NOT NULL, \
     jti bytea)";
 
 /// 系列と失効の通知の結び付け（仮置き）。系列 1 つにつき通知 1 件。宛先・内容の欄は持たない（HOST-10・SECR-23）。
-const NOTICE_TARGETS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS refresh_lineage_notice_targets (\
+pub(crate) const NOTICE_TARGETS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS refresh_lineage_notice_targets (\
     entry_id bytea PRIMARY KEY REFERENCES outbox_notices (entry_id), \
     lineage_id bigint NOT NULL UNIQUE REFERENCES refresh_lineages (lineage_id))";
 
@@ -122,6 +122,28 @@ impl PgTokenStore {
             }
         }
     }
+}
+
+/// 系列と最初の未消費の refresh を同じトランザクションに置き、系列 ID を返す。試験の準備専用（TASK-608 3/8）。
+pub(crate) async fn seed_lineage_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    first: &NewRefresh,
+) -> Result<i64, StoreError> {
+    let lineage: i64 = sqlx::query_scalar(INSERT_LINEAGE)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?;
+    let n = sqlx::query(INSERT_TOKEN)
+        .bind(refresh_sha256(first))
+        .bind(first.jti().as_bytes().to_vec())
+        .bind(lineage)
+        .bind(first.expires_at_ms())
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?
+        .rows_affected();
+    expect_one(n)?;
+    Ok(lineage)
 }
 
 async fn seed_statements(

@@ -2,7 +2,7 @@
 //!
 //! 失効 4 口は、失効の確定・`Recorded` の記録・outbox への通知を 1 つの明示トランザクションに置く（原子性の失敗注入は `tests/revocation_notice_contract_pg.rs`、変異 M13-1 は db-tests の `tests/mutation/revocation_notice_m13_1.rs`。PG に当てる全数は TASK-627）。
 //! 表の名前・ID の付け方・拒否の形・記録を 0 件の対象でも書くことは仮置きで、人の確認待ち。
-//! 系列（refresh・アクセストークンの `jti`）の失効は契約の操作が無く、満たしていない。
+//! 系列（refresh）の失効は本人単位の 2 口が持つ（TASK-608 3/8。持ち主の結び付けは仮置きの (i) の形で、決める人は利用者）。アクセストークンの `jti` は未充足。
 //! 配送・再送の実行は組込み先の担当で、ここでは作らない。
 
 use std::fmt;
@@ -10,14 +10,14 @@ use std::num::NonZeroU32;
 
 use fandhe_auth_core::db_contract::{
     AgentRegistrationId, AgentRegistrationRevocation, ChangeRecord, CredentialRevocation,
-    LeasedOutboxNotice, OutboxEntryId, OutboxJti, OutboxSenderId, PrincipalId, PrincipalRevocation,
-    PrincipalSessionsRevocation, Recorded, Rejection, RevocationStore, SessionId,
-    SessionRevocation, StoreError, outbox_lease_expires_at_ms,
+    LeasedOutboxNotice, NewRefresh, OutboxEntryId, OutboxJti, OutboxSenderId, PrincipalId,
+    PrincipalRevocation, PrincipalSessionsRevocation, Recorded, Rejection, RevocationStore,
+    SessionId, SessionRevocation, StoreError, outbox_lease_expires_at_ms,
 };
 use ring::rand::{SecureRandom, SystemRandom};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
-use crate::{credential, invitation, session};
+use crate::{credential, invitation, session, token};
 
 /// 表の定義。時刻は UTC ミリ秒の整数で、時刻の関数は使わない（AUDB-16・AUDB-36）。
 pub(crate) const OUTBOX_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS outbox_notices (\
@@ -76,6 +76,39 @@ const SCHEMA_NOTICE_TARGETS: &str = "CREATE TABLE IF NOT EXISTS revocation_notic
     agent_registration_id bytea NULL REFERENCES agent_registrations (registration_id), \
     client_id bytea NOT NULL CHECK (octet_length(client_id) > 0), \
     CHECK ((session_row_id IS NULL) <> (agent_registration_id IS NULL)))";
+
+/// 系列の持ち主（仮置き。TASK-608 3/8 の (i) の形。決める人は利用者）。系列はセッションか登録のどちらか 1 つに属し、
+/// 本人へはそれを経由して辿る。自由な文字列・秘密値の欄を持たない（HOST-10・SECR-23）。
+const SCHEMA_LINEAGE_OWNERS: &str = "CREATE TABLE IF NOT EXISTS refresh_lineage_owners (\
+    lineage_id bigint PRIMARY KEY REFERENCES refresh_lineages (lineage_id), \
+    session_row_id bigint NULL REFERENCES auth_sessions (row_id), \
+    agent_registration_id bytea NULL REFERENCES agent_registrations (registration_id), \
+    CHECK ((session_row_id IS NULL) <> (agent_registration_id IS NULL)))";
+
+/// 本人に属する未失効の系列の失効（本人の全セッションと登録の分。AUDB-47）。本人で絞った後にだけ対象を決める。
+const REVOKE_PRINCIPAL_LINEAGES: &str = "UPDATE refresh_lineages l SET revoked_at_ms = $2 \
+    FROM refresh_lineage_owners o \
+    WHERE o.lineage_id = l.lineage_id AND l.revoked_at_ms IS NULL AND (\
+    o.session_row_id IN (SELECT session_row_id FROM session_principals WHERE principal_id = $1) \
+    OR o.agent_registration_id IN (SELECT registration_id FROM agent_registrations WHERE principal_id = $1)) \
+    RETURNING l.lineage_id";
+/// `keep` のセッション以外の、本人のセッションに属する未失効の系列だけ（登録の系列は変えない）。
+const REVOKE_OTHER_SESSION_LINEAGES: &str = "UPDATE refresh_lineages l SET revoked_at_ms = $2 \
+    FROM refresh_lineage_owners o \
+    WHERE o.lineage_id = l.lineage_id AND l.revoked_at_ms IS NULL AND o.session_row_id IN (\
+    SELECT p.session_row_id FROM session_principals p JOIN auth_sessions s ON s.row_id = p.session_row_id \
+    WHERE p.principal_id = $1 AND ($3::bytea IS NULL OR s.session_id_sha256 <> $3::bytea)) \
+    RETURNING l.lineage_id";
+/// 失効した系列の jti の全件の記録（AUDB-18 と同じ単位）。
+const INSERT_LINEAGE_REVOCATION_RECORDS: &str = "INSERT INTO refresh_change_records \
+    (lineage_id, kind, at_ms, jti) \
+    SELECT lineage_id, 'revocation', $2, jti FROM refresh_tokens WHERE lineage_id = ANY($1::bigint[])";
+const INSERT_LINEAGE_TARGETS: &str = "INSERT INTO refresh_lineage_notice_targets (entry_id, lineage_id) \
+    SELECT * FROM unnest($1::bytea[], $2::bigint[])";
+const SEED_LINEAGE_OWNER_SESSION: &str = "INSERT INTO refresh_lineage_owners (lineage_id, session_row_id) \
+    SELECT $1, row_id FROM auth_sessions WHERE session_id_sha256 = $2";
+const SEED_LINEAGE_OWNER_AGENT: &str =
+    "INSERT INTO refresh_lineage_owners (lineage_id, agent_registration_id) VALUES ($1, $2)";
 
 const SEED_PRINCIPAL: &str = "INSERT INTO principals (principal_id) VALUES ($1)";
 const SEED_SESSION_PRINCIPAL: &str = "INSERT INTO session_principals (session_row_id, principal_id) \
@@ -137,6 +170,11 @@ pub async fn install_revocation_schema(pool: &PgPool) -> Result<(), sqlx::Error>
         SCHEMA_AGENT_REGISTRATIONS,
         SCHEMA_CHANGE_RECORDS,
         SCHEMA_NOTICE_TARGETS,
+        token::LINEAGES_SCHEMA,
+        token::TOKENS_SCHEMA,
+        token::RECORDS_SCHEMA,
+        token::NOTICE_TARGETS_SCHEMA,
+        SCHEMA_LINEAGE_OWNERS,
     ] {
         sqlx::query(ddl).execute(pool).await?;
     }
@@ -146,7 +184,7 @@ pub async fn install_revocation_schema(pool: &PgPool) -> Result<(), sqlx::Error>
 /// `RevocationStore` の参照実装。貸出の順序は保証しない。
 ///
 /// 失効 4 口は 1 つの明示トランザクションで、失効の確定 → 記録 → outbox の順に書く（TASK-602 2/6。AUDB-62）。
-/// 拒否は `Rejected(AlreadyConsumed)`（仮置き）。系列の失効は未充足。合格は `AUDB-62` の確定にも組込み先の合格にも数えない（ACPT-7）。
+/// 拒否は `Rejected(AlreadyConsumed)`（仮置き）。系列の失効は本人単位の 2 口が持つ（TASK-608 3/8。結び付きは仮置き）。合格は `AUDB-62` の確定にも組込み先の合格にも数えない（ACPT-7）。
 ///
 /// 完了は持ち主・期限を照合しない（trait の暫定）。DB の誤りコード・文・制約名・値は外へ出さない（AUDB-5・LIB-3）。
 pub struct PgRevocationStore {
@@ -222,6 +260,52 @@ impl PgRevocationStore {
                 .bind(client_id.to_vec()),
         )
         .await
+    }
+
+    /// 試験の準備専用: セッションに属する系列と最初の refresh を入れる。契約の操作ではない（TASK-608 3/8。結び付きは仮置き）。
+    pub async fn seed_session_lineage(
+        &self,
+        id: &SessionId,
+        first: &NewRefresh,
+    ) -> Result<(), StoreError> {
+        let hash = session::session_id_sha256(id);
+        self.seed_lineage(first, SEED_LINEAGE_OWNER_SESSION, &hash)
+            .await
+    }
+
+    /// 試験の準備専用: エージェントの登録に属する系列と最初の refresh を入れる。契約の操作ではない。
+    pub async fn seed_agent_lineage(
+        &self,
+        id: &AgentRegistrationId,
+        first: &NewRefresh,
+    ) -> Result<(), StoreError> {
+        self.seed_lineage(first, SEED_LINEAGE_OWNER_AGENT, id.as_bytes())
+            .await
+    }
+
+    async fn seed_lineage(
+        &self,
+        first: &NewRefresh,
+        owner_sql: &'static str,
+        owner: &[u8],
+    ) -> Result<(), StoreError> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| classify_revoke_sqlx(&e))?;
+        let res = async {
+            let lineage = token::seed_lineage_tx(&mut tx, first).await?;
+            let r = sqlx::query(owner_sql)
+                .bind(lineage)
+                .bind(owner)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| classify_revoke_sqlx(&e))?;
+            expect_rows(r.rows_affected(), 1)
+        }
+        .await;
+        settle(tx, res).await
     }
 
     /// 試験専用（`fault-injection` feature）: `at` の位置で失敗させ、rollback の完了を待ってから `Unknown` を返す。
@@ -547,6 +631,35 @@ struct Revoked {
     sessions: Vec<i64>,
     /// 失効した登録の（登録 ID, クライアント ID）。
     agents: Vec<(Vec<u8>, Vec<u8>)>,
+    /// 新しく失効した系列の ID（系列ごとに通知 1 件。仮置き）。
+    lineages: Vec<i64>,
+}
+
+/// 系列を失効させる文（`sql`）と、失効した系列の jti の全件の記録。0 件なら記録しない。
+async fn revoke_lineages(
+    tx: &mut Tx,
+    sql: &'static str,
+    principal: &[u8],
+    keep: Option<&[u8]>,
+    at_ms: i64,
+) -> Result<Vec<i64>, StoreError> {
+    let mut q = sqlx::query_scalar(sql).bind(principal).bind(at_ms);
+    if sql == REVOKE_OTHER_SESSION_LINEAGES {
+        q = q.bind(keep);
+    }
+    let lineages: Vec<i64> = q
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|e| classify_revoke_sqlx(&e))?;
+    if !lineages.is_empty() {
+        sqlx::query(INSERT_LINEAGE_REVOCATION_RECORDS)
+            .bind(&lineages)
+            .bind(at_ms)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| classify_revoke_sqlx(&e))?;
+    }
+    Ok(lineages)
 }
 
 /// 記録の文と outbox の文（失効の確定の後）。
@@ -582,7 +695,7 @@ async fn record_and_notify(
             .await
             .map_err(|e| classify_revoke_sqlx(&e))?
     };
-    let total = pairs.len() + revoked.agents.len();
+    let total = pairs.len() + revoked.agents.len() + revoked.lineages.len();
     if total == 0 {
         inject(stop, Point::AfterNotice)?;
         return inject(stop, Point::BeforeCommit);
@@ -619,13 +732,22 @@ async fn record_and_notify(
         let ids: Vec<Vec<u8>> = revoked.agents.iter().map(|a| a.0.clone()).collect();
         let clients: Vec<Vec<u8>> = revoked.agents.iter().map(|a| a.1.clone()).collect();
         let r = sqlx::query(INSERT_AGENT_TARGETS)
-            .bind(&entries[n..])
+            .bind(&entries[n..n + revoked.agents.len()])
             .bind(ids)
             .bind(clients)
             .execute(&mut **tx)
             .await
             .map_err(|e| classify_revoke_sqlx(&e))?;
         expect_rows(r.rows_affected(), revoked.agents.len())?;
+    }
+    if !revoked.lineages.is_empty() {
+        let r = sqlx::query(INSERT_LINEAGE_TARGETS)
+            .bind(&entries[n + revoked.agents.len()..])
+            .bind(&revoked.lineages)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| classify_revoke_sqlx(&e))?;
+        expect_rows(r.rows_affected(), revoked.lineages.len())?;
     }
     inject(stop, Point::BeforeCommit)
 }
@@ -739,6 +861,7 @@ async fn revoke_session_statements(
     let revoked = Revoked {
         sessions: rows,
         agents: Vec::new(),
+        lineages: Vec::new(),
     };
     record_and_notify(tx, "session", kinds, at_ms, &revoked, stop).await
 }
@@ -762,7 +885,9 @@ async fn revoke_principal_statements(
         .fetch_all(&mut **tx)
         .await
         .map_err(|e| classify_revoke_sqlx(&e))?;
-    if sessions.is_empty() && agents.is_empty() {
+    // 系列は本人のセッションと登録の失効の後に、同じトランザクションで失効させる（ロックの順: セッション → 登録 → 系列）。
+    let lineages = revoke_lineages(tx, REVOKE_PRINCIPAL_LINEAGES, principal, None, at_ms).await?;
+    if sessions.is_empty() && agents.is_empty() && lineages.is_empty() {
         // 対象が 0 件のときだけ、未知の本人かを同じトランザクションで読む（何も書いていない）。
         let known: bool = sqlx::query_scalar(PRINCIPAL_KNOWN)
             .bind(principal)
@@ -773,7 +898,11 @@ async fn revoke_principal_statements(
             return Err(rejected());
         }
     }
-    let revoked = Revoked { sessions, agents };
+    let revoked = Revoked {
+        sessions,
+        agents,
+        lineages,
+    };
     record_and_notify(tx, "principal", kinds, at_ms, &revoked, stop).await
 }
 
@@ -797,7 +926,15 @@ async fn revoke_principal_sessions_statements(
         .fetch_all(&mut **tx)
         .await
         .map_err(|e| classify_revoke_sqlx(&e))?;
-    if sessions.is_empty() {
+    let lineages = revoke_lineages(
+        tx,
+        REVOKE_OTHER_SESSION_LINEAGES,
+        a.principal,
+        a.keep,
+        a.at_ms,
+    )
+    .await?;
+    if sessions.is_empty() && lineages.is_empty() {
         let known: bool = sqlx::query_scalar(PRINCIPAL_KNOWN)
             .bind(a.principal)
             .fetch_one(&mut **tx)
@@ -810,6 +947,7 @@ async fn revoke_principal_sessions_statements(
     let revoked = Revoked {
         sessions,
         agents: Vec::new(),
+        lineages,
     };
     record_and_notify(tx, "principal_sessions", a.kinds, a.at_ms, &revoked, a.stop).await
 }
@@ -850,6 +988,7 @@ async fn revoke_credential_statements(
     let revoked = Revoked {
         sessions,
         agents: Vec::new(),
+        lineages: Vec::new(),
     };
     record_and_notify(tx, "credential", a.kinds, a.at_ms, &revoked, a.stop).await
 }
@@ -875,6 +1014,7 @@ async fn revoke_agent_statements(
     let revoked = Revoked {
         sessions: Vec::new(),
         agents: vec![(id.to_vec(), client)],
+        lineages: Vec::new(),
     };
     record_and_notify(tx, "agent_registration", kinds, at_ms, &revoked, stop).await
 }

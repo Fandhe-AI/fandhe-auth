@@ -1,0 +1,281 @@
+//! 本人単位の失効の範囲（系列・登録・他の本人。AUDB-47）の契約ケースを PostgreSQL 参照実装に流す（TASK-608 3/8）。Docker が要るので `#[ignore]`。
+//! 参照実装での合格で、組込み先の合格にも `AUDB-47` の確定にも数えない（ACPT-7）。系列と本人の結び付けは仮置きの (i) の形で、決める人は利用者。
+//! 試験の数値は要件の値ではない（AUDB-23）。失敗の文に ID・セッション値・`jti` を出さない（SECR-23〜27）。
+
+mod common;
+use common::sha256;
+
+use fandhe_auth_adapter_pg::{
+    PgRevocationStore, PgSessionStore, PgTokenStore, install_revocation_schema,
+};
+use fandhe_auth_core::db_contract::{
+    AgentRegistrationRevocation, ChangeKind, CredentialRevocation, LeasedOutboxNotice,
+    OutboxEntryId, OutboxSenderId, PresentedRefresh, PrincipalRevocation,
+    PrincipalSessionsRevocation, Recorded, RefreshRotation, RefreshRotationOutcome,
+    RevocationStore, SessionRevocation, StoreError, TokenStore,
+};
+use fandhe_auth_db_tests::contract::revocation::principal_scope::{
+    PrincipalScopeFixture, PrincipalScopeMarks, PrincipalScopeReadBack, PrincipalScopeSeed,
+    PrincipalScopeState, principal_scope_cases, principal_scope_fixture,
+};
+use fandhe_auth_db_tests::runner::run_cases;
+use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
+use fandhe_auth_secret::SecretString;
+use sqlx::PgPool;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
+use std::future::Future;
+use std::num::NonZeroU32;
+
+/// 孤児規則のための包み。契約の操作は参照実装へ、準備と読み返しは固有の口・表へ委譲する。
+struct Store {
+    inner: PgRevocationStore,
+    sessions: PgSessionStore,
+    pool: PgPool,
+}
+
+impl Store {
+    fn new(pool: &PgPool) -> Self {
+        Self {
+            inner: PgRevocationStore::new(pool.clone()),
+            sessions: PgSessionStore::new(pool.clone()),
+            pool: pool.clone(),
+        }
+    }
+}
+
+impl RevocationStore for Store {
+    fn lease_outbox_notice(
+        &self,
+        sender: &OutboxSenderId,
+        now_ms: i64,
+        lease_ms: NonZeroU32,
+    ) -> impl Future<Output = Result<Option<LeasedOutboxNotice>, StoreError>> + Send {
+        self.inner.lease_outbox_notice(sender, now_ms, lease_ms)
+    }
+    fn complete_outbox_notice(
+        &self,
+        entry_id: &OutboxEntryId,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        self.inner.complete_outbox_notice(entry_id, now_ms)
+    }
+    fn revoke_session_with_notice(
+        &self,
+        r: Recorded<SessionRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.revoke_session_with_notice(r)
+    }
+    fn revoke_principal_with_notice(
+        &self,
+        r: Recorded<PrincipalRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.revoke_principal_with_notice(r)
+    }
+    fn revoke_principal_sessions_with_notice(
+        &self,
+        r: Recorded<PrincipalSessionsRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.revoke_principal_sessions_with_notice(r)
+    }
+    fn revoke_credential_with_notice(
+        &self,
+        r: Recorded<CredentialRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.revoke_credential_with_notice(r)
+    }
+    fn revoke_agent_registration_with_notice(
+        &self,
+        r: Recorded<AgentRegistrationRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.revoke_agent_registration_with_notice(r)
+    }
+}
+
+#[allow(clippy::manual_async_fn)]
+impl PrincipalScopeSeed for Store {
+    fn seed_principal_scope(
+        &self,
+        fx: &PrincipalScopeFixture,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        async move {
+            for who in 0..2 {
+                self.inner.seed_principal(fx.principal(who)).await?;
+                for (slot, id) in fx.sessions(who).iter().enumerate() {
+                    self.sessions.seed_session(id, 1, 1, 100_000_000).await?;
+                    self.inner
+                        .seed_session_principal(id, fx.principal(who))
+                        .await?;
+                    let first = fx.new_refresh(who, slot).ok_or(StoreError::Unknown)?;
+                    self.inner.seed_session_lineage(id, &first).await?;
+                }
+                self.inner
+                    .seed_agent_registration(fx.agent(who), fx.principal(who), fx.client_id(who))
+                    .await?;
+                let first = fx.new_refresh(who, 2).ok_or(StoreError::Unknown)?;
+                self.inner.seed_agent_lineage(fx.agent(who), &first).await?;
+            }
+            Ok(())
+        }
+    }
+}
+
+const SESSION_REVOKED: &str =
+    "SELECT revoked_at_ms IS NOT NULL FROM auth_sessions WHERE session_id_sha256 = $1";
+const AGENT_REVOKED: &str =
+    "SELECT revoked_at_ms IS NOT NULL FROM agent_registrations WHERE registration_id = $1";
+/// 系列そのものの失効の印（持ち主の状態から導かない）。
+const SESSION_LINEAGE_REVOKED: &str = "SELECT l.revoked_at_ms IS NOT NULL FROM refresh_lineages l \
+    JOIN refresh_lineage_owners o ON o.lineage_id = l.lineage_id \
+    JOIN auth_sessions s ON s.row_id = o.session_row_id WHERE s.session_id_sha256 = $1";
+const AGENT_LINEAGE_REVOKED: &str = "SELECT l.revoked_at_ms IS NOT NULL FROM refresh_lineages l \
+    JOIN refresh_lineage_owners o ON o.lineage_id = l.lineage_id WHERE o.agent_registration_id = $1";
+
+async fn flag(pool: &PgPool, sql: &'static str, key: &[u8]) -> Result<bool, StoreError> {
+    sqlx::query_scalar(sql)
+        .bind(key)
+        .fetch_one(pool)
+        .await
+        .map_err(|_| StoreError::Unknown)
+}
+
+#[allow(clippy::manual_async_fn)]
+impl PrincipalScopeReadBack for Store {
+    fn read_principal_scope(
+        &self,
+        fx: &PrincipalScopeFixture,
+    ) -> impl Future<Output = Result<PrincipalScopeState, StoreError>> + Send {
+        async move {
+            let mut out = PrincipalScopeState::default();
+            for (who, slot_out) in out.who.iter_mut().enumerate() {
+                let mut m = PrincipalScopeMarks::default();
+                for (i, id) in fx.sessions(who).iter().enumerate() {
+                    // 平文のセッション値は DB へ送らず、SHA-256 だけを渡す（SECR-16）。
+                    let h = sha256(id.expose());
+                    m.sessions[i] = flag(&self.pool, SESSION_REVOKED, &h).await?;
+                    m.session_lineages[i] = flag(&self.pool, SESSION_LINEAGE_REVOKED, &h).await?;
+                }
+                let a = fx.agent(who).as_bytes();
+                m.agent = flag(&self.pool, AGENT_REVOKED, a).await?;
+                m.agent_lineage = flag(&self.pool, AGENT_LINEAGE_REVOKED, a).await?;
+                *slot_out = m;
+            }
+            Ok(out)
+        }
+    }
+}
+
+async fn start() -> (fandhe_auth_it_harness::RunningHarness, PgPool) {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
+        .max_connections(4)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_revocation_schema(&pool).await.expect("schema");
+    (running, pool)
+}
+
+async fn count(pool: &PgPool, sql: &'static str) -> i64 {
+    sqlx::query_scalar(sql)
+        .fetch_one(pool)
+        .await
+        .expect("count")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn principal_scope_cases_pass_on_postgres() {
+    let (running, pool) = start().await;
+    let report = run_cases("adapter-pg", || Store::new(&pool), &principal_scope_cases()).await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (3, 0));
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 参照実装に固有の確かめ: 失効した系列の refresh は回転できず（一様の拒否）、他の本人の系列は回転できる。
+/// 失効した `jti` の全件の記録と、系列ごと 1 件の通知が書かれ、2 回目で増えない。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn lineages_are_unusable_recorded_and_notified_on_postgres() {
+    let (running, pool) = start().await;
+    let store = Store::new(&pool);
+    let tokens = PgTokenStore::new(pool.clone());
+    let fx_seq = 77;
+    let fx = principal_scope_fixture(fx_seq).expect("fixture");
+    store.seed_principal_scope(&fx).await.expect("seed");
+
+    let r = PrincipalRevocation::new(fx.principal(0).clone(), fx.at_ms());
+    store
+        .revoke_principal_with_notice(Recorded::new(r, ChangeKind::Revocation))
+        .await
+        .expect("revoke");
+
+    let rotate = |who: usize, slot: usize| {
+        let next = {
+            let s = SecretString::new(format!("{}x", fx.refresh_secret(who, slot).expose()));
+            fandhe_auth_core::db_contract::NewRefresh::new(
+                fandhe_auth_core::db_contract::RefreshJti::new(vec![9; 16]).expect("jti"),
+                s,
+                4_100_000_000_000,
+            )
+            .expect("next")
+        };
+        let rot = RefreshRotation::new(
+            PresentedRefresh::new(fx.refresh_secret(who, slot)).expect("presented"),
+            next,
+            fx.at_ms() + 10,
+        )
+        .expect("rotation");
+        Recorded::new(rot, ChangeKind::Issuance)
+    };
+    for slot in 0..3 {
+        assert_eq!(
+            tokens.rotate_refresh(rotate(0, slot)).await,
+            Err(StoreError::Rejected(
+                fandhe_auth_core::db_contract::Rejection::Expired
+            )),
+            "revoked lineage must not rotate"
+        );
+    }
+    assert_eq!(
+        tokens.rotate_refresh(rotate(1, 0)).await,
+        Ok(RefreshRotationOutcome::Rotated)
+    );
+
+    // 失効した系列 3 本の jti は各 1 件、記録は revocation で 3 件。通知は系列ごとに 1 件。
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM refresh_change_records WHERE kind = 'revocation'"
+        )
+        .await,
+        3
+    );
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM refresh_lineage_notice_targets").await,
+        3
+    );
+    let again = PrincipalRevocation::new(fx.principal(0).clone(), fx.at_ms() + 1);
+    store
+        .revoke_principal_with_notice(Recorded::new(again, ChangeKind::Revocation))
+        .await
+        .expect("again");
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM refresh_lineage_notice_targets").await,
+        3
+    );
+
+    pool.close().await;
+    running.stop().expect("stops");
+}

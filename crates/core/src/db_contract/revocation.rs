@@ -350,6 +350,7 @@ pub(crate) fn outbox_lease_ms(config: &AuthConfig) -> Result<NonZeroU32, OutboxL
 /// 破壊的変更: 失効の 4 口は必須で、既存の実装（参照実装と組込み先）は 4 口の実装が必須になる（追跡は TASK-602）。
 /// 参照実装（adapter-pg）は 4 口を実装した（#801）。原子性の失敗注入は #802、変異は #803。
 /// TASK-608 2/8 で `revoke_principal_sessions_with_notice` も同じ形の必須メソッドとして足した。
+/// TASK-608 3/8 で本人単位の 2 口に系列の失効の義務を足した（署名は変えない）。既存の実装は新しい契約テストに落ちうる（LIB-12）。
 ///
 /// ```compile_fail
 /// use fandhe_auth_core::db_contract::{RevocationStore, SessionId, SessionRevocation};
@@ -431,6 +432,9 @@ pub trait RevocationStore: Send + Sync {
     ///
     /// - 対象: その本人の未失効の認証セッション全部と、エージェントの登録全部。通知は失効したセッションの `sid` ごとと登録ごと。
     ///   登録を含めるのは厳しい側の仮置き（RVPG-4 は検討中）。
+    /// - 系列（TASK-608 3/8）: その本人に属する refresh の系列の全件（本人のセッションと登録に属するもの。失効済みのセッションの分を含む）も同じ操作で失効させる。
+    ///   系列の全ての refresh の失効と失効した `jti` の全件の記録を同じ単位で書く（AUDB-18 と同じ単位）。通知は新しく失効した系列ごとに 1 件（数え方は仮置き。TASK-608 4/8）。
+    ///   系列と本人の結び付きの持ち方は実装に委ね、未決（決める人は利用者）。他の本人の系列・セッション・登録は変えない（AGCR-40）。
     /// - 結果: 失効させる対象が 0 件でも `Ok(())`。2 回目の呼び出しで通知を二重にしない（失効済みに通知を積まない）。
     ///   未知の本人は [`StoreError::Rejected`] で、行も記録も通知も変えない（形は仮置き）。
     /// - 原子性・`jti`・時刻・誤りは [`Self::revoke_session_with_notice`] と同じ。
@@ -446,7 +450,8 @@ pub trait RevocationStore: Send + Sync {
     ///   （他の本人のセッションを残す手段にしない）。通知は失効した `sid` の行ごとで、`keep_session` の分は 0 件（SESS-31・RVPG-1）。
     /// - 結果: 対象が 0 件（2 回目の呼び出しを含む）でも `Ok(())` で通知を二重にしない。
     ///   未知の本人は [`StoreError::Rejected`]（仮置き）で、行も記録も通知も変えない。
-    /// - 系列（refresh）の失効は義務の宣言だけで、この口では満たしていない（本人・セッションと系列の結び付きが契約に無い。TASK-608 3/8）。
+    /// - 系列（TASK-608 3/8）: `keep_session` 以外の本人のセッションに属する系列も同じ操作で失効させる（`jti` の記録も同じ単位）。
+    ///   `keep_session` の系列と、登録に属する系列は変えない。結び付きの持ち方は実装に委ね、未決。
     /// - 一覧（`SessionStore::list_principal_sessions`）の結果をこの操作の入力にしない（AUDB-2）。
     /// - 原子性・`jti`・時刻・誤りは [`Self::revoke_session_with_notice`] と同じ。
     ///
