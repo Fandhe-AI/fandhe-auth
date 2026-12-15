@@ -26,11 +26,13 @@ fn digest(plain: &str) -> u64 {
 fn block_on<F: Future>(fut: F) -> F::Output {
     let mut fut = std::pin::pin!(fut);
     let mut cx = Context::from_waker(Waker::noop());
-    loop {
+    // 完了しない future で無限ループにしない。fake は 1 回の poll で終わるので上限は十分に大きい。
+    for _ in 0..10_000 {
         if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
             return v;
         }
     }
+    panic!("future did not complete within the poll limit");
 }
 
 #[derive(Clone, Copy)]
