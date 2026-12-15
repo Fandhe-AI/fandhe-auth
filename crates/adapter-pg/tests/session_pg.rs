@@ -85,6 +85,7 @@ async fn session_touch_and_revoke() {
             "last_active_at_ms",
             "revoked_at_ms",
             "row_id",
+            "scope",
             "session_id_sha256"
         ]
     );
