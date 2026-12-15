@@ -145,7 +145,8 @@ impl ConcurrentPresentRun {
         &self.trials
     }
 
-    /// 設定の試行回数がそろい、各試行で全本数が 4 区分のどれかに数えられたか。欠けた参加を合格にしない（AUDB-6）。
+    /// 設定の試行回数がそろい、各試行で全本数が 4 区分のどれかに数えられたか（区分の網羅性の確認）。
+    /// 出した本数は戻り値の数で数えるため、参加が欠けないことの証明ではない。成功 1 件などの判定は 5/8 で足す（AUDB-6）。
     pub fn every_trial_presented(&self) -> bool {
         let count = self.config.parallelism.count();
         self.trials.len() == self.config.trials as usize
@@ -189,7 +190,7 @@ pub async fn present_once<S: TokenStore + RefreshSeed>(
     }
     let mut tally = PresentTally::default();
     for r in join_all(futs).await {
-        // 実際に完了した件数を数える（欠けた参加を合格にしない。AUDB-6）。
+        // 戻り値ごとに 1 件と数える。必ずいずれかの区分に入る。
         tally.presented += 1;
         match r {
             Ok(RefreshRotationOutcome::Rotated) => tally.rotated += 1,
