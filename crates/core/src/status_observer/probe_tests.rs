@@ -8,6 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use super::probe::{ProbeOutcome, SnapshotObserver, StatusSource, StatusSourceError};
+use super::timing::test_timing;
 use super::*;
 use super::{HaltReason, HaltedOperation, HaltedOperations};
 use crate::ports::fixed::FixedRng;
@@ -15,6 +16,17 @@ use crate::ports::{Clock, Rng, RngError};
 
 /// 試験用の有効期間。PoC-15 の試験値と同じで、要件の値ではない。
 const TEST_MAX_AGE: Duration = Duration::from_millis(3_000);
+/// 周期の試験値（PoC-15 の値。要件の値ではない）。
+const TEST_INTERVAL: Duration = Duration::from_millis(1_000);
+
+/// 有効期間が周期に満たない試験値では、関係を満たすよう周期を 0 にする。
+fn interval_for(max_age: Duration) -> Duration {
+    if max_age >= TEST_INTERVAL {
+        TEST_INTERVAL
+    } else {
+        Duration::ZERO
+    }
+}
 
 fn run<T>(f: impl Future<Output = T>) -> T {
     let mut f = pin!(f);
@@ -139,7 +151,7 @@ fn build_with(
         Arc::clone(&clock),
         &FixedRng::new(1),
         halt,
-        TEST_MAX_AGE,
+        test_timing(TEST_INTERVAL, TEST_MAX_AGE),
     )
     .expect("fixed rng does not fail");
     (observer, calls, clock)
@@ -309,7 +321,7 @@ fn avlb39_new_propagates_rng_error() {
         clock,
         &FailingRng,
         IssuanceHalt::Running,
-        TEST_MAX_AGE,
+        test_timing(TEST_INTERVAL, TEST_MAX_AGE),
     );
     assert!(matches!(r, Err(RngError::Timeout)));
 }
@@ -459,7 +471,7 @@ fn build_gated(open: bool, spins: u32) -> Gated {
         clock,
         &FixedRng::new(1),
         IssuanceHalt::Running,
-        TEST_MAX_AGE,
+        test_timing(TEST_INTERVAL, TEST_MAX_AGE),
     )
     .expect("fixed rng does not fail");
     Gated {
@@ -573,7 +585,7 @@ fn build_aged(max_age: Duration) -> (Observer, Arc<Calls>, Arc<StepClock>) {
         Arc::clone(&clock),
         &FixedRng::new(1),
         IssuanceHalt::Running,
-        max_age,
+        test_timing(interval_for(max_age), max_age),
     )
     .expect("fixed rng does not fail");
     (observer, calls, clock)

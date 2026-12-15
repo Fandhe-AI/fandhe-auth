@@ -8,7 +8,9 @@
 //!
 //! `probe` と写しを持つ観測器は `probe.rs`（3/10）。
 //!
-//! 作らないもの: 設定の検査・イベントの欄・停止の判定は後の段（#5692〜#5695）。
+//! 周期と有効期間の検査は `timing.rs`（7/10）。
+//!
+//! 作らないもの: イベントの欄・停止の判定は後の段（#5693〜#5695）。
 //! 世代と版の中身の形は未決で、人が決める。既定の実装つきのメソッドを置かない（`HOST-23`）。
 //!
 //! 状態: module 名・型の名前・置き場は仮称・提案で、人の確認待ち。crate 内にとどめる（`pub(crate)`）。
@@ -289,6 +291,7 @@ pub(crate) trait AuthStatusObserver: Send + Sync {
 }
 
 mod probe;
+mod timing;
 
 #[cfg(test)]
 mod observe_tests;
@@ -296,3 +299,5 @@ mod observe_tests;
 mod probe_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod timing_tests;
