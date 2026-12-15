@@ -132,7 +132,14 @@ mod ddl_time_columns {
         let mut time_columns = 0;
         for ddl in ALL_DDL {
             let t = tokens(ddl);
-            for banned in ["timestamptz", "timestamp", "date", "time", "interval"] {
+            for banned in [
+                "timestamptz",
+                "timestamp",
+                "timetz",
+                "date",
+                "time",
+                "interval",
+            ] {
                 assert!(!t.iter().any(|x| x == banned), "banned type {banned}");
             }
             for w in t.windows(2) {
