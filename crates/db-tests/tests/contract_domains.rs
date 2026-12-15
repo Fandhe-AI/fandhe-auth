@@ -39,7 +39,22 @@ use std::future::Future;
 use std::task::{Context, Poll, Waker};
 
 struct Unit;
-impl PrincipalStore for Unit {}
+impl PrincipalStore for Unit {
+    fn register_principal_contact(
+        &self,
+        _: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::ContactRegistration,
+        >,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn assign_principal_role(
+        &self,
+        _: fandhe_auth_core::db_contract::Recorded<fandhe_auth_core::db_contract::RoleAssignment>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl CredentialStore for Unit {
     fn list_credentials(
         &self,
@@ -194,6 +209,18 @@ impl DeviceRequestStore for Unit {
     }
 }
 impl InvitationStore for Unit {
+    fn redeem_reinvitation(
+        &self,
+        _: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::ReinvitationRedemption,
+        >,
+        _: i64,
+    ) -> impl std::future::Future<
+        Output = Result<fandhe_auth_core::db_contract::PrincipalId, StoreError>,
+    > + Send {
+        // TODO(TASK-610): 実装は #839。成功・本人 ID と読まれる値は返さない。
+        std::future::ready(Err(StoreError::Unknown))
+    }
     fn redeem_invitation(
         &self,
         _: Recorded<InvitationRedemption>,
