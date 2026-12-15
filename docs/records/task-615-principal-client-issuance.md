@@ -106,3 +106,4 @@ fn issued_clients_of_principal(
 - PostgreSQL 参照実装: `principal_client_issuances` から `principal_id = $1` の `client_id` を引く 1 文。変換できない値は捨てず `Unknown`、誤りは既存の `classify_lookup`。
 - 確かめたこと: `make lint`・`make test`・`make check`（`audit-ids` を含む）が終了コード 0。`git grep` で新メソッドの使用箇所が `crates/core`・`crates/db-tests`・`crates/adapter-pg` の中だけであること。`make it-db` と `make lib-api` は未検証。発見的な確かめで、`AUDB-67`・`AAUD-42` の確定の根拠にしない（`CG-2`・`ACPT-7`）。
 - 未決のまま: `IssuedClientId` を `check-audit-ids.sh` の内部 ID の集合に足すか（人に伺う）、並び順・上限、R1 の結線。
+- 件数の扱い（未決。決める人は利用者）: 上限・ページ送り・カーソルは決めておらず、今の契約は本人の記録を全件返す。件数が多い本人でも切り詰めず、1 回の読み取りで全件を返す。通知の宛先の決定で想定する規模は未確定で、上限やカーソルの契約は決定の記録の後に足す。
