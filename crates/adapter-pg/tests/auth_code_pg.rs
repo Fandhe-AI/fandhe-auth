@@ -756,7 +756,7 @@ async fn exchange_writes_its_change_records_in_the_same_operation() {
     assert_eq!(issued_count(&pool, &c2).await, 0);
     assert_eq!(record_count(&pool, &c2, "issuance").await, 0);
 
-    // Issuance だけ（Revocation 無し）: 成功は通り、再提示は Unknown で発行物の失効も失効の記録も残らない。
+    // Issuance だけ（Revocation 無し）: 成功は通り、再提示は Unknown で、発行物の失効は確定し（AUDB-10）、失効の記録は書けない。
     // 期限切れ・未知の値は Revocation 無しでも拒否の種類のまま返る。
     let c3 = rand_secret();
     assert_eq!(
@@ -786,7 +786,7 @@ async fn exchange_writes_its_change_records_in_the_same_operation() {
     .fetch_one(&pool)
     .await
     .expect("revoked");
-    assert_eq!(revoked, 0);
+    assert_eq!(revoked, 1);
     assert_eq!(
         store
             .exchange_auth_code(&value_of(&late), &binding_of(6), 5_000, only_issuance())

@@ -228,7 +228,9 @@ pub(crate) fn kind_name(kind: ChangeKind) -> Option<&'static str> {
 
 /// 記録の種別を写し、成立の経路に要る `Issuance` が無ければ `None`（HOST-11・HOST-12）。
 /// 回転は発行にあたるので、状態を変える前に検査して、記録の無い変更を作らない。
-fn rotation_kinds(kinds: impl IntoIterator<Item = ChangeKind>) -> Option<Vec<&'static str>> {
+pub(crate) fn issuance_kinds(
+    kinds: impl IntoIterator<Item = ChangeKind>,
+) -> Option<Vec<&'static str>> {
     let names: Vec<&'static str> = kinds
         .into_iter()
         .map(kind_name)
@@ -338,7 +340,7 @@ impl PgTokenStore {
         let next_jti = change.next().jti().as_bytes().to_vec();
         let next_expires = change.next().expires_at_ms();
         let now_ms = change.now_ms();
-        let kinds = rotation_kinds(records.iter().map(|r| r.kind()));
+        let kinds = issuance_kinds(records.iter().map(|r| r.kind()));
         async move {
             let kinds = kinds.ok_or(StoreError::Unknown)?;
             let args = RotateArgs {
@@ -596,16 +598,16 @@ mod tests {
     #[test]
     fn record_kinds_need_issuance_and_known_kinds() {
         assert_eq!(
-            rotation_kinds([ChangeKind::Issuance, ChangeKind::Revocation]),
+            issuance_kinds([ChangeKind::Issuance, ChangeKind::Revocation]),
             Some(vec!["issuance", "revocation"])
         );
         assert_eq!(
-            rotation_kinds([ChangeKind::Issuance]),
+            issuance_kinds([ChangeKind::Issuance]),
             Some(vec!["issuance"])
         );
-        assert_eq!(rotation_kinds([ChangeKind::Revocation]), None);
-        assert_eq!(rotation_kinds([ChangeKind::Link]), None);
-        assert_eq!(rotation_kinds([]), None);
+        assert_eq!(issuance_kinds([ChangeKind::Revocation]), None);
+        assert_eq!(issuance_kinds([ChangeKind::Link]), None);
+        assert_eq!(issuance_kinds([]), None);
     }
 
     #[test]

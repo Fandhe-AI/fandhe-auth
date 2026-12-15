@@ -908,10 +908,10 @@ fn session_revocation_race_table_has_three_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn auth_code_table_has_two_cases_and_unknown_is_a_failure() {
+fn auth_code_table_has_three_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::auth_code::cases());
-    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+    assert_eq!((report.executed(), report.failed(), calls), (3, 3, 3));
 }
 
 #[test]

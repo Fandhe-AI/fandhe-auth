@@ -9,12 +9,12 @@ use std::fmt;
 
 use fandhe_auth_core::db_contract::{
     AuthCodeBinding, AuthCodeClientId, AuthCodeGrant, AuthCodeGrantId, AuthCodeRedirectUri,
-    AuthCodeScope, AuthCodeStore, AuthCodeValue, ChangeKind, IssuedTokenSet, NewAuthCode,
-    PkceS256Challenge, Recorded, Rejection, StoreError,
+    AuthCodeScope, AuthCodeStore, AuthCodeValue, IssuedTokenSet, NewAuthCode, PkceS256Challenge,
+    Recorded, Rejection, StoreError,
 };
 use sqlx::{PgPool, Postgres, Transaction};
 
-use crate::token::kind_name;
+use crate::token::issuance_kinds;
 
 const PRIMARY_KEY: &str = "auth_codes_code_sha256_key";
 
@@ -97,16 +97,6 @@ pub async fn install_auth_code_schema(pool: &PgPool) -> Result<(), sqlx::Error> 
     sqlx::query(SCHEMA).execute(pool).await?;
     sqlx::query(ISSUED_SCHEMA).execute(pool).await?;
     sqlx::query(RECORDS_SCHEMA).execute(pool).await.map(|_| ())
-}
-
-/// 記録の種別を写し、成功の経路に要る `Issuance` が無い・知らない種別があれば `None`（HOST-11・HOST-12）。
-/// 状態を変える前に検査し、記録の無い変更を作らない。
-fn exchange_kinds(kinds: impl IntoIterator<Item = ChangeKind>) -> Option<Vec<&'static str>> {
-    let names = kinds
-        .into_iter()
-        .map(kind_name)
-        .collect::<Option<Vec<_>>>()?;
-    names.contains(&"issuance").then_some(names)
 }
 
 /// refresh の SHA-256（鍵なし）。
@@ -285,7 +275,7 @@ impl AuthCodeStore for PgAuthCodeStore {
             issued.refresh_expires_at_ms(),
             issued.access_expires_at_ms(),
         );
-        let kinds = exchange_kinds(records.iter().map(|r| r.kind()));
+        let kinds = issuance_kinds(records.iter().map(|r| r.kind()));
         async move {
             let kinds = kinds.ok_or(StoreError::Unknown)?;
             let args = ExchangeArgs {
@@ -318,6 +308,10 @@ impl AuthCodeStore for PgAuthCodeStore {
                     tx.commit().await.map_err(|e| db_err(&e))?;
                     Err(StoreError::Rejected(Rejection::AlreadyConsumed))
                 }
+                Exchanged::RevokedUnrecorded => {
+                    tx.commit().await.map_err(|e| db_err(&e))?;
+                    Err(StoreError::Unknown)
+                }
                 Exchanged::Unclaimed(e) => {
                     let _ = tx.rollback().await;
                     Err(e)
@@ -344,6 +338,8 @@ enum Exchanged {
     Granted(AuthCodeGrant),
     /// 再提示、または提示の不一致（消費だけ確定して拒否する）。
     Replayed,
+    /// 再提示で発行物の失効は確定させるが、呼び出し側が `Revocation` を渡さなかったので記録は書けない（`Unknown` で返す）。
+    RevokedUnrecorded,
     Unclaimed(StoreError),
 }
 
@@ -388,8 +384,11 @@ async fn exchange_statements(
         .await
         .map_err(|e| db_err(&e))?;
     if revoked_from_rows(revoked.len())? {
-        // 再提示と分かった経路だけ失効の記録を要る。無ければ呼び出し側が rollback し、失効も残さない（AUDB-52・HOST-11）。
-        require_revocation_kind(a.kinds)?;
+        // 失効は種別の検査より前に確定させる。呼び出し側の渡し方で最初の発行物を有効のまま残せない（AUDB-10・AUDB-2）。
+        // 種別が無ければ記録は書けないので、失効は commit し、結果は `Unknown`（成功にも拒否にも見せない。AUDB-28）。
+        if !a.kinds.contains(&"revocation") {
+            return Ok(Exchanged::RevokedUnrecorded);
+        }
         write_record(tx, a, INSERT_REVOCATION_RECORD, "revocation").await?;
         return Ok(Exchanged::Replayed);
     }
@@ -399,15 +398,6 @@ async fn exchange_statements(
         .await
         .map_err(|e| db_err(&e))?;
     Ok(Exchanged::Unclaimed(unclaimed_outcome(state)))
-}
-
-/// 再提示の経路は `Revocation` の記録を必須とする。無ければ `Unknown`。
-fn require_revocation_kind(kinds: &[&'static str]) -> Result<(), StoreError> {
-    if kinds.contains(&"revocation") {
-        Ok(())
-    } else {
-        Err(StoreError::Unknown)
-    }
 }
 
 /// 記録を 1 行書く。失敗は拒否に見せない（AUDB-28）。
@@ -506,30 +496,6 @@ mod tests {
             StoreError::Rejected(Rejection::AlreadyConsumed)
         );
         assert_eq!(unclaimed_outcome(Some((true, false))), StoreError::Unknown);
-    }
-
-    #[test]
-    fn replay_requires_revocation_kind() {
-        assert!(require_revocation_kind(&["issuance", "revocation"]).is_ok());
-        assert!(matches!(
-            require_revocation_kind(&["issuance"]),
-            Err(StoreError::Unknown)
-        ));
-    }
-
-    #[test]
-    fn exchange_kinds_need_issuance_and_known_kinds() {
-        assert_eq!(
-            exchange_kinds([ChangeKind::Issuance, ChangeKind::Revocation]),
-            Some(vec!["issuance", "revocation"])
-        );
-        assert_eq!(
-            exchange_kinds([ChangeKind::Issuance]),
-            Some(vec!["issuance"])
-        );
-        assert_eq!(exchange_kinds([ChangeKind::Revocation]), None);
-        assert_eq!(exchange_kinds([ChangeKind::Link]), None);
-        assert_eq!(exchange_kinds([]), None);
     }
 
     #[test]
