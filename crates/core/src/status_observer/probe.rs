@@ -175,7 +175,8 @@ impl<S: StatusSource, C: Clock> AuthStatusObserver for SnapshotObserver<S, C> {
             return AuthStatus::before_first_probe(self.instance_id, self.halt.clone());
         };
         // 写しを読んだ後に時刻を読む（先に読むと間に書かれた写しより前の時刻になりうる）。
-        let elapsed = self.clock.now().saturating_sub(snapshot.created_at_ms());
+        // i128 の厳密な差分にする（飽和させず、負は try_from の Err で不明に落ちる）。
+        let elapsed = i128::from(self.clock.now()) - i128::from(snapshot.created_at_ms());
         let (age, stale) = match u64::try_from(elapsed) {
             Ok(ms) => (
                 SnapshotAge::Millis(ms),
