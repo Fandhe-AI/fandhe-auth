@@ -30,29 +30,39 @@ pub(crate) const HANDLES_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS principal_ha
 
 const SEED_HANDLE: &str = "INSERT INTO principal_handles (handle, principal_id) VALUES ($1, $2)";
 
-/// 並びは決めておくが、契約としては約束しない。
-const LIST: &str = "SELECT credential_id, name, sign_count FROM credentials \
-    WHERE principal_id = $1 ORDER BY credential_id";
+/// 並びは決めておくが、契約としては約束しない。失効の印のある認証手段は返さない（AUDB-54。復旧の完了は全削除を印で表す）。
+const LIST: &str = "SELECT c.credential_id, c.name, c.sign_count FROM credentials c \
+    WHERE c.principal_id = $1 \
+    AND NOT EXISTS (SELECT 1 FROM credential_revocations r WHERE r.credential_id = c.credential_id) \
+    ORDER BY c.credential_id";
 
 /// 2 件以上の一致を見分けるため 2 件まで読む。
 const FIND_BY_HANDLE: &str = "SELECT principal_id FROM principal_handles WHERE handle = $1 LIMIT 2";
 
 /// カウンタの更新。本人と ID の一致と「保存値 < 新しい値」を WHERE で 1 文にする。
+/// 失効の印のある認証手段は更新に当たらない（AUDB-54。拒否の理由は区別しない）。
 /// 0 と 0 だけは行の版を書くが値は変わらない。同時の更新は再評価され、保存値は減らない（PKEY-31）。
 const UPDATE_SIGN_COUNT: &str = "UPDATE credentials SET sign_count = $3 \
     WHERE credential_id = $1 AND principal_id = $2 \
-    AND (sign_count < $3 OR (sign_count = 0 AND $3 = 0))";
+    AND (sign_count < $3 OR (sign_count = 0 AND $3 = 0)) \
+    AND NOT EXISTS (SELECT 1 FROM credential_revocations r WHERE r.credential_id = credentials.credential_id)";
 
-/// 名前の変更。本人と ID の一致だけを条件にし、同じ名前への変更も 1 行に当たる。
-const RENAME: &str =
-    "UPDATE credentials SET name = $3 WHERE credential_id = $1 AND principal_id = $2";
+/// 名前の変更。本人と ID の一致と失効の印が無いことを条件にし、同じ名前への変更も 1 行に当たる。
+const RENAME: &str = "UPDATE credentials SET name = $3 \
+    WHERE credential_id = $1 AND principal_id = $2 \
+    AND NOT EXISTS (SELECT 1 FROM credential_revocations r WHERE r.credential_id = credentials.credential_id)";
 
 pub(crate) const INSERT: &str =
     "INSERT INTO credentials (credential_id, principal_id) VALUES ($1, $2)";
 
 /// 表を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
 pub async fn install_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
-    for ddl in [SCHEMA, HANDLES_SCHEMA] {
+    // 一覧が失効の印を参照するため、印の表も同じ定義で先に作る。
+    for ddl in [
+        SCHEMA,
+        HANDLES_SCHEMA,
+        crate::revocation::SCHEMA_CREDENTIAL_REVOCATIONS,
+    ] {
         sqlx::query(ddl).execute(pool).await?;
     }
     Ok(())
@@ -141,7 +151,7 @@ fn classify(code: Option<&str>, constraint: Option<&str>) -> StoreError {
     }
 }
 
-fn classify_sqlx(e: &sqlx::Error) -> StoreError {
+pub(crate) fn classify_sqlx(e: &sqlx::Error) -> StoreError {
     match e {
         sqlx::Error::PoolTimedOut => StoreError::Retryable,
         sqlx::Error::Database(db) => classify(db.code().as_deref(), db.constraint()),

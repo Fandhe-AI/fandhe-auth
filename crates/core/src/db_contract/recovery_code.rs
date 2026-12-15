@@ -262,7 +262,7 @@ impl fmt::Debug for RecoveryCodeRevocation {
 /// struct Unit;
 /// impl RecoveryCodeStore for Unit {}
 /// ```
-// TODO(TASK-621): 復旧の開始の 1 操作（消費と復旧セッションの発行）を足す。開始の経路では消費の操作だけを呼ばない。
+// 復旧の開始の 1 操作（消費と復旧セッションの発行）は `RecoveryFlowStore::start_recovery`（TASK-621 2/6）。開始の経路では消費の操作だけを呼ばない。
 pub trait RecoveryCodeStore: Send + Sync {
     /// 提示された復旧コードを消費する（AUDB-12）。
     ///
@@ -275,7 +275,7 @@ pub trait RecoveryCodeStore: Send + Sync {
     /// - 識別部が無い・別の本人のコード・秘密部の不一致・消費済みは、区別せず同じ
     ///   [`StoreError::Rejected`]（[`Rejection::AlreadyConsumed`](super::Rejection::AlreadyConsumed)）を返し、どの行も変えない
     ///   （THRT-25。別の本人が出しても持ち主のコードは使えるまま。LIFE-24）。契約の結果なので再試行しない（AUDB-30）。
-    /// - 実装は、この条件付き更新を、復旧の開始の 1 操作（TASK-621）の中で同じトランザクション・同じ条件で行えるように書く
+    /// - 実装は、この条件付き更新を、復旧の開始の 1 操作（`RecoveryFlowStore::start_recovery`。TASK-621）の中で同じトランザクション・同じ条件で行えるように書く
     ///   （`D-2026-12-12-14`）。トランザクション・接続・ロック・DB の誤りコード・問い合わせ文を引数・戻り値・誤りに出さない
     ///   （AUDB-3・AUDB-5・DPOL-37）。時刻は受けない。
     /// - 誤りと `Debug` に秘密部を出さない（SECR-23・SECR-24）。

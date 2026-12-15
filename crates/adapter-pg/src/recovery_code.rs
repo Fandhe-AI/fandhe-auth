@@ -77,7 +77,7 @@ fn secret_sha256(code: &PresentedRecoveryCode) -> Vec<u8> {
     sha256(code.secret())
 }
 
-fn sha256(secret: &SecretString) -> Vec<u8> {
+pub(crate) fn sha256(secret: &SecretString) -> Vec<u8> {
     // SECR-16: expose はハッシュ化の直前だけ。
     ring::digest::digest(&ring::digest::SHA256, secret.expose().as_bytes())
         .as_ref()
@@ -196,7 +196,7 @@ fn classify(code: Option<&str>, constraint: Option<&str>) -> StoreError {
     }
 }
 
-fn classify_sqlx(e: &sqlx::Error) -> StoreError {
+pub(crate) fn classify_sqlx(e: &sqlx::Error) -> StoreError {
     match e {
         sqlx::Error::PoolTimedOut => StoreError::Retryable,
         sqlx::Error::Database(db) => classify(db.code().as_deref(), db.constraint()),
@@ -205,7 +205,7 @@ fn classify_sqlx(e: &sqlx::Error) -> StoreError {
 }
 
 /// どの誤りでも rollback の完了を待ってから返す。drop だけに任せない。
-async fn finish(
+pub(crate) async fn finish(
     tx: sqlx::Transaction<'_, sqlx::Postgres>,
     result: Result<(), StoreError>,
 ) -> Result<(), StoreError> {
@@ -218,7 +218,7 @@ async fn finish(
     }
 }
 
-async fn lock_principal(
+pub(crate) async fn lock_principal(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     principal: &[u8],
 ) -> Result<(), StoreError> {
@@ -256,7 +256,7 @@ fn reject_empty_reissue(codes: usize) -> Result<(), StoreError> {
     Ok(())
 }
 
-async fn reissue_statements(
+pub(crate) async fn reissue_statements(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     principal: &[u8],
     at_ms: i64,
