@@ -264,7 +264,7 @@ const RECORD_SUITE: [(&str, &str); 6] = [
     ("d", "AUDB-67/read-own-records"),
 ];
 
-/// 一式を流し、4 通りの全 ID が実行された上で、不合格だった ID を返す。
+/// 一式を流し、4 通りの全 ID が実行された上で、実行した全ケースの不合格 ID を返す（絞り込まない。AUDB-6）。
 fn run_suite(variant: Variant) -> Vec<&'static str> {
     let base = block_on(run_cases(
         "fake",
@@ -283,7 +283,6 @@ fn run_suite(variant: Variant) -> Vec<&'static str> {
         // 0 件を合格と読まない（AUDB-6）。
         assert_eq!(n, 1, "kind {kind}: case not executed exactly once");
     }
-    failed.retain(|id| RECORD_SUITE.iter().any(|(_, s)| s == id));
     failed
 }
 
