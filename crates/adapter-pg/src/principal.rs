@@ -72,11 +72,13 @@ fn role_name(role: PrincipalRole) -> Option<&'static str> {
 }
 
 /// 書き込みの行数（書いた記録の件数）から契約の結果へ。0 行は本人が居ない（仮置き。LIFE-5）。
-fn from_rows(rows: u64, kinds_len: usize) -> Result<(), StoreError> {
+/// `zero` は 0 行のときに返す拒否。連絡先の登録は一意の衝突と同じ拒否を返し、
+/// 応答の違いから連絡先の登録有無を判れなくする（THRT-25・SECR-23）。
+fn from_rows(rows: u64, kinds_len: usize, zero: Rejection) -> Result<(), StoreError> {
     if kinds_len == 0 {
         Err(StoreError::Unknown)
     } else if rows == 0 {
-        Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+        Err(StoreError::Rejected(zero))
     } else if rows == kinds_len as u64 {
         Ok(())
     } else {
@@ -162,7 +164,10 @@ impl PrincipalStore for PgPrincipalStore {
                 .execute(&pool)
                 .await
                 .map_err(|e| classify_sqlx(&e))
-                .and_then(|r| from_rows(r.rows_affected(), n))
+                // THRT-25・SECR-23: 本人が居ない 0 行も、連絡先の一意の衝突（`classify`）と同じ
+                // `AlreadyRegistered` にする。核の契約の文（本人が無いときは `AlreadyConsumed`）とは
+                // 食い違う。`Rejection` の意味の確定は人が行う（未決。ACPT-7）。
+                .and_then(|r| from_rows(r.rows_affected(), n, Rejection::AlreadyRegistered))
         }
     }
 
@@ -194,7 +199,7 @@ impl PrincipalStore for PgPrincipalStore {
                 .execute(&pool)
                 .await
                 .map_err(|e| classify_sqlx(&e))
-                .and_then(|r| from_rows(r.rows_affected(), n))
+                .and_then(|r| from_rows(r.rows_affected(), n, Rejection::AlreadyConsumed))
         }
     }
 }
@@ -222,13 +227,18 @@ mod tests {
 
     #[test]
     fn row_mapping() {
-        assert_eq!(from_rows(1, 1), Ok(()));
+        let z = Rejection::AlreadyConsumed;
+        assert_eq!(from_rows(1, 1, z), Ok(()));
         assert_eq!(
-            from_rows(0, 1),
+            from_rows(0, 1, z),
             Err(StoreError::Rejected(Rejection::AlreadyConsumed))
         );
-        assert_eq!(from_rows(2, 1), Err(StoreError::Unknown));
-        assert_eq!(from_rows(0, 0), Err(StoreError::Unknown));
+        assert_eq!(
+            from_rows(0, 1, Rejection::AlreadyRegistered),
+            Err(StoreError::Rejected(Rejection::AlreadyRegistered))
+        );
+        assert_eq!(from_rows(2, 1, z), Err(StoreError::Unknown));
+        assert_eq!(from_rows(0, 0, z), Err(StoreError::Unknown));
     }
 
     #[test]
