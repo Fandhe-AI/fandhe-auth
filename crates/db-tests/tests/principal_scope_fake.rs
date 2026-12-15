@@ -2,6 +2,7 @@
 //! 偽の実装はプロセス内の状態だけで、原子性の証拠にならない（〔モック〕。ACPT-7・AUDB-15）。
 //! 陰性対照（系列を失効させない・他の本人の系列も失効させる・`keep_session` の系列も失効させる・失効済みの持ち主の系列を飛ばす）で、
 //! 当たるケースが不合格になることを確かめる。セッション値は保持せず、値から作った整数の印だけで引く（SECR-23）。
+//! 8/8: 5 つの表を一式で流す入口（`run_suite`。RVPG-1〜6 への対応づけは記録に置く）。
 
 use fandhe_auth_core::db_contract::{
     AgentRegistrationRevocation, CredentialRevocation, LeasedOutboxNotice, OutboxEntryId,
@@ -988,4 +989,63 @@ fn partial_revoke_is_not_misread_as_notice_only() {
     assert_eq!(failed_ids(&r), vec![NO_CREDENTIAL]);
     let f = failure_of(&r, NO_CREDENTIAL).unwrap_or_default();
     assert!(f.ends_with("revoke failed"), "misread as notice-only");
+}
+
+// 8/8: 5 つの表を一式で流す。
+const SUITE_IDS: [&str; 21] = [
+    "AUDB-47/principal-lineages",
+    "AUDB-47/principal-sessions-lineages",
+    "AUDB-47/revoked-owner-lineage",
+    "AUDB-47/revoked-keep-lineage",
+    "AUDB-47/agent-lineage",
+    "AUDB-47/session-lineage",
+    "AUDB-47/credential-lineages",
+    "AUDB-47/principal-notices",
+    "AUDB-47/principal-sessions-notices",
+    "AUDB-47/revoked-owner-notices",
+    "AUDB-47/revoked-keep-notices",
+    "AUDB-47/credential-delete-all-sessions",
+    "AUDB-47/credential-delete-twice",
+    "AUDB-47/credential-delete-rejected",
+    "AUDB-47/principal-injection",
+    "AUDB-47/principal-sessions-injection",
+    "AUDB-47/credential-delete-injection",
+    "AUDB-47/notice-only-principal",
+    "AUDB-47/notice-only-principal-sessions",
+    "AUDB-47/notice-only-credential-delete",
+    "AUDB-47/notice-only-rejected",
+];
+
+/// 5 つの表を順に流し、ケースごとの不合格 ID を集める。各 ID がちょうど 1 回流れたことを確かめる（AUDB-6）。
+fn run_suite(mode: Mode) -> Vec<&'static str> {
+    let reports = [
+        run(mode),
+        run_notice(mode),
+        run_delete(mode),
+        run_injection(mode),
+        run_notice_only(mode),
+    ];
+    for id in SUITE_IDS {
+        let n = reports
+            .iter()
+            .flat_map(|r| r.outcomes.iter())
+            .filter(|o| o.id == id)
+            .count();
+        assert_eq!(n, 1, "case {id} not executed exactly once");
+    }
+    let executed: usize = reports.iter().map(Report::executed).sum();
+    assert_eq!(executed, SUITE_IDS.len(), "unexpected extra cases");
+    reports.iter().flat_map(failed_ids).collect()
+}
+
+#[test]
+fn principal_revocation_suite_runs_every_case_and_passes() {
+    assert_eq!(run_suite(Mode::Correct), Vec::<&str>::new());
+}
+
+#[test]
+fn principal_revocation_suite_reports_failures() {
+    // 一式の入口が不合格を握りつぶさない。
+    let failed = run_suite(Mode::NoticeSurvivesStop);
+    assert!(failed.contains(&NO_PRINCIPAL), "suite hid a failure");
 }
