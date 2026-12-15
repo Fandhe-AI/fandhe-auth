@@ -375,11 +375,7 @@ fn prepare(target: ExpiryTarget, repeats: usize) -> Result<Vec<ExpiryProbe>, Exp
         tally.failed = 1;
         return Err(tally);
     }
-    let all = probes(target);
-    if all.len() != TimePlacement::ALL.len() * BoundaryPoint::ALL.len() {
-        tally.failed += 1;
-    }
-    Ok(all)
+    Ok(probes(target))
 }
 
 /// 置き方が基準時刻に対して保たれるか。崩れていれば `failed` に数えて流さない。
@@ -415,6 +411,35 @@ fn record_set(tally: &mut ExpiryTally, set: &[&ExpiryProbe], verdicts: &[ExpiryV
     tally.aligned_sets += usize::from(aligned);
 }
 
+/// 実行の共通部。`flow_set` は 1 セット（境界 3 点）を流して判定を返す。
+/// 組の数が 3 置き方 × 3 点に満たない形は `failed` に数える（`prepare` は流せない形だけを返すので、ここで見る）。
+async fn drive(
+    target: ExpiryTarget,
+    repeats: usize,
+    reference_now_ms: i64,
+    flow_set: impl AsyncFn(&[&ExpiryProbe]) -> Vec<ExpiryVerdict>,
+) -> ExpiryTally {
+    let all = match prepare(target, repeats) {
+        Ok(a) => a,
+        Err(t) => return t,
+    };
+    let mut tally = ExpiryTally::default();
+    if all.len() != TimePlacement::ALL.len() * BoundaryPoint::ALL.len() {
+        tally.failed += 1;
+    }
+    for placement in TimePlacement::ALL {
+        if !placement_holds(&mut tally, placement, reference_now_ms) {
+            continue;
+        }
+        let set: Vec<&ExpiryProbe> = all.iter().filter(|p| p.placement == placement).collect();
+        for _ in 0..repeats {
+            let verdicts = flow_set(&set).await;
+            record_set(&mut tally, &set, &verdicts);
+        }
+    }
+    tally
+}
+
 /// 対象を 3 置き方 × 境界 3 点で `repeats` 回ずつ流して数える。
 ///
 /// `reference_now_ms` は呼び出し側が渡す現在時刻で、置き方の向きが崩れた置き方は流さず `failed` に数える。
@@ -425,26 +450,10 @@ pub async fn run_expiry_probes(
     reference_now_ms: i64,
     probe: impl for<'a> Fn(&'a ExpiryProbe) -> ProbeFuture<'a>,
 ) -> ExpiryTally {
-    let all = match prepare(target, repeats) {
-        Ok(a) => a,
-        Err(t) => return t,
-    };
-    let mut tally = ExpiryTally::default();
-    if all.len() != TimePlacement::ALL.len() * BoundaryPoint::ALL.len() {
-        tally.failed += 1;
-    }
-    for placement in TimePlacement::ALL {
-        if !placement_holds(&mut tally, placement, reference_now_ms) {
-            continue;
-        }
-        let set: Vec<&ExpiryProbe> = all.iter().filter(|p| p.placement == placement).collect();
-        for _ in 0..repeats {
-            let futs: Vec<_> = set.iter().map(|p| probe(p)).collect();
-            let verdicts = join_all(futs).await;
-            record_set(&mut tally, &set, &verdicts);
-        }
-    }
-    tally
+    drive(target, repeats, reference_now_ms, async |set| {
+        join_all(set.iter().map(|p| probe(p)).collect()).await
+    })
+    .await
 }
 
 /// [`run_expiry_probes`] の、組を値で渡す変種。future が呼び出し側の借用（`&'s` のストア）を持てる。
@@ -454,26 +463,10 @@ pub async fn run_expiry_probes_by_value<'s>(
     reference_now_ms: i64,
     probe: impl Fn(ExpiryProbe) -> ProbeFuture<'s>,
 ) -> ExpiryTally {
-    let all = match prepare(target, repeats) {
-        Ok(a) => a,
-        Err(t) => return t,
-    };
-    let mut tally = ExpiryTally::default();
-    if all.len() != TimePlacement::ALL.len() * BoundaryPoint::ALL.len() {
-        tally.failed += 1;
-    }
-    for placement in TimePlacement::ALL {
-        if !placement_holds(&mut tally, placement, reference_now_ms) {
-            continue;
-        }
-        let set: Vec<&ExpiryProbe> = all.iter().filter(|p| p.placement == placement).collect();
-        for _ in 0..repeats {
-            let futs: Vec<_> = set.iter().map(|p| probe(**p)).collect();
-            let verdicts = join_all(futs).await;
-            record_set(&mut tally, &set, &verdicts);
-        }
-    }
-    tally
+    drive(target, repeats, reference_now_ms, async |set| {
+        join_all(set.iter().map(|p| probe(**p)).collect()).await
+    })
+    .await
 }
 
 /// refresh の回転の戻り値から分類する。有効は `Rotated`、期限切れは一様の拒否（`Expired`）。
