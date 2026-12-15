@@ -154,9 +154,14 @@ fn d32(seed: &str, label: &str, n: usize) -> Vec<u8> {
 }
 
 fn dsecret(seed: &str, label: &str, n: usize) -> SecretString {
+    SecretString::new(dstring(seed, label, n))
+}
+
+/// 導出した値の `String` を返す。呼び出し側は複製せず、所有権をそのまま秘密値の型へ移す（SECR-10・SECR-22）。
+fn dstring(seed: &str, label: &str, n: usize) -> String {
     let mut s = String::with_capacity(64);
     push_hex(&mut s, &d32(seed, label, n));
-    SecretString::new(s)
+    s
 }
 
 fn d16(seed: &str, label: &str, n: usize) -> Vec<u8> {
@@ -323,7 +328,7 @@ impl SessionStoreSeed {
 }
 
 fn session_id(sd: &str) -> SessionId {
-    SessionId::new(dsecret(sd, "session", 0).expose().to_owned()).expect("session id")
+    SessionId::new(dstring(sd, "session", 0)).expect("session id")
 }
 fn auth_code_value(sd: &str) -> Option<AuthCodeValue> {
     AuthCodeValue::new(dsecret(sd, "code", 0))
@@ -436,18 +441,27 @@ fn consume_once_child() {
             }
             // seed を含む行は読んだ直後に包む（SECR-6・SECR-10）。
             if cmd.starts_with("prepare ") {
-                let line =
-                    SecretString::new(std::mem::replace(&mut cmd, String::with_capacity(4096)));
-                let f: Vec<&str> = line.expose().split_whitespace().collect();
-                let parsed = (f.len() == 4)
-                    .then(|| {
-                        Some((
-                            ConsumeOnceTarget::from_label(f[1])?,
-                            f[2].parse::<u32>().ok()?,
-                            SecretString::new(f[3].to_owned()),
-                        ))
-                    })
-                    .flatten();
+                // SECR-10・SECR-22: seed は別の `String` へ複製せず、読んだ行の先頭を詰めて所有権のまま包む。
+                // 詰めた後の残りの領域も、包んだ値の破棄時に容量の全体がゼロ化される。
+                let mut line = std::mem::replace(&mut cmd, String::with_capacity(4096));
+                line.truncate(line.trim_end().len());
+                let head = {
+                    let mut it = line.splitn(4, ' ');
+                    match (it.next(), it.next(), it.next(), it.next()) {
+                        (Some(_), Some(label), Some(trial), Some(seed))
+                            if !seed.is_empty() && !seed.contains(char::is_whitespace) =>
+                        {
+                            ConsumeOnceTarget::from_label(label)
+                                .zip(trial.parse::<u32>().ok())
+                                .map(|(t, n)| (t, n, line.len() - seed.len()))
+                        }
+                        _ => None,
+                    }
+                };
+                let parsed = head.map(|(t, n, off)| {
+                    line.drain(..off);
+                    (t, n, SecretString::new(line))
+                });
                 let Some((target, trial, seed)) = parsed else {
                     emit("error bad-prepare");
                     std::process::exit(2);
