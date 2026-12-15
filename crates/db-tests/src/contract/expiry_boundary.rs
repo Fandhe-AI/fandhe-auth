@@ -2,7 +2,8 @@
 //!
 //! - 期限のある 6 契約に、渡す時刻と期限の置き方（[`TimePlacement`]）と境界の 3 点（[`BoundaryPoint`]）を組み合わせて流す。
 //! - 時計は読まない。現在時刻は呼び出し側が [`TimePlacement::check_against`] に渡し、置き方の向きが崩れた実行を不合格にする（AUDB-6）。
-//! - 合否は [`judge_boundary`]（TASK-593 5/8）、各契約の実行は [`runners`]。変異は 6/8。
+//! - 合否は [`judge_boundary`]（TASK-593 5/8）、各契約の実行は [`runners`]。
+//!   変異 M8-1 は `tests/mutation/expiry_m8_1.rs`（モデル）と adapter-pg の `expiry_boundary_pg`（本命。6/8）。
 //! - 値は試験の値で要件の値ではない（AUDB-23）。結果は件数だけで、ID・秘密値を持たない（SECR-23〜27）。
 //! - 枠が動いたことは AUDB-16 の充足・確定の根拠にしない（AUDB-6・ACPT-7）。名前は仮称で人の確認待ち。
 
