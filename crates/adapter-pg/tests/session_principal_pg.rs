@@ -94,8 +94,8 @@ async fn authenticate_session_in_one_statement() {
         ("revoked", Some(&me)),
         ("orphan", None),
     ] {
-        let v = common::rand_secret();
-        let p = presented(&v);
+        let v = SecretString::new(common::rand_secret());
+        let p = presented(v.expose());
         let id = sessions.session_id_for_presented(&p);
         sessions
             .seed_session(&id, 100, 90, 1_000)
@@ -119,15 +119,12 @@ async fn authenticate_session_in_one_statement() {
     for (tag, v, id) in &cases {
         for now in [150, 999, 1_000, 1_001] {
             let got = sessions
-                .authenticate_session(&presented(v), now)
+                .authenticate_session(&presented(v.expose()), now)
                 .await
                 .expect(tag);
             let want = two_statement(&pool, id, now).await;
-            assert_eq!(
-                got.map(|a| a.principal().as_bytes().to_vec()),
-                want,
-                "{tag} {now}"
-            );
+            let same = got.map(|a| a.principal().as_bytes().to_vec()) == want;
+            assert!(same, "{tag} {now}");
         }
     }
     // 未知の値は None。
@@ -139,17 +136,19 @@ async fn authenticate_session_in_one_statement() {
     // 有効な行は本人つきで返り、失効後は None（AUDB-21）。
     let (_, v, id) = &cases[0];
     let a = sessions
-        .authenticate_session(&presented(v), 150)
+        .authenticate_session(&presented(v.expose()), 150)
         .await
         .expect("auth")
         .expect("some");
-    assert_eq!(a.principal().as_bytes(), me.as_bytes());
-    assert_eq!(a.session().expose(), id.expose());
+    assert!(a.principal().as_bytes() == me.as_bytes());
+    assert!(a.session().expose() == id.expose());
 
     // 読み取り専用: 行も記録も変えない。
     let before = snapshot(&pool).await;
     for now in [150, 999, 1_000] {
-        let _ = sessions.authenticate_session(&presented(v), now).await;
+        let _ = sessions
+            .authenticate_session(&presented(v.expose()), now)
+            .await;
     }
     assert_eq!(snapshot(&pool).await, before);
 
@@ -164,14 +163,14 @@ async fn authenticate_session_in_one_statement() {
         .expect("revoke");
     assert!(
         sessions
-            .authenticate_session(&presented(v), 450)
+            .authenticate_session(&presented(v.expose()), 450)
             .await
             .expect("after revoke")
             .is_none()
     );
 
     // 平文（生・16 進）が DB に無い（SESS-2・AAUD-30）。
-    for needle in [v.clone(), id.expose().to_owned()] {
+    for needle in [v.expose().to_owned(), id.expose().to_owned()] {
         let leaked: i64 = sqlx::query_scalar(concat!(
             "SELECT count(*) FROM auth_sessions a ",
             "WHERE position(convert_to($1, 'UTF8') IN a.session_id_sha256) > 0 ",

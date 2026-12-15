@@ -531,15 +531,15 @@ mod tests {
             presented_session_id(&b),
             presented_session_id(&c),
         );
-        assert_eq!(ia.expose(), ib.expose());
-        assert_ne!(ia.expose(), ic.expose());
+        assert!(ia.expose() == ib.expose());
+        assert!(ia.expose() != ic.expose());
         assert_eq!(ia.expose().len(), 64);
         assert!(
             ia.expose()
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         );
-        assert_ne!(ia.expose(), v);
+        assert!(ia.expose() != v);
         assert_eq!(session_id_sha256(&ia).len(), 32);
     }
 
