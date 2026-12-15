@@ -36,7 +36,8 @@ use fandhe_auth_db_tests::contract::session::{
     SessionExpirySeed, SessionLineageSeed, SessionPausedTouch, SessionSeed, TouchPause,
 };
 use fandhe_auth_db_tests::contract::token::{
-    RefreshInterruptedRotate, RefreshSeed, RotateInjection,
+    RefreshInterruptedRotate, RefreshReuseEffects, RefreshReuseReadBack, RefreshSeed,
+    RotateInjection,
 };
 use fandhe_auth_db_tests::runner::{Case, Report, run_cases};
 use std::cell::Cell;
@@ -183,6 +184,15 @@ impl RefreshSeed for Unit {
         &self,
         _first: &fandhe_auth_core::db_contract::NewRefresh,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl RefreshReuseReadBack for Unit {
+    fn count_refresh_effects(
+        &self,
+        _: &[fandhe_auth_core::db_contract::RefreshJti],
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<RefreshReuseEffects, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
@@ -660,6 +670,13 @@ fn token_injection_table_has_two_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::token::injection_cases());
     assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+}
+
+#[test]
+fn token_reuse_table_has_one_case_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::token::reuse_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
 }
 
 #[test]

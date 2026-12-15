@@ -1,6 +1,6 @@
-//! 領域「refresh とアクセストークン」の契約テストの本体（TASK-594。回転は 2/6、失敗の注入と連鎖は 3/6、再利用のケースは #781 で足す）。
+//! 領域「refresh とアクセストークン」の契約テストの本体（TASK-594。回転は 2/6、失敗の注入と連鎖は 3/6、再利用の検知は 5/6〔#781〕）。
 //!
-//! 判定は戻り値だけで行う。行の確認は参照実装の試験が持つ。不合格の理由は段の名前だけで、値・jti を出さない（SECR-23〜27）。
+//! 判定は戻り値と、試験専用の読み返し（`RefreshReuseReadBack`。契約の操作ではない）で行う。不合格の理由は段の名前だけで、値・jti を出さない（SECR-23〜27）。
 
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
@@ -15,6 +15,8 @@ const TAG_ROTATE: u8 = 0xC1;
 const TAG_REJECT: u8 = 0xC2;
 /// 失敗の注入の印（注入点ごと）と、5 回の連鎖の印。
 const TAG_CHAIN: u8 = 0xC6;
+/// 再利用の検知の印。
+const TAG_REUSE: u8 = 0xC7;
 /// 注入の試行回数（点ごと。AUDB-17）。
 const ATTEMPTS: u32 = 100;
 /// 連鎖の回数（AUDB-17）。
@@ -41,7 +43,7 @@ const POINTS: [(RotateInjection, u8); 3] = [
 
 /// 試験専用の注入つきの回転（仮称）。契約の操作と同じ文の並びを同じトランザクションで流し、
 /// `at` の位置で失敗させて commit しない。文を写した別の経路で代えない。既定の実装は置かない（HOST-23）。
-/// 注入は回転の成立の経路だけに掛かる（再利用の経路の契約テストは #781）。
+/// 注入は回転の成立の経路だけに掛かる（再利用の経路は `reuse_cases`）。
 pub trait RefreshInterruptedRotate: Send + Sync {
     /// `at` で失敗させる回転。成功を返さず、全てを無かったことにする。
     fn rotate_refresh_interrupted(
@@ -62,8 +64,33 @@ pub trait RefreshSeed: Send + Sync {
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
 }
 
-// TODO(TASK-594): 再利用のケース（#781）を足すまで 0 件。回転のケースは `rotation_cases`。
-/// refresh とアクセストークンの契約のケース表。0 件の間は実測なしで、契約の充足の根拠にならない（AUDB-6）。
+/// 読み返しの結果（件数だけ。jti・値を持たない）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RefreshReuseEffects {
+    /// 渡した jti のうち保存されている refresh の件数。
+    pub stored: usize,
+    /// そのうち有効なもの（未消費・系列が未失効・`now_ms` < 期限）の件数。
+    pub active: usize,
+    /// 渡した jti のうち失効の記録が 1 件以上ある jti の件数（jti ごとに数え、重複を数えない）。
+    pub revoked_records: usize,
+}
+
+/// 試験専用の読み返し（仮称・人の確認待ち）。観測専用で、契約の操作ではない。既定の実装は置かない（HOST-23）。
+///
+/// 入力は jti だけで、平文・ハッシュを渡さない（SECR-16・SECR-23）。成否不明は `Err` にし、合格に数えない（AUDB-28）。
+/// 参照実装・偽の実装での合格は、組込み先の合格でも `AUDB-18` の確定でもない（ACPT-7）。
+pub trait RefreshReuseReadBack: Send + Sync {
+    /// `jtis` の保存・有効・失効の記録の件数を数える。
+    fn count_refresh_effects(
+        &self,
+        jtis: &[RefreshJti],
+        now_ms: i64,
+    ) -> impl Future<Output = Result<RefreshReuseEffects, StoreError>> + Send;
+}
+
+/// refresh とアクセストークンの契約のケース表。この表は 0 件のまま残す。
+/// 準備・読み返しの trait 境界が要るケースは別の表（`rotation_cases`・`injection_cases`・`reuse_cases`）に置く。
+/// ここへ移すと表の型が変わり、`contract_domains` が 0 件を確かめている。0 件は実測なしで、契約の充足の根拠にならない（AUDB-6）。
 pub fn cases<S: TokenStore>() -> Vec<Case<S>> {
     Vec::new()
 }
@@ -82,8 +109,17 @@ pub fn rotation_cases<S: TokenStore + RefreshSeed>() -> Vec<Case<S>> {
     ]
 }
 
+/// refresh の再利用の検知の契約のケース表。[0] 消費済みの再提示 100 回（ADB-10・AUDB-18）。0 件を合格と読まない（AUDB-6）。
+/// 変異（M10-1 ほか）の検知は #782 の範囲。
+pub fn reuse_cases<S: TokenStore + RefreshSeed + RefreshReuseReadBack>() -> Vec<Case<S>> {
+    vec![Case {
+        id: "ADB-10/reuse",
+        run: reuse_detected::<S>,
+    }]
+}
+
 /// refresh の失敗の注入と連鎖の契約のケース表。[0] 注入 3 点を各 100 回、[1] 5 回の連鎖（どちらも AUDB-17）。
-/// 0 件を合格と読まない（AUDB-6）。再利用の契約テストは #781、変異の検知は #782 の範囲。
+/// 0 件を合格と読まない（AUDB-6）。再利用の契約テストは `reuse_cases`、変異の検知は #782 の範囲。
 pub fn injection_cases<S: TokenStore + RefreshSeed + RefreshInterruptedRotate>() -> Vec<Case<S>> {
     vec![
         Case {
@@ -179,7 +215,7 @@ fn rotate<'a, S: TokenStore>(
 const T: i64 = 1_000_000;
 
 /// 正常系（AUDB-17）: R0 から R1、R1 から R2 の回転が `Rotated`。R0 の再提示は `Rotated` でない（消費済み）。
-/// 再提示の厳密な期待（`ReuseDetected`）は #781 で締める。`Retryable`・`Unknown`・`Rotated` は合格に数えない（AUDB-6・AUDB-30）。
+/// R0 の再提示は `ReuseDetected` だけを合格にする。`Rejected`・`Retryable`・`Unknown`・`Rotated` は合格に数えない（AUDB-6・AUDB-30）。
 fn rotate_twice<S: TokenStore + RefreshSeed>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         let (r0, r1, r2, r3) = (
@@ -200,14 +236,9 @@ fn rotate_twice<S: TokenStore + RefreshSeed>(store: &S) -> CaseFuture<'_> {
         if second != Ok(RefreshRotationOutcome::Rotated) {
             return Err("rotation of the newly issued value was not Rotated".to_owned());
         }
-        // TODO(TASK-594): 厳密な期待（ReuseDetected）は #781 で締める。
         let replay = rotate(store, &r0, &r3, T + 10_000, T + 2)?.await;
-        // 許容は再利用の検知（ReuseDetected）か一様の拒否だけ。Rotated・Retryable・Unknown では消費の確認が完了しない（AUDB-6・AUDB-28・AUDB-30）。
-        if !matches!(
-            replay,
-            Ok(RefreshRotationOutcome::ReuseDetected) | Err(StoreError::Rejected(_))
-        ) {
-            return Err("replay of a consumed value was not ReuseDetected or rejected".to_owned());
+        if replay != Ok(RefreshRotationOutcome::ReuseDetected) {
+            return Err("replay of a consumed value was not ReuseDetected".to_owned());
         }
         Ok(())
     })
@@ -309,7 +340,7 @@ fn failure_injection<S: TokenStore + RefreshSeed + RefreshInterruptedRotate>(
     })
 }
 
-/// 5 回の連鎖（AUDB-17）: R0 から R5 まで 5 回の回転がすべて `Rotated`。再提示は流さない（#781）。
+/// 5 回の連鎖（AUDB-17）: R0 から R5 まで 5 回の回転がすべて `Rotated`。再提示は流さない（`reuse_cases`）。
 fn chain_five<S: TokenStore + RefreshSeed + RefreshInterruptedRotate>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         let chain: Vec<Refresh> = (0..=CHAIN_LEN)
@@ -332,6 +363,107 @@ fn chain_five<S: TokenStore + RefreshSeed + RefreshInterruptedRotate>(store: &S)
         }
         if rotated != CHAIN_LEN {
             return Err(format!("chain: {rotated}/{CHAIN_LEN} rotated"));
+        }
+        Ok(())
+    })
+}
+
+/// 再提示の後の読み返しが期待と合うか。理由は段の名前・試行・件数だけ（SECR-23〜27）。
+async fn expect_effects<S: RefreshReuseReadBack>(
+    store: &S,
+    ctx: &str,
+    jtis: &[&Refresh],
+    now_ms: i64,
+    want: RefreshReuseEffects,
+) -> Result<(), String> {
+    let list = jtis
+        .iter()
+        .map(|r| RefreshJti::new(r.jti.clone()).ok_or("jti"))
+        .collect::<Result<Vec<_>, _>>()?;
+    match store.count_refresh_effects(&list, now_ms).await {
+        Ok(got) if got == want => Ok(()),
+        Ok(got) => Err(format!(
+            "{ctx}: effects stored={} active={} revoked={} (want {} {} {})",
+            got.stored,
+            got.active,
+            got.revoked_records,
+            want.stored,
+            want.active,
+            want.revoked_records
+        )),
+        Err(_) => Err(format!("{ctx}: read-back failed")),
+    }
+}
+
+/// 再利用の検知（AUDB-18・OPRV-44・ADB-10）: 消費済みの再提示を 100 回。各回で、`ReuseDetected` だけを合格にし、
+/// 系列の有効な refresh が 0 件、系列の全 jti に失効の記録があり、再利用の経路と最新からの回転で新しいものが発行されない。
+/// 再提示の前の状態（有効 1 件・記録 0 件）も確かめ、0 件の期待が空振りでないことを示す（AUDB-6）。
+fn reuse_detected<S: TokenStore + RefreshSeed + RefreshReuseReadBack>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let (u, un) = (
+            Refresh::numbered(TAG_REUSE, 0xF0, 0),
+            Refresh::numbered(TAG_REUSE, 0xF1, 0),
+        );
+        let Err(StoreError::Rejected(base)) = rotate(store, &u, &un, T + 10_000, T)?.await else {
+            return Err("baseline: unknown value was not rejected".to_owned());
+        };
+        let exp = T + 10_000;
+        let eff = |stored, active, revoked_records| RefreshReuseEffects {
+            stored,
+            active,
+            revoked_records,
+        };
+        for n in 0..ATTEMPTS {
+            let (r0, r1, r2, next, probe) = (
+                Refresh::numbered(TAG_REUSE, 0, n),
+                Refresh::numbered(TAG_REUSE, 1, n),
+                Refresh::numbered(TAG_REUSE, 2, n),
+                Refresh::numbered(TAG_REUSE, 3, n),
+                Refresh::numbered(TAG_REUSE, 4, n),
+            );
+            let ctx = |what: &str| format!("attempt {n}: {what}");
+            if store.seed_refresh(&r0.issue(exp)?).await.is_err() {
+                return Err(ctx("seed failed"));
+            }
+            if rotate(store, &r0, &r1, exp, T)?.await != Ok(RefreshRotationOutcome::Rotated) {
+                return Err(ctx("first rotation was not Rotated"));
+            }
+            if rotate(store, &r1, &r2, exp, T + 1)?.await != Ok(RefreshRotationOutcome::Rotated) {
+                return Err(ctx("second rotation was not Rotated"));
+            }
+            let all = [&r0, &r1, &r2];
+            expect_effects(store, &ctx("before replay"), &all, T + 2, eff(3, 1, 0)).await?;
+            // 最古と中間の消費済みの値を交互に再提示する。
+            let old = if n % 2 == 0 { &r0 } else { &r1 };
+            let replay = rotate(store, old, &next, exp, T + 2)?.await;
+            if replay != Ok(RefreshRotationOutcome::ReuseDetected) {
+                return Err(ctx("replay was not ReuseDetected"));
+            }
+            expect_effects(store, &ctx("after replay"), &all, T + 3, eff(3, 0, 3)).await?;
+            expect_effects(store, &ctx("replay issued"), &[&next], T + 3, eff(0, 0, 0)).await?;
+            // 最新の値からも新しいものは発行されない。
+            let latest = rotate(store, &r2, &probe, exp, T + 3)?.await;
+            if latest != Err(StoreError::Rejected(base)) {
+                return Err(ctx("rotation from the latest value was not rejected"));
+            }
+            let issued = rotate(store, &probe, &next, exp, T + 3)?.await;
+            if issued != Err(StoreError::Rejected(base)) {
+                return Err(ctx("latest rotation issued its next value"));
+            }
+            expect_effects(store, &ctx("latest issued"), &[&probe], T + 3, eff(0, 0, 0)).await?;
+            // 失効済みの系列でも、消費済みの再提示は `ReuseDetected` のまま。
+            let again = rotate(store, old, &next, exp, T + 4)?.await;
+            if again != Ok(RefreshRotationOutcome::ReuseDetected) {
+                return Err(ctx("second replay was not ReuseDetected"));
+            }
+            expect_effects(
+                store,
+                &ctx("after second replay"),
+                &all,
+                T + 5,
+                eff(3, 0, 3),
+            )
+            .await?;
         }
         Ok(())
     })
