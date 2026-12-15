@@ -3,7 +3,6 @@
 //! 〔モック〕。契約の形が使えることの確認だけで、AUDB-59（検討中）の充足の根拠にならない。
 //! 試験の値は実行時に作り、リテラルの秘密値を書かない（SECR-26・SECR-27）。
 
-use std::collections::HashMap;
 use std::future::Future;
 use std::pin::pin;
 use std::sync::Mutex;
@@ -25,17 +24,19 @@ fn block_on<F: Future>(f: F) -> F::Output {
 }
 
 struct Row {
-    id: String,
+    /// 提示された値。照合のときだけ `expose` する（SECR-10・SECR-29）。
+    presented: SecretString,
+    id: SessionId,
     principal: Vec<u8>,
     last_active_at_ms: i64,
     expires_at_ms: i64,
     revoked_at_ms: Option<i64>,
 }
 
-/// 鍵は提示された値の文字列。非公開で `Debug` は実装しない。
+/// 非公開で `Debug` は実装しない。
 #[derive(Default)]
 struct Model {
-    rows: Mutex<HashMap<String, Row>>,
+    rows: Mutex<Vec<Row>>,
 }
 
 fn unknown<T: Send + 'static>() -> impl Future<Output = Result<T, StoreError>> + Send {
@@ -50,11 +51,12 @@ impl SessionStore for Model {
     ) -> impl Future<Output = Result<Option<AuthenticatedSession>, StoreError>> + Send {
         let g = self.rows.lock().unwrap();
         let out = g
-            .get(presented.secret().expose())
+            .iter()
+            .find(|r| r.presented.expose() == presented.secret().expose())
             .filter(|r| r.revoked_at_ms.is_none() && now_ms < r.expires_at_ms)
             .and_then(|r| {
                 Some(AuthenticatedSession::new(
-                    SessionId::new(r.id.clone())?,
+                    SessionId::new(r.id.expose().to_owned())?,
                     PrincipalId::new(r.principal.clone())?,
                 ))
             });
@@ -68,8 +70,8 @@ impl SessionStore for Model {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let g = self.rows.lock().unwrap();
         let ok = g
-            .values()
-            .any(|r| r.id == id.expose() && r.revoked_at_ms.is_none() && now_ms < r.expires_at_ms);
+            .iter()
+            .any(|r| r.id.expose() == id.expose() && r.revoked_at_ms.is_none() && now_ms < r.expires_at_ms);
         std::future::ready(if ok {
             Ok(())
         } else {
@@ -84,8 +86,8 @@ impl SessionStore for Model {
         let (r, _) = revocation.into_parts();
         let mut g = self.rows.lock().unwrap();
         let out = match g
-            .values_mut()
-            .find(|row| row.id == r.id().expose() && row.revoked_at_ms.is_none())
+            .iter_mut()
+            .find(|row| row.id.expose() == r.id().expose() && row.revoked_at_ms.is_none())
         {
             Some(row) => {
                 row.revoked_at_ms = Some(r.at_ms());
@@ -145,16 +147,14 @@ fn setup() -> Model {
     let m = Model::default();
     let mut g = m.rows.lock().unwrap();
     for (tag, expires) in [("live", 1_000), ("revoked", 1_000), ("expired", 500)] {
-        g.insert(
-            presented(tag).secret().expose().to_owned(),
-            Row {
-                id: format!("sid-{tag}"),
-                principal: PRINCIPAL.to_vec(),
-                last_active_at_ms: 100,
-                expires_at_ms: expires,
-                revoked_at_ms: None,
-            },
-        );
+        g.push(Row {
+            presented: SecretString::new(presented(tag).secret().expose().to_owned()),
+            id: SessionId::new(format!("sid-{tag}")).unwrap(),
+            principal: PRINCIPAL.to_vec(),
+            last_active_at_ms: 100,
+            expires_at_ms: expires,
+            revoked_at_ms: None,
+        });
     }
     drop(g);
     m
@@ -205,7 +205,11 @@ fn authentication_is_read_only() {
     let m = setup();
     let _ = auth(&m, "live", 900);
     let g = m.rows.lock().unwrap();
-    let row = &g[presented("live").secret().expose()];
+    let live = presented("live");
+    let row = g
+        .iter()
+        .find(|r| r.presented.expose() == live.secret().expose())
+        .unwrap();
     assert_eq!(row.last_active_at_ms, 100);
     assert_eq!(row.revoked_at_ms, None);
 }
