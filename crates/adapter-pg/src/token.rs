@@ -4,6 +4,7 @@
 //! （SECR-1・SECR-4）。消費済みの再提示は、系列の失効・失効した jti の記録・失効の通知の記録（outbox）を同じトランザクションで確定して `ReuseDetected` を返す（AUDB-18。#780）。
 //! 通知の宛先（クライアント・`sid`）と内容は未充足で、系列との結び付けの表は仮置き。
 //! 失敗の注入は `fault-injection` feature（既定で無効）の `RefreshFault`・`ReuseFault` で行う（#779・#780）。
+//! 系列のロックは排他の 1 回で、順は「系列、refresh」に固定する（AUDB-33。参照実装での形で、R は未決）。
 //! 参照実装の合格は組込み先の合格に数えず、AUDB-17・AUDB-18 を確定にしない（ACPT-7）。
 
 use std::fmt;
@@ -47,11 +48,12 @@ const INSERT_LINEAGE: &str = "INSERT INTO refresh_lineages DEFAULT VALUES RETURN
 const INSERT_TOKEN: &str = "INSERT INTO refresh_tokens \
     (refresh_sha256, jti, lineage_id, expires_at_ms) VALUES ($1, $2, $3, $4)";
 
-/// 条件付きの 1 文の消費。読んでから書かない（AUDB-2）。系列を先に共有ロックしてから refresh を更新し、
-/// ロックの順を「系列、refresh」に固定する（#780 の失効と順をそろえる）。DB の時計は使わない（AUDB-16）。
+/// 条件付きの 1 文の消費。読んでから書かない（AUDB-2）。系列を先に排他（`FOR NO KEY UPDATE`）で 1 回だけロックしてから
+/// refresh を更新し、ロックの順を「系列、refresh」に固定する。共有ロックから排他へ格上げしないので、同じ refresh の
+/// 同時提示の負けが後の系列の失効（`REVOKE_LINEAGE`）で互いに待たない（AUDB-33・AUDB-19）。DB の時計は使わない（AUDB-16）。
 const CONSUME: &str = "WITH l AS (SELECT l.lineage_id FROM refresh_lineages l \
     JOIN refresh_tokens t ON t.lineage_id = l.lineage_id \
-    WHERE t.refresh_sha256 = $1 AND l.revoked_at_ms IS NULL FOR SHARE OF l) \
+    WHERE t.refresh_sha256 = $1 AND l.revoked_at_ms IS NULL FOR NO KEY UPDATE OF l) \
     UPDATE refresh_tokens t SET consumed_at_ms = $2 FROM l \
     WHERE t.refresh_sha256 = $1 AND t.lineage_id = l.lineage_id \
     AND t.consumed_at_ms IS NULL AND $2 < t.expires_at_ms \
@@ -620,10 +622,11 @@ mod tests {
             "consumed_at_ms IS NULL",
             "revoked_at_ms IS NULL",
             "$2 < t.expires_at_ms",
-            "FOR SHARE OF l",
+            "FOR NO KEY UPDATE OF l",
         ] {
             assert!(CONSUME.contains(want), "missing condition");
         }
+        assert!(!CONSUME.contains("FOR SHARE"), "no lock upgrade");
         assert!(!CONSUME.to_lowercase().contains("now()"));
     }
 }
