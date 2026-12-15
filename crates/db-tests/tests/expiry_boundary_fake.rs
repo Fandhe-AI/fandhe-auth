@@ -3,11 +3,11 @@
 //! 偽の実装での合格は、組込み先の合格にも AUDB-16 の確定にも数えない（ACPT-7）。DB の時刻で判定する変異 M8-1 は `mutation/expiry_m8_1.rs` と adapter-pg の `expiry_boundary_pg`（6/8）。
 
 use fandhe_auth_core::db_contract::{
-    AuthCodeGrantId, AuthCodeStore, AuthCodeValue, DeviceRequestId, DeviceRequestState,
-    DeviceRequestStore, InvitationRedemption, InvitationStore, IssuedTokenSet, NewAuthCode,
-    NewDeviceRequest, NewRefresh, PresentedInvitation, PrincipalId, Recorded, RefreshRotation,
-    RefreshRotationOutcome, Rejection, SessionId, StoreError, TokenStore, WebauthnState,
-    WebauthnStateId, WebauthnStatePayload, WebauthnStateStore,
+    AuthCodeBinding, AuthCodeGrant, AuthCodeStore, AuthCodeValue, DeviceRequestId,
+    DeviceRequestState, DeviceRequestStore, InvitationRedemption, InvitationStore, IssuedTokenSet,
+    NewAuthCode, NewDeviceRequest, NewRefresh, PresentedInvitation, PrincipalId, Recorded,
+    RefreshRotation, RefreshRotationOutcome, Rejection, SessionId, StoreError, TokenStore,
+    WebauthnState, WebauthnStateId, WebauthnStatePayload, WebauthnStateStore,
 };
 use fandhe_auth_db_tests::contract::expiry_boundary::{
     ExpiryTarget, REPEATS, judge_boundary, run_auth_code_expiry, run_device_code_expiry,
@@ -44,14 +44,13 @@ fn digest(x: impl Hash) -> u64 {
 struct Row {
     exp: i64,
     used: bool,
-    extra: Vec<u8>,
 }
 
 #[derive(Default)]
 struct Tables {
     states: HashMap<u64, (Row, WebauthnStatePayload)>,
     sessions: HashMap<u64, i64>,
-    codes: HashMap<u64, (u64, Row)>,
+    codes: HashMap<u64, (u64, Row, AuthCodeGrant)>,
     devices: HashMap<u64, (Row, bool)>,
     invitations: HashMap<u64, Row>,
     refresh: HashMap<u64, Row>,
@@ -99,7 +98,6 @@ impl WebauthnStateStore for Fake {
                 Row {
                     exp: state.expires_at_ms(),
                     used: false,
-                    extra: Vec::new(),
                 },
                 state.payload().clone(),
             ),
@@ -155,8 +153,8 @@ impl AuthCodeStore for Fake {
                 Row {
                     exp: code.expires_at_ms(),
                     used: false,
-                    extra: code.grant().as_bytes().to_vec(),
                 },
+                code.grant().clone(),
             ),
         );
         ready(Ok(()))
@@ -165,23 +163,28 @@ impl AuthCodeStore for Fake {
     fn exchange_auth_code(
         &self,
         code: &AuthCodeValue,
+        presented: &AuthCodeBinding,
         now_ms: i64,
         _issued: &IssuedTokenSet,
-    ) -> impl Future<Output = Result<AuthCodeGrantId, StoreError>> + Send {
+    ) -> impl Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
         let mut t = self.t.lock().expect("lock");
         let Tables {
             sessions, codes, ..
         } = &mut *t;
         let r = match codes.get_mut(&digest(code.secret().expose())) {
             None => Err(Self::consumed()),
-            Some((_, row)) if row.used => Err(Self::consumed()),
-            Some((s, row)) => {
+            Some((_, row, _)) if row.used => Err(Self::consumed()),
+            Some((s, row, grant)) => {
                 let live = sessions.get(s).is_some_and(|e| self.valid(now_ms, *e));
                 if !self.valid(now_ms, row.exp) || !live {
                     Err(Self::expired())
                 } else {
                     row.used = true;
-                    AuthCodeGrantId::new(row.extra.clone()).ok_or(StoreError::Unknown)
+                    if grant.matches(presented) {
+                        Ok(grant.clone())
+                    } else {
+                        Err(Self::consumed())
+                    }
                 }
             }
         };
@@ -200,7 +203,6 @@ impl DeviceRequestStore for Fake {
                 Row {
                     exp: request.expires_at_ms(),
                     used: false,
-                    extra: Vec::new(),
                 },
                 false,
             ),
@@ -273,7 +275,6 @@ impl InvitationSeed for Fake {
             Row {
                 exp: expires_at_ms,
                 used: false,
-                extra: Vec::new(),
             },
         );
         ready(Ok(()))
@@ -336,7 +337,6 @@ impl RefreshSeed for Fake {
             Row {
                 exp: first.expires_at_ms(),
                 used: false,
-                extra: Vec::new(),
             },
         );
         ready(Ok(()))
@@ -360,7 +360,6 @@ impl TokenStore for Fake {
                 let next = Row {
                     exp: change.next().expires_at_ms(),
                     used: false,
-                    extra: Vec::new(),
                 };
                 t.refresh
                     .insert(digest(change.next().secret().expose()), next);

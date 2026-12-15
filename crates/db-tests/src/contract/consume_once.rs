@@ -7,9 +7,7 @@
 //! - 枠が動いたことは AUDB-15 の充足・確定の根拠にしない（AUDB-6・ACPT-7）。
 
 use super::{StoreFuture, join_all};
-use fandhe_auth_core::db_contract::{
-    AuthCodeGrantId, RefreshRotationOutcome, Rejection, StoreError,
-};
+use fandhe_auth_core::db_contract::{AuthCodeGrant, RefreshRotationOutcome, Rejection, StoreError};
 use std::future::Future;
 use std::pin::Pin;
 
@@ -114,8 +112,8 @@ pub fn classify_state<T>(r: &Result<Option<T>, StoreError>) -> ConsumeAttempt {
 
 /// 認可コードの交換の戻り値から分類する。期待した付与以外が返ったら成功と読まない。
 pub fn classify_auth_code(
-    r: &Result<AuthCodeGrantId, StoreError>,
-    expected: &AuthCodeGrantId,
+    r: &Result<AuthCodeGrant, StoreError>,
+    expected: &AuthCodeGrant,
 ) -> ConsumeAttempt {
     match r {
         Ok(g) if g == expected => ConsumeAttempt::Succeeded,
