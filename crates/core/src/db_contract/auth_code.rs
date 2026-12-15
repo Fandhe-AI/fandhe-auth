@@ -1,12 +1,207 @@
-//! 領域「認可コード」の契約 trait（TASK-584 2/8。AUDB-1）。
+//! 領域「認可コード」の契約 trait（TASK-584 2/8・TASK-589 1/8。AUDB-1・AUDB-10・AUDB-11）。
 //!
-//! 名前は仮称で人の確認待ち。操作は後続の段（TASK-589）で足す。
-//! 04 の仮称は `CodeStore`。復旧コード等と紛れるので別名にした。任意の別 crate へ移る予定（B-store）。`LIB-15` の判定の記録までは今の置き場で扱う。
+//! 名前・型・操作の形はすべて仮称で人の確認待ち（ACPT-7）。名前は 04 の仮称 `CodeStore` が復旧コード等と紛れるので別名にした。
+//! 型を置いただけで AUDB-10・AUDB-11 を満たしたことにはならず、満たすかは DB ごとの実装（組込み先）と契約テスト（#772・#773）・変異（#774）で確かめる。
+//! 任意の別 crate へ移る予定（B-store）。`LIB-15` の判定の記録までは今の置き場で扱う。
 
-// TODO(TASK-589): 認可コードの操作を足す（原子的な操作の名前は領域の意味で付ける）。
+use std::fmt;
+use std::future::Future;
+
+use fandhe_auth_secret::SecretString;
+
+use super::{IssuedTokenSet, SessionId, StoreError};
+
+/// 認可コードの値（仮称）。[`SecretString`] だけを持つ（SECR-30・SECR-33）。
+///
+/// 空は作れない。`Debug` は固定の文字列で、`Display`・`PartialEq`・`Clone`・`Serialize` は実装しない（SECR-11・SECR-12・SECR-17）。
+/// 保存は鍵なしの SHA-256 だけで、平文・可逆な形では保存しない（実装の義務。SECR-1・SECR-2・SECR-34）。
+pub struct AuthCodeValue(SecretString);
+
+impl AuthCodeValue {
+    /// 空なら `None`。
+    pub fn new(value: SecretString) -> Option<Self> {
+        if value.expose().is_empty() {
+            None
+        } else {
+            Some(Self(value))
+        }
+    }
+
+    /// 中身。`expose` はハッシュ化の直前だけで呼ぶ（SECR-16）。
+    pub fn secret(&self) -> &SecretString {
+        &self.0
+    }
+}
+
+impl fmt::Debug for AuthCodeValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AuthCodeValue(<redacted>)")
+    }
+}
+
+/// 認可コードが結び付く付与の内部 ID（不透明なバイト列。仮称）。空は作れない。
+///
+/// 付与の中身（クライアント・scope・PKCE など）は Provider の側で、この領域は ID だけを持つ。`Debug` は値を出さない（SECR-23）。
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct AuthCodeGrantId(Vec<u8>);
+
+impl AuthCodeGrantId {
+    /// 空なら `None`。
+    pub fn new(bytes: Vec<u8>) -> Option<Self> {
+        if bytes.is_empty() {
+            None
+        } else {
+            Some(Self(bytes))
+        }
+    }
+
+    /// 元のバイト列。
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for AuthCodeGrantId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AuthCodeGrantId(..)")
+    }
+}
+
+/// 発行する認可コード 1 件（仮称。欄は private）。時刻は UTC の Unix ミリ秒。
+///
+/// 値・付与・発行した認証セッション（AUDB-11 の結び付け）・期限を持つ。`Debug` は固定の文字列で、`Clone` は実装しない。
+pub struct NewAuthCode {
+    value: AuthCodeValue,
+    grant: AuthCodeGrantId,
+    session: SessionId,
+    expires_at_ms: i64,
+}
+
+impl NewAuthCode {
+    /// 値・付与・発行したセッション・期限から作る。
+    pub fn new(
+        value: AuthCodeValue,
+        grant: AuthCodeGrantId,
+        session: SessionId,
+        expires_at_ms: i64,
+    ) -> Self {
+        Self {
+            value,
+            grant,
+            session,
+            expires_at_ms,
+        }
+    }
+
+    /// コードの値。
+    pub fn value(&self) -> &AuthCodeValue {
+        &self.value
+    }
+
+    /// 結び付く付与。
+    pub fn grant(&self) -> &AuthCodeGrantId {
+        &self.grant
+    }
+
+    /// 発行した認証セッション。
+    pub fn session(&self) -> &SessionId {
+        &self.session
+    }
+
+    /// 期限（UTC ミリ秒）。
+    pub fn expires_at_ms(&self) -> i64 {
+        self.expires_at_ms
+    }
+}
+
+impl fmt::Debug for NewAuthCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("NewAuthCode(<redacted>)")
+    }
+}
+
 /// 認可コードの永続化の契約（仮称。人の確認待ち）。
 ///
 /// 全領域を受ける汎用の読み書きの口ではない（AUDB-1）。共有して使う前提を `Send + Sync` で表す。
 ///
-/// 原子的な単位: 交換は、セッションの有効性の条件を含めて 1 操作にする（AUDB-10・AUDB-11）。
-pub trait AuthCodeStore: Send + Sync {}
+/// 原子的な単位: 発行は 1 操作。交換は、セッションの有効性の条件を含めて 1 操作にする（AUDB-10・AUDB-11）。
+///
+/// ```
+/// use fandhe_auth_core::db_contract::{
+///     AuthCodeGrantId, AuthCodeStore, AuthCodeValue, IssuedTokenSet, NewAuthCode, StoreError,
+/// };
+/// struct Unit;
+/// impl AuthCodeStore for Unit {
+///     fn issue_auth_code(
+///         &self,
+///         _code: &NewAuthCode,
+///     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+///         std::future::ready(Err(StoreError::Unknown))
+///     }
+///     fn exchange_auth_code(
+///         &self,
+///         _code: &AuthCodeValue,
+///         _now_ms: i64,
+///         _issued: &IssuedTokenSet,
+///     ) -> impl std::future::Future<Output = Result<AuthCodeGrantId, StoreError>> + Send {
+///         std::future::ready(Err(StoreError::Unknown))
+///     }
+/// }
+/// ```
+///
+/// 操作は必須で、本体の無い実装は通らない（既定の実装で緩めない。HOST-23）。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::db_contract::AuthCodeStore;
+/// struct Unit;
+/// impl AuthCodeStore for Unit {}
+/// ```
+pub trait AuthCodeStore: Send + Sync {
+    /// 認可コードを発行（保存）する。
+    ///
+    /// 契約:
+    /// - 1 つの原子的な操作で保存する。ハッシュが同じコード（消費済みを含む）が既にあるときは保存も上書きもせず
+    ///   [`StoreError::Rejected`]（[`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered)）を返す。
+    ///   消費済みを未消費に戻さないためで、契約の結果なので再試行しない（AUDB-30）。
+    /// - 発行の時点ではセッションの有効性を条件にしない。有効性は交換の文で判定する（AUDB-11）。
+    /// - 成否不明は [`StoreError::Unknown`]（AUDB-28）。成功と読まない。
+    ///
+    /// 型は原子性を縛れない。実装（組込み先）の義務で、契約テストで確かめる。
+    fn issue_auth_code(
+        &self,
+        code: &NewAuthCode,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// 認可コードを交換する（AUDB-10・AUDB-11）。成功では付与の ID を返す。
+    ///
+    /// 契約:
+    /// - 成功の条件は、コードが未消費で `now_ms < expires_at_ms`、かつ結び付いた認証セッションが同じ文
+    ///   （1 つの条件付き更新か 1 つのトランザクション）の中で有効（未失効で期限内）であること。
+    ///   このときだけ消費済みにし、同じ単位で `issued` を「このコードの最初の交換の発行物」として保存し（系列の開始）、`Ok(grant)` を返す。
+    ///   交換の前の別の読み取りでセッションを確かめない。呼び出し側に先に読む口も足さない（AUDB-2・AUDB-11・AUDB-15・DPOL-37）。
+    /// - 同時に出しても成功はちょうど 1 件（AUDB-10。契約テストは #772・#773）。
+    /// - 消費済みのコードの再提示は、時刻とセッションの状態によらず [`Rejection::AlreadyConsumed`](super::Rejection::AlreadyConsumed) で拒否する。
+    ///   同じ 1 操作の中で、最初の交換で保存した refresh を使えない状態にし、そのアクセストークンの `jti`（`AccessTokenJti`）を失効させ、
+    ///   系列の有効な refresh を 0 件にする。ほかの操作と違い、拒否を返しつつこの失効の書き込みは確定させる。
+    ///   失効の書き込みに失敗したときは拒否で返さず、[`StoreError::Retryable`] か [`StoreError::Unknown`] で返す。渡された `issued` は保存しない。
+    /// - 期限切れの未消費のコード、または結び付いたセッションが無効なときは [`Rejection::Expired`](super::Rejection::Expired) で拒否し、
+    ///   どの行も変えない。保存されていない値は `AlreadyConsumed` で拒否し、どの行も変えず失効もしない。
+    ///   拒否の種類は内部の分類で、利用者への応答にそのまま出さない（THRT-25）。契約の結果なので再試行しない（AUDB-30）。
+    /// - 時刻は `now_ms`（UTC ミリ秒）だけで判定し、DB・プロセスの時計を読まない。`now_ms == expires_at_ms` は期限切れ（AUDB-16）。
+    /// - トランザクション・接続・ロック・DB の誤りコード・問い合わせ文を引数・戻り値・誤りに出さない（AUDB-3・AUDB-5・DPOL-37）。
+    ///   誤りと `Debug` に値を出さない（SECR-23・SECR-24）。
+    ///
+    /// 型は原子性を縛れない。実装（組込み先）の義務で、契約テストと変異（#774）で確かめる。
+    ///
+    /// 未決（決める人は利用者）:
+    /// - セッション無効に `Expired`、未知の値に `AlreadyConsumed` を使うこと（先例に揃えた仮置き。`Rejection` に足すかも未決）。
+    /// - 期限の後・セッション無効の後の再提示でも失効させること（安全側の案）。
+    /// - 発行・交換・再提示の失効を HOST-11 の同じ単位の記録の対象にするか（先例は未決のまま取っていない。取ると決まれば破壊的変更）。
+    /// - [`IssuedTokenSet`] の形と TASK-594 との共有。
+    fn exchange_auth_code(
+        &self,
+        code: &AuthCodeValue,
+        now_ms: i64,
+        issued: &IssuedTokenSet,
+    ) -> impl Future<Output = Result<AuthCodeGrantId, StoreError>> + Send;
+}

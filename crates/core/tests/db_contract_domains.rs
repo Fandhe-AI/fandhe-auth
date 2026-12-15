@@ -28,7 +28,22 @@ impl WebauthnStateStore for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
-impl AuthCodeStore for Unit {}
+impl AuthCodeStore for Unit {
+    fn issue_auth_code(
+        &self,
+        _code: &NewAuthCode,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn exchange_auth_code(
+        &self,
+        _code: &AuthCodeValue,
+        _now_ms: i64,
+        _issued: &IssuedTokenSet,
+    ) -> impl std::future::Future<Output = Result<AuthCodeGrantId, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl TokenStore for Unit {
     fn rotate_refresh(
         &self,
