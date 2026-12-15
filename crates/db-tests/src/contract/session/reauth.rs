@@ -182,7 +182,7 @@ fn dead_rejected<S: SessionStore + SessionExpirySeed>(store: &S) -> CaseFuture<'
             let s = store
                 .assign_session_scope(assign(id, SessionScope::Standard, at))
                 .await;
-            if !matches!(s, Err(StoreError::Rejected(_))) {
+            if !rejected(&s, Rejection::Expired) {
                 return Err(format!("{name}: scope not rejected"));
             }
             if read(store, id, at).await?.is_some() {

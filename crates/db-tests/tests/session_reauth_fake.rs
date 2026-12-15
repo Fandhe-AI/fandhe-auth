@@ -2,9 +2,9 @@
 //! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。合格は組込み先の合格にも `AUDB-49` の確定にも数えない（ACPT-7）。
 
 use fandhe_auth_core::db_contract::{
-    PrincipalId, PrincipalSessionSummary, Recorded, Rejection, SessionAuthentication, SessionId,
-    SessionOriginRevocation, SessionReauthentication, SessionRevocation, SessionScope,
-    SessionScopeAssignment, SessionStore, StoreError,
+    AuthenticatedSession, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded,
+    Rejection, SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
+    SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, StoreError,
 };
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::contract::session::SessionExpirySeed;
@@ -55,12 +55,14 @@ enum Mode {
     ReauthClearsScope,
     /// スコープの判定と保存の間で順を譲る。
     UnserializedScope,
+    /// スコープの保存で、失効・未知・期限切れに別の拒否種別を返す（THRT-25）。
+    ScopeDeadOtherRejection,
     /// 成否不明を返す。
     Unknown,
 }
 
 struct Row {
-    id: String,
+    id: SessionId,
     auth_time_ms: i64,
     expires_at_ms: i64,
     revoked: bool,
@@ -95,6 +97,14 @@ impl Fake {
 const DEAD: StoreError = StoreError::Rejected(Rejection::Expired);
 
 impl SessionStore for Fake {
+    async fn authenticate_session(
+        &self,
+        _presented: &PresentedSession,
+        _now_ms: i64,
+    ) -> Result<Option<AuthenticatedSession>, StoreError> {
+        Err(StoreError::Unknown)
+    }
+
     async fn touch_session(&self, _id: &SessionId, _now_ms: i64) -> Result<(), StoreError> {
         Err(StoreError::Unknown)
     }
@@ -107,7 +117,7 @@ impl SessionStore for Fake {
         let mut rows = self.rows.lock().unwrap();
         match rows
             .iter_mut()
-            .find(|x| x.id == r.id().expose() && !x.revoked)
+            .find(|x| x.id.expose() == r.id().expose() && !x.revoked)
         {
             Some(x) => {
                 x.revoked = true;
@@ -134,7 +144,7 @@ impl SessionStore for Fake {
         yield_once().await;
         let (r, _records) = reauthentication.into_parts();
         let mut rows = self.rows.lock().unwrap();
-        let Some(i) = rows.iter().position(|x| x.id == r.id().expose()) else {
+        let Some(i) = rows.iter().position(|x| x.id.expose() == r.id().expose()) else {
             return Err(DEAD);
         };
         if !self.live(&rows[i], r.at_ms()) {
@@ -164,7 +174,7 @@ impl SessionStore for Fake {
         let rows = self.rows.lock().unwrap();
         Ok(rows
             .iter()
-            .find(|x| x.id == id.expose() && !x.revoked && now_ms < x.expires_at_ms)
+            .find(|x| x.id.expose() == id.expose() && !x.revoked && now_ms < x.expires_at_ms)
             .map(|x| SessionAuthentication::new(x.auth_time_ms, x.scope)))
     }
 
@@ -176,11 +186,16 @@ impl SessionStore for Fake {
         let (a, _records) = assignment.into_parts();
         let taken = {
             let rows = self.rows.lock().unwrap();
-            let Some(row) = rows.iter().find(|x| x.id == a.id().expose()) else {
-                return Err(DEAD);
+            let dead = if self.mode == Mode::ScopeDeadOtherRejection {
+                StoreError::Rejected(Rejection::AlreadyConsumed)
+            } else {
+                DEAD
+            };
+            let Some(row) = rows.iter().find(|x| x.id.expose() == a.id().expose()) else {
+                return Err(dead);
             };
             if !self.live(row, a.at_ms()) {
-                return Err(DEAD);
+                return Err(dead);
             }
             row.scope.is_some()
         };
@@ -191,7 +206,7 @@ impl SessionStore for Fake {
             return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
         }
         let mut rows = self.rows.lock().unwrap();
-        if let Some(row) = rows.iter_mut().find(|x| x.id == a.id().expose()) {
+        if let Some(row) = rows.iter_mut().find(|x| x.id.expose() == a.id().expose()) {
             row.scope = Some(a.scope());
         }
         Ok(())
@@ -216,7 +231,7 @@ impl SessionExpirySeed for Fake {
         expires_at_ms: i64,
     ) -> Result<(), StoreError> {
         self.rows.lock().unwrap().push(Row {
-            id: id.expose().to_owned(),
+            id: id.clone(),
             auth_time_ms,
             expires_at_ms,
             revoked: false,
@@ -286,7 +301,12 @@ fn unserialized_scope_is_detected_by_the_concurrent_case() {
 }
 
 #[test]
+fn dead_scope_with_another_rejection_kind_is_detected() {
+    assert_eq!(failed_at(&run(Mode::ScopeDeadOtherRejection)), vec![1]);
+}
+
+#[test]
 fn unknown_reauth_fails_every_case() {
-    // 再認証が成否不明なので、再認証を呼ぶ 3 ケースが不合格になる。
+    // 再認証が成否不明なので、全 4 ケースが不合格になる。
     assert_eq!(failed_at(&run(Mode::Unknown)), vec![0, 1, 2, 3]);
 }
