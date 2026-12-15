@@ -3,6 +3,8 @@
 //! 同時登録のケース（ADB-1・AUDB-8）は戻り値だけで判定する。行数の確認は参照実装の試験が持つ。
 //! 実際の複数接続の並行は実装側（接続プール）が担い、ここは future を同時に poll して出す。
 
+pub mod lifecycle;
+
 use super::{StoreFuture, join_all};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
