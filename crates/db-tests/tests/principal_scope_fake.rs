@@ -8,6 +8,10 @@ use fandhe_auth_core::db_contract::{
     OutboxSenderId, PrincipalRevocation, PrincipalSessionsRevocation, Recorded, Rejection,
     RevocationStore, SessionId, SessionRevocation, StoreError,
 };
+use fandhe_auth_db_tests::contract::revocation::principal_notice::{
+    PrincipalNoticeCounts, PrincipalNoticeMarks, PrincipalNoticeReadBack, PrincipalNoticeSeed,
+    principal_notice_cases,
+};
 use fandhe_auth_db_tests::contract::revocation::principal_scope::{
     PrincipalScopeFixture, PrincipalScopeMarks, PrincipalScopeReadBack, PrincipalScopeSeed,
     PrincipalScopeState, principal_scope_cases,
@@ -54,6 +58,28 @@ enum Mode {
     SessionKeepsLineage,
     /// (n8) 認証手段の失効が、失効させたセッションの系列を失効させない。
     CredentialKeepsLineage,
+    /// (n9) 系列を失効させても通知を積まない。
+    NoLineageNotices,
+    /// (n10) 失効させたセッションの通知を積まない。
+    NoSessionNotices,
+    /// (n11) `keep_session` にも通知を積む。
+    KeepNotice,
+    /// (n12) 2 回目の呼び出しで、失効済みの対象に通知を積み直す。
+    RepeatNotices,
+    /// (n13) 失効の記録を積まない。
+    NoRecord,
+    /// (n14) 他の本人にも通知を積む。
+    OtherPrincipalNotices,
+    /// (n15) 先に印だけで失効していたセッションにも通知を積む（1 回だけ）。
+    MarkedSessionNotice,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Notice {
+    Session(u64),
+    Agent(u64),
+    SessionLineage(u64),
+    AgentLineage(u64),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -76,6 +102,11 @@ struct State {
     /// (本人, 認証手段, 失効済みか)。
     credentials: Vec<(Vec<u8>, u64, bool)>,
     lineages: Vec<Lineage>,
+    /// トークンを交換したクライアントを結び付けたセッションの印。
+    clients: Vec<u64>,
+    notices: Vec<Notice>,
+    /// 失効の記録の時刻。
+    records: Vec<i64>,
 }
 
 struct Fake {
@@ -103,6 +134,7 @@ impl Fake {
         keep: Option<u64>,
         with_agents: bool,
         with_lineages: bool,
+        at_ms: i64,
     ) -> Result<(), StoreError> {
         let mut s = self.state.lock().map_err(|_| StoreError::Unknown)?;
         let known = s.sessions.iter().any(|e| e.0 == principal)
@@ -110,41 +142,104 @@ impl Fake {
         if !known {
             return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
         }
+        let mode = self.mode;
         let was_revoked: Vec<u64> = s.sessions.iter().filter(|e| e.2).map(|e| e.1).collect();
+        let mut notices = Vec::new();
+        let mut newly_sessions = Vec::new();
         for e in s.sessions.iter_mut() {
             if e.0 == principal && Some(e.1) != keep {
+                if !e.2 {
+                    newly_sessions.push(e.1);
+                }
                 e.2 = true;
             }
+        }
+        notices.extend(newly_sessions.iter().map(|k| Notice::Session(*k)));
+        if mode == Mode::KeepNotice {
+            notices.extend(keep.map(Notice::Session));
+        }
+        if mode == Mode::RepeatNotices {
+            notices.extend(
+                s.sessions
+                    .iter()
+                    .filter(|e| e.0 == principal && Some(e.1) != keep && was_revoked.contains(&e.1))
+                    .map(|e| Notice::Session(e.1)),
+            );
+        }
+        if mode == Mode::MarkedSessionNotice {
+            for e in s.sessions.iter().filter(|e| e.0 == principal) {
+                let marked = was_revoked.contains(&e.1) && Some(e.1) != keep;
+                if marked && !s.notices.contains(&Notice::Session(e.1)) {
+                    notices.push(Notice::Session(e.1));
+                }
+            }
+        }
+        if mode == Mode::OtherPrincipalNotices {
+            notices.extend(
+                s.sessions
+                    .iter()
+                    .filter(|e| e.0 != principal)
+                    .map(|e| Notice::Session(e.1)),
+            );
+            notices.extend(
+                s.agents
+                    .iter()
+                    .filter(|e| e.0 != principal)
+                    .map(|e| Notice::Agent(e.1)),
+            );
         }
         if with_agents {
+            let mut newly = Vec::new();
             for e in s.agents.iter_mut().filter(|e| e.0 == principal) {
+                if !e.2 {
+                    newly.push(e.1);
+                }
                 e.2 = true;
             }
+            notices.extend(newly.into_iter().map(Notice::Agent));
         }
-        if self.mode == Mode::NoLineages || !with_lineages {
-            return Ok(());
-        }
-        let mode = self.mode;
-        for l in s.lineages.iter_mut() {
-            let mine = l.principal == principal;
-            if !mine && mode != Mode::OtherPrincipalLineages {
-                continue;
-            }
-            let hit = match l.owner {
-                Owner::Session(k) => {
-                    if mode == Mode::SkipRevokedOwner && was_revoked.contains(&k) {
-                        false
-                    } else {
-                        mode == Mode::KeepLineage
-                            || Some(k) != keep
-                            || (mode != Mode::KeepRevokedLineage && was_revoked.contains(&k))
-                    }
+        if mode != Mode::NoLineages && with_lineages {
+            let mut lineage_notices = Vec::new();
+            for l in s.lineages.iter_mut() {
+                let mine = l.principal == principal;
+                if !mine && mode != Mode::OtherPrincipalLineages {
+                    continue;
                 }
-                Owner::Agent(_) => with_agents,
-            };
-            if hit {
-                l.revoked = true;
+                let hit = match l.owner {
+                    Owner::Session(k) => {
+                        if mode == Mode::SkipRevokedOwner && was_revoked.contains(&k) {
+                            false
+                        } else {
+                            mode == Mode::KeepLineage
+                                || Some(k) != keep
+                                || (mode != Mode::KeepRevokedLineage && was_revoked.contains(&k))
+                        }
+                    }
+                    Owner::Agent(_) => with_agents,
+                };
+                if hit {
+                    if !l.revoked || (mode == Mode::RepeatNotices && mine) {
+                        lineage_notices.push(match l.owner {
+                            Owner::Session(k) => Notice::SessionLineage(k),
+                            Owner::Agent(a) => Notice::AgentLineage(a),
+                        });
+                    }
+                    l.revoked = true;
+                }
             }
+            if mode != Mode::NoLineageNotices {
+                notices.extend(lineage_notices);
+            }
+        }
+        // 通知は、クライアントを結び付けたセッションの分だけ（クライアントの無い `sid` 行は 0 件）。
+        let clients = s.clients.clone();
+        notices.retain(|n| match n {
+            Notice::Session(k) => clients.contains(k) && mode != Mode::NoSessionNotices,
+            _ => true,
+        });
+        s.notices.extend(notices);
+        if mode != Mode::NoRecord {
+            s.records.push(at_ms);
         }
         Ok(())
     }
@@ -202,7 +297,7 @@ impl RevocationStore for Fake {
         r: Recorded<PrincipalRevocation>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (c, _) = r.into_parts();
-        ready(self.revoke(c.principal().as_bytes(), None, true, true))
+        ready(self.revoke(c.principal().as_bytes(), None, true, true, c.at_ms()))
     }
     fn revoke_principal_sessions_with_notice(
         &self,
@@ -210,7 +305,7 @@ impl RevocationStore for Fake {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (c, _) = r.into_parts();
         let keep = c.keep_session().map(key);
-        ready(self.revoke(c.principal().as_bytes(), keep, false, true))
+        ready(self.revoke(c.principal().as_bytes(), keep, false, true, c.at_ms()))
     }
     fn revoke_credential_with_notice(
         &self,
@@ -237,6 +332,7 @@ impl RevocationStore for Fake {
                 keep,
                 false,
                 self.mode != Mode::CredentialKeepsLineage,
+                c.at_ms(),
             )
         })();
         ready(res)
@@ -356,6 +452,50 @@ impl PrincipalScopeReadBack for Fake {
     }
 }
 
+impl PrincipalNoticeSeed for Fake {
+    fn seed_session_clients(
+        &self,
+        fx: &PrincipalScopeFixture,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let res = (|| {
+            let mut s = self.state.lock().map_err(|_| StoreError::Unknown)?;
+            for who in 0..2 {
+                s.clients.extend(fx.sessions(who).iter().map(key));
+            }
+            Ok(())
+        })();
+        ready(res)
+    }
+}
+
+impl PrincipalNoticeReadBack for Fake {
+    fn count_principal_notices(
+        &self,
+        fx: &PrincipalScopeFixture,
+        op_at_ms: i64,
+    ) -> impl Future<Output = Result<PrincipalNoticeCounts, StoreError>> + Send {
+        let res = (|| {
+            let s = self.state.lock().map_err(|_| StoreError::Unknown)?;
+            let n = |x: Notice| s.notices.iter().filter(|e| **e == x).count();
+            let mut out = PrincipalNoticeCounts::default();
+            for (who, slot_out) in out.who.iter_mut().enumerate() {
+                let mut m = PrincipalNoticeMarks::default();
+                for (i, sid) in fx.sessions(who).iter().enumerate() {
+                    m.sessions[i] = n(Notice::Session(key(sid)));
+                    m.session_lineages[i] = n(Notice::SessionLineage(key(sid)));
+                }
+                let a = agent_key(fx.agent(who).as_bytes());
+                m.agent = n(Notice::Agent(a));
+                m.agent_lineage = n(Notice::AgentLineage(a));
+                *slot_out = m;
+            }
+            out.records = s.records.iter().filter(|t| **t == op_at_ms).count();
+            Ok(out)
+        })();
+        ready(res)
+    }
+}
+
 fn run(mode: Mode) -> Report {
     block_on(run_cases(
         "fake",
@@ -433,4 +573,71 @@ fn session_revocation_leaving_lineage_is_caught() {
 fn credential_revocation_leaving_lineage_is_caught() {
     let r = run(Mode::CredentialKeepsLineage);
     assert_eq!(failed_ids(&r), vec!["AUDB-47/credential-lineages"]);
+}
+
+fn run_notice(mode: Mode) -> Report {
+    block_on(run_cases(
+        "fake",
+        || Fake::new(mode),
+        &principal_notice_cases(),
+    ))
+}
+
+#[test]
+fn correct_fake_passes_every_notice_case() {
+    let r = run_notice(Mode::Correct);
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((r.executed(), r.failed()), (4, 0));
+}
+
+#[test]
+fn missing_lineage_notices_are_caught() {
+    let r = run_notice(Mode::NoLineageNotices);
+    assert_eq!(
+        failed_ids(&r),
+        vec![
+            "AUDB-47/principal-notices",
+            "AUDB-47/principal-sessions-notices",
+            "AUDB-47/revoked-owner-notices",
+            "AUDB-47/revoked-keep-notices"
+        ]
+    );
+}
+
+#[test]
+fn missing_session_notices_are_caught() {
+    let r = run_notice(Mode::NoSessionNotices);
+    assert!(failed_ids(&r).contains(&"AUDB-47/principal-sessions-notices"));
+}
+
+#[test]
+fn keep_session_notice_is_caught() {
+    let r = run_notice(Mode::KeepNotice);
+    assert!(failed_ids(&r).contains(&"AUDB-47/principal-sessions-notices"));
+}
+
+#[test]
+fn repeated_notices_on_second_call_are_caught() {
+    let r = run_notice(Mode::RepeatNotices);
+    assert!(failed_ids(&r).contains(&"AUDB-47/principal-notices"));
+}
+
+#[test]
+fn missing_record_is_caught() {
+    let r = run_notice(Mode::NoRecord);
+    assert_eq!(r.failed(), 4);
+}
+
+#[test]
+fn other_principal_notices_are_caught() {
+    let r = run_notice(Mode::OtherPrincipalNotices);
+    assert!(failed_ids(&r).contains(&"AUDB-47/principal-notices"));
+}
+
+#[test]
+fn notice_for_already_revoked_session_is_caught() {
+    let r = run_notice(Mode::MarkedSessionNotice);
+    let failed = failed_ids(&r);
+    assert!(failed.contains(&"AUDB-47/revoked-owner-notices"));
+    assert!(!failed.contains(&"AUDB-47/principal-notices"));
 }
