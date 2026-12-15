@@ -41,6 +41,9 @@ use fandhe_auth_db_tests::contract::session::{
     SessionExpirySeed, SessionLineageSeed, SessionPausedTouch, SessionPresentedSeed, SessionSeed,
     TouchPause,
 };
+use fandhe_auth_db_tests::contract::token::agent_reuse::{
+    AgentLineageSeed, AgentReuseEffects, AgentReuseReadBack, agent_reuse_cases,
+};
 use fandhe_auth_db_tests::contract::token::{
     RefreshInterruptedRotate, RefreshReuseEffects, RefreshReuseReadBack, RefreshSeed,
     RotateInjection,
@@ -239,6 +242,40 @@ impl RefreshReuseReadBack for Unit {
         _: &[fandhe_auth_core::db_contract::RefreshJti],
         _: i64,
     ) -> impl std::future::Future<Output = Result<RefreshReuseEffects, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl AgentLineageSeed for Unit {
+    fn seed_agent(
+        &self,
+        _: &fandhe_auth_core::db_contract::AgentRegistrationId,
+        _: &fandhe_auth_core::db_contract::PrincipalId,
+        _: &[u8],
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn seed_agent_lineage(
+        &self,
+        _: &fandhe_auth_core::db_contract::AgentRegistrationId,
+        _: &fandhe_auth_core::db_contract::NewRefresh,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn revoke_lineage_only(
+        &self,
+        _: &fandhe_auth_core::db_contract::RefreshJti,
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl AgentReuseReadBack for Unit {
+    fn agent_reuse_effects(
+        &self,
+        _: &fandhe_auth_core::db_contract::AgentRegistrationId,
+        _: &[fandhe_auth_core::db_contract::RefreshJti],
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<AgentReuseEffects, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
@@ -850,6 +887,13 @@ fn token_reuse_table_has_one_case_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::token::reuse_cases());
     assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
+}
+
+#[test]
+fn token_agent_reuse_table_has_five_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(agent_reuse_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (5, 5, 5));
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! 復旧の完了の失敗の注入の契約ケースを PostgreSQL 参照実装に流す（TASK-621 3/6。AUDB-54）。Docker が要るので `#[ignore]`。
+//! 復旧の完了の失敗の注入・再試行・始め直しの契約ケースを PostgreSQL 参照実装に流す（TASK-621 3/6・4/6。AUDB-54）。Docker が要るので `#[ignore]`。
 //! 参照実装での合格で、組込み先の実装の合格・`AUDB-54` の確定の範囲の拡大に数えない（ACPT-7）。
 //! 契約ケースは戻り値と読み返しだけを見る。試験の数値は要件の値ではない。失敗の理由に ID・秘密部の値を出さない（SECR-23〜27）。
 
@@ -157,7 +157,7 @@ impl RecoveryFlowReadBack for Store {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
-async fn recovery_complete_injection_contract_passes_on_reference_impl() {
+async fn recovery_complete_retry_contract_passes_on_reference_impl() {
     let db = Database::new(DatabaseConfig::new());
     let handle = db.endpoint_handle();
     let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
@@ -189,7 +189,7 @@ async fn recovery_complete_injection_contract_passes_on_reference_impl() {
     }
     assert_eq!(
         (report.executed(), report.failed()),
-        (2, 0),
+        (4, 0),
         "0 件の実行を合格と読まない（AUDB-6）"
     );
 

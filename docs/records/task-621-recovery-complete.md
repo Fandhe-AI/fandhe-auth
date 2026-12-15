@@ -217,3 +217,41 @@ pub trait RecoveryFlowStore: Send + Sync {
 
 - `cargo test -p fandhe-auth-db-tests --locked --test recovery_flow_fake`: 5 件成功。
 - `cargo test -p fandhe-auth-adapter-pg --locked --test recovery_flow_contract_pg -- --ignored`: 1 件成功（`executed == 2`・`failed == 0`）。
+
+## 4/6 の結果: 復旧セッションでの再試行と、切れた後の始め直し
+
+対象は `TASK-621`（#1628）の 4/6（#1632）。`AUDB-54`・`LIFE-30`〜`LIFE-33` は検討中のままで、充足・確定は主張しない。
+参照実装・偽の実装の合格は組込み先の合格に数えない。名前（ケースの id・定数）は仮称で、決める人は利用者である。
+
+### 受け入れ条件の字句と読み替え（`D-2026-12-13-1` の (3)(a)・(4)(a)）
+
+| 字句 | 読み替え（`D-2026-12-12-13` の (3)(b)） | 試験 |
+| --- | --- | --- |
+| 失敗の後、同じ復旧コードで再試行できる | 同じ復旧セッションで完了を出し直すと成功する | `AUDB-54/complete-retry-same-session` |
+| 復旧セッションが切れた後は復旧コードで始め直せる | 切れた後は、使っていない残りの復旧コードで始め直し、完了まで進める。使った 1 本は戻さない（`LIFE-24`・`LIFE-26`） | `AUDB-54/restart-after-session-expiry` |
+
+1/6 の未決 7（再招待の道による `LIFE-30` の読み）には触れておらず、その道に依拠した試験は書いていない。
+
+### 実装したもの
+
+- `AUDB-54/complete-retry-same-session`: 注入点 7 つ × 5 回。開始まで済ませた後、注入つきの完了を 2 回（次の注入点を挟む）失敗させ、事前と等しいことを確かめる。
+  続けて同じ復旧セッションの新しい完了の入力で完了が成功し、有効な passkey 1・未使用コードが新しい本数・復旧セッションと他セッションの有効が 0・passkey の行が 1 増え・使用済みコードが増えないことを項目名つきで確かめる。
+  成功した後の同じセッションでの完了は `Rejected` で、観測が変わらない（復旧セッションは 1 回だけ）。
+- `AUDB-54/restart-after-session-expiry`: 短い期限で開始 → commit 直前で失敗（事前と等しい）→ 期限より後の時刻で同じセッションの完了は `Rejected` で不変 →
+  使った 1 本目のコードでの開始は `Rejected` で不変 → 残りのコードで始め直して成功（未使用が 1 減り、使用済みが 1 増える）→ 完了が成功し、期限切れで未失効だった最初のセッションも含め復旧セッションの有効が 0。
+- 契約の trait・参照実装の本体は変えていない。ケース表は 2 件から 4 件になった。
+
+### 偽の実装の陰性対照（`crates/db-tests/tests/recovery_flow_fake.rs`）
+
+偽の実装にコード識別部・復旧セッションの期限を持たせた。既存の 4 つの誤り実装は、注入のケースに加え再試行のケースでも不合格になる
+（別々の確定・注入の無視は [1][2][3]、使用済み印の保持は [1][2]、失効の保持は [1][2]）。新しい 3 つは [3] だけが不合格になる:
+使用済みコードでの開始を通す（`consumed code reused`）・開始で残りのコードも使えなくする（`second start failed`）・期限を見ない（`expired session completed`）。
+
+### 対象外（兄弟の issue）
+
+開始の注入・同時の完了と開始・`list_credentials` の網羅は 6/6、全削除と通知の同一トランザクション・通知の数え方は 5/6、変異の対応づけは `TASK-624`。1/6 の未決 8 点は触れていない。
+
+### 実行したコマンド
+
+- `cargo test -p fandhe-auth-db-tests --locked --test recovery_flow_fake`: 8 件成功。
+- `cargo test -p fandhe-auth-adapter-pg --locked --features fault-injection --test recovery_flow_contract_pg -- --ignored`: 1 件成功（`executed == 4`・`failed == 0`）。参照実装が期限切れで未失効の復旧セッションを完了で残す挙動は見つからなかった。
