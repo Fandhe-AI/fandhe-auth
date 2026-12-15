@@ -192,6 +192,7 @@ impl StoredCredential {
 ///     }
 ///     fn update_sign_count(
 ///         &self,
+///         _principal: &PrincipalId,
 ///         _credential_id: &CredentialId,
 ///         _sign_count: u32,
 ///     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
@@ -259,11 +260,12 @@ pub trait CredentialStore: Send + Sync {
     /// 署名カウンタを進める（AUDB-45。`PKEY-31` の更新の契約）。
     ///
     /// 契約:
-    /// - 条件付きの更新の 1 文で行い、条件は「保存値 < 新しい値」。読んでから書く 2 往復に分けない。
+    /// - 条件付きの更新の 1 文で行い、条件は「credential ID が一致しかつ本人が一致する」かつ「保存値 < 新しい値」。読んでから書く 2 往復に分けない。
+    /// - 本人が一致しない credential は未知の ID と区別せず、どの行も変えずに拒否する（THRT-25・PKEY-31）。
     ///   トランザクション・接続・ロックを外に出さない（AUDB-2・AUDB-3・AUDB-15・DPOL-37）。
     /// - 保存値はどんな同時の呼び出しの下でも減らない。同じ値を同時に出して進める成功は多くて 1 件。
     /// - 拒否したときはどの行も変えない。credential を自動で使えなくする経路は 0 件（`PKEY-31`）。本人への通知は組込み先の担当。
-    /// - 結果の種別は仮置き（決める人は利用者）。保存値も新しい値も 0 なら変えずに `Ok(())`。
+    /// - 結果の種別は仮置き（決める人は利用者）。他の本人の credential・未知の ID も `Reused` を仮置きで使う。保存値も新しい値も 0 なら変えずに `Ok(())`。
     ///   進まないとき（0 と 0 を除く）と ID が未知のときは区別せず `Rejected(`[`Reused`](super::Rejection::Reused)`)`。
     ///   後退の判定（0 と 0 を含む）は `PKEY-31` の担当で未決。
     /// - WebAuthn の state を読まず・消費せず・戻さない。リプレイの防止は state の一度だけの消費（AUDB-9）が担い、
@@ -272,6 +274,7 @@ pub trait CredentialStore: Send + Sync {
     /// - 拒否の種類は利用者への応答にそのまま出さない（THRT-25）。
     fn update_sign_count(
         &self,
+        principal: &PrincipalId,
         credential_id: &CredentialId,
         sign_count: u32,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
@@ -293,7 +296,7 @@ pub trait CredentialStore: Send + Sync {
     /// 契約:
     /// - 条件付きの更新の 1 文で行い、条件は credential ID が一致しかつ本人が一致すること。
     /// - 未知の ID とほかの本人の credential は区別せず、どちらもどの行も変えずに拒否する（THRT-25）。
-    ///   拒否の種別は仮置きで `Rejected(`[`AlreadyConsumed`](super::Rejection::AlreadyConsumed)`)`。
+    ///   拒否の種別は仮置きで `Rejected(`[`AlreadyConsumed`](super::Rejection::AlreadyConsumed)`)`（専用の種別は未定。決める人は利用者。意味は「消費済み」でなく「条件に合わない」）。
     /// - 同じ名前への変更は `Ok(())`。名前を消す操作は置かない（未決）。一覧・カウンタ・state には触れない。
     /// - 成否不明は [`StoreError::Unknown`] で、成功と読まない（AUDB-28）。
     ///

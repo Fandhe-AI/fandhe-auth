@@ -41,7 +41,7 @@
 //!     fn list_credentials(&self, _: &PrincipalId) -> impl std::future::Future<Output = Result<Vec<StoredCredential>, StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
-//!     fn update_sign_count(&self, _: &CredentialId, _: u32) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!     fn update_sign_count(&self, _: &PrincipalId, _: &CredentialId, _: u32) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
 //!     fn find_principal_by_handle(&self, _: &PrincipalHandle) -> impl std::future::Future<Output = Result<Option<PrincipalId>, StoreError>> + Send {

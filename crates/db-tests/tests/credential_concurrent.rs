@@ -40,6 +40,7 @@ impl CredentialStore for Correct {
     }
     fn update_sign_count(
         &self,
+        _principal: &fandhe_auth_core::db_contract::PrincipalId,
         _credential_id: &fandhe_auth_core::db_contract::CredentialId,
         _sign_count: u32,
     ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
@@ -100,6 +101,7 @@ impl CredentialStore for PerPrincipalUnique {
     }
     fn update_sign_count(
         &self,
+        _principal: &fandhe_auth_core::db_contract::PrincipalId,
         _credential_id: &fandhe_auth_core::db_contract::CredentialId,
         _sign_count: u32,
     ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
@@ -159,6 +161,7 @@ impl CredentialStore for AlwaysOk {
     }
     fn update_sign_count(
         &self,
+        _principal: &fandhe_auth_core::db_contract::PrincipalId,
         _credential_id: &fandhe_auth_core::db_contract::CredentialId,
         _sign_count: u32,
     ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
@@ -210,6 +213,7 @@ impl CredentialStore for RetryableDup {
     }
     fn update_sign_count(
         &self,
+        _principal: &fandhe_auth_core::db_contract::PrincipalId,
         _credential_id: &fandhe_auth_core::db_contract::CredentialId,
         _sign_count: u32,
     ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send

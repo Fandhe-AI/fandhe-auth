@@ -75,6 +75,7 @@ impl CredentialStore for PgCredentialStore {
     }
     fn update_sign_count(
         &self,
+        _principal: &PrincipalId,
         _credential_id: &CredentialId,
         _sign_count: u32,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {

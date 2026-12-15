@@ -71,11 +71,15 @@ impl CredentialStore for Mem {
 
     fn update_sign_count(
         &self,
+        principal: &PrincipalId,
         credential_id: &CredentialId,
         sign_count: u32,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let mut rows = self.rows.lock().unwrap();
         let r = match rows.get_mut(credential_id.as_bytes()) {
+            Some(row) if row.owner != principal.as_bytes() => {
+                Err(StoreError::Rejected(Rejection::Reused))
+            }
             Some(row) if row.count == 0 && sign_count == 0 => Ok(()),
             Some(row) if row.count < sign_count => {
                 row.count = sign_count;
@@ -188,15 +192,20 @@ fn rename_unknown_and_foreign_are_the_same_rejection() {
 fn sign_count_never_decreases() {
     let m = Mem::default();
     block_on(m.register_credential(&NewCredential::new(pid(b"a"), cid(b"1")))).unwrap();
-    block_on(m.update_sign_count(&cid(b"1"), 0)).unwrap();
-    block_on(m.update_sign_count(&cid(b"1"), 5)).unwrap();
+    block_on(m.update_sign_count(&pid(b"a"), &cid(b"1"), 0)).unwrap();
+    block_on(m.update_sign_count(&pid(b"a"), &cid(b"1"), 5)).unwrap();
     for bad in [5, 4] {
         assert_eq!(
-            block_on(m.update_sign_count(&cid(b"1"), bad)),
+            block_on(m.update_sign_count(&pid(b"a"), &cid(b"1"), bad)),
             Err(StoreError::Rejected(Rejection::Reused))
         );
     }
-    assert!(block_on(m.update_sign_count(&cid(b"9"), 1)).is_err());
+    assert!(block_on(m.update_sign_count(&pid(b"a"), &cid(b"9"), 1)).is_err());
+    // PKEY-31・THRT-25: 他の本人は更新できず、保存値は変わらない。
+    assert_eq!(
+        block_on(m.update_sign_count(&pid(b"b"), &cid(b"1"), 99)),
+        Err(StoreError::Rejected(Rejection::Reused))
+    );
     assert_eq!(
         block_on(m.list_credentials(&pid(b"a"))).unwrap()[0].sign_count(),
         5
