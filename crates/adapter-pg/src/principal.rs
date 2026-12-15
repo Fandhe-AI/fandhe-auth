@@ -71,14 +71,13 @@ fn role_name(role: PrincipalRole) -> Option<&'static str> {
     }
 }
 
-/// 書き込みの行数（書いた記録の件数）から契約の結果へ。0 行は本人が居ない（仮置き。LIFE-5）。
-/// `zero` は 0 行のときに返す拒否。連絡先の登録は一意の衝突と同じ拒否を返し、
-/// 応答の違いから連絡先の登録有無を判れなくする（THRT-25・SECR-23）。
-fn from_rows(rows: u64, kinds_len: usize, zero: Rejection) -> Result<(), StoreError> {
+/// 書き込みの行数（書いた記録の件数）から契約の結果へ。0 行は本人が居ないので `AlreadyConsumed`（AUDB-49・LIFE-5。分類は未決）。
+/// 一意の衝突（連絡先・role）は行数を返さず `classify` が `AlreadyRegistered` にする。
+fn from_rows(rows: u64, kinds_len: usize) -> Result<(), StoreError> {
     if kinds_len == 0 {
         Err(StoreError::Unknown)
     } else if rows == 0 {
-        Err(StoreError::Rejected(zero))
+        Err(StoreError::Rejected(Rejection::AlreadyConsumed))
     } else if rows == kinds_len as u64 {
         Ok(())
     } else {
@@ -166,7 +165,7 @@ impl PrincipalStore for PgPrincipalStore {
                 .map_err(|e| classify_sqlx(&e))
                 // AUDB-49・LIFE-5: 本人が居ない 0 行は契約どおり `AlreadyConsumed`。連絡先の一意の衝突は
                 // 一意違反として `classify_sqlx` が `AlreadyRegistered` にする。
-                .and_then(|r| from_rows(r.rows_affected(), n, Rejection::AlreadyConsumed))
+                .and_then(|r| from_rows(r.rows_affected(), n))
         }
     }
 
@@ -198,7 +197,7 @@ impl PrincipalStore for PgPrincipalStore {
                 .execute(&pool)
                 .await
                 .map_err(|e| classify_sqlx(&e))
-                .and_then(|r| from_rows(r.rows_affected(), n, Rejection::AlreadyConsumed))
+                .and_then(|r| from_rows(r.rows_affected(), n))
         }
     }
 }
@@ -226,18 +225,13 @@ mod tests {
 
     #[test]
     fn row_mapping() {
-        let z = Rejection::AlreadyConsumed;
-        assert_eq!(from_rows(1, 1, z), Ok(()));
+        assert_eq!(from_rows(1, 1), Ok(()));
         assert_eq!(
-            from_rows(0, 1, z),
+            from_rows(0, 1),
             Err(StoreError::Rejected(Rejection::AlreadyConsumed))
         );
-        assert_eq!(
-            from_rows(0, 1, Rejection::AlreadyRegistered),
-            Err(StoreError::Rejected(Rejection::AlreadyRegistered))
-        );
-        assert_eq!(from_rows(2, 1, z), Err(StoreError::Unknown));
-        assert_eq!(from_rows(0, 0, z), Err(StoreError::Unknown));
+        assert_eq!(from_rows(2, 1), Err(StoreError::Unknown));
+        assert_eq!(from_rows(0, 0), Err(StoreError::Unknown));
     }
 
     #[test]
