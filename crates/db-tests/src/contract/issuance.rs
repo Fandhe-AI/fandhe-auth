@@ -450,7 +450,8 @@ async fn stop_trial<S: IssuanceStore + RevocationStore + IssuanceStopSeed>(
     }
     let issued = match issue {
         Ok(IssuanceOutcome::Issued) => true,
-        Err(StoreError::Rejected(_)) => false,
+        // 未停止の本人への発行は拒否できない。拒否を許すのは停止と競う順だけ（AUDB-6）。
+        Err(StoreError::Rejected(_)) if !matches!(order, Order::IssueFirst) => false,
         _ => return Err("issue was neither Issued nor Rejected".to_string()),
     };
     let got = store
