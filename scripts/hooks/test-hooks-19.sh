@@ -27,6 +27,11 @@ ai_tree() {
     'pub struct NewAuditEntry { actor: Option<AuditActor> }' \
     'impl NewAuditEntry { pub fn actor(&self) -> Option<&AuditActor> { None } }' \
     'pub trait AuditStore { fn append_audit_entry(&self, e: NewAuditEntry); }' \
+    'audit_bytes_id!(' \
+    '    AuditAuthnEventId' \
+    ');' \
+    'pub struct AuditAuthnEventPair { internal: AuditAuthnEventId }' \
+    'pub struct AuditSectorAuthnEventId(Vec<u8>);' \
     > "${root}/crates/core/src/db_contract/audit.rs"
   printf '%s\n' \
     'pub struct ReadBackAuditEntry { a: AuditActor }' \
@@ -147,10 +152,30 @@ ai_add "${t}" crates/core/src/pagecur.rs \
   'impl PageCursor { pub fn pos(&self) -> u64 { 0 } }'
 ai_viol "N10 R3b cursor method returns integer" "${t}" R3b 1
 
+# N11 R1a マクロで作る内部の認証イベント ID を外の公開の口が返す
+t="$(ai_tree n11)"
+ai_add "${t}" crates/client/src/ev.rs 'pub fn ev() -> AuditAuthnEventId { todo!() }'
+ai_viol "N11 R1a authn event id in return value" "${t}" R1a 1
+
+# N12 R1a 対の型（内部の認証イベント ID を含む）を外の公開の口が返す
+t="$(ai_tree n12)"
+ai_add "${t}" crates/client/src/pair.rs 'pub fn pair() -> AuditAuthnEventPair { todo!() }'
+ai_viol "N12 R1a authn event pair in return value" "${t}" R1a 1
+
+# N13 sector ごとの値だけを返す形は 0（外へ出してよい値と区別する）
+t="$(ai_tree n13)"
+ai_add "${t}" crates/client/src/sec.rs 'pub fn sec() -> AuditSectorAuthnEventId { todo!() }'
+ai_run "N13 sector value alone is not a violation" "${t}" 0
+
 # C1〜C3 検査不能（検知されないまま合格しない）
 t="$(ai_tree c1)"
 rm "${t}/crates/core/src/db_contract/principal.rs"
 ai_run "C1 missing sentinel is not inspectable" "${t}" 2 "[check-audit-ids.sh] error: sentinel type or file is missing (R0); cannot inspect"
+
+t="$(ai_tree c1b)"
+sed -i.bak '/^    AuditAuthnEventId$/d' "${t}/crates/core/src/db_contract/audit.rs"
+rm -f "${t}/crates/core/src/db_contract/audit.rs.bak"
+ai_run "C1b missing authn event id sentinel is not inspectable" "${t}" 2 "[check-audit-ids.sh] error: sentinel type or file is missing (R0); cannot inspect"
 
 t="$(ai_tree c2)"
 ai_add "${t}" crates/newcrate/src/lib.rs 'pub fn x() {}'

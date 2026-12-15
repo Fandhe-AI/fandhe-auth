@@ -46,3 +46,14 @@
 - `RejectsRepeatedSector`（sector ごとの値の重複を拒む形）は、値が全部違う既存のケースが見逃し、新しいケースだけが見つける。
 - 〔モック〕・参照実装での確認で、`AAUD-4` を確定にしない（ACPT-7）。内部の値の単位と `CLM-31` の (1)〜(3) は確かめていない。
 - 残り: 4/4（#1365・`TASK-493`）と、人に伺う点（上のまま）。
+
+## 4/4 応答に含めないことの確認（#1365）
+
+- 基準: `origin/main` の `2a032388`。
+- 穴: `scripts/check-audit-ids.sh` の内部 ID の型の集合 T は `PrincipalId`・`AuditActor`・`AuditTarget` と名前の形だけで、`AuditAuthnEventId` は当たらない。この型は `audit_bytes_id!` マクロが作るので、定義の閉包でも拾えず、0 件に中身が無かった。
+- 直し: T の基本の名前に `AuditAuthnEventId` を固定で足した（awk の 2 か所）。T は 27 名から 31 名になり、閉包で `AuditAuthnEventPair`・`AuditIssuance`・`Want` が増えた。`AuditSectorAuthnEventId` は AAUD-42 が外へ出す形に含めてよい値なので T に入れない。番兵（R0）に、マクロの引数の行 `AuditAuthnEventId` を足し、型の名前の変更で黙って合格しないようにした。
+- 実際の木での結果: 終了コード 0。R1a〜R3d はすべて 0、`scan errors: 0`。試験専用メンバーの参考の件数は変わらない。一時的に `crates/client` へ `AuditAuthnEventId` を返す公開関数を足すと R1a=1・終了コード 1 になり、戻すと 0 に戻ることを確かめた。
+- 試験: 走査の自己試験に、型を直接返す形・対の型を返す形（閉包。R1a=1）と、sector の値だけを返す形（0）を足した。`scripts/hooks/test-hooks-19.sh` に N11〜N13 と C1b（新しい番兵の欠けは検査不能 2）を足した。既存の期待は変えていない。
+- TASK-493 へ結ぶ点: `TASK-493` は移管で、本体の不変条件は `AAUD-42`。本体は照会・エクスポートの口と外へ出す形（仮称 `AuditRecordView`）を持たない。本体の側の数えは `TASK-785` の走査（`make audit-ids`。`make check` に入る）で行い、T に内部の認証イベント ID の型を入れた。外へ出す形か照会の口が足されたときは R1c・R2・R3 が検出する。応答に載せる識別子の制限の実行は組込み先の担当として残る。
+- 人に伺う点: T に `AuditAuthnEventId` を入れたのは安全側（厳しい側）の Claude の案で、外すかの判定は人が行う。ほかの 1/4 の節の点（長さの上限・値の範囲、sector の識別子を記録に持たせるか）は今のまま。
+- 限界: マクロが作る `as_bytes` などの口は走査に見えない。他の sector の値と秘密値の取り違えは範囲外。0 件は「対象が無い」ことを含み、満たしたことの証明ではない。発見的な走査で、人のレビュー（`TASK-83`）の代わりにならない。`AAUD-4`・`AAUD-42` は検討中のままで確定にしない（ACPT-7）。

@@ -9,7 +9,7 @@
 #   分類は check-crypto-primitives.sh と同じに保つ。除くのはコメント・文字列の中身・#[cfg(test)] の項目。字句解析は check-db-contract.sh から写した。
 # 境界 B（保存の契約の口。組込み先のストレージへ渡す口で、内部 ID が通ってよい）:
 #   crates/core/src/db_contract.rs と db_contract/ の下、crates/db-tests/src/contract.rs と contract/ の下。
-# 内部 ID の型の集合 T: PrincipalId・AuditActor・AuditTarget、名前の形 AuthEventId・Internal*Id・*InternalId、
+# 内部 ID の型の集合 T: PrincipalId・AuditActor・AuditTarget・AuditAuthnEventId（マクロで作る型で、名前の形でも閉包でも拾えないため固定の名前で持つ）、名前の形 AuthEventId・Internal*Id・*InternalId、
 #   および本番メンバーの struct・enum・union・type・use-as のうち、定義が T の名前を含むものの閉包。
 # 規則:
 #   R0（検査不能=2）: 番兵の型・ファイルが無い（名前の変更で黙って合格しないため）。
@@ -445,7 +445,7 @@ function cfg_end(p,   k, n, ch, d, bo) {
 
 BEGIN {
   for (c = 32; c < 127; c++) PR = PR sprintf("%c", c)
-  TSET["PrincipalId"] = 1; TSET["AuditActor"] = 1; TSET["AuditTarget"] = 1
+  TSET["PrincipalId"] = 1; TSET["AuditActor"] = 1; TSET["AuditTarget"] = 1; TSET["AuditAuthnEventId"] = 1
   if (TFILE != "") while ((getline line < TFILE) > 0) if (line != "") TSET[line] = 1
 }
 FNR == 1 {
@@ -473,7 +473,7 @@ defs_of() {
 closure() {
   awk -F'\t' '
     function isT(id) { return (id in T) || id ~ /^AuthEventId$/ || id ~ /^Internal[A-Za-z0-9_]*Id$/ || id ~ /InternalId$/ }
-    BEGIN { T["PrincipalId"] = 1; T["AuditActor"] = 1; T["AuditTarget"] = 1 }
+    BEGIN { T["PrincipalId"] = 1; T["AuditActor"] = 1; T["AuditTarget"] = 1; T["AuditAuthnEventId"] = 1 }
     $1 == "DEF" { nd++; DN[nd] = $2; DI[nd] = $3 }
     END {
       do {
@@ -526,6 +526,7 @@ sentinels_ok() {
   grep -q 'pub enum AuditActor' crates/core/src/db_contract/audit.rs || return 1
   grep -q 'pub enum AuditTarget' crates/core/src/db_contract/audit.rs || return 1
   grep -q 'pub trait AuditStore' crates/core/src/db_contract/audit.rs || return 1
+  grep -q -E '^[[:space:]]*AuditAuthnEventId[[:space:]]*$' crates/core/src/db_contract/audit.rs || return 1
   return 0
 }
 
@@ -667,6 +668,38 @@ pub struct Req { pub cursor: u64 }'
     st_check r3bcd 1 R3b=1 R3c=3 R3d=1
   )
   (
+    st_case authnid
+    w crates/core/src/db_contract/principal.rs "${PRINC}"
+    w crates/core/src/db_contract/audit.rs 'audit_bytes_id!(
+    AuditAuthnEventId
+);
+pub struct AuditAuthnEventPair { internal: AuditAuthnEventId }
+pub struct AuditSectorAuthnEventId(Vec<u8>);'
+    w crates/core/src/a.rs 'pub fn f() -> AuditAuthnEventId { todo!() }'
+    st_check authnid 1 R1a=1
+  )
+  (
+    st_case authnpair
+    w crates/core/src/db_contract/principal.rs "${PRINC}"
+    w crates/core/src/db_contract/audit.rs 'audit_bytes_id!(
+    AuditAuthnEventId
+);
+pub struct AuditAuthnEventPair { internal: AuditAuthnEventId }
+pub struct AuditSectorAuthnEventId(Vec<u8>);'
+    w crates/core/src/a.rs 'pub fn g() -> AuditAuthnEventPair { todo!() }'
+    st_check authnpair 1 R1a=1
+  )
+  (
+    st_case authnsector
+    w crates/core/src/db_contract/principal.rs "${PRINC}"
+    w crates/core/src/db_contract/audit.rs 'audit_bytes_id!(
+    AuditAuthnEventId
+);
+pub struct AuditSectorAuthnEventId(Vec<u8>);'
+    w crates/core/src/a.rs 'pub fn s() -> AuditSectorAuthnEventId { todo!() }'
+    st_check authnsector 0 R1a=0 R1b=0 R1c=0
+  )
+  (
     st_case sent
     w crates/core/src/a.rs 'pub fn f() {}'
     if sentinels_ok; then st_fail "selftest sent: sentinels reported present"; fi
@@ -780,7 +813,7 @@ if ! pipeline "${out}" "${tfile}" "${prod_rs[@]}"; then
   log "error: scan failed; cannot inspect"
   exit 2
 fi
-log "internal-id types T ($(wc -l <"${tfile}" | tr -d ' ') names, from the 3 base types, name forms and the closure over definitions):"
+log "internal-id types T ($(wc -l <"${tfile}" | tr -d ' ') names, from the 4 base types, name forms and the closure over definitions):"
 sed 's/^/  /' "${tfile}" >&2
 for r in ${RULES}; do
   log "${r}: $(cnt "${out}" "${r}")"
