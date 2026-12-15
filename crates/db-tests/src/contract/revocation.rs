@@ -1,4 +1,4 @@
-//! 領域「失効と送信」の契約テストの本体（TASK-599 4/8。ケースは TASK-602 で足す）。
+//! 領域「失効と送信」の契約テストの本体（TASK-599 4/8。失効と通知の原子性のケースは [`notice::notice_cases`]〔TASK-602 3/6〕）。
 //!
 //! 多送信者の送出（ADB-14・AUDB-22）は戻り値だけで判定する。強制終了なしの範囲で、
 //! 重複の送出（`jti` で数える）が 0 件・取りこぼしが 0 件であることを見る。
@@ -46,8 +46,10 @@ const ABANDON_COMPLETED: usize = 100;
 
 /// 試験の準備専用の投入（仮称・人の確認待ち）。
 ///
-/// outbox の記録の契約の操作ではない（記録は TASK-602）。既定の実装は置かない（HOST-23）。
-// TODO(TASK-602): 記録の操作ができたら、それで置き換える。
+/// outbox の記録の契約の操作ではない。既定の実装は置かない（HOST-23）。
+///
+/// `RevocationStore::revoke_*_with_notice` は通知の `entry_id`・`jti` を実装が付け、呼び出し側は選べない。
+/// 貸出の表は投入した ID を数えて合否を決めるので、この口を置き換えない（AUDB-62・AUDB-6）。
 pub trait OutboxNoticeSeed: Send + Sync {
     /// 未貸出・未完了の 1 件を保存する。
     fn seed_outbox_notice(
@@ -57,9 +59,9 @@ pub trait OutboxNoticeSeed: Send + Sync {
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
 }
 
-// TODO(TASK-602): ケースを足す。
-/// 失効と送信の契約のケース表。0 件の間は実測なしで、契約の充足の根拠にならない（AUDB-6）。
-/// 失効と通知の原子性の表は [`notice::notice_cases`]。
+/// 失効と送信の契約のケース表。0 件のままで、実測なしの表は契約の充足の根拠にならない（AUDB-6）。
+/// 追加の trait 境界を要る原子性の表は [`notice::notice_cases`]、貸出の表は `outbox_lease_cases` が持つ。
+/// ここへ移すと型が変わるので、空のまま残す（試験 `contract_domains` が 0 件を確かめる）。
 pub fn cases<S: RevocationStore>() -> Vec<Case<S>> {
     Vec::new()
 }
