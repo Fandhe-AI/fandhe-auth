@@ -11,17 +11,65 @@ use sqlx::PgPool;
 pub(crate) const UNIQUE_CONSTRAINT: &str = "credentials_credential_id_key";
 
 /// 表の定義。一意は名前付きの一意制約で守る（AUDB-2）。時刻の列は持たない（AUDB-16）。
+///
+/// `name`・`sign_count` は登録の時点で既定値（名前なし・0）。初期値は仮置きで未決（決める人は利用者）。
+/// `sign_count` は `u32` が入るよう `bigint` にし、範囲を CHECK で縛る。
 pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS credentials (\
     credential_id bytea NOT NULL CHECK (octet_length(credential_id) > 0), \
     principal_id bytea NOT NULL CHECK (octet_length(principal_id) > 0), \
+    name text NULL CHECK (name IS NULL OR length(name) > 0), \
+    sign_count bigint NOT NULL DEFAULT 0 CHECK (sign_count >= 0 AND sign_count <= 4294967295), \
     CONSTRAINT credentials_credential_id_key UNIQUE (credential_id))";
+
+/// ハンドルの表（参照実装だけ。表名・列名は仮称で未決）。比較はバイト列の完全一致（`COLLATE "C"`）で、
+/// 正規化はしない。1 本人が複数のハンドルを持てるかは未決なので、`principal_id` に一意は掛けない。
+pub(crate) const HANDLES_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS principal_handles (\
+    handle text COLLATE \"C\" NOT NULL CHECK (length(handle) > 0), \
+    principal_id bytea NOT NULL CHECK (octet_length(principal_id) > 0), \
+    CONSTRAINT principal_handles_handle_key UNIQUE (handle))";
+
+const SEED_HANDLE: &str = "INSERT INTO principal_handles (handle, principal_id) VALUES ($1, $2)";
+
+/// 並びは決めておくが、契約としては約束しない。
+const LIST: &str = "SELECT credential_id, name, sign_count FROM credentials \
+    WHERE principal_id = $1 ORDER BY credential_id";
+
+/// 2 件以上の一致を見分けるため 2 件まで読む。
+const FIND_BY_HANDLE: &str = "SELECT principal_id FROM principal_handles WHERE handle = $1 LIMIT 2";
 
 pub(crate) const INSERT: &str =
     "INSERT INTO credentials (credential_id, principal_id) VALUES ($1, $2)";
 
 /// 表を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
 pub async fn install_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
-    sqlx::query(SCHEMA).execute(pool).await.map(|_| ())
+    for ddl in [SCHEMA, HANDLES_SCHEMA] {
+        sqlx::query(ddl).execute(pool).await?;
+    }
+    Ok(())
+}
+
+/// 行を契約の型へ。範囲外のカウンタ・空の名前・空の ID は黙って直さず `Unknown`（AUDB-28 と同じ向き）。
+fn to_stored(
+    cid: Vec<u8>,
+    name: Option<String>,
+    count: i64,
+) -> Result<StoredCredential, StoreError> {
+    let cid = CredentialId::new(cid).ok_or(StoreError::Unknown)?;
+    let name = match name {
+        Some(n) => Some(CredentialName::new(n).ok_or(StoreError::Unknown)?),
+        None => None,
+    };
+    let count = u32::try_from(count).map_err(|_| StoreError::Unknown)?;
+    Ok(StoredCredential::new(cid, name, count))
+}
+
+/// 一致がちょうど 1 件のときだけ本人を返す。0 件・複数件は区別せず `None`（THRT-25）。
+fn single_principal(mut rows: Vec<Vec<u8>>) -> Result<Option<PrincipalId>, StoreError> {
+    if rows.len() != 1 {
+        return Ok(None);
+    }
+    let pid = rows.pop().and_then(PrincipalId::new);
+    pid.map(Some).ok_or(StoreError::Unknown)
 }
 
 /// `CredentialStore` の参照実装。
@@ -37,6 +85,22 @@ impl PgCredentialStore {
     /// 接続プールから作る。
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
+    }
+
+    /// ハンドルを 1 件入れる。試験の準備専用で、契約の操作ではない
+    /// （ハンドルを書き込む契約の操作は未決。#831 で扱う）。
+    pub async fn seed_handle(
+        &self,
+        handle: &PrincipalHandle,
+        principal: &PrincipalId,
+    ) -> Result<(), StoreError> {
+        sqlx::query(SEED_HANDLE)
+            .bind(handle.as_str())
+            .bind(principal.as_bytes())
+            .execute(&self.pool)
+            .await
+            .map(|_| ())
+            .map_err(|e| classify_sqlx(&e))
     }
 }
 
@@ -68,10 +132,21 @@ fn classify_sqlx(e: &sqlx::Error) -> StoreError {
 impl CredentialStore for PgCredentialStore {
     fn list_credentials(
         &self,
-        _principal: &PrincipalId,
+        principal: &PrincipalId,
     ) -> impl std::future::Future<Output = Result<Vec<StoredCredential>, StoreError>> + Send {
-        // TODO(TASK-606): 実装は #829（一覧・引き当て）・#830（カウンタ・名前の変更）。成功や 0 件と読まれる値は返さない。
-        std::future::ready(Err(StoreError::Unknown))
+        // 自動 commit の読み取り 1 文。行を変えず、state に触れない（AUDB-9）。未知の本人は空（THRT-25）。
+        let pool = self.pool.clone();
+        let pid = principal.as_bytes().to_vec();
+        async move {
+            let rows: Vec<(Vec<u8>, Option<String>, i64)> = sqlx::query_as(LIST)
+                .bind(pid)
+                .fetch_all(&pool)
+                .await
+                .map_err(|e| classify_sqlx(&e))?;
+            rows.into_iter()
+                .map(|(cid, name, count)| to_stored(cid, name, count))
+                .collect()
+        }
     }
     fn update_sign_count(
         &self,
@@ -79,15 +154,24 @@ impl CredentialStore for PgCredentialStore {
         _credential_id: &CredentialId,
         _sign_count: u32,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
-        // TODO(TASK-606): 実装は #829（一覧・引き当て）・#830（カウンタ・名前の変更）。成功や 0 件と読まれる値は返さない。
+        // TODO(TASK-606): 実装は #830。成功と読まれる値は返さない。
         std::future::ready(Err(StoreError::Unknown))
     }
     fn find_principal_by_handle(
         &self,
-        _handle: &PrincipalHandle,
+        handle: &PrincipalHandle,
     ) -> impl std::future::Future<Output = Result<Option<PrincipalId>, StoreError>> + Send {
-        // TODO(TASK-606): 実装は #829（一覧・引き当て）・#830（カウンタ・名前の変更）。成功や 0 件と読まれる値は返さない。
-        std::future::ready(Err(StoreError::Unknown))
+        // ハンドルは束縛だけで渡し、ログ・誤りに出さない（SECR-23）。
+        let pool = self.pool.clone();
+        let handle = handle.as_str().to_owned();
+        async move {
+            let rows: Vec<(Vec<u8>,)> = sqlx::query_as(FIND_BY_HANDLE)
+                .bind(handle)
+                .fetch_all(&pool)
+                .await
+                .map_err(|e| classify_sqlx(&e))?;
+            single_principal(rows.into_iter().map(|r| r.0).collect())
+        }
     }
     fn rename_credential(
         &self,
@@ -95,7 +179,7 @@ impl CredentialStore for PgCredentialStore {
         _credential_id: &CredentialId,
         _name: &CredentialName,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
-        // TODO(TASK-606): 実装は #829（一覧・引き当て）・#830（カウンタ・名前の変更）。成功や 0 件と読まれる値は返さない。
+        // TODO(TASK-606): 実装は #830。成功と読まれる値は返さない。
         std::future::ready(Err(StoreError::Unknown))
     }
     fn register_credential(
@@ -120,6 +204,39 @@ impl CredentialStore for PgCredentialStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn row_converts_and_rejects_out_of_range() {
+        let ok = to_stored(vec![1; 4], Some("k".into()), 4_294_967_295).expect("max");
+        assert_eq!(ok.sign_count(), u32::MAX);
+        assert!(
+            to_stored(vec![1; 4], None, 0)
+                .expect("none")
+                .name()
+                .is_none()
+        );
+        assert_eq!(
+            to_stored(vec![1; 4], Some(String::new()), 0),
+            Err(StoreError::Unknown)
+        );
+        assert_eq!(to_stored(vec![1; 4], None, -1), Err(StoreError::Unknown));
+        assert_eq!(
+            to_stored(vec![1; 4], None, 4_294_967_296),
+            Err(StoreError::Unknown)
+        );
+        assert_eq!(to_stored(vec![], None, 0), Err(StoreError::Unknown));
+    }
+
+    #[test]
+    fn handle_lookup_returns_only_a_single_match() {
+        assert_eq!(single_principal(vec![]), Ok(None));
+        assert_eq!(single_principal(vec![vec![1], vec![2]]), Ok(None));
+        assert_eq!(
+            single_principal(vec![vec![1; 16]]),
+            Ok(PrincipalId::new(vec![1; 16]))
+        );
+        assert_eq!(single_principal(vec![vec![]]), Err(StoreError::Unknown));
+    }
 
     #[test]
     fn duplicate_on_own_constraint_is_already_registered() {
