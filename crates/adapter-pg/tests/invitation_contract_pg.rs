@@ -47,6 +47,26 @@ fn fault(at: RedeemInjection) -> InvitationFault {
 }
 
 impl InvitationStore for Store {
+    fn record_registration_attempt(
+        &self,
+        attempt: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::RegistrationAttempt,
+        >,
+    ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
+    {
+        self.inner.record_registration_attempt(attempt)
+    }
+    fn match_registration_attempt(
+        &self,
+        replay: &fandhe_auth_core::db_contract::RegistrationReplay,
+    ) -> impl std::future::Future<
+        Output = Result<
+            Option<fandhe_auth_core::db_contract::PrincipalId>,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        self.inner.match_registration_attempt(replay)
+    }
     fn redeem_reinvitation(
         &self,
         redemption: fandhe_auth_core::db_contract::Recorded<
@@ -209,6 +229,26 @@ impl M6Store {
 }
 
 impl InvitationStore for M6Store {
+    fn record_registration_attempt(
+        &self,
+        attempt: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::RegistrationAttempt,
+        >,
+    ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
+    {
+        self.store.inner.record_registration_attempt(attempt)
+    }
+    fn match_registration_attempt(
+        &self,
+        replay: &fandhe_auth_core::db_contract::RegistrationReplay,
+    ) -> impl std::future::Future<
+        Output = Result<
+            Option<fandhe_auth_core::db_contract::PrincipalId>,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        self.store.inner.match_registration_attempt(replay)
+    }
     fn redeem_reinvitation(
         &self,
         _: fandhe_auth_core::db_contract::Recorded<

@@ -1,7 +1,7 @@
 //! TASK-610 2/8: 連絡先と role を既存の本人へ 1 度だけ保存する口の形が使える（AUDB-49・LIFE-18）。
 //!
 //! 〔モック〕のメモリの参照モデル。AUDB-49 の充足の根拠にならない（ACPT-7）。
-//! 連絡先の一意の制約の試験は #838、実 DB の確認は #841。
+//! 連絡先の一意の契約ケースは db-tests の `contract::principal`、正規形は TASK-253、実 DB の確認は #841。
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -149,4 +149,28 @@ fn contact_rejects_odd_values_and_hides_debug() {
     assert!(!format!("{c:?}").contains("example"));
     let reg = ContactRegistration::new(pid(1), c, 0);
     assert!(!format!("{reg:?}").contains("example"));
+}
+
+/// AUDB-49: 同じ連絡先を複数の本人が同時に保存しても、成功はちょうど 1 件。
+#[test]
+fn concurrent_contact_registration_succeeds_exactly_once() {
+    let m = std::sync::Arc::new(Mem(Mutex::new(State {
+        principals: (1..=32u8).map(|b| vec![b]).collect(),
+        ..State::default()
+    })));
+    let handles: Vec<_> = (1..=32u8)
+        .map(|p| {
+            let m = m.clone();
+            std::thread::spawn(move || {
+                block_on(m.register_principal_contact(contact_op(p, "a@example.test")))
+            })
+        })
+        .collect();
+    let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    let ok = results.iter().filter(|r| r.is_ok()).count();
+    let dup = results
+        .iter()
+        .filter(|r| matches!(r, Err(StoreError::Rejected(Rejection::AlreadyRegistered))))
+        .count();
+    assert_eq!((ok, dup), (1, 31));
 }
