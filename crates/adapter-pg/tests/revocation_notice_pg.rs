@@ -1,5 +1,5 @@
 //! 失効 4 口と outbox の記録の PostgreSQL 参照実装の確認（TASK-602 2/6。AUDB-62）。Docker が要るので `#[ignore]`。
-//! 正常系だけ。失敗の注入は #802、変異は #803。参照実装での合格で、組込み先の合格にも `AUDB-62` の確定にも数えない（ACPT-7）。
+//! 正常系だけ。失敗の注入は #802、変異 M13-1 は db-tests の `tests/mutation/revocation_notice_m13_1.rs`（PG の全数は TASK-627）。参照実装での合格で、組込み先の合格にも `AUDB-62` の確定にも数えない（ACPT-7）。
 //! 試験の数値は要件の値ではない。失敗メッセージに ID・`jti` の値を出さない（SECR-23〜27）。
 
 use std::num::NonZeroU32;

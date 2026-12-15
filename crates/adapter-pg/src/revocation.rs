@@ -1,6 +1,6 @@
 //! `RevocationStore` の PostgreSQL 実装（TASK-599 2/8・TASK-602 2/6。AUDB-22・AUDB-62）。試験専用で、合格は確定の根拠にしない（ACPT-7）。
 //!
-//! 失効 4 口は、失効の確定・`Recorded` の記録・outbox への通知を 1 つの明示トランザクションに置く（原子性の失敗注入は `tests/revocation_notice_contract_pg.rs`、変異は #803）。
+//! 失効 4 口は、失効の確定・`Recorded` の記録・outbox への通知を 1 つの明示トランザクションに置く（原子性の失敗注入は `tests/revocation_notice_contract_pg.rs`、変異 M13-1 は db-tests の `tests/mutation/revocation_notice_m13_1.rs`。PG に当てる全数は TASK-627）。
 //! 表の名前・ID の付け方・拒否の形・記録を 0 件の対象でも書くことは仮置きで、人の確認待ち。
 //! 系列（refresh・アクセストークンの `jti`）の失効は契約の操作が無く、満たしていない。
 //! 配送・再送の実行は組込み先の担当で、ここでは作らない。
