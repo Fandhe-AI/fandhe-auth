@@ -71,12 +71,20 @@ fn statement_lines(container: &str) -> Vec<String> {
         .collect()
 }
 
-/// 終わりの目印の行が現れるまで、上限付きで待つ（ログは非同期。現れなければ失敗）。
+/// 終わりの目印の後に最終の RESET の行が現れるまで、上限付きで待つ（ログは非同期。現れなければ失敗）。
 fn wait_for_lines(container: &str, last_marker: &str) -> Vec<String> {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let lines = statement_lines(container);
-        if lines.iter().any(|l| l.contains(last_marker)) {
+        let done = lines
+            .iter()
+            .position(|l| l.contains(last_marker))
+            .is_some_and(|i| {
+                lines[i + 1..]
+                    .iter()
+                    .any(|l| l.contains("RESET log_statement"))
+            });
+        if done {
             return lines;
         }
         assert!(Instant::now() < deadline, "log marker not found");
@@ -182,7 +190,7 @@ async fn round_trips_drop_from_three_to_two() {
     for _ in 0..OUTSIDE_REQUESTS {
         new_request().await;
     }
-    // ログは非同期に届くので、終わりの目印の行が現れるまで待つ。
+    // ログは非同期に届くので、終わりの目印と最終の RESET の行が現れるまで待つ。
     let lines = wait_for_lines(&container, "fa-task625-end-new");
 
     let old = between(&lines, "fa-task625-begin-old", "fa-task625-end-old");
