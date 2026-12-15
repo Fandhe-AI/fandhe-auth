@@ -143,6 +143,92 @@ impl fmt::Debug for AuditSource {
     }
 }
 
+/// 発行の記録の識別子 3 種（不透明なバイト列。仮称。AAUD-2・AAUD-4・AAUD-42）。
+///
+/// 空は作れない。`Debug` は値を出さない（SECR-23）。自由な文字列・JSON は持たない（HOST-10）。
+macro_rules! audit_bytes_id {
+    ($(#[$m:meta])* $name:ident) => {
+        $(#[$m])*
+        #[derive(Clone, PartialEq, Eq, Hash)]
+        pub struct $name(Vec<u8>);
+
+        impl $name {
+            /// 空なら `None`。
+            pub fn new(bytes: Vec<u8>) -> Option<Self> {
+                if bytes.is_empty() {
+                    None
+                } else {
+                    Some(Self(bytes))
+                }
+            }
+
+            /// 元のバイト列。
+            pub fn as_bytes(&self) -> &[u8] {
+                &self.0
+            }
+        }
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(concat!(stringify!($name), "(..)"))
+            }
+        }
+    };
+}
+
+audit_bytes_id!(
+    /// 登録済みクライアントの識別子（トークン発行の記録の欄。仮称）。
+    AuditClientId
+);
+audit_bytes_id!(
+    /// クライアントごとのセッションの識別子（OIDC の `sid`。仮称）。
+    ///
+    /// セッション値そのもの・`SessionId` の値を入れない（SESS-2・SECR-23・AAUD-30）。
+    AuditSid
+);
+audit_bytes_id!(
+    /// 内部の認証イベント ID（発行ごと。仮称）。外へ出さない（AAUD-42）。
+    ///
+    /// sector ごとの値は持たない（AAUD-4・TASK-478）。
+    AuditAuthnEventId
+);
+
+/// トークンの発行・更新の記録が持つ 3 項目の組（クライアント ID・`sid`・認証イベント ID。仮称。AAUD-2）。
+///
+/// 3 つとも必須の引数で作る。一部だけを持つ値は作れない。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditIssuance {
+    client: AuditClientId,
+    sid: AuditSid,
+    auth_event: AuditAuthnEventId,
+}
+
+impl AuditIssuance {
+    /// 3 項目から作る。
+    pub fn new(client: AuditClientId, sid: AuditSid, auth_event: AuditAuthnEventId) -> Self {
+        Self {
+            client,
+            sid,
+            auth_event,
+        }
+    }
+
+    /// クライアント ID。
+    pub fn client(&self) -> &AuditClientId {
+        &self.client
+    }
+
+    /// `sid`。
+    pub fn sid(&self) -> &AuditSid {
+        &self.sid
+    }
+
+    /// 認証イベント ID。
+    pub fn auth_event(&self) -> &AuditAuthnEventId {
+        &self.auth_event
+    }
+}
+
 /// 追記する監査の 1 件（仮称）。欄は private。
 ///
 /// 種別と時刻は必須。actor・対象・詳細・接続元は省ける（運用コマンドなど接続の無い事象がある）。
@@ -159,6 +245,7 @@ pub struct NewAuditEntry {
     target: Option<AuditTarget>,
     detail: Option<AuditDetail>,
     source: Option<AuditSource>,
+    issuance: Option<AuditIssuance>,
     at_ms: i64,
 }
 
@@ -171,6 +258,7 @@ impl NewAuditEntry {
             target: None,
             detail: None,
             source: None,
+            issuance: None,
             at_ms,
         }
     }
@@ -203,6 +291,13 @@ impl NewAuditEntry {
         self
     }
 
+    /// 発行の 3 項目（クライアント ID・`sid`・認証イベント ID）を付ける（AAUD-2）。
+    #[must_use]
+    pub fn with_issuance(mut self, issuance: AuditIssuance) -> Self {
+        self.issuance = Some(issuance);
+        self
+    }
+
     /// 種別。
     pub fn kind(&self) -> AuditKind {
         self.kind
@@ -226,6 +321,11 @@ impl NewAuditEntry {
     /// 接続元。
     pub fn source(&self) -> Option<&AuditSource> {
         self.source.as_ref()
+    }
+
+    /// 発行の 3 項目。
+    pub fn issuance(&self) -> Option<&AuditIssuance> {
+        self.issuance.as_ref()
     }
 
     /// 事象の時刻（UTC Unix ミリ秒）。
@@ -321,7 +421,7 @@ mod tests {
             "NewAuditEntry { kind: AuditKind(\"k\"),",
             " actor: Some(Principal(PrincipalId(..))),",
             " target: Some(Principal(PrincipalId(..))),",
-            " detail: None, source: Some(AuditSource(..)), at_ms: 1 }",
+            " detail: None, source: Some(AuditSource(..)), issuance: None, at_ms: 1 }",
         ]
         .concat();
         assert_eq!(s, want);
@@ -343,5 +443,37 @@ mod tests {
         assert_eq!(full.source(), Some(&src));
         assert_eq!(src.peer().to_string(), "192.0.2.1");
         assert!(src.client().is_none());
+        assert!(full.issuance().is_none());
+        let iss = issuance();
+        let with = full.with_issuance(iss.clone());
+        assert_eq!(with.issuance(), Some(&iss));
+        assert_eq!(iss.client().as_bytes(), [9, 8, 7]);
+        assert_eq!(iss.sid().as_bytes(), [6]);
+        assert_eq!(iss.auth_event().as_bytes(), [5, 4]);
+    }
+
+    fn issuance() -> AuditIssuance {
+        AuditIssuance::new(
+            AuditClientId::new(vec![9, 8, 7]).unwrap(),
+            AuditSid::new(vec![6]).unwrap(),
+            AuditAuthnEventId::new(vec![5, 4]).unwrap(),
+        )
+    }
+
+    #[test]
+    fn issuance_ids_reject_empty() {
+        assert!(AuditClientId::new(Vec::new()).is_none());
+        assert!(AuditSid::new(Vec::new()).is_none());
+        assert!(AuditAuthnEventId::new(Vec::new()).is_none());
+    }
+
+    #[test]
+    fn issuance_debug_hides_values() {
+        let e = NewAuditEntry::new(AuditKind::new("k").unwrap(), 1).with_issuance(issuance());
+        let s = format!("{e:?}");
+        for w in ["AuditClientId(..)", "AuditSid(..)", "AuditAuthnEventId(..)"] {
+            assert!(s.contains(w), "{w}");
+        }
+        assert!(!s.contains("[9, 8, 7]") && !s.contains("[5, 4]"));
     }
 }

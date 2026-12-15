@@ -11,7 +11,8 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::{PgPool, Row};
 
 const SELECT: &str = "SELECT kind, actor_kind, actor_id, target_kind, target_id, detail, \
-    host(source_peer) AS peer, host(source_client) AS client, at_ms FROM audit_entries ORDER BY id";
+    host(source_peer) AS peer, host(source_client) AS client, \
+    issuance_client, issuance_sid, issuance_auth_event, at_ms FROM audit_entries ORDER BY id";
 
 fn kind() -> AuditKind {
     AuditKind::new("probe_event").expect("kind")
@@ -178,6 +179,7 @@ async fn audit_entries_are_appended_with_all_columns() {
         "INSERT INTO audit_entries (kind, actor_kind, at_ms) VALUES ('k', 'principal', 1)",
         "INSERT INTO audit_entries (kind, target_id, at_ms) VALUES ('k', '\\x01', 1)",
         "INSERT INTO audit_entries (kind, source_client, at_ms) VALUES ('k', '192.0.2.1', 1)",
+        "INSERT INTO audit_entries (kind, issuance_sid, at_ms) VALUES ('k', '\\x01', 1)",
     ] {
         assert!(sqlx::query(bad).execute(&pool).await.is_err(), "{bad}");
     }

@@ -4,16 +4,17 @@
 //! この型を置いても AAUD-1〜AAUD-3・AAUD-5・AAUD-9・HOST-11 を満たしたことにはならない（ACPT-7・CG-2）。
 //! 状態を変える操作と同じ原子的な単位で書く経路（HOST-11・AAUD-9）は未決で、どの種類をこの経路で書くかも人が決める。
 //! 名前・置き場・公開範囲・仮称コードはすべて仮称で人の確認待ち。種類の一覧は `docs/records/task-477-audit-kinds.md`。
-//! 登録・ログイン系の `AuditEvent` の作り方は子 module `login`（3/8）に置く。
+//! 登録・ログイン系の `AuditEvent` の作り方は子 module `login`（3/8）、トークン・セッション失効は `token`（4/8）に置く。
 
 mod login;
+mod token;
 
 use std::fmt;
 use std::future::Future;
 
 use crate::db_contract::{
-    AuditActor, AuditDetail, AuditKind, AuditSource, AuditStore, AuditTarget, NewAuditEntry,
-    StoreError,
+    AuditActor, AuditDetail, AuditIssuance, AuditKind, AuditSource, AuditStore, AuditTarget,
+    NewAuditEntry, StoreError,
 };
 
 const fn code(c: &'static str) -> AuditKind {
@@ -99,6 +100,12 @@ impl AuditEvent {
     #[must_use]
     pub(crate) fn with_source(mut self, source: AuditSource) -> Self {
         self.entry = self.entry.with_source(source);
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_issuance(mut self, issuance: AuditIssuance) -> Self {
+        self.entry = self.entry.with_issuance(issuance);
         self
     }
 

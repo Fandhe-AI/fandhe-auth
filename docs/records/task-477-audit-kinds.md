@@ -166,3 +166,32 @@ spec の本文・件数の列・組込み先の名前・ID・値は写さず、I
 ### 基準
 
 基準は `origin/main` の `b505d5fb`。`docs/spec` は未取得で、原文は未照合。
+
+## 4/8 トークンとセッション失効の記録（#852）
+
+名前はすべて仮称で人の確認待ち。判定は人が行う（ACPT-7）。試験は〔モック〕と参照実装で、`AAUD-2` を確定・充足にしない。規則 1 の確認の記録でもない。
+
+置いたもの:
+
+- `db_contract/audit.rs`: `AuditClientId`・`AuditSid`・`AuditAuthnEventId`（空を拒否し、`Debug` は値を出さない）と、3 つを必須で束ねる `AuditIssuance`。`NewAuditEntry` に `with_issuance`・`issuance()`。
+  認証イベント ID は内部 ID で外へ出さない（AAUD-42）。sector ごとの値は持たない（AAUD-4・TASK-478）。`sid` に `SessionId` の値を入れない（SESS-2・SECR-23）。
+  型名は `AuthEvent` を含まない形にした（契約の外の記録の語の走査 `contract_sources_do_not_reference_event_sink` との衝突を避けるため）。
+- `audit_writer/token.rs`: `token_issued`・`token_refreshed`（本人 ID・3 項目・時刻が全て必須の引数）、`session_revoked`（本人は target、actor なし）。
+- 契約テスト `AUDB-50/fields`・`AUDB-50/missing` が発行の 3 項目の読み返しも求める。PG の参照実装は 3 列と「全部か無しか」の制約を持つ。
+
+線引き（Claude の案）:
+
+- issue の第 2 条件の根拠は `AAUD-3` ではなく `AAUD-2` の第 2 文。
+- 失効は運用でも起こる（AAUD-14）ので本人を行為の主体にしない。actor と原因別の数え方は TASK-484。
+- 流れへは結線しない（HOST-11・AAUD-9・AUDB-52。検討中）。`AuditTarget` に Session は足さない。
+
+人が決める点:
+
+- 書く経路（`AuditStore` 直接／`Recorded`／`AuthEvent`）と、状態変更と同じ原子的な単位で書くこと。
+- `HOST-13` の「含めてよい項目」にクライアント ID・`sid`・認証イベント ID が無いことと `AAUD-2` の関係（どちらも有効で、ここでは解かない）。
+- `AuditEvent::new` から区分 A の種類を本人 ID 無しで作れる道を絞るか。
+- 3 つの型の名前と長さの上限（今は空だけを拒否）。
+- 失効の actor と原因（TASK-484）。
+- 契約テストの追加を破壊的変更とする印の要否（`!` を付けた）。
+
+基準は `origin/main` の c259f226、spec の pin は `287e549`。照合した行: AAUD-1〜5・9・14・30・42、HOST-10・11・13、AUDB-52。
