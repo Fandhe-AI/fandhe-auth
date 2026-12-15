@@ -2,6 +2,7 @@
 //!
 //! - [`append_cases`] は追記した欄が欠けず・埋まらずに読み返せることを確かめる。[`append_only_cases`] は更新・削除の拒否（記録は `docs/records/task-611-append-only.md`）。
 //! - [`failure_cases`] は失敗の監査が業務の巻き戻し・期限切れの後も残り、成功の監査が業務と同じ単位にあることを確かめる（TASK-601 3/4。AUDB-26）。[`cases`] は 0 件のまま。参照実装・偽の実装での合格を AUDB-50 の確定に数えない（ACPT-7）。
+//! - [`sector_kinds_cases`] は sector ごとの値を共有する発行と sector 外の発行が入れ違わずに残ることを確かめる（TASK-478 3/4。AAUD-4）。
 //! - 種別ごとに必須にする欄は決めない（AAUD-2・AAUD-3・TASK-477 の側。未決）。
 
 use crate::runner::{Case, CaseFuture};
@@ -186,6 +187,10 @@ const FIELDS_KIND: AuditKind = match AuditKind::new("adb_audit_fields") {
     Some(k) => k,
     None => panic!("kind"),
 };
+const SECTOR_KINDS_KIND: AuditKind = match AuditKind::new("adb_audit_sector_kinds") {
+    Some(k) => k,
+    None => panic!("kind"),
+};
 const MISSING_KIND: AuditKind = match AuditKind::new("adb_audit_missing") {
     Some(k) => k,
     None => panic!("kind"),
@@ -282,6 +287,47 @@ pub fn append_cases<S: AuditStore + AuditReadBack>() -> Vec<Case<S>> {
             run: missing_round_trip::<S>,
         },
     ]
+}
+
+/// 自社 RP 用の sector のクライアント C1・C2（同じ sector ごとの値を共有）と、sector 外の C3（別の値）の発行。
+/// 認証 2 回 × 各クライアント 2 回 = 12 件。値は試験の値で導出ではない（CLM-31）。
+pub fn sector_kinds_entries() -> Vec<NewAuditEntry> {
+    let mut out = Vec::new();
+    let mut seq: u8 = 0;
+    for authn in 1..=2u8 {
+        for (client, unit) in [(1u8, 1u8), (2, 1), (3, 2)] {
+            for _ in 0..2 {
+                seq += 1;
+                let iss = AuditIssuance::new(
+                    AuditClientId::new(vec![0x11, client]).expect("id"),
+                    AuditSid::new(vec![0x21, client]).expect("id"),
+                    AuditAuthnEventPair::new(
+                        AuditAuthnEventId::new(vec![0x31, seq]).expect("id"),
+                        AuditSectorAuthnEventId::new(vec![0x41, authn, unit]).expect("id"),
+                    ),
+                );
+                out.push(
+                    NewAuditEntry::new(SECTOR_KINDS_KIND, 1_700_000_001_000 + i64::from(seq))
+                        .with_actor(AuditActor::Principal(principal()))
+                        .with_issuance(iss),
+                );
+            }
+        }
+    }
+    out
+}
+
+/// 同じ sector ごとの値を持つ発行が複数あっても潰れず・拒まれず・入れ違わずに残ることを確かめる（AAUD-4・CLM-31 の前提の形）。
+/// ケースの id は仮称で人の確認待ち。0 件を合格と読まない（AUDB-6）。参照実装・偽の実装での合格を AAUD-4 の確定に数えない（ACPT-7）。
+pub fn sector_kinds_cases<S: AuditStore + AuditReadBack>() -> Vec<Case<S>> {
+    vec![Case {
+        id: "AAUD-4/sector-kinds",
+        run: sector_kinds_round_trip::<S>,
+    }]
+}
+
+fn sector_kinds_round_trip<S: AuditStore + AuditReadBack>(store: &S) -> CaseFuture<'_> {
+    Box::pin(round_trip(store, SECTOR_KINDS_KIND, sector_kinds_entries()))
 }
 
 fn fields_round_trip<S: AuditStore + AuditReadBack>(store: &S) -> CaseFuture<'_> {

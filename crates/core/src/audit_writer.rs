@@ -9,12 +9,15 @@
 //! 本人 ID を持てない事象（区分 B）の作り方と欠けの検査は子 module `principal_absent`（5/8。AAUD-3）に置く。
 //! 利用者 100 人の操作の再現は試験専用の子 module `replay`（6/8）に置く。
 //! 件数の比較と表に無い種類の検査は試験専用の子 module `tally`（7/8）に置く。
+//! 自社 RP 用の sector と sector に属さないクライアントでの確かめは試験専用の子 module `sector_kinds`（TASK-478 3/4。AAUD-4）に置く。
 
 mod failed_attempt;
 mod login;
 mod principal_absent;
 #[cfg(test)]
 mod replay;
+#[cfg(test)]
+mod sector_kinds;
 #[cfg(test)]
 mod tally;
 mod token;

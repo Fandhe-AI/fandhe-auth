@@ -186,6 +186,60 @@ async fn audit_append_cases_pass_on_the_reference_implementation() {
     running.stop().expect("stops");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn audit_sector_kinds_case_passes_on_the_reference_implementation() {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_audit_schema(&pool).await.expect("schema");
+    sqlx::query("TRUNCATE audit_entries")
+        .execute(&pool)
+        .await
+        .expect("truncate");
+
+    let report = run_cases(
+        "adapter-pg",
+        || Store(PgAuditStore::new(pool.clone()), pool.clone()),
+        &contract::audit::sector_kinds_cases(),
+    )
+    .await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (1, 0), "{report:?}");
+
+    // 読み返しに頼らない確認（AAUD-4）: 2 列とも非 NULL が 12 件、同じ値の組が 0 件、
+    // sector ごとの値の種類が 4（共有の値が潰れず、別の値も混ざらない）。
+    let kind = contract::audit::sector_kinds_entries()[0].kind();
+    let (both, same, distinct): (i64, i64, i64) = sqlx::query_as(concat!(
+        "SELECT count(*) FILTER (WHERE issuance_auth_event_internal IS NOT NULL ",
+        "AND issuance_auth_event_sector IS NOT NULL), ",
+        "count(*) FILTER (WHERE issuance_auth_event_internal = issuance_auth_event_sector), ",
+        "count(DISTINCT issuance_auth_event_sector) ",
+        "FROM audit_entries WHERE kind = $1",
+    ))
+    .bind(kind.as_str())
+    .fetch_one(&pool)
+    .await
+    .expect("count");
+    assert_eq!((both, same, distinct), (12, 0, 4));
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
 /// アプリのロール（`NOLOGIN`。資格情報は作らない。SECR-6）を試験の中だけで作る。
 const CREATE_APP_ROLE: &str = "CREATE ROLE adb_audit_app NOLOGIN";
 const GRANT_APP_ROLE: &str = "GRANT INSERT, SELECT ON audit_entries TO adb_audit_app";
