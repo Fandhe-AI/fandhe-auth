@@ -11,6 +11,7 @@ use fandhe_auth_db_tests::contract::{
     session::SessionExpirySeed,
 };
 use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_secret::SecretString;
 use std::future::Future;
 use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
@@ -48,7 +49,7 @@ enum Mode {
 }
 
 struct Entry {
-    value: String,
+    value: SecretString,
     grant: Vec<u8>,
     consumed: bool,
     stored: usize,
@@ -91,7 +92,7 @@ impl AuthCodeStore for Fake {
             Err(StoreError::Unknown)
         } else {
             self.entries.lock().expect("lock").push(Entry {
-                value: code.value().secret().expose().to_owned(),
+                value: SecretString::new(code.value().secret().expose().to_owned()),
                 grant: code.grant().as_bytes().to_vec(),
                 consumed: false,
                 stored: 0,
@@ -111,7 +112,7 @@ impl AuthCodeStore for Fake {
         let mut entries = self.entries.lock().expect("lock");
         let r = match entries
             .iter_mut()
-            .find(|e| e.value == code.secret().expose())
+            .find(|e| e.value.expose() == code.secret().expose())
         {
             None => Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
             Some(e) if !e.consumed || self.mode == Mode::ExchangeTwice => {
@@ -143,7 +144,10 @@ impl AuthCodeIssuedReadBack for Fake {
         code: &AuthCodeValue,
     ) -> impl Future<Output = Result<IssuedCounts, StoreError>> + Send {
         let entries = self.entries.lock().expect("lock");
-        let r = match entries.iter().find(|e| e.value == code.secret().expose()) {
+        let r = match entries
+            .iter()
+            .find(|e| e.value.expose() == code.secret().expose())
+        {
             Some(e) if self.mode != Mode::ReadEmpty => {
                 let live = if e.revoked { 0 } else { e.stored.min(1) };
                 Ok(IssuedCounts {
