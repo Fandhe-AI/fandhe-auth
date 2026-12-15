@@ -11,6 +11,7 @@
 //! 不合格の理由は件数だけで、ID・`jti` を出さない（SECR-23〜27）。
 
 pub mod notice;
+pub mod principal_scope;
 
 use super::{StoreFuture, join_all};
 use crate::runner::{Case, CaseFuture};

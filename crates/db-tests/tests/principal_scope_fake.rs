@@ -1,0 +1,436 @@
+//! 本人単位の失効の範囲（系列・登録・他の本人。AUDB-47）の契約ケースを、試験専用の偽の実装で確かめる（TASK-608 3/8）。
+//! 偽の実装はプロセス内の状態だけで、原子性の証拠にならない（〔モック〕。ACPT-7・AUDB-15）。
+//! 陰性対照（系列を失効させない・他の本人の系列も失効させる・`keep_session` の系列も失効させる・失効済みの持ち主の系列を飛ばす）で、
+//! 当たるケースが不合格になることを確かめる。セッション値は保持せず、値から作った整数の印だけで引く（SECR-23）。
+
+use fandhe_auth_core::db_contract::{
+    AgentRegistrationRevocation, CredentialRevocation, LeasedOutboxNotice, OutboxEntryId,
+    OutboxSenderId, PrincipalRevocation, PrincipalSessionsRevocation, Recorded, Rejection,
+    RevocationStore, SessionId, SessionRevocation, StoreError,
+};
+use fandhe_auth_db_tests::contract::revocation::principal_scope::{
+    PrincipalScopeFixture, PrincipalScopeMarks, PrincipalScopeReadBack, PrincipalScopeSeed,
+    PrincipalScopeState, principal_scope_cases,
+};
+use fandhe_auth_db_tests::runner::{Report, run_cases};
+use std::future::{Future, ready};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::num::NonZeroU32;
+use std::sync::Mutex;
+use std::task::{Context, Poll, Waker};
+
+fn block_on<F: Future>(fut: F) -> F::Output {
+    let mut fut = std::pin::pin!(fut);
+    let mut cx = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
+            return v;
+        }
+    }
+}
+
+fn key(id: &SessionId) -> u64 {
+    let mut h = DefaultHasher::new();
+    id.expose().hash(&mut h);
+    h.finish()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Correct,
+    /// (n1) 系列を失効させない。
+    NoLineages,
+    /// (n2) 他の本人の系列も失効させる。
+    OtherPrincipalLineages,
+    /// (n3) `keep_session` の系列も失効させる。
+    KeepLineage,
+    /// (n4) 失効済みの持ち主の系列を飛ばす。
+    SkipRevokedOwner,
+    /// (n5) 失効済みの `keep_session` の系列を残す。
+    KeepRevokedLineage,
+    /// (n6) 登録の失効が、その登録の系列を失効させない。
+    AgentKeepsLineage,
+    /// (n7) セッション 1 件の失効が、そのセッションの系列を失効させない。
+    SessionKeepsLineage,
+    /// (n8) 認証手段の失効が、失効させたセッションの系列を失効させない。
+    CredentialKeepsLineage,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Owner {
+    Session(u64),
+    Agent(u64),
+}
+
+struct Lineage {
+    principal: Vec<u8>,
+    owner: Owner,
+    revoked: bool,
+}
+
+#[derive(Default)]
+struct State {
+    /// (本人, 印, 失効済みか)。
+    sessions: Vec<(Vec<u8>, u64, bool)>,
+    agents: Vec<(Vec<u8>, u64, bool)>,
+    /// (本人, 認証手段, 失効済みか)。
+    credentials: Vec<(Vec<u8>, u64, bool)>,
+    lineages: Vec<Lineage>,
+}
+
+struct Fake {
+    state: Mutex<State>,
+    mode: Mode,
+}
+
+fn agent_key(b: &[u8]) -> u64 {
+    let mut h = DefaultHasher::new();
+    b.hash(&mut h);
+    h.finish()
+}
+
+impl Fake {
+    fn new(mode: Mode) -> Self {
+        Self {
+            state: Mutex::default(),
+            mode,
+        }
+    }
+
+    fn revoke(
+        &self,
+        principal: &[u8],
+        keep: Option<u64>,
+        with_agents: bool,
+        with_lineages: bool,
+    ) -> Result<(), StoreError> {
+        let mut s = self.state.lock().map_err(|_| StoreError::Unknown)?;
+        let known = s.sessions.iter().any(|e| e.0 == principal)
+            || s.agents.iter().any(|e| e.0 == principal);
+        if !known {
+            return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+        }
+        let was_revoked: Vec<u64> = s.sessions.iter().filter(|e| e.2).map(|e| e.1).collect();
+        for e in s.sessions.iter_mut() {
+            if e.0 == principal && Some(e.1) != keep {
+                e.2 = true;
+            }
+        }
+        if with_agents {
+            for e in s.agents.iter_mut().filter(|e| e.0 == principal) {
+                e.2 = true;
+            }
+        }
+        if self.mode == Mode::NoLineages || !with_lineages {
+            return Ok(());
+        }
+        let mode = self.mode;
+        for l in s.lineages.iter_mut() {
+            let mine = l.principal == principal;
+            if !mine && mode != Mode::OtherPrincipalLineages {
+                continue;
+            }
+            let hit = match l.owner {
+                Owner::Session(k) => {
+                    if mode == Mode::SkipRevokedOwner && was_revoked.contains(&k) {
+                        false
+                    } else {
+                        mode == Mode::KeepLineage
+                            || Some(k) != keep
+                            || (mode != Mode::KeepRevokedLineage && was_revoked.contains(&k))
+                    }
+                }
+                Owner::Agent(_) => with_agents,
+            };
+            if hit {
+                l.revoked = true;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl RevocationStore for Fake {
+    fn lease_outbox_notice(
+        &self,
+        _: &OutboxSenderId,
+        _: i64,
+        _: NonZeroU32,
+    ) -> impl Future<Output = Result<Option<LeasedOutboxNotice>, StoreError>> + Send {
+        ready(Ok(None))
+    }
+    fn complete_outbox_notice(
+        &self,
+        _: &OutboxEntryId,
+        _: i64,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        ready(Ok(false))
+    }
+    fn revoke_session_with_notice(
+        &self,
+        r: Recorded<SessionRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (c, _) = r.into_parts();
+        let k = key(c.id());
+        let res = (|| {
+            let mut s = self.state.lock().map_err(|_| StoreError::Unknown)?;
+            match s.sessions.iter_mut().find(|e| e.1 == k && !e.2) {
+                Some(e) => e.2 = true,
+                None => return Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
+            }
+            // 失効させたセッションの系列も同じ操作で失効させる。(n4)(n5) は旧い形（系列を残す）の模型。
+            let leaves = matches!(
+                self.mode,
+                Mode::NoLineages
+                    | Mode::SessionKeepsLineage
+                    | Mode::SkipRevokedOwner
+                    | Mode::KeepRevokedLineage
+            );
+            if !leaves {
+                for l in s.lineages.iter_mut() {
+                    if l.owner == Owner::Session(k) {
+                        l.revoked = true;
+                    }
+                }
+            }
+            Ok(())
+        })();
+        ready(res)
+    }
+    fn revoke_principal_with_notice(
+        &self,
+        r: Recorded<PrincipalRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (c, _) = r.into_parts();
+        ready(self.revoke(c.principal().as_bytes(), None, true, true))
+    }
+    fn revoke_principal_sessions_with_notice(
+        &self,
+        r: Recorded<PrincipalSessionsRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (c, _) = r.into_parts();
+        let keep = c.keep_session().map(key);
+        ready(self.revoke(c.principal().as_bytes(), keep, false, true))
+    }
+    fn revoke_credential_with_notice(
+        &self,
+        r: Recorded<CredentialRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (c, _) = r.into_parts();
+        let cred = agent_key(c.credential_id().as_bytes());
+        let keep = c.keep_session().map(key);
+        let res = (|| {
+            {
+                let mut s = self.state.lock().map_err(|_| StoreError::Unknown)?;
+                let p = c.principal().as_bytes();
+                match s
+                    .credentials
+                    .iter_mut()
+                    .find(|e| e.0 == p && e.1 == cred && !e.2)
+                {
+                    Some(e) => e.2 = true,
+                    None => return Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
+                }
+            }
+            self.revoke(
+                c.principal().as_bytes(),
+                keep,
+                false,
+                self.mode != Mode::CredentialKeepsLineage,
+            )
+        })();
+        ready(res)
+    }
+    fn revoke_agent_registration_with_notice(
+        &self,
+        r: Recorded<AgentRegistrationRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (c, _) = r.into_parts();
+        let a = agent_key(c.id().as_bytes());
+        let res = (|| {
+            let mut s = self.state.lock().map_err(|_| StoreError::Unknown)?;
+            match s.agents.iter_mut().find(|e| e.1 == a && !e.2) {
+                Some(e) => e.2 = true,
+                None => return Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
+            }
+            if self.mode != Mode::NoLineages {
+                for l in s.lineages.iter_mut() {
+                    // (n6) 登録の失効が系列を失効させない。
+                    if l.owner == Owner::Agent(a) && self.mode != Mode::AgentKeepsLineage {
+                        l.revoked = true;
+                    }
+                }
+            }
+            Ok(())
+        })();
+        ready(res)
+    }
+}
+
+impl PrincipalScopeSeed for Fake {
+    fn seed_principal_scope(
+        &self,
+        fx: &PrincipalScopeFixture,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let res = (|| {
+            let mut s = self.state.lock().map_err(|_| StoreError::Unknown)?;
+            for who in 0..2 {
+                let p = fx.principal(who).as_bytes().to_vec();
+                for sid in fx.sessions(who).iter() {
+                    let k = key(sid);
+                    s.sessions.push((p.clone(), k, false));
+                    s.lineages.push(Lineage {
+                        principal: p.clone(),
+                        owner: Owner::Session(k),
+                        revoked: false,
+                    });
+                }
+                let c = agent_key(fx.credential(who).as_bytes());
+                s.credentials.push((p.clone(), c, false));
+                let a = agent_key(fx.agent(who).as_bytes());
+                s.agents.push((p.clone(), a, false));
+                s.lineages.push(Lineage {
+                    principal: p,
+                    owner: Owner::Agent(a),
+                    revoked: false,
+                });
+            }
+            Ok(())
+        })();
+        ready(res)
+    }
+    fn revoke_session_mark_only(
+        &self,
+        fx: &PrincipalScopeFixture,
+        who: usize,
+        slot: usize,
+        _at_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(self.mark_session_only(&fx.sessions(who)[slot]))
+    }
+}
+
+impl Fake {
+    fn mark_session_only(&self, id: &SessionId) -> Result<(), StoreError> {
+        let k = key(id);
+        let mut s = self.state.lock().map_err(|_| StoreError::Unknown)?;
+        match s.sessions.iter_mut().find(|e| e.1 == k) {
+            Some(e) => {
+                e.2 = true;
+                Ok(())
+            }
+            None => Err(StoreError::Unknown),
+        }
+    }
+}
+
+impl PrincipalScopeReadBack for Fake {
+    fn read_principal_scope(
+        &self,
+        fx: &PrincipalScopeFixture,
+    ) -> impl Future<Output = Result<PrincipalScopeState, StoreError>> + Send {
+        let res = (|| {
+            let s = self.state.lock().map_err(|_| StoreError::Unknown)?;
+            let mut out = PrincipalScopeState::default();
+            for (who, slot_out) in out.who.iter_mut().enumerate() {
+                let mut m = PrincipalScopeMarks::default();
+                for (i, sid) in fx.sessions(who).iter().enumerate() {
+                    let k = key(sid);
+                    m.sessions[i] = s.sessions.iter().any(|e| e.1 == k && e.2);
+                    m.session_lineages[i] = s
+                        .lineages
+                        .iter()
+                        .any(|l| l.owner == Owner::Session(k) && l.revoked);
+                }
+                let a = agent_key(fx.agent(who).as_bytes());
+                m.agent = s.agents.iter().any(|e| e.1 == a && e.2);
+                m.agent_lineage = s
+                    .lineages
+                    .iter()
+                    .any(|l| l.owner == Owner::Agent(a) && l.revoked);
+                *slot_out = m;
+            }
+            Ok(out)
+        })();
+        ready(res)
+    }
+}
+
+fn run(mode: Mode) -> Report {
+    block_on(run_cases(
+        "fake",
+        || Fake::new(mode),
+        &principal_scope_cases(),
+    ))
+}
+
+fn failed_ids(r: &Report) -> Vec<&'static str> {
+    r.outcomes
+        .iter()
+        .filter(|o| o.failure.is_some())
+        .map(|o| o.id)
+        .collect()
+}
+
+#[test]
+fn correct_fake_passes_every_case() {
+    let r = run(Mode::Correct);
+    assert_eq!((r.executed(), r.failed()), (7, 0));
+}
+
+#[test]
+fn no_lineages_is_caught() {
+    let r = run(Mode::NoLineages);
+    assert_eq!(r.failed(), 7);
+}
+
+#[test]
+fn other_principal_lineages_are_caught() {
+    let r = run(Mode::OtherPrincipalLineages);
+    assert!(failed_ids(&r).contains(&"AUDB-47/principal-lineages"));
+    assert!(failed_ids(&r).contains(&"AUDB-47/principal-sessions-lineages"));
+}
+
+#[test]
+fn keep_session_lineage_is_caught() {
+    let r = run(Mode::KeepLineage);
+    assert_eq!(
+        failed_ids(&r),
+        vec![
+            "AUDB-47/principal-sessions-lineages",
+            "AUDB-47/credential-lineages"
+        ]
+    );
+}
+
+#[test]
+fn skipped_revoked_owner_lineage_is_caught() {
+    let r = run(Mode::SkipRevokedOwner);
+    let failed = failed_ids(&r);
+    assert!(failed.contains(&"AUDB-47/revoked-owner-lineage"));
+    assert!(!failed.contains(&"AUDB-47/principal-sessions-lineages"));
+}
+
+#[test]
+fn revoked_keep_session_lineage_is_caught() {
+    let r = run(Mode::KeepRevokedLineage);
+    assert!(failed_ids(&r).contains(&"AUDB-47/revoked-keep-lineage"));
+}
+
+#[test]
+fn agent_registration_lineage_left_alone_is_caught() {
+    let r = run(Mode::AgentKeepsLineage);
+    assert_eq!(failed_ids(&r), vec!["AUDB-47/agent-lineage"]);
+}
+
+#[test]
+fn session_revocation_leaving_lineage_is_caught() {
+    let r = run(Mode::SessionKeepsLineage);
+    assert_eq!(failed_ids(&r), vec!["AUDB-47/session-lineage"]);
+}
+
+#[test]
+fn credential_revocation_leaving_lineage_is_caught() {
+    let r = run(Mode::CredentialKeepsLineage);
+    assert_eq!(failed_ids(&r), vec!["AUDB-47/credential-lineages"]);
+}

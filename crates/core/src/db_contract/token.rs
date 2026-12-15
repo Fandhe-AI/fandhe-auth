@@ -312,7 +312,7 @@ pub enum RefreshRotationOutcome {
 /// struct Unit;
 /// impl TokenStore for Unit {}
 /// ```
-// TODO(TASK-608): 本人単位の失効（refresh の系列を含む）と通知を 1 つの契約の操作にする（AUDB-47。AUDB-62 の 4 種の外）。
+// 本人単位の系列の失効は `RevocationStore` の本人単位の 2 口が持つ（TASK-608 3/8。結び付きの形は未決）。
 pub trait TokenStore: Send + Sync {
     /// refresh を回転する（旧いものの消費と新しいものの発行。AUDB-17・AUDB-2）。
     ///
