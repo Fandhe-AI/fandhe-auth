@@ -46,6 +46,7 @@ trap 'rm -rf -- "${TMP_DIR}"' EXIT
 
 # 字句解析は check-db-contract.sh の AWK_LEX の写し。
 # bash 3.2 は $( ) 内の here-document の引用符を数え誤るため、read で受ける。
+# read -d '' は区切りが無いまま EOF に達すると 1 を返すので、set -e のために || true を付ける（AWK_LEX・AWK_P とも）。
 IFS= read -r -d '' AWK_LEX <<'AWK' || true
 function emit(c, k) {
   if (k == "c") { CODE = CODE c; SK = SK c; CM = CM " " }
