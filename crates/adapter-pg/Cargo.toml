@@ -21,7 +21,7 @@ fandhe-auth-core = { path = "../core" }
 ring = "0.17.14"
 sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "tls-rustls"] }
 
-# 試験専用の失敗の注入（招待の消費。TASK-592 3/4）。既定で無効で、検証を外さない（DPOL-30〜32）。
+# 試験専用の失敗の注入（招待の消費〔TASK-592 3/4〕と refresh の回転〔TASK-594 3/6〕）。既定で無効で、検証を外さない（DPOL-30〜32）。
 [features]
 fault-injection = []
 

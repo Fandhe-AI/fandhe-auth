@@ -1,11 +1,14 @@
 //! refresh の回転の契約ケースを PostgreSQL 参照実装に流す（TASK-594 2/6。AUDB-17）。Docker が要るので `#[ignore]`。
-//! 参照実装での合格で、組込み先の実装の合格・`AUDB-17` の確定に数えない（ACPT-7）。契約ケースは戻り値だけを見る。
+//! 参照実装での合格で、組込み先の実装の合格・`AUDB-17` の確定に数えない（ACPT-7）。契約ケースは戻り値だけを見る。失敗の注入と連鎖は 3/6（#779）。
 
-use fandhe_auth_adapter_pg::{PgTokenStore, install_token_schema};
+use fandhe_auth_adapter_pg::{PgTokenStore, RefreshFault, install_token_schema};
 use fandhe_auth_core::db_contract::{
     NewRefresh, Recorded, RefreshRotation, RefreshRotationOutcome, StoreError, TokenStore,
 };
-use fandhe_auth_db_tests::contract::{self, token::RefreshSeed};
+use fandhe_auth_db_tests::contract::{
+    self,
+    token::{RefreshInterruptedRotate, RefreshSeed, RotateInjection},
+};
 use fandhe_auth_db_tests::runner::run_cases;
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
@@ -22,6 +25,21 @@ impl TokenStore for Store {
         rotation: Recorded<RefreshRotation>,
     ) -> impl Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
         self.inner.rotate_refresh(rotation)
+    }
+}
+
+impl RefreshInterruptedRotate for Store {
+    fn rotate_refresh_interrupted(
+        &self,
+        rotation: Recorded<RefreshRotation>,
+        at: RotateInjection,
+    ) -> impl Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
+        let fault = match at {
+            RotateInjection::AfterConsume => RefreshFault::AfterConsume,
+            RotateInjection::AfterIssue => RefreshFault::AfterIssue,
+            RotateInjection::BeforeCommit => RefreshFault::BeforeCommit,
+        };
+        self.inner.rotate_refresh_interrupted(rotation, fault)
     }
 }
 
@@ -64,6 +82,17 @@ async fn rotation_contract_cases_pass() {
     )
     .await;
     // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (2, 0));
+
+    // 失敗の注入（3 点×100 回）と 5 回の連鎖（TASK-594 3/6）。
+    let report = run_cases(
+        "adapter-pg",
+        || Store {
+            inner: PgTokenStore::new(pool.clone()),
+        },
+        &contract::token::injection_cases(),
+    )
+    .await;
     assert_eq!((report.executed(), report.failed()), (2, 0));
 
     pool.close().await;
