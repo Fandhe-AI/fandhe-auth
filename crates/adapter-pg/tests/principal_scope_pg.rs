@@ -582,8 +582,8 @@ async fn credential_delete_writes_in_one_transaction_on_postgres() {
         .fetch_one(&pool)
         .await
         .expect("xmin");
-    assert!(rows > 0, "written rows must not be empty");
-    assert_eq!(kinds, 1);
+    // 固定の入力（principal 0 のセッション・系列と通知）に対する計 16 行（空の確かめにしない）。実測で確かめた値。
+    assert_eq!((rows, kinds), (16, 1));
     pool.close().await;
     running.stop().expect("stops");
 }
