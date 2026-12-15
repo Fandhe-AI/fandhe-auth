@@ -16,6 +16,8 @@ mod principal_absent;
 #[cfg(test)]
 mod replay;
 #[cfg(test)]
+mod sector_kinds;
+#[cfg(test)]
 mod tally;
 mod token;
 
