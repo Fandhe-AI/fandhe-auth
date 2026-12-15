@@ -3,7 +3,8 @@
 use std::fmt;
 
 use fandhe_auth_core::db_contract::{
-    IssuanceOutcome, IssuanceRequestId, IssuanceStore, NewIssuance, StoreError,
+    IssuanceOutcome, IssuanceRequestId, IssuanceStore, IssuedClientId, NewIssuance, PrincipalId,
+    StoreError,
 };
 use sqlx::PgPool;
 
@@ -31,6 +32,10 @@ const INSERT: &str = "WITH rec AS (\
 
 /// 照会は読み取りの 1 文。要求 ID の完全一致だけで、書かない。
 const LOOKUP: &str = "SELECT EXISTS (SELECT 1 FROM issuances WHERE request_id = $1)";
+
+/// 本人の記録のクライアント ID を引く読み取りの 1 文（AUDB-67）。本人の完全一致だけで、書かない。
+const READ_CLIENTS: &str =
+    "SELECT client_id FROM principal_client_issuances WHERE principal_id = $1";
 
 /// 表（発行と、本人とクライアントの記録）を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
 pub async fn install_issuance_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
@@ -144,6 +149,25 @@ impl IssuanceStore for PgIssuanceStore {
                 .fetch_one(&pool)
                 .await
                 .map_err(|e| classify_lookup(&e))
+        }
+    }
+
+    fn issued_clients_of_principal(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl std::future::Future<Output = Result<Vec<IssuedClientId>, StoreError>> + Send {
+        let pool = self.pool.clone();
+        let principal = principal.as_bytes().to_vec();
+        async move {
+            let rows = sqlx::query_scalar::<_, Vec<u8>>(READ_CLIENTS)
+                .bind(principal)
+                .fetch_all(&pool)
+                .await
+                .map_err(|e| classify_lookup(&e))?;
+            // 変換できない値は捨てず全体を失敗にする（空に倒さない）。
+            rows.into_iter()
+                .map(|b| IssuedClientId::new(b).ok_or(StoreError::Unknown))
+                .collect()
         }
     }
 }

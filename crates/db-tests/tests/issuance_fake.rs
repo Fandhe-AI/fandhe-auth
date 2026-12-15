@@ -2,7 +2,8 @@
 //! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。
 
 use fandhe_auth_core::db_contract::{
-    IssuanceOutcome, IssuanceRequestId, IssuanceStore, NewIssuance, Rejection, StoreError,
+    IssuanceOutcome, IssuanceRequestId, IssuanceStore, IssuedClientId, NewIssuance, PrincipalId,
+    Rejection, StoreError,
 };
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::runner::{Report, run_cases};
@@ -36,6 +37,18 @@ enum Lookup {
     Fails(StoreError),
 }
 
+/// 引く操作の振る舞いの差し替え。
+#[derive(Clone, Copy)]
+enum Read {
+    Correct,
+    /// 他の本人の組も返す。
+    LeaksAll,
+    AlwaysEmpty,
+    /// 同じクライアントを 2 回返す。
+    Duplicates,
+    Fails(StoreError),
+}
+
 /// 重複のときの結果と照会の振る舞いを差し替えられる偽の実装。`dup` が `None` なら一意を守らない。
 struct Fake {
     seen: Mutex<HashSet<Vec<u8>>>,
@@ -45,6 +58,7 @@ struct Fake {
     pair_dup: Option<Result<IssuanceOutcome, StoreError>>,
     dup: Option<Result<IssuanceOutcome, StoreError>>,
     lookup: Lookup,
+    read: Read,
 }
 
 impl Fake {
@@ -58,6 +72,13 @@ impl Fake {
             pair_dup: None,
             dup,
             lookup,
+            read: Read::Correct,
+        }
+    }
+    fn with_read(read: Read) -> Self {
+        Self {
+            read,
+            ..Self::new(Self::ok_dup())
         }
     }
     fn with_pair_dup(r: Result<IssuanceOutcome, StoreError>) -> Self {
@@ -110,24 +131,55 @@ impl IssuanceStore for Fake {
         };
         std::future::ready(r)
     }
+
+    fn issued_clients_of_principal(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<Vec<IssuedClientId>, StoreError>> + Send {
+        std::future::ready(self.read_for(principal))
+    }
+}
+
+impl Fake {
+    fn read_for(&self, p: &PrincipalId) -> Result<Vec<IssuedClientId>, StoreError> {
+        let pairs = self.pairs.lock().expect("lock");
+        let mine = |all: bool| -> Vec<IssuedClientId> {
+            pairs
+                .iter()
+                .filter(|(pp, _)| all || pp.as_slice() == p.as_bytes())
+                .filter_map(|(_, c)| IssuedClientId::new(c.clone()))
+                .collect()
+        };
+        match self.read {
+            Read::Correct => Ok(mine(false)),
+            Read::LeaksAll => Ok(mine(true)),
+            Read::AlwaysEmpty => Ok(Vec::new()),
+            Read::Duplicates => {
+                let mut v = mine(false);
+                v.extend(v.clone());
+                Ok(v)
+            }
+            Read::Fails(e) => Err(e),
+        }
+    }
 }
 
 #[test]
 fn correct_store_passes() {
     let r = run(|| Fake::new(Fake::ok_dup()));
-    assert_eq!((r.executed(), r.failed()), (3, 0));
+    assert_eq!((r.executed(), r.failed()), (4, 0));
 }
 
 #[test]
 fn store_without_uniqueness_fails() {
     let r = run(|| Fake::new(None));
-    assert_eq!((r.executed(), r.failed()), (3, 2));
+    assert_eq!((r.executed(), r.failed()), (4, 2));
 }
 
 #[test]
 fn duplicate_as_unknown_fails() {
     let r = run(|| Fake::new(Some(Err(StoreError::Unknown))));
-    assert_eq!((r.executed(), r.failed()), (3, 2));
+    assert_eq!((r.executed(), r.failed()), (4, 2));
 }
 
 #[test]
@@ -137,19 +189,19 @@ fn duplicate_as_rejected_fails() {
             Rejection::AlreadyRegistered,
         ))))
     });
-    assert_eq!((r.executed(), r.failed()), (3, 2));
+    assert_eq!((r.executed(), r.failed()), (4, 2));
 }
 
 #[test]
 fn duplicate_as_retryable_fails() {
     let r = run(|| Fake::new(Some(Err(StoreError::Retryable))));
-    assert_eq!((r.executed(), r.failed()), (3, 2));
+    assert_eq!((r.executed(), r.failed()), (4, 2));
 }
 
 /// 照会が正しくない実装は、照会のケースが不合格になる（発行のケースは合格のまま）。
 fn lookup_fails(l: Lookup) {
     let r = run(|| Fake::with_lookup(Fake::ok_dup(), l));
-    assert_eq!((r.executed(), r.failed()), (3, 1));
+    assert_eq!((r.executed(), r.failed()), (4, 1));
 }
 
 #[test]
@@ -194,8 +246,28 @@ fn pair_duplicate_rejected_or_already_issued_fails() {
         Err(StoreError::Rejected(Rejection::AlreadyRegistered)),
     ] {
         let r = run(|| Fake::with_pair_dup(dup));
-        assert_eq!(r.executed(), 3);
+        assert_eq!(r.executed(), 4);
         let failed = |id: &str| r.outcomes.iter().any(|o| o.id == id && o.failure.is_some());
         assert!(failed("AUDB-67/record-same-pair"));
+    }
+}
+
+/// 引く操作が正しくない実装は、新しいケースだけが不合格になる（AUDB-67）。
+#[test]
+fn wrong_read_fails_only_the_read_case() {
+    for read in [
+        Read::LeaksAll,
+        Read::AlwaysEmpty,
+        Read::Duplicates,
+        Read::Fails(StoreError::Unknown),
+        Read::Fails(StoreError::Retryable),
+    ] {
+        let r = run(|| Fake::with_read(read));
+        assert_eq!((r.executed(), r.failed()), (4, 1));
+        assert!(
+            r.outcomes
+                .iter()
+                .any(|o| o.id == "AUDB-67/read-own-records" && o.failure.is_some())
+        );
     }
 }

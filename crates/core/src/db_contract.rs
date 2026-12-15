@@ -205,6 +205,9 @@
 //!     fn issuance_exists(&self, _: &fandhe_auth_core::db_contract::IssuanceRequestId) -> impl std::future::Future<Output = Result<bool, StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
+//!     fn issued_clients_of_principal(&self, _: &PrincipalId) -> impl std::future::Future<Output = Result<Vec<fandhe_auth_core::db_contract::IssuedClientId>, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
 //! }
 //! fn assert_all<T: PrincipalStore + CredentialStore + WebauthnStateStore + AuthCodeStore + TokenStore + SessionStore + DeviceRequestStore + InvitationStore + RecoveryCodeStore + SigningKeyStore + AuditStore + RevocationStore + RateLimitStore + IssuanceStore + ExternalStore>() {}
 //! assert_all::<Unit>();
