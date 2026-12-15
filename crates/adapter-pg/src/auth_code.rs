@@ -1,4 +1,4 @@
-//! `AuthCodeStore` の PostgreSQL 実装のうち、認可コードの発行（AUDB-10・AUDB-11）。試験専用で、本番の DB 実装ではない。
+//! `AuthCodeStore` の PostgreSQL 実装のうち、認可コードの発行と交換（AUDB-10・AUDB-11）。試験専用で、本番の DB 実装ではない。
 //!
 //! コードは鍵なしの SHA-256 だけで保存する（SECR-1・SECR-2・SECR-34）。発行の条件と有効期間は Provider の側のもので、ここでは持たない。
 //! 交換は #770 で条件付き更新として実装した（1 文でセッションの有効性まで判定する）。発行物の保存と再提示の失効は #771。
@@ -39,7 +39,7 @@ const EXCHANGE: &str = "UPDATE auth_codes c SET consumed = TRUE \
     RETURNING c.grant_id";
 
 /// 消費が 0 行だったときだけ、拒否の種類を決めるために読む。成否の判定には使わない。
-const CLASSIFY: &str = "SELECT consumed, expires_at_ms FROM auth_codes WHERE code_sha256 = $1";
+const CLASSIFY: &str = "SELECT consumed FROM auth_codes WHERE code_sha256 = $1";
 
 /// 表を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
 pub async fn install_auth_code_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
@@ -63,10 +63,10 @@ fn inserted_from_rows(rows_affected: u64) -> Result<(), StoreError> {
 }
 
 /// 0 行のときの拒否の種類。行なし・消費済みは `AlreadyConsumed`、未消費は `Expired`（契約の仮置き。利用者へは出さない。THRT-25）。
-fn rejection_from_state(state: Option<(bool, i64)>) -> StoreError {
+fn rejection_from_state(state: Option<bool>) -> StoreError {
     match state {
-        Some((false, _)) => StoreError::Rejected(Rejection::Expired),
-        Some((true, _)) | None => StoreError::Rejected(Rejection::AlreadyConsumed),
+        Some(false) => StoreError::Rejected(Rejection::Expired),
+        Some(true) | None => StoreError::Rejected(Rejection::AlreadyConsumed),
     }
 }
 
@@ -157,12 +157,12 @@ impl AuthCodeStore for PgAuthCodeStore {
                 .map_err(|e| classify_sqlx(&e))?;
             let grant = exchanged_from_rows(rows.into_iter().map(|r| r.0).collect())?;
             let Some(grant) = grant else {
-                let state: Option<(bool, i64)> = sqlx::query_as(CLASSIFY)
+                let state: Option<(bool,)> = sqlx::query_as(CLASSIFY)
                     .bind(&code_hash)
                     .fetch_optional(&mut *tx)
                     .await
                     .map_err(|e| classify_sqlx(&e))?;
-                return Err(rejection_from_state(state));
+                return Err(rejection_from_state(state.map(|s| s.0)));
             };
             tx.commit().await.map_err(|e| classify_sqlx(&e))?;
             Ok(grant)
@@ -230,9 +230,9 @@ mod tests {
     fn rejection_kinds() {
         let consumed = StoreError::Rejected(Rejection::AlreadyConsumed);
         assert_eq!(rejection_from_state(None), consumed);
-        assert_eq!(rejection_from_state(Some((true, 1))), consumed);
+        assert_eq!(rejection_from_state(Some(true)), consumed);
         assert_eq!(
-            rejection_from_state(Some((false, 1))),
+            rejection_from_state(Some(false)),
             StoreError::Rejected(Rejection::Expired)
         );
     }
