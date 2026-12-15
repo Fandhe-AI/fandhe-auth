@@ -3,9 +3,9 @@
 
 use fandhe_auth_adapter_pg::{PgAuditStore, install_audit_schema};
 use fandhe_auth_core::db_contract::{
-    AuditActor, AuditAuthnEventId, AuditClientId, AuditDetail, AuditIssuance, AuditKind, AuditSid,
-    AuditSource, AuditStore, AuditTarget, CredentialId, DeviceRequestId, NewAuditEntry,
-    PrincipalId, SigningKeyId,
+    AuditActor, AuditAuthnEventId, AuditAuthnEventPair, AuditClientId, AuditDetail, AuditIssuance,
+    AuditKind, AuditSectorAuthnEventId, AuditSid, AuditSource, AuditStore, AuditTarget,
+    CredentialId, DeviceRequestId, NewAuditEntry, PrincipalId, SigningKeyId,
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
@@ -13,7 +13,8 @@ use sqlx::{PgPool, Row};
 
 const SELECT: &str = "SELECT kind, actor_kind, actor_id, target_kind, target_id, detail, \
     host(source_peer) AS peer, host(source_client) AS client, \
-    issuance_client, issuance_sid, issuance_auth_event, at_ms FROM audit_entries ORDER BY id";
+    issuance_client, issuance_sid, issuance_auth_event_internal, \
+    issuance_auth_event_sector, at_ms FROM audit_entries ORDER BY id";
 
 fn kind() -> AuditKind {
     AuditKind::new("probe_event").expect("kind")
@@ -105,7 +106,10 @@ async fn audit_entries_are_appended_with_all_columns() {
             .with_issuance(AuditIssuance::new(
                 AuditClientId::new(vec![9, 8, 7]).expect("client"),
                 AuditSid::new(vec![6]).expect("sid"),
-                AuditAuthnEventId::new(vec![5, 4]).expect("event"),
+                AuditAuthnEventPair::new(
+                    AuditAuthnEventId::new(vec![5, 4]).expect("event"),
+                    AuditSectorAuthnEventId::new(vec![0x5E, 1]).expect("sector"),
+                ),
             ));
         assert_eq!(store.append_audit_entry(&e).await, Ok(()));
     }
@@ -141,8 +145,13 @@ async fn audit_entries_are_appended_with_all_columns() {
         );
         assert_eq!(r.get::<Option<Vec<u8>>, _>("issuance_sid"), Some(vec![6]));
         assert_eq!(
-            r.get::<Option<Vec<u8>>, _>("issuance_auth_event"),
+            r.get::<Option<Vec<u8>>, _>("issuance_auth_event_internal"),
             Some(vec![5, 4])
+        );
+        // AAUD-4: 内部の値と sector ごとの値は入れ違わずに入る。
+        assert_eq!(
+            r.get::<Option<Vec<u8>>, _>("issuance_auth_event_sector"),
+            Some(vec![0x5E, 1])
         );
         assert_eq!(r.get::<i64, _>("at_ms"), 1_700_000_000_000);
     }
@@ -165,7 +174,12 @@ async fn audit_entries_are_appended_with_all_columns() {
     }
     assert!(r.get::<Option<Vec<u8>>, _>("actor_id").is_none());
     assert!(r.get::<Option<Vec<u8>>, _>("target_id").is_none());
-    for c in ["issuance_client", "issuance_sid", "issuance_auth_event"] {
+    for c in [
+        "issuance_client",
+        "issuance_sid",
+        "issuance_auth_event_internal",
+        "issuance_auth_event_sector",
+    ] {
         assert!(r.get::<Option<Vec<u8>>, _>(c).is_none(), "{c}");
     }
     sqlx::query("TRUNCATE audit_entries")
@@ -198,6 +212,9 @@ async fn audit_entries_are_appended_with_all_columns() {
         "INSERT INTO audit_entries (kind, target_id, at_ms) VALUES ('k', '\\x01', 1)",
         "INSERT INTO audit_entries (kind, source_client, at_ms) VALUES ('k', '192.0.2.1', 1)",
         "INSERT INTO audit_entries (kind, issuance_sid, at_ms) VALUES ('k', '\\x01', 1)",
+        // AAUD-4: 内部の値だけ・sector の値だけの行は表が拒む。
+        "INSERT INTO audit_entries (kind, issuance_client, issuance_sid, issuance_auth_event_internal, at_ms) VALUES ('k', '\\x01', '\\x02', '\\x03', 1)",
+        "INSERT INTO audit_entries (kind, issuance_client, issuance_sid, issuance_auth_event_sector, at_ms) VALUES ('k', '\\x01', '\\x02', '\\x03', 1)",
     ] {
         assert!(sqlx::query(bad).execute(&pool).await.is_err(), "{bad}");
     }
