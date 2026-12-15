@@ -62,12 +62,12 @@ pub trait PrincipalNoticeReadBack: Send + Sync {
 }
 
 /// `sid` 行（クライアントごと）と登録の通知の数え方。束はセッション・登録ごとにクライアント 1 件。
-fn expected_session_notices(newly_revoked: bool) -> usize {
+pub(super) fn expected_session_notices(newly_revoked: bool) -> usize {
     usize::from(newly_revoked)
 }
 
 /// 系列の通知の数え方（仮置き: 新しく失効した系列ごとに 1 件。TASK-608 節 4。決める人は利用者）。ここだけを直す。
-fn expected_lineage_notices(newly_revoked: bool) -> usize {
+pub(super) fn expected_lineage_notices(newly_revoked: bool) -> usize {
     usize::from(newly_revoked)
 }
 
