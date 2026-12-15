@@ -206,5 +206,7 @@ fn seed_failure_is_an_error_without_values() {
     let fake = Fake::new(Mode::SeedFails);
     let e = block_on(present_all(&fake, cfg(Parallelism::SixtyFour, 2))).expect_err("seed");
     assert!(e.contains("seed failed"));
-    assert!(!e.contains("cc00") && !e.contains("0xcd"));
+    assert!(
+        !e.contains("cc00") && !e.contains("cd00") && !e.contains("0xcc") && !e.contains("0xcd")
+    );
 }
