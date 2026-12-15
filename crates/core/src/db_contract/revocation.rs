@@ -1,4 +1,4 @@
-//! 領域「失効と送信 outbox」の契約 trait（TASK-584 2/8・TASK-599 1/8。AUDB-1・AUDB-22）。
+//! 領域「失効と送信 outbox」の契約 trait（TASK-584 2/8・TASK-599 1/8・TASK-602 1/6。AUDB-1・AUDB-22・AUDB-62）。
 //!
 //! 名前・型・操作の形はすべて仮称で人の確認待ち（ACPT-7）。型を置いただけで AUDB-22 を満たしたことにはならず、
 //! 満たすかは DB ごとの実装（組込み先）と契約テスト（#787・#788・#789）で確かめる。
@@ -8,7 +8,7 @@ use std::fmt;
 use std::future::Future;
 use std::num::NonZeroU32;
 
-use super::StoreError;
+use super::{CredentialId, PrincipalId, Recorded, SessionRevocation, StoreError};
 use crate::auth_config::AuthConfig;
 
 macro_rules! opaque_id {
@@ -54,9 +54,110 @@ opaque_id!(
     OutboxSenderId
 );
 
+opaque_id!(
+    /// エージェントの登録の ID（不透明なバイト列。仮称）。`Debug` は値を出さない。
+    AgentRegistrationId
+);
+
+/// 本人単位の失効 1 件（仮称。`RVPG-3`）。欄は private。時刻は呼び出し側が渡す（AUDB-16）。
+#[derive(Debug, Clone)]
+pub struct PrincipalRevocation {
+    principal: PrincipalId,
+    at_ms: i64,
+}
+
+impl PrincipalRevocation {
+    /// 失効の対象の本人と時刻（UTC ミリ秒）から作る。
+    pub fn new(principal: PrincipalId, at_ms: i64) -> Self {
+        Self { principal, at_ms }
+    }
+
+    /// 失効の対象の本人。
+    pub fn principal(&self) -> &PrincipalId {
+        &self.principal
+    }
+
+    /// 失効の時刻（UTC ミリ秒）。
+    pub fn at_ms(&self) -> i64 {
+        self.at_ms
+    }
+}
+
+/// 認証手段の失効 1 件（仮称。`SESS-33`・`SESS-34`）。欄は private。
+///
+/// `keep_session` は操作中の認証セッションで、失効させず、その `sid` の通知も 0 件にする（欄の形は仮置き）。
+#[derive(Debug, Clone)]
+pub struct CredentialRevocation {
+    principal: PrincipalId,
+    credential_id: CredentialId,
+    keep_session: Option<super::SessionId>,
+    at_ms: i64,
+}
+
+impl CredentialRevocation {
+    /// 本人・認証手段・残すセッション・時刻（UTC ミリ秒）から作る。
+    pub fn new(
+        principal: PrincipalId,
+        credential_id: CredentialId,
+        keep_session: Option<super::SessionId>,
+        at_ms: i64,
+    ) -> Self {
+        Self {
+            principal,
+            credential_id,
+            keep_session,
+            at_ms,
+        }
+    }
+
+    /// 認証手段を持つ本人。
+    pub fn principal(&self) -> &PrincipalId {
+        &self.principal
+    }
+
+    /// 失効させる認証手段。
+    pub fn credential_id(&self) -> &CredentialId {
+        &self.credential_id
+    }
+
+    /// 失効させない認証セッション。
+    pub fn keep_session(&self) -> Option<&super::SessionId> {
+        self.keep_session.as_ref()
+    }
+
+    /// 失効の時刻（UTC ミリ秒）。
+    pub fn at_ms(&self) -> i64 {
+        self.at_ms
+    }
+}
+
+/// エージェントの登録の失効 1 件（仮称。`AGCR-37`・`RVPG-2`）。欄は private。
+#[derive(Debug, Clone)]
+pub struct AgentRegistrationRevocation {
+    id: AgentRegistrationId,
+    at_ms: i64,
+}
+
+impl AgentRegistrationRevocation {
+    /// 失効の対象の登録と時刻（UTC ミリ秒）から作る。
+    pub fn new(id: AgentRegistrationId, at_ms: i64) -> Self {
+        Self { id, at_ms }
+    }
+
+    /// 失効の対象の登録。
+    pub fn id(&self) -> &AgentRegistrationId {
+        &self.id
+    }
+
+    /// 失効の時刻（UTC ミリ秒）。
+    pub fn at_ms(&self) -> i64 {
+        self.at_ms
+    }
+}
+
 /// 貸出の結果（仮称）。欄は private。
 ///
-/// 通知の本文は持たない。本文の形は失効の確定と通知の記録の側（TASK-602）が決め、欄を足すと
+/// 通知の本文は持たない。本文の型は TASK-602 の 2/6 以降（#801〜）で決め、欄を足すと
 /// コンストラクタが変わりうる（申し送り）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeasedOutboxNotice {
@@ -139,17 +240,18 @@ pub(crate) fn outbox_lease_ms(config: &AuthConfig) -> Result<NonZeroU32, OutboxL
     NonZeroU32::new(millis).ok_or(OutboxLeaseError::TooShort)
 }
 
-// TODO(TASK-602): 失効の確定と通知の記録を 1 操作にする（原子的な操作の名前は領域の意味で付ける）。
 /// 失効と送信 outbox の永続化の契約（仮称。人の確認待ち）。
 ///
 /// 全領域を受ける汎用の読み書きの口ではない（AUDB-1）。共有して使う前提を `Send + Sync` で表す。
 ///
-/// 原子的な単位: 失効の確定と通知の記録を 1 操作にする（AUDB-62）。取り出しは貸出の期限つきの 1 操作（AUDB-22）。
+/// 原子的な単位: 失効の確定と通知の記録は 4 種（セッション・本人・認証手段・エージェントの登録）の口ごとに 1 操作（AUDB-62）。
+/// 通知だけを単独で記録する口は置かない。取り出しは貸出の期限つきの 1 操作（AUDB-22）。
 ///
 /// ```
 /// use std::num::NonZeroU32;
 /// use fandhe_auth_core::db_contract::{
-///     LeasedOutboxNotice, OutboxEntryId, OutboxSenderId, RevocationStore, StoreError,
+///     AgentRegistrationRevocation, CredentialRevocation, LeasedOutboxNotice, OutboxEntryId,
+///     OutboxSenderId, PrincipalRevocation, Recorded, RevocationStore, SessionRevocation, StoreError,
 /// };
 /// struct Unit;
 /// impl RevocationStore for Unit {
@@ -168,6 +270,30 @@ pub(crate) fn outbox_lease_ms(config: &AuthConfig) -> Result<NonZeroU32, OutboxL
 ///     ) -> impl std::future::Future<Output = Result<bool, StoreError>> + Send {
 ///         std::future::ready(Ok(false))
 ///     }
+///     fn revoke_session_with_notice(
+///         &self,
+///         _: Recorded<SessionRevocation>,
+///     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+///         std::future::ready(Ok(()))
+///     }
+///     fn revoke_principal_with_notice(
+///         &self,
+///         _: Recorded<PrincipalRevocation>,
+///     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+///         std::future::ready(Ok(()))
+///     }
+///     fn revoke_credential_with_notice(
+///         &self,
+///         _: Recorded<CredentialRevocation>,
+///     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+///         std::future::ready(Ok(()))
+///     }
+///     fn revoke_agent_registration_with_notice(
+///         &self,
+///         _: Recorded<AgentRegistrationRevocation>,
+///     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+///         std::future::ready(Ok(()))
+///     }
 /// }
 /// ```
 ///
@@ -175,6 +301,19 @@ pub(crate) fn outbox_lease_ms(config: &AuthConfig) -> Result<NonZeroU32, OutboxL
 ///
 /// 通知は at-least-once で、重複の送出はありうる。受け側は `jti` で冪等にする（`AUDB-23`）。
 /// 失敗した送出の再送・試行の回数・打ち切りはこの trait に持たない（`AUDB-22` が `RVPG-28`〜`RVPG-37` へ分ける）。
+///
+/// 記録（[`Recorded`]）の無い失効は渡せない（HOST-11）。
+///
+/// 破壊的変更: 失効の 4 口は必須で、既存の実装（参照実装と組込み先）は 4 口の実装が必須になる（追跡は TASK-602・#801）。
+/// 参照実装は #801 まで 4 口が未実装で [`StoreError::Unknown`] を返すので、それまで呼ばない。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::db_contract::{RevocationStore, SessionId, SessionRevocation};
+/// async fn f(s: &impl RevocationStore) {
+///     let r = SessionRevocation::new(SessionId::new("x").unwrap(), 0);
+///     let _ = s.revoke_session_with_notice(r).await;
+/// }
+/// ```
 ///
 /// ```compile_fail
 /// use fandhe_auth_core::db_contract::RevocationStore;
@@ -221,6 +360,65 @@ pub trait RevocationStore: Send + Sync {
         entry_id: &OutboxEntryId,
         now_ms: i64,
     ) -> impl Future<Output = Result<bool, StoreError>> + Send;
+
+    /// 認証セッション 1 件の失効の確定と、送信 outbox への通知の記録を 1 操作で行う（AUDB-62・HOST-11・HOST-12）。
+    ///
+    /// 契約（以降の 3 つの失効の口も同じ。違いは各口の doc）:
+    /// - 原子性: 失効の確定・outbox への通知の記録・[`Recorded`] の記録を 1 つの原子的な操作で書く。
+    ///   どれかを書けないときは操作ごと失敗にし、状態を何も残さない。「失効だけ」「通知だけ」の状態は 0 件で、
+    ///   型では縛れず実装の義務（契約テストで確かめる。#802・#803）。トランザクションを外に出さない（AUDB-2・AUDB-3）。
+    /// - 対象: 未失効のそのセッション。通知は、その `sid` の行（トークンを交換したクライアントの分）ごとに 1 件（SESS-31・RVPG-1）。
+    /// - 通知の `jti`: 実装が通知ごとに一意に付け、再送で変えない（RVPG-8。付け方は仮置きで人の確認待ち）。
+    /// - 結果: 状態を変えたら `Ok(())`。未知の ID・失効済みは区別せず同じ [`StoreError::Rejected`]
+    ///   （[`Rejection::AlreadyConsumed`](super::Rejection::AlreadyConsumed) を仮置き）を返し、行も記録も通知も変えない（THRT-25）。
+    ///   必須要件は「未知と失効済みで差が出ない」ことだけ。
+    /// - 時刻は引数の `at_ms` だけで扱い、DB・プロセスの時計を読まない（AUDB-16）。
+    /// - 成否不明は [`StoreError::Unknown`] で成功と読まない（AUDB-28）。`Rejected` は再試行しない（AUDB-30）。
+    ///   誤りに DB の誤りコード・問い合わせ文・ロックの名前を出さない（AUDB-5）。
+    ///
+    /// 未決（決める人は利用者）: 一様の拒否の種別。既存の [`SessionStore::revoke_session`](super::SessionStore::revoke_session) との関係
+    /// （残す・畳む・通知の義務を足す）。それまで既存の失効の操作は通知の記録を約束しない。
+    fn revoke_session_with_notice(
+        &self,
+        revocation: Recorded<SessionRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// 本人単位の失効の確定と通知の記録を 1 操作で行う（AUDB-62・RVPG-3・RVPG-4・AGCR-40）。
+    ///
+    /// - 対象: その本人の未失効の認証セッション全部と、エージェントの登録全部。通知は失効したセッションの `sid` ごとと登録ごと。
+    ///   登録を含めるのは厳しい側の仮置き（RVPG-4 は検討中）。
+    /// - 結果: 失効させる対象が 0 件でも `Ok(())`。2 回目の呼び出しで通知を二重にしない（失効済みに通知を積まない）。
+    ///   未知の本人は [`StoreError::Rejected`] で、行も記録も通知も変えない（形は仮置き）。
+    /// - 原子性・`jti`・時刻・誤りは [`Self::revoke_session_with_notice`] と同じ。
+    fn revoke_principal_with_notice(
+        &self,
+        revocation: Recorded<PrincipalRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// 認証手段の失効の確定と通知の記録を 1 操作で行う（AUDB-62・SESS-33・SESS-34・AGCR-41）。
+    ///
+    /// - 対象: その本人に属する認証手段と、同じ本人の認証セッションのうち `keep_session` 以外。
+    ///   `keep_session` は失効させず、その `sid` の通知も 0 件。エージェントの登録は変えない（AGCR-41・RVPG-4）。
+    /// - 結果: 本人に属さない・未知の認証手段は [`StoreError::Rejected`] で、行も記録も通知も変えない（形は仮置き）。
+    ///   2 回目の呼び出しで通知を二重にしない。
+    /// - 失効済みの認証手段への 2 回目の呼び出し: 未知と区別せず [`StoreError::Rejected`] を返し、行も記録も通知も変えない
+    ///   （仮置き。`Ok(())` にするかは未決で、決める人は利用者）。
+    /// - 原子性・`jti`・時刻・誤りは [`Self::revoke_session_with_notice`] と同じ。
+    fn revoke_credential_with_notice(
+        &self,
+        revocation: Recorded<CredentialRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// エージェントの登録の失効の確定と通知の記録を 1 操作で行う（AUDB-62・AGCR-37・RVPG-2）。
+    ///
+    /// - 対象: その登録と、系列の refresh・アクセストークンの `jti` の失効。通知は 1 件。
+    ///   系列の資格情報の契約の操作は未定義で、ここは義務の宣言だけ（この宣言で満たしたと読まない）。
+    /// - 結果: 未知の ID・失効済みは区別せず同じ [`StoreError::Rejected`] を返し、行も記録も通知も変えない（THRT-25）。
+    /// - 原子性・`jti`・時刻・誤りは [`Self::revoke_session_with_notice`] と同じ。
+    fn revoke_agent_registration_with_notice(
+        &self,
+        revocation: Recorded<AgentRegistrationRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
 }
 
 #[cfg(test)]
