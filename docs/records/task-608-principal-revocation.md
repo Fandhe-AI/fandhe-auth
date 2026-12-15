@@ -257,6 +257,8 @@ fn list_principal_sessions(
 - 参照実装: `RevocationFault` に列挙子 5 つを足した（`non_exhaustive` でない公開の列挙への追加で、互換を壊す追加として `!` を付ける。`fault-injection` feature の陰の試験専用の型）。全セッションの注入つきの口を足した。
 - 偽の実装: 陰性対照 3 つ（途中までの書き込みを残す・止まらない・止めたのに拒否を返す）で、段の間の各点が効くことを確かめた。
 - 参照実装に固有の確かめ（契約ではない）: 本人の口を 7 点で止めても、系列の `jti` の記録を含む書き込み先の行数が増えない。
+- 実行したコマンドと終了コード（事実。合否の判定ではない。直しの巡で新規に実行）: `cargo test -p fandhe-auth-db-tests --test principal_scope_fake` は 23 件成功・終了コード 0。陰性対照に `AfterRecord`・`AfterNotice` を足した。`cargo test -p fandhe-auth-adapter-pg --features fault-injection --test principal_scope_pg -- --ignored`（Docker を要する参照実装。Docker は利用可能で実行した）は 9 件成功。`cargo fmt --check` は直しの後に `cargo fmt` で整形した。
+- 参照実装の行数の確かめの対象表: `ALL_ROWS` は `refresh_change_records`（系列の `jti` の記録の書き込み先）を数える。
 - 証拠の限界: 偽の実装は〔モック〕、参照実装は〔仮想〕で、組込み先の合格に数えず `AUDB-47` を確定にしない（ACPT-7）。「通知だけが残る状態が 0 件」の主張は 7/8、一式の実行は 8/8。
 - 未決（決める人は利用者）: 名前・ケースの id・注入点の名前（仮称）、系列と本人の結び付け、系列の通知の数え方。
 

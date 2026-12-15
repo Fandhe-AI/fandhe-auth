@@ -850,6 +850,14 @@ fn partial_writes_at_each_stage_are_caught() {
             P::AfterLineages,
             vec![INJ_PRINCIPAL, INJ_SESSIONS, INJ_CREDENTIAL],
         ),
+        (
+            P::AfterRecord,
+            vec![INJ_PRINCIPAL, INJ_SESSIONS, INJ_CREDENTIAL],
+        ),
+        (
+            P::AfterNotice,
+            vec![INJ_PRINCIPAL, INJ_SESSIONS, INJ_CREDENTIAL],
+        ),
     ] {
         let r = run_injection(Mode::PartialAt(at));
         assert_eq!(failed_ids(&r), want, "partial point not caught");

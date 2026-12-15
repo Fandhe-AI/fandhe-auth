@@ -649,7 +649,8 @@ async fn principal_injection_cases_pass_on_postgres() {
     running.stop().expect("stops");
 }
 
-/// 書き込み先の全表の行数（系列の `jti` の記録を含む）。
+/// 書き込み先の全表の行数。`refresh_change_records` は系列の `jti` の記録の書き込み先
+/// （`INSERT_LINEAGE_REVOCATION_RECORDS`）で、この和に含まれる。
 const ALL_ROWS: &str = "SELECT (SELECT count(*) FROM revocation_change_records) \
     + (SELECT count(*) FROM refresh_change_records) + (SELECT count(*) FROM outbox_notices) \
     + (SELECT count(*) FROM revocation_notice_targets) \
