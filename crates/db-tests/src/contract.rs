@@ -4,6 +4,7 @@
 //! - 表への登録は各領域の TASK が行う（今あるのは auth_code（`auth_code::cases`・`auth_code::session_validity_cases`）・credential（`credential::lifecycle::lifecycle_cases` の一連と `credential::counter_race::counter_race_cases` の競合を含む）・device_request・invitation（`invitation::cases` と再招待の `invitation::reinvitation_cases`）・recovery_code（`recovery_code::cases` と再発行・失効の `recovery_code::reissue_cases`）・audit の追記（`audit::append_cases`・`audit::sector_kinds_cases`）・audit の失敗の監査（`audit::failure_cases`）・revocation の outbox の貸出（`outbox_lease_cases`）・revocation の失効と通知の原子性（`revocation::notice::notice_cases`）・session の接続 ID の失効（`session::connection_revocation_cases`・`session::lineage_revocation_cases`）と再認証・スコープ（`session::reauthentication_cases`）と失効後の値の認証（`session::revoked_authentication_cases`）・issuance の停止の競合（`issuance::stop_race_cases`）・signing_key・token の回転（`token::rotation_cases`）と失敗の注入・連鎖（`token::injection_cases`）と再利用の検知（`token::reuse_cases`）・webauthn_state）。0 件の表は実測なしで、契約の充足の根拠にしない（AUDB-6）。
 //! - 一度だけの消費の同時呼び出しの枠は [`consume_once`]（AUDB-15。判定は `judge_exactly_one`、M7-1 の検知は adapter-pg の複数プロセスの試験と `tests/mutation/consume_once_m7_1.rs`）。
 //! - 渡す時刻で期限を判定する契約の試験の枠は [`expiry_boundary`]（AUDB-16。境界の判定は 5/8、変異 M8-1 は 6/8）。
+//! - 同じ refresh を同時に出す枠は [`token::concurrent`]（AUDB-19。判定は 5/8）。
 //! - DB の型の往復の枠と表は [`type_roundtrip`]（AUDB-36。表は `type_roundtrip::cases`、M21-2 の検知は `tests/mutation/type_roundtrip_m21_2.rs` と adapter-pg の `type_roundtrip_pg`）。
 //! - 試験の道具（[`crate::runner`]）とは別に置く。`#[cfg(test)]` の項目を本体から参照しない（AUDB-81）。
 
