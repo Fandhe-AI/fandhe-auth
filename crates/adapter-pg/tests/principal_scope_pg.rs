@@ -1,4 +1,4 @@
-//! 本人単位の失効の範囲（系列・登録・他の本人。AUDB-47）と通知・記録の契約ケースを PostgreSQL 参照実装に流す（TASK-608 3/8・4/8）。Docker が要るので `#[ignore]`。
+//! 本人単位の失効の範囲（系列・登録・他の本人。AUDB-47）と通知・記録の契約ケースを PostgreSQL 参照実装に流す（TASK-608 3/8・4/8・5/8）。Docker が要るので `#[ignore]`。
 //! 参照実装での合格で、組込み先の合格にも `AUDB-47` の確定にも数えない（ACPT-7）。系列と本人の結び付けは仮置きの (i) の形で、決める人は利用者。
 //! 試験の数値は要件の値ではない（AUDB-23）。失敗の文に ID・セッション値・`jti` を出さない（SECR-23〜27）。
 
@@ -13,6 +13,9 @@ use fandhe_auth_core::db_contract::{
     LeasedOutboxNotice, NewCredential, OutboxEntryId, OutboxSenderId, PresentedRefresh,
     PrincipalRevocation, PrincipalSessionsRevocation, Recorded, RefreshRotation,
     RefreshRotationOutcome, RevocationStore, SessionRevocation, StoreError, TokenStore,
+};
+use fandhe_auth_db_tests::contract::revocation::credential_delete::{
+    CredentialDeleteReadBack, credential_delete_cases,
 };
 use fandhe_auth_db_tests::contract::revocation::principal_notice::{
     PrincipalNoticeCounts, PrincipalNoticeMarks, PrincipalNoticeReadBack, PrincipalNoticeSeed,
@@ -277,6 +280,24 @@ impl PrincipalNoticeReadBack for Store {
     }
 }
 
+const CREDENTIAL_REVOKED: &str =
+    "SELECT EXISTS (SELECT 1 FROM credential_revocations WHERE credential_id = $1)";
+
+#[allow(clippy::manual_async_fn)]
+impl CredentialDeleteReadBack for Store {
+    fn read_credential_marks(
+        &self,
+        fx: &PrincipalScopeFixture,
+    ) -> impl Future<Output = Result<[bool; 2], StoreError>> + Send {
+        async move {
+            Ok([
+                flag(&self.pool, CREDENTIAL_REVOKED, fx.credential(0).as_bytes()).await?,
+                flag(&self.pool, CREDENTIAL_REVOKED, fx.credential(1).as_bytes()).await?,
+            ])
+        }
+    }
+}
+
 async fn start() -> (fandhe_auth_it_harness::RunningHarness, PgPool) {
     let db = Database::new(DatabaseConfig::new());
     let handle = db.endpoint_handle();
@@ -328,6 +349,22 @@ async fn principal_notice_cases_pass_on_postgres() {
     .await;
     // 0 件を合格と読まない（AUDB-6）。
     assert_eq!((report.executed(), report.failed()), (4, 0));
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn credential_delete_cases_pass_on_postgres() {
+    let (running, pool) = start().await;
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &credential_delete_cases(),
+    )
+    .await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (3, 0));
     pool.close().await;
     running.stop().expect("stops");
 }
@@ -507,6 +544,46 @@ async fn credential_and_agent_revocation_revoke_lineages_on_postgres() {
         2
     );
 
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 認証手段の失効 1 回（`keep_session = None`）で書かれた行の `xmin` が 1 種類（同じトランザクション）。参照実装の確かめで、契約ではない
+/// （組込み先の合格に数えない）。セーブポイントを使わない実装が前提。
+const CREDENTIAL_WRITTEN_XMIN: &str = "SELECT count(*), count(DISTINCT x) FROM (\
+    SELECT xmin::text AS x FROM credential_revocations \
+    UNION ALL SELECT xmin::text FROM auth_sessions WHERE revoked_at_ms IS NOT NULL \
+    UNION ALL SELECT xmin::text FROM refresh_lineages WHERE revoked_at_ms IS NOT NULL \
+    UNION ALL SELECT xmin::text FROM revocation_change_records \
+    UNION ALL SELECT xmin::text FROM refresh_change_records WHERE kind = 'revocation' \
+    UNION ALL SELECT xmin::text FROM outbox_notices \
+    UNION ALL SELECT xmin::text FROM revocation_notice_targets \
+    UNION ALL SELECT xmin::text FROM refresh_lineage_notice_targets) u";
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn credential_delete_writes_in_one_transaction_on_postgres() {
+    let (running, pool) = start().await;
+    let store = Store::new(&pool);
+    let fx = principal_scope_fixture(98).expect("fixture");
+    store.seed_principal_scope(&fx).await.expect("seed");
+    store.seed_session_clients(&fx).await.expect("clients");
+    let r = CredentialRevocation::new(
+        fx.principal(0).clone(),
+        fx.credential(0).clone(),
+        None,
+        fx.at_ms() + 1,
+    );
+    store
+        .revoke_credential_with_notice(Recorded::new(r, ChangeKind::Revocation))
+        .await
+        .expect("revoke");
+    let (rows, kinds): (i64, i64) = sqlx::query_as(CREDENTIAL_WRITTEN_XMIN)
+        .fetch_one(&pool)
+        .await
+        .expect("xmin");
+    // 固定の入力（principal 0 のセッション・系列と通知）に対する計 16 行（空の確かめにしない）。実測で確かめた値。
+    assert_eq!((rows, kinds), (16, 1));
     pool.close().await;
     running.stop().expect("stops");
 }
