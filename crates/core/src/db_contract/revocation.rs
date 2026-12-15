@@ -304,6 +304,9 @@ pub(crate) fn outbox_lease_ms(config: &AuthConfig) -> Result<NonZeroU32, OutboxL
 ///
 /// 記録（[`Recorded`]）の無い失効は渡せない（HOST-11）。
 ///
+/// 破壊的変更: 失効の 4 口は必須で、既存の実装（参照実装と組込み先）は 4 口の実装が必須になる（追跡は TASK-602・#801）。
+/// 参照実装は #801 まで 4 口が未実装で [`StoreError::Unknown`] を返すので、それまで呼ばない。
+///
 /// ```compile_fail
 /// use fandhe_auth_core::db_contract::{RevocationStore, SessionId, SessionRevocation};
 /// async fn f(s: &impl RevocationStore) {

@@ -150,6 +150,35 @@ fn new_types_do_not_print_values() {
 }
 
 #[test]
+fn all_four_revocation_types_debug_as_placeholder() {
+    let s = SessionRevocation::new(SessionId::new("secretvalue").unwrap(), 987_654);
+    let p = PrincipalRevocation::new(pid(0xAB), 987_654);
+    let c = CredentialRevocation::new(
+        pid(0xAB),
+        CredentialId::new(vec![0xCD]).unwrap(),
+        None,
+        987_654,
+    );
+    let a = AgentRegistrationRevocation::new(
+        AgentRegistrationId::new(vec![0xAB, 0xCD]).unwrap(),
+        987_654,
+    );
+    // ID は固定の文字列で出す。at_ms は秘密ではなく、派生の Debug が出す。
+    for d in [
+        format!("{s:?}"),
+        format!("{p:?}"),
+        format!("{c:?}"),
+        format!("{a:?}"),
+    ] {
+        assert!(
+            !d.contains("secretvalue") && !d.contains("171") && !d.contains("205"),
+            "{d}"
+        );
+        assert!(!d.contains('['), "{d}");
+    }
+}
+
+#[test]
 fn getters_return_inputs() {
     let c = CredentialRevocation::new(pid(1), CredentialId::new(vec![2]).unwrap(), None, 42);
     assert_eq!(c.principal().as_bytes(), &[1]);
