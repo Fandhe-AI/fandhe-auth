@@ -306,6 +306,19 @@ impl SessionExpirySeed for Sim {
 }
 
 impl SessionStore for Sim {
+    fn list_principal_sessions(
+        &self,
+        _: &fandhe_auth_core::db_contract::PrincipalId,
+        _: Option<&fandhe_auth_core::db_contract::SessionId>,
+        _: i64,
+    ) -> impl std::future::Future<
+        Output = Result<
+            Vec<fandhe_auth_core::db_contract::PrincipalSessionSummary>,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
     fn touch_session(
         &self,
         _id: &SessionId,

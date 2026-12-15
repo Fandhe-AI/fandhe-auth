@@ -6,10 +6,10 @@
 use std::fmt;
 
 use fandhe_auth_core::db_contract::{
-    ChangeKind, Recorded, Rejection, SessionId, SessionOriginRevocation, SessionRevocation,
-    SessionStore, StoreError,
+    ChangeKind, PrincipalId, PrincipalSessionSummary, Recorded, Rejection, SessionId,
+    SessionOriginRevocation, SessionRevocation, SessionStore, StoreError,
 };
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 
 const UNIQUE_KEY: &str = "auth_sessions_session_id_key";
 
@@ -31,6 +31,17 @@ pub(crate) const SCHEMA_RECORDS: &str = "CREATE TABLE IF NOT EXISTS session_chan
 'principal_creation','first_passkey_grant_issuance','first_passkey_grant_consumption')), \
     at_ms bigint NOT NULL)";
 
+/// セッションの持ち主の本人（試験の準備で入れる。SESS-2 により平文の ID は持たず `row_id` で引く）。
+pub(crate) const SCHEMA_SESSION_PRINCIPALS: &str = "CREATE TABLE IF NOT EXISTS session_principals (\
+    session_row_id bigint PRIMARY KEY REFERENCES auth_sessions (row_id), \
+    principal_id bytea NOT NULL CHECK (octet_length(principal_id) > 0))";
+
+/// 本人の有効なセッション。`is_current` は DB の条件の中で照合する（`$3` が NULL なら常に false）。
+const LIST_PRINCIPAL: &str = "SELECT s.created_at_ms, s.auth_time_ms, s.last_active_at_ms, s.expires_at_ms, \
+    COALESCE(s.session_id_sha256 = $3::bytea, false) AS is_current \
+    FROM auth_sessions s JOIN session_principals p ON p.session_row_id = s.row_id \
+    WHERE p.principal_id = $1 AND s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms";
+
 const SEED: &str = "INSERT INTO auth_sessions \
     (session_id_sha256, created_at_ms, auth_time_ms, expires_at_ms, last_active_at_ms) \
     VALUES ($1, $2, $3, $4, $2)";
@@ -50,7 +61,11 @@ const REVOKE: &str = "WITH rev AS (\
 /// 表を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
 pub async fn install_session_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
     sqlx::query(SCHEMA_SESSIONS).execute(pool).await?;
-    sqlx::query(SCHEMA_RECORDS).execute(pool).await.map(|_| ())
+    sqlx::query(SCHEMA_RECORDS).execute(pool).await?;
+    sqlx::query(SCHEMA_SESSION_PRINCIPALS)
+        .execute(pool)
+        .await
+        .map(|_| ())
 }
 
 /// セッション ID の SHA-256（鍵なし）。平文は DB へ送らない（SECR-23）。
@@ -235,6 +250,39 @@ impl SessionStore for PgSessionStore {
         _assignment: Recorded<fandhe_auth_core::db_contract::SessionScopeAssignment>,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
+    }
+
+    fn list_principal_sessions(
+        &self,
+        principal: &PrincipalId,
+        current: Option<&SessionId>,
+        now_ms: i64,
+    ) -> impl std::future::Future<Output = Result<Vec<PrincipalSessionSummary>, StoreError>> + Send
+    {
+        let pool = self.pool.clone();
+        let principal = principal.as_bytes().to_vec();
+        let current = current.map(session_id_sha256);
+        async move {
+            let rows = sqlx::query(LIST_PRINCIPAL)
+                .bind(principal)
+                .bind(now_ms)
+                .bind(current)
+                .fetch_all(&pool)
+                .await
+                .map_err(|e| classify_sqlx(&e))?;
+            rows.iter()
+                .map(|r| {
+                    let col = |_: sqlx::Error| StoreError::Unknown;
+                    Ok(PrincipalSessionSummary::new(
+                        r.try_get("created_at_ms").map_err(col)?,
+                        r.try_get("auth_time_ms").map_err(col)?,
+                        r.try_get("last_active_at_ms").map_err(col)?,
+                        r.try_get("expires_at_ms").map_err(col)?,
+                        r.try_get("is_current").map_err(col)?,
+                    ))
+                })
+                .collect()
+        }
     }
 }
 

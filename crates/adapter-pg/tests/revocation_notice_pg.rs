@@ -16,6 +16,7 @@ use fandhe_auth_core::db_contract::{
     PrincipalRevocation, Recorded, Rejection, RevocationStore, SessionId, SessionRevocation,
     StoreError,
 };
+use fandhe_auth_core::db_contract::{PrincipalSessionsRevocation, SessionStore};
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
@@ -296,5 +297,123 @@ async fn revoke_with_notice_happy_paths() {
     .expect("columns");
     assert_eq!(plain, 0);
 
+    drop(running);
+}
+
+/// TASK-608 2/8: 本人の全セッションの失効と一覧（AUDB-47・SESS-28）。参照実装での合格で、確定の根拠にしない（ACPT-7）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn principal_sessions_revoke_and_list() {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_revocation_schema(&pool).await.expect("schema");
+    let sessions = PgSessionStore::new(pool.clone());
+    let store = PgRevocationStore::new(pool.clone());
+
+    // 本人 A: セッション 3 件（うち 1 件は期限切れ）× クライアント 2 件。本人 B: 1 件。
+    let (a, b) = (pid(1), pid(2));
+    let mut sids = Vec::new();
+    for (owner, exp) in [(&a, 100_000), (&a, 100_000), (&a, 5), (&b, 100_000)] {
+        let sid = SessionId::new(rand_secret()).expect("sid"); // SECR-23: 実行時に生成する
+        sessions.seed_session(&sid, 1, 1, exp).await.expect("seed");
+        store
+            .seed_session_principal(&sid, owner)
+            .await
+            .expect("owner");
+        for c in [b"client-1".as_slice(), b"client-2".as_slice()] {
+            store.seed_session_client(&sid, c).await.expect("client");
+        }
+        sids.push(sid);
+    }
+
+    // 一覧: 期限切れ・他の本人の行は出ない。is_current は自分の有効な 1 件だけ。未知の本人は空。
+    let list = sessions
+        .list_principal_sessions(&a, Some(&sids[0]), 10)
+        .await
+        .expect("list");
+    assert_eq!(list.len(), 2);
+    assert_eq!(list.iter().filter(|s| s.is_current()).count(), 1);
+    let foreign = sessions
+        .list_principal_sessions(&a, Some(&sids[3]), 10)
+        .await
+        .expect("list");
+    assert!(foreign.iter().all(|s| !s.is_current()));
+    assert!(
+        sessions
+            .list_principal_sessions(&pid(9), None, 10)
+            .await
+            .expect("list")
+            .is_empty()
+    );
+
+    // 他の本人の keep では守られず、本人 B の行は変わらない。失効は未失効の 3 件（期限切れも未失効）の
+    // うち keep 以外で、通知はクライアントごと。
+    assert_eq!(
+        store
+            .revoke_principal_sessions_with_notice(rec(PrincipalSessionsRevocation::new(
+                a.clone(),
+                Some(sids[0].clone()),
+                20
+            )))
+            .await,
+        Ok(())
+    );
+    assert_eq!(revoked_sessions(&pool).await, 2); // sids[1] と sids[2]
+    assert_eq!(counts(&pool).await, (0, 1, 4, 4));
+    let after = sessions
+        .list_principal_sessions(&a, Some(&sids[0]), 21)
+        .await
+        .expect("list");
+    assert_eq!(after.len(), 1);
+    assert!(after[0].is_current());
+    // 2 回目は成功で何も増えない。未知の本人は拒否で何も変わらない。
+    assert_eq!(
+        store
+            .revoke_principal_sessions_with_notice(rec(PrincipalSessionsRevocation::new(
+                a.clone(),
+                Some(sids[0].clone()),
+                22
+            )))
+            .await,
+        Ok(())
+    );
+    assert_eq!(counts(&pool).await.2, 4);
+    assert_eq!(
+        store
+            .revoke_principal_sessions_with_notice(rec(PrincipalSessionsRevocation::new(
+                pid(9),
+                None,
+                23
+            )))
+            .await,
+        REJECTED
+    );
+    assert_eq!(revoked_sessions(&pool).await, 2);
+    // keep なしなら残りも失効し、本人 B は残る。
+    assert_eq!(
+        store
+            .revoke_principal_sessions_with_notice(rec(PrincipalSessionsRevocation::new(
+                a.clone(),
+                None,
+                24
+            )))
+            .await,
+        Ok(())
+    );
+    assert_eq!(revoked_sessions(&pool).await, 3);
     drop(running);
 }
