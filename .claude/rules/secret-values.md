@@ -57,6 +57,7 @@ description: >
   - `crates/core/tests/db_contract_session_principal.rs` の `Row`・`Model`（`Row` は本人と識別子を持ち、`Model` は `Row` を入れる。どちらも非公開で `Debug` を実装しない。TASK-625 1/6）
   - `crates/db-tests/tests/recovery_code_concurrent.rs` の `Entry`（`SecretString` を持つ試験専用の模擬の行。非公開で `Debug` は実装しない。SECR-10・SECR-29・SECR-32）
   - `crates/db-tests/tests/invitation_concurrent.rs` の `Row`（`SecretString` を持つ試験専用の模擬の行。非公開で `Debug` は実装しない。TASK-592・SECR-10・SECR-29・SECR-32）
+  - `crates/db-tests/tests/recovery_code_reissue_fake.rs` の `Row`（`SecretString` を持つ試験専用の模擬の行。非公開で `Debug` は実装しない。TASK-610 6/8・SECR-10・SECR-29・SECR-32）
   - `fandhe-auth-core` の `NonceKey`（`crates/core/src/dpop/nonce_key.rs`。crate 内。`SecretString` を持つ。DPoP の nonce の HMAC の鍵。`Debug` は固定の文字列。AGCR-25・SECR-9。SECR-10・SECR-29）
   - `fandhe-auth-core` の `KeyMode`・`ConfiguredNonceKey`（`crates/core/src/dpop/port_fakes.rs`。crate 内の試験用の非公開の型。nonce の鍵材料を `SecretString` で持つ。`ConfiguredNonceKey` の `Debug` は固定の文字列の手書きで、`KeyMode` は `Debug` を実装しない。AGCR-25・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
   - `fandhe-auth-core` の `MutKey`（`crates/core/src/dpop/port_contract_tests.rs`。crate 内の試験用の非公開の型。インスタンスごとの鍵材料を `SecretString` で持つ。`Debug` は実装しない。AGCR-25・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
