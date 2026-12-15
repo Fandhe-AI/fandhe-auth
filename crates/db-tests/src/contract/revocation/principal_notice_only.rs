@@ -112,7 +112,11 @@ fn targets(s: PrincipalScopeMarks, n: PrincipalNoticeMarks) -> [(&'static str, u
 ///
 /// 件数の期待値を使わない。通知の数え方（仮置き）が決まっても変えない。
 fn notice_only(before: &Snapshot, after: &Snapshot) -> Option<String> {
-    let mut any_new = before.creds != after.creds;
+    let mut any_new = before
+        .creds
+        .iter()
+        .zip(after.creds.iter())
+        .any(|(b, a)| !*b && *a);
     for who in 0..2 {
         let b = targets(before.scope.who[who], before.notices.who[who]);
         let a = targets(after.scope.who[who], after.notices.who[who]);
