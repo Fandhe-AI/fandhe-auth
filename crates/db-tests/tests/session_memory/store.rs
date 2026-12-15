@@ -100,6 +100,19 @@ impl std::fmt::Debug for MemorySessionStore {
 }
 
 impl SessionStore for MemorySessionStore {
+    fn list_principal_sessions(
+        &self,
+        _: &fandhe_auth_core::db_contract::PrincipalId,
+        _: Option<&fandhe_auth_core::db_contract::SessionId>,
+        _: i64,
+    ) -> impl std::future::Future<
+        Output = Result<
+            Vec<fandhe_auth_core::db_contract::PrincipalSessionSummary>,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
     // TODO(TASK-598): 鍵の型を SessionId に揃えるときに延長を扱う。このメモリ実装は期限を持たない。
     fn touch_session(
         &self,

@@ -80,6 +80,15 @@ fn fault(at: RevokeInjection) -> RevocationFault {
 }
 
 impl RevocationStore for Store {
+    fn revoke_principal_sessions_with_notice(
+        &self,
+        _: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::PrincipalSessionsRevocation,
+        >,
+    ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
+    {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
     fn lease_outbox_notice(
         &self,
         sender: &OutboxSenderId,

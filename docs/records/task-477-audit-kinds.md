@@ -219,6 +219,27 @@ spec の本文・件数の列・組込み先の名前・ID・値は写さず、I
 - `AuditStore` と `AuthEventSink` の 2 経路の関係。
 - 公開にするか（#860 の契約テストが crate の外から 3 種を使う必要が出た段で伺う）。
 
+## TASK-601 3/4 の契約テスト（#860）
+
+名前・id・型はすべて仮称で人の確認待ち。〔モック〕と参照実装の合格は `AUDB-26` の確定にも組込み先の合格にも数えない（ACPT-7・CG-2）。
+
+### 足したもの
+
+- `fandhe-auth-db-tests` の `contract::audit::failure_cases`（3 件）。DB の語は持たず、試験専用の口 `AuditBusinessUnit`・`AuditBusinessReadBack` で業務の単位を流す（既定の実装なし。HOST-23）。
+  - `ADB-23/rollback`: 業務の巻き戻し 100 回。結果が `Ok(RolledBack)`・業務と成功の監査が 0・失敗の監査が直後に 1 件。
+  - `ADB-23/expired`: `now == expires` の 100 回。結果が `Rejected(Expired)`・業務と成功の監査が 0・失敗の監査が直後に 1 件。
+  - `ADB-23/success-count`: 確定と巻き戻しを各 100 回。確定した数と成功の監査の数の食い違い 0 件・失敗の監査が 100 件。
+- 失敗の監査は公開の `append_failure_audit_after` で追記する。core の 3 種（`FailedAttempt`）は公開していない。公開するかは未決で、決める人は利用者（2/4 の「#860 で伺う」点は自動運転のため伺えていない）。
+- 巻き戻しを `Ok(RolledBack)` で返すのは、確定した失敗として、2/4 が記録しない `Unknown` と区別するため。`Rejection` に注入用の種類は足さない。
+- 成否不明（`Unknown`・`Retryable`）と読み返しの失敗は、成功にも失敗の記録の対象にも数えず不合格にする（AUDB-28）。
+- 偽の実装（`tests/audit_failure_fake.rs`）と参照実装（`adapter-pg/tests/audit_failure_contract_pg.rs`。Docker が要る `#[ignore]`）に流す。
+
+### 持ち越し
+
+- 変異 M23-1 の検知は #861。`rollback` ケースの直後の読み返しで落とす想定（案で、決定ではない）。
+- ADB-23 の PoC の 200 件は `rollback` と `expired` の各 100 件の和で見る。
+- 3 種のコード名と `auth_rejected:*` の一本化、2 経路の関係、実際の流れへの結線、組込み先での実測と `AUDB-26` の確定（人が記録する）。
+
 ## 5/8 本人 ID を持てない事象の記録（#853）
 
 置いたもの（名前はすべて仮称で人の確認待ち）: 区分の列挙 `AuditClass`（A = 本人 ID 必須、B = 持てない）と `AuditEventKind::class()`（網羅の match）、
@@ -234,3 +255,21 @@ spec の本文・件数の列・組込み先の名前・ID・値は写さず、I
 人が決める点: 区分を型に入れること・名前、区分 C の扱い（今の列挙に無い）、エージェントの失効が区分 B か C か、`code_replay`・`authz_denied:*` と `FailedAttemptReuseDetected` の関係、`AuditEvent::new` の道を絞るか。
 
 基準は `origin/main` の実装時点のコミット。`docs/spec` は未照合。判定は人が行う（`ACPT-7`）。〔モック〕の合格は `AAUD-3` を満たした根拠にならず、規則 1 の確認の記録でもない。
+
+## 6/8 利用者 100 人の操作の再現（#854）
+
+置いたもの（名前はすべて仮称で人の確認待ち。公開 API は増えない）: 試験専用の子 module `crates/core/src/audit_writer/replay.rs`（`#[cfg(test)]`）。
+操作の列挙 `Op`（8 つ。`Op::kind()` が操作の表で、網羅の match）、回数の表 `PLAN`、`run()`（操作の回数を記録の列と別に数えた集計と、`AuditWriter::record` を 1 操作 1 回呼んだ記録の列を返す）、試験 6 件
+（100 人・種類ごとの操作の回数・操作の表の種類・1 操作 1 回の追記・決定性・発行の ID）。
+
+流した操作と回数（試験の値。出典は `AAUD-1`・`AAUD-2`・`AAUD-5` の前提の ID と PoC-10 の手順 8）: 登録 100・ログイン 100・発行 130・更新 20・ログアウト 20・運用の失効 10・未知のハンドル 20・別の人の passkey 20。
+ログアウトと運用の失効は同じ `session_revoked`（30 件）に寄るので、操作 8 つが種類 7 つになる。記録は合計 420 件。
+
+流さないもの: passkey の追加・削除とエージェントの登録・失効（TASK-484）、クライアント認証の失敗（TASK-479）、`failed_attempt:*`（TASK-601。`AAUD-1` の前提に無い）。
+`AAUD-1` の前提の一部だけの再現で、`session_revoked` に passkey の削除の連鎖は入れていない。
+
+線引き（Claude の案で、決定ではない）: 件数の比較（差の絶対値の合計 0）と、表に無い種類の記録 0 件の検査は 7/8。書く経路は結線しない（`HOST-11`・`AAUD-9`・`AUDB-52`）。
+
+人が決める点: `session_revoked` に passkey の削除の連鎖を含めるか（TASK-484 との境目。PoC の結果表は含めている）、登録とログインの回数を 100 と置いた読み、配り方を任意の規則にしたこと、流さない種類が足されたときに再現へ足す段。
+
+〔モック〕の再現で、`AAUD-1` の充足・確定の根拠にならず、規則 1 の確認の記録でもない（`ACPT-7`）。基準は `origin/main` の実装時点のコミット。試験結果の引用は 8/8（#856）。
