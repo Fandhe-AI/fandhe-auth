@@ -68,7 +68,7 @@ impl SessionOwnedRefreshSeed for Store {
     }
 }
 
-/// セッションの失効だけを参照実装へ委譲する。他の操作はこの試験で使わない。
+/// 参照実装へ委譲する。`list_principal_sessions` だけはこの試験で使わないので `Unknown` を返す。
 impl SessionStore for Store {
     fn authenticate_session(
         &self,

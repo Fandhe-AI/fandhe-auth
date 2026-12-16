@@ -64,14 +64,15 @@ struct Session {
 
 struct Row {
     jti: Vec<u8>,
-    session: String,
+    /// セッション値は平文で持たず照合用の摘要だけを持つ（SECR-30・SECR-33）。
+    session: u64,
     exp: i64,
     consumed: bool,
 }
 
 #[derive(Default)]
 struct State {
-    sessions: HashMap<String, Session>,
+    sessions: HashMap<u64, Session>,
     rows: HashMap<u64, Row>,
 }
 
@@ -98,7 +99,7 @@ impl SessionExpirySeed for Fake {
         expires_at_ms: i64,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.state.lock().expect("lock").sessions.insert(
-            id.expose().to_owned(),
+            digest(id.expose()),
             Session {
                 expires_at_ms,
                 revoked: false,
@@ -118,7 +119,7 @@ impl SessionOwnedRefreshSeed for Fake {
             digest(first.secret().expose()),
             Row {
                 jti: first.jti().as_bytes().to_vec(),
-                session: session.expose().to_owned(),
+                session: digest(session.expose()),
                 exp: first.expires_at_ms(),
                 consumed: false,
             },
@@ -163,7 +164,7 @@ impl SessionStore for Fake {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (rev, _) = revocation.into_parts();
         for (id, s) in &mut self.state.lock().expect("lock").sessions {
-            if id == rev.id().expose() || self.mode == Mode::RevokesEverySession {
+            if *id == digest(rev.id().expose()) || self.mode == Mode::RevokesEverySession {
                 s.revoked = true;
             }
         }
@@ -230,16 +231,14 @@ impl Fake {
         let uniform = StoreError::Rejected(Rejection::Expired);
         let mut guard = self.state.lock().expect("lock");
         let st = &mut *guard;
-        let new_row = |session: &str| Row {
+        let new_row = |session: u64| Row {
             jti: next.jti().as_bytes().to_vec(),
-            session: session.to_owned(),
+            session,
             exp: next.expires_at_ms(),
             consumed: false,
         };
-        let Some((session, consumed, exp)) = st
-            .rows
-            .get(&key)
-            .map(|r| (r.session.clone(), r.consumed, r.exp))
+        let Some((session, consumed, exp)) =
+            st.rows.get(&key).map(|r| (r.session, r.consumed, r.exp))
         else {
             return Err(uniform);
         };
@@ -261,7 +260,7 @@ impl Fake {
             }
             if self.mode == Mode::IssuesOnReject {
                 st.rows
-                    .insert(digest(next.secret().expose()), new_row(&session));
+                    .insert(digest(next.secret().expose()), new_row(session));
             }
             return Err(if self.mode == Mode::ReturnsUnknown && !session_ok {
                 StoreError::Unknown
@@ -271,7 +270,7 @@ impl Fake {
         }
         st.rows.get_mut(&key).expect("row").consumed = true;
         st.rows
-            .insert(digest(next.secret().expose()), new_row(&session));
+            .insert(digest(next.secret().expose()), new_row(session));
         Ok(RefreshRotationOutcome::Rotated)
     }
 }
