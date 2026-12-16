@@ -25,6 +25,7 @@ fn issuance_stop_child() {
 }
 
 /// 交換の途中（消費の後・行の前、行の後・記録の前、記録の後、commit の処理の中、応答の後）で SIGTERM を送る。
+/// AAUD-9 の操作（SIGTERM・各時点 50 回）と期待 3（記録の無い発行済みトークン 0 件）。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn exchange_sigterm_at_each_point_leaves_no_unrecorded_issuance() {
@@ -32,6 +33,7 @@ async fn exchange_sigterm_at_each_point_leaves_no_unrecorded_issuance() {
 }
 
 /// 回転の途中の同じ 5 時点で SIGTERM を送る（アクセストークンの行は契約の外）。
+/// AAUD-9 の操作（SIGTERM・各時点 50 回）と期待 3（記録の無い発行済みトークン 0 件）。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn rotation_sigterm_at_each_point_leaves_no_unrecorded_issuance() {

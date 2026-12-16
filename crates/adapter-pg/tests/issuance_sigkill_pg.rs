@@ -25,6 +25,7 @@ fn issuance_stop_child() {
 }
 
 /// 交換の途中の 5 時点で SIGKILL を送る。
+/// AAUD-9 の操作（SIGKILL・各時点 50 回）と期待 3（記録の無い発行済みトークン 0 件）。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn exchange_sigkill_at_each_point_leaves_no_unrecorded_issuance() {
@@ -32,6 +33,7 @@ async fn exchange_sigkill_at_each_point_leaves_no_unrecorded_issuance() {
 }
 
 /// 回転の途中の同じ 5 時点で SIGKILL を送る（アクセストークンの行は契約の外）。
+/// AAUD-9 の操作（SIGKILL・各時点 50 回）と期待 3（記録の無い発行済みトークン 0 件）。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn rotation_sigkill_at_each_point_leaves_no_unrecorded_issuance() {

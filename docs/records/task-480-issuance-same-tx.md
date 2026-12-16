@@ -88,3 +88,50 @@ refresh の行とアクセストークンの行の両方を作る経路は交換
 - 実測: `cargo test -p fandhe-auth-adapter-pg --locked --test issuance_sigkill_pg -- --ignored` は 3 件成功（親 2 件と子の入口）・失敗 0（終了コード 0）。時点ごとに確かめた試行は交換・回転とも 50 回で、commit された件数は `at_commit` が 50、`after_return` が 50、ほかは 0。回帰として `issuance_sigterm_pg`（3 件）・`issuance_same_tx_pg`（2 件）・`issuance_record_fault_pg`（2 件）も成功・失敗 0。
 - 限界: 子に handler が無く、DB から見た形は SIGTERM と同じ。組込み先の graceful な停止は範囲外（`TODO(TASK-716)`）。回転にはアクセストークンの行が無い。参照実装での結果で、組込み先の合格・`AAUD-9` の確定に数えない（ACPT-7）。
 - 未決 (a)〜(e) はこの段で変えない。5/6（一式と `AAUD-9` への対応づけ）・6/6（`TASK-482` との境界）はこの段の対象外。
+
+## 5/6（#1603）一式の実行と AAUD-9 への対応づけ
+
+Claude の読みで、判定ではない。`AAUD-9` は検討中のまま（ACPT-7・CG-2）。コードは変えず、4 本の親の試験の doc コメントに `AAUD-9` の項を足しただけ（試験名・assert・期待・試行回数は同じ。AUDB-6。`src/`・`Cargo.toml`・feature も同じ）。
+
+### 一式
+
+| ファイル | 試験 | 件数 |
+| --- | --- | --- |
+| `issuance_same_tx_pg.rs` | 交換・回転の同一トランザクション | 2 |
+| `issuance_record_fault_pg.rs` | 交換・回転の記録の失敗注入 | 2 |
+| `issuance_sigterm_pg.rs` | 交換・回転の SIGTERM 各時点 50 回＋子の入口 | 3 |
+| `issuance_sigkill_pg.rs` | 交換・回転の SIGKILL 各時点 50 回＋子の入口 | 3 |
+
+合計 10 件（`--ignored --list` で数えた。子の入口 2 件を含み、親の試験は 8 件）。
+
+### 自動で流れる入口
+
+- `make it-db`（`scripts/it-db.sh` の `cargo test -p fandhe-auth-adapter-pg --locked -- --ignored`）に 4 本とも入っている。DB の起動・停止と子の起動は試験プロセスが自分で行い、人の手順は挟まない。
+- 4 本だけ流すとき: `cargo test -p fandhe-auth-adapter-pg --locked --test issuance_same_tx_pg --test issuance_record_fault_pg --test issuance_sigterm_pg --test issuance_sigkill_pg -- --ignored`
+- 新しい make ターゲット・スクリプトは足さない。
+
+### AAUD-9 への対応づけ
+
+| AAUD-9 の項 | 試験 |
+| --- | --- |
+| 前提（同じトランザクション）・期待 1（行だけの発行 0 件） | `issuance_same_tx_pg.rs` の 2 件 |
+| 操作（記録の失敗注入）・期待 2（失敗した発行の取り消し） | `issuance_record_fault_pg.rs` の 2 件 |
+| 操作（SIGTERM・各時点 50 回）・期待 3（記録の無い発行済みトークン 0 件） | `issuance_sigterm_pg.rs` の親 2 件 |
+| 操作（SIGKILL・各時点 50 回）・期待 3 | `issuance_sigkill_pg.rs` の親 2 件 |
+
+### 実測
+
+- 一覧を数えて 10 件（上の表のとおり）。
+- 上の 4 本のコマンドは 10 件成功・失敗 0（終了コード 0）。所要は record_fault 約 6 秒・same_tx 約 7 秒・sigkill 約 19 秒・sigterm 約 16 秒。合否の判定ではなく、この実行の観測。
+
+### 限界・未決
+
+- 回転にはアクセストークンの行が無い（未決 (a)）。記録を `Recorded` と `AuditEvent::token_issued` のどちらで満たすかは未決 (c)。未決 (a)〜(e) はこの段で変えない。
+- 子に handler が無く、組込み先の graceful な停止は範囲外（`it-harness` の `TODO(TASK-716)`）。
+- 参照実装だけでの結果で、組込み先の合格・`AAUD-9` の確定に数えない。
+- `make it-db` 全体には TASK-480 の外の既存の失敗の記録がある（task-622 の記録）。この段の合否は上の 4 本で見た。
+- CI に載せるか（`it-db-ci.sh`・`ci.yml`）は未決（`TASK-6`）。決める人は利用者で、この段では変えない。
+
+### 6/6（#1604）への申し送り
+
+`TASK-482` との境界の記録は 6/6 で行う。この段では扱わない。
