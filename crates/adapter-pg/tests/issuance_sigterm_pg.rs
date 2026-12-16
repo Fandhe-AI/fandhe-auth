@@ -222,8 +222,7 @@ async fn trial(
             false
         }
     };
-    let prepared_now = prepared;
-    assert_no_unrecorded(pool, route, prepared_now, &ctx).await;
+    assert_no_unrecorded(pool, route, prepared, &ctx).await;
 
     // 陽性の証拠: 何も commit されなかった入力は、同じ入力でもう一度成功する。
     if !committed {
@@ -233,7 +232,7 @@ async fn trial(
             done(before),
             "{ctx}: retry state"
         );
-        assert_no_unrecorded(pool, route, prepared_now, &ctx).await;
+        assert_no_unrecorded(pool, route, prepared, &ctx).await;
     }
     committed
 }
@@ -275,17 +274,14 @@ async fn run_route(route: Route) {
     control(&pool, &ep, route, prepared).await;
     let mut verified = 0i64;
     for point in POINTS.into_iter().chain([AFTER_RETURN]) {
-        let mut ok = 0u32;
         let mut committed = 0u32;
         for _ in 0..TRIALS {
             prepared += 1;
             committed += u32::from(trial(&pool, &ep, route, point, prepared).await);
-            ok += 1;
         }
-        // 確かめた試行が時点ごとに 50 回以上。
-        assert!(ok >= TRIALS, "{route:?} {point}: verified trials");
-        verified += i64::from(ok);
-        println!("{route:?} point={point} verified={ok} committed={committed}");
+        // 各試行の中の assert が通った試行が、時点ごとに TRIALS 回。
+        verified += i64::from(TRIALS);
+        println!("{route:?} point={point} verified={TRIALS} committed={committed}");
     }
     let total = verified + 1;
     assert_eq!(total, prepared);
