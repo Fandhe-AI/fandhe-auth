@@ -91,6 +91,30 @@ impl RecoveryCodeDelayedConsume for Store {
 }
 
 impl RecoveryCodeStore for Store {
+    fn find_recovery_code_owner(
+        &self,
+        id: &fandhe_auth_core::db_contract::RecoveryCodeId,
+        secret: &fandhe_auth_secret::SecretString,
+    ) -> impl Future<Output = Result<Option<fandhe_auth_core::db_contract::PrincipalId>, StoreError>>
+    + Send {
+        self.inner.find_recovery_code_owner(id, secret)
+    }
+    fn revoke_unused_recovery_codes(
+        &self,
+        revocation: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::RecoveryCodeRevocation,
+        >,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.revoke_unused_recovery_codes(revocation)
+    }
+    fn reissue_recovery_codes(
+        &self,
+        reissue: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::RecoveryCodeReissue,
+        >,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.reissue_recovery_codes(reissue)
+    }
     fn consume_recovery_code(
         &self,
         code: &PresentedRecoveryCode,
@@ -162,6 +186,36 @@ async fn concurrent_consume_leaves_every_code_consumed() {
             .await
             .expect("principal count");
     assert_eq!(principals, 10);
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 再発行・失効のケース（AUDB-49）を参照実装に流す。参照実装での合格は `AUDB-49` の確定に数えない（ACPT-7）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn reissue_cases_pass_on_reference_impl() {
+    let (running, pool) = start().await;
+
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool, false),
+        &contract::recovery_code::reissue_cases(),
+    )
+    .await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (4, 0));
+
+    // 参照実装に固有の確認: 同時の再発行のケース（識別部の先頭の印 0xAA）は、10 試行とも未使用が 1 組 8 本だけ残る。
+    let unused: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM recovery_codes \
+WHERE consumed = FALSE AND revoked = FALSE AND substring(code_id from 1 for 1) = $1",
+    )
+    .bind(vec![0xAAu8])
+    .fetch_one(&pool)
+    .await
+    .expect("unused count");
+    assert_eq!(unused, 80);
 
     pool.close().await;
     running.stop().expect("stops");

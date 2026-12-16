@@ -132,8 +132,136 @@ E1・E5 は 4/6、E4 は 4/6 か 5/6、E6 は 5/6、`list` だけのケース（
 
 ## 5/6 変異（#5378）
 
-未記入（#5378 で埋める）。
+対象は E6（`AUDB-83` の操作 (6) の 3 種の変異の検知。`AUDB-4`）。自動運転で伺えなかったため、**利用者の承認は得ていない仮の形で、決定ではない**（`ACPT-7`）。
+`AUDB-83` は検討中のままで、この節は充足を主張しない。〔モック〕の検知で、充足・確定の根拠にしない（`AUDB-6`）。spec の pin `9d9f12c` で `AUDB-83` の行を原文で読んだ。
+
+### 足したもの（すべて仮称）
+
+- `crates/db-tests/tests/mutation/external_m83.rs`: 対照と変異 6 件の模擬の `ExternalStore`。往復ごとに順を譲り、結果は毎回同じ（`AUDB-15`）。
+- `frame.rs` の `Shape` に `DropsField`・`DropsListedEntries` を足した。`SplitReadThenWrite` は `put` にも当てる。
+- 変異の表（id・shape・狙いのケース）:
+
+| id | shape | 狙い |
+| --- | --- | --- |
+| `m83-drop-map` | `DropsField`（`authn_context_map` を空にする） | `roundtrip` |
+| `m83-drop-plugin` | `DropsField`（`plugin_id` を固定の目印に置き換える） | `roundtrip` |
+| `m83-drop-method` | `DropsField`（`method` を OIDC に置き換える） | `roundtrip` |
+| `m83-list-drop-last` | `DropsListedEntries`（最後の 1 件を返さない） | `list-all`・`roundtrip` |
+| `m83-list-drop-saml` | `DropsListedEntries`（SAML を返さない） | `list-all`・`roundtrip` |
+| `m83-split-put` | `SplitReadThenWrite`（`put` を読んでから書く 2 往復に分ける） | `concurrent-put` |
+
+- 「落とす」は、型に省略できる欄が無いので固定の値への置き換えとして書いた（書き手の読み）。落とす対象は `connection_id` を除く 3 項目の全部。
+
+### 検知の結果（実測。不合格になったケース id は assert で完全一致に固定）
+
+| 試験 | 実装 | 結果 |
+| --- | --- | --- |
+| `control_passes_contract_table` | 対照 | 6 件とも合格 |
+| `control_as_mutant_is_undetected` | 対照を変異として当てる | 未検知（枠の健全性） |
+| `drop_map`・`drop_plugin`・`drop_method` の各 `_is_detected` | 項目を落とす 3 件 | 検知。`reput-idempotent`・`concurrent-put`・`roundtrip` が不合格 |
+| `list_drop_last`・`list_drop_saml` の各 `_is_detected` | list を落とす 2 件 | 検知。`list-empty` 以外の 5 件が不合格 |
+| `split_put_is_detected` | `put` を 2 往復に分けた版 | 検知。`concurrent-put` だけが不合格 |
+| `split_put_is_correct_sequentially` | 分けた版を 1 本ずつ呼ぶ | 再 `put` でも件数 1（自明に壊れた変異ではない） |
+| `drops_are_effective_on_the_first_put` | 項目を落とす 3 件 | 最初の `put` の直後から値が違う |
+| `summary_records_external_m83` | - | 6 件を流し、未検知 0 |
+
+### ほかの変異の検知が下がっていないこと
+
+- 既存の変異のモジュールは無変更。`frame.rs` は `Shape` の列挙子 2 つと doc の 1 行、`main.rs` は `mod` と注の 1 行ずつの追加だけ。
+- 変異の試験の数は、この段の前の 76 件から後の 87 件へ、`external_m83.rs` の 11 件だけ増えた。
+
+### 実行の結果（事実。合否の判定ではない）
+
+- 実行: 2026-12-14、`cargo test -p fandhe-auth-db-tests --locked --test mutation`、87 passed・0 failed。
+- 実行: 2026-12-14、同 `--test external_fake`、16 passed・0 failed。同 `--test contract_domains`、12 passed・0 failed。
+- 実行: 2026-12-14、`make lint`・`make test`・`make check` とも終了コード 0。
+
+### 残り（足していないもの）
+
+- E4（失敗の注入。操作 (4)）: **未充足**。戻り値だけの契約テストでは `put` の途中の失敗を注入できず、部分的な登録が `list` に出ないことも観測できない。
+  試験専用の注入の口を db-tests に足すと契約の面が増え、人の確認が要るため、自動運転では足していない。組込み先の試験と 6/6 の手順の前提に引き継ぐ。足すかは人が決める。
+- 受け入れ条件の「更新の場合」（P5）は 4/6 の節のとおり未充足（`Q-2026-11-02-13`）。
+- PostgreSQL と組込み先の実装には当てていない（未検証）。全数の常設は `TASK-627`、提供形は `TASK-718`。
+
+### 注
+
+- 変異は `tests/` の中だけにあり、feature・環境変数では有効にならない（`DPOL-31`）。不合格の理由にはケース id と固定の文言だけを入れ、ID・値は入れない（`SECR-23`〜`27`）。
+
+### 人が確かめる点
+
+- `Shape` の名前・変異の id（仮称）。
+- 「落とす」を固定の値への置き換えと読んだこと、落とす対象を 3 項目にしたこと。
+- E4 を未充足として残し、注入の口を足さなかったこと。
 
 ## 6/6 手順の文書（#5379）
 
-未記入（#5379 で埋める）。
+自動運転で伺えなかったため、**利用者の承認は得ていない仮の形で、決定ではない**（`ACPT-7`）。`AUDB-83` は検討中のままで、この節は充足を主張しない。
+組込み先が流して合格しても、確定でも規則 1 の確認の記録でもない。確定への変更は人が記録する（`CG2-4`・`ACPT-7`。`D-2026-12-03-20` の (4)(c)(i)）。
+spec の本文は写さず ID で引く。組込み先の名前・ID・値は書かない。`docs/spec` が取得できない環境で書いたため、spec の原文との照合は未検証。
+
+### 範囲
+
+- 扱うのは `AUDB-83` の契約ケース 6 件を、組込み先の試験で本体の版を固定して流す手順だけ。
+- 契約テスト一般の提供の形・変異の公開は `TASK-718`、組込み先が流す仕組みの下限と手順は `TASK-801` の担当で、ここでは決めない。
+
+### 組込み先の試験で流す前提
+
+1. 版の識別: 流す本体の版を、短縮しない commit の値で特定して記録する。`CG2-4` は版の特定と固定を求める。内容での特定（sha256 を何に対してどう取るか）は spec に定めが無く、未定（`TASK-718` で決める）。
+2. 取得の形: 未定（`TASK-718`。crates.io への公開の可否は `D-2026-10-27-8`）。公開した版はまだ無い（`0.0.0`・`publish = false`。`task-717-versioning.md` の 2 章）。`DPOL-25`（確定）は git 依存 0 件を求めるため、この文書は git・path での取得を勧めず、例にも書かない。
+3. 同じ版から取る: `fandhe-auth-core`（trait と型）と `fandhe-auth-db-tests`（ケース表）は同じ版から取る。
+4. 固定: `Cargo.lock` で固定し、`--locked` で流す。版を上げる前に流し直し、古い記録は書き換えず新しい行を足す（書き手の読み）。
+5. 実装する trait: 組込み先は `ExternalStore`（仮称）を自分の保存先に対して実装する。名前・型・操作の形はすべて仮称で、`TASK-743`・`TASK-718` で変わりうる。だから版の固定が要る。
+6. factory: ケースごとに空の保存先を返す。`list-empty` は空を求め、`concurrent-put` は保存の件数が試行ごとに 1 ずつ増えることを見るため。前のケースの状態を持ち込まない。
+7. ランタイムと並行: ランタイムは組込み先が用意する（db-tests は持たない。`LIB-2`）。`concurrent-put` は 64 本の future を同時に poll するが、複数の接続での実際の並行（行の試験の条件）は組込み先の接続プールで出す（`AUDB-2`）。単一スレッドで順に poll するだけでは交錯しか見ない（書き手の読み）。
+8. 試験の値と出力: ケースが使うのは `audb83-` の目印の文字列だけ。不合格の理由にはケース id と固定の文言だけが入る（`SECR-23`〜`27`）。組込み先は試験の記録に秘密値・接続文字列を足さない。登録に秘密値の欄は無く、秘密は `SecretProvider` から取る（`HOST-3`）。検証を外す feature・環境変数・設定は使わない（`DPOL-30`〜`32`）。
+
+### 手順
+
+1. 流す本体の版（commit）を決めて記録する。
+2. 前提 2 の取得の形が決まった後に、dev-dependencies へ同じ版で 2 crate を入れて固定する。それまではこの手順を実行できない。
+3. `ExternalStore` の実装と、空の保存先を返す factory を用意する。
+4. 試験の中で `fandhe_auth_db_tests::runner::run_cases` に、実装の表示名・factory・`fandhe_auth_db_tests::contract::external::cases()` を渡して流す。動く使い方は `crates/db-tests/tests/external_fake.rs`（試験専用の偽の実装と `block_on`）。
+5. 結果を読む。`report.executed()` が、その版の `cases().len()` と等しいこと（数を書き写さず同じ版の表の長さと比べる。0 件は合格ではない。`AUDB-6`）。`report.failed() == 0` であること。不合格のケース id を `outcomes` から出す。
+6. 記録する（置き場は組込み先の側）。版（commit）・実行日・`executed`・`failed`・不合格のケース id・流した範囲（下の「契約テストで見ない範囲」のうち流したもの）。判定の欄は空け、人が書く。
+7. 本体の版を上げるときは、上げる前にもう一度流す。契約テストの追加は minor 扱いにしない（`LIB-12`。`task-717-versioning.md` の 4 章）。
+
+### ケース id と期待の対応
+
+| ケース id | 期待 | 節 |
+| --- | --- | --- |
+| `AUDB-83/reput-idempotent` | E2 | 2/6 |
+| `AUDB-83/concurrent-put` | E3 | 2/6 |
+| `AUDB-83/list-empty` | 空の `list`（書き手の読み） | 3/6 |
+| `AUDB-83/list-all` | 全件の `list` | 3/6 |
+| `AUDB-83/roundtrip` | E1 | 4/6 |
+| `AUDB-83/no-secret-form` | E5 の言い換え | 4/6 |
+
+E6 の変異の検知は本体の `tests/mutation/external_m83.rs` の中だけにあり、組込み先からは流せない（公開の形は `TASK-718`）。
+
+### 契約テストで見ない範囲（組込み先の試験に引き継ぐ）
+
+- E2・E3: 保存の行がちょうど 1 行で重複 0。契約テストは `list` の件数で言い換えている。
+- E4: 注入点ごとの失敗の注入で、部分的な登録が 0 件。**未充足**。戻り値だけでは注入できない。注入の口を本体に足すかは人が決める。
+- E5: 保存の全体（行・ログ・ダンプ）の秘密値の形の走査。契約テストは `list` の出力だけを走査する。
+- E6: 組込み先の実装に変異を当てること。
+- 期待に置かないもの: 同じ ID で内容が異なる `put`・読み直しの契機・版の扱い（`Q-2026-11-02-13`）。4/6 の「更新の場合」も未充足のまま。
+
+### 実行の結果（事実。合否の判定ではない）
+
+2026-12-14 に隔離 worktree で実行した。
+`cargo test -p fandhe-auth-db-tests --locked --test external_fake` は 16 件 ok・失敗 0。`--test mutation external` は 11 件 ok・失敗 0。
+組込み先の実装・PostgreSQL では流していない（未検証）。
+
+### 残り
+
+- 3/6 の節は未記入のまま（この issue の範囲外）。
+- E4 と「更新の場合」は未充足。取得の形と版の識別は未定。
+
+### 人が確かめる点（決定はしない）
+
+- 取得の形（`TASK-718`・`D-2026-10-27-8`）と、git 依存と `DPOL-25` の関係。
+- 版の識別（commit か、sha256 をどう取るか）。
+- 組込み先の記録の欄と置き場。
+- E4 を本体側で足すか（注入の口）。
+- 並行の条件を組込み先でどう出すか。
+- この段の手順を `TASK-801` の手順に寄せるか。

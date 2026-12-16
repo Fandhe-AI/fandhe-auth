@@ -9,15 +9,17 @@ use fandhe_auth_db_tests::runner::{Case, Report, run_cases};
 /// 壊し方の形（AUDB-2）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shape {
-    /// 消費を「読んでから無条件に書く」2 操作に分ける。
+    /// 1 つの操作（消費・put）を「読んでから無条件に書く」2 操作に分ける。
     SplitReadThenWrite,
+    /// ミリ秒の時刻の書き込みを秒に丸める（AUDB-36。変異 M21-2）。
+    RoundsMillisToSeconds,
     /// 延長を「行を読み、期限を延ばした行全体を書き戻す」形にする（AUDB-21・AUDB-3）。
     RewritesWholeRow,
     /// 複数の文を別々の自動 commit にする。
     SeparateAutocommit,
     /// 遷移の条件付き更新から前の状態の条件を外す（AUDB-13）。
     DropsStateCondition,
-    /// 照合の後の消費の更新から未消費の条件を外す（AUDB-12）。
+    /// 照合の後の消費の更新から未消費の条件を外す（AUDB-12。認可コードの交換の文の M3-1・AUDB-10 にも使う）。
     DropsUnconsumedCondition,
     /// 期限の比較をちょうどでも有効（`<=`）にする（AUDB-9・AUDB-16）。
     InclusiveExpiry,
@@ -33,6 +35,22 @@ pub enum Shape {
     DropsRequestIdUniqueness,
     /// 接続の無効化でセッションは失効させ、系譜の資格情報を失効させない（AUDB-78。変異 A-C1）。
     SkipsLineageRevocation,
+    /// `put` が保存のときに 1 項目を固定の値へ置き換えて落とす（AUDB-83）。
+    DropsField,
+    /// `list` が保存済みの登録の一部を返さない（AUDB-83）。
+    DropsListedEntries,
+    /// 再提示を拒否するが、最初の交換の発行物を失効させない（AUDB-10）。
+    SkipsReplayRevocation,
+    /// セッションの有効性の確認を交換の文から外し、前の別の読みにする（AUDB-11）。
+    SeparateSessionRead,
+    /// 署名カウンタの更新が WebAuthn の state を消費済みにする（AUDB-9・AUDB-45）。
+    TouchesWebauthnState,
+    /// 失敗の監査を業務の単位に相乗りさせ、業務の巻き戻しで一緒に消える形にする（AUDB-26。変異 M23-1）。
+    AuditJoinsBusinessUnit,
+    /// 一度だけの消費の条件を外し、プロセスの中のロックだけで守る（AUDB-15。変異 M7-1）。
+    ProcessLocalLockOnly,
+    /// 期限の比較で、渡した時刻の代わりに保存側の現在時刻を使う（AUDB-16。変異 M8-1）。
+    UsesStoreClock,
 }
 
 /// 壊した実装の記述。`targets` はこの変異を捕まえるべきケースの id（AUDB-4）。

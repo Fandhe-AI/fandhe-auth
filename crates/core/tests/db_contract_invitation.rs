@@ -12,7 +12,7 @@ use std::task::{Context, Poll, Waker};
 
 use fandhe_auth_core::db_contract::{
     ChangeKind, CredentialId, InvitationRedemption, InvitationStore, PresentedInvitation,
-    PrincipalId, Recorded, Rejection, StoreError,
+    PrincipalId, Recorded, RegistrationBinding, Rejection, StoreError, WebauthnStateId,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -84,6 +84,39 @@ impl Mem {
 }
 
 impl InvitationStore for Mem {
+    fn record_registration_attempt(
+        &self,
+        _: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::RegistrationAttempt,
+        >,
+    ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
+    {
+        // TODO(TASK-610): 実装は #839。成功と読まれる値は返さない。
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
+    fn match_registration_attempt(
+        &self,
+        _: &fandhe_auth_core::db_contract::RegistrationReplay,
+    ) -> impl std::future::Future<
+        Output = Result<
+            Option<fandhe_auth_core::db_contract::PrincipalId>,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
+    fn redeem_reinvitation(
+        &self,
+        _: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::ReinvitationRedemption,
+        >,
+        _: i64,
+    ) -> impl std::future::Future<
+        Output = Result<fandhe_auth_core::db_contract::PrincipalId, StoreError>,
+    > + Send {
+        // TODO(TASK-610): 実装は #839。成功・本人 ID と読まれる値は返さない。
+        std::future::ready(Err(StoreError::Unknown))
+    }
     fn redeem_invitation(
         &self,
         redemption: Recorded<InvitationRedemption>,
@@ -125,6 +158,8 @@ fn redemption(secret: &SecretString, p: &[u8], c: &[u8]) -> Recorded<InvitationR
             PresentedInvitation::new(SecretString::new(secret.expose())).unwrap(),
             PrincipalId::new(p.to_vec()).unwrap(),
             CredentialId::new(c.to_vec()).unwrap(),
+            WebauthnStateId::new([b"s".as_slice(), c].concat()).unwrap(),
+            RegistrationBinding::new(SecretString::new(format!("b{}", secret.expose()))).unwrap(),
         ),
         ChangeKind::PrincipalCreation,
     )
@@ -212,7 +247,7 @@ fn debug_does_not_print_secret() {
     assert!(!s.contains(good().expose()), "{s}");
 }
 
-/// 発見的な走査（〔仮想〕）。本人を単独で作る口を契約に置かず、招待の操作は 1 つだけ。
+/// 発見的な走査（〔仮想〕）。本人を単独で作る口を契約に置かず、招待の消費は redeem_invitation と再招待の redeem_reinvitation だけ。
 #[test]
 fn no_standalone_principal_creation_in_contract() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/db_contract");
@@ -248,5 +283,13 @@ fn no_standalone_principal_creation_in_contract() {
             }
         }
     }
-    assert_eq!(invit, vec!["redeem_invitation".to_string()]);
+    // TASK-610 2/8: 再招待の消費（本人を作らない別操作）と、その入力の取り出し口だけが加わる。本人を単独で作る口は上で拒否している。
+    assert_eq!(
+        invit,
+        vec![
+            "reinvitation".to_string(),
+            "redeem_invitation".to_string(),
+            "redeem_reinvitation".to_string(),
+        ]
+    );
 }

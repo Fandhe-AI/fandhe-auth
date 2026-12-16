@@ -47,6 +47,46 @@ impl SimCredentialDb {
 }
 
 impl CredentialStore for SimCredentialDb {
+    fn list_credentials(
+        &self,
+        _principal: &fandhe_auth_core::db_contract::PrincipalId,
+    ) -> impl std::future::Future<
+        Output = Result<
+            Vec<fandhe_auth_core::db_contract::StoredCredential>,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
+    fn update_sign_count(
+        &self,
+        _principal: &fandhe_auth_core::db_contract::PrincipalId,
+        _credential_id: &fandhe_auth_core::db_contract::CredentialId,
+        _sign_count: u32,
+    ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
+    {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
+    fn find_principal_by_handle(
+        &self,
+        _handle: &fandhe_auth_core::db_contract::PrincipalHandle,
+    ) -> impl std::future::Future<
+        Output = Result<
+            Option<fandhe_auth_core::db_contract::PrincipalId>,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
+    fn rename_credential(
+        &self,
+        _principal: &fandhe_auth_core::db_contract::PrincipalId,
+        _credential_id: &fandhe_auth_core::db_contract::CredentialId,
+        _name: &fandhe_auth_core::db_contract::CredentialName,
+    ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
+    {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
     fn register_credential(
         &self,
         c: &NewCredential,

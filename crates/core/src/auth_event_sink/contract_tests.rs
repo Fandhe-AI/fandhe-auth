@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 use std::sync::Mutex;
 
 use super::fake::{ALL_FAILURES, FakeAuthEventSink, Injected};
-use super::{AuthEvent, AuthEventSink, SinkError, record_attempt};
+use super::{AuthEvent, AuthEventSink, HaltEventDetail, SinkError, record_attempt};
 use crate::db_contract::{ChangeKind, ChangeRecord, Recorded};
 use crate::uniform_failure::UniformFailure;
 
@@ -94,8 +94,8 @@ fn name(e: &AuthEvent) -> &'static str {
         AuthEvent::CounterRegression {} => "CounterRegression",
         AuthEvent::NoticeDestinationUnresolved {} => "NoticeDestinationUnresolved",
         AuthEvent::LedgerRecordWithoutActor {} => "LedgerRecordWithoutActor",
-        AuthEvent::IssuanceHaltStarted {} => "IssuanceHaltStarted",
-        AuthEvent::IssuanceHaltEnded {} => "IssuanceHaltEnded",
+        AuthEvent::IssuanceHaltStarted { .. } => "IssuanceHaltStarted",
+        AuthEvent::IssuanceHaltEnded { .. } => "IssuanceHaltEnded",
         AuthEvent::ExternalLoginStarted {} => "ExternalLoginStarted",
         AuthEvent::ExternalLoginBeginRejected {} => "ExternalLoginBeginRejected",
         AuthEvent::ExternalLoginSucceeded {} => "ExternalLoginSucceeded",
@@ -115,8 +115,12 @@ fn all_events() -> [AuthEvent; 16] {
         AuthEvent::CounterRegression {},
         AuthEvent::NoticeDestinationUnresolved {},
         AuthEvent::LedgerRecordWithoutActor {},
-        AuthEvent::IssuanceHaltStarted {},
-        AuthEvent::IssuanceHaltEnded {},
+        AuthEvent::IssuanceHaltStarted {
+            detail: HaltEventDetail::sample(),
+        },
+        AuthEvent::IssuanceHaltEnded {
+            detail: HaltEventDetail::sample(),
+        },
         AuthEvent::ExternalLoginStarted {},
         AuthEvent::ExternalLoginBeginRejected {},
         AuthEvent::ExternalLoginSucceeded {},

@@ -46,6 +46,31 @@ fn debug_does_not_show_connection_id() {
 fn session_store_with_connection_revocation_is_implementable() {
     struct Unit;
     impl SessionStore for Unit {
+        fn authenticate_session(
+            &self,
+            _presented: &fandhe_auth_core::db_contract::PresentedSession,
+            _now_ms: i64,
+        ) -> impl std::future::Future<
+            Output = Result<
+                Option<fandhe_auth_core::db_contract::AuthenticatedSession>,
+                fandhe_auth_core::db_contract::StoreError,
+            >,
+        > + Send {
+            std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+        }
+        fn list_principal_sessions(
+            &self,
+            _: &fandhe_auth_core::db_contract::PrincipalId,
+            _: Option<&fandhe_auth_core::db_contract::SessionId>,
+            _: i64,
+        ) -> impl std::future::Future<
+            Output = Result<
+                Vec<fandhe_auth_core::db_contract::PrincipalSessionSummary>,
+                fandhe_auth_core::db_contract::StoreError,
+            >,
+        > + Send {
+            std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+        }
         fn touch_session(
             &self,
             _: &SessionId,
@@ -62,6 +87,33 @@ fn session_store_with_connection_revocation_is_implementable() {
         fn revoke_sessions_by_connection(
             &self,
             _: Recorded<SessionOriginRevocation>,
+        ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+            std::future::ready(Err(StoreError::Unknown))
+        }
+
+        fn record_session_reauthentication(
+            &self,
+            _reauthentication: Recorded<fandhe_auth_core::db_contract::SessionReauthentication>,
+        ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+            std::future::ready(Err(StoreError::Unknown))
+        }
+
+        fn session_authentication(
+            &self,
+            _id: &SessionId,
+            _now_ms: i64,
+        ) -> impl std::future::Future<
+            Output = Result<
+                Option<fandhe_auth_core::db_contract::SessionAuthentication>,
+                StoreError,
+            >,
+        > + Send {
+            std::future::ready(Err(StoreError::Unknown))
+        }
+
+        fn assign_session_scope(
+            &self,
+            _assignment: Recorded<fandhe_auth_core::db_contract::SessionScopeAssignment>,
         ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
             std::future::ready(Err(StoreError::Unknown))
         }

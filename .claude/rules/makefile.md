@@ -5,7 +5,7 @@ paths:
 description: >
   Makefile・scripts/ を編集する際の方針。Makefile は scripts/*.sh を 1 行で呼ぶだけの薄い入口とし、
   処理の定義は scripts/ にのみ置く。ターゲット追加・改名・削除の手順、各ターゲットの契約、
-  新規スクリプトの規約を規定する。scripts/hooks/** の書き方は git-hooks.md の担当。
+  新規スクリプトの規約を規定する。scripts/hooks/** の書き方は git-hooks-scripts.md の担当。
 ---
 
 # Makefile・scripts 編集ルール
@@ -16,7 +16,7 @@ description: >
 共有する。入口は複数でも処理の定義は `scripts/` の 1 か所に置き、Makefile・CI・hooks で二重定義しない。
 一般的な設計指針は make スキル（`.claude/skills/make/SKILL.md`、特に `references/architecture/command-contracts.md`）を参照する。
 
-`scripts/hooks/**` の書き方（fail-closed・ロケール・`git diff` の扱い等）は `.claude/rules/git-hooks.md` が担当する。
+`scripts/hooks/**` の書き方（fail-closed・ロケール・`git diff` の扱い等）は `.claude/rules/git-hooks-scripts.md` が担当する。
 本ルールはそれ以外の `scripts/*.sh` と `Makefile` を対象とする。
 
 ## Makefile の書き方
@@ -55,7 +55,7 @@ description: >
 | `help` | Makefile の `awk`（Make 非依存の一覧は `scripts/help.sh`） | 一覧の表示のみ |
 | `doctor` | `scripts/doctor.sh` | 読み取りのみ。何も導入・更新・修復しない。必須ツール欠落時は非 0 |
 | `setup` | `scripts/setup.sh` | 冪等（再実行しても安全）。`lefthook install` と `.env` 雛形の配置のみで、既存の `.env` は上書きしない。ツール本体は導入しない |
-| `check` | `scripts/check.sh` | ソースを変更しない（自動修正しない）。editorconfig-checker + shellcheck + crypto-scan（`scripts/check-crypto-primitives.sh`。TASK-715 4/4）+ ci-needs（`scripts/check-ci-complete.sh`。TASK-6 10/10）+ secret-impl（`scripts/check-secret-impl.sh`。TASK-511 8/8）+ db-contract（`scripts/check-db-contract.sh`。TASK-584 8/8）。CI の `check` ジョブと同一 |
+| `check` | `scripts/check.sh` | ソースを変更しない（自動修正しない）。editorconfig-checker + shellcheck + crypto-scan（`scripts/check-crypto-primitives.sh`。TASK-715 4/4）+ ci-needs（`scripts/check-ci-complete.sh`。TASK-6 10/10）+ secret-impl（`scripts/check-secret-impl.sh`。TASK-511 8/8）+ db-contract（`scripts/check-db-contract.sh`。TASK-584 8/8）+ audit-ids（`scripts/check-audit-ids.sh`。TASK-785 4/4）。CI の `check` ジョブと同一 |
 | `test-hooks` | `scripts/hooks/test-hooks.sh`（入口。本体は `test-hooks-N.sh`、共有部は `test-hooks-lib.sh`） | 一時 git リポジトリで検証し作業ツリーを変更しない。依存は bash + git が基本で、part 7（crate-deps）と part 12（lib-deps）だけ cargo、part 13（ci-timing）と part 15（pr-base-check）だけ jq が要り（part 7 の crate-deps の試験と part 12・13・15 は、無ければローカルは TAP の `# SKIP`、CI では失敗。part 12 の作業場所は repo の `target/` の下）、part 16（ci-needs）は script 本体が bash・awk・sort・comm・uniq・grep・cut・head・tr・wc・od・dirname・basename を使う（試験の準備は sed・cp・ln・chmod 等も使う）（part 16 に skip の経路は無く、道具が無ければ script が 2 を返す）。CI の `test-hooks` ジョブと同一 |
 | `secret-scan` | `scripts/hooks/secret-scan.sh --tracked` | 検査のみ。追跡ファイル全体の秘密情報の混入を規則表で検査し、規則 ID ごとの件数・合計・ファイル名だけを出す（値は出さない）。0 件で 0・検出で 1・検査不能で 2。CI の `secret scan (tracked files)` ジョブは `scripts/secret-scan-ci.sh` 経由で本検出器を呼ぶ（#51。TASK-6）。名前は暫定 |
 | `scan-canary` | `scripts/secret-scan-canary.sh` | 検査のみ。元の index・作業ツリー・object store を変えない。実行時に組み立てたダミーを足した一時 index で、検出器が 1 を返し、`--summary` の出力が許可した集計行の集合と完全に一致し（余計な行があれば失敗）、ダミーの値が出力に無ければ 0。検出能力の異常は 1、検出器が検査不能（2 等）・準備や読み取りの失敗は 2。元のリポジトリの hooks は起動しない。CI の `secret scan (tracked files)` ジョブは `scripts/secret-scan-ci.sh` 経由で本検出器を呼ぶ（#51。TASK-6）。名前は暫定 |
@@ -71,6 +71,7 @@ description: >
 | `html-scan` | `scripts/check-safe-html.sh` | 検査のみ。HTML の出力が SafeHtml に限られることを発見的に走査する（UISF-2・UISF-18・TASK-771 2/8）。合否は本番メンバーの規則 H0〜H3、試験専用メンバーは参考の警告。自己試験つき。終了コードの 1（違反）・2（検査不能）の区別は直接実行に適用される。`check` への結線は #5802。名前は暫定 |
 | `secret-impl` | `scripts/check-secret-impl.sh` | 検査のみ。秘密値の型の実装が workspace に 1 つ（`crates/secret`）かを発見的に数える（SECR-15・SECR-31・TASK-511 7/8）。合否は S1 が 1 件で場所が正しく S2 が 0 件、R1・R2 は参考。自己試験つき。終了コードの 1（違反）・2（検査不能）の区別は直接実行に適用される。`check` からも呼ばれる（TASK-511 8/8）。名前は暫定 |
 | `db-contract` | `scripts/check-db-contract.sh` | 検査のみ。契約テストの本体に DB 固有の語が無いこと（W1。AUDB-3）と汎用 CRUD の trait が無いこと（G1〜G3。AUDB-1）を発見的に数える（TASK-584 6/8・7/8）。合否は W1・G1〜G3 が 0 件、X1・X2 は参考。自己試験つき。終了コードの 1（違反・自己試験の失敗）・2（検査不能）の区別は直接実行に適用される（make 経由ではレシピの失敗で make は 2 を返す）。`check` からも呼ばれる（TASK-584 8/8）。名前は暫定 |
+| `audit-ids` | `scripts/check-audit-ids.sh` | 検査のみ。内部の本人 ID・認証イベント ID が公開 API の戻り値・照会の口・カーソルに出ないことを発見的に数える（AAUD-42・TASK-785 2/4）。合否は R1〜R3 が 0 件、X2・試験専用メンバーは参考。自己試験つき。終了コードの 1（違反・自己試験の失敗）・2（検査不能）の区別は直接実行に適用される。`check` からも呼ばれる（TASK-785 4/4）。名前は暫定 |
 | `plugin-args` | `scripts/check-plugin-args.sh` | 検査のみ。`ExternalLoginPlugin` の引数が当該の接続と流れに限られることを発見的に走査する（PLG-20・TASK-737 2/6）。合否は規則 P1〜P3、trait が無い間は P0 で検査不能（終了コード 2）。自己試験つき。`check` へは結線しない。名前は暫定 |
 | `audit-cfg` | `scripts/check-audit-config.sh fetch` | 検査のみ。取得の前の段で、`CARGO_HOME` が未設定か空であることも確かめる（取得なしの段も同じ）。cargo-audit が読む設定（cwd の `.cargo/audit.toml`・`CARGO_HOME` の `audit.toml`・repo 内の同名ファイル）が無いことを確かめる。cargo-audit は流さない。0 合格・1 違反・2 検査不能で、1・2 の区別は直接実行に限る（DPOL-34・TASK-679。名前は暫定） |
 | `audit-cfg-nofetch` | `scripts/check-audit-config.sh no-fetch` | 検査のみ。取得なし（`--no-fetch`）の前の段で、`audit-cfg` の検査に加えて、advisory-db が git の作業ツリーの最上位で advisory が 1 件以上あり、変更（未追跡・無視されたファイルを含む）が無いことを確かめる。0・1・2 の意味は同じ（DPOL-33・DPOL-34・TASK-679。名前は暫定） |

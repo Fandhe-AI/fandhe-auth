@@ -14,7 +14,7 @@ const ACTIVE_INDEX: &str = "signing_keys_active_alg_key";
 /// 表の定義（試験の準備専用）。kid の一意は名前付きの一意制約で、状態をまたいで守る（AUDB-2・AUDB-24）。
 /// 時刻の列は UTC ミリ秒の整数（AUDB-16）。
 /// 方式ごとの有効な鍵は部分一意索引で 1 つに限る（`ACTIVE_INDEX_SCHEMA`）。
-const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS signing_keys (\
+pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS signing_keys (\
     kid text COLLATE \"C\" NOT NULL CHECK (length(kid) > 0), \
     alg text NOT NULL CHECK (alg IN ('ES256', 'RS256')), \
     state text NOT NULL CHECK (state IN ('standby', 'active', 'retired')), \
@@ -23,7 +23,7 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS signing_keys (\
     CONSTRAINT signing_keys_retired_at_check CHECK ((state = 'retired') = (retired_at IS NOT NULL)))";
 
 /// 有効な行は方式ごとに 1 つ（AUDB-24）。並行の切替で有効鍵が複数残るのを DB で防ぐ。
-const ACTIVE_INDEX_SCHEMA: &str = "CREATE UNIQUE INDEX IF NOT EXISTS signing_keys_active_alg_key \
+pub(crate) const ACTIVE_INDEX_SCHEMA: &str = "CREATE UNIQUE INDEX IF NOT EXISTS signing_keys_active_alg_key \
     ON signing_keys (alg) WHERE state = 'active'";
 
 const INSERT_STANDBY: &str =
