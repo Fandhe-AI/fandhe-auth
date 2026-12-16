@@ -113,7 +113,7 @@
 
 ### 残り
 
-途中失敗の注入の試験は 3/4（#1596。下の 6 章）、一式の実行は 4/4（#1597）。この段の結合試験は書き方の確認だけで、`AUDB-52` を満たした・確定したとは読まない。
+途中失敗の注入の試験は 3/4（#1596。下の 6 章）、一式の実行は 4/4（#1597。7 章）。この段の結合試験は書き方の確認だけで、`AUDB-52` を満たした・確定したとは読まない。
 
 ## 6. 3/4（#1596）の追記（2026-12-15）
 
@@ -146,3 +146,42 @@
 - 提示の不一致（消費だけを確定する経路）への注入は範囲外で、必要なら 4/4 で判断する。
 - 一式の実行は 4/4（#1597）、変異の対応づけは `TASK-624`、失敗した認証の監査は `TASK-601`。
 - 参照実装・偽の実装の合格は組込み先の合格に数えず、`AUDB-52` を満たした・確定したとは読まない（ACPT-7）。
+
+## 7. 4/4（#1597）の追記（2026-12-16）
+
+Claude の読み・案で、決定ではない。`exchange_auth_code` の契約テストを一式で流す入口を足した。本番コード・公開 API・`contract.rs` は変えない。
+
+### 一式の範囲
+
+| 表 | 件数 | ケース ID |
+| --- | --- | --- |
+| `cases()` | 3 | `ADB-3` ×3（同時交換・再提示による失効・記録の種別の欠落／未知） |
+| `session_validity_cases()` | 2 | `ADB-3` ×2 |
+| `binding_mismatch_cases()` | 2 | `AUDB-48/client_mismatch`・`AUDB-48/client_mismatch_race` |
+| `grant_reflection_cases()` | 1 | `AUDB-48/grant_reflection` |
+| `injection::injection_cases()` | 2 | `ADB-3/AUDB-52/success-path`・`ADB-3/AUDB-52/replay-path` |
+
+- PostgreSQL 参照実装: `auth_code_issuance_suite_passes_on_postgres`（`auth_code_contract_pg.rs`。`#[ignore]`・Docker）が 5 表・10 ケースを表ごとに新しい DB へ流し、ID ごとの件数（`ADB-3` は 5）・実行 10 件・不合格 0 を照らす。
+- 偽の実装: `auth_code_injection_fake.rs` の一式の入口は、注入の 2 ケース（`injection_cases`）だけを流す。この偽は交換に渡す記録の種別を見ないなど、他の 4 表を流す作りではない。他の 4 表は専用の偽の試験（`auth_code_concurrent.rs`・`auth_code_session_validity.rs`・`auth_code_client_mismatch.rs`・`auth_code_grant_reflection.rs`）が持つ。壊した偽で不合格の ID が出ることも確かめる。
+
+### 実行（この変更の作業時点の実測。合否の判定ではない）
+
+- `make lint`: 終了コード 0。
+- `cargo test -p fandhe-auth-db-tests --locked --test auth_code_injection_fake`: 5 件成功・失敗 0。
+- `cargo test -p fandhe-auth-adapter-pg --locked --test auth_code_contract_pg -- --ignored`: 6 件成功・失敗 0（一式の入口と既存 5 本）。
+
+### `AUDB-52` の期待との対応
+
+- 「発行の文の後・記録の文の後の失敗注入」は `injection_cases`（成功の経路・再提示の経路）。
+- 「記録の種別の欠落・未知で、発行だけが残らない」は `cases()` の 3 つ目。
+
+### 失敗した認証の監査
+
+失敗した認証の監査は `AUDB-26` のとおり業務の巻き戻しの後に別の単位で書く形で、`TASK-601` の対象である。本段の一式は成功の記録と失敗の注入の範囲で、失敗した認証の監査を含めない。
+
+### 範囲外・残り
+
+- 提示の不一致（消費だけを確定する経路）への注入。
+- `rotate_refresh` の注入（`TASK-622`）、変異の対応づけ（`TASK-624`・`AUDB-58`）、発行の実装の切り替え（`TASK-480`）。
+- 記録を受けない操作（`issue_with_request_id`・`issue_auth_code`・デバイス要求・`register_credential`・署名鍵）を `HOST-11` の対象にするか。未決で、決める人は利用者。
+- 参照実装・偽の実装の合格は組込み先の合格に数えず、`AUDB-52`・`AUDB-58` を満たした・確定したとは読まない（`ACPT-7`・`CG-2`）。行のステータスは変えない。名前・ケース ID は仮称で人の確認待ち。

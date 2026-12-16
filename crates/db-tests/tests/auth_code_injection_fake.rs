@@ -1,5 +1,6 @@
 //! 認可コードの交換の途中失敗の注入のケース（TASK-619 3/4。AUDB-52）を、試験専用の偽の実装で確かめる。
 //! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。合格は組込み先の合格でも `AUDB-52` の確定でもない（ACPT-7）。
+//! 一式の入口（TASK-619 4/4）は、この偽が通せる注入の 2 ケースを ID の期待件数つきで流す。残りの 4 表は専用の偽の試験が持つ。
 //! 正しい偽は作業用の写しに適用し、注入点に当たったら捨てる。壊した偽は途中の状態を残す。
 
 use fandhe_auth_core::db_contract::{
@@ -318,4 +319,36 @@ fn failure_reasons_do_not_contain_secret_parts() {
             assert!(longest < 32);
         }
     }
+}
+
+/// 一式の入口。ID ごとの期待件数を照らし、不合格の ID を返す（AUDB-6。件数の合計だけで代えない）。
+fn run_suite(mode: Mode) -> Vec<&'static str> {
+    let r = run(|| Fake::new(mode));
+    let expected: [(&str, usize); 2] = [
+        ("ADB-3/AUDB-52/success-path", 1),
+        ("ADB-3/AUDB-52/replay-path", 1),
+    ];
+    for (id, n) in expected {
+        assert_eq!(r.outcomes.iter().filter(|o| o.id == id).count(), n, "{id}");
+    }
+    assert_eq!(r.executed(), 2);
+    r.outcomes
+        .iter()
+        .filter(|o| o.failure.is_some())
+        .map(|o| o.id)
+        .collect()
+}
+
+#[test]
+fn auth_code_issuance_suite_runs_every_case_and_passes() {
+    assert!(run_suite(Mode::Correct).is_empty());
+}
+
+#[test]
+fn auth_code_issuance_suite_reports_failures() {
+    assert_eq!(
+        run_suite(Mode::IssueWithoutRecord),
+        ["ADB-3/AUDB-52/success-path"]
+    );
+    assert_eq!(run_suite(Mode::RevokeOnly), ["ADB-3/AUDB-52/replay-path"]);
 }
