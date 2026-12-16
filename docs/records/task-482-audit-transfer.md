@@ -159,3 +159,32 @@ enum TransferMode {
 ### 4/8 への申し送り
 
 - `TransferMode` と応答の前に待つ方式の結線、`fault` の `external_store` の遮断との結線（この段は試験内の包みで誤りの扱いだけを確かめた）。
+
+## 4/8（#1609）応答の前に待つ方式
+
+名前・形・置き場はすべて仮称で、人が確認する。この記録は規則 1 の確認の記録に当たらない。`AAUD-11` は検討中のままで、試験専用の参照実装での合格は確定に数えない（`ACPT-7`・`CG-2`）。方式と上限の値は選ばない（`TASK-29`）。
+
+### 置き場と要旨
+
+- `crates/it-harness/src/transfer/mode.rs`: `TransferMode::AwaitBeforeResponse(AwaitPolicy)`・`WaitLimit`・`AwaitPolicy`。既定の方式・既定値・候補の値は持たず、試験のコードが型付きの引数で渡す（fail-closed）。0 の上限・0 の間隔は構築の誤り。環境変数・設定ファイル・feature の切り替えは作らない（`DPOL-30`〜`32`）。
+- `crates/it-harness/src/transfer/await_response.rs`: `respond_after_transfer`。commit 済みの発行の成功の値を、保存先が `target` に届くまで返さない。時計（`WaitClock`）は引数で注入し、試験は偽の時計で実際には眠らない。`core`・`adapter-pg/src`・`Cargo.toml`・許可表は変えない（`LIB-1`）。
+- `TransferMode` を分岐する `match` に `_` の腕を書かない。5/8 で (ii) を足すと、扱いの漏れがコンパイルの誤りで出る。
+
+### 成功の条件と誤りの分類
+
+- 成功は「保存先の最大の位置 >= `target`」。`caught_up` は使わない（転送元が地平より新しい行を返さないとき、自分の記録が未転送でも `caught_up` になりうる）。`read_after` の安定した前置きの契約と、保存先の全部か無しの追記に頼る。
+- 一時的（`Unavailable`）は上限まで試し直し、超えたら `TimedOut`。恒久的（`SourceContract`・`Conflict`・`InvalidBatch`・`Internal`）は直ちに止める。どちらも成功の値を返さず、転送元の記録は消さない（`AAUD-9`）。後の `transfer_pass` が保存先の位置から追いつく。
+- 誤り・`Debug` は固定の文言と件数・時間だけ（`SECR-23`・`AAUD-30`）。
+
+### 受け入れ条件と試験
+
+- 「方式 (i) を型付きの引数で選べ、届くまで成功を返さない」: `crates/it-harness/tests/transfer_await.rs`（`aaud11_await_*`・`aaud11_wait_limit_and_poll_interval_reject_zero`）。`cargo test -p fandhe-auth-it-harness --locked --test transfer_await`。件数・時間は試験の条件で要件の値ではない。
+
+### 未決（決める人は利用者。この段では決めない）
+
+- 1/8〜3/8 の未決（この repo で転送をどこまで作るか・`TASK-480` の未決 (c)・例外の記録の置き場・方式と上限〔`TASK-29`〕）をそのまま引き継ぐ。上の名前・形も仮。
+
+### 5/8 以降への申し送り
+
+- 5/8: (ii) の列挙子と RPO の例外の参照を足す。
+- 8/8（または `TASK-483`）: PostgreSQL での commit 直後の自分の記録の位置を得る補助と、PG での待ちの試験。`fault` の `external_store`（TCP の遮断器）との結線。この段の保存先はメモリで、止まった状態は試験内の包みで注入した。

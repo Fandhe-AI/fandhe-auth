@@ -1,7 +1,7 @@
 //! 追記専用の保存先への転送の差し替え口（TASK-482 2/8。AAUD-11）。試験専用で、本番のビルドには入らない。
 //!
 //! 役割: 転送元（[`TransferSource`]）と追記専用の保存先（[`AppendOnlySink`]）の 2 つの口を std だけで定める。
-//! 記録の中身は不透明なバイト列で、本体の型には依存しない。転送の本体は [`pump`]（3/8）。
+//! 記録の中身は不透明なバイト列で、本体の型には依存しない。転送の本体は [`pump`]（3/8）、応答の前に待つ方式 (i) は [`await_response`]・[`mode`]（4/8）。
 //!
 //! 安全: 保存先の型に更新・削除・切り詰めの口を置かない。誤り・`Debug` に中身を載せない（SECR-11・SECR-23・AAUD-30）。
 //! 環境変数・設定ファイル・feature で切り替える経路を作らない（DPOL-30〜32）。
@@ -10,7 +10,9 @@
 use std::fmt;
 use std::num::NonZeroUsize;
 
+pub mod await_response;
 pub mod memory;
+pub mod mode;
 pub mod pump;
 
 /// 転送元での位置を表す連番。比較だけに使う（jti・本人 ID ではない）。
