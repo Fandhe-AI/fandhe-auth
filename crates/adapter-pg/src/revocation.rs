@@ -603,7 +603,7 @@ pub enum RevocationFault {
     AfterCredentialMark,
     /// セッションの失効の後。
     AfterSessions,
-    /// 登録の失効の後（本人の口だけ）。
+    /// 登録の失効の後（本人の口と再利用の経路）。
     AfterAgents,
     /// 系列の失効の印の後、系列の `jti` の記録の前。
     AfterLineages,
@@ -1131,6 +1131,21 @@ async fn revoke_agent_statements(
     record_and_notify(tx, "agent_registration", kinds, at_ms, &revoked, stop).await
 }
 
+/// 再利用の注入点を失効の口の注入点へ写す。系列の段の 3 点は呼び出し側が先に使うので `None`。
+#[cfg(feature = "fault-injection")]
+fn stop_of_reuse(at: Option<crate::ReuseFault>) -> Stop {
+    use crate::ReuseFault as R;
+    match at? {
+        R::AfterRegistrationRevoke => Some(RevocationFault::AfterAgents),
+        R::AfterSiblingLineages => Some(RevocationFault::AfterLineages),
+        R::AfterSiblingRecords => Some(RevocationFault::AfterRevoke),
+        R::AfterChangeRecord => Some(RevocationFault::AfterRecord),
+        R::AfterRegistrationNotice => Some(RevocationFault::AfterNotice),
+        R::BeforeCommit => Some(RevocationFault::BeforeCommit),
+        R::AfterRevokeLineage | R::AfterRevocationRecords | R::AfterNotice => None,
+    }
+}
+
 /// 再利用で失効した系列の持ち主が未失効の登録なら、同じトランザクションで登録・他の系列・記録・通知を書く（AUDB-55）。
 /// 持ち主が登録でない系列・失効済みの登録では何も書かない。commit・rollback は呼び出し側。
 /// - 前提: 呼び出し側が系列の失効を済ませている。登録の行のロックは系列より先に呼び出し側が取っている（AUDB-55）
@@ -1140,6 +1155,7 @@ pub(crate) async fn revoke_registration_of_lineage(
     lineage: i64,
     at_ms: i64,
     kinds: &[&'static str],
+    #[cfg(feature = "fault-injection")] reuse_stop: Option<crate::ReuseFault>,
 ) -> Result<(), StoreError> {
     let rows: Vec<(Vec<u8>, Vec<u8>)> = sqlx::query_as(REVOKE_AGENT_OF_LINEAGE)
         .bind(lineage)
@@ -1155,7 +1171,11 @@ pub(crate) async fn revoke_registration_of_lineage(
     if !kinds.contains(&"revocation") {
         return Err(StoreError::Unknown);
     }
+    #[cfg(feature = "fault-injection")]
+    let stop = stop_of_reuse(reuse_stop);
+    #[cfg(not(feature = "fault-injection"))]
     let stop = Stop::default();
+    inject(stop, Point::AfterAgents)?;
     let lineages = revoke_agent_lineages(tx, &id, at_ms, stop).await?;
     let revoked = Revoked {
         sessions: Vec::new(),

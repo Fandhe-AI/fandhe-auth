@@ -480,8 +480,27 @@ async fn reuse_injection_leaves_no_partial_rows_on_postgres() {
     running.stop().expect("stops");
 }
 
-/// 登録つきの系列の再利用の経路で注入した失敗の後は、登録も系列も失効せず通知も 0 のまま、
-/// 同じ旧値の再提示で登録と系列が揃って確定する（AUDB-55。登録の失効の後の注入点は 4/6）。
+/// 登録・登録の変更記録・登録の通知の結び付けの写し。登録の失効の段の全表の比較に使う。
+async fn registration_snapshot(pool: &PgPool) -> (Vec<(Vec<u8>, Option<i64>)>, i64, i64) {
+    let regs = sqlx::query_as(
+        "SELECT registration_id, revoked_at_ms FROM agent_registrations ORDER BY registration_id",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("registrations");
+    let records = sqlx::query_scalar("SELECT count(*) FROM revocation_change_records")
+        .fetch_one(pool)
+        .await
+        .expect("change records");
+    let targets = sqlx::query_scalar("SELECT count(*) FROM revocation_notice_targets")
+        .fetch_one(pool)
+        .await
+        .expect("notice targets");
+    (regs, records, targets)
+}
+
+/// 登録つきの系列の再利用の経路の全段（9 点）で注入した失敗の後は、登録も系列も他の系列も失効せず記録・通知も増えない。
+/// 同じ旧値の再提示で、登録・系列・他の系列・変更記録・通知が揃って確定する（AUDB-55。全表の比較。100 回は契約テスト側）。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn reuse_with_registration_is_all_or_nothing_on_postgres() {
@@ -494,30 +513,43 @@ async fn reuse_with_registration_is_all_or_nothing_on_postgres() {
         ReuseFault::AfterRevokeLineage,
         ReuseFault::AfterRevocationRecords,
         ReuseFault::AfterNotice,
+        ReuseFault::AfterRegistrationRevoke,
+        ReuseFault::AfterSiblingLineages,
+        ReuseFault::AfterSiblingRecords,
+        ReuseFault::AfterChangeRecord,
+        ReuseFault::AfterRegistrationNotice,
+        ReuseFault::BeforeCommit,
     ];
     for (p, at) in points.into_iter().enumerate() {
-        let reg = AgentRegistrationId::new(vec![0xA5, p as u8, 1, 2]).expect("reg");
-        let principal = PrincipalId::new(vec![0xA6, p as u8, 1, 2]).expect("principal");
+        let p = u8::try_from(p).expect("point");
+        let reg = AgentRegistrationId::new(vec![0xA5, p, 1, 2]).expect("reg");
+        let principal = PrincipalId::new(vec![0xA6, p, 1, 2]).expect("principal");
         rev.seed_agent_registration(&reg, &principal, b"client")
             .await
             .expect("agent");
         let (old, new) = (rand_secret(), rand_secret());
-        let first = new_refresh(0x50 + p as u8, &old, 10_000);
-        rev.seed_agent_lineage(&reg, &first).await.expect("lineage");
+        rev.seed_agent_lineage(&reg, &new_refresh(0x50 + p, &old, 10_000))
+            .await
+            .expect("lineage");
+        // 同じ登録の別の系列。他の系列の段が空振りにならない。
+        rev.seed_agent_lineage(&reg, &new_refresh(0x80 + p, &rand_secret(), 10_000))
+            .await
+            .expect("sibling lineage");
         assert_eq!(
             store
-                .rotate_refresh(both(rotation(&old, 0x60 + p as u8, &new, 20_000, 100)))
+                .rotate_refresh(both(rotation(&old, 0x60 + p, &new, 20_000, 100)))
                 .await,
             ROTATED
         );
-        let mk = || both(rotation(&old, 0x70 + p as u8, &rand_secret(), 30_000, 200));
-        let before = snapshot(&pool).await;
+        let mk = || both(rotation(&old, 0x70 + p, &rand_secret(), 30_000, 200));
+        let before = (snapshot(&pool).await, registration_snapshot(&pool).await);
         assert_eq!(
             store.rotate_refresh_reuse_interrupted(mk(), at).await,
             Err(StoreError::Unknown),
             "{at:?}: not interrupted"
         );
-        assert!(snapshot(&pool).await == before, "{at:?}: rows changed");
+        let after = (snapshot(&pool).await, registration_snapshot(&pool).await);
+        assert!(after == before, "{at:?}: rows changed");
         let revoked = |reg: &AgentRegistrationId| {
             let pool = pool.clone();
             let id = reg.as_bytes().to_vec();
@@ -537,9 +569,22 @@ async fn reuse_with_registration_is_all_or_nothing_on_postgres() {
         );
         assert_eq!(
             store.rotate_refresh(mk()).await,
-            Ok(RefreshRotationOutcome::ReuseDetected)
+            Ok(RefreshRotationOutcome::ReuseDetected),
+            "{at:?}: reuse not detected"
         );
         assert!(revoked(&reg).await, "{at:?}: registration not revoked");
+        let done = (snapshot(&pool).await, registration_snapshot(&pool).await);
+        // 登録の通知 1 件と系列ごとの通知 2 件（主・他の系列）、登録の変更記録が増える。
+        assert_eq!(
+            done.0.4.len(),
+            before.0.4.len() + 2,
+            "{at:?}: lineage notices"
+        );
+        assert_eq!(done.1.2, before.1.2 + 1, "{at:?}: registration notice");
+        assert!(done.1.1 > before.1.1, "{at:?}: change record missing");
+        let live = done.0.1.iter().filter(|l| l.1.is_none()).count();
+        let live_before = before.0.1.iter().filter(|l| l.1.is_none()).count();
+        assert_eq!(live + 2, live_before, "{at:?}: lineages not all revoked");
     }
     pool.close().await;
     running.stop().expect("stops");

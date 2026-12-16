@@ -2,7 +2,7 @@
 //! 参照実装での合格で、組込み先の実装の合格・`AUDB-17` の確定に数えない（ACPT-7）。契約ケースは戻り値と読み返しを見る。失敗の注入と連鎖は 3/6（#779）、再利用の検知は 5/6（#781）。
 
 use fandhe_auth_adapter_pg::{
-    PgRevocationStore, PgSessionStore, PgTokenStore, RefreshFault, install_token_schema,
+    PgRevocationStore, PgSessionStore, PgTokenStore, RefreshFault, ReuseFault, install_token_schema,
 };
 use fandhe_auth_core::db_contract::{
     AgentRegistrationId, NewRefresh, PrincipalId, Recorded, RefreshJti, RefreshRotation,
@@ -12,7 +12,10 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_db_tests::contract::{
     self,
     session::SessionExpirySeed,
-    token::agent_reuse::{AgentLineageSeed, AgentReuseEffects, AgentReuseReadBack},
+    token::agent_reuse::{
+        AgentLineageSeed, AgentReuseEffects, AgentReuseReadBack,
+        injection::{AgentReuseInjection, AgentReuseInterrupted},
+    },
     token::session_validity::SessionOwnedRefreshSeed,
     token::{
         RefreshInterruptedRotate, RefreshReuseEffects, RefreshReuseReadBack, RefreshSeed,
@@ -167,6 +170,28 @@ impl AgentLineageSeed for Store {
         } else {
             Err(StoreError::Unknown)
         }
+    }
+}
+
+/// 契約の操作と同じ関数を通り、文の写しを作らない。網羅の `match` で、足した注入点の取りこぼしを型で見つける。
+impl AgentReuseInterrupted for Store {
+    fn rotate_refresh_reuse_interrupted(
+        &self,
+        rotation: Recorded<RefreshRotation>,
+        at: AgentReuseInjection,
+    ) -> impl Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
+        let fault = match at {
+            AgentReuseInjection::AfterLineageRevoke => ReuseFault::AfterRevokeLineage,
+            AgentReuseInjection::AfterJtiRecords => ReuseFault::AfterRevocationRecords,
+            AgentReuseInjection::AfterLineageNotice => ReuseFault::AfterNotice,
+            AgentReuseInjection::AfterRegistrationRevoke => ReuseFault::AfterRegistrationRevoke,
+            AgentReuseInjection::AfterSiblingLineages => ReuseFault::AfterSiblingLineages,
+            AgentReuseInjection::AfterSiblingRecords => ReuseFault::AfterSiblingRecords,
+            AgentReuseInjection::AfterChangeRecord => ReuseFault::AfterChangeRecord,
+            AgentReuseInjection::AfterRegistrationNotice => ReuseFault::AfterRegistrationNotice,
+            AgentReuseInjection::BeforeCommit => ReuseFault::BeforeCommit,
+        };
+        self.inner.rotate_refresh_reuse_interrupted(rotation, fault)
     }
 }
 
@@ -374,6 +399,20 @@ async fn rotation_contract_cases_pass() {
     .await;
     assert_eq!((report.executed(), report.failed()), (5, 0));
 
+    // 再利用の全段の失敗の注入（TASK-622 4/6。AUDB-55）。
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::token::agent_reuse::injection::agent_reuse_injection_cases(),
+    )
+    .await;
+    assert_eq!(
+        (report.executed(), report.failed()),
+        (1, 0),
+        "{:?}",
+        report.outcomes
+    );
+
     // 系列 1 本の失効（TASK-609 4/8。AUDB-48）。
     let report = run_cases(
         "adapter-pg",
@@ -381,7 +420,12 @@ async fn rotation_contract_cases_pass() {
         &contract::token::lineage_revocation_cases(),
     )
     .await;
-    assert_eq!((report.executed(), report.failed()), (1, 0));
+    assert_eq!(
+        (report.executed(), report.failed()),
+        (1, 0),
+        "{:?}",
+        report.outcomes
+    );
     contract::grant_suite::assert_table_matches(
         "token::lineage_revocation_cases",
         report.outcomes.iter().map(|o| o.id).collect(),
