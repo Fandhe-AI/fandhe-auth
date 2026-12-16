@@ -69,6 +69,8 @@ enum Mode {
     SeedUnknown,
     /// 連絡先つきの準備だけが成否不明。
     ContactSeedUnknown,
+    /// 敗者が連絡先だけを書き残して「消費済み」を返す。
+    LoserWritesContact,
 }
 
 struct Row {
@@ -121,9 +123,15 @@ impl Fake {
             .as_bytes()
             .to_vec();
         let mut s = self.state.lock().expect("lock");
-        let i = Self::find(&s, change.invitation())
-            .filter(|i| !s.invitations[*i].consumed)
-            .ok_or(StoreError::Rejected(Rejection::AlreadyConsumed))?;
+        let Some(i) = Self::find(&s, change.invitation()).filter(|i| !s.invitations[*i].consumed)
+        else {
+            let with_contact =
+                Self::find(&s, change.invitation()).is_some_and(|i| s.invitations[i].has_contact);
+            if self.mode == Mode::LoserWritesContact && with_contact {
+                s.contacts.push(principal);
+            }
+            return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+        };
         let eager = self.mode == Mode::NoRollback;
         let has_contact = s.invitations[i].has_contact;
         for step in [
@@ -362,7 +370,7 @@ fn failed(r: &Report) -> Vec<usize> {
 #[test]
 fn correct_store_passes() {
     let r = run(|| Fake::new(Mode::Correct));
-    assert_eq!((r.executed(), r.failed()), (3, 0));
+    assert_eq!((r.executed(), r.failed()), (4, 0));
 }
 
 #[test]
@@ -378,37 +386,45 @@ fn injection_defects_fail_only_the_injection_case() {
 }
 
 #[test]
-fn check_then_act_fails_only_the_concurrent_case() {
+fn check_then_act_fails_only_the_concurrent_cases() {
+    // 連絡先つきの同時消費（AUDB-53/concurrent）も同じ欠陥を見つける。
     let r = run(|| Fake::new(Mode::CheckThenAct));
-    assert_eq!(failed(&r), vec![1]);
+    assert_eq!(failed(&r), vec![1, 3]);
 }
 
 #[test]
-fn contact_seed_unknown_fails_only_the_retry_case() {
-    // 連絡先つきの準備が成否不明なら、成功に数えず再試行のケースだけが不合格になる（AUDB-28）。
+fn contact_seed_unknown_fails_only_the_contact_cases() {
+    // 連絡先つきの準備が成否不明なら、成功に数えず連絡先つきのケースだけが不合格になる（AUDB-28）。
     let r = run(|| Fake::new(Mode::ContactSeedUnknown));
-    assert_eq!(failed(&r), vec![2]);
+    assert_eq!(failed(&r), vec![2, 3]);
 }
 
 #[test]
-fn losers_with_other_errors_fail_both_cases() {
+fn loser_writing_contact_fails_only_the_contact_cases() {
+    // 敗者が連絡先だけを残すと、連絡先つきの再試行と同時消費だけが不合格になる（AUDB-53）。
+    let r = run(|| Fake::new(Mode::LoserWritesContact));
+    assert_eq!(failed(&r), vec![2, 3]);
+}
+
+#[test]
+fn losers_with_other_errors_fail_every_case() {
     // 再提示の拒否も同じ誤りになるので、注入のケースの再提示の確かめにも掛かる。
     for mode in [Mode::LoserRetryable, Mode::LoserUnknown] {
         let r = run(|| Fake::new(mode));
-        assert_eq!(failed(&r), vec![0, 1, 2]);
+        assert_eq!(failed(&r), vec![0, 1, 2, 3]);
     }
 }
 
 #[test]
 fn read_back_zero_fails_every_case() {
     let r = run(|| Fake::new(Mode::ReadBackZero));
-    assert_eq!(failed(&r), vec![0, 1, 2]);
+    assert_eq!(failed(&r), vec![0, 1, 2, 3]);
 }
 
 #[test]
 fn unknown_seed_is_a_failure() {
     let r = run(|| Fake::new(Mode::SeedUnknown));
-    assert_eq!((r.executed(), r.failed()), (3, 3));
+    assert_eq!((r.executed(), r.failed()), (4, 4));
 }
 
 #[test]
@@ -418,6 +434,7 @@ fn failure_reasons_do_not_contain_secret_parts() {
         Mode::CheckThenAct,
         Mode::SeedUnknown,
         Mode::ContactSeedUnknown,
+        Mode::LoserWritesContact,
     ] {
         let r = run(|| Fake::new(mode));
         for o in &r.outcomes {
