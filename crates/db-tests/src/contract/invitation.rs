@@ -416,11 +416,7 @@ fn concurrent_redeem<
 /// AUDB-53: 連絡先つきの招待を同じ条件で 64 本 × 100 回同時に消費し、本人・credential・変更記録・
 /// 連絡先・role・冪等の記録がちょうど 1 件ずつであること。敗者は全て「消費済み」で、再提示は何も残さない。
 fn concurrent_redeem_contact<
-    S: InvitationStore
-        + InvitationSeed
-        + InvitationContactSeed
-        + InvitationInterruptedRedeem
-        + InvitationReadBack,
+    S: InvitationStore + InvitationSeed + InvitationContactSeed + InvitationReadBack,
 >(
     store: &S,
 ) -> CaseFuture<'_> {
