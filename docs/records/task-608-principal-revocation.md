@@ -304,4 +304,4 @@ fn list_principal_sessions(
 
 - 原因: 回転が持ち主のセッションの有効期限を求める条件（`AUDB-48`）が入った後も、`principal_scope_pg.rs` の準備のセッションの期限が回転の時刻より前のままで、本人 1 の系列の回転が `Rejected(Expired)` になり `lineages_are_unusable_recorded_and_notified_on_postgres` が落ちた。`#[ignore]` のため CI では見つからなかった。
 - 直し方: 準備のセッションの期限を回転の時刻より後の定数にした。試験の期待は変えていない（`AUDB-6`）。
-- 実測: `principal_scope_pg` の 12 件が合格（`--ignored`）。参照実装の合格は `AUDB-47`・`AUDB-48` の充足の根拠にしない。
+- 実測: `cargo test -p fandhe-auth-adapter-pg --locked --test principal_scope_pg -- --ignored`（Docker）は 12 件成功・終了コード 0。参照実装の合格は `AUDB-47`・`AUDB-48` の充足の根拠にしない。

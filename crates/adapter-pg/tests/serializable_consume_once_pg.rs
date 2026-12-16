@@ -687,9 +687,26 @@ fn rebuild_reissue(
         .collect::<Option<Vec<_>>>()?;
     let change = RecoveryCodeReissue::new(principal.clone(), new_codes, at_ms)?;
     let (first, rest) = kinds.split_first()?;
+    let rebuilt = rest
+        .iter()
+        .fold(Recorded::new(change, *first), |r, k| r.with_kind(*k));
+    // 再構築後に id・秘密値・種類が元と一致することを確かめる。ずれたら `None`（成功に倒さない）。
+    let (re_change, re_records) = rebuilt.into_parts();
+    let same_codes = re_change.codes().len() == codes.len()
+        && re_change
+            .codes()
+            .iter()
+            .zip(codes)
+            .all(|(c, (id, secret))| c.id() == id && c.secret().expose() == secret.expose());
+    let same_kinds = re_records.len() == kinds.len()
+        && re_records.iter().zip(kinds).all(|(r, k)| r.kind() == *k);
+    if !(same_codes && same_kinds) {
+        return None;
+    }
+    let (first, rest) = kinds.split_first()?;
     Some(
         rest.iter()
-            .fold(Recorded::new(change, *first), |r, k| r.with_kind(*k)),
+            .fold(Recorded::new(re_change, *first), |r, k| r.with_kind(*k)),
     )
 }
 

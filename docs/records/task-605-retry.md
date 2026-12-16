@@ -100,5 +100,5 @@
 
 - 原因: 試験の包み（`serializable_consume_once_pg.rs` の `RecoveryStore`）が再発行を再試行の包みに通さず、40001 が `Retryable` のまま呼び出し側へ出て、`AUDB-49/reissue-concurrent` が 3 回流して 3 回とも落ちた（`concurrent reissue not ok`）。
 - 直し方: 再発行の入力を部品に分け、試行ごとに作り直して `restart` に通す。再試行の規則は `run_from_start` の 1 か所のまま。ケース・上限・期待は変えない（`AUDB-6`）。取り消しは同時のケースが無いので通さない。
-- 実測（1 回の実行の件数。要件の値ではない）: `cases table=recovery_reissue executed=4 failed=0`。直した後 3 回連続で合格。
+- 実測（1 回の実行の件数。要件の値ではない）: `cargo test -p fandhe-auth-adapter-pg --locked --test serializable_consume_once_pg -- --ignored audb29_serializable_contract_cases_pass --nocapture`（Docker）を 3 回流し、毎回 1 件成功・終了コード 0。出力は `cases table=recovery_reissue executed=4 failed=0`。再構築後に id・秘密値・種類が元と一致する検査（`rebuild_reissue`）も入れて流した。
 - ストアの内部への再試行の結線は未決のまま（TASK-605 8/8）。参照実装の合格は `AUDB-29`・`AUDB-49` を確定にしない（`ACPT-7`）。
