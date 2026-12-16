@@ -8,54 +8,17 @@
 
 mod common;
 
-use common::refresh::{Store, deadlocks};
+use common::refresh::{Store, deadlocks, pool, settled_delta, warm_up};
 use fandhe_auth_adapter_pg::install_token_schema;
 use fandhe_auth_db_tests::contract::token::concurrent::{
     ConcurrentPresentConfig, Parallelism, present_and_judge_all_timed,
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
-use sqlx::PgPool;
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
+use sqlx::postgres::{PgConnectOptions, PgSslMode};
 use std::time::Duration;
 
 const WAIT_LIMIT: Duration = Duration::from_secs(900);
 const POOL: u32 = 70;
-const POLL: Duration = Duration::from_millis(500);
-const POLL_MAX: u32 = 60;
-const STABLE: u32 = 3;
-
-async fn pool(opts: &PgConnectOptions, max: u32) -> PgPool {
-    PgPoolOptions::new()
-        .max_connections(max)
-        .acquire_timeout(Duration::from_secs(120))
-        .connect_with(opts.clone())
-        .await
-        .expect("connect")
-}
-
-async fn warm_up(pool: &PgPool, n: usize) {
-    let mut held = Vec::with_capacity(n);
-    for _ in 0..n {
-        held.push(pool.acquire().await.expect("warm up"));
-    }
-    drop(held);
-}
-
-/// 負荷の接続を閉じた後、統計の値が `STABLE` 回続けて同じになるまで待って増分を返す。安定しないときは `None`（0 件と読まない）。
-async fn settled_delta(stats: &PgPool, before: i64) -> Option<i64> {
-    let mut last = i64::MIN;
-    let mut same = 0;
-    for _ in 0..POLL_MAX {
-        let now = deadlocks(stats).await - before;
-        same = if now == last { same + 1 } else { 1 };
-        if same >= STABLE {
-            return Some(now);
-        }
-        last = now;
-        tokio::time::sleep(POLL).await;
-    }
-    None
-}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
