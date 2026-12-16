@@ -8,7 +8,7 @@
 //! 位置の値・中身・RPO の例外のラベルを載せない（SECR-23・AAUD-30）。環境変数・設定・feature を持たない（DPOL-30〜32）。
 //! 件数・時間は試験の条件で要件の値ではなく、合格は AAUD-11 の確定に数えない（ACPT-7・CG-2）。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::{Duration, Instant};
 
@@ -88,6 +88,7 @@ pub struct MeteredSink<S: AppendOnlySink, C: LagClock> {
     clock: C,
     limit: Option<MaxLag>,
     pending: BTreeMap<TransferSeq, Duration>,
+    arrived: BTreeSet<TransferSeq>,
     samples: Vec<Duration>,
     committed: u64,
     unmatched_arrivals: u64,
@@ -103,6 +104,7 @@ impl<S: AppendOnlySink, C: LagClock> MeteredSink<S, C> {
             clock,
             limit: limit_for(mode),
             pending: BTreeMap::new(),
+            arrived: BTreeSet::new(),
             samples: Vec::new(),
             committed: 0,
             unmatched_arrivals: 0,
@@ -117,7 +119,9 @@ impl<S: AppendOnlySink, C: LagClock> MeteredSink<S, C> {
     }
 
     /// commit が返った時点を押し、未到達に入れる。誤りのときは状態を変えない。
+    /// 時刻は入口で読み、保存先の照会の時間を遅れから外さない。
     pub fn note_commit(&mut self, seq: TransferSeq) -> Result<(), LagMeterError> {
+        let at = self.clock.now();
         if self.pending.contains_key(&seq) {
             return Err(LagMeterError::DuplicateCommit);
         }
@@ -129,7 +133,7 @@ impl<S: AppendOnlySink, C: LagClock> MeteredSink<S, C> {
             .committed
             .checked_add(1)
             .ok_or(LagMeterError::Overflow)?;
-        self.pending.insert(seq, self.clock.now());
+        self.pending.insert(seq, at);
         self.committed = committed;
         Ok(())
     }
@@ -188,10 +192,15 @@ impl<S: AppendOnlySink, C: LagClock> AppendOnlySink for MeteredSink<S, C> {
         for r in batch {
             match self.pending.remove(&r.seq()) {
                 // 最初の到達だけを数える。時計の逆転は標本に入れず件数に残す（飽和で 0 にしない）。
-                Some(t) => match at.checked_sub(t) {
-                    Some(d) => self.samples.push(d),
-                    None => Self::bump(&mut self.clock_reversed, &mut self.counter_overflow),
-                },
+                Some(t) => {
+                    self.arrived.insert(r.seq());
+                    match at.checked_sub(t) {
+                        Some(d) => self.samples.push(d),
+                        None => Self::bump(&mut self.clock_reversed, &mut self.counter_overflow),
+                    }
+                }
+                // 登録済みの記録の 2 回目以降の到達は未登録の到達に数えない。
+                None if self.arrived.contains(&r.seq()) => {}
                 None => Self::bump(&mut self.unmatched_arrivals, &mut self.counter_overflow),
             }
         }

@@ -235,6 +235,39 @@ fn aaud11_lag_first_arrival_only() {
     assert_eq!(out.duplicates, 1);
     let r = sink.report().unwrap();
     assert_eq!((r.transferred, r.max), (1, Some(Duration::from_millis(5))));
+    assert_eq!(r.unmatched_arrivals, 0);
+}
+
+/// last_seq の照会に時間がかかる保存先。
+struct SlowLast(MemoryAppendOnlySink, Fake);
+
+impl AppendOnlySink for SlowLast {
+    fn append(&mut self, b: &[TransferRecord]) -> Result<AppendOutcome, AppendOnlySinkError> {
+        self.0.append(b)
+    }
+    fn last_seq(&self) -> Result<Option<TransferSeq>, AppendOnlySinkError> {
+        self.1.set_ms(40);
+        self.0.last_seq()
+    }
+    fn count(&self) -> Result<u64, AppendOnlySinkError> {
+        self.0.count()
+    }
+}
+
+#[test]
+fn aaud11_lag_commit_time_taken_before_sink_query() {
+    let clock = Fake::default();
+    let mut sink = MeteredSink::new(
+        SlowLast(MemoryAppendOnlySink::new(), clock.clone()),
+        clock.clone(),
+        &bounded(100),
+    );
+    clock.set_ms(10);
+    sink.note_commit(TransferSeq(1)).unwrap();
+    clock.set_ms(50);
+    sink.append(&[rec(1)]).unwrap();
+    let r = sink.report().unwrap();
+    assert_eq!(r.max, Some(Duration::from_millis(40)));
 }
 
 #[test]
