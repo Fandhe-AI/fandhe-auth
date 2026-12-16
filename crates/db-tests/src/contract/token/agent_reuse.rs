@@ -11,7 +11,10 @@ use fandhe_auth_core::db_contract::{
 };
 use std::future::Future;
 
-const TAG_AGENT: u8 = 0xC8;
+pub mod injection;
+
+/// 系列の失効の印（`token.rs` の `TAG_LINEAGE`）と同じ DB で jti が重ならない値。
+const TAG_AGENT: u8 = 0xC9;
 const CLIENT: &[u8] = b"agent-reuse-client";
 
 /// 試験の準備専用（仮称・人の確認待ち）。契約の操作ではない。既定の実装は置かない（HOST-23）。

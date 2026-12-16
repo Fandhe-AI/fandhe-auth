@@ -245,6 +245,7 @@ pub enum RefreshFault {
 }
 
 /// 試験専用の失敗の注入点（再利用の経路。仮称）。`RefreshFault` と同じ扱いで、止めた誤りは必ず rollback して `Unknown` で返す。
+/// 登録の失効の段の 6 点は、再利用で登録も失効する場合だけ当たる（`revoke_refresh_lineage_interrupted` では当たらない）。
 #[cfg(feature = "fault-injection")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReuseFault {
@@ -254,6 +255,18 @@ pub enum ReuseFault {
     AfterRevocationRecords,
     /// 失効の通知の記録の後。
     AfterNotice,
+    /// 登録の失効の後。
+    AfterRegistrationRevoke,
+    /// 登録に属する他の系列の失効の印の後、jti の記録の前。
+    AfterSiblingLineages,
+    /// 他の系列の jti の記録の後、変更記録の前。
+    AfterSiblingRecords,
+    /// 変更記録の後、outbox の前。
+    AfterChangeRecord,
+    /// 登録の失効の通知の outbox の後、宛先の結び付けの前。
+    AfterRegistrationNotice,
+    /// 全部を書いた後、commit の直前。
+    BeforeCommit,
 }
 
 impl fmt::Debug for PgTokenStore {
@@ -643,7 +656,15 @@ async fn revoke_on_reuse(
     )
     .await?;
     // AUDB-55: 持ち主が未失効の登録なら、同じトランザクションで登録も失効する。系列が失効済みでも閉じる。
-    revoke_registration_of_lineage(tx, lineage, a.now_ms, a.kinds).await?;
+    revoke_registration_of_lineage(
+        tx,
+        lineage,
+        a.now_ms,
+        a.kinds,
+        #[cfg(feature = "fault-injection")]
+        a.reuse_stop,
+    )
+    .await?;
     Ok(RefreshRotationOutcome::ReuseDetected)
 }
 
