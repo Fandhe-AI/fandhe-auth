@@ -96,9 +96,8 @@ refresh の再利用の検知（`TokenStore::rotate_refresh` の再利用の分�
 - 実装: 持ち主が登録の系列では、回転・再利用（`rotate_statements`）と系列 1 本の失効（`revoke_by_presented`）が、系列より先に登録の行を `FOR NO KEY UPDATE` でロックする（`token.rs` の `LOCK_OWNER_REGISTRATION`。結果は判定に使わない。`$n` の束縛だけ・DB の時計なし）。登録の失効（`revoke_agent_statements`）は変えていない。trait の署名・公開型は変えていない。
 - 順序: 回転・再利用は「セッション（登録の系列では 0 行）、登録、系列、refresh」。登録の失効は「登録、系列」。本人単位の失効は「セッション、登録、系列」で変えていない。
 - 試験: `crates/adapter-pg/tests/agent_lock_order_pg.rs`（Docker が要る `#[ignore]`）。登録の行を別接続が持つ間に回転・再利用が系列に触れず待つこと、登録の失効が登録を先に取ること、逆順の対照が 40P01 になること、回転・再利用・登録の失効・系列の失効の混在でデッドロックと確定しない失敗が 0 件で整合が保たれることを確かめる。試行回数・並列数は試験の値で要件の値ではない（AUDB-23）。
-- 変異の確認（手元で 1 回。リポジトリには残さない）: 登録の失効の直後の注入点を外すと `AUDB-55/reuse-injection` が「not interrupted」で落ち、戻して通ることを確かめた。変異試験として `crates/db-tests/tests/mutation/` には足さない。この段の範囲は注入の試験までで、6 点の変異の網羅は 6/6 の契約テスト一式（`TASK-622`）で扱う。
-- 実行の証拠: `cargo test -p fandhe-auth-db-tests --locked`（全結果 ok）と、`cargo test -p fandhe-auth-adapter-pg --locked --test token_contract_pg --test token_pg -- --ignored`（Docker。1 件 ok・4 件 ok、終了コード 0）を新規に実行した。`make` の各ゲート（`make lint`・`make check` 等）は未確認。
-- 注入の trait の分け方: `AgentReuseInterrupted`（再利用の経路・`AgentReuseInjection` の 9 点）は、既存の `RefreshInterruptedRotate`（回転の成立の経路・`RotateInjection` の 3 点）と操作が違う（メソッド名も別）ため分けたまま置く。再利用の経路は回転の trait の注記（「注入は回転の成立の経路だけ」）で既に分けている。
+- 変異の確認（手元。コミットしない）: 回転側の登録のロックの呼び出しを外すと、順序の試験と混在の試験が落ちた。戻して通ることを確かめた。
+- 実行の証拠: `make lint` は終了コード 0。`make it-db` で `mixed_rotate_reuse_revoke_never_deadlocks` は ok（整合の検査は登録の未失効も数える形に直した後）。`make it-db` 全体は別の試験 `concurrent_exchange_and_replay_leave_no_live_issued_tokens`（`auth_code_contract_pg.rs`）が落ち終了コード 2 で、3/6 の変更の外。`make it-db` は CI に載せない（TASK-6）ので、継続の担保は手元の実行に限り、CI への組み込みは決める人の判断に残す。
 
 ### 仮置き（決める人は利用者）
 
@@ -132,5 +131,6 @@ refresh の再利用の検知（`TokenStore::rotate_refresh` の再利用の分�
 - 契約テストの jti の印: `agent_reuse` の `TAG_AGENT` が系列の失効の試験の印と同じ値で、同じ DB で jti が重なり `AUDB-48/lineage-revoke` の準備が落ちていたため、`TAG_AGENT` を別の値に改めた。
 - 変異の確認（手元。コミットしない）: 登録の失効の直後の注入点を外すと `AUDB-55/reuse-injection` が「not interrupted」で落ちた。戻して通ることを確かめた。
 - 実行の証拠: `cargo test -p fandhe-auth-adapter-pg --test token_contract_pg --test token_pg -- --ignored` が全て ok（Docker）。`make` の各ゲートの結果は PR で報告する。
+- 注入の trait の分け方: `AgentReuseInterrupted`（再利用の経路・`AgentReuseInjection` の 9 点）は、既存の `RefreshInterruptedRotate`（回転の成立の経路・`RotateInjection` の 3 点）と操作が違う（メソッド名も別）ため分けたまま置く。再利用の経路は回転の trait の注記（「注入は回転の成立の経路だけ」）で既に分けている。
 - 5/6: 窓の実測。6/6: 契約テスト一式と `AGCR-31`・`AGCR-35`・`AGCR-37` への対応づけ。「系列だけ失効済み・登録が生きている」状態から始める注入は範囲外（2/6 のケース (e) が通常経路を見る）。
 - `AUDB-55` は検討中のままで、参照実装の合格は組込み先の合格にも確定にも数えない（ACPT-7）。ケース ID の `AUDB-55/...` と点の名前は仮称で、ADB の番号は `TASK-624` の決定の後。
