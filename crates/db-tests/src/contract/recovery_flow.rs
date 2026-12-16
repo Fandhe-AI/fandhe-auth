@@ -2,7 +2,8 @@
 //!
 //! 完了の各段の後と commit の直前で失敗を注入し、全部が元に戻ることを戻り値と読み返しで判定する。
 //! 型・trait・ケースの名前は仮称で、人の確認待ち。失敗の理由は点の名前・試行・項目名・件数だけ（SECR-23〜27）。
-//! 4/6 は失敗の後の再試行（同じ復旧セッション）と、切れた後の残りのコードでの始め直し。開始の注入は 6/6 の範囲。
+//! 4/6 は失敗の後の再試行（同じ復旧セッション）と、切れた後の残りのコードでの始め直し。
+//! 6/6 は開始の失敗の注入（`start`）・同時実行（`race`）と、一式の対応表 `SUITE`。
 //! 5/6 は旧い passkey の全削除（失効の印）と失効の通知の記録が同じトランザクションで残る・戻ること。
 //! 参照実装・偽の実装での合格は、組込み先の合格にも `AUDB-54` の確定にも数えない（ACPT-7）。
 
@@ -15,6 +16,12 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_secret::SecretString;
 use std::fmt;
 use std::future::Future;
+
+mod race;
+mod start;
+
+pub use race::race_cases;
+pub use start::{RecoveryFlowInterruptedStart, StartInjection, start_cases};
 
 /// 点ごとの試行の回数（試験の値で要件の値ではない。AUDB-23）。
 const ATTEMPTS: usize = 20;
@@ -170,6 +177,26 @@ pub fn cases<
     ]
 }
 
+/// 一式（`cases`・`start_cases`・`race_cases`）の各ケースと、対応づける行の対応表（仮称）。
+///
+/// 対応づけは試験の読みで、行の充足を主張しない。`LIFE-32`（旧い refresh・資格情報・`jti` の失効）は契約のケースに無い。
+/// `LIFE-33` は失効と通知の記録が同じトランザクションで残る部分だけで、通知の種別の一致は未決。
+pub const SUITE: [(&str, &str); 10] = [
+    ("AUDB-54/complete-control", "LIFE-31"),
+    ("AUDB-54/complete-injection", "LIFE-30"),
+    ("AUDB-54/complete-retry-same-session", "LIFE-30"),
+    ("AUDB-54/restart-after-session-expiry", "LIFE-30"),
+    (
+        "AUDB-54/credential-revocation-and-notice-same-tx",
+        "LIFE-33",
+    ),
+    ("AUDB-54/start-control", "AUDB-54"),
+    ("AUDB-54/start-injection", "LIFE-30"),
+    ("AUDB-54/race-complete-same-session", "AUDB-54"),
+    ("AUDB-54/race-complete-two-sessions", "AUDB-54"),
+    ("AUDB-54/race-start-same-code", "AUDB-54"),
+];
+
 fn id16(case: u8, sub: u8, attempt: usize, kind: u8, n: u8) -> Vec<u8> {
     let mut v = vec![case, sub, kind, n];
     v.extend_from_slice(&(attempt as u32).to_be_bytes());
@@ -277,6 +304,32 @@ impl RecoveryFlowFixture {
             self.code(code_index)?,
             session.clone(),
             expires_at_ms,
+            at_ms,
+        )?))
+    }
+
+    /// 同時実行の競争者 `k` ごとに、新しい passkey・新しいコードの ID と秘密部を変えた完了の入力。
+    /// ID が衝突して負け側が別の理由で拒否され、成功 1 件が偽の合格にならないようにする。
+    fn completion_n(
+        &self,
+        session: &SessionId,
+        at_ms: i64,
+        k: u8,
+    ) -> Option<Recorded<RecoveryCompletion>> {
+        let credential =
+            NewCredential::new(self.principal()?, CredentialId::new(self.id(0x60 + k, 0))?);
+        let codes: Vec<NewRecoveryCode> = (0..NEW_CODES as u8)
+            .map(|n| {
+                NewRecoveryCode::new(
+                    RecoveryCodeId::new(self.id(0x40 + k, n))?,
+                    runtime_secret(self.case ^ k, self.attempt, 0xB0 + n),
+                )
+            })
+            .collect::<Option<_>>()?;
+        Some(record(RecoveryCompletion::new(
+            session.clone(),
+            credential,
+            codes,
             at_ms,
         )?))
     }

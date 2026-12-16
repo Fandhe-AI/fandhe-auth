@@ -52,9 +52,9 @@ pub use principal::{PgPrincipalStore, install_principal_schema};
 pub use recovery_code::{
     PgRecoveryCodeStore, consume_recovery_code_in, install_recovery_code_schema,
 };
-#[cfg(feature = "fault-injection")]
-pub use recovery_flow::RecoveryFault;
 pub use recovery_flow::{PgRecoveryFlowStore, install_recovery_flow_schema};
+#[cfg(feature = "fault-injection")]
+pub use recovery_flow::{RecoveryFault, RecoveryStartFault};
 pub use retry::{
     AttemptError, RetryPolicy, RetryRun, TxIsolation, run_from_start, run_tx_from_start,
 };
