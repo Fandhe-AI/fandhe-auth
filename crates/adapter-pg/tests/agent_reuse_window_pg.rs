@@ -247,12 +247,18 @@ async fn run(pool: &PgPool, two_step: bool) -> Totals {
 }
 
 fn report(form: &str, t: &Totals) {
-    let mut e = t.elapsed_us.clone();
-    e.sort_unstable();
-    let p50 = e.get(e.len() / 2).copied().unwrap_or(0);
-    let max = e.last().copied().unwrap_or(0);
+    // 経過は 2 回に分けた対照だけが記録する。形 A は測っていないので 0 を出さず n/a と出す。
+    let elapsed = if t.elapsed_us.is_empty() {
+        "client_elapsed_us_p50=n/a client_elapsed_us_max=n/a".to_string()
+    } else {
+        let mut e = t.elapsed_us.clone();
+        e.sort_unstable();
+        let p50 = e[e.len() / 2];
+        let max = e[e.len() - 1];
+        format!("client_elapsed_us_p50={p50} client_elapsed_us_max={max}")
+    };
     eprintln!(
-        "agent-reuse-window form={form} trials={TRIALS} probes_before={} probes_in_window={} probes_after={} client_elapsed_us_p50={p50} client_elapsed_us_max={max}",
+        "agent-reuse-window form={form} trials={TRIALS} probes_before={} probes_in_window={} probes_after={} {elapsed}",
         t.before, t.window, t.after
     );
 }
