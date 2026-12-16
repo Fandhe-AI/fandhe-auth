@@ -351,6 +351,19 @@ fn redemption(
     (inv(), r, p)
 }
 
+/// 注入点が何文目の後か（消費 = 0、本人 = 1、…、冪等の記録 = 5、commit 直前 = 6）。
+fn n_at(at: RedeemInjection) -> usize {
+    match at {
+        RedeemInjection::AfterConsume => 0,
+        RedeemInjection::AfterPrincipal => 1,
+        RedeemInjection::AfterCredential => 2,
+        RedeemInjection::AfterContact => 3,
+        RedeemInjection::AfterRole => 4,
+        RedeemInjection::AfterAttempt => 5,
+        _ => 6,
+    }
+}
+
 #[test]
 fn each_injection_point_leaves_partial_state_on_m6_1() {
     for (n, at) in [
@@ -383,7 +396,14 @@ fn each_injection_point_leaves_partial_state_on_m6_1() {
                     assert_eq!(left.principals, 0);
                     assert_eq!(retry, Err(StoreError::Rejected(Rejection::AlreadyConsumed)));
                 } else {
-                    assert_ne!(left.principals, 0);
+                    // 各文の後に残る行を点ごとに 1 件ずつ確かめる（AUDB-53）。
+                    let upto = |k: usize| usize::from(n_at(at) >= k);
+                    assert_eq!(left.principals, upto(1));
+                    assert_eq!(left.credentials, upto(2));
+                    assert_eq!(left.contacts, upto(3));
+                    assert_eq!(left.roles, upto(4));
+                    assert_eq!(left.attempts, upto(5));
+                    assert_eq!(left.records != 0, at == RedeemInjection::BeforeCommit);
                 }
             } else {
                 assert_eq!(
