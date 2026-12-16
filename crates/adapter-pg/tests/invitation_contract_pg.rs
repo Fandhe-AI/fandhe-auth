@@ -6,7 +6,7 @@
 use fandhe_auth_adapter_pg::{InvitationFault, PgInvitationStore, install_invitation_schema};
 use fandhe_auth_core::db_contract::{
     ChangeKind, CredentialId, InvitationRedemption, InvitationStore, PresentedInvitation,
-    PrincipalId, Recorded, Rejection, StoreError,
+    PrincipalId, Recorded, RegistrationBinding, Rejection, StoreError, WebauthnStateId,
 };
 use fandhe_auth_db_tests::contract::{
     self,
@@ -436,11 +436,16 @@ async fn injection_leaves_no_partial_rows_on_postgres() {
             p.extend_from_slice(&attempt.to_be_bytes());
             let mut c = p.clone();
             c[0] = 0xC2;
+            let mut st = p.clone();
+            st[0] = 0xC3;
             let redemption = Recorded::new(
                 InvitationRedemption::new(
                     inv(&secret),
                     PrincipalId::new(p).expect("principal"),
                     CredentialId::new(c).expect("credential"),
+                    WebauthnStateId::new(st).expect("state"),
+                    RegistrationBinding::new(SecretString::new(format!("b{}", secret.expose())))
+                        .expect("binding"),
                 ),
                 ChangeKind::PrincipalCreation,
             );

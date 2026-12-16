@@ -2,14 +2,15 @@
 //!
 //! 失敗の注入（3 注入点 × 100 回）と同時消費（64 本 × 100 回）を、戻り値と読み返しで判定する。
 //! 失敗の理由は試行の番号・注入点・件数だけで、ID・招待の値を出さない（SECR-23〜27）。
-//! 連絡先・role・冪等の記録まで広げる拡張は TASK-620（AUDB-53）、複数プロセスは TASK-593。
+//! 連絡先・role・冪等の記録を含む新しい文の途中失敗の注入と変異 M6-1 の拡張は TASK-620 の 3/4（#1617）で行う（今は従来の 4 文の分断だけを見る。AUDB-53）。複数プロセスは TASK-593。
 //! 参照実装・偽の実装での合格は、組込み先の合格にも `AUDB-14` の確定にも数えない（ACPT-7）。
 
 use super::{StoreFuture, join_all};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ChangeKind, CredentialId, InvitationRedemption, InvitationStore, PresentedInvitation,
-    PresentedReinvitation, PrincipalId, Recorded, ReinvitationRedemption, Rejection, StoreError,
+    PresentedReinvitation, PrincipalId, Recorded, RegistrationBinding, ReinvitationRedemption,
+    Rejection, StoreError, WebauthnStateId,
 };
 use fandhe_auth_secret::SecretString;
 use std::future::Future;
@@ -148,12 +149,14 @@ fn id16(case: u8, sub: u8, attempt: usize, worker: usize, kind: u8) -> Vec<u8> {
 struct Ids {
     principal: PrincipalId,
     credential: CredentialId,
+    state: WebauthnStateId,
 }
 
 fn ids(case: u8, sub: u8, attempt: usize, worker: usize) -> Option<Ids> {
     Some(Ids {
         principal: PrincipalId::new(id16(case, sub, attempt, worker, 1))?,
         credential: CredentialId::new(id16(case, sub, attempt, worker, 2))?,
+        state: WebauthnStateId::new(id16(case, sub, attempt, worker, 3))?,
     })
 }
 
@@ -163,6 +166,8 @@ fn redemption(secret: &SecretString, ids: &Ids) -> Option<Recorded<InvitationRed
             invitation(secret)?,
             ids.principal.clone(),
             ids.credential.clone(),
+            ids.state.clone(),
+            RegistrationBinding::new(SecretString::new(format!("b{}", secret.expose())))?,
         ),
         ChangeKind::PrincipalCreation,
     ))
@@ -372,6 +377,7 @@ async fn create_principal<S: InvitationStore + InvitationSeed>(
     let ids = Ids {
         principal: pid(case, sub, attempt).ok_or("ids")?,
         credential: cid(case, sub, attempt, 0).ok_or("ids")?,
+        state: WebauthnStateId::new(id16(case, sub, attempt, 0, 3)).ok_or("ids")?,
     };
     let principal = ids.principal.clone();
     if store
