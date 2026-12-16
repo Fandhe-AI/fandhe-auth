@@ -7,8 +7,8 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::contract::recovery_flow::{
-    CompleteInjection, RecoveryFlowInterruptedComplete, RecoveryFlowReadBack, RecoveryFlowSeed,
-    RecoveryObservation, RecoverySeedPlan,
+    CompleteInjection, RecoveryFlowInterruptedComplete, RecoveryFlowInterruptedStart,
+    RecoveryFlowReadBack, RecoveryFlowSeed, RecoveryObservation, RecoverySeedPlan, StartInjection,
 };
 use fandhe_auth_db_tests::runner::{Report, run_cases};
 use std::collections::HashMap;
@@ -47,6 +47,16 @@ enum Mode {
     DropNotice,
     /// 失敗した完了で通知の増分だけ戻さない。
     NoticeSurvivesRollback,
+    /// 開始の失敗でコードの消費だけ戻さない。
+    StartConsumeKept,
+    /// 開始の失敗で復旧セッションの発行だけ戻さない。
+    StartSessionKept,
+    /// 開始の注入が効かず成功を返す。
+    IgnoreStartInjection,
+    /// 完了が同じ本人の別の復旧セッションを残す（論理の誤りで、並行の誤りの代わり）。
+    SiblingSessionSurvives,
+    /// 完了が復旧セッションを使用済みにしない（同上）。
+    SessionNotMarkedUsed,
 }
 
 /// 値を持たず、同じ値の比較だけに使う（秘密値を保持しない）。
@@ -105,6 +115,8 @@ impl Fake {
             return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
         };
         work.sessions.remove(pos);
+        let siblings = work.sessions.clone();
+        let original = live.sessions.clone();
         let split = self.mode == Mode::SplitCommit;
         let stop = |p: CompleteInjection| at == Some(p) && self.mode != Mode::IgnoreInjection;
         type Step = (CompleteInjection, fn(&mut Counts) -> bool);
@@ -168,6 +180,62 @@ impl Fake {
             return Err(StoreError::Unknown);
         }
         *live = work;
+        match self.mode {
+            Mode::SiblingSessionSurvives => live.sessions = siblings,
+            Mode::SessionNotMarkedUsed => live.sessions = original,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn start(
+        &self,
+        start: Recorded<RecoveryStart>,
+        at: Option<StartInjection>,
+    ) -> Result<(), StoreError> {
+        let (s, _) = start.into_parts();
+        let key = s.code().principal().as_bytes().to_vec();
+        let mut all = self.state.lock().expect("lock");
+        let c = all.entry(key).or_default();
+        let code_id = s.code().id().as_bytes().to_vec();
+        let known = c.unused_ids.contains(&code_id);
+        if !known && self.mode != Mode::ReuseConsumedCode {
+            return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+        }
+        let mut work = c.clone();
+        if known {
+            work.unused_ids.retain(|i| *i != code_id);
+            work.unused -= 1;
+            work.consumed += 1;
+        }
+        if self.mode == Mode::BurnAllCodesOnStart {
+            work.unused_ids.clear();
+            work.unused = 0;
+        }
+        let stop = |p: StartInjection| at == Some(p) && self.mode != Mode::IgnoreStartInjection;
+        let entry = (digest(s.session().expose()), s.expires_at_ms());
+        let consumed = work.clone();
+        work.records += 1;
+        work.sessions.push(entry);
+        let mut fail = |kept: Counts| {
+            match self.mode {
+                Mode::StartConsumeKept => {
+                    c.unused = kept.unused;
+                    c.unused_ids = kept.unused_ids;
+                    c.consumed = kept.consumed;
+                }
+                Mode::StartSessionKept => c.sessions.push(entry),
+                _ => {}
+            }
+            Err(StoreError::Unknown)
+        };
+        if stop(StartInjection::AfterConsume) {
+            return fail(consumed);
+        }
+        if stop(StartInjection::AfterIssueSession) || stop(StartInjection::BeforeCommit) {
+            return fail(consumed);
+        }
+        *c = work;
         Ok(())
     }
 }
@@ -177,29 +245,7 @@ impl RecoveryFlowStore for Fake {
         &self,
         start: Recorded<RecoveryStart>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        let (s, _) = start.into_parts();
-        let key = s.code().principal().as_bytes().to_vec();
-        let mut all = self.state.lock().expect("lock");
-        let c = all.entry(key).or_default();
-        let code_id = s.code().id().as_bytes().to_vec();
-        let known = c.unused_ids.contains(&code_id);
-        let r = if !known && self.mode != Mode::ReuseConsumedCode {
-            Err(StoreError::Rejected(Rejection::AlreadyConsumed))
-        } else {
-            if known {
-                c.unused_ids.retain(|i| *i != code_id);
-                c.unused -= 1;
-                c.consumed += 1;
-            }
-            if self.mode == Mode::BurnAllCodesOnStart {
-                c.unused_ids.clear();
-                c.unused = 0;
-            }
-            c.records += 1;
-            c.sessions
-                .push((digest(s.session().expose()), s.expires_at_ms()));
-            Ok(())
-        };
+        let r = self.start(start, None);
         std::future::ready(r)
     }
 
@@ -238,6 +284,16 @@ impl RecoveryFlowInterruptedComplete for Fake {
         at: CompleteInjection,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(self.complete(completion, Some(at)))
+    }
+}
+
+impl RecoveryFlowInterruptedStart for Fake {
+    fn start_recovery_interrupted(
+        &self,
+        start: Recorded<RecoveryStart>,
+        at: StartInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(self.start(start, Some(at)))
     }
 }
 
@@ -354,4 +410,113 @@ fn notice_surviving_rollback_is_detected() {
     let failed = failed_at(&r);
     assert!(failed.contains(&4), "{failed:?}");
     assert!(reason(&r, 4).contains("notice_without_revocation"));
+}
+
+fn run_table(mode: Mode, f: impl Fn() -> Vec<fandhe_auth_db_tests::runner::Case<Fake>>) -> Report {
+    block_on(run_cases("fake", || Fake::new(mode), &f()))
+}
+
+fn failed_ids(r: &Report) -> Vec<&'static str> {
+    r.outcomes
+        .iter()
+        .filter(|o| o.failure.is_some())
+        .map(|o| o.id)
+        .collect()
+}
+
+fn why(r: &Report, id: &str) -> String {
+    r.outcomes
+        .iter()
+        .find(|o| o.id == id)
+        .and_then(|o| o.failure.clone())
+        .unwrap_or_default()
+}
+
+fn start_table(mode: Mode) -> Report {
+    let r = run_table(mode, contract::recovery_flow::start_cases::<Fake>);
+    assert_eq!(r.executed(), 2, "0 件や欠けを合格と読まない（AUDB-6）");
+    r
+}
+
+fn race_table(mode: Mode) -> Report {
+    let r = run_table(mode, contract::recovery_flow::race_cases::<Fake>);
+    assert_eq!(r.executed(), 3, "0 件や欠けを合格と読まない（AUDB-6）");
+    r
+}
+
+#[test]
+fn new_tables_pass_on_correct_store() {
+    assert!(failed_ids(&start_table(Mode::Correct)).is_empty());
+    assert!(failed_ids(&race_table(Mode::Correct)).is_empty());
+}
+
+#[test]
+fn start_consume_kept_is_detected() {
+    let r = start_table(Mode::StartConsumeKept);
+    assert!(why(&r, "AUDB-54/start-injection").contains("code_consumed_without_session"));
+}
+
+#[test]
+fn start_session_kept_is_detected() {
+    let r = start_table(Mode::StartSessionKept);
+    assert!(why(&r, "AUDB-54/start-injection").contains("session_without_code_consumed"));
+}
+
+#[test]
+fn ignored_start_injection_is_detected() {
+    let r = start_table(Mode::IgnoreStartInjection);
+    assert!(why(&r, "AUDB-54/start-injection").contains("injection not effective"));
+}
+
+#[test]
+fn sibling_session_surviving_is_detected_by_the_two_session_race() {
+    let r = race_table(Mode::SiblingSessionSurvives);
+    assert!(why(&r, "AUDB-54/race-complete-two-sessions").contains("success_count"));
+}
+
+#[test]
+fn unmarked_session_is_detected_by_the_same_session_race() {
+    let r = race_table(Mode::SessionNotMarkedUsed);
+    assert!(why(&r, "AUDB-54/race-complete-same-session").contains("success_count"));
+}
+
+#[test]
+fn double_start_with_the_same_code_is_detected() {
+    let r = race_table(Mode::ReuseConsumedCode);
+    assert!(why(&r, "AUDB-54/race-start-same-code").contains("success_count"));
+}
+
+#[test]
+fn suite_runs_every_case_exactly_once_and_passes() {
+    let mut ids = Vec::new();
+    let mut failed = 0;
+    for r in [
+        run(Mode::Correct),
+        start_table(Mode::Correct),
+        race_table(Mode::Correct),
+    ] {
+        failed += r.failed();
+        ids.extend(r.outcomes.iter().map(|o| o.id));
+    }
+    let mut want: Vec<&str> = contract::recovery_flow::SUITE
+        .iter()
+        .map(|(c, _)| *c)
+        .collect();
+    ids.sort_unstable();
+    want.sort_unstable();
+    assert_eq!(ids, want, "対応表と流したケースの ID が一致する");
+    assert_eq!(failed, 0);
+}
+
+#[test]
+fn suite_detects_a_broken_store() {
+    let mut failed = 0;
+    for r in [
+        run(Mode::SplitCommit),
+        start_table(Mode::StartConsumeKept),
+        race_table(Mode::SessionNotMarkedUsed),
+    ] {
+        failed += r.failed();
+    }
+    assert!(failed > 0);
 }
