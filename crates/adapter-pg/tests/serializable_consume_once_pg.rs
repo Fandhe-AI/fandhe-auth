@@ -24,7 +24,7 @@ use fandhe_auth_adapter_pg::{
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeGrant, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, ChangeKind,
     CredentialId, DeviceRequestId, DeviceRequestState, DeviceRequestStore, InvitationRedemption,
-    InvitationStore, IssuedTokenSet, NewAuthCode, NewDeviceRequest, NewRefresh,
+    InvitationStore, IssuedTokenSet, NewAuthCode, NewDeviceRequest, NewRecoveryCode, NewRefresh,
     PresentedInvitation, PresentedRecoveryCode, PresentedRefresh, PrincipalId, Recorded,
     RecoveryCodeId, RecoveryCodeReissue, RecoveryCodeRevocation, RecoveryCodeStore, RefreshJti,
     RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome, RegistrationBinding,
@@ -617,7 +617,7 @@ impl DeviceRequestStore for DeviceStore {
     }
 }
 
-/// 値で受ける操作（取り消し・再発行）は入力を作り直せないので、再試行の包みを通さない。
+/// 再発行は部品から試行ごとに作り直して再試行の包みを通す。取り消しは同時のケースが無いので通さない。
 struct RecoveryStore {
     inner: PgRecoveryCodeStore,
     dist: Arc<RetryDistribution>,
@@ -653,8 +653,61 @@ impl RecoveryCodeStore for RecoveryStore {
         &self,
         reissue: Recorded<RecoveryCodeReissue>,
     ) -> Result<(), StoreError> {
-        self.inner.reissue_recovery_codes(reissue).await
+        let (change, records) = reissue.into_parts();
+        let kinds: Vec<ChangeKind> = records.iter().map(|r| r.kind()).collect();
+        let principal = change.principal().clone();
+        let at_ms = change.at_ms();
+        let codes: Vec<(RecoveryCodeId, SecretString)> = change
+            .codes()
+            .iter()
+            .map(|c| (c.id().clone(), c.secret().clone()))
+            .collect();
+        restart(&self.dist, "case-recovery", || {
+            let rebuilt = rebuild_reissue(&principal, &codes, at_ms, &kinds);
+            async move {
+                self.inner
+                    .reissue_recovery_codes(rebuilt.ok_or(StoreError::Unknown)?)
+                    .await
+            }
+        })
+        .await
     }
+}
+
+/// 部品から `Recorded<RecoveryCodeReissue>` を作り直す。作れなければ `None`（成功に倒さない）。
+fn rebuild_reissue(
+    principal: &PrincipalId,
+    codes: &[(RecoveryCodeId, SecretString)],
+    at_ms: i64,
+    kinds: &[ChangeKind],
+) -> Option<Recorded<RecoveryCodeReissue>> {
+    let new_codes = codes
+        .iter()
+        .map(|(id, secret)| NewRecoveryCode::new(id.clone(), secret.clone()))
+        .collect::<Option<Vec<_>>>()?;
+    let change = RecoveryCodeReissue::new(principal.clone(), new_codes, at_ms)?;
+    let (first, rest) = kinds.split_first()?;
+    let rebuilt = rest
+        .iter()
+        .fold(Recorded::new(change, *first), |r, k| r.with_kind(*k));
+    // 再構築後に id・秘密値・種類が元と一致することを確かめる。ずれたら `None`（成功に倒さない）。
+    let (re_change, re_records) = rebuilt.into_parts();
+    let same_codes = re_change.codes().len() == codes.len()
+        && re_change
+            .codes()
+            .iter()
+            .zip(codes)
+            .all(|(c, (id, secret))| c.id() == id && c.secret().expose() == secret.expose());
+    let same_kinds = re_records.len() == kinds.len()
+        && re_records.iter().zip(kinds).all(|(r, k)| r.kind() == *k);
+    if !(same_codes && same_kinds) {
+        return None;
+    }
+    let (first, rest) = kinds.split_first()?;
+    Some(
+        rest.iter()
+            .fold(Recorded::new(re_change, *first), |r, k| r.with_kind(*k)),
+    )
 }
 
 // ---------------------------------------------------------------- 試験
@@ -737,7 +790,7 @@ async fn audb29_serializable_consume_once_exactly_one() {
     );
 }
 
-/// 契約のケース表を SERIALIZABLE のプールで流す。ケースの入力は値で受ける操作があるため、再試行の包みは通さない。
+/// 契約のケース表を SERIALIZABLE のプールで流す。再発行は部品から作り直して再試行の包みを通す。
 /// 読み返し・注入の trait が要る表は 8/8 で扱う。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
