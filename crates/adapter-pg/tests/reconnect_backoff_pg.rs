@@ -1,10 +1,11 @@
 //! `53300`（接続数の上限）の間隔を空けた再接続の注入の試験（TASK-605 6/8。AUDB-29・AUDB-31・AUDB-32）。
 //! Docker が要るので `#[ignore]`。参照実装での合格で、組込み先の合格にも AUDB-29・AUDB-31・AUDB-32 の確定にも数えない（ACPT-7）。
 //!
-//! 注入: 超ユーザーでないロールに `CONNECTION LIMIT 1` を付け、枠を持つ接続を開いたまま 2 本目を張って起こす。
+//! 注入: 試験ごとに起動する DB の接続の枠（`max_connections`）を、同じ利用者の接続で埋めてから 1 本だけ空け、
+//! 枠を持つ接続を開いたまま 2 本目を張って起こす。ロールを作らないので、SQL 本文に実行時の値を埋め込まない（AUDB-43）。
 //! プールは `53300` を隠すので、プールを使わず接続を直に作る。注入できなかった回は不合格にする（AUDB-6）。
 //! 値（総数・間隔・倍率・上限・回数）は試験の値で、要件の値ではない（AUDB-23）。
-//! SQLSTATE の文字列は外へ出さず `bool` だけ持つ。ロールのパスワードは実行のたびに作る（SECR-23）。
+//! SQLSTATE の文字列は外へ出さず `bool` だけ持つ（SECR-23）。
 
 use std::cell::Cell;
 use std::time::Duration;
@@ -16,7 +17,6 @@ use fandhe_auth_adapter_pg::{
 use fandhe_auth_core::db_contract::{Rejection, StoreError};
 use fandhe_auth_db_tests::contract::consume_once::{ConsumeAttempt, classify_state};
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
-use fandhe_auth_secret::SecretString;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::{Connection, PgConnection, PgPool};
 
@@ -30,6 +30,9 @@ const STUCK_FIRST_MS: u64 = 2;
 const GROWTH: u32 = 2;
 const MAX_MS: u64 = 40;
 const STUCK_MAX_MS: u64 = 5;
+const POOL_SIZE: u32 = 4;
+/// 枠を埋める接続の数の上限（試験の DB の `max_connections` の既定を十分に超える値）。
+const FILL_LIMIT: usize = 1000;
 
 type Outcome = Result<Option<()>, StoreError>;
 
@@ -78,33 +81,6 @@ async fn consume_body(c: &mut PgConnection, id: &[u8]) -> Result<(), AttemptErro
     r.map(|_| ()).ok_or_else(reject)
 }
 
-const CREATE_ROLE_SQL: &str = "DO $$ BEGIN \
-    EXECUTE format('CREATE ROLE %I LOGIN NOSUPERUSER CONNECTION LIMIT 1 PASSWORD %L', \
-        current_setting('rc.role'), current_setting('rc.pw')); \
-    EXECUTE format('GRANT SELECT, UPDATE ON webauthn_states TO %I', current_setting('rc.role')); \
-    END $$";
-
-const DROP_ROLE_SQL: &str = "DO $$ BEGIN \
-    EXECUTE format('REVOKE ALL ON webauthn_states FROM %I', current_setting('rc.role')); \
-    EXECUTE format('DROP ROLE %I', current_setting('rc.role')); \
-    END $$";
-
-async fn set_role_params(c: &mut PgConnection, role: &str, pw: &str) {
-    sqlx::query("SELECT set_config('rc.role', $1, false), set_config('rc.pw', $2, false)")
-        .bind(role)
-        .bind(pw)
-        .execute(&mut *c)
-        .await
-        .expect("set_config");
-}
-
-async fn clear_role_params(c: &mut PgConnection) {
-    sqlx::query("SELECT set_config('rc.role', '', false), set_config('rc.pw', '', false)")
-        .execute(&mut *c)
-        .await
-        .expect("clear_config");
-}
-
 async fn insert_state(pool: &PgPool, id: &[u8]) {
     sqlx::query(
         "INSERT INTO webauthn_states (state_id, expires_at_ms, payload) VALUES ($1, $2, $3)",
@@ -123,6 +99,31 @@ async fn is_consumed(pool: &PgPool, id: &[u8]) -> bool {
         .fetch_one(pool)
         .await
         .expect("consumed")
+}
+
+/// プールの接続を全て同時に取り、開いた状態でプールへ返す。
+async fn warm_pool(pool: &PgPool) {
+    let mut held = Vec::new();
+    for _ in 0..POOL_SIZE {
+        held.push(pool.acquire().await.expect("warm pool"));
+    }
+    drop(held);
+    assert_eq!(pool.size(), POOL_SIZE, "pool must hold all its connections");
+}
+
+/// `53300` が返るまで接続を開いて保つ。`53300` 以外の失敗と、上限までに `53300` が出ない形は不合格にする（AUDB-6）。
+async fn fill_slots(opts: &PgConnectOptions) -> Vec<PgConnection> {
+    let mut held = Vec::new();
+    while held.len() < FILL_LIMIT {
+        match PgConnection::connect_with(opts).await {
+            Ok(c) => held.push(c),
+            Err(e) => {
+                assert!(has_code(&e, "53300"), "filling slots failed without 53300");
+                return held;
+            }
+        }
+    }
+    panic!("53300 did not occur while filling slots");
 }
 
 /// 前の接続の終了が反映されるまで、枠が空くのを待って枠を持つ接続を開く。
@@ -310,8 +311,12 @@ async fn audb31_audb32_connection_limit_reconnect_injection() {
         .port(ep.port)
         .database(&ep.dbname)
         .ssl_mode(PgSslMode::Require);
+    // 枠を埋めた後もプールが接続を張り直さないよう、先に全部を開いて保つ。
     let pool = PgPoolOptions::new()
-        .max_connections(4)
+        .min_connections(POOL_SIZE)
+        .max_connections(POOL_SIZE)
+        .idle_timeout(None)
+        .max_lifetime(None)
         .connect_with(
             base.clone()
                 .username(&ep.user)
@@ -320,18 +325,12 @@ async fn audb31_audb32_connection_limit_reconnect_injection() {
         .await
         .expect("connect");
     install_webauthn_state_schema(&pool).await.expect("schema");
+    warm_pool(&pool).await;
 
-    // ロール名とパスワードは SQL に埋め込まず、set_config の束縛で渡して静的な DO ブロックが
-    // format の %I・%L で組み立てる（AUDB-43）。値は実行のたびに作る。
-    let role = format!("rc_{}", &common::rand_secret()[..16]);
-    let pw = SecretString::new(common::rand_secret());
-    let mut admin = pool.acquire().await.expect("acquire");
-    set_role_params(&mut admin, &role, pw.expose()).await;
-    sqlx::query(CREATE_ROLE_SQL)
-        .execute(&mut *admin)
-        .await
-        .expect("role");
-    let lim = base.username(&role).password(pw.expose());
+    // 枠を埋める。最後の 1 本が `53300` で失敗したら、埋めた接続を 1 本だけ閉じて枠を 1 つ空ける。
+    let lim = base.username(&ep.user).password(ep.password.expose());
+    let mut fillers = fill_slots(&lim).await;
+    let _ = fillers.pop().expect("at least one filler").close().await;
 
     for round in 0..ROUNDS {
         r1(&pool, &lim, round).await;
@@ -339,12 +338,9 @@ async fn audb31_audb32_connection_limit_reconnect_injection() {
         r3(&pool, &lim, round).await;
     }
 
-    // ロールの接続が全て終わるのを待ってから消す。
-    let _ = open_holder(&lim).await.close().await;
-    sqlx::query(DROP_ROLE_SQL)
-        .execute(&mut *admin)
-        .await
-        .expect("drop role");
-    clear_role_params(&mut admin).await;
+    for c in fillers {
+        let _ = c.close().await;
+    }
+    pool.close().await;
     drop(running);
 }
