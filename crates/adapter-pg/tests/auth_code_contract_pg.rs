@@ -418,6 +418,10 @@ async fn other_client_exchange_issues_nothing() {
     .await;
     // 0 件を合格と読まない（AUDB-6）。
     assert_eq!((report.executed(), report.failed()), (2, 0));
+    contract::grant_suite::assert_table_matches(
+        "auth_code::binding_mismatch_cases",
+        report.outcomes.iter().map(|o| o.id).collect(),
+    );
 
     // 直列は対象と対照で 200、競合は 100。どのコードも消費済みになる。
     let total: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_codes")
@@ -466,6 +470,10 @@ async fn grant_values_round_trip_through_exchange() {
     .await;
     // 0 件を合格と読まない（AUDB-6）。
     assert_eq!((report.executed(), report.failed()), (1, 0));
+    contract::grant_suite::assert_table_matches(
+        "auth_code::grant_reflection_cases",
+        report.outcomes.iter().map(|o| o.id).collect(),
+    );
 
     // 1 試行に 2 コード。全て消費済みで、発行物は 200 件とも有効。不一致の印は 0 件。
     let total: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_codes")

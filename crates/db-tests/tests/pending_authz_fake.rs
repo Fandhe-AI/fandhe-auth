@@ -172,3 +172,14 @@ fn dropped_nonce_is_detected() {
     let r = run(|| Fake::new(Flaw::DropsNonce));
     assert!(r.failed() >= 1);
 }
+
+#[test]
+fn suite_ids_match_the_grant_suite_table() {
+    // TASK-609 8/8: 流したケースの ID が一式の対応表と過不足なく一致する（AUDB-48）。
+    let r = run(|| Fake::new(Flaw::Good));
+    assert_eq!(r.failed(), 0);
+    contract::grant_suite::assert_table_matches(
+        "pending_authz::cases",
+        r.outcomes.iter().map(|o| o.id).collect(),
+    );
+}

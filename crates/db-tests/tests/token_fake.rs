@@ -434,3 +434,14 @@ fn store_that_changes_rows_on_a_rejected_revocation_fails_the_lineage_case() {
 fn store_that_does_not_revoke_the_lineage_fails_the_lineage_case() {
     assert_eq!(failed(&run_lineage(Mode::LineageNoRevoke)), vec![0]);
 }
+
+#[test]
+fn suite_ids_match_the_grant_suite_table() {
+    // TASK-609 8/8: 流したケースの ID が一式の対応表と過不足なく一致する（AUDB-48）。
+    let r = run_lineage(Mode::Correct);
+    assert_eq!(r.failed(), 0);
+    contract::grant_suite::assert_table_matches(
+        "token::lineage_revocation_cases",
+        r.outcomes.iter().map(|o| o.id).collect(),
+    );
+}
