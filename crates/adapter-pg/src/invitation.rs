@@ -138,6 +138,14 @@ pub enum InvitationFault {
     AfterConsume,
     /// 本人の作成（文 2）の後。
     AfterPrincipal,
+    /// 最初の credential の登録（文 3）の後。
+    AfterCredential,
+    /// 連絡先（文 4。招待に連絡先が無くても通る）の後。
+    AfterContact,
+    /// role（文 5）の後。
+    AfterRole,
+    /// 冪等の記録（文 6）の後。
+    AfterAttempt,
     /// 記録まで全部を書いた後、commit の直前。
     BeforeCommit,
 }
@@ -587,6 +595,8 @@ async fn redeem_statements(
         .map_err(|e| classify_sqlx(&e))?
         .rows_affected();
     expect_one(n)?;
+    #[cfg(feature = "fault-injection")]
+    inject(a, InvitationFault::AfterCredential)?;
 
     // 文 4: 連絡先（招待に結び付いていれば）。重なれば一意違反で全体を巻き戻す（AUDB-53）。
     // IDLK-26 は未決。招待に連絡先が無ければ、今は連絡先の無い本人を作る。
@@ -601,6 +611,8 @@ async fn redeem_statements(
             .rows_affected();
         expect_one(n)?;
     }
+    #[cfg(feature = "fault-injection")]
+    inject(a, InvitationFault::AfterContact)?;
 
     // 文 5: role。member に固定し、呼び出し側は選べない（LIFE-10）。
     let role = principal::role_name(PrincipalRole::Member).ok_or(StoreError::Unknown)?;
@@ -613,6 +625,8 @@ async fn redeem_statements(
         .map_err(|e| classify_sqlx(&e))?
         .rows_affected();
     expect_one(n)?;
+    #[cfg(feature = "fault-injection")]
+    inject(a, InvitationFault::AfterRole)?;
 
     // 文 6: 冪等の記録。同じ `state` が既にあれば一意違反で全体を巻き戻す（AUDB-53・LIFE-11）。
     let n = sqlx::query(INSERT_ATTEMPT)
@@ -627,6 +641,8 @@ async fn redeem_statements(
         .map_err(|e| classify_sqlx(&e))?
         .rows_affected();
     expect_one(n)?;
+    #[cfg(feature = "fault-injection")]
+    inject(a, InvitationFault::AfterAttempt)?;
 
     // 文 7: 記録。
     for kind in a.kinds {
