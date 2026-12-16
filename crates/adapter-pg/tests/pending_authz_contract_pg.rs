@@ -39,6 +39,10 @@ async fn pending_authz_contract_passes_and_stores_only_key_hash() {
     .await;
     // 0 件を合格と読まない（AUDB-6）。
     assert_eq!((report.executed(), report.failed()), (5, 0));
+    contract::grant_suite::assert_table_matches(
+        "pending_authz::cases",
+        report.outcomes.iter().map(|o| o.id).collect(),
+    );
 
     // 平文の鍵の列を持たない: 鍵の列は SHA-256 の 32 バイトだけ（SECR-1・SECR-34）。
     let bad: i64 = sqlx::query_scalar(

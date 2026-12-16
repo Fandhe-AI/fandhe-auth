@@ -15,6 +15,7 @@ pub mod credential;
 pub mod device_request;
 pub mod expiry_boundary;
 pub mod external;
+pub mod grant_suite;
 pub mod invitation;
 pub mod issuance;
 mod pause;

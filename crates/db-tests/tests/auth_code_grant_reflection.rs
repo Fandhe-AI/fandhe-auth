@@ -263,3 +263,14 @@ fn failure_reasons_do_not_contain_secret_parts() {
         }
     }
 }
+
+#[test]
+fn suite_ids_match_the_grant_suite_table() {
+    // TASK-609 8/8: 流したケースの ID が一式の対応表と過不足なく一致する（AUDB-48）。
+    let r = run(|| Fake::new(Mode::Correct));
+    assert_eq!(r.failed(), 0);
+    contract::grant_suite::assert_table_matches(
+        "auth_code::grant_reflection_cases",
+        r.outcomes.iter().map(|o| o.id).collect(),
+    );
+}

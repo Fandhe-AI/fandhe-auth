@@ -1091,3 +1091,45 @@ fn revocation_notice_table_has_two_cases_and_unknown_is_a_failure() {
     let (report, calls) = run(contract::revocation::notice::notice_cases());
     assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
 }
+
+#[test]
+fn grant_suite_covers_exactly_the_five_tables() {
+    // TASK-609 8/8: 5 つの表の ID の和集合が対応表と過不足なく一致し、重複が無い（AUDB-48・AUDB-6）。
+    let mut ids: Vec<&str> = Vec::new();
+    ids.extend(
+        contract::auth_code::binding_mismatch_cases::<Unit>()
+            .iter()
+            .map(|c| c.id),
+    );
+    ids.extend(
+        contract::auth_code::grant_reflection_cases::<Unit>()
+            .iter()
+            .map(|c| c.id),
+    );
+    ids.extend(
+        contract::token::lineage_revocation_cases::<Unit>()
+            .iter()
+            .map(|c| c.id),
+    );
+    ids.extend(
+        contract::token::session_validity::session_validity_cases::<Unit>()
+            .iter()
+            .map(|c| c.id),
+    );
+    ids.extend(
+        contract::pending_authz::cases::<Unit>()
+            .iter()
+            .map(|c| c.id),
+    );
+    ids.sort_unstable();
+    let mut want: Vec<&str> = contract::grant_suite::SUITE
+        .iter()
+        .map(|(id, _, _)| *id)
+        .collect();
+    want.sort_unstable();
+    assert_eq!(ids, want);
+    assert!(ids.windows(2).all(|w| w[0] != w[1]), "duplicate case id");
+    for table in contract::grant_suite::TABLES {
+        assert!(!contract::grant_suite::ids_of(table).is_empty(), "{table}");
+    }
+}

@@ -382,6 +382,10 @@ async fn rotation_contract_cases_pass() {
     )
     .await;
     assert_eq!((report.executed(), report.failed()), (1, 0));
+    contract::grant_suite::assert_table_matches(
+        "token::lineage_revocation_cases",
+        report.outcomes.iter().map(|o| o.id).collect(),
+    );
 
     // 失効・期限切れのセッションの回転の拒否（TASK-609 7/8。AUDB-48）。
     // 失効したセッション数の増分が 100（ケース [0] の試行数）であることも、同じ DB を他の表と共有するので前後の差で見る。
@@ -401,6 +405,10 @@ async fn rotation_contract_cases_pass() {
     )
     .await;
     assert_eq!((report.executed(), report.failed()), (2, 0));
+    contract::grant_suite::assert_table_matches(
+        "token::session_validity::session_validity_cases",
+        report.outcomes.iter().map(|o| o.id).collect(),
+    );
     assert_eq!(revoked_sessions().await - before, 100);
 
     pool.close().await;
