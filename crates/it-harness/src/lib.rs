@@ -16,7 +16,7 @@
 //!
 //! 実行の記録（版・構成・日時）は [`record`]、障害注入の種類と記録の形式は [`fault`]（TASK-13。インスタンスの停止は Unix 限定）、
 //! 2 サービスの SSO の構成は [`sso`]（TASK-662。発行者の実体は `TASK-716` まで未起動）。
-//! 追記専用の保存先への転送の差し替え口は [`transfer`]（TASK-482。AAUD-11）。
+//! 追記専用の保存先への転送の差し替え口と本体は [`transfer`]（TASK-482。AAUD-11）。
 //! 使い方と構成の下書きは `docs/harness/integration.md`、手順どおりのサンプルは `tests/sample.rs`。
 
 #![forbid(unsafe_code)]

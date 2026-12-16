@@ -1,7 +1,7 @@
 //! 追記専用の保存先への転送の差し替え口（TASK-482 2/8。AAUD-11）。試験専用で、本番のビルドには入らない。
 //!
 //! 役割: 転送元（[`TransferSource`]）と追記専用の保存先（[`AppendOnlySink`]）の 2 つの口を std だけで定める。
-//! 記録の中身は不透明なバイト列で、本体の型には依存しない。呼び出し元は 3/8 以降の転送の本体と試験。
+//! 記録の中身は不透明なバイト列で、本体の型には依存しない。転送の本体は [`pump`]（3/8）。
 //!
 //! 安全: 保存先の型に更新・削除・切り詰めの口を置かない。誤り・`Debug` に中身を載せない（SECR-11・SECR-23・AAUD-30）。
 //! 環境変数・設定ファイル・feature で切り替える経路を作らない（DPOL-30〜32）。
@@ -11,6 +11,7 @@ use std::fmt;
 use std::num::NonZeroUsize;
 
 pub mod memory;
+pub mod pump;
 
 /// 転送元での位置を表す連番。比較だけに使う（jti・本人 ID ではない）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -110,6 +111,8 @@ pub struct AppendOutcome {
 /// 読むだけの転送元の口。転送元の記録は消さず、印も付けない（AAUD-9）。
 pub trait TransferSource: Send {
     /// `after` より大きい位置のものを、位置の昇順で最大 `limit` 件返す。
+    ///
+    /// 返した最大の位置以下の記録を後から返さない（安定した前置き）。転送の本体はこれに頼り、保存先の最大の位置から再開する。
     fn read_after(
         &mut self,
         after: Option<TransferSeq>,
