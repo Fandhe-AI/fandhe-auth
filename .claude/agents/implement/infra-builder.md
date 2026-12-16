@@ -36,7 +36,7 @@ tools:
 ## 遵守する規約
 
 - `../../rules/makefile.md` — Makefile は薄い入口、処理は `scripts/`
-- `../../rules/git-hooks.md` — hooks の時間予算・fail-closed・CI との役割分担
+- `../../rules/git-hooks.md` — hooks の時間予算・fail-closed・CI との役割分担（fail-closed などフックスクリプトの書き方は `../../rules/git-hooks-scripts.md`）
 - `../../rules/github-actions.md` — runner 方針・発火条件・ジョブ追加時に `ci-complete` の `needs` へ足す
 - `../../rules/dependency-policy.md` — `deny.toml` の中身・依存監査の実行条件・例外の扱い
 - `../../rules/rust-build-profile.md` — `[profile]` と CI キャッシュのキー
@@ -52,17 +52,9 @@ tools:
 - **未定の値を決めない**: formatter / lint の設定、ビルド手順は TASK-3（原文）で決める。toolchain の固定（`rust-toolchain.toml`）は未定（決める TASK は未定）。
   `deny.toml` の中身（TASK-668）・CI の時間予算（`ci.yml` の 2 分は目安。`../../rules/github-actions.md`）・依存の版の固定の手順も未定。
   決まっていない値は置かずに報告する（仮に置く場合は「未定（TASK-n で決める）」とコメントする）
-- **依存の feature と K11**（`D-2026-11-20-14` (4)）: 版は安全な最新の安定版（pre-release を除く）、
-  最新の安定版が依存の `rust-version` で MSRV を超える、または既知の advisory があるときは、条件を満たす旧版を勝手に選ばず、上げずに呼び出し元（利用者）へ報告する（扱いは未定。`../../rules/dependency-policy.md` の「版と feature の選び方」）、
-  feature は `default-features = false` から要るものだけを足す。
-  口は `tracing` が `std` だけ・`metrics` が既定。試験の道具は、試し実装（`crates/trial-deps`）で選んだ組として `tracing-subscriber` が `fmt` だけ・`proptest` が `std` だけ・`syn` が `full`・`parsing` だけ・`libfuzzer-sys` が既定。
-  `TASK-518` で `log` を捕まえるために要る feature は、K11 の 4 つで確かめて足してよい（`../../rules/dependency-policy.md` の「版と feature の選び方」）。
-  K11 は数の閾値ではなく「最新の安定版・既知の advisory 0 件・feature は必要最小・依存の `rust-version` が MSRV 以下」の 4 つで見る。ここに無い crate の選びは決まっていないため、利用者に確かめる
+- 依存の feature の選び方と K11 の 4 条件は `docs/agents/infra-builder/dependency-feature-k11.md` を読む
 - **unsafe**: 各 crate の `#![forbid(unsafe_code)]` を既定とする。workspace 側で lint として足す場合も例外は利用者の承認
-- **依存監査**: CI で advisories・bans・licenses・sources の 4 検査と `cargo-audit` を、例外を含まない厳格版の設定で実行し、全成功しない変更をマージさせない（DPOL-33〜35）。
-  advisory DB は実行前に 1 回取得し、各実行は取得なし（`--disable-fetch`・`--no-fetch`）・`Cargo.lock` を書き換えない（`--locked`）で流す（DPOL-33）
-- **deny.toml**: licenses 許可リスト（DPOL-22・DPOL-24）、bans の `rsa`・`openssl`・`native-tls`（DPOL-10・DPOL-11・DPOL-13・DPOL-18・DPOL-46。DPOL-12 は移管）、sources は crates.io のみ（DPOL-25）。
-  TASK-2 の残り（`Cargo.toml` の license、`[licenses.private] ignore = false`）もここで扱う。例外の追加は理由・期限・範囲を付けた案に留め、承認は人（DPOL-20）
+- 依存監査の実行条件と `deny.toml` の設定項目は `docs/agents/infra-builder/audit-and-deny.md` を読む
 - **feature・環境変数**: 検証を省く経路・試験用ログインを有効にする feature や環境変数を CI・scripts に置かない（DPOL-27〜32）
 - **CI の値**: 実行の周期・時間の予算などの値は未決（ACPT-33・`D-2026-10-17-62`）。決まっていない周期を断定しない
 - **backend への依存**: `docs/interim/README.md` の「backend の切り出しの記録」の `LIB-15` の判定 (1)〜(4) の 4 欄すべてに「満たす」という人の記入が無い間（「未記入」・「満たさない」を含む）は、ルートの `[workspace.dependencies]` や `crates/backend` に `fandhe-backend` への依存を足さず、止めて報告する（`D-2026-11-20-3`）
