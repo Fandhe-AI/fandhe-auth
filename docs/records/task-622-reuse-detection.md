@@ -130,7 +130,7 @@ refresh の再利用の検知（`TokenStore::rotate_refresh` の再利用の分�
 - `partial_state`: 完全に未変更か完全に確定した状態だけが `None`。ほかは `lineage_only`（登録が未失効で有効な refresh が減った）・`registration_only`（登録が失効し有効が残る）・`notice_missing`（失効したのに通知が足りない）・`other`。自己試験で、`None` が 2 状態だけで分類が当たることを確かめた（空振りでない。`AUDB-6`）。
 - 契約テストの jti の印: `agent_reuse` の `TAG_AGENT` が系列の失効の試験の印と同じ値で、同じ DB で jti が重なり `AUDB-48/lineage-revoke` の準備が落ちていたため、`TAG_AGENT` を別の値に改めた。
 - 変異の確認（手元。コミットしない）: 登録の失効の直後の注入点を外すと `AUDB-55/reuse-injection` が「not interrupted」で落ちた。戻して通ることを確かめた。
-- 実行の証拠: `cargo test -p fandhe-auth-adapter-pg --test token_contract_pg --test token_pg -- --ignored` が全て ok（Docker）。`make` の各ゲートの結果は PR で報告する。
+- 実行の証拠: `cargo test -p fandhe-auth-adapter-pg --test token_contract_pg --test token_pg -- --ignored`（Docker）を実行。`token_contract_pg` は 1 passed、`token_pg` は 4 passed、failed 0（終了コード 0）。`make lint`・`make test`・`make check` を新規に実行し、いずれも終了コード 0。
 - 注入の trait の分け方: `AgentReuseInterrupted`（再利用の経路・`AgentReuseInjection` の 9 点）は、既存の `RefreshInterruptedRotate`（回転の成立の経路・`RotateInjection` の 3 点）と操作が違う（メソッド名も別）ため分けたまま置く。再利用の経路は回転の trait の注記（「注入は回転の成立の経路だけ」）で既に分けている。
 - 5/6: 窓の実測。6/6: 契約テスト一式と `AGCR-31`・`AGCR-35`・`AGCR-37` への対応づけ。「系列だけ失効済み・登録が生きている」状態から始める注入は範囲外（2/6 のケース (e) が通常経路を見る）。
 - `AUDB-55` は検討中のままで、参照実装の合格は組込み先の合格にも確定にも数えない（ACPT-7）。ケース ID の `AUDB-55/...` と点の名前は仮称で、ADB の番号は `TASK-624` の決定の後。
