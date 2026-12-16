@@ -1,4 +1,4 @@
-//! 同時交換と再提示（TASK-589 5/8。AUDB-10）、セッションの失効後と書き込み直前の失効（6/8。AUDB-11）、別クライアントの提示（TASK-609 5/8。AUDB-48）の契約ケースを
+//! 同時交換と再提示（TASK-589 5/8。AUDB-10）、セッションの失効後と書き込み直前の失効（6/8。AUDB-11）、別クライアントの提示（TASK-609 5/8。AUDB-48）と交換の戻り値の反映（6/8。AUDB-48）の契約ケースを
 //! PostgreSQL 参照実装に流す（ADB-3）。Docker が要るので `#[ignore]`。
 //! 途中失敗の注入（TASK-619 3/4。AUDB-52）は `fault-injection` feature 限定の口で流し、行を数えて「発行だけ」「記録だけ」の孤児が無いことも確かめる。
 //! 参照実装での合格で、組込み先の実装の合格・`AUDB-10`・`AUDB-11`・`AUDB-48`・`OPRV-32` の確定の範囲の拡大に数えない（ACPT-7）。
@@ -438,6 +438,54 @@ async fn other_client_exchange_issues_nothing() {
         (100..=issued).contains(&live),
         "live={live} issued={issued}"
     );
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn grant_values_round_trip_through_exchange() {
+    let (running, pool) = start().await;
+
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::auth_code::grant_reflection_cases(),
+    )
+    .await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (1, 0));
+
+    // 1 試行に 2 コード。全て消費済みで、発行物は 200 件とも有効。不一致の印は 0 件。
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_codes")
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(total, 200);
+    let consumed: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_codes WHERE consumed = TRUE")
+        .fetch_one(&pool)
+        .await
+        .expect("consumed count");
+    assert_eq!(consumed, 200);
+    let mismatched: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM auth_codes WHERE binding_mismatch = TRUE")
+            .fetch_one(&pool)
+            .await
+            .expect("mismatch count");
+    assert_eq!(mismatched, 0);
+    let issued: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_code_issued_tokens")
+        .fetch_one(&pool)
+        .await
+        .expect("issued count");
+    assert_eq!(issued, 200);
+    let live: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM auth_code_issued_tokens WHERE revoked_at_ms IS NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("live count");
+    assert_eq!(live, 200);
 
     pool.close().await;
     running.stop().expect("stops");
