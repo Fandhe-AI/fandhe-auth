@@ -262,3 +262,7 @@ enum TransferMode {
 
 - 8/8: 出力のファイルへの書き出しと 6/8 の出力との併記、PG の転送元での計測、`TASK-29` への受け渡し。このファイルが 30 KB を超えるなら主題で分ける。
 - `TASK-483`: 実際の復元の後に転送元が保存先の `last_seq` 以下の位置を使い回すと、`transfer_pass` は保存先の位置から再開するため黙って飛ばすか `Conflict` になりうる（未検証）。測るのは復元後・新しい commit の前に限る。
+
+## 8/8（#1613）2 方式の試行と TASK-29 への受け渡し
+
+2 方式の試行の入口 `crates/it-harness/src/transfer/trial.rs`、メモリの試験 `transfer_trial.rs`、PostgreSQL の試験 `issuance_transfer_modes_pg.rs`（Docker 必須）を足した。測定記録と `TASK-29` への受け渡しは、このファイルの予算（30 KB）を守るため `docs/records/task-482-transfer-trial.md` に置く。方式は選ばない（`TASK-29`）。
