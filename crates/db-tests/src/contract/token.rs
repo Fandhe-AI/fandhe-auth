@@ -3,6 +3,7 @@
 //! 判定は戻り値と、試験専用の読み返し（`RefreshReuseReadBack`。契約の操作ではない）で行う。不合格の理由は段の名前だけで、値・jti を出さない（SECR-23〜27）。
 //! 再利用で登録も同じ単位で失効する表は [`agent_reuse`]（AUDB-55。TASK-622 2/6）。
 //! 同じ refresh の同時の提示の枠は [`concurrent`]（AUDB-19。TASK-595 1/8）。
+//! 失効・期限切れのセッションが持ち主の系列の回転の拒否は [`session_validity`]（AUDB-48。TASK-609 7/8）。
 
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
@@ -14,6 +15,7 @@ use std::future::Future;
 
 pub mod agent_reuse;
 pub mod concurrent;
+pub mod session_validity;
 
 /// 回転のケースごとの jti の印。同じ表を使うケースどうしで衝突させない。
 const TAG_ROTATE: u8 = 0xC1;
@@ -126,7 +128,7 @@ pub fn reuse_cases<S: TokenStore + RefreshSeed + RefreshReuseReadBack>() -> Vec<
 }
 
 /// 系列の失効の契約のケース表（TASK-609 4/8。AUDB-48・OPRV-53）。[0] 系列 1 本の失効の口（仮置き）。0 件を合格と読まない（AUDB-6）。
-/// 失効したセッションに属する系列の回転の拒否は 7/8 の担当で、ここでは確かめない。
+/// 失効・期限切れのセッションに属する系列の回転の拒否は [`session_validity::session_validity_cases`]（7/8）で確かめ、ここでは確かめない。
 pub fn lineage_revocation_cases<S: TokenStore + RefreshSeed + RefreshReuseReadBack>() -> Vec<Case<S>>
 {
     vec![Case {
