@@ -36,7 +36,7 @@ tools:
 ### Step 1: 前提を確かめる
 
 `Cargo.lock` の有無を確かめる。無いときは監査を流さず「前提なし（`Cargo.lock` は TASK-3 の雛形）」と報告して止まる。
-cargo-deny・cargo-audit の結果は、どの設定が読まれたかを確かめる手順が決まるまで（TASK-668・TASK-679）、すべて参考結果とする。DPOL-18・DPOL-20・DPOL-21・DPOL-22・DPOL-24・DPOL-25・DPOL-33・DPOL-34 の判定は未評価とする。`deny.toml` の有無にかかわらず、報告の結果は参考結果・未評価と書く（有無の確認の手順と設定の確かめ方は TASK-668 で決める）。読まれ得る設定ファイルの名前は未確認の例として、`deny.toml`・`.deny.toml`・`.cargo/deny.toml`・`audit.toml` がある（確かめ方は決めていない。親ディレクトリの設定を探すかも未確認）。暫定の報告の対象はルートの `Cargo.lock` だけで、`crates/trial-deps/fuzz/Cargo.lock` は未実施と記録する。その結果を DPOL-34 の合格として扱わない（`../../rules/dependency-policy.md` の暫定の手順と同じ扱い）。
+設定の確かめ方・暫定の報告の対象・参考結果の扱いの補足は `docs/agents/dependency-auditor/reference-result-notes.md` を読む
 `cargo deny` / `cargo audit` が未導入なら、その旨を報告して止まる（導入はしない）。
 本番のビルドで有効にする feature を呼び出し元から受け取り、`PROD_FEATURES`（`<crate>/<feature>` のカンマ区切り）と
 `SERVER_FEATURES`（本体の workspace のうち、サーバー側のビルドに入る crate の feature だけ。`--workspace` と併用するため `<crate>/<feature>` のカンマ区切りで渡す。`fandhe-auth-server` は組込み先の担当で本体の workspace に無い）に置く。受け取れなければ空（既定の feature だけ）で流し、その旨を報告に書く。
@@ -45,19 +45,7 @@ cargo-deny・cargo-audit の結果は、どの設定が読まれたかを確か�
 
 ### Step 2: advisory DB を 1 回だけ取得する（DPOL-33）
 
-```bash
-cargo deny fetch
-```
-
-```bash
-scripts/check-audit-config.sh fetch   # 取得を兼ねる先行実行の前の段（CARGO_HOME は未設定か空。非 0 なら流さない）
-cargo-audit audit --file Cargo.lock   # cargo の alias で覆われないよう直接起動する
-```
-
-2 つ目は cargo-audit の DB の取得を兼ねる（QP-2 の手順）ため、DPOL-33 の取得と監査の分離を満たさない暫定の手順である（正式な手順と記録の様式は TASK-679。`../../rules/dependency-policy.md` の「依存を足す・更新するときの確認手順」と同じ）。
-取得はこの 1 回だけで、以後の実行は全て取得なしで流す。報告には「暫定の手順で、DPOL-34 の合格ではない」と書く。
-取得の失敗を記録する（DPOL-33）。`cargo deny fetch` は、非 0 で終わったとき、または出力に DB の取得の誤りがあるときに取得の失敗とする（終了コード 0 でも失敗し得るため、出力も読む）。報告の「実行の条件」に cargo-deny の DB の取得の失敗と書き、`advisories` の行は「実行失敗」と書く（手元に残った DB で流した結果を「検出なし」に集計しない）。`cargo-audit audit --file Cargo.lock` は取得と監査を兼ね、advisory の検出でも非 0 で終わるため、終了コードだけで取得の失敗と読まない。出力に DB の取得の誤りがあるとき、または取得の誤りか検出かを出力から読み分けられないときに取得の失敗とし、報告の「実行の条件」に cargo-audit の DB の取得の失敗と書き、`cargo-audit` の行を「実行失敗」と書く。非 0 の終了は、cargo-deny では取得の失敗の記録に使い、cargo-audit では出力と合わせて読む。どちらの道具でも、終了コード 0 や失敗の表示が無いことは取得の成功や DB の版の根拠にしない（次の段落）。
-DPOL-33 は Should で、使った DB の commit と取得日の両方の記録を求めるが、今は記録していない。取得日も DB の版も「未記録（TASK-679 で決める）」と書く。取得の開始ログ（`Fetching advisory database from` 等）・終了コード・DB の HEAD・取得元との照合（`ls-remote` 等）は、どれも取得や DB の版の根拠にしない。記録の手順は TASK-679 で決める。
+advisory DB の取得の手順・取得失敗の記録・取得日と版の書き方は `docs/agents/dependency-auditor/advisory-fetch.md` を読む
 
 ### Step 3: 4 検査と cargo-audit を取得なしで流す（DPOL-33・DPOL-34）
 
@@ -87,43 +75,11 @@ scripts/check-audit-config.sh no-fetch
 cargo-audit audit --no-fetch --file Cargo.lock   # cargo の alias で覆われないよう直接起動する
 ```
 
-`--locked` は `Cargo.lock` を書き換えない指定（DPOL-33）。cargo-audit には `--locked` が無いため、QP-2 の記録どおり `--file` で `Cargo.lock` を渡し、
-流し終えたら書き換えが無いことを確かめる。
-
-```bash
-git diff --exit-code Cargo.lock
-```
+cargo-audit 後の `Cargo.lock` 書き換え確認は `docs/agents/dependency-auditor/cargo-audit-locked-check.md` を読む
 
 ### Step 4: 禁止・制限のある crate を逆引きする
 
-```bash
-cargo tree --locked --workspace -e normal,build --target all --features "$PROD_FEATURES" -i rsa
-```
-
-```bash
-cargo tree --locked --workspace -e normal,build --target all --features "$PROD_FEATURES" -i openssl
-```
-
-```bash
-cargo tree --locked --workspace -e normal,build --target all --features "$PROD_FEATURES" -i native-tls
-```
-
-```bash
-cargo tree --locked --workspace -e normal,build --target all --features "$PROD_FEATURES" -i reqwest
-```
-
-```bash
-cargo tree --locked --workspace --exclude fandhe-auth-webauthn-wasm -e normal,build --target all --features "$SERVER_FEATURES" -i web-sys
-```
-
-`web-sys` は、持てる 1 crate（段階 2 のブラウザ側 WebAuthn モジュール `fandhe-auth-webauthn-wasm`）を `--exclude` で除いた workspace 全体で調べる（DPOL-40）。サーバー側の crate の選定を判断に任せない。`--exclude` の crate が workspace に無い（段階 2 の前）と cargo が誤りで止まる場合は、`--exclude` を外して同じコマンドを流す（除く対象が無いので全 crate が対象になる）。それでも `web-sys` が出たら検出ありとして書く。組込み先の本番バイナリのビルドでの確認は組込み先の担当で、この Agent は扱わない。
-
-一致が無いときの出力は 2 通りある。(1) 対象が `Cargo.lock` に無いと `did not match any packages` の誤りで非 0 終了する。(2) 対象が `Cargo.lock` にあっても本番のグラフ（`-e normal,build`）に無いと、終了コード 0 で `nothing to print` を出す。終了コードだけで読まず、出力の文言で読む。「一致なし（absent）」と読むのは、(1) は stderr を取得でき、指定した `-i` の対象についての `did not match any packages` の診断だけのとき、(2) は終了コード 0 で、`nothing to print` の他に木の出力が無いとき。(2) を実行失敗と書かない。別の誤り・別の対象への診断・stderr 不明は「実行失敗」と書き、「検出なし」に集計しない。`--exclude` 等で絞り込んだ結果の 0 件は「filtered」と書き、absent と混ぜない（`../../rules/dependency-policy.md` と同じ）。
-`openssl` は逆依存の根が webauthn-rs 系だけかを見る（DPOL-10・DPOL-11・DPOL-13。DPOL-12 は移管）。`rsa` は本番依存（RP 向け crate を含む）で 0 件か（DPOL-18・DPOL-21 は未評価。両方とも逆引きだけでは満たさない）、
-`native-tls` は 0 件か（DPOL-46）、`reqwest` は本体の依存で 0 件か（HOST-7・HOST-9。`D-2026-11-20-4`（根拠は HOST-7 の期待欄）で HTTP クライアントの具象 crate は本体の依存に持たない。検討中・〔提案〕）、`web-sys` はサーバー側のビルドに入る crate で 0 件か（DPOL-40）を見る。`-e normal,build` は build-dependencies を含め、dev-dependencies を除く（`-e normal` だけでは build-dependencies が抜ける）。
-試験だけの依存は呼び出し元が求めたときに `-e dev` で別に見る。
-機械の検査は `reqwest` の名前だけで、他の具象 crate（`hyper` の client・`ureq` 等）はレビューで見る（名前の一覧は TASK-668 まで無い）。検査する名前の一覧は未定（TASK-668 で決める。`deny.toml` の bans へ足すかは利用者が決める）。
-（→ 2026-12-12: 本体の 4 crate（`core`・`secret`・`db-tests`・`client`）の本番の依存には、`scripts/check-lib-deps.sh`（`make lib-deps`。`make lint` の末尾からも呼ぶ）が `reqwest`・`ureq`・`isahc`・`surf` の 4 名と `web-sys` も見る（完全一致の 5 行。`D-2026-12-12-1` の (3)(c)・`D-2026-12-12-3`・`D-2026-12-12-4`）。上の「`reqwest` の名前だけ」は workspace 全体の逆引きの機械の検査の話で、そのまま残る。上の文は記録した時点のもので、書き換えない）
+逆引きのコマンド・出力の読み方（absent・filtered）・各 crate の見方・日付付きの追記は `docs/agents/dependency-auditor/reverse-lookup.md` を読む
 
 ### Step 5: 照合する
 
