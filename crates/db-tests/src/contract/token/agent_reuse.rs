@@ -11,7 +11,7 @@ use fandhe_auth_core::db_contract::{
 };
 use std::future::Future;
 
-const TAG_AGENT: u8 = 0xC8;
+const TAG_AGENT: u8 = 0xCA;
 const CLIENT: &[u8] = b"agent-reuse-client";
 
 /// 試験の準備専用（仮称・人の確認待ち）。契約の操作ではない。既定の実装は置かない（HOST-23）。

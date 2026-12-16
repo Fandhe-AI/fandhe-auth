@@ -1,14 +1,19 @@
 //! refresh の回転の契約ケースを PostgreSQL 参照実装に流す（TASK-594 2/6。AUDB-17）。Docker が要るので `#[ignore]`。
 //! 参照実装での合格で、組込み先の実装の合格・`AUDB-17` の確定に数えない（ACPT-7）。契約ケースは戻り値と読み返しを見る。失敗の注入と連鎖は 3/6（#779）、再利用の検知は 5/6（#781）。
 
-use fandhe_auth_adapter_pg::{PgRevocationStore, PgTokenStore, RefreshFault, install_token_schema};
+use fandhe_auth_adapter_pg::{
+    PgRevocationStore, PgSessionStore, PgTokenStore, RefreshFault, install_token_schema,
+};
 use fandhe_auth_core::db_contract::{
     AgentRegistrationId, NewRefresh, PrincipalId, Recorded, RefreshJti, RefreshRotation,
-    RefreshRotationOutcome, StoreError, TokenStore,
+    RefreshRotationOutcome, SessionId, SessionOriginRevocation, SessionRevocation, SessionStore,
+    StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::{
     self,
+    session::SessionExpirySeed,
     token::agent_reuse::{AgentLineageSeed, AgentReuseEffects, AgentReuseReadBack},
+    token::session_validity::SessionOwnedRefreshSeed,
     token::{
         RefreshInterruptedRotate, RefreshReuseEffects, RefreshReuseReadBack, RefreshSeed,
         RotateInjection,
@@ -24,6 +29,7 @@ use std::future::Future;
 struct Store {
     inner: PgTokenStore,
     revocation: PgRevocationStore,
+    sessions: PgSessionStore,
     pool: PgPool,
 }
 
@@ -32,8 +38,97 @@ impl Store {
         Self {
             inner: PgTokenStore::new(pool.clone()),
             revocation: PgRevocationStore::new(pool.clone()),
+            sessions: PgSessionStore::new(pool.clone()),
             pool: pool.clone(),
         }
+    }
+}
+
+impl SessionExpirySeed for Store {
+    fn seed_session_with_expiry(
+        &self,
+        id: &SessionId,
+        created_at_ms: i64,
+        auth_time_ms: i64,
+        expires_at_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (id, c, a, e) = (id.clone(), created_at_ms, auth_time_ms, expires_at_ms);
+        let sessions = &self.sessions;
+        async move { sessions.seed_session(&id, c, a, e).await }
+    }
+}
+
+impl SessionOwnedRefreshSeed for Store {
+    fn seed_session_refresh(
+        &self,
+        session: &SessionId,
+        first: &NewRefresh,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocation.seed_session_lineage(session, first)
+    }
+}
+
+/// セッションの失効だけを参照実装へ委譲する。他の操作はこの試験で使わない。
+impl SessionStore for Store {
+    fn authenticate_session(
+        &self,
+        presented: &fandhe_auth_core::db_contract::PresentedSession,
+        now_ms: i64,
+    ) -> impl Future<
+        Output = Result<Option<fandhe_auth_core::db_contract::AuthenticatedSession>, StoreError>,
+    > + Send {
+        self.sessions.authenticate_session(presented, now_ms)
+    }
+    fn list_principal_sessions(
+        &self,
+        _: &PrincipalId,
+        _: Option<&SessionId>,
+        _: i64,
+    ) -> impl Future<
+        Output = Result<Vec<fandhe_auth_core::db_contract::PrincipalSessionSummary>, StoreError>,
+    > + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn touch_session(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.sessions.touch_session(id, now_ms)
+    }
+    fn revoke_session(
+        &self,
+        revocation: Recorded<SessionRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.sessions.revoke_session(revocation)
+    }
+    fn revoke_sessions_by_connection(
+        &self,
+        revocation: Recorded<SessionOriginRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.sessions.revoke_sessions_by_connection(revocation)
+    }
+    fn record_session_reauthentication(
+        &self,
+        reauthentication: Recorded<fandhe_auth_core::db_contract::SessionReauthentication>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.sessions
+            .record_session_reauthentication(reauthentication)
+    }
+    fn session_authentication(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+    ) -> impl Future<
+        Output = Result<Option<fandhe_auth_core::db_contract::SessionAuthentication>, StoreError>,
+    > + Send {
+        self.sessions.session_authentication(id, now_ms)
+    }
+    fn assign_session_scope(
+        &self,
+        assignment: Recorded<fandhe_auth_core::db_contract::SessionScopeAssignment>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.sessions.assign_session_scope(assignment)
     }
 }
 
@@ -287,6 +382,26 @@ async fn rotation_contract_cases_pass() {
     )
     .await;
     assert_eq!((report.executed(), report.failed()), (1, 0));
+
+    // 失効・期限切れのセッションの回転の拒否（TASK-609 7/8。AUDB-48）。
+    // 失効したセッション数の増分が 100（ケース [0] の試行数）であることも、同じ DB を他の表と共有するので前後の差で見る。
+    let revoked_sessions = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM auth_sessions WHERE revoked_at_ms IS NOT NULL",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("count")
+    };
+    let before = revoked_sessions().await;
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::token::session_validity::session_validity_cases(),
+    )
+    .await;
+    assert_eq!((report.executed(), report.failed()), (2, 0));
+    assert_eq!(revoked_sessions().await - before, 100);
 
     pool.close().await;
     running.stop().expect("stops");
