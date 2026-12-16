@@ -50,19 +50,10 @@ const REPLAY_POINTS: [&str; 4] = [
     "record_after",
 ];
 
-/// 実行時に作る疑似の秘密部（SECR-26・SECR-27）。ソースに値を置かない。暗号用の乱数ではない（試験専用）。
+/// 試行番号から決定的に作る固定長の識別文字列（SECR-26・SECR-27）。ソースに値を置かない。
+/// 秘密性は不要（試験専用の使い捨ての DB で、再現できる方がよい）。乱数・自前の hasher は使わない（DPOL-4）。
 fn runtime_secret(point: usize, trial: u8, salt: u64) -> String {
-    use std::collections::hash_map::RandomState;
-    use std::hash::{BuildHasher, Hasher};
-    let part = |s: u64| {
-        let mut h = RandomState::new().build_hasher();
-        h.write_usize(point);
-        h.write_u8(trial);
-        h.write_u64(salt);
-        h.write_u64(s);
-        h.finish()
-    };
-    format!("{:016x}{:016x}", part(1), part(2))
+    format!("{point:08x}{trial:08x}{salt:016x}")
 }
 
 struct Seeded {

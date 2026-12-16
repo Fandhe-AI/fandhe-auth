@@ -312,7 +312,7 @@ async fn concurrent_exchange_and_replay_leave_no_live_issued_tokens() {
         &contract::auth_code::cases(),
     )
     .await;
-    // 0 件を合格と読まない（AUDB-6）。cases() は [0] 同時交換・[1] 再提示・[2] 種別の不備（ADB-3）の 3 件。
+    // 0 件を合格と読まない（AUDB-6）。cases() は [0] 同時交換・[1] 再提示・[2] 記録の種別の不備（ADB-3・AUDB-52。main の `auth_code::cases` が既に 3 件持つ。期待を緩めたのではなく表に合わせた）の 3 件。
     assert_eq!((report.executed(), report.failed()), (3, 0));
 
     let total: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_codes")
@@ -338,7 +338,8 @@ async fn concurrent_exchange_and_replay_leave_no_live_issued_tokens() {
     .fetch_one(&pool)
     .await
     .expect("live count");
-    // 失効していないのは、記録の種別の不備のケースで最後に成功した 100 件だけ。
+    // 失効していないのは、記録の種別の不備のケース（ADB-3・AUDB-52）で、最後の正しい交換が成功した 100 件の発行物だけ。
+    // 成功した交換の発行物は失効させない（失効するのは再提示・不備の拒否の経路）。孤児ではない。
     assert_eq!(live, 100);
 
     pool.close().await;
