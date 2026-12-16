@@ -148,6 +148,13 @@ pub fn respond_after_transfer<T>(
                 match reached(&*sink, target) {
                     Ok(true) => {
                         stats.elapsed = clock.elapsed();
+                        // 到達確認中に上限を超えたときも成功を返さない（fail-closed）。
+                        if stats.elapsed > policy.wait_limit().get() {
+                            return Err(AwaitError {
+                                kind: AwaitErrorKind::TimedOut(last_transient),
+                                stats,
+                            });
+                        }
                         return Ok((issued, stats));
                     }
                     Ok(false) => {}

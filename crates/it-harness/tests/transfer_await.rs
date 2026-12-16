@@ -280,6 +280,32 @@ fn aaud11_await_does_not_succeed_after_limit_passed() {
     assert!(matches!(err.kind, AwaitErrorKind::TimedOut(_)));
 }
 
+/// 先頭の到達確認で届いていても、その確認中に上限を超えたら成功を返さない。
+#[test]
+fn aaud11_await_does_not_succeed_when_limit_passed_during_initial_check() {
+    struct LateClock;
+    impl WaitClock for LateClock {
+        fn elapsed(&mut self) -> Duration {
+            Duration::from_millis(100)
+        }
+        fn pause(&mut self, _: Duration) {}
+    }
+    let mut src = MemoryTransferSource::new();
+    fill(&mut src, 1, 2);
+    let mut sink = MemoryAppendOnlySink::new();
+    transfer_pass(&mut src, &mut sink, nz(10), nz(10)).unwrap();
+    let err = respond_after_transfer(
+        &mode(30, 10),
+        "issued",
+        TransferSeq(2),
+        &mut src,
+        &mut sink,
+        &mut LateClock,
+    )
+    .unwrap_err();
+    assert!(matches!(err.kind, AwaitErrorKind::TimedOut(_)));
+}
+
 #[test]
 fn aaud11_await_stops_immediately_on_permanent_errors() {
     let mut src = MemoryTransferSource::new();
