@@ -110,3 +110,27 @@ refresh の再利用の検知（`TokenStore::rotate_refresh` の再利用の分�
 - 5/6: 窓の実測。交換が無いので窓に commit した交換の件数は未検証。
 - 6/6: 契約テスト一式、`AGCR-31`・`AGCR-35`・`AGCR-37` への対応づけ、失効の理由の欄。
 - デッドロック 0 件は参照実装・この試験の試行回数での観測で、`AUDB-55`・`AGCR-31`・`AGCR-35`・`AGCR-37` は検討中のまま。
+
+## 4/6 の実装（各段の後の失敗注入）
+
+`fault-injection` feature（既定で無効）の `ReuseFault` に登録の失効の段の 6 点を足し、再利用の 1 操作の全 9 点に失敗を注入できるようにした。止めた誤りは必ず rollback して `Unknown` で返す。新しい 6 点は再利用で登録も失効する場合だけ当たり、`revoke_refresh_lineage_interrupted`（系列 1 本の失効）では当たらない。既定の build の公開面・SQL・trait の署名は変えていない。
+
+| 点（契約側 / 参照実装側） | 位置（`revoke_registration_of_lineage` の文の後） |
+| --- | --- |
+| `AfterRegistrationRevoke` | 登録の失効の 1 行の後 |
+| `AfterSiblingLineages` | 他の系列の失効の印の後、jti の記録の前 |
+| `AfterSiblingRecords` | 他の系列の jti の記録の後、変更記録の前 |
+| `AfterChangeRecord` | 変更記録の後、outbox の前 |
+| `AfterRegistrationNotice` | outbox の後、宛先の結び付けの前 |
+| `BeforeCommit` | 全部を書いた後、commit の直前 |
+
+既存 3 点（系列の失効・jti の記録・系列の通知の後）は登録の失効より前にある。
+
+- 役割分担: 契約テスト `token::agent_reuse::injection::agent_reuse_injection_cases`（`AUDB-55/reuse-injection`。点ごとに 100 回。登録・主の系列・同じ登録の別の系列を置く）は、注入つきの再提示が `Unknown` だけを合格にし、読み返しが注入前と同じで、注入なしの再提示で確定し、2 回目で通知が増えないことを見る。`adapter-pg/tests/token_pg.rs` は PG 固有の全表の比較（refresh の 3 表・登録・変更記録・通知の結び付け）を点ごとに 1 回行う。
+- `partial_state`: 完全に未変更か完全に確定した状態だけが `None`。ほかは `lineage_only`（登録が未失効で有効な refresh が減った）・`registration_only`（登録が失効し有効が残る）・`notice_missing`（失効したのに通知が足りない）・`other`。自己試験で、`None` が 2 状態だけで分類が当たることを確かめた（空振りでない。`AUDB-6`）。
+- 契約テストの jti の印: `agent_reuse` の `TAG_AGENT` が系列の失効の試験の印と同じ値で、同じ DB で jti が重なり `AUDB-48/lineage-revoke` の準備が落ちていたため、`TAG_AGENT` を別の値に改めた。
+- 変異の確認（手元。コミットしない）: 登録の失効の直後の注入点を外すと `AUDB-55/reuse-injection` が「not interrupted」で落ちた。戻して通ることを確かめた。
+- 実行の証拠: `cargo test -p fandhe-auth-adapter-pg --test token_contract_pg --test token_pg -- --ignored`（Docker）を実行。`token_contract_pg` は 1 passed、`token_pg` は 4 passed、failed 0（終了コード 0）。`make lint`・`make test`・`make check` を新規に実行し、いずれも終了コード 0。
+- 注入の trait の分け方: `AgentReuseInterrupted`（再利用の経路・`AgentReuseInjection` の 9 点）は、既存の `RefreshInterruptedRotate`（回転の成立の経路・`RotateInjection` の 3 点）と操作が違う（メソッド名も別）ため分けたまま置く。再利用の経路は回転の trait の注記（「注入は回転の成立の経路だけ」）で既に分けている。
+- 5/6: 窓の実測。6/6: 契約テスト一式と `AGCR-31`・`AGCR-35`・`AGCR-37` への対応づけ。「系列だけ失効済み・登録が生きている」状態から始める注入は範囲外（2/6 のケース (e) が通常経路を見る）。
+- `AUDB-55` は検討中のままで、参照実装の合格は組込み先の合格にも確定にも数えない（ACPT-7）。ケース ID の `AUDB-55/...` と点の名前は仮称で、ADB の番号は `TASK-624` の決定の後。

@@ -11,6 +11,9 @@ use fandhe_auth_core::db_contract::{
 };
 use std::future::Future;
 
+pub mod injection;
+
+/// 系列の失効の印（`token.rs` の `TAG_LINEAGE`）と同じ DB で jti が重ならない値。
 const TAG_AGENT: u8 = 0xCA;
 const CLIENT: &[u8] = b"agent-reuse-client";
 
