@@ -93,7 +93,7 @@ impl AuthCodeStore for Unit {
         _code: &AuthCodeValue,
         _presented: &AuthCodeBinding,
         _now_ms: i64,
-        _issued: &IssuedTokenSet,
+        _issued: Recorded<&IssuedTokenSet>,
     ) -> impl std::future::Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
@@ -103,6 +103,12 @@ impl TokenStore for Unit {
         &self,
         _: Recorded<RefreshRotation>,
     ) -> impl std::future::Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn revoke_refresh_lineage(
+        &self,
+        _: Recorded<RefreshLineageRevocation>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
@@ -418,6 +424,23 @@ impl ExternalStore for Unit {
     }
 }
 
+impl RecoveryFlowStore for Unit {
+    fn start_recovery(
+        &self,
+        _: fandhe_auth_core::db_contract::Recorded<fandhe_auth_core::db_contract::RecoveryStart>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn complete_recovery(
+        &self,
+        _: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::RecoveryCompletion,
+        >,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
 impl PendingAuthzStore for Unit {
     fn hold_pending_authz(
         &self,
@@ -466,7 +489,8 @@ fn assert_all<
         + RateLimitStore
         + IssuanceStore
         + ExternalStore
-        + PendingAuthzStore,
+        + PendingAuthzStore
+        + RecoveryFlowStore,
 >() {
 }
 

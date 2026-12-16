@@ -145,6 +145,11 @@ const REVOKE_OTHER_SESSIONS: &str = "UPDATE auth_sessions s SET revoked_at_ms = 
     FROM session_principals p \
     WHERE p.session_row_id = s.row_id AND p.principal_id = $1 AND s.revoked_at_ms IS NULL \
     AND ($3::bytea IS NULL OR s.session_id_sha256 <> $3::bytea) RETURNING s.row_id";
+/// 系列の持ち主の登録の失効（AUDB-55）。持ち主が登録で未失効のときだけ 1 行。読んでから書かない（AUDB-2）。
+const REVOKE_AGENT_OF_LINEAGE: &str = "UPDATE agent_registrations a SET revoked_at_ms = $2 \
+    FROM refresh_lineage_owners o \
+    WHERE o.lineage_id = $1 AND o.agent_registration_id = a.registration_id AND a.revoked_at_ms IS NULL \
+    RETURNING a.registration_id, a.client_id";
 const REVOKE_AGENT: &str = "UPDATE agent_registrations SET revoked_at_ms = $2 \
     WHERE registration_id = $1 AND revoked_at_ms IS NULL RETURNING client_id";
 
@@ -576,7 +581,7 @@ pub(crate) fn new_id() -> Result<Vec<u8>, StoreError> {
 }
 
 /// 記録の種別名を全部写す。未知か 0 件なら `None`（HOST-11・HOST-12。DB に触れず失敗にする）。
-fn kinds_of(records: &[ChangeRecord]) -> Option<Vec<&'static str>> {
+pub(crate) fn kinds_of(records: &[ChangeRecord]) -> Option<Vec<&'static str>> {
     if records.is_empty() {
         return None;
     }
@@ -586,7 +591,7 @@ fn kinds_of(records: &[ChangeRecord]) -> Option<Vec<&'static str>> {
         .collect()
 }
 
-type Tx = Transaction<'static, Postgres>;
+pub(crate) type Tx = Transaction<'static, Postgres>;
 
 /// 試験専用の失敗の注入点（仮称）。`fault-injection` feature（既定で無効）の build だけに現れ、
 /// 既定の build の公開面にも本番の操作経路にも入らない。この feature は検証を外さず、止めた誤りは
@@ -1004,6 +1009,16 @@ async fn revoke_principal_statements(
     record_and_notify(tx, "principal", kinds, at_ms, &revoked, stop).await
 }
 
+/// 本人の全セッション・登録・系列の失効と通知の記録を、呼び出し側のトランザクションの中で行う。自分では commit しない（TASK-621）。
+pub(crate) async fn revoke_principal_in(
+    tx: &mut Tx,
+    principal: &[u8],
+    at_ms: i64,
+    kinds: &[&'static str],
+) -> Result<(), StoreError> {
+    revoke_principal_statements(tx, principal, at_ms, kinds, Default::default()).await
+}
+
 struct PrincipalSessionsArgs<'a> {
     principal: &'a [u8],
     keep: Option<&'a [u8]>,
@@ -1116,9 +1131,59 @@ async fn revoke_agent_statements(
     record_and_notify(tx, "agent_registration", kinds, at_ms, &revoked, stop).await
 }
 
+/// 再利用で失効した系列の持ち主が未失効の登録なら、同じトランザクションで登録・他の系列・記録・通知を書く（AUDB-55）。
+/// 持ち主が登録でない系列・失効済みの登録では何も書かない。commit・rollback は呼び出し側。
+/// - 前提: 呼び出し側が系列の失効を済ませている
+/// - エラー: 記録の種別に `revocation` が無いのに登録を失効させる場合は `Unknown`（HOST-11・HOST-12）
+pub(crate) async fn revoke_registration_of_lineage(
+    tx: &mut Tx,
+    lineage: i64,
+    at_ms: i64,
+    kinds: &[&'static str],
+) -> Result<(), StoreError> {
+    let rows: Vec<(Vec<u8>, Vec<u8>)> = sqlx::query_as(REVOKE_AGENT_OF_LINEAGE)
+        .bind(lineage)
+        .bind(at_ms)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|e| classify_revoke_sqlx(&e))?;
+    let (id, client) = match rows.len() {
+        0 => return Ok(()),
+        1 => rows.into_iter().next().ok_or(StoreError::Unknown)?,
+        _ => return Err(StoreError::Unknown),
+    };
+    if !kinds.contains(&"revocation") {
+        return Err(StoreError::Unknown);
+    }
+    let stop = Stop::default();
+    let lineages = revoke_agent_lineages(tx, &id, at_ms, stop).await?;
+    let revoked = Revoked {
+        sessions: Vec::new(),
+        agents: vec![(id, client)],
+        lineages,
+    };
+    record_and_notify(
+        tx,
+        "agent_registration",
+        &["revocation"],
+        at_ms,
+        &revoked,
+        stop,
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_of_lineage_statement_binds_and_uses_no_db_clock() {
+        let q = REVOKE_AGENT_OF_LINEAGE;
+        assert!(!q.to_lowercase().contains("now()"));
+        assert!(q.contains("a.revoked_at_ms IS NULL") && q.contains("o.lineage_id = $1"));
+        assert!(q.contains("$2") && q.contains("RETURNING"));
+    }
 
     #[test]
     fn duplicate_on_own_constraints_is_already_registered() {

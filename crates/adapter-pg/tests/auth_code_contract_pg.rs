@@ -1,6 +1,6 @@
-//! 同時交換と再提示（TASK-589 5/8。AUDB-10）、セッションの失効後と書き込み直前の失効（6/8。AUDB-11）の契約ケースを
+//! 同時交換と再提示（TASK-589 5/8。AUDB-10）、セッションの失効後と書き込み直前の失効（6/8。AUDB-11）、別クライアントの提示（TASK-609 5/8。AUDB-48）の契約ケースを
 //! PostgreSQL 参照実装に流す（ADB-3）。Docker が要るので `#[ignore]`。
-//! 参照実装での合格で、組込み先の実装の合格・`AUDB-10`・`AUDB-11` の確定の範囲の拡大に数えない（ACPT-7）。
+//! 参照実装での合格で、組込み先の実装の合格・`AUDB-10`・`AUDB-11`・`AUDB-48`・`OPRV-32` の確定の範囲の拡大に数えない（ACPT-7）。
 //! 契約ケースは戻り値と試験専用の読み出しだけを見る。行数の確認はここだけが持つ。
 
 use fandhe_auth_adapter_pg::{
@@ -52,7 +52,7 @@ impl AuthCodeStore for Store {
         code: &AuthCodeValue,
         presented: &AuthCodeBinding,
         now_ms: i64,
-        issued: &IssuedTokenSet,
+        issued: Recorded<&IssuedTokenSet>,
     ) -> impl Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
         self.codes
             .exchange_auth_code(code, presented, now_ms, issued)
@@ -163,7 +163,7 @@ impl AuthCodePausedExchange for Store {
         code: &AuthCodeValue,
         presented: &AuthCodeBinding,
         now_ms: i64,
-        issued: &IssuedTokenSet,
+        issued: Recorded<&IssuedTokenSet>,
         pause: &ExchangePause,
     ) -> impl Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
         let hash = sha256(code.secret().expose());
@@ -332,6 +332,54 @@ async fn revoked_or_paused_session_exchange_issues_nothing() {
             .await
             .expect("revoked count");
     assert_eq!(revoked, 200);
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn other_client_exchange_issues_nothing() {
+    let (running, pool) = start().await;
+
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::auth_code::binding_mismatch_cases(),
+    )
+    .await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (2, 0));
+
+    // 直列は対象と対照で 200、競合は 100。どのコードも消費済みになる。
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_codes")
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(total, 300);
+    let unconsumed: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM auth_codes WHERE consumed = FALSE")
+            .fetch_one(&pool)
+            .await
+            .expect("unconsumed count");
+    assert_eq!(unconsumed, 0);
+    // 発行物は、対照の 100 件と、競合で持ち主が先に着いた試行の分（0〜100 件）だけ。
+    let issued: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_code_issued_tokens")
+        .fetch_one(&pool)
+        .await
+        .expect("issued count");
+    assert!((100..=200).contains(&issued), "issued={issued}");
+    let live: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM auth_code_issued_tokens WHERE revoked_at_ms IS NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("live count");
+    // 競合で持ち主が勝った後の提示は再利用として失効させるので、有効な分は対照の 100 件以上・発行物以下。
+    assert!(
+        (100..=issued).contains(&live),
+        "live={live} issued={issued}"
+    );
 
     pool.close().await;
     running.stop().expect("stops");

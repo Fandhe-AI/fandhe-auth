@@ -2,8 +2,8 @@
 //! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。正式な変異（M3-x）は `tests/mutation/auth_code_m3.rs`。
 
 use fandhe_auth_core::db_contract::{
-    AuthCodeBinding, AuthCodeGrant, AuthCodeStore, AuthCodeValue, IssuedTokenSet, NewAuthCode,
-    Rejection, SessionId, StoreError,
+    AuthCodeBinding, AuthCodeGrant, AuthCodeStore, AuthCodeValue, ChangeKind, IssuedTokenSet,
+    NewAuthCode, Recorded, Rejection, SessionId, StoreError,
 };
 use fandhe_auth_db_tests::contract::{
     self,
@@ -46,6 +46,8 @@ enum Mode {
     LoserRetryable,
     /// 発行が成否不明。
     IssueUnknown,
+    /// 記録の種別を検査しない。
+    IgnoreKinds,
 }
 
 struct Entry {
@@ -108,8 +110,17 @@ impl AuthCodeStore for Fake {
         code: &AuthCodeValue,
         presented: &AuthCodeBinding,
         _now_ms: i64,
-        _issued: &IssuedTokenSet,
+        issued: Recorded<&IssuedTokenSet>,
     ) -> impl Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
+        let (_, records) = issued.into_parts();
+        let kinds_ok = records.iter().any(|r| r.kind() == ChangeKind::Issuance)
+            && records.iter().any(|r| r.kind() == ChangeKind::Revocation)
+            && records
+                .iter()
+                .all(|r| matches!(r.kind(), ChangeKind::Issuance | ChangeKind::Revocation));
+        if !kinds_ok && self.mode != Mode::IgnoreKinds {
+            return std::future::ready(Err(StoreError::Unknown));
+        }
         let mut entries = self.entries.lock().expect("lock");
         let r = match entries
             .iter_mut()
@@ -174,23 +185,24 @@ impl AuthCodeIssuedReadBack for Fake {
 #[test]
 fn correct_store_passes_both_cases() {
     let r = run(|| Fake::new(Mode::Correct));
-    assert_eq!((r.executed(), r.failed()), (2, 0));
+    assert_eq!((r.executed(), r.failed()), (3, 0));
 }
 
 #[test]
 fn broken_stores_fail() {
     // (壊し方, 不合格になるケースの番号)
-    let table: [(Mode, &[usize]); 6] = [
+    let table: [(Mode, &[usize]); 7] = [
         (Mode::ExchangeTwice, &[0, 1]),
         (Mode::NoRevoke, &[0, 1]),
         (Mode::StoreReplay, &[1]),
         (Mode::ReadEmpty, &[1]),
         (Mode::LoserRetryable, &[0]),
-        (Mode::IssueUnknown, &[0, 1]),
+        (Mode::IssueUnknown, &[0, 1, 2]),
+        (Mode::IgnoreKinds, &[2]),
     ];
     for (mode, want) in table {
         let r = run(|| Fake::new(mode));
-        assert_eq!(r.executed(), 2);
+        assert_eq!(r.executed(), 3);
         for i in want {
             assert!(r.outcomes[*i].failure.is_some(), "case {i}");
         }

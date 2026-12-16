@@ -452,7 +452,94 @@ async fn reuse_injection_leaves_no_partial_rows_on_postgres() {
                 .collect();
             assert_eq!(revoked.len(), 1, "{at:?} attempt {n}: revoked lineages");
             assert_eq!(revoked, targeted, "{at:?} attempt {n}: notice lineage");
+            // 失効した jti の記録は、系列の保存済みの jti と集合で一致し、重複が無い（AUDB-18。TASK-595 4/8）。
+            let lineage = revoked[0];
+            let stored: Vec<Vec<u8>> = after
+                .0
+                .iter()
+                .filter(|t| t.2 == lineage)
+                .map(|t| t.1.clone())
+                .collect();
+            let recorded: Vec<Vec<u8>> = sqlx::query_scalar(concat!(
+                "SELECT jti FROM refresh_change_records ",
+                "WHERE lineage_id = $1 AND kind = 'revocation' ORDER BY jti"
+            ))
+            .bind(lineage)
+            .fetch_all(&pool)
+            .await
+            .expect("revocation records");
+            let mut stored = stored;
+            stored.sort();
+            assert!(
+                recorded == stored,
+                "{at:?} attempt {n}: revocation records differ from stored jtis"
+            );
         }
+    }
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 登録つきの系列の再利用の経路で注入した失敗の後は、登録も系列も失効せず通知も 0 のまま、
+/// 同じ旧値の再提示で登録と系列が揃って確定する（AUDB-55。登録の失効の後の注入点は 4/6）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn reuse_with_registration_is_all_or_nothing_on_postgres() {
+    use fandhe_auth_adapter_pg::PgRevocationStore;
+    use fandhe_auth_core::db_contract::{AgentRegistrationId, PrincipalId};
+    let (running, pool) = start().await;
+    let store = PgTokenStore::new(pool.clone());
+    let rev = PgRevocationStore::new(pool.clone());
+    let points = [
+        ReuseFault::AfterRevokeLineage,
+        ReuseFault::AfterRevocationRecords,
+        ReuseFault::AfterNotice,
+    ];
+    for (p, at) in points.into_iter().enumerate() {
+        let reg = AgentRegistrationId::new(vec![0xA5, p as u8, 1, 2]).expect("reg");
+        let principal = PrincipalId::new(vec![0xA6, p as u8, 1, 2]).expect("principal");
+        rev.seed_agent_registration(&reg, &principal, b"client")
+            .await
+            .expect("agent");
+        let (old, new) = (rand_secret(), rand_secret());
+        let first = new_refresh(0x50 + p as u8, &old, 10_000);
+        rev.seed_agent_lineage(&reg, &first).await.expect("lineage");
+        assert_eq!(
+            store
+                .rotate_refresh(both(rotation(&old, 0x60 + p as u8, &new, 20_000, 100)))
+                .await,
+            ROTATED
+        );
+        let mk = || both(rotation(&old, 0x70 + p as u8, &rand_secret(), 30_000, 200));
+        let before = snapshot(&pool).await;
+        assert_eq!(
+            store.rotate_refresh_reuse_interrupted(mk(), at).await,
+            Err(StoreError::Unknown),
+            "{at:?}: not interrupted"
+        );
+        assert!(snapshot(&pool).await == before, "{at:?}: rows changed");
+        let revoked = |reg: &AgentRegistrationId| {
+            let pool = pool.clone();
+            let id = reg.as_bytes().to_vec();
+            async move {
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT revoked_at_ms IS NOT NULL FROM agent_registrations WHERE registration_id = $1",
+                )
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .expect("registration")
+            }
+        };
+        assert!(
+            !revoked(&reg).await,
+            "{at:?}: registration revoked after rollback"
+        );
+        assert_eq!(
+            store.rotate_refresh(mk()).await,
+            Ok(RefreshRotationOutcome::ReuseDetected)
+        );
+        assert!(revoked(&reg).await, "{at:?}: registration not revoked");
     }
     pool.close().await;
     running.stop().expect("stops");

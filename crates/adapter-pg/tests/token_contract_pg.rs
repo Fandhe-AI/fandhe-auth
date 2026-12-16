@@ -1,13 +1,14 @@
 //! refresh の回転の契約ケースを PostgreSQL 参照実装に流す（TASK-594 2/6。AUDB-17）。Docker が要るので `#[ignore]`。
 //! 参照実装での合格で、組込み先の実装の合格・`AUDB-17` の確定に数えない（ACPT-7）。契約ケースは戻り値と読み返しを見る。失敗の注入と連鎖は 3/6（#779）、再利用の検知は 5/6（#781）。
 
-use fandhe_auth_adapter_pg::{PgTokenStore, RefreshFault, install_token_schema};
+use fandhe_auth_adapter_pg::{PgRevocationStore, PgTokenStore, RefreshFault, install_token_schema};
 use fandhe_auth_core::db_contract::{
-    NewRefresh, Recorded, RefreshJti, RefreshRotation, RefreshRotationOutcome, StoreError,
-    TokenStore,
+    AgentRegistrationId, NewRefresh, PrincipalId, Recorded, RefreshJti, RefreshRotation,
+    RefreshRotationOutcome, StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::{
     self,
+    token::agent_reuse::{AgentLineageSeed, AgentReuseEffects, AgentReuseReadBack},
     token::{
         RefreshInterruptedRotate, RefreshReuseEffects, RefreshReuseReadBack, RefreshSeed,
         RotateInjection,
@@ -22,7 +23,115 @@ use std::future::Future;
 /// 孤児規則のための包み。準備は参照実装の固有の登録へ、回転は契約の操作へ委譲する。
 struct Store {
     inner: PgTokenStore,
+    revocation: PgRevocationStore,
     pool: PgPool,
+}
+
+impl Store {
+    fn new(pool: &PgPool) -> Self {
+        Self {
+            inner: PgTokenStore::new(pool.clone()),
+            revocation: PgRevocationStore::new(pool.clone()),
+            pool: pool.clone(),
+        }
+    }
+}
+
+impl AgentLineageSeed for Store {
+    fn seed_agent(
+        &self,
+        registration: &AgentRegistrationId,
+        principal: &PrincipalId,
+        client_id: &[u8],
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocation
+            .seed_agent_registration(registration, principal, client_id)
+    }
+
+    fn seed_agent_lineage(
+        &self,
+        registration: &AgentRegistrationId,
+        first: &NewRefresh,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocation.seed_agent_lineage(registration, first)
+    }
+
+    async fn revoke_lineage_only(&self, jti: &RefreshJti, at_ms: i64) -> Result<(), StoreError> {
+        let n = sqlx::query(concat!(
+            "UPDATE refresh_lineages SET revoked_at_ms = $2 WHERE lineage_id IN ",
+            "(SELECT lineage_id FROM refresh_tokens WHERE jti = $1) AND revoked_at_ms IS NULL"
+        ))
+        .bind(jti.as_bytes().to_vec())
+        .bind(at_ms)
+        .execute(&self.pool)
+        .await
+        .map_err(|_| StoreError::Unknown)?
+        .rows_affected();
+        if n == 1 {
+            Ok(())
+        } else {
+            Err(StoreError::Unknown)
+        }
+    }
+}
+
+/// 読み返し（試験専用）。`$n` 束縛だけ。誤りは `Unknown` に畳む（AUDB-5）。
+impl AgentReuseReadBack for Store {
+    async fn agent_reuse_effects(
+        &self,
+        registration: &AgentRegistrationId,
+        jtis: &[RefreshJti],
+        now_ms: i64,
+    ) -> Result<AgentReuseEffects, StoreError> {
+        let ids: Vec<Vec<u8>> = jtis.iter().map(|j| j.as_bytes().to_vec()).collect();
+        let reg = registration.as_bytes().to_vec();
+        let n = |sql: &'static str, arg: Vec<u8>| {
+            let pool = self.pool.clone();
+            async move {
+                let c: i64 = sqlx::query_scalar(sql)
+                    .bind(arg)
+                    .fetch_one(&pool)
+                    .await
+                    .map_err(|_| StoreError::Unknown)?;
+                usize::try_from(c).map_err(|_| StoreError::Unknown)
+            }
+        };
+        let revoked = n(
+            "SELECT count(*) FROM agent_registrations WHERE registration_id = $1 AND revoked_at_ms IS NOT NULL",
+            reg.clone(),
+        )
+        .await?;
+        let reg_notices = n(
+            "SELECT count(*) FROM revocation_notice_targets WHERE agent_registration_id = $1",
+            reg,
+        )
+        .await?;
+        let active: i64 = sqlx::query_scalar(concat!(
+            "SELECT count(*) FROM refresh_tokens t ",
+            "JOIN refresh_lineages l ON l.lineage_id = t.lineage_id ",
+            "WHERE t.jti = ANY($1) AND t.consumed_at_ms IS NULL ",
+            "AND l.revoked_at_ms IS NULL AND $2 < t.expires_at_ms"
+        ))
+        .bind(&ids)
+        .bind(now_ms)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|_| StoreError::Unknown)?;
+        let lineage_notices: i64 = sqlx::query_scalar(concat!(
+            "SELECT count(DISTINCT n.lineage_id) FROM refresh_lineage_notice_targets n ",
+            "JOIN refresh_tokens t ON t.lineage_id = n.lineage_id WHERE t.jti = ANY($1)"
+        ))
+        .bind(&ids)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|_| StoreError::Unknown)?;
+        Ok(AgentReuseEffects {
+            registration_revoked: revoked == 1,
+            active: usize::try_from(active).map_err(|_| StoreError::Unknown)?,
+            registration_notices: reg_notices,
+            lineage_notices: usize::try_from(lineage_notices).map_err(|_| StoreError::Unknown)?,
+        })
+    }
 }
 
 impl TokenStore for Store {
@@ -31,6 +140,13 @@ impl TokenStore for Store {
         rotation: Recorded<RefreshRotation>,
     ) -> impl Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
         self.inner.rotate_refresh(rotation)
+    }
+
+    fn revoke_refresh_lineage(
+        &self,
+        revocation: Recorded<fandhe_auth_core::db_contract::RefreshLineageRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.revoke_refresh_lineage(revocation)
     }
 }
 
@@ -129,10 +245,7 @@ async fn rotation_contract_cases_pass() {
 
     let report = run_cases(
         "adapter-pg",
-        || Store {
-            inner: PgTokenStore::new(pool.clone()),
-            pool: pool.clone(),
-        },
+        || Store::new(&pool),
         &contract::token::rotation_cases(),
     )
     .await;
@@ -142,10 +255,7 @@ async fn rotation_contract_cases_pass() {
     // 失敗の注入（3 点×100 回）と 5 回の連鎖（TASK-594 3/6）。
     let report = run_cases(
         "adapter-pg",
-        || Store {
-            inner: PgTokenStore::new(pool.clone()),
-            pool: pool.clone(),
-        },
+        || Store::new(&pool),
         &contract::token::injection_cases(),
     )
     .await;
@@ -154,11 +264,26 @@ async fn rotation_contract_cases_pass() {
     // 再利用の検知（TASK-594 5/6。AUDB-18）。
     let report = run_cases(
         "adapter-pg",
-        || Store {
-            inner: PgTokenStore::new(pool.clone()),
-            pool: pool.clone(),
-        },
+        || Store::new(&pool),
         &contract::token::reuse_cases(),
+    )
+    .await;
+    assert_eq!((report.executed(), report.failed()), (1, 0));
+
+    // 再利用で登録も同じ単位で失効する（TASK-622 2/6。AUDB-55）。
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::token::agent_reuse::agent_reuse_cases(),
+    )
+    .await;
+    assert_eq!((report.executed(), report.failed()), (5, 0));
+
+    // 系列 1 本の失効（TASK-609 4/8。AUDB-48）。
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::token::lineage_revocation_cases(),
     )
     .await;
     assert_eq!((report.executed(), report.failed()), (1, 0));

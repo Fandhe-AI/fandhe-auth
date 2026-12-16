@@ -165,7 +165,7 @@ impl AuthCodeStore for Fake {
         code: &AuthCodeValue,
         presented: &AuthCodeBinding,
         now_ms: i64,
-        _issued: &IssuedTokenSet,
+        _issued: Recorded<&IssuedTokenSet>,
     ) -> impl Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
         let mut t = self.t.lock().expect("lock");
         let Tables {
@@ -344,6 +344,14 @@ impl RefreshSeed for Fake {
 }
 
 impl TokenStore for Fake {
+    fn revoke_refresh_lineage(
+        &self,
+        _: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::RefreshLineageRevocation,
+        >,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
     fn rotate_refresh(
         &self,
         rotation: Recorded<RefreshRotation>,

@@ -11,8 +11,8 @@ use std::task::{Context, Poll, Waker};
 
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeBinding, AuthCodeClientId, AuthCodeGrant, AuthCodeGrantId,
-    AuthCodeRedirectUri, AuthCodeScope, AuthCodeStore, AuthCodeValue, IssuedTokenSet, NewAuthCode,
-    PkceS256Challenge, Rejection, SessionId, StoreError,
+    AuthCodeRedirectUri, AuthCodeScope, AuthCodeStore, AuthCodeValue, ChangeKind, IssuedTokenSet,
+    NewAuthCode, PkceS256Challenge, Recorded, Rejection, SessionId, StoreError,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -71,8 +71,9 @@ impl AuthCodeStore for Model {
         code: &AuthCodeValue,
         presented: &AuthCodeBinding,
         now_ms: i64,
-        issued: &IssuedTokenSet,
+        issued: Recorded<&IssuedTokenSet>,
     ) -> impl Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
+        let (issued, _records) = issued.into_parts();
         let session_valid = *self.session_valid.lock().unwrap();
         let mut rows = self.rows.lock().unwrap();
         let r = rows
@@ -163,6 +164,10 @@ fn new_code(expires: i64) -> NewAuthCode {
     )
 }
 
+fn rec(set: &IssuedTokenSet) -> Recorded<&IssuedTokenSet> {
+    Recorded::new(set, ChangeKind::Issuance).with_kind(ChangeKind::Revocation)
+}
+
 fn issued() -> IssuedTokenSet {
     IssuedTokenSet::new(
         SecretString::new(refresh_secret().to_owned()),
@@ -230,12 +235,12 @@ fn debug_does_not_show_values() {
 fn second_exchange_is_rejected_and_revokes_first_jti() {
     let m = model();
     block_on(m.issue_auth_code(&new_code(1_000))).unwrap();
-    let g = block_on(m.exchange_auth_code(&value(), &binding(), 500, &issued())).unwrap();
+    let g = block_on(m.exchange_auth_code(&value(), &binding(), 500, rec(&issued()))).unwrap();
     assert_eq!(g, grant());
     assert_eq!(g.id().as_bytes(), b"grant-1");
     assert_eq!(g.auth_time_ms(), 1_234);
     assert_eq!(g.scope().iter().collect::<Vec<_>>(), ["email", "openid"]);
-    let e = block_on(m.exchange_auth_code(&value(), &binding(), 600, &issued())).unwrap_err();
+    let e = block_on(m.exchange_auth_code(&value(), &binding(), 600, rec(&issued()))).unwrap_err();
     assert_eq!(e, StoreError::Rejected(Rejection::AlreadyConsumed));
     let rows = m.rows.lock().unwrap();
     assert_eq!(rows[0].first_jti.as_deref(), Some(&b"jti-1"[..]));
@@ -246,7 +251,8 @@ fn second_exchange_is_rejected_and_revokes_first_jti() {
 fn expiry_boundary_is_expired_and_stays_unconsumed() {
     let m = model();
     block_on(m.issue_auth_code(&new_code(1_000))).unwrap();
-    let e = block_on(m.exchange_auth_code(&value(), &binding(), 1_000, &issued())).unwrap_err();
+    let e =
+        block_on(m.exchange_auth_code(&value(), &binding(), 1_000, rec(&issued()))).unwrap_err();
     assert_eq!(e, StoreError::Rejected(Rejection::Expired));
     assert!(!m.rows.lock().unwrap()[0].consumed);
 }
@@ -256,7 +262,7 @@ fn invalid_session_never_succeeds() {
     let m = model();
     block_on(m.issue_auth_code(&new_code(1_000))).unwrap();
     *m.session_valid.lock().unwrap() = false;
-    let e = block_on(m.exchange_auth_code(&value(), &binding(), 500, &issued())).unwrap_err();
+    let e = block_on(m.exchange_auth_code(&value(), &binding(), 500, rec(&issued()))).unwrap_err();
     assert_eq!(e, StoreError::Rejected(Rejection::Expired));
     assert!(!m.rows.lock().unwrap()[0].consumed);
 }
@@ -309,9 +315,9 @@ fn mismatched_presentation_consumes_without_issuing_and_blocks_owner() {
     let m = model();
     block_on(m.issue_auth_code(&new_code(1_000))).unwrap();
     let wrong = AuthCodeBinding::new(client(b"client-2"), Some(redirect()), Some(pkce(7)));
-    let e = block_on(m.exchange_auth_code(&value(), &wrong, 500, &issued())).unwrap_err();
+    let e = block_on(m.exchange_auth_code(&value(), &wrong, 500, rec(&issued()))).unwrap_err();
     assert_eq!(e, StoreError::Rejected(Rejection::AlreadyConsumed));
-    let e = block_on(m.exchange_auth_code(&value(), &binding(), 600, &issued())).unwrap_err();
+    let e = block_on(m.exchange_auth_code(&value(), &binding(), 600, rec(&issued()))).unwrap_err();
     assert_eq!(e, StoreError::Rejected(Rejection::AlreadyConsumed));
     let rows = m.rows.lock().unwrap();
     assert!(rows[0].consumed && rows[0].mismatched);
