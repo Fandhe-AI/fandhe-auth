@@ -442,12 +442,12 @@ async fn injection_and_concurrent_cases_pass_on_postgres() {
     )
     .await;
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (3, 0));
+    assert_eq!((report.executed(), report.failed()), (4, 0));
 
-    // 注入 300 招待 + 同時 100 招待 + 再試行 700 招待。全部が消費済みで、本人・credential・記録・role・冪等の記録が 1 件ずつ。
+    // 注入 300 招待 + 同時 100 招待 + 再試行 700 招待 + 連絡先つきの同時 100 招待。全部が消費済みで、本人・credential・記録・role・冪等の記録が 1 件ずつ。
     assert_eq!(
         count(&pool, "SELECT count(*) FROM invitations").await,
-        1_100
+        1_200
     );
     assert_eq!(
         count(
@@ -464,12 +464,12 @@ async fn injection_and_concurrent_cases_pass_on_postgres() {
         "SELECT count(*) FROM principal_roles",
         "SELECT count(*) FROM registration_attempts",
     ] {
-        assert_eq!(count(&pool, sql).await, 1_100);
+        assert_eq!(count(&pool, sql).await, 1_200);
     }
-    // 連絡先は再試行の 700 件だけ。
+    // 連絡先は再試行の 700 件と連絡先つきの同時の 100 件。
     assert_eq!(
         count(&pool, "SELECT count(*) FROM principal_contacts").await,
-        700
+        800
     );
 
     pool.close().await;
@@ -612,7 +612,7 @@ async fn m6_1_is_caught_by_the_injection_case() {
     let failed: Vec<usize> = (0..report.executed())
         .filter(|i| report.outcomes[*i].failure.is_some())
         .collect();
-    assert_eq!(report.executed(), 3);
+    assert_eq!(report.executed(), 4);
     assert_eq!(failed, vec![0, 2]);
 
     pool.close().await;

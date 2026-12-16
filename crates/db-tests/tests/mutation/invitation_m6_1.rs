@@ -302,13 +302,13 @@ fn m6_1_is_detected_by_injection_case() {
         }
     );
     let r = run(m6_1);
-    assert_eq!((r.executed(), r.failed()), (3, 2));
+    assert_eq!((r.executed(), r.failed()), (4, 2));
 }
 
 #[test]
 fn tx_store_passes_and_is_undetected_as_mutant() {
     let r = run(tx);
-    assert_eq!((r.executed(), r.failed()), (3, 0));
+    assert_eq!((r.executed(), r.failed()), (4, 0));
     assert_eq!(
         detection(tx, M6_1.targets),
         Detection::Undetected { failed: vec![] }
@@ -320,6 +320,17 @@ fn concurrent_case_alone_does_not_detect_m6_1() {
     // 消費は条件付きの 1 文のままなので、同時消費のケースでは見えない。
     assert_eq!(
         detection(m6_1, &["ADB-6/concurrent"]),
+        Detection::Undetected {
+            failed: vec!["ADB-6/injection", "AUDB-53/injection-retry"]
+        }
+    );
+}
+
+#[test]
+fn contact_concurrent_case_alone_does_not_detect_m6_1() {
+    // 連絡先つきの同時消費（AUDB-53）も、消費が条件付きの 1 文のままなら見えない。
+    assert_eq!(
+        detection(m6_1, &["AUDB-53/concurrent"]),
         Detection::Undetected {
             failed: vec!["ADB-6/injection", "AUDB-53/injection-retry"]
         }
