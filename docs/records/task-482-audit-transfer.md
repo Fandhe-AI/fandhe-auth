@@ -236,3 +236,29 @@ enum TransferMode {
 ### 7/8 以降への申し送り
 
 - 7/8: 復元の前の転送で失う件数。8/8: 出力の書き出し、PG の転送元での commit の位置の取得と組み合わせた計測、試験の実行と `TASK-29` への受け渡し。
+
+## 7/8（#1612）復元の前の転送で失う件数の計測点
+
+名前・形・キー名・置き場はすべて仮称で、人が確認する。この記録は規則 1 の確認の記録に当たらない。`AAUD-11` は検討中のままで、試験専用の参照実装での合格は確定に数えない（`ACPT-7`・`CG-2`）。方式と上限は選ばない（`TASK-29`）。以下は Claude の案で、判定ではない。
+
+### 置き場と要旨
+
+- `crates/it-harness/src/transfer/restore_loss.rs`: 切断点の写し `RestoreCut`（6/8 の `MeteredSink` から未到達・到達済みの位置を複製）、成功を返した位置の記録 `AckLog`、`measure_restore_loss`、集計 `RestoreLossReport`。std だけで依存を足さない。`lag.rs` には crate 内だけの読み口を 1 つ足した。
+- 件数の定義（仮）: pending（切断点で未到達）のうち、復元後の転送元に残るものが restored、残らないものが lost。lost のうち成功を返したものが lost_acknowledged（`AAUD-9` の期待と RPO 0 との差の材料。読みは仮）。到達済みで復元後に無いものは sink_only（欠けではない）。
+- 「残るか」は位置の大小でなく、復元後の転送元を走査した位置の集合で決める（位置の順は commit の順と一致しない）。転送元の契約違反・誤り・走査の未完了は報告を返さない。
+- 出力（1/8 の様式の「計測点の出力の名前」用。形式 `fandhe-auth-it-transfer-restore-loss/1`）: `transfer_restore_loss_{committed,transferred,pending,restored,lost,lost_acknowledged,lost_unacknowledged,sink_only,unmatched_acknowledgements}`。件数だけで、位置・中身・RPO の例外のラベルを出さない（`SECR-23`・`AAUD-30`）。
+- 採らなかった案: 復元点を時刻で与える模型。`note_commit` の時刻は commit が返った後の時刻で DB の commit 時刻ではなく、実測にならないため。
+- 方式の違いは応答の記録に出る。(i) は届いてから返すので未到達で応答済みは構造上 0、(ii) は応答済みのまま未到達のものが lost_acknowledged に出る。
+
+### 受け入れ条件と試験
+
+- 「失われる件数を測れる」: `crates/it-harness/tests/transfer_restore_loss.rs`（`aaud11_restore_loss_*`）。`cargo test -p fandhe-auth-it-harness --locked --test transfer_restore_loss`。件数は試験の条件で要件の値ではない。
+
+### 未決（決める人は利用者。この段では決めない）
+
+- 1/8〜6/8 の未決（この repo で転送をどこまで作るか・`TASK-480` の未決 (c)・例外の記録の置き場・方式と上限〔`TASK-29`〕）を引き継ぐ。「失う」「応答済み」の読み・キー名・形式も仮。
+
+### 8/8 以降への申し送り
+
+- 8/8: 出力のファイルへの書き出しと 6/8 の出力との併記、PG の転送元での計測、`TASK-29` への受け渡し。このファイルが 30 KB を超えるなら主題で分ける。
+- `TASK-483`: 実際の復元の後に転送元が保存先の `last_seq` 以下の位置を使い回すと、`transfer_pass` は保存先の位置から再開するため黙って飛ばすか `Conflict` になりうる（未検証）。測るのは復元後・新しい commit の前に限る。

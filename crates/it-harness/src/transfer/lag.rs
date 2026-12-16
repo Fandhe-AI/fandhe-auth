@@ -138,6 +138,19 @@ impl<S: AppendOnlySink, C: LagClock> MeteredSink<S, C> {
         Ok(())
     }
 
+    /// 切断点の写し用（未到達の位置・到達済みの位置・登録の件数）。件数のあふれを抱えていれば `None`。
+    /// 位置を公開 API に出さないため crate 内に限る。
+    pub(super) fn positions(&self) -> Option<(BTreeSet<TransferSeq>, BTreeSet<TransferSeq>, u64)> {
+        if self.counter_overflow {
+            return None;
+        }
+        Some((
+            self.pending.keys().copied().collect(),
+            self.arrived.clone(),
+            self.committed,
+        ))
+    }
+
     /// 今の時計で集計する。
     pub fn report(&self) -> Result<LagReport, LagMeterError> {
         if self.counter_overflow {
