@@ -188,3 +188,27 @@ enum TransferMode {
 
 - 5/8: (ii) の列挙子と RPO の例外の参照を足す。
 - 8/8（または `TASK-483`）: PostgreSQL での commit 直後の自分の記録の位置を得る補助と、PG での待ちの試験。`fault` の `external_store`（TCP の遮断器）との結線。この段の保存先はメモリで、止まった状態は試験内の包みで注入した。
+
+## 5/8（#1610）遅れを許す方式
+
+名前・形・置き場はすべて仮称で、人が確認する。この記録は規則 1 の確認の記録に当たらない。`AAUD-11` は検討中のままで、試験専用の参照実装での合格は確定に数えない（`ACPT-7`・`CG-2`）。方式と遅れの上限の値は選ばない（`TASK-29`）。以下は Claude の案で、判定ではない。
+
+### 置き場と要旨
+
+- `crates/it-harness/src/transfer/mode.rs`: `TransferMode::BoundedLag(LagPolicy)`・`MaxLag`・`RpoExceptionRef`・`LagPolicy`。上限は 0 を拒み、既定値を持たず、呼び出し側が設定値として渡す。RPO の例外の参照なしでは (ii) を作れない。環境変数・設定ファイル・feature の切り替えは作らない（`DPOL-30`〜`32`）。
+- `RpoExceptionRef` は記録の様式への不透明な指し示しで、例外の承認ではない。承認した人・日付・決定 ID は人が記入する（`ACPT-7`）。ラベルは 1〜128 バイトの可視の ASCII で、`Debug` に出さない。記入済みの記録の置き場は未決。
+- `crates/it-harness/src/transfer/bounded_lag.rs`: `respond_before_transfer`・`LagTicket`。保存先の到達を待たず成功の値を返し、転送元・保存先・時計に触れない。後の `transfer_pass` が保存先の位置から追いつく。転送元の記録は消さず印も付けない（`AAUD-9`）。
+- `crates/it-harness/src/transfer/respond.rs`: 2 方式を型付きの引数で切り替える入口 `respond`（8/8 が使う）。`await_response.rs` は本体を `await_before_response` に切り出し、`respond_after_transfer` に (ii) を渡すと `ModeMismatch` で成功を返さない（fail-closed）。
+- この段は上限の値を保つだけで、遅れの測定・上限の強制・超過の件数は 6/8。「上限を強制した」とは読まない。
+
+### 受け入れ条件と試験
+
+- 「遅れの上限が設定値として与えられる」: `crates/it-harness/tests/transfer_bounded_lag.rs`（`aaud11_max_lag_*`・`aaud11_rpo_exception_ref_*`・`aaud11_bounded_lag_*`・`aaud11_await_*`）。`cargo test -p fandhe-auth-it-harness --locked --test transfer_bounded_lag`。件数・時間は試験の条件で要件の値ではない。
+
+### 未決（決める人は利用者。この段では決めない）
+
+- 1/8〜4/8 の未決（この repo で転送をどこまで作るか・`TASK-480` の未決 (c)・例外の記録の置き場・方式と上限〔`TASK-29`〕）をそのまま引き継ぐ。上の名前・形も仮。
+
+### 6/8 以降への申し送り
+
+- 6/8: `LagTicket`・`MaxLag::get()` で `t_transferred - t_commit` と上限の超過の件数を測る（時刻の注入もそこ）。7/8: 復元で失う件数。8/8: `respond` で 2 方式を切り替えた試験の実行と `TASK-29` への受け渡し、PG での試験。

@@ -3,6 +3,7 @@
 //! 役割: 方式を試験のコードが型付きの引数として明示的に渡すための型。既定の方式・既定値・候補の値は持たない
 //! （fail-closed）。環境変数・設定ファイル・feature で切り替える経路を作らない（DPOL-30〜32）。
 //! 方式と上限の値は `TASK-29` で決める。名前・形は仮称で、人が確認する。
+//! 5/8 で (ii) の `BoundedLag`・`MaxLag`・`RpoExceptionRef` を足した。
 
 use std::fmt;
 use std::num::NonZeroUsize;
@@ -15,6 +16,10 @@ pub enum TransferModeError {
     InvalidWaitLimit,
     /// 試行の間隔が 0。
     InvalidPollInterval,
+    /// 遅れの上限が 0。
+    InvalidMaxLag,
+    /// RPO の例外の参照が空・長すぎ・可視の ASCII 以外を含む。
+    InvalidRpoExceptionRef,
 }
 
 impl fmt::Display for TransferModeError {
@@ -22,6 +27,8 @@ impl fmt::Display for TransferModeError {
         f.write_str(match self {
             Self::InvalidWaitLimit => "wait limit must be greater than zero",
             Self::InvalidPollInterval => "poll interval must be greater than zero",
+            Self::InvalidMaxLag => "max lag must be greater than zero",
+            Self::InvalidRpoExceptionRef => "rpo exception reference is invalid",
         })
     }
 }
@@ -96,9 +103,87 @@ impl AwaitPolicy {
     }
 }
 
-/// 転送の方式。分岐する `match` に `_` の腕を書かない（5/8 で足す方式の扱いの漏れをコンパイルで出す）。
+/// 遅れの上限。0 は作れない。既定値は無く、呼び出し側が設定値として渡す（AAUD-11）。
+/// この段では値を保つだけで、強制・測定は 6/8。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MaxLag(Duration);
+
+impl MaxLag {
+    /// 0 でない上限から作る。
+    pub fn new(limit: Duration) -> Result<Self, TransferModeError> {
+        if limit.is_zero() {
+            return Err(TransferModeError::InvalidMaxLag);
+        }
+        Ok(Self(limit))
+    }
+
+    /// 上限の時間。
+    pub fn get(&self) -> Duration {
+        self.0
+    }
+}
+
+/// RPO の例外の記録への不透明な参照のラベル。
+///
+/// 記録の様式（`docs/records/task-482-audit-transfer.md`）への指し示しで、例外の承認ではない。
+/// 承認した人・日付・決定 ID は人が記入する（ACPT-7）。記入済みの記録の置き場は未決。
+/// 長さは 1〜128 バイトで、可視の ASCII だけ。`Debug` はラベルを出さない（SECR-23）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct RpoExceptionRef(&'static str);
+
+impl RpoExceptionRef {
+    /// ラベルから作る。空・128 バイト超・可視の ASCII 以外を含むものは誤り。
+    pub fn new(label: &'static str) -> Result<Self, TransferModeError> {
+        if label.is_empty() || label.len() > 128 || !label.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(TransferModeError::InvalidRpoExceptionRef);
+        }
+        Ok(Self(label))
+    }
+
+    /// ラベル。
+    pub fn as_str(&self) -> &'static str {
+        self.0
+    }
+}
+
+impl fmt::Debug for RpoExceptionRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RpoExceptionRef { .. }")
+    }
+}
+
+/// 方式 (ii) の設定。RPO の例外の参照なしでは作れない。既定値は無い。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LagPolicy {
+    max_lag: MaxLag,
+    rpo_exception: RpoExceptionRef,
+}
+
+impl LagPolicy {
+    /// 検証済みの部品から作る。
+    pub fn new(max_lag: MaxLag, rpo_exception: RpoExceptionRef) -> Self {
+        Self {
+            max_lag,
+            rpo_exception,
+        }
+    }
+
+    /// 遅れの上限。
+    pub fn max_lag(&self) -> MaxLag {
+        self.max_lag
+    }
+
+    /// RPO の例外の参照。
+    pub fn rpo_exception(&self) -> RpoExceptionRef {
+        self.rpo_exception
+    }
+}
+
+/// 転送の方式。分岐する `match` に `_` の腕を書かない（方式の扱いの漏れをコンパイルで出す）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransferMode {
     /// (i) 発行の成功を返す前に、転送の完了を待つ。
     AwaitBeforeResponse(AwaitPolicy),
+    /// (ii) 転送の完了を待たず返し、遅れの上限を RPO の例外として記録する。
+    BoundedLag(LagPolicy),
 }
