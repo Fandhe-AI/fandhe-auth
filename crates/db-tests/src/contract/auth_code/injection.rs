@@ -85,11 +85,11 @@ pub fn injection_cases<
 >() -> Vec<Case<S>> {
     vec![
         Case {
-            id: "ADB-3",
+            id: "ADB-3/AUDB-52/success-path",
             run: issue_path::<S>,
         },
         Case {
-            id: "ADB-3",
+            id: "ADB-3/AUDB-52/replay-path",
             run: replay_path::<S>,
         },
     ]

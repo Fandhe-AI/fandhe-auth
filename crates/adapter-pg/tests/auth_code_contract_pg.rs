@@ -312,7 +312,7 @@ async fn concurrent_exchange_and_replay_leave_no_live_issued_tokens() {
         &contract::auth_code::cases(),
     )
     .await;
-    // 0 件を合格と読まない（AUDB-6）。cases() は [0] 同時交換・[1] 再提示・[2] 記録の種別の不備（ADB-3・AUDB-52。main の `auth_code::cases` が既に 3 件持つ。期待を緩めたのではなく表に合わせた）の 3 件。
+    // 0 件を合格と読まない（AUDB-6）。cases() は [0] 同時交換・[1] 再提示・[2] 記録の種別の不備の 3 件（ADB-3。[2] は TASK-619 2/4（#6915）で `cases()` に入っており、base の 2 は表より古かった。期待を緩めたのではなく表に合わせた）。
     assert_eq!((report.executed(), report.failed()), (3, 0));
 
     let total: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_codes")
@@ -341,6 +341,14 @@ async fn concurrent_exchange_and_replay_leave_no_live_issued_tokens() {
     // 失効していないのは、記録の種別の不備のケース（ADB-3・AUDB-52）で、最後の正しい交換が成功した 100 件の発行物だけ。
     // 成功した交換の発行物は失効させない（失効するのは再提示・不備の拒否の経路）。孤児ではない。
     assert_eq!(live, 100);
+    // 生きている発行物は全て、消費済みのコードに結び付く発行の記録を持つ（孤児 0）。
+    let live_orphans: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM auth_code_issued_tokens i WHERE i.revoked_at_ms IS NULL AND NOT EXISTS (SELECT 1 FROM auth_code_change_records r WHERE r.code_sha256 = i.code_sha256 AND r.kind = 'issuance')",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("live orphan count");
+    assert_eq!(live_orphans, 0);
 
     pool.close().await;
     running.stop().expect("stops");
