@@ -1133,7 +1133,7 @@ async fn revoke_agent_statements(
 
 /// 再利用で失効した系列の持ち主が未失効の登録なら、同じトランザクションで登録・他の系列・記録・通知を書く（AUDB-55）。
 /// 持ち主が登録でない系列・失効済みの登録では何も書かない。commit・rollback は呼び出し側。
-/// - 前提: 呼び出し側が系列の失効を済ませている
+/// - 前提: 呼び出し側が系列の失効を済ませている。登録の行のロックは系列より先に呼び出し側が取っている（AUDB-55）
 /// - エラー: 記録の種別に `revocation` が無いのに登録を失効させる場合は `Unknown`（HOST-11・HOST-12）
 pub(crate) async fn revoke_registration_of_lineage(
     tx: &mut Tx,
