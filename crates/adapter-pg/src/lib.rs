@@ -15,7 +15,8 @@
 //! 認可要求の保留の参照実装も同じ crate に置く（TASK-609 3/8。AUDB-48）。
 //! 再試行の扱いの分類も同じ crate に置く（TASK-605 1/8。AUDB-29。値は持たない）。
 //! 上限つきで最初から再試行するループも同じ crate に置く（TASK-605 2/8。AUDB-29。値は持たない）。
-//! この実装の合格は組込み先の実装の合格に数えず、AUDB-8・AUDB-9・AUDB-10・AUDB-11・AUDB-12・AUDB-13・AUDB-14・AUDB-17・AUDB-18・AUDB-21・AUDB-22・AUDB-24・AUDB-28・AUDB-29・AUDB-48・AUDB-49・AUDB-50・AUDB-54・AUDB-55・AUDB-59 の確定にもならない（ACPT-7）。
+//! 外部ログインの進行中の状態の参照実装も同じ crate に置く（TASK-793 4/6。AUDB-73。core の trait にはまだつないでいない）。
+//! この実装の合格は組込み先の実装の合格に数えず、AUDB-8・AUDB-9・AUDB-10・AUDB-11・AUDB-12・AUDB-13・AUDB-14・AUDB-17・AUDB-18・AUDB-21・AUDB-22・AUDB-24・AUDB-28・AUDB-29・AUDB-48・AUDB-49・AUDB-50・AUDB-54・AUDB-55・AUDB-59・AUDB-73 の確定にもならない（ACPT-7）。
 
 #![forbid(unsafe_code)]
 
@@ -23,6 +24,7 @@ mod audit;
 mod auth_code;
 mod credential;
 mod device_request;
+mod flow_state;
 mod invitation;
 mod issuance;
 mod pending_authz;
@@ -43,6 +45,10 @@ pub use auth_code::AuthCodeFault;
 pub use auth_code::{PgAuthCodeStore, install_auth_code_schema};
 pub use credential::{PgCredentialStore, install_schema};
 pub use device_request::{PgDeviceRequestStore, install_device_request_schema};
+pub use flow_state::{
+    PgConsumeOutcome, PgFlowKey, PgFlowPayload, PgFlowStateStore, PgFlowStoreError, PgPutOutcome,
+    install_flow_state_schema,
+};
 #[cfg(feature = "fault-injection")]
 pub use invitation::InvitationFault;
 pub use invitation::{PgInvitationStore, install_invitation_schema};
