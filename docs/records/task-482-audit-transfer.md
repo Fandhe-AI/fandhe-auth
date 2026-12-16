@@ -124,3 +124,38 @@ enum TransferMode {
 
 - `adapter-pg` の試験で `issuance` の表を読む `TransferSource` を実装する案。
 - 保存先が止まった状態の注入（`Unavailable` を返す口）を 3/8 か 4/8 で足すか。
+
+## 3/8（#1608）転送の本体
+
+名前・形・置き場はすべて仮称で、人が確認する。この記録は規則 1 の確認の記録に当たらない。`AAUD-11` は検討中のままで、試験専用の参照実装での合格は確定に数えない（`ACPT-7`・`CG-2`）。方式（`TASK-29`）は選ばない。
+
+### 置き場と本体の要旨
+
+- 本体: `crates/it-harness/src/transfer/pump.rs` の `transfer_pass`（同期・std だけ・`dyn` の口だけ）。保存先の `last_seq` から再開し、転送元をバッチで読んで `append` する。時刻・スレッド・環境変数・設定を持たない（`DPOL-30`〜`32`。時刻は 6/8 で注入する）。
+- 転送元の契約（件数が上限以下・位置が `after` より大きい・狭義の昇順）に外れたら、何も書かずに `SourceContract` で止める。保存先の誤りは、それまでの進みつきで返す（`append` は全部か無しなので、次の呼び出しが保存先の位置から欠けなく再開する）。
+- 転送元の記録は消さず印も付けない（`AAUD-9`）。誤りと `Debug` は固定の文言と件数だけ（`SECR-23`・`AAUD-30`）。
+- `TransferSource::read_after` の doc に、本体が頼る責務を足した: 返した最大の位置以下の記録を後から返さない（型は変えない）。
+
+### PostgreSQL の転送元（試験側）
+
+- `crates/adapter-pg/tests/common/transfer_source.rs`。`adapter-pg/src`（スキーマ・SQL）は変えない。組込み先が outbox の列を足す形をまねた試験の準備として、`install_*_schema` の後・最初の行の前に 2 つの `*_change_records` へ列（`transfer_xid xid8` の既定値 `pg_current_xact_id()`・`transfer_ord` の identity）を足す。行を入れた後に足すと `xmin` が変わるので、空でなければ失敗させる。
+- 読む表は 2 つの `*_change_records` の `kind = 'issuance'`（仮。`TASK-480` の未決 (c) は決めない）。`issuances` の表・revocation の記録は読まない。
+- 位置は `(xid << 20) | トランザクション内の序数`。地平（`pg_snapshot_xmin(pg_current_snapshot())`）より古いトランザクションの行だけを返すので、終わったトランザクションの行は後から増えず、commit の順が連番とずれても欠けない。桁あふれは `Internal` で止める。地平は待たせるだけで欠けは生まない（長いトランザクションがあると転送が遅れる）。
+- 中身は表の印と列の連番だけで、jti・ハッシュは載せない。同期の口から `Handle::block_on` で sqlx を呼ぶので、非同期の文脈では `spawn_blocking` の中で使う。
+
+### 受け入れ条件と試験
+
+- 本体の単体試験（CI の `make test`）: `crates/it-harness/tests/transfer_pump.rs`（全件・再開と冪等・`max_batches`・保存先の失敗と回復・転送元の失敗と契約違反・中身が出ない）。
+- 結合試験（Docker 必須・`#[ignore]`）: `crates/adapter-pg/tests/issuance_transfer_pg.rs`。`cargo test -p fandhe-auth-adapter-pg --locked --test issuance_transfer_pg -- --ignored`。
+  - 交換と回転で書いた記録（同じトランザクションは既存の補助で確かめる）が全件保存先へ転送され、再読で位置と中身が一致し（重複だけで `Conflict` なし）、再実行で増えない。記録を伴わないものでは増えず、記録 1 件で 1 件だけ増える（陰性対照）。
+  - 先に xid を取ったトランザクションが後で commit しても、その間は後続の commit が転送されず、commit 後に欠け 0 で転送される。
+- 並行の量を増やした欠け 0 の確かめは `TASK-483`。回数は試験の条件で要件の値ではない。
+
+### 未決（決める人は利用者。この段では決めない）
+
+- 1/8・2/8 の未決（この repo で転送をどこまで作るか・`TASK-480` の未決 (c)・例外の記録の置き場・方式と上限〔`TASK-29`〕）をそのまま引き継ぐ。
+- 上の PostgreSQL の転送元が読む表と位置の作り方は仮で、人の確認待ち。
+
+### 4/8 への申し送り
+
+- `TransferMode` と応答の前に待つ方式の結線、`fault` の `external_store` の遮断との結線（この段は試験内の包みで誤りの扱いだけを確かめた）。
