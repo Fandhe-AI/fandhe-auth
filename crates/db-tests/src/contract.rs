@@ -6,6 +6,7 @@
 //! - 渡す時刻で期限を判定する契約の試験の枠は [`expiry_boundary`]（AUDB-16。境界の判定は 5/8、変異 M8-1 は 6/8）。
 //! - 同じ refresh を同時に出す枠は [`token::concurrent`]（AUDB-19。判定は 5/8）。
 //! - DB の型の往復の枠と表は [`type_roundtrip`]（AUDB-36。表は `type_roundtrip::cases`、M21-2 の検知は `tests/mutation/type_roundtrip_m21_2.rs` と adapter-pg の `type_roundtrip_pg`）。
+//! - 契約テストを一式で流す対応表と照合は [`grant_suite`]（TASK-609 8/8。仮の対応づけで、充足の根拠にしない）。
 //! - 試験の道具（[`crate::runner`]）とは別に置く。`#[cfg(test)]` の項目を本体から参照しない（AUDB-81）。
 
 pub mod audit;
