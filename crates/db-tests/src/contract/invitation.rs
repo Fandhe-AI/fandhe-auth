@@ -3,6 +3,7 @@
 //! 失敗の注入（3 注入点 × 100 回）と同時消費（64 本 × 100 回）を、戻り値と読み返しで判定する。
 //! 失敗の理由は試行の番号・注入点・件数だけで、ID・招待の値を出さない（SECR-23〜27）。
 //! 連絡先・role・冪等の記録を含む全文の後と commit の直前の失敗の注入と再試行は `AUDB-53/injection-retry`（TASK-620 3/4）が見る。複数プロセスは TASK-593。
+//! 連絡先つきの招待の同時消費（64 本 × 100 回）は `AUDB-53/concurrent`（TASK-620 4/4）が見る。
 //! 参照実装・偽の実装での合格は、組込み先の合格にも `AUDB-14` の確定にも数えない（ACPT-7）。
 
 use super::{StoreFuture, join_all};
@@ -29,6 +30,7 @@ const CASE_REINV_FLOW: u8 = 0xB3;
 const CASE_REINV_REJECT: u8 = 0xB4;
 const CASE_REINV_CONCURRENT: u8 = 0xB5;
 const CASE_RETRY: u8 = 0xB6;
+const CASE_CONCURRENT_CONTACT: u8 = 0xB7;
 /// 再招待の流れ・拒否のケースの繰り返しの回数（同時のケースは `ATTEMPTS`）。
 const FLOW_ATTEMPTS: usize = 10;
 
@@ -150,7 +152,7 @@ const ONE: RedemptionEffects = RedemptionEffects {
 const ONE_WITH_CONTACT: RedemptionEffects = RedemptionEffects { contacts: 1, ..ONE };
 
 /// 招待の契約のケース表。[0] 失敗の注入、[1] 同時消費（どちらも ADB-6・AUDB-14）、
-/// [2] 全文の後と commit の直前の失敗の注入と再試行（AUDB-53）。
+/// [2] 全文の後と commit の直前の失敗の注入と再試行、[3] 連絡先つきの同時消費（どちらも AUDB-53）。
 pub fn cases<
     S: InvitationStore
         + InvitationSeed
@@ -170,6 +172,10 @@ pub fn cases<
         Case {
             id: "AUDB-53/injection-retry",
             run: failure_injection_retry::<S>,
+        },
+        Case {
+            id: "AUDB-53/concurrent",
+            run: concurrent_redeem_contact::<S>,
         },
     ]
 }
@@ -400,64 +406,98 @@ fn ids_other(case: u8, sub: u8, attempt: usize) -> Option<Ids> {
 /// 残りは全て「消費済み」で、作られる本人がちょうど 1 件であること。再提示は「消費済み」で何も残さないこと。
 /// `Retryable`・`Unknown`・ほかの拒否は「消費済み」に数えず不合格にする（AUDB-6・AUDB-28）。
 fn concurrent_redeem<
-    S: InvitationStore + InvitationSeed + InvitationInterruptedRedeem + InvitationReadBack,
+    S: InvitationStore + InvitationSeed + InvitationContactSeed + InvitationReadBack,
 >(
     store: &S,
 ) -> CaseFuture<'_> {
-    Box::pin(async move {
-        for attempt in 0..ATTEMPTS {
-            let secret = runtime_secret(CASE_CONCURRENT, attempt);
-            let inv = invitation(&secret).ok_or("invitation")?;
-            if store.seed_invitation(&inv, EXPIRES).await.is_err() {
-                return Err(format!("attempt {attempt}: seed failed"));
-            }
+    Box::pin(async move { concurrent_run(store, false).await })
+}
 
-            let all: Vec<Ids> = (0..PARALLEL)
-                .map(|w| ids(CASE_CONCURRENT, 0, attempt, w).ok_or("ids"))
-                .collect::<Result<_, _>>()?;
-            let mut futs: Vec<StoreFuture<'_>> = Vec::with_capacity(PARALLEL);
-            for i in &all {
-                let r = redemption(&secret, i).ok_or("redemption")?;
-                futs.push(Box::pin(store.redeem_invitation(r, NOW)));
-            }
-            let results = join_all(futs).await;
-            let ok = results.iter().filter(|r| r.is_ok()).count();
-            let used = results.iter().filter(|r| already_consumed(r)).count();
-            if ok != 1 || used != PARALLEL - 1 {
-                return Err(format!(
-                    "attempt {attempt}: success={ok} already_consumed={used} of {PARALLEL}"
-                ));
-            }
+/// AUDB-53: 連絡先つきの招待を同じ条件で 64 本 × 100 回同時に消費し、本人・credential・変更記録・
+/// 連絡先・role・冪等の記録がちょうど 1 件ずつであること。敗者は全て「消費済み」で、再提示は何も残さない。
+fn concurrent_redeem_contact<
+    S: InvitationStore + InvitationSeed + InvitationContactSeed + InvitationReadBack,
+>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move { concurrent_run(store, true).await })
+}
 
-            let principals: Vec<PrincipalId> = all.iter().map(|i| i.principal.clone()).collect();
-            let made = store
-                .count_redemption_effects(&principals)
+/// 同時消費の共通本体。`with_contact` なら連絡先つきの招待で `ONE_WITH_CONTACT` を期待する。
+async fn concurrent_run<S>(store: &S, with_contact: bool) -> Result<(), String>
+where
+    S: InvitationStore + InvitationSeed + InvitationContactSeed + InvitationReadBack,
+{
+    let (case, expected) = if with_contact {
+        (CASE_CONCURRENT_CONTACT, ONE_WITH_CONTACT)
+    } else {
+        (CASE_CONCURRENT, ONE)
+    };
+    for attempt in 0..ATTEMPTS {
+        let secret = runtime_secret(case, attempt);
+        let inv = invitation(&secret).ok_or("invitation")?;
+        let seeded = if with_contact {
+            let contact = runtime_contact(case, attempt).ok_or("contact")?;
+            store
+                .seed_invitation_with_contact(&inv, &contact, EXPIRES)
                 .await
-                .map_err(|_| format!("attempt {attempt}: read back failed"))?;
-            if made != ONE {
-                return Err(format!(
-                    "attempt {attempt}: principals={} credentials={} records={}",
-                    made.principals, made.credentials, made.records
-                ));
-            }
-
-            let other = ids_other(CASE_CONCURRENT, 0, attempt).ok_or("ids")?;
-            let replay = store
-                .redeem_invitation(redemption(&secret, &other).ok_or("redemption")?, NOW)
-                .await;
-            if !already_consumed(&replay) {
-                return Err(format!("attempt {attempt}: replay not already_consumed"));
-            }
-            let extra = store
-                .count_redemption_effects(std::slice::from_ref(&other.principal))
-                .await
-                .map_err(|_| format!("attempt {attempt}: read back failed"))?;
-            if extra != NONE {
-                return Err(format!("attempt {attempt}: replay left rows"));
-            }
+        } else {
+            store.seed_invitation(&inv, EXPIRES).await
+        };
+        if seeded.is_err() {
+            return Err(format!("attempt {attempt}: seed failed"));
         }
-        Ok(())
-    })
+
+        let all: Vec<Ids> = (0..PARALLEL)
+            .map(|w| ids(case, 0, attempt, w).ok_or("ids"))
+            .collect::<Result<_, _>>()?;
+        let mut futs: Vec<StoreFuture<'_>> = Vec::with_capacity(PARALLEL);
+        for i in &all {
+            let r = redemption(&secret, i).ok_or("redemption")?;
+            futs.push(Box::pin(store.redeem_invitation(r, NOW)));
+        }
+        let results = join_all(futs).await;
+        let ok = results.iter().filter(|r| r.is_ok()).count();
+        let used = results.iter().filter(|r| already_consumed(r)).count();
+        if ok != 1 || used != PARALLEL - 1 {
+            return Err(format!(
+                "attempt {attempt}: success={ok} already_consumed={used} of {PARALLEL}"
+            ));
+        }
+
+        let principals: Vec<PrincipalId> = all.iter().map(|i| i.principal.clone()).collect();
+        let made = store
+            .count_redemption_effects(&principals)
+            .await
+            .map_err(|_| format!("attempt {attempt}: read back failed"))?;
+        if made != expected {
+            return Err(format!(
+                "attempt {attempt}: principals={} credentials={} records={} contacts={} roles={} attempts={}",
+                made.principals,
+                made.credentials,
+                made.records,
+                made.contacts,
+                made.roles,
+                made.attempts
+            ));
+        }
+
+        let other = ids_other(case, 0, attempt).ok_or("ids")?;
+        let replay = store
+            .redeem_invitation(redemption(&secret, &other).ok_or("redemption")?, NOW)
+            .await;
+        if !already_consumed(&replay) {
+            return Err(format!("attempt {attempt}: replay not already_consumed"));
+        }
+        let extra = store
+            .count_redemption_effects(std::slice::from_ref(&other.principal))
+            .await
+            .map_err(|_| format!("attempt {attempt}: read back failed"))?;
+        if extra != NONE {
+            return Err(format!("attempt {attempt}: replay left rows"));
+        }
+    }
+    Ok(())
 }
 
 /// 試験の準備専用の再招待の保存（仮称）。再招待の発行の契約の操作ではない（発行は TASK-263）。
