@@ -7,13 +7,12 @@
 
 mod common;
 
-use common::refresh::Store;
+use common::refresh::{Store, warm_up};
 use fandhe_auth_adapter_pg::install_token_schema;
 use fandhe_auth_db_tests::contract::token::concurrent::{
     ConcurrentPresentConfig, Parallelism, present_and_judge_all_timed,
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
-use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use std::time::Duration;
 
@@ -21,14 +20,6 @@ const WAIT_LIMIT: Duration = Duration::from_secs(300);
 const POOL: u32 = 70;
 /// 試験の値（要件の値ではない。AUDB-23）。
 const TRIALS: u32 = 5;
-
-async fn warm_up(pool: &PgPool, n: usize) {
-    let mut held = Vec::with_capacity(n);
-    for _ in 0..n {
-        held.push(pool.acquire().await.expect("warm up"));
-    }
-    drop(held);
-}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
