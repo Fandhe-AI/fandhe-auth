@@ -1,6 +1,7 @@
 //! 同時交換と再提示（TASK-589 5/8。AUDB-10）、セッションの失効後と書き込み直前の失効（6/8。AUDB-11）、別クライアントの提示（TASK-609 5/8。AUDB-48）と交換の戻り値の反映（6/8。AUDB-48）の契約ケースを
 //! PostgreSQL 参照実装に流す（ADB-3）。Docker が要るので `#[ignore]`。
 //! 途中失敗の注入（TASK-619 3/4。AUDB-52）は `fault-injection` feature 限定の口で流し、行を数えて「発行だけ」「記録だけ」の孤児が無いことも確かめる。
+//! 一式の入口（TASK-619 4/4。AUDB-52）は 5 表・10 ケースを表ごとに新しい DB へ流し、ID ごとの件数と不合格 0 を照らす。
 //! 参照実装での合格で、組込み先の実装の合格・`AUDB-10`・`AUDB-11`・`AUDB-48`・`OPRV-32` の確定の範囲の拡大に数えない（ACPT-7）。
 //! 契約ケースは戻り値と試験専用の読み出しだけを見る。行数の確認はここだけが持つ。
 //! `fault-injection` は Cargo.toml の自己 dev-dependency で試験の build に常に有効になるので、この試験は feature の条件付けを要さない（既定の lib の build には入らない）。
@@ -558,4 +559,48 @@ async fn injected_failures_leave_no_issued_only_or_record_only_state() {
 
     pool.close().await;
     running.stop().expect("stops");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn auth_code_issuance_suite_passes_on_postgres() {
+    // 表ごとに新しい DB へ流す（表どうしの行の重なりに依存しない）。
+    let mut outcomes = Vec::new();
+    for table in [
+        contract::auth_code::cases(),
+        contract::auth_code::session_validity_cases(),
+        contract::auth_code::binding_mismatch_cases(),
+        contract::auth_code::grant_reflection_cases(),
+        contract::auth_code::injection::injection_cases(),
+    ] {
+        let (running, pool) = start().await;
+        let report = run_cases("adapter-pg", || Store::new(&pool), &table).await;
+        // 0 件を合格と読まない（AUDB-6）。
+        assert_eq!(report.executed(), table.len());
+        outcomes.extend(report.outcomes);
+        pool.close().await;
+        running.stop().expect("stops");
+    }
+
+    // ID ごとの期待件数。件数の合計だけで代えない（AUDB-6）。ADB-3 は 5 ケースで重複する。
+    let expected: [(&str, usize); 6] = [
+        ("ADB-3", 5),
+        ("ADB-3/AUDB-52/success-path", 1),
+        ("ADB-3/AUDB-52/replay-path", 1),
+        ("AUDB-48/client_mismatch", 1),
+        ("AUDB-48/client_mismatch_race", 1),
+        ("AUDB-48/grant_reflection", 1),
+    ];
+    for (id, n) in expected {
+        let got = outcomes.iter().filter(|o| o.id == id).count();
+        assert_eq!(got, n, "case id {id}");
+    }
+    assert_eq!(outcomes.len(), 10);
+    // 不合格の理由は段・番号・件数だけで、値を含まない（SECR-23〜27）。
+    let failed: Vec<&str> = outcomes
+        .iter()
+        .filter(|o| o.failure.is_some())
+        .map(|o| o.id)
+        .collect();
+    assert!(failed.is_empty(), "failed case ids: {failed:?}");
 }

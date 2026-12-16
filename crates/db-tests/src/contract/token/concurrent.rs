@@ -1,7 +1,7 @@
 //! 同じ refresh を同時に出す契約テストの枠（AUDB-19・ADB-11。TASK-595 1/8）。
 //!
 //! この段が持つのは「同じ旧い値を N 本同時に出し、戻り値を区分ごとに数える」ことだけ。
-//! 成功 1 件と再ログインの判定（5/8）は `present_and_judge_*`、計測は 7/8（`present_and_judge_once` を囲む）が持つ。
+//! 成功 1 件と再ログインの判定（5/8）は `present_and_judge_*`、実行時間の計測点（7/8）は `*_timed` と `timing` が持つ。
 //! 本物の並行は実装側の接続プールが担う（PG ではプールが並列数以上要る）。ここは `join_all` で同時に poll する。
 //! 規模は試験の値で要件の値ではない（AUDB-23）。結果は件数だけで jti・値を持たない（SECR-23〜27）。
 //! 契約テストと設定型の公開追加は互換追加の例外に含まれず、破壊的変更の印（`!`）を付ける（LIB-12）。
@@ -14,6 +14,11 @@ use crate::contract::join_all;
 use fandhe_auth_core::db_contract::{RefreshJti, RefreshRotationOutcome, StoreError, TokenStore};
 use std::future::Future;
 use std::pin::Pin;
+use std::time::Instant;
+
+mod timing;
+
+pub use timing::{TimedConcurrentReport, TimingDistribution};
 
 /// 試行回数の既定（各並列数 100 試行。AUDB-19）。
 pub const DEFAULT_TRIALS: u32 = 100;
@@ -176,6 +181,26 @@ pub async fn present_once<S: TokenStore + RefreshSeed>(
     config: &ConcurrentPresentConfig,
     trial: u32,
 ) -> Result<PresentTally, String> {
+    present_once_inner(store, config, trial)
+        .await
+        .map(|(t, _)| t)
+}
+
+/// `present_once` に、同時の提示の区間（全回転の開始から全戻り値がそろうまで）の経過ナノ秒を添える（7/8）。
+/// 準備（旧い値の保存・組み立て）と読み返しは区間に入れない。測定値で、合否の閾値は持たない（AUDB-33・ACPT-7）。
+pub async fn present_once_timed<S: TokenStore + RefreshSeed>(
+    store: &S,
+    config: &ConcurrentPresentConfig,
+    trial: u32,
+) -> Result<(PresentTally, u64), String> {
+    present_once_inner(store, config, trial).await
+}
+
+async fn present_once_inner<S: TokenStore + RefreshSeed>(
+    store: &S,
+    config: &ConcurrentPresentConfig,
+    trial: u32,
+) -> Result<(PresentTally, u64), String> {
     let p = config.parallelism;
     let label = p.label();
     if trial >= config.trials {
@@ -197,7 +222,10 @@ pub async fn present_once<S: TokenStore + RefreshSeed>(
         futs.push(Box::pin(store.rotate_refresh(rec)));
     }
     let mut tally = PresentTally::default();
-    for r in join_all(futs).await {
+    let started = Instant::now();
+    let results = join_all(futs).await;
+    let nanos = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    for r in results {
         // 戻り値ごとに 1 件と数える。必ずいずれかの区分に入る。
         tally.presented += 1;
         match r {
@@ -208,7 +236,7 @@ pub async fn present_once<S: TokenStore + RefreshSeed>(
             Ok(_) | Err(_) => tally.failed += 1,
         }
     }
-    Ok(tally)
+    Ok((tally, nanos))
 }
 
 /// 設定の試行回数だけ順に流す。準備の失敗は最初の 1 件で止め、合格に数えない。
@@ -332,17 +360,28 @@ pub async fn check_relogin_required<S: RefreshReuseReadBack>(
     Ok(())
 }
 
-/// 1 試行を流して全ての判定を通す。6/8・7/8 がこれを囲んで計測・繰り返しを足す。
+/// 1 試行を流して全ての判定を通す。
 pub async fn present_and_judge_once<S: TokenStore + RefreshSeed + RefreshReuseReadBack>(
     store: &S,
     config: &ConcurrentPresentConfig,
     trial: u32,
 ) -> Result<PresentTally, String> {
-    let tally = present_once(store, config, trial).await?;
+    present_and_judge_once_timed(store, config, trial)
+        .await
+        .map(|(t, _)| t)
+}
+
+/// `present_and_judge_once` に同時の提示の区間のナノ秒を添える（7/8）。判定に落ちた試行は `Err` で、時間を返さない。
+pub async fn present_and_judge_once_timed<S: TokenStore + RefreshSeed + RefreshReuseReadBack>(
+    store: &S,
+    config: &ConcurrentPresentConfig,
+    trial: u32,
+) -> Result<(PresentTally, u64), String> {
+    let (tally, nanos) = present_once_inner(store, config, trial).await?;
     judge_exactly_one_rotation(config, trial, &tally)?;
     check_revocation_records(store, config, trial, &tally).await?;
     check_relogin_required(store, config, trial).await?;
-    Ok(tally)
+    Ok((tally, nanos))
 }
 
 /// 全試行の判定の結果。件数だけ持つ。
@@ -397,4 +436,23 @@ pub async fn present_and_judge_all<S: TokenStore + RefreshSeed + RefreshReuseRea
         trials: config.trials,
         relogin_trials: passed,
     })
+}
+
+/// `present_and_judge_all` に試行ごとの実行時間を添える（7/8）。最初の不合格で止め、分布を返さない。
+/// 結果は `TASK-31`（R の決定）の入力で、値を決めるのは人（AUDB-33）。
+pub async fn present_and_judge_all_timed<S: TokenStore + RefreshSeed + RefreshReuseReadBack>(
+    store: &S,
+    config: ConcurrentPresentConfig,
+) -> Result<TimedConcurrentReport, String> {
+    let mut nanos = Vec::with_capacity(config.trials as usize);
+    for trial in 0..config.trials {
+        let (_, ns) = present_and_judge_once_timed(store, &config, trial).await?;
+        nanos.push(ns);
+    }
+    let report = ConcurrentRotationReport {
+        config,
+        trials: config.trials,
+        relogin_trials: u32::try_from(nanos.len()).unwrap_or(u32::MAX),
+    };
+    Ok(TimedConcurrentReport::new(report, nanos))
 }
