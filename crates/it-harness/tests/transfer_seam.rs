@@ -154,11 +154,9 @@ fn secr23_outputs_do_not_contain_payload() {
     let mut sink = MemoryAppendOnlySink::new();
     sink.append(std::slice::from_ref(&r)).unwrap();
     let conflict = sink.append(&[rec(7, b"other")]).unwrap_err();
-    let mut outs = vec![
-        format!("{r:?}"),
-        format!("{sink:?}"),
-        format!("{:?}", source_with(1)),
-    ];
+    let mut src = MemoryTransferSource::new();
+    src.push(r.clone()).unwrap();
+    let mut outs = vec![format!("{r:?}"), format!("{sink:?}"), format!("{src:?}")];
     for e in [
         AppendOnlySinkError::Unavailable,
         AppendOnlySinkError::InvalidBatch,

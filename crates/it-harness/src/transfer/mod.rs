@@ -44,11 +44,10 @@ impl TransferRecord {
 }
 
 impl fmt::Debug for TransferRecord {
-    /// 位置と中身の長さだけを出す（SECR-23・AAUD-30）。
+    /// 位置だけを出す（中身も長さも出さない）（SECR-23・AAUD-30）。
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TransferRecord")
             .field("seq", &self.seq)
-            .field("payload_len", &self.payload.len())
             .finish()
     }
 }
