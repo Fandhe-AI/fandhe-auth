@@ -60,6 +60,28 @@ pub async fn issuance_record_count(pool: &PgPool) -> i64 {
     .expect("count")
 }
 
+/// 直前に commit した自分の発行の記録の位置（8/8）。試験の発行は 1 本ずつ逐次で、他の書き込みと並行しない前提。
+/// 最大の xid の行の件数が、その中の最後の序数になる（`READ_SQL` と同じ付け方）。桁あふれは `Internal`。
+pub async fn latest_issuance_record_seq(pool: &PgPool) -> Result<TransferSeq, TransferSourceError> {
+    let row = sqlx::query(concat!(
+        "SELECT x, count(*) AS ord FROM (",
+        " SELECT transfer_xid::text::bigint AS x FROM auth_code_change_records WHERE kind = 'issuance'",
+        " UNION ALL",
+        " SELECT transfer_xid::text::bigint FROM refresh_change_records WHERE kind = 'issuance'",
+        ") u GROUP BY x ORDER BY x DESC LIMIT 1",
+    ))
+    .fetch_optional(pool)
+    .await
+    .map_err(map_err)?
+    .ok_or(TransferSourceError::Internal)?;
+    let x: i64 = row.try_get("x").map_err(map_err)?;
+    let ord: i64 = row.try_get("ord").map_err(map_err)?;
+    if !(0..XID_LIMIT).contains(&x) || !(1..(1 << ORD_BITS)).contains(&ord) {
+        return Err(TransferSourceError::Internal);
+    }
+    Ok(TransferSeq(((x as u64) << ORD_BITS) | ord as u64))
+}
+
 const READ_SQL: &str = concat!(
     "SELECT x, ord, tbl, rec_ord FROM (",
     " SELECT x, tbl, rec_ord, row_number() OVER (PARTITION BY x ORDER BY tbl, rec_ord) AS ord FROM (",
