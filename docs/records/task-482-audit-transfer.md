@@ -94,3 +94,33 @@ enum TransferMode {
 
 - 差し替え口は、転送の元と保存先の両方を trait か引数で受ける。
 - 試験専用の crate に置き、本番の crate（本体・adapter-pg を含む）からは依存させない。試験専用の crate が本体へ依存する向きは、この行では禁じない。crate 間の依存の向き（`DPOL-1`・`DPOL-7`）を変えるなら、先に利用者に伺う。
+
+## 2/8（#1607）差し替え口
+
+名前・形・置き場はすべて仮称で、人が確認する。この記録は規則 1 の確認の記録に当たらない。
+
+### 置き場
+
+- `crates/it-harness` の `src/transfer/`。`adapter-pg`（dev）と `load-harness`（dev）の両方から依存される試験専用の crate で、3/8 以降が転送元の表の読み出しと計測の部品の両方を使える。許可表（`scripts/check-crate-deps.sh`）・`Cargo.toml`・依存の向き（`DPOL-1`・`DPOL-7`）は変えない。
+- std だけで書き、本体の型（`Recorded`・`AuditEvent`）には依存しない。記録の中身は不透明なバイト列で、`TASK-480` の未決 (c) を決めない。
+
+### 型と trait の要旨
+
+- `TransferSource`: `read_after(after, limit)`。位置の昇順で、`after` より大きいものを最大 `limit` 件返す。消す・印を付ける口は置かない（`AAUD-9`）。
+- `AppendOnlySink`: `append`・`last_seq`・`count`。更新・削除・切り詰めの口は型に置かない。
+- `append` の契約: 位置が狭義の昇順でないバッチは `InvalidBatch`。保存済みと同じ位置・同じ中身は重複として数えて書かない。同じ位置で中身が違えば `Conflict` で上書きしない。書くときは全部か無し。
+- 誤り・`Debug` は固定の文言と件数だけで、中身を載せない（`SECR-23`・`AAUD-30`）。メモリの参照実装は試験用で、実物の保存先ではない（`ACPT-7`）。
+
+### 受け入れ条件と試験
+
+- 「保存先を差し替えられる」: `tests/transfer_seam.rs` の `aaud11_sink_is_swappable_behind_dyn`（メモリの実装と別の実装を `Box<dyn AppendOnlySink>` で入れ替え、件数と最大位置が一致）。
+- `append` の契約・転送元の契約・出力に中身が出ないことも同ファイルの試験で確かめる。合格は `AAUD-11` の確定に数えない。
+
+### 未決（決める人は利用者。この段では決めない）
+
+- この repo で転送の仕組みをどこまで作るか。`TASK-480` の未決 (c)。例外の記録の置き場。方式と上限（`TASK-29`）。
+
+### 3/8 への申し送り
+
+- `adapter-pg` の試験で `issuance` の表を読む `TransferSource` を実装する案。
+- 保存先が止まった状態の注入（`Unavailable` を返す口）を 3/8 か 4/8 で足すか。
