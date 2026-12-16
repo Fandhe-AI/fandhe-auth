@@ -42,3 +42,17 @@ refresh の行とアクセストークンの行の両方を作る経路は交換
 - (c) `AAUD-9` の「記録（事象）」を契約の変更の記録（`Recorded`）と監査の書き手（`AuditEvent::token_issued`）のどちらで満たすか。後者は `HOST-11` の同じ単位を求める。結線の段で `audit_writer` の `expect(dead_code)` の理由も直す。
 - (d) 回転の記録に新しい refresh の `jti` を持たせ、トークンごとに数えるか（今は `xmin` と系列で対応づける）。
 - (e) 記録を受けない操作（`issue_with_request_id`・`issue_auth_code`・デバイス要求・`register_credential`・署名鍵）を `HOST-11` の対象にするか（TASK-619 から持ち越し）。
+
+## 2/6（#1600）記録の書き込みの失敗の注入
+
+- `crates/adapter-pg/tests/issuance_record_fault_pg.rs`（`#[ignore]`、Docker が要る）。失敗の注入は試験ファイルの中の DDL（trigger）だけで行い、`src/`・feature は変えない（DPOL-30〜32）。
+- 注入点は発行の記録（`kind = 'issuance'`）の INSERT の前と後の 2 点、交換（`auth_code_change_records`）と回転（`refresh_change_records`）の 2 表で、合わせて 4 本の trigger。誤りは SQLSTATE `P0001`（`StoreError::Unknown`）。
+- 注入点ごとに 50 回（試験の条件で、要件の値ではない）、失敗と成功を交互に流した。
+  - 失敗の回: 誤りを返し（成功を返さない）、行の総数・記録の総数が変わらず、新しい行が無く、提示した値（回転）・コード（交換）が未消費のまま。
+  - 成功の回: 注入を外した再試行が成功し、回転は先頭の行と記録が同じトランザクション。
+  - 最後に表全体で、交換は記録の無い発行物 0・発行物の無い記録 0・同じトランザクションの 3 つ組が成功の回数、回転は準備の行を除く行と記録が成功の回数と同数。
+  - 陰性対照: 記録を伴わない別のトランザクションの発行物を、数えが検出する。
+- `TASK-619` 3/4（`auth_code_injection_pg.rs`）は交換の同じ注入点をコード 1 件ごとに確かめる。この段は表全体の件数を足し、回転の記録の INSERT 自体が失敗する場合（これまで無かった）を埋めた。
+- 回転にはアクセストークンの行が無く、回転の試験はその行の取り消しの証拠にならない。交換の試験は、アクセストークンの行（発行物の行の別の列）が取り消されることを含む。
+- 実測: `cargo test -p fandhe-auth-adapter-pg --locked --test issuance_record_fault_pg -- --ignored` は 2 件成功・失敗 0（終了コード 0）。参照実装での結果で、組込み先の合格・`AAUD-9` の確定に数えない（ACPT-7）。
+- 未決 (a)〜(e) はこの段で変えない。3/6〜6/6 の申し送りは上のとおり。
