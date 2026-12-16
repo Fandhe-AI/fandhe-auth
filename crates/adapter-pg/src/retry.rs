@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use fandhe_auth_core::db_contract::StoreError;
 
-use crate::retry_class::{RetryClass, retry_class};
+use crate::retry_class::{RetryClass, reclassify_aborted, retry_class};
 
 /// 再試行の設定。`Default` は実装せず、値は呼び出し側が決める。
 ///
@@ -50,6 +50,8 @@ impl RetryPolicy {
 /// SQLSTATE の文字列・問い合わせ文・秘密値は持たない（SECR-23）。
 pub struct AttemptError {
     class: RetryClass,
+    /// `25P02` の分類し直しの結果。元の誤りを渡さないときは `NotRetried`。
+    origin: RetryClass,
     error: StoreError,
 }
 
@@ -57,6 +59,7 @@ impl std::fmt::Debug for AttemptError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AttemptError")
             .field("class", &self.class)
+            .field("origin", &self.origin)
             .finish_non_exhaustive()
     }
 }
@@ -65,7 +68,35 @@ impl AttemptError {
     /// 分類と、再試行しないときに返す誤りから作る。
     #[must_use]
     pub fn new(class: RetryClass, error: StoreError) -> Self {
-        Self { class, error }
+        Self {
+            class,
+            origin: RetryClass::NotRetried,
+            error,
+        }
+    }
+
+    /// `25P02`（中断したトランザクション）の元の誤りを渡し、分類し直す（AUDB-31。移管済み。実行は組込み先）。
+    /// - 前提: 元の誤りは、`ROLLBACK` の後にループが判定する前に、本体が握っていたもの。
+    /// - 元が無い・DB の誤りでない・元も `25P02` のときは再試行しない。
+    /// - 自分の分類が `25P02` でないときは何もしない。
+    #[must_use]
+    pub fn with_origin(mut self, origin: Option<&sqlx::Error>) -> Self {
+        if self.class == RetryClass::RollbackAndReclassifyOrigin {
+            let code = origin
+                .and_then(|e| e.as_database_error())
+                .and_then(|d| d.code());
+            self.origin = reclassify_aborted(code.as_deref());
+        }
+        self
+    }
+
+    /// ループが判定に使う分類。`25P02` は元の誤りの分類（無ければ `NotRetried`）に置き換わる。
+    fn resolved_class(&self) -> RetryClass {
+        if self.class == RetryClass::RollbackAndReclassifyOrigin {
+            self.origin
+        } else {
+            self.class
+        }
     }
 
     /// DB の誤りの SQLSTATE から分類する。DB の誤りでない失敗（プールの枯渇・I/O）は `NotRetried`。
@@ -115,12 +146,12 @@ impl<T> RetryRun<T> {
 }
 
 /// 再試行の対象か。全列挙子を書き、追加でコンパイルが止まる形にする。
-/// 5/8（`55P03`・`25P02`）・6/8（`53300`）はここを広げる。
+/// `ReconnectAfterBackoff`（`53300`）は 6/8 で扱い、ここでは再試行しない。
+/// `RollbackAndReclassifyOrigin` は `resolved_class` で置き換わった後には現れず、安全側で `false`。
 fn should_restart(class: RetryClass) -> bool {
     match class {
-        RetryClass::RestartTransaction => true,
-        RetryClass::RestartAfterBackoff
-        | RetryClass::RollbackAndReclassifyOrigin
+        RetryClass::RestartTransaction | RetryClass::RestartAfterBackoff => true,
+        RetryClass::RollbackAndReclassifyOrigin
         | RetryClass::ReconnectAfterBackoff
         | RetryClass::NotRetried => false,
     }
@@ -138,12 +169,11 @@ fn judge_attempt<T>(
             result: Ok(v),
             attempts,
         }),
-        Err(e) if should_restart(e.class) => {
-            (attempts >= policy.max_attempts).then_some(RetryRun {
+        Err(e) if should_restart(e.resolved_class()) => (attempts >= policy.max_attempts)
+            .then_some(RetryRun {
                 result: Err(StoreError::Retryable),
                 attempts,
-            })
-        }
+            }),
         Err(e) => Some(RetryRun {
             result: Err(e.error),
             attempts,
@@ -158,6 +188,8 @@ fn judge_attempt<T>(
 /// 入力は各試行で作り直せる形（参照か複製）で渡す。
 /// トランザクションを持ち、この契約をループの側で強いる入口は [`run_tx_from_start`]。
 ///
+/// 再試行の対象は `40001`・`40P01`・`55P03`、と元の誤りが対象の `25P02`（AUDB-29・AUDB-31）。
+/// `25P02` の分類し直しは、`attempt` が `rollback` を終えて `Err` を返した後にループが行う。
 /// 上限に達したら `StoreError::Retryable` を返す（AUDB-82 の (3)。検討中）。
 /// `Unknown`（AUDB-28）・`Rejected`（AUDB-30）は 1 回で止め、誤りを変えない。
 /// `sleep` は待ちの注入で、呼び出し側がランタイムの待ちを渡す。
@@ -391,11 +423,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn other_classes_not_restarted_in_this_stage() {
+    async fn reconnect_and_originless_aborted_are_not_restarted() {
         for class in [
-            RetryClass::RestartAfterBackoff,
-            RetryClass::RollbackAndReclassifyOrigin,
             RetryClass::ReconnectAfterBackoff,
+            RetryClass::RollbackAndReclassifyOrigin,
         ] {
             let (r, s) = run::<u32>(&policy(5), |_| {
                 Err(AttemptError::new(class, StoreError::Unknown))
@@ -405,6 +436,92 @@ mod tests {
             assert!(matches!(r.into_result(), Err(StoreError::Unknown)));
             assert!(s.is_empty());
         }
+    }
+
+    fn lock_timeout() -> AttemptError {
+        AttemptError::new(RetryClass::RestartAfterBackoff, StoreError::Unknown)
+    }
+
+    #[tokio::test]
+    async fn audb31_lock_timeout_restarts_with_interval_until_success() {
+        let (r, s) = run(
+            &policy(5),
+            |n| if n <= 2 { Err(lock_timeout()) } else { Ok(n) },
+        )
+        .await;
+        assert_eq!(r.attempts().get(), 3);
+        assert_eq!(r.into_result().ok(), Some(3));
+        assert_eq!(s, vec![Duration::from_millis(7); 2]);
+    }
+
+    #[tokio::test]
+    async fn audb31_lock_timeout_exhausted_returns_retryable() {
+        let (r, s) = run::<u32>(&policy(4), |_| Err(lock_timeout())).await;
+        assert_eq!(r.attempts().get(), 4);
+        assert!(matches!(r.into_result(), Err(StoreError::Retryable)));
+        assert_eq!(s.len(), 3);
+    }
+
+    fn aborted(origin: Option<&sqlx::Error>) -> AttemptError {
+        AttemptError::new(RetryClass::RollbackAndReclassifyOrigin, StoreError::Unknown)
+            .with_origin(origin)
+    }
+
+    /// 25P02 は元の誤りで分類し直す。対象の元は再試行し、対象外・欠けは 1 回で止めて誤りを変えない。
+    #[tokio::test]
+    async fn audb31_aborted_reclassified_by_origin() {
+        let pool_timeout = sqlx::Error::PoolTimedOut;
+        let cases: Vec<(Option<sqlx::Error>, bool)> = vec![
+            (Some(db_err("40001")), true),
+            (Some(db_err("40P01")), true),
+            (Some(db_err("55P03")), true),
+            (Some(db_err("53300")), false),
+            (Some(db_err("23505")), false),
+            (Some(db_err("25P02")), false),
+            (Some(pool_timeout), false),
+            (None, false),
+        ];
+        for (i, (origin, restarts)) in cases.iter().enumerate() {
+            let (r, s) = run::<u32>(&policy(5), |n| {
+                if *restarts && n >= 2 {
+                    return Ok(n);
+                }
+                Err(aborted(origin.as_ref()))
+            })
+            .await;
+            if *restarts {
+                assert_eq!(r.attempts().get(), 2, "case {i}");
+                assert_eq!(r.into_result().ok(), Some(2), "case {i}");
+                assert_eq!(s.len(), 1, "case {i}");
+            } else {
+                assert_eq!(r.attempts().get(), 1, "case {i}");
+                assert!(
+                    matches!(r.into_result(), Err(StoreError::Unknown)),
+                    "case {i}"
+                );
+                assert!(s.is_empty(), "case {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn with_origin_ignored_unless_aborted() {
+        let e = AttemptError::new(RetryClass::RestartTransaction, StoreError::Unknown)
+            .with_origin(Some(&db_err("23505")));
+        assert_eq!(e.resolved_class(), RetryClass::RestartTransaction);
+        let e = AttemptError::new(RetryClass::NotRetried, StoreError::Unknown)
+            .with_origin(Some(&db_err("40001")));
+        assert_eq!(e.resolved_class(), RetryClass::NotRetried);
+        assert_eq!(
+            aborted(Some(&db_err("40001"))).class(),
+            RetryClass::RollbackAndReclassifyOrigin
+        );
+    }
+
+    #[test]
+    fn audb31_aborted_exhausted_origin_keeps_debug_free_of_codes() {
+        let s = format!("{:?}", aborted(Some(&db_err("55P03"))));
+        assert!(!s.contains("55P03") && !s.contains("25P02"));
     }
 
     #[tokio::test]
