@@ -2,9 +2,12 @@
 //! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。
 
 use fandhe_auth_core::db_contract::{
-    AuditKind, AuditSource, AuditStore, NewAuditEntry, StoreError,
+    AuditAuthnEventId, AuditAuthnEventPair, AuditIssuance, AuditKind, AuditSectorAuthnEventId,
+    AuditSource, AuditStore, NewAuditEntry, StoreError,
 };
-use fandhe_auth_db_tests::contract::audit::{AuditReadBack, ReadBackAuditEntry, append_cases};
+use fandhe_auth_db_tests::contract::audit::{
+    AuditReadBack, ReadBackAuditEntry, append_cases, sector_kinds_cases,
+};
 use fandhe_auth_db_tests::runner::{Report, run_cases};
 use std::future::Future;
 use std::sync::Mutex;
@@ -29,6 +32,10 @@ enum Mode {
     DropsClient,
     /// 対象を落とす。
     DropsTarget,
+    /// 発行の 3 項目を落とす。
+    DropsIssuance,
+    /// 内部の値と sector ごとの値を入れ替えて保存する。
+    SwapsAuthEvent,
     /// 欠けた詳細を固定のコードで埋める。
     FillsDetail,
     /// actor の無い追記を拒む。
@@ -39,9 +46,23 @@ enum Mode {
     ReadBackFails,
     /// 1 件だけ保存しない。
     LosesOne,
+    /// 保存済みと同じ sector ごとの値の追記を拒む（sector の値に一意の制約を掛けた形）。
+    RejectsRepeatedSector,
 }
 
 struct Fake(Mode, Mutex<Vec<ReadBackAuditEntry>>);
+
+fn swapped(i: &AuditIssuance) -> AuditIssuance {
+    let p = i.auth_event();
+    AuditIssuance::new(
+        i.client().clone(),
+        i.sid().clone(),
+        AuditAuthnEventPair::new(
+            AuditAuthnEventId::new(p.sector().as_bytes().to_vec()).expect("id"),
+            AuditSectorAuthnEventId::new(p.internal().as_bytes().to_vec()).expect("id"),
+        ),
+    )
+}
 
 /// 変異の形に応じて欄を落とす・埋めて保存する。
 fn stored(mode: Mode, e: &NewAuditEntry) -> ReadBackAuditEntry {
@@ -53,6 +74,16 @@ fn stored(mode: Mode, e: &NewAuditEntry) -> ReadBackAuditEntry {
         && !matches!(mode, Mode::DropsTarget)
     {
         r = r.with_target(t.clone());
+    }
+    if let Some(i) = e.issuance()
+        && !matches!(mode, Mode::DropsIssuance)
+    {
+        let kept = if matches!(mode, Mode::SwapsAuthEvent) {
+            swapped(i)
+        } else {
+            i.clone()
+        };
+        r = r.with_issuance(kept);
     }
     match (e.detail(), mode) {
         (Some(d), _) => r = r.with_detail(d.as_str()),
@@ -70,6 +101,16 @@ fn stored(mode: Mode, e: &NewAuditEntry) -> ReadBackAuditEntry {
     r
 }
 
+fn repeats_sector(saved: &[ReadBackAuditEntry], e: &NewAuditEntry) -> bool {
+    let Some(want) = e.issuance().map(|i| i.auth_event().sector().as_bytes()) else {
+        return false;
+    };
+    saved.iter().any(|s| {
+        s.issuance()
+            .is_some_and(|i| i.auth_event().sector().as_bytes() == want)
+    })
+}
+
 impl AuditStore for Fake {
     fn append_audit_entry(
         &self,
@@ -80,6 +121,7 @@ impl AuditStore for Fake {
             Mode::Retryable => Err(StoreError::Retryable),
             Mode::RejectsWithoutActor if entry.actor().is_none() => Err(StoreError::Unknown),
             Mode::LosesOne if m.len() == 2 => Ok(()),
+            Mode::RejectsRepeatedSector if repeats_sector(&m, entry) => Err(StoreError::Unknown),
             mode => {
                 m.push(stored(mode, entry));
                 Ok(())
@@ -115,6 +157,14 @@ fn run(mode: Mode) -> Report {
     ))
 }
 
+fn run_sector(mode: Mode) -> Report {
+    block_on(run_cases(
+        "fake",
+        || Fake(mode, Mutex::new(Vec::new())),
+        &sector_kinds_cases(),
+    ))
+}
+
 fn failed(r: &Report) -> Vec<bool> {
     r.outcomes.iter().map(|o| o.failure.is_some()).collect()
 }
@@ -129,11 +179,44 @@ fn correct_fake_passes_both_cases() {
 fn mutants_fail_the_case_they_hit() {
     assert_eq!(failed(&run(Mode::DropsClient)), [true, true]);
     assert_eq!(failed(&run(Mode::DropsTarget)), [true, true]);
+    assert_eq!(failed(&run(Mode::DropsIssuance)), [true, true]);
+    assert_eq!(failed(&run(Mode::SwapsAuthEvent)), [true, true]);
     assert_eq!(failed(&run(Mode::FillsDetail)), [false, true]);
     assert_eq!(failed(&run(Mode::RejectsWithoutActor)), [false, true]);
     assert_eq!(failed(&run(Mode::Retryable)), [true, true]);
     assert_eq!(failed(&run(Mode::ReadBackFails)), [true, true]);
     assert_eq!(failed(&run(Mode::LosesOne)), [true, true]);
+    // 値が全部違う既存のケースは、sector ごとの値の重複を拒む形を見逃す（AAUD-4/sector-kinds が見つける）。
+    assert_eq!(failed(&run(Mode::RejectsRepeatedSector)), [false, false]);
+}
+
+#[test]
+fn sector_kinds_correct_fake_passes() {
+    let r = run_sector(Mode::Correct);
+    assert_eq!((r.executed(), r.failed()), (1, 0));
+}
+
+#[test]
+fn sector_kinds_mutants_fail() {
+    for mode in [
+        Mode::RejectsRepeatedSector,
+        Mode::SwapsAuthEvent,
+        Mode::DropsIssuance,
+        Mode::LosesOne,
+        Mode::Retryable,
+        Mode::ReadBackFails,
+    ] {
+        assert_eq!(failed(&run_sector(mode)), [true]);
+    }
+}
+
+#[test]
+fn sector_kinds_failure_reasons_carry_no_values() {
+    let r = run_sector(Mode::SwapsAuthEvent);
+    for o in &r.outcomes {
+        let msg = o.failure.as_deref().expect("failed");
+        assert!(!msg.contains("[65,") && !msg.contains("0x41"), "{msg}");
+    }
 }
 
 #[test]

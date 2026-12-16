@@ -1,0 +1,25 @@
+//! 参照実装の統合試験が共有する補助（試験専用）。
+
+#![allow(dead_code)] // 統合試験ごとに使う補助が違う。
+
+pub mod issuance_same_tx;
+#[cfg(unix)]
+pub mod issuance_stop;
+pub mod refresh;
+
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
+
+/// 試験用のランダムな秘密値（固定の値を試験に書かない。SECR-23）。
+pub fn rand_secret() -> String {
+    (0..4)
+        .map(|_| format!("{:016x}", RandomState::new().build_hasher().finish()))
+        .collect()
+}
+
+/// 期待値を DB でなく Rust 側で計算する（平文を DB へ送らない）。
+pub fn sha256(value: &str) -> Vec<u8> {
+    ring::digest::digest(&ring::digest::SHA256, value.as_bytes())
+        .as_ref()
+        .to_vec()
+}

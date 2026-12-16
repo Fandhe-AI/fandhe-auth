@@ -1,9 +1,9 @@
 //! 復旧コードの PostgreSQL 参照実装の確認（TASK-590 2/4。AUDB-12）。Docker が要るので `#[ignore]`。
 //! 参照実装での合格で、組込み先の実装の合格に数えない（ACPT-7）。同時消費は `tests/recovery_code_contract_pg.rs`（#734）、遅延・変異 M4-1 は同ファイル（#735）。
 
-use std::collections::hash_map::RandomState;
-use std::hash::{BuildHasher, Hasher};
+mod common;
 
+use common::rand_secret;
 use fandhe_auth_adapter_pg::{
     PgRecoveryCodeStore, consume_recovery_code_in, install_recovery_code_schema,
 };
@@ -13,12 +13,6 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use fandhe_auth_secret::SecretString;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
-
-fn rand_secret() -> String {
-    (0..4)
-        .map(|_| format!("{:016x}", RandomState::new().build_hasher().finish()))
-        .collect()
-}
 
 fn code(principal: u8, id: u8, secret: &str) -> PresentedRecoveryCode {
     PresentedRecoveryCode::new(
@@ -52,7 +46,7 @@ async fn recovery_code_is_hashed_and_consumed_once() {
         .expect("connect");
     install_recovery_code_schema(&pool).await.expect("schema");
 
-    // (a) 列は 4 つで平文の列が無く、型は bytea・boolean、主キーは 1 件。
+    // (a) 列は 5 つで平文の列が無く、型は bytea・boolean、主キーは 1 件。
     let cols: Vec<(String, String)> = sqlx::query_as(concat!(
         "SELECT column_name::text, data_type::text FROM information_schema.columns ",
         "WHERE table_name = 'recovery_codes' ORDER BY column_name"
@@ -64,6 +58,7 @@ async fn recovery_code_is_hashed_and_consumed_once() {
         ("code_id", "bytea"),
         ("consumed", "boolean"),
         ("principal_id", "bytea"),
+        ("revoked", "boolean"),
         ("secret_sha256", "bytea"),
     ];
     assert_eq!(cols.len(), want.len());

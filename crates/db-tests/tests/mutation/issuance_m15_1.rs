@@ -6,16 +6,19 @@
 use super::frame::{Detection, Mutant, MutationSummary, Shape, run_mutant};
 use super::{block_on, yield_once};
 use fandhe_auth_core::db_contract::{
-    IssuanceOutcome, IssuanceRequestId, IssuanceStore, NewIssuance, StoreError,
+    IssuanceOutcome, IssuanceRequestId, IssuanceStore, IssuedClientId, NewIssuance, PrincipalId,
+    StoreError,
 };
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::runner::run_cases;
+use std::collections::HashSet;
 use std::future::Future;
 use std::sync::Mutex;
 
 /// 対照と変異の差は `unique` だけ。lock は await の向こうへ持ち越さない。
 struct Issuances {
     rows: Mutex<Vec<Vec<u8>>>,
+    pairs: Mutex<HashSet<(Vec<u8>, Vec<u8>)>>,
     unique: bool,
 }
 
@@ -23,6 +26,7 @@ impl Issuances {
     fn new(unique: bool) -> Self {
         Self {
             rows: Mutex::default(),
+            pairs: Mutex::default(),
             unique,
         }
     }
@@ -34,6 +38,10 @@ impl IssuanceStore for Issuances {
         issuance: &NewIssuance,
     ) -> impl Future<Output = Result<IssuanceOutcome, StoreError>> + Send {
         let rid = issuance.request_id().as_bytes().to_vec();
+        let pair = (
+            issuance.record().principal().as_bytes().to_vec(),
+            issuance.record().client().as_bytes().to_vec(),
+        );
         async move {
             yield_once().await;
             let mut rows = self.rows.lock().unwrap();
@@ -41,7 +49,26 @@ impl IssuanceStore for Issuances {
                 return Ok(IssuanceOutcome::AlreadyIssued);
             }
             rows.push(rid);
+            self.pairs.lock().unwrap().insert(pair);
             Ok(IssuanceOutcome::Issued)
+        }
+    }
+
+    fn issued_clients_of_principal(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<Vec<IssuedClientId>, StoreError>> + Send {
+        let p = principal.as_bytes().to_vec();
+        async move {
+            yield_once().await;
+            Ok(self
+                .pairs
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(pp, _)| *pp == p)
+                .filter_map(|(_, c)| IssuedClientId::new(c.clone()))
+                .collect())
         }
     }
 
@@ -85,13 +112,13 @@ fn m15_1_is_detected_by_both_issuance_cases() {
         }
     );
     let r = block_on(run_cases("m15-1", m15_1, &contract::issuance::cases()));
-    assert_eq!((r.executed(), r.failed()), (2, 2));
+    assert_eq!((r.executed(), r.failed()), (6, 2));
 }
 
 #[test]
 fn unique_store_passes_and_is_undetected_as_mutant() {
     let r = block_on(run_cases("unique", unique, &contract::issuance::cases()));
-    assert_eq!((r.executed(), r.failed()), (2, 0));
+    assert_eq!((r.executed(), r.failed()), (6, 0));
     let d = block_on(run_mutant(
         ("unique", unique, &contract::issuance::cases()),
         (&M15_1, unique, &contract::issuance::cases()),

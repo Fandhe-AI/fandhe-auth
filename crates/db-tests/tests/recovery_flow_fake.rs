@@ -1,0 +1,522 @@
+//! AUDB-54 の完了の失敗の注入・再試行・始め直しのケースを、試験専用の偽の実装で確かめる（TASK-621 3/6・4/6）。
+//! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。合格は組込み先の合格にも `AUDB-54` の確定にも数えない（ACPT-7）。
+//! 陰性対照は、各段を別々の確定にする・戻さない・注入が効かない・使ったコードが戻る・コードを使い切る・期限を見ない実装が不合格になること。
+
+use fandhe_auth_core::db_contract::{
+    Recorded, RecoveryCompletion, RecoveryFlowStore, RecoveryStart, Rejection, StoreError,
+};
+use fandhe_auth_db_tests::contract;
+use fandhe_auth_db_tests::contract::recovery_flow::{
+    CompleteInjection, RecoveryFlowInterruptedComplete, RecoveryFlowInterruptedStart,
+    RecoveryFlowReadBack, RecoveryFlowSeed, RecoveryObservation, RecoverySeedPlan, StartInjection,
+};
+use fandhe_auth_db_tests::runner::{Report, run_cases};
+use std::collections::HashMap;
+use std::future::Future;
+use std::sync::Mutex;
+use std::task::{Context, Poll, Waker};
+
+fn block_on<F: Future>(fut: F) -> F::Output {
+    let mut fut = std::pin::pin!(fut);
+    let mut cx = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
+            return v;
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Correct,
+    /// 各段を即時に反映する（別々のトランザクション）。
+    SplitCommit,
+    /// 失敗しても復旧セッションの使用済みの印だけ戻さない。
+    KeepUsedMark,
+    /// 失敗したら旧い passkey の失効を戻さない。
+    KeepRevoked,
+    /// 注入が効かず成功を返す。
+    IgnoreInjection,
+    /// 使用済みのコードでの開始を通す。
+    ReuseConsumedCode,
+    /// 開始が残りのコードも全部使えなくする。
+    BurnAllCodesOnStart,
+    /// 切れた復旧セッションでの完了を通す。
+    IgnoreExpiry,
+    /// 成功の完了で失効の通知を記録しない。
+    DropNotice,
+    /// 失敗した完了で通知の増分だけ戻さない。
+    NoticeSurvivesRollback,
+    /// 開始の失敗でコードの消費だけ戻さない。
+    StartConsumeKept,
+    /// 開始の失敗で復旧セッションの発行だけ戻さない。
+    StartSessionKept,
+    /// 開始の注入が効かず成功を返す。
+    IgnoreStartInjection,
+    /// 完了が同じ本人の別の復旧セッションを残す（論理の誤りで、並行の誤りの代わり）。
+    SiblingSessionSurvives,
+    /// 完了が復旧セッションを使用済みにしない（同上）。
+    SessionNotMarkedUsed,
+}
+
+/// 値を持たず、同じ値の比較だけに使う（秘密値を保持しない）。
+fn digest(s: &str) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
+}
+
+#[derive(Clone, Default)]
+struct Counts {
+    valid: usize,
+    rows: usize,
+    unused: usize,
+    consumed: usize,
+    revoked: usize,
+    other: usize,
+    notices: usize,
+    records: usize,
+    /// 復旧セッションの（値の要約, 期限）。
+    sessions: Vec<(u64, i64)>,
+    /// 未使用のコードの識別部。
+    unused_ids: Vec<Vec<u8>>,
+}
+
+struct Fake {
+    mode: Mode,
+    state: Mutex<HashMap<Vec<u8>, Counts>>,
+}
+
+impl Fake {
+    fn new(mode: Mode) -> Self {
+        Self {
+            mode,
+            state: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn complete(
+        &self,
+        completion: Recorded<RecoveryCompletion>,
+        at: Option<CompleteInjection>,
+    ) -> Result<(), StoreError> {
+        let (c, _) = completion.into_parts();
+        let key = c.credential().principal().as_bytes().to_vec();
+        let mut all = self.state.lock().expect("lock");
+        let live = all.entry(key).or_default();
+        let mut work = live.clone();
+        let notices0 = live.notices;
+        let sid = digest(c.session().expose());
+        let alive = work.sessions.iter().position(|(d, exp)| {
+            *d == sid && (self.mode == Mode::IgnoreExpiry || c.at_ms() < *exp)
+        });
+        let Some(pos) = alive else {
+            return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+        };
+        work.sessions.remove(pos);
+        let siblings = work.sessions.clone();
+        let original = live.sessions.clone();
+        let split = self.mode == Mode::SplitCommit;
+        let stop = |p: CompleteInjection| at == Some(p) && self.mode != Mode::IgnoreInjection;
+        type Step = (CompleteInjection, fn(&mut Counts) -> bool);
+        let steps: [Step; 6] = [
+            (CompleteInjection::AfterMarkUsed, |s| {
+                s.records += 1;
+                true
+            }),
+            (CompleteInjection::AfterRevokeCredentials, |s| {
+                s.valid = 0;
+                true
+            }),
+            (CompleteInjection::AfterRegisterCredential, |s| {
+                s.valid += 1;
+                s.rows += 1;
+                true
+            }),
+            (CompleteInjection::AfterRevokeCodes, |s| {
+                s.revoked += s.unused;
+                s.unused = 0;
+                s.unused_ids.clear();
+                true
+            }),
+            (CompleteInjection::AfterReissueCodes, |s| {
+                s.unused = 8;
+                s.records += 1;
+                true
+            }),
+            (CompleteInjection::AfterRevocation, |s| {
+                s.other = 0;
+                s.sessions.clear();
+                s.notices += 1;
+                s.records += 1;
+                true
+            }),
+        ];
+        for (p, f) in steps {
+            if !f(&mut work) {
+                return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+            }
+            if self.mode == Mode::DropNotice {
+                work.notices = notices0;
+            }
+            if split {
+                *live = work.clone();
+            }
+            if stop(p) {
+                match self.mode {
+                    Mode::KeepUsedMark => live.sessions = work.sessions.clone(),
+                    Mode::KeepRevoked => live.valid = work.valid,
+                    Mode::NoticeSurvivesRollback => live.notices = work.notices,
+                    _ => {}
+                }
+                return Err(StoreError::Unknown);
+            }
+        }
+        if stop(CompleteInjection::BeforeCommit) {
+            if self.mode == Mode::NoticeSurvivesRollback {
+                live.notices = work.notices;
+            }
+            return Err(StoreError::Unknown);
+        }
+        *live = work;
+        match self.mode {
+            Mode::SiblingSessionSurvives => live.sessions = siblings,
+            Mode::SessionNotMarkedUsed => live.sessions = original,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn start(
+        &self,
+        start: Recorded<RecoveryStart>,
+        at: Option<StartInjection>,
+    ) -> Result<(), StoreError> {
+        let (s, _) = start.into_parts();
+        let key = s.code().principal().as_bytes().to_vec();
+        let mut all = self.state.lock().expect("lock");
+        let c = all.entry(key).or_default();
+        let code_id = s.code().id().as_bytes().to_vec();
+        let known = c.unused_ids.contains(&code_id);
+        if !known && self.mode != Mode::ReuseConsumedCode {
+            return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+        }
+        let mut work = c.clone();
+        if known {
+            work.unused_ids.retain(|i| *i != code_id);
+            work.unused -= 1;
+            work.consumed += 1;
+        }
+        if self.mode == Mode::BurnAllCodesOnStart {
+            work.unused_ids.clear();
+            work.unused = 0;
+        }
+        let stop = |p: StartInjection| at == Some(p) && self.mode != Mode::IgnoreStartInjection;
+        let entry = (digest(s.session().expose()), s.expires_at_ms());
+        let consumed = work.clone();
+        work.records += 1;
+        work.sessions.push(entry);
+        let mut fail = |kept: Counts| {
+            match self.mode {
+                Mode::StartConsumeKept => {
+                    c.unused = kept.unused;
+                    c.unused_ids = kept.unused_ids;
+                    c.consumed = kept.consumed;
+                }
+                Mode::StartSessionKept => c.sessions.push(entry),
+                _ => {}
+            }
+            Err(StoreError::Unknown)
+        };
+        if stop(StartInjection::AfterConsume) {
+            return fail(consumed);
+        }
+        if stop(StartInjection::AfterIssueSession) || stop(StartInjection::BeforeCommit) {
+            return fail(consumed);
+        }
+        *c = work;
+        Ok(())
+    }
+}
+
+impl RecoveryFlowStore for Fake {
+    fn start_recovery(
+        &self,
+        start: Recorded<RecoveryStart>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let r = self.start(start, None);
+        std::future::ready(r)
+    }
+
+    fn complete_recovery(
+        &self,
+        completion: Recorded<RecoveryCompletion>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(self.complete(completion, None))
+    }
+}
+
+impl RecoveryFlowSeed for Fake {
+    fn seed_recovery_flow(
+        &self,
+        plan: RecoverySeedPlan,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let mut all = self.state.lock().expect("lock");
+        let c = all.entry(plan.principal.as_bytes().to_vec()).or_default();
+        c.valid = plan.credentials.len();
+        c.rows = plan.credentials.len();
+        c.unused = plan.codes.len();
+        c.unused_ids = plan
+            .codes
+            .iter()
+            .map(|k| k.id().as_bytes().to_vec())
+            .collect();
+        c.other = 1;
+        std::future::ready(Ok(()))
+    }
+}
+
+impl RecoveryFlowInterruptedComplete for Fake {
+    fn complete_recovery_interrupted(
+        &self,
+        completion: Recorded<RecoveryCompletion>,
+        at: CompleteInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(self.complete(completion, Some(at)))
+    }
+}
+
+impl RecoveryFlowInterruptedStart for Fake {
+    fn start_recovery_interrupted(
+        &self,
+        start: Recorded<RecoveryStart>,
+        at: StartInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(self.start(start, Some(at)))
+    }
+}
+
+impl RecoveryFlowReadBack for Fake {
+    fn observe_recovery(
+        &self,
+        principal: &fandhe_auth_core::db_contract::PrincipalId,
+    ) -> impl Future<Output = Result<RecoveryObservation, StoreError>> + Send {
+        let all = self.state.lock().expect("lock");
+        let c = all.get(principal.as_bytes()).cloned().unwrap_or_default();
+        std::future::ready(Ok(RecoveryObservation {
+            valid_credentials: c.valid,
+            credential_rows: c.rows,
+            unused_codes: c.unused,
+            consumed_codes: c.consumed,
+            revoked_codes: c.revoked,
+            active_other_sessions: c.other,
+            active_recovery_sessions: c.sessions.len(),
+            notices: c.notices,
+            records: c.records,
+        }))
+    }
+}
+
+fn run(mode: Mode) -> Report {
+    block_on(run_cases(
+        "fake",
+        || Fake::new(mode),
+        &contract::recovery_flow::cases(),
+    ))
+}
+
+fn failed_at(r: &Report) -> Vec<usize> {
+    assert_eq!(r.executed(), 5, "0 件や欠けを合格と読まない（AUDB-6）");
+    r.outcomes
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| o.failure.is_some())
+        .map(|(i, _)| i)
+        .collect()
+}
+
+fn reason(r: &Report, i: usize) -> String {
+    r.outcomes[i].failure.clone().unwrap_or_default()
+}
+
+#[test]
+fn correct_store_passes_all_cases() {
+    assert_eq!(failed_at(&run(Mode::Correct)), Vec::<usize>::new());
+}
+
+#[test]
+fn split_commit_is_detected() {
+    let r = run(Mode::SplitCommit);
+    assert_eq!(failed_at(&r), vec![1, 2, 3, 4]);
+    assert!(reason(&r, 1).contains("not rolled back"));
+}
+
+#[test]
+fn kept_used_mark_is_detected() {
+    let r = run(Mode::KeepUsedMark);
+    assert_eq!(failed_at(&r), vec![1, 2]);
+    assert!(reason(&r, 1).contains("recovery_session_used"));
+    assert!(reason(&r, 2).contains("state_changed"));
+}
+
+#[test]
+fn kept_revocation_is_detected() {
+    let r = run(Mode::KeepRevoked);
+    assert_eq!(failed_at(&r), vec![1, 2, 4]);
+    assert!(reason(&r, 4).contains("revocation_without_notice"));
+    assert!(reason(&r, 1).contains("valid_credentials"));
+}
+
+#[test]
+fn ignored_injection_is_detected() {
+    let r = run(Mode::IgnoreInjection);
+    assert_eq!(failed_at(&r), vec![1, 2, 3, 4]);
+    assert!(reason(&r, 1).contains("injection not effective"));
+    assert!(reason(&r, 2).contains("injection not effective"));
+}
+
+#[test]
+fn reused_consumed_code_is_detected() {
+    let r = run(Mode::ReuseConsumedCode);
+    assert_eq!(failed_at(&r), vec![3]);
+    assert!(reason(&r, 3).contains("consumed code reused"));
+}
+
+#[test]
+fn burning_all_codes_on_start_is_detected() {
+    let r = run(Mode::BurnAllCodesOnStart);
+    assert_eq!(failed_at(&r), vec![3]);
+    assert!(reason(&r, 3).contains("second start failed"));
+}
+
+#[test]
+fn ignored_expiry_is_detected() {
+    let r = run(Mode::IgnoreExpiry);
+    assert_eq!(failed_at(&r), vec![3]);
+    assert!(reason(&r, 3).contains("expired session completed"));
+}
+
+#[test]
+fn dropped_notice_is_detected_only_by_the_notice_case() {
+    let r = run(Mode::DropNotice);
+    assert_eq!(failed_at(&r), vec![4]);
+    assert!(reason(&r, 4).contains("notices_recorded"));
+}
+
+#[test]
+fn notice_surviving_rollback_is_detected() {
+    let r = run(Mode::NoticeSurvivesRollback);
+    let failed = failed_at(&r);
+    assert!(failed.contains(&4), "{failed:?}");
+    assert!(reason(&r, 4).contains("notice_without_revocation"));
+}
+
+fn run_table(mode: Mode, f: impl Fn() -> Vec<fandhe_auth_db_tests::runner::Case<Fake>>) -> Report {
+    block_on(run_cases("fake", || Fake::new(mode), &f()))
+}
+
+fn failed_ids(r: &Report) -> Vec<&'static str> {
+    r.outcomes
+        .iter()
+        .filter(|o| o.failure.is_some())
+        .map(|o| o.id)
+        .collect()
+}
+
+fn why(r: &Report, id: &str) -> String {
+    r.outcomes
+        .iter()
+        .find(|o| o.id == id)
+        .and_then(|o| o.failure.clone())
+        .unwrap_or_default()
+}
+
+fn start_table(mode: Mode) -> Report {
+    let r = run_table(mode, contract::recovery_flow::start_cases::<Fake>);
+    assert_eq!(r.executed(), 2, "0 件や欠けを合格と読まない（AUDB-6）");
+    r
+}
+
+fn race_table(mode: Mode) -> Report {
+    let r = run_table(mode, contract::recovery_flow::race_cases::<Fake>);
+    assert_eq!(r.executed(), 3, "0 件や欠けを合格と読まない（AUDB-6）");
+    r
+}
+
+#[test]
+fn new_tables_pass_on_correct_store() {
+    assert!(failed_ids(&start_table(Mode::Correct)).is_empty());
+    assert!(failed_ids(&race_table(Mode::Correct)).is_empty());
+}
+
+#[test]
+fn start_consume_kept_is_detected() {
+    let r = start_table(Mode::StartConsumeKept);
+    assert!(why(&r, "AUDB-54/start-injection").contains("code_consumed_without_session"));
+}
+
+#[test]
+fn start_session_kept_is_detected() {
+    let r = start_table(Mode::StartSessionKept);
+    assert!(why(&r, "AUDB-54/start-injection").contains("session_without_code_consumed"));
+}
+
+#[test]
+fn ignored_start_injection_is_detected() {
+    let r = start_table(Mode::IgnoreStartInjection);
+    assert!(why(&r, "AUDB-54/start-injection").contains("injection not effective"));
+}
+
+#[test]
+fn sibling_session_surviving_is_detected_by_the_two_session_race() {
+    let r = race_table(Mode::SiblingSessionSurvives);
+    assert!(why(&r, "AUDB-54/race-complete-two-sessions").contains("success_count"));
+}
+
+#[test]
+fn unmarked_session_is_detected_by_the_same_session_race() {
+    let r = race_table(Mode::SessionNotMarkedUsed);
+    assert!(why(&r, "AUDB-54/race-complete-same-session").contains("success_count"));
+}
+
+#[test]
+fn double_start_with_the_same_code_is_detected() {
+    let r = race_table(Mode::ReuseConsumedCode);
+    assert!(why(&r, "AUDB-54/race-start-same-code").contains("success_count"));
+}
+
+#[test]
+fn suite_runs_every_case_exactly_once_and_passes() {
+    let mut ids = Vec::new();
+    let mut failed = 0;
+    for r in [
+        run(Mode::Correct),
+        start_table(Mode::Correct),
+        race_table(Mode::Correct),
+    ] {
+        failed += r.failed();
+        ids.extend(r.outcomes.iter().map(|o| o.id));
+    }
+    let mut want: Vec<&str> = contract::recovery_flow::SUITE
+        .iter()
+        .map(|(c, _)| *c)
+        .collect();
+    ids.sort_unstable();
+    want.sort_unstable();
+    assert_eq!(ids, want, "対応表と流したケースの ID が一致する");
+    assert_eq!(failed, 0);
+}
+
+#[test]
+fn suite_detects_a_broken_store() {
+    let mut failed = 0;
+    for r in [
+        run(Mode::SplitCommit),
+        start_table(Mode::StartConsumeKept),
+        race_table(Mode::SessionNotMarkedUsed),
+    ] {
+        failed += r.failed();
+    }
+    assert!(failed > 0);
+}

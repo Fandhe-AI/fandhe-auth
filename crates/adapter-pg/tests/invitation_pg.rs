@@ -1,13 +1,14 @@
 //! 招待の消費・本人作成・初回 credential 登録の PostgreSQL 参照実装の確認（TASK-592 2/4。AUDB-14）。
 //! Docker が要るので `#[ignore]`。参照実装での合格で、組込み先の実装の合格に数えない（ACPT-7）。
-//! 失敗の注入・同時消費は #751、変異は #752。
+//! 失敗の注入・同時消費は `invitation_contract_pg.rs`、変異は #752。
 
 use std::hash::{BuildHasher, Hasher};
 
 use fandhe_auth_adapter_pg::{PgInvitationStore, install_invitation_schema};
 use fandhe_auth_core::db_contract::{
-    ChangeKind, CredentialId, InvitationRedemption, InvitationStore, PresentedInvitation,
-    PrincipalId, Recorded, Rejection, StoreError,
+    ChangeKind, Contact, CredentialId, InvitationRedemption, InvitationStore, PresentedInvitation,
+    PrincipalId, Recorded, RegistrationBinding, RegistrationReplay, Rejection, StoreError,
+    WebauthnStateId,
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use fandhe_auth_secret::SecretString;
@@ -30,6 +31,9 @@ fn redemption(inv: &PresentedInvitation, p: u8, c: u8) -> InvitationRedemption {
         again,
         PrincipalId::new(vec![p; 4]).expect("principal"),
         CredentialId::new(vec![c; 4]).expect("credential"),
+        WebauthnStateId::new(vec![0xE0, p, c]).expect("state"),
+        RegistrationBinding::new(SecretString::new(format!("b{}", inv.secret().expose())))
+            .expect("binding"),
     )
 }
 
@@ -173,6 +177,141 @@ async fn invitation_redeem_on_postgres() {
         .await
         .expect("redeem 3");
     assert_eq!(counts(&pool).await, [3, 3, 4]);
+
+    // AUDB-53・LIFE-12: 連絡先・role・冪等の記録も同じ 1 回の操作で書かれる。
+    let r = std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish();
+    let contact = || Contact::new(format!("c{r:016x}@mail.invalid")).expect("contact");
+    let inv4 = invitation("four");
+    store
+        .seed_invitation_with_contact(&inv4, &contact(), 4000)
+        .await
+        .expect("seed 4");
+    store
+        .redeem_invitation(recorded(&inv4, 5, 5), 0)
+        .await
+        .expect("redeem 4");
+    let stored: String = sqlx::query_scalar("SELECT contact FROM principal_contacts")
+        .fetch_one(&pool)
+        .await
+        .expect("contact row");
+    assert_eq!(stored, contact().as_str());
+    let role: String =
+        sqlx::query_scalar("SELECT role FROM principal_roles WHERE principal_id = $1")
+            .bind(vec![5u8; 4])
+            .fetch_one(&pool)
+            .await
+            .expect("role row");
+    assert_eq!(role, "member");
+    // 連絡先の無い招待では連絡先の行は増えず、role と冪等の記録は各 1 行（IDLK-26 は未決）。
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM principal_contacts").await,
+        1
+    );
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM principal_roles").await,
+        4
+    );
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM registration_attempts").await,
+        4
+    );
+    let replay = |inv: &PresentedInvitation, p: u8, c: u8| {
+        RegistrationReplay::new(
+            WebauthnStateId::new(vec![0xE0, p, c]).expect("state"),
+            PresentedInvitation::new(SecretString::new(inv.secret().expose().to_owned()))
+                .expect("inv"),
+            CredentialId::new(vec![c; 4]).expect("credential"),
+            RegistrationBinding::new(SecretString::new(format!("b{}", inv.secret().expose())))
+                .expect("binding"),
+        )
+    };
+    assert_eq!(
+        store
+            .match_registration_attempt(&replay(&inv4, 5, 5))
+            .await
+            .expect("match")
+            .map(|p| p.as_bytes().to_vec()),
+        Some(vec![5u8; 4])
+    );
+
+    // 巻き戻しの陽性対照: 使用済みの state は AlreadyRegistered で、招待は未消費、何も増えない。
+    let inv5 = invitation("five");
+    store
+        .seed_invitation_with_contact(
+            &inv5,
+            &Contact::new(format!("d{r:016x}@mail.invalid")).expect("contact"),
+            5000,
+        )
+        .await
+        .expect("seed 5");
+    let clash_state = Recorded::new(
+        InvitationRedemption::new(
+            PresentedInvitation::new(SecretString::new(inv5.secret().expose().to_owned()))
+                .expect("inv"),
+            PrincipalId::new(vec![6; 4]).expect("principal"),
+            CredentialId::new(vec![6; 4]).expect("credential"),
+            WebauthnStateId::new(vec![0xE0, 5, 5]).expect("state"),
+            RegistrationBinding::new(SecretString::new(format!("b{}", inv5.secret().expose())))
+                .expect("binding"),
+        ),
+        ChangeKind::PrincipalCreation,
+    );
+    let before = counts(&pool).await;
+    assert_eq!(
+        store.redeem_invitation(clash_state, 0).await,
+        Err(StoreError::Rejected(Rejection::AlreadyRegistered))
+    );
+    assert_eq!(counts(&pool).await, before);
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM principal_contacts").await,
+        1
+    );
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM principal_roles").await,
+        4
+    );
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM registration_attempts").await,
+        4
+    );
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM invitations WHERE consumed = FALSE"
+        )
+        .await,
+        1
+    );
+
+    // 別の本人が持つ連絡先を結び付けた招待も同じ形で巻き戻る。
+    let inv6 = invitation("six");
+    store
+        .seed_invitation_with_contact(&inv6, &contact(), 6000)
+        .await
+        .expect("seed 6");
+    assert_eq!(
+        store.redeem_invitation(recorded(&inv6, 7, 7), 0).await,
+        Err(StoreError::Rejected(Rejection::AlreadyRegistered))
+    );
+    assert_eq!(counts(&pool).await, before);
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM principal_roles").await,
+        4
+    );
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM registration_attempts").await,
+        4
+    );
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM invitations WHERE consumed = FALSE"
+        )
+        .await,
+        2
+    );
 
     pool.close().await;
     running.stop().expect("stops");

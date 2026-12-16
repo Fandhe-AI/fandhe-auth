@@ -43,7 +43,7 @@ cd "${ROOT_DIR}"
 # minimal-host も試験専用（TASK-716 (1/10)）。この段では workspace 内の依存なし。core・secret（後で db-tests）への辺は使う段で足し、
 # 足すときに人に確かめる。plugin-oidc・rp-stub・console-stub・it-harness・backend へは足さない（この crate の方針。2026-12-01 の利用者の決定）。
 # 本番の crate・Plugin からは依存されない（試験専用の crate からの辺は後続で足しうる。本番の crate からの辺は拒否する）。
-# adapter-pg も試験専用（TASK-587 2/4・#714）。通常の依存は core・secret（CredentialStore の実装。secret は外部ログインの状態の鍵・本体を秘密値の型で持つため。TASK-793 4/6・#5507。この通常の辺は利用者の確認が要る）。試験（dev）だけ it-harness・db-tests（dev_only_deps の表。db-tests は契約テストを参照実装に流すため。LIB-11）。
+# adapter-pg も試験専用（TASK-587 2/4・#714）。通常の依存は core のみ（CredentialStore の実装）。試験（dev）だけ it-harness・db-tests・secret（dev_only_deps の表。TASK-590 2/4 で secret も足した。この辺は利用者の承認済み（2026-12-14。PR #6741 のコメント）。db-tests は契約テストを参照実装に流すため。LIB-11）。
 # 本番の crate・Plugin からは依存されない。この行は人の確認待ち。名前・置き場は仮称。
 # backend は差し替え点の枠だけで workspace 内の依存なし（TASK-9。辺を足すのは中身の TASK で、足すときに確かめる）。
 allowed_deps() {
@@ -59,7 +59,7 @@ allowed_deps() {
     fandhe-auth-e2e-harness) echo "fandhe-auth-secret" ;;
     fandhe-auth-load-harness) echo "" ;;
     fandhe-auth-trial-deps) echo "fandhe-auth-secret" ;;
-    fandhe-auth-adapter-pg) echo "fandhe-auth-core fandhe-auth-secret" ;;
+    fandhe-auth-adapter-pg) echo "fandhe-auth-core" ;;
     fandhe-auth-minimal-host) echo "" ;;
     fandhe-auth-backend) echo "" ;;
     *) return 1 ;;
@@ -71,7 +71,7 @@ allowed_deps() {
 dev_only_deps() {
   case "$1" in
     fandhe-auth-load-harness) echo "fandhe-auth-it-harness fandhe-auth-rp-stub fandhe-auth-secret" ;;
-    fandhe-auth-adapter-pg) echo "fandhe-auth-db-tests fandhe-auth-it-harness" ;;
+    fandhe-auth-adapter-pg) echo "fandhe-auth-db-tests fandhe-auth-it-harness fandhe-auth-secret" ;;
     *) echo "" ;;
   esac
 }

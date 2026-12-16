@@ -84,6 +84,31 @@ impl SessionLineageSeed for Wrapped {
 }
 
 impl SessionStore for Wrapped {
+    fn authenticate_session(
+        &self,
+        _presented: &fandhe_auth_core::db_contract::PresentedSession,
+        _now_ms: i64,
+    ) -> impl std::future::Future<
+        Output = Result<
+            Option<fandhe_auth_core::db_contract::AuthenticatedSession>,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
+    fn list_principal_sessions(
+        &self,
+        _: &fandhe_auth_core::db_contract::PrincipalId,
+        _: Option<&fandhe_auth_core::db_contract::SessionId>,
+        _: i64,
+    ) -> impl std::future::Future<
+        Output = Result<
+            Vec<fandhe_auth_core::db_contract::PrincipalSessionSummary>,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
     fn touch_session(
         &self,
         id: &SessionId,
@@ -120,6 +145,30 @@ impl SessionStore for Wrapped {
             }
             Ok(())
         }
+    }
+
+    fn record_session_reauthentication(
+        &self,
+        reauthentication: Recorded<fandhe_auth_core::db_contract::SessionReauthentication>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.record_session_reauthentication(reauthentication)
+    }
+
+    fn session_authentication(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+    ) -> impl Future<
+        Output = Result<Option<fandhe_auth_core::db_contract::SessionAuthentication>, StoreError>,
+    > + Send {
+        self.inner.session_authentication(id, now_ms)
+    }
+
+    fn assign_session_scope(
+        &self,
+        assignment: Recorded<fandhe_auth_core::db_contract::SessionScopeAssignment>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.assign_session_scope(assignment)
     }
 }
 

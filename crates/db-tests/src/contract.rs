@@ -1,23 +1,35 @@
 //! 契約テストの本体（AUDB-1・AUDB-3・DPOL-37）。領域ごとの契約 trait を境界にしたケース表を置く。
 //!
-//! - 契約の操作を呼び、戻り値だけで合否を決める。ケースの id は `ADB-N`。
-//! - 表への登録は各領域の TASK が行う（今あるのは credential・device_request・recovery_code・audit の追記（`audit::append_cases`）・revocation の outbox の貸出（`outbox_lease_cases`）・session の接続 ID の失効（`session::connection_revocation_cases`・`session::lineage_revocation_cases`）・signing_key・webauthn_state）。0 件の表は実測なしで、契約の充足の根拠にしない（AUDB-6）。
+//! - 契約の操作を呼び、戻り値だけで合否を決める。ケースの id は `ADB-N`、または根拠の行を引く `AUDB-N/<名前>`。
+//! - 表への登録は各領域の TASK が行う（今あるのは auth_code（`auth_code::cases`・`auth_code::session_validity_cases`・`auth_code::binding_mismatch_cases`〔TASK-609 5/8〕・`auth_code::grant_reflection_cases`〔TASK-609 6/8〕・途中失敗の注入の `auth_code::injection::injection_cases`〔TASK-619 3/4〕）・credential（`credential::lifecycle::lifecycle_cases` の一連と `credential::counter_race::counter_race_cases` の競合を含む）・device_request・invitation（`invitation::cases` と再招待の `invitation::reinvitation_cases`）・recovery_code（`recovery_code::cases` と再発行・失効の `recovery_code::reissue_cases`）・audit の追記（`audit::append_cases`・`audit::sector_kinds_cases`）・audit の失敗の監査（`audit::failure_cases`）・revocation の outbox の貸出（`outbox_lease_cases`）・revocation の失効と通知の原子性（`revocation::notice::notice_cases`）・session の接続 ID の失効（`session::connection_revocation_cases`・`session::lineage_revocation_cases`）と再認証・スコープ（`session::reauthentication_cases`）と失効後の値の認証（`session::revoked_authentication_cases`）・issuance の停止の競合（`issuance::stop_race_cases`）・signing_key・token の回転（`token::rotation_cases`）と失敗の注入・連鎖（`token::injection_cases`）と再利用の検知（`token::reuse_cases`）と再利用で登録も失効する単位（`token::agent_reuse::agent_reuse_cases`）と失効・期限切れのセッションの回転の拒否（`token::session_validity::session_validity_cases`〔TASK-609 7/8〕）と再利用の全段の失敗の注入（`token::agent_reuse::injection::agent_reuse_injection_cases`。TASK-622 4/6）・webauthn_state・pending_authz〔TASK-609 3/8〕・recovery_flow の完了の失敗の注入〔`recovery_flow::cases`。TASK-621 3/6〕）。0 件の表は実測なしで、契約の充足の根拠にしない（AUDB-6）。
+//! - 一度だけの消費の同時呼び出しの枠は [`consume_once`]（AUDB-15。判定は `judge_exactly_one`、M7-1 の検知は adapter-pg の複数プロセスの試験と `tests/mutation/consume_once_m7_1.rs`）。
+//! - 渡す時刻で期限を判定する契約の試験の枠は [`expiry_boundary`]（AUDB-16。境界の判定は 5/8、変異 M8-1 は 6/8）。
+//! - 同じ refresh を同時に出す枠は [`token::concurrent`]（AUDB-19。判定は 5/8）。
+//! - DB の型の往復の枠と表は [`type_roundtrip`]（AUDB-36。表は `type_roundtrip::cases`、M21-2 の検知は `tests/mutation/type_roundtrip_m21_2.rs` と adapter-pg の `type_roundtrip_pg`）。
+//! - 契約テストを一式で流す対応表と照合は [`grant_suite`]（TASK-609 8/8。仮の対応づけで、充足の根拠にしない）。
 //! - 試験の道具（[`crate::runner`]）とは別に置く。`#[cfg(test)]` の項目を本体から参照しない（AUDB-81）。
 
 pub mod audit;
 pub mod auth_code;
+pub mod consume_once;
 pub mod credential;
 pub mod device_request;
+pub mod expiry_boundary;
 pub mod external;
+pub mod grant_suite;
 pub mod invitation;
 pub mod issuance;
+mod pause;
+pub mod pending_authz;
 pub mod principal;
 pub mod rate_limit;
 pub mod recovery_code;
+pub mod recovery_flow;
 pub mod revocation;
 pub mod session;
 pub mod signing_key;
 pub mod token;
+pub mod type_roundtrip;
 pub mod webauthn_state;
 
 use fandhe_auth_core::db_contract::StoreError;

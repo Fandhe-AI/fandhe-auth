@@ -27,6 +27,46 @@ fn run<S: CredentialStore>(make: impl Fn() -> S) -> Report {
 #[derive(Default)]
 struct Correct(Mutex<HashSet<Vec<u8>>>);
 impl CredentialStore for Correct {
+    fn list_credentials(
+        &self,
+        _principal: &fandhe_auth_core::db_contract::PrincipalId,
+    ) -> impl std::future::Future<
+        Output = Result<
+            Vec<fandhe_auth_core::db_contract::StoredCredential>,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
+    fn update_sign_count(
+        &self,
+        _principal: &fandhe_auth_core::db_contract::PrincipalId,
+        _credential_id: &fandhe_auth_core::db_contract::CredentialId,
+        _sign_count: u32,
+    ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
+    {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
+    fn find_principal_by_handle(
+        &self,
+        _handle: &fandhe_auth_core::db_contract::PrincipalHandle,
+    ) -> impl std::future::Future<
+        Output = Result<
+            Option<fandhe_auth_core::db_contract::PrincipalId>,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
+    fn rename_credential(
+        &self,
+        _principal: &fandhe_auth_core::db_contract::PrincipalId,
+        _credential_id: &fandhe_auth_core::db_contract::CredentialId,
+        _name: &fandhe_auth_core::db_contract::CredentialName,
+    ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
+    {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
     fn register_credential(
         &self,
         c: &NewCredential,
@@ -48,6 +88,46 @@ impl CredentialStore for Correct {
 #[derive(Default)]
 struct PerPrincipalUnique(Mutex<HashSet<(Vec<u8>, Vec<u8>)>>);
 impl CredentialStore for PerPrincipalUnique {
+    fn list_credentials(
+        &self,
+        _principal: &fandhe_auth_core::db_contract::PrincipalId,
+    ) -> impl std::future::Future<
+        Output = Result<
+            Vec<fandhe_auth_core::db_contract::StoredCredential>,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
+    fn update_sign_count(
+        &self,
+        _principal: &fandhe_auth_core::db_contract::PrincipalId,
+        _credential_id: &fandhe_auth_core::db_contract::CredentialId,
+        _sign_count: u32,
+    ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
+    {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
+    fn find_principal_by_handle(
+        &self,
+        _handle: &fandhe_auth_core::db_contract::PrincipalHandle,
+    ) -> impl std::future::Future<
+        Output = Result<
+            Option<fandhe_auth_core::db_contract::PrincipalId>,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
+    fn rename_credential(
+        &self,
+        _principal: &fandhe_auth_core::db_contract::PrincipalId,
+        _credential_id: &fandhe_auth_core::db_contract::CredentialId,
+        _name: &fandhe_auth_core::db_contract::CredentialName,
+    ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
+    {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
     fn register_credential(
         &self,
         c: &NewCredential,
@@ -68,6 +148,46 @@ impl CredentialStore for PerPrincipalUnique {
 /// 一意を守らず常に成功する。
 struct AlwaysOk;
 impl CredentialStore for AlwaysOk {
+    fn list_credentials(
+        &self,
+        _principal: &fandhe_auth_core::db_contract::PrincipalId,
+    ) -> impl std::future::Future<
+        Output = Result<
+            Vec<fandhe_auth_core::db_contract::StoredCredential>,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
+    fn update_sign_count(
+        &self,
+        _principal: &fandhe_auth_core::db_contract::PrincipalId,
+        _credential_id: &fandhe_auth_core::db_contract::CredentialId,
+        _sign_count: u32,
+    ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
+    {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
+    fn find_principal_by_handle(
+        &self,
+        _handle: &fandhe_auth_core::db_contract::PrincipalHandle,
+    ) -> impl std::future::Future<
+        Output = Result<
+            Option<fandhe_auth_core::db_contract::PrincipalId>,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
+    fn rename_credential(
+        &self,
+        _principal: &fandhe_auth_core::db_contract::PrincipalId,
+        _credential_id: &fandhe_auth_core::db_contract::CredentialId,
+        _name: &fandhe_auth_core::db_contract::CredentialName,
+    ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
+    {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
     fn register_credential(
         &self,
         _: &NewCredential,
@@ -80,6 +200,46 @@ impl CredentialStore for AlwaysOk {
 #[derive(Default)]
 struct RetryableDup(Mutex<HashSet<Vec<u8>>>);
 impl CredentialStore for RetryableDup {
+    fn list_credentials(
+        &self,
+        _principal: &fandhe_auth_core::db_contract::PrincipalId,
+    ) -> impl std::future::Future<
+        Output = Result<
+            Vec<fandhe_auth_core::db_contract::StoredCredential>,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
+    fn update_sign_count(
+        &self,
+        _principal: &fandhe_auth_core::db_contract::PrincipalId,
+        _credential_id: &fandhe_auth_core::db_contract::CredentialId,
+        _sign_count: u32,
+    ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
+    {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
+    fn find_principal_by_handle(
+        &self,
+        _handle: &fandhe_auth_core::db_contract::PrincipalHandle,
+    ) -> impl std::future::Future<
+        Output = Result<
+            Option<fandhe_auth_core::db_contract::PrincipalId>,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
+    fn rename_credential(
+        &self,
+        _principal: &fandhe_auth_core::db_contract::PrincipalId,
+        _credential_id: &fandhe_auth_core::db_contract::CredentialId,
+        _name: &fandhe_auth_core::db_contract::CredentialName,
+    ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
+    {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
     fn register_credential(
         &self,
         c: &NewCredential,

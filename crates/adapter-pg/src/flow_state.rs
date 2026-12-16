@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use fandhe_auth_secret::SecretString;
+use fandhe_auth_core::db_contract::SecretString;
 use sqlx::{PgPool, Row};
 
 /// 表の定義。期限は UTC ミリ秒の整数で、時刻の関数は使わない（AUDB-16・AUDB-36）。
@@ -392,5 +392,11 @@ mod tests {
         let p = PgFlowPayload::new(vec![8; 4]).expect("payload");
         assert_eq!(format!("{k:?}"), "PgFlowKey(..)");
         assert_eq!(format!("{p:?}"), "PgFlowPayload(..)");
+        // SECR-30・SECR-32: 消費の結果も本体を出さない。
+        let c = PgConsumeOutcome::Consumed {
+            payload: p,
+            expires_at_ms: 1,
+        };
+        assert_eq!(format!("{c:?}"), "Consumed(..)");
     }
 }

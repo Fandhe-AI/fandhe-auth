@@ -1,0 +1,356 @@
+//! 登録から削除までの一連（AUDB-45。TASK-606 4/6）を、試験専用の偽の実装で確かめる。
+//! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。合格は `AUDB-45` の確定にも組込み先の合格にも数えない（ACPT-7）。
+
+use fandhe_auth_core::db_contract::{
+    AgentRegistrationRevocation, CredentialId, CredentialName, CredentialRevocation,
+    CredentialStore, LeasedOutboxNotice, NewCredential, OutboxEntryId, OutboxSenderId,
+    PrincipalHandle, PrincipalId, PrincipalRevocation, Recorded, Rejection, RevocationStore,
+    SessionRevocation, StoreError, StoredCredential, WebauthnState, WebauthnStateId,
+    WebauthnStateStore,
+};
+use fandhe_auth_db_tests::contract::credential::lifecycle::{
+    CredentialLifecycleSeed, CredentialLifecycleWriteWatch, WatchWindow, lifecycle_cases,
+};
+use fandhe_auth_db_tests::runner::run_cases;
+use std::collections::{HashMap, HashSet};
+use std::future::{Future, ready};
+use std::num::NonZeroU32;
+use std::sync::Mutex;
+use std::task::{Context, Poll, Waker};
+
+fn block_on<F: Future>(fut: F) -> F::Output {
+    let mut fut = std::pin::pin!(fut);
+    let mut cx = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
+            return v;
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Fault {
+    None,
+    /// 名前の変更が契約の外の器にも書く。
+    RenameWritesOutside,
+    /// 一覧が読み取り専用の窓の中で書き込む。
+    ListWrites,
+    /// 一覧が未消費の state を消費済みにする。
+    ListConsumesState,
+    /// 一覧がほかの本人の credential を混ぜる。
+    ListMixesPrincipals,
+    /// カウンタの更新が本人を照合しない。
+    CounterIgnoresPrincipal,
+}
+
+struct Row {
+    principal: Vec<u8>,
+    id: Vec<u8>,
+    name: Option<CredentialName>,
+    count: u32,
+}
+
+#[derive(Default)]
+struct Inner {
+    rows: Vec<Row>,
+    revoked: HashSet<Vec<u8>>,
+    states: HashMap<Vec<u8>, (bool, WebauthnState)>,
+    handles: HashMap<String, Vec<u8>>,
+    outside: u64,
+    watching: bool,
+}
+
+struct Fake {
+    fault: Fault,
+    inner: Mutex<Inner>,
+}
+
+impl Fake {
+    fn new(fault: Fault) -> Self {
+        Self {
+            fault,
+            inner: Mutex::new(Inner::default()),
+        }
+    }
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().expect("lock")
+    }
+}
+
+fn rejected(r: Rejection) -> StoreError {
+    StoreError::Rejected(r)
+}
+
+impl CredentialStore for Fake {
+    fn register_credential(
+        &self,
+        c: &NewCredential,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let mut g = self.lock();
+        let id = c.credential_id().as_bytes().to_vec();
+        let r = if g.rows.iter().any(|r| r.id == id) {
+            Err(rejected(Rejection::AlreadyRegistered))
+        } else {
+            g.rows.push(Row {
+                principal: c.principal().as_bytes().to_vec(),
+                id,
+                name: None,
+                count: 0,
+            });
+            Ok(())
+        };
+        ready(r)
+    }
+    fn list_credentials(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<Vec<StoredCredential>, StoreError>> + Send {
+        let mut g = self.lock();
+        if self.fault == Fault::ListConsumesState {
+            for (consumed, _) in g.states.values_mut() {
+                *consumed = true;
+            }
+        }
+        if self.fault == Fault::ListWrites && g.watching {
+            g.outside += 1;
+        }
+        let mix = self.fault == Fault::ListMixesPrincipals;
+        let out = g
+            .rows
+            .iter()
+            .filter(|r| mix || r.principal == principal.as_bytes())
+            .filter_map(|r| {
+                Some(StoredCredential::new(
+                    CredentialId::new(r.id.clone())?,
+                    r.name.clone(),
+                    r.count,
+                ))
+            })
+            .collect();
+        ready(Ok(out))
+    }
+    fn update_sign_count(
+        &self,
+        principal: &PrincipalId,
+        credential_id: &CredentialId,
+        sign_count: u32,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let mut g = self.lock();
+        let any_owner = self.fault == Fault::CounterIgnoresPrincipal;
+        let r = match g.rows.iter_mut().find(|r| {
+            r.id == credential_id.as_bytes() && (any_owner || r.principal == principal.as_bytes())
+        }) {
+            Some(row) if row.count < sign_count => {
+                row.count = sign_count;
+                Ok(())
+            }
+            _ => Err(rejected(Rejection::Reused)),
+        };
+        ready(r)
+    }
+    fn find_principal_by_handle(
+        &self,
+        handle: &PrincipalHandle,
+    ) -> impl Future<Output = Result<Option<PrincipalId>, StoreError>> + Send {
+        let found = self
+            .lock()
+            .handles
+            .get(handle.as_str())
+            .and_then(|p| PrincipalId::new(p.clone()));
+        ready(Ok(found))
+    }
+    fn rename_credential(
+        &self,
+        principal: &PrincipalId,
+        credential_id: &CredentialId,
+        name: &CredentialName,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let mut g = self.lock();
+        let writes_outside = self.fault == Fault::RenameWritesOutside;
+        let r = match g
+            .rows
+            .iter_mut()
+            .find(|r| r.id == credential_id.as_bytes() && r.principal == principal.as_bytes())
+        {
+            Some(row) => {
+                row.name = Some(name.clone());
+                Ok(())
+            }
+            None => Err(rejected(Rejection::AlreadyConsumed)),
+        };
+        if r.is_ok() && writes_outside && g.watching {
+            g.outside += 1;
+        }
+        ready(r)
+    }
+}
+
+impl WebauthnStateStore for Fake {
+    fn issue_webauthn_state(
+        &self,
+        state: &WebauthnState,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let key = state.id().as_bytes().to_vec();
+        let copy = WebauthnState::new(
+            WebauthnStateId::new(key.clone()).expect("id"),
+            state.expires_at_ms(),
+            fandhe_auth_core::db_contract::WebauthnStatePayload::new(state.payload().expose())
+                .expect("payload"),
+        );
+        let r = match self.lock().states.insert(key, (false, copy)) {
+            None => Ok(()),
+            Some(_) => Err(rejected(Rejection::AlreadyRegistered)),
+        };
+        ready(r)
+    }
+    fn consume_webauthn_state(
+        &self,
+        id: &WebauthnStateId,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<Option<WebauthnState>, StoreError>> + Send {
+        let mut g = self.lock();
+        let r = match g.states.get_mut(id.as_bytes()) {
+            None => Ok(None),
+            Some((true, _)) => Err(rejected(Rejection::AlreadyConsumed)),
+            Some((_, s)) if now_ms >= s.expires_at_ms() => Err(rejected(Rejection::Expired)),
+            Some((consumed, s)) => {
+                *consumed = true;
+                Ok(Some(WebauthnState::new(
+                    WebauthnStateId::new(s.id().as_bytes().to_vec()).expect("id"),
+                    s.expires_at_ms(),
+                    fandhe_auth_core::db_contract::WebauthnStatePayload::new(s.payload().expose())
+                        .expect("payload"),
+                )))
+            }
+        };
+        ready(r)
+    }
+}
+
+impl RevocationStore for Fake {
+    fn revoke_principal_sessions_with_notice(
+        &self,
+        _: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::PrincipalSessionsRevocation,
+        >,
+    ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
+    {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
+    fn lease_outbox_notice(
+        &self,
+        _: &OutboxSenderId,
+        _: i64,
+        _: NonZeroU32,
+    ) -> impl Future<Output = Result<Option<LeasedOutboxNotice>, StoreError>> + Send {
+        ready(Err(StoreError::Unknown))
+    }
+    fn complete_outbox_notice(
+        &self,
+        _: &OutboxEntryId,
+        _: i64,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        ready(Err(StoreError::Unknown))
+    }
+    fn revoke_session_with_notice(
+        &self,
+        _: Recorded<SessionRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(Err(StoreError::Unknown))
+    }
+    fn revoke_principal_with_notice(
+        &self,
+        _: Recorded<PrincipalRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(Err(StoreError::Unknown))
+    }
+    fn revoke_credential_with_notice(
+        &self,
+        r: Recorded<CredentialRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (c, _) = r.into_parts();
+        let mut g = self.lock();
+        let owned = g.rows.iter().any(|r| {
+            r.id == c.credential_id().as_bytes() && r.principal == c.principal().as_bytes()
+        });
+        let res = if owned && g.revoked.insert(c.credential_id().as_bytes().to_vec()) {
+            Ok(())
+        } else {
+            Err(rejected(Rejection::AlreadyConsumed))
+        };
+        ready(res)
+    }
+    fn revoke_agent_registration_with_notice(
+        &self,
+        _: Recorded<AgentRegistrationRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(Err(StoreError::Unknown))
+    }
+}
+
+impl CredentialLifecycleSeed for Fake {
+    fn seed_principal_handle(
+        &self,
+        handle: &PrincipalHandle,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.lock()
+            .handles
+            .insert(handle.as_str().to_owned(), principal.as_bytes().to_vec());
+        ready(Ok(()))
+    }
+}
+
+impl CredentialLifecycleWriteWatch for Fake {
+    fn begin_write_watch(
+        &self,
+        _window: WatchWindow,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let mut g = self.lock();
+        g.watching = true;
+        g.outside = 0;
+        ready(Ok(()))
+    }
+    fn writes_outside_contract(&self) -> impl Future<Output = Result<u64, StoreError>> + Send {
+        ready(Ok(self.lock().outside))
+    }
+}
+
+fn run(fault: Fault) -> (usize, usize) {
+    let report = block_on(run_cases(
+        "fake",
+        || Fake::new(fault),
+        &lifecycle_cases::<Fake>(),
+    ));
+    (report.executed(), report.failed())
+}
+
+#[test]
+fn correct_implementation_passes() {
+    assert_eq!(run(Fault::None), (1, 0));
+}
+
+#[test]
+fn write_outside_contract_is_caught() {
+    assert_eq!(run(Fault::RenameWritesOutside), (1, 1));
+}
+
+#[test]
+fn list_consuming_a_state_is_caught() {
+    assert_eq!(run(Fault::ListConsumesState), (1, 1));
+}
+
+#[test]
+fn list_mixing_principals_is_caught() {
+    assert_eq!(run(Fault::ListMixesPrincipals), (1, 1));
+}
+
+#[test]
+fn counter_ignoring_principal_is_caught() {
+    assert_eq!(run(Fault::CounterIgnoresPrincipal), (1, 1));
+}
+
+#[test]
+fn write_in_a_read_only_window_is_caught() {
+    assert_eq!(run(Fault::ListWrites), (1, 1));
+}
