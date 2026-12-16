@@ -6,15 +6,23 @@
 //! 契約: `observe` は保存のポートを呼ばず引数にも取らない。失敗を返さず、panic で失敗を表さない。
 //! 呼ぶ頻度と並行を制約しない（`RVPG-62`・`HOST-25`）。
 //!
-//! 作らないもの: `probe`・古さの計算・世代と版の中身・設定の検査・イベントの欄・停止の判定は後の段
-//! （#5688〜#5695）。既定の実装つきのメソッドを置かない（`HOST-23`）。
+//! `probe` と写しを持つ観測器は `probe.rs`（3/10）。
 //!
-//! 状態: module 名・型の名前・置き場は仮称・提案で、人の確認待ち。crate 内にとどめる（`pub(crate)`）。
+//! 周期と有効期間の検査は `timing.rs`（7/10）。
+//!
+//! 発行の停止の開始・終了のイベントの欄は `HaltEventDetail`（8/10）。送出と再送は `probe.rs`。
+//!
+//! 作らないもの: 停止の判定と、誰が停止の状態を書くかの結線（1/10 の 5 章 5。未決）。契約テストと代替アダプターは `contract_tests`・`fake`（9/10）、使い方の文書は 10/10。
+//! 世代と版の中身の形は未決で、人が決める。既定の実装つきのメソッドを置かない（`HOST-23`）。
+//!
+//! 状態: module 名・型の名前・置き場は仮称・提案で、人の確認待ち。公開は `InstanceId` と `HaltEventDetail`（読み取りは 2 つ）だけで、
+//! ほかは crate 内にとどめる（`pub(crate)`）。
 //! この型があることは `RVPG-62`・`AVLB-39` を満たしたことを意味しない（CG-2・`ACPT-7`）。
 //! TODO(#5685): 置き場・公開・`Clock` の受け方の人の確認（`docs/records/task-786-status-observer.md` の 1/10 の 5 章）。
 
 use core::fmt;
 
+use crate::auth_event_sink::AuthEvent;
 use crate::ports::{Rng, RngError};
 
 /// DB の状態（`RVPG-62` (3)）。
@@ -36,7 +44,7 @@ pub(crate) enum PendingNotices {
     Unknown,
 }
 
-/// 失効の世代。中身の形は未決で 5/10 で決める（仮の `u64`）。
+/// 失効の世代。中身の形は未決で人が決める（仮の `u64`。TODO(#5685)）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RevocationGeneration(u64);
 
@@ -46,7 +54,7 @@ impl RevocationGeneration {
     }
 }
 
-/// 最後に反映した版。中身の形は未決で 5/10 で決める（仮の `u64`）。
+/// 最後に反映した版。中身の形は未決で人が決める（仮の `u64`。TODO(#5685)）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct AppliedVersion(u64);
 
@@ -110,13 +118,15 @@ impl StatusSnapshot {
     }
 }
 
-/// 写しの古さ。計算は 6/10。
+/// 写しの古さ。有効期間を超えた写しは古さと一緒に不明の欄を返す（`RVPG-62` (4)）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub(crate) enum SnapshotAge {
     Millis(u64),
     /// `probe` が一度も写しを作っていない。
     NoSnapshot,
+    /// 時計が写しの作成時刻より前で、古さを計れない（`Clock` の契約違反）。0 とは読まない。
+    Indeterminate,
 }
 
 /// 発行の停止の理由（`AVLB-39` (2)・`ORST-17`・`AVLB-16`）。
@@ -180,7 +190,7 @@ pub(crate) enum IssuanceHalt {
 
 /// インスタンス ID。起動のたびに `Rng` から採る 128 ビット（`AVLB-39` (2)）。配備の情報を含まない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct InstanceId([u8; 16]);
+pub struct InstanceId([u8; 16]);
 
 impl InstanceId {
     /// 16 バイトを `rng` で埋める。失敗時は値を作らずそのまま返す（`HOST-2`）。
@@ -202,6 +212,100 @@ impl fmt::Display for InstanceId {
             write!(f, "{b:02x}")?;
         }
         Ok(())
+    }
+}
+
+/// 発行の停止の開始・終了のイベントの欄（`AVLB-39` (2)・`HOST-13`）。外の crate からは作れない。
+///
+/// 持つのは（インスタンス ID・連番）と時刻・理由・止めた操作で、秘密・本人の識別情報・任意の文字列を持たない（`SECR-23`）。
+/// 受け手は（インスタンス ID・連番）で重複を除く。連番はインスタンスごとに単調で、再送でも同じ値。
+/// `at_ms` は、開始では開始の時刻、終了では終了の時刻。公開する読み取りは重複除去に要る 2 つだけで、残りは人が決める。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HaltEventDetail {
+    instance_id: InstanceId,
+    sequence: u64,
+    at_ms: i64,
+    reason: HaltReason,
+    operations: HaltedOperations,
+}
+
+impl HaltEventDetail {
+    pub(crate) const fn new(
+        instance_id: InstanceId,
+        sequence: u64,
+        at_ms: i64,
+        reason: HaltReason,
+        operations: HaltedOperations,
+    ) -> Self {
+        Self {
+            instance_id,
+            sequence,
+            at_ms,
+            reason,
+            operations,
+        }
+    }
+
+    /// イベントを出した観測器のインスタンス ID。
+    #[must_use]
+    pub const fn instance_id(&self) -> InstanceId {
+        self.instance_id
+    }
+
+    /// インスタンスごとに単調な連番。再送でも同じ値。
+    #[must_use]
+    pub const fn sequence(&self) -> u64 {
+        self.sequence
+    }
+
+    pub(crate) const fn at_ms(&self) -> i64 {
+        self.at_ms
+    }
+
+    pub(crate) const fn reason(&self) -> HaltReason {
+        self.reason
+    }
+
+    pub(crate) const fn operations(&self) -> &HaltedOperations {
+        &self.operations
+    }
+
+    /// 試験用の値。
+    #[cfg(test)]
+    pub(crate) fn sample() -> Self {
+        let operations = HaltedOperations::new(vec![HaltedOperation::Login])
+            .expect("one operation is not empty");
+        Self::new(
+            InstanceId([0xab; 16]),
+            1,
+            1_000,
+            HaltReason::GenerationMismatch,
+            operations,
+        )
+    }
+}
+
+/// 送出の待ち行列の 1 件の種別。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HaltEventKind {
+    Started,
+    Ended,
+}
+
+/// 送出の待ち行列の 1 件。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HaltEvent {
+    pub(crate) kind: HaltEventKind,
+    pub(crate) detail: HaltEventDetail,
+}
+
+impl HaltEvent {
+    pub(crate) fn to_auth_event(&self) -> AuthEvent {
+        let detail = self.detail.clone();
+        match self.kind {
+            HaltEventKind::Started => AuthEvent::IssuanceHaltStarted { detail },
+            HaltEventKind::Ended => AuthEvent::IssuanceHaltEnded { detail },
+        }
     }
 }
 
@@ -279,10 +383,25 @@ impl AuthStatus {
 /// 失敗を返さない。ロックの毒化でも値を返す。時刻は実装が内部に持つ `Clock` から得る想定（提案。1/10 の 5 章 2 は未決）。
 /// 呼ぶ頻度と並行を制約しない（`HOST-25`）。
 ///
-/// TODO(#5688): `probe`（写しを作る唯一の経路）は 3/10 で足す。
+/// `probe`（写しを作る唯一の経路）は dyn 互換を保つため trait に置かず、具象の型 `SnapshotObserver`（`probe.rs`）の固有のメソッドにする。
 pub(crate) trait AuthStatusObserver: Send + Sync {
     fn observe(&self) -> AuthStatus;
 }
 
+mod probe;
+mod timing;
+
+#[cfg(test)]
+mod contract_tests;
+#[cfg(test)]
+mod fake;
+#[cfg(test)]
+mod halt_event_tests;
+#[cfg(test)]
+mod observe_tests;
+#[cfg(test)]
+mod probe_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod timing_tests;

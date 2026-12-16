@@ -21,6 +21,15 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 struct Store(PgRevocationStore);
 
 impl RevocationStore for Store {
+    fn revoke_principal_sessions_with_notice(
+        &self,
+        _: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::PrincipalSessionsRevocation,
+        >,
+    ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
+    {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
     fn lease_outbox_notice(
         &self,
         sender: &OutboxSenderId,
@@ -36,6 +45,42 @@ impl RevocationStore for Store {
         now_ms: i64,
     ) -> impl Future<Output = Result<bool, StoreError>> + Send {
         self.0.complete_outbox_notice(entry_id, now_ms)
+    }
+    fn revoke_session_with_notice(
+        &self,
+        r: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::SessionRevocation,
+        >,
+    ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
+    {
+        self.0.revoke_session_with_notice(r)
+    }
+    fn revoke_principal_with_notice(
+        &self,
+        r: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::PrincipalRevocation,
+        >,
+    ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
+    {
+        self.0.revoke_principal_with_notice(r)
+    }
+    fn revoke_credential_with_notice(
+        &self,
+        r: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::CredentialRevocation,
+        >,
+    ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
+    {
+        self.0.revoke_credential_with_notice(r)
+    }
+    fn revoke_agent_registration_with_notice(
+        &self,
+        r: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::AgentRegistrationRevocation,
+        >,
+    ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
+    {
+        self.0.revoke_agent_registration_with_notice(r)
     }
 }
 

@@ -1,4 +1,4 @@
-//! 領域「失効と送信」の契約テストの本体（TASK-599 4/8。ケースは TASK-602 で足す）。
+//! 領域「失効と送信」の契約テストの本体（TASK-599 4/8。失効と通知の原子性のケースは [`notice::notice_cases`]〔TASK-602 3/6〕）。
 //!
 //! 多送信者の送出（ADB-14・AUDB-22）は戻り値だけで判定する。強制終了なしの範囲で、
 //! 重複の送出（`jti` で数える）が 0 件・取りこぼしが 0 件であることを見る。
@@ -6,9 +6,16 @@
 //! 本ファイルが持ち、子プロセスの起動と kill は `crates/adapter-pg/tests/outbox_lease_sigkill_pg.rs`（#788）。
 //! 強制終了ありの重複の送出は at-least-once として `duplicate_sends` に件数で記録し、合否に入れない。
 //! 失敗した送出の再送・打ち切りは貸出の契約の外（`RVPG-28`〜`RVPG-37`）で、本ファイルは扱わない。
-//! 変異 M14-1・M14-2 は `tests/mutation/outbox_lease_m14.rs`、回復時間の測定は adapter-pg の試験が持つ。
+//! 変異 M14-1・M14-2 は `tests/mutation/outbox_lease_m14.rs`、変異 M13-1 は `tests/mutation/revocation_notice_m13_1.rs`、回復時間の測定は adapter-pg の試験が持つ。
 //! 〔モック〕・参照実装での合格は `AUDB-22` の確定の根拠にしない（ACPT-7）。
 //! 不合格の理由は件数だけで、ID・`jti` を出さない（SECR-23〜27）。
+
+pub mod credential_delete;
+pub mod notice;
+pub mod principal_injection;
+pub mod principal_notice;
+pub mod principal_notice_only;
+pub mod principal_scope;
 
 use super::{StoreFuture, join_all};
 use crate::runner::{Case, CaseFuture};
@@ -44,8 +51,10 @@ const ABANDON_COMPLETED: usize = 100;
 
 /// 試験の準備専用の投入（仮称・人の確認待ち）。
 ///
-/// outbox の記録の契約の操作ではない（記録は TASK-602）。既定の実装は置かない（HOST-23）。
-// TODO(TASK-602): 記録の操作ができたら、それで置き換える。
+/// outbox の記録の契約の操作ではない。既定の実装は置かない（HOST-23）。
+///
+/// `RevocationStore::revoke_*_with_notice` は通知の `entry_id`・`jti` を実装が付け、呼び出し側は選べない。
+/// 貸出の表は投入した ID を数えて合否を決めるので、この口を置き換えない（AUDB-62・AUDB-6）。
 pub trait OutboxNoticeSeed: Send + Sync {
     /// 未貸出・未完了の 1 件を保存する。
     fn seed_outbox_notice(
@@ -55,8 +64,9 @@ pub trait OutboxNoticeSeed: Send + Sync {
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
 }
 
-// TODO(TASK-602): ケースを足す。
-/// 失効と送信の契約のケース表。0 件の間は実測なしで、契約の充足の根拠にならない（AUDB-6）。
+/// 失効と送信の契約のケース表。0 件のままで、実測なしの表は契約の充足の根拠にならない（AUDB-6）。
+/// 追加の trait 境界を要る原子性の表は [`notice::notice_cases`]、貸出の表は `outbox_lease_cases` が持つ。
+/// ここへ移すと型が変わるので、空のまま残す（試験 `contract_domains` が 0 件を確かめる）。
 pub fn cases<S: RevocationStore>() -> Vec<Case<S>> {
     Vec::new()
 }

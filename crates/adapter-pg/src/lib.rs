@@ -7,30 +7,166 @@
 //! outbox の貸出の参照実装も同じ crate に置く（TASK-599 2/8。AUDB-22）。
 //! 監査の追記の参照実装も同じ crate に置く（TASK-611 2/4。AUDB-50）。契約テストは #846、更新・削除の拒否は #847。
 //! 認証セッションの延長・失効の参照実装も同じ crate に置く（TASK-598 2/4。AUDB-21）。
-//! この実装の合格は組込み先の実装の合格に数えず、AUDB-8・AUDB-9・AUDB-12・AUDB-13・AUDB-14・AUDB-21・AUDB-22・AUDB-24・AUDB-28・AUDB-50 の確定にもならない（ACPT-7）。
+//! セッションの値から 1 回で引く参照実装も同じ crate に置く（TASK-625 2/6。AUDB-59）。
+//! 認可コードの発行の参照実装も同じ crate に置く（TASK-589 2/8。AUDB-10・AUDB-11）。交換・発行物の保存・再提示の失効・契約テストは実装済みで、結果は `docs/records/task-589-auth-code.md` にある。系列（TASK-594）との結び付けは未充足。
+//! refresh の回転の参照実装も同じ crate に置く（TASK-594 2/6。AUDB-17）。再利用の検知・系列の失効・失効の通知の記録（#780）と失敗の注入（3/6）は実装済み。再利用で持ち主の登録も同じトランザクションで失効する（TASK-622 2/6。AUDB-55）。ロックは登録の行、系列の順にそろえた（3/6）。通知の宛先と内容は未充足。
+//! 追加した操作（復旧コードの所有者・失効・再発行、再招待、登録の冪等、再認証・スコープ、連絡先・role）の参照実装も同じ crate に置く（TASK-610 5/8。AUDB-49。検討中のまま）。契約テストは #840・#841、一連の流れの結果は `docs/records/task-610-profile-ops.md`（#842）。
+//! 復旧の開始と完了の参照実装も同じ crate に置く（TASK-621 2/6。AUDB-54。検討中のまま）。
+//! 認可要求の保留の参照実装も同じ crate に置く（TASK-609 3/8。AUDB-48）。
+//! 再試行の扱いの分類も同じ crate に置く（TASK-605 1/8。AUDB-29。値は持たない）。
+//! 上限つきで最初から再試行するループも同じ crate に置く（TASK-605 2/8。AUDB-29。値は持たない）。
+//! この実装の合格は組込み先の実装の合格に数えず、AUDB-8・AUDB-9・AUDB-10・AUDB-11・AUDB-12・AUDB-13・AUDB-14・AUDB-17・AUDB-18・AUDB-21・AUDB-22・AUDB-24・AUDB-28・AUDB-29・AUDB-48・AUDB-49・AUDB-50・AUDB-54・AUDB-55・AUDB-59 の確定にもならない（ACPT-7）。
 
 #![forbid(unsafe_code)]
 
 mod audit;
+mod auth_code;
 mod credential;
 mod device_request;
 mod invitation;
 mod issuance;
+mod pending_authz;
+mod principal;
 mod recovery_code;
+mod recovery_flow;
+mod retry;
+mod retry_class;
 mod revocation;
 mod session;
 mod signing_key;
+mod token;
 mod webauthn_state;
 
 pub use audit::{PgAuditStore, install_audit_schema};
+#[cfg(feature = "fault-injection")]
+pub use auth_code::AuthCodeFault;
+pub use auth_code::{PgAuthCodeStore, install_auth_code_schema};
 pub use credential::{PgCredentialStore, install_schema};
 pub use device_request::{PgDeviceRequestStore, install_device_request_schema};
+#[cfg(feature = "fault-injection")]
+pub use invitation::InvitationFault;
 pub use invitation::{PgInvitationStore, install_invitation_schema};
 pub use issuance::{PgIssuanceStore, install_issuance_schema};
+pub use pending_authz::{PgPendingAuthzStore, install_pending_authz_schema};
+pub use principal::{PgPrincipalStore, install_principal_schema};
 pub use recovery_code::{
     PgRecoveryCodeStore, consume_recovery_code_in, install_recovery_code_schema,
 };
+pub use recovery_flow::{PgRecoveryFlowStore, install_recovery_flow_schema};
+#[cfg(feature = "fault-injection")]
+pub use recovery_flow::{RecoveryFault, RecoveryStartFault};
+pub use retry::{
+    AttemptError, RetryPolicy, RetryRun, TxIsolation, run_from_start, run_tx_from_start,
+};
+pub use retry_class::{RetryClass, reclassify_aborted, retry_class};
+#[cfg(feature = "fault-injection")]
+pub use revocation::RevocationFault;
 pub use revocation::{PgRevocationStore, install_revocation_schema};
 pub use session::{PgSessionStore, install_session_schema};
 pub use signing_key::{PgSigningKeyStore, install_signing_key_schema};
+pub use token::{PgTokenStore, install_token_schema};
+#[cfg(feature = "fault-injection")]
+pub use token::{RefreshFault, ReuseFault};
 pub use webauthn_state::{PgWebauthnStateStore, install_webauthn_state_schema};
+
+#[cfg(test)]
+mod test_util {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+
+    /// 単体試験用のランダムな秘密値（SECR-23）。
+    pub(crate) fn rand_secret() -> String {
+        (0..4)
+            .map(|_| format!("{:016x}", RandomState::new().build_hasher().finish()))
+            .collect()
+    }
+}
+
+/// DDL の時刻の列の型の検査（AUDB-36・ADB-21。TASK-593 7/8）。Docker 不要で、`make test` で常に流れる。
+/// 発見的な走査で、PostgreSQL のカタログでの実測は `tests/type_roundtrip_pg.rs`。どちらも組込み先の実装の合格・AUDB-36 の確定に数えない（ACPT-7）。
+#[cfg(test)]
+mod ddl_time_columns {
+    use super::*;
+
+    const ALL_DDL: &[&str] = &[
+        audit::SCHEMA,
+        auth_code::SCHEMA,
+        auth_code::ISSUED_SCHEMA,
+        auth_code::RECORDS_SCHEMA,
+        credential::SCHEMA,
+        credential::HANDLES_SCHEMA,
+        device_request::SCHEMA,
+        invitation::REINVITATIONS_SCHEMA,
+        invitation::ATTEMPTS_SCHEMA,
+        invitation::INVITATIONS_SCHEMA,
+        invitation::PRINCIPALS_SCHEMA,
+        invitation::CHANGE_RECORDS_SCHEMA,
+        issuance::SCHEMA,
+        issuance::RECORD_SCHEMA,
+        pending_authz::SCHEMA,
+        principal::CONTACTS_SCHEMA,
+        principal::ROLES_SCHEMA,
+        recovery_code::SCHEMA,
+        recovery_code::RECORDS_SCHEMA,
+        revocation::OUTBOX_SCHEMA,
+        revocation::SCHEMA_SESSION_CLIENTS,
+        revocation::SCHEMA_CREDENTIAL_REVOCATIONS,
+        revocation::SCHEMA_AGENT_REGISTRATIONS,
+        revocation::SCHEMA_CHANGE_RECORDS,
+        revocation::SCHEMA_NOTICE_TARGETS,
+        revocation::SCHEMA_LINEAGE_OWNERS,
+        session::SCHEMA_SESSIONS,
+        session::SCHEMA_RECORDS,
+        session::SCHEMA_SESSION_PRINCIPALS,
+        signing_key::SCHEMA,
+        signing_key::ACTIVE_INDEX_SCHEMA,
+        token::LINEAGES_SCHEMA,
+        token::TOKENS_SCHEMA,
+        token::RECORDS_SCHEMA,
+        token::NOTICE_TARGETS_SCHEMA,
+        webauthn_state::SCHEMA,
+    ];
+
+    const SQL_TYPES: &[&str] = &[
+        "bigint", "integer", "int", "smallint", "text", "bytea", "boolean", "uuid", "numeric",
+        "real", "varchar",
+    ];
+
+    fn tokens(s: &str) -> Vec<String> {
+        s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .filter(|t| !t.is_empty())
+            .map(str::to_ascii_lowercase)
+            .collect()
+    }
+
+    fn is_time_column(name: &str) -> bool {
+        name.ends_with("_ms") || name.ends_with("_at") || name.contains("_at_")
+    }
+
+    #[test]
+    fn time_columns_are_bigint_and_no_timestamp_types() {
+        assert!(ALL_DDL.len() >= 30, "ddl collected: {}", ALL_DDL.len());
+        let mut time_columns = 0;
+        for ddl in ALL_DDL {
+            let t = tokens(ddl);
+            for banned in [
+                "timestamptz",
+                "timestamp",
+                "timetz",
+                "date",
+                "time",
+                "interval",
+            ] {
+                assert!(!t.iter().any(|x| x == banned), "banned type {banned}");
+            }
+            for w in t.windows(2) {
+                // 列の宣言（名前の直後が型の語）だけを見る。CHECK 内の参照は対象外。
+                if is_time_column(&w[0]) && SQL_TYPES.contains(&w[1].as_str()) {
+                    time_columns += 1;
+                    assert_eq!(w[1], "bigint", "time column {} is not bigint", w[0]);
+                }
+            }
+        }
+        assert!(time_columns >= 20, "time columns found: {time_columns}");
+    }
+}

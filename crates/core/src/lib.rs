@@ -24,6 +24,7 @@
 
 //! DPoP proof の検証部（D1〜D9・D11〜D14）の枠は `dpop` に置く（置き場と module 名は提案で、人の確認待ち）。
 //! 決まるまで crate の外に出さない（TODO(TASK-777)）。
+//! 監査の種類の列挙と `AuditStore` の上の書き手は `audit_writer` に置く（仮称・crate 内・人の確認待ち。TASK-477 2/8）。
 //! 状態の観測の型と `observe` の trait（`RVPG-62`・`AVLB-39`）は `status_observer` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-786）。
 
 #![forbid(unsafe_code)]
@@ -37,6 +38,14 @@
 )]
 mod approval_confirmation;
 pub mod approval_summary;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until the module name, placement and publicity are decided by a human; no caller flow exists yet; kind-specific constructors land in TASK-477 3/8-5/8"
+    )
+)]
+mod audit_writer;
 pub mod auth_config;
 pub mod auth_event_sink;
 #[cfg_attr(
@@ -76,7 +85,7 @@ pub mod signing_alg;
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until placement and publicity are decided by a human (TASK-786 1/10 section 5); probe lands in #5688"
+        reason = "crate-private until placement and publicity are decided by a human (TASK-786 1/10 section 5); probe skeleton and halt events are in; callers land after placement is decided"
     )
 )]
 mod status_observer;

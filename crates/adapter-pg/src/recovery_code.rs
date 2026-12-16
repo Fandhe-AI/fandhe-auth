@@ -6,38 +6,110 @@
 use std::fmt;
 
 use fandhe_auth_core::db_contract::{
-    PresentedRecoveryCode, RecoveryCodeStore, Rejection, StoreError,
+    PresentedRecoveryCode, PrincipalId, Recorded, RecoveryCodeId, RecoveryCodeReissue,
+    RecoveryCodeRevocation, RecoveryCodeStore, Rejection, SecretString, StoreError,
 };
 use sqlx::{PgExecutor, PgPool};
+
+use crate::session::kind_name;
 
 const PRIMARY_KEY: &str = "recovery_codes_code_id_key";
 
 /// 1 コード 1 行（SECR-3）。平文・可逆な形の列と時刻の列は持たない（SECR-4・AUDB-16）。
-const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS recovery_codes (\
+/// `revoked` は再発行・失効で立てる（AUDB-49）。時刻は記録の表に書く。
+pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS recovery_codes (\
     code_id bytea NOT NULL CHECK (octet_length(code_id) > 0), \
     principal_id bytea NOT NULL CHECK (octet_length(principal_id) > 0), \
     secret_sha256 bytea NOT NULL CHECK (octet_length(secret_sha256) = 32), \
     consumed boolean NOT NULL DEFAULT FALSE, \
+    revoked boolean NOT NULL DEFAULT FALSE, \
     CONSTRAINT recovery_codes_code_id_key PRIMARY KEY (code_id))";
+
+/// 失効・再発行の記録（HOST-11）。自由な文字列・JSON・秘密値の欄を持たない（HOST-10）。
+pub(crate) const RECORDS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS recovery_code_change_records (\
+    principal_id bytea NOT NULL CHECK (octet_length(principal_id) > 0), \
+    kind text NOT NULL CHECK (kind IN ('issuance','revocation','link','unlink',\
+'principal_creation','first_passkey_grant_issuance','first_passkey_grant_consumption')), \
+    at_ms bigint NOT NULL)";
 
 const INSERT: &str =
     "INSERT INTO recovery_codes (code_id, principal_id, secret_sha256) VALUES ($1, $2, $3)";
 
+/// 本人ごとの直列化。同じ本人の再発行が並ぶと、どちらも旧い組だけを失効させ、新しい組が 2 つ残るため。
+/// 鍵は本人 ID から作る。衝突しても余計に直列化されるだけで、正しさは変わらない。
+const LOCK_PRINCIPAL: &str =
+    "SELECT pg_advisory_xact_lock(hashtextextended(encode($1, 'hex'), 610))";
+
+/// 所有者の読み取り 1 文。状態は変えない。未使用は未消費かつ未失効（AUDB-49）。
+const FIND_OWNER: &str = "SELECT principal_id FROM recovery_codes \
+    WHERE code_id = $1 AND secret_sha256 = $2 AND consumed = FALSE AND revoked = FALSE";
+
+/// 失効と記録を 1 文で書く。対象が 0 件なら記録も書かない。
+const REVOKE: &str = "WITH rev AS (\
+    UPDATE recovery_codes SET revoked = TRUE \
+    WHERE principal_id = $1 AND consumed = FALSE AND revoked = FALSE RETURNING 1) \
+    INSERT INTO recovery_code_change_records (principal_id, kind, at_ms) \
+    SELECT $1, k, $2 FROM unnest($3::text[]) AS k WHERE EXISTS (SELECT 1 FROM rev)";
+
+/// 再発行の失効の文（記録は最後にまとめて書く）。
+const REVOKE_FOR_REISSUE: &str = "UPDATE recovery_codes SET revoked = TRUE \
+    WHERE principal_id = $1 AND consumed = FALSE AND revoked = FALSE";
+
+const INSERT_MANY: &str = "INSERT INTO recovery_codes (code_id, principal_id, secret_sha256) \
+    SELECT t.id, $3, t.h FROM unnest($1::bytea[], $2::bytea[]) AS t(id, h)";
+
+const INSERT_RECORDS: &str = "INSERT INTO recovery_code_change_records (principal_id, kind, at_ms) \
+    SELECT $1, k, $2 FROM unnest($3::text[]) AS k";
+
 /// 条件付きの 1 文の更新。読んでから書かない（AUDB-2・AUDB-15）。
 const CONSUME: &str = "UPDATE recovery_codes SET consumed = TRUE \
-    WHERE code_id = $1 AND principal_id = $2 AND secret_sha256 = $3 AND consumed = FALSE";
+    WHERE code_id = $1 AND principal_id = $2 AND secret_sha256 = $3 \
+    AND consumed = FALSE AND revoked = FALSE";
 
 /// 表を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
 pub async fn install_recovery_code_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
-    sqlx::query(SCHEMA).execute(pool).await.map(|_| ())
+    sqlx::query(SCHEMA).execute(pool).await?;
+    sqlx::query(RECORDS_SCHEMA).execute(pool).await.map(|_| ())
 }
 
 /// 秘密部の SHA-256（鍵なし。SECR-4）。平文は DB へ送らない（SECR-23）。
 fn secret_sha256(code: &PresentedRecoveryCode) -> Vec<u8> {
+    sha256(code.secret())
+}
+
+pub(crate) fn sha256(secret: &SecretString) -> Vec<u8> {
     // SECR-16: expose はハッシュ化の直前だけ。
-    ring::digest::digest(&ring::digest::SHA256, code.secret().expose().as_bytes())
+    ring::digest::digest(&ring::digest::SHA256, secret.expose().as_bytes())
         .as_ref()
         .to_vec()
+}
+
+/// 記録の種別名を全て写す。1 件でも未知なら `None`、0 件も `None`（HOST-11・HOST-12）。
+fn record_names<'a>(
+    kinds: impl Iterator<Item = &'a fandhe_auth_core::db_contract::ChangeRecord>,
+) -> Option<Vec<String>> {
+    let names: Option<Vec<String>> = kinds
+        .map(|r| kind_name(r.kind()).map(str::to_owned))
+        .collect();
+    names.filter(|n| !n.is_empty())
+}
+
+/// 失効の結果行数（書いた記録の件数）から契約の結果へ。0 件は `Ok`（仮置き）。
+fn revoked_from_rows(rows: u64, names: usize) -> Result<(), StoreError> {
+    if rows == 0 || rows == names as u64 {
+        Ok(())
+    } else {
+        Err(StoreError::Unknown)
+    }
+}
+
+/// 複数行の挿入の行数から契約の結果へ。件数が合わなければ成功に倒さない（AUDB-28）。
+fn expect_rows(rows: u64, want: usize) -> Result<(), StoreError> {
+    if rows == want as u64 {
+        Ok(())
+    } else {
+        Err(StoreError::Unknown)
+    }
 }
 
 /// 更新の行数から契約の結果へ。1 以外は成功に倒さない（AUDB-28）。
@@ -124,7 +196,7 @@ fn classify(code: Option<&str>, constraint: Option<&str>) -> StoreError {
     }
 }
 
-fn classify_sqlx(e: &sqlx::Error) -> StoreError {
+pub(crate) fn classify_sqlx(e: &sqlx::Error) -> StoreError {
     match e {
         sqlx::Error::PoolTimedOut => StoreError::Retryable,
         sqlx::Error::Database(db) => classify(db.code().as_deref(), db.constraint()),
@@ -132,7 +204,180 @@ fn classify_sqlx(e: &sqlx::Error) -> StoreError {
     }
 }
 
+/// どの誤りでも rollback の完了を待ってから返す。drop だけに任せない。
+pub(crate) async fn finish(
+    tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    result: Result<(), StoreError>,
+) -> Result<(), StoreError> {
+    match result {
+        Ok(()) => tx.commit().await.map_err(|e| classify_sqlx(&e)),
+        Err(e) => {
+            let _ = tx.rollback().await;
+            Err(e)
+        }
+    }
+}
+
+pub(crate) async fn lock_principal(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    principal: &[u8],
+) -> Result<(), StoreError> {
+    sqlx::query(LOCK_PRINCIPAL)
+        .bind(principal)
+        .execute(&mut **tx)
+        .await
+        .map(|_| ())
+        .map_err(|e| classify_sqlx(&e))
+}
+
+async fn revoke_statements(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    principal: &[u8],
+    at_ms: i64,
+    names: Vec<String>,
+    n: usize,
+) -> Result<(), StoreError> {
+    lock_principal(tx, principal).await?;
+    let rows = sqlx::query(REVOKE)
+        .bind(principal)
+        .bind(at_ms)
+        .bind(names)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?
+        .rows_affected();
+    revoked_from_rows(rows, n)
+}
+
+fn reject_empty_reissue(codes: usize) -> Result<(), StoreError> {
+    if codes == 0 {
+        return Err(StoreError::Unknown);
+    }
+    Ok(())
+}
+
+pub(crate) async fn reissue_statements(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    principal: &[u8],
+    at_ms: i64,
+    ids: Vec<Vec<u8>>,
+    hashes: Vec<Vec<u8>>,
+    names: Vec<String>,
+) -> Result<(), StoreError> {
+    lock_principal(tx, principal).await?;
+    revoke_for_reissue(tx, principal).await?;
+    store_reissued(tx, principal, at_ms, ids, hashes, names).await
+}
+
+/// 再発行の前段 C: 残りの未使用のコードを失効させる（AUDB-54 の注入点の分割のため単独で呼べる）。
+pub(crate) async fn revoke_for_reissue(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    principal: &[u8],
+) -> Result<(), StoreError> {
+    sqlx::query(REVOKE_FOR_REISSUE)
+        .bind(principal)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?;
+    Ok(())
+}
+
+/// 再発行の後段 F: 新しいコードの保存と記録。
+pub(crate) async fn store_reissued(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    principal: &[u8],
+    at_ms: i64,
+    ids: Vec<Vec<u8>>,
+    hashes: Vec<Vec<u8>>,
+    names: Vec<String>,
+) -> Result<(), StoreError> {
+    let (codes, n) = (ids.len(), names.len());
+    let rows = sqlx::query(INSERT_MANY)
+        .bind(ids)
+        .bind(hashes)
+        .bind(principal)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?
+        .rows_affected();
+    expect_rows(rows, codes)?;
+    let rows = sqlx::query(INSERT_RECORDS)
+        .bind(principal)
+        .bind(at_ms)
+        .bind(names)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?
+        .rows_affected();
+    expect_rows(rows, n)
+}
+
 impl RecoveryCodeStore for PgRecoveryCodeStore {
+    fn find_recovery_code_owner(
+        &self,
+        id: &RecoveryCodeId,
+        secret: &SecretString,
+    ) -> impl std::future::Future<Output = Result<Option<PrincipalId>, StoreError>> + Send {
+        let pool = self.pool.clone();
+        let id = id.as_bytes().to_vec();
+        let hash = sha256(secret);
+        async move {
+            let row: Option<(Vec<u8>,)> = sqlx::query_as(FIND_OWNER)
+                .bind(id)
+                .bind(hash)
+                .fetch_optional(&pool)
+                .await
+                .map_err(|e| classify_sqlx(&e))?;
+            match row {
+                None => Ok(None),
+                Some((p,)) => PrincipalId::new(p).map(Some).ok_or(StoreError::Unknown),
+            }
+        }
+    }
+
+    fn revoke_unused_recovery_codes(
+        &self,
+        revocation: Recorded<RecoveryCodeRevocation>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        let pool = self.pool.clone();
+        let (change, records) = revocation.into_parts();
+        let principal = change.principal().as_bytes().to_vec();
+        let at_ms = change.at_ms();
+        let names = record_names(records.iter());
+        async move {
+            // HOST-11・HOST-12: 記録を書けない形は DB に触れず失敗にする。
+            let names = names.ok_or(StoreError::Unknown)?;
+            let n = names.len();
+            let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
+            let r = revoke_statements(&mut tx, &principal, at_ms, names, n).await;
+            finish(tx, r).await
+        }
+    }
+
+    fn reissue_recovery_codes(
+        &self,
+        reissue: Recorded<RecoveryCodeReissue>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        let pool = self.pool.clone();
+        let (change, records) = reissue.into_parts();
+        let principal = change.principal().as_bytes().to_vec();
+        let at_ms = change.at_ms();
+        let ids: Vec<Vec<u8>> = change
+            .codes()
+            .iter()
+            .map(|c| c.id().as_bytes().to_vec())
+            .collect();
+        let hashes: Vec<Vec<u8>> = change.codes().iter().map(|c| sha256(c.secret())).collect();
+        let names = record_names(records.iter());
+        async move {
+            let names = names.ok_or(StoreError::Unknown)?;
+            // AUDB-28: 挿入するコードが 0 件なら、旧コードの失効より前に DB へ触れず拒否する
+            reject_empty_reissue(ids.len())?;
+            let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
+            let r = reissue_statements(&mut tx, &principal, at_ms, ids, hashes, names).await;
+            finish(tx, r).await
+        }
+    }
     fn consume_recovery_code(
         &self,
         code: &PresentedRecoveryCode,
@@ -150,8 +395,8 @@ mod tests {
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher, Hasher};
 
+    use fandhe_auth_core::db_contract::SecretString;
     use fandhe_auth_core::db_contract::{PrincipalId, RecoveryCodeId};
-    use fandhe_auth_secret::SecretString;
 
     use super::*;
 
@@ -173,6 +418,12 @@ mod tests {
             SecretString::new(secret.to_owned()),
         )
         .expect("code")
+    }
+
+    #[test]
+    fn empty_reissue_is_rejected() {
+        assert!(matches!(reject_empty_reissue(0), Err(StoreError::Unknown)));
+        assert!(reject_empty_reissue(1).is_ok());
     }
 
     #[test]
@@ -201,6 +452,35 @@ mod tests {
             Err(StoreError::Rejected(Rejection::AlreadyConsumed))
         );
         assert_eq!(outcome(2), Err(StoreError::Unknown));
+    }
+
+    #[test]
+    fn revoke_and_row_helpers() {
+        assert_eq!(revoked_from_rows(0, 2), Ok(()));
+        assert_eq!(revoked_from_rows(2, 2), Ok(()));
+        assert_eq!(revoked_from_rows(1, 2), Err(StoreError::Unknown));
+        assert_eq!(expect_rows(3, 3), Ok(()));
+        assert_eq!(expect_rows(2, 3), Err(StoreError::Unknown));
+    }
+
+    #[test]
+    fn consume_and_find_require_unrevoked() {
+        assert!(CONSUME.contains("revoked = FALSE"));
+        assert!(FIND_OWNER.contains("revoked = FALSE"));
+        assert!(FIND_OWNER.contains("consumed = FALSE"));
+        assert!(!FIND_OWNER.contains("UPDATE"));
+    }
+
+    #[test]
+    fn record_kinds_match_check_and_empty_is_refused() {
+        use fandhe_auth_core::db_contract::ChangeKind;
+        let r = Recorded::new((), ChangeKind::Revocation).with_kind(ChangeKind::Issuance);
+        let (_, recs) = r.into_parts();
+        let names = record_names(recs.iter()).expect("known");
+        for n in &names {
+            assert!(RECORDS_SCHEMA.contains(&format!("'{n}'")), "{n}");
+        }
+        assert_eq!(record_names(std::iter::empty()), None);
     }
 
     #[test]

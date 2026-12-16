@@ -10,7 +10,7 @@ use sqlx::PgPool;
 /// 表の定義（試験の準備専用で migration ではない）。
 /// 時刻は引数の UTC ミリ秒の整数で、既定値・DB の時計を持たない（AUDB-16・DPOL-3）。
 /// 一意制約・外部キーは置かない。同じ事象の 2 回の追記は 2 行になる。
-const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS audit_entries (\
+pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS audit_entries (\
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, \
     kind text COLLATE \"C\" NOT NULL CHECK (kind ~ '^[a-z][a-z0-9_:]{0,63}$'), \
     actor_kind text CHECK (actor_kind IN ('principal')), \
@@ -20,15 +20,24 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS audit_entries (\
     detail text COLLATE \"C\" CHECK (detail IS NULL OR detail ~ '^[a-z][a-z0-9_:]{0,63}$'), \
     source_peer inet, \
     source_client inet, \
+    issuance_client bytea CHECK (issuance_client IS NULL OR octet_length(issuance_client) > 0), \
+    issuance_sid bytea CHECK (issuance_sid IS NULL OR octet_length(issuance_sid) > 0), \
+    issuance_auth_event_internal bytea CHECK (issuance_auth_event_internal IS NULL OR octet_length(issuance_auth_event_internal) > 0), \
+    issuance_auth_event_sector bytea CHECK (issuance_auth_event_sector IS NULL OR octet_length(issuance_auth_event_sector) > 0), \
     at_ms bigint NOT NULL, \
     CONSTRAINT audit_entries_actor_check CHECK ((actor_kind IS NULL) = (actor_id IS NULL)), \
     CONSTRAINT audit_entries_target_check CHECK ((target_kind IS NULL) = (target_id IS NULL)), \
-    CONSTRAINT audit_entries_source_check CHECK (source_client IS NULL OR source_peer IS NOT NULL))";
+    CONSTRAINT audit_entries_source_check CHECK (source_client IS NULL OR source_peer IS NOT NULL), \
+    CONSTRAINT audit_entries_issuance_check CHECK (\
+        (issuance_client IS NULL) = (issuance_sid IS NULL) \
+        AND (issuance_sid IS NULL) = (issuance_auth_event_internal IS NULL) \
+        AND (issuance_sid IS NULL) = (issuance_auth_event_sector IS NULL)))";
 
 /// 追記の 1 文。値は `$n` だけで渡し、IP は text で受けて `inet` に直す。
 const INSERT: &str = "INSERT INTO audit_entries \
-    (kind, actor_kind, actor_id, target_kind, target_id, detail, source_peer, source_client, at_ms) \
-    VALUES ($1, $2, $3, $4, $5, $6, $7::text::inet, $8::text::inet, $9)";
+    (kind, actor_kind, actor_id, target_kind, target_id, detail, source_peer, source_client, \
+    issuance_client, issuance_sid, issuance_auth_event_internal, issuance_auth_event_sector, at_ms) \
+    VALUES ($1, $2, $3, $4, $5, $6, $7::text::inet, $8::text::inet, $9, $10, $11, $12, $13)";
 
 /// 表を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
 pub async fn install_audit_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
@@ -113,6 +122,11 @@ impl AuditStore for PgAuditStore {
             .source()
             .and_then(|s| s.client())
             .map(|c| c.to_string());
+        let issuance = entry.issuance();
+        let iss_client = issuance.map(|i| i.client().as_bytes().to_vec());
+        let iss_sid = issuance.map(|i| i.sid().as_bytes().to_vec());
+        let iss_event = issuance.map(|i| i.auth_event().internal().as_bytes().to_vec());
+        let iss_sector = issuance.map(|i| i.auth_event().sector().as_bytes().to_vec());
         let at_ms = entry.at_ms();
         async move {
             let ((actor_kind, actor_id), (target_kind, target_id)) = columns?;
@@ -125,6 +139,10 @@ impl AuditStore for PgAuditStore {
                 .bind(detail)
                 .bind(peer)
                 .bind(client)
+                .bind(iss_client)
+                .bind(iss_sid)
+                .bind(iss_event)
+                .bind(iss_sector)
                 .bind(at_ms)
                 .execute(&pool)
                 .await

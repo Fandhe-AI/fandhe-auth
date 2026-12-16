@@ -2,12 +2,13 @@
 //!
 //! 失効と延長の競合（ADB-12・AUDB-21）を戻り値だけで判定する。行の確認は参照実装の試験が持つ。
 //!
-//! - 「認証」の操作は契約に無い（TASK-213・TASK-625 で足す予定）。有効かどうかは `touch_session` の成功で代理する
+//! - 「認証」の操作（`authenticate_session`）は契約にあるが、この試験では使わない（確認は `revoked_authentication_cases`。TASK-625 4/6）。有効かどうかは `touch_session` の成功で代理する
 //!   （SESS-20 は失効後に更新が成功する件数 0 を AUDB-21 に預けている）。セッション値による認証そのものはここでは未確認。
 //! - 拒否の種別は問わず `Rejected(_)` を拒否に数える（種別は未決。THRT-25）。`Unknown`・`Retryable` は不合格（AUDB-28・AUDB-30）。
 //! - 失敗の理由は段の名前・試行の番号・件数だけで、セッション値を出さない（SECR-23〜27）。
 //! - 名前・定数は仮称で人の確認待ち。無操作の期限（SESS-19）を延長の条件に入れるかも未決。
 
+use crate::contract::pause::PauseGate;
 use crate::contract::{StoreFuture, join_all};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
@@ -15,7 +16,6 @@ use fandhe_auth_core::db_contract::{
 };
 use std::future::Future;
 use std::sync::Mutex;
-use std::task::Waker;
 
 /// 繰り返す試行の回数（ADB-12 の PoC に合わせた試験の値で、要件の値ではない）。
 const ATTEMPTS: usize = 100;
@@ -61,84 +61,35 @@ pub trait SessionPausedTouch: Send + Sync {
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
 }
 
-#[derive(Default)]
-struct PauseState {
-    arrived: bool,
-    released: bool,
-    finished: bool,
-    /// 状態が変わったときに起こす待ち手（待ち手は 1 つずつ。ビジーループを避ける）。
-    waiters: Vec<Waker>,
-}
-
-/// 止めの合図（仮称）。std だけで作り、ランタイムに依存しない（LIB-2）。
-pub struct TouchPause {
-    state: Mutex<PauseState>,
-}
+/// 止めの合図（仮称）。
+pub struct TouchPause(PauseGate);
 
 impl TouchPause {
     fn new() -> Self {
-        Self {
-            state: Mutex::default(),
-        }
-    }
-
-    fn with<T>(&self, f: impl FnOnce(&mut PauseState) -> T) -> T {
-        f(&mut self.state.lock().expect("pause state"))
-    }
-
-    /// 状態を変えて待ち手を全員起こす。
-    fn change(&self, f: impl FnOnce(&mut PauseState)) {
-        let wakers = self.with(|s| {
-            f(s);
-            std::mem::take(&mut s.waiters)
-        });
-        for w in wakers {
-            w.wake();
-        }
+        Self(PauseGate::new())
     }
 
     /// 実装側が、延長の判定を読み終えたときに必ず 1 回呼ぶ。
     pub fn arrive(&self) {
-        self.change(|s| s.arrived = true);
+        self.0.arrive();
     }
 
     /// 実装側が、更新の前に待つ future。解放されると終わる。
     pub fn released(&self) -> impl Future<Output = ()> + Send + '_ {
-        std::future::poll_fn(move |cx| {
-            self.with(|s| {
-                if s.released {
-                    std::task::Poll::Ready(())
-                } else {
-                    s.waiters.push(cx.waker().clone());
-                    std::task::Poll::Pending
-                }
-            })
-        })
+        self.0.released()
     }
 
     /// 到達したら `true`、到達しないまま延長が終わったら `false`（ハングさせない）。
     async fn arrived_or_finished(&self) -> bool {
-        std::future::poll_fn(move |cx| {
-            self.with(|s| {
-                if s.arrived {
-                    std::task::Poll::Ready(true)
-                } else if s.finished {
-                    std::task::Poll::Ready(false)
-                } else {
-                    s.waiters.push(cx.waker().clone());
-                    std::task::Poll::Pending
-                }
-            })
-        })
-        .await
+        self.0.arrived_or_finished().await
     }
 
     fn release(&self) {
-        self.change(|s| s.released = true);
+        self.0.release();
     }
 
     fn finish(&self) {
-        self.change(|s| s.finished = true);
+        self.0.finish();
     }
 }
 
@@ -318,8 +269,8 @@ fn paused_touch_then_revoke<S: SessionStore + SessionExpirySeed + SessionPausedT
 }
 
 /// ADB-12（AUDB-21）: 失効が成功した（commit 済み）後に、延長を 8 本同時に出す試行を 100 回行い、成功が 0 件で全て拒否であること。
-/// 失効の前の延長は全試行で成功する（陽性対照）。「認証」は契約に操作が無いため延長で代理する。
-/// セッション値による認証の確認は TASK-213・TASK-625（AUDB-59）へ持ち越す。
+/// 失効の前の延長は全試行で成功する（陽性対照）。「認証」はこの試験では延長で代理する。
+/// セッション値による認証の確認は `revoked_authentication_cases`（TASK-625 4/6。AUDB-59）が持つ。
 fn requests_after_revoke_commit<S: SessionStore + SessionExpirySeed + SessionPausedTouch>(
     store: &S,
 ) -> CaseFuture<'_> {

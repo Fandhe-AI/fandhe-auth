@@ -6,6 +6,7 @@
 # - ci-complete の needs の検査（TASK-6 10/10。scripts/check-ci-complete.sh。外す引数・環境変数は無い）
 # - 秘密値の型の実装の数の走査（TASK-511 8/8・SECR-15・SECR-31。scripts/check-secret-impl.sh。外す引数・環境変数は無い）
 # - 契約テストの本体の語と汎用 CRUD の trait の走査（TASK-584 8/8・AUDB-1・AUDB-3。scripts/check-db-contract.sh。外す引数・環境変数は無い）
+# - 監査の記録が持つ内部 ID の外への出口の走査（TASK-785 4/4・AAUD-42。scripts/check-audit-ids.sh。外す引数・環境変数は無い）
 # ツールが無い場合は「未検査で成功」にせず失敗させる。
 # 言語固有のチェック（fmt --check・lint・test 等）は派生リポジトリで追記する。
 set -euo pipefail
@@ -38,3 +39,6 @@ log "secret-impl (scripts/check-secret-impl.sh)"
 
 log "db-contract (scripts/check-db-contract.sh)"
 "${DIR}/check-db-contract.sh"
+
+log "audit-ids (scripts/check-audit-ids.sh)"
+"${DIR}/check-audit-ids.sh"

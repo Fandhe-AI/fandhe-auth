@@ -10,7 +10,7 @@ use sqlx::{PgPool, Row};
 const UNIQUE_CONSTRAINT: &str = "webauthn_states_state_id_key";
 
 /// 表の定義。期限は UTC ミリ秒の整数で、時刻の関数は使わない（AUDB-16・AUDB-36）。
-const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS webauthn_states (\
+pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS webauthn_states (\
     state_id bytea NOT NULL CHECK (octet_length(state_id) > 0), \
     expires_at_ms bigint NOT NULL, \
     payload bytea NOT NULL CHECK (octet_length(payload) > 0), \

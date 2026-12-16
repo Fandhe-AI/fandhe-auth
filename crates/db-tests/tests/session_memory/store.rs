@@ -100,6 +100,31 @@ impl std::fmt::Debug for MemorySessionStore {
 }
 
 impl SessionStore for MemorySessionStore {
+    fn authenticate_session(
+        &self,
+        _presented: &fandhe_auth_core::db_contract::PresentedSession,
+        _now_ms: i64,
+    ) -> impl std::future::Future<
+        Output = Result<
+            Option<fandhe_auth_core::db_contract::AuthenticatedSession>,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
+    fn list_principal_sessions(
+        &self,
+        _: &fandhe_auth_core::db_contract::PrincipalId,
+        _: Option<&fandhe_auth_core::db_contract::SessionId>,
+        _: i64,
+    ) -> impl std::future::Future<
+        Output = Result<
+            Vec<fandhe_auth_core::db_contract::PrincipalSessionSummary>,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
     // TODO(TASK-598): 鍵の型を SessionId に揃えるときに延長を扱う。このメモリ実装は期限を持たない。
     fn touch_session(
         &self,
@@ -157,6 +182,30 @@ impl SessionStore for MemorySessionStore {
                 .extend(recs.iter().map(|c| c.kind()));
         }
         std::future::ready(Ok(()))
+    }
+
+    fn record_session_reauthentication(
+        &self,
+        _reauthentication: Recorded<fandhe_auth_core::db_contract::SessionReauthentication>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+
+    fn session_authentication(
+        &self,
+        _id: &SessionId,
+        _now_ms: i64,
+    ) -> impl Future<
+        Output = Result<Option<fandhe_auth_core::db_contract::SessionAuthentication>, StoreError>,
+    > + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+
+    fn assign_session_scope(
+        &self,
+        _assignment: Recorded<fandhe_auth_core::db_contract::SessionScopeAssignment>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
     }
 }
 

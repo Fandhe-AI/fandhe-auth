@@ -16,7 +16,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use fandhe_auth_adapter_pg::{PgIssuanceStore, install_issuance_schema};
 use fandhe_auth_core::db_contract::{
-    IssuanceOutcome, IssuanceRequestId, IssuanceStore, NewIssuance, StoreError,
+    IssuanceOutcome, IssuanceRequestId, IssuanceStore, IssuedClientId, NewIssuance,
+    PrincipalClientIssuance, PrincipalId, StoreError,
 };
 use fandhe_auth_it_harness::fault::DbFaultProxy;
 use fandhe_auth_it_harness::record::UtcTimestamp;
@@ -42,7 +43,14 @@ fn rid(phase: u8, n: u16) -> Vec<u8> {
 }
 
 fn issuance(phase: u8, n: u16) -> NewIssuance {
-    NewIssuance::new(IssuanceRequestId::new(rid(phase, n)).expect("id"))
+    NewIssuance::new(
+        IssuanceRequestId::new(rid(phase, n)).expect("id"),
+        PrincipalClientIssuance::new(
+            PrincipalId::new(vec![0xA5; 16]).expect("principal"),
+            IssuedClientId::new(vec![0xC5; 16]).expect("client"),
+            1_000,
+        ),
+    )
 }
 
 fn opts(ep: &DatabaseEndpoint) -> PgConnectOptions {
@@ -316,6 +324,17 @@ impl IssuanceStore for M15Store {
         let store = PgIssuanceStore::new(self.reconnect.clone());
         let request_id = request_id.clone();
         async move { store.issuance_exists(&request_id).await }
+    }
+
+    fn issued_clients_of_principal(
+        &self,
+        principal: &fandhe_auth_core::db_contract::PrincipalId,
+    ) -> impl std::future::Future<
+        Output = Result<Vec<fandhe_auth_core::db_contract::IssuedClientId>, StoreError>,
+    > + Send {
+        let store = PgIssuanceStore::new(self.reconnect.clone());
+        let principal = principal.clone();
+        async move { store.issued_clients_of_principal(&principal).await }
     }
 }
 
