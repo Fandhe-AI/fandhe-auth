@@ -3,6 +3,7 @@
 //! 途中失敗の注入（TASK-619 3/4。AUDB-52）は `fault-injection` feature 限定の口で流し、行を数えて「発行だけ」「記録だけ」の孤児が無いことも確かめる。
 //! 参照実装での合格で、組込み先の実装の合格・`AUDB-10`・`AUDB-11`・`AUDB-48`・`OPRV-32` の確定の範囲の拡大に数えない（ACPT-7）。
 //! 契約ケースは戻り値と試験専用の読み出しだけを見る。行数の確認はここだけが持つ。
+//! `fault-injection` は Cargo.toml の自己 dev-dependency で試験の build に常に有効になるので、この試験は feature の条件付けを要さない（既定の lib の build には入らない）。
 
 use fandhe_auth_adapter_pg::{
     AuthCodeFault, PgAuthCodeStore, PgSessionStore, install_auth_code_schema,
