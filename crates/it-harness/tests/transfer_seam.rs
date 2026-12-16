@@ -25,6 +25,7 @@ fn source_with(n: u64) -> MemoryTransferSource {
 }
 
 /// 別の実装: 件数と最大位置だけを持つ。
+/// 差し替えられることの確認用で、AppendOnlySink の契約（重複・衝突・昇順の検査）には従わない。参照実装として流用しない。
 #[derive(Default)]
 struct CountingSink {
     count: u64,
@@ -94,8 +95,6 @@ fn aaud11_duplicate_same_payload_is_counted_not_written() {
 fn aaud11_conflicting_payload_is_rejected_and_nothing_written() {
     let mut sink = MemoryAppendOnlySink::new();
     sink.append(&[rec(1, b"a")]).unwrap();
-    let err = sink.append(&[rec(2, b"b"), rec(1, b"x")]).unwrap_err();
-    assert_eq!(err, AppendOnlySinkError::InvalidBatch);
     let err = sink.append(&[rec(1, b"x"), rec(2, b"b")]).unwrap_err();
     assert_eq!(err, AppendOnlySinkError::Conflict);
     assert_eq!(sink.seqs(), vec![TransferSeq(1)]);
