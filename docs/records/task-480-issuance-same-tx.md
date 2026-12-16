@@ -79,3 +79,12 @@ refresh の行とアクセストークンの行の両方を作る経路は交換
 - 実測: `cargo test -p fandhe-auth-adapter-pg --locked --test issuance_sigterm_pg -- --ignored` は 3 件成功（親 2 件と子の入口）・失敗 0（終了コード 0。約 16 秒）。時点ごとの確かめた試行は交換・回転とも 50 回で、commit された件数は `at_commit` が 50、`after_return` が 50、ほかは 0（観測で、合否は「行だけ」0 で決める）。
 - 限界: 子に handler が無く、既定の終了だけを試した。組込み先の graceful な停止は範囲外（`it-harness` の `TODO(TASK-716)`）。回転にはアクセストークンの行が無い。参照実装での結果で、組込み先の合格・`AAUD-9` の確定に数えない（ACPT-7）。
 - 4/6（SIGKILL）への申し送り: 同じ `common/issuance_stop.rs` を使い、signal だけを替える。未決 (a)〜(e) はこの段で変えない。
+
+## 4/6（#1602）発行の途中の SIGKILL
+
+- `crates/adapter-pg/tests/issuance_sigkill_pg.rs`（`#[ignore]`、Docker が要る）。3/6 の駆動部を共有の補助 `tests/common/issuance_stop_run.rs` へ移し、送る signal（`StopSignal::Term`・`Kill`）と子の試験名を引数にした。`issuance_sigterm_pg.rs` は子の入口と親の試験 2 件だけに薄くした（試験名・assert の文・期待は 3/6 と同じ。AUDB-6）。`src/`・`Cargo.toml`・feature は変えない（DPOL-30〜32）。
+- 変わるのは送る signal と、終了の確かめ（SIGKILL は signal 9）だけ。順序・時点（5 つ）・各 50 回・対照・陰性対照は 3/6 と同じ。
+- 受け入れ条件（記録の無い発行済みトークン 0 件）の確かめ: 各試行後の `assert_no_unrecorded`、`after_return`・commit された `at_commit` の完了状態、commit されなかった入力の再試行の成功、全試行後の表全体の数え。足した確かめとして、回転では試行の新しい refresh の行があれば同じ系列・同じ `xmin` の `issuance` の記録がちょうど 1 件あることをトークン単位で確かめる（`refresh_row_has_one_same_tx_record`。真偽だけを返し、値・jti・ハッシュは出さない。SECR-23・AAUD-30）。
+- 実測: `cargo test -p fandhe-auth-adapter-pg --locked --test issuance_sigkill_pg -- --ignored` は 3 件成功（親 2 件と子の入口）・失敗 0（終了コード 0）。時点ごとに確かめた試行は交換・回転とも 50 回で、commit された件数は `at_commit` が 50、`after_return` が 50、ほかは 0。回帰として `issuance_sigterm_pg`（3 件）・`issuance_same_tx_pg`（2 件）・`issuance_record_fault_pg`（2 件）も成功・失敗 0。
+- 限界: 子に handler が無く、DB から見た形は SIGTERM と同じ。組込み先の graceful な停止は範囲外（`TODO(TASK-716)`）。回転にはアクセストークンの行が無い。参照実装での結果で、組込み先の合格・`AAUD-9` の確定に数えない（ACPT-7）。
+- 未決 (a)〜(e) はこの段で変えない。5/6（一式と `AAUD-9` への対応づけ）・6/6（`TASK-482` との境界）はこの段の対象外。

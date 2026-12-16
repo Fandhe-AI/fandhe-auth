@@ -78,3 +78,18 @@ pub async fn refresh_rows_and_issuance_records(pool: &PgPool) -> (i64, i64) {
             .expect("records");
     (rows, recs)
 }
+
+/// 指定の `next` の refresh の行があり、同じ系列・同じトランザクションの `issuance` の記録がちょうど 1 件あるなら true。
+/// 行が無いときも true（確かめる対象が無い）。行があって記録が 1 件でないときだけ false。
+pub async fn refresh_row_has_one_same_tx_record(pool: &PgPool, refresh_sha256: &[u8]) -> bool {
+    sqlx::query_scalar(concat!(
+        "SELECT NOT EXISTS (SELECT 1 FROM refresh_tokens t WHERE t.refresh_sha256 = $1) OR ",
+        "(SELECT count(*) FROM refresh_tokens t JOIN refresh_change_records r ",
+        "ON r.lineage_id = t.lineage_id AND r.kind = 'issuance' AND r.xmin = t.xmin ",
+        "WHERE t.refresh_sha256 = $1) = 1",
+    ))
+    .bind(refresh_sha256)
+    .fetch_one(pool)
+    .await
+    .expect("token record")
+}
