@@ -299,3 +299,9 @@ fn list_principal_sessions(
 - 1/8 の時点: 変更は本ファイルだけで、Rust のソースと `Cargo.toml` は変えていない。cargo の build・test・lint は対象外で未実行。2/8 以降は上の節のとおり。
 - 本記録の合格を `AUDB-47` などの充足の根拠にしない。
 - 8/8: `cargo test -p fandhe-auth-db-tests --locked --test principal_scope_fake` は 30 件成功・終了コード 0。`cargo test -p fandhe-auth-adapter-pg --locked --test principal_scope_pg -- --ignored principal_revocation_suite`（Docker）は 1 件成功・終了コード 0。
+
+## 2026-12-16 の追記（#6949。準備のセッションの期限）
+
+- 原因: 回転が持ち主のセッションの有効期限を求める条件（`AUDB-48`）が入った後も、`principal_scope_pg.rs` の準備のセッションの期限が回転の時刻より前のままで、本人 1 の系列の回転が `Rejected(Expired)` になり `lineages_are_unusable_recorded_and_notified_on_postgres` が落ちた。`#[ignore]` のため CI では見つからなかった。
+- 直し方: 準備のセッションの期限を回転の時刻より後の定数にした。試験の期待は変えていない（`AUDB-6`）。
+- 実測: `principal_scope_pg` の 12 件が合格（`--ignored`）。参照実装の合格は `AUDB-47`・`AUDB-48` の充足の根拠にしない。
