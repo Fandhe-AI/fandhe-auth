@@ -381,7 +381,6 @@ async fn mixed_rotate_reuse_revoke_never_deadlocks() {
         let row = sqlx::query(concat!(
             "SELECT a.revoked_at_ms IS NOT NULL AS reg_revoked, ",
             "count(*) FILTER (WHERE l.revoked_at_ms IS NULL) AS open, ",
-            "count(*) FILTER (WHERE l.revoked_at_ms IS NOT NULL) AS closed, ",
             "(SELECT count(*) FROM refresh_lineage_notice_targets n ",
             "JOIN refresh_lineage_owners o2 ON o2.lineage_id = n.lineage_id ",
             "WHERE o2.agent_registration_id = a.registration_id) AS notices ",
@@ -394,8 +393,9 @@ async fn mixed_rotate_reuse_revoke_never_deadlocks() {
         .fetch_one(&pool)
         .await
         .expect("state");
-        let (rr, open, notices): (bool, i64, i64) = (row.get(0), row.get(1), row.get(3));
-        if rr && (open != 0 || notices == 0) {
+        let (rr, open, notices): (bool, i64, i64) = (row.get(0), row.get(1), row.get(2));
+        // 混在の中に登録の失効が必ず入るので、登録が未失効のまま終わるのも不整合に数える。
+        if !rr || open != 0 || notices == 0 {
             broken += 1;
         }
     }

@@ -97,6 +97,7 @@ refresh の再利用の検知（`TokenStore::rotate_refresh` の再利用の分�
 - 順序: 回転・再利用は「セッション（登録の系列では 0 行）、登録、系列、refresh」。登録の失効は「登録、系列」。本人単位の失効は「セッション、登録、系列」で変えていない。
 - 試験: `crates/adapter-pg/tests/agent_lock_order_pg.rs`（Docker が要る `#[ignore]`）。登録の行を別接続が持つ間に回転・再利用が系列に触れず待つこと、登録の失効が登録を先に取ること、逆順の対照が 40P01 になること、回転・再利用・登録の失効・系列の失効の混在でデッドロックと確定しない失敗が 0 件で整合が保たれることを確かめる。試行回数・並列数は試験の値で要件の値ではない（AUDB-23）。
 - 変異の確認（手元。コミットしない）: 回転側の登録のロックの呼び出しを外すと、順序の試験と混在の試験が落ちた。戻して通ることを確かめた。
+- 実行の証拠: `make lint` は終了コード 0。`make it-db` で `mixed_rotate_reuse_revoke_never_deadlocks` は ok（整合の検査は登録の未失効も数える形に直した後）。`make it-db` 全体は別の試験 `concurrent_exchange_and_replay_leave_no_live_issued_tokens`（`auth_code_contract_pg.rs`）が落ち終了コード 2 で、3/6 の変更の外。`make it-db` は CI に載せない（TASK-6）ので、継続の担保は手元の実行に限り、CI への組み込みは決める人の判断に残す。
 
 ### 仮置き（決める人は利用者）
 
