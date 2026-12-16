@@ -443,15 +443,13 @@ impl TokenStore for Slow {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.inner.revoke_refresh_lineage(r)
     }
-    fn rotate_refresh(
+    async fn rotate_refresh(
         &self,
         rotation: Recorded<RefreshRotation>,
-    ) -> impl Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
-        async move {
-            // 遅延は future の poll の中で入れる（計時の区間の内側）。
-            std::thread::sleep(self.rotate_delay);
-            self.inner.rotate_refresh(rotation).await
-        }
+    ) -> Result<RefreshRotationOutcome, StoreError> {
+        // 遅延は future の poll の中で入れる（計時の区間の内側）。
+        std::thread::sleep(self.rotate_delay);
+        self.inner.rotate_refresh(rotation).await
     }
 }
 
