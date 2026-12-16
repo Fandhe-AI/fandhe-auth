@@ -164,7 +164,7 @@ async fn lock_body(
     }
 }
 
-/// 55P03 の後の再試行の試験（A・B・C）。`on_sleep` は 1 回目の再試行の前に 1 度だけ呼ぶ。
+/// 55P03 の後の再試行の試験（A・B・C）の結果。
 struct LockRun {
     outcome: Outcome,
     attempts: u32,
@@ -172,6 +172,7 @@ struct LockRun {
     seen_lock: bool,
 }
 
+/// `release` は 1 回目の再試行の前（sleep の直前）に 1 度だけ使う。送信 → 完了待ちの順。
 async fn consume_with_lock(
     pool: &PgPool,
     id: &[u8],
