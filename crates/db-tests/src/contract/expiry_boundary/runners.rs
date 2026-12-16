@@ -12,6 +12,7 @@ use super::{
     ExpiryProbe, ExpiryTally, ExpiryTarget, ExpiryVerdict, ProbeFuture, classify_expiry_ok,
     classify_refresh_expiry, classify_state_expiry, run_expiry_probes_by_value,
 };
+use crate::contract::auth_code::recorded_issued;
 use crate::contract::invitation::InvitationSeed;
 use crate::contract::session::SessionExpirySeed;
 use crate::contract::token::RefreshSeed;
@@ -19,8 +20,8 @@ use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, ChangeKind, CredentialId,
     DeviceRequestId, DeviceRequestStore, InvitationRedemption, InvitationStore, IssuedTokenSet,
     NewAuthCode, NewDeviceRequest, NewRefresh, PresentedInvitation, PresentedRefresh, PrincipalId,
-    Recorded, RefreshJti, RefreshRotation, SessionId, TokenStore, WebauthnState, WebauthnStateId,
-    WebauthnStatePayload, WebauthnStateStore,
+    Recorded, RefreshJti, RefreshRotation, RegistrationBinding, SessionId, TokenStore,
+    WebauthnState, WebauthnStateId, WebauthnStatePayload, WebauthnStateStore,
 };
 use fandhe_auth_secret::SecretString;
 use std::future::Future;
@@ -174,11 +175,15 @@ fn auth_code_one<'s, S: AuthCodeStore + SessionExpirySeed>(
         };
         let first = classify_expiry_ok(
             &store
-                .exchange_auth_code(&value, &presented, p.now_ms, &a)
+                .exchange_auth_code(&value, &presented, p.now_ms, recorded_issued(&a))
                 .await,
         );
         backed(first, p.expires_at_ms, |t| async move {
-            classify_expiry_ok(&store.exchange_auth_code(&value, &presented, t, &b).await)
+            classify_expiry_ok(
+                &store
+                    .exchange_auth_code(&value, &presented, t, recorded_issued(&b))
+                    .await,
+            )
         })
         .await
     })
@@ -242,6 +247,8 @@ fn redemption(n: u32) -> Option<Recorded<InvitationRedemption>> {
             PresentedInvitation::new(SecretString::new(runtime_value(TAG_INVITATION, n, 1)))?,
             PrincipalId::new(id_bytes(16, TAG_INVITATION, n, 2))?,
             CredentialId::new(id_bytes(16, TAG_INVITATION, n, 3))?,
+            WebauthnStateId::new(id_bytes(16, TAG_INVITATION, n, 4))?,
+            RegistrationBinding::new(SecretString::new(runtime_value(TAG_INVITATION, n, 5)))?,
         ),
         ChangeKind::PrincipalCreation,
     ))

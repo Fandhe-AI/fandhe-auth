@@ -114,38 +114,38 @@ spec の本文は写さず ID で引く。基準は pin 済みの spec の `287e
 | 7/8（#1528） | 失効・期限切れのセッションに属する refresh の回転の成功 0 件 |
 | 8/8（#1529） | 一式の実行と `AUDB-48` への対応づけ。合格を確定の根拠にしない |
 
-## 2/8（#1523）
+## 2/8〜7/8
 
-グラントの契約の操作と参照実装を足した。名前・形はすべて仮称で、下の仮置きは決定ではなく、人の確認待ち（ACPT-7）。
+2/8（#1523）〜7/8（#1528）の節は、予算のため `task-609-steps-2-7.md` へ原文のまま移した。
 
-### 足したもの
+## 8/8（#1529）
 
-- core（`crates/core/src/db_contract/auth_code.rs`）: `AuthCodeClientId`・`AuthCodeRedirectUri`・`PkceS256Challenge`・`AuthCodeScope`・`AuthCodeGrant`（付与の ID・クライアント・`redirect_uri`・PKCE の S256・scope・`auth_time_ms`）・`AuthCodeBinding`（提示の値）。
-- `NewAuthCode::new` は `AuthCodeGrant` を受ける。`AuthCodeStore::exchange_auth_code` は `presented: &AuthCodeBinding` を受け、成功で `AuthCodeGrant` を返す（破壊的変更）。
-- 不一致（クライアント・`redirect_uri`・PKCE のどれか、または省略）は、消費だけを確定して `Rejection::AlreadyConsumed`、発行物は保存しない。その後の正しい提示も同じ拒否（`AUDB-48`・`OPRV-32`・`OPRV-34`）。判定は消費と同じ 1 操作の中。期限切れ・セッション無効は今のまま `Expired` でどの行も変えない。消費済みの再提示は提示によらず `AUDB-10` のまま。
-- 参照実装（`crates/adapter-pg`）: `auth_codes` に `client_id`・`redirect_uri`・`pkce_s256`・`scope`・`auth_time_ms`・`binding_mismatch` を足し、`EXCHANGE` の 1 文の中で `$3`〜`$5`（省略は NULL）と比べる（`COALESCE` で不一致に倒す）。
-- 契約テスト・偽の実装・変異（`crates/db-tests`）を新しい署名に直した。ケースの中身と合否は変えていない。
+契約テストを一式で流し、`SUITE` の対応づけまでを行う。合格は `AUDB-48`・`OPRV-17`・`OPRV-23`・`OPRV-24` の確定の根拠にしない（`ACPT-7`・`CG-2`）。
+
+### 受け入れ条件と試験の対応
+
+| 受け入れ条件 | 試験 |
+| --- | --- |
+| 契約テストが通る | 偽の実装の試験（`auth_code_client_mismatch`・`auth_code_grant_reflection`・`token_fake`・`refresh_session_validity`・`pending_authz_fake`）と、PostgreSQL 参照実装の `auth_code_contract_pg`・`token_contract_pg`・`pending_authz_contract_pg`（`#[ignore]`・Docker 必須） |
+| `OPRV-23`・`OPRV-24` に対応づけてある | `crates/db-tests/src/contract/grant_suite.rs` の `SUITE`（11 件） |
+
+### SUITE の対応（仮称。試験の読みで、行の充足を主張しない）
+
+- `OPRV-32`: `client_mismatch`・`client_mismatch_race`・`grant_reflection`
+- `OPRV-53`: `lineage-revoke`
+- `AUDB-48`: `rotate-revoked-session`・`rotate-expired-session`
+- `OPRV-17`・`OPRV-23`: `pending_roundtrip`・`pending_find_then_resume_once`
+- `OPRV-24`: `pending_expiry_boundary`・`pending_capacity`・`pending_purge`
+
+各表の試験は、流した ID が `SUITE` のその表と過不足なく一致することを確かめる。`contract_domains` の試験は 5 つの表の和集合が `SUITE` と一致し重複が無いことを確かめる。
 
 ### 仮置き（人の確認待ち）
 
-- 照合の形は X1（交換の引数に提示を足す）。`auth_time_ms` は発行時に固定し、交換で読み直さない。
-- PKCE は必須（challenge 無しのグラントは作れない）。`OPRV-10` の登録の扱いは未決。
-- 不一致の拒否に `AlreadyConsumed` を使う（`Rejection` に足さない）。外の応答にはそのまま出さない（`THRT-25`）。
-- scope は RFC 6749 3.3 の文字の集合の重複なしの集合で、空は作れない。`nonce`・`state` は扱わない。
+- `OPRV-24` のケースは試験用の上限 C で流しており、実際の上限 N の試験の代わりにならない（N は未決）。保留の期限 T の値も置かない。
+- 送信元ごとの計数・掃除のジョブの実行は組込み先の担当で、本体のケースに含まれない。
 
-### 申し送り
+### 実装しなかった項目（追跡が要る）
 
-- 4/8: `auth_code_issued_tokens` と系列の結び付けは未着手。認可要求の保留は 3/8。100 件の不一致の契約テストは 5/8。
-- 参照実装の合格は組込み先の合格に数えず、`AUDB-48`・`OPRV-32`・`OPRV-34` を確定にしない（`ACPT-7`・`CG-2`）。
-
-## 3/8（#1524）
-
-## 4/8（#1525）
-
-## 5/8（#1526）
-
-## 6/8（#1527）
-
-## 7/8（#1528）
-
-## 8/8（#1529）
+- `tests/mutation/` への `AUDB-48` の変異の正式追加（クライアントの照合を欠く形・グラントの欄を固定にする形・保留の「読んでから書く」分割・回転でのセッションの有効性を欠く形）。追跡先: #1521（`TASK-609`）。専用の `TASK-N` は未採番で、起票は利用者の承認後（`out-of-scope-tracking.md`）。
+- 失効・延長・回転の同時実行の競合。追跡先: #1521（`TASK-609`）。専用の `TASK-N` は未採番で、起票は利用者の承認後。
+- `redirect_uri`・PKCE の不一致の共通ケース、`nonce`・`state` の反映。追跡先: #1521（`TASK-609`）。専用の `TASK-N` は未採番で、起票は利用者の承認後。

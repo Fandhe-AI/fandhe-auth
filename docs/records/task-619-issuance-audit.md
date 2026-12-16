@@ -81,3 +81,107 @@
 - 成功の監査の `AuditEvent`（`token_issued` ほか）を発行の操作の記録にそろえるか、別の書き手のまま残すかは `HOST-11`・`AAUD-9` の決定が要る。
 - `TASK-615` の文書が「`TASK-619` と合わせて決める」とした未決との関係は、2/4 の計画で利用者に伺う。
 - `Recorded` を受ける操作のうち、注入の試験の列挙が無いもの（`PrincipalStore`・再発行・スコープ付与）は 3/4 で確かめる。この文書は試験の網羅を判定しない。
+
+## 5. 2/4（#1595）の追記（2026-12-15）
+
+以下は Claude の読み・案で、決定ではない。判定・確定への変更は人が行う（`ACPT-7`）。
+
+### 変えた操作
+
+`AuthCodeStore::exchange_auth_code` の `issued` を `&IssuedTokenSet` から `Recorded<&IssuedTokenSet>` に変えた（破壊的変更）。
+参照実装（`crates/adapter-pg`）は、成功では発行の記録、再提示の失効では失効の記録を、状態の変更と同じトランザクションで書く（`AUDB-52`・`HOST-11`・`HOST-12`）。
+`Issuance` と `Revocation` の両方を含まない・知らない種別は、DB に触れず `Unknown`（再提示の失効を記録なしで確定させない。`AUDB-52`）。提示の不一致では消費だけを確定し、発行物と記録は書かない。期限切れ・セッション無効・未知の値の拒否では記録を書かない。
+トークンの行を作る契約の操作は、`rotate_refresh`（区分 S）と本操作の 2 つで、どちらも記録を受けて書く形になった。
+
+### 3 章の区分 N の扱い（7 つの束。実際の操作は 10 超で、デバイス要求は 3 操作、署名鍵は 2 操作をそれぞれ 1 行に束ねた）
+
+| 行 | 扱い | 理由 |
+| --- | --- | --- |
+| `exchange_auth_code` | 変えた | 上のとおり |
+| `issue_auth_code` | 残す | 認可コードはトークンの行ではない。記録の対象にするかは doc で未決 |
+| `issue_with_request_id` | 残す | `TASK-615` の文書が `TASK-619` と合わせて決める未決とした |
+| デバイス要求の 3 操作 | 残す | 別の TASK の範囲で、doc で未決 |
+| `register_credential` | 残す | doc で未決 |
+| 署名鍵の 2 操作 | 残す | 記録の経路と種別が無い |
+| `AuditEvent` を作る口と `append_audit_entry` | 残す | 書く経路が `HOST-11`・`AAUD-9` の決定待ち |
+
+### 人の確認待ちの仮置き
+
+- 両方の種別（`Issuance`・`Revocation`）を呼び出し側が渡す形と、`Recorded` が参照を包む形。
+- 記録の観測用の表 `auth_code_change_records` の名前・列・一意制約（`(code_sha256, kind)`）。
+- 再提示の失効の記録は、最初の 1 行を保つ（2 回目以降は足さない）。
+
+### 残り
+
+途中失敗の注入の試験は 3/4（#1596。下の 6 章）、一式の実行は 4/4（#1597。7 章）。この段の結合試験は書き方の確認だけで、`AUDB-52` を満たした・確定したとは読まない。
+
+## 6. 3/4（#1596）の追記（2026-12-15）
+
+`exchange_auth_code` の途中失敗の注入を足した。「発行だけ」「記録だけ」の状態が 0 件であることを確かめる。
+
+### 注入点と確かめること
+
+注入の口は `fault-injection` feature（既定で無効）限定で、既定の build の公開面に出ない。注入に当たった誤りは rollback して `Unknown` で返し、拒否・成功に見せない（`AUDB-28`）。
+
+| 経路 | 注入点（仮称） | 確かめること |
+| --- | --- | --- |
+| 成功 | `AfterConsume`・`AfterIssue`・`AfterIssueRecord` | 発行物 0・発行の記録 0・失効の記録 0。通常の交換が成功し、発行物 1・発行の記録 1・失効の記録 0 |
+| 再提示 | `AfterRevoke`・`AfterRevocationRecord` | 発行物は生きたまま（失効だけが残らない）・失効の記録 0・発行の記録 1。通常の再提示で生きている発行物 0・失効の記録 1 |
+
+- 「発行だけ」は発行物があって発行の記録が無い状態、「記録だけ」は記録があって発行物が無い状態（再提示では、失効の記録だけ・失効だけ）。読み返しは件数だけで、値・jti を持たない。読み返しが失敗したときは合格に数えない。
+- 試行は点ごとに 100 回（回数は試験の条件で要件の値ではない）。注入が効かない（`Ok`・`Rejected`）場合は不合格にする。
+
+### 試験
+
+- 契約（`crates/db-tests/src/contract/auth_code/injection.rs` の `injection_cases`）と、偽の実装（`tests/auth_code_injection_fake.rs`。正しい偽は合格、8 つの壊し方は期待のケースで不合格）。
+- PostgreSQL 参照実装（`auth_code_contract_pg.rs`。実行後に行を数え、孤児が 0 件であることも確かめる）。
+- DB の実際の書き込みの失敗（`auth_code_injection_pg.rs`。trigger で発行物・記録・失効の前後を失敗させ、全てが戻ることを確かめる）。
+
+### 人の確認待ちの仮置き
+
+注入点の名前（`ExchangeInjection`・`AuthCodeFault`）、読み返しの口（`AuthCodeRecordReadBack`）、注入つきの交換の口（`AuthCodeInterruptedExchange`）。決定として扱わない。
+
+### 範囲外・残り
+
+- 提示の不一致（消費だけを確定する経路）への注入は範囲外で、必要なら 4/4 で判断する。
+- 一式の実行は 4/4（#1597）、変異の対応づけは `TASK-624`、失敗した認証の監査は `TASK-601`。
+- 参照実装・偽の実装の合格は組込み先の合格に数えず、`AUDB-52` を満たした・確定したとは読まない（ACPT-7）。
+
+## 7. 4/4（#1597）の追記（2026-12-16）
+
+Claude の読み・案で、決定ではない。`exchange_auth_code` の契約テストを一式で流す入口を足した。本番コード・公開 API・`contract.rs` は変えない。
+
+### 一式の範囲
+
+| 表 | 件数 | ケース ID |
+| --- | --- | --- |
+| `cases()` | 3 | `ADB-3` ×3（同時交換・再提示による失効・記録の種別の欠落／未知） |
+| `session_validity_cases()` | 2 | `ADB-3` ×2 |
+| `binding_mismatch_cases()` | 2 | `AUDB-48/client_mismatch`・`AUDB-48/client_mismatch_race` |
+| `grant_reflection_cases()` | 1 | `AUDB-48/grant_reflection` |
+| `injection::injection_cases()` | 2 | `ADB-3/AUDB-52/success-path`・`ADB-3/AUDB-52/replay-path` |
+
+- PostgreSQL 参照実装: `auth_code_issuance_suite_passes_on_postgres`（`auth_code_contract_pg.rs`。`#[ignore]`・Docker）が 5 表・10 ケースを表ごとに新しい DB へ流し、ID ごとの件数（`ADB-3` は 5）・実行 10 件・不合格 0 を照らす。
+- 偽の実装: `auth_code_injection_fake.rs` の一式の入口は、注入の 2 ケース（`injection_cases`）だけを流す。この偽は交換に渡す記録の種別を見ないなど、他の 4 表を流す作りではない。他の 4 表は専用の偽の試験（`auth_code_concurrent.rs`・`auth_code_session_validity.rs`・`auth_code_client_mismatch.rs`・`auth_code_grant_reflection.rs`）が持つ。壊した偽で不合格の ID が出ることも確かめる。
+
+### 実行（この変更の作業時点の実測。合否の判定ではない）
+
+- `make lint`: 終了コード 0。
+- `cargo test -p fandhe-auth-db-tests --locked --test auth_code_injection_fake`: 5 件成功・失敗 0。
+- `cargo test -p fandhe-auth-adapter-pg --locked --test auth_code_contract_pg -- --ignored`: 6 件成功・失敗 0（一式の入口と既存 5 本）。
+
+### `AUDB-52` の期待との対応
+
+- 「発行の文の後・記録の文の後の失敗注入」は `injection_cases`（成功の経路・再提示の経路）。
+- 「記録の種別の欠落・未知で、発行だけが残らない」は `cases()` の 3 つ目。
+
+### 失敗した認証の監査
+
+失敗した認証の監査は `AUDB-26` のとおり業務の巻き戻しの後に別の単位で書く形で、`TASK-601` の対象である。本段の一式は成功の記録と失敗の注入の範囲で、失敗した認証の監査を含めない。
+
+### 範囲外・残り
+
+- 提示の不一致（消費だけを確定する経路）への注入。
+- `rotate_refresh` の注入（`TASK-622`）、変異の対応づけ（`TASK-624`・`AUDB-58`）、発行の実装の切り替え（`TASK-480`）。
+- 記録を受けない操作（`issue_with_request_id`・`issue_auth_code`・デバイス要求・`register_credential`・署名鍵）を `HOST-11` の対象にするか。未決で、決める人は利用者。
+- 参照実装・偽の実装の合格は組込み先の合格に数えず、`AUDB-52`・`AUDB-58` を満たした・確定したとは読まない（`ACPT-7`・`CG-2`）。行のステータスは変えない。名前・ケース ID は仮称で人の確認待ち。

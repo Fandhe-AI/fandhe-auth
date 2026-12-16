@@ -140,3 +140,44 @@ pub trait RecoveryFlowStore: Send + Sync {
 6. コードの消費・復旧セッションの発行の記録の `ChangeKind` を足すか。
 7. 再招待の道が残ることで `LIFE-30` の「締め出し 0 件」を満たすという読みの確認（上の読みの二重書きの点 6）。`AUDB-74`・`IDLK-8` の適用の範囲には触れない。
 8. 組込み先の側で、復旧の開始・完了を同じ強さで持つかの確認は、規則 1 の確認の記録に当たらない。組込み先の欠けは名前なしで述べる（今は確認の記録が無い）。
+
+## 2/6〜5/6 の結果
+
+原文は `docs/records/task-621-steps-2-5.md` へ移した（context 予算のため。内容は変えていない）。
+
+## 6/6 の結果: 契約テストを一式で流す
+
+判定・確定は人が行う。`AUDB-54`・`LIFE-30`〜`LIFE-33` の充足・確定を主張しない。参照実装・偽の実装の合格は組込み先の合格に数えない（ACPT-7）。名前・定数は全て仮称で、人の確認待ち。
+
+### 受け入れ条件と試験の対応
+
+| 受け入れ条件 | ケース（`crates/db-tests/src/contract/recovery_flow*`） | 流す試験 |
+| --- | --- | --- |
+| 一式で通る | `cases`（5）・`start_cases`（2）・`race_cases`（3）。対応表 `SUITE` と ID で照合 | `tests/recovery_flow_fake.rs`（偽の実装）・`crates/adapter-pg/tests/recovery_flow_contract_pg.rs`（PostgreSQL 参照実装。`#[ignore]`） |
+| 同じ復旧セッション・同じ本人の別セッションからの同時の完了で成功 1 件 | `race-complete-same-session`・`race-complete-two-sessions` | 同上 |
+| 開始の失敗の注入 | `start-injection`（3 点 × 20 回）・`start-control` | 同上 |
+| 開始の同時（同じコード） | `race-start-same-code` | 同上 |
+
+同時の完了の各競争者は新しい passkey・新しいコードの ID を変え、ID 衝突による拒否が成功 1 件を偽の合格にしない。負けは `Rejected` のみ（`Unknown`・再試行可は成功と数えない）。
+
+### `LIFE-30`〜`LIFE-33` との対応（`SUITE` と同じ内容）
+
+- `LIFE-30`: 各段の注入・再試行・始め直し・開始の注入が対応する。再招待の道に依拠した読み（1/6 の未決 7）には依拠していない。
+- `LIFE-31`: 完了後の有効な passkey が新しい 1 件であること（`complete-control`）。ブラウザの署名つき応答の拒否は対象外。
+- `LIFE-32`: 観測は本人のセッションと復旧セッションまで。旧い refresh・エージェントの資格情報・`jti` の失効は契約のケースに無く、失効の他の試験（`TASK-608` 系）に委ねる。充足は主張しない。
+- `LIFE-33`: 失効と通知の記録が同じトランザクションで残る部分だけが対応する。通知の種別（セッション単位か本人単位か）が期待と一致するかは未決（`RVPG-14`・`RVPG-54`）。通知の数え方（1/6 の未決 5）も未決。
+
+### 偽の実装の陰性対照
+
+開始の消費だけ残す・発行だけ残す・注入が効かない、同じコードでの二重の開始、同じ本人の別の復旧セッションを失効させない、復旧セッションを使用済みにしない、の各誤りが想定のケースで不合格になる。偽の実装は逐次なので、並行の誤りは論理の誤りで代える。実際の割り込みは PostgreSQL 側でだけ起きる。
+
+### 対象外・未決
+
+- 変異の対応づけ（別トランザクションへ戻す変異の検知）は `TASK-624`。
+- 一覧の読み取り（`list_credentials` ほか）の契約ケースは入れていない。参照実装の個別試験にとどめる。
+- 通知の種別と数え方、1/6 の未決 1〜8、`LIFE-32` の旧い refresh・資格情報の失効の契約テスト化。
+- `crates/db-tests/src/contract.rs` の表の一覧の注記への追記は、open PR との衝突回避で見送る。
+
+### 実行したコマンド
+
+`cargo test -p fandhe-auth-db-tests --locked --test recovery_flow_fake`（19 件成功）、`cargo test -p fandhe-auth-adapter-pg --locked --features fault-injection --test recovery_flow_contract_pg -- --ignored`（1 件成功。5・2・3 件・不合格 0）。`make lint`・`make test`・`make check` はコミット前に実行した。

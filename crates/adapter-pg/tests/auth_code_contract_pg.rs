@@ -1,10 +1,14 @@
-//! 同時交換と再提示（TASK-589 5/8。AUDB-10）、セッションの失効後と書き込み直前の失効（6/8。AUDB-11）の契約ケースを
+//! 同時交換と再提示（TASK-589 5/8。AUDB-10）、セッションの失効後と書き込み直前の失効（6/8。AUDB-11）、別クライアントの提示（TASK-609 5/8。AUDB-48）と交換の戻り値の反映（6/8。AUDB-48）の契約ケースを
 //! PostgreSQL 参照実装に流す（ADB-3）。Docker が要るので `#[ignore]`。
-//! 参照実装での合格で、組込み先の実装の合格・`AUDB-10`・`AUDB-11` の確定の範囲の拡大に数えない（ACPT-7）。
+//! 途中失敗の注入（TASK-619 3/4。AUDB-52）は `fault-injection` feature 限定の口で流し、行を数えて「発行だけ」「記録だけ」の孤児が無いことも確かめる。
+//! 一式の入口（TASK-619 4/4。AUDB-52）は 5 表・10 ケースを表ごとに新しい DB へ流し、ID ごとの件数と不合格 0 を照らす。
+//! 参照実装での合格で、組込み先の実装の合格・`AUDB-10`・`AUDB-11`・`AUDB-48`・`OPRV-32` の確定の範囲の拡大に数えない（ACPT-7）。
 //! 契約ケースは戻り値と試験専用の読み出しだけを見る。行数の確認はここだけが持つ。
+//! `fault-injection` は Cargo.toml の自己 dev-dependency で試験の build に常に有効になるので、この試験は feature の条件付けを要さない（既定の lib の build には入らない）。
 
 use fandhe_auth_adapter_pg::{
-    PgAuthCodeStore, PgSessionStore, install_auth_code_schema, install_session_schema,
+    AuthCodeFault, PgAuthCodeStore, PgSessionStore, install_auth_code_schema,
+    install_session_schema,
 };
 use fandhe_auth_core::db_contract::{
     AuthCodeBinding, AuthCodeGrant, AuthCodeStore, AuthCodeValue, IssuedTokenSet, NewAuthCode,
@@ -13,7 +17,12 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_db_tests::contract::{
     self,
-    auth_code::{AuthCodeIssuedReadBack, AuthCodePausedExchange, ExchangePause, IssuedCounts},
+    auth_code::{
+        AuthCodeIssuedReadBack, AuthCodePausedExchange, ExchangePause, IssuedCounts,
+        injection::{
+            AuthCodeInterruptedExchange, AuthCodeRecordReadBack, ExchangeInjection, RecordCounts,
+        },
+    },
     session::SessionExpirySeed,
 };
 use fandhe_auth_db_tests::runner::run_cases;
@@ -52,7 +61,7 @@ impl AuthCodeStore for Store {
         code: &AuthCodeValue,
         presented: &AuthCodeBinding,
         now_ms: i64,
-        issued: &IssuedTokenSet,
+        issued: Recorded<&IssuedTokenSet>,
     ) -> impl Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
         self.codes
             .exchange_auth_code(code, presented, now_ms, issued)
@@ -163,7 +172,7 @@ impl AuthCodePausedExchange for Store {
         code: &AuthCodeValue,
         presented: &AuthCodeBinding,
         now_ms: i64,
-        issued: &IssuedTokenSet,
+        issued: Recorded<&IssuedTokenSet>,
         pause: &ExchangePause,
     ) -> impl Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
         let hash = sha256(code.secret().expose());
@@ -216,6 +225,54 @@ impl AuthCodeIssuedReadBack for Store {
     }
 }
 
+fn fault(at: ExchangeInjection) -> AuthCodeFault {
+    match at {
+        ExchangeInjection::AfterConsume => AuthCodeFault::AfterConsume,
+        ExchangeInjection::AfterIssue => AuthCodeFault::AfterIssue,
+        ExchangeInjection::AfterIssueRecord => AuthCodeFault::AfterIssueRecord,
+        ExchangeInjection::AfterRevoke => AuthCodeFault::AfterRevoke,
+        ExchangeInjection::AfterRevocationRecord => AuthCodeFault::AfterRevocationRecord,
+    }
+}
+
+impl AuthCodeInterruptedExchange for Store {
+    fn exchange_auth_code_interrupted(
+        &self,
+        code: &AuthCodeValue,
+        presented: &AuthCodeBinding,
+        now_ms: i64,
+        issued: Recorded<&IssuedTokenSet>,
+        at: ExchangeInjection,
+    ) -> impl Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
+        self.codes
+            .exchange_auth_code_interrupted(code, presented, now_ms, issued, fault(at))
+    }
+}
+
+const COUNT_RECORDS: &str = "SELECT count(*) FILTER (WHERE kind = 'issuance'), \
+    count(*) FILTER (WHERE kind = 'revocation') \
+    FROM auth_code_change_records WHERE code_sha256 = $1";
+
+impl AuthCodeRecordReadBack for Store {
+    fn count_records(
+        &self,
+        code: &AuthCodeValue,
+    ) -> impl Future<Output = Result<RecordCounts, StoreError>> + Send {
+        let hash = sha256(code.secret().expose());
+        async move {
+            let (i, r): (i64, i64) = sqlx::query_as(COUNT_RECORDS)
+                .bind(hash)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(|_| StoreError::Unknown)?;
+            Ok(RecordCounts {
+                issuance: usize::try_from(i).map_err(|_| StoreError::Unknown)?,
+                revocation: usize::try_from(r).map_err(|_| StoreError::Unknown)?,
+            })
+        }
+    }
+}
+
 fn sha256(s: &str) -> Vec<u8> {
     ring::digest::digest(&ring::digest::SHA256, s.as_bytes())
         .as_ref()
@@ -257,14 +314,15 @@ async fn concurrent_exchange_and_replay_leave_no_live_issued_tokens() {
         &contract::auth_code::cases(),
     )
     .await;
-    // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (2, 0));
+    // 0 件を合格と読まない（AUDB-6）。cases() は [0] 同時交換・[1] 再提示・[2] 記録の種別の不備の 3 件（ADB-3。[2] は TASK-619 2/4（#6915）で `cases()` に入っており、base の 2 は表より古かった。期待を緩めたのではなく表に合わせた）。
+    assert_eq!((report.executed(), report.failed()), (3, 0));
 
     let total: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_codes")
         .fetch_one(&pool)
         .await
         .expect("count");
-    assert_eq!(total, 200);
+    // 同時交換 100・再提示 100・記録の種別の不備 100（最後に正しい交換が 1 回成功する）。
+    assert_eq!(total, 300);
     let unconsumed: i64 =
         sqlx::query_scalar("SELECT count(*) FROM auth_codes WHERE consumed = FALSE")
             .fetch_one(&pool)
@@ -275,14 +333,24 @@ async fn concurrent_exchange_and_replay_leave_no_live_issued_tokens() {
         .fetch_one(&pool)
         .await
         .expect("issued count");
-    assert_eq!(issued, 200);
+    assert_eq!(issued, 300);
     let live: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM auth_code_issued_tokens WHERE revoked_at_ms IS NULL",
     )
     .fetch_one(&pool)
     .await
     .expect("live count");
-    assert_eq!(live, 0);
+    // 失効していないのは、記録の種別の不備のケース（ADB-3・AUDB-52）で、最後の正しい交換が成功した 100 件の発行物だけ。
+    // 成功した交換の発行物は失効させない（失効するのは再提示・不備の拒否の経路）。孤児ではない。
+    assert_eq!(live, 100);
+    // 生きている発行物は全て、消費済みのコードに結び付く発行の記録を持つ（孤児 0）。
+    let live_orphans: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM auth_code_issued_tokens i WHERE i.revoked_at_ms IS NULL AND NOT EXISTS (SELECT 1 FROM auth_code_change_records r WHERE r.code_sha256 = i.code_sha256 AND r.kind = 'issuance')",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("live orphan count");
+    assert_eq!(live_orphans, 0);
 
     pool.close().await;
     running.stop().expect("stops");
@@ -335,4 +403,204 @@ async fn revoked_or_paused_session_exchange_issues_nothing() {
 
     pool.close().await;
     running.stop().expect("stops");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn other_client_exchange_issues_nothing() {
+    let (running, pool) = start().await;
+
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::auth_code::binding_mismatch_cases(),
+    )
+    .await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (2, 0));
+    contract::grant_suite::assert_table_matches(
+        "auth_code::binding_mismatch_cases",
+        report.outcomes.iter().map(|o| o.id).collect(),
+    );
+
+    // 直列は対象と対照で 200、競合は 100。どのコードも消費済みになる。
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_codes")
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(total, 300);
+    let unconsumed: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM auth_codes WHERE consumed = FALSE")
+            .fetch_one(&pool)
+            .await
+            .expect("unconsumed count");
+    assert_eq!(unconsumed, 0);
+    // 発行物は、対照の 100 件と、競合で持ち主が先に着いた試行の分（0〜100 件）だけ。
+    let issued: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_code_issued_tokens")
+        .fetch_one(&pool)
+        .await
+        .expect("issued count");
+    assert!((100..=200).contains(&issued), "issued={issued}");
+    let live: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM auth_code_issued_tokens WHERE revoked_at_ms IS NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("live count");
+    // 競合で持ち主が勝った後の提示は再利用として失効させるので、有効な分は対照の 100 件以上・発行物以下。
+    assert!(
+        (100..=issued).contains(&live),
+        "live={live} issued={issued}"
+    );
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn grant_values_round_trip_through_exchange() {
+    let (running, pool) = start().await;
+
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::auth_code::grant_reflection_cases(),
+    )
+    .await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (1, 0));
+    contract::grant_suite::assert_table_matches(
+        "auth_code::grant_reflection_cases",
+        report.outcomes.iter().map(|o| o.id).collect(),
+    );
+
+    // 1 試行に 2 コード。全て消費済みで、発行物は 200 件とも有効。不一致の印は 0 件。
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_codes")
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(total, 200);
+    let consumed: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_codes WHERE consumed = TRUE")
+        .fetch_one(&pool)
+        .await
+        .expect("consumed count");
+    assert_eq!(consumed, 200);
+    let mismatched: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM auth_codes WHERE binding_mismatch = TRUE")
+            .fetch_one(&pool)
+            .await
+            .expect("mismatch count");
+    assert_eq!(mismatched, 0);
+    let issued: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_code_issued_tokens")
+        .fetch_one(&pool)
+        .await
+        .expect("issued count");
+    assert_eq!(issued, 200);
+    let live: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM auth_code_issued_tokens WHERE revoked_at_ms IS NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("live count");
+    assert_eq!(live, 200);
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn injected_failures_leave_no_issued_only_or_record_only_state() {
+    let (running, pool) = start().await;
+
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::auth_code::injection::injection_cases(),
+    )
+    .await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (2, 0));
+
+    // 孤児が無い: 発行物・記録は成功した交換の分だけで、どの行も消費済みのコードに結び付く。
+    // 成功の経路は 3 点×100 回、再提示の経路は 2 点×100 回で、どの試行も最後は通常の交換が 1 回成功する。
+    let (issued, records): (i64, i64) = (
+        sqlx::query_scalar("SELECT count(*) FROM auth_code_issued_tokens")
+            .fetch_one(&pool)
+            .await
+            .expect("issued count"),
+        sqlx::query_scalar("SELECT count(*) FROM auth_code_change_records WHERE kind = 'issuance'")
+            .fetch_one(&pool)
+            .await
+            .expect("issuance count"),
+    );
+    assert_eq!((issued, records), (500, 500));
+    let revocations: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM auth_code_change_records WHERE kind = 'revocation'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("revocation count");
+    assert_eq!(revocations, 200);
+    let orphans: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM auth_code_issued_tokens i LEFT JOIN auth_code_change_records r ON r.code_sha256 = i.code_sha256 AND r.kind = 'issuance' WHERE r.code_sha256 IS NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("orphan count");
+    assert_eq!(orphans, 0);
+    let unconsumed: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM auth_codes WHERE consumed = FALSE")
+            .fetch_one(&pool)
+            .await
+            .expect("unconsumed count");
+    assert_eq!(unconsumed, 0);
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn auth_code_issuance_suite_passes_on_postgres() {
+    // 表ごとに新しい DB へ流す（表どうしの行の重なりに依存しない）。
+    let mut outcomes = Vec::new();
+    for table in [
+        contract::auth_code::cases(),
+        contract::auth_code::session_validity_cases(),
+        contract::auth_code::binding_mismatch_cases(),
+        contract::auth_code::grant_reflection_cases(),
+        contract::auth_code::injection::injection_cases(),
+    ] {
+        let (running, pool) = start().await;
+        let report = run_cases("adapter-pg", || Store::new(&pool), &table).await;
+        // 0 件を合格と読まない（AUDB-6）。
+        assert_eq!(report.executed(), table.len());
+        outcomes.extend(report.outcomes);
+        pool.close().await;
+        running.stop().expect("stops");
+    }
+
+    // ID ごとの期待件数。件数の合計だけで代えない（AUDB-6）。ADB-3 は 5 ケースで重複する。
+    let expected: [(&str, usize); 6] = [
+        ("ADB-3", 5),
+        ("ADB-3/AUDB-52/success-path", 1),
+        ("ADB-3/AUDB-52/replay-path", 1),
+        ("AUDB-48/client_mismatch", 1),
+        ("AUDB-48/client_mismatch_race", 1),
+        ("AUDB-48/grant_reflection", 1),
+    ];
+    for (id, n) in expected {
+        let got = outcomes.iter().filter(|o| o.id == id).count();
+        assert_eq!(got, n, "case id {id}");
+    }
+    assert_eq!(outcomes.len(), 10);
+    // 不合格の理由は段・番号・件数だけで、値を含まない（SECR-23〜27）。
+    let failed: Vec<&str> = outcomes
+        .iter()
+        .filter(|o| o.failure.is_some())
+        .map(|o| o.id)
+        .collect();
+    assert!(failed.is_empty(), "failed case ids: {failed:?}");
 }

@@ -61,6 +61,8 @@
 
 ## 付録 実装者の一覧（2/4 の破壊的変更の影響範囲）
 
+破壊的変更の内容: `InvitationRedemption::new` に必須引数 `state`・`binding` を足した。既存の実装者・呼び出し側は、この 2 引数を渡すように直す（コミット件名に `!`、本文に `BREAKING CHANGE:` を付けてある）。
+
 `InvitationStore`・`PrincipalStore` を実装している箇所（印 `!` が要る変更の影響先）。
 
 - `crates/adapter-pg/src/invitation.rs`・`crates/adapter-pg/src/principal.rs`
@@ -74,6 +76,6 @@
 | 段 | 内容 | 結果 |
 | --- | --- | --- |
 | 1/4（#1615） | 一覧を作る | この文書の一覧 |
-| 2/4（#1616） | 契約の拡張 | （追記する） |
-| 3/4（#1617） | 失敗注入と再試行の試験 | （追記する） |
-| 4/4（#1618） | 同時消費の試験 | （追記する） |
+| 2/4（#1616） | 契約の拡張 | 一覧の 1〜3 を塞いだ。`redeem_invitation` が連絡先（招待の行から引く）・role（`Member` に固定）・冪等の記録（`state` で一意）を同じトランザクションで書く（参照実装。`InvitationRedemption::new` に `state`・`binding` を足した）。連絡先か `state` が重なれば `AlreadyRegistered` で全体を巻き戻す。残したもの: 4（state の消費）・5（ハンドル）。単独の 3 つの口は既存の本人への保存用に残し、残すかは 3/4・4/4 の後に利用者に伺う。次の 3 点は Claude の案で決定ではない: 新しい操作を作らず入力を広げる、role は入力にせず `Member` に固定、連絡先は入力にせず招待の行から引く。`IDLK-26`（連絡先を必須にするか）は伺えておらず、今は連絡先の無い招待でも連絡先の無い本人を作る（`TODO(TASK-253)`）。判定は人が行う（ACPT-7）。参照実装の合格を AUDB-53 の確定にも組込み先の合格にも数えない。各文の後の注入と再試行は 3/4 |
+| 3/4（#1617） | 失敗注入と再試行の試験 | 注入点を 7 つに広げた（`AfterCredential`・`AfterContact`・`AfterRole`・`AfterAttempt` を足した。`BeforeCommit` は全文の後）。読み返しに連絡先・role・冪等の記録の行数を足し、新ケース `AUDB-53/injection-retry`（連絡先つきの招待で 7 点 × 100 回。部分的に残る行 0 件・同じ ID と `state` での再試行の成功・再提示は消費済み）を足した。既存の `ADB-6/injection` は連絡先なしの 3 点のまま。変異 M6-1 を全文の別々の自動 commit に広げ、狙いは `ADB-6/injection` と `AUDB-53/injection-retry`（模擬と PostgreSQL の両方）。破壊的変更の影響先は付録の一覧と同じ（`RedeemInjection`・`RedemptionEffects`・`cases()` の bound・`InvitationFault`）。参照実装・模擬の合格を AUDB-53 の確定にも組込み先の合格にも数えない（ACPT-7）。`IDLK-26` は未決のまま |
+| 4/4（#1618） | 同時消費の試験 | 契約テストの招待の表に `AUDB-53/concurrent` を足した（4 つ目）。連絡先つきの招待を 64 本で同時に消費する試行を 100 回行い、成功がちょうど 1 件、残りは全て `AlreadyConsumed`（`Retryable`・`Unknown`・ほかの拒否は不合格。AUDB-6・AUDB-28）で、本人・credential・変更記録・連絡先・role・冪等の記録が 1 件ずつであること、再提示は何も残さないことを見る。既存の `ADB-6/concurrent`（`AUDB-14`）は連絡先の無い招待のまま変えず、本体を共通にした。偽の実装では、検査して後で消費する欠陥と、敗者が連絡先だけを残す欠陥を不合格にする。M6-1 は消費が条件付きの 1 文のままなので、このケースの単独では検知されない。入れなかったもの: 全 worker が同じ `state` を持つ二重送信の競合、`IDLK-26`（未決のまま触れない）、複数プロセスの同時消費（TASK-593）。参照実装・偽の実装の合格を AUDB-53 の確定にも組込み先の合格にも数えない（ACPT-7）。判定は人が行う |

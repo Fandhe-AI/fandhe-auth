@@ -3,8 +3,8 @@
 //! 変異 M9-1・M10-1 の本試験は `mutation/token_m9_m10.rs`。ここは表そのものの検知力の確認。
 
 use fandhe_auth_core::db_contract::{
-    NewRefresh, Recorded, RefreshJti, RefreshRotation, RefreshRotationOutcome, Rejection,
-    StoreError, TokenStore,
+    NewRefresh, Recorded, RefreshJti, RefreshLineageRevocation, RefreshRotation,
+    RefreshRotationOutcome, Rejection, StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::contract::token::{
@@ -59,6 +59,12 @@ enum Mode {
     PartialRecords,
     /// 再利用の経路でも新しいものを発行する。
     IssueOnReuse,
+    /// 系列を失効させるが jti の失効の記録を書かない。
+    LineageNoRecords,
+    /// 未知の値の失効でも記録を書く（拒否が行を変える）。
+    LineageRecordOnUnknown,
+    /// 失効の口が系列を失効させない。
+    LineageNoRevoke,
 }
 
 struct Row {
@@ -151,6 +157,51 @@ impl TokenStore for Fake {
         rotation: Recorded<RefreshRotation>,
     ) -> impl Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
         self.rotate(rotation)
+    }
+
+    fn revoke_refresh_lineage(
+        &self,
+        revocation: Recorded<RefreshLineageRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revoke_lineage(revocation)
+    }
+}
+
+impl Fake {
+    fn revoke_lineage(
+        &self,
+        revocation: Recorded<RefreshLineageRevocation>,
+    ) -> std::future::Ready<Result<(), StoreError>> {
+        let (change, records) = revocation.into_parts();
+        if !records
+            .iter()
+            .any(|r| r.kind() == fandhe_auth_core::db_contract::ChangeKind::Revocation)
+        {
+            return std::future::ready(Err(StoreError::Unknown));
+        }
+        let key = digest(change.presented().secret().expose());
+        let mut guard = self.state.lock().expect("lock");
+        let st = &mut *guard;
+        let lineage = st.rows.get(&key).map(|r| r.lineage);
+        let uniform = Err(StoreError::Rejected(Rejection::Expired));
+        let Some(lineage) = lineage.filter(|l| !st.revoked_lineages.contains(l)) else {
+            if self.mode == Mode::LineageRecordOnUnknown {
+                st.records.insert(vec![0xEE; 16]);
+                for row in st.rows.values() {
+                    st.records.insert(row.jti.clone());
+                }
+            }
+            return std::future::ready(uniform);
+        };
+        if self.mode != Mode::LineageNoRevoke {
+            st.revoked_lineages.insert(lineage);
+        }
+        if self.mode != Mode::LineageNoRecords {
+            for row in st.rows.values().filter(|r| r.lineage == lineage) {
+                st.records.insert(row.jti.clone());
+            }
+        }
+        std::future::ready(Ok(()))
     }
 }
 
@@ -353,4 +404,44 @@ fn stores_that_break_reuse_detection_fail_the_reuse_case() {
 #[test]
 fn store_that_rejects_a_replay_also_fails_the_rotation_case() {
     assert_eq!(failed(&run(Mode::RejectOnReuse)), vec![0]);
+}
+
+fn run_lineage(mode: Mode) -> Report {
+    block_on(run_cases(
+        "fake",
+        || Fake::new(mode),
+        &contract::token::lineage_revocation_cases(),
+    ))
+}
+
+#[test]
+fn correct_store_passes_the_lineage_revocation_table() {
+    let r = run_lineage(Mode::Correct);
+    assert_eq!((r.executed(), r.failed()), (1, 0));
+}
+
+#[test]
+fn store_that_writes_no_revocation_records_fails_the_lineage_case() {
+    assert_eq!(failed(&run_lineage(Mode::LineageNoRecords)), vec![0]);
+}
+
+#[test]
+fn store_that_changes_rows_on_a_rejected_revocation_fails_the_lineage_case() {
+    assert_eq!(failed(&run_lineage(Mode::LineageRecordOnUnknown)), vec![0]);
+}
+
+#[test]
+fn store_that_does_not_revoke_the_lineage_fails_the_lineage_case() {
+    assert_eq!(failed(&run_lineage(Mode::LineageNoRevoke)), vec![0]);
+}
+
+#[test]
+fn suite_ids_match_the_grant_suite_table() {
+    // TASK-609 8/8: 流したケースの ID が一式の対応表と過不足なく一致する（AUDB-48）。
+    let r = run_lineage(Mode::Correct);
+    assert_eq!(r.failed(), 0);
+    contract::grant_suite::assert_table_matches(
+        "token::lineage_revocation_cases",
+        r.outcomes.iter().map(|o| o.id).collect(),
+    );
 }

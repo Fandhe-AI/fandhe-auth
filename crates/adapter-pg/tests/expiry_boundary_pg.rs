@@ -49,7 +49,7 @@ impl AuthCodeStore for CodeStore {
         code: &AuthCodeValue,
         presented: &AuthCodeBinding,
         now_ms: i64,
-        issued: &IssuedTokenSet,
+        issued: Recorded<&IssuedTokenSet>,
     ) -> impl Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
         self.codes
             .exchange_auth_code(code, presented, now_ms, issued)
@@ -126,6 +126,13 @@ impl TokenStore for TokStore {
         rotation: Recorded<RefreshRotation>,
     ) -> impl Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
         self.0.rotate_refresh(rotation)
+    }
+
+    fn revoke_refresh_lineage(
+        &self,
+        revocation: Recorded<fandhe_auth_core::db_contract::RefreshLineageRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.0.revoke_refresh_lineage(revocation)
     }
 }
 

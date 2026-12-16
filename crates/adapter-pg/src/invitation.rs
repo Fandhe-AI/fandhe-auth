@@ -1,19 +1,20 @@
 //! `InvitationStore` の PostgreSQL 実装（AUDB-14）。試験専用で、本番の DB 実装ではない。
 //!
-//! 招待の消費・本人の作成・最初の credential の登録・記録を 1 トランザクションで書く。
+//! 招待の消費・本人の作成・最初の credential の登録・連絡先・role・冪等の記録・記録を 1 トランザクションで書く（AUDB-53）。
 //! 招待の値は鍵なしの SHA-256 だけで保存する（SECR-4）。参照実装の合格は組込み先の合格に数えず、
 //! AUDB-14 の確定の範囲を広げない（ACPT-7）。失敗の注入・同時消費の契約テストは `tests/invitation_contract_pg.rs`、変異 M6-1 は同ファイルと db-tests の `tests/mutation/invitation_m6_1.rs`（TASK-592 4/4）。
 
 use std::fmt;
 
 use fandhe_auth_core::db_contract::{
-    ChangeKind, InvitationRedemption, InvitationStore, PresentedInvitation, PresentedReinvitation,
-    PrincipalId, Recorded, RegistrationAttempt, RegistrationReplay, ReinvitationRedemption,
-    Rejection, SecretString, StoreError,
+    ChangeKind, Contact, InvitationRedemption, InvitationStore, PresentedInvitation,
+    PresentedReinvitation, PrincipalId, PrincipalRole, Recorded, RegistrationAttempt,
+    RegistrationReplay, ReinvitationRedemption, Rejection, SecretString, StoreError,
 };
 use sqlx::PgPool;
 
 use crate::credential;
+use crate::principal::{self, CONTACT_PK, CONTACT_UNIQUE, ROLE_PK};
 
 const PRINCIPAL_CONSTRAINT: &str = "principals_principal_id_key";
 const ATTEMPT_CONSTRAINT: &str = "registration_attempts_state_id_key";
@@ -65,11 +66,14 @@ const RECORD_ATTEMPT: &str = "WITH ins AS (\
 const MATCH_ATTEMPT: &str = "SELECT principal_id FROM registration_attempts \
     WHERE state_id = $1 AND invitation_sha256 = $2 AND credential_id = $3 AND binding_sha256 = $4";
 
-/// 招待。平文・可逆な形の列は持たない（SECR-4）。時刻は UTC ミリ秒の整数だけ（AUDB-16）。
+/// 招待。招待の値は鍵なしのハッシュだけで持ち、平文・可逆な形の列は持たない（SECR-4）。
+/// `contact` は秘密値ではなく個人情報で、消費まで平文のまま持つ（LIFE-18。`principal_contacts` と同じ扱い）。
+/// 試験専用の参照実装の形で、組込み先の保存の形を決めない。時刻は UTC ミリ秒の整数だけ（AUDB-16）。
 pub(crate) const INVITATIONS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS invitations (\
     secret_sha256 bytea NOT NULL CHECK (octet_length(secret_sha256) = 32), \
     expires_at_ms bigint NOT NULL, \
     consumed boolean NOT NULL DEFAULT FALSE, \
+    contact text COLLATE \"C\" NULL CHECK (contact IS NULL OR length(contact) > 0), \
     CONSTRAINT invitations_secret_sha256_key PRIMARY KEY (secret_sha256))";
 
 pub(crate) const PRINCIPALS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS principals (\
@@ -83,10 +87,12 @@ pub(crate) const CHANGE_RECORDS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS chang
     'principal_creation', 'first_passkey_grant_issuance', 'first_passkey_grant_consumption')))";
 
 const SEED: &str = "INSERT INTO invitations (secret_sha256, expires_at_ms) VALUES ($1, $2)";
+const SEED_WITH_CONTACT: &str =
+    "INSERT INTO invitations (secret_sha256, expires_at_ms, contact) VALUES ($1, $2, $3)";
 
-/// 条件付きの 1 文の消費。読んでから書かない（AUDB-2・AUDB-15）。
+/// 条件付きの 1 文の消費。読んでから書かない（AUDB-2・AUDB-15）。連絡先は招待の行から引く（LIFE-18）。
 const CONSUME: &str = "UPDATE invitations SET consumed = TRUE \
-    WHERE secret_sha256 = $1 AND consumed = FALSE AND $2 < expires_at_ms";
+    WHERE secret_sha256 = $1 AND consumed = FALSE AND $2 < expires_at_ms RETURNING contact";
 
 /// 0 行だったときの分類専用の読み取り。同じトランザクションで行い、何も書かない。
 const CLASSIFY_READ: &str =
@@ -94,6 +100,14 @@ const CLASSIFY_READ: &str =
 
 const INSERT_PRINCIPAL: &str = "INSERT INTO principals (principal_id) VALUES ($1)";
 const INSERT_RECORD: &str = "INSERT INTO change_records (principal_id, kind) VALUES ($1, $2)";
+const INSERT_CONTACT: &str =
+    "INSERT INTO principal_contacts (principal_id, contact, at_ms) VALUES ($1, $2, $3)";
+const INSERT_ROLE: &str =
+    "INSERT INTO principal_roles (principal_id, role, at_ms) VALUES ($1, $2, $3)";
+/// 冪等の記録の単独の挿入。`RECORD_ATTEMPT` は使わない（`change_records` を二重に書かないため）。
+const INSERT_ATTEMPT: &str = "INSERT INTO registration_attempts \
+    (state_id, invitation_sha256, principal_id, credential_id, binding_sha256, at_ms) \
+    VALUES ($1, $2, $3, $4, $5, $6)";
 
 /// 表を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
 /// `credentials` は AUDB-8 の一意を同じ制約で守るため、credential 登録と同じ定義を使う。
@@ -102,7 +116,10 @@ pub async fn install_invitation_schema(pool: &PgPool) -> Result<(), sqlx::Error>
         INVITATIONS_SCHEMA,
         PRINCIPALS_SCHEMA,
         credential::SCHEMA,
+        crate::revocation::SCHEMA_CREDENTIAL_REVOCATIONS,
         CHANGE_RECORDS_SCHEMA,
+        principal::CONTACTS_SCHEMA,
+        principal::ROLES_SCHEMA,
         REINVITATIONS_SCHEMA,
         ATTEMPTS_SCHEMA,
     ] {
@@ -121,6 +138,14 @@ pub enum InvitationFault {
     AfterConsume,
     /// 本人の作成（文 2）の後。
     AfterPrincipal,
+    /// 最初の credential の登録（文 3）の後。
+    AfterCredential,
+    /// 連絡先（文 4。招待に連絡先が無くても通る）の後。
+    AfterContact,
+    /// role（文 5）の後。
+    AfterRole,
+    /// 冪等の記録（文 6）の後。
+    AfterAttempt,
     /// 記録まで全部を書いた後、commit の直前。
     BeforeCommit,
 }
@@ -148,6 +173,23 @@ impl PgInvitationStore {
         sqlx::query(SEED)
             .bind(secret_sha256(invitation))
             .bind(expires_at_ms)
+            .execute(&self.pool)
+            .await
+            .map(|_| ())
+            .map_err(|e| classify_sqlx(&e))
+    }
+
+    /// 連絡先つきの招待を 1 件入れる。試験の準備専用で、招待の発行の契約の操作ではない。
+    pub async fn seed_invitation_with_contact(
+        &self,
+        invitation: &PresentedInvitation,
+        contact: &Contact,
+        expires_at_ms: i64,
+    ) -> Result<(), StoreError> {
+        sqlx::query(SEED_WITH_CONTACT)
+            .bind(secret_sha256(invitation))
+            .bind(expires_at_ms)
+            .bind(contact.as_str())
             .execute(&self.pool)
             .await
             .map(|_| ())
@@ -200,6 +242,9 @@ impl PgInvitationStore {
             .as_bytes()
             .to_vec();
         // 全記録を先に写す。1 件でも未知なら何も書かない（HOST-12）。
+        let state = change.state().as_bytes().to_vec();
+        // SECR-16: expose はハッシュ化の直前だけ。
+        let binding_hash = sha256(change.binding().secret());
         let kinds: Option<Vec<&'static str>> =
             records.iter().map(|r| kind_name(r.kind())).collect();
         async move {
@@ -209,6 +254,8 @@ impl PgInvitationStore {
                 hash: &hash,
                 principal: &principal,
                 credential_id: &credential_id,
+                state: &state,
+                binding_hash: &binding_hash,
                 kinds: &kinds,
                 now_ms,
                 #[cfg(feature = "fault-injection")]
@@ -301,7 +348,14 @@ fn classify(code: Option<&str>, constraint: Option<&str>) -> StoreError {
     match (code, constraint) {
         (
             Some("23505"),
-            Some(PRINCIPAL_CONSTRAINT | ATTEMPT_CONSTRAINT | credential::UNIQUE_CONSTRAINT),
+            Some(
+                PRINCIPAL_CONSTRAINT
+                | ATTEMPT_CONSTRAINT
+                | CONTACT_PK
+                | CONTACT_UNIQUE
+                | ROLE_PK
+                | credential::UNIQUE_CONSTRAINT,
+            ),
         ) => StoreError::Rejected(Rejection::AlreadyRegistered),
         (Some("40001" | "40P01"), _) => StoreError::Retryable,
         _ => StoreError::Unknown,
@@ -426,6 +480,8 @@ struct RedeemArgs<'a> {
     hash: &'a [u8],
     principal: &'a [u8],
     credential_id: &'a [u8],
+    state: &'a [u8],
+    binding_hash: &'a [u8],
     kinds: &'a [&'static str],
     now_ms: i64,
     #[cfg(feature = "fault-injection")]
@@ -497,16 +553,16 @@ async fn redeem_statements(
     a: &RedeemArgs<'_>,
 ) -> Result<(), StoreError> {
     // 文 1: 招待の条件付き消費。0 行なら何も書かずに捨てる（ロールバック）。
-    let consumed = sqlx::query(CONSUME)
+    let consumed: Vec<(Option<String>,)> = sqlx::query_as(CONSUME)
         .bind(a.hash)
         .bind(a.now_ms)
-        .execute(&mut **tx)
+        .fetch_all(&mut **tx)
         .await
-        .map_err(|e| classify_sqlx(&e))?
-        .rows_affected();
-    match consumed {
-        1 => {}
-        0 => {
+        .map_err(|e| classify_sqlx(&e))?;
+    // 連絡先は招待の行から引く（LIFE-18）。値は誤りにも `Debug` にも出さない（SECR-23）。
+    let contact = match consumed.as_slice() {
+        [(contact,)] => contact.as_deref(),
+        [] => {
             let row: Option<(bool, i64)> = sqlx::query_as(CLASSIFY_READ)
                 .bind(a.hash)
                 .fetch_optional(&mut **tx)
@@ -515,7 +571,7 @@ async fn redeem_statements(
             return Err(StoreError::Rejected(rejection_for(row, a.now_ms)));
         }
         _ => return Err(StoreError::Unknown),
-    }
+    };
     #[cfg(feature = "fault-injection")]
     inject(a, InvitationFault::AfterConsume)?;
 
@@ -539,8 +595,56 @@ async fn redeem_statements(
         .map_err(|e| classify_sqlx(&e))?
         .rows_affected();
     expect_one(n)?;
+    #[cfg(feature = "fault-injection")]
+    inject(a, InvitationFault::AfterCredential)?;
 
-    // 文 4: 記録。
+    // 文 4: 連絡先（招待に結び付いていれば）。重なれば一意違反で全体を巻き戻す（AUDB-53）。
+    // IDLK-26 は未決。招待に連絡先が無ければ、今は連絡先の無い本人を作る。
+    if let Some(contact) = contact {
+        let n = sqlx::query(INSERT_CONTACT)
+            .bind(a.principal)
+            .bind(contact)
+            .bind(a.now_ms)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| classify_sqlx(&e))?
+            .rows_affected();
+        expect_one(n)?;
+    }
+    #[cfg(feature = "fault-injection")]
+    inject(a, InvitationFault::AfterContact)?;
+
+    // 文 5: role。member に固定し、呼び出し側は選べない（LIFE-10）。
+    let role = principal::role_name(PrincipalRole::Member).ok_or(StoreError::Unknown)?;
+    let n = sqlx::query(INSERT_ROLE)
+        .bind(a.principal)
+        .bind(role)
+        .bind(a.now_ms)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?
+        .rows_affected();
+    expect_one(n)?;
+    #[cfg(feature = "fault-injection")]
+    inject(a, InvitationFault::AfterRole)?;
+
+    // 文 6: 冪等の記録。同じ `state` が既にあれば一意違反で全体を巻き戻す（AUDB-53・LIFE-11）。
+    let n = sqlx::query(INSERT_ATTEMPT)
+        .bind(a.state)
+        .bind(a.hash)
+        .bind(a.principal)
+        .bind(a.credential_id)
+        .bind(a.binding_hash)
+        .bind(a.now_ms)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?
+        .rows_affected();
+    expect_one(n)?;
+    #[cfg(feature = "fault-injection")]
+    inject(a, InvitationFault::AfterAttempt)?;
+
+    // 文 7: 記録。
     for kind in a.kinds {
         let n = sqlx::query(INSERT_RECORD)
             .bind(a.principal)
@@ -580,6 +684,23 @@ mod tests {
                 StoreError::Rejected(Rejection::AlreadyRegistered)
             );
         }
+    }
+
+    #[test]
+    fn duplicate_on_contact_and_role_constraints_is_already_registered() {
+        for c in [CONTACT_PK, CONTACT_UNIQUE, ROLE_PK, ATTEMPT_CONSTRAINT] {
+            assert_eq!(
+                classify(Some("23505"), Some(c)),
+                StoreError::Rejected(Rejection::AlreadyRegistered)
+            );
+        }
+    }
+
+    #[test]
+    fn consume_returns_contact_and_never_inserts() {
+        assert!(CONSUME.contains("RETURNING contact"));
+        assert!(!CONSUME.contains("INSERT"));
+        assert!(!INSERT_ATTEMPT.contains("change_records"));
     }
 
     #[test]

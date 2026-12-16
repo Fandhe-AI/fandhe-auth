@@ -5,13 +5,14 @@
 
 use fandhe_auth_core::db_contract::{
     AuditKind, AuditStore, AuthCodeBinding, AuthCodeGrant, AuthCodeStore, AuthCodeValue,
-    CredentialStore, DeviceRequestId, DeviceRequestState, DeviceRequestStore, InvitationRedemption,
-    InvitationStore, IssuanceStore, IssuedTokenSet, LeasedOutboxNotice, NewAuthCode, NewCredential,
-    NewDeviceRequest, NewSigningKey, OutboxEntryId, OutboxJti, OutboxSenderId, PresentedInvitation,
-    PresentedRecoveryCode, PrincipalId, PrincipalStore, RateLimitStore, Recorded,
-    RecoveryCodeStore, RefreshRotation, RefreshRotationOutcome, RevocationStore, SessionId,
-    SessionOriginRevocation, SessionRevocation, SessionStore, SigningKeyId, SigningKeyStore,
-    StoreError, TokenStore, WebauthnState, WebauthnStateId, WebauthnStateStore,
+    CredentialStore, DeviceRequestId, DeviceRequestState, DeviceRequestStore, HeldPendingAuthz,
+    InvitationRedemption, InvitationStore, IssuanceStore, IssuedTokenSet, LeasedOutboxNotice,
+    NewAuthCode, NewCredential, NewDeviceRequest, NewPendingAuthz, NewSigningKey, OutboxEntryId,
+    OutboxJti, OutboxSenderId, PendingAuthzCapacity, PendingAuthzKey, PendingAuthzStore,
+    PresentedInvitation, PresentedRecoveryCode, PrincipalId, PrincipalStore, RateLimitStore,
+    Recorded, RecoveryCodeStore, RefreshRotation, RefreshRotationOutcome, RevocationStore,
+    SessionId, SessionOriginRevocation, SessionRevocation, SessionStore, SigningKeyId,
+    SigningKeyStore, StoreError, TokenStore, WebauthnState, WebauthnStateId, WebauthnStateStore,
 };
 use fandhe_auth_core::signing_alg::SigningAlg;
 use fandhe_auth_db_tests::contract;
@@ -26,8 +27,8 @@ use fandhe_auth_db_tests::contract::credential::lifecycle::{
     CredentialLifecycleSeed, CredentialLifecycleWriteWatch,
 };
 use fandhe_auth_db_tests::contract::invitation::{
-    InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed, RedeemInjection,
-    RedemptionEffects, ReinvitationSeed,
+    InvitationContactSeed, InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed,
+    RedeemInjection, RedemptionEffects, ReinvitationSeed,
 };
 use fandhe_auth_db_tests::contract::principal::{PrincipalContactProbe, PrincipalSeed};
 use fandhe_auth_db_tests::contract::recovery_code::{RecoveryCodeDelayedConsume, RecoveryCodeSeed};
@@ -40,6 +41,11 @@ use fandhe_auth_db_tests::contract::session::{
     SessionExpirySeed, SessionLineageSeed, SessionPausedTouch, SessionPresentedSeed, SessionSeed,
     TouchPause,
 };
+use fandhe_auth_db_tests::contract::token::agent_reuse::{
+    AgentLineageSeed, AgentReuseEffects, AgentReuseReadBack, agent_reuse_cases,
+    injection::{AgentReuseInjection, AgentReuseInterrupted, agent_reuse_injection_cases},
+};
+use fandhe_auth_db_tests::contract::token::session_validity::SessionOwnedRefreshSeed;
 use fandhe_auth_db_tests::contract::token::{
     RefreshInterruptedRotate, RefreshReuseEffects, RefreshReuseReadBack, RefreshSeed,
     RotateInjection,
@@ -114,6 +120,37 @@ impl CredentialStore for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
+impl PendingAuthzStore for Unit {
+    fn hold_pending_authz(
+        &self,
+        _: &NewPendingAuthz,
+        _: PendingAuthzCapacity,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn find_pending_authz(
+        &self,
+        _: &PendingAuthzKey,
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<Option<HeldPendingAuthz>, StoreError>> + Send
+    {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn resume_pending_authz(
+        &self,
+        _: &PendingAuthzKey,
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<Option<HeldPendingAuthz>, StoreError>> + Send
+    {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn purge_expired_pending_authz(
+        &self,
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<u64, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl WebauthnStateStore for Unit {
     fn issue_webauthn_state(
         &self,
@@ -163,12 +200,20 @@ impl AuthCodeStore for Unit {
         _code: &AuthCodeValue,
         _presented: &AuthCodeBinding,
         _now_ms: i64,
-        _issued: &IssuedTokenSet,
+        _issued: Recorded<&IssuedTokenSet>,
     ) -> impl std::future::Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
 impl TokenStore for Unit {
+    fn revoke_refresh_lineage(
+        &self,
+        _: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::RefreshLineageRevocation,
+        >,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
     fn rotate_refresh(
         &self,
         _: Recorded<RefreshRotation>,
@@ -193,12 +238,64 @@ impl RefreshSeed for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
+impl SessionOwnedRefreshSeed for Unit {
+    fn seed_session_refresh(
+        &self,
+        _: &SessionId,
+        _: &fandhe_auth_core::db_contract::NewRefresh,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl RefreshReuseReadBack for Unit {
     fn count_refresh_effects(
         &self,
         _: &[fandhe_auth_core::db_contract::RefreshJti],
         _: i64,
     ) -> impl std::future::Future<Output = Result<RefreshReuseEffects, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl AgentLineageSeed for Unit {
+    fn seed_agent(
+        &self,
+        _: &fandhe_auth_core::db_contract::AgentRegistrationId,
+        _: &fandhe_auth_core::db_contract::PrincipalId,
+        _: &[u8],
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn seed_agent_lineage(
+        &self,
+        _: &fandhe_auth_core::db_contract::AgentRegistrationId,
+        _: &fandhe_auth_core::db_contract::NewRefresh,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn revoke_lineage_only(
+        &self,
+        _: &fandhe_auth_core::db_contract::RefreshJti,
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl AgentReuseInterrupted for Unit {
+    fn rotate_refresh_reuse_interrupted(
+        &self,
+        _: Recorded<RefreshRotation>,
+        _: AgentReuseInjection,
+    ) -> impl std::future::Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl AgentReuseReadBack for Unit {
+    fn agent_reuse_effects(
+        &self,
+        _: &fandhe_auth_core::db_contract::AgentRegistrationId,
+        _: &[fandhe_auth_core::db_contract::RefreshJti],
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<AgentReuseEffects, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
@@ -377,6 +474,16 @@ impl InvitationSeed for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
+impl InvitationContactSeed for Unit {
+    fn seed_invitation_with_contact(
+        &self,
+        _: &PresentedInvitation,
+        _: &fandhe_auth_core::db_contract::Contact,
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl ReinvitationSeed for Unit {
     fn seed_reinvitation(
         &self,
@@ -444,7 +551,7 @@ impl AuthCodePausedExchange for Unit {
         _code: &AuthCodeValue,
         _presented: &AuthCodeBinding,
         _now_ms: i64,
-        _issued: &IssuedTokenSet,
+        _issued: Recorded<&IssuedTokenSet>,
         _pause: &ExchangePause,
     ) -> impl std::future::Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
@@ -813,6 +920,53 @@ fn token_reuse_table_has_one_case_and_unknown_is_a_failure() {
 }
 
 #[test]
+fn token_agent_reuse_table_has_five_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(agent_reuse_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (5, 5, 5));
+}
+
+#[test]
+fn token_agent_reuse_injection_table_has_one_case_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(agent_reuse_injection_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
+}
+
+#[test]
+fn audb_55_suite_is_complete_and_ids_are_unique() {
+    // 一式が欠けず、ID が重ならず、0 件の空振りを合格にしない（AUDB-6）。
+    let mut ids: Vec<&'static str> = agent_reuse_cases::<Unit>().iter().map(|c| c.id).collect();
+    ids.extend(agent_reuse_injection_cases::<Unit>().iter().map(|c| c.id));
+    let mut expected = vec![
+        "AUDB-55/reuse-registration",
+        "AUDB-55/reuse-sibling-lineage",
+        "AUDB-55/reuse-idempotent",
+        "AUDB-55/reuse-unowned",
+        "AUDB-55/reuse-lineage-only-revoked",
+        "AUDB-55/reuse-injection",
+    ];
+    ids.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(ids, expected);
+    assert!(ids.windows(2).all(|w| w[0] != w[1]));
+}
+
+#[test]
+fn token_lineage_revocation_table_has_one_case_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::token::lineage_revocation_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
+}
+
+#[test]
+fn token_session_validity_table_has_two_cases_and_unknown_is_a_failure() {
+    // 準備・回転の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::token::session_validity::session_validity_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+}
+
+#[test]
 fn credential_table_has_one_case_and_unknown_is_a_failure() {
     // 成否不明（Unknown）を「登録済み」に数えない（AUDB-28・AUDB-30）。
     let (report, calls) = run(contract::credential::cases());
@@ -862,6 +1016,13 @@ fn webauthn_state_table_has_two_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
+fn pending_authz_table_has_five_cases_and_unknown_is_a_failure() {
+    // 保存・取り出しの成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::pending_authz::cases());
+    assert_eq!((report.executed(), report.failed(), calls), (5, 5, 5));
+}
+
+#[test]
 fn session_revocation_race_table_has_three_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。止めの合図を呼ばない実装でもハングしない。
     let (report, calls) = run(contract::session::revocation_race_cases());
@@ -869,10 +1030,10 @@ fn session_revocation_race_table_has_three_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn auth_code_table_has_two_cases_and_unknown_is_a_failure() {
+fn auth_code_table_has_three_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::auth_code::cases());
-    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+    assert_eq!((report.executed(), report.failed(), calls), (3, 3, 3));
 }
 
 #[test]
@@ -880,6 +1041,20 @@ fn auth_code_session_validity_table_has_two_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。止める口が到達しなくてもハングしない。
     let (report, calls) = run(contract::auth_code::session_validity_cases());
     assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+}
+
+#[test]
+fn auth_code_binding_mismatch_table_has_two_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::auth_code::binding_mismatch_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+}
+
+#[test]
+fn auth_code_grant_reflection_table_has_one_case_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::auth_code::grant_reflection_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
 }
 
 #[test]
@@ -919,10 +1094,10 @@ fn audit_failure_table_has_three_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn invitation_table_has_two_cases_and_unknown_is_a_failure() {
+fn invitation_table_has_four_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::invitation::cases());
-    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+    assert_eq!((report.executed(), report.failed(), calls), (4, 4, 4));
 }
 
 #[test]
@@ -951,4 +1126,46 @@ fn revocation_notice_table_has_two_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::revocation::notice::notice_cases());
     assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+}
+
+#[test]
+fn grant_suite_covers_exactly_the_five_tables() {
+    // TASK-609 8/8: 5 つの表の ID の和集合が対応表と過不足なく一致し、重複が無い（AUDB-48・AUDB-6）。
+    let mut ids: Vec<&str> = Vec::new();
+    ids.extend(
+        contract::auth_code::binding_mismatch_cases::<Unit>()
+            .iter()
+            .map(|c| c.id),
+    );
+    ids.extend(
+        contract::auth_code::grant_reflection_cases::<Unit>()
+            .iter()
+            .map(|c| c.id),
+    );
+    ids.extend(
+        contract::token::lineage_revocation_cases::<Unit>()
+            .iter()
+            .map(|c| c.id),
+    );
+    ids.extend(
+        contract::token::session_validity::session_validity_cases::<Unit>()
+            .iter()
+            .map(|c| c.id),
+    );
+    ids.extend(
+        contract::pending_authz::cases::<Unit>()
+            .iter()
+            .map(|c| c.id),
+    );
+    ids.sort_unstable();
+    let mut want: Vec<&str> = contract::grant_suite::SUITE
+        .iter()
+        .map(|(id, _, _)| *id)
+        .collect();
+    want.sort_unstable();
+    assert_eq!(ids, want);
+    assert!(ids.windows(2).all(|w| w[0] != w[1]), "duplicate case id");
+    for table in contract::grant_suite::TABLES {
+        assert!(!contract::grant_suite::ids_of(table).is_empty(), "{table}");
+    }
 }

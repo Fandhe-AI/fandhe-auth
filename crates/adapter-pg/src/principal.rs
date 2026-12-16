@@ -14,9 +14,9 @@ use sqlx::PgPool;
 use crate::invitation::{CHANGE_RECORDS_SCHEMA, PRINCIPALS_SCHEMA};
 use crate::session::kind_name;
 
-const CONTACT_PK: &str = "principal_contacts_principal_id_key";
-const CONTACT_UNIQUE: &str = "principal_contacts_contact_key";
-const ROLE_PK: &str = "principal_roles_principal_id_key";
+pub(crate) const CONTACT_PK: &str = "principal_contacts_principal_id_key";
+pub(crate) const CONTACT_UNIQUE: &str = "principal_contacts_contact_key";
+pub(crate) const ROLE_PK: &str = "principal_roles_principal_id_key";
 
 /// 連絡先は正規化せず完全一致で保存する（正規形は TASK-253 で決まるまで未決）。時刻は UTC ミリ秒の整数（AUDB-16）。
 pub(crate) const CONTACTS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS principal_contacts (\
@@ -63,7 +63,7 @@ pub async fn install_principal_schema(pool: &PgPool) -> Result<(), sqlx::Error> 
 }
 
 /// role の文字列名。未知の値は `None`（`PrincipalRole` は `non_exhaustive`。HOST-12）。
-fn role_name(role: PrincipalRole) -> Option<&'static str> {
+pub(crate) fn role_name(role: PrincipalRole) -> Option<&'static str> {
     match role {
         PrincipalRole::Member => Some("member"),
         PrincipalRole::Administrator => Some("administrator"),
