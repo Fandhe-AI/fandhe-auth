@@ -27,8 +27,8 @@ use fandhe_auth_db_tests::contract::credential::lifecycle::{
     CredentialLifecycleSeed, CredentialLifecycleWriteWatch,
 };
 use fandhe_auth_db_tests::contract::invitation::{
-    InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed, RedeemInjection,
-    RedemptionEffects, ReinvitationSeed,
+    InvitationContactSeed, InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed,
+    RedeemInjection, RedemptionEffects, ReinvitationSeed,
 };
 use fandhe_auth_db_tests::contract::principal::{PrincipalContactProbe, PrincipalSeed};
 use fandhe_auth_db_tests::contract::recovery_code::{RecoveryCodeDelayedConsume, RecoveryCodeSeed};
@@ -449,6 +449,16 @@ impl InvitationSeed for Unit {
     fn seed_invitation(
         &self,
         _: &PresentedInvitation,
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl InvitationContactSeed for Unit {
+    fn seed_invitation_with_contact(
+        &self,
+        _: &PresentedInvitation,
+        _: &fandhe_auth_core::db_contract::Contact,
         _: i64,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
@@ -1031,10 +1041,10 @@ fn audit_failure_table_has_three_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn invitation_table_has_two_cases_and_unknown_is_a_failure() {
+fn invitation_table_has_three_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::invitation::cases());
-    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+    assert_eq!((report.executed(), report.failed(), calls), (3, 3, 3));
 }
 
 #[test]
