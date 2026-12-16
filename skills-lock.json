@@ -131,7 +131,7 @@
       "source": "Fandhe-AI/agent-cli-skills",
       "sourceType": "github",
       "skillPath": "skills/init-claude/SKILL.md",
-      "computedHash": "760571ab7ee4933dcec9b23fb3402dcee5cce55909ba7889eb276a21c17d50b0"
+      "computedHash": "8bd45eba10ea43509759bba3f3c067ef0cf6bc971efcba4194f817b52c7b1ea9"
     },
     "init-claude-specialist": {
       "source": "Fandhe-AI/agent-specialist-skills",
@@ -173,7 +173,7 @@
       "source": "Fandhe-AI/agent-cli-skills",
       "sourceType": "github",
       "skillPath": "skills/update-claude/SKILL.md",
-      "computedHash": "59aa0497b9a2a6308babcff2be946554807238c3b8fc386d789bb75d669f18e5"
+      "computedHash": "001e232d316e9b0bd5a2674f8f11a61a4bca87e35904eef03c3bcc0d30dab484"
     },
     "update-docs": {
       "source": "Fandhe-AI/agent-cli-skills",
