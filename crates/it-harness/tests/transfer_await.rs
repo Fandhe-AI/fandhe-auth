@@ -225,6 +225,61 @@ fn aaud11_await_times_out_when_sink_never_recovers() {
     assert_eq!(healthy.count().unwrap(), 3);
 }
 
+/// 待機は残り時間を超えない（poll_interval が上限より長くても上限で止まる）。
+#[test]
+fn aaud11_await_pause_is_clamped_to_remaining_limit() {
+    let mut src = MemoryTransferSource::new();
+    fill(&mut src, 1, 3);
+    let mut sink = FlakySink {
+        inner: MemoryAppendOnlySink::new(),
+        down: u32::MAX,
+        err: AppendOnlySinkError::Unavailable,
+    };
+    let mut clock = FakeClock::default();
+    let err = respond_after_transfer(
+        &mode(25, 10),
+        "issued",
+        TransferSeq(3),
+        &mut src,
+        &mut sink,
+        &mut clock,
+    )
+    .unwrap_err();
+    assert!(matches!(err.kind, AwaitErrorKind::TimedOut(_)));
+    assert_eq!(clock.now, Duration::from_millis(25));
+}
+
+/// 転送中に上限を超えたら、届いていても成功を返さない。
+#[test]
+fn aaud11_await_does_not_succeed_after_limit_passed() {
+    struct JumpClock(u32);
+    impl WaitClock for JumpClock {
+        fn elapsed(&mut self) -> Duration {
+            self.0 += 1;
+            if self.0 == 1 {
+                Duration::from_millis(100)
+            } else {
+                Duration::ZERO
+            }
+        }
+        fn pause(&mut self, _: Duration) {}
+    }
+    let mut src = MemoryTransferSource::new();
+    fill(&mut src, 1, 2);
+    let mut sink = MemoryAppendOnlySink::new();
+    let mut clock = JumpClock(0);
+    let err = respond_after_transfer(
+        &mode(30, 10),
+        "issued",
+        TransferSeq(2),
+        &mut src,
+        &mut sink,
+        &mut clock,
+    )
+    .unwrap_err();
+    assert!(matches!(err.kind, AwaitErrorKind::TimedOut(_)));
+}
+
 #[test]
 fn aaud11_await_stops_immediately_on_permanent_errors() {
     let mut src = MemoryTransferSource::new();

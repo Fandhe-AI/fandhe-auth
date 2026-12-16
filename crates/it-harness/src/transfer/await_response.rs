@@ -134,6 +134,16 @@ pub fn respond_after_transfer<T>(
             let mut stats = AwaitStats::default();
             let mut last_transient: Option<TransferErrorKind> = None;
             loop {
+                // 再試行の前に期限を確認する（待機後に上限へ達していたら試し直さない）。
+                if stats.attempts > 0 {
+                    stats.elapsed = clock.elapsed();
+                    if stats.elapsed >= policy.wait_limit().get() {
+                        return Err(AwaitError {
+                            kind: AwaitErrorKind::TimedOut(last_transient),
+                            stats,
+                        });
+                    }
+                }
                 // 保存先が読めない（Unavailable）間は未到達として扱い、転送を試みる。
                 match reached(&*sink, target) {
                     Ok(true) => {
@@ -172,15 +182,22 @@ pub fn respond_after_transfer<T>(
                         last_transient = Some(e.kind);
                     }
                 }
-                match reached(&*sink, target) {
-                    Ok(true) => {
-                        stats.elapsed = clock.elapsed();
+                let after = reached(&*sink, target);
+                stats.elapsed = clock.elapsed();
+                match after {
+                    // 上限を超えてから届いたときは成功を返さない（fail-closed）。
+                    Ok(true) if stats.elapsed <= policy.wait_limit().get() => {
                         return Ok((issued, stats));
+                    }
+                    Ok(true) => {
+                        return Err(AwaitError {
+                            kind: AwaitErrorKind::TimedOut(last_transient),
+                            stats,
+                        });
                     }
                     Ok(false) => {}
                     Err(kind) => {
                         if !is_transient(kind) {
-                            stats.elapsed = clock.elapsed();
                             return Err(AwaitError {
                                 kind: AwaitErrorKind::Transfer(kind),
                                 stats,
@@ -189,14 +206,15 @@ pub fn respond_after_transfer<T>(
                         last_transient = Some(kind);
                     }
                 }
-                stats.elapsed = clock.elapsed();
                 if stats.elapsed >= policy.wait_limit().get() {
                     return Err(AwaitError {
                         kind: AwaitErrorKind::TimedOut(last_transient),
                         stats,
                     });
                 }
-                clock.pause(policy.poll_interval());
+                // 待機は残り時間を超えない。
+                let remaining = policy.wait_limit().get().saturating_sub(stats.elapsed);
+                clock.pause(policy.poll_interval().min(remaining));
                 stats.pauses = stats.pauses.saturating_add(1);
             }
         }
