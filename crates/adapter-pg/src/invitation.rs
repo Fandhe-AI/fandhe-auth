@@ -66,7 +66,9 @@ const RECORD_ATTEMPT: &str = "WITH ins AS (\
 const MATCH_ATTEMPT: &str = "SELECT principal_id FROM registration_attempts \
     WHERE state_id = $1 AND invitation_sha256 = $2 AND credential_id = $3 AND binding_sha256 = $4";
 
-/// 招待。平文・可逆な形の列は持たない（SECR-4）。時刻は UTC ミリ秒の整数だけ（AUDB-16）。
+/// 招待。招待の値は鍵なしのハッシュだけで持ち、平文・可逆な形の列は持たない（SECR-4）。
+/// `contact` は秘密値ではなく個人情報で、消費まで平文のまま持つ（LIFE-18。`principal_contacts` と同じ扱い）。
+/// 試験専用の参照実装の形で、組込み先の保存の形を決めない。時刻は UTC ミリ秒の整数だけ（AUDB-16）。
 pub(crate) const INVITATIONS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS invitations (\
     secret_sha256 bytea NOT NULL CHECK (octet_length(secret_sha256) = 32), \
     expires_at_ms bigint NOT NULL, \
