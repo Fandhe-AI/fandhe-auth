@@ -934,6 +934,25 @@ fn token_agent_reuse_injection_table_has_one_case_and_unknown_is_a_failure() {
 }
 
 #[test]
+fn audb_55_suite_is_complete_and_ids_are_unique() {
+    // 一式が欠けず、ID が重ならず、0 件の空振りを合格にしない（AUDB-6）。
+    let mut ids: Vec<&'static str> = agent_reuse_cases::<Unit>().iter().map(|c| c.id).collect();
+    ids.extend(agent_reuse_injection_cases::<Unit>().iter().map(|c| c.id));
+    let mut expected = vec![
+        "AUDB-55/reuse-registration",
+        "AUDB-55/reuse-sibling-lineage",
+        "AUDB-55/reuse-idempotent",
+        "AUDB-55/reuse-unowned",
+        "AUDB-55/reuse-lineage-only-revoked",
+        "AUDB-55/reuse-injection",
+    ];
+    ids.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(ids, expected);
+    assert!(ids.windows(2).all(|w| w[0] != w[1]));
+}
+
+#[test]
 fn token_lineage_revocation_table_has_one_case_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::token::lineage_revocation_cases());
