@@ -1,6 +1,6 @@
 # ラン前の確かめ（`D-2026-12-07-8` の追記・dryRun・20 件の確かめ）
 
-`CLAUDE.md` の Overview から原文のまま移した節（元の 90〜118 行）。「上の」「下の」「この節」などの位置の表現は、元の `CLAUDE.md` での順序（`run-guard-hold-labels.md` → `run-guard-task-816-819-records.md` → `run-guard-dryrun-checks.md` → `run-guard-late-additions.md`）で読む。
+`CLAUDE.md` の Overview から原文のまま移した節（元の 90〜118 行）。「上の」「下の」「この節」などの位置の表現は、元の `CLAUDE.md` での順序（`run-guard-hold-labels.md` → `run-guard-hold-boundary-addenda.md` → `run-guard-task-816-819-records.md` → `run-guard-dryrun-checks.md` → `run-guard-late-additions.md`）で読む。
 
   2026-12-07 の追記（`D-2026-12-07-8`。(3) は利用者の決定、(4) は記録者の読み、(5) は未決。上の文は記録した時点のもので、書き換えない）: 「照合が済む」の読みが決まるまで（決めた後も記録がそろうまで）、MS-3・MS-8・MS-9 を完了とせず、`TASK-230` を前提に持つ 8 件と `TASK-71` に着手させずに伺う（(3)(c)。8 件と `TASK-71` という読みは (4)(c) の記録者の読み）。
   上の `D-2026-12-07-7` の追記で Claude の案として置いた確かめは、この決定に当たる（当たると結ぶのは Claude の読み）。回す前の確かめに MS の完了の扱いを足す（確かめの書き方は Claude の案で、決定ではない）。「照合が済む」の中身は (3)(b)、残りは (5)(d)(e) で未決。

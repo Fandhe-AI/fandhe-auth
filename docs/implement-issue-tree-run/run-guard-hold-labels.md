@@ -1,6 +1,6 @@
 # ラン前の確かめ（Issue ツリーの現況・`hold:boundary`・`hold:placement`・`hold:value`）
 
-`CLAUDE.md` の Overview から原文のまま移した節（元の 23〜51 行）。「上の」「下の」「この節」などの位置の表現は、元の `CLAUDE.md` での順序（`run-guard-hold-labels.md` → `run-guard-task-816-819-records.md` → `run-guard-dryrun-checks.md` → `run-guard-late-additions.md`）で読む。
+`CLAUDE.md` の Overview から原文のまま移した節（元の 23〜51 行）。「上の」「下の」「この節」などの位置の表現は、元の `CLAUDE.md` での順序（`run-guard-hold-labels.md` → `run-guard-hold-boundary-addenda.md` → `run-guard-task-816-819-records.md` → `run-guard-dryrun-checks.md` → `run-guard-late-additions.md`）で読む。
 
 - Issue: 2026-11-15 に spec の全 712 TASK を Issue ツリーとして起票し、2026-11-18〜19 に最新の spec（`1df12ad`）へ再同期済み。
   ルートは #8、Phase N = MS-N（12 Phase。Phase 12 は MS-12 のトークン交換。`D-2026-11-06-4` で延期 → `D-2026-12-03-20` で本体の範囲外。行は有効なまま実装の対象外）。MS-12 と交換だけの TASK は今の扱いを保つ（行は有効なまま実装の対象外。`D-2026-12-05-1` の (3)(i)）。`D-2026-12-03-20` の (5)(k) の残り（作り直しが要る TASK の洗い出しなど。`D-2026-12-05-1` の (5)(a)）は一部だけ答えが出た（5 件の絞り込みと、外れる部分を追う `TASK-816`〜`TASK-819`。`D-2026-12-06-6`・`D-2026-12-06-7`。一部とするのは記録者の読みで、`D-2026-12-06-7` の (4)(j)）。残りは未決で、決める人は利用者。有効な TASK は 677 件（`D-2026-12-07-3` で `TASK-463`・`TASK-469`・`TASK-472` の 3 件が移管になり、680 件から減った。2026-12-07）で、

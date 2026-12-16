@@ -1,6 +1,6 @@
 # ラン前の確かめ（#3924・console の 25 行・2026-12-09〜13 の追記）
 
-`CLAUDE.md` の Overview から原文のまま移した節（元の 119〜141 行）。「上の」「下の」「この節」などの位置の表現は、元の `CLAUDE.md` での順序（`run-guard-hold-labels.md` → `run-guard-task-816-819-records.md` → `run-guard-dryrun-checks.md` → `run-guard-late-additions.md`）で読む。
+`CLAUDE.md` の Overview から原文のまま移した節（元の 119〜141 行）。「上の」「下の」「この節」などの位置の表現は、元の `CLAUDE.md` での順序（`run-guard-hold-labels.md` → `run-guard-hold-boundary-addenda.md` → `run-guard-task-816-819-records.md` → `run-guard-dryrun-checks.md` → `run-guard-late-additions.md`）で読む。
 
   issue #3924（`TASK-127`）は、前提が `TASK-126` だけで、その `TASK-126` が移管済みで not planned で閉じているため、ランを再開するとすぐ着手されうる。
   作り直しが要る TASK の洗い出しと 05 のタスクの改め（`D-2026-12-05-1` の (5)(a)）は一部だけ答えが出て（`D-2026-12-06-7`）、残りは未決で、決める人は利用者。`TASK-127`（#3924）がこれに当たると読むのは Claude の読みで、決定ではない。

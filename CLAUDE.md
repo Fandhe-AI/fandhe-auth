@@ -22,6 +22,7 @@ passkey・TOTP／コード／API Key は任意の別 crate、試行の制限は�
   ルートの `Cargo.toml`（workspace）と段階 1 の crate の雛形（TASK-3 等）は入っている。実装は利用者の指示で Issue ツリーから進める。`deny.toml` はまだ無い（TASK-668）
 - Issue ツリーと `implement-issue-tree` のラン（ルートは #8、Phase N = MS-N。`hold:boundary`・`hold:placement`・`hold:value` の確かめ、dryRun、#573・#3924・console の 25 行・「規約に反映しない点」などの追記）は、**利用者の指示で `implement-issue-tree` を回す前に**、どのルートで回すときも次を順に読む（ファイル冒頭に元の順序を書いてある）。他のファイルが「`CLAUDE.md` の確かめ・追記」と引くのはこれらを指す:
   - Issue ツリーの現況と `hold:boundary`・`hold:placement`・`hold:value` の確かめは `docs/implement-issue-tree-run/run-guard-hold-labels.md`
+  - `hold:boundary` の 2026-12-08〜10 の追記群（付与した群と回す前の確かめ）は `docs/implement-issue-tree-run/run-guard-hold-boundary-addenda.md`
   - `TASK-816`〜`TASK-819` の起票・#573・`D-2026-12-07-6`・`D-2026-12-07-7` の追記は `docs/implement-issue-tree-run/run-guard-task-816-819-records.md`
   - `D-2026-12-07-8` の追記・dryRun・20 件の確かめは `docs/implement-issue-tree-run/run-guard-dryrun-checks.md`
   - #3924・console の 25 行・2026-12-09〜13 の追記・「規約に反映しない点」は `docs/implement-issue-tree-run/run-guard-late-additions.md`
