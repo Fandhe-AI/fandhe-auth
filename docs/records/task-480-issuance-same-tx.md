@@ -56,3 +56,26 @@ refresh の行とアクセストークンの行の両方を作る経路は交換
 - 回転にはアクセストークンの行が無く、回転の試験はその行の取り消しの証拠にならない。交換の試験は、アクセストークンの行（発行物の行の別の列）が取り消されることを含む。
 - 実測: `cargo test -p fandhe-auth-adapter-pg --locked --test issuance_record_fault_pg -- --ignored` は 2 件成功・失敗 0（終了コード 0）。参照実装での結果で、組込み先の合格・`AAUD-9` の確定に数えない（ACPT-7）。
 - 未決 (a)〜(e) はこの段で変えない。3/6〜6/6 の申し送りは上のとおり。
+
+## 3/6（#1601）発行の途中の SIGTERM
+
+- `crates/adapter-pg/tests/issuance_sigterm_pg.rs`（`#[ignore]`、Docker が要る）と共有の補助 `tests/common/issuance_stop.rs`。`src/`・`Cargo.toml`・feature は変えない（DPOL-30〜32）。
+- 子はこの試験のバイナリを引数付きで起動し直したもの（`issuance_stop_child`）。接続設定と試行の seed は stdin の 1 行で渡し、argv・環境変数に置かない（SECR-6・SECR-10）。子の出力は印（`ready`・`returned`・`error`）だけ。
+- 止める仕組みは試験の DDL だけ。trigger が advisory lock で待つのは、application_name が子の専用名で、かつ点が有効なときに限る。親の準備・再試行は別の接続名なので止まらない。
+- 時点は交換・回転とも 5 つ。
+
+  | 時点 | 位置 | 期待 |
+  | --- | --- | --- |
+  | `before_issue` | 消費の後・発行物の行の前 | 何も commit されない |
+  | `after_issue` | 行の作成の後・記録の前 | 何も commit されない |
+  | `after_record` | 記録の後・commit の前 | 何も commit されない |
+  | `at_commit` | commit の処理の中（deferred な constraint trigger） | 全部あるか全部無い |
+  | `after_return` | 操作が `Ok` を返した後 | 行と記録が両方あり同じ `xmin` |
+
+- 順序: 親が lock を取る → 子を起動 → 止まったことを確認（`pg_locks` の待ちが 1 件、`after_return` は `returned` の行）→ SIGTERM → 終了（signal 15）を確認 → lock を解く → 子の接続の消滅を待つ → 数える。確認できない・時間切れの試行は失敗で、50 回に数えない（AUDB-6）。
+- 何も commit されなかった入力は、親が同じ入力でもう一度成功させ、行と記録が同じトランザクションになることを確かめる（誰も書けない状態での見かけの合格を除く）。
+- 対照: 点を有効にして lock を取らないと、子は止まらず `returned` を出して正常に終わり、行と記録が同じトランザクションで残る。陰性対照は 1/6・2/6 と同じ（記録を伴わない別のトランザクションの発行物を数えが検出する）。
+- 時点ごとに 50 回（試験の条件で、要件の値ではない）で、表全体の「行はあるが記録が無い発行」は 0 件。
+- 実測: `cargo test -p fandhe-auth-adapter-pg --locked --test issuance_sigterm_pg -- --ignored` は 3 件成功（親 2 件と子の入口）・失敗 0（終了コード 0。約 16 秒）。時点ごとの確かめた試行は交換・回転とも 50 回で、commit された件数は `at_commit` が 50、`after_return` が 50、ほかは 0（観測で、合否は「行だけ」0 で決める）。
+- 限界: 子に handler が無く、既定の終了だけを試した。組込み先の graceful な停止は範囲外（`it-harness` の `TODO(TASK-716)`）。回転にはアクセストークンの行が無い。参照実装での結果で、組込み先の合格・`AAUD-9` の確定に数えない（ACPT-7）。
+- 4/6（SIGKILL）への申し送り: 同じ `common/issuance_stop.rs` を使い、signal だけを替える。未決 (a)〜(e) はこの段で変えない。
