@@ -255,3 +255,35 @@ pub trait RecoveryFlowStore: Send + Sync {
 
 - `cargo test -p fandhe-auth-db-tests --locked --test recovery_flow_fake`: 8 件成功。
 - `cargo test -p fandhe-auth-adapter-pg --locked --features fault-injection --test recovery_flow_contract_pg -- --ignored`: 1 件成功（`executed == 4`・`failed == 0`）。参照実装が期限切れで未失効の復旧セッションを完了で残す挙動は見つからなかった。
+
+## 5/6 の結果: 全削除と失効の通知の記録が同じトランザクションで残ること
+
+対象は `TASK-621`（#1628）の 5/6（#1633）。`AUDB-54`・`LIFE-30`〜`LIFE-33` は検討中のままで、充足・確定は主張しない。
+参照実装・偽の実装の合格は組込み先の合格に数えない。ケースの id・定数・誤り実装の名前は仮称で、決める人は利用者である。
+
+### 受け入れ条件と試験の対応
+
+受け入れ条件「通知の記録だけが欠ける状態が 0 件である」を、`AUDB-54/credential-revocation-and-notice-same-tx` で確かめる。この段は読み替え（`D-2026-12-12-13` の (3)(b)）を使わない。
+
+### 実装したもの
+
+- 失効の印の数は `credential_rows - valid_credentials`、通知の数は `notices` の増分で表す。契約の trait・`RecoveryObservation`・参照実装の本体は変えていない。
+- 失敗の注入（7 点 × 5 回）: 印も通知も増えないこと（`revocation_marks_changed`・`notices_changed`）と、片方だけの増加がないこと（`revocation_without_notice`・`notice_without_revocation`）。
+- 注入なしの成功: 印の増分が旧い passkey の本数にちょうど等しく（`revocation_marks`）、通知が 1 件以上増え（`notices_recorded`）、有効な passkey が 1 件（`valid_credentials`）。
+- 通知の個数の厳密値は固定しない（数え方は 1/6 の未決 5）。「0 件でない」までを要求し、期待は緩めも広げもしない。
+
+### 偽の実装の陰性対照
+
+- `DropNotice`（成功でも通知を記録しない）は、新しいケースだけが `notices_recorded` で不合格になる。
+- `NoticeSurvivesRollback`（失敗しても通知だけが残る）は、新しいケースが `notice_without_revocation` で不合格になる。
+- 既存の誤り実装は、失効を戻さない `KeepRevoked` が新しいケースでも `revocation_without_notice` で不合格になり、別々の確定と注入の無視は新しいケースも含めて不合格になる。ほかは従来の集合のまま。
+- PostgreSQL（`crates/adapter-pg/tests/recovery_flow_contract_pg.rs`）: 5 ケース合格と、全ケースの後に宛先に結び付かない通知が 0 件であることの総点検を足した。
+
+### 対象外（兄弟の issue）
+
+同時の完了と開始・開始の注入・`list_credentials` の網羅・`LIFE-30`〜`LIFE-33` の対応づけは 6/6、変異の対応づけは `TASK-624`。1/6 の未決 8 点は触れていない。
+
+### 実行したコマンド
+
+- `cargo test -p fandhe-auth-db-tests --locked --test recovery_flow_fake`: 10 件成功。
+- `cargo test -p fandhe-auth-adapter-pg --locked --features fault-injection --test recovery_flow_contract_pg -- --ignored`: 1 件成功（`executed == 5`・`failed == 0`・孤児の通知 0 件）。
