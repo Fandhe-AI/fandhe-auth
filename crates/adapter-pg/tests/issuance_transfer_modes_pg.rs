@@ -160,6 +160,7 @@ async fn run_mode(mode: TransferMode) {
         run_transfer_trial(
             &mode,
             &plan,
+            // 遅れの起点は位置取得の後（commit から位置取得までの時間は遅れに含まない。AAUD-11）。
             &mut |i| {
                 issue_rt.block_on(exchange_one(&issue_pool, i));
                 issue_rt

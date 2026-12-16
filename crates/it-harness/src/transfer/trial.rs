@@ -307,11 +307,35 @@ fn pass<S: AppendOnlySink, C: LagClock>(
         .map_err(|_| TrialError::Transfer)
 }
 
+/// 応答ごとに経過の原点を取り直す時計。内側の時計の累積を、その応答の待ちだけにする。
+struct PerResponseClock<'a> {
+    inner: &'a mut dyn WaitClock,
+    origin: std::time::Duration,
+}
+
+impl<'a> PerResponseClock<'a> {
+    fn start(inner: &'a mut dyn WaitClock) -> Self {
+        let origin = inner.elapsed();
+        Self { inner, origin }
+    }
+}
+
+impl WaitClock for PerResponseClock<'_> {
+    fn elapsed(&mut self) -> std::time::Duration {
+        self.inner.elapsed().saturating_sub(self.origin)
+    }
+
+    fn pause(&mut self, interval: std::time::Duration) {
+        self.inner.pause(interval);
+    }
+}
+
 /// 2 方式の試行を流す。
 ///
 /// 流れ: 各発行で `issue`（commit して位置を返す）→ `note_commit` → `respond` → 成功を返したときだけ記録。
 /// (ii) は `transfer_every` 件ごとに転送を流す。全発行の後に切断点を取り、`restore_after(復元点)` が返す復元後の転送元で
 /// 失う件数を数え、最後に追いつくまで転送を流す。`issue` が時計を進めるのは呼び出し側の責任。
+/// 遅れの起点は `issue` が返った時点（`note_commit` の入口）で、`issue` の中の commit 後の位置取得の時間は遅れに含まない（AAUD-11。遅れは位置取得の分だけ小さく出うる）。
 pub fn run_transfer_trial<S, C>(
     mode: &TransferMode,
     plan: &TrialPlan,
@@ -335,7 +359,9 @@ where
     for i in 1..=plan.issuances.get() {
         let seq = issue(i)?;
         sink.note_commit(seq).map_err(TrialError::Lag)?;
-        match respond(mode, (), seq, src, sink, wait) {
+        // AAUD-11: 待機の上限は応答 1 回ごとに数える。共有の時計の累積（発行・前の応答の待ち）を上限と比べない。
+        let mut per_response = PerResponseClock::start(wait);
+        match respond(mode, (), seq, src, sink, &mut per_response) {
             Ok(_) => {
                 acks.note_acknowledged(seq).map_err(TrialError::Loss)?;
                 counts.acknowledged += 1;
