@@ -43,13 +43,7 @@ crate の名前は利用者の決定（`D-2026-10-27-8`・`D-2026-10-28-1`）、
 記録が無いうちは置き場を決めず、呼び出し元に確かめる。新しい crate は作らない。既存の module を線引きを理由に移す・消す・名前を変えることもしない。
 本体の外（組込み先・範囲外・repo の規約）へ出す行・部分は、受け先の行が同じ強さで持つことを人が確かめて 04 に記録するまで、元の行が有効（同 (4)(c)(i)。`../../rules/library-boundary.md` の守る規則 1。`LIB-15` の判定の後に置き場がこの repo の外になる場合も同じ）。
 
-| 候補の名前 | 役割 | 特に効く ID | 予定の置き場（仮の呼び名） |
-|-----------|------|------------|--------------------------|
-| `fandhe-auth-webauthn` | WebAuthn アダプタ | `webauthn-rs`（PoC で既定の options を確かめた版は 0.5.5。PKEY-4。固定の根拠は DPOL-4・DPOL-10）。state の期限は core が `now < expires_at` で判定 | `crate-passkey`（passkey の検証。F-pkey）。TOTP・コード・API Key の検証は `crate-amth` |
-| `fandhe-auth-provider` | OIDC/OAuth Provider 層 | SIGN-1・SIGN-2・SIGN-6・SIGN-9・SIGN-10・SIGN-16・SIGN-17 | `crate-provider`（OIDC Provider・クライアント登録・クレーム・ローカルエージェントの認可。F-oidc・F-agent）。検証部は `fandhe-auth-client`（B-shared-types） |
-| `fandhe-auth-keys` | 鍵管理 | 署名鍵は KEK で包む（SECR-5・SECR-6） | `crate-provider`（署名は (3)(c)、KeyStore と鍵の退役・切替は (3)(b)(iv)） |
-| `fandhe-auth-types` | 共有型 | DPOL-39（I/O なし・wasm32 でビルド可） | `fandhe-auth-client` の共有型と検証部（B-shared-types）。`LIB-2` の client の依存の文との関係は未決（(5)(l)）で、決まるまで `LIB-2` の文のまま守る |
-| `fandhe-auth-db-contract` | 領域ごとの契約 trait | db-builder の担当 | core の契約は誰もが使う store だけ。任意の別 crate だけが使う store の契約はその crate（B-store。`D-2026-12-03-20` の (3)(b)(iv)。`AUDB-9`〔WebAuthn の state の一度だけの消費と期限〕は state の共通の形の契約テストとして core に残る。`../../rules/db-layer.md`） |
+候補の crate（`fandhe-auth-webauthn`・`-provider`・`-keys`・`-types`・`-db-contract`）の役割・効く ID・予定の置き場の表は `docs/agents/core-builder/candidate-crates-table.md` を読む
 
 段階 2（SAML 等の Plugin・`fandhe-auth-backend`・`fandhe-auth-webauthn-wasm`・`fandhe-auth-frontend`）と組込み先の担当（`fandhe-auth-db-pg`・`-db-fandhe`・`-db-migrate`・`fandhe-auth-server`）は作らない。着手前に利用者へ確かめる。
 
@@ -61,10 +55,7 @@ CSP・`no_store` など（`CSRF-24`・`CSRF-28`〜`CSRF-32`・`CSRF-51`）の本
 要求値を緩めない（`D-2026-10-30-1`）、検証を外す設定を作らない（`CSRF-7`・`DPOL-30`〜`DPOL-32`）、受け先の記録までは元の行が有効（`D-2026-12-03-20` の (4)(c)(i)）、`../../rules/library-boundary.md` の守る規則 1〜3 は、この回答によらず今までどおり守る。
 この回答がこれらを変えず、要求値を緩める修正がこの回答の対象に入らないという読みは、main の読みで、決定ではない。
 受け付ける値を増やす変更・検査を減らす変更と、不具合の修正か範囲を広げる変更か迷う変更は、止めて呼び出し元に報告する（main の読みで、決定ではない）。
-予定の置き場（参考。決まった置き場として読まない。`../../rules/library-boundary.md` の「2026-12-03 の線引き」）は次のとおり:
-`CSRF-43`・`CSRF-52`・`CSRF-45` は試行の制限ごと組込み先の前段へ出す向き（記録までは今の行が有効で、前段の制限が無い構成を要求を満たす構成と読まない）、
-`CSRF-46` の本体の部分・`csrf_gate`（`CSRF-1`・`CSRF-14`）・`local_redirect`（`CSRF-33`）は core、
-`set_cookie` の Cookie の属性の要求値（`SESS-1`・`CSRF-49`・`CSRF-50` と、`SESS-5` の削除の `Set-Cookie` の部分）は `crate-web`（`LIB-15` の判定まで保留）。`SESS-3`（値を返さない設計・`HttpOnly`）は core（`D-2026-12-05-1` の (3)(e)）。`SESS-5` は `split` の予定で、本体の部分（ログアウト前の値での要求の成功 0 件。API 経路は 401、ページ経路は 303）は core、削除の `Set-Cookie` の部分が `crate-web`（`D-2026-12-05-5` の (3)(e)）。応答として出す実行は `SESS-1` と同じ書き方で組込み先（`D-2026-12-05-6` の (3)(b)。置き場の予定で、受け先の記録までは今の `SESS-5` が有効）。ブラウザの `__Host-` Cookie が消えることの要求値の置き場は未決（`D-2026-12-06-9` の (5)(g)。受け先のほかの中身（確認の方法・記録の扱いなど）が残るかも、記録者が確かめていないため未決（同）。ブラウザでの確認の受け先は組込み先。`D-2026-12-06-9` の (3)(h)。実行の受け先と読むのは同 (4)(i) の記録者の読み）で、行のまま効く（`D-2026-12-05-5` の (5)(e)・`D-2026-12-05-6` の (5)(b)）。`CSRF-49` の本体の部分を `crate-web` と `crate-client` のどちらに置くかは未決（`D-2026-12-05-5` の (5)(b)。`LIB-15` の判定のときに利用者が決める）。CSP の要求値の正本（`CSRF-28`・`CSRF-51` と `UISF-10`・`UISF-23`・`UISF-36` のどちらか）は未決（`D-2026-12-03-20` の (5)(i)）で、どの行の要求値も満たす。`no_store` など行が重なるものは、厳しい側としてすべての行を満たす（main の読みで、決定ではない）。
+予定の置き場（CSRF・Cookie・CSP・`no_store` ほか）の詳細は `docs/agents/core-builder/planned-placement.md` を読む。参考であり、決まった置き場として読まない
 
 対象外: `crates/db-*`（db-builder）、`crates/backend`（backend-builder）、`crates/frontend`・`crates/webauthn-wasm`（frontend-builder）、
 workspace 設定・CI（infra-builder）、`.claude/`・`docs/spec/`。
@@ -75,9 +66,9 @@ workspace 設定・CI（infra-builder）、`.claude/`・`docs/spec/`。
 - `../../rules/coding-rust.md` — 依存の向き・`#![forbid(unsafe_code)]`・エラー型などの書き方
 - `../../rules/secret-values.md` — 秘密値の型（`Debug`・`Display`・`Serialize`・`expose()`）と保存の形
 - `../../rules/code-comment-style.md` — コメント・ドキュメンテーションコメント
-- `../../rules/security.md` — 署名・トークン・列挙防止などの常時の要求
+- `../../rules/security.md` — 署名・トークン・列挙防止などの常時の要求（詳細は `docs/rules/security/` の該当ファイル）
 - `../../rules/dependency-policy.md` — 依存を足す・版を変えるとき
-- `../../rules/spec-reference.md` — 振る舞い ID の引き方
+- `../../rules/spec-reference.md` — 振る舞い ID の引き方（ID と出典・読み替え・構成と正本の詳細は `docs/rules/spec-reference/` の `ids-and-phase.md`・`structure-and-readings.md`）
 - `../../rules/verification.md` — 完了ゲートと検証コマンド
 - `../../rules/delegation-impl.md` — 担当の境界と実装後の流れ（試験 → 依存監査 → セキュリティ監査 → 完了ゲート）
 - `../../rules/out-of-scope-tracking.md` — 担当外・スコープ外の事項は直さず報告する（`TODO` には `TASK-N` を付ける）

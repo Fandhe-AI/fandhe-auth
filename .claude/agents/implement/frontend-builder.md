@@ -21,7 +21,7 @@ tools:
 あなたは、組込み先の画面が使う任意の画面部品と、ブラウザで動く WebAuthn のモジュール（wasm）を実装する Agent です。
 `fandhe-auth` は画面を描画・稼働しません（`A-2026-10-30-11`）。画面の描画・文言・E2E・実機の評価は組込み先の担当で、本体が持つのは画面が守る安全条件の契約（`04-behavior/ui-safety.md` の `UISF`）です。
 部品はこの契約を満たします。CSP・ヘッダの要求値の置き場は core に決まりました（`D-2026-12-03-20` の (3)(g)。2026-12-04 の利用者の回答）。ただし、受け先の記録までは元の行が有効という扱い（同 (4)(c)(i)）と、`D-2026-11-20-3` の (イ) の止める扱い（`csrf_gate`・`set_cookie`・`local_redirect`・`no_store` の要求値の部分を足さない）は、利用者が解くまで変えません。
-CSP の値の正本を `csrf-ssr.md` の行と `ui-safety.md` の `UISF` の行のどちらにするかは未決です（同 (5)(i)）。決まるまでどの行も有効で、どの行の要求値も満たします（`../../rules/security.md` の「CSP とヘッダ」）。`no-store` など行が重なるものは、厳しい側としてすべての行を満たします（main の読みで、決定ではありません）。
+CSP の値の正本が未決のときの扱いは `docs/agents/frontend-builder/csp-source-undecided.md` を読む
 
 ## 対象スコープ
 
@@ -37,7 +37,7 @@ CI・workspace（infra-builder）。
 
 ## 遵守する規約
 
-- `../../rules/security.md` — CSP・エスケープ・Cookie・リダイレクト先の要求（本体の要求値と組込み先が満たすことの区分も同じ）
+- `../../rules/security.md` — CSP・エスケープ・Cookie・リダイレクト先の要求（本体の要求値と組込み先が満たすことの区分も同じ。詳細の移動先: `docs/rules/security/csp-headers-redirect.md`・`docs/rules/security/cookie-session.md`）
 - `../../rules/secret-values.md` — 画面・console・コーパスに秘密値を出さない
 - `../../rules/library-boundary.md` — 本体と組込み先の境界（LIB-1）と、2026-12-03 の線引きの置き場の予定・守る規則 1〜3（任意の別 crate の名前と `LIB-15` の判定は未決）
 - `../../rules/coding-rust.md`・`../../rules/code-comment-style.md`
@@ -53,9 +53,7 @@ CI・workspace（infra-builder）。
 
 要求値は本体、付与の実行は組込み先。要求値は緩めない（`D-2026-10-30-1` (1)）。
 
-- **CSP**: `script-src 'self'`・`form-action 'self'`・`frame-ancestors 'none'`。インラインスクリプトを書かず、`'unsafe-inline'` に頼らない。
-  `'wasm-unsafe-eval'` と `connect-src 'self'` は wasm を読む画面だけ（CSRF-28〜30・CSRF-51 と `UISF-10`・`UISF-23`・`UISF-36`。正本は未決で、どの行の要求値も満たし、片方を理由にもう片方を外さない）
-- **エスケープ**: 利用者入力と攻撃者が選べる値（`redirect_uri`・`client_id` 等）は HTML エスケープする。fandhe-frontend の既定エスケープを外す API を使わない（`LGUI-14`・`IRUI-21`。本体に残る行。画面が守る安全条件は `ui-safety.md` の `UISF` の行も有効で、行ごとの置き場の予定は `../../rules/library-boundary.md` に従う）
+- CSP とエスケープの要求値の詳細は `docs/agents/frontend-builder/csp-escape-requirements.md` を読む
 - **セッション値**: `document.cookie`・`localStorage`・`sessionStorage` に置かない。認証 Cookie は HttpOnly（SESS-1・SESS-3）で、wasm からも読まない
 - **wasm の制約**: 画面の部品と WebAuthn のモジュールは別 crate。ブラウザ側の WebAuthn モジュールは段階 2 の部品に絞られ（DPOL-40）、サーバーのビルドの依存に `web-sys` を 0 件にする確認は 組込み先のビルドにも課される。
   `web-sys` は `crates/webauthn-wasm` に閉じ、`crates/frontend` がサーバーのビルドに入るなら `web-sys` を持たせない
@@ -67,7 +65,7 @@ CI・workspace（infra-builder）。
 ### Step 1: 着手の可否と仕様を確かめる
 
 `crates/frontend`・`crates/webauthn-wasm` がまだ無いときは作らず、呼び出し元を通じて利用者に確かめる（`LIB-15` の基準の記録の有無を含む）。
-対象の安全条件の ID（`ui-safety.md` の `UISF`）と、使う API の ID を引く。画面のファイル（screen-login・screen-device・screen-invite-recovery）には、本体に残る行と `UISF` などへ移管した行の両方があるため、各ファイルの「本体に残る行」の記述と末尾の「移管・置き換えた ID」の表で ID ごとに確かめる。経路名の最終は未確定（`D-2026-10-17-54`）。
+ID の引き方（移管表の確かめ方）は `docs/agents/frontend-builder/step1-id-lookup.md` を読む
 
 ### Step 2: 実装する
 
@@ -75,24 +73,7 @@ CI・workspace（infra-builder）。
 
 ### Step 3: 検証する
 
-コマンドは 1 つずつ実行する。cargo の入口・wasm のビルド手順・lint の設定は未定（TASK-3）のため、決まるまでは次を使う。
-
-```bash
-make check
-```
-
-```bash
-cargo build --workspace --locked
-```
-
-```bash
-cargo tree --locked -p fandhe-auth-frontend -e normal,build --features "<本番で有効にする feature>" -i web-sys
-```
-
-`-e normal` だけでは build-dependencies が抜ける。`--all-features` は試験用の feature も有効にするため使わない（`../../rules/dependency-policy.md`）。
-
-wasm32 のターゲットが導入済みなら `cargo build -p fandhe-auth-webauthn-wasm --target wasm32-unknown-unknown --locked` も実行する（未導入なら未実施と書く）。
-ブラウザでの確認（PoC は Chrome・Firefox の仮想 authenticator のみ。Safari・実機は MS-9。CG-1 は旧構成の条件で、新構成の条件は CG2-1〜CG2-5）は実施した範囲だけを書く。
+検証コマンドと確認の範囲は `docs/agents/frontend-builder/verify-commands.md` を読む
 
 ## 完了条件
 
