@@ -9,6 +9,8 @@
 //! 同時交換で負けた側が勝った側の発行物を失効させるかは人の確認待ちで、同時交換の合否に使わない。
 //! 失敗の理由は段の名前・試行の番号・件数だけで、値・jti・セッション値を出さない（SECR-23〜27）。
 
+pub mod injection;
+
 use super::pause::PauseGate;
 use super::session::SessionExpirySeed;
 use super::{StoreFuture, join_all};

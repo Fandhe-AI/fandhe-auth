@@ -639,7 +639,7 @@ async fn issued_count(pool: &sqlx::PgPool, code: &str) -> i64 {
 }
 
 /// 交換が発行の記録も同じ操作で書くことの確認（TASK-619 2/4。AUDB-52・HOST-11）。
-/// 書き方だけの確認で、途中失敗の注入は 3/4。参照実装での合格で、組込み先の合格に数えず確定にしない（ACPT-7）。
+/// 書き方だけの確認で、途中失敗の注入は `auth_code_contract_pg.rs`・`auth_code_injection_pg.rs`（3/4）。参照実装での合格で、組込み先の合格に数えず確定にしない（ACPT-7）。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn exchange_writes_its_change_records_in_the_same_operation() {
