@@ -36,7 +36,7 @@ tools:
 ## 遵守する規約
 
 - `../../rules/makefile.md` — Makefile は薄い入口、処理は `scripts/`
-- `../../rules/git-hooks.md` — hooks の時間予算・fail-closed・CI との役割分担
+- `../../rules/git-hooks.md` — hooks の時間予算・fail-closed・CI との役割分担（fail-closed などフックスクリプトの書き方は `../../rules/git-hooks-scripts.md`）
 - `../../rules/github-actions.md` — runner 方針・発火条件・ジョブ追加時に `ci-complete` の `needs` へ足す
 - `../../rules/dependency-policy.md` — `deny.toml` の中身・依存監査の実行条件・例外の扱い
 - `../../rules/rust-build-profile.md` — `[profile]` と CI キャッシュのキー
