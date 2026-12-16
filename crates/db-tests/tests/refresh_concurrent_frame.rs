@@ -7,8 +7,9 @@ use fandhe_auth_core::db_contract::{
     TokenStore,
 };
 use fandhe_auth_db_tests::contract::token::concurrent::{
-    ConcurrentPresentConfig, DEFAULT_TRIALS, Parallelism, check_relogin_required,
-    check_revocation_records, present_all, present_and_judge_all, present_once, trial_jtis,
+    ConcurrentPresentConfig, DEFAULT_TRIALS, Parallelism, TimingDistribution,
+    check_relogin_required, check_revocation_records, present_all, present_and_judge_all,
+    present_and_judge_all_timed, present_once, present_once_timed, trial_jtis,
 };
 use fandhe_auth_db_tests::contract::token::{
     RefreshReuseEffects, RefreshReuseReadBack, RefreshSeed,
@@ -416,4 +417,150 @@ fn relogin_check_detects_missing_storage_and_remaining_active() {
     block_on(present_once(&fake, &c, 0)).expect("once");
     let e = block_on(check_relogin_required(&fake, &c, 0)).expect_err("active");
     assert!(e.contains("active refresh remains"), "{e}");
+}
+
+/// 同期の遅延を入れる包み（計時の範囲の自己試験。実測の閾値ではない）。
+struct Slow {
+    inner: Fake,
+    seed_delay: std::time::Duration,
+    rotate_delay: std::time::Duration,
+}
+
+impl RefreshSeed for Slow {
+    fn seed_refresh(
+        &self,
+        first: &NewRefresh,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::thread::sleep(self.seed_delay);
+        self.inner.seed_refresh(first)
+    }
+}
+
+impl TokenStore for Slow {
+    fn revoke_refresh_lineage(
+        &self,
+        r: Recorded<fandhe_auth_core::db_contract::RefreshLineageRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.revoke_refresh_lineage(r)
+    }
+    async fn rotate_refresh(
+        &self,
+        rotation: Recorded<RefreshRotation>,
+    ) -> Result<RefreshRotationOutcome, StoreError> {
+        // 遅延は future の poll の中で入れる（計時の区間の内側）。
+        std::thread::sleep(self.rotate_delay);
+        self.inner.rotate_refresh(rotation).await
+    }
+}
+
+impl RefreshReuseReadBack for Slow {
+    fn count_refresh_effects(
+        &self,
+        jtis: &[RefreshJti],
+        now_ms: i64,
+    ) -> impl Future<Output = Result<RefreshReuseEffects, StoreError>> + Send {
+        self.inner.count_refresh_effects(jtis, now_ms)
+    }
+}
+
+#[test]
+fn distribution_uses_nearest_rank() {
+    let hundred: Vec<u64> = (1..=100).rev().collect();
+    let d = TimingDistribution::from_nanos(&hundred).expect("samples");
+    assert_eq!((d.count(), d.min(), d.max()), (100, 1, 100));
+    assert_eq!((d.p50(), d.p95(), d.p99()), (50, 95, 99));
+    let ten: Vec<u64> = (1..=10).collect();
+    let d = TimingDistribution::from_nanos(&ten).expect("samples");
+    assert_eq!((d.p95(), d.p99()), (10, 10));
+    assert!(TimingDistribution::from_nanos(&[]).is_none());
+    let one = TimingDistribution::from_nanos(&[7]).expect("one");
+    assert_eq!((one.p50(), one.p95(), one.p99(), one.max()), (7, 7, 7, 7));
+    let dup = TimingDistribution::from_nanos(&[9, 3, 3, 9]).expect("dup");
+    assert_eq!((dup.min(), dup.max(), dup.p50()), (3, 9, 3));
+}
+
+#[test]
+fn max_over_min_is_integer_milli_and_never_divides_by_zero() {
+    let d = TimingDistribution::from_nanos(&[5, 2]).expect("samples");
+    assert_eq!(d.max_over_min_milli(), Some(2500));
+    let zero = TimingDistribution::from_nanos(&[0, 5]).expect("samples");
+    assert_eq!(zero.max_over_min_milli(), None);
+    let big = TimingDistribution::from_nanos(&[1, u64::MAX]).expect("samples");
+    assert_eq!(big.max_over_min_milli(), Some(u64::MAX));
+}
+
+#[test]
+fn timed_run_records_one_sample_per_trial_and_hides_values() {
+    let fake = Fake::new(Mode::Normal);
+    let report = block_on(present_and_judge_all_timed(
+        &fake,
+        ConcurrentPresentConfig::new(Parallelism::SixtyFour),
+    ))
+    .expect("timed run");
+    assert_eq!(report.trial_nanos().len(), DEFAULT_TRIALS as usize);
+    assert!(report.report().verdict().is_ok());
+    assert_eq!(report.distribution().count(), DEFAULT_TRIALS as usize);
+    let line = report.summary_line();
+    assert!(line.contains("parallel=64 trials=100 contract_scale=true"));
+    assert!(line.contains("interval=present_window"));
+    assert!(line.ends_with("class=measured"));
+    for hidden in ["cc00", "cd00", "CC", "CD"] {
+        assert!(!line.contains(hidden), "{hidden}");
+    }
+    assert!(report.trial_line(99).is_some());
+    assert!(report.trial_line(100).is_none());
+}
+
+#[test]
+fn below_contract_scale_is_marked_in_the_summary() {
+    let fake = Fake::new(Mode::Normal);
+    let report =
+        block_on(present_and_judge_all_timed(&fake, cfg(Parallelism::Two, 5))).expect("timed run");
+    assert_eq!(report.trial_nanos().len(), 5);
+    assert!(
+        report
+            .summary_line()
+            .contains("trials=5 contract_scale=false")
+    );
+}
+
+#[test]
+fn failed_judgement_returns_no_distribution() {
+    for mode in [
+        Mode::AllWin,
+        Mode::LoserRejected,
+        Mode::RotateRetryable,
+        Mode::ReuseWithoutRevoke,
+    ] {
+        let fake = Fake::new(mode);
+        let r = block_on(present_and_judge_all_timed(&fake, cfg(Parallelism::Two, 3)));
+        assert!(r.is_err());
+    }
+}
+
+#[test]
+fn timed_tally_matches_untimed() {
+    let a = Fake::new(Mode::Normal);
+    let b = Fake::new(Mode::Normal);
+    let c = cfg(Parallelism::Two, 1);
+    let plain = block_on(present_once(&a, &c, 0)).expect("plain");
+    let (timed, _) = block_on(present_once_timed(&b, &c, 0)).expect("timed");
+    assert_eq!(plain, timed);
+}
+
+#[test]
+fn window_covers_the_rotations_but_not_the_seed() {
+    use std::time::Duration;
+    let rotate = Duration::from_millis(2);
+    let slow = Slow {
+        inner: Fake::new(Mode::Normal),
+        seed_delay: Duration::from_millis(300),
+        rotate_delay: rotate,
+    };
+    let config = cfg(Parallelism::Two, 1);
+    let report = block_on(present_and_judge_all_timed(&slow, config)).expect("timed run");
+    let ns = report.trial_nanos()[0];
+    // 2 本の回転が同期の遅延を持つので、区間はその合計以上。seed の遅延は入らない。
+    assert!(ns >= 2 * rotate.as_nanos() as u64, "{ns}");
+    assert!(ns < Duration::from_millis(300).as_nanos() as u64, "{ns}");
 }
