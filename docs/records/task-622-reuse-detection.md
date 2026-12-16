@@ -167,3 +167,36 @@ refresh の再利用の検知（`TokenStore::rotate_refresh` の再利用の分�
 ### 6/6 への申し送り
 
 契約テスト一式、`AGCR-31`・`AGCR-35`・`AGCR-37` への対応づけ、失効の理由の欄。
+
+## 6/6 の実装（契約テストを一式で流す）
+
+`AUDB-55`・`AGCR-31`・`AGCR-35`・`AGCR-37` は検討中のままで、参照実装の合格は組込み先の合格にも確定にも数えない（ACPT-7）。
+
+### 一式
+
+- 表: `token::agent_reuse::agent_reuse_cases`（5 ケース）と `token::agent_reuse::injection::agent_reuse_injection_cases`（1 ケース）。計 6 ケース。
+- 欠けを防ぐ試験: `contract_domains.rs` の `audb_55_suite_is_complete_and_ids_are_unique`。6 つの ID がそろい、重複が 0 であることを見る（`AUDB-6`）。
+- PG 参照実装の実行: `token_contract_pg` の `rotation_contract_cases_pass` が token 領域の表を一式で流す。ほかに `token_pg`・`agent_lock_order_pg`・`agent_reuse_window_pg` が PG 固有の確認を持つ。
+
+### 対応づけ（試験の意図の対応で、期待の充足の判定ではない。判定は人が行う）
+
+| ケース | AGCR-31（検知と、系列・登録・通知を 1 つの単位で） | AGCR-35（失効のドメイン規則と所有者の検査） | AGCR-37（失効・系列・通知を 1 トランザクションで） |
+| --- | --- | --- | --- |
+| `reuse-registration` | 対応 | 登録の失効側は対象外 | 対応 |
+| `reuse-sibling-lineage` | 対応 | - | 対応（系列側） |
+| `reuse-idempotent` | 対応（2 回目で通知が増えない） | - | - |
+| `reuse-unowned` | - | 対応（持ち主の無い系列がほかに触れない） | - |
+| `reuse-lineage-only-revoked` | 補助（系列だけ失効の状態の fail-closed） | - | - |
+| `reuse-injection` | 対応 | - | 対応（9 点・各 100 回で部分状態 0 件） |
+
+- 登録の失効単独の規則・原子性は `AUDB-47` 系・`AUDB-62` が持ち、本タスクの対象外。
+
+### 実行の証拠（手元の新規の実行）
+
+- `cargo test -p fandhe-auth-db-tests --locked --test contract_domains audb_55`: 1 passed。
+- `cargo test -p fandhe-auth-adapter-pg --locked --test token_contract_pg --test token_pg --test agent_lock_order_pg --test agent_reuse_window_pg -- --ignored`（Docker）: `agent_lock_order_pg` 4・`agent_reuse_window_pg` 2・`token_contract_pg` 1・`token_pg` 4 が passed、failed 0。
+
+### 未充足・未検証
+
+- 未充足: `AGCR-31` の登録の失効の理由 `refresh_reuse`。理由の欄が無く、値の決定は人。
+- 未検証: 窓の中の交換が系列の失効を確かめれば窓が閉じるか（交換は `TASK-701`）、commit 時刻による窓の測定、組込み先の実装での確認、`make it-db` の CI への搭載（`TASK-6`）、`make it-db` 全体（TASK-622 の外の既存の失敗の有無）、このタスクでの変異の再確認（4/6 で実施済み）。
