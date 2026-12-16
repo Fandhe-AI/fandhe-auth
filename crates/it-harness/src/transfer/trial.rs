@@ -225,7 +225,7 @@ impl TransferTrialReport {
         }
         let _ = writeln!(
             s,
-            "note: reference-implementation values for the given conditions; not a requirement value and not a mode decision (ACPT-7); the mode is decided in TASK-29"
+            "note: reference-implementation values for the given conditions; not a requirement value and not a mode decision (ACPT-7); the mode is decided in TASK-29; lag starts after the post-commit position lookup, so it excludes that time and can read small (AAUD-11)"
         );
         Ok(s)
     }
