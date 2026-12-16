@@ -212,3 +212,27 @@ enum TransferMode {
 ### 6/8 以降への申し送り
 
 - 6/8: `LagTicket`・`MaxLag::get()` で `t_transferred - t_commit` と上限の超過の件数を測る（時刻の注入もそこ）。7/8: 復元で失う件数。8/8: `respond` で 2 方式を切り替えた試験の実行と `TASK-29` への受け渡し、PG での試験。
+
+## 6/8（#1611）遅れの計測点
+
+名前・形・キー名・置き場はすべて仮称で、人が確認する。この記録は規則 1 の確認の記録に当たらない。`AAUD-11` は検討中のままで、試験専用の参照実装での合格は確定に数えない（`ACPT-7`・`CG-2`）。方式と遅れの上限の値は選ばない（`TASK-29`）。以下は Claude の案で、判定ではない。
+
+### 置き場と要旨
+
+- `crates/it-harness/src/transfer/lag.rs`: 保存先の口を包む装飾 `MeteredSink`（`note_commit` で commit の時刻、`append` が `Ok` のときだけ最初の到達の時刻を押す）と、集計 `LagReport`。std だけで依存を足さない。更新・削除・切り詰めの口は足さない（`AAUD-11`）。
+- 時計は `LagClock` で注入する（試験は偽の時計）。環境変数・設定・feature の切り替えは作らない（`DPOL-30`〜`32`）。上限は `limit_for(&TransferMode)` で取り出し、(i) は上限なし（分布は測る）。
+- 出力（1/8 の RPO の例外の様式の「計測点の出力の名前」用。形式 `fandhe-auth-it-transfer-lag/1`）: `transfer_lag_{committed,transferred,pending,unmatched_arrivals,clock_reversed}`・`transfer_lag_{min,p50,p95,p99,max}_ns`・`transfer_lag_over_limit`・`transfer_lag_pending_over_limit`。値が無いときも同じキーを `none` で出す。百分位は最近順位法（補間なし）。ファイルへの書き出しは 8/8。
+- 未到達のまま上限を超えた件数（`pending_over_limit`）も数え、届かない記録で遅れを過小に見せない。時計の逆転は飽和で 0 にせず `clock_reversed` に数える。出力・`Debug`・誤りは件数と時間だけで、位置・中身・RPO の例外のラベルを出さない（`SECR-23`・`AAUD-30`）。
+- 読み（仮）: 5/8 の「上限の強制は 6/8」は、1/8 の「超過は計測点で件数として数える」に合わせ、数えるだけで発行を止めない・拒まない読みにした。止める振る舞いは方式の決定（`TASK-29`）の後。
+
+### 受け入れ条件と試験
+
+- 「転送の遅れが記録される」: `crates/it-harness/tests/transfer_lag.rs`（`aaud11_lag_*`）。`cargo test -p fandhe-auth-it-harness --locked --test transfer_lag`。件数・時間は試験の条件で要件の値ではない。
+
+### 未決（決める人は利用者。この段では決めない）
+
+- 1/8〜5/8 の未決（この repo で転送をどこまで作るか・`TASK-480` の未決 (c)・例外の記録の置き場・方式と上限〔`TASK-29`〕）をそのまま引き継ぐ。上の名前・キー名・形式・「数えるだけ」の読みも仮。
+
+### 7/8 以降への申し送り
+
+- 7/8: 復元の前の転送で失う件数。8/8: 出力の書き出し、PG の転送元での commit の位置の取得と組み合わせた計測、試験の実行と `TASK-29` への受け渡し。
