@@ -16,8 +16,9 @@ use fandhe_auth_adapter_pg::{
 use fandhe_auth_core::db_contract::{Rejection, StoreError};
 use fandhe_auth_db_tests::contract::consume_once::{ConsumeAttempt, classify_state};
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
+use fandhe_auth_secret::SecretString;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
-use sqlx::{AssertSqlSafe, Connection, PgConnection, PgPool};
+use sqlx::{Connection, PgConnection, PgPool};
 
 mod common;
 
@@ -66,15 +67,6 @@ fn reject() -> AttemptError {
 }
 
 async fn consume_body(c: &mut PgConnection, id: &[u8]) -> Result<(), AttemptError> {
-    let consumed: bool =
-        sqlx::query_scalar("SELECT consumed FROM webauthn_states WHERE state_id = $1")
-            .bind(id)
-            .fetch_one(&mut *c)
-            .await
-            .map_err(|e| cls(&e))?;
-    if consumed {
-        return Err(reject());
-    }
     let r: Option<i32> = sqlx::query_scalar(concat!(
         "UPDATE webauthn_states SET consumed = TRUE ",
         "WHERE state_id = $1 AND consumed = FALSE RETURNING 1"
@@ -84,6 +76,33 @@ async fn consume_body(c: &mut PgConnection, id: &[u8]) -> Result<(), AttemptErro
     .await
     .map_err(|e| cls(&e))?;
     r.map(|_| ()).ok_or_else(reject)
+}
+
+const CREATE_ROLE_SQL: &str = "DO $$ BEGIN \
+    EXECUTE format('CREATE ROLE %I LOGIN NOSUPERUSER CONNECTION LIMIT 1 PASSWORD %L', \
+        current_setting('rc.role'), current_setting('rc.pw')); \
+    EXECUTE format('GRANT SELECT, UPDATE ON webauthn_states TO %I', current_setting('rc.role')); \
+    END $$";
+
+const DROP_ROLE_SQL: &str = "DO $$ BEGIN \
+    EXECUTE format('REVOKE ALL ON webauthn_states FROM %I', current_setting('rc.role')); \
+    EXECUTE format('DROP ROLE %I', current_setting('rc.role')); \
+    END $$";
+
+async fn set_role_params(c: &mut PgConnection, role: &str, pw: &str) {
+    sqlx::query("SELECT set_config('rc.role', $1, false), set_config('rc.pw', $2, false)")
+        .bind(role)
+        .bind(pw)
+        .execute(&mut *c)
+        .await
+        .expect("set_config");
+}
+
+async fn clear_role_params(c: &mut PgConnection) {
+    sqlx::query("SELECT set_config('rc.role', '', false), set_config('rc.pw', '', false)")
+        .execute(&mut *c)
+        .await
+        .expect("clear_config");
 }
 
 async fn insert_state(pool: &PgPool, id: &[u8]) {
@@ -302,22 +321,17 @@ async fn audb31_audb32_connection_limit_reconnect_injection() {
         .expect("connect");
     install_webauthn_state_schema(&pool).await.expect("schema");
 
-    // 16 進の文字だけなので、DDL への埋め込みで注入は起きない。値は実行のたびに作る。
+    // ロール名とパスワードは SQL に埋め込まず、set_config の束縛で渡して静的な DO ブロックが
+    // format の %I・%L で組み立てる（AUDB-43）。値は実行のたびに作る。
     let role = format!("rc_{}", &common::rand_secret()[..16]);
-    let pw = common::rand_secret();
-    sqlx::query(AssertSqlSafe(format!(
-        "CREATE ROLE {role} LOGIN NOSUPERUSER CONNECTION LIMIT 1 PASSWORD '{pw}'"
-    )))
-    .execute(&pool)
-    .await
-    .expect("role");
-    sqlx::query(AssertSqlSafe(format!(
-        "GRANT SELECT, UPDATE ON webauthn_states TO {role}"
-    )))
-    .execute(&pool)
-    .await
-    .expect("grant");
-    let lim = base.username(&role).password(&pw);
+    let pw = SecretString::new(common::rand_secret());
+    let mut admin = pool.acquire().await.expect("acquire");
+    set_role_params(&mut admin, &role, pw.expose()).await;
+    sqlx::query(CREATE_ROLE_SQL)
+        .execute(&mut *admin)
+        .await
+        .expect("role");
+    let lim = base.username(&role).password(pw.expose());
 
     for round in 0..ROUNDS {
         r1(&pool, &lim, round).await;
@@ -327,15 +341,10 @@ async fn audb31_audb32_connection_limit_reconnect_injection() {
 
     // ロールの接続が全て終わるのを待ってから消す。
     let _ = open_holder(&lim).await.close().await;
-    sqlx::query(AssertSqlSafe(format!(
-        "REVOKE ALL ON webauthn_states FROM {role}"
-    )))
-    .execute(&pool)
-    .await
-    .expect("revoke");
-    sqlx::query(AssertSqlSafe(format!("DROP ROLE {role}")))
-        .execute(&pool)
+    sqlx::query(DROP_ROLE_SQL)
+        .execute(&mut *admin)
         .await
         .expect("drop role");
+    clear_role_params(&mut admin).await;
     drop(running);
 }
