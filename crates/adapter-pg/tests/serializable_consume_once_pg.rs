@@ -27,10 +27,11 @@ use fandhe_auth_core::db_contract::{
     InvitationStore, IssuedTokenSet, NewAuthCode, NewDeviceRequest, NewRefresh,
     PresentedInvitation, PresentedRecoveryCode, PresentedRefresh, PrincipalId, Recorded,
     RecoveryCodeId, RecoveryCodeReissue, RecoveryCodeRevocation, RecoveryCodeStore, RefreshJti,
-    RefreshRotation, RefreshRotationOutcome, SessionId, StoreError, TokenStore, WebauthnState,
-    WebauthnStateId, WebauthnStatePayload, WebauthnStateStore,
+    RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome, RegistrationBinding,
+    SessionId, StoreError, TokenStore, WebauthnState, WebauthnStateId, WebauthnStatePayload,
+    WebauthnStateStore,
 };
-use fandhe_auth_db_tests::contract::auth_code::{binding_for, test_grant};
+use fandhe_auth_db_tests::contract::auth_code::{binding_for, recorded_issued, test_grant};
 use fandhe_auth_db_tests::contract::consume_once::{
     AttemptOp, CONNECTIONS_PER_PROCESS, ConsumeAttempt, ConsumeOnceTarget, PROCESSES,
     classify_auth_code, classify_refresh, classify_state, judge_exactly_one, race_consume_attempts,
@@ -254,6 +255,8 @@ fn redemption(sd: &str, g: usize) -> Option<Recorded<InvitationRedemption>> {
             invitation(sd)?,
             PrincipalId::new(d16(sd, "principal", g))?,
             CredentialId::new(d16(sd, "credential", g))?,
+            WebauthnStateId::new(d16(sd, "state", g))?,
+            RegistrationBinding::new(dsecret(sd, "binding", g))?,
         ),
         ChangeKind::PrincipalCreation,
     ))
@@ -384,7 +387,7 @@ async fn run_attempt(
             let r = retry!(
                 dist,
                 label,
-                store.exchange_auth_code(&v, &binding, NOW, &set)
+                store.exchange_auth_code(&v, &binding, NOW, recorded_issued(&set))
             )
             .await;
             classify_auth_code(&r, &want)
@@ -485,6 +488,13 @@ impl TokenStore for RefreshStore {
         rotation: Recorded<RefreshRotation>,
     ) -> Result<RefreshRotationOutcome, StoreError> {
         self.inner.rotate_refresh(rotation).await
+    }
+
+    async fn revoke_refresh_lineage(
+        &self,
+        revocation: Recorded<RefreshLineageRevocation>,
+    ) -> Result<(), StoreError> {
+        self.inner.revoke_refresh_lineage(revocation).await
     }
 }
 
