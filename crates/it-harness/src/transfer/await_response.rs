@@ -10,7 +10,7 @@
 use std::fmt;
 use std::time::{Duration, Instant};
 
-use super::mode::TransferMode;
+use super::mode::{AwaitPolicy, TransferMode};
 use super::pump::{TransferErrorKind, transfer_pass};
 use super::{
     AppendOnlySink, AppendOnlySinkError, TransferSeq, TransferSource, TransferSourceError,
@@ -69,6 +69,8 @@ pub enum AwaitErrorKind {
     Transfer(TransferErrorKind),
     /// 一時的な誤りのまま、または追いつかないまま上限を超えた。最後の一時的な誤りがあれば持つ。
     TimedOut(Option<TransferErrorKind>),
+    /// 待たない方式を待つ関数へ渡した（呼び出し側の誤り。成功を返さない）。
+    ModeMismatch,
 }
 
 /// 待ちの誤り。成功の値は返さない。
@@ -85,6 +87,7 @@ impl fmt::Display for AwaitError {
         f.write_str(match self.kind {
             AwaitErrorKind::Transfer(_) => "await stopped: permanent transfer error",
             AwaitErrorKind::TimedOut(_) => "await stopped: wait limit exceeded",
+            AwaitErrorKind::ModeMismatch => "await stopped: transfer mode does not await",
         })
     }
 }
@@ -113,6 +116,110 @@ fn reached(sink: &dyn AppendOnlySink, target: TransferSeq) -> Result<bool, Trans
         .map_err(TransferErrorKind::Sink)
 }
 
+/// 方式 (i) の本体。保存先が `target` に届いてから `issued` を返す。
+pub fn await_before_response<T>(
+    policy: &AwaitPolicy,
+    issued: T,
+    target: TransferSeq,
+    src: &mut dyn TransferSource,
+    sink: &mut dyn AppendOnlySink,
+    clock: &mut dyn WaitClock,
+) -> Result<(T, AwaitStats), AwaitError> {
+    let mut stats = AwaitStats::default();
+    let mut last_transient: Option<TransferErrorKind> = None;
+    loop {
+        // 再試行の前に期限を確認する（待機後に上限へ達していたら試し直さない）。
+        if stats.attempts > 0 {
+            stats.elapsed = clock.elapsed();
+            if stats.elapsed >= policy.wait_limit().get() {
+                return Err(AwaitError {
+                    kind: AwaitErrorKind::TimedOut(last_transient),
+                    stats,
+                });
+            }
+        }
+        // 保存先が読めない（Unavailable）間は未到達として扱い、転送を試みる。
+        match reached(&*sink, target) {
+            Ok(true) => {
+                stats.elapsed = clock.elapsed();
+                // 到達確認中に上限を超えたときも成功を返さない（fail-closed）。
+                if stats.elapsed > policy.wait_limit().get() {
+                    return Err(AwaitError {
+                        kind: AwaitErrorKind::TimedOut(last_transient),
+                        stats,
+                    });
+                }
+                return Ok((issued, stats));
+            }
+            Ok(false) => {}
+            Err(kind) => {
+                if !is_transient(kind) {
+                    stats.elapsed = clock.elapsed();
+                    return Err(AwaitError {
+                        kind: AwaitErrorKind::Transfer(kind),
+                        stats,
+                    });
+                }
+                last_transient = Some(kind);
+            }
+        }
+        stats.attempts = stats.attempts.saturating_add(1);
+        match transfer_pass(
+            src,
+            sink,
+            policy.batch_limit(),
+            policy.max_batches_per_attempt(),
+        ) {
+            Ok(p) => stats.appended = stats.appended.saturating_add(p.appended),
+            Err(e) => {
+                stats.appended = stats.appended.saturating_add(e.progress.appended);
+                if !is_transient(e.kind) {
+                    stats.elapsed = clock.elapsed();
+                    return Err(AwaitError {
+                        kind: AwaitErrorKind::Transfer(e.kind),
+                        stats,
+                    });
+                }
+                last_transient = Some(e.kind);
+            }
+        }
+        let after = reached(&*sink, target);
+        stats.elapsed = clock.elapsed();
+        match after {
+            // 上限を超えてから届いたときは成功を返さない（fail-closed）。
+            Ok(true) if stats.elapsed <= policy.wait_limit().get() => {
+                return Ok((issued, stats));
+            }
+            Ok(true) => {
+                return Err(AwaitError {
+                    kind: AwaitErrorKind::TimedOut(last_transient),
+                    stats,
+                });
+            }
+            Ok(false) => {}
+            Err(kind) => {
+                if !is_transient(kind) {
+                    return Err(AwaitError {
+                        kind: AwaitErrorKind::Transfer(kind),
+                        stats,
+                    });
+                }
+                last_transient = Some(kind);
+            }
+        }
+        if stats.elapsed >= policy.wait_limit().get() {
+            return Err(AwaitError {
+                kind: AwaitErrorKind::TimedOut(last_transient),
+                stats,
+            });
+        }
+        // 待機は残り時間を超えない。
+        let remaining = policy.wait_limit().get().saturating_sub(stats.elapsed);
+        clock.pause(policy.poll_interval().min(remaining));
+        stats.pauses = stats.pauses.saturating_add(1);
+    }
+}
+
 /// 方式に従い、保存先が `target` に届いてから `issued` を返す。
 ///
 /// - 成功の条件は「保存先の最大の位置 >= `target`」で、`caught_up` は使わない。転送元は地平より新しい
@@ -131,99 +238,11 @@ pub fn respond_after_transfer<T>(
 ) -> Result<(T, AwaitStats), AwaitError> {
     match mode {
         TransferMode::AwaitBeforeResponse(policy) => {
-            let mut stats = AwaitStats::default();
-            let mut last_transient: Option<TransferErrorKind> = None;
-            loop {
-                // 再試行の前に期限を確認する（待機後に上限へ達していたら試し直さない）。
-                if stats.attempts > 0 {
-                    stats.elapsed = clock.elapsed();
-                    if stats.elapsed >= policy.wait_limit().get() {
-                        return Err(AwaitError {
-                            kind: AwaitErrorKind::TimedOut(last_transient),
-                            stats,
-                        });
-                    }
-                }
-                // 保存先が読めない（Unavailable）間は未到達として扱い、転送を試みる。
-                match reached(&*sink, target) {
-                    Ok(true) => {
-                        stats.elapsed = clock.elapsed();
-                        // 到達確認中に上限を超えたときも成功を返さない（fail-closed）。
-                        if stats.elapsed > policy.wait_limit().get() {
-                            return Err(AwaitError {
-                                kind: AwaitErrorKind::TimedOut(last_transient),
-                                stats,
-                            });
-                        }
-                        return Ok((issued, stats));
-                    }
-                    Ok(false) => {}
-                    Err(kind) => {
-                        if !is_transient(kind) {
-                            stats.elapsed = clock.elapsed();
-                            return Err(AwaitError {
-                                kind: AwaitErrorKind::Transfer(kind),
-                                stats,
-                            });
-                        }
-                        last_transient = Some(kind);
-                    }
-                }
-                stats.attempts = stats.attempts.saturating_add(1);
-                match transfer_pass(
-                    src,
-                    sink,
-                    policy.batch_limit(),
-                    policy.max_batches_per_attempt(),
-                ) {
-                    Ok(p) => stats.appended = stats.appended.saturating_add(p.appended),
-                    Err(e) => {
-                        stats.appended = stats.appended.saturating_add(e.progress.appended);
-                        if !is_transient(e.kind) {
-                            stats.elapsed = clock.elapsed();
-                            return Err(AwaitError {
-                                kind: AwaitErrorKind::Transfer(e.kind),
-                                stats,
-                            });
-                        }
-                        last_transient = Some(e.kind);
-                    }
-                }
-                let after = reached(&*sink, target);
-                stats.elapsed = clock.elapsed();
-                match after {
-                    // 上限を超えてから届いたときは成功を返さない（fail-closed）。
-                    Ok(true) if stats.elapsed <= policy.wait_limit().get() => {
-                        return Ok((issued, stats));
-                    }
-                    Ok(true) => {
-                        return Err(AwaitError {
-                            kind: AwaitErrorKind::TimedOut(last_transient),
-                            stats,
-                        });
-                    }
-                    Ok(false) => {}
-                    Err(kind) => {
-                        if !is_transient(kind) {
-                            return Err(AwaitError {
-                                kind: AwaitErrorKind::Transfer(kind),
-                                stats,
-                            });
-                        }
-                        last_transient = Some(kind);
-                    }
-                }
-                if stats.elapsed >= policy.wait_limit().get() {
-                    return Err(AwaitError {
-                        kind: AwaitErrorKind::TimedOut(last_transient),
-                        stats,
-                    });
-                }
-                // 待機は残り時間を超えない。
-                let remaining = policy.wait_limit().get().saturating_sub(stats.elapsed);
-                clock.pause(policy.poll_interval().min(remaining));
-                stats.pauses = stats.pauses.saturating_add(1);
-            }
+            await_before_response(policy, issued, target, src, sink, clock)
         }
+        TransferMode::BoundedLag(_) => Err(AwaitError {
+            kind: AwaitErrorKind::ModeMismatch,
+            stats: AwaitStats::default(),
+        }),
     }
 }
