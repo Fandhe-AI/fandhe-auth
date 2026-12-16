@@ -162,7 +162,7 @@ Claude の読み・案で、決定ではない。`exchange_auth_code` の契約�
 | `injection::injection_cases()` | 2 | `ADB-3/AUDB-52/success-path`・`ADB-3/AUDB-52/replay-path` |
 
 - PostgreSQL 参照実装: `auth_code_issuance_suite_passes_on_postgres`（`auth_code_contract_pg.rs`。`#[ignore]`・Docker）が 5 表・10 ケースを表ごとに新しい DB へ流し、ID ごとの件数（`ADB-3` は 5）・実行 10 件・不合格 0 を照らす。
-- 偽の実装: `auth_code_injection_fake.rs` の一式の入口は、注入の 2 ケース（`injection_cases`）だけを流す。この偽は交換に渡す記録の種別を見ないなど、他の 3 表を流す作りではない。他の 3 表は専用の偽の試験（`auth_code_concurrent.rs`・`auth_code_session_validity.rs`・`auth_code_client_mismatch.rs`・`auth_code_grant_reflection.rs`）が持つ。壊した偽で不合格の ID が出ることも確かめる。
+- 偽の実装: `auth_code_injection_fake.rs` の一式の入口は、注入の 2 ケース（`injection_cases`）だけを流す。この偽は交換に渡す記録の種別を見ないなど、他の 4 表を流す作りではない。他の 4 表は専用の偽の試験（`auth_code_concurrent.rs`・`auth_code_session_validity.rs`・`auth_code_client_mismatch.rs`・`auth_code_grant_reflection.rs`）が持つ。壊した偽で不合格の ID が出ることも確かめる。
 
 ### 実行（この変更の作業時点の実測。合否の判定ではない）
 
