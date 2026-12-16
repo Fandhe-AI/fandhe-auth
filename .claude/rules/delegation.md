@@ -51,15 +51,7 @@ haiku は判断を伴わない処理に限り、セキュリティの合否判�
 | 依存の監査結果の集計・照合（`cargo deny`・`cargo audit`・依存ツリー） | `dependency-auditor` | haiku |
 | コードベースの横断検索（ファイル・シンボルの所在） | `Explore`（組み込み） | 既定 |
 
-呼び出し例:
-
-```
-subagent_type: spec-researcher
-prompt: |
-  目的: Cookie の属性要求を確認する
-  入力: docs/spec/04-behavior/ の SESS-1・CSRF-49・CSRF-50
-  出力: ID ごとの要求・ステータス（確定/検討中）・確定の範囲を一覧で返す。本文は写さず ID で引く
-```
+- 呼び出し例は `docs/rules/delegation/call-example.md`
 
 ## 並列化
 
