@@ -5,6 +5,8 @@
 pub mod issuance_same_tx;
 #[cfg(unix)]
 pub mod issuance_stop;
+#[cfg(unix)]
+pub mod issuance_stop_run;
 pub mod refresh;
 
 use std::collections::hash_map::RandomState;
