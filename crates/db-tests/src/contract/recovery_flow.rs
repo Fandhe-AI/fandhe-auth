@@ -243,7 +243,7 @@ impl RecoveryFlowFixture {
     fn plan(&self) -> Option<RecoverySeedPlan> {
         Some(RecoverySeedPlan {
             principal: self.principal()?,
-            credentials: (0..2u8)
+            credentials: (0..OLD_CREDENTIALS as u8)
                 .map(|n| CredentialId::new(self.id(2, n)))
                 .collect::<Option<_>>()?,
             codes: (0..OLD_CODES)
