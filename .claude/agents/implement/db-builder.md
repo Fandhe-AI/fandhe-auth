@@ -55,7 +55,7 @@ tools:
 - 時刻は引数で渡し、DB の現在時刻関数を使わない（AUDB-16）。列の型の規約（UTC ミリ秒整数）は AUDB-36 のうち往復試験の部分が移管される。原文で本体に残る範囲を確かめる
 - 成否不明は「失敗（成否不明）」で返し、再試行の分類と上限を守る（AUDB-5・AUDB-28・AUDB-29・AUDB-30・AUDB-33。AUDB-31・AUDB-32・AUDB-34 は移管）
 - 契約テストを通すために期待・安全条件を緩めない（AUDB-6）。変異で契約テストが落ちることを確かめる（AUDB-4）
-- 本体の crate は SQL を書かない。参照実装（TASK-5 等）に書くときは `$n` のパラメータだけにし、値を SQL 文字列に埋め込まない（`db-layer.md`・`security.md` の A03。AUDB-43・AUDB-63 は移管）
+- 本体の crate は SQL を書かない。参照実装（TASK-5 等）に書くときは `$n` のパラメータだけにし、値を SQL 文字列に埋め込まない（`db-layer.md`・`security.md` の A03〔詳細の移動先: `docs/rules/security/owasp-csrf.md`〕。AUDB-43・AUDB-63 は移管）
 - 変異のスイッチは既定無効の feature か別 crate、環境変数だけで有効にしない（DPOL-31）
 
 ## 手順
@@ -65,28 +65,7 @@ tools:
 依頼に対応する AUDB の ID（移管された ID はその旨を併記）と、その操作を使う振る舞い（SESS・THRT 等）を引く。既存の trait を Read する。
 組込み先の担当の crate・migration の作業が依頼に含まれていたら、作らずに呼び出し元へ返して利用者に確かめる。
 
-### Step 2: 契約 → 契約テストの構成の順に変える
-
-1. 契約 trait に操作を足す（意味・前提・誤りをドキュメンテーションコメントに書く）
-2. `db-tests` の構成（契約の操作だけを呼ぶ形。実装を差し替えられる形）を整える
-3. 契約テストのケースが無い操作は、test-writer への依頼事項として報告に挙げる
-4. 実装（PostgreSQL 等）・migration が要る事柄は、組込み先の担当として報告に挙げる
-
-### Step 3: 検証する
-
-コマンドは 1 つずつ実行する。cargo の入口と lint の設定、開発 DB の立て方は未定（TASK-3・TASK-5。TASK-5 は契約テスト用 PostgreSQL の Docker 構成まで）のため、決まるまでは次を使う。
-
-```bash
-make check
-```
-
-```bash
-cargo build --workspace --locked
-```
-
-```bash
-cargo test -p fandhe-auth-db-tests --locked
-```
+Step 2（契約 → 契約テストの構成の順の変更）と Step 3（検証コマンド）は `docs/agents/db-builder/step2-step3-procedure.md` を読む
 
 PostgreSQL が使えない環境では DB を要する試験を未実施として報告し、合否を推測で書かない。
 

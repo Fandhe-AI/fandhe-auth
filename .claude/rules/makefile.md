@@ -5,7 +5,7 @@ paths:
 description: >
   Makefile・scripts/ を編集する際の方針。Makefile は scripts/*.sh を 1 行で呼ぶだけの薄い入口とし、
   処理の定義は scripts/ にのみ置く。ターゲット追加・改名・削除の手順、各ターゲットの契約、
-  新規スクリプトの規約を規定する。scripts/hooks/** の書き方は git-hooks.md の担当。
+  新規スクリプトの規約を規定する。scripts/hooks/** の書き方は git-hooks-scripts.md の担当。
 ---
 
 # Makefile・scripts 編集ルール
@@ -16,7 +16,7 @@ description: >
 共有する。入口は複数でも処理の定義は `scripts/` の 1 か所に置き、Makefile・CI・hooks で二重定義しない。
 一般的な設計指針は make スキル（`.claude/skills/make/SKILL.md`、特に `references/architecture/command-contracts.md`）を参照する。
 
-`scripts/hooks/**` の書き方（fail-closed・ロケール・`git diff` の扱い等）は `.claude/rules/git-hooks.md` が担当する。
+`scripts/hooks/**` の書き方（fail-closed・ロケール・`git diff` の扱い等）は `.claude/rules/git-hooks-scripts.md` が担当する。
 本ルールはそれ以外の `scripts/*.sh` と `Makefile` を対象とする。
 
 ## Makefile の書き方

@@ -4,7 +4,7 @@
 
 use fandhe_auth_adapter_pg::{
     PgCredentialStore, PgRecoveryCodeStore, PgRecoveryFlowStore, PgRevocationStore, PgSessionStore,
-    RecoveryFault, install_recovery_flow_schema,
+    RecoveryFault, RecoveryStartFault, install_recovery_flow_schema,
 };
 use fandhe_auth_core::db_contract::{
     CredentialStore, NewCredential, PrincipalId, Recorded, RecoveryCompletion, RecoveryFlowStore,
@@ -13,8 +13,9 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_db_tests::contract::{
     self,
     recovery_flow::{
-        CompleteInjection, RecoveryFlowInterruptedComplete, RecoveryFlowReadBack, RecoveryFlowSeed,
-        RecoveryObservation, RecoverySeedPlan,
+        CompleteInjection, RecoveryFlowInterruptedComplete, RecoveryFlowInterruptedStart,
+        RecoveryFlowReadBack, RecoveryFlowSeed, RecoveryObservation, RecoverySeedPlan,
+        StartInjection,
     },
 };
 use fandhe_auth_db_tests::runner::run_cases;
@@ -49,6 +50,21 @@ fn fault(at: CompleteInjection) -> RecoveryFault {
         CompleteInjection::AfterReissueCodes => RecoveryFault::AfterReissueCodes,
         CompleteInjection::AfterRevocation => RecoveryFault::AfterRevocation,
         CompleteInjection::BeforeCommit => RecoveryFault::BeforeCommit,
+    }
+}
+
+impl RecoveryFlowInterruptedStart for Store {
+    fn start_recovery_interrupted(
+        &self,
+        start: Recorded<RecoveryStart>,
+        at: StartInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let fault = match at {
+            StartInjection::AfterConsume => RecoveryStartFault::AfterConsume,
+            StartInjection::AfterIssueSession => RecoveryStartFault::AfterIssueSession,
+            StartInjection::BeforeCommit => RecoveryStartFault::BeforeCommit,
+        };
+        self.inner.start_recovery_interrupted(start, fault)
     }
 }
 
@@ -120,6 +136,8 @@ const RECOVERY: &str = "SELECT count(*) FROM auth_sessions s JOIN session_princi
 /// 通知と記録は表全体の数で、直列の前後比較でだけ意味を持つ。
 const NOTICES: &str = "SELECT count(*) FROM outbox_notices";
 const RECORDS: &str = "SELECT (SELECT count(*) FROM session_change_records) + (SELECT count(*) FROM recovery_code_change_records) + (SELECT count(*) FROM revocation_change_records)";
+/// 失効の通知の宛先に結び付かない通知（通知だけが孤児で残った状態）。
+const ORPHAN_NOTICES: &str = "SELECT count(*) FROM outbox_notices n WHERE NOT EXISTS (SELECT 1 FROM revocation_notice_targets t WHERE t.entry_id = n.entry_id)";
 /// 旧い passkey が全部失効しているのに、有効な passkey が 1 件も無い本人。
 const LOCKED_OUT: &str = "SELECT count(DISTINCT c.principal_id) FROM credentials c WHERE NOT EXISTS (SELECT 1 FROM credentials c2 WHERE c2.principal_id = c.principal_id AND NOT EXISTS (SELECT 1 FROM credential_revocations r WHERE r.credential_id = c2.credential_id))";
 
@@ -176,22 +194,34 @@ async fn recovery_complete_retry_contract_passes_on_reference_impl() {
         .expect("connect");
     install_recovery_flow_schema(&pool).await.expect("schema");
 
-    let report = run_cases(
-        "pg",
-        || Store::new(&pool),
-        &contract::recovery_flow::cases(),
-    )
-    .await;
-    for o in &report.outcomes {
-        if let Some(f) = &o.failure {
-            eprintln!("case {} failed: {f}", o.id);
+    let mut ids: Vec<&'static str> = Vec::new();
+    let tables: [(usize, Vec<_>); 3] = [
+        (5, contract::recovery_flow::cases()),
+        (2, contract::recovery_flow::start_cases()),
+        (3, contract::recovery_flow::race_cases()),
+    ];
+    for (want, table) in &tables {
+        let report = run_cases("pg", || Store::new(&pool), table).await;
+        for o in &report.outcomes {
+            if let Some(f) = &o.failure {
+                eprintln!("case {} failed: {f}", o.id);
+            }
+            ids.push(o.id);
         }
+        assert_eq!(
+            (report.executed(), report.failed()),
+            (*want, 0),
+            "0 件の実行を合格と読まない（AUDB-6）"
+        );
     }
-    assert_eq!(
-        (report.executed(), report.failed()),
-        (4, 0),
-        "0 件の実行を合格と読まない（AUDB-6）"
-    );
+    // 一式: 対応表の全ケースがちょうど 1 回流れた。
+    let mut want: Vec<&str> = contract::recovery_flow::SUITE
+        .iter()
+        .map(|(c, _)| *c)
+        .collect();
+    ids.sort_unstable();
+    want.sort_unstable();
+    assert_eq!(ids, want);
 
     // 全ケースの後に、旧い passkey を消したのに有効な passkey が無い本人が残っていない。
     let locked: i64 = sqlx::query_scalar(LOCKED_OUT)
@@ -199,5 +229,10 @@ async fn recovery_complete_retry_contract_passes_on_reference_impl() {
         .await
         .expect("count");
     assert_eq!(locked, 0, "locked-out principals");
+    let orphans: i64 = sqlx::query_scalar(ORPHAN_NOTICES)
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(orphans, 0, "orphan notices");
     running.stop().expect("stops");
 }

@@ -276,6 +276,10 @@ impl InvitationReadBack for Fake {
             principals: t.principals.iter().filter(|p| mine(p)).count(),
             credentials: t.credentials.iter().filter(|(_, p)| mine(p)).count(),
             records: t.records.iter().filter(|p| mine(p)).count(),
+            // 偽の実装は本人 1 件につき role と冪等の記録を 1 件ずつ持つ。連絡先は作らない。
+            contacts: 0,
+            roles: t.principals.iter().filter(|p| mine(p)).count(),
+            attempts: t.principals.iter().filter(|p| mine(p)).count(),
         })
     }
 }

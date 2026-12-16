@@ -141,117 +141,43 @@ pub trait RecoveryFlowStore: Send + Sync {
 7. 再招待の道が残ることで `LIFE-30` の「締め出し 0 件」を満たすという読みの確認（上の読みの二重書きの点 6）。`AUDB-74`・`IDLK-8` の適用の範囲には触れない。
 8. 組込み先の側で、復旧の開始・完了を同じ強さで持つかの確認は、規則 1 の確認の記録に当たらない。組込み先の欠けは名前なしで述べる（今は確認の記録が無い）。
 
-## 2/6 の結果: 復旧の開始と完了の契約の操作と参照実装（2026-12-15）
+## 2/6〜5/6 の結果
 
-対象は `TASK-621`（#1628）の 2/6（#1630）。`AUDB-54`・`LIFE-30`〜`LIFE-33` は検討中のままで、充足・確定は主張しない。
-参照実装（`crates/adapter-pg`）の合格は組込み先の合格に数えない。以下の仮置きはどれも決定ではなく、決める人は利用者である。
-読みの二重書き（上の表）は変えない。実装は読み替え側（消費は開始、完了は復旧セッションの条件付き使用済み化）で書いた。
+原文は `docs/records/task-621-steps-2-5.md` へ移した（context 予算のため。内容は変えていない）。
 
-### 実装したもの
+## 6/6 の結果: 契約テストを一式で流す
 
-- 契約: 新しい trait `RecoveryFlowStore`（`crates/core/src/db_contract/recovery_flow.rs`）に `start_recovery`・`complete_recovery` の 2 操作と、入力型 `RecoveryStart`・`RecoveryCompletion`。
-  既存の trait は変えない（互換を保つ追加）。既定の実装は置かない（`HOST-23`）。
-  1/6 の下書きの操作名 `begin_recovery` は `start_recovery` にした。`tests/db_contract_write_ops.rs` の R2 が `begin` を含む名前を拒否するため。
-- 参照実装: `PgRecoveryFlowStore`（`crates/adapter-pg/src/recovery_flow.rs`）。新しい表・DDL は足していない。
-- 完了の文の順序（1 つの明示トランザクション）: 本人単位の advisory lock → H 復旧セッションの条件付き使用済み化と記録 → D 旧い passkey の全削除（失効の印）→ E 新しい passkey の登録 → C 残りの旧いコードの失効 → F 新しいコードの保存と記録（既存の再発行の文を再利用）→ G 本人のセッション・登録・系列の失効と通知の記録（既存の文を再利用）。
-- 開始の文の順序: advisory lock → A コードの条件付き消費（既存の `consume_recovery_code_in`）→ B 復旧セッションの INSERT・本人の結び付け・記録。
-- 拒否はコード・復旧セッションの不一致、期限切れ、スコープ違い、使用済み、別の本人を区別せず `Rejected(AlreadyConsumed)`。新しい passkey の衝突は `AlreadyRegistered` のまま返す。
+判定・確定は人が行う。`AUDB-54`・`LIFE-30`〜`LIFE-33` の充足・確定を主張しない。参照実装・偽の実装の合格は組込み先の合格に数えない（ACPT-7）。名前・定数は全て仮称で、人の確認待ち。
 
-### 仮置きの点（未決。決める人は利用者）
+### 受け入れ条件と試験の対応
 
-| 点 | この PR の仮置き | 1/6 の未決 |
+| 受け入れ条件 | ケース（`crates/db-tests/src/contract/recovery_flow*`） | 流す試験 |
 | --- | --- | --- |
-| 置き場 | 新しい trait | 1 |
-| 全削除の表し方 | 失効の印。物理削除しない | 2 |
-| 使用済みの印 | 復旧セッションの失効と同じ印 | 4 |
-| 復旧セッションの `auth_time` | 開始の時刻 | 3 |
-| 記録の種別 | 既存の `ChangeKind` だけ。新しい種別・`operation` の値は足していない | 6 |
-| 通知の数え方 | 既存の失効の文を再利用 | 5 |
+| 一式で通る | `cases`（5）・`start_cases`（2）・`race_cases`（3）。対応表 `SUITE` と ID で照合 | `tests/recovery_flow_fake.rs`（偽の実装）・`crates/adapter-pg/tests/recovery_flow_contract_pg.rs`（PostgreSQL 参照実装。`#[ignore]`） |
+| 同じ復旧セッション・同じ本人の別セッションからの同時の完了で成功 1 件 | `race-complete-same-session`・`race-complete-two-sessions` | 同上 |
+| 開始の失敗の注入 | `start-injection`（3 点 × 20 回）・`start-control` | 同上 |
+| 開始の同時（同じコード） | `race-start-same-code` | 同上 |
 
-1/6 の未決 7（再招待の道による `LIFE-30` の読み）と 8（組込み先側の確認）は触れていない。再招待の道に依拠した実装・試験は書いていない。
+同時の完了の各競争者は新しい passkey・新しいコードの ID を変え、ID 衝突による拒否が成功 1 件を偽の合格にしない。負けは `Rejected` のみ（`Unknown`・再試行可は成功と数えない）。
 
-### 3/6 以降への申し送り
+### `LIFE-30`〜`LIFE-33` との対応（`SUITE` と同じ内容）
 
-- `list_credentials` は失効の印のある認証手段を返さない（実装済み。AUDB-54）。完了後の一覧が新しい 1 件だけであることは、公開の一覧操作で `adapter-pg` の試験が確かめた。`update_sign_count`・`rename_credential` も印のある認証手段には当たらない（実装済み）。`find_principal_by_handle` は認証手段ではなくハンドルの表から本人を引くので、印の影響を受けない。残る欠けは、ほかの読み取りが増えたときに同じ除外を入れること（6/6 で確かめる）。
-- 復旧セッション自身は完了の先頭で使用済みになるため、その分の通知は出ない（5/6 で通知の数え方を確かめる）。
-- 各段の後・commit 直前の失敗の注入は未実装（3/6）。文は段ごとの関数に分けてあり、注入点を差し込める。
-- 同じ復旧セッションでの再試行は、この PR の試験で成功を確かめただけで、正式な試験は 4/6。
-- 失効の他の操作と行の取り方の順が違う場合、`40P01` が出うる。その場合は `Retryable` で返る。
+- `LIFE-30`: 各段の注入・再試行・始め直し・開始の注入が対応する。再招待の道に依拠した読み（1/6 の未決 7）には依拠していない。
+- `LIFE-31`: 完了後の有効な passkey が新しい 1 件であること（`complete-control`）。ブラウザの署名つき応答の拒否は対象外。
+- `LIFE-32`: 観測は本人のセッションと復旧セッションまで。旧い refresh・エージェントの資格情報・`jti` の失効は契約のケースに無く、失効の他の試験（`TASK-608` 系）に委ねる。充足は主張しない。
+- `LIFE-33`: 失効と通知の記録が同じトランザクションで残る部分だけが対応する。通知の種別（セッション単位か本人単位か）が期待と一致するかは未決（`RVPG-14`・`RVPG-54`）。通知の数え方（1/6 の未決 5）も未決。
 
-### 実行したコマンド
+### 偽の実装の陰性対照
 
-- `cargo test -p fandhe-auth-core --locked`（doctest を含む）: 全て成功。
-- `cargo test -p fandhe-auth-adapter-pg --locked --test recovery_flow_pg -- --ignored`: 5 件成功（完了の成功・拒否の一様性と無変化・失敗時の全戻しと再試行・同時の完了がちょうど 1 件・開始の消費と発行と同時の開始）。
+開始の消費だけ残す・発行だけ残す・注入が効かない、同じコードでの二重の開始、同じ本人の別の復旧セッションを失効させない、復旧セッションを使用済みにしない、の各誤りが想定のケースで不合格になる。偽の実装は逐次なので、並行の誤りは論理の誤りで代える。実際の割り込みは PostgreSQL 側でだけ起きる。
 
-## 3/6 の結果: 完了の各段の後・commit 直前の失敗注入の契約テスト
+### 対象外・未決
 
-対象は `TASK-621`（#1628）の 3/6（#1631）。`AUDB-54`・`LIFE-30`〜`LIFE-33` は検討中のままで、充足・確定は主張しない。
-参照実装・偽の実装の合格は組込み先の合格に数えない。名前（`RecoveryFault`・`CompleteInjection`・ケースの id）はどれも仮称で、決める人は利用者である。
-
-### 受け入れ条件の字句と読み替え（`D-2026-12-13-1` の (3)(a)・(4)(a)）
-
-- 字句: 「コードは消費済みで新しい passkey が無い状態が 0 件」。
-- 読み替え（`D-2026-12-12-13` の (3)(b)）: 「旧い passkey を消したのに新しい passkey が無い状態が 0 件」と「途中の失敗で旧い passkey と残りの復旧コードが失われた件数 0 件」。
-  試験は読み替えの側を、項目名つきで独立に確かめる（有効な passkey が 1 件以上かつ事前と同数・未使用のコードが事前と同数・復旧セッションが未使用のまま・新しい passkey の行が増えない）。
-  コードの消費は開始へ移ったため、完了の失敗で「消費済みで新しい passkey が無い」状態は構造上起きない。これは字句を満たしたという主張ではない。
-
-### 注入点
-
-完了の注入点は 7 つ: H の後・D の後・E の後・C の後（旧コード失効の直後、新コード保存の前）・F の後・G の後・commit の直前。
-1/6 の設計記録の 7 点のとおり C と F を別の点にした。参照実装の再発行は失効と保存が別の文で、失効後・保存前の失敗の原子性も確かめる（AUDB-54）。
-
-### 実装したもの
-
-- 参照実装: `fault-injection` feature 限定の `RecoveryFault` と `PgRecoveryFlowStore::complete_recovery_interrupted`。契約の `complete_recovery` と同じ `complete_statements` を通る（文の写しは無い）。既定の build の公開面には出ない。
-- 契約テスト: `crates/db-tests/src/contract/recovery_flow.rs`。`AUDB-54/complete-control`（注入なしの完了が成功し状態が変わること。注入のケースの「事前と等しい」判定が空振りしない確認で、再試行の試験ではない）と
-  `AUDB-54/complete-injection`（点ごとに 20 回。試験の値で要件の値ではない）。事後の観測が事前と完全に等しいことを判定する。
-- 偽の実装（`crates/db-tests/tests/recovery_flow_fake.rs`）の陰性対照: 各段を別々に確定する・使用済みの印だけ戻さない・旧い passkey の失効を戻さない・注入が効かず成功する。いずれも不合格になり、理由に項目名が出る。
-- PostgreSQL（`crates/adapter-pg/tests/recovery_flow_contract_pg.rs`）: 2 ケース合格と、全ケースの後に有効な passkey が無い本人が 0 件であることの総点検。
-
-### 対象外（兄弟の issue）
-
-開始の注入は 6/6、同じ復旧セッションでの再試行の正式な試験は 4/6、全削除と通知の同一トランザクション・通知の数え方は 5/6、一式と同時の試験・`list_credentials` の網羅は 6/6。
-変異「操作を別々のトランザクションに戻す」の対応づけは `TASK-624`。1/6 の未決 8 点は触れていない。
+- 変異の対応づけ（別トランザクションへ戻す変異の検知）は `TASK-624`。
+- 一覧の読み取り（`list_credentials` ほか）の契約ケースは入れていない。参照実装の個別試験にとどめる。
+- 通知の種別と数え方、1/6 の未決 1〜8、`LIFE-32` の旧い refresh・資格情報の失効の契約テスト化。
+- `crates/db-tests/src/contract.rs` の表の一覧の注記への追記は、open PR との衝突回避で見送る。
 
 ### 実行したコマンド
 
-- `cargo test -p fandhe-auth-db-tests --locked --test recovery_flow_fake`: 5 件成功。
-- `cargo test -p fandhe-auth-adapter-pg --locked --test recovery_flow_contract_pg -- --ignored`: 1 件成功（`executed == 2`・`failed == 0`）。
-
-## 4/6 の結果: 復旧セッションでの再試行と、切れた後の始め直し
-
-対象は `TASK-621`（#1628）の 4/6（#1632）。`AUDB-54`・`LIFE-30`〜`LIFE-33` は検討中のままで、充足・確定は主張しない。
-参照実装・偽の実装の合格は組込み先の合格に数えない。名前（ケースの id・定数）は仮称で、決める人は利用者である。
-
-### 受け入れ条件の字句と読み替え（`D-2026-12-13-1` の (3)(a)・(4)(a)）
-
-| 字句 | 読み替え（`D-2026-12-12-13` の (3)(b)） | 試験 |
-| --- | --- | --- |
-| 失敗の後、同じ復旧コードで再試行できる | 同じ復旧セッションで完了を出し直すと成功する | `AUDB-54/complete-retry-same-session` |
-| 復旧セッションが切れた後は復旧コードで始め直せる | 切れた後は、使っていない残りの復旧コードで始め直し、完了まで進める。使った 1 本は戻さない（`LIFE-24`・`LIFE-26`） | `AUDB-54/restart-after-session-expiry` |
-
-1/6 の未決 7（再招待の道による `LIFE-30` の読み）には触れておらず、その道に依拠した試験は書いていない。
-
-### 実装したもの
-
-- `AUDB-54/complete-retry-same-session`: 注入点 7 つ × 5 回。開始まで済ませた後、注入つきの完了を 2 回（次の注入点を挟む）失敗させ、事前と等しいことを確かめる。
-  続けて同じ復旧セッションの新しい完了の入力で完了が成功し、有効な passkey 1・未使用コードが新しい本数・復旧セッションと他セッションの有効が 0・passkey の行が 1 増え・使用済みコードが増えないことを項目名つきで確かめる。
-  成功した後の同じセッションでの完了は `Rejected` で、観測が変わらない（復旧セッションは 1 回だけ）。
-- `AUDB-54/restart-after-session-expiry`: 短い期限で開始 → commit 直前で失敗（事前と等しい）→ 期限より後の時刻で同じセッションの完了は `Rejected` で不変 →
-  使った 1 本目のコードでの開始は `Rejected` で不変 → 残りのコードで始め直して成功（未使用が 1 減り、使用済みが 1 増える）→ 完了が成功し、期限切れで未失効だった最初のセッションも含め復旧セッションの有効が 0。
-- 契約の trait・参照実装の本体は変えていない。ケース表は 2 件から 4 件になった。
-
-### 偽の実装の陰性対照（`crates/db-tests/tests/recovery_flow_fake.rs`）
-
-偽の実装にコード識別部・復旧セッションの期限を持たせた。既存の 4 つの誤り実装は、注入のケースに加え再試行のケースでも不合格になる
-（別々の確定・注入の無視は [1][2][3]、使用済み印の保持は [1][2]、失効の保持は [1][2]）。新しい 3 つは [3] だけが不合格になる:
-使用済みコードでの開始を通す（`consumed code reused`）・開始で残りのコードも使えなくする（`second start failed`）・期限を見ない（`expired session completed`）。
-
-### 対象外（兄弟の issue）
-
-開始の注入・同時の完了と開始・`list_credentials` の網羅は 6/6、全削除と通知の同一トランザクション・通知の数え方は 5/6、変異の対応づけは `TASK-624`。1/6 の未決 8 点は触れていない。
-
-### 実行したコマンド
-
-- `cargo test -p fandhe-auth-db-tests --locked --test recovery_flow_fake`: 8 件成功。
-- `cargo test -p fandhe-auth-adapter-pg --locked --features fault-injection --test recovery_flow_contract_pg -- --ignored`: 1 件成功（`executed == 4`・`failed == 0`）。参照実装が期限切れで未失効の復旧セッションを完了で残す挙動は見つからなかった。
+`cargo test -p fandhe-auth-db-tests --locked --test recovery_flow_fake`（19 件成功）、`cargo test -p fandhe-auth-adapter-pg --locked --features fault-injection --test recovery_flow_contract_pg -- --ignored`（1 件成功。5・2・3 件・不合格 0）。`make lint`・`make test`・`make check` はコミット前に実行した。

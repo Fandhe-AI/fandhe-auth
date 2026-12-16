@@ -1,4 +1,5 @@
-//! 変異 M6-1: 消費・本人の作成・credential の登録・記録を別々の自動 commit にする（TASK-592 4/4。ADB-6・AUDB-14）。
+//! 変異 M6-1: 消費・本人の作成・credential・連絡先・role・冪等の記録・記録を別々の自動 commit にする
+//! （TASK-592 4/4・TASK-620 3/4。ADB-6・AUDB-14・AUDB-53）。
 //!
 //! 変異の定義は spec の `02-poc-plan.md` の ADB-6 の行。模擬が表すのは別々の自動 commit の部分だけで、
 //! 消費は条件付きの 1 文のまま残す。参照実装・模擬での検知は組込み先の合格にも `AUDB-14` の確定にも数えない（ACPT-7）。
@@ -7,14 +8,14 @@
 use super::frame::{Detection, Mutant, MutationSummary, Shape, run_mutant};
 use super::{block_on, yield_once};
 use fandhe_auth_core::db_contract::{
-    InvitationRedemption, InvitationStore, PresentedInvitation, PrincipalId, Recorded, Rejection,
-    StoreError,
+    Contact, InvitationRedemption, InvitationStore, PresentedInvitation, PrincipalId, Recorded,
+    RegistrationBinding, Rejection, StoreError, WebauthnStateId,
 };
 use fandhe_auth_db_tests::contract::{
     self,
     invitation::{
-        InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed, RedeemInjection,
-        RedemptionEffects,
+        InvitationContactSeed, InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed,
+        RedeemInjection, RedemptionEffects,
     },
 };
 use fandhe_auth_db_tests::runner::{Report, run_cases};
@@ -26,6 +27,8 @@ use std::sync::Mutex;
 struct Row {
     secret: SecretString,
     consumed: bool,
+    /// 連絡先が結び付いているか（値は持たない）。
+    has_contact: bool,
 }
 
 #[derive(Default)]
@@ -34,6 +37,9 @@ struct State {
     principals: Vec<Vec<u8>>,
     credentials: Vec<Vec<u8>>,
     records: Vec<Vec<u8>>,
+    contacts: Vec<Vec<u8>>,
+    roles: Vec<Vec<u8>>,
+    attempts: Vec<Vec<u8>>,
 }
 
 /// 対照と変異の差は `autocommit` だけ。lock は await の向こうへ持ち越さない。
@@ -50,8 +56,8 @@ impl Invitations {
         }
     }
 
-    /// 条件付きの消費。未消費でなければ `AlreadyConsumed`。
-    fn consume(&self, inv: &PresentedInvitation) -> Result<(), StoreError> {
+    /// 条件付きの消費。未消費でなければ `AlreadyConsumed`。連絡先の有無を返す。
+    fn consume(&self, inv: &PresentedInvitation) -> Result<bool, StoreError> {
         let mut s = self.state.lock().expect("lock");
         let row = s
             .invitations
@@ -60,7 +66,13 @@ impl Invitations {
             .filter(|r| !r.consumed)
             .ok_or(StoreError::Rejected(Rejection::AlreadyConsumed))?;
         row.consumed = true;
-        Ok(())
+        Ok(row.has_contact)
+    }
+
+    /// 自動 commit の 1 文として、`pick` が選ぶ表へ 1 行足す。
+    async fn push_row(&self, pick: fn(&mut State) -> &mut Vec<Vec<u8>>, p: &[u8]) {
+        yield_once().await;
+        pick(&mut self.state.lock().expect("lock")).push(p.to_vec());
     }
 
     async fn redeem(
@@ -87,33 +99,48 @@ impl Invitations {
             s.invitations[row].consumed = true;
             s.principals.push(principal.clone());
             s.credentials.push(principal.clone());
+            if s.invitations[row].has_contact {
+                s.contacts.push(principal.clone());
+            }
+            s.roles.push(principal.clone());
+            s.attempts.push(principal.clone());
             s.records.extend(records.iter().map(|_| principal.clone()));
             return Ok(());
         }
         // 文 1: 消費。
         yield_once().await;
-        self.consume(change.invitation())?;
+        let has_contact = self.consume(change.invitation())?;
         if stop == Some(RedeemInjection::AfterConsume) {
             return injected;
         }
         // 文 2: 本人。
-        yield_once().await;
-        self.state
-            .lock()
-            .expect("lock")
-            .principals
-            .push(principal.clone());
+        self.push_row(|s| &mut s.principals, &principal).await;
         if stop == Some(RedeemInjection::AfterPrincipal) {
             return injected;
         }
         // 文 3: credential。
-        yield_once().await;
-        self.state
-            .lock()
-            .expect("lock")
-            .credentials
-            .push(principal.clone());
-        // 文 4: 記録。
+        self.push_row(|s| &mut s.credentials, &principal).await;
+        if stop == Some(RedeemInjection::AfterCredential) {
+            return injected;
+        }
+        // 文 4: 連絡先（あれば）。
+        if has_contact {
+            self.push_row(|s| &mut s.contacts, &principal).await;
+        }
+        if stop == Some(RedeemInjection::AfterContact) {
+            return injected;
+        }
+        // 文 5: role。
+        self.push_row(|s| &mut s.roles, &principal).await;
+        if stop == Some(RedeemInjection::AfterRole) {
+            return injected;
+        }
+        // 文 6: 冪等の記録。
+        self.push_row(|s| &mut s.attempts, &principal).await;
+        if stop == Some(RedeemInjection::AfterAttempt) {
+            return injected;
+        }
+        // 文 7: 記録。
         yield_once().await;
         self.state
             .lock()
@@ -179,6 +206,23 @@ impl InvitationSeed for Invitations {
         self.state.lock().expect("lock").invitations.push(Row {
             secret: SecretString::new(invitation.secret().expose().to_owned()),
             consumed: false,
+            has_contact: false,
+        });
+        std::future::ready(Ok(()))
+    }
+}
+
+impl InvitationContactSeed for Invitations {
+    fn seed_invitation_with_contact(
+        &self,
+        invitation: &PresentedInvitation,
+        _contact: &Contact,
+        _expires_at_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.state.lock().expect("lock").invitations.push(Row {
+            secret: SecretString::new(invitation.secret().expose().to_owned()),
+            consumed: false,
+            has_contact: true,
         });
         std::future::ready(Ok(()))
     }
@@ -210,6 +254,9 @@ impl InvitationReadBack for Invitations {
             principals: n(&s.principals),
             credentials: n(&s.credentials),
             records: n(&s.records),
+            contacts: n(&s.contacts),
+            roles: n(&s.roles),
+            attempts: n(&s.attempts),
         };
         std::future::ready(Ok(r))
     }
@@ -218,14 +265,14 @@ impl InvitationReadBack for Invitations {
 const M6_1: Mutant = Mutant {
     id: "M6-1",
     shape: Shape::SeparateAutocommit,
-    targets: &["ADB-6/injection"],
+    targets: &["ADB-6/injection", "AUDB-53/injection-retry"],
 };
 
 fn tx() -> Invitations {
     Invitations::new(false)
 }
 
-/// 変異 M6-1。4 文を別々の自動 commit にする。
+/// 変異 M6-1。全 7 文を別々の自動 commit にする。
 fn m6_1() -> Invitations {
     Invitations::new(true)
 }
@@ -251,17 +298,17 @@ fn m6_1_is_detected_by_injection_case() {
     assert_eq!(
         detection(m6_1, M6_1.targets),
         Detection::Detected {
-            failed: vec!["ADB-6/injection"]
+            failed: vec!["ADB-6/injection", "AUDB-53/injection-retry"]
         }
     );
     let r = run(m6_1);
-    assert_eq!((r.executed(), r.failed()), (2, 1));
+    assert_eq!((r.executed(), r.failed()), (3, 2));
 }
 
 #[test]
 fn tx_store_passes_and_is_undetected_as_mutant() {
     let r = run(tx);
-    assert_eq!((r.executed(), r.failed()), (2, 0));
+    assert_eq!((r.executed(), r.failed()), (3, 0));
     assert_eq!(
         detection(tx, M6_1.targets),
         Detection::Undetected { failed: vec![] }
@@ -274,7 +321,7 @@ fn concurrent_case_alone_does_not_detect_m6_1() {
     assert_eq!(
         detection(m6_1, &["ADB-6/concurrent"]),
         Detection::Undetected {
-            failed: vec!["ADB-6/injection"]
+            failed: vec!["ADB-6/injection", "AUDB-53/injection-retry"]
         }
     );
 }
@@ -292,10 +339,29 @@ fn redemption(
     let p = PrincipalId::new(vec![0xD1, tag, 1]).expect("principal");
     let c = CredentialId::new(vec![0xD2, tag, 2]).expect("credential");
     let r = Recorded::new(
-        InvitationRedemption::new(inv(), p.clone(), c),
+        InvitationRedemption::new(
+            inv(),
+            p.clone(),
+            c,
+            WebauthnStateId::new(vec![0xD3, tag, 3]).expect("state"),
+            RegistrationBinding::new(SecretString::new(format!("b{secret}"))).expect("binding"),
+        ),
         ChangeKind::PrincipalCreation,
     );
     (inv(), r, p)
+}
+
+/// 注入点が何文目の後か（消費 = 0、本人 = 1、…、冪等の記録 = 5、commit 直前 = 6）。
+fn n_at(at: RedeemInjection) -> usize {
+    match at {
+        RedeemInjection::AfterConsume => 0,
+        RedeemInjection::AfterPrincipal => 1,
+        RedeemInjection::AfterCredential => 2,
+        RedeemInjection::AfterContact => 3,
+        RedeemInjection::AfterRole => 4,
+        RedeemInjection::AfterAttempt => 5,
+        _ => 6,
+    }
 }
 
 #[test]
@@ -303,6 +369,10 @@ fn each_injection_point_leaves_partial_state_on_m6_1() {
     for (n, at) in [
         RedeemInjection::AfterConsume,
         RedeemInjection::AfterPrincipal,
+        RedeemInjection::AfterCredential,
+        RedeemInjection::AfterContact,
+        RedeemInjection::AfterRole,
+        RedeemInjection::AfterAttempt,
         RedeemInjection::BeforeCommit,
     ]
     .into_iter()
@@ -313,7 +383,8 @@ fn each_injection_point_leaves_partial_state_on_m6_1() {
             // SECR-23: 招待の値は実行時に作る。
             let secret = format!("{:x}", std::process::id() as u64 * 7919 + n as u64);
             let (inv, r1, p) = redemption(&secret, n as u8);
-            block_on(store.seed_invitation(&inv, 1_000_000)).expect("seed");
+            let contact = Contact::new(format!("u{secret}@example.invalid")).expect("contact");
+            block_on(store.seed_invitation_with_contact(&inv, &contact, 1_000_000)).expect("seed");
             let r = block_on(store.redeem_invitation_interrupted(r1, 1_000, at));
             assert_eq!(r, Err(StoreError::Unknown));
             let left = block_on(store.count_redemption_effects(std::slice::from_ref(&p)))
@@ -325,10 +396,27 @@ fn each_injection_point_leaves_partial_state_on_m6_1() {
                     assert_eq!(left.principals, 0);
                     assert_eq!(retry, Err(StoreError::Rejected(Rejection::AlreadyConsumed)));
                 } else {
-                    assert_ne!(left.principals, 0);
+                    // 各文の後に残る行を点ごとに 1 件ずつ確かめる（AUDB-53）。
+                    let upto = |k: usize| usize::from(n_at(at) >= k);
+                    assert_eq!(left.principals, upto(1));
+                    assert_eq!(left.credentials, upto(2));
+                    assert_eq!(left.contacts, upto(3));
+                    assert_eq!(left.roles, upto(4));
+                    assert_eq!(left.attempts, upto(5));
+                    assert_eq!(left.records != 0, at == RedeemInjection::BeforeCommit);
                 }
             } else {
-                assert_eq!((left.principals, left.credentials, left.records), (0, 0, 0));
+                assert_eq!(
+                    left,
+                    RedemptionEffects {
+                        principals: 0,
+                        credentials: 0,
+                        records: 0,
+                        contacts: 0,
+                        roles: 0,
+                        attempts: 0
+                    }
+                );
                 assert_eq!(retry, Ok(()));
             }
         }

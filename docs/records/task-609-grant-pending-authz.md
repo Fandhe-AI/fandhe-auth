@@ -210,6 +210,46 @@ spec の本文は写さず ID で引く。基準は pin 済みの spec の `287e
 
 ## 6/8（#1527）
 
+### 足したもの
+
+- 契約テスト（`crates/db-tests/src/contract/auth_code.rs`）: `grant_reflection_cases`。
+  - `AUDB-48/grant_reflection`: クライアント・`redirect_uri`・PKCE・scope・`auth_time` が全て異なる 2 つのコード（A・B）を発行し、B を先に、A を後に、全一致の提示で交換する。これを 100 回行う。各戻り値の 5 欄と `id` を欄ごとに発行時の値と比べ、失敗の理由には欄名・試行番号だけを出す。交換の後、発行物が 1 件ずつ有効に残ることも確かめる。
+- 偽の実装の試験（`crates/db-tests/tests/auth_code_grant_reflection.rs`）: 正しい版の合格と、9 種の壊れた版（scope を固定・scope の要素を落とす・`auth_time` をずらす・`auth_time` に交換時刻を使う・最後に発行した値を返す・別コードの `redirect_uri`・PKCE を 0 埋め・別のクライアント・保存しない）の検知。
+- 参照実装への統合試験（`crates/adapter-pg/tests/auth_code_contract_pg.rs`）: `grant_values_round_trip_through_exchange`。
+
+### 仮置き（人の確認待ち）
+
+- 「トークンへの反映」は、交換の戻り値のグラントの欄が発行時の値と一致することで読む。クレームの決め方は `token-claims.md` の行の担当で、ここでは決めない。
+- `auth_time` は発行時に固定する（T1。2/8 の仮置きのまま）。交換時に読む形（T2）に変わると期待も変わる。
+- scope は順序付きで比べる（順序の違いも検知する）。名前・表の ID は仮。
+
+### 申し送り
+
+- 変異として `tests/mutation/` に正式に足すこと・全体の実行・`AUDB-48` への対応づけは 8/8（#1529）。
+- `nonce`・`state` の反映は未着手（保存の形が未決）。
+- 参照実装の合格は組込み先の合格に数えず、`AUDB-48`・`OPRV-23`・`OPRV-32` を確定にしない（`ACPT-7`・`CG-2`）。
+
 ## 7/8（#1528）
+
+### 足したもの
+
+- 契約テスト（`crates/db-tests/src/contract/token/session_validity.rs`）: 試験専用の準備 `SessionOwnedRefreshSeed`（既存セッションを持ち主とする系列と未消費の refresh を 1 件置く。既定の実装なし）と、`session_validity_cases`（2 件）。
+  - `AUDB-48/rotate-revoked-session`: 100 試行。セッション A・B を置き、A の系列の回転が `Rotated`（陽性対照）。`SessionStore::revoke_session` で A を失効させ、a1 から a2 への回転が未知の値と同じ一様の拒否であること、拒否の前後で保存・有効の件数が変わらないこと（新しいものを発行せず、旧いものを消費しない）、B の回転が `Rotated` のまま（失効が A だけに効く）ことを確かめる。系列の失効の口は使わない（セッションを見ない実装も通ってしまうため）。
+  - `AUDB-48/rotate-expired-session`: 100 試行。セッションの絶対期限 `E` を refresh の期限より手前に置き、`now_ms` が `E`・`E + 1` で一様の拒否（行は不変）、同じ値が `E - 1` で `Rotated`（境界と、拒否で消費されないこと）、期限の長いセッションは `E + 1` でも `Rotated`。
+  - 合格は未知の値の回転で得た拒否と同じ `Rejected` だけ。`Unknown`・再試行可・別の拒否は合格に数えない（`AUDB-28`・`AUDB-30`）。
+- 偽の実装の試験（`crates/db-tests/tests/refresh_session_validity.rs`）: 正しい版の合格と、8 種の壊れた版（失効を見ない・期限を見ない・期限を含む判定・拒否で消費・拒否で発行・拒否が成否不明・常に拒否・失効の口が全セッションを失効）の検知。
+- 登録つきの再利用のケース表の jti の印を 0xC8 から 0xCA に改めた（系列の失効のケースの印と同じで、同じ DB で jti が衝突し参照実装の統合試験が落ちたため）。
+- 準備の成否不明の試験（`contract_domains.rs`）と、参照実装への統合試験（`crates/adapter-pg/tests/token_contract_pg.rs`。失効したセッション数の増分が 100）。
+
+### 仮置き（人の確認待ち）
+
+- 一様の拒否の種別は `Expired` のまま（必須要件にしない）。`SessionOwnedRefreshSeed` の名前・引数は仮。
+- セッションの失効と同時に系列も失効させるかは未決のまま。本段は拒否の前後の不変だけを見て、系列の有効件数を固定しない。
+- 消費済みの値の再提示の再利用判定がセッションの状態に依らないことは、ここでは確かめない。
+
+### 申し送り
+
+- 失効・延長・回転の同時実行の競合、変異として `tests/mutation/` に正式に足すこと、全体の実行、`AUDB-48` への対応づけは 8/8（#1529）。
+- 参照実装の合格は組込み先の合格に数えず、`AUDB-48`・`OPRV-53` を確定にしない（`ACPT-7`・`CG-2`）。
 
 ## 8/8（#1529）

@@ -9,7 +9,7 @@
 //! 認証セッションの延長・失効の参照実装も同じ crate に置く（TASK-598 2/4。AUDB-21）。
 //! セッションの値から 1 回で引く参照実装も同じ crate に置く（TASK-625 2/6。AUDB-59）。
 //! 認可コードの発行の参照実装も同じ crate に置く（TASK-589 2/8。AUDB-10・AUDB-11）。交換・発行物の保存・再提示の失効・契約テストは実装済みで、結果は `docs/records/task-589-auth-code.md` にある。系列（TASK-594）との結び付けは未充足。
-//! refresh の回転の参照実装も同じ crate に置く（TASK-594 2/6。AUDB-17）。再利用の検知・系列の失効・失効の通知の記録（#780）と失敗の注入（3/6）は実装済み。再利用で持ち主の登録も同じトランザクションで失効する（TASK-622 2/6。AUDB-55）。通知の宛先と内容は未充足。
+//! refresh の回転の参照実装も同じ crate に置く（TASK-594 2/6。AUDB-17）。再利用の検知・系列の失効・失効の通知の記録（#780）と失敗の注入（3/6）は実装済み。再利用で持ち主の登録も同じトランザクションで失効する（TASK-622 2/6。AUDB-55）。ロックは登録の行、系列の順にそろえた（3/6）。通知の宛先と内容は未充足。
 //! 追加した操作（復旧コードの所有者・失効・再発行、再招待、登録の冪等、再認証・スコープ、連絡先・role）の参照実装も同じ crate に置く（TASK-610 5/8。AUDB-49。検討中のまま）。契約テストは #840・#841、一連の流れの結果は `docs/records/task-610-profile-ops.md`（#842）。
 //! 復旧の開始と完了の参照実装も同じ crate に置く（TASK-621 2/6。AUDB-54。検討中のまま）。
 //! 認可要求の保留の参照実装も同じ crate に置く（TASK-609 3/8。AUDB-48）。
@@ -38,6 +38,8 @@ mod token;
 mod webauthn_state;
 
 pub use audit::{PgAuditStore, install_audit_schema};
+#[cfg(feature = "fault-injection")]
+pub use auth_code::AuthCodeFault;
 pub use auth_code::{PgAuthCodeStore, install_auth_code_schema};
 pub use credential::{PgCredentialStore, install_schema};
 pub use device_request::{PgDeviceRequestStore, install_device_request_schema};
@@ -50,9 +52,9 @@ pub use principal::{PgPrincipalStore, install_principal_schema};
 pub use recovery_code::{
     PgRecoveryCodeStore, consume_recovery_code_in, install_recovery_code_schema,
 };
-#[cfg(feature = "fault-injection")]
-pub use recovery_flow::RecoveryFault;
 pub use recovery_flow::{PgRecoveryFlowStore, install_recovery_flow_schema};
+#[cfg(feature = "fault-injection")]
+pub use recovery_flow::{RecoveryFault, RecoveryStartFault};
 pub use retry::{
     AttemptError, RetryPolicy, RetryRun, TxIsolation, run_from_start, run_tx_from_start,
 };

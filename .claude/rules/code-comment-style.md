@@ -120,4 +120,4 @@ why は「今のコードがなぜこうなのか」。経緯は「以前どう�
 - 書かないもの: 秘密値・トークン・鍵・JWT 形の文字列（例示も含む。`./secret-values.md`）、実機の名前・ホームのパス・内部のアドレス、他所有者の値や本文の写し（ID で引く）
 - 認証・権限・秘密値・CSRF・Cookie の前提は省かない（`./security.md`）
 - `unsafe`: 各 crate は `#![forbid(unsafe_code)]` が既定。承認済みの例外には、承認の記録（日付・理由・範囲）と `// SAFETY:` を書く
-- シェル（`scripts/**`）: 先頭に役割と呼び出し元を書く。終了コードの意味・fail-closed の理由は省かない（`./makefile.md`・`./git-hooks.md`）
+- シェル（`scripts/**`）: 先頭に役割と呼び出し元を書く。終了コードの意味・fail-closed の理由は省かない（`./makefile.md`・`./git-hooks-scripts.md`）

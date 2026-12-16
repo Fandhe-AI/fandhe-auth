@@ -3,10 +3,13 @@
 //! 同時交換と再提示のケースは戻り値と、試験専用の読み出し（[`AuthCodeIssuedReadBack`]）で判定する。
 //! セッションの失効後の交換と、書き込みの直前で止める競合は [`session_validity_cases`]（TASK-589 6/8。AUDB-11）。
 //! 別クライアントの提示の拒否は [`binding_mismatch_cases`]（TASK-609 5/8。AUDB-48・OPRV-32）。
+//! 交換の戻り値が発行時に結び付けた値と欄ごとに一致することは [`grant_reflection_cases`]（TASK-609 6/8。AUDB-48）。
 //! 新しい口と表は仮称で人の確認待ち。変異 M3-1〜M3-3 は `tests/mutation/auth_code_m3.rs`。
 //! 未決（契約の doc のとおり）: 期限の後・セッション無効の後の再提示での失効と、拒否の種類。合否に入れない。
 //! 同時交換で負けた側が勝った側の発行物を失効させるかは人の確認待ちで、同時交換の合否に使わない。
 //! 失敗の理由は段の名前・試行の番号・件数だけで、値・jti・セッション値を出さない（SECR-23〜27）。
+
+pub mod injection;
 
 use super::pause::PauseGate;
 use super::session::SessionExpirySeed;
@@ -46,6 +49,7 @@ const TAG_BAD_KINDS: u8 = 0xD9;
 const TAG_CLIENT_MISMATCH: u8 = 0xDA;
 const TAG_CLIENT_MISMATCH_CONTROL: u8 = 0xDB;
 const TAG_CLIENT_RACE: u8 = 0xDC;
+const TAG_GRANT_REFLECT: u8 = 0xDD;
 
 /// 発行物の件数（値・jti は持たない）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,6 +174,15 @@ pub fn binding_mismatch_cases<S: AuthCodeStore + SessionExpirySeed + AuthCodeIss
     ]
 }
 
+/// グラントの反映のケース表（TASK-609 6/8。AUDB-48・OPRV-32）。[0] 交換の戻り値の 5 欄が発行時の値と一致する。
+pub fn grant_reflection_cases<S: AuthCodeStore + SessionExpirySeed + AuthCodeIssuedReadBack>()
+-> Vec<Case<S>> {
+    vec![Case {
+        id: "AUDB-48/grant_reflection",
+        run: grant_reflection::<S>,
+    }]
+}
+
 /// 実行時に生成する疑似の秘密部（SECR-26・SECR-27）。ソースにコミットしない。暗号用の乱数ではない（試験専用）。
 fn runtime_secret(tag: u8, attempt: usize, salt: u64) -> String {
     use std::collections::hash_map::RandomState;
@@ -243,10 +256,25 @@ async fn seed<S: AuthCodeStore + SessionExpirySeed>(
     tag: u8,
     attempt: usize,
 ) -> Result<Seeded, String> {
-    let session = SessionId::new(runtime_secret(tag, attempt, 1)).ok_or("session")?;
-    let value =
-        AuthCodeValue::new(SecretString::new(runtime_secret(tag, attempt, 2))).ok_or("code")?;
     let grant = grant_for(tag, attempt).ok_or("grant")?;
+    seed_grant(store, tag, attempt, 0, grant).await
+}
+
+/// 指定のグラントでセッションとコードを置く。`salt_base` が違えば同じ試行でも別のセッション値・コードになる。
+async fn seed_grant<S: AuthCodeStore + SessionExpirySeed>(
+    store: &S,
+    tag: u8,
+    attempt: usize,
+    salt_base: u64,
+    grant: AuthCodeGrant,
+) -> Result<Seeded, String> {
+    let session = SessionId::new(runtime_secret(tag, attempt, salt_base + 1)).ok_or("session")?;
+    let value = AuthCodeValue::new(SecretString::new(runtime_secret(
+        tag,
+        attempt,
+        salt_base + 2,
+    )))
+    .ok_or("code")?;
     if store
         .seed_session_with_expiry(&session, NOW_MS - 1_000, NOW_MS - 1_000, SESSION_EXPIRES_MS)
         .await
@@ -881,6 +909,98 @@ fn client_mismatch_race<S: AuthCodeStore + SessionExpirySeed + AuthCodeIssuedRea
                     "attempt {attempt} race: stored={} live_refresh={} live_jti={} of {owner_ok}",
                     c.stored, c.live_refresh, c.live_access_jti
                 ));
+            }
+        }
+        Ok(())
+    })
+}
+
+/// 5 欄が A・B で必ず異なり、試行ごとにも異なるグラント（AUDB-48）。`which` は 0 か 1。
+/// `auth_time_ms` は発行時刻・交換時刻・セッションの認証時刻のどれとも異なる。
+fn distinct_grant(tag: u8, attempt: usize, which: u8) -> Option<AuthCodeGrant> {
+    let n = attempt as u64;
+    let mut id = vec![tag; 32];
+    id[23] = which;
+    id[24..].copy_from_slice(&n.to_be_bytes());
+    let mut client = vec![tag, which, 0x5a, 0xa5];
+    client.extend_from_slice(&(attempt as u32).to_be_bytes());
+    let mut pkce = [tag ^ (which + 1); 32];
+    pkce[..8].copy_from_slice(&n.to_be_bytes());
+    pkce[8] = which;
+    let mut tokens = vec![format!("g{which}x{attempt}")];
+    for i in 1..=(attempt % 3) {
+        tokens.push(format!("s{i}w{which}a{attempt}"));
+    }
+    Some(AuthCodeGrant::new(
+        AuthCodeGrantId::new(id)?,
+        AuthCodeClientId::new(client)?,
+        AuthCodeRedirectUri::new(format!("https://rp.example/cb/{tag}/{which}/{attempt}"))?,
+        PkceS256Challenge::new(&pkce)?,
+        AuthCodeScope::new(tokens)?,
+        2_000_000 + 7 * attempt as i64 + 1_000 * i64::from(which),
+    ))
+}
+
+/// 最初に食い違った欄の名前（値は出さない）。
+fn first_field_diff(got: &AuthCodeGrant, want: &AuthCodeGrant) -> Option<&'static str> {
+    if got.id() != want.id() {
+        Some("id")
+    } else if got.client() != want.client() {
+        Some("client")
+    } else if got.redirect_uri() != want.redirect_uri() {
+        Some("redirect_uri")
+    } else if got.pkce() != want.pkce() {
+        Some("pkce")
+    } else if got.scope().iter().collect::<Vec<_>>() != want.scope().iter().collect::<Vec<_>>() {
+        Some("scope")
+    } else if got.auth_time_ms() != want.auth_time_ms() {
+        Some("auth_time")
+    } else {
+        None
+    }
+}
+
+/// AUDB-48・OPRV-32: 欄ごとに全て異なる 2 つのコードを発行し、後に発行した側を先に交換する試行を 100 回行い、
+/// 各交換の戻り値の `id`・クライアント・`redirect_uri`・PKCE・scope・`auth_time` が、それぞれ発行時の値と欄ごとに一致すること。
+/// 取り違え・固定値・最後に発行した行の返却を検知する。交換の成功で発行物が 1 件ずつ有効に残る（AUDB-6）。
+/// 「トークンへの反映」は戻り値のグラントで読み、クレームの決め方は含まない。
+fn grant_reflection<S: AuthCodeStore + SessionExpirySeed + AuthCodeIssuedReadBack>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for attempt in 0..ATTEMPTS {
+            let a = distinct_grant(TAG_GRANT_REFLECT, attempt, 0).ok_or("grant")?;
+            let b = distinct_grant(TAG_GRANT_REFLECT, attempt, 1).ok_or("grant")?;
+            let a = seed_grant(store, TAG_GRANT_REFLECT, attempt, 0, a).await?;
+            let b = seed_grant(store, TAG_GRANT_REFLECT, attempt, 10, b).await?;
+            for (name, seeded, n) in [("B", &b, 1), ("A", &a, 0)] {
+                let set = issued_set(TAG_GRANT_REFLECT, attempt, n).ok_or("issued")?;
+                let got = store
+                    .exchange_auth_code(
+                        &seeded.value,
+                        &seeded.binding,
+                        LATER_MS,
+                        recorded_issued(&set),
+                    )
+                    .await;
+                let Ok(got) = got else {
+                    return Err(format!("attempt {attempt} grant {name}: exchange not ok"));
+                };
+                if let Some(field) = first_field_diff(&got, &seeded.grant) {
+                    return Err(format!("attempt {attempt} grant {name} field={field}"));
+                }
+                let c = counts(store, &seeded.value, "reflection", attempt).await?;
+                let live = IssuedCounts {
+                    stored: 1,
+                    live_refresh: 1,
+                    live_access_jti: 1,
+                };
+                if c != live {
+                    return Err(format!(
+                        "attempt {attempt} grant {name}: stored={} live_refresh={} live_jti={}",
+                        c.stored, c.live_refresh, c.live_access_jti
+                    ));
+                }
             }
         }
         Ok(())

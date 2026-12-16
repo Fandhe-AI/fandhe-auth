@@ -45,12 +45,27 @@ struct Mem {
 }
 
 impl InvitationStore for Mem {
+    /// AUDB-53: 消費と同じ単位で冪等の記録も書く（このモデルは消費・本人・連絡先・role を持たない）。
     fn redeem_invitation(
         &self,
-        _: Recorded<InvitationRedemption>,
+        redemption: Recorded<InvitationRedemption>,
         _: i64,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        std::future::ready(Err(StoreError::Unknown))
+        let (r, _records) = redemption.into_parts();
+        let mut rows = self.rows.lock().unwrap();
+        let res = if rows.iter().any(|x| x.state == r.state().as_bytes()) {
+            Err(StoreError::Rejected(Rejection::AlreadyRegistered))
+        } else {
+            rows.push(Row {
+                state: r.state().as_bytes().to_vec(),
+                invitation: SecretString::new(r.invitation().secret().expose().to_owned()),
+                principal: r.principal().as_bytes().to_vec(),
+                credential: r.first_credential().credential_id().as_bytes().to_vec(),
+                binding: SecretString::new(r.binding().secret().expose().to_owned()),
+            });
+            Ok(())
+        };
+        std::future::ready(res)
     }
 
     fn redeem_reinvitation(
@@ -202,4 +217,32 @@ fn debug_hides_secret_parts() {
 #[test]
 fn empty_binding_is_rejected_at_construction() {
     assert!(RegistrationBinding::new(SecretString::new("")).is_none());
+}
+
+/// AUDB-53・LIFE-11: 招待の消費が同じ単位で冪等の記録を書き、再送の照合が同じ本人を返す。別の結び付けでは `None`。
+#[test]
+fn redeem_invitation_writes_the_idempotency_record() {
+    let m = store();
+    let v = vals();
+    let redemption = Recorded::new(
+        InvitationRedemption::new(
+            PresentedInvitation::new(SecretString::new(v.inv.expose().to_owned())).unwrap(),
+            PrincipalId::new(vec![7]).unwrap(),
+            CredentialId::new(vec![9]).unwrap(),
+            sid(5),
+            RegistrationBinding::new(SecretString::new(v.bind.expose().to_owned())).unwrap(),
+        ),
+        ChangeKind::PrincipalCreation,
+    );
+    block_on(m.redeem_invitation(redemption, 0)).unwrap();
+    let same =
+        block_on(m.match_registration_attempt(&replay(5, 9, v.inv.expose(), v.bind.expose())))
+            .unwrap()
+            .unwrap();
+    assert_eq!(same.as_bytes(), &[7]);
+    let other = gen_val("x");
+    assert!(matches!(
+        block_on(m.match_registration_attempt(&replay(5, 9, v.inv.expose(), &other))),
+        Ok(None)
+    ));
 }

@@ -2,7 +2,9 @@
 //!
 //! 完了の各段の後と commit の直前で失敗を注入し、全部が元に戻ることを戻り値と読み返しで判定する。
 //! 型・trait・ケースの名前は仮称で、人の確認待ち。失敗の理由は点の名前・試行・項目名・件数だけ（SECR-23〜27）。
-//! 4/6 は失敗の後の再試行（同じ復旧セッション）と、切れた後の残りのコードでの始め直し。開始の注入は 6/6 の範囲。
+//! 4/6 は失敗の後の再試行（同じ復旧セッション）と、切れた後の残りのコードでの始め直し。
+//! 6/6 は開始の失敗の注入（`start`）・同時実行（`race`）と、一式の対応表 `SUITE`。
+//! 5/6 は旧い passkey の全削除（失効の印）と失効の通知の記録が同じトランザクションで残る・戻ること。
 //! 参照実装・偽の実装での合格は、組込み先の合格にも `AUDB-54` の確定にも数えない（ACPT-7）。
 
 use crate::runner::{Case, CaseFuture};
@@ -14,6 +16,12 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_secret::SecretString;
 use std::fmt;
 use std::future::Future;
+
+mod race;
+mod start;
+
+pub use race::race_cases;
+pub use start::{RecoveryFlowInterruptedStart, StartInjection, start_cases};
 
 /// 点ごとの試行の回数（試験の値で要件の値ではない。AUDB-23）。
 const ATTEMPTS: usize = 20;
@@ -29,6 +37,11 @@ const CASE_CONTROL: u8 = 0xC1;
 const CASE_INJECT: u8 = 0xC2;
 const CASE_RETRY: u8 = 0xC3;
 const CASE_RESTART: u8 = 0xC4;
+const CASE_NOTICE: u8 = 0xC5;
+/// 準備で入れる旧い passkey の本数（`RecoveryFlowFixture::plan` と同じ）。
+const OLD_CREDENTIALS: usize = 2;
+/// 注入なしの成功の識別部（注入点の番号と重ならない）。
+const SUB_SUCCESS: u8 = 7;
 /// 再試行の点ごとの回数（試験の値で要件の値ではない。AUDB-23）。
 const RETRY_ATTEMPTS: usize = 5;
 /// 短い期限と、それより後の時刻。
@@ -135,7 +148,8 @@ pub trait RecoveryFlowReadBack: Send + Sync {
 }
 
 /// 復旧の完了の契約のケース表。[0] 注入なしの対照、[1] 各段の後と commit 直前の失敗の注入、
-/// [2] 失敗の後の同じ復旧セッションでの再試行、[3] 切れた後の残りのコードでの始め直し（AUDB-54）。
+/// [2] 失敗の後の同じ復旧セッションでの再試行、[3] 切れた後の残りのコードでの始め直し、
+/// [4] 全削除の印と失効の通知の記録が同時にそろう・同時に無い（AUDB-54）。
 pub fn cases<
     S: RecoveryFlowStore + RecoveryFlowSeed + RecoveryFlowInterruptedComplete + RecoveryFlowReadBack,
 >() -> Vec<Case<S>> {
@@ -156,8 +170,32 @@ pub fn cases<
             id: "AUDB-54/restart-after-session-expiry",
             run: restart_after_expiry::<S>,
         },
+        Case {
+            id: "AUDB-54/credential-revocation-and-notice-same-tx",
+            run: revocation_and_notice::<S>,
+        },
     ]
 }
+
+/// 一式（`cases`・`start_cases`・`race_cases`）の各ケースと、対応づける行の対応表（仮称）。
+///
+/// 対応づけは試験の読みで、行の充足を主張しない。`LIFE-32`（旧い refresh・資格情報・`jti` の失効）は契約のケースに無い。
+/// `LIFE-33` は失効と通知の記録が同じトランザクションで残る部分だけで、通知の種別の一致は未決。
+pub const SUITE: [(&str, &str); 10] = [
+    ("AUDB-54/complete-control", "LIFE-31"),
+    ("AUDB-54/complete-injection", "LIFE-30"),
+    ("AUDB-54/complete-retry-same-session", "LIFE-30"),
+    ("AUDB-54/restart-after-session-expiry", "LIFE-30"),
+    (
+        "AUDB-54/credential-revocation-and-notice-same-tx",
+        "LIFE-33",
+    ),
+    ("AUDB-54/start-control", "AUDB-54"),
+    ("AUDB-54/start-injection", "LIFE-30"),
+    ("AUDB-54/race-complete-same-session", "AUDB-54"),
+    ("AUDB-54/race-complete-two-sessions", "AUDB-54"),
+    ("AUDB-54/race-start-same-code", "AUDB-54"),
+];
 
 fn id16(case: u8, sub: u8, attempt: usize, kind: u8, n: u8) -> Vec<u8> {
     let mut v = vec![case, sub, kind, n];
@@ -232,7 +270,7 @@ impl RecoveryFlowFixture {
     fn plan(&self) -> Option<RecoverySeedPlan> {
         Some(RecoverySeedPlan {
             principal: self.principal()?,
-            credentials: (0..2u8)
+            credentials: (0..OLD_CREDENTIALS as u8)
                 .map(|n| CredentialId::new(self.id(2, n)))
                 .collect::<Option<_>>()?,
             codes: (0..OLD_CODES)
@@ -266,6 +304,32 @@ impl RecoveryFlowFixture {
             self.code(code_index)?,
             session.clone(),
             expires_at_ms,
+            at_ms,
+        )?))
+    }
+
+    /// 同時実行の競争者 `k` ごとに、新しい passkey・新しいコードの ID と秘密部を変えた完了の入力。
+    /// ID が衝突して負け側が別の理由で拒否され、成功 1 件が偽の合格にならないようにする。
+    fn completion_n(
+        &self,
+        session: &SessionId,
+        at_ms: i64,
+        k: u8,
+    ) -> Option<Recorded<RecoveryCompletion>> {
+        let credential =
+            NewCredential::new(self.principal()?, CredentialId::new(self.id(0x60 + k, 0))?);
+        let codes: Vec<NewRecoveryCode> = (0..NEW_CODES as u8)
+            .map(|n| {
+                NewRecoveryCode::new(
+                    RecoveryCodeId::new(self.id(0x40 + k, n))?,
+                    runtime_secret(self.case ^ k, self.attempt, 0xB0 + n),
+                )
+            })
+            .collect::<Option<_>>()?;
+        Some(record(RecoveryCompletion::new(
+            session.clone(),
+            credential,
+            codes,
             at_ms,
         )?))
     }
@@ -610,6 +674,93 @@ fn restart_after_expiry<
             Ok(())
         } else {
             Err(format!("restart: unexpected state: {}", bad.join(",")))
+        }
+    })
+}
+
+/// 失効の印の数（旧い passkey の全削除の痕）。有効が行数を超える矛盾は `None`。
+fn revoked_marks(o: &RecoveryObservation) -> Option<usize> {
+    o.credential_rows.checked_sub(o.valid_credentials)
+}
+
+/// 印と通知の増分の組が揃っているか。片方だけの増加を項目名で返す。
+fn pair_state(before: &RecoveryObservation, after: &RecoveryObservation) -> Vec<&'static str> {
+    let (Some(b), Some(a)) = (revoked_marks(before), revoked_marks(after)) else {
+        return vec!["inconsistent_observation"];
+    };
+    let dm = a != b;
+    let dn = after.notices != before.notices;
+    let mut bad = Vec::new();
+    if dm && !dn {
+        bad.push("revocation_without_notice");
+    }
+    if dn && !dm {
+        bad.push("notice_without_revocation");
+    }
+    bad
+}
+
+/// 全削除の印と失効の通知の記録が同じトランザクションで残ること（AUDB-54。通知の記録だけが欠ける状態 0 件）。
+/// 失敗の注入では印も通知も増えない。注入なしの成功では印が旧い passkey の本数、通知が 1 件以上になる。
+/// 通知の個数の厳密値は固定しない（数え方は 1/6 の未決 5）。
+fn revocation_and_notice<
+    S: RecoveryFlowStore + RecoveryFlowSeed + RecoveryFlowInterruptedComplete + RecoveryFlowReadBack,
+>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for (at, sub) in POINTS {
+            for attempt in 0..RETRY_ATTEMPTS {
+                let label = format!("notice {at:?} attempt {attempt}");
+                let fx = RecoveryFlowFixture::new(CASE_NOTICE, sub, attempt);
+                let principal = fx.principal().ok_or("principal")?;
+                let session = fx.recovery_session().ok_or("session")?;
+                let (completion, before) = prepare(store, &fx, &session, &label).await?;
+                let r = store.complete_recovery_interrupted(completion, at).await;
+                if r.is_ok() || matches!(r, Err(StoreError::Rejected(_))) {
+                    return Err(format!("{label}: injection not effective"));
+                }
+                let after = observe(store, &principal, &label).await?;
+                let mut bad = pair_state(&before, &after);
+                if revoked_marks(&after) != revoked_marks(&before) {
+                    bad.push("revocation_marks_changed");
+                }
+                if after.notices != before.notices {
+                    bad.push("notices_changed");
+                }
+                if !bad.is_empty() {
+                    return Err(format!("{label}: not rolled back: {}", bad.join(",")));
+                }
+            }
+        }
+
+        let label = "notice success";
+        let fx = RecoveryFlowFixture::new(CASE_NOTICE, SUB_SUCCESS, 0);
+        let principal = fx.principal().ok_or("principal")?;
+        let session = fx.recovery_session().ok_or("session")?;
+        let (completion, before) = prepare(store, &fx, &session, label).await?;
+        store
+            .complete_recovery(completion)
+            .await
+            .map_err(|_| format!("{label}: complete failed"))?;
+        let after = observe(store, &principal, label).await?;
+        let mut bad = pair_state(&before, &after);
+        let delta = revoked_marks(&after)
+            .zip(revoked_marks(&before))
+            .and_then(|(a, b)| a.checked_sub(b));
+        if delta != Some(OLD_CREDENTIALS) {
+            bad.push("revocation_marks");
+        }
+        if after.notices <= before.notices {
+            bad.push("notices_recorded");
+        }
+        if after.valid_credentials != 1 {
+            bad.push("valid_credentials");
+        }
+        if bad.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("{label}: unexpected state: {}", bad.join(",")))
         }
     })
 }

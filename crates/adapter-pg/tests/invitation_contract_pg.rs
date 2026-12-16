@@ -1,18 +1,18 @@
-//! 失敗の注入と同時消費の契約ケースを PostgreSQL 参照実装に流す（TASK-592 3/4。ADB-6・AUDB-14）。Docker が要るので `#[ignore]`。
+//! 失敗の注入・同時消費・全文の後の注入と再試行の契約ケースを PostgreSQL 参照実装に流す（TASK-592 3/4・TASK-620 3/4。ADB-6・AUDB-14・AUDB-53）。Docker が要るので `#[ignore]`。
 //! 参照実装での合格で、組込み先の実装の合格・`AUDB-14` の確定の範囲の拡大に数えない（ACPT-7）。
 //! 契約ケースは戻り値と読み返しだけを見る。表の全体の数え直しはここだけが持つ。
-//! 変異 M6-1（4 文を別々の自動 commit にする）は試験の中の包み `M6Store` で PostgreSQL に流す（TASK-592 4/4）。
+//! 変異 M6-1（全文を別々の自動 commit にする）は試験の中の包み `M6Store` で PostgreSQL に流す（TASK-592 4/4）。
 
 use fandhe_auth_adapter_pg::{InvitationFault, PgInvitationStore, install_invitation_schema};
 use fandhe_auth_core::db_contract::{
-    ChangeKind, CredentialId, InvitationRedemption, InvitationStore, PresentedInvitation,
-    PrincipalId, Recorded, Rejection, StoreError,
+    ChangeKind, Contact, CredentialId, InvitationRedemption, InvitationStore, PresentedInvitation,
+    PrincipalId, Recorded, RegistrationBinding, Rejection, StoreError, WebauthnStateId,
 };
 use fandhe_auth_db_tests::contract::{
     self,
     invitation::{
-        InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed, RedeemInjection,
-        RedemptionEffects, ReinvitationSeed,
+        InvitationContactSeed, InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed,
+        RedeemInjection, RedemptionEffects, ReinvitationSeed,
     },
 };
 use fandhe_auth_db_tests::runner::run_cases;
@@ -42,6 +42,10 @@ fn fault(at: RedeemInjection) -> InvitationFault {
     match at {
         RedeemInjection::AfterConsume => InvitationFault::AfterConsume,
         RedeemInjection::AfterPrincipal => InvitationFault::AfterPrincipal,
+        RedeemInjection::AfterCredential => InvitationFault::AfterCredential,
+        RedeemInjection::AfterContact => InvitationFault::AfterContact,
+        RedeemInjection::AfterRole => InvitationFault::AfterRole,
+        RedeemInjection::AfterAttempt => InvitationFault::AfterAttempt,
         RedeemInjection::BeforeCommit => InvitationFault::BeforeCommit,
     }
 }
@@ -97,6 +101,18 @@ impl InvitationSeed for Store {
     }
 }
 
+impl InvitationContactSeed for Store {
+    fn seed_invitation_with_contact(
+        &self,
+        invitation: &PresentedInvitation,
+        contact: &Contact,
+        expires_at_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner
+            .seed_invitation_with_contact(invitation, contact, expires_at_ms)
+    }
+}
+
 impl ReinvitationSeed for Store {
     fn seed_reinvitation(
         &self,
@@ -124,6 +140,10 @@ impl InvitationInterruptedRedeem for Store {
 const COUNT_PRINCIPALS: &str = "SELECT count(*) FROM principals WHERE principal_id = ANY($1)";
 const COUNT_CREDENTIALS: &str = "SELECT count(*) FROM credentials WHERE principal_id = ANY($1)";
 const COUNT_RECORDS: &str = "SELECT count(*) FROM change_records WHERE principal_id = ANY($1)";
+const COUNT_CONTACTS: &str = "SELECT count(*) FROM principal_contacts WHERE principal_id = ANY($1)";
+const COUNT_ROLES: &str = "SELECT count(*) FROM principal_roles WHERE principal_id = ANY($1)";
+const COUNT_ATTEMPTS: &str =
+    "SELECT count(*) FROM registration_attempts WHERE principal_id = ANY($1)";
 
 impl InvitationReadBack for Store {
     fn count_redemption_effects(
@@ -132,11 +152,15 @@ impl InvitationReadBack for Store {
     ) -> impl Future<Output = Result<RedemptionEffects, StoreError>> + Send {
         let ids: Vec<Vec<u8>> = principals.iter().map(|p| p.as_bytes().to_vec()).collect();
         async move {
-            let mut n = [0usize; 3];
-            for (slot, sql) in
-                n.iter_mut()
-                    .zip([COUNT_PRINCIPALS, COUNT_CREDENTIALS, COUNT_RECORDS])
-            {
+            let mut n = [0usize; 6];
+            for (slot, sql) in n.iter_mut().zip([
+                COUNT_PRINCIPALS,
+                COUNT_CREDENTIALS,
+                COUNT_RECORDS,
+                COUNT_CONTACTS,
+                COUNT_ROLES,
+                COUNT_ATTEMPTS,
+            ]) {
                 let c: i64 = sqlx::query_scalar(sql)
                     .bind(&ids)
                     .fetch_one(&self.pool)
@@ -148,6 +172,9 @@ impl InvitationReadBack for Store {
                 principals: n[0],
                 credentials: n[1],
                 records: n[2],
+                contacts: n[3],
+                roles: n[4],
+                attempts: n[5],
             })
         }
     }
@@ -155,7 +182,7 @@ impl InvitationReadBack for Store {
 
 const CONSUME: &str = concat!(
     "UPDATE invitations SET consumed = TRUE ",
-    "WHERE secret_sha256 = $1 AND consumed = FALSE AND $2 < expires_at_ms"
+    "WHERE secret_sha256 = $1 AND consumed = FALSE AND $2 < expires_at_ms RETURNING contact"
 );
 
 /// 変異 M6-1: 参照実装と同じ文を、トランザクションなしで 1 文ずつ自動 commit で流す。
@@ -197,16 +224,15 @@ impl M6Store {
         let principal = change.principal().as_bytes();
         let unknown = |_: sqlx::Error| StoreError::Unknown;
         let injected = Err(StoreError::Unknown);
-        let n = sqlx::query(CONSUME)
+        let consumed: Vec<(Option<String>,)> = sqlx::query_as(CONSUME)
             .bind(&hash)
             .bind(now_ms)
-            .execute(pool)
+            .fetch_all(pool)
             .await
-            .map_err(unknown)?
-            .rows_affected();
-        if n == 0 {
+            .map_err(unknown)?;
+        let [(contact,)] = consumed.as_slice() else {
             return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
-        }
+        };
         if stop == Some(RedeemInjection::AfterConsume) {
             return injected;
         }
@@ -224,6 +250,51 @@ impl M6Store {
             .execute(pool)
             .await
             .map_err(unknown)?;
+        if stop == Some(RedeemInjection::AfterCredential) {
+            return injected;
+        }
+        if let Some(contact) = contact {
+            sqlx::query(
+                "INSERT INTO principal_contacts (principal_id, contact, at_ms) VALUES ($1, $2, $3)",
+            )
+            .bind(principal)
+            .bind(contact)
+            .bind(now_ms)
+            .execute(pool)
+            .await
+            .map_err(unknown)?;
+        }
+        if stop == Some(RedeemInjection::AfterContact) {
+            return injected;
+        }
+        sqlx::query(
+            "INSERT INTO principal_roles (principal_id, role, at_ms) VALUES ($1, 'member', $2)",
+        )
+        .bind(principal)
+        .bind(now_ms)
+        .execute(pool)
+        .await
+        .map_err(unknown)?;
+        if stop == Some(RedeemInjection::AfterRole) {
+            return injected;
+        }
+        sqlx::query(concat!(
+            "INSERT INTO registration_attempts ",
+            "(state_id, invitation_sha256, principal_id, credential_id, binding_sha256, at_ms) ",
+            "VALUES ($1, $2, $3, $4, $5, $6)"
+        ))
+        .bind(change.state().as_bytes())
+        .bind(&hash)
+        .bind(principal)
+        .bind(change.first_credential().credential_id().as_bytes())
+        .bind(sha256(change.binding().secret()))
+        .bind(now_ms)
+        .execute(pool)
+        .await
+        .map_err(unknown)?;
+        if stop == Some(RedeemInjection::AfterAttempt) {
+            return injected;
+        }
         for kind in kinds {
             sqlx::query("INSERT INTO change_records (principal_id, kind) VALUES ($1, $2)")
                 .bind(principal)
@@ -290,6 +361,18 @@ impl InvitationSeed for M6Store {
     }
 }
 
+impl InvitationContactSeed for M6Store {
+    fn seed_invitation_with_contact(
+        &self,
+        invitation: &PresentedInvitation,
+        contact: &Contact,
+        expires_at_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.store
+            .seed_invitation_with_contact(invitation, contact, expires_at_ms)
+    }
+}
+
 impl InvitationInterruptedRedeem for M6Store {
     fn redeem_invitation_interrupted(
         &self,
@@ -308,6 +391,13 @@ impl InvitationReadBack for M6Store {
     ) -> impl Future<Output = Result<RedemptionEffects, StoreError>> + Send {
         self.store.count_redemption_effects(principals)
     }
+}
+
+fn sha256(secret: &SecretString) -> Vec<u8> {
+    // SECR-16: expose はハッシュ化の直前だけ。
+    ring::digest::digest(&ring::digest::SHA256, secret.expose().as_bytes())
+        .as_ref()
+        .to_vec()
 }
 
 async fn start() -> (fandhe_auth_it_harness::RunningHarness, PgPool) {
@@ -352,10 +442,13 @@ async fn injection_and_concurrent_cases_pass_on_postgres() {
     )
     .await;
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (2, 0));
+    assert_eq!((report.executed(), report.failed()), (3, 0));
 
-    // 注入 300 招待 + 同時 100 招待。全部が消費済みで、本人・credential・記録が 1 件ずつ。
-    assert_eq!(count(&pool, "SELECT count(*) FROM invitations").await, 400);
+    // 注入 300 招待 + 同時 100 招待 + 再試行 700 招待。全部が消費済みで、本人・credential・記録・role・冪等の記録が 1 件ずつ。
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM invitations").await,
+        1_100
+    );
     assert_eq!(
         count(
             &pool,
@@ -364,14 +457,20 @@ async fn injection_and_concurrent_cases_pass_on_postgres() {
         .await,
         0
     );
-    for table in ["principals", "credentials", "change_records"] {
-        let sql: &'static str = match table {
-            "principals" => "SELECT count(*) FROM principals",
-            "credentials" => "SELECT count(*) FROM credentials",
-            _ => "SELECT count(*) FROM change_records",
-        };
-        assert_eq!(count(&pool, sql).await, 400);
+    for sql in [
+        "SELECT count(*) FROM principals",
+        "SELECT count(*) FROM credentials",
+        "SELECT count(*) FROM change_records",
+        "SELECT count(*) FROM principal_roles",
+        "SELECT count(*) FROM registration_attempts",
+    ] {
+        assert_eq!(count(&pool, sql).await, 1_100);
     }
+    // 連絡先は再試行の 700 件だけ。
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM principal_contacts").await,
+        700
+    );
 
     pool.close().await;
     running.stop().expect("stops");
@@ -417,6 +516,10 @@ async fn injection_leaves_no_partial_rows_on_postgres() {
     for (n, at) in [
         InvitationFault::AfterConsume,
         InvitationFault::AfterPrincipal,
+        InvitationFault::AfterCredential,
+        InvitationFault::AfterContact,
+        InvitationFault::AfterRole,
+        InvitationFault::AfterAttempt,
         InvitationFault::BeforeCommit,
     ]
     .into_iter()
@@ -436,16 +539,23 @@ async fn injection_leaves_no_partial_rows_on_postgres() {
             p.extend_from_slice(&attempt.to_be_bytes());
             let mut c = p.clone();
             c[0] = 0xC2;
+            let mut st = p.clone();
+            st[0] = 0xC3;
             let redemption = Recorded::new(
                 InvitationRedemption::new(
                     inv(&secret),
                     PrincipalId::new(p).expect("principal"),
                     CredentialId::new(c).expect("credential"),
+                    WebauthnStateId::new(st).expect("state"),
+                    RegistrationBinding::new(SecretString::new(format!("b{}", secret.expose())))
+                        .expect("binding"),
                 ),
                 ChangeKind::PrincipalCreation,
             );
+            // 連絡先は実行時に作り、予約済みの無効なドメインを使う（SECR-23）。
+            let contact = Contact::new(format!("u{r:016x}@example.invalid")).expect("contact");
             store
-                .seed_invitation(&inv(&secret), 1_000_000)
+                .seed_invitation_with_contact(&inv(&secret), &contact, 1_000_000)
                 .await
                 .expect("seed");
 
@@ -453,6 +563,9 @@ async fn injection_leaves_no_partial_rows_on_postgres() {
                 count(&pool, "SELECT count(*) FROM principals").await,
                 count(&pool, "SELECT count(*) FROM credentials").await,
                 count(&pool, "SELECT count(*) FROM change_records").await,
+                count(&pool, "SELECT count(*) FROM principal_contacts").await,
+                count(&pool, "SELECT count(*) FROM principal_roles").await,
+                count(&pool, "SELECT count(*) FROM registration_attempts").await,
                 count(
                     &pool,
                     "SELECT count(*) FROM invitations WHERE consumed = FALSE",
@@ -467,6 +580,9 @@ async fn injection_leaves_no_partial_rows_on_postgres() {
                 count(&pool, "SELECT count(*) FROM principals").await,
                 count(&pool, "SELECT count(*) FROM credentials").await,
                 count(&pool, "SELECT count(*) FROM change_records").await,
+                count(&pool, "SELECT count(*) FROM principal_contacts").await,
+                count(&pool, "SELECT count(*) FROM principal_roles").await,
+                count(&pool, "SELECT count(*) FROM registration_attempts").await,
                 count(
                     &pool,
                     "SELECT count(*) FROM invitations WHERE consumed = FALSE",
@@ -481,7 +597,7 @@ async fn injection_leaves_no_partial_rows_on_postgres() {
     running.stop().expect("stops");
 }
 
-/// 変異 M6-1 を PostgreSQL で流すと、注入のケースだけが不合格になること（ADB-6）。
+/// 変異 M6-1 を PostgreSQL で流すと、注入のケースと再試行のケースだけが不合格になること（ADB-6・AUDB-53）。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn m6_1_is_caught_by_the_injection_case() {
@@ -496,8 +612,8 @@ async fn m6_1_is_caught_by_the_injection_case() {
     let failed: Vec<usize> = (0..report.executed())
         .filter(|i| report.outcomes[*i].failure.is_some())
         .collect();
-    assert_eq!(report.executed(), 2);
-    assert_eq!(failed, vec![0]);
+    assert_eq!(report.executed(), 3);
+    assert_eq!(failed, vec![0, 2]);
 
     pool.close().await;
     running.stop().expect("stops");

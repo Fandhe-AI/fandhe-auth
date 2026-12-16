@@ -41,6 +41,51 @@ pub enum RecoveryFault {
     BeforeCommit,
 }
 
+/// 試験専用の開始の失敗の注入点（仮称）。`RecoveryFault` と同じ条件で `fault-injection` feature 限定。
+#[cfg(feature = "fault-injection")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryStartFault {
+    /// コードの消費の後。
+    AfterConsume,
+    /// 復旧セッションの発行（記録を含む）の後。
+    AfterIssueSession,
+    /// 全部を書いた後、commit の直前。
+    BeforeCommit,
+}
+
+/// 開始の注入の指定。既定の build では常に何も止めない（値を持たない型）。
+#[cfg(feature = "fault-injection")]
+type StartStop = Option<RecoveryStartFault>;
+#[cfg(not(feature = "fault-injection"))]
+#[derive(Default, Clone, Copy)]
+struct StartStop;
+
+#[derive(Clone, Copy)]
+enum StartPoint {
+    AfterConsume,
+    AfterIssueSession,
+    BeforeCommit,
+}
+
+#[cfg(feature = "fault-injection")]
+fn inject_start(stop: StartStop, at: StartPoint) -> Result<(), StoreError> {
+    let here = match at {
+        StartPoint::AfterConsume => RecoveryStartFault::AfterConsume,
+        StartPoint::AfterIssueSession => RecoveryStartFault::AfterIssueSession,
+        StartPoint::BeforeCommit => RecoveryStartFault::BeforeCommit,
+    };
+    if stop == Some(here) {
+        Err(StoreError::Unknown)
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(feature = "fault-injection"))]
+fn inject_start(_: StartStop, _: StartPoint) -> Result<(), StoreError> {
+    Ok(())
+}
+
 /// 注入の指定。既定の build では常に何も止めない（値を持たない型）。
 #[cfg(feature = "fault-injection")]
 type Stop = Option<RecoveryFault>;
@@ -229,10 +274,12 @@ async fn start_statements(
     tx: &mut Tx,
     start: &RecoveryStart,
     kinds: &[&'static str],
+    stop: StartStop,
 ) -> Result<(), StoreError> {
     let principal = start.code().principal().as_bytes();
     lock_principal(tx, principal).await?;
     consume_recovery_code_in(&mut **tx, start.code()).await?;
+    inject_start(stop, StartPoint::AfterConsume)?;
     let row_id: i64 = sqlx::query_scalar(INSERT_RECOVERY_SESSION)
         .bind(session_id_sha256(start.session()))
         .bind(start.at_ms())
@@ -247,7 +294,9 @@ async fn start_statements(
         .await
         .map_err(|e| classify_sqlx(&e))?;
     expect_rows(r.rows_affected(), 1)?;
-    write_session_records(tx, row_id, start.at_ms(), kinds).await
+    write_session_records(tx, row_id, start.at_ms(), kinds).await?;
+    inject_start(stop, StartPoint::AfterIssueSession)?;
+    inject_start(stop, StartPoint::BeforeCommit)
 }
 
 /// 完了の全段。順序は H → D → E → C → F → G（commit は呼び出し側）。
@@ -322,21 +371,38 @@ impl PgRecoveryFlowStore {
     }
 }
 
+impl PgRecoveryFlowStore {
+    async fn start_with(
+        pool: PgPool,
+        start: Recorded<RecoveryStart>,
+        stop: StartStop,
+    ) -> Result<(), StoreError> {
+        let (change, records) = start.into_parts();
+        // HOST-11・HOST-12: 記録を書けない形は DB に触れず失敗にする。
+        let kinds = kinds_of(&records).ok_or(StoreError::Unknown)?;
+        let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
+        let r = start_statements(&mut tx, &change, &kinds, stop).await;
+        finish(tx, r).await
+    }
+
+    /// 試験専用（`fault-injection` feature）: `at` の位置で失敗させ、rollback の完了を待ってから `Unknown` を返す。
+    /// 契約の `start_recovery` と同じ文の並びを通る。
+    #[cfg(feature = "fault-injection")]
+    pub fn start_recovery_interrupted(
+        &self,
+        start: Recorded<RecoveryStart>,
+        at: RecoveryStartFault,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        Self::start_with(self.pool.clone(), start, Some(at))
+    }
+}
+
 impl RecoveryFlowStore for PgRecoveryFlowStore {
     fn start_recovery(
         &self,
         start: Recorded<RecoveryStart>,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
-        let pool = self.pool.clone();
-        let (change, records) = start.into_parts();
-        let kinds = kinds_of(&records);
-        async move {
-            // HOST-11・HOST-12: 記録を書けない形は DB に触れず失敗にする。
-            let kinds = kinds.ok_or(StoreError::Unknown)?;
-            let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
-            let r = start_statements(&mut tx, &change, &kinds).await;
-            finish(tx, r).await
-        }
+        Self::start_with(self.pool.clone(), start, StartStop::default())
     }
 
     fn complete_recovery(

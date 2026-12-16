@@ -43,7 +43,7 @@ tools:
 ## 遵守する規約
 
 - `../../rules/security.md` — 秘密値・トークンを出力・報告に写さない
-- `../../rules/git-hooks.md` — hooks の設計（fail-closed・CI との役割分担）を原因の切り分けに使う
+- `../../rules/git-hooks.md` — hooks の設計（fail-closed・CI との役割分担）を原因の切り分けに使う（fail-closed などフックスクリプトの書き方は `../../rules/git-hooks-scripts.md`）
 - `../../rules/github-actions.md` — CI の構成・`ci-complete` の扱い
 - `../../rules/verification.md` — 検証の結果の書き方
 - `../../rules/japanese-style.md` — 日本語の報告
