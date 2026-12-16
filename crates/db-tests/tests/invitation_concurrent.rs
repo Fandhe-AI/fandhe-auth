@@ -1,15 +1,15 @@
-//! ADB-6（AUDB-14）の失敗の注入と同時消費のケースを、試験専用の偽の実装で確かめる（TASK-592 3/4）。
-//! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。正式な変異 M6-1 は `tests/mutation/invitation_m6_1.rs`（4/4）が持つ。
+//! ADB-6（AUDB-14）の失敗の注入・同時消費と `AUDB-53/injection-retry` を、試験専用の偽の実装で確かめる（TASK-592 3/4・TASK-620 3/4）。
+//! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。正式な変異 M6-1 は `tests/mutation/invitation_m6_1.rs` が持つ。
 
 use fandhe_auth_core::db_contract::{
-    InvitationRedemption, InvitationStore, PresentedInvitation, PrincipalId, Recorded, Rejection,
-    StoreError,
+    Contact, InvitationRedemption, InvitationStore, PresentedInvitation, PrincipalId, Recorded,
+    Rejection, StoreError,
 };
 use fandhe_auth_db_tests::contract::{
     self,
     invitation::{
-        InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed, RedeemInjection,
-        RedemptionEffects,
+        InvitationContactSeed, InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed,
+        RedeemInjection, RedemptionEffects,
     },
 };
 use fandhe_auth_db_tests::runner::{Report, run_cases};
@@ -67,11 +67,14 @@ enum Mode {
     LoserUnknown,
     /// 準備が成否不明。
     SeedUnknown,
+    /// 連絡先つきの準備だけが成否不明。
+    ContactSeedUnknown,
 }
 
 struct Row {
     secret: SecretString,
     consumed: bool,
+    has_contact: bool,
 }
 
 #[derive(Default)]
@@ -80,6 +83,9 @@ struct State {
     principals: Vec<Vec<u8>>,
     credentials: Vec<Vec<u8>>,
     records: Vec<Vec<u8>>,
+    contacts: Vec<Vec<u8>>,
+    roles: Vec<Vec<u8>>,
+    attempts: Vec<Vec<u8>>,
 }
 
 struct Fake {
@@ -119,25 +125,29 @@ impl Fake {
             .filter(|i| !s.invitations[*i].consumed)
             .ok_or(StoreError::Rejected(Rejection::AlreadyConsumed))?;
         let eager = self.mode == Mode::NoRollback;
+        let has_contact = s.invitations[i].has_contact;
         for step in [
             RedeemInjection::AfterConsume,
             RedeemInjection::AfterPrincipal,
+            RedeemInjection::AfterCredential,
+            RedeemInjection::AfterContact,
+            RedeemInjection::AfterRole,
+            RedeemInjection::AfterAttempt,
             RedeemInjection::BeforeCommit,
         ] {
-            match step {
-                RedeemInjection::AfterConsume => {
-                    if eager {
-                        s.invitations[i].consumed = true;
+            if eager {
+                match step {
+                    RedeemInjection::AfterConsume => s.invitations[i].consumed = true,
+                    RedeemInjection::AfterPrincipal => s.principals.push(principal.clone()),
+                    RedeemInjection::AfterCredential => s.credentials.push(cred.clone()),
+                    RedeemInjection::AfterContact => {
+                        if has_contact {
+                            s.contacts.push(principal.clone());
+                        }
                     }
-                }
-                RedeemInjection::AfterPrincipal => {
-                    if eager {
-                        s.principals.push(principal.clone());
-                    }
-                }
-                RedeemInjection::BeforeCommit => {
-                    if eager {
-                        s.credentials.push(cred.clone());
+                    RedeemInjection::AfterRole => s.roles.push(principal.clone()),
+                    RedeemInjection::AfterAttempt => s.attempts.push(principal.clone()),
+                    RedeemInjection::BeforeCommit => {
                         for _ in 0..records.len() {
                             s.records.push(principal.clone());
                         }
@@ -169,6 +179,11 @@ impl Fake {
         s.invitations[i].consumed = true;
         s.principals.push(principal.to_vec());
         s.credentials.push(cred.to_vec());
+        if s.invitations[i].has_contact {
+            s.contacts.push(principal.to_vec());
+        }
+        s.roles.push(principal.to_vec());
+        s.attempts.push(principal.to_vec());
         for _ in 0..records {
             s.records.push(principal.to_vec());
         }
@@ -187,6 +202,28 @@ impl InvitationSeed for Fake {
             self.state.lock().expect("lock").invitations.push(Row {
                 secret: SecretString::new(invitation.secret().expose().to_owned()),
                 consumed: false,
+                has_contact: false,
+            });
+            Ok(())
+        };
+        std::future::ready(r)
+    }
+}
+
+impl InvitationContactSeed for Fake {
+    fn seed_invitation_with_contact(
+        &self,
+        invitation: &PresentedInvitation,
+        _contact: &Contact,
+        _expires_at_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let r = if matches!(self.mode, Mode::SeedUnknown | Mode::ContactSeedUnknown) {
+            Err(StoreError::Unknown)
+        } else {
+            self.state.lock().expect("lock").invitations.push(Row {
+                secret: SecretString::new(invitation.secret().expose().to_owned()),
+                consumed: false,
+                has_contact: true,
             });
             Ok(())
         };
@@ -287,6 +324,9 @@ impl InvitationReadBack for Fake {
                 principals: 0,
                 credentials: 0,
                 records: 0,
+                contacts: 0,
+                roles: 0,
+                attempts: 0,
             }
         } else {
             let s = self.state.lock().expect("lock");
@@ -304,6 +344,9 @@ impl InvitationReadBack for Fake {
                     })
                     .count(),
                 records: s.records.iter().filter(|p| hit(p)).count(),
+                contacts: s.contacts.iter().filter(|p| hit(p)).count(),
+                roles: s.roles.iter().filter(|p| hit(p)).count(),
+                attempts: s.attempts.iter().filter(|p| hit(p)).count(),
             }
         };
         std::future::ready(Ok(r))
@@ -319,7 +362,7 @@ fn failed(r: &Report) -> Vec<usize> {
 #[test]
 fn correct_store_passes() {
     let r = run(|| Fake::new(Mode::Correct));
-    assert_eq!((r.executed(), r.failed()), (2, 0));
+    assert_eq!((r.executed(), r.failed()), (3, 0));
 }
 
 #[test]
@@ -330,7 +373,7 @@ fn injection_defects_fail_only_the_injection_case() {
         Mode::InjectionRejected,
     ] {
         let r = run(|| Fake::new(mode));
-        assert_eq!(failed(&r), vec![0]);
+        assert_eq!(failed(&r), vec![0, 2]);
     }
 }
 
@@ -341,29 +384,41 @@ fn check_then_act_fails_only_the_concurrent_case() {
 }
 
 #[test]
+fn contact_seed_unknown_fails_only_the_retry_case() {
+    // 連絡先つきの準備が成否不明なら、成功に数えず再試行のケースだけが不合格になる（AUDB-28）。
+    let r = run(|| Fake::new(Mode::ContactSeedUnknown));
+    assert_eq!(failed(&r), vec![2]);
+}
+
+#[test]
 fn losers_with_other_errors_fail_both_cases() {
     // 再提示の拒否も同じ誤りになるので、注入のケースの再提示の確かめにも掛かる。
     for mode in [Mode::LoserRetryable, Mode::LoserUnknown] {
         let r = run(|| Fake::new(mode));
-        assert_eq!(failed(&r), vec![0, 1]);
+        assert_eq!(failed(&r), vec![0, 1, 2]);
     }
 }
 
 #[test]
 fn read_back_zero_fails_every_case() {
     let r = run(|| Fake::new(Mode::ReadBackZero));
-    assert_eq!(failed(&r), vec![0, 1]);
+    assert_eq!(failed(&r), vec![0, 1, 2]);
 }
 
 #[test]
 fn unknown_seed_is_a_failure() {
     let r = run(|| Fake::new(Mode::SeedUnknown));
-    assert_eq!((r.executed(), r.failed()), (2, 2));
+    assert_eq!((r.executed(), r.failed()), (3, 3));
 }
 
 #[test]
 fn failure_reasons_do_not_contain_secret_parts() {
-    for mode in [Mode::NoRollback, Mode::CheckThenAct, Mode::SeedUnknown] {
+    for mode in [
+        Mode::NoRollback,
+        Mode::CheckThenAct,
+        Mode::SeedUnknown,
+        Mode::ContactSeedUnknown,
+    ] {
         let r = run(|| Fake::new(mode));
         for o in &r.outcomes {
             let msg = o.failure.as_deref().unwrap_or("");
