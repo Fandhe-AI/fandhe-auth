@@ -1,15 +1,13 @@
 //! D3 の試験（AGCR-13）。生成は決定的で、依存を足さない。
 //!
-//! 長さの上限 4096 と `jti` の 128 は AGCR-26・D-2026-10-17-33 の (2) の初期値を試験側で渡すもので、本番の定数ではない
-//! （TASK-428）。陽性対照は D3 を通るところまで。D1〜D6 の通しは `front_half_tests`、proof の受理は TASK-427 以降の持ち分。
+//! 長さの上限と `jti` の上限は `limits` に宣言した初期値から取る（AGCR-26・D-2026-10-17-33 の (2)）。
+//! 本番の定数ではない。陽性対照は D3 を通るところまで。D1〜D6 の通しは `front_half_tests`、proof の受理は TASK-427 以降の持ち分。
 
 use super::claims::check_required_claims;
 use super::compact::{check_compact_jwt, check_header_count};
-use super::test_support::jwt;
+use super::test_support::{MAX, MAX_JTI, jwt};
 use super::{DpopCheck, DpopError};
 
-const MAX: usize = 4096;
-const MAX_JTI: usize = 128;
 const HEADER: &str = r#"{"typ":"dpop+jwt","alg":"ES256"}"#;
 const GOOD: [(&str, &str); 4] = [
     ("jti", r#""id-1""#),
@@ -158,17 +156,18 @@ fn agcr_13_jti_length_boundary() {
             false,
         )
     };
-    assert!(run_d3(&at(128), 128).is_ok());
-    assert_d3_rejected(&at(129), 128);
-    assert_d3_rejected(&at(128), 127);
+    assert!(run_d3(&at(MAX_JTI), MAX_JTI).is_ok());
+    assert_d3_rejected(&at(MAX_JTI + 1), MAX_JTI);
+    assert_d3_rejected(&at(MAX_JTI), MAX_JTI - 1);
     let esc = payload(
         0,
         None,
-        &[("jti", &format!("\"{}\"", "\\u0041".repeat(128)))],
+        &[("jti", &format!("\"{}\"", "\\u0041".repeat(MAX_JTI)))],
         false,
     );
-    assert!(run_d3(&esc, 128).is_ok());
-    // 64 文字の 2 バイト文字は 128 バイトで通り、65 文字は 130 バイトで拒否される。
+    assert!(run_d3(&esc, MAX_JTI).is_ok());
+    // 上限の半分の文字数の 2 バイト文字は上限ちょうどのバイトで通り、1 文字多いと拒否される。
+    assert_eq!(MAX_JTI % 2, 0);
     let two = |n: usize| {
         payload(
             0,
@@ -177,8 +176,8 @@ fn agcr_13_jti_length_boundary() {
             false,
         )
     };
-    assert!(run_d3(&two(64), 128).is_ok());
-    assert_d3_rejected(&two(65), 128);
+    assert!(run_d3(&two(MAX_JTI / 2), MAX_JTI).is_ok());
+    assert_d3_rejected(&two(MAX_JTI / 2 + 1), MAX_JTI);
 }
 
 #[test]

@@ -1,13 +1,12 @@
 //! D1・D2 の試験（AGCR-11・AGCR-12）。生成は決定的で、依存を足さない。
 //!
-//! 長さの上限 4096 は AGCR-26・D-2026-10-17-33 の (2) の初期値を試験側で渡すもので、本番の定数ではない（TASK-428）。
+//! 長さの上限は `limits` に宣言した初期値から取る（AGCR-26・D-2026-10-17-33 の (2)）。本番の定数ではない。
 //! 陽性対照は D1・D2 を通るところまで。D1〜D6 の通しは `front_half_tests`、proof の受理は TASK-427 以降の持ち分。
 
 use super::compact::{check_compact_jwt, check_header_count};
-use super::test_support::{ALPHABET, enc, jwt};
+use super::test_support::{ALPHABET, MAX, enc, jwt};
 use super::{DpopCheck, DpopError};
 
-const MAX: usize = 4096;
 const OBJECTS: [&str; 8] = [
     r#"{"typ":"dpop+jwt","alg":"ES256"}"#,
     r#"{"jti":"abc","htm":"POST","htu":"https://example.test/token","iat":1}"#,
