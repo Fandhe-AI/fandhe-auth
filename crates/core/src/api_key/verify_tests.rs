@@ -14,7 +14,9 @@ use super::*;
 use crate::db_contract::{PrincipalId, Recorded, StoreError};
 use crate::ports::fixed::FixedRng;
 
-assert_not_impl!(ApiKeyVerifyError: fmt::Pointer);
+assert_not_impl!(ApiKeyVerifyError: From<SecretString>);
+assert_not_impl!(ApiKeyVerifyError: From<String>);
+assert_not_impl!(ApiKeyVerifyError: From<ApiKeyValue>);
 
 const EXP: i64 = 10_000;
 
@@ -271,6 +273,7 @@ const API_KEY_SRC: &str = include_str!("../api_key.rs");
 
 /// `ct_eq` の本体に早期の脱出と短絡の比較が無く、比較を `subtle` の `ConstantTimeEq` に任せ、
 /// 自作の比較（`black_box` の畳み込み）を持たなければ真（`DPOL-47`）。
+/// 判定は部分一致の文字列走査で、トークンの解析ではない。
 fn ct_body_is_clean(src: &str) -> bool {
     let Some(start) = src.find("fn ct_eq") else {
         return false;
@@ -293,7 +296,9 @@ fn ct_body_is_clean(src: &str) -> bool {
         && !src.contains("black_box")
 }
 
-/// 本番の部分（`#[cfg(test)]` の手前）で、ハッシュ・チェックサムのバイト列を `==`／`!=` で比べる行が無ければ真。
+/// 本番の部分（最初の `#[cfg(test)]` の手前）の、コメント行を除く行を部分一致で走査する。
+/// `strict` が真なら `==`／`!=` を含む行が 1 行でもあれば偽。偽なら、そのうち
+/// `expected`・`presented`・`stored`・`hash` のどれかを含む行だけを禁じる。
 fn no_bytewise_compare(src: &str, strict: bool) -> bool {
     let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
     prod.lines()
@@ -356,4 +361,79 @@ fn amth17_verify_rejects_expired_row_from_flawed_store() {
         verify(&s, &raw, EXP),
         Err(ApiKeyVerifyError::NotAccepted)
     ));
+}
+
+#[test]
+fn amth18_verify_rejects_revoked_row_from_flawed_store() {
+    // 失効を無視する欠陥のあるストアが失効済みの行を返しても、照合側で拒否する。
+    let s = MemoryApiKeyStore::with_flaw(Flaw::RevokeIgnored);
+    let mut k = mint(31);
+    put(&s, &k, 1);
+    let raw = plain(&mut k);
+    assert!(verify(&s, &raw, EXP - 1).is_ok());
+    let rev = ApiKeyRevocation::new(owner(), ApiKeyId::from_bytes([1; 16]), 5).into_recorded();
+    run(s.revoke_api_key(rev)).unwrap();
+    // 陽性対照: 欠陥が効いており、引き当ては失効済みの行を返す。
+    let hash = checked_hash(&raw, &prefix(), &Recording::new()).unwrap();
+    let row = run(s.lookup_api_key(&hash, EXP - 1)).unwrap().unwrap();
+    assert!(row.is_revoked());
+    assert_eq!(
+        verify(&s, &raw, EXP - 1).err(),
+        Some(ApiKeyVerifyError::NotAccepted)
+    );
+}
+
+#[test]
+fn thrt25_verify_error_text_is_fixed() {
+    let mut k = mint(32);
+    let raw = plain(&mut k);
+    let pl = prefix().as_str().len();
+    let random = &raw[pl + 1..pl + 6];
+    let checksum = &raw[raw.len() - CHECKSUM_CHARS..];
+    let cases = [
+        (
+            ApiKeyVerifyError::Format(ApiKeyFormatError::Shape),
+            "malformed api key",
+        ),
+        (
+            ApiKeyVerifyError::Format(ApiKeyFormatError::Checksum),
+            "malformed api key",
+        ),
+        (ApiKeyVerifyError::NotAccepted, "api key not accepted"),
+        (
+            ApiKeyVerifyError::Store(StoreError::Unknown),
+            "api key store failure",
+        ),
+    ];
+    for (e, text) in cases {
+        assert_eq!(format!("{e}"), text);
+        let all = format!("{e:?}{e}");
+        assert!(!all.contains(random));
+        assert!(!all.contains(checksum));
+    }
+}
+
+#[test]
+fn amth17_scan_positive_controls_per_file() {
+    // 走査が空にならない: 本番の部分に各ファイルの目印がある。
+    for (src, mark) in [
+        (VERIFY_SRC, "fn verify_api_key"),
+        (STORE_SRC, "fn matches"),
+        (API_KEY_SRC, "fn checked_hash"),
+    ] {
+        let prod = src.split("#[cfg(test)]").next().unwrap();
+        assert!(prod.contains(mark));
+    }
+    // strict: 監視する語を含まない `==` の行も検出する。先頭に差し込み、走査の内に置く。
+    for src in [VERIFY_SRC, STORE_SRC] {
+        let mutant = format!("fn f(a: u8, b: u8) -> bool {{ let n = a == b; n }}\n{src}");
+        assert_ne!(mutant, src);
+        assert!(!no_bytewise_compare(&mutant, true));
+    }
+    // 非 strict: 監視する語を含む行は検出し、含まない行は通す。
+    let bad = format!("fn f() {{ let ok = stored == presented; }}\n{API_KEY_SRC}");
+    assert_ne!(bad, API_KEY_SRC);
+    assert!(!no_bytewise_compare(&bad, false));
+    let ok = format!("fn f(a: u8, b: u8) -> bool {{ a == b }}\n{API_KEY_SRC}");
+    assert!(no_bytewise_compare(&ok, false));
 }
