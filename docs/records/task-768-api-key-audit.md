@@ -92,3 +92,68 @@
 - 他の本人のキーを失効した操作者を保存の記録に残すか（今は持ち主とキーの ID だけ）。
 - 4/6 から持ち越し: 外向き 1 種類と `SESS-45`・`TASK-236` の食い違い、窓 W の値・出所・上限、自分のキーの失効にも最近の認証を要すること。
 - 契約テストと全体の確認は 6/6。
+
+# TASK-768 6/6: 契約テストと全体の確認
+
+〔モック〕。`AMTH-22`〜`AMTH-24` を満たしたことにも確定にもしない（`ACPT-7`・`CG-2`）。名前は全て仮称（`LIB-15`）。
+
+## 段ごとの対応
+
+| 段 | Issue | PR | 主な試験の module |
+| --- | --- | --- | --- |
+| 1/6 監査の項目 | #5674 | #6983 | `audit_tests` |
+| 2/6 監査の走査 | #5675 | #6984 | `audit_secrecy_tests` |
+| 3/6 認証結果の型 | #5676 | #6986 | `principal_tests` |
+| 4/6 発行・失効の門 | #5677 | #6988 | `session_gate_tests`・`flow_tests` |
+| 5/6 組込み先の認可 | #5678 | #6990 | `flow_tests` |
+| 6/6 契約テスト | #5679 | この PR | `flow_contract_tests` |
+
+## 契約テスト
+
+置き場は `crates/core/src/api_key/flow_contract_tests.rs`（`#[cfg(test)]` だけ。本番コード・可視性・依存は変えない）。入口（発行・自分のキーの失効・他の本人のキーの失効）を試験専用の `FlowUnderTest` で抽象化し、参照の実装は本物の関数を呼ぶ。照合は `verify_api_key_recorded` を直接呼ぶ。流した ID の列が表（`CASES`）と一致しなければ失敗にする（`AUDB-6`）。
+
+| ケース | 見る観点 |
+| --- | --- |
+| `AMTH-24/issue-refused-no-side-effects` | セッションなし・窓の外・窓の端・認可の拒否と誤り 4 種で、乱数・ハッシュ・保存・本人の一覧が 0、事象ちょうど 1 件、外向きは 1 種類 |
+| `AMTH-24/admin-revoke-refused-key-still-works` | 同じ拒否で他の本人のキーの失効が効かず、照合がまだ受理される |
+| `AMTH-24/own-revoke-does-not-ask-host` | 自分のキーの失効は認可の結果によらず認可を 0 回呼んで成立。拒否時はキーが生きる。他の本人のキーは自分の失効では消せない（`SESS-29`） |
+| `AMTH-24/admin-revoke-allowed` | 認可が許可なら失効が成立し、認可への要求が操作・持ち主と一致する |
+| `AMTH-24/issue-allowed` | 窓の内で発行が成立し、照合で受理され、認可への要求が一致する |
+| `AMTH-23/verify-yields-api-key-principal` | 受理の結果が `ApiKeyPrincipal`で、持ち主・キーの ID が一致する |
+| `AMTH-23/verify-touches-no-session` | 照合の前後でセッションの口の呼び出しが変わらない |
+| `AMTH-22/records-match-operations` | 通しの流れで、照合・失敗の数と sink の事象の数、成功した失効の数と保存の記録の数が一致する |
+| `AMTH-22/failure-reasons-present` | 失敗の事象は全て既知の理由コード（形 `[a-z][a-z0-9_]*`）を持ち、受理の事象は持たない |
+| `AMTH-22/no-secret-in-outputs` | 通しで発行した全キーの平文の 7 形とハッシュの 4 形が、sink の事象・外向きの拒否に 0 件。保存先には平文が 0 件。針を混ぜると検知される |
+
+変異（試験の中だけ。`DPOL-31`）と期待の違反: 認可の結果の無視・窓の拡大 → 拒否が成功する。失敗の二重記録・未記録 → 事象の数の不一致。自分のキーの失効で認可を問う → 認可の呼び出し。`Flaw::RevokeAnyOwner` → 他の本人のキーの失効。`Flaw::RecordOnReject` → 記録の数の不一致。`Flaw::RevokeIgnored` はこの層では検知できない（照合が `is_revoked` を独立に確かめる多層のため。保存の契約が検知する）ので対象から外し、期待は緩めていない。
+
+流し方: `cargo test -p fandhe-auth-core --lib --locked api_key`（`make test` に入る）。
+
+## 結果（2026-12-17）
+
+基準は `origin/main` の `84571371`、spec の pin は `287e549`、`cargo 1.100.0`・`rustc 1.100.0`。出力の全文は載せない。
+
+| コマンド | 終了コード | 要点 |
+| --- | --- | --- |
+| `cargo test -p fandhe-auth-core --lib --locked api_key` | 0 | 115 passed・0 failed（`flow_contract_tests` は 8 件） |
+| `make build` | 0 | 警告 0 |
+| `make test` | 0 | 合計 3210 passed・0 failed・177 ignored（全 test result の和） |
+| `make lint` | 0 | fmt・clippy・crate-deps・no-vendored・lib-deps が通る |
+| `make check` | 0 | 各走査 0 件 |
+| `make api-diff` | 2 | `cargo-semver-checks` が無く未検証（合格と書かない）。本番コードと公開 API は変えていない |
+
+## 受け入れ条件との対応
+
+契約テストがある → 「契約テスト」の節。`cargo test` が通る → 結果の表の 1・3 行目。結果の出力を記録している → 結果の表。
+
+## 限界・残り（決めるのは人）
+
+- 限界: プロセス内のモックだけ。PostgreSQL・別プロセス・応答時間の差・TOCTOU は未測定。`AUDB-26` は主張しない。走査は大文字の 16 進・10 進・圧縮・値の一部・メモリ・組込み先の保存先を見ない。
+- 持ち越し（1/6〜5/6）: 本人の内部 ID を `AuthEvent` に置く形（`AAUD-42`）、照合の成功の置き場（`AMTH-20`）、キーの内部 ID を渡す範囲、外向き 1 種類と `SESS-45`・`TASK-236` の食い違い、窓 W の値・出所・上限（`TASK-236`・`TASK-237`）、自分のキーの失効にも最近の認証を要する点、`RevokeApiKey` の追加・写像・resource の選択、失効した操作者を記録に残すか、名前・置き場・公開（`LIB-15`）、持ち主の渡し方（`Q-2026-10-30-17`）、scope の検査（`TASK-767`・`AMTH-19`）。
+- 追跡先: `crates/core/src/auth_event_sink.rs` の `TODO(TASK-768)` は 3 か所で、`TASK-762`〜`764`（`hold:boundary`）を待つ。TASK-768 の子が全て閉じた後の付け替えか起票は人が判断する。この PR ではコメントを直さない。
+- セキュリティ監査: この段の記録の時点では `security-auditor` は未実施。AI の合格を安全の確定として扱わない（`CG-2`。人のレビューは `TASK-83`）。
+- 合格は〔モック〕で、`AMTH-22`〜`AMTH-24` は検討中のまま。
+
+## 判定（人が記入。AI は埋めない）
+
+契約テストの扱い: 未記入。結果の扱い: 未記入。残り（`TODO` の追跡先を含む）の扱い: 未記入。親 #5673 の成果物が spec とそろっているか: 未記入。
