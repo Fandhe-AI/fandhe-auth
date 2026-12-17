@@ -29,6 +29,7 @@
 //! この型があることは AGCR-11〜AGCR-16 を満たしたことを意味しない（ACPT-7）。
 //!
 //! D1・D2 は `compact`、D3 は `claims`、D4・D5 は `header`、D6 の鍵の形は `jwk`、thumbprint は `thumbprint` にある。
+//! 本物の SHA-256・ES256 での RFC 9449 の既知解は `rfc9449_kat_tests`（試験専用の依存。本番の crate は人が選ぶ）。
 //! TODO(TASK-428): thumbprint の SHA-256・ES256 の検証の本番の実装の結線（crate は人が選ぶ）、長さの上限の宣言（#541）。
 //! TODO(TASK-429): nonce の検査。
 //! TODO(TASK-777): 依存の口を受ける検証の入口（4/6 で `verifier` に段を置いた。残りは後の段）。
@@ -113,6 +114,8 @@ mod replay;
 #[cfg(test)]
 mod replay_tests;
 mod response_word;
+#[cfg(test)]
+mod rfc9449_kat_tests;
 mod signature;
 #[cfg(test)]
 mod test_support;
