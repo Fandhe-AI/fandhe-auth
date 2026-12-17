@@ -10,33 +10,29 @@ use super::DpopError;
 use super::compact::check_compact_jwt;
 use super::d6_tests::{jwk_with, q};
 use super::iat::IatWindow;
-use super::limits::{DpopLimits, JtiRetention, ProofLengthLimits};
+use super::limits::{
+    DpopLimits, INITIAL_IAT_FUTURE_SECS, INITIAL_IAT_PAST_SECS, INITIAL_MAX_JTI_LEN,
+    INITIAL_MAX_PROOF_LEN,
+};
 use super::replay::{RecordOutcome, ReplayKey, ReplayStore, ReplayStoreError};
 use super::signature::{
     Es256VerifyPort, SignatureRejected, SignedProof, UNCOMPRESSED_POINT_LEN, verify_proof_signature,
 };
 use super::thumbprint::Sha256Port;
 
-pub(super) const MAX: usize = 4096;
-pub(super) const MAX_JTI: usize = 128;
-
-/// D11 の試験の窓。PoC-9 の値で要件の値ではない（宣言した初期値は `limits`・AGCR-26）。
-pub(super) const WP: u32 = 60;
-pub(super) const WF: u32 = 5;
+// 試験の値は `limits` に宣言した初期値から取る（AGCR-26。本番の定数ではない）。
+pub(super) const MAX: usize = INITIAL_MAX_PROOF_LEN;
+pub(super) const MAX_JTI: usize = INITIAL_MAX_JTI_LEN;
+pub(super) const WP: u32 = INITIAL_IAT_PAST_SECS;
+pub(super) const WF: u32 = INITIAL_IAT_FUTURE_SECS;
 
 pub(super) const fn window() -> IatWindow {
     IatWindow::new(WP, WF)
 }
 
-/// 保持を窓の受理幅ちょうどにした検査済みの組（試験用。宣言した初期値は `DpopLimits::initial`）。
+/// 宣言した初期値の組（`DpopLimits::initial`。保持は窓の受理幅ちょうど）。
 pub(super) fn limits() -> DpopLimits {
-    let w = window();
-    DpopLimits::new(
-        w,
-        JtiRetention::from_millis(w.acceptance_span_ms()),
-        ProofLengthLimits::new(MAX, MAX_JTI),
-    )
-    .expect("retention >= window")
+    DpopLimits::initial()
 }
 
 pub(super) const ALPHABET: &[u8; 64] =

@@ -1,15 +1,14 @@
 //! D6 の試験（AGCR-16 の鍵の形）。生成は決定的で、依存を足さない。
 //!
-//! 長さの上限 4096 は試験側で渡す値で、本番の定数ではない（TASK-428）。座標は曲線上の点ではない（D7 の範囲）。
+//! 長さの上限は `limits` に宣言した初期値から取る（AGCR-26）。本番の定数ではない。座標は曲線上の点ではない（D7 の範囲）。
 //! 秘密成分の値は短い値にする（`secret-scan` の `jwk-private` を避ける）。
 
 use super::compact::{check_compact_jwt, check_header_count};
 use super::header::{check_alg, check_typ};
 use super::jwk::{EC_COORD_LEN, ProofKey, check_jwk};
-use super::test_support::{enc, jwt};
+use super::test_support::{MAX, enc, jwt};
 use super::{DpopCheck, DpopError};
 
-const MAX: usize = 4096;
 const PAYLOAD: &str =
     r#"{"jti":"id-1","htm":"POST","htu":"https://example.test/t","iat":1700000000}"#;
 const SECRET_NAMES: [&str; 8] = ["d", "p", "q", "dp", "dq", "qi", "oth", "k"];

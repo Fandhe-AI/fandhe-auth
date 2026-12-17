@@ -3,7 +3,7 @@
 //! 土台は D1〜D6 を全て通る 1 本の proof で、1 か所だけ壊した入力が狙った区分だけで落ちることを見る。
 //! 実行の順は spec に定めが無いので、D3〜D6 は同じ proof に独立に流して落ちた区分を集める。
 //! 通ることは「D1〜D6 を通る」までで、署名の検証（D7・TASK-427）はしておらず、受理ではない（ACPT-7）。
-//! 長さの上限 4096 と `jti` の 128 は試験側で渡す値で、本番の定数ではない（TASK-428）。
+//! 長さの上限と `jti` の上限は `limits` に宣言した初期値から取る（AGCR-26）。本番の定数ではない。
 //! 秘密成分の値は短い仮の値で、実在の鍵ではない。
 
 use std::collections::HashSet;
@@ -14,10 +14,7 @@ use super::compact::{check_compact_jwt, check_header_count};
 use super::d6_tests::q;
 use super::header::{check_alg, check_typ};
 use super::jwk::check_jwk;
-use super::test_support::{Proof, base, enc, jwk_of};
-
-const MAX: usize = 4096;
-const MAX_JTI: usize = 128;
+use super::test_support::{MAX, MAX_JTI, Proof, base, enc, jwk_of};
 
 /// D1・D2 が落ちたらその区分だけを、通ったら D3〜D6 を独立に流して落ちた区分を返す。
 fn failing_checks(values: &[&[u8]], max_len: usize) -> Vec<DpopCheck> {
