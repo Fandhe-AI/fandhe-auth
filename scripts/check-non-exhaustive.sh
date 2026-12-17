@@ -37,8 +37,8 @@ cargo clippy --version >/dev/null 2>&1 || die2 "cargo clippy is not available"
 TMP="$(d0="$(mktemp -d)" && cd "${d0}" && pwd -P)" || die2 "cannot create a temporary directory"
 export CARGO_TARGET_DIR="${TMP}/target"
 
-# 判定器。cargo の JSON（stdin ではなく第 1 引数のファイル）を読み、型ごとに「V|O<TAB>相対パス<TAB>行<TAB>lint」を出す。
-# 先頭に「A<TAB>package</TAB>」（lib の artifact を見た印）も出す。第 2 引数は mode（real|sample）、第 3 引数は package の一覧（空白区切り）。
+# 判定器。cargo の JSON（stdin ではなく第 1 引数のファイル）を読み、型ごとに「V|O<TAB>相対パス<TAB>行<TAB>lint<TAB>package」を出す。
+# 先頭に「A<TAB>package」（lib の artifact を見た印）も出す。第 2 引数は mode（real|sample）、第 3 引数は package の一覧（空白区切り）。
 cat >"${TMP}/judge.py" <<'PY'
 import json, os, re, sys
 path, mode, pkgs = sys.argv[1], sys.argv[2], sys.argv[3].split()
@@ -46,7 +46,7 @@ root = os.path.realpath(".")
 LINTS = {"clippy::exhaustive_enums", "clippy::exhaustive_structs"}
 MARK = re.compile(r"^\s*/// non_exhaustive を付けない理由: \S")
 DOC = re.compile(r"^\s*///")
-ATTR = re.compile(r"^\s*#\[.*\]\s*$")
+ATTR = re.compile(r"^\s*#\[(?!doc\b).*\]\s*$")
 def pkg_of(pid):
     m = re.search(r"[#/]([A-Za-z0-9_-]+)@", pid)
     return m.group(1) if m else None
