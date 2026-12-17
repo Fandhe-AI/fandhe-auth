@@ -6,19 +6,24 @@
 #   DP1 削除された公開項目は、基準の木で #[deprecated] が付いていた。
 #   DP2 その since は基準の版以下（deprecated と削除を同じ版で行っていない）。
 #   DP3 削除が 1 件以上なら、版は cargo の読みで major に上がっている。
-# 発見的な走査（ファイル全体を 1 回写して前から読む）。マクロが作る項目は見ず、マクロの行・同じ行に複数の項目がある行・閉じないコメントや文字列は検査不能（終了コード 2）にする。
+# 発見的な走査（ファイル全体を 1 回写して前から読む）。マクロが作る項目は見ず、マクロ呼び出し・macro_rules! の括弧の中の行・同じ行に複数の項目がある行・閉じないコメントや文字列・ASCII 以外の文字リテラルは検査不能（終了コード 2）にする。
 # 公開の事実・移行期間の長さ・変更記録は見ない。
 
-# dep_ver_valid <版>: X.Y.Z（数字だけ）なら 0。
+# dep_ver_valid <版>: X.Y.Z（数字だけ。各桁は 9 桁まで。算術の回り込みを避ける）なら 0。
 dep_ver_valid() {
+  local x y z
   case "$1" in
     "" | *[!0-9.]* | .* | *. | *..*) return 1 ;;
   esac
   case "$1" in
     *.*.*.*) return 1 ;;
-    *.*.*) return 0 ;;
+    *.*.*) ;;
+    *) return 1 ;;
   esac
-  return 1
+  IFS=. read -r x y z <<EOT
+$1
+EOT
+  [ "${#x}" -le 9 ] && [ "${#y}" -le 9 ] && [ "${#z}" -le 9 ]
 }
 
 # dep_ver_cmp <a> <b>: a<b なら lt、等しければ eq、a>b なら gt、形の誤りなら bad を出す。
@@ -109,6 +114,11 @@ function dep_mask(s, nlx,    out, i, n, ch, p, ok, j, h, cl, k, c, e, ap, dp) {
     if (ch == ap) {
       # 文字リテラル（引用符・スラッシュ・unicode エスケープ等）の中身を x にする。ライフタイムは触らない。
       c = substr(s, i + 1, 1)
+      # ASCII 以外の文字リテラル（LC_ALL=C のバイト単位では 2〜4 単位になる）。引用符の間が全て ASCII 以外なら、同じ長さの x にする。
+      if (c != "" && c !~ /^[\t -~]$/ && c != "\n" && c != "\r") {
+        k = index(substr(s, i + 1, 5), ap)
+        if (k > 1 && substr(s, i + 1, k - 1) !~ /[\t -~\n\r]/) { out = out ap dep_rep("x", k - 1) ap; i += k + 1; continue }
+      }
       if (c == "\\") {
         k = index(substr(s, i + 3), ap)
         if (k > 0 && k <= 10 && index(substr(s, i + 2, k), "\n") == 0) { out = out ap dep_rep("x", k + 1) ap; i += k + 3; continue }
@@ -179,7 +189,7 @@ function dep_parse(text, pm,    m, rest, rm, c, s, n, dd, pi, ch) {
   if (DEP_MERR) return "unknown"
   for (pi = 1; pi <= length(m); pi++) if (substr(m, pi, 1) == "\n") { m = substr(m, 1, pi - 1) " " substr(m, pi + 1); text = substr(text, 1, pi - 1) " " substr(text, pi + 1) }
   if (m ~ /cfg_attr[ \t]*\(/ && m ~ /deprecated/) return "unknown"
-  if (!match(m, /#[ \t]*\[[ \t]*deprecated/)) return "none"
+  if (!match(m, /#[ \t]*!?[ \t]*\[[ \t]*deprecated/)) return "none"
   pi = RSTART + RLENGTH
   rest = substr(text, pi); rm = substr(m, pi)
   c = substr(rm, 1, 1)
@@ -222,7 +232,7 @@ function dep_fold(nrun,    k, r, res, okv) {
 # 項目の頭の行（頭の語から行末までの写し seg）が、宣言 1 つの形と言えれば 1、言えなければ 0（検査不能にする）。
 # 言えない形: マクロ呼び出し・$ を含む行、行頭が識別子でない行、深さが負になる行、項目の終わりの後に別のトークンが続く行、
 # 同じ行の中に別の属性、struct・enum・union・trait・mod・impl の波括弧の中身が同じ行にある行、メンバー行の中の 2 つ目以降のメンバー。
-function dep_head_ok(seg,    n, j, ch, d, a, pv, r, w, kw, bo, mem) {
+function dep_head_ok(seg, field,    n, j, ch, d, a, pv, r, w, kw, bo, mem, s2) {
   n = length(seg)
   if (seg !~ /^[A-Za-z_]/) return 0
   if (index(seg, "$") > 0) return 0
@@ -234,6 +244,13 @@ function dep_head_ok(seg,    n, j, ch, d, a, pv, r, w, kw, bo, mem) {
     else if (w !~ /^(pub|unsafe|async|extern|default|auto|crate|super|self|in)$/) break
   }
   mem = (kw ~ /^(struct|enum|union|trait|mod|impl)$/)
+  # フィールドの削除（field が真）で、行が容器（struct・enum・union の宣言）・タプル型の variant・波括弧の variant の行なら、
+  # その行の属性は容器のものでフィールドのものと言えないので読めない。
+  if (field) {
+    if (kw ~ /^(struct|enum|union)$/) return 0
+    s2 = seg; sub(/^pub[ \t]*(\([^)]*\))?[ \t]*/, "", s2)
+    if (s2 ~ /^[A-Za-z_][A-Za-z0-9_]*[ \t]*[({]/) return 0
+  }
   d = 0; a = 0; bo = 0
   for (j = 1; j <= n; j++) {
     ch = substr(seg, j, 1)
@@ -264,7 +281,7 @@ function dep_head_ok(seg,    n, j, ch, d, a, pv, r, w, kw, bo, mem) {
 # W（ファイル全体）の target 行の項目に付く属性の状態を返す。ファイル全体を 1 回写し（コメントの入れ子・文字列・文字リテラルは dep_mask が扱う）、
 # 先頭から読んで「直前の属性群（間は空白・コメントだけ）」を持ち回り、行 target 以降の最初の属性でないトークン（項目の頭）で止める。
 # 別の項目のトークンが出たら持ち回しは捨てる（直前の宣言の属性を継がない）。確実に言えない形は unreadable（検査不能。fail-closed）。
-function dep_attr_for(W, target,    M, n, i, j, k, c, ts, te, d, gs, ge, nrun, line, tm, tr, he, seg, ch, inner) {
+function dep_attr_for(W, target, field,    M, n, i, j, k, c, ts, te, d, gs, ge, nrun, line, tm, tr, he, seg, ch, inner, plast, e, w, q, mend) {
   M = dep_mask(W, 0)
   if (DEP_MERR) return "unreadable"
   n = length(M)
@@ -273,7 +290,7 @@ function dep_attr_for(W, target,    M, n, i, j, k, c, ts, te, d, gs, ge, nrun, l
   k = index(substr(M, ts), "\n"); te = (k > 0) ? ts + k - 2 : n
   tm = substr(M, ts, te - ts + 1); tr = substr(W, ts, te - ts + 1)
   if (tm ~ /^[ \t\r\f]*$/ && tr ~ /^[ \t\r\f]*$/) return "unreadable"
-  nrun = 0; i = 1
+  nrun = 0; i = 1; plast = ""; mend = 0
   while (i <= n) {
     c = substr(M, i, 1)
     if (dep_ws(c)) { i++; continue }
@@ -289,31 +306,52 @@ function dep_attr_for(W, target,    M, n, i, j, k, c, ts, te, d, gs, ge, nrun, l
         # 行 target が属性の途中（その行で閉じない）なら読めない。
         if (gs < ts && ge > te && ge >= ts) return "unreadable"
         if (!inner) { nrun++; RUNS[nrun] = substr(W, gs, ge - gs + 1) }
-        i = ge + 1; continue
+        i = ge + 1; plast = "]"; continue
       }
     }
-    if (i >= ts) break
-    nrun = 0; i++
+    # マクロ呼び出し（識別子 ! の後の括弧、macro_rules! は名前の後の括弧）の範囲を覚える。その中の行は通常の項目として読まない。
+    if (c == "!" && plast ~ /^[A-Za-z0-9_]$/ && substr(M, i + 1, 1) != "=") {
+      k = i - 1; while (k > 0 && dep_ws(substr(M, k, 1))) k--
+      e = k; while (k > 0 && substr(M, k, 1) ~ /[A-Za-z0-9_]/) k--
+      w = substr(M, k + 1, e - k)
+      j = i + 1; while (dep_ws(substr(M, j, 1))) j++
+      if (w == "macro_rules") {
+        while (substr(M, j, 1) ~ /[A-Za-z0-9_]/) j++
+        while (dep_ws(substr(M, j, 1))) j++
+      }
+      if (substr(M, j, 1) ~ /[([{]/) {
+        d = 0
+        for (q = j; q <= n; q++) {
+          ch = substr(M, q, 1)
+          if (ch ~ /[([{]/) d++
+          else if (ch ~ /[)}\]]/) { d--; if (d == 0) break }
+        }
+        if (d != 0) return "unreadable"
+        if (q > mend) mend = q
+      }
+    }
+    if (i >= ts) { if (i <= mend) return "unreadable"; break }
+    nrun = 0; plast = c; i++
   }
   if (i > n) return "unreadable"
   he = index(substr(M, i), "\n"); he = (he > 0) ? i + he - 2 : n
   seg = substr(M, i, he - i + 1)
-  if (!dep_head_ok(seg)) return "unreadable"
+  if (!dep_head_ok(seg, field)) return "unreadable"
   return dep_fold(nrun)
 }
 '
 
-# dep_attr_at <ファイル> <行>: その行の項目に付く #[deprecated] の状態（none|unknown|bad|ok:<since>|unreadable）を出す。
+# dep_attr_at <ファイル> <行> [field]: その行の項目に付く #[deprecated] の状態（none|unknown|bad|ok:<since>|unreadable）を出す。
 # ファイル全体を 1 回写して前から読む（dep_attr_for）。項目の直前の属性群（間は空白・コメント・空行）だけを読み、別の項目の宣言が先に出たらそこで切る
 # （同じ行に属性と宣言があれば、その属性はその行の宣言のもの）。マクロ・同じ行の複数の項目・閉じないコメントや文字列・括弧の不一致は unreadable（検査不能）。
 dep_attr_at() {
-  awk -v target="$2" "${DEP_AWK_PARSE}"'
+  awk -v target="$2" -v kind="${3:-}" "${DEP_AWK_PARSE}"'
     { L[NR] = $0 }
     END {
       if (target !~ /^[0-9]+$/ || target < 1 || target > NR) { print "none"; exit }
       W = L[1]
       for (k = 2; k <= NR; k++) W = W "\n" L[k]
-      print dep_attr_for(W, target + 0)
+      print dep_attr_for(W, target + 0, kind == "field")
     }
   ' "$1"
 }
@@ -335,7 +373,7 @@ dep_scan_static() {
       for (i = 1; i <= NL; i++) {
         l = FL[i]
         if (buf == "") {
-          if (ML[i] ~ /#[ \t]*\[/) { buf = l; mb = ML[i]; start = i }
+          if (ML[i] ~ /#[ \t]*!?[ \t]*\[/) { buf = l; mb = ML[i]; start = i }
           else if (ML[i] ~ /#[ \t]*$/) { buf = l; mb = ML[i]; start = i; pend = 1; continue }
           else continue
         } else {
@@ -351,6 +389,8 @@ dep_scan_static() {
         else if (r == "unknown") print "U\t" name ":" start
         buf = ""; mb = ""
       }
+      # 括弧が閉じないまま EOF に着いた属性は読めない。黙って捨てない。
+      if (buf != "") print "U\t" name ":" start
     }
     FNR == 1 { if (NR > 1) scan_file(CUR); NL = 0; CUR = FILENAME }
     { FL[++NL] = $0 }

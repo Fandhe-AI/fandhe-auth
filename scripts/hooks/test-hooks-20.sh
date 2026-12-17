@@ -277,6 +277,78 @@ for n in 1 2 3 5; do
   dp_eq "scan_static unreadable source ${n} is cannot-inspect" "U	${dp_dir}/unc${n}.rs:1" "$(dep_scan_static "${dp_dir}/unc${n}.rs")"
 done
 
+# 複数行のマクロ呼び出し・macro_rules! の括弧の中の行は、通常の項目として読まず unreadable。括弧の外は影響を受けない。
+cat >"${dp_dir}/mac.rs" <<'EOT'
+#[deprecated(since = "1.0.0", note = "n")]
+my_mac! {
+    pub fn inmacro1() {}
+}
+pub fn aftermacro1() {}
+macro_rules! mr2 {
+    () => {
+        #[deprecated(since = "1.0.0", note = "n")]
+        pub fn inmr2() {}
+    };
+}
+pub fn aftermr2() {}
+const V: [u32; 2] = vec![
+    1,
+    2,
+];
+pub fn aftervec() {}
+EOT
+for c in "fn inmacro1()|unreadable|inside multi-line macro call" "fn aftermacro1()|none|after macro call" "fn inmr2()|unreadable|inside macro_rules body" "fn aftermr2()|none|after macro_rules" "fn aftervec()|none|after bracket macro"; do
+  IFS='|' read -r pat exp nm <<EOC
+${c}
+EOC
+  dp_at "${pat}" "${exp}" "${nm}" mac.rs
+done
+# フィールドの削除の lint では、容器の 1 行の形（タプル構造体・タプル型や波括弧の variant）は読まない。単独の行のフィールドは読む。
+cat >"${dp_dir}/fld.rs" <<'EOT'
+pub struct T1(pub u32, pub u32);
+pub enum V1 {
+    B1(u32, u32),
+    C1 { x: u32 },
+    #[deprecated(since = "1.0.0", note = "n")]
+    D1,
+}
+pub struct N1 {
+    #[deprecated(since = "1.0.0", note = "n")]
+    pub a1: u32,
+    pub b1: u32,
+}
+pub struct P1(
+    #[deprecated(since = "1.0.0", note = "n")]
+    pub u32,
+    pub u64,
+);
+EOT
+for c in "struct T1|unreadable|tuple struct fields on one line" "B1(u32|unreadable|tuple variant fields" "C1 {|unreadable|struct variant fields on one line" "pub a1|ok:1.0.0|field with attr" "pub b1|none|field without attr" "    pub u32,|ok:1.0.0|tuple field on its own line" "    pub u64,|none|next tuple field"; do
+  IFS='|' read -r pat exp nm <<EOC
+${c}
+EOC
+  dp_eq "attr_at field kind: ${nm}" "${exp}" "$(dep_attr_at "${dp_dir}/fld.rs" "$(grep -n -F -- "${pat}" "${dp_dir}/fld.rs" | head -1 | cut -d: -f1)" field)"
+done
+dp_eq "attr_at non-field kind keeps the container reading" "none" "$(dep_attr_at "${dp_dir}/fld.rs" "$(grep -n -F -- 'struct T1' "${dp_dir}/fld.rs" | cut -d: -f1)")"
+# 版の各桁は 9 桁まで（算術の回り込みを避ける）。
+dp_eq "version digits within limit" "major" "$(dep_major_raised 1.0.0 999999999.0.0)"
+dp_eq "version digits over limit (major)" "bad" "$(dep_major_raised 1.0.0 9999999999.0.0)"
+dp_eq "version digits over limit (cmp)" "bad" "$(dep_ver_cmp 18446744073709551616.0.0 1.0.0)"
+dp_eq "version digits over limit (patch)" "bad" "$(dep_ver_cmp 1.0.0 1.0.99999999999999999999)"
+# ASCII 以外の文字リテラル（多バイト）は、バイト単位の走査でも 1 つの文字リテラルとして潰す。後ろのコメント・文字列の読みをずらさない。
+printf '#[deprecated(since = "1.0.0", note = "n")]\npub fn mb1() -> char { \047\303\251\047 } /* c */\npub fn mb2() -> [char; 2] { [\047\343\203\273\047, \047\360\237\230\200\047] }\npub fn mb3() -> &\047static str { "/*" }\n' >"${dp_dir}/mb.rs"
+dp_eq "attr_at non-ASCII char literal keeps the attr" "ok:1.0.0" "$(dep_attr_at "${dp_dir}/mb.rs" 2)"
+dp_eq "attr_at after 4-byte char literals" "none" "$(dep_attr_at "${dp_dir}/mb.rs" 3)"
+dp_eq "attr_at after non-ASCII literals and a string" "none" "$(dep_attr_at "${dp_dir}/mb.rs" 4)"
+dp_eq "scan_static non-ASCII char literals clean" "" "$(dep_scan_static "${dp_dir}/mb.rs")"
+# DP0: 括弧が閉じないまま EOF の属性は U。inner 属性（#![deprecated]）も読む。
+printf '#[deprecated(since = "1.0.0", note = "n"\n' >"${dp_dir}/eof1.rs"
+printf '#![deprecated]\n' >"${dp_dir}/inner1.rs"
+printf '#![deprecated(since = "1.0.0", note = "n")]\n#![forbid(unsafe_code)]\n' >"${dp_dir}/inner2.rs"
+dp_eq "scan_static attribute unclosed at EOF" "U	${dp_dir}/eof1.rs:1" "$(dep_scan_static "${dp_dir}/eof1.rs")"
+dp_eq "scan_static bare inner deprecated" "V	${dp_dir}/inner1.rs:1" "$(dep_scan_static "${dp_dir}/inner1.rs")"
+dp_eq "scan_static valid inner deprecated" "" "$(dep_scan_static "${dp_dir}/inner2.rs")"
+
 # 複数行のブロックコメント（入れ子を含む）の中の #[deprecated] は違反にしない。コメントの後の本物の属性は読む。エスケープ入りの since・note は復号して判定する。
 cat >"${dp_dir}/cm.rs" <<'EOT'
 /*

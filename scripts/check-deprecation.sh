@@ -25,7 +25,17 @@ reject_args "check-deprecation.sh" "$@"
 TARGET_PKGS=(fandhe-auth-core fandhe-auth-secret fandhe-auth-db-tests fandhe-auth-client)
 
 TMP=""
-trap '[ -z "${TMP}" ] || rm -rf "${TMP}"' EXIT
+# lintcfg_guard が一時の worktree を作る間の記録（lintcfg-lib.sh。EXIT で後始末する）。
+ACTIVE_REPO=""
+ACTIVE_WT=""
+cleanup() {
+  if [ -n "${ACTIVE_WT}" ] && [ -n "${ACTIVE_REPO}" ]; then
+    git -C "${ACTIVE_REPO}" worktree remove --force "${ACTIVE_WT}" >/dev/null 2>&1 || true
+    git -C "${ACTIVE_REPO}" worktree prune >/dev/null 2>&1 || true
+  fi
+  [ -z "${TMP}" ] || rm -rf "${TMP}"
+}
+trap cleanup EXIT
 
 die2() {
   echo "error: $*" >&2
@@ -55,11 +65,29 @@ export CARGO_TARGET_DIR="${TMP}/target"
 v="$(cargo semver-checks --version 2>/dev/null)" || die2 "cannot run: cargo semver-checks"
 log "$(printf '%s' "${v%%$'\n'*}" | tr -cd "[:alnum:]. -")"
 
+# lint の分類表（scripts/deprecation-lints.txt。cargo-semver-checks の版ごとに確かめた一覧）。版が違えば検査不能にする。
+LINTS_FILE="${DIR}/deprecation-lints.txt"
+LINTS_VER="$(sed -n '1s/^# cargo-semver-checks \([0-9][0-9.]*\)$/\1/p' "${LINTS_FILE}" 2>/dev/null)" || LINTS_VER=""
+TOOL_VER="${v%%$'\n'*}"; TOOL_VER="${TOOL_VER##* }"
+# lint_class <id>: R（削除。項目を読む）・O（削除ではない）・X（表に無い）を出す。読めなければ 2。
+lint_class() {
+  local rc=0
+  grep -qxF "R $1" "${LINTS_FILE}" 2>/dev/null || rc=$?
+  [ "${rc}" -eq 0 ] && { echo R; return 0; }
+  [ "${rc}" -eq 1 ] || return 2
+  rc=0
+  grep -qxF "O $1" "${LINTS_FILE}" 2>/dev/null || rc=$?
+  [ "${rc}" -eq 0 ] && { echo O; return 0; }
+  [ "${rc}" -eq 1 ] || return 2
+  echo X
+}
+
 # scan_crate <repo> <sha> <pkg>: 結果はグローバルへ置く。
 #   S_VIOL 違反の数（DP0〜DP3）。 S_UNK 検査不能の数。 S_REMOVED 削除された項目の数。 S_COMPARED 比べた数（0 か 1）。 S_SKIPPED 基準なしで外した数。
+# 途中の外部コマンド・関数（find・sort・dep_scan_static・dep_judge）の終了コードは一時ファイルへ受けて確かめ、0 以外なら検査不能に足す（fail-closed）。
 S_VIOL=0 S_UNK=0 S_REMOVED=0 S_COMPARED=0 S_SKIPPED=0
 scan_crate() {
-  local repo="$1" sha="$2" pkg="$3" d out rc n vers checks lint item loc path line rel work rec f st sub rest
+  local repo="$1" sha="$2" pkg="$3" d out rc n vers checks lint item loc path line rel work rec f st sub rest kind cls id
   S_VIOL=0 S_UNK=0 S_REMOVED=0 S_COMPARED=0 S_SKIPPED=0
   d="crates/${pkg#fandhe-auth-}"
   if ! git -C "${repo}" cat-file -e "${sha}:${d}/Cargo.toml" 2>/dev/null; then
@@ -67,20 +95,31 @@ scan_crate() {
     return 0
   fi
   # 削除の lint を metadata で無効化できる（検出 0 のまま合格する）ので、設定があれば検査不能にする（LIB-9）。
-  # TOML を構造として読む（引用キーの Unicode エスケープを文字列検索では見落とすため）。読めない・不正は検査不能。
-  for f in "${repo}/Cargo.toml" "${repo}/${d}/Cargo.toml"; do
-    n=0
-    n="$(lintcfg_count_stdin <"${f}" 2>/dev/null)" || n=x
-    if [ "${n}" != 0 ]; then
-      S_UNK=$((S_UNK + 1)); log "${pkg}: cargo-semver-checks metadata in Cargo.toml could disable removal lints or cannot be read as TOML (cannot inspect)"
-      return 0
-    fi
-  done
+  # 基準の木・今の木の両方で、cargo metadata の workspace のメンバーとルートの Cargo.toml を TOML として読む（lintcfg-lib.sh の lintcfg_guard。check-api-diff.sh と共有）。
+  # 設定がある・読めない・シンボリックリンクは検査不能。
+  if ! lintcfg_guard "${repo}" "${sha}"; then
+    S_UNK=$((S_UNK + 1)); log "${pkg}: cargo-semver-checks metadata could disable removal lints or cannot be read (cannot inspect)"
+    return 0
+  fi
+  if [ -z "${LINTS_VER}" ] || [ "${LINTS_VER}" != "${TOOL_VER}" ]; then
+    S_UNK=$((S_UNK + 1)); log "${pkg}: the lint table was checked for another cargo-semver-checks version (cannot inspect)"
+    return 0
+  fi
   work="$(mktemp -d "${TMP}/w.XXXXXX")"
   # DP0: 今の木。
   local files=()
-  while IFS= read -r f; do files+=("${f}"); done < <(cd "${repo}" && find "${d}/src" -type f -name '*.rs' 2>/dev/null | sort)
+  rc=0
+  (cd "${repo}" && find "${d}/src" -type f -name '*.rs' | sort) >"${work}/files.txt" || rc=$?
+  if [ "${rc}" -ne 0 ]; then
+    S_UNK=$((S_UNK + 1)); log "${pkg}: cannot list the source files (cannot inspect)"
+  fi
+  while IFS= read -r f; do files+=("${f}"); done <"${work}/files.txt"
   if [ "${#files[@]}" -gt 0 ]; then
+    rc=0
+    (cd "${repo}" && dep_scan_static "${files[@]}") >"${work}/static.txt" || rc=$?
+    if [ "${rc}" -ne 0 ]; then
+      S_UNK=$((S_UNK + 1)); log "${pkg}: the DP0 scan failed (cannot inspect)"
+    fi
     while IFS="$(printf '\t')" read -r st loc; do
       [ -n "${st}" ] || continue
       if [ "${st}" = "V" ]; then
@@ -88,7 +127,7 @@ scan_crate() {
       else
         S_UNK=$((S_UNK + 1)); log "${pkg}: cfg_attr deprecated or unreadable source (unclosed comment or string) cannot be inspected: ${loc}"
       fi
-    done < <(cd "${repo}" && dep_scan_static "${files[@]}")
+    done <"${work}/static.txt"
   fi
   # 削除: cargo-semver-checks（版によらず --release-type minor）。基準の clone の場所を毎回作り直す。
   rm -rf "${CARGO_TARGET_DIR}/semver-checks"
@@ -109,18 +148,54 @@ scan_crate() {
   S_COMPARED=1
   rec="${work}/rec.txt"
   : >"${rec}"
-  # *_missing の lint の項目を「lint<TAB>項目<TAB>状態」に直す。状態は基準の木の git show で取ったソースから読む（道具の clone の場所は使わない）。
-  awk '
-    /^--- failure / { lint = $3; sub(/:$/, "", lint); inl = 0; next }
-    /^Failed in:/ { inl = (lint ~ /_missing$/); next }
+  # 失敗した lint の id と、その項目を「lint<TAB>項目<TAB>場所」に直す。項目の行の形は lint ごとに違う
+  # （", previously in file "・" previously at "・" in file "・" in "）ので、基準の clone の下の絶対パスの始まりで項目と場所に分ける。
+  sub="${CARGO_TARGET_DIR}/semver-checks/"
+  rc=0
+  awk -v base="${sub}" -v lintsfile="${work}/lints.txt" '
+    BEGIN { printf "" > lintsfile }
+    /^--- failure / { lint = $3; sub(/:$/, "", lint); print lint >> lintsfile; inl = 0; next }
+    /^Failed in:/ { inl = 1; next }
     /^$/ { inl = 0; next }
-    inl && /^  / { l = substr($0, 3); i = index(l, ", previously in file "); if (i) print lint "\t" substr(l, 1, i - 1) "\t" substr(l, i + 21); else print lint "\t" l "\t" }
-  ' "${out}" >"${work}/items.txt"
+    inl && /^  / {
+      l = substr($0, 3); i = index(l, base)
+      if (i) { item = substr(l, 1, i - 1); loc = substr(l, i); sub(/(, previously in file | previously in file |, previously at | previously at | in file | in )$/, "", item) }
+      else { item = l; loc = "" }
+      print lint "\t" item "\t" loc
+    }
+  ' "${out}" >"${work}/items.txt" || rc=$?
+  if [ "${rc}" -ne 0 ] || [ ! -f "${work}/lints.txt" ]; then
+    S_UNK=$((S_UNK + 1)); log "${pkg}: cannot read the cargo-semver-checks output (cannot inspect)"
+    rm -rf "${work}"; return 0
+  fi
+  # lint の分類。削除（R）だけ項目を読む。表に無い lint は検査不能。R の lint に項目が 1 つも無いのも読めない形。
+  while IFS= read -r id; do
+    id="$(printf '%s' "${id}" | tr -cd 'a-z0-9_')"
+    rc=0
+    cls="$(lint_class "${id}")" || rc=$?
+    if [ "${rc}" -ne 0 ]; then
+      S_UNK=$((S_UNK + 1)); log "${pkg}: cannot read the lint table (cannot inspect)"
+    elif [ "${cls}" = "X" ]; then
+      S_UNK=$((S_UNK + 1)); log "${pkg}: lint ${id} is not in the lint table (cannot inspect)"
+    elif [ "${cls}" = "R" ] && ! grep -q "^${id}	" "${work}/items.txt"; then
+      S_UNK=$((S_UNK + 1)); log "${pkg}: lint ${id} reported no item (cannot inspect)"
+    fi
+  done <"${work}/lints.txt"
   while IFS="$(printf '\t')" read -r lint item loc; do
+    lint="$(printf '%s' "${lint}" | tr -cd 'a-z0-9_')"
+    rc=0
+    cls="$(lint_class "${lint}")" || rc=$?
+    [ "${rc}" -eq 0 ] && [ "${cls}" = "R" ] || continue
     S_REMOVED=$((S_REMOVED + 1))
     st="unreadable"
+    kind=""
+    case "${lint}" in *field_missing) kind="field" ;; esac
+    # 項目の名前に想定外の文字があれば、場所も読まない（log へ出す前に絞る）。
+    if [ "${item}" != "$(printf '%s' "${item}" | tr -cd 'A-Za-z0-9_:.#[] ')" ]; then
+      item="(unprintable item)"
+      loc=""
+    fi
     path="${loc%:*}"; line="${loc##*:}"
-    sub="${CARGO_TARGET_DIR}/semver-checks/"
     case "${path}" in
       "${sub}"*)
         # 基準の clone の下の階層（版により 1〜2 段）は決め打ちせず、最初の /crates/ から後ろを相対パスにする。
@@ -136,7 +211,7 @@ scan_crate() {
           f="${work}/src/${rel}"
           mkdir -p "${f%/*}"
           if [ -f "${f}" ] || git -C "${repo}" show "${sha}:${rel}" >"${f}" 2>/dev/null; then
-            st="$(dep_attr_at "${f}" "${line}")"
+            st="$(dep_attr_at "${f}" "${line}" "${kind}")" || st="unreadable"
           fi
         fi
         ;;
@@ -144,15 +219,20 @@ scan_crate() {
     printf '%s\t%s\t%s\n' "${lint}" "${item}" "${st}" >>"${rec}"
   done <"${work}/items.txt"
   log "${pkg}: v${vers% *} -> v${vers#* } checks=${checks} removed-items=${S_REMOVED}"
-  local kind code1 text
-  while IFS="$(printf '\t')" read -r kind code1 text; do
-    [ -n "${kind}" ] || continue
-    if [ "${kind}" = "V" ]; then
+  local jk code1 text
+  rc=0
+  dep_judge "${vers% *}" "${vers#* }" "${rec}" >"${work}/judge.txt" || rc=$?
+  if [ "${rc}" -ne 0 ]; then
+    S_UNK=$((S_UNK + 1)); log "${pkg}: the DP1-DP3 judgement failed (cannot inspect)"
+  fi
+  while IFS="$(printf '\t')" read -r jk code1 text; do
+    [ -n "${jk}" ] || continue
+    if [ "${jk}" = "V" ]; then
       S_VIOL=$((S_VIOL + 1)); log "${pkg}: ${code1} ${text}"
     else
       S_UNK=$((S_UNK + 1)); log "${pkg}: cannot inspect: ${code1}"
     fi
-  done < <(dep_judge "${vers% *}" "${vers#* }" "${rec}")
+  done <"${work}/judge.txt"
   rm -rf "${work}"
 }
 
@@ -171,6 +251,14 @@ fixture_write() {
     N4) v1="1.0.0"; b=$'#[deprecated]\npub fn old() {}\npub fn keep() {}'; n="${b}" ;;
     N5) b=$'#[deprecated(since = "2.0.0", note = "n")]\npub fn gone() {}\npub fn keep() {}' ;;
     N6) b="${FIX_DEP1}"$'\npub fn kept() {}\n/// doc\npub fn gone() {}\npub fn keep() {}'; n="${FIX_DEP1}"$'\npub fn kept() {}\npub fn keep() {}' ;;
+    P4) b="${FIX_DEP1}"$'\n/* outer\n/* inner */\nstill outer */\npub fn gone() {}\npub fn keep() {}' ;;
+    P5) b=$'pub trait T {\n    #[deprecated(since = "1.0.0", note = "n")]\n    type A;\n    fn m(&self);\n}\npub fn keep() {}'
+      n=$'pub trait T {\n    fn m(&self);\n}\npub fn keep() {}' ;;
+    N7) b="${FIX_DEP1} pub fn kept() {}"$'\npub fn gone() {}\npub fn keep() {}'; n="${FIX_DEP1} pub fn kept() {}"$'\npub fn keep() {}' ;;
+    N8) b=$'pub enum E { A, #[deprecated(since = "1.0.0", note = "n")] B, C }\npub fn keep() {}'; n=$'pub enum E { A, C }\npub fn keep() {}' ;;
+    N9) b=$'pub struct S {\n    #[deprecated(since = "1.0.0", note = "n")]\n    pub a: u32,\n    pub b: u32,\n}\npub fn keep() {}'
+      n=$'pub struct S {\n    #[deprecated(since = "1.0.0", note = "n")]\n    pub a: u32,\n}\npub fn keep() {}' ;;
+    N10) b=$'pub trait T {\n    type A;\n    fn m(&self);\n}\npub fn keep() {}'; n=$'pub trait T {\n    fn m(&self);\n}\npub fn keep() {}' ;;
     V1) v1="0.9.0"; b="${FIX_DEP1}"$'\npub fn gone() {}\npub fn keep() {}' ;;
     *) die2 "unknown fixture case" ;;
   esac
@@ -190,8 +278,8 @@ fixture_write() {
 result_code() {
   if [ "${S_VIOL}" -gt 0 ]; then echo 1; elif [ "${S_UNK}" -gt 0 ]; then echo 2; else echo 0; fi
 }
-# ケース:期待。P* は 0（削除が 1 件以上と数えられること）、N* は 1（違反の例）、V1 は 2（版を下げた）。
-SELF_CASES="P1:0 P2:0 P3:0 N1:1 N2:1 N3:1 N4:1 N5:1 N6:1 V1:2"
+# ケース:期待。P* は 0（削除が 1 件以上と数えられること）、N* は 1（違反の例。N8 だけ 2: 1 行の enum の variant は読めない）、V1 は 2（版を下げた）。
+SELF_CASES="P1:0 P2:0 P3:0 P4:0 P5:0 N1:1 N2:1 N3:1 N4:1 N5:1 N6:1 N7:1 N8:2 N9:1 N10:1 V1:2"
 self_test() {
   local fx="${TMP}/fixture" c exp got
   for c in ${SELF_CASES}; do
@@ -215,7 +303,47 @@ self_test() {
   done
   rm -rf "${fx}"
 }
+# 途中の失敗は検査不能（2）になること（find・sort・dep_scan_static・dep_judge が失敗を返す見本で、合格の見本 P1 に当てる）。
+fault_test() {
+  local fx="${TMP}/fixture" fn got
+  for fn in find sort dep_scan_static dep_judge; do
+    fixture_write P1 "${fx}"
+    case "${fn}" in
+      find) find() { return 3; } ;;
+      sort) sort() { return 3; } ;;
+      dep_scan_static) dep_scan_static() { return 3; } ;;
+      dep_judge) dep_judge() { return 3; } ;;
+    esac
+    scan_crate "${fx}" "${FIX_SHA}" fandhe-auth-fixture >"${TMP}/st.log" 2>&1
+    got="$(result_code)"
+    unset -f "${fn}"
+    case "${fn}" in
+      dep_scan_static | dep_judge) source "${DIR}/deprecation-lib.sh" ;;
+    esac
+    log "self-test fault ${fn}: violations=${S_VIOL} cannot-inspect=${S_UNK} result=${got} expected=2"
+    if [ "${got}" != 2 ]; then
+      echo "error: self-test fault ${fn}: a failure in the middle did not give cannot-inspect (detector abnormal)" >&2
+      exit 1
+    fi
+  done
+  # lint の表に無い lint が失敗に出たとき・表の版が道具の版と違うときも検査不能（2）。
+  local lf="${LINTS_FILE}" lv="${LINTS_VER}"
+  fixture_write P1 "${fx}"
+  grep -vxF 'R function_missing' "${lf}" >"${TMP}/lints.cut"
+  LINTS_FILE="${TMP}/lints.cut"
+  scan_crate "${fx}" "${FIX_SHA}" fandhe-auth-fixture >"${TMP}/st.log" 2>&1
+  got="$(result_code)"; LINTS_FILE="${lf}"
+  log "self-test fault unclassified lint: violations=${S_VIOL} cannot-inspect=${S_UNK} result=${got} expected=2"
+  [ "${got}" = 2 ] || { echo "error: self-test fault unclassified lint did not give cannot-inspect (detector abnormal)" >&2; exit 1; }
+  LINTS_VER="0.0.0"
+  scan_crate "${fx}" "${FIX_SHA}" fandhe-auth-fixture >"${TMP}/st.log" 2>&1
+  got="$(result_code)"; LINTS_VER="${lv}"
+  log "self-test fault lint table version: violations=${S_VIOL} cannot-inspect=${S_UNK} result=${got} expected=2"
+  [ "${got}" = 2 ] || { echo "error: self-test fault lint table version did not give cannot-inspect (detector abnormal)" >&2; exit 1; }
+  rm -rf "${fx}"
+}
 self_test
+fault_test
 log "self-test passed"
 
 TOTAL_VIOL=0 TOTAL_UNK=0 COMPARED=0 SKIPPED=0
