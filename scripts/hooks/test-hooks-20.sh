@@ -337,16 +337,34 @@ dp_eq "version digits over limit (cmp)" "bad" "$(dep_ver_cmp 1844674407370955161
 dp_eq "version digits over limit (patch)" "bad" "$(dep_ver_cmp 1.0.0 1.0.99999999999999999999)"
 # ASCII 以外の文字リテラル（多バイト）は、バイト単位の走査でも 1 つの文字リテラルとして潰す。後ろのコメント・文字列の読みをずらさない。
 printf '#[deprecated(since = "1.0.0", note = "n")]\npub fn mb1() -> char { \047\303\251\047 } /* c */\npub fn mb2() -> [char; 2] { [\047\343\203\273\047, \047\360\237\230\200\047] }\npub fn mb3() -> &\047static str { "/*" }\n' >"${dp_dir}/mb.rs"
-dp_eq "attr_at non-ASCII char literal keeps the attr" "ok:1.0.0" "$(dep_attr_at "${dp_dir}/mb.rs" 2)"
-dp_eq "attr_at after 4-byte char literals" "none" "$(dep_attr_at "${dp_dir}/mb.rs" 3)"
-dp_eq "attr_at after non-ASCII literals and a string" "none" "$(dep_attr_at "${dp_dir}/mb.rs" 4)"
-dp_eq "scan_static non-ASCII char literals clean" "" "$(dep_scan_static "${dp_dir}/mb.rs")"
+dp_eq "attr_at non-ASCII char literal keeps the attr" "ok:1.0.0" "$(LC_ALL=C dep_attr_at "${dp_dir}/mb.rs" 2)"
+dp_eq "attr_at after 4-byte char literals" "none" "$(LC_ALL=C dep_attr_at "${dp_dir}/mb.rs" 3)"
+dp_eq "attr_at after non-ASCII literals and a string" "none" "$(LC_ALL=C dep_attr_at "${dp_dir}/mb.rs" 4)"
+dp_eq "scan_static non-ASCII char literals clean" "" "$(LC_ALL=C dep_scan_static "${dp_dir}/mb.rs")"
+# \u{...} の文字リテラルは _ で長くなっても閉じ括弧まで読む。閉じないものは読めない。
+printf '#[deprecated(since = "1.0.0", note = "n")]\npub fn u1() -> char { \047\\u{0_0_0_0_0_41}\047 }\npub fn u2() -> &\047static str { "/* x" }\npub fn u3() -> char { \047\\u{41}\047 }\n#[deprecated(since = "1.1.0", note = "n")]\npub fn u5() -> [char; 2] { [\047\\u{0_0_0_0_0_41}\047,\047"\047] }\npub fn u6() {}\n' >"${dp_dir}/uni.rs"
+printf '#[deprecated(since = "1.0.0", note = "n")]\npub fn u4() -> char { \047\\u{41\047 }\n' >"${dp_dir}/uni2.rs"
+dp_eq "attr_at long unicode escape literal" "ok:1.0.0" "$(LC_ALL=C dep_attr_at "${dp_dir}/uni.rs" 2)"
+dp_eq "attr_at string after long unicode escape" "none" "$(LC_ALL=C dep_attr_at "${dp_dir}/uni.rs" 3)"
+dp_eq "attr_at plain unicode escape" "none" "$(LC_ALL=C dep_attr_at "${dp_dir}/uni.rs" 4)"
+dp_eq "attr_at literals after a long unicode escape" "ok:1.1.0" "$(LC_ALL=C dep_attr_at "${dp_dir}/uni.rs" 6)"
+dp_eq "attr_at decl after a long unicode escape and a quote literal" "none" "$(LC_ALL=C dep_attr_at "${dp_dir}/uni.rs" 7)"
+dp_eq "scan_static long unicode escape clean" "" "$(LC_ALL=C dep_scan_static "${dp_dir}/uni.rs")"
+dp_eq "attr_at unclosed unicode escape" "unreadable" "$(LC_ALL=C dep_attr_at "${dp_dir}/uni2.rs" 2)"
+dp_eq "scan_static unclosed unicode escape" "U	${dp_dir}/uni2.rs:1" "$(LC_ALL=C dep_scan_static "${dp_dir}/uni2.rs")"
 # DP0: 括弧が閉じないまま EOF の属性は U。inner 属性（#![deprecated]）も読む。
 printf '#[deprecated(since = "1.0.0", note = "n"\n' >"${dp_dir}/eof1.rs"
 printf '#![deprecated]\n' >"${dp_dir}/inner1.rs"
 printf '#![deprecated(since = "1.0.0", note = "n")]\n#![forbid(unsafe_code)]\n' >"${dp_dir}/inner2.rs"
 dp_eq "scan_static attribute unclosed at EOF" "U	${dp_dir}/eof1.rs:1" "$(dep_scan_static "${dp_dir}/eof1.rs")"
 dp_eq "scan_static bare inner deprecated" "V	${dp_dir}/inner1.rs:1" "$(dep_scan_static "${dp_dir}/inner1.rs")"
+# # や #! の直後で改行してから [deprecated] が来る形も属性の開始として読む。
+printf '#!\n[deprecated]\n' >"${dp_dir}/inner3.rs"
+printf '#\n![deprecated]\n' >"${dp_dir}/inner4.rs"
+printf '#!\n[deprecated(since = "1.0.0", note = "n")]\n' >"${dp_dir}/inner5.rs"
+dp_eq "scan_static newline between hash-bang and bracket" "V	${dp_dir}/inner3.rs:1" "$(dep_scan_static "${dp_dir}/inner3.rs")"
+dp_eq "scan_static newline between hash and bang" "V	${dp_dir}/inner4.rs:1" "$(dep_scan_static "${dp_dir}/inner4.rs")"
+dp_eq "scan_static valid split inner deprecated" "" "$(dep_scan_static "${dp_dir}/inner5.rs")"
 dp_eq "scan_static valid inner deprecated" "" "$(dep_scan_static "${dp_dir}/inner2.rs")"
 
 # 複数行のブロックコメント（入れ子を含む）の中の #[deprecated] は違反にしない。コメントの後の本物の属性は読む。エスケープ入りの since・note は復号して判定する。

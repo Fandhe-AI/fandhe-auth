@@ -3,6 +3,7 @@
 # 出典: obi1kenobi/cargo-semver-checks の v0.52.0 のタグの src/lints/*.ron（279 件。CI が固定する版。ci.yml の CARGO_SEMVER_CHECKS_VERSION）の id を、
 # 削除に当たるもの（名前が _missing で終わる 21 件と、trait_removed_associated_constant・trait_removed_associated_type・macro_no_longer_exported）とそれ以外に分けた。
 # 分類は書き手の提案で、確定は人（ACPT-7）。*_now_doc_hidden（公開 API から外れる）・trait_removed_supertrait・版の変更に伴う型や impl の変更は O（api-diff の担当で、ここでは見ない）。
+# R の 24 件は全て同じ版のタグで required_update が Major・lint_level が Deny（既定で失敗として出る）。水準を下げる設定は lintcfg_guard が検査不能にする。warning の見出しで出ても R・O の分類は同じ（check-deprecation.sh は failure・warning の両方を読む）。
 # 版が違う・ここに無い lint が失敗に出たときは検査不能（終了コード 2。fail-closed）。版を上げるときは、新しい版の lint の一覧を確かめてこの表を直す。
 R attribute_proc_macro_missing
 O auto_trait_impl_added

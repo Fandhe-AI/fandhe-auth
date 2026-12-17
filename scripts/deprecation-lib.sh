@@ -6,7 +6,7 @@
 #   DP1 削除された公開項目は、基準の木で #[deprecated] が付いていた。
 #   DP2 その since は基準の版以下（deprecated と削除を同じ版で行っていない）。
 #   DP3 削除が 1 件以上なら、版は cargo の読みで major に上がっている。
-# 発見的な走査（ファイル全体を 1 回写して前から読む）。マクロが作る項目は見ず、マクロ呼び出し・macro_rules! の括弧の中の行・同じ行に複数の項目がある行・閉じないコメントや文字列・ASCII 以外の文字リテラルは検査不能（終了コード 2）にする。
+# 発見的な走査（ファイル全体を 1 回写して前から読む）。マクロが作る項目は見ず、マクロ呼び出し・macro_rules! の括弧の中の行・同じ行に複数の項目がある行・閉じないコメントや文字列・閉じない \\u{ の文字リテラル・括弧が閉じない属性は検査不能（終了コード 2）にする。ASCII 以外の文字リテラルは 1 つの文字リテラルとして読む。
 # 公開の事実・移行期間の長さ・変更記録は見ない。
 
 # dep_ver_valid <版>: X.Y.Z（数字だけ。各桁は 9 桁まで。算術の回り込みを避ける）なら 0。
@@ -120,8 +120,15 @@ function dep_mask(s, nlx,    out, i, n, ch, p, ok, j, h, cl, k, c, e, ap, dp) {
         if (k > 1 && substr(s, i + 1, k - 1) !~ /[\t -~\n\r]/) { out = out ap dep_rep("x", k - 1) ap; i += k + 1; continue }
       }
       if (c == "\\") {
-        k = index(substr(s, i + 3), ap)
-        if (k > 0 && k <= 10 && index(substr(s, i + 2, k), "\n") == 0) { out = out ap dep_rep("x", k + 1) ap; i += k + 3; continue }
+        if (substr(s, i + 2, 2) == "u{") {
+          # \u{...} は閉じ括弧まで長さで切らずに読む（16 進と _ だけ。_ で長くなる形を含む）。閉じ括弧・閉じの引用符が無ければ読めない。
+          k = index(substr(s, i + 4), "}")
+          if (k == 0 || substr(s, i + 4, k - 1) !~ /^[0-9A-Fa-f_]+$/ || substr(s, i + 4 + k, 1) != ap) DEP_MERR = 1
+          else { out = out ap dep_rep("x", k + 3) ap; i += k + 5; continue }
+        } else {
+          k = index(substr(s, i + 3), ap)
+          if (k > 0 && k <= 10 && index(substr(s, i + 2, k), "\n") == 0) { out = out ap dep_rep("x", k + 1) ap; i += k + 3; continue }
+        }
       } else if (c != "" && c != ap && c != "\n" && substr(s, i + 2, 1) == ap) { out = out ap "x" ap; i += 3; continue }
     }
     if (ch == "\"") {
@@ -374,13 +381,13 @@ dep_scan_static() {
         l = FL[i]
         if (buf == "") {
           if (ML[i] ~ /#[ \t]*!?[ \t]*\[/) { buf = l; mb = ML[i]; start = i }
-          else if (ML[i] ~ /#[ \t]*$/) { buf = l; mb = ML[i]; start = i; pend = 1; continue }
+          else if (ML[i] ~ /#[ \t]*!?[ \t]*$/) { buf = l; mb = ML[i]; start = i; pend = 1; continue }
           else continue
         } else {
           buf = buf "\n" l; mb = mb "\n" ML[i]
         }
         # # の後で改行して [ が来る形も属性の開始として読む。違えば捨てる。
-        if (pend) { pend = 0; if (mb !~ /#[ \t]*\n[ \t]*\[/) { buf = ""; mb = ""; continue } }
+        if (pend) { pend = 0; if (mb !~ /#[ \t]*!?[ \t]*\n[ \t]*!?[ \t]*\[/) { buf = ""; mb = ""; continue } }
         # dep_balm は閉じ - 開きを返すので、未閉じの量は開き - 閉じ = -dep_balm
         bal = -dep_balm(mb)
         if (bal > 0) continue

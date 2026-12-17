@@ -82,6 +82,23 @@ lint_class() {
   echo X
 }
 
+# semver_items <出力> <基準の clone の絶対パスの始まり> <lint の id の出力先>: 見出し（--- failure・--- warning）の lint の id を出力先へ、その項目を「lint<TAB>項目<TAB>場所」で標準出力へ出す。
+# 項目の行の形は lint ごとに違う（", previously in file "・" previously at "・" in file "・" in "）ので、絶対パスの始まりで項目と場所に分ける。
+semver_items() {
+  awk -v base="$2" -v lintsfile="$3" '
+    BEGIN { printf "" > lintsfile }
+    /^--- (failure|warning) / { lint = $3; sub(/:$/, "", lint); print lint >> lintsfile; inl = 0; next }
+    /^Failed in:/ { inl = 1; next }
+    /^$/ { inl = 0; next }
+    inl && /^  / {
+      l = substr($0, 3); i = index(l, base)
+      if (i) { item = substr(l, 1, i - 1); loc = substr(l, i); sub(/(, previously in file | previously in file |, previously at | previously at | in file | in )$/, "", item) }
+      else { item = l; loc = "" }
+      print lint "\t" item "\t" loc
+    }
+  ' "$1"
+}
+
 # scan_crate <repo> <sha> <pkg>: 結果はグローバルへ置く。
 #   S_VIOL 違反の数（DP0〜DP3）。 S_UNK 検査不能の数。 S_REMOVED 削除された項目の数。 S_COMPARED 比べた数（0 か 1）。 S_SKIPPED 基準なしで外した数。
 # 途中の外部コマンド・関数（find・sort・dep_scan_static・dep_judge）の終了コードは一時ファイルへ受けて確かめ、0 以外なら検査不能に足す（fail-closed）。
@@ -109,9 +126,11 @@ scan_crate() {
   # DP0: 今の木。
   local files=()
   rc=0
-  (cd "${repo}" && find "${d}/src" -type f -name '*.rs' | sort) >"${work}/files.txt" || rc=$?
+  (cd "${repo}" && find "${d}/src" -type f -name '*.rs' | sort) >"${work}/files.txt" 2>"${work}/find.err" || rc=$?
   if [ "${rc}" -ne 0 ]; then
-    S_UNK=$((S_UNK + 1)); log "${pkg}: cannot list the source files (cannot inspect)"
+    # find の診断は PR が決める名前を含み得るので、そのままは出さず行数だけ出す（検査不能にする）。
+    n="$(wc -l <"${work}/find.err" | tr -cd '0-9')"
+    S_UNK=$((S_UNK + 1)); log "${pkg}: cannot list the source files (exit ${rc}, ${n:-0} diagnostic line(s)) (cannot inspect)"
   fi
   while IFS= read -r f; do files+=("${f}"); done <"${work}/files.txt"
   if [ "${#files[@]}" -gt 0 ]; then
@@ -123,9 +142,9 @@ scan_crate() {
     while IFS="$(printf '\t')" read -r st loc; do
       [ -n "${st}" ] || continue
       if [ "${st}" = "V" ]; then
-        S_VIOL=$((S_VIOL + 1)); log "${pkg}: DP0 #[deprecated] needs since = \"X.Y.Z\" and a non-empty note: ${loc}"
+        S_VIOL=$((S_VIOL + 1)); log "${pkg}: DP0 #[deprecated] needs since = \"X.Y.Z\" and a non-empty note: $(printf '%s' "${loc}" | tr -cd '[:alnum:]._/:-')"
       else
-        S_UNK=$((S_UNK + 1)); log "${pkg}: cfg_attr deprecated or unreadable source (unclosed comment or string) cannot be inspected: ${loc}"
+        S_UNK=$((S_UNK + 1)); log "${pkg}: cfg_attr deprecated or unreadable source (unclosed comment or string) cannot be inspected: $(printf '%s' "${loc}" | tr -cd '[:alnum:]._/:-')"
       fi
     done <"${work}/static.txt"
   fi
@@ -152,18 +171,7 @@ scan_crate() {
   # （", previously in file "・" previously at "・" in file "・" in "）ので、基準の clone の下の絶対パスの始まりで項目と場所に分ける。
   sub="${CARGO_TARGET_DIR}/semver-checks/"
   rc=0
-  awk -v base="${sub}" -v lintsfile="${work}/lints.txt" '
-    BEGIN { printf "" > lintsfile }
-    /^--- failure / { lint = $3; sub(/:$/, "", lint); print lint >> lintsfile; inl = 0; next }
-    /^Failed in:/ { inl = 1; next }
-    /^$/ { inl = 0; next }
-    inl && /^  / {
-      l = substr($0, 3); i = index(l, base)
-      if (i) { item = substr(l, 1, i - 1); loc = substr(l, i); sub(/(, previously in file | previously in file |, previously at | previously at | in file | in )$/, "", item) }
-      else { item = l; loc = "" }
-      print lint "\t" item "\t" loc
-    }
-  ' "${out}" >"${work}/items.txt" || rc=$?
+  semver_items "${out}" "${sub}" "${work}/lints.txt" >"${work}/items.txt" || rc=$?
   if [ "${rc}" -ne 0 ] || [ ! -f "${work}/lints.txt" ]; then
     S_UNK=$((S_UNK + 1)); log "${pkg}: cannot read the cargo-semver-checks output (cannot inspect)"
     rm -rf "${work}"; return 0
@@ -210,7 +218,7 @@ scan_crate() {
         if [ -n "${rel}" ] && [[ "${line}" =~ ^[0-9]+$ ]]; then
           f="${work}/src/${rel}"
           mkdir -p "${f%/*}"
-          if [ -f "${f}" ] || git -C "${repo}" show "${sha}:${rel}" >"${f}" 2>/dev/null; then
+          if [ -f "${f}" ] || git -C "${repo}" show "${sha}:${rel}" >"${f}" 2>/dev/null || { rm -f "${f}"; false; }; then
             st="$(dep_attr_at "${f}" "${line}" "${kind}")" || st="unreadable"
           fi
         fi
@@ -303,6 +311,19 @@ self_test() {
   done
   rm -rf "${fx}"
 }
+# 出力の見出しの読み（failure と warning の両方・lint ごとの項目の行の形）。
+parse_test() {
+  local o="${TMP}/semver-sample.txt" base="/x/semver-checks/" items lints
+  printf '%s\n' '--- failure function_missing: pub fn removed or renamed ---' '' 'Failed in:' "  function a::b, previously in file ${base}h/crates/c/src/lib.rs:3" '' \
+    '--- warning trait_removed_associated_type: assoc type removed ---' '' 'Failed in:' "  associated type T::A, previously at ${base}h/crates/c/src/lib.rs:7" '' \
+    '--- warning macro_no_longer_exported: macro ---' '' 'Failed in:' "  macro m in ${base}h/crates/c/src/lib.rs:9" '' >"${o}"
+  semver_items "${o}" "${base}" "${TMP}/semver-lints.txt" >"${TMP}/semver-items.txt"
+  items="$(tr '\t' '|' <"${TMP}/semver-items.txt" | tr '\n' ';')"
+  lints="$(tr '\n' ';' <"${TMP}/semver-lints.txt")"
+  [ "${lints}" = "function_missing;trait_removed_associated_type;macro_no_longer_exported;" ] || { echo "error: self-test output parse (lints) mismatch (detector abnormal)" >&2; exit 1; }
+  [ "${items}" = "function_missing|function a::b|${base}h/crates/c/src/lib.rs:3;trait_removed_associated_type|associated type T::A|${base}h/crates/c/src/lib.rs:7;macro_no_longer_exported|macro m|${base}h/crates/c/src/lib.rs:9;" ] || { echo "error: self-test output parse (items) mismatch (detector abnormal)" >&2; exit 1; }
+  log "self-test output parse (failure, warning and per-lint item forms): ok"
+}
 # 途中の失敗は検査不能（2）になること（find・sort・dep_scan_static・dep_judge が失敗を返す見本で、合格の見本 P1 に当てる）。
 fault_test() {
   local fx="${TMP}/fixture" fn got
@@ -343,6 +364,7 @@ fault_test() {
   rm -rf "${fx}"
 }
 self_test
+parse_test
 fault_test
 log "self-test passed"
 
