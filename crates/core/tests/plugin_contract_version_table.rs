@@ -33,16 +33,25 @@ fn parse_contract(s: &str) -> Option<(u16, u16)> {
     Some((num(a)?.try_into().ok()?, num(b)?.try_into().ok()?))
 }
 
-/// 表を厳密に読む。`|` で始まる行は見出し・区切り・データ行のどれかでなければならない。
+/// 表を厳密に読む。`|` で始まる行は見出し・区切り・データ行のどれかで、この順に並ばなければならない。
 fn read_table(table: &str) -> Option<Vec<Row>> {
     let (mut h, mut s) = (0, 0);
     let mut rows = Vec::new();
     for line in table.lines().filter(|l| l.starts_with('|')) {
         if line == HEADER {
+            if h != 0 || s != 0 || !rows.is_empty() {
+                return None;
+            }
             h += 1;
         } else if line == SEP {
+            if h != 1 || s != 0 || !rows.is_empty() {
+                return None;
+            }
             s += 1;
         } else {
+            if h != 1 || s != 1 {
+                return None;
+            }
             let cells: Vec<&str> = line.trim_matches('|').split('|').map(str::trim).collect();
             let [a, b] = cells.as_slice() else {
                 return None;
@@ -146,6 +155,9 @@ fn lib10_pv0_unreadable_tables() {
         t(&["0.0.0/1.0/3"]),
         format!("{HEADER}\n{SEP}\n|0.0.0|1.0|\n"),
         format!("{HEADER}\n{HEADER}\n{SEP}\n| 0.0.0 | 1.0 |\n"),
+        format!("| 0.0.0 | 1.0 |\n{HEADER}\n{SEP}\n"),
+        format!("{HEADER}\n| 0.0.0 | 1.0 |\n{SEP}\n"),
+        format!("{SEP}\n{HEADER}\n| 0.0.0 | 1.0 |\n"),
     ] {
         assert_eq!(check(&bad, "0.0.0", (1, 0)), vec!["PV0"], "{bad}");
     }
