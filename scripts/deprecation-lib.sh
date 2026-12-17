@@ -372,13 +372,13 @@ function dep_attr_for(W, target, field,    M, n, i, j, k, c, ts, te, d, gs, ge, 
       }
     }
     # マクロ呼び出し（識別子 ! の後の括弧、macro_rules! は名前の後の括弧）の範囲を覚える。その中の行は通常の項目として読まない。
-    if (c == "!" && plast ~ /^[A-Za-z0-9_]$/ && substr(M, i + 1, 1) != "=") {
+    if (c == "!" && plast != "" && plast !~ /^[-+*\/%^&|<>=!~?,;:.(){}\[\]@#$]$/ && substr(M, i + 1, 1) != "=") {
       k = i - 1; while (k > 0 && dep_ws(substr(M, k, 1))) k--
       e = k; while (k > 0 && substr(M, k, 1) ~ /[A-Za-z0-9_]/) k--
       w = substr(M, k + 1, e - k)
       j = i + 1; while (dep_ws(substr(M, j, 1))) j++
       if (w == "macro_rules") {
-        while (substr(M, j, 1) ~ /[A-Za-z0-9_]/) j++
+        while (j <= n && substr(M, j, 1) !~ /[ \t\r\n(\[{]/) j++
         while (dep_ws(substr(M, j, 1))) j++
       }
       if (substr(M, j, 1) ~ /[([{]/) {
@@ -464,18 +464,19 @@ dep_scan_static() {
   done
   [ "${#ok[@]}" -gt 0 ] || return 0
   awk "${DEP_AWK_PARSE}"'
-    # マクロの括弧（! の後の ( [ {）の中にある識別子 path を探す。読んだ属性の範囲（AS/AE の 1..na）の中と $x:path の指定子は数えない。
+    # マクロの括弧（! の後の ( [ {）の中にある識別子 path を探す。読んだ属性のうち属性の走査が値を確かめる素の #[path = "…"]（PL[a] = 1）の範囲の中だけは数えない。$x:path の指定子も数える（検査不能の側）。
     # 戻り値: 0 なし、-1 括弧が閉じない、それ以外は最初の path の位置。
-    function macro_path(mm, na,    n, p, j, k, c, id, q, d, e, ms, me, nm, s, off, pos, a, ok, pre) {
+    function macro_path(mm, na,    n, p, j, k, c, id, q, d, e, ms, me, nm, s, off, pos, a, ok) {
       n = length(mm); nm = 0
       for (p = 1; p <= n; p++) {
         if (substr(mm, p, 1) != "!" || substr(mm, p + 1, 1) == "=") continue
         j = p - 1; while (j >= 1 && dep_ws(substr(mm, j, 1))) j--
-        if (j < 1 || substr(mm, j, 1) !~ /[A-Za-z0-9_]/) continue
+        # 直前が ASCII の記号なら識別子ではない。識別子（ASCII・Unicode・r#）かもしれない文字は全てマクロ名として読む（読めない名前は検査不能の側）。
+        if (j < 1 || substr(mm, j, 1) ~ /[-+*\/%^&|<>=!~?,;:.(){}\[\]@#$]/) continue
         k = j; while (k > 1 && substr(mm, k - 1, 1) ~ /[A-Za-z0-9_]/) k--
         id = substr(mm, k, j - k + 1)
         q = p + 1; while (dep_ws(substr(mm, q, 1))) q++
-        if (id == "macro_rules") { while (substr(mm, q, 1) ~ /[A-Za-z0-9_]/) q++; while (dep_ws(substr(mm, q, 1))) q++ }
+        if (id == "macro_rules") { while (q <= n && substr(mm, q, 1) !~ /[ \t\r\n(\[{]/) q++; while (dep_ws(substr(mm, q, 1))) q++ }
         c = substr(mm, q, 1)
         if (c != "(" && c != "[" && c != "{") continue
         d = 0; e = 0
@@ -493,10 +494,8 @@ dep_scan_static() {
         ok = 0
         for (a = 1; a <= nm; a++) if (pos > ms[a] && pos < me[a]) { ok = 1; break }
         if (!ok) continue
-        for (a = 1; a <= na; a++) if (pos >= AS[a] && pos <= AE[a]) { ok = 0; break }
+        for (a = 1; a <= na; a++) if (PL[a] && pos >= AS[a] && pos <= AE[a]) { ok = 0; break }
         if (!ok) continue
-        pre = substr(mm, 1, pos - 1)
-        if (pre ~ /\$[A-Za-z_][A-Za-z0-9_]*[ \t\r\n]*:[ \t\r\n]*$/) continue
         return pos
       }
       return 0
@@ -511,7 +510,7 @@ dep_scan_static() {
       # 識別子 include（include! の呼び出し・use の別名を含む。OUT_DIR の生成物・src の外のファイル・.rs 以外を取り込みうる）は取り込み先を読まないので、そのファイルは検査不能。
       if (match(mm, /(^|[^A-Za-z0-9_])include($|[^A-Za-z0-9_])/)) print "U\t" name ":" dep_line(mm, RSTART + (substr(mm, RSTART, 1) == "i" ? 0 : 1))
       # 写しの上で属性（# の後の空白・改行・コメントを挟んでよい [ ... ]。inner の #! を含む）を 1 つずつ読む。同じ行の複数の属性も別々に判定する。
-      n = length(mm); ln = 1; i = 1; na = 0; split("", AS); split("", AE)
+      n = length(mm); ln = 1; i = 1; na = 0; split("", AS); split("", AE); split("", PL)
       while (i <= n) {
         c = substr(mm, i, 1)
         if (c == "\n") { ln++; i++; continue }
@@ -525,6 +524,7 @@ dep_scan_static() {
             if (d != 0) { print "U\t" name ":" ln; return }
             text = substr(whole, gs, j - gs + 1)
             na++; AS[na] = gs; AE[na] = j
+            PL[na] = (text ~ /^#[ \t\r\n]*!?[ \t\r\n]*\[[ \t\r\n]*path[ \t\r\n]*=[ \t\r\n]*"([^"\\]|\\.)*"[ \t\r\n]*\]$/) ? 1 : 0
             # モジュールの場所を変える path 属性（cfg_attr の中を含む）。値が src の外を指しうる（.. か / か \\ を含む）・文字列として読めないものは検査不能。
             pm = substr(mm, gs, j - gs + 1)
             # raw 識別子（r#path）・cfg_attr の中・先頭以外の位置も含め、識別子 path の直後に = が来る属性は全て対象にする（過検出は安全側）。
