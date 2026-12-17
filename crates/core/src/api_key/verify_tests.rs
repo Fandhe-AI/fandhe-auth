@@ -14,6 +14,7 @@ use super::*;
 use crate::db_contract::{PrincipalId, Recorded, StoreError};
 use crate::ports::fixed::FixedRng;
 
+assert_not_impl!(ApiKeyVerifyError: fmt::Pointer);
 assert_not_impl!(ApiKeyVerifyError: From<SecretString>);
 assert_not_impl!(ApiKeyVerifyError: From<String>);
 assert_not_impl!(ApiKeyVerifyError: From<ApiKeyValue>);
