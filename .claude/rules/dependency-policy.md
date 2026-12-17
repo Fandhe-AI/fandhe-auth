@@ -164,6 +164,8 @@ cargo tree --locked --workspace -e normal,build --target all --features "$PROD_F
 - 上の確認手順（逆依存の確認を含む）は省かない。承認は足すかどうかの扱いだけで、手順の結果の読み方は変えない。
 - 人が確認したという記録ではなく、利用者の決定の記録である。
 
+2026-12-17 の追記（上の文は記録した時点のもので、書き換えない）: 利用者が 2026-12-17 に、`subtle` 2.6.1 を `fandhe-auth-core` の本番依存に足すことを承認した（TASK-766・#5660。理由は DPOL-47・AMTH-17 の定数時間比較の自作の禁止。`default-features = false` で、feature は使わない）。承認の範囲はこの crate・この版の系列だけで、ほかの本番依存の追加は今までどおり毎回伺う。`cargo deny`・`cargo audit`・逆依存の確認は省かない。spec への記録は未（spec repo への反映は利用者の指示を待つ）。利用者の決定の記録で、人が確認した記録でも安全の確定でもない（CG-2・TASK-83）。
+
 ## 関連 rule
 
 - プロファイル・target/: `./rust-build-profile.md`
