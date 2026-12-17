@@ -66,6 +66,7 @@ enum Violation {
     KeysNotIndependent,
     MultipleWinners,
     NoWinner,
+    WrongLoserRejection,
     PlaintextAtRest,
     ScanBlind,
 }
@@ -377,20 +378,27 @@ fn check_concurrent_revoke<S: ApiKeyStore + AtRest>(
         let k = kit.mint();
         stored(put(&s, &k, 1, 1, "one", &["read"], (0, EXP)))?;
         let gate = Barrier::new(CONCURRENT);
-        let wins = std::thread::scope(|t| {
+        let results = std::thread::scope(|t| {
             let hs: Vec<_> = (0..CONCURRENT)
                 .map(|_| {
                     t.spawn(|| {
                         gate.wait();
-                        revoke(&s, 1, 1, 50).is_ok()
+                        revoke(&s, 1, 1, 50)
                     })
                 })
                 .collect();
             hs.into_iter()
-                .fold(0, |n, h| n + usize::from(h.join().unwrap()))
+                .map(|h| h.join().unwrap())
+                .collect::<Vec<_>>()
         });
+        let wins = results.iter().filter(|r| r.is_ok()).count();
         ensure(wins <= 1, Violation::MultipleWinners)?;
         ensure(wins == 1, Violation::NoWinner)?;
+        // AUDB-28・SESS-29: 敗者は全て AlreadyConsumed で拒否される
+        ensure(
+            results.iter().all(|r| r.is_ok() || *r == REJECT_REVOKE),
+            Violation::WrongLoserRejection,
+        )?;
         ensure(
             lookup(&s, &k, EXP - 1)?.is_none(),
             Violation::RevokedAccepted,

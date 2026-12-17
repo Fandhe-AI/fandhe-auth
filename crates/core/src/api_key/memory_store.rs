@@ -27,7 +27,7 @@ pub(super) enum Flaw {
     SplitRevoke,
 }
 
-struct Row {
+struct ApiKeyRow {
     id: [u8; 16],
     owner: PrincipalId,
     name: String,
@@ -39,13 +39,13 @@ struct Row {
 }
 
 #[derive(Default)]
-struct Inner {
-    rows: BTreeMap<[u8; 32], Row>,
+struct ApiKeyStoreState {
+    rows: BTreeMap<[u8; 32], ApiKeyRow>,
     records: Vec<ChangeKind>,
 }
 
 pub(super) struct MemoryApiKeyStore {
-    inner: Mutex<Inner>,
+    inner: Mutex<ApiKeyStoreState>,
     flaw: Flaw,
 }
 
@@ -56,13 +56,13 @@ impl MemoryApiKeyStore {
 
     pub(super) fn with_flaw(flaw: Flaw) -> Self {
         Self {
-            inner: Mutex::new(Inner::default()),
+            inner: Mutex::new(ApiKeyStoreState::default()),
             flaw,
         }
     }
 
     /// ロックが毒されたら成否不明（`AUDB-28`）。
-    fn lock(&self) -> Result<MutexGuard<'_, Inner>, StoreError> {
+    fn lock(&self) -> Result<MutexGuard<'_, ApiKeyStoreState>, StoreError> {
         self.inner.lock().map_err(|_| StoreError::Unknown)
     }
 
@@ -92,7 +92,7 @@ impl MemoryApiKeyStore {
         self.inner.lock().unwrap().records.clone()
     }
 
-    fn live(&self, r: &Row, now_ms: i64) -> bool {
+    fn live(&self, r: &ApiKeyRow, now_ms: i64) -> bool {
         let unrevoked = r.revoked_at_ms.is_none() || self.flaw == Flaw::RevokeIgnored;
         let in_time = now_ms < r.expires_at_ms
             || (self.flaw == Flaw::ExpiryInclusive && now_ms == r.expires_at_ms);
@@ -115,7 +115,7 @@ impl MemoryApiKeyStore {
         g.rows.retain(|_, r| r.id != id);
         g.rows.insert(
             key,
-            Row {
+            ApiKeyRow {
                 id,
                 owner: n.owner().clone(),
                 name: n.name().as_str().to_owned(),
@@ -156,7 +156,7 @@ impl MemoryApiKeyStore {
         let kinds: Vec<ChangeKind> = recs.iter().map(|r| r.kind()).collect();
         let reject = StoreError::Rejected(Rejection::AlreadyConsumed);
         let id = *rv.id().as_bytes();
-        let eligible = |g: &Inner| {
+        let eligible = |g: &ApiKeyStoreState| {
             g.rows.values().any(|r| {
                 r.id == id
                     && r.revoked_at_ms.is_none()
@@ -205,7 +205,7 @@ impl MemoryApiKeyStore {
 
     fn record_use(&self, id: &ApiKeyId, now_ms: i64) -> Result<(), StoreError> {
         let mut g = self.lock()?;
-        let live = |r: &Row| r.id == *id.as_bytes() && self.live(r, now_ms);
+        let live = |r: &ApiKeyRow| r.id == *id.as_bytes() && self.live(r, now_ms);
         let Some(r) = g.rows.values_mut().find(|r| live(r)) else {
             return Err(StoreError::Rejected(Rejection::Expired));
         };
@@ -288,7 +288,19 @@ mod tests {
         assert_eq!(s.lookup(k.hash(), 0).err(), Some(StoreError::Unknown));
         assert_eq!(s.list(&owner).err(), Some(StoreError::Unknown));
         assert_eq!(s.record_use(&id, 0), Err(StoreError::Unknown));
-        let rv = ApiKeyRevocation::new(owner, id, 0).into_recorded();
+        let rv =
+            ApiKeyRevocation::new(owner.clone(), ApiKeyId::from_bytes([1; 16]), 0).into_recorded();
         assert_eq!(s.revoke(rv), Err(StoreError::Unknown));
+        let new = NewApiKey::new(
+            &k,
+            id,
+            owner,
+            ApiKeyName::new("poison").unwrap(),
+            ApiKeyScope::new(["read".to_owned()]).unwrap(),
+            0,
+            10,
+        )
+        .unwrap();
+        assert_eq!(s.issue(new.into_recorded()), Err(StoreError::Unknown));
     }
 }
