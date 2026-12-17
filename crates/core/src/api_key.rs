@@ -335,6 +335,8 @@ mod audit_tests;
 mod ct;
 mod flow;
 #[cfg(test)]
+mod flow_contract_tests;
+#[cfg(test)]
 mod flow_tests;
 #[cfg(test)]
 mod format_tests;
