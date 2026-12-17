@@ -154,10 +154,12 @@ CI への結線は 3/8（#5215）で、この段では `make check`・`make lint
 
 - 比較の相手（直前の公開版が無い間の基準。7 章）。
 - 1.0 より前の版の扱いと、版を上げたときの `--release-type` の扱い。
+  - 2026-12-17 の追記（上の文は記録した時点のもので、書き換えない）: 比較の相手と `--release-type` の扱いは、spec の `D-2026-12-17-2` と、その (3)(a) を訂正した `D-2026-12-17-3` で利用者が決めた（比較の相手は base、base と版が同じ crate は `--release-type minor`、版を上げた crate だけ上げ幅から判定）。1.0 より前の版で版を上げたときは cargo の semver の読み方に従う上げ幅になる（`D-2026-12-17-3` の (4)(b)。記録者の読み）。最初の公開の版番号などの 1/8 の 7 章の残りは未決のまま。
 - nightly の固定の要否と日付。
 - 道具の版の確定と CI での入れ方（#5215）。advisory の確認。
 - `plugin-oidc` を合否に入れるか（今は対象外）。
 - `.claude/rules/verification.md`・`makefile.md` の表への `api-diff` の追記（`dotclaude-via-temp.md` の手順で配置する要対応）。
+  - 2026-12-17 の追記（上の文は記録した時点のもので、書き換えない）: #6667 で、`.claude/rules/verification.md` の表に索引の行を、`.claude/rules/makefile.md` の「ターゲットの契約」の表に `api-diff` の行を足した（`_/dotclaude/` を経て配置）。この項は済み。
 
 ### 10. 判定
 
@@ -165,7 +167,53 @@ CI への結線は 3/8（#5215）で、この段では `make check`・`make lint
 
 ## 3/8 CI への結線（#5215）
 
-#5215 で記入する。
+事実と ID だけを書く。判定・「確定」への変更・required の登録・例外の承認は人が行う（`ACPT-7`）。`LIB-8`・`LIB-18` の (2)。
+
+### 1. 結線の内容
+
+- 利用者の決定（2026-12-14）: CI には検証済みのバイナリで入れた `cargo-semver-checks` だけを載せる。`cargo-public-api` はローカルで人が確かめる補助のまま残し、CI に載せない。新しい例外は作らない。
+- ジョブ ID `api-diff`、check 名 `make api-diff (cargo-semver-checks)`。`ci.yml` に足し、`ci-complete` の `needs` に入れた。
+- ジョブ単位の `permissions:` は置かず、最上位の `contents: read` を継承する（`check`・`build-test`・`lint` と同じ。`make ci-needs` はジョブ単位の値を `{}` だけ許す）。ジョブは `persist-credentials: false`・`timeout-minutes: 30`。ステップは checkout（`fetch-depth: 2`）・`scripts/install-msrv.sh`・`scripts/install-api-diff-tools.sh`・`make api-diff` の 4 つ。`continue-on-error`・ステップの `if:` は無い。
+- 検査は `API_DIFF_SEMVER_ONLY=1 API_BASELINE_REV="$(git rev-parse --verify HEAD^1)" make api-diff`。`API_DIFF_SEMVER_ONLY=1` は `cargo-semver-checks` だけを流す（値は 1 だけ受け付け、ほかは 2。`GITHUB_ACTIONS=true` のときだけ有効で、ローカルでは 2）。CI での終了コードは 0・1（破壊的）・2（検査不能）で、`cargo-public-api` の補完を流さないため 3 は出ない。署名の変化は CI では検査されない（0 は「semver-checks が破壊的変更を検出しなかった」だけを指す。ローカルの `make api-diff`〔`API_DIFF_SEMVER_ONLY` なし〕で人が確かめる）。
+- 道具: `cargo-semver-checks` 0.52.0 だけ（ビルド済みの資産。版と SHA256 を `ci.yml` の `env` に宣言し検証。`check`・`deps-audit` ジョブと同じ手順 9 の既存の方式）。SHA256 は 2026-12-14 に資産を実測し、リリース API の digest と一致を確認。`cargo install`・nightly の導入は CI に無い。
+- `scripts/install-api-diff-tools.sh` は 0 以外の失敗を全て終了コード 2 に揃える（`set -E` と ERR trap。取得・SHA256 検証・展開の失敗も 2）。
+- キャッシュは入れていない（`check-api-diff.sh` は target を一時の場所に置く）。
+
+### 2. 基準（暫定・未決）
+
+- 基準は checkout の merge commit の第 1 親（PR では base の先端、main への push では直前の main）。直前の公開版の代わりに置いた暫定で、決定ではない。公開版の tag は 0 件（2026-12-14 に `git tag -l` で確認）。
+- 直近の main の first-parent 12 commit に、`HEAD^1` を基準として今の `check-api-diff.sh` を当てた手元の実測（2026-12-14、origin/main `daa5f1a` まで）: 11 件は破壊的変更も署名の変化も無し。1 件（`075cf9b`、`feat(db-tests)!`）は `cargo-semver-checks` が破壊的と判定（`function_missing`）、署名の変化 2 件で終了コード 1。
+- この基準のままだと、公開関数の署名を変える・消す PR は赤になる。`--release-type` は minor 固定で major を許す口が無い。major に上げた破壊的変更を通す道（LIB-8 の期待）は未実装で、比較の相手と合わせて 9 章（2/8）の未決のまま。
+
+### 3. 手元の確認（2026-12-14）
+
+- 道具を一時の場所へ入れ、`API_BASELINE_REV=HEAD^1 make api-diff` が 4 crate とも比べて通ることと、自己試験 11 ケースが期待どおりなことを確かめた。
+- `cargo public-api` は `rustup run nightly` を使い、MSRV の toolchain だけでは動かない。そのため CI に載せない（上の 1）。CI 上での導入・所要時間・`GITHUB_PATH` の効きは PR 上の実行で確かめる（未検証）。
+
+### 4. 未決・人が決めること
+
+- 比較の相手と、版を上げたときの `--release-type`（major を通す道）。
+  - 2026-12-17 の追記（上の文は記録した時点のもので、書き換えない）: spec の `D-2026-12-17-2`・`D-2026-12-17-3` で決まった。実装は `scripts/check-api-diff.sh` の版の比較による切り替え（下の 6 章）。公開版ができた後の比較の相手と、版を上げた PR を人が見るかは未決（`D-2026-12-17-2` の (5)）。
+- （解消）手順 9 の例外の拡大は、`cargo-public-api` と nightly を CI から外したため不要（利用者の決定 2026-12-14）。
+- 新しい check 名の required への登録（ruleset の変更。実施していない）。
+- 道具の許可リスト・advisory の確認（2/8 の 4 章から引き継ぎ）: `cargo-semver-checks` 0.52.0 は 2026-12-14 に GitHub のリリース API で最新の版で、GitHub Advisory Database（rust）に該当 0 件、ライセンスは 2 章のとおり（`Apache-2.0 OR MIT`）。cargo-deny・cargo-audit の対象は workspace の依存で、CI のバイナリは対象外。許可リストの扱いの確定は人。
+- `.github/workflows/` の編集の保留（2026-12-02 の運用）が解除済みかの確認。
+
+### 5. 判定
+
+（人が記入する。AI・自動処理は記入しない。`ACPT-7`）
+
+### 6. 版の比較による切り替え（2026-12-17。`D-2026-12-17-2`・`D-2026-12-17-3`）
+
+上の 1〜5 章の「`--release-type` は minor 固定」は記録した時点の文で、書き換えない。
+
+- `scripts/check-api-diff.sh` は crate ごとに、まず `--release-type minor` で流し、`cargo-semver-checks` が表示した版（base -> 今）が同じならその結果を使う。版を上げていれば `--release-type` を付けずに流し直し、上げ幅から判定させる。
+- 走った検査の数（`Checked ... N checks`）を読み、0 件を合格にするのは、版を上げて道具の表示が `major change` のときだけにした。ほかの 0 件と、数を読めないときは 2（検査不能）。`Checking` の行を数えるだけでは空振りを見分けられなかったため（`D-2026-12-17-3` の (1)・(4)(a)）。
+- 版が違っても、両方が `X.Y.Z`（数字だけ）で今の版が base より大きいときだけ「上げた」とする。下げた・pre-release・build metadata を含む・読めない形は 2（`cargo-semver-checks` は成分が違うだけで major と表示するため。監査の指摘）。
+- 自己試験に版のケースを足した: V1（0.0.0 のまま公開関数を消すと 1）・V2（0.0.0 のまま追加は 0）・V3（1.0.0 -> 2.0.0 で消すと 0）・V4（1.0.0 -> 1.1.0 で消すと 1）・V5（0.0.0 -> 0.0.1 で消すと 0。0.0.x の上げは cargo の読みで major）・V6（1.0.0 -> 0.9.0 で消すと 2）・V7（0.0.0 -> 0.0.1-alpha で消すと 2）。0 件の扱いと版の比較は単体の試験（`semver_class`・`ver_raised`）で確かめる。
+- 残る点: PR が `Cargo.toml` の `[package.metadata.cargo-semver-checks.lints]`・`[workspace.metadata.cargo-semver-checks.lints]` で lint の水準を書き換えると、検査が緩みうる（道具の機能。この PR の前からある。追跡は別に決める）。
+- 手元の実測（2026-12-17、`GITHUB_ACTIONS=true API_DIFF_SEMVER_ONLY=1`、基準は origin/main）: 自己試験は全件期待どおり。本体の 4 crate は v0.0.0 -> v0.0.0 で minor の判定、走った検査は各 208 件、終了コード 0。
+- 合格は「この範囲で通った」証拠で、`LIB-8` を確定にしない。版を上げた PR の変更記録・移行の手順は確かめない。
 
 ## 4/8 deprecated の検査（#5216）
 

@@ -4,6 +4,7 @@
 # CI 側で独自のチェックを定義せず、scripts/ の実体を呼ぶ（make スキルの「入口は複数でも
 # 実処理の定義は一つ」）。Rust のビルドと試験は build-test ジョブ、整形と lint は lint ジョブ、秘密情報の検査は secret-scan ジョブ、DB の結合試験の枠は it-db-ci ジョブで流す（TASK-6）。
 # 依存の検査（cargo-deny・cargo-audit）の枠は deps-audit ジョブで、道具の導入と監査の対象の commit の取得だけを置く（TASK-6 6/10。検査は未結線）。
+# 公開 API の差分検査（make api-diff）は api-diff ジョブで流す（TASK-717 3/8。基準は PR の base の先端〔暫定〕）。
 # 言語固有のジョブを足すときは、必ず ci-complete の needs にも追加すること。
 # ジョブ・発火条件の追加・変更時は .claude/rules/github-actions.md に従う。
 # Rust の 3 ジョブは依存と target/ をキャッシュする（保存は main の push だけ。#55）。
@@ -55,6 +56,12 @@ env:
   CARGO_DENY_SHA256: "70e769ae3872e34d45132b17040859175e11401dc12dddb0303e0b8c7d088f3f"
   CARGO_AUDIT_VERSION: "0.22.2"
   CARGO_AUDIT_SHA256: "7fb9497f8594b389e5fce5ef9b92db08432996895b2e0c5a0167a69ed445c428"
+  # 公開 API の差分検査の道具（api-diff ジョブ。TASK-717 3/8）。版は暫定で、人が確定する。cargo-semver-checks の SHA256 は
+  # 2026-12-14 に x86_64-unknown-linux-gnu の資産を実測し、リリース API の digest と一致することを確認した値。
+  # CI に載せるのは cargo-semver-checks だけ（版 + SHA256 を検証して導入。手順 9 の既存の方式で、新しい例外は無い）。
+  # cargo-public-api と日付固定の nightly は CI に載せない（利用者の決定 2026-12-14。cargo-public-api の補完はローカルで人が確かめる）。
+  CARGO_SEMVER_CHECKS_VERSION: "0.52.0"
+  CARGO_SEMVER_CHECKS_SHA256: "3240d156a489369b42e17dddced9cb4bb3e976dc4a84ab1d93e46e47115e0e4b"
 
 jobs:
   check:
@@ -601,6 +608,32 @@ jobs:
 
       # TODO(TASK-680): TASK-679 の入口（scripts/ と make ターゲット）を呼ぶ 4 検査 + cargo-audit をここへ結線する。
 
+  # 公開 API の差分検査（TASK-717 3/8・LIB-8・LIB-18）。入口は make api-diff（ローカルと同じ契約・終了コード）。
+  # 基準は checkout の merge commit の第 1 親（PR では base の先端、push では直前の main）。比較の相手は base（D-2026-12-17-2。公開版ができた後は改めて決める）。
+  # CI は cargo-semver-checks だけを流す（API_DIFF_SEMVER_ONLY=1）。終了コード 1（破壊的）・2（検査不能）は失敗にする（3 は出ない）。continue-on-error・if: は付けない。
+  # 署名の変化の補完（cargo-public-api）は CI で流さない。ローカルの make api-diff で人が確かめる。
+  # 判定（D-2026-12-17-2・D-2026-12-17-3）: base と版が同じ crate は --release-type minor、版を上げた crate だけ上げ幅から判定する。
+  # 版を上げずに公開 API を壊す PR はこのジョブと ci-complete で失敗する。走った検査が 0 件は版を major に上げたときだけ合格。このジョブを外す・失敗を許す変更はしない。
+  api-diff:
+    name: "make api-diff (cargo-semver-checks)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Install MSRV toolchain
+        run: scripts/install-msrv.sh
+
+      - name: Install pinned cargo-semver-checks
+        run: scripts/install-api-diff-tools.sh
+
+      - name: Public API diff against the base
+        run: API_DIFF_SEMVER_ONLY=1 API_BASELINE_REV="$(git rev-parse --verify HEAD^1)" make api-diff
+
   # 必須チェックの集約ジョブ。ruleset の required status checks には本ジョブを登録し、PR の検査のジョブも個別に登録する
   # （`.claude/rules/github-actions.md` の「必須チェックと集約ジョブ」）。
   # ジョブを追加したら必ず needs へも追加すること（漏れると未検査のままマージ可能になる）。
@@ -623,6 +656,7 @@ jobs:
       - it-db-ci
       - secret-scan
       - deps-audit
+      - api-diff
     steps:
       - name: 全ジョブ結果の検証
         env:
