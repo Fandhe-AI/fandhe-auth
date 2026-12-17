@@ -151,6 +151,7 @@ async fn refresh_row_state(pool: &PgPool, value: &str) -> (i64, i64) {
 }
 
 /// 回転の記録の書き込みが前でも後でも失敗したら、回転は誤りを返し、新しい行・記録・消費の何も残らない。
+/// AAUD-9 の操作（記録の失敗注入）と期待 2（失敗した発行の取り消し）。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn rotation_record_write_failure_cancels_issuance() {
@@ -238,6 +239,7 @@ async fn rotation_record_write_failure_cancels_issuance() {
 
 /// 交換の記録の書き込みが前でも後でも失敗したら、交換は誤りを返し、消費・発行物・記録の何も残らない。
 /// 表全体で、記録の無い発行物・発行物の無い記録が 0 件のままになる。
+/// AAUD-9 の操作（記録の失敗注入）と期待 2（失敗した発行の取り消し）。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn exchange_record_write_failure_cancels_issuance() {
