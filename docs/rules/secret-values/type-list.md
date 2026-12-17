@@ -87,3 +87,5 @@
 - `fandhe-auth-core` の `IssuedApiKey`（`crates/core/src/api_key.rs`。crate 内限定の `pub(crate)`。`ApiKeyValue` を `Option` で持ち、平文は `take_plaintext` で 1 回だけ move で渡す。`Debug` は固定の文字列。保存用の `ApiKeyHash`〔秘密値の型ではなく 32 バイトのハッシュ。`Debug` は固定の文字列〕も持つ。TASK-766 3/10・4/10・AMTH-16・AMTH-17・SECR-10・SECR-29・SECR-30）
 - `fandhe-auth-core` の `Wrap`（`crates/core/src/api_key/issue_tests.rs` の試験関数内の非公開の型。`IssuedApiKey` を 1 件包み、その中の `ApiKeyValue`（`SecretString`）経由で秘密値を持つ試験専用の入れ物。`Debug` は derive し、中身の `IssuedApiKey` の固定の文字列だけが出る。TASK-766 3/10・AMTH-16・SECR-10・SECR-29・SECR-32）
 - `fandhe-auth-core` の `PlaintextColumn`（`crates/core/src/api_key/store_contract_tests.rs` の試験専用の型。平文を `SecretString` の列に持つ変異で、保存の全体の走査が検知するかを確かめる。`Debug` は実装しない。TASK-766 6/10・AMTH-17・SECR-10・SECR-29・SECR-32）
+- `fandhe-auth-core` の `Needle`（`crates/core/src/api_key/plaintext_scan.rs`。crate 内の `pub(super)`。API Key の平文の 7 形の針を `text` に `SecretString` で持つ。`Debug` は形だけを出す手書き。TASK-766 9/10・AMTH-17・SECR-10・SECR-29・SECR-30）
+- `fandhe-auth-core` の `Collected`（`crates/core/src/api_key/plaintext_scan_tests.rs` の試験専用の非公開の型。走査の対象にする平文を `plains` に `SecretString` で持つ。`Debug` は実装しない。TASK-766 9/10・AMTH-17・SECR-10・SECR-29・SECR-32）
