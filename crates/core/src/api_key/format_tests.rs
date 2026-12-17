@@ -6,13 +6,13 @@ use std::collections::HashSet;
 use std::sync::Mutex;
 
 /// SHA-256 の代わりの試験用の口。受けた入力を記録する（暗号ではない）。
-struct Recording(Mutex<Vec<SecretString>>);
+pub(super) struct Recording(Mutex<Vec<SecretString>>);
 
 impl Recording {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self(Mutex::new(vec![]))
     }
-    fn calls(&self) -> usize {
+    pub(super) fn calls(&self) -> usize {
         self.0.lock().unwrap().len()
     }
 }
@@ -37,7 +37,7 @@ impl Sha256Port for Recording {
     }
 }
 
-struct FailingRng(RngError);
+pub(super) struct FailingRng(pub(super) RngError);
 
 impl Rng for FailingRng {
     fn fill(&self, _: &mut [u8]) -> Result<(), RngError> {
@@ -249,19 +249,6 @@ fn secr23_debug_and_errors_do_not_carry_value() {
         let t = format!("{e:?}{e}");
         assert!(!t.contains(&s[pl + 1..pl + 6]));
     }
-}
-
-macro_rules! assert_not_impl {
-    ($t:ty: $($bound:tt)+) => {
-        const _: fn() = || {
-            trait AmbiguousIfImpl<A> {
-                fn some_item() {}
-            }
-            impl<T: ?Sized> AmbiguousIfImpl<()> for T {}
-            impl<T: ?Sized + $($bound)+> AmbiguousIfImpl<u8> for T {}
-            let _ = <$t as AmbiguousIfImpl<_>>::some_item;
-        };
-    };
 }
 
 assert_not_impl!(ApiKeyValue: From<SecretString>);

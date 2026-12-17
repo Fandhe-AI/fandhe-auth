@@ -1,6 +1,6 @@
 //! 自社 API Key／PAT の値の形式（`AMTH-15`）。`<接頭辞>_<乱数部>_<チェックサム>` の生成と解析だけを持つ。
 //!
-//! 保存・照合・平文の受け渡しは持たない（`TODO(TASK-766)`: 平文の受け渡しは 3/10、保存の形は 4/10 で結線する）。
+//! 平文を返す経路は発行の戻り値 `IssuedApiKey` の 1 回だけ（`AMTH-16`）。保存・照合は持たない（`TODO(TASK-766)`: 保存の形は 4/10 で結線する）。
 //! 乱数は `Rng`、SHA-256 は口で受け、暗号を自作しない（`DPOL-47`・`LIB-21`）。
 //! 乱数部は 128 ビットの固定で、下げる設定も長くする口も置かない（`D-2026-12-08-4`・`D-2026-12-09-2`）。
 //! 名前・置き場・区切り・チェックサムの長さは仮称で人の確認待ち（`crate-amth` の予定だが `LIB-15` の判定まで core の crate 内）。
@@ -172,13 +172,52 @@ pub(crate) fn scan_pattern(prefix: &ApiKeyPrefix) -> String {
     )
 }
 
+/// 発行の戻り値。平文を返す唯一の経路で、取り出しは 1 回だけ（`AMTH-16`）。
+///
+/// 再取得の口（`expose`・`Clone`・`Display`・`Serialize`・`parse` からの変換）を持たない（`SECR-11`・`SECR-17`）。
+/// 取り出した `SecretString` をログ・誤り・記録に渡さないのは受け取った側の責務（`SECR-16`）。
+/// `TODO(TASK-766)`: 4/10 で、保存のハッシュを取り出しの前に `&self` から導く口を足す。
+pub(crate) struct IssuedApiKey {
+    value: Option<ApiKeyValue>,
+}
+
+// SECR-23: 取り出しの前後で同じ固定の文字列（状態も長さも出さない）。
+impl fmt::Debug for IssuedApiKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("IssuedApiKey(<redacted>)")
+    }
+}
+
+impl IssuedApiKey {
+    /// 平文を 1 回だけ move で渡す。2 回目以降は `None`。`expose` も複製もしない（`AMTH-16`）。
+    pub(crate) fn take_plaintext(&mut self) -> Option<SecretString> {
+        self.value.take().map(|v| v.value)
+    }
+}
+
+/// 新しい値を発行する。`Rng` の失敗はそのまま返し、値を作らない（`HOST-2`）。
+///
+/// # Errors
+///
+/// `rng` の失敗。
+pub(crate) fn issue(
+    prefix: &ApiKeyPrefix,
+    rng: &dyn Rng,
+    sha: &dyn Sha256Port,
+) -> Result<IssuedApiKey, RngError> {
+    Ok(IssuedApiKey {
+        value: Some(ApiKeyValue::generate(prefix, rng, sha)?),
+    })
+}
+
 impl ApiKeyValue {
     /// 新しい値を作る。`Rng` が失敗したら誤りをそのまま返し、部分的な値や 0 埋めの値で続けない（`HOST-2`）。
+    /// module の外へは出さず、発行は `issue` だけが通す（`AMTH-16`）。
     ///
     /// # Errors
     ///
     /// `rng` の失敗。
-    pub(crate) fn generate(
+    fn generate(
         prefix: &ApiKeyPrefix,
         rng: &dyn Rng,
         sha: &dyn Sha256Port,
@@ -221,4 +260,20 @@ impl ApiKeyValue {
 }
 
 #[cfg(test)]
+macro_rules! assert_not_impl {
+    ($t:ty: $($bound:tt)+) => {
+        const _: fn() = || {
+            trait AmbiguousIfImpl<A> {
+                fn some_item() {}
+            }
+            impl<T: ?Sized> AmbiguousIfImpl<()> for T {}
+            impl<T: ?Sized + $($bound)+> AmbiguousIfImpl<u8> for T {}
+            let _ = <$t as AmbiguousIfImpl<_>>::some_item;
+        };
+    };
+}
+
+#[cfg(test)]
 mod format_tests;
+#[cfg(test)]
+mod issue_tests;
