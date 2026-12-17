@@ -17,7 +17,7 @@
 //! D14（`jti` の一度だけの使用。AGCR-23）の判定は `replay`。検査の順序の接続は後の段（TASK-777）。使用済み `jti` の保管の口と書き込みの段も `replay`、nonce の鍵の取得口は `nonce_key`、公開 URL の解決の口は `public_url`。時刻は検証の入口が `crate::ports::Clock` から 1 回読み、値（`now_ms`）で渡す。対外の種類（`/token` の `invalid_dpop_proof`・下流の 401）への対応付けは `rejection` にある。
 //!
 //! 作らないもの: この段に proof の受理を返す経路は無い（0 件）。依存（`Clock`・`ReplayStore` 等）を渡さずに
-//! 検証を呼ぶ入口も置かない（AGCR-56）。窓と保持の関係の検査は `limits`、長さの値の宣言は #541（TASK-428。AGCR-26）で、
+//! 検証を呼ぶ入口も置かない（AGCR-56）。窓と保持の関係の検査は `limits`、長さの上限と初期値の宣言は `limits`（TASK-428。AGCR-26）で、
 //! 応答に載せる固定の語は `response_word` が持つ（TASK-430・AGCR-27）。
 //!
 //! 未結線: D1〜D6 の判定は後段の検証の入口（TASK-427 等）へ繋げていない。`mod dpop` は非公開で、crate の外にも、
@@ -30,7 +30,7 @@
 //!
 //! D1・D2 は `compact`、D3 は `claims`、D4・D5 は `header`、D6 の鍵の形は `jwk`、thumbprint は `thumbprint` にある。
 //! 本物の SHA-256・ES256 での RFC 9449 の既知解は `rfc9449_kat_tests`（試験専用の依存。本番の crate は人が選ぶ）。
-//! TODO(TASK-428): thumbprint の SHA-256・ES256 の検証の本番の実装の結線（crate は人が選ぶ）、長さの上限の宣言（#541）。
+//! TODO(TASK-428): thumbprint の SHA-256・ES256 の検証の本番の実装の結線（crate は人が選ぶ）。
 //! TODO(TASK-429): nonce の検査。
 //! TODO(TASK-777): 依存の口を受ける検証の入口（4/6 で `verifier` に段を置いた。残りは後の段）。
 //!
