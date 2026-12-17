@@ -6,7 +6,7 @@ use core::fmt;
 use super::audit::verify_api_key_recorded;
 use super::memory_store::MemoryApiKeyStore;
 use super::principal::ApiKeyPrincipal;
-use super::store::ApiKeyRecord;
+use super::store::{ApiKeyId, ApiKeyRecord, ApiKeyRevocation, ApiKeyStore};
 use super::store_contract_tests::run;
 use super::verify_tests::{EXP, Failing, mint, plain, prefix, put};
 use crate::auth_event_sink::fake::{FakeAuthEventSink, Injected};
@@ -77,6 +77,15 @@ fn amth23_rejections_never_build_a_principal() {
     assert!(verify(&store, &unknown, 5).is_err());
     assert!(verify(&store, &raw, EXP).is_err());
     assert!(verify(&Failing, &raw, 5).is_err());
+    // 失効済みのキーからも作れない。
+    let mut r = mint(5);
+    put(&store, &r, 10);
+    let revoked = plain(&mut r);
+    assert!(verify(&store, &revoked, 5).is_ok());
+    let owner = PrincipalId::new(vec![1]).unwrap();
+    let rev = ApiKeyRevocation::new(owner, ApiKeyId::from_bytes([10; 16]), 6).into_recorded();
+    run(store.revoke_api_key(rev)).unwrap();
+    assert!(verify(&store, &revoked, 7).is_err());
 }
 
 #[test]
