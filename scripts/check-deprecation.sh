@@ -251,7 +251,7 @@ fixture_write() {
   case "${c}" in
     P1) b="${FIX_DEP1}"$'\npub fn gone() {}\npub fn keep() {}' ;;
     P2) v0="0.1.0"; v1="0.2.0"; b="#[deprecated(since = \"0.1.0\", note = \"use keep\")]"$'\npub fn gone() {}\npub fn keep() {}' ;;
-    P3) b=$'pub enum E {\n    A,\n    #[deprecated(since = "1.0.0", note = "n")]\n    B,\n}\npub trait T {\n    fn m(&self);\n    #[deprecated(since = "1.0.0", note = "n")]\n    fn old(&self) {}\n}\n/// doc\n#[deprecated(\n    since = "1.0.0",\n    note = "x"\n)]\n#[must_use]\npub fn gone() -> u32 { 0 }\npub fn keep() {}'
+    P3) b=$'pub enum E {\n    A,\n    #[deprecated(since = "1.0.0", note = "n")]\n    B,\n}\npub trait T {\n    fn m(&self);\n    #[deprecated(since = "1.0.0", note = "n")]\n    fn old(&self) {}\n}\n/// doc\n#[deprecated(since = "1.0.0", note = "x")]\n#[must_use]\npub fn gone() -> u32 { 0 }\npub fn keep() {}'
       n=$'pub enum E {\n    A,\n}\npub trait T {\n    fn m(&self);\n}\npub fn keep() {}' ;;
     N1) b=$'pub fn gone() {}\npub fn keep() {}' ;;
     N2) v1="1.1.0"; b="${FIX_DEP1}"$'\npub fn gone() {}\npub fn keep() {}' ;;
@@ -267,6 +267,10 @@ fixture_write() {
     N9) b=$'pub struct S {\n    #[deprecated(since = "1.0.0", note = "n")]\n    pub a: u32,\n    pub b: u32,\n}\npub fn keep() {}'
       n=$'pub struct S {\n    #[deprecated(since = "1.0.0", note = "n")]\n    pub a: u32,\n}\npub fn keep() {}' ;;
     N10) b=$'pub trait T {\n    type A;\n    fn m(&self);\n}\npub fn keep() {}'; n=$'pub trait T {\n    fn m(&self);\n}\npub fn keep() {}' ;;
+    N11) b=$'#[r#deprecated]\npub fn gone() {}\npub fn keep() {}' ;;
+    N12) b=$'pub fn gone() {\n    let deprecated = 1;\n}\npub fn keep() {}'; n=$'pub fn keep() {}' ;;
+    N13) b=$'#[deprecated(\n    since = "1.0.0",\n    note = "n"\n)]\npub fn gone() {}\npub fn keep() {}' ;;
+    N14) b="${FIX_DEP1}"$'\npub fn gone() {}\npub fn keep() {}'; n=$'pub fn keep() {\n    let deprecated = 1;\n}' ;;
     V1) v1="0.9.0"; b="${FIX_DEP1}"$'\npub fn gone() {}\npub fn keep() {}' ;;
     *) die2 "unknown fixture case" ;;
   esac
@@ -286,8 +290,8 @@ fixture_write() {
 result_code() {
   if [ "${S_VIOL}" -gt 0 ]; then echo 1; elif [ "${S_UNK}" -gt 0 ]; then echo 2; else echo 0; fi
 }
-# ケース:期待。P* は 0（削除が 1 件以上と数えられること）、N* は 1（違反の例。N8 だけ 2: 1 行の enum の variant は読めない）、V1 は 2（版を下げた）。
-SELF_CASES="P1:0 P2:0 P3:0 P4:0 P5:0 N1:1 N2:1 N3:1 N4:1 N5:1 N6:1 N7:1 N8:2 N9:1 N10:1 V1:2"
+# ケース:期待。P* は 0（削除が 1 件以上と数えられること）、N* は 1（違反の例。N8 は 2: 1 行の enum の variant は読めない。N11〜N14 も 2: 許可リストの外の deprecated の形・識別子 deprecated との数の不一致は検査不能）、V1 は 2（版を下げた）。
+SELF_CASES="P1:0 P2:0 P3:0 P4:0 P5:0 N1:1 N2:1 N3:1 N4:1 N5:1 N6:1 N7:1 N8:2 N9:1 N10:1 N11:2 N12:2 N13:2 N14:2 V1:2"
 self_test() {
   local fx="${TMP}/fixture" c exp got
   for c in ${SELF_CASES}; do

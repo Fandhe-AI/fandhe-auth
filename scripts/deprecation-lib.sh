@@ -222,6 +222,59 @@ function dep_parse(text, pm,    m, rest, rm, c, s, n, dd, pi, ch) {
   if (n == "\001" || n ~ /^[ \t\r\n]*$/) return "bad"
   return "ok:" s
 }
+# --- 厳格な形の許可リストと「数の照合」（属性の字句の取りこぼしを種類ごと検査不能にする）---
+# 認める deprecated 属性は 1 行の次の 3 形だけ（空白・タブの揺れだけ許す。コメント・raw 識別子・raw 文字列・cfg_attr・行をまたぐ形・末尾のカンマ・その他は外）:
+#   #[deprecated]  /  #[deprecated = "<文字列>"]  /  #[deprecated(since = "<文字列>", note = "<文字列>")]（キーは since・note の順不同・片方でも可）。#!（inner）も同じ。
+function dep_strict(t,    s, h, ks, kn) {
+  if (index(t, "\n") > 0) return 0
+  s = "\"([^\"\\\\]|\\\\.)*\""
+  h = "^#[ \t]*!?[ \t]*\\[[ \t]*deprecated[ \t]*"
+  ks = "since[ \t]*=[ \t]*" s
+  kn = "note[ \t]*=[ \t]*" s
+  if (t ~ (h "\\]$")) return 1
+  if (t ~ (h "=[ \t]*" s "[ \t]*\\]$")) return 1
+  if (t ~ (h "\\([ \t]*(" ks "|" kn "|" ks "[ \t]*,[ \t]*" kn "|" kn "[ \t]*,[ \t]*" ks ")[ \t]*\\)[ \t]*\\]$")) return 1
+  return 0
+}
+function dep_line(M, p,    t) { t = substr(M, 1, p - 1); return gsub(/\n/, "", t) + 1 }
+# 写し M（コメント・文字列を除いたもの）の識別子トークン deprecated（r#deprecated を含む。前後が識別子の文字でないもの）の数を、
+# 許可リストどおりに読めた属性（W は元の文字列）の数と照合する。トークンが許可リストの属性の外にあれば、その最初の行番号を返す（無ければ 0）。
+# 閉じない属性も、その行番号を返す。ファイル全体を検査不能にする根拠で、let deprecated = 1; のような変数名も数える（過検出で安全側）。
+function dep_attr_mismatch(W, M,    n, i, j, c, ch, d, gs, ge, nacc, nt, pos, k, p, bef, aft, q, hit, t) {
+  n = length(M); nacc = 0; nt = 0
+  split("", TK); split("", AR); split("", AE)
+  pos = 1
+  while ((k = index(substr(M, pos), "deprecated")) > 0) {
+    p = pos + k - 1
+    bef = (p > 1) ? substr(M, p - 1, 1) : ""; aft = substr(M, p + 10, 1)
+    if (bef !~ /[A-Za-z0-9_]/ && aft !~ /[A-Za-z0-9_]/) TK[++nt] = p
+    pos = p + 10
+  }
+  i = 1
+  while (i <= n) {
+    c = substr(M, i, 1)
+    if (c == "#") {
+      j = i + 1; while (dep_ws(substr(M, j, 1))) j++
+      if (substr(M, j, 1) == "!") { j++; while (dep_ws(substr(M, j, 1))) j++ }
+      if (substr(M, j, 1) == "[") {
+        gs = i; d = 0
+        for (; j <= n; j++) { ch = substr(M, j, 1); if (ch == "[") d++; else if (ch == "]") { d--; if (d == 0) break } }
+        if (d != 0) return dep_line(M, gs)
+        ge = j
+        if (dep_strict(substr(W, gs, ge - gs + 1))) { nacc++; AR[nacc] = gs; AE[nacc] = ge }
+        i = ge + 1; continue
+      }
+    }
+    i++
+  }
+  for (t = 1; t <= nt; t++) {
+    hit = 0
+    for (q = 1; q <= nacc; q++) if (TK[t] >= AR[q] && TK[t] <= AE[q]) { hit = 1; break }
+    if (!hit) return dep_line(M, TK[t])
+  }
+  if (nt != nacc) return 1
+  return 0
+}
 # --- dep_attr_at の本体（ファイル全体を 1 回写した上で、前から読む）---
 function dep_ws(c) { return (c == " " || c == "\t" || c == "\n" || c == "\r" || c == "\f") }
 function dep_trim(r) { sub(/^[ \t\r]+/, "", r); sub(/[ \t\r]+$/, "", r); return r }
@@ -292,6 +345,7 @@ function dep_head_ok(seg, field,    n, j, ch, d, a, pv, r, w, kw, bo, mem, s2) {
 function dep_attr_for(W, target, field,    M, n, i, j, k, c, ts, te, d, gs, ge, nrun, line, tm, tr, he, seg, ch, inner, plast, e, w, q, mend) {
   M = dep_mask(W, 0)
   if (DEP_MERR) return "unreadable"
+  if (dep_attr_mismatch(W, M) > 0) return "unknown"
   n = length(M)
   ts = 1
   for (line = 1; line < target; line++) { k = index(substr(M, ts), "\n"); if (k == 0) return "none"; ts += k }
@@ -390,15 +444,21 @@ dep_scan_static() {
             # 括弧が閉じないまま EOF に着いた属性は読めない。黙って捨てない。
             if (d != 0) { print "U\t" name ":" ln; return }
             text = substr(whole, gs, j - gs + 1)
-            r = dep_parse(text)
-            if (r == "bad") print "V\t" name ":" ln
-            else if (r == "unknown") print "U\t" name ":" ln
+            # 許可リストの形だけ判定する。外の形は、下の数の照合でファイルごと検査不能にする。
+            if (dep_strict(text)) {
+              r = dep_parse(text)
+              if (r == "bad") print "V\t" name ":" ln
+              else if (r == "unknown") print "U\t" name ":" ln
+            }
             for (k = gs; k <= j; k++) if (substr(mm, k, 1) == "\n") ln++
             i = j + 1; continue
           }
         }
         i++
       }
+      # 数の照合: deprecated のトークンが許可リストの属性の外にあれば、このファイルは検査不能。
+      n = dep_attr_mismatch(whole, mm)
+      if (n > 0) print "U\t" name ":" n
     }
     FNR == 1 { if (NR > 1) scan_file(CUR); NL = 0; CUR = FILENAME }
     { FL[++NL] = $0 }
@@ -425,7 +485,7 @@ dep_judge() {
     case "${st}" in
       none) printf 'V\tDP1\t%s (%s) was removed without #[deprecated] in the baseline\n' "${item}" "${lint}" ;;
       bad) printf 'V\tDP1\t%s (%s) had #[deprecated] without a valid since and note in the baseline\n' "${item}" "${lint}" ;;
-      unknown) printf 'U\t%s (%s) is deprecated through cfg_attr; cannot inspect\n' "${item}" "${lint}" ;;
+      unknown) printf 'U\t%s (%s) is in a file with a deprecated form outside the strict allowlist (cfg_attr, comments, raw identifier, multi-line, etc.); cannot inspect\n' "${item}" "${lint}" ;;
       ok:*)
         c="$(dep_ver_cmp "${st#ok:}" "${base}")"
         case "${c}" in

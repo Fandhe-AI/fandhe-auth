@@ -37,10 +37,6 @@ cat >"${dp_dir}/a.rs" <<'EOT'
 #[deprecated(since = "1.0.0", note = "use keep")]
 pub fn single() {}
 pub fn plain() {}
-#[deprecated(
-    since = "1.1.0",
-    note = "x (y)"
-)]
 /// doc
 #[must_use]
 pub fn multi() -> u32 { 0 }
@@ -57,21 +53,29 @@ pub fn nonote() {}
 pub fn emptynote() {}
 #[deprecated(since = "1.0", note = "n")]
 pub fn badsince() {}
-#[cfg_attr(feature = "x", deprecated(since = "1.0.0", note = "n"))]
-pub fn cfgattr() {}
 // #[deprecated]
 pub fn commented() {}
 #[deprecated(since = "1.0.0", note = "n")]
 
 pub fn blankgap() {}
+#[deprecated(since = "1.0.0")]
+#[doc(note = "z")]
+pub fn leak() {}
+EOT
+# 許可リストの外の形（cfg_attr・行をまたぐ形）。ファイルごと検査不能（unknown・U）になる。
+cat >"${dp_dir}/b.rs" <<'EOT'
+#[deprecated(
+    since = "1.1.0",
+    note = "x (y)"
+)]
+pub fn multi() -> u32 { 0 }
+#[cfg_attr(feature = "x", deprecated(since = "1.0.0", note = "n"))]
+pub fn cfgattr() {}
 #[cfg_attr(
     feature = "x",
     deprecated(since = "1.0.0", note = "n")
 )]
 pub fn cfgmulti() {}
-#[deprecated(since = "1.0.0")]
-#[doc(note = "z")]
-pub fn leak() {}
 #[
     deprecated
 ]
@@ -82,27 +86,28 @@ pub fn splitbare() {}
 pub fn splitnonote() {}
 EOT
 dp_line() { grep -n -- "$1" "${dp_dir}/a.rs" | head -1 | cut -d: -f1; }
-for c in "single ok:1.0.0" "plain none" "multi ok:1.1.0" "after_blank none" "bare bad" "namevalue bad" "nonote bad" "emptynote bad" "badsince bad" "cfgattr unknown" "commented none" "blankgap ok:1.0.0" "cfgmulti unknown" "leak bad" "splitbare bad" "splitnonote bad"; do
+for c in "single ok:1.0.0" "plain none" "multi none" "after_blank none" "bare bad" "namevalue bad" "nonote bad" "emptynote bad" "badsince bad" "commented none" "blankgap ok:1.0.0" "leak bad"; do
   # shellcheck disable=SC2086
   set -- ${c}
   dp_eq "attr_at $1" "$2" "$(dep_attr_at "${dp_dir}/a.rs" "$(dp_line "fn $1")")"
 done
+for c in multi cfgattr cfgmulti splitbare splitnonote; do
+  dp_eq "attr_at outside the allowlist: ${c}" "unknown" "$(dep_attr_at "${dp_dir}/b.rs" "$(grep -n -- "fn ${c}" "${dp_dir}/b.rs" | head -1 | cut -d: -f1)")"
+done
+dp_eq "scan_static outside the allowlist is one cannot-inspect per file" "U	${dp_dir}/b.rs:1" "$(dep_scan_static "${dp_dir}/b.rs")"
 # 同じ行に別の属性がある 1 行の enum は、削除された項目が enum 自身か variant か決められないので検査不能（以前は ok:1.0.0 と読んで誤合格しうる形だった）。
 dp_eq "attr_at inline variant (cannot tell which item)" "unreadable" "$(dep_attr_at "${dp_dir}/a.rs" "$(dp_line "enum E")")"
 dp_eq "attr_at out of range" "none" "$(dep_attr_at "${dp_dir}/a.rs" 9999)"
 
 # dep_scan_static (DP0)
 out="$(dep_scan_static "${dp_dir}/a.rs")"
-dp_eq "scan_static violations" "8" "$(printf '%s\n' "${out}" | grep -c '^V' || true)"
-dp_eq "scan_static unknown" "2" "$(printf '%s\n' "${out}" | grep -c '^U' || true)"
+dp_eq "scan_static violations" "6" "$(printf '%s\n' "${out}" | grep -c '^V' || true)"
+dp_eq "scan_static unknown" "0" "$(printf '%s\n' "${out}" | grep -c '^U' || true)"
 cat >"${dp_dir}/ok.rs" <<'EOT'
 // #[deprecated]
 #[deprecated(since = "1.0.0", note = "use x")]
 pub fn a() {}
-#[deprecated(
-    since = "0.2.0",
-    note = "y"
-)]
+#[deprecated(since = "0.2.0", note = "y")]
 pub fn b() {}
 EOT
 dp_eq "scan_static clean" "" "$(dep_scan_static "${dp_dir}/ok.rs")"
@@ -115,31 +120,38 @@ pub fn instr() {}
 pub fn inraw() {}
 pub fn trailing() {} // #[deprecated]
 /* #[deprecated] */
+#[deprecated(since = "1.0.0", note = "use keep")]
+pub fn rawnote() {}
+EOT
+# raw 文字列の since・note は許可リストの外（ファイルごと検査不能）。
+cat >"${dp_dir}/rawdep.rs" <<'EOT'
 #[deprecated(since = "1.0.0", note = r"use keep")]
 pub fn rawnote() {}
 #[deprecated(since = r"1.0.0", note = r#"say "hi" (now)"#)]
 pub fn rawhash() {}
 EOT
+dp_eq "scan_static raw string note is outside the allowlist" "U	${dp_dir}/rawdep.rs:1" "$(dep_scan_static "${dp_dir}/rawdep.rs")"
+dp_eq "attr_at raw string note is outside the allowlist" "unknown" "$(dep_attr_at "${dp_dir}/rawdep.rs" 2)"
 dp_eq "scan_static strings and raw notes clean" "" "$(dep_scan_static "${dp_dir}/lit.rs")"
 dp_eq "attr_at rawnote" "ok:1.0.0" "$(dep_attr_at "${dp_dir}/lit.rs" "$(grep -n 'fn rawnote' "${dp_dir}/lit.rs" | cut -d: -f1)")"
 dp_eq "attr_at inraw" "none" "$(dep_attr_at "${dp_dir}/lit.rs" "$(grep -n 'fn inraw' "${dp_dir}/lit.rs" | cut -d: -f1)")"
 cat >"${dp_dir}/rawbad.rs" <<'EOT'
+#[deprecated(since = "1.0.0", note = " ")]
+pub fn c() {}
+EOT
+dp_eq "scan_static blank note" "1" "$(dep_scan_static "${dp_dir}/rawbad.rs" | grep -c '^V' || true)"
+cat >"${dp_dir}/rawbad2.rs" <<'EOT'
 #[deprecated(since = "1.0.0", note = r"")]
 pub fn a() {}
 #[deprecated(since = "1.0.0", note = r#"  "#)]
 pub fn b() {}
-#[deprecated(since = "1.0.0", note = " ")]
-pub fn c() {}
 EOT
-dp_eq "scan_static empty raw notes" "3" "$(dep_scan_static "${dp_dir}/rawbad.rs" | grep -c '^V' || true)"
+dp_eq "scan_static empty raw notes are outside the allowlist" "U	${dp_dir}/rawbad2.rs:1" "$(dep_scan_static "${dp_dir}/rawbad2.rs")"
 
 # トークン間の空白・改行を含む属性と、ブロックコメントを挟む属性（LIB-9）。
 cat >"${dp_dir}/sp.rs" <<'EOT'
 # [deprecated]
 pub fn spbare() {}
-#
-[deprecated]
-pub fn nlbare() {}
 # [deprecated(since = "1.0.0", note = "n")]
 /* block */
 pub fn blkok() {}
@@ -158,9 +170,10 @@ line */
 pub fn trailnone2() {}
 EOT
 sp_out="$(dep_scan_static "${dp_dir}/sp.rs")"
-dp_eq "scan_static spaced attrs" "2" "$(printf '%s\n' "${sp_out}" | grep -c '^V' || true)"
+dp_eq "scan_static spaced attrs" "1" "$(printf '%s\n' "${sp_out}" | grep -c '^V' || true)"
 dp_eq "attr_at spaced bare" "bad" "$(dep_attr_at "${dp_dir}/sp.rs" "$(grep -n 'fn spbare' "${dp_dir}/sp.rs" | cut -d: -f1)")"
-dp_eq "attr_at newline bare" "bad" "$(dep_attr_at "${dp_dir}/sp.rs" "$(grep -n 'fn nlbare' "${dp_dir}/sp.rs" | cut -d: -f1)")"
+printf '#\n[deprecated]\npub fn nlbare() {}\n' >"${dp_dir}/nl.rs"
+dp_eq "attr_at newline between hash and bracket is outside the allowlist" "unknown" "$(dep_attr_at "${dp_dir}/nl.rs" 3)"
 dp_eq "attr_at block comment gap" "ok:1.0.0" "$(dep_attr_at "${dp_dir}/sp.rs" "$(grep -n 'fn blkok' "${dp_dir}/sp.rs" | cut -d: -f1)")"
 dp_eq "attr_at multi-line block comment gap" "ok:1.1.0" "$(dep_attr_at "${dp_dir}/sp.rs" "$(grep -n 'fn blkmulti' "${dp_dir}/sp.rs" | cut -d: -f1)")"
 # 末尾ブロックコメント付きの宣言の属性を、直後の属性の無い項目へ継がせない。
@@ -183,7 +196,7 @@ pub fn hidden() {}
 #[deprecated(since = "1.3.0", note = "see /* x")]
 pub fn strblock() {}
 pub fn afterstr() {}
-#[deprecated(since = "1.4.0", note = r#"a /* b"#)]
+#[doc = r#"a /* b"#]
 pub fn rawblock() {}
 pub fn afterraw() {}
 #[deprecated(since = "1.5.0", note = "http://x")]
@@ -212,7 +225,7 @@ EOT
 dp_at() { dp_eq "attr_at $3" "$2" "$(dep_attr_at "${dp_dir}/$4" "$(grep -n -F -- "$1" "${dp_dir}/$4" | head -1 | cut -d: -f1)")"; }
 for c in "fn kept()|ok:1.0.0|same-line own attr" "fn gone()|none|no inherit from same-line attr and decl" "fn kept2()|ok:1.1.0|same-line own attr 2" "fn gone2()|none|no inherit across doc" \
   "fn nested()|ok:1.2.0|nested block comment gap" "fn hidden()|none|attr only inside nested comment" "fn strblock()|ok:1.3.0|slash-star inside string" "fn afterstr()|none|after slash-star in string" \
-  "fn rawblock()|ok:1.4.0|slash-star inside raw string" "fn afterraw()|none|after slash-star in raw string" "fn slashes()|ok:1.5.0|double slash inside string" "fn afterslashes()|none|after double slash in string" \
+  "fn rawblock()|none|slash-star inside raw string" "fn afterraw()|none|after slash-star in raw string" "fn slashes()|ok:1.5.0|double slash inside string" "fn afterslashes()|none|after double slash in string" \
   "fn afterchars()|none|after char literals" "fn nestedml()|ok:2.0.0|multi-line nested block comment gap" "fn hiddenml()|none|attrs only inside multi-line nested comment" "fn docd()|ok:1.7.0|doc before attr" "fn samemulti()|ok:1.8.0|same-line attr, nested comments, decl" "fn aftersamemulti()|none|no inherit after same-line multi comment decl"; do
   IFS='|' read -r pat exp nm <<EOC
 ${c}
@@ -271,7 +284,7 @@ printf '#[deprecated(since = "1.0.0", note = "n")]\npub fn a() { let _ = "abc; }
 printf '#[deprecated(since = "1.0.0", note = "n")\npub fn a() {}\n' >"${dp_dir}/unc4.rs"
 printf '#[deprecated(since = "1.0.0", note = "n")]\npub fn a() { let _ = r#"abc; }\n' >"${dp_dir}/unc5.rs"
 for n in 1 2 3 4 5; do
-  dp_eq "attr_at unreadable source ${n}" "unreadable" "$(dep_attr_at "${dp_dir}/unc${n}.rs" 2)"
+  dp_eq "attr_at unreadable source ${n}" "$([ "${n}" = 4 ] && echo unknown || echo unreadable)" "$(dep_attr_at "${dp_dir}/unc${n}.rs" 2)"
 done
 for n in 1 2 3 5; do
   dp_eq "scan_static unreadable source ${n} is cannot-inspect" "U	${dp_dir}/unc${n}.rs:1" "$(dep_scan_static "${dp_dir}/unc${n}.rs")"
@@ -362,23 +375,23 @@ dp_eq "scan_static bare inner deprecated" "V	${dp_dir}/inner1.rs:1" "$(dep_scan_
 printf '#!\n[deprecated]\n' >"${dp_dir}/inner3.rs"
 printf '#\n![deprecated]\n' >"${dp_dir}/inner4.rs"
 printf '#!\n[deprecated(since = "1.0.0", note = "n")]\n' >"${dp_dir}/inner5.rs"
-dp_eq "scan_static newline between hash-bang and bracket" "V	${dp_dir}/inner3.rs:1" "$(dep_scan_static "${dp_dir}/inner3.rs")"
-dp_eq "scan_static newline between hash and bang" "V	${dp_dir}/inner4.rs:1" "$(dep_scan_static "${dp_dir}/inner4.rs")"
-dp_eq "scan_static valid split inner deprecated" "" "$(dep_scan_static "${dp_dir}/inner5.rs")"
+dp_eq "scan_static newline between hash-bang and bracket is outside the allowlist" "U	${dp_dir}/inner3.rs:2" "$(dep_scan_static "${dp_dir}/inner3.rs")"
+dp_eq "scan_static newline between hash and bang is outside the allowlist" "U	${dp_dir}/inner4.rs:2" "$(dep_scan_static "${dp_dir}/inner4.rs")"
+dp_eq "scan_static split inner deprecated is outside the allowlist" "U	${dp_dir}/inner5.rs:2" "$(dep_scan_static "${dp_dir}/inner5.rs")"
 # 属性の開始（# や #!）と [ の間の空行・コメント、同じ行の 2 つ目以降の属性も 1 つずつ判定する。
 printf '#\n\n/* c */\n\n[deprecated]\npub fn gap1() {}\n' >"${dp_dir}/gap1.rs"
 printf '#[deprecated(since = "1.0.0", note = "n")] pub fn s1() {} #[deprecated] pub fn s2() {}\n' >"${dp_dir}/same1.rs"
 printf '#[deprecated(since = "1.0.0", note = "n")] pub fn s1() {} #[deprecated(since = "1.0.0", note = "m")] pub fn s2() {}\n' >"${dp_dir}/same2.rs"
 printf 'pub fn x() {} #[deprecated] pub fn s3() {}\n#[derive(Debug)] #[deprecated(since = "1.0.0")] pub struct S4;\n' >"${dp_dir}/same3.rs"
-dp_eq "scan_static blank lines and comment between hash and bracket" "V	${dp_dir}/gap1.rs:1" "$(dep_scan_static "${dp_dir}/gap1.rs")"
+dp_eq "scan_static blank lines and comment between hash and bracket are outside the allowlist" "U	${dp_dir}/gap1.rs:5" "$(dep_scan_static "${dp_dir}/gap1.rs")"
 dp_eq "scan_static second attribute on one line" "V	${dp_dir}/same1.rs:1" "$(dep_scan_static "${dp_dir}/same1.rs")"
 dp_eq "scan_static two valid attributes on one line" "" "$(dep_scan_static "${dp_dir}/same2.rs")"
 dp_eq "scan_static violations after a decl and among attrs on one line" "2" "$(dep_scan_static "${dp_dir}/same3.rs" | grep -c '^V' || true)"
 # キーと = の間・= と値の間のコメントがあっても、since・note の値を元の文字列から正しく取る。
 printf '#[deprecated(since /* c */ = /* d */ "1.0.0", note /* /* n */ */ = r#"use x"#)]\npub fn kc1() {}\n#[deprecated(since /* c */ = "1.0.0", note /* e */ = " ")]\npub fn kc2() {}\n' >"${dp_dir}/kc.rs"
-dp_eq "scan_static comments between key, equals and value" "V	${dp_dir}/kc.rs:3" "$(dep_scan_static "${dp_dir}/kc.rs")"
-dp_eq "attr_at comments between key, equals and value" "ok:1.0.0" "$(dep_attr_at "${dp_dir}/kc.rs" 2)"
-dp_eq "attr_at blank note with comments is bad" "bad" "$(dep_attr_at "${dp_dir}/kc.rs" 4)"
+dp_eq "scan_static comments between key, equals and value are outside the allowlist" "U	${dp_dir}/kc.rs:1" "$(dep_scan_static "${dp_dir}/kc.rs")"
+dp_eq "attr_at comments between key, equals and value" "unknown" "$(dep_attr_at "${dp_dir}/kc.rs" 2)"
+dp_eq "attr_at blank note with comments" "unknown" "$(dep_attr_at "${dp_dir}/kc.rs" 4)"
 dp_eq "scan_static valid inner deprecated" "" "$(dep_scan_static "${dp_dir}/inner2.rs")"
 
 # 複数行のブロックコメント（入れ子を含む）の中の #[deprecated] は違反にしない。コメントの後の本物の属性は読む。エスケープ入りの since・note は復号して判定する。
@@ -422,10 +435,54 @@ pub fn mlok() {}
     ")]
 pub fn mlblank() {}
 EOT
-dp_eq "scan_static multi-line note and continued since" "V	${dp_dir}/ml.rs:8" "$(dep_scan_static "${dp_dir}/ml.rs")"
-dp_eq "attr_at multi-line string note" "ok:1.0.0" "$(dep_attr_at "${dp_dir}/ml.rs" "$(grep -n 'fn mlok' "${dp_dir}/ml.rs" | cut -d: -f1)")"
+dp_eq "scan_static multi-line note and continued since are outside the allowlist" "U	${dp_dir}/ml.rs:1" "$(dep_scan_static "${dp_dir}/ml.rs")"
+dp_eq "attr_at multi-line string note" "unknown" "$(dep_attr_at "${dp_dir}/ml.rs" "$(grep -n 'fn mlok' "${dp_dir}/ml.rs" | cut -d: -f1)")"
 dp_eq "scan_static violations after comments and escapes" "3" "$(dep_scan_static "${dp_dir}/cmbad.rs" | grep -c '^V' || true)"
 dp_eq "scan_static violation line after comment" "V	${dp_dir}/cmbad.rs:3" "$(dep_scan_static "${dp_dir}/cmbad.rs" | head -1)"
+
+# 厳格な形の許可リストと数の照合: 識別子トークン deprecated の数が、許可リストの形の属性の数と一致しないファイルは検査不能（DP0 は U、attr_at は unknown）。
+# 1 件 1 ファイル。形 | 期待（clean は照合が通る・U<行> は検査不能・V は違反）| 本文（printf の書式）。
+al_n=0
+al_case() {
+  al_n=$((al_n + 1))
+  local f="${dp_dir}/al${al_n}.rs" exp="$2" out
+  printf '%b' "$3" >"${f}"
+  out="$(dep_scan_static "${f}")"
+  case "${exp}" in
+    clean) dp_eq "allowlist $1 (scan)" "" "${out}" ;;
+    V) dp_eq "allowlist $1 (scan)" "V	${f}:1" "${out}" ;;
+    U*) dp_eq "allowlist $1 (scan)" "U	${f}:${exp#U}" "${out}" ;;
+  esac
+  if [ "${exp}" = clean ] || [ "${exp}" = V ]; then
+    dp_eq "allowlist $1 (attr_at is judged, not unknown)" "1" "$([ "$(dep_attr_at "${f}" 2)" != unknown ] && echo 1 || echo 0)"
+  else
+    dp_eq "allowlist $1 (attr_at)" "unknown" "$(dep_attr_at "${f}" 2)"
+  fi
+}
+al_case "bare" V '#[deprecated]\npub fn f() {}\n'
+al_case "name-value" V '#[deprecated = "x"]\npub fn f() {}\n'
+al_case "since and note" clean '#[deprecated(since = "1.0.0", note = "n")]\npub fn f() {}\n'
+al_case "note and since (any order)" clean '#[deprecated(note = "n", since = "1.0.0")]\npub fn f() {}\n'
+al_case "tabs and spaces only" clean '#[ \tdeprecated\t( since\t=\t"1.0.0" ,\tnote = "n" ) ]\npub fn f() {}\n'
+al_case "inner attribute" clean '#![deprecated(since = "1.0.0", note = "n")]\npub fn f() {}\n'
+al_case "bare inner attribute" V '#![deprecated]\npub fn f() {}\n'
+al_case "raw identifier" U1 '#[r#deprecated]\npub fn f() {}\n'
+al_case "raw identifier key" U1 '#[deprecated(r#since = "1.0.0", note = "n")]\npub fn f() {}\n'
+al_case "comment before the paren" U1 '#[deprecated /*c*/ (since = "1")]\npub fn f() {}\n'
+al_case "comment before since" U1 '#[deprecated(/*c*/ since = "1.0.0", note = "n")]\npub fn f() {}\n'
+al_case "cfg_attr" U1 '#[cfg_attr(x, deprecated)]\npub fn f() {}\n'
+al_case "allow(deprecated) is also counted (over-detection, safe side)" U1 '#[allow(deprecated)]\npub fn f() {}\n'
+al_case "variable named deprecated (over-detection, safe side)" U2 'pub fn f() {\n    let deprecated = 1;\n}\n'
+al_case "trailing comma" U1 '#[deprecated(since = "1.0.0", note = "n",)]\npub fn f() {}\n'
+al_case "duplicate key" U1 '#[deprecated(since = "1.0.0", since = "2.0.0")]\npub fn f() {}\n'
+al_case "unknown key" U1 '#[deprecated(since = "1.0.0", note = "n", reason = "r")]\npub fn f() {}\n'
+al_case "empty parens" U1 '#[deprecated()]\npub fn f() {}\n'
+al_case "raw string value" U1 '#[deprecated(since = "1.0.0", note = r"n")]\npub fn f() {}\n'
+al_case "nested attribute argument" U1 '#[foo(#[deprecated])]\npub fn f() {}\n'
+al_case "second attribute on the line is outside" U1 '#[deprecated(since = "1.0.0", note = "n")] pub fn a() {} #[deprecated /*c*/] pub fn b() {}\npub fn c() {}\n'
+al_case "word inside a string and a comment is not counted" clean '#[doc = "deprecated"]\n// deprecated\n/* deprecated */\npub fn f() {}\n'
+al_case "longer identifiers are not counted" clean 'pub fn deprecated_fn() {}\npub fn is_deprecated() {}\npub fn f() {}\n'
+al_case "escaped quote in the value" clean '#[deprecated(since = "1.0.0", note = "say \\"hi\\"")]\npub fn f() {}\n'
 
 # dep_judge (DP1〜DP3)。記録は lint<TAB>項目<TAB>状態。
 dp_judge() {
