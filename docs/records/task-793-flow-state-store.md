@@ -174,7 +174,36 @@ core の `FlowStateStore`・`StateKey`・各結果の型は `pub(crate)` で、`
 - 5/6 への申し送り: trait への結線は 5 章 1・2 の答え待ち。OS のプロセスを分けた同時消費、「読んでから無条件に書く」変異の参照実装への適用（4 章 (5)）、`code_verifier` の暗号化した形の走査（core の直列化の後）。
 - 型や試験があることを `AUDB-73` を満たしたことと読まない（CG-2・`ACPT-7`）。判定の欄は空のまま。
 
-## 5/6 契約テスト（予定）
+## 5/6 契約テスト（#5508）
+
+同じケース ID（`AUDB-73/<名前>`）の表を 2 か所で流した。core の trait は crate 内で、5 章 1・2（公開・移動）に人の答えが無いため、`db-tests` への結線と `FlowStateStore` の公開はしていない。
+
+| 置き場 | ファイル | 相手 |
+| --- | --- | --- |
+| core | `crates/core/src/external_login/flow_store_contract_tests.rs` | メモリ実装と 5 つの変異（`make test`） |
+| adapter-pg | `crates/adapter-pg/tests/flow_state_contract_pg.rs` | 参照実装（2 プール × 32 本の同時消費・2 操作の変異。`make it-db`） |
+| adapter-pg | `crates/adapter-pg/tests/flow_state_multiprocess_pg.rs` | 参照実装（2 OS プロセス × 32 接続。`make it-db`） |
+
+ケース ID: `not-found`・`roundtrip`・`replay`・`boundary`・`time-placement`（過去側・近傍・未来側 × 境界の 3 点）・`expired-leaves-pending`・`consumed-any-time`（`i64::MIN`・`i64::MAX - 1` を含む）・`no-overwrite`・`keys-independent`・`concurrent-once`・`split-consume-detected`（後 2 つは同時の形）。流した ID の並びを両方で表明し、0 件を合格にしない（`AUDB-6`）。
+
+`AUDB-73` の操作ごとの状態:
+
+| 操作 | 状態 |
+| --- | --- |
+| (1) 同時消費 | メモリ・2 プール × 32 本・2 OS プロセス × 32 接続で成功 1 件 |
+| (2) 期限の境界 | 3 点 × 3 つの置き方を両方で確かめた |
+| (3) 再提示 | 確かめた |
+| (4) ダンプの走査 | `state` の平文の走査だけ（4/6）。`nonce`・結び付けの値・`code_verifier` の形の走査と「交換のときだけ復号」は未充足（core の直列化と 5 章 4 の答え待ち） |
+| (5) 2 操作の変異 | メモリと参照実装の両方で検知（関門なしは逐次で見つからず、関門ありは同時で成功が複数になる） |
+
+限界（一部の充足）:
+
+- `fandhe-auth-db-tests` への結線はしていない（5 章 1・2 の答え待ち）。
+- 2 か所の表の一致は ID の文字列を手で揃えているだけで、機械では縛っていない。
+- 置き方の向きの確かめ（`TimePlacement::check_against`。DB の現在時刻との比較）は両方とも流していない。core は時計を読まず（`DPOL-1`）、参照実装の側にも足していない。
+- 参照実装での合格は組込み先の合格にも `AUDB-73` の確定にも数えない（`ACPT-7`）。
+- 変えていないもの: core の公開の範囲・誤りの型・組み立て直しの口、`db-tests` の公開 API・依存の辺、`ORST-23`。
+- 6/6 への申し送り: 使い方の文書に 2 か所の流し方（`make test` と `make it-db`）を書く。
 
 ## 6/6 使い方の文書（予定）
 
