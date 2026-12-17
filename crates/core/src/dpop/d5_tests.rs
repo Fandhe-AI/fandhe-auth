@@ -1,14 +1,13 @@
 //! D5 の試験（AGCR-15）。生成は決定的で、依存を足さない。
 //!
-//! 長さの上限 4096 は試験側で渡す値で、本番の定数ではない（TASK-428）。
+//! 長さの上限は `limits` に宣言した初期値から取る（AGCR-26）。本番の定数ではない。
 //! 署名の長さの検査を D5 に置く区分は提案で、人の確認待ち（TASK-431・AGCR-29。PoC-9 は D7 に分類）。
 
 use super::compact::{check_compact_jwt, check_header_count};
 use super::header::{ES256_SIGNATURE_LEN, check_alg, check_typ};
-use super::test_support::jwt;
+use super::test_support::{MAX, jwt};
 use super::{DpopCheck, DpopError};
 
-const MAX: usize = 4096;
 const PAYLOAD: &str =
     r#"{"jti":"id-1","htm":"POST","htu":"https://example.test/t","iat":1700000000}"#;
 const EXTRA: [&str; 4] = [

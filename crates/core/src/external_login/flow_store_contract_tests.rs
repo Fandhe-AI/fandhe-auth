@@ -4,6 +4,10 @@
 //! 検査関数は保存先を作るファクトリを受け、違反は種別だけを返す（state・鍵・中身を持たない）。
 //! 変異は試験の中だけに置き、feature・環境変数では有効にしない（DPOL-31）。回数は PoC の値で要件の値ではない。
 //! 限界: プロセス内の同時実行だけを見る。2 プロセスの形（AUDB-15）と〔実機〕の確認は含まない（ACPT-7）。
+//! ケース ID（`AUDB-73/<名前>`）の表は `crates/adapter-pg/tests/flow_state_contract_pg.rs` にも同じものを置き、
+//! 参照実装に流す（trait が crate 内のため。ID の一致は手で揃えており機械では縛っていない）。
+//! 時計は読まないので、期限の置き方の向きの確認（`TimePlacement::check_against`）は core の側に無い（DPOL-1）。
+//! 参照実装の側にもまだ足しておらず、両方とも流していない（TASK-793 の記録）。
 
 use std::sync::{Barrier, Mutex};
 
@@ -19,7 +23,7 @@ use super::memory_flow_store::MemoryFlowStateStore;
 use super::plugin_check_tests::registry_of;
 use super::state_tests::Seq;
 use super::{
-    BeginRequest, BrowserBinding, ConnectionId, FlowId, FlowPurpose, FlowState,
+    BeginPorts, BeginRequest, BrowserBinding, ConnectionId, FlowId, FlowPurpose, FlowState,
     begin_external_login,
 };
 
@@ -48,8 +52,28 @@ fn sample() -> FlowState {
     begin(&Seq::new(), "b-1").into_flow_state()
 }
 
+/// 契約のケース ID（`AUDB-73/<名前>`。参照実装の試験と同じ表。0 件を合格と読まない。AUDB-6）。
+const CASES: [&str; 9] = [
+    "AUDB-73/not-found",
+    "AUDB-73/roundtrip",
+    "AUDB-73/replay",
+    "AUDB-73/boundary",
+    "AUDB-73/time-placement",
+    "AUDB-73/expired-leaves-pending",
+    "AUDB-73/consumed-any-time",
+    "AUDB-73/no-overwrite",
+    "AUDB-73/keys-independent",
+];
+
+/// 期限の置き方（過去側・近傍・未来側）。値は `fandhe-auth-db-tests` の `TimePlacement::expires_at_ms` に揃える（core は依存できない）。
+const PLACEMENTS: [i64; 3] = [1_000_000_000, 1_700_000_000_000, 4_102_444_800_000];
+
 /// `sample()` と内容が異なる状態（上書きの検知用）。
 fn other_sample() -> FlowState {
+    expiring(EXP)
+}
+
+fn expiring(exp: i64) -> FlowState {
     let req = BeginRequest::new(
         ConnectionId::new("corp-idp").unwrap(),
         FlowPurpose::Login,
@@ -60,9 +84,16 @@ fn other_sample() -> FlowState {
         &One,
         &registry_of(&["plugin-a"]),
         FlowId::new("flow-2").unwrap(),
-        expiry_at(EXP),
-        &Seq::new(),
-        &MapPort::new(),
+        expiry_at(exp),
+        BeginPorts {
+            rng: &Seq::new(),
+
+            binding: &MapPort::new(),
+
+            digest: &super::pkce_tests::NullDigest,
+            verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            nonce: &super::nonce_tests::MapNoncePort::new(),
+        },
     )
     .unwrap()
     .into_flow_state()
@@ -95,10 +126,20 @@ fn same_content(a: &FlowState) -> bool {
         && a.plugin_id().as_str() == b.plugin_id().as_str()
         && a.purpose() == FlowPurpose::Login
         && a.expires_at_ms() == b.expires_at_ms()
+        && a.nonce_digest().map(|d| d.expose()) == b.nonce_digest().map(|d| d.expose())
+        && a.nonce_digest().is_some()
 }
 
 /// 逐次の契約（PLG-3・PLG-4・AUDB-16）。
 fn check_sequential<S: FlowStateStore>(make: &dyn Fn() -> S) -> Result<(), Violation> {
+    check_sequential_ids(make, &mut Vec::new())
+}
+
+/// 通ったケースの ID を `ran` に積む逐次の契約。
+fn check_sequential_ids<S: FlowStateStore>(
+    make: &dyn Fn() -> S,
+    ran: &mut Vec<&'static str>,
+) -> Result<(), Violation> {
     let keys = KeyMap::default();
     let k = key(&keys, "k");
 
@@ -107,15 +148,18 @@ fn check_sequential<S: FlowStateStore>(make: &dyn Fn() -> S) -> Result<(), Viola
     if !matches!(consume(&s, &k, 1)?, ConsumeOutcome::NotFound) {
         return Err(Violation::MissingNotReported);
     }
+    ran.push("AUDB-73/not-found");
     put_new(&s, &k)?;
     match consume(&s, &k, EXP - 1)? {
         ConsumeOutcome::Consumed(got) if same_content(&got) => {}
         ConsumeOutcome::Consumed(_) => return Err(Violation::ContentChanged),
         _ => return Err(Violation::UnexpectedOutcome),
     }
+    ran.push("AUDB-73/roundtrip");
     if !matches!(consume(&s, &k, EXP - 1)?, ConsumeOutcome::AlreadyConsumed) {
         return Err(Violation::ReplayAccepted);
     }
+    ran.push("AUDB-73/replay");
 
     // 期限の境界。
     for (now, valid) in [(EXP - 1, true), (EXP, false), (EXP + 1, false)] {
@@ -126,6 +170,20 @@ fn check_sequential<S: FlowStateStore>(make: &dyn Fn() -> S) -> Result<(), Viola
             _ => return Err(Violation::ExpiredBoundary),
         }
     }
+    ran.push("AUDB-73/boundary");
+
+    // 過去側・近傍・未来側の期限 × 境界の 3 点。結果は渡した時刻だけで決まる（AUDB-16）。
+    for exp in PLACEMENTS {
+        for (now, valid) in [(exp - 1, true), (exp, false), (exp + 1, false)] {
+            let s = make();
+            run(s.put(&k, expiring(exp))).map_err(|_: FlowStoreError| Violation::StoreFailed)?;
+            match (consume(&s, &k, now)?, valid) {
+                (ConsumeOutcome::Consumed(_), true) | (ConsumeOutcome::Expired, false) => {}
+                _ => return Err(Violation::ExpiredBoundary),
+            }
+        }
+    }
+    ran.push("AUDB-73/time-placement");
 
     // 期限切れの試みは何も変えず、消費済みは時刻によらず消費済み。
     let s = make();
@@ -136,12 +194,18 @@ fn check_sequential<S: FlowStateStore>(make: &dyn Fn() -> S) -> Result<(), Viola
     if !matches!(consume(&s, &k, EXP - 1)?, ConsumeOutcome::Consumed(_)) {
         return Err(Violation::ExpiryMutatedState);
     }
-    if !matches!(consume(&s, &k, EXP + 5)?, ConsumeOutcome::AlreadyConsumed) {
-        return Err(Violation::ReplayAccepted);
+    ran.push("AUDB-73/expired-leaves-pending");
+    for now in [EXP + 5, i64::MAX - 1] {
+        if !matches!(consume(&s, &k, now)?, ConsumeOutcome::AlreadyConsumed) {
+            return Err(Violation::ReplayAccepted);
+        }
     }
-    if !matches!(consume(&s, &k, 0)?, ConsumeOutcome::AlreadyConsumed) {
-        return Err(Violation::ResurrectedByClockRewind);
+    for now in [0, i64::MIN] {
+        if !matches!(consume(&s, &k, now)?, ConsumeOutcome::AlreadyConsumed) {
+            return Err(Violation::ResurrectedByClockRewind);
+        }
     }
+    ran.push("AUDB-73/consumed-any-time");
 
     // put は未消費・消費済みのどちらも上書きしない。
     let s = make();
@@ -161,6 +225,7 @@ fn check_sequential<S: FlowStateStore>(make: &dyn Fn() -> S) -> Result<(), Viola
     if !matches!(consume(&s, &k, 1)?, ConsumeOutcome::AlreadyConsumed) {
         return Err(Violation::Overwritten);
     }
+    ran.push("AUDB-73/no-overwrite");
 
     // 鍵ごとに独立: 片方の消費はもう片方に影響しない。
     let s = make();
@@ -175,6 +240,7 @@ fn check_sequential<S: FlowStateStore>(make: &dyn Fn() -> S) -> Result<(), Viola
     if !matches!(consume(&s, &k, 1)?, ConsumeOutcome::AlreadyConsumed) {
         return Err(Violation::ReplayAccepted);
     }
+    ran.push("AUDB-73/keys-independent");
     Ok(())
 }
 
@@ -311,8 +377,11 @@ impl FlowStateStore for Mutant {
 #[test]
 fn plg3_memory_store_passes_the_once_contract() {
     let make = MemoryFlowStateStore::default;
-    assert_eq!(check_sequential(&make), Ok(()));
+    let mut ran = Vec::new();
+    assert_eq!(check_sequential_ids(&make, &mut ran), Ok(()));
     assert_eq!(check_concurrent_once(&make), Ok(()));
+    // 表のケースを全部流した（0 件を合格にしない。AUDB-6）。
+    assert_eq!(ran, CASES);
 }
 
 #[test]

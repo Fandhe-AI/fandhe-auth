@@ -10,6 +10,19 @@ publish.workspace = true
 
 [dependencies]
 fandhe-auth-secret = { path = "../secret" }
+psl = { version = "2.1.278", default-features = false }
+# AMTH-17・DPOL-47: 定数時間の比較は自作せず subtle に任せる。
+# 承認の所在: spec の D-2026-12-17-1 の (3)、.claude/rules/dependency-policy.md の 2026-12-17 の追記（その索引）。
+# 範囲: fandhe-auth-core だけ・2.6.1 以上 3 未満・feature なし。ほかの追加は毎回伺う。
+# 期限: なし。見直しの契機: subtle の major 版の更新・subtle の advisory の公開・暗号 crate の選定（DPOL-10・DPOL-11）の決定。
+# 確認の結果（2026-12-17）: cargo deny の advisories・bans・sources は ok。licenses は deny.toml が無いための既存の失敗（TASK-668）。
+#   cargo audit --no-fetch は脆弱性 0。cargo tree -i subtle -e normal の逆依存は fandhe-auth-core と rustls。
+subtle = { version = "2.6.1", default-features = false }
+
+[dev-dependencies]
+# 試験専用: RFC 9449 の既知解（AGCR-24）を本物の SHA-256・ES256 で流す。本番の暗号 crate の採否の決定ではない（人が選ぶ。
+# DPOL-10・DPOL-11・K7）。本番の依存の木に入れない。default-features = false は D-2026-11-20-14 の (4)(b)。
+ring = { version = "0.17.14", default-features = false }
 
 [lints]
 workspace = true

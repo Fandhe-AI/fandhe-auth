@@ -19,8 +19,9 @@ use super::flow_store::{
 use super::memory_flow_store::MemoryFlowStateStore;
 use super::state_tests::Seq;
 use super::{
-    BeginOutcome, BeginRejectReason, BeginRequest, BrowserBinding, ConnectionId, ConnectionLookup,
-    FlowId, FlowPurpose, FlowState, PluginId, RegisteredConnection, begin_external_login,
+    BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding, ConnectionId,
+    ConnectionLookup, FlowId, FlowPurpose, FlowState, PluginId, RegisteredConnection,
+    begin_external_login,
 };
 
 pub(super) fn run<T>(f: impl Future<Output = T>) -> T {
@@ -84,8 +85,15 @@ pub(super) fn begin(seq: &Seq, binding: &str) -> BeginOutcome {
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
         FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(EXP),
-        seq,
-        &MapPort::new(),
+        BeginPorts {
+            rng: seq,
+
+            binding: &MapPort::new(),
+
+            digest: &super::pkce_tests::NullDigest,
+            verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            nonce: &super::nonce_tests::MapNoncePort::new(),
+        },
     )
     .unwrap()
 }
@@ -161,8 +169,15 @@ fn begin_with_port(port: &MapPort) -> BeginOutcome {
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
         FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(EXP),
-        &Seq::new(),
-        port,
+        BeginPorts {
+            rng: &Seq::new(),
+
+            binding: port,
+
+            digest: &super::pkce_tests::NullDigest,
+            verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            nonce: &super::nonce_tests::MapNoncePort::new(),
+        },
     )
     .unwrap()
 }
@@ -400,4 +415,34 @@ fn futures_are_send() {
     let p = presented(&out);
     assert_send(&store_flow_state(&out, &keys, &store));
     assert_send(&consume_flow_state(&p, 1, &keys, &store));
+}
+
+/// AUDB-73: 結果の区分が増減したらここが壊れる（ワイルドカードを使わない）。
+#[test]
+fn audb73_outcome_kinds_are_fixed() {
+    fn consume(o: &ConsumeOutcome) -> u8 {
+        match o {
+            ConsumeOutcome::Consumed(_) => 0,
+            ConsumeOutcome::AlreadyConsumed => 1,
+            ConsumeOutcome::Expired => 2,
+            ConsumeOutcome::NotFound => 3,
+        }
+    }
+    fn put(o: PutOutcome) -> u8 {
+        match o {
+            PutOutcome::Stored => 0,
+            PutOutcome::AlreadyExists => 1,
+        }
+    }
+    fn err(e: FlowStoreError) -> u8 {
+        match e {
+            FlowStoreError::Retryable => 0,
+            FlowStoreError::Unknown => 1,
+        }
+    }
+    assert_eq!(consume(&ConsumeOutcome::AlreadyConsumed), 1);
+    assert_eq!(consume(&ConsumeOutcome::Expired), 2);
+    assert_eq!(consume(&ConsumeOutcome::NotFound), 3);
+    assert_eq!(put(PutOutcome::AlreadyExists), 1);
+    assert_eq!(err(FlowStoreError::Unknown), 1);
 }

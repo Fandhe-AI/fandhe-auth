@@ -6,8 +6,8 @@
 //! 入口が `pub(crate)` になったため crate の中の単体試験にした（期限の公開まで）。
 
 use super::{
-    BeginRequest, BrowserBinding, ConnectionId, ConnectionLookup, FlowId, FlowPurpose, PluginId,
-    RegisteredConnection, begin_external_login,
+    BeginPorts, BeginRequest, BrowserBinding, ConnectionId, ConnectionLookup, FlowId, FlowPurpose,
+    PluginId, RegisteredConnection, begin_external_login,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -70,8 +70,15 @@ fn plg_1_flow_state_pins_connection_and_plugin_from_registry() {
         &plugins(),
         FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(42),
-        &seq(),
-        &super::binding_tests::MapPort::new(),
+        BeginPorts {
+            rng: &seq(),
+
+            binding: &super::binding_tests::MapPort::new(),
+
+            digest: &super::pkce_tests::NullDigest,
+            verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            nonce: &super::nonce_tests::MapNoncePort::new(),
+        },
     )
     .unwrap();
     let state = out.flow_state();
@@ -91,8 +98,15 @@ fn plg_1_loose_registry_never_yields_a_flow_state() {
             &plugins(),
             FlowId::new("f").unwrap(),
             super::flow_ttl_tests::expiry_at(1),
-            &seq(),
-            &super::binding_tests::MapPort::new()
+            BeginPorts {
+                rng: &seq(),
+
+                binding: &super::binding_tests::MapPort::new(),
+
+                digest: &super::pkce_tests::NullDigest,
+                verifier_cipher: &super::pkce_tests::MapCipher::new(),
+                nonce: &super::nonce_tests::MapNoncePort::new(),
+            },
         )
         .is_err()
     );
@@ -111,8 +125,15 @@ fn plg_2_flow_state_carries_purpose_flow_id_and_expiry() {
             &plugins(),
             FlowId::new("flow-xyz").unwrap(),
             super::flow_ttl_tests::expiry_at(123_456),
-            &seq(),
-            &super::binding_tests::MapPort::new(),
+            BeginPorts {
+                rng: &seq(),
+
+                binding: &super::binding_tests::MapPort::new(),
+
+                digest: &super::pkce_tests::NullDigest,
+                verifier_cipher: &super::pkce_tests::MapCipher::new(),
+                nonce: &super::nonce_tests::MapNoncePort::new(),
+            },
         );
         assert!(rejected.is_err());
     }
@@ -124,8 +145,15 @@ fn plg_2_flow_state_carries_purpose_flow_id_and_expiry() {
         &plugins(),
         FlowId::new("flow-xyz").unwrap(),
         super::flow_ttl_tests::expiry_at(123_456),
-        &seq(),
-        &super::binding_tests::MapPort::new(),
+        BeginPorts {
+            rng: &seq(),
+
+            binding: &super::binding_tests::MapPort::new(),
+
+            digest: &super::pkce_tests::NullDigest,
+            verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            nonce: &super::nonce_tests::MapNoncePort::new(),
+        },
     )
     .unwrap();
     let state = out.into_flow_state();
@@ -191,8 +219,15 @@ fn secr_11_binding_value_is_not_in_any_debug_output() {
         &plugins(),
         FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(1),
-        &seq(),
-        &super::binding_tests::MapPort::new(),
+        BeginPorts {
+            rng: &seq(),
+
+            binding: &super::binding_tests::MapPort::new(),
+
+            digest: &super::pkce_tests::NullDigest,
+            verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            nonce: &super::nonce_tests::MapNoncePort::new(),
+        },
     )
     .unwrap();
     let state = out.flow_state().clone();
@@ -217,8 +252,15 @@ fn secr_13_binding_value_is_not_in_rejection_output() {
         &plugins(),
         FlowId::new("f").unwrap(),
         super::flow_ttl_tests::expiry_at(1),
-        &seq(),
-        &super::binding_tests::MapPort::new(),
+        BeginPorts {
+            rng: &seq(),
+
+            binding: &super::binding_tests::MapPort::new(),
+
+            digest: &super::pkce_tests::NullDigest,
+            verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            nonce: &super::nonce_tests::MapNoncePort::new(),
+        },
     )
     .unwrap_err();
     assert_not_leaked(&err.to_string(), &value);

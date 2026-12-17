@@ -9,7 +9,7 @@
 //!   `Ops` を名乗る宣言（`trait`・`struct`・`enum`・`type`・`mod`）。manifest の feature・依存のキーにも `ops` を置かない（`AUDB-1`・`DPOL-38`）。
 //!   分離の実行は組込み先で、本体は口を置かないことだけを守る。
 //!
-//! 範囲外: trait 単位の汎用 CRUD の走査（#684）、契約テスト本体の語の走査（#683）、make への結線（#685）、
+//! 範囲外: trait 単位の汎用 CRUD の走査（`scripts/check-db-contract.sh` の G1〜G3）、契約テスト本体の語の走査（同 W1）、make への結線（#685）、
 //! `AUDB-2` の変異による検知（`TASK-585`）。
 //!
 //! 限界: 文字列の照合で、マクロ生成は見えない。行頭が `//` の行だけを読み飛ばす。
@@ -381,7 +381,8 @@ fn audb_scan_is_not_vacuous() {
         .iter()
         .map(|(_, s)| s.matches("pub trait ").count())
         .sum();
-    assert_eq!(traits, 14, "pub trait の数が 14 ではない");
+    // 14 の領域（TASK-584）に ExternalStore（TASK-800 2/6）・PendingAuthzStore（TASK-609 3/8）・RecoveryFlowStore（TASK-621 2/6）を足して 17。
+    assert_eq!(traits, 17, "pub trait の数が 17 ではない");
 }
 
 #[test]

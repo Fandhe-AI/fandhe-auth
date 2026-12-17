@@ -14,8 +14,8 @@ use super::flow_store_tests::{EXP, KeyMap, One, presented, run};
 use super::memory_flow_store::MemoryFlowStateStore;
 use super::state_tests::Seq;
 use super::{
-    BeginOutcome, BeginRequest, BrowserBinding, CompleteError, ConnectionId, FlowId, FlowPurpose,
-    begin_external_login,
+    BeginOutcome, BeginPorts, BeginRequest, BrowserBinding, CompleteError, ConnectionId, FlowId,
+    FlowPurpose, begin_external_login,
 };
 
 const ROUNDS: usize = 20;
@@ -54,8 +54,15 @@ impl Rig {
             &super::plugin_check_tests::registry_of(&["plugin-a"]),
             FlowId::new(flow).unwrap(),
             super::flow_ttl_tests::expiry_at(EXP),
-            &self.seq,
-            &self.port,
+            BeginPorts {
+                rng: &self.seq,
+
+                binding: &self.port,
+
+                digest: &super::pkce_tests::NullDigest,
+                verifier_cipher: &super::pkce_tests::MapCipher::new(),
+                nonce: &super::nonce_tests::MapNoncePort::new(),
+            },
         )
         .unwrap();
         run(store_flow_state(&out, &self.keys, &self.store)).unwrap();
@@ -72,7 +79,7 @@ impl Rig {
     ) -> Result<(), CompleteError> {
         let flow = run(consume_flow_state(state, EXP - 1, &self.keys, &self.store))?;
         let verified = verify_browser_binding(&flow, binding, &self.port)?;
-        verify_completion_target(&verified, callback, purpose)
+        verify_completion_target(&verified, callback, purpose).map(|_| ())
     }
 }
 

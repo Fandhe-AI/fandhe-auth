@@ -9,6 +9,7 @@ spec の本文は写さず、ID で引く。
 
 - 基準: `docs/spec` の pin は `9d9f12c`。基準のコミットは `05728a4`。
 - 利用者の選択は、この文書では未記入である。「選ばれた」「承認された」と読める文を、この段では置かない。
+（→ 2026-12-14: 利用者の選択は 8 節に記入した。上の文は記録した時点のもので、書き換えない。判定の欄と spec の行のステータスは変えていない。）
 
 ## 1/4 直列化の規則の案（#597）
 
@@ -85,24 +86,91 @@ A1 と B2 の組を推す。
 
 | 問い | 選択 | 日付 | 記録先 |
 |---|---|---|---|
-| A | （人が記入する） | （人が記入する） | （人が記入する） |
-| B | （人が記入する） | （人が記入する） | （人が記入する） |
-| C | （人が記入する） | （人が記入する） | （人が記入する） |
-| D | （人が記入する） | （人が記入する） | （人が記入する） |
+| A | A1（`Serialize` を実装しない） | 2026-12-14 | この表（利用者の会話での選択を main が写した） |
+| B | B2（`fandhe-auth-secret` に既定で無効の `serde` feature を置き、`Deserialize` だけ実装する） | 2026-12-14 | この表（利用者の会話での選択を main が写した） |
+| C | 既定で無効の feature | 2026-12-14 | この表（利用者の会話での選択を main が写した） |
+| D | `crates/secret` の dev 依存 | 2026-12-14 | この表（利用者の会話での選択を main が写した） |
 
 この欄が埋まるまで 2/4（#598）に着手しない。推奨の案を決定とみなして実装しない。
 
+2026-12-14 の追記: 上の表は、利用者が会話で推奨の組（A1・B2・C は既定で無効の feature・D は `crates/secret` の dev 依存）を選んだ答えを main が写したもの。spec の決定 ID は無い。
+
+#### 依存の監査の licenses の例外（2026-12-14）
+
+DPOL-20 に従い、理由・期限・対象を同じ場所に書く。2/4（#598）で依存を足す PR の中の同名の小節と同じ趣旨の受容の記録を、main にも置く。
+
+- 決めた人と日付: 利用者、2026-12-14。会話での個別の選択「期限つきの例外で通す」（spec の決定 ID は無い）。AI のレビューの指摘（依存を足すには 5 検査すべての成功が要る。DPOL-34）への応えで、AI が例外を決めたのではない（DPOL-35）。
+- 対象: `crates/secret` の optional の `serde` 1.0.230 と推移の `serde_core` 1.0.230、dev の `serde_json` 1.0.157 と推移の crate（`itoa`・`memchr`・`zmij`）。
+- 例外の中身: licenses の検査だけを、`deny.toml` が無いため参考結果のまま通す。advisories・bans・sources・cargo-audit は例外にしない。
+- 理由: `deny.toml` は TASK-668 で作る。この変更で新しい package は増えず（`Cargo.lock` に新しい `[[package]]` は無い）、既定のビルドに `serde` は入らない。
+- 期限: TASK-668 で `deny.toml` を入れて licenses を照合し直したとき。照合に落ちたら、feature を外すか利用者に伺う。
+
 ## 2/4 規則の実装（#598）
 
-#598 で記入する。
+8 節の選択（A1・B2・C・D）の形で実装した。確定ではなく、判定は人が記録する（ACPT-7・CG-2）。
+
+- `Serialize` は実装しない（A1）。`Deserialize` は `serde` feature（既定で無効）で手書きの 1 実装（B2）。`derive` は使わない。
+- 誤りは全て固定の英語の文言に置き換える。serde の型違いの誤りは入力の値を含むため、元の誤りは捨てる。
+- 依存: `serde`（optional・`default-features = false`・`alloc` で足りた）。dev 依存は自分自身（`serde` feature つき）と `serde_json`。版は `Cargo.lock` の既存の版で、ほかの項は変えていない。
+- 試験（`crates/secret/src/lib.rs`）: `serde_feature_is_enabled_in_tests`・`serialize_is_not_implemented`・`deserialize_accepts_json_string`・`deserialize_in_std_containers`・`deserialize_error_has_no_input_value`・`error_check_detects_value_in_serde_error`、隠した doctest `serialize_controls`（陽性対照 2 件と `compile_fail` 1 件）。
+- 検証: `make lint`・`make check`・`make test`・`make test-hooks` が終了コード 0。`cargo tree -p fandhe-auth-secret -e features,normal,build --target all` は外部の依存 0 件。`--features serde` の clippy と `PROD_FEATURES=fandhe-auth-secret/serde` の `check-lib-deps.sh` も 0 件。
+- 限界: 書式の層（`serde_json` 等）の誤りと作業領域の消去は型の外にある。入れ物の型の直列化は #599、4 形式の照合は #600。
+- 依存の確認（2026-12-14、依存を足す手順の暫定版。結果は参考結果で、規約の合否ではない）:
+  - `cargo deny --locked check --disable-fetch`: advisories ok・bans ok・sources ok・licenses FAILED（終了コード 4）。`deny.toml` が無く（TASK-668）、許可リストが空の既定の設定で全 crate が rejected になるため（56 件）、この変更に固有の失敗ではない。参考結果。
+  - `cargo-audit audit --file Cargo.lock`（取得を兼ねる）: 終了コード 0、検出の表示なし。`cargo-audit audit --no-fetch` も終了コード 0。ただし `scripts/check-audit-config.sh no-fetch` は「advisory-db has changes」で非 0（取得後の DB に未追跡 1 件）で、手順の前提を満たさないため、`--no-fetch` の結果は参考にとどまる。
+  - `git diff --exit-code Cargo.lock`: 差分なし（検査の実行による書き換えなし）。
+  - 逆引き: `rsa` は `did not match any packages`（一致なし）。`serde` は `Cargo.lock` に既にあり、追加の新しい crate は無い（`serde 1.0.230` と `serde_json 1.0.157` は既存の版）。
+  - 最小性: `serde` は optional・`default-features = false`・`alloc` だけ。feature 名は `serde` 1 つで、既定の build は依存 0。`--features serde` の本番の木は `serde` とその下回り（`serde_core`・`serde_derive`・`proc-macro2`・`quote`・`syn`・`unicode-ident`）。`derive` を使わない手書きの実装だが、`serde_derive` が木に入るかは `serde_core` 側の引き込みで、feature を切って小さくできるかは未確認。
+    （→ 2026-12-14: `cargo tree --locked -p fandhe-auth-secret -e normal,build --features serde` の実測では、入るのは `serde` と `serde_core` だけで、`serde_derive` は入らない〔derive の feature を使わないため〕。上の文は記録した時点のもので、書き換えない。）
+  - DB の取得日・版は記録していない（TASK-679）。
+- 未評価: DPOL の 18・20・21・22・24・25・33・34（`deny.toml` が無く、設定の確認の手順も決まるまで合否にしない。上の結果は参考）。
+
+### 依存の監査（2026-12-14）
+
+`dependency-policy.md` の手順で流した結果（HEAD `8556c13`）。参考結果で、DPOL-18・20・21・22・24・25・33・34 の合否は判定していない。
+
+| 検査 | 終了コード | 結果 |
+|---|---|---|
+| `cargo deny --locked check advisories --disable-fetch` | 0 | 検出なし（advisory 1641 件を取得） |
+| `cargo deny --locked check bans` | 0 | 禁止の crate なし。警告 1（`getrandom` 0.2.17 と 0.4.3 の重複。この PR の前から） |
+| `cargo deny --locked check sources` | 0 | 検出なし |
+| `cargo deny --locked check licenses` | 4 | `deny.toml` が無く既定の空の許可リストで読むため全件 rejected（参考。照合は TASK-668 の後） |
+| `scripts/check-audit-config.sh fetch` | 0 | 承認していない `audit.toml` なし |
+| `rsa`・`openssl`・`native-tls`・`reqwest` の逆引き | — | どれも一致なし |
+
+- 既定のビルドの `fandhe-auth-secret` の依存は 0。`--features serde` で入るのは `serde` 1.0.230 と `serde_core` 1.0.230 だけ（どちらも `MIT OR Apache-2.0`）。dev には `serde_json` 1.0.157 とその推移依存（`itoa`〔MIT OR Apache-2.0〕・`memchr`〔Unlicense OR MIT〕・`zmij`〔MIT〕）。
+- `Cargo.lock` に新しい `[[package]]` は無い（serde 系は main に既にある）。
+- 依存を足すことは、利用者の選択（2026-12-14。この記録の 8 節の B2・C・D）による。
+- licenses は `deny.toml` が無いため、TASK-668 の後に照合する。
+- 残る点: 手元の advisory-db に未追跡のファイルが 1 件あり、`--no-fetch` 側の検査は流せていない（この PR の変更とは別。TASK-679 の手順の整備で扱う）。
+  （→ 2026-12-14: 手元の advisory-db の未追跡の下書きファイルを退避し、`scripts/check-audit-config.sh no-fetch` が result: ok、`cargo audit --no-fetch` が終了コード 0〔1641 件・106 依存・検出なし〕になった。上の文は記録した時点のもので、書き換えない。）
+
+### licenses の検査の例外（2026-12-14）
+
+DPOL-20 に従い、理由・期限・対象を同じ場所に書く。
+
+- 決めた人と日付: 利用者、2026-12-14。会話での個別の選択「期限つきの例外で通す」（spec の決定 ID は無い）。AI のレビューの指摘（依存を足すには 5 検査すべての成功が要る。DPOL-34）への応えで、AI が例外を決めたのではない（DPOL-35）。
+- 対象: `crates/secret` の optional の `serde` 1.0.230 と推移の `serde_core` 1.0.230、dev の `serde_json` 1.0.157 と推移の crate（`itoa`・`memchr`・`zmij`）。いずれも許可リストの想定のライセンス（`MIT OR Apache-2.0` 等）。
+- 例外の中身: licenses の検査だけを、`deny.toml` が無いため参考結果のまま通す。advisories・bans・sources は検出なしで、例外にしない。
+- 理由: `deny.toml` は TASK-668 で作る。この変更で新しい package は増えず（`Cargo.lock` に新しい `[[package]]` は無い）、既定のビルドに `serde` は入らない。
+- 期限: TASK-668 で `deny.toml` を入れて licenses を照合し直したとき。照合に落ちたら、feature を外すか利用者に伺う。
+
+（→ 2026-12-14: この受容の記録を main にも置いた（PR #6711。`docs/records/task-516-serialization.md` の 8 節の「依存の監査の licenses の例外」）。上の文は記録した時点のもので、書き換えない。）
 
 ## 3/4 各経路の試験（#599）
 
-#599 で記入する。
+- 形: 試験専用の入れ物（`ResponseBody`・`LogRecord`・`AuditEntry`）に手書きの `Serialize` を置き、秘密の欄を書き出さない。入れ子は `AuditEntry` の `response` で確かめる。欄を持たない出力用の型は `AuditView`。陽性対照は `RawResponseBody`（生の値の欄を書き出す）。
+- 置き場: `crates/secret/src/tests/serialize_paths.rs`（`serde` feature の試験だけ）。経路ごとの出力は `serialized_outputs` が (経路名, 出力) で返し、4/4 が照合を足せる。
+- 手書きにした理由: dev の `serde` に `derive` が無く、足すと licenses の例外の対象外の crate（`serde_derive` など）が入る。derive を使う形は利用者の判断が要る。`Cargo.toml`・`Cargo.lock` は変えていない。
+- 試験: `serialize_paths_write_expected_keys`・`serialized_outputs_cover_each_path`・`serialized_outputs_have_no_raw_value`・`serialized_outputs_are_same_for_values_of_different_length`・`raw_field_serialization_contains_value`。
+- 限界: 本体の実際の応答・ログ・監査の型ではなく、試験専用の入れ物である。`HOST-20` の設定の型は対象外。4 形式の照合は 4/4（#600）。`SECR-17` を満たしたとは読まない（ACPT-7・CG-2）。
 
 ## 4/4 4 形式の照合（#600）
 
-#600 で記入する。
+- 形: 照合は `crates/secret/src/lib.rs` の試験内の `match_values`（3 値。3 つ目は base64 と base64url を分ける）・`value_forms`（7 通り）・`matched_forms` を使う。3 値 × 7 経路（`serialized_outputs`）× 7 通りで、当たりが 0 件であることを確かめる。陽性対照は、手書きの既知解（10 件）を `RawResponseBody` の欄に入れ、`to_string`・`to_string_pretty`・`to_vec`・`to_value` の 4 つの入口を通した後も形ごとに検出できることを確かめる。`raw_field_serialization_contains_value` も 3 値に広げた。
+- 試験: `serialized_outputs_match_no_value_form`・`matcher_detects_each_form_through_json`・`raw_field_serialization_contains_value`。`serialized_outputs_match_no_value_form` の失敗の文言は経路名と形の名前だけで、値を出さない（`matcher_detects_each_form_through_json` は既知解の符号化済みの文字列を出す。値ではない）。
+- 限界: 照合は JSON の文字列への部分一致で、`"`・`\`・制御文字・非 ASCII を含む値はエスケープされて `raw` の照合をすり抜けうる（今の試験値はエスケープ不要の文字だけ）。対象は試験専用の入れ物で、本体の実際の応答・ログ・監査の型ではない。書式は JSON（`serde_json`）だけ。値は固定のダミーで、乱数・100 試行の形（`HOST-4`・`ACPT-26`）ではない。`SECR-17` を満たしたとは読まない（ACPT-7・CG-2）。
+- 検証: `make lint`・`make test`・`make check` はいずれも終了コード 0。`cargo test -p fandhe-auth-secret --locked` で新しい試験が走り 36 件合格。手元で `ResponseBody` が `presented` を書き出す変更を一時的に入れると `serialized_outputs_match_no_value_form` が落ちることを確かめ、戻した（コミットしていない）。`Cargo.toml`・`Cargo.lock` は変えていない。
 
 ## 判定
 

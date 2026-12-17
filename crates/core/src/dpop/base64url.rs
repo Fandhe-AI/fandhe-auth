@@ -6,7 +6,7 @@
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 /// パディングなし・URL safe で符号化する。出力は `decode` が受け入れる正準の形だけ。
-pub(super) fn encode(data: &[u8]) -> String {
+pub(crate) fn encode(data: &[u8]) -> String {
     let mut out = String::with_capacity(data.len() / 3 * 4 + 3);
     for chunk in data.chunks(3) {
         let n = chunk.iter().fold(0u32, |a, b| (a << 8) | u32::from(*b)) << (8 * (3 - chunk.len()));
@@ -19,7 +19,7 @@ pub(super) fn encode(data: &[u8]) -> String {
 }
 
 /// 厳格に復号する。空の入力は空のバイト列になる。拒否は `None`（入力を運ばない）。
-pub(super) fn decode(input: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn decode(input: &[u8]) -> Option<Vec<u8>> {
     if input.len() % 4 == 1 {
         return None;
     }

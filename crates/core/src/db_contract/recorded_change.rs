@@ -2,13 +2,13 @@
 //!
 //! - 呼び出し元: 本体と契約の実装。`HOST-11` が挙げる操作は変更と記録を [`Recorded`] で受ける。
 //! - 記録の型は `AuthEvent` と別で、`AuthEventSink` に渡せない（契約の外の記録と取り違えない）。
-//! - 型が保証するのは「記録が渡ること」まで。同じ単位で書くことは契約テストで確かめる（#5282）。
+//! - 型が保証するのは「記録が渡ること」まで。同じ単位で書くことの〔モック〕の参照モデルでの確認は `auth_event_sink::contract_tests`。実ストレージへの結線は未定。
 //! - 範囲外: 操作そのもの、記録の欄（`TASK-611`）、種別の整理（`HOST-13`）。失敗の扱いは、記録を書けないとき操作ごと失敗させる義務を実装側が負う（`HOST-12`）。
 //! - 名前・置き場・種別の集合は提案で人の確認待ち。`HOST-11` を満たしたことにはならない（`ACPT-7`）。
 
 /// 同じ単位で残す記録の種別（`HOST-11` の前提と 2026-10-31 追記が挙げる操作）。
 ///
-/// `HOST-13` の `AuthEvent` の種別との重なりの整理は #5277〜#5280 で人が確かめる。
+/// `AuthEvent` の種別との重なりは人が確かめる。`Link`・`Unlink` は契約の中で記録し、`AuthEvent` には成功の種別を置かず拒否の種別（`ExternalIdentityLinkRejected`・`ExternalIdentityUnlinkRejected`）だけを置く（人の確認待ち）。方式の追加の発行・失効・登録などの成功も契約の中で記録し、`AuthEvent` には拒否と送出要求の種別だけを置く（人の確認待ち）。`PrincipalCreation` は `HOST-11` により契約の中で記録し、`AuthEvent` に入れていない（`LIFE-15` との食い違いは人の確認待ち）。
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChangeKind {

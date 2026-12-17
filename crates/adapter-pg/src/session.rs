@@ -1,0 +1,677 @@
+//! `SessionStore` の PostgreSQL 実装（TASK-598 2/4。AUDB-21）。試験専用で、本番の DB 実装ではない。
+//!
+//! セッション ID は鍵なしの SHA-256 だけで保存する（SESS-2・SECR-23）。参照実装の合格は組込み先の合格に数えず、
+//! AUDB-21 の確定の範囲を広げない（ACPT-7）。
+//! 提示された値から 1 文で（セッション ID, 本人）を引く操作は TASK-625 2/6（AUDB-59。導出は参照実装の仮置き）。失効と延長の競合は #756、変異と間引きは #757。
+
+use std::fmt;
+
+use fandhe_auth_core::db_contract::{
+    AuthenticatedSession, ChangeKind, PresentedSession, PrincipalId, PrincipalSessionSummary,
+    Recorded, Rejection, SessionAuthentication, SessionId, SessionOriginRevocation,
+    SessionReauthentication, SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore,
+    StoreError,
+};
+use sqlx::{PgPool, Row};
+
+const UNIQUE_KEY: &str = "auth_sessions_session_id_key";
+
+/// 時刻は UTC ミリ秒の整数だけ（AUDB-16）。平文の ID の列は持たない（SESS-2・HOST-10）。
+pub(crate) const SCHEMA_SESSIONS: &str = "CREATE TABLE IF NOT EXISTS auth_sessions (\
+    row_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, \
+    session_id_sha256 bytea NOT NULL CHECK (octet_length(session_id_sha256) = 32), \
+    created_at_ms bigint NOT NULL, \
+    auth_time_ms bigint NOT NULL, \
+    expires_at_ms bigint NOT NULL, \
+    last_active_at_ms bigint NOT NULL, \
+    revoked_at_ms bigint NULL, \
+    scope text NULL CHECK (scope IN ('standard','recovery_passkey_registration')), \
+    CONSTRAINT auth_sessions_session_id_key UNIQUE (session_id_sha256))";
+
+/// 失効の記録（HOST-11）。自由な文字列・JSON・秘密値の欄を持たない（HOST-10）。
+pub(crate) const SCHEMA_RECORDS: &str = "CREATE TABLE IF NOT EXISTS session_change_records (\
+    session_row_id bigint NOT NULL REFERENCES auth_sessions (row_id), \
+    kind text NOT NULL CHECK (kind IN ('issuance','revocation','link','unlink',\
+'principal_creation','first_passkey_grant_issuance','first_passkey_grant_consumption')), \
+    at_ms bigint NOT NULL)";
+
+/// セッションの持ち主の本人（試験の準備で入れる。SESS-2 により平文の ID は持たず `row_id` で引く）。
+pub(crate) const SCHEMA_SESSION_PRINCIPALS: &str = "CREATE TABLE IF NOT EXISTS session_principals (\
+    session_row_id bigint PRIMARY KEY REFERENCES auth_sessions (row_id), \
+    principal_id bytea NOT NULL CHECK (octet_length(principal_id) > 0))";
+
+/// 本人の有効なセッション。`is_current` は DB の条件の中で照合する（`$3` が NULL なら常に false）。
+const LIST_PRINCIPAL: &str = "SELECT s.created_at_ms, s.auth_time_ms, s.last_active_at_ms, s.expires_at_ms, \
+    COALESCE(s.session_id_sha256 = $3::bytea, false) AS is_current \
+    FROM auth_sessions s JOIN session_principals p ON p.session_row_id = s.row_id \
+    WHERE p.principal_id = $1 AND s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms";
+
+const SEED: &str = "INSERT INTO auth_sessions \
+    (session_id_sha256, created_at_ms, auth_time_ms, expires_at_ms, last_active_at_ms) \
+    VALUES ($1, $2, $3, $4, $2)";
+
+/// 1 文の条件付き更新。先に読まず、`last_active_at_ms` だけを書く（AUDB-2・AUDB-3・SESS-18）。
+/// 値を小さくしないのは `GREATEST` で表す。
+const TOUCH: &str = "UPDATE auth_sessions SET last_active_at_ms = GREATEST(last_active_at_ms, $2) \
+    WHERE session_id_sha256 = $1 AND revoked_at_ms IS NULL AND $2 < expires_at_ms";
+
+/// 1 文で状態と記録を書く。記録の挿入が失敗すれば更新も戻る（HOST-11・HOST-12）。
+const REVOKE: &str = "WITH rev AS (\
+    UPDATE auth_sessions SET revoked_at_ms = $2 \
+    WHERE session_id_sha256 = $1 AND revoked_at_ms IS NULL RETURNING row_id) \
+    INSERT INTO session_change_records (session_row_id, kind, at_ms) \
+    SELECT rev.row_id, k, $2 FROM rev CROSS JOIN unnest($3::text[]) AS k";
+
+/// 再認証の時刻の更新と記録を 1 文で書く。値は小さくせず、期限と `last_active_at_ms`・`scope` は変えない（SESS-13・SESS-18）。
+const REAUTH: &str = "WITH upd AS (\
+    UPDATE auth_sessions SET auth_time_ms = GREATEST(auth_time_ms, $2) \
+    WHERE session_id_sha256 = $1 AND revoked_at_ms IS NULL AND $2 < expires_at_ms RETURNING row_id) \
+    INSERT INTO session_change_records (session_row_id, kind, at_ms) \
+    SELECT upd.row_id, k, $2 FROM upd CROSS JOIN unnest($3::text[]) AS k";
+
+/// 読み取り専用。未失効かつ期限内の行だけ（AUDB-16）。
+const READ_AUTH: &str = "SELECT auth_time_ms, scope FROM auth_sessions \
+    WHERE session_id_sha256 = $1 AND revoked_at_ms IS NULL AND $2 < expires_at_ms";
+
+/// 提示された値の 1 文の引き当て（読み取り専用。延長しない。時刻は引数だけ。AUDB-16・AUDB-59）。
+/// `$1` は [`presented_session_id`] の `SessionId` の SHA-256。
+const AUTHENTICATE: &str = "SELECT p.principal_id FROM auth_sessions s \
+    JOIN session_principals p ON p.session_row_id = s.row_id \
+    WHERE s.session_id_sha256 = $1 AND s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms";
+
+/// スコープは 1 度だけ書く（`scope IS NULL` の条件付き更新）。上書きしない（LIFE-29）。
+const ASSIGN_SCOPE: &str = "WITH upd AS (\
+    UPDATE auth_sessions SET scope = $2 \
+    WHERE session_id_sha256 = $1 AND scope IS NULL AND revoked_at_ms IS NULL AND $3 < expires_at_ms \
+    RETURNING row_id) \
+    INSERT INTO session_change_records (session_row_id, kind, at_ms) \
+    SELECT upd.row_id, k, $3 FROM upd CROSS JOIN unnest($4::text[]) AS k";
+
+/// スコープの保存が 0 行だったときの分類専用の読み取り（何も書かない）。
+const CLASSIFY_SCOPE: &str = "SELECT (revoked_at_ms IS NULL AND $2 < expires_at_ms), \
+    (scope IS NOT NULL) FROM auth_sessions WHERE session_id_sha256 = $1";
+
+/// 表を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
+pub async fn install_session_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
+    sqlx::query(SCHEMA_SESSIONS).execute(pool).await?;
+    sqlx::query(SCHEMA_RECORDS).execute(pool).await?;
+    sqlx::query(SCHEMA_SESSION_PRINCIPALS)
+        .execute(pool)
+        .await
+        .map(|_| ())
+}
+
+/// セッション ID の SHA-256（鍵なし）。平文は DB へ送らない（SECR-23）。
+pub(crate) fn session_id_sha256(id: &SessionId) -> Vec<u8> {
+    // SECR-16: expose はハッシュ化の直前だけ。
+    ring::digest::digest(&ring::digest::SHA256, id.expose().as_bytes())
+        .as_ref()
+        .to_vec()
+}
+
+/// 提示された値から `SessionId` を導く（参照実装の仮置き。人の確認待ち。ACPT-7）。
+///
+/// 値と `SessionId` の関係とハッシュの種類は未決（TASK-213・TASK-504・SECR-34）。ここでは値の SHA-256 の
+/// 小文字 16 進を `SessionId` とし、値そのものを `SessionId` に入れない（SESS-2・SECR-23）。組込み先への要求ではない。
+pub(crate) fn presented_session_id(presented: &PresentedSession) -> SessionId {
+    // SECR-16: expose はハッシュ化の直前だけ。
+    let digest = ring::digest::digest(
+        &ring::digest::SHA256,
+        presented.secret().expose().as_bytes(),
+    );
+    let hex: String = digest.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    SessionId::new(hex).expect("hex digest is never empty")
+}
+
+/// 未知の種別は `None`（`ChangeKind` は `non_exhaustive`）。
+pub(crate) fn kind_name(kind: ChangeKind) -> Option<&'static str> {
+    Some(match kind {
+        ChangeKind::Issuance => "issuance",
+        ChangeKind::Revocation => "revocation",
+        ChangeKind::Link => "link",
+        ChangeKind::Unlink => "unlink",
+        ChangeKind::PrincipalCreation => "principal_creation",
+        ChangeKind::FirstPasskeyGrantIssuance => "first_passkey_grant_issuance",
+        ChangeKind::FirstPasskeyGrantConsumption => "first_passkey_grant_consumption",
+        _ => return None,
+    })
+}
+
+/// 延長の行数から契約の結果へ。失効済み・期限切れ・未知は区別しない（THRT-25・SESS-21）。
+fn touched_from_rows(rows: u64) -> Result<(), StoreError> {
+    match rows {
+        1 => Ok(()),
+        0 => Err(StoreError::Rejected(Rejection::Expired)),
+        _ => Err(StoreError::Unknown),
+    }
+}
+
+/// 失効の挿入行数（記録の件数ぶん）から契約の結果へ。未知と失効済みは区別しない（THRT-25）。
+fn revoked_from_rows(rows: u64, kinds_len: usize) -> Result<(), StoreError> {
+    // 記録 0 件は更新だけが走って記録が残らない形なので、行数によらず成功にしない（HOST-11）。
+    if kinds_len == 0 {
+        Err(StoreError::Unknown)
+    } else if rows == 0 {
+        Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+    } else if rows == kinds_len as u64 {
+        Ok(())
+    } else {
+        Err(StoreError::Unknown)
+    }
+}
+
+/// スコープの文字列名。未知の値は `None`（`SessionScope` は `non_exhaustive`。HOST-12）。
+fn scope_name(scope: SessionScope) -> Option<&'static str> {
+    match scope {
+        SessionScope::Standard => Some("standard"),
+        SessionScope::RecoveryPasskeyRegistration => Some("recovery_passkey_registration"),
+        _ => None,
+    }
+}
+
+/// 保存された文字列からスコープへ。知らない値は `None`（呼び出し側が `Unknown` に倒す）。
+fn scope_from_name(name: &str) -> Option<SessionScope> {
+    match name {
+        "standard" => Some(SessionScope::Standard),
+        "recovery_passkey_registration" => Some(SessionScope::RecoveryPasskeyRegistration),
+        _ => None,
+    }
+}
+
+/// 記録つきの更新の行数から契約の結果へ。0 行は期限切れ・失効・未知を区別しない（THRT-25）。
+fn recorded_update_from_rows(rows: u64, kinds_len: usize) -> Result<(), StoreError> {
+    if kinds_len == 0 {
+        Err(StoreError::Unknown)
+    } else if rows == 0 {
+        Err(StoreError::Rejected(Rejection::Expired))
+    } else if rows == kinds_len as u64 {
+        Ok(())
+    } else {
+        Err(StoreError::Unknown)
+    }
+}
+
+/// スコープの保存が 0 行だったときの分類。生きていてスコープがあるときだけ `AlreadyRegistered`。
+/// 期限切れ・失効済み・未知が優先する（区別しない。THRT-25）。
+fn scope_rejection(row: Option<(bool, bool)>) -> Rejection {
+    match row {
+        Some((true, true)) => Rejection::AlreadyRegistered,
+        _ => Rejection::Expired,
+    }
+}
+
+/// SQLSTATE と制約名から契約の分類へ。既定は `Unknown`（AUDB-28）。
+fn classify(code: Option<&str>, constraint: Option<&str>) -> StoreError {
+    match (code, constraint) {
+        (Some("23505"), Some(UNIQUE_KEY)) => StoreError::Rejected(Rejection::AlreadyRegistered),
+        (Some("40001" | "40P01"), _) => StoreError::Retryable,
+        _ => StoreError::Unknown,
+    }
+}
+
+fn classify_sqlx(e: &sqlx::Error) -> StoreError {
+    match e {
+        sqlx::Error::PoolTimedOut => StoreError::Retryable,
+        sqlx::Error::Database(db) => classify(db.code().as_deref(), db.constraint()),
+        _ => StoreError::Unknown,
+    }
+}
+
+/// `SessionStore` の参照実装。
+///
+/// DB の誤りコード・文・値・ID は外へ出さない（AUDB-5・SECR-23）。時刻は引数だけを使う（AUDB-16）。
+pub struct PgSessionStore {
+    pool: PgPool,
+}
+
+impl PgSessionStore {
+    /// 接続プールから作る。
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    /// 試験の準備専用の 1 行の登録。発行の契約の操作ではない（発行は TASK-213 ほか）。
+    pub async fn seed_session(
+        &self,
+        id: &SessionId,
+        created_at_ms: i64,
+        auth_time_ms: i64,
+        expires_at_ms: i64,
+    ) -> Result<(), StoreError> {
+        sqlx::query(SEED)
+            .bind(session_id_sha256(id))
+            .bind(created_at_ms)
+            .bind(auth_time_ms)
+            .bind(expires_at_ms)
+            .execute(&self.pool)
+            .await
+            .map(|_| ())
+            .map_err(|e| classify_sqlx(&e))
+    }
+
+    /// 試験の準備専用: 提示された値に対応する `SessionId`（`seed_session` などに渡す）。契約の操作ではない。
+    pub fn session_id_for_presented(&self, presented: &PresentedSession) -> SessionId {
+        presented_session_id(presented)
+    }
+}
+
+impl fmt::Debug for PgSessionStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PgSessionStore(..)")
+    }
+}
+
+impl SessionStore for PgSessionStore {
+    fn authenticate_session(
+        &self,
+        presented: &PresentedSession,
+        now_ms: i64,
+    ) -> impl std::future::Future<Output = Result<Option<AuthenticatedSession>, StoreError>> + Send
+    {
+        let pool = self.pool.clone();
+        let id = presented_session_id(presented);
+        let hash = session_id_sha256(&id);
+        async move {
+            let rows: Vec<(Vec<u8>,)> = sqlx::query_as(AUTHENTICATE)
+                .bind(hash)
+                .bind(now_ms)
+                .fetch_all(&pool)
+                .await
+                .map_err(|e| classify_sqlx(&e))?;
+            // 失効・期限切れ・未知・本人なしは区別せず `None`（THRT-25・SESS-21）。
+            match rows.as_slice() {
+                [] => Ok(None),
+                // 保存値が本人として読めないときも fail-closed で `None`。
+                [(bytes,)] => Ok(PrincipalId::new(bytes.clone())
+                    .map(|principal| AuthenticatedSession::new(id, principal))),
+                // UNIQUE と PK で起きない形。認証済みとして扱わない（AUDB-28）。
+                _ => Err(StoreError::Unknown),
+            }
+        }
+    }
+    fn touch_session(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        let pool = self.pool.clone();
+        let hash = session_id_sha256(id);
+        async move {
+            sqlx::query(TOUCH)
+                .bind(hash)
+                .bind(now_ms)
+                .execute(&pool)
+                .await
+                .map_err(|e| classify_sqlx(&e))
+                .and_then(|r| touched_from_rows(r.rows_affected()))
+        }
+    }
+
+    fn revoke_session(
+        &self,
+        revocation: Recorded<SessionRevocation>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        let pool = self.pool.clone();
+        let (change, records) = revocation.into_parts();
+        let hash = session_id_sha256(change.id());
+        let at_ms = change.at_ms();
+        let names: Option<Vec<String>> = records
+            .iter()
+            .map(|r| kind_name(r.kind()).map(str::to_owned))
+            .collect();
+        async move {
+            // HOST-12: 未知の種別は記録できないので、DB に触れず失敗にする。
+            let names = names.ok_or(StoreError::Unknown)?;
+            let n = names.len();
+            // HOST-11: 記録 0 件では状態だけが変わるので、DB に触れず失敗にする。
+            if n == 0 {
+                return Err(StoreError::Unknown);
+            }
+            sqlx::query(REVOKE)
+                .bind(hash)
+                .bind(at_ms)
+                .bind(names)
+                .execute(&pool)
+                .await
+                .map_err(|e| classify_sqlx(&e))
+                .and_then(|r| revoked_from_rows(r.rows_affected(), n))
+        }
+    }
+
+    // TODO(TASK-598): 接続 ID の列はまだ持たない。実装まで DB に触れず失敗にする（HOST-12。安全側）。
+    fn revoke_sessions_by_connection(
+        &self,
+        _revocation: Recorded<SessionOriginRevocation>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+
+    fn record_session_reauthentication(
+        &self,
+        reauthentication: Recorded<SessionReauthentication>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        let pool = self.pool.clone();
+        let (change, records) = reauthentication.into_parts();
+        let hash = session_id_sha256(change.id());
+        let at_ms = change.at_ms();
+        let names: Option<Vec<String>> = records
+            .iter()
+            .map(|r| kind_name(r.kind()).map(str::to_owned))
+            .collect();
+        async move {
+            // HOST-12・HOST-11: 未知の種別・記録 0 件は DB に触れず失敗にする。
+            let names = names.ok_or(StoreError::Unknown)?;
+            let n = names.len();
+            if n == 0 {
+                return Err(StoreError::Unknown);
+            }
+            sqlx::query(REAUTH)
+                .bind(hash)
+                .bind(at_ms)
+                .bind(names)
+                .execute(&pool)
+                .await
+                .map_err(|e| classify_sqlx(&e))
+                .and_then(|r| recorded_update_from_rows(r.rows_affected(), n))
+        }
+    }
+
+    fn session_authentication(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+    ) -> impl std::future::Future<Output = Result<Option<SessionAuthentication>, StoreError>> + Send
+    {
+        let pool = self.pool.clone();
+        let hash = session_id_sha256(id);
+        async move {
+            let row: Option<(i64, Option<String>)> = sqlx::query_as(READ_AUTH)
+                .bind(hash)
+                .bind(now_ms)
+                .fetch_optional(&pool)
+                .await
+                .map_err(|e| classify_sqlx(&e))?;
+            let Some((auth_time_ms, scope)) = row else {
+                return Ok(None);
+            };
+            // fail-closed: 保存値が既知でなければ `None`（制限なし）に倒さず失敗にする。
+            let scope = match scope {
+                None => None,
+                Some(name) => Some(scope_from_name(&name).ok_or(StoreError::Unknown)?),
+            };
+            Ok(Some(SessionAuthentication::new(auth_time_ms, scope)))
+        }
+    }
+
+    fn assign_session_scope(
+        &self,
+        assignment: Recorded<SessionScopeAssignment>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        let pool = self.pool.clone();
+        let (change, records) = assignment.into_parts();
+        let hash = session_id_sha256(change.id());
+        let at_ms = change.at_ms();
+        let scope = scope_name(change.scope());
+        let names: Option<Vec<String>> = records
+            .iter()
+            .map(|r| kind_name(r.kind()).map(str::to_owned))
+            .collect();
+        async move {
+            let scope = scope.ok_or(StoreError::Unknown)?;
+            let names = names.ok_or(StoreError::Unknown)?;
+            let n = names.len();
+            if n == 0 {
+                return Err(StoreError::Unknown);
+            }
+            let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
+            let r = assign_statements(&mut tx, &hash, scope, at_ms, names, n).await;
+            match r {
+                Ok(()) => tx.commit().await.map_err(|e| classify_sqlx(&e)),
+                Err(e) => {
+                    let _ = tx.rollback().await;
+                    Err(e)
+                }
+            }
+        }
+    }
+
+    fn list_principal_sessions(
+        &self,
+        principal: &PrincipalId,
+        current: Option<&SessionId>,
+        now_ms: i64,
+    ) -> impl std::future::Future<Output = Result<Vec<PrincipalSessionSummary>, StoreError>> + Send
+    {
+        let pool = self.pool.clone();
+        let principal = principal.as_bytes().to_vec();
+        let current = current.map(session_id_sha256);
+        async move {
+            let rows = sqlx::query(LIST_PRINCIPAL)
+                .bind(principal)
+                .bind(now_ms)
+                .bind(current)
+                .fetch_all(&pool)
+                .await
+                .map_err(|e| classify_sqlx(&e))?;
+            rows.iter()
+                .map(|r| {
+                    let col = |_: sqlx::Error| StoreError::Unknown;
+                    Ok(PrincipalSessionSummary::new(
+                        r.try_get("created_at_ms").map_err(col)?,
+                        r.try_get("auth_time_ms").map_err(col)?,
+                        r.try_get("last_active_at_ms").map_err(col)?,
+                        r.try_get("expires_at_ms").map_err(col)?,
+                        r.try_get("is_current").map_err(col)?,
+                    ))
+                })
+                .collect()
+        }
+    }
+}
+
+async fn assign_statements(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    hash: &[u8],
+    scope: &str,
+    at_ms: i64,
+    names: Vec<String>,
+    n: usize,
+) -> Result<(), StoreError> {
+    let rows = sqlx::query(ASSIGN_SCOPE)
+        .bind(hash)
+        .bind(scope)
+        .bind(at_ms)
+        .bind(names)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?
+        .rows_affected();
+    if rows == n as u64 {
+        return Ok(());
+    }
+    if rows != 0 {
+        return Err(StoreError::Unknown);
+    }
+    let row: Option<(bool, bool)> = sqlx::query_as(CLASSIFY_SCOPE)
+        .bind(hash)
+        .bind(at_ms)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?;
+    Err(StoreError::Rejected(scope_rejection(row)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fandhe_auth_secret::SecretString;
+
+    #[test]
+    fn authenticate_is_one_read_only_statement() {
+        let q = AUTHENTICATE.to_ascii_lowercase();
+        assert!(q.starts_with("select "));
+        for w in ["update", "insert", "delete", "now()", ";"] {
+            assert!(!q.contains(w), "{w}");
+        }
+        assert!(q.contains("revoked_at_ms is null"));
+        assert!(q.contains("$2 < s.expires_at_ms"));
+        assert!(q.contains("join session_principals"));
+        assert!(!q.contains("$3"));
+    }
+
+    #[test]
+    fn presented_id_is_derived_hex_digest() {
+        let v = SecretString::new(crate::test_util::rand_secret());
+        let a = PresentedSession::new(SecretString::new(v.expose().to_owned())).expect("p");
+        let b = PresentedSession::new(SecretString::new(v.expose().to_owned())).expect("p");
+        let c =
+            PresentedSession::new(SecretString::new(crate::test_util::rand_secret())).expect("p");
+        let (ia, ib, ic) = (
+            presented_session_id(&a),
+            presented_session_id(&b),
+            presented_session_id(&c),
+        );
+        assert!(ia.expose() == ib.expose());
+        assert!(ia.expose() != ic.expose());
+        assert_eq!(ia.expose().len(), 64);
+        assert!(
+            ia.expose()
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        );
+        assert!(ia.expose() != v.expose());
+        assert_eq!(session_id_sha256(&ia).len(), 32);
+    }
+
+    #[test]
+    fn classify_branches() {
+        assert_eq!(
+            classify(Some("23505"), Some(UNIQUE_KEY)),
+            StoreError::Rejected(Rejection::AlreadyRegistered)
+        );
+        assert_eq!(classify(Some("23505"), Some("other")), StoreError::Unknown);
+        assert_eq!(classify(Some("23505"), None), StoreError::Unknown);
+        assert_eq!(classify(Some("40001"), None), StoreError::Retryable);
+        assert_eq!(classify(Some("40P01"), None), StoreError::Retryable);
+        assert_eq!(classify(Some("XX000"), None), StoreError::Unknown);
+        assert_eq!(classify(None, None), StoreError::Unknown);
+    }
+
+    #[test]
+    fn row_count_mapping() {
+        assert_eq!(touched_from_rows(1), Ok(()));
+        assert_eq!(
+            touched_from_rows(0),
+            Err(StoreError::Rejected(Rejection::Expired))
+        );
+        assert_eq!(touched_from_rows(2), Err(StoreError::Unknown));
+        assert_eq!(revoked_from_rows(2, 2), Ok(()));
+        assert_eq!(
+            revoked_from_rows(0, 1),
+            Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+        );
+        assert_eq!(revoked_from_rows(1, 2), Err(StoreError::Unknown));
+        assert_eq!(revoked_from_rows(0, 0), Err(StoreError::Unknown));
+        assert_eq!(revoked_from_rows(1, 0), Err(StoreError::Unknown));
+    }
+
+    #[test]
+    fn kind_names_match_check_constraint() {
+        let all = [
+            ChangeKind::Issuance,
+            ChangeKind::Revocation,
+            ChangeKind::Link,
+            ChangeKind::Unlink,
+            ChangeKind::PrincipalCreation,
+            ChangeKind::FirstPasskeyGrantIssuance,
+            ChangeKind::FirstPasskeyGrantConsumption,
+        ];
+        for k in all {
+            let n = kind_name(k).expect("known kind");
+            assert!(SCHEMA_RECORDS.contains(&format!("'{n}'")), "{n}");
+        }
+    }
+
+    #[test]
+    fn sql_shape_keeps_absolute_expiry_and_single_statement() {
+        assert!(TOUCH.starts_with("UPDATE"));
+        assert!(!TOUCH.contains("SELECT"));
+        let set = TOUCH
+            .split("SET ")
+            .nth(1)
+            .unwrap()
+            .split(" WHERE")
+            .next()
+            .unwrap();
+        assert!(set.starts_with("last_active_at_ms ="));
+        for sql in [TOUCH, REVOKE] {
+            for col in ["expires_at_ms =", "created_at_ms =", "auth_time_ms ="] {
+                assert!(!sql.contains(col), "{col}");
+            }
+        }
+        assert!(REVOKE.contains("revoked_at_ms IS NULL"));
+    }
+
+    #[test]
+    fn scope_names_round_trip_and_match_check() {
+        for sc in [
+            SessionScope::Standard,
+            SessionScope::RecoveryPasskeyRegistration,
+        ] {
+            let n = scope_name(sc).expect("known");
+            assert_eq!(scope_from_name(n), Some(sc));
+            assert!(SCHEMA_SESSIONS.contains(&format!("'{n}'")), "{n}");
+        }
+        assert_eq!(scope_from_name("unknown"), None);
+        assert_eq!(scope_from_name(""), None);
+    }
+
+    #[test]
+    fn recorded_update_and_scope_classification() {
+        assert_eq!(recorded_update_from_rows(2, 2), Ok(()));
+        assert_eq!(
+            recorded_update_from_rows(0, 1),
+            Err(StoreError::Rejected(Rejection::Expired))
+        );
+        assert_eq!(recorded_update_from_rows(1, 2), Err(StoreError::Unknown));
+        assert_eq!(recorded_update_from_rows(0, 0), Err(StoreError::Unknown));
+        assert_eq!(
+            scope_rejection(Some((true, true))),
+            Rejection::AlreadyRegistered
+        );
+        assert_eq!(scope_rejection(Some((true, false))), Rejection::Expired);
+        assert_eq!(scope_rejection(Some((false, true))), Rejection::Expired);
+        assert_eq!(scope_rejection(None), Rejection::Expired);
+    }
+
+    #[test]
+    fn reauth_and_scope_sql_keep_invariants() {
+        let set = REAUTH
+            .split("SET ")
+            .nth(1)
+            .unwrap()
+            .split(" WHERE")
+            .next()
+            .unwrap();
+        assert!(set.starts_with("auth_time_ms = GREATEST("));
+        for col in [
+            "expires_at_ms =",
+            "created_at_ms =",
+            "last_active_at_ms =",
+            "scope =",
+        ] {
+            assert!(!REAUTH.contains(col), "{col}");
+        }
+        assert!(ASSIGN_SCOPE.contains("scope IS NULL"));
+        assert!(!READ_AUTH.contains("UPDATE"));
+    }
+
+    #[test]
+    fn hash_is_32_bytes_and_deterministic() {
+        let a = SessionId::new("a-session-id-for-test").expect("id");
+        let b = SessionId::new("another-session-id").expect("id");
+        assert_eq!(session_id_sha256(&a).len(), 32);
+        assert_eq!(session_id_sha256(&a), session_id_sha256(&a.clone()));
+        assert_ne!(session_id_sha256(&a), session_id_sha256(&b));
+    }
+}

@@ -8,7 +8,7 @@
 //! DB ごとの実装・migration は組込み先の担当で、ここには置かない（LIB-1・LIB-14）。
 //!
 //! 後続の段で守る規則（本文は spec を正とし、ここでは ID で引く）:
-//! - 全領域を受ける汎用 CRUD の trait は 0 個（AUDB-1）。
+//! - 全領域を受ける汎用 CRUD の trait は 0 個（AUDB-1。`scripts/check-db-contract.sh` の G1〜G3 が見る）。
 //! - 書き込みの操作の名前は領域の意味を持つ動詞＋対象にする（例: 登録・消費・回転・失効。名前は仮称）。
 //!   汎用の動詞だけの名前・汎用の動詞＋汎用の名詞の名前・表や列を引数で選ぶ形は使わない（AUDB-1）。
 //! - 書き込みの操作 1 つは、1 文の条件付き更新か 1 つのトランザクションで完結する（AUDB-2）。
@@ -18,35 +18,223 @@
 //!   契約の外の記録（`AuthEventSink`）で代えない。
 //! - 具体的な問い合わせ文・ロック・DB の誤りコード・DB の具象型を、引数・戻り値・誤り型に出さない
 //!   （AUDB-3・AUDB-5・DPOL-37・LIB-3）。
+//! - 契約の誤りの 3 分類は [`StoreError`]、拒否の種類は [`Rejection`]（AUDB-5・AUDB-30。TASK-586 1/6・2/6）。
 //! - DB ドライバ・非同期ランタイムに依存しない（DPOL-1・LIB-2）。時刻は引数で受ける（AUDB-16・DPOL-3）。
 //!
 //! 運用・検査用の口は、組込み先が本番の依存から外せる別の crate か feature に置く（DPOL-38）。読み取り専用で書き込みを持たない（AUDB-1）。
 //! 領域の trait はその口を上位 trait に求めない。混ざらないことは `tests/db_contract_write_ops.rs` の R3 が見る。
 //!
 //! 置かないもの: 運用・検査用の口（置き場は組込み先。DPOL-38）、メモリの代替アダプター（LIB-6）、契約テスト本体。
-//! Plugin の登録簿を引く口（[`crate::external_login`]）は AUDB の契約ではないので、ここへ移さない。領域ごとの trait（14 個）を置いた。どれもメソッドを持たず、操作は後続の段で足す。
+//! Plugin の登録簿を引く口（[`crate::external_login`]）は AUDB の契約ではないので、ここへ移さない。領域ごとの trait（14 個。TASK-800 2/6 で `AUDB-83` の `ExternalStore` を 15 個目、TASK-609 3/8 で `OPRV-17`・`OPRV-24` の `PendingAuthzStore` を 16 個目、TASK-621 2/6 で復旧の開始と完了の `RecoveryFlowStore` を 17 個目として足した）を置いた。操作は後続の段で足す（credential の登録は TASK-587 1/4、passkey 管理の追加操作は TASK-606 1/6、WebAuthn の state は TASK-588 1/4、認可コードの発行と交換は TASK-589 1/8、復旧コードの消費は TASK-590 1/4、デバイスコードの遷移は TASK-591 2/4、招待の消費は TASK-592 1/4、再招待の消費と連絡先・role の保存は TASK-610 2/8、登録の冪等の記録は TASK-610 4/8、認証セッションの延長と失効は TASK-598 1/4（接続 ID による失効は TASK-795 3/6）、再認証の時刻とセッションのスコープは TASK-610 3/8、outbox の貸出と完了は TASK-599 1/8、失効と通知の記録は TASK-602 1/6、本人の全セッションの失効と一覧は TASK-608 2/8、署名鍵の登録と切替は TASK-600 1/6、冪等な発行は TASK-604 1/6、refresh の回転は TASK-594 1/6、監査の追記は TASK-611 1/4 で足した）。
 //! 将来の非同期の操作は既存の port と同じ `fn …(…) -> impl Future<Output = …> + Send` の形で足す想定（申し送り。形の決定ではない）。
 //!
-//! 14 の trait を crate の外から名指しでき、`Send + Sync` の型が実装できる（AUDB-1）。
+//! 17 の trait を crate の外から名指しでき、`Send + Sync` の型が実装できる（AUDB-1）。
 //!
 //! ```
 //! use fandhe_auth_core::db_contract::*;
 //! struct Unit;
-//! impl PrincipalStore for Unit {}
-//! impl CredentialStore for Unit {}
-//! impl WebauthnStateStore for Unit {}
-//! impl AuthCodeStore for Unit {}
-//! impl TokenStore for Unit {}
-//! impl SessionStore for Unit {}
-//! impl DeviceRequestStore for Unit {}
-//! impl InvitationStore for Unit {}
-//! impl RecoveryCodeStore for Unit {}
-//! impl SigningKeyStore for Unit {}
-//! impl AuditStore for Unit {}
-//! impl RevocationStore for Unit {}
+//! impl PrincipalStore for Unit {
+//!     fn register_principal_contact(&self, _: Recorded<ContactRegistration>) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn assign_principal_role(&self, _: Recorded<RoleAssignment>) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//! }
+//! impl CredentialStore for Unit {
+//!     fn register_credential(&self, _: &NewCredential) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn list_credentials(&self, _: &PrincipalId) -> impl std::future::Future<Output = Result<Vec<StoredCredential>, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn update_sign_count(&self, _: &PrincipalId, _: &CredentialId, _: u32) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn find_principal_by_handle(&self, _: &PrincipalHandle) -> impl std::future::Future<Output = Result<Option<PrincipalId>, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn rename_credential(&self, _: &PrincipalId, _: &CredentialId, _: &CredentialName) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//! }
+//! impl WebauthnStateStore for Unit {
+//!     fn issue_webauthn_state(&self, _: &WebauthnState) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn consume_webauthn_state(&self, _: &WebauthnStateId, _: i64) -> impl std::future::Future<Output = Result<Option<WebauthnState>, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//! }
+//! impl AuthCodeStore for Unit {
+//!     fn issue_auth_code(&self, _: &NewAuthCode) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn exchange_auth_code(&self, _: &AuthCodeValue, _: &AuthCodeBinding, _: i64, _: Recorded<&IssuedTokenSet>) -> impl std::future::Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//! }
+//! impl TokenStore for Unit {
+//!     fn rotate_refresh(&self, _: Recorded<RefreshRotation>) -> impl std::future::Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn revoke_refresh_lineage(&self, _: Recorded<RefreshLineageRevocation>) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//! }
+//! impl SessionStore for Unit {
+//!     fn authenticate_session(&self, _: &PresentedSession, _: i64) -> impl std::future::Future<Output = Result<Option<AuthenticatedSession>, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn touch_session(&self, _: &SessionId, _: i64) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn revoke_session(&self, _: Recorded<SessionRevocation>) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn revoke_sessions_by_connection(&self, _: Recorded<SessionOriginRevocation>) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn record_session_reauthentication(&self, _: Recorded<SessionReauthentication>) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn session_authentication(&self, _: &SessionId, _: i64) -> impl std::future::Future<Output = Result<Option<SessionAuthentication>, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn assign_session_scope(&self, _: Recorded<SessionScopeAssignment>) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn list_principal_sessions(&self, _: &PrincipalId, _: Option<&SessionId>, _: i64) -> impl std::future::Future<Output = Result<Vec<PrincipalSessionSummary>, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//! }
+//! impl DeviceRequestStore for Unit {
+//!     fn start_device_request(&self, _: &NewDeviceRequest) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn approve_device_request(&self, _: &DeviceRequestId, _: i64) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn deny_device_request(&self, _: &DeviceRequestId, _: i64) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn exchange_device_request(&self, _: &DeviceRequestId, _: i64) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn device_request_state(&self, _: &DeviceRequestId, _: i64) -> impl std::future::Future<Output = Result<Option<DeviceRequestState>, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//! }
+//! impl InvitationStore for Unit {
+//!     fn redeem_invitation(&self, _: Recorded<InvitationRedemption>, _: i64) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn redeem_reinvitation(&self, _: Recorded<ReinvitationRedemption>, _: i64) -> impl std::future::Future<Output = Result<PrincipalId, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn record_registration_attempt(&self, _: Recorded<RegistrationAttempt>) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn match_registration_attempt(&self, _: &RegistrationReplay) -> impl std::future::Future<Output = Result<Option<PrincipalId>, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//! }
+//! impl RecoveryCodeStore for Unit {
+//!     fn consume_recovery_code(&self, _: &PresentedRecoveryCode) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn find_recovery_code_owner(&self, _: &RecoveryCodeId, _: &fandhe_auth_secret::SecretString) -> impl std::future::Future<Output = Result<Option<PrincipalId>, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn revoke_unused_recovery_codes(&self, _: Recorded<RecoveryCodeRevocation>) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn reissue_recovery_codes(&self, _: Recorded<RecoveryCodeReissue>) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//! }
+//! impl SigningKeyStore for Unit {
+//!     fn register_signing_key(&self, _: &NewSigningKey) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn switch_active_signing_key(&self, _: &NewSigningKey, _: i64) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn active_signing_keys(&self, _: fandhe_auth_core::signing_alg::SigningAlg) -> impl std::future::Future<Output = Result<Vec<SigningKeyId>, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//! }
+//! impl AuditStore for Unit {
+//!     fn append_audit_entry(&self, _: &NewAuditEntry) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//! }
+//! impl RevocationStore for Unit {
+//!     fn lease_outbox_notice(&self, _: &OutboxSenderId, _: i64, _: std::num::NonZeroU32) -> impl std::future::Future<Output = Result<Option<LeasedOutboxNotice>, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn complete_outbox_notice(&self, _: &OutboxEntryId, _: i64) -> impl std::future::Future<Output = Result<bool, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn revoke_session_with_notice(&self, _: Recorded<SessionRevocation>) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn revoke_principal_with_notice(&self, _: Recorded<PrincipalRevocation>) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn revoke_principal_sessions_with_notice(&self, _: Recorded<PrincipalSessionsRevocation>) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn revoke_credential_with_notice(&self, _: Recorded<CredentialRevocation>) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn revoke_agent_registration_with_notice(&self, _: Recorded<AgentRegistrationRevocation>) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//! }
 //! impl RateLimitStore for Unit {}
-//! impl IssuanceStore for Unit {}
-//! fn assert_all<T: PrincipalStore + CredentialStore + WebauthnStateStore + AuthCodeStore + TokenStore + SessionStore + DeviceRequestStore + InvitationStore + RecoveryCodeStore + SigningKeyStore + AuditStore + RevocationStore + RateLimitStore + IssuanceStore>() {}
+//! impl ExternalStore for Unit {
+//!     fn put_connection_registration(&self, _: &ExternalRegistration) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn list_connection_registrations(&self) -> impl std::future::Future<Output = Result<Vec<ExternalRegistration>, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//! }
+//! impl IssuanceStore for Unit {
+//!     fn issue_with_request_id(&self, _: &NewIssuance) -> impl std::future::Future<Output = Result<IssuanceOutcome, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn issuance_exists(&self, _: &fandhe_auth_core::db_contract::IssuanceRequestId) -> impl std::future::Future<Output = Result<bool, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn issued_clients_of_principal(&self, _: &PrincipalId) -> impl std::future::Future<Output = Result<Vec<fandhe_auth_core::db_contract::IssuedClientId>, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//! }
+//! impl RecoveryFlowStore for Unit {
+//!     fn start_recovery(&self, _: Recorded<RecoveryStart>) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn complete_recovery(&self, _: Recorded<RecoveryCompletion>) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//! }
+//! impl PendingAuthzStore for Unit {
+//!     fn hold_pending_authz(&self, _: &NewPendingAuthz, _: PendingAuthzCapacity) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn find_pending_authz(&self, _: &PendingAuthzKey, _: i64) -> impl std::future::Future<Output = Result<Option<HeldPendingAuthz>, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn resume_pending_authz(&self, _: &PendingAuthzKey, _: i64) -> impl std::future::Future<Output = Result<Option<HeldPendingAuthz>, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn purge_expired_pending_authz(&self, _: i64) -> impl std::future::Future<Output = Result<u64, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//! }
+//! fn assert_all<T: PrincipalStore + CredentialStore + WebauthnStateStore + AuthCodeStore + TokenStore + SessionStore + DeviceRequestStore + InvitationStore + RecoveryCodeStore + SigningKeyStore + AuditStore + RevocationStore + RateLimitStore + IssuanceStore + ExternalStore + RecoveryFlowStore + PendingAuthzStore>() {}
 //! assert_all::<Unit>();
 //! ```
 //!
@@ -54,41 +242,106 @@
 //!
 //! ```compile_fail
 //! use fandhe_auth_core::db_contract::PrincipalStore;
+//! use fandhe_auth_core::db_contract::{ContactRegistration, Recorded, RoleAssignment, StoreError};
 //! struct NotSend(std::rc::Rc<()>);
-//! impl PrincipalStore for NotSend {}
+//! impl PrincipalStore for NotSend {
+//!     fn register_principal_contact(&self, _: Recorded<ContactRegistration>) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn assign_principal_role(&self, _: Recorded<RoleAssignment>) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//! }
 //! ```
 
 // 独立 crate へ切り出すかの判定の記録は人が行う（LIB-15・DPOL-38）。LIB-15 の 4 基準を満たすと人が記録したときだけ切り出す。
 // TODO(TASK-684): DPOL-37・DPOL-38 の依存の検査の対象に含める（中身は TASK-684 を正とする）。
 
 mod audit;
+mod audit_failure;
 mod auth_code;
 mod credential;
 mod device_request;
+mod external;
 mod invitation;
 mod issuance;
+mod pending_authz;
 mod principal;
 mod rate_limit;
 mod recorded_change;
 mod recovery_code;
+mod recovery_flow;
 mod revocation;
 mod session;
+mod session_auth;
+mod session_origin;
 mod signing_key;
+mod store_error;
 mod token;
 mod webauthn_state;
 
-pub use audit::AuditStore;
-pub use auth_code::AuthCodeStore;
-pub use credential::CredentialStore;
-pub use device_request::DeviceRequestStore;
-pub use invitation::InvitationStore;
-pub use issuance::IssuanceStore;
-pub use principal::PrincipalStore;
+pub use crate::external_login::ExternalRegistration;
+pub use audit::{
+    AuditActor, AuditAuthnEventId, AuditAuthnEventPair, AuditClientId, AuditDetail, AuditIssuance,
+    AuditKind, AuditSectorAuthnEventId, AuditSid, AuditSource, AuditStore, AuditTarget,
+    NewAuditEntry,
+};
+pub use audit_failure::{FailureAudited, append_failure_audit_after};
+pub use auth_code::{
+    AuthCodeBinding, AuthCodeClientId, AuthCodeGrant, AuthCodeGrantId, AuthCodeRedirectUri,
+    AuthCodeScope, AuthCodeStore, AuthCodeValue, NewAuthCode, PkceS256Challenge,
+};
+pub use credential::{
+    CredentialId, CredentialName, CredentialStore, NewCredential, PrincipalHandle, StoredCredential,
+};
+pub use device_request::{
+    DeviceRequestId, DeviceRequestState, DeviceRequestStep, DeviceRequestStore, NewDeviceRequest,
+};
+pub use external::ExternalStore;
+/// 復旧コードの秘密部の型。実装する側（secret を直接の依存にしない試験用の参照実装）が名前を引くための再公開で、新しい型ではない（SECR-31）。
+pub use fandhe_auth_secret::SecretString;
+pub use invitation::{
+    InvitationRedemption, InvitationStore, PresentedInvitation, PresentedReinvitation,
+    RegistrationAttempt, RegistrationBinding, RegistrationReplay, ReinvitationRedemption,
+};
+pub use issuance::{
+    IssuanceOutcome, IssuanceRequestId, IssuanceStore, IssuedClientId, NewIssuance,
+    PrincipalClientIssuance,
+};
+pub use pending_authz::{
+    HeldPendingAuthz, NewPendingAuthz, PENDING_AUTHZ_KEY_MIN_CHARS, PendingAuthzCapacity,
+    PendingAuthzKey, PendingAuthzNonce, PendingAuthzPrompt, PendingAuthzRequest, PendingAuthzState,
+    PendingAuthzStore,
+};
+pub use principal::{
+    Contact, ContactRegistration, PrincipalId, PrincipalRole, PrincipalStore, RoleAssignment,
+};
 pub use rate_limit::RateLimitStore;
 pub use recorded_change::{ChangeKind, ChangeRecord, Recorded};
-pub use recovery_code::RecoveryCodeStore;
-pub use revocation::RevocationStore;
-pub use session::SessionStore;
-pub use signing_key::SigningKeyStore;
-pub use token::TokenStore;
-pub use webauthn_state::WebauthnStateStore;
+pub use recovery_code::{
+    NewRecoveryCode, PresentedRecoveryCode, RecoveryCodeId, RecoveryCodeReissue,
+    RecoveryCodeRevocation, RecoveryCodeStore,
+};
+pub use recovery_flow::{RecoveryCompletion, RecoveryFlowStore, RecoveryStart};
+pub use revocation::{
+    AgentRegistrationId, AgentRegistrationRevocation, CredentialRevocation, LeasedOutboxNotice,
+    OutboxEntryId, OutboxJti, OutboxSenderId, PrincipalRevocation, PrincipalSessionsRevocation,
+    RevocationStore, outbox_lease_expires_at_ms,
+};
+pub use session::{
+    AuthenticatedSession, PresentedSession, PrincipalSessionSummary, SessionId, SessionRevocation,
+    SessionStore,
+};
+pub use session_auth::{
+    SessionAuthentication, SessionReauthentication, SessionScope, SessionScopeAssignment,
+};
+pub use session_origin::{SessionOrigin, SessionOriginRevocation};
+pub use signing_key::{NewSigningKey, SigningKeyId, SigningKeyStore};
+pub use store_error::{Rejection, StoreError};
+pub use token::{
+    AccessTokenJti, IssuedTokenSet, NewRefresh, PresentedRefresh, RefreshJti,
+    RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome, TokenStore,
+};
+pub use webauthn_state::{
+    WebauthnState, WebauthnStateId, WebauthnStatePayload, WebauthnStateStore,
+};

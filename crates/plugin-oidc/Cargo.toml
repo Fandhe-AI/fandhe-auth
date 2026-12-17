@@ -13,6 +13,6 @@ publish.workspace = true
 [lints]
 workspace = true
 
-[dev-dependencies]
-# 試験専用の依存。本番の依存解決には入らない（PLG-25）。
+[dependencies]
+# 本体の公開 API へ一方向に依存する（PLG-26・LIB-2。本体からこの crate への辺は作らない）。
 fandhe-auth-core = { path = "../core" }

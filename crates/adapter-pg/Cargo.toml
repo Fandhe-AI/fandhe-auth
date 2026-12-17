@@ -1,0 +1,35 @@
+[package]
+name = "fandhe-auth-adapter-pg"
+description = "認可コードの発行・refresh の回転・credential 登録・WebAuthn の state・復旧コード消費・outbox の貸出・招待の消費・監査の追記・認証セッションの延長・失効・再認証・スコープ・本人の連絡先と role・再招待・復旧コードの再発行・外部ログインの進行中の状態の PostgreSQL 参照実装（試験専用。本番の DB 実装ではない）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# 試験専用（TASK-587 2/4・#714 のコメントの記録による。この承認は計画の作成者が確かめていない）。
+# 本番の crate からは依存されず、契約の本体（core・db-tests）は sqlx に依存しない（DPOL-37）。
+# sqlx は PoC の adapter-pg と同じ版に固定し、macros・migrate・native-tls は入れない（DPOL-18・DPOL-20）。
+# 名前・置き場は仮称で、人が確定する。
+[dependencies]
+fandhe-auth-core = { path = "../core" }
+# ring は復旧コードの秘密部の SHA-256 用（SECR-4。TASK-590 2/4・#733。自前の暗号は書かない。DPOL-47）。この依存は利用者の承認済み（2026-12-14。PR #6741 のコメント）。
+ring = "0.17.14"
+sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "tls-rustls"] }
+
+# 試験専用の失敗の注入（招待の消費〔TASK-592 3/4〕と refresh の回転〔TASK-594 3/6〕）。既定で無効で、検証を外さない（DPOL-30〜32）。
+[features]
+fault-injection = []
+
+[dev-dependencies]
+# 試験の build だけで自分の fault-injection を有効にする（既定の build には入らない。secret の serde と同じ形）。
+fandhe-auth-adapter-pg = { path = ".", features = ["fault-injection"] }
+fandhe-auth-db-tests = { path = "../db-tests" }
+fandhe-auth-it-harness = { path = "../it-harness" }
+# 試験で秘密部の型（SecretString）を作る辺。許可表の行は利用者の承認済み（2026-12-14。PR #6741 のコメント）。
+fandhe-auth-secret = { path = "../secret" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

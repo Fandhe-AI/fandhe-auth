@@ -18,7 +18,7 @@ use super::flow_ttl::FlowTtl;
 use super::memory_flow_store::MemoryFlowStateStore;
 use super::state_tests::Seq;
 use super::{
-    BeginOutcome, BeginRequest, BrowserBinding, ConnectionId, FlowId, FlowPurpose,
+    BeginOutcome, BeginPorts, BeginRequest, BrowserBinding, ConnectionId, FlowId, FlowPurpose,
     begin_external_login,
 };
 use crate::auth_config::AuthConfig;
@@ -47,8 +47,15 @@ fn begin_at(start: i64, binding: &str, port: &MapPort) -> BeginOutcome {
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
         FlowId::new("flow-1").unwrap(),
         expiry,
-        &Seq::new(),
-        port,
+        BeginPorts {
+            rng: &Seq::new(),
+
+            binding: port,
+
+            digest: &super::pkce_tests::NullDigest,
+            verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            nonce: &super::nonce_tests::MapNoncePort::new(),
+        },
     )
     .unwrap()
 }

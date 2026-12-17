@@ -1,0 +1,813 @@
+//! `InvitationStore` の PostgreSQL 実装（AUDB-14）。試験専用で、本番の DB 実装ではない。
+//!
+//! 招待の消費・本人の作成・最初の credential の登録・連絡先・role・冪等の記録・記録を 1 トランザクションで書く（AUDB-53）。
+//! 招待の値は鍵なしの SHA-256 だけで保存する（SECR-4）。参照実装の合格は組込み先の合格に数えず、
+//! AUDB-14 の確定の範囲を広げない（ACPT-7）。失敗の注入・同時消費の契約テストは `tests/invitation_contract_pg.rs`、変異 M6-1 は同ファイルと db-tests の `tests/mutation/invitation_m6_1.rs`（TASK-592 4/4）。
+
+use std::fmt;
+
+use fandhe_auth_core::db_contract::{
+    ChangeKind, Contact, InvitationRedemption, InvitationStore, PresentedInvitation,
+    PresentedReinvitation, PrincipalId, PrincipalRole, Recorded, RegistrationAttempt,
+    RegistrationReplay, ReinvitationRedemption, Rejection, SecretString, StoreError,
+};
+use sqlx::PgPool;
+
+use crate::credential;
+use crate::principal::{self, CONTACT_PK, CONTACT_UNIQUE, ROLE_PK};
+
+const PRINCIPAL_CONSTRAINT: &str = "principals_principal_id_key";
+const ATTEMPT_CONSTRAINT: &str = "registration_attempts_state_id_key";
+
+/// 再招待。本人は行に結び付き、呼び出し側は選べない（LIFE-5）。平文・可逆な形の列は持たない（SECR-4）。
+/// `revoked` を書く契約の操作はこの段に無く（TASK-263・TASK-264）、消費の条件に入れるためだけに置く。
+pub(crate) const REINVITATIONS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS reinvitations (\
+    secret_sha256 bytea NOT NULL CHECK (octet_length(secret_sha256) = 32), \
+    principal_id bytea NOT NULL CHECK (octet_length(principal_id) > 0), \
+    expires_at_ms bigint NOT NULL, \
+    consumed boolean NOT NULL DEFAULT FALSE, \
+    revoked boolean NOT NULL DEFAULT FALSE, \
+    CONSTRAINT reinvitations_secret_sha256_key PRIMARY KEY (secret_sha256))";
+
+/// 登録の冪等の記録（LIFE-11）。キーは `state`。招待・結び付けはハッシュだけで持つ（SECR-4）。
+pub(crate) const ATTEMPTS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS registration_attempts (\
+    state_id bytea NOT NULL CHECK (octet_length(state_id) > 0), \
+    invitation_sha256 bytea NOT NULL CHECK (octet_length(invitation_sha256) = 32), \
+    principal_id bytea NOT NULL CHECK (octet_length(principal_id) > 0), \
+    credential_id bytea NOT NULL CHECK (octet_length(credential_id) > 0), \
+    binding_sha256 bytea NOT NULL CHECK (octet_length(binding_sha256) = 32), \
+    at_ms bigint NOT NULL, \
+    CONSTRAINT registration_attempts_state_id_key PRIMARY KEY (state_id))";
+
+const SEED_REINVITATION: &str =
+    "INSERT INTO reinvitations (secret_sha256, principal_id, expires_at_ms) VALUES ($1, $2, $3)";
+
+/// 条件付きの 1 文の消費。結び付いた本人が居るときだけ。本人の行は作らない（LIFE-5・AUDB-15）。
+const CONSUME_REINVITATION: &str = "UPDATE reinvitations r SET consumed = TRUE \
+    WHERE r.secret_sha256 = $1 AND NOT r.consumed AND NOT r.revoked AND $2 < r.expires_at_ms \
+    AND EXISTS (SELECT 1 FROM principals p WHERE p.principal_id = r.principal_id) \
+    RETURNING r.principal_id";
+
+/// 0 行だったときの分類専用の読み取り。同じトランザクションで行い、何も書かない。
+const CLASSIFY_REINVITATION: &str = "SELECT r.consumed, r.revoked, r.expires_at_ms, \
+    EXISTS (SELECT 1 FROM principals p WHERE p.principal_id = r.principal_id) \
+    FROM reinvitations r WHERE r.secret_sha256 = $1";
+
+/// 状態の書き込みと記録を 1 文で書く。本人が居なければ 0 行（本人を作らない）。
+const RECORD_ATTEMPT: &str = "WITH ins AS (\
+    INSERT INTO registration_attempts \
+    (state_id, invitation_sha256, principal_id, credential_id, binding_sha256, at_ms) \
+    SELECT $1, $2, $3, $4, $5, $6 \
+    WHERE EXISTS (SELECT 1 FROM principals WHERE principal_id = $3) RETURNING principal_id) \
+    INSERT INTO change_records (principal_id, kind) \
+    SELECT ins.principal_id, k FROM ins CROSS JOIN unnest($7::text[]) AS k";
+
+/// 4 つ全てが一致したときだけ行を返す読み取り 1 文。
+const MATCH_ATTEMPT: &str = "SELECT principal_id FROM registration_attempts \
+    WHERE state_id = $1 AND invitation_sha256 = $2 AND credential_id = $3 AND binding_sha256 = $4";
+
+/// 招待。招待の値は鍵なしのハッシュだけで持ち、平文・可逆な形の列は持たない（SECR-4）。
+/// `contact` は秘密値ではなく個人情報で、消費まで平文のまま持つ（LIFE-18。`principal_contacts` と同じ扱い）。
+/// 試験専用の参照実装の形で、組込み先の保存の形を決めない。時刻は UTC ミリ秒の整数だけ（AUDB-16）。
+pub(crate) const INVITATIONS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS invitations (\
+    secret_sha256 bytea NOT NULL CHECK (octet_length(secret_sha256) = 32), \
+    expires_at_ms bigint NOT NULL, \
+    consumed boolean NOT NULL DEFAULT FALSE, \
+    contact text COLLATE \"C\" NULL CHECK (contact IS NULL OR length(contact) > 0), \
+    CONSTRAINT invitations_secret_sha256_key PRIMARY KEY (secret_sha256))";
+
+pub(crate) const PRINCIPALS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS principals (\
+    principal_id bytea NOT NULL CHECK (octet_length(principal_id) > 0), \
+    CONSTRAINT principals_principal_id_key PRIMARY KEY (principal_id))";
+
+/// 記録の観測用の表。文字列・JSON・秘密値の欄を持たない（HOST-10・SECR-23）。
+pub(crate) const CHANGE_RECORDS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS change_records (\
+    principal_id bytea NOT NULL CHECK (octet_length(principal_id) > 0), \
+    kind text NOT NULL CHECK (kind IN ('issuance', 'revocation', 'link', 'unlink', \
+    'principal_creation', 'first_passkey_grant_issuance', 'first_passkey_grant_consumption')))";
+
+const SEED: &str = "INSERT INTO invitations (secret_sha256, expires_at_ms) VALUES ($1, $2)";
+const SEED_WITH_CONTACT: &str =
+    "INSERT INTO invitations (secret_sha256, expires_at_ms, contact) VALUES ($1, $2, $3)";
+
+/// 条件付きの 1 文の消費。読んでから書かない（AUDB-2・AUDB-15）。連絡先は招待の行から引く（LIFE-18）。
+const CONSUME: &str = "UPDATE invitations SET consumed = TRUE \
+    WHERE secret_sha256 = $1 AND consumed = FALSE AND $2 < expires_at_ms RETURNING contact";
+
+/// 0 行だったときの分類専用の読み取り。同じトランザクションで行い、何も書かない。
+const CLASSIFY_READ: &str =
+    "SELECT consumed, expires_at_ms FROM invitations WHERE secret_sha256 = $1";
+
+const INSERT_PRINCIPAL: &str = "INSERT INTO principals (principal_id) VALUES ($1)";
+const INSERT_RECORD: &str = "INSERT INTO change_records (principal_id, kind) VALUES ($1, $2)";
+const INSERT_CONTACT: &str =
+    "INSERT INTO principal_contacts (principal_id, contact, at_ms) VALUES ($1, $2, $3)";
+const INSERT_ROLE: &str =
+    "INSERT INTO principal_roles (principal_id, role, at_ms) VALUES ($1, $2, $3)";
+/// 冪等の記録の単独の挿入。`RECORD_ATTEMPT` は使わない（`change_records` を二重に書かないため）。
+const INSERT_ATTEMPT: &str = "INSERT INTO registration_attempts \
+    (state_id, invitation_sha256, principal_id, credential_id, binding_sha256, at_ms) \
+    VALUES ($1, $2, $3, $4, $5, $6)";
+
+/// 表を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
+/// `credentials` は AUDB-8 の一意を同じ制約で守るため、credential 登録と同じ定義を使う。
+pub async fn install_invitation_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
+    for ddl in [
+        INVITATIONS_SCHEMA,
+        PRINCIPALS_SCHEMA,
+        credential::SCHEMA,
+        crate::revocation::SCHEMA_CREDENTIAL_REVOCATIONS,
+        CHANGE_RECORDS_SCHEMA,
+        principal::CONTACTS_SCHEMA,
+        principal::ROLES_SCHEMA,
+        REINVITATIONS_SCHEMA,
+        ATTEMPTS_SCHEMA,
+    ] {
+        sqlx::query(ddl).execute(pool).await?;
+    }
+    Ok(())
+}
+
+/// 試験専用の失敗の注入点（仮称）。`fault-injection` feature（既定で無効）の build だけに現れ、
+/// 既定の build の公開面にも本番の操作経路にも入らない。この feature は検証を外さず、止めた誤りは
+/// 必ず rollback して `Unknown` で返す（DPOL-30〜32・CSRF-7 の対象外。試験は `tests/invitation_contract_pg.rs`）。
+#[cfg(feature = "fault-injection")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InvitationFault {
+    /// 招待の消費（文 1）の後。
+    AfterConsume,
+    /// 本人の作成（文 2）の後。
+    AfterPrincipal,
+    /// 最初の credential の登録（文 3）の後。
+    AfterCredential,
+    /// 連絡先（文 4。招待に連絡先が無くても通る）の後。
+    AfterContact,
+    /// role（文 5）の後。
+    AfterRole,
+    /// 冪等の記録（文 6）の後。
+    AfterAttempt,
+    /// 記録まで全部を書いた後、commit の直前。
+    BeforeCommit,
+}
+
+/// `InvitationStore` の参照実装。
+///
+/// 全文を 1 つの明示トランザクションに置き、どの誤りでも commit しない（AUDB-14・HOST-11・HOST-12）。
+/// 成否不明は `Unknown` で成功に倒さない（AUDB-28）。DB の誤りコード・文・値は外へ出さない（AUDB-5・SECR-23）。
+pub struct PgInvitationStore {
+    pool: PgPool,
+}
+
+impl PgInvitationStore {
+    /// 接続プールから作る。
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    /// 招待を 1 件入れる。試験の準備専用で、招待の発行の契約の操作ではない。
+    pub async fn seed_invitation(
+        &self,
+        invitation: &PresentedInvitation,
+        expires_at_ms: i64,
+    ) -> Result<(), StoreError> {
+        sqlx::query(SEED)
+            .bind(secret_sha256(invitation))
+            .bind(expires_at_ms)
+            .execute(&self.pool)
+            .await
+            .map(|_| ())
+            .map_err(|e| classify_sqlx(&e))
+    }
+
+    /// 連絡先つきの招待を 1 件入れる。試験の準備専用で、招待の発行の契約の操作ではない。
+    pub async fn seed_invitation_with_contact(
+        &self,
+        invitation: &PresentedInvitation,
+        contact: &Contact,
+        expires_at_ms: i64,
+    ) -> Result<(), StoreError> {
+        sqlx::query(SEED_WITH_CONTACT)
+            .bind(secret_sha256(invitation))
+            .bind(expires_at_ms)
+            .bind(contact.as_str())
+            .execute(&self.pool)
+            .await
+            .map(|_| ())
+            .map_err(|e| classify_sqlx(&e))
+    }
+
+    /// 再招待を 1 件入れる。試験の準備専用で、再招待の発行の契約の操作ではない（発行は TASK-263）。
+    /// 結び付ける本人は呼び出し側が先に用意する。
+    pub async fn seed_reinvitation(
+        &self,
+        reinvitation: &PresentedReinvitation,
+        principal: &PrincipalId,
+        expires_at_ms: i64,
+    ) -> Result<(), StoreError> {
+        sqlx::query(SEED_REINVITATION)
+            .bind(sha256(reinvitation.secret()))
+            .bind(principal.as_bytes().to_vec())
+            .bind(expires_at_ms)
+            .execute(&self.pool)
+            .await
+            .map(|_| ())
+            .map_err(|e| classify_sqlx(&e))
+    }
+
+    /// 試験専用（`fault-injection` feature）: `at` の位置で失敗させ、rollback の完了を待ってから `Unknown` を返す。
+    /// 契約の操作と同じ関数・同じ文を通る（文の写しを作らない）。
+    #[cfg(feature = "fault-injection")]
+    pub fn redeem_invitation_interrupted(
+        &self,
+        redemption: Recorded<InvitationRedemption>,
+        now_ms: i64,
+        at: InvitationFault,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        self.redeem_with(redemption, now_ms, Some(at))
+    }
+
+    fn redeem_with(
+        &self,
+        redemption: Recorded<InvitationRedemption>,
+        now_ms: i64,
+        #[cfg(feature = "fault-injection")] stop: Option<InvitationFault>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        let pool = self.pool.clone();
+        let (change, records) = redemption.into_parts();
+        let hash = secret_sha256(change.invitation());
+        let principal = change.principal().as_bytes().to_vec();
+        let credential_id = change
+            .first_credential()
+            .credential_id()
+            .as_bytes()
+            .to_vec();
+        // 全記録を先に写す。1 件でも未知なら何も書かない（HOST-12）。
+        let state = change.state().as_bytes().to_vec();
+        // SECR-16: expose はハッシュ化の直前だけ。
+        let binding_hash = sha256(change.binding().secret());
+        let kinds: Option<Vec<&'static str>> =
+            records.iter().map(|r| kind_name(r.kind())).collect();
+        async move {
+            let kinds = kinds.ok_or(StoreError::Unknown)?;
+            let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
+            let args = RedeemArgs {
+                hash: &hash,
+                principal: &principal,
+                credential_id: &credential_id,
+                state: &state,
+                binding_hash: &binding_hash,
+                kinds: &kinds,
+                now_ms,
+                #[cfg(feature = "fault-injection")]
+                stop,
+            };
+            // どの誤りでも rollback の完了を待ってから返す（AUDB-14）。drop だけに任せない。
+            if let Err(e) = redeem_statements(&mut tx, &args).await {
+                let _ = tx.rollback().await;
+                return Err(e);
+            }
+            tx.commit().await.map_err(|e| classify_sqlx(&e))
+        }
+    }
+}
+
+impl fmt::Debug for PgInvitationStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PgInvitationStore(..)")
+    }
+}
+
+/// 招待の SHA-256（鍵なし。SECR-4）。平文は DB へ送らない（SECR-23）。
+fn secret_sha256(invitation: &PresentedInvitation) -> Vec<u8> {
+    sha256(invitation.secret())
+}
+
+fn sha256(secret: &SecretString) -> Vec<u8> {
+    // SECR-16: expose はハッシュ化の直前だけ。
+    ring::digest::digest(&ring::digest::SHA256, secret.expose().as_bytes())
+        .as_ref()
+        .to_vec()
+}
+
+/// 再招待の 0 行の分類。未消費・未失効・本人が居て `now >= expires` のときだけ `Expired`。
+/// 無い・消費済み・失効済み・本人が居ない・先を越されたは区別しない（THRT-25）。
+fn reinvitation_rejection(row: Option<(bool, bool, i64, bool)>, now_ms: i64) -> Rejection {
+    match row {
+        Some((false, false, expires_at_ms, true)) if now_ms >= expires_at_ms => Rejection::Expired,
+        _ => Rejection::AlreadyConsumed,
+    }
+}
+
+/// 冪等の記録の書き込みの行数（書いた記録の件数）から契約の結果へ。0 行は本人が居ない。
+fn attempt_from_rows(rows: u64, kinds_len: usize) -> Result<(), StoreError> {
+    if kinds_len == 0 {
+        Err(StoreError::Unknown)
+    } else if rows == 0 {
+        Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+    } else if rows == kinds_len as u64 {
+        Ok(())
+    } else {
+        Err(StoreError::Unknown)
+    }
+}
+
+/// 記録の種別名。未知の種別は `None`（`non_exhaustive`。飛ばさず操作ごと失敗させる。HOST-12）。
+fn kind_name(kind: ChangeKind) -> Option<&'static str> {
+    Some(match kind {
+        ChangeKind::Issuance => "issuance",
+        ChangeKind::Revocation => "revocation",
+        ChangeKind::Link => "link",
+        ChangeKind::Unlink => "unlink",
+        ChangeKind::PrincipalCreation => "principal_creation",
+        ChangeKind::FirstPasskeyGrantIssuance => "first_passkey_grant_issuance",
+        ChangeKind::FirstPasskeyGrantConsumption => "first_passkey_grant_consumption",
+        _ => return None,
+    })
+}
+
+/// 消費が 0 行だったときの拒否の分類。無い・消費済み・同時に先を越された場合は区別しない（THRT-25）。
+/// 未消費で `now_ms >= expires_at` だけが期限切れ（AUDB-16）。
+fn rejection_for(row: Option<(bool, i64)>, now_ms: i64) -> Rejection {
+    match row {
+        Some((false, expires_at_ms)) if now_ms >= expires_at_ms => Rejection::Expired,
+        _ => Rejection::AlreadyConsumed,
+    }
+}
+
+/// 1 行の挿入の行数から契約の結果へ。1 以外は成功に倒さない（AUDB-28）。
+fn expect_one(rows_affected: u64) -> Result<(), StoreError> {
+    if rows_affected == 1 {
+        Ok(())
+    } else {
+        Err(StoreError::Unknown)
+    }
+}
+
+/// SQLSTATE と制約名から契約の分類へ。既定は `Unknown`（AUDB-28）。
+fn classify(code: Option<&str>, constraint: Option<&str>) -> StoreError {
+    match (code, constraint) {
+        (
+            Some("23505"),
+            Some(
+                PRINCIPAL_CONSTRAINT
+                | ATTEMPT_CONSTRAINT
+                | CONTACT_PK
+                | CONTACT_UNIQUE
+                | ROLE_PK
+                | credential::UNIQUE_CONSTRAINT,
+            ),
+        ) => StoreError::Rejected(Rejection::AlreadyRegistered),
+        (Some("40001" | "40P01"), _) => StoreError::Retryable,
+        _ => StoreError::Unknown,
+    }
+}
+
+fn classify_sqlx(e: &sqlx::Error) -> StoreError {
+    match e {
+        sqlx::Error::PoolTimedOut => StoreError::Retryable,
+        sqlx::Error::Database(db) => classify(db.code().as_deref(), db.constraint()),
+        _ => StoreError::Unknown,
+    }
+}
+
+impl InvitationStore for PgInvitationStore {
+    fn record_registration_attempt(
+        &self,
+        attempt: Recorded<RegistrationAttempt>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        let pool = self.pool.clone();
+        let (change, records) = attempt.into_parts();
+        let state = change.state().as_bytes().to_vec();
+        let invitation = secret_sha256(change.invitation());
+        let principal = change.principal().as_bytes().to_vec();
+        let credential = change.credential().as_bytes().to_vec();
+        let binding = sha256(change.binding().secret());
+        let at_ms = change.at_ms();
+        let kinds: Option<Vec<String>> = records
+            .iter()
+            .map(|r| kind_name(r.kind()).map(str::to_owned))
+            .collect();
+        async move {
+            // HOST-12・HOST-11: 未知の種別・記録 0 件は DB に触れず失敗にする。
+            let kinds = kinds.ok_or(StoreError::Unknown)?;
+            let n = kinds.len();
+            if n == 0 {
+                return Err(StoreError::Unknown);
+            }
+            sqlx::query(RECORD_ATTEMPT)
+                .bind(state)
+                .bind(invitation)
+                .bind(principal)
+                .bind(credential)
+                .bind(binding)
+                .bind(at_ms)
+                .bind(kinds)
+                .execute(&pool)
+                .await
+                .map_err(|e| classify_sqlx(&e))
+                .and_then(|r| attempt_from_rows(r.rows_affected(), n))
+        }
+    }
+    fn match_registration_attempt(
+        &self,
+        replay: &RegistrationReplay,
+    ) -> impl std::future::Future<Output = Result<Option<PrincipalId>, StoreError>> + Send {
+        let pool = self.pool.clone();
+        let state = replay.state().as_bytes().to_vec();
+        let invitation = secret_sha256(replay.invitation());
+        let credential = replay.credential().as_bytes().to_vec();
+        let binding = sha256(replay.binding().secret());
+        async move {
+            // 照会の失敗は `None` に倒さない（LIFE-11）。
+            let row: Option<(Vec<u8>,)> = sqlx::query_as(MATCH_ATTEMPT)
+                .bind(state)
+                .bind(invitation)
+                .bind(credential)
+                .bind(binding)
+                .fetch_optional(&pool)
+                .await
+                .map_err(|e| classify_sqlx(&e))?;
+            match row {
+                None => Ok(None),
+                Some((p,)) => PrincipalId::new(p).map(Some).ok_or(StoreError::Unknown),
+            }
+        }
+    }
+    fn redeem_reinvitation(
+        &self,
+        redemption: Recorded<ReinvitationRedemption>,
+        now_ms: i64,
+    ) -> impl std::future::Future<Output = Result<PrincipalId, StoreError>> + Send {
+        let pool = self.pool.clone();
+        let (change, records) = redemption.into_parts();
+        let hash = sha256(change.reinvitation().secret());
+        let credential_id = change.new_credential().as_bytes().to_vec();
+        let kinds: Option<Vec<&'static str>> =
+            records.iter().map(|r| kind_name(r.kind())).collect();
+        async move {
+            let kinds = kinds.ok_or(StoreError::Unknown)?;
+            if kinds.is_empty() {
+                return Err(StoreError::Unknown);
+            }
+            let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
+            match reinvitation_statements(&mut tx, &hash, &credential_id, &kinds, now_ms).await {
+                Ok(principal) => {
+                    tx.commit().await.map_err(|e| classify_sqlx(&e))?;
+                    Ok(principal)
+                }
+                Err(e) => {
+                    let _ = tx.rollback().await;
+                    Err(e)
+                }
+            }
+        }
+    }
+    fn redeem_invitation(
+        &self,
+        redemption: Recorded<InvitationRedemption>,
+        now_ms: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        self.redeem_with(
+            redemption,
+            now_ms,
+            #[cfg(feature = "fault-injection")]
+            None,
+        )
+    }
+}
+
+struct RedeemArgs<'a> {
+    hash: &'a [u8],
+    principal: &'a [u8],
+    credential_id: &'a [u8],
+    state: &'a [u8],
+    binding_hash: &'a [u8],
+    kinds: &'a [&'static str],
+    now_ms: i64,
+    #[cfg(feature = "fault-injection")]
+    stop: Option<InvitationFault>,
+}
+
+/// 注入点に当たったら `Unknown` で止める（`fault-injection` の build だけ。`None` では何もしない）。
+#[cfg(feature = "fault-injection")]
+fn inject(a: &RedeemArgs<'_>, at: InvitationFault) -> Result<(), StoreError> {
+    if a.stop == Some(at) {
+        Err(StoreError::Unknown)
+    } else {
+        Ok(())
+    }
+}
+
+/// 再招待のトランザクション内の全文。commit・rollback は呼び出し側が行う（AUDB-49）。
+///
+/// 登録状態の列はこの参照実装に無いので、AUDB-79 の未登録から登録済みへの更新は対象外になる。
+async fn reinvitation_statements(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    hash: &[u8],
+    credential_id: &[u8],
+    kinds: &[&'static str],
+    now_ms: i64,
+) -> Result<PrincipalId, StoreError> {
+    // 文 1: 条件付きの消費。本人は再招待の行から引く。
+    let owner: Option<(Vec<u8>,)> = sqlx::query_as(CONSUME_REINVITATION)
+        .bind(hash)
+        .bind(now_ms)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?;
+    let Some((owner,)) = owner else {
+        let row: Option<(bool, bool, i64, bool)> = sqlx::query_as(CLASSIFY_REINVITATION)
+            .bind(hash)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(|e| classify_sqlx(&e))?;
+        return Err(StoreError::Rejected(reinvitation_rejection(row, now_ms)));
+    };
+    let principal = PrincipalId::new(owner).ok_or(StoreError::Unknown)?;
+    // 文 2: 結び付いた本人への新しい credential の登録。
+    let n = sqlx::query(credential::INSERT)
+        .bind(credential_id)
+        .bind(principal.as_bytes())
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?
+        .rows_affected();
+    expect_one(n)?;
+    // 文 3: 記録。
+    for kind in kinds {
+        let n = sqlx::query(INSERT_RECORD)
+            .bind(principal.as_bytes())
+            .bind(kind)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| classify_sqlx(&e))?
+            .rows_affected();
+        expect_one(n)?;
+    }
+    Ok(principal)
+}
+
+/// トランザクション内の全文。commit・rollback は呼び出し側が行う（AUDB-14）。
+async fn redeem_statements(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    a: &RedeemArgs<'_>,
+) -> Result<(), StoreError> {
+    // 文 1: 招待の条件付き消費。0 行なら何も書かずに捨てる（ロールバック）。
+    let consumed: Vec<(Option<String>,)> = sqlx::query_as(CONSUME)
+        .bind(a.hash)
+        .bind(a.now_ms)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?;
+    // 連絡先は招待の行から引く（LIFE-18）。値は誤りにも `Debug` にも出さない（SECR-23）。
+    let contact = match consumed.as_slice() {
+        [(contact,)] => contact.as_deref(),
+        [] => {
+            let row: Option<(bool, i64)> = sqlx::query_as(CLASSIFY_READ)
+                .bind(a.hash)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(|e| classify_sqlx(&e))?;
+            return Err(StoreError::Rejected(rejection_for(row, a.now_ms)));
+        }
+        _ => return Err(StoreError::Unknown),
+    };
+    #[cfg(feature = "fault-injection")]
+    inject(a, InvitationFault::AfterConsume)?;
+
+    // 文 2: 本人の作成。`ON CONFLICT` で握りつぶさない。
+    let n = sqlx::query(INSERT_PRINCIPAL)
+        .bind(a.principal)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?
+        .rows_affected();
+    expect_one(n)?;
+    #[cfg(feature = "fault-injection")]
+    inject(a, InvitationFault::AfterPrincipal)?;
+
+    // 文 3: 最初の credential の登録。
+    let n = sqlx::query(credential::INSERT)
+        .bind(a.credential_id)
+        .bind(a.principal)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?
+        .rows_affected();
+    expect_one(n)?;
+    #[cfg(feature = "fault-injection")]
+    inject(a, InvitationFault::AfterCredential)?;
+
+    // 文 4: 連絡先（招待に結び付いていれば）。重なれば一意違反で全体を巻き戻す（AUDB-53）。
+    // IDLK-26 は未決。招待に連絡先が無ければ、今は連絡先の無い本人を作る。
+    if let Some(contact) = contact {
+        let n = sqlx::query(INSERT_CONTACT)
+            .bind(a.principal)
+            .bind(contact)
+            .bind(a.now_ms)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| classify_sqlx(&e))?
+            .rows_affected();
+        expect_one(n)?;
+    }
+    #[cfg(feature = "fault-injection")]
+    inject(a, InvitationFault::AfterContact)?;
+
+    // 文 5: role。member に固定し、呼び出し側は選べない（LIFE-10）。
+    let role = principal::role_name(PrincipalRole::Member).ok_or(StoreError::Unknown)?;
+    let n = sqlx::query(INSERT_ROLE)
+        .bind(a.principal)
+        .bind(role)
+        .bind(a.now_ms)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?
+        .rows_affected();
+    expect_one(n)?;
+    #[cfg(feature = "fault-injection")]
+    inject(a, InvitationFault::AfterRole)?;
+
+    // 文 6: 冪等の記録。同じ `state` が既にあれば一意違反で全体を巻き戻す（AUDB-53・LIFE-11）。
+    let n = sqlx::query(INSERT_ATTEMPT)
+        .bind(a.state)
+        .bind(a.hash)
+        .bind(a.principal)
+        .bind(a.credential_id)
+        .bind(a.binding_hash)
+        .bind(a.now_ms)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?
+        .rows_affected();
+    expect_one(n)?;
+    #[cfg(feature = "fault-injection")]
+    inject(a, InvitationFault::AfterAttempt)?;
+
+    // 文 7: 記録。
+    for kind in a.kinds {
+        let n = sqlx::query(INSERT_RECORD)
+            .bind(a.principal)
+            .bind(kind)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| classify_sqlx(&e))?
+            .rows_affected();
+        expect_one(n)?;
+    }
+    #[cfg(feature = "fault-injection")]
+    inject(a, InvitationFault::BeforeCommit)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::hash::{BuildHasher, Hasher};
+
+    use fandhe_auth_secret::SecretString;
+
+    use super::*;
+
+    fn invitation(tag: &str) -> PresentedInvitation {
+        // SECR-23: 模擬値は実行ごとに変わる値から作り、リテラルを書かない。
+        let r = std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish();
+        PresentedInvitation::new(SecretString::new(format!("{tag}{r:016x}"))).expect("non-empty")
+    }
+
+    #[test]
+    fn duplicate_on_own_constraints_is_already_registered() {
+        for c in [PRINCIPAL_CONSTRAINT, credential::UNIQUE_CONSTRAINT] {
+            assert_eq!(
+                classify(Some("23505"), Some(c)),
+                StoreError::Rejected(Rejection::AlreadyRegistered)
+            );
+        }
+    }
+
+    #[test]
+    fn duplicate_on_contact_and_role_constraints_is_already_registered() {
+        for c in [CONTACT_PK, CONTACT_UNIQUE, ROLE_PK, ATTEMPT_CONSTRAINT] {
+            assert_eq!(
+                classify(Some("23505"), Some(c)),
+                StoreError::Rejected(Rejection::AlreadyRegistered)
+            );
+        }
+    }
+
+    #[test]
+    fn consume_returns_contact_and_never_inserts() {
+        assert!(CONSUME.contains("RETURNING contact"));
+        assert!(!CONSUME.contains("INSERT"));
+        assert!(!INSERT_ATTEMPT.contains("change_records"));
+    }
+
+    #[test]
+    fn other_codes_default_safely() {
+        assert_eq!(classify(Some("23505"), Some("other")), StoreError::Unknown);
+        assert_eq!(classify(Some("23505"), None), StoreError::Unknown);
+        assert_eq!(classify(Some("40001"), None), StoreError::Retryable);
+        assert_eq!(classify(Some("40P01"), None), StoreError::Retryable);
+        assert_eq!(classify(Some("XX000"), None), StoreError::Unknown);
+        assert_eq!(classify(None, None), StoreError::Unknown);
+    }
+
+    #[test]
+    fn rejection_mapping() {
+        assert_eq!(rejection_for(None, 0), Rejection::AlreadyConsumed);
+        assert_eq!(
+            rejection_for(Some((true, 10)), 0),
+            Rejection::AlreadyConsumed
+        );
+        // 未消費で期限内（同時の消費に先を越された）。
+        assert_eq!(
+            rejection_for(Some((false, 10)), 9),
+            Rejection::AlreadyConsumed
+        );
+        assert_eq!(rejection_for(Some((false, 10)), 10), Rejection::Expired);
+        assert_eq!(rejection_for(Some((false, 10)), 11), Rejection::Expired);
+    }
+
+    #[test]
+    fn reinvitation_rejection_mapping() {
+        assert_eq!(reinvitation_rejection(None, 0), Rejection::AlreadyConsumed);
+        // 未消費・未失効・本人が居て期限切れ（ちょうども）だけ `Expired`。
+        assert_eq!(
+            reinvitation_rejection(Some((false, false, 10, true)), 10),
+            Rejection::Expired
+        );
+        for row in [
+            (true, false, 10, true),
+            (false, true, 10, true),
+            (false, false, 10, false),
+            (false, false, 10, true),
+        ] {
+            let now = if row.3 && !row.0 && !row.1 { 9 } else { 11 };
+            assert_eq!(
+                reinvitation_rejection(Some(row), now),
+                Rejection::AlreadyConsumed,
+                "{row:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn attempt_rows_mapping() {
+        assert_eq!(attempt_from_rows(1, 1), Ok(()));
+        assert_eq!(
+            attempt_from_rows(0, 1),
+            Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+        );
+        assert_eq!(attempt_from_rows(1, 2), Err(StoreError::Unknown));
+        assert_eq!(attempt_from_rows(0, 0), Err(StoreError::Unknown));
+        assert_eq!(
+            classify(Some("23505"), Some(ATTEMPT_CONSTRAINT)),
+            StoreError::Rejected(Rejection::AlreadyRegistered)
+        );
+    }
+
+    #[test]
+    fn reinvitation_sql_never_inserts_a_principal() {
+        assert!(!CONSUME_REINVITATION.contains("INSERT"));
+        assert!(CONSUME_REINVITATION.contains("NOT r.revoked"));
+        assert!(!CLASSIFY_REINVITATION.contains("UPDATE"));
+        assert!(!MATCH_ATTEMPT.contains("INSERT"));
+    }
+
+    #[test]
+    fn expect_one_only_accepts_one() {
+        assert_eq!(expect_one(1), Ok(()));
+        assert_eq!(expect_one(0), Err(StoreError::Unknown));
+        assert_eq!(expect_one(2), Err(StoreError::Unknown));
+    }
+
+    #[test]
+    fn kind_names_are_distinct() {
+        let kinds = [
+            ChangeKind::Issuance,
+            ChangeKind::Revocation,
+            ChangeKind::Link,
+            ChangeKind::Unlink,
+            ChangeKind::PrincipalCreation,
+            ChangeKind::FirstPasskeyGrantIssuance,
+            ChangeKind::FirstPasskeyGrantConsumption,
+        ];
+        let mut names: Vec<_> = kinds
+            .iter()
+            .map(|k| kind_name(*k).expect("known"))
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), kinds.len());
+    }
+
+    #[test]
+    fn hash_is_32_bytes_and_input_dependent() {
+        let a = invitation("a");
+        let b = invitation("b");
+        assert_eq!(secret_sha256(&a).len(), 32);
+        assert_eq!(secret_sha256(&a), secret_sha256(&a));
+        assert_ne!(secret_sha256(&a), secret_sha256(&b));
+    }
+}

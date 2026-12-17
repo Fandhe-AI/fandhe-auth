@@ -15,18 +15,29 @@
 //!   〔ES256 既定・RS256 互換〕の型と登録の指定からの選択）・[`ui_safety`]（画面が守る安全条件の型。描画そのものは持たない。LIB-1）。
 //! - [`db_contract`]: 認証 DB の契約 trait の置き場。core の module とする案は 2026-12-01 に利用者から委任を受けた主エージェントの案で、
 //!   決定ではなく spec に記録なし（DPOL-38 は〔提案〕として許す〔検討中〕）。module 名は仮称。
-//! - [`rp_config`]: RP の設定の環境区分の型と、開発の区分の検査（crate 内。`PKEY-17`）。プロファイルの設定値（`PKEY-17`）と、拒否したときに起動しない実行（`PKEY-17`〜`PKEY-19`）は組込み先。
+//! - [`rp_config`]: RP の設定の環境区分の型と、開発の区分の検査・本番の区分の受理の条件（一部。残りは TASK-197 の後続。crate 内。`PKEY-17`）。プロファイルの設定値（`PKEY-17`）と、拒否したときに起動しない実行（`PKEY-17`〜`PKEY-19`）は組込み先。
 //!   不明な値の扱い（設定の文字列の読み込みを組込み先に任せる）は 2026-12-01 の利用者の決定で、spec に記録なし。
 //! - `client_registry`: 登録済みクライアントの登録の項目の型と項目名の一覧。crate 内にとどめる。
 //!
 
 //! ログイン・ログアウトの戻り先 `return_to` の検査は [`return_to`] に置く（置き場は core の module とする案で、2026-12-02 に利用者が選んだ主エージェントの案。決定ではなく spec に記録なし。`D-2026-11-20-3` で未決。CSRF-33〜35）。
 
-//! DPoP proof の検証部（D1〜D9）の枠は `dpop` に置く（置き場と module 名は提案で、人の確認待ち）。
+//! DPoP proof の検証部（D1〜D9・D11〜D14）の枠は `dpop` に置く（置き場と module 名は提案で、人の確認待ち）。
 //! 決まるまで crate の外に出さない（TODO(TASK-777)）。
+//! 監査の種類の列挙と `AuditStore` の上の書き手は `audit_writer` に置く（仮称・crate 内・人の確認待ち。TASK-477 2/8）。
+//! 状態の観測の型と `observe` の trait（`RVPG-62`・`AVLB-39`）は `status_observer` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-786）。
+//! 自社 API Key／PAT の値の形式（接頭辞・乱数部・チェックサムの生成と解析。`AMTH-15`）と、平文を発行の戻り値で 1 回だけ返す形（`AMTH-16`）・保存用の鍵なし SHA-256 のハッシュ（`AMTH-17`）・保存の契約（`AUDB-77`）・ハッシュで引く定数時間の照合（`AMTH-17`・`AMTH-18`）は `api_key` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-766）。
 
 #![forbid(unsafe_code)]
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until placement (LIB-15 / crate-amth) and publicity are decided by a human; plaintext return landed in TASK-766 3/10; hash storage form landed in 4/10; store contract landed in 5/10; memory impl and contract tests landed in 6/10; constant-time verification landed in 7/10"
+    )
+)]
+mod api_key;
 #[cfg_attr(
     not(test),
     expect(
@@ -36,6 +47,14 @@
 )]
 mod approval_confirmation;
 pub mod approval_summary;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until the module name, placement and publicity are decided by a human; no caller flow exists yet; kind-specific constructors land in TASK-477 3/8-5/8"
+    )
+)]
+mod audit_writer;
 pub mod auth_config;
 pub mod auth_event_sink;
 #[cfg_attr(
@@ -71,6 +90,14 @@ pub mod screen_access;
 pub mod secret_provider;
 pub mod security_headers;
 pub mod signing_alg;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until placement and publicity are decided by a human (TASK-786 1/10 section 5); probe skeleton and halt events are in; callers land after placement is decided"
+    )
+)]
+mod status_observer;
 pub mod ui_safety;
 pub mod uniform_failure;
 

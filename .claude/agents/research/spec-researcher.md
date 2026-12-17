@@ -37,7 +37,7 @@ spec を書き換えず、spec に無いことを規約として断定しませ�
 
 ## 遵守する規約
 
-- `../../rules/spec-reference.md` — docs/spec の読み方・ID 規約・ステータスの扱い
+- `../../rules/spec-reference.md` — docs/spec の読み方・ID 規約・ステータスの扱い（詳細の移動先: `docs/rules/spec-reference/structure-and-readings.md`・`docs/rules/spec-reference/ids-and-phase.md`）
 - `../../rules/japanese-style.md` — 日本語の報告
 - `../../rules/security.md` — 秘密値・実機名・ホームのパス・内部アドレスを報告に写さない
 
@@ -72,11 +72,7 @@ git -c submodule.docs/spec.update=checkout submodule update --init docs/spec
 
 新しい `04-behavior/` は、移管・置き換えた ID を、元のファイルでは欠番とし（番号は再利用しない）、移管先を各ファイル末尾の「移管・置き換えた ID」の表に記録している（`D-2026-10-30-1`・`A-2026-10-30-12`・`A-2026-10-30-13`）。
 
-1. ID を引いたら、そのファイル末尾の「移管・置き換えた ID」の表と `docs/spec/migration/library-boundary-map.md` にも同じ ID があるか確かめる
-2. 表にある ID は、報告で「移管」「置き換え（→ `Y`）」と書く。表に無いのに行に移管先を示す注記があれば、行内分割（本体の要求値・契約と、組込み先の実行）として原文で範囲を確かめる
-3. 一部移管（例: `SESS-25`・`ORST` の一部）は、本体に残る範囲と移管の範囲を分けて書く
-4. 移管先（組込み先）の ID の値・本文は写さない。ID だけ返す（他所有者の値は相手の repo・ID で引く。`D-2026-10-15-21`）
-5. 新しいファイル（`library-boundary.md`・`host-ports.md`・`plugin-contract.md`・`identity-link.md`・`auth-methods.md`・`ui-safety.md`）と旧 ID から移した行（`ui-safety.md` の `UISF` は旧 `LGUI`・`DVUI`・`IRUI` の安全条件を移した行）は、旧 ID で問われたら、本体に残る行か移管した行かを元のファイルの記述と末尾の表で確かめ、移管した行なら移管先の新 ID を探す（画面のファイルの `LGUI-14` 等は本体に残る行を含む）
+移管・置き換えた ID の引き方（表との照合・一部移管・移管先の値を写さない・新しいファイルと旧 ID）は `docs/agents/spec-researcher/transfer-id-lookup.md` を読む
 
 ### Step 4: ステータスと確定の範囲を確かめる
 

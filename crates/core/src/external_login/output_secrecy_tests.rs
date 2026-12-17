@@ -13,9 +13,9 @@ use super::secrecy_scan::{
     random_bytes, registry,
 };
 use super::{
-    BeginError, BeginOutcome, BeginRejectReason, BeginRequest, BrowserBinding, CompleteError,
-    ConnectionId, ConnectionLookup, FlowId, FlowPurpose, PluginId, RegisteredConnection,
-    begin_external_login,
+    BeginError, BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding,
+    CompleteError, ConnectionId, ConnectionLookup, FlowId, FlowPurpose, PluginId,
+    RegisteredConnection, begin_external_login,
 };
 use crate::outbound_http::{OutboundError, OutboundMethod, OutboundRequest, OutboundResponse};
 use crate::ports::{Rng, RngError};
@@ -77,8 +77,15 @@ fn begin(req: &BeginRequest, lookup: &Lookup, rng: &dyn Rng) -> Result<BeginOutc
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
         FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(1_000),
-        rng,
-        &super::binding_tests::MapPort::new(),
+        BeginPorts {
+            rng,
+
+            binding: &super::binding_tests::MapPort::new(),
+
+            digest: &super::pkce_tests::NullDigest,
+            verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            nonce: &super::nonce_tests::MapNoncePort::new(),
+        },
     )
 }
 
@@ -120,8 +127,15 @@ fn begin_rejections(reg: &Registry) -> Vec<BeginError> {
             &super::plugin_check_tests::registry_of(&[]),
             FlowId::new("flow-1").unwrap(),
             super::flow_ttl_tests::expiry_at(1_000),
-            &RandRng,
-            &super::binding_tests::MapPort::new(),
+            BeginPorts {
+                rng: &RandRng,
+
+                binding: &super::binding_tests::MapPort::new(),
+
+                digest: &super::pkce_tests::NullDigest,
+                verifier_cipher: &super::pkce_tests::MapCipher::new(),
+                nonce: &super::nonce_tests::MapNoncePort::new(),
+            },
         ),
     ]
     .into_iter()
@@ -215,10 +229,16 @@ fn plg_32_plg_38_begin_rejections_are_uniform_and_clean() {
             BeginRejectReason::RandomUnavailable => seen[3] = true,
             BeginRejectReason::PluginNotRegistered => seen[4] = true,
             // 結び付け・保存の拒否はこの試験の経路では出ない（binding_tests.rs・flow_store_tests.rs が確かめる）。
+            // NonceProtectUnavailable は nonce_tests.rs が確かめる。
+            // MethodNotSupported も出ない。SAML の記述子は今は登録できない（D-2026-12-02-4）ので、
+            // 開始の入口ではこの拒否に届かない。
             BeginRejectReason::BindingMissing
             | BeginRejectReason::BindingUnavailable
+            | BeginRejectReason::MethodNotSupported
+            | BeginRejectReason::VerifierSealUnavailable
+            | BeginRejectReason::NonceProtectUnavailable
             | BeginRejectReason::StateStoreUnavailable => {
-                panic!("unexpected binding or store rejection")
+                panic!("unexpected binding, method or store rejection")
             }
         }
     }
@@ -333,4 +353,42 @@ fn registry_values_are_fresh_per_call() {
     assert!(hex(&[1, 2], false) == "0102");
 }
 
-// TODO(TASK-724): AuthEvent に種別を足したら、この登録簿の走査を各種別に掛ける（HOST-10・HOST-13）。
+// HOST-13: 外部ログインの種別の表示に登録簿の値が出ない。欄が無いので列挙子名だけの確認で、AAUD-30 を満たしたことではない。
+#[test]
+fn host_13_external_login_event_kinds_do_not_print_secrets() {
+    use crate::auth_event_sink::AuthEvent as E;
+    let reg = registry();
+    let mut outs = Vec::new();
+    outs.extend(dumps(&E::ExternalLoginStarted {}));
+    outs.extend(dumps(&E::ExternalLoginBeginRejected {}));
+    outs.extend(dumps(&E::ExternalLoginSucceeded {}));
+    outs.extend(dumps(&E::ExternalLoginCompletionRejected {}));
+    assert_clean("external-login-events", &outs, &reg);
+}
+
+// HOST-13: 連結・解除の拒否の種別も列挙子名だけの確認で、AAUD-30 を満たしたことではない。
+#[test]
+fn host_13_identity_link_event_kinds_do_not_print_secrets() {
+    use crate::auth_event_sink::AuthEvent as E;
+    let reg = registry();
+    let mut outs = Vec::new();
+    outs.extend(dumps(&E::ExternalIdentityLinkRejected {}));
+    outs.extend(dumps(&E::ExternalIdentityUnlinkRejected {}));
+    assert_clean("identity-link-events", &outs, &reg);
+}
+
+// HOST-13・AMTH-22: 方式の追加の種別も列挙子名だけの確認で、AAUD-30・AMTH-22 の走査を満たしたことではない。
+// 登録簿は外部ログインの値で、方式の秘密（TOTP の秘密・コード・API Key の値とハッシュ）の各形の走査は TASK-768。
+#[test]
+fn host_13_auth_method_event_kinds_do_not_print_secrets() {
+    use crate::auth_event_sink::AuthEvent as E;
+    let reg = registry();
+    let mut outs = Vec::new();
+    outs.extend(dumps(&E::ApiKeyRejected {}));
+    outs.extend(dumps(&E::TotpRejected {}));
+    outs.extend(dumps(&E::DeliveredCodeSendRequested {}));
+    outs.extend(dumps(&E::DeliveredCodeRejected {}));
+    assert_clean("auth-method-events", &outs, &reg);
+}
+
+// TODO(TASK-752): 欄が入ったら、欄の値ごとの走査と値・長さへの非依存（assert_value_independent）に広げる。

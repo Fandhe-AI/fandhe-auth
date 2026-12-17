@@ -1,14 +1,39 @@
 //! DPoP 試験の共有の補助（base64url の符号化・JWT と proof の組み立て）。生成は決定的で、依存を足さない。
 
+use std::collections::HashSet;
+use std::future::Future;
+use std::pin::pin;
+use std::sync::Mutex;
+use std::task::{Context, Waker};
+
 use super::DpopError;
 use super::compact::check_compact_jwt;
 use super::d6_tests::{jwk_with, q};
+use super::iat::IatWindow;
+use super::limits::{
+    DpopLimits, INITIAL_IAT_FUTURE_SECS, INITIAL_IAT_PAST_SECS, INITIAL_MAX_JTI_LEN,
+    INITIAL_MAX_PROOF_LEN,
+};
+use super::replay::{RecordOutcome, ReplayKey, ReplayStore, ReplayStoreError};
 use super::signature::{
     Es256VerifyPort, SignatureRejected, SignedProof, UNCOMPRESSED_POINT_LEN, verify_proof_signature,
 };
+use super::thumbprint::Sha256Port;
 
-pub(super) const MAX: usize = 4096;
-pub(super) const MAX_JTI: usize = 128;
+// 試験の値は `limits` に宣言した初期値から取る（AGCR-26。本番の定数ではない）。
+pub(super) const MAX: usize = INITIAL_MAX_PROOF_LEN;
+pub(super) const MAX_JTI: usize = INITIAL_MAX_JTI_LEN;
+pub(super) const WP: u32 = INITIAL_IAT_PAST_SECS;
+pub(super) const WF: u32 = INITIAL_IAT_FUTURE_SECS;
+
+pub(super) const fn window() -> IatWindow {
+    IatWindow::new(WP, WF)
+}
+
+/// 宣言した初期値の組（`DpopLimits::initial`。保持は窓の受理幅ちょうど）。
+pub(super) fn limits() -> DpopLimits {
+    DpopLimits::initial()
+}
 
 pub(super) const ALPHABET: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -176,4 +201,53 @@ pub(super) fn run_d7(p: &Proof) -> Result<SignedProof, DpopError> {
 
 pub(super) fn signed(p: &Proof) -> SignedProof {
     run_d7(p).expect("D7")
+}
+
+/// SHA-256 の代わりの試験用の口。受けた入力を記録する（暗号ではない）。
+pub(super) struct Recording(pub(super) Mutex<Vec<Vec<u8>>>);
+
+impl Sha256Port for Recording {
+    fn digest(&self, input: &[u8]) -> [u8; 32] {
+        let mut seen = self.0.lock().unwrap();
+        seen.push(input.to_vec());
+        let mut out = [0u8; 32];
+        for (i, b) in input.iter().enumerate() {
+            out[i % 32] ^= b ^ (i as u8);
+        }
+        out[31] ^= input.len() as u8;
+        out
+    }
+}
+
+pub(super) fn rec() -> Recording {
+    Recording(Mutex::new(vec![]))
+}
+
+pub(super) fn run<T>(f: impl Future<Output = T>) -> T {
+    let mut f = pin!(f);
+    let mut cx = Context::from_waker(Waker::noop());
+    loop {
+        if let std::task::Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+            return v;
+        }
+    }
+}
+
+/// 形の確認用の代替の口で、AUDB-71 の契約テストの代わりではない（AUDB-6）。
+#[derive(Default)]
+pub(super) struct MemStore(Mutex<HashSet<([u8; 32], [u8; 32])>>);
+
+impl ReplayStore for MemStore {
+    async fn record_once(
+        &self,
+        key: &ReplayKey,
+        _now_ms: i64,
+    ) -> Result<RecordOutcome, ReplayStoreError> {
+        let k = (*key.thumbprint_bytes(), *key.jti_sha256());
+        Ok(if self.0.lock().unwrap().insert(k) {
+            RecordOutcome::Recorded
+        } else {
+            RecordOutcome::AlreadyUsed
+        })
+    }
 }

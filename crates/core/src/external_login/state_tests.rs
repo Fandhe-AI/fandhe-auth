@@ -3,8 +3,8 @@
 //! 代替の `Rng` は試験ファイルの中だけに置く（DPOL-28〜32）。
 
 use super::{
-    BeginRejectReason, BeginRequest, BrowserBinding, ConnectionId, ConnectionLookup, FlowId,
-    FlowPurpose, PluginId, RegisteredConnection, STATE_ENTROPY_BYTES, begin_external_login,
+    BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding, ConnectionId, ConnectionLookup,
+    FlowId, FlowPurpose, PluginId, RegisteredConnection, STATE_ENTROPY_BYTES, begin_external_login,
     generate_state,
 };
 use crate::ports::{Rng, RngError};
@@ -85,8 +85,15 @@ fn begin(id: &str, rng: &dyn Rng) -> Result<super::BeginOutcome, super::BeginErr
         &super::plugin_check_tests::registry_of(&["plugin-a"]),
         FlowId::new("flow-1").unwrap(),
         super::flow_ttl_tests::expiry_at(1),
-        rng,
-        &super::binding_tests::MapPort::new(),
+        BeginPorts {
+            rng,
+
+            binding: &super::binding_tests::MapPort::new(),
+
+            digest: &super::pkce_tests::NullDigest,
+            verifier_cipher: &super::pkce_tests::MapCipher::new(),
+            nonce: &super::nonce_tests::MapNoncePort::new(),
+        },
     )
 }
 

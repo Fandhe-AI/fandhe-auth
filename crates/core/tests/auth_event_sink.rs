@@ -53,3 +53,26 @@ fn attempt_future_is_send<T: AuthEventSink>(t: &T, ev: AuthEvent) {
 fn record_attempt_usable_from_outside() {
     let _ = attempt_future_is_send::<NullSink>;
 }
+
+fn classify(ev: &AuthEvent) -> u8 {
+    // 外の crate では `{ .. }` と `_` で読む（HOST-13）。
+    match ev {
+        AuthEvent::Rejected { .. } => 0,
+        AuthEvent::ExternalLoginStarted { .. }
+        | AuthEvent::ExternalLoginBeginRejected { .. }
+        | AuthEvent::ExternalLoginSucceeded { .. }
+        | AuthEvent::ExternalLoginCompletionRejected { .. } => 2,
+        AuthEvent::ExternalIdentityLinkRejected { .. }
+        | AuthEvent::ExternalIdentityUnlinkRejected { .. } => 3,
+        AuthEvent::ApiKeyRejected { .. }
+        | AuthEvent::TotpRejected { .. }
+        | AuthEvent::DeliveredCodeSendRequested { .. }
+        | AuthEvent::DeliveredCodeRejected { .. } => 4,
+        _ => 1,
+    }
+}
+
+#[test]
+fn auth_event_matchable_from_outside() {
+    let _ = classify;
+}

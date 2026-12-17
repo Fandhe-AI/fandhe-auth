@@ -27,10 +27,10 @@ description: >
 | 対象 | subagent_type | model | 適用ルール |
 | --- | --- | --- | --- |
 | 段階 1: `crates/core`・`secret`・`client`・`plugin-oidc`（外部ログイン Plugin の OIDC 共通部品。`D-2026-11-20-2`）。位置が未定の `webauthn`・`provider`・`keys`・`types`（2026-12-03 の線引きで予定の Provider・passkey・方式の任意の別 crate は、名前と `LIB-15` の判定の記録の後に足すまで今の置き場〔core 等〕で扱うので、同じ担当。`./library-boundary.md`）。試験専用の `rp-stub`・`console-stub`・`it-harness`・`e2e-harness`・`load-harness`・`trial-deps`・`minimal-host` | `core-builder` | sonnet | `./coding-rust.md`・`./library-boundary.md`・`./secret-values.md`・`./security.md` |
-| 段階 1: `crates/db-tests`。位置が未定の `db-contract`（契約 trait。`-core` の中なら `core-builder` と調整） | `db-builder` | sonnet | `./db-layer.md`・`./coding-rust.md`・`./secret-values.md` |
+| 段階 1: `crates/db-tests`、試験専用の `crates/adapter-pg`（仮称。TASK-587・#714）。位置が未定の `db-contract`（契約 trait。`-core` の中なら `core-builder` と調整） | `db-builder` | sonnet | `./db-layer.md`・`./coding-rust.md`・`./secret-values.md` |
 | 段階 2: `crates/backend`（任意の接続部品。`LIB-15` の判定の記録まで `interim` に中身を入れない＝委譲しない。下記） | `backend-builder` | sonnet | `./coding-rust.md`・`./library-boundary.md`・`./security.md`・`./secret-values.md` |
 | 段階 2: `crates/frontend`・`webauthn-wasm`（任意の部品） | `frontend-builder` | sonnet | `./coding-rust.md`・`./library-boundary.md`・`./security.md` |
-| ルート `Cargo.toml`・`deny.toml`・`.cargo/`・`scripts/`・`Makefile`・`.github/`・`lefthook.yml` | `infra-builder` | sonnet | `./dependency-policy.md`・`./rust-build-profile.md`・`./makefile.md`・`./git-hooks.md`・`./github-actions.md` |
+| ルート `Cargo.toml`・`deny.toml`・`.cargo/`・`scripts/`・`Makefile`・`.github/`・`lefthook.yml` | `infra-builder` | sonnet | `./dependency-policy.md`・`./rust-build-profile.md`・`./makefile.md`・`./git-hooks.md`・`./git-hooks-scripts.md`・`./github-actions.md` |
 | 試験（`#[cfg(test)]`・`crates/*/tests/`・`crates/db-tests` の試験ケース・property test・fuzz） | `test-writer` | sonnet | `./coding-rust.md`・`./db-layer.md`・`./verification.md` |
 | `.claude/agents/` | `agent-author` | sonnet | `./dotclaude-via-temp.md` |
 | `.claude/rules/` | `rules-author` | sonnet | `./dotclaude-via-temp.md` |

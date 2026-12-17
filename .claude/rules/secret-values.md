@@ -26,27 +26,7 @@ description: >
   専用の秘密値の型でなければ CI を失敗させる（SECR-21。検討中。道具は `syn` を使う自前の検査〔`D-2026-11-20-10`。置き場は未定〕）。走査は人のコードレビューの確認項目で補う（SECR-21）。
 - 型を足す変更で、一覧と試験の片方だけを更新したものも CI を失敗させる（SECR-32。検討中）。
 - 一覧の暫定の記録（一覧の置き場と形は未定で、TASK-512 で作る。作るまでは型を足す変更がここへ 1 行足す）:
-  - `fandhe-auth-e2e-harness` の `SessionId`（`crates/e2e-harness/src/webdriver.rs`。非公開。`SecretString` を持つ）と、それを持つ `WebDriverSession`（SECR-10・SECR-29。試験専用の入れ物）
-  - `fandhe-auth-e2e-harness` の `LoginTarget`（`crates/e2e-harness/src/conformance_login.rs`。公開。POST の欄の値を `SecretString` で持ち、`expose` は送信の直前だけ。`Debug` は固定の文字列で、試験で値が出ないことを確かめる。SECR-10・SECR-29・SECR-30。試験専用の入れ物）
-  - `fandhe-auth-e2e-harness` の `CurrentUrl`（`crates/e2e-harness/src/webdriver.rs`。公開。認可コードを含みうる URL を `SecretString` で持つ。値は crate 内の `as_str` だけで借りる。SECR-10・SECR-29・SECR-30。試験専用の入れ物。`Debug` は固定の文字列で、試験で値が出ないことを確かめる）
-  - `crates/core/src/invitation/tests/redeem_tests.rs` の `FakeLookup`（crate 内の試験 module の非公開の型。`SecretString` を `seed`・`received` に持つ。SECR-10・SECR-29・SECR-32。試験専用の入れ物。`Debug` は固定の文字列の手書きで、試験で値が出ないことを確かめる〔SECR-13・SECR-30〕）
-  - `fandhe-auth-core` の `ClientRegistration`（`crates/core/src/client_registry.rs`。crate 内。`client_secret_hash` に `SecretString` を持つ。SECR-10・SECR-29）
-  - `fandhe-auth-core` の `OutboundRequest`・`OutboundResponse`（`crates/core/src/outbound_http.rs`。ヘッダの値と本文に `SecretString` を持つ。SECR-10・SECR-29）
-  - `fandhe-auth-core` の `BrowserBinding`（`crates/core/src/external_login.rs`。`SecretString` を持つ）と、それを持つ `BeginRequest`（SECR-10・SECR-29）
-  - `fandhe-auth-core` の `IssuedBrowserBinding`・`BindingDigest`（`crates/core/src/external_login/binding.rs`。crate 内。`SecretString` を持つ。結び付けの値の発行と比較用の保存形。`BindingDigest` は `FlowState`・`BeginOutcome` が持つ。SECR-10・SECR-29）
-  - `crates/core/src/external_login/binding_tests.rs` の `MapPort`（`SecretString` で提示された値を保持する試験専用の代替の口。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）
-  - `fandhe-auth-core` の `StateToken`（`crates/core/src/external_login.rs`。`SecretString` を持つ。外部ログインの `state`。PLG-5・HOST-4）と、それを持つ `BeginOutcome`（SECR-10・SECR-29）
-  - `fandhe-auth-core` の `StateKey`（`crates/core/src/external_login/flow_store.rs`。crate 内。`SecretString` を持つ。進行中の状態の保存の鍵。`Debug` は固定の文字列。SECR-10・SECR-29・SECR-34）と、`FlowState` を運ぶ `ConsumeOutcome`（同ファイル。`Debug` は固定の文字列。SECR-10・SECR-29）
-  - `crates/core/src/external_login/memory_flow_store.rs` の `MemoryFlowStateStore`（`FlowState` と `StateKey` を持つ試験専用の保存先。`Debug` は実装しない。`#[cfg(test)]`。SECR-10・SECR-29・SECR-32）
-  - `crates/core/src/external_login/memory_flow_store.rs` の `Entry`（`FlowState` を持つ試験専用の行。非公開で `Debug` は実装しない。`MemoryFlowStateStore` の内側。SECR-10・SECR-29・SECR-32）
-  - `crates/core/src/external_login/flow_store_tests.rs` の `KeyMap`（`SecretString` で提示された `state` を保持する試験専用の代替の口。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）と `IgnoresExpiry`（`FlowState` を持つ試験専用の保存先。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）
-  - `crates/core/src/external_login/flow_state_tests.rs` の `Holder`（`BrowserBinding` 経由で秘密値を持つ試験専用の入れ物。関数内の非公開の型。SECR-10・SECR-29・SECR-32）
-  - `fandhe-auth-core` の `ConnectionSecrets`（`crates/core/src/secret_provider.rs`。`SecretString` を持つ。SECR-10・SECR-29）
-  - `fandhe-auth-core` の `Swapped<T>`（`crates/core/src/external_login/secrecy_mutation_tests.rs`。試験 module の非公開の型。実行時に作るダミー値だけを入れ、`SecretString` の版は 0 件、生の型の版は走査の陽性対照。SECR-10・SECR-29・SECR-32。試験専用の入れ物）
-  - `crates/core/src/secret_provider.rs` の試験内の `Holder`（`ConnectionSecrets` 経由で秘密値を持つ試験専用の入れ物。関数内の非公開の型。SECR-10・SECR-29・SECR-32）
-  - `crates/core/src/secret_provider.rs` の試験内の `Two`（`SecretString` を 2 つ持つ試験用プロバイダー。試験 module 内の非公開の型。SECR-10・SECR-29・SECR-32）
-  - `crates/core/tests/plugin_stateless.rs` の `Flow`・`FakeIdp`（`Flow` は `SecretString` を 3 つ持ち、`FakeIdp` は `Flow` を持つ試験専用の入れ物。試験ファイル内の非公開の型。`Debug` は実装しない。SECR-10・SECR-29・SECR-32）
-  - `crates/secret/src/lib.rs` の試験内の `Holder`・`Wrapped`・`Nested`（`SecretString` を包む試験専用の入れ物。試験 module 内の非公開の型。SECR-10・SECR-29・SECR-32）
+  - 各型の行は `docs/rules/secret-values/type-list.md` に置く。型を足す変更はそこへ 1 行足す
 - 例外: 試し実装の crate（`fandhe-auth-trial-deps`。試験専用で消す前提）の中の次の型は、その crate を消すまで一覧（SECR-10・SECR-29）の対象外
   （SECR-29 の 2026-11-20 追記・`D-2026-11-20-14` の (4)(e)）。対象の型の範囲は (4)(e) を超えず、他の crate の型には広げない。どれも秘密値の型を包まない間に限る。
   - `crates/trial-deps/tests/prop_debug.rs` の `Input`: `Debug` が固定の文字列を返す間（手書きの実装）
@@ -107,6 +87,26 @@ description: >
 - 新しい出力先を足したら走査の対象に加える。
 - Git・サンプル・試験の記録・フィクスチャへの混入防止は `./security.md`（05-tasks.md の方針）に従う。試験は実行時に
   生成した値を使い、コミットしない。
+
+2026-12-14 の追記（利用者の決定。会話での回答「例外を承認する」。この決定はspec の `D-2026-12-14-1`（Fandhe-AI/fandhe-auth-spec #171。2026-12-14 の利用者の回答の記録）の (3)(a) に記録された。上の文は記録した時点のもので、書き換えない）:
+RFC 9449 の既知解の試験（PR #6737、TASK-428）の試験ファイルに、RFC 9449 の図 13 に載る公開の例の値（アクセストークンの例・jkt・証明の JWT）を置くことを、
+上の「試験は実行時に生成した値を使う」の例外として認める。本物の資格情報ではない。値はここに書かず、RFC と図の番号で引く。
+
+- 理由: 署名した DPoP 証明の `ath` がこの値に結び付いているため、実行時に生成すると既知解の試験として成り立たない。
+- 範囲: RFC 9449 の図 13 の公開の例の値を、TASK-428 の既知解の試験に置く場合に限る（ほかの RFC の例は、利用者が改めて決めるまで含まない）。本番のコード・ほかの試験の値には広げず、実行時生成の要求は変えない。
+- 人が確認したという記録ではなく、利用者の決定の記録である。
+- 期限と見直しの契機: 期限は置かず、この既知解の試験が存在する間の恒久の例外とする。RFC 9449 の改訂で図 13 が変わるとき、TASK-428 の試験を変えるとき、ほかの RFC の例の値を足すときは、改めて利用者に伺う（足すのは利用者の決定の後）。
+
+2026-12-14 の追記（2 回目。利用者の決定。spec の `D-2026-12-14-1`（Fandhe-AI/fandhe-auth-spec #171。2026-12-14 の利用者の回答の記録）の (3)(b) に記録された。上の文は記録した時点のもので、書き換えない）:
+上の例外の範囲を、RFC 9449 の図 2 の公開の例の値（DPoP 証明）にも広げる。利用者が選んだ選択肢の説明文は「例外の範囲は、この試験ファイルの RFC の値に限ります」で、
+図 2 の値も同じ試験ファイル（TASK-428 の既知解の試験）に置く RFC 9449 の公開の例である。上の範囲を図 13 に絞ったのは記録者の判断で、利用者の決定ではなかった。
+値はここに書かず、RFC と図の番号で引く。
+
+- 理由: 図 2 の DPoP 証明は署名済みの公開の例で、RFC の値と一致するかを見る既知解の試験にするには固定値で置くしかない（実行時に生成すると既知解にならない。図 13 と同じ理由）。本物の資格情報ではない。
+- 1 回目との関係: 1 回目の範囲の差し替えではなく追記で、図 13 の範囲は変わらない。1 回目の「ほかの RFC の例は含まない」は変えない（図 2 は同じ RFC 9449 の例）。利用者の承認の所在は、spec の `D-2026-12-14-1` の (3)(a)（2026-12-14 に選ばれた選択肢「例外を承認する」の説明文）。
+- 範囲: RFC 9449 の図 2 と図 13 の公開の例の値を、TASK-428 の既知解の試験に置く場合に限る。ほかの RFC・ほかの試験ファイル・本番のコードには広げず、実行時生成の要求は変えない。
+- 利用者の決定: 根拠は `D-2026-12-14-1` の (3)(a)(b)（範囲は同決定の (4)(a)）。2026-12-14 に、図 2 の値を含めるかを伺い、利用者が「含める」と答えた（人が確認したという記録ではなく、利用者の決定の記録である）。
+- 期限: 日付の期限は置かない。利用者は図 2・図 13 の例外に日付の期限を指定しておらず（`D-2026-12-14-1` の (3)(a)(b)）、記録者もそれを足さない（足せば利用者の決定を作ることになる）。例外は TASK-428 の既知解の試験ファイルの RFC 9449 の値に限るので、その試験ファイルが無くなれば例外も働かない（対象の範囲が期限の代わり）。見直しの契機は上の 1 回目と同じ（図 2・図 13 が RFC の改訂で変わるとき、TASK-428 の試験を変えるとき、ほかの RFC の例の値を足すときは、改めて利用者に伺う）。日付の期限を置くかは、利用者が望んだときに決める。
 
 ## 関連 rule
 

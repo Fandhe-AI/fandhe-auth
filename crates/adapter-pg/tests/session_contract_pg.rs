@@ -1,0 +1,313 @@
+//! 失効と延長の競合の契約ケースを PostgreSQL 参照実装に流す（TASK-598 3/4。ADB-12・AUDB-21）。Docker が要るので `#[ignore]`。
+//! 参照実装での合格で、組込み先の実装の合格・`AUDB-21` の確定の範囲の拡大に数えない（ACPT-7）。
+//! 契約ケースは戻り値だけを見る。行数の確認はここだけが持つ。
+
+use fandhe_auth_adapter_pg::{
+    PgRevocationStore, PgSessionStore, install_revocation_schema, install_session_schema,
+};
+use fandhe_auth_core::db_contract::{
+    Recorded, Rejection, SessionId, SessionOriginRevocation, SessionRevocation, SessionStore,
+    StoreError,
+};
+use fandhe_auth_db_tests::contract::{
+    self,
+    session::{SessionExpirySeed, SessionPausedTouch, SessionPresentedSeed, TouchPause},
+};
+use fandhe_auth_db_tests::runner::run_cases;
+use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
+use sqlx::PgPool;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
+use std::future::Future;
+
+/// 孤児規則のための包み。準備と延長・失効は参照実装へ委譲する。
+/// 止められる延長は「判定の SELECT、合図、参照実装と同じ条件付き UPDATE」を別々の文で行う（トランザクションで包まない）。
+struct Store {
+    inner: PgSessionStore,
+    pool: PgPool,
+}
+
+impl Store {
+    fn new(pool: &PgPool) -> Self {
+        Self {
+            inner: PgSessionStore::new(pool.clone()),
+            pool: pool.clone(),
+        }
+    }
+}
+
+const LIVE: &str = "SELECT 1 FROM auth_sessions \
+    WHERE session_id_sha256 = $1 AND revoked_at_ms IS NULL AND $2 < expires_at_ms";
+
+impl SessionExpirySeed for Store {
+    fn seed_session_with_expiry(
+        &self,
+        id: &SessionId,
+        created_at_ms: i64,
+        auth_time_ms: i64,
+        expires_at_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let inner = &self.inner;
+        let (id, c, a, e) = (id.clone(), created_at_ms, auth_time_ms, expires_at_ms);
+        async move { inner.seed_session(&id, c, a, e).await }
+    }
+}
+
+impl SessionPresentedSeed for Store {
+    fn seed_presented_session(
+        &self,
+        presented: &fandhe_auth_core::db_contract::PresentedSession,
+        principal: &fandhe_auth_core::db_contract::PrincipalId,
+        created_at_ms: i64,
+        auth_time_ms: i64,
+        expires_at_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let id = self.inner.session_id_for_presented(presented);
+        let principal = principal.clone();
+        let inner = &self.inner;
+        let owners = PgRevocationStore::new(self.pool.clone());
+        async move {
+            inner
+                .seed_session(&id, created_at_ms, auth_time_ms, expires_at_ms)
+                .await?;
+            owners.seed_principal(&principal).await?;
+            owners.seed_session_principal(&id, &principal).await
+        }
+    }
+}
+
+impl SessionStore for Store {
+    fn authenticate_session(
+        &self,
+        presented: &fandhe_auth_core::db_contract::PresentedSession,
+        now_ms: i64,
+    ) -> impl std::future::Future<
+        Output = Result<
+            Option<fandhe_auth_core::db_contract::AuthenticatedSession>,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        self.inner.authenticate_session(presented, now_ms)
+    }
+    fn list_principal_sessions(
+        &self,
+        _: &fandhe_auth_core::db_contract::PrincipalId,
+        _: Option<&fandhe_auth_core::db_contract::SessionId>,
+        _: i64,
+    ) -> impl std::future::Future<
+        Output = Result<
+            Vec<fandhe_auth_core::db_contract::PrincipalSessionSummary>,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
+    fn touch_session(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.touch_session(id, now_ms)
+    }
+
+    fn revoke_session(
+        &self,
+        revocation: Recorded<SessionRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.revoke_session(revocation)
+    }
+
+    fn revoke_sessions_by_connection(
+        &self,
+        revocation: Recorded<SessionOriginRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.revoke_sessions_by_connection(revocation)
+    }
+
+    fn record_session_reauthentication(
+        &self,
+        reauthentication: Recorded<fandhe_auth_core::db_contract::SessionReauthentication>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.record_session_reauthentication(reauthentication)
+    }
+
+    fn session_authentication(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+    ) -> impl Future<
+        Output = Result<Option<fandhe_auth_core::db_contract::SessionAuthentication>, StoreError>,
+    > + Send {
+        self.inner.session_authentication(id, now_ms)
+    }
+
+    fn assign_session_scope(
+        &self,
+        assignment: Recorded<fandhe_auth_core::db_contract::SessionScopeAssignment>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.assign_session_scope(assignment)
+    }
+}
+
+impl SessionPausedTouch for Store {
+    fn touch_session_paused(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+        pause: &TouchPause,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        // SECR-23: 平文は DB へ送らず、SHA-256 だけを送る。
+        let hash = ring::digest::digest(&ring::digest::SHA256, id.expose().as_bytes())
+            .as_ref()
+            .to_vec();
+        let id = id.clone();
+        async move {
+            let live = sqlx::query(LIVE)
+                .bind(&hash)
+                .bind(now_ms)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|_| StoreError::Unknown)?
+                .is_some();
+            pause.arrive();
+            pause.released().await;
+            if !live {
+                return Err(StoreError::Rejected(Rejection::Expired));
+            }
+            self.inner.touch_session(&id, now_ms).await
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn revocation_wins_over_touch() {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    // 延長 8 本と失効 1 本が複数の接続から同時に出るよう、接続数に余裕を持たせる。
+    let pool = PgPoolOptions::new()
+        .max_connections(16)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_session_schema(&pool).await.expect("schema");
+
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::session::revocation_race_cases(),
+    )
+    .await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (3, 0));
+
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_sessions")
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(total, 300);
+    let live: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM auth_sessions WHERE revoked_at_ms IS NULL")
+            .fetch_one(&pool)
+            .await
+            .expect("live count");
+    assert_eq!(live, 0);
+    let records: i64 = sqlx::query_scalar("SELECT count(*) FROM session_change_records")
+        .fetch_one(&pool)
+        .await
+        .expect("records");
+    assert_eq!(records, 300);
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 再認証・スコープの契約ケース（AUDB-49）を流す。参照実装での合格で、組込み先の合格に数えない（ACPT-7）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn reauthentication_cases_pass_on_reference_impl() {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
+        .max_connections(64)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_session_schema(&pool).await.expect("schema");
+
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::session::reauthentication_cases(),
+    )
+    .await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (4, 0));
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 失効したセッションの値の認証の契約ケース（AUDB-59・AUDB-21。TASK-625 4/6）を流す。
+/// 参照実装での合格で、組込み先の合格・AUDB-59 の確定に数えない（ACPT-7）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn revoked_authentication_cases_pass_on_reference_impl() {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
+        .max_connections(16)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_session_schema(&pool).await.expect("schema");
+    install_revocation_schema(&pool).await.expect("schema");
+
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::session::revoked_authentication_cases(),
+    )
+    .await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (3, 0));
+
+    // 失効の後に未失効で残るのは、[2] の未失効の 1 件と期限の境界の 1 件だけ（試行ごと。[0]・[1] は 0 件）。
+    let live: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM auth_sessions WHERE revoked_at_ms IS NULL")
+            .fetch_one(&pool)
+            .await
+            .expect("live count");
+    assert_eq!(live, 200);
+
+    pool.close().await;
+    running.stop().expect("stops");
+}

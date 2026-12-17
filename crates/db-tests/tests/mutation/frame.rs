@@ -1,0 +1,153 @@
+//! 壊した実装を差し込む枠（AUDB-2・AUDB-4・AUDB-6・LIB-13・DPOL-31）。
+//!
+//! 正しい実装（対照）と壊した実装に同じ契約テストを流し、壊した側で狙いのケースが不合格になれば検知とする。
+//! 領域ごとの壊した実装は各領域の TASK が足し、全数の検知は TASK-627 で確かめる。
+//! 不合格の理由にはケースの id と固定の文言だけを入れる（SECR-23〜27）。
+
+use fandhe_auth_db_tests::runner::{Case, Report, run_cases};
+
+/// 壊し方の形（AUDB-2）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    /// 1 つの操作（消費・put）を「読んでから無条件に書く」2 操作に分ける。
+    SplitReadThenWrite,
+    /// ミリ秒の時刻の書き込みを秒に丸める（AUDB-36。変異 M21-2）。
+    RoundsMillisToSeconds,
+    /// 延長を「行を読み、期限を延ばした行全体を書き戻す」形にする（AUDB-21・AUDB-3）。
+    RewritesWholeRow,
+    /// 複数の文を別々の自動 commit にする。
+    SeparateAutocommit,
+    /// 遷移の条件付き更新から前の状態の条件を外す（AUDB-13）。
+    DropsStateCondition,
+    /// 照合の後の消費の更新から未消費の条件を外す（AUDB-12。認可コードの交換の文の M3-1・AUDB-10 にも使う）。
+    DropsUnconsumedCondition,
+    /// 期限の比較をちょうどでも有効（`<=`）にする（AUDB-9・AUDB-16）。
+    InclusiveExpiry,
+    /// 退役を行の物理削除にする（AUDB-24）。
+    DeletesRetiredRow,
+    /// 方式ごとの有効な鍵の部分一意索引を外す（AUDB-24）。
+    DropsActiveIndex,
+    /// 取り出しから行ロックと貸出を外し、未完了の先頭を読むだけにする（AUDB-22）。
+    DropsLease,
+    /// 貸出の期限が切れた行を再び取り出さない（AUDB-22）。
+    SkipsExpiredReclaim,
+    /// 要求 ID の一意制約と再試行の前の照会を外し、切断の後に同じ発行を再実行する（AUDB-28）。
+    DropsRequestIdUniqueness,
+    /// 接続の無効化でセッションは失効させ、系譜の資格情報を失効させない（AUDB-78。変異 A-C1）。
+    SkipsLineageRevocation,
+    /// `put` が保存のときに 1 項目を固定の値へ置き換えて落とす（AUDB-83）。
+    DropsField,
+    /// `list` が保存済みの登録の一部を返さない（AUDB-83）。
+    DropsListedEntries,
+    /// 再提示を拒否するが、最初の交換の発行物を失効させない（AUDB-10）。
+    SkipsReplayRevocation,
+    /// セッションの有効性の確認を交換の文から外し、前の別の読みにする（AUDB-11）。
+    SeparateSessionRead,
+    /// 署名カウンタの更新が WebAuthn の state を消費済みにする（AUDB-9・AUDB-45）。
+    TouchesWebauthnState,
+    /// 失敗の監査を業務の単位に相乗りさせ、業務の巻き戻しで一緒に消える形にする（AUDB-26。変異 M23-1）。
+    AuditJoinsBusinessUnit,
+    /// 一度だけの消費の条件を外し、プロセスの中のロックだけで守る（AUDB-15。変異 M7-1）。
+    ProcessLocalLockOnly,
+    /// 期限の比較で、渡した時刻の代わりに保存側の現在時刻を使う（AUDB-16。変異 M8-1）。
+    UsesStoreClock,
+}
+
+/// 壊した実装の記述。`targets` はこの変異を捕まえるべきケースの id（AUDB-4）。
+#[derive(Debug, Clone, Copy)]
+pub struct Mutant {
+    pub id: &'static str,
+    pub shape: Shape,
+    pub targets: &'static [&'static str],
+}
+
+/// 検知の判定。合格を表す bool は置かない（AUDB-6）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Detection {
+    /// 対照は全て合格し、狙いのケースのどれかが不合格になった。
+    Detected { failed: Vec<&'static str> },
+    /// 狙いのケースが全て合格した。ほかのケースだけが落ちた場合も含む。
+    Undetected { failed: Vec<&'static str> },
+    /// 流した件数が 0。実測なしで、検知と読まない。
+    NoCases,
+    /// 対照が不合格。表が壊れているので、検知と読まない。
+    BaselineFailed { failed: Vec<&'static str> },
+    /// 2 つの報告のケース id の並びが違う、狙いが空、または狙いが表に無い。
+    Mismatched,
+}
+
+fn failed_ids(report: &Report) -> Vec<&'static str> {
+    report
+        .outcomes
+        .iter()
+        .filter(|o| o.failure.is_some())
+        .map(|o| o.id)
+        .collect()
+}
+
+/// 対照と変異の報告から検知を判定する。
+pub fn assess(baseline: &Report, mutant: &Report, targets: &[&str]) -> Detection {
+    if baseline.executed() == 0 || mutant.executed() == 0 {
+        return Detection::NoCases;
+    }
+    let same_ids = baseline.executed() == mutant.executed()
+        && baseline
+            .outcomes
+            .iter()
+            .zip(&mutant.outcomes)
+            .all(|(a, b)| a.id == b.id);
+    let targets_known = !targets.is_empty()
+        && targets
+            .iter()
+            .all(|t| baseline.outcomes.iter().any(|o| o.id == *t));
+    if !same_ids || !targets_known {
+        return Detection::Mismatched;
+    }
+    let base_failed = failed_ids(baseline);
+    if !base_failed.is_empty() {
+        return Detection::BaselineFailed {
+            failed: base_failed,
+        };
+    }
+    let failed = failed_ids(mutant);
+    if failed.iter().any(|id| targets.contains(id)) {
+        Detection::Detected { failed }
+    } else {
+        Detection::Undetected { failed }
+    }
+}
+
+/// 対照と変異に同じ契約テストを流して判定する。差し替えは factory で行い、ケースごとに新しく作る。
+pub async fn run_mutant<B, M>(
+    baseline: (&'static str, impl Fn() -> B, &[Case<B>]),
+    mutant: (&Mutant, impl Fn() -> M, &[Case<M>]),
+) -> Detection {
+    let base = run_cases(baseline.0, baseline.1, baseline.2).await;
+    let mutated = run_cases(mutant.0.id, mutant.1, mutant.2).await;
+    assess(&base, &mutated, mutant.0.targets)
+}
+
+/// 変異ごとの結果の一覧。流した件数と未検知の件数を別々に返し、0 件は実測なしとして読む。
+#[derive(Debug, Default)]
+pub struct MutationSummary {
+    pub results: Vec<(&'static str, Shape, Detection)>,
+}
+
+impl MutationSummary {
+    pub fn push(&mut self, mutant: &Mutant, detection: Detection) {
+        self.results.push((mutant.id, mutant.shape, detection));
+    }
+
+    /// 流した変異の件数。
+    pub fn executed(&self) -> usize {
+        self.results.len()
+    }
+
+    /// 検知できなかった件数（`Detected` 以外の全て）。
+    pub fn undetected(&self) -> usize {
+        self.results
+            .iter()
+            .filter(|(_, _, d)| !matches!(d, Detection::Detected { .. }))
+            .count()
+    }
+}
