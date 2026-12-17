@@ -16,9 +16,9 @@ use crate::ports::fixed::FixedRng;
 
 assert_not_impl!(ApiKeyVerifyError: fmt::Pointer);
 
-const EXP: i64 = 10_000;
+pub(super) const EXP: i64 = 10_000;
 
-fn prefix() -> ApiKeyPrefix {
+pub(super) fn prefix() -> ApiKeyPrefix {
     ApiKeyPrefix::new("tstkey").unwrap()
 }
 
@@ -26,11 +26,11 @@ fn owner() -> PrincipalId {
     PrincipalId::new(vec![1]).unwrap()
 }
 
-fn mint(seed: u64) -> IssuedApiKey {
+pub(super) fn mint(seed: u64) -> IssuedApiKey {
     issue(&prefix(), &FixedRng::new(seed), &Recording::new()).unwrap()
 }
 
-fn put<S: ApiKeyStore>(s: &S, k: &IssuedApiKey, id: u8) {
+pub(super) fn put<S: ApiKeyStore>(s: &S, k: &IssuedApiKey, id: u8) {
     let new = NewApiKey::new(
         k,
         ApiKeyId::from_bytes([id; 16]),
@@ -45,11 +45,15 @@ fn put<S: ApiKeyStore>(s: &S, k: &IssuedApiKey, id: u8) {
 }
 
 /// 平文を 1 回だけ取り出す（試験の中だけ）。
-fn plain(k: &mut IssuedApiKey) -> String {
+pub(super) fn plain(k: &mut IssuedApiKey) -> String {
     k.take_plaintext().unwrap().expose().to_owned()
 }
 
-fn verify<S: ApiKeyStore>(s: &S, raw: &str, now: i64) -> Result<ApiKeyRecord, ApiKeyVerifyError> {
+pub(super) fn verify<S: ApiKeyStore>(
+    s: &S,
+    raw: &str,
+    now: i64,
+) -> Result<ApiKeyRecord, ApiKeyVerifyError> {
     run(verify_api_key(s, raw, &prefix(), &Recording::new(), now))
 }
 
@@ -116,7 +120,7 @@ impl<S: ApiKeyStore> ApiKeyStore for Counting<S> {
 }
 
 /// 全ての操作が成否不明の誤りを返すストア。
-struct Failing;
+pub(super) struct Failing;
 
 #[cfg(test)]
 impl ApiKeyStore for Failing {
@@ -267,6 +271,7 @@ fn amth17_ct_eq_detects_every_single_bit_flip() {
 const CT_SRC: &str = include_str!("ct.rs");
 const VERIFY_SRC: &str = include_str!("verify.rs");
 const STORE_SRC: &str = include_str!("store.rs");
+const REJECT_SRC: &str = include_str!("reject.rs");
 const API_KEY_SRC: &str = include_str!("../api_key.rs");
 
 /// `ct_eq` の本体に早期の脱出と短絡の比較が無く、比較を `subtle` の `ConstantTimeEq` に任せ、
@@ -312,6 +317,7 @@ fn amth17_comparison_path_has_no_short_circuit() {
     assert!(ct_body_is_clean(CT_SRC));
     assert!(no_bytewise_compare(VERIFY_SRC, true));
     assert!(no_bytewise_compare(STORE_SRC, true));
+    assert!(no_bytewise_compare(REJECT_SRC, true));
     assert!(no_bytewise_compare(API_KEY_SRC, false));
     assert!(STORE_SRC.contains("ct_eq(&self.0, presented.as_bytes())"));
 }
