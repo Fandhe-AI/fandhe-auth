@@ -25,6 +25,8 @@ pub(super) enum Flaw {
     LastUsedRegress,
     RecordOnReject,
     SplitRevoke,
+    LooseLookup,
+    WrongStoredHash,
 }
 
 struct ApiKeyRow {
@@ -136,9 +138,20 @@ impl MemoryApiKeyStore {
         now_ms: i64,
     ) -> Result<Option<ApiKeyRecord>, StoreError> {
         let g = self.lock()?;
-        let Some(r) = g.rows.get(hash.as_bytes()) else {
+        let found = if self.flaw == Flaw::LooseLookup {
+            // 欠陥: ハッシュによらず最初の生きた行を返す。
+            g.rows.iter().find(|(_, r)| self.live(r, now_ms))
+        } else {
+            g.rows.get_key_value(hash.as_bytes())
+        };
+        let Some((stored, r)) = found else {
             return Ok(None);
         };
+        let mut stored = *stored;
+        if self.flaw == Flaw::WrongStoredHash {
+            // 欠陥: 保存したハッシュと違う値を返す。
+            stored[0] ^= 1;
+        }
         if !self.live(r, now_ms) {
             return Ok(None);
         }
@@ -148,6 +161,7 @@ impl MemoryApiKeyStore {
             r.owner.clone(),
             scope,
             r.expires_at_ms,
+            stored,
         )))
     }
 

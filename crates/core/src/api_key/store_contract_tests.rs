@@ -53,6 +53,7 @@ const CASES: [&str; 13] = [
 enum Violation {
     StoreFailed,
     RoundtripMismatch,
+    StoredHashMismatch,
     UnknownFound,
     Overwritten,
     ExpiredBoundary,
@@ -88,7 +89,7 @@ impl AtRest for MemoryApiKeyStore {
     }
 }
 
-fn run<T>(f: impl Future<Output = T>) -> T {
+pub(super) fn run<T>(f: impl Future<Output = T>) -> T {
     let mut f = pin!(f);
     let mut cx = Context::from_waker(Waker::noop());
     loop {
@@ -196,6 +197,11 @@ fn check_sequential<S: ApiKeyStore + AtRest>(
         && r.scope().items().iter().map(String::as_str).eq(["read"])
         && r.expires_at_ms() == EXP;
     ensure(same, Violation::RoundtripMismatch)?;
+    // 返る行の保存済みのハッシュは、引いた値のものと一致し、別の値のものとは一致しない（7/10）。
+    ensure(
+        r.matches(a.hash()) && !r.matches(b.hash()),
+        Violation::StoredHashMismatch,
+    )?;
     ran.push("AUDB-77/roundtrip");
 
     ensure(lookup(&s, &b, EXP - 1)?.is_none(), Violation::UnknownFound)?;
@@ -598,7 +604,7 @@ fn amth17_plaintext_at_rest_mutants_are_detected() {
 }
 
 /// 変異の件数は減らさない（AUDB-6）。`AM-k1`〜`AM-k3` に当たるものを含む。
-const MUTANTS: [(Flaw, Violation); 7] = [
+const MUTANTS: [(Flaw, Violation); 9] = [
     (Flaw::RevokeIgnored, Violation::RevokedAccepted),
     (Flaw::RevokeAnyOwner, Violation::OtherOwnerRevoked),
     (Flaw::ExpiryInclusive, Violation::ExpiredBoundary),
@@ -606,11 +612,13 @@ const MUTANTS: [(Flaw, Violation); 7] = [
     (Flaw::ListOtherOwners, Violation::OtherOwnerListed),
     (Flaw::LastUsedRegress, Violation::LastUsedRegressed),
     (Flaw::RecordOnReject, Violation::RecordMismatch),
+    (Flaw::LooseLookup, Violation::UnknownFound),
+    (Flaw::WrongStoredHash, Violation::StoredHashMismatch),
 ];
 
 #[test]
 fn audb77_contract_mutants_are_detected() {
-    assert_eq!(MUTANTS.len(), 7);
+    assert_eq!(MUTANTS.len(), 9);
     for (flaw, want) in MUTANTS {
         let got = run_contract(&|| MemoryApiKeyStore::with_flaw(flaw)).err();
         assert_eq!(got, Some(want));

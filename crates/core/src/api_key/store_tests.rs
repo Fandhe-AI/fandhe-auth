@@ -14,6 +14,9 @@ assert_not_impl!(NewApiKey<'static>: From<fandhe_auth_secret::SecretString>);
 assert_not_impl!(NewApiKey<'static>: From<&'static str>);
 assert_not_impl!(ApiKeyId: fmt::Display);
 assert_not_impl!(ApiKeyId: Default);
+assert_not_impl!(StoredApiKeyHash: Clone);
+assert_not_impl!(StoredApiKeyHash: PartialEq);
+assert_not_impl!(StoredApiKeyHash: fmt::Display);
 
 fn issued() -> IssuedApiKey {
     let sha = Recording::new();
@@ -103,7 +106,13 @@ fn audb77_debug_is_fixed() {
     let id = ApiKeyId::from_bytes([0xAB; 16]);
     let name = ApiKeyName::new("secret-name-xyz").unwrap();
     let sc = ApiKeyScope::new(["scope-xyz".to_owned()]).unwrap();
-    let rec = ApiKeyRecord::new(ApiKeyId::from_bytes([0xCD; 16]), owner(), scope(), 9);
+    let rec = ApiKeyRecord::new(
+        ApiKeyId::from_bytes([0xCD; 16]),
+        owner(),
+        scope(),
+        9,
+        [0xAB; 32],
+    );
     let sum = ApiKeySummary::new(
         ApiKeyId::from_bytes([0xEF; 16]),
         ApiKeyName::new("n2").unwrap(),

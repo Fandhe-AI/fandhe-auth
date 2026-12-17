@@ -1,12 +1,12 @@
 //! 自社 API Key／PAT の値の形式（`AMTH-15`）。`<接頭辞>_<乱数部>_<チェックサム>` の生成と解析だけを持つ。
 //!
-//! 平文を返す経路は発行の戻り値 `IssuedApiKey` の 1 回だけ（`AMTH-16`）。保存の形は `ApiKeyHash`（鍵なしの SHA-256。`AMTH-17`・`SECR-34`）で、照合は持たない（7/10）。
+//! 平文を返す経路は発行の戻り値 `IssuedApiKey` の 1 回だけ（`AMTH-16`）。保存の形は `ApiKeyHash`（鍵なしの SHA-256。`AMTH-17`・`SECR-34`）で、照合（`verify_api_key`）は `verify` に置く（7/10）。
 //! 保存の契約（`ApiKeyStore`）は `store` に置く（`AUDB-77`）。
 //! 乱数は `Rng`、SHA-256 は口で受け、暗号を自作しない（`DPOL-47`・`LIB-21`）。
 //! 乱数部は 128 ビットの固定で、下げる設定も長くする口も置かない（`D-2026-12-08-4`・`D-2026-12-09-2`）。
 //! 名前・置き場・区切り・チェックサムの長さは仮称で人の確認待ち（`crate-amth` の予定だが `LIB-15` の判定まで core の crate 内）。
 //! 接頭辞の値は未決で設定で受ける（`AMTH-15`・`PoC-18`）。`AMTH-15` は検討中のままで、この module は確定を意味しない（`ACPT-7`）。
-//! 照合の流れの中での拒否の順序は `check_before_lookup` が持つ（`AMTH-18`）。秘密スキャン向けの口は `scan_pattern`・`has_valid_checksum`（`AMTH-21`）。
+//! 照合の流れの中での拒否の順序は `checked_hash`（`check_before_lookup`・`verify_api_key` が通す）が持つ（`AMTH-18`）。秘密スキャン向けの口は `scan_pattern`・`has_valid_checksum`（`AMTH-21`）。
 
 use core::fmt;
 
@@ -15,6 +15,8 @@ use fandhe_auth_secret::SecretString;
 use crate::dpop::base64url;
 use crate::dpop::thumbprint::Sha256Port;
 use crate::ports::{Rng, RngError};
+
+use self::ct::ct_eq;
 
 /// 乱数部のバイト数。128 ビット以上（`AMTH-15`）。
 const RANDOM_BYTES: usize = 16;
@@ -84,7 +86,7 @@ impl fmt::Debug for ApiKeyValue {
 ///
 /// 作れるのは `ApiKeyValue` からだけ。入力は値の全体で、チェックサムの入力（`<接頭辞>_<乱数部>`）と分ける
 /// （保存するハッシュの先頭がキーの文字列のチェックサムと重ならないようにする）。salt・鍵は足さない。
-/// `Clone`・`PartialEq`・`Display` を持たず、`Debug` は固定の文字列。照合は 7/10 の 1 経路に寄せる。
+/// `Clone`・`PartialEq`・`Display` を持たず、`Debug` は固定の文字列。比べるのは `StoredApiKeyHash::matches` の 1 経路（定数時間。7/10）。
 pub(crate) struct ApiKeyHash([u8; 32]);
 
 impl ApiKeyHash {
@@ -147,12 +149,14 @@ fn check(raw: &str, prefix: &ApiKeyPrefix, sha: &dyn Sha256Port) -> Result<(), A
         return Err(ApiKeyFormatError::Shape);
     }
     let expected = checksum(&raw[..sep2], sha);
-    let diff = expected
-        .as_bytes()
-        .iter()
-        .zip(presented)
-        .fold(0u8, |acc, (x, y)| acc | (x ^ y));
-    if expected.len() != presented.len() || diff != 0 {
+    let same = match (
+        <&[u8; CHECKSUM_CHARS]>::try_from(expected.as_bytes()),
+        <&[u8; CHECKSUM_CHARS]>::try_from(presented),
+    ) {
+        (Ok(e), Ok(p)) => ct_eq(e, p),
+        _ => false,
+    };
+    if !same {
         return Err(ApiKeyFormatError::Checksum);
     }
     Ok(())
@@ -160,7 +164,7 @@ fn check(raw: &str, prefix: &ApiKeyPrefix, sha: &dyn Sha256Port) -> Result<(), A
 
 /// チェックサムを確かめた値だけを引き当てへ渡す。検査が `Err` なら `lookup` を呼ばない（`AMTH-18`・fail-closed）。
 ///
-/// 7/10 の照合はこの関門を通す。引き当てへ渡すのは保存用のハッシュだけで、平文は渡さない（`AMTH-17`）。誤りは crate 内で 2 種のまま返し、外へ畳むのは呼び出し側（`THRT-25`）。
+/// 照合（`verify_api_key`）は同じ `checked_hash` を通す。引き当てへ渡すのは保存用のハッシュだけで、平文は渡さない（`AMTH-17`）。誤りは crate 内で 2 種のまま返し、外へ畳むのは呼び出し側（`THRT-25`）。
 ///
 /// # Errors
 ///
@@ -171,8 +175,21 @@ pub(crate) fn check_before_lookup<T>(
     sha: &dyn Sha256Port,
     lookup: impl FnOnce(&ApiKeyHash) -> T,
 ) -> Result<T, ApiKeyFormatError> {
+    Ok(lookup(&checked_hash(raw, prefix, sha)?))
+}
+
+/// 形とチェックサムを確かめた値の保存用ハッシュ。形が先で、チェックサムの計算は 1 回（`AMTH-18`）。
+///
+/// # Errors
+///
+/// `parse` と同じ。
+fn checked_hash(
+    raw: &str,
+    prefix: &ApiKeyPrefix,
+    sha: &dyn Sha256Port,
+) -> Result<ApiKeyHash, ApiKeyFormatError> {
     let v = ApiKeyValue::parse(raw, prefix, sha)?;
-    Ok(lookup(&v.storage_hash(sha)))
+    Ok(v.storage_hash(sha))
 }
 
 /// スキャナが拾った候補のチェックサムを、保存を使わずに確かめる（`AMTH-21`）。値の複製は持たず、真偽だけを返す（`SECR-22`・`SECR-23`）。
@@ -276,7 +293,7 @@ impl ApiKeyValue {
 
     /// 形とチェックサムを確かめる。チェックサムを見ない「使える値」は作らない（fail-closed）。
     ///
-    /// 形の検査の間は `sha` を呼ばない。チェックサムは固定長の全バイトの差を畳んで比べ、`==` を使わない
+    /// 形の検査の間は `sha` を呼ばない。チェックサムは `ct_eq` で比べ、`==` を使わない
     /// （時間差は測っていない。コードの読みだけ）。
     ///
     /// # Errors
@@ -308,6 +325,7 @@ macro_rules! assert_not_impl {
     };
 }
 
+mod ct;
 #[cfg(test)]
 mod format_tests;
 #[cfg(test)]
@@ -321,3 +339,6 @@ mod store;
 mod store_contract_tests;
 #[cfg(test)]
 mod store_tests;
+mod verify;
+#[cfg(test)]
+mod verify_tests;
