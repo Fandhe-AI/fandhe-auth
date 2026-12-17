@@ -97,6 +97,7 @@ async fn issue_code(
 }
 
 /// 交換 100 回で、消費・発行物・記録が同じトランザクションになる。記録を伴わない発行物は数えに出る（陰性対照）。
+/// AAUD-9 の前提（同じトランザクション）と期待 1（行だけの発行 0 件）。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn exchange_writes_tokens_and_record_in_one_transaction() {
@@ -151,6 +152,7 @@ async fn exchange_writes_tokens_and_record_in_one_transaction() {
 }
 
 /// 回転 100 回で、新しい refresh の行と発行の記録が同じトランザクションになる（アクセストークンの行は契約の外）。
+/// AAUD-9 の前提（同じトランザクション）と期待 1（行だけの発行 0 件）。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn rotation_writes_refresh_and_record_in_one_transaction() {

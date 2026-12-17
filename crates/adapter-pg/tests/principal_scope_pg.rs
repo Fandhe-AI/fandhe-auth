@@ -163,7 +163,7 @@ impl PrincipalScopeSeed for Store {
                     ))
                     .await?;
                 for (slot, id) in fx.sessions(who).iter().enumerate() {
-                    self.sessions.seed_session(id, 1, 1, 100_000_000).await?;
+                    self.sessions.seed_session(id, 1, 1, SESSION_EXP_MS).await?;
                     self.inner
                         .seed_session_principal(id, fx.principal(who))
                         .await?;
@@ -205,6 +205,8 @@ impl PrincipalScopeSeed for Store {
     }
 }
 
+/// 準備のセッションの期限。回転は持ち主のセッションが有効なときだけ通る（AUDB-48）ので、回転の時刻（BASE_MS 付近）より後にする。
+const SESSION_EXP_MS: i64 = 4_000_000_000_000;
 const MARK_SESSION_ONLY: &str = "UPDATE auth_sessions SET revoked_at_ms = $2 WHERE session_id_sha256 = $1 AND revoked_at_ms IS NULL";
 const SESSION_REVOKED: &str =
     "SELECT revoked_at_ms IS NOT NULL FROM auth_sessions WHERE session_id_sha256 = $1";
