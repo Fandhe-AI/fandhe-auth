@@ -11,6 +11,7 @@ use std::future::Future;
 
 use super::ApiKeyHash;
 use super::IssuedApiKey;
+use super::ct::ct_eq;
 use crate::db_contract::{ChangeKind, PrincipalId, Recorded, StoreError};
 use crate::ports::{Rng, RngError};
 
@@ -161,27 +162,55 @@ impl fmt::Debug for NewApiKey<'_> {
     }
 }
 
-/// 引き当ての結果。ハッシュは持たない（照合に要るかは 7/10 で決める）。
+/// 保存済みのハッシュ。比較専用で、バイト列を取り出す口・`Clone`・`PartialEq`・`Display` を持たない（`SECR-11`）。
+///
+/// 提示から導いた `ApiKeyHash` との照合は `matches` の 1 つだけで、定数時間で比べる（`AMTH-17`・7/10。人の確認待ち）。
+pub(crate) struct StoredApiKeyHash([u8; 32]);
+
+impl StoredApiKeyHash {
+    /// 提示のハッシュと一致するか。
+    pub(crate) fn matches(&self, presented: &ApiKeyHash) -> bool {
+        ct_eq(&self.0, presented.as_bytes())
+    }
+}
+
+// SECR-11: ハッシュを出さない固定の文字列。
+impl fmt::Debug for StoredApiKeyHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("StoredApiKeyHash(..)")
+    }
+}
+
+/// 引き当ての結果。保存済みのハッシュは比較専用の不透明な形で持つ（7/10）。
 pub(crate) struct ApiKeyRecord {
     id: ApiKeyId,
     owner: PrincipalId,
     scope: ApiKeyScope,
     expires_at_ms: i64,
+    stored_hash: StoredApiKeyHash,
 }
 
 impl ApiKeyRecord {
+    /// `stored_hash` は保存したバイト列をそのまま渡す（提示のハッシュを写さない）。
     pub(crate) fn new(
         id: ApiKeyId,
         owner: PrincipalId,
         scope: ApiKeyScope,
         expires_at_ms: i64,
+        stored_hash: [u8; 32],
     ) -> Self {
         Self {
             id,
             owner,
             scope,
             expires_at_ms,
+            stored_hash: StoredApiKeyHash(stored_hash),
         }
+    }
+
+    /// 保存済みのハッシュが提示のハッシュと一致するか（定数時間）。
+    pub(crate) fn matches(&self, presented: &ApiKeyHash) -> bool {
+        self.stored_hash.matches(presented)
     }
     pub(crate) fn id(&self) -> &ApiKeyId {
         &self.id
@@ -291,7 +320,8 @@ impl fmt::Debug for ApiKeyRevocation {
 
 /// API Key の永続化の契約（仮称。組込み先が実装する。既定の実装は置かない。`HOST-23`）。
 ///
-/// - 汎用の読み書き・平文を受ける引数・ハッシュを返す戻り値・接続やロックの口は持たない（`AUDB-1`・`AUDB-3`）。
+/// - 汎用の読み書き・平文を受ける引数・ハッシュのバイト列を取り出せる戻り値・接続やロックの口は持たない（`AUDB-1`・`AUDB-3`）。
+///   引き当ての結果が持つ保存済みのハッシュは比較専用の不透明な形（7/10。人の確認待ち）。
 /// - 失効は単調で、再有効化と削除の操作は無い。
 /// - 成否不明は `StoreError::Unknown` で返し、受理として扱わない（`AUDB-28`）。
 pub(crate) trait ApiKeyStore: Send + Sync {
@@ -302,7 +332,7 @@ pub(crate) trait ApiKeyStore: Send + Sync {
         new: Recorded<NewApiKey<'_>>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
 
-    /// ハッシュで引く。読み取りだけで、行も最後の使用も変えない。
+    /// ハッシュで引く。読み取りだけで、行も最後の使用も変えない。返す行には保存したハッシュをそのまま持たせる（提示のハッシュを写さない）。
     /// 未失効で `now_ms < expires_at_ms` のときだけ `Some`。未知・失効済み・期限切れは区別せず `None`（`THRT-25`・`AMTH-18`）。
     fn lookup_api_key(
         &self,
@@ -331,4 +361,17 @@ pub(crate) trait ApiKeyStore: Send + Sync {
         id: &ApiKeyId,
         now_ms: i64,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audb77_stored_hash_debug_is_fixed() {
+        let h = StoredApiKeyHash([0x77; 32]);
+        let out = format!("{h:?}");
+        assert_eq!(out, "StoredApiKeyHash(..)");
+        assert!(!out.contains("119") && !out.contains("77"));
+    }
 }
