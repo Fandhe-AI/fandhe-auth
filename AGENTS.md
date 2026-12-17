@@ -137,6 +137,15 @@
 | P1 | ワークフローを安易に増やす、集約ジョブ `ci-complete` の `needs` への追加漏れ（規約が例外とする `pr-title.yml` の `pr-title` を除く）、skipped を全許容する fail-open。macOS の 2 ジョブ（`test-hooks-macos`・`test-hooks-bash32`）の job 単位の `if:`・`ci-complete` の skipped の許容が、規約の形（PR では起動せず `main` への push では必ず起動する／許容は `pull_request` のときだけ。2026-12-08 の利用者の決定）から外れる変更。`pr-title.yml` が規約の形（ジョブは `pr-title` の 1 つで check 名 `PR title (Conventional Commits)` を変えない／`types` に `edited` を含み `push` を持たない／job 単位の `if:` を付けない／base の変更の `edited` で失敗する／毎回の実行で、timeline の最新の base の付け替えの後に head の `ci.yml` の run が無ければ失敗し、API の取得の失敗も失敗にする〔`scripts/pr-base-check.sh`〕。数える run は、`ci.yml` の `run-name` が `pull_request` で出す `display_title`〔`CI pr <番号> base <base の名前>`〕がこの PR の番号と今の base に完全に一致するものだけ／権限は `contents`・`pull-requests`・`actions` の read だけ）から外れる変更。`ci.yml` の `pull_request.types` に `edited` を戻す変更 | `github-actions.md`（例外 1・「PR タイトルの検査（`pr-title.yml`）」の節） |
 | P2 | 責務の分け方・命名の改善案、`CLAUDE.md` と rules の記述の重複 | `CLAUDE.md` |
 
+2026-12-17 の追記（上の文は記録した時点のもので、書き換えない）: 利用者が spec の `D-2026-12-17-2` と、その (3)(a) を訂正した `D-2026-12-17-3` で、`TASK-717` の公開 API の差分検査（`make api-diff`）の判定の仕方を決めた。正は spec の 2 つの決定と `docs/records/task-717-versioning.md` で、この項はその索引である。要点だけ写すと次のとおりで、食い違うときは spec と記録を正とする（記録への反映は #6667 で、それまでは spec を正とする）。
+
+- 比較の相手は base。base と版が同じ crate は、今どおり `--release-type minor` で検査する。版を上げた crate だけ、`--release-type` を付けずに版の上げ幅から判定する（`D-2026-12-17-3` の (3)(a)。答えは「版が同じなら minor、上げたら上げ幅」）。検査は緩めない。
+- 版を上げずに公開 API を壊す変更は失敗する。走った検査が 0 件の結果を合格として扱うかは、spec の `D-2026-12-17-3` の (4)(a) と記録（#6667 で反映予定）による。1.0 より前の版の扱いは、spec の決定と記録の未決の項を見る（この項では決めない）。
+- この判定を CI（`ci.yml` の `api-diff` ジョブと `ci-complete` の `needs`）に結線するのは #6667 からで、この追記の時点の base には、まだ `api-diff` ジョブが無く、記録の 2/8 は `--release-type minor` 固定の記述のままである。記録と `ci.yml` への反映は #6667 で行う。
+- 検査を外す・失敗を許す扱いは、どちらの決定にも含まれない。検査の合格は `LIB-8` を確定にしない。
+
+表の観点・重大度は変えない。利用者の決定の記録で、人が確認した記録でも、安全の確定でもない（CG-2・TASK-83）。
+
 ## 観点 3: 再利用・アセット化
 
 根拠の本文は `.claude/rules/coding-rust.md`・`secret-values.md`・`code-comment-style.md`・`spec-reference.md`。
