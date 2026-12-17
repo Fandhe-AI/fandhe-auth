@@ -2,7 +2,7 @@
 # 破壊的変更時の deprecated と移行期間の規則（LIB-9）の検査（TASK-717 (4/8)・D-2026-12-17-2）。判定の中身は deprecation-lib.sh。
 # make api-diff が見ない「削除の前に #[deprecated] の版があったか」を見る。基準は API_BASELINE_REV（既定値なし。公開版の代わりの base。D-2026-12-17-2）。
 # 規則 DP0〜DP3 は書き手の提案で、確定は人（ACPT-7）。削除は cargo-semver-checks（--release-type minor）の *_missing の項目で、基準の木のソースの #[deprecated] を、ファイル全体を写して読む（確実に言えない形は検査不能）。
-# 公開の事実・移行期間の長さ（Q-2026-10-30-19 未決）・変更記録は見ない（人の確認は docs/records/task-717-versioning.md）。発見的な走査で、人のレビュー（TASK-83）の代わりにならず、LIB-9 を確定にしない。
+# 公開の事実・移行期間の長さ（Q-2026-10-30-19 未決）・変更記録は見ない（人の確認は docs/records/task-717-deprecation.md）。発見的な走査で、人のレビュー（TASK-83）の代わりにならず、LIB-9 を確定にしない。
 # 対象は本体の 4 crate。基準の木に無い crate は外し、数を出す。比べた数が足りなければ 2。外す・緩める引数や環境変数は作らない（DPOL-30〜32 の向き）。make check・CI には結線しない（未決）。
 # 実行のたびに自己試験（workspace 外の見本 crate での陰性・陽性対照）を先に流す。作業ツリーは変えず、一時物は mktemp の下だけに置く。
 # 出力は crate 名・規則 ID・lint 名・項目の経路・件数だけ（生の出力・絶対パスは出さない）。

@@ -22,7 +22,7 @@
 //! - subject の出所の欄と値の集合: `TASK-732`
 //! - 必須の能力が 0 件の間の検査（`PLG-24`）: `TASK-745`
 //! - 接続の方式との一致と方式ごとの検査（`PLG-42`・`PLG-43`）: `TASK-743`
-//! - 契約の版と本体の版の対応の記録と検査: #5217（`TASK-717`）
+//! - 契約の版と本体の版の対応: `plugin-contract-versions.md` に記録し `tests/plugin_contract_version_table.rs` が検査する（`LIB-10`・#5217）
 //! - Plugin の実体の保持・`begin`・`complete` の型: `TASK-714` の選定待ち（`D-2026-11-21-8` の D7）
 //! - 登録を凍結する型（起動後に追加を型で止める形）が要るかの判断: #5421（`TASK-738`）で人が決める（未決）
 //! - 接続の重複の検査: `TASK-743`
@@ -131,7 +131,7 @@ pub struct PluginContractVersion {
 
 impl PluginContractVersion {
     /// 本体が受ける契約の版。初期値 `1.0` と数の型は spec に無い提案。
-    /// 本体の公開 API の版との対応づけは #5217 で記録し検査する。
+    /// 本体の版との対応は `plugin-contract-versions.md` に記録し、試験が検査する（`LIB-10`）。
     pub const CURRENT: Self = Self::new(1, 0);
 
     pub const fn new(major: u16, minor: u16) -> Self {
