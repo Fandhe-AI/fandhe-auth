@@ -1,7 +1,7 @@
 //! 提示された値の照合（`AMTH-17`・`AMTH-18`）。形とチェックサムを先に確かめ、鍵なし SHA-256 のハッシュで引き、
 //! 返った行の保存済みのハッシュと提示のハッシュを定数時間で比べる（`ct_eq`）。
 //!
-//! 比較の時間差は測っていない（コードの読みだけ）。許容値は測って決める持ち越しで、追跡先は未起票。
+//! 比較の時間差は測っていない（コードの読みだけ）。許容値は測って決める持ち越しで、追跡先は `TASK-766`（#5660）。
 //! 照合の成功は認可の成功ではない。scope の検査は `TASK-767`（`AMTH-19`）。最後の使用の記録は呼ばない（`AMTH-20`）。
 
 use core::fmt;
@@ -50,7 +50,8 @@ pub(crate) async fn verify_api_key<S: ApiKeyStore>(
         .await
         .map_err(ApiKeyVerifyError::Store)?
         .ok_or(ApiKeyVerifyError::NotAccepted)?;
-    if record.matches(&hash) {
+    // 期限は引き当て側の責務だが、欠陥のあるストアが期限切れの行を返しても受理しない（多層防御）。
+    if now_ms < record.expires_at_ms() && record.matches(&hash) {
         Ok(record)
     } else {
         Err(ApiKeyVerifyError::NotAccepted)

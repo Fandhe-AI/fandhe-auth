@@ -1,5 +1,5 @@
 //! 照合の試験（`AMTH-17`・`AMTH-18`・`AUDB-28`・`THRT-25`）。完全な鍵の形の固定の文字列は書かない。
-//! 時間は測らない。定数時間の変異の検知は構造の走査で行う（許容値は測って決める持ち越し）。
+//! 時間は測らない。定数時間の変異の検知は構造の走査で行う（許容値は測って決める持ち越し。追跡先 `TASK-766`・#5660）。
 
 use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -317,7 +317,7 @@ fn amth17_comparison_path_has_no_short_circuit() {
 fn amth17_scan_detects_non_constant_time_mutants() {
     // 陽性対照: 走査が何も見ていない状態を防ぐ。
     let early = CT_SRC.replacen(
-        "diff |= a[i] ^ b[i];",
+        "diff = black_box(diff | (a[i] ^ b[i]));",
         "if a[i] != b[i] { return false; }",
         1,
     );
@@ -327,4 +327,18 @@ fn amth17_scan_detects_non_constant_time_mutants() {
     assert!(!ct_body_is_clean(eq));
     let cmp = "let ok = expected == presented;\n";
     assert!(!no_bytewise_compare(cmp, false));
+}
+
+#[test]
+fn amth17_verify_rejects_expired_row_from_flawed_store() {
+    // 期限の境界（now == 期限）を含めて返す欠陥のあるストアでも、照合側で拒否する。
+    let s = MemoryApiKeyStore::with_flaw(Flaw::ExpiryInclusive);
+    let mut k = mint(21);
+    put(&s, &k, 1);
+    let raw = plain(&mut k);
+    assert!(verify(&s, &raw, EXP - 1).is_ok());
+    assert!(matches!(
+        verify(&s, &raw, EXP),
+        Err(ApiKeyVerifyError::NotAccepted)
+    ));
 }
