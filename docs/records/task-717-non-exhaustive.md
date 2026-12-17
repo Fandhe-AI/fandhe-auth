@@ -77,3 +77,68 @@
 ### 10. 判定
 
 （人が記入）
+
+## 7/8 負の試験（#5219）
+
+事実と ID だけを書く。判定・「確定」への変更・結線・例外の承認は人が行う（`ACPT-7`）。
+
+### 1. 目的と範囲
+
+- 6/8 の自己試験（S1〜S6）は見本 crate を判定器に通すだけで、実 repo の経路（`TARGET_PKGS` の 4 crate・real モードのパスの規則・`--locked`・crate ごとの計数・最後の終了コード）は通らない。part 21 は本物の `scripts/check-non-exhaustive.sh` を使い捨ての workspace で通しで流し、この経路を外から確かめる。
+- `check-non-exhaustive.sh` と実 repo の型は変えていない。
+
+### 2. 置き場と前提
+
+- `scripts/hooks/test-hooks-21.sh`（part 21。`test-hooks.sh` の `parts` に足した）。cargo・clippy・python3 が要る。無ければ CI では失敗、ローカルでは `# SKIP`（合格に数えない）。引数の拒否（X0）は cargo なしで流す。
+- 作業場所は repo の `target/` の下。fixture は edition 2021・依存なしの 4 crate（`fandhe-auth-core`・`-secret`・`-db-tests`・`-client`）で、lockfile は `cargo generate-lockfile --offline`。
+- 終了コード 1 は違反と自己試験の異常の両方なので、終了コードに加えて `NE1 <パス>:<行> <lint>` の行を行全体の一致で照合し、`NE1 ` で始まる行の数と crate ごとの `violations=N marked=M` も照合する（余分な検出も失敗）。
+
+### 3. ケースと結果（`bash scripts/hooks/test-hooks-21.sh`。10 件 ok・失敗 0）
+
+| ID | 中身 | 期待 |
+|---|---|---|
+| X0 | 引数を渡す | 2 |
+| P0 | 対照（違反なし。db-tests だけ目印つき 1 件） | 0。4 crate とも `violations=0` |
+| N1 | secret に目印も属性も無い `pub enum` | 1。NE1 がちょうど 1 行（`crates/secret/src/lib.rs:1`） |
+| N2 | client で `#![allow(warnings)]` と型の `#[allow(clippy::exhaustive_structs)]` を付けた全フィールド公開の構造体 | 1。NE1 が 1 行（抑止の属性で素通りしない） |
+| N3 | db-tests で目印と型の間に空行 | 1。NE1 が 1 行 |
+| N4 | core で理由が空の目印の型と、doc でない `//` の目印の型 | 1。NE1 が 2 行 |
+| N5 | client で目印を持つ型の直後の目印の無い型 | 1。NE1 が後の型の 1 行、`marked=1` |
+| E1 | client の crate が無い | 2（自己試験は通り、実 repo の段で止まる） |
+| E2 | core にコンパイルの誤り | 2（同上） |
+| P1 | 戻した後の対照 | 0 |
+
+- 違反を入れると失敗する試験は N1〜N5 の 5 件。4 crate それぞれで違反を 1 回以上検出させる。
+- 所要は手元で約 2.4 秒（cargo のキャッシュあり）。
+
+### 4. 変異の確かめ（手元で一時的に `check-non-exhaustive.sh` を変え、確かめた後に戻した）
+
+| 変更 | part 21 の結果 |
+|---|---|
+| `TARGET_PKGS` から `fandhe-auth-secret` を外す | P0・N1 が落ちた |
+| 違反時の `exit 1` を `exit 0` にする | N1〜N5 が落ちた |
+| 判定器の `MARK` から `\S` を外す | N4 が落ちた |
+
+### 5. TASK-717 の負の試験の置き場（その場で数えられたものだけ）
+
+| 検査 | 置き場 |
+|---|---|
+| `non_exhaustive`（`LIB-22`） | 自己試験 S1〜S6（6/8）と part 21（この段。ケース 10 件） |
+| `api-diff` | `check-api-diff.sh` の自己試験 |
+| `deprecation` | part 20（4/8） |
+| `lib-api`・`method-add` | part 17・part 18 |
+| Plugin の契約の版（`LIB-10`） | `crates/core/tests/plugin_contract_version_table.rs` |
+
+件数は 8/8 で数える。cargo-semver-checks・cargo-public-api・nightly が要る経路はこの段では流していない（未実行）。
+
+### 6. 実 repo の測り直し
+
+- `make non-exhaustive` は終了コード 1（core 8・secret 0・db-tests 44・client 0 の計 52 件。6/8 と同じ）。この段では変えていない。
+
+### 7. 限界と未決（人が決める）
+
+- 発見的な検査の試験で、人のレビュー（`TASK-83`）の代わりにならず、`LIB-22` を確定にしない（`ACPT-7`・`CG-2`）。
+- 構造体のフィールドの追加の semver のケースを `api-diff` の自己試験に足すか（`check-api-diff.sh` は CI に結線済みで、この段では変えていない。8/8 か人の決定）。
+- `make check`・`make lint`・CI への結線、実 repo の 52 件の扱い。
+- CI の `test-hooks` ジョブで clippy が使えるかは未検証（PR の CI で確かめる。無ければ `ci.yml` の変更が要り、利用者の判断）。
+- 判定の欄: （人が記入）
