@@ -220,7 +220,6 @@ function dep_parse(text, pm,    m, rest, rm, c, s, n, dd, pi, ch) {
   if (n == "\001" || n ~ /^[ \t\r\n]*$/) return "bad"
   return "ok:" s
 }
-function dep_balm(t,    o, cl) { o = gsub(/[[(]/, "", t); cl = gsub(/[])]/, "", t); return cl - o }
 # --- dep_attr_at の本体（ファイル全体を 1 回写した上で、前から読む）---
 function dep_ws(c) { return (c == " " || c == "\t" || c == "\n" || c == "\r" || c == "\f") }
 function dep_trim(r) { sub(/^[ \t\r]+/, "", r); sub(/[ \t\r]+$/, "", r); return r }
@@ -369,35 +368,35 @@ dep_scan_static() {
   [ "$#" -gt 0 ] || return 0
   awk "${DEP_AWK_PARSE}"'
     # ファイル全体を 1 度に写す（複数行のブロックコメント・文字列の状態を行をまたいで持つ）。写しの行は元の行と同じ番号・同じ長さ。
-    function scan_file(name,    whole, i, mm, ML, l, mb, start, pend, buf, bal, r, k) {
+    function scan_file(name,    whole, i, j, k, n, mm, c, ch, d, gs, ln, text, r) {
       if (NL == 0) return
       whole = FL[1]
       for (i = 2; i <= NL; i++) whole = whole "\n" FL[i]
       mm = dep_mask(whole)
       if (DEP_MERR) { print "U\t" name ":1"; return }
-      split(mm, ML, "\n")
-      buf = ""; mb = ""; pend = 0; start = 0
-      for (i = 1; i <= NL; i++) {
-        l = FL[i]
-        if (buf == "") {
-          if (ML[i] ~ /#[ \t]*!?[ \t]*\[/) { buf = l; mb = ML[i]; start = i }
-          else if (ML[i] ~ /#[ \t]*!?[ \t]*$/) { buf = l; mb = ML[i]; start = i; pend = 1; continue }
-          else continue
-        } else {
-          buf = buf "\n" l; mb = mb "\n" ML[i]
+      # 写しの上で属性（# の後の空白・改行・コメントを挟んでよい [ ... ]。inner の #! を含む）を 1 つずつ読む。同じ行の複数の属性も別々に判定する。
+      n = length(mm); ln = 1; i = 1
+      while (i <= n) {
+        c = substr(mm, i, 1)
+        if (c == "\n") { ln++; i++; continue }
+        if (c == "#") {
+          j = i + 1; while (dep_ws(substr(mm, j, 1))) j++
+          if (substr(mm, j, 1) == "!") { j++; while (dep_ws(substr(mm, j, 1))) j++ }
+          if (substr(mm, j, 1) == "[") {
+            gs = i; d = 0
+            for (; j <= n; j++) { ch = substr(mm, j, 1); if (ch == "[") d++; else if (ch == "]") { d--; if (d == 0) break } }
+            # 括弧が閉じないまま EOF に着いた属性は読めない。黙って捨てない。
+            if (d != 0) { print "U\t" name ":" ln; return }
+            text = substr(whole, gs, j - gs + 1)
+            r = dep_parse(text)
+            if (r == "bad") print "V\t" name ":" ln
+            else if (r == "unknown") print "U\t" name ":" ln
+            for (k = gs; k <= j; k++) if (substr(mm, k, 1) == "\n") ln++
+            i = j + 1; continue
+          }
         }
-        # # の後で改行して [ が来る形も属性の開始として読む。違えば捨てる。
-        if (pend) { pend = 0; if (mb !~ /#[ \t]*!?[ \t]*\n[ \t]*!?[ \t]*\[/) { buf = ""; mb = ""; continue } }
-        # dep_balm は閉じ - 開きを返すので、未閉じの量は開き - 閉じ = -dep_balm
-        bal = -dep_balm(mb)
-        if (bal > 0) continue
-        r = dep_parse(buf, mb)
-        if (r == "bad") print "V\t" name ":" start
-        else if (r == "unknown") print "U\t" name ":" start
-        buf = ""; mb = ""
+        i++
       }
-      # 括弧が閉じないまま EOF に着いた属性は読めない。黙って捨てない。
-      if (buf != "") print "U\t" name ":" start
     }
     FNR == 1 { if (NR > 1) scan_file(CUR); NL = 0; CUR = FILENAME }
     { FL[++NL] = $0 }

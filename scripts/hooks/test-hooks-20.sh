@@ -365,6 +365,15 @@ printf '#!\n[deprecated(since = "1.0.0", note = "n")]\n' >"${dp_dir}/inner5.rs"
 dp_eq "scan_static newline between hash-bang and bracket" "V	${dp_dir}/inner3.rs:1" "$(dep_scan_static "${dp_dir}/inner3.rs")"
 dp_eq "scan_static newline between hash and bang" "V	${dp_dir}/inner4.rs:1" "$(dep_scan_static "${dp_dir}/inner4.rs")"
 dp_eq "scan_static valid split inner deprecated" "" "$(dep_scan_static "${dp_dir}/inner5.rs")"
+# 属性の開始（# や #!）と [ の間の空行・コメント、同じ行の 2 つ目以降の属性も 1 つずつ判定する。
+printf '#\n\n/* c */\n\n[deprecated]\npub fn gap1() {}\n' >"${dp_dir}/gap1.rs"
+printf '#[deprecated(since = "1.0.0", note = "n")] pub fn s1() {} #[deprecated] pub fn s2() {}\n' >"${dp_dir}/same1.rs"
+printf '#[deprecated(since = "1.0.0", note = "n")] pub fn s1() {} #[deprecated(since = "1.0.0", note = "m")] pub fn s2() {}\n' >"${dp_dir}/same2.rs"
+printf 'pub fn x() {} #[deprecated] pub fn s3() {}\n#[derive(Debug)] #[deprecated(since = "1.0.0")] pub struct S4;\n' >"${dp_dir}/same3.rs"
+dp_eq "scan_static blank lines and comment between hash and bracket" "V	${dp_dir}/gap1.rs:1" "$(dep_scan_static "${dp_dir}/gap1.rs")"
+dp_eq "scan_static second attribute on one line" "V	${dp_dir}/same1.rs:1" "$(dep_scan_static "${dp_dir}/same1.rs")"
+dp_eq "scan_static two valid attributes on one line" "" "$(dep_scan_static "${dp_dir}/same2.rs")"
+dp_eq "scan_static violations after a decl and among attrs on one line" "2" "$(dep_scan_static "${dp_dir}/same3.rs" | grep -c '^V' || true)"
 dp_eq "scan_static valid inner deprecated" "" "$(dep_scan_static "${dp_dir}/inner2.rs")"
 
 # 複数行のブロックコメント（入れ子を含む）の中の #[deprecated] は違反にしない。コメントの後の本物の属性は読む。エスケープ入りの since・note は復号して判定する。
