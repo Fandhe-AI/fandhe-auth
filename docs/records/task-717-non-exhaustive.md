@@ -1,0 +1,79 @@
+# TASK-717 (6/8) non_exhaustive の検査の記録
+
+文中の「1/8 の N 章」等は `task-717-versioning.md` の章を指す。context 予算のため 6/8 の節を別ファイルにした（#5218）。
+
+## 6/8 `non_exhaustive` の検査（#5218）
+
+事実と ID だけを書く。判定・「確定」への変更・結線・例外の承認は人が行う（`ACPT-7`）。`LIB-22` の検査。規則 ID（`NE1`）はこの記録の中だけの呼び名で、書き手の提案。
+
+### 1. 目的と範囲
+
+- 本体の公開の列挙型・構造体に `#[non_exhaustive]` が付いているかを見る。付けない型は、付けない理由が API の文書にあることを見る（`LIB-22` の読みは書き手のもの）。
+- 入口は `make non-exhaustive`（名前は暫定。`scripts/check-non-exhaustive.sh`）。`make check`・`make lint`・CI には結線していない（`make deprecation`・`make lib-api` と同じ扱い。結線は未決）。`Cargo.toml` の lint 設定・ソースの `#![deny]` は触っていない。
+- どの型に付けるか・付けない理由の中身は人が決める。この段は既存の型に属性も目印も足していない（付けるのは破壊的変更で、`api-diff`・版・移行の手順が絡む）。
+
+### 2. 基準
+
+- origin/main の commit は `bfd37b72`（2026-12-17）。spec の pin は `git ls-tree origin/main docs/spec` の `287e549`。
+- clippy 0.1.100（MSRV の toolchain）。新しい依存・道具は入れていない（python3 は `api-diff` で既に前提）。
+
+### 3. 規則（書き手の提案）
+
+| ID | 内容 | 違反 |
+|---|---|---|
+| `NE1` | clippy の `exhaustive_enums`・`exhaustive_structs` が検出した型の直前（doc コメントと 1 行の外側属性だけが続く範囲）に `/// non_exhaustive を付けない理由: <空でない文>` の行が無い | 1 |
+
+- 検出は `--force-warn` で流すので、ソースの `#[allow]`・`#[expect]`・`#![allow(warnings)]` では抑止されない。`-A warnings` は渡さない（検出が 0 件になる）。
+- 抑止の属性の有無は判定に使わない。目印だけで「理由が文書にある」とみなす。目印の中身（理由として妥当か）は見ない。
+- 空行・複数行の属性・`#[doc = ...]`・ブロックコメント・別の項目に当たったらたどるのをやめる（目印が無ければ違反。安全側）。目印の文言と置き方は書き手の提案。
+
+### 4. 使い方と終了コード
+
+- `make non-exhaustive`。引数は取らない。検査を外す引数・環境変数は無い（`DPOL-30`〜`32` の向き）。一時物は `mktemp -d` の下だけに置く。
+- 0 違反も検査不能も無い / 1 違反（自己試験の異常を含む）/ 2 検査不能（cargo・python3 が無い、clippy の失敗、JSON が読めない、lib の artifact の欠け、パスの異常）。
+
+### 5. 自己試験（毎回、実 repo の前に流す）
+
+見本 crate（依存なし）を一時の場所に作り、同じ経路に掛ける。
+
+| ケース | 中身 | 期待 |
+|---|---|---|
+| S1 | `#[non_exhaustive]` でない公開の enum | 違反 |
+| S2 | 全フィールドが公開の構造体 | 違反 |
+| S3 | `#[non_exhaustive]` 付きの enum・構造体 | 検出なし |
+| S4 | 非公開のフィールドを持つ構造体 | 検出なし（lint の対象外の確認） |
+| S5 | 目印あり＋`#[expect(clippy::exhaustive_enums)]` | 除外 |
+| S6 | `#[allow(clippy::exhaustive_enums)]` だけで目印なし | 違反（`--force-warn` が効くことの確認） |
+
+期待と食い違えば 1。負の試験の総まとめと追加は 7/8（#5219）が受ける。
+
+### 6. 実 repo の実測（2026-12-17）
+
+- `make non-exhaustive`: 自己試験は期待どおり。実 repo は終了コード 1。core 8 件・secret 0 件・db-tests 44 件・client 0 件（計 52 件）。
+- core の場所: `db_contract/device_request.rs` 2 件・`external_assertion.rs`・`host_authorizer.rs`・`invitation.rs`・`rp_config.rs`・`screen_access.rs`・`signing_alg.rs`。db-tests は `contract/**`・`runner.rs` の公開の型。
+- 字面の `pub enum`・`pub struct` の数と合わないのは、clippy が crate の外へ出る型だけを見て、非公開のフィールドを持つ構造体を対象にしないため。
+- 手元の確かめ（一時の変更。戻した）: (a) core の 1 型に目印を足すと違反が 1 件減る（8 → 7）。(b) secret に `#![allow(warnings)]` と `#[allow(clippy::exhaustive_structs)]` つきの全公開フィールドの構造体を足すと違反が 1 件増える（0 → 1）。(c) PATH から cargo を外すと終了コード 2。
+
+### 7. `LIB-22` との対応
+
+| `LIB-22` の操作 | 対応 | 備考 |
+|---|---|---|
+| 公開の型に `#[non_exhaustive]` か理由の文書 | この検査（`NE1`） | 判定の欄は人が記入 |
+| 足す変更を cargo-semver-checks に掛ける | 新しい検査は作らず、`api-diff` の自己試験 A3（`non_exhaustive` の enum への列挙子の追加は 0）と B4（そうでない enum への追加は 1）が対応する | 構造体のフィールドの追加のケースは `api-diff` の自己試験に無い。受け先の候補は 7/8（#5219）。`check-api-diff.sh` はこの段で変えていない |
+
+### 8. 限界
+
+- clippy が見るのは crate の外へ出る型だけ。非公開のフィールドを持つ構造体は `LIB-22` の「公開の構造体」に含めるかを含め対象外。
+- 列挙子単位の `#[non_exhaustive]`・既定でない feature の下の型・マクロが生成する型は見ない場合がある。`plugin-oidc` は合否に入れない。
+- 目印の判定は字面による。人のレビュー（`TASK-83`）の代わりにならず、`LIB-22` を確定にしない（`ACPT-7`・`CG-2`）。
+
+### 9. 未決・人が決めること
+
+- 実 repo の 52 件の扱い（付ける＝破壊的変更で版・`!`・移行・Plugin の契約の版の表が絡む／付けない理由を書く。理由の中身も人）。
+- 目印の文言と置き方（`NE1`）、ターゲット名、`make check`・`make lint`・CI への結線と required への登録。
+- `LIB-22` の「公開の構造体」に、非公開のフィールドを持つ構造体を含めるか。`plugin-oidc` を合否に入れるか。
+- 構造体のフィールドの追加の semver のケースを `api-diff` の自己試験に足すか。
+
+### 10. 判定
+
+（人が記入）
