@@ -1,14 +1,13 @@
 //! D4 の試験（AGCR-14）。生成は決定的で、依存を足さない。
 //!
-//! 長さの上限 4096 は試験側で渡す値で、本番の定数ではない（TASK-428）。
+//! 長さの上限は `limits` に宣言した初期値から取る（AGCR-26）。本番の定数ではない。
 
 use super::claims::check_required_claims;
 use super::compact::{check_compact_jwt, check_header_count};
 use super::header::check_typ;
-use super::test_support::jwt;
+use super::test_support::{MAX, MAX_JTI, jwt};
 use super::{DpopCheck, DpopError};
 
-const MAX: usize = 4096;
 const PAYLOAD: &str =
     r#"{"jti":"id-1","htm":"POST","htu":"https://example.test/t","iat":1700000000}"#;
 const EXTRA: [&str; 4] = [
@@ -60,7 +59,7 @@ fn agcr_14_positive_control_passes_d4_100_times() {
         run_d4(&h).unwrap_or_else(|e| panic!("{h}: {e:?}"));
         let v = jwt(h.as_bytes(), PAYLOAD.as_bytes(), b"s");
         let proof = check_compact_jwt(v.as_bytes(), MAX).unwrap();
-        check_required_claims(&proof, 128).unwrap();
+        check_required_claims(&proof, MAX_JTI).unwrap();
     }
 }
 
