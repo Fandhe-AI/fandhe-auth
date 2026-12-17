@@ -87,7 +87,8 @@ for c in "single ok:1.0.0" "plain none" "multi ok:1.1.0" "after_blank none" "bar
   set -- ${c}
   dp_eq "attr_at $1" "$2" "$(dep_attr_at "${dp_dir}/a.rs" "$(dp_line "fn $1")")"
 done
-dp_eq "attr_at inline variant" "ok:1.0.0" "$(dep_attr_at "${dp_dir}/a.rs" "$(dp_line "enum E")")"
+# 同じ行に別の属性がある 1 行の enum は、削除された項目が enum 自身か variant か決められないので検査不能（以前は ok:1.0.0 と読んで誤合格しうる形だった）。
+dp_eq "attr_at inline variant (cannot tell which item)" "unreadable" "$(dep_attr_at "${dp_dir}/a.rs" "$(dp_line "enum E")")"
 dp_eq "attr_at out of range" "none" "$(dep_attr_at "${dp_dir}/a.rs" 9999)"
 
 # dep_scan_static (DP0)
@@ -166,6 +167,115 @@ dp_eq "attr_at multi-line block comment gap" "ok:1.1.0" "$(dep_attr_at "${dp_dir
 dp_eq "attr_at trailing comment decl keeps own attr" "ok:1.2.0" "$(dep_attr_at "${dp_dir}/sp.rs" "$(grep -n 'fn trailok' "${dp_dir}/sp.rs" | cut -d: -f1)")"
 dp_eq "attr_at no inherit after trailing comment decl" "none" "$(dep_attr_at "${dp_dir}/sp.rs" "$(grep -n 'fn trailnone()' "${dp_dir}/sp.rs" | cut -d: -f1)")"
 dp_eq "attr_at no inherit after multi-line trailing comment decl" "none" "$(dep_attr_at "${dp_dir}/sp.rs" "$(grep -n 'fn trailnone2' "${dp_dir}/sp.rs" | cut -d: -f1)")"
+
+# 属性の誤継承（直前の宣言と同じ行の属性を次の項目へ当てない）と入れ子のコメント・文字列・文字リテラル。ファイル全体を 1 回写して前から読む。
+cat >"${dp_dir}/p1.rs" <<'EOT'
+#[deprecated(since = "1.0.0", note = "n")] pub fn kept() {}
+pub fn gone() {}
+#[deprecated(since = "1.1.0", note = "n")] pub fn kept2() {}
+/// doc
+pub fn gone2() {}
+#[deprecated(since = "1.2.0", note = "n")]
+/* a /* b */ still comment */
+pub fn nested() {}
+/* /* #[deprecated(since = "9.0.0", note = "n")] */ */
+pub fn hidden() {}
+#[deprecated(since = "1.3.0", note = "see /* x")]
+pub fn strblock() {}
+pub fn afterstr() {}
+#[deprecated(since = "1.4.0", note = r#"a /* b"#)]
+pub fn rawblock() {}
+pub fn afterraw() {}
+#[deprecated(since = "1.5.0", note = "http://x")]
+pub fn slashes() {}
+pub fn afterslashes() {}
+pub fn chq() -> char { '"' }
+pub fn chs() -> char { '/' }
+pub fn afterchars() {}
+/// doc line
+#[deprecated(since = "1.7.0", note = "n")]
+pub fn docd() {}
+#[deprecated(since = "2.0.0", note = "n")]
+/* outer
+/* inner */
+still outer */
+pub fn nestedml() {}
+/* outer
+#[deprecated(since = "9.0.0", note = "n")]
+/* inner */
+#[deprecated(since = "9.1.0", note = "n")]
+still outer */
+pub fn hiddenml() {}
+#[deprecated(since = "1.8.0", note = "n")] /* a */ /* b /* c */ */ pub fn samemulti() {}
+pub fn aftersamemulti() {}
+EOT
+dp_at() { dp_eq "attr_at $3" "$2" "$(dep_attr_at "${dp_dir}/$4" "$(grep -n -F -- "$1" "${dp_dir}/$4" | head -1 | cut -d: -f1)")"; }
+for c in "fn kept()|ok:1.0.0|same-line own attr" "fn gone()|none|no inherit from same-line attr and decl" "fn kept2()|ok:1.1.0|same-line own attr 2" "fn gone2()|none|no inherit across doc" \
+  "fn nested()|ok:1.2.0|nested block comment gap" "fn hidden()|none|attr only inside nested comment" "fn strblock()|ok:1.3.0|slash-star inside string" "fn afterstr()|none|after slash-star in string" \
+  "fn rawblock()|ok:1.4.0|slash-star inside raw string" "fn afterraw()|none|after slash-star in raw string" "fn slashes()|ok:1.5.0|double slash inside string" "fn afterslashes()|none|after double slash in string" \
+  "fn afterchars()|none|after char literals" "fn nestedml()|ok:2.0.0|multi-line nested block comment gap" "fn hiddenml()|none|attrs only inside multi-line nested comment" "fn docd()|ok:1.7.0|doc before attr" "fn samemulti()|ok:1.8.0|same-line attr, nested comments, decl" "fn aftersamemulti()|none|no inherit after same-line multi comment decl"; do
+  IFS='|' read -r pat exp nm <<EOC
+${c}
+EOC
+  dp_at "${pat}" "${exp}" "${nm}" p1.rs
+done
+dp_eq "attr_at doc comment line targets its item" "ok:1.7.0" "$(dep_attr_at "${dp_dir}/p1.rs" "$(grep -n -F -- '/// doc line' "${dp_dir}/p1.rs" | cut -d: -f1)")"
+dp_eq "attr_at p1.rs scan_static clean" "" "$(dep_scan_static "${dp_dir}/p1.rs")"
+
+# 確実に 1 つの項目と言えない形・読めない形は unreadable（検査不能。fail-closed）。合格にも違反にもしない。
+cat >"${dp_dir}/ur.rs" <<'EOT'
+pub fn a1() {} pub fn two1() {}
+#[deprecated(since = "1.0.0", note = "n")] pub fn b1() {} pub fn c1() {}
+my_macro! { pub fn m1() {} }
+pub enum F1 { A, B }
+pub struct S1 { pub a: u32 }
+pub struct Unit1;
+pub fn g1<T, U>(x: T, y: U) where T: A, U: B {}
+#[deprecated(since = "1.0.0", note = "n")]
+pub fn gen1<T, U>() {}
+pub struct M1(u32);
+pub enum G1 {
+    A1,
+    #[deprecated(since = "1.0.0", note = "n")] B1,
+    C1,
+    D1, E1,
+}
+#[deprecated(since = "1.0.0", note = "n")] X1 = 1 << 2, Y1 = 3,
+pub map1: HashMap<K, V>,
+pub fn braces1() -> char { '}' }
+pub fn brackets1() -> char { '[' }
+pub fn quote1() -> char { '\'' }
+pub fn bslash1() -> char { '\\' }
+pub fn life1<'a, 'b>(x: &'a str) -> &'a str { x }
+pub fn afterlits1() {}
+) -> u32 { 0 } pub fn tail1() {}
+
+pub fn f1() -> u32 { 0 }
+macro_rules! mk { () => { pub fn $name() {} } }
+pub fn last1() {}
+EOT
+for c in "fn two1()|unreadable|two decls on one line" "fn b1()|unreadable|attr, two decls on one line" "my_macro!|unreadable|macro invocation line" "enum F1|unreadable|inline enum members" \
+  "struct S1|unreadable|inline struct members" "struct Unit1|none|unit struct" "fn g1<|none|generics and where commas" "fn gen1<|ok:1.0.0|generics with attr" "struct M1|none|tuple struct" \
+  "    A1,|none|variant without attr" "B1,|ok:1.0.0|same-line attr then variant" "    C1,|none|no inherit to next variant" "D1, E1|unreadable|two variants on one line" \
+  "X1 = 1 << 2|unreadable|shift then two members on one line" "pub map1|none|generic comma in a field" "fn braces1|none|brace char literal" "fn brackets1|none|bracket char literal" "fn quote1|none|escaped quote char literal" "fn bslash1|none|backslash char literal" "fn life1|none|lifetimes" "fn afterlits1|none|after char literals and lifetimes" \
+  "fn tail1()|unreadable|closer then decl on one line" "macro_rules!|unreadable|macro_rules line" "fn last1()|none|plain decl"; do
+  IFS='|' read -r pat exp nm <<EOC
+${c}
+EOC
+  dp_at "${pat}" "${exp}" "${nm}" ur.rs
+done
+dp_eq "attr_at blank line" "unreadable" "$(dep_attr_at "${dp_dir}/ur.rs" "$(grep -n '^$' "${dp_dir}/ur.rs" | head -1 | cut -d: -f1)")"
+printf '#[deprecated(since = "1.0.0", note = "n")]\npub fn a() {}\n/* never closed\n' >"${dp_dir}/unc1.rs"
+printf '#[deprecated(since = "1.0.0", note = "n")]\npub fn a() {}\n/* /* nested but one close */\n' >"${dp_dir}/unc2.rs"
+printf '#[deprecated(since = "1.0.0", note = "n")]\npub fn a() { let _ = "abc; }\n' >"${dp_dir}/unc3.rs"
+printf '#[deprecated(since = "1.0.0", note = "n")\npub fn a() {}\n' >"${dp_dir}/unc4.rs"
+printf '#[deprecated(since = "1.0.0", note = "n")]\npub fn a() { let _ = r#"abc; }\n' >"${dp_dir}/unc5.rs"
+for n in 1 2 3 4 5; do
+  dp_eq "attr_at unreadable source ${n}" "unreadable" "$(dep_attr_at "${dp_dir}/unc${n}.rs" 2)"
+done
+for n in 1 2 3 5; do
+  dp_eq "scan_static unreadable source ${n} is cannot-inspect" "U	${dp_dir}/unc${n}.rs:1" "$(dep_scan_static "${dp_dir}/unc${n}.rs")"
+done
 
 # 複数行のブロックコメント（入れ子を含む）の中の #[deprecated] は違反にしない。コメントの後の本物の属性は読む。エスケープ入りの since・note は復号して判定する。
 cat >"${dp_dir}/cm.rs" <<'EOT'

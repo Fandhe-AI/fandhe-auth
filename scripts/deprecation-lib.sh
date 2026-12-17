@@ -6,7 +6,8 @@
 #   DP1 削除された公開項目は、基準の木で #[deprecated] が付いていた。
 #   DP2 その since は基準の版以下（deprecated と削除を同じ版で行っていない）。
 #   DP3 削除が 1 件以上なら、版は cargo の読みで major に上がっている。
-# 行単位の発見的な走査で、マクロが作る項目は見ない。公開の事実・移行期間の長さ・変更記録は見ない。
+# 発見的な走査（ファイル全体を 1 回写して前から読む）。マクロが作る項目は見ず、マクロの行・同じ行に複数の項目がある行・閉じないコメントや文字列は検査不能（終了コード 2）にする。
+# 公開の事実・移行期間の長さ・変更記録は見ない。
 
 # dep_ver_valid <版>: X.Y.Z（数字だけ）なら 0。
 dep_ver_valid() {
@@ -70,7 +71,9 @@ function dep_fill(seg, c) { gsub(/[^\n]/, c, seg); return seg }
 # 文字列の中身用。改行も x にする（文字列の内部の改行をトークン間の改行と区別するため。nlx が真のときだけ）。
 function dep_fillq(seg, nlx) { if (nlx) { gsub(/./, "x", seg); return seg } return dep_fill(seg, "x") }
 # 文字列（通常・raw）とコメントの中身を同じ長さで潰した写しを返す。属性名・括弧の判定は写しで行い、値は元の文字列から位置で取る。
+# 閉じないブロックコメント・通常文字列・raw 文字列は、読み取りの誤り（読めない）として大域の DEP_MERR を 1 にする（呼んだ直後に見る）。
 function dep_mask(s, nlx,    out, i, n, ch, p, ok, j, h, cl, k, c, e, ap, dp) {
+  DEP_MERR = 0
   n = length(s); out = ""; i = 1; ap = "\047"
   while (i <= n) {
     ch = substr(s, i, 1)
@@ -85,6 +88,7 @@ function dep_mask(s, nlx,    out, i, n, ch, p, ok, j, h, cl, k, c, e, ap, dp) {
         c = substr(s, j, 2)
         if (c == "/*") { dp++; j += 2 } else if (c == "*/") { dp--; j += 2 } else j++
       }
+      if (dp > 0) DEP_MERR = 1
       out = out dep_fill(substr(s, i, j - i), " "); i = j; continue
     }
     if (ch == "r") {
@@ -96,18 +100,24 @@ function dep_mask(s, nlx,    out, i, n, ch, p, ok, j, h, cl, k, c, e, ap, dp) {
         if (substr(s, j, 1) == "\"") {
           h = j - i - 1; cl = "\"" dep_rep("#", h)
           k = index(substr(s, j + 1), cl)
-          if (k == 0) { out = out substr(s, i, j - i + 1) dep_fillq(substr(s, j + 1), nlx); i = n + 1; continue }
+          if (k == 0) { DEP_MERR = 1; out = out substr(s, i, j - i + 1) dep_fillq(substr(s, j + 1), nlx); i = n + 1; continue }
           out = out substr(s, i, j - i + 1) dep_fillq(substr(s, j + 1, k - 1), nlx) cl
           i = j + k + length(cl); continue
         }
       }
     }
-    if (ch == ap && substr(s, i, 3) == ap "\"" ap) { out = out ap "x" ap; i += 3; continue }
-    if (ch == ap && substr(s, i, 4) == ap "\\\"" ap) { out = out ap "xx" ap; i += 4; continue }
+    if (ch == ap) {
+      # 文字リテラル（引用符・スラッシュ・unicode エスケープ等）の中身を x にする。ライフタイムは触らない。
+      c = substr(s, i + 1, 1)
+      if (c == "\\") {
+        k = index(substr(s, i + 3), ap)
+        if (k > 0 && k <= 10 && index(substr(s, i + 2, k), "\n") == 0) { out = out ap dep_rep("x", k + 1) ap; i += k + 3; continue }
+      } else if (c != "" && c != ap && c != "\n" && substr(s, i + 2, 1) == ap) { out = out ap "x" ap; i += 3; continue }
+    }
     if (ch == "\"") {
       j = i + 1
       while (j <= n) { c = substr(s, j, 1); if (c == "\\") j += 2; else if (c == "\"") break; else j++ }
-      if (j > n) { out = out "\"" dep_fillq(substr(s, i + 1), nlx); i = n + 1; continue }
+      if (j > n) { DEP_MERR = 1; out = out "\"" dep_fillq(substr(s, i + 1), nlx); i = n + 1; continue }
       out = out "\"" dep_fillq(substr(s, i + 1, j - i - 1), nlx) "\""; i = j + 1; continue
     }
     out = out ch; i++
@@ -166,6 +176,7 @@ function dep_strval(m, o, key,    pre, v, p, h, st, en) {
 function dep_parse(text, pm,    m, rest, rm, c, s, n, dd, pi, ch) {
   # 写しは文字列の中の改行も x にして作り直す（pm は使わない）。トークン間の改行だけを空白にし、文字列の内部の改行は元のまま残す。
   m = dep_mask(text, 1)
+  if (DEP_MERR) return "unknown"
   for (pi = 1; pi <= length(m); pi++) if (substr(m, pi, 1) == "\n") { m = substr(m, 1, pi - 1) " " substr(m, pi + 1); text = substr(text, 1, pi - 1) " " substr(text, pi + 1) }
   if (m ~ /cfg_attr[ \t]*\(/ && m ~ /deprecated/) return "unknown"
   if (!match(m, /#[ \t]*\[[ \t]*deprecated/)) return "none"
@@ -193,44 +204,121 @@ function dep_parse(text, pm,    m, rest, rm, c, s, n, dd, pi, ch) {
   return "ok:" s
 }
 function dep_balm(t,    o, cl) { o = gsub(/[[(]/, "", t); cl = gsub(/[])]/, "", t); return cl - o }
-function dep_bal(l, t, o, cl) { t = dep_mask(l); o = gsub(/[[(]/, "", t); cl = gsub(/[])]/, "", t); return cl - o }
+# --- dep_attr_at の本体（ファイル全体を 1 回写した上で、前から読む）---
+function dep_ws(c) { return (c == " " || c == "\t" || c == "\n" || c == "\r" || c == "\f") }
+function dep_trim(r) { sub(/^[ \t\r]+/, "", r); sub(/[ \t\r]+$/, "", r); return r }
+# 属性群の並び（RUNS[1..NRUN]）を畳む。unknown > bad > ok > none。
+function dep_fold(nrun,    k, r, res, okv) {
+  res = "none"; okv = ""
+  for (k = 1; k <= nrun; k++) {
+    r = dep_parse(RUNS[k])
+    if (r == "unknown") return "unknown"
+    if (r == "bad") res = "bad"
+    else if (r != "none" && okv == "") okv = r
+  }
+  if (res == "bad") return "bad"
+  return (okv != "") ? okv : "none"
+}
+# 項目の頭の行（頭の語から行末までの写し seg）が、宣言 1 つの形と言えれば 1、言えなければ 0（検査不能にする）。
+# 言えない形: マクロ呼び出し・$ を含む行、行頭が識別子でない行、深さが負になる行、項目の終わりの後に別のトークンが続く行、
+# 同じ行の中に別の属性、struct・enum・union・trait・mod・impl の波括弧の中身が同じ行にある行、メンバー行の中の 2 つ目以降のメンバー。
+function dep_head_ok(seg,    n, j, ch, d, a, pv, r, w, kw, bo, mem) {
+  n = length(seg)
+  if (seg !~ /^[A-Za-z_]/) return 0
+  if (index(seg, "$") > 0) return 0
+  if (match(seg, /^[A-Za-z_][A-Za-z0-9_]*([ \t]*::[ \t]*[A-Za-z_][A-Za-z0-9_]*)*[ \t]*!/)) { if (substr(seg, RSTART + RLENGTH, 1) != "=") return 0 }
+  kw = ""; r = seg
+  while (kw == "" && match(r, /[A-Za-z_][A-Za-z0-9_]*/)) {
+    w = substr(r, RSTART, RLENGTH); r = substr(r, RSTART + RLENGTH)
+    if (w ~ /^(fn|struct|enum|union|trait|mod|impl|const|static|type|use)$/) kw = w
+    else if (w !~ /^(pub|unsafe|async|extern|default|auto|crate|super|self|in)$/) break
+  }
+  mem = (kw ~ /^(struct|enum|union|trait|mod|impl)$/)
+  d = 0; a = 0; bo = 0
+  for (j = 1; j <= n; j++) {
+    ch = substr(seg, j, 1)
+    if (ch == "#") { if (substr(seg, j + 1) ~ /^[ \t]*!?[ \t]*\[/) return 0; continue }
+    if (ch == "(" || ch == "[" || ch == "{") {
+      d++
+      if (ch == "{" && d == 1 && !bo) {
+        bo = 1
+        if (mem) { r = dep_trim(substr(seg, j + 1)); if (r != "" && r != "}") return 0 }
+      }
+      continue
+    }
+    if (ch == ")" || ch == "]" || ch == "}") {
+      d--
+      if (d < 0) return 0
+      if (d == 0 && ch == "}") { r = dep_trim(substr(seg, j + 1)); if (r != "" && r != "," && r != ";") return 0 }
+      continue
+    }
+    if (d == 0) {
+      if (ch == ";") { r = dep_trim(substr(seg, j + 1)); if (r != "") return 0 }
+      else if (ch == "<") { pv = substr(seg, j - 1, 1); if (pv ~ /[A-Za-z0-9_:]/ && substr(seg, j + 1, 1) != "=") a++ }
+      else if (ch == ">") { pv = substr(seg, j - 1, 1); if (pv != "-" && pv != "=" && a > 0) a-- }
+      else if (ch == "," && a == 0 && kw == "") { r = dep_trim(substr(seg, j + 1)); if (r != "") return 0 }
+    }
+  }
+  return 1
+}
+# W（ファイル全体）の target 行の項目に付く属性の状態を返す。ファイル全体を 1 回写し（コメントの入れ子・文字列・文字リテラルは dep_mask が扱う）、
+# 先頭から読んで「直前の属性群（間は空白・コメントだけ）」を持ち回り、行 target 以降の最初の属性でないトークン（項目の頭）で止める。
+# 別の項目のトークンが出たら持ち回しは捨てる（直前の宣言の属性を継がない）。確実に言えない形は unreadable（検査不能。fail-closed）。
+function dep_attr_for(W, target,    M, n, i, j, k, c, ts, te, d, gs, ge, nrun, line, tm, tr, he, seg, ch, inner) {
+  M = dep_mask(W, 0)
+  if (DEP_MERR) return "unreadable"
+  n = length(M)
+  ts = 1
+  for (line = 1; line < target; line++) { k = index(substr(M, ts), "\n"); if (k == 0) return "none"; ts += k }
+  k = index(substr(M, ts), "\n"); te = (k > 0) ? ts + k - 2 : n
+  tm = substr(M, ts, te - ts + 1); tr = substr(W, ts, te - ts + 1)
+  if (tm ~ /^[ \t\r\f]*$/ && tr ~ /^[ \t\r\f]*$/) return "unreadable"
+  nrun = 0; i = 1
+  while (i <= n) {
+    c = substr(M, i, 1)
+    if (dep_ws(c)) { i++; continue }
+    if (c == "#") {
+      j = i + 1; while (dep_ws(substr(M, j, 1))) j++
+      inner = 0
+      if (substr(M, j, 1) == "!") { inner = 1; j++; while (dep_ws(substr(M, j, 1))) j++ }
+      if (substr(M, j, 1) == "[") {
+        gs = i; d = 0
+        for (; j <= n; j++) { ch = substr(M, j, 1); if (ch == "[") d++; else if (ch == "]") { d--; if (d == 0) break } }
+        if (d != 0) return "unreadable"
+        ge = j
+        # 行 target が属性の途中（その行で閉じない）なら読めない。
+        if (gs < ts && ge > te && ge >= ts) return "unreadable"
+        if (!inner) { nrun++; RUNS[nrun] = substr(W, gs, ge - gs + 1) }
+        i = ge + 1; continue
+      }
+    }
+    if (i >= ts) break
+    nrun = 0; i++
+  }
+  if (i > n) return "unreadable"
+  he = index(substr(M, i), "\n"); he = (he > 0) ? i + he - 2 : n
+  seg = substr(M, i, he - i + 1)
+  if (!dep_head_ok(seg)) return "unreadable"
+  return dep_fold(nrun)
+}
 '
 
-# dep_attr_at <ファイル> <行>: その行の項目に付く #[deprecated] の状態（none|unknown|bad|ok:<since>）を出す。
-# 項目の行から上へ、属性・コメント・空行・複数行の属性の続きだけをたどる（別の項目で止まる）。項目の行に属性が同居するとき（列挙子・trait のメソッド）はその行も読む。
+# dep_attr_at <ファイル> <行>: その行の項目に付く #[deprecated] の状態（none|unknown|bad|ok:<since>|unreadable）を出す。
+# ファイル全体を 1 回写して前から読む（dep_attr_for）。項目の直前の属性群（間は空白・コメント・空行）だけを読み、別の項目の宣言が先に出たらそこで切る
+# （同じ行に属性と宣言があれば、その属性はその行の宣言のもの）。マクロ・同じ行の複数の項目・閉じないコメントや文字列・括弧の不一致は unreadable（検査不能）。
 dep_attr_at() {
   awk -v target="$2" "${DEP_AWK_PARSE}"'
     { L[NR] = $0 }
     END {
       if (target !~ /^[0-9]+$/ || target < 1 || target > NR) { print "none"; exit }
-      text = ""
-      if (L[target] ~ /#[ \t]*\[/) text = L[target]
-      open = 0; blk = 0
-      for (k = target - 1; k >= 1; k--) {
-        t = L[k]; sub(/^[ \t]+/, "", t)
-        if (blk) {
-          if (t !~ /\/\*/) continue
-          blk = 0; sub(/\/\*.*$/, "", t); sub(/[ \t]+$/, "", t)
-          if (t == "") continue
-        }
-        if (t == "" && open == 0) continue
-        # ブロックコメントは境界にせず、コメント部分だけを除く。同じ行に宣言・属性が残れば通常どおり読む。
-        if (open == 0 && t ~ /\*\/[ \t]*$/) {
-          if (t !~ /\/\*/) { blk = 1; continue }
-          sub(/\/\*.*\*\/[ \t]*$/, "", t); sub(/[ \t]+$/, "", t)
-          if (t == "") continue
-        }
-        if (open > 0 || t ~ /^(#[ \t]*\[|#[ \t]*$|#!\[|\/\/)/ || (t ~ /^\[/ && k > 1) || (t ~ /\]$/ && dep_bal(t) > 0)) {
-          if (t !~ /^\/\//) { text = t "\n" text; open += dep_bal(t) }
-          if (open < 0) open = 0
-        } else break
-      }
-      print dep_parse(text)
+      W = L[1]
+      for (k = 2; k <= NR; k++) W = W "\n" L[k]
+      print dep_attr_for(W, target + 0)
     }
   ' "$1"
 }
 
-# dep_scan_static <ファイル>...: DP0。V<TAB>ファイル:行 は違反、U<TAB>ファイル:行 は検査不能（cfg_attr の中の deprecated）を 1 行ずつ出す。
+# dep_scan_static <ファイル>...: DP0。V<TAB>ファイル:行 は違反、U<TAB>ファイル:行 は検査不能（cfg_attr の中の deprecated・閉じないコメントや文字列）を 1 行ずつ出す。
 # コメント行は読まない。属性は #[ の行から括弧が閉じるまで連結し、属性名が次の行にあっても読む。
 dep_scan_static() {
   [ "$#" -gt 0 ] || return 0
@@ -240,7 +328,9 @@ dep_scan_static() {
       if (NL == 0) return
       whole = FL[1]
       for (i = 2; i <= NL; i++) whole = whole "\n" FL[i]
-      mm = dep_mask(whole); split(mm, ML, "\n")
+      mm = dep_mask(whole)
+      if (DEP_MERR) { print "U\t" name ":1"; return }
+      split(mm, ML, "\n")
       buf = ""; mb = ""; pend = 0; start = 0
       for (i = 1; i <= NL; i++) {
         l = FL[i]
