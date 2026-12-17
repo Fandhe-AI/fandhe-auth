@@ -130,7 +130,6 @@ fn amth22_issue_failure_events() {
 
 #[test]
 fn amth22_revoke_failure_events_do_not_distinguish_causes() {
-    let id = ApiKeyId::from_bytes([4; 16]);
     let store = MemoryApiKeyStore::new();
     let owner = PrincipalId::new(vec![1]).unwrap();
     // 未知・他の本人・失効済みは同じ拒否 → 同じコード（SESS-29）。
@@ -145,24 +144,26 @@ fn amth22_revoke_failure_events_do_not_distinguish_causes() {
     };
     let other = PrincipalId::new(vec![2]).unwrap();
     let existing = ApiKeyId::from_bytes([4; 16]);
+    let unknown = ApiKeyId::from_bytes([77; 16]);
     let mut codes = Vec::new();
-    for res in [
-        rev(&owner, &ApiKeyId::from_bytes([77; 16]), 1),
-        rev(&other, &existing, 2),
-        rev(&owner, &existing, 3),
-        rev(&owner, &existing, 4),
+    // 各呼びで要求した ID をそのまま事象に渡し、事象の key_id が要求の ID と一致することを確かめる。
+    for (who, req, at) in [
+        (&owner, &unknown, 1),
+        (&other, &existing, 2),
+        (&owner, &existing, 3),
+        (&owner, &existing, 4),
     ] {
-        if let Err(e) = res {
-            let ev = revoke_failure_event(e, &id, 9);
+        if let Err(e) = rev(who, req, at) {
+            let ev = revoke_failure_event(e, req, 9);
             let (d, ok) = detail(&ev);
             assert!(!ok);
             assert_eq!(d.operation(), "revoke");
-            assert_eq!(d.key_id(), Some(&[4; 16]));
+            assert_eq!(d.key_id(), Some(req.as_bytes()));
             codes.push(d.reason_code());
         }
     }
     assert_eq!(codes, vec![Some("not_applicable"); 3]);
-    let ev = revoke_failure_event(StoreError::Unknown, &id, 9);
+    let ev = revoke_failure_event(StoreError::Unknown, &existing, 9);
     assert_eq!(detail(&ev).0.reason_code(), Some("store_failure"));
 }
 

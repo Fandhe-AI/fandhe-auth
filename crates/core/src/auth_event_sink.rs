@@ -12,11 +12,11 @@
 //! 認証方式の追加の種別は 7/10 で足した（欄は `TASK-768`）。API Key・TOTP の発行・失効・登録などの成功は `HOST-11` により契約の中で記録し、ここには置かない。
 //! 代替アダプターは `fake`（`#[cfg(test)]`。試験ビルドだけで、公開 API にも feature にも出さない）。
 //! 契約テストと記録の欠けの変異は `contract_tests`（`#[cfg(test)]`。`HOST-24`。TASK-724 9/10）。
-//! 扱わないもの: 発行の停止の 2 種（`IssuanceHaltStarted`・`IssuanceHaltEnded`）以外の `AuthEvent` の欄、`HostDeps`（`HOST-21`）。発行の停止の 2 種は `detail` 欄を持つ。`AAUD-30` の走査（`HOST-10` の操作の後半）も作らない。
+//! 扱わないもの: 発行の停止の 2 種と API Key の拒否・成功（`ApiKeyRejected`・`ApiKeyAccepted`）以外の `AuthEvent` の欄、`HostDeps`（`HOST-21`）。それらは `detail` 欄を持つ。`AAUD-30` の走査（`HOST-10` の操作の後半）も作らない。
 //! 契約の中で書く記録（`HOST-11`）は [`crate::db_contract::Recorded`] が受け持つ。
 //! この module があっても `HOST-10`〜`HOST-13` を満たしたことにはならない。
 //!
-//! 名前・置き場・種別の集合・`AuthEvent` の形（発行の停止の 2 種は `detail` 欄を持ち、ほかは欄が無い）は提案で、人の確認待ち（ACPT-7）。
+//! 名前・置き場・種別の集合・`AuthEvent` の形（発行の停止の 2 種と API Key の拒否・成功は `detail` 欄を持ち、ほかは欄が無い）は提案で、人の確認待ち（ACPT-7）。
 //!
 //! # 使い方（組込み先向け。#5283）
 //!
@@ -75,7 +75,7 @@ pub use attempt::{AttemptOutcome, RefusedOutcome, record_attempt};
 /// 種別の集合は提案で、人の確認待ち（ACPT-7）。出典は各列挙子の doc。
 /// `HOST-11` により契約の中で記録する本人の作成（`LIFE-15`）・連結・解除・方式の発行・失効・登録の成功と、spec に種別名の無い管理操作の拒否（`HOST-15`）は入れない。
 ///
-/// 発行の停止の 2 種は欄 `detail`（`HaltEventDetail`）を持つ。ほかの列挙子は欄を持たず、`#[non_exhaustive]` で crate の外から作れない。欄は追跡先の TASK で足す（互換を保つ追加。`LIB-22`）。
+/// 発行の停止の 2 種は欄 `detail`（`HaltEventDetail`）、`ApiKeyRejected`・`ApiKeyAccepted` は欄 `detail`（`ApiKeyEventDetail`。`AMTH-22`・`AAUD-42`）を持つ。ほかの列挙子は欄を持たない。どの列挙子も `#[non_exhaustive]` で crate の外から作れず、パターンは `..` が要るため、欄の追加は外の利用側のコードを壊さない（互換を保つ追加。`LIB-22`）。欄は追跡先の TASK で足す。
 /// 欄は `HOST-13` の「含めてよい項目」に限り、秘密値の型・任意の `String`・JSON を持たない。識別子・理由コードは列挙された型で持つ（`SECR-23`）。
 /// 直列化・表示は実装しない。`Debug`（手書き）は列挙子名だけを出す。
 ///
