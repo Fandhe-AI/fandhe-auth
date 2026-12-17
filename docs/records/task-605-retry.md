@@ -135,18 +135,27 @@
 - 2 つの設定: 試験の値（総数 128・間隔 1ms。要件の値ではない。`AUDB-23`）と、#1473 のコメントの記録の値（総数 10・間隔 100ms）。後者の承認は確かめていない。
 - 実行（Docker・PostgreSQL。1 回の実行の値で、実行ごとに変わる。2026-12-17）: 終了コードは全て 0。
   - `cargo test -p fandhe-auth-adapter-pg --locked --test serializable_consume_once_pg -- --include-ignored --nocapture --test-threads=1`: 8 件合格。
-  - `cargo test -p fandhe-auth-adapter-pg --locked --test serializable_tables_pg -- --ignored --nocapture`: 1 件合格。
+  - `cargo test -p fandhe-auth-adapter-pg --locked --test serializable_tables_pg -- --ignored --nocapture`: 1 件合格（auth_code_injection を含む 6 表）。
 - 6 対象 × 3 回 × 64 呼び出しの競合（二重の消費は 0 件）:
   - 試験の値: 再試行に入った呼び出し 601 件、上限超過 0 件。auth-code は 2〜32 回、refresh は 2〜3 回、invitation は 2 回、state・device-code・recovery-code は 1〜2 回。
   - #1473 記録の値（承認未確認）: 再試行に入った呼び出し 635 件、**上限超過 116 件**（auth-code だけ。192 呼び出しのうち、10 回目で終わった 125 件に上限超過 116 件を含む）。ほかの 5 対象は 0 件（refresh は 3 回、invitation は 2 回までで収まった）。
     試験は失敗が上限超過だけであることを確かめ、0 件を表明しない。
 - 所見: 64 本が同じ行を奪い合う負荷では、#1473 記録の値（承認未確認）で auth-code が尽きる。負荷は試験の値で要件の値ではない（`AUDB-23`）。値が可用性の目標に合うかは人が判定する（`ACPT-7`）。値も負荷も変えていない。
-- 読み返し・注入の trait が要る表（試験の値）。`executed` と `failed` は `cases table=...` の行:
-  - auth_code `executed=3 failed=0`、recovery_code `executed=3 failed=0`、invitation `executed=4 failed=0`、token_reuse `executed=1 failed=0`、token_injection `executed=2 failed=0`。除外したケースは無い（`AUDB-6`）。
-  - 同じ実行の分布（再試行に入った呼び出し 25,884 件、上限超過 0 件）: auth-code は呼び出し 14,000 件で最大 59 回（p50 19・p99 52。試験の値の上限内）、invitation は最大 2 回、recovery-code は最大 2 回、token は 1 回。
+- 読み返し・注入の trait が要る 6 表（試験の値。2026-12-17 の再実行）。`executed` と `failed` は `cases table=...` の行:
+  - auth_code `executed=3 failed=0`、auth_code_injection `executed=2 failed=0`、recovery_code `executed=3 failed=0`、invitation `executed=4 failed=0`、token_reuse `executed=1 failed=0`、token_injection `executed=2 failed=0`。除外したケースは無い（`AUDB-6`）。
+  - 同じ実行の分布（再試行に入った呼び出し 25,901 件、上限超過 0 件）: auth-code は呼び出し 15,700 件で最大 56 回（p50 16・p99 48。試験の値の上限内）、invitation は最大 2 回、recovery-code は最大 2 回、token は 1 回。
   - 作り直せる入力は参照のまま、値で受ける入力（交換の発行物・消費・回転）は部品から組み直して包みに通した。組み直せなければ成功に倒さず `Unknown`。
-- 4/8 から引き継いだ 8/8 の分: (a) 上の 5 表を SERIALIZABLE で実行した。(b) 上限超過の件数を記録した（上）。(c) は未決。
+- 4/8 から引き継いだ 8/8 の分: (a) 上の 6 表を SERIALIZABLE で実行した。(b) 上限超過の件数を記録した（上）。(c) は未決。
 - 未決（決める人は利用者）:
   - ストア内部への再試行の結線の要否。各ストアの `classify` は `55P03`・`25P02` を `Unknown` に写したまま、プールの経路は再接続に乗らないまま（5/8・6/8）。
   - #1473 記録の値（承認未確認）で auth-code が尽きることをどう扱うか（値・負荷の見直し）。
 - 参照実装の合格は組込み先の合格に数えず、`AUDB-29` を確定にしない（`ACPT-7`）。
+
+## 2026-12-17 の追記（#6961。既定値）
+
+- 置いた値は TASK-605 7/8（#1473）の結果のコメントの決定による（利用者が 2026-12-17 の対話で選んだ選択肢を Claude が記録したもの）。`RetryPolicy::default()` は総数 10・間隔 100 ms、`ReconnectPolicy::default()` は総数 5・最初の間隔 1 秒・倍率 1.6・上限 20 秒。どちらも設定で変えられる（`new`・`with_growth_ratio`）。上の「`Default` なし」「値は 7/8」の記述は記録した時点のもので、書き換えない。
+- 出どころの参照: #1473 の結果のコメント（2026-12-17 付）。決定者の記録は、利用者の対話での選択を Claude が書き留めたもので、独立した承認の記録（レビューや issue の承認）は別にない。人の確認が取れるまで、この値は暫定で本番相当の値として扱わない（`ACPT-7`）。
+- 倍率 1.6 は整数の倍率では表せないため、倍率を分子 ÷ 分母の比で持つ形にし、`with_growth_ratio`（1 未満は `None`）と `growth_numerator()`・`growth_denominator()`（旧 `growth()` の置き換え。公開 API の互換を壊すので `!` を付ける）を足した。`new` の署名と既存の試験の値・期待は変えていない（`AUDB-6`）。計算は `u128` のナノ秒で行い、オーバーフローしない。
+- 待ちの合計: 再接続は 4 回で 1 s・1.6 s・2.56 s・4.096 s の合計 9.256 秒（上限 20 秒には届かない）。再試行は 9 回 × 100 ms = 900 ms。揺らぎ（jitter）は今も無い（6/8 の既知の限界のまま）。可用性の目標との突き合わせは 8/8（#1474）で見直す。
+- 試験: `retry_policy_default_values`・`reconnect_policy_default_values`・`reconnect_default_interval_sequence`・`reconnect_default_exhausts_after_five_connects`・`retry_default_exhausts_after_ten_attempts`・`growth_ratio_below_one_is_rejected`・`growth_ratio_integer_matches_new`。
+- 参照実装の合格は組込み先の合格に数えず、`AUDB-29`・`AUDB-82` を確定にしない（`ACPT-7`）。`AUDB-31`・`AUDB-32` は移管済みのまま（実行は組込み先）。
