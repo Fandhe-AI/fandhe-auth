@@ -132,6 +132,30 @@ pub fn c() {}
 EOT
 dp_eq "scan_static empty raw notes" "3" "$(dep_scan_static "${dp_dir}/rawbad.rs" | grep -c '^V' || true)"
 
+# トークン間の空白・改行を含む属性と、ブロックコメントを挟む属性（LIB-9）。
+cat >"${dp_dir}/sp.rs" <<'EOT'
+# [deprecated]
+pub fn spbare() {}
+#
+[deprecated]
+pub fn nlbare() {}
+# [deprecated(since = "1.0.0", note = "n")]
+/* block */
+pub fn blkok() {}
+#[deprecated(since = "1.1.0", note = "n")]
+/**
+ * multi-line
+ * doc
+ */
+pub fn blkmulti() {}
+EOT
+sp_out="$(dep_scan_static "${dp_dir}/sp.rs")"
+dp_eq "scan_static spaced attrs" "2" "$(printf '%s\n' "${sp_out}" | grep -c '^V' || true)"
+dp_eq "attr_at spaced bare" "bad" "$(dep_attr_at "${dp_dir}/sp.rs" "$(grep -n 'fn spbare' "${dp_dir}/sp.rs" | cut -d: -f1)")"
+dp_eq "attr_at newline bare" "bad" "$(dep_attr_at "${dp_dir}/sp.rs" "$(grep -n 'fn nlbare' "${dp_dir}/sp.rs" | cut -d: -f1)")"
+dp_eq "attr_at block comment gap" "ok:1.0.0" "$(dep_attr_at "${dp_dir}/sp.rs" "$(grep -n 'fn blkok' "${dp_dir}/sp.rs" | cut -d: -f1)")"
+dp_eq "attr_at multi-line block comment gap" "ok:1.1.0" "$(dep_attr_at "${dp_dir}/sp.rs" "$(grep -n 'fn blkmulti' "${dp_dir}/sp.rs" | cut -d: -f1)")"
+
 # dep_judge (DP1〜DP3)。記録は lint<TAB>項目<TAB>状態。
 dp_judge() {
   local rec="${dp_dir}/rec.txt" base="$2" now="$3" exp="$4" out

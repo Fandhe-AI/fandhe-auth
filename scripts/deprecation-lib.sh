@@ -128,7 +128,7 @@ function dep_parse(text,    m, rest, rm, c, s, n, dd, pi, ch) {
   m = dep_mask(text)
   gsub(/\n/, " ", m); gsub(/\n/, " ", text)
   if (m ~ /cfg_attr[ \t]*\(/ && m ~ /deprecated/) return "unknown"
-  if (!match(m, /#\[[ \t]*deprecated/)) return "none"
+  if (!match(m, /#[ \t]*\[[ \t]*deprecated/)) return "none"
   pi = RSTART + RLENGTH
   rest = substr(text, pi); rm = substr(m, pi)
   c = substr(rm, 1, 1)
@@ -163,12 +163,15 @@ dep_attr_at() {
     END {
       if (target !~ /^[0-9]+$/ || target < 1 || target > NR) { print "none"; exit }
       text = ""
-      if (L[target] ~ /#\[/) text = L[target]
-      open = 0
+      if (L[target] ~ /#[ \t]*\[/) text = L[target]
+      open = 0; blk = 0
       for (k = target - 1; k >= 1; k--) {
         t = L[k]; sub(/^[ \t]+/, "", t)
+        if (blk) { if (t ~ /\/\*/) blk = 0; continue }
         if (t == "" && open == 0) continue
-        if (open > 0 || t ~ /^(#\[|#!\[|\/\/)/ || (t ~ /\]$/ && dep_bal(t) > 0)) {
+        # ブロックコメントは項目の境界にせず、丸ごと読み飛ばす。
+        if (open == 0 && t ~ /\*\/[ \t]*$/) { if (t !~ /\/\*/) blk = 1; continue }
+        if (open > 0 || t ~ /^(#[ \t]*\[|#[ \t]*$|#!\[|\/\/)/ || (t ~ /^\[/ && k > 1) || (t ~ /\]$/ && dep_bal(t) > 0)) {
           if (t !~ /^\/\//) { text = t "\n" text; open += dep_bal(t) }
           if (open < 0) open = 0
         } else break
@@ -183,21 +186,23 @@ dep_attr_at() {
 dep_scan_static() {
   [ "$#" -gt 0 ] || return 0
   awk "${DEP_AWK_PARSE}"'
-    FNR == 1 { buf = ""; bal = 0; start = 0 }
+    FNR == 1 { buf = ""; bal = 0; start = 0; pend = 0 }
     {
       l = $0
       if (buf == "") {
         t = l; sub(/^[ \t]+/, "", t)
         if (t ~ /^\/\//) next
-        if (l !~ /#\[/) next
-        buf = l; start = FNR; bal = dep_bal(l)
-        bal = -bal
-        # dep_bal は閉じ - 開きを返すので、未閉じの量は開き - 閉じ = -dep_bal
-        if (bal > 0) next
+        if (l ~ /#[ \t]*\[/) { buf = l; start = FNR }
+        else if (l ~ /#[ \t]*$/) { buf = l; start = FNR; pend = 1; next }
+        else next
       } else {
-        buf = buf "\n" l; bal = bal - dep_bal(l)
-        if (bal > 0) next
+        buf = buf "\n" l
       }
+      # # の後で改行して [ が来る形も属性の開始として読む。違えば捨てる。
+      if (pend) { pend = 0; if (buf !~ /#[ \t]*\n[ \t]*\[/) { buf = ""; next } }
+      # dep_bal は閉じ - 開きを返すので、未閉じの量は開き - 閉じ = -dep_bal
+      bal = -dep_bal(buf)
+      if (bal > 0) next
       r = dep_parse(buf)
       if (r == "bad") print "V\t" FILENAME ":" start
       else if (r == "unknown") print "U\t" FILENAME ":" start
