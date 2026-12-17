@@ -384,7 +384,11 @@ fn host_13_auth_method_event_kinds_do_not_print_secrets() {
     use crate::auth_event_sink::AuthEvent as E;
     let reg = registry();
     let mut outs = Vec::new();
-    outs.extend(dumps(&E::ApiKeyRejected {}));
+    let detail = crate::auth_event_sink::ApiKeyEventDetail::sample();
+    outs.extend(dumps(&E::ApiKeyRejected {
+        detail: detail.clone(),
+    }));
+    outs.extend(dumps(&E::ApiKeyAccepted { detail }));
     outs.extend(dumps(&E::TotpRejected {}));
     outs.extend(dumps(&E::DeliveredCodeSendRequested {}));
     outs.extend(dumps(&E::DeliveredCodeRejected {}));

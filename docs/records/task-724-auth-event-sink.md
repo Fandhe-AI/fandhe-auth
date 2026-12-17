@@ -13,7 +13,7 @@
 | 成果物 | 置き場 |
 |---|---|
 | ポートの契約 | `auth_event_sink.rs`（`AuthEventSink`・`SinkError`）、`auth_event_sink/attempt.rs`（`record_attempt`・`AttemptOutcome`・`RefusedOutcome`）、`db_contract/recorded_change.rs`（`Recorded`・`ChangeKind`・`ChangeRecord`） |
-| イベント種別の一覧 | `AuthEvent`（16 種）と、下の表 |
+| イベント種別の一覧 | `AuthEvent`（17 種）と、下の表 |
 | 失敗の試験 | `auth_event_sink/attempt.rs`・`fake.rs`・`contract_tests.rs`、`crates/core/tests/auth_event_sink.rs`・`recorded_change.rs` |
 
 ## 使い方（組込み先向け）
@@ -67,7 +67,8 @@
 | `ExternalLoginCompletionRejected` | `PLG-32` | 失敗の試行 | `TASK-752` |
 | `ExternalIdentityLinkRejected` | `IDLK-7` | 失敗の試行 | `TASK-752` |
 | `ExternalIdentityUnlinkRejected` | `IDLK-7` | 失敗の試行 | `TASK-752` |
-| `ApiKeyRejected` | `AMTH-18` | 失敗の試行 | `TASK-768` |
+| `ApiKeyRejected` | `AMTH-18`・`AMTH-22` | 失敗の試行（欄 `ApiKeyEventDetail` は `TASK-768` 1/6 で足した。本人の内部 ID は置かず、置き方は伺い中） | `TASK-768` |
+| `ApiKeyAccepted` | `AMTH-22` | 参照（`TASK-768` 1/6 で足した。置き場は人の確認待ち） | `TASK-768` |
 | `TotpRejected` | `AMTH-22`・`AMTH-3` | 失敗の試行 | `TASK-768` |
 | `DeliveredCodeSendRequested` | `AMTH-11` | 参照 | `TASK-768` |
 | `DeliveredCodeRejected` | `AMTH-22`・`AMTH-9` | 失敗の試行 | `TASK-768` |

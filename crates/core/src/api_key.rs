@@ -325,6 +325,9 @@ macro_rules! assert_not_impl {
     };
 }
 
+mod audit;
+#[cfg(test)]
+mod audit_tests;
 mod ct;
 #[cfg(test)]
 mod format_tests;
@@ -349,3 +352,5 @@ mod store_tests;
 mod verify;
 #[cfg(test)]
 mod verify_tests;
+
+pub use self::audit::ApiKeyEventDetail;

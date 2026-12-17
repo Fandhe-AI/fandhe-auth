@@ -15,7 +15,7 @@ use super::ct::ct_eq;
 use crate::db_contract::{ChangeKind, PrincipalId, Recorded, StoreError};
 use crate::ports::{Rng, RngError};
 
-const ID_BYTES: usize = 16;
+pub(crate) const ID_BYTES: usize = 16;
 
 /// 内部 ID。16 バイトの乱数で振り、再利用しない（`D-2026-12-12-16`）。`Display`・`Default` を持たない。
 pub(crate) struct ApiKeyId([u8; ID_BYTES]);
