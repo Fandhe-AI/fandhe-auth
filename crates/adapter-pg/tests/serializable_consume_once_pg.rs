@@ -8,18 +8,17 @@
 
 mod common;
 
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::num::NonZeroU32;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
+use common::serializable::{RetryDistribution, restart, serializable_pool};
 use fandhe_auth_adapter_pg::{
-    AttemptError, PgAuthCodeStore, PgDeviceRequestStore, PgInvitationStore, PgRecoveryCodeStore,
-    PgSessionStore, PgTokenStore, PgWebauthnStateStore, RetryClass, RetryPolicy,
-    install_auth_code_schema, install_device_request_schema, install_invitation_schema,
-    install_recovery_code_schema, install_session_schema, install_token_schema,
-    install_webauthn_state_schema, run_from_start,
+    PgAuthCodeStore, PgDeviceRequestStore, PgInvitationStore, PgRecoveryCodeStore, PgSessionStore,
+    PgTokenStore, PgWebauthnStateStore, RetryPolicy, install_auth_code_schema,
+    install_device_request_schema, install_invitation_schema, install_recovery_code_schema,
+    install_session_schema, install_token_schema, install_webauthn_state_schema,
 };
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeGrant, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, ChangeKind,
@@ -38,10 +37,9 @@ use fandhe_auth_db_tests::contract::consume_once::{
 };
 use fandhe_auth_db_tests::contract::{self, token::RefreshSeed};
 use fandhe_auth_db_tests::runner::run_cases;
-use fandhe_auth_it_harness::{Database, DatabaseConfig, DatabaseEndpoint, Harness, HarnessConfig};
+use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use fandhe_auth_secret::SecretString;
 use sqlx::PgPool;
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 
 // ---------------------------------------------------------------- 試験の値（要件の値ではない。AUDB-23）
 
@@ -56,131 +54,32 @@ const EXPIRES: i64 = NOW + 3_600_000;
 const SESSION_EXPIRES: i64 = NOW + 7_200_000;
 const TOKEN_EXPIRES: i64 = NOW + 86_400_000;
 
-// ---------------------------------------------------------------- 分布の集計
+/// #1473 のコメントの記録で決まった値（総数 10・間隔 100ms）。`Default` は #6961 で入る予定で、この段では定数で置く。
+const DECIDED_MAX_ATTEMPTS: u32 = 10;
+const DECIDED_INTERVAL: Duration = Duration::from_millis(100);
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-struct TargetDist {
-    /// 試行の回数ごとの呼び出しの件数。
-    attempts: BTreeMap<u32, usize>,
-    /// 上限に達して `Retryable` で終わった呼び出しの件数。
-    exhausted: usize,
+/// 試験の値（128 回・1ms）。同時の呼び出しの数（64）を上回らせる。
+fn test_policy() -> RetryPolicy {
+    policy(MAX_ATTEMPTS, INTERVAL)
 }
 
-/// 対象ごとの再試行の回数の分布。件数だけを持つ（ID・値・SQLSTATE を持たない。SECR-23〜27）。
-#[derive(Debug, Default)]
-struct RetryDistribution(Mutex<BTreeMap<&'static str, TargetDist>>);
-
-impl RetryDistribution {
-    fn record(&self, target: &'static str, attempts: u32, exhausted: bool) {
-        let mut m = self.0.lock().expect("dist");
-        let d = m.entry(target).or_default();
-        *d.attempts.entry(attempts).or_default() += 1;
-        d.exhausted += usize::from(exhausted);
-    }
-
-    /// 試行が 2 回以上だった呼び出しの件数。
-    fn restarted(&self) -> usize {
-        let m = self.0.lock().expect("dist");
-        m.values()
-            .flat_map(|d| d.attempts.iter())
-            .filter(|(n, _)| **n >= 2)
-            .map(|(_, c)| *c)
-            .sum()
-    }
-
-    fn exhausted(&self) -> usize {
-        self.0
-            .lock()
-            .expect("dist")
-            .values()
-            .map(|d| d.exhausted)
-            .sum()
-    }
-
-    /// 記録の行。対象ごとに、試行の回数ごとの件数と上限超過の件数を出す。
-    fn lines(&self) -> Vec<String> {
-        let m = self.0.lock().expect("dist");
-        let mut out = Vec::new();
-        for (target, d) in m.iter() {
-            for (n, c) in &d.attempts {
-                let mut s = String::new();
-                let _ = write!(s, "retry-dist target={target} attempts={n} count={c}");
-                out.push(s);
-            }
-            out.push(format!(
-                "retry-dist target={target} exhausted={}",
-                d.exhausted
-            ));
-        }
-        out
-    }
+fn decided_policy() -> RetryPolicy {
+    policy(DECIDED_MAX_ATTEMPTS, DECIDED_INTERVAL)
 }
 
-// ---------------------------------------------------------------- 再試行の包み
-
-/// 包みが見る失敗の分類。`Retryable` だけを最初から繰り返し、`Unknown`・`Rejected` は 1 回で止めて誤りを変えない（AUDB-28・AUDB-30）。
-fn to_attempt(e: StoreError) -> AttemptError {
-    match e {
-        StoreError::Retryable => AttemptError::new(RetryClass::RestartTransaction, e),
-        other => AttemptError::not_retried(other),
-    }
+fn policy(max: u32, interval: Duration) -> RetryPolicy {
+    RetryPolicy::new(NonZeroU32::new(max).expect("non-zero"), interval)
 }
 
-/// `$e`（`Result<_, StoreError>` を返す future の式）を `run_from_start` に通し、回数を分布へ記録する。
-/// 式は試行ごとに評価し直す（入力を作り直す）。呼び出し側は専用のスレッドの `block_on` の中で使い、future に `Send` を求めない。
+/// `$e`（`Result<_, StoreError>` を返す future の式）を再試行の包みに通し、回数を分布へ記録する。式は試行ごとに評価し直す。
+/// 方針を省くと試験の値を使う。呼び出し側は専用のスレッドの `block_on` の中で使い、future に `Send` を求めない。
 macro_rules! retry {
     ($d:expr, $t:expr, $e:expr) => {
-        async {
-            let max = NonZeroU32::new(MAX_ATTEMPTS).expect("non-zero");
-            let policy = RetryPolicy::new(max, INTERVAL);
-            let run = run_from_start(
-                &policy,
-                || {
-                    let f = $e;
-                    async move { f.await.map_err(to_attempt) }
-                },
-                |d| tokio::time::sleep(d),
-            )
-            .await;
-            let attempts = run.attempts().get();
-            let result = run.into_result();
-            $d.record($t, attempts, matches!(result, Err(StoreError::Retryable)));
-            result
-        }
+        retry!($d, $t, &test_policy(), $e)
     };
-}
-
-// ---------------------------------------------------------------- SERIALIZABLE のプール
-
-async fn serializable_pool(ep: &DatabaseEndpoint, max: u32) -> PgPool {
-    let opts = PgConnectOptions::new()
-        .host(&ep.host)
-        .port(ep.port)
-        .username(&ep.user)
-        .database(&ep.dbname)
-        .password(ep.password.expose())
-        .ssl_mode(PgSslMode::Require)
-        .options([("default_transaction_isolation", "serializable")]);
-    let pool = PgPoolOptions::new()
-        .max_connections(max)
-        .acquire_timeout(Duration::from_secs(120))
-        .connect_with(opts)
-        .await
-        .expect("connect");
-    // 構成が効いていること: 単文の接続と、`begin` したトランザクションの両方が SERIALIZABLE（0 件の確認を合格と読まない。AUDB-6）。
-    let plain: String = sqlx::query_scalar("SHOW transaction_isolation")
-        .fetch_one(&pool)
-        .await
-        .expect("show");
-    let mut tx = pool.begin().await.expect("begin");
-    let in_tx: String = sqlx::query_scalar("SHOW transaction_isolation")
-        .fetch_one(&mut *tx)
-        .await
-        .expect("show");
-    tx.rollback().await.expect("rollback");
-    assert_eq!(plain, "serializable", "pool isolation");
-    assert_eq!(in_tx, "serializable", "tx isolation");
-    pool
+    ($d:expr, $t:expr, $p:expr, $e:expr) => {
+        restart($d, $t, $p, || $e)
+    };
 }
 
 // ---------------------------------------------------------------- 入力の導き方
@@ -347,11 +246,13 @@ fn attempt(
     seed: &Arc<SecretString>,
     g: usize,
     dist: &Arc<RetryDistribution>,
+    policy: RetryPolicy,
 ) -> AttemptOp<'static> {
     let (pool, seed, dist) = (pool.clone(), Arc::clone(seed), Arc::clone(dist));
     let handle = tokio::runtime::Handle::current();
     Box::pin(async move {
-        let job = move || handle.block_on(run_attempt(pool, target, seed.expose(), g, &dist));
+        let job =
+            move || handle.block_on(run_attempt(pool, target, seed.expose(), g, &dist, &policy));
         tokio::task::spawn_blocking(job)
             .await
             .unwrap_or(ConsumeAttempt::Failed)
@@ -365,6 +266,7 @@ async fn run_attempt(
     sd: &str,
     g: usize,
     dist: &RetryDistribution,
+    policy: &RetryPolicy,
 ) -> ConsumeAttempt {
     let label = target.label();
     match target {
@@ -373,7 +275,7 @@ async fn run_attempt(
                 return ConsumeAttempt::Failed;
             };
             let store = PgWebauthnStateStore::new(pool);
-            let r = retry!(dist, label, store.consume_webauthn_state(&id, NOW)).await;
+            let r = retry!(dist, label, policy, store.consume_webauthn_state(&id, NOW)).await;
             classify_state(&r)
         }
         ConsumeOnceTarget::AuthCode => {
@@ -387,6 +289,7 @@ async fn run_attempt(
             let r = retry!(
                 dist,
                 label,
+                policy,
                 store.exchange_auth_code(&v, &binding, NOW, recorded_issued(&set))
             )
             .await;
@@ -397,7 +300,7 @@ async fn run_attempt(
                 return ConsumeAttempt::Failed;
             };
             let store = PgRecoveryCodeStore::new(pool);
-            let r = retry!(dist, label, store.consume_recovery_code(&code)).await;
+            let r = retry!(dist, label, policy, store.consume_recovery_code(&code)).await;
             ConsumeAttempt::classify(&r)
         }
         ConsumeOnceTarget::DeviceCode => {
@@ -405,13 +308,13 @@ async fn run_attempt(
                 return ConsumeAttempt::Failed;
             };
             let store = PgDeviceRequestStore::new(pool);
-            let r = retry!(dist, label, store.exchange_device_request(&id, NOW)).await;
+            let r = retry!(dist, label, policy, store.exchange_device_request(&id, NOW)).await;
             ConsumeAttempt::classify(&r)
         }
         ConsumeOnceTarget::Invitation => {
             let store = PgInvitationStore::new(pool);
             let store = &store;
-            let r = retry!(dist, label, async move {
+            let r = retry!(dist, label, policy, async move {
                 let Some(rec) = redemption(sd, g) else {
                     return Err(StoreError::Unknown);
                 };
@@ -423,7 +326,7 @@ async fn run_attempt(
         ConsumeOnceTarget::Refresh => {
             let store = PgTokenStore::new(pool);
             let store = &store;
-            let r = retry!(dist, label, async move {
+            let r = retry!(dist, label, policy, async move {
                 let Some(rec) = rotation(sd, g) else {
                     return Err(StoreError::Unknown);
                 };
@@ -439,8 +342,8 @@ const COUNT_PRINCIPALS: &str = "SELECT count(*) FROM principals WHERE principal_
 const COUNT_CREDENTIALS: &str = "SELECT count(*) FROM credentials WHERE principal_id = ANY($1)";
 const COUNT_RECORDS: &str = "SELECT count(*) FROM change_records WHERE principal_id = ANY($1)";
 
-/// 招待で作られた本人・credential・記録が、全部ちょうど 1 件であること（AUDB-15）。件数だけを見る。
-async fn invitation_effects_are_one(pool: &PgPool, seed: &str) -> Result<(), String> {
+/// 招待で作られた本人・credential・記録が、全部ちょうど `want` 件であること（AUDB-15）。件数だけを見る。
+async fn invitation_effects(pool: &PgPool, seed: &str, want: i64) -> Result<(), String> {
     let ids: Vec<Vec<u8>> = (0..PROCESSES * CONNECTIONS_PER_PROCESS)
         .map(|g| d16(seed, "principal", g))
         .collect();
@@ -455,7 +358,7 @@ async fn invitation_effects_are_one(pool: &PgPool, seed: &str) -> Result<(), Str
             .await
             .map_err(|_| "read back failed".to_owned())?;
     }
-    if n == [1, 1, 1] {
+    if n == [want; 3] {
         Ok(())
     } else {
         Err(format!(
@@ -504,36 +407,6 @@ impl RefreshSeed for RefreshStore {
     }
 }
 
-/// `Retryable` の間、操作を最初から繰り返す。`retry!` と同じく `run_from_start` を通す（再試行の規則を試験側で持たない）。
-async fn restart<T, Fut>(
-    dist: &RetryDistribution,
-    target: &'static str,
-    mut op: impl FnMut() -> Fut,
-) -> Result<T, StoreError>
-where
-    Fut: std::future::Future<Output = Result<T, StoreError>>,
-{
-    let max = NonZeroU32::new(MAX_ATTEMPTS).expect("non-zero");
-    let policy = RetryPolicy::new(max, INTERVAL);
-    let run = run_from_start(
-        &policy,
-        || {
-            let f = op();
-            async move { f.await.map_err(to_attempt) }
-        },
-        |d| tokio::time::sleep(d),
-    )
-    .await;
-    let attempts = run.attempts().get();
-    let result = run.into_result();
-    dist.record(
-        target,
-        attempts,
-        matches!(result, Err(StoreError::Retryable)),
-    );
-    result
-}
-
 struct StateStore {
     inner: PgWebauthnStateStore,
     dist: Arc<RetryDistribution>,
@@ -541,7 +414,7 @@ struct StateStore {
 
 impl WebauthnStateStore for StateStore {
     async fn issue_webauthn_state(&self, state: &WebauthnState) -> Result<(), StoreError> {
-        restart(&self.dist, "case-state", || {
+        restart(&self.dist, "case-state", &test_policy(), || {
             self.inner.issue_webauthn_state(state)
         })
         .await
@@ -552,7 +425,7 @@ impl WebauthnStateStore for StateStore {
         id: &WebauthnStateId,
         now_ms: i64,
     ) -> Result<Option<WebauthnState>, StoreError> {
-        restart(&self.dist, "case-state", || {
+        restart(&self.dist, "case-state", &test_policy(), || {
             self.inner.consume_webauthn_state(id, now_ms)
         })
         .await
@@ -566,7 +439,7 @@ struct DeviceStore {
 
 impl DeviceRequestStore for DeviceStore {
     async fn start_device_request(&self, request: &NewDeviceRequest) -> Result<(), StoreError> {
-        restart(&self.dist, "case-device", || {
+        restart(&self.dist, "case-device", &test_policy(), || {
             self.inner.start_device_request(request)
         })
         .await
@@ -577,7 +450,7 @@ impl DeviceRequestStore for DeviceStore {
         id: &DeviceRequestId,
         now_ms: i64,
     ) -> Result<(), StoreError> {
-        restart(&self.dist, "case-device", || {
+        restart(&self.dist, "case-device", &test_policy(), || {
             self.inner.approve_device_request(id, now_ms)
         })
         .await
@@ -588,7 +461,7 @@ impl DeviceRequestStore for DeviceStore {
         id: &DeviceRequestId,
         now_ms: i64,
     ) -> Result<(), StoreError> {
-        restart(&self.dist, "case-device", || {
+        restart(&self.dist, "case-device", &test_policy(), || {
             self.inner.deny_device_request(id, now_ms)
         })
         .await
@@ -599,7 +472,7 @@ impl DeviceRequestStore for DeviceStore {
         id: &DeviceRequestId,
         now_ms: i64,
     ) -> Result<(), StoreError> {
-        restart(&self.dist, "case-device", || {
+        restart(&self.dist, "case-device", &test_policy(), || {
             self.inner.exchange_device_request(id, now_ms)
         })
         .await
@@ -610,7 +483,7 @@ impl DeviceRequestStore for DeviceStore {
         id: &DeviceRequestId,
         now_ms: i64,
     ) -> Result<Option<DeviceRequestState>, StoreError> {
-        restart(&self.dist, "case-device", || {
+        restart(&self.dist, "case-device", &test_policy(), || {
             self.inner.device_request_state(id, now_ms)
         })
         .await
@@ -625,7 +498,7 @@ struct RecoveryStore {
 
 impl RecoveryCodeStore for RecoveryStore {
     async fn consume_recovery_code(&self, code: &PresentedRecoveryCode) -> Result<(), StoreError> {
-        restart(&self.dist, "case-recovery", || {
+        restart(&self.dist, "case-recovery", &test_policy(), || {
             self.inner.consume_recovery_code(code)
         })
         .await
@@ -636,7 +509,7 @@ impl RecoveryCodeStore for RecoveryStore {
         id: &RecoveryCodeId,
         secret: &SecretString,
     ) -> Result<Option<PrincipalId>, StoreError> {
-        restart(&self.dist, "case-recovery", || {
+        restart(&self.dist, "case-recovery", &test_policy(), || {
             self.inner.find_recovery_code_owner(id, secret)
         })
         .await
@@ -662,7 +535,7 @@ impl RecoveryCodeStore for RecoveryStore {
             .iter()
             .map(|c| (c.id().clone(), c.secret().clone()))
             .collect();
-        restart(&self.dist, "case-recovery", || {
+        restart(&self.dist, "case-recovery", &test_policy(), || {
             let rebuilt = rebuild_reissue(&principal, &codes, at_ms, &kinds);
             async move {
                 self.inner
@@ -712,9 +585,16 @@ fn rebuild_reissue(
 
 // ---------------------------------------------------------------- 試験
 
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires docker (dev/postgres); run via make it-db"]
-async fn audb29_serializable_consume_once_exactly_one() {
+/// 6 対象を 2 プール × 32 呼び出しから同時に消費する。`strict` は成功ちょうど 1 件・失敗 0 件を求める。
+/// そうでないときは成功 1 件以下（二重の消費 0 件。AUDB-15）と、失敗が上限超過だけであることを求める。
+struct Race {
+    dist: Arc<RetryDistribution>,
+    failures: Vec<String>,
+    /// 上限に達して失敗した呼び出しの件数（`strict` でないときの集計）。
+    failed_calls: usize,
+}
+
+async fn race_all(policy: RetryPolicy, strict: bool) -> Race {
     let db = Database::new(DatabaseConfig::new());
     let handle = db.endpoint_handle();
     let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
@@ -730,6 +610,7 @@ async fn audb29_serializable_consume_once_exactly_one() {
 
     let dist = Arc::new(RetryDistribution::default());
     let mut failures: Vec<String> = Vec::new();
+    let mut failed_calls = 0;
     for target in ConsumeOnceTarget::ALL {
         for round in 0..ROUNDS {
             let seed = Arc::new(SecretString::new(common::rand_secret()));
@@ -745,38 +626,56 @@ async fn audb29_serializable_consume_once_exactly_one() {
                     &seed,
                     proc_no * CONNECTIONS_PER_PROCESS + c,
                     &dist,
+                    policy,
                 )
             })
             .await;
-            if let Err(e) = judge_exactly_one(target, &tally) {
-                failures.push(format!("round {round}: {e}"));
-            }
+            let want_effects = if strict {
+                if let Err(e) = judge_exactly_one(target, &tally) {
+                    failures.push(format!("round {round}: {e}"));
+                }
+                1
+            } else {
+                if tally.succeeded() > 1 {
+                    failures.push(format!(
+                        "{} round {round}: succeeded={} (want at most 1)",
+                        target.label(),
+                        tally.succeeded()
+                    ));
+                }
+                failed_calls += tally.failed();
+                i64::try_from(tally.succeeded()).unwrap_or(i64::MAX)
+            };
             if target == ConsumeOnceTarget::Invitation
-                && let Err(e) = invitation_effects_are_one(&pools[0], seed.expose()).await
+                && let Err(e) = invitation_effects(&pools[0], seed.expose(), want_effects).await
             {
                 failures.push(format!("round {round}: {e}"));
             }
         }
     }
-
-    for line in dist.lines() {
-        println!("{line}");
-    }
-    println!(
-        "retry-dist total restarted={} exhausted={}",
-        dist.restarted(),
-        dist.exhausted()
-    );
-    // 衝突が 1 件も起きていないなら、SERIALIZABLE の構成が効いていない疑い。0 件を合格と読まない（AUDB-6）。
-    if dist.restarted() == 0 {
-        failures.push("no restarted call in any target".to_owned());
-    }
-    // 上限超過があれば `judge_exactly_one` が `failed` で落とす。最終の件数の記録は 8/8。
-
     for p in &pools {
         p.close().await;
     }
     running.stop().expect("stops");
+    Race {
+        dist,
+        failures,
+        failed_calls,
+    }
+}
+
+fn print_dist(tag: &str, dist: &RetryDistribution) {
+    for line in dist.lines() {
+        println!("{tag} {line}");
+    }
+    println!(
+        "{tag} retry-dist total restarted={} exhausted={}",
+        dist.restarted(),
+        dist.exhausted()
+    );
+}
+
+fn assert_no_failures(failures: &[String]) {
     assert!(
         failures.is_empty(),
         "{} failure(s): {}",
@@ -788,6 +687,44 @@ async fn audb29_serializable_consume_once_exactly_one() {
             .collect::<Vec<_>>()
             .join("; ")
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn audb29_serializable_consume_once_exactly_one() {
+    let mut race = race_all(test_policy(), true).await;
+    print_dist("policy=test", &race.dist);
+    // 衝突が 1 件も起きていないなら、SERIALIZABLE の構成が効いていない疑い。0 件を合格と読まない（AUDB-6）。
+    if race.dist.restarted() == 0 {
+        race.failures
+            .push("no restarted call in any target".to_owned());
+    }
+    // 上限超過があれば `judge_exactly_one` が `failed` で落とす。
+    assert_no_failures(&race.failures);
+}
+
+/// #1473 のコメントの記録の値（総数 10・間隔 100ms）で同じ競合を流し、再試行の分布と上限超過の件数を記録する（TASK-605 8/8）。
+/// 表明するのは、二重の消費 0 件（成功は対象ごと・回ごとに 1 件以下。AUDB-15・ADB-7）、失敗が上限超過だけであること（AUDB-28・AUDB-30）、
+/// 再試行が起きたこと（AUDB-6）。上限超過の件数は出力して記録するだけで 0 件を表明しない。64 本が同じ行を奪い合う負荷は
+/// 試験の値で要件の値ではなく（AUDB-23）、値が可用性の目標に合うかは人が判定する（ACPT-7）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn audb29_serializable_consume_once_decided_policy_distribution() {
+    let mut race = race_all(decided_policy(), false).await;
+    print_dist("policy=decided", &race.dist);
+    if race.dist.restarted() == 0 {
+        race.failures
+            .push("no restarted call in any target".to_owned());
+    }
+    // 失敗は上限超過の呼び出しだけ。別の誤りを上限超過に混ぜない。
+    if race.failed_calls != race.dist.exhausted() {
+        race.failures.push(format!(
+            "failed calls={} but exhausted={}",
+            race.failed_calls,
+            race.dist.exhausted()
+        ));
+    }
+    assert_no_failures(&race.failures);
 }
 
 /// 契約のケース表を SERIALIZABLE のプールで流す。再発行は部品から作り直して再試行の包みを通す。
