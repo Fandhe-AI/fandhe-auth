@@ -174,6 +174,7 @@ dp_eq "scan_static spaced attrs" "1" "$(printf '%s\n' "${sp_out}" | grep -c '^V'
 dp_eq "attr_at spaced bare" "bad" "$(dep_attr_at "${dp_dir}/sp.rs" "$(grep -n 'fn spbare' "${dp_dir}/sp.rs" | cut -d: -f1)")"
 printf '#\n[deprecated]\npub fn nlbare() {}\n' >"${dp_dir}/nl.rs"
 dp_eq "attr_at newline between hash and bracket is outside the allowlist" "unknown" "$(dep_attr_at "${dp_dir}/nl.rs" 3)"
+dp_eq "scan_static newline between hash and bracket is outside the allowlist" "U	${dp_dir}/nl.rs:2" "$(dep_scan_static "${dp_dir}/nl.rs")"
 dp_eq "attr_at block comment gap" "ok:1.0.0" "$(dep_attr_at "${dp_dir}/sp.rs" "$(grep -n 'fn blkok' "${dp_dir}/sp.rs" | cut -d: -f1)")"
 dp_eq "attr_at multi-line block comment gap" "ok:1.1.0" "$(dep_attr_at "${dp_dir}/sp.rs" "$(grep -n 'fn blkmulti' "${dp_dir}/sp.rs" | cut -d: -f1)")"
 # 末尾ブロックコメント付きの宣言の属性を、直後の属性の無い項目へ継がせない。
@@ -286,6 +287,7 @@ printf '#[deprecated(since = "1.0.0", note = "n")]\npub fn a() { let _ = r#"abc;
 for n in 1 2 3 4 5; do
   dp_eq "attr_at unreadable source ${n}" "$([ "${n}" = 4 ] && echo unknown || echo unreadable)" "$(dep_attr_at "${dp_dir}/unc${n}.rs" 2)"
 done
+dp_eq "scan_static unclosed attribute is cannot-inspect" "U	${dp_dir}/unc4.rs:1" "$(dep_scan_static "${dp_dir}/unc4.rs")"
 for n in 1 2 3 5; do
   dp_eq "scan_static unreadable source ${n} is cannot-inspect" "U	${dp_dir}/unc${n}.rs:1" "$(dep_scan_static "${dp_dir}/unc${n}.rs")"
 done
@@ -443,46 +445,68 @@ dp_eq "scan_static violation line after comment" "V	${dp_dir}/cmbad.rs:3" "$(dep
 # 厳格な形の許可リストと数の照合: 識別子トークン deprecated の数が、許可リストの形の属性の数と一致しないファイルは検査不能（DP0 は U、attr_at は unknown）。
 # 1 件 1 ファイル。形 | 期待（clean は照合が通る・U<行> は検査不能・V は違反）| 本文（printf の書式）。
 al_n=0
+# al_case <形> <scan の期待: clean・V・U<行>> <attr_at の期待（2 行目）> <本文（printf %b）>
 al_case() {
   al_n=$((al_n + 1))
-  local f="${dp_dir}/al${al_n}.rs" exp="$2" out
-  printf '%b' "$3" >"${f}"
+  local f="${dp_dir}/al${al_n}.rs" out
+  printf '%b' "$4" >"${f}"
   out="$(dep_scan_static "${f}")"
-  case "${exp}" in
+  case "$2" in
     clean) dp_eq "allowlist $1 (scan)" "" "${out}" ;;
     V) dp_eq "allowlist $1 (scan)" "V	${f}:1" "${out}" ;;
-    U*) dp_eq "allowlist $1 (scan)" "U	${f}:${exp#U}" "${out}" ;;
+    U*) dp_eq "allowlist $1 (scan)" "U	${f}:${2#U}" "${out}" ;;
   esac
-  if [ "${exp}" = clean ] || [ "${exp}" = V ]; then
-    dp_eq "allowlist $1 (attr_at is judged, not unknown)" "1" "$([ "$(dep_attr_at "${f}" 2)" != unknown ] && echo 1 || echo 0)"
-  else
-    dp_eq "allowlist $1 (attr_at)" "unknown" "$(dep_attr_at "${f}" 2)"
-  fi
+  dp_eq "allowlist $1 (attr_at)" "$3" "$(dep_attr_at "${f}" 2)"
 }
-al_case "bare" V '#[deprecated]\npub fn f() {}\n'
-al_case "name-value" V '#[deprecated = "x"]\npub fn f() {}\n'
-al_case "since and note" clean '#[deprecated(since = "1.0.0", note = "n")]\npub fn f() {}\n'
-al_case "note and since (any order)" clean '#[deprecated(note = "n", since = "1.0.0")]\npub fn f() {}\n'
-al_case "tabs and spaces only" clean '#[ \tdeprecated\t( since\t=\t"1.0.0" ,\tnote = "n" ) ]\npub fn f() {}\n'
-al_case "inner attribute" clean '#![deprecated(since = "1.0.0", note = "n")]\npub fn f() {}\n'
-al_case "bare inner attribute" V '#![deprecated]\npub fn f() {}\n'
-al_case "raw identifier" U1 '#[r#deprecated]\npub fn f() {}\n'
-al_case "raw identifier key" U1 '#[deprecated(r#since = "1.0.0", note = "n")]\npub fn f() {}\n'
-al_case "comment before the paren" U1 '#[deprecated /*c*/ (since = "1")]\npub fn f() {}\n'
-al_case "comment before since" U1 '#[deprecated(/*c*/ since = "1.0.0", note = "n")]\npub fn f() {}\n'
-al_case "cfg_attr" U1 '#[cfg_attr(x, deprecated)]\npub fn f() {}\n'
-al_case "allow(deprecated) is also counted (over-detection, safe side)" U1 '#[allow(deprecated)]\npub fn f() {}\n'
-al_case "variable named deprecated (over-detection, safe side)" U2 'pub fn f() {\n    let deprecated = 1;\n}\n'
-al_case "trailing comma" U1 '#[deprecated(since = "1.0.0", note = "n",)]\npub fn f() {}\n'
-al_case "duplicate key" U1 '#[deprecated(since = "1.0.0", since = "2.0.0")]\npub fn f() {}\n'
-al_case "unknown key" U1 '#[deprecated(since = "1.0.0", note = "n", reason = "r")]\npub fn f() {}\n'
-al_case "empty parens" U1 '#[deprecated()]\npub fn f() {}\n'
-al_case "raw string value" U1 '#[deprecated(since = "1.0.0", note = r"n")]\npub fn f() {}\n'
-al_case "nested attribute argument" U1 '#[foo(#[deprecated])]\npub fn f() {}\n'
-al_case "second attribute on the line is outside" U1 '#[deprecated(since = "1.0.0", note = "n")] pub fn a() {} #[deprecated /*c*/] pub fn b() {}\npub fn c() {}\n'
-al_case "word inside a string and a comment is not counted" clean '#[doc = "deprecated"]\n// deprecated\n/* deprecated */\npub fn f() {}\n'
-al_case "longer identifiers are not counted" clean 'pub fn deprecated_fn() {}\npub fn is_deprecated() {}\npub fn f() {}\n'
-al_case "escaped quote in the value" clean '#[deprecated(since = "1.0.0", note = "say \\"hi\\"")]\npub fn f() {}\n'
+al_case "bare" V bad '#[deprecated]\npub fn f() {}\n'
+al_case "name-value" V bad '#[deprecated = "x"]\npub fn f() {}\n'
+al_case "since and note" clean ok:1.0.0 '#[deprecated(since = "1.0.0", note = "n")]\npub fn f() {}\n'
+al_case "note and since (any order)" clean ok:1.0.0 '#[deprecated(note = "n", since = "1.0.0")]\npub fn f() {}\n'
+al_case "tabs and spaces only" clean ok:1.0.0 '#[ \tdeprecated\t( since\t=\t"1.0.0" ,\tnote = "n" ) ]\npub fn f() {}\n'
+al_case "inner attribute (not bound to the item)" clean none '#![deprecated(since = "1.0.0", note = "n")]\npub fn f() {}\n'
+al_case "bare inner attribute (not bound to the item)" V none '#![deprecated]\npub fn f() {}\n'
+al_case "raw identifier" U1 unknown '#[r#deprecated]\npub fn f() {}\n'
+al_case "raw identifier key" U1 unknown '#[deprecated(r#since = "1.0.0", note = "n")]\npub fn f() {}\n'
+al_case "comment before the paren" U1 unknown '#[deprecated /*c*/ (since = "1")]\npub fn f() {}\n'
+al_case "comment before since" U1 unknown '#[deprecated(/*c*/ since = "1.0.0", note = "n")]\npub fn f() {}\n'
+al_case "cfg_attr" U1 unknown '#[cfg_attr(x, deprecated)]\npub fn f() {}\n'
+al_case "allow(deprecated) is also counted (over-detection, safe side)" U1 unknown '#[allow(deprecated)]\npub fn f() {}\n'
+al_case "variable named deprecated (over-detection, safe side)" U2 unknown 'pub fn f() {\n    let deprecated = 1;\n}\n'
+al_case "trailing comma" U1 unknown '#[deprecated(since = "1.0.0", note = "n",)]\npub fn f() {}\n'
+al_case "duplicate key" U1 unknown '#[deprecated(since = "1.0.0", since = "2.0.0")]\npub fn f() {}\n'
+al_case "unknown key" U1 unknown '#[deprecated(since = "1.0.0", note = "n", reason = "r")]\npub fn f() {}\n'
+al_case "empty parens" U1 unknown '#[deprecated()]\npub fn f() {}\n'
+al_case "raw string value" U1 unknown '#[deprecated(since = "1.0.0", note = r"n")]\npub fn f() {}\n'
+al_case "nested attribute argument" U1 unknown '#[foo(#[deprecated])]\npub fn f() {}\n'
+al_case "second attribute on the line is outside" U1 unknown '#[deprecated(since = "1.0.0", note = "n")] pub fn a() {} #[deprecated /*c*/] pub fn b() {}\npub fn c() {}\n'
+al_case "word inside a string and a comment is not counted" clean none '#[doc = "deprecated"]\n// deprecated\n/* deprecated */\npub fn f() {}\n'
+al_case "longer identifiers are not counted" clean none 'pub fn deprecated_fn() {}\npub fn is_deprecated() {}\npub fn f() {}\n'
+al_case "escaped quote in the value" clean ok:1.0.0 '#[deprecated(since = "1.0.0", note = "say \\"hi\\"")]\npub fn f() {}\n'
+# 属性・マクロが src の外・生成物から取り込まれる形（取り込み先を読めない）は検査不能。
+al_case "path attribute outside src (..)" U1 none '#[path = "../x.rs"]\nmod x;\n'
+al_case "path attribute with an absolute path" U1 none '#[path = "/etc/x.rs"]\nmod x;\n'
+al_case "path attribute with a backslash" U1 none '#[path = "a\\\\b.rs"]\nmod x;\n'
+al_case "path attribute that is not a plain string" U1 none '#[path = concat!("a", ".rs")]\nmod x;\n'
+al_case "path attribute inside cfg_attr outside src" U1 none '#[cfg_attr(unix, path = "../x.rs")]\nmod x;\n'
+al_case "path attribute inside src is read normally" clean none '#[path = "sub/x.rs"]\nmod x;\n'
+al_case "include! of a source file" U1 none 'include!("gen.rs");\npub fn f() {}\n'
+al_case "include! from OUT_DIR" U1 none 'core::include!(concat!(env!("OUT_DIR"), "/x.rs"));\npub fn f() {}\n'
+al_case "include! of a non-rs file" U1 none 'include ! ("x.txt");\npub fn f() {}\n'
+al_case "include! on a later line" U3 unreadable 'pub fn f() {}\n\ninclude!("gen.rs");\n'
+al_case "include_str! only reads a string" clean none 'pub const S: &str = include_str!("x.txt");\npub fn f() {}\n'
+al_case "include! in a comment or a string is not counted" clean none '// include!("x.rs")\npub const S: &str = "include!(x)";\npub fn include_all() {}\n'
+# NUL・制御バイト（タブ・改行・CR を除く）を含むファイルは、awk に渡す前に検査不能にする。
+for cb in '\000' '\001' '\177' '\014'; do
+  printf '#[deprecated]\npub fn a() {}\n%b\npub fn b() {}\n' "${cb}" >"${dp_dir}/ctl.rs"
+  dp_eq "scan_static control byte ${cb} is cannot-inspect" "U	${dp_dir}/ctl.rs:1" "$(dep_scan_static "${dp_dir}/ctl.rs")"
+  dp_eq "attr_at control byte ${cb} is unreadable" "unreadable" "$(dep_attr_at "${dp_dir}/ctl.rs" 2)"
+done
+printf '#[deprecated]\r\npub fn a() {}\t// tab\r\n' >"${dp_dir}/crlf.rs"
+dp_eq "scan_static tab and CRLF are ordinary" "V	${dp_dir}/crlf.rs:1" "$(dep_scan_static "${dp_dir}/crlf.rs")"
+printf '#[deprecated(since = "1.0.0", note = "n")]\npub fn a() {}\n' >"${dp_dir}/clean.rs"
+printf '#[deprecated]\npub fn a() {}\n\000' >"${dp_dir}/nulend.rs"
+dp_eq "scan_static a clean file next to a NUL file is still read" "U	${dp_dir}/nulend.rs:1" "$(dep_scan_static "${dp_dir}/clean.rs" "${dp_dir}/nulend.rs")"
+dp_eq "scan_static a missing file is cannot-inspect" "U	${dp_dir}/none-such.rs:1" "$(dep_scan_static "${dp_dir}/none-such.rs")"
 
 # dep_judge (DP1〜DP3)。記録は lint<TAB>項目<TAB>状態。
 dp_judge() {

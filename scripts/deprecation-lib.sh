@@ -403,10 +403,22 @@ function dep_attr_for(W, target, field,    M, n, i, j, k, c, ts, te, d, gs, ge, 
 }
 '
 
+# dep_ctl_bytes <ファイル>: NUL・制御バイト（タブ・改行・CR を除く。0x00-0x08・0x0b・0x0c・0x0e-0x1f・0x7f）を含む、または読めなければ 0（読めない扱い）。無ければ 1。
+# awk は NUL の扱いが処理系で違う（途中で切る・落とす）ので、awk に渡す前に確かめる（fail-closed）。
+dep_ctl_bytes() {
+  local rc=0
+  LC_ALL=C grep -aq $'[\001-\010\013\014\016-\037\177]' "$1" 2>/dev/null || rc=$?
+  [ "${rc}" -eq 1 ] || return 0
+  # shellcheck disable=SC2094 # cmp は読むだけ（読み書きの同時ではない）
+  tr -d '\000' <"$1" 2>/dev/null | cmp -s - "$1" || return 0
+  return 1
+}
+
 # dep_attr_at <ファイル> <行> [field]: その行の項目に付く #[deprecated] の状態（none|unknown|bad|ok:<since>|unreadable）を出す。
 # ファイル全体を 1 回写して前から読む（dep_attr_for）。項目の直前の属性群（間は空白・コメント・空行）だけを読み、別の項目の宣言が先に出たらそこで切る
 # （同じ行に属性と宣言があれば、その属性はその行の宣言のもの）。マクロ・同じ行の複数の項目・閉じないコメントや文字列・括弧の不一致は unreadable（検査不能）。
 dep_attr_at() {
+  if dep_ctl_bytes "$1"; then echo unreadable; return 0; fi
   awk -v target="$2" -v kind="${3:-}" "${DEP_AWK_PARSE}"'
     { L[NR] = $0 }
     END {
@@ -421,15 +433,22 @@ dep_attr_at() {
 # dep_scan_static <ファイル>...: DP0。V<TAB>ファイル:行 は違反、U<TAB>ファイル:行 は検査不能（cfg_attr の中の deprecated・閉じないコメントや文字列）を 1 行ずつ出す。
 # コメント行は読まない。属性は #[ の行から括弧が閉じるまで連結し、属性名が次の行にあっても読む。
 dep_scan_static() {
+  local f ok=()
   [ "$#" -gt 0 ] || return 0
+  for f in "$@"; do
+    if dep_ctl_bytes "${f}"; then printf 'U\t%s:1\n' "${f}"; else ok+=("${f}"); fi
+  done
+  [ "${#ok[@]}" -gt 0 ] || return 0
   awk "${DEP_AWK_PARSE}"'
     # ファイル全体を 1 度に写す（複数行のブロックコメント・文字列の状態を行をまたいで持つ）。写しの行は元の行と同じ番号・同じ長さ。
-    function scan_file(name,    whole, i, j, k, n, mm, c, ch, d, gs, ln, text, r) {
+    function scan_file(name,    whole, i, j, k, n, mm, c, ch, d, gs, ln, text, r, pm, pv) {
       if (NL == 0) return
       whole = FL[1]
       for (i = 2; i <= NL; i++) whole = whole "\n" FL[i]
       mm = dep_mask(whole)
       if (DEP_MERR) { print "U\t" name ":1"; return }
+      # include!（コードを取り込む。OUT_DIR の生成物・src の外のファイル・.rs 以外を含む）は取り込み先を読まないので、そのファイルは検査不能。
+      if (match(mm, /(^|[^A-Za-z0-9_])include[ \t\r\n]*!/)) print "U\t" name ":" dep_line(mm, RSTART + (substr(mm, RSTART, 1) == "i" ? 0 : 1))
       # 写しの上で属性（# の後の空白・改行・コメントを挟んでよい [ ... ]。inner の #! を含む）を 1 つずつ読む。同じ行の複数の属性も別々に判定する。
       n = length(mm); ln = 1; i = 1
       while (i <= n) {
@@ -444,6 +463,16 @@ dep_scan_static() {
             # 括弧が閉じないまま EOF に着いた属性は読めない。黙って捨てない。
             if (d != 0) { print "U\t" name ":" ln; return }
             text = substr(whole, gs, j - gs + 1)
+            # モジュールの場所を変える path 属性（cfg_attr の中を含む）。値が src の外を指しうる（.. か / か \\ を含む）・文字列として読めないものは検査不能。
+            pm = substr(mm, gs, j - gs + 1)
+            if (pm ~ /^#[ \t\r\n]*!?[ \t\r\n]*\[[ \t\r\n]*path[ \t\r\n]*=/ || (pm ~ /cfg_attr/ && pm ~ /(^|[^A-Za-z0-9_])path[ \t\r\n]*=/)) {
+              # 値は「path = "文字列"」の素の形だけ読む（concat! などの式・cfg_attr の中で文字列が直後に来ない形は検査不能）
+              if (!match(text, /path[ \t\r\n]*=[ \t\r\n]*"([^"\\]|\\.)*"/)) print "U\t" name ":" ln
+              else {
+                pv = substr(text, RSTART, RLENGTH); sub(/^path[ \t\r\n]*=[ \t\r\n]*/, "", pv)
+                if (pv ~ /(\.\.|\\|^"\/)/ || (pm !~ /cfg_attr/ && text !~ /^#[ \t\r\n]*!?[ \t\r\n]*\[[ \t\r\n]*path[ \t\r\n]*=[ \t\r\n]*"([^"\\]|\\.)*"[ \t\r\n]*\]$/)) print "U\t" name ":" ln
+              }
+            }
             # 許可リストの形だけ判定する。外の形は、下の数の照合でファイルごと検査不能にする。
             if (dep_strict(text)) {
               r = dep_parse(text)
@@ -463,7 +492,7 @@ dep_scan_static() {
     FNR == 1 { if (NR > 1) scan_file(CUR); NL = 0; CUR = FILENAME }
     { FL[++NL] = $0 }
     END { scan_file(CUR) }
-  ' "$@"
+  ' "${ok[@]}"
 }
 
 # dep_judge <基準の版> <今の版> <記録のファイル>: 記録は 1 行 1 件で「lint<TAB>項目<TAB>状態」。状態は dep_attr_at の値か unreadable。
