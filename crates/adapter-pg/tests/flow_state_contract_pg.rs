@@ -124,6 +124,9 @@ fn is_expired(r: &Result<PgConsumeOutcome, ()>) -> bool {
 }
 
 /// 試験の鍵。変異の側が SQL に bind するため、バイト列も持つ（試験専用。`Debug` は実装しない）。
+/// 持つのは実行時に生成した乱数の SHA-256 の派生値だけで、元の秘密値は保持しない。
+/// `PgFlowKey::new` が `Vec<u8>` を受ける形のため、`SecretString` で包まない（SECR-30・SECR-33 の
+/// 秘密値の入れ物には当たらない試験専用の派生値。SECR-21 の走査・一覧の対象外）。
 struct Key {
     bytes: Vec<u8>,
     pg: PgFlowKey,
