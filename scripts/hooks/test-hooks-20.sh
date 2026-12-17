@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# scripts/hooks/ のフックスクリプト自体の回帰テストの part 20（TASK-717 (4/8)・LIB-9）。deprecation-lib.sh の判定を、道具を使わずに流す。
+# 規則 DP0〜DP3 の違反の例が検出されること（陰性）と、正しい形が通ること（陽性対照）を確かめる。cargo は要らない。期待は緩めない（AUDB-6）。
+set -euo pipefail
+# shellcheck source=./test-hooks-core.sh
+source "$(dirname "${BASH_SOURCE[0]}")/test-hooks-core.sh"
+# shellcheck source=../deprecation-lib.sh
+source "${HOOKS_DIR}/../deprecation-lib.sh"
+
+cd "${work_dir}"
+dp_dir="${work_dir}/deprecation"
+mkdir -p "${dp_dir}"
+
+# dp_eq <名前> <期待> <実際>
+dp_eq() {
+  if [ "$2" = "$3" ]; then
+    pass "deprecation: $1 -> $2"
+  else
+    fail "deprecation: $1 -> $2" "got $3"
+  fi
+}
+
+# dep_major_raised
+for c in "1.0.0 2.0.0 major" "0.1.0 0.2.0 major" "0.0.1 0.0.2 major" "0.0.0 0.0.1 major" "0.1.0 1.0.0 major" \
+  "1.0.0 1.1.0 no" "0.1.0 0.1.1 no" "1.0.0 1.0.0 no" "1.2.3 1.2.4 no" \
+  "1.0.0 0.9.0 bad" "1.0.0 2.0.0-alpha bad" "1.0 2.0.0 bad" "unknown 1.0.0 bad" "1.0.0 2.0.0+x bad"; do
+  # shellcheck disable=SC2086
+  set -- ${c}
+  dp_eq "major_raised $1 -> $2" "$3" "$(dep_major_raised "$1" "$2")"
+done
+
+# dep_attr_at: 属性の取り方
+cat >"${dp_dir}/a.rs" <<'EOT'
+/// doc
+#[deprecated(since = "1.0.0", note = "use keep")]
+pub fn single() {}
+pub fn plain() {}
+#[deprecated(
+    since = "1.1.0",
+    note = "x (y)"
+)]
+/// doc
+#[must_use]
+pub fn multi() -> u32 { 0 }
+
+pub fn after_blank() {}
+pub enum E { A, #[deprecated(since="1.0.0", note="n")] B, C }
+#[deprecated]
+pub fn bare() {}
+#[deprecated = "x"]
+pub fn namevalue() {}
+#[deprecated(since = "1.0.0")]
+pub fn nonote() {}
+#[deprecated(since = "1.0.0", note = "")]
+pub fn emptynote() {}
+#[deprecated(since = "1.0", note = "n")]
+pub fn badsince() {}
+#[cfg_attr(feature = "x", deprecated(since = "1.0.0", note = "n"))]
+pub fn cfgattr() {}
+// #[deprecated]
+pub fn commented() {}
+EOT
+dp_line() { grep -n -- "$1" "${dp_dir}/a.rs" | head -1 | cut -d: -f1; }
+for c in "single ok:1.0.0" "plain none" "multi ok:1.1.0" "after_blank none" "bare bad" "namevalue bad" "nonote bad" "emptynote bad" "badsince bad" "cfgattr unknown" "commented none"; do
+  # shellcheck disable=SC2086
+  set -- ${c}
+  dp_eq "attr_at $1" "$2" "$(dep_attr_at "${dp_dir}/a.rs" "$(dp_line "fn $1")")"
+done
+dp_eq "attr_at inline variant" "ok:1.0.0" "$(dep_attr_at "${dp_dir}/a.rs" "$(dp_line "enum E")")"
+dp_eq "attr_at out of range" "none" "$(dep_attr_at "${dp_dir}/a.rs" 9999)"
+
+# dep_scan_static (DP0)
+out="$(dep_scan_static "${dp_dir}/a.rs")"
+dp_eq "scan_static violations" "5" "$(printf '%s\n' "${out}" | grep -c '^V' || true)"
+dp_eq "scan_static unknown" "1" "$(printf '%s\n' "${out}" | grep -c '^U' || true)"
+cat >"${dp_dir}/ok.rs" <<'EOT'
+// #[deprecated]
+#[deprecated(since = "1.0.0", note = "use x")]
+pub fn a() {}
+#[deprecated(
+    since = "0.2.0",
+    note = "y"
+)]
+pub fn b() {}
+EOT
+dp_eq "scan_static clean" "" "$(dep_scan_static "${dp_dir}/ok.rs")"
+
+# dep_judge (DP1〜DP3)。記録は lint<TAB>項目<TAB>状態。
+dp_judge() {
+  local rec="${dp_dir}/rec.txt" base="$2" now="$3" exp="$4" out
+  if [ -n "$5" ]; then printf '%b\n' "$5" >"${rec}"; else : >"${rec}"; fi
+  out="$(dep_judge "${base}" "${now}" "${rec}")"
+  dp_eq "judge $1" "${exp}" "$(printf '%s\n' "${out}" | awk -F '\t' 'NF { printf "%s%s", (n++ ? "," : ""), ($1 == "V" ? $2 : $1) } END { if (!n) printf "-" }')"
+}
+dp_judge "deprecated then major removal" 1.0.0 2.0.0 "-" 'function_missing\tf\tok:1.0.0'
+dp_judge "no deprecated, major (DP1)" 1.0.0 2.0.0 "DP1" 'function_missing\tf\tnone'
+dp_judge "deprecated, minor raise (DP3)" 1.0.0 1.1.0 "DP3" 'function_missing\tf\tok:1.0.0'
+dp_judge "same version removal (DP3)" 1.0.0 1.0.0 "DP3" 'function_missing\tf\tok:1.0.0'
+dp_judge "since newer than baseline (DP2)" 1.0.0 2.0.0 "DP2" 'function_missing\tf\tok:2.0.0'
+dp_judge "bad attr in baseline (DP1)" 1.0.0 2.0.0 "DP1" 'function_missing\tf\tbad'
+dp_judge "no removal" 1.0.0 1.0.0 "-" ''
+dp_judge "unreadable location" 1.0.0 2.0.0 "U" 'function_missing\tf\tunreadable'
+dp_judge "cfg_attr in baseline" 1.0.0 2.0.0 "U" 'function_missing\tf\tunknown'
+dp_judge "version lowered" 1.0.0 0.9.0 "U" 'function_missing\tf\tok:1.0.0'
+dp_judge "pre-release version" 0.0.0 0.0.1-alpha "U" 'function_missing\tf\tok:0.0.0'
+dp_judge "0.x major raise" 0.1.0 0.2.0 "-" 'function_missing\tf\tok:0.1.0'
+
+finish "part 20"

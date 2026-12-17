@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+# deprecated と移行期間の規則（LIB-9・TASK-717 (4/8)）の判定部。道具（cargo・cargo-semver-checks）を使わない関数だけを持つ。
+# check-deprecation.sh と scripts/hooks/test-hooks-20.sh が source する。bash 3.2 互換。
+# 規則（書き手の提案。確定は人）:
+#   DP0 今の木の #[deprecated] は since = "X.Y.Z" と空でない note を持つ。
+#   DP1 削除された公開項目は、基準の木で #[deprecated] が付いていた。
+#   DP2 その since は基準の版以下（deprecated と削除を同じ版で行っていない）。
+#   DP3 削除が 1 件以上なら、版は cargo の読みで major に上がっている。
+# 行単位の発見的な走査で、マクロが作る項目は見ない。公開の事実・移行期間の長さ・変更記録は見ない。
+
+# dep_ver_valid <版>: X.Y.Z（数字だけ）なら 0。
+dep_ver_valid() {
+  case "$1" in
+    "" | *[!0-9.]* | .* | *. | *..*) return 1 ;;
+  esac
+  case "$1" in
+    *.*.*.*) return 1 ;;
+    *.*.*) return 0 ;;
+  esac
+  return 1
+}
+
+# dep_ver_cmp <a> <b>: a<b なら lt、等しければ eq、a>b なら gt、形の誤りなら bad を出す。
+dep_ver_cmp() {
+  local a1 a2 a3 b1 b2 b3
+  if ! dep_ver_valid "$1" || ! dep_ver_valid "$2"; then echo bad; return 0; fi
+  IFS=. read -r a1 a2 a3 <<EOT
+$1
+EOT
+  IFS=. read -r b1 b2 b3 <<EOT
+$2
+EOT
+  a1=$((10#${a1})) a2=$((10#${a2})) a3=$((10#${a3})) b1=$((10#${b1})) b2=$((10#${b2})) b3=$((10#${b3}))
+  if [ "${a1}" -ne "${b1}" ]; then [ "${a1}" -lt "${b1}" ] && echo lt || echo gt
+  elif [ "${a2}" -ne "${b2}" ]; then [ "${a2}" -lt "${b2}" ] && echo lt || echo gt
+  elif [ "${a3}" -ne "${b3}" ]; then [ "${a3}" -lt "${b3}" ] && echo lt || echo gt
+  else echo eq
+  fi
+}
+
+# dep_major_raised <基準の版> <今の版>: cargo の読みで major に上がれば major、同じか上がっても major でなければ no、
+# 形の誤り（pre-release を含む）・版を下げた形は bad を出す。
+dep_major_raised() {
+  local a1 a2 a3 b1 b2 b3 i j c
+  c="$(dep_ver_cmp "$1" "$2")"
+  case "${c}" in
+    bad | gt) echo bad; return 0 ;;
+    eq) echo no; return 0 ;;
+  esac
+  IFS=. read -r a1 a2 a3 <<EOT
+$1
+EOT
+  IFS=. read -r b1 b2 b3 <<EOT
+$2
+EOT
+  a1=$((10#${a1})) a2=$((10#${a2})) a3=$((10#${a3})) b1=$((10#${b1})) b2=$((10#${b2})) b3=$((10#${b3}))
+  # i: 最初に違う桁、j: 基準の左端の 0 でない桁（全て 0 なら 2）。i <= j なら major。
+  if [ "${a1}" -ne "${b1}" ]; then i=0; elif [ "${a2}" -ne "${b2}" ]; then i=1; else i=2; fi
+  if [ "${a1}" -ne 0 ]; then j=0; elif [ "${a2}" -ne 0 ]; then j=1; else j=2; fi
+  [ "${i}" -le "${j}" ] && echo major || echo no
+}
+
+# 属性の本文（複数行を連結した文字列）を読む awk の関数。結果: none | unknown | bad | ok:<since>。
+# bad は since が X.Y.Z でない・無い、note が無い・空、または裸の #[deprecated]・#[deprecated = "..."]。unknown は cfg_attr の中の deprecated。
+# shellcheck disable=SC2016
+DEP_AWK_PARSE='
+function dep_parse(text,    m, rest, c, s, n, sv, nv) {
+  if (text ~ /cfg_attr[ \t]*\(/ && text ~ /deprecated/) return "unknown"
+  if (!match(text, /#\[[ \t]*deprecated/)) return "none"
+  rest = substr(text, RSTART + RLENGTH)
+  c = substr(rest, 1, 1)
+  if (c !~ /^[] \t(=]$/) return "none"
+  sub(/^[ \t]+/, "", rest)
+  if (substr(rest, 1, 1) != "(") return "bad"
+  rest = substr(rest, 2)
+  if (!match(rest, /since[ \t]*=[ \t]*"[^"]*"/)) return "bad"
+  s = substr(rest, RSTART, RLENGTH); sub(/^since[ \t]*=[ \t]*"/, "", s); sub(/"$/, "", s)
+  if (s !~ /^[0-9]+\.[0-9]+\.[0-9]+$/) return "bad"
+  if (!match(rest, /note[ \t]*=[ \t]*"[^"]*"/)) return "bad"
+  n = substr(rest, RSTART, RLENGTH); sub(/^note[ \t]*=[ \t]*"/, "", n); sub(/"$/, "", n)
+  if (n ~ /^[ \t]*$/) return "bad"
+  return "ok:" s
+}
+function dep_strip(l) { gsub(/\\"/, "", l); gsub(/"[^"]*"/, "\"\"", l); return l }
+function dep_bal(l, t, o, cl) { t = dep_strip(l); o = gsub(/[[(]/, "", t); cl = gsub(/[])]/, "", t); return cl - o }
+'
+
+# dep_attr_at <ファイル> <行>: その行の項目に付く #[deprecated] の状態（none|unknown|bad|ok:<since>）を出す。
+# 項目の行から上へ、属性・コメント・複数行の属性の続きだけをたどる（空行・別の項目で止まる）。項目の行に属性が同居するとき（列挙子・trait のメソッド）はその行も読む。
+dep_attr_at() {
+  awk -v target="$2" "${DEP_AWK_PARSE}"'
+    { L[NR] = $0 }
+    END {
+      if (target !~ /^[0-9]+$/ || target < 1 || target > NR) { print "none"; exit }
+      text = ""
+      if (L[target] ~ /#\[/) text = L[target]
+      open = 0
+      for (k = target - 1; k >= 1; k--) {
+        t = L[k]; sub(/^[ \t]+/, "", t)
+        if (open > 0 || t ~ /^(#\[|#!\[|\/\/)/ || (t ~ /\]$/ && dep_bal(t) > 0)) {
+          if (t !~ /^\/\//) { text = t " " text; open += dep_bal(t) }
+          if (open < 0) open = 0
+        } else break
+      }
+      print dep_parse(text)
+    }
+  ' "$1"
+}
+
+# dep_scan_static <ファイル>...: DP0。V<TAB>ファイル:行 は違反、U<TAB>ファイル:行 は検査不能（cfg_attr の中の deprecated）を 1 行ずつ出す。
+# コメント行は読まない。複数行の属性は括弧が閉じるまで連結する。
+dep_scan_static() {
+  [ "$#" -gt 0 ] || return 0
+  awk "${DEP_AWK_PARSE}"'
+    FNR == 1 { buf = ""; bal = 0; start = 0 }
+    {
+      l = $0
+      if (buf == "") {
+        t = l; sub(/^[ \t]+/, "", t)
+        if (t ~ /^\/\//) next
+        if (l !~ /deprecated/) next
+        if (l !~ /#\[/ && l !~ /cfg_attr/) next
+        buf = l; start = FNR; bal = dep_bal(l)
+        bal = -bal
+        # dep_bal は閉じ - 開きを返すので、未閉じの量は開き - 閉じ = -dep_bal
+        if (bal > 0) next
+      } else {
+        buf = buf " " l; bal = bal - dep_bal(l)
+        if (bal > 0) next
+      }
+      r = dep_parse(buf)
+      if (r == "bad") print "V\t" FILENAME ":" start
+      else if (r == "unknown") print "U\t" FILENAME ":" start
+      buf = ""
+    }
+  ' "$@"
+}
+
+# dep_judge <基準の版> <今の版> <記録のファイル>: 記録は 1 行 1 件で「lint<TAB>項目<TAB>状態」。状態は dep_attr_at の値か unreadable。
+# 出力: V<TAB>規則<TAB>説明（違反）、U<TAB>説明（検査不能）。削除が 0 件なら何も出さない。
+dep_judge() {
+  local base="$1" now="$2" rec="$3" n lint item st maj c
+  n="$(awk 'END { print NR }' "${rec}")"
+  [ "${n}" -gt 0 ] || return 0
+  maj="$(dep_major_raised "${base}" "${now}")"
+  case "${maj}" in
+    bad) printf 'U\tversion %s -> %s is not a plain raise or has an unreadable form\n' "${base}" "${now}" ;;
+    no) printf 'V\tDP3\t%s removed public item(s) but the version %s -> %s is not a major raise\n' "${n}" "${base}" "${now}" ;;
+  esac
+  while IFS="$(printf '\t')" read -r lint item st; do
+    case "${st}" in
+      none) printf 'V\tDP1\t%s (%s) was removed without #[deprecated] in the baseline\n' "${item}" "${lint}" ;;
+      bad) printf 'V\tDP1\t%s (%s) had #[deprecated] without a valid since and note in the baseline\n' "${item}" "${lint}" ;;
+      unknown) printf 'U\t%s (%s) is deprecated through cfg_attr; cannot inspect\n' "${item}" "${lint}" ;;
+      ok:*)
+        c="$(dep_ver_cmp "${st#ok:}" "${base}")"
+        case "${c}" in
+          gt) printf 'V\tDP2\t%s (%s) was deprecated since %s, newer than the baseline version %s\n' "${item}" "${lint}" "${st#ok:}" "${base}" ;;
+          bad) printf 'U\t%s (%s) has an unreadable version form\n' "${item}" "${lint}" ;;
+        esac
+        ;;
+      *) printf 'U\t%s (%s) location could not be read\n' "${item}" "${lint}" ;;
+    esac
+  done <"${rec}"
+}

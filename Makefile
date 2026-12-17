@@ -16,7 +16,7 @@
 
 .DEFAULT_GOAL := help
 
-.PHONY: help doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps no-vendored crypto-scan ci-needs html-scan plugin-args method-add secret-impl db-contract audit-ids audit-cfg audit-cfg-nofetch pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial fault-trial api-diff lib-api ci-timing
+.PHONY: help doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps no-vendored crypto-scan ci-needs html-scan plugin-args method-add secret-impl db-contract audit-ids audit-cfg audit-cfg-nofetch pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial fault-trial api-diff lib-api deprecation ci-timing
 
 help: ## このヘルプを表示する（Make 非依存の一覧: scripts/help.sh）
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## /{printf "  \033[36mmake %-11s\033[0m %s\n", $$1, $$2}' $(firstword $(MAKEFILE_LIST))
@@ -147,3 +147,7 @@ api-diff: ## 直前の版との公開 API の差分の検査（API_BASELINE_REV 
 # lib-api は暫定の名前（人が確定する）。CI への結線は未定。LIB-1・LIB-3・TASK-717 追記（#6330）。
 lib-api: ## 公開 API の区分の分類と LIB-3 の走査（本体の 4 crate。区分の無い項目か LIB-3 の違反があれば 1。cargo-public-api が要る。自己試験つき。CI 外。検査のみ）。直接: scripts/check-lib-api.sh
 	@scripts/check-lib-api.sh
+
+# deprecation は暫定の名前（人が確定する）。make check・CI への結線は未定。LIB-9・TASK-717 (4/8)（#5216）。
+deprecation: ## 破壊的変更時の deprecated の規則の検査（API_BASELINE_REV で基準の rev を明示。無ければ 2。削除された公開項目が基準で #[deprecated] を持ち、版が major に上がっていることを見る。cargo-semver-checks が要る。違反で 1・検査不能で 2。自己試験つき。CI 外。検査のみ）。直接: scripts/check-deprecation.sh
+	@scripts/check-deprecation.sh
