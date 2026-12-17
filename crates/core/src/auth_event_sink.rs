@@ -222,7 +222,7 @@ pub enum AuthEvent {
     // TODO(TASK-752): 本人の内部 ID・接続 ID・理由コードの欄
     #[non_exhaustive]
     ExternalIdentityUnlinkRejected {},
-    /// API Key・PAT の照合の拒否（`HOST-13`・`AMTH-18`・`AMTH-22`）。失敗の試行。
+    /// API Key・PAT の発行・照合・失効の拒否（`HOST-13`・`AMTH-18`・`AMTH-22`）。失敗の試行。
     /// 欄は操作・理由コード・時刻・キーの内部 ID（分かるとき）。本人の内部 ID は置かない（`AAUD-42`。置き方は人の確認待ち）。
     #[non_exhaustive]
     ApiKeyRejected { detail: ApiKeyEventDetail },
