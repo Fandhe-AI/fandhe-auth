@@ -46,7 +46,7 @@ case "${REV_IN}" in
 esac
 BASE_SHA="$(git rev-parse --verify --end-of-options "${REV_IN}^{commit}" 2>/dev/null)" || die2 "API_BASELINE_REV does not resolve to a commit"
 
-TMP="$(mktemp -d)"
+TMP="$(d0="$(mktemp -d)" && cd "${d0}" && pwd -P)" || die2 "cannot create a temporary directory"
 export CARGO_TARGET_DIR="${TMP}/target"
 v="$(cargo semver-checks --version 2>/dev/null)" || die2 "cannot run: cargo semver-checks"
 log "$(printf '%s' "${v%%$'\n'*}" | tr -cd "[:alnum:]. -")"
@@ -60,6 +60,11 @@ scan_crate() {
   d="crates/${pkg#fandhe-auth-}"
   if ! git -C "${repo}" cat-file -e "${sha}:${d}/Cargo.toml" 2>/dev/null; then
     S_SKIPPED=1
+    return 0
+  fi
+  # 削除の lint を metadata で無効化できる（検出 0 のまま合格する）ので、設定があれば検査不能にする（LIB-9）。
+  if grep -qs 'semver-checks' "${repo}/Cargo.toml" "${repo}/${d}/Cargo.toml"; then
+    S_UNK=$((S_UNK + 1)); log "${pkg}: cargo-semver-checks metadata in Cargo.toml could disable removal lints (cannot inspect)"
     return 0
   fi
   work="$(mktemp -d "${TMP}/w.XXXXXX")"
@@ -119,7 +124,8 @@ scan_crate() {
           *) rel="" ;;
         esac
         if [ -n "${rel}" ] && [[ "${line}" =~ ^[0-9]+$ ]]; then
-          f="${work}/src.$(printf '%s' "${rel}" | tr -c 'a-zA-Z0-9' '_')"
+          f="${work}/src/${rel}"
+          mkdir -p "${f%/*}"
           if [ -f "${f}" ] || git -C "${repo}" show "${sha}:${rel}" >"${f}" 2>/dev/null; then
             st="$(dep_attr_at "${f}" "${line}")"
           fi

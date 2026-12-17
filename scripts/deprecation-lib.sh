@@ -64,7 +64,7 @@ EOT
 # bad は since が X.Y.Z でない・無い、note が無い・空、または裸の #[deprecated]・#[deprecated = "..."]。unknown は cfg_attr の中の deprecated。
 # shellcheck disable=SC2016
 DEP_AWK_PARSE='
-function dep_parse(text,    m, rest, c, s, n, sv, nv) {
+function dep_parse(text,    m, rest, c, s, n, sv, nv, dd, q, e, pi, ch) {
   if (text ~ /cfg_attr[ \t]*\(/ && text ~ /deprecated/) return "unknown"
   if (!match(text, /#\[[ \t]*deprecated/)) return "none"
   rest = substr(text, RSTART + RLENGTH)
@@ -73,6 +73,17 @@ function dep_parse(text,    m, rest, c, s, n, sv, nv) {
   sub(/^[ \t]+/, "", rest)
   if (substr(rest, 1, 1) != "(") return "bad"
   rest = substr(rest, 2)
+  # 対応する閉じ括弧までを切り出す（後続の属性の since・note を拾わない）。文字列の中の括弧は数えない。
+  dd = 1; q = 0; e = 0
+  for (pi = 1; pi <= length(rest); pi++) {
+    ch = substr(rest, pi, 1)
+    if (q) { if (e) e = 0; else if (ch == "\\") e = 1; else if (ch == "\"") q = 0 }
+    else if (ch == "\"") q = 1
+    else if (ch == "(") dd++
+    else if (ch == ")") { dd--; if (dd == 0) break }
+  }
+  if (dd != 0) return "bad"
+  rest = substr(rest, 1, pi - 1)
   if (!match(rest, /since[ \t]*=[ \t]*"[^"]*"/)) return "bad"
   s = substr(rest, RSTART, RLENGTH); sub(/^since[ \t]*=[ \t]*"/, "", s); sub(/"$/, "", s)
   if (s !~ /^[0-9]+\.[0-9]+\.[0-9]+$/) return "bad"
@@ -86,7 +97,7 @@ function dep_bal(l, t, o, cl) { t = dep_strip(l); o = gsub(/[[(]/, "", t); cl = 
 '
 
 # dep_attr_at <ファイル> <行>: その行の項目に付く #[deprecated] の状態（none|unknown|bad|ok:<since>）を出す。
-# 項目の行から上へ、属性・コメント・複数行の属性の続きだけをたどる（空行・別の項目で止まる）。項目の行に属性が同居するとき（列挙子・trait のメソッド）はその行も読む。
+# 項目の行から上へ、属性・コメント・空行・複数行の属性の続きだけをたどる（別の項目で止まる）。項目の行に属性が同居するとき（列挙子・trait のメソッド）はその行も読む。
 dep_attr_at() {
   awk -v target="$2" "${DEP_AWK_PARSE}"'
     { L[NR] = $0 }
@@ -97,6 +108,7 @@ dep_attr_at() {
       open = 0
       for (k = target - 1; k >= 1; k--) {
         t = L[k]; sub(/^[ \t]+/, "", t)
+        if (t == "" && open == 0) continue
         if (open > 0 || t ~ /^(#\[|#!\[|\/\/)/ || (t ~ /\]$/ && dep_bal(t) > 0)) {
           if (t !~ /^\/\//) { text = t " " text; open += dep_bal(t) }
           if (open < 0) open = 0
@@ -118,7 +130,7 @@ dep_scan_static() {
       if (buf == "") {
         t = l; sub(/^[ \t]+/, "", t)
         if (t ~ /^\/\//) next
-        if (l !~ /deprecated/) next
+        if (l !~ /deprecated/ && l !~ /cfg_attr[ \t]*\(/) next
         if (l !~ /#\[/ && l !~ /cfg_attr/) next
         buf = l; start = FNR; bal = dep_bal(l)
         bal = -bal

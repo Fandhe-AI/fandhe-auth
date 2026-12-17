@@ -59,9 +59,20 @@ pub fn badsince() {}
 pub fn cfgattr() {}
 // #[deprecated]
 pub fn commented() {}
+#[deprecated(since = "1.0.0", note = "n")]
+
+pub fn blankgap() {}
+#[cfg_attr(
+    feature = "x",
+    deprecated(since = "1.0.0", note = "n")
+)]
+pub fn cfgmulti() {}
+#[deprecated(since = "1.0.0")]
+#[doc(note = "z")]
+pub fn leak() {}
 EOT
 dp_line() { grep -n -- "$1" "${dp_dir}/a.rs" | head -1 | cut -d: -f1; }
-for c in "single ok:1.0.0" "plain none" "multi ok:1.1.0" "after_blank none" "bare bad" "namevalue bad" "nonote bad" "emptynote bad" "badsince bad" "cfgattr unknown" "commented none"; do
+for c in "single ok:1.0.0" "plain none" "multi ok:1.1.0" "after_blank none" "bare bad" "namevalue bad" "nonote bad" "emptynote bad" "badsince bad" "cfgattr unknown" "commented none" "blankgap ok:1.0.0" "cfgmulti unknown" "leak bad"; do
   # shellcheck disable=SC2086
   set -- ${c}
   dp_eq "attr_at $1" "$2" "$(dep_attr_at "${dp_dir}/a.rs" "$(dp_line "fn $1")")"
@@ -71,8 +82,8 @@ dp_eq "attr_at out of range" "none" "$(dep_attr_at "${dp_dir}/a.rs" 9999)"
 
 # dep_scan_static (DP0)
 out="$(dep_scan_static "${dp_dir}/a.rs")"
-dp_eq "scan_static violations" "5" "$(printf '%s\n' "${out}" | grep -c '^V' || true)"
-dp_eq "scan_static unknown" "1" "$(printf '%s\n' "${out}" | grep -c '^U' || true)"
+dp_eq "scan_static violations" "6" "$(printf '%s\n' "${out}" | grep -c '^V' || true)"
+dp_eq "scan_static unknown" "2" "$(printf '%s\n' "${out}" | grep -c '^U' || true)"
 cat >"${dp_dir}/ok.rs" <<'EOT'
 // #[deprecated]
 #[deprecated(since = "1.0.0", note = "use x")]
