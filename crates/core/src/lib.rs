@@ -34,7 +34,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until placement (LIB-15 / crate-amth) and publicity are decided by a human; plaintext return landed in TASK-766 3/10; hash storage form landed in 4/10; store contract landed in 5/10; memory impl and contract tests land in 6/10"
+        reason = "crate-private until placement (LIB-15 / crate-amth) and publicity are decided by a human; plaintext return landed in TASK-766 3/10; hash storage form landed in 4/10; store contract landed in 5/10; memory impl and contract tests landed in 6/10"
     )
 )]
 mod api_key;
