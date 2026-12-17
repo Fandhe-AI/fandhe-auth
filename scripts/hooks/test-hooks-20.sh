@@ -156,6 +156,37 @@ dp_eq "attr_at newline bare" "bad" "$(dep_attr_at "${dp_dir}/sp.rs" "$(grep -n '
 dp_eq "attr_at block comment gap" "ok:1.0.0" "$(dep_attr_at "${dp_dir}/sp.rs" "$(grep -n 'fn blkok' "${dp_dir}/sp.rs" | cut -d: -f1)")"
 dp_eq "attr_at multi-line block comment gap" "ok:1.1.0" "$(dep_attr_at "${dp_dir}/sp.rs" "$(grep -n 'fn blkmulti' "${dp_dir}/sp.rs" | cut -d: -f1)")"
 
+# 複数行のブロックコメント（入れ子を含む）の中の #[deprecated] は違反にしない。コメントの後の本物の属性は読む。エスケープ入りの since・note は復号して判定する。
+cat >"${dp_dir}/cm.rs" <<'EOT'
+/*
+#[deprecated]
+/* nested
+#[deprecated]
+ */
+#[deprecated]
+*/
+pub fn incomment() {}
+#[deprecated(since = "1.0.0", note = "n")]
+pub fn after() {}
+#[deprecated(since = "\x31.0.0", note = "a\u{20}b\n")]
+pub fn esc() {}
+#[deprecated(since = "1.\u{30}.0", note = "q\"q\\")]
+pub fn esc2() {}
+EOT
+dp_eq "scan_static multi-line comments and escapes clean" "" "$(dep_scan_static "${dp_dir}/cm.rs")"
+cat >"${dp_dir}/cmbad.rs" <<'EOT'
+/* c
+*/
+#[deprecated]
+pub fn bare() {}
+#[deprecated(since = "\x78.0.0", note = "n")]
+pub fn badesc() {}
+#[deprecated(since = "1.0.0", note = "\u{20}")]
+pub fn blanknote() {}
+EOT
+dp_eq "scan_static violations after comments and escapes" "3" "$(dep_scan_static "${dp_dir}/cmbad.rs" | grep -c '^V' || true)"
+dp_eq "scan_static violation line after comment" "V	${dp_dir}/cmbad.rs:3" "$(dep_scan_static "${dp_dir}/cmbad.rs" | head -1)"
+
 # dep_judge (DP1〜DP3)。記録は lint<TAB>項目<TAB>状態。
 dp_judge() {
   local rec="${dp_dir}/rec.txt" base="$2" now="$3" exp="$4" out

@@ -65,8 +65,10 @@ EOT
 # shellcheck disable=SC2016
 DEP_AWK_PARSE='
 function dep_rep(c, n,    o) { o = ""; while (n-- > 0) o = o c; return o }
+# seg の改行以外の全文字を c に置き換える（改行は残し、行番号と位置を保つ）。
+function dep_fill(seg, c) { gsub(/[^\n]/, c, seg); return seg }
 # 文字列（通常・raw）とコメントの中身を同じ長さで潰した写しを返す。属性名・括弧の判定は写しで行い、値は元の文字列から位置で取る。
-function dep_mask(s,    out, i, n, ch, p, ok, j, h, cl, k, c, e, ap) {
+function dep_mask(s,    out, i, n, ch, p, ok, j, h, cl, k, c, e, ap, dp) {
   n = length(s); out = ""; i = 1; ap = "\047"
   while (i <= n) {
     ch = substr(s, i, 1)
@@ -75,9 +77,13 @@ function dep_mask(s,    out, i, n, ch, p, ok, j, h, cl, k, c, e, ap) {
       out = out dep_rep(" ", j - i); i = j; continue
     }
     if (ch == "/" && substr(s, i + 1, 1) == "*") {
-      k = index(substr(s, i + 2), "*/")
-      e = (k == 0) ? n : i + k + 2
-      out = out dep_rep(" ", e - i + 1); i = e + 1; continue
+      # ブロックコメントは入れ子を数え、複数行にまたがっても閉じるまで潰す（改行は残す）。
+      dp = 1; j = i + 2
+      while (j <= n && dp > 0) {
+        c = substr(s, j, 2)
+        if (c == "/*") { dp++; j += 2 } else if (c == "*/") { dp--; j += 2 } else j++
+      }
+      out = out dep_fill(substr(s, i, j - i), " "); i = j; continue
     }
     if (ch == "r") {
       p = (i > 1) ? substr(s, i - 1, 1) : ""
@@ -88,8 +94,8 @@ function dep_mask(s,    out, i, n, ch, p, ok, j, h, cl, k, c, e, ap) {
         if (substr(s, j, 1) == "\"") {
           h = j - i - 1; cl = "\"" dep_rep("#", h)
           k = index(substr(s, j + 1), cl)
-          if (k == 0) { out = out substr(s, i, j - i + 1) dep_rep("x", n - j); i = n + 1; continue }
-          out = out substr(s, i, j - i + 1) dep_rep("x", k - 1) cl
+          if (k == 0) { out = out substr(s, i, j - i + 1) dep_fill(substr(s, j + 1), "x"); i = n + 1; continue }
+          out = out substr(s, i, j - i + 1) dep_fill(substr(s, j + 1, k - 1), "x") cl
           i = j + k + length(cl); continue
         }
       }
@@ -99,10 +105,41 @@ function dep_mask(s,    out, i, n, ch, p, ok, j, h, cl, k, c, e, ap) {
     if (ch == "\"") {
       j = i + 1
       while (j <= n) { c = substr(s, j, 1); if (c == "\\") j += 2; else if (c == "\"") break; else j++ }
-      if (j > n) { out = out "\"" dep_rep("x", n - i); i = n + 1; continue }
-      out = out "\"" dep_rep("x", j - i - 1) "\""; i = j + 1; continue
+      if (j > n) { out = out "\"" dep_fill(substr(s, i + 1), "x"); i = n + 1; continue }
+      out = out "\"" dep_fill(substr(s, i + 1, j - i - 1), "x") "\""; i = j + 1; continue
     }
     out = out ch; i++
+  }
+  return out
+}
+# 16 進の文字列を数にする。不正なら -1。
+function dep_hex(h,    r, i, d) {
+  if (h == "") return -1
+  r = 0; h = tolower(h)
+  for (i = 1; i <= length(h); i++) { d = index("0123456789abcdef", substr(h, i, 1)); if (d == 0) return -1; r = r * 16 + d - 1 }
+  return r
+}
+function dep_chr(c) { return (c >= 1 && c < 128) ? sprintf("%c", c) : "?" }
+# Rust の通常文字列のエスケープ（16 進・unicode・n・t・r・0・バックスラッシュ・引用符・行継続）を復号する。ASCII 以外と NUL は ? にする。
+function dep_unesc(v,    out, i, n, d, k, hx) {
+  out = ""; n = length(v); i = 1
+  while (i <= n) {
+    d = substr(v, i, 1)
+    if (d != "\\") { out = out d; i++; continue }
+    d = substr(v, i + 1, 1)
+    if (d == "x") { out = out dep_chr(dep_hex(substr(v, i + 2, 2))); i += 4; continue }
+    if (d == "u" && substr(v, i + 2, 1) == "{") {
+      k = index(substr(v, i + 3), "}")
+      if (k == 0) { out = out "?"; break }
+      hx = substr(v, i + 3, k - 1); gsub(/_/, "", hx)
+      out = out dep_chr(dep_hex(hx)); i += k + 3; continue
+    }
+    if (d == "n") { out = out dep_chr(10); i += 2; continue }
+    if (d == "r") { out = out dep_chr(13); i += 2; continue }
+    if (d == "t") { out = out dep_chr(9); i += 2; continue }
+    if (d == "0") { out = out "?"; i += 2; continue }
+    if (d == " " || d == "\t") { i += 2; while (substr(v, i, 1) ~ /[ \t]/) i++; continue }
+    out = out d; i += 2
   }
   return out
 }
@@ -118,14 +155,14 @@ function dep_strval(m, o, key,    pre, v, p, h, st, en) {
       sub(/^r#*"/, "", v); sub(/"#*$/, "", v)
     } else {
       v = substr(v, 2, length(v) - 2)
-      gsub(/\\[ntr]/, " ", v)
+      v = dep_unesc(v)
     }
     return v
   }
   return "\001"
 }
-function dep_parse(text,    m, rest, rm, c, s, n, dd, pi, ch) {
-  m = dep_mask(text)
+function dep_parse(text, pm,    m, rest, rm, c, s, n, dd, pi, ch) {
+  m = (pm == "") ? dep_mask(text) : pm
   gsub(/\n/, " ", m); gsub(/\n/, " ", text)
   if (m ~ /cfg_attr[ \t]*\(/ && m ~ /deprecated/) return "unknown"
   if (!match(m, /#[ \t]*\[[ \t]*deprecated/)) return "none"
@@ -152,6 +189,7 @@ function dep_parse(text,    m, rest, rm, c, s, n, dd, pi, ch) {
   if (n == "\001" || n ~ /^[ \t]*$/) return "bad"
   return "ok:" s
 }
+function dep_balm(t,    o, cl) { o = gsub(/[[(]/, "", t); cl = gsub(/[])]/, "", t); return cl - o }
 function dep_bal(l, t, o, cl) { t = dep_mask(l); o = gsub(/[[(]/, "", t); cl = gsub(/[])]/, "", t); return cl - o }
 '
 
@@ -186,28 +224,36 @@ dep_attr_at() {
 dep_scan_static() {
   [ "$#" -gt 0 ] || return 0
   awk "${DEP_AWK_PARSE}"'
-    FNR == 1 { buf = ""; bal = 0; start = 0; pend = 0 }
-    {
-      l = $0
-      if (buf == "") {
-        t = l; sub(/^[ \t]+/, "", t)
-        if (t ~ /^\/\//) next
-        if (l ~ /#[ \t]*\[/) { buf = l; start = FNR }
-        else if (l ~ /#[ \t]*$/) { buf = l; start = FNR; pend = 1; next }
-        else next
-      } else {
-        buf = buf "\n" l
+    # ファイル全体を 1 度に写す（複数行のブロックコメント・文字列の状態を行をまたいで持つ）。写しの行は元の行と同じ番号・同じ長さ。
+    function scan_file(name,    whole, i, mm, ML, l, mb, start, pend, buf, bal, r, k) {
+      if (NL == 0) return
+      whole = FL[1]
+      for (i = 2; i <= NL; i++) whole = whole "\n" FL[i]
+      mm = dep_mask(whole); split(mm, ML, "\n")
+      buf = ""; mb = ""; pend = 0; start = 0
+      for (i = 1; i <= NL; i++) {
+        l = FL[i]
+        if (buf == "") {
+          if (ML[i] ~ /#[ \t]*\[/) { buf = l; mb = ML[i]; start = i }
+          else if (ML[i] ~ /#[ \t]*$/) { buf = l; mb = ML[i]; start = i; pend = 1; continue }
+          else continue
+        } else {
+          buf = buf "\n" l; mb = mb "\n" ML[i]
+        }
+        # # の後で改行して [ が来る形も属性の開始として読む。違えば捨てる。
+        if (pend) { pend = 0; if (mb !~ /#[ \t]*\n[ \t]*\[/) { buf = ""; mb = ""; continue } }
+        # dep_balm は閉じ - 開きを返すので、未閉じの量は開き - 閉じ = -dep_balm
+        bal = -dep_balm(mb)
+        if (bal > 0) continue
+        r = dep_parse(buf, mb)
+        if (r == "bad") print "V\t" name ":" start
+        else if (r == "unknown") print "U\t" name ":" start
+        buf = ""; mb = ""
       }
-      # # の後で改行して [ が来る形も属性の開始として読む。違えば捨てる。
-      if (pend) { pend = 0; if (buf !~ /#[ \t]*\n[ \t]*\[/) { buf = ""; next } }
-      # dep_bal は閉じ - 開きを返すので、未閉じの量は開き - 閉じ = -dep_bal
-      bal = -dep_bal(buf)
-      if (bal > 0) next
-      r = dep_parse(buf)
-      if (r == "bad") print "V\t" FILENAME ":" start
-      else if (r == "unknown") print "U\t" FILENAME ":" start
-      buf = ""
     }
+    FNR == 1 { if (NR > 1) scan_file(CUR); NL = 0; CUR = FILENAME }
+    { FL[++NL] = $0 }
+    END { scan_file(CUR) }
   ' "$@"
 }
 
