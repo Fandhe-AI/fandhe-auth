@@ -21,7 +21,9 @@ pub struct RetryPolicy {
     interval: Duration,
 }
 
-/// 既定値の根拠は TASK-605 7/8（#1473）の決定。参照実装の値で、AUDB-29・AUDB-82 の確定にならない（ACPT-7）。
+/// 既定値の出どころ: #1473 の結果のコメント（2026-12-17。利用者が対話で選んだ選択肢を Claude が記録したもの）。
+/// 値は参照実装の暫定の既定値で、本番相当の値とは扱わない。可用性の目標との突き合わせは 8/8（#1474）で見直す。
+/// AUDB-29・AUDB-82 の確定にならない（ACPT-7）。設定で変えられる。
 const DEFAULT_MAX_ATTEMPTS: NonZeroU32 = NonZeroU32::new(10).unwrap();
 const DEFAULT_RETRY_INTERVAL: Duration = Duration::from_millis(100);
 const DEFAULT_MAX_CONNECTS: NonZeroU32 = NonZeroU32::new(5).unwrap();
@@ -419,10 +421,16 @@ impl ReconnectPolicy {
         self.first_interval
     }
 
-    /// 間隔の倍率（分子, 分母）。
+    /// 間隔の倍率の分子。
     #[must_use]
-    pub fn growth_ratio(&self) -> (NonZeroU32, NonZeroU32) {
-        (self.growth_num, self.growth_den)
+    pub fn growth_numerator(&self) -> NonZeroU32 {
+        self.growth_num
+    }
+
+    /// 間隔の倍率の分母。
+    #[must_use]
+    pub fn growth_denominator(&self) -> NonZeroU32 {
+        self.growth_den
     }
 
     /// 間隔の上限。
@@ -1036,7 +1044,7 @@ mod tests {
         let p = ReconnectPolicy::default();
         assert_eq!(p.max_connects().get(), 5);
         assert_eq!(p.first_interval(), Duration::from_secs(1));
-        let (n, d) = p.growth_ratio();
+        let (n, d) = (p.growth_numerator(), p.growth_denominator());
         assert_eq!(n.get() * 10, d.get() * 16);
         assert_eq!(p.max_interval(), Duration::from_secs(20));
     }
