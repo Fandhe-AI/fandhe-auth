@@ -5,7 +5,7 @@
 //! （曲線外の点・短い `r`/`s` など）の証拠ではなく、それは口の実装の試験が担う（ACPT-7）。
 //! 土台は RFC 9449 4.1 の公開の例（実際の署名を持つのはこの 1 件だけ）と、`base(i)` の合成の proof（署名は合成のバイト列）。
 //! 区分ごとの 100 件は後者から作り、口は 101 組の既知の集合に完全一致したときだけ通す stub（`KnownSet`）。
-//! 曲線外の点・別の鍵は stub には「鍵のバイト列が違う」としか見えない。長さの上限 4096 と `jti` の 128 は試験側の値で、本番の定数ではない（TASK-428）。
+//! 曲線外の点・別の鍵は stub には「鍵のバイト列が違う」としか見えない。長さの上限と `jti` の上限は `limits` に宣言した初期値から取る（AGCR-26）。本番の定数ではない。
 
 use core::cell::Cell;
 use std::collections::HashSet;
@@ -15,11 +15,9 @@ use super::d6_tests::{header_with, jwk_with, q};
 use super::signature::{
     Es256VerifyPort, SignatureRejected, UNCOMPRESSED_POINT_LEN, verify_proof_signature,
 };
-use super::test_support::{Proof, base, enc, jwk_of};
+use super::test_support::{MAX, MAX_JTI, Proof, base, enc, jwk_of};
 use super::{DpopCheck, DpopError};
 
-const MAX: usize = 4096;
-const MAX_JTI: usize = 128;
 const X: &str = "l8tFrhx-34tV3hRICRDY9zCkDlpBhF42UQUfWVAWBFs";
 const Y: &str = "9VE4jf_Ok_o64zbTTlcuNJajHmt6v9TDVrU0CdvGRDA";
 const SIG: &str =

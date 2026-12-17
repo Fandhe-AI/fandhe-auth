@@ -1,7 +1,7 @@
 //! D11 の試験（AGCR-20）。生成は決定的で、依存を足さない。
 //!
 //! 口は stub で暗号の計算をしない。合格は proof の受理でも〔実機〕の証拠でもない（ACPT-7）。
-//! 窓は過去 60 秒・未来 5 秒（PoC-9 の値。要件の値ではない）。ちょうどの境界を受理する選択は人の確認待ち（TASK-431）。
+//! 窓の値は `limits` に宣言した初期値から取る（AGCR-26。要件の値ではない）。ちょうどの境界を受理する選択は人の確認待ち（TASK-431）。
 
 use std::collections::HashSet;
 
@@ -95,41 +95,56 @@ fn agcr_20_inner_boundary_accepted() {
 // ちょうどの境界を含める選択（PoC-9 に合わせた。人の確認待ち）を固定する。
 #[test]
 fn agcr_20_exact_edges_follow_poc() {
-    assert_eq!(check(0, NOW_S - 60, NOW_MS, window()), Ok(()));
-    assert_eq!(check(1, NOW_S + 5, NOW_MS, window()), Ok(()));
-    assert_eq!(check(2, NOW_S - 61, NOW_MS, window()), Err(DpopError::Iat));
-    assert_eq!(check(3, NOW_S + 6, NOW_MS, window()), Err(DpopError::Iat));
+    assert_eq!(check(0, NOW_S - i64::from(WP), NOW_MS, window()), Ok(()));
+    assert_eq!(check(1, NOW_S + i64::from(WF), NOW_MS, window()), Ok(()));
+    assert_eq!(
+        check(2, NOW_S - i64::from(WP) - 1, NOW_MS, window()),
+        Err(DpopError::Iat)
+    );
+    assert_eq!(
+        check(3, NOW_S + i64::from(WF) + 1, NOW_MS, window()),
+        Err(DpopError::Iat)
+    );
 }
 
 #[test]
 fn agcr_20_subsecond_now() {
     let now = NOW_MS + 999;
-    assert_eq!(check(0, NOW_S - 60, now, window()), Err(DpopError::Iat));
-    assert_eq!(check(1, NOW_S - 59, now, window()), Ok(()));
-    assert_eq!(check(2, NOW_S + 5, now, window()), Ok(()));
-    assert_eq!(check(3, NOW_S + 6, now, window()), Err(DpopError::Iat));
+    assert_eq!(
+        check(0, NOW_S - i64::from(WP), now, window()),
+        Err(DpopError::Iat)
+    );
+    assert_eq!(check(1, NOW_S - i64::from(WP) + 1, now, window()), Ok(()));
+    assert_eq!(check(2, NOW_S + i64::from(WF), now, window()), Ok(()));
+    assert_eq!(
+        check(3, NOW_S + i64::from(WF) + 1, now, window()),
+        Err(DpopError::Iat)
+    );
     let now = NOW_MS + 1;
-    assert_eq!(check(4, NOW_S - 60, now, window()), Err(DpopError::Iat));
-    assert_eq!(check(5, NOW_S + 5, now, window()), Ok(()));
-    assert_eq!(check(6, NOW_S + 6, now, window()), Err(DpopError::Iat));
+    assert_eq!(
+        check(4, NOW_S - i64::from(WP), now, window()),
+        Err(DpopError::Iat)
+    );
+    assert_eq!(check(5, NOW_S + i64::from(WF), now, window()), Ok(()));
+    assert_eq!(
+        check(6, NOW_S + i64::from(WF) + 1, now, window()),
+        Err(DpopError::Iat)
+    );
     let now = NOW_MS - 1;
-    assert_eq!(check(7, NOW_S - 60, now, window()), Ok(()));
-    assert_eq!(check(8, NOW_S + 5, now, window()), Err(DpopError::Iat));
+    assert_eq!(check(7, NOW_S - i64::from(WP), now, window()), Ok(()));
+    assert_eq!(
+        check(8, NOW_S + i64::from(WF), now, window()),
+        Err(DpopError::Iat)
+    );
 }
 
 #[test]
 fn agcr_20_window_is_configurable() {
     let past = NOW_S - 100;
-    assert_eq!(
-        check(0, past, NOW_MS, IatWindow::new(60, 5)),
-        Err(DpopError::Iat)
-    );
+    assert_eq!(check(0, past, NOW_MS, window()), Err(DpopError::Iat));
     assert_eq!(check(0, past, NOW_MS, IatWindow::new(120, 5)), Ok(()));
     let fut = NOW_S + 10;
-    assert_eq!(
-        check(1, fut, NOW_MS, IatWindow::new(60, 5)),
-        Err(DpopError::Iat)
-    );
+    assert_eq!(check(1, fut, NOW_MS, window()), Err(DpopError::Iat));
     assert_eq!(check(1, fut, NOW_MS, IatWindow::new(60, 15)), Ok(()));
     let zero = IatWindow::new(0, 0);
     assert_eq!(check(2, NOW_S, NOW_MS, zero), Ok(()));
