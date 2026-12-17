@@ -1,9 +1,11 @@
-//! 発行・失効を、有効な本人のセッションと最近の認証の門（`session_gate`）の後ろに置く流れ（`AMTH-24`。`TASK-768` 4/6）。
+//! 発行・失効を、有効な本人のセッションと最近の認証の門（`session_gate`）と組込み先の認可の後ろに置く流れ（`AMTH-24`。`TASK-768` 4/6・5/6）。
 //!
-//! 順序は 門（セッション → 窓）→ 副作用（乱数・保存）。門が通るまで `Rng`・`ApiKeyStore` を呼ばない。
-//! 持ち主はセッションの本人から取り、引数では受けない。失敗は 1 件だけ記録し、外向きは 1 種類（`THRT-25`）。
+//! 順序は 発行・他の本人のキーの失効: セッション → 組込み先の認可 → 窓 → 副作用（乱数・保存）。
+//! 自分のキーの失効だけは認可を呼ばず、セッション → 窓 → 保存（`AMTH-24` の例外。持ち主は常にセッションの本人で、保存の持ち主の束縛が他の本人のキーを拒否する）。
+//! 認可の後の副作用は `HostAuthorized` の印を引数に要る関数だけが持つ（`HOST-14`）。認可の拒否・応答なし・打ち切り・誤りは全て拒否（`HOST-15`）。
+//! 持ち主・actor はセッションの本人から取り、引数では受けない。失敗は 1 件だけ記録し、外向きは 1 種類（`THRT-25`）。
 //! 成功の記録は契約の中の記録が持つ（`HOST-11`）。記録の失敗で外向きの結果を変えない（`HOST-12`）。
-//! 組込み先の認可（`HOST-14`・`HOST-15`）は 5/6 で門の間に挟む。名前・置き場は仮称で人の確認待ち（`ACPT-7`）。
+//! 名前・置き場・actor と resource の写像は仮称で人の確認待ち（`ACPT-7`）。
 
 use core::fmt;
 use std::time::Duration;
@@ -13,8 +15,13 @@ use super::session_gate::{GateRefusal, check_recent_auth, resolve_session};
 use super::store::{ApiKeyId, ApiKeyName, ApiKeyRevocation, ApiKeyScope, ApiKeyStore, NewApiKey};
 use super::{ApiKeyPrefix, IssuedApiKey, issue};
 use crate::auth_event_sink::{AuthEvent, AuthEventSink, SinkError};
-use crate::db_contract::{PresentedSession, SessionStore, StoreError};
+use crate::db_contract::{PresentedSession, PrincipalId, SessionStore, StoreError};
+use crate::dpop::base64url;
 use crate::dpop::thumbprint::Sha256Port;
+use crate::host_authorizer::{
+    ActorId, AdminAction, AdminDenyReason, HostAuthorized, HostAuthorizer, ResourceId,
+    authorize_admin_action,
+};
 use crate::ports::{Rng, RngError};
 
 /// 外向きの拒否。理由によらず同じ表示で、分類は [`Self::reason`] でだけ取り出す（crate 内）。
@@ -65,10 +72,11 @@ impl fmt::Debug for ApiKeyOperationRejected {
 impl std::error::Error for ApiKeyOperationRejected {}
 
 /// 流れが使う口。
-pub(crate) struct FlowDeps<'a, A, S, K> {
+pub(crate) struct FlowDeps<'a, A, S, K, H> {
     pub(crate) keys: &'a A,
     pub(crate) sessions: &'a S,
     pub(crate) sink: &'a K,
+    pub(crate) host: &'a H,
     pub(crate) rng: &'a dyn Rng,
     pub(crate) sha: &'a dyn Sha256Port,
 }
@@ -103,52 +111,121 @@ async fn record_failure<T, K: AuthEventSink>(
     (Err(failure.fold()), recorded)
 }
 
-/// 門を通して発行する。成功は `(ID, 発行の値)`。記録は失敗のときだけ 1 件。
-pub(crate) async fn issue_api_key_with_session<A, S, K>(
-    deps: &FlowDeps<'_, A, S, K>,
+/// 他の本人のキーの失効の要求。操作者はセッションの本人で、`owner` は対象のキーの持ち主（認可の resource）。
+pub(crate) struct AdminRevokeRequest<'a> {
+    pub(crate) presented: &'a PresentedSession,
+    pub(crate) owner: PrincipalId,
+    pub(crate) key_id: ApiKeyId,
+    pub(crate) now_ms: i64,
+    pub(crate) window: Option<Duration>,
+}
+
+/// 本人の ID を認可へ渡す不透明な識別子（base64url。パディングなし）にする。内部 ID だけを渡す（`HOST-13`・`LIB-3`）。
+fn principal_ref(p: &PrincipalId) -> String {
+    base64url::encode(p.as_bytes())
+}
+
+/// 空でない本人の ID から作るため失敗しないはずだが、失敗は拒否に倒す（`HOST-15`）。
+fn identifiers(
+    actor: &PrincipalId,
+    owner: &PrincipalId,
+) -> Result<(ActorId, ResourceId), GateRefusal> {
+    let refuse = |_| GateRefusal::HostDenied(AdminDenyReason::Failed);
+    let actor = ActorId::new(principal_ref(actor)).map_err(refuse)?;
+    let resource = ResourceId::new(principal_ref(owner)).map_err(refuse)?;
+    Ok((actor, resource))
+}
+
+/// 組込み先に認可を問う。`Allow` 以外は全て拒否（理由は監査にだけ使う）。
+async fn authorize<'a, H: HostAuthorizer>(
+    host: &H,
+    actor: &'a ActorId,
+    action: AdminAction,
+    resource: &'a ResourceId,
+) -> Result<HostAuthorized<'a>, GateRefusal> {
+    authorize_admin_action(host, actor, action, resource)
+        .await
+        .map_err(|e| GateRefusal::HostDenied(e.reason()))
+}
+
+/// 印が期待の操作のものでなければ拒否する。
+fn expect_action(mark: &HostAuthorized<'_>, want: AdminAction) -> Result<(), GateRefusal> {
+    if mark.action() == want {
+        Ok(())
+    } else {
+        Err(GateRefusal::HostDenied(AdminDenyReason::Failed))
+    }
+}
+
+async fn issue_fail<T, K: AuthEventSink>(
+    sink: &K,
+    f: OpFailure,
+    id: Option<&ApiKeyId>,
+    now: i64,
+) -> Recorded2<T> {
+    let ev = issue_failure_event(to_issue_failure(f), id, now);
+    record_failure(sink, f, ev).await
+}
+
+/// 門（セッション → 認可 → 窓）を通して発行する。成功は `(ID, 発行の値)`。記録は失敗のときだけ 1 件。
+pub(crate) async fn issue_api_key_with_session<A, S, K, H>(
+    deps: &FlowDeps<'_, A, S, K, H>,
     req: IssueRequest<'_>,
 ) -> Recorded2<(ApiKeyId, IssuedApiKey)>
 where
     A: ApiKeyStore,
     S: SessionStore,
     K: AuthEventSink,
+    H: HostAuthorizer,
 {
     let now = req.now_ms;
-    let fail = |f: OpFailure, id: Option<&ApiKeyId>| {
-        let ev = issue_failure_event(to_issue_failure(f), id, now);
-        (f, ev)
-    };
     let holder = match resolve_session(deps.sessions, req.presented, now).await {
         Ok(h) => h,
-        Err(e) => {
-            let (f, ev) = fail(OpFailure::Gate(e), None);
-            return record_failure(deps.sink, f, ev).await;
-        }
+        Err(e) => return issue_fail(deps.sink, OpFailure::Gate(e), None, now).await,
+    };
+    let (actor, resource) = match identifiers(holder.principal(), holder.principal()) {
+        Ok(v) => v,
+        Err(e) => return issue_fail(deps.sink, OpFailure::Gate(e), None, now).await,
+    };
+    let mark = match authorize(deps.host, &actor, AdminAction::IssueApiKey, &resource).await {
+        Ok(m) => m,
+        Err(e) => return issue_fail(deps.sink, OpFailure::Gate(e), None, now).await,
     };
     if let Err(e) = check_recent_auth(&holder, now, req.window) {
-        let (f, ev) = fail(OpFailure::Gate(e), None);
-        return record_failure(deps.sink, f, ev).await;
+        return issue_fail(deps.sink, OpFailure::Gate(e), None, now).await;
+    }
+    issue_after_authorization(deps, req, holder.into_principal(), &mark).await
+}
+
+/// 認可の印を受けた後の副作用（乱数・保存）。印が発行のものでなければ何も呼ばず拒否する。
+async fn issue_after_authorization<A, S, K, H>(
+    deps: &FlowDeps<'_, A, S, K, H>,
+    req: IssueRequest<'_>,
+    owner: PrincipalId,
+    mark: &HostAuthorized<'_>,
+) -> Recorded2<(ApiKeyId, IssuedApiKey)>
+where
+    A: ApiKeyStore,
+    S: SessionStore,
+    K: AuthEventSink,
+    H: HostAuthorizer,
+{
+    let now = req.now_ms;
+    if let Err(e) = expect_action(mark, AdminAction::IssueApiKey) {
+        return issue_fail(deps.sink, OpFailure::Gate(e), None, now).await;
     }
     // 不正な期限は乱数を引く前に拒否する（保存しない ID を記録に残さない）。
     if req.expires_at_ms <= now {
-        let (f, ev) = fail(OpFailure::InvalidExpiry, None);
-        return record_failure(deps.sink, f, ev).await;
+        return issue_fail(deps.sink, OpFailure::InvalidExpiry, None, now).await;
     }
     let id = match ApiKeyId::generate(deps.rng) {
         Ok(id) => id,
-        Err(e) => {
-            let (f, ev) = fail(OpFailure::Rng(e), None);
-            return record_failure(deps.sink, f, ev).await;
-        }
+        Err(e) => return issue_fail(deps.sink, OpFailure::Rng(e), None, now).await,
     };
     let issued = match issue(req.prefix, deps.rng, deps.sha) {
         Ok(k) => k,
-        Err(e) => {
-            let (f, ev) = fail(OpFailure::Rng(e), Some(&id));
-            return record_failure(deps.sink, f, ev).await;
-        }
+        Err(e) => return issue_fail(deps.sink, OpFailure::Rng(e), Some(&id), now).await,
     };
-    let owner = holder.into_principal();
     let Some(new) = NewApiKey::new(
         &issued,
         ApiKeyId::from_bytes(*id.as_bytes()),
@@ -158,21 +235,47 @@ where
         now,
         req.expires_at_ms,
     ) else {
-        let (f, ev) = fail(OpFailure::InvalidExpiry, Some(&id));
-        return record_failure(deps.sink, f, ev).await;
+        return issue_fail(deps.sink, OpFailure::InvalidExpiry, Some(&id), now).await;
     };
     match deps.keys.issue_api_key(new.into_recorded()).await {
         Ok(()) => (Ok((id, issued)), Ok(())),
+        Err(e) => issue_fail(deps.sink, OpFailure::Store(e), Some(&id), now).await,
+    }
+}
+
+async fn revoke_fail<K: AuthEventSink>(
+    sink: &K,
+    e: GateRefusal,
+    key_id: &ApiKeyId,
+    now: i64,
+) -> Recorded2<()> {
+    let ev = revoke_gate_event(e, key_id, now);
+    record_failure(sink, OpFailure::Gate(e), ev).await
+}
+
+async fn revoke_in_store<A: ApiKeyStore, K: AuthEventSink>(
+    keys: &A,
+    sink: &K,
+    owner: PrincipalId,
+    key_id: &ApiKeyId,
+    now: i64,
+) -> Recorded2<()> {
+    let revocation = ApiKeyRevocation::new(owner, ApiKeyId::from_bytes(*key_id.as_bytes()), now);
+    match keys.revoke_api_key(revocation.into_recorded()).await {
+        Ok(()) => (Ok(()), Ok(())),
         Err(e) => {
-            let (f, ev) = fail(OpFailure::Store(e), Some(&id));
-            record_failure(deps.sink, f, ev).await
+            let ev = revoke_failure_event(e, key_id, now);
+            record_failure(sink, OpFailure::Store(e), ev).await
         }
     }
 }
 
-/// 門を通して失効する。持ち主はセッションの本人。失敗は 1 件だけ記録する。
-pub(crate) async fn revoke_api_key_with_session<A, S, K>(
-    deps: &FlowDeps<'_, A, S, K>,
+/// 自分のキーの失効。門（セッション → 窓）を通す。持ち主はセッションの本人で、失敗は 1 件だけ記録する。
+///
+/// 組込み先の認可は呼ばない（`AMTH-24` の例外）。他の本人のキーは保存の持ち主の束縛が拒否する（`SESS-29`）。
+/// 他の本人のキーの失効は [`revoke_others_api_key_with_session`]。
+pub(crate) async fn revoke_api_key_with_session<A, S, K, H>(
+    deps: &FlowDeps<'_, A, S, K, H>,
     req: RevokeRequest<'_>,
 ) -> Recorded2<()>
 where
@@ -187,25 +290,57 @@ where
         Ok::<_, GateRefusal>(holder)
     }
     .await;
-    let holder = match gate {
-        Ok(h) => h,
-        Err(e) => {
-            let ev = revoke_gate_event(e, &req.key_id, now);
-            return record_failure(deps.sink, OpFailure::Gate(e), ev).await;
-        }
-    };
-    let revocation = ApiKeyRevocation::new(
-        holder.into_principal(),
-        ApiKeyId::from_bytes(*req.key_id.as_bytes()),
-        now,
-    );
-    match deps.keys.revoke_api_key(revocation.into_recorded()).await {
-        Ok(()) => (Ok(()), Ok(())),
-        Err(e) => {
-            let ev = revoke_failure_event(e, &req.key_id, now);
-            record_failure(deps.sink, OpFailure::Store(e), ev).await
-        }
+    match gate {
+        Ok(h) => revoke_in_store(deps.keys, deps.sink, h.into_principal(), &req.key_id, now).await,
+        Err(e) => revoke_fail(deps.sink, e, &req.key_id, now).await,
     }
+}
+
+/// 他の本人のキーの失効。門（セッション → 認可 → 窓）を通す。認可の resource は対象の持ち主。
+pub(crate) async fn revoke_others_api_key_with_session<A, S, K, H>(
+    deps: &FlowDeps<'_, A, S, K, H>,
+    req: AdminRevokeRequest<'_>,
+) -> Recorded2<()>
+where
+    A: ApiKeyStore,
+    S: SessionStore,
+    K: AuthEventSink,
+    H: HostAuthorizer,
+{
+    let now = req.now_ms;
+    let holder = match resolve_session(deps.sessions, req.presented, now).await {
+        Ok(h) => h,
+        Err(e) => return revoke_fail(deps.sink, e, &req.key_id, now).await,
+    };
+    let (actor, resource) = match identifiers(holder.principal(), &req.owner) {
+        Ok(v) => v,
+        Err(e) => return revoke_fail(deps.sink, e, &req.key_id, now).await,
+    };
+    let mark = match authorize(deps.host, &actor, AdminAction::RevokeApiKey, &resource).await {
+        Ok(m) => m,
+        Err(e) => return revoke_fail(deps.sink, e, &req.key_id, now).await,
+    };
+    if let Err(e) = check_recent_auth(&holder, now, req.window) {
+        return revoke_fail(deps.sink, e, &req.key_id, now).await;
+    }
+    revoke_after_authorization(deps, req, &mark).await
+}
+
+/// 認可の印を受けた後の保存。印が失効のものでなければ何も呼ばず拒否する。
+async fn revoke_after_authorization<A, S, K, H>(
+    deps: &FlowDeps<'_, A, S, K, H>,
+    req: AdminRevokeRequest<'_>,
+    mark: &HostAuthorized<'_>,
+) -> Recorded2<()>
+where
+    A: ApiKeyStore,
+    K: AuthEventSink,
+{
+    let now = req.now_ms;
+    if let Err(e) = expect_action(mark, AdminAction::RevokeApiKey) {
+        return revoke_fail(deps.sink, e, &req.key_id, now).await;
+    }
+    revoke_in_store(deps.keys, deps.sink, req.owner, &req.key_id, now).await
 }
 
 fn to_issue_failure(f: OpFailure) -> IssueFailure {

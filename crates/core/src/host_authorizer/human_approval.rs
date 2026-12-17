@@ -68,7 +68,10 @@ pub(crate) fn judge_human_approval(
     // 識別子は読まず、操作だけを見る（HAPR-9）。wildcard を使わず、操作の追加時に見直しを強いる。
     let method_required = match mark.action() {
         AdminAction::Reinvite => true,
-        AdminAction::Invite | AdminAction::Suspend | AdminAction::IssueApiKey => false,
+        AdminAction::Invite
+        | AdminAction::Suspend
+        | AdminAction::IssueApiKey
+        | AdminAction::RevokeApiKey => false,
     };
     // 方法の種類は可否を変えない。
     let method_met = match method {
@@ -142,11 +145,12 @@ mod tests {
     assert_not_impl!(HumanApprovalOutcome: From<Decision>);
     assert_not_impl!(HumanApprovalInput: Default);
 
-    const ACTIONS: [AdminAction; 4] = [
+    const ACTIONS: [AdminAction; 5] = [
         AdminAction::Invite,
         AdminAction::Reinvite,
         AdminAction::Suspend,
         AdminAction::IssueApiKey,
+        AdminAction::RevokeApiKey,
     ];
     const METHODS: [Option<HumanConfirmationMethod>; 4] = [
         None,
@@ -222,8 +226,8 @@ mod tests {
                 passed += usize::from(got);
             }
         }
-        // 再招待 3、ほか 3 操作が各 4。
-        assert_eq!(passed, 15);
+        // 再招待 3、ほか 4 操作が各 4。
+        assert_eq!(passed, 19);
     }
 
     #[test]
