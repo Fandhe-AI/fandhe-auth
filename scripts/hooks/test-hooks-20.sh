@@ -106,6 +106,32 @@ pub fn b() {}
 EOT
 dp_eq "scan_static clean" "" "$(dep_scan_static "${dp_dir}/ok.rs")"
 
+# 文字列・コメントの中の #[deprecated] は属性と読まない。raw 文字列の since・note は復号して判定する。
+cat >"${dp_dir}/lit.rs" <<'EOT'
+#[doc = "see #[deprecated] in the docs"]
+pub fn instr() {}
+#[doc = r#"literal #[deprecated] and "quotes""#]
+pub fn inraw() {}
+pub fn trailing() {} // #[deprecated]
+/* #[deprecated] */
+#[deprecated(since = "1.0.0", note = r"use keep")]
+pub fn rawnote() {}
+#[deprecated(since = r"1.0.0", note = r#"say "hi" (now)"#)]
+pub fn rawhash() {}
+EOT
+dp_eq "scan_static strings and raw notes clean" "" "$(dep_scan_static "${dp_dir}/lit.rs")"
+dp_eq "attr_at rawnote" "ok:1.0.0" "$(dep_attr_at "${dp_dir}/lit.rs" "$(grep -n 'fn rawnote' "${dp_dir}/lit.rs" | cut -d: -f1)")"
+dp_eq "attr_at inraw" "none" "$(dep_attr_at "${dp_dir}/lit.rs" "$(grep -n 'fn inraw' "${dp_dir}/lit.rs" | cut -d: -f1)")"
+cat >"${dp_dir}/rawbad.rs" <<'EOT'
+#[deprecated(since = "1.0.0", note = r"")]
+pub fn a() {}
+#[deprecated(since = "1.0.0", note = r#"  "#)]
+pub fn b() {}
+#[deprecated(since = "1.0.0", note = " ")]
+pub fn c() {}
+EOT
+dp_eq "scan_static empty raw notes" "3" "$(dep_scan_static "${dp_dir}/rawbad.rs" | grep -c '^V' || true)"
+
 # dep_judge (DP1〜DP3)。記録は lint<TAB>項目<TAB>状態。
 dp_judge() {
   local rec="${dp_dir}/rec.txt" base="$2" now="$3" exp="$4" out

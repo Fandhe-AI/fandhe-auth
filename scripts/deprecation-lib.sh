@@ -64,36 +64,95 @@ EOT
 # bad は since が X.Y.Z でない・無い、note が無い・空、または裸の #[deprecated]・#[deprecated = "..."]。unknown は cfg_attr の中の deprecated。
 # shellcheck disable=SC2016
 DEP_AWK_PARSE='
-function dep_parse(text,    m, rest, c, s, n, sv, nv, dd, q, e, pi, ch) {
-  if (text ~ /cfg_attr[ \t]*\(/ && text ~ /deprecated/) return "unknown"
-  if (!match(text, /#\[[ \t]*deprecated/)) return "none"
-  rest = substr(text, RSTART + RLENGTH)
-  c = substr(rest, 1, 1)
+function dep_rep(c, n,    o) { o = ""; while (n-- > 0) o = o c; return o }
+# 文字列（通常・raw）とコメントの中身を同じ長さで潰した写しを返す。属性名・括弧の判定は写しで行い、値は元の文字列から位置で取る。
+function dep_mask(s,    out, i, n, ch, p, ok, j, h, cl, k, c, e, ap) {
+  n = length(s); out = ""; i = 1; ap = "\047"
+  while (i <= n) {
+    ch = substr(s, i, 1)
+    if (ch == "/" && substr(s, i + 1, 1) == "/") {
+      j = i; while (j <= n && substr(s, j, 1) != "\n") j++
+      out = out dep_rep(" ", j - i); i = j; continue
+    }
+    if (ch == "/" && substr(s, i + 1, 1) == "*") {
+      k = index(substr(s, i + 2), "*/")
+      e = (k == 0) ? n : i + k + 2
+      out = out dep_rep(" ", e - i + 1); i = e + 1; continue
+    }
+    if (ch == "r") {
+      p = (i > 1) ? substr(s, i - 1, 1) : ""
+      ok = (p == "" || p !~ /[A-Za-z0-9_]/)
+      if (!ok && (p == "b" || p == "c") && (i == 2 || substr(s, i - 2, 1) !~ /[A-Za-z0-9_]/)) ok = 1
+      if (ok) {
+        j = i + 1; while (substr(s, j, 1) == "#") j++
+        if (substr(s, j, 1) == "\"") {
+          h = j - i - 1; cl = "\"" dep_rep("#", h)
+          k = index(substr(s, j + 1), cl)
+          if (k == 0) { out = out substr(s, i, j - i + 1) dep_rep("x", n - j); i = n + 1; continue }
+          out = out substr(s, i, j - i + 1) dep_rep("x", k - 1) cl
+          i = j + k + length(cl); continue
+        }
+      }
+    }
+    if (ch == ap && substr(s, i, 3) == ap "\"" ap) { out = out ap "x" ap; i += 3; continue }
+    if (ch == ap && substr(s, i, 4) == ap "\\\"" ap) { out = out ap "xx" ap; i += 4; continue }
+    if (ch == "\"") {
+      j = i + 1
+      while (j <= n) { c = substr(s, j, 1); if (c == "\\") j += 2; else if (c == "\"") break; else j++ }
+      if (j > n) { out = out "\"" dep_rep("x", n - i); i = n + 1; continue }
+      out = out "\"" dep_rep("x", j - i - 1) "\""; i = j + 1; continue
+    }
+    out = out ch; i++
+  }
+  return out
+}
+# key = "文字列" または key = r#"文字列"# の値を返す。無ければ SOH（\001）。m は写し、o は元（同じ長さ）。
+function dep_strval(m, o, key,    pre, v, p, h, st, en) {
+  pre = 1
+  while (match(substr(m, pre), key "[ \t]*=[ \t]*(r#*\"x*\"#*|\"x*\")")) {
+    p = pre + RSTART - 1
+    if (p > 1 && substr(m, p - 1, 1) ~ /[A-Za-z0-9_]/) { pre = p + 1; continue }
+    v = substr(o, p, RLENGTH)
+    sub(/^[A-Za-z_]+[ \t]*=[ \t]*/, "", v)
+    if (substr(v, 1, 1) == "r") {
+      sub(/^r#*"/, "", v); sub(/"#*$/, "", v)
+    } else {
+      v = substr(v, 2, length(v) - 2)
+      gsub(/\\[ntr]/, " ", v)
+    }
+    return v
+  }
+  return "\001"
+}
+function dep_parse(text,    m, rest, rm, c, s, n, dd, pi, ch) {
+  m = dep_mask(text)
+  gsub(/\n/, " ", m); gsub(/\n/, " ", text)
+  if (m ~ /cfg_attr[ \t]*\(/ && m ~ /deprecated/) return "unknown"
+  if (!match(m, /#\[[ \t]*deprecated/)) return "none"
+  pi = RSTART + RLENGTH
+  rest = substr(text, pi); rm = substr(m, pi)
+  c = substr(rm, 1, 1)
   if (c !~ /^[] \t(=]$/) return "none"
-  sub(/^[ \t]+/, "", rest)
-  if (substr(rest, 1, 1) != "(") return "bad"
-  rest = substr(rest, 2)
-  # 対応する閉じ括弧までを切り出す（後続の属性の since・note を拾わない）。文字列の中の括弧は数えない。
-  dd = 1; q = 0; e = 0
-  for (pi = 1; pi <= length(rest); pi++) {
-    ch = substr(rest, pi, 1)
-    if (q) { if (e) e = 0; else if (ch == "\\") e = 1; else if (ch == "\"") q = 0 }
-    else if (ch == "\"") q = 1
-    else if (ch == "(") dd++
+  sub(/^[ \t]+/, "", rm)
+  rest = substr(rest, length(rest) - length(rm) + 1)
+  if (substr(rm, 1, 1) != "(") return "bad"
+  rm = substr(rm, 2); rest = substr(rest, 2)
+  # 対応する閉じ括弧までを切り出す（後続の属性の since・note を拾わない）。写しでは文字列の中身が潰れている。
+  dd = 1
+  for (pi = 1; pi <= length(rm); pi++) {
+    ch = substr(rm, pi, 1)
+    if (ch == "(") dd++
     else if (ch == ")") { dd--; if (dd == 0) break }
   }
   if (dd != 0) return "bad"
-  rest = substr(rest, 1, pi - 1)
-  if (!match(rest, /since[ \t]*=[ \t]*"[^"]*"/)) return "bad"
-  s = substr(rest, RSTART, RLENGTH); sub(/^since[ \t]*=[ \t]*"/, "", s); sub(/"$/, "", s)
+  rm = substr(rm, 1, pi - 1); rest = substr(rest, 1, pi - 1)
+  s = dep_strval(rm, rest, "since")
   if (s !~ /^[0-9]+\.[0-9]+\.[0-9]+$/) return "bad"
-  if (!match(rest, /note[ \t]*=[ \t]*"[^"]*"/)) return "bad"
-  n = substr(rest, RSTART, RLENGTH); sub(/^note[ \t]*=[ \t]*"/, "", n); sub(/"$/, "", n)
-  if (n ~ /^[ \t]*$/) return "bad"
+  n = dep_strval(rm, rest, "note")
+  if (n == "\001" || n ~ /^[ \t]*$/) return "bad"
   return "ok:" s
 }
-function dep_strip(l) { gsub(/\\"/, "", l); gsub(/"[^"]*"/, "\"\"", l); return l }
-function dep_bal(l, t, o, cl) { t = dep_strip(l); o = gsub(/[[(]/, "", t); cl = gsub(/[])]/, "", t); return cl - o }
+function dep_bal(l, t, o, cl) { t = dep_mask(l); o = gsub(/[[(]/, "", t); cl = gsub(/[])]/, "", t); return cl - o }
 '
 
 # dep_attr_at <ファイル> <行>: その行の項目に付く #[deprecated] の状態（none|unknown|bad|ok:<since>）を出す。
@@ -110,7 +169,7 @@ dep_attr_at() {
         t = L[k]; sub(/^[ \t]+/, "", t)
         if (t == "" && open == 0) continue
         if (open > 0 || t ~ /^(#\[|#!\[|\/\/)/ || (t ~ /\]$/ && dep_bal(t) > 0)) {
-          if (t !~ /^\/\//) { text = t " " text; open += dep_bal(t) }
+          if (t !~ /^\/\//) { text = t "\n" text; open += dep_bal(t) }
           if (open < 0) open = 0
         } else break
       }
@@ -136,7 +195,7 @@ dep_scan_static() {
         # dep_bal は閉じ - 開きを返すので、未閉じの量は開き - 閉じ = -dep_bal
         if (bal > 0) next
       } else {
-        buf = buf " " l; bal = bal - dep_bal(l)
+        buf = buf "\n" l; bal = bal - dep_bal(l)
         if (bal > 0) next
       }
       r = dep_parse(buf)
