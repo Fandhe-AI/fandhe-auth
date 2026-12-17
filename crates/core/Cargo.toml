@@ -11,7 +11,7 @@ publish.workspace = true
 [dependencies]
 fandhe-auth-secret = { path = "../secret" }
 psl = { version = "2.1.278", default-features = false }
-# AMTH-17・DPOL-47: 定数時間の比較は自作せず subtle に任せる（利用者が 2026-12-17 に承認。feature は使わない）。
+# AMTH-17・DPOL-47: 定数時間の比較は自作せず subtle に任せる（spec の D-2026-12-17-1。feature は使わない）。
 subtle = { version = "2.6.1", default-features = false }
 
 [dev-dependencies]
