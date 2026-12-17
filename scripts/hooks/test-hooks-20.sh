@@ -148,6 +148,13 @@ pub fn blkok() {}
  * doc
  */
 pub fn blkmulti() {}
+#[deprecated(since = "1.2.0", note = "n")]
+pub fn trailok() {} /* trailing */
+pub fn trailnone() {}
+#[deprecated(since = "1.3.0", note = "n")]
+pub fn trailstart() {} /* multi
+line */
+pub fn trailnone2() {}
 EOT
 sp_out="$(dep_scan_static "${dp_dir}/sp.rs")"
 dp_eq "scan_static spaced attrs" "2" "$(printf '%s\n' "${sp_out}" | grep -c '^V' || true)"
@@ -155,6 +162,10 @@ dp_eq "attr_at spaced bare" "bad" "$(dep_attr_at "${dp_dir}/sp.rs" "$(grep -n 'f
 dp_eq "attr_at newline bare" "bad" "$(dep_attr_at "${dp_dir}/sp.rs" "$(grep -n 'fn nlbare' "${dp_dir}/sp.rs" | cut -d: -f1)")"
 dp_eq "attr_at block comment gap" "ok:1.0.0" "$(dep_attr_at "${dp_dir}/sp.rs" "$(grep -n 'fn blkok' "${dp_dir}/sp.rs" | cut -d: -f1)")"
 dp_eq "attr_at multi-line block comment gap" "ok:1.1.0" "$(dep_attr_at "${dp_dir}/sp.rs" "$(grep -n 'fn blkmulti' "${dp_dir}/sp.rs" | cut -d: -f1)")"
+# 末尾ブロックコメント付きの宣言の属性を、直後の属性の無い項目へ継がせない。
+dp_eq "attr_at trailing comment decl keeps own attr" "ok:1.2.0" "$(dep_attr_at "${dp_dir}/sp.rs" "$(grep -n 'fn trailok' "${dp_dir}/sp.rs" | cut -d: -f1)")"
+dp_eq "attr_at no inherit after trailing comment decl" "none" "$(dep_attr_at "${dp_dir}/sp.rs" "$(grep -n 'fn trailnone()' "${dp_dir}/sp.rs" | cut -d: -f1)")"
+dp_eq "attr_at no inherit after multi-line trailing comment decl" "none" "$(dep_attr_at "${dp_dir}/sp.rs" "$(grep -n 'fn trailnone2' "${dp_dir}/sp.rs" | cut -d: -f1)")"
 
 # 複数行のブロックコメント（入れ子を含む）の中の #[deprecated] は違反にしない。コメントの後の本物の属性は読む。エスケープ入りの since・note は復号して判定する。
 cat >"${dp_dir}/cm.rs" <<'EOT'

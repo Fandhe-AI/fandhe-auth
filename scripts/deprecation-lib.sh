@@ -205,10 +205,18 @@ dep_attr_at() {
       open = 0; blk = 0
       for (k = target - 1; k >= 1; k--) {
         t = L[k]; sub(/^[ \t]+/, "", t)
-        if (blk) { if (t ~ /\/\*/) blk = 0; continue }
+        if (blk) {
+          if (t !~ /\/\*/) continue
+          blk = 0; sub(/\/\*.*$/, "", t); sub(/[ \t]+$/, "", t)
+          if (t == "") continue
+        }
         if (t == "" && open == 0) continue
-        # ブロックコメントは項目の境界にせず、丸ごと読み飛ばす。
-        if (open == 0 && t ~ /\*\/[ \t]*$/) { if (t !~ /\/\*/) blk = 1; continue }
+        # ブロックコメントは境界にせず、コメント部分だけを除く。同じ行に宣言・属性が残れば通常どおり読む。
+        if (open == 0 && t ~ /\*\/[ \t]*$/) {
+          if (t !~ /\/\*/) { blk = 1; continue }
+          sub(/\/\*.*\*\/[ \t]*$/, "", t); sub(/[ \t]+$/, "", t)
+          if (t == "") continue
+        }
         if (open > 0 || t ~ /^(#[ \t]*\[|#[ \t]*$|#!\[|\/\/)/ || (t ~ /^\[/ && k > 1) || (t ~ /\]$/ && dep_bal(t) > 0)) {
           if (t !~ /^\/\//) { text = t "\n" text; open += dep_bal(t) }
           if (open < 0) open = 0
