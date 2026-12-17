@@ -11,7 +11,7 @@ use super::{ApiKeyFormatError, ApiKeyPrefix, checked_hash};
 use crate::db_contract::StoreError;
 use crate::dpop::thumbprint::Sha256Port;
 
-/// 照合の失敗。値・長さ・位置・ハッシュを持たない。外へ 1 種類へ畳むのは呼び出し側（`THRT-25`）。
+/// 照合の失敗。値・長さ・位置・ハッシュを持たない。外向きは `fold` で `ApiKeyRejected` に畳む（`THRT-25`・`AMTH-18`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ApiKeyVerifyError {
     /// 形・チェックサムの誤り。引き当てはしていない（`AMTH-18`）。

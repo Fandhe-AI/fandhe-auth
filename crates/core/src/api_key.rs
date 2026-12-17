@@ -52,7 +52,7 @@ impl ApiKeyPrefix {
     }
 }
 
-/// 解析の失敗。入力の値・長さ・位置を持たない。外へ返すときに 1 種類へ畳むのは呼び出し側（`THRT-25`・`AMTH-18`）。
+/// 解析の失敗。入力の値・長さ・位置を持たない。外向きへは `ApiKeyVerifyError::fold` で 1 種類に畳む（`THRT-25`・`AMTH-18`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ApiKeyFormatError {
     /// 接頭辞・長さ・文字集合・区切り・正準でない符号化。
@@ -164,7 +164,7 @@ fn check(raw: &str, prefix: &ApiKeyPrefix, sha: &dyn Sha256Port) -> Result<(), A
 
 /// チェックサムを確かめた値だけを引き当てへ渡す。検査が `Err` なら `lookup` を呼ばない（`AMTH-18`・fail-closed）。
 ///
-/// 照合（`verify_api_key`）は同じ `checked_hash` を通す。引き当てへ渡すのは保存用のハッシュだけで、平文は渡さない（`AMTH-17`）。誤りは crate 内で 2 種のまま返し、外へ畳むのは呼び出し側（`THRT-25`）。
+/// 照合（`verify_api_key`）は同じ `checked_hash` を通す。引き当てへ渡すのは保存用のハッシュだけで、平文は渡さない（`AMTH-17`）。誤りは crate 内で分類のまま返し、外向きは `fold` で畳む（`THRT-25`）。
 ///
 /// # Errors
 ///
@@ -334,6 +334,9 @@ mod hash_tests;
 mod issue_tests;
 #[cfg(test)]
 mod memory_store;
+mod reject;
+#[cfg(test)]
+mod reject_tests;
 mod store;
 #[cfg(test)]
 mod store_contract_tests;
