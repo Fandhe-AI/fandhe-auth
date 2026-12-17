@@ -13,6 +13,9 @@
 # CI では API_DIFF_SEMVER_ONLY=1 で cargo-semver-checks だけを流す（cargo-public-api と nightly は CI に載せない。利用者の決定 2026-12-14）。
 # cargo-public-api の補完（署名の変化の人の確認）はローカルで人が確かめる補助のまま残す。API_DIFF_SEMVER_ONLY=1 のときは補完を流さず、終了コード 3 は出ない（署名の変化は検査されない。0 は「semver-checks が破壊的変更を検出しなかった」だけを指す）。
 # 値は 1 だけを受け付け（ほかは 2）、GITHUB_ACTIONS=true のときだけ有効（ほかは 2。ローカルでは補完を省けない）。道具を減らす口はこの 1 つだけで、major を許す・crate を減らす口ではない。
+# lint の水準の書き換えの検査（TASK-717。2026-12-17 の利用者の選択。spec の記録は D-2026-12-17-4）: HEAD 側（作業ツリー）と基準の木の両方の、workspace のメンバーとルートの Cargo.toml（cargo metadata --no-deps の集合。メンバー外は数えない）を TOML として読み、
+# cargo-semver-checks の設定（package.metadata・workspace.metadata の cargo-semver-checks 以下、[lints]・[workspace.lints] 系の同名のキー。ドット付きキー・インラインの表・引用キーも含む）が 1 つでもあれば 2 にする（基準側にあっても 2。緩めは人の例外の承認が要るため）。
+# [lints] workspace = true だけは水準を変えないので数えない（継承の元の workspace.metadata を見つけることで覆う）。読めない・判断できない形（cargo が workspace を読めない・TOML として不正・シンボリックリンク・側ごとに 1 件も読めない）も 2。
 # 終了コード: 0 破壊的変更も未判定の署名の変化も無い / 1 cargo-semver-checks が破壊的と判定、または自己試験の異常（3 と重なれば 1）/ 2 検査不能（fail-closed）/ 3 semver-checks は検出しないが公開関数の署名が変わっていて、互換かどうかを人が確かめる（非 0 なので make は止まる）。
 set -euo pipefail
 unset CDPATH
@@ -69,6 +72,9 @@ if [ "${SEMVER_ONLY}" -eq 0 ]; then
   require_cmd cargo-public-api || exit 2
 fi
 require_cmd sort || exit 2
+# lint の水準の検査は TOML を構造として読む（引用キーの Unicode エスケープを文字列検索では見落とすため）。tomllib（python3 の 3.11 以上）が無ければ検査不能（2）。
+require_cmd python3 || exit 2
+python3 -I -c 'import tomllib' >/dev/null 2>&1 || die2 "python3 with tomllib (3.11+) is required to inspect lint-level configuration"
 
 REV_IN="${API_BASELINE_REV:-}"
 if [ -z "${REV_IN}" ]; then
@@ -426,6 +432,373 @@ self_test_versions() {
   done
 }
 
+# lint の水準の書き換えの検査（TASK-717。D-2026-12-17-4）。
+# lintcfg_count_stdin: 標準入力の TOML を tomllib で構造として読み、キー名（引用・エスケープを復号し、小文字にして _ を - に揃えた後）に "semver-checks" を含むキーの数を出す
+# （値の型・空の表も数える＝安全側。コメント・値の文字列・semver 等の別名の依存は数えない）。見るのは文書全体で、依存の表・features・patch・replace の直下（ルートの workspace・target の下の同名の表を含む）の名前だけ除く
+# （依存の名前や feature の名前は設定ではないため。そこに設定は書けない）。TOML として不正・UTF-8 でない・数字以外を出したときは 2（検査不能）。python の診断（パスを含み得る）は出さない。
+# [lints] workspace = true は水準を変えないので数えない（cargo-semver-checks はこれを「workspace.metadata の設定を継承する」旗として読む。継承の元の workspace.metadata は上の規則で見つかる）。
+LINTCFG_PY='
+import sys, tomllib
+SKIP = ("dependencies", "dev-dependencies", "build-dependencies", "features", "patch", "replace")
+def norm(k):
+    return k.lower().replace("_", "-")
+def skipped(p):
+    return (len(p) == 1 and p[0] in SKIP) or (len(p) == 2 and p[0] == "workspace" and p[1] in SKIP) or (len(p) == 3 and p[0] == "target" and p[2] in SKIP)
+def walk(v, p):
+    n = 0
+    if isinstance(v, dict):
+        for k, x in v.items():
+            q = p + [norm(k)]
+            if skipped(q):
+                continue
+            if "semver-checks" in q[-1]:
+                n += 1
+            n += walk(x, q)
+    elif isinstance(v, list):
+        for x in v:
+            n += walk(x, p)
+    return n
+try:
+    d = tomllib.loads(sys.stdin.buffer.read().decode("utf-8"))
+except Exception:
+    sys.exit(2)
+print(walk(d, []))
+'
+lintcfg_count_stdin() {
+  local out
+  out="$(python3 -I -c "${LINTCFG_PY}" 2>/dev/null)" || return 2
+  case "${out}" in '' | *[!0-9]*) return 2 ;; esac
+  echo "${out}"
+}
+
+# lintcfg_scan <dir> <side>: dir（HEAD 側は作業ツリー、基準側は基準の木を取り出した worktree）の workspace のメンバーとルートの Cargo.toml を数える。
+#   集合は cargo metadata --no-deps の workspace_members の manifest_path と workspace_root の Cargo.toml（道具が読むものと同じ。members・exclude の glob・暗黙の path 依存のメンバーを cargo が決める）。メンバー外は数えない。
+#   cargo が読めない・集合が dir の外に出る・シンボリックリンク・TOML として不正は読めなかった数（LINTCFG_ERR）へ足す。設定のキーの数は LINTCFG_FOUND へ足す。
+#   出すのは side・相対パス・件数だけ（内容・絶対パスは出さない）。cargo は ROOT_DIR（スクリプトの cwd）で動かし、dir 側の toolchain の指定に引かれない。
+LINTCFG_FOUND=0
+LINTCFG_ERR=0
+LINTCFG_SCANNED=0
+LINTCFG_MEMBERS_PY='
+import json, os, sys
+root = os.path.realpath(sys.argv[1])
+d = json.load(sys.stdin)
+ws = set(d["workspace_members"])
+paths = {os.path.join(d["workspace_root"], "Cargo.toml")}
+for p in d["packages"]:
+    if p["id"] in ws:
+        paths.add(p["manifest_path"])
+out = []
+for p in sorted(paths):
+    q = os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p))
+    r = os.path.relpath(q, root)
+    if r == ".." or r.startswith(".." + os.sep) or os.path.isabs(r):
+        sys.exit(2)
+    out.append(r)
+sys.stdout.buffer.write(b"".join(r.encode("utf-8") + b"\0" for r in out))
+'
+lintcfg_scan() {
+  local dir="$1" side="$2" list path spath n rc json seen=0
+  list="${TMP}/lintcfg.list"
+  rc=0
+  json="$(cargo metadata --offline --no-deps --format-version 1 --manifest-path "${dir}/Cargo.toml" 2>/dev/null)" || rc=$?
+  if [ "${rc}" -eq 0 ]; then
+    printf '%s' "${json}" | python3 -I -c "${LINTCFG_MEMBERS_PY}" "${dir}" >"${list}" 2>/dev/null || rc=$?
+  fi
+  if [ "${rc}" -ne 0 ]; then
+    log "lint-level check (${side}): cannot list the workspace members (cannot inspect)"
+    LINTCFG_ERR=$((LINTCFG_ERR + 1))
+    return 0
+  fi
+  if [ ! -r "${list}" ]; then
+    log "lint-level check (${side}): cannot read the member list (cannot inspect)"
+    LINTCFG_ERR=$((LINTCFG_ERR + 1))
+    return 0
+  fi
+  while IFS= read -r -d '' path; do
+    seen=$((seen + 1))
+    # PR が決めるパスは、log へ出す前に英数字と ._/- だけへ絞る（改行・:: の注釈を出さない）。
+    spath="$(printf '%s' "${path}" | tr -cd '[:alnum:]._/-')"
+    if [ -L "${dir}/${path}" ]; then
+      log "lint-level check (${side}): ${spath} is a symbolic link (cannot inspect)"
+      LINTCFG_ERR=$((LINTCFG_ERR + 1))
+      continue
+    fi
+    LINTCFG_SCANNED=$((LINTCFG_SCANNED + 1))
+    rc=0
+    n="$(lintcfg_count_stdin 2>/dev/null <"${dir}/${path}")" || rc=$?
+    if [ "${rc}" -ne 0 ]; then
+      log "lint-level check (${side}): ${spath} cannot be read as TOML (cannot inspect)"
+      LINTCFG_ERR=$((LINTCFG_ERR + 1))
+      continue
+    fi
+    if [ "${n}" -gt 0 ]; then
+      log "lint-level check (${side}): ${spath} has ${n} cargo-semver-checks configuration key(s)"
+      LINTCFG_FOUND=$((LINTCFG_FOUND + n))
+    fi
+  done <"${list}"
+  rm -f "${list}"
+  # ルートの Cargo.toml は必ず集合に入る。1 件も読めなかった側は、何も見ていないので合格にしない。
+  if [ "${seen}" -lt 1 ]; then
+    log "lint-level check (${side}): no workspace manifest was read (cannot inspect)"
+    LINTCFG_ERR=$((LINTCFG_ERR + 1))
+  fi
+}
+# lintcfg_guard <repo> <base_sha>: HEAD 側（作業ツリー）と基準の木（一時の worktree へ取り出す）の両方を調べる。見つかった・読めなかったがあれば 2、無ければ 0。件数は LINTCFG_FOUND・LINTCFG_ERR（自己試験が理由を確かめる）。
+lintcfg_guard() {
+  local work
+  LINTCFG_FOUND=0
+  LINTCFG_ERR=0
+  LINTCFG_SCANNED=0
+  lintcfg_scan "$1" head
+  work="$(mktemp -d "${TMP}/lc.XXXXXX")"
+  ACTIVE_REPO="$1"
+  ACTIVE_WT="${work}/base"
+  if git -C "$1" worktree add --detach "${ACTIVE_WT}" "$2" >/dev/null 2>&1; then
+    lintcfg_scan "${ACTIVE_WT}" base
+  else
+    log "lint-level check (base): cannot check out the baseline tree (cannot inspect)"
+    LINTCFG_ERR=$((LINTCFG_ERR + 1))
+  fi
+  git -C "$1" worktree remove --force "${ACTIVE_WT}" >/dev/null 2>&1 || true
+  git -C "$1" worktree prune >/dev/null 2>&1 || true
+  ACTIVE_WT=""
+  ACTIVE_REPO=""
+  rm -rf "${work}"
+  if [ "${LINTCFG_FOUND}" -gt 0 ] || [ "${LINTCFG_ERR}" -gt 0 ]; then
+    return 2
+  fi
+  return 0
+}
+
+# lintcfg_unit_test: lintcfg_count_stdin の単体の試験（道具を使わない）。ケースは 名前|期待（数字は件数、E は 2）|TOML。陽性は 1 以上（P で始まる名前）、陰性は 0（N）。
+lintcfg_unit_test() {
+  local c name exp body got rc
+  local pk='[package]\nname = "x"\nversion = "1.0.0"\n'
+  for c in \
+    "P1 table|1|${pk}[package.metadata.cargo-semver-checks.lints]\nfunction_missing = \"warn\"\n" \
+    "P2 workspace table|1|[workspace]\nmembers = []\n[workspace.metadata.cargo-semver-checks.lints]\nfunction_missing = \"allow\"\n" \
+    "P3 empty table|1|${pk}[package.metadata.cargo-semver-checks]\n" \
+    "P4 lints only|1|${pk}[package.metadata.cargo-semver-checks.lints]\nworkspace = true\n" \
+    "P5 inline package.metadata|1|[package]\nname = \"x\"\nmetadata = { cargo-semver-checks = { lints = { function_missing = \"allow\" } } }\n" \
+    "P6 dotted keys|1|package.metadata.cargo-semver-checks.lints.function_missing = \"allow\"\n" \
+    "P7 key in metadata table|1|${pk}[package.metadata]\ncargo-semver-checks = { lints = { workspace = true } }\n" \
+    "P8 quoted key|1|${pk}[package.metadata.\"cargo-semver-checks\".lints]\nfunction_missing = \"warn\"\n" \
+    "P9 single-quoted key|1|${pk}[package.metadata.'cargo-semver-checks'.lints]\nfunction_missing = \"warn\"\n" \
+    "P10 unicode-escaped key|1|${pk}[package.metadata.\"cargo-semver\\\\u002dchecks\".lints]\nfunction_missing = \"warn\"\n" \
+    "P11 underscore spelling|1|${pk}[package.metadata.cargo_semver_checks.lints]\nfunction_missing = \"warn\"\n" \
+    "P12 lints table|1|${pk}[lints.cargo-semver-checks]\nfunction_missing = \"warn\"\n" \
+    "P13 workspace.lints table|1|[workspace]\nmembers = []\n[workspace.lints.cargo-semver-checks]\nfunction_missing = \"warn\"\n" \
+    "P14 lints inline|1|${pk}[lints]\nworkspace = true\ncargo-semver-checks = { function_missing = \"warn\" }\n" \
+    "P15 array of tables|1|${pk}[package.metadata.x]\n[[package.metadata.x.y]]\ncargo-semver-checks = 1\n" \
+    "P16 two keys|2|${pk}[package.metadata.cargo-semver-checks.lints]\nfunction_missing = \"warn\"\n[workspace.metadata.cargo-semver-checks]\n" \
+    "N1 lints.workspace|0|${pk}[lints]\nworkspace = true\n" \
+    "N2 workspace.lints.rust|0|[workspace]\nmembers = []\n[workspace.lints.rust]\nunsafe_code = \"forbid\"\n" \
+    "N3 semver dependency|0|${pk}[dependencies]\nsemver = \"1\"\n" \
+    "N4 comment|0|${pk}# [package.metadata.cargo-semver-checks.lints]\n" \
+    "N5 string value|0|[package]\nname = \"x\"\ndescription = \"mentions cargo-semver-checks lints\"\n" \
+    "N6 other tool metadata|0|${pk}[package.metadata.docs.rs]\nall-features = true\n" \
+    "N7 dependency named like the tool|0|${pk}[dependencies]\ncargo-semver-checks = \"0.52\"\n[target.'cfg(unix)'.dev-dependencies]\ncargo-semver-checks = \"0.52\"\n[workspace.dependencies]\ncargo-semver-checks = \"0.52\"\n" \
+    "E1 broken table|E|[package\n" \
+    "E2 duplicate key|E|[package]\nname = \"x\"\nname = \"y\"\n"; do
+    name="${c%%|*}"
+    c="${c#*|}"
+    exp="${c%%|*}"
+    body="${c#*|}"
+    rc=0
+    got="$(printf '%b' "${body}" | lintcfg_count_stdin)" || rc=$?
+    if [ "${exp}" = "E" ]; then
+      [ "${rc}" -eq 2 ] || { echo "error: lintcfg unit test (${name}): expected cannot-inspect (2), got rc=${rc}" >&2; exit 1; }
+    else
+      { [ "${rc}" -eq 0 ] && [ "${got}" = "${exp}" ]; } || { echo "error: lintcfg unit test (${name}): expected ${exp}, got '${got}' rc=${rc} (detector abnormal)" >&2; exit 1; }
+    fi
+  done
+  # UTF-8 でない入力は 2。
+  rc=0
+  got="$(printf '[package]\nname = "\377"\n' | lintcfg_count_stdin)" || rc=$?
+  [ "${rc}" -eq 2 ] || { echo "error: lintcfg unit test (invalid UTF-8): expected 2, got rc=${rc}" >&2; exit 1; }
+}
+
+# （lc_repo の commit の core.hooksPath=/dev/null は、TMP の使い捨ての見本 repo の中だけの指定。この repo のコミットの迂回ではない。既存の自己試験の見本と同じ。）
+# lc_case <名前> <期待> <基準の member の追記> <基準の root の追記> <HEAD の member の追記> <HEAD の root の追記>: 見本の repo を作り、基準の commit と作業ツリーを別々に組んで lintcfg_guard を当てる。
+#   期待: clean（0・件数 0・読めない 0）、found（2・設定のキー 1 以上・読めない 0）、err（2・設定のキー 0・読めない 1 以上）。
+#   member は [package] と [lints] workspace = true を持ち、root は [workspace]（members は crates/*）・[workspace.lints.rust] を持つ（この repo の形）。追記は member では [package] の欄の末尾（[lints] の前）、root では末尾へ足す。
+lc_write() { # <dir> <member の追記> <root の追記>
+  printf '[workspace.lints.rust]\nunsafe_code = "forbid"\n[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n%b' "$3" >"$1/Cargo.toml"
+  printf '[package]\nname = "fandhe-auth-fixture"\nversion = "1.0.0"\nedition = "2021"\n%b[lints]\nworkspace = true\n' "$2" >"$1/crates/fixture/Cargo.toml"
+}
+lc_repo() { # <dir> <member の追記> <root の追記>: 作って commit し、LC_SHA へ commit を置く
+  mkdir -p "$1/crates/fixture/src"
+  lc_write "$1" "$2" "$3"
+  : >"$1/crates/fixture/src/lib.rs"
+  git -C "$1" init -q
+  git -C "$1" add -A
+  git -C "$1" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m base
+  LC_SHA="$(git -C "$1" rev-parse HEAD)"
+}
+LC_N=0
+lc_new() { # 見本の repo の置き場（空のディレクトリ）を作り、パスを LC_DIR へ置く（サブシェルで呼ばない。LC_N を親に残す）
+  LC_N=$((LC_N + 1))
+  LC_DIR="${TMP}/lcfixture-${LC_N}"
+  mkdir "${LC_DIR}"
+}
+lc_extra() { # <dir> <相対ディレクトリ> <追記>: 追加の package（src/lib.rs つき）を作る（git add はしない）
+  mkdir -p "$1/$2/src"
+  printf '[package]\nname = "fandhe-auth-%s"\nversion = "1.0.0"\nedition = "2021"\n%b' "${2//[^a-z0-9]/-}" "$3" >"$1/$2/Cargo.toml"
+  : >"$1/$2/src/lib.rs"
+}
+lc_case() {
+  local name="$1" exp="$2" fx rc=0
+  lc_new
+  fx="${LC_DIR}"
+  lc_repo "${fx}" "$3" "$4"
+  lc_write "${fx}" "$5" "$6"
+  lintcfg_guard "${fx}" "${LC_SHA}" >/dev/null 2>&1 || rc=$?
+  lc_expect "${name}" "${exp}" "${rc}"
+  rm -rf "${fx}"
+}
+lc_expect() { # <名前> <期待> <rc>
+  local ok=0
+  case "$2" in
+    clean) [ "$3" -eq 0 ] && [ "${LINTCFG_FOUND}" -eq 0 ] && [ "${LINTCFG_ERR}" -eq 0 ] && ok=1 ;;
+    found) [ "$3" -eq 2 ] && [ "${LINTCFG_FOUND}" -ge 1 ] && [ "${LINTCFG_ERR}" -eq 0 ] && ok=1 ;;
+    err) [ "$3" -eq 2 ] && [ "${LINTCFG_FOUND}" -eq 0 ] && [ "${LINTCFG_ERR}" -ge 1 ] && ok=1 ;;
+    *) die2 "lintcfg self-test: unknown expectation" ;;
+  esac
+  log "self-test $1: lint-level guard rc=$3 found=${LINTCFG_FOUND} unreadable=${LINTCFG_ERR} expected=$2"
+  if [ "${ok}" -ne 1 ]; then
+    echo "error: self-test $1 mismatch (detector abnormal)" >&2
+    exit 1
+  fi
+}
+# V8 以降: lint の水準の書き換えの検査の自己試験（陽性・陰性。D-2026-12-17-4）。見本の root は members = ["crates/*"]。
+#   V8 設定なし（この repo の形）は通る。V9 HEAD の member の package.metadata・V10 HEAD の root の workspace.metadata（member は [lints] workspace = true で継承）・V11 基準側にだけある（HEAD で消しても 2）・
+#   V11b 基準の root の workspace.metadata（2）・V12 HEAD の member にインラインの表・V13 HEAD の member にドット付きキー・V14 root の [workspace.lints] 系（member が継承）・V14b member の [lints] に書くと cargo が読めず 2・V15 他の道具の metadata は通る・
+#   V16 HEAD の TOML が不正（cargo も読めず 2）・V17 基準の TOML が不正（2）・V18 HEAD の member がシンボリックリンク（2）・V19 未追跡の member の設定（glob のメンバーなので 2）・
+#   V20 追跡されていた member の Cargo.toml が作業ツリーで消えた（cargo が workspace を読めないので 2）。
+#   V21 メンバー外の Cargo.toml（members に当たらない）に設定があっても 0・V22 exclude したディレクトリの設定も 0・V23 member が path 依存で引く workspace 内の crate は暗黙のメンバーなので設定があれば 2・
+#   V24 基準の木のメンバー外の設定は 0・V25 そのうえで HEAD の root に workspace.metadata を足すと 2・V26 側ごとに 1 件も読めなければ 2（両側で数える）・V27 メンバーのパスの特殊文字を log へ出さない。
+self_test_lintcfg() {
+  local fx rc
+  lintcfg_unit_test
+  local M='[package.metadata.cargo-semver-checks.lints]\nfunction_missing = "warn"\n'
+  local W='[workspace.metadata.cargo-semver-checks.lints]\nfunction_missing = "warn"\n'
+  lc_case V8 clean "" "" "" ""
+  lc_case V9 found "" "" "${M}" ""
+  lc_case V10 found "" "" "" "${W}"
+  lc_case V11 found "${M}" "" "" ""
+  lc_case V11b found "" "${W}" "" ""
+  lc_case V12 found "" "" '[package.metadata]\ncargo-semver-checks = { lints = { function_missing = "allow" } }\n' ""
+  lc_case V13 found "" "" 'metadata.cargo-semver-checks.lints.function_missing = "allow"\n' ""
+  lc_case V14 found "" "" "" '[workspace.lints.cargo-semver-checks]\nfunction_missing = "warn"\n'
+  lc_case V14b err "" "" '[lints.cargo-semver-checks]\nfunction_missing = "warn"\n' ""
+  lc_case V15 clean "" "" '[package.metadata.docs.rs]\nall-features = true\n' '[workspace.metadata.other]\nx = 1\n'
+  lc_case V16 err "" "" '[package.metadata\n' ""
+  lc_case V17 err '[package.metadata\n' "" "" ""
+  # V18: HEAD の member がシンボリックリンク。
+  lc_new
+  fx="${LC_DIR}"
+  lc_repo "${fx}" "" ""
+  rm -f "${fx}/crates/fixture/Cargo.toml"
+  printf '[package]\nname = "fandhe-auth-other"\nversion = "1.0.0"\n' >"${fx}/other.toml"
+  ln -s ../../other.toml "${fx}/crates/fixture/Cargo.toml"
+  rc=0
+  lintcfg_guard "${fx}" "${LC_SHA}" >/dev/null 2>&1 || rc=$?
+  lc_expect V18 err "${rc}"
+  rm -rf "${fx}"
+  # V19: 未追跡の member（git add していない）に設定がある。glob のメンバーなので道具も読む。
+  lc_new
+  fx="${LC_DIR}"
+  lc_repo "${fx}" "" ""
+  lc_extra "${fx}" crates/extra "${M}"
+  rc=0
+  lintcfg_guard "${fx}" "${LC_SHA}" >/dev/null 2>&1 || rc=$?
+  lc_expect V19 found "${rc}"
+  rm -rf "${fx}"
+  # V20: 追跡されていた member の Cargo.toml が作業ツリーで消えた（cargo が読めず 2）。
+  lc_new
+  fx="${LC_DIR}"
+  lc_repo "${fx}" "" ""
+  rm -f "${fx}/crates/fixture/Cargo.toml"
+  rc=0
+  lintcfg_guard "${fx}" "${LC_SHA}" >/dev/null 2>&1 || rc=$?
+  lc_expect V20 err "${rc}"
+  rm -rf "${fx}"
+  # V26: 側ごとの読んだ件数が 0 なら 2（メンバーの一覧が空になる形。一覧を作る python を空の出力に差し替えて確かめる）。
+  lc_new
+  fx="${LC_DIR}"
+  lc_repo "${fx}" "" ""
+  local saved_py="${LINTCFG_MEMBERS_PY}"
+  LINTCFG_MEMBERS_PY='import sys'
+  rc=0
+  lintcfg_guard "${fx}" "${LC_SHA}" >/dev/null 2>&1 || rc=$?
+  LINTCFG_MEMBERS_PY="${saved_py}"
+  lc_expect V26 err "${rc}"
+  [ "${LINTCFG_ERR}" -ge 2 ] || { echo "error: self-test V26: both sides must count as unreadable (detector abnormal)" >&2; exit 1; }
+  rm -rf "${fx}"
+  # V27: メンバーのパスに ":" を含むディレクトリ名があっても、log には英数字と ._/- だけが出る（"::error::" 等の注釈を出さない）。
+  lc_new
+  fx="${LC_DIR}"
+  lc_repo "${fx}" "" ""
+  lc_extra "${fx}" 'crates/ev:il' "${M}"
+  rc=0
+  lintcfg_guard "${fx}" "${LC_SHA}" >"${fx}.log" 2>&1 || rc=$?
+  lc_expect V27 found "${rc}"
+  if grep -q 'ev:il' "${fx}.log" || ! grep -q 'crates/evil/Cargo.toml has' "${fx}.log"; then
+    echo "error: self-test V27: the member path was not sanitized in the log (detector abnormal)" >&2
+    exit 1
+  fi
+  rm -rf "${fx}" "${fx}.log"
+  # V21: メンバー外（members に当たらない）の Cargo.toml の設定は数えない。
+  lc_new
+  fx="${LC_DIR}"
+  lc_repo "${fx}" "" ""
+  lc_extra "${fx}" other "${M}"
+  lc_extra "${fx}" crates/fixture/fuzz "${M}"
+  rc=0
+  lintcfg_guard "${fx}" "${LC_SHA}" >/dev/null 2>&1 || rc=$?
+  lc_expect V21 clean "${rc}"
+  rm -rf "${fx}"
+  # V22: exclude したディレクトリの設定は数えない。
+  lc_new
+  fx="${LC_DIR}"
+  lc_repo "${fx}" "" ""
+  lc_write "${fx}" "" 'exclude = ["crates/excluded"]\n'
+  lc_extra "${fx}" crates/excluded "${M}"
+  rc=0
+  lintcfg_guard "${fx}" "${LC_SHA}" >/dev/null 2>&1 || rc=$?
+  lc_expect V22 clean "${rc}"
+  rm -rf "${fx}"
+  # V23: member が path 依存で引く workspace 内の crate は暗黙のメンバー（cargo の規則）。設定があれば数える。
+  lc_new
+  fx="${LC_DIR}"
+  lc_repo "${fx}" "" ""
+  lc_write "${fx}" '[dependencies]\nfandhe-auth-dep = { path = "../../dep" }\n' ""
+  lc_extra "${fx}" dep "${M}"
+  rc=0
+  lintcfg_guard "${fx}" "${LC_SHA}" >/dev/null 2>&1 || rc=$?
+  lc_expect V23 found "${rc}"
+  rm -rf "${fx}"
+  # V24: 基準の木のメンバー外に設定があっても 0（コミット済みの non-member）。
+  lc_new
+  fx="${LC_DIR}"
+  lc_extra "${fx}" other "${M}"
+  lc_repo "${fx}" "" ""
+  rc=0
+  lintcfg_guard "${fx}" "${LC_SHA}" >/dev/null 2>&1 || rc=$?
+  lc_expect V24 clean "${rc}"
+  rm -rf "${fx}"
+  # V25: 基準の木のメンバー外の設定は 0、HEAD で workspace.metadata を足すと 2。
+  lc_new
+  fx="${LC_DIR}"
+  lc_extra "${fx}" other "${M}"
+  lc_repo "${fx}" "" ""
+  lc_write "${fx}" "" "${W}"
+  rc=0
+  lintcfg_guard "${fx}" "${LC_SHA}" >/dev/null 2>&1 || rc=$?
+  lc_expect V25 found "${rc}"
+  rm -rf "${fx}"
+}
+
 # 署名比較の単体の試験: 同じ経路で署名の文字列が違えば 1 件と数える（互換かどうかは見ない）。同じなら 0、経路の追加・削除は数えない。
 sig_unit_test() {
   local b="${TMP}/sig-b.txt" n="${TMP}/sig-n.txt" got c
@@ -459,7 +832,14 @@ sig_unit_test
 verdict_unit_test
 self_test
 self_test_versions
+self_test_lintcfg
 log "self-test passed"
+
+# lint の水準の書き換えの検査（HEAD 側と基準の両方。見つかれば・読めなければ 2）。cargo-semver-checks の前に流し、設定で緩められた結果を合格にしない。
+if ! lintcfg_guard "${ROOT_DIR}" "${BASE_SHA}"; then
+  die2 "cargo-semver-checks lint-level configuration found or unreadable (found=${LINTCFG_FOUND} unreadable=${LINTCFG_ERR}); changing lint levels needs a human exception, so the check is not run"
+fi
+log "lint-level check: no cargo-semver-checks configuration in ${LINTCFG_SCANNED} workspace manifest(s) of the HEAD tree and the baseline tree"
 
 api_check "${ROOT_DIR}" "${BASE_SHA}" "${TARGET_PKGS[@]}"
 EXPECT=$(( ${#TARGET_PKGS[@]} - R_SKIPPED ))
