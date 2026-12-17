@@ -223,6 +223,8 @@ fn flow() -> Flow {
     let truncated = ok.plain[..ok.plain.len() - 3].to_owned();
     all_needles.extend(byte_needles(&bad_sum, None));
     all_needles.extend(byte_needles(&truncated, None));
+    // 形が全く違う提示値（byte_needles の Err 経路）。
+    all_needles.extend(byte_needles("not-a-key", None));
 
     // 照合。
     let sink = FakeAuthEventSink::always(Injected::Accept);
@@ -313,6 +315,13 @@ fn positive_control_each_mutant_is_detected() {
         hay.push(n.bytes.clone());
         let found = detect(&hay, &set);
         assert!(found.contains(&n.kind), "{:?}", n.kind);
+        // 前後にバイト列のある断片でも検知される。
+        let mut hay = f.surface.clone();
+        let mut frag = b"xx".to_vec();
+        frag.extend_from_slice(&n.bytes);
+        frag.extend_from_slice(b"yy");
+        hay.push(frag);
+        assert!(detect(&hay, &set).contains(&n.kind), "{:?}", n.kind);
         mutants += 1;
     }
     assert_eq!(mutants, 13);
