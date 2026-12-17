@@ -1,6 +1,6 @@
 //! 自社 API Key／PAT の値の形式（`AMTH-15`）。`<接頭辞>_<乱数部>_<チェックサム>` の生成と解析だけを持つ。
 //!
-//! 平文を返す経路は発行の戻り値 `IssuedApiKey` の 1 回だけ（`AMTH-16`）。保存・照合は持たない（`TODO(TASK-766)`: 保存の形は 4/10 で結線する）。
+//! 平文を返す経路は発行の戻り値 `IssuedApiKey` の 1 回だけ（`AMTH-16`）。保存の形は `ApiKeyHash`（鍵なしの SHA-256。`AMTH-17`・`SECR-34`）で、照合は持たない（7/10）。
 //! 乱数は `Rng`、SHA-256 は口で受け、暗号を自作しない（`DPOL-47`・`LIB-21`）。
 //! 乱数部は 128 ビットの固定で、下げる設定も長くする口も置かない（`D-2026-12-08-4`・`D-2026-12-09-2`）。
 //! 名前・置き場・区切り・チェックサムの長さは仮称で人の確認待ち（`crate-amth` の予定だが `LIB-15` の判定まで core の crate 内）。
@@ -79,6 +79,27 @@ impl fmt::Debug for ApiKeyValue {
     }
 }
 
+/// 保存・引き当ての鍵に使う、値の全体の鍵なしの SHA-256（`AMTH-17`・`SECR-34`）。
+///
+/// 作れるのは `ApiKeyValue` からだけ。入力は値の全体で、チェックサムの入力（`<接頭辞>_<乱数部>`）と分ける
+/// （保存するハッシュの先頭がキーの文字列のチェックサムと重ならないようにする）。salt・鍵は足さない。
+/// `Clone`・`PartialEq`・`Display` を持たず、`Debug` は固定の文字列。照合は 7/10 の 1 経路に寄せる。
+pub(crate) struct ApiKeyHash([u8; 32]);
+
+impl ApiKeyHash {
+    /// 保存の鍵に使うバイト列。
+    pub(crate) fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+// SECR-11: ハッシュも出さない固定の文字列。
+impl fmt::Debug for ApiKeyHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ApiKeyHash(..)")
+    }
+}
+
 /// 先頭 `CHECKSUM_BYTES` バイトの base64url。誤入力・形の誤りを引き当ての前に除くためのもので、秘密を守る仕組みではない。
 fn checksum(body: &str, sha: &dyn Sha256Port) -> String {
     let d = sha.digest(body.as_bytes());
@@ -138,8 +159,7 @@ fn check(raw: &str, prefix: &ApiKeyPrefix, sha: &dyn Sha256Port) -> Result<(), A
 
 /// チェックサムを確かめた値だけを引き当てへ渡す。検査が `Err` なら `lookup` を呼ばない（`AMTH-18`・fail-closed）。
 ///
-/// 7/10 の照合はこの関門を通す。引き当ての鍵（4/10 のハッシュ）は `ApiKeyValue` からしか導けない形にする
-/// （`TODO(TASK-766)`: 4/10 で結線）。誤りは crate 内で 2 種のまま返し、外へ畳むのは呼び出し側（`THRT-25`）。
+/// 7/10 の照合はこの関門を通す。引き当てへ渡すのは保存用のハッシュだけで、平文は渡さない（`AMTH-17`）。誤りは crate 内で 2 種のまま返し、外へ畳むのは呼び出し側（`THRT-25`）。
 ///
 /// # Errors
 ///
@@ -148,10 +168,10 @@ pub(crate) fn check_before_lookup<T>(
     raw: &str,
     prefix: &ApiKeyPrefix,
     sha: &dyn Sha256Port,
-    lookup: impl FnOnce(&ApiKeyValue) -> T,
+    lookup: impl FnOnce(&ApiKeyHash) -> T,
 ) -> Result<T, ApiKeyFormatError> {
     let v = ApiKeyValue::parse(raw, prefix, sha)?;
-    Ok(lookup(&v))
+    Ok(lookup(&v.storage_hash(sha)))
 }
 
 /// スキャナが拾った候補のチェックサムを、保存を使わずに確かめる（`AMTH-21`）。値の複製は持たず、真偽だけを返す（`SECR-22`・`SECR-23`）。
@@ -176,9 +196,10 @@ pub(crate) fn scan_pattern(prefix: &ApiKeyPrefix) -> String {
 ///
 /// 再取得の口（`expose`・`Clone`・`Display`・`Serialize`・`parse` からの変換）を持たない（`SECR-11`・`SECR-17`）。
 /// 取り出した `SecretString` をログ・誤り・記録に渡さないのは受け取った側の責務（`SECR-16`）。
-/// `TODO(TASK-766)`: 4/10 で、保存のハッシュを取り出しの前に `&self` から導く口を足す。
+/// 保存用のハッシュは発行時に導いて持ち、取り出しの前後で同じものが得られる（`AMTH-17`）。
 pub(crate) struct IssuedApiKey {
     value: Option<ApiKeyValue>,
+    hash: ApiKeyHash,
 }
 
 // SECR-23: 取り出しの前後で同じ固定の文字列（状態も長さも出さない）。
@@ -193,6 +214,11 @@ impl IssuedApiKey {
     pub(crate) fn take_plaintext(&mut self) -> Option<SecretString> {
         self.value.take().map(|v| v.value)
     }
+
+    /// 保存してよい唯一の形。
+    pub(crate) fn hash(&self) -> &ApiKeyHash {
+        &self.hash
+    }
 }
 
 /// 新しい値を発行する。`Rng` の失敗はそのまま返し、値を作らない（`HOST-2`）。
@@ -205,12 +231,20 @@ pub(crate) fn issue(
     rng: &dyn Rng,
     sha: &dyn Sha256Port,
 ) -> Result<IssuedApiKey, RngError> {
+    let value = ApiKeyValue::generate(prefix, rng, sha)?;
+    let hash = value.storage_hash(sha);
     Ok(IssuedApiKey {
-        value: Some(ApiKeyValue::generate(prefix, rng, sha)?),
+        value: Some(value),
+        hash,
     })
 }
 
 impl ApiKeyValue {
+    /// 値の全体を 1 回だけ SHA-256 にかける。`expose` はこの直前だけ（`SECR-16`）。
+    fn storage_hash(&self, sha: &dyn Sha256Port) -> ApiKeyHash {
+        ApiKeyHash(sha.digest(self.value.expose().as_bytes()))
+    }
+
     /// 新しい値を作る。`Rng` が失敗したら誤りをそのまま返し、部分的な値や 0 埋めの値で続けない（`HOST-2`）。
     /// module の外へは出さず、発行は `issue` だけが通す（`AMTH-16`）。
     ///
@@ -275,5 +309,7 @@ macro_rules! assert_not_impl {
 
 #[cfg(test)]
 mod format_tests;
+#[cfg(test)]
+mod hash_tests;
 #[cfg(test)]
 mod issue_tests;
