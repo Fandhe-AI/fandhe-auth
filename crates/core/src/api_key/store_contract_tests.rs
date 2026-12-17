@@ -5,7 +5,7 @@
 //! 変異は試験の中だけに置き、feature・環境変数では有効にしない（DPOL-31）。回数は PoC の値で要件の値ではない。
 //! 限界: プロセス内の同時実行だけを見る。別インスタンス・別プロセスの可視性と〔実機〕の確認は含まない（ACPT-7）。
 //! 拒否の種類（失効は `AlreadyConsumed`・使用の記録は `Expired`）と一覧に失効済みを出さないことは仮置きの固定で、人の確認待ち。
-//! 平文の走査は 4 形（全体・乱数部・base64url・16 進）。7 形への拡張は 9/10。
+//! 平文の走査は 7 形（`plaintext_scan`）。
 
 use std::future::Future;
 use std::pin::pin;
@@ -16,10 +16,10 @@ use fandhe_auth_secret::SecretString;
 
 use super::format_tests::Recording;
 use super::memory_store::{Flaw, MemoryApiKeyStore};
+use super::plaintext_scan::{self as scan, Form};
 use super::store::*;
 use super::{ApiKeyPrefix, IssuedApiKey, issue};
 use crate::db_contract::{ChangeKind, PrincipalId, Recorded, Rejection, StoreError};
-use crate::dpop::base64url;
 use crate::ports::fixed::FixedRng;
 
 /// 同時に失効する件数・繰り返し・他の本人の試行の回数（PoC の値）。
@@ -414,11 +414,7 @@ fn check_concurrent_revoke<S: ApiKeyStore + AtRest>(
 }
 
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle)
-}
-
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    scan::contains(hay, needle)
 }
 
 /// 保存の全体のダンプに平文が無いこと（AMTH-17）。`leak_into_name` は呼び出し側が名前の欄へ平文を入れる変異。
@@ -456,18 +452,9 @@ fn check_at_rest<S: ApiKeyStore + AtRest>(
         Violation::ScanBlind,
     )?;
     for p in &plains {
-        let whole = p.expose();
-        let random = whole.split('_').nth(1).unwrap_or_default();
-        let forms = [
-            whole.as_bytes().to_vec(),
-            random.as_bytes().to_vec(),
-            base64url::encode(whole.as_bytes()).into_bytes(),
-            hex(whole.as_bytes()).into_bytes(),
-        ];
-        let found = forms
-            .iter()
-            .any(|f| dump.iter().any(|d| contains(d, f.as_slice())));
-        ensure(!found, Violation::PlaintextAtRest)?;
+        let needles = scan::needles(p).map_err(|_| Violation::ScanBlind)?;
+        let found = scan::scan(scan::Surface::StoreDump, &dump, &needles);
+        ensure(found.is_empty(), Violation::PlaintextAtRest)?;
     }
     Ok("AUDB-77/at-rest-scan")
 }
@@ -490,13 +477,19 @@ fn run_contract<S: ApiKeyStore + AtRest>(
 /// 平文を別の列に持つ変異（`AM-m4`）。`tap_plaintext` で受けた値を生のバイト列でダンプに出す。
 struct PlaintextColumn {
     inner: MemoryApiKeyStore,
+    form: Form,
     column: Mutex<Vec<SecretString>>,
 }
 
 impl PlaintextColumn {
     fn new() -> Self {
+        Self::with_form(Form::Raw)
+    }
+    /// 平文を `form` の形で持つ変異。
+    fn with_form(form: Form) -> Self {
         Self {
             inner: MemoryApiKeyStore::new(),
+            form,
             column: Mutex::new(Vec::new()),
         }
     }
@@ -513,10 +506,12 @@ impl AtRest for PlaintextColumn {
         self.inner.change_kinds()
     }
     fn tap_plaintext(&self, plain: &SecretString) {
+        let needles = scan::needles(plain).unwrap();
+        let n = needles.iter().find(|n| n.form == self.form).unwrap();
         self.column
             .lock()
             .unwrap()
-            .push(SecretString::new(plain.expose()));
+            .push(SecretString::new(n.text.expose()));
     }
 }
 
@@ -588,6 +583,15 @@ fn amth17_plaintext_at_rest_mutants_are_detected() {
         run_contract(&PlaintextColumn::new).err(),
         Some(Violation::PlaintextAtRest)
     );
+    // 7 形のどれで持っても検知する。
+    assert_eq!(scan::ALL.len(), 7);
+    for form in scan::ALL {
+        assert_eq!(
+            run_contract(&|| PlaintextColumn::with_form(form)).err(),
+            Some(Violation::PlaintextAtRest),
+            "{form:?}"
+        );
+    }
     // 呼び出し側が名前の欄へ平文を入れる変異（型の外の文字列の欄を経由する漏れ）。
     assert_eq!(
         check_at_rest(&MemoryApiKeyStore::new, true).err(),
