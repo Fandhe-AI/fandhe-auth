@@ -2,6 +2,7 @@
 
 `TASK-793`（親 Issue #5503、MS-4）の記録の置き場。対象のビヘイビアは `AUDB-73`（Must・検討中）。
 1/6（Issue #5504）の節を埋め、2/6〜6/6 は見出しだけ置く。コードと試験は 2/6 以降、使い方の文書は 6/6 で扱う。
+2026-12-17 追記: 2/6〜6/6 の節も埋めた（上の文は書いた時点のもの）。
 
 この文書は設計の整理で、判定・値の決定・「確定」への変更は人が行う（`ACPT-7`）。
 型や試験があることを `AUDB-73` を満たしたことと読まない（CG-2）。spec の本文は転記せず、ID と位置で引く。
@@ -205,9 +206,72 @@ core の `FlowStateStore`・`StateKey`・各結果の型は `pub(crate)` で、`
 - 変えていないもの: core の公開の範囲・誤りの型・組み立て直しの口、`db-tests` の公開 API・依存の辺、`ORST-23`。
 - 6/6 への申し送り: 使い方の文書に 2 か所の流し方（`make test` と `make it-db`）を書く。
 
-## 6/6 使い方の文書（予定）
+## 6/6 使い方の文書（#5509）
+
+名前は全て仮称〔提案〕。spec・Issue の本文は写さず ID で引く。基準の pin は冒頭の行のまま、今回流した時点の pin は「結果」に書く。
+
+### 段ごとの対応
+
+| 段 | Issue | PR | 置き場 | 主な試験 |
+| --- | --- | --- | --- | --- |
+| 1/6 | #5504 | #6773 | 記録のみ | なし |
+| 2/6 | #5505 | #6776 | `crates/core/src/external_login/flow_store.rs` | `flow_store_tests.rs` |
+| 3/6 | #5506 | #6781 | `memory_flow_store.rs`（試験専用） | 同 module の `mod tests` |
+| 4/6 | #5507 | #6787 | `crates/adapter-pg/src/flow_state.rs` | `tests/flow_state_pg.rs` |
+| 5/6 | #5508 | #6966 | 試験のみ | `flow_store_contract_tests.rs`・`tests/flow_state_contract_pg.rs`・`tests/flow_state_multiprocess_pg.rs` |
+
+### 使い方
+
+1. 今の公開の範囲。core の `FlowStateStore`・`StateKey`・`PutOutcome`・`ConsumeOutcome`・`FlowStoreError` は `pub(crate)` で、crate の外から実装も呼び出しもできない。adapter-pg の `PgFlowStateStore` ほかは `pub use` されるが（`publish = false` の crate）、core の trait にはつないでいない。5 章の 1〜4（置き場・公開・誤りの型・組み立て直しの口）は人の判断待ちで、組込み先が今すぐ呼べる手順は無い。以下は、公開されたときの役割分担と今の試験の流し方。
+2. 役割分担。core が持つのは操作の意味・原子性の要求・契約テストの期待で、I/O・時刻・ログは持たない（`DPOL-1`・`AUDB-16`）。契約を満たす保存の実装と `code_verifier` を暗号化する鍵の保管は外へ移る予定（置き場 `split`。`D-2026-12-05-4`）。受け先の行が同じ強さで持つことを人が確かめるまで、要求値は今のまま（`D-2026-12-03-20` の (4)(c)(i)）。
+3. 保存の実装を足すときに守ること。
+  - `put` は既存の鍵を上書きしない（消費済みを未消費に戻さない）。
+  - `consume_once` は判定と消費済みの印を 1 つの条件付きの更新で行い、2 操作に分けない（`AUDB-2`・`AUDB-3`）。
+  - 期限は渡された時刻だけで決め、有効なのは `now < expires_at` のとき（`AUDB-16`・`PLG-4`）。期限切れの試みは状態を変えない。
+  - 消費の後は中身を残さず印だけ残す。失敗・不明は成功と読まない（`AUDB-5`・`AUDB-28`）。
+  - `state` は不可逆な鍵で保存する（`SECR-34`）。値をログ・試験名・失敗の文言に出さない（`SECR-23`〜`27`）。
+  - ケース ID の表（`AUDB-73/<名前>`）の全件を通す。0 件は合格にしない（`AUDB-6`）。
+4. 試験の流し方。
+  - core（メモリ実装と試験の中の変異）: `make test`。個別なら `cargo test -p fandhe-auth-core --lib --locked external_login`。
+  - 参照実装（Docker が要る。`#[ignore]`。CI 外）: `make it-db`（`scripts/it-db.sh`）が adapter-pg の ignored の試験を全て流す。個別なら `cargo test -p fandhe-auth-adapter-pg --locked --test <flow_state_pg | flow_state_contract_pg | flow_state_multiprocess_pg> -- --ignored`。
+  - メモリ実装はプロセスをまたぐ原子性の証拠にならない（`AUDB-15`・`LIB-6`）。
+5. 変えるときの手順。結果の区分を足すときは、網羅の `match` と 2 か所のケース ID の表を同じ PR で合わせる。落ちた試験を通すために期待を緩めない（`AUDB-6`。緩める変更は人に伺う）。5 章 1・2 に答えが出たら、薄い `impl FlowStateStore` で参照実装をつなぎ、`db-tests` への結線を別の段で行う。公開するときは破壊的変更の印の要否を確かめる（`conventional-commits.md`）。
+
+### 結果（2026-12-17 に新規に実行）
+
+| コマンド | 終了コード | 要点 |
+| --- | --- | --- |
+| `cargo test -p fandhe-auth-core --lib --locked external_login` | 0 | 189 passed、0 failed |
+| `make test` | 0 | 全 `test result` 合計 3113 passed、0 failed、177 ignored |
+| `make build` | 0 | 警告・誤り 0 |
+| `make lint` | 0 | 警告・誤り 0 |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test flow_state_pg -- --ignored` | 0 | 2 passed、0 failed |
+| 同 `--test flow_state_contract_pg` | 0 | 1 passed、0 failed |
+| 同 `--test flow_state_multiprocess_pg` | 0 | 2 passed、0 failed |
+
+`make it-db` 全体（harness の試験を含む）は流していない（未検証）。環境は cargo 1.100.0・rustc 1.100.0、base は `9c3aceaa`、`docs/spec` の pin は `287e549`。出力は件数と終了コードだけを写した。
+
+### 受け入れ条件との対応
+
+| 条件 | 対応 |
+| --- | --- |
+| (a) 使い方の文書 | 「使い方」 |
+| (b) `cargo test` が通る | 「結果」の `make test` |
+| (c) 結果の出力を記録 | 「結果」の表 |
+
+### 限界・残り
+
+- `AUDB-73` の操作 (4): `state` の平文の走査だけ。`nonce`・結び付けの値・`code_verifier` の保存形の走査と「交換のときだけ復号」は未充足（5 章 4 の答え待ち）。
+- `fandhe-auth-db-tests` への結線と、core の trait の公開・移動（5 章 1・2）。
+- 2 か所のケース ID の表は機械では縛っていない。`TimePlacement::check_against` は流していない。
+- `ORST-23`（`D-2026-12-12-15`）の復元の後の失効し直し（`TASK-566` は着手前、5 章 7 は人の判断待ち）。期限の値（`PLG-4`。#5294・#5295）。人のセキュリティレビュー（`TASK-83`）。
+- この Issue が閉じても上の残りは解消しない。追跡は親 #5503。
+- 参照実装での合格は組込み先の合格にも `AUDB-73` の確定にも数えない（`ACPT-7`・CG-2）。
 
 ## 判定（人が記入。AI は埋めない）
 
 - 形の整理の扱い: 未記入
 - 5 章の 1〜10 への答え: 未記入
+- 使い方の文書の扱い: 未記入
+- 結果の扱い: 未記入
+- 残りの扱い: 未記入
