@@ -10,6 +10,7 @@ use std::fmt;
 
 use fandhe_auth_secret::SecretString;
 
+use super::{RANDOM_BYTES, RANDOM_CHARS};
 use crate::dpop::base64url;
 
 /// 針の最小のバイト数。短い針は偶然の一致を招くので、満たさなければ走査を成立させない。
@@ -83,9 +84,9 @@ pub(super) fn needles(plain: &SecretString) -> Result<Vec<Needle>, ScanBlind> {
     let whole = plain.expose().as_bytes();
     // 接頭辞は `_` を含まないが、乱数部の base64url は `_` を含みうるので、最初の `_` の後ろの固定長を取る。
     let (_, rest) = plain.expose().split_once('_').ok_or(ScanBlind)?;
-    let random = rest.get(..22).ok_or(ScanBlind)?;
+    let random = rest.get(..RANDOM_CHARS).ok_or(ScanBlind)?;
     let bytes = base64url::decode(random.as_bytes()).ok_or(ScanBlind)?;
-    if bytes.len() < 16 {
+    if bytes.len() < RANDOM_BYTES {
         return Err(ScanBlind);
     }
     let out: Vec<Needle> = ALL

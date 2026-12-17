@@ -112,7 +112,7 @@ fn collect() -> Collected {
     let mut display = Vec::new();
     let mut fields = Vec::new();
     let mut plains = Vec::new();
-    let mut presented: Vec<String> = Vec::new();
+    let mut presented: Vec<SecretString> = Vec::new();
     let mut keys = Vec::new();
     for i in 1..=3u8 {
         let mut k = issue(&prefix(), &FixedRng::new(u64::from(i)), &sha).unwrap();
@@ -137,7 +137,7 @@ fn collect() -> Collected {
         let rec = new.into_recorded();
         debug.extend(rec.records().map(dbg));
         run(store.issue_api_key(rec)).unwrap();
-        presented.push(plain.expose().to_owned());
+        presented.push(SecretString::new(plain.expose().to_owned()));
         keys.push(k);
         plains.push(plain);
     }
@@ -159,16 +159,26 @@ fn collect() -> Collected {
     debug.extend(rec.records().map(dbg));
     run(store.revoke_api_key(rec)).unwrap();
     // 提示値: 受理・失効・チェックサム不一致・形の誤り・未知。
-    let mut bad_sum = presented[0].clone();
-    let last = if bad_sum.ends_with('A') { 'B' } else { 'A' };
-    bad_sum.pop();
-    bad_sum.push(last);
-    let mut cases = presented.clone();
-    cases.push(bad_sum.clone());
-    cases.push(presented[0][..presented[0].len() - 1].to_owned());
-    cases.push(plain_of(99).expose().to_owned());
+    let bad_sum = {
+        let mut t = presented[0].expose().to_owned();
+        let last = if t.ends_with('A') { 'B' } else { 'A' };
+        t.pop();
+        t.push(last);
+        SecretString::new(t)
+    };
+    let unknown = plain_of(99);
+    let mut cases: Vec<SecretString> = presented
+        .iter()
+        .map(|p| SecretString::new(p.expose().to_owned()))
+        .collect();
+    cases.push(SecretString::new(bad_sum.expose().to_owned()));
+    cases.push(SecretString::new({
+        let t = presented[0].expose();
+        t[..t.len() - 1].to_owned()
+    }));
+    cases.push(SecretString::new(unknown.expose().to_owned()));
     for raw in &cases {
-        match run(verify_api_key(&store, raw, &prefix(), &sha, 7)) {
+        match run(verify_api_key(&store, raw.expose(), &prefix(), &sha, 7)) {
             Ok(r) => debug.push(dbg(&r)),
             Err(e) => {
                 debug.push(dbg(&e));
@@ -180,7 +190,7 @@ fn collect() -> Collected {
         }
     }
     for e in [
-        ApiKeyValue::parse(&bad_sum, &prefix(), &sha).err(),
+        ApiKeyValue::parse(bad_sum.expose(), &prefix(), &sha).err(),
         ApiKeyValue::parse("x", &prefix(), &sha).err(),
     ]
     .into_iter()
@@ -189,7 +199,8 @@ fn collect() -> Collected {
         debug.push(dbg(&e));
         display.push(disp(&e));
     }
-    plains.push(SecretString::new(bad_sum));
+    plains.push(bad_sum);
+    plains.push(unknown);
     Collected {
         surfaces: vec![
             (Surface::StoreDump, store.dump_rows()),
@@ -205,7 +216,7 @@ fn collect() -> Collected {
 #[test]
 fn amth16_amth17_no_surface_shows_plaintext_in_any_form() {
     let c = collect();
-    assert_eq!(c.plains.len(), 4);
+    assert_eq!(c.plains.len(), 5);
     // 陽性対照: 何も見えない走査・ハッシュも見つけられない走査を合格にしない。
     for (s, hay) in &c.surfaces {
         assert!(
