@@ -1,0 +1,248 @@
+//! 発行・照合・失効の監査の項目（`AMTH-22`・`HOST-13`）。名前・理由コードの値は仮称で人の確認待ち（`ACPT-7`）。
+//!
+//! 成功した発行と失効は契約の中の記録（`HOST-11`。`ChangeKind::Issuance`・`Revocation`）が持ち、ここでは作らない。
+//! ここで作るのは、失敗（発行・照合・失効）と照合の成功の `AuthEvent`。
+//! 載せるのは操作・静的な理由コード・時刻・キーの内部 ID だけで、値・ハッシュ・接頭辞・提示された文字列は載せない（`SECR-23`）。
+//! 本人の内部 ID は `AuthEvent` の欄に置かない（`AAUD-42`）。置き方は人の確認待ち。
+//! 外向きの拒否は 1 種類のまま（`THRT-25`）で、理由コードは監査にだけ使う。
+//! 発行・失効を束ねる流れは `TASK-768` の後続の段（4/6・5/6）で作る。
+
+use core::fmt;
+
+use super::ApiKeyFormatError;
+use super::ApiKeyPrefix;
+use super::reject::ApiKeyRejected;
+use super::store::{ApiKeyId, ApiKeyRecord, ApiKeyStore, ID_BYTES};
+use super::verify::{ApiKeyVerifyError, verify_api_key};
+use crate::auth_event_sink::{AuthEvent, AuthEventSink, SinkError};
+use crate::db_contract::{Rejection, StoreError};
+use crate::dpop::thumbprint::Sha256Port;
+use crate::ports::RngError;
+
+/// 監査の対象になる操作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ApiKeyOperation {
+    Issue,
+    Verify,
+    Revoke,
+}
+
+impl ApiKeyOperation {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Issue => "issue",
+            Self::Verify => "verify",
+            Self::Revoke => "revoke",
+        }
+    }
+}
+
+/// 失敗の理由コード。列挙子を足すと `as_str` が、誤りの対応を足すと各 `from_*` がコンパイルで落ちる。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ApiKeyReason {
+    Malformed,
+    ChecksumMismatch,
+    NotAccepted,
+    StoreFailure,
+    RngFailure,
+    Duplicate,
+    NotApplicable,
+}
+
+impl ApiKeyReason {
+    pub(crate) const ALL: [Self; 7] = [
+        Self::Malformed,
+        Self::ChecksumMismatch,
+        Self::NotAccepted,
+        Self::StoreFailure,
+        Self::RngFailure,
+        Self::Duplicate,
+        Self::NotApplicable,
+    ];
+
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Malformed => "malformed",
+            Self::ChecksumMismatch => "checksum_mismatch",
+            Self::NotAccepted => "not_accepted",
+            Self::StoreFailure => "store_failure",
+            Self::RngFailure => "rng_failure",
+            Self::Duplicate => "duplicate",
+            Self::NotApplicable => "not_applicable",
+        }
+    }
+
+    pub(crate) const fn from_verify(e: ApiKeyVerifyError) -> Self {
+        match e {
+            ApiKeyVerifyError::Format(ApiKeyFormatError::Shape) => Self::Malformed,
+            ApiKeyVerifyError::Format(ApiKeyFormatError::Checksum) => Self::ChecksumMismatch,
+            ApiKeyVerifyError::NotAccepted => Self::NotAccepted,
+            ApiKeyVerifyError::Store(_) => Self::StoreFailure,
+        }
+    }
+
+    pub(crate) const fn from_rng(e: RngError) -> Self {
+        match e {
+            RngError::Unavailable | RngError::Timeout => Self::RngFailure,
+        }
+    }
+
+    /// 発行の失敗。重複だけを分け、残りは区別しない。
+    pub(crate) const fn from_issue_store(e: StoreError) -> Self {
+        match e {
+            StoreError::Rejected(Rejection::AlreadyRegistered) => Self::Duplicate,
+            StoreError::Retryable | StoreError::Unknown | StoreError::Rejected(_) => {
+                Self::StoreFailure
+            }
+        }
+    }
+
+    /// 失効の失敗。未知・他の本人・失効済みは区別しない（`SESS-29`・`THRT-25`）。
+    pub(crate) const fn from_revoke_store(e: StoreError) -> Self {
+        match e {
+            StoreError::Rejected(Rejection::AlreadyConsumed) => Self::NotApplicable,
+            StoreError::Retryable | StoreError::Unknown | StoreError::Rejected(_) => {
+                Self::StoreFailure
+            }
+        }
+    }
+}
+
+/// API Key の監査イベントの欄（`AMTH-22`・`HOST-13`）。外の crate からは作れない。
+///
+/// 持つのは操作・理由コード（失敗のとき）・時刻・キーの内部 ID（分かるとき）だけ。
+/// キーの内部 ID を組込み先へ渡す範囲は人の確認待ち。`Debug` は値を出さない（`SECR-23`・`AAUD-42`）。
+#[derive(Clone, PartialEq, Eq)]
+pub struct ApiKeyEventDetail {
+    operation: ApiKeyOperation,
+    reason: Option<ApiKeyReason>,
+    key_id: Option<[u8; ID_BYTES]>,
+    at_ms: i64,
+}
+
+impl ApiKeyEventDetail {
+    fn new(
+        operation: ApiKeyOperation,
+        reason: Option<ApiKeyReason>,
+        key_id: Option<&ApiKeyId>,
+        at_ms: i64,
+    ) -> Self {
+        Self {
+            operation,
+            reason,
+            key_id: key_id.map(|k| *k.as_bytes()),
+            at_ms,
+        }
+    }
+
+    /// 操作の静的なコード（`issue`・`verify`・`revoke`）。
+    #[must_use]
+    pub const fn operation(&self) -> &'static str {
+        self.operation.as_str()
+    }
+
+    /// 失敗の理由コード（静的。`[a-z][a-z0-9_]*`）。成功の照合では `None`。
+    #[must_use]
+    pub const fn reason_code(&self) -> Option<&'static str> {
+        match self.reason {
+            Some(r) => Some(r.as_str()),
+            None => None,
+        }
+    }
+
+    /// 起きた時刻（ミリ秒）。
+    #[must_use]
+    pub const fn at_ms(&self) -> i64 {
+        self.at_ms
+    }
+
+    /// キーの内部 ID の不透明なバイト列。引き当て前の拒否では `None`。
+    #[must_use]
+    pub const fn key_id(&self) -> Option<&[u8; ID_BYTES]> {
+        self.key_id.as_ref()
+    }
+
+    /// 試験用の値。
+    #[cfg(test)]
+    pub(crate) fn sample() -> Self {
+        Self::new(
+            ApiKeyOperation::Verify,
+            Some(ApiKeyReason::NotAccepted),
+            Some(&ApiKeyId::from_bytes([7; ID_BYTES])),
+            1_000,
+        )
+    }
+}
+
+impl fmt::Debug for ApiKeyEventDetail {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ApiKeyEventDetail(..)")
+    }
+}
+
+/// 照合の結果から監査イベントを作る。成功は参照、失敗は拒否（`AMTH-22`）。
+pub(crate) fn verify_event(
+    result: &Result<ApiKeyRecord, ApiKeyVerifyError>,
+    at_ms: i64,
+) -> AuthEvent {
+    match result {
+        Ok(r) => AuthEvent::ApiKeyAccepted {
+            detail: ApiKeyEventDetail::new(ApiKeyOperation::Verify, None, Some(r.id()), at_ms),
+        },
+        Err(e) => AuthEvent::ApiKeyRejected {
+            detail: ApiKeyEventDetail::new(
+                ApiKeyOperation::Verify,
+                Some(ApiKeyReason::from_verify(*e)),
+                None,
+                at_ms,
+            ),
+        },
+    }
+}
+
+/// 発行の失敗（乱数・ストア）。
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum IssueFailure {
+    Rng(RngError),
+    Store(StoreError),
+}
+
+pub(crate) fn issue_failure_event(
+    failure: IssueFailure,
+    id: Option<&ApiKeyId>,
+    at_ms: i64,
+) -> AuthEvent {
+    let reason = match failure {
+        IssueFailure::Rng(e) => ApiKeyReason::from_rng(e),
+        IssueFailure::Store(e) => ApiKeyReason::from_issue_store(e),
+    };
+    AuthEvent::ApiKeyRejected {
+        detail: ApiKeyEventDetail::new(ApiKeyOperation::Issue, Some(reason), id, at_ms),
+    }
+}
+
+/// 失効の失敗。要求されたキーの内部 ID を持つ。
+pub(crate) fn revoke_failure_event(err: StoreError, id: &ApiKeyId, at_ms: i64) -> AuthEvent {
+    AuthEvent::ApiKeyRejected {
+        detail: ApiKeyEventDetail::new(
+            ApiKeyOperation::Revoke,
+            Some(ApiKeyReason::from_revoke_store(err)),
+            Some(id),
+            at_ms,
+        ),
+    }
+}
+
+/// 照合して、結果を 1 回だけ記録する。外向きの結果と記録の成否は分けて返し、記録の失敗で外向きの結果を変えない（`THRT-25`・`HOST-12`）。
+pub(crate) async fn verify_api_key_recorded<S: ApiKeyStore, K: AuthEventSink>(
+    store: &S,
+    sink: &K,
+    raw: &str,
+    prefix: &ApiKeyPrefix,
+    sha: &dyn Sha256Port,
+    now_ms: i64,
+) -> (Result<ApiKeyRecord, ApiKeyRejected>, Result<(), SinkError>) {
+    let result = verify_api_key(store, raw, prefix, sha, now_ms).await;
+    let recorded = sink.record(verify_event(&result, now_ms)).await;
+    (result.map_err(ApiKeyVerifyError::fold), recorded)
+}

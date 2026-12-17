@@ -66,6 +66,7 @@ pub(crate) mod fake;
 use std::fmt;
 use std::future::Future;
 
+pub use crate::api_key::ApiKeyEventDetail;
 pub use crate::status_observer::{HaltEventDetail, InstanceId};
 pub use attempt::{AttemptOutcome, RefusedOutcome, record_attempt};
 
@@ -105,6 +106,7 @@ pub use attempt::{AttemptOutcome, RefusedOutcome, record_attempt};
 ///         AuthEvent::TotpRejected { .. } => 13,
 ///         AuthEvent::DeliveredCodeSendRequested { .. } => 14,
 ///         AuthEvent::DeliveredCodeRejected { .. } => 15,
+///         AuthEvent::ApiKeyAccepted { .. } => 16,
 ///     }
 /// }
 /// ```
@@ -221,9 +223,14 @@ pub enum AuthEvent {
     #[non_exhaustive]
     ExternalIdentityUnlinkRejected {},
     /// API Key・PAT の照合の拒否（`HOST-13`・`AMTH-18`・`AMTH-22`）。失敗の試行。
-    // TODO(TASK-768): キーの内部 ID・理由コードの欄
+    /// 欄は操作・理由コード・時刻・キーの内部 ID（分かるとき）。本人の内部 ID は置かない（`AAUD-42`。置き方は人の確認待ち）。
     #[non_exhaustive]
-    ApiKeyRejected {},
+    ApiKeyRejected { detail: ApiKeyEventDetail },
+    /// API Key・PAT の照合の成功（`HOST-13`・`AMTH-22`）。参照。
+    ///
+    /// 置き場（sink の参照か、最後の使用の記録〔`AMTH-20`〕か）は人の確認待ち。発行・失効の成功は `HOST-11` により契約の中で記録する。
+    #[non_exhaustive]
+    ApiKeyAccepted { detail: ApiKeyEventDetail },
     /// TOTP の検証の拒否（`AMTH-22`・`AMTH-3`・`AMTH-4`）。失敗の試行。登録時の最初のコード（`AMTH-2`）を含むかは人の確認待ち。
     // TODO(TASK-768): 本人の内部 ID・理由コードの欄
     #[non_exhaustive]
@@ -258,6 +265,7 @@ impl fmt::Debug for AuthEvent {
             Self::TotpRejected { .. } => "TotpRejected",
             Self::DeliveredCodeSendRequested { .. } => "DeliveredCodeSendRequested",
             Self::DeliveredCodeRejected { .. } => "DeliveredCodeRejected",
+            Self::ApiKeyAccepted { .. } => "ApiKeyAccepted",
         })
     }
 }
@@ -339,7 +347,7 @@ pub trait AuthEventSink: Send + Sync {
 mod tests {
     use super::*;
 
-    fn all_events() -> [AuthEvent; 16] {
+    fn all_events() -> [AuthEvent; 17] {
         [
             AuthEvent::Rejected {},
             AuthEvent::CounterRegression {},
@@ -357,10 +365,15 @@ mod tests {
             AuthEvent::ExternalLoginCompletionRejected {},
             AuthEvent::ExternalIdentityLinkRejected {},
             AuthEvent::ExternalIdentityUnlinkRejected {},
-            AuthEvent::ApiKeyRejected {},
+            AuthEvent::ApiKeyRejected {
+                detail: ApiKeyEventDetail::sample(),
+            },
             AuthEvent::TotpRejected {},
             AuthEvent::DeliveredCodeSendRequested {},
             AuthEvent::DeliveredCodeRejected {},
+            AuthEvent::ApiKeyAccepted {
+                detail: ApiKeyEventDetail::sample(),
+            },
         ]
     }
 
@@ -380,7 +393,8 @@ mod tests {
             AuthEvent::ExternalLoginCompletionRejected {} => "HOST-13/PLG-32",
             AuthEvent::ExternalIdentityLinkRejected {}
             | AuthEvent::ExternalIdentityUnlinkRejected {} => "HOST-13/IDLK-7",
-            AuthEvent::ApiKeyRejected {} => "HOST-13/AMTH-18",
+            AuthEvent::ApiKeyRejected { .. } => "HOST-13/AMTH-18",
+            AuthEvent::ApiKeyAccepted { .. } => "HOST-13/AMTH-22",
             AuthEvent::TotpRejected {} => "AMTH-22/AMTH-3",
             AuthEvent::DeliveredCodeSendRequested {} => "HOST-13/AMTH-11",
             AuthEvent::DeliveredCodeRejected {} => "AMTH-22/AMTH-9",
@@ -418,6 +432,7 @@ mod tests {
             "TotpRejected",
             "DeliveredCodeSendRequested",
             "DeliveredCodeRejected",
+            "ApiKeyAccepted",
         ]) {
             assert_eq!(format!("{e:?}"), name);
             assert_eq!(format!("{e:#?}"), name);

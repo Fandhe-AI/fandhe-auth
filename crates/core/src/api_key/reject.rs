@@ -18,8 +18,7 @@ pub(crate) struct ApiKeyRejected {
 }
 
 impl ApiKeyRejected {
-    /// 内部の分類。監査にだけ使い、外向きの応答には使わない。
-    // TODO(TASK-768): 監査の記録へ列挙子で渡す。
+    /// 内部の分類。監査（`audit`）にだけ使い、外向きの応答には使わない。
     pub(crate) fn reason(&self) -> ApiKeyVerifyError {
         self.reason
     }

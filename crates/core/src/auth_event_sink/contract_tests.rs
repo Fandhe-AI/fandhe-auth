@@ -15,7 +15,9 @@ use std::collections::BTreeSet;
 use std::sync::Mutex;
 
 use super::fake::{ALL_FAILURES, FakeAuthEventSink, Injected};
-use super::{AuthEvent, AuthEventSink, HaltEventDetail, SinkError, record_attempt};
+use super::{
+    ApiKeyEventDetail, AuthEvent, AuthEventSink, HaltEventDetail, SinkError, record_attempt,
+};
 use crate::db_contract::{ChangeKind, ChangeRecord, Recorded};
 use crate::uniform_failure::UniformFailure;
 
@@ -102,14 +104,15 @@ fn name(e: &AuthEvent) -> &'static str {
         AuthEvent::ExternalLoginCompletionRejected {} => "ExternalLoginCompletionRejected",
         AuthEvent::ExternalIdentityLinkRejected {} => "ExternalIdentityLinkRejected",
         AuthEvent::ExternalIdentityUnlinkRejected {} => "ExternalIdentityUnlinkRejected",
-        AuthEvent::ApiKeyRejected {} => "ApiKeyRejected",
+        AuthEvent::ApiKeyRejected { .. } => "ApiKeyRejected",
+        AuthEvent::ApiKeyAccepted { .. } => "ApiKeyAccepted",
         AuthEvent::TotpRejected {} => "TotpRejected",
         AuthEvent::DeliveredCodeSendRequested {} => "DeliveredCodeSendRequested",
         AuthEvent::DeliveredCodeRejected {} => "DeliveredCodeRejected",
     }
 }
 
-fn all_events() -> [AuthEvent; 16] {
+fn all_events() -> [AuthEvent; 17] {
     [
         AuthEvent::Rejected {},
         AuthEvent::CounterRegression {},
@@ -127,10 +130,15 @@ fn all_events() -> [AuthEvent; 16] {
         AuthEvent::ExternalLoginCompletionRejected {},
         AuthEvent::ExternalIdentityLinkRejected {},
         AuthEvent::ExternalIdentityUnlinkRejected {},
-        AuthEvent::ApiKeyRejected {},
+        AuthEvent::ApiKeyRejected {
+            detail: ApiKeyEventDetail::sample(),
+        },
         AuthEvent::TotpRejected {},
         AuthEvent::DeliveredCodeSendRequested {},
         AuthEvent::DeliveredCodeRejected {},
+        AuthEvent::ApiKeyAccepted {
+            detail: ApiKeyEventDetail::sample(),
+        },
     ]
 }
 
@@ -152,7 +160,7 @@ fn injections() -> Vec<Injected> {
 fn event_list_is_complete_and_distinct() {
     let all = all_events();
     let names: BTreeSet<_> = all.iter().map(name).collect();
-    assert_eq!(names.len(), 16);
+    assert_eq!(names.len(), 17);
     for e in &all {
         assert_eq!(format!("{e:?}"), name(e));
     }
