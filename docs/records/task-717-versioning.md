@@ -234,7 +234,7 @@ CI への結線は 3/8（#5215）で、この段では `make check`・`make lint
 
 ## 8/8 まとめ（#5220）
 
-#5220 で記入する。
+→ `docs/records/task-717-summary.md` に記入した（context 予算）。
 
 ## 追記: 方式の追加の検査（#6331）
 
