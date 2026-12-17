@@ -140,6 +140,7 @@ pub(crate) mod fake;
     )
 )]
 mod human_approval;
+pub(crate) use decide::AdminDenyReason;
 pub use decide::{AdminActionDenied, HostAuthorized, authorize_admin_action};
 
 /// 操作する本人の不透明な識別子。空文字だけを拒否し、正規化しない（LIB-3）。
@@ -187,7 +188,7 @@ impl ResourceId {
     }
 }
 
-/// 認可を問う管理操作。HOST-14 の操作の欄が名指す 4 つに限る（集合は〔提案〕）。
+/// 認可を問う管理操作。HOST-14 の操作の欄が名指す 4 つと、`AMTH-24` の他の本人のキーの失効（集合は〔提案〕）。
 ///
 /// 値の文字列表現（監査のラベル等）は未定のため持たない。
 // TODO(TASK-789): HOST-16 が挙げる人の承認を要する操作の契約と、復旧の承認などの追加。発行の規則は TODO(TASK-263)。
@@ -202,6 +203,8 @@ pub enum AdminAction {
     Suspend,
     /// API Key の発行。
     IssueApiKey,
+    /// 他の本人の API Key の失効（`AMTH-24`。自分のキーの失効は認可を要しない）。
+    RevokeApiKey,
 }
 
 /// 認可の判定。2 値に閉じる。

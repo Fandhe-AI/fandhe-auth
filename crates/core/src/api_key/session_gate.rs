@@ -10,6 +10,7 @@ use core::fmt;
 use std::time::Duration;
 
 use crate::db_contract::{PresentedSession, PrincipalId, SessionScope, SessionStore, StoreError};
+use crate::host_authorizer::AdminDenyReason;
 
 /// 門を通った本人。作れるのは `resolve_session` だけで、`Clone`・`Default`・`Display`・変換を持たない。
 pub(crate) struct SessionHolder {
@@ -41,6 +42,8 @@ pub(crate) enum GateRefusal {
     SessionStore(StoreError),
     ReauthRequired,
     WindowInvalid,
+    /// 組込み先の認可の拒否（`HOST-14`・`HOST-15`）。分類は監査にだけ使う。
+    HostDenied(AdminDenyReason),
 }
 
 /// セッションの有効性とスコープを確かめ、本人を返す。ストアの誤りも拒否で、通さない（`AUDB-28`）。
