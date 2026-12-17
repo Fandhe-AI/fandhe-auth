@@ -173,13 +173,15 @@ function dep_unesc(v,    out, i, n, d, k, hx) {
   return out
 }
 # key = "文字列" または key = r#"文字列"# の値を返す。無ければ SOH（\001）。m は写し、o は元（同じ長さ）。
-function dep_strval(m, o, key,    pre, v, p, h, st, en) {
+function dep_strval(m, o, key,    pre, v, p, h, st, en, mv) {
   pre = 1
   while (match(substr(m, pre), key "[ \t]*=[ \t]*(r#*\"x*\"#*|\"x*\")")) {
     p = pre + RSTART - 1
     if (p > 1 && substr(m, p - 1, 1) ~ /[A-Za-z0-9_]/) { pre = p + 1; continue }
-    v = substr(o, p, RLENGTH)
-    sub(/^[A-Za-z_]+[ \t]*=[ \t]*/, "", v)
+    # 値の開始は写しで求める（キーと = の間にコメントがあっても、写しでは空白なので位置が合う）。値そのものは元の文字列から位置で取る。
+    mv = substr(m, p, RLENGTH)
+    sub(/^[A-Za-z_]+[ \t]*=[ \t]*/, "", mv)
+    v = substr(o, p + RLENGTH - length(mv), length(mv))
     if (substr(v, 1, 1) == "r") {
       sub(/^r#*"/, "", v); sub(/"#*$/, "", v)
     } else {

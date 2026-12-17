@@ -260,6 +260,7 @@ CI への結線は 3/8（#5215）で、この段では `make check`・`make lint
 
 （→ 2026-12-17（再監査への追随）: (1) `'\u{0_0_0_0_0_41}'` のように `_` で長くなる unicode エスケープの文字リテラルは、閉じ括弧まで長さで切らずに読む。閉じ括弧・閉じの引用符が無い形は検査不能にする。(2) cargo-semver-checks の出力の見出しは `--- failure` だけでなく `--- warning`（v0.52.0 の `src/check_release.rs` の出力）も同じ分類にかける。表の `R` の 24 件は、同じ版のタグの lint 定義で全て `required_update: Major`・`lint_level: Deny`（既定で失敗として出る。水準を下げる設定は `lintcfg_guard` が検査不能にする）。(3) `#` や `#!` の直後で改行してから `[deprecated]` が続く inner 属性も、DP0 の属性の開始として読む。(4) log に出す場所は英数字と `._/:-` に絞り、`find` の診断は行数だけ出す（検査不能は変えない）。(5) 基準の木の `git show` が失敗したら空ファイルを残さず、その項目は検査不能にする。
 (6) DP0 の走査は、行ごとの連結をやめ、ファイル全体の写しの上で属性（`#` の後の空白・改行・空行・コメントを挟んでよい `[` … `]`、inner の `#!` を含む）を 1 つずつ読む。同じ行の 2 つ目以降の属性も別々に判定し、閉じないまま EOF の属性は検査不能にする（ai-review の指摘による）。
+(7) `since`・`note` の値は、キーと `=` の間・`=` と値の間にコメントがあっても、写しで値の開始位置を求め、元の文字列から値だけを取る（ai-review の指摘による）。
 境界の lint（`O` に入れた `*_now_doc_hidden`・`*_export_name_changed`・`feature_not_enabled_by_default`・`derive_helper_attr_removed`・`auto_trait_impl_removed`・`derive_trait_impl_removed`・`sized_impl_removed`・`trait_removed_supertrait`）を LIB-9 の「削除」に含めるかは人が決める。今は `check-api-diff.sh` 側で拾う。上の文は記録した時点のもので、書き換えない）
 
 ### 6. 自己試験と part 20 の結果

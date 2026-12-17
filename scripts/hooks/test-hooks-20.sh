@@ -374,6 +374,11 @@ dp_eq "scan_static blank lines and comment between hash and bracket" "V	${dp_dir
 dp_eq "scan_static second attribute on one line" "V	${dp_dir}/same1.rs:1" "$(dep_scan_static "${dp_dir}/same1.rs")"
 dp_eq "scan_static two valid attributes on one line" "" "$(dep_scan_static "${dp_dir}/same2.rs")"
 dp_eq "scan_static violations after a decl and among attrs on one line" "2" "$(dep_scan_static "${dp_dir}/same3.rs" | grep -c '^V' || true)"
+# キーと = の間・= と値の間のコメントがあっても、since・note の値を元の文字列から正しく取る。
+printf '#[deprecated(since /* c */ = /* d */ "1.0.0", note /* /* n */ */ = r#"use x"#)]\npub fn kc1() {}\n#[deprecated(since /* c */ = "1.0.0", note /* e */ = " ")]\npub fn kc2() {}\n' >"${dp_dir}/kc.rs"
+dp_eq "scan_static comments between key, equals and value" "V	${dp_dir}/kc.rs:3" "$(dep_scan_static "${dp_dir}/kc.rs")"
+dp_eq "attr_at comments between key, equals and value" "ok:1.0.0" "$(dep_attr_at "${dp_dir}/kc.rs" 2)"
+dp_eq "attr_at blank note with comments is bad" "bad" "$(dep_attr_at "${dp_dir}/kc.rs" 4)"
 dp_eq "scan_static valid inner deprecated" "" "$(dep_scan_static "${dp_dir}/inner2.rs")"
 
 # 複数行のブロックコメント（入れ子を含む）の中の #[deprecated] は違反にしない。コメントの後の本物の属性は読む。エスケープ入りの since・note は復号して判定する。
