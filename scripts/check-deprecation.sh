@@ -154,7 +154,7 @@ scan_crate() {
       if [ "${st}" = "V" ]; then
         S_VIOL=$((S_VIOL + 1)); log "${pkg}: DP0 #[deprecated] needs since = \"X.Y.Z\" and a non-empty note: $(printf '%s' "${loc}" | tr -cd '[:alnum:]._/:-')"
       else
-        S_UNK=$((S_UNK + 1)); log "${pkg}: deprecated form outside the strict allowlist or count mismatch, include!/path outside src, control bytes, or unreadable source (cannot inspect): $(printf '%s' "${loc}" | tr -cd '[:alnum:]._/:-')"
+        S_UNK=$((S_UNK + 1)); log "${pkg}: deprecated form outside the strict allowlist or count mismatch, include!/include alias/path outside src or in macro args, control bytes, or unreadable source (cannot inspect): $(printf '%s' "${loc}" | tr -cd '[:alnum:]._/:-')"
       fi
     done <"${work}/static.txt"
   fi
@@ -285,6 +285,8 @@ fixture_write() {
     N16) b="${FIX_DEP1}"$'\npub fn gone() {}\npub fn keep() {}'; n=$'include!("gen.rs");\npub fn keep() {}' ;;
     N17) b="${FIX_DEP1}"$'\npub fn gone() {}\npub fn keep() {}'; n=$'#[path = "../x.rs"]\nmod x;\npub fn keep() {}' ;;
     N18) b="${FIX_DEP1}"$'\npub fn gone() {}\npub fn keep() {}'; n=$'pub fn keep() {}' ;;
+    N19) b="${FIX_DEP1}"$'\npub fn gone() {}\npub fn keep() {}'; n=$'use core::include as inc;\ninc!("gen.rs");\npub fn keep() {}' ;;
+    N20) b="${FIX_DEP1}"$'\npub fn gone() {}\npub fn keep() {}'; n=$'macro_rules! m { ($a:meta) => { #[$a] mod x; } }\nm!(path = "../x.rs");\npub fn keep() {}' ;;
     V1) v1="0.9.0"; b="${FIX_DEP1}"$'\npub fn gone() {}\npub fn keep() {}' ;;
     *) die2 "unknown fixture case" ;;
   esac
@@ -302,8 +304,8 @@ fixture_write() {
   # 今の木にだけ置く追加の入れ物（基準のコミットの後。src の外・生成物・リンクから取り込む形）。
   case "${c}" in
     N15) ln -s ../Cargo.toml "${fx}/crates/fixture/src/link.rs" ;;
-    N16) printf 'pub fn extra() {}\n' >"${fx}/crates/fixture/src/gen.rs" ;;
-    N17) printf 'pub fn x() {}\n' >"${fx}/crates/fixture/x.rs" ;;
+    N16|N19) printf 'pub fn extra() {}\n' >"${fx}/crates/fixture/src/gen.rs" ;;
+    N17|N20) printf 'pub fn x() {}\n' >"${fx}/crates/fixture/x.rs" ;;
     N18) printf 'pub fn keep() {}\n' >"${fx}/crates/fixture/lib2.rs"; printf '\n[lib]\npath = "lib2.rs"\n' >>"${fx}/crates/fixture/Cargo.toml" ;;
     *) : ;;
   esac
@@ -312,8 +314,8 @@ fixture_write() {
 result_code() {
   if [ "${S_VIOL}" -gt 0 ]; then echo 1; elif [ "${S_UNK}" -gt 0 ]; then echo 2; else echo 0; fi
 }
-# ケース:期待。P* は 0（削除が 1 件以上と数えられること）、N* は 1（違反の例。N8 は 2: 1 行の enum の variant は読めない。N11〜N18 も 2: 許可リストの外の deprecated の形・識別子 deprecated との数の不一致・src 内のリンク・include!・src の外を指す path・[lib] path が src の外は検査不能）、V1 は 2（版を下げた）。
-SELF_CASES="P1:0 P2:0 P3:0 P4:0 P5:0 N1:1 N2:1 N3:1 N4:1 N5:1 N6:1 N7:1 N8:2 N9:1 N10:1 N11:2 N12:2 N13:2 N14:2 N15:2 N16:2 N17:2 N18:2 V1:2"
+# ケース:期待。P* は 0（削除が 1 件以上と数えられること）、N* は 1（違反の例。N8 は 2: 1 行の enum の variant は読めない。N11〜N20 も 2: 許可リストの外の deprecated の形・識別子 deprecated との数の不一致・src 内のリンク・include!・別名の include・マクロの括弧の中の path・src の外を指す path・[lib] path が src の外は検査不能）、V1 は 2（版を下げた）。
+SELF_CASES="P1:0 P2:0 P3:0 P4:0 P5:0 N1:1 N2:1 N3:1 N4:1 N5:1 N6:1 N7:1 N8:2 N9:1 N10:1 N11:2 N12:2 N13:2 N14:2 N15:2 N16:2 N17:2 N18:2 N19:2 N20:2 V1:2"
 self_test() {
   local fx="${TMP}/fixture" c exp got
   for c in ${SELF_CASES}; do

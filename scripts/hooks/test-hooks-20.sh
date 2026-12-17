@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # scripts/hooks/ のフックスクリプト自体の回帰テストの part 20（TASK-717 (4/8)・LIB-9）。deprecation-lib.sh の判定を、道具を使わずに流す。
 # 規則 DP0〜DP3 の違反の例が検出されること（陰性）と、正しい形が通ること（陽性対照）を確かめる。cargo は要らない。期待は緩めない（AUDB-6）。
+# shellcheck disable=SC2016  # 見本は Rust のソースで、$ を展開しない
 set -euo pipefail
 # shellcheck source=./test-hooks-core.sh
 source "$(dirname "${BASH_SOURCE[0]}")/test-hooks-core.sh"
@@ -500,6 +501,24 @@ al_case "include! of a non-rs file" U1 none 'include ! ("x.txt");\npub fn f() {}
 al_case "include! on a later line" U3 unreadable 'pub fn f() {}\n\ninclude!("gen.rs");\n'
 al_case "include_str! only reads a string" clean none 'pub const S: &str = include_str!("x.txt");\npub fn f() {}\n'
 al_case "include! in a comment or a string is not counted" clean none '// include!("x.rs")\npub const S: &str = "include!(x)";\npub fn include_all() {}\n'
+al_case "include aliased by use ... as" U1 unreadable 'use core::include as inc;\ninc!("gen.rs");\npub fn f() {}\n'
+al_case "include aliased inside a use group" U1 unreadable 'use std::{include as inc2};\ninc2!("gen.rs");\npub fn f() {}\n'
+al_case "include imported without a rename (over-detection, safe side)" U2 none 'pub fn f() {}\nuse core::include;\n'
+al_case "use of include_str as an alias is not counted" clean none 'use core::include_str as s;\npub fn f() {}\n'
+al_case "alias text in a comment or a string is not counted" clean none '// use core::include as inc;\npub const S: &str = "use core::include as inc";\npub fn f() {}\n'
+al_case "macro argument builds a path attribute" U3 none 'macro_rules! m { ($a:meta) => { #[$a] mod x; } }\npub fn f() {}\nm!(path = "../x.rs");\n'
+al_case "macro argument key and value split" U3 none 'macro_rules! m2 { ($k:ident, $v:literal) => { #[$k = $v] mod y; } }\npub fn f() {}\nm2!(path, "../y.rs");\n'
+al_case "macro argument spliced as tokens" U3 none 'macro_rules! m3 { ($($t:tt)*) => { #[$($t)*] mod z; } }\npub fn f() {}\nm3!(path = "../z.rs");\n'
+al_case "macro argument inside cfg_attr" U3 none 'macro_rules! m4 { ($a:meta) => { #[cfg_attr(all(), $a)] mod w; } }\npub fn f() {}\nm4!(path = "../w.rs");\n'
+al_case "macro argument with brackets passed whole" U3 none 'macro_rules! m5 { ($($t:tt)*) => { # $($t)* mod q; } }\npub fn f() {}\nm5!([path = "../q.rs"]);\n'
+al_case "macro hash and brackets passed separately" U3 none 'macro_rules! m6 { ($h:tt $b:tt) => { $h $b mod r; } }\npub fn f() {}\nm6!(# [path = "../r.rs"]);\n'
+al_case "path argument of format! (over-detection, safe side)" U2 none 'pub fn f(path: &str) {\n    let _ = format!("{}", path);\n}\n'
+al_case "macro with an unclosed bracket" U1 unreadable 'pub fn f() {}\nm!(path = "../x.rs";\n'
+al_case "macro fragment specifier path is not counted" clean none 'macro_rules! m { ($t:ty, $tr:path) => { impl $tr for $t {} } }\npub fn f() {}\n'
+al_case "derive-style macro without path is not counted" clean unreadable 'macro_rules! m { ($(#[$m:meta])* $name:ident) => { $(#[$m])* pub struct $name; } }\nm! { #[doc = "x"] Foo }\npub fn f() {}\n'
+al_case "path identifier outside macros is not counted" clean none 'pub fn f() {\n    let path = 1;\n    let _ = path;\n}\n'
+al_case "path attribute inside src within a macro body is read normally" clean none 'm! { #[path = "sub/x.rs"] mod x; }\npub fn f() {}\n'
+al_case "path attribute outside src within a macro body" U1 none 'm! { #[path = "../x.rs"] mod x; }\npub fn f() {}\n'
 # [lib] path が src の外を指すライブラリの入口は検査不能（dep_lib_entry_ok）。
 le_case() { # <名前> <期待 0|1> <Cargo.toml の本文>
   printf '%b' "$3" >"${dp_dir}/le.toml"
