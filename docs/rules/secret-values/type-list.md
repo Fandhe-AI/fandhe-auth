@@ -84,5 +84,5 @@
 - `fandhe-auth-db-tests` の `NoticeFixture`（`crates/db-tests/src/contract/revocation/notice.rs`。公開。`SessionId` を 2 件持つ試験専用の入れ物で、欄は private。`Debug` は固定の文字列。TASK-602・SECR-10・SECR-29・SECR-32）
 - `fandhe-auth-core` の `ApiKeyValue`（`crates/core/src/api_key.rs`。crate 内限定の `pub(crate)`。API Key の値を `SecretString` で持ち、`Debug` は固定の文字列。TASK-766 1/10・SECR-10・SECR-29・SECR-30）
 - `fandhe-auth-core` の `Recording`（`crates/core/src/api_key/format_tests.rs`。crate 内の試験 module の `pub(super)` の型で、`issue_tests` からも使う。乱数部を含む入力を `SecretString` で記録する試験専用の入れ物で、`Debug` は実装しない。TASK-766 1/10・SECR-10・SECR-29・SECR-32）
-- `fandhe-auth-core` の `IssuedApiKey`（`crates/core/src/api_key.rs`。crate 内限定の `pub(crate)`。`ApiKeyValue` を `Option` で持ち、平文は `take_plaintext` で 1 回だけ move で渡す。`Debug` は固定の文字列。TASK-766 3/10・AMTH-16・SECR-10・SECR-29・SECR-30）
+- `fandhe-auth-core` の `IssuedApiKey`（`crates/core/src/api_key.rs`。crate 内限定の `pub(crate)`。`ApiKeyValue` を `Option` で持ち、平文は `take_plaintext` で 1 回だけ move で渡す。`Debug` は固定の文字列。保存用の `ApiKeyHash`〔秘密値の型ではなく 32 バイトのハッシュ。`Debug` は固定の文字列〕も持つ。TASK-766 3/10・4/10・AMTH-16・AMTH-17・SECR-10・SECR-29・SECR-30）
 - `fandhe-auth-core` の `Wrap`（`crates/core/src/api_key/issue_tests.rs` の試験関数内の非公開の型。`IssuedApiKey` を 1 件包み、その中の `ApiKeyValue`（`SecretString`）経由で秘密値を持つ試験専用の入れ物。`Debug` は derive し、中身の `IssuedApiKey` の固定の文字列だけが出る。TASK-766 3/10・AMTH-16・SECR-10・SECR-29・SECR-32）

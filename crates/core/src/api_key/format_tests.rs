@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::sync::Mutex;
 
 /// SHA-256 の代わりの試験用の口。受けた入力を記録する（暗号ではない）。
-pub(super) struct Recording(Mutex<Vec<SecretString>>);
+pub(super) struct Recording(pub(super) Mutex<Vec<SecretString>>);
 
 impl Recording {
     pub(super) fn new() -> Self {
@@ -331,9 +331,10 @@ fn amth18_lookup_receives_only_verified_value() {
     let sha = Recording::new();
     let ok = make(4, &sha);
     let mut calls = 0usize;
-    let r = check_before_lookup(&ok, &prefix(), &sha, |v| {
+    let want = sha.digest(ok.as_bytes());
+    let r = check_before_lookup(&ok, &prefix(), &sha, |h| {
         calls += 1;
-        v.value.expose() == ok
+        *h.as_bytes() == want
     });
     assert_eq!(r, Ok(true));
     assert_eq!(calls, 1);
