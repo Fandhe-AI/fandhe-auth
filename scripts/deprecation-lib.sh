@@ -403,7 +403,7 @@ function dep_attr_for(W, target, field,    M, n, i, j, k, c, ts, te, d, gs, ge, 
 }
 '
 
-# dep_lib_entry_ok <Cargo.toml>: [lib] の path が無い、または src の中の素の相対パス（.. ・絶対パス・\\ を含まず src/ で始まる文字列）なら 0。
+# dep_lib_entry_ok <Cargo.toml>: [lib] の path が無い、または src の中の素の相対パス（.. ・絶対パス・\\ を含まず src/ で始まり .rs で終わる文字列）なら 0。
 # それ以外（src の外を指す・文字列でない・TOML が読めない）は 1（走査の対象外のライブラリの入口。検査不能の扱い）。python3 の tomllib（3.11 以上）を使う。
 dep_lib_entry_ok() {
   python3 -I -c '
@@ -421,7 +421,7 @@ if not isinstance(lib, dict):
 if "path" not in lib:
     sys.exit(0)
 p = lib["path"]
-if not isinstance(p, str) or p.startswith("/") or "\\" in p or ".." in p.split("/") or not p.startswith("src/"):
+if not isinstance(p, str) or p.startswith("/") or "\\" in p or ".." in p.split("/") or not p.startswith("src/") or not p.endswith(".rs"):
     sys.exit(1)
 sys.exit(0)
 ' "$1" 2>/dev/null
@@ -495,7 +495,7 @@ dep_scan_static() {
               if (!match(text, /path[ \t\r\n]*=[ \t\r\n]*"([^"\\]|\\.)*"/)) print "U\t" name ":" ln
               else {
                 pv = substr(text, RSTART, RLENGTH); sub(/^path[ \t\r\n]*=[ \t\r\n]*/, "", pv)
-                if (pv ~ /(\.\.|\\|^"\/)/ || (pm !~ /cfg_attr/ && text !~ /^#[ \t\r\n]*!?[ \t\r\n]*\[[ \t\r\n]*path[ \t\r\n]*=[ \t\r\n]*"([^"\\]|\\.)*"[ \t\r\n]*\]$/)) print "U\t" name ":" ln
+                if (pv ~ /(\.\.|\\|^"\/)/ || pv !~ /\.rs"$/ || (pm !~ /cfg_attr/ && text !~ /^#[ \t\r\n]*!?[ \t\r\n]*\[[ \t\r\n]*path[ \t\r\n]*=[ \t\r\n]*"([^"\\]|\\.)*"[ \t\r\n]*\]$/)) print "U\t" name ":" ln
               }
             }
             # 許可リストの形だけ判定する。外の形は、下の数の照合でファイルごと検査不能にする。
