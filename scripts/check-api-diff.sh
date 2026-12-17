@@ -13,7 +13,7 @@
 # CI では API_DIFF_SEMVER_ONLY=1 で cargo-semver-checks だけを流す（cargo-public-api と nightly は CI に載せない。利用者の決定 2026-12-14）。
 # cargo-public-api の補完（署名の変化の人の確認）はローカルで人が確かめる補助のまま残す。API_DIFF_SEMVER_ONLY=1 のときは補完を流さず、終了コード 3 は出ない（署名の変化は検査されない。0 は「semver-checks が破壊的変更を検出しなかった」だけを指す）。
 # 値は 1 だけを受け付け（ほかは 2）、GITHUB_ACTIONS=true のときだけ有効（ほかは 2。ローカルでは補完を省けない）。道具を減らす口はこの 1 つだけで、major を許す・crate を減らす口ではない。
-# lint の水準の書き換えの検査（TASK-717。2026-12-17 の利用者の選択。spec の記録は D-2026-12-17-4〔記録中〕）: HEAD 側（作業ツリー）と基準の木の両方の、workspace のメンバーとルートの Cargo.toml（cargo metadata --no-deps の集合。メンバー外は数えない）を TOML として読み、
+# lint の水準の書き換えの検査（TASK-717。2026-12-17 の利用者の選択。spec の記録は D-2026-12-17-4）: HEAD 側（作業ツリー）と基準の木の両方の、workspace のメンバーとルートの Cargo.toml（cargo metadata --no-deps の集合。メンバー外は数えない）を TOML として読み、
 # cargo-semver-checks の設定（package.metadata・workspace.metadata の cargo-semver-checks 以下、[lints]・[workspace.lints] 系の同名のキー。ドット付きキー・インラインの表・引用キーも含む）が 1 つでもあれば 2 にする（基準側にあっても 2。緩めは人の例外の承認が要るため）。
 # [lints] workspace = true だけは水準を変えないので数えない（継承の元の workspace.metadata を見つけることで覆う）。読めない・判断できない形（cargo が workspace を読めない・TOML として不正・シンボリックリンク・側ごとに 1 件も読めない）も 2。
 # 終了コード: 0 破壊的変更も未判定の署名の変化も無い / 1 cargo-semver-checks が破壊的と判定、または自己試験の異常（3 と重なれば 1）/ 2 検査不能（fail-closed）/ 3 semver-checks は検出しないが公開関数の署名が変わっていて、互換かどうかを人が確かめる（非 0 なので make は止まる）。
@@ -432,7 +432,7 @@ self_test_versions() {
   done
 }
 
-# lint の水準の書き換えの検査（TASK-717。D-2026-12-17-4〔記録中〕）。
+# lint の水準の書き換えの検査（TASK-717。D-2026-12-17-4）。
 # lintcfg_count_stdin: 標準入力の TOML を tomllib で構造として読み、キー名（引用・エスケープを復号し、小文字にして _ を - に揃えた後）に "semver-checks" を含むキーの数を出す
 # （値の型・空の表も数える＝安全側。コメント・値の文字列・semver 等の別名の依存は数えない）。見るのは文書全体で、依存の表・features・patch・replace の直下（ルートの workspace・target の下の同名の表を含む）の名前だけ除く
 # （依存の名前や feature の名前は設定ではないため。そこに設定は書けない）。TOML として不正・UTF-8 でない・数字以外を出したときは 2（検査不能）。python の診断（パスを含み得る）は出さない。
@@ -670,7 +670,7 @@ lc_expect() { # <名前> <期待> <rc>
     exit 1
   fi
 }
-# V8 以降: lint の水準の書き換えの検査の自己試験（陽性・陰性。D-2026-12-17-4〔記録中〕）。見本の root は members = ["crates/*"]。
+# V8 以降: lint の水準の書き換えの検査の自己試験（陽性・陰性。D-2026-12-17-4）。見本の root は members = ["crates/*"]。
 #   V8 設定なし（この repo の形）は通る。V9 HEAD の member の package.metadata・V10 HEAD の root の workspace.metadata（member は [lints] workspace = true で継承）・V11 基準側にだけある（HEAD で消しても 2）・
 #   V11b 基準の root の workspace.metadata（2）・V12 HEAD の member にインラインの表・V13 HEAD の member にドット付きキー・V14 root の [workspace.lints] 系（member が継承）・V14b member の [lints] に書くと cargo が読めず 2・V15 他の道具の metadata は通る・
 #   V16 HEAD の TOML が不正（cargo も読めず 2）・V17 基準の TOML が不正（2）・V18 HEAD の member がシンボリックリンク（2）・V19 未追跡の member の設定（glob のメンバーなので 2）・
