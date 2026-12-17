@@ -279,3 +279,143 @@ assert_not_impl!(SecretString: From<ApiKeyValue>);
 fn amth15_type_is_not_interchangeable() {
     // 実体は上の静的な否定の検査（実装が足されると試験のビルドが失敗する）。
 }
+
+/// `idx` 番目の文字を別の英小文字へ変える（形は保つ）。
+fn swap_char(s: &str, idx: usize) -> String {
+    let mut v: Vec<u8> = s.bytes().collect();
+    v[idx] = if v[idx] == b'b' { b'c' } else { b'b' };
+    String::from_utf8(v).unwrap()
+}
+
+#[test]
+fn amth18_checksum_mismatch_never_reaches_lookup() {
+    let sha = Recording::new();
+    let p = prefix();
+    let plen = p.as_str().len();
+    let mut bad = vec![];
+    for seed in 1..=250u64 {
+        let ok = make(seed, &sha);
+        // チェックサムを変えたもの。
+        bad.push(swap_char(&ok, ok.len() - CHECKSUM_CHARS));
+        // 乱数部を 1 文字変えたもの（古いチェックサムのまま。末尾の正準の文字は触らない）。
+        bad.push(swap_char(&ok, plen + 1));
+        // 形の誤り 2 件。
+        bad.push(ok[..ok.len() - 1].to_owned());
+        bad.push(ok.replacen('_', "-", 1));
+    }
+    assert_eq!(bad.len(), 1000);
+    let mut hits = 0usize;
+    for raw in &bad {
+        let r = check_before_lookup(raw, &p, &sha, |_| hits += 1);
+        assert!(r.is_err());
+    }
+    assert_eq!(hits, 0);
+    // 対照: 正しい値では数え方が効く。
+    let mut hits = 0usize;
+    for seed in [1u64, 2] {
+        let ok = make(seed, &sha);
+        check_before_lookup(&ok, &p, &sha, |_| hits += 1).unwrap();
+    }
+    assert_eq!(hits, 2);
+}
+
+#[test]
+fn amth18_digest_order_on_rejection() {
+    let gen_sha = Recording::new();
+    let ok = make(3, &gen_sha);
+    let p = prefix();
+    let sha = Recording::new();
+    let shape = ok[..ok.len() - 1].to_owned();
+    assert_eq!(
+        check_before_lookup(&shape, &p, &sha, |_| ()),
+        Err(ApiKeyFormatError::Shape)
+    );
+    assert_eq!(sha.calls(), 0);
+    let sum = swap_char(&ok, ok.len() - CHECKSUM_CHARS);
+    assert_eq!(
+        check_before_lookup(&sum, &p, &sha, |_| ()),
+        Err(ApiKeyFormatError::Checksum)
+    );
+    assert_eq!(sha.calls(), 1);
+}
+
+#[test]
+fn amth18_lookup_receives_only_verified_value() {
+    let sha = Recording::new();
+    let ok = make(4, &sha);
+    let mut calls = 0usize;
+    let r = check_before_lookup(&ok, &prefix(), &sha, |v| {
+        calls += 1;
+        v.value.expose() == ok
+    });
+    assert_eq!(r, Ok(true));
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn amth21_has_valid_checksum_matches_parse() {
+    let sha = Recording::new();
+    let p = prefix();
+    let ok = make(5, &sha);
+    let cases = [
+        ok.clone(),
+        swap_char(&ok, ok.len() - CHECKSUM_CHARS),
+        ok[..ok.len() - 1].to_owned(),
+    ];
+    for c in &cases {
+        assert_eq!(
+            has_valid_checksum(c, &p, &sha),
+            ApiKeyValue::parse(c, &p, &sha).is_ok()
+        );
+    }
+    assert!(has_valid_checksum(&ok, &p, &sha));
+    assert!(!has_valid_checksum(&cases[1], &p, &sha));
+    assert!(!has_valid_checksum(&cases[2], &p, &sha));
+}
+
+/// パターンが表す形（長さ・文字集合・末尾の 4 種）に合うかの単純な照合。正規表現エンジンは使わない。
+fn matches_pattern_shape(s: &str, p: &ApiKeyPrefix) -> bool {
+    let b = s.as_bytes();
+    let sep2 = p.as_str().len() + 1 + RANDOM_CHARS;
+    let cs = |x: &[u8]| {
+        x.iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    };
+    b.len() == sep2 + 1 + CHECKSUM_CHARS
+        && s.starts_with(p.as_str())
+        && b[p.as_str().len()] == b'_'
+        && cs(&b[p.as_str().len() + 1..sep2])
+        && matches!(b[sep2 - 1], b'A' | b'Q' | b'g' | b'w')
+        && b[sep2] == b'_'
+        && cs(&b[sep2 + 1..])
+}
+
+#[test]
+fn amth21_scan_pattern_shape() {
+    let p = prefix();
+    let pat = scan_pattern(&p);
+    assert!(pat.starts_with("tstkey_"));
+    assert!(pat.contains(&format!("{{{}}}", RANDOM_CHARS - 1)));
+    assert!(pat.contains(&format!("{{{CHECKSUM_CHARS}}}")));
+    assert!(pat.contains("[AQgw]"));
+    assert!(!pat.contains("(?"));
+    let sha = Recording::new();
+    for seed in 0..1000u64 {
+        assert!(matches_pattern_shape(&make(seed, &sha), &p));
+    }
+}
+
+#[test]
+fn secr23_scan_helpers_do_not_carry_value() {
+    let sha = Recording::new();
+    let ok = make(6, &sha);
+    let p = prefix();
+    let pat = scan_pattern(&p);
+    let plen = p.as_str().len();
+    assert!(!pat.contains(&ok[plen + 1..plen + 1 + RANDOM_CHARS]));
+    assert!(!pat.contains(&ok[ok.len() - CHECKSUM_CHARS..]));
+    let e = check_before_lookup(&swap_char(&ok, ok.len() - CHECKSUM_CHARS), &p, &sha, |_| ())
+        .unwrap_err();
+    let shown = format!("{e} {e:?}");
+    assert!(!shown.contains(&ok[plen + 1..plen + 1 + RANDOM_CHARS]));
+}
