@@ -132,6 +132,10 @@ scan_crate() {
     n="$(wc -l <"${work}/find.err" | tr -cd '0-9')"
     S_UNK=$((S_UNK + 1)); log "${pkg}: cannot list the source files (exit ${rc}, ${n:-0} diagnostic line(s)) (cannot inspect)"
   fi
+  # Cargo.toml の [lib] path が src の外を指すと、公開項目のソースが走査の対象外になる。素の src の中の相手以外は検査不能にする。
+  if ! dep_lib_entry_ok "${repo}/${d}/Cargo.toml"; then
+    S_UNK=$((S_UNK + 1)); log "${pkg}: the library entry point in Cargo.toml is outside src or unreadable (cannot inspect)"
+  fi
   # シンボリックリンク（src の外の .rs を指しうる。find -type f は辿らない）が 1 つでもあれば、その crate は検査不能にする。
   rc=0
   (cd "${repo}" && find "${d}/src" -type l) >"${work}/links.txt" 2>/dev/null || rc=$?
@@ -280,6 +284,7 @@ fixture_write() {
     N15) b="${FIX_DEP1}"$'\npub fn gone() {}\npub fn keep() {}' ;;
     N16) b="${FIX_DEP1}"$'\npub fn gone() {}\npub fn keep() {}'; n=$'include!("gen.rs");\npub fn keep() {}' ;;
     N17) b="${FIX_DEP1}"$'\npub fn gone() {}\npub fn keep() {}'; n=$'#[path = "../x.rs"]\nmod x;\npub fn keep() {}' ;;
+    N18) b="${FIX_DEP1}"$'\npub fn gone() {}\npub fn keep() {}'; n=$'pub fn keep() {}' ;;
     V1) v1="0.9.0"; b="${FIX_DEP1}"$'\npub fn gone() {}\npub fn keep() {}' ;;
     *) die2 "unknown fixture case" ;;
   esac
@@ -299,6 +304,7 @@ fixture_write() {
     N15) ln -s ../Cargo.toml "${fx}/crates/fixture/src/link.rs" ;;
     N16) printf 'pub fn extra() {}\n' >"${fx}/crates/fixture/src/gen.rs" ;;
     N17) printf 'pub fn x() {}\n' >"${fx}/crates/fixture/x.rs" ;;
+    N18) printf 'pub fn keep() {}\n' >"${fx}/crates/fixture/lib2.rs"; printf '\n[lib]\npath = "lib2.rs"\n' >>"${fx}/crates/fixture/Cargo.toml" ;;
     *) : ;;
   esac
 }
@@ -306,8 +312,8 @@ fixture_write() {
 result_code() {
   if [ "${S_VIOL}" -gt 0 ]; then echo 1; elif [ "${S_UNK}" -gt 0 ]; then echo 2; else echo 0; fi
 }
-# ケース:期待。P* は 0（削除が 1 件以上と数えられること）、N* は 1（違反の例。N8 は 2: 1 行の enum の variant は読めない。N11〜N17 も 2: 許可リストの外の deprecated の形・識別子 deprecated との数の不一致・src 内のリンク・include!・src の外を指す path は検査不能）、V1 は 2（版を下げた）。
-SELF_CASES="P1:0 P2:0 P3:0 P4:0 P5:0 N1:1 N2:1 N3:1 N4:1 N5:1 N6:1 N7:1 N8:2 N9:1 N10:1 N11:2 N12:2 N13:2 N14:2 N15:2 N16:2 N17:2 V1:2"
+# ケース:期待。P* は 0（削除が 1 件以上と数えられること）、N* は 1（違反の例。N8 は 2: 1 行の enum の variant は読めない。N11〜N18 も 2: 許可リストの外の deprecated の形・識別子 deprecated との数の不一致・src 内のリンク・include!・src の外を指す path・[lib] path が src の外は検査不能）、V1 は 2（版を下げた）。
+SELF_CASES="P1:0 P2:0 P3:0 P4:0 P5:0 N1:1 N2:1 N3:1 N4:1 N5:1 N6:1 N7:1 N8:2 N9:1 N10:1 N11:2 N12:2 N13:2 N14:2 N15:2 N16:2 N17:2 N18:2 V1:2"
 self_test() {
   local fx="${TMP}/fixture" c exp got
   for c in ${SELF_CASES}; do

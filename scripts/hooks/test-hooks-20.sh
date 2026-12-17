@@ -488,6 +488,8 @@ al_case "path attribute with an absolute path" U1 none '#[path = "/etc/x.rs"]\nm
 al_case "path attribute with a backslash" U1 none '#[path = "a\\\\b.rs"]\nmod x;\n'
 al_case "path attribute that is not a plain string" U1 none '#[path = concat!("a", ".rs")]\nmod x;\n'
 al_case "path attribute inside cfg_attr outside src" U1 none '#[cfg_attr(unix, path = "../x.rs")]\nmod x;\n'
+al_case "raw identifier path attribute outside src" U1 none '#[r#path = "../x.rs"]\nmod x;\n'
+al_case "raw identifier path attribute inside src is still cannot-inspect" U1 none '#[r#path = "sub/x.rs"]\nmod x;\n'
 al_case "path attribute inside src is read normally" clean none '#[path = "sub/x.rs"]\nmod x;\n'
 al_case "include! of a source file" U1 none 'include!("gen.rs");\npub fn f() {}\n'
 al_case "include! from OUT_DIR" U1 none 'core::include!(concat!(env!("OUT_DIR"), "/x.rs"));\npub fn f() {}\n'
@@ -495,6 +497,26 @@ al_case "include! of a non-rs file" U1 none 'include ! ("x.txt");\npub fn f() {}
 al_case "include! on a later line" U3 unreadable 'pub fn f() {}\n\ninclude!("gen.rs");\n'
 al_case "include_str! only reads a string" clean none 'pub const S: &str = include_str!("x.txt");\npub fn f() {}\n'
 al_case "include! in a comment or a string is not counted" clean none '// include!("x.rs")\npub const S: &str = "include!(x)";\npub fn include_all() {}\n'
+# [lib] path が src の外を指すライブラリの入口は検査不能（dep_lib_entry_ok）。
+le_case() { # <名前> <期待 0|1> <Cargo.toml の本文>
+  printf '%b' "$3" >"${dp_dir}/le.toml"
+  local rc=0
+  dep_lib_entry_ok "${dp_dir}/le.toml" || rc=$?
+  dp_eq "lib entry ${1}" "$2" "${rc}"
+}
+le_case "no lib table" 0 '[package]\nname = "a"\n'
+le_case "lib without path" 0 '[lib]\nname = "a"\n'
+le_case "lib path inside src" 0 '[lib]\npath = "src/other.rs"\n'
+le_case "lib path with .." 1 '[lib]\npath = "../x.rs"\n'
+le_case "lib path src/../x" 1 '[lib]\npath = "src/../x.rs"\n'
+le_case "lib path absolute" 1 '[lib]\npath = "/etc/x.rs"\n'
+le_case "lib path outside src (relative)" 1 '[lib]\npath = "lib2.rs"\n'
+le_case "lib path not a string" 1 '[lib]\npath = 1\n'
+le_case "lib path via dotted key" 1 'lib.path = "../x.rs"\n'
+le_case "lib path with a backslash" 1 '[lib]\npath = "src\\\\x.rs"\n'
+le_case "lib is not a table" 1 'lib = 1\n'
+le_case "unreadable toml" 1 '[lib\n'
+dp_eq "lib entry missing file" "1" "$(dep_lib_entry_ok "${dp_dir}/none-such.toml" && echo 0 || echo 1)"
 # NUL・制御バイト（タブ・改行・CR を除く）を含むファイルは、awk に渡す前に検査不能にする。
 for cb in '\000' '\001' '\177' '\014'; do
   printf '#[deprecated]\npub fn a() {}\n%b\npub fn b() {}\n' "${cb}" >"${dp_dir}/ctl.rs"

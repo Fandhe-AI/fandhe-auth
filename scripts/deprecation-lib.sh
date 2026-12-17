@@ -403,6 +403,30 @@ function dep_attr_for(W, target, field,    M, n, i, j, k, c, ts, te, d, gs, ge, 
 }
 '
 
+# dep_lib_entry_ok <Cargo.toml>: [lib] の path が無い、または src の中の素の相対パス（.. ・絶対パス・\\ を含まず src/ で始まる文字列）なら 0。
+# それ以外（src の外を指す・文字列でない・TOML が読めない）は 1（走査の対象外のライブラリの入口。検査不能の扱い）。python3 の tomllib（3.11 以上）を使う。
+dep_lib_entry_ok() {
+  python3 -I -c '
+import sys, tomllib
+try:
+    with open(sys.argv[1], "rb") as f:
+        d = tomllib.load(f)
+except Exception:
+    sys.exit(1)
+lib = d.get("lib")
+if lib is None:
+    sys.exit(0)
+if not isinstance(lib, dict):
+    sys.exit(1)
+if "path" not in lib:
+    sys.exit(0)
+p = lib["path"]
+if not isinstance(p, str) or p.startswith("/") or "\\" in p or ".." in p.split("/") or not p.startswith("src/"):
+    sys.exit(1)
+sys.exit(0)
+' "$1" 2>/dev/null
+}
+
 # dep_ctl_bytes <ファイル>: NUL・制御バイト（タブ・改行・CR を除く。0x00-0x08・0x0b・0x0c・0x0e-0x1f・0x7f）を含む、または読めなければ 0（読めない扱い）。無ければ 1。
 # awk は NUL の扱いが処理系で違う（途中で切る・落とす）ので、awk に渡す前に確かめる（fail-closed）。
 dep_ctl_bytes() {
@@ -465,7 +489,8 @@ dep_scan_static() {
             text = substr(whole, gs, j - gs + 1)
             # モジュールの場所を変える path 属性（cfg_attr の中を含む）。値が src の外を指しうる（.. か / か \\ を含む）・文字列として読めないものは検査不能。
             pm = substr(mm, gs, j - gs + 1)
-            if (pm ~ /^#[ \t\r\n]*!?[ \t\r\n]*\[[ \t\r\n]*path[ \t\r\n]*=/ || (pm ~ /cfg_attr/ && pm ~ /(^|[^A-Za-z0-9_])path[ \t\r\n]*=/)) {
+            # raw 識別子（r#path）・cfg_attr の中・先頭以外の位置も含め、識別子 path の直後に = が来る属性は全て対象にする（過検出は安全側）。
+            if (pm ~ /(^|[^A-Za-z0-9_])path[ \t\r\n]*=/) {
               # 値は「path = "文字列"」の素の形だけ読む（concat! などの式・cfg_attr の中で文字列が直後に来ない形は検査不能）
               if (!match(text, /path[ \t\r\n]*=[ \t\r\n]*"([^"\\]|\\.)*"/)) print "U\t" name ":" ln
               else {
