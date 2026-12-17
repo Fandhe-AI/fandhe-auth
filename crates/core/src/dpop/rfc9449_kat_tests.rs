@@ -167,7 +167,9 @@ fn thumbprint_matches_the_rfc_value() {
 fn wrong_access_token_is_refused_at_ath() {
     let signed = verify(&fig13(FIG13_SIG_SEG)).expect("D1-D7");
     let p = ports(FIG13_IAT_S, RESOURCE_URL, "/protectedresource");
-    let r = resource_check(&p, &signed, "Kz~other", RFC_JKT);
+    // 対照の値は RFC の値から実行時に作る（D-2026-12-14-1 の例外は RFC 9449 の値に限るため、別の固定値を置かない）。
+    let other_token = format!("{RFC_ACCESS_VALUE}x");
+    let r = resource_check(&p, &signed, &other_token, RFC_JKT);
     assert!(r == Err(PortCheckError::Proof(DpopError::Ath)));
 }
 
@@ -175,12 +177,11 @@ fn wrong_access_token_is_refused_at_ath() {
 fn wrong_cnf_jkt_is_refused_at_d13() {
     let signed = verify(&fig13(FIG13_SIG_SEG)).expect("D1-D7");
     let p = ports(FIG13_IAT_S, RESOURCE_URL, "/protectedresource");
-    let r = resource_check(
-        &p,
-        &signed,
-        RFC_ACCESS_VALUE,
-        "1ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I",
-    );
+    // 先頭 1 文字だけ変えた jkt を実行時に作る（上と同じ理由で固定値を置かない）。
+    assert!(!RFC_JKT.starts_with('1'));
+    let mut other_jkt = String::from("1");
+    other_jkt.push_str(&RFC_JKT[1..]);
+    let r = resource_check(&p, &signed, RFC_ACCESS_VALUE, &other_jkt);
     assert!(r == Err(PortCheckError::Proof(DpopError::CnfJkt)));
 }
 
