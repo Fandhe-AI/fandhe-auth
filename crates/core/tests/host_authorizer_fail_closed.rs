@@ -11,11 +11,12 @@ use fandhe_auth_core::host_authorizer::{
     authorize_admin_action,
 };
 
-const ACTIONS: [AdminAction; 4] = [
+const ACTIONS: [AdminAction; 5] = [
     AdminAction::Invite,
     AdminAction::Reinvite,
     AdminAction::Suspend,
     AdminAction::IssueApiKey,
+    AdminAction::RevokeApiKey,
 ];
 
 struct Host {

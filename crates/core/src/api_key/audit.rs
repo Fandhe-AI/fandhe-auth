@@ -5,7 +5,7 @@
 //! 載せるのは操作・静的な理由コード・時刻・キーの内部 ID だけで、値・ハッシュ・接頭辞・提示された文字列は載せない（`SECR-23`）。
 //! 本人の内部 ID は `AuthEvent` の欄に置かない（`AAUD-42`）。置き方は人の確認待ち。
 //! 外向きの拒否は 1 種類のまま（`THRT-25`）で、理由コードは監査にだけ使う。
-//! 発行・失効を束ねる流れは `flow`（`TASK-768` 4/6）。組込み先の認可は 5/6。
+//! 発行・失効を束ねる流れは `flow`（`TASK-768` 4/6・5/6）。組込み先の認可の拒否は `host_*` の理由コードで監査にだけ分ける（`HOST-15`）。
 
 use core::fmt;
 
@@ -19,6 +19,7 @@ use super::verify::{ApiKeyVerifyError, verify_api_key};
 use crate::auth_event_sink::{AuthEvent, AuthEventSink, SinkError};
 use crate::db_contract::{Rejection, StoreError};
 use crate::dpop::thumbprint::Sha256Port;
+use crate::host_authorizer::AdminDenyReason;
 use crate::ports::RngError;
 
 /// 監査の対象になる操作。
@@ -53,10 +54,14 @@ pub(crate) enum ApiKeyReason {
     ReauthRequired,
     WindowInvalid,
     InvalidExpiry,
+    HostDenied,
+    HostUnavailable,
+    HostTimeout,
+    HostFailed,
 }
 
 impl ApiKeyReason {
-    pub(crate) const ALL: [Self; 11] = [
+    pub(crate) const ALL: [Self; 15] = [
         Self::Malformed,
         Self::ChecksumMismatch,
         Self::NotAccepted,
@@ -68,6 +73,10 @@ impl ApiKeyReason {
         Self::ReauthRequired,
         Self::WindowInvalid,
         Self::InvalidExpiry,
+        Self::HostDenied,
+        Self::HostUnavailable,
+        Self::HostTimeout,
+        Self::HostFailed,
     ];
 
     pub(crate) const fn as_str(self) -> &'static str {
@@ -83,6 +92,10 @@ impl ApiKeyReason {
             Self::ReauthRequired => "reauth_required",
             Self::WindowInvalid => "window_invalid",
             Self::InvalidExpiry => "invalid_expiry",
+            Self::HostDenied => "host_denied",
+            Self::HostUnavailable => "host_unavailable",
+            Self::HostTimeout => "host_timeout",
+            Self::HostFailed => "host_failed",
         }
     }
 
@@ -95,13 +108,19 @@ impl ApiKeyReason {
         }
     }
 
-    /// 門の拒否。ストアの誤りは区別しない。
+    /// 門の拒否。ストアの誤りは区別しない。組込み先の認可の拒否は 4 種を監査にだけ分ける（`HOST-15`）。
     pub(crate) const fn from_gate(e: GateRefusal) -> Self {
         match e {
             GateRefusal::SessionInvalid => Self::SessionInvalid,
             GateRefusal::SessionStore(_) => Self::StoreFailure,
             GateRefusal::ReauthRequired => Self::ReauthRequired,
             GateRefusal::WindowInvalid => Self::WindowInvalid,
+            GateRefusal::HostDenied(r) => match r {
+                AdminDenyReason::Denied => Self::HostDenied,
+                AdminDenyReason::Unavailable => Self::HostUnavailable,
+                AdminDenyReason::Timeout => Self::HostTimeout,
+                AdminDenyReason::Failed => Self::HostFailed,
+            },
         }
     }
 

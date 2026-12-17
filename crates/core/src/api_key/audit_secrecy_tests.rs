@@ -23,6 +23,7 @@ use crate::auth_event_sink::AuthEvent;
 use crate::auth_event_sink::fake::{FakeAuthEventSink, Injected};
 use crate::db_contract::{ChangeKind, PrincipalId, Rejection, StoreError};
 use crate::dpop::base64url;
+use crate::host_authorizer::AdminDenyReason;
 use crate::ports::RngError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -221,6 +222,10 @@ fn flow() -> Flow {
         GateRefusal::SessionStore(StoreError::Unknown),
         GateRefusal::ReauthRequired,
         GateRefusal::WindowInvalid,
+        GateRefusal::HostDenied(AdminDenyReason::Denied),
+        GateRefusal::HostDenied(AdminDenyReason::Unavailable),
+        GateRefusal::HostDenied(AdminDenyReason::Timeout),
+        GateRefusal::HostDenied(AdminDenyReason::Failed),
     ];
     for g in gates {
         push_event(
