@@ -1,0 +1,237 @@
+//! 形式の試験。完全な鍵の形の固定の文字列は書かず、実行時に作った値を変えて不正な入力にする。
+
+use super::*;
+use crate::ports::fixed::FixedRng;
+use std::collections::HashSet;
+use std::sync::Mutex;
+
+/// SHA-256 の代わりの試験用の口。受けた入力を記録する（暗号ではない）。
+struct Recording(Mutex<Vec<Vec<u8>>>);
+
+impl Recording {
+    fn new() -> Self {
+        Self(Mutex::new(vec![]))
+    }
+    fn calls(&self) -> usize {
+        self.0.lock().unwrap().len()
+    }
+}
+
+impl Sha256Port for Recording {
+    fn digest(&self, input: &[u8]) -> [u8; 32] {
+        self.0.lock().unwrap().push(input.to_vec());
+        // 入力の全バイトが出力の全バイトへ効く決定的な写像（暗号ではない）。
+        let mut acc: u32 = 17;
+        for (i, b) in input.iter().enumerate() {
+            acc = acc * 31 % 1_000_003 + u32::from(*b) * (i as u32 % 97 + 1);
+        }
+        let mut out = [0u8; 32];
+        for (i, o) in out.iter_mut().enumerate() {
+            acc = acc * 131 % 1_000_003 + i as u32;
+            *o = (acc % 251) as u8;
+        }
+        out
+    }
+}
+
+struct FailingRng(RngError);
+
+impl Rng for FailingRng {
+    fn fill(&self, _: &mut [u8]) -> Result<(), RngError> {
+        Err(self.0)
+    }
+}
+
+struct LenRng(Mutex<Vec<usize>>);
+
+impl Rng for LenRng {
+    fn fill(&self, buf: &mut [u8]) -> Result<(), RngError> {
+        self.0.lock().unwrap().push(buf.len());
+        FixedRng::new(7).fill(buf)
+    }
+}
+
+fn prefix() -> ApiKeyPrefix {
+    ApiKeyPrefix::new("tstkey").unwrap()
+}
+
+fn make(seed: u64, sha: &Recording) -> String {
+    let v = ApiKeyValue::generate(&prefix(), &FixedRng::new(seed), sha).unwrap();
+    v.value.expose().to_owned()
+}
+
+#[test]
+fn amth15_generate_then_parse_roundtrip() {
+    let sha = Recording::new();
+    let s = make(1, &sha);
+    let p = prefix();
+    let b = s.as_bytes();
+    assert!(s.is_ascii());
+    assert_eq!(
+        s.len(),
+        p.as_str().len() + 1 + RANDOM_CHARS + 1 + CHECKSUM_CHARS
+    );
+    assert!(s.starts_with(p.as_str()));
+    assert_eq!(b[p.as_str().len()], b'_');
+    assert_eq!(b[p.as_str().len() + 1 + RANDOM_CHARS], b'_');
+    let parsed = ApiKeyValue::parse(&s, &p, &sha).unwrap();
+    assert_eq!(parsed.value.expose(), s);
+}
+
+#[test]
+fn amth15_random_part_is_at_least_128_bits() {
+    let sha = Recording::new();
+    let rng = LenRng(Mutex::new(vec![]));
+    let v = ApiKeyValue::generate(&prefix(), &rng, &sha).unwrap();
+    assert_eq!(*rng.0.lock().unwrap(), vec![16]);
+    let s = v.value.expose();
+    let p = prefix().as_str().len();
+    let random = &s.as_bytes()[p + 1..p + 1 + RANDOM_CHARS];
+    assert!(base64url::decode(random).unwrap().len() * 8 >= 128);
+}
+
+#[test]
+fn amth15_no_duplicates_over_many() {
+    let sha = Recording::new();
+    let rng = FixedRng::new(100);
+    let mut seen = HashSet::new();
+    for _ in 0..1000 {
+        let v = ApiKeyValue::generate(&prefix(), &rng, &sha).unwrap();
+        assert!(seen.insert(v.value.expose().to_owned()));
+    }
+}
+
+#[test]
+fn host2_rng_failure_returns_error_without_value() {
+    for e in [RngError::Unavailable, RngError::Timeout] {
+        let sha = Recording::new();
+        let r = ApiKeyValue::generate(&prefix(), &FailingRng(e), &sha);
+        assert_eq!(r.err(), Some(e));
+        assert_eq!(sha.calls(), 0);
+    }
+}
+
+#[test]
+fn amth15_checksum_input_is_prefix_and_random_part() {
+    let sha = Recording::new();
+    let s = make(3, &sha);
+    let seen = sha.0.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    let cut = s.len() - 1 - CHECKSUM_CHARS;
+    assert_eq!(seen[0], s.as_bytes()[..cut]);
+    let d = Recording::new().digest(&seen[0]);
+    assert_eq!(&s[cut + 1..], base64url::encode(&d[..4]));
+    assert_eq!(s.len() - cut - 1, 6);
+}
+
+#[test]
+fn amth15_parse_rejects_shape_errors_before_digest() {
+    let gen_sha = Recording::new();
+    let good = make(5, &gen_sha);
+    let p = prefix();
+    let pl = p.as_str().len();
+    let mut bad: Vec<String> = vec![String::new()];
+    bad.push(good.replacen(p.as_str(), "othr", 1));
+    bad.push(format!("{good}x"));
+    bad.push(good[..good.len() - 1].to_owned());
+    bad.push(format!("{}é", &good[..good.len() - 1]));
+    bad.push(format!("{}-{}", &good[..pl], &good[pl + 1..]));
+    let sep2 = pl + 1 + RANDOM_CHARS;
+    bad.push(format!("{}-{}", &good[..sep2], &good[sep2 + 1..]));
+    for c in ['+', '/', '=', ' '] {
+        bad.push(format!("{}{c}{}", &good[..pl + 2], &good[pl + 3..]));
+        bad.push(format!("{}{c}", &good[..good.len() - 1]));
+    }
+    // 余りのビットが 0 でない乱数部（最後の文字を 'B' にする）。
+    bad.push(format!("{}B{}", &good[..sep2 - 1], &good[sep2..]));
+    for s in &bad {
+        let sha = Recording::new();
+        assert_eq!(
+            ApiKeyValue::parse(s, &p, &sha).err(),
+            Some(ApiKeyFormatError::Shape)
+        );
+        assert_eq!(sha.calls(), 0);
+    }
+}
+
+#[test]
+fn amth15_parse_rejects_checksum_mismatch() {
+    let sha = Recording::new();
+    let good = make(9, &sha);
+    let flip = |c: char| if c == 'A' { 'B' } else { 'A' };
+    let i = good.len() - CHECKSUM_CHARS;
+    let a = format!(
+        "{}{}{}",
+        &good[..i],
+        flip(good.as_bytes()[i] as char),
+        &good[i + 1..]
+    );
+    // 乱数部の先頭を 1 文字変える（古いチェックサムのまま）。
+    let j = prefix().as_str().len() + 1;
+    let b = format!(
+        "{}{}{}",
+        &good[..j],
+        flip(good.as_bytes()[j] as char),
+        &good[j + 1..]
+    );
+    for s in [a, b] {
+        assert_eq!(
+            ApiKeyValue::parse(&s, &prefix(), &sha).err(),
+            Some(ApiKeyFormatError::Checksum)
+        );
+    }
+}
+
+#[test]
+fn amth15_prefix_validation() {
+    for bad in ["", "Abc", "a_b", "a-b", "1ab", "aé", "a b"] {
+        assert!(ApiKeyPrefix::new(bad).is_none(), "{bad}");
+    }
+    assert!(ApiKeyPrefix::new("tstkey").is_some());
+    assert!(ApiKeyPrefix::new("a1").is_some());
+}
+
+#[test]
+fn secr23_debug_and_errors_do_not_carry_value() {
+    let sha = Recording::new();
+    let s = make(11, &sha);
+    let v = ApiKeyValue::parse(&s, &prefix(), &sha).unwrap();
+    let dbg = format!("{v:?}");
+    let pl = prefix().as_str().len();
+    assert!(!dbg.contains(&s[pl + 1..pl + 1 + RANDOM_CHARS]));
+    assert!(!dbg.contains(&s[s.len() - CHECKSUM_CHARS..]));
+    assert!(!dbg.contains(&s));
+    for e in [ApiKeyFormatError::Shape, ApiKeyFormatError::Checksum] {
+        let t = format!("{e:?}{e}");
+        assert!(!t.contains(&s[pl + 1..pl + 6]));
+    }
+}
+
+macro_rules! assert_not_impl {
+    ($t:ty: $($bound:tt)+) => {
+        const _: fn() = || {
+            trait AmbiguousIfImpl<A> {
+                fn some_item() {}
+            }
+            impl<T: ?Sized> AmbiguousIfImpl<()> for T {}
+            impl<T: ?Sized + $($bound)+> AmbiguousIfImpl<u8> for T {}
+            let _ = <$t as AmbiguousIfImpl<_>>::some_item;
+        };
+    };
+}
+
+assert_not_impl!(ApiKeyValue: From<SecretString>);
+assert_not_impl!(ApiKeyValue: From<String>);
+assert_not_impl!(ApiKeyValue: From<&'static str>);
+assert_not_impl!(ApiKeyValue: core::str::FromStr);
+assert_not_impl!(ApiKeyValue: PartialEq);
+assert_not_impl!(ApiKeyValue: Clone);
+assert_not_impl!(ApiKeyValue: fmt::Display);
+assert_not_impl!(ApiKeyValue: core::ops::Deref);
+assert_not_impl!(ApiKeyValue: AsRef<str>);
+assert_not_impl!(SecretString: From<ApiKeyValue>);
+
+#[test]
+fn amth15_type_is_not_interchangeable() {
+    // 実体は上の静的な否定の検査（実装が足されると試験のビルドが失敗する）。
+}
