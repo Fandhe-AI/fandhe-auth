@@ -9,12 +9,13 @@ use std::fmt;
 use fandhe_auth_secret::SecretString;
 
 use super::audit::{
-    ApiKeyEventDetail, IssueFailure, issue_failure_event, revoke_failure_event,
+    ApiKeyEventDetail, IssueFailure, issue_failure_event, revoke_failure_event, revoke_gate_event,
     verify_api_key_recorded,
 };
 use super::format_tests::Recording;
 use super::memory_store::MemoryApiKeyStore;
 use super::plaintext_scan::{Form, MIN_NEEDLE, contains, hex, needles, random_bytes, std_b64};
+use super::session_gate::GateRefusal;
 use super::store::*;
 use super::store_contract_tests::run;
 use super::verify_tests::{EXP, Failing, mint, prefix};
@@ -213,6 +214,28 @@ fn flow() -> Flow {
             push_event(&mut surface, &issue_failure_event(f, id.as_ref(), 7));
         }
     }
+
+    // 門の拒否と不正な期限（発行・失効の両方）。
+    let gates = [
+        GateRefusal::SessionInvalid,
+        GateRefusal::SessionStore(StoreError::Unknown),
+        GateRefusal::ReauthRequired,
+        GateRefusal::WindowInvalid,
+    ];
+    for g in gates {
+        push_event(
+            &mut surface,
+            &issue_failure_event(IssueFailure::Gate(g), None, 7),
+        );
+        push_event(
+            &mut surface,
+            &revoke_gate_event(g, &ApiKeyId::from_bytes([5; 16]), 7),
+        );
+    }
+    push_event(
+        &mut surface,
+        &issue_failure_event(IssueFailure::InvalidExpiry, None, 7),
+    );
 
     // 形の崩れた提示値。
     let mut bad_sum = ok.plain.clone();

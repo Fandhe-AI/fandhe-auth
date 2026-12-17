@@ -5,7 +5,7 @@
 //! 載せるのは操作・静的な理由コード・時刻・キーの内部 ID だけで、値・ハッシュ・接頭辞・提示された文字列は載せない（`SECR-23`）。
 //! 本人の内部 ID は `AuthEvent` の欄に置かない（`AAUD-42`）。置き方は人の確認待ち。
 //! 外向きの拒否は 1 種類のまま（`THRT-25`）で、理由コードは監査にだけ使う。
-//! 発行・失効を束ねる流れは `TASK-768` の後続の段（4/6・5/6）で作る。
+//! 発行・失効を束ねる流れは `flow`（`TASK-768` 4/6）。組込み先の認可は 5/6。
 
 use core::fmt;
 
@@ -13,6 +13,7 @@ use super::ApiKeyFormatError;
 use super::ApiKeyPrefix;
 use super::principal::ApiKeyPrincipal;
 use super::reject::ApiKeyRejected;
+use super::session_gate::GateRefusal;
 use super::store::{ApiKeyId, ApiKeyRecord, ApiKeyStore, ID_BYTES};
 use super::verify::{ApiKeyVerifyError, verify_api_key};
 use crate::auth_event_sink::{AuthEvent, AuthEventSink, SinkError};
@@ -48,10 +49,14 @@ pub(crate) enum ApiKeyReason {
     RngFailure,
     Duplicate,
     NotApplicable,
+    SessionInvalid,
+    ReauthRequired,
+    WindowInvalid,
+    InvalidExpiry,
 }
 
 impl ApiKeyReason {
-    pub(crate) const ALL: [Self; 7] = [
+    pub(crate) const ALL: [Self; 11] = [
         Self::Malformed,
         Self::ChecksumMismatch,
         Self::NotAccepted,
@@ -59,6 +64,10 @@ impl ApiKeyReason {
         Self::RngFailure,
         Self::Duplicate,
         Self::NotApplicable,
+        Self::SessionInvalid,
+        Self::ReauthRequired,
+        Self::WindowInvalid,
+        Self::InvalidExpiry,
     ];
 
     pub(crate) const fn as_str(self) -> &'static str {
@@ -70,6 +79,10 @@ impl ApiKeyReason {
             Self::RngFailure => "rng_failure",
             Self::Duplicate => "duplicate",
             Self::NotApplicable => "not_applicable",
+            Self::SessionInvalid => "session_invalid",
+            Self::ReauthRequired => "reauth_required",
+            Self::WindowInvalid => "window_invalid",
+            Self::InvalidExpiry => "invalid_expiry",
         }
     }
 
@@ -79,6 +92,16 @@ impl ApiKeyReason {
             ApiKeyVerifyError::Format(ApiKeyFormatError::Checksum) => Self::ChecksumMismatch,
             ApiKeyVerifyError::NotAccepted => Self::NotAccepted,
             ApiKeyVerifyError::Store(_) => Self::StoreFailure,
+        }
+    }
+
+    /// 門の拒否。ストアの誤りは区別しない。
+    pub(crate) const fn from_gate(e: GateRefusal) -> Self {
+        match e {
+            GateRefusal::SessionInvalid => Self::SessionInvalid,
+            GateRefusal::SessionStore(_) => Self::StoreFailure,
+            GateRefusal::ReauthRequired => Self::ReauthRequired,
+            GateRefusal::WindowInvalid => Self::WindowInvalid,
         }
     }
 
@@ -218,9 +241,11 @@ pub(crate) fn verify_event(
     }
 }
 
-/// 発行の失敗（乱数・ストア）。
+/// 発行の失敗（門・乱数・期限・ストア）。
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum IssueFailure {
+    Gate(GateRefusal),
+    InvalidExpiry,
     Rng(RngError),
     Store(StoreError),
 }
@@ -231,11 +256,25 @@ pub(crate) fn issue_failure_event(
     at_ms: i64,
 ) -> AuthEvent {
     let reason = match failure {
+        IssueFailure::Gate(e) => ApiKeyReason::from_gate(e),
+        IssueFailure::InvalidExpiry => ApiKeyReason::InvalidExpiry,
         IssueFailure::Rng(e) => ApiKeyReason::from_rng(e),
         IssueFailure::Store(e) => ApiKeyReason::from_issue_store(e),
     };
     AuthEvent::ApiKeyRejected {
         detail: ApiKeyEventDetail::new(ApiKeyOperation::Issue, Some(reason), id, at_ms),
+    }
+}
+
+/// 失効の門の拒否。要求されたキーの内部 ID を持つ。
+pub(crate) fn revoke_gate_event(e: GateRefusal, id: &ApiKeyId, at_ms: i64) -> AuthEvent {
+    AuthEvent::ApiKeyRejected {
+        detail: ApiKeyEventDetail::new(
+            ApiKeyOperation::Revoke,
+            Some(ApiKeyReason::from_gate(e)),
+            Some(id),
+            at_ms,
+        ),
     }
 }
 
