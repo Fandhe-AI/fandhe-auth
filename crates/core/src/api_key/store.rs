@@ -2,16 +2,8 @@
 //!
 //! 保存・引き当てはハッシュだけで行い、平文を受ける引数は持たない（`AMTH-17`・`SECR-34`）。
 //! 発行と失効は `Recorded` で記録と同じ単位にする（`HOST-11`）。時刻は引数、乱数は `Rng` で受ける（`DPOL-1`・`DPOL-3`）。
-//! 原子性・単調な失効・期限の境界は型では縛れず、契約テスト（6/10）に頼る。
+//! 原子性・単調な失効・期限の境界は型では縛れず、契約テスト（`store_contract_tests`）に頼る。
 //! 台帳を先に書く失効・scope と期限の上限は `TASK-767`。この契約を置いても `AUDB-77`・`AMTH-*` を満たしたことにはならない。
-
-#![cfg_attr(
-    test,
-    expect(
-        dead_code,
-        reason = "callers land in 6/10 (memory impl and contract tests)"
-    )
-)]
 
 use core::fmt;
 use std::collections::BTreeSet;

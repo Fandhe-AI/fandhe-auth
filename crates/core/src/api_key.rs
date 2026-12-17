@@ -314,6 +314,10 @@ mod format_tests;
 mod hash_tests;
 #[cfg(test)]
 mod issue_tests;
+#[cfg(test)]
+mod memory_store;
 mod store;
+#[cfg(test)]
+mod store_contract_tests;
 #[cfg(test)]
 mod store_tests;
