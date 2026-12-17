@@ -226,7 +226,7 @@ CI への結線は 3/8（#5215）で、この段では `make check`・`make lint
 
 ## 6/8 `non_exhaustive` の検査（#5218）
 
-#5218 で記入する。
+→ `task-717-non-exhaustive.md` に記入した（context 予算。#5218）。
 
 ## 7/8 負の試験（#5219）
 
