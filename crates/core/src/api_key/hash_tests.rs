@@ -22,8 +22,14 @@ fn amth17_hash_input_is_the_whole_value_once() {
     assert_eq!(inputs.len(), 2);
     let sum_input = inputs[0].expose();
     let store_input = inputs[1].expose();
-    assert_eq!(store_input, plain.expose());
-    assert_ne!(sum_input, store_input);
+    assert!(
+        store_input == plain.expose(),
+        "stored hash input differs from plaintext"
+    );
+    assert!(
+        sum_input != store_input,
+        "checksum input equals stored input"
+    );
     assert!(store_input.starts_with(sum_input));
 }
 
@@ -37,7 +43,10 @@ fn amth17_issued_hash_equals_presented_hash() {
         seen = Some(*h.as_bytes());
     })
     .unwrap();
-    assert_eq!(seen.unwrap(), *k.hash().as_bytes());
+    assert!(
+        seen.unwrap() == *k.hash().as_bytes(),
+        "presented hash differs from issued hash"
+    );
 }
 
 #[test]
@@ -46,7 +55,7 @@ fn amth17_hash_stable_across_take() {
     let mut k = issue(&prefix(), &FixedRng::new(3), &sha).unwrap();
     let before = *k.hash().as_bytes();
     let _ = k.take_plaintext();
-    assert_eq!(before, *k.hash().as_bytes());
+    assert!(before == *k.hash().as_bytes(), "hash changed after take");
 }
 
 #[test]
