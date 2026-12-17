@@ -269,7 +269,8 @@ const VERIFY_SRC: &str = include_str!("verify.rs");
 const STORE_SRC: &str = include_str!("store.rs");
 const API_KEY_SRC: &str = include_str!("../api_key.rs");
 
-/// `ct_eq` の本体に、早期の脱出と短絡の比較が無ければ真。
+/// `ct_eq` の本体に早期の脱出と短絡の比較が無く、比較を `subtle` の `ConstantTimeEq` に任せ、
+/// 自作の比較（`black_box` の畳み込み）を持たなければ真（`DPOL-47`）。
 fn ct_body_is_clean(src: &str) -> bool {
     let Some(start) = src.find("fn ct_eq") else {
         return false;
@@ -287,7 +288,9 @@ fn ct_body_is_clean(src: &str) -> bool {
     ]
     .iter()
     .all(|w| !body.contains(w))
-        && body.contains("black_box")
+        && src.contains("use subtle::ConstantTimeEq;")
+        && body.contains(".ct_eq(")
+        && !src.contains("black_box")
 }
 
 /// 本番の部分（`#[cfg(test)]` の手前）で、ハッシュ・チェックサムのバイト列を `==`／`!=` で比べる行が無ければ真。
@@ -316,15 +319,27 @@ fn amth17_comparison_path_has_no_short_circuit() {
 #[test]
 fn amth17_scan_detects_non_constant_time_mutants() {
     // 陽性対照: 走査が何も見ていない状態を防ぐ。
+    let call = "bool::from(a.as_slice().ct_eq(b.as_slice()))";
     let early = CT_SRC.replacen(
-        "diff = black_box(diff | (a[i] ^ b[i]));",
-        "if a[i] != b[i] { return false; }",
+        call,
+        "if a != b { return false; }\n    bool::from(a.as_slice().ct_eq(b.as_slice()))",
         1,
     );
     assert_ne!(early, CT_SRC);
     assert!(!ct_body_is_clean(&early));
-    let eq = "fn ct_eq<const N: usize>(a: &[u8; N], b: &[u8; N]) -> bool { a == b }";
-    assert!(!ct_body_is_clean(eq));
+    let eq = CT_SRC.replacen(call, "a == b", 1);
+    assert_ne!(eq, CT_SRC);
+    assert!(!ct_body_is_clean(&eq));
+    // 自作の比較に戻した形（subtle を使わず black_box で畳む）も検出する。
+    let own = "use core::hint::black_box;\n\
+        fn ct_eq<const N: usize>(a: &[u8; N], b: &[u8; N]) -> bool {\n\
+        let mut diff = 0u8;\n\
+        for i in 0..N { diff = black_box(diff | (a[i] ^ b[i])); }\n\
+        matches!(black_box(diff), 0) }";
+    assert!(!ct_body_is_clean(own));
+    let no_subtle = CT_SRC.replacen("use subtle::ConstantTimeEq;", "", 1);
+    assert_ne!(no_subtle, CT_SRC);
+    assert!(!ct_body_is_clean(&no_subtle));
     let cmp = "let ok = expected == presented;\n";
     assert!(!no_bytewise_compare(cmp, false));
 }

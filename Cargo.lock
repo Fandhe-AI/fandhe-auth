@@ -310,6 +310,7 @@ dependencies = [
  "fandhe-auth-secret",
  "psl",
  "ring",
+ "subtle",
 ]
 
 [[package]]
