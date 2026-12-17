@@ -491,11 +491,12 @@ dep_scan_static() {
             pm = substr(mm, gs, j - gs + 1)
             # raw 識別子（r#path）・cfg_attr の中・先頭以外の位置も含め、識別子 path の直後に = が来る属性は全て対象にする（過検出は安全側）。
             if (pm ~ /(^|[^A-Za-z0-9_])path[ \t\r\n]*=/) {
-              # 値は「path = "文字列"」の素の形だけ読む（concat! などの式・cfg_attr の中で文字列が直後に来ない形は検査不能）
-              if (!match(text, /path[ \t\r\n]*=[ \t\r\n]*"([^"\\]|\\.)*"/)) print "U\t" name ":" ln
+              # 属性全体が素の #[path = "文字列"] のときだけ値を読む。cfg_attr の中・他の引数・式など、それ以外の形は全て検査不能（先頭の 1 件だけを見て素通りさせない）。
+              pv = text
+              if (pm ~ /cfg_attr/ || text !~ /^#[ \t\r\n]*!?[ \t\r\n]*\[[ \t\r\n]*path[ \t\r\n]*=[ \t\r\n]*"([^"\\]|\\.)*"[ \t\r\n]*\]$/) print "U\t" name ":" ln
               else {
-                pv = substr(text, RSTART, RLENGTH); sub(/^path[ \t\r\n]*=[ \t\r\n]*/, "", pv)
-                if (pv ~ /(\.\.|\\|^"\/)/ || pv !~ /\.rs"$/ || (pm !~ /cfg_attr/ && text !~ /^#[ \t\r\n]*!?[ \t\r\n]*\[[ \t\r\n]*path[ \t\r\n]*=[ \t\r\n]*"([^"\\]|\\.)*"[ \t\r\n]*\]$/)) print "U\t" name ":" ln
+                sub(/^#[ \t\r\n]*!?[ \t\r\n]*\[[ \t\r\n]*path[ \t\r\n]*=[ \t\r\n]*/, "", pv)
+                if (pv ~ /(\.\.|\\|^"\/)/ || pv !~ /\.rs"[ \t\r\n]*\]$/) print "U\t" name ":" ln
               }
             }
             # 許可リストの形だけ判定する。外の形は、下の数の照合でファイルごと検査不能にする。

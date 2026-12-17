@@ -491,6 +491,8 @@ al_case "path attribute inside cfg_attr outside src" U1 none '#[cfg_attr(unix, p
 al_case "raw identifier path attribute outside src" U1 none '#[r#path = "../x.rs"]\nmod x;\n'
 al_case "raw identifier path attribute inside src is still cannot-inspect" U1 none '#[r#path = "sub/x.rs"]\nmod x;\n'
 al_case "path attribute to a non-rs file" U1 none '#[path = "sub/x.txt"]\nmod x;\n'
+al_case "cfg_attr path hidden behind an earlier raw string" U1 none '#[cfg_attr(all(), doc = r#"path = \"a.rs\""#, path = "../b.rs")]\nmod x;\n'
+al_case "second path in a plain-looking group" U1 none '#[path = "sub/x.rs", path = "../b.rs"]\nmod x;\n'
 al_case "path attribute inside src is read normally" clean none '#[path = "sub/x.rs"]\nmod x;\n'
 al_case "include! of a source file" U1 none 'include!("gen.rs");\npub fn f() {}\n'
 al_case "include! from OUT_DIR" U1 none 'core::include!(concat!(env!("OUT_DIR"), "/x.rs"));\npub fn f() {}\n'
