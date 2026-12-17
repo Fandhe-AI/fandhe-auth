@@ -37,7 +37,7 @@ mkdir -p "${bin_dir}" "${work_dir}"
 
 # cargo-semver-checks: 版固定 + SHA256 検証済みのプリビルト。URL は env の固定値だけから組み立てる。
 archive="cargo-semver-checks-x86_64-unknown-linux-gnu.tar.gz"
-curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 120 \
+curl -fsSL --proto '=https' --proto-redir '=https' --retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 120 \
   --connect-timeout 20 --max-time 120 -o "${work_dir}/${archive}" \
   "https://github.com/obi1kenobi/cargo-semver-checks/releases/download/v${CARGO_SEMVER_CHECKS_VERSION}/${archive}"
 (cd "${work_dir}" && echo "${CARGO_SEMVER_CHECKS_SHA256}  ${archive}" | sha256sum -c -)
