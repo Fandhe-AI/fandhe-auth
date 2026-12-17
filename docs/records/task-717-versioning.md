@@ -159,6 +159,7 @@ CI への結線は 3/8（#5215）で、この段では `make check`・`make lint
 - 道具の版の確定と CI での入れ方（#5215）。advisory の確認。
 - `plugin-oidc` を合否に入れるか（今は対象外）。
 - `.claude/rules/verification.md`・`makefile.md` の表への `api-diff` の追記（`dotclaude-via-temp.md` の手順で配置する要対応）。
+  - 2026-12-17 の追記（上の文は記録した時点のもので、書き換えない）: #6667 で、`.claude/rules/verification.md` の表に索引の行を、`.claude/rules/makefile.md` の「ターゲットの契約」の表に `api-diff` の行を足した（`_/dotclaude/` を経て配置）。この項は済み。
 
 ### 10. 判定
 
