@@ -5,7 +5,7 @@
 //! 乱数部は 128 ビットの固定で、下げる設定も長くする口も置かない（`D-2026-12-08-4`・`D-2026-12-09-2`）。
 //! 名前・置き場・区切り・チェックサムの長さは仮称で人の確認待ち（`crate-amth` の予定だが `LIB-15` の判定まで core の crate 内）。
 //! 接頭辞の値は未決で設定で受ける（`AMTH-15`・`PoC-18`）。`AMTH-15` は検討中のままで、この module は確定を意味しない（`ACPT-7`）。
-//! 照合の流れの中での拒否の順序と保証は 2/10 が持つ。
+//! 照合の流れの中での拒否の順序は `check_before_lookup` が持つ（`AMTH-18`）。秘密スキャン向けの口は `scan_pattern`・`has_valid_checksum`（`AMTH-21`）。
 
 use core::fmt;
 
@@ -97,6 +97,81 @@ fn tail_value(c: u8) -> Option<u8> {
     }
 }
 
+/// 形とチェックサムの検査。形が先で、その間は `sha` を呼ばない。チェックサムは 1 回だけ計算する。
+fn check(raw: &str, prefix: &ApiKeyPrefix, sha: &dyn Sha256Port) -> Result<(), ApiKeyFormatError> {
+    let p = prefix.as_str().len();
+    let b = raw.as_bytes();
+    let sep2 = p + 1 + RANDOM_CHARS;
+    if b.len() != sep2 + 1 + CHECKSUM_CHARS
+        || !raw.is_ascii()
+        || !raw.starts_with(prefix.as_str())
+        || b[p] != SEP
+        || b[sep2] != SEP
+    {
+        return Err(ApiKeyFormatError::Shape);
+    }
+    let random = &b[p + 1..sep2];
+    let presented = &b[sep2 + 1..];
+    // 乱数部は復号せずに形だけ確かめる（復号した複製を作らない。`SECR-22`）。
+    // 16 バイト = 128 ビットを 22 文字（132 ビット）で表すので、末尾の文字の下位 4 ビットは余りで 0 になる。
+    // つまり末尾の文字の値は 16 の倍数（0・16・32・48）で、base64url では `A`・`Q`・`g`・`w` の 4 種になる。
+    let alphabet_ok = random
+        .iter()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'));
+    let canonical_tail = random
+        .last()
+        .is_some_and(|c| tail_value(*c).is_some_and(|v| v & 0x0f == 0));
+    if !alphabet_ok || !canonical_tail || base64url::decode(presented).is_none() {
+        return Err(ApiKeyFormatError::Shape);
+    }
+    let expected = checksum(&raw[..sep2], sha);
+    let diff = expected
+        .as_bytes()
+        .iter()
+        .zip(presented)
+        .fold(0u8, |acc, (x, y)| acc | (x ^ y));
+    if expected.len() != presented.len() || diff != 0 {
+        return Err(ApiKeyFormatError::Checksum);
+    }
+    Ok(())
+}
+
+/// チェックサムを確かめた値だけを引き当てへ渡す。検査が `Err` なら `lookup` を呼ばない（`AMTH-18`・fail-closed）。
+///
+/// 7/10 の照合はこの関門を通す。引き当ての鍵（4/10 のハッシュ）は `ApiKeyValue` からしか導けない形にする
+/// （`TODO(TASK-766)`: 4/10 で結線）。誤りは crate 内で 2 種のまま返し、外へ畳むのは呼び出し側（`THRT-25`）。
+///
+/// # Errors
+///
+/// `parse` と同じ。
+pub(crate) fn check_before_lookup<T>(
+    raw: &str,
+    prefix: &ApiKeyPrefix,
+    sha: &dyn Sha256Port,
+    lookup: impl FnOnce(&ApiKeyValue) -> T,
+) -> Result<T, ApiKeyFormatError> {
+    let v = ApiKeyValue::parse(raw, prefix, sha)?;
+    Ok(lookup(&v))
+}
+
+/// スキャナが拾った候補のチェックサムを、保存を使わずに確かめる（`AMTH-21`）。値の複製は持たず、真偽だけを返す（`SECR-22`・`SECR-23`）。
+pub(crate) fn has_valid_checksum(raw: &str, prefix: &ApiKeyPrefix, sha: &dyn Sha256Port) -> bool {
+    check(raw, prefix, sha).is_ok()
+}
+
+/// 秘密スキャン用の正規表現のソース（lookaround・後方参照なし）。末尾の文字は正準の 4 種（`A`・`Q`・`g`・`w`）に絞る。
+///
+/// `_` と `-` は文字集合にも入り `_` は区切りも兼ねるので、境界（前後が `[A-Za-z0-9_-]` でないこと）は
+/// スキャナ側の前後の条件で付ける。誤検出は `has_valid_checksum` で落とす。
+pub(crate) fn scan_pattern(prefix: &ApiKeyPrefix) -> String {
+    format!(
+        "{}_[A-Za-z0-9_-]{{{}}}[AQgw]_[A-Za-z0-9_-]{{{}}}",
+        prefix.as_str(),
+        RANDOM_CHARS - 1,
+        CHECKSUM_CHARS
+    )
+}
+
 impl ApiKeyValue {
     /// 新しい値を作る。`Rng` が失敗したら誤りをそのまま返し、部分的な値や 0 埋めの値で続けない（`HOST-2`）。
     ///
@@ -138,40 +213,7 @@ impl ApiKeyValue {
         prefix: &ApiKeyPrefix,
         sha: &dyn Sha256Port,
     ) -> Result<Self, ApiKeyFormatError> {
-        let p = prefix.as_str().len();
-        let b = raw.as_bytes();
-        let sep2 = p + 1 + RANDOM_CHARS;
-        if b.len() != sep2 + 1 + CHECKSUM_CHARS
-            || !raw.is_ascii()
-            || !raw.starts_with(prefix.as_str())
-            || b[p] != SEP
-            || b[sep2] != SEP
-        {
-            return Err(ApiKeyFormatError::Shape);
-        }
-        let random = &b[p + 1..sep2];
-        let presented = &b[sep2 + 1..];
-        // 乱数部は復号せずに形だけ確かめる（復号した複製を作らない。`SECR-22`）。
-        // 16 バイト = 128 ビットを 22 文字（132 ビット）で表すので、末尾の文字の下位 4 ビットは余りで 0 になる。
-        // つまり末尾の文字の値は 16 の倍数（0・16・32・48）で、base64url では `A`・`Q`・`g`・`w` の 4 種になる。
-        let alphabet_ok = random
-            .iter()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'));
-        let canonical_tail = random
-            .last()
-            .is_some_and(|c| tail_value(*c).is_some_and(|v| v & 0x0f == 0));
-        if !alphabet_ok || !canonical_tail || base64url::decode(presented).is_none() {
-            return Err(ApiKeyFormatError::Shape);
-        }
-        let expected = checksum(&raw[..sep2], sha);
-        let diff = expected
-            .as_bytes()
-            .iter()
-            .zip(presented)
-            .fold(0u8, |acc, (x, y)| acc | (x ^ y));
-        if expected.len() != presented.len() || diff != 0 {
-            return Err(ApiKeyFormatError::Checksum);
-        }
+        check(raw, prefix, sha)?;
         Ok(Self {
             value: SecretString::new(raw),
         })
