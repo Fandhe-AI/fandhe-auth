@@ -129,7 +129,7 @@
 ## 8/8 試験一式と再試行の分布
 
 置き場は `crates/adapter-pg/tests/common/serializable.rs`（分布の集計・再試行の包み・SERIALIZABLE のプール。4/8 の試験から原文のまま移し、上限・間隔を引数にした）、
-`serializable_consume_once_pg.rs`（決まった値の分布の試験を追加）、`serializable_tables_pg.rs`（読み返し・注入の trait が要る表）。名前は仮称で、人の確認待ち。
+`serializable_consume_once_pg.rs`（#1473 記録の値（承認未確認）の分布の試験を追加）、`serializable_tables_pg.rs`（読み返し・注入の trait が要る表）。名前は仮称で、人の確認待ち。
 `src/`・`Cargo.toml`・依存は変えていない。`Default` は #6961 の予定で、この段は定数で値を置いた（置き換えは別の作業）。
 
 - 2 つの設定: 試験の値（総数 128・間隔 1ms。要件の値ではない。`AUDB-23`）と、#1473 のコメントの記録の値（総数 10・間隔 100ms）。後者の承認は確かめていない。
@@ -138,9 +138,9 @@
   - `cargo test -p fandhe-auth-adapter-pg --locked --test serializable_tables_pg -- --ignored --nocapture`: 1 件合格。
 - 6 対象 × 3 回 × 64 呼び出しの競合（二重の消費は 0 件）:
   - 試験の値: 再試行に入った呼び出し 601 件、上限超過 0 件。auth-code は 2〜32 回、refresh は 2〜3 回、invitation は 2 回、state・device-code・recovery-code は 1〜2 回。
-  - 決まった値: 再試行に入った呼び出し 635 件、**上限超過 116 件**（auth-code だけ。192 呼び出しのうち、10 回目で終わった 125 件に上限超過 116 件を含む）。ほかの 5 対象は 0 件（refresh は 3 回、invitation は 2 回までで収まった）。
+  - #1473 記録の値（承認未確認）: 再試行に入った呼び出し 635 件、**上限超過 116 件**（auth-code だけ。192 呼び出しのうち、10 回目で終わった 125 件に上限超過 116 件を含む）。ほかの 5 対象は 0 件（refresh は 3 回、invitation は 2 回までで収まった）。
     試験は失敗が上限超過だけであることを確かめ、0 件を表明しない。
-- 所見: 64 本が同じ行を奪い合う負荷では、決まった値で auth-code が尽きる。負荷は試験の値で要件の値ではない（`AUDB-23`）。値が可用性の目標に合うかは人が判定する（`ACPT-7`）。値も負荷も変えていない。
+- 所見: 64 本が同じ行を奪い合う負荷では、#1473 記録の値（承認未確認）で auth-code が尽きる。負荷は試験の値で要件の値ではない（`AUDB-23`）。値が可用性の目標に合うかは人が判定する（`ACPT-7`）。値も負荷も変えていない。
 - 読み返し・注入の trait が要る表（試験の値）。`executed` と `failed` は `cases table=...` の行:
   - auth_code `executed=3 failed=0`、recovery_code `executed=3 failed=0`、invitation `executed=4 failed=0`、token_reuse `executed=1 failed=0`、token_injection `executed=2 failed=0`。除外したケースは無い（`AUDB-6`）。
   - 同じ実行の分布（再試行に入った呼び出し 25,884 件、上限超過 0 件）: auth-code は呼び出し 14,000 件で最大 59 回（p50 19・p99 52。試験の値の上限内）、invitation は最大 2 回、recovery-code は最大 2 回、token は 1 回。
@@ -148,5 +148,5 @@
 - 4/8 から引き継いだ 8/8 の分: (a) 上の 5 表を SERIALIZABLE で実行した。(b) 上限超過の件数を記録した（上）。(c) は未決。
 - 未決（決める人は利用者）:
   - ストア内部への再試行の結線の要否。各ストアの `classify` は `55P03`・`25P02` を `Unknown` に写したまま、プールの経路は再接続に乗らないまま（5/8・6/8）。
-  - 決まった値で auth-code が尽きることをどう扱うか（値・負荷の見直し）。
+  - #1473 記録の値（承認未確認）で auth-code が尽きることをどう扱うか（値・負荷の見直し）。
 - 参照実装の合格は組込み先の合格に数えず、`AUDB-29` を確定にしない（`ACPT-7`）。

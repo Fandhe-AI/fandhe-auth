@@ -29,7 +29,7 @@ use fandhe_auth_core::db_contract::{
     Rejection, SessionId, StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::auth_code::injection::{
-    AuthCodeInterruptedExchange, ExchangeInjection,
+    AuthCodeInterruptedExchange, AuthCodeRecordReadBack, ExchangeInjection, RecordCounts,
 };
 use fandhe_auth_db_tests::contract::auth_code::{AuthCodeIssuedReadBack, IssuedCounts};
 use fandhe_auth_db_tests::contract::invitation::{
@@ -172,6 +172,26 @@ impl AuthCodeInterruptedExchange for AuthCodeWrap {
                 .await
         })
         .await
+    }
+}
+
+const COUNT_RECORDS: &str = "SELECT count(*) FILTER (WHERE kind = 'issuance'), \
+    count(*) FILTER (WHERE kind = 'revocation') \
+    FROM auth_code_change_records WHERE code_sha256 = $1";
+
+impl AuthCodeRecordReadBack for AuthCodeWrap {
+    async fn count_records(&self, code: &AuthCodeValue) -> Result<RecordCounts, StoreError> {
+        // 平文は DB へ送らない（SECR-23）。
+        let hash = common::sha256(code.secret().expose());
+        let (i, r): (i64, i64) = sqlx::query_as(COUNT_RECORDS)
+            .bind(hash)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(unknown)?;
+        Ok(RecordCounts {
+            issuance: usize::try_from(i).map_err(unknown)?,
+            revocation: usize::try_from(r).map_err(unknown)?,
+        })
     }
 }
 
@@ -581,6 +601,20 @@ async fn audb29_serializable_remaining_tables_pass() {
 
     let r = run_cases(
         "adapter-pg-serializable",
+        || AuthCodeWrap {
+            codes: PgAuthCodeStore::new(pool.clone()),
+            sessions: PgSessionStore::new(pool.clone()),
+            pool: pool.clone(),
+            dist: Arc::clone(&dist),
+        },
+        &contract::auth_code::injection::injection_cases(),
+    )
+    .await;
+    let (e, f) = report("auth_code_injection", &r);
+    results.push(("auth_code_injection", e, f));
+
+    let r = run_cases(
+        "adapter-pg-serializable",
         || RecoveryWrap {
             inner: PgRecoveryCodeStore::new(pool.clone()),
             pool: pool.clone(),
@@ -636,9 +670,12 @@ async fn audb29_serializable_remaining_tables_pass() {
         dist.restarted(),
         dist.exhausted()
     );
+    let restarted = dist.restarted();
     pool.close().await;
     running.stop().expect("stops");
 
+    // 再試行が 0 件になる退行を見逃さない。
+    assert!(restarted > 0, "no restart observed");
     // 0 件を合格と読まない（AUDB-6）。ケースは 1 件も除外しない。
     for (name, executed, failed) in results {
         assert!(executed > 0, "{name}: no case executed");

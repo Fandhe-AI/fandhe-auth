@@ -54,7 +54,7 @@ const EXPIRES: i64 = NOW + 3_600_000;
 const SESSION_EXPIRES: i64 = NOW + 7_200_000;
 const TOKEN_EXPIRES: i64 = NOW + 86_400_000;
 
-/// #1473 のコメントの記録で決まった値（総数 10・間隔 100ms）。`Default` は #6961 で入る予定で、この段では定数で置く。
+/// #1473 の記録の値（承認未確認。総数 10・間隔 100ms）。`Default` は #6961 で入る予定で、この段では定数で置く。
 const DECIDED_MAX_ATTEMPTS: u32 = 10;
 const DECIDED_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -636,6 +636,12 @@ async fn race_all(policy: RetryPolicy, strict: bool) -> Race {
                 }
                 1
             } else {
+                if tally.succeeded() == 0 && tally.failed() == 0 {
+                    failures.push(format!(
+                        "{} round {round}: no success and no failure recorded",
+                        target.label()
+                    ));
+                }
                 if tally.succeeded() > 1 {
                     failures.push(format!(
                         "{} round {round}: succeeded={} (want at most 1)",
