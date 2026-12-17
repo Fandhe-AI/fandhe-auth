@@ -171,8 +171,8 @@ CI への結線は 3/8（#5215）で、この段では `make check`・`make lint
 
 - 利用者の決定（2026-12-14）: CI には検証済みのバイナリで入れた `cargo-semver-checks` だけを載せる。`cargo-public-api` はローカルで人が確かめる補助のまま残し、CI に載せない。新しい例外は作らない。
 - ジョブ ID `api-diff`、check 名 `make api-diff (cargo-semver-checks)`。`ci.yml` に足し、`ci-complete` の `needs` に入れた。
-- ジョブは `contents: read` のみ・`persist-credentials: false`・`timeout-minutes: 30`。ステップは checkout（`fetch-depth: 2`）・`scripts/install-msrv.sh`・`scripts/install-api-diff-tools.sh`・`make api-diff` の 4 つ。`continue-on-error`・ステップの `if:` は無い。
-- 検査は `API_DIFF_SEMVER_ONLY=1 API_BASELINE_REV="$(git rev-parse --verify HEAD^1)" make api-diff`。`API_DIFF_SEMVER_ONLY=1` は `cargo-semver-checks` だけを流す（値は 1 だけ受け付け、ほかは 2）。CI での終了コードは 0・1（破壊的）・2（検査不能）で、`cargo-public-api` の補完を流さないため 3 は出ない。署名の変化は CI では検査されない（0 は「semver-checks が破壊的変更を検出しなかった」だけを指す。ローカルの `make api-diff`〔`API_DIFF_SEMVER_ONLY` なし〕で人が確かめる）。
+- ジョブ単位の `permissions:` は置かず、最上位の `contents: read` を継承する（`check`・`build-test`・`lint` と同じ。`make ci-needs` はジョブ単位の値を `{}` だけ許す）。ジョブは `persist-credentials: false`・`timeout-minutes: 30`。ステップは checkout（`fetch-depth: 2`）・`scripts/install-msrv.sh`・`scripts/install-api-diff-tools.sh`・`make api-diff` の 4 つ。`continue-on-error`・ステップの `if:` は無い。
+- 検査は `API_DIFF_SEMVER_ONLY=1 API_BASELINE_REV="$(git rev-parse --verify HEAD^1)" make api-diff`。`API_DIFF_SEMVER_ONLY=1` は `cargo-semver-checks` だけを流す（値は 1 だけ受け付け、ほかは 2。`GITHUB_ACTIONS=true` のときだけ有効で、ローカルでは 2）。CI での終了コードは 0・1（破壊的）・2（検査不能）で、`cargo-public-api` の補完を流さないため 3 は出ない。署名の変化は CI では検査されない（0 は「semver-checks が破壊的変更を検出しなかった」だけを指す。ローカルの `make api-diff`〔`API_DIFF_SEMVER_ONLY` なし〕で人が確かめる）。
 - 道具: `cargo-semver-checks` 0.52.0 だけ（ビルド済みの資産。版と SHA256 を `ci.yml` の `env` に宣言し検証。`check`・`deps-audit` ジョブと同じ手順 9 の既存の方式）。SHA256 は 2026-12-14 に資産を実測し、リリース API の digest と一致を確認。`cargo install`・nightly の導入は CI に無い。
 - `scripts/install-api-diff-tools.sh` は 0 以外の失敗を全て終了コード 2 に揃える（`set -E` と ERR trap。取得・SHA256 検証・展開の失敗も 2）。
 - キャッシュは入れていない（`check-api-diff.sh` は target を一時の場所に置く）。

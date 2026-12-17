@@ -28,6 +28,7 @@ done
 require_cmd curl || exit 2
 require_cmd sha256sum || exit 2
 require_cmd tar || exit 2
+require_cmd install || exit 2
 require_cmd cargo || exit 2
 
 root="${RUNNER_TEMP}/api-diff-tools"

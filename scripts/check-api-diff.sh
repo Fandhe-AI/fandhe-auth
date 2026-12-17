@@ -11,7 +11,7 @@
 # 出力は crate 名・道具名・件数・lint 名・判定と、変わった公開関数の経路・旧新の署名だけ（生の出力・絶対パスは出さない）。
 # CI では API_DIFF_SEMVER_ONLY=1 で cargo-semver-checks だけを流す（cargo-public-api と nightly は CI に載せない。利用者の決定 2026-12-14）。
 # cargo-public-api の補完（署名の変化の人の確認）はローカルで人が確かめる補助のまま残す。API_DIFF_SEMVER_ONLY=1 のときは補完を流さず、終了コード 3 は出ない（署名の変化は検査されない。0 は「semver-checks が破壊的変更を検出しなかった」だけを指す）。
-# 値は 1 だけを受け付ける（ほかは 2）。道具を減らす口はこの 1 つだけで、major を許す・crate を減らす口ではない。
+# 値は 1 だけを受け付け（ほかは 2）、GITHUB_ACTIONS=true のときだけ有効（ほかは 2。ローカルでは補完を省けない）。道具を減らす口はこの 1 つだけで、major を許す・crate を減らす口ではない。
 # 終了コード: 0 破壊的変更も未判定の署名の変化も無い / 1 cargo-semver-checks が破壊的と判定、または自己試験の異常（3 と重なれば 1）/ 2 検査不能（fail-closed）/ 3 semver-checks は検出しないが公開関数の署名が変わっていて、互換かどうかを人が確かめる（非 0 なので make は止まる）。
 set -euo pipefail
 unset CDPATH
@@ -60,6 +60,10 @@ case "${API_DIFF_SEMVER_ONLY-}" in
   1) SEMVER_ONLY=1 ;;
   *) die2 "API_DIFF_SEMVER_ONLY must be unset or 1" ;;
 esac
+# 補完を省く口は CI（GITHUB_ACTIONS=true）だけで開く。ローカルの make api-diff は常に補完まで流す。
+if [ "${SEMVER_ONLY}" -eq 1 ] && [ "${GITHUB_ACTIONS-}" != "true" ]; then
+  die2 "API_DIFF_SEMVER_ONLY=1 is accepted only in CI (GITHUB_ACTIONS=true); run make api-diff without it locally"
+fi
 if [ "${SEMVER_ONLY}" -eq 0 ]; then
   require_cmd cargo-public-api || exit 2
 fi

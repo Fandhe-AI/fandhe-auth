@@ -612,6 +612,8 @@ jobs:
   # 基準は checkout の merge commit の第 1 親（PR では base の先端、push では直前の main）。暫定で、比較の相手は未決（docs/records/task-717-versioning.md の 3/8）。
   # CI は cargo-semver-checks だけを流す（API_DIFF_SEMVER_ONLY=1）。終了コード 1（破壊的）・2（検査不能）は失敗にする（3 は出ない）。continue-on-error・if: は付けない。
   # 署名の変化の補完（cargo-public-api）は CI で流さない。ローカルの make api-diff で人が確かめる。
+  # 限界（暫定）: --release-type は minor 固定で、major に上げた正当な破壊的変更を通す口は未実装（比較の相手と合わせて未決。人が決める）。
+  # それまで、公開 API を壊す PR はこのジョブで失敗し、ci-complete も失敗する。このジョブを外す・失敗を許す変更はしない。
   api-diff:
     name: "make api-diff (cargo-semver-checks)"
     runs-on: ubuntu-latest
