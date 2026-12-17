@@ -38,6 +38,7 @@
 
 - 方式を足す: `register` の網羅の `match`・`plugin_registry.rs` の試験の `expected`・`ALL`（手書きで、漏れは型で検知されない）を合わせて直す。
 - 契約の版を上げる: `CURRENT` と、`TASK-717` の版の対応の記録を直す。
+  - 2026-12-17 の追記: 対応の記録は `crates/core/plugin-contract-versions.md`、検査は `crates/core/tests/plugin_contract_version_table.rs`（`TASK-717` 5/8・#5217）。行は末尾に足す。
 - 能力・subject の出所の欄を足す: `TASK-745`・`TASK-732` の受け持ちで、`PLG-24` の期待を緩めない。
 - IdP の語を足す: `no_idp_branch_scan.rs` の `IDP_WORDS` と、各語が各形で検知される試験を合わせて直す。
 
