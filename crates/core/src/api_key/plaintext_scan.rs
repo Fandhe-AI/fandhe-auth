@@ -4,6 +4,7 @@
 //! 7 形は PoC の走査（AGCR-46・DGRT-6）にそろえる。値の 4 形（生・base64・base64url・16 進）と、
 //! 乱数部を復号したバイトの 3 形（16 進・base64・base64url）。復号の起点を乱数部とするのは Claude の読み。
 //! 限界: 大文字の 16 進・10 進・圧縮・値の一部・長さ・ハッシュは拾わず、メモリは走査しない。
+//! 監査の面とハッシュは `audit_secrecy_tests` が見る。
 //! 合格は AMTH-16・AMTH-17 を確定にしない（ACPT-7・CG-2）。
 
 use std::fmt;
@@ -14,7 +15,7 @@ use super::{RANDOM_BYTES, RANDOM_CHARS};
 use crate::dpop::base64url;
 
 /// 針の最小のバイト数。短い針は偶然の一致を招くので、満たさなければ走査を成立させない。
-const MIN_NEEDLE: usize = 8;
+pub(super) const MIN_NEEDLE: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Form {
@@ -69,19 +70,18 @@ pub(super) struct Finding {
     pub(super) form: Form,
 }
 
-fn hex(b: &[u8]) -> String {
+pub(super) fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 /// 標準の base64（パディングなし）。符号器は書かず、base64url の出力の 2 文字を置き換える。
 /// パディング付きの出力はこの針を前方に含むので、パディングなしの針で両方を拾う。
-fn std_b64(data: &[u8]) -> String {
+pub(super) fn std_b64(data: &[u8]) -> String {
     base64url::encode(data).replace('-', "+").replace('_', "/")
 }
 
-/// 平文から 7 形の針を作る。作れない形があれば黙って減らさず `Err`。
-pub(super) fn needles(plain: &SecretString) -> Result<Vec<Needle>, ScanBlind> {
-    let whole = plain.expose().as_bytes();
+/// 乱数部を復号した生のバイト。取れなければ `Err`。
+pub(super) fn random_bytes(plain: &SecretString) -> Result<Vec<u8>, ScanBlind> {
     // 接頭辞は `_` を含まないが、乱数部の base64url は `_` を含みうるので、最初の `_` の後ろの固定長を取る。
     let (_, rest) = plain.expose().split_once('_').ok_or(ScanBlind)?;
     let random = rest.get(..RANDOM_CHARS).ok_or(ScanBlind)?;
@@ -89,6 +89,13 @@ pub(super) fn needles(plain: &SecretString) -> Result<Vec<Needle>, ScanBlind> {
     if bytes.len() < RANDOM_BYTES {
         return Err(ScanBlind);
     }
+    Ok(bytes)
+}
+
+/// 平文から 7 形の針を作る。作れない形があれば黙って減らさず `Err`。
+pub(super) fn needles(plain: &SecretString) -> Result<Vec<Needle>, ScanBlind> {
+    let whole = plain.expose().as_bytes();
+    let bytes = random_bytes(plain)?;
     let out: Vec<Needle> = ALL
         .iter()
         .map(|&form| {
