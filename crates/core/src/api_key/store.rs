@@ -231,6 +231,11 @@ impl ApiKeyRecord {
     pub(crate) fn is_revoked(&self) -> bool {
         self.revoked
     }
+
+    /// 認証結果の型（`principal`）を作るためだけの分解。ほかの用途に使わない。
+    pub(super) fn into_parts(self) -> (ApiKeyId, PrincipalId, ApiKeyScope) {
+        (self.id, self.owner, self.scope)
+    }
 }
 
 impl fmt::Debug for ApiKeyRecord {

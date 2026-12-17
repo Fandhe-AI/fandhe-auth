@@ -11,6 +11,7 @@ use core::fmt;
 
 use super::ApiKeyFormatError;
 use super::ApiKeyPrefix;
+use super::principal::ApiKeyPrincipal;
 use super::reject::ApiKeyRejected;
 use super::store::{ApiKeyId, ApiKeyRecord, ApiKeyStore, ID_BYTES};
 use super::verify::{ApiKeyVerifyError, verify_api_key};
@@ -251,6 +252,8 @@ pub(crate) fn revoke_failure_event(err: StoreError, id: &ApiKeyId, at_ms: i64) -
 }
 
 /// 照合して、結果を 1 回だけ記録する。外向きの結果と記録の成否は分けて返し、記録の失敗で外向きの結果を変えない（`THRT-25`・`HOST-12`）。
+///
+/// 受理の結果は `ApiKeyPrincipal`（人の本人の結果とは別の型。`AMTH-23`）。`ApiKeyRecord` を認証の結果として渡さない。
 pub(crate) async fn verify_api_key_recorded<S: ApiKeyStore, K: AuthEventSink>(
     store: &S,
     sink: &K,
@@ -258,8 +261,14 @@ pub(crate) async fn verify_api_key_recorded<S: ApiKeyStore, K: AuthEventSink>(
     prefix: &ApiKeyPrefix,
     sha: &dyn Sha256Port,
     now_ms: i64,
-) -> (Result<ApiKeyRecord, ApiKeyRejected>, Result<(), SinkError>) {
+) -> (
+    Result<ApiKeyPrincipal, ApiKeyRejected>,
+    Result<(), SinkError>,
+) {
     let result = verify_api_key(store, raw, prefix, sha, now_ms).await;
     let recorded = sink.record(verify_event(&result, now_ms)).await;
-    (result.map_err(ApiKeyVerifyError::fold), recorded)
+    let outward = result
+        .map(ApiKeyPrincipal::from_accepted)
+        .map_err(ApiKeyVerifyError::fold);
+    (outward, recorded)
 }
