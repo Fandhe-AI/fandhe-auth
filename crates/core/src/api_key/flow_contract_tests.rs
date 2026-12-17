@@ -492,8 +492,7 @@ fn run_scenario<F: FlowUnderTest>(f: &F, flaw: Flaw) -> Result<Scenario, Violati
     let host = FakeHostAuthorizer::scripted([
         HostInjected::Respond(Decision::Allow), // 発行
         HostInjected::Respond(Decision::Deny),  // 発行（拒否）
-        HostInjected::Respond(Decision::Allow), // 他の本人としての失効
-        HostInjected::Respond(Decision::Allow), // 未知のキーの失効
+        HostInjected::Respond(Decision::Allow), // 未知のキー (1, 99) に対する revoke_others
     ]);
     let e = Env::new(flaw, FakeSessions::ok(1, NOW), host);
     let mut minted = Vec::new();
@@ -586,13 +585,12 @@ type NeedleSets = (Vec<Vec<u8>>, Vec<Vec<u8>>);
 
 /// 針（バイト列）。平文の 7 形と、ハッシュの生・16 進・base64・base64url。
 fn needle_set(raw: &str, hash: &[u8; 32]) -> Result<NeedleSets, Violation> {
-    let plain_needles: Vec<Vec<u8>> = match needles(&SecretString::new(raw)) {
-        Ok(n) => n
-            .iter()
-            .map(|x| x.text.expose().as_bytes().to_vec())
-            .collect(),
-        Err(_) => vec![raw.as_bytes().to_vec()],
-    };
+    // AUDB-6・SECR-23: 針の生成に失敗したら、平文 1 形へ縮退せず fail-closed にする。
+    let plain_needles: Vec<Vec<u8>> = needles(&SecretString::new(raw))
+        .map_err(|_| Violation::ScanBlind)?
+        .iter()
+        .map(|x| x.text.expose().as_bytes().to_vec())
+        .collect();
     let hash_needles = vec![
         hash.to_vec(),
         hex(hash).into_bytes(),
@@ -809,10 +807,10 @@ fn audb6_store_flaws_are_detected() {
 
 #[test]
 fn audb6_secret_scan_detects_a_spiked_surface() {
-    let k = mint(21);
-    let raw = k.hash().as_bytes().to_vec();
-    let (p, h) = needle_set(&hex(&raw), k.hash().as_bytes()).unwrap();
+    let mut k = mint(21);
+    let raw = plain(&mut k);
+    let (p, h) = needle_set(&raw, k.hash().as_bytes()).unwrap();
     let all: Vec<Vec<u8>> = p.into_iter().chain(h).collect();
-    assert!(leaks(&[hex(&raw).into_bytes()], &all));
+    assert!(leaks(&[raw.clone().into_bytes()], &all));
     assert!(!leaks(&[b"unrelated surface".to_vec()], &all));
 }
