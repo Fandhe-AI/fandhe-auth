@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # scripts/hooks/ のフックスクリプト自体の回帰テストの part 21（TASK-717 (7/8)・LIB-22・#5219）。check-non-exhaustive.sh を使い捨ての workspace で通しで流す負の試験。
-# 入口は test-hooks.sh（`make test-hooks`・CI の test-hooks ジョブ）。cargo と clippy が要る。無ければ CI（CI か GITHUB_ACTIONS が設定）では失敗、ローカルでは TAP の `# SKIP`（合格に数えない）。
+# 入口は test-hooks.sh（`make test-hooks`・CI の test-hooks ジョブ）。cargo・clippy・python3 が要る。無ければ CI（CI か GITHUB_ACTIONS が設定）では失敗、ローカルでは TAP の `# SKIP`（合格に数えない）。
 # 本体の自己試験が通らない経路（4 crate・real モードのパス・crate ごとの計数・終了コード）を外から確かめる。終了コード 1 は違反と自己試験の異常の両方なので、NE1 の行と件数も必ず照合する。
 # 作業場所は repo の target/ の下（共有の /tmp の親の .cargo/config.toml を別の利用者に置かれて任意のコードが走るのを防ぐ。part 12 と同じ理由）。
 # 期待は緩めない（AUDB-6）。part の間で状態は引き継がない。
@@ -21,11 +21,11 @@ else
   fail "non-exhaustive: X0 an argument is rejected (2)" "got ${nx_rc}"
 fi
 
-if ! command -v cargo > /dev/null 2>&1 || ! HOME="${real_home}" cargo clippy --version > /dev/null 2>&1; then
+if ! command -v cargo > /dev/null 2>&1 || ! HOME="${real_home}" cargo clippy --version > /dev/null 2>&1 || ! command -v python3 > /dev/null 2>&1; then
   if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
-    fail "non-exhaustive: cargo and clippy are required in CI" "missing prerequisite"
+    fail "non-exhaustive: cargo, clippy and python3 are required in CI" "missing prerequisite"
   else
-    echo "ok - non-exhaustive # SKIP cargo or clippy not found (not counted as a pass)"
+    echo "ok - non-exhaustive # SKIP cargo, clippy or python3 not found (not counted as a pass)"
   fi
   finish "part 21"
   exit 0

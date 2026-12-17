@@ -89,7 +89,7 @@
 
 ### 2. 置き場と前提
 
-- `scripts/hooks/test-hooks-21.sh`（part 21。`test-hooks.sh` の `parts` に足した）。cargo と clippy が要る。無ければ CI では失敗、ローカルでは `# SKIP`（合格に数えない）。引数の拒否（X0）は cargo なしで流す。
+- `scripts/hooks/test-hooks-21.sh`（part 21。`test-hooks.sh` の `parts` に足した）。cargo・clippy・python3 が要る。無ければ CI では失敗、ローカルでは `# SKIP`（合格に数えない）。引数の拒否（X0）は cargo なしで流す。
 - 作業場所は repo の `target/` の下。fixture は edition 2021・依存なしの 4 crate（`fandhe-auth-core`・`-secret`・`-db-tests`・`-client`）で、lockfile は `cargo generate-lockfile --offline`。
 - 終了コード 1 は違反と自己試験の異常の両方なので、終了コードに加えて `NE1 <パス>:<行> <lint>` の行を行全体の一致で照合し、`NE1 ` で始まる行の数と crate ごとの `violations=N marked=M` も照合する（余分な検出も失敗）。
 
