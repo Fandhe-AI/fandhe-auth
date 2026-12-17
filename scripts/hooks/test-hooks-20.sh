@@ -70,9 +70,17 @@ pub fn cfgmulti() {}
 #[deprecated(since = "1.0.0")]
 #[doc(note = "z")]
 pub fn leak() {}
+#[
+    deprecated
+]
+pub fn splitbare() {}
+#[
+    deprecated(since = "1.0.0")
+]
+pub fn splitnonote() {}
 EOT
 dp_line() { grep -n -- "$1" "${dp_dir}/a.rs" | head -1 | cut -d: -f1; }
-for c in "single ok:1.0.0" "plain none" "multi ok:1.1.0" "after_blank none" "bare bad" "namevalue bad" "nonote bad" "emptynote bad" "badsince bad" "cfgattr unknown" "commented none" "blankgap ok:1.0.0" "cfgmulti unknown" "leak bad"; do
+for c in "single ok:1.0.0" "plain none" "multi ok:1.1.0" "after_blank none" "bare bad" "namevalue bad" "nonote bad" "emptynote bad" "badsince bad" "cfgattr unknown" "commented none" "blankgap ok:1.0.0" "cfgmulti unknown" "leak bad" "splitbare bad" "splitnonote bad"; do
   # shellcheck disable=SC2086
   set -- ${c}
   dp_eq "attr_at $1" "$2" "$(dep_attr_at "${dp_dir}/a.rs" "$(dp_line "fn $1")")"
@@ -82,7 +90,7 @@ dp_eq "attr_at out of range" "none" "$(dep_attr_at "${dp_dir}/a.rs" 9999)"
 
 # dep_scan_static (DP0)
 out="$(dep_scan_static "${dp_dir}/a.rs")"
-dp_eq "scan_static violations" "6" "$(printf '%s\n' "${out}" | grep -c '^V' || true)"
+dp_eq "scan_static violations" "8" "$(printf '%s\n' "${out}" | grep -c '^V' || true)"
 dp_eq "scan_static unknown" "2" "$(printf '%s\n' "${out}" | grep -c '^U' || true)"
 cat >"${dp_dir}/ok.rs" <<'EOT'
 // #[deprecated]
@@ -114,6 +122,8 @@ dp_judge "unreadable location" 1.0.0 2.0.0 "U" 'function_missing\tf\tunreadable'
 dp_judge "cfg_attr in baseline" 1.0.0 2.0.0 "U" 'function_missing\tf\tunknown'
 dp_judge "version lowered" 1.0.0 0.9.0 "U" 'function_missing\tf\tok:1.0.0'
 dp_judge "pre-release version" 0.0.0 0.0.1-alpha "U" 'function_missing\tf\tok:0.0.0'
+dp_judge "version lowered, no removal" 1.0.0 0.9.0 "U" ''
+dp_judge "pre-release version, no removal" 0.0.0 0.0.1-alpha "U" ''
 dp_judge "0.x major raise" 0.1.0 0.2.0 "-" 'function_missing\tf\tok:0.1.0'
 
 finish "part 20"

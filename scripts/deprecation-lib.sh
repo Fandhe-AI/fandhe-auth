@@ -120,7 +120,7 @@ dep_attr_at() {
 }
 
 # dep_scan_static <ファイル>...: DP0。V<TAB>ファイル:行 は違反、U<TAB>ファイル:行 は検査不能（cfg_attr の中の deprecated）を 1 行ずつ出す。
-# コメント行は読まない。複数行の属性は括弧が閉じるまで連結する。
+# コメント行は読まない。属性は #[ の行から括弧が閉じるまで連結し、属性名が次の行にあっても読む。
 dep_scan_static() {
   [ "$#" -gt 0 ] || return 0
   awk "${DEP_AWK_PARSE}"'
@@ -130,8 +130,7 @@ dep_scan_static() {
       if (buf == "") {
         t = l; sub(/^[ \t]+/, "", t)
         if (t ~ /^\/\//) next
-        if (l !~ /deprecated/ && l !~ /cfg_attr[ \t]*\(/) next
-        if (l !~ /#\[/ && l !~ /cfg_attr/) next
+        if (l !~ /#\[/) next
         buf = l; start = FNR; bal = dep_bal(l)
         bal = -bal
         # dep_bal は閉じ - 開きを返すので、未閉じの量は開き - 閉じ = -dep_bal
@@ -153,10 +152,14 @@ dep_scan_static() {
 dep_judge() {
   local base="$1" now="$2" rec="$3" n lint item st maj c
   n="$(awk 'END { print NR }' "${rec}")"
-  [ "${n}" -gt 0 ] || return 0
   maj="$(dep_major_raised "${base}" "${now}")"
+  # 版の形式・引き下げの検証は削除件数によらず先に行う（不正なら検査不能）。
+  if [ "${maj}" = bad ]; then
+    printf 'U\tversion %s -> %s is not a plain raise or has an unreadable form\n' "${base}" "${now}"
+    return 0
+  fi
+  [ "${n}" -gt 0 ] || return 0
   case "${maj}" in
-    bad) printf 'U\tversion %s -> %s is not a plain raise or has an unreadable form\n' "${base}" "${now}" ;;
     no) printf 'V\tDP3\t%s removed public item(s) but the version %s -> %s is not a major raise\n' "${n}" "${base}" "${now}" ;;
   esac
   while IFS="$(printf '\t')" read -r lint item st; do
