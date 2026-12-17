@@ -146,6 +146,14 @@
 
 表の観点・重大度は変えない。利用者の決定の記録で、人が確認した記録でも、安全の確定でもない（CG-2・TASK-83）。
 
+2026-12-17 の追記（`D-2026-12-17-4`。上の文は記録した時点のもので、書き換えない）: 利用者が spec の `D-2026-12-17-4` で、公開 API の差分検査（`make api-diff`）の運用の 3 点を決めた。正は spec の決定で、この項はその索引である。要点だけ写すと次のとおりで、食い違うときは spec を正とする。
+
+- 版（`Cargo.toml` の `version`。workspace の版を含む）を上げる変更は、人が出すリリースの PR だけに限る。公開するまでは `0.0.0` のままで、自動のラン（`implement-issue-tree`）の PR が版を上げていたら指摘する（`D-2026-12-17-4` の (3)(b)。`D-2026-12-17-2` の (5) の「版を上げた PR を人が見るか」の 1 点への答えとして記録された。その PR を人がレビューするかは未決）。
+- 検査の水準の書き換え、すなわち `Cargo.toml` の `[package.metadata.cargo-semver-checks]`・`[workspace.metadata.cargo-semver-checks]` を足す・変える変更は、人の例外の承認が要る。見つけたら `scripts/check-api-diff.sh` は検査不能（終了コード 2）で止め、承認が無い間は合格として扱わない（同 (3)(c)。script への結線は別の PR で、この追記の時点の base には無いことがある）。承認の記録が無い書き換えは指摘する。
+- `api-diff` ジョブは、今は ruleset の required に個別に登録しない。自動マージの検査は、集約ジョブ `ci-complete`（`needs` に `api-diff` を含む）を通す（同 (3)(a)）。required に入れるかは、ruleset の調整後に改めて伺う（未決）。`ci-complete` の `needs` から `api-diff` を外す・失敗を許す変更は、この決定に含まれない。
+
+表の観点・重大度は変えない。利用者の決定の記録で、人が確認した記録でも、安全の確定でもない（CG-2・TASK-83）。
+
 ## 観点 3: 再利用・アセット化
 
 根拠の本文は `.claude/rules/coding-rust.md`・`secret-values.md`・`code-comment-style.md`・`spec-reference.md`。
