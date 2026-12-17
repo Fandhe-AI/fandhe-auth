@@ -161,6 +161,8 @@ impl MemoryApiKeyStore {
             r.owner.clone(),
             scope,
             r.expires_at_ms,
+            // RevokeIgnored は絞り込みを忘れる欠陥で、列の値は偽らない。
+            r.revoked_at_ms.is_some(),
             stored,
         )))
     }
