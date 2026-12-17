@@ -97,17 +97,14 @@ impl ApiKeyValue {
         sha: &dyn Sha256Port,
     ) -> Result<Self, RngError> {
         let mut buf = [0u8; RANDOM_BYTES];
-        let filled = rng.fill(&mut buf);
-        let random = base64url::encode(&buf);
-        // 最善努力の消去。最適化で消えうる。
-        buf.fill(0);
-        std::hint::black_box(&mut buf);
-        filled?;
+        // 失敗したらバッファは符号化せず捨てる（`HOST-2`）。消去は `fandhe-auth-secret` の共有実装に任せ、ここに独自の処理を置かない（`SECR-22`）。
+        rng.fill(&mut buf)?;
+        let random = SecretString::new(base64url::encode(&buf));
         let mut s =
             String::with_capacity(prefix.as_str().len() + RANDOM_CHARS + CHECKSUM_CHARS + 2);
         s.push_str(prefix.as_str());
         s.push(char::from(SEP));
-        s.push_str(&random);
+        s.push_str(random.expose());
         let sum = checksum(&s, sha);
         s.push(char::from(SEP));
         s.push_str(&sum);
@@ -142,8 +139,12 @@ impl ApiKeyValue {
         }
         let random = &b[p + 1..sep2];
         let presented = &b[sep2 + 1..];
-        let decoded = base64url::decode(random).ok_or(ApiKeyFormatError::Shape)?;
-        if decoded.len() != RANDOM_BYTES || base64url::decode(presented).is_none() {
+        // 乱数部は復号せずに形だけ確かめる（復号した複製を作らない。`SECR-22`）。22 文字で 16 バイト、末尾の余りのビットは 0。
+        let alphabet_ok = random
+            .iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'));
+        let canonical_tail = random.last().is_some_and(|c| b"AQgw".contains(c));
+        if !alphabet_ok || !canonical_tail || base64url::decode(presented).is_none() {
             return Err(ApiKeyFormatError::Shape);
         }
         let expected = checksum(&raw[..sep2], sha);

@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::sync::Mutex;
 
 /// SHA-256 の代わりの試験用の口。受けた入力を記録する（暗号ではない）。
-struct Recording(Mutex<Vec<Vec<u8>>>);
+struct Recording(Mutex<Vec<SecretString>>);
 
 impl Recording {
     fn new() -> Self {
@@ -19,7 +19,10 @@ impl Recording {
 
 impl Sha256Port for Recording {
     fn digest(&self, input: &[u8]) -> [u8; 32] {
-        self.0.lock().unwrap().push(input.to_vec());
+        // 入力は乱数部を含むので `SecretString` で持つ（SECR-10）。
+        self.0.lock().unwrap().push(SecretString::new(
+            String::from_utf8_lossy(input).into_owned(),
+        ));
         // 入力の全バイトが出力の全バイトへ効く決定的な写像（暗号ではない）。
         let mut acc: u32 = 17;
         for (i, b) in input.iter().enumerate() {
@@ -75,7 +78,8 @@ fn amth15_generate_then_parse_roundtrip() {
     assert_eq!(b[p.as_str().len()], b'_');
     assert_eq!(b[p.as_str().len() + 1 + RANDOM_CHARS], b'_');
     let parsed = ApiKeyValue::parse(&s, &p, &sha).unwrap();
-    assert_eq!(parsed.value.expose(), s);
+    // SECR-23: 失敗時に値を出さないよう、比較の結果だけを渡す。
+    assert!(parsed.value.expose() == s);
 }
 
 #[test]
@@ -118,9 +122,9 @@ fn amth15_checksum_input_is_prefix_and_random_part() {
     let seen = sha.0.lock().unwrap();
     assert_eq!(seen.len(), 1);
     let cut = s.len() - 1 - CHECKSUM_CHARS;
-    assert_eq!(seen[0], s.as_bytes()[..cut]);
-    let d = Recording::new().digest(&seen[0]);
-    assert_eq!(&s[cut + 1..], base64url::encode(&d[..4]));
+    assert!(seen[0].expose().as_bytes() == &s.as_bytes()[..cut]);
+    let d = Recording::new().digest(seen[0].expose().as_bytes());
+    assert!(s[cut + 1..] == base64url::encode(&d[..4]));
     assert_eq!(s.len() - cut - 1, 6);
 }
 
