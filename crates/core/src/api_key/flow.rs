@@ -126,7 +126,7 @@ fn principal_ref(p: &PrincipalId) -> String {
 }
 
 /// 空でない本人の ID から作るため失敗しないはずだが、失敗は拒否に倒す（`HOST-15`）。
-fn identifiers(
+pub(super) fn identifiers(
     actor: &PrincipalId,
     owner: &PrincipalId,
 ) -> Result<(ActorId, ResourceId), GateRefusal> {
@@ -137,7 +137,7 @@ fn identifiers(
 }
 
 /// 組込み先に認可を問う。`Allow` 以外は全て拒否（理由は監査にだけ使う）。
-async fn authorize<'a, H: HostAuthorizer>(
+pub(super) async fn authorize<'a, H: HostAuthorizer>(
     host: &H,
     actor: &'a ActorId,
     action: AdminAction,
@@ -148,9 +148,13 @@ async fn authorize<'a, H: HostAuthorizer>(
         .map_err(|e| GateRefusal::HostDenied(e.reason()))
 }
 
-/// 印が期待の操作のものでなければ拒否する。
-fn expect_action(mark: &HostAuthorized<'_>, want: AdminAction) -> Result<(), GateRefusal> {
-    if mark.action() == want {
+/// 印が期待の操作と保存先の持ち主のものでなければ拒否する（対象の取り違えを防ぐ。`HOST-14`）。
+fn expect_action(
+    mark: &HostAuthorized<'_>,
+    want: AdminAction,
+    owner: &PrincipalId,
+) -> Result<(), GateRefusal> {
+    if mark.action() == want && mark.resource().as_str() == principal_ref(owner) {
         Ok(())
     } else {
         Err(GateRefusal::HostDenied(AdminDenyReason::Failed))
@@ -198,7 +202,7 @@ where
 }
 
 /// 認可の印を受けた後の副作用（乱数・保存）。印が発行のものでなければ何も呼ばず拒否する。
-async fn issue_after_authorization<A, S, K, H>(
+pub(super) async fn issue_after_authorization<A, S, K, H>(
     deps: &FlowDeps<'_, A, S, K, H>,
     req: IssueRequest<'_>,
     owner: PrincipalId,
@@ -211,7 +215,7 @@ where
     H: HostAuthorizer,
 {
     let now = req.now_ms;
-    if let Err(e) = expect_action(mark, AdminAction::IssueApiKey) {
+    if let Err(e) = expect_action(mark, AdminAction::IssueApiKey, &owner) {
         return issue_fail(deps.sink, OpFailure::Gate(e), None, now).await;
     }
     // 不正な期限は乱数を引く前に拒否する（保存しない ID を記録に残さない）。
@@ -327,7 +331,7 @@ where
 }
 
 /// 認可の印を受けた後の保存。印が失効のものでなければ何も呼ばず拒否する。
-async fn revoke_after_authorization<A, S, K, H>(
+pub(super) async fn revoke_after_authorization<A, S, K, H>(
     deps: &FlowDeps<'_, A, S, K, H>,
     req: AdminRevokeRequest<'_>,
     mark: &HostAuthorized<'_>,
@@ -337,7 +341,7 @@ where
     K: AuthEventSink,
 {
     let now = req.now_ms;
-    if let Err(e) = expect_action(mark, AdminAction::RevokeApiKey) {
+    if let Err(e) = expect_action(mark, AdminAction::RevokeApiKey, &req.owner) {
         return revoke_fail(deps.sink, e, &req.key_id, now).await;
     }
     revoke_in_store(deps.keys, deps.sink, req.owner, &req.key_id, now).await

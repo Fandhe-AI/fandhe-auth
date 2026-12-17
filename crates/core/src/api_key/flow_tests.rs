@@ -843,3 +843,25 @@ fn sess29_allowed_admin_revoke_with_a_wrong_owner_is_refused_by_the_store() {
     );
     assert!(verify(&rig.keys.inner, &raw, NOW).is_ok());
 }
+
+/// `HOST-14`: 印の対象が保存先の持ち主と違えば、保存を呼ばずに拒否する（対象の取り違えを防ぐ）。
+#[test]
+fn host14_mark_for_another_owner_is_refused_before_the_store() {
+    let sess = FakeSessions::ok(2, NOW);
+    let rig = Rig::new();
+    let mut k = mint(3);
+    put(&rig.keys.inner, &k, 3);
+    let raw = plain(&mut k);
+    let host = allow();
+    let (actor, resource) = super::flow::identifiers(&principal(2), &principal(9)).unwrap();
+    let p = presented();
+    let out = run(async {
+        let mark = super::flow::authorize(&host, &actor, AdminAction::RevokeApiKey, &resource)
+            .await
+            .unwrap();
+        super::flow::revoke_after_authorization(&rig.deps(&sess, &host), admin_req(&p, 3, 3), &mark)
+            .await
+    });
+    assert!(out.0.is_err());
+    assert!(verify(&rig.keys.inner, &raw, NOW).is_ok());
+}
