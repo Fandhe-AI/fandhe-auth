@@ -334,6 +334,10 @@ mod hash_tests;
 mod issue_tests;
 #[cfg(test)]
 mod memory_store;
+#[cfg(test)]
+mod plaintext_scan;
+#[cfg(test)]
+mod plaintext_scan_tests;
 mod reject;
 #[cfg(test)]
 mod reject_tests;
