@@ -195,6 +195,21 @@ pub fn badesc() {}
 #[deprecated(since = "1.0.0", note = "\u{20}")]
 pub fn blanknote() {}
 EOT
+# 文字列の内部の改行（複数行の note・行継続の since）は Rust の値として復号し、トークン間の改行だけを空白にする。
+cat >"${dp_dir}/ml.rs" <<'EOT'
+#[deprecated(
+    since = "1.\
+            0.0",
+    note = "line one
+line two"
+)]
+pub fn mlok() {}
+#[deprecated(since = "1.0.0", note = "\
+    ")]
+pub fn mlblank() {}
+EOT
+dp_eq "scan_static multi-line note and continued since" "V	${dp_dir}/ml.rs:8" "$(dep_scan_static "${dp_dir}/ml.rs")"
+dp_eq "attr_at multi-line string note" "ok:1.0.0" "$(dep_attr_at "${dp_dir}/ml.rs" "$(grep -n 'fn mlok' "${dp_dir}/ml.rs" | cut -d: -f1)")"
 dp_eq "scan_static violations after comments and escapes" "3" "$(dep_scan_static "${dp_dir}/cmbad.rs" | grep -c '^V' || true)"
 dp_eq "scan_static violation line after comment" "V	${dp_dir}/cmbad.rs:3" "$(dep_scan_static "${dp_dir}/cmbad.rs" | head -1)"
 

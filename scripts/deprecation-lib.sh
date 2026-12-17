@@ -67,8 +67,10 @@ DEP_AWK_PARSE='
 function dep_rep(c, n,    o) { o = ""; while (n-- > 0) o = o c; return o }
 # seg の改行以外の全文字を c に置き換える（改行は残し、行番号と位置を保つ）。
 function dep_fill(seg, c) { gsub(/[^\n]/, c, seg); return seg }
+# 文字列の中身用。改行も x にする（文字列の内部の改行をトークン間の改行と区別するため。nlx が真のときだけ）。
+function dep_fillq(seg, nlx) { if (nlx) { gsub(/./, "x", seg); return seg } return dep_fill(seg, "x") }
 # 文字列（通常・raw）とコメントの中身を同じ長さで潰した写しを返す。属性名・括弧の判定は写しで行い、値は元の文字列から位置で取る。
-function dep_mask(s,    out, i, n, ch, p, ok, j, h, cl, k, c, e, ap, dp) {
+function dep_mask(s, nlx,    out, i, n, ch, p, ok, j, h, cl, k, c, e, ap, dp) {
   n = length(s); out = ""; i = 1; ap = "\047"
   while (i <= n) {
     ch = substr(s, i, 1)
@@ -94,8 +96,8 @@ function dep_mask(s,    out, i, n, ch, p, ok, j, h, cl, k, c, e, ap, dp) {
         if (substr(s, j, 1) == "\"") {
           h = j - i - 1; cl = "\"" dep_rep("#", h)
           k = index(substr(s, j + 1), cl)
-          if (k == 0) { out = out substr(s, i, j - i + 1) dep_fill(substr(s, j + 1), "x"); i = n + 1; continue }
-          out = out substr(s, i, j - i + 1) dep_fill(substr(s, j + 1, k - 1), "x") cl
+          if (k == 0) { out = out substr(s, i, j - i + 1) dep_fillq(substr(s, j + 1), nlx); i = n + 1; continue }
+          out = out substr(s, i, j - i + 1) dep_fillq(substr(s, j + 1, k - 1), nlx) cl
           i = j + k + length(cl); continue
         }
       }
@@ -105,8 +107,8 @@ function dep_mask(s,    out, i, n, ch, p, ok, j, h, cl, k, c, e, ap, dp) {
     if (ch == "\"") {
       j = i + 1
       while (j <= n) { c = substr(s, j, 1); if (c == "\\") j += 2; else if (c == "\"") break; else j++ }
-      if (j > n) { out = out "\"" dep_fill(substr(s, i + 1), "x"); i = n + 1; continue }
-      out = out "\"" dep_fill(substr(s, i + 1, j - i - 1), "x") "\""; i = j + 1; continue
+      if (j > n) { out = out "\"" dep_fillq(substr(s, i + 1), nlx); i = n + 1; continue }
+      out = out "\"" dep_fillq(substr(s, i + 1, j - i - 1), nlx) "\""; i = j + 1; continue
     }
     out = out ch; i++
   }
@@ -138,7 +140,7 @@ function dep_unesc(v,    out, i, n, d, k, hx) {
     if (d == "r") { out = out dep_chr(13); i += 2; continue }
     if (d == "t") { out = out dep_chr(9); i += 2; continue }
     if (d == "0") { out = out "?"; i += 2; continue }
-    if (d == " " || d == "\t") { i += 2; while (substr(v, i, 1) ~ /[ \t]/) i++; continue }
+    if (d == " " || d == "\t" || d == "\n" || d == "\r") { i += 2; while (substr(v, i, 1) ~ /[ \t\r\n]/) i++; continue }
     out = out d; i += 2
   }
   return out
@@ -162,8 +164,9 @@ function dep_strval(m, o, key,    pre, v, p, h, st, en) {
   return "\001"
 }
 function dep_parse(text, pm,    m, rest, rm, c, s, n, dd, pi, ch) {
-  m = (pm == "") ? dep_mask(text) : pm
-  gsub(/\n/, " ", m); gsub(/\n/, " ", text)
+  # 写しは文字列の中の改行も x にして作り直す（pm は使わない）。トークン間の改行だけを空白にし、文字列の内部の改行は元のまま残す。
+  m = dep_mask(text, 1)
+  for (pi = 1; pi <= length(m); pi++) if (substr(m, pi, 1) == "\n") { m = substr(m, 1, pi - 1) " " substr(m, pi + 1); text = substr(text, 1, pi - 1) " " substr(text, pi + 1) }
   if (m ~ /cfg_attr[ \t]*\(/ && m ~ /deprecated/) return "unknown"
   if (!match(m, /#[ \t]*\[[ \t]*deprecated/)) return "none"
   pi = RSTART + RLENGTH
@@ -186,7 +189,7 @@ function dep_parse(text, pm,    m, rest, rm, c, s, n, dd, pi, ch) {
   s = dep_strval(rm, rest, "since")
   if (s !~ /^[0-9]+\.[0-9]+\.[0-9]+$/) return "bad"
   n = dep_strval(rm, rest, "note")
-  if (n == "\001" || n ~ /^[ \t]*$/) return "bad"
+  if (n == "\001" || n ~ /^[ \t\r\n]*$/) return "bad"
   return "ok:" s
 }
 function dep_balm(t,    o, cl) { o = gsub(/[[(]/, "", t); cl = gsub(/[])]/, "", t); return cl - o }
