@@ -7,7 +7,7 @@
 
 #![cfg_attr(
     test,
-    allow(
+    expect(
         dead_code,
         reason = "callers land in 6/10 (memory impl and contract tests)"
     )
