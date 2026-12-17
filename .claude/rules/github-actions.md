@@ -34,7 +34,7 @@ CI 独自のロジックは持たず、ローカルと同じ `make` / `scripts/`
 MSRV の値そのものは `.claude/rules/coding-rust.md` の「unsafe・MSRV・edition・整形」を正とし、ここには写さない。
 新しい stable での検査は無く、足すかは未定。入れ方の例外は「ジョブ・ワークフローを追加するときのチェックリスト」の 9 を参照する。
 
-`api-diff` ジョブ（TASK-717 3/8）は、`cargo-semver-checks` だけを版 + SHA256 で `scripts/install-api-diff-tools.sh` により入れ（9 の既存の方式で、新しい例外は無い）、`API_DIFF_SEMVER_ONLY=1` で流す。`cargo-public-api` と日付固定の nightly は CI に載せない（利用者の決定 2026-12-14。補完はローカルで人が確かめる）。check 名の required への登録も未実施（ruleset の変更で、利用者の指示を待つ）。`--release-type` は minor 固定で、major に上げた正当な破壊的変更を通す口は未実装（比較の相手と合わせて未決。`docs/records/task-717-versioning.md` の 3/8）。それまで公開 API を壊す PR は `api-diff` と `ci-complete` で失敗する。このジョブを外す・失敗を許す扱いは利用者の判断を待つ。
+`api-diff` ジョブ（TASK-717 3/8）は、`cargo-semver-checks` だけを版 + SHA256 で `scripts/install-api-diff-tools.sh` により入れ（9 の既存の方式で、新しい例外は無い）、`API_DIFF_SEMVER_ONLY=1` で流す。`cargo-public-api` と日付固定の nightly は CI に載せない（利用者の決定 2026-12-14。補完はローカルで人が確かめる）。check 名の required への登録も未実施（ruleset の変更で、利用者の指示を待つ）。判定は spec の `D-2026-12-17-2`・`D-2026-12-17-3` による: 比較の相手は base で、base と版が同じ crate は `--release-type minor`、版を上げた crate だけ上げ幅から判定する。版を上げずに公開 API を壊す PR は `api-diff` と `ci-complete` で失敗する。走った検査が 0 件は版を major に上げた crate のときだけ合格で、ほかは検査不能（2）。このジョブを外す・失敗を許す扱いは、どちらの決定にも含まれず、利用者の判断を待つ。
 
 ## PR ごとの実行と定期の実行の振り分け（TASK-6 7/10。#54）
 
