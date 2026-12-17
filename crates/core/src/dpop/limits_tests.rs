@@ -3,14 +3,16 @@
 //! 〔モック〕で、確定の証拠にしない（ACPT-7）。窓の値は PoC の値で要件の値ではない。
 //! 実際の保管の保持と複数インスタンスでの共有は組込み先の契約テストが確かめる（AUDB-71）。
 
+use super::claims::check_required_claims;
+use super::compact::check_compact_jwt;
 use super::iat::IatWindow;
-use super::limits::{DpopLimits, JtiRetention, LimitsError};
+use super::limits::{DpopLimits, JtiRetention, LimitsError, ProofLengthLimits};
 use super::port_fakes::{
     ConfiguredNonceKey, ConfiguredPublicUrl, MemoryReplayStore, SharedReplayStore, calls,
     fresh_material,
 };
 use super::public_url::RequestPath;
-use super::test_support::{WF, WP, base, limits, run, signed, window};
+use super::test_support::{MAX, MAX_JTI, WF, WP, base, limits, run, signed, window};
 use super::verifier::{DpopPorts, PortCheckError, ProofRequest, ProofSite};
 use super::verifier_tests::StubSha;
 use crate::ports::fixed::FixedClock;
@@ -18,6 +20,10 @@ use crate::ports::fixed::FixedClock;
 const T_S: i64 = 1_700_000_000;
 
 type Ports = DpopPorts<FixedClock, SharedReplayStore, ConfiguredNonceKey, ConfiguredPublicUrl>;
+
+fn lens() -> ProofLengthLimits {
+    ProofLengthLimits::new(MAX, MAX_JTI)
+}
 
 fn span() -> u64 {
     window().acceptance_span_ms()
@@ -49,10 +55,10 @@ fn agcr_26_retention_below_window_is_rejected_at_the_boundary() {
     let w = window();
     let s = w.acceptance_span_ms();
     assert_eq!(s, (u64::from(WP) + u64::from(WF)) * 1000);
-    assert!(DpopLimits::new(w, JtiRetention::from_millis(s)).is_ok());
-    assert!(DpopLimits::new(w, JtiRetention::from_millis(s + 1)).is_ok());
+    assert!(DpopLimits::new(w, JtiRetention::from_millis(s), lens()).is_ok());
+    assert!(DpopLimits::new(w, JtiRetention::from_millis(s + 1), lens()).is_ok());
     assert_eq!(
-        DpopLimits::new(w, JtiRetention::from_millis(s - 1)).unwrap_err(),
+        DpopLimits::new(w, JtiRetention::from_millis(s - 1), lens()).unwrap_err(),
         LimitsError::RetentionShorterThanWindow
     );
 }
@@ -61,16 +67,23 @@ fn agcr_26_retention_below_window_is_rejected_at_the_boundary() {
 fn agcr_26_past_side_alone_is_not_enough() {
     let w = window();
     let past_only = JtiRetention::from_millis(u64::from(WP) * 1000);
-    assert!(DpopLimits::new(w, past_only).is_err());
+    assert!(DpopLimits::new(w, past_only, lens()).is_err());
 }
 
 #[test]
 fn agcr_26_zero_retention_and_extreme_window() {
-    assert!(DpopLimits::new(IatWindow::new(1, 0), JtiRetention::from_millis(0)).is_err());
-    assert!(DpopLimits::new(IatWindow::new(0, 0), JtiRetention::from_millis(0)).is_ok());
+    assert!(DpopLimits::new(IatWindow::new(1, 0), JtiRetention::from_millis(0), lens()).is_err());
+    assert!(DpopLimits::new(IatWindow::new(0, 0), JtiRetention::from_millis(0), lens()).is_ok());
     let w = IatWindow::new(u32::MAX, u32::MAX);
-    assert!(DpopLimits::new(w, JtiRetention::from_millis(w.acceptance_span_ms() - 1)).is_err());
-    assert!(DpopLimits::new(w, JtiRetention::from_millis(w.acceptance_span_ms())).is_ok());
+    assert!(
+        DpopLimits::new(
+            w,
+            JtiRetention::from_millis(w.acceptance_span_ms() - 1),
+            lens()
+        )
+        .is_err()
+    );
+    assert!(DpopLimits::new(w, JtiRetention::from_millis(w.acceptance_span_ms()), lens()).is_ok());
 }
 
 #[test]
@@ -146,4 +159,67 @@ fn agcr_26_store_is_not_called_when_window_check_rejects() {
         Err(PortCheckError::Proof(super::DpopError::Iat))
     );
     assert_eq!(calls(&h), 0);
+}
+
+/// AGCR-26: 宣言した初期値は D-2026-10-17-33 の (2) の値と一致する（spec の数を直書きして比べる）。
+#[test]
+fn agcr_26_initial_declares_the_spec_values() {
+    let l = DpopLimits::initial();
+    assert_eq!(l.window(), IatWindow::new(60, 5));
+    assert_eq!(l.retention().as_millis(), 65_000);
+    assert_eq!(l.lengths().max_proof_len(), 4096);
+    assert_eq!(l.lengths().max_jti_len(), 128);
+}
+
+/// AGCR-26: 初期値の窓・保持・長さを `new` に通しても受理され、保持が 1 ms 短ければ拒否される。
+#[test]
+fn agcr_26_initial_satisfies_the_retention_relation() {
+    let l = DpopLimits::initial();
+    let ok = DpopLimits::new(l.window(), l.retention(), l.lengths());
+    assert!(ok.is_ok());
+    let short = JtiRetention::from_millis(l.retention().as_millis() - 1);
+    assert_eq!(
+        DpopLimits::new(l.window(), short, l.lengths()).unwrap_err(),
+        LimitsError::RetentionShorterThanWindow
+    );
+}
+
+/// AGCR-12・AGCR-13: 宣言した長さの上限が D2・D3 の境界に結び付く（4096 は受理・4097 は拒否、128 は受理・129 は拒否）。
+#[test]
+fn agcr_26_initial_length_limits_bind_to_d2_and_d3() {
+    let n = DpopLimits::initial().lengths();
+    // ちょうど上限の長さの proof は受理され、上限を 1 下げると拒否される。
+    let max = n.max_proof_len();
+    let v = (0..max)
+        .map(|pad| {
+            let mut p = base(1);
+            p = p.p("pad", &format!("\"{}\"", "a".repeat(pad)));
+            p.render()
+        })
+        .find(|v| v.len() == max)
+        .expect("a proof of exactly the limit exists");
+    assert!(check_compact_jwt(v.as_bytes(), max).is_ok());
+    assert!(check_compact_jwt(v.as_bytes(), max - 1).is_err());
+
+    let proof_with_jti = |len: usize| {
+        base(1)
+            .p("jti", &format!("\"{}\"", "a".repeat(len)))
+            .render()
+    };
+    let accepted = proof_with_jti(n.max_jti_len());
+    let c = check_compact_jwt(accepted.as_bytes(), MAX).unwrap();
+    assert!(check_required_claims(&c, n.max_jti_len()).is_ok());
+    let over = proof_with_jti(n.max_jti_len() + 1);
+    let c = check_compact_jwt(over.as_bytes(), MAX).unwrap();
+    assert!(check_required_claims(&c, n.max_jti_len()).is_err());
+}
+
+/// SECR-11・AGCR-27: Debug に値が出ない。
+#[test]
+fn agcr_26_debug_does_not_print_values() {
+    let l = DpopLimits::initial();
+    let s = format!("{l:?} {:?}", l.lengths());
+    for v in ["4096", "128", "60", "65000"] {
+        assert!(!s.contains(v));
+    }
 }

@@ -3,8 +3,8 @@
 //! 役割: D7 を通った [`SignedProof`] に、D8・D9・D11・D12・D13 と、nonce の鍵の取得、D14 の記録を、4 つの口
 //! （`Clock`・`ReplayStore`・`NonceKeyProvider`・`PublicUrlResolver`）経由で順に掛ける。口は 4 つとも必須で、
 //! 既定の実装・省略できる形を置かない（HOST-23）。依存を渡さずに呼ぶ経路は型で 0 件にする（AGCR-56）。
-//! 作らないもの: D1〜D6 の接続（TASK-431・AGCR-29 の人の確認待ち）、nonce の検証（TASK-429）、長さの値の宣言
-//! （#541）、対外の種類への写し（TASK-430）。成功は受理ではなく、受理を返す経路は 0 件のまま（ACPT-7）。
+//! 作らないもの: D1〜D6 の接続（TASK-431・AGCR-29 の人の確認待ち）、nonce の検証（TASK-429）、長さの上限の結線（値は `limits` が宣言済み）、
+//! 対外の種類への写し（TASK-430）。成功は受理ではなく、受理を返す経路は 0 件のまま（ACPT-7）。
 
 use core::fmt;
 use std::future::Future;

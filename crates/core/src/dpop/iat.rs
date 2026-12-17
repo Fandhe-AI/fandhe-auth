@@ -2,7 +2,7 @@
 //!
 //! 入力は [`SignedProof`] だけで、署名の検証（D7）より前には呼べない（AGCR-17）。時刻は値で受け、ここでは読まない
 //! （DPOL-1・DPOL-3）。時計を読んで渡すのは検証の入口（TASK-777。AGCR-56）である。
-//! 窓の値は設定として TASK-428（AGCR-26）が宣言し、ここは既定値を持たない。外す引数・設定・feature は作らない
+//! 窓の初期値は `limits` が宣言し（AGCR-26）、ここは値を持たない。外す引数・設定・feature は作らない
 //! （DPOL-30〜DPOL-32）。通ったことは proof の受理ではない（ACPT-7）。
 //!
 //! ちょうどの境界（過去 Wp 秒・未来 Wf 秒）を受理する選択は PoC-9 に合わせたもので、
@@ -15,7 +15,6 @@ use super::signature::SignedProof;
 /// `iat` の窓。過去 `past_secs` 秒・未来 `future_secs` 秒まで（秒）。型名は仮称で人の確認待ち。
 ///
 /// 符号なしなので負の窓は作れない。保持との関係式の検査は `limits`（AGCR-26）。
-// TODO(TASK-428): 既定値の宣言と長さの上限の検査（#541）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct IatWindow {
     past_secs: u32,
