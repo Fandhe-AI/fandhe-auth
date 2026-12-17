@@ -1,0 +1,51 @@
+//! API Key／PAT の照合を通った結果の型（`AMTH-23` の型の分離だけ）。
+//!
+//! 人の本人の結果（`AuthenticatedSession`）とは別の独立した型で、共通の列挙子にも変換にもしない。
+//! 作れるのは受理の分岐（`from_accepted`）だけで、失効済み・期限切れの行から作る道は無い。
+//! 持ち主の `PrincipalId` を返す読み取りは置かない。`&PrincipalId` を受ける人の操作へ渡せてしまうため。
+//! 持ち主の渡し方は未決（`Q-2026-10-30-17`）。scope の検査は `TASK-767`（`AMTH-19`）。
+//! 名前・置き場は仮称（spec の `Principal::ApiKey` とずれる）で人の確認待ち。確定を意味しない（`LIB-15`・`ACPT-7`）。
+
+use core::fmt;
+
+use super::store::{ApiKeyId, ApiKeyRecord, ApiKeyScope};
+use crate::db_contract::PrincipalId;
+
+/// 照合を通った API Key の結果。`Clone`・`Default`・`Display`・変換を持たない。
+pub(crate) struct ApiKeyPrincipal {
+    key_id: ApiKeyId,
+    owner: PrincipalId,
+    scope: ApiKeyScope,
+}
+
+impl ApiKeyPrincipal {
+    /// 受理した行から作る。呼ぶのは照合の受理の分岐だけ（`audit::verify_api_key_recorded`）。
+    pub(super) fn from_accepted(record: ApiKeyRecord) -> Self {
+        let (key_id, owner, scope) = record.into_parts();
+        Self {
+            key_id,
+            owner,
+            scope,
+        }
+    }
+
+    pub(crate) fn key_id(&self) -> &ApiKeyId {
+        &self.key_id
+    }
+
+    pub(crate) fn scope(&self) -> &ApiKeyScope {
+        &self.scope
+    }
+
+    /// 持ち主かどうかの比較だけ。識別子そのものは返さない。
+    pub(crate) fn is_owned_by(&self, p: &PrincipalId) -> bool {
+        &self.owner == p
+    }
+}
+
+// AAUD-42・SECR-23: 内部 ID・持ち主・scope を出さない固定の文字列。
+impl fmt::Debug for ApiKeyPrincipal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ApiKeyPrincipal(..)")
+    }
+}

@@ -38,3 +38,17 @@
 
 限界: 大文字の 16 進・10 進・圧縮・16 バイトに満たない値の一部・メモリは走査しない。組込み先の sink の保存先・ログは対象外。
 残り（決めるのは人）: TOTP・コードの走査は `TASK-762`〜`764` 待ち。`AUDB-26`（巻き戻しの後の失敗の監査）はこの段で主張しない。合格は `AMTH-22` を確定にしない（`ACPT-7`・`CG-2`）。
+
+# TASK-768 3/6: 認証結果の型の分離
+
+`AMTH-23` のうち型の分離だけを扱う（〔モック〕。`AMTH-23` を満たしたことにも確定にもしない。`ACPT-7`・`CG-2`）。
+
+- 型の対応: 照合の受理の結果は `ApiKeyPrincipal`（仮称。`crates/core/src/api_key/principal.rs`、crate の中だけ）。人の本人の結果（`AuthenticatedSession`）とは独立した型で、共通の列挙子にしない。
+- 作り方: 受理した `ApiKeyRecord` から `from_accepted` だけ。呼び出しは `verify_api_key_recorded` の受理の分岐の 1 か所。`verify_api_key`（低い層）は `ApiKeyRecord` を返すまま。
+- 読み取り: `key_id`・`scope`・`is_owned_by`。持ち主の `PrincipalId` を返す `owner` は置かない。`&PrincipalId` を受ける人の操作へ渡せてしまうため。
+- `Debug` は固定の文字列（`AAUD-42`・`SECR-23`）。監査の欄と回数は変えない（`AMTH-22`）。
+- 縛った変換（`assert_not_impl!`。`principal_tests`）: `ApiKeyPrincipal` から `AuthenticatedSession`・`PrincipalId`・`SessionId`・`ActorId` への `Into`、`AsRef<PrincipalId>`、`Borrow`、`Deref`。逆向きの `AuthenticatedSession`・`PrincipalId`・`ApiKeyRecord` からの `Into`。`Clone`・`Default`・`PartialEq`・`Display`。
+- 陽性対照: `assert_not_impl!(ApiKeyPrincipal: fmt::Debug)` を一時的に足すとコンパイルが落ちることを確かめ、消した。
+
+限界: `assert_not_impl!` は列挙した trait だけを縛る。新しい読み取りを足す変更はレビューで見る。公開 API は変えない。
+残り（決めるのは人）: 名前・置き場（仮称 `Principal::ApiKey` とのずれ。`LIB-15`）。持ち主の識別子の組込み先への渡し方（`Q-2026-10-30-17`）。scope の検査（`TASK-767`）。発行・失効の条件（4/6・5/6）。契約テスト（6/6）。
