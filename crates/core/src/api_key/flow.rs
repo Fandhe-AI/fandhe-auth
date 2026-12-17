@@ -129,6 +129,11 @@ where
         let (f, ev) = fail(OpFailure::Gate(e), None);
         return record_failure(deps.sink, f, ev).await;
     }
+    // 不正な期限は乱数を引く前に拒否する（保存しない ID を記録に残さない）。
+    if req.expires_at_ms <= now {
+        let (f, ev) = fail(OpFailure::InvalidExpiry, None);
+        return record_failure(deps.sink, f, ev).await;
+    }
     let id = match ApiKeyId::generate(deps.rng) {
         Ok(id) => id,
         Err(e) => {
