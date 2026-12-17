@@ -162,6 +162,23 @@ impl ApiKeyEventDetail {
         self.key_id.as_ref()
     }
 
+    /// 全欄のバイト列（試験専用。秘密の走査の面）。欄を足すと分解がコンパイルで落ち、走査の漏れを防ぐ。
+    #[cfg(test)]
+    pub(crate) fn field_bytes(&self) -> Vec<Vec<u8>> {
+        let Self {
+            operation,
+            reason,
+            key_id,
+            at_ms,
+        } = self;
+        let mut out = vec![operation.as_str().as_bytes().to_vec()];
+        out.extend(reason.iter().map(|r| r.as_str().as_bytes().to_vec()));
+        out.extend(key_id.iter().map(|k| k.to_vec()));
+        out.push(at_ms.to_le_bytes().to_vec());
+        out.push(at_ms.to_string().into_bytes());
+        out
+    }
+
     /// 試験用の値。
     #[cfg(test)]
     pub(crate) fn sample() -> Self {

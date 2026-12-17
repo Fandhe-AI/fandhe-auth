@@ -327,6 +327,8 @@ macro_rules! assert_not_impl {
 
 mod audit;
 #[cfg(test)]
+mod audit_secrecy_tests;
+#[cfg(test)]
 mod audit_tests;
 mod ct;
 #[cfg(test)]
