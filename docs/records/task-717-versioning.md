@@ -230,7 +230,7 @@ CI への結線は 3/8（#5215）で、この段では `make check`・`make lint
 
 ## 7/8 負の試験（#5219）
 
-#5219 で記入する。
+→ `docs/records/task-717-non-exhaustive.md` の「7/8 負の試験（#5219）」に記入した（context 予算）。
 
 ## 8/8 まとめ（#5220）
 
