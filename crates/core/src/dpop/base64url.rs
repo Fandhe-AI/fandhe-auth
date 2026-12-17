@@ -19,7 +19,7 @@ pub(crate) fn encode(data: &[u8]) -> String {
 }
 
 /// 厳格に復号する。空の入力は空のバイト列になる。拒否は `None`（入力を運ばない）。
-pub(super) fn decode(input: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn decode(input: &[u8]) -> Option<Vec<u8>> {
     if input.len() % 4 == 1 {
         return None;
     }
