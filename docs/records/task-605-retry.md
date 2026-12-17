@@ -125,3 +125,11 @@
   - 揺らぎが無い。
 - 参照実装の合格は組込み先の合格に数えず、`AUDB-29`・`AUDB-31`・`AUDB-32` を確定にしない（`ACPT-7`）。
 - 後続: 値の決定は 7/8（#1473）、全表の実行と分布の記録は 8/8（#1474）。
+
+## 2026-12-17 の追記（#6961。既定値）
+
+- 置いた値は TASK-605 7/8（#1473）の結果のコメントの決定による（利用者が 2026-12-17 の対話で選んだ選択肢を Claude が記録したもの）。`RetryPolicy::default()` は総数 10・間隔 100 ms、`ReconnectPolicy::default()` は総数 5・最初の間隔 1 秒・倍率 1.6・上限 20 秒。どちらも設定で変えられる（`new`・`with_growth_ratio`）。上の「`Default` なし」「値は 7/8」の記述は記録した時点のもので、書き換えない。
+- 倍率 1.6 は整数の倍率では表せないため、倍率を分子 ÷ 分母の比で持つ形にし、`with_growth_ratio`（1 未満は `None`）と `growth_ratio()`（旧 `growth()` の置き換え。公開 API の互換を壊すので `!` を付ける）を足した。`new` の署名と既存の試験の値・期待は変えていない（`AUDB-6`）。計算は `u128` のナノ秒で行い、オーバーフローしない。
+- 待ちの合計: 再接続は 4 回で 1 s・1.6 s・2.56 s・4.096 s の合計 9.256 秒（上限 20 秒には届かない）。再試行は 9 回 × 100 ms = 900 ms。揺らぎ（jitter）は今も無い（6/8 の既知の限界のまま）。可用性の目標との突き合わせは 8/8（#1474）で見直す。
+- 試験: `retry_policy_default_values`・`reconnect_policy_default_values`・`reconnect_default_interval_sequence`・`reconnect_default_exhausts_after_five_connects`・`retry_default_exhausts_after_ten_attempts`・`growth_ratio_below_one_is_rejected`・`growth_ratio_integer_matches_new`。
+- 参照実装の合格は組込み先の合格に数えず、`AUDB-29`・`AUDB-82` を確定にしない（`ACPT-7`）。`AUDB-31`・`AUDB-32` は移管済みのまま（実行は組込み先）。

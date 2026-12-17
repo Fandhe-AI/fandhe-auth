@@ -1,7 +1,7 @@
-//! トランザクションを最初から上限つきで再試行するループ（試験専用の参照実装。値は持たない）。
+//! トランザクションを最初から上限つきで再試行するループ（試験専用の参照実装）。
 //!
 //! 再試行の実装と SQLSTATE の対応は組込み先の担当の予定で、ここは参照実装である（AUDB-29）。
-//! 上限と間隔は呼び出し側が渡す設定値で、既定値は置かない。値は利用者が決める。
+//! 上限と間隔は設定値で、既定値は TASK-605 7/8（#1473）で利用者が決めた値を `Default` に置く。設定で変えられる。
 //! 参照実装の合格は組込み先の合格に数えず、AUDB-29・AUDB-82 の確定にもならない（ACPT-7）。
 
 use std::future::Future;
@@ -12,13 +12,28 @@ use fandhe_auth_core::db_contract::StoreError;
 
 use crate::retry_class::{RetryClass, reclassify_aborted, retry_class};
 
-/// 再試行の設定。`Default` は実装せず、値は呼び出し側が決める。
+/// 再試行の設定。`Default` は総数 10・間隔 100 ms（TASK-605 7/8）。要件の値ではない（AUDB-23）。
 ///
 /// 上限は 0・無制限を表せない型にし、上限を外す指定は作らない（DPOL-30〜32）。
 #[derive(Debug, Clone, Copy)]
 pub struct RetryPolicy {
     max_attempts: NonZeroU32,
     interval: Duration,
+}
+
+/// 既定値の根拠は TASK-605 7/8（#1473）の決定。参照実装の値で、AUDB-29・AUDB-82 の確定にならない（ACPT-7）。
+const DEFAULT_MAX_ATTEMPTS: NonZeroU32 = NonZeroU32::new(10).unwrap();
+const DEFAULT_RETRY_INTERVAL: Duration = Duration::from_millis(100);
+const DEFAULT_MAX_CONNECTS: NonZeroU32 = NonZeroU32::new(5).unwrap();
+const DEFAULT_FIRST_INTERVAL: Duration = Duration::from_secs(1);
+const DEFAULT_GROWTH_NUM: NonZeroU32 = NonZeroU32::new(8).unwrap();
+const DEFAULT_GROWTH_DEN: NonZeroU32 = NonZeroU32::new(5).unwrap();
+const DEFAULT_MAX_INTERVAL: Duration = Duration::from_secs(20);
+
+impl Default for RetryPolicy {
+    fn default() -> Self {
+        Self::new(DEFAULT_MAX_ATTEMPTS, DEFAULT_RETRY_INTERVAL)
+    }
 }
 
 impl RetryPolicy {
@@ -332,19 +347,32 @@ where
     .await
 }
 
-/// 再接続の設定（`53300`。AUDB-31・AUDB-32。移管済みで、実行は組込み先）。`Default` は実装せず、値は呼び出し側が決める。
+/// 再接続の設定（`53300`。AUDB-31・AUDB-32。移管済みで、実行は組込み先）。`Default` は総数 5・最初の間隔 1 秒・倍率 1.6・上限 20 秒（TASK-605 7/8）。
 ///
-/// 総数は 0・無制限を表せない型にする（DPOL-30〜32）。間隔は `first_interval` から `growth` 倍ずつ増え、`max_interval` で頭打ちになる。
+/// 総数は 0・無制限を表せない型にする（DPOL-30〜32）。間隔は `first_interval` から倍率（分子 ÷ 分母、1 以上）ずつ増え、`max_interval` で頭打ちになる。
 #[derive(Debug, Clone, Copy)]
 pub struct ReconnectPolicy {
     max_connects: NonZeroU32,
     first_interval: Duration,
-    growth: NonZeroU32,
+    growth_num: NonZeroU32,
+    growth_den: NonZeroU32,
     max_interval: Duration,
 }
 
+impl Default for ReconnectPolicy {
+    fn default() -> Self {
+        Self {
+            max_connects: DEFAULT_MAX_CONNECTS,
+            first_interval: DEFAULT_FIRST_INTERVAL,
+            growth_num: DEFAULT_GROWTH_NUM,
+            growth_den: DEFAULT_GROWTH_DEN,
+            max_interval: DEFAULT_MAX_INTERVAL,
+        }
+    }
+}
+
 impl ReconnectPolicy {
-    /// `max_connects` は最初の接続を含む接続の試みの総数。`growth` が 1 なら間隔は一定。
+    /// `max_connects` は最初の接続を含む接続の試みの総数。`growth` は整数の倍率（分母 1）で、1 なら間隔は一定。
     #[must_use]
     pub fn new(
         max_connects: NonZeroU32,
@@ -355,9 +383,28 @@ impl ReconnectPolicy {
         Self {
             max_connects,
             first_interval,
-            growth,
+            growth_num: growth,
+            growth_den: NonZeroU32::MIN,
             max_interval,
         }
+    }
+
+    /// 倍率を `numerator / denominator` の比で指定する。1 未満（間隔が縮む）は `None`。
+    #[must_use]
+    pub fn with_growth_ratio(
+        max_connects: NonZeroU32,
+        first_interval: Duration,
+        numerator: NonZeroU32,
+        denominator: NonZeroU32,
+        max_interval: Duration,
+    ) -> Option<Self> {
+        (numerator >= denominator).then_some(Self {
+            max_connects,
+            first_interval,
+            growth_num: numerator,
+            growth_den: denominator,
+            max_interval,
+        })
     }
 
     /// 接続の試みの総数の上限。
@@ -372,10 +419,10 @@ impl ReconnectPolicy {
         self.first_interval
     }
 
-    /// 間隔の倍率。
+    /// 間隔の倍率（分子, 分母）。
     #[must_use]
-    pub fn growth(&self) -> NonZeroU32 {
-        self.growth
+    pub fn growth_ratio(&self) -> (NonZeroU32, NonZeroU32) {
+        (self.growth_num, self.growth_den)
     }
 
     /// 間隔の上限。
@@ -386,8 +433,21 @@ impl ReconnectPolicy {
 
     /// 次の再接続の前の間隔。`prev` は直前の間隔（最初は `None`）。オーバーフローしない。
     fn next_interval(&self, prev: Option<Duration>) -> Duration {
-        let next = prev.map_or(self.first_interval, |p| p.saturating_mul(self.growth.get()));
-        next.min(self.max_interval)
+        let Some(p) = prev else {
+            return self.first_interval.min(self.max_interval);
+        };
+        let grown = p
+            .as_nanos()
+            .saturating_mul(u128::from(self.growth_num.get()))
+            / u128::from(self.growth_den.get());
+        let cap = self.max_interval.as_nanos();
+        if grown >= cap {
+            return self.max_interval;
+        }
+        // grown < cap <= Duration::MAX のナノ秒なので、秒は u64 に収まる。
+        let secs = u64::try_from(grown / 1_000_000_000).unwrap_or(u64::MAX);
+        let sub = u32::try_from(grown % 1_000_000_000).unwrap_or(0);
+        Duration::new(secs, sub)
     }
 }
 
@@ -950,6 +1010,138 @@ mod tests {
             Duration::from_secs(9)
         );
         assert_eq!(huge.next_interval(None), Duration::from_secs(9));
+    }
+
+    #[test]
+    fn retry_policy_default_values() {
+        let p = RetryPolicy::default();
+        assert_eq!(p.max_attempts().get(), 10);
+        assert_eq!(p.interval(), Duration::from_millis(100));
+    }
+
+    fn default_sequence(n: usize) -> Vec<Duration> {
+        let p = ReconnectPolicy::default();
+        let mut prev = None;
+        let mut got = Vec::new();
+        for _ in 0..n {
+            let d = p.next_interval(prev);
+            got.push(d);
+            prev = Some(d);
+        }
+        got
+    }
+
+    #[test]
+    fn reconnect_policy_default_values() {
+        let p = ReconnectPolicy::default();
+        assert_eq!(p.max_connects().get(), 5);
+        assert_eq!(p.first_interval(), Duration::from_secs(1));
+        let (n, d) = p.growth_ratio();
+        assert_eq!(n.get() * 10, d.get() * 16);
+        assert_eq!(p.max_interval(), Duration::from_secs(20));
+    }
+
+    #[test]
+    fn reconnect_default_interval_sequence() {
+        let got = default_sequence(9);
+        let want = [
+            1_000_000_000u64,
+            1_600_000_000,
+            2_560_000_000,
+            4_096_000_000,
+            6_553_600_000,
+            10_485_760_000,
+            16_777_216_000,
+            20_000_000_000,
+            20_000_000_000,
+        ]
+        .map(Duration::from_nanos);
+        assert_eq!(got, want);
+        assert_eq!(
+            got[..4].iter().sum::<Duration>(),
+            Duration::from_millis(9256)
+        );
+    }
+
+    #[tokio::test]
+    async fn reconnect_default_exhausts_after_five_connects() {
+        let (r, calls, s) =
+            connect_run(&ReconnectPolicy::default(), &[Fail::Code("53300")], true).await;
+        assert_eq!(calls, 5);
+        assert_eq!(s, ms(&[1000, 1600, 2560, 4096]));
+        assert!(matches!(r.into_result(), Err(StoreError::Retryable)));
+    }
+
+    #[tokio::test]
+    async fn retry_default_exhausts_after_ten_attempts() {
+        let (n, sleeps) = (Cell::new(0u32), RefCell::new(Vec::new()));
+        let r: RetryRun<u32> = run_from_start(
+            &RetryPolicy::default(),
+            || {
+                n.set(n.get() + 1);
+                async { Err(restart()) }
+            },
+            |d| {
+                sleeps.borrow_mut().push(d);
+                async {}
+            },
+        )
+        .await;
+        assert_eq!(n.get(), 10);
+        let s = sleeps.into_inner();
+        assert_eq!(s.len(), 9);
+        assert!(s.iter().all(|d| *d == Duration::from_millis(100)));
+        assert!(matches!(r.into_result(), Err(StoreError::Retryable)));
+    }
+
+    #[test]
+    fn growth_ratio_below_one_is_rejected() {
+        let mk = |n, d| {
+            ReconnectPolicy::with_growth_ratio(
+                nz(3),
+                Duration::from_millis(3),
+                nz(n),
+                nz(d),
+                Duration::from_millis(10),
+            )
+        };
+        assert!(mk(1, 2).is_none());
+        let flat = mk(1, 1).expect("ratio 1");
+        assert_eq!(
+            flat.next_interval(Some(Duration::from_millis(3))),
+            Duration::from_millis(3)
+        );
+    }
+
+    #[test]
+    fn growth_ratio_integer_matches_new() {
+        let a = rpolicy(6, 1, 2, 5);
+        let b = ReconnectPolicy::with_growth_ratio(
+            nz(6),
+            Duration::from_millis(1),
+            nz(2),
+            nz(1),
+            Duration::from_millis(5),
+        )
+        .expect("ratio 2");
+        let (mut pa, mut pb) = (None, None);
+        for _ in 0..6 {
+            let (x, y) = (a.next_interval(pa), b.next_interval(pb));
+            assert_eq!(x, y);
+            (pa, pb) = (Some(x), Some(y));
+        }
+        let huge = ReconnectPolicy::with_growth_ratio(
+            nz(2),
+            Duration::MAX,
+            nz(u32::MAX),
+            nz(1),
+            Duration::from_secs(9),
+        )
+        .expect("ratio");
+        assert_eq!(
+            huge.next_interval(Some(Duration::MAX)),
+            Duration::from_secs(9)
+        );
     }
 
     #[tokio::test]
