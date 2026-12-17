@@ -166,7 +166,7 @@ cargo tree --locked --workspace -e normal,build --target all --features "$PROD_F
 
 2026-12-17 の追記（上の文は記録した時点のもので、書き換えない。正は spec の `D-2026-12-17-1` で、ここはその索引）: 利用者が 2026-12-17 に、`subtle` 2.6.1 を `fandhe-auth-core` の本番依存に足すことを承認した（TASK-766・#5660。理由は DPOL-47・AMTH-17 の定数時間比較の自作の禁止。`default-features = false` で、feature は使わない）。承認するのは `subtle` を `fandhe-auth-core` の本番依存に足すことだけで、版は 2.6.1 以上 3 未満に限る。ほかの crate への `subtle` の追加、`subtle` への feature の追加、ほかの本番依存の追加は今までどおり毎回伺う。上の確認手順（`cargo deny`・`cargo audit`・逆依存の確認を含む）は省かない。
 
-- 期限: 日付の期限は置かない（利用者の決定）。
+- 期限: 日付の期限は置かない（利用者が 2026-12-17 に決めた。spec の `D-2026-12-17-1` の (3)(b)）。期限の代わりに下の見直しの契機で見直す。
 - 見直しの契機: `subtle` の major 版の更新、`subtle` の advisory の公開、暗号 crate の選定（DPOL-10・DPOL-11）の決定のいずれか（利用者の決定）。
 - 承認の所在: spec の `D-2026-12-17-1`（2026-12-17 の利用者の回答の記録）の (3)(a)(b)。食い違うときは spec を正とする。
 - 利用者の決定の記録で、人が確認した記録でも安全の確定でもない（CG-2・TASK-83）。
