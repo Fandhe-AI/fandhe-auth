@@ -19,6 +19,7 @@ use fandhe_auth_db_tests::contract::consume_once::{
 };
 use fandhe_auth_db_tests::contract::expiry_boundary::{BoundaryPoint, TimePlacement, Validity};
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
+use fandhe_auth_secret::SecretString;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::{PgPool, Row};
 use tokio::sync::Barrier;
@@ -67,7 +68,7 @@ impl Subject {
         match self {
             Self::Contract(s) => s.consume_once(&k.pg, now).await.map_err(|_| ()),
             Self::SplitConsume { pool, gate, .. } => {
-                split_consume(pool, gate.as_deref(), &k.bytes, now).await
+                split_consume(pool, gate.as_deref(), &k.bind_bytes(), now).await
             }
         }
     }
@@ -125,17 +126,37 @@ fn is_expired(r: &Result<PgConsumeOutcome, ()>) -> bool {
 
 /// 試験の鍵。変異の側が SQL に bind するため、バイト列も持つ（試験専用。`Debug` は実装しない）。
 /// 持つのは実行時に生成した乱数の SHA-256 の派生値だけで、元の秘密値は保持しない。
-/// `PgFlowKey::new` が `Vec<u8>` を受ける形のため、`SecretString` で包まない（SECR-30・SECR-33 の
-/// 秘密値の入れ物には当たらない試験専用の派生値。SECR-21 の走査・一覧の対象外）。
+/// 保存鍵は hex にして `SecretString` で包んで持ち、SQL に bind する直前だけ [`Key::bind_bytes`] でバイト列へ戻す
+/// （SECR-30・SECR-33）。
 struct Key {
-    bytes: Vec<u8>,
+    hex: SecretString,
     pg: PgFlowKey,
+}
+
+impl Key {
+    /// bind の直前だけ呼ぶ。戻り値は呼び出しの間だけ生かし、保持・表示しない。
+    fn bind_bytes(&self) -> Vec<u8> {
+        let h = self.hex.expose().as_bytes();
+        h.chunks(2)
+            .map(|c| {
+                let d = |b: u8| match b {
+                    b'0'..=b'9' => b - b'0',
+                    _ => b - b'a' + 10,
+                };
+                (d(c[0]) << 4) | d(c[1])
+            })
+            .collect()
+    }
 }
 
 fn key_pair() -> Key {
     let bytes = common::sha256(&common::rand_secret());
     let pg = PgFlowKey::new(bytes.clone()).expect("key");
-    Key { bytes, pg }
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    Key {
+        hex: SecretString::new(hex),
+        pg,
+    }
 }
 
 /// 逐次のケース。失敗したらケース ID を返す。通ったケース ID を順に返す。

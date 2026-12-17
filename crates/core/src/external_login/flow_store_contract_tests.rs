@@ -6,7 +6,8 @@
 //! 限界: プロセス内の同時実行だけを見る。2 プロセスの形（AUDB-15）と〔実機〕の確認は含まない（ACPT-7）。
 //! ケース ID（`AUDB-73/<名前>`）の表は `crates/adapter-pg/tests/flow_state_contract_pg.rs` にも同じものを置き、
 //! 参照実装に流す（trait が crate 内のため。ID の一致は手で揃えており機械では縛っていない）。
-//! 時計は読まないので、期限の置き方の向きの確認（`check_against`）は参照実装の側だけが持つ（DPOL-1）。
+//! 時計は読まないので、期限の置き方の向きの確認（`TimePlacement::check_against`）は core の側に無い（DPOL-1）。
+//! 参照実装の側にもまだ足しておらず、両方とも流していない（TASK-793 の記録）。
 
 use std::sync::{Barrier, Mutex};
 
