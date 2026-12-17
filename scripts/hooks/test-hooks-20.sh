@@ -126,4 +126,17 @@ dp_judge "version lowered, no removal" 1.0.0 0.9.0 "U" ''
 dp_judge "pre-release version, no removal" 0.0.0 0.0.1-alpha "U" ''
 dp_judge "0.x major raise" 0.1.0 0.2.0 "-" 'function_missing\tf\tok:0.1.0'
 
+# dep_lintcfg_count: lint の設定の検出（引用キーの Unicode エスケープを含む）。期待の E は 2（検査不能）。
+dp_lint() {
+  local out rc=0
+  out="$(printf '%b' "$3" | dep_lintcfg_count)" || rc=$?
+  if [ "${rc}" -ne 0 ]; then out="E"; fi
+  dp_eq "lintcfg $1" "$2" "${out}"
+}
+dp_lint "plain package" 0 '[package]\nname = "x"\n'
+dp_lint "metadata table" 1 '[package.metadata.cargo-semver-checks.lints]\nfunction_missing = "allow"\n'
+dp_lint "escaped quoted key" 1 '[package.metadata."cargo-\\u0073emver-checks".lints]\nfunction_missing = "allow"\n'
+dp_lint "underscore and case" 1 '[workspace.metadata.Cargo_Semver_Checks]\nx = 1\n'
+dp_lint "invalid toml" E '[package\n'
+
 finish "part 20"

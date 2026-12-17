@@ -34,6 +34,8 @@ require_cmd git || exit 2
 require_cmd cargo || exit 2
 require_cmd cargo-semver-checks || exit 2
 require_cmd awk || exit 2
+require_cmd python3 || exit 2
+python3 -I -c 'import tomllib' >/dev/null 2>&1 || die2 "python3 with tomllib (3.11+) is required to inspect lint-level configuration"
 require_cmd sort || exit 2
 
 REV_IN="${API_BASELINE_REV:-}"
@@ -63,10 +65,15 @@ scan_crate() {
     return 0
   fi
   # 削除の lint を metadata で無効化できる（検出 0 のまま合格する）ので、設定があれば検査不能にする（LIB-9）。
-  if grep -qs 'semver-checks' "${repo}/Cargo.toml" "${repo}/${d}/Cargo.toml"; then
-    S_UNK=$((S_UNK + 1)); log "${pkg}: cargo-semver-checks metadata in Cargo.toml could disable removal lints (cannot inspect)"
-    return 0
-  fi
+  # TOML を構造として読む（引用キーの Unicode エスケープを文字列検索では見落とすため）。読めない・不正は検査不能。
+  for f in "${repo}/Cargo.toml" "${repo}/${d}/Cargo.toml"; do
+    n=0
+    n="$(dep_lintcfg_count <"${f}" 2>/dev/null)" || n=x
+    if [ "${n}" != 0 ]; then
+      S_UNK=$((S_UNK + 1)); log "${pkg}: cargo-semver-checks metadata in Cargo.toml could disable removal lints or cannot be read as TOML (cannot inspect)"
+      return 0
+    fi
+  done
   work="$(mktemp -d "${TMP}/w.XXXXXX")"
   # DP0: 今の木。
   local files=()
