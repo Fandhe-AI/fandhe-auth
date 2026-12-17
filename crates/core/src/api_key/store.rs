@@ -187,16 +187,18 @@ pub(crate) struct ApiKeyRecord {
     owner: PrincipalId,
     scope: ApiKeyScope,
     expires_at_ms: i64,
+    revoked: bool,
     stored_hash: StoredApiKeyHash,
 }
 
 impl ApiKeyRecord {
-    /// `stored_hash` は保存したバイト列をそのまま渡す（提示のハッシュを写さない）。
+    /// `stored_hash`・`revoked` は保存した値をそのまま渡す（提示のハッシュを写さず、失効の状態を偽らない）。
     pub(crate) fn new(
         id: ApiKeyId,
         owner: PrincipalId,
         scope: ApiKeyScope,
         expires_at_ms: i64,
+        revoked: bool,
         stored_hash: [u8; 32],
     ) -> Self {
         Self {
@@ -204,6 +206,7 @@ impl ApiKeyRecord {
             owner,
             scope,
             expires_at_ms,
+            revoked,
             stored_hash: StoredApiKeyHash(stored_hash),
         }
     }
@@ -223,6 +226,10 @@ impl ApiKeyRecord {
     }
     pub(crate) fn expires_at_ms(&self) -> i64 {
         self.expires_at_ms
+    }
+    /// 保存された失効の状態（仮称。人の確認待ち）。
+    pub(crate) fn is_revoked(&self) -> bool {
+        self.revoked
     }
 }
 
@@ -332,7 +339,7 @@ pub(crate) trait ApiKeyStore: Send + Sync {
         new: Recorded<NewApiKey<'_>>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
 
-    /// ハッシュで引く。読み取りだけで、行も最後の使用も変えない。返す行には保存したハッシュをそのまま持たせる（提示のハッシュを写さない）。
+    /// ハッシュで引く。読み取りだけで、行も最後の使用も変えない。返す行には保存したハッシュと失効の状態をそのまま持たせる（写し替えない）。
     /// 未失効で `now_ms < expires_at_ms` のときだけ `Some`。未知・失効済み・期限切れは区別せず `None`（`THRT-25`・`AMTH-18`）。
     fn lookup_api_key(
         &self,

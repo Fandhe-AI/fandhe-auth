@@ -111,6 +111,7 @@ fn audb77_debug_is_fixed() {
         owner(),
         scope(),
         9,
+        false,
         [0xAB; 32],
     );
     let sum = ApiKeySummary::new(
