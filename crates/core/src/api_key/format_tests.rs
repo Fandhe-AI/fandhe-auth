@@ -83,6 +83,46 @@ fn amth15_generate_then_parse_roundtrip() {
 }
 
 #[test]
+fn amth15_roundtrip_for_all_final_byte_high_nibbles() {
+    // 最終バイトの上位 4 ビットを全 16 通り変える。往復が通り、末尾の文字は A・Q・g・w のどれかになる。
+    struct LastRng(u8);
+    impl Rng for LastRng {
+        fn fill(&self, buf: &mut [u8]) -> Result<(), RngError> {
+            FixedRng::new(9).fill(buf)?;
+            let n = buf.len();
+            buf[n - 1] = self.0;
+            Ok(())
+        }
+    }
+    let sha = Recording::new();
+    let p = prefix();
+    for hi in 0u8..16 {
+        for lo in [0u8, 0x0f] {
+            let v = ApiKeyValue::generate(&p, &LastRng(hi << 4 | lo), &sha).unwrap();
+            let s = v.value.expose().to_owned();
+            let tail = s.as_bytes()[p.as_str().len() + RANDOM_CHARS];
+            assert!(b"AQgw".contains(&tail));
+            assert!(ApiKeyValue::parse(&s, &p, &sha).is_ok());
+        }
+    }
+}
+
+#[test]
+fn amth15_parse_rejects_noncanonical_tail() {
+    let sha = Recording::new();
+    let p = prefix();
+    let s = make(11, &sha);
+    let idx = p.as_str().len() + RANDOM_CHARS;
+    let mut b = s.into_bytes();
+    b[idx] = b'B';
+    let bad = String::from_utf8(b).unwrap();
+    assert!(matches!(
+        ApiKeyValue::parse(&bad, &p, &sha),
+        Err(ApiKeyFormatError::Shape)
+    ));
+}
+
+#[test]
 fn amth15_random_part_is_at_least_128_bits() {
     let sha = Recording::new();
     let rng = LenRng(Mutex::new(vec![]));

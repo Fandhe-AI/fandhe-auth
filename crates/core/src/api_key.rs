@@ -85,6 +85,18 @@ fn checksum(body: &str, sha: &dyn Sha256Port) -> String {
     base64url::encode(&d[..CHECKSUM_BYTES])
 }
 
+/// base64url の 1 文字の 6 ビットの値。範囲外は `None`。
+fn tail_value(c: u8) -> Option<u8> {
+    match c {
+        b'A'..=b'Z' => Some(c - b'A'),
+        b'a'..=b'z' => Some(c - b'a' + 26),
+        b'0'..=b'9' => Some(c - b'0' + 52),
+        b'-' => Some(62),
+        b'_' => Some(63),
+        _ => None,
+    }
+}
+
 impl ApiKeyValue {
     /// 新しい値を作る。`Rng` が失敗したら誤りをそのまま返し、部分的な値や 0 埋めの値で続けない（`HOST-2`）。
     ///
@@ -139,11 +151,15 @@ impl ApiKeyValue {
         }
         let random = &b[p + 1..sep2];
         let presented = &b[sep2 + 1..];
-        // 乱数部は復号せずに形だけ確かめる（復号した複製を作らない。`SECR-22`）。22 文字で 16 バイト、末尾の余りのビットは 0。
+        // 乱数部は復号せずに形だけ確かめる（復号した複製を作らない。`SECR-22`）。
+        // 16 バイト = 128 ビットを 22 文字（132 ビット）で表すので、末尾の文字の下位 4 ビットは余りで 0 になる。
+        // つまり末尾の文字の値は 16 の倍数（0・16・32・48）で、base64url では `A`・`Q`・`g`・`w` の 4 種になる。
         let alphabet_ok = random
             .iter()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'));
-        let canonical_tail = random.last().is_some_and(|c| b"AQgw".contains(c));
+        let canonical_tail = random
+            .last()
+            .is_some_and(|c| tail_value(*c).is_some_and(|v| v & 0x0f == 0));
         if !alphabet_ok || !canonical_tail || base64url::decode(presented).is_none() {
             return Err(ApiKeyFormatError::Shape);
         }
