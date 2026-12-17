@@ -24,6 +24,8 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # lib.sh は git rev-parse を使うので、その前に git の有無を確かめる（無ければ 2）。
 command -v git >/dev/null 2>&1 || { echo "error: required command not found on PATH: git (run \`make doctor\` for details)" >&2; exit 2; }
 source "${DIR}/lib.sh"
+# shellcheck source=./lintcfg-lib.sh
+source "${DIR}/lintcfg-lib.sh"
 cd "${ROOT_DIR}"
 export LC_ALL=C
 
@@ -433,44 +435,6 @@ self_test_versions() {
 }
 
 # lint の水準の書き換えの検査（TASK-717。D-2026-12-17-4）。
-# lintcfg_count_stdin: 標準入力の TOML を tomllib で構造として読み、キー名（引用・エスケープを復号し、小文字にして _ を - に揃えた後）に "semver-checks" を含むキーの数を出す
-# （値の型・空の表も数える＝安全側。コメント・値の文字列・semver 等の別名の依存は数えない）。見るのは文書全体で、依存の表・features・patch・replace の直下（ルートの workspace・target の下の同名の表を含む）の名前だけ除く
-# （依存の名前や feature の名前は設定ではないため。そこに設定は書けない）。TOML として不正・UTF-8 でない・数字以外を出したときは 2（検査不能）。python の診断（パスを含み得る）は出さない。
-# [lints] workspace = true は水準を変えないので数えない（cargo-semver-checks はこれを「workspace.metadata の設定を継承する」旗として読む。継承の元の workspace.metadata は上の規則で見つかる）。
-LINTCFG_PY='
-import sys, tomllib
-SKIP = ("dependencies", "dev-dependencies", "build-dependencies", "features", "patch", "replace")
-def norm(k):
-    return k.lower().replace("_", "-")
-def skipped(p):
-    return (len(p) == 1 and p[0] in SKIP) or (len(p) == 2 and p[0] == "workspace" and p[1] in SKIP) or (len(p) == 3 and p[0] == "target" and p[2] in SKIP)
-def walk(v, p):
-    n = 0
-    if isinstance(v, dict):
-        for k, x in v.items():
-            q = p + [norm(k)]
-            if skipped(q):
-                continue
-            if "semver-checks" in q[-1]:
-                n += 1
-            n += walk(x, q)
-    elif isinstance(v, list):
-        for x in v:
-            n += walk(x, p)
-    return n
-try:
-    d = tomllib.loads(sys.stdin.buffer.read().decode("utf-8"))
-except Exception:
-    sys.exit(2)
-print(walk(d, []))
-'
-lintcfg_count_stdin() {
-  local out
-  out="$(python3 -I -c "${LINTCFG_PY}" 2>/dev/null)" || return 2
-  case "${out}" in '' | *[!0-9]*) return 2 ;; esac
-  echo "${out}"
-}
-
 # lintcfg_scan <dir> <side>: dir（HEAD 側は作業ツリー、基準側は基準の木を取り出した worktree）の workspace のメンバーとルートの Cargo.toml を数える。
 #   集合は cargo metadata --no-deps の workspace_members の manifest_path と workspace_root の Cargo.toml（道具が読むものと同じ。members・exclude の glob・暗黙の path 依存のメンバーを cargo が決める）。メンバー外は数えない。
 #   cargo が読めない・集合が dir の外に出る・シンボリックリンク・TOML として不正は読めなかった数（LINTCFG_ERR）へ足す。設定のキーの数は LINTCFG_FOUND へ足す。

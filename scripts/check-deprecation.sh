@@ -13,6 +13,8 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 command -v git >/dev/null 2>&1 || { echo "error: required command not found on PATH: git (run \`make doctor\` for details)" >&2; exit 2; }
 # shellcheck source=./lib.sh
 source "${DIR}/lib.sh"
+# shellcheck source=./lintcfg-lib.sh
+source "${DIR}/lintcfg-lib.sh"
 # shellcheck source=./deprecation-lib.sh
 source "${DIR}/deprecation-lib.sh"
 cd "${ROOT_DIR}"
@@ -68,7 +70,7 @@ scan_crate() {
   # TOML を構造として読む（引用キーの Unicode エスケープを文字列検索では見落とすため）。読めない・不正は検査不能。
   for f in "${repo}/Cargo.toml" "${repo}/${d}/Cargo.toml"; do
     n=0
-    n="$(dep_lintcfg_count <"${f}" 2>/dev/null)" || n=x
+    n="$(lintcfg_count_stdin <"${f}" 2>/dev/null)" || n=x
     if [ "${n}" != 0 ]; then
       S_UNK=$((S_UNK + 1)); log "${pkg}: cargo-semver-checks metadata in Cargo.toml could disable removal lints or cannot be read as TOML (cannot inspect)"
       return 0

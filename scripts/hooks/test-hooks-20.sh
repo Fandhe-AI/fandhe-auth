@@ -6,6 +6,8 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/test-hooks-core.sh"
 # shellcheck source=../deprecation-lib.sh
 source "${HOOKS_DIR}/../deprecation-lib.sh"
+# shellcheck source=../lintcfg-lib.sh
+source "${HOOKS_DIR}/../lintcfg-lib.sh"
 
 cd "${work_dir}"
 dp_dir="${work_dir}/deprecation"
@@ -126,10 +128,10 @@ dp_judge "version lowered, no removal" 1.0.0 0.9.0 "U" ''
 dp_judge "pre-release version, no removal" 0.0.0 0.0.1-alpha "U" ''
 dp_judge "0.x major raise" 0.1.0 0.2.0 "-" 'function_missing\tf\tok:0.1.0'
 
-# dep_lintcfg_count: lint の設定の検出（引用キーの Unicode エスケープを含む）。期待の E は 2（検査不能）。
+# lintcfg_count_stdin: lint の設定の検出（引用キーの Unicode エスケープを含む）。期待の E は 2（検査不能）。
 dp_lint() {
   local out rc=0
-  out="$(printf '%b' "$3" | dep_lintcfg_count)" || rc=$?
+  out="$(printf '%b' "$3" | lintcfg_count_stdin)" || rc=$?
   if [ "${rc}" -ne 0 ]; then out="E"; fi
   dp_eq "lintcfg $1" "$2" "${out}"
 }
