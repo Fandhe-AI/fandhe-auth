@@ -41,7 +41,7 @@
 
 1. `ApiKeyPrefix::new` で接頭辞を作り、`issue(prefix, rng, sha)` を呼ぶ。`Rng` が失敗したら値を作らず誤りを返す。
 2. `IssuedApiKey::take_plaintext` で平文を 1 回だけ取り出す。2 回目は `None`（`AMTH-16`）。
-3. `NewApiKey::new(...)` に `hash()` を渡し、`into_recorded` して `ApiKeyStore::issue_api_key` に渡す。保存するのはハッシュだけ（`AMTH-17`）。
+3. `NewApiKey::new(&issued, ...)` に発行結果（`&IssuedApiKey`）への参照を渡し（保存用のハッシュはコンストラクタの内部で取る）、`into_recorded` して `ApiKeyStore::issue_api_key` に渡す。保存するのはハッシュだけ（`AMTH-17`）。
   同じ ID・同じハッシュは上書きしない（`D-2026-12-12-16`）。
 4. 取り出した平文をログ・誤り・記録に渡さないのは、受け取った側の責務（`SECR-16`・`SECR-23`）。
 
