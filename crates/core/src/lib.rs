@@ -94,6 +94,14 @@ pub mod recovery_notice;
 pub mod recovery_screen;
 pub mod return_to;
 pub mod rp_config;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until the production port and its placement are decided (TASK-347)"
+    )
+)]
+mod rs256_sign;
 pub mod screen_access;
 pub mod secret_provider;
 pub mod security_headers;
