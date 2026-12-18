@@ -82,17 +82,16 @@ doc コメントの中の例も数に含む（`crates/secret` の本番の 3 件
 | `e2e-harness` | 0 | 15 |
 | `secret` | 3 | 11 |
 | `trial-deps` | 0 | 7 |
-| `rp-stub` | 6 | 3 |
+| `rp-stub` | 0 | 9 |
 | `it-harness` | 0 | 3 |
 | `load-harness` | 0 | 1 |
-| 合計 | 88 | 621 |
+| 合計 | 82 | 627 |
 
 本番の箇所の分布（ファイルごとの件数。行番号の全一覧は 3/4 の CI 生成に任せる）:
 
 - `core`: `db_contract/*`（入れ物の `expose` の定義と保存の契約）・`external_login/*`（入れ物の `expose` と、`binding`・`nonce`・`pkce` の照合）・
   `api_key*`・`dpop/*`・`invitation.rs`・`secret_provider.rs`
 - `adapter-pg`: `auth_code`・`flow_state`・`invitation`・`pending_authz`・`recovery_code`・`session`・`token`・`webauthn_state`（保存の直前）
-- `rp-stub`: `assertion.rs`（外への送信の直前）
 
 用途（ハッシュ化・照合・保存・外への送信・入れ物の委譲）の行ごとの分類は、この段では機械的に確かめていない。3/4 で生成の対象と形を決める。
 
