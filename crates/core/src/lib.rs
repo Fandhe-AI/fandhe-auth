@@ -74,6 +74,14 @@ pub mod db_contract;
     )
 )]
 mod dpop;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until the production port and its placement are decided (TASK-347)"
+    )
+)]
+mod es256_sign;
 pub mod external_assertion;
 pub mod external_login;
 pub mod host_authorizer;
