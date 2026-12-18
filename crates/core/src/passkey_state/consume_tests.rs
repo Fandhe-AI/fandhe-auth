@@ -18,7 +18,7 @@ use crate::passkey_state::{StateBinding, StateId, store_id_from_text};
 use crate::ports::fixed::FixedRng;
 use fandhe_auth_secret::SecretString;
 
-fn block_on<F: Future>(f: F) -> F::Output {
+pub(super) fn block_on<F: Future>(f: F) -> F::Output {
     let mut f = pin!(f);
     let mut cx = Context::from_waker(Waker::noop());
     loop {
@@ -30,7 +30,7 @@ fn block_on<F: Future>(f: F) -> F::Output {
 
 /// 契約の分岐を再現するメモリ上の store。
 #[derive(Default)]
-struct MemStore(Mutex<HashMap<Vec<u8>, (WebauthnState, bool)>>);
+pub(super) struct MemStore(Mutex<HashMap<Vec<u8>, (WebauthnState, bool)>>);
 
 impl WebauthnStateStore for MemStore {
     fn issue_webauthn_state(
@@ -72,13 +72,13 @@ impl WebauthnStateStore for MemStore {
 }
 
 /// 固定の結果を返し、呼び出し回数を数える store。
-struct FixedStore {
+pub(super) struct FixedStore {
     result: Result<Option<WebauthnState>, StoreError>,
     calls: AtomicUsize,
 }
 
 impl FixedStore {
-    fn new(result: Result<Option<WebauthnState>, StoreError>) -> Self {
+    pub(super) fn new(result: Result<Option<WebauthnState>, StoreError>) -> Self {
         Self {
             result,
             calls: AtomicUsize::new(0),
@@ -106,7 +106,7 @@ impl WebauthnStateStore for FixedStore {
     }
 }
 
-fn pid() -> PrincipalId {
+pub(super) fn pid() -> PrincipalId {
     PrincipalId::new(vec![9, 8, 7]).unwrap()
 }
 
@@ -120,7 +120,7 @@ fn bindings() -> [StateBinding; 4] {
 }
 
 /// 実行ごとに変わる試験用の値（秘密値の形の本体を固定文字列でコミットしない。`secret-values.md`）。
-fn random_text(tag: &str) -> String {
+pub(super) fn random_text(tag: &str) -> String {
     use std::hash::{BuildHasher, Hasher};
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     h.write(tag.as_bytes());
@@ -150,7 +150,7 @@ fn payload_for(b: &StateBinding, text: &str) -> WebauthnStatePayload {
 }
 
 /// `issue_state` で保存し、期限が `now + ttl` の state の ID を返す。
-fn issued(mem: &MemStore, seed: u64, b: &StateBinding, text: &str, ttl: i64) -> StateId {
+pub(super) fn issued(mem: &MemStore, seed: u64, b: &StateBinding, text: &str, ttl: i64) -> StateId {
     block_on(issue_state(
         mem,
         &FixedRng::new(seed),
