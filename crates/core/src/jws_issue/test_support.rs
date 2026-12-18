@@ -267,3 +267,32 @@ pub(crate) fn verify_es256_with_jwks(jwks: &TestJwks, token: &str) -> bool {
         .verify(signing_input.as_bytes(), &sig)
         .is_ok()
 }
+
+/// 発行したトークンのヘッダから戻した公開の値（鍵から写した値ではない）。
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct HeaderFields {
+    pub(crate) alg: String,
+    pub(crate) kid: String,
+    pub(crate) typ: String,
+}
+
+/// 先頭の部分を base64url で戻し、`{"alg":"…","kid":"…","typ":"…"}` の正準の形に完全一致するときだけ値を返す。
+/// 値に `"`・`\`・制御文字を含む、欄の順・数が違う、余計な欄がある形は `None`。期待値とは照合しない。
+pub(crate) fn header_fields(token: &str) -> Option<HeaderFields> {
+    let (h, _) = token.split_once('.')?;
+    let json = String::from_utf8(base64url::decode(h.as_bytes())?).ok()?;
+    let rest = json.strip_prefix("{\"alg\":\"")?;
+    let (alg, rest) = rest.split_once("\",\"kid\":\"")?;
+    let (kid, rest) = rest.split_once("\",\"typ\":\"")?;
+    let typ = rest.strip_suffix("\"}")?;
+    let plain =
+        |s: &str| !s.is_empty() && !s.chars().any(|c| c == '"' || c == '\\' || c.is_control());
+    if !(plain(alg) && plain(kid) && plain(typ)) {
+        return None;
+    }
+    Some(HeaderFields {
+        alg: alg.to_owned(),
+        kid: kid.to_owned(),
+        typ: typ.to_owned(),
+    })
+}

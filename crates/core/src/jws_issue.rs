@@ -5,7 +5,8 @@
 //! 登録の方式と鍵の方式の対応（SIGN-4・SIGN-6。TASK-347 の 5/8）は [`IssueKeys`]・[`issue_for_client`] が持つ。
 //! 食い違いは口を呼ぶ前に拒み、1 本の `kid` を 2 方式で使わない。
 //! 範囲外: クレームの中身（TASK-327 ほか）・`kid` の採番（SIGN-27）・JWKS の公開（TASK-356）・`typ` の集計（SIGN-9）・
-//! `(kid, alg)` と JWKS の照合（6/8）・他の `alg` の件数（7/8）・本番の口の実装と置き場（DPOL-1・`LIB-15`・`D-2026-12-17-5` の (5)(c) が未決）。
+//! 他の `alg` の件数（7/8）・本番の口の実装と置き場（DPOL-1・`LIB-15`・`D-2026-12-17-5` の (5)(c) が未決）。
+//! 発行したヘッダ `(kid, alg)` と JWKS の照合は試験（`header_jwks_tests`。〔モック〕）にある（6/8）。
 //! TODO(#436): 本番の口の実装と、RS256 の実鍵での検証（TASK-347 の親）。
 //! この部品があっても SIGN-1・SIGN-2・SIGN-4 を満たしたことにはならない（ACPT-7）。置き場と名前は提案で、人の確認待ち。
 
@@ -217,6 +218,8 @@ pub(crate) fn issue_for_client(
     issue_for_alg(kind, alg, keys.for_alg(alg), payload)
 }
 
+#[cfg(test)]
+mod header_jwks_tests;
 #[cfg(test)]
 mod key_binding_tests;
 #[cfg(test)]
