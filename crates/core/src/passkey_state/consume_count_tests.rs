@@ -34,21 +34,21 @@ fn block_on<F: Future>(f: F) -> F::Output {
 }
 
 /// 消費の呼び出し回数を数えるメモリ上の store。`check_expiry` が偽なら store は期限を見ない。
-struct CountStore {
+pub(super) struct CountStore {
     map: Mutex<HashMap<Vec<u8>, (WebauthnState, bool)>>,
     check_expiry: bool,
     consume_calls: AtomicUsize,
 }
 
 impl CountStore {
-    fn new(check_expiry: bool) -> Self {
+    pub(super) fn new(check_expiry: bool) -> Self {
         Self {
             map: Mutex::default(),
             check_expiry,
             consume_calls: AtomicUsize::new(0),
         }
     }
-    fn calls(&self) -> usize {
+    pub(super) fn calls(&self) -> usize {
         self.consume_calls.load(Ordering::Relaxed)
     }
 }
