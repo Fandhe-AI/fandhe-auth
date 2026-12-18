@@ -89,3 +89,4 @@
 - `fandhe-auth-core` の `PlaintextColumn`（`crates/core/src/api_key/store_contract_tests.rs` の試験専用の型。平文を `SecretString` の列に持つ変異で、保存の全体の走査が検知するかを確かめる。`Debug` は実装しない。TASK-766 6/10・AMTH-17・SECR-10・SECR-29・SECR-32）
 - `fandhe-auth-core` の `Needle`（`crates/core/src/api_key/plaintext_scan.rs`。crate 内の `pub(super)`。API Key の平文の 7 形の針を `text` に `SecretString` で持つ。`Debug` は形だけを出す手書き。TASK-766 9/10・AMTH-17・SECR-10・SECR-29・SECR-30）
 - `fandhe-auth-core` の `Collected`（`crates/core/src/api_key/plaintext_scan_tests.rs` の試験専用の非公開の型。走査の対象にする平文を `plains` に `SecretString` で持つ。`Debug` は実装しない。TASK-766 9/10・AMTH-17・SECR-10・SECR-29・SECR-32）
+- `fandhe-auth-plugin-oidc` の `IdToken`・`SignatureInput`（`crates/plugin-oidc/src/id_token.rs`。公開。`IdToken` は ID トークンを `SecretString` で持ち、`expose` は crate 内限定、`Debug` は固定の文字列。`SignatureInput` は `IdToken` を参照で持ち、`Debug` は `IdToken` の固定の文字列だけが出る。TASK-731 1/10・SECR-10・SECR-29・SECR-30・SECR-32）

@@ -5,7 +5,8 @@
 //! `x5u`・`x5c` から取得先や鍵を作る口は、この crate のどこにも置かない。取得した鍵の集まりは取得元の接続に結ぶ。
 //!
 //! 満たさない部分: 取得先が許可リスト（`HOST-8`）の中にあることの検査は #5264（保留中）が受け持ち、
-//! この段では満たさない。取得の実装は `TASK-739`、署名の検証と `kid` での選択は #5466。
+//! この段では満たさない。この口は本番の経路に結線されておらず、結線の前に #5264 の検査と `TASK-743` の
+//! 検査済みの接続の型が要る（`RVPG-24`・`RVPG-26`・`RVPG-27`）。取得の実装は `TASK-739`、署名の検証と `kid` での選択は #5466。
 //! 未知の `kid` は拒否する方針で、取り直すかは `TASK-739`・`TASK-740`（未決）。
 //! 型があることは `PLG-8` を満たしたことを意味しない（`ACPT-7`）。
 //!
@@ -13,6 +14,9 @@
 //! use fandhe_auth_plugin_oidc::jwks::JwksUri;
 //! assert!(JwksUri::new("https://idp.example/jwks").is_some());
 //! assert!(JwksUri::new("http://idp.example/jwks").is_none());
+//! assert!(JwksUri::new("https:///jwks").is_none());
+//! assert!(JwksUri::new("https://u@idp.example/jwks").is_none());
+//! assert!(JwksUri::new("https://idp.example/j wks").is_none());
 //! ```
 //!
 //! 取得の結果は構造体リテラルでは作れない（`PLG-8` の (6)）。
@@ -54,8 +58,12 @@ use core::future::Future;
 
 use fandhe_auth_core::external_login::{ConnectionId, PluginError};
 
-/// 接続に登録した `jwks_uri`。空と `https://` で始まらない値は作れない
-/// （`HOST-7` の TLS の前提に沿った、この repo の〔提案〕の締め。spec の値ではない）。
+/// `JwksUri` の長さの上限（バイト。この repo の〔提案〕の値で、spec の値ではない）。
+const MAX_JWKS_URI_LEN: usize = 2048;
+
+/// 接続に登録した `jwks_uri`。空・`https://` で始まらない値・ホストが空の値・userinfo（`@`）・
+/// 空白と制御文字を含む値・長すぎる値は作れない（`HOST-7` の TLS の前提と `SECR-25` に沿った、
+/// この repo の〔提案〕の締め。spec の値ではない）。許可リストの検査（`HOST-8`）は含まない。
 /// `FromStr`・`TryFrom<&str>`・`Deserialize` は実装しない。
 // TODO(#5264): 許可リストの検査（HOST-8）。
 // TODO(TASK-743): 検査を通した OIDC の接続の設定からだけ作る形にする。
@@ -63,10 +71,17 @@ use fandhe_auth_core::external_login::{ConnectionId, PluginError};
 pub struct JwksUri(String);
 
 impl JwksUri {
-    /// 空、または `https://` で始まらないなら `None`。
+    /// 上の条件を満たさないなら `None`。
     pub fn new(value: impl Into<String>) -> Option<Self> {
         let value = value.into();
-        if value.len() <= "https://".len() || !value.starts_with("https://") {
+        let rest = value.strip_prefix("https://")?;
+        if value.len() > MAX_JWKS_URI_LEN
+            || value.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            return None;
+        }
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if authority.is_empty() || authority.contains('@') || authority.starts_with(':') {
             return None;
         }
         Some(Self(value))
@@ -127,7 +142,7 @@ pub struct JwksDocument {
 }
 
 impl JwksDocument {
-    /// 取得の口の実装が作る。
+    /// 取得の口（[`JwksFetch`]）の実装だけが使う。ほかの箇所から作った値を検証に渡さない。
     pub fn new(body: String) -> Self {
         Self { body }
     }
@@ -147,6 +162,9 @@ impl fmt::Debug for JwksDocument {
 
 /// 取得元の接続に結んだ鍵の集まり。作る口は [`fetch_connection_jwks`] だけで、別の接続の ID を付けた
 /// 集まりは作れない（`PLG-8` の (6)）。`Clone`・`Default` は実装しない。
+///
+/// 注意: 暫定のコンストラクタ（`ConnectionKeySource::new`・`JwksUri::new`）が公開である間（`TASK-743` の完了前）は、
+/// 呼び出し元が登録済みの接続と `jwks_uri` の組を渡す前提で、型だけでは登録済みであることを保証しない。
 // TODO(#5466): 検証入力の接続 ID とこの接続 ID が一致しなければ拒否する。
 pub struct ConnectionJwks {
     connection_id: ConnectionId,
@@ -180,7 +198,9 @@ impl fmt::Debug for ConnectionJwks {
 /// 1. 渡された `uri` からだけ取得し、ほかの宛先へ送らない。応答の中身から宛先を足さない（`HOST-8`）。
 /// 2. 本体の外向き通信の口を通し、独自の HTTP クライアントを持たない（`HOST-9`・`PLG-22`。隔離の保証ではない）。
 /// 3. リダイレクトを追わない（`HOST-7`）。
-/// 4. 失敗は必ず `Err` で返し、空の集まりを成功として返さない。通信の失敗は
+/// 4. 打ち切り時間と応答サイズの上限を持ち、超えたら `Err` にする（`HOST-7` の (3)）。
+/// 5. 許可リスト内の宛先だけに接続する（`HOST-8`。検査は #5264 が受け持つまで実装側の義務）。
+/// 6. 失敗は必ず `Err` で返し、空の集まりを成功として返さない。通信の失敗は
 ///    [`PluginError::IdpUnavailable`]、受けられない形の応答は [`PluginError::InvalidResponse`]（`PLG-31`・`PLG-38`）。
 ///
 /// トークンのヘッダの `jku`・`jwk`・`x5u`・`x5c` を取得先や鍵に使う口は置かない。
