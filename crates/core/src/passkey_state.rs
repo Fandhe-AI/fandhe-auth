@@ -88,6 +88,13 @@ fn decode(text: &str) -> Option<[u8; 16]> {
     Some(out)
 }
 
+/// 保存の鍵（UUID の 16 バイトの生の値。仮の選択で人の確認待ち）。保存境界の直前だけで呼ぶ（SECR-16）。
+///
+/// 引数は [`StateId::expose`] の結果で、`StateId` から取り出す経路は `expose` だけに保つ。正規形でなければ `None`。
+pub(crate) fn store_id_from_text(text: &str) -> Option<WebauthnStateId> {
+    WebauthnStateId::new(decode(text)?.to_vec())
+}
+
 impl StateId {
     /// `rng` から 16 バイトを得て version 4・variant の bit を立てる（`HOST-2`）。
     ///
@@ -106,13 +113,6 @@ impl StateId {
     pub(crate) fn parse(text: &str) -> Option<Self> {
         decode(text)?;
         Some(Self(SecretString::new(text)))
-    }
-
-    /// 保存の鍵（UUID の 16 バイトの生の値。仮の選択で人の確認待ち）。保存境界の直前だけで呼ぶ（SECR-16）。
-    ///
-    /// 常に正規形なので `None` は起きない想定だが、呼び出し側は失敗として扱う。
-    pub(crate) fn to_store_id(&self) -> Option<WebauthnStateId> {
-        WebauthnStateId::new(decode(self.0.expose())?.to_vec())
     }
 
     /// 正規形の文字列。値を取り出す唯一の経路で、外への送信・照合の直前だけで呼ぶ（SECR-16）。

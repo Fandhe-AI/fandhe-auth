@@ -44,7 +44,7 @@ pub(crate) async fn issue_state<S: WebauthnStateStore + ?Sized>(
         .ok_or(IssueStateError::InvalidLifetime)?;
     let payload = payload::encode(binding, body).ok_or(IssueStateError::InvalidBody)?;
     let id = StateId::generate(rng).map_err(IssueStateError::Rng)?;
-    let store_id = id.to_store_id().ok_or(IssueStateError::Internal)?;
+    let store_id = super::store_id_from_text(id.expose()).ok_or(IssueStateError::Internal)?;
     store
         .issue_webauthn_state(&WebauthnState::new(store_id, expires_at_ms, payload))
         .await

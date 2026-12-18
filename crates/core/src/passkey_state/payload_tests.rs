@@ -5,6 +5,14 @@ use crate::db_contract::{PrincipalId, WebauthnStatePayload};
 use crate::passkey_state::StateBinding;
 use fandhe_auth_secret::SecretString;
 
+/// 実行ごとに変わる試験用の値を作る（秘密値の形の本体を固定文字列でコミットしない。`secret-values.md`）。
+fn random_text(tag: &str) -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write(tag.as_bytes());
+    format!("{tag}-{:016x}", h.finish())
+}
+
 fn pid() -> PrincipalId {
     PrincipalId::new(vec![9, 8, 7]).unwrap()
 }
@@ -15,7 +23,7 @@ fn raw(bytes: &[u8]) -> WebauthnStatePayload {
 
 #[test]
 fn pkey14_roundtrip_all_kinds() {
-    let body = SecretString::new("{\"challenge\":\"abc\"}");
+    let body = SecretString::new(random_text("body"));
     for b in [
         StateBinding::Register,
         StateBinding::Login,
@@ -61,7 +69,9 @@ fn pkey14_decode_rejects_malformed() {
 
 #[test]
 fn secr23_decoded_debug_hides_values() {
-    let body = SecretString::new("secret-body");
+    let text = random_text("body");
+    let body = SecretString::new(text.clone());
     let d = decode(&encode(&StateBinding::Reauth(pid()), &body).unwrap()).unwrap();
     assert_eq!(format!("{d:?}"), "DecodedState(..)");
+    assert!(!format!("{d:?}").contains(&text));
 }
