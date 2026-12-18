@@ -20,7 +20,7 @@
 //! 表示の鍵: [`FailureMessageKey`] は 1 種類の表示を指す意味だけを持つ。文言の本文は本体に置かない
 //! （ログインの失敗の文言は組込み先。画面ごとの持ち主は未決）。鍵は復旧への導線の出し分けに使える情報を運ばない
 //! （`UISF-26`）。画面（場面）の軸を鍵に持たせるか、`UISF-33` の上限後の表示を同じ型に含めるかは〔提案〕・未決で、
-//! #5813〜#5816 で人が決める。
+//! 未決（決める人は利用者。追跡は #5820）。
 //!
 //! ログインと再認証: 理由は `LoginFailureReason`（内部。監査の記録）だけのもので、表示には理由を捨てる
 //! `LoginFailureReason::fold` の結果だけを使う。理由を受け取って [`UniformFailure`] を作る道は `fold` だけで、
@@ -76,12 +76,20 @@
 //! use fandhe_auth_core::uniform_failure::RecoveryFailureReason;
 //! ```
 //!
-//! 後続: 再招待への適用は #5816、文言の走査は #5817、
+//! 再招待（`UISF-34`）: 理由は `ReinviteFailureReason`（内部）で、表示には `fold` の結果だけを使う（試験は
+//! `uniform_failure/reinvite_display_tests.rs`）。本体が観測できる違いだけを列挙子にし、ストレージの契約が区別しない
+//! 使用済み・失効済み（新しい再招待の発行による失効を含む）は 1 つにまとめる（`LIFE-42`・`THRT-25`）。
+//! 型があっても `UISF-34` を満たしたことにはならない（ACPT-7）。
+//!
+//! ```compile_fail,E0603
+//! // UISF-34・#6236: ReinviteFailureReason は crate の外に出ていない（陽性対照は上の UniformFailure の例）
+//! use fandhe_auth_core::uniform_failure::ReinviteFailureReason;
+//! ```
+//!
+//! 後続: 文言の走査は #5817、
 //! 応答時間の確かめ方は #5818（許容値は測って決める。`THRT-29`）、試験の仕様は #5819、結線は #5820。
 
 use core::fmt;
-
-// TODO(#5816): 再招待（UISF-34）の理由の型から、同様に理由を捨てて畳む変換を足す。
 
 /// 失敗の一様な表示を表す値。
 ///
@@ -275,13 +283,59 @@ impl RecoveryFailureReason {
     }
 }
 
+/// 再招待の画面の失敗の内部の理由（仮称〔提案〕。名前・置き場・列挙子の切り方は人が決める）。
+///
+/// 役割: 呼び出し元（再招待の開始・完了の判定）が理由を持ち、画面には [`ReinviteFailureReason::fold`] の結果だけを渡す
+/// （`UISF-34`・`LIFE-42`・`THRT-25`）。理由は画面・応答に出さない。型を置いても `UISF-34` を満たしたことにはならない（ACPT-7）。
+/// 列挙子は欄を持たず、値・誤りの文字列を運ばない（`SECR-23`）。`Debug` は固定の文字列だけで列挙子名も出さない。
+/// `Display`・`FromStr`・`Default`・`From` は実装しない。crate の外に出さない（`pub(crate)`。公開の範囲は #6236、結線は #5820）。
+/// 監査のラベルは決定が無く置かない。
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "kept crate-private until the wiring exists (TASK-773 follow-up, #5820, #6236); no code constructs the variants yet"
+    )
+)]
+// `#[non_exhaustive]` は crate の中では効かない。公開に戻すときのために残す（#6236）。
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub(crate) enum ReinviteFailureReason {
+    /// 値が無い・空（`PresentedReinvitation::new` が `None`）。
+    Missing,
+    /// ストレージの契約の一様の拒否。使用済み・失効済み（新しい再招待の発行を含む）・不明を区別しない（`THRT-25`・`LIFE-42`）。
+    Rejected,
+    /// 期限切れ（`AUDB-16`）。
+    Expired,
+    /// 開始と完了のブラウザが違う（〔提案〕。この理由を出す検査は本体にまだ無く、結線は #5820）。
+    BindingRejected,
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "kept crate-private until the wiring exists (TASK-773 follow-up, #5820, #6236); nothing calls these methods yet"
+    )
+)]
+impl ReinviteFailureReason {
+    /// 理由を捨てて一様な失敗に畳む。逆向きの道は無い（wildcard を使わない）。
+    pub(crate) const fn fold(self) -> UniformFailure {
+        match self {
+            Self::Missing | Self::Rejected | Self::Expired | Self::BindingRejected => {
+                UniformFailure::new()
+            }
+        }
+    }
+}
+
 /// 失敗の表示の鍵（仮称）。本体は文言を持たない。画面ごとの文言の持ち主と引き方は未決
-/// （#5813〜#5816 で人が決める。ログインの失敗の文言は組込み先。`UISF-29`〔移管済み。実行は組込み先〕）。
+/// （未決。決める人は利用者で、追跡は #5820。ログインの失敗の文言は組込み先。`UISF-29`〔移管済み。実行は組込み先〕）。
 ///
 /// 値は 1 種類で、理由・ハンドルの有無などを運ばない ZST である。したがって鍵の値から
 /// 復旧への導線を出し分けることはできず、組込み先も出し分けてはならない（`UISF-26`・`UISF-4`）。
 /// 導線を常に表示することは画面の試験の対象で、本体の型では確かめられない（組込み先の画面試験。#5819）。
-/// 軸は「理由」で、画面の軸は持たない（未決。#5813〜#5816 で人が決める。`UISF-30`〜`UISF-33`）。
+/// 軸は「理由」で、画面の軸は持たない（未決。決める人は利用者で、追跡は #5820。`UISF-30`〜`UISF-33`）。
 ///
 /// `Default` を付けないのは、作る道を [`UniformFailure::message_key`] の 1 つに保つため。
 /// 単一の列挙子の enum にしないのは、後で軸を足す余地を非公開の欄で残すため。
@@ -346,6 +400,13 @@ impl fmt::Debug for RecoveryFailureReason {
     }
 }
 
+impl fmt::Debug for ReinviteFailureReason {
+    /// 固定の文字列だけを書く。列挙子名も出さない（`THRT-25`・`SECR-11` に倣う）。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ReinviteFailureReason")
+    }
+}
+
 impl fmt::Debug for UniformFailure {
     /// 固定の文字列だけを書く。derive は内部の形に依存するため使わない。
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -355,7 +416,10 @@ impl fmt::Debug for UniformFailure {
 
 #[cfg(test)]
 mod tests {
-    use super::{FailureMessageKey, LoginFailureReason, RecoveryFailureReason, UniformFailure};
+    use super::{
+        FailureMessageKey, LoginFailureReason, RecoveryFailureReason, ReinviteFailureReason,
+        UniformFailure,
+    };
     use core::hash::{Hash, Hasher};
     use std::collections::hash_map::DefaultHasher;
     use std::collections::{HashMap, HashSet};
@@ -406,29 +470,8 @@ mod tests {
         }
     }
 
-    // 試験用の仮の理由の列挙（行ごと）。本物の理由の型と畳む変換は各画面の実装で置き換える。
-    // 招待（UISF-31）の本物は `invitation/tests/uniform_display_tests.rs`。
-    // 復旧（UISF-32）の本物は `recovery_display_tests.rs`。
-    // TODO(#5816): 再招待（UISF-34）の本物の理由の型ができたら置き換える。
-    #[derive(Clone, Copy)]
-    enum ReinviteReason {
-        Used,
-        Expired,
-        OtherBrowser,
-        Superseded,
-    }
-
-    // 理由を捨てて畳む（試験用）。本体の公開の口は理由を受け取らない（message_key は self だけ）ため、
-    // この関数は本体の変換ではなく試験側の仮の畳みである。理由で分岐する構築は本体の公開 API では
-    // 書けず、それを防ぐのは size_of == 0 の試験と各 compile_fail の doctest である（本体の試験は
-    // この関数の検出力を持たない）。ログインの理由の本物の畳みは LoginFailureReason::fold。
-    fn fold<T>(_reason: T) -> UniformFailure {
-        UniformFailure::new()
-    }
-
-    fn keys<T: Copy>(reasons: &[T]) -> HashSet<FailureMessageKey> {
-        reasons.iter().map(|r| fold(*r).message_key()).collect()
-    }
+    // 本物の理由の型と畳む変換: 招待（UISF-31）は `invitation/tests/uniform_display_tests.rs`、
+    // 復旧（UISF-32）は `recovery_display_tests.rs`、再招待（UISF-34）は `reinvite_display_tests.rs`。
 
     // 試験用の組込み先の代わりの文言の表。鍵で引く（引数を捨てない）。spec の文言案は写さない。
     // 表は正規の鍵 1 つだけを持つため、鍵の Eq/Hash が値によって割れると引けずに落ちる。
@@ -444,7 +487,6 @@ mod tests {
     // 理由を運ぶ欄を足す変更の検出は size_of == 0（uisf_26_key_carries_no_payload）と compile_fail の doctest。
     #[test]
     fn uisf_4_message_key_is_single_per_reason_set() {
-        use ReinviteReason as N;
         let login: HashSet<_> = ALL_LOGIN_REASONS
             .iter()
             .map(|r| r.fold().message_key())
@@ -459,10 +501,16 @@ mod tests {
         .map(|r| r.fold().message_key())
         .collect();
         assert_eq!(recovery.len(), 1);
-        assert_eq!(
-            keys(&[N::Used, N::Expired, N::OtherBrowser, N::Superseded]).len(),
-            1
-        );
+        let reinvite: HashSet<_> = [
+            ReinviteFailureReason::Missing,
+            ReinviteFailureReason::Rejected,
+            ReinviteFailureReason::Expired,
+            ReinviteFailureReason::BindingRejected,
+        ]
+        .iter()
+        .map(|r| r.fold().message_key())
+        .collect();
+        assert_eq!(reinvite.len(), 1);
     }
 
     // UISF-29（移管済み。実行は組込み先）: 理由の組の鍵で表を引くと、全員が同じ 1 つの文言に当たる（表に無い鍵は 0 件）。
@@ -653,6 +701,16 @@ mod tests {
     assert_not_impl!(RecoveryFailureReason: core::fmt::Display);
     assert_not_impl!(RecoveryFailureReason: core::str::FromStr);
     assert_not_impl!(RecoveryFailureReason: Default);
+    // UISF-34: 再招待の理由も同じ性質。ストレージの拒否から暗黙に作る道も置かない。
+    assert_not_impl!(UniformFailure: From<ReinviteFailureReason>);
+    assert_not_impl!(ReinviteFailureReason: From<UniformFailure>);
+    assert_not_impl!(UniformFailure: Into<ReinviteFailureReason>);
+    assert_not_impl!(FailureMessageKey: Into<ReinviteFailureReason>);
+    assert_not_impl!(ReinviteFailureReason: From<FailureMessageKey>);
+    assert_not_impl!(ReinviteFailureReason: From<crate::db_contract::Rejection>);
+    assert_not_impl!(ReinviteFailureReason: core::fmt::Display);
+    assert_not_impl!(ReinviteFailureReason: core::str::FromStr);
+    assert_not_impl!(ReinviteFailureReason: Default);
     // 公開の型側の同じ性質（公開の doctest の compile_fail と二重に守る）。
     assert_not_impl!(UniformFailure: core::fmt::Display);
     assert_not_impl!(FailureMessageKey: core::fmt::Display);
@@ -674,9 +732,23 @@ mod tests {
             crate::uniform_failure::RecoveryFailureReason::UnknownHandle;
         assert_eq!(r.fold(), UniformFailure::new());
     }
+
+    // UISF-34・#6236: crate の中では型名を名指しできる（名前の変更・移動を検出する）。
+    #[test]
+    fn uisf_34_reinvite_reason_is_nameable_inside_crate() {
+        let r: crate::uniform_failure::ReinviteFailureReason =
+            crate::uniform_failure::ReinviteFailureReason::Missing;
+        assert_eq!(r.fold(), UniformFailure::new());
+    }
 }
 
+#[cfg(test)]
+mod display_test_support;
 #[cfg(test)]
 mod login_display_tests;
 #[cfg(test)]
 mod recovery_display_tests;
+#[cfg(test)]
+mod reinvite_display_tests;
+#[cfg(test)]
+mod target_coverage_tests;

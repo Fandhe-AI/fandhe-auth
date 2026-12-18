@@ -1,11 +1,9 @@
 //! UISF-32・UISF-33（本体に残る部分）・THRT-25・LIFE-24: 復旧の失敗の理由で、本体が外へ出す表示の面が分かれないことを確かめる。
-//! 文言の本文・画面は組込み先の試験。復旧の鍵とログインの鍵が等しいことは要求しない（画面の軸は未決。#5813〜#5816）。
+//! 文言の本文・画面は組込み先の試験。復旧の鍵とログインの鍵が等しいことは要求しない（画面の軸は未決。決める人は利用者で、追跡は #5820）。
 //! 上限到達後の表示を同じ型に含めるかは未決で、本試験はその判断を含まない。
 
-use super::{FailureMessageKey, RecoveryFailureReason, UniformFailure};
-use core::hash::{Hash, Hasher};
-use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, HashSet};
+use super::RecoveryFailureReason;
+use super::display_test_support::{distinct, surface};
 
 const RECOVERY_REASONS: [RecoveryFailureReason; 3] = [
     RecoveryFailureReason::UnknownHandle,
@@ -20,44 +18,6 @@ const fn index(r: RecoveryFailureReason) -> usize {
         RecoveryFailureReason::CodeMalformed => 1,
         RecoveryFailureReason::CodeRejected => 2,
     }
-}
-
-// 本体が外へ出す表示の面。文言は試験用の仮の表を鍵で引いた結果。
-#[derive(Debug, PartialEq, Eq, Hash)]
-struct Surface {
-    failure_debug: String,
-    failure_debug_alt: String,
-    failure_hash: u64,
-    key: FailureMessageKey,
-    key_debug: String,
-    key_debug_alt: String,
-    text: &'static str,
-}
-
-fn text_table() -> HashMap<FailureMessageKey, &'static str> {
-    HashMap::from([(
-        UniformFailure::new().message_key(),
-        "test-only-uniform-failure-text",
-    )])
-}
-
-fn surface(f: UniformFailure) -> Surface {
-    let mut h = DefaultHasher::new();
-    f.hash(&mut h);
-    let key = f.message_key();
-    Surface {
-        failure_debug: format!("{f:?}"),
-        failure_debug_alt: format!("{f:#?}"),
-        failure_hash: h.finish(),
-        key,
-        key_debug: format!("{key:?}"),
-        key_debug_alt: format!("{key:#?}"),
-        text: text_table()[&key],
-    }
-}
-
-fn distinct<T: Hash + Eq>(items: impl IntoIterator<Item = T>) -> usize {
-    items.into_iter().collect::<HashSet<T>>().len()
 }
 
 // UISF-32: 前提 = 全ての理由 / 期待 = 配列が全列挙子を含み、表示の面が 1 種類。
