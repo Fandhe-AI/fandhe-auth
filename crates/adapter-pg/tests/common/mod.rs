@@ -2,6 +2,7 @@
 
 #![allow(dead_code)] // 統合試験ごとに使う補助が違う。
 
+pub mod deadlock_absorb;
 pub mod issuance_same_tx;
 #[cfg(unix)]
 pub mod issuance_stop;
