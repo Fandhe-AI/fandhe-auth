@@ -228,3 +228,86 @@ fn empty_authn_values_are_rejected() {
     assert!(mk("x", &["x", ""]).is_err());
     assert!(mk("x", &["x"]).is_ok());
 }
+
+// CLM-3: 禁止パターン（期待は判定関数と独立に文字列で持つ）。
+#[test]
+fn clm_3_forbidden_names_are_detected() {
+    for n in [
+        "act",
+        "act_x",
+        "account_id",
+        "org",
+        "organization",
+        "member_of",
+        "consent",
+        "tenant_id",
+        "workspace",
+        "roles",
+        "group",
+        "groups",
+        "ORG_ID",
+        "Groups",
+        "https://x.test/claims/org_id",
+    ] {
+        assert!(is_forbidden_claim_name(n), "{n}");
+    }
+}
+
+#[test]
+fn clm_3_allowed_names_are_not_detected() {
+    for n in [
+        "actor",
+        "acr",
+        "amr",
+        "grouping",
+        "aud",
+        "sub",
+        "",
+        "/",
+        "a/",
+        "https://x.test/claims/auth_event_id",
+    ] {
+        assert!(!is_forbidden_claim_name(n), "{n}");
+    }
+}
+
+#[test]
+fn clm_3_fixed_names_are_not_forbidden() {
+    for n in ACCESS_TOKEN_CLAIM_NAMES
+        .iter()
+        .chain(AUTHN_CLAIM_NAMES.iter())
+    {
+        assert!(!is_forbidden_claim_name(n), "{n}");
+    }
+    let c = AccessTokenClaims::new(parts(&["rs-one"])).unwrap();
+    assert!(!is_forbidden_claim_name(c.auth_event_id_claim_name()));
+}
+
+#[test]
+fn clm_2_claim_names_are_thirteen_unique_in_member_order() {
+    let c = AccessTokenClaims::new(parts(&["rs-one"])).unwrap();
+    let names = c.claim_names();
+    let expect: Vec<&str> = c
+        .members()
+        .iter()
+        .map(|(n, _)| *n)
+        .chain(c.additional_members().iter().map(|(n, _)| *n))
+        .collect();
+    assert_eq!(names.to_vec(), expect);
+    let mut sorted = names.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted.len(), 13);
+}
+
+#[test]
+fn clm_3_iss_producing_forbidden_name_is_rejected() {
+    for iss in ["org.example", "Tenant.example.test", "role-issuer"] {
+        let mut p = parts(&["rs-one"]);
+        p.iss = iss;
+        assert_eq!(AccessTokenClaims::new(p), Err(ClaimsBuildError), "{iss}");
+    }
+    let mut p = parts(&["rs-one"]);
+    p.iss = "https://org.example.test";
+    assert!(AccessTokenClaims::new(p).is_ok());
+}
