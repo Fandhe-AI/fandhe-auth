@@ -295,6 +295,7 @@ fn distinct_connections<S: IdentityLinkStore>(store: &S) -> CaseFuture<'_> {
             return Err(format!("list entries = {} (want {PARALLEL})", listed.len()));
         }
         for k in &keys {
+            expect_listed(store, &p, k, 1, "distinct").await?;
             if find(store, k, "distinct").await?.as_ref() != Some(&p) {
                 return Err("distinct: find does not return the principal".to_owned());
             }
@@ -350,7 +351,15 @@ fn lookup_consistency<S: IdentityLinkStore>(store: &S) -> CaseFuture<'_> {
             }
         }
         let mut total = 0;
-        for p in &ps {
+        for (n, p) in ps.iter().enumerate() {
+            for c in 0..CONNECTIONS {
+                let k = key(
+                    &format!("idlk-c7-{c}"),
+                    "idlk-iss",
+                    &format!("idlk-sub-{n}"),
+                )?;
+                expect_listed(store, p, &k, 1, "lookup").await?;
+            }
             let listed = list(store, p, "lookup").await?;
             if listed.len() != CONNECTIONS {
                 return Err(format!("lookup: list entries = {}", listed.len()));
