@@ -1,0 +1,116 @@
+# TASK-29 転送の遅れと復元の窓の測定
+
+`TASK-29`（#1686。`AAUD-11`）の記録。1/8（#1687）で、測定項目・手順の下書き・2 案の観点と `AAUD-11` の期待の対応を足した。2/8 以降も、このファイルに節を追記する（30 KB を超えるなら主題で分ける）。
+Claude の読み・案で、判定ではない。方式・遅れの上限の値・既定の方式・推奨は書かない（決めるのは利用者。`D-2026-10-17-24` の (4)・`D-2026-10-17-84`）。RPO 0（`D-2026-10-16-18` の (4)(iii)）を緩める判断もしない。
+`AAUD-11`・`AVLB-11`・`ORST-8` のステータスに触れない（`ACPT-7`・`CG-2`）。名前・キー名・形式の語はすべて仮称で、人の確認待ち。
+`AAUD-11` は本体と組込み先に分かれる予定（`D-2026-10-30-1`・`D-2026-12-03-20`）。この記録は規則 1 の確認の記録に当たらず、今の行の要求が有効（`.claude/rules/library-boundary.md`）。
+spec の本文は写さず ID で引く。基準は pin 済みの spec の `fbc28b7`。組込み先の名前・ID・値は書かない。この段はコード・試験・`Cargo.toml`・CI を変えない。
+件数・時間は試験の条件で、要件の値ではない。PoC の数値を既定値にも比べる値にも置かない。
+
+## 1/8（#1687）測定項目の設計
+
+### 比べる 2 案と用語
+
+- (i) 転送の完了を発行の応答の前に待つ。(ii) 遅れの上限を RPO の例外として記録する。2 案の中身は `TASK-482` の記録（`docs/records/task-482-audit-transfer.md`）が持つ。この段は選ばない。
+- 時刻の点は `TASK-482` の 1/8 を引き継ぐ。
+
+| 点 | 意味 |
+| --- | --- |
+| `t_commit` | 業務の DB で commit した時点 |
+| `t_transferred` | 追記専用の保存先に最初に届いた時点 |
+| `t_respond` | 呼び出し元へ成功を返した時点 |
+| `t_cut` | 復元点の時点 |
+
+- 「転送の遅れ」は `t_transferred - t_commit` と読む。
+- 「復元の窓」は、ある時点で業務の DB を復元したとき、保存先へ未到達で失われうる記録の範囲と読む。件数で表し、その時点の未到達の遅れの幅を添える。
+- どちらの読みも仮で、人が確かめる。
+
+### 測定項目の表（下書き）
+
+キー名は `crates/it-harness/src/transfer/` の出力（形式 `fandhe-auth-it-transfer-trial/1`）に実在するものだけを書く。区分は `docs/harness/load.md` の `measured`・`test_condition`。`at_cut_`・`after_catch_up_` は切断点と追いついた後の接頭辞。
+
+| # | 項目（定義） | 単位 | 既存のキー | 区分 | 既存で測れるか | 作る段 |
+| --- | --- | --- | --- | --- | --- | --- |
+| M1 | 遅れの分布（`t_transferred - t_commit`）の min・p50・p95・p99・max | ns | `{at_cut,after_catch_up}_transfer_lag_{min,p50,p95,p99,max}_ns` | measured | 測れる（起点の制約あり。下記） | 2/8（起点の幅） |
+| M2 | 上限の超過の件数と、未到達のまま上限を超えた件数 | 件 | `*_transfer_lag_over_limit`・`*_transfer_lag_pending_over_limit` | measured | 測れる。(i) は上限を持たず `none` | 2/8 |
+| M3 | 切断点の件数（commit・転送済み・未到達） | 件 | `*_transfer_lag_{committed,transferred,pending}` | measured | 測れる | なし |
+| M4 | 復元で残る・失う件数（失うものは応答済みと未応答に分ける。保存先だけにある記録も数える） | 件 | `transfer_restore_loss_{restored,lost,lost_acknowledged,lost_unacknowledged,sink_only}` | measured | 測れる（復元はモデル。下記） | 3/8（復元点の掃引） |
+| M5 | 応答の件数（応答した・しなかった） | 件 | `transfer_trial_{acknowledged,not_acknowledged}` | measured | 測れる | なし |
+| M6 | 応答までの時間（`t_respond - t_commit`）の分布。(i) の待ちが応答に足す時間 | ns | なし | measured | 足りない | 2/8 |
+| M7 | (i) の時間切れの件数と、保存先の停止中に成功を返さなかった件数 | 件 | なし（今の試行は保存先の停止を注入しない） | measured | 足りない | 2/8 |
+| M8 | 計測の不備（対応のない到着・時計の逆行・対応のない応答） | 件 | `*_transfer_lag_{unmatched_arrivals,clock_reversed}`・`transfer_restore_loss_unmatched_acknowledgements` | measured | 測れる | なし |
+| M9 | 試験の条件 | なし | `transfer_trial_{mode,source,clock,issuances,transfer_every,restore_point,batch_limit,wait_limit_ns,poll_interval_ns,max_lag_ns}` | test_condition | 出る | なし |
+
+### 足りない点と `TASK-12` の記録の決まりとの差
+
+今の試行は 1 回だけ流し、発行は逐次。`docs/harness/load.md` の決まりとの差は次のとおり（Claude の読み）。
+
+- 値の行に `class=`・`refs=` が無い（試行の出力は `キー: 値` の形）。
+- 繰り返しを通した p99 と最悪の回の行が無い。
+- 機材と構成の条件の行（`condition_machine`・`condition_component`）が無い。
+- 並行数を持たない。
+
+測定項目に足す候補は「繰り返しの回数」「並行数」「機材・構成の条件」。2 つの形式（`fandhe-auth-it-transfer-trial/1` と `fandhe-auth-load-record/1`）をどう結ぶかは決めず、未決とする。
+
+### 測定の条件と制約
+
+変えられる条件は `TrialPlan` の欄で、発行の回数・(ii) の転送の間隔（件）・復元点・バッチの件数・転送元の種類（`Memory`・`Postgres`）・時計の種類（`Fake`・`System`）。方式側の引数は、(i) の待ちの上限と確認の間隔、(ii) の遅れの上限。値の候補はここに書かない。
+
+`TASK-482` から引き継いだ制約。条件と未決として扱い、解決済みとは書かない。
+
+- 遅れの起点が位置を取った後なので、遅れが少なめに出うる。2/8 への案として、commit の直前と位置を取った後の 2 点を取り、上下の幅で示す（仮）。
+- 復元は「復元後の転送元」を別の転送元で表すモデルで、実際の復元ではない。`TASK-481`・`AAUD-10` は移管済みで、実際の復元で欠け 0 を確かめるのは `TASK-483`。
+- 保存先はメモリの参照実装で、実物の追記専用の保存先ではない。
+- 停止（`SIGTERM`・`SIGKILL`）と失敗の注入（`AAUD-9` の操作）を試行に結んでいない。`it-harness` の `fault`（`instance`・`external_store`）との結線を 2/8・3/8 で扱うか `TASK-483` に回すかは未決。
+- PostgreSQL の転送元は地平より古い行だけを返す。commit 直後の位置が取れるのは逐次の発行に限られ、並行の発行を測れない。
+- 実際の復元の後に位置が使い回されると、転送が黙って飛ばすか `Conflict` になりうる（未検証）。
+
+### 手順の下書き
+
+1. 既存の流し方は 2 つ。
+  - メモリと偽の時計: `cargo test -p fandhe-auth-it-harness --locked --test transfer_trial`
+  - PostgreSQL と実の時計（Docker 必須・`--ignored`）: `cargo test -p fandhe-auth-adapter-pg --locked --test issuance_transfer_modes_pg -- --ignored`（入口は `make it-db`）
+  - 報告は `CARGO_TARGET_TMPDIR` の下へ新しいファイルで書き、本文を標準出力に出さない。
+2. 段ごとの分担の案（仮）。
+  - 2/8 遅れの試験: M6・M7・起点の幅・繰り返し・並行数を足す。
+  - 3/8 復元の窓の試験: 復元点を動かしたときの M4 と、その時点の未到達の遅れの幅。
+  - 4/8: 両方式を同じ条件（M9 の行を揃える）で流して記録する。
+  - 5/8: 下の対応表に沿って比べる材料を並べる。
+3. 合否は不変量だけで決める。`committed = transferred + pending`・`pending = restored + lost`・`lost = lost_acknowledged + lost_unacknowledged`・追いついた後の `pending` は 0・(i) の `lost_acknowledged` は 0。遅れの大小で合否を決めない。判定の欄は空けて人が記入する。
+
+### 比べる観点と `AAUD-11` の期待の対応
+
+`AAUD-11` の要素を短い言い換えのラベルで引く（行の本文は写さない）。
+
+| ラベル | 言い換え |
+| --- | --- |
+| E1 | commit された全ての発行について、保存先に記録がある（欠け 0 件） |
+| E2 | 復元の後も E1 と同じ |
+| E3 | 判断の基準 1: 転送の前に業務の DB を復元したとき失われる記録の件数（遅れの実測） |
+| E4 | 判断の基準 2: E3 と RPO 0 との差 |
+| E5 | 前提: 記録の書き込みに失敗した発行は成功を返さない（`AAUD-9`） |
+
+| 観点 | 期待 | (i) で見るもの | (ii) で見るもの | キー（または足りない／段） |
+| --- | --- | --- | --- | --- |
+| V1 欠けの有無 | E1 | 追いついた後の `pending` が 0、`transferred = committed` | 同左 | M3 |
+| V2 復元の後の欠け | E2・E3 | `lost` | `lost` | M4 |
+| V3 応答済みで失う件数 | E3・E4 | `lost_acknowledged`（構造上 0 のはず。実測で確かめる） | `lost_acknowledged`（RPO の例外の対象になりうる） | M4 |
+| V4 遅れの分布と上限の超過 | E3 | 分布。上限なし | 分布と `over_limit`・`pending_over_limit` | M1・M2 |
+| V5 RPO 0 との差 | E4 | V3 の件数（値は書かない） | V3 の件数と、上限の値に対応する時間幅 | M4・M2 |
+| V6 成功を返さない発行 | E5 | `not_acknowledged`・時間切れ | `not_acknowledged` | M5・M7（足りない。2/8） |
+| V7 応答までの時間 | `AAUD-11` の期待に無い補助（Claude の案。要求ではない） | 待ちが足す時間 | 待ちが無いこと | M6（足りない。2/8） |
+
+逆向きの照合: E1 は V1、E2 は V2、E3 は V2・V3・V4、E4 は V3・V5、E5 は V6 が持つ。期待に観点が無い行は 0 件。
+
+### 未決（決める人は利用者。この段では決めない）
+
+- 方式、遅れの上限の値、例外の記録の置き場、上限を超えたときの扱い。
+- `TASK-480` の未決 (c)。この repo で転送をどこまで作るか。
+- 停止・失敗の注入と実際の復元を、`TASK-29` と `TASK-483` のどちらで測るか。
+- 2 つの記録の形式の結び方。繰り返しの回数と並行数（試験の条件として 2/8 が置く）。
+- 「転送の遅れ」「復元の窓」の読み、ファイル名・節立て。
+
+### 2/8・3/8 への申し送り
+
+- 測定項目の表の「足りない」の行（M6・M7・M1 の起点の幅）は 2/8、M4 の掃引は 3/8。
+- 制約の「停止・失敗の注入」「実際の復元」は、受け持つ段を人が決めるまで持ち越す。

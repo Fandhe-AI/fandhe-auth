@@ -181,6 +181,21 @@ pub mod display_positive_control {}
 #[doc(hidden)]
 pub mod serialize_controls {}
 
+/// 試験の「`Deref` が無い」検査が効くことの陽性対照（SECR-16）。`String` は `Deref` を持つので曖昧になり落ちる。
+///
+/// ```compile_fail
+/// trait AmbiguousIfDeref<A> {
+///     fn probe() {}
+/// }
+/// struct Marker;
+/// impl<T: ?Sized> AmbiguousIfDeref<()> for T {}
+/// impl<T: ?Sized + std::ops::Deref> AmbiguousIfDeref<Marker> for T {}
+/// let _ = <String as AmbiguousIfDeref<_>>::probe;
+/// ```
+#[cfg(doctest)]
+#[doc(hidden)]
+pub mod deref_positive_control {}
+
 #[cfg(test)]
 mod tests {
     use super::{SecretString, wipe};
@@ -446,6 +461,41 @@ mod tests {
         impl<T: ?Sized> AmbiguousIfDisplay<()> for T {}
         impl<T: ?Sized + std::fmt::Display> AmbiguousIfDisplay<Marker> for T {}
         let _ = <SecretString as AmbiguousIfDisplay<_>>::probe;
+    }
+
+    // SECR-16: `str`／`String` 以外を対象とする暗黙の取り出し（Deref・AsRef・Borrow・Into）が無い。
+    // どれかの実装が足されると、下の包括 impl と衝突して曖昧になりコンパイルが落ちる。
+    macro_rules! assert_not_impl_bound {
+        ($t:ty: $($bound:tt)+) => {{
+            #[allow(dead_code)]
+            trait AmbiguousIfImpl<A> {
+                fn probe() {}
+            }
+            #[allow(dead_code)]
+            struct Marker;
+            impl<T: ?Sized> AmbiguousIfImpl<()> for T {}
+            impl<T: ?Sized + $($bound)+> AmbiguousIfImpl<Marker> for T {}
+            let _ = <$t as AmbiguousIfImpl<_>>::probe;
+        }};
+    }
+
+    #[test]
+    fn no_implicit_extraction_beyond_str() {
+        use std::borrow::{Borrow, Cow};
+        use std::ffi::OsStr;
+        use std::ops::Deref;
+        use std::path::Path;
+        assert_not_impl_bound!(SecretString: Deref);
+        assert_not_impl_bound!(SecretString: AsRef<[u8]>);
+        assert_not_impl_bound!(SecretString: AsRef<String>);
+        assert_not_impl_bound!(SecretString: AsRef<OsStr>);
+        assert_not_impl_bound!(SecretString: AsRef<Path>);
+        assert_not_impl_bound!(SecretString: Borrow<[u8]>);
+        assert_not_impl_bound!(SecretString: Borrow<String>);
+        assert_not_impl_bound!(SecretString: Into<String>);
+        assert_not_impl_bound!(SecretString: Into<Vec<u8>>);
+        assert_not_impl_bound!(SecretString: Into<Box<str>>);
+        assert_not_impl_bound!(SecretString: Into<Cow<'static, str>>);
     }
 
     // SECR-14・SECR-16: 構築した値は expose で同じ内容を取り出せ、clone 後も同じ。
