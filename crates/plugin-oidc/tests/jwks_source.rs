@@ -107,6 +107,19 @@ fn jwks_uri_rejects_empty_and_non_https() {
 }
 
 #[test]
+fn jwks_uri_rejects_query_and_fragment() {
+    // SECR-25: 登録値のクエリ・フラグメントに秘密値を載せる形を許さない。
+    for bad in [
+        "https://idp.example/jwks?k=v",
+        "https://idp.example/jwks#frag",
+        "https://idp.example?k=v",
+        "https://idp.example#frag",
+    ] {
+        assert!(JwksUri::new(bad, &limits()).is_none(), "{bad}");
+    }
+}
+
+#[test]
 fn jwks_uri_rejects_over_configured_limit() {
     let l = JwksUriLimits::new(24);
     assert!(JwksUri::new("https://idp.example/a", &l).is_some());

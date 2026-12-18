@@ -74,7 +74,8 @@ impl JwksUriLimits {
 }
 
 /// 接続に登録した `jwks_uri`。空・`https://` で始まらない値・ホストが空の値・userinfo（`@`）・
-/// 空白と制御文字を含む値・長すぎる値は作れない（`HOST-7` の TLS の前提と `SECR-25` に沿った、
+/// クエリ（`?`）・フラグメント（`#`）・空白と制御文字を含む値・長すぎる値は作れない
+/// （登録値に秘密値を載せる形を許さない）（`HOST-7` の TLS の前提と `SECR-25` に沿った、
 /// この repo の〔提案〕の締め。spec の値ではない）。許可リストの検査（`HOST-8`）は含まない。
 /// `FromStr`・`TryFrom<&str>`・`Deserialize` は実装しない。
 // TODO(#5264): 許可リストの検査（HOST-8）。
@@ -92,7 +93,10 @@ impl JwksUri {
         {
             return None;
         }
-        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if rest.contains(['?', '#']) {
+            return None;
+        }
+        let authority = rest.split('/').next().unwrap_or("");
         if authority.is_empty() || authority.contains('@') || authority.starts_with(':') {
             return None;
         }
@@ -155,6 +159,9 @@ pub struct JwksDocument {
 
 impl JwksDocument {
     /// 取得の口（[`JwksFetch`]）の実装だけが使う。ほかの箇所から作った値を検証に渡さない。
+    ///
+    /// 注意: 暫定のコンストラクタで、本文の検査も長さの上限も持たない（外部の応答をそのまま包む）。
+    // TODO(TASK-743): 検査済み（長さの上限つき）の形から作る形に置き換える。
     pub fn new(body: String) -> Self {
         Self { body }
     }
