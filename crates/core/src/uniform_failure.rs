@@ -624,7 +624,10 @@ mod tests {
     // 値と名前は 2026-12-01 の利用者の決定。値を変えるときはここも同じ変更で直す。
     #[test]
     fn pkey_36_audit_label_is_distinct_per_variant() {
-        let decided = &ALL_LOGIN_REASONS[..4];
+        let decided: Vec<_> = ALL_LOGIN_REASONS
+            .iter()
+            .filter(|r| **r != LoginFailureReason::StateKindMismatch)
+            .collect();
         let labels: HashSet<&str> = decided.iter().map(|r| r.audit_label()).collect();
         assert_eq!(labels.len(), decided.len());
         // 本体に定数が無いため、期待値をここに写して完全一致で比べる。

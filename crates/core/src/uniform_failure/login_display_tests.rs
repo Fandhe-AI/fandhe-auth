@@ -48,8 +48,9 @@ fn uisf_4_reauth_display_surface_matches_login() {
 #[test]
 fn uisf_4_surface_comparison_detects_a_reason_dependent_projection() {
     let n = distinct(
-        LOGIN_REASONS[..4]
+        LOGIN_REASONS
             .iter()
+            .filter(|r| **r != LoginFailureReason::StateKindMismatch)
             .map(|r| surface_with(r.fold(), Some(r.audit_label()))),
     );
     assert_eq!(n, 4);

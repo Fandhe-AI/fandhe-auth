@@ -84,9 +84,12 @@ fn pkey10_pkey11_invalid_states_are_ceremony_state_invalid() {
     assert!(run(&mem, id2.expose(), 1_001).is_ok());
     assert_eq!(run(&mem, id2.expose(), 1_002).unwrap_err(), want);
     // 未知・正規形でない。
-    let (other_id, _) = (
-        issued(&MemStore::default(), 9, &StateBinding::Login, "x", 10),
-        (),
+    let other_id = issued(
+        &MemStore::default(),
+        9,
+        &StateBinding::Login,
+        &random_text("body"),
+        10,
     );
     assert_eq!(run(&mem, other_id.expose(), 0).unwrap_err(), want);
     assert_eq!(run(&mem, "not-a-state-id", 0).unwrap_err(), want);
@@ -94,7 +97,13 @@ fn pkey10_pkey11_invalid_states_are_ceremony_state_invalid() {
 
 #[test]
 fn audb28_store_errors_are_not_folded_into_rejection() {
-    let id = issued(&MemStore::default(), 3, &StateBinding::Login, "x", 10);
+    let id = issued(
+        &MemStore::default(),
+        3,
+        &StateBinding::Login,
+        &random_text("body"),
+        10,
+    );
     for e in [
         StoreError::Unknown,
         StoreError::Retryable,
