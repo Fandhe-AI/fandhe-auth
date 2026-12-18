@@ -812,6 +812,59 @@ fn check_confirmation_inputs(src: &str) -> Vec<String> {
     v
 }
 
+// UISF-30: 承認口の拒否の型は欄を持たず、値（デバイスコード・トークン・他の本人・内部の識別子）を示す語を持たない。
+// 案内の差は許されるため、列挙子の数は固定しない。結果の型は 2 つの列挙子だけ。
+fn check_refusal_carries_no_values(src: &str) -> Vec<String> {
+    let c = lines_or_return!(src);
+    // 型の定義の探索は `pub enum` の形だけを見るため、`pub(crate)` を畳む。
+    let lines: Vec<String> = c
+        .lines
+        .iter()
+        .map(|l| l.replacen("pub(crate) enum", "pub enum", 1))
+        .collect();
+    let mut v = Vec::new();
+    match enum_variants(&lines, "ConfirmationRefusal") {
+        None => v.push("ConfirmationRefusal の定義が無い".to_string()),
+        Some(vs) => {
+            for l in vs {
+                if !idents(&l).iter().eq([l.as_str()].iter()) {
+                    v.push(format!("拒否の列挙子 {l} が欄を持つ"));
+                }
+            }
+        }
+    }
+    let outcome = enum_variants(&lines, "ConfirmationOutcome");
+    let expected = ["ConditionsMet", "Refused(ConfirmationRefusal)"];
+    if outcome.as_deref() != Some(&expected.map(String::from)[..]) {
+        v.push(format!("結果の列挙子が固定の集合ではない: {outcome:?}"));
+    }
+    let body: Vec<String> = ["ConfirmationRefusal", "ConfirmationOutcome"]
+        .iter()
+        .filter_map(|n| type_def(&lines, "enum", n))
+        .flat_map(|(_, body)| body)
+        .collect();
+    v.extend(forbidden_words(
+        &body,
+        &[
+            "device",
+            "token",
+            "principal",
+            "handle",
+            "code",
+            "secret",
+            "user",
+            "client",
+        ],
+    ));
+    for id in idents(&body.join("\n")) {
+        let w = words(id);
+        if w.windows(2).any(|p| p[0] == "request" && p[1] == "id") {
+            v.push(format!("識別子 {id} に request と id が隣り合う"));
+        }
+    }
+    v
+}
+
 fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(dir).unwrap_or_else(|_| panic!("{dir:?} を読めない")) {
         let file = entry.unwrap().path();
@@ -943,6 +996,14 @@ fn hapr_3_confirmation_has_no_automatic_approver_or_free_text() {
     assert_none(
         "人の承認の入力",
         check_confirmation_inputs(&read(HUMAN_APPROVAL)),
+    );
+}
+
+#[test]
+fn uisf_30_refusal_carries_no_values() {
+    assert_none(
+        "承認口の拒否",
+        check_refusal_carries_no_values(&read(CONFIRM)),
     );
 }
 
@@ -1119,6 +1180,31 @@ fn scanner_positive_controls() {
         check_confirmation_inputs(&c(
             "    pub(crate) pending: bool,\n}",
             "    pub(crate) pending: bool,\n    pub(crate) note: &'static str,\n}",
+        )),
+    );
+    hit(
+        "欄を持つ拒否",
+        check_refusal_carries_no_values(&c(
+            "    ReauthRequired,\n",
+            "    ReauthRequired(String),\n",
+        )),
+    );
+    hit(
+        "結果の型の差し替え",
+        check_refusal_carries_no_values(&c("Refused(ConfirmationRefusal),", "Refused(String),")),
+    );
+    hit(
+        "値を示す識別子",
+        check_refusal_carries_no_values(&c(
+            "    NotPending,\n}",
+            "    NotPending,\n    DeviceCodeWrong,\n}",
+        )),
+    );
+    hit(
+        "内部の識別子",
+        check_refusal_carries_no_values(&c(
+            "    NotPending,\n}",
+            "    NotPending,\n    UnknownRequestId,\n}",
         )),
     );
     let h = |from: &str, to: &str| mutated(HUMAN_APPROVAL, from, to);

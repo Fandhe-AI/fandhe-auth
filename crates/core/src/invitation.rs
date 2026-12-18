@@ -20,7 +20,7 @@
 //! 照会の失敗（DB 不達など）は [`InviteRecord`] に入れず `InviteRedeemError::LookupFailed` で返し、組込み先の誤りの経路（`AVLB-22`）に
 //! なって [`InviteStartAccepted`] に届かない。外へ出す拒否は [`InviteInvalid`] の 1 種類で理由を運ばず（`THRT-25`）、内部の理由は
 //! `pub(crate)` で外に出さない（`uniform_failure::LoginFailureReason` の前例に合わせた〔提案〕）。応答の同形・時間の差は `TASK-473`、
-//! `UniformFailure`（`UISF-31`）への畳み込みは #5814。時間の差の許容値は測って決める持ち越しで、推測の値を置かない（`THRT-29`）。
+//! 表示の面の畳みは `InviteRejectReason::fold`（`UISF-31`。結線は #5820）。時間の差の許容値は測って決める持ち越しで、推測の値を置かない（`THRT-29`）。
 //!
 //! 登録の開始の経路（#412・`TASK-246` の 2/6）: 公開の入口は [`check_invite_value`] → [`decide_invite_start`] の 1 本だけで、
 //! `redeem_invite_start` は `check_value_reason` と `decide_reason` を通り印を自分では作らない。2 つの印を作る箇所は各 1 つ、
@@ -30,7 +30,7 @@
 //! 使用済みハンドルの見せ分け（#413・`TASK-246` の 3/6）: 「ハンドルが使用済み」の判定を得る道は [`decide_registration_handle`] の 1 本で、
 //! [`InviteStartAccepted`] の借用を要求する。招待を持たない者が得るのは [`InviteInvalid`] の 1 種類だけで、ハンドルの状態に依らない（`LIFE-13`・`THRT-25`）。
 //! 限界: 組込み先が招待の判定より前にハンドルを照会して応答を変える誤用は、本体の型では止められない（順序は組込み先の責任。HTTP の列挙の試験〔実機〕は組込み先・#416）。
-//! 応答の同形・時間の差は `TASK-473`、`UniformFailure` への畳み込みは #5814、照会の契約と公開は `TASK-584`・`TASK-718`。
+//! 応答の同形・時間の差は `TASK-473`、表示の畳みは `InviteRejectReason::fold`、照会の契約と公開は `TASK-584`・`TASK-718`。
 //!
 //! 開始したブラウザへの結び付け（#414・`TASK-246` の 4/6）: 完了のときに結び付けの値を開始の state と照らす検査は `binding`（`LIFE-9`）。
 //! 照合の担い手は組込み先で、本体は結果の判定と印だけを持つ。各 100 件の取り違えの試験は `tests/binding_mixup_tests.rs`（#415）、ブラウザの試験は #416。
@@ -69,6 +69,8 @@ mod binding;
 use core::fmt;
 
 use fandhe_auth_secret::SecretString;
+
+use crate::uniform_failure::UniformFailure;
 
 /// 招待の値の書式（長さの範囲）。「不正な形」の判定にだけ使う。
 ///
@@ -207,7 +209,6 @@ impl fmt::Debug for InviteInvalid {
 }
 
 /// 内部の拒否の理由。crate の外に出さない。監査の記録への渡し方は未決で、ここでは外へ出さない。
-// TODO(#5814): `UniformFailure`（UISF-31）への畳み込みを足す。
 // TODO(TASK-473): 応答の同形・時間の差の確かめ。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InviteRejectReason {
@@ -223,6 +224,28 @@ impl fmt::Debug for InviteRejectReason {
     /// 列挙子名も出さない（`THRT-25`）。
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("InviteRejectReason")
+    }
+}
+
+impl InviteRejectReason {
+    /// 理由を捨てて一様な失敗に畳む（`UISF-31`・`LIFE-4`・`THRT-25`）。逆向きと `From` は無い。
+    /// 列挙子を足すとコンパイルが落ちる（wildcard を使わない）。
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "kept crate-private until the wiring exists (#5820, #6236)"
+        )
+    )]
+    pub(crate) const fn fold(self) -> UniformFailure {
+        match self {
+            Self::Missing
+            | Self::Malformed
+            | Self::Unknown
+            | Self::Consumed
+            | Self::Revoked
+            | Self::Expired => UniformFailure::new(),
+        }
     }
 }
 
@@ -469,6 +492,7 @@ mod tests {
     mod binding_tests;
     mod handle_taken_tests;
     mod redeem_tests;
+    mod uniform_display_tests;
 
     fn format() -> InviteValueFormat {
         InviteValueFormat::new(8, 16).unwrap()
