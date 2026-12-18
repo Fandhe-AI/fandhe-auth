@@ -23,6 +23,10 @@ fn parts<'a>(aud: &'a [&'a str]) -> AccessTokenClaimParts<'a> {
         sid: "sid-value-q3",
         client_id: "client-value-q4",
         scope: "scope-value-q5",
+        auth_time: 1_700_000_050,
+        acr: "acr-value-q8",
+        amr: &["amr-value-q9"],
+        auth_event_id: "event-value-q10",
     }
 }
 
@@ -101,7 +105,10 @@ fn debug_does_not_reveal_values() {
     let cd = format!("{c:?}");
     let ed = format!("{:?}", ClaimsBuildError);
     let md = format!("{:?}", c.members());
-    for out in [&pd, &cd, &ed, &md] {
+    let ad = format!("{:?}", c.authn());
+    let amd = format!("{:?}", c.additional_members());
+    let id = format!("{:?}", c.id_token_authn());
+    for out in [&pd, &cd, &ed, &md, &ad, &id] {
         for v in [
             "issuer.example",
             "subject-value-q1",
@@ -112,8 +119,112 @@ fn debug_does_not_reveal_values() {
             "scope-value-q5",
             "1700000111",
             "1700000999",
+            "acr-value",
+            "amr-value",
+            "event-value",
+            "1700000050",
         ] {
             assert!(!out.contains(v), "{out} leaked {v}");
         }
     }
+    // 名前は iss から組み立てるので、iss 以外の値だけを探す。
+    for v in [
+        "subject-value-q1",
+        "acr-value",
+        "amr-value",
+        "event-value",
+        "1700000050",
+    ] {
+        assert!(!amd.contains(v), "{amd} leaked {v}");
+    }
+}
+
+#[test]
+fn authn_claim_names_are_the_three_of_clm_2() {
+    assert_eq!(AUTHN_CLAIM_NAMES, ["auth_time", "acr", "amr"]);
+    for n in AUTHN_CLAIM_NAMES {
+        assert!(!ACCESS_TOKEN_CLAIM_NAMES.contains(&n));
+    }
+}
+
+#[test]
+fn clm_2_access_claims_carry_auth_time_acr_amr_and_event_id() {
+    let c = AccessTokenClaims::new(parts(&["rs-one"])).unwrap();
+    assert_eq!(c.authn().auth_time(), 1_700_000_050);
+    assert_eq!(c.authn().acr(), "acr-value-q8");
+    assert_eq!(c.authn().amr(), ["amr-value-q9".to_owned()]);
+    assert_eq!(c.auth_event_id(), "event-value-q10");
+    let m = c.additional_members();
+    let names: Vec<&str> = m.iter().map(|(n, _)| *n).collect();
+    assert_eq!(
+        names,
+        [
+            "auth_time",
+            "acr",
+            "amr",
+            "https://issuer.example.test/claims/auth_event_id"
+        ]
+    );
+    assert_eq!(m[0].1, ClaimValue::Int(1_700_000_050));
+    assert_eq!(m[1].1, ClaimValue::Str("acr-value-q8"));
+    assert_eq!(m[2].1, ClaimValue::StrList(c.authn().amr()));
+    assert_eq!(m[3].1, ClaimValue::Str("event-value-q10"));
+    assert_eq!(c.members().len(), 9);
+}
+
+#[test]
+fn clm_2_id_token_authn_equals_access_token_authn() {
+    let c = AccessTokenClaims::new(parts(&["rs-one"])).unwrap();
+    let id = c.id_token_authn();
+    assert_eq!(&id, c.authn());
+    let names: Vec<&str> = id.members().iter().map(|(n, _)| *n).collect();
+    assert_eq!(names, AUTHN_CLAIM_NAMES.to_vec());
+    assert_eq!(id.members(), c.authn().members());
+}
+
+#[test]
+fn clm_17_event_id_claim_name_is_built_from_iss() {
+    let c = AccessTokenClaims::new(parts(&["rs-one"])).unwrap();
+    let name = c.auth_event_id_claim_name();
+    assert_eq!(name, format!("{}{}", c.iss(), AUTH_EVENT_ID_CLAIM_PATH));
+    assert!(!name["https://".len()..].contains("//"));
+    assert!(!ACCESS_TOKEN_CLAIM_NAMES.contains(&name));
+    assert!(!AUTHN_CLAIM_NAMES.contains(&name));
+}
+
+// 安全側の追加: CLM-17 の名前に `//` を生じさせないため、末尾が `/` の iss を拒否する。
+#[test]
+fn clm_17_iss_with_trailing_slash_is_rejected() {
+    let mut p = parts(&["rs-one"]);
+    p.iss = "https://issuer.example.test/";
+    assert_eq!(AccessTokenClaims::new(p), Err(ClaimsBuildError));
+}
+
+// 安全側の追加: CLM-2 の「常に持つ」を型で守るため、空の認証の値を拒否する。
+#[test]
+fn empty_authn_values_are_rejected() {
+    let mut p = parts(&["rs-one"]);
+    p.acr = "";
+    assert!(AccessTokenClaims::new(p).is_err());
+    let mut p = parts(&["rs-one"]);
+    p.amr = &[];
+    assert!(AccessTokenClaims::new(p).is_err());
+    let mut p = parts(&["rs-one"]);
+    p.amr = &["amr-value-q9", ""];
+    assert!(AccessTokenClaims::new(p).is_err());
+    let mut p = parts(&["rs-one"]);
+    p.auth_event_id = "";
+    assert!(AccessTokenClaims::new(p).is_err());
+
+    let mk = |acr, amr| {
+        AuthnClaims::new(AuthnClaimParts {
+            auth_time: 1,
+            acr,
+            amr,
+        })
+    };
+    assert!(mk("", &["x"]).is_err());
+    assert!(mk("x", &[]).is_err());
+    assert!(mk("x", &["x", ""]).is_err());
+    assert!(mk("x", &["x"]).is_ok());
 }
