@@ -439,10 +439,31 @@ impl Universe {
     }
 }
 
+/// 型の文字列から `&`・ライフタイム・`mut` と総称の引数を除き、`::` の末尾の識別子を返す。
+fn last_segment(t: &str) -> &str {
+    let mut t = t.trim_start();
+    loop {
+        let before = t;
+        t = t.trim_start_matches('&').trim_start();
+        if t.starts_with('\'') {
+            t = t[1..].trim_start_matches(is_id_char).trim_start();
+        }
+        t = t.strip_prefix("mut ").unwrap_or(t).trim_start();
+        if t == before {
+            break;
+        }
+    }
+    let t = t.split(['<', ' ']).next().unwrap_or("");
+    t.rsplit("::").next().unwrap_or("")
+}
+
+fn is_id_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
 struct Impl {
     trait_text: Option<String>,
     target: String,
-    target_text: String,
     body: (usize, usize),
 }
 
@@ -487,11 +508,10 @@ fn impls(p: &Prod) -> Vec<Impl> {
             Some((t, x)) => (Some(t.replace(' ', "")), x.trim().to_string()),
             None => (None, h.trim().to_string()),
         };
-        let target = read_ident(target_text.trim_start_matches('&'), 0).to_string();
+        let target = last_segment(&target_text).to_string();
         out.push(Impl {
             trait_text,
             target,
-            target_text,
             body: (open, close),
         });
     }
@@ -524,14 +544,36 @@ fn audit_label_range(p: &Prod, all: &[Impl]) -> Option<(usize, usize)> {
         .iter()
         .find(|i| i.trait_text.is_none() && i.target == "LoginFailureReason")?;
     let at = find_words(&p.masked[im.body.0..im.body.1], "audit_label")
-        .first()
-        .map(|a| im.body.0 + a)?;
+        .into_iter()
+        .map(|a| im.body.0 + a)
+        .find(|&a| {
+            let before = p.masked[..a].trim_end();
+            before.ends_with("fn") && !before[..before.len() - 2].ends_with(is_id_char)
+        })?;
     let open = p.masked[at..].find('{').map(|o| at + o)?;
     Some((open, match_close(&p.masked, open)?))
 }
 
-fn is_exempt(p: &Prod, l: &Lit, label: Option<(usize, usize)>) -> bool {
-    label.is_some_and(|(a, b)| l.pos > a && l.pos < b) || p.line_prefix(l.pos).trim() == "reason ="
+/// `#[...]`・`#![...]` の括弧の内側の範囲。
+fn attr_ranges(p: &Prod) -> Vec<(usize, usize)> {
+    let m = &p.masked;
+    let mut out = Vec::new();
+    for (i, _) in m.match_indices('#') {
+        let rest = m[i + 1..].trim_start_matches('!');
+        let open = m.len() - rest.len();
+        if rest.starts_with('[')
+            && let Some(close) = match_close(m, open)
+        {
+            out.push((open, close));
+        }
+    }
+    out
+}
+
+fn is_exempt(p: &Prod, l: &Lit, label: Option<(usize, usize)>, attrs: &[(usize, usize)]) -> bool {
+    label.is_some_and(|(a, b)| l.pos > a && l.pos < b)
+        || (p.line_prefix(l.pos).trim() == "reason ="
+            && attrs.iter().any(|(a, b)| l.pos > *a && l.pos < *b))
 }
 
 struct Report {
@@ -543,11 +585,12 @@ struct Report {
 fn check(file: &str, p: &Prod, u: &Universe) -> Report {
     let all = impls(p);
     let label = audit_label_range(p, &all);
+    let attrs = attr_ranges(p);
     let mut v = Vec::new();
     let mut literals = 0;
     let mut debug_impl_types = BTreeSet::new();
     for l in &p.lits {
-        if is_exempt(p, l, label) {
+        if is_exempt(p, l, label, &attrs) {
             continue;
         }
         literals += 1;
@@ -604,9 +647,7 @@ fn check(file: &str, p: &Prod, u: &Universe) -> Report {
                 ));
             }
         }
-        let text_out = ["String", "&str", "&'staticstr", "Cow"]
-            .iter()
-            .any(|t| im.target_text.replace(' ', "").starts_with(t));
+        let text_out = matches!(im.target.as_str(), "String" | "str" | "Cow");
         let mentions_guarded = u.guarded.iter().any(|g| !find_words(tt, g).is_empty());
         if text_out && mentions_guarded && im.trait_text.is_some() {
             v.push(format!("{file}:{line}: W4 理由の型から文字列への変換"));
@@ -861,6 +902,32 @@ fn w4_synthetic_text_outputs_are_detected() {
     assert!(rules(&synthetic(&to_string)).contains(&"W4"));
     let fine = format!("{en}impl RecoveryFailureReason {{ fn is_a(&self) -> bool {{ true }} }}\n");
     assert!(synthetic(&fine).is_empty());
+}
+
+#[test]
+fn w4_synthetic_path_and_reference_targets_are_detected() {
+    let en = "enum RecoveryFailureReason { CodeRejected }\n";
+    let from = format!(
+        "{en}impl<'a> From<RecoveryFailureReason> for &'a str {{ fn from(_: RecoveryFailureReason) -> &'a str {{ todo!() }} }}\n"
+    );
+    assert_eq!(rules(&synthetic(&from)), ["W4"]);
+    let path = format!(
+        "{en}impl From<RecoveryFailureReason> for std::string::String {{ fn from(_: RecoveryFailureReason) -> String {{ todo!() }} }}\n"
+    );
+    assert_eq!(rules(&synthetic(&path)), ["W4"]);
+    let dbg = "struct UniformFailure;\nimpl std::fmt::Debug for &UniformFailure {\n fn fmt(&self, f: &mut F) -> R { f.write_str(\"x\") }\n}\n";
+    assert!(rules(&synthetic(dbg)).contains(&"W3"));
+}
+
+#[test]
+fn w1_synthetic_exempt_is_limited_to_definition_and_attribute() {
+    let base = "enum LoginFailureReason { CodeRejected }\n";
+    let call_first = format!(
+        "{base}fn g() {{ x.audit_label(); }}\nimpl LoginFailureReason {{\n    fn other(&self) -> u8 {{ f(\"code rejected\") }}\n    fn audit_label(&self) -> u8 {{ 0 }}\n}}\n"
+    );
+    assert_eq!(rules(&synthetic(&call_first)), ["W1"]);
+    let assign = format!("{base}fn f() {{\n    reason =\n    \"code rejected\";\n}}\n");
+    assert_eq!(rules(&synthetic(&assign)), ["W1"]);
 }
 
 #[test]
