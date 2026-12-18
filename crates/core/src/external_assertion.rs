@@ -88,6 +88,9 @@
 
 use core::fmt;
 
+mod identity_key;
+pub use identity_key::ExternalIdentityKey;
+
 /// 接続 ID。`external_login` の型を再公開し、1 つの型に統一する（`PLG-1`）。
 /// 開始時に固定した接続 ID と検証結果の接続 ID を、型変換なしで比べられる。
 pub use crate::external_login::ConnectionId;
