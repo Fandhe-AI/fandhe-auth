@@ -23,6 +23,10 @@ subtle = { version = "2.6.1", default-features = false }
 # 試験専用: RFC 9449 の既知解（AGCR-24）を本物の SHA-256・ES256 で流す。本番の暗号 crate の採否の決定ではない（人が選ぶ。
 # DPOL-10・DPOL-11・K7）。本番の依存の木に入れない。default-features = false は D-2026-11-20-14 の (4)(b)。
 ring = { version = "0.17.14", default-features = false }
+# 試験専用: RSA 鍵の実行時生成と独立の検証（SIGN-2・SIGN-3）。ring は RSA 鍵を生成できないため足す。本番の crate・版の選びではない
+# （本番は D-2026-12-17-5 の (3)(c)(i) で別に決まり、置き場は未決）。本番の依存の木に入れない。
+# 承認の所在: 2026-12-14 の常設の承認（D-2026-12-14-1 の (3)(c)）。workspace に既にある版で、新しい feature を足さない。
+aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }
 
 [lints]
 workspace = true
