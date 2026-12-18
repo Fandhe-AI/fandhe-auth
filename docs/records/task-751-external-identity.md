@@ -126,7 +126,13 @@
 
 ## 7/8（#5517）
 
-未着手。
+- 作ったもの: `crates/db-tests/src/contract/identity_link.rs`（公開のケース表 `cases`。7 件）、`crates/db-tests/tests/identity_link_memory/contract.rs`（メモリ実装に表を流す）、`crates/db-tests/tests/mutation/identity_link_m74.rs`（連結を重ねる 5 つの変異）。`frame.rs` の `Shape` に `ReassignsLink`・`DropsLinkUniqueness` を足した。依存は足していない。`grant_suite` には結線していない。
+- 引いた ID: `AUDB-74`・`IDLK-1`〜`IDLK-3`・`IDLK-6`・`AUDB-4`・`AUDB-6`・`AUDB-15`・`AUDB-28`・`AUDB-30`・`D-2026-12-18-5`・`DPOL-31`・`LIB-6`・`SECR-23`。根拠を読んだ spec の版は `71cdeeb`（pin は上げない）。
+- 試験〔モック〕: 表の 7 件（別の本人 64 人の同時の連結・付け替え 0・再連結の冪等・同じ接続の 2 つ目・別の接続・完全一致・一覧と引き当ての一致）がメモリ実装で全件合格。変異 5 件（読んでから書く・付け替え・鍵の一意の欠け・（本人, 接続 ID）の一意の欠け・再連結で行を重ねる）は全て検知。メモリ実装の `join_all` は実質逐次で、同時性の証拠にならない（実スレッドは 5/8）。`IDLK-2`・`AUDB-74` を満たしたことを意味しない。検討中のまま。
+- Claude の読みと案（決定ではない）: ケース id・変異 ID・`Shape` の名前は仮称。本数・回数（64 × 100）は要件の値ではない。「同じ接続」は接続 ID だけで見る。
+- 確かめていないこと（受け先）: `AUDB-74` の操作 (3) 解除と同時操作・(4) 失敗の注入・(6) 外部トークンの列の検査、記録（`ChangeKind::Link`）の件数は、契約に口が無く未充足（`TASK-794`・`TASK-752`）。提供形と変異の公開は `TASK-718`、メモリ実装の置き場は `TASK-716`。
+- 人が決めること: 名前（仮称）、パラメータ、spec の pin を上げる時期。
+- 判定: 空欄。記入は人が行う。
 
 ## 8/8（#5518）
 

@@ -51,6 +51,10 @@ pub enum Shape {
     ProcessLocalLockOnly,
     /// 期限の比較で、渡した時刻の代わりに保存側の現在時刻を使う（AUDB-16。変異 M8-1）。
     UsesStoreClock,
+    /// 別の本人に連結済みの鍵を新しい本人へ付け替える（IDLK-2・AUDB-74）。
+    ReassignsLink,
+    /// 連結の一意（鍵・（本人, 接続 ID）・同じ本人の同じ鍵）の条件を外し、行を重ねる（IDLK-2・IDLK-3・AUDB-74）。
+    DropsLinkUniqueness,
 }
 
 /// 壊した実装の記述。`targets` はこの変異を捕まえるべきケースの id（AUDB-4）。

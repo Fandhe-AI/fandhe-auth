@@ -1,7 +1,8 @@
 //! 外部 Identity の連結のメモリ実装の試験（TASK-751 5/8。`IDLK-1`〜`IDLK-3`・`IDLK-6`）。
 //! 〔モック〕の確認で、`IDLK-2`・`AUDB-74` の充足・確定の根拠にしない（ACPT-7）。
-//! 変異を検知する枠は 7/8。同じメールでの自動連結の負の試験は `email_negative.rs`（6/8）。
+//! 契約テストの表は `contract.rs`、変異の検知は `tests/mutation/identity_link_m74.rs`（7/8）。同じメールでの自動連結の負の試験は `email_negative.rs`（6/8）。
 
+mod contract;
 mod email_negative;
 mod store;
 
