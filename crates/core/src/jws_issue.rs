@@ -102,21 +102,24 @@ pub(crate) fn issue_compact(
         kid,
         kind.typ()
     );
-    let mut token = format!(
-        "{}.{}",
-        base64url::encode(header.as_bytes()),
-        base64url::encode(payload)
-    );
+    let head_b64 = base64url::encode(header.as_bytes());
+    let payload_b64 = base64url::encode(payload);
+    // SECR-22: 署名まで足しても再確保が起きないよう、容量を先に取る。
+    // ES256 は 64 バイト、RS256 は最大 512 バイト（4096 bit）の署名が base64url で 3 分の 4 倍になる。
+    let mut token = String::with_capacity(head_b64.len() + payload_b64.len() + 2 + 686);
+    token.push_str(&head_b64);
+    token.push('.');
+    token.push_str(&payload_b64);
     let sig = match key {
         IssueKey::Es256 { port, .. } => sign_es256(*port, token.as_bytes())
-            .map(|s| base64url::encode(s.as_bytes()))
+            .map(|s| SecretString::new(base64url::encode(s.as_bytes())))
             .map_err(|_| JwsIssueError)?,
         IssueKey::Rs256 { key, .. } => sign_rs256(key, token.as_bytes())
-            .map(|s| base64url::encode(s.as_bytes()))
+            .map(|s| SecretString::new(base64url::encode(s.as_bytes())))
             .map_err(|_| JwsIssueError)?,
     };
     token.push('.');
-    token.push_str(&sig);
+    token.push_str(sig.expose());
     Ok(SecretString::new(token))
 }
 
