@@ -188,7 +188,8 @@ pub(crate) struct StopCfg<'a> {
     pub(crate) revoked_ok: bool,
 }
 
-/// `stop_phase` の結果。件数と印だけを持つ（値・jti・ハッシュは持たない。SECR-23）。
+/// `stop_phase` の結果。出力に使うのは件数と印だけ（値・jti・ハッシュは出さない。SECR-23）。
+/// 再送用に `seed` を `SecretString` として保持する（`Debug` 等へ値は出ない）。
 pub(crate) struct Stopped {
     pub(crate) ctx: String,
     pub(crate) seed: SecretString,
