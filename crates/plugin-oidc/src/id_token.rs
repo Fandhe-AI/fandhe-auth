@@ -2,7 +2,7 @@
 //!
 //! 根拠: `PLG-8`・`PLG-28`・`PLG-30`・`SECR-11`・`SECR-12`。ID トークンは秘密値の型のまま持つ。
 //! 検証する接続は登録簿から固定した接続の ID で渡し、トークンの中身から取らない（`PLG-1`・`PLG-8` の (6)）。
-//! 型があることは `PLG-8` を満たしたことを意味しない（`ACPT-7`）。署名の検証は #5466、`alg` は #5467
+//! 型があることは `PLG-8` を満たしたことを意味しない（`ACPT-7`）。署名の検証は `signature`（2/10）、`alg` は #5467
 //! （保留中）が受け持つ。自社の発行用の `SigningAlg` は使わない（`PLG-28`）。
 //!
 //! ```
@@ -68,8 +68,11 @@ impl IdToken {
         Some(Self { value })
     }
 
-    // TODO(#5466): 署名の検証が使う。
-    #[allow(dead_code)]
+    // 署名の検証（`signature`）が使う。結線は #5467・TASK-739。
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "used once the verifier is wired (#5467)")
+    )]
     pub(crate) fn expose(&self) -> &str {
         self.value.expose()
     }
@@ -103,8 +106,11 @@ impl<'a> SignatureInput<'a> {
         self.connection_id
     }
 
-    // TODO(#5466): 署名の検証が使う。
-    #[allow(dead_code)]
+    // 署名の検証（`signature`）が使う。結線は #5467・TASK-739。
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "used once the verifier is wired (#5467)")
+    )]
     pub(crate) fn token(&self) -> &'a IdToken {
         self.token
     }
