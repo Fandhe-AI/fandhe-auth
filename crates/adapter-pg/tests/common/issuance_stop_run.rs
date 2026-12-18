@@ -38,14 +38,14 @@ pub enum StopSignal {
 }
 
 impl StopSignal {
-    fn send(self, handle: &mut InstanceFaultHandle, tl: &mut FaultTimeline) {
+    pub(crate) fn send(self, handle: &mut InstanceFaultHandle, tl: &mut FaultTimeline) {
         match self {
             Self::Term => handle.sigterm(tl).expect("sigterm"),
             Self::Kill => handle.sigkill(tl).expect("sigkill"),
         }
     }
 
-    fn expected_signal(self) -> i32 {
+    pub(crate) fn expected_signal(self) -> i32 {
         match self {
             Self::Term => 15,
             Self::Kill => 9,
@@ -54,9 +54,9 @@ impl StopSignal {
 }
 
 /// 時点ごとの試行回数（試験の条件で要件の値ではない。THRT-29）。
-const TRIALS: u32 = 50;
+pub(crate) const TRIALS: u32 = 50;
 /// 止まる・終わる・消えるのを待つ上限（試験の値）。
-const WAIT: Duration = Duration::from_secs(30);
+pub(crate) const WAIT: Duration = Duration::from_secs(30);
 
 pub async fn start() -> (RunningHarness, PgPool, DatabaseEndpoint) {
     let db = Database::new(DatabaseConfig::new());
@@ -84,13 +84,13 @@ pub async fn start() -> (RunningHarness, PgPool, DatabaseEndpoint) {
 
 /// 1 試行の前後で比べる状態。件数だけを持つ（値・jti・ハッシュは持たない。SECR-23）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct State {
-    rows: i64,
-    recs: i64,
-    spent: bool,
+pub(crate) struct State {
+    pub(crate) rows: i64,
+    pub(crate) recs: i64,
+    pub(crate) spent: bool,
 }
 
-async fn state(pool: &PgPool, route: Route, seed: &str) -> State {
+pub(crate) async fn state(pool: &PgPool, route: Route, seed: &str) -> State {
     match route {
         Route::Exchange => {
             let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_code_issued_tokens")
@@ -125,7 +125,7 @@ async fn state(pool: &PgPool, route: Route, seed: &str) -> State {
     }
 }
 
-fn done(before: State) -> State {
+pub(crate) fn done(before: State) -> State {
     State {
         rows: before.rows + 1,
         recs: before.recs + 1,
@@ -134,14 +134,34 @@ fn done(before: State) -> State {
 }
 
 /// 表全体の不変条件。行はあるのに記録が無い発行・記録はあるのに行が無い発行が 0 件。
-async fn assert_no_unrecorded(pool: &PgPool, route: Route, prepared: i64, ctx: &str) {
+pub(crate) async fn assert_no_unrecorded(pool: &PgPool, route: Route, prepared: i64, ctx: &str) {
+    assert_no_unrecorded_with(pool, route, prepared, ctx, false).await;
+}
+
+/// `revoked_ok` なら、交換の失効済みの行は同じトランザクションの数えから外す。再提示は発行物の行を更新して失効させる
+/// （行の xmin が変わる。AUDB-10）ので、再送の試験はこちらを使う。失効していない行は今までどおり数える。
+pub(crate) async fn assert_no_unrecorded_with(
+    pool: &PgPool,
+    route: Route,
+    prepared: i64,
+    ctx: &str,
+    revoked_ok: bool,
+) {
     match route {
         Route::Exchange => {
-            assert_eq!(
-                auth_code_unrecorded_issues(pool).await,
-                0,
-                "{ctx}: unrecorded"
-            );
+            let unrecorded = if revoked_ok {
+                sqlx::query_scalar(concat!(
+                    "SELECT count(*) FROM auth_code_issued_tokens i WHERE i.revoked_at_ms IS NULL ",
+                    "AND NOT EXISTS (SELECT 1 FROM auth_code_change_records r WHERE ",
+                    "r.code_sha256 = i.code_sha256 AND r.kind = 'issuance' AND r.xmin = i.xmin)",
+                ))
+                .fetch_one(pool)
+                .await
+                .expect("unrecorded live")
+            } else {
+                auth_code_unrecorded_issues(pool).await
+            };
+            assert_eq!(unrecorded, 0_i64, "{ctx}: unrecorded");
             assert_eq!(
                 auth_code_records_without_issue(pool).await,
                 0,
@@ -160,16 +180,40 @@ async fn assert_no_unrecorded(pool: &PgPool, route: Route, prepared: i64, ctx: &
     }
 }
 
-/// 1 試行。止めた点で signal を送り、子の接続が消えた後に数える。commit された発行なら true。
-async fn trial(
-    signal: StopSignal,
-    child_name: &str,
+/// `stop_phase` の設定。`revoked_ok` は `assert_no_unrecorded_with` の引数と同じ。
+#[derive(Clone, Copy)]
+pub(crate) struct StopCfg<'a> {
+    pub(crate) signal: StopSignal,
+    pub(crate) child_name: &'a str,
+    pub(crate) revoked_ok: bool,
+}
+
+/// `stop_phase` の結果。出力に使うのは件数と印だけ（値・jti・ハッシュは出さない。SECR-23）。
+/// 再送用に `seed` を `SecretString` として保持する（`Debug` 等へ値は出ない）。
+pub(crate) struct Stopped {
+    pub(crate) ctx: String,
+    pub(crate) seed: SecretString,
+    pub(crate) before: State,
+    pub(crate) after: State,
+    pub(crate) committed: bool,
+    /// 止める前に子が成功（`returned`）を出していた（`after_return` だけ）。
+    pub(crate) received: bool,
+}
+
+/// 準備し、止めた点で signal を送り、子の接続が消えた後に数えるところまで。
+pub(crate) async fn stop_phase(
+    cfg: StopCfg<'_>,
     pool: &PgPool,
     ep: &DatabaseEndpoint,
     route: Route,
     point: &str,
     prepared: i64,
-) -> bool {
+) -> Stopped {
+    let StopCfg {
+        signal,
+        child_name,
+        revoked_ok,
+    } = cfg;
     let ctx = format!("{route:?} {point} #{prepared}");
     let seed = SecretString::new(rand_secret());
     prepare(pool, route, seed.expose()).await;
@@ -239,7 +283,7 @@ async fn trial(
             false
         }
     };
-    assert_no_unrecorded(pool, route, prepared, &ctx).await;
+    assert_no_unrecorded_with(pool, route, prepared, &ctx, revoked_ok).await;
     if route == Route::Rotate {
         // トークン単位: この試行の新しい refresh の行があるなら、記録がちょうど 1 件ある。
         assert!(
@@ -247,6 +291,45 @@ async fn trial(
             "{ctx}: token without record"
         );
     }
+    Stopped {
+        ctx,
+        seed,
+        before,
+        after,
+        committed,
+        received: point == AFTER_RETURN,
+    }
+}
+
+/// 1 試行。止めた点で signal を送り、子の接続が消えた後に数える。commit された発行なら true。
+async fn trial(
+    signal: StopSignal,
+    child_name: &str,
+    pool: &PgPool,
+    ep: &DatabaseEndpoint,
+    route: Route,
+    point: &str,
+    prepared: i64,
+) -> bool {
+    let Stopped {
+        ctx,
+        seed,
+        before,
+        committed,
+        ..
+    } = stop_phase(
+        StopCfg {
+            signal,
+            child_name,
+            revoked_ok: false,
+        },
+        pool,
+        ep,
+        route,
+        point,
+        prepared,
+    )
+    .await;
 
     // 陽性の証拠: 何も commit されなかった入力は、同じ入力でもう一度成功する。
     if !committed {
