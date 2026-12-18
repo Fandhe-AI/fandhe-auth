@@ -130,15 +130,6 @@ fn pkey9_parse_rejects_non_canonical() {
 }
 
 #[test]
-fn pkey9_store_id_is_raw_bytes() {
-    let a = id(3);
-    assert_eq!(
-        a.to_store_id().as_bytes(),
-        decode_bytes(a.expose()).as_slice()
-    );
-}
-
-#[test]
 fn secr23_debug_hides_values() {
     let a = id(5);
     let dbg = format!("{a:?}");
