@@ -194,6 +194,9 @@ pub(crate) enum LoginFailureReason {
     CeremonyStateInvalid,
     /// 署名・origin・RP ID ハッシュ・削除済みの credential など（`PKEY-33` の記述では API のコードは `assertion_invalid` だが、外へは返さず `login_failed` を返す。この区別を監査の記録にだけ残す（ラベルは `audit_label`。`D-2026-11-30-5` の (3)(a)・(3)(d)。`PKEY-36`））。
     AssertionInvalid,
+    /// login/finish に認証以外の種類の state を渡した（`PKEY-14`。spec の語は `state_kind`、#7040 の語は `state_mismatch`。本人の取り違えとは別）。
+    /// 外へは `login_failed` を返し（`D-2026-12-11-1` の (3)(問2)）、区別は内部にだけ残す。名前は仮称で人の確認待ち（ACPT-7）。
+    StateKindMismatch,
 }
 
 // TODO(#6236): 検証の関数（TASK-773 の続き）ができたら公開の範囲を決め、`expect(dead_code)` を外す。
@@ -224,6 +227,8 @@ impl LoginFailureReason {
             Self::PasskeyCancelled => "auth_rejected:passkey_cancelled",
             Self::CeremonyStateInvalid => "auth_rejected:ceremony_state_invalid",
             Self::AssertionInvalid => "auth_rejected:assertion_invalid",
+            // TODO(#7042): 専用の語を足すかは人が決める。それまで state 側の拒否の語に寄せる。
+            Self::StateKindMismatch => "auth_rejected:ceremony_state_invalid",
         }
     }
 
@@ -235,7 +240,8 @@ impl LoginFailureReason {
             Self::UnknownHandle
             | Self::PasskeyCancelled
             | Self::CeremonyStateInvalid
-            | Self::AssertionInvalid => UniformFailure::new(),
+            | Self::AssertionInvalid
+            | Self::StateKindMismatch => UniformFailure::new(),
         }
     }
 }
@@ -453,11 +459,12 @@ mod tests {
     }
 
     // 全列挙子。網羅の match で数え、列挙子を足して配列を直し忘れるとコンパイルが落ちる。
-    const ALL_LOGIN_REASONS: [LoginFailureReason; 4] = [
+    const ALL_LOGIN_REASONS: [LoginFailureReason; 5] = [
         LoginFailureReason::UnknownHandle,
         LoginFailureReason::PasskeyCancelled,
         LoginFailureReason::CeremonyStateInvalid,
         LoginFailureReason::AssertionInvalid,
+        LoginFailureReason::StateKindMismatch,
     ];
     const fn login_reason_index(r: LoginFailureReason) -> usize {
         match r {
@@ -465,6 +472,7 @@ mod tests {
             LoginFailureReason::PasskeyCancelled => 1,
             LoginFailureReason::CeremonyStateInvalid => 2,
             LoginFailureReason::AssertionInvalid => 3,
+            LoginFailureReason::StateKindMismatch => 4,
             // `#[non_exhaustive]` は crate の中では効かず、ここの match は網羅になる（wildcard は要らない）。
         }
     }
@@ -544,7 +552,7 @@ mod tests {
         }
     }
 
-    // UISF-4: UnknownHandle を除く 3 つの理由がログインと同じ鍵に当たる。
+    // UISF-4: UnknownHandle を除く 4 つの理由がログインと同じ鍵に当たる。
     // 再認証では UnknownHandle は起きないというのは書き手の読み（再認証はセッションの本人に限るため。LGUI-6・SESS-15）で、
     // 断定しない。画面の軸を持たない現状の確認で、軸を足すかは未決（UISF-33 と一緒に人が決める）。
     #[test]
@@ -587,7 +595,7 @@ mod tests {
         assert_eq!(format!("{k:#?}"), "FailureMessageKey");
     }
 
-    // UISF-4・THRT-25・SECR-11: LoginFailureReason の Debug は 4 つの列挙子すべてで固定の文字列と完全一致し、
+    // UISF-4・THRT-25・SECR-11: LoginFailureReason の Debug は 5 つの列挙子すべてで固定の文字列と完全一致し、
     // 列挙子名・監査のラベルを含まない（{:?} と {:#?} の両方）。
     #[test]
     fn uisf_4_login_reason_debug_is_fixed_for_all_variants() {
@@ -600,6 +608,7 @@ mod tests {
                     "PasskeyCancelled",
                     "CeremonyStateInvalid",
                     "AssertionInvalid",
+                    "StateKindMismatch",
                 ] {
                     assert!(!out.contains(name));
                 }
@@ -611,12 +620,16 @@ mod tests {
         }
     }
 
-    // PKEY-36: audit_label は 4 つの列挙子で互いに異なる。
+    // PKEY-36: audit_label は決定済みの 4 つの列挙子で互いに異なる。
     // 値と名前は 2026-12-01 の利用者の決定。値を変えるときはここも同じ変更で直す。
     #[test]
     fn pkey_36_audit_label_is_distinct_per_variant() {
-        let labels: HashSet<&str> = ALL_LOGIN_REASONS.iter().map(|r| r.audit_label()).collect();
-        assert_eq!(labels.len(), ALL_LOGIN_REASONS.len());
+        let decided: Vec<_> = ALL_LOGIN_REASONS
+            .iter()
+            .filter(|r| **r != LoginFailureReason::StateKindMismatch)
+            .collect();
+        let labels: HashSet<&str> = decided.iter().map(|r| r.audit_label()).collect();
+        assert_eq!(labels.len(), decided.len());
         // 本体に定数が無いため、期待値をここに写して完全一致で比べる。
         assert_eq!(
             LoginFailureReason::UnknownHandle.audit_label(),
@@ -636,6 +649,20 @@ mod tests {
         );
     }
 
+    // PKEY-14・PKEY-36: 種類の取り違えは専用の語が決まるまで state 側の拒否の語に寄せる（#7042）。
+    // 列挙子は別で、区別は列挙子が持つ。
+    #[test]
+    fn pkey_14_state_kind_mismatch_label_follows_state_rejection_word() {
+        assert_eq!(
+            LoginFailureReason::StateKindMismatch.audit_label(),
+            "auth_rejected:ceremony_state_invalid"
+        );
+        assert_ne!(
+            LoginFailureReason::StateKindMismatch,
+            LoginFailureReason::CeremonyStateInvalid
+        );
+    }
+
     // PKEY-36・PKEY-33: 監査のラベルはすべて `auth_rejected:` で始まり、代表の公開のコード 3 件と一致しない。
     // 公開のコードとの重なりを防いでいるのは接頭辞で、公開のコードが `:` を含まないのは PKEY-34 の一覧の読み
     // （一覧の全件との照合ではない）。列挙子を足すと下の match が網羅でなくなりコンパイルが落ちる。
@@ -649,7 +676,8 @@ mod tests {
                 LoginFailureReason::UnknownHandle
                 | LoginFailureReason::PasskeyCancelled
                 | LoginFailureReason::CeremonyStateInvalid
-                | LoginFailureReason::AssertionInvalid => {}
+                | LoginFailureReason::AssertionInvalid
+                | LoginFailureReason::StateKindMismatch => {}
             }
             let label = r.audit_label();
             assert!(label.starts_with("auth_rejected:"));

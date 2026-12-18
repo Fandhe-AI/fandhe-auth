@@ -24,7 +24,7 @@
 
 //! DPoP proof の検証部（D1〜D9・D11〜D14）の枠は `dpop` に置く（置き場と module 名は提案で、人の確認待ち）。
 //! 決まるまで crate の外に出さない（TODO(TASK-777)）。
-//! passkey の state の種類と本人を持つ型は `passkey_state` に置く（仮称・crate 内・人の確認待ち。TASK-190 1/8・2/8 で state の保存と `state_id` だけを返す処理、3/8 で一度だけの消費と期限の判定を追加）。
+//! passkey の state の種類と本人を持つ型は `passkey_state` に置く（仮称・crate 内・人の確認待ち。TASK-190 1/8・2/8 で state の保存と `state_id` だけを返す処理、3/8 で一度だけの消費と期限の判定、追記 1/2 で login/finish の種類の照合を追加）。
 //! 監査の種類の列挙と `AuditStore` の上の書き手は `audit_writer` に置く（仮称・crate 内・人の確認待ち。TASK-477 2/8）。
 //! 状態の観測の型と `observe` の trait（`RVPG-62`・`AVLB-39`）は `status_observer` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-786）。
 //! 本人トークンの 9 クレームの型は `access_claims` に置く（仮称・crate 内・人の確認待ち。TASK-327 1/8）。

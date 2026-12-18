@@ -3,7 +3,8 @@
 //! 名前・置き場はすべて仮称で人の確認待ち（ACPT-7）。crate 内にとどめる。
 //! passkey の一部は任意の別 crate へ移る予定（`D-2026-12-03-20`）。`LIB-15` の判定の記録までは今の置き場で扱う。
 //! 保存（store 用の ID への変換を含む。生のバイトへの変換は保存境界の直前に限る）は 2/8 で `issue`・`payload` に置く（TASK-190 2/8）。
-//! 消費・期限は `consume`（3/8）に置く。種類・本人の照合と拒否、外へ返すコードは後の段で扱い、ここには置かない。
+//! 消費・期限は `consume`（3/8）に置く。login/finish の種類の照合と拒否は `login`（追記 1/2）に置く。
+//! 本人の照合・ほかの finish の照合と拒否、外へ返すコードは後の段で扱い、ここには置かない。
 
 mod consume;
 #[cfg(test)]
@@ -13,6 +14,9 @@ mod consume_tests;
 mod issue;
 #[cfg(test)]
 mod issue_tests;
+mod login;
+#[cfg(test)]
+mod login_tests;
 mod payload;
 #[cfg(test)]
 mod payload_tests;

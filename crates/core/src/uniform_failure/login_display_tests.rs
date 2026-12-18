@@ -4,11 +4,12 @@
 use super::LoginFailureReason;
 use super::display_test_support::{distinct, surface, surface_with};
 
-const LOGIN_REASONS: [LoginFailureReason; 4] = [
+const LOGIN_REASONS: [LoginFailureReason; 5] = [
     LoginFailureReason::UnknownHandle,
     LoginFailureReason::PasskeyCancelled,
     LoginFailureReason::CeremonyStateInvalid,
     LoginFailureReason::AssertionInvalid,
+    LoginFailureReason::StateKindMismatch,
 ];
 
 // 網羅の match。列挙子を足して配列を直し忘れるとコンパイルか試験が落ちる。
@@ -18,6 +19,7 @@ const fn index(r: LoginFailureReason) -> usize {
         LoginFailureReason::PasskeyCancelled => 1,
         LoginFailureReason::CeremonyStateInvalid => 2,
         LoginFailureReason::AssertionInvalid => 3,
+        LoginFailureReason::StateKindMismatch => 4,
     }
 }
 
@@ -30,7 +32,7 @@ fn uisf_4_login_display_surface_does_not_split_by_reason() {
     assert_eq!(distinct(LOGIN_REASONS.iter().map(|r| surface(r.fold()))), 1);
 }
 
-// UISF-4: 前提 = 再認証で起きうる理由（UnknownHandle を除く 3 つ。LGUI-6・SESS-15 の書き手の読み）
+// UISF-4: 前提 = 再認証で起きうる理由（UnknownHandle を除く 4 つ。LGUI-6・SESS-15 の書き手の読み）
 // 期待 = 表示の面が 1 種類で、ログインの面と等しい
 #[test]
 fn uisf_4_reauth_display_surface_matches_login() {
@@ -42,13 +44,14 @@ fn uisf_4_reauth_display_surface_matches_login() {
     assert_eq!(reauth[0], surface(LOGIN_REASONS[0].fold()));
 }
 
-// 陰性対照: 理由で割れる射影（試験の中だけ。audit_label を表示に使う道ではない）を渡すと 4 種類になる。
+// 陰性対照: 理由で割れる射影（試験の中だけ。audit_label を表示に使う道ではない）を渡すと 4 種類（決定済みの 4 つの理由。種類の取り違えは専用の語が決まるまでラベルが state 不正と同じ。#7042）になる。
 #[test]
 fn uisf_4_surface_comparison_detects_a_reason_dependent_projection() {
     let n = distinct(
         LOGIN_REASONS
             .iter()
+            .filter(|r| **r != LoginFailureReason::StateKindMismatch)
             .map(|r| surface_with(r.fold(), Some(r.audit_label()))),
     );
-    assert_eq!(n, LOGIN_REASONS.len());
+    assert_eq!(n, 4);
 }
