@@ -2,7 +2,9 @@
 //!
 //! 9 つ全てを必須で持ち、空の `sub` を受け付けない（CLM-1）。`sub` 以外の空の文字列（`jti` を含む）と空の `aud` の拒否は安全側の追加。
 //! `iss` は呼び出し側から受け、固定値を置かない（DPOL-48）。時刻は引数で受け、時計を読まない（DPOL-3）。
-//! 範囲外: 欠けた入力の拒否（#449）、`auth_time` 等の追加（#447）、禁止クレーム（#448）、`jti` の形（#450）、直列化と署名への接続。
+//! 認証のクレーム `auth_time`・`acr`・`amr` と認証イベント ID を常に持つ（CLM-2。#447）。ID トークンへ渡す 3 つは同じ発行から取り出す。
+//! 型と（名前, 値）の列挙までで、値の持ち主は `acr`=TASK-341・`amr`=TASK-342・イベント ID の導出=TASK-337・名前の最終=TASK-346。
+//! 範囲外: 欠けた入力の拒否（#449）、禁止クレーム（#448）、`jti` の形（#450）、直列化と署名への接続、ID トークンの他のクレーム（OPRV-38）。
 //! TODO(#449): 欠けを持つ下書きからこの型への変換と拒否を足す。
 //! TODO(#451): 直列化を足すときは、文字列のエスケープの規則と試験を同時に足す。`aud` を文字列か配列のどちらで出すかも決める。
 //! この型があっても CLM-1 を満たしたことにはならない（ACPT-7）。置き場と名前は仮称で、人の確認待ち（LIB-15）。
@@ -21,6 +23,13 @@ pub(crate) const ACCESS_TOKEN_CLAIM_NAMES: [&str; 9] = [
     "client_id",
     "scope",
 ];
+
+/// 認証のクレームの名前。`CLM-2` の並びで、アクセストークンと ID トークンが共有する。
+pub(crate) const AUTHN_CLAIM_NAMES: [&str; 3] = ["auth_time", "acr", "amr"];
+
+/// 認証イベント ID のクレーム名の `<iss>` に続く部分（CLM-17・D-2026-10-23-9）。名前は `iss` から組み立てる。
+// TODO(TASK-346): クレーム名の最終の文字列の当てはめ。TASK-337 が名前の定数を持つ。
+pub(crate) const AUTH_EVENT_ID_CLAIM_PATH: &str = "/claims/auth_event_id";
 
 /// 組み立てに失敗した。理由の細目を運ばない（AGCR-27）。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43,6 +52,69 @@ pub(crate) struct AccessTokenClaimParts<'a> {
     pub(crate) sid: &'a str,
     pub(crate) client_id: &'a str,
     pub(crate) scope: &'a str,
+    /// 秒の NumericDate。ms からの変換は呼び出し側が行う。
+    pub(crate) auth_time: u64,
+    pub(crate) acr: &'a str,
+    pub(crate) amr: &'a [&'a str],
+    /// sector ごとに導いた値（TASK-337）。内部の認証イベント ID を渡さない（AAUD-42）。
+    pub(crate) auth_event_id: &'a str,
+}
+
+/// `AuthnClaims::new` に渡す 3 つの値。
+pub(crate) struct AuthnClaimParts<'a> {
+    pub(crate) auth_time: u64,
+    pub(crate) acr: &'a str,
+    pub(crate) amr: &'a [&'a str],
+}
+
+/// `auth_time`・`acr`・`amr`。アクセストークンと ID トークンで共有する（CLM-2）。値は `Debug` に出さない（SECR-23）。
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct AuthnClaims {
+    auth_time: u64,
+    acr: String,
+    amr: Vec<String>,
+}
+
+impl fmt::Debug for AuthnClaims {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AuthnClaims(..)")
+    }
+}
+
+impl AuthnClaims {
+    /// 空の `acr`・空の `amr`・空の要素を拒否する（安全側の追加）。値の形・`auth_time` と `iat` の関係は検めない。
+    // TODO(#2359): CLM-23（復旧コードの認証では amr を載せない）と CLM-2（常に持つ）の食い違いは人が決める。それまで必須で空不可。
+    pub(crate) fn new(parts: AuthnClaimParts<'_>) -> Result<Self, ClaimsBuildError> {
+        if parts.acr.is_empty() || parts.amr.is_empty() || parts.amr.iter().any(|a| a.is_empty()) {
+            return Err(ClaimsBuildError);
+        }
+        Ok(Self {
+            auth_time: parts.auth_time,
+            acr: parts.acr.to_owned(),
+            amr: parts.amr.iter().map(|a| (*a).to_owned()).collect(),
+        })
+    }
+
+    pub(crate) fn auth_time(&self) -> u64 {
+        self.auth_time
+    }
+
+    pub(crate) fn acr(&self) -> &str {
+        &self.acr
+    }
+
+    pub(crate) fn amr(&self) -> &[String] {
+        &self.amr
+    }
+
+    /// `AUTHN_CLAIM_NAMES` と同じ順序の（名前, 値）。
+    pub(crate) fn members(&self) -> [(&'static str, ClaimValue<'_>); 3] {
+        [
+            ("auth_time", ClaimValue::Int(self.auth_time)),
+            ("acr", ClaimValue::Str(&self.acr)),
+            ("amr", ClaimValue::StrList(&self.amr)),
+        ]
+    }
 }
 
 impl fmt::Debug for AccessTokenClaimParts<'_> {
@@ -65,7 +137,7 @@ impl fmt::Debug for ClaimValue<'_> {
     }
 }
 
-/// 9 クレームが全て揃った本人トークンの内容。値は `Debug` に出さない（SECR-23）。
+/// 9 クレームと認証のクレームが全て揃った本人トークンの内容。値は `Debug` に出さない（SECR-23）。
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct AccessTokenClaims {
     iss: String,
@@ -77,6 +149,9 @@ pub(crate) struct AccessTokenClaims {
     sid: String,
     client_id: String,
     scope: String,
+    authn: AuthnClaims,
+    auth_event_id: String,
+    auth_event_id_claim_name: String,
 }
 
 impl fmt::Debug for AccessTokenClaims {
@@ -86,7 +161,8 @@ impl fmt::Debug for AccessTokenClaims {
 }
 
 impl AccessTokenClaims {
-    /// 9 つを検めて組み立てる。文字列が空、`aud` が空または空の要素を含むときは拒否する。
+    /// 全てを検めて組み立てる。文字列が空、`aud` が空または空の要素を含むときは拒否する。
+    /// 認証のクレームが空のとき、`iss` が `/` で終わるとき（名前に `//` を生じさせない。CLM-17）も拒否する。
     /// 長さ・文字種・形は検めない（別の TASK の担当）。
     pub(crate) fn new(parts: AccessTokenClaimParts<'_>) -> Result<Self, ClaimsBuildError> {
         let strings = [
@@ -96,14 +172,24 @@ impl AccessTokenClaims {
             parts.sid,
             parts.client_id,
             parts.scope,
+            parts.auth_event_id,
         ];
         if strings.iter().any(|s| s.is_empty())
+            || parts.iss.ends_with('/')
             || parts.aud.is_empty()
             || parts.aud.iter().any(|a| a.is_empty())
         {
             return Err(ClaimsBuildError);
         }
+        let authn = AuthnClaims::new(AuthnClaimParts {
+            auth_time: parts.auth_time,
+            acr: parts.acr,
+            amr: parts.amr,
+        })?;
         Ok(Self {
+            auth_event_id_claim_name: format!("{}{AUTH_EVENT_ID_CLAIM_PATH}", parts.iss),
+            auth_event_id: parts.auth_event_id.to_owned(),
+            authn,
             iss: parts.iss.to_owned(),
             sub: parts.sub.to_owned(),
             aud: parts.aud.iter().map(|a| (*a).to_owned()).collect(),
@@ -150,6 +236,37 @@ impl AccessTokenClaims {
 
     pub(crate) fn scope(&self) -> &str {
         &self.scope
+    }
+
+    pub(crate) fn authn(&self) -> &AuthnClaims {
+        &self.authn
+    }
+
+    pub(crate) fn auth_event_id(&self) -> &str {
+        &self.auth_event_id
+    }
+
+    pub(crate) fn auth_event_id_claim_name(&self) -> &str {
+        &self.auth_event_id_claim_name
+    }
+
+    /// 同じ発行の ID トークンに載せる 3 つ（CLM-2）。他のクレームと署名は OPRV-38 の担当。
+    pub(crate) fn id_token_authn(&self) -> AuthnClaims {
+        self.authn.clone()
+    }
+
+    /// 9 つに足す CLM-2 の 4 つ。`auth_time`・`acr`・`amr` と（`<iss>` から組み立てた名前, 認証イベント ID）。
+    pub(crate) fn additional_members(&self) -> [(&str, ClaimValue<'_>); 4] {
+        let [t, c, a] = self.authn.members();
+        [
+            t,
+            c,
+            a,
+            (
+                &self.auth_event_id_claim_name,
+                ClaimValue::Str(&self.auth_event_id),
+            ),
+        ]
     }
 
     /// `ACCESS_TOKEN_CLAIM_NAMES` と同じ順序の（名前, 値）。
