@@ -2,16 +2,18 @@
 //!
 //! 暗号は自作せず（DPOL-4・DPOL-47・LIB-21）、署名は [`crate::es256_sign`]・[`crate::rs256_sign`] の口で受ける。
 //! `alg` は鍵の列挙子だけから決め、入力の文字列から導かない（SIGN-6）。出す `alg` は ES256・RS256 の 2 つだけ（SIGN-8）。
+//! 登録の方式と鍵の方式の対応（SIGN-4・SIGN-6。TASK-347 の 5/8）は [`IssueKeys`]・[`issue_for_client`] が持つ。
+//! 食い違いは口を呼ぶ前に拒み、1 本の `kid` を 2 方式で使わない。
 //! 範囲外: クレームの中身（TASK-327 ほか）・`kid` の採番（SIGN-27）・JWKS の公開（TASK-356）・`typ` の集計（SIGN-9）・
-//! 登録の方式と鍵の取り違えの検査（TASK-347 の 5/8）・本番の口の実装と置き場（DPOL-1・`LIB-15`・`D-2026-12-17-5` の (5)(c) が未決）。
+//! `(kid, alg)` と JWKS の照合（6/8）・他の `alg` の件数（7/8）・本番の口の実装と置き場（DPOL-1・`LIB-15`・`D-2026-12-17-5` の (5)(c) が未決）。
 //! TODO(#436): 本番の口の実装と、RS256 の実鍵での検証（TASK-347 の親）。
-//! この部品があっても SIGN-1・SIGN-2 を満たしたことにはならない（ACPT-7）。置き場と名前は提案で、人の確認待ち。
+//! この部品があっても SIGN-1・SIGN-2・SIGN-4 を満たしたことにはならない（ACPT-7）。置き場と名前は提案で、人の確認待ち。
 
 use core::fmt;
 
 use fandhe_auth_secret::SecretString;
 
-use crate::db_contract::SigningKeyId;
+use crate::db_contract::{NewSigningKey, SigningKeyId};
 use crate::dpop::base64url;
 use crate::es256_sign::{Es256SignPort, sign_es256};
 use crate::rs256_sign::{Rs256SigningKey, sign_rs256};
@@ -61,6 +63,73 @@ impl IssueKey<'_> {
     fn kid(&self) -> &SigningKeyId {
         match self {
             IssueKey::Es256 { kid, .. } | IssueKey::Rs256 { kid, .. } => kid,
+        }
+    }
+}
+
+/// 鍵の方式が合わなかった。理由の細目を運ばない（AGCR-27）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct KeyAlgMismatch;
+
+impl fmt::Debug for KeyAlgMismatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("KeyAlgMismatch")
+    }
+}
+
+impl<'a> IssueKey<'a> {
+    /// 登録済みの鍵の方式が ES256 のときだけ作れる（SIGN-4。RFC 8725 3.1）。
+    pub(crate) fn es256(
+        registered: &'a NewSigningKey,
+        port: &'a dyn Es256SignPort,
+    ) -> Result<Self, KeyAlgMismatch> {
+        match registered.alg() {
+            SigningAlg::Es256 => Ok(IssueKey::Es256 {
+                kid: registered.kid(),
+                port,
+            }),
+            SigningAlg::Rs256 => Err(KeyAlgMismatch),
+        }
+    }
+
+    /// 登録済みの鍵の方式が RS256 のときだけ作れる。3072 bit の検査は `Rs256SigningKey` の型が持つ（SIGN-3）。
+    pub(crate) fn rs256(
+        registered: &'a NewSigningKey,
+        key: &'a Rs256SigningKey<'a>,
+    ) -> Result<Self, KeyAlgMismatch> {
+        match registered.alg() {
+            SigningAlg::Rs256 => Ok(IssueKey::Rs256 {
+                kid: registered.kid(),
+                key,
+            }),
+            SigningAlg::Es256 => Err(KeyAlgMismatch),
+        }
+    }
+}
+
+/// 方式ごとに今使う鍵を 1 本ずつ持つ。2 本の `kid` は異なる（1 本の鍵は 1 方式だけ。SIGN-4）。
+pub(crate) struct IssueKeys<'a> {
+    es256: IssueKey<'a>,
+    rs256: IssueKey<'a>,
+}
+
+impl<'a> IssueKeys<'a> {
+    /// 入れ替え・`kid` の共有を拒む。
+    pub(crate) fn new(es256: IssueKey<'a>, rs256: IssueKey<'a>) -> Result<Self, KeyAlgMismatch> {
+        if es256.alg() != SigningAlg::Es256
+            || rs256.alg() != SigningAlg::Rs256
+            || es256.kid() == rs256.kid()
+        {
+            return Err(KeyAlgMismatch);
+        }
+        Ok(Self { es256, rs256 })
+    }
+
+    /// 方式に対応する鍵。wildcard の無い `match` で、方式が増えたらビルドが壊れる（SIGN-8）。
+    pub(crate) fn for_alg(&self, alg: SigningAlg) -> &IssueKey<'a> {
+        match alg {
+            SigningAlg::Es256 => &self.es256,
+            SigningAlg::Rs256 => &self.rs256,
         }
     }
 }
@@ -123,6 +192,33 @@ pub(crate) fn issue_compact(
     Ok(SecretString::new(token))
 }
 
+/// 鍵の方式が `expected` と違えば、`kid` の検査も口の呼び出しもせず拒む（SIGN-4）。
+pub(crate) fn issue_for_alg(
+    kind: TokenKind,
+    expected: SigningAlg,
+    key: &IssueKey<'_>,
+    payload: &[u8],
+) -> Result<SecretString, JwsIssueError> {
+    if key.alg() != expected {
+        return Err(JwsIssueError);
+    }
+    issue_compact(kind, key, payload)
+}
+
+/// 登録の方式（`ClientRegistration::id_token_alg()` の値。指定なしは ES256。SIGN-1）で鍵を選んで発行する。
+/// 選んだ鍵の方式をもう一度確かめる（多層防御）。方式は文字列から導かない（SIGN-6）。
+pub(crate) fn issue_for_client(
+    kind: TokenKind,
+    registered: Option<SigningAlg>,
+    keys: &IssueKeys<'_>,
+    payload: &[u8],
+) -> Result<SecretString, JwsIssueError> {
+    let alg = SigningAlg::for_registration(registered);
+    issue_for_alg(kind, alg, keys.for_alg(alg), payload)
+}
+
+#[cfg(test)]
+mod key_binding_tests;
 #[cfg(test)]
 pub(crate) mod test_support;
 #[cfg(test)]

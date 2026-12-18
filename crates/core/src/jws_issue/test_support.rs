@@ -140,15 +140,9 @@ pub(crate) fn kid(s: &str) -> SigningKeyId {
     SigningKeyId::new(s.to_owned()).expect("non-empty kid")
 }
 
-/// 3 種 × 2 方式 × `per_cell` 件を作る。`payload` は件ごとに違う、秘密でない最小の JSON（本物のクレームではない）。
-pub(crate) fn issue_matrix(per_cell: usize) -> Matrix {
-    let es = RingEs256::new();
-    let rs = SyntheticRs256::new();
-    let rs_key = accept_rs256_key(&rs).expect("3072 bit modulus");
-    let es_kid = kid("es-test-key.1");
-    let rs_kid = kid("rs-test-key.1");
+pub(crate) fn test_jwks(es: &RingEs256, es_kid: &SigningKeyId, rs_kid: &SigningKeyId) -> TestJwks {
     let pubkey = es.public();
-    let jwks = TestJwks {
+    TestJwks {
         keys: vec![
             TestJwk {
                 kid: es_kid.as_str().to_owned(),
@@ -170,7 +164,17 @@ pub(crate) fn issue_matrix(per_cell: usize) -> Matrix {
                 ],
             },
         ],
-    };
+    }
+}
+
+/// 3 種 × 2 方式 × `per_cell` 件を作る。`payload` は件ごとに違う、秘密でない最小の JSON（本物のクレームではない）。
+pub(crate) fn issue_matrix(per_cell: usize) -> Matrix {
+    let es = RingEs256::new();
+    let rs = SyntheticRs256::new();
+    let rs_key = accept_rs256_key(&rs).expect("3072 bit modulus");
+    let es_kid = kid("es-test-key.1");
+    let rs_kid = kid("rs-test-key.1");
+    let jwks = test_jwks(&es, &es_kid, &rs_kid);
     let mut records = Vec::with_capacity(per_cell * 6);
     for kind in TokenKind::ALL {
         for n in 0..per_cell {
