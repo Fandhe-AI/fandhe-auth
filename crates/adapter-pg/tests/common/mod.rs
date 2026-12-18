@@ -4,6 +4,8 @@
 
 pub mod deadlock_absorb;
 pub mod issuance_double;
+#[cfg(unix)]
+pub mod issuance_resend_run;
 pub mod issuance_same_tx;
 #[cfg(unix)]
 pub mod issuance_stop;
