@@ -11,8 +11,8 @@ use ring::signature::{
 use super::*;
 
 struct RingSigner {
-    pkcs8: Vec<u8>,
     pair: EcdsaKeyPair,
+    pair_asn1: EcdsaKeyPair,
     rng: SystemRandom,
 }
 
@@ -23,16 +23,19 @@ impl RingSigner {
             .expect("generate key");
         let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
             .expect("load key");
+        // SECR-30・SECR-33: PKCS#8 の複製を持たず、生成時に両方の鍵ペアを作って捨てる。
+        let pair_asn1 =
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng)
+                .expect("load asn1 key");
         Self {
-            pkcs8: pkcs8.as_ref().to_vec(),
             pair,
+            pair_asn1,
             rng,
         }
     }
 
-    fn pair_asn1(&self) -> EcdsaKeyPair {
-        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &self.pkcs8, &self.rng)
-            .expect("load asn1 key")
+    fn pair_asn1(&self) -> &EcdsaKeyPair {
+        &self.pair_asn1
     }
 
     fn public(&self) -> Vec<u8> {
