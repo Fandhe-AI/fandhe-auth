@@ -32,7 +32,7 @@
 //! TODO(#6236): 検証の関数ができたら、公開の範囲（列挙子・`audit_label`・`fold`）を決め直す。
 //! 公開に戻すときは、消した doctest（`Debug` の固定・`audit_label`・`From`/`Display`/`FromStr`/`Default` が無いことの
 //! `compile_fail`・陽性対照）を戻す。型名・置き場も〔提案〕で、人が決める。
-//! 理由で表示を分けないことの確かめは、文言の走査（#5817）・画面の試験（#5819）・結線（#5820）。
+//! 理由で表示を分けないことの確かめは、文言の走査（`tests/uniform_failure_wording_scan.rs`）・画面の試験（#5819）・結線（#5820）。
 //!
 //! 外から名指しできないことは次で確かめる。`compile_fail` は別の誤りでも合格になるため、同じ形で公開の
 //! `UniformFailure` を名指しする合格の例を先に置く（陽性対照）。stable の rustdoc は `compile_fail,E0603` の
@@ -86,8 +86,7 @@
 //! use fandhe_auth_core::uniform_failure::ReinviteFailureReason;
 //! ```
 //!
-//! 後続: 文言の走査は #5817、
-//! 応答時間の確かめ方は #5818（許容値は測って決める。`THRT-29`）、試験の仕様は #5819、結線は #5820。
+//! 後続: 応答時間の確かめ方は #5818（許容値は測って決める。`THRT-29`）、試験の仕様は #5819、結線は #5820。
 
 use core::fmt;
 
