@@ -360,6 +360,7 @@ name = "fandhe-auth-plugin-oidc"
 version = "0.0.0"
 dependencies = [
  "fandhe-auth-core",
+ "fandhe-auth-secret",
 ]
 
 [[package]]

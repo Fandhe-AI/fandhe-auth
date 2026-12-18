@@ -16,3 +16,5 @@ workspace = true
 [dependencies]
 # 本体の公開 API へ一方向に依存する（PLG-26・LIB-2。本体からこの crate への辺は作らない）。
 fandhe-auth-core = { path = "../core" }
+# ID トークンを秘密値の型で持つ（SECR-10・SECR-11）。辺は scripts/check-crate-deps.sh の許可表にある。
+fandhe-auth-secret = { path = "../secret" }
