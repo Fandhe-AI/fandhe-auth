@@ -6,6 +6,7 @@
 2026-12-18 の追記: 3/10 の節を埋めた（#669）。
 2026-12-18 の追記: 4/10 の節を埋めた（#670）。
 2026-12-18 の追記: 5/10 の節を埋めた（#671）。
+2026-12-18 の追記: 6/10 の節を埋めた（#672）。
 
 この文書は前提と所在の記述であり、判定・値の決定・「確定」への変更は人が行う（`ACPT-7`）。
 spec の本文・組込み先の本文は転記せず、ID で引く。
@@ -197,9 +198,59 @@ spec の本文・組込み先の本文は転記せず、ID で引く。
 - #671 に `hold:boundary` が付いていない点の扱い（#667 には付いていた）。
 - `ACPT-40`（`TASK-119`）の `AVLB-32` の実測の担当が組込み先であることの確認。1/10 の 5 章の未決（spec の `TASK-555` に「扱い: 移管」の行が無い点）は今も同じ。
 
-## 6/10（#672）
+## 6/10 SIGKILL 後の再起動の試験の枠（#672）
 
-未記入（該当の sub-issue で埋める）。
+この節は Claude の読みと実測の記録で、判定ではない。
+
+- 基準: この節を書いた時点の `docs/spec` の pin は `fbc28b71fff94cf78244afc2923ce7a82c915c00`（冒頭の pin は書き換えない）。
+
+### 1. 対象 ID の分類
+
+- `AVLB-33` は SPLIT。本体に残るのは「二重の発行 0・outbox の取りこぼし 0」の契約で、`SIGTERM`・`SIGKILL` で再起動する試験の置き場の予定は組込み先（`migration/library-boundary-map.md`・`D-2026-12-03-20`）。
+- 受け先の行が同じ強さで持つことを人が確かめて記録するまでは、`AVLB-33` の行の要求値は今のまま有効（同 (4)(c)(i)）。
+- 行はあるのに記録が無い発行は `AAUD-9` が持ち、`AVLB-33` の確定の範囲に入らない（`D-2026-12-12-13`・`D-2026-12-12-14`。3/10 の記録）。回数・件数は spec の `TASK-555`・`AVLB-33` で引き、写さない。
+
+### 2. 既存の部品への対応づけ
+
+- 発行の側: `crates/adapter-pg/tests/issuance_sigkill_pg.rs` が入口で、`common/issuance_stop_run.rs`（`run_route`・`trial`）と `common/issuance_stop.rs`（`spawn_child`・`wait_backends_gone`）を使う。
+  - 試行ごとに、発行する子を新しく起動し、発行の途中の時点で `SIGKILL` し、終了（signal 9）と子の接続の消失を確かめ、親が DB から件数（行・記録・消費済み）を読む。何も commit されていなければ同じ入力でもう一度成功することを確かめる。
+  - 条件 1（停止と再起動の繰り返し）に近いのは「同じ DB に対して子を止めては起動し直す」繰り返し、条件 2（再起動の後の状態の取り出し）に近いのは件数を読む `state`。
+  - 違い: 起動し直すのは試行ごとの新しい子で、止めたサービスを同じ役割のまま起動し直すわけではない。対象は `AAUD-9`（`TASK-480`）の数えで、`AVLB-33` の 2 以上のセッションの数えではない。
+- outbox の側: `crates/adapter-pg/tests/outbox_lease_sigkill_pg.rs` の `run_with_sigkill` と、db-tests の `tally_outbox_sends_after_kill`（`TASK-599`。`ADB-14`・`AUDB-22`）。送信者の子を 2 つ動かして片方を `SIGKILL` し、生き残り側が回復して取りこぼし・重複を数える。止めた側を起動し直すわけではない。
+- 合図: `crates/it-harness/src/fault/instance.rs` の `InstanceFaultHandle`（`spawn`・`sigkill`・`wait_exit`）。再起動は呼び出し元が新しいハンドルを作る約束で、Host がプロセスとして立つ形は `TODO(TASK-716)`。
+
+### 3. この repo の状態（実測）
+
+- 走査: `git grep -n -i -E "restart|respawn|再起動" -- crates/it-harness crates/adapter-pg/tests crates/db-tests crates/load-harness` を新しく実行し、本節を書いた時点の所在は 4 系統（件数が多いので所在だけ書く）。
+  - `crates/adapter-pg/tests/common/serializable.rs`・`serializable_*_pg.rs`: トランザクションのやり直し（`RestartTransaction`）で、プロセスの再起動ではない。
+  - `crates/db-tests/src/contract/recovery_flow*.rs`・`tests/recovery_flow_fake.rs`: 復旧フローの再開始（`restart_after_expiry` 等）で、プロセスの再起動ではない。
+  - `crates/it-harness/src/fault/instance.rs` の doc の注と `fault/mod.rs` の注: 停止の後の再起動を呼び出し元に任せる旨の記述。
+  - `crates/load-harness`: 0 件。
+  - 同じサービスを止めて起動し直す枠を指す実装は 0 件。
+- 再実行: `cargo test -p fandhe-auth-adapter-pg --locked --test issuance_sigkill_pg --test outbox_lease_sigkill_pg -- --ignored --nocapture` を新しく実行し、終了コード 0。
+  - `issuance_sigkill_pg`: `test result: ok`（3 passed・0 failed・0 ignored）。時点ごとの `verified=`・`committed=` の行が出て、`before_issue`・`after_issue`・`after_record` は `committed=0`、`at_commit`・`after_return` は `committed` が `verified` と同数だった。
+  - `outbox_lease_sigkill_pg`: `test result: ok`（2 passed・0 failed・0 ignored）。
+  - 出力は件数と印だけを読み、秘密値・接続先は写していない。
+- この段で足したコード・試験は 0 件。
+
+### 4. 受け入れ条件の状態
+
+- 条件 1（停止と再起動を繰り返せる枠）: 試行ごとに新しい子を起動して止める形は既にあるが、同じサービスを止めて起動し直す枠は無い。
+- 条件 2（再起動の後の状態を取り出せる）: DB の件数（発行・記録・outbox）を停止の後に親が読む形は既にある。起動し直したサービスから読む形は無い。
+- 上の結果は参照実装での結果で、`AVLB-33` の確定にも条件の充足にも組込み先の合格にも数えない（`ACPT-7`・`CG-2`）。本記録は条件を満たしたことを意味しない。
+
+### 5. 限界
+
+- 子に signal の handler は無く、graceful な停止は範囲外。起動し直す単位は試行ごとの新しい子。
+- 2 以上のセッションの数えは 7/10、outbox の取りこぼしと停止の後の未完了は 8/10、再送は 9/10、結果の記録は 10/10 に任せる。
+
+### 6. 人が決めること
+
+- #672 を完了として閉じるか、not planned として閉じるか（#667 は not planned、#668〜#671 は完了で閉じた前例がある）。
+- 既存の部品（試行ごとに新しい子を起動する形、生き残り側の回復の形）を、この段の「停止と再起動を繰り返す枠」として数えてよいか。
+- 同じサービスを止めて起動し直す枠を試験専用の crate に足すことを望むか（置き場の予定は組込み先。`TODO(TASK-716)`。4/10 の 5 章から持ち越し）。
+- `AVLB-33` の外へ移る部分について、受け先の行が同じ強さで持つことの確認（`D-2026-12-03-20` の (4)(c)(i)。人が記録する）。
+- #672 に `hold:boundary` が付いていない点の扱い（#667 には付いていた）。
 
 ## 7/10（#673）
 
