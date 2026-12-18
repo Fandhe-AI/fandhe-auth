@@ -5,8 +5,9 @@
 //! （SIGN-1・SIGN-2・SIGN-8・OCL-14。`D-2026-10-15-27`）。
 //! 呼び出し元は後続の署名・検証の部品（TASK-347 の 2/8 以降）と、登録の検証（TASK-303）である。
 //!
-//! 範囲外: 署名・検証の処理、鍵の種類との対応（crate 内の `jws_issue` の `IssueKeys`・`issue_for_client`。TASK-347 の 5/8）、
-//! 登録の文字列からの変換と不正値の拒否（OCL-15。`TODO(TASK-303)`）。
+//! 範囲外: 署名・検証の処理、鍵の種類との対応（crate 内の `jws_issue` の `IssueKeys`・`issue_for_client`。TASK-347 の 5/8）。
+//! 登録の署名方式の欄（`id_token_alg`）の型・検証・ヘッダへの反映は TASK-303 の範囲で、
+//! 登録の文字列からの変換と不正値の拒否（OCL-14・OCL-15。`TODO(TASK-303)`）もそこに含む。
 //! 許可する方式をヘッダ・JWKS・discovery の文字列から導かないため（SIGN-6）、
 //! `FromStr`・`TryFrom<&str>`・serde の `Deserialize` は実装しない。
 //!
