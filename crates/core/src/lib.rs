@@ -86,6 +86,14 @@ pub mod external_assertion;
 pub mod external_login;
 pub mod host_authorizer;
 pub mod invitation;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until the production port and its placement are decided (TASK-347)"
+    )
+)]
+mod jws_issue;
 pub mod outbound_http;
 pub mod plugin_registry;
 pub mod ports;

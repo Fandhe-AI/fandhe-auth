@@ -1,0 +1,265 @@
+//! 試験専用の口・JWKS・生成器（5/8〜7/8 が使い回す）。
+//! ES256 は試験専用の `ring`（本番の依存の木に入らない。DPOL-10・K7）で実署名する。鍵は実行時に作り、固定値を置かない。
+//! RS256 は合成の値（暗号として正しい署名ではない〔モック〕）。実鍵での検証は TODO(#436)。
+//! JWKS の形は試験用で、本番の形の決定ではない（TASK-356）。
+
+use std::cell::Cell;
+
+use fandhe_auth_secret::SecretString;
+use ring::rand::SystemRandom;
+use ring::signature::{
+    ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair,
+    UnparsedPublicKey,
+};
+
+use super::*;
+use crate::es256_sign::{ES256_SIGNATURE_LEN, Es256SignPortFailed};
+use crate::rs256_sign::{Rs256SignPort, Rs256SignPortFailed, accept_rs256_key};
+
+pub(crate) struct RingEs256 {
+    pair: EcdsaKeyPair,
+    rng: SystemRandom,
+    pub(crate) calls: Cell<usize>,
+}
+
+impl RingEs256 {
+    pub(crate) fn new() -> Self {
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
+            .expect("generate key");
+        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+            .expect("load key");
+        Self {
+            pair,
+            rng,
+            calls: Cell::new(0),
+        }
+    }
+
+    /// 0x04‖x‖y。
+    pub(crate) fn public(&self) -> Vec<u8> {
+        self.pair.public_key().as_ref().to_vec()
+    }
+}
+
+impl Es256SignPort for RingEs256 {
+    fn sign_es256(&self, input: &[u8]) -> Result<[u8; ES256_SIGNATURE_LEN], Es256SignPortFailed> {
+        self.calls.set(self.calls.get() + 1);
+        let sig = self
+            .pair
+            .sign(&self.rng, input)
+            .map_err(|_| Es256SignPortFailed)?;
+        sig.as_ref().try_into().map_err(|_| Es256SignPortFailed)
+    }
+}
+
+pub(crate) const RS_LEN: usize = 384;
+
+/// 合成の RS256 の口（秘密ではない並び。暗号として正しい署名ではない）。
+pub(crate) struct SyntheticRs256 {
+    pub(crate) sig_len: usize,
+    pub(crate) calls: Cell<usize>,
+}
+
+impl SyntheticRs256 {
+    pub(crate) fn new() -> Self {
+        Self {
+            sig_len: RS_LEN,
+            calls: Cell::new(0),
+        }
+    }
+
+    pub(crate) fn modulus() -> Vec<u8> {
+        let mut v = vec![0x80];
+        v.extend(std::iter::repeat_n(0xa5, RS_LEN - 1));
+        v
+    }
+}
+
+impl Rs256SignPort for SyntheticRs256 {
+    fn public_modulus(&self) -> Result<Vec<u8>, Rs256SignPortFailed> {
+        Ok(Self::modulus())
+    }
+
+    fn sign_rs256(&self, _: &[u8]) -> Result<Vec<u8>, Rs256SignPortFailed> {
+        self.calls.set(self.calls.get() + 1);
+        Ok(vec![0x5a; self.sig_len])
+    }
+}
+
+pub(crate) struct TestJwk {
+    pub(crate) kid: String,
+    pub(crate) kty: &'static str,
+    pub(crate) alg: &'static str,
+    /// EC は `x`・`y`、RSA は `n`・`e`（base64url）。
+    pub(crate) params: Vec<(&'static str, String)>,
+}
+
+pub(crate) struct TestJwks {
+    pub(crate) keys: Vec<TestJwk>,
+}
+
+impl TestJwks {
+    fn find(&self, kid: &str, alg: &str) -> Option<&TestJwk> {
+        self.keys.iter().find(|k| k.kid == kid && k.alg == alg)
+    }
+
+    pub(crate) fn without(&self, kid: &str) -> TestJwks {
+        TestJwks {
+            keys: self
+                .keys
+                .iter()
+                .filter(|k| k.kid != kid)
+                .map(|k| TestJwk {
+                    kid: k.kid.clone(),
+                    kty: k.kty,
+                    alg: k.alg,
+                    params: k.params.clone(),
+                })
+                .collect(),
+        }
+    }
+}
+
+pub(crate) struct IssuedRecord {
+    pub(crate) kind: TokenKind,
+    pub(crate) alg: SigningAlg,
+    pub(crate) kid: String,
+    pub(crate) header_json: String,
+    pub(crate) token: SecretString,
+}
+
+pub(crate) struct Matrix {
+    pub(crate) jwks: TestJwks,
+    pub(crate) es_kid: String,
+    pub(crate) rs_kid: String,
+    pub(crate) records: Vec<IssuedRecord>,
+}
+
+pub(crate) fn kid(s: &str) -> SigningKeyId {
+    SigningKeyId::new(s.to_owned()).expect("non-empty kid")
+}
+
+/// 3 種 × 2 方式 × `per_cell` 件を作る。`payload` は件ごとに違う、秘密でない最小の JSON（本物のクレームではない）。
+pub(crate) fn issue_matrix(per_cell: usize) -> Matrix {
+    let es = RingEs256::new();
+    let rs = SyntheticRs256::new();
+    let rs_key = accept_rs256_key(&rs).expect("3072 bit modulus");
+    let es_kid = kid("es-test-key.1");
+    let rs_kid = kid("rs-test-key.1");
+    let pubkey = es.public();
+    let jwks = TestJwks {
+        keys: vec![
+            TestJwk {
+                kid: es_kid.as_str().to_owned(),
+                kty: "EC",
+                alg: "ES256",
+                params: vec![
+                    ("crv", "P-256".to_owned()),
+                    ("x", base64url::encode(&pubkey[1..33])),
+                    ("y", base64url::encode(&pubkey[33..65])),
+                ],
+            },
+            TestJwk {
+                kid: rs_kid.as_str().to_owned(),
+                kty: "RSA",
+                alg: "RS256",
+                params: vec![
+                    ("n", base64url::encode(&SyntheticRs256::modulus())),
+                    ("e", "AQAB".to_owned()),
+                ],
+            },
+        ],
+    };
+    let mut records = Vec::with_capacity(per_cell * 6);
+    for kind in TokenKind::ALL {
+        for n in 0..per_cell {
+            let payload = format!("{{\"n\":{n}}}");
+            let keys = [
+                IssueKey::Es256 {
+                    kid: &es_kid,
+                    port: &es,
+                },
+                IssueKey::Rs256 {
+                    kid: &rs_kid,
+                    key: &rs_key,
+                },
+            ];
+            for key in &keys {
+                let token = issue_compact(kind, key, payload.as_bytes()).expect("issue");
+                let header_b64 = token.expose().split('.').next().expect("header");
+                let header_json =
+                    String::from_utf8(base64url::decode(header_b64.as_bytes()).expect("b64"))
+                        .expect("utf8");
+                records.push(IssuedRecord {
+                    kind,
+                    alg: key.alg(),
+                    kid: key.kid().as_str().to_owned(),
+                    header_json,
+                    token,
+                });
+            }
+        }
+    }
+    Matrix {
+        jwks,
+        es_kid: es_kid.as_str().to_owned(),
+        rs_kid: rs_kid.as_str().to_owned(),
+        records,
+    }
+}
+
+/// 署名の経路とは独立の ES256 の検証器。JSON 解析器を足さないため、ヘッダは正準の形との完全一致で、
+/// JWKS の ES256 の鍵と 3 種の `typ` の組のうちちょうど 1 つに一致したときだけ進む。
+pub(crate) fn verify_es256_with_jwks(jwks: &TestJwks, token: &str) -> bool {
+    let parts: Vec<&str> = token.split('.').collect();
+    let [h, p, s] = parts[..] else {
+        return false;
+    };
+    let Some(header) = base64url::decode(h.as_bytes()) else {
+        return false;
+    };
+    let mut matched = Vec::new();
+    for jwk in jwks
+        .keys
+        .iter()
+        .filter(|k| k.alg == "ES256" && k.kty == "EC")
+    {
+        for kind in TokenKind::ALL {
+            let canon = format!(
+                "{{\"alg\":\"ES256\",\"kid\":\"{}\",\"typ\":\"{}\"}}",
+                jwk.kid,
+                kind.typ()
+            );
+            if canon.as_bytes() == header.as_slice() {
+                matched.push(jwk);
+            }
+        }
+    }
+    let [jwk] = matched[..] else {
+        return false;
+    };
+    if jwks.find(&jwk.kid, "ES256").is_none() {
+        return false;
+    }
+    let coord = |name: &str| {
+        jwk.params
+            .iter()
+            .find(|(k, _)| *k == name)
+            .and_then(|(_, v)| base64url::decode(v.as_bytes()))
+    };
+    let (Some(x), Some(y), Some(sig)) = (coord("x"), coord("y"), base64url::decode(s.as_bytes()))
+    else {
+        return false;
+    };
+    if x.len() != 32 || y.len() != 32 || sig.len() != ES256_SIGNATURE_LEN || p.is_empty() {
+        return false;
+    }
+    let mut point = vec![0x04];
+    point.extend(x);
+    point.extend(y);
+    let signing_input = format!("{h}.{p}");
+    UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, point)
+        .verify(signing_input.as_bytes(), &sig)
+        .is_ok()
+}
