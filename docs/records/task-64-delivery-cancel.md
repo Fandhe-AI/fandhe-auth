@@ -17,7 +17,7 @@
   `ACPT-14`。`migration/library-boundary-map.md` の `ADLG-27` の行。
 - 実装: `crates/console-stub/src/delivery.rs`・`docs/stubs/console-stub.md`。
 - 読めていないもの: console の文書（別 repo）。照合は未実施。
-- 注記: この作業の worktree には submodule が無く、spec は main の checkout の `docs/spec` を読んだ。その版は pin より古いが、上の ID は読んだ版に全て現れた。pin の版との照合は未実施。
+- 注記: この作業の worktree には submodule が無く、spec は main の checkout の `docs/spec` を読んだ。その版は pin より古いが、上の ID は読んだ版に全て現れた。読んだ時点の commit SHA は記録していない。参考として、修正時点の main の checkout の `docs/spec` の HEAD は `9d9f12c5`（読んだ版と同じとは限らない）。pin `fbc28b71` の版との照合は未実施。
 
 ## 3. 候補 1〜4 の状態
 
