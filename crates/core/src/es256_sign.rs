@@ -80,7 +80,9 @@ impl fmt::Debug for Es256Signature {
 
 /// 口を呼び、出力の形を検めて [`Es256Signature`] にする。
 ///
-/// 口が失敗したとき、`r` か `s` が全て 0 のときは [`Es256SignError::Unavailable`]。
+/// - 口が失敗したとき: [`Es256SignError::Unavailable`]。
+/// - 口が成功しても `r` か `s` が全て 0 のとき: [`Es256SignError::Unavailable`]。
+///
 /// 位数との比較はしない（検証は口の実装と検証側の仕事）。
 pub(crate) fn sign_es256(
     port: &dyn Es256SignPort,

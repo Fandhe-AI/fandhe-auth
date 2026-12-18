@@ -1,16 +1,17 @@
 //! SIGN-1（64 バイトの部分）・SIGN-8・SECR-23・AGCR-27 を〔モック〕の範囲で確かめる。
-//! 口は試験専用の `ring` で満たす。本番の実装の選びではない（本番の crate は `D-2026-12-17-5`。置き場は保留）。
+//! 口は試験専用の `ring`（`crates/core/Cargo.toml` の既存の dev-dependency。本番の依存の木に入らない。DPOL-10・K7）で満たす。本番の実装の選びではない（本番の crate は `D-2026-12-17-5`。置き場は保留）。
 //! 鍵は実行時に作り、固定値を置かない。
 
 use ring::rand::SystemRandom;
 use ring::signature::{
-    ECDSA_P256_SHA256_ASN1, ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair,
-    KeyPair, UnparsedPublicKey,
+    ECDSA_P256_SHA256_ASN1, ECDSA_P256_SHA256_ASN1_SIGNING, ECDSA_P256_SHA256_FIXED,
+    ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair, UnparsedPublicKey,
 };
 
 use super::*;
 
 struct RingSigner {
+    pkcs8: Vec<u8>,
     pair: EcdsaKeyPair,
     rng: SystemRandom,
 }
@@ -22,7 +23,16 @@ impl RingSigner {
             .expect("generate key");
         let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
             .expect("load key");
-        Self { pair, rng }
+        Self {
+            pkcs8: pkcs8.as_ref().to_vec(),
+            pair,
+            rng,
+        }
+    }
+
+    fn pair_asn1(&self) -> EcdsaKeyPair {
+        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &self.pkcs8, &self.rng)
+            .expect("load asn1 key")
     }
 
     fn public(&self) -> Vec<u8> {
@@ -100,6 +110,16 @@ fn sign1_output_is_not_der() {
             .verify(b"x.y", sig.as_bytes())
             .is_err()
     );
+    // 同じ鍵・入力の ASN.1 署名を 64 バイトに切り詰めても固定形式の検証を通らない。
+    let der = signer
+        .pair_asn1()
+        .sign(&signer.rng, b"x.y")
+        .expect("sign asn1");
+    assert!(!verify(
+        &public,
+        b"x.y",
+        &der.as_ref()[..ES256_SIGNATURE_LEN]
+    ));
 }
 
 #[test]
