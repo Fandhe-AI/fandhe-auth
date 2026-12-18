@@ -270,7 +270,7 @@ spec の本文・組込み先の本文は転記せず、ID で引く。
 ### 3. 足した試験と陰性対照
 
 - `crates/adapter-pg/tests/common/issuance_double.rs`（新設）: 件数だけを返す数え（`exchange_double_sessions`・`exchange_session_counts`・`rotate_double_lineages`・`rotate_lineage_counts`）。
-- `common/issuance_stop_run.rs`: 各試行の終わり（出し直しの後）にその試行のセッション・系列の件数が 1 以下であること、全試行の後に二重が 0 件であることを確かめる。入口は既存の SIGTERM・SIGKILL の試験で、関数名は変えていない。
+- `common/issuance_stop_run.rs`: 各試行の終わり（出し直しの後）にその試行のセッション・系列の件数が 1 であること、全試行の後に二重が 0 件であることを確かめる。入口は既存の SIGTERM・SIGKILL の試験で、関数名は変えていない。
 - 陰性対照: 発行済みのセッションに別の発行を足すと交換が `(1,1,1)`、回転の系列に発行を足すと `(1,1)` になる（数えが空でない証拠）。
 
 ### 4. この repo の状態（実測）
