@@ -94,7 +94,15 @@
 
 ## 4/8（#5514）
 
-未着手。
+- 作ったもの: `crates/core/src/db_contract/identity_link.rs`。`IdentityLinkStore`（連結・鍵からの引き当て・本人からの一覧の 3 操作。18 個目の領域の trait）・`ExternalIdentityLink`・`IdentityLinkOutcome`（`Linked`・`Unchanged`）と、`Rejection::AlreadyLinked`。`ExternalStore` にはメソッドを足さず、互換を保つ追加にした（`!` なし）。
+- 引いた ID: `IDLK-1`〜`IDLK-4`・`IDLK-6`・`IDLK-7`・`AUDB-74`・`AUDB-2`・`AUDB-3`・`AUDB-5`・`AUDB-28`・`AUDB-30`・`HOST-11`・`HOST-12`・`D-2026-12-18-5`。根拠を読んだ spec の版は `71cdeeb`（pin は上げない）。
+- 契約の要点: 同じ鍵は高々 1 人の本人。別の本人の鍵は `AlreadyLinked`（付け替えない）。同じ本人の同じ鍵は `Unchanged`（行も記録も増えない）。同じ本人が同じ接続 ID の別の鍵を持つ連結は `AlreadyLinked`。別の接続は複数可。一意性は DB の条件で守る原子的な 1 操作（実装の義務で、契約テストは 7/8）。
+- 試験〔モック〕: `crates/core/tests/db_contract_identity_link.rs`（試験の中の逐次の参照モデル）。`IDLK-2` を満たした根拠にならない。
+- Claude の読みと案（決定ではない）: `IDLK-2` の「残りは連結済み」と `IDLK-6` の冪等を `Unchanged` で両立する読み。「同じ接続」は接続 ID だけで見る。拒否と `Unchanged` は記録を書かない。無効化された接続の数え方（`IDLK-10`）は未決で、数える側に倒した。
+- 人が決めること: 名前と置き場（`IdentityLinkStore`・`ExternalIdentityLink`・`Unchanged`・`AlreadyLinked`。`AlreadyRegistered` の流用との比較）、上の読みと案、鍵の重複と同じ接続の 2 つ目で拒否の分類を分けるか、spec の pin を上げる時期。
+- 受け先: メモリ実装と同時の連結は 5/8、負の試験は 6/8、契約テストと変異は 7/8、使い方の文書は 8/8、連結の保存の境界・解除・行の内部 ID は `TASK-794`、step-up・完了処理・監査は `TASK-752`。
+- `IDLK-2`・`AUDB-74` を満たしたことを意味しない。検討中のまま。
+- 判定: 空欄。記入は人が行う。
 
 ## 5/8（#5515）
 

@@ -25,10 +25,10 @@
 //! 領域の trait はその口を上位 trait に求めない。混ざらないことは `tests/db_contract_write_ops.rs` の R3 が見る。
 //!
 //! 置かないもの: 運用・検査用の口（置き場は組込み先。DPOL-38）、メモリの代替アダプター（LIB-6）、契約テスト本体。
-//! Plugin の登録簿を引く口（[`crate::external_login`]）は AUDB の契約ではないので、ここへ移さない。領域ごとの trait（14 個。TASK-800 2/6 で `AUDB-83` の `ExternalStore` を 15 個目、TASK-609 3/8 で `OPRV-17`・`OPRV-24` の `PendingAuthzStore` を 16 個目、TASK-621 2/6 で復旧の開始と完了の `RecoveryFlowStore` を 17 個目として足した）を置いた。操作は後続の段で足す（credential の登録は TASK-587 1/4、passkey 管理の追加操作は TASK-606 1/6、WebAuthn の state は TASK-588 1/4、認可コードの発行と交換は TASK-589 1/8、復旧コードの消費は TASK-590 1/4、デバイスコードの遷移は TASK-591 2/4、招待の消費は TASK-592 1/4、再招待の消費と連絡先・role の保存は TASK-610 2/8、登録の冪等の記録は TASK-610 4/8、認証セッションの延長と失効は TASK-598 1/4（接続 ID による失効は TASK-795 3/6）、再認証の時刻とセッションのスコープは TASK-610 3/8、outbox の貸出と完了は TASK-599 1/8、失効と通知の記録は TASK-602 1/6、本人の全セッションの失効と一覧は TASK-608 2/8、署名鍵の登録と切替は TASK-600 1/6、冪等な発行は TASK-604 1/6、refresh の回転は TASK-594 1/6、監査の追記は TASK-611 1/4 で足した）。
+//! Plugin の登録簿を引く口（[`crate::external_login`]）は AUDB の契約ではないので、ここへ移さない。領域ごとの trait（14 個。TASK-751 4/8 で `IDLK-2`・`AUDB-74` の `IdentityLinkStore` を 18 個目として足した。以下は 17 個目までの経緯。TASK-800 2/6 で `AUDB-83` の `ExternalStore` を 15 個目、TASK-609 3/8 で `OPRV-17`・`OPRV-24` の `PendingAuthzStore` を 16 個目、TASK-621 2/6 で復旧の開始と完了の `RecoveryFlowStore` を 17 個目として足した）を置いた。操作は後続の段で足す（credential の登録は TASK-587 1/4、passkey 管理の追加操作は TASK-606 1/6、WebAuthn の state は TASK-588 1/4、認可コードの発行と交換は TASK-589 1/8、復旧コードの消費は TASK-590 1/4、デバイスコードの遷移は TASK-591 2/4、招待の消費は TASK-592 1/4、再招待の消費と連絡先・role の保存は TASK-610 2/8、登録の冪等の記録は TASK-610 4/8、認証セッションの延長と失効は TASK-598 1/4（接続 ID による失効は TASK-795 3/6）、再認証の時刻とセッションのスコープは TASK-610 3/8、outbox の貸出と完了は TASK-599 1/8、失効と通知の記録は TASK-602 1/6、本人の全セッションの失効と一覧は TASK-608 2/8、署名鍵の登録と切替は TASK-600 1/6、冪等な発行は TASK-604 1/6、refresh の回転は TASK-594 1/6、監査の追記は TASK-611 1/4 で足した）。
 //! 将来の非同期の操作は既存の port と同じ `fn …(…) -> impl Future<Output = …> + Send` の形で足す想定（申し送り。形の決定ではない）。
 //!
-//! 17 の trait を crate の外から名指しでき、`Send + Sync` の型が実装できる（AUDB-1）。
+//! 18 の trait を crate の外から名指しでき、`Send + Sync` の型が実装できる（AUDB-1）。
 //!
 //! ```
 //! use fandhe_auth_core::db_contract::*;
@@ -234,7 +234,18 @@
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
 //! }
-//! fn assert_all<T: PrincipalStore + CredentialStore + WebauthnStateStore + AuthCodeStore + TokenStore + SessionStore + DeviceRequestStore + InvitationStore + RecoveryCodeStore + SigningKeyStore + AuditStore + RevocationStore + RateLimitStore + IssuanceStore + ExternalStore + RecoveryFlowStore + PendingAuthzStore>() {}
+//! impl IdentityLinkStore for Unit {
+//!     fn link_external_identity(&self, _: Recorded<ExternalIdentityLink>) -> impl std::future::Future<Output = Result<IdentityLinkOutcome, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn find_linked_principal(&self, _: &ExternalIdentityKey) -> impl std::future::Future<Output = Result<Option<PrincipalId>, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn list_external_identities(&self, _: &PrincipalId) -> impl std::future::Future<Output = Result<Vec<ExternalIdentityKey>, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//! }
+//! fn assert_all<T: PrincipalStore + CredentialStore + WebauthnStateStore + AuthCodeStore + TokenStore + SessionStore + DeviceRequestStore + InvitationStore + RecoveryCodeStore + SigningKeyStore + AuditStore + RevocationStore + RateLimitStore + IssuanceStore + ExternalStore + RecoveryFlowStore + PendingAuthzStore + IdentityLinkStore>() {}
 //! assert_all::<Unit>();
 //! ```
 //!
@@ -263,6 +274,7 @@ mod auth_code;
 mod credential;
 mod device_request;
 mod external;
+mod identity_link;
 mod invitation;
 mod issuance;
 mod pending_authz;
@@ -280,6 +292,7 @@ mod store_error;
 mod token;
 mod webauthn_state;
 
+pub use crate::external_assertion::ExternalIdentityKey;
 pub use crate::external_login::ExternalRegistration;
 pub use audit::{
     AuditActor, AuditAuthnEventId, AuditAuthnEventPair, AuditClientId, AuditDetail, AuditIssuance,
@@ -300,6 +313,7 @@ pub use device_request::{
 pub use external::ExternalStore;
 /// 復旧コードの秘密部の型。実装する側（secret を直接の依存にしない試験用の参照実装）が名前を引くための再公開で、新しい型ではない（SECR-31）。
 pub use fandhe_auth_secret::SecretString;
+pub use identity_link::{ExternalIdentityLink, IdentityLinkOutcome, IdentityLinkStore};
 pub use invitation::{
     InvitationRedemption, InvitationStore, PresentedInvitation, PresentedReinvitation,
     RegistrationAttempt, RegistrationBinding, RegistrationReplay, ReinvitationRedemption,

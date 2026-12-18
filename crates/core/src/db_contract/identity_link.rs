@@ -1,0 +1,206 @@
+//! 領域「外部 Identity の連結」の契約（TASK-751 4/8。`IDLK-2`・`IDLK-3`・`AUDB-74`）。
+//!
+//! 同じ [`ExternalIdentityKey`] は高々 1 人の本人にだけ連結される、という一意性の契約を置く。
+//! 名前・型・操作の形は仮称で人の確認待ち（ACPT-7）。型を置いただけで `IDLK-2` を満たしたことにはならず、
+//! 満たすかは実装（組込み先）と契約テスト（7/8）で確かめる。
+//! 範囲外: メモリ実装と同時の連結の試験（5/8）、負の試験（6/8）、契約テスト（7/8）、連結の行の内部 ID・解除・
+//! 本人が有効かの判定（`TASK-794`・`IDLK-8`）、step-up・完了処理・監査と通知（`TASK-752`）。
+
+use std::future::Future;
+
+use super::{PrincipalId, Recorded, StoreError};
+use crate::external_assertion::ExternalIdentityKey;
+
+/// 連結する 1 件（本人と外部 Identity の組。仮称）。欄は private。
+///
+/// メール・表示名・認証根拠の欄は持たない（`IDLK-1`・`IDLK-4`）。`Debug` は両方の値を出さない（`IDLK-18`・`SECR-23`）。
+///
+/// ```
+/// // 陽性対照: new と getter が使える
+/// use fandhe_auth_core::db_contract::{ExternalIdentityKey, ExternalIdentityLink, PrincipalId};
+/// use fandhe_auth_core::external_assertion::{AssertionIssuer, ConnectionId, ExternalSubject};
+/// let key = ExternalIdentityKey::new(
+///     ConnectionId::new("c").unwrap(),
+///     AssertionIssuer::new("i").unwrap(),
+///     ExternalSubject::new("s").unwrap(),
+/// );
+/// let link = ExternalIdentityLink::new(PrincipalId::new(vec![1]).unwrap(), key.clone());
+/// assert_eq!(link.key(), &key);
+/// ```
+///
+/// ```compile_fail
+/// // 構造体リテラルで作れない（欄が private）
+/// use fandhe_auth_core::db_contract::{ExternalIdentityKey, ExternalIdentityLink, PrincipalId};
+/// fn f(principal: PrincipalId, key: ExternalIdentityKey) {
+///     let _ = ExternalIdentityLink { principal, key };
+/// }
+/// ```
+#[derive(Clone, PartialEq, Eq)]
+pub struct ExternalIdentityLink {
+    principal: PrincipalId,
+    key: ExternalIdentityKey,
+}
+
+impl ExternalIdentityLink {
+    /// 本人と外部 Identity の識別の組から作る。
+    #[must_use]
+    pub fn new(principal: PrincipalId, key: ExternalIdentityKey) -> Self {
+        Self { principal, key }
+    }
+
+    /// 連結する本人。
+    #[must_use]
+    pub fn principal(&self) -> &PrincipalId {
+        &self.principal
+    }
+
+    /// 連結する外部 Identity の識別の組。
+    #[must_use]
+    pub fn key(&self) -> &ExternalIdentityKey {
+        &self.key
+    }
+}
+
+impl std::fmt::Debug for ExternalIdentityLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExternalIdentityLink")
+            .field("principal", &format_args!("<redacted>"))
+            .field("key", &format_args!("<redacted>"))
+            .finish()
+    }
+}
+
+/// 連結の操作が成功したときの結果（仮称）。
+///
+/// 別の本人に連結済みの鍵は結果ではなく [`Rejection::AlreadyLinked`](super::Rejection::AlreadyLinked)。
+/// 成否不明は [`StoreError::Unknown`]（`AUDB-28`）。列挙子を足しても破壊的変更にならない（`non_exhaustive`）。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::db_contract::IdentityLinkOutcome;
+/// fn f(o: IdentityLinkOutcome) -> u8 {
+///     match o {
+///         IdentityLinkOutcome::Linked => 1,
+///         IdentityLinkOutcome::Unchanged => 2,
+///     }
+/// }
+/// ```
+///
+/// `_` の腕があれば書ける。
+///
+/// ```
+/// use fandhe_auth_core::db_contract::IdentityLinkOutcome;
+/// fn f(o: IdentityLinkOutcome) -> u8 {
+///     match o {
+///         IdentityLinkOutcome::Linked => 1,
+///         _ => 2,
+///     }
+/// }
+/// assert_eq!(f(IdentityLinkOutcome::Linked), 1);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum IdentityLinkOutcome {
+    /// この呼び出しで新しく連結した。
+    Linked,
+    /// 同じ本人に同じ鍵がすでに連結されていた（`IDLK-6` の冪等）。行も記録も増えない。
+    Unchanged,
+}
+
+/// 外部 Identity の連結の永続化の契約（仮称。人の確認待ち）。
+///
+/// 全領域を受ける汎用の読み書きの口ではない（`AUDB-1`）。共有して使う前提を `Send + Sync` で表す。
+///
+/// ```
+/// use fandhe_auth_core::db_contract::{
+///     ExternalIdentityKey, ExternalIdentityLink, IdentityLinkOutcome, IdentityLinkStore,
+///     PrincipalId, Recorded, StoreError,
+/// };
+/// struct Unit;
+/// impl IdentityLinkStore for Unit {
+///     fn link_external_identity(
+///         &self,
+///         _link: Recorded<ExternalIdentityLink>,
+///     ) -> impl std::future::Future<Output = Result<IdentityLinkOutcome, StoreError>> + Send {
+///         std::future::ready(Ok(IdentityLinkOutcome::Linked))
+///     }
+///     fn find_linked_principal(
+///         &self,
+///         _key: &ExternalIdentityKey,
+///     ) -> impl std::future::Future<Output = Result<Option<PrincipalId>, StoreError>> + Send {
+///         std::future::ready(Ok(None))
+///     }
+///     fn list_external_identities(
+///         &self,
+///         _principal: &PrincipalId,
+///     ) -> impl std::future::Future<Output = Result<Vec<ExternalIdentityKey>, StoreError>> + Send {
+///         std::future::ready(Ok(Vec::new()))
+///     }
+/// }
+/// ```
+///
+/// 操作は必須で、本体の無い実装は通らない（既定の実装で緩めない。`HOST-23`）。
+pub trait IdentityLinkStore: Send + Sync {
+    /// 外部 Identity を本人に連結する。1 つの原子的な操作で行う（`IDLK-2`・`AUDB-74`）。
+    ///
+    /// - 同じ鍵は全ての本人をまたいで高々 1 人に連結される。比較は 3 要素の完全一致で、正規化しない。
+    /// - 鍵が別の本人に連結済み: 連結せず、上書きも付け替えもしない。`Err(Rejected(AlreadyLinked))`。再試行しない
+    ///   （`AUDB-5`・`AUDB-30`）。
+    /// - 同じ本人に同じ鍵が連結済み: `Ok(Unchanged)`。行も記録も増やさない（`IDLK-6`）。同時に出した連結で
+    ///   `Linked` になるのはちょうど 1 件で、ほかは `Unchanged`（同じ本人）か `AlreadyLinked`（別の本人）。
+    ///   読みは Claude の案で人の確認待ち。
+    /// - 同じ本人が同じ接続 ID の別の鍵（issuer か subject が異なる）を持つ: `Err(Rejected(AlreadyLinked))`
+    ///   （`IDLK-3`・`D-2026-12-18-5`）。「同じ接続」は接続 ID だけで見る（拒否が多い側。人の確認待ち）。
+    ///   無効化された接続の数え方は未決（`IDLK-10`）で、この契約は数える側。本人あたりの総数の上限は置かない。
+    /// - 別の接続の鍵は、同じ本人に複数連結できる。
+    /// - 一意性は DB の条件（鍵の一意と、（本人, 接続 ID）の一意）で守る。読んでから書く 2 往復に割らず、
+    ///   トランザクション・接続・ロックを外に出さない（`AUDB-2`・`AUDB-3`・`AUDB-15`・`DPOL-37`）。
+    ///   型では縛れないので実装の義務で、契約テスト（7/8）で確かめる。
+    /// - 変更と記録は同じ単位（種別は `ChangeKind::Link`）。記録を書けないときは操作ごと `Err` にする
+    ///   （`HOST-11`・`HOST-12`・`IDLK-7`）。拒否と `Unchanged` は状態も記録も書かない（Claude の案）。
+    ///   拒否の監査の事象は呼び出し側が出す（`TASK-752`）。
+    /// - 成否不明は [`StoreError::Unknown`]。成功と読まず、そのまま繰り返さない（`AUDB-28`）。
+    /// - 誤りは DB の誤りコード・問い合わせ文・ロックの名前を運ばず、拒否の種類は利用者への応答にそのまま出さない
+    ///   （`AUDB-5`・`LIB-3`・`THRT-25`）。
+    /// - 入力にメール・表示名は無く、識別にも連結にも使わない（`IDLK-1`・`IDLK-4`）。
+    fn link_external_identity(
+        &self,
+        link: Recorded<ExternalIdentityLink>,
+    ) -> impl Future<Output = Result<IdentityLinkOutcome, StoreError>> + Send;
+
+    /// 鍵が連結されている本人を返す。連結が無ければ `Ok(None)`。読み取りだけで、どの行も変えない（`IDLK-2`）。
+    ///
+    /// 成否不明は [`StoreError::Unknown`]（`AUDB-28`）。
+    fn find_linked_principal(
+        &self,
+        key: &ExternalIdentityKey,
+    ) -> impl Future<Output = Result<Option<PrincipalId>, StoreError>> + Send;
+
+    /// 本人に連結された外部 Identity の鍵を返す（`IDLK-2`）。その本人の鍵だけで、ほかの本人のものを含めない。
+    ///
+    /// 本人が未知でも `Ok(vec![])` で、区別しない（`THRT-25`）。順序は約束せず、件数の上限・ページ送りは置かない。
+    /// 成否不明は [`StoreError::Unknown`]（`AUDB-28`）。
+    fn list_external_identities(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<Vec<ExternalIdentityKey>, StoreError>> + Send;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::external_assertion::{AssertionIssuer, ConnectionId, ExternalSubject};
+
+    #[test]
+    fn debug_hides_principal_and_key_values() {
+        let key = ExternalIdentityKey::new(
+            ConnectionId::new("conn-secret-x").unwrap(),
+            AssertionIssuer::new("iss-secret-x").unwrap(),
+            ExternalSubject::new("sub-secret-x").unwrap(),
+        );
+        let link =
+            ExternalIdentityLink::new(PrincipalId::new(b"pid-secret-x".to_vec()).unwrap(), key);
+        for s in [format!("{link:?}"), format!("{link:#?}")] {
+            assert!(!s.contains("secret-x"), "{s}");
+        }
+    }
+}

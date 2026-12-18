@@ -1,4 +1,4 @@
-//! TASK-584 2/8: 14 の領域の trait（と TASK-800 2/6 の `ExternalStore`、TASK-609 3/8 の `PendingAuthzStore`）が crate の外から使える（AUDB-1）。
+//! TASK-584 2/8: 14 の領域の trait（と TASK-800 2/6 の `ExternalStore`、TASK-609 3/8 の `PendingAuthzStore`、TASK-751 4/8 の `IdentityLinkStore`）が crate の外から使える（AUDB-1）。
 
 use fandhe_auth_core::db_contract::*;
 use fandhe_auth_core::signing_alg::SigningAlg;
@@ -441,6 +441,27 @@ impl RecoveryFlowStore for Unit {
     }
 }
 
+impl IdentityLinkStore for Unit {
+    fn link_external_identity(
+        &self,
+        _: Recorded<ExternalIdentityLink>,
+    ) -> impl std::future::Future<Output = Result<IdentityLinkOutcome, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn find_linked_principal(
+        &self,
+        _: &ExternalIdentityKey,
+    ) -> impl std::future::Future<Output = Result<Option<PrincipalId>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn list_external_identities(
+        &self,
+        _: &PrincipalId,
+    ) -> impl std::future::Future<Output = Result<Vec<ExternalIdentityKey>, StoreError>> + Send
+    {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl PendingAuthzStore for Unit {
     fn hold_pending_authz(
         &self,
@@ -490,6 +511,7 @@ fn assert_all<
         + IssuanceStore
         + ExternalStore
         + PendingAuthzStore
+        + IdentityLinkStore
         + RecoveryFlowStore,
 >() {
 }

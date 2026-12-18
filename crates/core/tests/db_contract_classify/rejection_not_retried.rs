@@ -44,13 +44,14 @@ impl SimStateDb {
 }
 
 /// 外部 crate からは `non_exhaustive` の網羅ができないため、種類を明示で並べる。
-fn every_rejection() -> [Rejection; 5] {
+fn every_rejection() -> [Rejection; 6] {
     [
         Rejection::AlreadyRegistered,
         Rejection::AlreadyConsumed,
         Rejection::Expired,
         Rejection::Reused,
         Rejection::CapacityReached,
+        Rejection::AlreadyLinked,
     ]
 }
 
