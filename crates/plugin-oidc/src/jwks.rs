@@ -11,12 +11,13 @@
 //! 型があることは `PLG-8` を満たしたことを意味しない（`ACPT-7`）。
 //!
 //! ```
-//! use fandhe_auth_plugin_oidc::jwks::JwksUri;
-//! assert!(JwksUri::new("https://idp.example/jwks").is_some());
-//! assert!(JwksUri::new("http://idp.example/jwks").is_none());
-//! assert!(JwksUri::new("https:///jwks").is_none());
-//! assert!(JwksUri::new("https://u@idp.example/jwks").is_none());
-//! assert!(JwksUri::new("https://idp.example/j wks").is_none());
+//! use fandhe_auth_plugin_oidc::jwks::{JwksUri, JwksUriLimits};
+//! let l = JwksUriLimits::new(64);
+//! assert!(JwksUri::new("https://idp.example/jwks", &l).is_some());
+//! assert!(JwksUri::new("http://idp.example/jwks", &l).is_none());
+//! assert!(JwksUri::new("https:///jwks", &l).is_none());
+//! assert!(JwksUri::new("https://u@idp.example/jwks", &l).is_none());
+//! assert!(JwksUri::new("https://idp.example/j wks", &l).is_none());
 //! ```
 //!
 //! 取得の結果は構造体リテラルでは作れない（`PLG-8` の (6)）。
@@ -58,8 +59,19 @@ use core::future::Future;
 
 use fandhe_auth_core::external_login::{ConnectionId, PluginError};
 
-/// `JwksUri` の長さの上限（バイト。この repo の〔提案〕の値で、spec の値ではない）。
-const MAX_JWKS_URI_LEN: usize = 2048;
+/// `JwksUri` の検査の設定。長さの上限（バイト）は未決の値で、本番のコードには置かず、
+/// 組込み先（検査済みの接続の設定。`TASK-743`）が渡す（`DPOL-32`）。既定の値は持たない。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JwksUriLimits {
+    max_len: usize,
+}
+
+impl JwksUriLimits {
+    /// 長さの上限（バイト）を指定して作る。
+    pub const fn new(max_len: usize) -> Self {
+        Self { max_len }
+    }
+}
 
 /// 接続に登録した `jwks_uri`。空・`https://` で始まらない値・ホストが空の値・userinfo（`@`）・
 /// 空白と制御文字を含む値・長すぎる値は作れない（`HOST-7` の TLS の前提と `SECR-25` に沿った、
@@ -71,11 +83,11 @@ const MAX_JWKS_URI_LEN: usize = 2048;
 pub struct JwksUri(String);
 
 impl JwksUri {
-    /// 上の条件を満たさないなら `None`。
-    pub fn new(value: impl Into<String>) -> Option<Self> {
+    /// 上の条件（長さは `limits` の上限）を満たさないなら `None`。
+    pub fn new(value: impl Into<String>, limits: &JwksUriLimits) -> Option<Self> {
         let value = value.into();
         let rest = value.strip_prefix("https://")?;
-        if value.len() > MAX_JWKS_URI_LEN
+        if value.len() > limits.max_len
             || value.chars().any(|c| c.is_whitespace() || c.is_control())
         {
             return None;

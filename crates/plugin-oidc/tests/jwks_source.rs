@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use fandhe_auth_core::external_login::{ConnectionId, PluginError};
 use fandhe_auth_plugin_oidc::id_token::{IdToken, SignatureInput};
 use fandhe_auth_plugin_oidc::jwks::{
-    ConnectionKeySource, JwksDocument, JwksFetch, JwksUri, fetch_connection_jwks,
+    ConnectionKeySource, JwksDocument, JwksFetch, JwksUri, JwksUriLimits, fetch_connection_jwks,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -44,8 +44,16 @@ impl JwksFetch for Fake {
     }
 }
 
+// 仮の値（試験用。本番の値ではない）。
+fn limits() -> JwksUriLimits {
+    JwksUriLimits::new(2048)
+}
+
 fn source(id: &str, uri: &str) -> ConnectionKeySource {
-    ConnectionKeySource::new(ConnectionId::new(id).unwrap(), JwksUri::new(uri).unwrap())
+    ConnectionKeySource::new(
+        ConnectionId::new(id).unwrap(),
+        JwksUri::new(uri, &limits()).unwrap(),
+    )
 }
 
 #[test]
@@ -93,9 +101,16 @@ fn jwks_uri_rejects_empty_and_non_https() {
         "http://idp.example/jwks",
         "idp.example/jwks",
     ] {
-        assert!(JwksUri::new(bad).is_none(), "{bad}");
+        assert!(JwksUri::new(bad, &limits()).is_none(), "{bad}");
     }
-    assert!(JwksUri::new("https://idp.example/jwks").is_some());
+    assert!(JwksUri::new("https://idp.example/jwks", &limits()).is_some());
+}
+
+#[test]
+fn jwks_uri_rejects_over_configured_limit() {
+    let l = JwksUriLimits::new(24);
+    assert!(JwksUri::new("https://idp.example/a", &l).is_some());
+    assert!(JwksUri::new("https://idp.example/abcdefgh", &l).is_none());
 }
 
 #[test]
@@ -109,7 +124,7 @@ fn secr_11_debug_does_not_leak_values() {
     const S: &str = "SENTINEL-9f3a";
     let token = IdToken::new(SecretString::new(S)).unwrap();
     let doc = JwksDocument::new(S.to_owned());
-    let uri = JwksUri::new(format!("https://idp.example/{S}")).unwrap();
+    let uri = JwksUri::new(format!("https://idp.example/{S}"), &limits()).unwrap();
     let src = ConnectionKeySource::new(ConnectionId::new("a").unwrap(), uri.clone());
     let got = block_on(fetch_connection_jwks(&src, &Fake::new(Ok(())))).unwrap();
     for s in [
