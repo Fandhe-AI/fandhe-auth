@@ -53,14 +53,15 @@
 - **H1 resident key の登録（ケース A）**: `create()` が resolve する。credential がちょうど 1 件で、`isResidentCredential` が true、`rpId` が `localhost`。
 - **H2 handle なしのログイン（モーダル）**: `allowCredentials` を空にし、`mediation` は指定しない。
   成功の条件は、`get()` が resolve し、`clientDataJSON` の `type`・`origin`・`challenge` が一致し、`userHandle` があって登録の `user.id` と一致すること。
+  あわせて、既存の `authenticate_once` が検査する条件を緩めない: `userVerification: 'required'` を指定し、`authenticatorData` の RP ID ハッシュ・UP/UV フラグ・長さ、署名の長さを同じ基準で検査する。
   比べるのはページ内で、返すのは真偽だけ。
 - **H3 handle なしのログイン（conditional）**: 試験用ページに `autocomplete="username webauthn"` の入力欄を置き、`mediation: 'conditional'`・`allowCredentials` 空で呼ぶ。成功の条件は H2 と同じ。
   WebDriver の仮想 authenticator で conditional が選択の UI なしに解決するかは未確認。結果は「成功」「拒否（`WebAuthnErrorName`）」「時間切れ（`HarnessTimeout`。拒否に数えない）」「実行できない」に分ける。期限は既存のハーネスの値（ページ内の `AbortController` で 10 秒）。
-- **H4 resident でない passkey での handle なし（ケース B。否定の確かめ）**: H2 と H3 の形でそれぞれ試み、成功 0 件を合格とする。
+- **H4 resident でない passkey での handle なし（ケース B。否定の確かめ）**: H2 の形（H4-H2）と H3 の形（H4-H3）をそれぞれ別のセッションで 10 回ずつ試み、各々で成功 0 件を合格とする。
   成功しなかった理由（拒否の名前・時間切れ）は分けて記録する。`HarnessScript`・`OriginMismatch` が出た回は無効とし、数えない。
   対照として、同じ credential をハンドル入力の形で呼んで成功することを先に確かめる（PoC-3 の O7c と同じ考え方）。
 - **H5 通常のログイン（ハンドル入力）の対照**: H2・H3 を行った同じセッションの後で、既存の `authenticate_once` と同じ形（`allowCredentials` に ID・`mediation` は指定しない）で、ケース A の credential で認証して成功する。
-  ケース B の credential でも同じく成功する（`PKEY-1`・`PKEY-46`）。handle なしの経路を足しても、ハンドル入力の経路が `conditional-ui` なしで完結することを数える。
+  ケース B の credential でも同じく成功する（`PKEY-1`・`PKEY-46`）。ケース A（H5-A）・ケース B（H5-B）を別のセッションで 10 回ずつ数える。handle なしの経路を足しても、ハンドル入力の経路が `conditional-ui` なしで完結することを数える。
 
 ## 5. 記録
 
@@ -68,10 +69,10 @@
 - 操作の種類（`PasskeyOperation`）を増やすかは 2/8 が決める（未定）。
 - ブラウザごと・H ごとの N/10 の表（診断の欄は分ける）を 3/8・4/8 が埋める。
 
-| ブラウザ | H1 | H2 | H3 | H4（成功 0 件） | H5 | H0（診断） |
-| --- | --- | --- | --- | --- | --- | --- |
-| Chrome | /10 | /10 | /10 | /10 | /10 | 記録のみ |
-| Firefox | /10 | /10 | /10 | /10 | /10 | 記録のみ |
+| ブラウザ | H1 | H2 | H3 | H4-H2（成功 0 件） | H4-H3（成功 0 件） | H5-A | H5-B | H0（診断） |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Chrome | /10 | /10 | /10 | /10 | /10 | /10 | /10 | 記録のみ |
+| Firefox | /10 | /10 | /10 | /10 | /10 | /10 | /10 | 記録のみ |
 
 - URL・ポート・セッション ID・authenticator ID・credential ID・`userHandle`・署名は出さない（`SECR-11`・`SECR-23`）。
 
@@ -80,7 +81,7 @@
 ハンドル入力の経路が `conditional-ui` なしで完結することの静的な側。
 
 - `crates/e2e-harness/src/authentication.rs` の `mediation` の指定が 0 件: `grep -c mediation crates/e2e-harness/src/authentication.rs`
-- workspace の `Cargo.toml`・`Cargo.lock` の `conditional-ui` が 0 件: `grep -c conditional-ui Cargo.toml Cargo.lock`
+- workspace のルートと各 member の `Cargo.toml`、`Cargo.lock` の `conditional-ui` が 0 件: `grep -c conditional-ui Cargo.toml Cargo.lock crates/*/Cargo.toml`（`Cargo.lock` は feature 名を記録しないので、member 側の有効化は各 `Cargo.toml` で見る）
 - 今は `webauthn-rs` が workspace に無いので 0 件になる見込みで、それも事実として記録する。
 - 実装の経路ごとの走査は `PKEY-47`（`TASK-204` の成果物）が持つ。この走査を `PKEY-47` の合格に数えない。
 
@@ -101,7 +102,7 @@
 
 ## 9. 実行の前に固定する判定
 
-- 4 節の H1〜H5 の合格の条件、無効にする回（`HarnessScript`・`OriginMismatch`）、数える回数（各 10 回）をここに固定する。
+- 4 節の H1〜H5（H4・H5 の内訳を含む）の合格の条件、無効にする回（`HarnessScript`・`OriginMismatch`）、数える回数（各 10 回）をここに固定する。
 - 3/8 の実行の前に人が確かめる。実行後は書き換えず、変えたいことは「逸脱」として開示する。
 
 ## 10. 守ること
