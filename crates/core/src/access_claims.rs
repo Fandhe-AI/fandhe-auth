@@ -4,7 +4,8 @@
 //! `iss` は呼び出し側から受け、固定値を置かない（DPOL-48）。時刻は引数で受け、時計を読まない（DPOL-3）。
 //! 認証のクレーム `auth_time`・`acr`・`amr` と認証イベント ID を常に持つ（CLM-2。#447）。ID トークンへ渡す 3 つは同じ発行から取り出す。
 //! 型と（名前, 値）の列挙までで、値の持ち主は `acr`=TASK-341・`amr`=TASK-342・イベント ID の導出=TASK-337・名前の最終=TASK-346。
-//! 範囲外: 欠けた入力の拒否（#449）、禁止クレーム（#448）、`jti` の形（#450）、直列化と署名への接続、ID トークンの他のクレーム（OPRV-38）。
+//! 閉じた集合で、組み立てで禁止パターンに当たる名前を拒否する（CLM-3）。大文字小文字の無視と最後の `/` の後ろへの適用は安全側の追加。
+//! 範囲外: 欠けた入力の拒否（#449）、`jti` の形（#450）、直列化と署名への接続、ID トークンの他のクレーム（OPRV-38）。
 //! TODO(#449): 欠けを持つ下書きからこの型への変換と拒否を足す。
 //! TODO(#451): 直列化を足すときは、文字列のエスケープの規則と試験を同時に足す。`aud` を文字列か配列のどちらで出すかも決める。
 //! この型があっても CLM-1 を満たしたことにはならない（ACPT-7）。置き場と名前は仮称で、人の確認待ち（LIB-15）。
@@ -30,6 +31,45 @@ pub(crate) const AUTHN_CLAIM_NAMES: [&str; 3] = ["auth_time", "acr", "amr"];
 /// 認証イベント ID のクレーム名の `<iss>` に続く部分（CLM-17・D-2026-10-23-9）。名前は `iss` から組み立てる。
 // TODO(TASK-346): クレーム名の最終の文字列の当てはめ。TASK-337 が名前の定数を持つ。
 pub(crate) const AUTH_EVENT_ID_CLAIM_PATH: &str = "/claims/auth_event_id";
+
+/// 本人トークンに載せない名前のパターン（CLM-3）。
+pub(crate) enum ForbiddenClaimPattern {
+    Exact(&'static str),
+    Prefix(&'static str),
+}
+
+/// 禁止クレームのパターン。`CLM-3` の並びで、`act*`・`group*` にはまとめない。
+pub(crate) const FORBIDDEN_CLAIM_PATTERNS: [ForbiddenClaimPattern; 11] = [
+    ForbiddenClaimPattern::Exact("act"),
+    ForbiddenClaimPattern::Prefix("act_"),
+    ForbiddenClaimPattern::Prefix("account"),
+    ForbiddenClaimPattern::Prefix("org"),
+    ForbiddenClaimPattern::Prefix("member"),
+    ForbiddenClaimPattern::Prefix("consent"),
+    ForbiddenClaimPattern::Prefix("tenant"),
+    ForbiddenClaimPattern::Prefix("workspace"),
+    ForbiddenClaimPattern::Prefix("role"),
+    ForbiddenClaimPattern::Exact("group"),
+    ForbiddenClaimPattern::Exact("groups"),
+];
+
+fn matches_forbidden(name: &str) -> bool {
+    FORBIDDEN_CLAIM_PATTERNS.iter().any(|p| match p {
+        ForbiddenClaimPattern::Exact(e) => name.eq_ignore_ascii_case(e),
+        ForbiddenClaimPattern::Prefix(x) => name
+            .as_bytes()
+            .get(..x.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(x.as_bytes())),
+    })
+}
+
+/// 禁止パターンに当たる名前か（CLM-3）。大文字小文字を区別せず、名前の全体と最後の `/` より後ろの両方を見る（安全側の追加）。
+pub(crate) fn is_forbidden_claim_name(name: &str) -> bool {
+    matches_forbidden(name)
+        || name
+            .rsplit_once('/')
+            .is_some_and(|(_, tail)| matches_forbidden(tail))
+}
 
 /// 組み立てに失敗した。理由の細目を運ばない（AGCR-27）。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -163,6 +203,7 @@ impl fmt::Debug for AccessTokenClaims {
 impl AccessTokenClaims {
     /// 全てを検めて組み立てる。文字列が空、`aud` が空または空の要素を含むときは拒否する。
     /// 認証のクレームが空のとき、`iss` が `/` で終わるとき（名前に `//` を生じさせない。CLM-17）も拒否する。
+    /// 組み立てた 13 の名前のどれかが禁止パターンに当たるとき（`iss` 由来の名前を含む）も拒否する（CLM-3）。
     /// 長さ・文字種・形は検めない（別の TASK の担当）。
     pub(crate) fn new(parts: AccessTokenClaimParts<'_>) -> Result<Self, ClaimsBuildError> {
         let strings = [
@@ -186,7 +227,7 @@ impl AccessTokenClaims {
             acr: parts.acr,
             amr: parts.amr,
         })?;
-        Ok(Self {
+        let claims = Self {
             auth_event_id_claim_name: format!("{}{AUTH_EVENT_ID_CLAIM_PATH}", parts.iss),
             auth_event_id: parts.auth_event_id.to_owned(),
             authn,
@@ -199,7 +240,25 @@ impl AccessTokenClaims {
             sid: parts.sid.to_owned(),
             client_id: parts.client_id.to_owned(),
             scope: parts.scope.to_owned(),
-        })
+        };
+        if claims
+            .claim_names()
+            .into_iter()
+            .any(is_forbidden_claim_name)
+        {
+            return Err(ClaimsBuildError);
+        }
+        Ok(claims)
+    }
+
+    /// 載せる 13 の名前。`members()` の 9 つと `additional_members()` の 4 つを同じ順で並べる（CLM-2）。
+    pub(crate) fn claim_names(&self) -> [&str; 13] {
+        let m = self.members();
+        let a = self.additional_members();
+        [
+            m[0].0, m[1].0, m[2].0, m[3].0, m[4].0, m[5].0, m[6].0, m[7].0, m[8].0, a[0].0, a[1].0,
+            a[2].0, a[3].0,
+        ]
     }
 
     pub(crate) fn iss(&self) -> &str {
