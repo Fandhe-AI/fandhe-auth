@@ -6,41 +6,6 @@
 //!
 //! 状態: 名前・置き場は仮称・〔提案〕で、人の確認待ち（ACPT-7）。`IDLK-1` を満たしたことを意味しない。
 //! やらないこと: 連結の一意性の契約は 4/8（#5514）、メモリ実装は 5/8（#5515）、負の試験は 6/8（#5516）。
-//!
-//! 外から作れないことは次で確かめる。陽性対照を先に置く。
-//! ```
-//! // 陽性対照: 型を名指しでき、new と getter が使える
-//! use fandhe_auth_core::external_assertion::{
-//!     AssertionIssuer, ConnectionId, ExternalIdentityKey, ExternalSubject,
-//! };
-//! let key = ExternalIdentityKey::new(
-//!     ConnectionId::new("c").unwrap(),
-//!     AssertionIssuer::new("i").unwrap(),
-//!     ExternalSubject::new("s").unwrap(),
-//! );
-//! assert_eq!(key.connection_id().as_str(), "c");
-//! ```
-//! ```compile_fail
-//! // IDLK-1: 構造体リテラルで作れない（欄が非公開）
-//! use fandhe_auth_core::external_assertion::{
-//!     AssertionIssuer, ConnectionId, ExternalIdentityKey, ExternalSubject,
-//! };
-//! let _ = ExternalIdentityKey {
-//!     connection_id: ConnectionId::new("c").unwrap(),
-//!     issuer: AssertionIssuer::new("i").unwrap(),
-//!     subject: ExternalSubject::new("s").unwrap(),
-//! };
-//! ```
-//! ```compile_fail
-//! // IDLK-1: Default で作れない
-//! use fandhe_auth_core::external_assertion::ExternalIdentityKey;
-//! let _ = ExternalIdentityKey::default();
-//! ```
-//! ```compile_fail
-//! // IDLK-1: 文字列から作れない
-//! use fandhe_auth_core::external_assertion::ExternalIdentityKey;
-//! let _ = "x".parse::<ExternalIdentityKey>();
-//! ```
 
 use core::fmt;
 use core::hash::{Hash, Hasher};
@@ -50,6 +15,41 @@ use super::{AssertionIssuer, ConnectionId, ExternalAssertion, ExternalSubject};
 /// 外部 Identity の識別の組（仮称）。接続 ID・issuer・subject の完全一致で等しい（正規化しない）。
 ///
 /// 欄は非公開で、作った後に変えられない。ログインの経路では [`ExternalAssertion::identity_key`] を使う。
+///
+/// 外から作れないことは次で確かめる。陽性対照を先に置く。
+/// ```
+/// // 陽性対照: 型を名指しでき、new と getter が使える
+/// use fandhe_auth_core::external_assertion::{
+///     AssertionIssuer, ConnectionId, ExternalIdentityKey, ExternalSubject,
+/// };
+/// let key = ExternalIdentityKey::new(
+///     ConnectionId::new("c").unwrap(),
+///     AssertionIssuer::new("i").unwrap(),
+///     ExternalSubject::new("s").unwrap(),
+/// );
+/// assert_eq!(key.connection_id().as_str(), "c");
+/// ```
+/// ```compile_fail
+/// // IDLK-1: 構造体リテラルで作れない（欄が非公開）
+/// use fandhe_auth_core::external_assertion::{
+///     AssertionIssuer, ConnectionId, ExternalIdentityKey, ExternalSubject,
+/// };
+/// let _ = ExternalIdentityKey {
+///     connection_id: ConnectionId::new("c").unwrap(),
+///     issuer: AssertionIssuer::new("i").unwrap(),
+///     subject: ExternalSubject::new("s").unwrap(),
+/// };
+/// ```
+/// ```compile_fail
+/// // IDLK-1: Default で作れない
+/// use fandhe_auth_core::external_assertion::ExternalIdentityKey;
+/// let _ = ExternalIdentityKey::default();
+/// ```
+/// ```compile_fail
+/// // IDLK-1: 文字列から作れない
+/// use fandhe_auth_core::external_assertion::ExternalIdentityKey;
+/// let _ = "x".parse::<ExternalIdentityKey>();
+/// ```
 #[derive(Clone, PartialEq, Eq)]
 pub struct ExternalIdentityKey {
     connection_id: ConnectionId,
