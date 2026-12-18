@@ -1,0 +1,111 @@
+# handle なしログインの試験の手順（下書き）
+
+`TASK-33`（`PKEY-30`）の 1/8（#390）の手順の下書き。文書の名前・置き場・節立て・操作 ID（`H0`〜`H5`）は仮置きで、人が確定する。
+仕様は spec の ID で引く（本文は写さない）。この段は文書だけで、`crates/`・scripts・CI は変えない。手順の動作は未検証で、実行は 3/8 以降に回す。
+
+| 子 | issue | 内容 |
+| --- | --- | --- |
+| 1/8 | #390 | この文書（手順の下書き） |
+| 2/8 | #391 | 試験コード |
+| 3/8・4/8 | #392・#393 | Chrome・Firefox での実行 |
+| 5/8 | #394 | Safari・実機 |
+| 6/8 | #395 | `REQ-18` との関係 |
+| 7/8 | #396 | まとめ |
+| 8/8 | #397 | `PKEY-30` の更新案と利用者の判定 |
+
+2/8〜8/8 は別名のファイルを作らず、この文書に追記する。
+
+## 1. 目的と範囲
+
+- `PKEY-30`（handle なしのログイン。`conditional-ui` と resident key の登録）の持ち越しを、実装の前に確かめる手順（`D-2026-10-17-39` の (3)）。
+  関係する行は `PKEY-1`・`PKEY-45`〜`PKEY-47`、`D-2026-12-03-6`。
+- 結果の判定と、成立しないブラウザの扱いは人が行う。決まるまで `PKEY-30` は検討中のまま（`ACPT-7`）。この文書は判定も「確定」も書かない。
+
+## 2. 「PoC-3 と同じ形」の読み（Claude の読み。人が確認する）
+
+- (a) 判定を実行の前に固定する（9 節）。3/8 の実行の前に人が確かめ、実行後は書き換えず、変えたいことは「逸脱」に書く。
+- (b) 操作に ID を振り、ブラウザごと・操作ごとに N/N で数える。
+- (c) 診断は合否に数えない。
+- (d) 構造の走査（PoC-3 の S5 に当たるもの。6 節）を行う。
+- (e) 〔仮想〕と〔実機〕〔人の操作〕を分けて記録し、仮想の合格を実機・Safari に数えない（`ACPT-7`・`ACPT-8`）。
+- (f) 逸脱を開示する。
+
+## 3. 環境と値
+
+- `crates/e2e-harness`（`TASK-11`）を使う。試験用 origin は `TestOrigin`（`http://localhost:<port>`）、`rp.id` は `localhost`。RP ID は完全一致で検査する。
+- 値は PoC の値で、要件の値ではない。
+
+| ケース | 前提 | 登録 |
+| --- | --- | --- |
+| A（resident 可） | `ctap2`・`internal`・`hasResidentKey: true`・`hasUserVerification: true`・`isUserVerified: true` | `residentKey: 'required'`（`PKEY-45` の既定）・`userVerification: 'required'` |
+| B（resident でない既存の passkey。`PKEY-46` の前提） | A と同じ形か `hasResidentKey: false` | `residentKey: 'discouraged'` |
+
+- B の作り方は 2 案ある（`hasResidentKey: false`、または `true` のまま `discouraged` で登録）。どちらでも、実行ごとに `isResidentCredential` が false であることを記録で確かめる。採る案は未決で、人が確かめる。
+- ケースごとに別のブラウザのセッションで行う（Chrome は internal の authenticator を 1 環境に 1 台しか持てないことが PoC-3 で観測されている）。
+- Firefox に pref・flag を足さない（`DPOL-30`〜`32`）。足りなければ人に確かめる。
+- 今の `crates/e2e-harness` の登録は `residentKey: 'discouraged'`、認証は `allowCredentials` に ID を 1 つ入れ `mediation` を指定しない（ハンドル入力の経路）。A 用の登録と空の `allowCredentials` の認証は 2/8 が足す。
+
+## 4. 操作と合格の条件
+
+1 回 = 1 セッション。回数はブラウザごと・操作ごとに 10 回。
+
+- **H0（診断。数えない）**: `isSecureContext` と `PublicKeyCredential.isConditionalMediationAvailable()` の値を記録する。
+- **H1 resident key の登録（ケース A）**: `create()` が resolve する。credential がちょうど 1 件で、`isResidentCredential` が true、`rpId` が `localhost`。
+- **H2 handle なしのログイン（モーダル）**: `allowCredentials` を空にし、`mediation` は指定しない。
+  成功の条件は、`get()` が resolve し、`clientDataJSON` の `type`・`origin`・`challenge` が一致し、`userHandle` があって登録の `user.id` と一致すること。
+  比べるのはページ内で、返すのは真偽だけ。
+- **H3 handle なしのログイン（conditional）**: 試験用ページに `autocomplete="username webauthn"` の入力欄を置き、`mediation: 'conditional'`・`allowCredentials` 空で呼ぶ。成功の条件は H2 と同じ。
+  WebDriver の仮想 authenticator で conditional が選択の UI なしに解決するかは未確認。結果は「成功」「拒否（`WebAuthnErrorName`）」「時間切れ（`HarnessTimeout`。拒否に数えない）」「実行できない」に分ける。期限は既存のハーネスの値（ページ内の `AbortController` で 10 秒）。
+- **H4 resident でない passkey での handle なし（ケース B。否定の確かめ）**: H2 と H3 の形でそれぞれ試み、成功 0 件を合格とする。
+  成功しなかった理由（拒否の名前・時間切れ）は分けて記録する。`HarnessScript`・`OriginMismatch` が出た回は無効とし、数えない。
+  対照として、同じ credential をハンドル入力の形で呼んで成功することを先に確かめる（PoC-3 の O7c と同じ考え方）。
+- **H5 通常のログイン（ハンドル入力）の対照**: H2・H3 を行った同じセッションの後で、既存の `authenticate_once` と同じ形（`allowCredentials` に ID・`mediation` は指定しない）で、ケース A の credential で認証して成功する。
+  ケース B の credential でも同じく成功する（`PKEY-1`・`PKEY-46`）。handle なしの経路を足しても、ハンドル入力の経路が `conditional-ui` なしで完結することを数える。
+
+## 5. 記録
+
+- `docs/harness/e2e.md` の「実行の記録の形式」を使う。`Evidence::Virtual`、`counts_as_real_device` と `counts_as_safari` は false。
+- 操作の種類（`PasskeyOperation`）を増やすかは 2/8 が決める（未定）。
+- ブラウザごと・H ごとの N/10 の表（診断の欄は分ける）を 3/8・4/8 が埋める。
+
+| ブラウザ | H1 | H2 | H3 | H4（成功 0 件） | H5 | H0（診断） |
+| --- | --- | --- | --- | --- | --- | --- |
+| Chrome | /10 | /10 | /10 | /10 | /10 | 記録のみ |
+| Firefox | /10 | /10 | /10 | /10 | /10 | 記録のみ |
+
+- URL・ポート・セッション ID・authenticator ID・credential ID・`userHandle`・署名は出さない（`SECR-11`・`SECR-23`）。
+
+## 6. 構造の走査（PoC-3 の S5 に当たるもの）
+
+ハンドル入力の経路が `conditional-ui` なしで完結することの静的な側。
+
+- `crates/e2e-harness/src/authentication.rs` の `mediation` の指定が 0 件: `grep -c mediation crates/e2e-harness/src/authentication.rs`
+- workspace の `Cargo.toml`・`Cargo.lock` の `conditional-ui` が 0 件: `grep -c conditional-ui Cargo.toml Cargo.lock`
+- 今は `webauthn-rs` が workspace に無いので 0 件になる見込みで、それも事実として記録する。
+- 実装の経路ごとの走査は `PKEY-47`（`TASK-204` の成果物）が持つ。この走査を `PKEY-47` の合格に数えない。
+
+## 7. 仮想と実機の境目
+
+- Safari と実機の authenticator はこのハーネスでは扱わない。5/8 で `TASK-76`・`TASK-78` の手順に足す（spec 側の手順。spec を直す手順は利用者の指示を待つ）。
+- 仮想の合格を実機・Safari の合格に数えない。
+
+## 8. この手順で確かめられないこと・未決（人が決める。Claude は決めない）
+
+- サーバー側の検証（`conditional-ui`・`resident-key-support`・discoverable な認証の開始・`userHandle` の照合〔`PKEY-47`〕）は確かめられない。
+  RelyingParty の実体（`TASK-716`）が未実装で、`webauthn-rs` を workspace に足すのは本体の新しい依存になり伺いが要る。PoC-3 の「縦断」の部分は満たさない。扱いは人が決める。
+- H3 が WebDriver で解決するか。
+- `PKEY-30` の判定に H2 と H3 のどちらを当てるか。
+- ケース B の作り方。
+- `REQ-18` との関係（6/8 で記録する）。
+- ファイル名・置き場・操作 ID の名前。
+
+## 9. 実行の前に固定する判定
+
+- 4 節の H1〜H5 の合格の条件、無効にする回（`HarnessScript`・`OriginMismatch`）、数える回数（各 10 回）をここに固定する。
+- 3/8 の実行の前に人が確かめる。実行後は書き換えず、変えたいことは「逸脱」として開示する。
+
+## 10. 守ること
+
+- 期待と違う結果が出ても、期待を緩めず、別の案に黙って差し替えない。記録して人に確かめる（`AUDB-6` の趣旨）。
+- 検証を外す方向に作らない（RP ID の完全一致・`userVerification: required` を保つ）。
+- 記録は事実で、判定でも「確定」でもない（`ACPT-7`）。
