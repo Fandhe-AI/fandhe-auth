@@ -16,6 +16,8 @@ mod issue;
 mod issue_tests;
 mod login;
 #[cfg(test)]
+mod login_count_tests;
+#[cfg(test)]
 mod login_tests;
 mod payload;
 #[cfg(test)]
