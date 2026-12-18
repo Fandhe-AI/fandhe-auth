@@ -296,3 +296,37 @@ pub(crate) fn header_fields(token: &str) -> Option<HeaderFields> {
         typ: typ.to_owned(),
     })
 }
+
+/// 1 つの（種類, 方式）の組あたりの件数。
+pub(crate) const PER_CELL: usize = 1000;
+
+pub(crate) fn registered(kid_s: &str, alg: SigningAlg) -> NewSigningKey {
+    NewSigningKey::new(kid(kid_s), alg)
+}
+
+/// 本番の選択の経路（登録の方式 → 鍵）で 3 種 × 2 方式 × 1,000 件を発行する。
+pub(crate) fn issue_all(es: &RingEs256, rs: &SyntheticRs256) -> (Vec<SecretString>, TestJwks) {
+    let rs_key = accept_rs256_key(rs).expect("3072 bit");
+    let (es_reg, rs_reg) = (
+        registered("es-test-key.1", SigningAlg::Es256),
+        registered("rs-test-key.1", SigningAlg::Rs256),
+    );
+    let keys = IssueKeys::new(
+        IssueKey::es256(&es_reg, es).expect("es"),
+        IssueKey::rs256(&rs_reg, &rs_key).expect("rs"),
+    )
+    .expect("keys");
+    let jwks = test_jwks(es, es_reg.kid(), rs_reg.kid());
+    let mut out = Vec::with_capacity(6 * PER_CELL);
+    for alg in SigningAlg::ALL {
+        for kind in TokenKind::ALL {
+            for n in 0..PER_CELL {
+                let payload = format!("{{\"n\":{n}}}");
+                out.push(
+                    issue_for_client(kind, Some(alg), &keys, payload.as_bytes()).expect("issue"),
+                );
+            }
+        }
+    }
+    (out, jwks)
+}

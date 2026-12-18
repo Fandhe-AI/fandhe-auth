@@ -8,8 +8,6 @@ use super::test_support::*;
 use super::*;
 use crate::rs256_sign::accept_rs256_key;
 
-const PER_CELL: usize = 1000;
-
 /// 件数と公開の kid・alg・typ だけを持つ。
 #[derive(Default, Debug)]
 struct Tally {
@@ -61,37 +59,6 @@ fn jwks_faults(jwks: &TestJwks) -> usize {
         .filter(|k| !matches!((k.kty, k.alg), ("EC", "ES256") | ("RSA", "RS256")))
         .count();
     dup + bad
-}
-
-fn registered(kid_s: &str, alg: SigningAlg) -> NewSigningKey {
-    NewSigningKey::new(kid(kid_s), alg)
-}
-
-/// 本番の選択の経路（登録の方式 → 鍵）で 3 種 × 2 方式 × 1,000 件を発行する。
-fn issue_all(es: &RingEs256, rs: &SyntheticRs256) -> (Vec<SecretString>, TestJwks) {
-    let rs_key = accept_rs256_key(rs).expect("3072 bit");
-    let (es_reg, rs_reg) = (
-        registered("es-test-key.1", SigningAlg::Es256),
-        registered("rs-test-key.1", SigningAlg::Rs256),
-    );
-    let keys = IssueKeys::new(
-        IssueKey::es256(&es_reg, es).expect("es"),
-        IssueKey::rs256(&rs_reg, &rs_key).expect("rs"),
-    )
-    .expect("keys");
-    let jwks = test_jwks(es, es_reg.kid(), rs_reg.kid());
-    let mut out = Vec::with_capacity(6 * PER_CELL);
-    for alg in SigningAlg::ALL {
-        for kind in TokenKind::ALL {
-            for n in 0..PER_CELL {
-                let payload = format!("{{\"n\":{n}}}");
-                out.push(
-                    issue_for_client(kind, Some(alg), &keys, payload.as_bytes()).expect("issue"),
-                );
-            }
-        }
-    }
-    (out, jwks)
 }
 
 fn run(tokens: &[SecretString], jwks: &TestJwks) -> Tally {
