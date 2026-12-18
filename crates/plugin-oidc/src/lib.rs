@@ -43,5 +43,5 @@ mod signature;
 // TODO(TASK-739): discovery・JWKS の取得・code_challenge の計算と Google の設定を実装する（PLG-26・PLG-27）。
 // TODO(TASK-730): 認可コードフローの PKCE と nonce を実装する。
 // TODO(TASK-731): 1/10 で入力（id_token）と鍵の取得の口（jwks）、2/10 で署名の検証（signature）を置いた。残りの受け先は
-// #5467 alg、#5468 iss、#5469 aud、#5470 azp、#5471・#5472 exp・iat、#5473 負の試験（PLG-8〜PLG-10）。
+// #5467 alg と typ の検査（SIGN-6。この段の header_kid は crit だけを拒否し typ を読まない）、#5468 iss、#5469 aud、#5470 azp、#5471・#5472 exp・iat、#5473 負の試験（PLG-8〜PLG-10）。
 // TODO(TASK-714): 本体からこの crate への依存が 0 件であることの検査を置く（LIB-2）。

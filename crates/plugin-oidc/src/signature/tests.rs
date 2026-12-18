@@ -188,14 +188,15 @@ fn plg_8_malformed_tokens_and_kid_cases_never_reach_the_port() {
         p.sign("{\"kid\":\"k1\",\"kid\":\"k1\"}", PAYLOAD),
         p.sign("[]", PAYLOAD),
     ];
-    for token in &cases {
+    for (i, token) in cases.iter().enumerate() {
         // 常に受け入れる口でも拒否される（入口の検査で落ちる）。かつ、口は呼ばれない。
+        // SECR-23: 失敗メッセージにトークンを出さない（ケース番号だけ）。
         assert_eq!(
             run(token, &good, &AcceptAll).unwrap_err(),
             PluginError::Signature,
-            "{token}"
+            "case {i}"
         );
-        assert!(run(token, &good, &MustNotBeCalled).is_err(), "{token}");
+        assert!(run(token, &good, &MustNotBeCalled).is_err(), "case {i}");
     }
     // 対照: 正しい形のトークンは、口が受け入れれば通る。
     assert!(run(&t, &good, &AcceptAll).is_ok());
@@ -238,7 +239,7 @@ fn plg_8_connection_mismatch_is_rejected_without_calling_the_port() {
     let t = IdToken::new(SecretString::new(p.sign(HEADER, PAYLOAD))).unwrap();
     let jwks = ConnectionJwks::for_test(conn("conn-b"), &jwks_of(&[p.jwk("k1", "")]));
     let id = conn("conn-a");
-    let r = verify_id_token_signature(&SignatureInput::new(&id, &t), &jwks, &RingEs256);
+    let r = verify_id_token_signature(&SignatureInput::new(&id, &t), &jwks, &MustNotBeCalled);
     assert_eq!(r.unwrap_err(), PluginError::Signature);
 }
 
