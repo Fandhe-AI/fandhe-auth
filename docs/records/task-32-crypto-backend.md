@@ -45,15 +45,15 @@ tag に `Cargo.lock` が無い（`D-2026-10-28-2`。下の 4 章で取り直し�
 
 | 確かめた場所 | ref | パスと行 | `ring` の版または要求 | `aws-lc-rs` | 備考 |
 |---|---|---|---|---|---|
-| `Cargo.lock` | main `036a827…` | `Cargo.lock` の行 1887-1888 | 解決された版 `0.17.14`（`ring` の項は 1 件） | 項なし（`aws-lc-sys` も項なし） | `ring` を依存に持つ項: `fandhe-backend-plugin-hub-wiring`・`fandhe-backend-plugin-jwt`・`rcgen`・`rtc-crypto`・`rustls`・`rustls-webpki`・`x509-parser`。`rustls` は `0.23.48`、`rustls-webpki` は `0.103.17` |
-| `Cargo.lock` | `v0.6.0`・`v0.6.1` | 同上 | ファイルなし（HTTP 404） | - | 3 章のとおり |
-| workspace の `Cargo.toml` | `v0.6.1` | 行 94（`[workspace.dependencies]`） | 要求 `0.17` | `aws-lc` の語の出現なし | main `036a827…` でも行 94 で同じ要求 |
-| `crates/plugin-jwt/Cargo.toml` | `v0.6.1`・main | 行 28 | `ring = { workspace = true }`（継承。feature の指定なし） | 出現なし | 両 ref で同じ |
-| `crates/plugin-hub-wiring/Cargo.toml` | `v0.6.1`・main | 行 73 | `ring = { workspace = true }`（継承。feature の指定なし） | 出現なし | 両 ref で同じ |
-| 配布物 `fandhe-backend-plugin-jwt` 0.6.1 の `Cargo.toml` | crates.io | `[dependencies.ring]`（行 117-118） | 要求 `0.17`（`default-features`・`features` の指定なし） | 依存に無い（`aws-lc` の出現 0 件） | `[target.*]` の依存は 0 件。dev 依存は `fandhe-backend-routes`・`tokio` |
-| 配布物の同梱 `Cargo.lock` | crates.io の同 `.crate` | `Cargo.lock` の行 149-150 | 解決された版 `0.17.14` | `aws-lc` の出現 0 件 | 同梱の `Cargo.lock` は 374 行 |
+| `Cargo.lock` | main `036a827…` | `Cargo.lock` の行 1887-1888（`name = "ring"` の項） | 相手の repo・commit・位置で参照する（版は写さない） | 相手の repo・commit の同ファイルを参照する | `ring` を依存に持つ項と周辺の版は、同 commit の `Cargo.lock` で `grep -n` して読む |
+| `Cargo.lock` | `v0.6.0`・`v0.6.1` | `Cargo.lock` | ファイルなし（HTTP 404） | - | 3 章のとおり |
+| workspace の `Cargo.toml` | `v0.6.1`・main `036a827…` | `Cargo.toml` の行 94（`[workspace.dependencies]`） | 相手の repo・ref・位置で参照する（要求は写さない） | 同ファイルの `aws-lc` の語を `grep -n` で確かめる | 両 ref の同じ行を読み比べる |
+| `crates/plugin-jwt/Cargo.toml` | `v0.6.1`・main | 行 28 | 相手の repo・ref・位置で参照する（宣言は写さない） | 同ファイルの `aws-lc` の語を確かめる | 両 ref の同じ行を読み比べる |
+| `crates/plugin-hub-wiring/Cargo.toml` | `v0.6.1`・main | 行 73 | 相手の repo・ref・位置で参照する（宣言は写さない） | 同ファイルの `aws-lc` の語を確かめる | 両 ref の同じ行を読み比べる |
+| 配布物 `fandhe-backend-plugin-jwt` 0.6.1 の `Cargo.toml` | crates.io の同 `.crate`（sha256 は 3 章） | `[dependencies.ring]`（行 117-118） | 相手の配布物の同位置で参照する（要求は写さない） | 同ファイルの `aws-lc` の語を `grep` で確かめる | `[target.*]` の依存・dev 依存も同ファイルで読む |
+| 配布物の同梱 `Cargo.lock` | crates.io の同 `.crate` | `Cargo.lock` の行 149-150 | 相手の配布物の同位置で参照する（版は写さない） | 同ファイルの `aws-lc` の語を `grep` で確かめる | 同梱の `Cargo.lock` の全体は同 `.crate` で読む |
 
-`fandhe-backend` の値は、上の ref で観測した事実で、`fandhe-auth` の要求ではない（`D-2026-10-15-21`）。判定の欄: （空。人が記入する）
+`fandhe-backend` の値・宣言は写さず、相手の repo・commit・位置で引く（`D-2026-10-15-21`）。判定の欄: （空。人が記入する）
 
 ## 5. 参考（後段への引き継ぎ）
 
