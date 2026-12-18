@@ -64,18 +64,18 @@ fn accessors_and_members_return_the_input() {
 }
 
 #[test]
-fn clm_1_empty_sub_or_jti_is_rejected() {
+fn clm_1_empty_sub_is_rejected() {
     let mut p = parts(&["rs-one"]);
     p.sub = "";
     assert_eq!(AccessTokenClaims::new(p), Err(ClaimsBuildError));
-    let mut p = parts(&["rs-one"]);
-    p.jti = "";
-    assert_eq!(AccessTokenClaims::new(p), Err(ClaimsBuildError));
 }
 
-// 安全側の追加: CLM-1 が明示するのは sub のみで、他の空も拒否する。
+// 安全側の追加: CLM-1 が明示するのは sub のみで、jti を含む他の空も拒否する。
 #[test]
 fn other_empty_values_are_rejected() {
+    let mut p = parts(&["rs-one"]);
+    p.jti = "";
+    assert!(AccessTokenClaims::new(p).is_err());
     let mut p = parts(&["rs-one"]);
     p.iss = "";
     assert!(AccessTokenClaims::new(p).is_err());
@@ -100,7 +100,8 @@ fn debug_does_not_reveal_values() {
     let c = AccessTokenClaims::new(p).unwrap();
     let cd = format!("{c:?}");
     let ed = format!("{:?}", ClaimsBuildError);
-    for out in [&pd, &cd, &ed] {
+    let md = format!("{:?}", c.members());
+    for out in [&pd, &cd, &ed, &md] {
         for v in [
             "issuer.example",
             "subject-value-q1",

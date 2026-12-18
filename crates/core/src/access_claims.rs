@@ -1,6 +1,6 @@
 //! 本人トークン（アクセストークン）の 9 クレームを組み立てる型（CLM-1・SIGN-11）。
 //!
-//! 9 つ全てを必須で持ち、`sub`・`jti` を含む文字列が空の値と、空の `aud` を受け付けない（CLM-1。空の拒否のうち `sub`・`jti` 以外は安全側の追加）。
+//! 9 つ全てを必須で持ち、空の `sub` を受け付けない（CLM-1）。`sub` 以外の空の文字列（`jti` を含む）と空の `aud` の拒否は安全側の追加。
 //! `iss` は呼び出し側から受け、固定値を置かない（DPOL-48）。時刻は引数で受け、時計を読まない（DPOL-3）。
 //! 範囲外: 欠けた入力の拒否（#449）、`auth_time` 等の追加（#447）、禁止クレーム（#448）、`jti` の形（#450）、直列化と署名への接続。
 //! TODO(#449): 欠けを持つ下書きからこの型への変換と拒否を足す。
@@ -51,12 +51,18 @@ impl fmt::Debug for AccessTokenClaimParts<'_> {
     }
 }
 
-/// クレームの値の借用。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// クレームの値の借用。値は `Debug` に出さない（SECR-11・SECR-23。`members()` 経由でも出ない）。
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ClaimValue<'a> {
     Str(&'a str),
     Int(u64),
     StrList(&'a [String]),
+}
+
+impl fmt::Debug for ClaimValue<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ClaimValue(..)")
+    }
 }
 
 /// 9 クレームが全て揃った本人トークンの内容。値は `Debug` に出さない（SECR-23）。
