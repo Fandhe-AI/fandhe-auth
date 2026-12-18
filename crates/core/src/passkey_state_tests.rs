@@ -1,7 +1,7 @@
 //! state の種類と本人を持つ型の試験（TASK-190 1/8。`PKEY-9`・`PKEY-14`・`HOST-2`・SECR-23）。
 
 use crate::db_contract::PrincipalId;
-use crate::passkey_state::{ChallengeKind, StateBinding, StateId};
+use crate::passkey_state::{ChallengeKind, StateBinding, StateId, store_id_from_text};
 use crate::ports::fixed::FixedRng;
 use crate::ports::{Rng, RngError};
 
@@ -138,4 +138,27 @@ fn secr23_debug_hides_values() {
     assert!(!dbg.contains(&t[..8]));
     let b = format!("{:?}", StateBinding::Reauth(pid()));
     assert!(!b.contains("09") && !b.contains('7'));
+}
+
+#[test]
+fn pkey9_to_store_id_is_16_bytes_and_stable() {
+    for seed in 0..16 {
+        let a = id(seed);
+        let s = store_id_from_text(a.expose()).unwrap();
+        assert_eq!(s.as_bytes(), &decode_bytes(a.expose()));
+        let again = store_id_from_text(StateId::parse(a.expose()).unwrap().expose()).unwrap();
+        assert_eq!(s, again);
+    }
+    assert_ne!(
+        store_id_from_text(id(1).expose()).unwrap(),
+        store_id_from_text(id(2).expose()).unwrap()
+    );
+}
+
+#[test]
+fn secr23_store_id_debug_hides_value() {
+    assert_eq!(
+        format!("{:?}", store_id_from_text(id(7).expose()).unwrap()),
+        "WebauthnStateId(..)"
+    );
 }

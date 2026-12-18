@@ -2,9 +2,17 @@
 //!
 //! 名前・置き場はすべて仮称で人の確認待ち（ACPT-7）。crate 内にとどめる。
 //! passkey の一部は任意の別 crate へ移る予定（`D-2026-12-03-20`）。`LIB-15` の判定の記録までは今の置き場で扱う。
-//! 種類・本人の照合と拒否、外へ返すコード、保存（store 用の ID への変換を含む。生のバイトへの変換は保存境界の直前に限る）・消費・期限は後の段（TASK-190 の 2/8 以降）で扱い、ここには置かない。
+//! 保存（store 用の ID への変換を含む。生のバイトへの変換は保存境界の直前に限る）は 2/8 で `issue`・`payload` に置く（TASK-190 2/8）。
+//! 種類・本人の照合と拒否、外へ返すコード、消費・期限は後の段（3/8 以降）で扱い、ここには置かない。
 
-use crate::db_contract::PrincipalId;
+mod issue;
+#[cfg(test)]
+mod issue_tests;
+mod payload;
+#[cfg(test)]
+mod payload_tests;
+
+use crate::db_contract::{PrincipalId, WebauthnStateId};
 use crate::ports::{Rng, RngError};
 use fandhe_auth_secret::SecretString;
 
@@ -78,6 +86,13 @@ fn decode(text: &str) -> Option<[u8; 16]> {
         return None;
     }
     Some(out)
+}
+
+/// 保存の鍵（UUID の 16 バイトの生の値。仮の選択で人の確認待ち）。保存境界の直前だけで呼ぶ（SECR-16）。
+///
+/// 引数は [`StateId::expose`] の結果で、`StateId` から取り出す経路は `expose` だけに保つ。正規形でなければ `None`。
+pub(crate) fn store_id_from_text(text: &str) -> Option<WebauthnStateId> {
+    WebauthnStateId::new(decode(text)?.to_vec())
 }
 
 impl StateId {
