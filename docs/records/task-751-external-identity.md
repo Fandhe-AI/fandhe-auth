@@ -2,6 +2,7 @@
 
 `TASK-751`（親 Issue #5510）の記録の置き場。対象のビヘイビアは `IDLK-1`〜`IDLK-4`。
 1/8（Issue #5511）は `IDLK-3` の案と影響の整理を書いた。2/8 以降は見出しだけ置く。
+2026-12-18 追記: 3/8〜8/8 の節を埋めた。2/8 の節は人の記録のため触れない（上の文は書いた時点のもの）。
 
 この文書は判断の材料の記述であり、判定・値の決定・「確定」への変更は人が行う（`ACPT-7`）。
 `IDLK-1`〜`IDLK-4` のステータスは検討中のまま変えない。spec の本文は転記せず、ID と位置で引く。
@@ -80,6 +81,8 @@
 
 未着手。
 
+2026-12-18 追記: Issue は 2026-12-18 に閉じた。閉じたときのコメントは `D-2026-12-18-5` を引く。この節の記入の仕方は人が決める（1/8 の 4.）。
+
 ## 3/8（#5513）
 
 外部 Identity の識別の組の型を実装した。判定は人が行う（ACPT-7）。
@@ -136,4 +139,78 @@
 
 ## 8/8（#5518）
 
-未着手。
+記述だけの段。判定・値の決定・「確定」への変更は人が行う（`ACPT-7`）。`IDLK-1`〜`IDLK-4`・`AUDB-74` は検討中のまま変えない。本番コード・公開 API・依存は変えない。spec の本文は転記せず ID で引く。
+
+### 1. 段ごとの対応
+
+| 段 | Issue | PR | 置き場 | 主な試験 |
+| --- | --- | --- | --- | --- |
+| 1/8 | #5511 | #7007 | この記録の 1/8 | なし（記述のみ） |
+| 2/8 | #5512 | なし | 記録は人 | なし |
+| 3/8 | #5513 | #7009 | `crates/core/src/external_assertion/identity_key.rs` | 型の単体試験・doc（本段で個別には再確認していない） |
+| 4/8 | #5514 | #7010 | `crates/core/src/db_contract/identity_link.rs` | `crates/core/tests/db_contract_identity_link.rs` |
+| 5/8 | #5515 | #7011 | `crates/db-tests/tests/identity_link_memory/{store,main}.rs` | 逐次・同時・ロックの毒・`Debug` |
+| 6/8 | #5516 | #7012 | `.../identity_link_memory/email_negative.rs` | `crates/core/tests/identity_link_no_email_scan.rs` |
+| 7/8 | #5517 | #7013 | `crates/db-tests/src/contract/identity_link.rs` | `.../identity_link_memory/contract.rs`・`tests/mutation/identity_link_m74.rs` |
+
+### 2. 使い方
+
+名前は全て仮称〔提案〕で、人が確かめる。新しいコード片は書かず、compile される rustdoc の例（`IdentityLinkStore` と `ExternalIdentityLink` の doc）を読む。
+
+- 使う型: `fandhe_auth_core::external_assertion::ExternalIdentityKey`、`fandhe_auth_core::db_contract::{ExternalIdentityLink, IdentityLinkOutcome, IdentityLinkStore}`、`Rejection::AlreadyLinked`。いずれも公開（`lib.rs`・`db_contract.rs`・`external_assertion.rs` で確認）。
+- 識別の組は接続 ID・issuer・subject の 3 要素の完全一致で、正規化しない。メール・表示名を持たない（`IDLK-1`・`IDLK-4`）。`ExternalAssertion::identity_key` で導く。`Debug` は値を伏せる（`IDLK-18`・`SECR-23`）。
+- 保存の実装を足すときに守ること（`IdentityLinkStore` の doc が正）:
+  - 同じ鍵は高々 1 人に連結する。別の本人の鍵は `AlreadyLinked` で、付け替えない。
+  - 同じ本人の同じ鍵は `Unchanged`（行も記録も増やさない。`IDLK-6`）。
+  - 同じ本人が同じ接続 ID で別の鍵を持つ連結は `AlreadyLinked`（`IDLK-3`・`D-2026-12-18-5`）。別の接続なら複数持てる。
+  - 一意性は DB の条件による原子的な 1 操作で守り、読んでから書く形に割らない（`AUDB-2`・`AUDB-3`・`AUDB-15`）。
+  - 変更と記録（`ChangeKind::Link`）は同じ単位（`HOST-11`・`HOST-12`）。成否不明は `StoreError::Unknown` で、成功と読まない（`AUDB-28`）。
+  - 誤りの中身を外に出さない（`AUDB-5`・`LIB-3`・`THRT-25`）。一覧で本人が未知でも区別しない。
+- 契約テストの流し方: `fandhe_auth_db_tests::contract::identity_link::cases()`（7 件）を `runner::run_cases` で自分の実装に流す。例は `crates/db-tests/tests/identity_link_memory/contract.rs`。0 件の表を合格にしない（`AUDB-6`）。`grant_suite` には結線していない。db-tests は `publish.workspace = true` だが、提供形は `TASK-718` で決まる。
+- メモリ実装 `MemoryIdentityLinkStore` は試験専用で `tests/` の中にある。実 DB の実装はこの repo に無く、組込み先の担当。メモリ実装の合格はプロセスをまたぐ原子性の証拠にならない（`AUDB-15`・`LIB-6`）。`join_all` の同時は実質逐次で、実スレッドの同時は 5/8 の試験が持つ。
+- 変えるとき: 拒否・結果の区分を足すなら、網羅の `match`・ケース表・変異を同じ PR で合わせる。期待を緩めない（`AUDB-6`）。公開 API の変更は、破壊的変更の印の要否を `.claude/rules/conventional-commits.md` で確かめる。
+
+### 3. 結果（2026-12-18 に新規に実行）
+
+基準: base は `02a14272`、`docs/spec` の pin は `fbc28b7`（この環境では submodule を取得しておらず spec の原文は再確認していない。各段の記録の版に従う）。cargo 1.100.0・rustc 1.100.0。出力の全文は載せない。
+
+| コマンド | 終了コード | 要点 |
+| --- | --- | --- |
+| `cargo test -p fandhe-auth-core --locked --test db_contract_identity_link` | 0 | 2 passed、0 failed |
+| `cargo test -p fandhe-auth-core --locked --test identity_link_no_email_scan` | 0 | 3 passed、0 failed |
+| `cargo test -p fandhe-auth-core --locked --doc identity_link` | 0 | 3 passed と 2 passed（2 つの doc 試験の実行）、0 failed |
+| `cargo test -p fandhe-auth-db-tests --locked --test identity_link_memory` | 0 | 20 passed、0 failed |
+| `cargo test -p fandhe-auth-db-tests --locked --test mutation identity_link` | 0 | 8 passed、0 failed（0 件ではない） |
+| `make build` | 0 | 警告・誤り 0 |
+| `make test` | 0 | 278 件の結果行で合計 3267 passed、0 failed、177 ignored |
+| `make lint` | 0 | 警告・誤り 0 |
+| `make check` | 0 | editorconfig・shellcheck・各走査とも違反 0（検査不能なし） |
+
+全て〔モック〕・メモリ実装・走査の結果で、`IDLK-1`〜`IDLK-4`・`AUDB-74` を満たしたことを意味しない（`ACPT-7`・`CG-2`）。
+
+### 4. 受け入れ条件との対応
+
+- 使い方の文書がある: 上の「使い方」。
+- `cargo test` が通る: `make test` の行（`cargo test --workspace --locked`）。
+- 結果の出力を記録している: 上の「結果」の表。
+
+### 5. 限界・残り
+
+- 未充足の受け先: `AUDB-74` の操作 (3)(4)(6) と記録の件数（`TASK-794`・`TASK-752`）。`IDLK-5`・`IDLK-12`・`IDLK-13` の経路（`TASK-724`・`TASK-752`・`TASK-756`）。提供形（`TASK-718`）とメモリ実装の置き場（`TASK-716`）。実物の IdP での確認は未実行。人のセキュリティレビュー（`TASK-83`）。
+- 走査・〔モック〕の合格を充足と数えない。
+- 人が決めること: 仮称の名前、「同じ接続」を接続 ID だけで見る読み、無効化された接続の数え方（`IDLK-10`）、spec の pin を上げる時期（pin の `fbc28b7` には `D-2026-12-18-5` が無い）。
+- この Issue が閉じても上の残りは解消しない。追跡は親 #5510。
+
+### 6. 判定
+
+- 使い方の文書の扱い: 未記入。
+- 結果の扱い: 未記入。
+- 親 #5510 の成果物が spec とそろっているか: 未記入。
+
+記入は人が行う。
+
+### 7. 参照
+
+- `05-tasks.md`: `TASK-751`
+- `04-behavior/identity-link.md`: `IDLK-1`〜`IDLK-4`
+- `01-brainstorm.md`: `D-2026-12-18-5`
