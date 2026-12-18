@@ -263,15 +263,12 @@ async fn trial(
         Route::Exchange => {
             let (ev, rf, ac) =
                 exchange_session_counts(pool, &sha256(&derive(seed.expose(), "code"))).await;
-            assert!(
-                ev <= 1 && rf <= 1 && ac <= 1,
-                "{ctx}: double issue (exchange)"
-            );
+            assert_eq!((ev, rf, ac), (1, 1, 1), "{ctx}: issue count (exchange)");
         }
         Route::Rotate => {
             let (ev, rows) =
                 rotate_lineage_counts(pool, &sha256(&derive(seed.expose(), "cur"))).await;
-            assert!(ev <= 1 && rows <= 1, "{ctx}: double issue (rotate)");
+            assert_eq!((ev, rows), (1, 1), "{ctx}: issue count (rotate)");
         }
     }
     committed
