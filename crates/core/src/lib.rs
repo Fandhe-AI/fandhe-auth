@@ -24,7 +24,7 @@
 
 //! DPoP proof の検証部（D1〜D9・D11〜D14）の枠は `dpop` に置く（置き場と module 名は提案で、人の確認待ち）。
 //! 決まるまで crate の外に出さない（TODO(TASK-777)）。
-//! passkey の state の種類と本人を持つ型は `passkey_state` に置く（仮称・crate 内・人の確認待ち。TASK-190 1/8）。
+//! passkey の state の種類と本人を持つ型は `passkey_state` に置く（仮称・crate 内・人の確認待ち。TASK-190 1/8・2/8 で state の保存と `state_id` だけを返す処理を追加）。
 //! 監査の種類の列挙と `AuditStore` の上の書き手は `audit_writer` に置く（仮称・crate 内・人の確認待ち。TASK-477 2/8）。
 //! 状態の観測の型と `observe` の trait（`RVPG-62`・`AVLB-39`）は `status_observer` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-786）。
 //! 本人トークンの 9 クレームの型は `access_claims` に置く（仮称・crate 内・人の確認待ち。TASK-327 1/8）。
@@ -109,7 +109,7 @@ pub mod outbound_http;
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until callers land in later TASK-190 steps; placement and publicity are decided by a human"
+        reason = "crate-private until callers land in later TASK-190 steps and TASK-191 onward; placement and publicity are decided by a human"
     )
 )]
 mod passkey_state;

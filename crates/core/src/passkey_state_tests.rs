@@ -139,3 +139,23 @@ fn secr23_debug_hides_values() {
     let b = format!("{:?}", StateBinding::Reauth(pid()));
     assert!(!b.contains("09") && !b.contains('7'));
 }
+
+#[test]
+fn pkey9_to_store_id_is_16_bytes_and_stable() {
+    for seed in 0..16 {
+        let a = id(seed);
+        let s = a.to_store_id().unwrap();
+        assert_eq!(s.as_bytes(), &decode_bytes(a.expose()));
+        let again = StateId::parse(a.expose()).unwrap().to_store_id().unwrap();
+        assert_eq!(s, again);
+    }
+    assert_ne!(id(1).to_store_id().unwrap(), id(2).to_store_id().unwrap());
+}
+
+#[test]
+fn secr23_store_id_debug_hides_value() {
+    assert_eq!(
+        format!("{:?}", id(7).to_store_id().unwrap()),
+        "WebauthnStateId(..)"
+    );
+}
