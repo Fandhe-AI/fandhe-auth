@@ -23,15 +23,6 @@ subtle = { version = "2.6.1", default-features = false }
 # 試験専用: RFC 9449 の既知解（AGCR-24）を本物の SHA-256・ES256 で流す。本番の暗号 crate の採否の決定ではない（人が選ぶ。
 # DPOL-10・DPOL-11・K7）。本番の依存の木に入れない。default-features = false は D-2026-11-20-14 の (4)(b)。
 ring = { version = "0.17.14", default-features = false }
-# 試験専用: RSA 鍵の実行時生成と独立の検証（SIGN-2・SIGN-3）。ring は RSA 鍵を生成できないため足す。本番の crate・版の選びではない
-# （本番は D-2026-12-17-5 の (3)(c)(i) で別に決まり、置き場は未決）。本番の依存の木に入れない。
-# 承認の所在: 2026-12-14 の常設の承認（D-2026-12-14-1 の (3)(c)）。workspace に既にある版（1.19.0）で、dev-dependencies だけ。
-# feature: aws-lc-sys は crates/trial-deps の dev 依存が既に同じ指定で有効にしており、workspace の解決に新しい feature を足さない
-#   （cargo tree -i aws-lc-rs -e features --workspace で確認）。
-# 確認の結果（2026-12-18）: cargo deny の advisories・bans・sources は ok。cargo audit --no-fetch は脆弱性 0。
-#   cargo tree -p fandhe-auth-core -e normal に aws-lc は 0 件（本番の木に入らない）。
-#   cargo tree -i aws-lc-rs -e dev --workspace --depth 1 の直接の逆依存は fandhe-auth-core（dev）と fandhe-auth-trial-deps（dev）だけ。
-aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }
 
 [lints]
 workspace = true

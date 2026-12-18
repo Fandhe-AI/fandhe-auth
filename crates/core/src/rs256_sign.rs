@@ -6,7 +6,8 @@
 //! 拒否した鍵からは [`Rs256SigningKey`] が作られず、署名も JWKS の `n` もこの型からしか取れない。
 //! 範囲外: 本番の口の実装と置き場（DPOL-1・`LIB-15`・`D-2026-12-17-5` の (5)(c) が未決）、JWKS、`NewSigningKey` との結び付け（5/8）、
 //! 3072 bit を超える鍵の上限（未決）、公開指数の検査。
-//! TODO(#436): 本番の口の実装（TASK-347 の親）。
+//! TODO(#436): 本番の口の実装（TASK-347 の親）。modulus のビット長の上限と公開指数 `e` の検査（口から `e` を受けて検める方針は未決）も
+//! TASK-347 の親（#436）で追う。
 //! この型があっても SIGN-2・SIGN-3 を満たしたことにはならない（ACPT-7）。置き場と名前は提案で、人の確認待ち。
 
 use core::fmt;
@@ -31,6 +32,8 @@ impl fmt::Debug for Rs256SignPortFailed {
 /// - `public_modulus` は `sign_rs256` が使う鍵のもので、big-endian・先頭の 0 なし。
 /// - パディングは PKCS#1 v1.5、ハッシュは SHA-256 で、`signing_input` に内部で 1 回だけ掛ける。PSS は使わない。
 /// - 署名は modulus と同じ長さのバイト列。
+/// - 受理後に鍵を替えない（ローテーションしない）。[`Rs256SigningKey`] は受理時の modulus を保持し、JWKS の `n` も署名の長さの検査も
+///   それを基準にする。鍵を替えるときは新しい口で [`accept_rs256_key`] からやり直す。
 pub(crate) trait Rs256SignPort {
     /// 公開の modulus `n`。取れなければ [`Rs256SignPortFailed`]。
     fn public_modulus(&self) -> Result<Vec<u8>, Rs256SignPortFailed>;
