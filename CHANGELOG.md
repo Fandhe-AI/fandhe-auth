@@ -1,0 +1,8 @@
+# 変更記録
+
+この repo の公開 crate の変更記録。形は [Keep a Changelog 1.1.0](https://keepachangelog.com/ja/1.1.0/) に沿う。
+
+- `LIB-9` により、deprecated にした項目と削除した項目には、置き換え先と移行の手順を `Deprecated`・`Removed` の節に書く（`D-2026-12-18-4` の (3)(d)）。
+- 公開した版はまだ無い。`LIB-9` は最初に公開した版から当てる（同 (3)(b)）。
+
+## [Unreleased]
