@@ -7,6 +7,8 @@
 
 mod consume;
 #[cfg(test)]
+mod consume_count_tests;
+#[cfg(test)]
 mod consume_tests;
 mod issue;
 #[cfg(test)]
