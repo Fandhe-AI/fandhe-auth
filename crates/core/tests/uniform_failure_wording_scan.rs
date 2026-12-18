@@ -44,6 +44,58 @@ const FIXED_PHRASES: [&str; 2] = ["invalid rp origin", "login start"];
 struct Lit {
     pos: usize,
     text: String,
+    /// エスケープを Rust の規則で復号した文字列（raw 文字列はそのまま）。W1 の照合に使う。
+    decoded: String,
+}
+
+/// 通常文字列のエスケープ（`\xHH`・`\u{..}`・`\n` と行継続）を復号する。
+fn unescape(t: &str) -> String {
+    let c: Vec<char> = t.chars().collect();
+    let mut o = String::new();
+    let mut i = 0;
+    while i < c.len() {
+        if c[i] != '\\' {
+            o.push(c[i]);
+            i += 1;
+            continue;
+        }
+        i += 1;
+        match c.get(i).copied() {
+            Some('n') => o.push('\n'),
+            Some('r') => o.push('\r'),
+            Some('t') => o.push('\t'),
+            Some('0') => o.push('\0'),
+            Some('x') => {
+                let h: String = c.iter().skip(i + 1).take(2).collect();
+                if let Some(ch) = u32::from_str_radix(&h, 16).ok().and_then(char::from_u32) {
+                    o.push(ch);
+                }
+                i += 2;
+            }
+            Some('u') => {
+                let rest: String = c[i + 1..].iter().collect();
+                if let Some(end) = rest.find('}') {
+                    let h: String = rest[..end]
+                        .chars()
+                        .filter(|x| *x != '_' && *x != '{')
+                        .collect();
+                    if let Some(ch) = u32::from_str_radix(&h, 16).ok().and_then(char::from_u32) {
+                        o.push(ch);
+                    }
+                    i += rest[..=end].chars().count();
+                }
+            }
+            Some('\n') => {
+                while c.get(i + 1).is_some_and(|x| x.is_whitespace()) {
+                    i += 1;
+                }
+            }
+            Some(ch) => o.push(ch),
+            None => {}
+        }
+        i += 1;
+    }
+    o
 }
 
 struct Lexed {
@@ -121,9 +173,11 @@ fn lex(src: &str) -> Result<Lexed, String> {
                     }
                     k += 1;
                 }
+                let raw: String = c[body..k].iter().collect();
                 lits.push(Lit {
                     pos: j,
-                    text: c[body..k].iter().collect(),
+                    decoded: raw.clone(),
+                    text: raw,
                 });
                 blank(&mut m, body, k);
                 i = k + 1 + hashes;
@@ -148,7 +202,12 @@ fn lex(src: &str) -> Result<Lexed, String> {
                         }
                     }
                 }
-                lits.push(Lit { pos: i, text });
+                let decoded = unescape(&text);
+                lits.push(Lit {
+                    pos: i,
+                    text,
+                    decoded,
+                });
                 blank(&mut m, i + 1, j);
                 i = j + 1;
             }
@@ -595,7 +654,7 @@ fn check(file: &str, p: &Prod, u: &Universe) -> Report {
         }
         literals += 1;
         let line = p.line(l.pos);
-        let tokens = words(&l.text);
+        let tokens = words(&l.decoded);
         if u.phrases.iter().any(|ph| contains_phrase(&tokens, ph))
             || tokens.iter().any(|t| is_status_code(t))
         {
@@ -641,7 +700,7 @@ fn check(file: &str, p: &Prod, u: &Universe) -> Report {
                 .iter()
                 .filter(|l| l.pos > im.body.0 && l.pos < im.body.1)
                 .collect();
-            if own.len() != 1 || own[0].text != im.target {
+            if own.len() != 1 || own[0].text != im.target || !only_write_str(&p.masked, im.body) {
                 v.push(format!(
                     "{file}:{line}: W3 Debug の出力が型名だけの 1 リテラルではない"
                 ));
@@ -682,6 +741,36 @@ fn check(file: &str, p: &Prod, u: &Universe) -> Report {
         violations: v,
         literals,
         debug_impl_types,
+    }
+}
+
+/// impl の本体が `fn fmt` 1 つだけで、その中身が `<識別子>.write_str(<リテラル>)` の 1 式だけか。
+/// 列挙子の値・監査ラベルなど、固定出力以外を足す実装を落とす（THRT-25・SECR-11）。
+fn only_write_str(m: &str, body: (usize, usize)) -> bool {
+    let inner = &m[body.0 + 1..body.1];
+    let Some(f) = find_words(inner, "fn").first().copied() else {
+        return false;
+    };
+    if !inner[..f].trim().is_empty() {
+        return false;
+    }
+    let Some(open) = inner[f..].find('{').map(|o| f + o) else {
+        return false;
+    };
+    let Some(close) = match_close(inner, open) else {
+        return false;
+    };
+    if !inner[close + 1..].trim().is_empty() {
+        return false;
+    }
+    let stmt: String = inner[open + 1..close]
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let stmt = stmt.trim_end_matches(';');
+    match stmt.split_once(".write_str(\"") {
+        Some((recv, rest)) => !recv.is_empty() && recv.bytes().all(is_id) && rest == "\")",
+        None => false,
     }
 }
 
@@ -833,6 +922,10 @@ fn w1_synthetic_reason_words_are_detected() {
     assert_eq!(hit("CodeRejected"), ["W1"]);
     assert_eq!(hit("HTTP 401"), ["W1"]);
     assert_eq!(hit("login_start"), ["W1"]);
+    // エスケープされた語（`\x63` = c、`\u{65}` = e）も復号して照合する。
+    assert_eq!(hit("\\x63ode rejected"), ["W1"]);
+    assert_eq!(hit("code r\\u{65}jected"), ["W1", "W2"]);
+    assert_eq!(hit("unknown\\x5fhandle"), ["W1"]);
     // 語境界の陰性対照: `rejected` と `reject` は別の語。
     assert!(hit("InviteRejectReason").is_empty());
     assert!(hit("login_failed").is_empty());
@@ -875,6 +968,11 @@ fn w3_synthetic_debug_must_be_the_type_name_only() {
         "f.write_str(\"UniformFailure\"); f.write_str(\"x\")",
     );
     assert_eq!(rules(&synthetic(&two)), ["W3"]);
+    let extra = ok.replace(
+        "f.write_str(\"UniformFailure\")",
+        "f.write_str(\"UniformFailure\")?; f.write_char(self.0)",
+    );
+    assert_eq!(rules(&synthetic(&extra)), ["W3"]);
     let derived = "#[derive(Clone, Debug)]\nenum XFailureReason { A }\n";
     assert_eq!(rules(&synthetic(derived)), ["W3"]);
 }
