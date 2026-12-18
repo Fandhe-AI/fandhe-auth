@@ -10,6 +10,7 @@
 //!
 //! 限界: 照合が正しいこと（ハッシュの種類・比較の仕方）は型では縛れず、組込み先の実装とストレージの契約テスト
 //! （`TASK-718`・`TASK-588`）に頼る。外へ出す拒否は `InviteInvalid` の 1 種類で理由を運ばない（`THRT-25`）。
+//! 表示の面は `BindingRejectReason::fold` で `UniformFailure` に畳む（`UISF-31`）。
 //! 応答の同形・時間の差は `TASK-473`。名前・形は仮称で、crate の外に出さない。この module があることは `LIFE-9` を満たしたことを意味しない（`ACPT-7`）。
 
 use core::fmt;
@@ -17,6 +18,7 @@ use core::fmt;
 use fandhe_auth_secret::SecretString;
 
 use super::InviteInvalid;
+use crate::uniform_failure::UniformFailure;
 
 /// state の種類。追加用の state を招待の完了に使う取り違えを拒否するため（`LIFE-9`）。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -197,7 +199,6 @@ impl fmt::Debug for RegistrationBindingVerified {
 }
 
 /// 内部の拒否の理由。crate の外に出さない。
-// TODO(#5814): `UniformFailure`（UISF-31）への畳み込みを足す。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BindingRejectReason {
     Missing,
@@ -213,6 +214,29 @@ impl fmt::Debug for BindingRejectReason {
     /// 列挙子名も出さない（`THRT-25`）。
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("BindingRejectReason")
+    }
+}
+
+impl BindingRejectReason {
+    /// 理由を捨てて一様な失敗に畳む（`UISF-31`・`LIFE-9`・`THRT-25`）。逆向きと `From` は無い。
+    /// 列挙子を足すとコンパイルが落ちる（wildcard を使わない）。
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "kept crate-private until the wiring exists (#5820, #6236)"
+        )
+    )]
+    pub(crate) const fn fold(self) -> UniformFailure {
+        match self {
+            Self::Missing
+            | Self::NotFound
+            | Self::Mismatched
+            | Self::NotStored
+            | Self::WrongKind
+            | Self::Consumed
+            | Self::Expired => UniformFailure::new(),
+        }
     }
 }
 

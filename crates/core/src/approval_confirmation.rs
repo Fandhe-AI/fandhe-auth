@@ -116,6 +116,7 @@ mod tests {
     use super::*;
 
     mod contract_tests;
+    mod guidance_values_tests;
     mod reuse_tests;
 
     fn assert_copy<T: Copy + 'static>() {}

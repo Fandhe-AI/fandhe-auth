@@ -61,12 +61,15 @@
 //! 名前・値は `D-2026-12-01-3` に記録がある。文字列で返す形の答えは `D-2026-12-11-1` の (3)(問3)（記録者の読みを含む）。
 //! 残りの未決（#6236）は、`AuthEvent` を受ける側がログに書く場合の扱い（`D-2026-11-30-5` の (5)(e)）・検証の関数ができた後の公開の範囲。
 //!
-//! 後続: 招待・デバイス・復旧・再招待への適用は #5814〜#5816、文言の走査は #5817、
+//! 招待（`UISF-31`）: 開始と完了の拒否の理由は `InviteRejectReason::fold`・`BindingRejectReason::fold` で畳む（試験は
+//! `invitation/tests/uniform_display_tests.rs`）。承認口（`UISF-30`）は畳まず、案内に値を出さないことを
+//! `approval_confirmation` の試験と走査で確かめる（場面ごとの案内の差は許される）。
+//!
+//! 後続: 復旧・再招待への適用は #5815・#5816、文言の走査は #5817、
 //! 応答時間の確かめ方は #5818（許容値は測って決める。`THRT-29`）、試験の仕様は #5819、結線は #5820。
 
 use core::fmt;
 
-// TODO(#5814): デバイス（UISF-30）・招待（UISF-31）の理由の型から、理由を捨てて畳む変換を足す（理由を保つ向きは作らない）。
 // TODO(#5815): 復旧（UISF-32・UISF-33）の理由の型から、同様に理由を捨てて畳む変換を足す。
 // TODO(#5816): 再招待（UISF-34）の理由の型から、同様に理由を捨てて畳む変換を足す。
 
@@ -345,16 +348,7 @@ mod tests {
     }
 
     // 試験用の仮の理由の列挙（行ごと）。本物の理由の型と畳む変換は各画面の実装で置き換える。
-    // TODO(#5814): 招待（UISF-31）の本物の理由の型ができたら置き換える。
-    #[derive(Clone, Copy)]
-    enum InviteReason {
-        Used,
-        Expired,
-        Unknown,
-        Malformed,
-        OtherBrowser,
-        LinkMismatch,
-    }
+    // 招待（UISF-31）の本物は `invitation/tests/uniform_display_tests.rs`。
     // TODO(#5815): 復旧（UISF-32・UISF-33）の本物の理由の型ができたら置き換える。
     #[derive(Clone, Copy)]
     enum RecoveryReason {
@@ -393,12 +387,11 @@ mod tests {
         )])
     }
 
-    // UISF-4・UISF-31・UISF-32・UISF-34: 行ごとに、理由によらず鍵が 1 種類（行をまたいで比べない）
+    // UISF-4・UISF-32・UISF-34: 行ごとに、理由によらず鍵が 1 種類（行をまたいで比べない）
     // 型の形の確認。落ちる変更: 鍵の Eq/Hash を値ごとに割れる手書きの実装にする。
     // 理由を運ぶ欄を足す変更の検出は size_of == 0（uisf_26_key_carries_no_payload）と compile_fail の doctest。
     #[test]
     fn uisf_4_message_key_is_single_per_reason_set() {
-        use InviteReason as I;
         use RecoveryReason as R;
         use ReinviteReason as N;
         let login: HashSet<_> = ALL_LOGIN_REASONS
@@ -406,18 +399,6 @@ mod tests {
             .map(|r| r.fold().message_key())
             .collect();
         assert_eq!(login.len(), 1);
-        assert_eq!(
-            keys(&[
-                I::Used,
-                I::Expired,
-                I::Unknown,
-                I::Malformed,
-                I::OtherBrowser,
-                I::LinkMismatch
-            ])
-            .len(),
-            1
-        );
         assert_eq!(
             keys(&[
                 R::RegisteredWrong,
