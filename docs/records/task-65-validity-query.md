@@ -56,7 +56,7 @@ spec の本文は転記せず、ID で引く。
 ### 3.3 stub の既知の差（直さない）
 
 - `private_key_jwt` の assertion を付けない。
-- `contract.rs` で決定の印が付くのは呼び出し元の項目（`DeciderValidityCaller`）だけで、他の口は仮定 `A-2026-10-28-12`。
+- `contract.rs` で `ADLG-29` 関係の決定の印が付くのは呼び出し元の項目（`DeciderValidityCaller`）だけで、`DeciderValidity` を含む各口は仮定 `A-2026-10-28-12`（`ConsoleAudience` の印は `OCL-58` による別件）。
 - 口の URL は設定で受け、パスを持たない。
 
 ## 4. 書き手の読み（決定ではない）
