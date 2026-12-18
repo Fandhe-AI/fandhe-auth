@@ -38,6 +38,8 @@
 - 実物との差・判定しないもの: RP が所有する値（有効期限の上限・`iat` の許容など）は判定しない。
   期待値の `issuer`・`audience` は試験用の仮の値で受ける。
 - 書き手の読み: 「RP へ提示する」向きの規則として `CLM-21`・`CLM-26`・`CLM-28` を読んでいる。
+- `tests/core_payload_presentation.rs`（#452）: core の直列化の出力（fixture）を署名して提示し、9 つの必須と追加 4 つの受理を確かめる〔モック〕。
+  実物の RP での照合は組込み先の側に残り、この合格で `CLM-1`・`CLM-2` を確定にしない（`ACPT-7`）。
 
 ### 3.2 assertion による口の呼び出し（`assertion::RpAssertionCaller`、#61）
 
