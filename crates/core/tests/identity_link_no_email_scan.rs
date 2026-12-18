@@ -34,8 +34,12 @@ fn targets() -> Vec<PathBuf> {
         s.join("db_contract/identity_link.rs"),
         s.join("external_login.rs"),
     ];
-    rs_files(&s.join("external_assertion"), &mut v);
-    rs_files(&s.join("external_login"), &mut v);
+    for sub in ["external_assertion", "external_login"] {
+        let before = v.len();
+        rs_files(&s.join(sub), &mut v);
+        // 呼び出しごとに 1 件以上集められたことを確かめる。
+        assert!(v.len() > before, "{sub} から対象を集められない");
+    }
     v
 }
 
@@ -111,8 +115,32 @@ fn e2_trait(src: &str, head: &str, allowed: &[&str]) -> Result<Vec<String>, Stri
         fns += 1;
         let after = &rest[i..];
         let open = after.find('(').ok_or("引数の開きが無い")?;
-        let close = after.find(')').ok_or("引数の閉じが無い")?;
-        for arg in after[open + 1..close].split(',') {
+        // 括弧の深さを数え、対応する閉じ括弧を求める（タプル・関数ポインタの型を含む）。
+        let mut depth = 0usize;
+        let mut close = None;
+        let mut args = Vec::new();
+        let mut start = open + 1;
+        for (i, c) in after[open..].char_indices() {
+            let i = open + i;
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        args.push(&after[start..i]);
+                        close = Some(i);
+                        break;
+                    }
+                }
+                ',' if depth == 1 => {
+                    args.push(&after[start..i]);
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        let close = close.ok_or("引数の閉じが無い")?;
+        for arg in args {
             let a = arg.trim();
             if a.is_empty() || a == "&self" {
                 continue;
@@ -208,4 +236,12 @@ fn scan_fails_closed_when_targets_are_missing() {
     );
     assert!(!bad.unwrap().is_empty());
     assert!(e2_trait("pub trait T {\n}", "pub trait T", &[]).is_err());
+    // 括弧を含む型の後続引数も走査する。
+    let nested = "pub trait T {\n fn f(&self, a: (u8, u8), b: &Contact);\n}";
+    assert_eq!(
+        e2_trait(nested, "pub trait T", &["(u8, u8)"])
+            .unwrap()
+            .len(),
+        1
+    );
 }
