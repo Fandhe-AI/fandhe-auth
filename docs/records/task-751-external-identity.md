@@ -82,7 +82,15 @@
 
 ## 3/8（#5513）
 
-未着手。
+外部 Identity の識別の組の型を実装した。判定は人が行う（ACPT-7）。
+
+- 型: `fandhe_auth_core::external_assertion::ExternalIdentityKey`（仮称・置き場は〔提案〕で人の確認待ち）。実装は `crates/core/src/external_assertion/identity_key.rs`。
+- 欄は接続 ID・issuer・subject の 3 つだけで非公開。メール・表示名・認証根拠は持たない（`IDLK-1`）。`ExternalAssertion::identity_key` で導く。`Hash` は手書き、`Debug` は 3 要素とも伏せる（`IDLK-18`・`SECR-23`）。
+- 引いた ID: `IDLK-1`・`IDLK-18`・`PLG-15`・`SECR-23`。根拠を読んだ spec の版は `71cdeeb`（pin `fbc28b7` には `D-2026-12-18-5` が無い）。`D-2026-12-18-5` の (3)(b) の値はこの段では使わない（4/8・5/8 の受け先）。
+- `IDLK-1` を満たしたことを意味しない。検討中のまま。
+- 受け先: 連結の契約は 4/8、メモリ実装は 5/8、負の試験・公開 API の走査は 6/8、契約テストは 7/8、使い方の文書は 8/8。
+- 人が決めること: 名前と置き場、`new` を公開することの是非、`Debug` で接続 ID・issuer を伏せるかの規約の欠け。
+- 判定: 空欄。記入は人が行う。
 
 ## 4/8（#5514）
 
