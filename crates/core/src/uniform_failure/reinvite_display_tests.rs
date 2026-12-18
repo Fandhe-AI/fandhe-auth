@@ -1,5 +1,5 @@
 //! UISF-34（本体に残る部分）・LIFE-42・THRT-25: 再招待の失敗の理由で、本体が外へ出す表示の面が分かれないことを確かめる。
-//! 文言の本文・画面・管理者への再発行の案内は組込み先の試験。画面の軸は未決（決める人は利用者で、追跡は #5820）。
+//! 文言の本文・画面・管理者への再発行の案内は組込み先の試験。画面の軸は未決（決める人は利用者で、追跡は #5810）。
 
 use super::display_test_support::{distinct, surface};
 use super::{LoginFailureReason, ReinviteFailureReason};
@@ -52,7 +52,7 @@ enum Step {
     Complete,
 }
 
-// 前提を理由に当てるのは試験の読み。本物の結線は #5820。
+// 前提を理由に当てるのは試験の読み。本物の結線は #5810。
 // 使用済み・新しい再招待による失効はストレージの契約が区別しない（THRT-25・LIFE-42）。
 const fn reason_of(p: Premise, _step: Step) -> ReinviteFailureReason {
     match p {

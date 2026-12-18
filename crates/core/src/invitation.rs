@@ -20,7 +20,7 @@
 //! 照会の失敗（DB 不達など）は [`InviteRecord`] に入れず `InviteRedeemError::LookupFailed` で返し、組込み先の誤りの経路（`AVLB-22`）に
 //! なって [`InviteStartAccepted`] に届かない。外へ出す拒否は [`InviteInvalid`] の 1 種類で理由を運ばず（`THRT-25`）、内部の理由は
 //! `pub(crate)` で外に出さない（`uniform_failure::LoginFailureReason` の前例に合わせた〔提案〕）。応答の同形・時間の差は `TASK-473`、
-//! 表示の面の畳みは `InviteRejectReason::fold`（`UISF-31`。結線は #5820）。時間の差の許容値は測って決める持ち越しで、推測の値を置かない（`THRT-29`）。
+//! 表示の面の畳みは `InviteRejectReason::fold`（`UISF-31`。結線は #5810）。時間の差の許容値は測って決める持ち越しで、推測の値を置かない（`THRT-29`）。
 //!
 //! 登録の開始の経路（#412・`TASK-246` の 2/6）: 公開の入口は [`check_invite_value`] → [`decide_invite_start`] の 1 本だけで、
 //! `redeem_invite_start` は `check_value_reason` と `decide_reason` を通り印を自分では作らない。2 つの印を作る箇所は各 1 つ、
@@ -234,7 +234,7 @@ impl InviteRejectReason {
         not(test),
         expect(
             dead_code,
-            reason = "kept crate-private until the wiring exists (#5820, #6236)"
+            reason = "kept crate-private until the wiring exists (#5810, #6236)"
         )
     )]
     pub(crate) const fn fold(self) -> UniformFailure {

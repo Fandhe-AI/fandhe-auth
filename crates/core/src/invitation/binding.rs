@@ -224,7 +224,7 @@ impl BindingRejectReason {
         not(test),
         expect(
             dead_code,
-            reason = "kept crate-private until the wiring exists (#5820, #6236)"
+            reason = "kept crate-private until the wiring exists (#5810, #6236)"
         )
     )]
     pub(crate) const fn fold(self) -> UniformFailure {

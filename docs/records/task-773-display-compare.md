@@ -91,3 +91,41 @@ spec の本文・文言案・PoC の値は写さず、ID と項で引く。数�
 ## 9. 判定
 
 （人が記入する。）
+
+## 10. 検査への載り方と全体の確かめ（10/10・Issue #5820）
+
+位置づけ: `TASK-773` の最後の段。変えたのはコメント・rustdoc・lint の `reason` の追跡先とこの節だけで、ロジック・試験の期待・下限は変えない。base は origin/main、spec の pin は `fbc28b7`。2 章・7 章の「#5820」は記録時点の文で、書き換えない。以後の未決の追跡は #5810、公開の範囲は #6236。
+
+### 10.1 検査への載り方
+
+- 文言の走査（`crates/core/tests/uniform_failure_wording_scan.rs`）・各表示の試験・行の走査（`target_coverage_tests`）・`approval_screen_scan` は、`make test`（`cargo test --workspace --locked`）に入る。CI の `build-test` ジョブが `make test` を流し、このジョブにジョブ単位の `if:` は無い。
+- 対象の試験・走査に `#[ignore]` は 0 件（`git grep` で確認）。`make test` の出力に走査の結合試験（`Running tests/uniform_failure_wording_scan.rs`）が出ることを確かめた。
+- 専用の make ターゲット・`make check` への結線・CI ジョブは作っていない（先例の `approval_screen_scan` も作っていない）。作るか（0 件一致を失敗にする入口など）は〔提案〕で、決める人は利用者。`ci.yml` の変更は required の登録と人の判定を伴う。
+- 本番コードから `fold` を呼ぶ結線は無く、`cfg_attr(not(test), expect(dead_code, …))` を残している。
+
+### 10.2 成果物と段
+
+型・畳み（1〜6/10）、文言の走査（7/10・#7034）、時間の確かめ方（8/10・#7035。[task-773-response-time.md](task-773-response-time.md)）、表示比較の仕様（9/10・#7036。上の 1〜9 章）。
+
+### 10.3 検証の記録
+
+rustc 1.100.0・cargo 1.100.0。結果は新しく流した出力による。
+
+| コマンド | 終了コード | 結果 |
+| --- | --- | --- |
+| `make test` | 0 | passed 3312・failed 0・ignored 178（DB の試験は docker 要で既存どおり ignored） |
+| `cargo test -p fandhe-auth-core --locked --test uniform_failure_wording_scan` | 0 | 12 passed |
+| 同 `--lib uniform_failure` | 0 | 34 passed |
+| 同 `--lib uniform_display` | 0 | 5 passed |
+| 同 `--lib uisf_30` | 0 | 3 passed |
+| 同 `--test approval_screen_scan` | 0 | 14 passed |
+| 同 `--doc uniform_failure` / `--doc invitation` | 0 | 4 passed・3 passed（`compile_fail` の陽性対照を含む） |
+| `make lint`・`make check`・`make secret-scan` | 0 | 指摘 0 件・合計 0 件 |
+
+### 10.4 未決（決める人は利用者）
+
+画面の軸、`UISF-33` の上限後の表示を同じ型に含めるか、`BindingRejected` を出す検査、本番の結線の時期と形、専用の入口・CI への載せ方、専用の追跡 issue を起こすか（今は #5810 を指す）。`UISF-29` は対象外のまま（`D-2026-12-07-4`）。
+
+### 10.5 限界
+
+〔仮想〕のみ。実ブラウザの比較・時間の測定は未実施。走査は発見的で、人のレビュー（`TASK-83`）の代わりにならない。どの `UISF-*` も満たしたことにも「確定」にもならない（`ACPT-7`・CG-2）。判定は 9 章（人が記入する）。
