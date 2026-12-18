@@ -5,6 +5,10 @@
 
 use std::time::{Duration, Instant, SystemTime};
 
+use super::issuance_double::{
+    exchange_double_sessions, exchange_session_counts, rotate_double_lineages,
+    rotate_lineage_counts,
+};
 use super::issuance_same_tx::{
     auth_code_records_without_issue, auth_code_same_tx_triples, auth_code_unrecorded_issues,
     refresh_row_has_one_same_tx_record, refresh_rows_and_issuance_records, refresh_tip_count,
@@ -254,6 +258,19 @@ async fn trial(
         );
         assert_no_unrecorded(pool, route, prepared, &ctx).await;
     }
+    // AVLB-33: 出し直しの後も、この試行のセッション・系列に二重の発行が無い。
+    match route {
+        Route::Exchange => {
+            let (ev, rf, ac) =
+                exchange_session_counts(pool, &sha256(&derive(seed.expose(), "code"))).await;
+            assert_eq!((ev, rf, ac), (1, 1, 1), "{ctx}: issue count (exchange)");
+        }
+        Route::Rotate => {
+            let (ev, rows) =
+                rotate_lineage_counts(pool, &sha256(&derive(seed.expose(), "cur"))).await;
+            assert_eq!((ev, rows), (1, 1), "{ctx}: issue count (rotate)");
+        }
+    }
     committed
 }
 
@@ -324,6 +341,9 @@ pub async fn run_route(signal: StopSignal, child_name: &str, route: Route) {
             assert_eq!(auth_code_unrecorded_issues(&pool).await, 0);
             assert_eq!(auth_code_records_without_issue(&pool).await, 0);
             assert_eq!(auth_code_same_tx_triples(&pool).await, total);
+            // AVLB-33: 二重のセッションが 0 件。
+            assert_eq!(exchange_double_sessions(&pool).await, (0, 0, 0));
+            println!("{signal:?} {route:?} double_sessions events=0 refresh=0 access=0");
 
             // 陰性対照: 記録を伴わない別のトランザクションで発行物だけを足すと、数えに出る。
             let seed = rand_secret();
@@ -340,12 +360,51 @@ pub async fn run_route(signal: StopSignal, child_name: &str, route: Route) {
             .await
             .expect("bare insert");
             assert_eq!(auth_code_unrecorded_issues(&pool).await, 1);
+
+            // 陰性対照: 発行済みのコードと同じセッションに別のコードの発行を足すと、二重の数えに出る。
+            let mut tx = pool.begin().await.expect("begin");
+            let extra = sha256(&rand_secret());
+            sqlx::query(concat!(
+                "INSERT INTO auth_codes (code_sha256, grant_id, client_id, redirect_uri, pkce_s256, scope, ",
+                "auth_time_ms, session_id_sha256, expires_at_ms, consumed) ",
+                "SELECT $1, grant_id, client_id, redirect_uri, pkce_s256, scope, auth_time_ms, ",
+                "session_id_sha256, expires_at_ms, consumed FROM auth_codes WHERE code_sha256 = ",
+                "(SELECT i.code_sha256 FROM auth_code_issued_tokens i ",
+                "JOIN auth_code_change_records r ON r.code_sha256 = i.code_sha256 LIMIT 1)",
+            ))
+            .bind(&extra)
+            .execute(&mut *tx)
+            .await
+            .expect("copy code");
+            sqlx::query(concat!(
+                "INSERT INTO auth_code_issued_tokens (code_sha256, refresh_sha256, access_jti, ",
+                "refresh_expires_at_ms, access_expires_at_ms) VALUES ($1, $2, $3, $4, $4)",
+            ))
+            .bind(&extra)
+            .bind(sha256(&rand_secret()))
+            .bind(sha256(&rand_secret())[..24].to_vec())
+            .bind(EXPIRES_MS)
+            .execute(&mut *tx)
+            .await
+            .expect("extra issued");
+            sqlx::query(
+                "INSERT INTO auth_code_change_records (code_sha256, kind, at_ms) VALUES ($1, 'issuance', 0)",
+            )
+            .bind(&extra)
+            .execute(&mut *tx)
+            .await
+            .expect("extra record");
+            tx.commit().await.expect("commit");
+            assert_eq!(exchange_double_sessions(&pool).await, (1, 1, 1));
         }
         Route::Rotate => {
             let (rows, recs) = refresh_rows_and_issuance_records(&pool).await;
             assert_eq!((rows - total, recs), (total, total));
             assert_eq!(refresh_tip_count(&pool).await, total);
             assert_eq!(refresh_tip_same_tx_records(&pool).await, total);
+            // AVLB-33: 二重の系列が 0 件。
+            assert_eq!(rotate_double_lineages(&pool).await, (0, 0));
+            println!("{signal:?} {route:?} double_lineages events=0 refresh=0");
 
             // 陰性対照: 記録を伴わない別のトランザクションの先頭の行は、同じトランザクションの記録を持たない。
             let lineage: i64 = sqlx::query_scalar(
@@ -366,6 +425,29 @@ pub async fn run_route(signal: StopSignal, child_name: &str, route: Route) {
             .expect("bare insert");
             assert_eq!(refresh_tip_count(&pool).await, total + 1);
             assert_eq!(refresh_tip_same_tx_records(&pool).await, total);
+
+            // 陰性対照: 回転済みの系列に発行をもう 1 つ足すと、二重の数えに出る。
+            let mut tx = pool.begin().await.expect("begin");
+            let dup: i64 = sqlx::query_scalar(concat!(
+                "INSERT INTO refresh_tokens (refresh_sha256, jti, lineage_id, expires_at_ms) ",
+                "SELECT $1, $2, lineage_id, $3 FROM refresh_change_records ",
+                "WHERE kind = 'issuance' LIMIT 1 RETURNING lineage_id",
+            ))
+            .bind(sha256(&rand_secret()))
+            .bind(sha256(&rand_secret())[..16].to_vec())
+            .bind(EXPIRES_MS)
+            .fetch_one(&mut *tx)
+            .await
+            .expect("extra token");
+            sqlx::query(
+                "INSERT INTO refresh_change_records (lineage_id, kind, at_ms) VALUES ($1, 'issuance', 0)",
+            )
+            .bind(dup)
+            .execute(&mut *tx)
+            .await
+            .expect("extra record");
+            tx.commit().await.expect("commit");
+            assert_eq!(rotate_double_lineages(&pool).await, (1, 1));
         }
     }
 
