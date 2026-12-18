@@ -7,8 +7,8 @@
 //! 例外は 2 つだけ: `LoginFailureReason::audit_label`（監査の記録の口。`D-2026-11-30-5`・`D-2026-12-01-3`）と、
 //! 行が `reason = "` で始まる lint の理由。
 //!
-//! 範囲外: `UISF-29`（移管済み）、`UISF-30`（`approval_confirmation` の試験）、`UISF-26`・表示比較（#5819）、
-//! 応答時間（#5818）、結線（#5820）、組込み先の画面。
+//! 範囲外: `UISF-29`（移管済み）、`UISF-30`（`approval_confirmation` の試験）、`UISF-26`・表示比較（`docs/records/task-773-display-compare.md`）、
+//! 応答時間（`docs/records/task-773-response-time.md`）、本番の結線（#5810・#6236）、組込み先の画面。
 //!
 //! 限界: 文字列の照合で、マクロ生成と `include_str!` は見えない。`UniformFailure` を使うファイルだけが対象。
 //! 〔仮想〕の確認で、`UISF-4` などを満たした根拠でも確定でもない（`ACPT-7`）。人のセキュリティレビュー（`TASK-83`）の代わりにならない。

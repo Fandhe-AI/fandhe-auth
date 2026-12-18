@@ -20,7 +20,7 @@
 //! 表示の鍵: [`FailureMessageKey`] は 1 種類の表示を指す意味だけを持つ。文言の本文は本体に置かない
 //! （ログインの失敗の文言は組込み先。画面ごとの持ち主は未決）。鍵は復旧への導線の出し分けに使える情報を運ばない
 //! （`UISF-26`）。画面（場面）の軸を鍵に持たせるか、`UISF-33` の上限後の表示を同じ型に含めるかは〔提案〕・未決で、
-//! 未決（決める人は利用者。追跡は #5820）。
+//! 未決（決める人は利用者。追跡は #5810）。
 //!
 //! ログインと再認証: 理由は `LoginFailureReason`（内部。監査の記録）だけのもので、表示には理由を捨てる
 //! `LoginFailureReason::fold` の結果だけを使う。理由を受け取って [`UniformFailure`] を作る道は `fold` だけで、
@@ -32,7 +32,7 @@
 //! TODO(#6236): 検証の関数ができたら、公開の範囲（列挙子・`audit_label`・`fold`）を決め直す。
 //! 公開に戻すときは、消した doctest（`Debug` の固定・`audit_label`・`From`/`Display`/`FromStr`/`Default` が無いことの
 //! `compile_fail`・陽性対照）を戻す。型名・置き場も〔提案〕で、人が決める。
-//! 理由で表示を分けないことの確かめは、文言の走査（`tests/uniform_failure_wording_scan.rs`）・画面の試験（#5819）・結線（#5820）。
+//! 理由で表示を分けないことの確かめは、文言の走査（`tests/uniform_failure_wording_scan.rs`）・画面の試験の仕様（`docs/records/task-773-display-compare.md`）。検査への載り方は同記録の 10 章、本番の結線は #5810・#6236。
 //!
 //! 外から名指しできないことは次で確かめる。`compile_fail` は別の誤りでも合格になるため、同じ形で公開の
 //! `UniformFailure` を名指しする合格の例を先に置く（陽性対照）。stable の rustdoc は `compile_fail,E0603` の
@@ -86,7 +86,7 @@
 //! use fandhe_auth_core::uniform_failure::ReinviteFailureReason;
 //! ```
 //!
-//! 後続: 応答時間の確かめ方は #5818（許容値は測って決める。`THRT-29`）、試験の仕様は #5819、結線は #5820。
+//! 後続: 応答時間の確かめ方は `docs/records/task-773-response-time.md`（許容値は測って決める。`THRT-29`）、試験の仕様は `docs/records/task-773-display-compare.md`、本番の結線は #5810・#6236。
 
 use core::fmt;
 
@@ -246,12 +246,12 @@ impl LoginFailureReason {
 /// （`UISF-32`・`THRT-25`）。理由は画面・応答に出さない。型を置いても `UISF-32`・`UISF-33` を満たしたことにはならない（ACPT-7）。
 /// 列挙子は欄を持たず、ハンドル・コード・誤りの文字列・状態コードを運ばない（`SECR-23`）。
 /// `Debug` は固定の文字列だけで列挙子名も出さない。`Display`・`FromStr`・`Default`・`From` は実装しない。
-/// crate の外に出さない（`pub(crate)`。公開の範囲は #6236、結線は #5820）。監査のラベルは決定が無く置かない。
+/// crate の外に出さない（`pub(crate)`。公開の範囲は #6236、結線は #5810）。監査のラベルは決定が無く置かない。
 #[cfg_attr(
     not(test),
     expect(
         dead_code,
-        reason = "kept crate-private until the wiring exists (TASK-773 follow-up, #5820, #6236); no code constructs the variants yet"
+        reason = "kept crate-private until the wiring exists (TASK-773 follow-up, #5810, #6236); no code constructs the variants yet"
     )
 )]
 // `#[non_exhaustive]` は crate の中では効かない。公開に戻すときのために残す（#6236）。
@@ -270,7 +270,7 @@ pub(crate) enum RecoveryFailureReason {
     not(test),
     expect(
         dead_code,
-        reason = "kept crate-private until the wiring exists (TASK-773 follow-up, #5820, #6236); nothing calls these methods yet"
+        reason = "kept crate-private until the wiring exists (TASK-773 follow-up, #5810, #6236); nothing calls these methods yet"
     )
 )]
 impl RecoveryFailureReason {
@@ -287,13 +287,13 @@ impl RecoveryFailureReason {
 /// 役割: 呼び出し元（再招待の開始・完了の判定）が理由を持ち、画面には [`ReinviteFailureReason::fold`] の結果だけを渡す
 /// （`UISF-34`・`LIFE-42`・`THRT-25`）。理由は画面・応答に出さない。型を置いても `UISF-34` を満たしたことにはならない（ACPT-7）。
 /// 列挙子は欄を持たず、値・誤りの文字列を運ばない（`SECR-23`）。`Debug` は固定の文字列だけで列挙子名も出さない。
-/// `Display`・`FromStr`・`Default`・`From` は実装しない。crate の外に出さない（`pub(crate)`。公開の範囲は #6236、結線は #5820）。
+/// `Display`・`FromStr`・`Default`・`From` は実装しない。crate の外に出さない（`pub(crate)`。公開の範囲は #6236、結線は #5810）。
 /// 監査のラベルは決定が無く置かない。
 #[cfg_attr(
     not(test),
     expect(
         dead_code,
-        reason = "kept crate-private until the wiring exists (TASK-773 follow-up, #5820, #6236); no code constructs the variants yet"
+        reason = "kept crate-private until the wiring exists (TASK-773 follow-up, #5810, #6236); no code constructs the variants yet"
     )
 )]
 // `#[non_exhaustive]` は crate の中では効かない。公開に戻すときのために残す（#6236）。
@@ -306,7 +306,7 @@ pub(crate) enum ReinviteFailureReason {
     Rejected,
     /// 期限切れ（`AUDB-16`）。
     Expired,
-    /// 開始と完了のブラウザが違う（〔提案〕。この理由を出す検査は本体にまだ無く、結線は #5820）。
+    /// 開始と完了のブラウザが違う（〔提案〕。この理由を出す検査は本体にまだ無く、結線は #5810）。
     BindingRejected,
 }
 
@@ -314,7 +314,7 @@ pub(crate) enum ReinviteFailureReason {
     not(test),
     expect(
         dead_code,
-        reason = "kept crate-private until the wiring exists (TASK-773 follow-up, #5820, #6236); nothing calls these methods yet"
+        reason = "kept crate-private until the wiring exists (TASK-773 follow-up, #5810, #6236); nothing calls these methods yet"
     )
 )]
 impl ReinviteFailureReason {
@@ -329,12 +329,12 @@ impl ReinviteFailureReason {
 }
 
 /// 失敗の表示の鍵（仮称）。本体は文言を持たない。画面ごとの文言の持ち主と引き方は未決
-/// （未決。決める人は利用者で、追跡は #5820。ログインの失敗の文言は組込み先。`UISF-29`〔移管済み。実行は組込み先〕）。
+/// （未決。決める人は利用者で、追跡は #5810。ログインの失敗の文言は組込み先。`UISF-29`〔移管済み。実行は組込み先〕）。
 ///
 /// 値は 1 種類で、理由・ハンドルの有無などを運ばない ZST である。したがって鍵の値から
 /// 復旧への導線を出し分けることはできず、組込み先も出し分けてはならない（`UISF-26`・`UISF-4`）。
-/// 導線を常に表示することは画面の試験の対象で、本体の型では確かめられない（組込み先の画面試験。#5819）。
-/// 軸は「理由」で、画面の軸は持たない（未決。決める人は利用者で、追跡は #5820。`UISF-30`〜`UISF-33`）。
+/// 導線を常に表示することは画面の試験の対象で、本体の型では確かめられない（組込み先の画面試験。`docs/records/task-773-display-compare.md`）。
+/// 軸は「理由」で、画面の軸は持たない（未決。決める人は利用者で、追跡は #5810。`UISF-30`〜`UISF-33`）。
 ///
 /// `Default` を付けないのは、作る道を [`UniformFailure::message_key`] の 1 つに保つため。
 /// 単一の列挙子の enum にしないのは、後で軸を足す余地を非公開の欄で残すため。
@@ -565,7 +565,7 @@ mod tests {
     }
 
     // UISF-26: 導線の出し分けに使える欄を鍵が運ばない（size_of == 0）。落ちる変更: ハンドルの有無などの欄を足す。
-    // 導線が常に表示されることは本体の型では確かめられず、組込み先の画面試験（#5819）で確かめる。
+    // 導線が常に表示されることは本体の型では確かめられず、組込み先の画面試験（`docs/records/task-773-display-compare.md`）で確かめる。
     #[test]
     fn uisf_26_key_carries_no_payload() {
         assert_eq!(core::mem::size_of::<FailureMessageKey>(), 0);
