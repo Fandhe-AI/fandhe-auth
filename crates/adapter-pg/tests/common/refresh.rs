@@ -125,7 +125,7 @@ pub struct PreFixShareLockStore {
     pub seeder: PgTokenStore,
 }
 
-async fn pre_fix_rotate(
+pub async fn pre_fix_rotate(
     pool: &PgPool,
     rotation: Recorded<RefreshRotation>,
 ) -> Result<Result<RefreshRotationOutcome, StoreError>, sqlx::Error> {
