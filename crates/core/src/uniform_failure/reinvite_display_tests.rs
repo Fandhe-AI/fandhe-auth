@@ -1,11 +1,9 @@
 //! UISF-34（本体に残る部分）・LIFE-42・THRT-25: 再招待の失敗の理由で、本体が外へ出す表示の面が分かれないことを確かめる。
 //! 文言の本文・画面・管理者への再発行の案内は組込み先の試験。画面の軸は未決（決める人は利用者で、追跡は #5820）。
 
-use super::{FailureMessageKey, LoginFailureReason, ReinviteFailureReason, UniformFailure};
+use super::display_test_support::{distinct, surface};
+use super::{LoginFailureReason, ReinviteFailureReason};
 use crate::db_contract::Rejection;
-use core::hash::{Hash, Hasher};
-use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, HashSet};
 
 const REINVITE_REASONS: [ReinviteFailureReason; 4] = [
     ReinviteFailureReason::Missing,
@@ -24,44 +22,6 @@ const fn index(r: ReinviteFailureReason) -> usize {
         ReinviteFailureReason::Expired => 2,
         ReinviteFailureReason::BindingRejected => 3,
     }
-}
-
-// 本体が外へ出す表示の面。文言は試験用の仮の表を鍵で引いた結果。
-#[derive(Debug, PartialEq, Eq, Hash)]
-struct Surface {
-    failure_debug: String,
-    failure_debug_alt: String,
-    failure_hash: u64,
-    key: FailureMessageKey,
-    key_debug: String,
-    key_debug_alt: String,
-    text: &'static str,
-}
-
-fn text_table() -> HashMap<FailureMessageKey, &'static str> {
-    HashMap::from([(
-        UniformFailure::new().message_key(),
-        "test-only-uniform-failure-text",
-    )])
-}
-
-fn surface(f: UniformFailure) -> Surface {
-    let mut h = DefaultHasher::new();
-    f.hash(&mut h);
-    let key = f.message_key();
-    Surface {
-        failure_debug: format!("{f:?}"),
-        failure_debug_alt: format!("{f:#?}"),
-        failure_hash: h.finish(),
-        key,
-        key_debug: format!("{key:?}"),
-        key_debug_alt: format!("{key:#?}"),
-        text: text_table()[&key],
-    }
-}
-
-fn distinct<T: Hash + Eq>(items: impl IntoIterator<Item = T>) -> usize {
-    items.into_iter().collect::<HashSet<T>>().len()
 }
 
 // UISF-34: 前提 = 全ての理由 / 期待 = 配列が全列挙子を含み、表示の面が 1 種類。

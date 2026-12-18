@@ -743,6 +743,8 @@ mod tests {
 }
 
 #[cfg(test)]
+mod display_test_support;
+#[cfg(test)]
 mod login_display_tests;
 #[cfg(test)]
 mod recovery_display_tests;
