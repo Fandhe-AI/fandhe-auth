@@ -3,6 +3,7 @@
 `TASK-555`（親 Issue #666）の記録の置き場。対象のビヘイビアは `AVLB-32`（移管）と `AVLB-33`（SPLIT。本体の契約＋組込み先の実行）。
 1/10（Issue #667）の節を埋め、2/10〜10/10 は見出しだけ置く。
 2026-12-18 の追記: 2/10 の節を埋めた（#668）。
+2026-12-18 の追記: 3/10 の節を埋めた（#669）。
 
 この文書は前提と所在の記述であり、判定・値の決定・「確定」への変更は人が行う（`ACPT-7`）。
 spec の本文・組込み先の本文は転記せず、ID で引く。
@@ -74,9 +75,48 @@ spec の本文・組込み先の本文は転記せず、ID で引く。
 - 1/10 の 5 章の未決（spec の `TASK-555` に「扱い: 移管」の行が無い点）は今も同じ。
 - #668 に `hold:boundary` が付いていない点の扱い（#667 には付いていた）。
 
-## 3/10（#669）
+## 3/10 発行の記録を発行と同じトランザクションにする（#669）
 
-未記入（該当の sub-issue で埋める）。
+この節は Claude の読みと実測の記録で、判定ではない。
+
+- 基準: この節を書いた時点の `docs/spec` の pin は `fbc28b71fff94cf78244afc2923ce7a82c915c00`（冒頭の pin は書き換えない）。
+
+### 1. 対象 ID の分類
+
+- `AAUD-9`（検討中）は本体（core）に残る契約で、`migration/library-boundary-map.md` の分類は `core`。担当は `TASK-480`、前提は `TASK-619`（`AUDB-52`）。
+- `AVLB-33` の 2026-12-12 の追記（`D-2026-12-12-13` の (3)(c)・`D-2026-12-12-14` の (4)(i)）により、「行はあるのに記録が無い発行が 0 件」は `AVLB-33` の確定の範囲の外で、`AAUD-9` が持つ。
+- `AVLB-32` は本節で扱わない（2/10 の記録）。spec の本文は写さず、ID で引く。
+
+### 2. 既存の実装と試験への対応づけ
+
+- `TASK-480`（#1598）と `TASK-619`（#1593）は閉じており、`AAUD-9` の実装と試験は済んでいる。記録は `docs/records/` の `TASK-480` の発行の記録（`issuance-same-tx`）と `TASK-619` の発行の監査の記録（`issuance-audit`）。
+- 実装（試験専用の参照実装 `crates/adapter-pg`）: `exchange_auth_code`（消費・発行物・記録を 1 トランザクション）と `rotate_refresh`（回転と記録を 1 トランザクション）。
+- 試験（`#[ignore]`。Docker が要る。`crates/adapter-pg/tests/`）: `issuance_same_tx_pg.rs`・`issuance_record_fault_pg.rs`・`issuance_sigterm_pg.rs`・`issuance_sigkill_pg.rs`。
+- この段で足したコード・試験は 0 件。
+
+### 3. この repo の状態（実測）
+
+- 棚卸し: `TASK-480` の棚卸しの基準 `8bcc7bec` から本節の基準の main までに、`crates/adapter-pg/src`・`crates/core/src/db_contract`・`crates/core/src/audit_writer` を変えたコミットは 7 件（#7010・#6962・#6955・#6950・#6904・#6787・#6933）。題名からは、発行の経路の追加は読み取れない。#6904 は題名が `test(db-tests)` で試験側の変更。
+- 再実行: `cargo test -p fandhe-auth-adapter-pg --locked --test issuance_same_tx_pg --test issuance_record_fault_pg --test issuance_sigterm_pg --test issuance_sigkill_pg -- --ignored` を新規に実行。終了コード 0。4 本の `test result` は 2・2・3・3 件で、合計 10 件が ok、failed 0、ignored 0。`TASK-480` の記録の値は流用していない。
+
+### 4. 受け入れ条件の状態
+
+- 「発行と記録が同じトランザクションで確定する」: 参照実装の範囲では上の試験がその形を確かめる。参照実装での結果で、組込み先の合格にも `AAUD-9` の確定にも数えない（`ACPT-7`・`CG-2`）。
+- `AAUD-9` は検討中のまま。本記録は条件を満たしたことを意味しない。
+
+### 5. 限界
+
+- 回転にはアクセストークンの行が無い。
+- 記録を `Recorded` と `AuditEvent::token_issued` のどちらで満たすかは未決。
+- `TASK-480` の記録の未決 (a)〜(e) は変えない。
+- 子に signal handler が無く、組込み先の graceful な停止は範囲外。
+- 別の保存先との両立（`AAUD-11`）は `TASK-482` の担当。
+
+### 6. 人が決めること
+
+- #669 を、`TASK-480` と重なる記録の段として完了で閉じるか、not planned で閉じるか。
+- `TASK-555` の成果物で、`AAUD-9` の分を `TASK-480` の成果で数えてよいか。
+- `TASK-480` の未決 (a)〜(e)（決める人は利用者）。
 
 ## 4/10（#670）
 
