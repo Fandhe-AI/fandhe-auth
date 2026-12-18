@@ -75,6 +75,7 @@ LIB は全行が検討中〔提案〕〔未検証〕。HOST・PLG・UISF はス�
 - 2026-12-10 の追記は `docs/rules/library-boundary/review-1-d-2026-12-10.md` を読む
 - 2026-12-11 の追記（前半）は `docs/rules/library-boundary/review-1-d-2026-12-11-a.md` を読む
 - 2026-12-11 の追記（後半）・2026-12-12 の追記は `docs/rules/library-boundary/review-1-d-2026-12-11-to-12.md` を読む
+- 2026-12-18 の追記（`D-2026-12-18-6`。`hold:boundary`・`owner:joint` の付け外し）は `docs/implement-issue-tree-run/run-guard-late-additions.md` を読む
 
 ### 2026-12-05 の見直し 2（`D-2026-12-05-5`。SESS-5 の見直し 3 の分は `D-2026-12-05-6`。利用者は問いごとに推奨の選択肢を選んだ）
 
