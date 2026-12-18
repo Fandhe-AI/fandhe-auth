@@ -6,7 +6,8 @@
 //! 型と（名前, 値）の列挙までで、値の持ち主は `acr`=TASK-341・`amr`=TASK-342・イベント ID の導出=TASK-337・名前の最終=TASK-346。
 //! 閉じた集合で、組み立てで禁止パターンに当たる名前を拒否する（CLM-3）。大文字小文字の無視と最後の `/` の後ろへの適用は安全側の追加。
 //! 欠けた入力の拒否は `draft` が持つ（CLM-29。#449）。
-//! 範囲外: `jti` の形（#450）、直列化と署名への接続、ID トークンの他のクレーム（OPRV-38）。
+//! `jti` の生成器は `jti` が持つ（#450）。形の規則と上限の残りは #3707・#3708。
+//! 範囲外: 直列化と署名への接続、ID トークンの他のクレーム（OPRV-38）。
 //! TODO(#451): 直列化を足すときは、文字列のエスケープの規則と試験を同時に足す。`aud` を文字列か配列のどちらで出すかも決める。
 //! この型があっても CLM-1 を満たしたことにはならない（ACPT-7）。置き場と名前は仮称で、人の確認待ち（LIB-15）。
 
@@ -88,6 +89,7 @@ pub(crate) struct AccessTokenClaimParts<'a> {
     pub(crate) aud: &'a [&'a str],
     pub(crate) iat: u64,
     pub(crate) exp: u64,
+    // TODO(#3707): 呼び出し側の任意の文字列をまだ受ける。発行の口を new_access_jti だけにするのは TASK-328。
     pub(crate) jti: &'a str,
     pub(crate) sid: &'a str,
     pub(crate) client_id: &'a str,
@@ -345,6 +347,7 @@ impl AccessTokenClaims {
 }
 
 pub(crate) mod draft;
+pub(crate) mod jti;
 
 #[cfg(test)]
 mod tests;
