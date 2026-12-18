@@ -1,0 +1,1 @@
+{"iss":"https://issuer.example.test","sub":"subject-value-q1","aud":["rs-value-a"],"iat":1700000111,"exp":1700000999,"jti":"jti-value-q2","sid":"sid-value-q3","client_id":"client-value-q4","scope":"scope-value-q5","auth_time":1700000050,"acr":"acr-value-q8","amr":["amr-value-q9"],"https://issuer.example.test/claims/auth_event_id":"event-value-q10"}
