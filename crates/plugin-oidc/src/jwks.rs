@@ -6,7 +6,7 @@
 //!
 //! 満たさない部分: 取得先が許可リスト（`HOST-8`）の中にあることの検査は #5264（保留中）が受け持ち、
 //! この段では満たさない。この口は本番の経路に結線されておらず、結線の前に #5264 の検査と `TASK-743` の
-//! 検査済みの接続の型が要る（`RVPG-24`・`RVPG-26`・`RVPG-27`）。取得の実装は `TASK-739`、署名の検証と `kid` での選択は #5466。
+//! 検査済みの接続の型が要る（`RVPG-24`・`RVPG-26`・`RVPG-27`）。取得の実装は `TASK-739`、署名の検証と `kid` での選択は `signature`（2/10）。
 //! 未知の `kid` は拒否する方針で、取り直すかは `TASK-739`・`TASK-740`（未決）。
 //! 型があることは `PLG-8` を満たしたことを意味しない（`ACPT-7`）。
 //!
@@ -166,8 +166,11 @@ impl JwksDocument {
         Self { body }
     }
 
-    // TODO(#5466): 署名の検証が使う。
-    #[allow(dead_code)]
+    // 署名の検証（`signature`）が使う。結線は #5467・TASK-739。
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "used once the verifier is wired (#5467)")
+    )]
     pub(crate) fn as_str(&self) -> &str {
         &self.body
     }
@@ -184,20 +187,31 @@ impl fmt::Debug for JwksDocument {
 ///
 /// 注意: 暫定のコンストラクタ（`ConnectionKeySource::new`・`JwksUri::new`）が公開である間（`TASK-743` の完了前）は、
 /// 呼び出し元が登録済みの接続と `jwks_uri` の組を渡す前提で、型だけでは登録済みであることを保証しない。
-// TODO(#5466): 検証入力の接続 ID とこの接続 ID が一致しなければ拒否する。
 pub struct ConnectionJwks {
     connection_id: ConnectionId,
     document: JwksDocument,
 }
 
 impl ConnectionJwks {
+    /// 試験用。取得の口を通さずに作る。
+    #[cfg(test)]
+    pub(crate) fn for_test(connection_id: ConnectionId, body: &str) -> Self {
+        Self {
+            connection_id,
+            document: JwksDocument::new(body.to_string()),
+        }
+    }
+
     /// 取得元の接続 ID。
     pub fn connection_id(&self) -> &ConnectionId {
         &self.connection_id
     }
 
-    // TODO(#5466): 署名の検証が使う。
-    #[allow(dead_code)]
+    // 署名の検証（`signature`）が使う。結線は #5467・TASK-739。
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "used once the verifier is wired (#5467)")
+    )]
     pub(crate) fn document(&self) -> &JwksDocument {
         &self.document
     }

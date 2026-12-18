@@ -23,8 +23,25 @@ pub mod id_token;
 pub mod jwks;
 pub mod reauth;
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "wired by the alg check (#5467) and the production port (TASK-739)"
+    )
+)]
+mod jose;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "wired by the alg check (#5467) and the production port (TASK-739)"
+    )
+)]
+mod signature;
+
 // TODO(TASK-739): discovery・JWKS の取得・code_challenge の計算と Google の設定を実装する（PLG-26・PLG-27）。
 // TODO(TASK-730): 認可コードフローの PKCE と nonce を実装する。
-// TODO(TASK-731): 1/10 で署名の検証の入力（id_token）と鍵の取得の口（jwks）を置いた。残りの受け先は
-// #5466 署名、#5467 alg、#5468 iss、#5469 aud、#5470 azp、#5471・#5472 exp・iat、#5473 負の試験（PLG-8〜PLG-10）。
+// TODO(TASK-731): 1/10 で入力（id_token）と鍵の取得の口（jwks）、2/10 で署名の検証（signature）を置いた。残りの受け先は
+// #5467 alg の方式集合との突合（SIGN-6。parse_header は crit・b64・typ を検査済みで、alg は読むだけ）、#5468 iss、#5469 aud、#5470 azp、#5471・#5472 exp・iat、#5473 負の試験（PLG-8〜PLG-10）。
 // TODO(TASK-714): 本体からこの crate への依存が 0 件であることの検査を置く（LIB-2）。

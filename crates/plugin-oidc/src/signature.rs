@@ -1,0 +1,243 @@
+//! ID トークンの署名の検証（`TASK-731` 2/10。名前・置き場・誤りの対応付けは〔提案〕で人の確認待ち）。
+//!
+//! 根拠: `PLG-8` の (1)(2)(5)(6)・`DPOL-47`・`SECR-11`。暗号の計算は口 [`JwsVerifyPort`] に任せ、この crate では書かない。
+//! 口・関数・結果の型は crate 内だけで、検証を外す実装を外から差し込めない。本番の口の実装は置かない
+//! （暗号 crate の採否と置き場は未決。`DPOL-10`・`DPOL-11`・`LIB-15`。受け先は `TASK-739`）。
+//!
+//! 方式はトークンの `alg` から選ばない。口の実装が 1 つの方式に固定し、`alg` の照合と許す方式の集合は
+//! #5467・`TASK-743` が受け持つ。この段は `PLG-8` の (3)(4) を満たさない。署名が空のトークンは口を呼ばず拒否する。
+//! ヘッダの `jku`・`jwk`・`x5u`・`x5c` は読まない。鍵は接続の JWKS から `kid` の完全一致 1 件だけで選ぶ。
+//! 署名が合っただけで、トークンの受理ではない（`iss`・`aud`・`exp` などは後段。`ACPT-7`）。
+
+use core::fmt;
+
+use fandhe_auth_core::external_login::PluginError;
+use fandhe_auth_secret::SecretString;
+
+use crate::id_token::SignatureInput;
+use crate::jose::{base64url, json};
+use crate::jwks::ConnectionJwks;
+
+/// 口が署名を受け入れなかった印。理由も入力も運ばない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SignatureRejected;
+
+/// 選んだ鍵（JWK）の文字列のメンバーへの読み取り口。`Debug` は値を出さない。
+pub(crate) struct SelectedJwk<'a> {
+    members: &'a [(String, String)],
+}
+
+impl SelectedJwk<'_> {
+    /// 文字列のメンバーの値。
+    pub(crate) fn member(&self, name: &str) -> Option<&str> {
+        self.members
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// base64url（正準な形）で符号化されたメンバーの復号結果。
+    pub(crate) fn member_bytes(&self, name: &str) -> Option<Vec<u8>> {
+        base64url::decode(self.member(name)?.as_bytes())
+    }
+}
+
+impl fmt::Debug for SelectedJwk<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SelectedJwk(<redacted>)")
+    }
+}
+
+/// 署名の検証の口。既定の実装つきのメソッドは置かない（`HOST-23`）。
+///
+/// 実装する側の義務（型では縛れない）:
+/// 1. 方式を 1 つに固定する。トークンのヘッダを受け取らず、`alg` で方式を選ばない。
+/// 2. 鍵の `kty`・`crv` などが方式に合わなければ拒否する。
+/// 3. 鍵・署名の形の異常はすべて拒否し、常に成功を返さない。
+/// 4. 署名と暗号は検証済みの既存の crate だけで行い、自作しない（`DPOL-47`・`LIB-21`）。
+pub(crate) trait JwsVerifyPort {
+    /// `signing_input` は受け取ったままの `header.payload` のバイト列。
+    fn verify(
+        &self,
+        key: &SelectedJwk<'_>,
+        signing_input: &[u8],
+        signature: &[u8],
+    ) -> Result<(), SignatureRejected>;
+}
+
+/// 署名が合った、という結果だけを表す。作れるのは [`verify_id_token_signature`] の成功だけ。
+/// ペイロードは個人情報を含みうるため秘密値の型で持つ。`Clone`・`Default`・`Display` は実装せず、`Debug` は値を出さない。
+pub(crate) struct VerifiedSignature {
+    alg: String,
+    payload: SecretString,
+}
+
+impl VerifiedSignature {
+    /// トークンのヘッダが名乗った `alg`。署名の検証に使った方式ではなく、許す方式の集合との突合は後段（#5467・`TASK-743`）。
+    pub(crate) fn alg(&self) -> &str {
+        &self.alg
+    }
+
+    /// 署名が合ったペイロード（UTF-8 の JSON テキスト。形は後段が検証する）。
+    pub(crate) fn payload(&self) -> &SecretString {
+        &self.payload
+    }
+}
+
+impl fmt::Debug for VerifiedSignature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("VerifiedSignature(<redacted>)")
+    }
+}
+
+/// 3 部に分けた compact JWS。各部は空でなく、base64url の文字だけ。
+struct Compact<'a> {
+    signing_input: &'a str,
+    header: &'a str,
+    payload: &'a str,
+    signature: &'a str,
+}
+
+fn split_compact(token: &str) -> Option<Compact<'_>> {
+    let mut parts = token.split('.');
+    let (header, payload, signature) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    let sig_start = token.len() - signature.len();
+    Some(Compact {
+        signing_input: token.get(..sig_start.checked_sub(1)?)?,
+        header,
+        payload,
+        signature,
+    })
+}
+
+fn decode_segment(s: &str) -> Option<Vec<u8>> {
+    if s.is_empty() {
+        return None;
+    }
+    base64url::decode(s.as_bytes())
+}
+
+/// 検査済みのヘッダ（`kid` と、トークンが名乗る `alg`）。
+struct Header {
+    kid: String,
+    alg: String,
+}
+
+/// ヘッダを検査して `kid`・`alg` を読む（SIGN-6）。
+/// - `crit` があれば拒否する（扱える拡張が無い。RFC 7515 4.1.11）。
+/// - `b64` があれば拒否する（`b64: false` の非符号化ペイロード。RFC 7797。`true` の明示も扱わず安全側に倒す）。
+/// - `typ` があれば文字列で `JWT`（大文字小文字を区別しない）に限る。
+/// - `alg` は文字列で必須。`kid` が無い・文字列でないときも拒否する〔提案。鍵が 1 つでも必須にする安全側の締め〕。
+///
+/// `alg` は方式を選ぶのに使わない。方式集合との突合は #5467・`TASK-743` が [`VerifiedSignature::alg`] で行う。
+fn parse_header(header: &[u8]) -> Option<Header> {
+    let text = core::str::from_utf8(header).ok()?;
+    let members = json::top_level_members(text)?;
+    if members.iter().any(|m| m.key == "crit" || m.key == "b64") {
+        return None;
+    }
+    if let Some(typ) = members.iter().find(|m| m.key == "typ")
+        && !json::decode_string(typ.raw)?.eq_ignore_ascii_case("JWT")
+    {
+        return None;
+    }
+    let alg = json::decode_string(members.iter().find(|m| m.key == "alg")?.raw)?;
+    let kid = json::decode_string(members.iter().find(|m| m.key == "kid")?.raw)?;
+    Some(Header { kid, alg })
+}
+
+/// JWKS の 1 件の鍵。文字列のメンバーだけを持つ。
+struct Jwk {
+    members: Vec<(String, String)>,
+    use_ok: bool,
+}
+
+impl Jwk {
+    fn kid(&self) -> Option<&str> {
+        self.members
+            .iter()
+            .find(|(k, _)| k == "kid")
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+// TODO(TASK-743): 本文長と keys 件数の上限を、取得の口（検査済みの長さの上限つきの形）で受けて超過時に InvalidResponse で拒否する。
+fn parse_jwks(text: &str) -> Result<Vec<Jwk>, PluginError> {
+    let bad = PluginError::InvalidResponse;
+    let top = json::top_level_members(text).ok_or(bad)?;
+    let keys = top.iter().find(|m| m.key == "keys").ok_or(bad)?;
+    let elements = json::array_elements(keys.raw).ok_or(bad)?;
+    if elements.is_empty() {
+        return Err(bad);
+    }
+    let mut out: Vec<Jwk> = Vec::with_capacity(elements.len());
+    for el in elements {
+        let members = json::top_level_members(el).ok_or(bad)?;
+        let mut strings = Vec::new();
+        let mut use_ok = true;
+        for m in &members {
+            let value = json::decode_string(m.raw);
+            if m.key == "use" {
+                use_ok = value.as_deref() == Some("sig");
+            }
+            if let Some(v) = value {
+                strings.push((m.key.clone(), v));
+            }
+        }
+        let jwk = Jwk {
+            members: strings,
+            use_ok,
+        };
+        if let Some(kid) = jwk.kid()
+            && out.iter().any(|o| o.kid() == Some(kid))
+        {
+            return Err(bad);
+        }
+        out.push(jwk);
+    }
+    Ok(out)
+}
+
+/// `input` の ID トークンの署名を、`jwks`（同じ接続から取得した鍵の集まり）の鍵で `port` に検証させる。
+///
+/// 順序: 接続の照合 → 分割 → ヘッダ → JWKS → 鍵の選択 → 口。接続 ID が違えば口を呼ばない（`PLG-8` の (6)）。
+/// トークン・`kid`・署名の拒否は [`PluginError::Signature`]、JWKS の形の誤りは [`PluginError::InvalidResponse`]
+/// （対応付けは〔提案〕。`PLG-31`・`PLG-38`）。誤りは入力の中身を運ばない。
+pub(crate) fn verify_id_token_signature<P: JwsVerifyPort + ?Sized>(
+    input: &SignatureInput<'_>,
+    jwks: &ConnectionJwks,
+    port: &P,
+) -> Result<VerifiedSignature, PluginError> {
+    let rejected = PluginError::Signature;
+    if input.connection_id() != jwks.connection_id() {
+        return Err(rejected);
+    }
+    let token = input.token().expose();
+    let parts = split_compact(token).ok_or(rejected)?;
+    let header = decode_segment(parts.header).ok_or(rejected)?;
+    let payload = decode_segment(parts.payload).ok_or(rejected)?;
+    let signature = decode_segment(parts.signature).ok_or(rejected)?;
+    let Header { kid, alg } = parse_header(&header).ok_or(rejected)?;
+    let payload = String::from_utf8(payload).map_err(|_| rejected)?;
+    let keys = parse_jwks(jwks.document().as_str())?;
+    let mut matches = keys.iter().filter(|k| k.kid() == Some(kid.as_str()));
+    let key = matches.next().ok_or(rejected)?;
+    if matches.next().is_some() || !key.use_ok {
+        return Err(rejected);
+    }
+    let selected = SelectedJwk {
+        members: &key.members,
+    };
+    port.verify(&selected, parts.signing_input.as_bytes(), &signature)
+        .map_err(|_| rejected)?;
+    Ok(VerifiedSignature {
+        alg,
+        payload: SecretString::new(payload),
+    })
+}
+
+#[cfg(test)]
+mod tests;

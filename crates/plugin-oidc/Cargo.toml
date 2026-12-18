@@ -18,3 +18,9 @@ workspace = true
 fandhe-auth-core = { path = "../core" }
 # ID トークンを秘密値の型で持つ（SECR-10・SECR-11）。辺は scripts/check-crate-deps.sh の許可表にある。
 fandhe-auth-secret = { path = "../secret" }
+
+[dev-dependencies]
+# 試験専用: 署名の検証の試験で本物の ES256 の署名・検証を流す（PLG-8 の受け入れ 1・2）。本番の暗号 crate の採否の決定ではない
+# （人が選ぶ。DPOL-10・DPOL-11）。本番の依存の木に入れない。版と feature は fandhe-auth-core の dev 依存と同じ。
+# 承認の読み: D-2026-12-14-1 の本体 crate の dev 依存の範囲に当たると読む（plugin-oidc が本体に当たるかは人の確認待ち）。本体の新規依存は足さない。
+ring = { version = "0.17.14", default-features = false }
