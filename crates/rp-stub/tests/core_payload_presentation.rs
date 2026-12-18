@@ -46,9 +46,17 @@ fn new_key() -> EcdsaKeyPair {
 }
 
 fn sign(key: &EcdsaKeyPair, claims: &Map<String, Value>) -> String {
+    sign_raw(
+        key,
+        &serde_json::to_vec(&Value::Object(claims.clone())).unwrap(),
+    )
+}
+
+/// ペイロードの生バイト列をそのまま署名入力に載せる（再直列化しない）。
+fn sign_raw(key: &EcdsaKeyPair, payload: &[u8]) -> String {
     let header = json!({"alg": "ES256", "typ": "at+jwt", "kid": "k1"});
-    let enc = |v: &Value| URL_SAFE_NO_PAD.encode(serde_json::to_vec(v).unwrap());
-    let input = format!("{}.{}", enc(&header), enc(&Value::Object(claims.clone())));
+    let h = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header).unwrap());
+    let input = format!("{h}.{}", URL_SAFE_NO_PAD.encode(payload));
     let sig = key.sign(&SystemRandom::new(), input.as_bytes()).unwrap();
     format!("{input}.{}", URL_SAFE_NO_PAD.encode(sig.as_ref()))
 }
@@ -73,7 +81,10 @@ fn accepts_core_payload_with_nine_plus_four() {
     let c = fixture();
     let key = new_key();
     let mut r = receiver(&key, &c);
-    let got = r.present(&sign(&key, &c), now(&c)).unwrap();
+    let raw = FIXTURE
+        .strip_suffix('\n')
+        .expect("fixture ends with newline");
+    let got = r.present(&sign_raw(&key, raw.as_bytes()), now(&c)).unwrap();
     let s = |k: &str| c[k].as_str().unwrap().to_owned();
     assert_eq!((got.iss.clone(), got.sub.clone()), (s("iss"), s("sub")));
     assert_eq!(got.aud, vec![c["aud"][0].as_str().unwrap().to_owned()]);

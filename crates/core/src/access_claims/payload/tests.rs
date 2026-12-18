@@ -58,7 +58,7 @@ fn escaped(s: &str) -> String {
 #[test]
 fn payload_matches_fixture_bytes() {
     let payload = build(ISS, "subject-value-q1").to_json_payload();
-    assert_eq!(FIXTURE.strip_suffix('\n'), Some(payload.expose()));
+    assert!(FIXTURE.strip_suffix('\n') == Some(payload.expose()));
 }
 
 /// CLM-1・CLM-2・CLM-3: 名前の並びは 9 + 4 で、禁止パターンに当たる名前は無い。
