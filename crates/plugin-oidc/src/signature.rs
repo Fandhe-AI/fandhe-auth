@@ -68,10 +68,16 @@ pub(crate) trait JwsVerifyPort {
 /// 署名が合った、という結果だけを表す。作れるのは [`verify_id_token_signature`] の成功だけ。
 /// ペイロードは個人情報を含みうるため秘密値の型で持つ。`Clone`・`Default`・`Display` は実装せず、`Debug` は値を出さない。
 pub(crate) struct VerifiedSignature {
+    alg: String,
     payload: SecretString,
 }
 
 impl VerifiedSignature {
+    /// トークンのヘッダが名乗った `alg`。署名の検証に使った方式ではなく、許す方式の集合との突合は後段（#5467・`TASK-743`）。
+    pub(crate) fn alg(&self) -> &str {
+        &self.alg
+    }
+
     /// 署名が合ったペイロード（UTF-8 の JSON テキスト。形は後段が検証する）。
     pub(crate) fn payload(&self) -> &SecretString {
         &self.payload
@@ -114,16 +120,33 @@ fn decode_segment(s: &str) -> Option<Vec<u8>> {
     base64url::decode(s.as_bytes())
 }
 
-/// ヘッダから `kid` を読む。`crit` があれば拒否する（扱える拡張が無い。RFC 7515 4.1.11）。
-/// `kid` が無い・文字列でないときも拒否する〔提案。鍵が 1 つでも必須にする安全側の締め〕。
-fn header_kid(header: &[u8]) -> Option<String> {
+/// 検査済みのヘッダ（`kid` と、トークンが名乗る `alg`）。
+struct Header {
+    kid: String,
+    alg: String,
+}
+
+/// ヘッダを検査して `kid`・`alg` を読む（SIGN-6）。
+/// - `crit` があれば拒否する（扱える拡張が無い。RFC 7515 4.1.11）。
+/// - `b64` があれば拒否する（`b64: false` の非符号化ペイロード。RFC 7797。`true` の明示も扱わず安全側に倒す）。
+/// - `typ` があれば文字列で `JWT`（大文字小文字を区別しない）に限る。
+/// - `alg` は文字列で必須。`kid` が無い・文字列でないときも拒否する〔提案。鍵が 1 つでも必須にする安全側の締め〕。
+///
+/// `alg` は方式を選ぶのに使わない。方式集合との突合は #5467・`TASK-743` が [`VerifiedSignature::alg`] で行う。
+fn parse_header(header: &[u8]) -> Option<Header> {
     let text = core::str::from_utf8(header).ok()?;
     let members = json::top_level_members(text)?;
-    if members.iter().any(|m| m.key == "crit") {
+    if members.iter().any(|m| m.key == "crit" || m.key == "b64") {
         return None;
     }
-    let kid = members.iter().find(|m| m.key == "kid")?;
-    json::decode_string(kid.raw)
+    if let Some(typ) = members.iter().find(|m| m.key == "typ")
+        && !json::decode_string(typ.raw)?.eq_ignore_ascii_case("JWT")
+    {
+        return None;
+    }
+    let alg = json::decode_string(members.iter().find(|m| m.key == "alg")?.raw)?;
+    let kid = json::decode_string(members.iter().find(|m| m.key == "kid")?.raw)?;
+    Some(Header { kid, alg })
 }
 
 /// JWKS の 1 件の鍵。文字列のメンバーだけを持つ。
@@ -197,7 +220,7 @@ pub(crate) fn verify_id_token_signature<P: JwsVerifyPort + ?Sized>(
     let header = decode_segment(parts.header).ok_or(rejected)?;
     let payload = decode_segment(parts.payload).ok_or(rejected)?;
     let signature = decode_segment(parts.signature).ok_or(rejected)?;
-    let kid = header_kid(&header).ok_or(rejected)?;
+    let Header { kid, alg } = parse_header(&header).ok_or(rejected)?;
     let payload = String::from_utf8(payload).map_err(|_| rejected)?;
     let keys = parse_jwks(jwks.document().as_str())?;
     let mut matches = keys.iter().filter(|k| k.kid() == Some(kid.as_str()));
@@ -211,6 +234,7 @@ pub(crate) fn verify_id_token_signature<P: JwsVerifyPort + ?Sized>(
     port.verify(&selected, parts.signing_input.as_bytes(), &signature)
         .map_err(|_| rejected)?;
     Ok(VerifiedSignature {
+        alg,
         payload: SecretString::new(payload),
     })
 }

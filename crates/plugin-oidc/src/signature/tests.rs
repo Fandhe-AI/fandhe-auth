@@ -184,6 +184,16 @@ fn plg_8_malformed_tokens_and_kid_cases_never_reach_the_port() {
             "{\"alg\":\"ES256\",\"kid\":\"k1\",\"crit\":[\"x\"],\"x\":1}",
             PAYLOAD,
         ),
+        // typ の不一致・typ が文字列でない・b64・alg 無し・alg が文字列でない（SIGN-6）
+        p.sign(
+            "{\"alg\":\"ES256\",\"kid\":\"k1\",\"typ\":\"at+jwt\"}",
+            PAYLOAD,
+        ),
+        p.sign("{\"alg\":\"ES256\",\"kid\":\"k1\",\"typ\":1}", PAYLOAD),
+        p.sign("{\"alg\":\"ES256\",\"kid\":\"k1\",\"b64\":false}", PAYLOAD),
+        p.sign("{\"alg\":\"ES256\",\"kid\":\"k1\",\"b64\":true}", PAYLOAD),
+        p.sign("{\"kid\":\"k1\"}", PAYLOAD),
+        p.sign("{\"alg\":1,\"kid\":\"k1\"}", PAYLOAD),
         // 重複したメンバー・object でないヘッダ
         p.sign("{\"kid\":\"k1\",\"kid\":\"k1\"}", PAYLOAD),
         p.sign("[]", PAYLOAD),
@@ -200,6 +210,13 @@ fn plg_8_malformed_tokens_and_kid_cases_never_reach_the_port() {
     }
     // 対照: 正しい形のトークンは、口が受け入れれば通る。
     assert!(run(&t, &good, &AcceptAll).is_ok());
+    // typ が JWT（大文字小文字を問わない）なら通り、alg はヘッダの値が結果に残る。
+    let t2 = p.sign(
+        "{\"alg\":\"ES256\",\"kid\":\"k1\",\"typ\":\"jwt\"}",
+        PAYLOAD,
+    );
+    let v = run(&t2, &good, &AcceptAll).unwrap();
+    assert_eq!(v.alg(), "ES256");
 }
 
 #[test]
