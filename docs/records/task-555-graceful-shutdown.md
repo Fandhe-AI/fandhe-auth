@@ -10,6 +10,7 @@
 2026-12-18 の追記: 7/10 の節を埋めた（#673）。
 2026-12-18 の追記: 8/10 の節を埋めた（#674）。
 2026-12-18 の追記: 9/10 の節を埋めた（#675）。
+2026-12-18 の追記: 10/10 の節を埋めた（#676）。
 
 この文書は前提と所在の記述であり、判定・値の決定・「確定」への変更は人が行う（`ACPT-7`）。
 spec の本文・組込み先の本文は転記せず、ID で引く。
@@ -169,6 +170,66 @@ spec の本文・組込み先の本文は転記せず、ID で引く。
 - 再提示による失効（`AUDB-10`・`AUDB-18`）を再送の結果として受け入れるか。
 - 受け先の行の確認。`hold:boundary` が付いていない点の扱い。
 
-## 10/10（#676）
+## 10/10 試験結果のまとめと利用者の判定の材料（#676）
 
-未記入（該当の sub-issue で埋める）。
+この節は Claude の集計と実測の記録で、判定ではない。判定・値の決定・「確定」への変更は人が行う（`ACPT-7`・`CG-2`）。
+
+### 1. 基準
+
+- spec の pin は `fbc28b71fff94cf78244afc2923ce7a82c915c00`。main の base commit は `38bbe826`。実行日は 2026-12-18。
+
+### 2. TASK-555 の要求と記録の対応
+
+| 要求（ID） | 本体の担当／移管と、この repo の状態 | 記録の節 |
+|---|---|---|
+| 受付を止める・完了を待つ・上限で強制終了する（`AVLB-32`） | 移管。この repo では未実施 | 1/10・2/10 |
+| 要求を流しながら停止の合図を送り、最初の送信の失敗を数える（`AVLB-32`） | 移管。この repo では未実施（枠の整理のみ） | 4/10・5/10 |
+| 発行の記録を発行と同じトランザクションにする（`AAUD-9`） | 本体に残る契約。`TASK-480` の成果。参照実装で再実行 | 3/10 |
+| 停止と再起動の枠 | 参照実装で、試行ごとに新しい子を起動する形だけ | 6/10 |
+| 二重の発行 0（`AVLB-33`） | 参照実装で実測 | 7/10 |
+| outbox の取りこぼしと、停止の後の未完了（`AVLB-33`） | 参照実装で実測 | 8/10 |
+| 成功を受け取っていない発行と再送（`AVLB-33`） | 参照実装で実測。`lost_response` の扱いは未決 | 9/10 |
+
+### 3. 今回の再実行（実測）
+
+- 走査: `git grep -n -i -E "sigterm|sigint|ctrlc|graceful|shutdown|first.?send" -- crates/core crates/secret crates/client crates/plugin-oidc crates/db-tests crates/backend crates/minimal-host` を新規に実行。一致 0 件。本体の crate と `crates/backend` に停止の実装は無い。
+- 試験: `cargo test -p fandhe-auth-adapter-pg --locked --test issuance_same_tx_pg --test issuance_record_fault_pg --test issuance_sigterm_pg --test issuance_sigkill_pg --test issuance_resend_pg --test outbox_lease_sigkill_pg --test outbox_stop_restart_pg -- --ignored --nocapture` を新規に実行。終了コード 0。前の段の値は流用していない。
+- バイナリごとの `test result`（全て failed 0・ignored 0）: `issuance_record_fault_pg` 2 件・`issuance_resend_pg` 5 件（子の入口を含む）・`issuance_same_tx_pg` 2 件・`issuance_sigkill_pg` 3 件・`issuance_sigterm_pg` 3 件・`outbox_lease_sigkill_pg` 2 件・`outbox_stop_restart_pg` 2 件。合計 19 件が ok。
+- 交換・回転 × SIGTERM・SIGKILL の各時点（`before_issue`・`after_issue`・`after_record`・`at_commit`・`after_return`）は 50 回ずつ、`verified=50`。`committed` は `at_commit`・`after_return` が 50、他の 3 時点が 0。`double_sessions`・`double_lineages` は events・refresh・access とも 0。
+- 再送（9/10）: 交換・回転 × SIGTERM・SIGKILL の 4 組とも、再送 200・成功 150・`lost_response` 50（`at_commit` の 50 回）・成功を受け取り済み 50（`after_return`）。9/10 の記録と同じ件数。
+- outbox（8/10）: 停止なしは投入 10000・送出 10000・distinct 10000・重複 0・missing 0・unexpected 0・leftover 0。SIGKILL は投入 10000・送出 10008・distinct 10000・重複の送出 8（止めた時点の貸出 8 が全て回収）・missing 0・unexpected 0・leftover 0。貸出の回収は 3 種の貸出時間とも `within_lease=true`。
+- 停止と再起動（8/10）: 投入 1000・送出 1800・distinct 1000・重複の送出 800・missing 0・unexpected 0・SIGTERM 50 回・SIGKILL 50 回・止めた時点の貸出 800 が全て回収・未完了 0（`open_at_end=0`）。
+- 重複の送出は at-least-once の読みで、受け手が冪等に扱う前提（8/10 の記録）。
+
+### 4. 受け入れ条件の状態
+
+- 「実行結果の記録がある」: 本節で記録した。
+- 「判定は利用者が行う段」: 本節は材料で、次は利用者（または利用者が指名する人）が行う。
+  - 合否の判定。
+  - #676・#666 の閉じ方。
+  - `AVLB-33` の確定の範囲・根拠欄への記録。
+  - `TASK-119`（`ACPT-40`）の `AVLB-32` の実測の判定と記録。
+- 参照実装（`crates/adapter-pg`）での結果は、`AVLB-33` の確定にも組込み先の合格にも数えない（`ACPT-7`・`CG-2`）。
+
+### 5. 限界
+
+- 子に signal handler が無い。
+- 起動し直す単位は試行ごとの新しい子で、同じサービスの再起動ではない（`TODO(TASK-716)`）。
+- 回転にはアクセストークンの行が無い。
+- `AVLB-32` の分は、この repo では未実施。
+- 本体の crate にも `crates/backend` にも停止のコードは無い（`D-2026-11-20-3`）。
+
+### 6. 人が決めること（一覧）
+
+1/10〜9/10 の未決をまとめた。新しい論点は足していない。
+
+- 各 sub-issue（#667〜#675）と #676・#666 の閉じ方（1/10〜9/10）。
+- 成果物「グレースフルな停止の実装」をこの repo で数えるか（1/10・2/10）。
+- spec の `TASK-555` に「扱い: 移管」の行が無い点（1/10）。
+- `AAUD-9` の分を `TASK-480` の成果で数えてよいか（3/10）。
+- 試行ごとに新しい子を起動する形を、再起動の枠として数えるか（6/10）。
+- 二重・outbox の数え方の読み（7/10・8/10）。
+- `lost_response` の試行と再提示による失効（`AUDB-10`・`AUDB-18`）の突き合わせ（9/10）。
+- 受け先の行の確認（`D-2026-12-03-20` の (4)(c)(i)。1/10〜9/10）。
+- #668 以降に `hold:boundary` が無い点の扱い（9/10 ほか）。
+- `ACPT-40`（`TASK-119`）の `AVLB-32` の実測の担当の確認（1/10）。
