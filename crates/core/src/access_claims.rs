@@ -344,7 +344,7 @@ impl AccessTokenClaims {
     }
 }
 
-mod draft;
+pub(crate) mod draft;
 
 #[cfg(test)]
 mod tests;
