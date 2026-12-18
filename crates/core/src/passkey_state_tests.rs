@@ -16,6 +16,18 @@ impl Rng for Failing {
     }
 }
 
+/// 正規形の文字列を 16 バイトに戻す（試験用。ハイフンを除いた 32 桁の 16 進）。
+fn decode_bytes(t: &str) -> [u8; 16] {
+    let h: Vec<u8> = t.bytes().filter(|c| *c != b'-').collect();
+    assert_eq!(h.len(), 32);
+    let mut out = [0u8; 16];
+    for (i, o) in out.iter_mut().enumerate() {
+        let s = std::str::from_utf8(&h[i * 2..i * 2 + 2]).unwrap();
+        *o = u8::from_str_radix(s, 16).unwrap();
+    }
+    out
+}
+
 fn pid() -> PrincipalId {
     PrincipalId::new(vec![9, 8, 7]).unwrap()
 }
@@ -61,7 +73,7 @@ fn pkey14_binding_kind_and_principal() {
 #[test]
 fn pkey9_generate_sets_version4_and_variant() {
     for seed in 0..64 {
-        let b = *id(seed).as_bytes();
+        let b = decode_bytes(id(seed).expose());
         assert_eq!(b[6] >> 4, 4);
         assert_eq!(b[8] >> 6, 0b10);
     }
@@ -78,7 +90,7 @@ fn host2_generate_propagates_rng_failure() {
 fn pkey9_text_roundtrip_and_shape() {
     for seed in 0..64 {
         let a = id(seed);
-        let t = a.to_text();
+        let t = a.expose();
         assert_eq!(t.len(), 36);
         for (i, c) in t.chars().enumerate() {
             if [8, 13, 18, 23].contains(&i) {
@@ -87,13 +99,13 @@ fn pkey9_text_roundtrip_and_shape() {
                 assert!(c.is_ascii_digit() || ('a'..='f').contains(&c));
             }
         }
-        assert_eq!(StateId::parse(&t), Some(a));
+        assert_eq!(StateId::parse(t).unwrap().expose(), t);
     }
 }
 
 #[test]
 fn pkey9_parse_rejects_non_canonical() {
-    let t = id(1).to_text();
+    let t = id(1).expose().to_owned();
     let cases = [
         t.to_uppercase(),
         format!("{{{t}}}"),
@@ -113,14 +125,17 @@ fn pkey9_parse_rejects_non_canonical() {
         "é".repeat(18),
     ];
     for c in cases {
-        assert_eq!(StateId::parse(&c), None, "{c}");
+        assert!(StateId::parse(&c).is_none(), "{c}");
     }
 }
 
 #[test]
 fn pkey9_store_id_is_raw_bytes() {
     let a = id(3);
-    assert_eq!(a.to_store_id().as_bytes(), a.as_bytes().as_slice());
+    assert_eq!(
+        a.to_store_id().as_bytes(),
+        decode_bytes(a.expose()).as_slice()
+    );
 }
 
 #[test]
@@ -128,7 +143,7 @@ fn secr23_debug_hides_values() {
     let a = id(5);
     let dbg = format!("{a:?}");
     assert_eq!(dbg, "StateId(..)");
-    let t = a.to_text();
+    let t = a.expose();
     assert!(!dbg.contains(&t[..8]));
     let b = format!("{:?}", StateBinding::Reauth(pid()));
     assert!(!b.contains("09") && !b.contains('7'));
