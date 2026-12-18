@@ -55,6 +55,7 @@
 //! - 再認証の画面で別の本人の passkey を使った場合（`LGUI-10`・`SESS-15`）。別の案内を求める原文のため、`fold()` で畳まない。
 //! - 上限に達したときの表示（`LGUI-12`・`THRT-1`・`THRT-3`）。同じ型に含めるかは未決（`UISF-33` と一緒に人が決める）。
 //! - fail-closed の間の表示（`AVLB-22`・`UISF-1`）。
+//! - 復旧の上限に達した後の表示（`UISF-33`・`THRT-1`）。同じ型に含めるかは未決。
 //!
 //! 監査の記録との関係: `LoginFailureReason::audit_label` が `PKEY-36` の監査の記録に渡す口。
 //! `AuthEvent` へ列挙子で渡すこと・理由を監査の記録にだけ出すことは `D-2026-11-30-5` の (3)(b)(c)。ここでは `AuthEvent` を作らない。
@@ -65,12 +66,21 @@
 //! `invitation/tests/uniform_display_tests.rs`）。承認口（`UISF-30`）は畳まず、案内に値を出さないことを
 //! `approval_confirmation` の試験と走査で確かめる（場面ごとの案内の差は許される）。
 //!
-//! 後続: 復旧・再招待への適用は #5815・#5816、文言の走査は #5817、
+//! 復旧（`UISF-32`）: 理由は `RecoveryFailureReason`（内部）で、表示には `fold` の結果だけを使う（試験は
+//! `uniform_failure/recovery_display_tests.rs`）。本体が観測できる違いだけを列挙子にし、ストレージの契約が区別しない
+//! 誤り・使用済み・別の本人・失効済みは 1 つにまとめる（`THRT-25`・`LIFE-24`）。`UISF-33` の上限後の表示は同じ型に
+//! 含めるか未決で、この型は登録の有無を同じ値に畳むところまでを持つ。型があっても `UISF-32`・`UISF-33` を満たしたことにはならない（ACPT-7）。
+//!
+//! ```compile_fail,E0603
+//! // UISF-32・#6236: RecoveryFailureReason は crate の外に出ていない（陽性対照は上の UniformFailure の例）
+//! use fandhe_auth_core::uniform_failure::RecoveryFailureReason;
+//! ```
+//!
+//! 後続: 再招待への適用は #5816、文言の走査は #5817、
 //! 応答時間の確かめ方は #5818（許容値は測って決める。`THRT-29`）、試験の仕様は #5819、結線は #5820。
 
 use core::fmt;
 
-// TODO(#5815): 復旧（UISF-32・UISF-33）の理由の型から、同様に理由を捨てて畳む変換を足す。
 // TODO(#5816): 再招待（UISF-34）の理由の型から、同様に理由を捨てて畳む変換を足す。
 
 /// 失敗の一様な表示を表す値。
@@ -223,6 +233,48 @@ impl LoginFailureReason {
     }
 }
 
+/// 復旧の画面の失敗の内部の理由（仮称〔提案〕。名前・置き場・列挙子の切り方は人が決める）。
+///
+/// 役割: 呼び出し元（復旧の開始の判定）が理由を持ち、画面には [`RecoveryFailureReason::fold`] の結果だけを渡す
+/// （`UISF-32`・`THRT-25`）。理由は画面・応答に出さない。型を置いても `UISF-32`・`UISF-33` を満たしたことにはならない（ACPT-7）。
+/// 列挙子は欄を持たず、ハンドル・コード・誤りの文字列・状態コードを運ばない（`SECR-23`）。
+/// `Debug` は固定の文字列だけで列挙子名も出さない。`Display`・`FromStr`・`Default`・`From` は実装しない。
+/// crate の外に出さない（`pub(crate)`。公開の範囲は #6236、結線は #5820）。監査のラベルは決定が無く置かない。
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "kept crate-private until the wiring exists (TASK-773 follow-up, #5820, #6236); no code constructs the variants yet"
+    )
+)]
+// `#[non_exhaustive]` は crate の中では効かない。公開に戻すときのために残す（#6236）。
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub(crate) enum RecoveryFailureReason {
+    /// ハンドルから本人を引けない（未登録。`THRT-25`）。
+    UnknownHandle,
+    /// コードの形式の不正（`UISF-32`）。
+    CodeMalformed,
+    /// ストレージの契約の拒否。誤り・使用済み・別の本人・失効済みを区別しない（`THRT-25`・`LIFE-24`）。
+    CodeRejected,
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "kept crate-private until the wiring exists (TASK-773 follow-up, #5820, #6236); nothing calls these methods yet"
+    )
+)]
+impl RecoveryFailureReason {
+    /// 理由を捨てて一様な失敗に畳む。逆向きの道は無い（wildcard を使わない）。
+    pub(crate) const fn fold(self) -> UniformFailure {
+        match self {
+            Self::UnknownHandle | Self::CodeMalformed | Self::CodeRejected => UniformFailure::new(),
+        }
+    }
+}
+
 /// 失敗の表示の鍵（仮称）。本体は文言を持たない。画面ごとの文言の持ち主と引き方は未決
 /// （#5813〜#5816 で人が決める。ログインの失敗の文言は組込み先。`UISF-29`〔移管済み。実行は組込み先〕）。
 ///
@@ -287,6 +339,13 @@ impl fmt::Debug for LoginFailureReason {
     }
 }
 
+impl fmt::Debug for RecoveryFailureReason {
+    /// 固定の文字列だけを書く。列挙子名も出さない（`THRT-25`・`SECR-11` に倣う）。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RecoveryFailureReason")
+    }
+}
+
 impl fmt::Debug for UniformFailure {
     /// 固定の文字列だけを書く。derive は内部の形に依存するため使わない。
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -296,7 +355,7 @@ impl fmt::Debug for UniformFailure {
 
 #[cfg(test)]
 mod tests {
-    use super::{FailureMessageKey, LoginFailureReason, UniformFailure};
+    use super::{FailureMessageKey, LoginFailureReason, RecoveryFailureReason, UniformFailure};
     use core::hash::{Hash, Hasher};
     use std::collections::hash_map::DefaultHasher;
     use std::collections::{HashMap, HashSet};
@@ -349,14 +408,7 @@ mod tests {
 
     // 試験用の仮の理由の列挙（行ごと）。本物の理由の型と畳む変換は各画面の実装で置き換える。
     // 招待（UISF-31）の本物は `invitation/tests/uniform_display_tests.rs`。
-    // TODO(#5815): 復旧（UISF-32・UISF-33）の本物の理由の型ができたら置き換える。
-    #[derive(Clone, Copy)]
-    enum RecoveryReason {
-        RegisteredWrong,
-        UnregisteredWrong,
-        Malformed,
-        Used,
-    }
+    // 復旧（UISF-32）の本物は `recovery_display_tests.rs`。
     // TODO(#5816): 再招待（UISF-34）の本物の理由の型ができたら置き換える。
     #[derive(Clone, Copy)]
     enum ReinviteReason {
@@ -392,23 +444,21 @@ mod tests {
     // 理由を運ぶ欄を足す変更の検出は size_of == 0（uisf_26_key_carries_no_payload）と compile_fail の doctest。
     #[test]
     fn uisf_4_message_key_is_single_per_reason_set() {
-        use RecoveryReason as R;
         use ReinviteReason as N;
         let login: HashSet<_> = ALL_LOGIN_REASONS
             .iter()
             .map(|r| r.fold().message_key())
             .collect();
         assert_eq!(login.len(), 1);
-        assert_eq!(
-            keys(&[
-                R::RegisteredWrong,
-                R::UnregisteredWrong,
-                R::Malformed,
-                R::Used
-            ])
-            .len(),
-            1
-        );
+        let recovery: HashSet<_> = [
+            RecoveryFailureReason::UnknownHandle,
+            RecoveryFailureReason::CodeMalformed,
+            RecoveryFailureReason::CodeRejected,
+        ]
+        .iter()
+        .map(|r| r.fold().message_key())
+        .collect();
+        assert_eq!(recovery.len(), 1);
         assert_eq!(
             keys(&[N::Used, N::Expired, N::OtherBrowser, N::Superseded]).len(),
             1
@@ -594,6 +644,15 @@ mod tests {
     assert_not_impl!(LoginFailureReason: core::str::FromStr);
     // UISF-4: 既定の理由を持たない（Default が無い）。
     assert_not_impl!(LoginFailureReason: Default);
+    // UISF-32: 復旧の理由も同じ性質（From・Into・Display・FromStr・Default が無い）。
+    assert_not_impl!(UniformFailure: From<RecoveryFailureReason>);
+    assert_not_impl!(RecoveryFailureReason: From<UniformFailure>);
+    assert_not_impl!(UniformFailure: Into<RecoveryFailureReason>);
+    assert_not_impl!(FailureMessageKey: Into<RecoveryFailureReason>);
+    assert_not_impl!(RecoveryFailureReason: From<FailureMessageKey>);
+    assert_not_impl!(RecoveryFailureReason: core::fmt::Display);
+    assert_not_impl!(RecoveryFailureReason: core::str::FromStr);
+    assert_not_impl!(RecoveryFailureReason: Default);
     // 公開の型側の同じ性質（公開の doctest の compile_fail と二重に守る）。
     assert_not_impl!(UniformFailure: core::fmt::Display);
     assert_not_impl!(FailureMessageKey: core::fmt::Display);
@@ -607,7 +666,17 @@ mod tests {
             crate::uniform_failure::LoginFailureReason::UnknownHandle;
         assert_eq!(r.fold(), UniformFailure::new());
     }
+
+    // UISF-32・#6236: crate の中では型名を名指しできる（名前の変更・移動を検出する）。
+    #[test]
+    fn uisf_32_recovery_reason_is_nameable_inside_crate() {
+        let r: crate::uniform_failure::RecoveryFailureReason =
+            crate::uniform_failure::RecoveryFailureReason::UnknownHandle;
+        assert_eq!(r.fold(), UniformFailure::new());
+    }
 }
 
 #[cfg(test)]
 mod login_display_tests;
+#[cfg(test)]
+mod recovery_display_tests;
