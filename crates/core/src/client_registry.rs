@@ -16,12 +16,12 @@
 //! 読み込みの口は crate 内にとどめる（検査を経ない登録を組込み先が作れないようにする）。公開の範囲は、検査（#420〜#422）の後に人が決める。
 //! 「ステートレス検証のみ」の印（`OCL-10`）は型に入れていない。TODO(#463)。
 //! 「トークン交換を許す」の印（`OCL-61`。延期、`D-2026-11-06-4`）も入れていない。TODO(#3353)。
-//! `OCL-3` の 2026-11-30 の追記（`D-2026-11-30-4`）の「クライアントの表示名」と名前の検査（`OCL-63`）は、下の一覧にも型にも無い。
-//! TODO(#6292): 表示名の項目 `client_name`（必須。`D-2026-12-11-1` の (3)(問5)(i)）を一覧と型に、名前の検査（`OCL-63`）を検証関数（仮称 `AuthConfig::validate`。まだ無い）に足す。
-//! 名前の検査は `OCL-63` の 2026-12-01 追記・2026-12-11 の注と追記、`D-2026-12-11-1` の (3)(問5)、`D-2026-12-11-3` の (3)(表8) に従い、どれも狭めない。
-//! 足すまで要求に実装が追いついていない。中身の未決と伺う時期は `D-2026-12-11-3` の (5)(c)(d)。
+//! `OCL-3` の 2026-11-30 の追記（`D-2026-11-30-4`）の「クライアントの表示名」`client_name`（必須。`D-2026-12-11-1` の (3)(問5)(i)）は一覧と型にある。
+//! 名前の検査（`OCL-63`）は `client_name` module の `check_client_name` が持つ（TASK-296 の #6292）。検証関数（仮称 `AuthConfig::validate`。まだ無い）が
+//! 必ず呼ぶことは #420 が足す。検査は `OCL-63` の 2026-12-01 追記・2026-12-11 の注と追記、`D-2026-12-11-1` の (3)(問5)、`D-2026-12-11-3` の (3)(表8) に従い、どれも狭めない。
 //! 整合検査の入力の型・(A)(B) の検知・仮称 `check_consistency` は `consistency`（TASK-790。`OCL-62`）。
 
+mod client_name;
 mod consistency;
 mod load;
 
@@ -52,6 +52,7 @@ pub(crate) const CLIENT_REGISTRATION_ITEM_NAMES: &[&str] = &[
     "sector_identifier",
     "first_party_rp",
     "introspect_audiences",
+    "client_name",
 ];
 
 /// クライアント識別子。文字種・長さの検査は持たない（`OCL-41`。TASK-315 の #2146・#2148）。
@@ -64,6 +65,25 @@ impl ClientId {
     /// 登録の値を文字列として返す。
     pub(crate) fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+/// クライアントの表示名（`OCL-3`・`OCL-63`）。検査前の登録の値で、検査は `client_name::check_client_name`。
+///
+/// `From<String>`・`Deref`・`Display` は持たない。`Debug` は値を出さない（ログに表示名を出さない。`D-2026-12-01-1` の (3) の付記）。
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ClientName(String);
+
+impl ClientName {
+    /// 登録の値を文字列として返す。
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for ClientName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ClientName(..)")
     }
 }
 
@@ -162,6 +182,7 @@ pub(crate) struct ClientRegistration {
     sector_identifier: Option<SectorId>,
     first_party_rp: bool,
     introspect_audiences: BTreeSet<String>,
+    client_name: ClientName,
 }
 
 impl ClientRegistration {
@@ -237,6 +258,10 @@ impl ClientRegistration {
     pub(crate) fn introspect_audiences(&self) -> &BTreeSet<String> {
         &self.introspect_audiences
     }
+    /// 表示名（必須。`OCL-3`・`OCL-63`）。値は検査前で、検査は `client_name::check_client_name`。
+    pub(crate) fn client_name(&self) -> &ClientName {
+        &self.client_name
+    }
 }
 
 #[cfg(test)]
@@ -307,6 +332,7 @@ mod tests {
             sector_identifier: Some(SectorId(format!("{id}.example"))),
             first_party_rp: false,
             introspect_audiences: BTreeSet::new(),
+            client_name: ClientName(format!("Client {id}")),
         }
     }
 

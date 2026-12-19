@@ -1,4 +1,4 @@
-//! 外部 Identity の連結のメモリ実装の試験（TASK-751 5/8。`IDLK-1`〜`IDLK-3`・`IDLK-6`）。
+//! 外部 Identity の連結のメモリ実装の試験（TASK-751 5/8。`IDLK-1`〜`IDLK-3`・`IDLK-6`。一覧は TASK-757 2/6 の `IDLK-18`）。
 //! 〔モック〕の確認で、`IDLK-2`・`AUDB-74` の充足・確定の根拠にしない（ACPT-7）。
 //! 契約テストの表は `contract.rs`、変異の検知は `tests/mutation/identity_link_m74.rs`（7/8）。同じメールでの自動連結の負の試験は `email_negative.rs`（6/8）。
 
@@ -8,7 +8,7 @@ mod store;
 
 use fandhe_auth_core::db_contract::{
     ChangeKind, ExternalIdentityKey, ExternalIdentityLink, IdentityLinkOutcome, IdentityLinkStore,
-    PrincipalId, Recorded, Rejection, StoreError,
+    LinkedIdentitySummary, PrincipalId, Recorded, Rejection, StoreError,
 };
 use fandhe_auth_core::external_assertion::{AssertionIssuer, ConnectionId, ExternalSubject};
 use std::future::Future;
@@ -50,6 +50,18 @@ fn find(s: &MemoryIdentityLinkStore, k: &ExternalIdentityKey) -> Option<Principa
 
 fn list(s: &MemoryIdentityLinkStore, p: u8) -> Vec<ExternalIdentityKey> {
     block_on(s.list_external_identities(&who(p))).unwrap()
+}
+
+// 順序は契約で約束しないので、接続 ID を並べ替えて返す。
+fn summaries(s: &MemoryIdentityLinkStore, p: u8) -> Vec<String> {
+    let v: Vec<LinkedIdentitySummary> =
+        block_on(s.list_linked_identity_summaries(&who(p))).unwrap();
+    let mut ids: Vec<String> = v
+        .iter()
+        .map(|x| x.connection_id().as_str().to_owned())
+        .collect();
+    ids.sort();
+    ids
 }
 
 const REJECTED: LinkResult = Err(StoreError::Rejected(Rejection::AlreadyLinked));
@@ -133,6 +145,35 @@ fn idlk2_find_and_list_are_read_only_and_scoped() {
 }
 
 #[test]
+fn idlk18_summaries_return_linked_connections() {
+    let s = MemoryIdentityLinkStore::new();
+    link(&s, 1, &key("c1", "i", "s")).unwrap();
+    link(&s, 1, &key("c2", "i", "s")).unwrap();
+    assert_eq!(summaries(&s, 1), vec!["c1", "c2"]);
+    assert_eq!(summaries(&s, 1).len(), list(&s, 1).len());
+}
+
+#[test]
+fn idlk18_summaries_exclude_other_principals() {
+    let s = MemoryIdentityLinkStore::new();
+    link(&s, 1, &key("c-shared", "i", "s1")).unwrap();
+    link(&s, 1, &key("c1", "i", "s1")).unwrap();
+    link(&s, 2, &key("c-shared", "i", "s2")).unwrap();
+    link(&s, 2, &key("c2", "i", "s2")).unwrap();
+    assert_eq!(summaries(&s, 1), vec!["c-shared", "c1"]);
+    assert_eq!(summaries(&s, 2), vec!["c-shared", "c2"]);
+}
+
+#[test]
+fn idlk18_summaries_unknown_principal_is_empty_and_read_only() {
+    let s = MemoryIdentityLinkStore::new();
+    link(&s, 1, &key("c1", "i", "s")).unwrap();
+    assert!(summaries(&s, 9).is_empty());
+    assert_eq!(summaries(&s, 1), vec!["c1"]);
+    assert_eq!((s.link_count(), s.record_count()), (1, 1));
+}
+
+#[test]
 fn audb28_poisoned_lock_is_unknown_not_success() {
     let s = MemoryIdentityLinkStore::new();
     let k = key("c", "i", "s");
@@ -145,6 +186,10 @@ fn audb28_poisoned_lock_is_unknown_not_success() {
     );
     assert_eq!(
         block_on(s.list_external_identities(&who(1))),
+        Err(StoreError::Unknown)
+    );
+    assert_eq!(
+        block_on(s.list_linked_identity_summaries(&who(1))),
         Err(StoreError::Unknown)
     );
 }

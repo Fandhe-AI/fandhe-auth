@@ -23,6 +23,10 @@ subtle = { version = "2.6.1", default-features = false }
 # 試験専用: RFC 9449 の既知解（AGCR-24）を本物の SHA-256・ES256 で流す。本番の暗号 crate の採否の決定ではない（人が選ぶ。
 # DPOL-10・DPOL-11・K7）。本番の依存の木に入れない。default-features = false は D-2026-11-20-14 の (4)(b)。
 ring = { version = "0.17.14", default-features = false }
+# 試験専用: unicode_text の自前の表（OCL-63）を、全スカラー値で外部の実装と突き合わせる（D-2026-12-19-2 の (3)(b)(i)。crate の選びは Claude の案）。
+# 既に Cargo.lock にある版。範囲は fandhe-auth-core の dev-dependencies だけで、本番の依存の木に入れない（D-2026-12-14-1 の常設の承認）。
+icu_properties = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+unicode-normalization = { version = "0.1.26", default-features = false }
 
 [lints]
 workspace = true

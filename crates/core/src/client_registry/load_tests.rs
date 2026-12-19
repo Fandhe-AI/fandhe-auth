@@ -31,6 +31,7 @@ fn entry(items: Vec<(&str, V)>) -> RegistrationEntry {
 fn required(id: &str) -> Vec<(&'static str, V)> {
     vec![
         ("client_id", t(id)),
+        ("client_name", t("n")),
         ("client_type", t("public")),
         ("redirect_uris", l(&["https://x.example/cb"])),
         ("default_scopes", l(&["openid"])),
@@ -42,8 +43,9 @@ fn required(id: &str) -> Vec<(&'static str, V)> {
     ]
 }
 
-const REQUIRED_NAMES: [&str; 9] = [
+const REQUIRED_NAMES: [&str; 10] = [
     "client_id",
+    "client_name",
     "client_type",
     "redirect_uris",
     "default_scopes",
@@ -223,7 +225,7 @@ fn only_exact_spellings_of_type_and_auth_method_are_accepted() {
 #[test]
 fn unknown_repeated_and_duplicate_client_id_are_rejected() {
     let mut items = required("a");
-    items.push(("client_name", t("n")));
+    items.push(("no_such_item", t("n")));
     assert_eq!(failure_of(items), LoadFailure::UnknownItem);
     let mut items = required("a");
     items.push(("dpop_required", V::Flag(true)));

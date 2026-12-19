@@ -9,8 +9,8 @@ use std::collections::BTreeSet;
 use fandhe_auth_secret::SecretString;
 
 use super::{
-    CLIENT_REGISTRATION_ITEM_NAMES, ClientId, ClientRegistration, ClientType, LifetimeSecs,
-    RedirectUri, SectorId, TokenEndpointAuthMethod, VerificationKey,
+    CLIENT_REGISTRATION_ITEM_NAMES, ClientId, ClientName, ClientRegistration, ClientType,
+    LifetimeSecs, RedirectUri, SectorId, TokenEndpointAuthMethod, VerificationKey,
 };
 use crate::signing_alg::SigningAlg;
 
@@ -261,6 +261,7 @@ fn convert(entry: RegistrationEntry) -> Result<ClientRegistration, LoadFailure> 
     let set = |l: Vec<String>| l.into_iter().collect::<BTreeSet<String>>();
     Ok(ClientRegistration {
         client_id: ClientId(s.req("client_id", text)?),
+        client_name: ClientName(s.req("client_name", text)?),
         client_type: s.req("client_type", client_type)?,
         redirect_uris: s
             .req("redirect_uris", list)?

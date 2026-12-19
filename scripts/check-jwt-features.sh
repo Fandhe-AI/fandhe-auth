@@ -12,6 +12,7 @@
 # 毎回、先に合成の木と偽 crate の自己試験（T1-T13・Q1-Q4）を流し、検出器が常に 0 を返す状態を防ぐ。
 # 出力は crate 名・版・feature 名・件数・規則名だけ（cargo の生の出力は絶対パスを含むため出さない）。
 # 限界: 別 workspace の crates/trial-deps/fuzz・組込み先の最終バイナリ・名前を変えた fork は対象外。発見的な検査で TASK-83 の代わりにならない。
+#   RP  RP 向け crate（RP_PKGS）が走査の範囲の根に無ければ検査不能（2。TASK-669 3/4。範囲から黙って外れる道を塞ぐ）。
 # 終了コード: 0 合格 / 1 違反または自己試験の異常 / 2 検査不能（fail-closed）。
 set -euo pipefail
 unset CDPATH
@@ -209,10 +210,12 @@ main() {
   trap cleanup EXIT
 
   selftest
+  rp_selftest
   check_member_classification
 
   local tree nodes n
   build_feature_args "${PROD_FEATURES:-}"
+  check_rp_scope
   tree="$(jf_tree "${ROOT_DIR}" locked features,normal,build --workspace "${EXCLUDE_ARGS[@]}" ${FA[@]+"${FA[@]}"})" || exit 2
   case "${tree}" in [0-9]*) ;; *)
     log "error: production tree is empty; cannot inspect"
