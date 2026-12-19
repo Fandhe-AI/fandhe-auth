@@ -58,7 +58,7 @@
 | `backend` | 暫定の置き場 | - | なし | - | - | 直接依存 0 | - |
 
 件数（`cargo metadata` の `dependencies[]`）: `core` 4（normal 3・dev 1）、`secret` 3（normal 1・dev 2）、`db-tests` 2、`client` 0、`plugin-oidc` 3（normal 2・dev 1）、`backend` 0。
-`db-tests`・`plugin-oidc` の dev に直接依存は無い（`cargo tree -e dev` の出力が根の 1 行のみ）。
+`db-tests`・`client`・`backend` の dev に直接依存は無い（`cargo tree -e dev` の出力が根の 1 行のみ）。
 `secret` の `serde` は optional で、既定の feature では木に現れない。
 
 ### 5. 結果 2: 区分ごとの一覧
