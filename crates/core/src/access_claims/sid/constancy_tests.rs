@@ -8,27 +8,46 @@
 use super::*;
 use std::collections::HashSet;
 
+use fandhe_auth_secret::SecretString;
 use ring::hmac;
 use ring::rand::{SecureRandom, SystemRandom};
 
-/// 鍵の材料。`Debug` を持たせず、出力に出さない（SECR-23）。
+/// 鍵の材料。`SecretString`（16 進）で持ち、取り出しは HMAC の初期化の直前だけ（SECR-30・SECR-33）。
+/// `Debug` は固定の文字列で、値を出さない（SECR-23）。
 #[derive(Clone)]
-pub(crate) struct KeyMaterial([u8; 32]);
+pub(crate) struct KeyMaterial(SecretString);
 
 impl KeyMaterial {
     pub(crate) fn random() -> Self {
         let mut k = [0u8; 32];
         SystemRandom::new().fill(&mut k).expect("rng");
-        Self(k)
+        let hex: String = k.iter().map(|b| format!("{b:02x}")).collect();
+        Self(SecretString::new(hex))
+    }
+}
+
+impl std::fmt::Debug for KeyMaterial {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("KeyMaterial(<redacted>)")
     }
 }
 
 /// 本物の HMAC-SHA-256 を持つ試験専用の口。同じ材料から作った口どうしは鍵を共有する。
+/// `Debug` は固定の文字列で、鍵を出さない（SECR-30・SECR-32）。
 pub(crate) struct RingSidMac(hmac::Key);
 
 impl RingSidMac {
     pub(crate) fn new(material: &KeyMaterial) -> Self {
-        Self(hmac::Key::new(hmac::HMAC_SHA256, &material.0))
+        Self(hmac::Key::new(
+            hmac::HMAC_SHA256,
+            material.0.expose().as_bytes(),
+        ))
+    }
+}
+
+impl std::fmt::Debug for RingSidMac {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RingSidMac(<redacted>)")
     }
 }
 
@@ -141,4 +160,15 @@ fn clm12_no_collision_on_boundary_pairs() {
     ];
     let set: HashSet<DerivedSid> = pairs.iter().map(|(l, c)| derive(&port, l, c)).collect();
     assert_eq!(set.len(), pairs.len());
+}
+
+#[test]
+fn secr_30_key_material_and_mac_port_do_not_leak_in_debug() {
+    // 前提: 実行時の乱数で作った鍵の材料と口 / 操作: Debug で整形 / 期待: 固定の文字列で、鍵の値を含まない
+    let m = KeyMaterial::random();
+    let port = RingSidMac::new(&m);
+    let (dm, dp) = (format!("{m:?}"), format!("{port:?}"));
+    assert_eq!(dm, "KeyMaterial(<redacted>)");
+    assert_eq!(dp, "RingSidMac(<redacted>)");
+    assert!(!dm.contains(m.0.expose()) && !dp.contains(m.0.expose()));
 }
