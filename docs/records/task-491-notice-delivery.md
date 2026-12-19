@@ -116,9 +116,29 @@ spec の本文は写さず、ID と項で引く。組込み先の名前・ID・�
 - 基準は `fa45d4b5`。`git grep -n "CounterRegression" -- crates/core/src` の出どころは `auth_event_sink.rs` と契約テストの 2 ファイル。`AuthEvent` の列挙子（`auth_event_sink.rs`）で、3 章の表に直接当たるのは `CounterRegression` の 1 件だけ（目視で照合）。
 - 発見的な確認で、人のレビュー（`TASK-83`）の代わりにならない。`AAUD-40` を確定にしない。
 
+## 2/6 配送失敗の記録の型と保存（#3106）
+
+置き場は `crates/core/src/audit_writer/notice_delivery.rs`（`pub(crate)`）。名前・コード・公開範囲は全て仮称で人の確認待ち。
+追記は既存の `AuditWriter::record`（1 失敗 = 1 追記、再試行なし、誤りは戻り値）で、新しい口は作っていない。
+`AuditEvent` の欄・`adapter-pg` の表・契約は変えていない。〔モック〕の試験で、`AAUD-40` を満たした根拠にしない（`ACPT-7`・`CG-2`）。
+
+| 項目 | 載せ方 |
+| --- | --- |
+| 失敗の種類 | 種別 `notice:delivery_rejected`・`notice:delivery_timeout`（区分 A） |
+| 通知の種類 | detail の 8 コード `notice_recovery`・`notice_passkey_added`・`notice_passkey_deleted`・`notice_reinvite`・`notice_agent_approved`・`notice_agent_revoked`・`notice_failure_threshold`・`notice_counter_regression` |
+| 本人の内部 ID | `AuditTarget::Principal`。actor は付けない |
+| 時刻 | 引数の UTC Unix ミリ秒（`DPOL-3`） |
+
+- 推奨と代替: 2 値を種別 + detail に分けた。種別 1 つ + 合成した detail（16 通り）は読む側で文字列を分ける要があり、`NewAuditEntry` に欄を足すと公開の契約・表・契約テストへ波及するため採らなかった（Claude の案）。
+- 作り方の引数は列挙・本人 ID・時刻だけで、宛先・本文・事業者の応答文・接続元を受けない（`AAUD-32`・`HOST-13`・`SECR-23`）。
+- 区別して数えられること: 種別が他の種類と重ならないことと、(種別, detail) ごとの件数が起こした回数と一致することを試験で確かめた。
+- 対象外: 再送（#3107）、運用担当への知らせ（#3108）、元の操作を失敗にしない保証と「記録の欠け 0 件」の両立（#3109。結線は未）、一連の試験と対応表（#3110）、`replay`・`tally` への追加（`AAUD-1` の表に無い種類）。
+- 人が決める点: 名前・コード・公開範囲、再招待で管理者へ送る通知の「本人」の置き方（本人宛てと管理者宛ての区別は今は残らない）、復旧・再招待を細かく分けるか、接続の失敗・成否不明・宛先なしの扱い（`delivery_timeout` に寄せない）。
+- 基準: `origin/main` は `a10259c8`。検証は `make lint`・`make check`・`make test`（終了コード 0）。PostgreSQL の試験は流していない（未検証。表も実装も変えていない）。
+
 ## 2/6 以降
 
-- 2/6 配送失敗の記録の型（#3106）: 未着手
+- 2/6 配送失敗の記録の型（#3106）: 実装した（上の「2/6」の節）
 - 3/6 再送（#3107）: 未着手
 - 4/6 運用担当への知らせ（#3108）: 未着手
 - 5/6 元の操作を失敗にしない保証（#3109）: 未着手

@@ -104,10 +104,19 @@ async fn invitation_redeem_on_postgres() {
     }
 
     let store = PgInvitationStore::new(pool.clone());
+    // SECR-23: 連絡先は実行時の値と予約済みの無効なドメインで作る。招待は連絡先つきで置く（IDLK-26）。
+    let r = std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish();
+    let contact_of =
+        |tag: &str| Contact::new(format!("{tag}{r:016x}@mail.invalid")).expect("contact");
 
     // 正常系: 全部が 1 行ずつ残り、招待は消費済み。
     let inv1 = invitation("one");
-    store.seed_invitation(&inv1, 1000).await.expect("seed");
+    store
+        .seed_invitation_with_contact(&inv1, &contact_of("a"), 1000)
+        .await
+        .expect("seed");
     store
         .redeem_invitation(recorded(&inv1, 1, 1), 999)
         .await
@@ -142,7 +151,10 @@ async fn invitation_redeem_on_postgres() {
 
     // 期限: exp-1 は成功、exp と exp+1 は期限切れで未消費のまま（AUDB-16）。
     let inv2 = invitation("two");
-    store.seed_invitation(&inv2, 2000).await.expect("seed 2");
+    store
+        .seed_invitation_with_contact(&inv2, &contact_of("b"), 2000)
+        .await
+        .expect("seed 2");
     for now in [2000, 2001] {
         assert_eq!(
             store.redeem_invitation(recorded(&inv2, 4, 4), now).await,
@@ -159,7 +171,10 @@ async fn invitation_redeem_on_postgres() {
 
     // 既存の本人 ID・credential ID は AlreadyRegistered で、招待は未消費のまま、行は増えない。
     let inv3 = invitation("three");
-    store.seed_invitation(&inv3, 3000).await.expect("seed 3");
+    store
+        .seed_invitation_with_contact(&inv3, &contact_of("e"), 3000)
+        .await
+        .expect("seed 3");
     assert_eq!(
         store.redeem_invitation(recorded(&inv3, 1, 9), 0).await,
         Err(StoreError::Rejected(Rejection::AlreadyRegistered))
@@ -179,9 +194,6 @@ async fn invitation_redeem_on_postgres() {
     assert_eq!(counts(&pool).await, [3, 3, 4]);
 
     // AUDB-53・LIFE-12: 連絡先・role・冪等の記録も同じ 1 回の操作で書かれる。
-    let r = std::collections::hash_map::RandomState::new()
-        .build_hasher()
-        .finish();
     let contact = || Contact::new(format!("c{r:016x}@mail.invalid")).expect("contact");
     let inv4 = invitation("four");
     store
@@ -192,10 +204,12 @@ async fn invitation_redeem_on_postgres() {
         .redeem_invitation(recorded(&inv4, 5, 5), 0)
         .await
         .expect("redeem 4");
-    let stored: String = sqlx::query_scalar("SELECT contact FROM principal_contacts")
-        .fetch_one(&pool)
-        .await
-        .expect("contact row");
+    let stored: String =
+        sqlx::query_scalar("SELECT contact FROM principal_contacts WHERE principal_id = $1")
+            .bind(vec![5u8; 4])
+            .fetch_one(&pool)
+            .await
+            .expect("contact row");
     assert_eq!(stored, contact().as_str());
     let role: String =
         sqlx::query_scalar("SELECT role FROM principal_roles WHERE principal_id = $1")
@@ -204,10 +218,10 @@ async fn invitation_redeem_on_postgres() {
             .await
             .expect("role row");
     assert_eq!(role, "member");
-    // 連絡先の無い招待では連絡先の行は増えず、role と冪等の記録は各 1 行（IDLK-26 は未決）。
+    // 連絡先・role・冪等の記録は、成功した本人ごとに 1 行ずつ（IDLK-26）。
     assert_eq!(
         count(&pool, "SELECT count(*) FROM principal_contacts").await,
-        1
+        4
     );
     assert_eq!(
         count(&pool, "SELECT count(*) FROM principal_roles").await,
@@ -266,7 +280,7 @@ async fn invitation_redeem_on_postgres() {
     assert_eq!(counts(&pool).await, before);
     assert_eq!(
         count(&pool, "SELECT count(*) FROM principal_contacts").await,
-        1
+        4
     );
     assert_eq!(
         count(&pool, "SELECT count(*) FROM principal_roles").await,
@@ -311,6 +325,27 @@ async fn invitation_redeem_on_postgres() {
         )
         .await,
         2
+    );
+
+    // IDLK-26: 連絡先の無い招待は拒否され、何も書かず、未消費のまま残る。
+    let bare = invitation("bare");
+    store.seed_invitation(&bare, 7000).await.expect("seed bare");
+    assert_eq!(
+        store.redeem_invitation(recorded(&bare, 8, 8), 0).await,
+        Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+    );
+    assert_eq!(counts(&pool).await, before);
+    assert_eq!(
+        store.redeem_invitation(recorded(&bare, 8, 8), 7000).await,
+        Err(StoreError::Rejected(Rejection::Expired))
+    );
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM invitations WHERE consumed = FALSE"
+        )
+        .await,
+        3
     );
 
     pool.close().await;
