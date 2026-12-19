@@ -13,6 +13,7 @@
 # 限界: マクロが作る属性・include!・#[path]・`target.<triple>` 形のキー（`cfg(` で始まるキーだけ読む）・RUSTFLAGS の実行時の値・解決後の feature 集合（prod_feature_scan.rs の担当）・
 # 語の表に無い名前は見えない。0 件は「対象が無い」ことを表すだけ。発見的な走査で人のレビュー（TASK-83）の代わりにならず、
 # DPOL-28・DPOL-30・DPOL-32 を確定にしない（CG-2・ACPT-7）。
+# 番兵は crates/secret の serde feature と cfg。secret の構成を変えるときはこの script の番兵（sentinel の検査）も追従する（欠けは終了コード 2）。
 # 出力は規則 ID・件数・相対パス:行・名前だけ（ソースの行の中身・絶対パスは出さない）。
 # 終了コード: 0 合否の範囲が 0 件で検査不能も無い / 1 違反か自己試験の失敗 / 2 検査不能（読めない形・未知のメンバー・番兵の欠け・.cargo/config）。
 set -euo pipefail
