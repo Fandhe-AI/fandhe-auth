@@ -1,13 +1,15 @@
 //! 静的な設定からの登録の読み込み（TASK-296 の 2/8。`OCL-1`・`OCL-3`）。名前・形はすべて仮称（人が決める。提案）。
 //!
 //! 組込み先が設定を読み、項目名と値の組へ詰めて渡す。この module はファイル・環境変数・書式を扱わない（`HOST-22`）。
-//! 結果は不変で、登録を変える口を持たない（`OCL-2`・`OCL-8` の向き）。検査（#420〜#422）は含まず、
-//! 一部でも変換できなければ全体を拒否する。誤りは位置と項目名だけを持ち、入力の値を載せない。
+//! 結果は不変で、登録を変える口を持たない（`OCL-2`・`OCL-8` の向き）。必須の項目の欠け（#420）と表示名の検査（`OCL-63`）は
+//! 読み込みの中で必ず行う。組み合わせの検査（#422）は含まない。一部でも拒否すれば全体を拒否する。
+//! 誤りは位置と項目名だけを持ち、入力の値を載せない。
 
 use std::collections::BTreeSet;
 
 use fandhe_auth_secret::SecretString;
 
+use super::client_name::{RegistrationRejected, check_client_name};
 use super::{
     CLIENT_REGISTRATION_ITEM_NAMES, ClientId, ClientName, ClientRegistration, ClientType,
     LifetimeSecs, RedirectUri, SectorId, TokenEndpointAuthMethod, VerificationKey,
@@ -63,6 +65,8 @@ pub(crate) enum LoadFailure {
     UnknownItem,
     /// 同じ `client_id` の登録が 2 件ある（仮の扱い）。
     RepeatedClientId,
+    /// 項目ごとの検査を通らない。項目名と理由だけを持つ。
+    RejectedItem(RegistrationRejected),
 }
 
 /// 読み込みの失敗。何件目の登録か（0 始まり）と理由だけを持つ。
@@ -92,13 +96,14 @@ impl std::fmt::Display for RegistrationLoadError {
             LoadFailure::RepeatedClientId => {
                 write!(f, "registration {i}: duplicate client_id")
             }
+            LoadFailure::RejectedItem(r) => write!(f, "registration {i}: rejected item {r}"),
         }
     }
 }
 
 impl std::error::Error for RegistrationLoadError {}
 
-/// 読み込んだ登録の不変の写し。検査（#420〜#422）を通ったことは表さない。
+/// 読み込んだ登録の不変の写し。必須の項目と表示名は検査済みで、組み合わせ（#422）は未検査。
 /// 変更・再読み込みの口と内部可変性は持たない。
 pub(crate) struct LoadedRegistrations {
     items: Vec<ClientRegistration>,
@@ -138,6 +143,7 @@ pub(crate) fn load_registrations(
     for (index, entry) in entries.into_iter().enumerate() {
         let wrap = |failure| RegistrationLoadError { index, failure };
         let reg = convert(entry).map_err(wrap)?;
+        check_client_name(&reg).map_err(|r| wrap(LoadFailure::RejectedItem(r)))?;
         if items.iter().any(|c| c.client_id() == reg.client_id()) {
             return Err(wrap(LoadFailure::RepeatedClientId));
         }

@@ -77,6 +77,25 @@
 
 ## 3/8 必須の項目の欠けの検査（#420）
 
+`load::load_registrations` が必須の項目の欠けと表示名（`OCL-63`）を検査し、1 件でも拒否なら全体を `Err` にする。
+理由は `registration {位置}: missing item {項目名}`・`registration {位置}: rejected item {項目名}: {理由}` の形で、入力の値・長さは載せない。
+
+必須・任意の区分（〔提案〕。決めるのは人。省略時の既定値を黙って作らない側に倒した）:
+
+| 区分 | 項目 | 根拠 |
+| --- | --- | --- |
+| 必須（10） | `client_id`・`client_name`・`client_type`・`redirect_uris`・`default_scopes`・`grantable_scopes`・`token_lifetime_secs`・`declared_max_lifetime_secs`・`dpop_required`・`first_party_rp` | `client_name` は `D-2026-12-11-1` の (3)(問5)(i)。ほかは `OCL-3` に省略時の扱いの記載が無い |
+| 任意（4） | `id_token_alg`（省略は ES256。`OCL-14`）・`introspect_audiences`（省略は空。`OCL-3`）・`sector_identifier`（省略は `client_id` を sector とみなす。`CLM-7`・`CLM-9`）・`backchannel_logout_uri` | 左のとおり |
+| 条件つき（3） | `token_endpoint_auth_method`・`verification_keys`・`client_secret_hash` | 種別との組み合わせ（`OCL-5`）。#422 が検査する |
+
+分担（`D-2026-10-30-1`）: 本体は項目名つきの理由で拒否を返すまで。起動時の呼び出し・待ち受けを始めないこと・終了コード・ログへの記録は組込み先で、ここでは未検証。
+
+人の判断が要る点:
+
+- 必須・任意の区分の確定（特に `backchannel_logout_uri` の任意、`dpop_required`・`first_party_rp` の必須）。
+- 空の一覧（例 `redirect_uris: []`）を欠けとみなすか。今は受理のまま。
+- `OCL-3`・`OCL-63` のステータスは変えない（`ACPT-7`）。
+
 ## 4/8 型の誤りと、一覧に無い項目の検査（#421）
 
 ## 5/8 種別と認証方式の組み合わせの検査（#422）
