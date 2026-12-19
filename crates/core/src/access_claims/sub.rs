@@ -5,7 +5,7 @@
 //! 鍵は core に入れず、HMAC-SHA-256 は口で受ける（`SECR-5`・`SECR-16`・`DPOL-47`・`LIB-21`。鍵の共有は TASK-334）。
 //! 鍵が無ければ失敗し、代わりの鍵で導かない（`CLM-11`）。
 //! 43 文字は `CLM-4` では PoC の観測値で要件の値ではない。導き方の規定は検討中の `CLM-9`（TASK-331）にある。
-//! 形式条件の検査は `format`（#473）。3×1,000 件の発行の試験は `issuance_tests`（#474）。範囲外: #475・#476 の試験・保存。
+//! 形式条件の検査は `format`（#473）。3×1,000 件の発行の試験は `issuance_tests`（#474）。ログインをまたいだ安定性は `stability_tests`（#475）。範囲外: #476 の試験・保存。
 //! この部品があっても `CLM-4`・`CLM-6`・`CLM-7` を満たしたことにはならない（ACPT-7）。置き場と名前は仮称で、人の確認待ち（`LIB-15`）。
 
 use core::fmt;
@@ -163,5 +163,7 @@ pub(crate) fn derive_sub(
 
 #[cfg(test)]
 mod issuance_tests;
+#[cfg(test)]
+mod stability_tests;
 #[cfg(test)]
 mod tests;

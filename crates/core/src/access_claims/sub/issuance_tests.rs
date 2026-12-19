@@ -1,7 +1,7 @@
 //! 3 クライアント × 1,000 件の `sub` の発行を数える試験（TASK-330 4/8。#474。`CLM-4`・`CLM-6`・`CLM-7`）。
 //!
 //! 〔モック〕で、合格しても満たしたことにはならない（ACPT-7）。値（`sub`・鍵）は assert に出さず、件数だけを比べる（SECR-23）。
-//! 範囲外: 20 回のログイン・復旧の前後（#475）、ブラウザ E2E（#476）、発行の経路への結線。
+//! 20 回のログイン・復旧の前後は `stability_tests`（#475）。範囲外: ブラウザ E2E（#476）、発行の経路への結線。
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -51,7 +51,7 @@ impl SubMacPort for RingSubMac {
 }
 
 /// 入力によらず同じ値を返す陰性対照用の口。
-struct ConstSubMac;
+pub(super) struct ConstSubMac;
 
 impl SubMacPort for ConstSubMac {
     fn mac_sha256(&self, _input: &[u8]) -> Result<[u8; 32], SubMacPortFailed> {
@@ -61,7 +61,7 @@ impl SubMacPort for ConstSubMac {
 
 /// 呼ぶたびに値が変わる陰性対照用の口。
 #[derive(Default)]
-struct CountingSubMac(AtomicU64);
+pub(super) struct CountingSubMac(AtomicU64);
 
 impl SubMacPort for CountingSubMac {
     fn mac_sha256(&self, _input: &[u8]) -> Result<[u8; 32], SubMacPortFailed> {
