@@ -6,15 +6,18 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
+use super::encode;
 use super::{Surface, SurfaceSource, Unscannable};
 
 const MAX_DEPTH: usize = 32;
 
-/// 読み込みの結果。内容か、検査不能の理由。
-pub(super) enum Loaded {
-    Content(Vec<u8>),
+/// 読み込みの結果。内容（読んでいる間だけ借りる。構造体に保持しない）か、検査不能の理由。
+pub(super) enum Loaded<'a> {
+    Content(&'a [u8]),
     Unscannable(Unscannable),
 }
+
+type Sink<'a> = &'a mut dyn for<'x> FnMut(Loaded<'x>);
 
 fn compressed(b: &[u8]) -> bool {
     const MAGIC: [&[u8]; 7] = [
@@ -29,49 +32,55 @@ fn compressed(b: &[u8]) -> bool {
     MAGIC.iter().any(|m| b.starts_with(m))
 }
 
-fn piece(b: Vec<u8>, out: &mut Vec<Loaded>) {
-    if compressed(&b) {
-        out.push(Loaded::Unscannable(Unscannable::SurfaceCompressed));
+fn piece(b: &[u8], out: Sink<'_>) {
+    if compressed(b) {
+        out(Loaded::Unscannable(Unscannable::SurfaceCompressed));
     } else {
-        out.push(Loaded::Content(b));
+        out(Loaded::Content(b));
     }
 }
 
-fn read_file(p: &Path, out: &mut Vec<Loaded>) {
+fn read_file(p: &Path, out: Sink<'_>) {
     let Ok(m) = fs::symlink_metadata(p) else {
-        out.push(Loaded::Unscannable(Unscannable::SurfaceUnreadable));
+        out(Loaded::Unscannable(Unscannable::SurfaceUnreadable));
         return;
     };
     if m.file_type().is_symlink() {
-        out.push(Loaded::Unscannable(Unscannable::SurfaceSymlink));
+        out(Loaded::Unscannable(Unscannable::SurfaceSymlink));
     } else if m.file_type().is_file() {
         let mut b = Vec::new();
         match fs::File::open(p).and_then(|mut f| f.read_to_end(&mut b)) {
-            Ok(_) => piece(b, out),
-            Err(_) => out.push(Loaded::Unscannable(Unscannable::SurfaceUnreadable)),
+            Ok(_) => piece(&b, out),
+            Err(_) => out(Loaded::Unscannable(Unscannable::SurfaceUnreadable)),
         }
     } else {
-        out.push(Loaded::Unscannable(Unscannable::SurfaceNotRegular));
+        out(Loaded::Unscannable(Unscannable::SurfaceNotRegular));
     }
 }
 
-fn walk(p: &Path, depth: usize, out: &mut Vec<Loaded>) {
+fn walk(p: &Path, depth: usize, out: Sink<'_>) {
     let Ok(m) = fs::symlink_metadata(p) else {
-        out.push(Loaded::Unscannable(Unscannable::SurfaceUnreadable));
+        out(Loaded::Unscannable(Unscannable::SurfaceUnreadable));
         return;
     };
     if m.file_type().is_symlink() {
-        out.push(Loaded::Unscannable(Unscannable::SurfaceSymlink));
+        out(Loaded::Unscannable(Unscannable::SurfaceSymlink));
     } else if m.file_type().is_dir() {
         if depth >= MAX_DEPTH {
-            out.push(Loaded::Unscannable(Unscannable::SurfaceUnreadable));
+            out(Loaded::Unscannable(Unscannable::SurfaceUnreadable));
             return;
         }
         let Ok(rd) = fs::read_dir(p) else {
-            out.push(Loaded::Unscannable(Unscannable::SurfaceUnreadable));
+            out(Loaded::Unscannable(Unscannable::SurfaceUnreadable));
             return;
         };
-        let mut children: Vec<_> = rd.filter_map(Result::ok).map(|e| e.path()).collect();
+        let mut children = Vec::new();
+        for e in rd {
+            match e {
+                Ok(e) => children.push(e.path()),
+                Err(_) => out(Loaded::Unscannable(Unscannable::SurfaceUnreadable)),
+            }
+        }
         children.sort();
         for c in children {
             walk(&c, depth + 1, out);
@@ -81,49 +90,52 @@ fn walk(p: &Path, depth: usize, out: &mut Vec<Loaded>) {
     }
 }
 
-/// 面 1 つを読む。並びは固定（ディレクトリは名前順）。
-pub(super) fn load(s: &Surface) -> Vec<Loaded> {
-    let mut out = Vec::new();
+/// 面 1 つを読み、片ごとに `out` へ渡す。並びは固定（ディレクトリは名前順）。
+pub(super) fn load(s: &Surface, out: Sink<'_>) {
     let mut total = 0usize;
-    match &s.source {
-        SurfaceSource::Bytes(b) => piece(b.clone(), &mut out),
-        SurfaceSource::File(p) => read_file(p, &mut out),
-        SurfaceSource::Dir(p) => match fs::symlink_metadata(p) {
-            Ok(m) if m.file_type().is_dir() => walk(p, 0, &mut out),
-            Ok(m) if m.file_type().is_symlink() => {
-                out.push(Loaded::Unscannable(Unscannable::SurfaceSymlink));
+    let mut any_unscannable = false;
+    let mut all_content = true;
+    let mut track = |l: Loaded<'_>| {
+        match &l {
+            Loaded::Content(b) => total += b.len(),
+            Loaded::Unscannable(_) => {
+                any_unscannable = true;
+                all_content = false;
             }
-            Ok(_) => out.push(Loaded::Unscannable(Unscannable::SurfaceNotRegular)),
-            Err(_) => out.push(Loaded::Unscannable(Unscannable::SurfaceUnreadable)),
+        }
+        out(l);
+    };
+    match &s.source {
+        SurfaceSource::Bytes(h) => {
+            let b = encode::hex_decode(h.expose().as_bytes()).unwrap_or_default();
+            piece(&b, &mut track);
+        }
+        SurfaceSource::File(p) => read_file(p, &mut track),
+        SurfaceSource::Dir(p) => match fs::symlink_metadata(p) {
+            Ok(m) if m.file_type().is_dir() => walk(p, 0, &mut track),
+            Ok(m) if m.file_type().is_symlink() => {
+                track(Loaded::Unscannable(Unscannable::SurfaceSymlink));
+            }
+            Ok(_) => track(Loaded::Unscannable(Unscannable::SurfaceNotRegular)),
+            Err(_) => track(Loaded::Unscannable(Unscannable::SurfaceUnreadable)),
         },
     }
-    for l in &out {
-        if let Loaded::Content(b) = l {
-            total += b.len();
-        }
-    }
     let is_dir = matches!(s.source, SurfaceSource::Dir(_));
-    let any_unscannable = out.iter().any(|l| matches!(l, Loaded::Unscannable(_)));
     let empty = if is_dir {
         total == 0 && !any_unscannable
     } else {
-        total == 0 && out.iter().all(|l| matches!(l, Loaded::Content(_)))
+        total == 0 && all_content
     };
     if empty && !s.allow_empty {
-        out.push(Loaded::Unscannable(Unscannable::SurfaceEmpty));
+        out(Loaded::Unscannable(Unscannable::SurfaceEmpty));
     }
-    out
 }
 
-/// 登録簿のファイルが面と同じか、その中にあるか。
-/// 登録簿のパスを解決できないときは、安全側（面の中）として扱う。
+/// 登録簿のファイル（解決済みの絶対パス）が面と同じか、その中にあるか。
 pub(super) fn registry_inside(registry: &Path, s: &Surface) -> bool {
-    let Ok(r) = registry.canonicalize() else {
-        return !matches!(s.source, SurfaceSource::Bytes(_));
-    };
     match &s.source {
         SurfaceSource::Bytes(_) => false,
-        SurfaceSource::File(p) => p.canonicalize().is_ok_and(|c| c == r),
-        SurfaceSource::Dir(p) => p.canonicalize().is_ok_and(|c| r.starts_with(c)),
+        SurfaceSource::File(p) => p.canonicalize().is_ok_and(|c| c == registry),
+        SurfaceSource::Dir(p) => p.canonicalize().is_ok_and(|c| registry.starts_with(c)),
     }
 }

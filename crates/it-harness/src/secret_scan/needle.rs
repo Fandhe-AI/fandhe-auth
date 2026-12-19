@@ -4,6 +4,7 @@
 //! 8 バイト未満の値は針にせず、検査不能として数える（緩めない）。
 
 use std::collections::HashMap;
+use std::fmt;
 
 use fandhe_auth_secret::SecretString;
 
@@ -45,6 +46,12 @@ pub(super) struct Needle {
     pub form: Form,
     pub detail: Detail,
     hex: SecretString,
+}
+
+impl fmt::Debug for Needle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Needle(<redacted>)")
+    }
 }
 
 impl Needle {
@@ -140,33 +147,53 @@ pub(super) struct Hits {
     pub lines: usize,
 }
 
-/// 先頭 8 バイトを鍵にした索引。`needles` は照合の間だけ生バイトを持つ（`Needle::bytes` と同じ扱い）。
+fn key(b: &[u8]) -> u64 {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut h = DefaultHasher::new();
+    h.write(&b[..MIN_LEN]);
+    h.finish()
+}
+
+/// 先頭 8 バイトのハッシュを鍵にした索引。針は 16 進の `SecretString` のまま持ち、
+/// 生バイトは `scan` の間だけ局所に戻す（SECR-30・SECR-33）。
 pub(super) struct Index {
-    needles: Vec<Vec<u8>>,
-    map: HashMap<[u8; MIN_LEN], Vec<usize>>,
+    needles: Vec<SecretString>,
+    map: HashMap<u64, Vec<usize>>,
+}
+
+impl fmt::Debug for Index {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Index(<redacted>)")
+    }
 }
 
 impl Index {
     /// `skip_newlines` が真なら、改行を含む針は索引に入れない（改行を除いた写し用）。
     pub(super) fn new(needles: &[Needle], skip_newlines: bool) -> Self {
-        let bytes: Vec<Vec<u8>> = needles.iter().map(Needle::bytes).collect();
-        let mut map: HashMap<[u8; MIN_LEN], Vec<usize>> = HashMap::new();
-        for (i, b) in bytes.iter().enumerate() {
+        let mut map: HashMap<u64, Vec<usize>> = HashMap::new();
+        for (i, n) in needles.iter().enumerate() {
+            let b = n.bytes();
             if b.len() < MIN_LEN || (skip_newlines && b.iter().any(|&x| x == b'\n' || x == b'\r')) {
                 continue;
             }
-            let mut k = [0u8; MIN_LEN];
-            k.copy_from_slice(&b[..MIN_LEN]);
-            map.entry(k).or_default().push(i);
+            map.entry(key(&b)).or_default().push(i);
         }
         Self {
-            needles: bytes,
+            needles: needles
+                .iter()
+                .map(|n| SecretString::new(n.hex.expose()))
+                .collect(),
             map,
         }
     }
 
     /// 重なる一致も開始位置ごとに数える。
     pub(super) fn scan(&self, text: &[u8]) -> Vec<Hits> {
+        let needles: Vec<Vec<u8>> = self
+            .needles
+            .iter()
+            .map(|h| encode::hex_decode(h.expose().as_bytes()).unwrap_or_default())
+            .collect();
         let mut hits = vec![Hits::default(); self.needles.len()];
         let mut last_line: Vec<Option<usize>> = vec![None; self.needles.len()];
         let mut line = 0usize;
@@ -177,11 +204,11 @@ impl Index {
             if i + MIN_LEN > text.len() {
                 continue;
             }
-            let mut k = [0u8; MIN_LEN];
-            k.copy_from_slice(&text[i..i + MIN_LEN]);
-            let Some(c) = self.map.get(&k) else { continue };
+            let Some(c) = self.map.get(&key(&text[i..i + MIN_LEN])) else {
+                continue;
+            };
             for &n in c {
-                if text[i..].starts_with(&self.needles[n]) {
+                if text[i..].starts_with(&needles[n]) {
                     hits[n].matches += 1;
                     if last_line[n] != Some(line) {
                         last_line[n] = Some(line);
@@ -226,4 +253,24 @@ pub(super) fn jwt_hits(text: &[u8]) -> Hits {
         }
     }
     h
+}
+
+#[cfg(test)]
+mod debug_tests {
+    use super::*;
+
+    // SECR-30: Needle・Index の Debug は値を出さない固定の文字列。
+    #[test]
+    fn debug_hides_values() {
+        let n = Needle {
+            kind: RegistryKind::SessionValue,
+            stage: "s".to_owned(),
+            form: Form::Raw,
+            detail: Detail::Primary,
+            hex: SecretString::new("6162636465666768"),
+        };
+        assert_eq!(format!("{n:?}"), "Needle(<redacted>)");
+        let idx = Index::new(&[n], false);
+        assert_eq!(format!("{idx:?}"), "Index(<redacted>)");
+    }
 }

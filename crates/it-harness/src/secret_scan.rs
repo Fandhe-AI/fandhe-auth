@@ -12,6 +12,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
+use fandhe_auth_secret::SecretString;
+
 use crate::scan_registry::{RegistryKind, StageLabel, ValueRegistry};
 
 mod encode;
@@ -47,7 +49,8 @@ impl SurfaceKind {
 }
 
 pub(crate) enum SurfaceSource {
-    Bytes(Vec<u8>),
+    /// 本文は 16 進の `SecretString` で持つ（SECR-30・SECR-33）。読むときだけ局所に戻す。
+    Bytes(SecretString),
     File(PathBuf),
     Dir(PathBuf),
 }
@@ -70,7 +73,8 @@ impl fmt::Debug for Surface {
 impl Surface {
     /// メモリ上のバイト列。
     pub fn bytes(kind: SurfaceKind, bytes: Vec<u8>) -> Self {
-        Self::new(kind, SurfaceSource::Bytes(bytes))
+        let hex = String::from_utf8(encode::hex(&bytes, false)).unwrap_or_default();
+        Self::new(kind, SurfaceSource::Bytes(SecretString::new(hex)))
     }
 
     /// ファイル 1 つ。
@@ -362,13 +366,20 @@ fn scan_surfaces(
     surfaces: &[Surface],
 ) {
     use surface::Loaded;
+    // 登録簿のパスを解決できないときは、面の走査を飛ばさず RegistryUnreadable を 1 度だけ記録する。
+    let registry = plan.registry_path.as_deref().and_then(|p| {
+        let c = p.canonicalize().ok();
+        if c.is_none() {
+            r.mark(Unscannable::RegistryUnreadable);
+        }
+        c
+    });
     for (n, s) in surfaces.iter().enumerate() {
         match r.surface_counts.iter_mut().find(|(k, _)| *k == s.kind) {
             Some((_, c)) => *c += 1,
             None => r.surface_counts.push((s.kind, 1)),
         }
-        if plan
-            .registry_path
+        if registry
             .as_deref()
             .is_some_and(|p| surface::registry_inside(p, s))
         {
@@ -380,12 +391,12 @@ fn scan_surfaces(
         let (mut orig_jwt, mut strip_jwt) = (needle::Hits::default(), needle::Hits::default());
         let mut orig_lines = orig.clone();
         let mut strip_ok = vec![false; orig.len()];
-        for l in surface::load(s) {
+        surface::load(s, &mut |l| {
             let b = match l {
                 Loaded::Content(b) => b,
                 Loaded::Unscannable(u) => {
                     r.mark(u);
-                    continue;
+                    return;
                 }
             };
             r.bytes_scanned += b.len();
@@ -394,12 +405,12 @@ fn scan_surfaces(
                 .copied()
                 .filter(|&c| c != b'\n' && c != b'\r')
                 .collect();
-            let (h, j) = (needle::jwt_hits(&b), needle::jwt_hits(&copy));
+            let (h, j) = (needle::jwt_hits(b), needle::jwt_hits(&copy));
             orig_jwt.matches += h.matches;
             orig_jwt.lines += h.lines;
             strip_jwt.matches += j.matches;
             if let Some((full, nonl)) = idx {
-                for (i, h) in full.scan(&b).into_iter().enumerate() {
+                for (i, h) in full.scan(b).into_iter().enumerate() {
                     orig[i] += h.matches;
                     orig_lines[i] += h.lines;
                 }
@@ -408,7 +419,7 @@ fn scan_surfaces(
                     strip_ok[i] = true;
                 }
             }
-        }
+        });
         if orig_jwt.matches > 0 {
             r.jwt.push(JwtShape {
                 surface_kind: s.kind,
