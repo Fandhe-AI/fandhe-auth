@@ -81,7 +81,9 @@ cc_viol "N2 K2 hash map" n2 "K2=1" 'use std::collections::HashMap;'
 cc_viol "N3 K3 fs" n3 "K3=1" 'use std::fs::File;'
 cc_viol "N4 K4 net" n4 "K4=1" 'use std::net::TcpStream;'
 cc_viol "N5 K6 unclassified module" n5 "K6=1" 'use std::env;'
-cc_viol "N6 K1 module alias" n6 "K1=1" 'use std::time; fn t() { let _ = time::Instant::now(); }'
+t="$(cc_tree n6)"
+cc_add "${t}" crates/core/src/ports.rs 'use std::time; fn t() { let _ = time::Instant::now(); }'
+cc_run "N6 K1 module alias" "${t}" 1 "K1=1"
 
 t="$(cc_tree n7)"
 printf '[package]\nname = "x-core"\nversion = "0.0.0"\n[dependencies]\nrand = "0.8"\n' > "${t}/crates/core/Cargo.toml"
@@ -125,6 +127,16 @@ cc_run "C6 unclassified dependency" "${t}" 2 "unclassified-dependency"
 t="$(cc_tree c8)"
 cc_add "${t}" crates/core/src/lib.rs 'use std::fs::File;' 'mod missing;'
 cc_run "C8 violation with scan error is not inspectable" "${t}" 2 "mod-not-found"
+
+# C9 親の std モジュールの取り込みを子が super 経由で呼ぶ形（DPOL-1）
+t="$(cc_tree c9)"
+cc_add "${t}" crates/core/src/lib.rs 'use std::time;'
+cc_add "${t}" crates/core/src/ports.rs 'fn t() { let _ = super::time::Instant::now(); }'
+cc_run "C9 std module import in parent with child mods" "${t}" 2 "std-module-import-with-child-mods"
+# C10 別名を解いた後の std モジュールの再公開（DPOL-1）
+t="$(cc_tree c10)"
+cc_add "${t}" crates/core/src/lib.rs 'mod m { use std::time as t; pub use t; }' 'fn f() { let _ = m::t::Instant::now(); }'
+cc_run "C10 aliased std module re-export" "${t}" 2 "std-module-reexport"
 
 # C7 引数を渡すと 2（外す口を作らない）
 c7_rc=0

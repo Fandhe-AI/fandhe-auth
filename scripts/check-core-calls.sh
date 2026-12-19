@@ -503,20 +503,27 @@ def rules(toks):
             for path, alias, glob, line in ents:
                 if path[0] in ("crate", "self", "super"):
                     continue
-                if is_pub_use(toks, i) and path[0] in STD_ROOTS and (glob or len(path) <= 2):
-                    # DPOL-1: 子モジュール経由の再公開は追わない（検査不能にする）
-                    raise Insp("std-module-reexport")
-                allents.append((path, glob, line))
+                allents.append((path, glob, line, is_pub_use(toks, i)))
                 if alias and alias != "_" and not glob and path != [alias]:
                     aliases.setdefault(alias, []).append(path)
             i = j
         else:
             i += 1
-    for path, glob, line in allents:
+    late = []
+    has_mod = any(isid(toks, k, "mod") and isid(toks, k + 1) for k in range(n))
+    for path, glob, line, is_pub in allents:
         for e in expand(path, aliases):
+            # DPOL-1: 別名を解いた後の std のモジュールの再公開、および子モジュールを持つファイルでの
+            # std のモジュールの取り込み（子が super 経由で呼べる）は追わず、検査不能にする
+            if e[0] in STD_ROOTS and is_pub and (glob or len(e) <= 2):
+                raise Insp("std-module-reexport")
             v = judge(e, glob)
             if v:
                 hits.append((v[0], line, v[1]))
+            elif has_mod and e[0] in STD_ROOTS and not glob and len(e) == 2 and e[1] not in PURE:
+                late.append("std-module-import-with-child-mods")
+    if late and not hits:
+        raise Insp(late[0])
     skipset = set()
     for a, b in skip:
         skipset.update(range(a, b))
