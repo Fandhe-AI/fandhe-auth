@@ -692,7 +692,8 @@ def scan_e(toks, mp):
 
     def resolve(segs, seen=()):
         if segs and segs[0] in aliases and segs[0] not in seen:
-            res = []
+            # 元のパスも候補に残す（試験内の `use std::path as std` が本番の std::env::var を隠さない。DPOL-32）
+            res = [segs]
             for t in aliases[segs[0]]:
                 res.extend(resolve(t + segs[1:], seen + (segs[0],)))
             return res
@@ -865,6 +866,7 @@ def selftest():
         ("E6 aliased io in group", "use std::{io::{self as sio}};\nfn a() { let _ = sio::stdin(); }", {"E6"}),
         ("E6 chained alias", "use std::io as a;\nuse a as b;\nfn f() { let _ = b::stdin(); }", {"E6"}),
         ("E6 alias cycle no hang", "use a as b;\nuse b as a;\nfn f() { let _ = a::x(); }", set()),
+        ("E1 test-mod alias std does not hide prod std::env::var", "#[cfg(test)]\nmod t { use std::path as std; }\nfn f() { let _ = std::env::var(\"X\"); }", {"E1"}),
         ("E6 same alias in test mod", "use std::io as a;\n#[cfg(test)]\nmod t { use std::path as a; }\nfn f() { let _ = a::stdin(); }", {"E6"}),
         ("E1 aliased crate", "use dotenvy as d;\nfn a() { d::dotenv().ok(); }", {"E1"}),
         ("E6 extern crate", "extern crate std as s;", {"E6"}),
