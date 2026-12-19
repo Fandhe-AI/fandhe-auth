@@ -85,6 +85,10 @@ t="$(cc_tree n6)"
 cc_add "${t}" crates/core/src/ports.rs 'use std::time; fn t() { let _ = time::Instant::now(); }'
 cc_run "N6 K1 module alias" "${t}" 1 "K1=1"
 
+t="$(cc_tree n6s)"
+cc_add "${t}" crates/core/src/ports.rs 'use std::time as t; use self::t::Instant; fn f() { let _ = Instant::now(); }'
+cc_run "N6s K1 self-path alias import" "${t}" 1 "K1=1"
+
 t="$(cc_tree n7)"
 printf '[package]\nname = "x-core"\nversion = "0.0.0"\n[dependencies]\nrand = "0.8"\n' > "${t}/crates/core/Cargo.toml"
 cc_run "N7 K5 external crate" "${t}" 1 "core: K1=0 K2=0 K3=0 K4=0 K5=1"

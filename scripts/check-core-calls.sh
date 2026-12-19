@@ -495,12 +495,15 @@ def expand(path, aliases, depth=0):
 def rules(toks):
     """語の並びから (規則, 行, 名前) と、参考の語の数（出力・コンパイル時の読み取りのマクロ）を返す。"""
     hits, info, n = [], {}, len(toks)
-    aliases, skip, i, allents = {}, [], 0, []
+    aliases, skip, i, allents, selfents = {}, [], 0, [], []
     while i < n:
         if isid(toks, i, "use") and not isp(toks, i + 1, "<") and not isp(toks, i - 1, ".") and not (isp(toks, i - 1, ":") and isp(toks, i - 2, ":")):
             ents, j = parse_use(toks, i + 1)
             skip.append((i, j))
             for path, alias, glob, line in ents:
+                if path[0] == "self" and len(path) > 1:
+                    selfents.append((path[1:], alias, glob, line, is_pub_use(toks, i)))
+                    continue
                 if path[0] in ("crate", "self", "super"):
                     continue
                 allents.append((path, glob, line, is_pub_use(toks, i)))
@@ -509,6 +512,16 @@ def rules(toks):
             i = j
         else:
             i += 1
+    # DPOL-1: self:: 経由の import は、先頭が（use で取り込んだ）別名なら別名として解く。局所の項目は従来どおり追わない
+    for _ in range(4):
+        for path, alias, glob, line, pub in selfents:
+            if path[0] not in aliases or path[0] in STD_ROOTS:
+                continue
+            ent = (path, glob, line, pub)
+            if ent not in allents:
+                allents.append(ent)
+            if alias and alias != "_" and not glob and path != [alias] and path not in aliases.get(alias, []):
+                aliases.setdefault(alias, []).append(path)
     late = []
     has_mod = any(isid(toks, k, "mod") and isid(toks, k + 1) for k in range(n))
     for path, glob, line, is_pub in allents:
@@ -754,6 +767,8 @@ def selftest():
         "K1-leading-else": "fn f(a: bool) { if a { 1 } else ::std::time::Instant::now() }",
         "K1-chain-alias": "use std::time as t;\nuse t::Instant as I;\nfn f() { let _ = I::now(); }",
         "K1-chain-alias-rev": "use t::Instant;\nuse std::time as t;",
+        "K1-self-import-alias": "use std::time as t;\nuse self::t::Instant;\nfn f() { let _ = Instant::now(); }",
+        "K1-self-import-alias-rev": "use self::t::Instant;\nuse std::time as t;\nfn f() { let _ = Instant::now(); }",
         "K1-self-import-external": "use subtle::{self, ConstantTimeEq};\nfn f() { let _ = std::time::Instant::now(); }",
         "K1-const-generic-cfg-test": "#[cfg(test)]\nfn f<const N: usize>() {}\nfn g() { let _ = std::time::Instant::now(); }",
         "K1-inner-cfg-test-block": "mod m { #![cfg(test)]\n fn t() {} }\nfn g() { let _ = std::time::Instant::now(); }",
