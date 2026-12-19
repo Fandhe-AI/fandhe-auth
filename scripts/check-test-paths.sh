@@ -56,7 +56,7 @@ def bad_name(n):
 
 
 # ---- 字句解析 ----
-IDS = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+IDS = re.compile(r"[^\W\d]\w*")
 
 
 def lex(src):
@@ -131,6 +131,8 @@ def lex(src):
             i = j
         elif c.isalpha() or c == "_":
             m = IDS.match(src, i)
+            if not m:
+                raise Insp("unsupported-token")
             w, j = m.group(), m.end()
             if w in ("r", "br", "cr") and j < n and src[j] in '#"':
                 k = j
@@ -148,6 +150,8 @@ def lex(src):
                     continue
                 if w == "r" and k == j + 1 and k < n and (src[k].isalpha() or src[k] == "_"):
                     m2 = IDS.match(src, k)
+                    if not m2:
+                        raise Insp("unsupported-token")
                     toks.append(("id", m2.group(), line))
                     i = m2.end()
                     continue
@@ -273,9 +277,10 @@ def find_cfgs(src):
                 scan_attr(j + 1, mp[j])
                 i = mp[j] + 1
                 continue
-        elif k == "id" and v == "cfg" and is_p(toks, i + 1, "!") and is_p(toks, i + 2, "("):
+        elif k == "id" and v == "cfg" and is_p(toks, i + 1, "!") and i + 2 < len(toks) and toks[i + 2][0] == "p" and toks[i + 2][1] in "([{":
+            close = {"(": ")", "[": "]", "{": "}"}[toks[i + 2][1]]
             pred, e = parse_pred(toks, i + 3)
-            if not is_p(toks, e, ")"):
+            if not is_p(toks, e, close):
                 raise Insp("predicate-syntax")
             out.append((ln, pred))
             i = e + 1
@@ -387,11 +392,18 @@ def scan_manifest(text):
         uc = rust.get("unexpected_cfgs")
         if isinstance(uc, dict):
             for ent in uc.get("check-cfg", []):
-                m = re.match(r"\s*cfg\(\s*([A-Za-z_][A-Za-z0-9_]*)", ent) if isinstance(ent, str) else None
+                m = re.match(r"\s*cfg\((.*)\)\s*$", ent, re.S) if isinstance(ent, str) else None
                 if not m:
                     raise Insp("check-cfg-syntax")
-                if m.group(1) not in KNOWN and not KNOWN_RE.match(m.group(1)):
-                    hits.append(("F4", m.group(1)))
+                body = re.sub(r"values\(.*", "", m.group(1), flags=re.S) if "values(" in m.group(1) else m.group(1)
+                names = [x.strip() for x in body.split(",") if x.strip()]
+                if not names:
+                    raise Insp("check-cfg-syntax")
+                for nm in names:
+                    if not re.fullmatch(r"[^\W\d]\w*", nm):
+                        raise Insp("check-cfg-syntax")
+                    if nm not in KNOWN and not KNOWN_RE.match(nm):
+                        hits.append(("F4", nm))
     return defined, sorted(set(feats) | {h for h in defined - set(feats)}), hits, preds, dfalse
 
 
@@ -425,6 +437,9 @@ def selftest():
     chk("nested F4", ("F4", "docsrs") in src_hits('#[cfg_attr(feature = "serde", cfg_attr(docsrs, doc(cfg(feature = "serde"))))]\nfn a() {}'))
     chk("any test F5", ("F5", "any-test") in src_hits('#[cfg(any(test, feature = "serde"))]\nfn a() {}'))
     chk("all doctest ok", src_hits('#[cfg(all(doctest, feature = "serde"))]\nfn a() {}') == [])
+    chk("cfg! bracket F2", ("F2", "mock") in src_hits('fn a() { if cfg![feature = "mock"] {} }'))
+    chk("cfg! brace F2", ("F2", "mock") in src_hits('fn a() { if cfg!{feature = "mock"} {} }'))
+    chk("unicode ident ok", src_hits('fn 名前() {}\nlet π = 1;\n#[cfg(feature = "mock")]\nfn b() {}') == [("F2", "mock"), ("F3", "mock")])
     chk("fn cfg ignored", src_hits('fn cfg(x: u8) {}\nfn b() { cfg(1); }') == [])
     chk("debug_assertions F5", ("F5", "debug_assertions") in src_hits('#[cfg(debug_assertions)]\nfn a() {}'))
     chk("lifetime/char", src_hits("fn a<'a>(x: &'a str) { let c = '\"'; let d = '\\''; }\n#[cfg(feature = \"serde\")]\nfn b() {}") == [])
@@ -435,6 +450,7 @@ def selftest():
         ("F1 implicit", '[dependencies]\nmock-x = { version = "1", optional = true }\n', ("F1", "mock-x")),
         ("F1 features list", '[dependencies]\ny = { version = "1", features = ["insecure"] }\n', ("F1", "insecure")),
         ("F4 target cfg", "[target.'cfg(poc_mutation)'.dependencies]\nz = \"1\"\n", None),
+        ("F4 check-cfg multi", '[lints.rust.unexpected_cfgs]\ncheck-cfg = [\'cfg(unix, poc_mutation)\']\n', ("F4", "poc_mutation")),
         ("F4 check-cfg", '[lints.rust.unexpected_cfgs]\nlevel = "warn"\ncheck-cfg = [\'cfg(docsrs)\']\n', ("F4", "docsrs")),
     ):
         try:
@@ -543,6 +559,15 @@ def scan(root, files, prod, test_only):
             return
         out.append("%s %s %s%s %s" % ("violation:" if cl == "G" else "info:", rule, rel, (":%d" % ln) if ln else "", name))
 
+    # package.build で build.rs 以外を指す場合も F4 の対象にする
+    build_scripts = set()
+    for mdir in manifests:
+        try:
+            pb = tomllib.loads(read_text(os.path.join(root, (mdir + "/" if mdir else "") + "Cargo.toml"))).get("package", {}).get("build")
+        except (Insp, tomllib.TOMLDecodeError, AttributeError):
+            continue
+        if isinstance(pb, str):
+            build_scripts.add(os.path.normpath(os.path.join(mdir, pb)))
     sentinel_src = 0
     for rel in sorted(files):
         base = os.path.basename(rel)
@@ -593,7 +618,7 @@ def scan(root, files, prod, test_only):
                         i2_kind["other"] += 1
             if rel == "crates/secret/src/lib.rs" and any(a[1] == "feature" and a[2] == "serde" for a in atoms(p)):
                 sentinel_src += 1
-        if base == "build.rs":
+        if base == "build.rs" or rel in build_scripts:
             for ln, n in build_rs_hits(text):
                 emit(cl, "F4", rel, ln, n)
     if ("secret", "serde") not in feat_list or sentinel_src < 1:

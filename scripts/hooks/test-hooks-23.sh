@@ -93,7 +93,8 @@ fi
 
 # P0 陽性対照
 t="$(tp_tree p0)"
-mapfile -t base_lines < <(tp_counts ""; tp_counts "T:"; echo "[check-test-paths.sh] scan errors: 0"; echo "[check-test-paths.sh] list I1 secret serde")
+base_lines=()
+while IFS= read -r line; do base_lines+=("${line}"); done < <(tp_counts ""; tp_counts "T:"; echo "[check-test-paths.sh] scan errors: 0"; echo "[check-test-paths.sh] list I1 secret serde")
 tp_run "baseline tree passes" "${t}" 0 "${base_lines[@]}"
 
 # 複数行の cfg_attr の not(test) は違反にしない
@@ -144,7 +145,8 @@ tp_viol "N8 F4 build.rs rustc-cfg" "${t}" F4=1
 t="$(tp_tree t1)"
 tp_add "${t}" crates/adapter-pg/Cargo.toml '[features]' 'fault-injection = []'
 tp_add "${t}" crates/adapter-pg/src/lib.rs '#[cfg(feature = "fault-injection")]' 'fn z() {}'
-mapfile -t t1_lines < <(tp_counts ""; tp_counts "T:" F1=1 F2=1; echo "[check-test-paths.sh] scan errors: 0")
+t1_lines=()
+while IFS= read -r line; do t1_lines+=("${line}"); done < <(tp_counts ""; tp_counts "T:" F1=1 F2=1; echo "[check-test-paths.sh] scan errors: 0")
 tp_run "T1 test-only member is informational" "${t}" 0 "${t1_lines[@]}"
 
 # C1〜C6 検査不能（検知されないまま合格しない）
