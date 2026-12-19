@@ -85,22 +85,25 @@ fn code_lines(b: &str) -> Vec<&str> {
         .collect()
 }
 
-/// E2: struct の欄の型が `allowed` だけで、数がちょうど `allowed.len()`。
+/// E2: struct の欄の型の並び（整列後）が `allowed`（整列後）と完全に一致する。同じ型の重複・不足も見分ける。
 fn e2_struct(src: &str, head: &str, allowed: &[&str]) -> Result<Vec<String>, String> {
     let lines = code_lines(block(src, head)?);
     let mut bad = Vec::new();
-    let mut seen = 0;
+    let mut tys: Vec<&str> = Vec::new();
     for l in &lines {
         let ty = l
             .split_once(':')
             .map(|(_, t)| t.trim().trim_end_matches(',').trim());
         match ty {
-            Some(t) if allowed.contains(&t) => seen += 1,
+            Some(t) if allowed.contains(&t) => tys.push(t),
             _ => bad.push(format!("{head} の欄が許可の型でない")),
         }
     }
-    if seen != allowed.len() {
-        bad.push(format!("{head} の欄の数が {seen}"));
+    let mut want: Vec<&str> = allowed.to_vec();
+    want.sort_unstable();
+    tys.sort_unstable();
+    if tys != want {
+        bad.push(format!("{head} の欄の型の並びが期待と違う: {tys:?}"));
     }
     Ok(bad)
 }
@@ -172,7 +175,12 @@ fn e2(link_src: &str, key_src: &str) -> Result<Vec<String>, String> {
     v.extend(e2_struct(
         link_src,
         "pub struct LinkedIdentitySummary",
-        &["ConnectionId"],
+        &["ConnectionId", "Option<i64>", "Option<i64>"],
+    )?);
+    v.extend(e2_struct(
+        link_src,
+        "pub struct StoredIdentityLink",
+        &["PrincipalId", "ExternalIdentityKey", "i64", "Option<i64>"],
     )?);
     v.extend(e2_trait(
         link_src,
@@ -213,7 +221,11 @@ fn scan_detects_synthetic_violations() {
         e1("struct A {\n  e: u8, // E-Mail\n}\nfn contact()").len(),
         2
     );
-    let summ = "pub struct LinkedIdentitySummary {\n c: ConnectionId,\n}";
+    let stored = "pub struct StoredIdentityLink {\n p: PrincipalId,\n k: ExternalIdentityKey,\n a: i64,\n b: Option<i64>,\n}";
+    let summ = format!(
+        "pub struct LinkedIdentitySummary {{\n c: ConnectionId,\n a: Option<i64>,\n b: Option<i64>,\n}}\n{stored}"
+    );
+    let summ = summ.as_str();
     let bad_struct = "pub struct ExternalIdentityLink {\n principal: PrincipalId,\n key: ExternalIdentityKey,\n email: Contact,\n}";
     let key = "pub struct ExternalIdentityKey {\n a: ConnectionId,\n b: AssertionIssuer,\n c: ExternalSubject,\n}";
     let ok_trait = "pub trait IdentityLinkStore {\n fn f(&self, k: &ExternalIdentityKey);\n}";
@@ -223,12 +235,27 @@ fn scan_detects_synthetic_violations() {
             .is_empty()
     );
     // 要約の欄に subject が入る形は失敗する。
-    let bad_summary = "pub struct ExternalIdentityLink {\n principal: PrincipalId,\n key: ExternalIdentityKey,\n}\npub struct LinkedIdentitySummary {\n a: ConnectionId,\n b: ExternalSubject,\n}\n{TRAIT}";
+    let bad_summary = "pub struct ExternalIdentityLink {\n principal: PrincipalId,\n key: ExternalIdentityKey,\n}\npub struct LinkedIdentitySummary {\n a: ConnectionId,\n b: ExternalSubject,\n}\n{STORED}\n{TRAIT}";
     assert!(
-        !e2(&bad_summary.replace("{TRAIT}", ok_trait), key)
-            .unwrap()
-            .is_empty()
+        !e2(
+            &bad_summary
+                .replace("{TRAIT}", ok_trait)
+                .replace("{STORED}", stored),
+            key
+        )
+        .unwrap()
+        .is_empty()
     );
+    // 保存の型に文字列の欄が増える形・型だけ違う形（欄の数は同じ）は失敗する。
+    for bad_stored in [
+        stored.replace("b: Option<i64>,", "b: Option<i64>,\n t: String,"),
+        stored.replace("a: i64,", "a: Option<i64>,"),
+    ] {
+        let src = format!(
+            "pub struct ExternalIdentityLink {{\n principal: PrincipalId,\n key: ExternalIdentityKey,\n}}\npub struct LinkedIdentitySummary {{\n c: ConnectionId,\n a: Option<i64>,\n b: Option<i64>,\n}}\n{bad_stored}\n{ok_trait}"
+        );
+        assert!(!e2(&src, key).unwrap().is_empty());
+    }
     let bad_trait = "pub struct ExternalIdentityLink {\n principal: PrincipalId,\n key: ExternalIdentityKey,\n}\npub trait IdentityLinkStore {\n fn f(&self, e: &Contact);\n}";
     assert!(!e2(&format!("{summ}\n{bad_trait}"), key).unwrap().is_empty());
     let good = format!(
