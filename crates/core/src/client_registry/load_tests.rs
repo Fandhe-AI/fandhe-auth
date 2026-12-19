@@ -232,7 +232,7 @@ fn unknown_repeated_and_duplicate_client_id_are_rejected() {
     items.push(("no_such_item", t("n")));
     assert_eq!(
         failure_of(items),
-        LoadFailure::UnknownItem(UnknownItem::new(10, "no_such_item"))
+        LoadFailure::UnknownItem(UnknownItem::new(10))
     );
     let mut items = required("a");
     items.push(("dpop_required", V::Flag(true)));
@@ -453,7 +453,7 @@ fn ocl3_ten_wrong_kinds_have_a_reason_text_naming_the_item() {
 }
 
 #[test]
-fn ocl3_ten_unknown_items_are_rejected_with_their_names() {
+fn ocl3_ten_unknown_items_are_rejected_without_their_names() {
     let names = [
         "subject_type",
         "sub_unit",
@@ -467,30 +467,28 @@ fn ocl3_ten_unknown_items_are_rejected_with_their_names() {
         "tos_uri",
     ];
     assert_eq!(names.len(), 10);
-    let secret = runtime_value(3);
     for name in names {
         let mut items = required("a");
-        items.push((name, t(&secret)));
-        let text = unknown_text(items);
-        assert_eq!(text, format!("registration 0: unknown item {name}"));
-        assert!(!text.contains(secret.as_str()));
+        items.push((name, t("v")));
+        assert_eq!(
+            unknown_text(items),
+            "registration 0: unknown item at position 10 (name withheld)"
+        );
     }
 }
 
+/// SECR-11・SECR-23: 小文字だけの秘密値が名前に入っても、Display・Debug のどちらにも出ない。
 #[test]
-fn unknown_item_names_outside_the_safe_form_are_withheld() {
-    let secretish = runtime_value(5);
+fn unknown_item_names_are_never_retained_or_printed() {
+    let secretish = "correcthorsebatterystaple".to_owned();
     let long41 = "a".repeat(41);
-    let long40 = "a".repeat(40);
     let hidden: Vec<&str> = vec![
         "",
-        "Client_id",
         "client_id ",
-        "client-id",
         "a\nregistration 9: ok",
-        "a\u{1b}[31m",
         "\u{3042}",
         "abc1",
+        "somesecretpassword",
         &secretish,
         &long41,
     ];
@@ -502,20 +500,16 @@ fn unknown_item_names_outside_the_safe_form_are_withheld() {
             e.to_string(),
             "registration 0: unknown item at position 10 (name withheld)"
         );
-        for out in [format!("{e}"), format!("{e:?}")] {
-            assert!(!out.contains(name) || name.is_empty());
+        if !name.is_empty() {
+            for out in [format!("{e}"), format!("{e:?}")] {
+                assert!(!out.contains(name), "{out}");
+            }
         }
         let LoadFailure::UnknownItem(u) = e.failure() else {
             panic!("expected UnknownItem");
         };
-        assert_eq!((u.position(), u.name()), (10, None));
+        assert_eq!(u.position(), 10);
     }
-    let mut items = required("a");
-    items.push((long40.as_str(), t("v")));
-    assert_eq!(
-        unknown_text(items),
-        format!("registration 0: unknown item {long40}")
-    );
 }
 
 #[test]
@@ -526,7 +520,10 @@ fn unknown_or_wrong_kind_in_second_entry_rejects_everything_at_position_one() {
         .err()
         .unwrap();
     assert_eq!(e.index(), 1);
-    assert_eq!(e.to_string(), "registration 1: unknown item extra_item");
+    assert_eq!(
+        e.to_string(),
+        "registration 1: unknown item at position 0 (name withheld)"
+    );
     let e = load_registrations(vec![
         entry(required("a")),
         entry(with("dpop_required", t("true"))),
@@ -535,11 +532,4 @@ fn unknown_or_wrong_kind_in_second_entry_rejects_everything_at_position_one() {
     .unwrap();
     assert_eq!(e.index(), 1);
     assert_eq!(e.to_string(), "registration 1: invalid item dpop_required");
-}
-
-#[test]
-fn every_listed_item_name_is_in_the_form_shown_when_unknown() {
-    for n in CLIENT_REGISTRATION_ITEM_NAMES {
-        assert_eq!(UnknownItem::new(0, n).name(), Some(*n));
-    }
 }

@@ -53,32 +53,20 @@ impl std::fmt::Debug for RegistrationEntry {
     }
 }
 
-/// 一覧に無い項目の位置（その登録の中で 0 始まり）と、出してよい形のときだけの名前。
-/// 名前は入力そのものなので、ログの偽装・値の取り違え・長大な名前を避けるため、
-/// 1〜40 バイトの ASCII 小文字と `_` だけのときに限って持つ（名前・条件は仮称。人が決める）。
-/// 欄は非公開で、作る口は `new` の 1 つ。
+/// 一覧に無い項目の位置（その登録の中で 0 始まり）だけ。
+/// 名前は入力そのもので、値とキーを取り違えた秘密値が混じりうる（SECR-11・SECR-23）ため、
+/// 保持も出力もしない。欄は非公開で、作る口は `new` の 1 つ。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct UnknownItem {
     position: usize,
-    name: Option<String>,
 }
 
 impl UnknownItem {
-    const MAX_NAME_BYTES: usize = 40;
-
-    pub(crate) fn new(position: usize, name: &str) -> Self {
-        let shown = (1..=Self::MAX_NAME_BYTES).contains(&name.len())
-            && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
-        Self {
-            position,
-            name: shown.then(|| name.to_owned()),
-        }
+    pub(crate) fn new(position: usize) -> Self {
+        Self { position }
     }
     pub(crate) fn position(&self) -> usize {
         self.position
-    }
-    pub(crate) fn name(&self) -> Option<&str> {
-        self.name.as_deref()
     }
 }
 
@@ -91,7 +79,7 @@ pub(crate) enum LoadFailure {
     InvalidItem(&'static str),
     /// 同じ項目が 2 回ある。
     RepeatedItem(&'static str),
-    /// 一覧に無い項目。名前は出してよい形のときだけ持つ。
+    /// 一覧に無い項目。位置だけを持ち、名前は持たない。
     UnknownItem(UnknownItem),
     /// 同じ `client_id` の登録が 2 件ある（仮の扱い）。
     RepeatedClientId,
@@ -122,14 +110,11 @@ impl std::fmt::Display for RegistrationLoadError {
             LoadFailure::MissingItem(n) => write!(f, "registration {i}: missing item {n}"),
             LoadFailure::InvalidItem(n) => write!(f, "registration {i}: invalid item {n}"),
             LoadFailure::RepeatedItem(n) => write!(f, "registration {i}: repeated item {n}"),
-            LoadFailure::UnknownItem(u) => match u.name() {
-                Some(n) => write!(f, "registration {i}: unknown item {n}"),
-                None => write!(
-                    f,
-                    "registration {i}: unknown item at position {} (name withheld)",
-                    u.position()
-                ),
-            },
+            LoadFailure::UnknownItem(u) => write!(
+                f,
+                "registration {i}: unknown item at position {} (name withheld)",
+                u.position()
+            ),
             LoadFailure::RepeatedClientId => {
                 write!(f, "registration {i}: duplicate client_id")
             }
@@ -201,7 +186,7 @@ impl Slots {
                 .iter()
                 .position(|n| *n == name)
             else {
-                return Err(LoadFailure::UnknownItem(UnknownItem::new(position, &name)));
+                return Err(LoadFailure::UnknownItem(UnknownItem::new(position)));
             };
             match slots.get_mut(pos) {
                 Some(slot @ None) => *slot = Some(value),
