@@ -48,13 +48,13 @@
 | `core` | 本体 | normal | `fandhe-auth-secret`（path） | `*` | 既定 | 関わる（自前の秘密値の型） | - |
 | `core` | 本体 | normal | `subtle` | `^2.6.1` | 既定なし | 関わる | その他（定数時間の比較） |
 | `core` | 本体 | normal | `psl` | `^2.1.278` | 既定なし | 関わらない | - |
-| `core` | 本体 | dev | `ring` | `^0.17.14` | 既定なし | 関わる（試験専用） | 参考（署名・ハッシュ・乱数の試験用の利用。用途は未確認） |
+| `core` | 本体 | dev | `ring` | `^0.17.14` | 既定なし | 関わる（試験専用） | 参考（試験専用。`crates/core/Cargo.toml` のコメントによる用途は、RFC 9449 の既知解を SHA-256・ES256 で流す試験） |
 | `secret` | 本体 | normal（optional） | `serde` | `^1.0.230` | `alloc`、既定なし | 関わらない | - |
 | `secret` | 本体 | dev | `serde_json`・`fandhe-auth-secret`（`serde` feature） | `^1.0.157`・`*` | 既定 | 関わらない | - |
 | `db-tests` | 本体 | normal | `fandhe-auth-core`・`fandhe-auth-secret`（path） | `*` | 既定 | 外部 crate の直接依存は 0 | - |
 | `client` | 本体 | - | なし | - | - | 直接依存 0 | - |
 | `plugin-oidc` | 同梱 Plugin | normal | `fandhe-auth-core`・`fandhe-auth-secret`（path） | `*` | 既定 | 外部 crate の直接依存は 0 | - |
-| `plugin-oidc` | 同梱 Plugin | dev | `ring` | `^0.17.14` | 既定なし | 関わる（試験専用） | 参考（同上） |
+| `plugin-oidc` | 同梱 Plugin | dev | `ring` | `^0.17.14` | 既定なし | 関わる（試験専用） | 参考（試験専用。`crates/plugin-oidc/Cargo.toml` のコメントによる用途は、ES256 の署名・検証の試験） |
 | `backend` | 暫定の置き場 | - | なし | - | - | 直接依存 0 | - |
 
 件数（`cargo metadata` の `dependencies[]`）: `core` 4（normal 3・dev 1）、`secret` 3（normal 1・dev 2）、`db-tests` 2、`client` 0、`plugin-oidc` 3（normal 2・dev 1）、`backend` 0。
