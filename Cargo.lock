@@ -308,9 +308,11 @@ name = "fandhe-auth-core"
 version = "0.0.0"
 dependencies = [
  "fandhe-auth-secret",
+ "icu_properties",
  "psl",
  "ring",
  "subtle",
+ "unicode-normalization",
 ]
 
 [[package]]

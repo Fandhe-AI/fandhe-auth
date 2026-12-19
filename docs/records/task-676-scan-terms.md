@@ -139,3 +139,50 @@ ls crates/{core,secret,db-tests,client,plugin-oidc,backend}/build.rs 2>/dev/null
 
 `git grep` は一致 0 のとき終了コード 1 を返すが、`wc -l` に通すので値は件数として読む。`src/` のほか各 `Cargo.toml` の `[features]`・`build.rs` も見た。
 上の件数は 2026-12-19 に新しく流した結果で、判定は人が行う。
+
+## 9. 2/8 の走査の道具（#362）
+
+`scripts/check-test-paths.sh`（`make test-paths`）を足した。名前・規則 ID（F1〜F5）・語の表・既知の cfg 名の表は Claude の案で暫定。
+`make check`・CI へは結線していない（8/8・#368）。許可リストは作っていない（許可は人の記録の後。`D-2026-12-12-16`）。
+
+### 9.1 道具の読み方
+
+- 1/8 の行の grep は、複数行の `#[cfg_attr(` を数え落とす。この道具はソースを字句解析し、述語を閉じ括弧まで読む（文字列・コメントの中は数えない）。
+- 走査の範囲は workspace の全 14 メンバーの `*.rs`・`Cargo.toml` とルートの `Cargo.toml`。合否は本番 6 crate とルート。試験専用 8 crate は `T:` の参考。
+  範囲は 3 節の未決のままで、表（`PROD_DIRS`・`TEST_ONLY_DIRS`）の変更 1 つで変えられる。
+- 規則: F1 feature の名前（定義・値・`features = [...]`・暗黙）が語の表に当たる / F2 `cfg(feature = "x")` の x が語の表に当たる /
+  F3 x がそのメンバーで未定義 / F4 既知でない cfg 名（manifest の `check-cfg`・target の cfg・`build.rs` の `rustc-cfg` を含む）/
+  F5 `any(test|doctest, 他)` と `debug_assertions`。
+- 語の表: 1/8 の V・L・S の語に `mutation`・`poc` を足した部分一致と、`test`・`mock`・`fake`・`stub`・`dummy`・`fault`・`inject`・`debug`・`danger`・`dev`・`http`・`localhost`・`loopback` の `-` 区切りの完全一致。
+- 検査不能（終了コード 2）: 表に無い・表にあるのに無いメンバー、読めない TOML・UTF-8、`.cargo/config*`、括弧の不一致、述語の `$`、番兵（`secret` の `serde` の feature と cfg）の欠け。
+- 限界: マクロが作る属性・`include!`・`#[path]`・`RUSTFLAGS` の実行時の値・解決後の feature 集合（`prod_feature_scan.rs`）・語の表に無い名前は見えない。
+
+### 9.2 実行結果（事実だけ。判定の欄は空）
+
+`bash scripts/check-test-paths.sh` を base（`origin/main` の `2a01e50a`）の worktree で 2026-12-19 に新しく流した。終了コード 0、`scan errors: 0`。
+
+| 規則 | 本番 | `T:`（試験専用） |
+| --- | --- | --- |
+| F1 | 0 | 1（`adapter-pg` の `fault-injection`） |
+| F2 | 0 | 82（`adapter-pg` の `src/` の `fault-injection`） |
+| F3・F4・F5 | 各 0 | 各 0 |
+
+一覧（合否に入れない）: I1 本番の feature の定義は `secret` の `serde` の 1 件。I2 本番の cfg の原子は `feature = "serde"` が 10、`test`・`doctest` が 281、その他が 1。
+I3 `default-features = false` の依存は `core` 3・`plugin-oidc` 1・`secret` 1。
+
+1/8 の行の grep（feature 指定 11 行・`cfg(test)` を除く 14 行）との件数の違いは、数える単位が行から述語の原子に変わったことと、`test`・`doctest` の原子を数えること、
+複数行の `cfg_attr` を数えることによる。同じ母集団の比較ではない。
+
+自己試験（走査の前に毎回）と `scripts/hooks/test-hooks-23.sh` が、規則ごとの違反・試験専用メンバーの参考・検査不能の形・引数の拒否を固定する。
+本番メンバーに `#[cfg(feature = "test-login")]` を足した作業用の一時の木では終了コード 1 になった（F2 と F3 が 1 件ずつ）。
+
+| 判定 | |
+| --- | --- |
+| 人の判定 | |
+
+### 9.3 未決・人に伺う点
+
+- 合否の範囲（本番 6 crate か workspace 全体か。`adapter-pg` の `fault-injection` が `T:` に出ている）。
+- 語の表の採否（S の案・一般の語・`dev`・`http`・`localhost`）、既知の cfg 名の表、F5 の `debug_assertions` の扱い、`.cargo/config*` を検査不能にする扱い。
+- 許可済みの例外 3 件（`D-2026-12-12-16`・`17`）をいつ許可リストへ載せるか。今の走査には当たらない見込みだが、実装後に確かめる。
+- ターゲット名 `test-paths`・script 名・規則 ID。`make check`・CI への結線と `.claude/rules/verification.md` の行は 8/8（#368）。
