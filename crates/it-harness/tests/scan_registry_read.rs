@@ -59,6 +59,19 @@ fn registry() -> ValueRegistry {
 
 const H: &str = "fandhe-auth-scan-registry/1";
 
+/// 実行時の乱数から作る 16 バイトの小文字 16 進（SECR-23: 固定値を置かない）。
+/// 大文字化の試験のため、英字を必ず 1 つ含むまで引き直す。
+fn random_hex() -> String {
+    loop {
+        let mut b = [0u8; 16];
+        SystemRandom::new().fill(&mut b).unwrap();
+        let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+        if h.bytes().any(|c| c.is_ascii_lowercase()) {
+            return h;
+        }
+    }
+}
+
 #[test]
 fn round_trip_keeps_kind_stage_and_value() {
     let t = TestDir::new();
@@ -82,7 +95,8 @@ fn round_trip_keeps_kind_stage_and_value() {
 #[test]
 fn broken_files_are_rejected_with_the_expected_kind() {
     let t = TestDir::new();
-    let v = "00112233445566778899aabbccddeeff";
+    let v = random_hex();
+    let v = v.as_str();
     let bad: Vec<(String, RegistryError)> = vec![
         (
             format!("other/1\nsession-value\ts\t{v}\ncount\t1\n"),
@@ -146,7 +160,7 @@ fn broken_files_are_rejected_with_the_expected_kind() {
 #[test]
 fn mode_link_and_missing_are_rejected() {
     let t = TestDir::new();
-    let ok = format!("{H}\nsession-value\ts\t00112233445566778899aabbccddeeff\ncount\t1\n");
+    let ok = format!("{H}\nsession-value\ts\t{}\ncount\t1\n", random_hex());
     let p = t.file_with(&ok);
     assert!(ValueRegistry::read_from(&p).is_ok());
     fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).unwrap();

@@ -262,15 +262,21 @@ mod debug_tests {
     // SECR-30: Needle・Index の Debug は値を出さない固定の文字列。
     #[test]
     fn debug_hides_values() {
+        // SECR-23: 値は実行時の乱数から作り、固定値を置かない。
+        let mut raw = [0u8; 8];
+        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut raw).unwrap();
+        let hex: String = raw.iter().map(|x| format!("{x:02x}")).collect();
         let n = Needle {
             kind: RegistryKind::SessionValue,
             stage: "s".to_owned(),
             form: Form::Raw,
             detail: Detail::Primary,
-            hex: SecretString::new("6162636465666768"),
+            hex: SecretString::new(&hex),
         };
-        assert_eq!(format!("{n:?}"), "Needle(<redacted>)");
+        let shown = format!("{n:?}");
+        assert!(shown == "Needle(<redacted>)" && !shown.contains(&hex));
         let idx = Index::new(&[n], false);
-        assert_eq!(format!("{idx:?}"), "Index(<redacted>)");
+        let shown = format!("{idx:?}");
+        assert!(shown == "Index(<redacted>)" && !shown.contains(&hex));
     }
 }
