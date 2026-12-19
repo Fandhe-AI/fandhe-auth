@@ -182,7 +182,8 @@ impl InvitationReadBack for Store {
 
 const CONSUME: &str = concat!(
     "UPDATE invitations SET consumed = TRUE ",
-    "WHERE secret_sha256 = $1 AND consumed = FALSE AND $2 < expires_at_ms RETURNING contact"
+    "WHERE secret_sha256 = $1 AND consumed = FALSE AND $2 < expires_at_ms ",
+    "AND contact IS NOT NULL RETURNING contact"
 );
 
 /// 変異 M6-1: 参照実装と同じ文を、トランザクションなしで 1 文ずつ自動 commit で流す。
@@ -224,14 +225,25 @@ impl M6Store {
         let principal = change.principal().as_bytes();
         let unknown = |_: sqlx::Error| StoreError::Unknown;
         let injected = Err(StoreError::Unknown);
-        let consumed: Vec<(Option<String>,)> = sqlx::query_as(CONSUME)
+        let consumed: Vec<(String,)> = sqlx::query_as(CONSUME)
             .bind(&hash)
             .bind(now_ms)
             .fetch_all(pool)
             .await
             .map_err(unknown)?;
         let [(contact,)] = consumed.as_slice() else {
-            return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+            // 未消費で期限切れのときだけ `Expired`（連絡先の有無によらず）。
+            let row: Option<(bool, i64)> = sqlx::query_as(
+                "SELECT consumed, expires_at_ms FROM invitations WHERE secret_sha256 = $1",
+            )
+            .bind(&hash)
+            .fetch_optional(pool)
+            .await
+            .map_err(unknown)?;
+            return Err(StoreError::Rejected(match row {
+                Some((false, exp)) if now_ms >= exp => Rejection::Expired,
+                _ => Rejection::AlreadyConsumed,
+            }));
         };
         if stop == Some(RedeemInjection::AfterConsume) {
             return injected;
@@ -253,17 +265,15 @@ impl M6Store {
         if stop == Some(RedeemInjection::AfterCredential) {
             return injected;
         }
-        if let Some(contact) = contact {
-            sqlx::query(
-                "INSERT INTO principal_contacts (principal_id, contact, at_ms) VALUES ($1, $2, $3)",
-            )
-            .bind(principal)
-            .bind(contact)
-            .bind(now_ms)
-            .execute(pool)
-            .await
-            .map_err(unknown)?;
-        }
+        sqlx::query(
+            "INSERT INTO principal_contacts (principal_id, contact, at_ms) VALUES ($1, $2, $3)",
+        )
+        .bind(principal)
+        .bind(contact)
+        .bind(now_ms)
+        .execute(pool)
+        .await
+        .map_err(unknown)?;
         if stop == Some(RedeemInjection::AfterContact) {
             return injected;
         }
@@ -442,12 +452,13 @@ async fn injection_and_concurrent_cases_pass_on_postgres() {
     )
     .await;
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (4, 0));
+    assert_eq!((report.executed(), report.failed()), (5, 0));
 
-    // 注入 300 招待 + 同時 100 招待 + 再試行 700 招待 + 連絡先つきの同時 100 招待。全部が消費済みで、本人・credential・記録・role・冪等の記録が 1 件ずつ。
+    // 注入 300 + 同時 100 + 再試行 700 + 連絡先つきの同時 100 + IDLK-26 の連絡先なし 100・連絡先つきの対照 100。
+    // 連絡先なしの 100 だけが未消費で残り、ほかは消費済み。本人・credential・記録・role・冪等の記録・連絡先は 1 件ずつ。
     assert_eq!(
         count(&pool, "SELECT count(*) FROM invitations").await,
-        1_200
+        1_400
     );
     assert_eq!(
         count(
@@ -455,7 +466,7 @@ async fn injection_and_concurrent_cases_pass_on_postgres() {
             "SELECT count(*) FROM invitations WHERE consumed = FALSE"
         )
         .await,
-        0
+        100
     );
     for sql in [
         "SELECT count(*) FROM principals",
@@ -464,12 +475,11 @@ async fn injection_and_concurrent_cases_pass_on_postgres() {
         "SELECT count(*) FROM principal_roles",
         "SELECT count(*) FROM registration_attempts",
     ] {
-        assert_eq!(count(&pool, sql).await, 1_200);
+        assert_eq!(count(&pool, sql).await, 1_300);
     }
-    // 連絡先は再試行の 700 件と連絡先つきの同時の 100 件。
     assert_eq!(
         count(&pool, "SELECT count(*) FROM principal_contacts").await,
-        800
+        1_300
     );
 
     pool.close().await;
@@ -612,7 +622,7 @@ async fn m6_1_is_caught_by_the_injection_case() {
     let failed: Vec<usize> = (0..report.executed())
         .filter(|i| report.outcomes[*i].failure.is_some())
         .collect();
-    assert_eq!(report.executed(), 4);
+    assert_eq!(report.executed(), 5);
     assert_eq!(failed, vec![0, 2]);
 
     pool.close().await;

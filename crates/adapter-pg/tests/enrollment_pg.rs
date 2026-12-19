@@ -10,7 +10,7 @@ use fandhe_auth_adapter_pg::{
     PgRecoveryFlowStore, install_invitation_schema, install_recovery_flow_schema,
 };
 use fandhe_auth_core::db_contract::{
-    ChangeKind, CredentialEnrollment, CredentialId, CredentialStore, EnrollmentStore,
+    ChangeKind, Contact, CredentialEnrollment, CredentialId, CredentialStore, EnrollmentStore,
     InvitationRedemption, InvitationStore, NewCredential, NewRecoveryCode, PresentedInvitation,
     PresentedRecoveryCode, PresentedReinvitation, PrincipalId, Recorded, RecoveryCodeId,
     RecoveryCompletion, RecoveryFlowStore, RecoveryStart, RegistrationBinding,
@@ -171,7 +171,12 @@ async fn every_credential_saving_path_marks_enrolled() {
     // 招待の受諾（本人も作る）。
     let inv = PresentedInvitation::new(SecretString::new(rand_secret())).expect("inv");
     let store = PgInvitationStore::new(pool.clone());
-    store.seed_invitation(&inv, 10_000).await.expect("seed");
+    // 連絡先の無い招待は消費されない（IDLK-26）ので、連絡先つきで置く。
+    let contact = Contact::new(format!("{}@mail.invalid", &rand_secret()[..16])).expect("contact");
+    store
+        .seed_invitation_with_contact(&inv, &contact, 10_000)
+        .await
+        .expect("seed");
     let again =
         PresentedInvitation::new(SecretString::new(inv.secret().expose().to_owned())).expect("inv");
     let red = InvitationRedemption::new(
