@@ -7,7 +7,17 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **破壊的変更**: `fandhe-auth-core` の `InvitationStore::redeem_invitation` は、連絡先の無い招待を消費せず `Rejection::AlreadyConsumed` で拒否する（`IDLK-26`・`TASK-253`）。
+  シグネチャは同じだが契約が厳しくなり、契約テストにケース `IDLK-26/registration-without-contact` を足した。
+  移行: 連絡先の無い未消費の招待は完了できなくなるので、連絡先つきで発行し直す。試験の準備は連絡先つきの口（`InvitationContactSeed`）へ移す。
+  招待の発行の側の拒否は発行の操作を作る `TASK-245` で確かめる。
+
 ### Added
 
+- `fandhe-auth-core` に、連結の行が保存してよい項目を限る型 `StoredIdentityLink` を追加した（`TASK-757` 3/6・`IDLK-19`）。
+  `LinkedIdentitySummary` に `from_stored` と、連結日時・最後のログインの時刻の getter を追加した（`new` の引数は変えず、時刻は `None`）。
+  既存の実装はそのままコンパイルできる。
 - `fandhe-auth-core` の `IdentityLinkStore` に `list_linked_identity_summaries` を追加した（`TASK-757` 1/6・`IDLK-18`）。
   既定の実装は `list_external_identities` の 1 件ごとに接続 ID だけの要約を作る（安全側。`HOST-23`）で、既存の実装はそのままコンパイルできる。

@@ -29,11 +29,11 @@ use fandhe_auth_adapter_pg::{
 };
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeGrant, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, ChangeKind,
-    CredentialId, DeviceRequestId, DeviceRequestStore, InvitationRedemption, InvitationStore,
-    IssuedTokenSet, NewAuthCode, NewDeviceRequest, NewRefresh, PresentedInvitation,
-    PresentedRecoveryCode, PresentedRefresh, PrincipalId, Recorded, RecoveryCodeId,
-    RecoveryCodeStore, RefreshJti, RefreshRotation, RegistrationBinding, Rejection, SessionId,
-    StoreError, TokenStore, WebauthnState, WebauthnStateId, WebauthnStatePayload,
+    Contact, CredentialId, DeviceRequestId, DeviceRequestStore, InvitationRedemption,
+    InvitationStore, IssuedTokenSet, NewAuthCode, NewDeviceRequest, NewRefresh,
+    PresentedInvitation, PresentedRecoveryCode, PresentedRefresh, PrincipalId, Recorded,
+    RecoveryCodeId, RecoveryCodeStore, RefreshJti, RefreshRotation, RegistrationBinding, Rejection,
+    SessionId, StoreError, TokenStore, WebauthnState, WebauthnStateId, WebauthnStatePayload,
     WebauthnStateStore,
 };
 use fandhe_auth_db_tests::contract::auth_code::{binding_for, recorded_issued, test_grant};
@@ -332,10 +332,16 @@ impl Ctx {
                     .map_err(fail)?;
                 store.approve_device_request(&id, NOW).await.map_err(fail)
             }
-            ConsumeOnceTarget::Invitation => PgInvitationStore::new(pool)
-                .seed_invitation(&invitation(sd).ok_or("inv")?, EXPIRES)
-                .await
-                .map_err(fail),
+            ConsumeOnceTarget::Invitation => {
+                // 連絡先の無い招待は消費されない（IDLK-26）ので、連絡先つきで置く。
+                let contact =
+                    Contact::new(format!("{}@mail.invalid", &dstring(sd, "contact", 0)[..24]))
+                        .ok_or("contact")?;
+                PgInvitationStore::new(pool)
+                    .seed_invitation_with_contact(&invitation(sd).ok_or("inv")?, &contact, EXPIRES)
+                    .await
+                    .map_err(fail)
+            }
             ConsumeOnceTarget::Refresh => PgTokenStore::new(pool)
                 .seed_refresh(&new_refresh(sd, "first", 0).ok_or("refresh")?)
                 .await

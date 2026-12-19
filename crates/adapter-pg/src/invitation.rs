@@ -91,8 +91,10 @@ const SEED_WITH_CONTACT: &str =
     "INSERT INTO invitations (secret_sha256, expires_at_ms, contact) VALUES ($1, $2, $3)";
 
 /// 条件付きの 1 文の消費。読んでから書かない（AUDB-2・AUDB-15）。連絡先は招待の行から引く（LIFE-18）。
+/// 連絡先の無い招待は消費せず 0 行にする（IDLK-26）。
 const CONSUME: &str = "UPDATE invitations SET consumed = TRUE \
-    WHERE secret_sha256 = $1 AND consumed = FALSE AND $2 < expires_at_ms RETURNING contact";
+    WHERE secret_sha256 = $1 AND consumed = FALSE AND $2 < expires_at_ms \
+    AND contact IS NOT NULL RETURNING contact";
 
 /// 0 行だったときの分類専用の読み取り。同じトランザクションで行い、何も書かない。
 const CLASSIFY_READ: &str =
@@ -554,7 +556,7 @@ async fn redeem_statements(
     a: &RedeemArgs<'_>,
 ) -> Result<(), StoreError> {
     // 文 1: 招待の条件付き消費。0 行なら何も書かずに捨てる（ロールバック）。
-    let consumed: Vec<(Option<String>,)> = sqlx::query_as(CONSUME)
+    let consumed: Vec<(String,)> = sqlx::query_as(CONSUME)
         .bind(a.hash)
         .bind(a.now_ms)
         .fetch_all(&mut **tx)
@@ -562,7 +564,7 @@ async fn redeem_statements(
         .map_err(|e| classify_sqlx(&e))?;
     // 連絡先は招待の行から引く（LIFE-18）。値は誤りにも `Debug` にも出さない（SECR-23）。
     let contact = match consumed.as_slice() {
-        [(contact,)] => contact.as_deref(),
+        [(contact,)] => contact.as_str(),
         [] => {
             let row: Option<(bool, i64)> = sqlx::query_as(CLASSIFY_READ)
                 .bind(a.hash)
@@ -599,19 +601,16 @@ async fn redeem_statements(
     #[cfg(feature = "fault-injection")]
     inject(a, InvitationFault::AfterCredential)?;
 
-    // 文 4: 連絡先（招待に結び付いていれば）。重なれば一意違反で全体を巻き戻す（AUDB-53）。
-    // IDLK-26 は未決。招待に連絡先が無ければ、今は連絡先の無い本人を作る。
-    if let Some(contact) = contact {
-        let n = sqlx::query(INSERT_CONTACT)
-            .bind(a.principal)
-            .bind(contact)
-            .bind(a.now_ms)
-            .execute(&mut **tx)
-            .await
-            .map_err(|e| classify_sqlx(&e))?
-            .rows_affected();
-        expect_one(n)?;
-    }
+    // 文 4: 連絡先。重なれば一意違反で全体を巻き戻す（AUDB-53）。連絡先の無い招待は文 1 で拒否済み（IDLK-26）。
+    let n = sqlx::query(INSERT_CONTACT)
+        .bind(a.principal)
+        .bind(contact)
+        .bind(a.now_ms)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?
+        .rows_affected();
+    expect_one(n)?;
     #[cfg(feature = "fault-injection")]
     inject(a, InvitationFault::AfterContact)?;
 
@@ -700,6 +699,7 @@ mod tests {
     #[test]
     fn consume_returns_contact_and_never_inserts() {
         assert!(CONSUME.contains("RETURNING contact"));
+        assert!(CONSUME.contains("contact IS NOT NULL"));
         assert!(!CONSUME.contains("INSERT"));
         assert!(!INSERT_ATTEMPT.contains("change_records"));
     }

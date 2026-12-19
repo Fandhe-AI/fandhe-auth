@@ -11,7 +11,7 @@ use fandhe_auth_adapter_pg::{
     install_webauthn_state_schema,
 };
 use fandhe_auth_core::db_contract::{
-    AuthCodeBinding, AuthCodeGrant, AuthCodeStore, AuthCodeValue, InvitationRedemption,
+    AuthCodeBinding, AuthCodeGrant, AuthCodeStore, AuthCodeValue, Contact, InvitationRedemption,
     InvitationStore, IssuedTokenSet, NewAuthCode, NewRefresh, PresentedInvitation, PrincipalId,
     Recorded, RefreshRotation, RefreshRotationOutcome, RegistrationAttempt, RegistrationReplay,
     ReinvitationRedemption, Rejection, SessionId, StoreError, TokenStore, WebauthnState,
@@ -22,7 +22,7 @@ use fandhe_auth_db_tests::contract::expiry_boundary::{
     run_auth_code_expiry, run_device_code_expiry, run_invitation_expiry, run_refresh_expiry,
     run_state_expiry,
 };
-use fandhe_auth_db_tests::contract::invitation::InvitationSeed;
+use fandhe_auth_db_tests::contract::invitation::InvitationContactSeed;
 use fandhe_auth_db_tests::contract::session::SessionExpirySeed;
 use fandhe_auth_db_tests::contract::token::RefreshSeed;
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
@@ -108,13 +108,15 @@ impl InvitationStore for InvStore {
     }
 }
 
-impl InvitationSeed for InvStore {
-    fn seed_invitation(
+impl InvitationContactSeed for InvStore {
+    fn seed_invitation_with_contact(
         &self,
         invitation: &PresentedInvitation,
+        contact: &Contact,
         expires_at_ms: i64,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        self.0.seed_invitation(invitation, expires_at_ms)
+        self.0
+            .seed_invitation_with_contact(invitation, contact, expires_at_ms)
     }
 }
 

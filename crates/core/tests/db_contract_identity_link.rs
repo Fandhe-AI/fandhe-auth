@@ -10,7 +10,7 @@ use std::task::{Context, Poll, Waker};
 
 use fandhe_auth_core::db_contract::{
     ChangeKind, ExternalIdentityKey, ExternalIdentityLink, IdentityLinkOutcome, IdentityLinkStore,
-    LinkedIdentitySummary, PrincipalId, Recorded, Rejection, StoreError,
+    LinkedIdentitySummary, PrincipalId, Recorded, Rejection, StoreError, StoredIdentityLink,
 };
 use fandhe_auth_core::external_assertion::{AssertionIssuer, ConnectionId, ExternalSubject};
 
@@ -288,4 +288,24 @@ fn default_summaries_follow_the_key_list() {
         block_on(f.list_linked_identity_summaries(&pid(1))),
         Err(StoreError::Unknown)
     );
+}
+
+#[test]
+fn stored_link_returns_given_values_and_summary_copies_only_allowed() {
+    let k = key("c", "i", "s");
+    for last in [None, Some(30_i64)] {
+        let l = ExternalIdentityLink::new(pid(1), k.clone());
+        let row = StoredIdentityLink::new(l, 10, last);
+        assert_eq!(row.principal(), &pid(1));
+        assert_eq!(row.key(), &k);
+        assert_eq!(row.linked_at_ms(), 10);
+        assert_eq!(row.last_login_at_ms(), last);
+        let sum = LinkedIdentitySummary::from_stored(&row);
+        assert_eq!(sum.connection_id(), k.connection_id());
+        assert_eq!(sum.linked_at_ms(), Some(10));
+        assert_eq!(sum.last_login_at_ms(), last);
+    }
+    // new は時刻を持たない（値が渡されていないことを表す）。
+    let s = LinkedIdentitySummary::new(k.connection_id().clone());
+    assert_eq!((s.linked_at_ms(), s.last_login_at_ms()), (None, None));
 }

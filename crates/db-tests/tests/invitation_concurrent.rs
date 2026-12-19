@@ -71,12 +71,19 @@ enum Mode {
     ContactSeedUnknown,
     /// 敗者が連絡先だけを書き残して「消費済み」を返す。
     LoserWritesContact,
+    /// 連絡先の無い招待を受け入れる（IDLK-26 の前の挙動）。
+    AcceptsContactless,
+    /// 連絡先の無い招待を拒否するが、消費してしまう。
+    ConsumesContactless,
+    /// 連絡先の無い招待の準備だけが成否不明。
+    ContactlessSeedUnknown,
 }
 
 struct Row {
     secret: SecretString,
     consumed: bool,
     has_contact: bool,
+    expires_at_ms: i64,
 }
 
 #[derive(Default)]
@@ -109,10 +116,34 @@ impl Fake {
             .position(|r| r.secret.expose() == inv.secret().expose())
     }
 
+    /// 招待の特定・期限・連絡先の有無の判定（IDLK-26）。連絡先の無い招待は消費せず「消費済み」と同じ拒否。
+    fn gate(
+        &self,
+        s: &mut State,
+        inv: &PresentedInvitation,
+        now_ms: i64,
+    ) -> Result<usize, StoreError> {
+        let consumed = || StoreError::Rejected(Rejection::AlreadyConsumed);
+        let i = Self::find(s, inv)
+            .filter(|i| !s.invitations[*i].consumed)
+            .ok_or_else(consumed)?;
+        if now_ms >= s.invitations[i].expires_at_ms {
+            return Err(StoreError::Rejected(Rejection::Expired));
+        }
+        if !s.invitations[i].has_contact && self.mode != Mode::AcceptsContactless {
+            if self.mode == Mode::ConsumesContactless {
+                s.invitations[i].consumed = true;
+            }
+            return Err(consumed());
+        }
+        Ok(i)
+    }
+
     /// 全部を作業の入れ物に溜め、最後に 1 回のロックで反映する（正しい実装）。
     fn apply(
         &self,
         r: Recorded<InvitationRedemption>,
+        now_ms: i64,
         stop: Option<RedeemInjection>,
     ) -> Result<(), StoreError> {
         let (change, records) = r.into_parts();
@@ -123,14 +154,19 @@ impl Fake {
             .as_bytes()
             .to_vec();
         let mut s = self.state.lock().expect("lock");
-        let Some(i) = Self::find(&s, change.invitation()).filter(|i| !s.invitations[*i].consumed)
-        else {
-            let with_contact =
-                Self::find(&s, change.invitation()).is_some_and(|i| s.invitations[i].has_contact);
-            if self.mode == Mode::LoserWritesContact && with_contact {
-                s.contacts.push(principal);
+        let i = match self.gate(&mut s, change.invitation(), now_ms) {
+            Ok(i) => i,
+            Err(e) => {
+                let with_contact = Self::find(&s, change.invitation())
+                    .is_some_and(|i| s.invitations[i].has_contact);
+                if self.mode == Mode::LoserWritesContact
+                    && with_contact
+                    && e == StoreError::Rejected(Rejection::AlreadyConsumed)
+                {
+                    s.contacts.push(principal);
+                }
+                return Err(e);
             }
-            return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
         };
         let eager = self.mode == Mode::NoRollback;
         let has_contact = s.invitations[i].has_contact;
@@ -202,15 +238,16 @@ impl InvitationSeed for Fake {
     fn seed_invitation(
         &self,
         invitation: &PresentedInvitation,
-        _expires_at_ms: i64,
+        expires_at_ms: i64,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        let r = if self.mode == Mode::SeedUnknown {
+        let r = if matches!(self.mode, Mode::SeedUnknown | Mode::ContactlessSeedUnknown) {
             Err(StoreError::Unknown)
         } else {
             self.state.lock().expect("lock").invitations.push(Row {
                 secret: SecretString::new(invitation.secret().expose().to_owned()),
                 consumed: false,
                 has_contact: false,
+                expires_at_ms,
             });
             Ok(())
         };
@@ -223,7 +260,7 @@ impl InvitationContactSeed for Fake {
         &self,
         invitation: &PresentedInvitation,
         _contact: &Contact,
-        _expires_at_ms: i64,
+        expires_at_ms: i64,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let r = if matches!(self.mode, Mode::SeedUnknown | Mode::ContactSeedUnknown) {
             Err(StoreError::Unknown)
@@ -232,6 +269,7 @@ impl InvitationContactSeed for Fake {
                 secret: SecretString::new(invitation.secret().expose().to_owned()),
                 consumed: false,
                 has_contact: true,
+                expires_at_ms,
             });
             Ok(())
         };
@@ -276,7 +314,7 @@ impl InvitationStore for Fake {
     async fn redeem_invitation(
         &self,
         redemption: Recorded<InvitationRedemption>,
-        _now_ms: i64,
+        now_ms: i64,
     ) -> Result<(), StoreError> {
         {
             if self.mode == Mode::CheckThenAct {
@@ -288,18 +326,16 @@ impl InvitationStore for Fake {
                     .as_bytes()
                     .to_vec();
                 let i = {
-                    let s = self.state.lock().expect("lock");
-                    Self::find(&s, change.invitation()).filter(|i| !s.invitations[*i].consumed)
+                    let mut s = self.state.lock().expect("lock");
+                    self.gate(&mut s, change.invitation(), now_ms)
                 };
                 yield_once().await;
-                let Some(i) = i else {
-                    return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
-                };
+                let i = i?;
                 let mut s = self.state.lock().expect("lock");
                 Self::commit(&mut s, i, &principal, &cred, records.len());
                 return Ok(());
             }
-            match self.apply(redemption, None) {
+            match self.apply(redemption, now_ms, None) {
                 Err(StoreError::Rejected(Rejection::AlreadyConsumed)) => match self.mode {
                     Mode::LoserRetryable => Err(StoreError::Retryable),
                     Mode::LoserUnknown => Err(StoreError::Unknown),
@@ -315,10 +351,10 @@ impl InvitationInterruptedRedeem for Fake {
     fn redeem_invitation_interrupted(
         &self,
         redemption: Recorded<InvitationRedemption>,
-        _now_ms: i64,
+        now_ms: i64,
         at: RedeemInjection,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        std::future::ready(self.apply(redemption, Some(at)))
+        std::future::ready(self.apply(redemption, now_ms, Some(at)))
     }
 }
 
@@ -370,7 +406,7 @@ fn failed(r: &Report) -> Vec<usize> {
 #[test]
 fn correct_store_passes() {
     let r = run(|| Fake::new(Mode::Correct));
-    assert_eq!((r.executed(), r.failed()), (4, 0));
+    assert_eq!((r.executed(), r.failed()), (5, 0));
 }
 
 #[test]
@@ -387,23 +423,23 @@ fn injection_defects_fail_only_the_injection_case() {
 
 #[test]
 fn check_then_act_fails_only_the_concurrent_cases() {
-    // 連絡先つきの同時消費（AUDB-53/concurrent）も同じ欠陥を見つける。
+    // 連絡先つきの同時消費（AUDB-53/concurrent）も同じ欠陥を見つける。連絡先と期限の確認は順に行うので、連絡先の無い招待のケースは通る。
     let r = run(|| Fake::new(Mode::CheckThenAct));
     assert_eq!(failed(&r), vec![1, 3]);
 }
 
 #[test]
-fn contact_seed_unknown_fails_only_the_contact_cases() {
-    // 連絡先つきの準備が成否不明なら、成功に数えず連絡先つきのケースだけが不合格になる（AUDB-28）。
+fn contact_seed_unknown_fails_every_case() {
+    // 連絡先つきの準備が成否不明なら、成功に数えず全てのケースが不合格になる（AUDB-28・IDLK-26）。
     let r = run(|| Fake::new(Mode::ContactSeedUnknown));
-    assert_eq!(failed(&r), vec![2, 3]);
+    assert_eq!(failed(&r), vec![0, 1, 2, 3, 4]);
 }
 
 #[test]
 fn loser_writing_contact_fails_only_the_contact_cases() {
     // 敗者が連絡先だけを残すと、連絡先つきの再試行と同時消費だけが不合格になる（AUDB-53）。
     let r = run(|| Fake::new(Mode::LoserWritesContact));
-    assert_eq!(failed(&r), vec![2, 3]);
+    assert_eq!(failed(&r), vec![1, 2, 3]);
 }
 
 #[test]
@@ -411,20 +447,20 @@ fn losers_with_other_errors_fail_every_case() {
     // 再提示の拒否も同じ誤りになるので、注入のケースの再提示の確かめにも掛かる。
     for mode in [Mode::LoserRetryable, Mode::LoserUnknown] {
         let r = run(|| Fake::new(mode));
-        assert_eq!(failed(&r), vec![0, 1, 2, 3]);
+        assert_eq!(failed(&r), vec![0, 1, 2, 3, 4]);
     }
 }
 
 #[test]
 fn read_back_zero_fails_every_case() {
     let r = run(|| Fake::new(Mode::ReadBackZero));
-    assert_eq!(failed(&r), vec![0, 1, 2, 3]);
+    assert_eq!(failed(&r), vec![0, 1, 2, 3, 4]);
 }
 
 #[test]
 fn unknown_seed_is_a_failure() {
     let r = run(|| Fake::new(Mode::SeedUnknown));
-    assert_eq!((r.executed(), r.failed()), (4, 4));
+    assert_eq!((r.executed(), r.failed()), (5, 5));
 }
 
 #[test]
@@ -435,6 +471,9 @@ fn failure_reasons_do_not_contain_secret_parts() {
         Mode::SeedUnknown,
         Mode::ContactSeedUnknown,
         Mode::LoserWritesContact,
+        Mode::AcceptsContactless,
+        Mode::ConsumesContactless,
+        Mode::ContactlessSeedUnknown,
     ] {
         let r = run(|| Fake::new(mode));
         for o in &r.outcomes {
@@ -446,5 +485,18 @@ fn failure_reasons_do_not_contain_secret_parts() {
                 .unwrap_or(0);
             assert!(longest < 32);
         }
+    }
+}
+
+#[test]
+fn contactless_defects_fail_only_the_contactless_case() {
+    // 連絡先の無い招待を受け入れる・拒否しても消費する・準備だけが成否不明、のどれも IDLK-26 のケースだけが検知する。
+    for mode in [
+        Mode::AcceptsContactless,
+        Mode::ConsumesContactless,
+        Mode::ContactlessSeedUnknown,
+    ] {
+        let r = run(|| Fake::new(mode));
+        assert_eq!(failed(&r), vec![4]);
     }
 }
