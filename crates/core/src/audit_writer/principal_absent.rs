@@ -61,7 +61,7 @@ mod tests {
                 FailedAttemptReuseDetected
             ]
         );
-        assert_eq!(AuditEventKind::ALL.len() - class_b().len(), 7);
+        assert_eq!(AuditEventKind::ALL.len() - class_b().len(), 8);
     }
 
     #[test]

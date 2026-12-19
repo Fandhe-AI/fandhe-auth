@@ -4,7 +4,9 @@
 use fandhe_auth_secret::SecretString;
 
 use super::client_name::RejectionReason;
-use super::load::{LoadFailure, RegistrationEntry, RegistrationValue as V, load_registrations};
+use super::load::{
+    LoadFailure, RegistrationEntry, RegistrationValue as V, UnknownItem, load_registrations,
+};
 use super::{CLIENT_REGISTRATION_ITEM_NAMES, ClientType, TokenEndpointAuthMethod};
 use crate::signing_alg::SigningAlg;
 
@@ -60,7 +62,7 @@ const REQUIRED_NAMES: [&str; 10] = [
 fn failure_of(items: Vec<(&str, V)>) -> LoadFailure {
     match load_registrations(vec![entry(items)]) {
         Ok(_) => panic!("expected a rejection"),
-        Err(e) => e.failure(),
+        Err(e) => e.failure().clone(),
     }
 }
 
@@ -185,6 +187,7 @@ fn each_required_item_missing_is_rejected_with_its_name() {
 fn wrong_value_kinds_are_rejected_with_the_item_name() {
     let cases: Vec<(&'static str, V)> = vec![
         ("client_id", V::Flag(true)),
+        ("client_name", V::Integer(1)),
         ("client_type", V::Integer(1)),
         ("redirect_uris", t("https://x.example/cb")),
         ("default_scopes", V::Flag(true)),
@@ -227,7 +230,10 @@ fn only_exact_spellings_of_type_and_auth_method_are_accepted() {
 fn unknown_repeated_and_duplicate_client_id_are_rejected() {
     let mut items = required("a");
     items.push(("no_such_item", t("n")));
-    assert_eq!(failure_of(items), LoadFailure::UnknownItem);
+    assert_eq!(
+        failure_of(items),
+        LoadFailure::UnknownItem(UnknownItem::new(10))
+    );
     let mut items = required("a");
     items.push(("dpop_required", V::Flag(true)));
     assert_eq!(
@@ -236,7 +242,10 @@ fn unknown_repeated_and_duplicate_client_id_are_rejected() {
     );
     let e = load_registrations(vec![entry(required("a")), entry(required("a"))]).err();
     let e = e.unwrap();
-    assert_eq!((e.index(), e.failure()), (1, LoadFailure::RepeatedClientId));
+    assert_eq!(
+        (e.index(), e.failure()),
+        (1, &LoadFailure::RepeatedClientId)
+    );
 }
 
 #[test]
@@ -247,7 +256,7 @@ fn one_bad_entry_rejects_everything_with_its_position() {
         .err()
         .unwrap();
     assert_eq!(e.index(), 1);
-    assert_eq!(e.failure(), LoadFailure::MissingItem("client_type"));
+    assert_eq!(e.failure(), &LoadFailure::MissingItem("client_type"));
 }
 
 #[test]
@@ -280,6 +289,11 @@ fn secr11_secr13_secr30_no_value_reaches_debug_or_error_text() {
         format!("{err}"),
         format!("{:?}", V::Text(secret.clone())),
     ]);
+    // 項目名の側に入った秘密値も出さない。
+    let mut keyed = required("a");
+    keyed.push((secret.as_str(), t("x")));
+    let err = load_registrations(vec![entry(keyed)]).err().unwrap();
+    outs.extend([format!("{err:?}"), format!("{err}")]);
     for o in outs {
         assert!(!o.contains(secret.as_str()), "output shows a secret value");
         assert!(
@@ -404,4 +418,118 @@ fn rejected_client_name_text_does_not_contain_the_input() {
         assert!(!out.contains("zq"));
         assert!(!out.contains("marker"));
     }
+}
+
+fn unknown_text(items: Vec<(&str, V)>) -> String {
+    load_registrations(vec![entry(items)])
+        .err()
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn ocl3_ten_wrong_kinds_have_a_reason_text_naming_the_item() {
+    let cases: [(&str, V); 10] = [
+        ("client_id", V::Flag(true)),
+        ("client_name", V::Integer(1)),
+        ("client_type", V::Integer(1)),
+        ("redirect_uris", t("x")),
+        ("default_scopes", V::Flag(true)),
+        ("token_lifetime_secs", t("11")),
+        ("dpop_required", t("true")),
+        ("first_party_rp", V::Integer(1)),
+        ("id_token_alg", t("ES256")),
+        ("introspect_audiences", t("rs")),
+    ];
+    for (name, v) in cases {
+        let e = load_registrations(vec![entry(with(name, v))])
+            .err()
+            .unwrap();
+        assert_eq!(
+            e.to_string(),
+            format!("registration 0: invalid item {name}")
+        );
+    }
+}
+
+#[test]
+fn ocl3_ten_unknown_items_are_rejected_without_their_names() {
+    let names = [
+        "subject_type",
+        "sub_unit",
+        "sid_unit",
+        "client_secret",
+        "client_secret_post",
+        "redirect_uri",
+        "scopes",
+        "contacts",
+        "logo_uri",
+        "tos_uri",
+    ];
+    assert_eq!(names.len(), 10);
+    for name in names {
+        let mut items = required("a");
+        items.push((name, t("v")));
+        assert_eq!(
+            unknown_text(items),
+            "registration 0: unknown item at position 10 (name withheld)"
+        );
+    }
+}
+
+/// SECR-11・SECR-23: 小文字だけの秘密値が名前に入っても、Display・Debug のどちらにも出ない。
+#[test]
+fn unknown_item_names_are_never_retained_or_printed() {
+    let secretish = "correcthorsebatterystaple".to_owned();
+    let long41 = "a".repeat(41);
+    let hidden: Vec<&str> = vec![
+        "",
+        "client_id ",
+        "a\nregistration 9: ok",
+        "\u{3042}",
+        "abc1",
+        "somesecretpassword",
+        &secretish,
+        &long41,
+    ];
+    for name in hidden {
+        let mut items = required("a");
+        items.push((name, t("v")));
+        let e = load_registrations(vec![entry(items)]).err().unwrap();
+        assert_eq!(
+            e.to_string(),
+            "registration 0: unknown item at position 10 (name withheld)"
+        );
+        if !name.is_empty() {
+            for out in [format!("{e}"), format!("{e:?}")] {
+                assert!(!out.contains(name), "{out}");
+            }
+        }
+        let LoadFailure::UnknownItem(u) = e.failure() else {
+            panic!("expected UnknownItem");
+        };
+        assert_eq!(u.position(), 10);
+    }
+}
+
+#[test]
+fn unknown_or_wrong_kind_in_second_entry_rejects_everything_at_position_one() {
+    let mut unknown = required("b");
+    unknown.insert(0, ("extra_item", t("v")));
+    let e = load_registrations(vec![entry(required("a")), entry(unknown)])
+        .err()
+        .unwrap();
+    assert_eq!(e.index(), 1);
+    assert_eq!(
+        e.to_string(),
+        "registration 1: unknown item at position 0 (name withheld)"
+    );
+    let e = load_registrations(vec![
+        entry(required("a")),
+        entry(with("dpop_required", t("true"))),
+    ])
+    .err()
+    .unwrap();
+    assert_eq!(e.index(), 1);
+    assert_eq!(e.to_string(), "registration 1: invalid item dpop_required");
 }
