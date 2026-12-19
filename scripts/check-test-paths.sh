@@ -711,6 +711,9 @@ def path_attr(toks, mp):
     for i in range(len(toks)):
         if is_p(toks, i, "#") and (is_p(toks, i + 1, "[") or (is_p(toks, i + 1, "!") and is_p(toks, i + 2, "["))):
             j = i + 2 if is_p(toks, i + 1, "[") else i + 3
+            # 属性名が path、または cfg_attr の中の path だけを見る（他の属性の中のキーは見ない）
+            if toks[j][0] != "id" or toks[j][1] not in ("path", "cfg_attr"):
+                continue
             for x in range(j, mp[j - 1]):
                 if toks[x][0] == "id" and toks[x][1] == "path" and is_p(toks, x + 1, "="):
                     return True
