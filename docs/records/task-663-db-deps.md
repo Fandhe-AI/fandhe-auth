@@ -94,7 +94,7 @@
 ### 2. 対象の区分（Claude の案。決定は人）
 
 - 合否に入れる（gate）: `client`・`rp-stub`。`types`・`frontend` は今は無く、足されたら自動で効く。無いときは `not present (not inspected)` と出し、0 件とは書かない。
-- 対象外（out）: ほかの 11 メンバー（1/4 の表の「判断待ち」「非該当」）。
+- 対象外（out）: ほかの 12 メンバー（1/4 の表の「判断待ち」「非該当」）。
 - 区分の表に無いメンバー、`client` が workspace に無い形、gate が 1 件も走査されない形は、検査不能（終了コード 2）。
 
 ### 3. 禁止の表の出どころ
@@ -112,7 +112,8 @@
 | コマンド | 結果 |
 | --- | --- |
 | `scripts/check-db-deps.sh`（`make db-deps` も同じ） | 終了コード 0。`selftest ok (D1-D12)`・`scan fandhe-auth-client: 0`・`scan fandhe-auth-rp-stub: 0`・`types`・`frontend` は not present |
-| `client` へ `db-tests` の dev の依存を一時的に足した陽性対照（コミットしていない。戻して差分なしを確認） | 終了コード 1。`violation: client -> fandhe-auth-db-tests [db-impl]`。lockfile が変わると `--locked` で終了コード 2 |
+| `client` へ `db-tests` の dev の依存を一時的に足した陽性対照（コミットしていない。戻して差分なしを確認） | 終了コード 1。`violation: fandhe-auth-client -> fandhe-auth-db-tests [db-impl]`。lockfile が変わると `--locked` で終了コード 2 |
+| 根の行の確かめの見直し後の再実行（`cargo tree --format '{p}'` の先頭行は `fandhe-auth-client v0.0.0 (<パス>)` の形で版を含む。先頭の 1 行だけを `<crate> v<数字>` の前方一致で見る形にした） | 終了コード 0（2 にならない）。陽性対照（`client` へ `db-tests` の dev の依存を足して `Cargo.lock` を更新）は終了コード 1 |
 | `make check`・`make lint`・`make test-hooks` | いずれも終了コード 0（test-hooks は `# passed: 2394, failed: 0`） |
 
 - 自己試験 D1〜D12: D1 normal 直接・D2 推移・D3 dev のみ・D4 build のみ・D5 既定でない feature の optional（`--all-features`）は検出、D6 前方一致は検出し近い名前は当たらない、D7 依存なしは 0 件、D8 壊れた manifest・D9 空の表・D10 区分の無いメンバー・D11 導いた db 行が空はいずれも 2、D12 実の表の照合（`cargo` を使わない）。

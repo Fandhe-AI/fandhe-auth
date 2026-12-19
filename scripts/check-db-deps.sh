@@ -72,9 +72,9 @@ tree_of() {
     exit 2
   fi
   printf '%s\n' "${out}" >"${pkgs}"
-  while IFS= read -r line; do
-    case "${line}" in "$3 v"[0-9]*) found=1 ;; esac
-  done <"${pkgs}"
+  # 先頭の 1 行（--prefix none の根）が「<crate> v<版> …」の形であることを確かめる（{p} は名前・版・パスを出す）。
+  IFS= read -r line <"${pkgs}" || true
+  case "${line}" in "$3 v"[0-9]*) found=1 ;; esac
   if [ "${found}" -eq 0 ]; then
     log "error: root package line missing in tree ($3); cannot inspect"
     exit 2
