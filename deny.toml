@@ -1,5 +1,5 @@
-# TASK-668 (1/6) の厳格版。今は [graph] と [bans] だけを持つ。
-# [advisories] は TASK-668 (2/6)、[licenses]・[sources] は TASK-673 で足す。
+# TASK-668 の厳格版。今は [graph]・[advisories]・[bans] を持つ。
+# [licenses]・[sources] は TASK-673 で足す。
 # CI への結線は TASK-680。それまでの cargo-deny の結果は参考結果である。
 # 例外（ignore・skip・skip-tree・allow・exceptions）は入れない（DPOL-20）。
 
@@ -7,6 +7,15 @@
 # TASK-668・DPOL-16 が求める cargo-deny のグラフの設定。試験用 feature を含む上位集合で見る。
 # cargo tree の本番の木の検査で --all-features を使わない規則とは別である。
 all-features = true
+
+[advisories]
+# 根拠は DPOL-16・TASK-668。unmaintained・unsound は直接依存だけでなく推移依存も数える。
+unmaintained = "all"
+unsound = "all"
+# yank された版は拒否する。
+yanked = "deny"
+# 例外は空（DPOL-20）。足すときは理由・期限・対象の範囲を同じ場所に書き、人が承認・記録する。
+ignore = []
 
 [bans]
 # 複数版は warn（暫定。参考結果の間は止めない。deny への引き上げは CI への結線の TASK-680 で決める）。DPOL-20 は例外を入れない規則で、skip 系は足さない。
