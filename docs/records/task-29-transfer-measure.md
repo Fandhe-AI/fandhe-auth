@@ -114,3 +114,45 @@ spec の本文は写さず ID で引く。基準は pin 済みの spec の `fbc2
 
 - 測定項目の表の「足りない」の行（M6・M7・M1 の起点の幅）は 2/8、M4 の掃引は 3/8。
 - 制約の「停止・失敗の注入」「実際の復元」は、受け持つ段を人が決めるまで持ち越す。
+
+## 2/8（#1688）転送の遅れを繰り返し測る材料
+
+Claude の読み・案で、判定ではない。方式・上限の値・推奨は書かない。名前・キー名・形式の語はすべて仮称で、人の確認待ち。
+模擬の結果は `AAUD-11` の確定に数えず（`ACPT-7`・`CG-2`）、`AAUD-11` は検討中のまま。この段は規則 1 の確認の記録に当たらない。
+
+### 置き場と流し方
+
+- `crates/it-harness/src/transfer/timing.rs`（時刻の点と分布）・`measure.rs`（複数回の記録）・`trial.rs` の `run_timed_transfer_trial`。既存の `run_transfer_trial` と形式 `fandhe-auth-it-transfer-trial/1` は変えない。
+- 試験: `cargo test -p fandhe-auth-it-harness --locked --test transfer_measure`（メモリと偽の時計。値は台本どおりで実測ではない）。
+- 記録の形式は `fandhe-auth-it-transfer-measure/1`。`class=`・`refs=` の語は `docs/harness/load.md` から借りるが、`fandhe-auth-load-record/1` に準拠するとは言わない（2 形式の結び方は 1/8 の未決のまま）。
+  行は `condition`・`condition_machine`・`run_record`・`trial`・`count`・`metric`・`worst_run`・`note`・空の `judgment:`。
+
+### 時刻の点（1/8 の案との差）
+
+時刻はすべて `MeteredSink` の時計で押す。外から押せるのは `issue` の呼び出しの直前（`a0`）と直後（`a1`）まで。実際の commit はその間にあり、`a0〜a1` は発行の呼び出し全体の幅になる（1/8 の案の「commit の直前」とは差がある）。
+
+| 名前 | 式 |
+| --- | --- |
+| `lag_lower` / `lag_upper` | `到達 - a1` / `到達 - a0`（切断点と追いついた後の 2 つ。追いついた後はハーネスの時間が混ざる） |
+| `response_lower` / `response_upper` | `応答 - a1` / `応答 - a0`（成功だけ） |
+| `respond_call` | `respond` の中だけ（(i) の待ちが足す時間） |
+
+時計の逆行は標本から外し `timing_clock_reversed` の件数で残す。件数は標本の件数ではなく延べで、同じ発行が切断点・追いついた後・応答の集計のそれぞれで逆行すれば、その数だけ数える。位置取得を `issue` から切り離す 3 段の形（`prepare`・`commit`・`locate`）は作っていない（`a1` が位置取得の後になる）。
+
+### M1〜M9 のうち埋めたもの
+
+- M1 の起点の幅・M6・M7 の時間切れと成功を返さなかった理由別の件数（`timed_out`・`transfer_error`・`mode_mismatch`）・繰り返しと最悪の回（p99 が最大の回。同値なら小さい番号）・条件の行（`repetitions`・`concurrency 1`・`sink memory_reference`・`restore model`・機材は `cpu_count`・`arch`・`os_family` だけ。ほかは `unknown`）。
+
+### 残り（受け持つ段・未決）
+
+| 項目 | 扱い |
+| --- | --- |
+| 保存先の停止の注入・`SIGTERM`／`SIGKILL`・実際の復元 | `TASK-483` |
+| 復元点の掃引（M4） | #1689 |
+| 本番の測定・値・外れ値 | #1690 |
+| 比較表 | #1691 |
+| PostgreSQL と実の時計で複数回流す試験 | 未作成。`issuance_transfer_modes_pg.rs` の補助を共有する整理とあわせて後続（Docker 要）。この段は未検証 |
+| 並行の発行 | 転送元が逐次の発行しか扱えない。並行数は 1 |
+| `memory_mib`・`virtualization`・`build_profile` | `unknown`。`load-harness` への辺は人の確認が要る |
+
+方式・上限の値・推奨・判定は書かない。
