@@ -80,7 +80,7 @@ ssl-roots: ## openssl の逆依存の根が許可表（webauthn-rs 系の正確�
 ssl-direct: ## openssl の直接宣言（依存の表・別名 package・workspace.dependencies・patch・replace）が本番の Cargo.toml に 0 件かの検査（tomllib で構造として読み、cargo metadata の依存名も照合。試験専用メンバー・別 workspace は参考の警告。名前・節・規則は〔提案〕で暫定。自己試験つき。検査のみ）。直接: scripts/check-openssl-direct.sh
 	@scripts/check-openssl-direct.sh
 
-test-paths: ## 試験用の経路を示す feature 定義・cfg の分岐の走査（合否は本番メンバーの F1〜F5・試験専用 crate は参考の警告。述語を字句解析して閉じ括弧まで読む。自己試験つき。名前・規則は〔提案〕で暫定。検査のみ）。直接: scripts/check-test-paths.sh
+test-paths: ## 試験用の経路を示す feature 定義・cfg の分岐と、環境変数・設定・引数・ヘッダの入力の経路の走査（合否は本番メンバーの F1〜F5・E1〜E6・試験専用 crate は参考の警告。述語を字句解析して閉じ括弧まで読み、mod の木で本番の領域を決める。自己試験つき。名前・規則は〔提案〕で暫定。検査のみ）。直接: scripts/check-test-paths.sh
 	@scripts/check-test-paths.sh
 
 # jwt-backend は暫定の名前（人が確定する）。TASK-665 (4/6)・DPOL-10・DPOL-11。`lint` の末尾から呼ばれる（5/6）。
