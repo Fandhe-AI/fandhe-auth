@@ -9,6 +9,7 @@
 #   F5 `any(test|doctest, 他)` の形の述語、`debug_assertions` を含む述語
 #   E1 環境変数 / E2 設定ファイル・fs / E3 引数 / E4 要求のヘッダ名・型 / E5 ビルド時の値（env!・include*!・build.rs の環境変数） / E6 標準入力・process・socket・`use std::*`
 #   E は `::` のパスで照合し（`use` は展開）、本番の領域（mod の木で届き cfg(test) の項目の外）だけ合否に入れる。`list I4` は設定の口の一覧で合否に入れない。
+#   `list I5` は環境変数の読み取りの一覧（4/8・#364）で合否に入れない。件数 2 行は 0 件でも出し、名前は全体が大文字の識別子のリテラルだけ出す（他は (non-literal)）。
 # 合否は PROD_DIRS（+ ルートの Cargo.toml）。TEST_ONLY_DIRS は `T:` 接頭辞の参考で合否に入れない。範囲は表 1 つで変える（未決）。
 # L の語は crates/e2e-harness/tests/prod_feature_scan.rs の LOGIN_FEATURES・prod_build_scan.rs の LOGIN_WORDS に揃える。
 # 述語は字句解析して閉じ括弧まで読む（複数行の cfg_attr を数える）。文字列・コメントの中は数えない。毎回、先に自己試験を流す。
@@ -776,6 +777,84 @@ def list_i4(toks, mp):
     return out
 
 
+I5_FN = {"var": "read", "var_os": "read", "vars": "read-all", "vars_os": "read-all", "set_var": "write", "remove_var": "write"}
+I5_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+
+
+def list_i5(toks, mp, ehits):
+    """環境変数の読み取りの一覧（合否に入れない）: [(トークン番号, 行, 種類, 名前)]。
+    scan_e の E1 と env!・option_env! の一致を必ず 1 行以上にし、分類できない形は other にする。
+    名前は全体が I5_NAME に一致するリテラルだけ出し、他は (non-literal)。"""
+    n, out, seen = len(toks), [], set()
+    env_alias, bare = {"env"}, {}
+    for x in range(n):
+        if toks[x][0] == "id" and toks[x][1] == "use" and not is_p(toks, x + 1, "<") and not (x > 0 and is_p(toks, x - 1, ".")):
+            ap = []
+            try:
+                use_tree(toks, mp, x + 1, [], ap)
+            except Insp:
+                continue
+            for segs, _pl, al in ap:
+                if segs[:2] == ["std", "env"] and al != "_":
+                    if len(segs) == 2:
+                        env_alias.add(al or "env")
+                    elif len(segs) == 3 and segs[2] in I5_FN:
+                        bare[al or segs[2]] = segs[2]
+
+    def add(idx, ln, kind, nm, end=None):
+        # 同じ呼び出しを複数の経路で拾うので、パスの終わりの位置で重複を除く（同じ行の別の呼び出しは残す）
+        key = (idx if end is None else end, kind, nm)
+        if key not in seen:
+            seen.add(key)
+            out.append((idx, ln, kind, nm))
+
+    def path_at(i):
+        segs, j = [toks[i][1]], i + 1
+        while is_p(toks, j, ":") and is_p(toks, j + 1, ":") and j + 2 < n and toks[j + 2][0] == "id":
+            segs.append(toks[j + 2][1])
+            j += 3
+        return segs, j
+
+    def arg(j):
+        if is_p(toks, j, "(") and j + 1 < n and toks[j + 1][0] == "str":
+            return toks[j + 1][1] if I5_NAME.fullmatch(toks[j + 1][1]) else "(non-literal)"
+        return "(non-literal)"
+
+    for idx, ln, r, nm in ehits:
+        if not (r == "E1" or (r == "E5" and nm in ("env!", "option_env!"))):
+            continue
+        if toks[idx][1] == "use":
+            add(idx, ln, "crate" if nm.split("::")[0] in ENV_CRATES else "import", "-")
+            continue
+        segs, j = path_at(idx)
+        if r == "E5":
+            add(idx, ln, "build", arg(j + 1) if is_p(toks, j, "!") else "(non-literal)", j)
+        elif nm.split("::")[0] in ENV_CRATES:
+            add(idx, ln, "crate", "-", j)
+        else:
+            kind = I5_FN.get(nm.split("::")[-1])
+            if kind in ("read", "write"):
+                add(idx, ln, kind, arg(j), j)
+            elif kind:
+                add(idx, ln, kind, "-", j)
+            else:
+                add(idx, ln, "other", nm.split("::")[-1], j)
+    for i in range(n):
+        if toks[i][0] != "id" or (i > 0 and is_p(toks, i - 1, ".")):
+            continue
+        segs, j = path_at(i)
+        if not is_p(toks, j, "("):
+            continue
+        fn = I5_FN.get(segs[-1]) if len(segs) >= 2 and segs[-2] in env_alias else None
+        if fn is None and len(segs) == 1 and segs[0] in bare:
+            fn = I5_FN[bare[segs[0]]]
+        if fn in ("read", "write"):
+            add(i, toks[i][2], fn, arg(j), j)
+        elif fn:
+            add(i, toks[i][2], fn, "-", j)
+    return out
+
+
 # ---- 自己試験 ----
 def selftest():
     bad = []
@@ -846,6 +925,29 @@ def selftest():
         if whole:
             return set()
         return {r for idx, _ln, r, _nm in scan_e(toks, mp) if not in_ranges(ranges, idx)}
+
+    def i5_rows(src):
+        toks = lex(src)
+        mp = match_map(toks)
+        return sorted((k, nm) for _i, _ln, k, nm in list_i5(toks, mp, scan_e(toks, mp)))
+
+    for label, src, want in (
+        ("I5 var literal", 'fn a() { let _ = std::env::var("AB_1"); }', [("read", "AB_1")]),
+        ("I5 var_os", 'fn a() { let _ = std::env::var_os("AB"); }', [("read", "AB")]),
+        ("I5 non-literal", 'fn a() { let _ = std::env::var(NAME); let _ = std::env::var("low"); }', [("read", "(non-literal)"), ("read", "(non-literal)")]),
+        ("I5 vars", "fn a() { let _ = std::env::vars(); }", [("read-all", "-")]),
+        ("I5 set_var", 'fn a() { std::env::set_var("AB", "x"); }', [("write", "AB")]),
+        ("I5 use then call", 'use std::env;\nfn a() { let _ = env::var("AB"); }', [("import", "-"), ("read", "AB")]),
+        ("I5 alias", 'use std::env as e;\nfn a() { let _ = e::var("AB"); }', [("import", "-"), ("read", "AB")]),
+        ("I5 env!", 'const A: &str = env!("CARGO_PKG_NAME");', [("build", "CARGO_PKG_NAME")]),
+        ("I5 same line twice", 'fn a() { let _ = std::env::var("AB"); let _ = std::env::var("AB"); }', [("read", "AB"), ("read", "AB")]),
+        ("I5 fn alias", 'use std::env::var as v;\nfn a() { let _ = v("AB"); }', [("import", "-"), ("read", "AB")]),
+        ("I5 crate alias", 'use dotenvy as d;\nfn a() { d::dotenv(); }', [("crate", "-")]),
+        ("I5 other", "fn a() { let _ = std::env::temp_dir(); }", [("other", "temp_dir")]),
+        ("I5 args not listed", "fn a() { for _x in std::env::args() {} }", []),
+        ("I5 comment and string ignored", '// std::env::var("A")\nfn a() { let _ = "std::env::var(\\"A\\")"; }', []),
+    ):
+        chk(label, i5_rows(src) == sorted(want))
 
     for label, src, want in (
         ("E1 env::var path", 'fn a() { let _ = std::env::var("X"); }', {"E1"}),
@@ -926,6 +1028,7 @@ def scan(root, files, prod, test_only):
     counts = {("G", r): 0 for r in RULES}
     counts.update({("T", r): 0 for r in RULES})
     cache, i4_lines = {}, []
+    i5_p, i5_t, i5_tb = [], [], {}
 
     def get_toks(rel):
         if rel not in cache:
@@ -1142,6 +1245,7 @@ def scan(root, files, prod, test_only):
             if (rel in prod_reached or rel in test_reached or (cl == "G" and member in prod and re.match(r"crates/[^/]+/src/", rel))) and path_attr(toks, mp):
                 raise Insp("path-attribute")
             i4 = list_i4(toks, mp)
+            i5 = list_i5(toks, mp, ehits)
         except Insp as e:
             add_err("%s: %s" % (rel, e))
             continue
@@ -1156,6 +1260,17 @@ def scan(root, files, prod, test_only):
                     counts[("T", r)] += 1
                 else:
                     emit("G", r, rel, ln, nm)
+            is_b = rel in build_scripts or base == "build.rs"
+            for idx, ln, kind, nm in i5:
+                if is_b and kind in ("read", "read-all", "other"):
+                    kind = "build"
+                if ec == "T" or whole or in_ranges(ranges, idx):
+                    if kind == "build":
+                        i5_tb[nm] = i5_tb.get(nm, 0) + 1
+                    else:
+                        i5_t.append("list I5 T %s %s:%d %s" % (kind, rel, ln, nm))
+                else:
+                    i5_p.append("list I5 P %s %s:%d %s" % (kind, rel, ln, nm))
             if ec in ("P", "B") and not whole:
                 for idx, ln, kind, nm in i4:
                     if not in_ranges(ranges, idx):
@@ -1190,6 +1305,12 @@ def scan(root, files, prod, test_only):
     for m, v in sorted(dfalse_by.items()):
         out.append("list I3 default-features-false %s %d" % (m, v))
     out.extend(i4_lines)
+    out.append("list I5 production %d" % len(i5_p))
+    out.append("list I5 test-only %d" % (len(i5_t) + sum(i5_tb.values())))
+    out.extend(sorted(i5_p))
+    out.extend(sorted(i5_t))
+    for k, v in sorted(i5_tb.items()):
+        out.append("list I5 T build %s x%d" % (k, v))
     for e in errors:
         out.append("error: %s" % e)
     for r in RULES:

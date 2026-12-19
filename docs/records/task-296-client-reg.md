@@ -143,6 +143,13 @@
 
 ## 6/8 public クライアントは資格情報を要さず、PKCE を必須にする（#423）
 
+- 実装: `client_registry/public_exchange.rs` の `check_public_code_exchange(reg, credentials, pkce)`（名前は仮称）。評価順は、種別が confidential なら `NotPublic`、資格情報の提示ありなら `CredentialsPresented`、PKCE なしなら `PkceMissing`、それ以外は `Ok`。
+- コードの無効化: `invalidates_code()` は `PkceMissing` だけ真（`OPRV-32`・`OPRV-33`）。呼び出し側は `pkce` が `None` の `AuthCodeBinding` で `exchange_auth_code` を呼んで消費させる。結線は #3579・#3582。
+- `Ok` は PKCE の一致を意味せず、public の `client_id` はクライアント認証の証拠にならない。confidential の PKCE は別の TASK（#2936・#3579）。
+- 人の判断が要る点（〔提案〕）: public が資格情報を提示した要求を拒否すること、その拒否でコードを無効化しないこと、module の公開の範囲と名前。
+- 試験: 種別 2 × 資格情報 2 × PKCE 2 の 8 通り（`Ok` はちょうど 1 通り）、`invalidates_code`、契約の `matches` とのつなぎ、読み込み経由。
+- 未検証: `/token` に届く要求での拒否。`OCL-5` は検討中のまま（`ACPT-7`）。範囲外: 認可要求の PKCE（#2936・#2941）、`code_verifier` の検査・SHA-256・消費（#3579〜#3582）、資格情報の取り出し（#3028・#3564）、応答の形（#3606）、`AuthConfig::validate` への結線（#5294）。
+
 ## 7/8 3 つの confidential クライアントで発行する試験（#424）
 
 ## 8/8 openidconnect の client で検証する（#425）

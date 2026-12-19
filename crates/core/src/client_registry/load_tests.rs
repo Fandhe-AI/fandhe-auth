@@ -639,3 +639,22 @@ fn unknown_or_wrong_kind_in_second_entry_rejects_everything_at_position_one() {
     assert_eq!(e.index(), 1);
     assert_eq!(e.to_string(), "registration 1: invalid item dpop_required");
 }
+
+#[test]
+fn ocl5_loaded_public_client_needs_pkce_but_no_credentials() {
+    use super::public_exchange::{
+        PresentedCredentials, PublicExchangeRejection, check_public_code_exchange,
+    };
+    use crate::db_contract::PkceS256Challenge;
+    let loaded = load_registrations(vec![entry(required("p"))]).unwrap();
+    let p = loaded.get("p").unwrap();
+    let c = PkceS256Challenge::new(&[1u8; 32]).unwrap();
+    assert_eq!(
+        check_public_code_exchange(p, PresentedCredentials::Absent, Some(&c)),
+        Ok(())
+    );
+    assert_eq!(
+        check_public_code_exchange(p, PresentedCredentials::Absent, None),
+        Err(PublicExchangeRejection::PkceMissing)
+    );
+}
