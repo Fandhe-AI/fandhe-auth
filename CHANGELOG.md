@@ -6,3 +6,8 @@
 - 公開した版はまだ無い。`LIB-9` は最初に公開した版から当てる（同 (3)(b)）。
 
 ## [Unreleased]
+
+### Added
+
+- `fandhe-auth-core` の `IdentityLinkStore` に `list_linked_identity_summaries` を追加した（`TASK-757` 1/6・`IDLK-18`）。
+  既定の実装は `list_external_identities` の 1 件ごとに接続 ID だけの要約を作る（安全側。`HOST-23`）で、既存の実装はそのままコンパイルできる。

@@ -169,6 +169,11 @@ fn e2(link_src: &str, key_src: &str) -> Result<Vec<String>, String> {
         "pub struct ExternalIdentityKey",
         &["ConnectionId", "AssertionIssuer", "ExternalSubject"],
     )?);
+    v.extend(e2_struct(
+        link_src,
+        "pub struct LinkedIdentitySummary",
+        &["ConnectionId"],
+    )?);
     v.extend(e2_trait(
         link_src,
         "pub trait IdentityLinkStore",
@@ -208,18 +213,26 @@ fn scan_detects_synthetic_violations() {
         e1("struct A {\n  e: u8, // E-Mail\n}\nfn contact()").len(),
         2
     );
+    let summ = "pub struct LinkedIdentitySummary {\n c: ConnectionId,\n}";
     let bad_struct = "pub struct ExternalIdentityLink {\n principal: PrincipalId,\n key: ExternalIdentityKey,\n email: Contact,\n}";
     let key = "pub struct ExternalIdentityKey {\n a: ConnectionId,\n b: AssertionIssuer,\n c: ExternalSubject,\n}";
     let ok_trait = "pub trait IdentityLinkStore {\n fn f(&self, k: &ExternalIdentityKey);\n}";
     assert!(
-        !e2(&format!("{bad_struct}\n{ok_trait}"), key)
+        !e2(&format!("{bad_struct}\n{summ}\n{ok_trait}"), key)
+            .unwrap()
+            .is_empty()
+    );
+    // 要約の欄に subject が入る形は失敗する。
+    let bad_summary = "pub struct ExternalIdentityLink {\n principal: PrincipalId,\n key: ExternalIdentityKey,\n}\npub struct LinkedIdentitySummary {\n a: ConnectionId,\n b: ExternalSubject,\n}\n{TRAIT}";
+    assert!(
+        !e2(&bad_summary.replace("{TRAIT}", ok_trait), key)
             .unwrap()
             .is_empty()
     );
     let bad_trait = "pub struct ExternalIdentityLink {\n principal: PrincipalId,\n key: ExternalIdentityKey,\n}\npub trait IdentityLinkStore {\n fn f(&self, e: &Contact);\n}";
-    assert!(!e2(bad_trait, key).unwrap().is_empty());
+    assert!(!e2(&format!("{summ}\n{bad_trait}"), key).unwrap().is_empty());
     let good = format!(
-        "{}\n{ok_trait}",
+        "{summ}\n{}\n{ok_trait}",
         bad_trait.split("pub trait").next().unwrap()
     );
     assert!(e2(&good, key).unwrap().is_empty());

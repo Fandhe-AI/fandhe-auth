@@ -46,7 +46,12 @@ const ATTACH_TRIGGERS: &str = "DO $d$ DECLARE t text; BEGIN \
 
 /// 操作ごとに宣言した、書いてよい表の集合。
 const RECOVERY: &[&str] = &["recovery_codes", "recovery_code_change_records"];
-const REINVITATION: &[&str] = &["reinvitations", "credentials", "change_records"];
+const REINVITATION: &[&str] = &[
+    "reinvitations",
+    "credentials",
+    "principal_enrollments",
+    "change_records",
+];
 const SESSION: &[&str] = &["auth_sessions", "session_change_records"];
 const PRINCIPAL: &[&str] = &[
     "principal_contacts",
