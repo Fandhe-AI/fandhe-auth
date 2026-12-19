@@ -677,6 +677,7 @@ def scan_e(toks, mp):
     """[(トークン番号, 行, 規則, 名前)]。単独の識別子 `env` は数えず、`.` の後ろ（欄・メソッド）も数えない。"""
     out, n, i = [], len(toks), 0
     # `use ... as 別名` の別名を先に集め、使用時のパスの先頭を元のパスへ解決する（DPOL-32。範囲はファイル全体で、見落としより過検出に倒す）
+    # 同名の別名は全ての取り込み先を持ち（試験内の別名が本番の別名を上書きしない）、別名の連鎖は循環を避けながら元のパスまで解く
     aliases = {}
     for x in range(n):
         if toks[x][0] == "id" and toks[x][1] == "use" and not is_p(toks, x + 1, "<") and not (x > 0 and is_p(toks, x - 1, ".")):
@@ -687,7 +688,16 @@ def scan_e(toks, mp):
                 continue
             for segs, _pl, al in ap:
                 if al and al != "_" and segs:
-                    aliases[al] = segs
+                    aliases.setdefault(al, []).append(segs)
+
+    def resolve(segs, seen=()):
+        if segs and segs[0] in aliases and segs[0] not in seen:
+            res = []
+            for t in aliases[segs[0]]:
+                res.extend(resolve(t + segs[1:], seen + (segs[0],)))
+            return res
+        return [segs]
+
     while i < n:
         k, v, ln = toks[i]
         if k == "str":
@@ -707,10 +717,9 @@ def scan_e(toks, mp):
             if not is_p(toks, j, ";"):
                 raise Insp("use-syntax")
             for segs, pl, _al in paths:
-                if segs and segs[0] in aliases:
-                    segs = aliases[segs[0]] + segs[1:]
-                for r, nm in path_rules(segs):
-                    out.append((i, pl, r, nm))
+                for rs in resolve(segs):
+                    for r, nm in path_rules(rs):
+                        out.append((i, pl, r, nm))
             i = j + 1
             continue
         if v == "extern" and i + 2 < n and toks[i + 1][1] == "crate" and toks[i + 2][1] == "std":
@@ -724,10 +733,12 @@ def scan_e(toks, mp):
         if is_p(toks, j, "!") and not is_p(toks, j + 1, "=") and segs[-1] in MACROS and (len(segs) == 1 or (len(segs) == 2 and segs[0] in ("std", "core"))):
             out.append((i, ln, "E5", segs[-1] + "!"))
         elif not (i > 0 and is_p(toks, i - 1, ".")):
+            cands = [segs]
             if segs[0] in aliases and not (len(segs) == 1 and not is_p(toks, j, "(")):
-                segs = aliases[segs[0]] + segs[1:]
-            for r, nm in path_rules(segs):
-                out.append((i, ln, r, nm))
+                cands = resolve(segs)
+            for rs in cands:
+                for r, nm in path_rules(rs):
+                    out.append((i, ln, r, nm))
         i = j
     return out
 
@@ -852,6 +863,9 @@ def selftest():
         ("E6 io glob", "use std::io::*;", {"E6"}),
         ("E6 aliased std::io", "use std::io as sio;\nfn a() { let _ = sio::stdin(); }", {"E6"}),
         ("E6 aliased io in group", "use std::{io::{self as sio}};\nfn a() { let _ = sio::stdin(); }", {"E6"}),
+        ("E6 chained alias", "use std::io as a;\nuse a as b;\nfn f() { let _ = b::stdin(); }", {"E6"}),
+        ("E6 alias cycle no hang", "use a as b;\nuse b as a;\nfn f() { let _ = a::x(); }", set()),
+        ("E6 same alias in test mod", "use std::io as a;\n#[cfg(test)]\nmod t { use std::path as a; }\nfn f() { let _ = a::stdin(); }", {"E6"}),
         ("E1 aliased crate", "use dotenvy as d;\nfn a() { d::dotenv().ok(); }", {"E1"}),
         ("E6 extern crate", "extern crate std as s;", {"E6"}),
         ("E6 Command", "fn a() { let _ = std::process::Command::new(x); }", {"E6"}),
