@@ -3,7 +3,8 @@
 //! 組込み先が設定を読み、項目名と値の組へ詰めて渡す。この module はファイル・環境変数・書式を扱わない（`HOST-22`）。
 //! 結果は不変で、登録を変える口を持たない（`OCL-2`・`OCL-8` の向き）。必須の項目の欠け（#420）と表示名の検査（`OCL-63`）は
 //! 読み込みの中で必ず行う。組み合わせの検査（#422）は含まない。一部でも拒否すれば全体を拒否する。
-//! 誤りは位置と項目名だけを持ち、入力の値を載せない。
+//! 誤りは位置と項目名だけを持ち、入力の値を載せない。一覧に無い項目の名前は入力そのものなので、
+//! 小文字と `_` だけの短い名前に限って出し、外では項目の位置だけにする（`UnknownItem`）。
 
 use std::collections::BTreeSet;
 
@@ -52,8 +53,37 @@ impl std::fmt::Debug for RegistrationEntry {
     }
 }
 
+/// 一覧に無い項目の位置（その登録の中で 0 始まり）と、出してよい形のときだけの名前。
+/// 名前は入力そのものなので、ログの偽装・値の取り違え・長大な名前を避けるため、
+/// 1〜40 バイトの ASCII 小文字と `_` だけのときに限って持つ（名前・条件は仮称。人が決める）。
+/// 欄は非公開で、作る口は `new` の 1 つ。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UnknownItem {
+    position: usize,
+    name: Option<String>,
+}
+
+impl UnknownItem {
+    const MAX_NAME_BYTES: usize = 40;
+
+    pub(crate) fn new(position: usize, name: &str) -> Self {
+        let shown = (1..=Self::MAX_NAME_BYTES).contains(&name.len())
+            && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+        Self {
+            position,
+            name: shown.then(|| name.to_owned()),
+        }
+    }
+    pub(crate) fn position(&self) -> usize {
+        self.position
+    }
+    pub(crate) fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+}
+
 /// 拒否の理由。入力の値は持たない。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LoadFailure {
     /// 一覧の項目が無い。
     MissingItem(&'static str),
@@ -61,8 +91,8 @@ pub(crate) enum LoadFailure {
     InvalidItem(&'static str),
     /// 同じ項目が 2 回ある。
     RepeatedItem(&'static str),
-    /// 一覧に無い項目。名前は持たない。TODO(#421): 項目名つきの理由にする形を決める。
-    UnknownItem,
+    /// 一覧に無い項目。名前は出してよい形のときだけ持つ。
+    UnknownItem(UnknownItem),
     /// 同じ `client_id` の登録が 2 件ある（仮の扱い）。
     RepeatedClientId,
     /// 項目ごとの検査を通らない。項目名と理由だけを持つ。
@@ -70,7 +100,7 @@ pub(crate) enum LoadFailure {
 }
 
 /// 読み込みの失敗。何件目の登録か（0 始まり）と理由だけを持つ。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RegistrationLoadError {
     index: usize,
     failure: LoadFailure,
@@ -80,19 +110,26 @@ impl RegistrationLoadError {
     pub(crate) fn index(&self) -> usize {
         self.index
     }
-    pub(crate) fn failure(&self) -> LoadFailure {
-        self.failure
+    pub(crate) fn failure(&self) -> &LoadFailure {
+        &self.failure
     }
 }
 
 impl std::fmt::Display for RegistrationLoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let i = self.index;
-        match self.failure {
+        match &self.failure {
             LoadFailure::MissingItem(n) => write!(f, "registration {i}: missing item {n}"),
             LoadFailure::InvalidItem(n) => write!(f, "registration {i}: invalid item {n}"),
             LoadFailure::RepeatedItem(n) => write!(f, "registration {i}: repeated item {n}"),
-            LoadFailure::UnknownItem => write!(f, "registration {i}: unknown item"),
+            LoadFailure::UnknownItem(u) => match u.name() {
+                Some(n) => write!(f, "registration {i}: unknown item {n}"),
+                None => write!(
+                    f,
+                    "registration {i}: unknown item at position {} (name withheld)",
+                    u.position()
+                ),
+            },
             LoadFailure::RepeatedClientId => {
                 write!(f, "registration {i}: duplicate client_id")
             }
@@ -159,12 +196,12 @@ impl Slots {
     fn fill(entry: RegistrationEntry) -> Result<Self, LoadFailure> {
         let mut slots: Vec<Option<RegistrationValue>> = Vec::new();
         slots.resize_with(CLIENT_REGISTRATION_ITEM_NAMES.len(), || None);
-        for (name, value) in entry.items {
+        for (position, (name, value)) in entry.items.into_iter().enumerate() {
             let Some(pos) = CLIENT_REGISTRATION_ITEM_NAMES
                 .iter()
                 .position(|n| *n == name)
             else {
-                return Err(LoadFailure::UnknownItem);
+                return Err(LoadFailure::UnknownItem(UnknownItem::new(position, &name)));
             };
             match slots.get_mut(pos) {
                 Some(slot @ None) => *slot = Some(value),
