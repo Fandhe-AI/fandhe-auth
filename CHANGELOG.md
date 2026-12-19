@@ -9,6 +9,10 @@
 
 ### Changed
 
+- **破壊的変更**: `fandhe-auth-core` の `IdentityLinkStore` に必須メソッド `unlink_external_identity` を追加した（`TASK-794` 2/6・`IDLK-8`・`AUDB-74`。承認なしの先取りで人の確認待ち）。
+  既定の実装は置かない（`HOST-23`）。`Rejection` に `LastLoginMethod` を足した（`non_exhaustive`）。
+  移行: 実装する側は、判定（解除の後に認証手段が残るか）・行の削除・記録（`ChangeKind::Unlink`）を 1 つの原子的な操作で実装する。
+  `Rejection` の網羅の `match` は crate 内のみで更新済み（外の crate では `non_exhaustive` のため網羅の `match` は書けず、利用側の変更は不要）。
 - **破壊的変更**: `fandhe-auth-core` の監査の追記 `NewAuditEntry` に、人による確認の 3 項目（確認の明示・方法・ID）を持つ省略可能な欄を追加した（`TASK-456` 3/8・`AAUD-19`・`HAPR-10`）。
   公開の型 `AuditConfirmation`・`AuditConfirmationId`・`AuditConfirmationMethod` と、`NewAuditEntry::with_confirmation`・`confirmation()` を足した。型と口の追加は互換を保つが、
   契約テスト `AUDB-50/fields`・`AUDB-50/missing` の期待が確認の欄まで厳しくなる（`LIB-12`）。
@@ -20,6 +24,7 @@
 
 ### Added
 
+- `fandhe-auth-core` に、解除の入力型 `ExternalIdentityUnlink`・結果型 `IdentityUnlinkOutcome` と、拒否の種類 `Rejection::LastLoginMethod` を追加した（`TASK-794` 2/6）。
 - `fandhe-auth-db-tests` に、連結済みの外部 Identity の一覧（要約）の契約テストの表 `contract::identity_link::summary::summary_cases` を追加した（`TASK-757` 5/6・`IDLK-18`）。
   既存の `identity_link::cases` は変えず、`grant_suite` にも結線しない。他の本人の行を混ぜる実装を落とす。
 - `fandhe-auth-core` に、連結の行が保存してよい項目を限る型 `StoredIdentityLink` を追加した（`TASK-757` 3/6・`IDLK-19`）。

@@ -247,6 +247,9 @@
 //!     fn list_linked_identity_summaries(&self, _: &PrincipalId) -> impl std::future::Future<Output = Result<Vec<LinkedIdentitySummary>, StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
+//!     fn unlink_external_identity(&self, _: Recorded<ExternalIdentityUnlink>) -> impl std::future::Future<Output = Result<IdentityUnlinkOutcome, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
 //! }
 //! impl EnrollmentStore for Unit {
 //!     fn credential_enrollment(&self, _: &PrincipalId) -> impl std::future::Future<Output = Result<Option<CredentialEnrollment>, StoreError>> + Send {
@@ -325,8 +328,8 @@ pub use external::ExternalStore;
 /// 復旧コードの秘密部の型。実装する側（secret を直接の依存にしない試験用の参照実装）が名前を引くための再公開で、新しい型ではない（SECR-31）。
 pub use fandhe_auth_secret::SecretString;
 pub use identity_link::{
-    ExternalIdentityLink, IdentityLinkOutcome, IdentityLinkStore, LinkedIdentitySummary,
-    StoredIdentityLink,
+    ExternalIdentityLink, ExternalIdentityUnlink, IdentityLinkOutcome, IdentityLinkStore,
+    IdentityUnlinkOutcome, LinkedIdentitySummary, StoredIdentityLink,
 };
 pub use invitation::{
     InvitationRedemption, InvitationStore, PresentedInvitation, PresentedReinvitation,
