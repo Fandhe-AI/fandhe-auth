@@ -58,10 +58,36 @@ fn fns(s: &str) -> Vec<(String, String)> {
     while let Some(i) = rest.find("fn ") {
         let after = &rest[i + 3..];
         rest = after;
-        let Some(open) = after.find('(') else { break };
-        let name = after[..open].trim().to_owned();
+        // 名前は `(` か `<`（ジェネリック）の手前まで。ジェネリクスは `<>` の対を飛ばして引数の `(` を探す。
+        let Some(name_end) = after.find(['(', '<']) else {
+            break;
+        };
+        let name = after[..name_end].trim().to_owned();
         if name.is_empty() || name.contains(|c: char| !(c.is_alphanumeric() || c == '_')) {
             continue;
+        }
+        let mut open = name_end;
+        if after[name_end..].starts_with('<') {
+            let (mut angle, mut prev) = (0usize, ' ');
+            let mut found = None;
+            for (k, c) in after[name_end..].char_indices() {
+                match c {
+                    '<' => angle += 1,
+                    '>' if prev != '-' => {
+                        angle -= 1;
+                        if angle == 0 {
+                            found = Some(name_end + k + 1);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                prev = c;
+            }
+            match found {
+                Some(e) if after[e..].starts_with('(') => open = e,
+                _ => continue,
+            }
         }
         let mut depth = 0usize;
         for (j, c) in after[open..].char_indices() {
@@ -128,7 +154,7 @@ fn check(files: &[(String, String)]) -> Result<Vec<&'static str>, String> {
         if fns(&c).iter().any(|(_, args)| args.contains(TY)) {
             bad.push("C3");
         }
-        if !name.ends_with("enrollment.rs") && without_pub_use(&c).contains(TY) {
+        if name.rsplit('/').next() != Some("enrollment.rs") && without_pub_use(&c).contains(TY) {
             bad.push("C4");
         }
     }
@@ -216,6 +242,21 @@ fn scan_flags_synthetic_violations_and_accepts_the_good_shape() {
     ));
     let r = check(&v).expect("check");
     assert!(r.contains(&"C3") && r.contains(&"C4"), "{r:?}");
+
+    // C3: ジェネリック関数・接尾辞だけ一致するファイル名も走査から外れない。
+    let mut v = base();
+    v.push(f(
+        "db_contract/other.rs",
+        "pub fn put<T: Fn(u8) -> u8>(e: CredentialEnrollment, t: T) {}\n",
+    ));
+    let r = check(&v).expect("check");
+    assert!(r.contains(&"C3"), "{r:?}");
+    let mut v = base();
+    v.push(f(
+        "db_contract/pre_enrollment.rs",
+        "pub struct Change { pub to: CredentialEnrollment }\n",
+    ));
+    assert_eq!(check(&v), Ok(vec!["C4"]));
 
     // C4: 他のファイルの構造体の欄。
     let mut v = base();

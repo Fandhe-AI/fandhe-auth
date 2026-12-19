@@ -291,7 +291,7 @@ async fn concurrent_writes_never_revert_enrollment() {
                     Ok(Some(CredentialEnrollment::Enrolled)) => seen_enrolled = true,
                     // 一時的な失敗は成功に数えず、戻りにも数えない。
                     Err(StoreError::Retryable) => {}
-                    _ => bad += u32::from(seen_enrolled),
+                    _ => bad += 1,
                 }
                 reads += 1;
                 if finished {
