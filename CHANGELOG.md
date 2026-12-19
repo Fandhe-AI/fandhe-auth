@@ -10,4 +10,4 @@
 ### Added
 
 - `fandhe-auth-core` の `IdentityLinkStore` に `list_linked_identity_summaries` を追加した（`TASK-757` 1/6・`IDLK-18`）。
-  既定の実装は `Err(StoreError::Unknown)`（安全側。`HOST-23`）で、既存の実装はそのままコンパイルできる。連結の一覧を返すには実装側で上書きする。
+  既定の実装は `list_external_identities` の 1 件ごとに接続 ID だけの要約を作る（安全側。`HOST-23`）で、既存の実装はそのままコンパイルできる。

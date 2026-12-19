@@ -207,7 +207,7 @@ pub enum IdentityLinkOutcome {
 /// ```
 ///
 /// 操作は必須で、本体の無い実装は通らない（既定の実装で緩めない。`HOST-23`）。ただし `list_linked_identity_summaries` は
-/// 互換を保つ追加のため、既定の実装（`Err(StoreError::Unknown)`。安全側）を持つ。
+/// 互換を保つ追加のため、既定の実装（`list_external_identities` から要約を作る。安全側）を持つ。
 ///
 /// ```compile_fail
 /// use fandhe_auth_core::db_contract::IdentityLinkStore;
@@ -273,14 +273,20 @@ pub trait IdentityLinkStore: Send + Sync {
     ///   順序は約束せず、件数の上限・ページ送りは置かない。
     /// - 成否不明は [`StoreError::Unknown`]（`AUDB-28`）。誤りは DB の誤りコード・問い合わせ文を運ばない（`AUDB-5`・`LIB-3`）。
     ///
-    /// 既定の実装は `Err(StoreError::Unknown)`（未対応の誤り）で、空の一覧を返さない。本体の無い実装が連結を「無い」と
-    /// 見せないための安全側の既定で、権限を緩めない（`HOST-23`・`D-2026-11-21-8`）。実装する側は上書きする。
+    /// 既定の実装は [`list_external_identities`](Self::list_external_identities) の 1 件ごとに接続 ID だけの要約を作る
+    /// （件数が 1 対 1 で一致し、誤りはそのまま返す）。引数の本人の分だけを返し、権限を緩めない
+    /// （`HOST-23`・`D-2026-11-21-8`）。実装する側は上書きしてよい。
     fn list_linked_identity_summaries(
         &self,
         principal: &PrincipalId,
     ) -> impl Future<Output = Result<Vec<LinkedIdentitySummary>, StoreError>> + Send {
-        let _ = principal;
-        std::future::ready(Err(StoreError::Unknown))
+        async move {
+            let keys = self.list_external_identities(principal).await?;
+            Ok(keys
+                .iter()
+                .map(|k| LinkedIdentitySummary::new(k.connection_id().clone()))
+                .collect())
+        }
     }
 }
 
