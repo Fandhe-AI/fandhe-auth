@@ -1,0 +1,289 @@
+//! 静的な設定からの登録の読み込み（TASK-296 の 2/8。`OCL-1`・`OCL-3`）。名前・形はすべて仮称（人が決める。提案）。
+//!
+//! 組込み先が設定を読み、項目名と値の組へ詰めて渡す。この module はファイル・環境変数・書式を扱わない（`HOST-22`）。
+//! 結果は不変で、登録を変える口を持たない（`OCL-2`・`OCL-8` の向き）。検査（#420〜#422）は含まず、
+//! 一部でも変換できなければ全体を拒否する。誤りは位置と項目名だけを持ち、入力の値を載せない。
+
+use std::collections::BTreeSet;
+
+use fandhe_auth_secret::SecretString;
+
+use super::{
+    CLIENT_REGISTRATION_ITEM_NAMES, ClientId, ClientRegistration, ClientType, LifetimeSecs,
+    RedirectUri, SectorId, TokenEndpointAuthMethod, VerificationKey,
+};
+use crate::signing_alg::SigningAlg;
+
+/// 項目の値。型は項目ごとに決まり、合わなければ拒否する。
+pub(crate) enum RegistrationValue {
+    Text(String),
+    Integer(i64),
+    Flag(bool),
+    TextList(Vec<String>),
+    /// `id_token_alg` だけが受ける。文字列からの変換は TODO(#3700)。
+    Alg(SigningAlg),
+    /// `client_secret_hash` だけが受ける（`SECR-30`・`HOST-20`）。
+    Secret(SecretString),
+}
+
+// 誤って `Text` に入った秘密値を出さないため、値は出さない固定の表示にする。
+impl std::fmt::Debug for RegistrationValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RegistrationValue(<redacted>)")
+    }
+}
+
+/// 1 クライアント分の入力。項目名と値の組を渡された順に持つ（二重指定を見つけるため、マップにしない）。
+pub(crate) struct RegistrationEntry {
+    items: Vec<(String, RegistrationValue)>,
+}
+
+impl RegistrationEntry {
+    pub(crate) fn new(items: Vec<(String, RegistrationValue)>) -> Self {
+        Self { items }
+    }
+}
+
+impl std::fmt::Debug for RegistrationEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RegistrationEntry(<redacted>)")
+    }
+}
+
+/// 拒否の理由。入力の値は持たない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LoadFailure {
+    /// 一覧の項目が無い。
+    MissingItem(&'static str),
+    /// 値の種類・範囲・綴りが合わない。
+    InvalidItem(&'static str),
+    /// 同じ項目が 2 回ある。
+    RepeatedItem(&'static str),
+    /// 一覧に無い項目。名前は持たない。TODO(#421): 項目名つきの理由にする形を決める。
+    UnknownItem,
+    /// 同じ `client_id` の登録が 2 件ある（仮の扱い）。
+    RepeatedClientId,
+}
+
+/// 読み込みの失敗。何件目の登録か（0 始まり）と理由だけを持つ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RegistrationLoadError {
+    index: usize,
+    failure: LoadFailure,
+}
+
+impl RegistrationLoadError {
+    pub(crate) fn index(&self) -> usize {
+        self.index
+    }
+    pub(crate) fn failure(&self) -> LoadFailure {
+        self.failure
+    }
+}
+
+impl std::fmt::Display for RegistrationLoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let i = self.index;
+        match self.failure {
+            LoadFailure::MissingItem(n) => write!(f, "registration {i}: missing item {n}"),
+            LoadFailure::InvalidItem(n) => write!(f, "registration {i}: invalid item {n}"),
+            LoadFailure::RepeatedItem(n) => write!(f, "registration {i}: repeated item {n}"),
+            LoadFailure::UnknownItem => write!(f, "registration {i}: unknown item"),
+            LoadFailure::RepeatedClientId => {
+                write!(f, "registration {i}: repeated item client_id")
+            }
+        }
+    }
+}
+
+impl std::error::Error for RegistrationLoadError {}
+
+/// 読み込んだ登録の不変の写し。検査（#420〜#422）を通ったことは表さない。
+/// 変更・再読み込みの口と内部可変性は持たない。
+pub(crate) struct LoadedRegistrations {
+    items: Vec<ClientRegistration>,
+}
+
+impl LoadedRegistrations {
+    /// `client_id` の完全一致で探す。
+    pub(crate) fn get(&self, client_id: &str) -> Option<&ClientRegistration> {
+        self.items
+            .iter()
+            .find(|c| c.client_id().as_str() == client_id)
+    }
+    /// 入力の順に返す。
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &ClientRegistration> {
+        self.items.iter()
+    }
+    pub(crate) fn len(&self) -> usize {
+        self.items.len()
+    }
+    pub(crate) fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
+impl std::fmt::Debug for LoadedRegistrations {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "LoadedRegistrations {{ len: {} }}", self.items.len())
+    }
+}
+
+/// 入力を登録へ変換する。1 件でも拒否すれば全体を `Err` にし、一部だけの結果は返さない。
+/// 空の入力は空の写しを返す（仮の扱い）。
+pub(crate) fn load_registrations(
+    entries: Vec<RegistrationEntry>,
+) -> Result<LoadedRegistrations, RegistrationLoadError> {
+    let mut items: Vec<ClientRegistration> = Vec::with_capacity(entries.len());
+    for (index, entry) in entries.into_iter().enumerate() {
+        let wrap = |failure| RegistrationLoadError { index, failure };
+        let reg = convert(entry).map_err(wrap)?;
+        if items.iter().any(|c| c.client_id() == reg.client_id()) {
+            return Err(wrap(LoadFailure::RepeatedClientId));
+        }
+        items.push(reg);
+    }
+    Ok(LoadedRegistrations { items })
+}
+
+/// 項目名の一覧の順に値を置く入れ物。
+struct Slots(Vec<Option<RegistrationValue>>);
+
+impl Slots {
+    fn fill(entry: RegistrationEntry) -> Result<Self, LoadFailure> {
+        let mut slots: Vec<Option<RegistrationValue>> = Vec::new();
+        slots.resize_with(CLIENT_REGISTRATION_ITEM_NAMES.len(), || None);
+        for (name, value) in entry.items {
+            let Some(pos) = CLIENT_REGISTRATION_ITEM_NAMES
+                .iter()
+                .position(|n| *n == name)
+            else {
+                return Err(LoadFailure::UnknownItem);
+            };
+            match slots.get_mut(pos) {
+                Some(slot @ None) => *slot = Some(value),
+                _ => {
+                    return Err(LoadFailure::RepeatedItem(
+                        CLIENT_REGISTRATION_ITEM_NAMES[pos],
+                    ));
+                }
+            }
+        }
+        Ok(Self(slots))
+    }
+
+    /// 省略なら `None`。あれば `f` で変換し、合わなければ拒否する。
+    fn opt<T>(
+        &mut self,
+        name: &'static str,
+        f: impl FnOnce(RegistrationValue) -> Option<T>,
+    ) -> Result<Option<T>, LoadFailure> {
+        let taken = CLIENT_REGISTRATION_ITEM_NAMES
+            .iter()
+            .position(|n| *n == name)
+            .and_then(|pos| self.0.get_mut(pos))
+            .and_then(Option::take);
+        match taken {
+            None => Ok(None),
+            Some(v) => f(v).map(Some).ok_or(LoadFailure::InvalidItem(name)),
+        }
+    }
+
+    fn req<T>(
+        &mut self,
+        name: &'static str,
+        f: impl FnOnce(RegistrationValue) -> Option<T>,
+    ) -> Result<T, LoadFailure> {
+        self.opt(name, f)?.ok_or(LoadFailure::MissingItem(name))
+    }
+}
+
+fn text(v: RegistrationValue) -> Option<String> {
+    match v {
+        RegistrationValue::Text(s) => Some(s),
+        _ => None,
+    }
+}
+
+fn list(v: RegistrationValue) -> Option<Vec<String>> {
+    match v {
+        RegistrationValue::TextList(l) => Some(l),
+        _ => None,
+    }
+}
+
+fn flag(v: RegistrationValue) -> Option<bool> {
+    match v {
+        RegistrationValue::Flag(b) => Some(b),
+        _ => None,
+    }
+}
+
+fn secs(v: RegistrationValue) -> Option<LifetimeSecs> {
+    match v {
+        RegistrationValue::Integer(n) => u64::try_from(n).ok().map(LifetimeSecs),
+        _ => None,
+    }
+}
+
+fn client_type(v: RegistrationValue) -> Option<ClientType> {
+    match text(v)?.as_str() {
+        "public" => Some(ClientType::Public),
+        "confidential" => Some(ClientType::Confidential),
+        _ => None,
+    }
+}
+
+fn auth_method(v: RegistrationValue) -> Option<TokenEndpointAuthMethod> {
+    match text(v)?.as_str() {
+        "private_key_jwt" => Some(TokenEndpointAuthMethod::PrivateKeyJwt),
+        "client_secret_basic" => Some(TokenEndpointAuthMethod::ClientSecretBasic),
+        _ => None,
+    }
+}
+
+fn alg(v: RegistrationValue) -> Option<SigningAlg> {
+    match v {
+        RegistrationValue::Alg(a) => Some(a),
+        _ => None,
+    }
+}
+
+fn secret(v: RegistrationValue) -> Option<SecretString> {
+    match v {
+        RegistrationValue::Secret(s) => Some(s),
+        _ => None,
+    }
+}
+
+fn convert(entry: RegistrationEntry) -> Result<ClientRegistration, LoadFailure> {
+    let mut s = Slots::fill(entry)?;
+    let set = |l: Vec<String>| l.into_iter().collect::<BTreeSet<String>>();
+    Ok(ClientRegistration {
+        client_id: ClientId(s.req("client_id", text)?),
+        client_type: s.req("client_type", client_type)?,
+        redirect_uris: s
+            .req("redirect_uris", list)?
+            .into_iter()
+            .map(RedirectUri)
+            .collect(),
+        default_scopes: set(s.req("default_scopes", list)?),
+        grantable_scopes: set(s.req("grantable_scopes", list)?),
+        token_lifetime_secs: s.req("token_lifetime_secs", secs)?,
+        declared_max_lifetime_secs: s.req("declared_max_lifetime_secs", secs)?,
+        dpop_required: s.req("dpop_required", flag)?,
+        backchannel_logout_uri: s.opt("backchannel_logout_uri", text)?,
+        id_token_alg: s.opt("id_token_alg", alg)?,
+        token_endpoint_auth_method: s.opt("token_endpoint_auth_method", auth_method)?,
+        verification_keys: s
+            .opt("verification_keys", list)?
+            .unwrap_or_default()
+            .into_iter()
+            .map(VerificationKey)
+            .collect(),
+        client_secret_hash: s.opt("client_secret_hash", secret)?,
+        sector_identifier: s.opt("sector_identifier", text)?.map(SectorId),
+        first_party_rp: s.req("first_party_rp", flag)?,
+        introspect_audiences: set(s.opt("introspect_audiences", list)?.unwrap_or_default()),
+    })
+}

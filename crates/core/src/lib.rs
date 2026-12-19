@@ -17,7 +17,7 @@
 //!   決定ではなく spec に記録なし（DPOL-38 は〔提案〕として許す〔検討中〕）。module 名は仮称。
 //! - [`rp_config`]: RP の設定の環境区分の型と、開発の区分の検査・本番の区分の受理の条件（一部。残りは TASK-197 の後続。crate 内。`PKEY-17`）。プロファイルの設定値（`PKEY-17`）と、拒否したときに起動しない実行（`PKEY-17`〜`PKEY-19`）は組込み先。
 //!   不明な値の扱い（設定の文字列の読み込みを組込み先に任せる）は 2026-12-01 の利用者の決定で、spec に記録なし。
-//! - `client_registry`: 登録済みクライアントの登録の項目の型と項目名の一覧。crate 内にとどめる。
+//! - `client_registry`: 登録済みクライアントの登録の項目の型・項目名の一覧・静的な設定からの読み込み。crate 内にとどめる。
 //!
 
 //! ログイン・ログアウトの戻り先 `return_to` の検査は [`return_to`] に置く（置き場は core の module とする案で、2026-12-02 に利用者が選んだ主エージェントの案。決定ではなく spec に記録なし。`D-2026-11-20-3` で未決。CSRF-33〜35）。
@@ -71,7 +71,7 @@ pub mod auth_event_sink;
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until the loader and validators land (#419, #420, #421)"
+        reason = "crate-private until the validators land (#420, #421, #422) and a human decides the publicity"
     )
 )]
 mod client_registry;
