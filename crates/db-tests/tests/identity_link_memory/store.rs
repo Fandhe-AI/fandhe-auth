@@ -6,7 +6,7 @@
 
 use fandhe_auth_core::db_contract::{
     ChangeKind, ExternalIdentityKey, ExternalIdentityLink, IdentityLinkOutcome, IdentityLinkStore,
-    PrincipalId, Recorded, Rejection, StoreError,
+    LinkedIdentitySummary, PrincipalId, Recorded, Rejection, StoreError,
 };
 use std::future::{Future, ready};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -117,5 +117,13 @@ impl IdentityLinkStore for MemoryIdentityLinkStore {
                 .map(|(_, k)| k.clone())
                 .collect()
         }))
+    }
+
+    // TODO(#5555): メモリ実装に一覧を実装する。それまでは空の合格に見えないよう fail-closed にする。
+    fn list_linked_identity_summaries(
+        &self,
+        _principal: &PrincipalId,
+    ) -> impl Future<Output = Result<Vec<LinkedIdentitySummary>, StoreError>> + Send {
+        ready(Err(StoreError::Unknown))
     }
 }
