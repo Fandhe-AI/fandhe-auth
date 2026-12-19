@@ -22,7 +22,7 @@
 # 限界: 名前を変えた実装・10 進や別表現の定数・マクロで生成したコードは見落としうる。C1 は `*.rs` だけを見るため、`include!`・`#[path]` で
 #   取り込まれる別拡張子のファイルは見えない。C4 は行単位の grep のため、複数行にまたがる `impl` は拾えない。XML 署名は SAML の Plugin（段階 2）の側で、まだ crate が無い。
 #
-# 実行のたびに自己試験（陽性対照 S1〜S7・S11・S13〜S23、陰性対照 S8〜S10・S24〜S26、grep の誤用 S12。番号は欠けを含む）を先に流し、検出器が常に 0 を返す状態を防ぐ。
+# 実行のたびに自己試験（陽性対照 S1〜S7・S11・S13〜S23・S27〜S33、陰性対照 S8〜S10・S24〜S26・S34〜S36、grep の誤用 S12。番号は欠けを含む。S27〜S36 は TASK-660 2/4 で足した 5 区分の対照）を先に流し、検出器が常に 0 を返す状態を防ぐ。
 # 出力は規則 ID・件数・相対パス:行だけ（絶対パスは出さない）。終了コード: 0 = 合格、1 = 違反（または自己試験の失敗）、2 = 検査不能（fail-closed）。
 set -euo pipefail
 unset CDPATH
@@ -194,6 +194,17 @@ selftest() {
   mk s24.rs 'fn f() { my_asm!("nop"); }'
   mk s25.rs 'use core::archive;'
   mk s26.rs 'use core::{march, mem};'
+  # TASK-660 2/4: DPOL-47 の 5 区分（ハッシュ・署名・鍵導出・乱数・楕円曲線）の対照
+  mk s27.rs 'const H0: u32 = 0x67452301;'
+  mk s28.rs 'impl Digest for Foo {}'
+  mk s29.rs 'impl Mac for Foo {}'
+  mk s30.rs 'const SIGMA: [u32; 4] = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574];'
+  mk s31.rs 'impl SeedableRng for Foo {}'
+  mk s32.rs 'const PHI: u32 = 0x9e3779b9;'
+  mk s33.rs 'const P: u64 = 0xffffffff00000001;'
+  mk s34.rs 'use ring::digest; fn f() { let _ = digest::digest(&digest::SHA256, b"x"); let _ = ring::rand::SystemRandom::new(); } use subtle::ConstantTimeEq;'
+  mk s35.rs 'const NOT_CRYPTO: u32 = 0xdeadbeef;'
+  mk s36.rs 'impl core::fmt::Debug for Signer {}'
   mk s9.rs 'fn clock_reversal_is_error() {} fn unparsable() {} // Signer'
   scan_rs "${out}" "${t}/s1.rs"
   expect_count S1 C1 pos "${out}"
@@ -265,6 +276,38 @@ selftest() {
   : >"${out}"
   scan_rs "${out}" "${t}/s26.rs"
   expect_count S26 C2 neg "${out}"
+  : >"${out}"
+  scan_rs "${out}" "${t}/s27.rs"
+  expect_count S27 C1 pos "${out}"
+  : >"${out}"
+  scan_rs "${out}" "${t}/s28.rs"
+  expect_count S28 C4 pos "${out}"
+  : >"${out}"
+  scan_rs "${out}" "${t}/s29.rs"
+  expect_count S29 C4 pos "${out}"
+  : >"${out}"
+  scan_rs "${out}" "${t}/s30.rs"
+  expect_count S30 C1 pos "${out}"
+  : >"${out}"
+  scan_rs "${out}" "${t}/s31.rs"
+  expect_count S31 C4 pos "${out}"
+  : >"${out}"
+  scan_rs "${out}" "${t}/s32.rs"
+  expect_count S32 C1 pos "${out}"
+  : >"${out}"
+  scan_rs "${out}" "${t}/s33.rs"
+  expect_count S33 C1 pos "${out}"
+  : >"${out}"
+  scan_rs "${out}" "${t}/s35.rs"
+  expect_count S35 C1 neg "${out}"
+  : >"${out}"
+  scan_rs "${out}" "${t}/s36.rs"
+  expect_count S36 C4 neg "${out}"
+  : >"${out}"
+  scan_rs "${out}" "${t}/s34.rs"
+  scan_names "${out}" "${t}/s34.rs"
+  scan_native "${out}" "${t}/s34.rs"
+  [ ! -s "${out}" ] || fail_selftest S34 "existing-crate fixture produced findings"
   : >"${out}"
   scan_rs "${out}" "${t}/s9.rs"
   scan_names "${out}" "${t}/s9.rs"
