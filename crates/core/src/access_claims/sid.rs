@@ -5,8 +5,9 @@
 //! 鍵つき MAC は組込み先の口 `SidMacPort` で受け、鍵は core に入れない（SECR-5・SECR-16・DPOL-47・LIB-21）。
 //! 導出の鍵は全インスタンスで共有する（CLM-15・TASK-334）。鍵が無ければ失敗し、代わりの鍵で導かない（CLM-11）。
 //! 形は 128 ビットの base64url の 22 文字、上限 64 文字（D-2026-10-21-5 の (1)。上限は PoC 未測定の初期値）。
-//! 一定性・衝突 0 の試験は `constancy_tests`（#488）、60 行の試験と 250 x 4 の試験は `matrix_tests`（#489・#490）。
-//! 範囲外: 通知側から引く形（#491）、発行への結線。
+//! 発行の側と失効の通知の側（TASK-379・TASK-383）は同じ `derive_sid` を使い、通知向けの別の導き方は持たない（#491）。
+//! 通知の `sid`・`sub` とトークンの値の一致を数えるのは TASK-379（RVPG-7）。
+//! 試験は `constancy_tests`（#488）・`matrix_tests`（#489・#490）・`notice_tests`（#491）。範囲外: 発行と通知への結線。
 //! この module があっても CLM-12 を満たしたことにはならない（ACPT-7）。
 //! 用途の語・型の名前・置き場は〔提案〕で、人の確認待ち（LIB-15）。
 
@@ -118,6 +119,7 @@ fn sid_mac_input(lineage: &SidLineageId, client_id: &str) -> Option<Vec<u8>> {
 }
 
 /// 組の初回の `sid` を導く。口が失敗したら `Unavailable` で終わる（fail-closed）。
+/// 発行の側と通知の側が共有する唯一の導き方で、呼んでよいのは組の初回だけ（D-2026-10-23-5）。
 pub(crate) fn derive_sid(
     lineage: &SidLineageId,
     client_id: &str,
@@ -137,5 +139,7 @@ pub(crate) fn derive_sid(
 mod constancy_tests;
 #[cfg(test)]
 mod matrix_tests;
+#[cfg(test)]
+mod notice_tests;
 #[cfg(test)]
 mod tests;
