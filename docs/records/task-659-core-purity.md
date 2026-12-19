@@ -117,3 +117,41 @@ C1 normal の直接・C2 推移・C3 `package =` の別名（実名で検出）�
 - `host` の `fandhe-` 前方一致の行を導くため、`core` が `fandhe-frontend` 以外の `fandhe-*`（本体の 4 crate を除く）に依存しても失敗する（`lib-deps` と同じ強さ）。
 - #1672 で結線すると `core` の木を `lib-deps` と二重に見る。時間を測って判断する。
 - 判定: （人が記入）
+
+## 3/8 ソースの走査（#1671）
+
+### 1. 目的と範囲
+
+- `scripts/check-core-calls.sh`（名前は暫定）を足した。`fandhe-auth-core` の本番のソースに、時刻・乱数・ファイル・ネットワークの直接の呼び出しが 0 件かを走査する。
+- 根拠 ID: Issue は `DPOL-2` を引くが、「直接読む呼び出しが 0 件」の期待を持つ行は `DPOL-1`。`DPOL-2`・`DPOL-3` は関連として扱う（事実の記録。Issue は編集していない）。
+- 範囲外: make・`scripts/help.sh`・`make check` への結線（#1672）、`scripts/lint.sh`・CI（#1673）、property test（#1674・#1675）。
+
+### 2. 規則（〔提案〕で暫定。決めるのは人）
+
+K1 時刻 / K2 乱数（`RandomState`・`HashMap`・`HashSet`）/ K3 ファイル（`std::fs`・`std::os`・実ファイルを読むメソッド名）/ K4 ネットワーク（アドレスの値の型以外の `std::net`）/ K5 外部 crate（`Cargo.toml` の通常・build の依存。`package =` の実名・`target.*` を含む）/ K6 分類外（純粋と分類した表に無い std のモジュール・glob・ルートの別名）。表は `scripts/check-core-calls.sh` の中にあり、個別の違反を見逃す例外リストではない（`DPOL-30`〜`DPOL-32`）。
+
+### 3. 試験の範囲
+
+正確に `#[cfg(test)]`・`#[cfg(all(test, ...))]` が付いた項目だけを除く。`any(test, ...)`・`not(test)`・`cfg_attr`・`cfg(doctest)`・名前だけが `_tests` のファイルは除かない。`lib.rs` から `mod` をたどり、本番から到達するファイルは本番、試験の宣言からしか到達しないファイルは試験専用。どちらからも到達しないファイル・`#[path]`・`include!`・`extern crate`・未分類の依存・番兵（`src/ports.rs` の `trait Clock`・`trait Rng`）の欠けは検査不能（2）。
+
+### 4. 実行したコマンドと結果
+
+基準: base `0ac80c9e`。
+
+| コマンド | 終了コード・結果 |
+| --- | --- |
+| `scripts/check-core-calls.sh`（repo ルートと別の cwd） | 0。自己試験 ok、core は本番 128・試験専用 132 ファイル、K1〜K6 が各 0 件。試験の範囲の当たりは参考で 108 件 |
+| 引数を渡す | 2 |
+| 複製した木で `ports.rs` の本番に `SystemTime::now()` を足す | 1（K1=1） |
+| 複製した木で同じものを `#[cfg(test)]` の中に足す | 0 |
+| 複製した木に `mod` の無い `*.rs` を足す | 2 |
+| `make check`・`make test-hooks` | いずれも 0（part 24 は 21 件・失敗 0） |
+
+`fandhe-auth-secret` は参考（`I:`）で合否に入れない。`serde`（optional）が未分類の依存として出る。
+
+### 5. 限界と未決（人が決める）
+
+- 限界: 依存の中の読み取り・外部マクロが作るコード・型の解決が要るメソッド呼び出し・`build.rs`・組込み先の実装は見えない。メソッド名の形（K3）は今の本番で当たらない名前に限る。
+- 未決: スクリプト名・規則 ID・表の中身 / `HashMap`・`HashSet` を K2 に入れるか / `std::env`・`std::process`・`std::thread`・`std::io` を K6 で合否に入れるか / 出力マクロとコンパイル時の読み取り（`include_str!`・`env!`）の扱い（今は参考の件数だけ）/ `fandhe-auth-secret` を合否に入れるか / Issue の `DPOL-2` と `DPOL-1` の食い違いの扱い。
+- 発見的な走査で人のレビュー（`TASK-83`）の代わりにならず、`DPOL-1` を確定にしない。
+- 判定: （人が記入）
