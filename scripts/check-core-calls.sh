@@ -192,6 +192,9 @@ K5_TABLE = set("""rand rand_core getrandom fastrand oorandom nanorand chrono tim
 socket2 mio walkdir glob dirs directories home nix libc rustix jiff humantime quanta instant web_time cap_std fs_err
 async_std smol""".split())
 CONFIRMED = {"fandhe_auth_secret", "psl", "subtle"}
+# 直後の先頭 `::` が式・パスの始まりになる語（途中の区切りとは読まない）
+EXPR_KW = {"return", "else", "in", "match", "if", "while", "break", "continue", "move", "as", "mut", "ref", "let", "yield",
+    "await", "loop", "unsafe", "async", "where", "for", "impl", "dyn", "pub", "use"}
 K3_METHODS = {"canonicalize", "read_dir", "read_link", "symlink_metadata", "try_exists"}
 INFO_MACROS = {"println", "eprintln", "print", "eprint", "dbg", "include_str", "include_bytes", "include", "env", "option_env"}
 RULES = ("K1", "K2", "K3", "K4", "K5", "K6")
@@ -262,17 +265,46 @@ def attr_end(toks, i):
     raise Insp("unclosed-attribute")
 
 
+def item_is_semi(toks, k):
+    """項目の先頭（可視性・修飾子の後）の 1 語だけで `;` 終わりかを決める（const fn・ジェネリクスの const は波括弧終わり）。"""
+    n, j = len(toks), k
+    while j < n:
+        if isid(toks, j, "pub"):
+            j += 1
+            if isp(toks, j, "("):
+                d = 0
+                while j < n:
+                    if isp(toks, j, "("):
+                        d += 1
+                    elif isp(toks, j, ")"):
+                        d -= 1
+                        if d == 0:
+                            j += 1
+                            break
+                    j += 1
+        elif isid(toks, j) and toks[j][1] in ("async", "unsafe", "default", "safe"):
+            j += 1
+        elif isid(toks, j, "extern"):
+            j += 1
+            if j < n and toks[j][0] == "str":
+                j += 1
+        else:
+            break
+    if not isid(toks, j):
+        return False
+    w = toks[j][1]
+    if w == "const":
+        return not (isid(toks, j + 1) and toks[j + 1][1] in ("fn", "unsafe", "async", "extern"))
+    return w in ("static", "type", "use", "let")
+
+
 def item_end(toks, k):
     """属性の後の項目の終わり（次の位置）。`;` か、波括弧の対の閉じ（const・static・type・use・let は `;`）。"""
     n, depth = len(toks), 0
-    semi = False
+    semi = item_is_semi(toks, k)
     j = k
     while j < n:
         t = toks[j]
-        if depth == 0 and t[0] == "id" and t[1] in ("const", "static", "type", "use", "let"):
-            semi = True
-        if depth == 0 and t[0] == "id" and t[1] == "fn":
-            semi = False
         if t[0] == "p":
             c = t[1]
             if c in "([{":
@@ -293,13 +325,13 @@ def split_tokens(toks):
     """(本番の語, 試験の範囲の語) に分ける。正確に cfg(test)・cfg(all(test, ...)) の付いた項目だけを試験側へ。"""
     n = len(toks)
     prod, rem = [], []
-    i = 0
+    i, bd = 0, 0
     while i < n:
         t = toks[i]
         if t[0] == "p" and t[1] == "#":
             ae = attr_end(toks, i)
             if ae is not None:
-                j, testy, spans = i, False, []
+                j, testy, jumped = i, False, False
                 while j < n and isp(toks, j, "#"):
                     e = attr_end(toks, j)
                     if e is None:
@@ -307,10 +339,27 @@ def split_tokens(toks):
                     inner = isp(toks, j + 1, "!")
                     if cfg_kind(e[1]):
                         if inner:
-                            rem.extend(toks[i:])
-                            return prod, rem
+                            if bd == 0:
+                                rem.extend(toks[i:])
+                                return prod, rem
+                            d, q = 0, e[0]
+                            while q < n:
+                                if isp(toks, q, "{"):
+                                    d += 1
+                                elif isp(toks, q, "}"):
+                                    if d == 0:
+                                        break
+                                    d -= 1
+                                q += 1
+                            if q >= n:
+                                raise Insp("unclosed-bracket")
+                            rem.extend(toks[i:q])
+                            i, jumped = q, True
+                            break
                         testy = True
                     j = e[0]
+                if jumped:
+                    continue
                 if testy:
                     k = item_end(toks, j)
                     rem.extend(toks[i:k])
@@ -319,6 +368,10 @@ def split_tokens(toks):
                     prod.extend(toks[i:j])
                     i = j
                 continue
+        if t[0] == "p" and t[1] == "{":
+            bd += 1
+        elif t[0] == "p" and t[1] == "}":
+            bd -= 1
         prod.append(t)
         i += 1
     return prod, rem
@@ -416,10 +469,23 @@ def parse_use(toks, i):
     return entries, i + 1
 
 
+def expand(path, aliases, depth=0):
+    """先頭の別名を推移的に解く（use の順序によらない）。std 系の根・解けない先頭はそのまま返す。循環は検査不能。"""
+    if depth > 16:
+        raise Insp("alias-cycle")
+    h = path[0]
+    if h in STD_ROOTS or h not in aliases:
+        return [path]
+    out = []
+    for e in aliases[h]:
+        out.extend(expand(e + path[1:], aliases, depth + 1))
+    return out
+
+
 def rules(toks):
     """語の並びから (規則, 行, 名前) と、参考の語の数（出力・コンパイル時の読み取りのマクロ）を返す。"""
     hits, info, n = [], {}, len(toks)
-    aliases, skip, i = {}, [], 0
+    aliases, skip, i, allents = {}, [], 0, []
     while i < n:
         if isid(toks, i, "use") and not isp(toks, i + 1, "<") and not isp(toks, i - 1, ".") and not (isp(toks, i - 1, ":") and isp(toks, i - 2, ":")):
             ents, j = parse_use(toks, i + 1)
@@ -427,14 +493,17 @@ def rules(toks):
             for path, alias, glob, line in ents:
                 if path[0] in ("crate", "self", "super"):
                     continue
-                v = judge(path, glob)
-                if v:
-                    hits.append((v[0], line, v[1]))
+                allents.append((path, glob, line))
                 if alias and alias != "_" and not glob:
                     aliases.setdefault(alias, []).append(path)
             i = j
         else:
             i += 1
+    for path, glob, line in allents:
+        for e in expand(path, aliases):
+            v = judge(e, glob)
+            if v:
+                hits.append((v[0], line, v[1]))
     skipset = set()
     for a, b in skip:
         skipset.update(range(a, b))
@@ -450,7 +519,9 @@ def rules(toks):
                 continue
             if isp(toks, i - 1, "."):
                 continue
-            if isp(toks, i - 1, ":") and isp(toks, i - 2, ":") and (isid(toks, i - 3) or isp(toks, i - 3, ">")):
+            if isp(toks, i - 1, ":") and isp(toks, i - 2, ":") and (
+                    (isid(toks, i - 3) and toks[i - 3][1] not in EXPR_KW)
+                    or (isp(toks, i - 3, ">") and t[1] not in STD_ROOTS)):
                 continue
             segs, j = [], i
             while isid(toks, j):
@@ -462,7 +533,7 @@ def rules(toks):
             if len(segs) < 2:
                 continue
             if segs[0] in aliases:
-                for e in aliases[segs[0]]:
+                for e in [x for a in aliases[segs[0]] for x in expand(a, aliases)]:
                     if e[0] in ("crate", "self", "super") or judge(e) is not None:
                         continue
                     v = judge(e + segs[1:])
@@ -502,15 +573,25 @@ def reach(files, lexed, pick):
     return seen, errs
 
 
-def dep_names(doc):
+def dep_names(doc, ws=None):
+    """依存の実体の package 名。workspace 継承は [workspace.dependencies] の実体を引く（解けなければ検査不能）。"""
     out = []
+    wsd = ((ws or {}).get("workspace") or {}).get("dependencies") or {}
+
+    def real(k, v):
+        if isinstance(v, dict) and v.get("workspace") is True:
+            w = wsd.get(k)
+            if w is None:
+                raise Insp("unresolved-workspace-dependency %s" % k)
+            return w["package"] if isinstance(w, dict) and isinstance(w.get("package"), str) else k
+        return v["package"] if isinstance(v, dict) and isinstance(v.get("package"), str) else k
 
     def tables(d):
         for key in ("dependencies", "build-dependencies", "build_dependencies"):
             t = d.get(key)
             if isinstance(t, dict):
                 for k, v in t.items():
-                    out.append(v["package"] if isinstance(v, dict) and isinstance(v.get("package"), str) else k)
+                    out.append(real(k, v))
     tables(doc)
     for sub in (doc.get("target") or {}).values():
         if isinstance(sub, dict):
@@ -518,7 +599,7 @@ def dep_names(doc):
     return out
 
 
-def scan_crate(files, manifest, sentinel=None):
+def scan_crate(files, manifest, sentinel=None, ws_manifest=""):
     """files: crate 内の相対パス -> 本文（src/ の *.rs）。戻り値は辞書（hits・thits・errors・counts・info）。"""
     res = {"hits": [], "thits": [], "errors": [], "nprod": 0, "ntest": 0, "info": {}}
     err = res["errors"]
@@ -532,7 +613,16 @@ def scan_crate(files, manifest, sentinel=None):
         return res
     if isinstance((doc.get("lib") or {}).get("path"), str):
         err.append("Cargo.toml: lib-path")
-    for name in dep_names(doc):
+    try:
+        wsdoc = tomllib.loads(ws_manifest) if ws_manifest else {}
+        names = dep_names(doc, wsdoc)
+    except tomllib.TOMLDecodeError:
+        err.append("Cargo.toml: workspace-toml")
+        return res
+    except Insp as e:
+        err.append("Cargo.toml: %s" % e)
+        return res
+    for name in names:
         norm = name.replace("-", "_")
         if norm in K5_TABLE:
             res["hits"].append(("K5", "Cargo.toml", 0, name))
@@ -587,8 +677,8 @@ def selftest():
     bad = []
     LIB = "src/lib.rs"
 
-    def run(files, manifest="[package]\nname = \"x\"\n", sentinel=None):
-        return scan_crate(files, manifest, sentinel)
+    def run(files, manifest="[package]\nname = \"x\"\n", sentinel=None, ws=""):
+        return scan_crate(files, manifest, sentinel, ws)
 
     def rules_of(src, extra=None):
         d = {LIB: src}
@@ -631,6 +721,25 @@ def selftest():
     r = run({LIB: ""}, "[package]\nname=\"x\"\n[dependencies]\nunknown-crate = \"1\"\n")
     if not r["errors"]:
         bad.append("unclassified dependency is not an error")
+
+    wsm = "[workspace.dependencies]\npsl = { package = \"rand\", version = \"1\" }\n"
+    r = run({LIB: ""}, "[package]\nname=\"x\"\n[dependencies]\npsl = { workspace = true }\n", ws=wsm)
+    if [h[0] for h in r["hits"]] != ["K5"]:
+        bad.append("positive K5 workspace package")
+    r = run({LIB: ""}, "[package]\nname=\"x\"\n[dependencies]\npsl = { workspace = true }\n", ws="")
+    if not r["errors"]:
+        bad.append("unresolved workspace dependency is not an error")
+    for k, src in {
+        "K1-leading-return": "fn f() { return ::std::time::SystemTime::now(); }",
+        "K1-leading-else": "fn f(a: bool) { if a { 1 } else ::std::time::Instant::now() }",
+        "K1-chain-alias": "use std::time as t;\nuse t::Instant as I;\nfn f() { let _ = I::now(); }",
+        "K1-chain-alias-rev": "use t::Instant;\nuse std::time as t;",
+        "K1-const-generic-cfg-test": "#[cfg(test)]\nfn f<const N: usize>() {}\nfn g() { let _ = std::time::Instant::now(); }",
+        "K1-inner-cfg-test-block": "mod m { #![cfg(test)]\n fn t() {} }\nfn g() { let _ = std::time::Instant::now(); }",
+    }.items():
+        got, r = rules_of(src)
+        if got != ["K1"] or r["errors"]:
+            bad.append("positive %s: %s %s" % (k, got, r["errors"]))
 
     neg = [
         "use std::time::Duration;\nuse std::net::{IpAddr, Ipv6Addr};\nuse core::net::Ipv6Addr as A;\nuse std::future::Future;\nuse std::sync::Arc;",
@@ -740,11 +849,17 @@ def main():
     except UnicodeDecodeError:
         print("error: non-UTF-8 path")
         sys.exit(2)
+    try:
+        with open(os.path.join(root, "Cargo.toml"), "rb") as fh:
+            wsm = fh.read().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        print("error: workspace Cargo.toml unreadable")
+        sys.exit(2)
     total, errors = 0, 0
     for name, sen in GATE + INFORMATIONAL:
         gate = (name, sen) in GATE
         files, manifest, e0 = read_crate(root, name, listed)
-        res = scan_crate(files, manifest, sen) if not e0 else {"hits": [], "thits": [], "errors": e0, "nprod": 0, "ntest": 0, "info": {}}
+        res = scan_crate(files, manifest, sen, wsm) if not e0 else {"hits": [], "thits": [], "errors": e0, "nprod": 0, "ntest": 0, "info": {}}
         tag = "" if gate else "I:"
         for r, f, ln, nm in sorted(res["hits"]):
             print("%slist %s %s:%d %s" % (tag, r, "crates/%s/%s" % (name, f) if not f.startswith("crates/") else f, ln, nm))
@@ -801,7 +916,7 @@ main() {
   }
   rc=0
   out="$(python3 -I "${WORK}/judge.py" scan "${ROOT_DIR}" "${WORK}/files.lst")" || rc=$?
-  printf '%s\n' "${out}" | while IFS= read -r line; do [ -n "${line}" ] && log "${line}"; done
+  printf '%s\n' "${out}" | while IFS= read -r line; do if [ -n "${line}" ]; then log "${line}"; fi; done
   case "${rc}" in
     0) log "ok: no direct time, randomness, file or network call in fandhe-auth-core production source (heuristic; DPOL-1)" ;;
     1) log "FAIL: direct call found in fandhe-auth-core production source (DPOL-1)" ;;
