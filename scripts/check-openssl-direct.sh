@@ -23,7 +23,7 @@ source "${DIR}/check-openssl-vendored.sh"
 # 判定器（Python 3.11 以上）。WORK の下に書いて -I で起動する。
 write_judge() {
   cat >"${WORK}/judge.py" <<'PY'
-import json, os, subprocess, sys, tempfile, tomllib
+import json, os, re, sys, tomllib
 
 TARGETS = {"openssl", "openssl-sys"}
 KINDS = ("dependencies", "dev-dependencies", "build-dependencies", "dev_dependencies", "build_dependencies")
@@ -37,17 +37,27 @@ def norm(s):
     return s.lower().replace("_", "-")
 
 
-def check_table(tbl, section, hits):
+def key_name(key, spec):
+    # [replace] のキーは `名前:版`・`名前@版`・`<url>#名前:版` の形（DPOL-10・DPOL-11）。
+    if spec:
+        if "#" in key:
+            key = key.rsplit("#", 1)[1]
+        return norm(re.split(r"[:@]", key, maxsplit=1)[0])
+    return norm(key)
+
+
+def check_table(tbl, section, hits, spec=False):
     if not isinstance(tbl, dict):
         raise Unreadable("table-type")
     for key, val in tbl.items():
-        names = {norm(key.split(":")[0])}
+        kn = key_name(key, spec)
+        names = {kn}
         if isinstance(val, dict) and "package" in val:
             if not isinstance(val["package"], str):
                 raise Unreadable("package-type")
             names.add(norm(val["package"]))
         if names & TARGETS:
-            hits.append((section, norm(key.split(":")[0]) if norm(key.split(":")[0]) in TARGETS else key))
+            hits.append((section, kn if kn in TARGETS else key))
 
 
 def scan_toml(text):
@@ -79,7 +89,7 @@ def scan_toml(text):
     for _reg, body in patch.items():
         check_table(body, "patch", hits)
     if "replace" in doc:
-        check_table(doc["replace"], "replace", hits)
+        check_table(doc["replace"], "replace", hits, True)
     return hits
 
 
@@ -142,17 +152,6 @@ def run_scan(root, rels, prod_paths, info_paths, out):
 
 
 def selftest(fx):
-    def mk(name, body, link=False):
-        d = os.path.join(fx, name)
-        os.makedirs(d)
-        p = os.path.join(d, "Cargo.toml")
-        if link:
-            open(os.path.join(d, "real.toml"), "w").write(body)
-            os.symlink("real.toml", p)
-        else:
-            open(p, "w").write(body)
-        return d
-
     pos = [
         ("D1", '[dependencies]\nopenssl = "0.10"\n'),
         ("D2", '[dev-dependencies]\nopenssl = "0.10"\n'),
@@ -170,15 +169,18 @@ def selftest(fx):
         ("D14", '[patch.crates-io]\nopenssl = { path = "x" }\n'),
         ("D15", '[dependencies]\nopenssl = { package = "other", version = "1" }\n'),
         ("D16", '[replace]\n"openssl:0.10.0" = { path = "x" }\n'),
+        ("D16a", '[replace]\n"https://github.com/rust-lang/crates.io-index#openssl:0.10.0" = { path = "x" }\n'),
+        ("D16b", '[replace]\n"openssl@0.10.0" = { path = "x" }\n'),
+        ("D16c", '[replace]\n"registry+https://x/y#openssl-sys@0.9.0" = { path = "x" }\n'),
     ]
     neg = [
+        ("D20a", '[replace]\n"https://x/y#openssl-probe:0.1.0" = { path = "x" }\n'),
         ("D20", '[dependencies]\nopenssl-probe = "0.1"\nopenssl-macros = "0.1"\nopenssl-src = "300"\n'),
         ("D21", '[features]\nopenssl = []\nx = ["openssl"]\n'),
         ("D22", '[package]\nname = "a"\n# openssl = "0.10"\n'),
         ("D23", '[package]\nname = "a"\ndescription = "uses openssl = 0.10"\n'),
     ]
     for tid, body in pos:
-        d = mk(tid, body)
         hits = scan_toml(body)
         if len(hits) < 1:
             print("FAIL selftest %s: expected >=1 hit" % tid)
@@ -332,12 +334,19 @@ main() {
   local out
   rc=0
   out="$(python3 -I "${WORK}/judge.py" scan "${ROOT_DIR}" "${WORK}/files.lst" "${WORK}/prod.lst" "${WORK}/info.lst")" || rc=$?
-  local gate info
-  read -r _ gate info <<<"$(printf '%s\n' "${out}" | grep '^count ')"
   printf '%s\n' "${out}" | grep -v '^count ' | while IFS= read -r line; do [ -n "${line}" ] && log "${line}"; done || true
   if [ "${rc}" -ne 0 ]; then
     exit 2
   fi
+  local gate info countline
+  countline="$(printf '%s\n' "${out}" | grep '^count ' || true)"
+  read -r _ gate info <<<"${countline}" || true
+  case "${gate:-x}${info:-x}" in
+    *[!0-9]*)
+      log "error: scan produced no valid count line; cannot inspect"
+      exit 2
+      ;;
+  esac
 
   # 2 層目: metadata の依存名（別名を解いた package 名）。
   local mhits mgate=0 minfo=0
