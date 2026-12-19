@@ -8,6 +8,7 @@ mod support;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 
+use fandhe_auth_secret::SecretString;
 use support::sso_host::{Role, SsoHost, client_blind_supply, pct_encode, per_client_supply};
 
 fn http(port: u16, host: &str, method: &str, target: &str, extra: &[String], body: &str) -> String {
@@ -60,13 +61,13 @@ fn refresh_url(r: &str) -> String {
 }
 
 /// 1 つのサービスの開始から OP の応答までを辿る。ログインが要れば form を送る（`session` は Cookie の値）。
-fn drive(host: &SsoHost, role: Role, session: &mut Option<String>) {
+fn drive(host: &SsoHost, role: Role, session: &mut Option<SecretString>) {
     let start = get(host.service_port(role), "/start", &[]);
     assert_eq!(status(&start), "HTTP/1.1 302 Found");
     let authorize = location(&start).expect("location");
     let cookie: Vec<String> = session
         .iter()
-        .map(|s| format!("Cookie: __Host-op_sid={s}"))
+        .map(|s| format!("Cookie: __Host-op_sid={}", s.expose()))
         .collect();
     let r = get(host.op_port(), &target_of(&authorize), &cookie);
     let back = if status(&r) == "HTTP/1.1 200 OK" {
@@ -88,7 +89,7 @@ fn drive(host: &SsoHost, role: Role, session: &mut Option<String>) {
             .split("\r\n")
             .find_map(|l| l.strip_prefix("Set-Cookie: __Host-op_sid="))
         {
-            *session = c.split(';').next().map(str::to_string);
+            *session = c.split(';').next().map(SecretString::new);
         }
         refresh_url(&r)
     } else {
@@ -176,15 +177,15 @@ fn code_is_single_use_and_bound_to_its_client() {
     let authorize = location(&start).expect("location");
     let cookie = [format!(
         "Cookie: __Host-op_sid={}",
-        session.expect("session")
+        session.expect("session").expose()
     )];
     let r = get(host.op_port(), &target_of(&authorize), &cookie);
     let back = location(&r).expect("location");
-    let code = back
-        .split_once("code=")
-        .and_then(|(_, t)| t.split('&').next())
-        .expect("code")
-        .to_string();
+    let code = SecretString::new(
+        back.split_once("code=")
+            .and_then(|(_, t)| t.split('&').next())
+            .expect("code"),
+    );
     assert!(!host.redeem(Role::A, &code), "wrong client was accepted");
     assert!(host.redeem(Role::B, &code));
     assert!(!host.redeem(Role::B, &code), "code was reused");

@@ -243,8 +243,8 @@ impl SsoHost {
         self.shared.ports[if r == Role::A { 1 } else { 2 }]
     }
 
-    pub fn redeem(&self, role: Role, code: &str) -> bool {
-        self.shared.redeem(role, code)
+    pub fn redeem(&self, role: Role, code: &SecretString) -> bool {
+        self.shared.redeem(role, code.expose())
     }
 
     /// 条件が成り立つまで最大 5 秒（試験の安全上の値）待ち、成り立った時点の観測を返す。
