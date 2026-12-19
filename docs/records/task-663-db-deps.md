@@ -84,9 +84,45 @@
 - (c) は `scripts/check-lib-deps.sh` の区分 `db` を再利用するか、別の表を持つかを決める。
 - 辺の種類（normal・build と dev）の扱いは人が決める。dev だけで依存する辺を数えるかは未決。
 
-## 2/4（#294）
+## 2/4 DB 実装への依存を検出する検査（#294）
 
-未記入（Issue #294 で埋める）。
+### 1. 目的と範囲
+
+- `scripts/check-db-deps.sh`（入口 `make db-deps`。名前は暫定）を作った。`DPOL-7` の対象の crate の推移の依存に、ストレージ契約の実装・DB ドライバーが 0 件かを `cargo tree` で確かめる。
+- 範囲外: 表への書き込みの走査（#295）、CI への結線と、依存を足すと失敗する対照の test-hooks への追加（#296）、組込み先の最終バイナリ、`crates/trial-deps/fuzz`。
+
+### 2. 対象の区分（Claude の案。決定は人）
+
+- 合否に入れる（gate）: `client`・`rp-stub`。`types`・`frontend` は今は無く、足されたら自動で効く。無いときは `not present (not inspected)` と出し、0 件とは書かない。
+- 対象外（out）: ほかの 11 メンバー（1/4 の表の「判断待ち」「非該当」）。
+- 区分の表に無いメンバー、`client` が workspace に無い形、gate が 1 件も走査されない形は、検査不能（終了コード 2）。
+
+### 3. 禁止の表の出どころ
+
+- `db-impl`: `fandhe-auth-db`（完全一致）と `fandhe-auth-db-`（前方一致。`db-tests` にも当たる。厳しい側）。
+- `storage-impl`: `adapter-pg`・`minimal-host`（完全一致。厳しい側）。
+- `db`: `scripts/check-lib-deps.sh` を source して区分 `db` の行だけを導く（二重に持たない。導いた行が 0 件、または完全一致・前方一致以外が混じれば検査不能）。
+
+### 4. 基準
+
+- base: `origin/main` の `0629493a`。`cargo 1.100.0`・`rustc 1.100.0`。
+
+### 5. 流した結果
+
+| コマンド | 結果 |
+| --- | --- |
+| `scripts/check-db-deps.sh`（`make db-deps` も同じ） | 終了コード 0。`selftest ok (D1-D12)`・`scan fandhe-auth-client: 0`・`scan fandhe-auth-rp-stub: 0`・`types`・`frontend` は not present |
+| `client` へ `db-tests` の dev の依存を一時的に足した陽性対照（コミットしていない。戻して差分なしを確認） | 終了コード 1。`violation: client -> fandhe-auth-db-tests [db-impl]`。lockfile が変わると `--locked` で終了コード 2 |
+| `make check`・`make lint`・`make test-hooks` | いずれも終了コード 0（test-hooks は `# passed: 2394, failed: 0`） |
+
+- 自己試験 D1〜D12: D1 normal 直接・D2 推移・D3 dev のみ・D4 build のみ・D5 既定でない feature の optional（`--all-features`）は検出、D6 前方一致は検出し近い名前は当たらない、D7 依存なしは 0 件、D8 壊れた manifest・D9 空の表・D10 区分の無いメンバー・D11 導いた db 行が空はいずれも 2、D12 実の表の照合（`cargo` を使わない）。
+
+### 6. 未決（人が決める。Claude の案は上の厳しい側）
+
+- `rp-stub` を対象に含めるか。`minimal-host` を実装とみなすか。
+- dev の辺と全 feature を合否に入れるか（`check-lib-deps.sh` は見ない）。
+- `types`・`frontend` の crate 名と新設（段階 2。`LIB-15` の判定による）。
+- 判定の欄: （人が記入）
 
 ## 3/4（#295）
 

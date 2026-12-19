@@ -10,7 +10,7 @@
 # 外部の禁止の表（check-lib-deps.sh）の CI への結線（lint.sh の末尾から呼ぶ。#5164）と、HTTP クライアント・web-sys の 5 行の追加（#6213・#6204・#6209）は済んだ。
 # ほかの候補は今は足さない（check-lib-deps.sh の表のコメントを見よ）。
 # #5163: client が本体のサーバー側（core・db-tests）に依存しないことは、この許可表で見る（client の行は secret だけ。LIB-16）。試験は test-hooks-7.sh。
-# TODO(TASK-663): RP 向け crate・共有型・画面の crate の DB 非依存（DPOL-7）の検査を足す
+# TODO(TASK-663): DB 非依存（DPOL-7）の検査は scripts/check-db-deps.sh（2/4）。表への書き込みの走査（#295）と CI への結線（#296）が残る
 set -euo pipefail
 # 相対パスの cd が CDPATH に左右されない（CDPATH=. で cd が移動先を標準出力へ出し DIR が 2 行になる）ように、DIR の解決より前に外す（#6173）。
 unset CDPATH
