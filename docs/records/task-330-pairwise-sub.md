@@ -94,3 +94,22 @@
 | 登録からの解決 | `client_registry::tests::clm7_*` | 〔モック〕合格 |
 
 判定: （人が記入する）
+
+## 3/8 の記録（#473）
+
+- 基準: `origin/main` の `4b60442a`、`docs/spec` の pin は `fbc28b71`。
+- 置き場は `crates/core/src/access_claims/sub/format.rs`（仮称。`LIB-15` の確認待ち。crate 内のみ）。型は `SubLengthLimit`・`SubFormatViolation`、関数は `check_sub_format`。
+- 検査の順は 存在 → 空 → ASCII → 長さ。最初の違反を返す。上限と同じ長さは受理する。ASCII を確かめた後に比べるので、文字数とバイト数は一致する。
+- 上限は呼び出し側から受け、本体に値・定数・`Default` を置かない（`A-2026-10-15-7`）。0 は作れない（安全側の追加）。違反の種別は値・長さ・上限を運ばない（`SECR-23`・`AGCR-27`）。
+- 任意の `sub` 文字列に当てられる形にした（保存した値にも使う。`D-2026-10-23-5`）。#474 はこれを発行した `sub` に当てて違反を数える。
+- 未決（人に伺う）: 発行の経路への結線と、上限を誰がどの設定で渡すか。ASCII の制御文字・空白を追加で拒否するか。上限 0 の拒否の可否。base64url の文字種は `CLM-9`・TASK-331。
+
+| 確かめたこと | 試験 | 結果 |
+| --- | --- | --- |
+| 自分の長さで受理・長さ-1 で拒否 | `clm4_derived_sub_passes_at_its_own_length_and_fails_below` | 〔モック〕合格 |
+| 存在・空・ASCII | `clm4_absent_empty_and_non_ascii_are_rejected` | 〔モック〕合格 |
+| 違反の優先順 | `clm4_violations_are_reported_in_fixed_order` | 〔モック〕合格 |
+| 上限 0・文字種・`Debug` | `zero_limit_is_not_constructible` ほか | 〔モック〕合格 |
+| 3 クライアントの導出値 | `clm4_three_deemed_clients_all_pass_at_derived_length` | 〔モック〕合格 |
+
+判定: （人が記入する）

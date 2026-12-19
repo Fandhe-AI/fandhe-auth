@@ -5,7 +5,7 @@
 //! 鍵は core に入れず、HMAC-SHA-256 は口で受ける（`SECR-5`・`SECR-16`・`DPOL-47`・`LIB-21`。鍵の共有は TASK-334）。
 //! 鍵が無ければ失敗し、代わりの鍵で導かない（`CLM-11`）。
 //! 43 文字は `CLM-4` では PoC の観測値で要件の値ではない。導き方の規定は検討中の `CLM-9`（TASK-331）にある。
-//! 範囲外: 形式条件の検査（#473）・発行の試験（#474〜#476）・保存。
+//! 形式条件の検査は `format`（#473）。範囲外: 発行の試験（#474〜#476）・保存。
 //! この部品があっても `CLM-4`・`CLM-6`・`CLM-7` を満たしたことにはならない（ACPT-7）。置き場と名前は仮称で、人の確認待ち（`LIB-15`）。
 
 use core::fmt;
@@ -13,6 +13,13 @@ use core::fmt;
 use crate::client_registry::ClientRegistration;
 use crate::db_contract::PrincipalId;
 use crate::dpop::base64url;
+
+mod format;
+#[expect(
+    unused_imports,
+    reason = "check_sub_format callers land in later TASK-330 steps (#474); remove this expect when they start using it"
+)]
+pub(crate) use format::{SubFormatViolation, SubLengthLimit, check_sub_format};
 
 /// 用途の語（〔提案〕。値は未決）。`sid` の導出の用途の語とは別の値にし、同じ鍵で導く値が混ざらないようにする。
 const SUB_PURPOSE: &[u8] = b"fandhe-auth/sub/v1";
