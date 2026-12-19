@@ -36,6 +36,10 @@ pub(super) fn b64_decode(s: &[u8], url: bool) -> Option<Vec<u8>> {
     if body.is_empty() || body.len() % 4 == 1 || s.len() - end > 2 {
         return None;
     }
+    let pad = s.len() - end;
+    if pad != 0 && pad != (4 - body.len() % 4) % 4 {
+        return None;
+    }
     let mut out = Vec::with_capacity(body.len() / 4 * 3 + 2);
     for c in body.chunks(4) {
         let mut n = 0u32;

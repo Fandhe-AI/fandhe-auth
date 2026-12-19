@@ -116,9 +116,10 @@ pub(super) fn load(s: &Surface) -> Vec<Loaded> {
 }
 
 /// 登録簿のファイルが面と同じか、その中にあるか。
+/// 登録簿のパスを解決できないときは、安全側（面の中）として扱う。
 pub(super) fn registry_inside(registry: &Path, s: &Surface) -> bool {
     let Ok(r) = registry.canonicalize() else {
-        return false;
+        return !matches!(s.source, SurfaceSource::Bytes(_));
     };
     match &s.source {
         SurfaceSource::Bytes(_) => false,

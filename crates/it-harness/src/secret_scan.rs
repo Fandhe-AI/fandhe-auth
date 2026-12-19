@@ -177,7 +177,8 @@ pub struct ScanReport {
     pub unscannable: BTreeMap<Unscannable, usize>,
     /// 短くて針にしなかった値の種類ごとの件数。
     pub short_values: Vec<(RegistryKind, usize)>,
-    /// 復号した値が短く、作らなかった針の数。
+    /// 復号した値が短く、作らなかった針の数。報告にだけ出し、検査不能の件数・終了コードには入れない
+    /// （短い値は `short_values` と同じ扱いで、針を作れない値の件数を示す情報）。
     pub skipped_variants: usize,
 }
 
