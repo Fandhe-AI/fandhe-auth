@@ -6,7 +6,8 @@ use std::net::IpAddr;
 
 use fandhe_auth_adapter_pg::{PgAuditStore, install_audit_schema};
 use fandhe_auth_core::db_contract::{
-    AuditActor, AuditAuthnEventId, AuditAuthnEventPair, AuditClientId, AuditIssuance, AuditKind,
+    AuditActor, AuditAuthnEventId, AuditAuthnEventPair, AuditClientId, AuditConfirmation,
+    AuditConfirmationId, AuditConfirmationMethod, AuditIssuance, AuditKind,
     AuditSectorAuthnEventId, AuditSid, AuditSource, AuditStore, AuditTarget, CredentialId,
     DeviceRequestId, NewAuditEntry, PrincipalId, SigningKeyId, StoreError,
 };
@@ -105,6 +106,26 @@ fn to_entry(r: &PgRow) -> Result<ReadBackAuditEntry, StoreError> {
         }
         _ => return Err(StoreError::Unknown),
     }
+    let cc: Option<bool> = r.try_get("confirmation_confirmed").map_err(u)?;
+    let cm: Option<String> = r.try_get("confirmation_method").map_err(u)?;
+    let ci: Option<String> = r.try_get("confirmation_id").map_err(u)?;
+    match (cc, cm, ci) {
+        (None, None, None) => {}
+        (Some(c), Some(m), Some(i)) => {
+            let m = match m.as_str() {
+                "in_person" => AuditConfirmationMethod::InPerson,
+                "phone" => AuditConfirmationMethod::Phone,
+                "video_call" => AuditConfirmationMethod::VideoCall,
+                _ => return Err(StoreError::Unknown),
+            };
+            e = e.with_confirmation(AuditConfirmation::new(
+                c,
+                m,
+                AuditConfirmationId::new(&i).ok_or(StoreError::Unknown)?,
+            ));
+        }
+        _ => return Err(StoreError::Unknown),
+    }
     Ok(e)
 }
 
@@ -118,7 +139,8 @@ impl AuditReadBack for Store {
             let rows = sqlx::query(concat!(
                 "SELECT kind, actor_kind, actor_id, target_kind, target_id, detail, ",
                 "host(source_peer) AS peer, host(source_client) AS client, ",
-                "issuance_client, issuance_sid, issuance_auth_event_internal, issuance_auth_event_sector, at_ms ",
+                "issuance_client, issuance_sid, issuance_auth_event_internal, issuance_auth_event_sector, ",
+                "confirmation_confirmed, confirmation_method, confirmation_id, at_ms ",
                 "FROM audit_entries WHERE kind = $1 ORDER BY id",
             ))
             .bind(kind.as_str())
@@ -174,7 +196,8 @@ async fn audit_append_cases_pass_on_the_reference_implementation() {
         "AND target_id IS NULL AND detail IS NULL AND source_peer IS NULL ",
         "AND source_client IS NULL AND issuance_client IS NULL ",
         "AND issuance_sid IS NULL AND issuance_auth_event_internal IS NULL ",
-        "AND issuance_auth_event_sector IS NULL",
+        "AND issuance_auth_event_sector IS NULL AND confirmation_confirmed IS NULL ",
+        "AND confirmation_method IS NULL AND confirmation_id IS NULL",
     ))
     .bind(missing[0].kind().as_str())
     .fetch_one(&pool)

@@ -303,10 +303,11 @@ mod webauthn_state;
 
 pub use crate::external_assertion::ExternalIdentityKey;
 pub use crate::external_login::ExternalRegistration;
+pub(crate) use audit::valid_confirmation_id;
 pub use audit::{
-    AuditActor, AuditAuthnEventId, AuditAuthnEventPair, AuditClientId, AuditDetail, AuditIssuance,
-    AuditKind, AuditSectorAuthnEventId, AuditSid, AuditSource, AuditStore, AuditTarget,
-    NewAuditEntry,
+    AuditActor, AuditAuthnEventId, AuditAuthnEventPair, AuditClientId, AuditConfirmation,
+    AuditConfirmationId, AuditConfirmationMethod, AuditDetail, AuditIssuance, AuditKind,
+    AuditSectorAuthnEventId, AuditSid, AuditSource, AuditStore, AuditTarget, NewAuditEntry,
 };
 pub use audit_failure::{FailureAudited, append_failure_audit_after};
 pub use auth_code::{

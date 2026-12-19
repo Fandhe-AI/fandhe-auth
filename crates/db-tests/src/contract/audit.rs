@@ -7,9 +7,10 @@
 
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    AuditActor, AuditAuthnEventId, AuditAuthnEventPair, AuditClientId, AuditDetail, AuditIssuance,
-    AuditKind, AuditSectorAuthnEventId, AuditSid, AuditSource, AuditStore, AuditTarget,
-    CredentialId, DeviceRequestId, NewAuditEntry, PrincipalId, SigningKeyId, StoreError,
+    AuditActor, AuditAuthnEventId, AuditAuthnEventPair, AuditClientId, AuditConfirmation,
+    AuditConfirmationId, AuditConfirmationMethod, AuditDetail, AuditIssuance, AuditKind,
+    AuditSectorAuthnEventId, AuditSid, AuditSource, AuditStore, AuditTarget, CredentialId,
+    DeviceRequestId, NewAuditEntry, PrincipalId, SigningKeyId, StoreError,
 };
 use fandhe_auth_core::db_contract::{Rejection, append_failure_audit_after};
 use std::future::Future;
@@ -29,6 +30,7 @@ pub struct ReadBackAuditEntry {
     detail: Option<String>,
     source: Option<AuditSource>,
     issuance: Option<AuditIssuance>,
+    confirmation: Option<AuditConfirmation>,
     at_ms: i64,
 }
 
@@ -42,6 +44,7 @@ impl ReadBackAuditEntry {
             detail: None,
             source: None,
             issuance: None,
+            confirmation: None,
             at_ms,
         }
     }
@@ -81,6 +84,13 @@ impl ReadBackAuditEntry {
         self
     }
 
+    /// 確認の 3 項目を付ける。
+    #[must_use]
+    pub fn with_confirmation(mut self, confirmation: AuditConfirmation) -> Self {
+        self.confirmation = Some(confirmation);
+        self
+    }
+
     /// 種別のコード。
     pub fn kind(&self) -> &str {
         &self.kind
@@ -111,6 +121,11 @@ impl ReadBackAuditEntry {
         self.issuance.as_ref()
     }
 
+    /// 確認の 3 項目。
+    pub fn confirmation(&self) -> Option<&AuditConfirmation> {
+        self.confirmation.as_ref()
+    }
+
     /// 時刻（UTC Unix ミリ秒）。
     pub fn at_ms(&self) -> i64 {
         self.at_ms
@@ -126,6 +141,7 @@ impl From<&NewAuditEntry> for ReadBackAuditEntry {
             detail: e.detail().map(|d| d.as_str().to_owned()),
             source: e.source().cloned(),
             issuance: e.issuance().cloned(),
+            confirmation: e.confirmation().cloned(),
             at_ms: e.at_ms(),
         }
     }
@@ -224,6 +240,25 @@ fn issuance(n: u8) -> AuditIssuance {
     )
 }
 
+/// 確認の 3 項目（方法 3 種・ID 64 文字ちょうど・`confirmed` の真偽の両方。試験の値）。
+fn confirmation(i: usize) -> AuditConfirmation {
+    let method = [
+        AuditConfirmationMethod::InPerson,
+        AuditConfirmationMethod::Phone,
+        AuditConfirmationMethod::VideoCall,
+    ][i % 3];
+    let id = if i == 4 {
+        "c".repeat(64)
+    } else {
+        format!("conf-{i}_X")
+    };
+    AuditConfirmation::new(
+        i.is_multiple_of(2),
+        method,
+        AuditConfirmationId::new(&id).expect("id"),
+    )
+}
+
 /// 全ての欄を持つ追記（対象の 4 種を 1 件ずつ、IPv6 の接続元を 1 件。試験の値）。
 pub fn fields_entries() -> Vec<NewAuditEntry> {
     let targets = [
@@ -242,6 +277,7 @@ pub fn fields_entries() -> Vec<NewAuditEntry> {
                 .with_detail(DETAIL)
                 .with_source(src("192.0.2.7", Some("198.51.100.9")))
                 .with_issuance(issuance(i as u8))
+                .with_confirmation(confirmation(i))
         })
         .collect();
     out.push(
@@ -250,7 +286,8 @@ pub fn fields_entries() -> Vec<NewAuditEntry> {
             .with_target(AuditTarget::Principal(principal()))
             .with_detail(DETAIL)
             .with_source(src("2001:db8::1", Some("2001:db8::2")))
-            .with_issuance(issuance(9)),
+            .with_issuance(issuance(9))
+            .with_confirmation(confirmation(4)),
     );
     out
 }
@@ -272,6 +309,10 @@ pub fn missing_entries() -> Vec<NewAuditEntry> {
         NewAuditEntry::new(k, 6)
             .with_actor(AuditActor::Principal(principal()))
             .with_issuance(issuance(2)),
+        NewAuditEntry::new(k, 7).with_confirmation(confirmation(1)),
+        NewAuditEntry::new(k, 8)
+            .with_actor(AuditActor::Principal(principal()))
+            .with_confirmation(confirmation(2)),
     ]
 }
 
@@ -357,6 +398,9 @@ fn diff(a: &ReadBackAuditEntry, b: &ReadBackAuditEntry) -> Vec<&'static str> {
     }
     if a.issuance != b.issuance {
         v.push("issuance");
+    }
+    if a.confirmation != b.confirmation {
+        v.push("confirmation");
     }
     if a.at_ms != b.at_ms {
         v.push("at_ms");
@@ -512,6 +556,9 @@ fn rekind(e: &NewAuditEntry, kind: AuditKind) -> NewAuditEntry {
     }
     if let Some(i) = e.issuance() {
         n = n.with_issuance(i.clone());
+    }
+    if let Some(c) = e.confirmation() {
+        n = n.with_confirmation(c.clone());
     }
     n
 }

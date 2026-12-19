@@ -368,3 +368,9 @@ pin `287e549` の原文で照合した。#851 が区別の根拠に引く `AAUD-
 
 `notice:delivery_rejected`・`notice:delivery_timeout` の 2 種類（区分 A。本人は対象に置く。通知の種類は detail。仮称）を足した。
 列挙は 10 → 12、区分 A は 5 → 7。`AAUD-1` の操作の表には無いので `replay`・`tally` へは足していない。詳細は `task-491-notice-delivery.md` の 2/6 の節。
+
+## TASK-456 3/8 で足した種類（#551）
+
+`reinvite_issued` の 1 種類（区分 A。actor と対象の本人は必須。確認の明示・方法・ID の 3 項目を持つ。仮称）を足した。
+列挙は 12 → 13、区分 A は 7 → 8。`AAUD-1` の操作の表には無いので `replay`・`tally` へは足していない（`notice:*` と同じ扱い）。
+確認が偽なら記録を作らない。発行と同じ原子的な単位で書く結線は `TASK-263`。

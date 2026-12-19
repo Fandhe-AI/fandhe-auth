@@ -2,8 +2,9 @@
 //! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。
 
 use fandhe_auth_core::db_contract::{
-    AuditAuthnEventId, AuditAuthnEventPair, AuditIssuance, AuditKind, AuditSectorAuthnEventId,
-    AuditSource, AuditStore, NewAuditEntry, StoreError,
+    AuditAuthnEventId, AuditAuthnEventPair, AuditConfirmation, AuditConfirmationId,
+    AuditConfirmationMethod, AuditIssuance, AuditKind, AuditSectorAuthnEventId, AuditSource,
+    AuditStore, NewAuditEntry, StoreError,
 };
 use fandhe_auth_db_tests::contract::audit::{
     AuditReadBack, ReadBackAuditEntry, append_cases, sector_kinds_cases,
@@ -36,6 +37,14 @@ enum Mode {
     DropsIssuance,
     /// 内部の値と sector ごとの値を入れ替えて保存する。
     SwapsAuthEvent,
+    /// 確認の 3 項目を落とす。
+    DropsConfirmation,
+    /// 確認の明示を反転する。
+    FlipsConfirmed,
+    /// 確認の方法を取り違える。
+    SwapsMethod,
+    /// 確認の ID を切り詰める。
+    TruncatesConfirmId,
     /// 欠けた詳細を固定のコードで埋める。
     FillsDetail,
     /// actor の無い追記を拒む。
@@ -64,6 +73,25 @@ fn swapped(i: &AuditIssuance) -> AuditIssuance {
     )
 }
 
+fn mutated_confirmation(mode: Mode, c: &AuditConfirmation) -> AuditConfirmation {
+    let method = if matches!(mode, Mode::SwapsMethod) {
+        match c.method() {
+            AuditConfirmationMethod::InPerson => AuditConfirmationMethod::Phone,
+            _ => AuditConfirmationMethod::InPerson,
+        }
+    } else {
+        c.method()
+    };
+    let id = if matches!(mode, Mode::TruncatesConfirmId) {
+        let t = &c.id().as_str()[..c.id().as_str().len() - 1];
+        AuditConfirmationId::new(t).expect("id")
+    } else {
+        c.id().clone()
+    };
+    let confirmed = c.confirmed() != matches!(mode, Mode::FlipsConfirmed);
+    AuditConfirmation::new(confirmed, method, id)
+}
+
 /// 変異の形に応じて欄を落とす・埋めて保存する。
 fn stored(mode: Mode, e: &NewAuditEntry) -> ReadBackAuditEntry {
     let mut r = ReadBackAuditEntry::new(e.kind().as_str(), e.at_ms());
@@ -84,6 +112,11 @@ fn stored(mode: Mode, e: &NewAuditEntry) -> ReadBackAuditEntry {
             i.clone()
         };
         r = r.with_issuance(kept);
+    }
+    if let Some(c) = e.confirmation()
+        && !matches!(mode, Mode::DropsConfirmation)
+    {
+        r = r.with_confirmation(mutated_confirmation(mode, c));
     }
     match (e.detail(), mode) {
         (Some(d), _) => r = r.with_detail(d.as_str()),
@@ -181,6 +214,10 @@ fn mutants_fail_the_case_they_hit() {
     assert_eq!(failed(&run(Mode::DropsTarget)), [true, true]);
     assert_eq!(failed(&run(Mode::DropsIssuance)), [true, true]);
     assert_eq!(failed(&run(Mode::SwapsAuthEvent)), [true, true]);
+    assert_eq!(failed(&run(Mode::DropsConfirmation)), [true, true]);
+    assert_eq!(failed(&run(Mode::FlipsConfirmed)), [true, true]);
+    assert_eq!(failed(&run(Mode::SwapsMethod)), [true, true]);
+    assert_eq!(failed(&run(Mode::TruncatesConfirmId)), [true, true]);
     assert_eq!(failed(&run(Mode::FillsDetail)), [false, true]);
     assert_eq!(failed(&run(Mode::RejectsWithoutActor)), [false, true]);
     assert_eq!(failed(&run(Mode::Retryable)), [true, true]);
