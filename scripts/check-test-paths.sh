@@ -282,6 +282,8 @@ def find_cfgs(src):
                 pred, e = parse_pred(toks, j + 2)
                 out.append((ln, pred))
                 if v == "cfg":
+                    if is_p(toks, e, ","):
+                        e += 1
                     if not is_p(toks, e, ")"):
                         raise Insp("predicate-syntax")
                     j = e + 1
@@ -306,6 +308,8 @@ def find_cfgs(src):
         elif k == "id" and v == "cfg" and is_p(toks, i + 1, "!") and i + 2 < len(toks) and toks[i + 2][0] == "p" and toks[i + 2][1] in "([{":
             close = {"(": ")", "[": "]", "{": "}"}[toks[i + 2][1]]
             pred, e = parse_pred(toks, i + 3)
+            if is_p(toks, e, ","):
+                e += 1
             if not is_p(toks, e, close):
                 raise Insp("predicate-syntax")
             out.append((ln, pred))
@@ -464,6 +468,8 @@ def selftest():
     chk("any test F5", ("F5", "any-test") in src_hits('#[cfg(any(test, feature = "serde"))]\nfn a() {}'))
     chk("all doctest ok", src_hits('#[cfg(all(doctest, feature = "serde"))]\nfn a() {}') == [])
     chk("cfg! bracket F2", ("F2", "mock") in src_hits('fn a() { if cfg![feature = "mock"] {} }'))
+    chk("cfg trailing comma", ("F2", "mock") in src_hits('#[cfg(feature = "mock",)]\nfn a() {}'))
+    chk("cfg! trailing comma", ("F2", "mock") in src_hits('fn a() { if cfg!(feature = "mock",) {} }'))
     chk("cfg! brace F2", ("F2", "mock") in src_hits('fn a() { if cfg!{feature = "mock"} {} }'))
     chk("escape decoded", src_hits('#[cfg(feature = "\\x73erde")]\nfn a() {}') == [] and src_hits('#[cfg(feature = "mo\\u{63}k")]\nfn a() {}') == [("F2", "mock"), ("F3", "mock")])
     chk("unicode ident ok", src_hits('fn 名前() {}\nlet π = 1;\n#[cfg(feature = "mock")]\nfn b() {}') == [("F2", "mock"), ("F3", "mock")])
