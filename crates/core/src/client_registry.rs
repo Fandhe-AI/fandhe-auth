@@ -158,7 +158,7 @@ pub(crate) struct ClientRegistration {
     token_endpoint_auth_method: Option<TokenEndpointAuthMethod>,
     verification_keys: Vec<VerificationKey>,
     client_secret_hash: Option<SecretString>,
-    sector_identifier: SectorId,
+    sector_identifier: Option<SectorId>,
     first_party_rp: bool,
     introspect_audiences: BTreeSet<String>,
 }
@@ -216,9 +216,13 @@ impl ClientRegistration {
     pub(crate) fn client_secret_hash(&self) -> Option<&SecretString> {
         self.client_secret_hash.as_ref()
     }
-    /// sector の識別子。
-    pub(crate) fn sector_identifier(&self) -> &SectorId {
-        &self.sector_identifier
+    /// sector の識別子（省略は `None`）。
+    ///
+    /// 省略を値として表すだけで、必須か任意かは #420 と人が決める。種別・資格情報の欄を `Option` で持つのと同じ理由で、
+    /// #420 の検査が省略を見分けられるようにする。省略時に `client_id` を sector とみなす解決は
+    /// この module ではなく `access_claims::sub` が持つ（TASK-330 2/8。`CLM-7`）。
+    pub(crate) fn sector_identifier(&self) -> Option<&SectorId> {
+        self.sector_identifier.as_ref()
     }
     /// 「自社 RP 向け」の印（`OCL-40`。検査は #2137）。
     ///
@@ -297,7 +301,7 @@ mod tests {
             token_endpoint_auth_method: None,
             verification_keys: vec![],
             client_secret_hash: None,
-            sector_identifier: SectorId(format!("{id}.example")),
+            sector_identifier: Some(SectorId(format!("{id}.example"))),
             first_party_rp: false,
             introspect_audiences: BTreeSet::new(),
         }
@@ -376,9 +380,35 @@ mod tests {
         assert!(c.id_token_alg().is_none());
         assert!(c.introspect_audiences().is_empty());
         assert!(!c.first_party_rp() && !c.dpop_required());
-        assert_eq!(c.sector_identifier().as_str(), "d.example");
+        assert_eq!(
+            c.sector_identifier().map(SectorId::as_str),
+            Some("d.example")
+        );
         assert_eq!(c.redirect_uris()[0].as_str(), "https://d.example/cb");
         assert!(c.verification_keys().is_empty());
         assert_eq!(c.grantable_scopes().len(), 2);
+    }
+
+    #[test]
+    fn clm7_registration_without_sector_is_representable() {
+        let mut c = base("e", ClientType::Public);
+        c.sector_identifier = None;
+        assert!(c.sector_identifier().is_none());
+    }
+
+    #[test]
+    fn clm7_sector_resolves_to_registered_or_deemed_client_id() {
+        use crate::access_claims::sub::SubjectSector;
+        let c = base("e", ClientType::Public);
+        assert!(matches!(
+            SubjectSector::of(&c),
+            SubjectSector::Registered("e.example")
+        ));
+        let mut n = base("e", ClientType::Public);
+        n.sector_identifier = None;
+        assert!(matches!(
+            SubjectSector::of(&n),
+            SubjectSector::ClientIdDeemed("e")
+        ));
     }
 }

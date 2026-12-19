@@ -71,3 +71,26 @@
 ## 判定
 
 - 判定: （人が記入する）
+
+## 2/8 の記録（#472）
+
+- 基準: `origin/main` の `7800d295`、`docs/spec` の pin は `fbc28b71`。
+- 登録の sector の欄を `Option<SectorId>` にした。表現だけで、必須か任意かは #420 と人が決める。
+- 解決の置き場は `crates/core/src/access_claims/sub.rs` の `SubjectSector::of`（登録の値か、`client_id` によるみなし）。登録の module は値の入れ物のままにした。
+- 導出は `derive_sub`。MAC は `SubMacPort`（HMAC-SHA-256 を口で受ける。既定の実装なし）。入力は、長さ（u32 BE）を前に付けた 4 部分で、用途の語・区分の 1 バイト・本人のバイト列・sector の文字列の順。
+- 用途の語 `fandhe-auth/sub/v1` と区分のバイト（登録=`0x01`、みなし=`0x02`）は〔提案〕で、値は未決。
+- みなしの名前空間（〔提案〕）: みなしの `client_id` と別のクライアントの登録の sector が同じ文字列でも区別する。同じにすると別の単位のクライアントの間で本人を結び付けられ、`CLM-7` の期待に反する向きに倒れるため。`CLM-9`・`AUDB-72` の「`client_id` を sector の識別子とみなす」をどちらの名前空間と読むか（`OCL-39`・#2137 との関係を含む）は人が決める。
+- TASK-707 に渡す事項: 保存の組の鍵にも同じ区別が要る。文字列だけで引くと、保存の段で同じ行に畳まれる。
+- 空の sector は `InvalidInput` で拒否し、口を呼ばない（安全側の追加）。口の失敗は `Unavailable` で、代わりの鍵では導かない（`CLM-11`）。
+- `sid` の口（#7078 の `SidMacPort`）と口が 2 つになる。同じ鍵（TASK-334）なので、1 つにまとめるかは後続で人が決める。
+
+| 確かめたこと | 試験 | 結果 |
+| --- | --- | --- |
+| 空でない・ASCII・43 文字・base64url | `clm4_sub_is_present_nonempty_ascii_43_char_base64url` | 〔モック〕合格 |
+| 同じ組は同じ値 | `clm6_same_principal_same_sector_is_deterministic` | 〔モック〕合格 |
+| みなし 3 クライアントで値が異なる | `clm7_three_deemed_clients_get_distinct_subs` | 〔モック〕合格 |
+| 名前空間の区別（〔提案〕） | `deemed_client_id_and_registered_sector_with_same_string_differ` | 〔モック〕合格 |
+| 口の失敗・空の sector・`Debug` | `port_failure_is_unavailable_and_yields_no_value` ほか | 〔モック〕合格 |
+| 登録からの解決 | `client_registry::tests::clm7_*` | 〔モック〕合格 |
+
+判定: （人が記入する）

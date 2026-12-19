@@ -14,7 +14,7 @@ use super::{ClientId, ClientRegistration, SectorId};
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RegisteredClient<'a> {
     client_id: &'a ClientId,
-    sector_identifier: &'a SectorId,
+    sector_identifier: Option<&'a SectorId>,
     first_party_rp: bool,
     enabled: bool,
 }
@@ -34,7 +34,7 @@ impl<'a> RegisteredClient<'a> {
         self.client_id
     }
     /// sector の識別子。
-    pub(crate) fn sector_identifier(&self) -> &'a SectorId {
+    pub(crate) fn sector_identifier(&self) -> Option<&'a SectorId> {
         self.sector_identifier
     }
     /// 「自社 RP 向け」の印。
@@ -219,7 +219,10 @@ mod tests {
         assert_eq!(input.registrations().len(), 2);
         let r0 = &input.registrations()[0];
         assert_eq!(r0.client_id().as_str(), "a");
-        assert_eq!(r0.sector_identifier().as_str(), "a.example");
+        assert_eq!(
+            r0.sector_identifier().map(SectorId::as_str),
+            Some("a.example")
+        );
         assert!(r0.first_party_rp() && r0.enabled());
         let r1 = &input.registrations()[1];
         assert!(!r1.first_party_rp() && !r1.enabled());
@@ -389,7 +392,11 @@ mod tests {
             .collect();
         c.client_secret_hash = Some(SecretString::new(secret.as_str()));
         let regs = [RegisteredClient::new(&c, true)];
-        let sector = regs[0].sector_identifier().as_str().to_owned();
+        let sector = regs[0]
+            .sector_identifier()
+            .expect("fixture has a sector")
+            .as_str()
+            .to_owned();
         let l = [listed("h", true, 123_456_789, 987_654_321)];
         let found = find_listed_without_mark(&ConsistencyInput::new(&regs, &l));
         // 欄が増えたらここがビルドで落ちる。
@@ -504,7 +511,11 @@ mod tests {
             .collect();
         c.client_secret_hash = Some(SecretString::new(secret.as_str()));
         let regs = [RegisteredClient::new(&c, true)];
-        let sector = regs[0].sector_identifier().as_str().to_owned();
+        let sector = regs[0]
+            .sector_identifier()
+            .expect("fixture has a sector")
+            .as_str()
+            .to_owned();
         let found = find_marked_without_listing(&ConsistencyInput::new(&regs, &[]));
         // 欄が増えたらここがビルドで落ちる。
         let Inconsistency { client_id, reason } = found[0];
