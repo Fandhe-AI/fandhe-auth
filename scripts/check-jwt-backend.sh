@@ -10,7 +10,7 @@
 #   W5 本番メンバーの直接の依存に OPENSSL_LIKE か ALT_BACKENDS がある（口の実装が JWT の crate を通さず直に使う道）。
 # `(*)` で子を省かれた package は、辺の集合の推移閉包で扱う（祖先の列だけでは見落とす）。ノードは名前・版・来源で区別する。
 # JWT の crate が 0 件でも合格（署名は口で受けている。DPOL-11）。範囲は ssl-roots の走査 A と同じで、B・C は参考の警告。
-# feature の検査は DPOL-17・TASK-669 の担当でここでは作らない。毎回、先に自己試験（P1-P15・Q1-Q3）を流す。
+# feature の検査は DPOL-17・TASK-669 の担当で `scripts/check-jwt-features.sh`（`make jwt-features`）が持つ。毎回、先に自己試験（P1-P15・Q1-Q3）を流す。
 # 出力は crate 名・件数・規則名だけ。限界: 組込み先の最終バイナリ・名前の表に頼る発見的な検査で、TASK-83 の代わりにならない。
 # 終了コード: 0 合格 / 1 違反または自己試験の異常 / 2 検査不能（fail-closed）。
 set -euo pipefail
