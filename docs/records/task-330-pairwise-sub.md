@@ -187,3 +187,25 @@
 | TASK-707・TASK-708・TASK-709 への参照がある | `sub.rs` のモジュールの doc（5 行目） | 〔資料〕コメントあり |
 
 判定: （人が記入する）
+
+## 8/8 の記録（#478）
+
+- 基準（記録時点）: `origin/main` の `93bccded`、`docs/spec` の pin は `6a17f406`。2026-12-19 に新しく流した結果で、前の段の値は流用していない。
+- この節は Claude の再実行の記録で、判定ではない（ACPT-7・CG-2）。`CLM-4`・`CLM-6`・`CLM-7` を満たした・確定したとは書かない。値（鍵・`sub`・`sid`・セッション）は出さず、数だけを書く。
+
+| 段 | 試験（コマンド） | 結果（出力の値。終了コード） | 印 |
+| --- | --- | --- | --- |
+| 2/8〜5/8 | `cargo test -p fandhe-auth-core --locked access_claims::sub` | 27 passed; 0 failed（`#[test]` の数 10＋7＋5＋5 と一致。0） | 〔モック〕 |
+| 2/8 | `cargo test -p fandhe-auth-core --locked client_registry::tests::clm7_` | 2 passed; 0 failed（0） | 〔モック〕 |
+| 6/8 | `cargo test -p fandhe-auth-e2e-harness --locked --test sso_host`（ブラウザなし） | 7 passed; 0 failed（0） | 〔モック〕 |
+| 6/8 | `make e2e-chrome` の `chrome_sso_sub_sid`（3 回） | 各回 `1 passed; 0 failed`（0・0・0）。他の Chrome の E2E も各回 failed 0 | 〔仮想〕 |
+| 6/8 | `make e2e-firefox` | 実行できず（geckodriver・Firefox が PATH に無い。make は非 0 で終了） | **未検証** |
+| — | `make check` | 終了コード 0（新規に実行。指摘 0 件） | — |
+
+- 4/8・5/8 の上限 255 は試験の中だけの仮の値で、自社 RP の値ではない（`A-2026-10-15-7`）。
+- 限界: 〔仮想〕の E2E の `sub`・`sid` は本体の導出（`derive_sub`・`sid`）ではなく試験側の乱数で、`CLM-7` の合格には数えない。Firefox は未検証（`make e2e-firefox` を人が流す）。Safari・実機に数えない。
+- 未決のまま: 発行の経路への結線・上限の渡し方、段階 B（本物の導出値での SSO の E2E）、`LIB-15` の置き場。保存つきの形（`D-2026-10-23-5`・`TASK-707`〜`TASK-709`）、`TASK-331`・`TASK-332`・`TASK-334`・`TASK-335`、`TASK-106` は範囲外。
+- 人に伺う: 受け入れ条件の「仮想の印」と、2/8〜5/8 の試験の元の印（〔モック〕）が合わない点。ここでは試験ごとに元の印のままにした。
+- 利用者が行うこと（材料）: 合否の判定、#478・#470 の閉じ方、`CLM-4`・`CLM-6`・`CLM-7` の根拠欄への記録の要否、Firefox の実行。
+
+判定: （人が記入する）
