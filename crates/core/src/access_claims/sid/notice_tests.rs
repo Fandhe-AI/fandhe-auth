@@ -2,7 +2,7 @@
 //!
 //! 〔モック〕の口の上で `derive_sid` を呼ぶだけで、合格しても CLM-12・CLM-13・RVPG-7 を満たしたことにはならない（ACPT-7）。
 //! 通知の `sid`・`sub` とトークンの値の一致を数えるのは TASK-379（RVPG-7）。
-//! 保存した値を使う形は TASK-708（#492）が持つ。
+//! 保存した値を使う形は TASK-708（#4478）が持つ。
 //! 値（sid・鍵）は assert のメッセージに出さず、件数だけで比べる（SECR-23）。
 
 use super::constancy_tests::{KeyMaterial, RingSidMac};
