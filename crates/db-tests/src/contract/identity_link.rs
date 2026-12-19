@@ -5,6 +5,9 @@
 //! 本数・回数は PoC のパラメータで要件の値ではない。ケース id・名前は仮称で人の確認待ち。
 //! 0 件の表や〔モック〕の合格を `IDLK-2`・`AUDB-74` の充足の根拠にしない（AUDB-6・ACPT-7）。
 //! 不合格の理由に鍵・本人の値を入れない（SECR-23〜27）。
+//! 一覧（要約。`IDLK-18`）の表は [`summary::summary_cases`]。
+
+pub mod summary;
 
 use super::join_all;
 use crate::runner::{Case, CaseFuture};

@@ -63,6 +63,10 @@ pub enum Shape {
     SkipsEnrollmentUpdate,
     /// 記録の無い本人を未登録と読む（IDLK-21）。
     ReadsUnknownAsNotEnrolled,
+    /// 連結済みの一覧（要約）にほかの本人の行を混ぜる（IDLK-18）。
+    ListsOtherPrincipals,
+    /// 連結済みの一覧（要約）の接続 ID の欄に外部の subject を載せる（IDLK-18）。
+    ExposesSubjectInList,
 }
 
 /// 壊した実装の記述。`targets` はこの変異を捕まえるべきケースの id（AUDB-4）。
