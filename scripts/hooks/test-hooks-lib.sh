@@ -209,7 +209,8 @@ leak_needles="${leak_needles}
 ${jwt_value}
 ${jwk_value}
 ${recovery_value}
-${sk_body}"
+${sk_body}
+${sk_body:0:20}"
 
 
 last_out=""
