@@ -8,7 +8,7 @@
 ### 1. 目的と範囲
 
 - 本番の木で `jsonwebtoken` を使うとき、暗号 backend が `aws_lc_rs` だけで `rust_crypto`（`rsa` を引く）が有効な構成が 0 件であることを、`cargo tree -e features` の機械の検査で確かめる（`DPOL-17`）。
-- 作ったもの: `scripts/check-jwt-features.sh`・`make jwt-features`・自己試験（T1-T12・Q1-Q4）。`make lint`・CI へは結線しない（`TASK-669` 4/4・#332）。
+- 作ったもの: `scripts/check-jwt-features.sh`・`make jwt-features`・自己試験（T1-T13・Q1-Q4）。`make lint`・CI へは結線しない（`TASK-669` 4/4・#332）。
 - 規則は F1（`rust_crypto` が有効）・F1x（feature の節に `rust_crypto`）・F2（`aws_lc_rs` が無い）・F3（許可の表 `aws_lc_rs`・`use_pem`・`default` の外）。走査 A（本番メンバー）だけが合否で、B・C・D は参考の警告。
 
 ### 2. 基準
@@ -17,7 +17,7 @@
 
 ### 3. 実行の結果
 
-- `make jwt-features`: 終了コード 0。`selftest ok (T1-T12, Q1-Q4)`。
+- `make jwt-features`: 終了コード 0。`selftest ok (T1-T13, Q1-Q4)`。
 - 走査 A: `jsonwebtoken` の節 0 件・違反 0 件。走査 B・C: 節 0 件。走査 D（試験専用メンバーと dev の辺を含む）: 節 1 件（`crates/trial-deps` の dev 依存）・違反 0 件。
 - 検出器の反転の確かめ: F1 の比較を一時的に壊すと自己試験 T3 が外れ終了コード 1。戻すと 0。
 - `make check`・`make test-hooks`（failed: 0）・`make lint` は終了コード 0。

@@ -148,9 +148,6 @@ selftest() {
   # T13: 同じ package（名・版・来源）が別の feature 集合で再出現したら 2 回目の違反も拾う（DPOL-17）
   jexpect T13 "${R}1${u}|aws_lc_rs"$'\n'"1other v1.0.0|"$'\n'"2${u}|rust_crypto" 0 \
     "F1 jsonwebtoken v12.0.0 rust_crypto" "F2 jsonwebtoken v12.0.0 -"
-  # T13: 同じ package（名・版・来源）が別の feature 集合で再出現したら 2 回目の違反も拾う（antigravity P1）
-  jexpect T13 "${R}1${u}|aws_lc_rs"$'\n'"1other v1.0.0|"$'\n'"2${u}|rust_crypto" 0 \
-    "F1 jsonwebtoken v12.0.0 rust_crypto" "F2 jsonwebtoken v12.0.0 -"
 
   # Q: 実際の cargo tree の出力の形（偽の jsonwebtoken。feature の定義は実物に倣う）
   mkpkg "${f}/aws-lc-rs" "aws-lc-rs" ""
