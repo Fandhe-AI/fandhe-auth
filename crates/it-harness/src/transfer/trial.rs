@@ -360,7 +360,14 @@ where
     S: AppendOnlySink,
     C: LagClock,
 {
-    run_inner(mode, plan, issue, src, sink, wait, restore_after, false).map(|t| t.report)
+    let io = TrialIo {
+        issue,
+        src,
+        sink,
+        wait,
+        restore_after,
+    };
+    run_inner(mode, plan, io, false).map(|t| t.report)
 }
 
 /// [`run_transfer_trial`] と同じ流れで、時刻の点（`sink` の時計で押す）から遅れの下限・上限と応答までの時間も集計する。
@@ -380,24 +387,42 @@ where
     S: AppendOnlySink,
     C: LagClock,
 {
-    run_inner(mode, plan, issue, src, sink, wait, restore_after, true)
+    let io = TrialIo {
+        issue,
+        src,
+        sink,
+        wait,
+        restore_after,
+    };
+    run_inner(mode, plan, io, true)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// `run_inner` が借りる発行・転送元・受け側・待ち・復元の束。
+struct TrialIo<'a, S: AppendOnlySink, C: LagClock> {
+    issue: &'a mut dyn FnMut(u32) -> Result<TransferSeq, TrialError>,
+    src: &'a mut dyn TransferSource,
+    sink: &'a mut MeteredSink<S, C>,
+    wait: &'a mut dyn WaitClock,
+    restore_after: &'a mut dyn FnMut(u32) -> Result<Box<dyn TransferSource>, TrialError>,
+}
+
 fn run_inner<S, C>(
     mode: &TransferMode,
     plan: &TrialPlan,
-    issue: &mut dyn FnMut(u32) -> Result<TransferSeq, TrialError>,
-    src: &mut dyn TransferSource,
-    sink: &mut MeteredSink<S, C>,
-    wait: &mut dyn WaitClock,
-    restore_after: &mut dyn FnMut(u32) -> Result<Box<dyn TransferSource>, TrialError>,
+    io: TrialIo<'_, S, C>,
     timed: bool,
 ) -> Result<TimedTransferTrial, TrialError>
 where
     S: AppendOnlySink,
     C: LagClock,
 {
+    let TrialIo {
+        issue,
+        src,
+        sink,
+        wait,
+        restore_after,
+    } = io;
     let max_batches = usize::try_from(plan.issuances.get())
         .ok()
         .and_then(|n| n.checked_add(1))
@@ -440,7 +465,11 @@ where
         }
     }
     let at_cut = sink.report().map_err(TrialError::Lag)?;
-    let arrivals_cut: BTreeMap<TransferSeq, Duration> = sink.arrivals();
+    let arrivals_cut: BTreeMap<TransferSeq, Duration> = if timed {
+        sink.arrivals()
+    } else {
+        BTreeMap::new()
+    };
     let cut = RestoreCut::capture(sink).map_err(TrialError::Loss)?;
     let mut restored = restore_after(plan.restore_point)?;
     let restore_loss = measure_restore_loss(
@@ -453,7 +482,11 @@ where
     .map_err(TrialError::Loss)?;
     pass(src, sink, plan.batch_limit, max_batches)?;
     let after_catch_up = sink.report().map_err(TrialError::Lag)?;
-    let timing = TimingReport::build(&stamps, &arrivals_cut, &sink.arrivals(), failures);
+    let timing = if timed {
+        TimingReport::build(&stamps, &arrivals_cut, &sink.arrivals(), failures)
+    } else {
+        TimingReport::build(&[], &arrivals_cut, &arrivals_cut, failures)
+    };
     Ok(TimedTransferTrial {
         report: TransferTrialReport {
             plan: *plan,

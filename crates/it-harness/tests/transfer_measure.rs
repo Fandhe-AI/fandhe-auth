@@ -266,7 +266,7 @@ fn aaud11_rejects_invalid_runs_and_never_overwrites() {
         mm.push(("extra", bad.to_owned()));
         assert_eq!(
             TransferMeasurement::new(vec![run(&awaiting(), None)], vec![None], mm).unwrap_err(),
-            MeasureError::InvalidRuns
+            MeasureError::InvalidMachine
         );
     }
     for bad in [

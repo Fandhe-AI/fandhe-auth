@@ -39,6 +39,8 @@ const CONDITION_KEYS: [&str; 10] = [
 pub enum MeasureError {
     /// 回が 0 件、または回ごとに条件・方式が違う。
     InvalidRuns,
+    /// 機材の値の形が不正（空・制御文字・非 ASCII・空白など）。
+    InvalidMachine,
     /// 実行の記録のファイル名が `it-run-<数字>-<数字>-<数字>.txt` の形でない。
     InvalidRunRecord,
     /// 記録を作れなかった。
@@ -51,6 +53,7 @@ impl fmt::Display for MeasureError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::InvalidRuns => "transfer measure: invalid runs",
+            Self::InvalidMachine => "transfer measure: invalid machine value",
             Self::InvalidRunRecord => "transfer measure: invalid run record name",
             Self::Render => "transfer measure: render failed",
             Self::WriteFailed => "transfer measure: record write failed",
@@ -119,7 +122,7 @@ impl TransferMeasurement {
             return Err(MeasureError::InvalidRunRecord);
         }
         if machine.iter().any(|(_, v)| !valid_machine_value(v)) {
-            return Err(MeasureError::InvalidRuns);
+            return Err(MeasureError::InvalidMachine);
         }
         let first = condition_of(&runs[0])?;
         for r in &runs[1..] {
