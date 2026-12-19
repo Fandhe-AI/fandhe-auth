@@ -114,11 +114,15 @@ scan_file() {
       chk("(^|[^a-z0-9_])(create|alter|drop)[[:space:]]+((temp|temporary|unlogged)[[:space:]]+)?table([^a-z0-9_]|$)", "ddl-table")
       chk("(^|[^a-z0-9_])truncate[[:space:]]+table([^a-z0-9_]|$)", "truncate-table")
       chko("(^|[^A-Za-z0-9_])UPSERT([^A-Za-z0-9_]|$)", "upsert")
-      chko("(^|[^A-Za-z0-9_])TRUNCATE[[:space:]]+[A-Za-z_\"]", "truncate")
+      chk("(^|[^a-z0-9_])truncate[[:space:]]+[a-z_\"]", "truncate")
       if (l ~ /(^|[^a-z0-9_])include(_str|_bytes)?!/ && l ~ /\.sql/) print "W3b|" NR "|include-sql"
     }
   ' "${f}" 2>/dev/null || return 2
-  grep -nwFf "${NAMES_FILE}" -- "${f}" 2>/dev/null | sed -E 's/^([0-9]+):.*$/W2|\1|contract-name/' || true
+  local hits rc
+  hits="$(grep -nwFf "${NAMES_FILE}" -- "${f}" 2>/dev/null)"
+  rc=$?
+  case "${rc}" in 0) ;; 1) return 0 ;; *) return 2 ;; esac
+  printf '%s\n' "${hits}" | sed -E 's/^([0-9]+):.*$/W2|\1|contract-name/' || return 2
 }
 
 # scan_crate <crate 名> <ディレクトリ名>: 件数を出す（violation 行は標準エラー）。検査不能は 2 で止まる。
@@ -128,7 +132,7 @@ scan_crate() {
   check_file_list "${ROOT_DIR}" "${list}" || die2 "unusable file list (${pkg})"
   : >"${out}"
   while IFS= read -r -d '' p; do
-    case "${p}" in *.sql) printf 'W3a|0|sql-file|%s\n' "${p}" >>"${out}" ;; esac
+    case "${p}" in *.[sS][qQ][lL]) printf 'W3a|0|sql-file|%s\n' "${p}" >>"${out}" ;; esac
     scan_file "${p}" "${ROOT_DIR}" >"${TMP_DIR}/f.out" || die2 "scan failed (${pkg})"
     while IFS= read -r line; do
       [ -n "${line}" ] || continue
@@ -179,6 +183,7 @@ selftest() {
     'const Q: &str = "MERGE INTO t USING s";' 'const Q: &str = "REPLACE INTO t VALUES (1)";' \
     'const Q: &str = "COPY t FROM STDIN";' 'const Q: &str = "CREATE TABLE IF NOT EXISTS t (a int)";' \
     'const Q: &str = "DROP TABLE t";' 'const Q: &str = "TRUNCATE TABLE t";' 'const Q: &str = "TRUNCATE t";' \
+    'const Q: &str = "truncate t";' 'const Q: &str = "truncate table t";' 'const Q: &str = "Truncate t";' \
     '// UPSERT the row' 'const Q: &str = "insert into t values (1)";' 'const Q: &str = "delete from t";' \
     'const Q: &str = "update t set a = 1";' 'const Q: &str = "ALTER TABLE t ADD COLUMN b int";'; do
     i=$((i + 1))
@@ -223,9 +228,12 @@ selftest() {
       exit 1
     fi
     local nreal=0 p
-    for p in "${ROOT_DIR}"/crates/adapter-pg/src/*.rs; do
-      [ -n "$(scan_file "${p#"${ROOT_DIR}/"}" "${ROOT_DIR}")" ] && nreal=$((nreal + 1))
-    done
+    local sr
+    while IFS= read -r -d '' p; do
+      [ -f "${p}" ] || continue
+      sr="$(scan_file "${p#"${ROOT_DIR}/"}" "${ROOT_DIR}")" || { log "FAIL selftest real: scan error"; exit 1; }
+      [ -z "${sr}" ] || nreal=$((nreal + 1))
+    done < <(find "${ROOT_DIR}/crates/adapter-pg/src" -type f -name '*.rs' -print0)
     [ "${nreal}" -gt 0 ] || { log "FAIL selftest real: scan finds nothing in reference implementation"; exit 1; }
   else
     log "selftest real: skip (adapter-pg absent)"
