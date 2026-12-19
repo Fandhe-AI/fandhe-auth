@@ -2,6 +2,7 @@
 //!
 //! 組込み先の認可の印 [`HostAuthorized`] を先に要求し、そのうえで人の承認の条件を本体が判定する。
 //! 認可の `Allow` は人の承認を代えない。入力は `bool` と方法の列挙だけで、自由文を判定に使わない。
+//! 印を受ける口 [`judge_human_approval`] と、`bool` と列挙だけを受ける `judge_conditions` に分ける（HAPR-9）。
 //! 時刻・乱数・I/O を読まない（`DPOL-1`・`LIB-3`）。窓の判定と値は持たない（TODO(TASK-238)）。
 //!
 //! 作らないもの: 承認の証拠の型（結果は誰でも読める列挙で、承認・権限の根拠にしない）。5 操作の契約（TODO(TASK-789)）、
@@ -10,8 +11,10 @@
 
 use super::{AdminAction, HostAuthorized};
 
-/// 確認の方法（`HAPR-10`）。「その他」も自由文も無い。
-// TODO(TASK-456): 正式な型に揃える。
+/// 確認の方法（`HAPR-10`）。対面・電話・ビデオ通話の 3 つに閉じ、「その他」も自由文も無い。
+///
+/// `#[non_exhaustive]` を付けず、列挙子の追加を網羅 `match` のコンパイルで気づかせる。
+/// `Default` と文字列からの変換は置かない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HumanConfirmationMethod {
     InPerson,
@@ -58,6 +61,13 @@ pub(crate) fn judge_human_approval(
     mark: &HostAuthorized<'_>,
     input: HumanApprovalInput,
 ) -> HumanApprovalOutcome {
+    judge_conditions(mark.action(), input)
+}
+
+/// 条件の判定。引数は操作・`bool`・方法の列挙だけで、文字列を受けない（HAPR-9）。
+///
+/// 印を経ない呼び出しを作らないため module 内に閉じる（HOST-16）。
+const fn judge_conditions(action: AdminAction, input: HumanApprovalInput) -> HumanApprovalOutcome {
     // `..` を使わない。欄が増えたらここがコンパイルで落ちる（HAPR-9）。
     let HumanApprovalInput {
         human_session,
@@ -66,7 +76,7 @@ pub(crate) fn judge_human_approval(
         method,
     } = input;
     // 識別子は読まず、操作だけを見る（HAPR-9）。wildcard を使わず、操作の追加時に見直しを強いる。
-    let method_required = match mark.action() {
+    let method_required = match action {
         AdminAction::Reinvite => true,
         AdminAction::Invite
         | AdminAction::Suspend
@@ -294,6 +304,45 @@ mod tests {
         }
     }
 
+    // HAPR-9: 判定の引数の型を固定し、const 文脈で評価できる（時刻・乱数・I/O を読まない。DPOL-1）。
+    const _: fn(AdminAction, HumanApprovalInput) -> HumanApprovalOutcome = judge_conditions;
+    const CONST_EVAL: HumanApprovalOutcome = judge_conditions(
+        AdminAction::Invite,
+        HumanApprovalInput {
+            human_session: true,
+            recently_authenticated: true,
+            human_confirmed: true,
+            method: None,
+        },
+    );
+
+    assert_not_impl!(HumanConfirmationMethod: Default);
+    assert_not_impl!(HumanConfirmationMethod: From<String>);
+    assert_not_impl!(HumanConfirmationMethod: From<&'static str>);
+    assert_not_impl!(HumanConfirmationMethod: core::str::FromStr);
+
+    #[test]
+    fn hapr_9_input_has_only_bools_and_method_enum() {
+        let HumanApprovalInput {
+            human_session,
+            recently_authenticated,
+            human_confirmed,
+            method,
+        } = input(true, false, true, None);
+        let _: [bool; 3] = [human_session, recently_authenticated, human_confirmed];
+        let _: Option<HumanConfirmationMethod> = method;
+        assert!(met(CONST_EVAL));
+    }
+
+    #[test]
+    fn host_16_mark_entry_matches_pure_judgement() {
+        for action in ACTIONS {
+            for i in all_inputs() {
+                assert_eq!(judge(action, i), judge_conditions(action, i));
+            }
+        }
+    }
+
     #[test]
     fn all_conditions_met_passes_for_every_action() {
         let m = Some(HumanConfirmationMethod::Phone);
@@ -307,6 +356,8 @@ mod tests {
         fn assert_copy<T: Copy + 'static>() {}
         assert_copy::<HumanApprovalInput>();
         assert_copy::<HumanApprovalOutcome>();
+        assert_copy::<AdminAction>();
+        assert_copy::<HumanConfirmationMethod>();
         // 列挙子が増えたらここがコンパイルで落ちる。
         for m in METHODS.into_iter().flatten() {
             match m {
