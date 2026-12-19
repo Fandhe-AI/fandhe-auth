@@ -4,8 +4,10 @@
 //! 口・関数・結果の型は crate 内だけで、検証を外す実装を外から差し込めない。本番の口の実装は置かない
 //! （暗号 crate の採否と置き場は未決。`DPOL-10`・`DPOL-11`・`LIB-15`。受け先は `TASK-739`）。
 //!
-//! 方式はトークンの `alg` から選ばない。口の実装が 1 つの方式に固定し、`alg` の照合と許す方式の集合は
-//! #5467・`TASK-743` が受け持つ。この段は `PLG-8` の (3)(4) を満たさない。署名が空のトークンは口を呼ばず拒否する。
+//! 方式はトークンの `alg` から選ばない。口の実装が 1 つの方式に固定し、接続の設定の固定値（`SignatureInput::alg`）・
+//! 口・ヘッダの三者が完全一致するものだけ受ける。JWK の `alg` は、あれば一致を求める拒否にだけ使う。
+//! 本体の `alg` の照合と候補の集合（G10）は `TASK-743`。この段で `PLG-8` を満たしたとは言わない。
+//! 署名が空のトークンは口を呼ばず拒否する。
 //! ヘッダの `jku`・`jwk`・`x5u`・`x5c` は読まない。鍵は接続の JWKS から `kid` の完全一致 1 件だけで選ぶ。
 //! 署名が合っただけで、トークンの受理ではない（`iss`・`aud`・`exp` などは後段。`ACPT-7`）。
 
@@ -56,6 +58,9 @@ impl fmt::Debug for SelectedJwk<'_> {
 /// 3. 鍵・署名の形の異常はすべて拒否し、常に成功を返さない。
 /// 4. 署名と暗号は検証済みの既存の crate だけで行い、自作しない（`DPOL-47`・`LIB-21`）。
 pub(crate) trait JwsVerifyPort {
+    /// 実装が固定している方式の名前（例: `ES256`）。接続の固定値と一致しなければ口は呼ばれない。
+    fn alg(&self) -> &'static str;
+
     /// `signing_input` は受け取ったままの `header.payload` のバイト列。
     fn verify(
         &self,
@@ -73,7 +78,7 @@ pub(crate) struct VerifiedSignature {
 }
 
 impl VerifiedSignature {
-    /// トークンのヘッダが名乗った `alg`。署名の検証に使った方式ではなく、許す方式の集合との突合は後段（#5467・`TASK-743`）。
+    /// 接続の固定値との一致を確かめた、ヘッダの `alg`。本体の照合に渡す観測値（`TASK-743`）。
     pub(crate) fn alg(&self) -> &str {
         &self.alg
     }
@@ -132,7 +137,7 @@ struct Header {
 /// - `typ` があれば文字列で `JWT`（大文字小文字を区別しない）に限る。
 /// - `alg` は文字列で必須。`kid` が無い・文字列でないときも拒否する〔提案。鍵が 1 つでも必須にする安全側の締め〕。
 ///
-/// `alg` は方式を選ぶのに使わない。方式集合との突合は #5467・`TASK-743` が [`VerifiedSignature::alg`] で行う。
+/// `alg` は方式を選ぶのに使わず、呼び出し側が接続の固定値と完全一致で照合する（SIGN-6）。
 fn parse_header(header: &[u8]) -> Option<Header> {
     let text = core::str::from_utf8(header).ok()?;
     let members = json::top_level_members(text)?;
@@ -152,7 +157,8 @@ fn parse_header(header: &[u8]) -> Option<Header> {
 /// JWKS の 1 件の鍵。文字列のメンバーだけを持つ。
 struct Jwk {
     members: Vec<(String, String)>,
-    use_ok: bool,
+    /// `use` が無いか `sig`、かつ `alg` が無いか文字列。
+    usable: bool,
 }
 
 impl Jwk {
@@ -177,11 +183,13 @@ fn parse_jwks(text: &str) -> Result<Vec<Jwk>, PluginError> {
     for el in elements {
         let members = json::top_level_members(el).ok_or(bad)?;
         let mut strings = Vec::new();
-        let mut use_ok = true;
+        let mut usable = true;
         for m in &members {
             let value = json::decode_string(m.raw);
-            if m.key == "use" {
-                use_ok = value.as_deref() == Some("sig");
+            if (m.key == "use" && value.as_deref() != Some("sig"))
+                || (m.key == "alg" && value.is_none())
+            {
+                usable = false;
             }
             if let Some(v) = value {
                 strings.push((m.key.clone(), v));
@@ -189,7 +197,7 @@ fn parse_jwks(text: &str) -> Result<Vec<Jwk>, PluginError> {
         }
         let jwk = Jwk {
             members: strings,
-            use_ok,
+            usable,
         };
         if let Some(kid) = jwk.kid()
             && out.iter().any(|o| o.kid() == Some(kid))
@@ -203,7 +211,8 @@ fn parse_jwks(text: &str) -> Result<Vec<Jwk>, PluginError> {
 
 /// `input` の ID トークンの署名を、`jwks`（同じ接続から取得した鍵の集まり）の鍵で `port` に検証させる。
 ///
-/// 順序: 接続の照合 → 分割 → ヘッダ → JWKS → 鍵の選択 → 口。接続 ID が違えば口を呼ばない（`PLG-8` の (6)）。
+/// 順序: 接続の照合 → 固定の `alg` と口の一致 → 分割 → ヘッダ → ヘッダの `alg` の一致 → JWKS → 鍵の選択 →
+/// JWK の `alg` の一致 → 口。接続 ID・`alg` が違えば口を呼ばない（`PLG-8` の (3)(4)(6)・`SIGN-6`）。
 /// トークン・`kid`・署名の拒否は [`PluginError::Signature`]、JWKS の形の誤りは [`PluginError::InvalidResponse`]
 /// （対応付けは〔提案〕。`PLG-31`・`PLG-38`）。誤りは入力の中身を運ばない。
 pub(crate) fn verify_id_token_signature<P: JwsVerifyPort + ?Sized>(
@@ -215,22 +224,34 @@ pub(crate) fn verify_id_token_signature<P: JwsVerifyPort + ?Sized>(
     if input.connection_id() != jwks.connection_id() {
         return Err(rejected);
     }
+    if input.alg().as_str() != port.alg() {
+        return Err(rejected);
+    }
     let token = input.token().expose();
     let parts = split_compact(token).ok_or(rejected)?;
     let header = decode_segment(parts.header).ok_or(rejected)?;
     let payload = decode_segment(parts.payload).ok_or(rejected)?;
     let signature = decode_segment(parts.signature).ok_or(rejected)?;
     let Header { kid, alg } = parse_header(&header).ok_or(rejected)?;
+    if alg != input.alg().as_str() {
+        return Err(rejected);
+    }
     let payload = String::from_utf8(payload).map_err(|_| rejected)?;
     let keys = parse_jwks(jwks.document().as_str())?;
     let mut matches = keys.iter().filter(|k| k.kid() == Some(kid.as_str()));
     let key = matches.next().ok_or(rejected)?;
-    if matches.next().is_some() || !key.use_ok {
+    if matches.next().is_some() || !key.usable {
         return Err(rejected);
     }
     let selected = SelectedJwk {
         members: &key.members,
     };
+    if selected
+        .member("alg")
+        .is_some_and(|a| a != input.alg().as_str())
+    {
+        return Err(rejected);
+    }
     port.verify(&selected, parts.signing_input.as_bytes(), &signature)
         .map_err(|_| rejected)?;
     Ok(VerifiedSignature {
