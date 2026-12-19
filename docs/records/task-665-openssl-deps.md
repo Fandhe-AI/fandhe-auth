@@ -154,7 +154,7 @@
 - `cargo tree` は 2 回目以降の package の子を `(*)` で省くため、全行から辺の集合を作り JWT の crate ごとに推移閉包を取る（自己試験 P9 が陽性）。
 - 範囲は `ssl-roots` の走査 A と同じ。B（全 feature）・C（全メンバー）は参考の警告。JWT の crate が 0 件でも合格とする（署名は口で受ける）。
 - `jsonwebtoken` の feature の検査は `DPOL-17`・`TASK-669`（#329）の担当で、ここでは作らない。
-- 毎回、先に合成の木（P1-P12）と偽 crate の `cargo tree`（Q1-Q3）の自己試験を流す。検査を外す引数・環境変数は無い。
+- 毎回、先に合成の木（P1-P15）と偽 crate の `cargo tree`（Q1-Q3）の自己試験を流す。検査を外す引数・環境変数は無い。
 
 ### 2. 基準
 
@@ -163,7 +163,7 @@
 
 ### 3. 実行の結果
 
-- `scripts/check-jwt-backend.sh`: 終了コード 0。`selftest ok (P1-P12, Q1-Q3)`・走査 A は JWT の crate 0 件・違反 0 件・B と C も 0 件。出力は `ok: no JWT crate in production tree`。本番の木に JWT の crate も署名の backend も今は無い。
+- `scripts/check-jwt-backend.sh`: 終了コード 0。`selftest ok (P1-P15, Q1-Q3)`・走査 A は JWT の crate 0 件・違反 0 件・B と C も 0 件。出力は `ok: no JWT crate in production tree`。本番の木に JWT の crate も署名の backend も今は無い。
 - 判定の反転の確かめ（W2 の比較を一時的に逆にした）: `FAIL selftest P1` で終了コード 1。戻した後は 0。
 - 陰性の対照（`crates/plugin-oidc` の `[dependencies]` に lock 内の `ring` を一時的に足し、終わったら戻した）: 違反 0 のまま、事実の行が `ok backends=1` になった。`Cargo.lock` は変わらなかった。
 - 本物の openssl を引く依存を足して失敗することの対照は #310 に残す。

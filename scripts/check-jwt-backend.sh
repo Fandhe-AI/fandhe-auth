@@ -8,9 +8,9 @@
 #   W3 JWT の crate の下に別の暗号 backend（ALT_BACKENDS）がある。範囲は JWT の crate の下に限る。
 #   W4 JWT の crate の下に aws-lc-rs・ring が 1 つも無い。
 #   W5 本番メンバーの直接の依存に OPENSSL_LIKE か ALT_BACKENDS がある（口の実装が JWT の crate を通さず直に使う道）。
-# `(*)` で子を省かれた package は、辺の集合の推移閉包で扱う（祖先の列だけでは見落とす）。
+# `(*)` で子を省かれた package は、辺の集合の推移閉包で扱う（祖先の列だけでは見落とす）。ノードは名前・版・来源で区別する。
 # JWT の crate が 0 件でも合格（署名は口で受けている。DPOL-11）。範囲は ssl-roots の走査 A と同じで、B・C は参考の警告。
-# feature の検査は DPOL-17・TASK-669 の担当でここでは作らない。毎回、先に自己試験（P1-P12・Q1-Q3）を流す。
+# feature の検査は DPOL-17・TASK-669 の担当でここでは作らない。毎回、先に自己試験（P1-P15・Q1-Q3）を流す。
 # 出力は crate 名・件数・規則名だけ。限界: 組込み先の最終バイナリ・名前の表に頼る発見的な検査で、TASK-83 の代わりにならない。
 # 終了コード: 0 合格 / 1 違反または自己試験の異常 / 2 検査不能（fail-closed）。
 set -euo pipefail
@@ -42,11 +42,16 @@ judge_jwt() {
       if (!match(rest, /^[^ ]+ v[^ ]+/)) { bad = 1; exit 2 }
       split(rest, F, " ")
       nm = F[1]
+      # ノードの識別子は名前・版・来源（`(*)`・`(proc-macro)` の印は除く）。同名で版・来源の違う package を混ぜない。
+      id = rest
+      gsub(/ \((\*|proc-macro)\)/, "", id)
+      sub(/^ +/, "", id)
+      gsub(/ /, "_", id)
       if (d > prev + 1) { bad = 1; exit 2 }
-      stack[d] = nm; prev = d; present[nm] = 1
+      stack[d] = id; prev = d; present[id] = 1; name[id] = nm
       if (d > 0) {
         p = stack[d - 1]
-        if (!((p SUBSEP nm) in E)) { E[p SUBSEP nm] = 1; adj[p] = adj[p] " " nm }
+        if (!((p SUBSEP id) in E)) { E[p SUBSEP id] = 1; adj[p] = adj[p] " " id }
       }
       if (d == 1 && ((nm in OL) || (nm in AB))) W5[nm] = 1
     }
@@ -54,8 +59,9 @@ judge_jwt() {
       if (bad || prev < 0) exit 2
       for (nm in W5) print "W5", nm
       for (j in present) {
-        if (!(j in JC)) continue
-        if (!(j in JA)) print "W1", j
+        jn = name[j]
+        if (!(jn in JC)) continue
+        if (!(jn in JA)) print "W1", jn
         delete seen; qn = 1; q[1] = j; seen[j] = 1; okc = 0
         for (qi = 1; qi <= qn; qi++) {
           cur = q[qi]; m = split(adj[cur], kids, " ")
@@ -63,12 +69,13 @@ judge_jwt() {
             c = kids[k]
             if (c in seen) continue
             seen[c] = 1; q[++qn] = c
-            if (c in OL) print "W2", j, c
-            if (c in AB) print "W3", j, c
-            if (c in OK) okc++
+            cn = name[c]
+            if (cn in OL) print "W2", jn, cn
+            if (cn in AB) print "W3", jn, cn
+            if (cn in OK) okc++
           }
         }
-        if (okc == 0) print "W4", j
+        if (okc == 0) print "W4", jn
       }
     }' | sort -u
 }
@@ -112,6 +119,9 @@ selftest_jwt() {
   pexpect P8 "${R}"$'\n1p256 v0.13.0' 0 "W5 p256"
   pexpect P9 "${R}"$'\n1other v1.0.0\n2shared v1.0.0\n3openssl v0.10.0\n1jsonwebtoken v9.0.0\n2shared v1.0.0 (*)\n2ring v0.17.0' 0 "W2 jsonwebtoken openssl"
   pexpect P10 "${R}"$'\n1webauthn-rs-core v0.5.0\n2openssl v0.10.0\n2p256 v0.13.0\n1serde v1.0.0' 0 ""
+  pexpect P13 "${R}"$'\n1jsonwebtoken v9.0.0\n2ring v0.17.0\n1jsonwebtoken v8.0.0\n2serde v1.0.0' 0 "W4 jsonwebtoken"
+  pexpect P14 "${R}"$'\n1other v1.0.0\n2shared v1.0.0\n3openssl v0.10.0\n1jsonwebtoken v9.0.0\n2shared v2.0.0\n2ring v0.17.0' 0 ""
+  pexpect P15 "${R}"$'\n1jsonwebtoken v9.0.0 (/a)\n2ring v0.17.0\n1jsonwebtoken v9.0.0 (/b)\n2serde v1.0.0' 0 "W4 jsonwebtoken"
   pexpect P11a $'0m v0.1.0 (/x)\n2jsonwebtoken v9.0.0' 2 ""
   pexpect P11b $'0m v0.1.0 (/x)\njsonwebtoken v9.0.0' 2 ""
   pexpect P11c "" 2 ""
@@ -131,7 +141,7 @@ selftest_jwt() {
   pexpect Q2 "${t}" 0 ""
   t="$(depth_tree "${f}/q3" offline)" || exit 2
   pexpect Q3 "${t}" 0 "W5 rsa"
-  log "selftest ok (P1-P12, Q1-Q3)"
+  log "selftest ok (P1-P15, Q1-Q3)"
 }
 
 cleanup() { rm -rf "${WORK}" 2>/dev/null || true; }
