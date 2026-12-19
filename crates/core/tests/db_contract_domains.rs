@@ -1,4 +1,4 @@
-//! TASK-584 2/8: 14 の領域の trait（と TASK-800 2/6 の `ExternalStore`、TASK-609 3/8 の `PendingAuthzStore`、TASK-751 4/8 の `IdentityLinkStore`）が crate の外から使える（AUDB-1）。
+//! TASK-584 2/8: 14 の領域の trait（と TASK-800 2/6 の `ExternalStore`、TASK-609 3/8 の `PendingAuthzStore`、TASK-751 4/8 の `IdentityLinkStore`、TASK-758 1/6 の `EnrollmentStore`）が crate の外から使える（AUDB-1）。
 
 use fandhe_auth_core::db_contract::*;
 use fandhe_auth_core::signing_alg::SigningAlg;
@@ -441,6 +441,16 @@ impl RecoveryFlowStore for Unit {
     }
 }
 
+impl EnrollmentStore for Unit {
+    fn credential_enrollment(
+        &self,
+        _: &PrincipalId,
+    ) -> impl std::future::Future<Output = Result<Option<CredentialEnrollment>, StoreError>> + Send
+    {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
 impl IdentityLinkStore for Unit {
     fn link_external_identity(
         &self,
@@ -512,6 +522,7 @@ fn assert_all<
         + ExternalStore
         + PendingAuthzStore
         + IdentityLinkStore
+        + EnrollmentStore
         + RecoveryFlowStore,
 >() {
 }
