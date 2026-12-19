@@ -40,6 +40,7 @@
 | `sector_identifier` | `OCL-3`・`CLM-9`・`OCL-39` | 文字列の newtype | 〔提案〕。決めるのは #420 と人 | #2137 | あり |
 | `first_party_rp` | `OCL-3`・`OCL-40` | 真偽 | 〔提案〕。「必須」を推す | #2137 | あり |
 | `introspect_audiences` | `OCL-3`・`OCL-57`・`OCL-58` | 文字列の集合 | 省略は空（`OCL-3`） | #3062 | あり |
+| `client_name` | `OCL-3`・`OCL-63` | 文字列の newtype（表示名） | 必須（`D-2026-12-11-1` の (3)(問5)(i)）。欠落の拒否は #420 | #6292（名前の検査） | あり |
 
 `client_secret_post` は認証方式に入れない（`OCL-19`。扱いは TASK-305）。ID トークンの署名方式は閉じた列挙で `none`・HS 系を表せない。
 
@@ -64,7 +65,36 @@
 
 ## 2/8 静的な登録の読み込み（#419）
 
+名前・形はすべて仮称・提案で、決めるのは人。`OCL-1`・`OCL-3` のステータスは変えない（`ACPT-7`）。
+
+- 分担: 組込み先が設定を読み、項目名と値の組（`RegistrationEntry`）に詰めて渡す。core はファイル・環境変数・書式を扱わない（`HOST-22`）。依存は足さない。
+- 入力は型を付けない値（`RegistrationValue`）にした。型付きの組み立てにすると、欠け・型の誤り・一覧に無い項目を表せず #420・#421 の検査の対象が無くなるため。`client_secret_hash` は `Secret` だけ、`id_token_alg` は `Alg` だけを受ける（文字列からの変換は #3700）。
+- 結果（`LoadedRegistrations`）は不変で、変更・再読み込みの口と内部可変性を持たない。1 件でも拒否すれば全体を `Err` にする。誤りは位置と項目名だけで、入力の値を持たない。
+- 仮の扱い（人が決める）: 一覧の必須・任意の区分（#420。spec に無い項目は既定値を作らず拒否に倒した）、`client_id` の重複の拒否、空の入力は空の結果、`UnknownItem` が名前を持たないこと（#421）。
+- 範囲外: 種別と認証方式の組み合わせ（#422）、`client_name` と `OCL-63`（#6292）、検証鍵の解析（#3028）。起動の停止・記録は組込み先。公開の範囲は #420〜#422 の後に人が決める（`pub(crate)` のまま）。
+- 管理 API が無いこと: 登録を変える口を作っていない。`OCL-2`・`OCL-8` を満たしたとは書かない（変更の経路の列挙は #2925 以降と組込み先）。
+- 検証: `cargo test -p fandhe-auth-core --locked --lib client_registry` が全件合格。そのほかの make ターゲットはコミットの記録（PR 本文）に書く。
+
 ## 3/8 必須の項目の欠けの検査（#420）
+
+`load::load_registrations` が必須の項目の欠けと表示名（`OCL-63`）を検査し、1 件でも拒否なら全体を `Err` にする。
+理由は `registration {位置}: missing item {項目名}`・`registration {位置}: rejected item {項目名}: {理由}` の形で、入力の値・長さは載せない。
+
+必須・任意の区分（〔提案〕。決めるのは人。省略時の既定値を黙って作らない側に倒した）:
+
+| 区分 | 項目 | 根拠 |
+| --- | --- | --- |
+| 必須（10） | `client_id`・`client_name`・`client_type`・`redirect_uris`・`default_scopes`・`grantable_scopes`・`token_lifetime_secs`・`declared_max_lifetime_secs`・`dpop_required`・`first_party_rp` | `client_name` は `D-2026-12-11-1` の (3)(問5)(i)。ほかは `OCL-3` に省略時の扱いの記載が無い |
+| 任意（4） | `id_token_alg`（省略は ES256。`OCL-14`）・`introspect_audiences`（省略は空。`OCL-3`）・`sector_identifier`（省略は `client_id` を sector とみなす。`CLM-7`・`CLM-9`）・`backchannel_logout_uri` | 左のとおり |
+| 条件つき（3） | `token_endpoint_auth_method`・`verification_keys`・`client_secret_hash` | 種別との組み合わせ（`OCL-5`）。#422 が検査する |
+
+分担（`D-2026-10-30-1`）: 本体は項目名つきの理由で拒否を返すまで。起動時の呼び出し・待ち受けを始めないこと・終了コード・ログへの記録は組込み先で、ここでは未検証。
+
+人の判断が要る点:
+
+- 必須・任意の区分の確定（特に `backchannel_logout_uri` の任意、`dpop_required`・`first_party_rp` の必須）。
+- 空の一覧（例 `redirect_uris: []`）を欠けとみなすか。今は受理のまま。
+- `OCL-3`・`OCL-63` のステータスは変えない（`ACPT-7`）。
 
 ## 4/8 型の誤りと、一覧に無い項目の検査（#421）
 
@@ -77,3 +107,18 @@
 ## 8/8 openidconnect の client で検証する（#425）
 
 2026-12-19 の注（TASK-330 2/8・#472）: `sector_identifier` の欄の型は `Option<SectorId>` になった（省略を値として表すだけ）。省略の扱い（必須か任意か）の決定は今も #420 と人で、上の表の行は書き換えない。
+
+2026-12-19 の注（#6292。上の文は記録した時点のもので、書き換えない）: 表示名 `client_name` の項目と名前の検査（`OCL-63`）を足した。
+
+- 項目: 一覧の末尾に `client_name`（必須）。`ClientRegistration` に欄と読み取りを足した。型は `ClientName`（検査前の値。`Debug` は値を出さない）。
+- 検査（`client_registry/client_name.rs` の `check_client_name`。名前は仮称）: Unicode のスカラー値で 1〜64、拒否する符号位置を含まない、前後に White_Space が無い、NFC である。
+  この順に見て、値は削らず書き換えない。拒否は項目名と理由の列挙だけを持ち、値・長さ・該当した文字を出さない。検査を外す設定は置かない。
+- 値の出どころ: 長さは `D-2026-12-01-1`、前後の空白と NFC は `D-2026-12-11-1` の (3)(問5)(ii)、拒否する符号位置は `D-2026-12-11-3` の (3)(表8) と `D-2026-12-18-6` の (3)(b)(ii)
+  （Cc・Cf・Zl・Zp と Default_Ignorable_Code_Point の和集合。その外には足さない）。
+- 版と表: Unicode 18.0.0 に固定（定数 `UNICODE_VERSION`）。表は `scripts/gen-unicode-tables.sh` の生成物（`crates/core/src/unicode_text/tables.rs`）で、入力の SHA-256 と件数を検算する。
+  外部 crate は試験の突き合わせだけ（`icu_properties`・`unicode-normalization`。core の dev-dependencies。`D-2026-12-19-2` の (3)(b)(i)。crate の選びは Claude の案）。
+  拒否の判定は `unicode_text::is_rejected_code_point` の 1 つで、`TASK-412`（#3871）も同じ関数を使う（`D-2026-12-18-6` の (3)(b)(iii)）。Unicode のデータ由来の表は `LICENSE-UNICODE`（Unicode License v3）を添える。
+- 試験: `client_registry/client_name/tests.rs`（境界・拒否・NFC・値を出さない・項目名）と `unicode_text/tests.rs`（版・件数・整列・全スカラー値での外部 crate との突き合わせ）。
+- この検査は HTML へ出す前のエスケープ（`UISF-2`）の代わりにならない。検証関数の起動時の呼び出しは組込み先が持つ。
+- 残り: 検証関数への結線（#419〜#421・#5294）、`DGRT-33` 側の利用（#3871）。`TASK-296` の工数の直し（`D-2026-12-19-2` の (5)(b)）は人が決める。
+  `D-2026-12-19-2` は `docs/spec` の pin（`6a17f40`）の外で、spec の `bec70e0` にある。`OCL-3`・`OCL-63` は検討中のまま（`ACPT-7`）。

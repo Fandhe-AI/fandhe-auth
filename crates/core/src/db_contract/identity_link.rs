@@ -6,8 +6,9 @@
 //! 範囲外: メモリ実装と同時の連結の試験（5/8）、負の試験（6/8）、契約テスト（7/8）、連結の行の内部 ID・解除・
 //! 本人が有効かの判定（`TASK-794`・`IDLK-8`）、step-up・完了処理・監査と通知（`TASK-752`）。
 //!
-//! `TASK-757` 1/6 で一覧の要約の型 [`LinkedIdentitySummary`] と操作 `list_linked_identity_summaries` を足した（`IDLK-18`）。
-//! 範囲外: セッションから本人を引く入口、連結日時・最後のログインの時刻（3/6）、メモリ実装（2/6）、契約テスト（5/6）。
+//! `TASK-757` 1/6 で一覧の要約の型 [`LinkedIdentitySummary`] と操作 `list_linked_identity_summaries` を足し（`IDLK-18`）、
+//! 3/6 で行が保存する項目を限る型 [`StoredIdentityLink`] を足した（`IDLK-19`）。
+//! 範囲外: セッションから本人を引く入口、時刻を書く操作（連結日時・最後のログインの更新）、契約テスト（5/6）。
 
 use std::future::Future;
 
@@ -73,12 +74,119 @@ impl std::fmt::Debug for ExternalIdentityLink {
     }
 }
 
+/// 連結の行が保存してよい項目だけを持つ型（仮称。`IDLK-19`）。欄は private。
+///
+/// 持つのは本人・識別の組・連結日時・最後のログインの時刻だけで、外部のトークン・生の claims・メール・表示名を
+/// 入れる欄は無い。時刻は UTC ミリ秒で、引数で受ける（現在時刻を読まない。`AUDB-36`・`DPOL-1`）。2 つの時刻の前後は検査しない。
+/// 型だけでは組込み先の表の列を縛れないので、列の側の義務は [`IdentityLinkStore`] に書く。`Debug` は全欄を出さない（`SECR-23`）。
+// TODO(TASK-794): 状態の欄は値の集合が決まってから足す。
+///
+/// ```
+/// // 陽性対照: new と getter が使える
+/// use fandhe_auth_core::db_contract::{
+///     ExternalIdentityKey, ExternalIdentityLink, PrincipalId, StoredIdentityLink,
+/// };
+/// use fandhe_auth_core::external_assertion::{AssertionIssuer, ConnectionId, ExternalSubject};
+/// let key = ExternalIdentityKey::new(
+///     ConnectionId::new("c").unwrap(),
+///     AssertionIssuer::new("i").unwrap(),
+///     ExternalSubject::new("s").unwrap(),
+/// );
+/// let link = ExternalIdentityLink::new(PrincipalId::new(vec![1]).unwrap(), key.clone());
+/// let row = StoredIdentityLink::new(link, 10, Some(20));
+/// assert_eq!(row.key(), &key);
+/// assert_eq!(row.linked_at_ms(), 10);
+/// assert_eq!(row.last_login_at_ms(), Some(20));
+/// ```
+///
+/// ```compile_fail
+/// // 構造体リテラルで作れない（欄が private）
+/// use fandhe_auth_core::db_contract::{ExternalIdentityKey, PrincipalId, StoredIdentityLink};
+/// fn f(principal: PrincipalId, key: ExternalIdentityKey) {
+///     let _ = StoredIdentityLink { principal, key, linked_at_ms: 0, last_login_at_ms: None };
+/// }
+/// ```
+///
+/// ```compile_fail
+/// // Default で作れない
+/// use fandhe_auth_core::db_contract::StoredIdentityLink;
+/// let _ = StoredIdentityLink::default();
+/// ```
+///
+/// ```compile_fail
+/// // 外部のトークンの文字列を渡す口は無い
+/// use fandhe_auth_core::db_contract::{ExternalIdentityLink, StoredIdentityLink};
+/// fn f(link: ExternalIdentityLink) {
+///     let _ = StoredIdentityLink::new(link, 0, None, String::new());
+/// }
+/// ```
+#[derive(Clone, PartialEq, Eq)]
+pub struct StoredIdentityLink {
+    principal: PrincipalId,
+    key: ExternalIdentityKey,
+    linked_at_ms: i64,
+    last_login_at_ms: Option<i64>,
+}
+
+impl StoredIdentityLink {
+    /// 連結（本人と識別の組）と 2 つの時刻から作る。最後のログインの記録が無ければ `None`。
+    #[must_use]
+    pub fn new(
+        link: ExternalIdentityLink,
+        linked_at_ms: i64,
+        last_login_at_ms: Option<i64>,
+    ) -> Self {
+        let ExternalIdentityLink { principal, key } = link;
+        Self {
+            principal,
+            key,
+            linked_at_ms,
+            last_login_at_ms,
+        }
+    }
+
+    /// 連結された本人。
+    #[must_use]
+    pub fn principal(&self) -> &PrincipalId {
+        &self.principal
+    }
+
+    /// 連結された外部 Identity の識別の組。
+    #[must_use]
+    pub fn key(&self) -> &ExternalIdentityKey {
+        &self.key
+    }
+
+    /// 連結日時（UTC ミリ秒）。
+    #[must_use]
+    pub fn linked_at_ms(&self) -> i64 {
+        self.linked_at_ms
+    }
+
+    /// 最後のログインの時刻（UTC ミリ秒）。記録が無ければ `None`。
+    #[must_use]
+    pub fn last_login_at_ms(&self) -> Option<i64> {
+        self.last_login_at_ms
+    }
+}
+
+impl std::fmt::Debug for StoredIdentityLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredIdentityLink")
+            .field("principal", &format_args!("<redacted>"))
+            .field("key", &format_args!("<redacted>"))
+            .field("linked_at_ms", &format_args!("<redacted>"))
+            .field("last_login_at_ms", &format_args!("<redacted>"))
+            .finish()
+    }
+}
+
 /// 連結済みの外部 Identity の一覧の 1 件（仮称。`IDLK-18`）。欄は private。
 ///
-/// 持つのは接続 ID だけで、issuer・外部の subject の全体・外部のトークン・claims・メール・本人 ID は持たない
-/// （`IDLK-1`・`IDLK-4`・`IDLK-18`）。接続の表示名は接続 ID から呼び出し側が引く（Claude の案）。
+/// 持つのは接続 ID と 2 つの時刻（連結日時・最後のログイン）だけで、issuer・外部の subject の全体・外部のトークン・
+/// claims・メール・本人 ID は持たない（`IDLK-1`・`IDLK-4`・`IDLK-18`）。接続の表示名は接続 ID から呼び出し側が引く（Claude の案）。
+/// 時刻は [`new`](Self::new) では `None` で、`None` は値が渡されていないことを表し、未ログインの意味に読まない。
 /// `Debug` は値を出さない（`SECR-23`）。順序・件数の上限・ページ送りは約束しない。
-// TODO(#5556): 連結日時・最後のログインの時刻の欄は行の型ができる 3/6 で足す（`new` の引数が増える）。
 ///
 /// ```
 /// // 陽性対照: new と getter が使える
@@ -94,7 +202,7 @@ impl std::fmt::Debug for ExternalIdentityLink {
 /// use fandhe_auth_core::db_contract::LinkedIdentitySummary;
 /// use fandhe_auth_core::external_assertion::ConnectionId;
 /// fn f(connection_id: ConnectionId) {
-///     let _ = LinkedIdentitySummary { connection_id };
+///     let _ = LinkedIdentitySummary { connection_id, linked_at_ms: None, last_login_at_ms: None };
 /// }
 /// ```
 ///
@@ -108,13 +216,29 @@ impl std::fmt::Debug for ExternalIdentityLink {
 #[derive(Clone, PartialEq, Eq)]
 pub struct LinkedIdentitySummary {
     connection_id: ConnectionId,
+    linked_at_ms: Option<i64>,
+    last_login_at_ms: Option<i64>,
 }
 
 impl LinkedIdentitySummary {
-    /// 接続 ID から作る（組込み先のストレージ実装が作る）。
+    /// 接続 ID から作る（組込み先のストレージ実装が作る）。時刻は両方 `None`。
     #[must_use]
     pub fn new(connection_id: ConnectionId) -> Self {
-        Self { connection_id }
+        Self {
+            connection_id,
+            linked_at_ms: None,
+            last_login_at_ms: None,
+        }
+    }
+
+    /// 保存された行から作る。写すのは接続 ID と 2 つの時刻だけで、本人・issuer・subject は写さない（`IDLK-18`）。
+    #[must_use]
+    pub fn from_stored(row: &StoredIdentityLink) -> Self {
+        Self {
+            connection_id: row.key.connection_id().clone(),
+            linked_at_ms: Some(row.linked_at_ms),
+            last_login_at_ms: row.last_login_at_ms,
+        }
     }
 
     /// 連結先の接続の ID。
@@ -122,12 +246,26 @@ impl LinkedIdentitySummary {
     pub fn connection_id(&self) -> &ConnectionId {
         &self.connection_id
     }
+
+    /// 連結日時（UTC ミリ秒）。`None` は値が渡されていないことを表す。
+    #[must_use]
+    pub fn linked_at_ms(&self) -> Option<i64> {
+        self.linked_at_ms
+    }
+
+    /// 最後のログインの時刻（UTC ミリ秒）。`None` は値が渡されていないことを表し、未ログインの意味に読まない。
+    #[must_use]
+    pub fn last_login_at_ms(&self) -> Option<i64> {
+        self.last_login_at_ms
+    }
 }
 
 impl std::fmt::Debug for LinkedIdentitySummary {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LinkedIdentitySummary")
             .field("connection_id", &format_args!("<redacted>"))
+            .field("linked_at_ms", &format_args!("<redacted>"))
+            .field("last_login_at_ms", &format_args!("<redacted>"))
             .finish()
     }
 }
@@ -171,6 +309,9 @@ pub enum IdentityLinkOutcome {
 /// 外部 Identity の連結の永続化の契約（仮称。人の確認待ち）。
 ///
 /// 全領域を受ける汎用の読み書きの口ではない（`AUDB-1`）。共有して使う前提を `Send + Sync` で表す。
+///
+/// 実装する側の義務: 連結の行に保存する項目は [`StoredIdentityLink`] の項目に限り、外部のトークン・生の claims の列を
+/// 持たない（`IDLK-19`・`PLG-12`）。型は表の列を縛れないので、列の確認は組込み先の側で行う。
 ///
 /// ```
 /// use fandhe_auth_core::db_contract::{
@@ -274,7 +415,7 @@ pub trait IdentityLinkStore: Send + Sync {
     /// - 成否不明は [`StoreError::Unknown`]（`AUDB-28`）。誤りは DB の誤りコード・問い合わせ文を運ばない（`AUDB-5`・`LIB-3`）。
     ///
     /// 既定の実装は [`list_external_identities`](Self::list_external_identities) の 1 件ごとに接続 ID だけの要約を作る
-    /// （件数が 1 対 1 で一致し、誤りはそのまま返す）。引数の本人の分だけを返し、権限を緩めない
+    /// （件数が 1 対 1 で一致し、誤りはそのまま返す。時刻は `None`）。引数の本人の分だけを返し、権限を緩めない
     /// （`HOST-23`・`D-2026-11-21-8`）。実装する側は上書きしてよい。
     fn list_linked_identity_summaries(
         &self,
@@ -306,6 +447,57 @@ mod tests {
             ExternalIdentityLink::new(PrincipalId::new(b"pid-secret-x".to_vec()).unwrap(), key);
         for s in [format!("{link:?}"), format!("{link:#?}")] {
             assert!(!s.contains("secret-x"), "{s}");
+        }
+    }
+
+    fn sample_key() -> ExternalIdentityKey {
+        ExternalIdentityKey::new(
+            ConnectionId::new("conn-secret-x").unwrap(),
+            AssertionIssuer::new("iss-secret-x").unwrap(),
+            ExternalSubject::new("sub-secret-x").unwrap(),
+        )
+    }
+
+    #[test]
+    fn stored_and_summary_fields_are_fixed() {
+        let link = ExternalIdentityLink::new(PrincipalId::new(vec![1]).unwrap(), sample_key());
+        let row = StoredIdentityLink::new(link, 1, None);
+        // 欄を足すと分解がコンパイルできず、見直しを促す。
+        let StoredIdentityLink {
+            principal: _p,
+            key: _k,
+            linked_at_ms: _l,
+            last_login_at_ms: _o,
+        }: StoredIdentityLink = row.clone();
+        let _: (&PrincipalId, &ExternalIdentityKey, i64, Option<i64>) = (
+            row.principal(),
+            row.key(),
+            row.linked_at_ms(),
+            row.last_login_at_ms(),
+        );
+        let LinkedIdentitySummary {
+            connection_id: _c,
+            linked_at_ms: _l2,
+            last_login_at_ms: _o2,
+        } = LinkedIdentitySummary::from_stored(&row);
+    }
+
+    #[test]
+    fn stored_and_summary_debug_hide_values_and_times() {
+        let link = ExternalIdentityLink::new(
+            PrincipalId::new(b"pid-secret-x".to_vec()).unwrap(),
+            sample_key(),
+        );
+        let row = StoredIdentityLink::new(link, 987_654_321, Some(987_654_322));
+        let sum = LinkedIdentitySummary::from_stored(&row);
+        for d in [
+            format!("{row:?}"),
+            format!("{row:#?}"),
+            format!("{sum:?}"),
+            format!("{sum:#?}"),
+        ] {
+            assert!(!d.contains("secret-x"), "{d}");
+            assert!(!d.contains("98765432"), "{d}");
         }
     }
 
