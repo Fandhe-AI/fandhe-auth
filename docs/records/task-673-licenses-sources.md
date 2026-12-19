@@ -113,7 +113,7 @@ cargo deny --locked --offline --format json check --config <worktree>/deny.toml 
 
 ### 2. 基準
 
-- 実行したツリー: `origin/main` の `70d1e922` の上のこの PR の変更。`deny.toml` の blob hash は変更前 `f3ae1bbfe7a740c7f7b56fca65ff178dd3614d74`、変更後 `2e0c189173fd8e137217f1434db83bf2a2c65c98`（表と、`MIT`・`Apache-2.0` を外したコピーの検査は、コメントを変える前の `e9272b12dad07dbec06d27bfca2fb0bfb41ed00c` で流した。その後はコメントだけを変えて `2e0c1891…` になり、`cargo deny --locked --offline check --config deny.toml licenses`（repo の設定のまま）だけを流し直して終了コード 0）。`Cargo.lock` の blob hash: `43c17f024427b6a1ebfffba60625b7ee479f4a17`（変更なし）。
+- 実行したツリー: `origin/main` の `70d1e922` の上のこの PR の変更。`deny.toml` の blob hash は変更前 `f3ae1bbfe7a740c7f7b56fca65ff178dd3614d74`、変更後 `3063a125043f2b968e9e157c4749e3b258c226d0`（表と、`MIT`・`Apache-2.0` を外したコピーの検査は、コメントを変える前の `e9272b12dad07dbec06d27bfca2fb0bfb41ed00c` で流した。その後はコメントだけを変えて `2e0c1891…`、さらに検査の説明のコメントを足して `3063a125043f2b968e9e157c4749e3b258c226d0` になった。`cargo deny --locked --offline check --config deny.toml licenses`（repo の設定のまま）は最後の版で流し直して終了コード 0）。`Cargo.lock` の blob hash: `43c17f024427b6a1ebfffba60625b7ee479f4a17`（変更なし）。
 - 記録時点のローカルの `origin/main`（`249db3f3`）でも、`deny.toml` と `Cargo.lock` の blob hash は上の変更前・変更なしの値と同じ。
 - ツールの版: cargo 1.100.0、cargo-deny 0.19.8。取得日: 2026-12-19。
 
@@ -172,14 +172,36 @@ cargo deny --locked --offline --format json check --config <設定> licenses
 
 ### 6. 限界
 
-- `r-efi` 6.0.0 の式が `LGPL-2.1-or-later` だけに変わった物でも通る（上の表の r-efi 6.0.0・単独の行）。`DPOL-22` の「三重のものに限る」は、この例外では機械で止められない。crates.io から取る限り、公開済みの 6.0.0 の内容は変わらず `Cargo.lock` の `checksum` で固定されるため、今の依存が 6.0.0 の三重の式であることは `cargo metadata` で確かめられる。ただし、これは検査として常設していない。例外は名前と版だけを見るので、`checksum` の無いローカルの package でも 6.0.0 の単独 LGPL は通った（監査での実行）。出所の検査（`[sources]`）は `TASK-673` (5/6) までまだ無い。git・path・`[patch]` での差し替えは試していない。
-- 版の完全一致はビルドメタデータを区別せず、`6.0.0+x` の単独 LGPL も通った（監査での実行）。
-- 版が上がると例外は効かない。6.0.1 以降の単独の LGPL は拒否される。三重の式のままなら `MIT` などで通る。
+- `cargo deny` 単独の実行では、この例外は名前と版だけを見て効く。`r-efi` 6.0.0 の単独 `LGPL-2.1-or-later`、`checksum` の無いローカルの package、`6.0.0+x`（ビルドメタデータは区別されない）、git・path・`[patch]` での差し替えは、`cargo deny` だけでは通る（上の表の r-efi 6.0.0・単独の行、監査での実行、8 章の使い捨ての構成）。止めるのは 8 章の検査で、`make lint`（CI の `lint` ジョブ）の中で並べて見る。
+- 8 章の検査の範囲はルートと `crates/trial-deps/fuzz` の workspace に限る。`.cargo/config` の source 置換（vendoring 等）は `cargo metadata` に出ないため見ない。`checksum` は 64 桁の 16 進の形だけ見て、値は固定していない。`[sources]`（出所の検査）は `TASK-673` (5/6) までまだ無い。
+- 版が上がると例外は効かない。6.0.1 以降の単独の LGPL は `cargo deny` でも拒否される。三重の式のままなら `MIT` などで通るが、8 章の検査は `r-efi` の版が 6.0.0 でないと違反（L1）にする（見直しを促すため。`r-efi` の版を上げる変更では例外と検査の見直しが要る）。
 - 参考結果である（CI への結線は `TASK-680`）。`DPOL-22` を満たした・確定したとは書かない。`DPOL-20`・`DPOL-24` の例外の様式と期限切れの確認は `TASK-671` で、期限（2027-06-12）の自動の検出はまだ無い。
 - 使い捨ての構成は root の package の式で見ている。`crates/trial-deps/fuzz` は `NCSA` で変更前から失敗し、直していない（`TASK-668` の未決）。
 
 ### 7. 未決・人が決めること
 
 - 期限（2027-06-12）が来たときの見直しは利用者が行う。期限切れの自動の検出の様式は `TASK-671` で作る。
-- 「三重の式に限る」条件を常設の検査で強制するか（強制するなら既存の `scripts/` の検査の枠に足す案があるが、足すかは人が決める）。
+- 8 章の検査の規則（L1〜L3・K1〜K3・D1〜D5）と範囲（`r-efi` の版が違えば違反にする厳しさ、`crates/trial-deps/fuzz` を含めること）は書き手の案で、人が決める。
 - `[licenses]` に `include-dev = true` を入れるか、`NCSA` の扱い（2/6 の未決と同じ）。
+
+### 8. 三重の式・出所を確かめる検査の追加（AI レビューの P1 への対応）
+
+利用者の決定（2026-12-19。AI レビューの P1 への対応の伺い。選ばれた選択肢は「確かめる検査を足す」。spec への記録は別の作業）による。
+
+- 足したもの: `scripts/check-license-exceptions.sh`（`make license-exceptions`）。`scripts/lint.sh` の末尾から呼ぶので、CI の `lint` ジョブ（`make lint`）で動く。workflow・`Cargo.toml`・`Cargo.lock` は変えていない。
+- 内容: ルートと `crates/trial-deps/fuzz` の workspace で、`cargo metadata --locked --all-features` の標準出力（標準エラーの file lock の待ちの表示は結果に使わない）と `Cargo.lock` から、`r-efi` の package を全部取り、次を確かめる。`r-efi` が依存に 1 つも無いときは、例外が使われないだけなので合格とする（情報として出す）。
+  - L1 版が 6.0.0 と一致。L2 `source` が crates.io の registry。L3 `license` が `MIT`・`Apache-2.0`・`LGPL-2.1-or-later` の 3 項だけの `OR`（順序の違いは許す。`AND`・別の項・欠落・`license_file` だけ・括弧は違反）。
+  - K1〜K3 `Cargo.lock` の同じ package の版・`source`・`checksum`（64 桁の 16 進）。
+  - D1〜D5 `deny.toml` の例外が `crate = "r-efi@=6.0.0"`・`allow = ["LGPL-2.1-or-later"]` の 1 件だけ（増えた・形が変わった・`allow` や `clarify` に LGPL が入った）。
+  - 追跡された `Cargo.lock`（`.agents/` の見本を除く）が上の 2 workspace 以外にあれば検査不能（2）。終了コードは 0 合格・1 違反か自己試験の失敗・2 検査不能。
+- 自己試験（S1〜S42）: 単独 LGPL・`git`・`path`・`AND`・別の項・欠落・版違い（6.0.1・6.0.0+x）・順序の違い・無関係な package・例外の追加・形の変化・`allow` への LGPL・`clarify`・壊れた入力・実際の `cargo metadata`（path の `r-efi`）・標準エラーに file lock の待ちが混じる場合を確かめる。
+- 使い捨ての構成（`mktemp -d` の下。取得日 2026-12-19、cargo-deny は使わず script の関数を直接呼んだ）:
+
+| 構成 | 検知した規則（`cargo metadata` 側・`Cargo.lock` 側） |
+|---|---|
+| crates.io の `r-efi = "=6.0.0"` を `[patch.crates-io]` で path の単独 LGPL に差し替え | L2・L3、K2・K3 |
+| `r-efi` を git の依存（ローカルの git repo）にした単独 LGPL | L2・L3、K2・K3 |
+| 実の `deny.toml` に別の例外を 1 件足した版 | D1 |
+| 実の `deny.toml` の `crate` を `r-efi`（版なし）に戻した版 | D3 |
+
+- 残る限界は 6 章。判定の欄は空。この検査は発見的で、`DPOL-22` を満たした・確定したとは書かない（`ACPT-7`）。

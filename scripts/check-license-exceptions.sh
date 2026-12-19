@@ -1,0 +1,363 @@
+#!/usr/bin/env bash
+# deny.toml の LGPL の例外（r-efi@=6.0.0）が効く前提を `cargo metadata --locked` と Cargo.lock で確かめる（TASK-673 (3/6)・DPOL-22・DPOL-24）。
+# 呼び出し元: `make license-exceptions`。CI へは scripts/lint.sh（`make lint`・lint ジョブ）から呼ばれる。検査を外す引数・環境変数は作らない（DPOL-30〜32）。
+# 根拠: 利用者の決定（2026-12-19。AI レビューの P1 への対応の伺い。spec への記録は別の作業）。cargo-deny の例外は名前と版だけを見るため、
+#       出所の差し替え（git・path・[patch]）や式の変化（単独 LGPL）を cargo deny 単独では止められない。ここで補う。
+#
+# 規則（Claude の読み・案で〔提案〕・暫定。決めるのは人。ACPT-7）。対象は deny.toml の例外の対象の package（名前 r-efi）を全部:
+#   L1 版が例外の版（6.0.0）と一致しない（ビルドメタデータ付き 6.0.0+x も不一致）。
+#   L2 source が crates.io の registry でない（git・path・[patch] での差し替えは source が変わる）。
+#   L3 license が `MIT OR Apache-2.0 OR LGPL-2.1-or-later` の 3 項だけの OR でない（順序の違いは許す。AND・別の項・欠落・license_file だけ・括弧は違反）。
+#   K1〜K3 Cargo.lock の同じ package で、版・source・checksum（64 桁の 16 進）が合わない。
+#   D1〜D5 deny.toml の例外が r-efi@=6.0.0・LGPL-2.1-or-later だけの 1 件でない（増えた・形が変わった・allow や clarify に LGPL が入った）。
+# r-efi が依存に 1 つも無いときは合格（例外は使われないだけで、緩みにならない。無いことは情報として出す）。
+# 範囲: ルートの workspace と crates/trial-deps/fuzz（別 workspace）。git が追跡する Cargo.lock（.agents/ の見本を除く）がこの 2 つ以外にあれば検査不能（2）。
+# 毎回、先に自己試験を流す。出力は規則名・crate 名・版・件数だけ（license・source・パスは出さない）。
+# 限界: `cargo deny` 単独の実行では例外がそのまま効く（この検査は make lint の中で並べて見る）。.cargo/config の source 置換（vendoring 等）は metadata に出ないため見ない。
+#       checksum の値そのものは固定せず形だけ見る。期限（2027-06-12）の切れの検出は TASK-671 の範囲で、まだ無い。発見的な検査で、人のレビュー（TASK-83）の代わりにならない。
+# 終了コード: 0 合格 / 1 違反または自己試験の失敗 / 2 検査不能（fail-closed）。
+set -euo pipefail
+unset CDPATH
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=./lib.sh
+source "${DIR}/lib.sh"
+
+EXC_NAME="r-efi"
+EXC_VER="6.0.0"
+EXC_CRATE_LINE='crate = "r-efi@=6.0.0"'
+EXC_ALLOW_LINE='allow = ["LGPL-2.1-or-later"]'
+EXC_REGISTRY='registry+https://github.com/rust-lang/crates.io-index'
+EXC_LIC_A="MIT"
+EXC_LIC_B="Apache-2.0"
+EXC_LIC_C="LGPL-2.1-or-later"
+# 検査する workspace（ルートからの相対）。Cargo.lock の一覧と合わなければ 2。
+WORKSPACES=(. crates/trial-deps/fuzz)
+EXPECTED_LOCKS=(Cargo.lock crates/trial-deps/fuzz/Cargo.lock)
+
+# judge_meta <metadata.json>: 違反を 1 行ずつ（L1〜L3 <name> <version>）出す。JSON が壊れている・package が 0 件なら 2。
+judge_meta() {
+  jq -r --arg name "${EXC_NAME}" --arg v "${EXC_VER}" --arg src "${EXC_REGISTRY}" \
+    --arg a "${EXC_LIC_A}" --arg b "${EXC_LIC_B}" --arg c "${EXC_LIC_C}" '
+    def ver: (.version | tostring | gsub("[^A-Za-z0-9.+-]"; "?"));
+    if ((.packages | type) != "array") or ((.packages | length) == 0) then error("no packages") else . end
+    | .packages[] | select(.name == $name)
+    | (if .version != $v then "L1 \(.name) \(ver)" else empty end),
+      (if .source != $src then "L2 \(.name) \(ver)" else empty end),
+      (if ((.license | type) == "string")
+          and (.license | test("^[A-Za-z0-9.+-]+ OR [A-Za-z0-9.+-]+ OR [A-Za-z0-9.+-]+$"))
+          and (((.license | split(" ")) | [.[0], .[2], .[4]] | sort) == ([$a, $b, $c] | sort))
+      then empty else "L3 \(.name) \(ver)" end)' "$1" 2>/dev/null | sort -u
+  [ "${PIPESTATUS[0]}" -eq 0 ] || return 2
+}
+
+# judge_lock <Cargo.lock>: 違反を 1 行ずつ（K1〜K3 <name> <version>）出す。package が 1 つも読めなければ 2。
+judge_lock() {
+  awk -v name="${EXC_NAME}" -v ver="${EXC_VER}" -v src="${EXC_REGISTRY}" '
+    function san(s) { gsub(/[^A-Za-z0-9.+-]/, "?", s); return s }
+    function val(s) { sub(/^[a-z]+ = "/, "", s); sub(/"[ \t]*$/, "", s); return s }
+    function flush() {
+      if (inpkg && nm != "") {
+        total++
+        if (nm == name) {
+          if (vr != ver) print "K1 " nm " " san(vr)
+          if (sr != src) print "K2 " nm " " san(vr)
+          if (length(ck) != 64 || ck !~ /^[0-9a-f]+$/) print "K3 " nm " " san(vr)
+        }
+      }
+    }
+    /^\[\[package\]\]/ { flush(); inpkg = 1; nm = vr = sr = ck = ""; next }
+    /^\[/ { flush(); inpkg = 0; next }
+    inpkg && /^name = "/ { nm = val($0) }
+    inpkg && /^version = "/ { vr = val($0) }
+    inpkg && /^source = "/ { sr = val($0) }
+    inpkg && /^checksum = "/ { ck = val($0) }
+    END { flush(); if (total == 0) exit 2 }' "$1" | sort -u
+  [ "${PIPESTATUS[0]}" -eq 0 ] || return 2
+}
+
+# judge_deny <deny.toml>: 違反を 1 行ずつ（D1〜D5）出す。コメント行・空行は読まない。読めなければ 2。
+judge_deny() {
+  [ -r "$1" ] || return 2
+  awk -v crate="${EXC_CRATE_LINE}" -v allow="${EXC_ALLOW_LINE}" '
+    /^[ \t]*#/ || /^[ \t]*$/ { next }
+    {
+      line = $0
+      gsub(/^[ \t]+/, "", line); gsub(/[ \t]+$/, "", line)
+      if (line ~ /LGPL/) lgpl++
+      if (line ~ /clarify/) print "D5"
+      if (line == "[[licenses.exceptions]]") { hdr++; inblk = 1; nb = 0; next }
+      if (line ~ /exceptions/) print "D2"
+      if (line ~ /^\[/) { inblk = 0; next }
+      if (inblk) b[++nb] = line
+    }
+    END {
+      if (hdr != 1) print "D1"
+      if (hdr == 1 && (nb != 2 || b[1] != crate || b[2] != allow)) print "D3"
+      if (lgpl != 1) print "D4"
+    }' "$1" | sort -u
+  [ "${PIPESTATUS[0]}" -eq 0 ] || return 2
+}
+
+# run_meta <dir> <locked|offline> <out> <err>: cargo metadata の標準出力を <out>、標準エラー（file lock の待ちの表示を含む）を <err> に分ける。
+# 結果は終了コードと <out> の JSON だけで決め、標準エラーの中身は見ない。失敗は 2（生の出力は出さない）。
+run_meta() {
+  local dir="$1" mode="$2" out="$3" err="$4" flag="--locked" kind="other"
+  [ "${mode}" = "offline" ] && flag="--offline"
+  if ! (cd "${dir}" && cargo metadata "${flag}" --format-version 1 --all-features >"${out}" 2>"${err}"); then
+    if grep -qi 'lock file' "${err}" 2>/dev/null; then
+      kind="lockfile"
+    elif grep -qiE 'failed to (download|get|fetch)|network|registry|index' "${err}" 2>/dev/null; then
+      kind="fetch"
+    elif grep -qiE 'failed to (parse|load) manifest|could not find' "${err}" 2>/dev/null; then
+      kind="manifest"
+    fi
+    log "error: cargo metadata failed (${dir##*/}, cause: ${kind}); cannot inspect"
+    return 2
+  fi
+}
+
+# ---- 自己試験 ----
+
+# expect <id> <rc> <期待の出力（sort 済み）> <実際の rc> <実際の出力>
+expect() {
+  if [ "$4" -ne "$2" ] || { [ "$2" -eq 0 ] && [ "$5" != "$3" ]; }; then
+    log "FAIL selftest $1: rc=$4 (expected rc=$2 and output match)"
+    exit 1
+  fi
+}
+
+# pkj <name> <version> <source|null> <license|null>: metadata の package 1 件の JSON。
+pkj() {
+  jq -cn --arg n "$1" --arg v "$2" --arg s "$3" --arg l "$4" \
+    '{name: $n, version: $v, source: (if $s == "null" then null else $s end), license: (if $l == "null" then null else $l end), license_file: "LICENSE"}'
+}
+
+# mexpect <id> <rc> <出力> <package JSON>...: judge_meta の試験。
+mexpect() {
+  local id="$1" rc="$2" want="$3" got grc=0 f="${WORK}/m.json"
+  shift 3
+  printf '%s\n' "$@" | jq -cs '{packages: .}' >"${f}"
+  got="$(judge_meta "${f}")" || grc=$?
+  expect "${id}" "${rc}" "${want}" "${grc}" "${got}"
+}
+
+# lexpect <id> <rc> <出力> <Cargo.lock の本文>: judge_lock の試験。
+lexpect() {
+  local id="$1" rc="$2" want="$3" got grc=0 f="${WORK}/l.lock"
+  printf '%s\n' "$4" >"${f}"
+  got="$(judge_lock "${f}")" || grc=$?
+  expect "${id}" "${rc}" "${want}" "${grc}" "${got}"
+}
+
+# dexpect <id> <rc> <出力> <deny.toml の本文>: judge_deny の試験。
+dexpect() {
+  local id="$1" rc="$2" want="$3" got grc=0 f="${WORK}/d.toml"
+  printf '%s\n' "$4" >"${f}"
+  got="$(judge_deny "${f}")" || grc=$?
+  expect "${id}" "${rc}" "${want}" "${grc}" "${got}"
+}
+
+# lockpkg <name> <version> <source|-> <checksum|->: Cargo.lock の [[package]] 1 件。
+lockpkg() {
+  printf '[[package]]\nname = "%s"\nversion = "%s"\n' "$1" "$2"
+  [ "$3" = "-" ] || printf 'source = "%s"\n' "$3"
+  [ "$4" = "-" ] || printf 'checksum = "%s"\n' "$4"
+  printf '\n'
+}
+
+# mkfix <dir> <name> <version> <license> <path 依存の相対パス|->: path の package を作る。
+mkfix() {
+  mkdir -p "$1/src" || return 1
+  printf '[package]\nname = "%s"\nversion = "%s"\nedition = "2024"\npublish = false\nlicense = "%s"\n\n[workspace]\n' "$2" "$3" "$4" >"$1/Cargo.toml"
+  [ "$5" = "-" ] || printf '\n[dependencies]\nr-efi = { path = "%s" }\n' "$5" >>"$1/Cargo.toml"
+  : >"$1/src/lib.rs"
+}
+
+selftest() {
+  local TRI="MIT OR Apache-2.0 OR LGPL-2.1-or-later" T="${EXC_REGISTRY}" CK f="${WORK}/fx" i rc out base
+  CK="$(printf '%064d' 0)"
+  # judge_meta（M）: 単独 LGPL・出所・AND・版違い・別の項・欠落・順序・無関係な package
+  mexpect S1 0 "" "$(pkj r-efi 6.0.0 "${T}" "${TRI}")"
+  mexpect S2 0 "L3 r-efi 6.0.0" "$(pkj r-efi 6.0.0 "${T}" "LGPL-2.1-or-later")"
+  mexpect S3 0 "L3 r-efi 6.0.0" "$(pkj r-efi 6.0.0 "${T}" "MIT AND LGPL-2.1-or-later")"
+  mexpect S4 0 "L3 r-efi 6.0.0" "$(pkj r-efi 6.0.0 "${T}" "MIT OR Apache-2.0 OR LGPL-2.1-or-later OR GPL-3.0-only")"
+  mexpect S5 0 "L3 r-efi 6.0.0" "$(pkj r-efi 6.0.0 "${T}" "MIT OR Apache-2.0")"
+  mexpect S6 0 "L3 r-efi 6.0.0" "$(pkj r-efi 6.0.0 "${T}" "null")"
+  mexpect S7 0 "L2 r-efi 6.0.0" "$(pkj r-efi 6.0.0 "git+https://example.invalid/x#abc" "${TRI}")"
+  mexpect S8 0 "L2 r-efi 6.0.0" "$(pkj r-efi 6.0.0 "null" "${TRI}")"
+  mexpect S9 0 $'L2 r-efi 6.0.0\nL3 r-efi 6.0.0' "$(pkj r-efi 6.0.0 "null" "LGPL-2.1-or-later")"
+  mexpect S10 0 "L1 r-efi 6.0.1" "$(pkj r-efi 6.0.1 "${T}" "${TRI}")"
+  mexpect S11 0 "L1 r-efi 6.0.0+x" "$(pkj r-efi "6.0.0+x" "${T}" "${TRI}")"
+  mexpect S12 0 "" "$(pkj r-efi 6.0.0 "${T}" "LGPL-2.1-or-later OR MIT OR Apache-2.0")"
+  mexpect S13 0 "L3 r-efi 6.0.0" "$(pkj r-efi 6.0.0 "${T}" "MIT OR MIT OR LGPL-2.1-or-later")"
+  mexpect S14 0 "L3 r-efi 6.0.0" "$(pkj r-efi 6.0.0 "${T}" "(MIT OR Apache-2.0) OR LGPL-2.1-or-later")"
+  mexpect S15 0 "" "$(pkj r-efi-alloc 0.1.0 "${T}" "LGPL-2.1-or-later")" "$(pkj serde 1.0.0 "${T}" "MIT")"
+  mexpect S16 0 "L3 r-efi 6.0.0" "$(pkj r-efi 6.0.0 "${T}" "${TRI}")" "$(pkj r-efi 6.0.0 "${T}" "LGPL-2.1-or-later")"
+  mexpect S17 0 "" "$(pkj serde 1.0.0 "${T}" "MIT")"
+  printf '%s\n' '{"packages": []}' >"${WORK}/m.json"
+  rc=0
+  judge_meta "${WORK}/m.json" >/dev/null || rc=$?
+  expect S18 2 "" "${rc}" ""
+  printf '%s\n' 'not json' >"${WORK}/m.json"
+  rc=0
+  judge_meta "${WORK}/m.json" >/dev/null || rc=$?
+  expect S19 2 "" "${rc}" ""
+  # judge_lock（K）
+  lexpect S20 0 "" "$(lockpkg r-efi 6.0.0 "${T}" "${CK}")"
+  lexpect S21 0 "K2 r-efi 6.0.0" "$(lockpkg r-efi 6.0.0 "git+https://example.invalid/x#abc" "${CK}")"
+  lexpect S22 0 $'K2 r-efi 6.0.0\nK3 r-efi 6.0.0' "$(lockpkg r-efi 6.0.0 - -)"
+  lexpect S23 0 "K3 r-efi 6.0.0" "$(lockpkg r-efi 6.0.0 "${T}" "abc")"
+  lexpect S24 0 "K1 r-efi 6.0.1" "$(lockpkg r-efi 6.0.1 "${T}" "${CK}")"
+  lexpect S25 0 "" "$(lockpkg serde 1.0.0 "${T}" "${CK}")"
+  lexpect S26 2 "" ""
+  # judge_deny（D）: 正しい形・増えた例外・形の変化・allow や clarify への LGPL
+  base=$'[licenses]\nallow = [\n    "MIT",\n]\n\n# note\n[[licenses.exceptions]]\ncrate = "r-efi@=6.0.0"\nallow = ["LGPL-2.1-or-later"]\n\n[bans]\nwildcards = "deny"'
+  dexpect S27 0 "" "${base}"
+  dexpect S28 0 $'D1\nD4' "${base}"$'\n\n[[licenses.exceptions]]\ncrate = "other"\nallow = ["LGPL-2.1-or-later"]'
+  dexpect S29 0 "D1" "${base}"$'\n[[licenses.exceptions]]\ncrate = "x"\nallow = ["MIT"]'
+  dexpect S30 0 "D3" "${base/@=6.0.0/@6.0.0}"
+  dexpect S31 0 "D3" "${base/@=6.0.0/}"
+  dexpect S32 0 "D3" "${base/'allow = ["LGPL-2.1-or-later"]'/'allow = ["LGPL-2.1-or-later", "GPL-3.0-only"]'}"
+  dexpect S33 0 "D4" "${base/'    "MIT",'/'    "MIT",
+    "LGPL-2.1-or-later",'}"
+  dexpect S34 0 "D1" "${base/'[[licenses.exceptions]]'/'# [[licenses.exceptions]]'}"
+  dexpect S35 0 $'D2\nD5' "${base}"$'\n[[licenses.clarify]]\ncrate = "r-efi"\nexpression = "MIT"\n[licenses.exceptions]'
+  dexpect S36 0 "D2" "${base}"$'\n[licenses]\nexceptions = []'
+  rc=0
+  judge_deny "${WORK}/no-such-file" >/dev/null || rc=$?
+  expect S37 2 "" "${rc}" ""
+  # 実の cargo metadata（path の package で差し替えを再現）。標準エラーに file lock の待ちが混じっても結果は変わらない。
+  mkdir -p "${f}" || {
+    log "error: cannot create selftest dir; cannot inspect"
+    exit 2
+  }
+  mkfix "${f}/q1" q1 0.1.0 MIT ../r1 && mkfix "${f}/r1" r-efi 6.0.0 "${TRI}" -
+  mkfix "${f}/q2" q2 0.1.0 MIT ../r2 && mkfix "${f}/r2" r-efi 6.0.0 "LGPL-2.1-or-later" -
+  mkfix "${f}/q3" q3 0.1.0 MIT - || exit 2
+  for i in q1 q2 q3; do
+    (cd "${f}/${i}" && cargo generate-lockfile --offline >/dev/null 2>&1) || {
+      log "error: cannot create selftest lockfile (${i}); cannot inspect"
+      exit 2
+    }
+  done
+  # shellcheck disable=SC2329 # run_meta 内の cargo として呼ばれる
+  cargo() {
+    echo "    Blocking waiting for file lock on package cache" >&2
+    command cargo "$@"
+  }
+  for i in q1 q2 q3; do
+    run_meta "${f}/${i}" offline "${f}/${i}.json" "${f}/${i}.err" || exit 2
+    grep -q 'Blocking waiting' "${f}/${i}.err" || {
+      log "FAIL selftest S38: the file lock noise was not produced"
+      exit 1
+    }
+  done
+  unset -f cargo
+  rc=0
+  out="$(judge_meta "${f}/q1.json")" || rc=$?
+  expect S39 0 "L2 r-efi 6.0.0" "${rc}" "${out}"
+  rc=0
+  out="$(judge_meta "${f}/q2.json")" || rc=$?
+  expect S40 0 $'L2 r-efi 6.0.0\nL3 r-efi 6.0.0' "${rc}" "${out}"
+  rc=0
+  out="$(judge_meta "${f}/q3.json")" || rc=$?
+  expect S41 0 "" "${rc}" "${out}"
+  rc=0
+  out="$(judge_lock "${f}/q2/Cargo.lock")" || rc=$?
+  expect S42 0 $'K2 r-efi 6.0.0\nK3 r-efi 6.0.0' "${rc}" "${out}"
+  log "selftest ok (S1-S42)"
+}
+
+cleanup() { rm -rf "${WORK}" 2>/dev/null || true; }
+
+# tracked_locks: 追跡された Cargo.lock の一覧（.agents/ の見本を除く）。git が使えなければ 2。
+tracked_locks() {
+  local out
+  out="$(git -C "${ROOT_DIR}" ls-files 2>/dev/null)" || return 2
+  printf '%s\n' "${out}" | grep -E '(^|/)Cargo\.lock$' | grep -v '^\.agents/' | sort || true
+}
+
+main() {
+  reject_args "$(basename "$0")" "$@"
+  local c
+  for c in cargo jq awk sort mktemp mkdir rm grep git; do
+    require_cmd "${c}" || exit 2
+  done
+  if ! cd "${ROOT_DIR}" 2>/dev/null; then
+    log "error: cannot enter repository root; cannot inspect"
+    exit 2
+  fi
+  if ! mkdir -p "${ROOT_DIR}/target" 2>/dev/null; then
+    log "error: cannot create target/; cannot inspect"
+    exit 2
+  fi
+  if ! WORK="$(mktemp -d "${ROOT_DIR}/target/license-exceptions.XXXXXX" 2>/dev/null)"; then
+    log "error: cannot create work dir; cannot inspect"
+    exit 2
+  fi
+  trap cleanup EXIT
+
+  selftest
+
+  local viol="" out rc ws locks want have n found=0
+  # deny.toml の例外の形
+  rc=0
+  out="$(judge_deny "${ROOT_DIR}/deny.toml")" || rc=$?
+  if [ "${rc}" -ne 0 ]; then
+    log "error: cannot read deny.toml; cannot inspect"
+    exit 2
+  fi
+  [ -z "${out}" ] || viol="${viol}${out//$'\n'/ }"$'\n'
+
+  # Cargo.lock の一覧が検査する workspace と一致すること
+  rc=0
+  locks="$(tracked_locks)" || rc=$?
+  if [ "${rc}" -ne 0 ]; then
+    log "error: cannot list tracked Cargo.lock files; cannot inspect"
+    exit 2
+  fi
+  want="$(printf '%s\n' "${EXPECTED_LOCKS[@]}" | sort)"
+  if [ "${locks}" != "${want}" ]; then
+    log "error: tracked Cargo.lock files differ from the inspected workspaces; cannot inspect (update WORKSPACES)"
+    exit 2
+  fi
+
+  for ws in "${WORKSPACES[@]}"; do
+    have="${ROOT_DIR}/${ws}"
+    run_meta "${have}" locked "${WORK}/meta.json" "${WORK}/meta.err" || exit 2
+    rc=0
+    out="$(judge_meta "${WORK}/meta.json")" || rc=$?
+    if [ "${rc}" -ne 0 ]; then
+      log "error: cannot read cargo metadata output (${ws}); cannot inspect"
+      exit 2
+    fi
+    [ -z "${out}" ] || viol="${viol}[${ws}] ${out//$'\n'/ }"$'\n'
+    n="$(jq -r --arg name "${EXC_NAME}" '[.packages[] | select(.name == $name)] | length' "${WORK}/meta.json")" || exit 2
+    found=$((found + n))
+    rc=0
+    out="$(judge_lock "${have}/Cargo.lock")" || rc=$?
+    if [ "${rc}" -ne 0 ]; then
+      log "error: cannot read Cargo.lock (${ws}); cannot inspect"
+      exit 2
+    fi
+    [ -z "${out}" ] || viol="${viol}[${ws}] ${out//$'\n'/ }"$'\n'
+    log "scan ${ws}: ${EXC_NAME} packages: ${n}"
+  done
+
+  if [ -n "${viol}" ]; then
+    printf '%s' "${viol}" | while read -r line; do
+      log "violation: ${line}"
+    done
+    log "FAIL: the LGPL exception for ${EXC_NAME}@=${EXC_VER} has no safe basis (DPOL-22, DPOL-24)"
+    exit 1
+  fi
+  if [ "${found}" -eq 0 ]; then
+    log "ok: ${EXC_NAME} is not in the dependency graph; the exception is unused (DPOL-22)"
+  else
+    log "ok: ${EXC_NAME} is ${EXC_VER} from crates.io with the three-way license expression (DPOL-22, DPOL-24)"
+  fi
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  main "$@"
+fi

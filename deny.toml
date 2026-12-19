@@ -48,9 +48,13 @@ confidence-threshold = 0.8
 #       足すのは LGPL-2.1-or-later だけ。版が上がると例外は効かず、将来の版が LGPL だけに変わっても通らない。
 # 期限: 2027-06-12。期限が来たら利用者が見直す。期限切れの自動の検出は TASK-671 の範囲で、まだ無い。
 # 承認の根拠: 利用者の決定（2026-12-19。D-2026-12-19-12 の (3)(a)）。
-# 限界: r-efi 6.0.0 の式が LGPL-2.1-or-later だけに変わった物でも通る（三重の式であることまでは検査しない）。
-#       crates.io から取る限り、公開済みの 6.0.0 の内容は変わらず Cargo.lock の checksum で固定される。例外は名前と版だけを見るので、checksum の無い
-#       ローカルの package でも通った。出所の検査（[sources]）は TASK-673 (5/6) までまだ無い。git・path・[patch] での差し替えは試していない。
+# 検査: scripts/check-license-exceptions.sh（make license-exceptions。make lint から呼ぶ）が cargo metadata --locked と Cargo.lock で、
+#       r-efi が crates.io 由来・6.0.0・MIT OR Apache-2.0 OR LGPL-2.1-or-later の三重の式であることと、この例外が上の 1 件だけであることを確かめる。
+#       差し替え（git・path・[patch]）・単独 LGPL・版違い・例外の追加を検知する（自己試験と使い捨ての構成で確認）。r-efi の版が上がると L1 で止まり、見直しになる。
+#       根拠: 利用者の決定（2026-12-19。AI レビューの P1 への対応の伺い。spec への記録は別の作業）。
+# 限界: cargo deny 単独の実行では、この例外は名前と版だけを見て効く（出所・式・ビルドメタデータは見ない）。上の検査は make lint で並べて見る。
+#       検査の範囲はルートと crates/trial-deps/fuzz の workspace で、.cargo/config の source 置換は見ない。checksum は形だけ見る。
+#       出所の検査（[sources]）は TASK-673 (5/6) までまだ無い。期限切れの自動の検出は TASK-671 まで無い。
 [[licenses.exceptions]]
 crate = "r-efi@=6.0.0"
 allow = ["LGPL-2.1-or-later"]
