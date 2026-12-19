@@ -151,7 +151,8 @@ const ONE: RedemptionEffects = RedemptionEffects {
 };
 
 /// 招待の契約のケース表。[0] 失敗の注入、[1] 同時消費（どちらも ADB-6・AUDB-14）、
-/// [2] 全文の後と commit の直前の失敗の注入と再試行、[3] 連絡先つきの同時消費（どちらも AUDB-53）。
+/// [2] 全文の後と commit の直前の失敗の注入と再試行、[3] 連絡先つきの同時消費（どちらも AUDB-53）、
+/// [4] 連絡先の無い招待の拒否（IDLK-26）。
 pub fn cases<
     S: InvitationStore
         + InvitationSeed
