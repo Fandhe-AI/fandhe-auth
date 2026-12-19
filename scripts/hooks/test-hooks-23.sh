@@ -166,8 +166,8 @@ tp_run "C3 unreadable TOML is not inspectable" "${t}" 2 "[check-test-paths.sh] e
 t="$(tp_tree c4)"
 mkdir -p "${t}/crates/newcrate/src"
 printf '[package]\nname = "n"\n' > "${t}/crates/newcrate/Cargo.toml"
-sed -i.bak "/^members/s|\]$|, \"crates/newcrate\"]|" "${t}/Cargo.toml"
-rm -f "${t}/Cargo.toml.bak"
+c4_line="$(grep '^members' "${t}/Cargo.toml")"
+printf '[workspace]\n%s, "crates/newcrate"]\n' "${c4_line%]}" > "${t}/Cargo.toml"
 tp_run "C4 unclassified member is not inspectable" "${t}" 2 "[check-test-paths.sh] error: Cargo.toml: unclassified-member newcrate"
 
 t="$(tp_tree c5)"
@@ -188,8 +188,11 @@ tp_run "C8 violation with scan error is not inspectable" "${t}" 2 "[check-test-p
 # C9 package.build が走査の対象の外を指す形は検査不能（DPOL-28）
 t="$(tp_tree c9)"
 tp_add "${t}" crates/core/Cargo.toml '[package.metadata.x]' 'k = 1'
-sed -i.bak '/^\[package\]/a build = "../../shared-build.rs"' "${t}/crates/core/Cargo.toml"
-rm -f "${t}/crates/core/Cargo.toml.bak"
+{
+  printf '[package]\nbuild = "../../shared-build.rs"\n'
+  grep -v '^\[package\]$' "${t}/crates/core/Cargo.toml"
+} > "${t}/crates/core/Cargo.toml.new"
+mv "${t}/crates/core/Cargo.toml.new" "${t}/crates/core/Cargo.toml"
 printf 'fn main() { println!("cargo:rustc-cfg=special"); }\n' > "${t}/shared-build.rs"
 tp_run "C9 package.build outside the scan is not inspectable" "${t}" 2 "[check-test-paths.sh] error: crates/core/Cargo.toml: build-script-outside-scan"
 
