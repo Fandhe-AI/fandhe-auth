@@ -5,7 +5,8 @@
 //! 鍵つき MAC は組込み先の口 `SidMacPort` で受け、鍵は core に入れない（SECR-5・SECR-16・DPOL-47・LIB-21）。
 //! 導出の鍵は全インスタンスで共有する（CLM-15・TASK-334）。鍵が無ければ失敗し、代わりの鍵で導かない（CLM-11）。
 //! 形は 128 ビットの base64url の 22 文字、上限 64 文字（D-2026-10-21-5 の (1)。上限は PoC 未測定の初期値）。
-//! 範囲外: 一定性・60 行・250 x 4 の試験（#488〜#490）、通知側から引く形（#491）、発行への結線。
+//! 一定性・衝突 0 の試験は `constancy_tests`（#488）。
+//! 範囲外: 60 行・250 x 4 の試験（#489・#490）、通知側から引く形（#491）、発行への結線。
 //! この module があっても CLM-12 を満たしたことにはならない（ACPT-7）。
 //! 用途の語・型の名前・置き場は〔提案〕で、人の確認待ち（LIB-15）。
 
@@ -132,5 +133,7 @@ pub(crate) fn derive_sid(
     Ok(DerivedSid(base64url::encode(&mac[..SID_DERIVED_BYTES])))
 }
 
+#[cfg(test)]
+mod constancy_tests;
 #[cfg(test)]
 mod tests;
