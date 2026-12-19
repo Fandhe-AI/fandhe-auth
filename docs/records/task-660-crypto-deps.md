@@ -2,6 +2,7 @@
 
 `TASK-660`（親 Issue #284）の記録の置き場。根拠は `DPOL-4`・`DPOL-47`（関連は `LIB-21`・`TASK-715`）。
 1/4（Issue #285）の節を埋め、2/4〜4/4 は見出しだけ置く。
+（→ 2026-12-19 追記: 2/4・3/4 の節を埋めた。上の文は記録した時点のもので、書き換えない）
 
 この文書は実行したコマンドと出力の事実だけを書く。判定・「確定」への変更・例外の承認は人が行う（`ACPT-7`）。
 「検証済み」とは書かない。判定の欄は空けてある。spec の本文は転記せず ID で引く。
@@ -178,7 +179,60 @@ lock にある名前の件数（`grep -c`）: `subtle` 1・`ring` 1・`aws-lc-rs
 
 ## 3/4 走査の CI への搭載（#287）
 
-後続の段で書く。
+### 1. 目的と範囲
+
+- 自前の暗号の実装が 0 件であることを CI で確かめられる状態を確かめ、記録する（`DPOL-4`・`DPOL-47`）。
+- 走査の新設・CI の変更はしていない。`TASK-715` 4/4（#5170）で結線済みの経路を確かめるだけで、`ci.yml`・`scripts/`・`Makefile` は変えていない。
+- 合否の対象は本番 6 crate（`core`・`secret`・`db-tests`・`client`・`plugin-oidc`・`backend`）。試験専用のメンバーは参考の警告で、合否に数えない（#6207 のとおり今のまま）。
+
+### 2. 基準
+
+- 実行時の base: `origin/main` の `497386ac`（2/4 の対照 S27〜S36 を含む）。
+- spec の pin: この実行環境では submodule を取得しておらず、spec 本文は読んでいない。
+- ツールの版: GNU bash 5.3.9、ugrep 7.8.4（`grep`）。
+
+### 3. 結線の内容
+
+結線の詳細は `task-715-crypto-deps.md` の 4/4 の節を参照し、ここでは繰り返さない。base で確かめた連鎖は次のとおり。
+
+- `.github/workflows/ci.yml` の `on:` は `pull_request`（opened・synchronize・reopened）と `push`（main）で、paths の絞り込みは無い。
+- `check` ジョブ（`name` は `make check (editorconfig-checker + shellcheck)`）に `if:` は無く、`make check` を呼ぶ。`ci-complete` の `needs` に `check` がある。
+- `Makefile` の `check` は `scripts/check.sh` を呼び、その中の `crypto-scan (scripts/check-crypto-primitives.sh)` の段が引数なしで走査器を呼ぶ。`|| true`・条件分岐・環境変数・引数による外す道は無い。
+- 走査器は実行のたびに自己試験を先に流す。終了コードは 0 が合格、1 が違反か自己試験の失敗、2 が検査不能。
+
+### 4. 測り方
+
+| コマンド | 終了コード | 出力の要点 |
+|---|---|---|
+| `make check` | 0 | `selftest ok`、C1〜C5 は各 0、`scanned: production files 461, test-only files 277; violations 0` |
+| `make crypto-scan` | 0 | 同上（`violations 0`） |
+| 本番 crate の下に未追跡の probe（C1 の定数 1 つ）を置いて `make check`（消した。コミットしない） | 2（make の失敗） | C1: 1、`production files 462 ... violations 1` |
+| probe を消して `git status --porcelain` | 空 | 作業ツリーは元に戻った |
+| probe を消した後の `make check` | 0 | `production files 461 ... violations 0` |
+| CI の実行（run 50450404045。`pull_request`、head `c3cc2ecc`。#7096 の PR で 2/4 の対照を含む）の `check` ジョブのログ | success | `crypto-scan (scripts/check-crypto-primitives.sh)` の段、`selftest ok`、C1〜C5 は各 0、`production files 461, test-only files 277; violations 0` |
+
+故意に赤くする PR は作っていない。入口の陽性はローカルの `make check`（CI が呼ぶのと同じ入口）で確かめた。
+
+### 5. 結果
+
+- 合否の範囲の検出は C1〜C5 が各 0 件、`violations 0`。走査したファイルは本番 461・試験専用 277。
+- 参考の警告は N1（本番）15、N2 0、試験専用 21。評価はしていない。
+- 走査は CI の `check` ジョブで実行され、上の実行で成功した。
+
+### 6. 限界
+
+- 走査は発見的で、人のレビュー（`TASK-83`）の代わりにならず（`CG-2`）、`DPOL-47` を確定にしない（`ACPT-7`）。規則の限界は 2/4 の 5 のとおり。
+- 合否は本番 6 crate だけ。
+- CI は PR の head のスクリプトを走らせるため、PR 自身が走査を書き換えうる。差分は PR 前の監査とレビューで見る（`task-715-crypto-deps.md` の 4/4 の扱いのとおり）。
+- 定期の実行（`scheduled.yml`）に `make check` は無い（事実のみ。この記録では足さない）。
+
+### 7. 未決・人が決めること
+
+新しい未決は無い。2/4 の 6 から持ち越す項（規則の集合が十分か・試験専用の crate を合否に含めるか〔#6207〕）はそのまま。
+
+### 8. 判定
+
+判定者: （空）／日付: （空）／結果: （空）
 
 ## 4/4 PoC の結果との比較（#288）
 
