@@ -1,0 +1,15 @@
+# TASK-668 (1/6) の厳格版。今は [graph] と [bans] だけを持つ。
+# [advisories] は TASK-668 (2/6)、[licenses]・[sources] は TASK-673 で足す。
+# CI への結線は TASK-680。それまでの cargo-deny の結果は参考結果である。
+# 例外（ignore・skip・skip-tree・allow・exceptions）は入れない（DPOL-20）。
+
+[graph]
+# TASK-668・DPOL-16 が求める cargo-deny のグラフの設定。試験用 feature を含む上位集合で見る。
+# cargo tree の本番の木の検査で --all-features を使わない規則とは別である。
+all-features = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "allow"
+# rsa は DPOL-15・DPOL-18・DPOL-21 で決まった名前。ほかの名前を足すかは未定（TASK-668 で決める）。
+deny = [{ crate = "rsa", reason = "RUSTSEC-2023-0071 (DPOL-15, DPOL-18)" }]

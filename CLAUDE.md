@@ -20,6 +20,7 @@ passkey・TOTP／コード／API Key は任意の別 crate、試行の制限は�
   次は `06-roadmap.md` の MS-1「決定と土台」（TASK-3 雛形・TASK-5 契約テスト用 DB）。
   TASK-4 の成果物（選定の記録 `D-2026-11-20-7`〜`13`・試し実装の結果 `D-2026-11-20-14`。feature の選び・K11）は spec に記録済みで、#29 は 2026-11-20 に閉じた。MSRV 1.100・edition 2024 は `Cargo.toml` に反映済み
   ルートの `Cargo.toml`（workspace）と段階 1 の crate の雛形（TASK-3 等）は入っている。実装は利用者の指示で Issue ツリーから進める。`deny.toml` はまだ無い（TASK-668）
+  2026-12-19 の追記（上の文は記録した時点のもので、書き換えない）: TASK-668 (1/6) でルートに `deny.toml` を置いた（`[graph]` と `[bans]` の `rsa` だけ。advisories は (2/6)、licenses・sources は TASK-673、CI への結線は TASK-680）
 - Issue ツリーと `implement-issue-tree` のラン（ルートは #8、Phase N = MS-N。`hold:boundary`・`hold:placement`・`hold:value` の確かめ、dryRun、#573・#3924・console の 25 行・「規約に反映しない点」などの追記）は、**利用者の指示で `implement-issue-tree` を回す前に**、どのルートで回すときも次を順に読む（ファイル冒頭に元の順序を書いてある）。他のファイルが「`CLAUDE.md` の確かめ・追記」と引くのはこれらを指す:
   - Issue ツリーの現況と `hold:boundary`・`hold:placement`・`hold:value` の確かめは `docs/implement-issue-tree-run/run-guard-hold-labels.md`
   - `hold:boundary` の 2026-12-08〜10 の追記群（付与した群と回す前の確かめ）は `docs/implement-issue-tree-run/run-guard-hold-boundary-addenda.md`
