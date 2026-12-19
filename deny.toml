@@ -19,8 +19,10 @@ ignore = []
 
 [licenses]
 # 許可リスト方式（DPOL-22・TASK-673）。ここに無いライセンスは拒否する。
-# NCSA は DPOL-22 の 2026-11-20 追記（D-2026-11-20-9）による。
-# 今の依存で使われない項目も外さない（DPOL-24）。
+# 各項目は DPOL-22 の許可リスト（TASK-673）の列挙で、下の項目は例外ではない。根拠 ID は DPOL-22・TASK-673・DPOL-24。
+# 今の依存で使われない項目も外さない（DPOL-24）。MPL-2.0 の許可の根拠も DPOL-22 で、fandhe-backend の許可リストへは足さない（DPOL-45）。
+# NCSA は入れていない。libfuzzer-sys のために全体許可にするか crate 限りの例外（[[licenses.exceptions]]）にするかは
+# TASK-668 の未決で、人が許可の範囲を記録するまで足さない（DPOL-20・DPOL-22 の 2026-11-20 追記・D-2026-11-20-9）。
 # LGPL はここに入れない。crate を限った例外は TASK-673 (3/6) で足す。
 allow = [
     "MIT",
@@ -34,7 +36,6 @@ allow = [
     "BSL-1.0",
     "CDLA-Permissive-2.0",
     "Zlib",
-    "NCSA",
 ]
 # ライセンス本文の照合の下限。QP-2 の厳格版と同じ値。
 confidence-threshold = 0.8
