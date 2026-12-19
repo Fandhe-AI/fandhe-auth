@@ -101,7 +101,7 @@ fn per_client_values_with_one_op_session_give_zero_matches() {
     assert_eq!((o.login_pages, o.login_posts), (1, 1));
     assert!(o.a_delivered && o.b_delivered && o.same_op_session);
     assert_eq!((o.sub_equal, o.sid_equal), (0, 0));
-    assert_eq!((o.state_mismatch, o.code_reuse_accepted), (0, 0));
+    assert_eq!(o.state_mismatch, 0);
 }
 
 /// 陰性対照: クライアントを無視する供給なら、一致を 1 と数えられる。
@@ -178,7 +178,6 @@ fn code_is_single_use_and_bound_to_its_client() {
     assert!(!host.redeem(Role::A, &code), "wrong client was accepted");
     assert!(host.redeem(Role::B, &code));
     assert!(!host.redeem(Role::B, &code), "code was reused");
-    assert_eq!(host.observe().code_reuse_accepted, 0);
 }
 
 #[test]

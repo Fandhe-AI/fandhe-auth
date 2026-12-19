@@ -159,7 +159,7 @@
 - 段階 A（経路の確認）。置き場は `crates/e2e-harness/tests/support/sso_host.rs`（試験コードの中だけ。公開 API にしない。仮称）と、`chrome_sso_sub_sid`・`firefox_sso_sub_sid`（`#[ignore]`。`make e2e-chrome`・`make e2e-firefox`）、ブラウザなしの `sso_host`（`make test`）。
 - 受付は OP・Service-A・Service-B の 3 役を loopback に立てる。ログインは passkey を使わないボタン 1 つの form（passkey は TASK-11）。A・B は sector を持たない別々の `client_id`（仮の試験値）。
 - **`sub`・`sid` は本体の導出（`derive_sub`・`sid`）ではなく、試験側の供給関数が（OP のセッション, `client_id`）の組ごとに作る乱数**。受け入れ条件 1 の「`sub`・`sid` が異なる」と `CLM-7` の合格には数えない。
-- 数えたもの（1 回ごと。値は出さない）: ログイン画面の表示 1・ログインの送信 1（A のみ）、B の発行が A と同じ OP のセッションから出た、`sub`・`sid` の A・B 間の一致 0、`state` の不一致 0、コード再使用の受理 0。各回は新しい受付と新しいブラウザのセッションで、3 回流してから 3/3 で判定する。
+- 数えたもの（1 回ごと。値は出さない）: ログイン画面の表示 1・ログインの送信 1（A のみ）、B の発行が A と同じ OP のセッションから出た、`sub`・`sid` の A・B 間の一致 0、`state` の不一致 0、コード再使用の拒否は別の試験（`sso_host` の引き換えの試験）で確かめる（1 回ごとの数えには入れない）。各回は新しい受付と新しいブラウザのセッションで、3 回流してから 3/3 で判定する。
 - 陰性対照（ブラウザなし）: クライアントを無視する供給で一致を 1 と数えられる／Cookie なしの B で追加のログインを数えられる。ほかに `redirect_uri` の完全一致・`state`・コードの 1 回限りと発行先の拘束・Host・Origin を確かめる。
 - Cookie は loopback でポートをまたいで共有されるため、サービス役は Cookie を読まず、出さない（B の追加のログイン 0 回は OP の Cookie だけで成り立つ）。OP とサービス役の host を分ける形は未実施。
 - 実行: Chrome（chromedriver と Chromium）で `1 passed`（3/3）を 3 回確認。Firefox は geckodriver と Firefox が無い環境のため **未検証**（`make e2e-firefox` を人が流す）。結果は〔仮想〕で、実機・Safari に数えない。

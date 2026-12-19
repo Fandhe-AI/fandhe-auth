@@ -90,7 +90,6 @@ struct Counts {
     login_posts: AtomicUsize,
     state_mismatch: AtomicUsize,
     code_reuse_rejected: AtomicUsize,
-    code_reuse_accepted: AtomicUsize,
 }
 
 struct Shared {
@@ -166,7 +165,6 @@ pub struct Observation {
     pub sub_equal: usize,
     pub sid_equal: usize,
     pub state_mismatch: usize,
-    pub code_reuse_accepted: usize,
 }
 
 pub struct SsoHost {
@@ -268,7 +266,6 @@ impl SsoHost {
             sub_equal: both.is_some_and(|(x, y)| x.1.expose() == y.1.expose()) as usize,
             sid_equal: both.is_some_and(|(x, y)| x.2.expose() == y.2.expose()) as usize,
             state_mismatch: c.state_mismatch.load(Ordering::SeqCst),
-            code_reuse_accepted: c.code_reuse_accepted.load(Ordering::SeqCst),
         }
     }
 }
@@ -621,7 +618,6 @@ pub mod scene {
             && o.sub_equal == 0
             && o.sid_equal == 0
             && o.state_mismatch == 0
-            && o.code_reuse_accepted == 0
     }
 
     /// `start` はブラウザのセッションを 1 つ作って返す。`runs` 回すべて流した後に、成功の件数で判定する。
