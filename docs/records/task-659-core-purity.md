@@ -77,3 +77,43 @@ HTTP サーバー・`fandhe-backend`・`fandhe-frontend`・`web-sys` への依�
 - `build` を含める厳しい側（C）の範囲の確認。
 - 表に当たらない名前を足すか。
 - 判定: （人が記入）
+
+## 2/8 依存の禁止を検査するスクリプト（#1670）
+
+### 1. 目的と範囲
+
+- `scripts/check-core-deps.sh`（名前は暫定）を足した。`fandhe-auth-core` の木に `DPOL-1` の分類の禁止の依存が 0 件かを検査する。
+- 範囲外: ソースの走査（#1671）、make・`scripts/help.sh`・`make check` への結線（#1672）、`scripts/lint.sh`・CI（#1673）、property test（#1674・#1675）。
+- `DPOL-1` の合否は `TASK-659` が主に持つ（`D-2026-12-19-2` の (3)(c)(i)・(4)(f)。spec の pin より後の決定）。
+
+### 2. `make lib-deps` との重なり
+
+- `make lib-deps`（`TASK-714`）は `core` を含む 4 crate をより広い表で既に検査している。このスクリプトは検出力を増やさない。
+- 足したのは 3 点: `DPOL-1` の群が表から抜けたら検査不能（2）にする確かめ、`core` だけの `DPOL-1` の結果、依存の名前と件数の出力。
+- 表は `check-lib-deps.sh` を `source` して導く（二重に持たない）。導いた群: runtime・db・http・browser の全行と、`fandhe-frontend` に当たる `host` の行。
+
+### 3. 基準
+
+- base: `origin/main` の `a161dc8c`。spec の pin: `6a17f4069c6ab89936aeb2e00c7778b5df679d5e`。
+
+### 4. 実行したコマンドと結果
+
+| コマンド | 終了コード・結果 |
+| --- | --- |
+| `scripts/check-core-deps.sh`（repo ルート・別の cwd） | 0。自己試験 C1〜C8 ok、依存 4 件（`fandhe-auth-secret`・`psl`・`psl-types`・`subtle`）、`scan fandhe-auth-core: 0` |
+| 陽性対照: 複製した repo で `core` に `tokio` の path 依存を足し lock を更新 | 検出（`violation: fandhe-auth-core -> tokio [runtime]`・`scan: 1`・`FAIL`） |
+| 引数を渡す | 2 |
+| `make lib-deps`・`make db-deps`・`make check`・`make lint` | いずれも 0 |
+| `make test-hooks` | `failed: 0`（part 12 に core-deps の試験を追加） |
+
+### 5. 自己試験（毎回先に流す）
+
+C1 normal の直接・C2 推移・C3 `package =` の別名（実名で検出）・C4 build は検出。C5 dev だけ・C6 依存なしは 0 件。C7 壊れた manifest と C8 群が 1 つ欠けた表（群ごと）は 2。
+
+### 6. 限界と未決（人が決める）
+
+- dev の依存・既定でない feature は合否に入らない。`secret` の本番 feature の後ろの依存は `lib-deps` が見る。表に無い名前は見つけない。
+- 辺に `build` を含める厳しい側（`DPOL-1` の字句は normal だけ）の確認、dev・`--all-features` の扱い、禁止の名前の追加は未決のまま。
+- `host` の `fandhe-` 前方一致の行を導くため、`core` が `fandhe-frontend` 以外の `fandhe-*`（本体の 4 crate を除く）に依存しても失敗する（`lib-deps` と同じ強さ）。
+- #1672 で結線すると `core` の木を `lib-deps` と二重に見る。時間を測って判断する。
+- 判定: （人が記入）
