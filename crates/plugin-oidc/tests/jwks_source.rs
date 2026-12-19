@@ -6,7 +6,7 @@ use core::task::{Context, Poll, Waker};
 use std::sync::Mutex;
 
 use fandhe_auth_core::external_login::{ConnectionId, PluginError};
-use fandhe_auth_plugin_oidc::id_token::{IdToken, SignatureInput};
+use fandhe_auth_plugin_oidc::id_token::{ConnectionAlg, IdToken, SignatureInput};
 use fandhe_auth_plugin_oidc::jwks::{
     ConnectionKeySource, JwksDocument, JwksFetch, JwksUri, JwksUriLimits, fetch_connection_jwks,
 };
@@ -155,5 +155,8 @@ fn secr_11_debug_does_not_leak_values() {
 fn plg_8_signature_input_keeps_pinned_connection() {
     let id = ConnectionId::new("pinned").unwrap();
     let t = IdToken::new(SecretString::new("a.b.c")).unwrap();
-    assert_eq!(SignatureInput::new(&id, &t).connection_id(), &id);
+    let alg = ConnectionAlg::new("ES256").unwrap();
+    let input = SignatureInput::new(&id, &alg, &t);
+    assert_eq!(input.connection_id(), &id);
+    assert_eq!(input.alg().as_str(), "ES256");
 }
