@@ -11,6 +11,7 @@
 # 毎回、先に偽 crate（実在の rsa は取得しない）と合成の出力の自己試験を流し、検出器が常に 0 を返す状態を防ぐ。
 # 出力は件数・規則名・code・crate 名・版だけ（cargo・cargo-deny の生の出力は絶対パスを含むため出さない）。
 # 限界: 組込み先の最終バイナリ・名前を変えた fork は対象外。発見的な検査で TASK-83 の代わりにならない。
+#   RP  RP 向け crate（RP_PKGS）が走査の範囲の根に無ければ検査不能（2。TASK-669 3/4。範囲から黙って外れる道を塞ぐ）。
 # 終了コード: 0 合格 / 1 違反または自己試験の異常 / 2 検査不能（fail-closed）。
 set -euo pipefail
 unset CDPATH
@@ -314,8 +315,10 @@ main() {
     log "C1 deny.toml shape: ok"
   fi
   selftest
+  rp_selftest
   check_member_classification
   build_feature_args "${PROD_FEATURES:-}"
+  check_rp_scope
 
   # B1
   run_bans "${ROOT_DIR}" "${WORK}/b.real"
