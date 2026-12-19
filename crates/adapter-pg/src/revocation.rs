@@ -179,6 +179,7 @@ pub async fn install_revocation_schema(pool: &PgPool) -> Result<(), sqlx::Error>
         session::SCHEMA_SESSIONS,
         session::SCHEMA_RECORDS,
         credential::SCHEMA,
+        crate::enrollment::SCHEMA,
         invitation::PRINCIPALS_SCHEMA,
         OUTBOX_SCHEMA,
         session::SCHEMA_SESSION_PRINCIPALS,
