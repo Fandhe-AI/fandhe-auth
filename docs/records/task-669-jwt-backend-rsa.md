@@ -101,3 +101,30 @@
 - 規則 RP は〔提案〕で暫定。
 
 判定者・日付・結果: （空。人が記入する）
+
+## 4/4 CI への搭載（#332）
+
+### 1. 結線先と理由
+
+- `jwt-features`（`DPOL-17`）は `scripts/lint.sh` の末尾に足した。`make lint` と CI の `lint` ジョブの両方で流れる。
+- `rsa-absent`（`DPOL-18`）は `cargo-deny` が要るため `lint.sh` には入れず、`lint` ジョブの別 step（`scripts/install-cargo-deny.sh` → `make rsa-absent`）に置いた。`lint.sh` に入れると `cargo-deny` の無い手元で `make lint` が落ちる。
+- 導入の版と SHA256 は最上位の `env`（`CARGO_DENY_VERSION`・`CARGO_DENY_SHA256`）を `deps-audit` ジョブと共用する。
+- 変えていない: `deps-audit` ジョブ（`TASK-680`）、ジョブの追加・check 名、`ci-complete` の本文と `needs`、`deny.toml`、2 つの検査の判定の規則。
+
+### 2. 確かめたこと
+
+- `make ci-needs`: 終了コード 0。`scripts/hooks/test-hooks-12.sh`: 部品の試験（`lint.sh` の結線・`ci.yml` の step・`install-cargo-deny.sh` の負の試験）が通る。
+- CI 上の `lint` ジョブの結果は push 前のため未検証。
+
+### 3. 限界
+
+- `DPOL-17`・`DPOL-18` を満たしたとは言わない（上の 4 章と同じ。`jsonwebtoken` は本番の木に 0 件、bans の `wildcard` の error が残る）。
+- 4 検査と `cargo-audit` の結線（`DPOL-34`）は `TASK-680` のまま。本 PR の緑をその合格と書かない。
+- `pull_request` では PR の版の `ci.yml`・`scripts/` が走る既存の限界がある（#5985）。
+- 人のレビュー（`TASK-83`）の代わりにならない。
+
+### 4. 人が決めること
+
+- `rsa-absent` を `lint` ジョブの別 step に置くこと、導入スクリプトの名前、ターゲット名（暫定）、`TASK-680` のときに `deps-audit` の導入を同じスクリプトに揃えるか。
+
+判定者・日付・結果: （空。人が記入する）

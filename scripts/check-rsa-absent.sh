@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 本番 crate 全体で `rsa`（RUSTSEC-2023-0071）が 0 件であることを、cargo-deny の bans と `cargo tree -i rsa` の 2 経路で検査する（TASK-669 (2/4)・DPOL-18）。
-# 呼び出し元: `make rsa-absent`。`make lint`・CI へはまだ結線しない（TASK-669 4/4）。検査を外す引数・環境変数は作らない（DPOL-30〜32）。
+# 呼び出し元: `make rsa-absent`・CI の lint ジョブの別 step（cargo-deny が要るため `make lint` には入れない。TASK-669 4/4）。検査を外す引数・環境変数は作らない（DPOL-30〜32）。
 #
 # 規則（どれも Claude の読み・案で〔提案〕・暫定。決めるのは人。ACPT-7）:
 #   B1  厳格版 deny.toml の bans の診断（code が banned で crate が rsa）が 1 件以上。終了コードでは判定しない（wildcard 等の別の error でも 2 になるため）。

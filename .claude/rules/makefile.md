@@ -62,7 +62,7 @@ description: >
 | `build` | `cargo build --workspace --locked`（直書き） | ソースを変更しない。`--locked` で `Cargo.lock` の外を解決しない。`--all-features` は付けない（DPOL-31）。CI の `build-test` ジョブと同一（TASK-6）。名前は暫定 |
 | `test` | `cargo test --workspace --locked`（直書き） | ソースを変更しない。`--locked`・`--all-features` なし。CI の `build-test` ジョブと同一（TASK-6）。名前は暫定 |
 | `fmt` | `cargo fmt --all`（直書き） | rustfmt を適用する（ソースを書き換える唯一の make ターゲット） |
-| `lint` | `scripts/lint.sh` | 検査のみ。`cargo fmt --check`・clippy `-D warnings`・`crate-deps`・`no-vendored`・`lib-deps`（#5164）・`db-deps`（末尾。TASK-663 4/4）・`ssl-roots`・`ssl-direct`・`jwt-backend`（末尾。TASK-665 5/6）。CI の `lint` ジョブと同一（TASK-6） |
+| `lint` | `scripts/lint.sh` | 検査のみ。`cargo fmt --check`・clippy `-D warnings`・`crate-deps`・`no-vendored`・`lib-deps`・`db-deps`（末尾。TASK-663 4/4）・`ssl-roots`・`ssl-direct`・`jwt-backend`（末尾。TASK-665 5/6）・`jwt-features`（末尾。669 4/4）。CI の `lint` ジョブと同一（TASK-6） |
 | `crate-deps` | `scripts/check-crate-deps.sh` | 検査のみ。crate 間の依存の向きを許可表と照合する。表に無い member・辺は失敗（fail-closed） |
 | `lib-deps` | `scripts/check-lib-deps.sh` | 検査のみ。本体の crate の通常の依存に禁止の crate が 0 件かを `cargo tree` と陰性対照で確かめる（LIB-2・TASK-714）。終了コードは 0 合格・1 違反・2 検査不能（直接実行のとき）。名前は暫定 |
 | `db-deps` | `scripts/check-db-deps.sh` | 検査のみ。RP 向け・共有型・frontend の crate の推移の依存（dev・全 feature を含む）に DB 実装・DB ドライバーが 0 件かを `cargo tree` と陰性対照で確かめる（DPOL-7・TASK-663 2/4）。終了コードは 0 合格・1 違反・2 検査不能（直接実行のとき）。`lint` の末尾から呼ばれる（4/4）。名前は暫定 |
@@ -72,8 +72,8 @@ description: >
 | `ssl-direct` | `scripts/check-openssl-direct.sh` | 検査のみ。`openssl`・`openssl-sys` の直接宣言が本番の `Cargo.toml` に 0 件であることを tomllib と `cargo metadata --no-deps` で確かめる（DPOL-10・DPOL-11・TASK-665 3/6）。規則は〔提案〕で暫定。自己試験つき。終了コードの 1・2 の区別は直接実行に適用される。`lint` の末尾から呼ばれる（5/6）。名前は暫定 |
 | `test-paths` | `scripts/check-test-paths.sh` | 検査のみ。試験用の経路を示す feature 定義・`cfg(…)` の分岐を、`Cargo.toml`（tomllib）とソース（字句解析で述語を閉じ括弧まで）から走査する（DPOL-28・DPOL-30・DPOL-32・TASK-676 2/8）。合否は本番メンバーの F1〜F5、試験専用メンバーは `T:` の参考。許可リストなし。規則・語の表は〔提案〕で暫定。自己試験つき。終了コードの 1・2 の区別は直接実行に適用される。`make check`・CI へは未結線（8/8）。名前は暫定 |
 | `jwt-backend` | `scripts/check-jwt-backend.sh` | 検査のみ。JWT の署名・検証が `aws-lc-rs`・`ring` に限られることを木で確かめる（DPOL-10・DPOL-11・TASK-665 4/6）。規則は〔提案〕で暫定。自己試験つき。`lint` の末尾から呼ばれる（5/6）。名前は暫定 |
-| `jwt-features` | `scripts/check-jwt-features.sh` | 検査のみ。`jsonwebtoken` の暗号 backend の feature が `aws_lc_rs` だけ（`rust_crypto` 無し）を `cargo tree -e features` で確認（DPOL-17・TASK-669 1/4）。規則は〔提案〕で暫定・自己試験つき。RP 向けが範囲外なら 2。`lint` へはまだ 4/4。名前は暫定 |
-| `rsa-absent` | `scripts/check-rsa-absent.sh` | 検査のみ。bans の `banned` 診断と `cargo tree -i rsa` の両方で `rsa` 0 件・`deny.toml` の形（C1）を確認（DPOL-18・TASK-669 2/4）。規則は〔提案〕で暫定・自己試験つき。RP 向けが範囲外なら 2。`lint` へはまだ 4/4。名前は暫定 |
+| `jwt-features` | `scripts/check-jwt-features.sh` | `jsonwebtoken` の暗号 backend の feature が `aws_lc_rs` だけ（`rust_crypto` 無し）を確認（DPOL-17・669 1/4）。規則は〔提案〕で暫定・自己試験つき。RP 範囲外なら 2。末尾から呼ぶ（4/4）。名前は暫定 |
+| `rsa-absent` | `scripts/check-rsa-absent.sh` | bans と `cargo tree -i rsa` の両方で `rsa` 0 件・`deny.toml` の形（C1）を確認（DPOL-18・TASK-669 2/4）。規則は〔提案〕で暫定・自己試験つき。RP 範囲外なら 2。CI の別 step（cargo-deny が要る。4/4）。名前は暫定 |
 | `crypto-scan` | `scripts/check-crypto-primitives.sh` | 検査のみ。暗号の基本処理の自作を発見的に走査する（LIB-21・DPOL-4・DPOL-47・TASK-715 3/4）。`check` からも呼ばれる（4/4）。合否は本番メンバーの規則 C1〜C5、試験専用メンバーと N1・N2 は参考の警告。陽性・陰性対照の自己試験つき。終了コードの 1（違反）・2（検査不能）の区別は直接実行に適用される。名前は暫定 |
 | `ci-needs` | `scripts/check-ci-complete.sh` | 契約の本文は `docs/rules/makefile/ci-needs-contract.md` に原文のまま移した（context 予算。#5219）。`ci.yml` のジョブの追加・`ci-complete` の変更・`pr-title.yml` の変更の前に読む |
 | `html-scan` | `scripts/check-safe-html.sh` | 検査のみ。HTML の出力が SafeHtml に限られることを発見的に走査する（UISF-2・UISF-18・TASK-771 2/8）。合否は本番メンバーの規則 H0〜H3、試験専用メンバーは参考の警告。自己試験つき。終了コードの 1（違反）・2（検査不能）の区別は直接実行に適用される。`check` への結線は #5802。名前は暫定 |
