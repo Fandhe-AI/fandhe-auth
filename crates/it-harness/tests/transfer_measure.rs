@@ -261,6 +261,14 @@ fn aaud11_rejects_invalid_runs_and_never_overwrites() {
         .unwrap_err(),
         MeasureError::InvalidRuns
     );
+    for bad in ["", "a\njudgment: ok", "a b", "a\tb", "caf\u{e9}"] {
+        let mut mm = machine_conditions();
+        mm.push(("extra", bad.to_owned()));
+        assert_eq!(
+            TransferMeasurement::new(vec![run(&awaiting(), None)], vec![None], mm).unwrap_err(),
+            MeasureError::InvalidRuns
+        );
+    }
     for bad in [
         "x.txt",
         "it-run-1-2.txt",

@@ -137,7 +137,7 @@ Claude の読み・案で、判定ではない。方式・上限の値・推奨�
 | `response_lower` / `response_upper` | `応答 - a1` / `応答 - a0`（成功だけ） |
 | `respond_call` | `respond` の中だけ（(i) の待ちが足す時間） |
 
-時計の逆行は標本から外し `timing_clock_reversed` の件数で残す。位置取得を `issue` から切り離す 3 段の形（`prepare`・`commit`・`locate`）は作っていない（`a1` が位置取得の後になる）。
+時計の逆行は標本から外し `timing_clock_reversed` の件数で残す。件数は標本の件数ではなく延べで、同じ発行が切断点・追いついた後・応答の集計のそれぞれで逆行すれば、その数だけ数える。位置取得を `issue` から切り離す 3 段の形（`prepare`・`commit`・`locate`）は作っていない（`a1` が位置取得の後になる）。
 
 ### M1〜M9 のうち埋めたもの
 

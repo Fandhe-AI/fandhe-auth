@@ -120,7 +120,7 @@ pub struct TimingReport {
     pub respond_call: Dist,
     /// 成功を返さなかった理由別の件数。
     pub failures: FailureCounts,
-    /// 時計の逆行で標本から外した件数。
+    /// 時計の逆行で標本から外した延べの件数（同じ発行でも、切断点・追いついた後・応答の集計ごとに数える）。
     pub clock_reversed: u64,
 }
 

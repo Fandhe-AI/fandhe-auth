@@ -89,6 +89,13 @@ fn valid_run_name(n: &str) -> bool {
             .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// 機材の値か。非空で ASCII の英数字と `-_.` だけを通す（行の差し込みを防ぐ）。
+fn valid_machine_value(v: &str) -> bool {
+    !v.is_empty()
+        && v.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
 /// 複数回の測定。構築時に検査する。
 #[derive(Clone, Debug)]
 pub struct TransferMeasurement {
@@ -99,7 +106,7 @@ pub struct TransferMeasurement {
 
 impl TransferMeasurement {
     /// 回ごとの試行と実行の記録のファイル名（無ければ `None`）から作る。
-    /// 0 回・回ごとに条件か方式が違う・ファイル名の形が不正・件数の不一致は誤り。
+    /// 0 回・回ごとに条件か方式が違う・機材の値の形が不正・ファイル名の形が不正・件数の不一致は誤り。
     pub fn new(
         runs: Vec<TimedTransferTrial>,
         run_records: Vec<Option<String>>,
@@ -110,6 +117,9 @@ impl TransferMeasurement {
         }
         if run_records.iter().flatten().any(|n| !valid_run_name(n)) {
             return Err(MeasureError::InvalidRunRecord);
+        }
+        if machine.iter().any(|(_, v)| !valid_machine_value(v)) {
+            return Err(MeasureError::InvalidRuns);
         }
         let first = condition_of(&runs[0])?;
         for r in &runs[1..] {
