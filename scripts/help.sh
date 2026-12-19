@@ -31,6 +31,7 @@ cat <<'EOF'
   db-deps     scripts/check-db-deps.sh       RP 向け・共有型・frontend の crate が DB 実装に依存しない（0 件）ことの検査（cargo tree。dev・全 feature を含む。陰性対照つき。検査のみ）
   db-writes   scripts/check-db-writes.sh     RP 向け・共有型・frontend の crate に表への書き込み（SQL の書き込み・DDL）とストレージ契約の名指しが無い（0 件）ことの走査（陰性対照つき。検査のみ）
   no-vendored scripts/check-openssl-vendored.sh openssl-sys の vendored の検査（合否は本番メンバーの normal・build 依存で、既定 feature と PROD_FEATURES で明示した feature だけ。全 feature の走査は参考（警告）。静的リンクを強いる設定の検出を含む。検査のみ）
+  ssl-roots scripts/check-openssl-roots.sh openssl の逆依存の根が許可表（webauthn-rs 系の正確な名前）の中だけかの検査（直接の親の規則・openssl-sys も合否・来源は crates.io に限る・範囲は no-vendored の走査 A と同じ。許可表と読みは〔提案〕で暫定。自己試験つき。検査のみ）
   crypto-scan scripts/check-crypto-primitives.sh 自作の暗号処理の走査（合否は本番メンバーの C1〜C5。試験専用 crate と N1・N2 は参考の警告。発見的で人のレビューの代わりにならない。make check からも呼ばれる。検査のみ）
   ci-needs    scripts/check-ci-complete.sh   ci-complete の needs と ci.yml の全ジョブの一致・if: always()・skipped の許容の対の検査（ci-complete の本文と、ci.yml と同じディレクトリの pr-title.yml のファイル全体は正規形と照合し、解釈できない・不正な UTF-8・シンボリックリンクは終了コード 2。同じディレクトリの別の workflow ファイルのジョブの check 名が `ci-complete`・`pr-title.yml` の check 名と同じ形（ジョブ ID が `ci-complete` なら `name` の値によらず。`ci.yml` 内の `pr-title.yml` と同名のジョブを含む。大文字小文字・空白の連なりを畳む）と、照合できない形（名前の式・`~`／`null` の `name`・閉じない引用符やフロー形式（深い行を含む）・`strategy`・読めない構造）も終了コード 2。発見的な行の走査で YAML を完全には解釈せず、限界は script の冒頭に書いてある。make check からも呼ばれる。検査のみ）
   html-scan   scripts/check-safe-html.sh     HTML の出力が SafeHtml に限られることの走査（合否は本番メンバーの H0〜H3。試験専用 crate は参考の警告。発見的で人のレビューの代わりにならない。検査のみ）

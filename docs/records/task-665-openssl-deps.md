@@ -72,6 +72,38 @@
 
 ## 2/6 根の許可範囲の判定の検査（#306）
 
+`scripts/check-openssl-roots.sh`（`make ssl-roots`。名前は暫定）を足した。根拠は `DPOL-10`・`DPOL-11`。以下の読みと案は Claude のもので、決めるのは人（`ACPT-7`）。
+
+### 1. 目的と範囲
+
+- 根は直接の親で読む。`openssl`・`openssl-sys` に辺を持つ package が許可表に正確な名前で載っていることを求める（〔提案〕）。経路のどこかに許可の crate があれば許す読みは採っていない。
+- 許可表: `openssl` の親は `webauthn-rs-core`・`webauthn-attestation-ca`、`openssl-sys` の親は `openssl`・`webauthn-rs-core`・`webauthn-attestation-ca`。出典は spec の `03-poc/` の `Cargo.lock` の実測（`webauthn-rs` 0.5 系を使う PoC）。比較用の `alt/` と SAML の候補は `DPOL-10` が除くため入れていない。
+- `openssl-sys` も合否に入れる。親は crates.io 由来に限り、path・git の来源の親は表の名前でも `non-registry` の違反。
+- 範囲は `check-openssl-vendored.sh` の走査 A と同じ（試験専用メンバーを除く本番メンバー・normal と build・`--target all`・既定 feature + `PROD_FEATURES`）。分類表はそのスクリプトのものを使い、増やしていない。全 feature・全メンバーの走査は参考の警告。
+- 検査を外す引数・環境変数は無い。毎回、合成の木（J1-J10）と偽 crate（K1-K7）の自己試験を先に流す。
+
+### 2. 基準
+
+- base: `3b526a03`。spec の pin は `6a17f406`（ローカルの checkout は別の commit で、`DPOL-10`・`DPOL-11`・`TASK-665` の行に差は無い）。
+- cargo 1.100.0・rustc 1.100.0。`PROD_FEATURES` は空。
+
+### 3. 実行の結果
+
+- `scripts/check-openssl-roots.sh`: 終了コード 0。`selftest ok (J1-J10, K1-K7)`・`scan A openssl: 0`・`scan A openssl-sys: 0`・参考の走査 B・C の違反は各 0。
+- 陰性の確かめ（一時的に判定の比較を反転）: 自己試験が `FAIL selftest J2` で止まることを 1 回見て、元に戻した。
+
+### 4. 未決・人が決めること
+
+- 「根」を直接の親で読むか経路で読むか
+- 許可表の名前の集合
+- `openssl-sys` を合否に入れること
+- 来源を crates.io に限ること
+- dev の辺・別 workspace の `crates/trial-deps/fuzz`（1/6 からの持ち越し）
+- ターゲット名 `ssl-roots`
+- CI への結線は #309。検出力の対照は #310。
+
+判定者・日付・結果: （空。人が記入する）
+
 ## 3/6 openssl の直接宣言の検出（#307）
 
 ## 4/6 JWT の backend の確認（#308）
