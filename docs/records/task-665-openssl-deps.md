@@ -1,0 +1,81 @@
+# TASK-665 openssl の依存の記録
+
+`TASK-665`（親 Issue #304）の記録の置き場。根拠は `DPOL-10`・`DPOL-11`（関連は `DPOL-13`・`TASK-667`・`TASK-660`）。
+1/6（Issue #305）の節を埋め、2/6〜6/6 は見出しだけ置く。
+
+この文書は実行したコマンドと出力の事実だけを書く。判定・「確定」への変更・例外の承認は人が行う（`ACPT-7`）。
+「検証済み」とは書かない。判定の欄は空けてある。spec の本文は転記せず ID で引く。
+
+## 1/6 openssl の逆依存を調べる（#305）
+
+### 1. 目的と範囲
+
+- `cargo tree -i openssl` の現状の結果を記録する。後続の段（#306〜#310）の基準線に使う。
+- 「本番メンバー」の範囲は書き手の読みで、人が確かめる。`scripts/check-openssl-vendored.sh` の `PROD_PKGS`（`core`・`secret`・`db-tests`・`client`・`plugin-oidc`・`backend`）と同じ。
+  試験専用の 8 メンバー（`rp-stub`・`console-stub`・`it-harness`・`e2e-harness`・`load-harness`・`trial-deps`・`adapter-pg`・`minimal-host`）は参考として別に書く。
+- この段は記録だけで、検査スクリプト・Makefile・CI は変えない。
+
+### 2. 基準
+
+- base: `origin/main` の `b0f506b77ff3e6b92b46733994356fc6a69e7938`。
+- spec の pin: `6a17f4069c6ab89936aeb2e00c7778b5df679d5e`（`docs/spec`。submodule は取得しておらず、spec 本文は読んでいない）。
+- ツールの版: cargo 1.100.0 (3acc79c0c 2026-11-05)、rustc 1.100.0 (0ef1bc386 2026-11-09)。
+- `PROD_FEATURES`: 未設定（空文字）で流した。
+
+### 3. 測り方
+
+出力はパイプを通さず、stdout・stderr を別に受け、終了コードを直後に取った。
+
+| 記号 | コマンド | 終了コード | stdout | stderr |
+|---|---|---|---|---|
+| A | `cargo tree --locked --workspace -e normal,build --target all --features "" -i openssl` | 101 | 空 | `package ID specification 'openssl' did not match any packages` の 1 行 |
+| B | A に試験専用 8 メンバーの `--exclude` を足した形 | 101 | 空 | A と同じ 1 行 |
+| C | A の `-e normal,build,dev` 版 | 101 | 空 | A と同じ 1 行 |
+| D1 | A の `-i openssl-sys` | 101 | 空 | 対象 `openssl-sys` についての同種の 1 行 |
+| D2 | A の `-i native-tls` | 101 | 空 | 対象 `native-tls` についての同種の 1 行 |
+| D3 | A の `-i webauthn-rs` | 101 | 空 | 対象 `webauthn-rs` についての同種の 1 行 |
+| E | `grep -c '^name = "<名前>"' Cargo.lock`（`openssl`・`openssl-sys`・`native-tls`・`webauthn-rs`・`webauthn-rs-core`）と `grep -c '^name = ' Cargo.lock` | 名前ごとに 1（0 件） | 件数のみ | なし |
+| F | E と同じ grep を `crates/trial-deps/fuzz/Cargo.lock` に | 同上 | 件数のみ | なし |
+| G | `git grep -nE '^\s*openssl(-sys)?\s*=' -- '*Cargo.toml'` の件数 | 0 件 | 0 | なし |
+
+- `grep -c` は 0 件のとき終了コード 1 を返す。
+- 別の誤り（lockfile・manifest・feature 等）の診断は stderr に無かった。
+
+### 4. 結果
+
+- A・B・C は、指定した `-i` の対象（`openssl`）についての `did not match any packages` の診断だけで、一致なし（`absent`）。
+  B は試験専用を除いた絞り込みの結果（`filtered`）で、A・C の `absent` とは別に読む。A・C は workspace 全体で、`--exclude` していない。
+- D1〜D3 も同じく一致なし。
+- E: `Cargo.lock`（総数 208）に `openssl`・`openssl-sys`・`native-tls`・`webauthn-rs`・`webauthn-rs-core` の項は各 0 件。`Cargo.lock` は全 feature の解決を含むので、`--all-features` を使わずに feature の全域でも不在と読める。
+- F: 別 workspace の `crates/trial-deps/fuzz/Cargo.lock`（総数 12）も同じ 5 名が各 0 件。nightly の別 workspace のため `cargo tree` は流していない。
+- G: どの `Cargo.toml` にも `openssl`・`openssl-sys` の直接宣言は 0 件（参考。本格の検査は #307）。
+- 逆依存の根は現状なし。`webauthn-rs` 系もまだ依存に入っていない。
+
+### 5. 後続の段への引き継ぎ
+
+- #306（根の許可範囲の判定の検査）: 今は根が空のため、判定の対象が空。
+- #307（`openssl` の直接宣言の検出）: G が参考の基準線（0 件）。
+- #308（JWT の backend の確認）・#309（CI への搭載）・#310（検出力の対照）: この記録の A〜F が「一致なし」の基準線。
+
+### 6. 未決・人が決めること
+
+- 「本番メンバー」の範囲の読み（上の 1）。
+- `webauthn-rs` を足したときに許す根の名前の範囲（`webauthn-rs` 系の定義）。
+- dev 依存（C）を合否に含めるか。
+- 別 workspace（`crates/trial-deps/fuzz`）を対象にするか。
+
+### 7. 判定
+
+- 判定者:
+- 日付:
+- 結果:
+
+## 2/6 根の許可範囲の判定の検査（#306）
+
+## 3/6 openssl の直接宣言の検出（#307）
+
+## 4/6 JWT の backend の確認（#308）
+
+## 5/6 CI への搭載（#309）
+
+## 6/6 検出力の対照（#310）
