@@ -263,7 +263,7 @@ cargo deny --manifest-path crates/trial-deps/fuzz/Cargo.toml --locked --format j
 | `bans` | 実の workspace | `wildcard` 10・9・9、`duplicate`（warning）4・4・4 | あり（0.19.8 だけ 1 件多い） |
 | `bans advisories` | 実の workspace | `bans` の分は上と同じ、`advisories` は 0・0・0 | あり（同上） |
 
-- 版の間の差は `wildcard` の 1 件だけで、終了コードは変わらない。0.19.8 の出力にだけ `fandhe-auth-secret` の `wildcard` が 1 件あり（`crates/secret` の dev-dependency の自己参照 `path = "."`）、`fandhe-auth-adapter-pg` の `wildcard` は 0.19.8 が 5 件、0.20.2・0.22.3 が 4 件だった（外れた 1 件は特定していない）。
+- 版の間の差は `wildcard` の 1 件だけで、終了コードは変わらない。0.19.8 の出力にだけ `fandhe-auth-secret` の `wildcard` が 1 件あり（`crates/secret` の dev-dependency の自己参照 `path = "."`）、`fandhe-auth-adapter-pg` の `wildcard` は診断が 1 件で変わらず、その中の依存の数が 0.19.8 で 5、0.20.2・0.22.3 で 4 だった（診断の件数には数えない。外れた 1 つの依存は特定していない）。診断の件数の差 1 は `fandhe-auth-secret` の 1 件だけで、他の 9 クレートの診断は 3 版で同じ。
 - summary の `errors`・`warnings` の数も上の件数と一致した。設定の非推奨の警告など、上の表にない診断は 0 件。
 
 ### 5. 読み（書き手の読み）
