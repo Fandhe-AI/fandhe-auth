@@ -100,7 +100,6 @@ scan_file() {
   case "${rel}" in *.rs) ;; *) return 0 ;; esac
   awk '
     function chk(re, name) { if (l ~ re) print "W1|" NR "|" name }
-    function chko(re, name) { if ($0 ~ re) print "W1|" NR "|" name }
     {
       l = tolower($0)
       chk("(^|[^a-z0-9_])insert[[:space:]]+into([^a-z0-9_]|$)", "insert-into")
@@ -113,7 +112,7 @@ scan_file() {
       chk("(^|[^a-z0-9_])copy[[:space:]]+[a-z_\"][a-z0-9_.\"]*[[:space:]]*(\\([^)]*\\))?[[:space:]]+from[[:space:]]+(stdin|program)", "copy-from")
       chk("(^|[^a-z0-9_])(create|alter|drop)[[:space:]]+((temp|temporary|unlogged)[[:space:]]+)?table([^a-z0-9_]|$)", "ddl-table")
       chk("(^|[^a-z0-9_])truncate[[:space:]]+table([^a-z0-9_]|$)", "truncate-table")
-      chko("(^|[^A-Za-z0-9_])UPSERT([^A-Za-z0-9_]|$)", "upsert")
+      chk("(^|[^a-z0-9_])upsert([^a-z0-9_]|$)", "upsert")
       chk("(^|[^a-z0-9_])truncate[[:space:]]+[a-z_\"]", "truncate")
       if (l ~ /(^|[^a-z0-9_])include(_str|_bytes)?!/ && l ~ /\.sql/) print "W3b|" NR "|include-sql"
     }
@@ -184,7 +183,7 @@ selftest() {
     'const Q: &str = "COPY t FROM STDIN";' 'const Q: &str = "CREATE TABLE IF NOT EXISTS t (a int)";' \
     'const Q: &str = "DROP TABLE t";' 'const Q: &str = "TRUNCATE TABLE t";' 'const Q: &str = "TRUNCATE t";' \
     'const Q: &str = "truncate t";' 'const Q: &str = "truncate table t";' 'const Q: &str = "Truncate t";' \
-    '// UPSERT the row' 'const Q: &str = "insert into t values (1)";' 'const Q: &str = "delete from t";' \
+    '// UPSERT the row' '// upsert the row' '// Upsert the row' 'const Q: &str = "insert into t values (1)";' 'const Q: &str = "delete from t";' \
     'const Q: &str = "update t set a = 1";' 'const Q: &str = "ALTER TABLE t ADD COLUMN b int";'; do
     i=$((i + 1))
     expect_scan "W1-pos${i}" "w1_${i}.rs" "${s}" 'W1'
