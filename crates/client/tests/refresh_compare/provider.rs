@@ -1,0 +1,117 @@
+//! RP から見た Provider の模擬と、RP が保存する「今の refresh」（AUDB-19）。
+//! 値は連番の数値 ID で表し、文字列のトークンは作らない（SECR-23〜SECR-27）。
+
+use std::collections::HashSet;
+use std::sync::Mutex;
+
+use crate::frame::yield_once;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RefreshId(u64);
+
+/// 更新の結果。拒否の理由は一様で、区別を持たない。
+#[derive(Debug, PartialEq, Eq)]
+pub enum Exchange {
+    Renewed { next: RefreshId },
+    Rejected,
+    Transient,
+}
+
+struct State {
+    current: RefreshId,
+    consumed: HashSet<RefreshId>,
+    revoked: bool,
+    next_id: u64,
+    arrivals: usize,
+    in_flight: usize,
+    max_in_flight: usize,
+    fail_next: bool,
+}
+
+/// 最初の提示だけ回転に成功し、消費済みの値の再提示で系列を失効する（AUDB-19）。
+pub struct FakeProvider(Mutex<State>);
+
+impl FakeProvider {
+    pub fn new() -> Self {
+        FakeProvider(Mutex::new(State {
+            current: RefreshId(1),
+            consumed: HashSet::new(),
+            revoked: false,
+            next_id: 2,
+            arrivals: 0,
+            in_flight: 0,
+            max_in_flight: 0,
+            fail_next: false,
+        }))
+    }
+
+    pub fn initial(&self) -> RefreshId {
+        self.0.lock().expect("provider lock").current
+    }
+
+    /// 処理中を 1 回ずつ譲る。重なった提示が同時に処理中として数えられる。
+    pub async fn exchange(&self, presented: RefreshId) -> Exchange {
+        {
+            let mut s = self.0.lock().expect("provider lock");
+            s.arrivals += 1;
+            s.in_flight += 1;
+            s.max_in_flight = s.max_in_flight.max(s.in_flight);
+        }
+        yield_once().await;
+        let mut s = self.0.lock().expect("provider lock");
+        s.in_flight -= 1;
+        if std::mem::take(&mut s.fail_next) {
+            return Exchange::Transient;
+        }
+        if s.revoked {
+            return Exchange::Rejected;
+        }
+        if presented == s.current {
+            let next = RefreshId(s.next_id);
+            s.next_id += 1;
+            let old = std::mem::replace(&mut s.current, next);
+            s.consumed.insert(old);
+            return Exchange::Renewed { next };
+        }
+        if s.consumed.contains(&presented) {
+            s.revoked = true;
+        }
+        Exchange::Rejected
+    }
+
+    /// 次の提示を一時的な失敗にする（判定不能の経路の確認用）。
+    pub fn fail_next_exchange(&self) {
+        self.0.lock().expect("provider lock").fail_next = true;
+    }
+
+    /// 系列が生きていて、`refresh` が今の値であるか。
+    pub fn is_valid(&self, refresh: RefreshId) -> bool {
+        let s = self.0.lock().expect("provider lock");
+        !s.revoked && s.current == refresh
+    }
+
+    pub fn arrivals(&self) -> usize {
+        self.0.lock().expect("provider lock").arrivals
+    }
+
+    pub fn max_in_flight(&self) -> usize {
+        self.0.lock().expect("provider lock").max_in_flight
+    }
+}
+
+/// RP が保存するセッションの「今の refresh」。
+pub struct SessionRecord(Mutex<RefreshId>);
+
+impl SessionRecord {
+    pub fn new(initial: RefreshId) -> Self {
+        SessionRecord(Mutex::new(initial))
+    }
+
+    pub fn read(&self) -> RefreshId {
+        *self.0.lock().expect("record lock")
+    }
+
+    pub fn write(&self, refresh: RefreshId) {
+        *self.0.lock().expect("record lock") = refresh;
+    }
+}

@@ -9,6 +9,10 @@
 
 ### Changed
 
+- **破壊的変更**: `fandhe-auth-core` の監査の追記 `NewAuditEntry` に、人による確認の 3 項目（確認の明示・方法・ID）を持つ省略可能な欄を追加した（`TASK-456` 3/8・`AAUD-19`・`HAPR-10`）。
+  公開の型 `AuditConfirmation`・`AuditConfirmationId`・`AuditConfirmationMethod` と、`NewAuditEntry::with_confirmation`・`confirmation()` を足した。型と口の追加は互換を保つが、
+  契約テスト `AUDB-50/fields`・`AUDB-50/missing` の期待が確認の欄まで厳しくなる（`LIB-12`）。
+  移行: 監査の保存の実装は確認の 3 項目を保存して読み返せるようにする（3 項目はそろうか全て無し）。`fandhe-auth-db-tests` の `ReadBackAuditEntry` にも `with_confirmation`・`confirmation()` を足した。
 - **破壊的変更**: `fandhe-auth-core` の `InvitationStore::redeem_invitation` は、連絡先の無い招待を消費せず `Rejection::AlreadyConsumed` で拒否する（`IDLK-26`・`TASK-253`）。
   シグネチャは同じだが契約が厳しくなり、契約テストにケース `IDLK-26/registration-without-contact` を足した。
   移行: 連絡先の無い未消費の招待は完了できなくなるので、連絡先つきで発行し直す。試験の準備は連絡先つきの口（`InvitationContactSeed`）へ移す。
@@ -16,6 +20,8 @@
 
 ### Added
 
+- `fandhe-auth-db-tests` に、連結済みの外部 Identity の一覧（要約）の契約テストの表 `contract::identity_link::summary::summary_cases` を追加した（`TASK-757` 5/6・`IDLK-18`）。
+  既存の `identity_link::cases` は変えず、`grant_suite` にも結線しない。他の本人の行を混ぜる実装を落とす。
 - `fandhe-auth-core` に、連結の行が保存してよい項目を限る型 `StoredIdentityLink` を追加した（`TASK-757` 3/6・`IDLK-19`）。
   `LinkedIdentitySummary` に `from_stored` と、連結日時・最後のログインの時刻の getter を追加した（`new` の引数は変えず、時刻は `None`）。
   既存の実装はそのままコンパイルできる。

@@ -98,9 +98,57 @@
 
 ## 4/8 型の誤りと、一覧に無い項目の検査（#421）
 
+型の誤りは `LoadFailure::InvalidItem(項目名)`（`registration {i}: invalid item {項目名}`）、一覧に無い項目は `LoadFailure::UnknownItem`（名前・形は仮称）で、どちらも全体を `Err` にする。判定は欠け・型より先に未知の項目を見る。
+
+- 未知の項目の名前は入力そのものなので、保持も出力もしない。常に位置だけを出す（`registration {i}: unknown item at position {p} (name withheld)`。位置はその登録の中で 0 始まり）。
+  理由は、改行・制御文字によるログの偽装と、値とキーの取り違えで秘密値（小文字だけの短い値を含む）が名前として出ることを避けるため（`SECR-11`・`SECR-13`・`SECR-23`・`SECR-30`）。文字種・長さで出す条件を作ると、条件に合う秘密値が出るので置かない。
+  残る危険は、利用者が項目名を知る手がかりが位置だけになる点で、設定の誤りの特定に手間がかかる。
+- `OCL-10`・`OCL-61` の印は、#463・#3353 が項目を足すまで未知の項目として拒否される。
+- 試験: 型の誤り 10 件と未知の項目 10 件の理由の全文、名前を伏せる形、41 バイトの名前・小文字だけの長い名前・改行を含む名前が Display・Debug のどちらにも出ないこと、2 件目の位置、秘密値が項目名の側に入った場合。
+- 未検証: 待ち受けが始まらないこと・終了コードが 0 以外になること・ログへの記録は組込み先の担当（`D-2026-10-30-1`）。本体は `Err` を返すまで。`OCL-3` は検討中のまま（`ACPT-7`）。
+- 人の判断が要る点: 未知の項目で名前を出さず位置だけにすることが `OCL-3` の「項目名つき」を満たすか。
+- 残り: `TASK-296` の工数の直し（`D-2026-12-19-2` の (5)(b)）は人が決める。
+
 ## 5/8 種別と認証方式の組み合わせの検査（#422）
 
+`load::load_registrations` が `credentials::check_credentials`（名前は仮称）を必ず呼び、1 件でも拒否なら全体を `Err`（`LoadFailure::RejectedCombination`）にする。
+理由は `registration {位置}: rejected combination {項目名}: {理由}` の形で、項目名と種類だけを持つ（登録・鍵・secret を持たない）。secret は有無だけを見て `expose` しない。
+
+受理は 3 通りだけ（許可リスト）:
+
+| 種別 | 認証方式 | 検証鍵 | secret のハッシュ |
+| --- | --- | --- | --- |
+| public | 無し | 無し | 無し |
+| confidential | `private_key_jwt` | 1 件以上 | 無し |
+| confidential | `client_secret_basic` | 無し | 有り |
+
+拒否の順（最初に当たった 1 件）と理由:
+
+| 順 | 条件 | 項目名 | 理由（英語の文） | 出どころ |
+| --- | --- | --- | --- | --- |
+| P1 | public で認証方式あり | `token_endpoint_auth_method` | not allowed for a public client | 〔提案〕 |
+| P2 | public で検証鍵あり | `verification_keys` | 同上 | `OCL-5` (3) |
+| P3 | public で secret あり | `client_secret_hash` | 同上 | `OCL-5` (3) |
+| C1 | confidential で認証方式なし | `token_endpoint_auth_method` | required for a confidential client | `OCL-5` (1) |
+| C2 | `private_key_jwt` で検証鍵なし | `verification_keys` | required by the registered authentication method | `OCL-5` (2)。secret だけある場合は〔提案〕 |
+| C3 | `client_secret_basic` で secret なし | `client_secret_hash` | 同上 | `OCL-5` (2)。鍵だけある場合は〔提案〕 |
+| C4 | `private_key_jwt` で secret もあり | `client_secret_hash` | not used by the registered authentication method | 〔提案〕 |
+| C5 | `client_secret_basic` で検証鍵もあり | `verification_keys` | 同上 | 〔提案〕 |
+
+- 試験: 24 通り（種別 2 × 方式 3 × 鍵 2 × secret 2）の期待をリテラルで持ち、受理がちょうど 3 通りであること。読み込み経由で `OCL-5` の 3 件の理由の全文、2 件目だけが誤りのとき位置 1 で全体を拒否すること、拒否の出力に secret・鍵が出ないこと。
+- 空文字列の鍵・ハッシュは「有り」と数える（中身の検査は #3028・#3562）。`verification_keys: []` は省略と区別できず、public で受理される。
+- 未検証: 待ち受けが始まらないこと・終了コード・ログへの記録は組込み先の担当（`D-2026-10-30-1`）。本体は `Err` を返すまで。`OCL-5` は検討中のまま（`ACPT-7`）。
+- 範囲外: public の PKCE の必須（#423）、`introspect_audiences` の拒否（#3062）、`AuthConfig::validate` への結線（#5294）。
+- 人の判断が要る点: 〔提案〕の P1・C4・C5 と方式に合わない資格情報だけの場合の拒否、`verification_keys: []` を省略と同じに扱うこと、型と module の名前。
+
 ## 6/8 public クライアントは資格情報を要さず、PKCE を必須にする（#423）
+
+- 実装: `client_registry/public_exchange.rs` の `check_public_code_exchange(reg, credentials, pkce)`（名前は仮称）。評価順は、種別が confidential なら `NotPublic`、資格情報の提示ありなら `CredentialsPresented`、PKCE なしなら `PkceMissing`、それ以外は `Ok`。
+- コードの無効化: `invalidates_code()` は `PkceMissing` だけ真（`OPRV-32`・`OPRV-33`）。呼び出し側は `pkce` が `None` の `AuthCodeBinding` で `exchange_auth_code` を呼んで消費させる。結線は #3579・#3582。
+- `Ok` は PKCE の一致を意味せず、public の `client_id` はクライアント認証の証拠にならない。confidential の PKCE は別の TASK（#2936・#3579）。
+- 人の判断が要る点（〔提案〕）: public が資格情報を提示した要求を拒否すること、その拒否でコードを無効化しないこと、module の公開の範囲と名前。
+- 試験: 種別 2 × 資格情報 2 × PKCE 2 の 8 通り（`Ok` はちょうど 1 通り）、`invalidates_code`、契約の `matches` とのつなぎ、読み込み経由。
+- 未検証: `/token` に届く要求での拒否。`OCL-5` は検討中のまま（`ACPT-7`）。範囲外: 認可要求の PKCE（#2936・#2941）、`code_verifier` の検査・SHA-256・消費（#3579〜#3582）、資格情報の取り出し（#3028・#3564）、応答の形（#3606）、`AuthConfig::validate` への結線（#5294）。
 
 ## 7/8 3 つの confidential クライアントで発行する試験（#424）
 

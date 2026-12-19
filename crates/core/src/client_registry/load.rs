@@ -1,15 +1,17 @@
 //! 静的な設定からの登録の読み込み（TASK-296 の 2/8。`OCL-1`・`OCL-3`）。名前・形はすべて仮称（人が決める。提案）。
 //!
 //! 組込み先が設定を読み、項目名と値の組へ詰めて渡す。この module はファイル・環境変数・書式を扱わない（`HOST-22`）。
-//! 結果は不変で、登録を変える口を持たない（`OCL-2`・`OCL-8` の向き）。必須の項目の欠け（#420）と表示名の検査（`OCL-63`）は
-//! 読み込みの中で必ず行う。組み合わせの検査（#422）は含まない。一部でも拒否すれば全体を拒否する。
-//! 誤りは位置と項目名だけを持ち、入力の値を載せない。
+//! 結果は不変で、登録を変える口を持たない（`OCL-2`・`OCL-8` の向き）。必須の項目の欠け（#420）・表示名の検査（`OCL-63`）・
+//! 種別と認証方式の組み合わせの検査（`OCL-5`）は読み込みの中で必ず行う。一部でも拒否すれば全体を拒否する。
+//! 型の誤りは位置と一覧の項目名だけを持ち、入力の値を載せない。一覧に無い項目の名前は入力そのものなので、
+//! `UnknownItem` は名前を保持も出力もせず、常にその登録の中の位置だけを返す。
 
 use std::collections::BTreeSet;
 
 use fandhe_auth_secret::SecretString;
 
 use super::client_name::{RegistrationRejected, check_client_name};
+use super::credentials::{CombinationRejected, check_credentials};
 use super::{
     CLIENT_REGISTRATION_ITEM_NAMES, ClientId, ClientName, ClientRegistration, ClientType,
     LifetimeSecs, RedirectUri, SectorId, TokenEndpointAuthMethod, VerificationKey,
@@ -52,8 +54,25 @@ impl std::fmt::Debug for RegistrationEntry {
     }
 }
 
+/// 一覧に無い項目の位置（その登録の中で 0 始まり）だけ。
+/// 名前は入力そのもので、値とキーを取り違えた秘密値が混じりうる（SECR-11・SECR-23）ため、
+/// 保持も出力もしない。欄は非公開で、作る口は `new` の 1 つ。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UnknownItem {
+    position: usize,
+}
+
+impl UnknownItem {
+    pub(crate) fn new(position: usize) -> Self {
+        Self { position }
+    }
+    pub(crate) fn position(&self) -> usize {
+        self.position
+    }
+}
+
 /// 拒否の理由。入力の値は持たない。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LoadFailure {
     /// 一覧の項目が無い。
     MissingItem(&'static str),
@@ -61,16 +80,18 @@ pub(crate) enum LoadFailure {
     InvalidItem(&'static str),
     /// 同じ項目が 2 回ある。
     RepeatedItem(&'static str),
-    /// 一覧に無い項目。名前は持たない。TODO(#421): 項目名つきの理由にする形を決める。
-    UnknownItem,
+    /// 一覧に無い項目。位置だけを持ち、名前は持たない。
+    UnknownItem(UnknownItem),
     /// 同じ `client_id` の登録が 2 件ある（仮の扱い）。
     RepeatedClientId,
     /// 項目ごとの検査を通らない。項目名と理由だけを持つ。
     RejectedItem(RegistrationRejected),
+    /// 種別・認証方式・資格情報の組み合わせが合わない。項目名と理由だけを持つ。
+    RejectedCombination(CombinationRejected),
 }
 
 /// 読み込みの失敗。何件目の登録か（0 始まり）と理由だけを持つ。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RegistrationLoadError {
     index: usize,
     failure: LoadFailure,
@@ -80,30 +101,37 @@ impl RegistrationLoadError {
     pub(crate) fn index(&self) -> usize {
         self.index
     }
-    pub(crate) fn failure(&self) -> LoadFailure {
-        self.failure
+    pub(crate) fn failure(&self) -> &LoadFailure {
+        &self.failure
     }
 }
 
 impl std::fmt::Display for RegistrationLoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let i = self.index;
-        match self.failure {
+        match &self.failure {
             LoadFailure::MissingItem(n) => write!(f, "registration {i}: missing item {n}"),
             LoadFailure::InvalidItem(n) => write!(f, "registration {i}: invalid item {n}"),
             LoadFailure::RepeatedItem(n) => write!(f, "registration {i}: repeated item {n}"),
-            LoadFailure::UnknownItem => write!(f, "registration {i}: unknown item"),
+            LoadFailure::UnknownItem(u) => write!(
+                f,
+                "registration {i}: unknown item at position {} (name withheld)",
+                u.position()
+            ),
             LoadFailure::RepeatedClientId => {
                 write!(f, "registration {i}: duplicate client_id")
             }
             LoadFailure::RejectedItem(r) => write!(f, "registration {i}: rejected item {r}"),
+            LoadFailure::RejectedCombination(r) => {
+                write!(f, "registration {i}: rejected combination {r}")
+            }
         }
     }
 }
 
 impl std::error::Error for RegistrationLoadError {}
 
-/// 読み込んだ登録の不変の写し。必須の項目と表示名は検査済みで、組み合わせ（#422）は未検査。
+/// 読み込んだ登録の不変の写し。必須の項目・表示名・組み合わせは検査済み。
 /// 変更・再読み込みの口と内部可変性は持たない。
 pub(crate) struct LoadedRegistrations {
     items: Vec<ClientRegistration>,
@@ -144,6 +172,7 @@ pub(crate) fn load_registrations(
         let wrap = |failure| RegistrationLoadError { index, failure };
         let reg = convert(entry).map_err(wrap)?;
         check_client_name(&reg).map_err(|r| wrap(LoadFailure::RejectedItem(r)))?;
+        check_credentials(&reg).map_err(|r| wrap(LoadFailure::RejectedCombination(r)))?;
         if items.iter().any(|c| c.client_id() == reg.client_id()) {
             return Err(wrap(LoadFailure::RepeatedClientId));
         }
@@ -159,12 +188,12 @@ impl Slots {
     fn fill(entry: RegistrationEntry) -> Result<Self, LoadFailure> {
         let mut slots: Vec<Option<RegistrationValue>> = Vec::new();
         slots.resize_with(CLIENT_REGISTRATION_ITEM_NAMES.len(), || None);
-        for (name, value) in entry.items {
+        for (position, (name, value)) in entry.items.into_iter().enumerate() {
             let Some(pos) = CLIENT_REGISTRATION_ITEM_NAMES
                 .iter()
                 .position(|n| *n == name)
             else {
-                return Err(LoadFailure::UnknownItem);
+                return Err(LoadFailure::UnknownItem(UnknownItem::new(position)));
             };
             match slots.get_mut(pos) {
                 Some(slot @ None) => *slot = Some(value),

@@ -19,6 +19,22 @@ use fandhe_auth_core::approval_summary::SummaryItem;
 const SUMMARY: &str = "src/approval_summary.rs";
 const CONFIRM: &str = "src/approval_confirmation.rs";
 const HUMAN_APPROVAL: &str = "src/host_authorizer/human_approval.rs";
+const REINVITE_ENTRY: &str = "src/host_authorizer/reinvite_entry.rs";
+// HAPR-8: 再招待の確認の明示を受ける入口の名前（固定）。2 件目は #553 の運用コマンドの attest だけ。
+const REINVITE_ENTRIES: [&str; 1] = ["accept_admin_body"];
+// 入口の型。発行の結線（TASK-263）で使う箇所は、決まった時点でこの走査の許可に足す。
+const REINVITE_ENTRY_TYPES: [&str; 2] = ["ReinviteConfirmation", "AdminReinviteBody"];
+// 自動の承認者・LLM を示す語。
+const AUTO_APPROVER_WORDS: [&str; 8] = [
+    "ai",
+    "llm",
+    "agent",
+    "auto",
+    "automatic",
+    "bot",
+    "machine",
+    "model",
+];
 // 本番メンバー（`scripts/check-crypto-primitives.sh` の PROD_DIRS と同じ）。
 const PROD_SRC: [&str; 6] = [
     "src",
@@ -791,22 +807,91 @@ fn check_confirmation_entry(src: &str) -> Vec<String> {
 // HAPR-3・HAPR-9・HAPR-1: 確認の手順に自動の承認者・自由文・外部の入力の識別子が無い。
 fn check_confirmation_inputs(src: &str) -> Vec<String> {
     let c = lines_or_return!(src);
-    let mut v = forbidden_words(
-        &c.lines,
-        &[
-            "ai",
-            "llm",
-            "agent",
-            "auto",
-            "automatic",
-            "bot",
-            "machine",
-            "model",
-        ],
-    );
+    let mut v = forbidden_words(&c.lines, &AUTO_APPROVER_WORDS);
     for id in idents(&c.lines.join("\n")) {
         if ["String", "str", "env", "SystemTime", "Instant", "fs", "net"].contains(&id) {
             v.push(format!("識別子 {id} がある"));
+        }
+    }
+    v
+}
+
+// HAPR-9・HAPR-10: 判定の側（human_approval）に再招待の注記・監査の確認の型が現れない（注記は別の経路で保存する）。
+fn check_attestation_off_judgement(src: &str) -> Vec<String> {
+    let c = lines_or_return!(src);
+    idents(&c.lines.join("\n"))
+        .into_iter()
+        .filter(|id| {
+            [
+                "ReinviteAttestation",
+                "AttestationId",
+                "AuditConfirmation",
+                "AuditConfirmationId",
+                "AuditConfirmationMethod",
+                "ReinviteConfirmation",
+                "AdminReinviteBody",
+                "ReinviteEntryRejected",
+            ]
+            .contains(id)
+        })
+        .map(|id| format!("判定の側に注記の型 {id} がある"))
+        .collect()
+}
+
+// HAPR-8・HAPR-3: 再招待の確認の明示を受ける入口は固定の一覧だけで、自動の承認者を示す語が無い。
+fn check_reinvite_entry(src: &str) -> Vec<String> {
+    let c = lines_or_return!(src);
+    let entries: BTreeSet<String> = items(&c.lines)
+        .iter()
+        .filter(|i| {
+            i.kind == Kind::Fn
+                && i.vis != "private"
+                && names_by_value(&i.ty, |t| {
+                    t == "ReinviteConfirmation"
+                        || (i.impl_ty.as_deref() == Some("ReinviteConfirmation") && t == "Self")
+                })
+        })
+        .map(|i| i.name.clone())
+        .collect();
+    let mut v = Vec::new();
+    // 型の定義の探索は `pub struct` の形だけを見るため、`pub(crate)` を畳む。
+    let lines: Vec<String> = c
+        .lines
+        .iter()
+        .map(|l| l.replacen("pub(crate) struct", "pub struct", 1))
+        .collect();
+    match type_def(&lines, "struct", "ReinviteConfirmation") {
+        Some((_, body)) if has_pub_field(&body, "ReinviteConfirmation") => {
+            v.push("ReinviteConfirmation に pub の欄がある".to_string());
+        }
+        Some(_) => {}
+        None => v.push("ReinviteConfirmation の定義が無い".to_string()),
+    }
+    if entries != names(&REINVITE_ENTRIES) {
+        v.push(format!("確認の入口が固定の一覧と違う: {entries:?}"));
+    }
+    v.extend(forbidden_words(&c.lines, &AUTO_APPROVER_WORDS));
+    v
+}
+
+// HAPR-8: 入口の型は入口のファイルの外に現れない（他の経路から確認を作らせない）。
+fn check_entry_types_confined(files: &[(String, String)]) -> Vec<String> {
+    let mut v = Vec::new();
+    for (name, src) in files {
+        if name.ends_with("host_authorizer/reinvite_entry.rs") {
+            continue;
+        }
+        // 本番領域の切り出しに依存せず、コメントとリテラルを除いたファイル全体を走査する。
+        // 走査できない形は黙って飛ばさず違反にする。
+        let c = clean(src);
+        if let Some(e) = &c.error {
+            v.push(format!("{name} は走査できない形: {e}"));
+            continue;
+        }
+        for id in idents(&c.lines.join("\n")) {
+            if REINVITE_ENTRY_TYPES.contains(&id) {
+                v.push(format!("{name} に入口の型 {id} がある"));
+            }
         }
     }
     v
@@ -881,7 +966,7 @@ fn prod_files() -> Vec<PathBuf> {
     for dir in PROD_SRC {
         rs_files(Path::new(dir), &mut files);
     }
-    for want in [SUMMARY, CONFIRM, HUMAN_APPROVAL] {
+    for want in [SUMMARY, CONFIRM, HUMAN_APPROVAL, REINVITE_ENTRY] {
         assert!(
             files.iter().any(|f| f == Path::new(want)),
             "走査した一覧に {want} が無い（パッケージの根で動いていない）"
@@ -997,6 +1082,28 @@ fn hapr_3_confirmation_has_no_automatic_approver_or_free_text() {
         "人の承認の入力",
         check_confirmation_inputs(&read(HUMAN_APPROVAL)),
     );
+}
+
+#[test]
+fn hapr_9_attestation_types_are_absent_from_judgement() {
+    assert_none(
+        "判定の側の注記の型",
+        check_attestation_off_judgement(&read(HUMAN_APPROVAL)),
+    );
+}
+
+#[test]
+fn hapr_8_reinvite_entry_is_the_enumerated_one() {
+    assert_none("再招待の入口", check_reinvite_entry(&read(REINVITE_ENTRY)));
+    let files: Vec<(String, String)> = prod_files()
+        .iter()
+        .map(|f| {
+            let n = f.to_string_lossy().into_owned();
+            let src = fs::read_to_string(f).unwrap();
+            (n, src)
+        })
+        .collect();
+    assert_none("入口の型の置き場", check_entry_types_confined(&files));
 }
 
 #[test]
@@ -1209,6 +1316,13 @@ fn scanner_positive_controls() {
     );
     let h = |from: &str, to: &str| mutated(HUMAN_APPROVAL, from, to);
     hit(
+        "判定の入力に注記を足した変異",
+        check_attestation_off_judgement(&h(
+            "pub(crate) struct HumanApprovalInput {",
+            "pub(crate) struct HumanApprovalInput {\n    note: ReinviteAttestation,",
+        )),
+    );
+    hit(
         "人の承認の自動の承認者",
         check_confirmation_inputs(&h(
             "pub(crate) enum HumanConfirmationMethod {",
@@ -1228,6 +1342,73 @@ fn scanner_positive_controls() {
             "const fn judge_conditions(",
             "const fn judge_conditions(note: &str, ",
         )),
+    );
+}
+
+// 陽性対照: 再招待の入口の規則。
+#[test]
+fn scanner_reinvite_entry_positive_controls() {
+    let r = |from: &str, to: &str| mutated(REINVITE_ENTRY, from, to);
+    assert_none("本物の入口", check_reinvite_entry(&read(REINVITE_ENTRY)));
+    assert!(
+        !check_reinvite_entry(&r(
+            "/// 入口に共通の検査。",
+            "pub(crate) fn accept_ops_attest(b: AdminReinviteBody<'_>) -> Result<ReinviteConfirmation, ReinviteEntryRejected> {\n    accept_admin_body(b)\n}\n\n/// 入口に共通の検査。"
+        ))
+        .is_empty(),
+        "2 つ目の入口を足した変異"
+    );
+    assert!(
+        !check_reinvite_entry(&r(
+            "pub(crate) struct ReinviteEntryRejected;",
+            "pub(crate) struct ReinviteEntryRejected;\n\npub(crate) struct AutoApprover;"
+        ))
+        .is_empty(),
+        "自動の承認者の語を足した変異"
+    );
+    let file = (
+        "src/other.rs".to_string(),
+        "pub(crate) struct S {\n    c: ReinviteConfirmation,\n}\n\n#[cfg(test)]\nmod tests {\n}\n"
+            .to_string(),
+    );
+    assert!(
+        !check_entry_types_confined(&[file]).is_empty(),
+        "他のファイルに入口の型を置いた変異"
+    );
+    assert!(
+        !check_reinvite_entry(&r(
+            "impl ReinviteConfirmation {",
+            "impl ReinviteConfirmation {\n    pub(crate) fn forge() -> Self {\n        loop {}\n    }\n"
+        ))
+        .is_empty(),
+        "impl 内で Self を返す入口を足した変異"
+    );
+    assert!(
+        !check_reinvite_entry(&r(
+            "    human_confirmed: bool,\n    attestation: ReinviteAttestation,",
+            "    pub human_confirmed: bool,\n    attestation: ReinviteAttestation,"
+        ))
+        .is_empty(),
+        "確認の型に pub の欄を足した変異"
+    );
+    // 本番領域の切り出しに依存せず、mod tests が複数ある形のファイルでも入口の型を見つける。
+    let multi = (
+        "src/multi.rs".to_string(),
+        "struct S {\n    c: ReinviteConfirmation,\n}\n\n#[cfg(test)]\nmod a {\n}\n\n#[cfg(test)]\nmod b {\n}\n"
+            .to_string(),
+    );
+    assert!(
+        !check_entry_types_confined(&[multi]).is_empty(),
+        "cfg(test) が複数あるファイルに入口の型を置いた変異"
+    );
+    assert!(
+        !check_attestation_off_judgement(&mutated(
+            HUMAN_APPROVAL,
+            "pub(crate) struct HumanApprovalInput {",
+            "pub(crate) struct HumanApprovalInput {\n    c: ReinviteConfirmation,"
+        ))
+        .is_empty(),
+        "判定の側に確認の型を足した変異"
     );
 }
 

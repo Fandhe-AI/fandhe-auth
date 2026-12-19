@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/hooks/ のフックスクリプト自体の回帰テストの part 23（TASK-676 2/8・#362・DPOL-28・DPOL-30・DPOL-32）。
+# scripts/hooks/ のフックスクリプト自体の回帰テストの part 23（TASK-676 2/8・3/8・4/8・#362・#363・#364・DPOL-28・DPOL-30・DPOL-32）。
 # check-test-paths.sh（`make test-paths`）の入口を使い捨ての git の木で流し、規則ごとの違反・検査不能が検知されることを固定する。
 # 入口は test-hooks.sh。bash・git・python3（3.11 以上。tomllib）・mktemp・cp が要る。前提が無ければ CI では失敗、ローカルでは skip する。
 # 発見的な走査の試験で、人のレビュー（TASK-83）の代わりにならず、DPOL-28・DPOL-30・DPOL-32 を確定にしない（ACPT-7）。
@@ -10,7 +10,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/test-hooks-core.sh"
 
 tp_src="${HOOKS_DIR}/../check-test-paths.sh"
 tp_lib="${HOOKS_DIR}/../lib.sh"
-tp_rules="F1 F2 F3 F4 F5"
+tp_rules="F1 F2 F3 F4 F5 E1 E2 E3 E4 E5 E6"
 tp_prod="core secret db-tests client plugin-oidc backend"
 tp_test="rp-stub console-stub it-harness e2e-harness load-harness trial-deps adapter-pg minimal-host"
 
@@ -206,6 +206,85 @@ tp_add "${t}" crates/core/Cargo.toml '[package.metadata.x]' 'k = 1'
 mv "${t}/crates/core/Cargo.toml.new" "${t}/crates/core/Cargo.toml"
 printf 'fn main() { println!("cargo:rustc-cfg=special"); }\n' > "${t}/shared-build.rs"
 tp_run "C9 package.build outside the scan is not inspectable" "${t}" 2 "[check-test-paths.sh] error: crates/core/Cargo.toml: build-script-outside-scan"
+
+# E1〜E6 入力の経路（3/8・#363）。経路ごとの陽性対照
+t="$(tp_tree e1)"; tp_add "${t}" crates/core/src/lib.rs 'pub fn r() { let _ = std::env::var("K"); }'
+tp_viol "E1 env read" "${t}" E1=1
+t="$(tp_tree e2)"; tp_add "${t}" crates/core/src/lib.rs 'pub fn r() { let _ = std::fs::read("p"); }'
+tp_viol "E2 fs read" "${t}" E2=1
+t="$(tp_tree e3)"; tp_add "${t}" crates/core/src/lib.rs 'pub fn r() { for _a in std::env::args() {} }'
+tp_viol "E3 args" "${t}" E3=1
+t="$(tp_tree e4)"; tp_add "${t}" crates/core/src/lib.rs 'pub const H: &str = "X-Forwarded-For";'
+tp_viol "E4 request header name" "${t}" E4=1
+t="$(tp_tree e5)"; tp_add "${t}" crates/core/src/lib.rs 'pub const V: &str = env!("K");'
+tp_viol "E5 build-time value" "${t}" E5=1
+t="$(tp_tree e6)"; tp_add "${t}" crates/core/src/lib.rs 'pub fn r() { let _ = std::io::stdin(); }'
+tp_viol "E6 stdin" "${t}" E6=1
+t="$(tp_tree e7)"; tp_add "${t}" crates/core/src/lib.rs 'use std::{env as e, fs};'
+tp_viol "E use group and alias are expanded" "${t}" E1=1 E2=1
+t="$(tp_tree e8)"; tp_add "${t}" crates/core/src/lib.rs 'use std::env::*;'
+tp_viol "E1 glob import" "${t}" E1=1
+t="$(tp_tree e9)"; tp_add "${t}" crates/core/src/lib.rs 'use std::*;'
+tp_viol "E6 std glob import" "${t}" E6=1
+t="$(tp_tree e10)"; tp_add "${t}" crates/core/build.rs 'fn main() { let _ = std::env::var("K"); }'
+tp_viol "E5 env read in build.rs" "${t}" E5=1
+
+# 本番の領域の決め方: 試験専用の項目・ファイルは T: に数え、合否に入れない
+rd='pub fn r() { let _ = std::env::var("K"); }'
+t="$(tp_tree g1)"; tp_add "${t}" crates/core/src/lib.rs '#[cfg(test)]' "mod t { ${rd} }"
+tp_run "G1 inline cfg(test) mod is test-only" "${t}" 0 "[check-test-paths.sh] E1: 0" "[check-test-paths.sh] T:E1: 1"
+t="$(tp_tree g2)"; tp_add "${t}" crates/core/src/lib.rs '#[cfg(all(test, target_os = "linux"))]' 'mod x;'
+tp_add "${t}" crates/core/src/x.rs "${rd}"
+tp_run "G2 file behind cfg(all(test, ..)) mod is test-only" "${t}" 0 "[check-test-paths.sh] E1: 0" "[check-test-paths.sh] T:E1: 1"
+t="$(tp_tree g3)"; tp_add "${t}" crates/core/tests/a.rs "${rd}"
+tp_run "G3 tests/ is test-only" "${t}" 0 "[check-test-paths.sh] E1: 0" "[check-test-paths.sh] T:E1: 1"
+t="$(tp_tree g4)"; tp_add "${t}" crates/core/src/lib.rs 'pub struct S {' '    #[cfg(test)]' '    pub a: u8,' '    pub b: u8,' '}' "${rd}"
+tp_viol "G4 cfg(test) on a field does not hide later production code" "${t}" E1=1
+t="$(tp_tree g5)"; tp_add "${t}" crates/core/src/lib.rs '#[cfg(any(test, target_os = "linux"))]' "${rd}"
+tp_viol "G5 any(test, other) stays production" "${t}" E1=1 F5=1
+t="$(tp_tree g6)"; tp_add "${t}" crates/core/src/lib.rs 'mod a;'
+tp_add "${t}" crates/core/src/a.rs 'pub fn z() {}'
+tp_add "${t}" crates/core/src/a/b.rs "${rd}"
+tp_run "G6 unreachable source file is not inspectable" "${t}" 2 "[check-test-paths.sh] error: crates/core/src/a/b.rs: unreachable-source"
+
+# 誤検出しない形
+t="$(tp_tree h1)"; tp_add "${t}" crates/core/src/lib.rs 'pub const H: &str = "X-Frame-Options";' 'pub fn a(_i: std::net::IpAddr, env: &str) -> bool { env.is_empty() }'
+tp_run "H1 response header name, ip type and a variable named env pass" "${t}" 0 "[check-test-paths.sh] E4: 0" "[check-test-paths.sh] E6: 0"
+t="$(tp_tree h2)"; tp_add "${t}" crates/core/src/lib.rs '// std::env::var' 'pub const S: &str = "std::fs::read";'
+tp_run "H2 comment and string literal pass" "${t}" 0 "[check-test-paths.sh] E1: 0" "[check-test-paths.sh] E2: 0"
+
+# 検査不能
+t="$(tp_tree k1)"; tp_add "${t}" crates/core/src/lib.rs 'mod missing;'
+tp_run "K1 unresolved mod is not inspectable" "${t}" 2 "[check-test-paths.sh] error: crates/core/src/lib.rs: unresolved-mod"
+t="$(tp_tree k2)"; tp_add "${t}" crates/core/src/lib.rs '#[path = "x.rs"]' 'mod y;'
+tp_run "K2 path attribute in src is not inspectable" "${t}" 2 "[check-test-paths.sh] error: crates/core/src/lib.rs: path-attribute"
+
+# 出力にソースの中身・絶対パスが出ない
+t="$(tp_tree o1)"; tp_add "${t}" crates/core/src/lib.rs 'pub fn r() { let _leak_marker = std::env::var("K"); }'
+tp_viol "O1 E1 with source text" "${t}" E1=1
+if [[ "${TP_LAST_OUT}" == *"leak_marker"* ]] || [[ "${TP_LAST_OUT}" == *"${work_dir}"* ]]; then
+  fail "test-paths: E output has no source text or absolute path" "leaked: ${TP_LAST_OUT}"
+else
+  pass "test-paths: E output has no source text or absolute path"
+fi
+
+# I5 環境変数の読み取りの一覧（4/8。合否に入れない）
+P="[check-test-paths.sh] list I5"
+t="$(tp_tree i5a)"
+tp_run "I5 baseline lists zero rows" "${t}" 0 "${P} production 0" "${P} test-only 0"
+t="$(tp_tree i5b)"; tp_add "${t}" crates/core/src/lib.rs 'pub fn r() { let _ = std::env::var("K_1"); }'
+tp_viol "I5 production read still fails E1" "${t}" E1=1
+tp_run "I5 production read is listed" "${t}" 1 "${P} production 1" "${P} P read crates/core/src/lib.rs:2 K_1"
+t="$(tp_tree i5c)"; tp_add "${t}" crates/core/src/lib.rs 'use std::env;' 'pub fn r() { let _ = env::var("lower"); let _ = env::vars(); }'
+tp_run "I5 use then call, non-literal name hidden" "${t}" 1 "${P} P import crates/core/src/lib.rs:2 -" "${P} P read crates/core/src/lib.rs:3 (non-literal)" "${P} P read-all crates/core/src/lib.rs:3 -"
+if [[ "${TP_LAST_OUT}" == *"lower"* ]]; then fail "test-paths: I5 hides non-literal text" "leaked: ${TP_LAST_OUT}"; else pass "test-paths: I5 hides non-literal text"; fi
+t="$(tp_tree i5d)"; tp_add "${t}" crates/rp-stub/src/lib.rs 'pub fn r() { let _ = std::env::var_os("K_T"); }'
+tp_run "I5 test-only member read is T and passes" "${t}" 0 "${P} test-only 1" "${P} T read crates/rp-stub/src/lib.rs:2 K_T"
+t="$(tp_tree i5e)"; tp_add "${t}" crates/core/src/lib.rs '#[cfg(test)]' 'mod t { fn r() { let _ = std::env::var("K_C"); } }'
+tp_run "I5 cfg(test) read is T and passes" "${t}" 0 "${P} production 0" "${P} T read crates/core/src/lib.rs:3 K_C"
+t="$(tp_tree i5f)"; tp_add "${t}" crates/core/build.rs 'fn main() { let _ = std::env::var("K_B"); }'
+tp_viol "I5 build.rs read still fails E5" "${t}" E5=1
+tp_run "I5 build.rs read is listed as build" "${t}" 1 "${P} P build crates/core/build.rs:1 K_B"
 
 # C7 引数を渡すと 2（外す口を作らない）
 c7_rc=0

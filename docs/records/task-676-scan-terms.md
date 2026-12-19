@@ -186,3 +186,114 @@ I3 `default-features = false` の依存は `core` 3・`plugin-oidc` 1・`secret`
 - 語の表の採否（S の案・一般の語・`dev`・`http`・`localhost`）、既知の cfg 名の表、F5 の `debug_assertions` の扱い、`.cargo/config*` を検査不能にする扱い。
 - 許可済みの例外 3 件（`D-2026-12-12-16`・`17`）をいつ許可リストへ載せるか。今の走査には当たらない見込みだが、実装後に確かめる。
 - ターゲット名 `test-paths`・script 名・規則 ID。`make check`・CI への結線と `.claude/rules/verification.md` の行は 8/8（#368）。
+
+## 10. 3/8 の走査（#363。環境変数・設定・引数・ヘッダの経路）
+
+`DPOL-30`・`DPOL-32`・`HOST-22`。2/8 の `scripts/check-test-paths.sh`（`make test-paths`）を拡張した。字句解析・括弧の対応・メンバーの分類・検査不能の扱いを二重に持たないため、新しい script は作らない。
+規則 ID・語の表・名前は〔提案〕で暫定（Claude の案。決めるのは人。`ACPT-7`）。この節は事実だけで、判定の欄は空にする。
+
+### 10.1 規則
+
+| ID | 対象（本番の領域） |
+| --- | --- |
+| E1 | `std::env` のパス（引数の関数を除く）、`dotenvy` 等の crate |
+| E2 | `std::fs`・`File::open`・`OpenOptions`、`config`・`figment`・`toml` 等の crate |
+| E3 | `std::env::args`・`args_os`、`clap` 等の crate |
+| E4 | 要求のヘッダ名の文字列リテラル（表の名前と `x-` 接頭辞。応答だけのヘッダ名は除く）、`HeaderMap`・`HeaderName`・`HeaderValue` |
+| E5 | `env!`・`option_env!`・`include*!`、`build.rs` の環境変数の読み取り |
+| E6 | 標準入力・`std::process::Command`・socket の型・`use std::*` 等 |
+
+- パスは `::` でつないで照合し、`use` のグループ・別名・glob は展開する。単独の識別子 `env`、`.` の後ろの欄名、`std::net` の IP アドレスの型は数えない。
+- 本番の領域は構造で決める: `src/lib.rs`・`main.rs`・`bin/`・manifest の `path` から `mod x;` を追い、`#[cfg(test)]`・`all(test, …)` の項目（その先の `mod x;` のファイルを含む）は試験専用にする。
+  `any(test, 他)`・`not(test)` は本番。欄・腕・文に付いた属性は範囲にしない。検査不能（終了コード 2）: 解決できない・2 つ候補がある `mod`、`src/` の `#[path]`、どこからも届かない `src/` の `.rs`。
+- 許可リスト・検査を外す引数・環境変数・ファイル単位の除外は作らない。分類（検証を外すものか設定の値か）は道具が判断せず、1 件でも出れば終了コード 1 にして人に分類を求める。
+- 出力は規則・相対パス:行・名前だけ。`T:` の E は件数だけ。
+
+### 10.2 実行結果（事実だけ）
+
+`bash scripts/check-test-paths.sh` を base（`origin/main` の `7821397f`）に本変更を載せた木で 2026-12-19 に新しく流した。終了コード 0、`scan errors: 0`。
+
+| 規則 | 本番 | `T:`（試験の領域） |
+| --- | --- | --- |
+| E1 | 0 | 10 |
+| E2 | 0 | 116 |
+| E3 | 0 | 4 |
+| E4 | 0 | 43 |
+| E5 | 0 | 67 |
+| E6 | 0 | 227 |
+
+本番 6 crate に `build.rs` は無い。0 件は「この表と語に当たるものが無い」ことを表すだけで、検証が外せないことの証拠ではない。
+
+### 10.3 一覧 I4（合否に入れない。組込み先が渡す設定の口の候補）
+
+名前が `Config`・`Profile`・`Mode`・`Policy`・`Settings`・`Options` で終わる `pub` な型と、`pub` な `bool` の欄・引数。「人の判定」の欄は空。
+
+| 種類 | 場所 | 名前 | 人の判定 |
+| --- | --- | --- | --- |
+| type | `core/src/auth_config.rs:59` | `AuthConfig` | |
+| type | `core/src/rp_config.rs:66` | `RpProfile` | |
+| type | `core/src/security_headers.rs:273`・`356`・`474`・`495`・`516` | `StyleSrcMode`・`ContentSecurityPolicy`・`FrameOptions`・`ContentTypeOptions`・`ReferrerPolicy` | |
+| bool-arg | `core/src/db_contract/session.rs:162` | `new.is_current` | |
+| type | `db-tests/src/contract/token/concurrent.rs:66` | `ConcurrentPresentConfig` | |
+| bool-field | `db-tests/src/contract/revocation/principal_scope.rs:98`・`102`、`token/agent_reuse.rs:49` | `agent`・`agent_lineage`・`registration_revoked` | |
+
+### 10.4 限界と未決・人に伺う点
+
+- 限界: マクロが作るコード、依存の crate の内部、表に無い crate 名・ヘッダ名、定数の連結で作る名前、別名を付けた型の先は見えない。本体は HTTP を受けないので E4 は語の照合に留まる。組込み先の最終のバイナリは対象外。
+  人のレビュー（`TASK-83`）の代わりにならず、`DPOL-30`・`DPOL-32` を確定にしない。
+- 合否の範囲（本番 6 crate か workspace 全体か）。`DPOL-32` の前提は全 crate と読める。
+- E5（ビルド時の値）を失敗にしてよいか。cargo が渡す `CARGO_*` を分けるか。
+- 規則 ID・語の表・ヘッダ名の表。許可済みの例外 3 件を許可リストへ載せる時期（今の規則では `RpProfile` は I4 の一覧に出るだけで違反にならない）。I4 の各行が検証を無効にできる口に当たるか。
+- 対象外: 環境変数の一覧の点検は 4/8、scope とクレームの表は 5/8、検証を外す語の走査は 6/8、`POC_MUTATION` の対照は 7/8、`make check`・CI・`verification.md` への結線は 8/8。
+
+## 11. 4/8 の点検（#364。Provider の環境変数の読み取り）
+
+判定の欄は空け、分類・「確定」への変更は人が行う（`ACPT-7`）。受け入れ条件（`DPOL-32`・`DPOL-30`。読み取りが設定の値に限られ、一覧が記録されている）と、題名の点検（`DPOL-28`。ログインを有効にする・省くものが無い。5 節の X3）は別に書く。0 件は「この表と語に当たるものが無い」ことを表すだけで、検証が外せないことの証拠ではない。
+
+### 11.1 範囲
+
+- 独立した Provider の crate は無く（名前・段階は未決。`D-2026-12-03-20` の (5)(d)）、発行側の処理は今は `crates/core` にある。`plugin-oidc` は外部ログインの共通部品で、自社 Provider とは別の役割（`PLG-28`・`LIB-19`）。
+- 点検の範囲は 3/8 と同じ本番 6 crate とする（〔提案〕。どこまでを Provider と数えるかは人が決める）。Provider の crate が足されると `unclassified-member` で終了コード 2 になり、分類するまで合格しない。
+- 本体は環境変数を読まず、設定は引数で受ける（`D-2026-10-30-1`・`HOST-22`）。
+
+### 11.2 実行結果（事実だけ）
+
+`bash scripts/check-test-paths.sh`（base は `07c9bb7f`）: 終了コード 0、`scan errors: 0`。本番の E1〜E6 は各 0。`T:` は E1=11・E3=4・E5=74。合否と規則は 3/8 から変えず、足したのは合否に入れない `list I5` だけ（件数の 2 行は 0 件でも出す）。
+
+### 11.3 本番の一覧（`list I5 production`）
+
+| 変数名 | 場所 | 種類 | 区分 | 人の判定 |
+| --- | --- | --- | --- | --- |
+| （0 行） | | | | |
+
+`list I5 production 0`。一覧に載っても合格にはならず、本番に読み取りが入れば E1 で終了コード 1 になる。入ったときは名前・場所をこの表に写して人が分類する。
+
+### 11.4 ログインを有効にする読み取り（X3。11.3 とは別）
+
+- 本番の E1 は 0 件で、本番の環境変数の読み取りは 1 件も無い。
+- `list I4` の設定の口（10.3）に、ログインを有効にする・省く意味の名前の欄・引数は見当たらない（名前だけの照合）。3/8 の記録の後に増えた行として `core/src/db_contract/audit.rs:370` の `new.confirmed`（bool-arg）がある。
+- 人の判定: （空）
+
+### 11.5 試験の領域の一覧（参考。`list I5 T`）
+
+| 種類 | 変数名・関数 | 場所・用途 |
+| --- | --- | --- |
+| build | `RUSTC` | `it-harness/build.rs`（ビルド時に読む） |
+| build | `CARGO`・`CARGO_MANIFEST_DIR`・`CARGO_PKG_VERSION`・`CARGO_TARGET_TMPDIR`・`FANDHE_IT_BUILD_RUSTC` | `env!` の cargo が渡す値（x3・x18・x5・x19・x1） |
+| other | `current_exe` | `adapter-pg/tests`・`load-harness` の試験（子プロセスの起動） |
+| other | `temp_dir` | `e2e-harness`・`it-harness` の試験 |
+| other | `ARCH`・`OS` | `load-harness/src/condition.rs`（`consts`。環境変数ではない） |
+
+子プロセスへ渡す `Command::env` は読み取りではないので一覧に入れない。`POC6_TEST_LOGIN` は `e2e-harness` の試験で文字列の中の固定のソースに出るだけで、走査は文字列の中を数えないため一覧に出ない。
+
+### 11.6 spec の版
+
+`DPOL-28`・`DPOL-30`・`DPOL-31`・`DPOL-32` の行と `TASK-676` の節は、計画の段で pin の版を読んだ。実装の段では読み直していない。1/8 の記録の 2 節・7 節は書き換えない。
+
+### 11.7 限界と未決・人に伺う点
+
+- 限界: 依存の crate とリンクするライブラリの内部が読む環境変数、マクロが作るコード、定数の連結で作る名前は見えない。組込み先の最終のバイナリは対象外。
+- 出力に出す変数名は、全体が大文字・数字・`_` のリテラルだけで、他は `(non-literal)`。
+- 人に伺う点: 合否の範囲（本番 6 crate か workspace 全体か）、B（ビルド時の値）の扱い、`list I5` の名前と形、Provider の範囲の取り方。
+- 許可済みの例外（合計 3 件。`D-2026-12-12-15`〜`17`）は環境変数の読み取りとして現れないので載せない。許可リストは作らない。
+- 対象外: `make check`・CI への結線は 8/8（#368）。
