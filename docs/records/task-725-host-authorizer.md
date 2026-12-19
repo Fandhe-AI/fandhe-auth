@@ -55,6 +55,11 @@
 | `HOST-24`（関連） | `contract_tests.rs` の `host_24_impl_fails_closed_under_injected_failures`・`host_24_impl_fail_open_adapters_are_caught`・`host_24_timeout_returns_timeout_kind`・`host_24_timeout_mutants_are_caught` | 組込み先が流せる形（`TASK-718`） |
 | `HOST-25` | `fake.rs` の `host_25_send_sync` | なし |
 
+## 再招待の注記の保存の口（TASK-456 3/8。#551）
+
+注記（`reinvite_attestation`）は判定の関数に渡さず、`audit_writer` の `reinvite_issued` から `AuditStore` の契約の確認の 3 項目（`AuditConfirmation`）として保存する（`HAPR-9`・`HAPR-10`・`AAUD-19`）。
+判定の側（`human_approval`）に注記の型が 0 件であることは `approval_screen_scan.rs` が数える。入口・`400` への対応付けは #552・#553、各 100 件の試験は #554・#555・#556。
+
 ## 限界
 
 - 試験は〔モック〕〔仮想〕で、行を満たした根拠にも「確定」にもならない（`ACPT-7`・`CG-2`）。

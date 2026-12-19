@@ -141,7 +141,7 @@ pub(crate) mod fake;
         reason = "crate-private until admin operations land (TASK-789) and the placement of approval evidence is decided by a human"
     )
 )]
-mod human_approval;
+pub(crate) mod human_approval;
 #[cfg_attr(
     not(test),
     expect(
@@ -149,7 +149,7 @@ mod human_approval;
         reason = "crate-private until the audit record and entry points land (TASK-456 3/8 onward)"
     )
 )]
-mod reinvite_attestation;
+pub(crate) mod reinvite_attestation;
 pub(crate) use decide::AdminDenyReason;
 pub use decide::{AdminActionDenied, HostAuthorized, authorize_admin_action};
 
