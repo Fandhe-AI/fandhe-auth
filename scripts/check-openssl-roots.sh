@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # openssl の逆依存の根が許可表の中だけであることを `cargo tree` で検査する（TASK-665 (2/6)・DPOL-10・DPOL-11）。
-# 呼び出し元: `make ssl-roots`（CI への結線は #309）。検査を外す引数・環境変数は作らない（DPOL-30〜32）。
+# 呼び出し元: `make ssl-roots`。CI へは `scripts/lint.sh`（`make lint`・lint ジョブ）から呼ばれる（TASK-665 5/6）。検査を外す引数・環境変数は作らない（DPOL-30〜32）。
 #
 # 規則（どれも Claude の読み・案で〔提案〕・暫定。決めるのは人。ACPT-7）:
 #   a) 「根」は直接の親: 本番の木で `openssl`・`openssl-sys` に辺を持つ package が許可表に完全一致すること。

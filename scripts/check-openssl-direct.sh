@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # openssl の直接宣言が本番の manifest に 0 件であることを検査する（TASK-665 (3/6)・DPOL-10・DPOL-11）。
-# 呼び出し元: `make ssl-direct`（CI への結線は #309）。検査を外す引数・環境変数は作らない（DPOL-30〜32）。
+# 呼び出し元: `make ssl-direct`。CI へは `scripts/lint.sh`（`make lint`・lint ジョブ）から呼ばれる（TASK-665 5/6）。検査を外す引数・環境変数は作らない（DPOL-30〜32）。
 #
 # 規則（どれも Claude の読み・案で〔提案〕・暫定。決めるのは人。ACPT-7）:
 #   a) Cargo.toml を tomllib で構造として読み、依存の表（dependencies・dev・build・古い綴り・target.*・

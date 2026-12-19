@@ -116,6 +116,7 @@ description: >
         （→ 2026-12-12（#6175・#6207・#6203）: 検査の試験の直し（PR-B）で、part 3 は 428 行から 433 行に（root の skip を CI では失敗にした分）、part 7 は 893 行から 949 行に（分類表の一致の試験）、part 8 は 879 行から 894 行に（root の skip を CI では失敗にした分）、part 14 は 149 行から 150 行に（here-string の注記）なった。行数は 2026-12-12 に `wc -l` で数えた。上の行数は記録した時点のもので、書き換えない）
         （→ 2026-12-17（#5219）: part 21 を足した。`check-non-exhaustive.sh` を使い捨ての workspace で通しで流す負の試験で、cargo と clippy が要る（無ければ CI では失敗、ローカルでは SKIP）。part 17〜20 も実体にある。上の文は記録した時点のもので、書き換えない）
         （→ 2026-12-19（#296）: part 22 を足した。`check-db-writes.sh`（cargo 不要）と `check-db-deps.sh`（cargo が要る。無ければ CI では失敗、ローカルでは SKIP）を使い捨ての workspace で流し、足すと 1・検査不能は 2 になる対照と、`check.sh` の結線の試験を持つ。part 12 の `lint.sh` の試験にも `check-db-deps.sh` を足した。上の文は記録した時点のもので、書き換えない）
+        （→ 2026-12-19（#309）: part 12 の `lint.sh` の試験に `check-openssl-roots.sh`・`check-openssl-direct.sh`・`check-jwt-backend.sh` を足した。上の文は記録した時点のもので、書き換えない）
 5. 編集後に以下を実行し、summary の合計時間をユーザーへ報告する（1 秒以上なら構成を見直す）
 
 ```bash

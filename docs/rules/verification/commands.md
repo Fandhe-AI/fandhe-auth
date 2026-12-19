@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 全般（文書・ルール・scripts を含む） | `make check` | editorconfig-checker + shellcheck + 暗号の自作の走査 + 秘密値の型の実装の数の走査 + 監査の記録の内部 ID の走査 + 表への書き込みの走査（`db-writes`。DPOL-7・TASK-663 4/4）（CI の `check` ジョブと同一） |
 | `scripts/hooks/`・`lefthook.yml` | `make test-hooks` | フックスクリプト自体の回帰テスト（CI の `test-hooks` ジョブと同一） |
-| Rust のソース・`Cargo.toml` | `make lint` | `cargo fmt --check`・clippy `-D warnings`・crate 間の依存の向き・vendored の検査・本体の禁止の依存の検査（`lib-deps`）・DB 実装への依存の検査（`db-deps`。DPOL-7・TASK-663 4/4）（CI の `lint` ジョブと同一。TASK-6・#5164） |
+| Rust のソース・`Cargo.toml` | `make lint` | `cargo fmt --check`・clippy `-D warnings`・crate 間の依存の向き・vendored の検査・本体の禁止の依存の検査（`lib-deps`）・DB 実装への依存の検査（`db-deps`。DPOL-7・TASK-663 4/4）・openssl の根・直接宣言・JWT の backend の検査（`ssl-roots`・`ssl-direct`・`jwt-backend`。DPOL-10・DPOL-11・TASK-665 5/6）（CI の `lint` ジョブと同一。TASK-6・#5164） |
 | Rust のソース・crate の構成 | `make build`・`make test` | `cargo build`・`cargo test`（`--workspace --locked`。CI の `build-test` ジョブと同一。TASK-6。名前は暫定） |
 | crate 間の依存 | `make crate-deps` | 許可表との照合（`scripts/check-crate-deps.sh`） |
 | 本体の crate の依存 | `make lib-deps` | 禁止の crate が 0 件の検査（`scripts/check-lib-deps.sh`。LIB-2・TASK-714。`make lint` の末尾からも呼ぶ〔#5164〕。名前は暫定） |

@@ -186,4 +186,33 @@
 
 ## 5/6 CI への搭載（#309）
 
+`scripts/lint.sh`（`make lint`。CI の `lint` ジョブ）の末尾に `check-openssl-roots.sh`・`check-openssl-direct.sh`・`check-jwt-backend.sh` を素の行として足した。根拠は `DPOL-10`・`DPOL-11`。以下の読みは Claude のもので、決めるのは人（`ACPT-7`）。
+
+### 1. 結線先
+
+- `lint.sh` の末尾（`check-db-deps.sh` の後）。3 検査とも cargo が要り、CI の `check` ジョブは Rust の toolchain を入れないため、`check.sh` にはしない。
+- `ci.yml`・ジョブの名前・required の登録は変えていない。
+- `test-hooks-12.sh` の `lint.sh` の試験に 3 検査のスタブ（1・2 で失敗すると `lint.sh` も失敗）と、素の行の完全一致の試験を足した。
+
+### 2. 基準
+
+- base: `4d079ec7`。cargo 1.100.0・rustc 1.100.0・Python 3.14.4。
+
+### 3. 実行の結果
+
+- ローカルの `make lint`: 3 検査とも自己試験が通り、違反 0 件で `ok:` の行が出た。
+- `make test-hooks`: `# passed: 2425, failed: 0`（終了コード 0）。`make check`: 終了コード 0。
+- CI での結果: push 後に PR の `lint`・`test-hooks` ジョブを読んで追記する。今は未検証。
+
+### 4. 限界
+
+- 今の木には openssl も JWT の crate も無く、`ssl-roots`・`jwt-backend` は対象 0 件で合格する。CI で通っても `DPOL-10`・`DPOL-11` を満たしたとは書かない（`ACPT-7`）。
+- 検出力の対照（openssl を引く依存を足すと CI が落ちること）は #310。
+
+### 5. 未決・人が決めること
+
+- `check` でなく `lint` に載せること、並べる順番、ターゲット名（暫定）。
+
+判定者・日付・結果: （空。人が記入する）
+
 ## 6/6 検出力の対照（#310）
