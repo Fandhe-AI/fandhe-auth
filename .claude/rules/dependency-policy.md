@@ -61,6 +61,7 @@ description: >
 - `deny.toml` はまだ無い。本番の厳格版は TASK-668 で作る。TASK-2 は `[licenses.private] ignore = false` の設定の下書きまでで、
   `fandhe-backend` の `deny.toml` との照合は組込み先の担当（DPOL-44・TASK-683。移管済み）で、本体は TASK-668（厳格版）と TASK-2 の残りだけを持つ。
   作るまで下の基準を手元の確認に使う。MPL-2.0 を `fandhe-backend` の許可リストに足さない条件は緩めない（DPOL-45。移管済み）。
+  2026-12-19 の追記（#322。上の文は記録した時点のもので、書き換えない）: `deny.toml` は TASK-668 (1/6) で置いた。範囲は `[graph]` の `all-features = true` と `[bans]` の `rsa` の deny だけで、`[advisories]`・`[licenses]`・`[sources]` は未（例外は無い。DPOL-20）。
 - advisories・bans・licenses・sources の 4 検査と `cargo-audit` の 5 つが全て成功しない変更はマージしない（DPOL-34）。
   CI の枠は `ci.yml` の `deps-audit`（道具の導入だけ。TASK-6 6/10）で、検査の結線は TASK-680。契約は `./github-actions.md` の「依存の検査の拡張点」。
 - 依存の変更のたびと、変更が無い期間も 1 日 1 回流す。1 日 1 回は初期値で、本番の開始から 3 か月の後に見直す。新しい advisory が
@@ -93,6 +94,7 @@ description: >
 ## 依存を足す・更新するときの確認手順
 
 この手順は暫定で、cargo-audit の DB の取得が監査を兼ねており DPOL-33 の取得と監査の分離を満たさない。正式な手順と記録の様式は TASK-679（DPOL-33）、`deny.toml` は TASK-668 で決める。
+（→ 2026-12-19: `deny.toml` は TASK-668 (1/6) で `[graph]`・`[bans]` の `rsa` だけ置いた。上の文は書き換えない）
 この手順の合格を DPOL-34 の合格とは扱わない。
 cargo-deny・cargo-audit の結果は、どの設定が読まれたかを確かめる手順が決まるまで（TASK-668・TASK-679）、`deny.toml` の有無にかかわらず参考結果（規約の合否ではない）とする。DPOL-18・DPOL-20・DPOL-21・DPOL-22・DPOL-24・DPOL-25・DPOL-33・DPOL-34 は PR 本文に「未評価」と書く（`dependency-auditor` Agent の手順と同じ）。
 
