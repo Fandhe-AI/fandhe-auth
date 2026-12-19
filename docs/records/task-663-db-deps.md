@@ -150,7 +150,7 @@
 | `client` に契約の trait の名前を含むコメントを足した対照 | W2 の違反が 1 件 |
 | `rp-stub` に `x.sql` を置いた対照 | W3a の違反が 1 件 |
 
-- 自己試験: 陽性（W1 の大文字・小文字 16 形・W2・W3b）、陰性（`payload.insert(`・`seen.insert(`・`s.truncate(`・`delete_from_cache` 等）、検査不能（trait 欠け・members の glob・閉じない・区分に無いメンバー・`*.rs` 0 件・改行を含むパス・シンボリックリンク）、実物の陽性（`adapter-pg`。読み取りのみ）。
+- 自己試験: 陽性（W1 の大文字・小文字 19 形・W2・W3b）、陰性（`payload.insert(`・`seen.insert(`・`s.truncate(`・`delete_from_cache` 等）、検査不能（trait 欠け・members の glob・閉じない・区分に無いメンバー・`*.rs` 0 件・改行を含むパス・シンボリックリンク）、実物の陽性（`adapter-pg`。読み取りのみ）。
 
 ### 4. 限界
 

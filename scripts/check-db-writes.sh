@@ -119,8 +119,8 @@ scan_file() {
     }
   ' "${f}" 2>/dev/null || return 2
   local hits rc
-  hits="$(grep -nwFf "${NAMES_FILE}" -- "${f}" 2>/dev/null)"
-  rc=$?
+  rc=0
+  hits="$(grep -nwFf "${NAMES_FILE}" -- "${f}" 2>/dev/null)" || rc=$?
   case "${rc}" in 0) ;; 1) return 0 ;; *) return 2 ;; esac
   printf '%s\n' "${hits}" | sed -E 's/^([0-9]+):.*$/W2|\1|contract-name/' || return 2
 }
