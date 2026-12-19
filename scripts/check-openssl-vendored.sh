@@ -151,7 +151,7 @@ check_rp_scope() {
   log "RP scope: ${RP_PKGS[*]}"
 }
 
-# rp_mkws <dir> <member...>: 名前だけの偽 member から成る workspace を作る（最後の引数以外は members）。失敗は 2。
+# rp_mkws <dir> <member...>: 名前だけの偽 member から成る workspace を作る（各引数ごとに同名の偽パッケージを作るだけで、ルートの Cargo.toml は呼び出し側で書く）。失敗は 2。
 rp_mkws() {
   local d="$1" m
   shift
@@ -203,15 +203,12 @@ rp_selftest() {
   log "selftest ok (RP1-RP8)"
 }
 
-# rp_roots <dir> [追加引数...]: 偽 workspace の根の一覧を RPR に入れる。失敗は 1 以上の終了コード（cargo の生の出力は出さない）。
+# rp_roots <dir> [追加引数...]: 偽 workspace の根の一覧を RPR に入れる。実検査と同じ run_tree（同じ引数・同じ書式）を通す。失敗は 2。
 rp_roots() {
   local dir="$1"
   shift
   RPR=""
-  if ! RPR="$({ cd "${dir}" && cargo tree --offline -e normal,build --target all --workspace --depth 0 --prefix none --format '{p}' "$@"; } 2>/dev/null)"; then
-    log "error: cargo tree failed for RP fixture; cannot inspect"
-    return 2
-  fi
+  RPR="$(run_tree "${dir}" offline --workspace "$@" --depth 0)" || return 2
 }
 
 # run_tree <dir> <locked|offline> [追加引数...]: cargo tree の出力を stdout に返す。失敗は 2（生の出力は出さない）。
