@@ -35,37 +35,46 @@ impl Role {
 }
 
 /// `(クライアントの役, OP のセッション)` から `(sub, sid)` を得る供給関数。
-pub type Supply = Arc<dyn Fn(Role, &str) -> (SecretString, SecretString) + Send + Sync>;
+pub type Supply = Arc<dyn Fn(Role, &SecretString) -> (SecretString, SecretString) + Send + Sync>;
+
+type Pair = (SecretString, SecretString);
+
+fn new_pair() -> Pair {
+    (
+        SecretString::new(rand_hex(16)),
+        SecretString::new(rand_hex(16)),
+    )
+}
 
 /// 正しい形の供給: `(役, セッション)` の組ごとに初回だけ乱数の値を作り、同じ組には同じ値を返す。
 pub fn per_client_supply() -> Supply {
-    let memo: Mutex<HashMap<(Role, String), (SecretString, SecretString)>> = Mutex::default();
+    // キーは秘密値の型のまま持ち、比較の直前だけ `expose()` する（SECR-10・SECR-33）。
+    let memo: Mutex<Vec<(Role, SecretString, Pair)>> = Mutex::default();
     Arc::new(move |role, session| {
         let mut m = memo.lock().expect("lock");
-        m.entry((role, session.to_string()))
-            .or_insert_with(|| {
-                (
-                    SecretString::new(rand_hex(16)),
-                    SecretString::new(rand_hex(16)),
-                )
-            })
-            .clone()
+        if let Some((_, _, v)) = m
+            .iter()
+            .find(|(r, s, _)| *r == role && s.expose() == session.expose())
+        {
+            return v.clone();
+        }
+        let v = new_pair();
+        m.push((role, session.clone(), v.clone()));
+        v
     })
 }
 
 /// 陰性対照: クライアントを無視して、セッションごとに同じ値を返す。
 pub fn client_blind_supply() -> Supply {
-    let memo: Mutex<HashMap<String, (SecretString, SecretString)>> = Mutex::default();
+    let memo: Mutex<Vec<(SecretString, Pair)>> = Mutex::default();
     Arc::new(move |_role, session| {
         let mut m = memo.lock().expect("lock");
-        m.entry(session.to_string())
-            .or_insert_with(|| {
-                (
-                    SecretString::new(rand_hex(16)),
-                    SecretString::new(rand_hex(16)),
-                )
-            })
-            .clone()
+        if let Some((_, v)) = m.iter().find(|(s, _)| s.expose() == session.expose()) {
+            return v.clone();
+        }
+        let v = new_pair();
+        m.push((session.clone(), v.clone()));
+        v
     })
 }
 
@@ -97,7 +106,7 @@ struct Shared {
     ports: [u16; 3],
     sessions: Mutex<Vec<SecretString>>,
     codes: Mutex<Vec<(SecretString, CodeEntry)>>,
-    pending_state: Mutex<HashMap<Role, String>>,
+    pending_state: Mutex<HashMap<Role, SecretString>>,
     delivered: Mutex<HashMap<Role, (SecretString, SecretString, SecretString)>>,
     counts: Counts,
 }
@@ -115,10 +124,10 @@ impl Shared {
     fn callback(&self, r: Role) -> String {
         format!("{}/callback", self.svc(r))
     }
-    fn issue_code(&self, role: Role, session: &SecretString) -> String {
-        let code = rand_hex(16);
+    fn issue_code(&self, role: Role, session: &SecretString) -> SecretString {
+        let code = SecretString::new(rand_hex(16));
         self.codes.lock().expect("lock").push((
-            SecretString::new(code.clone()),
+            code.clone(),
             CodeEntry {
                 role,
                 session: session.clone(),
@@ -145,7 +154,7 @@ impl Shared {
         e.used = true;
         let session = e.session.clone();
         drop(codes);
-        let (sub, sid) = (self.supply)(role, session.expose());
+        let (sub, sid) = (self.supply)(role, &session);
         self.delivered
             .lock()
             .expect("lock")
@@ -165,6 +174,7 @@ pub struct Observation {
     pub sub_equal: usize,
     pub sid_equal: usize,
     pub state_mismatch: usize,
+    pub code_reuse_rejected: usize,
 }
 
 pub struct SsoHost {
@@ -266,6 +276,7 @@ impl SsoHost {
             sub_equal: both.is_some_and(|(x, y)| x.1.expose() == y.1.expose()) as usize,
             sid_equal: both.is_some_and(|(x, y)| x.2.expose() == y.2.expose()) as usize,
             state_mismatch: c.state_mismatch.load(Ordering::SeqCst),
+            code_reuse_rejected: c.code_reuse_rejected.load(Ordering::SeqCst),
         }
     }
 }
@@ -377,7 +388,7 @@ fn redirect(to: &str, mut extra: Vec<String>) -> Resp {
 }
 
 fn send(s: &mut TcpStream, r: Resp) {
-    // form の POST は no-referrer だと `Origin: null` になるため、form を持つページだけ same-origin にする。
+    // 試験専用の例外: form の POST は no-referrer だと `Origin: null` になるため、form を持つページだけ same-origin にする（承認待ち。docs/records/task-330-pairwise-sub.md）。
     let csp = SAFETY_HEADERS
         .replace(
             "form-action 'self'",
@@ -393,7 +404,7 @@ fn send(s: &mut TcpStream, r: Resp) {
         );
     let extra: String = r.extra.iter().map(|h| format!("{h}\r\n")).collect();
     let resp = format!(
-        "HTTP/1.1 {}\r\nContent-Type: {}\r\nCache-Control: no-store\r\n{extra}{csp}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nCache-Control: no-store\r\nVary: Cookie\r\n{extra}{csp}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
         r.status,
         r.ctype,
         r.body.len(),
@@ -478,7 +489,7 @@ fn op_session(sh: &Shared, head: &str) -> Option<SecretString> {
     };
     let sid = c
         .split(';')
-        .find_map(|p| p.trim().strip_prefix("op_sid="))?;
+        .find_map(|p| p.trim().strip_prefix("__Host-op_sid="))?;
     sh.sessions
         .lock()
         .expect("lock")
@@ -503,14 +514,17 @@ fn op(sh: &Shared, method: &str, path: &str, query: &str, head: &str, body: &[u8
             };
             if let Some(session) = op_session(sh, head) {
                 let code = sh.issue_code(role, &session);
-                return redirect(&format!("{uri}?code={code}&state={state}"), vec![]);
+                return redirect(
+                    &format!("{uri}?code={}&state={state}", code.expose()),
+                    vec![],
+                );
             }
             sh.counts.login_pages.fetch_add(1, Ordering::SeqCst);
             Resp {
                 status: "200 OK",
                 ctype: "text/html; charset=utf-8",
                 extra: vec![],
-                form_action: format!("'self' {} {}", sh.svc(Role::A), sh.svc(Role::B)),
+                form_action: "'self'".into(),
                 body: format!(
                     "<!doctype html><html><head><meta charset=\"utf-8\"><title>login</title></head><body><form method=\"post\" action=\"/login\"><input type=\"hidden\" name=\"client_id\" value=\"{}\"><input type=\"hidden\" name=\"redirect_uri\" value=\"{uri}\"><input type=\"hidden\" name=\"state\" value=\"{state}\"><button type=\"submit\">login</button></form></body></html>",
                     role.client_id()
@@ -528,16 +542,23 @@ fn op(sh: &Shared, method: &str, path: &str, query: &str, head: &str, body: &[u8
                 return plain("400 Bad Request");
             };
             sh.counts.login_posts.fetch_add(1, Ordering::SeqCst);
-            let raw = rand_hex(16);
-            let session = SecretString::new(raw.clone());
+            let session = SecretString::new(rand_hex(16));
             sh.sessions.lock().expect("lock").push(session.clone());
             let code = sh.issue_code(role, &session);
-            redirect(
-                &format!("{uri}?code={code}&state={state}"),
-                vec![format!(
-                    "Set-Cookie: op_sid={raw}; HttpOnly; SameSite=Lax; Path=/"
+            // form-action 'self' を保つため、送信の応答では別 origin へ 302 せず、meta refresh の新しい遷移で渡す。
+            let to = format!("{uri}?code={}&state={state}", code.expose()).replace('&', "&amp;");
+            Resp {
+                status: "200 OK",
+                ctype: "text/html; charset=utf-8",
+                extra: vec![format!(
+                    "Set-Cookie: __Host-op_sid={}; Secure; HttpOnly; SameSite=Lax; Path=/",
+                    session.expose()
                 )],
-            )
+                form_action: "'self'".into(),
+                body: format!(
+                    "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" content=\"0;url={to}\"><title>login</title></head><body></body></html>"
+                ),
+            }
         }
         ("GET" | "POST", _) => plain("404 Not Found"),
         _ => plain("405 Method Not Allowed"),
@@ -550,11 +571,12 @@ fn service(sh: &Shared, role: Role, method: &str, path: &str, query: &str) -> Re
     }
     match path {
         "/start" => {
-            let state = rand_hex(16);
+            let state = SecretString::new(rand_hex(16));
             sh.pending_state
                 .lock()
                 .expect("lock")
                 .insert(role, state.clone());
+            let state = state.expose();
             redirect(
                 &format!(
                     "{}/authorize?client_id={}&redirect_uri={}&state={state}",
@@ -568,7 +590,9 @@ fn service(sh: &Shared, role: Role, method: &str, path: &str, query: &str) -> Re
         "/callback" => {
             let p = params(query);
             let expected = sh.pending_state.lock().expect("lock").remove(&role);
-            if expected.is_none() || p.get("state") != expected.as_ref() {
+            if expected.is_none()
+                || p.get("state").map(String::as_str) != expected.as_ref().map(SecretString::expose)
+            {
                 sh.counts.state_mismatch.fetch_add(1, Ordering::SeqCst);
                 return plain("400 Bad Request");
             }

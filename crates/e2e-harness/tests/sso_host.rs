@@ -53,6 +53,12 @@ fn port_of(url: &str) -> u16 {
     rest[..rest.find('/').expect("path")].parse().expect("port")
 }
 
+/// meta refresh の遷移先（`&amp;` を戻す）。
+fn refresh_url(r: &str) -> String {
+    let t = r.split_once("content=\"0;url=").expect("refresh").1;
+    t.split('"').next().expect("url").replace("&amp;", "&")
+}
+
 /// 1 つのサービスの開始から OP の応答までを辿る。ログインが要れば form を送る（`session` は Cookie の値）。
 fn drive(host: &SsoHost, role: Role, session: &mut Option<String>) {
     let start = get(host.service_port(role), "/start", &[]);
@@ -60,7 +66,7 @@ fn drive(host: &SsoHost, role: Role, session: &mut Option<String>) {
     let authorize = location(&start).expect("location");
     let cookie: Vec<String> = session
         .iter()
-        .map(|s| format!("Cookie: op_sid={s}"))
+        .map(|s| format!("Cookie: __Host-op_sid={s}"))
         .collect();
     let r = get(host.op_port(), &target_of(&authorize), &cookie);
     let back = if status(&r) == "HTTP/1.1 200 OK" {
@@ -76,14 +82,15 @@ fn drive(host: &SsoHost, role: Role, session: &mut Option<String>) {
             &[format!("Origin: {op}")],
             &body,
         );
-        assert_eq!(status(&r), "HTTP/1.1 302 Found");
+        assert_eq!(status(&r), "HTTP/1.1 200 OK");
+        assert!(r.contains("Set-Cookie: __Host-op_sid=") && r.contains("; Secure;"));
         if let Some(c) = r
             .split("\r\n")
-            .find_map(|l| l.strip_prefix("Set-Cookie: op_sid="))
+            .find_map(|l| l.strip_prefix("Set-Cookie: __Host-op_sid="))
         {
             *session = c.split(';').next().map(str::to_string);
         }
-        location(&r).expect("location")
+        refresh_url(&r)
     } else {
         location(&r).expect("location")
     };
@@ -167,7 +174,10 @@ fn code_is_single_use_and_bound_to_its_client() {
     // 引き換え済みのコードは作れないので、OP から新しいコードを取り、2 回目と別クライアントを拒否する。
     let start = get(host.service_port(Role::B), "/start", &[]);
     let authorize = location(&start).expect("location");
-    let cookie = [format!("Cookie: op_sid={}", session.expect("session"))];
+    let cookie = [format!(
+        "Cookie: __Host-op_sid={}",
+        session.expect("session")
+    )];
     let r = get(host.op_port(), &target_of(&authorize), &cookie);
     let back = location(&r).expect("location");
     let code = back
@@ -178,6 +188,7 @@ fn code_is_single_use_and_bound_to_its_client() {
     assert!(!host.redeem(Role::A, &code), "wrong client was accepted");
     assert!(host.redeem(Role::B, &code));
     assert!(!host.redeem(Role::B, &code), "code was reused");
+    assert_eq!(host.observe().code_reuse_rejected, 1);
 }
 
 #[test]

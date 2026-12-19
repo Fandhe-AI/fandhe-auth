@@ -161,6 +161,8 @@
 - **`sub`・`sid` は本体の導出（`derive_sub`・`sid`）ではなく、試験側の供給関数が（OP のセッション, `client_id`）の組ごとに作る乱数**。受け入れ条件 1 の「`sub`・`sid` が異なる」と `CLM-7` の合格には数えない。
 - 数えたもの（1 回ごと。値は出さない）: ログイン画面の表示 1・ログインの送信 1（A のみ）、B の発行が A と同じ OP のセッションから出た、`sub`・`sid` の A・B 間の一致 0、`state` の不一致 0、コード再使用の拒否は別の試験（`sso_host` の引き換えの試験）で確かめる（1 回ごとの数えには入れない）。各回は新しい受付と新しいブラウザのセッションで、3 回流してから 3/3 で判定する。
 - 陰性対照（ブラウザなし）: クライアントを無視する供給で一致を 1 と数えられる／Cookie なしの B で追加のログインを数えられる。ほかに `redirect_uri` の完全一致・`state`・コードの 1 回限りと発行先の拘束・Host・Origin を確かめる。
+- セッション値・コード・state・供給の入出力は `SecretString` で持ち、`expose()` は比較と URL・Cookie の組み立ての直前だけ。OP の Cookie は `__Host-op_sid`（`Secure`・`HttpOnly`・`Path=/`、Domain なし）。セッション依存の応答に `Vary: Cookie` を付ける。ログイン画面の `form-action` は `'self'` のまま、送信の応答は 200 の meta refresh でサービスへ渡す（form 送信の応答の 302 を使わない）。
+- **例外（人の承認待ち）**: form を持つ画面だけ `Referrer-Policy: same-origin`（`CSRF-32` は no-referrer）。no-referrer では form の POST が `Origin: null` になり、`CSRF-1` の Origin 完全一致を満たせないため。試験専用の受付に限り、本番の画面・受付には広げない。承認の有無は未記入。
 - Cookie は loopback でポートをまたいで共有されるため、サービス役は Cookie を読まず、出さない（B の追加のログイン 0 回は OP の Cookie だけで成り立つ）。OP とサービス役の host を分ける形は未実施。
 - 実行: Chrome（chromedriver と Chromium）で `1 passed`（3/3）を 3 回確認。Firefox は geckodriver と Firefox が無い環境のため **未検証**（`make e2e-firefox` を人が流す）。結果は〔仮想〕で、実機・Safari に数えない。
 - 未決（人に伺う）: 段階 B（本物の導出値での SSO の E2E）。導出の部品の公開の形（`LIB-15`）、`e2e-harness` から core への辺の許可表への追加、発行の経路への結線と上限の渡し方。
