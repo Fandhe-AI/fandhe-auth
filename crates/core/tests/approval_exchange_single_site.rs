@@ -32,6 +32,15 @@ fn raw_open(b: &[char], mut i: usize) -> Option<(usize, usize)> {
     (b.get(i) == Some(&'"')).then_some((h, i + 1))
 }
 
+/// `r` が生文字列の開始か: 直前が識別子でない、または単独の `b`・`c` 接頭辞（その直前が識別子でない）。
+fn raw_prefix_ok(b: &[char], i: usize) -> bool {
+    match i.checked_sub(1) {
+        None => true,
+        Some(k) if b[k] == 'b' || b[k] == 'c' => !k.checked_sub(1).is_some_and(|j| is_id(b[j])),
+        Some(k) => !is_id(b[k]),
+    }
+}
+
 /// コメント（行・ブロック）と文字・文字列・生文字列リテラルの中身を空白に置き換える。
 fn strip(src: &str) -> String {
     let b: Vec<char> = src.chars().collect();
@@ -44,6 +53,9 @@ fn strip(src: &str) -> String {
             if c == '*' && n == Some('/') {
                 depth -= 1;
                 i += 2;
+                if depth == 0 {
+                    out.push(' ');
+                }
             } else if c == '/' && n == Some('*') {
                 depth += 1;
                 i += 2;
@@ -57,11 +69,8 @@ fn strip(src: &str) -> String {
             while i < b.len() && b[i] != '\n' {
                 i += 1;
             }
-        } else if c == 'r'
-            && !i.checked_sub(1).is_some_and(|k| is_id(b[k]))
-            && raw_open(&b, i + 1).is_some()
-        {
-            // 生文字列 r"..."・r#"..."#（`b` 接頭辞は直前の `b` が識別子扱いで見えないため、`br` は `r` から読む）。
+        } else if c == 'r' && raw_prefix_ok(&b, i) && raw_open(&b, i + 1).is_some() {
+            // 生文字列 r"..."・r#"..."#・br#"..."#・cr#"..."#（`r` の直前が単独の `b`・`c` でもよい）。
             let (hashes, start) = raw_open(&b, i + 1).unwrap();
             i = start;
             while i < b.len() && !(b[i] == '"' && (1..=hashes).all(|k| b.get(i + k) == Some(&'#')))
@@ -73,7 +82,8 @@ fn strip(src: &str) -> String {
         } else if c == '\'' {
             // 文字リテラル（'"'・'\''・'\n'）は読み飛ばし、ライフタイムはそのまま残す。
             if n == Some('\\') {
-                i += 2;
+                // `'\` と、エスケープされた 1 文字（`'` を含む）を進めてから閉じ引用符まで読む。
+                i += 3;
                 while i < b.len() && b[i] != '\'' {
                     i += 1;
                 }
@@ -218,6 +228,23 @@ fn hapr19_scan_handles_char_and_raw_string_literals() {
         call_sites("let s = r#\"\" exchange_device_request\"#; x.exchange_device_request(1)"),
         1
     );
+    assert_eq!(
+        call_sites("let q = ['\\'', '\"']; x.exchange_device_request(&i, 1)"),
+        1
+    );
+    assert_eq!(
+        call_sites("let s = br#\"a\"b exchange_device_request\"#; y"),
+        0
+    );
+    assert_eq!(
+        call_sites("let s = br#\"a\" b\"#; x.exchange_device_request(1)"),
+        1
+    );
+    assert_eq!(
+        call_sites("let s = cr#\"a\" b\"#; x.exchange_device_request(1)"),
+        1
+    );
+    assert_eq!(call_sites("return/*c*/exchange_device_request(1)"), 1);
     assert_eq!(
         call_sites("fn f<'a>(x: &'a S) { x.exchange_device_request(1) }"),
         1

@@ -227,7 +227,7 @@ impl DeviceRequestStore for FixedStore {
 #[test]
 fn audb28_every_store_result_maps_fail_closed_with_one_call() {
     use Rejection as J;
-    let cases: [(Result<(), StoreError>, Result<(), E>); 8] = [
+    let cases: [(Result<(), StoreError>, Result<(), E>); 9] = [
         (Ok(()), Ok(())),
         (Err(REFUSED), Err(E::Refused(R::NotExchangeable))),
         (
@@ -239,6 +239,10 @@ fn audb28_every_store_result_maps_fail_closed_with_one_call() {
             Err(E::Internal),
         ),
         (Err(StoreError::Rejected(J::Reused)), Err(E::Internal)),
+        (
+            Err(StoreError::Rejected(J::AlreadyLinked)),
+            Err(E::Internal),
+        ),
         (
             Err(StoreError::Rejected(J::CapacityReached)),
             Err(E::Internal),
@@ -255,9 +259,4 @@ fn audb28_every_store_result_maps_fail_closed_with_one_call() {
         assert_eq!(s.exchanges.load(Ordering::Relaxed), 1, "再試行しない");
         assert_eq!(s.state_reads.load(Ordering::Relaxed), 0, "状態を読まない");
     }
-    let s = FixedStore::new(Err(StoreError::Rejected(J::AlreadyLinked)));
-    assert_eq!(
-        block_on(exchange_approval_once(&s, &rid(1), 5)),
-        Err(E::Internal)
-    );
 }
