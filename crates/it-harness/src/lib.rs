@@ -17,6 +17,7 @@
 //! 実行の記録（版・構成・日時）は [`record`]、障害注入の種類と記録の形式は [`fault`]（TASK-13。インスタンスの停止は Unix 限定）、
 //! 2 サービスの SSO の構成は [`sso`]（TASK-662。発行者の実体は `TASK-716` まで未起動）。
 //! 追記専用の保存先への転送の差し替え口と本体は [`transfer`]（TASK-482。AAUD-11）。
+//! 実行時に生成した秘密値の登録簿（走査の針の元）は [`scan_registry`]（TASK-500 2/6。AAUD-30。書き出しは Unix 限定）。
 //! 使い方と構成の下書きは `docs/harness/integration.md`、手順どおりのサンプルは `tests/sample.rs`。
 
 #![forbid(unsafe_code)]
@@ -28,6 +29,7 @@ pub mod fault;
 pub mod harness;
 pub mod record;
 pub mod rp_stub;
+pub mod scan_registry;
 pub mod sso;
 pub mod transfer;
 
