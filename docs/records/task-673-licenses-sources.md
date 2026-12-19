@@ -113,7 +113,7 @@ cargo deny --locked --offline --format json check --config <worktree>/deny.toml 
 
 ### 2. 基準
 
-- 実行したツリー: `origin/main` の `70d1e922` の上のこの PR の変更。`deny.toml` の blob hash は変更前 `f3ae1bbfe7a740c7f7b56fca65ff178dd3614d74`、変更後 `e9272b12dad07dbec06d27bfca2fb0bfb41ed00c`。`Cargo.lock` の blob hash: `43c17f024427b6a1ebfffba60625b7ee479f4a17`（変更なし）。
+- 実行したツリー: `origin/main` の `70d1e922` の上のこの PR の変更。`deny.toml` の blob hash は変更前 `f3ae1bbfe7a740c7f7b56fca65ff178dd3614d74`、変更後 `2e0c189173fd8e137217f1434db83bf2a2c65c98`。`Cargo.lock` の blob hash: `43c17f024427b6a1ebfffba60625b7ee479f4a17`（変更なし）。
 - 記録時点のローカルの `origin/main`（`249db3f3`）でも、`deny.toml` と `Cargo.lock` の blob hash は上の変更前・変更なしの値と同じ。
 - ツールの版: cargo 1.100.0、cargo-deny 0.19.8。取得日: 2026-12-19。
 
@@ -172,7 +172,8 @@ cargo deny --locked --offline --format json check --config <設定> licenses
 
 ### 6. 限界
 
-- `r-efi` 6.0.0 の式が `LGPL-2.1-or-later` だけに変わった物でも通る（上の表の r-efi 6.0.0・単独の行）。`DPOL-22` の「三重のものに限る」は、この例外では機械で止められない。公開済みの 6.0.0 の内容は変わらず、`Cargo.lock` の `checksum` で固定されているため、今の依存が 6.0.0 の三重の式であることは `cargo metadata` で確かめられる。ただし、これは検査として常設していない。
+- `r-efi` 6.0.0 の式が `LGPL-2.1-or-later` だけに変わった物でも通る（上の表の r-efi 6.0.0・単独の行）。`DPOL-22` の「三重のものに限る」は、この例外では機械で止められない。crates.io から取る限り、公開済みの 6.0.0 の内容は変わらず `Cargo.lock` の `checksum` で固定されるため、今の依存が 6.0.0 の三重の式であることは `cargo metadata` で確かめられる。ただし、これは検査として常設していない。例外は名前と版だけを見るので、`checksum` の無いローカルの package でも 6.0.0 の単独 LGPL は通った（監査での実行）。出所の検査（`[sources]`）は `TASK-673` (5/6) までまだ無い。git・path・`[patch]` での差し替えは試していない。
+- 版の完全一致はビルドメタデータを区別せず、`6.0.0+x` の単独 LGPL も通った（監査での実行）。
 - 版が上がると例外は効かない。6.0.1 以降の単独の LGPL は拒否される。三重の式のままなら `MIT` などで通る。
 - 参考結果である（CI への結線は `TASK-680`）。`DPOL-22` を満たした・確定したとは書かない。`DPOL-20`・`DPOL-24` の例外の様式と期限切れの確認は `TASK-671` で、期限（2027-06-12）の自動の検出はまだ無い。
 - 使い捨ての構成は root の package の式で見ている。`crates/trial-deps/fuzz` は `NCSA` で変更前から失敗し、直していない（`TASK-668` の未決）。
