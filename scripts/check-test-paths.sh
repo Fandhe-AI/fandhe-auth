@@ -59,6 +59,32 @@ def bad_name(n):
 IDS = re.compile(r"[^\W\d]\w*")
 
 
+ESC = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\", "0": "\0", "'": "'", '"': '"'}
+ESC_RE = re.compile(r"\\(?:x([0-9a-fA-F]{2})|u\{([0-9a-fA-F_]{1,11})\}|\r?\n[ \t\r\n]*|(.))", re.S)
+
+
+def unescape(s):
+    """通常の文字列リテラルの escape を復号する（DPOL-28。feature 名の照合用）。"""
+    if "\\" not in s:
+        return s
+
+    def rep(m):
+        try:
+            if m.group(1):
+                return chr(int(m.group(1), 16))
+            if m.group(2):
+                return chr(int(m.group(2).replace("_", ""), 16))
+        except (ValueError, OverflowError):
+            raise Insp("string-escape")
+        if m.group(3) is None:
+            return ""
+        if m.group(3) in ESC:
+            return ESC[m.group(3)]
+        raise Insp("string-escape")
+
+    return ESC_RE.sub(rep, s)
+
+
 def lex(src):
     toks = []
     i, n, line = 0, len(src), 1
@@ -105,7 +131,7 @@ def lex(src):
                     i += 1
         elif c == '"':
             j, ln = string_end(i + 1, line)
-            toks.append(("str", src[i + 1:j], line))
+            toks.append(("str", unescape(src[i + 1:j]), line))
             line, i = ln, j + 1
         elif c == "'":
             if i + 1 < n and src[i + 1] == "\\":
@@ -439,6 +465,7 @@ def selftest():
     chk("all doctest ok", src_hits('#[cfg(all(doctest, feature = "serde"))]\nfn a() {}') == [])
     chk("cfg! bracket F2", ("F2", "mock") in src_hits('fn a() { if cfg![feature = "mock"] {} }'))
     chk("cfg! brace F2", ("F2", "mock") in src_hits('fn a() { if cfg!{feature = "mock"} {} }'))
+    chk("escape decoded", src_hits('#[cfg(feature = "\\x73erde")]\nfn a() {}') == [] and src_hits('#[cfg(feature = "mo\\u{63}k")]\nfn a() {}') == [("F2", "mock"), ("F3", "mock")])
     chk("unicode ident ok", src_hits('fn 名前() {}\nlet π = 1;\n#[cfg(feature = "mock")]\nfn b() {}') == [("F2", "mock"), ("F3", "mock")])
     chk("fn cfg ignored", src_hits('fn cfg(x: u8) {}\nfn b() { cfg(1); }') == [])
     chk("debug_assertions F5", ("F5", "debug_assertions") in src_hits('#[cfg(debug_assertions)]\nfn a() {}'))
@@ -571,7 +598,7 @@ def scan(root, files, prod, test_only):
     sentinel_src = 0
     for rel in sorted(files):
         base = os.path.basename(rel)
-        if base != "Cargo.toml" and not rel.endswith(".rs"):
+        if base != "Cargo.toml" and not rel.endswith(".rs") and rel not in build_scripts:
             continue
         cl, member = klass(rel)
         if cl is None:
