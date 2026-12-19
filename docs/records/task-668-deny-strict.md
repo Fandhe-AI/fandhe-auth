@@ -1,7 +1,7 @@
 # TASK-668 厳格版 deny.toml の記録
 
 `TASK-668`（親 Issue #321）の記録の置き場。根拠は `DPOL-15`・`DPOL-16`（関連は `DPOL-18`・`DPOL-20`・`TASK-669`・`TASK-680`）。
-3/6（Issue #324）の節を埋め、4/6〜6/6 は見出しだけ置く。
+3/6・4/6（Issue #324・#325）の節を埋め、5/6〜6/6 は見出しだけ置く。
 
 この文書は実行したコマンドと出力の事実だけを書く。判定・「確定」への変更・例外の承認は人が行う（`ACPT-7`）。
 判定の欄は空けてある。spec の本文は転記せず ID で引く。
@@ -91,7 +91,60 @@ cargo deny --manifest-path <tmp>/<pos|neg>/Cargo.toml --locked --format json che
 
 ## 4/6 cargo-deny と cargo-audit の照合（#325）
 
-未記入。
+### 1. 目的と範囲
+
+- `DPOL-16` のうち、同じ `Cargo.lock`・同じ advisory DB で、cargo-deny の advisories と cargo-audit の脆弱性（vulnerability）の指摘が一致するかを取る。
+- 記録だけの段で、`deny.toml`・スクリプト・Makefile・CI は変えない。常設の検査は `TASK-669`・`TASK-679`・`TASK-680` の範囲。
+- unmaintained・unsound・yanked は比べない（5/6）。
+
+### 2. 基準
+
+- base: `origin/main` の `3ac9ea40`。`deny.toml` の blob hash: `b2442fb8490740aeb3b0599a77a0904030d6675f`。
+- spec の pin: `6a17f4069c6ab89936aeb2e00c7778b5df679d5e`（`docs/spec`。本文は読んでいない）。
+- ツールの版: cargo 1.100.0 (3acc79c0c 2026-11-05)、cargo-deny 0.19.8、cargo-audit 0.22.2。実行日: 2026-12-19。
+- 読ませた DB: `<cargo-home>/advisory-dbs/advisory-db-<hash>`（`cargo deny fetch` を 1 回流した後の cargo-deny の DB）。HEAD の commit は `5b2b7853b76ff541d8c5af72de0f8b919abed179`、tree は `20d6af32f3a4be4bcfd7edcb8070085d3dc5ade3`。
+  これは観測した事実で、`DPOL-33` の DB の版の記録・取得日の記録ではない（`TASK-679` で決める）。
+- 参考: cargo-audit が既定で読む `<cargo-home>/advisory-db` は HEAD が `34c4348eb368207fb6b5322181ae126a39881ce6`、tree が `3a3a23bc98db05d23be06b93d45ba0b4526e79a3` で、cargo-deny の DB と違った。この照合では使っていない。
+- lockfile の blob hash（実行の前後で一致）: 陽性 `cffd3fe770bbcd51a65a756e57cf1b2db148e17d`、陰性 `db698dfafe885e9dace19e2fcdca0f2d84d35e90`、実の workspace `1c31adb579f1238ee25f8d003b54cc0389782df9`、`crates/trial-deps/fuzz` `579049c1ae090c0cb225efa397c68ea4d39b8da0`。実の workspace は `git diff --exit-code Cargo.lock` も 0。
+
+### 3. 構成と手順
+
+- 構成は 3/6 と同じ形で `mktemp -d` の repo の外（`<tmp>`）に作った（陽性は `rsa = { version = "=0.9.10", default-features = false }` の 1 行あり、陰性は依存なし）。`cargo generate-lockfile` の結果、陽性の `rsa` は 0.9.10。`rsa` を名指す manifest・lockfile は repo に置いていない。
+- 取得は worktree のルートで `cargo deny fetch` を 1 回だけ流した（終了コード 0）。以後は取得しない。
+- 同じ DB を読ませるため、cargo-audit に cargo-deny の DB のディレクトリを `--db` で渡した。
+- 各構成で次を流した。`scripts/check-audit-config.sh fetch`（設定ファイルが無いことの検査。終了コード 0）を cargo-audit の直前に、同じ cwd（worktree のルート）で流した。
+
+```text
+cargo deny --manifest-path <manifest> --locked --format json check --config <worktree>/deny.toml --disable-fetch advisories
+cargo-audit audit --no-fetch --db <cargo-home>/advisory-dbs/advisory-db-<hash> --file <lockfile> --json
+```
+
+- 脆弱性の集合は (advisory ID, crate 名, 版) の組をソートした一覧で `diff` した。cargo-deny は診断の `code` が `vulnerability` のもの、cargo-audit は `vulnerabilities.list` から取った。
+
+### 4. 結果
+
+| 構成 | lock の package 数 | cargo-deny 終了コード・脆弱性 | cargo-audit 終了コード・脆弱性 | 集合 | 判定 |
+|---|---|---|---|---|---|
+| 陽性（`rsa` あり） | 35 | 1・1 件（`RUSTSEC-2023-0071` `rsa` 0.9.10） | 1・1 件（`RUSTSEC-2023-0071` `rsa` 0.9.10） | 一致 | |
+| 陰性（`rsa` なし） | 1 | 0・0 件 | 0・0 件 | 一致（空） | |
+| 実の workspace | 208 | 0・0 件 | 0・0 件 | 一致（空） | |
+| `crates/trial-deps/fuzz` | 12 | 0・0 件 | 0・0 件 | 一致（空） | |
+
+package 数は `Cargo.lock` の `name =` の行数。cargo-deny の summary は陽性が advisories の errors 1、他は全て 0（errors・warnings とも）。cargo-audit の `warnings` は実の workspace で空。
+
+### 5. 読み（書き手の読み）
+
+- 陽性で 2 つの道具が同じ advisory を同じ crate・版に名指した。陰性・実の workspace・fuzz の 3 つは両方 0 件。
+- 終了コードは cargo-deny の advisories の失敗が 1、cargo-audit の脆弱性ありが 1。3/6 で bans の失敗が 2 だったのは別のビットで、`check advisories` に絞ったため混ざらなかった。
+- 実の workspace の 0 件の一致は、陽性のような既知の脆弱性を持たない構成での一致で、それだけでは検出力を示さない。
+
+### 6. 限界
+
+- `--db` の指定は入口の固定の argv から外れる。この段は記録のための 1 回の実行で、正式な入口ではない。
+- 1 つの DB の 1 時点だけで流した。cargo-deny は 1 版だけで流した（版を変えた確認は 6/6）。
+- 木の範囲が違う。cargo-deny は `all-features = true` の metadata の木、cargo-audit は lockfile 全体を走査する。今回の 4 構成では脆弱性の集合に差は出なかった。
+- 偽の DB・`HOME` の差し替えは防げない（`TASK-679` の限界）。
+- 結果は参考結果で、`DPOL-16`・`DPOL-34` の合格とは書かない。判定は人が行う。
 
 ## 5/6 unmaintained・unsound・yanked の確認（#326）
 
