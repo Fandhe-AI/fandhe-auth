@@ -325,6 +325,7 @@ pub use external::ExternalStore;
 pub use fandhe_auth_secret::SecretString;
 pub use identity_link::{
     ExternalIdentityLink, IdentityLinkOutcome, IdentityLinkStore, LinkedIdentitySummary,
+    StoredIdentityLink,
 };
 pub use invitation::{
     InvitationRedemption, InvitationStore, PresentedInvitation, PresentedReinvitation,
