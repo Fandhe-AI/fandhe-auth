@@ -3,9 +3,10 @@
 
 use fandhe_auth_adapter_pg::{PgAuditStore, install_audit_schema};
 use fandhe_auth_core::db_contract::{
-    AuditActor, AuditAuthnEventId, AuditAuthnEventPair, AuditClientId, AuditDetail, AuditIssuance,
-    AuditKind, AuditSectorAuthnEventId, AuditSid, AuditSource, AuditStore, AuditTarget,
-    CredentialId, DeviceRequestId, NewAuditEntry, PrincipalId, SigningKeyId,
+    AuditActor, AuditAuthnEventId, AuditAuthnEventPair, AuditClientId, AuditConfirmation,
+    AuditConfirmationId, AuditConfirmationMethod, AuditDetail, AuditIssuance, AuditKind,
+    AuditSectorAuthnEventId, AuditSid, AuditSource, AuditStore, AuditTarget, CredentialId,
+    DeviceRequestId, NewAuditEntry, PrincipalId, SigningKeyId,
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
@@ -14,7 +15,8 @@ use sqlx::{PgPool, Row};
 const SELECT: &str = "SELECT kind, actor_kind, actor_id, target_kind, target_id, detail, \
     host(source_peer) AS peer, host(source_client) AS client, \
     issuance_client, issuance_sid, issuance_auth_event_internal, \
-    issuance_auth_event_sector, at_ms FROM audit_entries ORDER BY id";
+    issuance_auth_event_sector, confirmation_confirmed, confirmation_method, confirmation_id, \
+    at_ms FROM audit_entries ORDER BY id";
 
 fn kind() -> AuditKind {
     AuditKind::new("probe_event").expect("kind")
@@ -110,6 +112,11 @@ async fn audit_entries_are_appended_with_all_columns() {
                     AuditAuthnEventId::new(vec![5, 4]).expect("event"),
                     AuditSectorAuthnEventId::new(vec![0x5E, 1]).expect("sector"),
                 ),
+            ))
+            .with_confirmation(AuditConfirmation::new(
+                true,
+                AuditConfirmationMethod::VideoCall,
+                AuditConfirmationId::new("conf-1").expect("id"),
             ));
         assert_eq!(store.append_audit_entry(&e).await, Ok(()));
     }
@@ -153,6 +160,18 @@ async fn audit_entries_are_appended_with_all_columns() {
             r.get::<Option<Vec<u8>>, _>("issuance_auth_event_sector"),
             Some(vec![0x5E, 1])
         );
+        assert_eq!(
+            r.get::<Option<bool>, _>("confirmation_confirmed"),
+            Some(true)
+        );
+        assert_eq!(
+            r.get::<Option<String>, _>("confirmation_method").as_deref(),
+            Some("video_call")
+        );
+        assert_eq!(
+            r.get::<Option<String>, _>("confirmation_id").as_deref(),
+            Some("conf-1")
+        );
         assert_eq!(r.get::<i64, _>("at_ms"), 1_700_000_000_000);
     }
     sqlx::query("TRUNCATE audit_entries")
@@ -182,6 +201,9 @@ async fn audit_entries_are_appended_with_all_columns() {
     ] {
         assert!(r.get::<Option<Vec<u8>>, _>(c).is_none(), "{c}");
     }
+    assert!(r.get::<Option<bool>, _>("confirmation_confirmed").is_none());
+    assert!(r.get::<Option<String>, _>("confirmation_method").is_none());
+    assert!(r.get::<Option<String>, _>("confirmation_id").is_none());
     sqlx::query("TRUNCATE audit_entries")
         .execute(&pool)
         .await
@@ -215,6 +237,15 @@ async fn audit_entries_are_appended_with_all_columns() {
         // AAUD-4: 内部の値だけ・sector の値だけの行は表が拒む。
         "INSERT INTO audit_entries (kind, issuance_client, issuance_sid, issuance_auth_event_internal, at_ms) VALUES ('k', '\\x01', '\\x02', '\\x03', 1)",
         "INSERT INTO audit_entries (kind, issuance_client, issuance_sid, issuance_auth_event_sector, at_ms) VALUES ('k', '\\x01', '\\x02', '\\x03', 1)",
+        // AAUD-19: 確認の 3 項目は、そろうか全て NULL。方法・ID の形も表が拒む。
+        "INSERT INTO audit_entries (kind, confirmation_confirmed, at_ms) VALUES ('k', true, 1)",
+        "INSERT INTO audit_entries (kind, confirmation_method, confirmation_id, at_ms) VALUES ('k', 'phone', 'a', 1)",
+        "INSERT INTO audit_entries (kind, confirmation_confirmed, confirmation_method, at_ms) VALUES ('k', true, 'phone', 1)",
+        "INSERT INTO audit_entries (kind, confirmation_confirmed, confirmation_method, confirmation_id, at_ms) VALUES ('k', true, 'other', 'a', 1)",
+        "INSERT INTO audit_entries (kind, confirmation_confirmed, confirmation_method, confirmation_id, at_ms) VALUES ('k', true, 'phone', '', 1)",
+        "INSERT INTO audit_entries (kind, confirmation_confirmed, confirmation_method, confirmation_id, at_ms) VALUES ('k', true, 'phone', repeat('a', 65), 1)",
+        "INSERT INTO audit_entries (kind, confirmation_confirmed, confirmation_method, confirmation_id, at_ms) VALUES ('k', true, 'phone', 'a b', 1)",
+        "INSERT INTO audit_entries (kind, confirmation_confirmed, confirmation_method, confirmation_id, at_ms) VALUES ('k', true, 'phone', E'a\\n', 1)",
     ] {
         assert!(sqlx::query(bad).execute(&pool).await.is_err(), "{bad}");
     }

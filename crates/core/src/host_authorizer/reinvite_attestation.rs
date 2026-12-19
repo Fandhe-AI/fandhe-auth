@@ -4,14 +4,13 @@
 //! 構造に合わない値は作り口で拒む（書き換え・切り詰めはしない）。拒否は値を持たない 1 種類。
 //! 注記は承認の証拠ではなく、判定の関数（`judge_human_approval` 等）に渡さない（HAPR-9）。
 //! ID に秘密値・個人情報を入れない前提で、`Debug` は値を出さない。文字集合の検査では誤入力そのものは見つけられない。
-//! 保存・監査の記録・入口は後続の段（TODO(#551)）。名前・公開範囲は仮称で人の確認待ち（`D-2026-12-11-5` の (5)(c)。`ACPT-7`）。
+//! 監査の記録への保存は `audit_writer` の `reinvite_issued`（#551）。入口は後続の段。名前・公開範囲は仮称で人の確認待ち（`D-2026-12-11-5` の (5)(c)。`ACPT-7`）。
 
 use core::fmt;
 
-use super::human_approval::HumanConfirmationMethod;
+use crate::db_contract::valid_confirmation_id;
 
-/// ID の長さの上限。ASCII だけを許すため、バイト数と文字数は同じ。
-const MAX_ID_LEN: usize = 64;
+use super::human_approval::HumanConfirmationMethod;
 
 /// 注記の ID。ASCII の英数字・`-`・`_` の 1〜64 文字（HAPR-10）。
 ///
@@ -22,12 +21,7 @@ pub(crate) struct AttestationId(String);
 impl AttestationId {
     /// 構造に合うときだけ作る。長さを先に見て、確保は検査の後に行う。
     pub(crate) fn new(value: &str) -> Result<Self, AttestationRejected> {
-        let ok = !value.is_empty()
-            && value.len() <= MAX_ID_LEN
-            && value
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-        if ok {
+        if valid_confirmation_id(value) {
             Ok(Self(value.to_owned()))
         } else {
             Err(AttestationRejected)
