@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/hooks/ のフックスクリプト自体の回帰テストの part 23（TASK-676 2/8・3/8・4/8・#362・#363・#364・DPOL-28・DPOL-30・DPOL-32）。
+# scripts/hooks/ のフックスクリプト自体の回帰テストの part 23（TASK-676 2/8・3/8・4/8・5/8・#362・#363・#364・#365・DPOL-28・DPOL-30・DPOL-32）。
 # check-test-paths.sh（`make test-paths`）の入口を使い捨ての git の木で流し、規則ごとの違反・検査不能が検知されることを固定する。
 # 入口は test-hooks.sh。bash・git・python3（3.11 以上。tomllib）・mktemp・cp が要る。前提が無ければ CI では失敗、ローカルでは skip する。
 # 発見的な走査の試験で、人のレビュー（TASK-83）の代わりにならず、DPOL-28・DPOL-30・DPOL-32 を確定にしない（ACPT-7）。
@@ -285,6 +285,25 @@ tp_run "I5 cfg(test) read is T and passes" "${t}" 0 "${P} production 0" "${P} T 
 t="$(tp_tree i5f)"; tp_add "${t}" crates/core/build.rs 'fn main() { let _ = std::env::var("K_B"); }'
 tp_viol "I5 build.rs read still fails E5" "${t}" E5=1
 tp_run "I5 build.rs read is listed as build" "${t}" 1 "${P} P build crates/core/build.rs:1 K_B"
+
+# I6 scope とクレームの対応表の一覧（5/8。合否に入れない）
+P="[check-test-paths.sh] list I6"
+t="$(tp_tree i6a)"
+tp_run "I6 baseline lists zero rows" "${t}" 0 "${P} production 0" "${P} test-only 0"
+t="$(tp_tree i6b)"; tp_add "${t}" crates/core/src/lib.rs 'pub struct ScopeClaims;' 'pub const S: &str = "profile";'
+tp_run "I6 production table and literal are listed and pass" "${t}" 0 "${P} production 2" "${P} P table-name crates/core/src/lib.rs:2 ScopeClaims" "${P} P scope-literal crates/core/src/lib.rs:3 profile"
+t="$(tp_tree i6c)"; tp_add "${t}" crates/core/src/lib.rs '#[cfg(test)]' 'mod t { struct ScopeClaims; const S: &str = "profile"; }'
+tp_run "I6 cfg(test) table is counted as test-only" "${t}" 0 "${P} production 0" "${P} test-only 2"
+t="$(tp_tree i6d)"; tp_add "${t}" crates/rp-stub/src/lib.rs 'pub struct ClaimMap;'
+tp_run "I6 test-only member table is counted as test-only" "${t}" 0 "${P} production 0" "${P} test-only 1"
+t="$(tp_tree i6e)"; tp_add "${t}" crates/core/src/lib.rs '#[cfg(feature = "test-claims")]' 'pub struct ClaimMap;'
+tp_viol "I6 test feature gate fails F2 and F3" "${t}" F2=1 F3=1
+t="$(tp_tree i6f)"; tp_add "${t}" crates/core/src/lib.rs 'pub fn r() { let _ = std::env::var("CLAIM_TABLE"); let _ = std::fs::read("c"); let _ = include_str!("c"); }'
+tp_viol "I6 injection paths still fail E1 E2 E5" "${t}" E1=1 E2=1 E5=1
+tp_run "I6 injection path is listed in I5" "${t}" 1 "[check-test-paths.sh] list I5 P read crates/core/src/lib.rs:2 CLAIM_TABLE"
+t="$(tp_tree i6g)"; tp_add "${t}" crates/core/src/lib.rs 'pub const S: &str = "the email address";'
+tp_run "I6 sentence is not listed" "${t}" 0 "${P} production 0"
+if [[ "${TP_LAST_OUT}" == *"email address"* ]]; then fail "test-paths: I6 hides source text" "leaked: ${TP_LAST_OUT}"; else pass "test-paths: I6 hides source text"; fi
 
 # C7 引数を渡すと 2（外す口を作らない）
 c7_rc=0
