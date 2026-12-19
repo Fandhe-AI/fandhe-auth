@@ -101,11 +101,12 @@ mod tests {
         assert_eq!(q.matches("insert into credentials").count(), 1);
     }
 
-    #[test]
-    fn debug_is_fixed() {
-        assert_eq!(
-            format!("{:?}", "PgEnrollmentStore(..)"),
-            "\"PgEnrollmentStore(..)\""
-        );
+    // SECR-23: Debug は内部（プール・接続設定）を出さない固定の文字列。
+    #[tokio::test]
+    async fn debug_is_fixed() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy_with(sqlx::postgres::PgConnectOptions::new());
+        let store = PgEnrollmentStore::new(pool);
+        assert_eq!(format!("{store:?}"), "PgEnrollmentStore(..)");
     }
 }
