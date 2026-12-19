@@ -132,3 +132,23 @@
 | 口の `Debug` が鍵を出さない | `ring_sub_mac_debug_does_not_show_key` | 〔モック〕合格 |
 
 判定: （人が記入する）
+
+## 5/8 の記録（#475）
+
+- 基準（記録時点）: `origin/main` の `f5627712`、`docs/spec` の pin は `fbc28b71`。
+- 置き場は `crates/core/src/access_claims/sub/stability_tests.rs`（試験のみ。仮称。`LIB-15` の確認待ち）。
+- ログインごとに認証セッション ID（乱数）・`sid`・`auth_time`・認証イベント ID を変え、`iat`・`exp`・`jti` は発行ごとに変える。本人は毎回同じバイト列から作り直す。1 つの口（1 鍵）を全ログインと復旧の前後で共有する。
+- 20 ログイン × 50 件（1 クライアント 1,000 件）の割り方は試験の選択で、要件の値ではない。上限 255 も試験だけの仮の値（`A-2026-10-15-7`）。
+- 復旧は `db_contract` の型（`RecoveryStart`・`RecoveryCompletion`）の上の模擬で、復旧の流れを実行していない。本人 ID の不変は `LIFE-57`、保存つきの流し直しは TASK-708、再起動・複数インスタンスは TASK-334 が持つ。
+- 範囲外: ブラウザ E2E（#476）、保存つきの取得（#477）、`CLM-9`（TASK-331）。発行の経路への結線と上限の渡し方は未決のまま（人に伺う）。
+- 未決（人に伺う）: 型の上の模擬で「コードによる復旧の前後」の試験として足りるか。
+
+| 確かめたこと | 試験 | 結果 |
+| --- | --- | --- |
+| 20 ログインで各クライアントの異なる値 1・クライアント間の一致 0 | `clm6_twenty_logins_yield_one_distinct_sub_per_client` | 〔モック〕合格 |
+| 復旧の前後で不一致 0・クライアント間の一致 0 | `clm6_sub_unchanged_across_code_recovery` | 〔モック〕合格 |
+| 異なる値を数えられる（陰性対照） | `clm6_counter_detects_per_call_variation` | 〔モック〕合格 |
+| 復旧での本人の取り違えを数えられる（陰性対照） | `clm6_counter_detects_principal_change_on_recovery` | 〔モック〕合格 |
+| 一致を数えられる（陰性対照） | `clm7_counter_detects_shared_sub_with_constant_port` | 〔モック〕合格 |
+
+判定: （人が記入する）
