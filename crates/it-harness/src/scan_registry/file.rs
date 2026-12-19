@@ -141,7 +141,7 @@ impl ValueRegistry {
             dir,
             removed: false,
         };
-        let dir_meta = fs::metadata(&out.dir).map_err(|_| RegistryError::CreateFailed)?;
+        let dir_meta = fs::symlink_metadata(&out.dir).map_err(|_| RegistryError::CreateFailed)?;
         if !mode_is(&dir_meta, 0o700) {
             return Err(RegistryError::ModeMismatch);
         }

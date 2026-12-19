@@ -83,10 +83,12 @@ fn writes_with_owner_only_modes_and_expected_format() {
     assert_eq!(lines.len(), r.len() + 2);
     for (l, e) in lines[1..=r.len()].iter().zip(r.entries()) {
         let cols: Vec<&str> = l.split('\t').collect();
-        assert_eq!(
-            cols,
-            [e.kind().label(), e.stage().as_str(), e.hex_value().expose()]
-        );
+        // SECR-23: 値を含む列は assert_eq! に渡さない（失敗時に値が出る）。真偽値で比べる。
+        let same = cols.len() == 3
+            && cols[0] == e.kind().label()
+            && cols[1] == e.stage().as_str()
+            && cols[2] == e.hex_value().expose();
+        assert!(same, "registry line differs from entry");
     }
     assert_eq!(lines[r.len() + 1], format!("count\t{}", r.len()));
     assert!(text.ends_with('\n'));
@@ -102,7 +104,11 @@ fn two_writes_make_distinct_files_and_do_not_touch_the_first() {
     let before = fs::read(a.path()).unwrap();
     let b = r.write_new(&place, &[&surface]).unwrap();
     assert_ne!(a.path(), b.path());
-    assert_eq!(fs::read(a.path()).unwrap(), before);
+    // SECR-23: ファイル全体は値を含むので真偽値で比べる。
+    assert!(
+        fs::read(a.path()).unwrap() == before,
+        "first file was modified"
+    );
 }
 
 #[test]
