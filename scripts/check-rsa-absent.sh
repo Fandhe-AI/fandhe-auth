@@ -4,7 +4,7 @@
 #
 # 規則（どれも Claude の読み・案で〔提案〕・暫定。決めるのは人。ACPT-7）:
 #   B1  厳格版 deny.toml の bans の診断（code が banned で crate が rsa）が 1 件以上。終了コードでは判定しない（wildcard 等の別の error でも 2 になるため）。
-#   T1  `cargo tree -e normal,build --target all -i rsa`（本番メンバー + PROD_FEATURES）に木が出る。「一致なし」は合格、それ以外の失敗は検査不能（2）。
+#   T1  `cargo tree -e normal,build --target all -i rsa`（本番メンバー + PROD_FEATURES）に木が出る。「一致なし」と木が空（ABSENT）は合格、それ以外の失敗は検査不能（2）。
 #   C1  deny.toml の形: [bans] deny に crate が版なしの `rsa` の要素がちょうど 1 つで、キーは crate・reason だけ（wrappers 等で緩めない）。
 #       [graph] は all-features = true だけ（exclude・targets 等の絞り込みなし）。
 # bans の rsa 以外の error・warning は参考の件数だけ出し、合否に入れない。bans に別の error が残る間は DPOL-18 を満たしたとは言わない。
@@ -299,10 +299,6 @@ main() {
   fi
   trap cleanup EXIT
 
-  selftest
-  check_member_classification
-  build_feature_args "${PROD_FEATURES:-}"
-
   local bad=0 unfit=0 rc brc b_out b_banned b_info t_cls nerr
   # C1
   rc=0
@@ -312,10 +308,14 @@ main() {
     bad=1
   elif [ "${rc}" -ne 0 ]; then
     log "error: cannot read deny.toml; cannot inspect"
-    unfit=1
+    exit 2
   else
     log "C1 deny.toml shape: ok"
   fi
+  selftest
+  check_member_classification
+  build_feature_args "${PROD_FEATURES:-}"
+
   # B1
   run_bans "${ROOT_DIR}" "${WORK}/b.real"
   brc="${RC}"
@@ -330,7 +330,9 @@ main() {
     b_info="$(printf '%s\n' "${b_out}" | sed -n 's/^INFO //p')"
     log "B1 banned rsa: ${b_banned}"
     printf '%s\n' "${b_info}" | while read -r code sev n; do
-      [ -n "${code}" ] && log "info (not gated): bans ${code} ${sev} ${n}"
+      if [ -n "${code}" ]; then
+        log "info (not gated): bans ${code} ${sev} ${n}"
+      fi
     done
     if [ "${b_banned}" -ne 0 ]; then
       log "violation: B1 rsa is banned in the dependency graph (${b_banned})"

@@ -89,7 +89,7 @@ jwt-features: ## jsonwebtoken の暗号 backend の feature が aws_lc_rs だけ
 	@scripts/check-jwt-features.sh
 
 # rsa-absent は暫定の名前（人が確定する）。TASK-669 (2/4)・DPOL-18。`lint`・CI からはまだ呼ばない（4/4）。
-rsa-absent: ## bans と `cargo tree -i rsa` の両方で本番 crate 全体に rsa が 0 件の検査（bans の banned 診断を JSON で数え、本番の木の逆引きは「一致なし」だけ合格。deny.toml の rsa の項目と graph の形も検査。bans の rsa 以外の error は参考の件数で、残る間は DPOL-18 を満たしたとは言わない。規則は〔提案〕で暫定。自己試験つき。検査のみ）。直接: scripts/check-rsa-absent.sh
+rsa-absent: ## bans と `cargo tree -i rsa` の両方で本番 crate 全体に rsa が 0 件の検査（bans の banned 診断を JSON で数え、本番の木の逆引きは「一致なし」または「出力なし」だけ合格。deny.toml の rsa の項目と graph の形も検査。bans の rsa 以外の error は参考の件数で、残る間は DPOL-18 を満たしたとは言わない。規則は〔提案〕で暫定。自己試験つき。検査のみ）。直接: scripts/check-rsa-absent.sh
 	@scripts/check-rsa-absent.sh
 
 # audit-cfg は暫定の名前（人が確定する）。DPOL-34・TASK-679。cargo-audit を起動する前に必ず呼ぶ検査で、cargo-audit 自体は流さない。

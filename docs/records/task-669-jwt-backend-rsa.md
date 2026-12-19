@@ -44,7 +44,7 @@
 
 - 本番 crate 全体で `rsa`（RUSTSEC-2023-0071）が 0 件であることを、厳格版 `deny.toml` の bans と `cargo tree -i rsa` の 2 経路で確かめる（`DPOL-18`）。bans と tree は見るグラフが違う（dev の辺・optional の扱い）ため、両方 0 件を合格にする。
 - 作ったもの: `scripts/check-rsa-absent.sh`・`make rsa-absent`・自己試験（偽 crate F1-F7・設定の形 C1・tree の分類 T1・bans の読み B1）。`make lint`・CI へは結線しない（`TASK-669` 4/4・#332）。RP 向け crate が範囲に入ることの検査は #331（3/4）。
-- 規則: B1（`banned` 診断が 1 件以上）・T1（本番の木に `rsa` が出る。一致なしだけ合格）・C1（`deny.toml` の `rsa` の項目が版なし・`wrappers` なしで 1 つ、`[graph]` が `all-features = true` だけ）。
+- 規則: B1（`banned` 診断が 1 件以上）・T1（本番の木に `rsa` が出る。一致なし、または木が空のときだけ合格）・C1（`deny.toml` の `rsa` の項目が版なし・`wrappers` なしで 1 つ、`[graph]` が `all-features = true` だけ）。
 
 ### 2. 基準
 
@@ -52,7 +52,7 @@
 
 ### 3. 実行の結果
 
-- `make rsa-absent`: 終了コード 0。`selftest ok`・B1 0 件・T1 一致なし・C1 ok。参考: bans の `wildcard` の error 10 件・`duplicate` の warning 4 件。lockfile の `rsa` は 0 件。
+- `make rsa-absent`: 終了コード 0。`selftest ok`・B1 0 件・T1 合格（一致なし）・C1 ok。参考: bans の `wildcard` の error 10 件・`duplicate` の warning 4 件。lockfile の `rsa` は 0 件。
 - 検出器の反転の確かめ: `deny.toml` の `rsa` の項目を外す・`wrappers` を足すと終了コード 1。`cargo-deny` を `PATH` から外す・不正な `PROD_FEATURES` は終了コード 2。
 - 偽 crate の対照: 直接・推移・別名は bans 1 件・tree が木を返す。dev だけは bans 1 件・tree は空。optional は bans 1 件・tree は一致なし。なし・`rsa-x` は 0 件。
 
