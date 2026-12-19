@@ -1222,6 +1222,13 @@ fn scanner_positive_controls() {
             "    pub(crate) method: Option<HumanConfirmationMethod>,\n    pub(crate) note: &'static str,\n}",
         )),
     );
+    hit(
+        "判定の関数の文字列の引数",
+        check_confirmation_inputs(&h(
+            "const fn judge_conditions(",
+            "const fn judge_conditions(note: &str, ",
+        )),
+    );
 }
 
 // 陰性対照と読み方の対照: 通るべき形を誤って拒まない。
