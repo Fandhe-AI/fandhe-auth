@@ -7,7 +7,7 @@
 
 ## [Unreleased]
 
-### Changed
+### Added
 
-- 破壊的変更（`LIB-12`）: `fandhe-auth-core` の `IdentityLinkStore` に必須メソッド `list_linked_identity_summaries` を追加した（`TASK-757` 1/6・`IDLK-18`）。
-  既定の実装は置かない（`HOST-23`）。この trait を実装する側は、`&PrincipalId` を受けて `Vec<LinkedIdentitySummary>` を返す形で実装を足す。
+- `fandhe-auth-core` の `IdentityLinkStore` に `list_linked_identity_summaries` を追加した（`TASK-757` 1/6・`IDLK-18`）。
+  既定の実装は `Err(StoreError::Unknown)`（安全側。`HOST-23`）で、既存の実装はそのままコンパイルできる。連結の一覧を返すには実装側で上書きする。

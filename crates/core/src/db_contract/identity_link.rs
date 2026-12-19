@@ -206,10 +206,8 @@ pub enum IdentityLinkOutcome {
 /// }
 /// ```
 ///
-/// 操作は必須で、本体の無い実装は通らない（既定の実装で緩めない。`HOST-23`）。
-///
-/// 破壊的変更（`LIB-12`）: `list_linked_identity_summaries` を必須メソッドとして足した。実装する側は実装するまで
-/// コンパイルできない。
+/// 操作は必須で、本体の無い実装は通らない（既定の実装で緩めない。`HOST-23`）。ただし `list_linked_identity_summaries` は
+/// 互換を保つ追加のため、既定の実装（`Err(StoreError::Unknown)`。安全側）を持つ。
 ///
 /// ```compile_fail
 /// use fandhe_auth_core::db_contract::IdentityLinkStore;
@@ -274,10 +272,16 @@ pub trait IdentityLinkStore: Send + Sync {
     /// - 本人が未知でも `Ok(vec![])` で、区別しない（`THRT-25`）。読み取りだけで、どの行も変えない。
     ///   順序は約束せず、件数の上限・ページ送りは置かない。
     /// - 成否不明は [`StoreError::Unknown`]（`AUDB-28`）。誤りは DB の誤りコード・問い合わせ文を運ばない（`AUDB-5`・`LIB-3`）。
+    ///
+    /// 既定の実装は `Err(StoreError::Unknown)`（未対応の誤り）で、空の一覧を返さない。本体の無い実装が連結を「無い」と
+    /// 見せないための安全側の既定で、権限を緩めない（`HOST-23`・`D-2026-11-21-8`）。実装する側は上書きする。
     fn list_linked_identity_summaries(
         &self,
         principal: &PrincipalId,
-    ) -> impl Future<Output = Result<Vec<LinkedIdentitySummary>, StoreError>> + Send;
+    ) -> impl Future<Output = Result<Vec<LinkedIdentitySummary>, StoreError>> + Send {
+        let _ = principal;
+        std::future::ready(Err(StoreError::Unknown))
+    }
 }
 
 #[cfg(test)]
