@@ -36,6 +36,8 @@ impl ValueRegistry {
         if after.dev() != before.dev() || after.ino() != before.ino() {
             return Err(RegistryError::ReadFailed);
         }
+        // 生バイトは UTF-8 の検査の間だけ通常の `Vec` で持つ（試験専用 crate のため zeroize はしない。
+        // 検査に通れば直ちに `SecretString` へ移す。誤り経路では検査の失敗とともに落とす）。
         let mut raw = Vec::new();
         f.read_to_end(&mut raw)
             .map_err(|_| RegistryError::ReadFailed)?;

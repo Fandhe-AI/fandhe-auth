@@ -48,6 +48,8 @@ pub(super) struct Needle {
 }
 
 impl Needle {
+    /// 針の生バイト。照合の間だけ通常の `Vec` で持つ（試験専用 crate のため zeroize はしない。
+    /// 持ち続ける値は `hex` の `SecretString` 側）。
     pub(super) fn bytes(&self) -> Vec<u8> {
         encode::hex_decode(self.hex.expose().as_bytes()).unwrap_or_default()
     }
@@ -138,7 +140,7 @@ pub(super) struct Hits {
     pub lines: usize,
 }
 
-/// 先頭 8 バイトを鍵にした索引。
+/// 先頭 8 バイトを鍵にした索引。`needles` は照合の間だけ生バイトを持つ（`Needle::bytes` と同じ扱い）。
 pub(super) struct Index {
     needles: Vec<Vec<u8>>,
     map: HashMap<[u8; MIN_LEN], Vec<usize>>,
