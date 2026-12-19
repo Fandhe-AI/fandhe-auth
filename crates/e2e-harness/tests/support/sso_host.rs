@@ -5,7 +5,7 @@
 //! `CLM-7` の値の性質の合格には数えない。サービス役は Cookie を読まず、出しもしない。本文・期限は試験の安全上の値。
 #![allow(dead_code)]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -80,7 +80,7 @@ pub fn rand_hex(bytes: usize) -> String {
 
 struct CodeEntry {
     role: Role,
-    session: String,
+    session: SecretString,
     used: bool,
 }
 
@@ -95,10 +95,10 @@ struct Counts {
 struct Shared {
     supply: Supply,
     ports: [u16; 3],
-    sessions: Mutex<HashSet<String>>,
-    codes: Mutex<HashMap<String, CodeEntry>>,
+    sessions: Mutex<Vec<SecretString>>,
+    codes: Mutex<Vec<(SecretString, CodeEntry)>>,
     pending_state: Mutex<HashMap<Role, String>>,
-    delivered: Mutex<HashMap<Role, (String, SecretString, SecretString)>>,
+    delivered: Mutex<HashMap<Role, (SecretString, SecretString, SecretString)>>,
     counts: Counts,
 }
 
@@ -115,22 +115,22 @@ impl Shared {
     fn callback(&self, r: Role) -> String {
         format!("{}/callback", self.svc(r))
     }
-    fn issue_code(&self, role: Role, session: &str) -> String {
+    fn issue_code(&self, role: Role, session: &SecretString) -> String {
         let code = rand_hex(16);
-        self.codes.lock().expect("lock").insert(
-            code.clone(),
+        self.codes.lock().expect("lock").push((
+            SecretString::new(code.clone()),
             CodeEntry {
                 role,
-                session: session.to_string(),
+                session: session.clone(),
                 used: false,
             },
-        );
+        ));
         code
     }
     /// コードの引き換え。1 回だけ・発行先の役だけが成功する。
     fn redeem(&self, role: Role, code: &str) -> bool {
         let mut codes = self.codes.lock().expect("lock");
-        let Some(e) = codes.get_mut(code) else {
+        let Some((_, e)) = codes.iter_mut().find(|(c, _)| c.expose() == code) else {
             return false;
         };
         if e.role != role {
@@ -145,7 +145,7 @@ impl Shared {
         e.used = true;
         let session = e.session.clone();
         drop(codes);
-        let (sub, sid) = (self.supply)(role, &session);
+        let (sub, sid) = (self.supply)(role, session.expose());
         self.delivered
             .lock()
             .expect("lock")
@@ -262,7 +262,7 @@ impl SsoHost {
             login_posts: c.login_posts.load(Ordering::SeqCst),
             a_delivered: a.is_some(),
             b_delivered: b.is_some(),
-            same_op_session: both.is_some_and(|(x, y)| x.0 == y.0),
+            same_op_session: both.is_some_and(|(x, y)| x.0.expose() == y.0.expose()),
             sub_equal: both.is_some_and(|(x, y)| x.1.expose() == y.1.expose()) as usize,
             sid_equal: both.is_some_and(|(x, y)| x.2.expose() == y.2.expose()) as usize,
             state_mismatch: c.state_mismatch.load(Ordering::SeqCst),
@@ -471,7 +471,7 @@ fn handle(mut s: TcpStream, which: usize, _slot: Slot, sh: &Shared) {
     send(&mut s, resp);
 }
 
-fn op_session(sh: &Shared, head: &str) -> Option<String> {
+fn op_session(sh: &Shared, head: &str) -> Option<SecretString> {
     let cookies = header(head, "cookie");
     let [c] = cookies.as_slice() else {
         return None;
@@ -482,8 +482,9 @@ fn op_session(sh: &Shared, head: &str) -> Option<String> {
     sh.sessions
         .lock()
         .expect("lock")
-        .contains(sid)
-        .then(|| sid.to_string())
+        .iter()
+        .find(|s| s.expose() == sid)
+        .cloned()
 }
 
 /// 登録した callback との完全一致だけを受ける。形の悪い state も受けない。
@@ -527,13 +528,14 @@ fn op(sh: &Shared, method: &str, path: &str, query: &str, head: &str, body: &[u8
                 return plain("400 Bad Request");
             };
             sh.counts.login_posts.fetch_add(1, Ordering::SeqCst);
-            let session = rand_hex(16);
-            sh.sessions.lock().expect("lock").insert(session.clone());
+            let raw = rand_hex(16);
+            let session = SecretString::new(raw.clone());
+            sh.sessions.lock().expect("lock").push(session.clone());
             let code = sh.issue_code(role, &session);
             redirect(
                 &format!("{uri}?code={code}&state={state}"),
                 vec![format!(
-                    "Set-Cookie: op_sid={session}; HttpOnly; SameSite=Lax; Path=/"
+                    "Set-Cookie: op_sid={raw}; HttpOnly; SameSite=Lax; Path=/"
                 )],
             )
         }
