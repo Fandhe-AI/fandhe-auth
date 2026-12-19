@@ -36,7 +36,7 @@
 | D3 | A の `-i webauthn-rs` | 101 | 空 | 対象 `webauthn-rs` についての同種の 1 行 |
 | E | `grep -c '^name = "<名前>"' Cargo.lock`（`openssl`・`openssl-sys`・`native-tls`・`webauthn-rs`・`webauthn-rs-core`）と `grep -c '^name = ' Cargo.lock` | 名前ごとに 1（0 件） | 件数のみ | なし |
 | F | E と同じ grep を `crates/trial-deps/fuzz/Cargo.lock` に | 同上 | 件数のみ | なし |
-| G | `git grep -nE '^\s*openssl(-sys)?\s*=' -- '*Cargo.toml'` の件数 | 0 件 | 0 | なし |
+| G | `git grep -nE '^\s*openssl(-sys)?\s*=' -- '*Cargo.toml'`（パイプを通さない） | 1（0 件のとき） | 空 | なし |
 
 - `grep -c` は 0 件のとき終了コード 1 を返す。
 - 別の誤り（lockfile・manifest・feature 等）の診断は stderr に無かった。
