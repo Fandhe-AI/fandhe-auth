@@ -461,6 +461,13 @@ impl IdentityLinkStore for Unit {
     {
         std::future::ready(Err(StoreError::Unknown))
     }
+    fn list_linked_identity_summaries(
+        &self,
+        _: &PrincipalId,
+    ) -> impl std::future::Future<Output = Result<Vec<LinkedIdentitySummary>, StoreError>> + Send
+    {
+        std::future::ready(Err(StoreError::Unknown))
+    }
 }
 impl PendingAuthzStore for Unit {
     fn hold_pending_authz(

@@ -10,7 +10,7 @@ use std::task::{Context, Poll, Waker};
 
 use fandhe_auth_core::db_contract::{
     ChangeKind, ExternalIdentityKey, ExternalIdentityLink, IdentityLinkOutcome, IdentityLinkStore,
-    PrincipalId, Recorded, Rejection, StoreError,
+    LinkedIdentitySummary, PrincipalId, Recorded, Rejection, StoreError,
 };
 use fandhe_auth_core::external_assertion::{AssertionIssuer, ConnectionId, ExternalSubject};
 
@@ -81,6 +81,21 @@ impl IdentityLinkStore for Model {
             .iter()
             .filter(|(p, _)| p == principal)
             .map(|(_, k)| k.clone())
+            .collect();
+        std::future::ready(Ok(r))
+    }
+
+    fn list_linked_identity_summaries(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<Vec<LinkedIdentitySummary>, StoreError>> + Send {
+        let r = self
+            .rows
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(p, _)| p == principal)
+            .map(|(_, k)| LinkedIdentitySummary::new(k.connection_id().clone()))
             .collect();
         std::future::ready(Ok(r))
     }
@@ -164,4 +179,42 @@ fn contract_branches_follow_the_documented_rules() {
             .unwrap()
             .is_empty()
     );
+}
+
+/// `IDLK-18`・`SESS-29`: 要約は引数の本人の分だけで、件数は鍵の一覧と一致する（〔モック〕）。
+#[test]
+fn summaries_are_scoped_to_the_given_principal() {
+    let m = Model::default();
+    assert_eq!(
+        link(&m, 1, key("c1", "i", "s1")),
+        Ok(IdentityLinkOutcome::Linked)
+    );
+    assert_eq!(
+        link(&m, 1, key("c2", "i", "s2")),
+        Ok(IdentityLinkOutcome::Linked)
+    );
+    assert_eq!(
+        link(&m, 2, key("c3", "i", "s3")),
+        Ok(IdentityLinkOutcome::Linked)
+    );
+    let got = block_on(m.list_linked_identity_summaries(&pid(1))).unwrap();
+    let keys = block_on(m.list_external_identities(&pid(1))).unwrap();
+    assert_eq!(got.len(), keys.len());
+    let ids: Vec<&str> = got.iter().map(|s| s.connection_id().as_str()).collect();
+    assert!(ids.contains(&"c1") && ids.contains(&"c2"));
+    assert!(!ids.contains(&"c3"));
+    // 未知の本人は空で、区別しない
+    assert!(
+        block_on(m.list_linked_identity_summaries(&pid(9)))
+            .unwrap()
+            .is_empty()
+    );
+    // Debug は接続 ID・issuer・subject の目印を出さない
+    for s in &got {
+        let d = format!("{s:?}{s:#?}");
+        assert!(
+            !d.contains("c1") && !d.contains("s1") && !d.contains("i\""),
+            "{d}"
+        );
+    }
 }

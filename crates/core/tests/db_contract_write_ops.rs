@@ -98,6 +98,8 @@ fn r2_violation(name: &str, sig: &str) -> Option<&'static str> {
     if name.split('_').any(|p| TX_WORDS.contains(&p)) {
         return Some("R2: 原子性の開始・終了を操作として外に出す名前");
     }
+    // 外部ログインの接続の識別子 `ConnectionId` は DB の接続の型ではないので除いて照合する。
+    let sig = sig.replace("ConnectionId", "");
     if TX_TYPES.iter().any(|t| sig.contains(t)) {
         return Some("R2: トランザクション・接続の型を署名に出す");
     }
@@ -346,6 +348,8 @@ fn detector_catches_generic_shapes() {
         ("begin", "begin(&self) -> Tx<'_>"),
         ("rollback_all", "rollback_all(&self)"),
         ("consume", "consume(&self, tx: &mut Transaction)"),
+        ("open", "open(&self, c: &mut Connection)"),
+        ("open", "open(&self, c: &DbConnection, id: ConnectionId)"),
         ("acquire_lock", "acquire_lock(&self)"),
         ("create_savepoint", "create_savepoint(&self)"),
     ] {
@@ -356,6 +360,7 @@ fn detector_catches_generic_shapes() {
     }
     for (n, s) in [
         ("consume", "consume(&self, now: u64)"),
+        ("connection_id", "connection_id(&self) -> &ConnectionId"),
         ("register_credential", "register_credential(&self)"),
         ("delete_credential", "delete_credential(&self)"),
         ("revoke_session", "revoke_session(&self)"),

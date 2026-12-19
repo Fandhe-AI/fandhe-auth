@@ -8,8 +8,8 @@ use super::block_on;
 use super::frame::{Detection, Mutant, MutationSummary, Shape, run_mutant};
 use super::yield_once;
 use fandhe_auth_core::db_contract::{
-    ExternalIdentityKey, ExternalIdentityLink, IdentityLinkOutcome, IdentityLinkStore, PrincipalId,
-    Recorded, Rejection, StoreError,
+    ExternalIdentityKey, ExternalIdentityLink, IdentityLinkOutcome, IdentityLinkStore,
+    LinkedIdentitySummary, PrincipalId, Recorded, Rejection, StoreError,
 };
 use fandhe_auth_db_tests::contract::identity_link::cases;
 use fandhe_auth_db_tests::runner::run_cases;
@@ -136,6 +136,14 @@ impl IdentityLinkStore for Links {
             .filter(|(p, _)| p == principal)
             .map(|(_, k)| k.clone())
             .collect())
+    }
+
+    // m74 のケースはこの操作を呼ばない。TODO(#5558): 一覧の契約テストで変異の扱いを決める。
+    async fn list_linked_identity_summaries(
+        &self,
+        _principal: &PrincipalId,
+    ) -> Result<Vec<LinkedIdentitySummary>, StoreError> {
+        Err(StoreError::Unknown)
     }
 }
 
