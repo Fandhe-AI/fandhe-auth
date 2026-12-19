@@ -56,7 +56,8 @@ judge_roots() {
         else if (nr[d - 1]) reason = "non-registry"
         if (reason != "") print nm, p, reason
       }
-    }'
+    }
+    END { if (prev < 0) exit 2 }'
 }
 
 # depth_tree <dir> <locked|offline> [追加引数...]: 深さ付きの木を stdout に返す。失敗は 2（原因の分類名だけ出す）。
@@ -97,6 +98,13 @@ jexpect() {
 
 # kcount <id> <木> <eq0|ge1|eqN>: 偽 crate の木の違反件数を確かめる。
 kcount() {
+  case "$3" in
+    eq0 | ge1 | eq2) ;;
+    *)
+      log "error: unknown expectation '$3' in selftest $1; cannot inspect"
+      exit 2
+      ;;
+  esac
   run_judge "$2"
   local n=0
   [ -n "${JOUT}" ] && n="$(printf '%s\n' "${JOUT}" | grep -c .)"
