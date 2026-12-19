@@ -846,11 +846,27 @@ fn check_reinvite_entry(src: &str) -> Vec<String> {
         .filter(|i| {
             i.kind == Kind::Fn
                 && i.vis != "private"
-                && names_by_value(&i.ty, |t| t == "ReinviteConfirmation")
+                && names_by_value(&i.ty, |t| {
+                    t == "ReinviteConfirmation"
+                        || (i.impl_ty.as_deref() == Some("ReinviteConfirmation") && t == "Self")
+                })
         })
         .map(|i| i.name.clone())
         .collect();
     let mut v = Vec::new();
+    // 型の定義の探索は `pub struct` の形だけを見るため、`pub(crate)` を畳む。
+    let lines: Vec<String> = c
+        .lines
+        .iter()
+        .map(|l| l.replacen("pub(crate) struct", "pub struct", 1))
+        .collect();
+    match type_def(&lines, "struct", "ReinviteConfirmation") {
+        Some((_, body)) if has_pub_field(&body, "ReinviteConfirmation") => {
+            v.push("ReinviteConfirmation に pub の欄がある".to_string());
+        }
+        Some(_) => {}
+        None => v.push("ReinviteConfirmation の定義が無い".to_string()),
+    }
     if entries != names(&REINVITE_ENTRIES) {
         v.push(format!("確認の入口が固定の一覧と違う: {entries:?}"));
     }
@@ -865,7 +881,13 @@ fn check_entry_types_confined(files: &[(String, String)]) -> Vec<String> {
         if name.ends_with("host_authorizer/reinvite_entry.rs") {
             continue;
         }
-        let Ok(c) = prod_lines(src) else { continue };
+        // 本番領域の切り出しに依存せず、コメントとリテラルを除いたファイル全体を走査する。
+        // 走査できない形は黙って飛ばさず違反にする。
+        let c = clean(src);
+        if let Some(e) = &c.error {
+            v.push(format!("{name} は走査できない形: {e}"));
+            continue;
+        }
         for id in idents(&c.lines.join("\n")) {
             if REINVITE_ENTRY_TYPES.contains(&id) {
                 v.push(format!("{name} に入口の型 {id} がある"));
@@ -1077,7 +1099,7 @@ fn hapr_8_reinvite_entry_is_the_enumerated_one() {
         .iter()
         .map(|f| {
             let n = f.to_string_lossy().into_owned();
-            let src = fs::read_to_string(f).unwrap_or_default();
+            let src = fs::read_to_string(f).unwrap();
             (n, src)
         })
         .collect();
@@ -1352,6 +1374,32 @@ fn scanner_reinvite_entry_positive_controls() {
     assert!(
         !check_entry_types_confined(&[file]).is_empty(),
         "他のファイルに入口の型を置いた変異"
+    );
+    assert!(
+        !check_reinvite_entry(&r(
+            "impl ReinviteConfirmation {",
+            "impl ReinviteConfirmation {\n    pub(crate) fn forge() -> Self {\n        loop {}\n    }\n"
+        ))
+        .is_empty(),
+        "impl 内で Self を返す入口を足した変異"
+    );
+    assert!(
+        !check_reinvite_entry(&r(
+            "    human_confirmed: bool,\n    attestation: ReinviteAttestation,",
+            "    pub human_confirmed: bool,\n    attestation: ReinviteAttestation,"
+        ))
+        .is_empty(),
+        "確認の型に pub の欄を足した変異"
+    );
+    // 本番領域の切り出しに依存せず、mod tests が複数ある形のファイルでも入口の型を見つける。
+    let multi = (
+        "src/multi.rs".to_string(),
+        "struct S {\n    c: ReinviteConfirmation,\n}\n\n#[cfg(test)]\nmod a {\n}\n\n#[cfg(test)]\nmod b {\n}\n"
+            .to_string(),
+    );
+    assert!(
+        !check_entry_types_confined(&[multi]).is_empty(),
+        "cfg(test) が複数あるファイルに入口の型を置いた変異"
     );
     assert!(
         !check_attestation_off_judgement(&mutated(
