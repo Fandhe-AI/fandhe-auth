@@ -98,7 +98,7 @@ fn sid_mac_input_is_unambiguous() {
 }
 
 #[test]
-fn sid_mac_input_uses_first_16_bytes() {
+fn derive_sid_uses_first_16_bytes() {
     let a = derive_sid(&lin(b"l"), "c", &TailMac(1)).unwrap();
     let b = derive_sid(&lin(b"l"), "c", &TailMac(2)).unwrap();
     assert_eq!(a, b);
