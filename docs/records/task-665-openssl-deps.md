@@ -141,6 +141,49 @@
 
 ## 4/6 JWT の backend の確認（#308）
 
+`scripts/check-jwt-backend.sh`（`make jwt-backend`。名前は暫定）を足した。根拠は `DPOL-10`・`DPOL-11`。以下の読みと案は Claude のもので、決めるのは人（`ACPT-7`）。
+
+### 1. 目的と範囲
+
+- 本番の木で、JWT の署名・検証が `aws-lc-rs`・`ring` に限られ、JWT の周りが openssl を引かないことを確かめる。規則は完全一致の名前の表による〔提案〕。
+  - W1: JWT の crate（表 `JWT_CRATES`）で許可の表（`JWT_ALLOWED` = `jsonwebtoken` だけ）に無いものがある。
+  - W2: JWT の crate の下（推移閉包）に openssl 系（`openssl`・`openssl-sys`・`boring`・`boring-sys`・`native-tls`）がある。
+  - W3: JWT の crate の下に別の暗号 backend（`rsa`・`p256`・`ecdsa`・`ed25519-dalek` 等）がある。木全体では見ない（webauthn 系が JWT と無関係に引くため）。
+  - W4: JWT の crate の下に `aws-lc-rs`・`ring` が無い。
+  - W5: 本番メンバーの直接の依存に openssl 系か別の暗号 backend がある（口の実装が JWT の crate を通さず直に使う道）。
+- `cargo tree` は 2 回目以降の package の子を `(*)` で省くため、全行から辺の集合を作り JWT の crate ごとに推移閉包を取る（自己試験 P9 が陽性）。
+- 範囲は `ssl-roots` の走査 A と同じ。B（全 feature）・C（全メンバー）は参考の警告。JWT の crate が 0 件でも合格とする（署名は口で受ける）。
+- `jsonwebtoken` の feature の検査は `DPOL-17`・`TASK-669`（#329）の担当で、ここでは作らない。
+- 毎回、先に合成の木（P1-P12）と偽 crate の `cargo tree`（Q1-Q3）の自己試験を流す。検査を外す引数・環境変数は無い。
+
+### 2. 基準
+
+- base: `9543bf8e`。spec の `DPOL-10`・`DPOL-11`・`DPOL-17`・`TASK-665` の行は ID で引いた（本文は写していない）。
+- cargo 1.100.0・rustc 1.100.0。`PROD_FEATURES` は未設定。
+
+### 3. 実行の結果
+
+- `scripts/check-jwt-backend.sh`: 終了コード 0。`selftest ok (P1-P12, Q1-Q3)`・走査 A は JWT の crate 0 件・違反 0 件・B と C も 0 件。出力は `ok: no JWT crate in production tree`。本番の木に JWT の crate も署名の backend も今は無い。
+- 判定の反転の確かめ（W2 の比較を一時的に逆にした）: `FAIL selftest P1` で終了コード 1。戻した後は 0。
+- 陰性の対照（`crates/plugin-oidc` の `[dependencies]` に lock 内の `ring` を一時的に足し、終わったら戻した）: 違反 0 のまま、事実の行が `ok backends=1` になった。`Cargo.lock` は変わらなかった。
+- 本物の openssl を引く依存を足して失敗することの対照は #310 に残す。
+
+### 4. 限界
+
+- 自社の署名・検証は口で受けており、口の実装（#436）が使う backend は今の木に現れない。W5 は本番メンバーに入った時点で初めて効く。
+- 組込み先の最終バイナリは対象外（`DPOL-11` の 2026-10-30 の分け方による）。dev 依存と別 workspace も対象外。
+- 名前の表に頼る発見的な検査で、人のレビュー（`TASK-83`）の代わりにならない。`DPOL-11` を満たしたとは書かない（`ACPT-7`）。
+
+### 5. 未決・人が決めること
+
+- 表の名前の集合、`JWT_ALLOWED` を `jsonwebtoken` だけにすること
+- W5 を直接の依存に限ること、来源によらず名前で当てること
+- B・C を合否に入れないこと
+- ターゲット名 `jwt-backend`
+- CI への結線は #309。検出力の対照は #310。
+
+判定者・日付・結果: （空。人が記入する）
+
 ## 5/6 CI への搭載（#309）
 
 ## 6/6 検出力の対照（#310）
