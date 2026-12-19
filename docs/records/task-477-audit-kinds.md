@@ -363,3 +363,8 @@ pin `287e549` の原文で照合した。#851 が区別の根拠に引く `AAUD-
 - 応答の統一: `TASK-473`。
 - `crates/core/src/lib.rs` の `expect(dead_code)` の reason が古い（書く経路を結線する `TASK-480` ほかで直す）。
 - 人が決める点: 前の節の未決（名前・公開範囲・区分 C・`AuditEvent::new` の道を絞るか・`session_revoked` の境目）。
+
+## TASK-491 2/6 で足した種類（#3106）
+
+`notice:delivery_rejected`・`notice:delivery_timeout` の 2 種類（区分 A。本人は対象に置く。通知の種類は detail。仮称）を足した。
+列挙は 10 → 12、区分 A は 5 → 7。`AAUD-1` の操作の表には無いので `replay`・`tally` へは足していない。詳細は `task-491-notice-delivery.md` の 2/6 の節。
