@@ -202,7 +202,7 @@ impl std::fmt::Debug for StoredIdentityLink {
 /// use fandhe_auth_core::db_contract::LinkedIdentitySummary;
 /// use fandhe_auth_core::external_assertion::ConnectionId;
 /// fn f(connection_id: ConnectionId) {
-///     let _ = LinkedIdentitySummary { connection_id };
+///     let _ = LinkedIdentitySummary { connection_id, linked_at_ms: None, last_login_at_ms: None };
 /// }
 /// ```
 ///
