@@ -12,6 +12,8 @@
 //!
 //! 再招待の注記の型と検証は `reinvite_attestation`（HAPR-10。#550。crate 内のみ。判定の関数には渡さない）。
 //!
+//! 管理者の再招待の本文から確認の明示と注記を受ける入口は `reinvite_entry`（HAPR-8。#552。crate 内のみ）。
+//!
 //! 代替アダプター（許可・拒否の固定値と失敗の注入）は `fake`（試験ビルドだけ。#5288）。
 //!
 //! 契約テストと許可に倒す変異の検知は `contract_tests`（試験ビルドだけ。#5289）。
@@ -146,10 +148,18 @@ pub(crate) mod human_approval;
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until the audit record and entry points land (TASK-456 3/8 onward)"
+        reason = "crate-private until issuance wires the entry and audit (TASK-263) and the placement is decided by a human"
     )
 )]
 pub(crate) mod reinvite_attestation;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until issuance wires the entry (TASK-263) and the placement is decided by a human"
+    )
+)]
+pub(crate) mod reinvite_entry;
 pub(crate) use decide::AdminDenyReason;
 pub use decide::{AdminActionDenied, HostAuthorized, authorize_admin_action};
 
