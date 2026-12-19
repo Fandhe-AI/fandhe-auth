@@ -2,13 +2,13 @@
 //! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。合格は組込み先の合格にも `AUDB-49` の確定にも数えない（ACPT-7）。
 
 use fandhe_auth_core::db_contract::{
-    InvitationRedemption, InvitationStore, PresentedInvitation, PresentedReinvitation, PrincipalId,
-    Recorded, RegistrationAttempt, RegistrationReplay, ReinvitationRedemption, Rejection,
-    StoreError,
+    Contact, InvitationRedemption, InvitationStore, PresentedInvitation, PresentedReinvitation,
+    PrincipalId, Recorded, RegistrationAttempt, RegistrationReplay, ReinvitationRedemption,
+    Rejection, StoreError,
 };
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::contract::invitation::{
-    InvitationReadBack, InvitationSeed, RedemptionEffects, ReinvitationSeed,
+    InvitationContactSeed, InvitationReadBack, RedemptionEffects, ReinvitationSeed,
 };
 use fandhe_auth_db_tests::runner::{Report, run_cases};
 use fandhe_auth_secret::SecretString;
@@ -229,10 +229,11 @@ impl InvitationStore for Fake {
     }
 }
 
-impl InvitationSeed for Fake {
-    async fn seed_invitation(
+impl InvitationContactSeed for Fake {
+    async fn seed_invitation_with_contact(
         &self,
         invitation: &PresentedInvitation,
+        _contact: &Contact,
         expires_at_ms: i64,
     ) -> Result<(), StoreError> {
         self.tables.lock().unwrap().invitations.push(Invitation {
@@ -276,8 +277,8 @@ impl InvitationReadBack for Fake {
             principals: t.principals.iter().filter(|p| mine(p)).count(),
             credentials: t.credentials.iter().filter(|(_, p)| mine(p)).count(),
             records: t.records.iter().filter(|p| mine(p)).count(),
-            // 偽の実装は本人 1 件につき role と冪等の記録を 1 件ずつ持つ。連絡先は作らない。
-            contacts: 0,
+            // 偽の実装は本人 1 件につき連絡先・role・冪等の記録を 1 件ずつ持つ（連絡先つきの招待だけを置く。IDLK-26）。
+            contacts: t.principals.iter().filter(|p| mine(p)).count(),
             roles: t.principals.iter().filter(|p| mine(p)).count(),
             attempts: t.principals.iter().filter(|p| mine(p)).count(),
         })

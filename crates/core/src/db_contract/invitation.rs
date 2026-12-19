@@ -449,6 +449,9 @@ impl fmt::Debug for RegistrationReplay {
 ///     let _ = s.redeem_invitation(r, 0).await;
 /// }
 /// ```
+///
+/// 招待の発行の操作は連絡先を必須で受ける（IDLK-26）。発行の操作はまだ無い。
+// TODO(TASK-245): 発行の操作を足すとき、連絡先の無い発行を拒否する契約ケースを足す。
 pub trait InvitationStore: Send + Sync {
     /// 招待を消費し、本人を作り、最初の credential を登録する（AUDB-14）。
     ///
@@ -459,8 +462,9 @@ pub trait InvitationStore: Send + Sync {
     /// - 同じトランザクションで、連絡先（招待に結び付いていれば）・role（`Member` に固定）・冪等の記録（`state` で一意）も書く
     ///   （AUDB-53・LIFE-12）。成功なら全部が残り、失敗なら全部が無かったことになる。
     ///   連絡先は招待の行から実装が引き、呼び出し側は渡せない（LIFE-18）。role は呼び出し側が選べない（LIFE-10。
-    ///   管理者の付与は別の操作の担当）。招待に連絡先が無いときに拒否するかは未決で、今は連絡先の無い本人を作る
-    ///   （IDLK-26。決める人は利用者）。
+    ///   管理者の付与は別の操作の担当）。招待に連絡先が無いときは消費せず、
+    ///   [`Rejection::AlreadyConsumed`](super::Rejection::AlreadyConsumed) を返して何も書かない（IDLK-26。無い・消費済みと区別しない一様な拒否〔THRT-25〕。
+    ///   期限切れなら連絡先の有無によらず `Expired`）。拒否の種類を一様の `AlreadyConsumed` に寄せることは Claude の案で、決める人は利用者。
     /// - `state` が既に記録されている・連絡先が別の本人と重なるときは [`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered)
     ///   を返して全体を巻き戻す。上書きしない（AUDB-15）。この分類は契約の内側で、連絡先が他の本人にあることの手掛かりに
     ///   なりうるので利用者への応答にそのまま出さない（THRT-25）。一様の拒否に揃えるかは未決（決める人は利用者）。
@@ -487,7 +491,6 @@ pub trait InvitationStore: Send + Sync {
     /// 記録の種別は `ChangeKind::PrincipalCreation` を使う。連絡先・role・冪等の記録ごとの種別は足さない。型で縛るかは未決（決める人は利用者）。
     /// 未決（決める人は利用者）: 名前・置き場、一様の拒否に `AlreadyConsumed` を使うこと、
     /// ハンドル（LIFE-13）を入力に入れるか（TASK-620・TASK-247 と合わせて決める）、WebAuthn の state の消費を同じ単位に入れるか。
-    // TODO(TASK-253): IDLK-26 の値が決まったら、連絡先の無い招待の扱いをここで直す。
     fn redeem_invitation(
         &self,
         redemption: Recorded<InvitationRedemption>,

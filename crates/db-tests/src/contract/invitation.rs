@@ -31,6 +31,7 @@ const CASE_REINV_REJECT: u8 = 0xB4;
 const CASE_REINV_CONCURRENT: u8 = 0xB5;
 const CASE_RETRY: u8 = 0xB6;
 const CASE_CONCURRENT_CONTACT: u8 = 0xB7;
+const CASE_NO_CONTACT: u8 = 0xB8;
 /// 再招待の流れ・拒否のケースの繰り返しの回数（同時のケースは `ATTEMPTS`）。
 const FLOW_ATTEMPTS: usize = 10;
 
@@ -139,17 +140,15 @@ const NONE: RedemptionEffects = RedemptionEffects {
     roles: 0,
     attempts: 0,
 };
-/// 連絡先のない招待の完了（role と冪等の記録は 1 件ずつ）。
+/// 連絡先つきの招待の完了（連絡先・role・冪等の記録は 1 件ずつ。IDLK-26）。
 const ONE: RedemptionEffects = RedemptionEffects {
     principals: 1,
     credentials: 1,
     records: 1,
-    contacts: 0,
+    contacts: 1,
     roles: 1,
     attempts: 1,
 };
-/// 連絡先つきの招待の完了。
-const ONE_WITH_CONTACT: RedemptionEffects = RedemptionEffects { contacts: 1, ..ONE };
 
 /// 招待の契約のケース表。[0] 失敗の注入、[1] 同時消費（どちらも ADB-6・AUDB-14）、
 /// [2] 全文の後と commit の直前の失敗の注入と再試行、[3] 連絡先つきの同時消費（どちらも AUDB-53）。
@@ -176,6 +175,10 @@ pub fn cases<
         Case {
             id: "AUDB-53/concurrent",
             run: concurrent_redeem_contact::<S>,
+        },
+        Case {
+            id: "IDLK-26/registration-without-contact",
+            run: registration_without_contact::<S>,
         },
     ]
 }
@@ -242,7 +245,7 @@ fn already_consumed(r: &Result<(), StoreError>) -> bool {
 /// 注入つきの消費が成功も拒否も返さず、部分的に残る行が 0 件であること。
 /// 続けて同じ招待・同じ ID で契約の操作が成功し（未消費のまま残った証拠）、全部が 1 件ずつ残り、再提示が「消費済み」になること。
 fn failure_injection<
-    S: InvitationStore + InvitationSeed + InvitationInterruptedRedeem + InvitationReadBack,
+    S: InvitationStore + InvitationContactSeed + InvitationInterruptedRedeem + InvitationReadBack,
 >(
     store: &S,
 ) -> CaseFuture<'_> {
@@ -253,7 +256,12 @@ fn failure_injection<
                 let secret = runtime_secret(CASE_INJECT ^ sub, attempt);
                 let inv = invitation(&secret).ok_or("invitation")?;
                 let ids = ids(CASE_INJECT, sub, attempt, 0).ok_or("ids")?;
-                if store.seed_invitation(&inv, EXPIRES).await.is_err() {
+                let contact = runtime_contact(CASE_INJECT ^ sub, attempt).ok_or("contact")?;
+                if store
+                    .seed_invitation_with_contact(&inv, &contact, EXPIRES)
+                    .await
+                    .is_err()
+                {
                     return Err(format!("{label}: seed failed"));
                 }
 
@@ -314,11 +322,7 @@ fn runtime_contact(tag: u8, attempt: usize) -> Option<Contact> {
 /// 注入つきの消費が成功も拒否も返さず、本人・credential・連絡先・role・冪等の記録・変更記録が 0 件であること。
 /// 続けて同じ招待・同じ ID・同じ `state` で契約の操作が成功し、全部が 1 件ずつ残り、再提示が「消費済み」で何も残さないこと。
 fn failure_injection_retry<
-    S: InvitationStore
-        + InvitationSeed
-        + InvitationContactSeed
-        + InvitationInterruptedRedeem
-        + InvitationReadBack,
+    S: InvitationStore + InvitationContactSeed + InvitationInterruptedRedeem + InvitationReadBack,
 >(
     store: &S,
 ) -> CaseFuture<'_> {
@@ -374,7 +378,7 @@ fn failure_injection_retry<
                     .count_redemption_effects(std::slice::from_ref(&ids.principal))
                     .await
                     .map_err(|_| format!("{label}: read back failed"))?;
-                if after != ONE_WITH_CONTACT {
+                if after != ONE {
                     return Err(format!("{label}: rows after retry not one each"));
                 }
                 let other = ids_other(CASE_RETRY, sub, attempt).ok_or("ids")?;
@@ -405,45 +409,33 @@ fn ids_other(case: u8, sub: u8, attempt: usize) -> Option<Ids> {
 /// ADB-6（AUDB-14）: 同じ招待を 64 本で同時に消費する試行を 100 回行い、成功がちょうど 1 件、
 /// 残りは全て「消費済み」で、作られる本人がちょうど 1 件であること。再提示は「消費済み」で何も残さないこと。
 /// `Retryable`・`Unknown`・ほかの拒否は「消費済み」に数えず不合格にする（AUDB-6・AUDB-28）。
-fn concurrent_redeem<
-    S: InvitationStore + InvitationSeed + InvitationContactSeed + InvitationReadBack,
->(
+fn concurrent_redeem<S: InvitationStore + InvitationContactSeed + InvitationReadBack>(
     store: &S,
 ) -> CaseFuture<'_> {
-    Box::pin(async move { concurrent_run(store, false).await })
+    Box::pin(async move { concurrent_run(store, CASE_CONCURRENT).await })
 }
 
 /// AUDB-53: 連絡先つきの招待を同じ条件で 64 本 × 100 回同時に消費し、本人・credential・変更記録・
 /// 連絡先・role・冪等の記録がちょうど 1 件ずつであること。敗者は全て「消費済み」で、再提示は何も残さない。
-fn concurrent_redeem_contact<
-    S: InvitationStore + InvitationSeed + InvitationContactSeed + InvitationReadBack,
->(
+fn concurrent_redeem_contact<S: InvitationStore + InvitationContactSeed + InvitationReadBack>(
     store: &S,
 ) -> CaseFuture<'_> {
-    Box::pin(async move { concurrent_run(store, true).await })
+    Box::pin(async move { concurrent_run(store, CASE_CONCURRENT_CONTACT).await })
 }
 
-/// 同時消費の共通本体。`with_contact` なら連絡先つきの招待で `ONE_WITH_CONTACT` を期待する。
-async fn concurrent_run<S>(store: &S, with_contact: bool) -> Result<(), String>
+/// 同時消費の共通本体。連絡先つきの招待で `ONE` を期待する（IDLK-26）。
+async fn concurrent_run<S>(store: &S, case: u8) -> Result<(), String>
 where
-    S: InvitationStore + InvitationSeed + InvitationContactSeed + InvitationReadBack,
+    S: InvitationStore + InvitationContactSeed + InvitationReadBack,
 {
-    let (case, expected) = if with_contact {
-        (CASE_CONCURRENT_CONTACT, ONE_WITH_CONTACT)
-    } else {
-        (CASE_CONCURRENT, ONE)
-    };
+    let expected = ONE;
     for attempt in 0..ATTEMPTS {
         let secret = runtime_secret(case, attempt);
         let inv = invitation(&secret).ok_or("invitation")?;
-        let seeded = if with_contact {
-            let contact = runtime_contact(case, attempt).ok_or("contact")?;
-            store
-                .seed_invitation_with_contact(&inv, &contact, EXPIRES)
-                .await
-        } else {
-            store.seed_invitation(&inv, EXPIRES).await
-        };
+        let contact = runtime_contact(case, attempt).ok_or("contact")?;
+        let seeded = store
+            .seed_invitation_with_contact(&inv, &contact, EXPIRES)
+            .await;
         if seeded.is_err() {
             return Err(format!("attempt {attempt}: seed failed"));
         }
@@ -500,6 +492,65 @@ where
     Ok(())
 }
 
+/// IDLK-26: 連絡先の無い招待の消費を 100 回試み、いつも拒否され、何も残らず、招待は未消費のままであること。
+/// 拒否は無い・消費済みと同じ `AlreadyConsumed`（THRT-25）。続けて `now == expires` で出して `Expired` が返ること
+/// （存在し未消費のときだけ返る分類なので、準備の空振りと、拒否での消費の両方を見分ける）。
+/// 陽性対照として、連絡先つきの招待は成功して全部が 1 件ずつ残ること。
+/// 連絡先の無い招待の発行の拒否は、発行の操作が無いのでここでは見ない（TASK-245）。
+fn registration_without_contact<
+    S: InvitationStore + InvitationSeed + InvitationContactSeed + InvitationReadBack,
+>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for attempt in 0..ATTEMPTS {
+            let case = CASE_NO_CONTACT;
+            let secret = runtime_secret(case, attempt);
+            let inv = invitation(&secret).ok_or("invitation")?;
+            if store.seed_invitation(&inv, EXPIRES).await.is_err() {
+                return Err(format!("attempt {attempt}: seed failed"));
+            }
+            let miss = ids(case, 0, attempt, 0).ok_or("ids")?;
+            let r = store
+                .redeem_invitation(redemption(&secret, &miss).ok_or("redemption")?, NOW)
+                .await;
+            if !already_consumed(&r) {
+                return Err(format!(
+                    "attempt {attempt}: contactless not already_consumed"
+                ));
+            }
+            if effects_of(store, &miss.principal).await? != NONE {
+                return Err(format!("attempt {attempt}: contactless left rows"));
+            }
+            let later = store
+                .redeem_invitation(redemption(&secret, &miss).ok_or("redemption")?, EXPIRES)
+                .await;
+            if !matches!(later, Err(StoreError::Rejected(Rejection::Expired))) {
+                return Err(format!("attempt {attempt}: contactless was consumed"));
+            }
+
+            let ok_secret = runtime_secret(case ^ 1, attempt);
+            let ok_inv = invitation(&ok_secret).ok_or("invitation")?;
+            let contact = runtime_contact(case, attempt).ok_or("contact")?;
+            if store
+                .seed_invitation_with_contact(&ok_inv, &contact, EXPIRES)
+                .await
+                .is_err()
+            {
+                return Err(format!("attempt {attempt}: seed failed"));
+            }
+            let ok_ids = ids(case, 1, attempt, 0).ok_or("ids")?;
+            let ok = store
+                .redeem_invitation(redemption(&ok_secret, &ok_ids).ok_or("redemption")?, NOW)
+                .await;
+            if ok.is_err() || effects_of(store, &ok_ids.principal).await? != ONE {
+                return Err(format!("attempt {attempt}: control did not complete"));
+            }
+        }
+        Ok(())
+    })
+}
+
 /// 試験の準備専用の再招待の保存（仮称）。再招待の発行の契約の操作ではない（発行は TASK-263）。
 /// 結び付ける本人は呼び出し側が先に用意する。既定の実装は置かない（HOST-23）。
 pub trait ReinvitationSeed: Send + Sync {
@@ -517,7 +568,7 @@ const REINVITED: RedemptionEffects = RedemptionEffects {
     principals: 1,
     credentials: 2,
     records: 2,
-    contacts: 0,
+    contacts: 1,
     roles: 1,
     attempts: 1,
 };
@@ -527,7 +578,7 @@ const REINVITED: RedemptionEffects = RedemptionEffects {
 /// `sub` の不変は本人 ID の不変から読む（LIFE-57。`sub` の直接の比較は `CLM-30` が検討中）。
 /// 拒否の種別・記録の種別・戻り値で本人 ID を返す形は未決（決める人は利用者）。決まったら合わせて直す。
 pub fn reinvitation_cases<
-    S: InvitationStore + InvitationSeed + ReinvitationSeed + InvitationReadBack,
+    S: InvitationStore + InvitationContactSeed + ReinvitationSeed + InvitationReadBack,
 >() -> Vec<Case<S>> {
     vec![
         Case {
@@ -554,7 +605,7 @@ fn cid(case: u8, sub: u8, attempt: usize, worker: usize) -> Option<CredentialId>
 }
 
 /// 招待の消費で本人（`sub` 番）と最初の credential を作る。
-async fn create_principal<S: InvitationStore + InvitationSeed>(
+async fn create_principal<S: InvitationStore + InvitationContactSeed>(
     store: &S,
     case: u8,
     sub: u8,
@@ -562,7 +613,12 @@ async fn create_principal<S: InvitationStore + InvitationSeed>(
 ) -> Result<PrincipalId, String> {
     let secret = runtime_secret(case ^ 0x80 ^ sub, attempt);
     let inv = invitation(&secret).ok_or("invitation")?;
-    if store.seed_invitation(&inv, EXPIRES).await.is_err() {
+    let contact = runtime_contact(case ^ 0x80 ^ sub, attempt).ok_or("contact")?;
+    if store
+        .seed_invitation_with_contact(&inv, &contact, EXPIRES)
+        .await
+        .is_err()
+    {
         return Err("setup: seed invitation failed".to_owned());
     }
     let ids = Ids {
@@ -623,7 +679,7 @@ async fn effects_of<S: InvitationReadBack>(
 /// AUDB-49・LIFE-5・LIFE-57: 再招待の消費は結び付いた本人 ID を返し、本人の行を増やさず credential を 1 件足す。
 /// 同じ再招待を別の credential で再提示すると「消費済み」で、行数は変わらない。
 fn reinvitation_keeps_principal<
-    S: InvitationStore + InvitationSeed + ReinvitationSeed + InvitationReadBack,
+    S: InvitationStore + InvitationContactSeed + ReinvitationSeed + InvitationReadBack,
 >(
     store: &S,
 ) -> CaseFuture<'_> {
@@ -662,7 +718,7 @@ fn reinvitation_keeps_principal<
 /// AUDB-49・LIFE-5・THRT-25・AUDB-16・AUDB-8: 未知・消費済み・本人が無い再招待は区別のない同じ拒否で、本人を作らない。
 /// `now == expires` は期限切れ、既にある credential ID は登録済みで、どれも行を変えない。
 fn reinvitation_rejection<
-    S: InvitationStore + InvitationSeed + ReinvitationSeed + InvitationReadBack,
+    S: InvitationStore + InvitationContactSeed + ReinvitationSeed + InvitationReadBack,
 >(
     store: &S,
 ) -> CaseFuture<'_> {
@@ -769,7 +825,7 @@ fn reinvitation_rejection<
 /// AUDB-49・AUDB-15・AUDB-28: 同じ再招待を別々の credential で 64 本同時に消費しても、成功はちょうど 1 件で
 /// 本人 ID は変わらない。残りは全て「消費済み」で、`Retryable`・`Unknown` は不合格にする。
 fn reinvitation_concurrent<
-    S: InvitationStore + InvitationSeed + ReinvitationSeed + InvitationReadBack,
+    S: InvitationStore + InvitationContactSeed + ReinvitationSeed + InvitationReadBack,
 >(
     store: &S,
 ) -> CaseFuture<'_> {

@@ -29,6 +29,7 @@ struct Row {
     consumed: bool,
     /// 連絡先が結び付いているか（値は持たない）。
     has_contact: bool,
+    expires_at_ms: i64,
 }
 
 #[derive(Default)]
@@ -56,8 +57,19 @@ impl Invitations {
         }
     }
 
+    /// 期限切れは `Expired`。連絡先の無い招待は消費せず `AlreadyConsumed`（IDLK-26）。
+    fn gate(row: &Row, now_ms: i64) -> Result<(), StoreError> {
+        if now_ms >= row.expires_at_ms {
+            return Err(StoreError::Rejected(Rejection::Expired));
+        }
+        if !row.has_contact {
+            return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+        }
+        Ok(())
+    }
+
     /// 条件付きの消費。未消費でなければ `AlreadyConsumed`。連絡先の有無を返す。
-    fn consume(&self, inv: &PresentedInvitation) -> Result<bool, StoreError> {
+    fn consume(&self, inv: &PresentedInvitation, now_ms: i64) -> Result<bool, StoreError> {
         let mut s = self.state.lock().expect("lock");
         let row = s
             .invitations
@@ -65,6 +77,7 @@ impl Invitations {
             .find(|r| r.secret.expose() == inv.secret().expose())
             .filter(|r| !r.consumed)
             .ok_or(StoreError::Rejected(Rejection::AlreadyConsumed))?;
+        Self::gate(row, now_ms)?;
         row.consumed = true;
         Ok(row.has_contact)
     }
@@ -78,6 +91,7 @@ impl Invitations {
     async fn redeem(
         &self,
         redemption: Recorded<InvitationRedemption>,
+        now_ms: i64,
         stop: Option<RedeemInjection>,
     ) -> Result<(), StoreError> {
         let (change, records) = redemption.into_parts();
@@ -93,6 +107,7 @@ impl Invitations {
                 .position(|r| r.secret.expose() == change.invitation().secret().expose())
                 .filter(|i| !s.invitations[*i].consumed)
                 .ok_or(StoreError::Rejected(Rejection::AlreadyConsumed))?;
+            Self::gate(&s.invitations[row], now_ms)?;
             if stop.is_some() {
                 return injected;
             }
@@ -109,7 +124,7 @@ impl Invitations {
         }
         // 文 1: 消費。
         yield_once().await;
-        let has_contact = self.consume(change.invitation())?;
+        let has_contact = self.consume(change.invitation(), now_ms)?;
         if stop == Some(RedeemInjection::AfterConsume) {
             return injected;
         }
@@ -191,9 +206,9 @@ impl InvitationStore for Invitations {
     async fn redeem_invitation(
         &self,
         redemption: Recorded<InvitationRedemption>,
-        _now_ms: i64,
+        now_ms: i64,
     ) -> Result<(), StoreError> {
-        self.redeem(redemption, None).await
+        self.redeem(redemption, now_ms, None).await
     }
 }
 
@@ -201,11 +216,12 @@ impl InvitationSeed for Invitations {
     fn seed_invitation(
         &self,
         invitation: &PresentedInvitation,
-        _expires_at_ms: i64,
+        expires_at_ms: i64,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.state.lock().expect("lock").invitations.push(Row {
             secret: SecretString::new(invitation.secret().expose().to_owned()),
             consumed: false,
+            expires_at_ms,
             has_contact: false,
         });
         std::future::ready(Ok(()))
@@ -217,11 +233,12 @@ impl InvitationContactSeed for Invitations {
         &self,
         invitation: &PresentedInvitation,
         _contact: &Contact,
-        _expires_at_ms: i64,
+        expires_at_ms: i64,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.state.lock().expect("lock").invitations.push(Row {
             secret: SecretString::new(invitation.secret().expose().to_owned()),
             consumed: false,
+            expires_at_ms,
             has_contact: true,
         });
         std::future::ready(Ok(()))
@@ -232,10 +249,10 @@ impl InvitationInterruptedRedeem for Invitations {
     async fn redeem_invitation_interrupted(
         &self,
         redemption: Recorded<InvitationRedemption>,
-        _now_ms: i64,
+        now_ms: i64,
         at: RedeemInjection,
     ) -> Result<(), StoreError> {
-        self.redeem(redemption, Some(at)).await
+        self.redeem(redemption, now_ms, Some(at)).await
     }
 }
 
@@ -302,13 +319,13 @@ fn m6_1_is_detected_by_injection_case() {
         }
     );
     let r = run(m6_1);
-    assert_eq!((r.executed(), r.failed()), (4, 2));
+    assert_eq!((r.executed(), r.failed()), (5, 2));
 }
 
 #[test]
 fn tx_store_passes_and_is_undetected_as_mutant() {
     let r = run(tx);
-    assert_eq!((r.executed(), r.failed()), (4, 0));
+    assert_eq!((r.executed(), r.failed()), (5, 0));
     assert_eq!(
         detection(tx, M6_1.targets),
         Detection::Undetected { failed: vec![] }
