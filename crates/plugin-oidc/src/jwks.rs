@@ -166,10 +166,10 @@ impl JwksDocument {
         Self { body }
     }
 
-    // 署名の検証（`signature`）が使う。結線は #5467・TASK-739。
+    // 署名の検証（`signature`）が使う。結線は TASK-739。
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "used once the verifier is wired (#5467)")
+        expect(dead_code, reason = "used once the verifier is wired (TASK-739)")
     )]
     pub(crate) fn as_str(&self) -> &str {
         &self.body
@@ -207,10 +207,10 @@ impl ConnectionJwks {
         &self.connection_id
     }
 
-    // 署名の検証（`signature`）が使う。結線は #5467・TASK-739。
+    // 署名の検証（`signature`）が使う。結線は TASK-739。
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "used once the verifier is wired (#5467)")
+        expect(dead_code, reason = "used once the verifier is wired (TASK-739)")
     )]
     pub(crate) fn document(&self) -> &JwksDocument {
         &self.document

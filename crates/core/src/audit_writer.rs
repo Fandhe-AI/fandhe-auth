@@ -7,13 +7,17 @@
 //! 登録・ログイン系の `AuditEvent` の作り方は子 module `login`（3/8）、トークン・セッション失効は `token`（4/8）に置く。
 //! 失敗の監査を業務の後に書く書き手は子 module `failed_attempt`（TASK-601 2/4。AUDB-26）に置く。
 //! 本人 ID を持てない事象（区分 B）の作り方と欠けの検査は子 module `principal_absent`（5/8。AAUD-3）に置く。
+//! 本人への通知の配送失敗の記録の作り方は子 module `notice_delivery`（TASK-491 2/6。AAUD-40）に置く。
+//! 再招待の発行の記録（確認の 3 項目つき）の作り方は子 module `reinvite`（TASK-456 3/8。AAUD-19）に置く。
 //! 利用者 100 人の操作の再現は試験専用の子 module `replay`（6/8）に置く。
 //! 件数の比較と表に無い種類の検査は試験専用の子 module `tally`（7/8）に置く。
 //! 自社 RP 用の sector と sector に属さないクライアントでの確かめは試験専用の子 module `sector_kinds`（TASK-478 3/4。AAUD-4）に置く。
 
 mod failed_attempt;
 mod login;
+mod notice_delivery;
 mod principal_absent;
+mod reinvite;
 #[cfg(test)]
 mod replay;
 #[cfg(test)]
@@ -37,7 +41,7 @@ const fn code(c: &'static str) -> AuditKind {
     }
 }
 
-/// 監査の種類（TASK-477 の 7 種類と TASK-601 の失敗 3 種。仮称）。ほかの種類は各 TASK が足す。
+/// 監査の種類（TASK-477 の 7 種類・TASK-601 の失敗 3 種・TASK-491 の配送失敗 2 種。仮称）。ほかの種類は各 TASK が足す。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum AuditEventKind {
     RegisterOk,
@@ -55,10 +59,16 @@ pub(crate) enum AuditEventKind {
     FailedAttemptExpiredCode,
     /// 再利用の検知（TASK-601。仮称。`code_replay`・AAUD-8 との関係は未決）。
     FailedAttemptReuseDetected,
+    /// 通知の配送が事業者に拒否された（TASK-491 2/6。仮称）。通知の種類は detail。
+    NoticeDeliveryRejected,
+    /// 通知の配送が時間切れになった（TASK-491 2/6。仮称）。
+    NoticeDeliveryTimeout,
+    /// 再招待の発行（TASK-456 3/8。仮称）。確認の 3 項目を持つ。
+    ReinviteIssued,
 }
 
 impl AuditEventKind {
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 13] = [
         Self::RegisterOk,
         Self::LoginOk,
         Self::TokenIssued,
@@ -69,6 +79,9 @@ impl AuditEventKind {
         Self::FailedAttemptInvalidPasskey,
         Self::FailedAttemptExpiredCode,
         Self::FailedAttemptReuseDetected,
+        Self::NoticeDeliveryRejected,
+        Self::NoticeDeliveryTimeout,
+        Self::ReinviteIssued,
     ];
 
     /// 種類の区分（AAUD-2・AAUD-3）。
@@ -78,7 +91,10 @@ impl AuditEventKind {
             | Self::LoginOk
             | Self::TokenIssued
             | Self::TokenRefreshed
-            | Self::SessionRevoked => AuditClass::PrincipalRequired,
+            | Self::SessionRevoked
+            | Self::NoticeDeliveryRejected
+            | Self::NoticeDeliveryTimeout
+            | Self::ReinviteIssued => AuditClass::PrincipalRequired,
             Self::LoginStartUnknownHandle
             | Self::AuthPrincipalMismatch
             | Self::FailedAttemptInvalidPasskey
@@ -100,6 +116,9 @@ impl AuditEventKind {
             Self::FailedAttemptInvalidPasskey => code("failed_attempt:invalid_passkey"),
             Self::FailedAttemptExpiredCode => code("failed_attempt:expired_code"),
             Self::FailedAttemptReuseDetected => code("failed_attempt:reuse_detected"),
+            Self::NoticeDeliveryRejected => code("notice:delivery_rejected"),
+            Self::NoticeDeliveryTimeout => code("notice:delivery_timeout"),
+            Self::ReinviteIssued => code("reinvite_issued"),
         }
     }
 }
@@ -274,10 +293,13 @@ mod tests {
                 | AuditEventKind::AuthPrincipalMismatch
                 | AuditEventKind::FailedAttemptInvalidPasskey
                 | AuditEventKind::FailedAttemptExpiredCode
-                | AuditEventKind::FailedAttemptReuseDetected => {}
+                | AuditEventKind::FailedAttemptReuseDetected
+                | AuditEventKind::NoticeDeliveryRejected
+                | AuditEventKind::NoticeDeliveryTimeout
+                | AuditEventKind::ReinviteIssued => {}
             }
         }
-        assert_eq!(AuditEventKind::ALL.len(), 10);
+        assert_eq!(AuditEventKind::ALL.len(), 13);
     }
 
     #[test]

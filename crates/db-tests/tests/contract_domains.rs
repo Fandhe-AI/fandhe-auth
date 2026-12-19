@@ -5,14 +5,15 @@
 
 use fandhe_auth_core::db_contract::{
     AuditKind, AuditStore, AuthCodeBinding, AuthCodeGrant, AuthCodeStore, AuthCodeValue,
-    CredentialStore, DeviceRequestId, DeviceRequestState, DeviceRequestStore, HeldPendingAuthz,
-    InvitationRedemption, InvitationStore, IssuanceStore, IssuedTokenSet, LeasedOutboxNotice,
-    NewAuthCode, NewCredential, NewDeviceRequest, NewPendingAuthz, NewSigningKey, OutboxEntryId,
-    OutboxJti, OutboxSenderId, PendingAuthzCapacity, PendingAuthzKey, PendingAuthzStore,
-    PresentedInvitation, PresentedRecoveryCode, PrincipalId, PrincipalStore, RateLimitStore,
-    Recorded, RecoveryCodeStore, RefreshRotation, RefreshRotationOutcome, RevocationStore,
-    SessionId, SessionOriginRevocation, SessionRevocation, SessionStore, SigningKeyId,
-    SigningKeyStore, StoreError, TokenStore, WebauthnState, WebauthnStateId, WebauthnStateStore,
+    CredentialEnrollment, CredentialStore, DeviceRequestId, DeviceRequestState, DeviceRequestStore,
+    EnrollmentStore, HeldPendingAuthz, InvitationRedemption, InvitationStore, IssuanceStore,
+    IssuedTokenSet, LeasedOutboxNotice, NewAuthCode, NewCredential, NewDeviceRequest,
+    NewPendingAuthz, NewSigningKey, OutboxEntryId, OutboxJti, OutboxSenderId, PendingAuthzCapacity,
+    PendingAuthzKey, PendingAuthzStore, PresentedInvitation, PresentedRecoveryCode, PrincipalId,
+    PrincipalStore, RateLimitStore, Recorded, RecoveryCodeStore, RefreshRotation,
+    RefreshRotationOutcome, RevocationStore, SessionId, SessionOriginRevocation, SessionRevocation,
+    SessionStore, SigningKeyId, SigningKeyStore, StoreError, TokenStore, WebauthnState,
+    WebauthnStateId, WebauthnStateStore,
 };
 use fandhe_auth_core::signing_alg::SigningAlg;
 use fandhe_auth_db_tests::contract;
@@ -26,6 +27,7 @@ use fandhe_auth_db_tests::contract::auth_code::{
 use fandhe_auth_db_tests::contract::credential::lifecycle::{
     CredentialLifecycleSeed, CredentialLifecycleWriteWatch,
 };
+use fandhe_auth_db_tests::contract::enrollment::EnrollmentSeed;
 use fandhe_auth_db_tests::contract::invitation::{
     InvitationContactSeed, InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed,
     RedeemInjection, RedemptionEffects, ReinvitationSeed,
@@ -812,6 +814,23 @@ impl SessionLineageSeed for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
+impl EnrollmentStore for Unit {
+    fn credential_enrollment(
+        &self,
+        _: &PrincipalId,
+    ) -> impl std::future::Future<Output = Result<Option<CredentialEnrollment>, StoreError>> + Send
+    {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl EnrollmentSeed for Unit {
+    fn seed_not_enrolled(
+        &self,
+        _: &PrincipalId,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl RateLimitStore for Unit {}
 impl IssuanceStore for Unit {
     fn issue_with_request_id(
@@ -1094,10 +1113,10 @@ fn audit_failure_table_has_three_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn invitation_table_has_four_cases_and_unknown_is_a_failure() {
+fn invitation_table_has_five_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::invitation::cases());
-    assert_eq!((report.executed(), report.failed(), calls), (4, 4, 4));
+    assert_eq!((report.executed(), report.failed(), calls), (5, 5, 5));
 }
 
 #[test]
@@ -1126,6 +1145,13 @@ fn revocation_notice_table_has_two_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::revocation::notice::notice_cases());
     assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+}
+
+#[test]
+fn enrollment_table_has_four_cases_and_unknown_is_a_failure() {
+    // 準備・読み取りの成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::enrollment::cases());
+    assert_eq!((report.executed(), report.failed(), calls), (4, 4, 4));
 }
 
 #[test]

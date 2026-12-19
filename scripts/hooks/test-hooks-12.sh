@@ -2,7 +2,7 @@
 # scripts/hooks/ のフックスクリプト自体の回帰テストの part 12（TASK-714 (1/8)）。check-lib-deps.sh を使い捨ての workspace で実際に流す。
 # 入口は test-hooks.sh（`make test-hooks`・CI の test-hooks ジョブ）。cargo が要る。無ければ CI（CI か GITHUB_ACTIONS が設定）では失敗、ローカルでは TAP の `# SKIP`（合格に数えない）。
 # 作業場所は repo の target/ の下（共有の /tmp の親の .cargo/config.toml を別の利用者に置かれて任意のコードが走るのを防ぐ。本体の check-lib-deps.sh と同じ理由）。
-# 期待は緩めない（AUDB-6）。part の間で状態は引き継がない。
+# check-core-deps.sh（TASK-659 2/8）の試験も含む。期待は緩めない（AUDB-6）。part の間で状態は引き継がない。
 set -euo pipefail
 # shellcheck source=./test-hooks-core.sh
 source "$(dirname "${BASH_SOURCE[0]}")/test-hooks-core.sh"
@@ -346,5 +346,72 @@ ld_pf="co*/x"
 ld_run "cannot inspect: PROD_FEATURES with a glob character is not expanded" 2 "not in the inspected set (co*)"
 ld_pf=""
 rm -rf "${ld_fx}/co-glob-probe"
+
+# (9) check-core-deps.sh（TASK-659 2/8・DPOL-1）: core だけの木を DPOL-1 の分類の行で検査する。同じ使い捨ての workspace で流す。
+cp "${HOOKS_DIR}/../check-core-deps.sh" "${ld_fx}/scripts/"
+# cd_run <名前> <期待の終了状態> [期待する出力の断片] [引数...]
+cd_run() {
+  local name="$1" want="$2" frag="${3-}" rc=0 out
+  shift 3 || shift 2
+  rm -f "${ld_fx}/Cargo.lock"
+  out="$(cd "${ld_fx}" && env HOME="${real_home}" cargo generate-lockfile --offline 2>&1 && env HOME="${real_home}" PROD_FEATURES="${ld_pf}" "${HOOK_BASH}" scripts/check-core-deps.sh "$@" 2>&1)" || rc=$?
+  if [ "${rc}" -eq "${want}" ] && { [ -z "${frag}" ] || [[ "${out}" == *"${frag}"* ]]; }; then
+    pass "core-deps: ${name}"
+  else
+    fail "core-deps: ${name}" "expected exit ${want} with '${frag}', got ${rc}: ${out}"
+  fi
+}
+cd_run "OK: no dependencies" 0 "scan fandhe-auth-core: 0"
+ld_write core "[dependencies]
+${dep_line}"
+cd_run "NG: direct runtime dependency" 1 "violation: fandhe-auth-core -> ${ld_bad} [runtime]"
+ld_write core '[dependencies]
+mid = { path = "../mid" }'
+cd_run "NG: transitive runtime dependency" 1 "violation: fandhe-auth-core -> ${ld_bad} [runtime]"
+mkdir -p "${ld_fx}/crates/fandhe-frontend/src"
+printf '[package]\nname = "fandhe-frontend"\nversion = "0.0.0"\nedition = "2021"\n' > "${ld_fx}/crates/fandhe-frontend/Cargo.toml"
+: > "${ld_fx}/crates/fandhe-frontend/src/lib.rs"
+ld_write core '[dependencies]
+fandhe-frontend = { path = "../fandhe-frontend" }'
+cd_run "NG: fandhe-frontend dependency" 1 "violation: fandhe-auth-core -> fandhe-frontend [host]"
+mkdir -p "${ld_fx}/crates/web-sys/src"
+printf '[package]\nname = "web-sys"\nversion = "0.0.0"\nedition = "2021"\n' > "${ld_fx}/crates/web-sys/Cargo.toml"
+: > "${ld_fx}/crates/web-sys/src/lib.rs"
+ld_write core '[dependencies]
+web-sys = { path = "../web-sys" }'
+cd_run "NG: web-sys dependency" 1 "violation: fandhe-auth-core -> web-sys [browser]"
+ld_write core "[dev-dependencies]
+${dep_line}"
+cd_run "OK: dev-only dependency is not inspected" 0 "scan fandhe-auth-core: 0"
+ld_write core ""
+ld_write client "[dependencies]
+${dep_line}"
+cd_run "OK: only core is the target (client depends on ${ld_bad})" 0 "scan fandhe-auth-core: 0"
+ld_write client ""
+ld_write core "[features]
+extra = []"
+ld_pf="fandhe-auth-secret/x"
+cd_run "OK: PROD_FEATURES naming another body crate is accepted" 0 ""
+ld_pf=""
+ld_write core ""
+cd_run "cannot inspect: arguments are rejected" 2 "" extra
+# Cargo.lock を更新せずに依存を足すと --locked が失敗して 2
+rm -f "${ld_fx}/Cargo.lock"
+(cd "${ld_fx}" && env HOME="${real_home}" cargo generate-lockfile --offline >/dev/null 2>&1)
+ld_write core "[dependencies]
+${dep_line}"
+cd_lock_rc=0
+cd_lock_out="$(cd "${ld_fx}" && env HOME="${real_home}" "${HOOK_BASH}" scripts/check-core-deps.sh 2>&1)" || cd_lock_rc=$?
+if [ "${cd_lock_rc}" -eq 2 ]; then
+  pass "core-deps: stale Cargo.lock is cannot-inspect (2)"
+else
+  fail "core-deps: stale Cargo.lock is cannot-inspect (2)" "got ${cd_lock_rc}: ${cd_lock_out}"
+fi
+ld_write core ""
+# 複製した check-lib-deps.sh から fandhe-frontend に当たる行を消すと 2
+sed -i.bak '/host|family|fandhe-/d' "${ld_fx}/scripts/check-lib-deps.sh"
+cd_run "cannot inspect: frontend row removed from the table" 2 "no rows in the derived table"
+mv "${ld_fx}/scripts/check-lib-deps.sh.bak" "${ld_fx}/scripts/check-lib-deps.sh"
+rm -f "${ld_fx}/scripts/check-lib-deps.sh.bak"
 
 finish "part 12"

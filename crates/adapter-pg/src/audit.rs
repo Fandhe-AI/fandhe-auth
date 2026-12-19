@@ -3,7 +3,8 @@
 use std::fmt;
 
 use fandhe_auth_core::db_contract::{
-    AuditActor, AuditStore, AuditTarget, NewAuditEntry, StoreError,
+    AuditActor, AuditConfirmation, AuditConfirmationMethod, AuditStore, AuditTarget, NewAuditEntry,
+    StoreError,
 };
 use sqlx::PgPool;
 
@@ -24,6 +25,9 @@ pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS audit_entries (\
     issuance_sid bytea CHECK (issuance_sid IS NULL OR octet_length(issuance_sid) > 0), \
     issuance_auth_event_internal bytea CHECK (issuance_auth_event_internal IS NULL OR octet_length(issuance_auth_event_internal) > 0), \
     issuance_auth_event_sector bytea CHECK (issuance_auth_event_sector IS NULL OR octet_length(issuance_auth_event_sector) > 0), \
+    confirmation_confirmed boolean, \
+    confirmation_method text CHECK (confirmation_method IN ('in_person', 'phone', 'video_call')), \
+    confirmation_id text COLLATE \"C\" CHECK (confirmation_id ~ '^[A-Za-z0-9_-]{1,64}$'), \
     at_ms bigint NOT NULL, \
     CONSTRAINT audit_entries_actor_check CHECK ((actor_kind IS NULL) = (actor_id IS NULL)), \
     CONSTRAINT audit_entries_target_check CHECK ((target_kind IS NULL) = (target_id IS NULL)), \
@@ -31,13 +35,17 @@ pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS audit_entries (\
     CONSTRAINT audit_entries_issuance_check CHECK (\
         (issuance_client IS NULL) = (issuance_sid IS NULL) \
         AND (issuance_sid IS NULL) = (issuance_auth_event_internal IS NULL) \
-        AND (issuance_sid IS NULL) = (issuance_auth_event_sector IS NULL)))";
+        AND (issuance_sid IS NULL) = (issuance_auth_event_sector IS NULL)), \
+    CONSTRAINT audit_entries_confirmation_check CHECK (\
+        (confirmation_confirmed IS NULL) = (confirmation_method IS NULL) \
+        AND (confirmation_method IS NULL) = (confirmation_id IS NULL)))";
 
 /// 追記の 1 文。値は `$n` だけで渡し、IP は text で受けて `inet` に直す。
 const INSERT: &str = "INSERT INTO audit_entries \
     (kind, actor_kind, actor_id, target_kind, target_id, detail, source_peer, source_client, \
-    issuance_client, issuance_sid, issuance_auth_event_internal, issuance_auth_event_sector, at_ms) \
-    VALUES ($1, $2, $3, $4, $5, $6, $7::text::inet, $8::text::inet, $9, $10, $11, $12, $13)";
+    issuance_client, issuance_sid, issuance_auth_event_internal, issuance_auth_event_sector, \
+    confirmation_confirmed, confirmation_method, confirmation_id, at_ms) \
+    VALUES ($1, $2, $3, $4, $5, $6, $7::text::inet, $8::text::inet, $9, $10, $11, $12, $13, $14, $15, $16)";
 
 /// 表を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
 pub async fn install_audit_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
@@ -107,14 +115,39 @@ fn target_columns(target: Option<&AuditTarget>) -> Result<Pair, StoreError> {
     }
 }
 
+type Confirmation = (Option<bool>, Option<&'static str>, Option<String>);
+
+/// 未知の方法は書かずに `Err(Unknown)` にする（3 項目の一部だけの行を作らない）。
+fn confirmation_columns(c: Option<&AuditConfirmation>) -> Result<Confirmation, StoreError> {
+    let Some(c) = c else {
+        return Ok((None, None, None));
+    };
+    let method = match c.method() {
+        AuditConfirmationMethod::InPerson => "in_person",
+        AuditConfirmationMethod::Phone => "phone",
+        AuditConfirmationMethod::VideoCall => "video_call",
+        _ => return Err(StoreError::Unknown),
+    };
+    Ok((
+        Some(c.confirmed()),
+        Some(method),
+        Some(c.id().as_str().to_owned()),
+    ))
+}
+
 impl AuditStore for PgAuditStore {
     fn append_audit_entry(
         &self,
         entry: &NewAuditEntry,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
         let pool = self.pool.clone();
-        let columns =
-            actor_columns(entry.actor()).and_then(|a| Ok((a, target_columns(entry.target())?)));
+        let columns = actor_columns(entry.actor()).and_then(|a| {
+            Ok((
+                a,
+                target_columns(entry.target())?,
+                confirmation_columns(entry.confirmation())?,
+            ))
+        });
         let kind = entry.kind().as_str();
         let detail = entry.detail().map(|d| d.as_str());
         let peer = entry.source().map(|s| s.peer().to_string());
@@ -129,7 +162,8 @@ impl AuditStore for PgAuditStore {
         let iss_sector = issuance.map(|i| i.auth_event().sector().as_bytes().to_vec());
         let at_ms = entry.at_ms();
         async move {
-            let ((actor_kind, actor_id), (target_kind, target_id)) = columns?;
+            let ((actor_kind, actor_id), (target_kind, target_id), (conf_ok, conf_method, conf_id)) =
+                columns?;
             sqlx::query(INSERT)
                 .bind(kind)
                 .bind(actor_kind)
@@ -143,6 +177,9 @@ impl AuditStore for PgAuditStore {
                 .bind(iss_sid)
                 .bind(iss_event)
                 .bind(iss_sector)
+                .bind(conf_ok)
+                .bind(conf_method)
+                .bind(conf_id)
                 .bind(at_ms)
                 .execute(&pool)
                 .await

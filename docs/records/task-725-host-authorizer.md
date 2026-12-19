@@ -33,7 +33,7 @@
 - 人の承認の判定 `judge_human_approval` は `pub(crate)`。公開と置き場は人の確認待ち（`D-2026-12-11-5` の (5)(c)）。
 - 人の承認を要する操作の契約は `TASK-789`。`HostDeps` と `dyn` の取り方は `TASK-714`。
 - 並行呼び出しの試験は `TASK-727`。拒否の理由の監査への受け渡しは `TASK-724`。
-- 確認の方法の正式な型は `TASK-456`。窓の判定は `TASK-238`。
+- 確認の方法の型と再招待の注記の型・検証は `TASK-456` の 1/8・2/8 で `pub(crate)` の仮称として入った。保存の口は 3/8、管理者の本文の入口は 4/8 で入った（下の 2 節）。公開と運用コマンドの入口は後続の段。窓の判定は `TASK-238`。
 
 ## 読み違えの注意
 
@@ -54,6 +54,18 @@
 | `HOST-16`・`HAPR-9` | `human_approval.rs` の `host_16_allow_alone_never_passes`・`host_16_exhaustive_table`・`host_16_non_human_subject_never_passes`・`hapr_9_unconfirmed_or_stale_auth_never_passes`・`hapr_9_identifiers_and_method_kind_do_not_change_outcome`、`contract_tests.rs` の `host_16_contract_holds_for_core_judge`・`host_16_allow_substitutes_human_mutants_are_caught` | 人の承認を要する操作の契約（`TASK-789`）。種別の判別（`TASK-781`・`TASK-457`） |
 | `HOST-24`（関連） | `contract_tests.rs` の `host_24_impl_fails_closed_under_injected_failures`・`host_24_impl_fail_open_adapters_are_caught`・`host_24_timeout_returns_timeout_kind`・`host_24_timeout_mutants_are_caught` | 組込み先が流せる形（`TASK-718`） |
 | `HOST-25` | `fake.rs` の `host_25_send_sync` | なし |
+
+## 再招待の注記の保存の口（TASK-456 3/8。#551）
+
+注記（`reinvite_attestation`）は判定の関数に渡さず、`audit_writer` の `reinvite_issued` から `AuditStore` の契約の確認の 3 項目（`AuditConfirmation`）として保存する（`HAPR-9`・`HAPR-10`・`AAUD-19`）。
+判定の側（`human_approval`）に注記の型が 0 件であることは `approval_screen_scan.rs` が数える。運用コマンドの入口は #553、各 100 件の試験は #554・#555・#556。
+
+## 管理者の再招待の入口（TASK-456 4/8。#552）
+
+`reinvite_entry` の `accept_admin_body` は、組込み先がデコードした本文の確認（`Option<bool>`）・方法（列挙）・注記の ID を受け、通ったときだけ `ReinviteConfirmation` を返す（`HAPR-8`・`HAPR-10`・`LIFE-40`）。
+確認が無い・偽、方法が無い、ID が無い・構造に合わないは、値を持たない 1 種類の拒否で、`400` に写すのは組込み先。判定へは `bool` と方法だけを渡し、注記は監査の保存にだけ渡す。通っても承認ではない。
+入口の一覧（1 件）と型の置き場は `approval_screen_scan.rs` が数える。2 件目（運用コマンドの attest）は #553。方法の語から列挙への変換は組込み先で、公開は人の確認待ち（`D-2026-12-11-5` の (5)(c)）。
+〔モック〕の試験で `HAPR-8`〜`HAPR-10` を満たした根拠にはならない（`ACPT-7`）。
 
 ## 限界
 
@@ -78,6 +90,9 @@
 | `make test`（`cargo test --workspace --locked`） | 0 | 129 件の `test result` の合計で 1599 passed・0 failed |
 | `make lint` | 0 | 指摘 0 |
 | `make check` | 0 | 指摘 0 |
+| `cargo test -p fandhe-auth-core --locked --lib reinvite_entry`・`--test approval_screen_scan`（4/8） | 0 | 7 passed・17 passed・0 failed |
+| `make lint`・`make check`・`make build`（4/8） | 0 | 指摘 0 |
+| `make test`（4/8） | 失敗 0 | 3699 passed・0 failed |
 | `make secret-scan` | 0 | 0 件 |
 
 ## 判定

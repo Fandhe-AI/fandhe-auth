@@ -17,7 +17,7 @@
 //!   決定ではなく spec に記録なし（DPOL-38 は〔提案〕として許す〔検討中〕）。module 名は仮称。
 //! - [`rp_config`]: RP の設定の環境区分の型と、開発の区分の検査・本番の区分の受理の条件（一部。残りは TASK-197 の後続。crate 内。`PKEY-17`）。プロファイルの設定値（`PKEY-17`）と、拒否したときに起動しない実行（`PKEY-17`〜`PKEY-19`）は組込み先。
 //!   不明な値の扱い（設定の文字列の読み込みを組込み先に任せる）は 2026-12-01 の利用者の決定で、spec に記録なし。
-//! - `client_registry`: 登録済みクライアントの登録の項目の型と項目名の一覧、表示名の検査（`OCL-63`）。crate 内にとどめる。
+//! - `client_registry`: 登録済みクライアントの登録の項目の型・項目名の一覧・静的な設定からの読み込み、表示名の検査（`OCL-63`）。crate 内にとどめる。
 //! - `unicode_text`: 表示名の検査に使う Unicode 18.0.0 の判定（拒否する符号位置・前後の空白・NFC）。crate 内にとどめる。
 //!
 
@@ -28,6 +28,7 @@
 //! passkey の state の種類と本人を持つ型は `passkey_state` に置く（仮称・crate 内・人の確認待ち。TASK-190 1/8・2/8 で state の保存と `state_id` だけを返す処理、3/8 で一度だけの消費と期限の判定、追記 1/2 で login/finish の種類の照合を追加）。
 //! 監査の種類の列挙と `AuditStore` の上の書き手は `audit_writer` に置く（仮称・crate 内・人の確認待ち。TASK-477 2/8）。
 //! 状態の観測の型と `observe` の trait（`RVPG-62`・`AVLB-39`）は `status_observer` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-786）。
+//! 登録済みの本人に最初の登録のモードを使わせない規則は `first_enrollment` に置く（仮称・crate 内・人の確認待ち。TASK-758 4/6。結線は TASK-782）。
 //! 本人トークンの 9 クレームの型は `access_claims` に置く（仮称・crate 内・人の確認待ち。TASK-327 1/8）。
 //! 自社 API Key／PAT の値の形式（接頭辞・乱数部・チェックサムの生成と解析。`AMTH-15`）と、平文を発行の戻り値で 1 回だけ返す形（`AMTH-16`）・保存用の鍵なし SHA-256 のハッシュ（`AMTH-17`）・保存の契約（`AUDB-77`）・ハッシュで引く定数時間の照合（`AMTH-17`・`AMTH-18`）・拒否の外向きの 1 種類化（`AMTH-18`）は `api_key` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-766）。
 
@@ -57,6 +58,14 @@ mod api_key;
     )
 )]
 mod approval_confirmation;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until the module name and placement are decided by a human; the caller lands in TASK-416"
+    )
+)]
+mod approval_exchange;
 pub mod approval_summary;
 #[cfg_attr(
     not(test),
@@ -72,7 +81,7 @@ pub mod auth_event_sink;
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until the loader and validators land (#419, #420, #421)"
+        reason = "crate-private until a human decides the publicity (the validators #420-#422 have landed)"
     )
 )]
 mod client_registry;
@@ -95,6 +104,14 @@ mod dpop;
 mod es256_sign;
 pub mod external_assertion;
 pub mod external_login;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until start_first and finish_first call the rule (TASK-782); placement and publicity are decided by a human"
+    )
+)]
+mod first_enrollment;
 pub mod host_authorizer;
 pub mod invitation;
 #[cfg_attr(

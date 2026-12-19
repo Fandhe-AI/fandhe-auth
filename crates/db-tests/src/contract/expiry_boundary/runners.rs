@@ -13,15 +13,16 @@ use super::{
     classify_refresh_expiry, classify_state_expiry, run_expiry_probes_by_value,
 };
 use crate::contract::auth_code::recorded_issued;
-use crate::contract::invitation::InvitationSeed;
+use crate::contract::invitation::InvitationContactSeed;
 use crate::contract::session::SessionExpirySeed;
 use crate::contract::token::RefreshSeed;
 use fandhe_auth_core::db_contract::{
-    AccessTokenJti, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, ChangeKind, CredentialId,
-    DeviceRequestId, DeviceRequestStore, InvitationRedemption, InvitationStore, IssuedTokenSet,
-    NewAuthCode, NewDeviceRequest, NewRefresh, PresentedInvitation, PresentedRefresh, PrincipalId,
-    Recorded, RefreshJti, RefreshRotation, RegistrationBinding, SessionId, TokenStore,
-    WebauthnState, WebauthnStateId, WebauthnStatePayload, WebauthnStateStore,
+    AccessTokenJti, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, ChangeKind, Contact,
+    CredentialId, DeviceRequestId, DeviceRequestStore, InvitationRedemption, InvitationStore,
+    IssuedTokenSet, NewAuthCode, NewDeviceRequest, NewRefresh, PresentedInvitation,
+    PresentedRefresh, PrincipalId, Recorded, RefreshJti, RefreshRotation, RegistrationBinding,
+    SessionId, TokenStore, WebauthnState, WebauthnStateId, WebauthnStatePayload,
+    WebauthnStateStore,
 };
 use fandhe_auth_secret::SecretString;
 use std::future::Future;
@@ -228,7 +229,7 @@ fn device_one<'s, S: DeviceRequestStore>(store: &'s S, p: ExpiryProbe, n: u32) -
 }
 
 /// 招待（ADB-8）。
-pub async fn run_invitation_expiry<S: InvitationStore + InvitationSeed>(
+pub async fn run_invitation_expiry<S: InvitationStore + InvitationContactSeed>(
     store: &S,
     repeats: usize,
     reference_now_ms: i64,
@@ -254,7 +255,7 @@ fn redemption(n: u32) -> Option<Recorded<InvitationRedemption>> {
     ))
 }
 
-fn invitation_one<'s, S: InvitationStore + InvitationSeed>(
+fn invitation_one<'s, S: InvitationStore + InvitationContactSeed>(
     store: &'s S,
     p: ExpiryProbe,
     n: u32,
@@ -265,7 +266,18 @@ fn invitation_one<'s, S: InvitationStore + InvitationSeed>(
         else {
             return ExpiryVerdict::Other;
         };
-        if store.seed_invitation(&seed, p.expires_at_ms).await.is_err() {
+        // 連絡先の無い招待は消費が拒否されるので、連絡先つきで置く（IDLK-26）。
+        let Some(contact) = Contact::new(format!(
+            "u{}@example.invalid",
+            &runtime_value(TAG_INVITATION, n, 6)[..16]
+        )) else {
+            return ExpiryVerdict::Other;
+        };
+        if store
+            .seed_invitation_with_contact(&seed, &contact, p.expires_at_ms)
+            .await
+            .is_err()
+        {
             return ExpiryVerdict::Other;
         }
         let (Some(a), Some(b)) = (redemption(n), redemption(n)) else {

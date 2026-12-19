@@ -3,7 +3,7 @@
 //! 偽の実装での合格は、組込み先の合格にも AUDB-16 の確定にも数えない（ACPT-7）。DB の時刻で判定する変異 M8-1 は `mutation/expiry_m8_1.rs` と adapter-pg の `expiry_boundary_pg`（6/8）。
 
 use fandhe_auth_core::db_contract::{
-    AuthCodeBinding, AuthCodeGrant, AuthCodeStore, AuthCodeValue, DeviceRequestId,
+    AuthCodeBinding, AuthCodeGrant, AuthCodeStore, AuthCodeValue, Contact, DeviceRequestId,
     DeviceRequestState, DeviceRequestStore, InvitationRedemption, InvitationStore, IssuedTokenSet,
     NewAuthCode, NewDeviceRequest, NewRefresh, PresentedInvitation, PrincipalId, Recorded,
     RefreshRotation, RefreshRotationOutcome, Rejection, SessionId, StoreError, TokenStore,
@@ -13,7 +13,7 @@ use fandhe_auth_db_tests::contract::expiry_boundary::{
     ExpiryTarget, REPEATS, judge_boundary, run_auth_code_expiry, run_device_code_expiry,
     run_invitation_expiry, run_refresh_expiry, run_state_expiry,
 };
-use fandhe_auth_db_tests::contract::invitation::InvitationSeed;
+use fandhe_auth_db_tests::contract::invitation::InvitationContactSeed;
 use fandhe_auth_db_tests::contract::session::SessionExpirySeed;
 use fandhe_auth_db_tests::contract::token::RefreshSeed;
 use std::collections::HashMap;
@@ -264,10 +264,11 @@ impl DeviceRequestStore for Fake {
     }
 }
 
-impl InvitationSeed for Fake {
-    fn seed_invitation(
+impl InvitationContactSeed for Fake {
+    fn seed_invitation_with_contact(
         &self,
         invitation: &PresentedInvitation,
+        _contact: &Contact,
         expires_at_ms: i64,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.t.lock().expect("lock").invitations.insert(

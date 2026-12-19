@@ -1,8 +1,8 @@
 //! 登録済みクライアントの登録の項目の型と、項目名の一覧（TASK-296 の 1/8。`OCL-1`・`OCL-3`・`OCL-5`）。
 //!
 //! 分担（`D-2026-10-30-1`）: 登録は本体が読み取り専用の契約（仮称 `ClientRegistry`。TASK-297 系）で受け取る。
-//! 検査（仮称 `AuthConfig::validate`）は本体が持ち、実装は #420（必須の項目）・#421（型・一覧に無い項目）・
-//! #422（種別と認証方式の組み合わせ）が追う。読み込みと公開の生成の口は #419。起動時の呼び出しは組込み先。
+//! 検査（仮称 `AuthConfig::validate`）は本体が持ち、必須の項目と表示名（#420）・型と一覧に無い項目（#421）は `load` が読み込みの中で行い、
+//! 組み合わせ（#422）は `credentials` が読み込みの中で行う。読み込み（静的な設定の項目名と値の組から登録への変換）は #419 の `load`。起動時の呼び出しは組込み先。
 //! この module は値の入れ物と項目名だけを持ち、検査・解析・省略時の既定値の解決をしない。
 //!
 //! 名前（module・型・項目名）はすべて仮称で、spec に定めが無い（人が決める。提案）。人の判断待ちのため、module ごと
@@ -11,18 +11,20 @@
 //!
 //! `sub`・`sid` の単位を切り替える項目は置かない（`OCL-3`・`CLM-9`・`D-2026-10-16-24`）。`sector_identifier` は `sub` の単位を
 //! 決める登録の値で、切り替えの項目ではない。種別と資格情報の欄は `Option` のまま持ち、誤った組み合わせも値として表せる
-//! （項目名つきで拒否する検査〔#422。`OCL-5`〕が書けるようにするため。型で不正な状態を消すと検査の対象が無くなる）。
+//! （項目名つきで拒否する検査〔`credentials`。`OCL-5`〕が書けるようにするため。型で不正な状態を消すと検査の対象が無くなる）。
 //!
-//! 公開の生成の口は置かない（検査を経ない登録を組込み先が作れないようにする）。TODO(#419): 検査を通った値から作る口を足す（公開の範囲は人が決める）。
+//! 読み込みの口は crate 内にとどめる（検査を経ない登録を組込み先が作れないようにする）。公開の範囲は、検査が揃った（#420〜#422）ので人が決める。
 //! 「ステートレス検証のみ」の印（`OCL-10`）は型に入れていない。TODO(#463)。
 //! 「トークン交換を許す」の印（`OCL-61`。延期、`D-2026-11-06-4`）も入れていない。TODO(#3353)。
 //! `OCL-3` の 2026-11-30 の追記（`D-2026-11-30-4`）の「クライアントの表示名」`client_name`（必須。`D-2026-12-11-1` の (3)(問5)(i)）は一覧と型にある。
-//! 名前の検査（`OCL-63`）は `client_name` module の `check_client_name` が持つ（TASK-296 の #6292）。検証関数（仮称 `AuthConfig::validate`。まだ無い）が
-//! 必ず呼ぶことは #420 が足す。検査は `OCL-63` の 2026-12-01 追記・2026-12-11 の注と追記、`D-2026-12-11-1` の (3)(問5)、`D-2026-12-11-3` の (3)(表8) に従い、どれも狭めない。
+//! 名前の検査（`OCL-63`）は `client_name` module の `check_client_name` が持ち、`load::load_registrations` が必ず呼ぶ（TASK-296 の #6292・#420）。
+//! 起動時の検証関数（仮称 `AuthConfig::validate`）への結線は TODO(#5294)。検査は `OCL-63` の 2026-12-01 追記・2026-12-11 の注と追記、`D-2026-12-11-1` の (3)(問5)、`D-2026-12-11-3` の (3)(表8) に従い、どれも狭めない。
 //! 整合検査の入力の型・(A)(B) の検知・仮称 `check_consistency` は `consistency`（TASK-790。`OCL-62`）。
 
 mod client_name;
 mod consistency;
+mod credentials;
+mod load;
 
 use std::collections::BTreeSet;
 
@@ -140,7 +142,7 @@ impl SectorId {
 /// `Default` は持たない（取り違えの防止。〔提案〕）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum ClientType {
-    /// public。資格情報を持たない（`OCL-5`。検査は #422）。
+    /// public。資格情報を持たない（`OCL-5`。検査は `credentials`）。
     Public,
     /// confidential。
     Confidential,
@@ -239,8 +241,8 @@ impl ClientRegistration {
     }
     /// sector の識別子（省略は `None`）。
     ///
-    /// 省略を値として表すだけで、必須か任意かは #420 と人が決める。種別・資格情報の欄を `Option` で持つのと同じ理由で、
-    /// #420 の検査が省略を見分けられるようにする。省略時に `client_id` を sector とみなす解決は
+    /// 省略を値として表す。読み込みは省略を任意として受ける（必須か任意かは人が決める。提案）。
+    /// 省略時に `client_id` を sector とみなす解決は
     /// この module ではなく `access_claims::sub` が持つ（TASK-330 2/8。`CLM-7`）。
     pub(crate) fn sector_identifier(&self) -> Option<&SectorId> {
         self.sector_identifier.as_ref()
@@ -265,6 +267,8 @@ impl ClientRegistration {
 
 #[cfg(test)]
 mod item_names_tests;
+#[cfg(test)]
+mod load_tests;
 
 #[cfg(test)]
 mod tests {

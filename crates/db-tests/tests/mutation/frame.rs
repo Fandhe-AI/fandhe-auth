@@ -55,6 +55,18 @@ pub enum Shape {
     ReassignsLink,
     /// 連結の一意（鍵・（本人, 接続 ID）・同じ本人の同じ鍵）の条件を外し、行を重ねる（IDLK-2・IDLK-3・AUDB-74）。
     DropsLinkUniqueness,
+    /// 登録状態を保存した状態でなく、credential の件数から導く（IDLK-21・IDLK-25）。
+    DerivesFromCredentialCount,
+    /// 最後の 1 件の失効で登録状態を未登録へ戻す（IDLK-25）。
+    RevertsOnLastRevocation,
+    /// credential の登録で登録状態を更新しない（IDLK-21）。
+    SkipsEnrollmentUpdate,
+    /// 記録の無い本人を未登録と読む（IDLK-21）。
+    ReadsUnknownAsNotEnrolled,
+    /// 連結済みの一覧（要約）にほかの本人の行を混ぜる（IDLK-18）。
+    ListsOtherPrincipals,
+    /// 連結済みの一覧（要約）の接続 ID の欄に外部の subject を載せる（IDLK-18）。
+    ExposesSubjectInList,
 }
 
 /// 壊した実装の記述。`targets` はこの変異を捕まえるべきケースの id（AUDB-4）。

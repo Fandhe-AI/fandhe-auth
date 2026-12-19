@@ -22,13 +22,13 @@ use fandhe_auth_adapter_pg::{
 };
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeGrant, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, ChangeKind,
-    CredentialId, DeviceRequestId, DeviceRequestState, DeviceRequestStore, InvitationRedemption,
-    InvitationStore, IssuedTokenSet, NewAuthCode, NewDeviceRequest, NewRecoveryCode, NewRefresh,
-    PresentedInvitation, PresentedRecoveryCode, PresentedRefresh, PrincipalId, Recorded,
-    RecoveryCodeId, RecoveryCodeReissue, RecoveryCodeRevocation, RecoveryCodeStore, RefreshJti,
-    RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome, RegistrationBinding,
-    SessionId, StoreError, TokenStore, WebauthnState, WebauthnStateId, WebauthnStatePayload,
-    WebauthnStateStore,
+    Contact, CredentialId, DeviceRequestId, DeviceRequestState, DeviceRequestStore,
+    InvitationRedemption, InvitationStore, IssuedTokenSet, NewAuthCode, NewDeviceRequest,
+    NewRecoveryCode, NewRefresh, PresentedInvitation, PresentedRecoveryCode, PresentedRefresh,
+    PrincipalId, Recorded, RecoveryCodeId, RecoveryCodeReissue, RecoveryCodeRevocation,
+    RecoveryCodeStore, RefreshJti, RefreshLineageRevocation, RefreshRotation,
+    RefreshRotationOutcome, RegistrationBinding, SessionId, StoreError, TokenStore, WebauthnState,
+    WebauthnStateId, WebauthnStatePayload, WebauthnStateStore,
 };
 use fandhe_auth_db_tests::contract::auth_code::{binding_for, recorded_issued, test_grant};
 use fandhe_auth_db_tests::contract::consume_once::{
@@ -225,9 +225,17 @@ async fn prepare(pool: &PgPool, target: ConsumeOnceTarget, sd: &str) -> Result<(
         ConsumeOnceTarget::Invitation => {
             let inv = invitation(sd).ok_or("inv")?;
             let store = PgInvitationStore::new(pool.clone());
-            retry!(&scratch, "prepare", store.seed_invitation(&inv, EXPIRES))
-                .await
-                .map_err(fail)
+            // 連絡先の無い招待は消費されない（IDLK-26）ので、連絡先つきで置く。
+            let contact =
+                Contact::new(format!("{}@mail.invalid", &dstring(sd, "contact", 0)[..24]))
+                    .ok_or("contact")?;
+            retry!(
+                &scratch,
+                "prepare",
+                store.seed_invitation_with_contact(&inv, &contact, EXPIRES)
+            )
+            .await
+            .map_err(fail)
         }
         ConsumeOnceTarget::Refresh => {
             let first = new_refresh(sd, "first", 0).ok_or("refresh")?;
