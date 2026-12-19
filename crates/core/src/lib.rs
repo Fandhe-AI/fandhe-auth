@@ -73,7 +73,7 @@ pub mod auth_event_sink;
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until the validators land (#420, #421, #422) and a human decides the publicity"
+        reason = "crate-private until a human decides the publicity (the validators #420-#422 have landed)"
     )
 )]
 mod client_registry;

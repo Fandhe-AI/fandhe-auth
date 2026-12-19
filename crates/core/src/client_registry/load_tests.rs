@@ -85,6 +85,7 @@ fn ocl1_three_confidential_clients_are_loaded_in_order() {
     b.retain(|(n, _)| *n != "client_type");
     b.push(("client_type", t("confidential")));
     b.push(("token_endpoint_auth_method", t("private_key_jwt")));
+    b.push(("verification_keys", l(&["jwk-b"])));
     b.push(("id_token_alg", V::Alg(SigningAlg::Rs256)));
     let mut c = required("c");
     c.retain(|(n, _)| *n != "client_type");
@@ -262,7 +263,8 @@ fn one_bad_entry_rejects_everything_with_its_position() {
 #[test]
 fn secr11_secr13_secr30_no_value_reaches_debug_or_error_text() {
     let secret = runtime_value(7);
-    let mut items = required("a");
+    let mut items = with("client_type", t("confidential"));
+    items.push(("token_endpoint_auth_method", t("client_secret_basic")));
     items.push((
         "client_secret_hash",
         V::Secret(SecretString::new(secret.as_str())),
@@ -303,15 +305,119 @@ fn secr11_secr13_secr30_no_value_reaches_debug_or_error_text() {
     }
 }
 
+fn combo(
+    ty: &str,
+    method: Option<&str>,
+    keys: bool,
+    secret: Option<&str>,
+) -> Vec<(&'static str, V)> {
+    let mut items = with("client_type", t(ty));
+    if let Some(m) = method {
+        items.push(("token_endpoint_auth_method", t(m)));
+    }
+    if keys {
+        items.push(("verification_keys", l(&["jwk"])));
+    }
+    if let Some(s) = secret {
+        items.push(("client_secret_hash", V::Secret(SecretString::new(s))));
+    }
+    items
+}
+
+fn combo_text(items: Vec<(&'static str, V)>) -> String {
+    load_registrations(vec![entry(items)])
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default()
+}
+
 #[test]
-fn mismatched_combination_still_loads_until_the_combination_check_lands() {
-    // 組み合わせの拒否は #422 の担当。読み込みが検査を意味しないことを固定する（#422 が置き換える）。
-    let mut items = required("a");
-    items.push((
-        "client_secret_hash",
-        V::Secret(SecretString::new(runtime_value(2))),
+fn ocl5_three_wrong_combinations_are_rejected_with_the_item_name() {
+    let s = runtime_value(3);
+    let pre = "registration 0: rejected combination ";
+    // (1) confidential で認証方式なし
+    assert_eq!(
+        combo_text(combo("confidential", None, false, None)),
+        format!("{pre}token_endpoint_auth_method: required for a confidential client")
+    );
+    // (2) confidential で検証鍵も secret も無い
+    assert_eq!(
+        combo_text(combo("confidential", Some("private_key_jwt"), false, None)),
+        format!("{pre}verification_keys: required by the registered authentication method")
+    );
+    assert_eq!(
+        combo_text(combo(
+            "confidential",
+            Some("client_secret_basic"),
+            false,
+            None
+        )),
+        format!("{pre}client_secret_hash: required by the registered authentication method")
+    );
+    // (3) public が secret または検証鍵を持つ
+    assert_eq!(
+        combo_text(combo("public", None, false, Some(&s))),
+        format!("{pre}client_secret_hash: not allowed for a public client")
+    );
+    assert_eq!(
+        combo_text(combo("public", None, true, None)),
+        format!("{pre}verification_keys: not allowed for a public client")
+    );
+    assert!(matches!(
+        failure_of(combo("public", None, true, None)),
+        LoadFailure::RejectedCombination(_)
     ));
+}
+
+#[test]
+fn ocl5_valid_combinations_load() {
+    let s = runtime_value(4);
+    assert!(load_registrations(vec![entry(required("a"))]).is_ok());
+    assert!(
+        load_registrations(vec![entry(combo(
+            "confidential",
+            Some("private_key_jwt"),
+            true,
+            None
+        ))])
+        .is_ok()
+    );
+    assert!(
+        load_registrations(vec![entry(combo(
+            "confidential",
+            Some("client_secret_basic"),
+            false,
+            Some(&s)
+        ))])
+        .is_ok()
+    );
+    // 空の一覧は省略と区別できず、public では受理される。
+    let mut items = required("a");
+    items.push(("verification_keys", l(&[])));
     assert!(load_registrations(vec![entry(items)]).is_ok());
+}
+
+#[test]
+fn ocl5_bad_second_entry_rejects_everything_at_position_one() {
+    let e = load_registrations(vec![
+        entry(required("a")),
+        entry(with("client_type", t("confidential"))),
+    ])
+    .err()
+    .unwrap();
+    assert_eq!(e.index(), 1);
+    assert!(matches!(e.failure(), LoadFailure::RejectedCombination(_)));
+}
+
+#[test]
+fn ocl5_rejection_text_does_not_contain_secret_or_key() {
+    let s = runtime_value(5);
+    let mut items = combo("public", None, false, Some(&s));
+    items.push(("verification_keys", l(&[s.as_str()])));
+    let e = load_registrations(vec![entry(items)]).err().unwrap();
+    for o in [format!("{e}"), format!("{e:?}"), format!("{e:#?}")] {
+        assert!(!o.contains(s.as_str()), "output shows a secret value");
+    }
 }
 
 #[test]
