@@ -801,9 +801,11 @@ def list_i5(toks, mp, ehits):
                     elif len(segs) == 3 and segs[2] in I5_FN:
                         bare[al or segs[2]] = segs[2]
 
-    def add(idx, ln, kind, nm):
-        if (ln, kind, nm) not in seen:
-            seen.add((ln, kind, nm))
+    def add(idx, ln, kind, nm, end=None):
+        # 同じ呼び出しを複数の経路で拾うので、パスの終わりの位置で重複を除く（同じ行の別の呼び出しは残す）
+        key = (idx if end is None else end, kind, nm)
+        if key not in seen:
+            seen.add(key)
             out.append((idx, ln, kind, nm))
 
     def path_at(i):
@@ -826,17 +828,17 @@ def list_i5(toks, mp, ehits):
             continue
         segs, j = path_at(idx)
         if r == "E5":
-            add(idx, ln, "build", arg(j + 1) if is_p(toks, j, "!") else "(non-literal)")
-        elif segs[0] in ENV_CRATES:
-            add(idx, ln, "crate", "-")
+            add(idx, ln, "build", arg(j + 1) if is_p(toks, j, "!") else "(non-literal)", j)
+        elif nm.split("::")[0] in ENV_CRATES:
+            add(idx, ln, "crate", "-", j)
         else:
-            kind = I5_FN.get(segs[-1])
+            kind = I5_FN.get(nm.split("::")[-1])
             if kind in ("read", "write"):
-                add(idx, ln, kind, arg(j))
+                add(idx, ln, kind, arg(j), j)
             elif kind:
-                add(idx, ln, kind, "-")
+                add(idx, ln, kind, "-", j)
             else:
-                add(idx, ln, "other", segs[-1])
+                add(idx, ln, "other", nm.split("::")[-1], j)
     for i in range(n):
         if toks[i][0] != "id" or (i > 0 and is_p(toks, i - 1, ".")):
             continue
@@ -847,9 +849,9 @@ def list_i5(toks, mp, ehits):
         if fn is None and len(segs) == 1 and segs[0] in bare:
             fn = I5_FN[bare[segs[0]]]
         if fn in ("read", "write"):
-            add(i, toks[i][2], fn, arg(j))
+            add(i, toks[i][2], fn, arg(j), j)
         elif fn:
-            add(i, toks[i][2], fn, "-")
+            add(i, toks[i][2], fn, "-", j)
     return out
 
 
@@ -932,12 +934,15 @@ def selftest():
     for label, src, want in (
         ("I5 var literal", 'fn a() { let _ = std::env::var("AB_1"); }', [("read", "AB_1")]),
         ("I5 var_os", 'fn a() { let _ = std::env::var_os("AB"); }', [("read", "AB")]),
-        ("I5 non-literal", 'fn a() { let _ = std::env::var(NAME); let _ = std::env::var("low"); }', [("read", "(non-literal)")]),
+        ("I5 non-literal", 'fn a() { let _ = std::env::var(NAME); let _ = std::env::var("low"); }', [("read", "(non-literal)"), ("read", "(non-literal)")]),
         ("I5 vars", "fn a() { let _ = std::env::vars(); }", [("read-all", "-")]),
         ("I5 set_var", 'fn a() { std::env::set_var("AB", "x"); }', [("write", "AB")]),
         ("I5 use then call", 'use std::env;\nfn a() { let _ = env::var("AB"); }', [("import", "-"), ("read", "AB")]),
         ("I5 alias", 'use std::env as e;\nfn a() { let _ = e::var("AB"); }', [("import", "-"), ("read", "AB")]),
         ("I5 env!", 'const A: &str = env!("CARGO_PKG_NAME");', [("build", "CARGO_PKG_NAME")]),
+        ("I5 same line twice", 'fn a() { let _ = std::env::var("AB"); let _ = std::env::var("AB"); }', [("read", "AB"), ("read", "AB")]),
+        ("I5 fn alias", 'use std::env::var as v;\nfn a() { let _ = v("AB"); }', [("import", "-"), ("read", "AB")]),
+        ("I5 crate alias", 'use dotenvy as d;\nfn a() { d::dotenv(); }', [("crate", "-")]),
         ("I5 other", "fn a() { let _ = std::env::temp_dir(); }", [("other", "temp_dir")]),
         ("I5 args not listed", "fn a() { for _x in std::env::args() {} }", []),
         ("I5 comment and string ignored", '// std::env::var("A")\nfn a() { let _ = "std::env::var(\\"A\\")"; }', []),
