@@ -16,6 +16,8 @@
 
 ### Added
 
+- `fandhe-auth-db-tests` に、連結済みの外部 Identity の一覧（要約）の契約テストの表 `contract::identity_link::summary::summary_cases` を追加した（`TASK-757` 5/6・`IDLK-18`）。
+  既存の `identity_link::cases` は変えず、`grant_suite` にも結線しない。他の本人の行を混ぜる実装を落とす。
 - `fandhe-auth-core` に、連結の行が保存してよい項目を限る型 `StoredIdentityLink` を追加した（`TASK-757` 3/6・`IDLK-19`）。
   `LinkedIdentitySummary` に `from_stored` と、連結日時・最後のログインの時刻の getter を追加した（`new` の引数は変えず、時刻は `None`）。
   既存の実装はそのままコンパイルできる。
