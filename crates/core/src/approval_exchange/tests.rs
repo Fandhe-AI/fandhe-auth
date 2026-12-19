@@ -1,5 +1,5 @@
 //! 承認の 1 回きりの交換の試験（`TASK-789` 1/6。`HAPR-19`・`DGRT-9`・`DGRT-36`・`DGRT-34`・`ADLG-3`・`AUDB-28`）。
-//! store は〔モック〕で、`HAPR-19` を満たした根拠や確定にしない（`ACPT-7`）。並列・件数は後の段。
+//! store は〔モック〕で、`HAPR-19` を満たした根拠や確定にしない（`ACPT-7`）。並列・件数・確認からの通し試験は `reuse_tests`。
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -13,6 +13,8 @@ use crate::db_contract::{
     DeviceRequestId, DeviceRequestState as S, DeviceRequestStep as T, DeviceRequestStore,
     NewDeviceRequest, Rejection, StoreError,
 };
+
+mod reuse_tests;
 
 fn block_on<F: Future>(f: F) -> F::Output {
     let mut f = pin!(f);
