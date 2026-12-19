@@ -9,7 +9,11 @@
 all-features = true
 
 [bans]
+# 複数版は warn（暫定。参考結果の間は止めない。deny への引き上げは CI への結線の TASK-680 で決める）。DPOL-20 は例外を入れない規則で、skip 系は足さない。
 multiple-versions = "warn"
-wildcards = "allow"
+# ワイルドカード版の依存は deny（DPOL-20）。workspace 内の path 依存だけは版を持たないため
+# allow-wildcard-paths で許す（対象は path 依存のみ。公開 crate のワイルドカードは許さない）。
+wildcards = "deny"
+allow-wildcard-paths = true
 # rsa は DPOL-15・DPOL-18・DPOL-21 で決まった名前。ほかの名前を足すかは未定（TASK-668 で決める）。
 deny = [{ crate = "rsa", reason = "RUSTSEC-2023-0071 (DPOL-15, DPOL-18)" }]
