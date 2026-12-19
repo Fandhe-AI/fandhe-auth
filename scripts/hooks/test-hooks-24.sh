@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# scripts/hooks/ のフックスクリプト自体の回帰テストの part 24（TASK-659 3/8・#1671・DPOL-1・DPOL-30〜32）。
+# check-core-calls.sh の入口を使い捨ての git の木で流し、規則ごとの違反・試験の範囲の除外・検査不能が検知されることを固定する。
+# 入口は test-hooks.sh。bash・git・python3（3.11 以上。tomllib）・mktemp・cp が要る。前提が無ければ CI では失敗、ローカルでは skip する。
+# 発見的な走査の試験で、人のレビュー（TASK-83）の代わりにならず、DPOL-1 を確定にしない（ACPT-7）。期待は緩めない（AUDB-6）。
+set -euo pipefail
+# shellcheck source=./test-hooks-core.sh
+source "$(dirname "${BASH_SOURCE[0]}")/test-hooks-core.sh"
+
+cc_src="${HOOKS_DIR}/../check-core-calls.sh"
+cc_lib="${HOOKS_DIR}/../lib.sh"
+
+# cc_tree <名前>: 番兵（ports.rs の Clock・Rng）を満たす最小の基準の木。
+cc_tree() {
+  local root="${work_dir}/cc-$1"
+  mkdir -p "${root}/scripts" "${root}/crates/core/src" "${root}/crates/secret/src"
+  cp "${cc_src}" "${cc_lib}" "${root}/scripts/"
+  printf '[package]\nname = "x-core"\nversion = "0.0.0"\n[dependencies]\npsl = "2"\n' > "${root}/crates/core/Cargo.toml"
+  printf '[package]\nname = "x-secret"\nversion = "0.0.0"\n' > "${root}/crates/secret/Cargo.toml"
+  printf '%s\n' 'pub fn s() {}' > "${root}/crates/secret/src/lib.rs"
+  printf '%s\n' 'mod ports;' 'use std::time::Duration;' 'pub fn a(_d: Duration) {}' > "${root}/crates/core/src/lib.rs"
+  printf '%s\n' 'pub trait Clock {}' 'pub trait Rng {}' > "${root}/crates/core/src/ports.rs"
+  printf '%s' "${root}"
+}
+
+# cc_add <木> <crate 内の相対パス> <行>...
+cc_add() {
+  local root="$1" f="$2"
+  shift 2
+  mkdir -p "$(dirname "${root}/${f}")"
+  printf '%s\n' "$@" >> "${root}/${f}"
+}
+
+CC_OUT=""
+# cc_run <ケース名> <木> <期待の終了コード> [期待する出力の部分文字列]...
+cc_run() {
+  local label="$1" root="$2" want="$3" rc=0 s ok=1
+  shift 3
+  git -C "${root}" init -q
+  git -C "${root}" add -A
+  CC_OUT="$("${HOOK_BASH}" "${root}/scripts/check-core-calls.sh" 2>&1 < /dev/null)" || rc=$?
+  [ "${rc}" -eq "${want}" ] || ok=0
+  for s in ${@+"$@"}; do
+    [[ "${CC_OUT}" == *"${s}"* ]] || ok=0
+  done
+  if [ "${ok}" -eq 1 ]; then
+    pass "core-calls: ${label}"
+  else
+    fail "core-calls: ${label}" "want rc=${want} ${*:-}, got rc=${rc}: ${CC_OUT}"
+  fi
+}
+
+if ! command -v python3 > /dev/null 2>&1 || ! python3 -I -c 'import tomllib' > /dev/null 2>&1; then
+  if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
+    fail "core-calls: prerequisites (python3 with tomllib) are required in CI" "missing prerequisite" ""
+  else
+    echo "ok - core-calls: skipped (python3 with tomllib not found)"
+  fi
+  finish "part 24"
+  exit 0
+fi
+
+t="$(cc_tree p0)"
+cc_run "baseline tree passes" "${t}" 0 "core: K1=0 K2=0 K3=0 K4=0 K5=0 K6=0" "selftest ok"
+
+# 規則ごとの違反（出力にソースの行の中身・絶対パスが出ないことも確かめる）
+cc_viol() { # <ケース名> <名前> <規則=1> <追記する行>
+  local tt
+  tt="$(cc_tree "$2")"
+  cc_add "${tt}" crates/core/src/lib.rs "$4"
+  cc_run "$1" "${tt}" 1 "$3" "crates/core/src/lib.rs:"
+}
+cc_viol "N1 K1 time" n1 "K1=1" 'fn t() { let _ = std::time::SystemTime::now(); } // leak-marker'
+if [[ "${CC_OUT}" == *"leak-marker"* ]] || [[ "${CC_OUT}" == *"${work_dir}"* ]]; then
+  fail "core-calls: output has no source text or absolute path" "leaked: ${CC_OUT}"
+else
+  pass "core-calls: output has no source text or absolute path"
+fi
+cc_viol "N2 K2 hash map" n2 "K2=1" 'use std::collections::HashMap;'
+cc_viol "N3 K3 fs" n3 "K3=1" 'use std::fs::File;'
+cc_viol "N4 K4 net" n4 "K4=1" 'use std::net::TcpStream;'
+cc_viol "N5 K6 unclassified module" n5 "K6=1" 'use std::env;'
+cc_viol "N6 K1 module alias" n6 "K1=1" 'use std::time; fn t() { let _ = time::Instant::now(); }'
+
+t="$(cc_tree n7)"
+printf '[package]\nname = "x-core"\nversion = "0.0.0"\n[dependencies]\nrand = "0.8"\n' > "${t}/crates/core/Cargo.toml"
+cc_run "N7 K5 external crate" "${t}" 1 "core: K1=0 K2=0 K3=0 K4=0 K5=1"
+
+# 試験の範囲だけの違反は 0（除外が効く）。直後の項目・any(test, ...)・名前だけの _tests は除かない
+t="$(cc_tree e1)"
+cc_add "${t}" crates/core/src/lib.rs '#[cfg(test)]' 'mod tests { fn f() { let _ = std::time::Instant::now(); } }' '#[cfg(all(test, unix))]' 'use std::fs::File;' '#[cfg(test)]' 'mod t_tests;'
+cc_add "${t}" crates/core/src/t_tests.rs 'use std::env;'
+cc_run "E1 test-only code is excluded" "${t}" 0 "test-only=1"
+t="$(cc_tree e2)"
+cc_add "${t}" crates/core/src/lib.rs '#[cfg(test)]' 'fn x() {}' 'fn v() { let _ = std::time::Instant::now(); }'
+cc_run "E2 item after cfg(test) item is scanned" "${t}" 1 "K1=1"
+t="$(cc_tree e3)"
+cc_add "${t}" crates/core/src/lib.rs '#[cfg(any(test, unix))]' 'use std::fs::File;'
+cc_run "E3 cfg(any(test, ..)) is not excluded" "${t}" 1 "K3=1"
+t="$(cc_tree e4)"
+cc_add "${t}" crates/core/src/lib.rs 'mod foo_tests;'
+cc_add "${t}" crates/core/src/foo_tests.rs 'use std::fs::File;'
+cc_run "E4 _tests name without cfg(test) is scanned" "${t}" 1 "K3=1"
+
+# 検査不能（検知されないまま合格しない）
+t="$(cc_tree c1)"
+cc_add "${t}" crates/core/src/orphan.rs 'fn o() {}'
+cc_run "C1 file not reachable from lib.rs" "${t}" 2 "unreachable"
+t="$(cc_tree c2)"
+cc_add "${t}" crates/core/src/lib.rs 'mod missing;'
+cc_run "C2 missing mod file" "${t}" 2 "mod-not-found"
+t="$(cc_tree c3)"
+cc_add "${t}" crates/core/src/lib.rs '#[path = "x.rs"]' 'mod x;'
+cc_run "C3 path attribute" "${t}" 2 "path-attribute"
+t="$(cc_tree c4)"
+printf '%s\n' 'mod ports;' 'fn f() {' > "${t}/crates/core/src/lib.rs"
+cc_run "C4 unclosed bracket" "${t}" 2 "unclosed-bracket"
+t="$(cc_tree c5)"
+printf '%s\n' 'pub trait Clock {}' > "${t}/crates/core/src/ports.rs"
+cc_run "C5 missing sentinel" "${t}" 2 "sentinel"
+t="$(cc_tree c6)"
+printf '[package]\nname = "x-core"\nversion = "0.0.0"\n[dependencies]\nmystery = "1"\n' > "${t}/crates/core/Cargo.toml"
+cc_run "C6 unclassified dependency" "${t}" 2 "unclassified-dependency"
+t="$(cc_tree c8)"
+cc_add "${t}" crates/core/src/lib.rs 'use std::fs::File;' 'mod missing;'
+cc_run "C8 violation with scan error is not inspectable" "${t}" 2 "mod-not-found"
+
+# C7 引数を渡すと 2（外す口を作らない）
+c7_rc=0
+t="$(cc_tree c7)"
+git -C "${t}" init -q
+git -C "${t}" add -A
+c7_out="$("${HOOK_BASH}" "${t}/scripts/check-core-calls.sh" --skip 2>&1 < /dev/null)" || c7_rc=$?
+if [ "${c7_rc}" -eq 2 ]; then
+  pass "core-calls: C7 argument is rejected"
+else
+  fail "core-calls: C7 argument is rejected" "want rc=2, got rc=${c7_rc}: ${c7_out}"
+fi
+
+finish "part 24"
