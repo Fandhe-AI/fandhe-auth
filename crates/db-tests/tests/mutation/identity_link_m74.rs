@@ -8,10 +8,10 @@ use super::block_on;
 use super::frame::{Detection, Mutant, MutationSummary, Shape, run_mutant};
 use super::yield_once;
 use fandhe_auth_core::db_contract::{
-    ExternalIdentityKey, ExternalIdentityLink, IdentityLinkOutcome, IdentityLinkStore,
-    LinkedIdentitySummary, PrincipalId, Recorded, Rejection, StoreError,
+    ExternalIdentityKey, ExternalIdentityLink, IdentityLinkOutcome, IdentityLinkStore, PrincipalId,
+    Recorded, Rejection, StoreError,
 };
-use fandhe_auth_db_tests::contract::identity_link::cases;
+use fandhe_auth_db_tests::contract::identity_link::{cases, summary::summary_cases};
 use fandhe_auth_db_tests::runner::run_cases;
 use std::sync::Mutex;
 
@@ -137,14 +137,6 @@ impl IdentityLinkStore for Links {
             .map(|(_, k)| k.clone())
             .collect())
     }
-
-    // m74 のケースはこの操作を呼ばない。TODO(#5558): 一覧の契約テストで変異の扱いを決める。
-    async fn list_linked_identity_summaries(
-        &self,
-        _principal: &PrincipalId,
-    ) -> Result<Vec<LinkedIdentitySummary>, StoreError> {
-        Err(StoreError::Unknown)
-    }
 }
 
 fn store(mode: Mode) -> Links {
@@ -215,6 +207,12 @@ const ALL: [&Mutant; 5] = [
 fn control_passes_contract_table() {
     let r = block_on(run_cases("control", control, &cases()));
     assert_eq!((r.executed(), r.failed()), (7, 0), "{:?}", r.outcomes);
+}
+
+#[test]
+fn control_passes_summary_table_by_default_impl() {
+    let r = block_on(run_cases("control", control, &summary_cases()));
+    assert_eq!((r.executed(), r.failed()), (3, 0), "{:?}", r.outcomes);
 }
 
 #[test]
