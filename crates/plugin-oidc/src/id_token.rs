@@ -2,18 +2,21 @@
 //!
 //! 根拠: `PLG-8`・`PLG-28`・`PLG-30`・`SECR-11`・`SECR-12`。ID トークンは秘密値の型のまま持つ。
 //! 検証する接続は登録簿から固定した接続の ID で渡し、トークンの中身から取らない（`PLG-1`・`PLG-8` の (6)）。
-//! 型があることは `PLG-8` を満たしたことを意味しない（`ACPT-7`）。署名の検証は `signature`（2/10）、`alg` は #5467
-//! （保留中）が受け持つ。自社の発行用の `SigningAlg` は使わない（`PLG-28`）。
+//! 型があることは `PLG-8` を満たしたことを意味しない（`ACPT-7`）。署名の検証は `signature`（2/10）、`alg` の照合は
+//! `signature`（3/10）の接続の固定値との完全一致まで。本体の照合と候補の集合（G10）は `TASK-743`。自社の発行用の
+//! `SigningAlg` は使わない（`PLG-28`）。
 //!
 //! ```
 //! use fandhe_auth_core::external_login::ConnectionId;
-//! use fandhe_auth_plugin_oidc::id_token::{IdToken, SignatureInput};
+//! use fandhe_auth_plugin_oidc::id_token::{ConnectionAlg, IdToken, SignatureInput};
 //! use fandhe_auth_secret::SecretString;
 //!
 //! let id = ConnectionId::new("conn-a").unwrap();
+//! let alg = ConnectionAlg::new("ES256").unwrap();
 //! let token = IdToken::new(SecretString::new("a.b.c")).unwrap();
-//! let input = SignatureInput::new(&id, &token);
+//! let input = SignatureInput::new(&id, &alg, &token);
 //! assert_eq!(input.connection_id(), &id);
+//! assert_eq!(input.alg().as_str(), "ES256");
 //! assert_eq!(format!("{token:?}"), "IdToken(<redacted>)");
 //! ```
 //!
@@ -48,6 +51,24 @@
 //! use fandhe_auth_plugin_oidc::id_token::IdToken;
 //! let _ = IdToken::default();
 //! ```
+//!
+//! `ConnectionAlg` は文字列から暗黙に作れない（`FromStr`・`Default` が無い。`new` は合格の例を参照）。
+//!
+//! ```
+//! use fandhe_auth_plugin_oidc::id_token::ConnectionAlg;
+//! assert!(ConnectionAlg::new("ES256").is_some());
+//! assert!(ConnectionAlg::new("none").is_none());
+//! ```
+//!
+//! ```compile_fail
+//! use fandhe_auth_plugin_oidc::id_token::ConnectionAlg;
+//! let _: ConnectionAlg = "ES256".parse().unwrap();
+//! ```
+//!
+//! ```compile_fail
+//! use fandhe_auth_plugin_oidc::id_token::ConnectionAlg;
+//! let _ = ConnectionAlg::default();
+//! ```
 
 use core::fmt;
 
@@ -68,10 +89,10 @@ impl IdToken {
         Some(Self { value })
     }
 
-    // 署名の検証（`signature`）が使う。結線は #5467・TASK-739。
+    // 署名の検証（`signature`）が使う。結線は TASK-739。
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "used once the verifier is wired (#5467)")
+        expect(dead_code, reason = "used once the verifier is wired (TASK-739)")
     )]
     pub(crate) fn expose(&self) -> &str {
         self.value.expose()
@@ -84,21 +105,58 @@ impl fmt::Debug for IdToken {
     }
 }
 
+/// 接続の設定で固定した署名方式の名前 1 つ（`SIGN-6`・`PLG-8` の (3)(4)）。
+///
+/// 値は接続の登録済みの設定からだけ渡す。トークンのヘッダ・discovery・JWKS から作らない。型だけでは出どころを
+/// 保証しない。候補の集合（G10）は決めない。空・`none`・`HS` 始まり（対称鍵。JWKS の鍵は公開）の拒否は
+/// 拒否を足す締めで、G10 の決定ではない〔提案〕。`FromStr`・`Default`・`Deserialize` は実装しない。
+// TODO(TASK-743): 検査済みの接続の型から作る形に置き換え、候補の集合（G10）で絞る。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectionAlg(String);
+
+impl ConnectionAlg {
+    /// 空・`none`・`HS` で始まる値（大文字小文字を区別しない）は `None`。
+    pub fn new(value: impl Into<String>) -> Option<Self> {
+        let value = value.into();
+        let hs = value.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("HS"));
+        if value.is_empty() || value.eq_ignore_ascii_case("none") || hs {
+            return None;
+        }
+        Some(Self(value))
+    }
+
+    /// 方式の名前。
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// 署名の検証の入力。`connection_id` は登録簿から固定した接続の ID（トークンから取らない。`PLG-8` の (6)）。
-// TODO(#5467): 許可する `alg` の欄（`D-2026-12-17-5` の (3)(a)）。
+/// `alg` は接続の設定で固定した方式で、ヘッダの `alg` と完全一致するものだけ受ける。
 #[derive(Debug, Clone, Copy)]
 pub struct SignatureInput<'a> {
     connection_id: &'a ConnectionId,
+    alg: &'a ConnectionAlg,
     token: &'a IdToken,
 }
 
 impl<'a> SignatureInput<'a> {
-    /// 固定した接続の ID とトークンから作る。
-    pub fn new(connection_id: &'a ConnectionId, token: &'a IdToken) -> Self {
+    /// 固定した接続の ID・接続で固定した `alg`・トークンから作る。
+    pub fn new(
+        connection_id: &'a ConnectionId,
+        alg: &'a ConnectionAlg,
+        token: &'a IdToken,
+    ) -> Self {
         Self {
             connection_id,
+            alg,
             token,
         }
+    }
+
+    /// 接続の設定で固定した `alg`。
+    pub fn alg(&self) -> &'a ConnectionAlg {
+        self.alg
     }
 
     /// 固定した接続の ID。
@@ -106,10 +164,10 @@ impl<'a> SignatureInput<'a> {
         self.connection_id
     }
 
-    // 署名の検証（`signature`）が使う。結線は #5467・TASK-739。
+    // 署名の検証（`signature`）が使う。結線は TASK-739。
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "used once the verifier is wired (#5467)")
+        expect(dead_code, reason = "used once the verifier is wired (TASK-739)")
     )]
     pub(crate) fn token(&self) -> &'a IdToken {
         self.token
