@@ -10,7 +10,7 @@
 # 合否は PROD_DIRS（+ ルートの Cargo.toml）。TEST_ONLY_DIRS は `T:` 接頭辞の参考で合否に入れない。範囲は表 1 つで変える（未決）。
 # L の語は crates/e2e-harness/tests/prod_feature_scan.rs の LOGIN_FEATURES・prod_build_scan.rs の LOGIN_WORDS に揃える。
 # 述語は字句解析して閉じ括弧まで読む（複数行の cfg_attr を数える）。文字列・コメントの中は数えない。毎回、先に自己試験を流す。
-# 限界: マクロが作る属性・include!・#[path]・RUSTFLAGS の実行時の値・解決後の feature 集合（prod_feature_scan.rs の担当）・
+# 限界: マクロが作る属性・include!・#[path]・`target.<triple>` 形のキー（`cfg(` で始まるキーだけ読む）・RUSTFLAGS の実行時の値・解決後の feature 集合（prod_feature_scan.rs の担当）・
 # 語の表に無い名前は見えない。0 件は「対象が無い」ことを表すだけ。発見的な走査で人のレビュー（TASK-83）の代わりにならず、
 # DPOL-28・DPOL-30・DPOL-32 を確定にしない（CG-2・ACPT-7）。
 # 出力は規則 ID・件数・相対パス:行・名前だけ（ソースの行の中身・絶対パスは出さない）。
@@ -345,8 +345,7 @@ def scan_manifest(text):
                 continue
             tail = v
             if "/" in v:
-                dep, tail = v.split("/", 1)
-                refs.add(dep.rstrip("?"))
+                _dep, tail = v.split("/", 1)
             if bad_name(tail):
                 hits.append(("F1", tail))
     for _sec, tbl in dep_tables(doc):
@@ -363,10 +362,6 @@ def scan_manifest(text):
             for f in fl:
                 if isinstance(f, str) and bad_name(f):
                     hits.append(("F1", f))
-            if spec.get("optional") is True and _sec != "workspace.dependencies" and not _sec.startswith("dev"):
-                if dname not in refs:
-                    defined.add(dname)
-                    optional_pending = True
     # 暗黙の feature は dep: で参照された依存を除く（参照は上で集め終えてから判定する）
     for _sec, tbl in dep_tables(doc):
         for dname, spec in tbl.items():
