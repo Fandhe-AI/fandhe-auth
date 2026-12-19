@@ -9,6 +9,7 @@
 //! `jti` の生成器は `jti` が持つ（#450）。形の規則と上限の残りは #3707・#3708。
 //! `sub` の導出部品は `sub`（TASK-330 2/8。#472）。
 //! JSON への直列化は `payload`（#452）。範囲外: 署名への接続、ID トークンの他のクレーム（OPRV-38）。
+//! `sid` の導出部品は `sid`（TASK-335 1/6。#487）。
 //! 3 クライアント × 1,000 件の発行の試験は `bulk_issuance_tests`（〔モック〕。#451）。
 //! この型があっても CLM-1 を満たしたことにはならない（ACPT-7）。置き場と名前は仮称で、人の確認待ち（LIB-15）。
 
@@ -350,6 +351,7 @@ impl AccessTokenClaims {
 pub(crate) mod draft;
 pub(crate) mod jti;
 pub(crate) mod payload;
+pub(crate) mod sid;
 pub(crate) mod sub;
 
 #[cfg(test)]
