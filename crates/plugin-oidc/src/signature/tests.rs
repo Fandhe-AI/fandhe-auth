@@ -107,6 +107,17 @@ impl Pair {
     }
 }
 
+/// 本物の ES256 の署名と検証を通して `VerifiedSignature` を得る（後段の試験用。検証を通さない作り方は置かない）。
+pub(crate) fn verified_for_test(connection_id: &str, payload: &str) -> super::VerifiedSignature {
+    let p = Pair::new();
+    let token = p.sign(HEADER, payload);
+    let id = conn(connection_id);
+    let alg = ConnectionAlg::new("ES256").unwrap();
+    let t = IdToken::new(SecretString::new(token)).unwrap();
+    let jwks = ConnectionJwks::for_test(id.clone(), &jwks_of(&[p.jwk("k1", "")]));
+    verify_id_token_signature(&SignatureInput::new(&id, &alg, &t), &jwks, &RingEs256).unwrap()
+}
+
 const HEADER: &str = "{\"alg\":\"ES256\",\"kid\":\"k1\"}";
 const PAYLOAD: &str = "{\"sub\":\"u1\"}";
 
@@ -145,6 +156,7 @@ fn plg_8_valid_es256_signature_is_accepted() {
     let token = p.sign(HEADER, PAYLOAD);
     let v = run(&token, &jwks_of(&[p.jwk("k1", "")]), &RingEs256).unwrap();
     assert_eq!(v.payload().expose(), PAYLOAD);
+    assert_eq!(v.connection_id(), &conn("conn-a"));
 }
 
 #[test]

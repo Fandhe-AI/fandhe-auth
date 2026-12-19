@@ -1,0 +1,73 @@
+//! ID トークンの `iss` の照合（`TASK-731` 4/10。名前・置き場・誤りの対応付けは〔提案〕で人の確認待ち）。
+//!
+//! 根拠: `PLG-9` の (1)(2)・`PLG-38`・`SECR-23`。入力は署名が合ったペイロード（[`VerifiedSignature`]）だけで、
+//! 署名の検証の前には呼べない。後段（`aud`・`azp`・`exp`・`iat`）は [`IssuerVerified`] を受ける形にして `iss` を飛ばせなくする。
+//! 比較は JSON のエスケープを解いた後のバイト単位の完全一致だけ。正規化・大文字小文字の畳み込み・URL の解析はしない。
+//! 接続 ID が期待値と違えば拒否する。誤りは値を運ばない [`PluginError`] だけ。
+//! `iss` が合っただけで、トークンの受理ではない（`ACPT-7`）。
+
+use core::fmt;
+
+use fandhe_auth_core::external_assertion::AssertionIssuer;
+use fandhe_auth_core::external_login::PluginError;
+
+use crate::id_token::ConnectionIssuer;
+use crate::jose::json;
+use crate::signature::VerifiedSignature;
+
+/// `iss` の照合を通った印。作れるのは [`verify_id_token_issuer`] の成功だけ。
+/// `Clone`・`Default`・`Display` は実装せず、`Debug` は値を出さない。
+pub(crate) struct IssuerVerified {
+    signature: VerifiedSignature,
+    issuer: AssertionIssuer,
+}
+
+impl IssuerVerified {
+    /// 署名の検証の結果。
+    pub(crate) fn signature(&self) -> &VerifiedSignature {
+        &self.signature
+    }
+
+    /// 応答から読んだ `iss`（観測値。期待値と一致済み）。
+    pub(crate) fn issuer(&self) -> &AssertionIssuer {
+        &self.issuer
+    }
+}
+
+impl fmt::Debug for IssuerVerified {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("IssuerVerified(<redacted>)")
+    }
+}
+
+/// ペイロードの最上位の `iss` を `expected` と完全一致で照らす（`PLG-9` の (1)(2)）。
+///
+/// 順序: 接続 ID → ペイロードの形 → `iss` の有無と型 → 一致。接続の取り違え・欠落・型違い・不一致は
+/// [`PluginError::Issuer`]、ペイロードが単一の JSON object でない・重複キーは [`PluginError::InvalidResponse`]
+/// （対応付けは〔提案〕。`PLG-38`）。
+pub(crate) fn verify_id_token_issuer(
+    verified: VerifiedSignature,
+    expected: &ConnectionIssuer,
+) -> Result<IssuerVerified, PluginError> {
+    let rejected = PluginError::Issuer;
+    if verified.connection_id() != expected.connection_id() {
+        return Err(rejected);
+    }
+    let observed = {
+        let members = json::top_level_members(verified.payload().expose())
+            .ok_or(PluginError::InvalidResponse)?;
+        let raw = members.iter().find(|m| m.key == "iss").ok_or(rejected)?.raw;
+        json::decode_string(raw).ok_or(rejected)?
+    };
+    if observed != expected.issuer().as_str() {
+        return Err(rejected);
+    }
+    let issuer = AssertionIssuer::new(observed).map_err(|_| rejected)?;
+    Ok(IssuerVerified {
+        signature: verified,
+        issuer,
+    })
+}
+
+#[cfg(test)]
+mod tests;
