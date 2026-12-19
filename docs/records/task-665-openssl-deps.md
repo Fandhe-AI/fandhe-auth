@@ -106,6 +106,39 @@
 
 ## 3/6 openssl の直接宣言の検出（#307）
 
+`scripts/check-openssl-direct.sh`（`make ssl-direct`。名前は暫定）を足した。根拠は `DPOL-10`・`DPOL-11`。以下の読みと案は Claude のもので、決めるのは人（`ACPT-7`）。
+
+### 1. 目的と範囲
+
+- `ssl-roots` は解決後の木を見るため、dev 依存・無効の feature の後ろの optional・試験専用メンバー・未使用の `[workspace.dependencies]` 項・別 workspace・`[patch]`・`[replace]` は見えない。本段は `Cargo.toml` を tomllib で構造として読み、宣言そのものを数える。
+- 数える名前は `openssl`・`openssl-sys`（小文字にし `_` を `-` に揃えて完全一致。`openssl-probe`・`-macros`・`-src` は当てない）。キーか `package` の値のどちらかが当たれば 1 件。
+- 節: `dependencies`・`dev-dependencies`・`build-dependencies`・古い綴り・`target.*` 下の同じ種類・`workspace.dependencies`・`patch.*`・`replace`。
+- 合否（gate）はルートの `Cargo.toml` と本番メンバーの manifest。試験専用メンバーと別 workspace（`crates/trial-deps/fuzz`）は参考の警告（info）。`.agents/`・`.claude/` の下は対象外。
+- 2 層目として `cargo metadata --no-deps` の依存名（別名を解いた package 名）も数える。
+- 分類できない manifest・読めない TOML・シンボリックリンクの manifest・列挙に無いメンバーの manifest は検査不能（2）。検査を外す引数・環境変数は無い。毎回、偽 manifest の自己試験（D1-D34）を先に流す。
+
+### 2. 基準
+
+- base: `32164692`。spec の `DPOL-10`・`DPOL-11`・`TASK-665` の行は ID で引いた（本文は写していない）。
+- cargo 1.100.0・rustc 1.100.0・Python 3.14.4。
+
+### 3. 実行の結果
+
+- `scripts/check-openssl-direct.sh`: 終了コード 0。`selftest ok (D1-D34)`・直接宣言 0 件・info 0 件。
+- 陰性の確かめ（一時的に差し込み、終わったら `git checkout` で戻した）: 本番メンバー `crates/core` の `[dev-dependencies]` に別名 `package = "openssl"` を足すと終了コード 1（tomllib と metadata の両層で違反）。試験専用メンバー `crates/rp-stub` に足すと gate 0・info 2 の警告になり、その後 `Cargo.lock` が合わず `cargo tree` が失敗して終了コード 2（registry の依存を足したため。合否は変わらない）。どちらも `Cargo.lock` は変わっていない。
+
+### 4. 未決・人が決めること
+
+- gate と info の分け方（全 manifest を合否に入れる案もある）
+- `.agents/`・`.claude/` の除外
+- `openssl-sys` を入れること、`_` と `-` を揃えること、別名のキーを数えること
+- `[patch]`・`[replace]` を数えること
+- 2 層目（metadata）を合否に入れること
+- ターゲット名 `ssl-direct`
+- CI への結線は #309。検出力の対照は #310。
+
+判定者・日付・結果: （空。人が記入する）
+
 ## 4/6 JWT の backend の確認（#308）
 
 ## 5/6 CI への搭載（#309）
