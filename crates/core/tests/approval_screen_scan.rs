@@ -812,6 +812,25 @@ fn check_confirmation_inputs(src: &str) -> Vec<String> {
     v
 }
 
+// HAPR-9・HAPR-10: 判定の側（human_approval）に再招待の注記・監査の確認の型が現れない（注記は別の経路で保存する）。
+fn check_attestation_off_judgement(src: &str) -> Vec<String> {
+    let c = lines_or_return!(src);
+    idents(&c.lines.join("\n"))
+        .into_iter()
+        .filter(|id| {
+            [
+                "ReinviteAttestation",
+                "AttestationId",
+                "AuditConfirmation",
+                "AuditConfirmationId",
+                "AuditConfirmationMethod",
+            ]
+            .contains(id)
+        })
+        .map(|id| format!("判定の側に注記の型 {id} がある"))
+        .collect()
+}
+
 // UISF-30: 承認口の拒否の型は欄を持たず、値（デバイスコード・トークン・他の本人・内部の識別子）を示す語を持たない。
 // 案内の差は許されるため、列挙子の数は固定しない。結果の型は 2 つの列挙子だけ。
 fn check_refusal_carries_no_values(src: &str) -> Vec<String> {
@@ -996,6 +1015,14 @@ fn hapr_3_confirmation_has_no_automatic_approver_or_free_text() {
     assert_none(
         "人の承認の入力",
         check_confirmation_inputs(&read(HUMAN_APPROVAL)),
+    );
+}
+
+#[test]
+fn hapr_9_attestation_types_are_absent_from_judgement() {
+    assert_none(
+        "判定の側の注記の型",
+        check_attestation_off_judgement(&read(HUMAN_APPROVAL)),
     );
 }
 
@@ -1208,6 +1235,13 @@ fn scanner_positive_controls() {
         )),
     );
     let h = |from: &str, to: &str| mutated(HUMAN_APPROVAL, from, to);
+    hit(
+        "判定の入力に注記を足した変異",
+        check_attestation_off_judgement(&h(
+            "pub(crate) struct HumanApprovalInput {",
+            "pub(crate) struct HumanApprovalInput {\n    note: ReinviteAttestation,",
+        )),
+    );
     hit(
         "人の承認の自動の承認者",
         check_confirmation_inputs(&h(

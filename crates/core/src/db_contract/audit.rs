@@ -295,6 +295,102 @@ impl AuditIssuance {
     }
 }
 
+/// 確認の方法（再招待の「人による確認」の注記。仮称。HAPR-10・AAUD-19）。
+///
+/// 「その他」・文字列からの変換・`Default` は置かない。列挙子の追加は互換を保つ（`non_exhaustive`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum AuditConfirmationMethod {
+    /// 対面。
+    InPerson,
+    /// 電話。
+    Phone,
+    /// ビデオ通話。
+    VideoCall,
+}
+
+/// 確認の ID の検査（ASCII の英数字・`-`・`_` の 1〜64 文字）。注記の ID と共有する（HAPR-10）。
+pub(crate) fn valid_confirmation_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// 確認の ID（仮称。HAPR-10・AAUD-19）。構造に合わなければ作れない。
+///
+/// `Debug` は値を出さない（SECR-23）。ID に秘密値・個人情報を入れない前提は文字の検査では守れない。
+///
+/// ```
+/// use fandhe_auth_core::db_contract::AuditConfirmationId;
+/// assert!(AuditConfirmationId::new("ab-1_Z").is_some());
+/// assert!(AuditConfirmationId::new("").is_none());
+/// assert!(AuditConfirmationId::new("a b").is_none());
+/// ```
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct AuditConfirmationId(String);
+
+impl AuditConfirmationId {
+    /// 構造に合わなければ `None`。書き換え・切り詰めはしない。
+    pub fn new(value: &str) -> Option<Self> {
+        valid_confirmation_id(value).then(|| Self(value.to_owned()))
+    }
+
+    /// 元の文字列。保存の実装（組込み先のアダプター。別 crate）が列へ書くためだけの口で、
+    /// 外へ返す応答・ログに使わない（SECR-23・AAUD-30）。
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for AuditConfirmationId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AuditConfirmationId(..)")
+    }
+}
+
+/// 人による確認の記録の 3 項目（確認の明示・方法・ID。仮称。AAUD-19）。
+///
+/// 3 つとも必須の引数で作り、一部だけを持つ値は作れない。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::db_contract::{AuditConfirmation, AuditConfirmationMethod};
+/// let _ = AuditConfirmation::new(true, AuditConfirmationMethod::Phone);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditConfirmation {
+    confirmed: bool,
+    method: AuditConfirmationMethod,
+    id: AuditConfirmationId,
+}
+
+impl AuditConfirmation {
+    /// 3 項目から作る。
+    pub fn new(confirmed: bool, method: AuditConfirmationMethod, id: AuditConfirmationId) -> Self {
+        Self {
+            confirmed,
+            method,
+            id,
+        }
+    }
+
+    /// 確認の明示。
+    pub fn confirmed(&self) -> bool {
+        self.confirmed
+    }
+
+    /// 確認の方法。
+    pub fn method(&self) -> AuditConfirmationMethod {
+        self.method
+    }
+
+    /// 確認の ID。
+    pub fn id(&self) -> &AuditConfirmationId {
+        &self.id
+    }
+}
+
 /// 追記する監査の 1 件（仮称）。欄は private。
 ///
 /// 種別と時刻は必須。actor・対象・詳細・接続元は省ける（運用コマンドなど接続の無い事象がある）。
@@ -312,6 +408,7 @@ pub struct NewAuditEntry {
     detail: Option<AuditDetail>,
     source: Option<AuditSource>,
     issuance: Option<AuditIssuance>,
+    confirmation: Option<AuditConfirmation>,
     at_ms: i64,
 }
 
@@ -325,6 +422,7 @@ impl NewAuditEntry {
             detail: None,
             source: None,
             issuance: None,
+            confirmation: None,
             at_ms,
         }
     }
@@ -364,6 +462,13 @@ impl NewAuditEntry {
         self
     }
 
+    /// 人による確認の 3 項目（確認の明示・方法・ID）を付ける（AAUD-19）。
+    #[must_use]
+    pub fn with_confirmation(mut self, confirmation: AuditConfirmation) -> Self {
+        self.confirmation = Some(confirmation);
+        self
+    }
+
     /// 種別。
     pub fn kind(&self) -> AuditKind {
         self.kind
@@ -392,6 +497,11 @@ impl NewAuditEntry {
     /// 発行の 3 項目。
     pub fn issuance(&self) -> Option<&AuditIssuance> {
         self.issuance.as_ref()
+    }
+
+    /// 人による確認の 3 項目。
+    pub fn confirmation(&self) -> Option<&AuditConfirmation> {
+        self.confirmation.as_ref()
     }
 
     /// 事象の時刻（UTC Unix ミリ秒）。
@@ -519,7 +629,7 @@ mod tests {
             "NewAuditEntry { kind: AuditKind(\"k\"),",
             " actor: Some(Principal(PrincipalId(..))),",
             " target: Some(Principal(PrincipalId(..))),",
-            " detail: None, source: Some(AuditSource(..)), issuance: None, at_ms: 1 }",
+            " detail: None, source: Some(AuditSource(..)), issuance: None, confirmation: None, at_ms: 1 }",
         ]
         .concat();
         assert_eq!(s, want);
@@ -589,5 +699,40 @@ mod tests {
             assert!(s.contains(w), "{w}");
         }
         assert!(!s.contains("[9, 8, 7]") && !s.contains("[5, 4]") && !s.contains("[94, 1]"));
+    }
+
+    #[test]
+    fn confirmation_id_bounds() {
+        assert!(AuditConfirmationId::new("").is_none());
+        assert!(AuditConfirmationId::new("a").is_some());
+        assert!(AuditConfirmationId::new(&"a".repeat(64)).is_some());
+        assert!(AuditConfirmationId::new(&"a".repeat(65)).is_none());
+        for bad in ["a b", "a\nb", "é", "a/b", "ＡＢ"] {
+            assert!(AuditConfirmationId::new(bad).is_none(), "{bad:?}");
+        }
+        let n = (0u8..=0x7f)
+            .filter(|b| AuditConfirmationId::new(&char::from(*b).to_string()).is_some())
+            .count();
+        assert_eq!(n, 64);
+    }
+
+    #[test]
+    fn confirmation_roundtrip_and_debug_hides_id() {
+        let c = AuditConfirmation::new(
+            true,
+            AuditConfirmationMethod::Phone,
+            AuditConfirmationId::new("SeCrEt-42").unwrap(),
+        );
+        assert!(c.confirmed());
+        assert_eq!(c.method(), AuditConfirmationMethod::Phone);
+        assert_eq!(c.id().as_str(), "SeCrEt-42");
+        let e = NewAuditEntry::new(AuditKind::new("k").unwrap(), 1).with_confirmation(c.clone());
+        assert_eq!(e.confirmation(), Some(&c));
+        for s in [format!("{e:?}"), format!("{e:#?}")] {
+            assert!(
+                !s.contains("SeCrEt") && s.contains("AuditConfirmationId(..)"),
+                "{s}"
+            );
+        }
     }
 }
