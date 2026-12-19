@@ -15,6 +15,7 @@ cc_tree() {
   local root="${work_dir}/cc-$1"
   mkdir -p "${root}/scripts" "${root}/crates/core/src" "${root}/crates/secret/src"
   cp "${cc_src}" "${cc_lib}" "${root}/scripts/"
+  printf '[workspace]\nmembers = ["crates/core", "crates/secret"]\n' > "${root}/Cargo.toml"
   printf '[package]\nname = "x-core"\nversion = "0.0.0"\n[dependencies]\npsl = "2"\n' > "${root}/crates/core/Cargo.toml"
   printf '[package]\nname = "x-secret"\nversion = "0.0.0"\n' > "${root}/crates/secret/Cargo.toml"
   printf '%s\n' 'pub fn s() {}' > "${root}/crates/secret/src/lib.rs"

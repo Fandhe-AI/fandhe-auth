@@ -469,6 +469,16 @@ def parse_use(toks, i):
     return entries, i + 1
 
 
+def is_pub_use(toks, i):
+    """`use` の直前が pub・pub(...) か。"""
+    j = i - 1
+    if isp(toks, j, ")"):
+        while j >= 0 and not isp(toks, j, "("):
+            j -= 1
+        j -= 1
+    return isid(toks, j, "pub")
+
+
 def expand(path, aliases, depth=0):
     """先頭の別名を推移的に解く（use の順序によらない）。std 系の根・解けない先頭はそのまま返す。循環は検査不能。"""
     if depth > 16:
@@ -493,8 +503,11 @@ def rules(toks):
             for path, alias, glob, line in ents:
                 if path[0] in ("crate", "self", "super"):
                     continue
+                if is_pub_use(toks, i) and path[0] in STD_ROOTS and (glob or len(path) <= 2):
+                    # DPOL-1: 子モジュール経由の再公開は追わない（検査不能にする）
+                    raise Insp("std-module-reexport")
                 allents.append((path, glob, line))
-                if alias and alias != "_" and not glob:
+                if alias and alias != "_" and not glob and path != [alias]:
                     aliases.setdefault(alias, []).append(path)
             i = j
         else:
@@ -734,6 +747,7 @@ def selftest():
         "K1-leading-else": "fn f(a: bool) { if a { 1 } else ::std::time::Instant::now() }",
         "K1-chain-alias": "use std::time as t;\nuse t::Instant as I;\nfn f() { let _ = I::now(); }",
         "K1-chain-alias-rev": "use t::Instant;\nuse std::time as t;",
+        "K1-self-import-external": "use subtle::{self, ConstantTimeEq};\nfn f() { let _ = std::time::Instant::now(); }",
         "K1-const-generic-cfg-test": "#[cfg(test)]\nfn f<const N: usize>() {}\nfn g() { let _ = std::time::Instant::now(); }",
         "K1-inner-cfg-test-block": "mod m { #![cfg(test)]\n fn t() {} }\nfn g() { let _ = std::time::Instant::now(); }",
     }.items():
@@ -741,12 +755,21 @@ def selftest():
         if got != ["K1"] or r["errors"]:
             bad.append("positive %s: %s %s" % (k, got, r["errors"]))
 
+    for k, src in {
+        "reexport-mod": "mod m { pub use std::time as t; }\nfn f() { let _ = m::t::Instant::now(); }",
+        "reexport-crate-vis": "mod m { pub(crate) use std::time; }",
+    }.items():
+        got, r = rules_of(src)
+        if not r["errors"]:
+            bad.append("std module re-export is not an error: %s" % k)
+
     neg = [
         "use std::time::Duration;\nuse std::net::{IpAddr, Ipv6Addr};\nuse core::net::Ipv6Addr as A;\nuse std::future::Future;\nuse std::sync::Arc;",
         "use std::collections::{BTreeMap, VecDeque};\nfn f(c: &dyn Clock) { let _ = c.now(); }",
         "// std::time::SystemTime\n/// std::fs::File\nconst S: &str = \"std::time::SystemTime\";\nconst R: &str = r#\"use std::env;\"#;",
         "#[cfg(test)]\nuse std::time::SystemTime;\n#[cfg(test)]\nmod t { fn f() { std::fs::read(\"x\"); } }\nfn ok() {}",
         "#[cfg(all(test, unix))]\nfn t() { let _ = std::time::Instant::now(); }\nfn ok() {}",
+        "pub use std::time::Duration;\nuse subtle::{self, ConstantTimeEq};\nfn f() {}",
         "mod local { pub fn time() {} }\nfn f() { local::time(); let _ = crate::local::time(); }",
     ]
     for i, src in enumerate(neg):
