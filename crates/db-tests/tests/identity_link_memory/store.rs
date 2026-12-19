@@ -52,6 +52,21 @@ impl MemoryIdentityLinkStore {
         }));
     }
 
+    /// 保存している全行の値をバイト列で返す（IDLK-19 の走査用。`State` を分解するので欄が増えると落ちる）。
+    pub fn dump_for_test(&self) -> Vec<Vec<u8>> {
+        let g = self.state.lock().expect("lock");
+        let State { links, records } = &*g;
+        let mut out = Vec::new();
+        for (p, k) in links {
+            out.push(p.as_bytes().to_vec());
+            out.push(k.connection_id().as_str().as_bytes().to_vec());
+            out.push(k.issuer().as_str().as_bytes().to_vec());
+            out.push(k.subject().as_str().as_bytes().to_vec());
+        }
+        out.extend(records.iter().map(|r| format!("{r:?}").into_bytes()));
+        out
+    }
+
     fn link_now(
         &self,
         link: Recorded<ExternalIdentityLink>,

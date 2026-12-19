@@ -3,6 +3,7 @@
 
 use fandhe_auth_secret::SecretString;
 
+use super::client_name::RejectionReason;
 use super::load::{LoadFailure, RegistrationEntry, RegistrationValue as V, load_registrations};
 use super::{CLIENT_REGISTRATION_ITEM_NAMES, ClientType, TokenEndpointAuthMethod};
 use crate::signing_alg::SigningAlg;
@@ -297,4 +298,110 @@ fn mismatched_combination_still_loads_until_the_combination_check_lands() {
         V::Secret(SecretString::new(runtime_value(2))),
     ));
     assert!(load_registrations(vec![entry(items)]).is_ok());
+}
+
+#[test]
+fn each_required_item_missing_has_a_reason_text_naming_it() {
+    let expected: [(&str, &str); 10] = [
+        ("client_id", "registration 0: missing item client_id"),
+        ("client_name", "registration 0: missing item client_name"),
+        ("client_type", "registration 0: missing item client_type"),
+        (
+            "redirect_uris",
+            "registration 0: missing item redirect_uris",
+        ),
+        (
+            "default_scopes",
+            "registration 0: missing item default_scopes",
+        ),
+        (
+            "grantable_scopes",
+            "registration 0: missing item grantable_scopes",
+        ),
+        (
+            "token_lifetime_secs",
+            "registration 0: missing item token_lifetime_secs",
+        ),
+        (
+            "declared_max_lifetime_secs",
+            "registration 0: missing item declared_max_lifetime_secs",
+        ),
+        (
+            "dpop_required",
+            "registration 0: missing item dpop_required",
+        ),
+        (
+            "first_party_rp",
+            "registration 0: missing item first_party_rp",
+        ),
+    ];
+    assert_eq!(expected.len(), 10);
+    for (name, text) in expected {
+        let mut items = required("a");
+        items.retain(|(n, _)| *n != name);
+        let e = load_registrations(vec![entry(items)]).err().unwrap();
+        assert_eq!(e.to_string(), text);
+    }
+}
+
+#[test]
+fn missing_item_in_second_entry_reports_position_one() {
+    let mut bad = required("b");
+    bad.retain(|(n, _)| *n != "dpop_required");
+    let e = load_registrations(vec![entry(required("a")), entry(bad)])
+        .err()
+        .unwrap();
+    assert_eq!(e.to_string(), "registration 1: missing item dpop_required");
+}
+
+#[test]
+fn ocl63_bad_client_name_is_rejected_by_the_loader() {
+    let cases: [(&str, RejectionReason, &str); 4] = [
+        (
+            "",
+            RejectionReason::Length,
+            "length must be 1 to 64 characters",
+        ),
+        (
+            "a\u{200B}b",
+            RejectionReason::RejectedCodePoint,
+            "contains a rejected code point",
+        ),
+        (
+            " ab",
+            RejectionReason::SurroundingWhiteSpace,
+            "has leading or trailing white space",
+        ),
+        ("e\u{0301}", RejectionReason::NotNfc, "is not in NFC"),
+    ];
+    for (name, reason, why) in cases {
+        let e = load_registrations(vec![
+            entry(required("a")),
+            entry(with("client_name", t(name))),
+        ])
+        .err()
+        .unwrap();
+        assert_eq!(e.index(), 1);
+        let LoadFailure::RejectedItem(r) = e.failure() else {
+            panic!("expected RejectedItem");
+        };
+        assert_eq!(r.item(), "client_name");
+        assert_eq!(r.reason(), reason);
+        assert_eq!(
+            e.to_string(),
+            format!("registration 1: rejected item client_name: {why}")
+        );
+    }
+}
+
+#[test]
+fn rejected_client_name_text_does_not_contain_the_input() {
+    let name = "zq\u{200B}marker";
+    let e = load_registrations(vec![entry(with("client_name", t(name)))])
+        .err()
+        .unwrap();
+    for out in [format!("{e}"), format!("{e:?}")] {
+        assert!(!out.contains("zq"));
+        assert!(!out.contains("marker"));
+    }
 }
