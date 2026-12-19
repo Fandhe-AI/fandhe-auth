@@ -554,6 +554,12 @@ def regions(toks, mp):
                 if inner:
                     if flag and top:
                         whole = True
+                    elif flag:
+                        # インラインの mod・fn の内側の属性は、それを囲む波括弧の中を試験専用にする（子 mod の分類にも効く）
+                        for k in range(i - 1, -1, -1):
+                            if is_p(toks, k, "{") and mp[k] > i:
+                                ranges.append((k, mp[k]))
+                                break
                 else:
                     if pend is None:
                         pend, pflag = i, False
@@ -599,11 +605,14 @@ def use_tree(toks, mp, i, prefix, out):
             return close + 1
         raise Insp("use-syntax")
     line = toks[i - 1][2]
+    alias = None
     if i < n and toks[i][0] == "id" and toks[i][1] == "as":
+        if i + 1 < n and toks[i + 1][0] == "id":
+            alias = toks[i + 1][1]
         i += 2
     if segs and segs[-1] == "self" and len(segs) > 1:
         segs = segs[:-1]
-    out.append((segs, line))
+    out.append((segs, line, alias))
     return i
 
 
@@ -625,7 +634,7 @@ def path_rules(a):
             if third in (None, "Command", "Stdio", "Child", "*"):
                 hits.append("E6")
         elif sub == "io":
-            if third in ("stdin", "Stdin"):
+            if third in ("stdin", "Stdin", "*"):
                 hits.append("E6")
         elif sub == "net":
             if third is None or third == "*" or third not in IPOK:
@@ -667,6 +676,18 @@ def path_rules(a):
 def scan_e(toks, mp):
     """[(トークン番号, 行, 規則, 名前)]。単独の識別子 `env` は数えず、`.` の後ろ（欄・メソッド）も数えない。"""
     out, n, i = [], len(toks), 0
+    # `use ... as 別名` の別名を先に集め、使用時のパスの先頭を元のパスへ解決する（DPOL-32。範囲はファイル全体で、見落としより過検出に倒す）
+    aliases = {}
+    for x in range(n):
+        if toks[x][0] == "id" and toks[x][1] == "use" and not is_p(toks, x + 1, "<") and not (x > 0 and is_p(toks, x - 1, ".")):
+            ap = []
+            try:
+                use_tree(toks, mp, x + 1, [], ap)
+            except Insp:
+                continue
+            for segs, _pl, al in ap:
+                if al and al != "_" and segs:
+                    aliases[al] = segs
     while i < n:
         k, v, ln = toks[i]
         if k == "str":
@@ -685,7 +706,9 @@ def scan_e(toks, mp):
             j = use_tree(toks, mp, i + 1, [], paths)
             if not is_p(toks, j, ";"):
                 raise Insp("use-syntax")
-            for segs, pl in paths:
+            for segs, pl, _al in paths:
+                if segs and segs[0] in aliases:
+                    segs = aliases[segs[0]] + segs[1:]
                 for r, nm in path_rules(segs):
                     out.append((i, pl, r, nm))
             i = j + 1
@@ -701,6 +724,8 @@ def scan_e(toks, mp):
         if is_p(toks, j, "!") and not is_p(toks, j + 1, "=") and segs[-1] in MACROS and (len(segs) == 1 or (len(segs) == 2 and segs[0] in ("std", "core"))):
             out.append((i, ln, "E5", segs[-1] + "!"))
         elif not (i > 0 and is_p(toks, i - 1, ".")):
+            if segs[0] in aliases and not (len(segs) == 1 and not is_p(toks, j, "(")):
+                segs = aliases[segs[0]] + segs[1:]
             for r, nm in path_rules(segs):
                 out.append((i, ln, r, nm))
         i = j
@@ -824,6 +849,10 @@ def selftest():
         ("E6 stdin", "fn a() { let _ = std::io::stdin(); }", {"E6"}),
         ("E6 socket", "fn a(_s: TcpStream) {}", {"E6"}),
         ("E6 use std glob", "use std::*;", {"E6"}),
+        ("E6 io glob", "use std::io::*;", {"E6"}),
+        ("E6 aliased std::io", "use std::io as sio;\nfn a() { let _ = sio::stdin(); }", {"E6"}),
+        ("E6 aliased io in group", "use std::{io::{self as sio}};\nfn a() { let _ = sio::stdin(); }", {"E6"}),
+        ("E1 aliased crate", "use dotenvy as d;\nfn a() { d::dotenv().ok(); }", {"E1"}),
         ("E6 extern crate", "extern crate std as s;", {"E6"}),
         ("E6 Command", "fn a() { let _ = std::process::Command::new(x); }", {"E6"}),
         ("not(test) is production", "#[cfg(not(test))]\nfn a() { let _ = std::env::var(x); }", {"E1"}),
@@ -839,6 +868,7 @@ def selftest():
         ("inner cfg(test) file hidden", "#![cfg(test)]\nfn a() { let _ = std::fs::read(x); }"),
         ("stacked attrs hidden", "#[cfg(test)]\n#[allow(dead_code)]\nconst fn a() { let _ = std::fs::read(x); }"),
         ("response header and ip type", 'const H: &str = "X-Frame-Options";\nfn a(_i: std::net::IpAddr) {}'),
+        ("inner cfg(test) in inline mod hidden", "mod t {\n    #![cfg(test)]\n    fn a() { let _ = std::env::var(x); }\n    mod u { fn b() { let _ = std::fs::read(x); } }\n}"),
         ("env as a name", "fn a(env: &str) -> bool { env == \"x\" }"),
         ("comment and string", '// std::env::var(x)\nconst S: &str = "std::env::var";'),
         ("field named like a crate", "fn a(s: S) { let _ = s.config.get(); let _ = s.fs; }"),
@@ -1027,6 +1057,10 @@ def scan(root, files, prod, test_only):
         for b in doc.get("bin", []) if isinstance(doc.get("bin"), list) else []:
             if isinstance(b, dict) and isinstance(b.get("path"), str):
                 roots.append(os.path.normpath(os.path.join(base, b["path"])))
+        # 明示した lib・bin の path が走査対象の外を指す場合は走査できない（DPOL-28・DPOL-30）。検査不能にする
+        for ex in ([lib.get("path")] + [b.get("path") for b in doc.get("bin", []) if isinstance(b, dict)] if isinstance(doc.get("bin"), list) else [lib.get("path")]):
+            if isinstance(ex, str) and os.path.normpath(os.path.join(base, ex)) not in fileset:
+                add_err("%s: manifest-path-outside-scan" % mrel)
         for f in files:
             if re.fullmatch(re.escape(base) + r"/src/bin/([^/]+\.rs|[^/]+/main\.rs)", f):
                 roots.append(f)
@@ -1057,7 +1091,7 @@ def scan(root, files, prod, test_only):
         if base != "Cargo.toml" and not rel.endswith(".rs") and rel not in build_scripts:
             continue
         cl, member = klass(rel)
-        if rel in prod_build:
+        if rel in prod_build or rel in prod_reached:
             cl = "G"
         if cl is None:
             continue
@@ -1089,7 +1123,7 @@ def scan(root, files, prod, test_only):
             preds = find_cfgs_t(toks, mp)
             whole, ranges = regions(toks, mp)
             ehits = scan_e(toks, mp)
-            if cl == "G" and member in prod and re.match(r"crates/[^/]+/src/", rel) and path_attr(toks, mp):
+            if (rel in prod_reached or rel in test_reached or (cl == "G" and member in prod and re.match(r"crates/[^/]+/src/", rel))) and path_attr(toks, mp):
                 raise Insp("path-attribute")
             i4 = list_i4(toks, mp)
         except Insp as e:
