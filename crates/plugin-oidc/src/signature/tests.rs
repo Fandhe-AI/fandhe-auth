@@ -1,5 +1,5 @@
 //! 署名の検証の試験（`PLG-8` の (1)(2)(5)(6)）。ES256 の合否は本物の `ring` で確かめる。
-//! stub の口の合格は実物の暗号の拒否の証拠ではない（`ACPT-7`）。RS256 の経路と `alg` の照合は #5467・`TASK-743`・#5473。
+//! stub の口の合格は実物の暗号の拒否の証拠ではない（`ACPT-7`）。RS256 の実署名と本体の `alg` の照合は `TASK-739`・`TASK-743`、負の試験のまとめは #5473。
 
 use fandhe_auth_core::external_login::{ConnectionId, PluginError};
 use fandhe_auth_secret::SecretString;
@@ -10,7 +10,7 @@ use ring::signature::{
 };
 
 use super::{JwsVerifyPort, SelectedJwk, SignatureRejected, verify_id_token_signature};
-use crate::id_token::{IdToken, SignatureInput};
+use crate::id_token::{ConnectionAlg, IdToken, SignatureInput};
 use crate::jose::base64url::encode;
 use crate::jwks::ConnectionJwks;
 
@@ -18,6 +18,10 @@ use crate::jwks::ConnectionJwks;
 struct RingEs256;
 
 impl JwsVerifyPort for RingEs256 {
+    fn alg(&self) -> &'static str {
+        "ES256"
+    }
+
     fn verify(
         &self,
         key: &SelectedJwk<'_>,
@@ -45,6 +49,10 @@ impl JwsVerifyPort for RingEs256 {
 struct MustNotBeCalled;
 
 impl JwsVerifyPort for MustNotBeCalled {
+    fn alg(&self) -> &'static str {
+        "ES256"
+    }
+
     fn verify(&self, _: &SelectedJwk<'_>, _: &[u8], _: &[u8]) -> Result<(), SignatureRejected> {
         panic!("the port must not be called");
     }
@@ -54,6 +62,10 @@ impl JwsVerifyPort for MustNotBeCalled {
 struct AcceptAll;
 
 impl JwsVerifyPort for AcceptAll {
+    fn alg(&self) -> &'static str {
+        "ES256"
+    }
+
     fn verify(&self, _: &SelectedJwk<'_>, _: &[u8], _: &[u8]) -> Result<(), SignatureRejected> {
         Ok(())
     }
@@ -107,10 +119,20 @@ fn run<P: JwsVerifyPort>(
     jwks_body: &str,
     port: &P,
 ) -> Result<super::VerifiedSignature, PluginError> {
+    run_with_alg("ES256", token, jwks_body, port)
+}
+
+fn run_with_alg<P: JwsVerifyPort>(
+    alg: &str,
+    token: &str,
+    jwks_body: &str,
+    port: &P,
+) -> Result<super::VerifiedSignature, PluginError> {
     let id = conn("conn-a");
+    let alg = ConnectionAlg::new(alg).unwrap();
     let t = IdToken::new(SecretString::new(token)).unwrap();
     let jwks = ConnectionJwks::for_test(id.clone(), jwks_body);
-    verify_id_token_signature(&SignatureInput::new(&id, &t), &jwks, port)
+    verify_id_token_signature(&SignatureInput::new(&id, &alg, &t), &jwks, port)
 }
 
 fn jwks_of(keys: &[String]) -> String {
@@ -256,7 +278,8 @@ fn plg_8_connection_mismatch_is_rejected_without_calling_the_port() {
     let t = IdToken::new(SecretString::new(p.sign(HEADER, PAYLOAD))).unwrap();
     let jwks = ConnectionJwks::for_test(conn("conn-b"), &jwks_of(&[p.jwk("k1", "")]));
     let id = conn("conn-a");
-    let r = verify_id_token_signature(&SignatureInput::new(&id, &t), &jwks, &MustNotBeCalled);
+    let alg = ConnectionAlg::new("ES256").unwrap();
+    let r = verify_id_token_signature(&SignatureInput::new(&id, &alg, &t), &jwks, &MustNotBeCalled);
     assert_eq!(r.unwrap_err(), PluginError::Signature);
 }
 
@@ -274,4 +297,115 @@ fn plg_8_debug_output_hides_token_payload_and_key() {
     assert_eq!(format!("{jwk:?}"), "SelectedJwk(<redacted>)");
     let err = format!("{:?}", run("a.b.c", &body, &RingEs256).unwrap_err());
     assert!(!err.contains("a.b.c"));
+}
+
+/// 口が RS256 に固定された stub（実署名はしない）。
+struct Rs256Stub;
+
+impl JwsVerifyPort for Rs256Stub {
+    fn alg(&self) -> &'static str {
+        "RS256"
+    }
+
+    fn verify(&self, _: &SelectedJwk<'_>, _: &[u8], _: &[u8]) -> Result<(), SignatureRejected> {
+        panic!("the port must not be called");
+    }
+}
+
+/// 口が呼ばれずに拒否されること（`AcceptAll` でも拒否、`MustNotBeCalled` で口に届かない）。
+fn assert_rejected_before_port(alg: &str, token: &str, jwks: &str, case: &str) {
+    assert_eq!(
+        run_with_alg(alg, token, jwks, &AcceptAll).unwrap_err(),
+        PluginError::Signature,
+        "{case}"
+    );
+    assert_eq!(
+        run_with_alg(alg, token, jwks, &MustNotBeCalled).unwrap_err(),
+        PluginError::Signature,
+        "{case}"
+    );
+}
+
+#[test]
+fn plg_8_sign_6_swapped_header_alg_is_rejected() {
+    let p = Pair::new();
+    let jwks = jwks_of(&[p.jwk("k1", "")]);
+    let algs = [
+        "none", "None", "HS256", "RS256", "ES384", "es256", "ES256 ", "",
+    ];
+    for (i, a) in algs.iter().enumerate() {
+        let header = format!("{{\"alg\":\"{a}\",\"kid\":\"k1\"}}");
+        let token = p.sign(&header, PAYLOAD);
+        assert_rejected_before_port("ES256", &token, &jwks, &format!("alg case {i}"));
+    }
+    // 署名が空でないもの（`none` の典型）でも同じ。
+    let none = format!(
+        "{}.{}.{}",
+        encode(b"{\"alg\":\"none\",\"kid\":\"k1\"}"),
+        encode(PAYLOAD.as_bytes()),
+        encode(b"x")
+    );
+    assert_rejected_before_port("ES256", &none, &jwks, "none");
+}
+
+#[test]
+fn plg_8_sign_6_correctly_signed_token_with_swapped_alg_is_rejected() {
+    // 本物の ES256 の鍵で署名していても、ヘッダが RS256 を名乗れば拒否する。
+    let p = Pair::new();
+    let token = p.sign("{\"alg\":\"RS256\",\"kid\":\"k1\"}", PAYLOAD);
+    let r = run(&token, &jwks_of(&[p.jwk("k1", "")]), &RingEs256);
+    assert_eq!(r.unwrap_err(), PluginError::Signature);
+}
+
+#[test]
+fn plg_8_sign_6_connection_header_and_port_must_all_agree() {
+    let p = Pair::new();
+    let jwks = jwks_of(&[p.jwk("k1", "")]);
+    let es = p.sign(HEADER, PAYLOAD);
+    // 設定と口は RS256、ヘッダは ES256。
+    let r = run_with_alg("RS256", &es, &jwks, &Rs256Stub);
+    assert_eq!(r.unwrap_err(), PluginError::Signature);
+    // 設定とヘッダは RS256、口は ES256。
+    let rs = p.sign("{\"alg\":\"RS256\",\"kid\":\"k1\"}", PAYLOAD);
+    assert_rejected_before_port("RS256", &rs, &jwks, "port mismatch");
+    // 陽性対照: 三者が ES256。
+    let v = run_with_alg("ES256", &es, &jwks, &RingEs256).unwrap();
+    assert_eq!(v.alg(), "ES256");
+}
+
+#[test]
+fn plg_8_sign_6_jwk_alg_only_rejects() {
+    let p = Pair::new();
+    let t = p.sign(HEADER, PAYLOAD);
+    for (i, extra) in [",\"alg\":\"RS256\"", ",\"alg\":1"].iter().enumerate() {
+        let jwks = jwks_of(&[p.jwk("k1", extra)]);
+        assert_rejected_before_port("ES256", &t, &jwks, &format!("jwk alg case {i}"));
+    }
+    assert!(
+        run(
+            &t,
+            &jwks_of(&[p.jwk("k1", ",\"alg\":\"ES256\"")]),
+            &RingEs256
+        )
+        .is_ok()
+    );
+    assert!(run(&t, &jwks_of(&[p.jwk("k1", "")]), &RingEs256).is_ok());
+    // 使えない鍵が混じっても JWKS 全体は拒否しない。
+    let mixed = jwks_of(&[p.jwk("k1", ""), Pair::new().jwk("k2", ",\"alg\":1")]);
+    assert!(run(&t, &mixed, &RingEs256).is_ok());
+}
+
+#[test]
+fn plg_8_sign_6_connection_alg_rejects_unsafe_values() {
+    for v in ["", "none", "NONE", "None", "HS256", "hs512", "H", "é"] {
+        let got = ConnectionAlg::new(v);
+        if v == "H" || v == "é" {
+            assert!(got.is_some(), "{v}");
+        } else {
+            assert!(got.is_none(), "{v}");
+        }
+    }
+    assert_eq!(ConnectionAlg::new("ES256").unwrap().as_str(), "ES256");
+    assert!(ConnectionAlg::new("RS256").is_some());
+    assert!(ConnectionAlg::new("éé").is_some());
 }
