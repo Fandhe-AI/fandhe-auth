@@ -43,7 +43,8 @@ fn principal() -> PrincipalId {
     PrincipalId::new(b"principal-value-1".to_vec()).expect("principal")
 }
 
-/// 復旧の前後の本人を、型の上で導く。`after` は復旧後の本人の作り方（陰性対照で差し替える）。
+/// 復旧の前後の本人を、型の上で導く模擬。`after` が返した本人をそのまま返すだけで、復旧後の本人が前と同じになることは
+/// この関数では検証しない（呼び出し側が渡す値の通りになる。限界は先頭の doc とレコードに記す）。
 fn recover(before: &PrincipalId, after: impl Fn() -> PrincipalId) -> PrincipalId {
     let code = PresentedRecoveryCode::new(
         before.clone(),
@@ -51,14 +52,14 @@ fn recover(before: &PrincipalId, after: impl Fn() -> PrincipalId) -> PrincipalId
         SecretString::new(random_hex()),
     )
     .expect("code");
-    let start = RecoveryStart::new(
+    // 復旧の開始の入力が組めること（構築の成否）だけを確かめる。値は使わない。
+    let _ = RecoveryStart::new(
         code,
         SessionId::new(random_hex()).expect("sid"),
         2_000,
         1_000,
     )
     .expect("start");
-    drop(start);
     let completion = RecoveryCompletion::new(
         SessionId::new(random_hex()).expect("sid"),
         NewCredential::new(
@@ -178,6 +179,7 @@ fn clm6_twenty_logins_yield_one_distinct_sub_per_client() {
 
 #[test]
 fn clm6_sub_unchanged_across_code_recovery() {
+    // 限界: 復旧後の本人は同じ作り方で渡す模擬のため、「同じ本人から導けば同じ sub」の再確認にとどまり、復旧の流れの検証ではない。
     // 前提: 1 つの口 / 操作: 20 ログインで発行 → 復旧の模擬 → 復旧後の 20 ログインで発行 / 期待: 前後の不一致 0・前後を通して各クライアントで異なる値 1・クライアント間の一致 0
     let port = RingSubMac::random();
     let mut t = Tally::default();
@@ -193,6 +195,7 @@ fn clm6_sub_unchanged_across_code_recovery() {
 
 #[test]
 fn clm6_counter_detects_per_call_variation() {
+    // 前提: 呼び出しごとに値が変わる口 / 操作: 20 ログイン × 50 件を発行 / 期待: 各クライアントで異なる値が 1000 件（安定性の試験が変動を検出できる）
     let mut t = Tally::default();
     run_logins(
         &CountingSubMac::default(),
@@ -206,6 +209,7 @@ fn clm6_counter_detects_per_call_variation() {
 
 #[test]
 fn clm6_counter_detects_principal_change_on_recovery() {
+    // 前提: 1 つの口 / 操作: 復旧で本人が別の値に変わる模擬 / 期待: 復旧後の全件が不一致・各クライアントで異なる値 2
     let port = RingSubMac::random();
     let mut t = Tally::default();
     let mut reference = [None, None, None];
@@ -219,6 +223,7 @@ fn clm6_counter_detects_principal_change_on_recovery() {
 
 #[test]
 fn clm7_counter_detects_shared_sub_with_constant_port() {
+    // 前提: 入力によらず同じ値を返す口 / 操作: 3 クライアントで発行 / 期待: クライアント間の一致が 3 組（共有を検出できる）
     let mut t = Tally::default();
     run_logins(
         &ConstSubMac,
