@@ -1,7 +1,7 @@
 # TASK-668 厳格版 deny.toml の記録
 
 `TASK-668`（親 Issue #321）の記録の置き場。根拠は `DPOL-15`・`DPOL-16`（関連は `DPOL-18`・`DPOL-20`・`TASK-669`・`TASK-680`）。
-3/6・4/6（Issue #324・#325）の節を埋め、5/6〜6/6 は見出しだけ置く。
+3/6・4/6・5/6（Issue #324・#325・#326）の節を埋め、6/6 は見出しだけ置く。
 
 この文書は実行したコマンドと出力の事実だけを書く。判定・「確定」への変更・例外の承認は人が行う（`ACPT-7`）。
 判定の欄は空けてある。spec の本文は転記せず ID で引く。
@@ -148,7 +148,56 @@ package 数は `Cargo.lock` の `name =` の行数。cargo-deny の summary は�
 
 ## 5/6 unmaintained・unsound・yanked の確認（#326）
 
-未記入。
+### 1. 目的と範囲
+
+- `DPOL-16` のうち、厳格版の設定（`unmaintained = "all"`・`unsound = "all"`・`yanked = "deny"`・`ignore = []`）で unmaintained・unsound・yanked の指摘の件数を取る。
+- 記録だけの段で、`deny.toml`・スクリプト・Makefile・CI は変えない。脆弱性の一致は 4/6、版を変えた終了コードは 6/6。常設の検査は `TASK-669`・`TASK-679`・`TASK-680` の範囲。
+
+### 2. 基準
+
+- base: `origin/main` の `5bd63d69`。`deny.toml` の blob hash: `b2442fb8490740aeb3b0599a77a0904030d6675f`（4/6 と同じ）。
+- spec の pin: `6a17f4069c6ab89936aeb2e00c7778b5df679d5e`（`docs/spec`。本文は読んでいない）。
+- ツールの版: cargo 1.100.0 (3acc79c0c 2026-11-05)、cargo-deny 0.19.8。実行日: 2026-12-19。
+- DB: `<cargo-home>/advisory-dbs/advisory-db-<hash>`。`cargo deny fetch` を 1 回流し（終了コード 0、出力なし）、以後は取得しない。HEAD の commit は `5b2b7853b76ff541d8c5af72de0f8b919abed179`、tree は `20d6af32f3a4be4bcfd7edcb8070085d3dc5ade3`（4/6 と同じ）。
+  これは観測した事実で、`DPOL-33` の DB の版の記録・取得日の記録ではない（`TASK-679` で決める）。
+- lockfile の blob hash（実行の前後で一致）: 実の workspace `1c31adb579f1238ee25f8d003b54cc0389782df9`、`crates/trial-deps/fuzz` `579049c1ae090c0cb225efa397c68ea4d39b8da0`。`git diff --exit-code` も 0。
+
+### 3. 手順
+
+```text
+cargo deny --locked --format json check --disable-fetch advisories
+cargo deny --manifest-path crates/trial-deps/fuzz/Cargo.toml --locked --format json check --config <worktree>/deny.toml --disable-fetch advisories
+```
+
+- 出力は repo の外の一時ファイルに受けた（JSON は stderr に出る）。診断の `code` ごとに数え、summary と終了コードを読んだ。
+
+### 4. 結果
+
+| 構成 | lock の package 数 | 終了コード | unmaintained | unsound | yanked | vulnerability | その他の診断 | summary（errors・warnings・notes・helps） | 判定 |
+|---|---|---|---|---|---|---|---|---|---|
+| 実の workspace | 208 | 0 | 0 | 0 | 0 | 0 | 0 | 0・0・0・0 | |
+| `crates/trial-deps/fuzz` | 12 | 0 | 0 | 0 | 0 | 0 | 0 | 0・0・0・0 | |
+
+診断（`type` が `diagnostic`）は両構成とも 0 件で、summary の行だけが出た。
+
+### 5. yanked の索引
+
+- yanked は advisory DB ではなく crates.io の索引で判定する。`--disable-fetch` のため手元の索引の状態で判定している。
+- 出力に索引の読み込みの失敗の診断は無かった。手元の索引のキャッシュ（`<cargo-home>/registry/index/` の下の `.cache`）に、実の workspace の lockfile の registry 由来の 194 crate の項目が全てあった。
+- ただし、cargo-deny がこのキャッシュを読んだことと、キャッシュの yanked の欄が実行日に新しいことは、今回の実行では確かめていない。yanked の 0 件は「診断が出なかった」までで、索引の鮮度を含めた確認は未検証。
+
+### 6. 読み（書き手の読み）
+
+- 厳格版の設定のもとで、2 構成とも unmaintained・unsound・yanked の指摘は 0 件だった。
+- 例外（`ignore`）は空のままで、設定・依存の版は変えていない。
+
+### 7. 限界
+
+- 陽性の対照（unmaintained・unsound・yanked を含む構成）は取っていない。0 件だけでは検出力を示さない。
+- 1 つの DB の 1 時点、1 つの索引の状態、cargo-deny の 1 版だけで流した（版を変えた確認は 6/6）。DB と索引は日々動くので、別の日には件数が変わり得る。
+- `all-features = true` の metadata の木で見た。本番の木（feature を絞った木）とは範囲が違う。
+- 偽の DB・`HOME` の差し替えは防げない（`TASK-679` の限界）。
+- 結果は参考結果で、`DPOL-16`・`DPOL-34` の合格とは書かない。判定は人が行う（`ACPT-7`）。
 
 ## 6/6 版を変えた終了コード（#327）
 
