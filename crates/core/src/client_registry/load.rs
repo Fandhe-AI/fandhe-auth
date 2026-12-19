@@ -90,7 +90,7 @@ impl std::fmt::Display for RegistrationLoadError {
             LoadFailure::RepeatedItem(n) => write!(f, "registration {i}: repeated item {n}"),
             LoadFailure::UnknownItem => write!(f, "registration {i}: unknown item"),
             LoadFailure::RepeatedClientId => {
-                write!(f, "registration {i}: repeated item client_id")
+                write!(f, "registration {i}: duplicate client_id")
             }
         }
     }
