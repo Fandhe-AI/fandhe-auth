@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/hooks/ のフックスクリプト自体の回帰テストの part 23（TASK-676 2/8・3/8・#362・#363・DPOL-28・DPOL-30・DPOL-32）。
+# scripts/hooks/ のフックスクリプト自体の回帰テストの part 23（TASK-676 2/8・3/8・4/8・#362・#363・#364・DPOL-28・DPOL-30・DPOL-32）。
 # check-test-paths.sh（`make test-paths`）の入口を使い捨ての git の木で流し、規則ごとの違反・検査不能が検知されることを固定する。
 # 入口は test-hooks.sh。bash・git・python3（3.11 以上。tomllib）・mktemp・cp が要る。前提が無ければ CI では失敗、ローカルでは skip する。
 # 発見的な走査の試験で、人のレビュー（TASK-83）の代わりにならず、DPOL-28・DPOL-30・DPOL-32 を確定にしない（ACPT-7）。
@@ -267,6 +267,24 @@ if [[ "${TP_LAST_OUT}" == *"leak_marker"* ]] || [[ "${TP_LAST_OUT}" == *"${work_
 else
   pass "test-paths: E output has no source text or absolute path"
 fi
+
+# I5 環境変数の読み取りの一覧（4/8。合否に入れない）
+P="[check-test-paths.sh] list I5"
+t="$(tp_tree i5a)"
+tp_run "I5 baseline lists zero rows" "${t}" 0 "${P} production 0" "${P} test-only 0"
+t="$(tp_tree i5b)"; tp_add "${t}" crates/core/src/lib.rs 'pub fn r() { let _ = std::env::var("K_1"); }'
+tp_viol "I5 production read still fails E1" "${t}" E1=1
+tp_run "I5 production read is listed" "${t}" 1 "${P} production 1" "${P} P read crates/core/src/lib.rs:2 K_1"
+t="$(tp_tree i5c)"; tp_add "${t}" crates/core/src/lib.rs 'use std::env;' 'pub fn r() { let _ = env::var("lower"); let _ = env::vars(); }'
+tp_run "I5 use then call, non-literal name hidden" "${t}" 1 "${P} P import crates/core/src/lib.rs:2 -" "${P} P read crates/core/src/lib.rs:3 (non-literal)" "${P} P read-all crates/core/src/lib.rs:3 -"
+if [[ "${TP_LAST_OUT}" == *"lower"* ]]; then fail "test-paths: I5 hides non-literal text" "leaked: ${TP_LAST_OUT}"; else pass "test-paths: I5 hides non-literal text"; fi
+t="$(tp_tree i5d)"; tp_add "${t}" crates/rp-stub/src/lib.rs 'pub fn r() { let _ = std::env::var_os("K_T"); }'
+tp_run "I5 test-only member read is T and passes" "${t}" 0 "${P} test-only 1" "${P} T read crates/rp-stub/src/lib.rs:2 K_T"
+t="$(tp_tree i5e)"; tp_add "${t}" crates/core/src/lib.rs '#[cfg(test)]' 'mod t { fn r() { let _ = std::env::var("K_C"); } }'
+tp_run "I5 cfg(test) read is T and passes" "${t}" 0 "${P} production 0" "${P} T read crates/core/src/lib.rs:3 K_C"
+t="$(tp_tree i5f)"; tp_add "${t}" crates/core/build.rs 'fn main() { let _ = std::env::var("K_B"); }'
+tp_viol "I5 build.rs read still fails E5" "${t}" E5=1
+tp_run "I5 build.rs read is listed as build" "${t}" 1 "${P} P build crates/core/build.rs:1 K_B"
 
 # C7 引数を渡すと 2（外す口を作らない）
 c7_rc=0
