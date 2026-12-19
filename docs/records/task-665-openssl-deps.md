@@ -1,7 +1,7 @@
 # TASK-665 openssl の依存の記録
 
 `TASK-665`（親 Issue #304）の記録の置き場。根拠は `DPOL-10`・`DPOL-11`（関連は `DPOL-13`・`TASK-667`・`TASK-660`）。
-1/6（Issue #305）の節を埋め、2/6〜6/6 は見出しだけ置く。
+各段（1/6〜6/6）の節を順に埋める。
 
 この文書は実行したコマンドと出力の事実だけを書く。判定・「確定」への変更・例外の承認は人が行う（`ACPT-7`）。
 「検証済み」とは書かない。判定の欄は空けてある。spec の本文は転記せず ID で引く。
@@ -203,6 +203,7 @@
 - ローカルの `make lint`: 3 検査とも自己試験が通り、違反 0 件で `ok:` の行が出た。
 - `make test-hooks`: `# passed: 2425, failed: 0`（終了コード 0）。`make check`: 終了コード 0。
 - CI での結果: push 後に PR の `lint`・`test-hooks` ジョブを読んで追記する。今は未検証。
+- 追記（6/6 で確認。記録時点の文は書き換えない）: #7108 の `make lint (rustfmt + clippy + crate-deps)` と `ci-complete` は `gh pr checks 7108` で pass。
 
 ### 4. 限界
 
@@ -216,3 +217,62 @@
 判定者・日付・結果: （空。人が記入する）
 
 ## 6/6 検出力の対照（#310）
+
+`TASK-665` の最後の段。openssl を引く依存を足すと検査が失敗することを、使い捨ての clone で足して対照した。根拠は `DPOL-10`・`DPOL-11`。スクリプト・Makefile・CI は変えない。以下の読みは Claude のもので、決めるのは人（`ACPT-7`）。
+
+### 1. 目的と範囲
+
+- 3 検査（`ssl-roots`・`ssl-direct`・`jwt-backend`）が、実際に openssl を引く依存で違反（終了コード 1 と `violation:` の行）を返すことを示す。検査不能（2）や他の段の失敗とは区別する。
+- 構成は repo の外の使い捨ての clone の中だけで作った。repo の `Cargo.toml`・`Cargo.lock` は変えていない。常設の試験にはしていない（crates.io が要るため）。
+- 足した先は `crates/core` の `[dependencies]`（本番メンバー）。例外は L1（`[dev-dependencies]`）と L2（`crates/rp-stub`）。
+
+### 2. 基準
+
+- base: `5bd63d69`。cargo 1.100.0・rustc 1.100.0・Python 3.14.4。`PROD_FEATURES` は未設定。
+- clone の祖先とホームに `.cargo/config*` は無かった。足した crate は `cargo add` で crates.io から取得（取得日 2026-12-19）。
+- 作業後の repo 側: `git status --porcelain` は空（この記録の追加前）。`Cargo.lock` の blob は base と同じ。
+
+### 3. 構成と結果
+
+終了コードは `roots`／`direct`／`jwt` の順。lock の package 数は N0 が 208。
+
+| 構成 | 足したもの（解決の版） | lock 数 | roots | direct | jwt | 違反の行（抜粋） |
+|---|---|---|---|---|---|---|
+| N0 | なし | 208 | 0 | 0 | 0 | なし |
+| N1 | `hex 0.4.3`（lock に既にある crate） | 208 | 0 | 0 | 0 | なし |
+| P1 | `openssl 0.10.83`（`openssl-sys 0.9.119`） | 214 | 1 | 1 | 1 | `openssl <- fandhe-auth-core (not-allowed)`・direct の 2 件・`W5 openssl` |
+| P2 | `native-tls 0.2.18` | 226 | 1 | 0 | 1 | `openssl <- native-tls`・`openssl-sys <- native-tls`・`W5 native-tls` |
+| P3 | `hyper-tls 0.6.0`（推移で `native-tls` → openssl） | 238 | 1 | 0 | 0 | `openssl <- native-tls`・`openssl-sys <- native-tls` |
+| P4 | `josekit 0.11.1`（JWT の表にあり許可の外） | 225 | 1 | 0 | 1 | `openssl <- josekit`・W1・W2（openssl・openssl-sys）・W4 |
+| L1 | `openssl 0.10.83` を `[dev-dependencies]` | 214 | 0 | 1 | 0 | direct のみ（`dev-dependencies openssl`） |
+| L2 | `openssl 0.10.83` を `crates/rp-stub` | 214 | 0 | 0 | 0 | roots の scan C と direct の info の警告だけ（合否に入らない） |
+| A1 | `webauthn-rs 0.6.3`（既定の feature） | 323 | 0 | 0 | 0 | なし（lock に openssl 系の項は入らなかった） |
+
+- 全構成で 3 検査の自己試験（`selftest ok`）が通り、失敗した行は検査の違反（`FAIL:` と `violation:`）で、検査不能の 2 は出なかった。
+- P3 は `jwt-backend` が 0。`hyper-tls` が表に無く、W5 は直接の依存だけを見るため。表に無い推移の依存は `ssl-roots` の逆依存の検査だけが捕らえる。
+- A1 の版は計画の「0.5 系」でなく、`cargo add` が解決した 0.6.3。許可表の親（`webauthn-rs-core` 等）の外れは出ず、openssl の項も入らなかった。
+- `make lint`（clone 内）:
+  - N0: 終了コード 0。fmt・clippy・`crate-deps`・`openssl-vendored`・`lib-deps`・`db-deps`・3 検査が通った。
+  - P1: 終了コード 2（make が子の失敗で返す値）。clippy は `openssl-sys` の build まで通り、最初に止まったのは `check-openssl-roots.sh`（`violation: openssl <- fandhe-auth-core`）。後ろの 2 検査は流れない。
+
+### 4. CI への証拠の連なり（書き手の読み）
+
+- 3 検査が違反で 1 を返すことは、この段で新たに見た。
+- `lint.sh` が検査の 1・2 で失敗することは `test-hooks-12.sh` の試験（5/6）。
+- CI の `lint` ジョブは `make lint` を流し、`ci-complete` は `needs` で `lint` を見る（`make ci-needs`）。陰性の CI 側は #7108 の `lint`・`ci-complete` が pass。
+- 陽性の CI 側（実際に CI が赤くなること）は見ていない。未検証。わざと失敗させる push・PR は作っていない。
+
+### 5. 限界
+
+- L1（dev 依存）は `ssl-direct` だけが捕らえ、L2（試験専用メンバー）と別 workspace は合否に入らない。組込み先の最終バイナリは対象外。
+- 名前の表に頼る発見的な検査で、人のレビュー（`TASK-83`）の代わりにならない。`DPOL-10`・`DPOL-11` を満たしたとは書かない（`ACPT-7`）。
+- 版は取得日の解決の事実で、将来の版で同じ結果になる保証は無い。
+
+### 6. 未決・人が決めること
+
+- 実際の CI での陽性の確かめの要否。
+- 対照を常設の検査にするか（ネットワークが要る。`TASK-680` 等）。
+- L1・L2 を合否に入れるか。
+- P3 のような表に無い推移の依存を `jwt-backend` が見ないことの扱い。
+
+判定者・日付・結果: （空。人が記入する）
