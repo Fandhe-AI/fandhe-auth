@@ -85,11 +85,11 @@ jwt-backend: ## JWT の署名・検証が aws-lc-rs か ring に限られるこ�
 	@scripts/check-jwt-backend.sh
 
 # jwt-features は暫定の名前（人が確定する）。TASK-669 (1/4)・DPOL-17。`lint` からはまだ呼ばない（4/4）。
-jwt-features: ## jsonwebtoken の暗号 backend の feature が aws_lc_rs だけの検査（本番の木で rust_crypto が無く aws_lc_rs があること。許可の表の外の feature も違反。参考の B・C・D は警告。jsonwebtoken が 0 件でも合格だが DPOL-17 を満たしたとは言わない。名前・規則は〔提案〕で暫定。自己試験つき。検査のみ）。直接: scripts/check-jwt-features.sh
+jwt-features: ## jsonwebtoken の暗号 backend の feature が aws_lc_rs だけの検査（本番の木で rust_crypto が無く aws_lc_rs があること。許可の表の外の feature も違反。参考の B・C・D は警告。jsonwebtoken が 0 件でも合格だが DPOL-17 を満たしたとは言わない。名前・規則は〔提案〕で暫定。RP 向け crate が走査の範囲に無ければ検査不能（2）。自己試験つき。検査のみ）。直接: scripts/check-jwt-features.sh
 	@scripts/check-jwt-features.sh
 
 # rsa-absent は暫定の名前（人が確定する）。TASK-669 (2/4)・DPOL-18。`lint`・CI からはまだ呼ばない（4/4）。
-rsa-absent: ## bans と `cargo tree -i rsa` の両方で本番 crate 全体に rsa が 0 件の検査（bans の banned 診断を JSON で数え、本番の木の逆引きは「一致なし」または「出力なし」だけ合格。deny.toml の rsa の項目と graph の形も検査。bans の rsa 以外の error は参考の件数で、残る間は DPOL-18 を満たしたとは言わない。規則は〔提案〕で暫定。自己試験つき。検査のみ）。直接: scripts/check-rsa-absent.sh
+rsa-absent: ## bans と `cargo tree -i rsa` の両方で本番 crate 全体に rsa が 0 件の検査（bans の banned 診断を JSON で数え、本番の木の逆引きは「一致なし」または「出力なし」だけ合格。deny.toml の rsa の項目と graph の形も検査。bans の rsa 以外の error は参考の件数で、残る間は DPOL-18 を満たしたとは言わない。規則は〔提案〕で暫定。RP 向け crate が走査の範囲に無ければ検査不能（2）。自己試験つき。検査のみ）。直接: scripts/check-rsa-absent.sh
 	@scripts/check-rsa-absent.sh
 
 # audit-cfg は暫定の名前（人が確定する）。DPOL-34・TASK-679。cargo-audit を起動する前に必ず呼ぶ検査で、cargo-audit 自体は流さない。

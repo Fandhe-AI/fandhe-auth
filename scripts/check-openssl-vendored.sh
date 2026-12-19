@@ -122,6 +122,98 @@ check_member_classification() {
   done <<<"${out}"
 }
 
+# RP 向け crate（TASK-669 3/4・DPOL-17・DPOL-18）。走査の範囲の根に入っていることを求める表。
+RP_PKGS=(fandhe-auth-client)
+
+# rp_missing <根の一覧（`<名> v<版> ...` の行）>: 一覧に無い RP 向け crate 名を出す。表か一覧が空なら終了コード 2。
+rp_missing() {
+  local p
+  [ "${#RP_PKGS[@]}" -gt 0 ] || return 2
+  [ -n "$1" ] || return 2
+  for p in "${RP_PKGS[@]}"; do
+    case $'\n'"$1"$'\n' in *$'\n'"${p} v"[0-9]*) ;; *) printf '%s\n' "${p}" ;; esac
+  done
+}
+
+# check_rp_scope: 走査と同じ引数（build_feature_args の後に呼ぶ）の根の一覧に RP 向け crate があることを確かめる。無ければ 2。
+check_rp_scope() {
+  local roots missing rc=0
+  roots="$(run_tree "${ROOT_DIR}" locked --workspace "${EXCLUDE_ARGS[@]}" ${FA[@]+"${FA[@]}"} --depth 0)" || exit 2
+  missing="$(rp_missing "${roots}")" || rc=$?
+  if [ "${rc}" -ne 0 ]; then
+    log "error: cannot read scan roots; cannot inspect"
+    exit 2
+  fi
+  if [ -n "${missing}" ]; then
+    printf '%s\n' "${missing}" | while read -r p; do log "error: RP crate not in the inspected scope (${p}); cannot inspect"; done
+    exit 2
+  fi
+  log "RP scope: ${RP_PKGS[*]}"
+}
+
+# rp_mkws <dir> <member...>: 名前だけの偽 member から成る workspace を作る（最後の引数以外は members）。失敗は 2。
+rp_mkws() {
+  local d="$1" m
+  shift
+  if ! mkdir -p "${d}" 2>/dev/null; then
+    log "error: cannot write fixture; cannot inspect"
+    exit 2
+  fi
+  for m in "$@"; do
+    if ! mkdir -p "${d}/${m}/src" 2>/dev/null ||
+      ! printf '[package]\nname = "%s"\nversion = "0.1.0"\nedition = "2021"\n' "${m}" 2>/dev/null >"${d}/${m}/Cargo.toml" ||
+      ! : 2>/dev/null >"${d}/${m}/src/lib.rs"; then
+      log "error: cannot write fixture; cannot inspect"
+      exit 2
+    fi
+  done
+}
+
+# rp_selftest: 判定の合成の試験と、偽 workspace での実際の cargo tree の試験。期待と違えば 1。WORK を使う。
+rp_selftest() {
+  local rp="${RP_PKGS[0]}" r rc d roots
+  local L=$'other v0.1.0 (/x)\n'"${rp} v0.1.0 (/x)"
+  r="$(rp_missing "${L}")" || { log "FAIL selftest RP1: rc"; exit 1; }
+  [ -z "${r}" ] || { log "FAIL selftest RP1: false missing"; exit 1; }
+  r="$(rp_missing $'other v0.1.0 (/x)')" || { log "FAIL selftest RP2: rc"; exit 1; }
+  [ "${r}" = "${rp}" ] || { log "FAIL selftest RP2: not detected"; exit 1; }
+  r="$(rp_missing "${rp}-x v0.1.0 (/x)"$'\n'"x${rp} v0.1.0 (/x)")" || { log "FAIL selftest RP3: rc"; exit 1; }
+  [ "${r}" = "${rp}" ] || { log "FAIL selftest RP3: similar name accepted"; exit 1; }
+  rc=0
+  rp_missing "" >/dev/null || rc=$?
+  [ "${rc}" -eq 2 ] || { log "FAIL selftest RP4: empty list"; exit 1; }
+  rc=0
+  (RP_PKGS=() && rp_missing "${L}" >/dev/null) || rc=$?
+  [ "${rc}" -eq 2 ] || { log "FAIL selftest RP5: empty table"; exit 1; }
+  # 実際の cargo tree: 含む → 不足なし、--exclude → 不足、members に無い → 不足
+  d="${WORK}/rpfx"
+  rp_mkws "${d}/a" "${rp}" other
+  printf '[workspace]\nmembers = ["%s", "other"]\nresolver = "3"\n' "${rp}" >"${d}/a/Cargo.toml" 2>/dev/null || { log "error: cannot write fixture; cannot inspect"; exit 2; }
+  rp_roots "${d}/a" || exit 2
+  roots="${RPR}"
+  r="$(rp_missing "${roots}")" || { log "FAIL selftest RP6: rc"; exit 1; }
+  [ -z "${r}" ] || { log "FAIL selftest RP6: member not found"; exit 1; }
+  rp_roots "${d}/a" --exclude "${rp}" || exit 2
+  r="$(rp_missing "${RPR}")" || { log "FAIL selftest RP7: rc"; exit 1; }
+  [ "${r}" = "${rp}" ] || { log "FAIL selftest RP7: exclude not detected"; exit 1; }
+  printf '[workspace]\nmembers = ["other"]\nexclude = ["%s"]\nresolver = "3"\n' "${rp}" >"${d}/a/Cargo.toml" 2>/dev/null || { log "error: cannot write fixture; cannot inspect"; exit 2; }
+  rp_roots "${d}/a" || exit 2
+  r="$(rp_missing "${RPR}")" || { log "FAIL selftest RP8: rc"; exit 1; }
+  [ "${r}" = "${rp}" ] || { log "FAIL selftest RP8: non-member not detected"; exit 1; }
+  log "selftest ok (RP1-RP8)"
+}
+
+# rp_roots <dir> [追加引数...]: 偽 workspace の根の一覧を RPR に入れる。失敗は 1 以上の終了コード（cargo の生の出力は出さない）。
+rp_roots() {
+  local dir="$1"
+  shift
+  RPR=""
+  if ! RPR="$({ cd "${dir}" && cargo tree --offline -e normal,build --target all --workspace --depth 0 --prefix none --format '{p}' "$@"; } 2>/dev/null)"; then
+    log "error: cargo tree failed for RP fixture; cannot inspect"
+    return 2
+  fi
+}
+
 # run_tree <dir> <locked|offline> [追加引数...]: cargo tree の出力を stdout に返す。失敗は 2（生の出力は出さない）。
 # 失敗の原因は分類名だけ出す（絶対パス・認証情報を含み得る生の stderr は出さない）。
 run_tree() {
