@@ -26,7 +26,7 @@
 
 ### 2. 照合の形
 
-必須の 4 形（生・base64・base64url・16 進）を下限とする。既存の 4 部品との比較は次のとおり（コードと突き合わせた。`TODO` で確かめた範囲）。
+必須の 4 形（生・base64・base64url・16 進）を下限とする。既存の 4 部品との比較は次のとおり（コードと突き合わせた。各部品のソースを読んで確かめた範囲）。
 
 | 形 | `external_login/secrecy_scan.rs` | `dpop/failure_scan.rs` | `api_key/plaintext_scan.rs` | `load-harness/tests/trial_run.rs` | 本道具の案 |
 | --- | --- | --- | --- | --- | --- |
