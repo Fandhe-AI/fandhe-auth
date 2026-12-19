@@ -376,6 +376,9 @@ fn plain(status: &'static str) -> Resp {
     }
 }
 
+/// 送信は fetch で行い、要求単位の referrerPolicy を same-origin にして `Origin` を付ける（ページの応答は no-referrer のまま）。
+const LOGIN_JS: &str = "document.querySelector('form').addEventListener('submit',function(e){e.preventDefault();var f=e.target;fetch(f.action,{method:'POST',referrerPolicy:'same-origin',credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(new FormData(f)).toString()}).then(function(r){return r.text()}).then(function(t){var m=new DOMParser().parseFromString(t,'text/html').querySelector('meta[http-equiv=refresh]');if(m){location.assign(m.content.replace(/^0;url=/,''));}});});";
+
 fn redirect(to: &str, mut extra: Vec<String>) -> Resp {
     extra.push(format!("Location: {to}"));
     Resp {
@@ -388,19 +391,16 @@ fn redirect(to: &str, mut extra: Vec<String>) -> Resp {
 }
 
 fn send(s: &mut TcpStream, r: Resp) {
-    // 試験専用の例外: form の POST は no-referrer だと `Origin: null` になるため、form を持つページだけ same-origin にする（承認待ち。docs/records/task-330-pairwise-sub.md）。
+    // CSRF-32: Referrer-Policy は全応答で no-referrer のまま。ログインの POST が Origin を持つよう、
+    // ページ内の script が fetch の要求単位の referrerPolicy で Origin を付ける（同一 origin への connect-src だけ足す）。
     let csp = SAFETY_HEADERS
         .replace(
             "form-action 'self'",
             &format!("form-action {}", r.form_action),
         )
         .replace(
-            "Referrer-Policy: no-referrer",
-            if r.body.contains("<form") {
-                "Referrer-Policy: same-origin"
-            } else {
-                "Referrer-Policy: no-referrer"
-            },
+            "default-src 'none';",
+            "default-src 'none'; connect-src 'self';",
         );
     let extra: String = r.extra.iter().map(|h| format!("{h}\r\n")).collect();
     let resp = format!(
@@ -526,11 +526,18 @@ fn op(sh: &Shared, method: &str, path: &str, query: &str, head: &str, body: &[u8
                 extra: vec![],
                 form_action: "'self'".into(),
                 body: format!(
-                    "<!doctype html><html><head><meta charset=\"utf-8\"><title>login</title></head><body><form method=\"post\" action=\"/login\"><input type=\"hidden\" name=\"client_id\" value=\"{}\"><input type=\"hidden\" name=\"redirect_uri\" value=\"{uri}\"><input type=\"hidden\" name=\"state\" value=\"{state}\"><button type=\"submit\">login</button></form></body></html>",
+                    "<!doctype html><html><head><meta charset=\"utf-8\"><title>login</title></head><body><form method=\"post\" action=\"/login\"><input type=\"hidden\" name=\"client_id\" value=\"{}\"><input type=\"hidden\" name=\"redirect_uri\" value=\"{uri}\"><input type=\"hidden\" name=\"state\" value=\"{state}\"><button type=\"submit\">login</button></form><script src=\"/login.js\"></script></body></html>",
                     role.client_id()
                 ),
             }
         }
+        ("GET", "/login.js") => Resp {
+            status: "200 OK",
+            ctype: "text/javascript; charset=utf-8",
+            extra: vec![],
+            form_action: "'self'".into(),
+            body: LOGIN_JS.into(),
+        },
         ("POST", "/login") => {
             // Origin は 1 件で自分の origin と完全一致（CSRF-1）。
             if !matches!(header(head, "origin").as_slice(), [o] if *o == sh.op()) {
