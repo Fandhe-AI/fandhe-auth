@@ -116,6 +116,7 @@ pub async fn install_invitation_schema(pool: &PgPool) -> Result<(), sqlx::Error>
         INVITATIONS_SCHEMA,
         PRINCIPALS_SCHEMA,
         credential::SCHEMA,
+        crate::enrollment::SCHEMA,
         crate::revocation::SCHEMA_CREDENTIAL_REVOCATIONS,
         CHANGE_RECORDS_SCHEMA,
         principal::CONTACTS_SCHEMA,
@@ -500,7 +501,7 @@ fn inject(a: &RedeemArgs<'_>, at: InvitationFault) -> Result<(), StoreError> {
 
 /// 再招待のトランザクション内の全文。commit・rollback は呼び出し側が行う（AUDB-49）。
 ///
-/// 登録状態の列はこの参照実装に無いので、AUDB-79 の未登録から登録済みへの更新は対象外になる。
+/// 文 2 の credential の保存で、登録状態も同じ文で更新する（AUDB-79）。
 async fn reinvitation_statements(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     hash: &[u8],

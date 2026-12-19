@@ -254,7 +254,7 @@ async fn stage_revoke_credentials(
         .map_err(|e| classify_sqlx(&e))
 }
 
-/// 段 E: 新しい passkey の登録。衝突は `AlreadyRegistered` のまま返す。
+/// 段 E: 新しい passkey の登録。登録状態も同じ文で更新する（AUDB-79）。衝突は `AlreadyRegistered` のまま返す。
 async fn stage_register_credential(
     tx: &mut Tx,
     credential_id: &[u8],
