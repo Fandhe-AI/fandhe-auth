@@ -9,7 +9,7 @@
 #   F3  節の feature に JWTF_ALLOWED の外のものがある（`rust_crypto` は F1 で数える）。
 # 走査 A（本番メンバーの normal・build・既定 feature + PROD_FEATURES）だけが合否。B（全 feature）・C（試験専用メンバーを含む）・
 # D（C に dev の辺を加える）は参考の警告。本番の木に jsonwebtoken が 0 件なら合格だが、DPOL-17 を満たしたとは言わない。
-# 毎回、先に合成の木と偽 crate の自己試験（T1-T12・Q1-Q4）を流し、検出器が常に 0 を返す状態を防ぐ。
+# 毎回、先に合成の木と偽 crate の自己試験（T1-T13・Q1-Q4）を流し、検出器が常に 0 を返す状態を防ぐ。
 # 出力は crate 名・版・feature 名・件数・規則名だけ（cargo の生の出力は絶対パスを含むため出さない）。
 # 限界: 別 workspace の crates/trial-deps/fuzz・組込み先の最終バイナリ・名前を変えた fork は対象外。発見的な検査で TASK-83 の代わりにならない。
 # 終了コード: 0 合格 / 1 違反または自己試験の異常 / 2 検査不能（fail-closed）。
@@ -52,7 +52,7 @@ judge_jwtf() {
       if (!match(left, /^[^ ]+ v[^ ]+/)) { bad = 1; exit }
       split(left, L, " ")
       if (L[1] != "jsonwebtoken") next
-      id = left; gsub(/ /, "_", id)
+      id = left "|" feat; gsub(/ /, "_", id)
       if (id in seen) next
       seen[id] = 1; ids[++nn] = id; ver[id] = L[2]; feats[id] = feat
     }
@@ -145,6 +145,12 @@ selftest() {
   jexpect T12a $'0m v0.1.0 (/x)|\n2jsonwebtoken v12.0.0|aws_lc_rs' 2
   jexpect T12b $'0m v0.1.0 (/x)|\n1jsonwebtoken|aws_lc_rs' 2
   jexpect T12c "" 2
+  # T13: 同じ package（名・版・来源）が別の feature 集合で再出現したら 2 回目の違反も拾う（DPOL-17）
+  jexpect T13 "${R}1${u}|aws_lc_rs"$'\n'"1other v1.0.0|"$'\n'"2${u}|rust_crypto" 0 \
+    "F1 jsonwebtoken v12.0.0 rust_crypto" "F2 jsonwebtoken v12.0.0 -"
+  # T13: 同じ package（名・版・来源）が別の feature 集合で再出現したら 2 回目の違反も拾う（antigravity P1）
+  jexpect T13 "${R}1${u}|aws_lc_rs"$'\n'"1other v1.0.0|"$'\n'"2${u}|rust_crypto" 0 \
+    "F1 jsonwebtoken v12.0.0 rust_crypto" "F2 jsonwebtoken v12.0.0 -"
 
   # Q: 実際の cargo tree の出力の形（偽の jsonwebtoken。feature の定義は実物に倣う）
   mkpkg "${f}/aws-lc-rs" "aws-lc-rs" ""
@@ -163,7 +169,7 @@ selftest() {
   t="$(jf_tree "${f}/q4" offline features,normal,build)" || exit 2
   jexpect Q4 "${t}" 0 "F2 jsonwebtoken v0.1.0 -"
 
-  log "selftest ok (T1-T12, Q1-Q4)"
+  log "selftest ok (T1-T13, Q1-Q4)"
 }
 
 cleanup() { rm -rf "${WORK}" 2>/dev/null || true; }
