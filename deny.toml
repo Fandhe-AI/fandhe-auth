@@ -1,7 +1,7 @@
-# TASK-668 の厳格版。今は [graph]・[advisories]・[bans] を持つ。
-# [licenses]・[sources] は TASK-673 で足す。
+# TASK-668 の厳格版。今は [graph]・[advisories]・[licenses]・[bans] を持つ。
+# [sources] は TASK-673 (5/6) で足す。
 # CI への結線は TASK-680。それまでの cargo-deny の結果は参考結果である。
-# 例外（ignore・skip・skip-tree・allow・exceptions）は入れない（DPOL-20）。
+# 例外（advisories の ignore・bans の skip／skip-tree・licenses の exceptions 等）は、人の承認なしに入れない（DPOL-20）。
 
 [graph]
 # TASK-668・DPOL-16 が求める cargo-deny のグラフの設定。試験用 feature を含む上位集合で見る。
@@ -16,6 +16,28 @@ unsound = "all"
 yanked = "deny"
 # 例外は空（DPOL-20）。足すときは理由・期限・対象の範囲を同じ場所に書き、人が承認・記録する。
 ignore = []
+
+[licenses]
+# 許可リスト方式（DPOL-22・TASK-673）。ここに無いライセンスは拒否する。
+# NCSA は DPOL-22 の 2026-11-20 追記（D-2026-11-20-9）による。
+# 今の依存で使われない項目も外さない（DPOL-24）。
+# LGPL はここに入れない。crate を限った例外は TASK-673 (3/6) で足す。
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "Unicode-3.0",
+    "BSD-3-Clause",
+    "ISC",
+    "BSD-2-Clause",
+    "MPL-2.0",
+    "BSL-1.0",
+    "CDLA-Permissive-2.0",
+    "Zlib",
+    "NCSA",
+]
+# ライセンス本文の照合の下限。QP-2 の厳格版と同じ値。
+confidence-threshold = 0.8
 
 [bans]
 # 複数版は warn（暫定。参考結果の間は止めない。deny への引き上げは CI への結線の TASK-680 で決める）。DPOL-20 は例外を入れない規則で、skip 系は足さない。
