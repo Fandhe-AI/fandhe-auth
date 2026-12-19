@@ -200,6 +200,7 @@ pub trait RecoveryFlowStore: Send + Sync {
     /// 新しいコードの保存・セッション等の失効と通知の記録を 1 つの原子的な操作で行う。
     /// 復旧セッションは、本人の一致・復旧のスコープ・未使用・期限内のときだけ使え、同じセッションまたは同じ本人の
     /// 別のセッションから同時に出しても成功はちょうど 1 件。失敗したら使用済みの印も戻り、同じ復旧セッションでやり直せる。
+    /// 新しい passkey の保存と同じ単位で、登録状態を未登録のときだけ登録済みへ進める（AUDB-79・IDLK-21）。
     fn complete_recovery(
         &self,
         completion: Recorded<RecoveryCompletion>,

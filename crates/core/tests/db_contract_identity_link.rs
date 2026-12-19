@@ -10,7 +10,7 @@ use std::task::{Context, Poll, Waker};
 
 use fandhe_auth_core::db_contract::{
     ChangeKind, ExternalIdentityKey, ExternalIdentityLink, IdentityLinkOutcome, IdentityLinkStore,
-    PrincipalId, Recorded, Rejection, StoreError,
+    LinkedIdentitySummary, PrincipalId, Recorded, Rejection, StoreError,
 };
 use fandhe_auth_core::external_assertion::{AssertionIssuer, ConnectionId, ExternalSubject};
 
@@ -81,6 +81,21 @@ impl IdentityLinkStore for Model {
             .iter()
             .filter(|(p, _)| p == principal)
             .map(|(_, k)| k.clone())
+            .collect();
+        std::future::ready(Ok(r))
+    }
+
+    fn list_linked_identity_summaries(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<Vec<LinkedIdentitySummary>, StoreError>> + Send {
+        let r = self
+            .rows
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(p, _)| p == principal)
+            .map(|(_, k)| LinkedIdentitySummary::new(k.connection_id().clone()))
             .collect();
         std::future::ready(Ok(r))
     }
@@ -163,5 +178,114 @@ fn contract_branches_follow_the_documented_rules() {
         block_on(m.list_external_identities(&pid(9)))
             .unwrap()
             .is_empty()
+    );
+}
+
+/// `IDLK-18`・`SESS-29`: 要約は引数の本人の分だけで、件数は鍵の一覧と一致する（〔モック〕）。
+#[test]
+fn summaries_are_scoped_to_the_given_principal() {
+    let m = Model::default();
+    assert_eq!(
+        link(&m, 1, key("c1", "i", "s1")),
+        Ok(IdentityLinkOutcome::Linked)
+    );
+    assert_eq!(
+        link(&m, 1, key("c2", "i", "s2")),
+        Ok(IdentityLinkOutcome::Linked)
+    );
+    assert_eq!(
+        link(&m, 2, key("c3", "i", "s3")),
+        Ok(IdentityLinkOutcome::Linked)
+    );
+    let got = block_on(m.list_linked_identity_summaries(&pid(1))).unwrap();
+    let keys = block_on(m.list_external_identities(&pid(1))).unwrap();
+    assert_eq!(got.len(), keys.len());
+    let ids: Vec<&str> = got.iter().map(|s| s.connection_id().as_str()).collect();
+    assert!(ids.contains(&"c1") && ids.contains(&"c2"));
+    assert!(!ids.contains(&"c3"));
+    // 未知の本人は空で、区別しない
+    assert!(
+        block_on(m.list_linked_identity_summaries(&pid(9)))
+            .unwrap()
+            .is_empty()
+    );
+    // Debug は接続 ID・issuer・subject の目印を出さない
+    for s in &got {
+        let d = format!("{s:?}{s:#?}");
+        assert!(
+            !d.contains("c1") && !d.contains("s1") && !d.contains("i\""),
+            "{d}"
+        );
+    }
+}
+
+/// 要約の既定の実装を確かめる参照モデル。`list_linked_identity_summaries` を上書きしない
+/// （`list_external_identities` だけを持つ。`fail` が真なら `StoreError::Unknown` を返す）。
+struct DefaultModel {
+    rows: Vec<(PrincipalId, ExternalIdentityKey)>,
+    fail: bool,
+}
+
+impl IdentityLinkStore for DefaultModel {
+    fn link_external_identity(
+        &self,
+        _: Recorded<ExternalIdentityLink>,
+    ) -> impl Future<Output = Result<IdentityLinkOutcome, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+
+    fn find_linked_principal(
+        &self,
+        _: &ExternalIdentityKey,
+    ) -> impl Future<Output = Result<Option<PrincipalId>, StoreError>> + Send {
+        std::future::ready(Ok(None))
+    }
+
+    fn list_external_identities(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<Vec<ExternalIdentityKey>, StoreError>> + Send {
+        let r = if self.fail {
+            Err(StoreError::Unknown)
+        } else {
+            Ok(self
+                .rows
+                .iter()
+                .filter(|(p, _)| p == principal)
+                .map(|(_, k)| k.clone())
+                .collect())
+        };
+        std::future::ready(r)
+    }
+}
+
+/// `IDLK-18`・`SESS-29`: 既定の実装は本人の分だけを 1 対 1 で返し、未知の本人は空、誤りはそのまま返す（〔モック〕）。
+#[test]
+fn default_summaries_follow_the_key_list() {
+    let m = DefaultModel {
+        rows: vec![
+            (pid(1), key("c1", "i", "s1")),
+            (pid(1), key("c2", "i", "s2")),
+            (pid(2), key("c3", "i", "s3")),
+        ],
+        fail: false,
+    };
+    let got = block_on(m.list_linked_identity_summaries(&pid(1))).unwrap();
+    let keys = block_on(m.list_external_identities(&pid(1))).unwrap();
+    assert_eq!(got.len(), keys.len());
+    let ids: Vec<&str> = got.iter().map(|s| s.connection_id().as_str()).collect();
+    assert!(ids.contains(&"c1") && ids.contains(&"c2") && !ids.contains(&"c3"));
+    assert!(
+        block_on(m.list_linked_identity_summaries(&pid(9)))
+            .unwrap()
+            .is_empty()
+    );
+    let f = DefaultModel {
+        rows: vec![],
+        fail: true,
+    };
+    assert_eq!(
+        block_on(f.list_linked_identity_summaries(&pid(1))),
+        Err(StoreError::Unknown)
     );
 }

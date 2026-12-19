@@ -52,8 +52,14 @@ const RENAME: &str = "UPDATE credentials SET name = $3 \
     WHERE credential_id = $1 AND principal_id = $2 \
     AND NOT EXISTS (SELECT 1 FROM credential_revocations r WHERE r.credential_id = credentials.credential_id)";
 
-pub(crate) const INSERT: &str =
-    "INSERT INTO credentials (credential_id, principal_id) VALUES ($1, $2)";
+/// credential の保存と登録状態の更新を 1 文にする（`AUDB-79`・`IDLK-21`）。credential を保存する文はこれだけを使う。
+/// 登録状態は未登録のときだけ登録済みへ進め、戻す文は無い。ID の重複なら文全体が失敗し、状態も変わらない。
+/// 影響行数は主文の 1 行。TODO(TASK-759): 許可の消費の操作も同じ文を使う（#5573）。
+pub(crate) const INSERT: &str = "WITH enrolled AS (\
+    INSERT INTO principal_enrollments (principal_id, enrolled) VALUES ($2, TRUE) \
+    ON CONFLICT (principal_id) DO UPDATE SET enrolled = TRUE \
+    WHERE NOT principal_enrollments.enrolled) \
+    INSERT INTO credentials (credential_id, principal_id) VALUES ($1, $2)";
 
 /// 表を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
 pub async fn install_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
@@ -62,6 +68,7 @@ pub async fn install_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
         SCHEMA,
         HANDLES_SCHEMA,
         crate::revocation::SCHEMA_CREDENTIAL_REVOCATIONS,
+        crate::enrollment::SCHEMA,
     ] {
         sqlx::query(ddl).execute(pool).await?;
     }

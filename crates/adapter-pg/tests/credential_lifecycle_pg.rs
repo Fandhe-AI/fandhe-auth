@@ -32,7 +32,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 fn owned(window: WatchWindow) -> &'static [&'static str] {
     match window {
         WatchWindow::ReadOnly => &[],
-        WatchWindow::CredentialWrite => &["credentials"],
+        WatchWindow::CredentialWrite => &["credentials", "principal_enrollments"],
         WatchWindow::StateWrite => &["webauthn_states"],
         WatchWindow::Revocation => &[
             "credential_revocations",

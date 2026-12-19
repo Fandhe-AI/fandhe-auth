@@ -5,11 +5,14 @@
 //! 満たすかは実装（組込み先）と契約テスト（7/8）で確かめる。
 //! 範囲外: メモリ実装と同時の連結の試験（5/8）、負の試験（6/8）、契約テスト（7/8）、連結の行の内部 ID・解除・
 //! 本人が有効かの判定（`TASK-794`・`IDLK-8`）、step-up・完了処理・監査と通知（`TASK-752`）。
+//!
+//! `TASK-757` 1/6 で一覧の要約の型 [`LinkedIdentitySummary`] と操作 `list_linked_identity_summaries` を足した（`IDLK-18`）。
+//! 範囲外: セッションから本人を引く入口、連結日時・最後のログインの時刻（3/6）、メモリ実装（2/6）、契約テスト（5/6）。
 
 use std::future::Future;
 
 use super::{PrincipalId, Recorded, StoreError};
-use crate::external_assertion::ExternalIdentityKey;
+use crate::external_assertion::{ConnectionId, ExternalIdentityKey};
 
 /// 連結する 1 件（本人と外部 Identity の組。仮称）。欄は private。
 ///
@@ -70,6 +73,65 @@ impl std::fmt::Debug for ExternalIdentityLink {
     }
 }
 
+/// 連結済みの外部 Identity の一覧の 1 件（仮称。`IDLK-18`）。欄は private。
+///
+/// 持つのは接続 ID だけで、issuer・外部の subject の全体・外部のトークン・claims・メール・本人 ID は持たない
+/// （`IDLK-1`・`IDLK-4`・`IDLK-18`）。接続の表示名は接続 ID から呼び出し側が引く（Claude の案）。
+/// `Debug` は値を出さない（`SECR-23`）。順序・件数の上限・ページ送りは約束しない。
+// TODO(#5556): 連結日時・最後のログインの時刻の欄は行の型ができる 3/6 で足す（`new` の引数が増える）。
+///
+/// ```
+/// // 陽性対照: new と getter が使える
+/// use fandhe_auth_core::db_contract::LinkedIdentitySummary;
+/// use fandhe_auth_core::external_assertion::ConnectionId;
+/// let c = ConnectionId::new("c").unwrap();
+/// let s = LinkedIdentitySummary::new(c.clone());
+/// assert_eq!(s.connection_id(), &c);
+/// ```
+///
+/// ```compile_fail
+/// // 構造体リテラルで作れない（欄が private）
+/// use fandhe_auth_core::db_contract::LinkedIdentitySummary;
+/// use fandhe_auth_core::external_assertion::ConnectionId;
+/// fn f(connection_id: ConnectionId) {
+///     let _ = LinkedIdentitySummary { connection_id };
+/// }
+/// ```
+///
+/// ```compile_fail
+/// // subject を返す読み取りは無い
+/// use fandhe_auth_core::db_contract::LinkedIdentitySummary;
+/// fn f(s: &LinkedIdentitySummary) {
+///     let _ = s.subject();
+/// }
+/// ```
+#[derive(Clone, PartialEq, Eq)]
+pub struct LinkedIdentitySummary {
+    connection_id: ConnectionId,
+}
+
+impl LinkedIdentitySummary {
+    /// 接続 ID から作る（組込み先のストレージ実装が作る）。
+    #[must_use]
+    pub fn new(connection_id: ConnectionId) -> Self {
+        Self { connection_id }
+    }
+
+    /// 連結先の接続の ID。
+    #[must_use]
+    pub fn connection_id(&self) -> &ConnectionId {
+        &self.connection_id
+    }
+}
+
+impl std::fmt::Debug for LinkedIdentitySummary {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LinkedIdentitySummary")
+            .field("connection_id", &format_args!("<redacted>"))
+            .finish()
+    }
+}
+
 /// 連結の操作が成功したときの結果（仮称）。
 ///
 /// 別の本人に連結済みの鍵は結果ではなく [`Rejection::AlreadyLinked`](super::Rejection::AlreadyLinked)。
@@ -113,7 +175,7 @@ pub enum IdentityLinkOutcome {
 /// ```
 /// use fandhe_auth_core::db_contract::{
 ///     ExternalIdentityKey, ExternalIdentityLink, IdentityLinkOutcome, IdentityLinkStore,
-///     PrincipalId, Recorded, StoreError,
+///     LinkedIdentitySummary, PrincipalId, Recorded, StoreError,
 /// };
 /// struct Unit;
 /// impl IdentityLinkStore for Unit {
@@ -135,10 +197,23 @@ pub enum IdentityLinkOutcome {
 ///     ) -> impl std::future::Future<Output = Result<Vec<ExternalIdentityKey>, StoreError>> + Send {
 ///         std::future::ready(Ok(Vec::new()))
 ///     }
+///     fn list_linked_identity_summaries(
+///         &self,
+///         _principal: &PrincipalId,
+///     ) -> impl std::future::Future<Output = Result<Vec<LinkedIdentitySummary>, StoreError>> + Send {
+///         std::future::ready(Ok(Vec::new()))
+///     }
 /// }
 /// ```
 ///
-/// 操作は必須で、本体の無い実装は通らない（既定の実装で緩めない。`HOST-23`）。
+/// 操作は必須で、本体の無い実装は通らない（既定の実装で緩めない。`HOST-23`）。ただし `list_linked_identity_summaries` は
+/// 互換を保つ追加のため、既定の実装（`list_external_identities` から要約を作る。安全側）を持つ。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::db_contract::IdentityLinkStore;
+/// struct Unit;
+/// impl IdentityLinkStore for Unit {}
+/// ```
 pub trait IdentityLinkStore: Send + Sync {
     /// 外部 Identity を本人に連結する。1 つの原子的な操作で行う（`IDLK-2`・`AUDB-74`）。
     ///
@@ -177,12 +252,42 @@ pub trait IdentityLinkStore: Send + Sync {
 
     /// 本人に連結された外部 Identity の鍵を返す（`IDLK-2`）。その本人の鍵だけで、ほかの本人のものを含めない。
     ///
+    /// `IDLK-2` の引き当ての一致のための口。利用者への一覧（`IDLK-18`）には `list_linked_identity_summaries` を使い、
+    /// subject の全体を含むこの戻り値を外へ出さない。
+    ///
     /// 本人が未知でも `Ok(vec![])` で、区別しない（`THRT-25`）。順序は約束せず、件数の上限・ページ送りは置かない。
     /// 成否不明は [`StoreError::Unknown`]（`AUDB-28`）。
     fn list_external_identities(
         &self,
         principal: &PrincipalId,
     ) -> impl Future<Output = Result<Vec<ExternalIdentityKey>, StoreError>> + Send;
+
+    /// 本人に連結された外部 Identity の一覧（要約）を返す（`IDLK-18`・`SESS-29`）。
+    ///
+    /// - 返すのは引数の本人の分だけで、ほかの本人のものを 1 件も含めない。引数は、呼び出し側が提示されたセッションから
+    ///   `SessionStore::authenticate_session` で引いた本人を渡す義務がある（利用者の入力の本人 ID を渡さない）。
+    ///   セッションを受ける入口はこの段では置かない。
+    /// - 1 件は [`list_external_identities`](Self::list_external_identities) の 1 件に 1 対 1 で対応する（件数が一致する）。
+    /// - 要約は外部の subject の全体・issuer・外部のトークン・メールを運ばない。
+    /// - 本人が未知でも `Ok(vec![])` で、区別しない（`THRT-25`）。読み取りだけで、どの行も変えない。
+    ///   順序は約束せず、件数の上限・ページ送りは置かない。
+    /// - 成否不明は [`StoreError::Unknown`]（`AUDB-28`）。誤りは DB の誤りコード・問い合わせ文を運ばない（`AUDB-5`・`LIB-3`）。
+    ///
+    /// 既定の実装は [`list_external_identities`](Self::list_external_identities) の 1 件ごとに接続 ID だけの要約を作る
+    /// （件数が 1 対 1 で一致し、誤りはそのまま返す）。引数の本人の分だけを返し、権限を緩めない
+    /// （`HOST-23`・`D-2026-11-21-8`）。実装する側は上書きしてよい。
+    fn list_linked_identity_summaries(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<Vec<LinkedIdentitySummary>, StoreError>> + Send {
+        async move {
+            let keys = self.list_external_identities(principal).await?;
+            Ok(keys
+                .iter()
+                .map(|k| LinkedIdentitySummary::new(k.connection_id().clone()))
+                .collect())
+        }
+    }
 }
 
 #[cfg(test)]
@@ -201,6 +306,14 @@ mod tests {
             ExternalIdentityLink::new(PrincipalId::new(b"pid-secret-x".to_vec()).unwrap(), key);
         for s in [format!("{link:?}"), format!("{link:#?}")] {
             assert!(!s.contains("secret-x"), "{s}");
+        }
+    }
+
+    #[test]
+    fn summary_debug_hides_connection_id() {
+        let s = LinkedIdentitySummary::new(ConnectionId::new("conn-secret-x").unwrap());
+        for d in [format!("{s:?}"), format!("{s:#?}")] {
+            assert!(!d.contains("secret-x"), "{d}");
         }
     }
 }
