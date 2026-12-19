@@ -200,7 +200,7 @@
 | 6/8 | `cargo test -p fandhe-auth-e2e-harness --locked --test sso_host`（ブラウザなし） | 7 passed; 0 failed（0） | 〔モック〕 |
 | 6/8 | `make e2e-chrome` の `chrome_sso_sub_sid`（3 回） | 各回 `1 passed; 0 failed`（0・0・0）。他の Chrome の E2E も各回 failed 0 | 〔仮想〕 |
 | 6/8 | `make e2e-firefox` | 実行できず（geckodriver・Firefox が PATH に無い。make は非 0 で終了） | **未検証** |
-| — | `make check` | 終了コード 0（下の追記を参照） | — |
+| — | `make check` | 終了コード 0（新規に実行。指摘 0 件） | — |
 
 - 4/8・5/8 の上限 255 は試験の中だけの仮の値で、自社 RP の値ではない（`A-2026-10-15-7`）。
 - 限界: 〔仮想〕の E2E の `sub`・`sid` は本体の導出（`derive_sub`・`sid`）ではなく試験側の乱数で、`CLM-7` の合格には数えない。Firefox は未検証（`make e2e-firefox` を人が流す）。Safari・実機に数えない。
