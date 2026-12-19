@@ -116,8 +116,10 @@ fn run_logins(
     after_recovery: bool,
 ) {
     let limit = SubLengthLimit::new(TEST_ONLY_LIMIT).expect("limit");
-    let rng = FixedRng::new(1);
-    for n in 0..LOGINS {
+    // 復旧の前後で sid・auth_time・認証イベント ID・iat・exp・jti が重ならないよう、ログイン番号と乱数の開始位置をずらす。
+    let base = if after_recovery { LOGINS } else { 0 };
+    let rng = FixedRng::new(1 + (base * PER_LOGIN * CLIENTS.len()) as u64);
+    for n in base..base + LOGINS {
         let session =
             AuthenticatedSession::new(SessionId::new(random_hex()).expect("sid"), principal_of());
         let sid = format!("sid-login-{n}");
