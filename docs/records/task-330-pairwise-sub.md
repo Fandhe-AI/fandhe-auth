@@ -152,3 +152,20 @@
 | 一致を数えられる（陰性対照） | `clm7_counter_detects_shared_sub_with_constant_port` | 〔モック〕合格 |
 
 判定: （人が記入する）
+
+## 6/8 の記録（#476）
+
+- 基準（記録時点）: `origin/main` の `fe55498e`、`docs/spec` の pin は `fbc28b71`。
+- 段階 A（経路の確認）。置き場は `crates/e2e-harness/tests/support/sso_host.rs`（試験コードの中だけ。公開 API にしない。仮称）と、`chrome_sso_sub_sid`・`firefox_sso_sub_sid`（`#[ignore]`。`make e2e-chrome`・`make e2e-firefox`）、ブラウザなしの `sso_host`（`make test`）。
+- 受付は OP・Service-A・Service-B の 3 役を loopback に立てる。ログインは passkey を使わないボタン 1 つの form（passkey は TASK-11）。A・B は sector を持たない別々の `client_id`（仮の試験値）。
+- **`sub`・`sid` は本体の導出（`derive_sub`・`sid`）ではなく、試験側の供給関数が（OP のセッション, `client_id`）の組ごとに作る乱数**。受け入れ条件 1 の「`sub`・`sid` が異なる」と `CLM-7` の合格には数えない。
+- 数えたもの（1 回ごと。値は出さない）: ログイン画面の表示 1・ログインの送信 1（A のみ）、B の発行が A と同じ OP のセッションから出た、`sub`・`sid` の A・B 間の一致 0、`state` の不一致 0、コード再使用の拒否は別の試験（`sso_host` の引き換えの試験）で確かめる（1 回ごとの数えには入れない）。各回は新しい受付と新しいブラウザのセッションで、3 回流してから 3/3 で判定する。
+- 陰性対照（ブラウザなし）: クライアントを無視する供給で一致を 1 と数えられる／Cookie なしの B で追加のログインを数えられる。ほかに `redirect_uri` の完全一致・`state`・コードの 1 回限りと発行先の拘束・Host・Origin を確かめる。
+- セッション値・コード・state・供給の入出力は `SecretString` で持ち、`expose()` は比較と URL・Cookie の組み立ての直前だけ。OP の Cookie は `__Host-op_sid`（`Secure`・`HttpOnly`・`Path=/`、Domain なし）。セッション依存の応答に `Vary: Cookie` を付ける。ログイン画面の `form-action` は `'self'` のまま、送信の応答は 200 の meta refresh でサービスへ渡す（form 送信の応答の 302 を使わない）。
+- `Referrer-Policy` は全応答で `no-referrer` のまま（`CSRF-32`。例外なし）。ログインの送信は同一 origin の script（`/login.js`）が fetch の要求単位の `referrerPolicy: same-origin` で行い、`Origin` を付ける（`CSRF-1` の完全一致）。CSP は `connect-src 'self'` だけを足す。form 送信（no-referrer だと `Origin: null`）は使わない。
+- Cookie は loopback でポートをまたいで共有されるため、サービス役は Cookie を読まず、出さない（B の追加のログイン 0 回は OP の Cookie だけで成り立つ）。OP とサービス役の host を分ける形は未実施。
+- 実行: Chrome（chromedriver と Chromium）で `1 passed`（3/3）を 3 回確認。Firefox は geckodriver と Firefox が無い環境のため **未検証**（`make e2e-firefox` を人が流す）。結果は〔仮想〕で、実機・Safari に数えない。
+- 未決（人に伺う）: 段階 B（本物の導出値での SSO の E2E）。導出の部品の公開の形（`LIB-15`）、`e2e-harness` から core への辺の許可表への追加、発行の経路への結線と上限の渡し方。
+- 範囲外: 保存つきの取得（#477）、`CLM-9`（TASK-331）、鍵の共有（TASK-334）、本番の自社 RP での受理（TASK-106）。
+
+判定: （人が記入する）

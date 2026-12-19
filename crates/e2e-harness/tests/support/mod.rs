@@ -12,6 +12,8 @@ pub mod invite_host;
 pub mod invite_record;
 #[cfg(unix)]
 pub mod passkey;
+#[cfg(unix)]
+pub mod sso_host;
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
