@@ -125,9 +125,43 @@
 - `types`・`frontend` の crate 名と新設（段階 2。`LIB-15` の判定による）。
 - 判定の欄: （人が記入）
 
-## 3/4（#295）
+## 3/4 表への書き込みの走査（#295）
 
-未記入（Issue #295 で埋める）。
+### 1. 目的と範囲
+
+- 対象の crate（`client`・`rp-stub`。`types`・`frontend` は足されたら効く）のソースに、表への書き込みが 0 件であることを走査で確かめる（DPOL-7）。入口は `scripts/check-db-writes.sh`（`make db-writes`。名前は暫定）。
+- 表の名前は組込み先が持つので、名前では決めない。SQL の書き込み・DDL は表を問わず全て数える（Claude の案。決定は人）。書き込むのがストレージ実装だけであることの点検は組込み先へ移る部分で、範囲外。CI への結線と対照は #296。
+
+### 2. 規則（Claude の案。判定の欄は空）
+
+- W1: SQL の書き込み・DDL の語（insert into・delete from・update 〜 set・merge into・replace into・on conflict・copy 〜 from stdin・create/alter/drop table・truncate・upsert）。
+- W2: `db_contract` と core の `pub trait` の名前（実行のたびに core から導く。改名に気付くため 4 種類の表に当たる 4 つの名前が無ければ 2）。
+- W3: `*.sql` ファイル（W3a）、同じ行の include 系マクロと `.sql`（W3b）。
+- 生の行を走査し、コメント・文字列も除かない（厳しい側）。cargo は使わない。
+
+### 3. 基準と流した結果
+
+- base: `origin/main` の `497386ac`。
+
+| コマンド | 結果 |
+| --- | --- |
+| `scripts/check-db-writes.sh` | 終了コード 0。`selftest ok`・`scan fandhe-auth-client: 0`・`scan fandhe-auth-rp-stub: 0`・`types`・`frontend` は not present |
+| `client` に SQL の書き込みの文字列を一時的に足した対照（戻して差分なしを確認） | W1 の違反が 1 件（`insert-into`） |
+| `client` に契約の trait の名前を含むコメントを足した対照 | W2 の違反が 1 件 |
+| `rp-stub` に `x.sql` を置いた対照 | W3a の違反が 1 件 |
+
+- 自己試験: 陽性（W1 の大文字・小文字 21 形・W2・W3b）、陰性（`payload.insert(`・`seen.insert(`・`s.truncate(`・`delete_from_cache` 等）、検査不能（trait 欠け・members の glob・閉じない・区分に無いメンバー・`*.rs` 0 件・改行を含むパス・シンボリックリンク）、実物の陽性（`adapter-pg`。読み取りのみ）。
+
+### 4. 限界
+
+行をまたぐ文・マクロやビルダーが作る SQL・実行時に読む SQL・依存先の中の書き込み（依存は `db-deps`）・FFI・`#[path]`・workspace の外・BSD awk での動作（未検証）。発見的な走査で、人のレビュー（TASK-83）の代わりにならず、DPOL-7 を確定にしない。
+
+### 5. 未決（人が決める）
+
+- 全ての SQL の書き込みを数える読み方と語の一覧・コメントも数える扱い。
+- 契約の trait の名前による改名の検知を置くか。`rp-stub` を対象に含めるか。
+- `types`・`frontend` の新設（`LIB-15`）。ターゲット名 `db-writes`。
+- 判定の欄: （人が記入）
 
 ## 4/4（#296）
 
