@@ -141,6 +141,17 @@ t="$(tp_tree n8)"
 tp_add "${t}" crates/core/build.rs 'fn main() { println!("cargo:rustc-cfg=special"); }'
 tp_viol "N8 F4 build.rs rustc-cfg" "${t}" F4=1
 
+# N9 本番 crate が試験専用ディレクトリのビルドスクリプトを指す形は本番区分で走査する（DPOL-28）
+t="$(tp_tree n9)"
+tp_add "${t}" crates/core/Cargo.toml '[package.metadata.x]' 'k = 1'
+{
+  printf '[package]\nbuild = "../adapter-pg/shared-build.rs"\n'
+  grep -v '^\[package\]$' "${t}/crates/core/Cargo.toml"
+} > "${t}/crates/core/Cargo.toml.new"
+mv "${t}/crates/core/Cargo.toml.new" "${t}/crates/core/Cargo.toml"
+printf 'fn main() { println!("cargo:rustc-cfg=special"); }\n' > "${t}/crates/adapter-pg/shared-build.rs"
+tp_viol "N9 F4 build script in test-only dir referenced by production crate" "${t}" F4=1
+
 # 試験専用メンバーの違反は参考（合否に入れない）
 t="$(tp_tree t1)"
 tp_add "${t}" crates/adapter-pg/Cargo.toml '[features]' 'fault-injection = []'

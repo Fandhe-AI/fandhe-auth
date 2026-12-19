@@ -594,6 +594,7 @@ def scan(root, files, prod, test_only):
 
     # package.build で build.rs 以外を指す場合も F4 の対象にする
     build_scripts = set()
+    prod_build = set()
     fileset = set(files)
     for mdir in manifests:
         try:
@@ -607,12 +608,17 @@ def scan(root, files, prod, test_only):
                 errors.append("%s: build-script-outside-scan" % (((mdir + "/") if mdir else "") + "Cargo.toml"))
                 continue
             build_scripts.add(bp)
+            # 参照元が本番 crate なら、置き場が試験専用でも本番区分で走査する（DPOL-28）
+            if klass((mdir + "/" if mdir else "") + "Cargo.toml")[0] == "G":
+                prod_build.add(bp)
     sentinel_src = 0
     for rel in sorted(files):
         base = os.path.basename(rel)
         if base != "Cargo.toml" and not rel.endswith(".rs") and rel not in build_scripts:
             continue
         cl, member = klass(rel)
+        if rel in prod_build:
+            cl = "G"
         if cl is None:
             continue
         try:
