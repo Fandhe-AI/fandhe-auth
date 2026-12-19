@@ -16,7 +16,7 @@
 
 .DEFAULT_GOAL := help
 
-.PHONY: help doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps db-deps db-writes no-vendored ssl-roots crypto-scan ci-needs html-scan plugin-args method-add secret-impl db-contract audit-ids audit-cfg audit-cfg-nofetch pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial fault-trial api-diff lib-api deprecation non-exhaustive ci-timing
+.PHONY: help doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps db-deps db-writes no-vendored ssl-roots ssl-direct crypto-scan ci-needs html-scan plugin-args method-add secret-impl db-contract audit-ids audit-cfg audit-cfg-nofetch pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial fault-trial api-diff lib-api deprecation non-exhaustive ci-timing
 
 help: ## このヘルプを表示する（Make 非依存の一覧: scripts/help.sh）
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## /{printf "  \033[36mmake %-11s\033[0m %s\n", $$1, $$2}' $(firstword $(MAKEFILE_LIST))
@@ -76,6 +76,9 @@ no-vendored: ## openssl-sys の vendored の検査（合否は本番メンバー
 # ssl-roots は暫定の名前（人が確定する）。TASK-665 (2/6)・DPOL-10・DPOL-11。CI への結線は #309。
 ssl-roots: ## openssl の逆依存の根が許可表（webauthn-rs 系の正確な名前）の中だけかの検査（直接の親の規則・openssl-sys も合否・来源は crates.io に限る・範囲は no-vendored の走査 A と同じ。許可表と読みは〔提案〕で暫定。自己試験つき。検査のみ）。直接: scripts/check-openssl-roots.sh
 	@scripts/check-openssl-roots.sh
+# ssl-direct は暫定の名前（人が確定する）。TASK-665 (3/6)・DPOL-10・DPOL-11。CI への結線は #309。
+ssl-direct: ## openssl の直接宣言（依存の表・別名 package・workspace.dependencies・patch・replace）が本番の Cargo.toml に 0 件かの検査（tomllib で構造として読み、cargo metadata の依存名も照合。試験専用メンバー・別 workspace は参考の警告。名前・節・規則は〔提案〕で暫定。自己試験つき。検査のみ）。直接: scripts/check-openssl-direct.sh
+	@scripts/check-openssl-direct.sh
 
 # audit-cfg は暫定の名前（人が確定する）。DPOL-34・TASK-679。cargo-audit を起動する前に必ず呼ぶ検査で、cargo-audit 自体は流さない。
 audit-cfg: ## cargo-audit が読む設定が無いこと（承認済みは無し）の検査。取得の前の段（CARGO_HOME は既定のみ。cargo-audit 0.22.2 の読み込み先。検査のみ）。直接: scripts/check-audit-config.sh fetch
