@@ -52,7 +52,7 @@ fmt: ## rustfmt で整形を適用する（ソースを書き換える）。直�
 	@cargo fmt --all
 
 # CI の lint ジョブがこれを呼ぶ（TASK-6）。clippy の警告・整形の差分は非 0 で失敗する。
-lint: ## rustfmt の差分検査 + clippy -D warnings + crate 間の依存の向き + vendored 検査 + 本体の禁止の依存の検査 + DB 実装への依存の検査（db-deps。ソースは変更しない）。直接: scripts/lint.sh
+lint: ## rustfmt の差分検査 + clippy -D warnings + crate 間の依存の向き + vendored 検査 + 本体の禁止の依存の検査 + DB 実装への依存の検査（db-deps）+ openssl の根・直接宣言・JWT の backend の検査（ssl-roots・ssl-direct・jwt-backend。ソースは変更しない）。直接: scripts/lint.sh
 	@scripts/lint.sh
 
 crate-deps: ## crate 間の依存の向きの検査（許可表との照合）。直接: scripts/check-crate-deps.sh
@@ -73,14 +73,14 @@ db-writes: ## RP 向け・共有型・frontend の crate に表への書き込�
 no-vendored: ## openssl-sys の vendored の検査（合否は本番メンバーの normal・build 依存で、既定 feature と PROD_FEATURES で明示した feature だけ。全 feature の走査は参考（警告）。静的リンクを強いる設定の検出を含む。検査のみ）。直接: scripts/check-openssl-vendored.sh
 	@scripts/check-openssl-vendored.sh
 
-# ssl-roots は暫定の名前（人が確定する）。TASK-665 (2/6)・DPOL-10・DPOL-11。CI への結線は #309。
+# ssl-roots は暫定の名前（人が確定する）。TASK-665 (2/6)・DPOL-10・DPOL-11。`lint` の末尾から呼ばれる（5/6）。
 ssl-roots: ## openssl の逆依存の根が許可表（webauthn-rs 系の正確な名前）の中だけかの検査（直接の親の規則・openssl-sys も合否・来源は crates.io に限る・範囲は no-vendored の走査 A と同じ。許可表と読みは〔提案〕で暫定。自己試験つき。検査のみ）。直接: scripts/check-openssl-roots.sh
 	@scripts/check-openssl-roots.sh
-# ssl-direct は暫定の名前（人が確定する）。TASK-665 (3/6)・DPOL-10・DPOL-11。CI への結線は #309。
+# ssl-direct は暫定の名前（人が確定する）。TASK-665 (3/6)・DPOL-10・DPOL-11。`lint` の末尾から呼ばれる（5/6）。
 ssl-direct: ## openssl の直接宣言（依存の表・別名 package・workspace.dependencies・patch・replace）が本番の Cargo.toml に 0 件かの検査（tomllib で構造として読み、cargo metadata の依存名も照合。試験専用メンバー・別 workspace は参考の警告。名前・節・規則は〔提案〕で暫定。自己試験つき。検査のみ）。直接: scripts/check-openssl-direct.sh
 	@scripts/check-openssl-direct.sh
 
-# jwt-backend は暫定の名前（人が確定する）。TASK-665 (4/6)・DPOL-10・DPOL-11。CI への結線は #309。
+# jwt-backend は暫定の名前（人が確定する）。TASK-665 (4/6)・DPOL-10・DPOL-11。`lint` の末尾から呼ばれる（5/6）。
 jwt-backend: ## JWT の署名・検証が aws-lc-rs か ring に限られることの検査（本番の木で JWT の crate 以下の推移閉包に openssl 系・別の暗号 backend が無く、aws-lc-rs か ring があること。JWT の crate の表の外・本番メンバーの直接の別 backend も違反。参考の B・C は警告。名前・規則は〔提案〕で暫定。自己試験つき。検査のみ）。直接: scripts/check-jwt-backend.sh
 	@scripts/check-jwt-backend.sh
 
