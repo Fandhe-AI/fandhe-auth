@@ -27,8 +27,9 @@ const PROD_SRC: [&str; 6] = [
     "../plugin-oidc/src",
     "../backend/src",
 ];
-const REQUIRED_TARGETS: [&str; 3] = [
+const REQUIRED_TARGETS: [&str; 4] = [
     "src/uniform_failure.rs",
+    "src/first_enrollment.rs",
     "src/invitation.rs",
     "src/invitation/binding.rs",
 ];
