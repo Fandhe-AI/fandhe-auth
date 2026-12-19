@@ -27,7 +27,7 @@ fn entry(items: Vec<(&str, V)>) -> RegistrationEntry {
     RegistrationEntry::new(items.into_iter().map(|(n, v)| (n.to_owned(), v)).collect())
 }
 
-/// 必須の 9 項目と省略できる項目を持つ public の入力。
+/// 必須の 10 項目を持つ public の入力。
 fn required(id: &str) -> Vec<(&'static str, V)> {
     vec![
         ("client_id", t(id)),
