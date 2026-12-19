@@ -52,7 +52,7 @@ fmt: ## rustfmt で整形を適用する（ソースを書き換える）。直�
 	@cargo fmt --all
 
 # CI の lint ジョブがこれを呼ぶ（TASK-6）。clippy の警告・整形の差分は非 0 で失敗する。
-lint: ## rustfmt の差分検査 + clippy -D warnings + crate 間の依存の向き + vendored 検査 + 本体の禁止の依存の検査 + DB 実装への依存の検査（db-deps）+ openssl の根・直接宣言・JWT の backend の検査（ssl-roots・ssl-direct・jwt-backend。ソースは変更しない）。直接: scripts/lint.sh
+lint: ## rustfmt の差分検査 + clippy -D warnings + crate 間の依存の向き + vendored 検査 + 本体の禁止の依存の検査 + DB 実装への依存の検査（db-deps）+ openssl の根・直接宣言・JWT の backend・JWT の feature の検査（ssl-roots・ssl-direct・jwt-backend・jwt-features。ソースは変更しない。rsa-absent は cargo-deny が要るため CI の別 step）。直接: scripts/lint.sh
 	@scripts/lint.sh
 
 crate-deps: ## crate 間の依存の向きの検査（許可表との照合）。直接: scripts/check-crate-deps.sh
@@ -84,11 +84,11 @@ ssl-direct: ## openssl の直接宣言（依存の表・別名 package・workspa
 jwt-backend: ## JWT の署名・検証が aws-lc-rs か ring に限られることの検査（本番の木で JWT の crate 以下の推移閉包に openssl 系・別の暗号 backend が無く、aws-lc-rs か ring があること。JWT の crate の表の外・本番メンバーの直接の別 backend も違反。参考の B・C は警告。名前・規則は〔提案〕で暫定。自己試験つき。検査のみ）。直接: scripts/check-jwt-backend.sh
 	@scripts/check-jwt-backend.sh
 
-# jwt-features は暫定の名前（人が確定する）。TASK-669 (1/4)・DPOL-17。`lint` からはまだ呼ばない（4/4）。
+# jwt-features は暫定の名前（人が確定する）。TASK-669 (1/4)・DPOL-17。`lint` の末尾から呼ぶ（4/4）。
 jwt-features: ## jsonwebtoken の暗号 backend の feature が aws_lc_rs だけの検査（本番の木で rust_crypto が無く aws_lc_rs があること。許可の表の外の feature も違反。参考の B・C・D は警告。jsonwebtoken が 0 件でも合格だが DPOL-17 を満たしたとは言わない。名前・規則は〔提案〕で暫定。RP 向け crate が走査の範囲に無ければ検査不能（2）。自己試験つき。検査のみ）。直接: scripts/check-jwt-features.sh
 	@scripts/check-jwt-features.sh
 
-# rsa-absent は暫定の名前（人が確定する）。TASK-669 (2/4)・DPOL-18。`lint`・CI からはまだ呼ばない（4/4）。
+# rsa-absent は暫定の名前（人が確定する）。TASK-669 (2/4)・DPOL-18。`lint` には入れず（cargo-deny が要る）、CI の lint ジョブの別 step で呼ぶ（4/4）。
 rsa-absent: ## bans と `cargo tree -i rsa` の両方で本番 crate 全体に rsa が 0 件の検査（bans の banned 診断を JSON で数え、本番の木の逆引きは「一致なし」または「出力なし」だけ合格。deny.toml の rsa の項目と graph の形も検査。bans の rsa 以外の error は参考の件数で、残る間は DPOL-18 を満たしたとは言わない。規則は〔提案〕で暫定。RP 向け crate が走査の範囲に無ければ検査不能（2）。自己試験つき。検査のみ）。直接: scripts/check-rsa-absent.sh
 	@scripts/check-rsa-absent.sh
 
