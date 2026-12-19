@@ -119,11 +119,17 @@ impl IdentityLinkStore for MemoryIdentityLinkStore {
         }))
     }
 
-    // TODO(#5555): メモリ実装に一覧を実装する。それまでは空の合格に見えないよう fail-closed にする。
+    // 接続 ID だけを写す。issuer・subject は要約に載せない（IDLK-18）。
     fn list_linked_identity_summaries(
         &self,
-        _principal: &PrincipalId,
+        principal: &PrincipalId,
     ) -> impl Future<Output = Result<Vec<LinkedIdentitySummary>, StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
+        ready(self.state.lock().map_err(|_| StoreError::Unknown).map(|g| {
+            g.links
+                .iter()
+                .filter(|(p, _)| p == principal)
+                .map(|(_, k)| LinkedIdentitySummary::new(k.connection_id().clone()))
+                .collect()
+        }))
     }
 }
