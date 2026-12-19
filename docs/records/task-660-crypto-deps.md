@@ -1,0 +1,129 @@
+# TASK-660 本番 crate の暗号関連の依存の記録
+
+`TASK-660`（親 Issue #284）の記録の置き場。根拠は `DPOL-4`・`DPOL-47`（関連は `LIB-21`・`TASK-715`）。
+1/4（Issue #285）の節を埋め、2/4〜4/4 は見出しだけ置く。
+
+この文書は実行したコマンドと出力の事実だけを書く。判定・「確定」への変更・例外の承認は人が行う（`ACPT-7`）。
+「検証済み」とは書かない。判定の欄は空けてある。spec の本文は転記せず ID で引く。
+
+## 1/4 本番 crate の暗号関連の直接依存を一覧にする（#285）
+
+### 1. 目的と範囲
+
+- 署名・検証・乱数・ハッシュ（パスワードハッシュを含む）・WebAuthn の検証に使う直接依存を、本番の crate ごとに一覧にする。
+  区分には「その他の暗号に関わる処理（定数時間の比較など）」を足した。
+- 「本番 crate」の範囲は書き手の読みで、人が確かめる。
+  - 対象: `core`・`secret`・`db-tests`・`client`・`plugin-oidc`・`backend` の 6 crate。`scripts/check-crypto-primitives.sh` の本番メンバーの分類と同じ。
+  - うち本体は `core`・`secret`・`db-tests`・`client` の 4 crate（`LIB-1`・`LIB-14`）。`plugin-oidc` は同梱の Plugin、`backend` は暫定の置き場（`D-2026-11-20-1`）。
+  - 参考として別に数える: 試験専用・組込み先寄りのメンバー（`rp-stub`・`console-stub`・`it-harness`・`e2e-harness`・`load-harness`・`trial-deps`・`minimal-host`・`adapter-pg`）。
+- 出力中の絶対パスは `<repo>` に置き換えた。
+
+### 2. 基準
+
+- 実行時の base: `origin/main` の `6de52936`。
+- spec の pin: `6a17f4069c6ab89936aeb2e00c7778b5df679d5e`（`docs/spec`。この実行環境では submodule を取得しておらず、spec 本文は読んでいない。ID は公開の規約・記録での使われ方に拠る）。
+- ツールの版: cargo 1.100.0 (3acc79c0c 2026-11-05)、rustc 1.100.0 (0ef1bc386 2026-11-09)。
+
+### 3. 測り方
+
+| コマンド | 終了コード | 出力の要点 |
+|---|---|---|
+| `cargo metadata --format-version 1 --locked`（`dependencies[]` の `name`・`kind`・`optional`・`source`・`req`・`features`・`uses_default_features` を jq で集計） | 0 | 次節の表の元データ |
+| `cargo tree --locked -p fandhe-auth-<名前> -e normal,build --depth 1 --target all`（本番 6 crate） | 0 | 次節の normal の列 |
+| `cargo tree --locked -p fandhe-auth-<名前> -e dev --depth 1 --target all`（本番 6 crate） | 0 | 次節の dev の列 |
+| `cargo tree --locked -p fandhe-auth-<名前> -e normal,build --target all --prefix none`（推移を含む。本番 6 crate） | 0 | 推移の木に現れる暗号の名前は `subtle` だけ（`psl`・`psl-types` は暗号に関わらない） |
+| `cargo tree --locked -p fandhe-auth-core -e features,normal --depth 1 --target all` | 0 | `psl`・`subtle`・`fandhe-auth-secret` の `default`。feature の広がりは無い |
+| `cargo tree --locked --workspace -e normal,build[,dev] --target all -i <名前>`（`subtle`・`ring`・`aws-lc-rs`・`jsonwebtoken`・`rand`・`rand_core`・`getrandom@0.2.17`・`getrandom@0.4.3`・`sha2`・`hmac`） | 0 | 次の逆引きの結果の表 |
+| 同上（`argon2`・`webauthn-rs`・`openssl`・`rsa`） | 101 | `package ID specification ... did not match any packages`（lock に無い名前の期待した未解決。根拠は次行） |
+| `grep -c '^name = "<名前>"' Cargo.lock` | 名前ごとに下の注 | 件数は結果 3 の表 |
+| `grep -c '^name = ' Cargo.lock` | 0 | `208` |
+
+`cargo tree -i` は一致が無いと非 0 で終わり、normal,build だけで一致が無いと `warning: nothing to print.` で終わるため、合否は終了コードだけで決めず出力で確かめる（`.claude/rules/dependency-policy.md`）。
+`grep -c` は一致 0 件で終了コード 1 を返す（標準出力は `0`）。
+
+### 4. 結果 1: 本番 6 crate の直接依存の全件
+
+| crate | 本体か | kind | 依存名 | 版の要求 | feature | 暗号に関わるか | 区分 |
+|---|---|---|---|---|---|---|---|
+| `core` | 本体 | normal | `fandhe-auth-secret`（path） | `*` | 既定 | 関わる（自前の秘密値の型） | - |
+| `core` | 本体 | normal | `subtle` | `^2.6.1` | 既定なし | 関わる | その他（定数時間の比較） |
+| `core` | 本体 | normal | `psl` | `^2.1.278` | 既定なし | 関わらない | - |
+| `core` | 本体 | dev | `ring` | `^0.17.14` | 既定なし | 関わる（試験専用） | 参考（試験専用。`crates/core/Cargo.toml` のコメントによる用途は、RFC 9449 の既知解を SHA-256・ES256 で流す試験） |
+| `secret` | 本体 | normal（optional） | `serde` | `^1.0.230` | `alloc`、既定なし | 関わらない | - |
+| `secret` | 本体 | dev | `serde_json`・`fandhe-auth-secret`（`serde` feature） | `^1.0.157`・`*` | 既定 | 関わらない | - |
+| `db-tests` | 本体 | normal | `fandhe-auth-core`・`fandhe-auth-secret`（path） | `*` | 既定 | 外部 crate の直接依存は 0 | - |
+| `client` | 本体 | - | なし | - | - | 直接依存 0 | - |
+| `plugin-oidc` | 同梱 Plugin | normal | `fandhe-auth-core`・`fandhe-auth-secret`（path） | `*` | 既定 | 外部 crate の直接依存は 0 | - |
+| `plugin-oidc` | 同梱 Plugin | dev | `ring` | `^0.17.14` | 既定なし | 関わる（試験専用） | 参考（試験専用。`crates/plugin-oidc/Cargo.toml` のコメントによる用途は、ES256 の署名・検証の試験） |
+| `backend` | 暫定の置き場 | - | なし | - | - | 直接依存 0 | - |
+
+件数（`cargo metadata` の `dependencies[]`）: `core` 4（normal 3・dev 1）、`secret` 3（normal 1・dev 2）、`db-tests` 2、`client` 0、`plugin-oidc` 3（normal 2・dev 1）、`backend` 0。
+`db-tests`・`client`・`backend` の dev に直接依存は無い（`cargo tree -e dev` の出力が根の 1 行のみ）。
+`secret` の `serde` は optional で、既定の feature では木に現れない。
+
+### 5. 結果 2: 区分ごとの一覧
+
+| 区分 | 本番の直接依存（実測） | 状態 | 規約にある実装の方針 | 根拠 ID |
+|---|---|---|---|---|
+| 署名 | 0 件 | 直接の依存 0（未導入） | JWT の署名・検証は `aws-lc-rs` か `ring`（選定は人が決める） | `SIGN-1`・`DPOL-10`・`DPOL-11`・`DPOL-17` |
+| 検証（署名の検証） | 0 件 | 同上 | 同上 | 同上 |
+| 乱数 | 0 件 | 直接の依存 0（未導入） | 規約に crate の指定は無い | `HOST-2`・`HOST-22` |
+| ハッシュ（パスワードハッシュを含む） | 0 件 | 直接の依存 0（未導入） | 規約に crate の指定は無い | `SECR-4`・`SECR-8`・`SECR-34` |
+| WebAuthn の検証 | 0 件 | 直接の依存 0（未導入） | `webauthn-rs` 0.5.5（版の記録） | `PKEY-4` |
+| その他（定数時間の比較） | 1 件: `core` の normal の `subtle` | 導入済み | - | `AMTH-17` |
+
+### 6. 結果 3（参考）: 本番の外のメンバーと lock の逆依存
+
+試験専用・組込み先寄りのメンバーの暗号に関わる直接依存:
+
+| crate | kind | 依存名 |
+|---|---|---|
+| `adapter-pg` | normal | `ring`（`sqlx` 経由で `sha2`・`hmac`・`rand`・`getrandom` も木に入る） |
+| `rp-stub` | normal | `ring` |
+| `it-harness`・`load-harness` | dev | `ring` |
+| `trial-deps` | dev | `jsonwebtoken`（`aws_lc_rs`・`use_pem`）・`aws-lc-rs`・`pem`（推移で `proptest` が `rand` 系を引く） |
+
+`cargo tree -i` の逆引きの根（normal,build）:
+
+| 名前 | 根に現れる本番の crate | 根に現れる本番以外の crate |
+|---|---|---|
+| `subtle` | `core`（とその利用側の `db-tests`・`plugin-oidc`） | `adapter-pg`（経由） |
+| `ring` | なし | `adapter-pg`・`rp-stub`（`it-harness`・`load-harness` は経由） |
+| `rand`・`rand_core`・`sha2`・`hmac`・`getrandom` | なし | `adapter-pg` の木（`sqlx` 経由） |
+| `aws-lc-rs`・`jsonwebtoken` | 一致なし（`nothing to print`、終了コード 0） | dev を含めると `trial-deps` |
+
+`ring` は dev を含めると本番の `core`・`plugin-oidc` も根になる（試験専用）。
+
+lock にある名前の件数（`grep -c`）: `subtle` 1・`ring` 1・`aws-lc-rs` 1・`jsonwebtoken` 1・`pem` 1・`rand` 1・`rand_core` 1・`getrandom` 2・`sha2` 1・`hmac` 1・`psl` 1・`argon2` 0・`webauthn-rs` 0・`openssl` 0・`rsa` 0。総数 208。
+`openssl`・`rsa` は lock に 0 件で、本番の依存の木にも無い（`DPOL-18`。判定は人が行う）。
+
+### 7. `TASK-715` の 1/4 との差
+
+- 区分が違う。`TASK-715` は署名・検証・乱数・WebAuthn・TOTP の 5 区分で、本記録は ハッシュ（パスワードハッシュを含む）と定数時間の比較を含み、TOTP を含まない。
+- 基準が進んでいる。`core` に通常の依存として `subtle`（`AMTH-17`）と `psl` が入った。`TASK-715` の記録の時点では本体 4 crate の直接依存は 0 件だった。
+- `core`・`plugin-oidc` に dev 依存の `ring` が入った（`TASK-715` の記録の時点では本体の dev は 0 件）。
+- lock の総数は 69 から 208 になった。
+
+### 8. 未決・人が決めること
+
+- 「本番 crate」の範囲の読み（6 crate か、本体 4 crate か）。試験専用・組込み先寄りのメンバーを対象にするか。
+- 署名の実装の選定（`DPOL-10`・`DPOL-11`）。
+- WebAuthn の検証を置く crate。
+- パスワードハッシュの crate（使う場面が本体にあるかを含む）。
+- `core`・`plugin-oidc` の dev の `ring` を本番の依存の一覧に含めるか。
+
+### 9. 判定
+
+判定者: （空）／日付: （空）／結果: （空）
+
+## 2/4 自前の暗号の走査の仕組み（#286）
+
+後続の段で書く。
+
+## 3/4 走査の CI への搭載（#287）
+
+後続の段で書く。
+
+## 4/4 PoC の結果との比較（#288）
+
+後続の段で書く。
