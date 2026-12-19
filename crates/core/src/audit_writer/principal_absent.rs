@@ -35,6 +35,7 @@ mod tests {
     use super::*;
     use crate::audit_writer::AuditWriter;
     use crate::audit_writer::failed_attempt::FailedAttempt;
+    use crate::audit_writer::notice_delivery::{NoticeDeliveryFailure, PrincipalNotice};
     use crate::audit_writer::test_support::{Mock, block_on, pid};
     use crate::db_contract::{AuditKind, Rejection, StoreError};
     use std::collections::HashMap;
@@ -60,7 +61,7 @@ mod tests {
                 FailedAttemptReuseDetected
             ]
         );
-        assert_eq!(AuditEventKind::ALL.len() - class_b().len(), 5);
+        assert_eq!(AuditEventKind::ALL.len() - class_b().len(), 7);
     }
 
     #[test]
@@ -117,6 +118,12 @@ mod tests {
             AuditEvent::register_ok(pid(), 1),
             AuditEvent::login_ok(pid(), 1),
             AuditEvent::session_revoked(pid(), 1),
+            AuditEvent::notice_delivery_failed(
+                PrincipalNotice::Recovery,
+                NoticeDeliveryFailure::Rejected,
+                pid(),
+                1,
+            ),
         ] {
             assert!(!ev.lacks_required_principal());
         }
