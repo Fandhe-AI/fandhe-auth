@@ -1,8 +1,8 @@
 //! 静的な設定からの登録の読み込み（TASK-296 の 2/8。`OCL-1`・`OCL-3`）。名前・形はすべて仮称（人が決める。提案）。
 //!
 //! 組込み先が設定を読み、項目名と値の組へ詰めて渡す。この module はファイル・環境変数・書式を扱わない（`HOST-22`）。
-//! 結果は不変で、登録を変える口を持たない（`OCL-2`・`OCL-8` の向き）。必須の項目の欠け（#420）と表示名の検査（`OCL-63`）は
-//! 読み込みの中で必ず行う。組み合わせの検査（#422）は含まない。一部でも拒否すれば全体を拒否する。
+//! 結果は不変で、登録を変える口を持たない（`OCL-2`・`OCL-8` の向き）。必須の項目の欠け（#420）・表示名の検査（`OCL-63`）・
+//! 種別と認証方式の組み合わせの検査（`OCL-5`）は読み込みの中で必ず行う。一部でも拒否すれば全体を拒否する。
 //! 型の誤りは位置と一覧の項目名だけを持ち、入力の値を載せない。一覧に無い項目の名前は入力そのものなので、
 //! `UnknownItem` は名前を保持も出力もせず、常にその登録の中の位置だけを返す。
 
@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 use fandhe_auth_secret::SecretString;
 
 use super::client_name::{RegistrationRejected, check_client_name};
+use super::credentials::{CombinationRejected, check_credentials};
 use super::{
     CLIENT_REGISTRATION_ITEM_NAMES, ClientId, ClientName, ClientRegistration, ClientType,
     LifetimeSecs, RedirectUri, SectorId, TokenEndpointAuthMethod, VerificationKey,
@@ -85,6 +86,8 @@ pub(crate) enum LoadFailure {
     RepeatedClientId,
     /// 項目ごとの検査を通らない。項目名と理由だけを持つ。
     RejectedItem(RegistrationRejected),
+    /// 種別・認証方式・資格情報の組み合わせが合わない。項目名と理由だけを持つ。
+    RejectedCombination(CombinationRejected),
 }
 
 /// 読み込みの失敗。何件目の登録か（0 始まり）と理由だけを持つ。
@@ -119,13 +122,16 @@ impl std::fmt::Display for RegistrationLoadError {
                 write!(f, "registration {i}: duplicate client_id")
             }
             LoadFailure::RejectedItem(r) => write!(f, "registration {i}: rejected item {r}"),
+            LoadFailure::RejectedCombination(r) => {
+                write!(f, "registration {i}: rejected combination {r}")
+            }
         }
     }
 }
 
 impl std::error::Error for RegistrationLoadError {}
 
-/// 読み込んだ登録の不変の写し。必須の項目と表示名は検査済みで、組み合わせ（#422）は未検査。
+/// 読み込んだ登録の不変の写し。必須の項目・表示名・組み合わせは検査済み。
 /// 変更・再読み込みの口と内部可変性は持たない。
 pub(crate) struct LoadedRegistrations {
     items: Vec<ClientRegistration>,
@@ -166,6 +172,7 @@ pub(crate) fn load_registrations(
         let wrap = |failure| RegistrationLoadError { index, failure };
         let reg = convert(entry).map_err(wrap)?;
         check_client_name(&reg).map_err(|r| wrap(LoadFailure::RejectedItem(r)))?;
+        check_credentials(&reg).map_err(|r| wrap(LoadFailure::RejectedCombination(r)))?;
         if items.iter().any(|c| c.client_id() == reg.client_id()) {
             return Err(wrap(LoadFailure::RepeatedClientId));
         }
