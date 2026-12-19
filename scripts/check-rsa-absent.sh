@@ -138,6 +138,7 @@ run_tree_rsa() {
 }
 
 # run_bans <dir> <errfile>: cargo-deny の bans を --format json で流す。終了コードを RC に入れる。
+# cargo-deny 0.19.8 は JSON の診断を標準エラーに出し、標準出力は空（実測）。そのため標準エラーを読む。
 run_bans() {
   RC=0
   (cd "$1" && cargo deny --locked --format json check --config "${ROOT_DIR}/deny.toml" --disable-fetch bans) >/dev/null 2>"$2" || RC=$?
@@ -334,6 +335,13 @@ main() {
         log "info (not gated): bans ${code} ${sev} ${n}"
       fi
     done
+    case "${b_banned}" in
+      '' | *[!0-9]*)
+        log "error: cannot read banned count from cargo-deny bans output; cannot inspect"
+        unfit=1
+        b_banned=0
+        ;;
+    esac
     if [ "${b_banned}" -ne 0 ]; then
       log "violation: B1 rsa is banned in the dependency graph (${b_banned})"
       bad=1
