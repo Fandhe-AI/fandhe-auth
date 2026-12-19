@@ -86,6 +86,11 @@ async fn listed(pool: &PgPool, p: u8) -> usize {
         .len()
 }
 
+/// 競合による `Retryable`・`Rejected` は想定内。それ以外の失敗は想定外。
+fn is_unexpected(r: &Result<(), StoreError>) -> bool {
+    matches!(r, Err(StoreError::Unknown))
+}
+
 fn rec<C>(c: C) -> Recorded<C> {
     Recorded::new(c, ChangeKind::Revocation)
 }
@@ -307,10 +312,14 @@ async fn concurrent_writes_never_revert_enrollment() {
         let pool = pool.clone();
         writers.push(tokio::spawn(async move {
             let rev = PgRevocationStore::new(pool.clone());
+            // (登録の成功, 失効の成功, 想定外の失敗) の件数。競合による Retryable・Rejected は想定内。
+            let (mut reg_ok, mut rev_ok, mut unexpected) = (0u32, 0u32, 0u32);
             for j in 0..5u8 {
                 let c = 0x10 + i * 8 + j;
-                let _ = register(&pool, 1, c).await;
-                let _ = rev
+                let r = register(&pool, 1, c).await;
+                reg_ok += u32::from(r.is_ok());
+                unexpected += u32::from(is_unexpected(&r));
+                let r = rev
                     .revoke_credential_with_notice(rec(CredentialRevocation::new(
                         pid(1),
                         cid(c),
@@ -318,15 +327,29 @@ async fn concurrent_writes_never_revert_enrollment() {
                         100,
                     )))
                     .await;
-                let _ = seed_not_enrolled(&pool, 1).await;
+                rev_ok += u32::from(r.is_ok());
+                unexpected += u32::from(is_unexpected(&r));
+                // 準備の再実行は主キー違反で失敗するのが正しい（種類は問わない）。成功は巻き戻しの疑い。
+                let r = seed_not_enrolled(&pool, 1).await;
+                unexpected += u32::from(r.is_ok());
             }
+            (reg_ok, rev_ok, unexpected)
         }));
     }
+    let (mut reg_ok, mut rev_ok, mut unexpected) = (0u32, 0u32, 0u32);
     for w in writers {
-        w.await.expect("join");
+        let (a, b, c) = w.await.expect("join");
+        reg_ok += a;
+        rev_ok += b;
+        unexpected += c;
     }
     done.store(true, Ordering::SeqCst);
     let (seen_enrolled, bad, reads) = reader.await.expect("join");
+    assert_eq!(unexpected, 0, "unexpected write failures");
+    assert!(
+        reg_ok > 0 && rev_ok > 0,
+        "writers must succeed at least once"
+    );
     assert!(reads > 0 && seen_enrolled, "reader must observe Enrolled");
     assert_eq!(bad, 0, "enrollment reverted after being observed");
     assert_eq!(state(&pool, 1).await, ENR);
