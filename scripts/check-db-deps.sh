@@ -7,7 +7,7 @@
 #   表（db-impl: fandhe-auth-db と fandhe-auth-db-*、storage-impl: adapter-pg・minimal-host、db: check-lib-deps.sh の区分 db を source して導く）と照合する。
 #   dev の辺・全 feature を合否に入れるのは厳しい側の案で、人が決める（check-lib-deps.sh は dev・全 feature を見ない）。
 # 実行のたびに自己試験（陰性対照 D1〜D12）を先に流す。出力は crate 名・件数・分類名だけ（cargo の生の出力・標準エラーは絶対パスを含み得るため出さない）。
-# 限界: 組込み先の最終バイナリ・crates/trial-deps/fuzz は対象外。表への書き込みの走査は scripts/check-db-writes.sh（3/4）、CI への結線は #296。
+# 限界: 組込み先の最終バイナリ・crates/trial-deps/fuzz は対象外。表への書き込みの走査は scripts/check-db-writes.sh（3/4）、CI へは scripts/lint.sh（`make lint`・lint ジョブ）から呼ばれる。
 # 検査を外す引数・環境変数は作らない（DPOL-30〜32）。呼び出し元: `make db-deps`（名前は暫定）。
 #
 # 終了コード: 0 合格 / 1 違反または自己試験の異常 / 2 検査不能（fail-closed）。

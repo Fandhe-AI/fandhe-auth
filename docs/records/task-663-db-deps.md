@@ -165,4 +165,22 @@
 
 ## 4/4（#296）
 
-未記入（Issue #296 で埋める）。
+事実だけを書く。判定は人（ACPT-7）。
+
+- 範囲: 2 つの検査を CI の既存ジョブに結線し、検出力の対照を `make test-hooks` に足した。`ci.yml` は変えていない（ジョブ名・required の登録名は不変）。
+- 結線先: `check-db-deps.sh` は `scripts/lint.sh` の末尾（lint ジョブ。`cargo tree --locked` が要り、toolchain とキャッシュを持つのが lint ジョブだけのため）。`check-db-writes.sh` は `scripts/check.sh` の末尾（check ジョブ。cargo 不要）。どちらも裸の行で、外す引数・環境変数は無い。
+- 対照: `scripts/hooks/test-hooks-22.sh`（part 22）。使い捨ての workspace・git の木で本物の script を流し、終了コードと出力の断片の両方で判定する。DW0〜DW5（db-writes。足す前 0・足した後 1・区分に無い crate は 2）、DD0〜DD6（db-deps。normal・dev・storage-impl・外部ドライバー・推移・古い lock は 2）、`check.sh` の結線（スタブで 0・1・2）。part 12 の `lint.sh` の試験にも `check-db-deps.sh` を足した。
+- 基準: `origin/main` の `3b526a03`。cargo 1.100.0・rustc 1.100.0。
+- 流した結果（2026-12-19、ローカル）:
+
+| コマンド | 終了コード | 要点 |
+| --- | --- | --- |
+| `make lint` | 0 | 末尾で db-deps の selftest ok（D1-D12）・`scan fandhe-auth-client: 0`・`scan fandhe-auth-rp-stub: 0`・ok の行（types・frontend は not present） |
+| `make check` | 0 | 末尾で db-writes の selftest ok・`scan fandhe-auth-client: 0`・`scan fandhe-auth-rp-stub: 0`・ok の行 |
+| `make test-hooks` | 0 | `# passed: 2416, failed: 0`。part 22 は 19 件が全て ok、所要は part 単体で約 5 秒、全体で約 2 分 43 秒 |
+| 変異（`lint.sh` の呼び出しに `|| true`・`check.sh` から db-writes の行を消す） | - | part 12 と part 22 の該当ケースが `not ok` になることを確かめ、戻して差分 0 |
+
+- CI での結果: 未検証（CI の結果を読む前）。
+- 限界: macOS・bash 3.2 の 2 ジョブは PR では流れず main への push で初めて流れる。BSD awk は未検証。発見的な走査で、人のレビュー（TASK-83）の代わりにならず、`DPOL-7` を確定にしない。PR の head が script を書き換えれば検査を外せる（既存の検査と同じ構造の限界）。
+- 結線で合否を左右するようになった未決（人が決める。Claude の案は今の厳しい側）: `rp-stub` を gate に含めるか / dev の辺・全 feature を合否に入れるか / W2（契約の trait の名前）とコメントも数える扱い / `minimal-host` を実装とみなすか / ターゲット名 `db-deps`・`db-writes` / `types`・`frontend` の新設（`LIB-15`）。workspace に crate を足すときは `dpol7_class` への追記が要る（無いと lint・check が 2 で止まる。fail-closed）。
+- 判定の欄: （人が記入）

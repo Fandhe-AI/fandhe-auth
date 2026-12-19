@@ -2,6 +2,7 @@
 # Rust の静的検査（ソースは変更しない。整形の適用は `make fmt`）。
 # rustfmt の差分検査 → clippy（警告をエラーにする）→ crate 間の依存の向きの検査 → openssl の vendored の検査（DPOL-13）→
 # 本体の crate の禁止の依存の検査（check-lib-deps.sh。LIB-2・DPOL-1・TASK-714・#5164）を順に流す。
+# DB 実装への依存の検査（check-db-deps.sh。DPOL-7・TASK-663 4/4）も末尾で流す（`cargo tree --all-features` は解決を見るだけでビルドしない）。
 # --all-features は使わない（DPOL-31）。CI の lint ジョブが `make lint` 経由で呼ぶ（TASK-6）。
 # 呼び出し元: `make lint`。
 set -euo pipefail
@@ -27,3 +28,4 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 "${DIR}/check-crate-deps.sh"
 "${DIR}/check-openssl-vendored.sh"
 "${DIR}/check-lib-deps.sh"
+"${DIR}/check-db-deps.sh"
