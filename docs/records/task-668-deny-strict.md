@@ -1,7 +1,7 @@
 # TASK-668 厳格版 deny.toml の記録
 
 `TASK-668`（親 Issue #321）の記録の置き場。根拠は `DPOL-15`・`DPOL-16`（関連は `DPOL-18`・`DPOL-20`・`TASK-669`・`TASK-680`）。
-3/6・4/6・5/6（Issue #324・#325・#326）の節を埋め、6/6 は見出しだけ置く。
+3/6〜6/6（Issue #324〜#327）の節を埋める。
 
 この文書は実行したコマンドと出力の事実だけを書く。判定・「確定」への変更・例外の承認は人が行う（`ACPT-7`）。
 判定の欄は空けてある。spec の本文は転記せず ID で引く。
@@ -201,4 +201,83 @@ cargo deny --manifest-path crates/trial-deps/fuzz/Cargo.toml --locked --format j
 
 ## 6/6 版を変えた終了コード（#327）
 
-未記入。
+### 1. 目的と範囲
+
+- `DPOL-16` のうち、cargo-deny の版を変えても、同じ入力での終了コードが変わらないかを取る。
+- 記録だけの段で、`deny.toml`・スクリプト・Makefile・CI（`CARGO_DENY_VERSION` を含む）は変えない。常設の検査は `TASK-669`・`TASK-680` の範囲。
+
+### 2. 基準
+
+- base: `origin/main` の `e9b55763`。`deny.toml` の blob hash: `b2442fb8490740aeb3b0599a77a0904030d6675f`（実行の前後で同じ）。
+- spec の pin: `6a17f4069c6ab89936aeb2e00c7778b5df679d5e`（`docs/spec`。本文は読んでいない）。
+- cargo 1.100.0 (3acc79c0c 2026-11-05)。実行日: 2026-12-19。
+- 比べた cargo-deny は 3 版。
+  - 0.19.8: 手元に入っている版（CI の `CARGO_DENY_VERSION` と同じ）。基準にした。
+  - 0.20.2・0.22.3: GitHub Releases の `x86_64-unknown-linux-musl` の tar.gz を `<tmp>` に取り、`.sha256` と Releases API の `digest` の両方と照合してから展開した。PATH・`<cargo-home>/bin` には入れず、実体の絶対パスで呼んだ。
+    - 0.20.2: SHA256 `9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f`
+    - 0.22.3: SHA256 `f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c`
+- DB: `<cargo-home>/advisory-dbs/advisory-db-<hash>`。基準の版で `cargo deny fetch` を 1 回だけ流し（終了コード 0、出力なし）、以後の実行は全て `--offline` で取得しなかった。3 版とも同じディレクトリを読む（DB のディレクトリは 1 つだけ）。HEAD の commit は `5b2b7853b76ff541d8c5af72de0f8b919abed179`、tree は `20d6af32f3a4be4bcfd7edcb8070085d3dc5ade3`（4/6・5/6 と同じ）。
+  これは観測した事実で、`DPOL-33` の DB の版の記録・取得日の記録ではない（`TASK-679` で決める）。
+- lockfile の blob hash（実行の前後で一致）: 陽性 `cffd3fe770bbcd51a65a756e57cf1b2db148e17d`、陰性 `db698dfafe885e9dace19e2fcdca0f2d84d35e90`、実の workspace `1c31adb579f1238ee25f8d003b54cc0389782df9`、`crates/trial-deps/fuzz` `579049c1ae090c0cb225efa397c68ea4d39b8da0`。`git diff --exit-code` も 0。
+
+### 3. 構成と手順
+
+- 陽性・陰性の構成は 3/6 と同じ形で `<tmp>` に 1 回だけ作り、3 版で使い回した（陽性は `rsa = { version = "=0.9.10", default-features = false }` の 1 行あり、陰性は依存なし。陽性の lock の package 数は 35、陰性は 1）。`rsa` を名指す manifest・lockfile は repo に置いていない。
+- 出力は全て repo の外の一時ファイルに受けた（JSON は stderr）。全体の `check`（licenses・sources を含む）は流していない。
+- 版の呼び方は、実体の絶対パスで `cargo-deny` を直接呼ぶ形に揃えた。引数の形は版で違う。
+  - 0.19.8 は `--config` が `check` の後ろの引数で、0.20.2・0.22.3 では `--config` が `check` の前のグローバルな引数になっていた。この差で、最初の試行（0.19.8 の形のまま渡した）は 0.20.2・0.22.3 が `--config` を受け付けず、全行が終了コード 2 になった。これは設定の解釈ではなく引数の形の誤りで、版の差には数えず、引数の形を直して全行を流し直した（最初の試行の出力は使っていない）。
+  - 0.22.3 の `check` に `--disable-fetch` は無く、`--offline`（グローバル）が取得を止める。全版で `--offline` に揃えた。
+
+```text
+# 0.19.8
+<bin-0.19.8> --manifest-path <manifest> --locked --offline --format json check --config <worktree>/deny.toml <which>
+# 0.20.2・0.22.3
+<bin-<ver>> --manifest-path <manifest> --locked --offline --format json --config <worktree>/deny.toml check <which>
+```
+
+- 実の workspace の行は `--manifest-path` を付けず worktree のルートで流した。`<which>` は `bans`・`advisories`・`bans advisories`。`crates/trial-deps/fuzz` は `advisories` だけ。
+
+### 4. 結果
+
+終了コード（左から 0.19.8・0.20.2・0.22.3。最初の試行を除いた 27 行）。
+
+| 検査 | 構成 | 0.19.8 | 0.20.2 | 0.22.3 | 一致 | 判定 |
+|---|---|---|---|---|---|---|
+| `bans` | 陽性 | 2 | 2 | 2 | 一致 | |
+| `bans` | 陰性 | 0 | 0 | 0 | 一致 | |
+| `bans` | 実の workspace | 2 | 2 | 2 | 一致 | |
+| `advisories` | 陽性 | 1 | 1 | 1 | 一致 | |
+| `advisories` | 陰性 | 0 | 0 | 0 | 一致 | |
+| `advisories` | 実の workspace | 0 | 0 | 0 | 一致 | |
+| `advisories` | `crates/trial-deps/fuzz` | 0 | 0 | 0 | 一致 | |
+| `bans advisories` | 陽性 | 3 | 3 | 3 | 一致 | |
+| `bans advisories` | 実の workspace | 2 | 2 | 2 | 一致 | |
+
+診断の件数（`code` 別。0.19.8・0.20.2・0.22.3 の順）。
+
+| 検査 | 構成 | 件数 | 版の間の差 |
+|---|---|---|---|
+| `bans` | 陽性 | `banned` 1・1・1 | なし |
+| `advisories` | 陽性 | `vulnerability` 1・1・1 | なし |
+| `bans`・`advisories` | 陰性・fuzz・`advisories` の実の workspace | 診断 0・0・0 | なし |
+| `bans` | 実の workspace | `wildcard` 10・9・9、`duplicate`（warning）4・4・4 | あり（0.19.8 だけ 1 件多い） |
+| `bans advisories` | 実の workspace | `bans` の分は上と同じ、`advisories` は 0・0・0 | あり（同上） |
+
+- 版の間の差は `wildcard` の 1 件だけで、終了コードは変わらない。0.19.8 の出力にだけ `fandhe-auth-secret` の `wildcard` が 1 件あり（`crates/secret` の dev-dependency の自己参照 `path = "."`）、`fandhe-auth-adapter-pg` の `wildcard` は 0.19.8 が 5 件、0.20.2・0.22.3 が 4 件だった（外れた 1 件は特定していない）。
+- summary の `errors`・`warnings` の数も上の件数と一致した。設定の非推奨の警告など、上の表にない診断は 0 件。
+
+### 5. 読み（書き手の読み）
+
+- この 3 版・この入力では、9 行すべてで終了コードが同じだった。止める条件（終了コードの食い違い、`deny.toml` の拒否）には当たらなかった。
+- 実の workspace の `bans` は、どの版でも `wildcard` で終了コード 2 のままで、3/6 から持ち越しの失敗。直し方は人が決める（`DPOL-20`）。
+- 版の間で診断の数が動く例があった（`wildcard`）。終了コードは同じでも、件数を比べる検査を後で置くなら、版を固定して比べる必要がある。
+- 引数の形が版で違う（`--config` の位置、`--disable-fetch` の有無）ため、版を上げるときは CI の呼び方の確認が要る（`TASK-680`）。
+
+### 6. 限界
+
+- 比べたのは 3 版（0.19.8・0.20.2・0.22.3）だけで、間の版（0.21 系など）は見ていない。
+- DB の 1 時点、索引の 1 状態で流した。DB と索引は日々動く。
+- `licenses`・`sources` は見ていない（`[licenses]`・`[sources]` が未設定で、版と関係なく失敗する。`TASK-673`）。
+- 0.20.2・0.22.3 はプレビルトの musl のバイナリ、0.19.8 は手元に入っている版（取得元は未確認）。ビルドの違いは見ていない。
+- 偽の DB・`HOME` の差し替えは防げない（`TASK-679` の限界）。
+- 結果は参考結果で、`DPOL-16`・`DPOL-34` の合格とは書かない。判定は人が行う（`ACPT-7`）。
