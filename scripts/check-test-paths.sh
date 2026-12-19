@@ -594,13 +594,19 @@ def scan(root, files, prod, test_only):
 
     # package.build で build.rs 以外を指す場合も F4 の対象にする
     build_scripts = set()
+    fileset = set(files)
     for mdir in manifests:
         try:
             pb = tomllib.loads(read_text(os.path.join(root, (mdir + "/" if mdir else "") + "Cargo.toml"))).get("package", {}).get("build")
         except (Insp, tomllib.TOMLDecodeError, AttributeError):
             continue
         if isinstance(pb, str):
-            build_scripts.add(os.path.normpath(os.path.join(mdir, pb)))
+            bp = os.path.normpath(os.path.join(mdir, pb))
+            # 列挙対象（crates・Cargo.toml・.cargo）の外を指す build は走査できない（DPOL-28）。検査不能にする
+            if bp not in fileset:
+                errors.append("%s: build-script-outside-scan" % (((mdir + "/") if mdir else "") + "Cargo.toml"))
+                continue
+            build_scripts.add(bp)
     sentinel_src = 0
     for rel in sorted(files):
         base = os.path.basename(rel)
@@ -689,7 +695,7 @@ def main():
     out, errors, gate = scan(root, files, sys.argv[4].split(), sys.argv[5].split())
     for line in out:
         print(line)
-    sys.exit(1 if gate else (2 if errors else 0))
+    sys.exit(2 if errors else (1 if gate else 0))
 
 
 main()

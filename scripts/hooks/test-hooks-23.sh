@@ -179,6 +179,20 @@ t="$(tp_tree c6)"
 tp_add "${t}" crates/core/src/lib.rs '#[cfg(feature = $x)]'
 tp_run "C6 macro variable in predicate is not inspectable" "${t}" 2
 
+# C8 違反と読み取りエラーが同時にあっても 2（未走査の部分が残る）
+t="$(tp_tree c8)"
+tp_add "${t}" crates/core/Cargo.toml '[features]' 'test-login = []'
+tp_add "${t}" crates/core/src/lib.rs '#[cfg(feature = "serde"'
+tp_run "C8 violation with scan error is not inspectable" "${t}" 2 "[check-test-paths.sh] error: crates/core/src/lib.rs: unclosed-bracket"
+
+# C9 package.build が走査の対象の外を指す形は検査不能（DPOL-28）
+t="$(tp_tree c9)"
+tp_add "${t}" crates/core/Cargo.toml '[package.metadata.x]' 'k = 1'
+sed -i.bak '/^\[package\]/a build = "../../shared-build.rs"' "${t}/crates/core/Cargo.toml"
+rm -f "${t}/crates/core/Cargo.toml.bak"
+printf 'fn main() { println!("cargo:rustc-cfg=special"); }\n' > "${t}/shared-build.rs"
+tp_run "C9 package.build outside the scan is not inspectable" "${t}" 2 "[check-test-paths.sh] error: crates/core/Cargo.toml: build-script-outside-scan"
+
 # C7 引数を渡すと 2（外す口を作らない）
 c7_rc=0
 t="$(tp_tree c7)"
