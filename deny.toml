@@ -1,7 +1,7 @@
 # TASK-668 の厳格版。今は [graph]・[advisories]・[licenses]・[bans] を持つ。
 # [sources] は TASK-673 (5/6) で足す。
 # CI への結線は TASK-680。それまでの cargo-deny の結果は参考結果である。
-# 例外（advisories の ignore・bans の skip／skip-tree・licenses の exceptions）は入れない（DPOL-20）。
+# 例外は licenses の exceptions の r-efi の 1 件だけで、advisories の ignore・bans の skip／skip-tree は入れない（DPOL-20）。
 # やむを得ず足すときは、理由・期限・対象の範囲を同じ場所に書き、人が承認・記録する。
 
 [graph]
@@ -24,7 +24,7 @@ ignore = []
 # 今の依存で使われない項目も外さない（DPOL-24）。MPL-2.0 の許可の根拠も DPOL-22 で、fandhe-backend の許可リストへは足さない（DPOL-45）。
 # NCSA は入れていない。libfuzzer-sys のために全体許可にするか crate 限りの例外（[[licenses.exceptions]]）にするかは
 # TASK-668 の未決で、人が許可の範囲を記録するまで足さない（DPOL-20・DPOL-22 の 2026-11-20 追記・D-2026-11-20-9）。
-# LGPL はここに入れない。crate を限った例外は TASK-673 (3/6) で足す。
+# LGPL はここに入れない。crate を限った例外は下の [[licenses.exceptions]] に置く。
 allow = [
     "MIT",
     "Apache-2.0",
@@ -40,6 +40,16 @@ allow = [
 ]
 # ライセンス本文の照合の下限。QP-2 の厳格版と同じ値。
 confidence-threshold = 0.8
+
+# LGPL の限定的な例外（TASK-673 (3/6)）。全体の許可（上の allow）には入れない。
+# 理由: LGPL-2.1-or-later は MIT／Apache との選択の三重のものに限り、crate を限って認める（DPOL-22・D-2026-10-16-2 の (2)）。
+#       今の r-efi は MIT で通るため使われないが、維持する（DPOL-24・D-2026-10-17-34 の (2)）。
+# 対象: r-efi だけ。足すのは LGPL-2.1-or-later だけ。
+# 期限: 未定（spec に定めが見当たらない。人が決める。DPOL-20・TASK-671）。
+# 限界: r-efi 自身の式が LGPL-2.1-or-later だけに変わっても通る（三重の式であることまでは検査しない）。
+[[licenses.exceptions]]
+crate = "r-efi"
+allow = ["LGPL-2.1-or-later"]
 
 [bans]
 # 複数版は warn（暫定。参考結果の間は止めない。deny への引き上げは CI への結線の TASK-680 で決める）。DPOL-20 は例外を入れない規則で、skip 系は足さない。
