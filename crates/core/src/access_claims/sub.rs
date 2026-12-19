@@ -5,7 +5,7 @@
 //! 鍵は core に入れず、HMAC-SHA-256 は口で受ける（`SECR-5`・`SECR-16`・`DPOL-47`・`LIB-21`。鍵の共有は TASK-334）。
 //! 鍵が無ければ失敗し、代わりの鍵で導かない（`CLM-11`）。
 //! 43 文字は `CLM-4` では PoC の観測値で要件の値ではない。導き方の規定は検討中の `CLM-9`（TASK-331）にある。
-//! 形式条件の検査は `format`（#473）。範囲外: 発行の試験（#474〜#476）・保存。
+//! 形式条件の検査は `format`（#473）。3×1,000 件の発行の試験は `issuance_tests`（#474）。範囲外: #475・#476 の試験・保存。
 //! この部品があっても `CLM-4`・`CLM-6`・`CLM-7` を満たしたことにはならない（ACPT-7）。置き場と名前は仮称で、人の確認待ち（`LIB-15`）。
 
 use core::fmt;
@@ -17,7 +17,7 @@ use crate::dpop::base64url;
 mod format;
 #[expect(
     unused_imports,
-    reason = "check_sub_format callers land in later TASK-330 steps (#474); remove this expect when they start using it"
+    reason = "issuance-path callers are pending a human decision on wiring and the limit source (TASK-330 3/8 record); remove this expect when they start using it"
 )]
 pub(crate) use format::{SubFormatViolation, SubLengthLimit, check_sub_format};
 
@@ -161,5 +161,7 @@ pub(crate) fn derive_sub(
     Ok(DerivedSub(sub))
 }
 
+#[cfg(test)]
+mod issuance_tests;
 #[cfg(test)]
 mod tests;

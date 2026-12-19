@@ -113,3 +113,22 @@
 | 3 クライアントの導出値 | `clm4_three_deemed_clients_all_pass_at_derived_length` | 〔モック〕合格 |
 
 判定: （人が記入する）
+
+## 4/8 の記録（#474）
+
+- 基準: `origin/main` の `a11e9438`、`docs/spec` の pin は `fbc28b71`。
+- 置き場は `crates/core/src/access_claims/sub/issuance_tests.rs`（試験のみ。仮称。`LIB-15` の確認待ち）。3 クライアント × 1,000 件を `derive_sub` → `AccessTokenClaims::from_draft` で発行し、`check_sub_format` を当てる。
+- 数えたもの: 形式条件の違反、クライアントごとの `sub` の異なる値、クライアント間で一致する `sub`。`iat`・`exp`・`jti` は回ごとに変える。本人は毎回同じバイト列から作り直す。
+- 試験の口 `RingSubMac` は `ring` の HMAC-SHA-256（dev 依存のみ。本番の依存の木に入れない）。鍵は実行時の乱数で、source に置かない。`Debug` は固定の文字列。
+- 上限（255）は試験の中だけの仮の値で、自社 RP の値ではない（`A-2026-10-15-7`）。発行の経路への結線と、上限の渡し方は未決のまま（人に伺う）。
+- 範囲外: 20 回のログイン・復旧の前後（#475）、ブラウザ E2E（#476）、保存つきの取得（#477。`D-2026-10-23-5`）、`CLM-9`（TASK-331）、鍵の共有（TASK-334）。
+
+| 確かめたこと | 試験 | 結果 |
+| --- | --- | --- |
+| 違反 0・各クライアントで異なる値 1・クライアント間の一致 0 | `clm4_6_7_three_clients_by_1000_issuances` | 〔モック〕合格 |
+| 一致を数えられる（陰性対照） | `clm7_counter_detects_shared_sub_with_constant_port` | 〔モック〕合格 |
+| 異なる値を数えられる（陰性対照） | `clm6_counter_detects_varying_sub_with_per_call_port` | 〔モック〕合格 |
+| 違反を数えられる（陰性対照） | `clm4_counter_detects_violations_below_derived_length` | 〔モック〕合格 |
+| 口の `Debug` が鍵を出さない | `ring_sub_mac_debug_does_not_show_key` | 〔モック〕合格 |
+
+判定: （人が記入する）
