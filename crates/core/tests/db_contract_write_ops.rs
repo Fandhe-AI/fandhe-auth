@@ -93,13 +93,34 @@ fn r1_violation(name: &str) -> Option<&'static str> {
     None
 }
 
+/// `s` から識別子 `ident` の完全一致（前後が英数字・`_` でない）だけを除く。
+fn remove_whole_ident(s: &str, ident: &str) -> String {
+    let is_id = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find(ident) {
+        let before_ok = !rest[..i].chars().next_back().is_some_and(is_id);
+        let after = &rest[i + ident.len()..];
+        let after_ok = !after.chars().next().is_some_and(is_id);
+        if before_ok && after_ok {
+            out.push_str(&rest[..i]);
+        } else {
+            out.push_str(&rest[..i + ident.len()]);
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
 /// R2（原子性の外出し）の違反の理由を返す（無ければ `None`）。名前は全トークンを照合する。
 fn r2_violation(name: &str, sig: &str) -> Option<&'static str> {
     if name.split('_').any(|p| TX_WORDS.contains(&p)) {
         return Some("R2: 原子性の開始・終了を操作として外に出す名前");
     }
     // 外部ログインの接続の識別子 `ConnectionId` は DB の接続の型ではないので除いて照合する。
-    let sig = sig.replace("ConnectionId", "");
+    // 識別子の境界（前後が英数字・`_` でない）の `ConnectionId` だけを除く（`DbConnectionId`・`ConnectionIdPool` 等は残す）。
+    let sig = remove_whole_ident(sig, "ConnectionId");
     if TX_TYPES.iter().any(|t| sig.contains(t)) {
         return Some("R2: トランザクション・接続の型を署名に出す");
     }
@@ -386,8 +407,8 @@ fn audb_scan_is_not_vacuous() {
         .iter()
         .map(|(_, s)| s.matches("pub trait ").count())
         .sum();
-    // 14 の領域（TASK-584）に ExternalStore（TASK-800 2/6）・PendingAuthzStore（TASK-609 3/8）・RecoveryFlowStore（TASK-621 2/6）・IdentityLinkStore（TASK-751 4/8）を足して 18。
-    assert_eq!(traits, 18, "pub trait の数が 18 ではない");
+    // 14 の領域（TASK-584）に ExternalStore（TASK-800 2/6）・PendingAuthzStore（TASK-609 3/8）・RecoveryFlowStore（TASK-621 2/6）・IdentityLinkStore（TASK-751 4/8）・EnrollmentStore（TASK-758 1/6）を足して 19。
+    assert_eq!(traits, 19, "pub trait の数が 19 ではない");
 }
 
 #[test]
@@ -556,4 +577,12 @@ fn dpol_38_no_ops_feature_in_manifests() {
             panic!("{f}: {r}");
         }
     }
+}
+
+#[test]
+fn r2_connection_id_is_matched_on_identifier_boundary() {
+    // AUDB-2: `ConnectionId` そのものだけを除き、別の型名に含まれる `Connection` は検出する。
+    assert_eq!(r2_violation("open_x", "(&self, id: ConnectionId)"), None);
+    assert!(r2_violation("open_x", "(&self, id: DbConnectionId)").is_some());
+    assert!(r2_violation("open_x", "(&self, id: ConnectionIdPool)").is_some());
 }
