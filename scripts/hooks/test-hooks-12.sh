@@ -70,7 +70,7 @@ ld_lint="${work_dir}/lint-fx"
 mkdir -p "${ld_lint}/scripts" "${ld_lint}/bin"
 cp "${HOOKS_DIR}/../lint.sh" "${HOOKS_DIR}/../lib.sh" "${ld_lint}/scripts/"
 # スタブは STUB_TARGET が自分の名前のときだけ STUB_RC で終わり、それ以外は 0 で終わる。
-for ld_s in check-crate-deps check-openssl-vendored check-lib-deps; do
+for ld_s in check-crate-deps check-openssl-vendored check-lib-deps check-db-deps; do
   # shellcheck disable=SC2016 # スタブ内で展開させるため単引用符のままにする
   printf '#!/usr/bin/env bash\n[ "${STUB_TARGET:-}" = "%s" ] && exit "${STUB_RC:-0}"\nexit 0\n' "${ld_s}" > "${ld_lint}/scripts/${ld_s}.sh"
 done
@@ -85,7 +85,7 @@ if [ "${ld_got}" -eq 0 ]; then
 else
   fail "lint.sh: all checks exit 0 -> lint.sh exit 0" "got ${ld_got}"
 fi
-for ld_s in check-crate-deps check-openssl-vendored check-lib-deps; do
+for ld_s in check-crate-deps check-openssl-vendored check-lib-deps check-db-deps; do
   for ld_rc in 1 2; do
     ld_got=0
     PATH="${ld_lint}/bin:${PATH}" STUB_TARGET="${ld_s}" STUB_RC="${ld_rc}" "${HOOK_BASH}" "${ld_lint}/scripts/lint.sh" > /dev/null 2>&1 || ld_got=$?
@@ -102,6 +102,13 @@ if grep -Fxq '"${DIR}/check-lib-deps.sh"' "${HOOKS_DIR}/../lint.sh"; then
   pass "lint.sh calls check-lib-deps.sh as a bare command line"
 else
   fail "lint.sh calls check-lib-deps.sh as a bare command line" "line not found in scripts/lint.sh"
+fi
+# lint.sh が check-db-deps.sh を呼ぶこと（TASK-663 4/4・DPOL-7）。上と同じ形（行全体の一致）。
+# shellcheck disable=SC2016 # lint.sh の行をそのまま（展開せず）探す
+if grep -Fxq '"${DIR}/check-db-deps.sh"' "${HOOKS_DIR}/../lint.sh"; then
+  pass "lint.sh calls check-db-deps.sh as a bare command line"
+else
+  fail "lint.sh calls check-db-deps.sh as a bare command line" "line not found in scripts/lint.sh"
 fi
 # 表が本体の crate 自身に当たるなら検査不能（2）
 ld_rc=0
