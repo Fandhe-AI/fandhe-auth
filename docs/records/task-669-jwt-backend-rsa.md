@@ -69,3 +69,35 @@
 - `wildcard` の解消の方法（追跡先は未起票）。
 
 判定者・日付・結果: （空。人が記入する）
+
+## 3/4 RP 向け crate を検査の範囲に含める（#331）
+
+### 1. 目的と範囲
+
+- RP 向け crate（`fandhe-auth-client`）が `jwt-features`・`rsa-absent` の走査の範囲に入っていることを確かめる（`DPOL-17`・`DPOL-18`。関連 `DPOL-21`）。今までは `--workspace` から試験専用メンバーを除いた範囲に結果として入っていただけで、入っていることを確かめる処理は無かった。
+- 作ったもの: `scripts/check-openssl-vendored.sh` の共有部に `RP_PKGS`・`rp_missing`・`check_rp_scope`・`rp_selftest`。2 つの検査が自己試験の後と走査の前に呼ぶ。新しいスクリプト・make ターゲット・検査を外す口は足さない（`DPOL-30`〜`DPOL-32`）。
+- 規則 RP: 走査と同じ引数に `--depth 0` を付けた `cargo tree` の根の一覧に RP 向け crate が無ければ検査不能（終了コード 2）。取得の失敗・空の一覧・空の表も 2。範囲に入ったときは `RP scope: <名>` を 1 行出す。
+- 自己試験 RP1-RP8: 合成（あり・なし・似た名前・空の一覧・空の表）と、偽 workspace での実際の `cargo tree`（含む・`--exclude`・`members` に無い）。
+
+### 2. 基準
+
+- base: origin/main（`195d3c62`）。`PROD_FEATURES` は未設定。
+
+### 3. 実行の結果
+
+- `make rsa-absent`・`make jwt-features`: 終了コード 0。`selftest ok (RP1-RP8)`・`RP scope: fandhe-auth-client`。
+- 反転の確かめ（一時的な変更で、戻した）: `client` を `TEST_ONLY_PKGS` へ移すと両方とも終了コード 2。変更前は両方とも黙って 0 だった。`members` から外して `exclude` に入れた形は偽 workspace の自己試験 RP8 で 2 相当（不足）を確かめた。
+
+### 4. 限界
+
+- `client` の本番の依存は今 0 件で、合格は「範囲に入っている」ことの証拠にとどまる。
+- `DPOL-18` を満たしたとは言わない（bans の `wildcard` の error 10 件が残る）。`DPOL-17` も、前提の `jsonwebtoken` が本番の木に 0 件のため同じ。
+- RP 向け crate の検証部とその bans の検査は `DPOL-21`・`TASK-672`。`lint`・CI への結線は #332（4/4）。
+- `classify_tree` は、他の cargo が package cache のロックを待つ行が標準エラーに混じると 2 を返す（誤った合格にはならない。2/4 の不具合）。流し直しで通る。
+
+### 5. 未決・人が決めること
+
+- 試験専用の `rp-stub` を RP 向けに含めるか、`RP_PKGS` の持ち方、不在を終了コード 2 にすること。
+- 規則 RP は〔提案〕で暫定。
+
+判定者・日付・結果: （空。人が記入する）

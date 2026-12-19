@@ -40,6 +40,7 @@
 | `sector_identifier` | `OCL-3`・`CLM-9`・`OCL-39` | 文字列の newtype | 〔提案〕。決めるのは #420 と人 | #2137 | あり |
 | `first_party_rp` | `OCL-3`・`OCL-40` | 真偽 | 〔提案〕。「必須」を推す | #2137 | あり |
 | `introspect_audiences` | `OCL-3`・`OCL-57`・`OCL-58` | 文字列の集合 | 省略は空（`OCL-3`） | #3062 | あり |
+| `client_name` | `OCL-3`・`OCL-63` | 文字列の newtype（表示名） | 必須（`D-2026-12-11-1` の (3)(問5)(i)）。欠落の拒否は #420 | #6292（名前の検査） | あり |
 
 `client_secret_post` は認証方式に入れない（`OCL-19`。扱いは TASK-305）。ID トークンの署名方式は閉じた列挙で `none`・HS 系を表せない。
 
@@ -77,3 +78,18 @@
 ## 8/8 openidconnect の client で検証する（#425）
 
 2026-12-19 の注（TASK-330 2/8・#472）: `sector_identifier` の欄の型は `Option<SectorId>` になった（省略を値として表すだけ）。省略の扱い（必須か任意か）の決定は今も #420 と人で、上の表の行は書き換えない。
+
+2026-12-19 の注（#6292。上の文は記録した時点のもので、書き換えない）: 表示名 `client_name` の項目と名前の検査（`OCL-63`）を足した。
+
+- 項目: 一覧の末尾に `client_name`（必須）。`ClientRegistration` に欄と読み取りを足した。型は `ClientName`（検査前の値。`Debug` は値を出さない）。
+- 検査（`client_registry/client_name.rs` の `check_client_name`。名前は仮称）: Unicode のスカラー値で 1〜64、拒否する符号位置を含まない、前後に White_Space が無い、NFC である。
+  この順に見て、値は削らず書き換えない。拒否は項目名と理由の列挙だけを持ち、値・長さ・該当した文字を出さない。検査を外す設定は置かない。
+- 値の出どころ: 長さは `D-2026-12-01-1`、前後の空白と NFC は `D-2026-12-11-1` の (3)(問5)(ii)、拒否する符号位置は `D-2026-12-11-3` の (3)(表8) と `D-2026-12-18-6` の (3)(b)(ii)
+  （Cc・Cf・Zl・Zp と Default_Ignorable_Code_Point の和集合。その外には足さない）。
+- 版と表: Unicode 18.0.0 に固定（定数 `UNICODE_VERSION`）。表は `scripts/gen-unicode-tables.sh` の生成物（`crates/core/src/unicode_text/tables.rs`）で、入力の SHA-256 と件数を検算する。
+  外部 crate は試験の突き合わせだけ（`icu_properties`・`unicode-normalization`。core の dev-dependencies。`D-2026-12-19-2` の (3)(b)(i)。crate の選びは Claude の案）。
+  拒否の判定は `unicode_text::is_rejected_code_point` の 1 つで、`TASK-412`（#3871）も同じ関数を使う（`D-2026-12-18-6` の (3)(b)(iii)）。Unicode のデータ由来の表は `LICENSE-UNICODE`（Unicode License v3）を添える。
+- 試験: `client_registry/client_name/tests.rs`（境界・拒否・NFC・値を出さない・項目名）と `unicode_text/tests.rs`（版・件数・整列・全スカラー値での外部 crate との突き合わせ）。
+- この検査は HTML へ出す前のエスケープ（`UISF-2`）の代わりにならない。検証関数の起動時の呼び出しは組込み先が持つ。
+- 残り: 検証関数への結線（#419〜#421・#5294）、`DGRT-33` 側の利用（#3871）。`TASK-296` の工数の直し（`D-2026-12-19-2` の (5)(b)）は人が決める。
+  `D-2026-12-19-2` は `docs/spec` の pin（`6a17f40`）の外で、spec の `bec70e0` にある。`OCL-3`・`OCL-63` は検討中のまま（`ACPT-7`）。
