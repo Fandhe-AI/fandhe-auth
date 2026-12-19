@@ -64,6 +64,7 @@
 # 本文のバイト列は照合するが、圧縮・エンコードの展開と、複数行に分かれた値の復元はしない。
 # 保守的なヒューリスティックであり網羅的なスキャナの代替ではない。AAUD-30 の実行時の登録簿による走査とも別物。
 #
+# 既知の誤検知: 英字に続く sk- と長い綴り（記録ファイルのパス名など）にも当たる。規則の見直しは #6293 で利用者が決めるまで言い換えで避ける。
 # 誤検知時はダミー値・環境変数参照へ書き換える。`--no-verify` によるバイパスは行わない。
 #
 # 終了コード: 0 = 検出なし / 1 = 検出 / 2 = 検査を完了できない（fail-closed）。
@@ -241,6 +242,7 @@ expect_none() {
   if classify_line "$1"; then selftest_fail; fi
 }
 expect_rule vendor-token "+caf${hi} gh""p_abcdefghijklmnopqrstuvwx"
+expect_rule vendor-token "+k=s""k-abcdefghijklmnopqrstuvwx"
 expect_rule private-key "+${dash}BEGIN OPENSSH PRIVATE"" KEY${dash}"
 expect_rule private-key "+${dash}BEGIN ENCRYPTED PRIVATE"" KEY${dash}"
 expect_rule jwt "+x = eyJ""hbGciOiJFUzI1NiJ9.eyJ""zdWIiOiJ1c2VyMSJ9.abc"

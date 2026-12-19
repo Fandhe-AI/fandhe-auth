@@ -201,10 +201,16 @@ s3cr3tpass"
 jwt_value="eyJ""hbGciOiJFUzI1NiJ9.eyJ""zdWIiOiJ1c2VyMSJ9.abcdefghij"
 jwk_value="Abcdefghij""Abcdefghij""Abcdefghij""Abcdefghij""Abcdefghij"
 recovery_value="Abcd1234-Efgh5678-Ijkl9012"
+# sk- の選択肢の例示値（後ろの綴りはちょうど 20 文字以上）
+sk_body="Ab1_Cd2-Ef3Gh4Ij5Kl6Mn7"
+# shellcheck disable=SC2034 # part から参照する（本ファイルだけを検査すると未使用に見える）
+sk_value="s""k-${sk_body}"
 leak_needles="${leak_needles}
 ${jwt_value}
 ${jwk_value}
-${recovery_value}"
+${recovery_value}
+${sk_body}
+${sk_body:0:20}"
 
 
 last_out=""

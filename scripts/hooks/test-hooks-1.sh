@@ -12,6 +12,31 @@ print_header
 new_repo; stage src/app.txt "x = ${token}"
 check_scan "vendor token in new file" 1 src/app.txt
 
+# sk- の検出の強さを固定する（TASK-6・#6293）。前に付く文字が違っても当たること
+new_repo; stage src/app.txt "OPENAI_API_KEY=${sk_value}"
+check_scan "sk- token after equals" 1 src/app.txt
+expect_out "sk- token after equals rule id" "secret-scan: vendor-token: 1 line(s)"
+
+new_repo; stage src/app.json "{${q}k${q}: ${q}${sk_value}${q}}"
+check_scan "sk- token after double quote" 1 src/app.json
+expect_out "sk- token after double quote rule id" "secret-scan: vendor-token: 1 line(s)"
+
+new_repo; stage src/app.txt "Authorization: Bearer ${sk_value}"
+check_scan "sk- token after space" 1 src/app.txt
+expect_out "sk- token after space rule id" "secret-scan: vendor-token: 1 line(s)"
+
+new_repo; stage src/app.txt "${sk_value}"
+check_scan "sk- token at line start" 1 src/app.txt
+expect_out "sk- token at line start rule id" "secret-scan: vendor-token: 1 line(s)"
+
+new_repo; stage src/app.txt "$(printf 'x\351')${sk_value}"
+check_scan "sk- token after non-UTF-8 byte" 1 src/app.txt
+expect_out "sk- token after non-UTF-8 byte rule id" "secret-scan: vendor-token: 1 line(s)"
+
+new_repo; stage src/app.txt "k=s""k-${sk_body:0:20}"
+check_scan "sk- token with exactly 20 chars" 1 src/app.txt
+expect_out "sk- token with exactly 20 chars rule id" "secret-scan: vendor-token: 1 line(s)"
+
 new_repo; stage config.yml "${password_line}"
 check_scan "quoted password assignment" 1 config.yml
 
