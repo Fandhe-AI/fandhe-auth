@@ -47,10 +47,11 @@ fn code_part(src: &str) -> String {
             break;
         }
         let code = line.split("//").next().unwrap_or("");
+        // 行番号を実ファイルと一致させるため、コメント・空行も改行だけ残す
         if !code.trim().is_empty() {
             out.push_str(code);
-            out.push('\n');
         }
+        out.push('\n');
     }
     out
 }
