@@ -15,7 +15,10 @@ use crate::db_contract::PrincipalId;
 use crate::dpop::base64url;
 
 mod format;
-#[allow(unused_imports)]
+#[expect(
+    unused_imports,
+    reason = "check_sub_format callers land in later TASK-330 steps (#474); remove this expect when they start using it"
+)]
 pub(crate) use format::{SubFormatViolation, SubLengthLimit, check_sub_format};
 
 /// 用途の語（〔提案〕。値は未決）。`sid` の導出の用途の語とは別の値にし、同じ鍵で導く値が混ざらないようにする。
