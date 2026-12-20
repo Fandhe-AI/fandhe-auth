@@ -119,3 +119,4 @@
 - `crates/core/src/low_entropy_hmac/tests.rs` の `RecordingMac`（`SecretString` で期待する値を持つ試験専用の代替の口。呼び出しごとの一致の真偽だけを記録し、入力は残さない。`Debug`・`Display`・`Clone` は実装せず、型の検査で確かめる。試験 module 内の非公開の型。TASK-504 3/8・SECR-10・SECR-29・SECR-32）
 - `crates/core/src/delivered_code/store_tests.rs` の `RingMac`（HMAC の鍵を `ring::hmac::Key` で持つ試験専用の口。鍵は実行時に作る。`Debug`・`Display`・`Clone` は実装せず、型の検査で確かめる。試験 module 内の非公開の型。TASK-764 2/10・SECR-10・SECR-29・SECR-32）
 - `crates/core/src/delivered_code/store_tests.rs` の `RecordingMac`（`SecretString` で期待するコードを持つ試験専用の代替の口。呼び出しごとの一致の真偽だけを記録し、入力は残さない。`Debug`・`Display`・`Clone` は実装せず、型の検査で確かめる。試験 module 内の非公開の型。TASK-764 2/10・SECR-10・SECR-29・SECR-32）
+- `fandhe-auth-core` の `StartRequest`（`crates/core/src/device_authorization.rs`。crate 内。開始の要求の引数の値を `SecretString` で持ち、`param` は `&SecretString` を返して取り出しは呼び出し側の `expose()` だけ。`Debug` は固定の文字列で、`PartialEq`・`Display` は実装しない。TASK-411 1/8・SECR-10・SECR-29・SECR-32）
