@@ -9,6 +9,10 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-core` の `DeviceRequestStore` に必須のメソッド `insert_unique_user_code`、運び手の型 `UserCodeHmac`、拒否の種類 `Rejection::Collision` を追加した（`TASK-504` 4/8・`DGRT-23`・`SECR-34`・`AUDB-44`。名前は仮称で人の確認待ち）。
+  `fandhe-auth-db-tests` に `contract::device_request::user_code_cases`（4 件。`suite` に結線しない）を追加した。
+  移行: `DeviceRequestStore` を実装する側は、有効な要求の間の HMAC の一意性を DB の制約で守り、違反を `Collision` に分類して返す。既定の実装は無い（`HOST-23`）。
+  `Rejection` は `non_exhaustive` で、外の crate の `match` は変更不要。
 - **破壊的変更**: `fandhe-auth-db-tests` に `contract::enrollment::grant`（`grant_cases`・`GrantEffects`・`GrantStore`・`FirstPasskeyGrantReadBack`・`FirstPasskeyGrantConditionSeed`・`FirstPasskeyGrantRestoreRevocation`）と
   `grant::injection`（`grant_injection_cases`・`FirstPasskeyGrantInterrupted`・`GrantIssueInjection`・`GrantConsumeInjection`）を追加した（`TASK-796` 5/6・`AUDB-79`・`ORST-23`・`D-2026-12-12-15`・`LIB-12`）。
   既存の `enrollment::cases` は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。

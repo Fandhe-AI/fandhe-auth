@@ -378,6 +378,15 @@ impl DeviceRequestStore for Unit {
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
+    fn insert_unique_user_code(
+        &self,
+        _: &NewDeviceRequest,
+        _: &fandhe_auth_core::db_contract::UserCodeHmac,
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        // 試験専用: この表では流さない。成否不明は失敗として扱う
+        std::future::ready(Err(StoreError::Unknown))
+    }
     fn approve_device_request(
         &self,
         _id: &DeviceRequestId,

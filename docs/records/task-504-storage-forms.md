@@ -81,3 +81,14 @@ client secret（`SECR-8`・`TASK-507`）、署名鍵（`SECR-5`・`TASK-506`）�
 - 範囲外: 提出されたコードとの照合の関数、期限・一度だけの消費、計数、保存の契約、`db_contract` への結線。
 - 未決: 列挙子名・型名・用途の語は仮称で人の確認待ち（`LIB-15`）。要求の ID を MAC の入力に入れるかは後の段で扱う。ダイジェストは検索の鍵・一意の鍵にしない。
 - `AMTH-9`・`AUDB-76`・`SECR-34`・`SECR-9` を満たしたことにはならない（`ACPT-7`）。
+
+## 4/8（#690）有効な要求の間のユーザーコードの HMAC の一意性（3/8 の追記。分母 8 は変えない）
+
+- 契約: `DeviceRequestStore::insert_unique_user_code`（必須。仮称）、運び手 `UserCodeHmac`（32 バイト。鍵・平文を持たない）、拒否の種類 `Rejection::Collision`。
+  有効とは `Pending`・`Approved` かつ `now_ms < expires_at_ms`（`AUDB-16`）。同じ ID は `AlreadyRegistered` で、衝突と区別する。
+- 未決（決める人は利用者）: 名前・置き場（`LIB-15`）、終端・期限切れの要求が持つ HMAC を再び使えるようにするか（契約は縛らない。参照実装は使えるようにする）。
+- 参照実装（`adapter-pg`。試験専用）: 列 `user_code_hmac` と、`state IN ('pending','approved')` の部分一意索引。1 つのトランザクションで、期限切れの保持を外す UPDATE と INSERT を流し、違反は索引名で `Collision` に分類する。
+- 試験: `user_code_cases`（衝突・同時の競合・異なる HMAC・同じ ID）。偽の実装の合格と変異 4 種の検知は `db-tests/tests/device_request_user_code.rs`（spec に変異 ID は無い）。PostgreSQL は `device_request_contract_pg.rs`（`make it-db`）。
+- 対応表 #7 の「今の列」は参照実装の `device_requests.user_code_hmac`（仮置き）。3/8 の `LowEntropyHmac`（用途 `UserCode`）からの結線と本物のユーザーコードの生成は `TASK-508`。
+- 範囲外: 衝突後の作り直し・`503`・監査（`TASK-414`）、3 つの鍵の結び付け（`TASK-612`）、確認コードの保存（#691）、全表のダンプの走査（#692〜#694）、鍵の保管（`TASK-509`）。
+- この追加で `DGRT-23`・`SECR-34` を満たしたことにはならない（`ACPT-7`・`CG-2`）。

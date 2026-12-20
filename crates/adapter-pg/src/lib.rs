@@ -107,6 +107,7 @@ mod ddl_time_columns {
         credential::SCHEMA,
         credential::HANDLES_SCHEMA,
         device_request::SCHEMA,
+        device_request::USER_CODE_INDEX_SCHEMA,
         enrollment::SCHEMA,
         invitation::REINVITATIONS_SCHEMA,
         invitation::ATTEMPTS_SCHEMA,

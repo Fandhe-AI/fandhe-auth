@@ -88,3 +88,61 @@ async fn contract_cases_leave_the_expected_rows() {
     pool.close().await;
     running.stop().expect("stops");
 }
+
+/// DGRT-23・SECR-34: ユーザーコードの一意性ケース 4 件を流し、有効な要求の間の重複が 0 件であること。
+/// 参照実装での合格で、`DGRT-23` の確定に数えない（ACPT-7）。既存の試験と別の DB で流す。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn user_code_cases_leave_no_live_duplicates() {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
+        .max_connections(64)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_device_request_schema(&pool).await.expect("schema");
+
+    let report = run_cases(
+        "adapter-pg",
+        || PgDeviceRequestStore::new(pool.clone()),
+        &contract::device_request::user_code_cases(),
+    )
+    .await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (4, 0));
+
+    // 有効（待機・承認）な行で、同じ HMAC を持つ組が 0 件。
+    let dup: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM (SELECT user_code_hmac FROM device_requests \
+        WHERE user_code_hmac IS NOT NULL AND state IN ('pending', 'approved') \
+        GROUP BY user_code_hmac HAVING count(*) > 1) d",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("dup count");
+    assert_eq!(dup, 0);
+
+    // 印ごとの行数: 衝突の 2 本は保存されず、競合は試行ごとに 1 件、異なる HMAC は全て保存、同じ ID は 1 件。
+    let per_tag: Vec<(i32, i64)> = sqlx::query_as(
+        "SELECT get_byte(request_id, 0), count(*) FROM device_requests GROUP BY 1 ORDER BY 1",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("tag count");
+    let want = vec![(0xA9, 1), (0xAA, 100), (0xAB, 256), (0xAC, 1)];
+    assert_eq!(per_tag, want);
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
