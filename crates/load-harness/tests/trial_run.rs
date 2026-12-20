@@ -383,7 +383,8 @@ fn it_record_started_line(r: &fandhe_auth_it_harness::RunRecord) -> String {
 // 署名鍵（`AssertionSigningKey`）の秘密値（PKCS#8 の全文と `d`）は、試験の側で鍵を作って登録簿に入れる
 // （`signing_key_with_secrets`。#6050）。書き出した 3 種のファイル（it-run の記録・負荷の記録・再書き出し）はすべて
 // 読み戻して照合する。形の一覧からの独立は固定ベクトルの試験で見る（#6039）。残りは、実環境の走査。
-// TODO(TASK-500): 実環境の走査（AAUD-30・AAUD-31。#1391）。
+// 実環境の走査は組込み先の担当（AAUD-30 の 2026-10-30 の追記）。
+// TODO(TASK-500): ハーネスの出力を it-harness の `checked_scan` の後処理へ結線する（AAUD-30・AAUD-31。#1392）。
 // 出力の面の秘密値の扱いは TASK-518（SECR-23。#1407）。
 
 /// 実行時に乱数から作る 16 バイトの値（固定の値をソースに置かない）。`RandomState` は実行ごとに種が変わる。

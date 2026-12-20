@@ -84,7 +84,7 @@ PoC の既知の欠け（`03-poc/ops-resilience/README.md` の (c)(d)。鍵の�
 - 期待と違えば走査全体を失敗とする。対照は本番の面と同じ入口・同じ照合を通し、対照専用の照合を作らない。
 - 符号化の誤りで「0 件」になるのを防ぐため、RFC 4648 の例による固定ベクトルの試験を置く。
 - 故意に出す仕掛けは試験の中だけに置き、本番の crate に feature・環境変数を足さない（`DPOL-28`〜`DPOL-32`）。
-- `TODO(TASK-500)` は `crates/load-harness/src/record.rs`・`crates/load-harness/tests/trial_run.rs`・`docs/harness/load.md` にあり、どれも #1391 を指す。この段では書き換えず、見直しは #1391 で行う。
+- `TODO(TASK-500)` は `crates/load-harness/src/record.rs`・`crates/load-harness/tests/trial_run.rs`・`docs/harness/load.md` にあり、どれも #1391 を指す（この段で #1392 に向けた。4/6 の節）。
 
 ### 8. 置き場の案と未決
 
@@ -201,7 +201,44 @@ PoC の既知の欠け（`03-poc/ops-resilience/README.md` の (c)(d)。鍵の�
 
 ## 4/6 検出力の対照（#1391）
 
-（4/6 が追記する）
+### 型と契約（〔提案〕。名前は仮称）
+
+- `crates/it-harness/src/secret_scan/control.rs`: `PowerControl`（構成ごとの出力の面と登録簿）・`run_controls`・`ControlReport`・`CheckedScan`・`checked_scan`。照合は既存の `scan()` を呼び、対照専用の照合は作らない。
+- わざと出す仕掛けは `tests/secret_scan_control.rs` の中だけにある模擬の出力（試験専用で、実物の Provider の標準出力ではない）。本番の crate に feature・環境変数・引数は足していない（`DPOL-28`〜`DPOL-32`）。
+- 4 形を 1 回ずつ、出さない構成を 2 回とすることは、名前付きの欄と `[_; 2]` で型が強いる。
+- 出さない構成の 2 つは、値を書かない構成（そのまま）と、値を `SecretString` の `{:?}` で書く構成（型による遮断）。
+
+### 合格の条件
+
+- わざと出す構成: 検査不能 0、種類が `leaked`・ログの面・出した形・主の針・`wrapped` でない検出が 1 件・1 行、終了コード 1。他の形・細目の一致は条件にしない（値によっては base64 と base64url の符号化が一致して両方に数えられ、条件にすると乱数の値で不安定になる。形の取り違えは出した形の件数が 0 になり不合格になる）。
+- 出さない構成: 一致 0 件・検査不能 0・読んだバイト数が 0 でない・終了コード 0。
+- `CheckedScan::exit_code`: 対照が不合格なら 1、合格なら本番の面の終了コード（0・1・2）。対照が無い・不合格のまま 0 で終わる経路を作らない。`scan()` は 3/6 の API のまま残す。
+
+### `TODO(TASK-500)` の見直し
+
+3 か所とも #1391 を指さなくなった。`record.rs` の署名鍵の古い記述は、`signing_key_with_secrets`（#6050）で確かめている事実に直した。`trial_run.rs`・`record.rs` の TODO と `docs/harness/load.md` の限界は、実環境の走査を組込み先の担当とし、後処理への結線を #1392 に向けた。固定ベクトルの試験は `secret_scan/encode.rs` と #6039 に既にある。既存の 4 部品の照合の共通化はしない。
+
+### 限界
+
+模擬の出力による対照で、実物の Provider の標準出力ではない。`tracing`・`log` の経路ごとの捕獲と面の網羅は `TASK-518`。登録簿は対照用に本番と別に作る。
+
+### #1392 への引き継ぎ
+
+後処理と CI は `checked_scan` を使い、`scan()` 単独の 0 を合格にしない。わざと出す部品を src に移すかは #1392 で決める。
+
+### 受け入れ条件との対応
+
+| 条件 | 試験 | 判定 |
+| --- | --- | --- |
+| 生の 1 行が 1/1 で検知される | `deliberate_raw_line_is_detected_one_of_one` | （人） |
+| base64・base64url・16 進が 3/3 | `deliberate_variants_are_detected_three_of_three` | （人） |
+| 出さない構成が 2 回 0 件 | `non_leaking_configurations_are_zero_twice` | （人） |
+| 期待と違えば走査が失敗 | `mismatch_with_expectation_fails_the_scan`・`unscannable_controls_fail_the_scan`・`registry_and_kind_mismatch_fail_the_scan` | （人） |
+| 報告に値・パスを出さない | `control_reports_do_not_show_values_or_paths` | （人） |
+
+### 人の確認が要る点
+
+型・module の名前、終了コードの合成、他の形を条件にしないこと、対照用の登録簿を本番と別にしてよいこと。いずれも既定の案で進めた。合格は `AAUD-30`・`AAUD-31` の確定ではない（`ACPT-7`）。
 
 ## 5/6 後処理と CI（#1392）
 
