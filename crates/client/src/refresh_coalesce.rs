@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::hash::Hash;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Poll, Waker};
 
@@ -35,13 +36,29 @@ impl fmt::Display for CoalesceError {
 impl std::error::Error for CoalesceError {}
 
 enum State<T> {
-    Running(Vec<Waker>),
+    /// 待機中の後続の (登録 id, waker)。後続が drop されたら自分の分を外す。
+    Running(Vec<(u64, Waker)>),
     Done(Arc<T>),
     Abandoned,
 }
 
 struct Flight<T> {
     state: Mutex<State<T>>,
+    next_id: AtomicU64,
+}
+
+/// 後続の待機登録。drop（取り消し）で自分の waker を flight から外す。
+struct Waiter<T> {
+    flight: Arc<Flight<T>>,
+    id: u64,
+}
+
+impl<T> Drop for Waiter<T> {
+    fn drop(&mut self) {
+        if let State::Running(wakers) = &mut *lock(&self.flight.state) {
+            wakers.retain(|(id, _)| *id != self.id);
+        }
+    }
 }
 
 type Flights<K, T> = Mutex<HashMap<K, Arc<Flight<T>>>>;
@@ -98,7 +115,7 @@ impl<K: Eq + Hash, T> LeaderGuard<'_, K, T> {
         let wakers = {
             let mut st = lock(&self.flight.state);
             match std::mem::replace(&mut *st, next) {
-                State::Running(w) => w,
+                State::Running(w) => w.into_iter().map(|(_, w)| w).collect(),
                 _ => Vec::new(),
             }
         };
@@ -132,6 +149,7 @@ impl<K: Eq + Hash + Clone, T: Clone> SessionRefreshCoalescer<K, T> {
                 None => {
                     let f = Arc::new(Flight {
                         state: Mutex::new(State::Running(Vec::new())),
+                        next_id: AtomicU64::new(0),
                     });
                     map.insert(key.clone(), Arc::clone(&f));
                     (f, true)
@@ -148,12 +166,17 @@ impl<K: Eq + Hash + Clone, T: Clone> SessionRefreshCoalescer<K, T> {
             guard.settle(State::Done(Arc::new(value.clone())));
             return Ok(value);
         }
+        let waiter = Waiter {
+            id: flight.next_id.fetch_add(1, Ordering::Relaxed),
+            flight,
+        };
         let shared = std::future::poll_fn(|cx| {
-            let mut st = lock(&flight.state);
+            let mut st = lock(&waiter.flight.state);
             match &mut *st {
                 State::Running(wakers) => {
-                    if !wakers.iter().any(|w| w.will_wake(cx.waker())) {
-                        wakers.push(cx.waker().clone());
+                    match wakers.iter_mut().find(|(id, _)| *id == waiter.id) {
+                        Some((_, w)) => w.clone_from(cx.waker()),
+                        None => wakers.push((waiter.id, cx.waker().clone())),
                     }
                     Poll::Pending
                 }
@@ -252,6 +275,36 @@ mod tests {
 
     fn map_len(c: &SessionRefreshCoalescer<&'static str, u32>) -> usize {
         lock(&c.flights).len()
+    }
+
+    fn waiter_count(c: &SessionRefreshCoalescer<&'static str, u32>) -> usize {
+        lock(&c.flights)
+            .values()
+            .map(|f| match &*lock(&f.state) {
+                State::Running(w) => w.len(),
+                _ => 0,
+            })
+            .sum()
+    }
+
+    #[test]
+    fn dropped_follower_releases_its_waker() {
+        let c = SessionRefreshCoalescer::new();
+        let (gate, calls) = (Gate::default(), AtomicUsize::new(0));
+        let mut lead = task(&c, "s", &gate, &calls);
+        let mut f1 = task(&c, "s", &gate, &calls);
+        let mut f2 = task(&c, "s", &gate, &calls);
+        lead.poll();
+        f1.poll();
+        f2.poll();
+        f2.poll();
+        assert_eq!(waiter_count(&c), 2);
+        drop(f1);
+        assert_eq!(waiter_count(&c), 1);
+        gate.open();
+        lead.poll();
+        f2.poll();
+        assert_eq!(f2.out, Some(Ok(7)));
     }
 
     #[test]
