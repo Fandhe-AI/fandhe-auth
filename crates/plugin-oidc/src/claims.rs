@@ -1,17 +1,18 @@
-//! ID トークンの `iss` の照合（`TASK-731` 4/10。名前・置き場・誤りの対応付けは〔提案〕で人の確認待ち）。
+//! ID トークンの `iss`（4/10）・`aud`（5/10）の照合（`TASK-731`。名前・置き場・誤りの対応付けは〔提案〕で人の確認待ち）。
 //!
-//! 根拠: `PLG-9` の (1)(2)・`PLG-38`・`SECR-23`。入力は署名が合ったペイロード（[`VerifiedSignature`]）だけで、
+//! 根拠: `PLG-9` の (1)(2)(3)(4)・`PLG-38`・`SECR-23`。入力は署名が合ったペイロード（[`VerifiedSignature`]）だけで、
 //! 署名の検証の前には呼べない。後段（`aud`・`azp`・`exp`・`iat`）は [`IssuerVerified`] を受ける形にして `iss` を飛ばせなくする。
 //! 比較は JSON のエスケープを解いた後のバイト単位の完全一致だけ。正規化・大文字小文字の畳み込み・URL の解析はしない。
 //! 接続 ID が期待値と違えば拒否する。誤りは値を運ばない [`PluginError`] だけ。
-//! `iss` が合っただけで、トークンの受理ではない（`ACPT-7`）。
+//! `aud` は [`IssuerVerified`] を受け、`client_id` を含むことだけを見る。複数の `aud` での `azp` の必須と照合
+//! （`PLG-9` の (5)）は 6/10 で、この段を通っても受理ではない（`ACPT-7`）。
 
 use core::fmt;
 
 use fandhe_auth_core::external_assertion::AssertionIssuer;
 use fandhe_auth_core::external_login::PluginError;
 
-use crate::id_token::ConnectionIssuer;
+use crate::id_token::{ConnectionClientId, ConnectionIssuer};
 use crate::jose::json;
 use crate::signature::VerifiedSignature;
 
@@ -69,5 +70,79 @@ pub(crate) fn verify_id_token_issuer(
     })
 }
 
+/// `aud` の照合を通った印。作れるのは [`verify_id_token_audience`] の成功だけ。
+/// `azp` の照合（6/10）はこれを受ける。`Clone`・`Default`・`Display` は実装せず、`Debug` は値を出さない。
+pub(crate) struct AudienceVerified {
+    issuer: IssuerVerified,
+    audiences: Vec<String>,
+}
+
+impl AudienceVerified {
+    /// `iss` の照合の結果。
+    pub(crate) fn issuer_verified(&self) -> &IssuerVerified {
+        &self.issuer
+    }
+
+    /// 応答から読んだ `aud`（観測値。重複を除かず順も保つ。`client_id` を含む）。
+    pub(crate) fn audiences(&self) -> &[String] {
+        &self.audiences
+    }
+
+    /// 配列の要素が 2 以上（重複も数える）なら true。`azp` の必須の判定（`PLG-9` の (5)）に使う。
+    pub(crate) fn has_multiple_audiences(&self) -> bool {
+        self.audiences.len() >= 2
+    }
+}
+
+impl fmt::Debug for AudienceVerified {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AudienceVerified(<redacted>)")
+    }
+}
+
+/// ペイロードの最上位の `aud` が `expected` の `client_id` を含むかを完全一致で照らす（`PLG-9` の (3)(4)）。
+///
+/// - 前提: `iss` の照合を通った [`IssuerVerified`] だけを受ける。
+/// - 受ける形: 文字列、または文字列だけの空でない配列。空文字列・非文字列の要素が 1 つでもあれば全体を拒否する。
+/// - エラー: 接続の取り違え・欠落・型違い・不含は [`PluginError::Claim`]。
+pub(crate) fn verify_id_token_audience(
+    verified: IssuerVerified,
+    expected: &ConnectionClientId,
+) -> Result<AudienceVerified, PluginError> {
+    let rejected = PluginError::Claim;
+    if verified.signature().connection_id() != expected.connection_id() {
+        return Err(rejected);
+    }
+    let audiences = {
+        let payload = verified.signature().payload().expose();
+        let members = json::top_level_members(payload).ok_or(PluginError::InvalidResponse)?;
+        let raw = members.iter().find(|m| m.key == "aud").ok_or(rejected)?.raw;
+        parse_audiences(raw).ok_or(rejected)?
+    };
+    if !audiences.iter().any(|a| a == expected.client_id()) {
+        return Err(rejected);
+    }
+    Ok(AudienceVerified {
+        issuer: verified,
+        audiences,
+    })
+}
+
+fn parse_audiences(raw: &str) -> Option<Vec<String>> {
+    let values = match json::array_elements(raw) {
+        Some(elements) => elements
+            .into_iter()
+            .map(json::decode_string)
+            .collect::<Option<Vec<_>>>()?,
+        None => vec![json::decode_string(raw)?],
+    };
+    if values.is_empty() || values.iter().any(String::is_empty) {
+        return None;
+    }
+    Some(values)
+}
+
+#[cfg(test)]
+mod aud_tests;
 #[cfg(test)]
 mod tests;
