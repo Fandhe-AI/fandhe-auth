@@ -7,7 +7,7 @@
 //! 本人が有効かの判定（`TASK-794`・`IDLK-8`）、step-up・完了処理・監査と通知（`TASK-752`）。
 //!
 //! `TASK-794` 2/6 で解除の操作 `unlink_external_identity` と入力型 [`ExternalIdentityUnlink`]・結果型
-//! [`IdentityUnlinkOutcome`] を足した（`IDLK-8`・`AUDB-74`。承認なしの先取りで、人の確認待ち）。
+//! [`IdentityUnlinkOutcome`] を足した（`IDLK-8`・`AUDB-74`。承認なしの先取りで、人の確認待ち）（→ 2026-12-20: 利用者の答えで承認の形になった。spec の `D-2026-12-20-1` の (3)(a)。必須にするかは同 (5)(a) で未決）。
 //!
 //! `TASK-757` 1/6 で一覧の要約の型 [`LinkedIdentitySummary`] と操作 `list_linked_identity_summaries` を足し（`IDLK-18`）、
 //! 3/6 で行が保存する項目を限る型 [`StoredIdentityLink`] を足した（`IDLK-19`）。
@@ -545,7 +545,7 @@ pub trait IdentityLinkStore: Send + Sync {
     ///
     /// 既定の実装は何も変えず `Ok(Unsupported)` を返す（解除しない安全側。契約の側は誤りの分類を持たないため結果の列挙子で表す。`HOST-23`・`D-2026-11-21-8`）。
     /// 既存の実装を壊さない互換を保つ追加のためで、解除を行う実装する側は上書きする。この操作を必須にするか・
-    /// 追加先と段階は人の確認待ち（ACPT-7）。以下は上書きする実装の契約。
+    /// 追加先と段階は人の確認待ち（ACPT-7）（→ 2026-12-20: 利用者の答えで承認の形になった。spec の `D-2026-12-20-1` の (3)(a)。必須にするかは同 (5)(a) で未決）。以下は上書きする実装の契約。
     ///
     /// `Ok(Unsupported)` は「解除していない」ことを表す。行も記録（`ChangeKind::Unlink`）も何も変えておらず、
     /// 呼び出し側は「解除済み」「連結が無い」（`NotLinked`）と読んではならない。解除の完了を前提にした処理
