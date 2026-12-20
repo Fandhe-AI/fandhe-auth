@@ -90,6 +90,13 @@ impl fmt::Debug for StartRequest {
 
 const FORM_MEDIA_TYPE: &str = "application/x-www-form-urlencoded";
 
+/// RFC 9110 5.6.2 の token（空でなく、tchar だけ）。
+fn is_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+}
+
 /// Content-Type の parameter 値。token か、対になった引用符で囲んだ値だけを受ける。
 fn param_value(v: &str) -> Option<&str> {
     let v = v.trim();
@@ -97,7 +104,7 @@ fn param_value(v: &str) -> Option<&str> {
         let inner = inner.strip_suffix('"')?;
         return (!inner.contains(['"', '\\'])).then_some(inner);
     }
-    (!v.is_empty() && !v.contains(['"', '\\', ' '])).then_some(v)
+    is_token(v).then_some(v)
 }
 
 /// form の media type で、parameter が全て `name=value` の構文で、charset があれば UTF-8 のときだけ true。
@@ -116,8 +123,7 @@ fn form_content_type(value: &str) -> bool {
         let Some(v) = param_value(v) else {
             return false;
         };
-        !name.is_empty()
-            && (!name.eq_ignore_ascii_case("charset") || v.eq_ignore_ascii_case("utf-8"))
+        is_token(name) && (!name.eq_ignore_ascii_case("charset") || v.eq_ignore_ascii_case("utf-8"))
     })
 }
 
@@ -141,13 +147,12 @@ pub(crate) fn check_start_request(
         Err(FormDefect::Duplicate) => return reject(StartRequestDefect::DuplicateParameter),
     };
     // 値の無い引数は省いたものとして扱う（RFC 6749 3.2）。
-    if params.get("client_id").is_none_or(String::is_empty) {
+    if params
+        .get("client_id")
+        .is_none_or(|v| v.expose().is_empty())
+    {
         return reject(StartRequestDefect::ClientIdMissing);
     }
-    let params = params
-        .into_iter()
-        .map(|(k, v)| (k, SecretString::new(v)))
-        .collect();
     Ok(StartRequest { params })
 }
 

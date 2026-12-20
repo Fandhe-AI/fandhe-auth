@@ -171,6 +171,9 @@ fn ambiguous_content_type_parameters_are_rejected() {
         "application/x-www-form-urlencoded;;",
         "application/x-www-form-urlencoded; =utf-8",
         "application/x-www-form-urlencoded; a",
+        "application/x-www-form-urlencoded; char set=utf-8",
+        "application/x-www-form-urlencoded; a=b=c",
+        "application/x-www-form-urlencoded; a=b(c)",
     ] {
         assert!(!form_content_type(ct), "{ct}");
     }

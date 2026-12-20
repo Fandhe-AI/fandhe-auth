@@ -4,6 +4,8 @@
 
 use std::collections::BTreeMap;
 
+use fandhe_auth_secret::SecretString;
+
 /// 解析の誤り。入力の値を持たない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FormDefect {
@@ -22,7 +24,7 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-fn decode(raw: &[u8]) -> Result<String, FormDefect> {
+fn decode(raw: &[u8]) -> Result<SecretString, FormDefect> {
     let mut out = Vec::with_capacity(raw.len());
     let mut i = 0;
     while i < raw.len() {
@@ -43,11 +45,14 @@ fn decode(raw: &[u8]) -> Result<String, FormDefect> {
         }
         i += 1;
     }
-    String::from_utf8(out).map_err(|_| FormDefect::Malformed)
+    // decode 直後に秘密値の型で包み、生の String を外へ出さない（SECR-10）。
+    String::from_utf8(out)
+        .map(SecretString::new)
+        .map_err(|_| FormDefect::Malformed)
 }
 
 /// 本文を名前と値の対に解析する。空の区切りは飛ばし、名前の重複は拒否する。
-pub(super) fn parse_form(body: &[u8]) -> Result<BTreeMap<String, String>, FormDefect> {
+pub(super) fn parse_form(body: &[u8]) -> Result<BTreeMap<String, SecretString>, FormDefect> {
     let mut map = BTreeMap::new();
     for pair in body.split(|b| *b == b'&') {
         if pair.is_empty() {
@@ -61,7 +66,8 @@ pub(super) fn parse_form(body: &[u8]) -> Result<BTreeMap<String, String>, FormDe
         if name.is_empty() {
             return Err(FormDefect::Malformed);
         }
-        let name = decode(name)?;
+        // 名前は秘密ではないが decode の戻りは秘密値の型で、名前の String へは expose で取り出す。
+        let name = decode(name)?.expose().to_owned();
         let value = decode(value)?;
         if map.insert(name, value).is_some() {
             return Err(FormDefect::Duplicate);
