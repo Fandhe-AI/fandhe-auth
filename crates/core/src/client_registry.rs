@@ -49,6 +49,8 @@ pub(crate) use lifetime_limit::CommonLifetimeMax;
 pub(crate) use load::LoadedRegistrations;
 #[cfg(test)]
 pub(crate) use load::{RegistrationEntry, RegistrationValue, load_registrations};
+// 開始の scope の検査（`device_authorization`）が許可の集合との照合に使う。
+pub(crate) use scope_grant::{ScopeRejection, check_registered};
 
 use fandhe_auth_secret::SecretString;
 
