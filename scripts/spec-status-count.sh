@@ -26,7 +26,7 @@ case "${1:-}" in
     ;;
 esac
 
-for c in awk sort find mktemp cat; do
+for c in awk sort find mktemp cat sed grep rm; do
   require_cmd "${c}" || exit 2
 done
 
@@ -56,7 +56,7 @@ if [ ! -s "${TMP_DIR}/files" ]; then
   exit 2
 fi
 # ファイル名は出力に出すため、安全な文字だけを許す。
-if grep -q -v -E '^[A-Za-z0-9._-]+\.md$' "${TMP_DIR}/files"; then
+if grep -q -v -E '^[A-Za-z0-9][A-Za-z0-9._-]*\.md$' "${TMP_DIR}/files"; then
   echo "error: unexpected file name in the directory" >&2
   exit 2
 fi
@@ -141,7 +141,7 @@ cat > "${TMP_DIR}/compare.awk" <<'AWK'
 function mis(msg) { print "mismatch: " msg > "/dev/stderr"; bad = 1 }
 $1 == "D" { disk[$2] = 1; dc[$2] = $3; dp[$2] = $4; dn[++ndisk] = $2 }
 $1 == "R" {
-  if ($2 in inreadme) mis($2 ": listed more than once in the README table")
+  if ($2 in inreadme) { mis($2 ": listed more than once in the README table"); next }
   inreadme[$2] = 1; rn[++nr] = $2; rnote[$2] = $3; rc[$2] = $4; rp[$2] = $5; rt[$2] = $6
 }
 $1 == "T" { hastotal = 1; tc = $2; tp = $3; tt = $4 }
@@ -180,17 +180,21 @@ AWK
 
 # 1 回目: 振る舞いの行を数える（解釈できない行・重複 ID は 2）。
 # shellcheck disable=SC2046 # ファイル名は上で安全な文字だけに限っている
-if ! COUNT_OUT="${TMP_DIR}/counts" awk -f "${TMP_DIR}/count.awk" $(cat "${TMP_DIR}/files"); then
+if ! COUNT_OUT="${TMP_DIR}/counts" awk -f "${TMP_DIR}/count.awk" -- $(cat "${TMP_DIR}/files"); then
   echo "error: cannot interpret the behavior rows; no result" >&2
   exit 2
 fi
-if ! README_OUT="${TMP_DIR}/readme" awk -f "${TMP_DIR}/readme.awk" README.md; then
+if ! README_OUT="${TMP_DIR}/readme" awk -f "${TMP_DIR}/readme.awk" -- README.md; then
   echo "error: cannot interpret the README summary table; no result" >&2
   exit 2
 fi
 
 rc=0
-cat "${TMP_DIR}/counts" "${TMP_DIR}/readme" | awk -F '\t' -f "${TMP_DIR}/compare.awk" || rc=1
+cat "${TMP_DIR}/counts" "${TMP_DIR}/readme" | awk -F '\t' -f "${TMP_DIR}/compare.awk" || rc=$?
+if [ "${rc}" -gt 1 ]; then
+  echo "error: cannot compare the counts; no result" >&2
+  exit 2
+fi
 
 echo
 echo "Priority breakdown (informational; not compared with README):"
