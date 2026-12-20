@@ -165,3 +165,129 @@ scripts/ci-timing.sh fetch --workflow ci.yml --event push --branch main --limit 
 | PR ごとの予算 |  |
 | 定期の予算・周期 |  |
 | 「1 回あたり」の読み方 |  |
+
+## 7. 2 回目の記録（TASK-66 1/6。2026-12-20）
+
+`TASK-66`（1/6。Issue #211）の入力として、§4 と同じ手順（`make ci-timing`）で取り直した。ジョブの構成が初回から変わっている（`pr-title.yml` への移動、PR で走らせない macOS のジョブ、`api-diff` の追加など）。系統の別の並べ替えと初回との並置は `docs/records/task-66-ci-budget.md` に置く。
+
+- 取得（UTC）: 2026-12-20T17:39:40Z
+- `origin/main`: `cd0b352daa0f2c5cfd961daaf98849ba976aca10`
+- ツール: gh 2.107.0、jq 1.8.1
+- 各系統の直近 30 件までの完了した実行（`--limit 30`）。終了コード 0
+- 除外した実行（success・failure 以外）: `ci.yml / push` が 13 件（30 件の取得のうち）。他の系統は 0 件
+- 下の集計は、スクリプトの出力の見出しを 1 段下げて貼った（数値は出力のまま）。
+
+### ci.yml / pull_request
+
+#### Per job (seconds)
+
+| workflow / event | job | counted / excluded | exec median | exec p90 | exec max | wait median | wait p90 | wait max |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| ci.yml / pull_request | ci-complete | 30 / 0 | 10 | 18 | 26 | 2 | 3 | 3 |
+| ci.yml / pull_request | deps audit frame (tool install only; checks wired in TASK-680) | 30 / 0 | 5 | 7 | 8 | 6 | 20 | 32 |
+| ci.yml / pull_request | hook script tests (macOS bash 3.2) | 0 / 30 | - | - | - | - | - | - |
+| ci.yml / pull_request | hook script tests (macos-latest) | 0 / 30 | - | - | - | - | - | - |
+| ci.yml / pull_request | hook script tests (ubuntu-latest) | 30 / 0 | 299 | 348 | 367 | 6 | 12 | 23 |
+| ci.yml / pull_request | make api-diff (cargo-semver-checks) | 30 / 0 | 42 | 46 | 52 | 7 | 16 | 31 |
+| ci.yml / pull_request | make build + make test | 30 / 0 | 351 | 372 | 404 | 6 | 14 | 42 |
+| ci.yml / pull_request | make check (editorconfig-checker + shellcheck) | 30 / 0 | 74 | 88 | 88 | 6 | 18 | 42 |
+| ci.yml / pull_request | make it-db-ci (DB integration frame) | 30 / 0 | 38 | 41 | 42 | 6 | 14 | 35 |
+| ci.yml / pull_request | make lint (rustfmt + clippy + crate-deps) | 30 / 0 | 56 | 67 | 70 | 6 | 18 | 22 |
+| ci.yml / pull_request | secret scan (tracked files) | 30 / 0 | 217 | 357 | 520 | 2 | 3 | 3 |
+
+#### Per run (seconds; wall = max(completed) - min(created) over counted jobs, job sum = sum of exec)
+
+| workflow / event | runs | wall median | wall p90 | wall max | job sum median | job sum p90 | job sum max |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| ci.yml / pull_request | 30 | 376 | 423 | 535 | 1093 | 1262 | 1407 |
+
+### ci.yml / push (main)
+
+#### Per job (seconds)
+
+| workflow / event | job | counted / excluded | exec median | exec p90 | exec max | wait median | wait p90 | wait max |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| ci.yml / push | ci-complete | 17 / 0 | 8 | 11 | 18 | 2 | 3 | 3 |
+| ci.yml / push | deps audit frame (tool install only; checks wired in TASK-680) | 17 / 0 | 5 | 6 | 6 | 6 | 7 | 14 |
+| ci.yml / push | hook script tests (macOS bash 3.2) | 17 / 0 | 770 | 811 | 817 | 2 | 3 | 217 |
+| ci.yml / push | hook script tests (macos-latest) | 17 / 0 | 765 | 826 | 826 | 2 | 3 | 3 |
+| ci.yml / push | hook script tests (ubuntu-latest) | 17 / 0 | 265 | 339 | 353 | 6 | 17 | 20 |
+| ci.yml / push | make api-diff (cargo-semver-checks) | 17 / 0 | 43 | 46 | 49 | 6 | 8 | 21 |
+| ci.yml / push | make build + make test | 17 / 0 | 364 | 393 | 405 | 6 | 17 | 17 |
+| ci.yml / push | make check (editorconfig-checker + shellcheck) | 17 / 0 | 68 | 88 | 91 | 6 | 7 | 21 |
+| ci.yml / push | make it-db-ci (DB integration frame) | 17 / 0 | 36 | 42 | 44 | 7 | 16 | 21 |
+| ci.yml / push | make lint (rustfmt + clippy + crate-deps) | 17 / 0 | 54 | 65 | 66 | 6 | 18 | 21 |
+| ci.yml / push | secret scan (tracked files) | 17 / 0 | 78 | 160 | 166 | 2 | 2 | 2 |
+
+#### Per run (seconds; wall = max(completed) - min(created) over counted jobs, job sum = sum of exec)
+
+| workflow / event | runs | wall median | wall p90 | wall max | job sum median | job sum p90 | job sum max |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| ci.yml / push | 17 | 884 | 925 | 1063 | 2450 | 2623 | 2637 |
+
+### pr-title.yml / pull_request
+
+#### Per job (seconds)
+
+| workflow / event | job | counted / excluded | exec median | exec p90 | exec max | wait median | wait p90 | wait max |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| pr-title.yml / pull_request | PR title (Conventional Commits) | 30 / 0 | 16 | 29 | 35 | 2 | 3 | 3 |
+
+#### Per run (seconds; wall = max(completed) - min(created) over counted jobs, job sum = sum of exec)
+
+| workflow / event | runs | wall median | wall p90 | wall max | job sum median | job sum p90 | job sum max |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| pr-title.yml / pull_request | 30 | 19 | 31 | 37 | 16 | 29 | 35 |
+
+### ai-review.yml / pull_request
+
+#### Per job (seconds)
+
+| workflow / event | job | counted / excluded | exec median | exec p90 | exec max | wait median | wait p90 | wait max |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| ai-review.yml / pull_request | ai-review / ai-review-gate | 30 / 0 | 19 | 137 | 436 | 2 | 3 | 3 |
+| ai-review.yml / pull_request | ai-review / antigravity / post_feedback | 30 / 0 | 16 | 20 | 50 | 2 | 3 | 3 |
+| ai-review.yml / pull_request | ai-review / antigravity / preflight | 30 / 0 | 14 | 20 | 27 | 2 | 3 | 3 |
+| ai-review.yml / pull_request | ai-review / antigravity / review | 30 / 0 | 65 | 105 | 186 | 2 | 3 | 3 |
+| ai-review.yml / pull_request | ai-review / codex / post_feedback | 30 / 0 | 15 | 28 | 47 | 2 | 3 | 9 |
+| ai-review.yml / pull_request | ai-review / codex / preflight | 30 / 0 | 14 | 20 | 26 | 2 | 3 | 3 |
+| ai-review.yml / pull_request | ai-review / codex / review | 30 / 0 | 45 | 65 | 72 | 2 | 3 | 3 |
+| ai-review.yml / pull_request | ai-review / local-llm / post_feedback | 30 / 0 | 16 | 21 | 31 | 2 | 3 | 10 |
+| ai-review.yml / pull_request | ai-review / local-llm / preflight | 30 / 0 | 14 | 16 | 22 | 2 | 3 | 3 |
+| ai-review.yml / pull_request | ai-review / local-llm / review | 30 / 0 | 109 | 226 | 848 | 2 | 2 | 3 |
+
+#### Per run (seconds; wall = max(completed) - min(created) over counted jobs, job sum = sum of exec)
+
+| workflow / event | runs | wall median | wall p90 | wall max | job sum median | job sum p90 | job sum max |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| ai-review.yml / pull_request | 30 | 170 | 273 | 880 | 363 | 593 | 1219 |
+
+### scheduled.yml / workflow_dispatch
+
+#### Per job (seconds)
+
+| workflow / event | job | counted / excluded | exec median | exec p90 | exec max | wait median | wait p90 | wait max |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| scheduled.yml / workflow_dispatch | scheduled frame (no checks wired; TASK-681) | 1 / 0 | 6 | 6 | 6 | 8 | 8 | 8 |
+
+#### Per run (seconds; wall = max(completed) - min(created) over counted jobs, job sum = sum of exec)
+
+| workflow / event | runs | wall median | wall p90 | wall max | job sum median | job sum p90 | job sum max |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| scheduled.yml / workflow_dispatch | 1 | 14 | 14 | 14 | 6 | 6 | 6 |
+
+### update-external.yml / schedule
+
+#### Per job (seconds)
+
+| workflow / event | job | counted / excluded | exec median | exec p90 | exec max | wait median | wait p90 | wait max |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| update-external.yml / schedule | update-external / Update agent skills | 30 / 0 | 177 | 260 | 280 | 2 | 12 | 61 |
+| update-external.yml / schedule | update-external / Update submodule references | 30 / 0 | 16 | 24 | 30 | 2 | 9 | 46 |
+| update-external.yml / schedule | update-external / Validate inputs | 30 / 0 | 4 | 5 | 6 | 2 | 13 | 36 |
+
+#### Per run (seconds; wall = max(completed) - min(created) over counted jobs, job sum = sum of exec)
+
+| workflow / event | runs | wall median | wall p90 | wall max | job sum median | job sum p90 | job sum max |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| update-external.yml / schedule | 30 | 186 | 277 | 306 | 192 | 287 | 309 |
