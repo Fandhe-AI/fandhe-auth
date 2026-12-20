@@ -123,8 +123,8 @@ audit-fetch: ## advisory DB の取得を 1 回に固定する入口（git で 1 
 audit-run: ## 取得なしの依存の監査の実行の入口（cargo-deny 4 検査と cargo-audit を 2 つの lockfile で流す。cargo-deny は --locked --disable-fetch、cargo-audit は --no-fetch。例外の期限の確認も含む。0 全て合格・1 検出あり・2 検査不能）。直接: scripts/run-dependency-audit.sh
 	@scripts/run-dependency-audit.sh
 
-# deny-expiry は暫定の名前（人が確定する）。DPOL-20・TASK-671 2/4。audit-run からも呼ばれる。make lint・CI へは結線しない（TASK-680）。
-deny-expiry: ## deny.toml の例外の期限切れ・期限の欠けの検査（例外ごとの `# 期限: YYYY-MM-DD` を UTC の今日と比べる。自己試験つき。0 合格・1 違反・2 検査不能。検査のみ）。直接: scripts/check-deny-expiry.sh
+# deny-expiry は暫定の名前（人が確定する）。DPOL-20・TASK-671 2/4・4/4（承認の根拠の行の検査 A1〜A3）。audit-run からも呼ばれる。make lint・CI へは結線しない（TASK-680）。
+deny-expiry: ## deny.toml の例外の期限切れ・期限の欠け・承認の根拠の行の欠けの検査（例外ごとの `# 期限: YYYY-MM-DD` を UTC の今日と比べ、`# 承認の根拠:` の行の形を見る。自己試験つき。0 合格・1 違反・2 検査不能。検査のみ）。直接: scripts/check-deny-expiry.sh
 	@scripts/check-deny-expiry.sh
 
 # crypto-scan は暫定の名前（人が確定する）。check からも呼ばれる（TASK-715 4/4）。LIB-21・DPOL-4・DPOL-47・TASK-715 (3/4)。
