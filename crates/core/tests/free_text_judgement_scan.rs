@@ -599,6 +599,21 @@ fn parse_generics(inner: &str) -> BTreeMap<String, String> {
     g
 }
 
+/// `where` 節の `T: 境界` を総称型の境界へ足す。
+fn add_where_bounds(generics: &mut BTreeMap<String, String>, seg: &str) {
+    let Some(w) = find_words(seg, "where").first().copied() else {
+        return;
+    };
+    for p in split_top(&seg[w + 5..]) {
+        let Some(k) = first_colon(&p) else { continue };
+        let name = p[..k].trim().to_string();
+        if let Some(b) = generics.get_mut(&name) {
+            b.push('+');
+            b.push_str(&p[k + 1..]);
+        }
+    }
+}
+
 fn strip_attrs_vis(s: &str) -> String {
     let mut s = s.trim();
     while s.starts_with("#[") {
@@ -748,6 +763,7 @@ fn impl_blocks(p: &Prod) -> Vec<ImplBlock> {
             continue;
         };
         let mut header = m[j..j + stop].to_string();
+        add_where_bounds(&mut generics, &header);
         if let Some(w) = find_words(&header, "where").first() {
             header.truncate(*w);
         }
@@ -818,6 +834,8 @@ fn fn_sigs(p: &Prod, impls: &[ImplBlock]) -> Vec<Sig> {
             continue;
         }
         let Some(c) = match_close(m, i) else { continue };
+        let tail_end = m[c + 1..].find(['{', ';']).map_or(m.len(), |e| c + 1 + e);
+        add_where_bounds(&mut generics, &m[c + 1..tail_end]);
         let mut params = Vec::new();
         let mut recv = false;
         for raw in split_top(&m[i + 1..c]) {
@@ -920,7 +938,7 @@ const STRUCTURAL: [&str; 62] = [
 ];
 
 // 外部 crate・std の名前の分類（`(名前, 運ぶか, 理由)`）。中身が見えない型は理由に書く。
-const EXTERNAL: [(&str, bool, &str); 37] = [
+const EXTERNAL: [(&str, bool, &str); 38] = [
     (
         "AdminOperationEffect",
         false,
@@ -933,6 +951,11 @@ const EXTERNAL: [(&str, bool, &str); 37] = [
     ),
     (
         "AuthEventSink",
+        false,
+        "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
+    ),
+    (
+        "SessionStore",
         false,
         "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
     ),
@@ -1100,6 +1123,59 @@ const EXTERNAL: [(&str, bool, &str); 37] = [
     ),
 ];
 
+/// 型を絞らない境界。これだけの総称型は文字列を保持し得る。
+const WEAK_BOUNDS: [&str; 14] = [
+    "Clone",
+    "Copy",
+    "Debug",
+    "Send",
+    "Sync",
+    "Sized",
+    "Eq",
+    "PartialEq",
+    "Ord",
+    "PartialOrd",
+    "Hash",
+    "Default",
+    "Unpin",
+    "static",
+];
+
+/// 境界から文字列を除けない総称型のうち、人が型の使い方を確かめて通すもの（関数名・総称型・理由）。
+/// 値としての文字列の入口ではなく、store・認可の口・結果の型を運ぶだけの総称に限る（HAPR-9）。
+const GENERIC_PASSTHROUGH: [(&str, &str, &str); 6] = [
+    (
+        "check_before_lookup",
+        "T",
+        "閉包の戻り値の型。引数としては入らない",
+    ),
+    (
+        "race_consume_once",
+        "S",
+        "借りた store を閉包へ渡すだけ。値の入口ではない",
+    ),
+    (
+        "race_consume_attempts",
+        "S",
+        "借りた store を閉包へ渡すだけ。値の入口ではない",
+    ),
+    (
+        "revoke_after_authorization",
+        "H",
+        "認可の口の型引数。値は持たない",
+    ),
+    (
+        "revoke_after_authorization",
+        "S",
+        "セッション store の型引数。値は持たない",
+    ),
+    (
+        "revoke_api_key_with_session",
+        "H",
+        "認可の口の型引数。この関数では使わない",
+    ),
+];
+
 fn external(name: &str) -> Option<bool> {
     EXTERNAL.iter().find(|e| e.0 == name).map(|e| e.1)
 }
@@ -1216,6 +1292,13 @@ fn walk(ty: &str, cx: &Cx, depth: usize, seen: &mut BTreeSet<String>, out: &mut 
         if STRING_LEAVES.contains(&id) {
             direct = true;
         } else if let Some(bound) = cx.generics.get(id) {
+            // HAPR-9: 境界が無い・文字列を除けない境界だけの総称型は文字列を保持し得るので検査不能にする（関数の引数の型の直下だけ。型定義の中の総称は使う側が決める）。
+            let narrowing = idents(bound)
+                .iter()
+                .any(|b| !KEYWORDS.contains(&b.as_str()) && !WEAK_BOUNDS.contains(&b.as_str()));
+            if !narrowing && depth == 0 {
+                out.unresolved.insert(format!("<{id}>"));
+            }
             if seen.insert(format!("<{id}>{bound}")) && walk(bound, cx, depth + 1, seen, out) {
                 direct = true;
             }
@@ -1239,11 +1322,15 @@ fn clone_cx<'a>(cx: &Cx<'a>) -> Cx<'a> {
     }
 }
 
-fn arg_row(name: &str, ty: &str, cx: &Cx, unresolved: &mut BTreeSet<String>) -> ArgRow {
+fn arg_row(func: &str, name: &str, ty: &str, cx: &Cx, unresolved: &mut BTreeSet<String>) -> ArgRow {
     let mut out = Out::default();
     let mut seen = BTreeSet::new();
     let raw = walk(ty, cx, 0, &mut seen, &mut out);
-    unresolved.extend(out.unresolved);
+    unresolved.extend(out.unresolved.into_iter().filter(|u| {
+        !GENERIC_PASSTHROUGH
+            .iter()
+            .any(|g| g.0 == func && *u == format!("<{}>", g.1))
+    }));
     ArgRow {
         name: name.to_string(),
         raw,
@@ -1291,13 +1378,13 @@ fn analyze(srcs: &[(String, String)]) -> Result<Obs, String> {
             let mut args: Vec<ArgRow> = sig
                 .params
                 .iter()
-                .map(|(n, t)| arg_row(n, t, &cx, &mut obs.unresolved))
+                .map(|(n, t)| arg_row(&sig.name, n, t, &cx, &mut obs.unresolved))
                 .collect();
             if sig.recv
                 && j2
                 && let Some(t) = &cx.self_ty
             {
-                args.push(arg_row("self", t, &cx, &mut obs.unresolved));
+                args.push(arg_row(&sig.name, "self", t, &cx, &mut obs.unresolved));
             }
             let row = FnRow {
                 file: s.file.clone(),
@@ -2248,6 +2335,19 @@ fn synthetic_positive_controls() {
         let o = syn(src);
         assert!(has(&r2a_violations(&o), "R2a"), "検知されない: {src}");
     }
+    // 境界なし・Clone 境界・既定型 String の総称型は検査不能（HAPR-9）。
+    for src in [
+        "const fn judge_conditions<T>(i: T) -> bool { true }",
+        "const fn judge_conditions<T: Clone>(i: T) -> bool { true }",
+        "const fn judge_conditions<T = String>(i: T) -> bool { true }",
+    ] {
+        let o = syn(src);
+        assert!(
+            r2c_violations(&o).iter().any(|s| s.contains("検査不能")),
+            "検知されない: {src}"
+        );
+    }
+    assert!(GENERIC_PASSTHROUGH.iter().all(|g| !g.2.is_empty()));
     // 関連型は境界まで解けないので検査不能にする（HAPR-9）。
     let o = syn("const fn judge_conditions<F: Fn() -> String>(f: F::Output) -> bool { true }");
     assert!(r2c_violations(&o).iter().any(|s| s.contains("検査不能")));
