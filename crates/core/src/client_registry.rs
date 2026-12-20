@@ -28,8 +28,6 @@
 //! エージェント用クライアントの試験用の登録の入力は `agent_clients`（TASK-301。`OCL-12`）。
 //! 整合検査の入力の型・(A)(B) の検知・仮称 `check_consistency` は `consistency`（TASK-790。`OCL-62`）。
 
-#[cfg(test)]
-mod agent_clients;
 mod backchannel_logout;
 mod client_name;
 mod consistency;
@@ -279,6 +277,8 @@ impl ClientRegistration {
     }
 }
 
+#[cfg(test)]
+mod agent_clients;
 #[cfg(test)]
 mod item_names_tests;
 #[cfg(test)]
