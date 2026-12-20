@@ -170,7 +170,7 @@
 
 足したもの:
 
-- core の `IdentityLinkStore` の doc に「トランザクション境界」の節（単位に入るもの、途中の状態が見えないこと、`Err` で確定した変更が無いこと、同時の組、判定材料を実装が単位の中で読むこと）。署名は変えていない。
+- core の `IdentityLinkStore` の doc に「トランザクション境界」の節（単位に入るもの、途中の状態が見えないこと、拒否・`Retryable`（と commit 前の失敗）の `Err` で確定した変更が無いこと（`Unknown` は途中の状態を確定せず原子性は保つが、commit 後の断線などで操作全体が反映済みの可能性があり成否は不明。`AUDB-28`）、同時の組、判定材料を実装が単位の中で読むこと）。署名は変えていない。
   連結の doc に「本人が有効かの判定と、無効な本人への連結の拒否」、解除の doc に「判定材料を同じ単位の中で読む」を 1 項ずつ足した。
 - db-tests の `contract::identity_link::boundary`: 注入点 `IdentityLinkInjection`・`LINK_POINTS`、試験専用の `IdentityLinkInterrupted`・`IdentityLinkReadBack`・`IdentityLinkRecordCounts`、表 `boundary_cases`（`AUDB-74/link-injection-no-partial`・`AUDB-74/link-record-same-unit`）。`grant_suite` には結線しない。
 - メモリ実装に読み返しと連結の注入を実装した（判定は `apply_link` を通常の連結と共有）。`unlink_interrupted` は 4/6 までの間 `Err(Unknown)`（`TODO(TASK-794)`）。
