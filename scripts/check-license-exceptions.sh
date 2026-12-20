@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # deny.toml の LGPL の例外（r-efi@=6.0.0）が効く前提を `cargo metadata --locked` と Cargo.lock で確かめる（TASK-673 (3/6)・DPOL-22・DPOL-24）。
 # 呼び出し元: `make license-exceptions`。CI へは scripts/lint.sh（`make lint`・lint ジョブ）から呼ばれる。検査を外す引数・環境変数は作らない（DPOL-30〜32）。
-# 根拠: 利用者の決定（2026-12-19。AI レビューの P1 への対応の伺い。spec への記録は別の作業）。cargo-deny の例外は名前と版だけを見るため、
+# 根拠: 利用者の決定（2026-12-19。AI レビューの P1 への対応の伺い。spec の D-2026-12-19-14 の (3) に記録済み）。cargo-deny の例外は名前と版だけを見るため、
 #       出所の差し替え（git・path・[patch]）や式の変化（単独 LGPL）を cargo deny 単独では止められない。ここで補う。
 #
 # 規則（Claude の読み・案で〔提案〕・暫定。決めるのは人。ACPT-7）。対象は deny.toml の例外の対象の package（名前 r-efi）を全部:
@@ -9,11 +9,16 @@
 #   L2 source が crates.io の registry でない（git・path・[patch] での差し替えは source が変わる）。
 #   L3 license が `MIT OR Apache-2.0 OR LGPL-2.1-or-later` の 3 項だけの OR でない（順序の違いは許す。AND・別の項・欠落・license_file だけ・括弧は違反）。
 #   K1〜K3 Cargo.lock の同じ package で、版・source・checksum（64 桁の 16 進）が合わない。
-#   D1〜D5 deny.toml の例外が r-efi@=6.0.0・LGPL-2.1-or-later だけの 1 件でない（増えた・形が変わった・allow や clarify に LGPL が入った）。
+#   D1〜D6 deny.toml の例外が r-efi@=6.0.0・LGPL-2.1-or-later だけの 1 件でない（増えた・形が変わった・allow や clarify に LGPL が入った・
+#          コメント以外の行にバックスラッシュがある。"\u004cGPL…" の形の逃げを塞ぐ）。
+#   E1 cargo-deny が自動で読む別の例外のファイル（deny.exceptions.toml・.deny.exceptions.toml・.cargo/deny.exceptions.toml）がある。検査する workspace のディレクトリから
+#      リポジトリのルートまでの各ディレクトリで、存在だけで違反にする（未追跡・シンボリックリンク・ディレクトリも含む）。cargo-deny 0.19.8 は --config を渡しても、
+#      manifest のディレクトリとその上位の全てのディレクトリにあるこの 3 つの名前を読む（実行で確かめた。リポジトリの外の上位は見ない）。
 # r-efi が依存に 1 つも無いときは合格（例外は使われないだけで、緩みにならない。無いことは情報として出す）。
 # 範囲: ルートの workspace と crates/trial-deps/fuzz（別 workspace）。git が追跡する Cargo.lock（.agents/ の見本を除く）がこの 2 つ以外にあれば検査不能（2）。
 # 毎回、先に自己試験を流す。出力は規則名・crate 名・版・件数だけ（license・source・パスは出さない）。
-# 限界: `cargo deny` 単独の実行では例外がそのまま効く（この検査は make lint の中で並べて見る）。.cargo/config の source 置換（vendoring 等）は metadata に出ないため見ない。
+# 限界: `cargo deny` 単独の実行では例外がそのまま効く（この検査は make lint の中で並べて見る）。.cargo/config の source 置換（vendoring 等）の出所の置換は metadata に出ず見えない（式が変われば
+#       L3 で検知する。式が三重のまま中身だけ違う差し替えは残る）。リポジトリの外の上位のディレクトリの例外のファイルは見ない。
 #       checksum の値そのものは固定せず形だけ見る。期限（2027-06-12）の切れの検出は TASK-671 の範囲で、まだ無い。発見的な検査で、人のレビュー（TASK-83）の代わりにならない。
 # 終了コード: 0 合格 / 1 違反または自己試験の失敗 / 2 検査不能（fail-closed）。
 set -euo pipefail
@@ -34,6 +39,14 @@ EXC_LIC_C="LGPL-2.1-or-later"
 WORKSPACES=(. crates/trial-deps/fuzz)
 EXPECTED_LOCKS=(Cargo.lock crates/trial-deps/fuzz/Cargo.lock)
 
+# pipe_ok <PIPESTATUS の各値>...: パイプの全段が 0 のときだけ 0。
+pipe_ok() {
+  local st
+  for st in "$@"; do
+    [ "${st}" -eq 0 ] || return 1
+  done
+}
+
 # judge_meta <metadata.json>: 違反を 1 行ずつ（L1〜L3 <name> <version>）出す。JSON が壊れている・package が 0 件なら 2。
 judge_meta() {
   jq -r --arg name "${EXC_NAME}" --arg v "${EXC_VER}" --arg src "${EXC_REGISTRY}" \
@@ -47,7 +60,8 @@ judge_meta() {
           and (.license | test("^[A-Za-z0-9.+-]+ OR [A-Za-z0-9.+-]+ OR [A-Za-z0-9.+-]+$"))
           and (((.license | split(" ")) | [.[0], .[2], .[4]] | sort) == ([$a, $b, $c] | sort))
       then empty else "L3 \(.name) \(ver)" end)' "$1" 2>/dev/null | sort -u
-  [ "${PIPESTATUS[0]}" -eq 0 ] || return 2
+  local -a ps=("${PIPESTATUS[@]}")
+  pipe_ok "${ps[@]}" || return 2
 }
 
 # judge_lock <Cargo.lock>: 違反を 1 行ずつ（K1〜K3 <name> <version>）出す。package が 1 つも読めなければ 2。
@@ -72,7 +86,8 @@ judge_lock() {
     inpkg && /^source = "/ { sr = val($0) }
     inpkg && /^checksum = "/ { ck = val($0) }
     END { flush(); if (total == 0) exit 2 }' "$1" | sort -u
-  [ "${PIPESTATUS[0]}" -eq 0 ] || return 2
+  local -a ps=("${PIPESTATUS[@]}")
+  pipe_ok "${ps[@]}" || return 2
 }
 
 # judge_deny <deny.toml>: 違反を 1 行ずつ（D1〜D5）出す。コメント行・空行は読まない。読めなければ 2。
@@ -85,6 +100,7 @@ judge_deny() {
       gsub(/^[ \t]+/, "", line); gsub(/[ \t]+$/, "", line)
       if (line ~ /LGPL/) lgpl++
       if (line ~ /clarify/) print "D5"
+      if (index(line, "\\") > 0) print "D6"
       if (line == "[[licenses.exceptions]]") { hdr++; inblk = 1; nb = 0; next }
       if (line ~ /exceptions/) print "D2"
       if (line ~ /^\[/) { inblk = 0; next }
@@ -95,7 +111,8 @@ judge_deny() {
       if (hdr == 1 && (nb != 2 || b[1] != crate || b[2] != allow)) print "D3"
       if (lgpl != 1) print "D4"
     }' "$1" | sort -u
-  [ "${PIPESTATUS[0]}" -eq 0 ] || return 2
+  local -a ps=("${PIPESTATUS[@]}")
+  pipe_ok "${ps[@]}" || return 2
 }
 
 # run_meta <dir> <locked|offline> <out> <err>: cargo metadata の標準出力を <out>、標準エラー（file lock の待ちの表示を含む）を <err> に分ける。
@@ -174,7 +191,7 @@ mkfix() {
 }
 
 selftest() {
-  local TRI="MIT OR Apache-2.0 OR LGPL-2.1-or-later" T="${EXC_REGISTRY}" CK f="${WORK}/fx" i rc out base
+  local TRI="MIT OR Apache-2.0 OR LGPL-2.1-or-later" T="${EXC_REGISTRY}" CK f="${WORK}/fx" i rc out base want
   CK="$(printf '%064d' 0)"
   # judge_meta（M）: 単独 LGPL・出所・AND・版違い・別の項・欠落・順序・無関係な package
   mexpect S1 0 "" "$(pkj r-efi 6.0.0 "${T}" "${TRI}")"
@@ -265,16 +282,119 @@ selftest() {
   rc=0
   out="$(judge_lock "${f}/q2/Cargo.lock")" || rc=$?
   expect S42 0 $'K2 r-efi 6.0.0\nK3 r-efi 6.0.0' "${rc}" "${out}"
-  log "selftest ok (S1-S42)"
+  # judge_deny（D6）: コメント以外の行のバックスラッシュ（"\u004cGPL…" の形の逃げ）。コメント行のものは読まない。
+  dexpect S43 0 "D6" "${base/'    "MIT",'/'    "\u004cGPL-2.1-or-later",'}"
+  dexpect S44 0 "" "${base/'# note'/'# note \u004c'}"
+  # パイプの途中（sort）の失敗は検査不能（2）。関数 sort が PATH の sort より先に使われる。
+  printf '%s\n' "$(pkj r-efi 6.0.0 "${T}" "${TRI}")" | jq -cs '{packages: .}' >"${WORK}/m.json"
+  printf '%s\n' "$(lockpkg r-efi 6.0.0 "${T}" "${CK}")" >"${WORK}/l.lock"
+  printf '%s\n' "${base}" >"${WORK}/d.toml"
+  rc=0
+  (
+    sort() {
+      cat >/dev/null
+      return 1
+    }
+    judge_meta "${WORK}/m.json" >/dev/null
+  ) || rc=$?
+  expect S45 2 "" "${rc}" ""
+  rc=0
+  (
+    sort() {
+      cat >/dev/null
+      return 1
+    }
+    judge_lock "${WORK}/l.lock" >/dev/null
+  ) || rc=$?
+  expect S46 2 "" "${rc}" ""
+  rc=0
+  (
+    sort() {
+      cat >/dev/null
+      return 1
+    }
+    judge_deny "${WORK}/d.toml" >/dev/null
+  ) || rc=$?
+  expect S47 2 "" "${rc}" ""
+  # E1: 別の例外のファイル（3 つの名前 × ルート・中間・workspace のディレクトリ。通常のファイル・ディレクトリ・壊れたシンボリックリンク）。何も無ければ出力なし。
+  local er="${WORK}/er" name loc kind ws
+  mkdir -p "${er}/crates/trial-deps/fuzz" || {
+    log "error: cannot create selftest dir; cannot inspect"
+    exit 2
+  }
+  out="$(extra_config_files "${er}" .)" || exit 2
+  expect S48 0 "" 0 "${out}"
+  out="$(extra_config_files "${er}" crates/trial-deps/fuzz)" || exit 2
+  expect S49 0 "" 0 "${out}"
+  for name in deny.exceptions.toml .deny.exceptions.toml .cargo/deny.exceptions.toml; do
+    for loc in . crates crates/trial-deps crates/trial-deps/fuzz; do
+      for kind in file dir link; do
+        mkdir -p "${er}/${loc}/$(dirname "${name}")"
+        case "${kind}" in
+          file) : >"${er}/${loc}/${name}" ;;
+          dir) mkdir -p "${er}/${loc}/${name}" ;;
+          link) ln -s "${er}/no-such-target" "${er}/${loc}/${name}" ;;
+        esac
+        for ws in . crates/trial-deps/fuzz; do
+          want="${loc}/${name}"
+          [ "${loc}" = "." ] && want="${name}"
+          out="$(extra_config_files "${er}" "${ws}")" || exit 2
+          # ルートは両方の workspace から見え、fuzz 側のディレクトリは fuzz の workspace からだけ見える（crates・crates/trial-deps も fuzz からだけ）。
+          if [ "${ws}" = "." ] && [ "${loc}" != "." ]; then
+            expect "E1-${name}-${loc}-${kind}-${ws}" 0 "" 0 "${out}"
+          else
+            expect "E1-${name}-${loc}-${kind}-${ws}" 0 "${want}" 0 "${out}"
+          fi
+        done
+        if [ "${kind}" = dir ]; then
+          rmdir -- "${er}/${loc}/${name}"
+        else
+          rm -f -- "${er}/${loc}/${name}"
+        fi
+      done
+    done
+  done
+  log "selftest ok (S1-S49, E1 x 72)"
 }
 
 cleanup() { rm -rf "${WORK}" 2>/dev/null || true; }
 
-# tracked_locks: 追跡された Cargo.lock の一覧（.agents/ の見本を除く）。git が使えなければ 2。
+# tracked_locks: 追跡された Cargo.lock の一覧（.agents/ の見本を除く。sort 済み）。git か sort が失敗すれば 2。
 tracked_locks() {
-  local out
+  local out f
+  local -a list=()
   out="$(git -C "${ROOT_DIR}" ls-files 2>/dev/null)" || return 2
-  printf '%s\n' "${out}" | grep -E '(^|/)Cargo\.lock$' | grep -v '^\.agents/' | sort || true
+  while IFS= read -r f; do
+    case "${f}" in
+      .agents/*) ;;
+      Cargo.lock | */Cargo.lock) list+=("${f}") ;;
+    esac
+  done <<<"${out}"
+  [ "${#list[@]}" -gt 0 ] || return 0
+  printf '%s\n' "${list[@]}" | sort || return 2
+}
+
+# extra_config_files <root> <workspace>: cargo-deny が自動で読む別の例外のファイルのうち、workspace のディレクトリから root までの各ディレクトリに
+# 存在するものの相対パスを 1 行ずつ出す（存在だけで見る。シンボリックリンク・ディレクトリも含む）。
+extra_config_files() {
+  local root="$1" ws="$2" part acc="" d name p
+  local -a dirs=(".") parts=()
+  if [ "${ws}" != "." ]; then
+    IFS=/ read -ra parts <<<"${ws}"
+    for part in "${parts[@]}"; do
+      acc="${acc:+${acc}/}${part}"
+      dirs+=("${acc}")
+    done
+  fi
+  for d in "${dirs[@]}"; do
+    for name in deny.exceptions.toml .deny.exceptions.toml .cargo/deny.exceptions.toml; do
+      p="${d}/${name}"
+      [ "${d}" = "." ] && p="${name}"
+      if [ -e "${root}/${p}" ] || [ -L "${root}/${p}" ]; then
+        printf '%s\n' "${p}"
+      fi
+    done
+  done
 }
 
 main() {
@@ -302,7 +422,7 @@ main() {
   local viol="" out rc ws locks want have n found=0
   # deny.toml の例外の形
   rc=0
-  out="$(judge_deny "${ROOT_DIR}/deny.toml")" || rc=$?
+  out="$(judge_deny "${ROOT_DIR}/deny.toml")" || exit 2
   if [ "${rc}" -ne 0 ]; then
     log "error: cannot read deny.toml; cannot inspect"
     exit 2
@@ -311,12 +431,15 @@ main() {
 
   # Cargo.lock の一覧が検査する workspace と一致すること
   rc=0
-  locks="$(tracked_locks)" || rc=$?
+  locks="$(tracked_locks)" || exit 2
   if [ "${rc}" -ne 0 ]; then
     log "error: cannot list tracked Cargo.lock files; cannot inspect"
     exit 2
   fi
-  want="$(printf '%s\n' "${EXPECTED_LOCKS[@]}" | sort)"
+  want="$(printf '%s\n' "${EXPECTED_LOCKS[@]}" | sort)" || {
+    log "error: cannot sort the expected Cargo.lock list; cannot inspect"
+    exit 2
+  }
   if [ "${locks}" != "${want}" ]; then
     log "error: tracked Cargo.lock files differ from the inspected workspaces; cannot inspect (update WORKSPACES)"
     exit 2
@@ -324,9 +447,11 @@ main() {
 
   for ws in "${WORKSPACES[@]}"; do
     have="${ROOT_DIR}/${ws}"
+    out="$(extra_config_files "${ROOT_DIR}" "${ws}")" || exit 2
+    [ -z "${out}" ] || viol="${viol}[${ws}] E1 ${out//$'\n'/ }"$'\n'
     run_meta "${have}" locked "${WORK}/meta.json" "${WORK}/meta.err" || exit 2
     rc=0
-    out="$(judge_meta "${WORK}/meta.json")" || rc=$?
+    out="$(judge_meta "${WORK}/meta.json")" || exit 2
     if [ "${rc}" -ne 0 ]; then
       log "error: cannot read cargo metadata output (${ws}); cannot inspect"
       exit 2
@@ -335,7 +460,7 @@ main() {
     n="$(jq -r --arg name "${EXC_NAME}" '[.packages[] | select(.name == $name)] | length' "${WORK}/meta.json")" || exit 2
     found=$((found + n))
     rc=0
-    out="$(judge_lock "${have}/Cargo.lock")" || rc=$?
+    out="$(judge_lock "${have}/Cargo.lock")" || exit 2
     if [ "${rc}" -ne 0 ]; then
       log "error: cannot read Cargo.lock (${ws}); cannot inspect"
       exit 2
