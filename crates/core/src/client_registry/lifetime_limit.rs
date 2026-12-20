@@ -1,0 +1,104 @@
+//! 寿命と宣言した上限の起動時の検査（`OCL-7` の (ア)(イ)。TASK-298 の 3/8・#457 と 4/8・#458）。
+//! (ア) 寿命が宣言した上限を超える。(イ) 宣言した上限が共通の上限を超える。共通の上限は組込み先が定める値で、引数で受ける。
+//!
+//! 分担（`D-2026-10-30-1`）: 本体は、この設定を DB に触れる前に拒否する判定を持つ。`load::load_registrations` が
+//! 保存の契約を引数に取らない純関数で、読み込みの中で必ず呼ぶ。「終了コード 1 で終了し待ち受けを始めない」は組込み先が持つ。
+//! 比較だけで加算しない。検査を外す引数・設定は置かない（`DPOL-32`）。拒否は項目名と理由だけを持ち、値は持たない（`SECR-11`・`SECR-23`）。
+//! 結果は〔モック〕の試験で確かめる範囲で、`OCL-7` を確定にしない（`ACPT-7`）。(ウ) 境界ちょうどを含む受理は `accept_tests`（#459）。待ち受けの開始は組込み先の範囲。
+//! 違反する設定の拒否が旧い写しに影響しないことの試験は `old_snapshot_tests`（#461・`OCL-8`）。
+//! 拒否の理由を組込み先へ渡す文の試験は `rejection_text_tests`（#462・`OCL-8`）。
+
+use std::fmt;
+
+use super::{ClientRegistration, LifetimeSecs};
+
+pub(super) const ITEM: &str = "token_lifetime_secs";
+pub(super) const DECLARED_ITEM: &str = "declared_max_lifetime_secs";
+
+/// 共通の上限（秒）。値は組込み先が定め、本体は既定値を持たない（必須の引数。`HOST-17`）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CommonLifetimeMax(u64);
+
+impl CommonLifetimeMax {
+    pub(crate) fn new(secs: u64) -> Self {
+        Self(secs)
+    }
+}
+
+impl fmt::Debug for CommonLifetimeMax {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CommonLifetimeMax")
+    }
+}
+
+/// 拒否の理由。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LifetimeLimitReason {
+    /// 宣言した上限（`declared_max_lifetime_secs`）を超える。
+    ExceedsDeclaredMax,
+    /// 宣言した上限が共通の上限を超える。
+    ExceedsCommonMax,
+}
+
+/// 項目名つきの拒否。入力の値は持たない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LifetimeLimitRejected {
+    item: &'static str,
+    reason: LifetimeLimitReason,
+}
+
+impl LifetimeLimitRejected {
+    /// 拒否した項目名。
+    pub(crate) fn item(&self) -> &'static str {
+        self.item
+    }
+    /// 拒否の理由。
+    pub(crate) fn reason(&self) -> LifetimeLimitReason {
+        self.reason
+    }
+}
+
+impl fmt::Display for LifetimeLimitRejected {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let why = match self.reason {
+            LifetimeLimitReason::ExceedsDeclaredMax => "exceeds declared_max_lifetime_secs",
+            LifetimeLimitReason::ExceedsCommonMax => "exceeds common lifetime limit",
+        };
+        write!(f, "{}: {why}", self.item)
+    }
+}
+
+impl std::error::Error for LifetimeLimitRejected {}
+
+/// (ア) 寿命が宣言した上限を超える、(イ) 宣言した上限が共通の上限を超える、のどちらかなら拒否する。
+/// (ア) を先に判定する。ちょうどは受理し、1 秒超は拒否する。比較だけで加算しない。値は拒否に載せない。
+pub(crate) fn check_lifetime_limit(
+    reg: &ClientRegistration,
+    common_max: CommonLifetimeMax,
+) -> Result<(), LifetimeLimitRejected> {
+    if reg.token_lifetime_secs() > reg.declared_max_lifetime_secs() {
+        return Err(LifetimeLimitRejected {
+            item: ITEM,
+            reason: LifetimeLimitReason::ExceedsDeclaredMax,
+        });
+    }
+    if reg.declared_max_lifetime_secs() > LifetimeSecs(common_max.0) {
+        return Err(LifetimeLimitRejected {
+            item: DECLARED_ITEM,
+            reason: LifetimeLimitReason::ExceedsCommonMax,
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod accept_tests;
+
+#[cfg(test)]
+mod old_snapshot_tests;
+
+#[cfg(test)]
+mod rejection_text_tests;

@@ -1,6 +1,7 @@
 //! 更新の経路。束ねない側と、束ねる側の本実装、陰性対照用の経路。
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use fandhe_auth_client::refresh_coalesce::SessionRefreshCoalescer;
 
@@ -103,6 +104,31 @@ impl RefreshPath for SerialPath {
             let o = exchange_and_store(ctx, true).await;
             *self.busy.lock().expect("busy lock") = false;
             o
+        })
+    }
+}
+
+/// 先頭だけ Provider へ出し、後続は Provider に出さず拒否で返す陰性対照。
+pub struct LeaderOnlyPath {
+    taken: AtomicBool,
+}
+
+impl LeaderOnlyPath {
+    pub fn new() -> Self {
+        LeaderOnlyPath {
+            taken: AtomicBool::new(false),
+        }
+    }
+}
+
+impl RefreshPath for LeaderOnlyPath {
+    fn renew<'a>(&'a self, ctx: &'a Ctx<'a>) -> Renewal<'a> {
+        Box::pin(async move {
+            if self.taken.swap(true, Ordering::SeqCst) {
+                Outcome::Rejected
+            } else {
+                exchange_and_store(ctx, true).await
+            }
         })
     }
 }

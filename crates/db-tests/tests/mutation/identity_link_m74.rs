@@ -8,8 +8,8 @@ use super::block_on;
 use super::frame::{Detection, Mutant, MutationSummary, Shape, run_mutant};
 use super::yield_once;
 use fandhe_auth_core::db_contract::{
-    ExternalIdentityKey, ExternalIdentityLink, IdentityLinkOutcome, IdentityLinkStore, PrincipalId,
-    Recorded, Rejection, StoreError,
+    ExternalIdentityKey, ExternalIdentityLink, ExternalIdentityUnlink, IdentityLinkOutcome,
+    IdentityLinkStore, IdentityUnlinkOutcome, PrincipalId, Recorded, Rejection, StoreError,
 };
 use fandhe_auth_db_tests::contract::identity_link::{cases, summary::summary_cases};
 use fandhe_auth_db_tests::runner::run_cases;
@@ -99,6 +99,12 @@ impl Links {
 }
 
 impl IdentityLinkStore for Links {
+    async fn unlink_external_identity(
+        &self,
+        _unlink: Recorded<ExternalIdentityUnlink>,
+    ) -> Result<IdentityUnlinkOutcome, StoreError> {
+        Err(StoreError::Unknown)
+    }
     async fn link_external_identity(
         &self,
         link: Recorded<ExternalIdentityLink>,

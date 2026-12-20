@@ -229,7 +229,7 @@ impl DeviceRequestStore for FixedStore {
 #[test]
 fn audb28_every_store_result_maps_fail_closed_with_one_call() {
     use Rejection as J;
-    let cases: [(Result<(), StoreError>, Result<(), E>); 9] = [
+    let cases: [(Result<(), StoreError>, Result<(), E>); 10] = [
         (Ok(()), Ok(())),
         (Err(REFUSED), Err(E::Refused(R::NotExchangeable))),
         (
@@ -247,6 +247,10 @@ fn audb28_every_store_result_maps_fail_closed_with_one_call() {
         ),
         (
             Err(StoreError::Rejected(J::CapacityReached)),
+            Err(E::Internal),
+        ),
+        (
+            Err(StoreError::Rejected(J::LastLoginMethod)),
             Err(E::Internal),
         ),
         (

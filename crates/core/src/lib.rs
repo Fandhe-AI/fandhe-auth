@@ -32,6 +32,8 @@
 //! 本人トークンの 9 クレームの型は `access_claims` に置く（仮称・crate 内・人の確認待ち。TASK-327 1/8）。
 //! 自社 API Key／PAT の値の形式（接頭辞・乱数部・チェックサムの生成と解析。`AMTH-15`）と、平文を発行の戻り値で 1 回だけ返す形（`AMTH-16`）・保存用の鍵なし SHA-256 のハッシュ（`AMTH-17`）・保存の契約（`AUDB-77`）・ハッシュで引く定数時間の照合（`AMTH-17`・`AMTH-18`）・拒否の外向きの 1 種類化（`AMTH-18`）は `api_key` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-766）。
 //! メール・SMS で届けるコードの生成部は `delivered_code` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-764 1/10）。
+//! 高エントロピーの値を鍵なしの SHA-256 で保存する形は `keyless_hash` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-504 2/8）。
+//! 低エントロピーの値を HMAC-SHA-256 で保存する形は `low_entropy_hmac` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-504 3/8）。
 
 #![forbid(unsafe_code)]
 
@@ -131,6 +133,22 @@ pub mod invitation;
     )
 )]
 mod jws_issue;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; callers land in later TASK-504 steps and the owning TASKs"
+    )
+)]
+mod keyless_hash;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; callers land in later TASK-504 steps and the owning TASKs"
+    )
+)]
+mod low_entropy_hmac;
 pub mod outbound_http;
 #[cfg_attr(
     not(test),

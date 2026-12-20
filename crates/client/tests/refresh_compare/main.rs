@@ -2,8 +2,10 @@
 //!
 //! 試験専用で、型名・ファイル名は仮称。同じセッションの更新を同時に出し、再ログインの試行数を数える。
 //! 「束ねる」側は client の本実装（TASK-597 2/6）を包む。
+//! 契約規模の合否判定（4/6。OCL-56 の (a)(b)）は `contract.rs`。
 //! 模擬（`FakeProvider`）の合格は AUDB-20・OCL-56 の根拠にならない（ACPT-7）。
 
+mod contract;
 mod exclusion;
 mod frame;
 mod paths;
@@ -34,7 +36,10 @@ fn config_rules() {
 fn unbundled_always_relogs_in() {
     for w in [Width::Two, Width::Eight] {
         let r = run_all(&cfg(Composition::Unbundled, w, DEFAULT_TRIALS)).expect("run");
-        assert_eq!((r.composition, r.width), (Composition::Unbundled, w));
+        assert_eq!(
+            (r.config.composition, r.config.width),
+            (Composition::Unbundled, w)
+        );
         assert_eq!(r.trials(), DEFAULT_TRIALS);
         assert_eq!(r.relogin_trials(), DEFAULT_TRIALS);
         for t in &r.tallies {

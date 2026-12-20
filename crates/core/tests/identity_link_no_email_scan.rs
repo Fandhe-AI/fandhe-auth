@@ -182,11 +182,17 @@ fn e2(link_src: &str, key_src: &str) -> Result<Vec<String>, String> {
         "pub struct StoredIdentityLink",
         &["PrincipalId", "ExternalIdentityKey", "i64", "Option<i64>"],
     )?);
+    v.extend(e2_struct(
+        link_src,
+        "pub struct ExternalIdentityUnlink",
+        &["PrincipalId", "ExternalIdentityKey"],
+    )?);
     v.extend(e2_trait(
         link_src,
         "pub trait IdentityLinkStore",
         &[
             "Recorded<ExternalIdentityLink>",
+            "Recorded<ExternalIdentityUnlink>",
             "&ExternalIdentityKey",
             "&PrincipalId",
         ],
@@ -221,7 +227,7 @@ fn scan_detects_synthetic_violations() {
         e1("struct A {\n  e: u8, // E-Mail\n}\nfn contact()").len(),
         2
     );
-    let stored = "pub struct StoredIdentityLink {\n p: PrincipalId,\n k: ExternalIdentityKey,\n a: i64,\n b: Option<i64>,\n}";
+    let stored = "pub struct StoredIdentityLink {\n p: PrincipalId,\n k: ExternalIdentityKey,\n a: i64,\n b: Option<i64>,\n}\npub struct ExternalIdentityUnlink {\n p: PrincipalId,\n k: ExternalIdentityKey,\n}";
     let summ = format!(
         "pub struct LinkedIdentitySummary {{\n c: ConnectionId,\n a: Option<i64>,\n b: Option<i64>,\n}}\n{stored}"
     );
@@ -256,6 +262,19 @@ fn scan_detects_synthetic_violations() {
         );
         assert!(!e2(&src, key).unwrap().is_empty());
     }
+    // 解除の入力の型に余分な欄が増える形は失敗する。
+    let bad_unlink = "pub struct ExternalIdentityUnlink {\n p: PrincipalId,\n e: Contact,\n}";
+    assert!(
+        !e2(
+            &format!(
+                "pub struct ExternalIdentityLink {{\n principal: PrincipalId,\n key: ExternalIdentityKey,\n}}\npub struct LinkedIdentitySummary {{\n c: ConnectionId,\n a: Option<i64>,\n b: Option<i64>,\n}}\n{}\n{ok_trait}",
+                stored.replace("pub struct ExternalIdentityUnlink", "pub struct Other") + "\n" + bad_unlink
+            ),
+            key
+        )
+        .unwrap()
+        .is_empty()
+    );
     let bad_trait = "pub struct ExternalIdentityLink {\n principal: PrincipalId,\n key: ExternalIdentityKey,\n}\npub trait IdentityLinkStore {\n fn f(&self, e: &Contact);\n}";
     assert!(!e2(&format!("{summ}\n{bad_trait}"), key).unwrap().is_empty());
     let good = format!(

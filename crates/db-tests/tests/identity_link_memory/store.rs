@@ -5,8 +5,9 @@
 //! この合格は〔モック〕の確認で、`IDLK-2` の充足の根拠にしない（ACPT-7）。名前は仮称で人の確認待ち。
 
 use fandhe_auth_core::db_contract::{
-    ChangeKind, ExternalIdentityKey, ExternalIdentityLink, IdentityLinkOutcome, IdentityLinkStore,
-    LinkedIdentitySummary, PrincipalId, Recorded, Rejection, StoreError,
+    ChangeKind, ExternalIdentityKey, ExternalIdentityLink, ExternalIdentityUnlink,
+    IdentityLinkOutcome, IdentityLinkStore, IdentityUnlinkOutcome, LinkedIdentitySummary,
+    PrincipalId, Recorded, Rejection, StoreError,
 };
 use std::future::{Future, ready};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -102,6 +103,14 @@ impl std::fmt::Debug for MemoryIdentityLinkStore {
 }
 
 impl IdentityLinkStore for MemoryIdentityLinkStore {
+    // TODO(TASK-794): 4/6 で解除を実装する。それまでは成否不明で、成功と読まれない（AUDB-28）。
+    fn unlink_external_identity(
+        &self,
+        _unlink: Recorded<ExternalIdentityUnlink>,
+    ) -> impl Future<Output = Result<IdentityUnlinkOutcome, StoreError>> + Send {
+        ready(Err(StoreError::Unknown))
+    }
+
     fn link_external_identity(
         &self,
         link: Recorded<ExternalIdentityLink>,

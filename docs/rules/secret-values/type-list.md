@@ -111,3 +111,5 @@
 - `fandhe-auth-it-harness` の `PowerControl`（`crates/it-harness/src/secret_scan/control.rs`。試験専用。対照用の登録簿と構成ごとの面を持つ入れ物で、値は `ValueRegistry` の `SecretString` のまま。`Debug` は面の数だけ。TASK-500 4/6・SECR-10・SECR-11・SECR-32。試験専用の入れ物）
 - `fandhe-auth-core` の `DeliveredCode`（`crates/core/src/delivered_code.rs`。crate 内限定の `pub(crate)`。メール・SMS で届けるコードを `SecretString` で持ち、`Debug` は固定の文字列。取り出しは `expose` だけ。TASK-764 1/10・AMTH-8・LIFE-63・SECR-10・SECR-29・SECR-30）
 - `fandhe-auth-core` の `UntrustedExternalInput`（`crates/core/src/external_assertion/untrusted.rs`。公開。検証前の外部入力の値を `SecretString` で持ち、取り出しは `expose_for_verification` だけ。`Debug` は種別だけを出し値を出さない。`Display`・`Serialize`・`PartialEq` は実装しない。TASK-732 2/8・PLG-12・SECR-10・SECR-29・SECR-32）
+- `crates/core/src/low_entropy_hmac/tests.rs` の `RingMac`（HMAC の鍵を `ring::hmac::Key` で持つ試験専用の口。鍵は実行時に作る。`Debug`・`Display`・`Clone` は実装せず、型の検査で確かめる。試験 module 内の非公開の型。TASK-504 3/8・SECR-10・SECR-29・SECR-32）
+- `crates/core/src/low_entropy_hmac/tests.rs` の `RecordingMac`（`SecretString` で期待する値を持つ試験専用の代替の口。呼び出しごとの一致の真偽だけを記録し、入力は残さない。`Debug`・`Display`・`Clone` は実装せず、型の検査で確かめる。試験 module 内の非公開の型。TASK-504 3/8・SECR-10・SECR-29・SECR-32）

@@ -7,8 +7,9 @@
 use super::block_on;
 use super::frame::{Detection, Mutant, MutationSummary, Shape, run_mutant};
 use fandhe_auth_core::db_contract::{
-    ExternalIdentityKey, ExternalIdentityLink, IdentityLinkOutcome, IdentityLinkStore,
-    LinkedIdentitySummary, PrincipalId, Recorded, Rejection, StoreError,
+    ExternalIdentityKey, ExternalIdentityLink, ExternalIdentityUnlink, IdentityLinkOutcome,
+    IdentityLinkStore, IdentityUnlinkOutcome, LinkedIdentitySummary, PrincipalId, Recorded,
+    Rejection, StoreError,
 };
 use fandhe_auth_core::external_assertion::ConnectionId;
 use fandhe_auth_db_tests::contract::identity_link::summary::summary_cases;
@@ -44,6 +45,12 @@ fn summary_of(k: &ExternalIdentityKey) -> LinkedIdentitySummary {
 }
 
 impl IdentityLinkStore for Links {
+    async fn unlink_external_identity(
+        &self,
+        _unlink: Recorded<ExternalIdentityUnlink>,
+    ) -> Result<IdentityUnlinkOutcome, StoreError> {
+        Err(StoreError::Unknown)
+    }
     async fn link_external_identity(
         &self,
         link: Recorded<ExternalIdentityLink>,
@@ -250,6 +257,12 @@ fn unknown_summaries_fail_every_case() {
         }
     }
     impl IdentityLinkStore for Unknown {
+        async fn unlink_external_identity(
+            &self,
+            unlink: Recorded<ExternalIdentityUnlink>,
+        ) -> Result<IdentityUnlinkOutcome, StoreError> {
+            self.0.unlink_external_identity(unlink).await
+        }
         async fn link_external_identity(
             &self,
             link: Recorded<ExternalIdentityLink>,

@@ -125,8 +125,7 @@ impl fmt::Display for TrialError {
 }
 
 pub struct CompareReport {
-    pub composition: Composition,
-    pub width: Width,
+    pub config: CompareConfig,
     pub tallies: Vec<TrialTally>,
 }
 
@@ -162,8 +161,7 @@ pub fn run_all_with(
         )?);
     }
     Ok(CompareReport {
-        composition: cfg.composition,
-        width: cfg.width,
+        config: *cfg,
         tallies,
     })
 }

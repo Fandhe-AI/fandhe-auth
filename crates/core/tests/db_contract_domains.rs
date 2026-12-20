@@ -478,6 +478,12 @@ impl IdentityLinkStore for Unit {
     {
         std::future::ready(Err(StoreError::Unknown))
     }
+    fn unlink_external_identity(
+        &self,
+        _: Recorded<ExternalIdentityUnlink>,
+    ) -> impl std::future::Future<Output = Result<IdentityUnlinkOutcome, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
 }
 impl PendingAuthzStore for Unit {
     fn hold_pending_authz(

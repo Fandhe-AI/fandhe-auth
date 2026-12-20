@@ -247,6 +247,9 @@
 //!     fn list_linked_identity_summaries(&self, _: &PrincipalId) -> impl std::future::Future<Output = Result<Vec<LinkedIdentitySummary>, StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
+//!     fn unlink_external_identity(&self, _: Recorded<ExternalIdentityUnlink>) -> impl std::future::Future<Output = Result<IdentityUnlinkOutcome, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
 //! }
 //! impl EnrollmentStore for Unit {
 //!     fn credential_enrollment(&self, _: &PrincipalId) -> impl std::future::Future<Output = Result<Option<CredentialEnrollment>, StoreError>> + Send {
@@ -330,8 +333,8 @@ pub use first_passkey_grant::{
     PendingFirstPasskeyGrant,
 };
 pub use identity_link::{
-    ExternalIdentityLink, IdentityLinkOutcome, IdentityLinkStore, LinkedIdentitySummary,
-    StoredIdentityLink,
+    ExternalIdentityLink, ExternalIdentityUnlink, IdentityLinkOutcome, IdentityLinkStore,
+    IdentityUnlinkOutcome, LinkedIdentitySummary, StoredIdentityLink,
 };
 pub use invitation::{
     InvitationRedemption, InvitationStore, PresentedInvitation, PresentedReinvitation,

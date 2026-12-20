@@ -5,6 +5,7 @@
 # DB 実装への依存の検査（check-db-deps.sh。DPOL-7・TASK-663 4/4）も末尾で流す（`cargo tree --all-features` は解決を見るだけでビルドしない）。
 # openssl の逆依存の根・直接宣言・JWT の backend の検査（check-openssl-roots.sh・check-openssl-direct.sh・check-jwt-backend.sh。DPOL-10・DPOL-11・TASK-665 5/6）も末尾で流す
 # （`cargo tree`・`cargo metadata --no-deps` は解決を見るだけでビルドしない）。
+# JWT の backend の feature の検査（check-jwt-features.sh。DPOL-17・TASK-669 4/4）も末尾で流す。rsa の検査（`make rsa-absent`。DPOL-18）は cargo-deny が要るため、CI の lint ジョブの別 step で流す。
 # deny.toml の LGPL の例外（r-efi@=6.0.0）の前提（crates.io の出所・三重の式・例外の形）の検査（check-license-exceptions.sh。DPOL-22・DPOL-24・TASK-673 3/6）も末尾で流す
 # （`cargo metadata` は解決を見るだけでビルドしない）。
 # --all-features は使わない（DPOL-31）。CI の lint ジョブが `make lint` 経由で呼ぶ（TASK-6）。
@@ -36,4 +37,5 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 "${DIR}/check-openssl-roots.sh"
 "${DIR}/check-openssl-direct.sh"
 "${DIR}/check-jwt-backend.sh"
+"${DIR}/check-jwt-features.sh"
 "${DIR}/check-license-exceptions.sh"

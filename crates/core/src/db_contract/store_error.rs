@@ -101,6 +101,7 @@ pub enum StoreError {
 ///         Rejection::Reused => 3,
 ///         Rejection::CapacityReached => 4,
 ///         Rejection::AlreadyLinked => 5,
+///         Rejection::LastLoginMethod => 6,
 ///     }
 /// }
 /// ```
@@ -131,6 +132,8 @@ pub enum Rejection {
     CapacityReached,
     /// 連結済み（外部 Identity の連結。`IDLK-2`・`IDLK-3`。仮称。TASK-751 4/8）。
     AlreadyLinked,
+    /// 最後の認証手段（解除の後にログインできる手段が残らない。`IDLK-8`。仮称。TASK-794 2/6）。
+    LastLoginMethod,
 }
 
 impl fmt::Display for Rejection {
@@ -143,6 +146,7 @@ impl fmt::Display for Rejection {
             Self::Reused => "reused",
             Self::CapacityReached => "capacity reached",
             Self::AlreadyLinked => "already linked",
+            Self::LastLoginMethod => "last login method",
         })
     }
 }
@@ -175,7 +179,7 @@ impl std::error::Error for StoreError {}
 mod tests {
     use super::*;
 
-    fn every_rejection() -> [Rejection; 6] {
+    fn every_rejection() -> [Rejection; 7] {
         // 網羅の match: 列挙子が増えるとここでコンパイルが止まる
         let probe = |r: Rejection| match r {
             Rejection::AlreadyRegistered
@@ -183,7 +187,8 @@ mod tests {
             | Rejection::Expired
             | Rejection::Reused
             | Rejection::CapacityReached
-            | Rejection::AlreadyLinked => r,
+            | Rejection::AlreadyLinked
+            | Rejection::LastLoginMethod => r,
         };
         [
             probe(Rejection::AlreadyRegistered),
@@ -192,6 +197,7 @@ mod tests {
             probe(Rejection::Reused),
             probe(Rejection::CapacityReached),
             probe(Rejection::AlreadyLinked),
+            probe(Rejection::LastLoginMethod),
         ]
     }
 
@@ -233,7 +239,7 @@ mod tests {
     #[test]
     fn variants_are_distinct() {
         let all = every_kind();
-        assert_eq!(all.len(), 8);
+        assert_eq!(all.len(), 9);
         for (i, a) in all.iter().enumerate() {
             for b in &all[i + 1..] {
                 assert_ne!(a, b);

@@ -1,0 +1,131 @@
+# TASK-66 CI の時間の予算の記録
+
+`TASK-66`（Issue #210。`ACPT-33`・`ACPT-37`・`ACPT-38`・`ACPT-39`・`ACPT-44`。担当は共同）の各段の記録の置き場。
+後続の段（2/6 以降）はこのファイルへ節を足す。1〜4 節は 1/6（Issue #211）の成果物で、入力は `docs/records/task-6-ci-timing.md`（`TASK-6` 9/10）。
+
+この文書は実行の記録の事実を並べ替えるだけで、予算の値・「1 回あたり」の読み方（壁時計とジョブ合計のどちらか）・周期・対象・契機は決めず、案も出さない。判定は人が行う（`ACPT-7`）。
+spec の本文は写さない。数値は `task-6-ci-timing.md` の §4（初回）と §7（2 回目）の貼り付けからそのまま写し、この文書で新しく計算した値は無い。
+
+## 1. 位置づけ
+
+- 1/6 の受け入れ条件は「`TASK-6` の記録の集計表がある」「PR ごとと定期の別が分かれている」の 2 点。2 節で系統を分け、3 節で集計表を置く。
+- 初回（2026-11-28）の後にジョブの構成が変わったため、初回の記録を取り直した（2 回目。2026-12-20）。2 つを同じ表に並べる。初回の記録自身が「ジョブを足したら取り直す」と書いている。
+
+## 2. 系統の分け方
+
+3 群に分ける（2 群にはまとめない）。
+
+| 群 | 系統 | 備考 |
+| --- | --- | --- |
+| PR ごと | `ci.yml` / `pull_request`、`pr-title.yml` / `pull_request`、`ai-review.yml` / `pull_request` | 初回の時点では PR タイトルの検査は `ci.yml` のジョブだった（2026-11-30 に `pr-title.yml` へ移動） |
+| main への push | `ci.yml` / `push`（`main`） | `.claude/rules/github-actions.md` は PR ごとと定期の振り分けで main への push を PR の側に含め、`task-6-ci-timing.md` §1 は別の行に置く。どちらの群に数えるかはここでは決めない |
+| 定期 | `scheduled.yml` / `workflow_dispatch`、`update-external.yml` / `schedule` | `scheduled.yml` は今は手動起動だけの枠で、検査は結線されていない（`TASK-681`）。2 回目の 1 run は手動起動のもので、検査を結線していない枠の時間である。`update-external.yml` は参考の系統 |
+| 集計の系統に無い | `main-red-notify.yml`（`workflow_run`） | 品質ゲートではなく、`scripts/ci-timing.sh report` の対象に入っていない。計測していない |
+
+## 3. 集計表
+
+`初回` は 2026-11-28 の記録（`task-6-ci-timing.md` §4）、`2 回目` は 2026-12-20 の記録（同 §7）。単位は秒。`-` は該当なし（その系統・ジョブがその時点の記録に無い）。
+
+### 3.1 実行ごと（系統の群ごと）
+
+分位は最近傍順位。壁時計は集計したジョブの `max(completed) - min(created)`、ジョブ合計はジョブの実行時間の合計。
+
+#### PR ごと
+
+| 系統 | 初回 runs | 初回 壁時計 中央値 / p90 / 最大 | 初回 ジョブ合計 中央値 / p90 / 最大 | 2 回目 runs | 2 回目 壁時計 中央値 / p90 / 最大 | 2 回目 ジョブ合計 中央値 / p90 / 最大 |
+| --- | --- | --- | --- | --- | --- | --- |
+| ci.yml / pull_request | 7 | 544 / 1229 / 1229 | 1200 / 1344 / 1344 | 30 | 376 / 423 / 535 | 1093 / 1262 / 1407 |
+| pr-title.yml / pull_request | - | - | - | 30 | 19 / 31 / 37 | 16 / 29 / 35 |
+| ai-review.yml / pull_request | 30 | 65 / 136 / 176 | 56 / 66 / 74 | 30 | 170 / 273 / 880 | 363 / 593 / 1219 |
+
+#### main への push
+
+| 系統 | 初回 runs | 初回 壁時計 中央値 / p90 / 最大 | 初回 ジョブ合計 中央値 / p90 / 最大 | 2 回目 runs | 2 回目 壁時計 中央値 / p90 / 最大 | 2 回目 ジョブ合計 中央値 / p90 / 最大 |
+| --- | --- | --- | --- | --- | --- | --- |
+| ci.yml / push | 14 | 1009 / 1970 / 2434 | 1043 / 1332 / 1340 | 17 | 884 / 925 / 1063 | 2450 / 2623 / 2637 |
+
+#### 定期
+
+| 系統 | 初回 runs | 初回 壁時計 中央値 / p90 / 最大 | 初回 ジョブ合計 中央値 / p90 / 最大 | 2 回目 runs | 2 回目 壁時計 中央値 / p90 / 最大 | 2 回目 ジョブ合計 中央値 / p90 / 最大 |
+| --- | --- | --- | --- | --- | --- | --- |
+| scheduled.yml / workflow_dispatch | 0 | - | - | 1 | 14 / 14 / 14 | 6 / 6 / 6 |
+| update-external.yml / schedule | 9 | 152 / 185 / 185 | 161 / 190 / 190 | 30 | 186 / 277 / 306 | 192 / 287 / 309 |
+
+### 3.2 ジョブごと（系統の群ごと）
+
+実行 = `completed - started`、待ち = `started - created`。集計 / 除外は、集計に入れたジョブの数 / 除外したジョブの数（時間の欠け・取り消しなど。除外のジョブは時間を `-` とする）。
+
+#### PR ごと
+
+| 系統 | ジョブ | 初回 集計 / 除外 | 初回 実行 中央値 / p90 | 初回 待ち 中央値 / p90 | 2 回目 集計 / 除外 | 2 回目 実行 中央値 / p90 | 2 回目 待ち 中央値 / p90 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| ci.yml / pull_request | PR title (Conventional Commits) | 7 / 0 | 5 / 9 | 2 / 102 | - | - | - |
+| ci.yml / pull_request | ci-complete | 7 / 0 | 3 / 4 | 2 / 3 | 30 / 0 | 10 / 18 | 2 / 3 |
+| ci.yml / pull_request | deps audit frame (tool install only; checks wired in TASK-680) | 7 / 0 | 4 / 6 | 2 / 169 | 30 / 0 | 5 / 7 | 6 / 20 |
+| ci.yml / pull_request | hook script tests (macOS bash 3.2) | 7 / 0 | 458 / 590 | 3 / 570 | 0 / 30 | - / - | - / - |
+| ci.yml / pull_request | hook script tests (macos-latest) | 7 / 0 | 462 / 536 | 3 / 761 | 0 / 30 | - / - | - / - |
+| ci.yml / pull_request | hook script tests (ubuntu-latest) | 7 / 0 | 166 / 202 | 2 / 14 | 30 / 0 | 299 / 348 | 6 / 12 |
+| ci.yml / pull_request | make api-diff (cargo-semver-checks) | - | - | - | 30 / 0 | 42 / 46 | 7 / 16 |
+| ci.yml / pull_request | make build + make test | 7 / 0 | 38 / 47 | 2 / 155 | 30 / 0 | 351 / 372 | 6 / 14 |
+| ci.yml / pull_request | make check (editorconfig-checker + shellcheck) | 7 / 0 | 18 / 19 | 2 / 152 | 30 / 0 | 74 / 88 | 6 / 18 |
+| ci.yml / pull_request | make it-db-ci (DB integration frame) | 7 / 0 | 32 / 38 | 2 / 177 | 30 / 0 | 38 / 41 | 6 / 14 |
+| ci.yml / pull_request | make lint (rustfmt + clippy + crate-deps) | 7 / 0 | 21 / 24 | 2 / 185 | 30 / 0 | 56 / 67 | 6 / 18 |
+| ci.yml / pull_request | secret scan (tracked files) | 7 / 0 | 16 / 19 | 2 / 14 | 30 / 0 | 217 / 357 | 2 / 3 |
+| pr-title.yml / pull_request | PR title (Conventional Commits) | - | - | - | 30 / 0 | 16 / 29 | 2 / 3 |
+| ai-review.yml / pull_request | ai-review / ai-review-gate | - | - | - | 30 / 0 | 19 / 137 | 2 / 3 |
+| ai-review.yml / pull_request | ai-review / antigravity / post_feedback | - | - | - | 30 / 0 | 16 / 20 | 2 / 3 |
+| ai-review.yml / pull_request | ai-review / antigravity / preflight | - | - | - | 30 / 0 | 14 / 20 | 2 / 3 |
+| ai-review.yml / pull_request | ai-review / antigravity / review | - | - | - | 30 / 0 | 65 / 105 | 2 / 3 |
+| ai-review.yml / pull_request | ai-review / codex / post_feedback | - | - | - | 30 / 0 | 15 / 28 | 2 / 3 |
+| ai-review.yml / pull_request | ai-review / codex / preflight | - | - | - | 30 / 0 | 14 / 20 | 2 / 3 |
+| ai-review.yml / pull_request | ai-review / codex / review | - | - | - | 30 / 0 | 45 / 65 | 2 / 3 |
+| ai-review.yml / pull_request | ai-review / local-llm / post_feedback | - | - | - | 30 / 0 | 16 / 21 | 2 / 3 |
+| ai-review.yml / pull_request | ai-review / local-llm / preflight | - | - | - | 30 / 0 | 14 / 16 | 2 / 3 |
+| ai-review.yml / pull_request | ai-review / local-llm / review | - | - | - | 30 / 0 | 109 / 226 | 2 / 2 |
+| ai-review.yml / pull_request | codex / post_feedback | 28 / 2 | 7 / 9 | 2 / 24 | - | - | - |
+| ai-review.yml / pull_request | codex / preflight | 30 / 0 | 5 / 9 | 2 / 66 | - | - | - |
+| ai-review.yml / pull_request | codex / review | 28 / 2 | 45 / 55 | 2 / 2 | - | - | - |
+
+#### main への push
+
+| 系統 | ジョブ | 初回 集計 / 除外 | 初回 実行 中央値 / p90 | 初回 待ち 中央値 / p90 | 2 回目 集計 / 除外 | 2 回目 実行 中央値 / p90 | 2 回目 待ち 中央値 / p90 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| ci.yml / push | PR title (Conventional Commits) | 0 / 14 | - / - | - / - | - | - | - |
+| ci.yml / push | ci-complete | 14 / 0 | 3 / 4 | 2 / 2 | 17 / 0 | 8 / 11 | 2 / 3 |
+| ci.yml / push | deps audit frame (tool install only; checks wired in TASK-680) | 14 / 0 | 4 / 5 | 2 / 2 | 17 / 0 | 5 / 6 | 6 / 7 |
+| ci.yml / push | hook script tests (macOS bash 3.2) | 6 / 0 | 441 / 472 | 3 / 1168 | 17 / 0 | 770 / 811 | 2 / 3 |
+| ci.yml / push | hook script tests (macos-latest) | 14 / 0 | 558 / 861 | 380 / 1350 | 17 / 0 | 765 / 826 | 2 / 3 |
+| ci.yml / push | hook script tests (ubuntu-latest) | 14 / 0 | 157 / 189 | 2 / 2 | 17 / 0 | 265 / 339 | 6 / 17 |
+| ci.yml / push | make api-diff (cargo-semver-checks) | - | - | - | 17 / 0 | 43 / 46 | 6 / 8 |
+| ci.yml / push | make build + make test | 14 / 0 | 42 / 56 | 2 / 2 | 17 / 0 | 364 / 393 | 6 / 17 |
+| ci.yml / push | make check (editorconfig-checker + shellcheck) | 14 / 0 | 17 / 19 | 2 / 3 | 17 / 0 | 68 / 88 | 6 / 7 |
+| ci.yml / push | make it-db-ci (DB integration frame) | 14 / 0 | 37 / 41 | 2 / 2 | 17 / 0 | 36 / 42 | 7 / 16 |
+| ci.yml / push | make lint (rustfmt + clippy + crate-deps) | 14 / 0 | 24 / 39 | 2 / 2 | 17 / 0 | 54 / 65 | 6 / 18 |
+| ci.yml / push | secret scan (tracked files) | 14 / 0 | 15 / 17 | 2 / 2 | 17 / 0 | 78 / 160 | 2 / 2 |
+
+#### 定期
+
+| 系統 | ジョブ | 初回 集計 / 除外 | 初回 実行 中央値 / p90 | 初回 待ち 中央値 / p90 | 2 回目 集計 / 除外 | 2 回目 実行 中央値 / p90 | 2 回目 待ち 中央値 / p90 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| scheduled.yml / workflow_dispatch | scheduled frame (no checks wired; TASK-681) | - | - | - | 1 / 0 | 6 / 6 | 8 / 8 |
+| update-external.yml / schedule | update-external / Update agent skills | 9 / 0 | 146 / 178 | 2 / 2 | 30 / 0 | 177 / 260 | 2 / 12 |
+| update-external.yml / schedule | update-external / Update submodule references | 9 / 0 | 10 / 18 | 1 / 2 | 30 / 0 | 16 / 24 | 2 / 9 |
+| update-external.yml / schedule | update-external / Validate inputs | 9 / 0 | 4 / 6 | 2 / 3 | 30 / 0 | 4 / 5 | 2 / 13 |
+
+## 4. 構成の差と読み方の注意（事実だけ）
+
+初回と 2 回目の間のジョブの構成の差:
+
+- PR タイトルの検査は `ci.yml` の中のジョブから `pr-title.yml` の単独の workflow に移った（2026-11-30）。`ci.yml` の `pull_request` と `push` の初回の表にあった `PR title (Conventional Commits)` の行は、2 回目の `ci.yml` には無い。
+- macOS の hook 試験の 2 ジョブ（`hook script tests (macos-latest)`・`(macOS bash 3.2)`）は PR では起動せず、`main` への `push` では必ず起動する（2026-12-08。`.github/workflows/ci.yml` の job 単位の `if:`）。2 回目の `ci.yml` の `pull_request` では 30 件とも除外で、集計に入っていない。そのため PR の系統の 2 つの値の差には、このジョブの有無が入る。
+- `make api-diff (cargo-semver-checks)` のジョブが加わった。
+- `ai-review.yml` のジョブの名前と数が変わった（初回は `codex / ...` の 3 ジョブ、2 回目は `ai-review / ...` の 10 ジョブ）。名前の違うジョブは別の行で、同じジョブの比較ではない。
+- `main-red-notify.yml` は 2 回目の取得にも含まれていない（集計の系統に無い）。
+
+標本と取得の事実:
+
+- 取得は各系統の直近 30 件までの完了した実行。2 回目の `ci.yml` の `push` は 30 件のうち 13 件が success・failure 以外で除外され、17 runs になった。他の系統の除外は 0 件。
+- 初回は PR の系統が 7 runs、`scheduled.yml` が 0 runs。2 回目は `scheduled.yml` が 1 run（手動起動の枠）。標本の件数が系統・時点で違う。
+- 読み方の他の注意（待ちと実行を分ける・キャッシュの hit と miss を分けていない・runner の時間の揺れ・`cancelled` の除外・`pull_request` の系統が PR 側で書き換えた定義の実行を含みうる）は `task-6-ci-timing.md` §5 を参照する。
+
+予算・周期・対象・契機・「1 回あたり」の読み方は、`TASK-66` の後続の段（Issue #212 以降）と利用者が決める。`task-6-ci-timing.md` §6 の判定欄は空のまま。
