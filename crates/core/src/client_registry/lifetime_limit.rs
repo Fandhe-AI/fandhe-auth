@@ -6,6 +6,7 @@
 //! 比較だけで加算しない。検査を外す引数・設定は置かない（`DPOL-32`）。拒否は項目名と理由だけを持ち、値は持たない（`SECR-11`・`SECR-23`）。
 //! 結果は〔モック〕の試験で確かめる範囲で、`OCL-7` を確定にしない（`ACPT-7`）。(ウ) 境界ちょうどを含む受理は `accept_tests`（#459）。待ち受けの開始は組込み先の範囲。
 //! 違反する設定の拒否が旧い写しに影響しないことの試験は `old_snapshot_tests`（#461・`OCL-8`）。
+//! 拒否の理由を組込み先へ渡す文の試験は `rejection_text_tests`（#462・`OCL-8`）。
 
 use std::fmt;
 
@@ -98,3 +99,6 @@ mod accept_tests;
 
 #[cfg(test)]
 mod old_snapshot_tests;
+
+#[cfg(test)]
+mod rejection_text_tests;
