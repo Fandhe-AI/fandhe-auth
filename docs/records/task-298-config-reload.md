@@ -41,7 +41,7 @@
 
 ### 実行の記録
 
-- 2026-12-20。`cargo test -p fandhe-auth-core --test no_config_reload_scan --locked`: 9 件 pass・失敗 0（終了コード 0）。
+- 2026-12-20。`cargo test -p fandhe-auth-core --test no_config_reload_scan --locked`: 10 件 pass・失敗 0（終了コード 0）。
 - 本体 4 crate の違反は 0 件。結果は〔仮想〕で、`OCL-8` を確定にしない（`ACPT-7`）。人のセキュリティレビュー（`TASK-83`）の代わりにならない。
 
 ## 残り
