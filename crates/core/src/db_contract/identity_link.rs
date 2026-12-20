@@ -3,8 +3,11 @@
 //! 同じ [`ExternalIdentityKey`] は高々 1 人の本人にだけ連結される、という一意性の契約を置く。
 //! 名前・型・操作の形は仮称で人の確認待ち（ACPT-7）。型を置いただけで `IDLK-2` を満たしたことにはならず、
 //! 満たすかは実装（組込み先）と契約テスト（7/8）で確かめる。
-//! 範囲外: メモリ実装と同時の連結の試験（5/8）、負の試験（6/8）、契約テスト（7/8）、連結の行の内部 ID・解除・
+//! 範囲外: メモリ実装と同時の連結の試験（5/8）、負の試験（6/8）、契約テスト（7/8）、連結の行の内部 ID・
 //! 本人が有効かの判定（`TASK-794`・`IDLK-8`）、step-up・完了処理・監査と通知（`TASK-752`）。
+//!
+//! `TASK-794` 2/6 で解除の操作 `unlink_external_identity` と入力型 [`ExternalIdentityUnlink`]・結果型
+//! [`IdentityUnlinkOutcome`] を足した（`IDLK-8`・`AUDB-74`。承認なしの先取りで、人の確認待ち）（→ 2026-12-20: 利用者の答えで承認の形になった。spec の `D-2026-12-20-1` の (3)(a)。必須にするかは同 (5)(a) で未決）。
 //!
 //! `TASK-757` 1/6 で一覧の要約の型 [`LinkedIdentitySummary`] と操作 `list_linked_identity_summaries` を足し（`IDLK-18`）、
 //! 3/6 で行が保存する項目を限る型 [`StoredIdentityLink`] を足した（`IDLK-19`）。
@@ -68,6 +71,65 @@ impl ExternalIdentityLink {
 impl std::fmt::Debug for ExternalIdentityLink {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ExternalIdentityLink")
+            .field("principal", &format_args!("<redacted>"))
+            .field("key", &format_args!("<redacted>"))
+            .finish()
+    }
+}
+
+/// 解除する 1 件（本人と外部 Identity の組。仮称）。欄は private。
+///
+/// [`ExternalIdentityLink`] とは別の型で、連結の値を解除に取り違えて渡せない。`Debug` は両方の値を出さない（`SECR-23`）。
+///
+/// ```
+/// // 陽性対照: new と getter が使える
+/// use fandhe_auth_core::db_contract::{ExternalIdentityKey, ExternalIdentityUnlink, PrincipalId};
+/// use fandhe_auth_core::external_assertion::{AssertionIssuer, ConnectionId, ExternalSubject};
+/// let key = ExternalIdentityKey::new(
+///     ConnectionId::new("c").unwrap(),
+///     AssertionIssuer::new("i").unwrap(),
+///     ExternalSubject::new("s").unwrap(),
+/// );
+/// let unlink = ExternalIdentityUnlink::new(PrincipalId::new(vec![1]).unwrap(), key.clone());
+/// assert_eq!(unlink.key(), &key);
+/// ```
+///
+/// ```compile_fail
+/// // 構造体リテラルで作れない（欄が private）
+/// use fandhe_auth_core::db_contract::{ExternalIdentityKey, ExternalIdentityUnlink, PrincipalId};
+/// fn f(principal: PrincipalId, key: ExternalIdentityKey) {
+///     let _ = ExternalIdentityUnlink { principal, key };
+/// }
+/// ```
+#[derive(Clone, PartialEq, Eq)]
+pub struct ExternalIdentityUnlink {
+    principal: PrincipalId,
+    key: ExternalIdentityKey,
+}
+
+impl ExternalIdentityUnlink {
+    /// 本人と外部 Identity の識別の組から作る。
+    #[must_use]
+    pub fn new(principal: PrincipalId, key: ExternalIdentityKey) -> Self {
+        Self { principal, key }
+    }
+
+    /// 解除する本人。
+    #[must_use]
+    pub fn principal(&self) -> &PrincipalId {
+        &self.principal
+    }
+
+    /// 解除する外部 Identity の識別の組。
+    #[must_use]
+    pub fn key(&self) -> &ExternalIdentityKey {
+        &self.key
+    }
+}
+
+impl std::fmt::Debug for ExternalIdentityUnlink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExternalIdentityUnlink")
             .field("principal", &format_args!("<redacted>"))
             .field("key", &format_args!("<redacted>"))
             .finish()
@@ -306,6 +368,48 @@ pub enum IdentityLinkOutcome {
     Unchanged,
 }
 
+/// 解除の操作が `Ok` で返す結果（仮称）。
+///
+/// `Unsupported` は成功ではない。解除を行う実装が無く、解除していない（行も記録も何も変えていない）ことを表す。
+/// `Unlinked` だけが解除の成立で、`NotLinked` は連結が無かったことを表す。
+///
+/// 最後の認証手段を失う解除は結果ではなく [`Rejection::LastLoginMethod`](super::Rejection::LastLoginMethod)。
+/// 成否不明は [`StoreError::Unknown`]（`AUDB-28`）。列挙子を足しても破壊的変更にならない（`non_exhaustive`）。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::db_contract::IdentityUnlinkOutcome;
+/// fn f(o: IdentityUnlinkOutcome) -> u8 {
+///     match o {
+///         IdentityUnlinkOutcome::Unlinked => 1,
+///         IdentityUnlinkOutcome::NotLinked => 2,
+///     }
+/// }
+/// ```
+///
+/// `_` の腕があれば書ける。
+///
+/// ```
+/// use fandhe_auth_core::db_contract::IdentityUnlinkOutcome;
+/// fn f(o: IdentityUnlinkOutcome) -> u8 {
+///     match o {
+///         IdentityUnlinkOutcome::Unlinked => 1,
+///         _ => 2,
+///     }
+/// }
+/// assert_eq!(f(IdentityUnlinkOutcome::Unlinked), 1);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum IdentityUnlinkOutcome {
+    /// この呼び出しで解除した。
+    Unlinked,
+    /// その本人にその鍵の連結が無い。未連結と別の本人に連結済みを区別しない（`THRT-25`）。行も記録も変えない。
+    NotLinked,
+    /// この実装は解除に未対応（既定の実装が返す）。何も変えず、記録も書かない。呼び出し側は解除できたと読まず、
+    /// 利用者へは `NotLinked` と区別して外に出さない（`THRT-25`）。仮称で人の確認待ち。
+    Unsupported,
+}
+
 /// 外部 Identity の連結の永続化の契約（仮称。人の確認待ち）。
 ///
 /// 全領域を受ける汎用の読み書きの口ではない（`AUDB-1`）。共有して使う前提を `Send + Sync` で表す。
@@ -315,8 +419,9 @@ pub enum IdentityLinkOutcome {
 ///
 /// ```
 /// use fandhe_auth_core::db_contract::{
-///     ExternalIdentityKey, ExternalIdentityLink, IdentityLinkOutcome, IdentityLinkStore,
-///     LinkedIdentitySummary, PrincipalId, Recorded, StoreError,
+///     ExternalIdentityKey, ExternalIdentityLink, ExternalIdentityUnlink, IdentityLinkOutcome,
+///     IdentityLinkStore, IdentityUnlinkOutcome, LinkedIdentitySummary, PrincipalId, Recorded,
+///     StoreError,
 /// };
 /// struct Unit;
 /// impl IdentityLinkStore for Unit {
@@ -344,11 +449,17 @@ pub enum IdentityLinkOutcome {
 ///     ) -> impl std::future::Future<Output = Result<Vec<LinkedIdentitySummary>, StoreError>> + Send {
 ///         std::future::ready(Ok(Vec::new()))
 ///     }
+///     fn unlink_external_identity(
+///         &self,
+///         _unlink: Recorded<ExternalIdentityUnlink>,
+///     ) -> impl std::future::Future<Output = Result<IdentityUnlinkOutcome, StoreError>> + Send {
+///         std::future::ready(Ok(IdentityUnlinkOutcome::NotLinked))
+///     }
 /// }
 /// ```
 ///
-/// 操作は必須で、本体の無い実装は通らない（既定の実装で緩めない。`HOST-23`）。ただし `list_linked_identity_summaries` は
-/// 互換を保つ追加のため、既定の実装（`list_external_identities` から要約を作る。安全側）を持つ。
+/// 保存・取得の操作は必須で、本体の無い実装は通らない（既定の実装で緩めない。`HOST-23`）。ただし `list_linked_identity_summaries` と
+/// `unlink_external_identity` は互換を保つ追加のため、既定の実装を持つ（前者は一覧から要約を作る、後者は解除しない拒否。いずれも安全側）。
 ///
 /// ```compile_fail
 /// use fandhe_auth_core::db_contract::IdentityLinkStore;
@@ -429,6 +540,42 @@ pub trait IdentityLinkStore: Send + Sync {
                 .collect())
         }
     }
+
+    /// 外部 Identity の連結を本人から外す（解除。`IDLK-8`・`AUDB-74`）。
+    ///
+    /// 既定の実装は何も変えず `Ok(Unsupported)` を返す（解除しない安全側。契約の側は誤りの分類を持たないため結果の列挙子で表す。`HOST-23`・`D-2026-11-21-8`）。
+    /// 既存の実装を壊さない互換を保つ追加のためで、解除を行う実装する側は上書きする。この操作を必須にするか・
+    /// 追加先と段階は人の確認待ち（ACPT-7）（→ 2026-12-20: 利用者の答えで承認の形になった。spec の `D-2026-12-20-1` の (3)(a)。必須にするかは同 (5)(a) で未決）。以下は上書きする実装の契約。
+    ///
+    /// `Ok(Unsupported)` は「解除していない」ことを表す。行も記録（`ChangeKind::Unlink`）も何も変えておらず、
+    /// 呼び出し側は「解除済み」「連結が無い」（`NotLinked`）と読んではならない。解除の完了を前提にした処理
+    /// （セッションの失効・利用者への応答・次の操作）へ進めず、解除を行う実装が無いものとして扱う。
+    /// 既定の実装そのものを使う型は、この結果を返し何も変えない（試験で確かめる）。
+    ///
+    /// - 対象は、本人と鍵（3 要素の完全一致。正規化しない）の両方が一致する 1 行だけ。ほかの本人の連結は変えない。
+    /// - 解除の後にログインできる認証手段が 1 つ以上残るときだけ成立する（`IDLK-8`）。残らなければ
+    ///   `Err(Rejected(LastLoginMethod))` で、再試行しない（`AUDB-30`）。数えるのは、失効していない passkey と、
+    ///   接続が有効な外部 Identity だけ。有効と確かめられない接続は数えない（拒否の側。Claude の案で人の確認待ち）。
+    /// - その本人にその鍵の連結が無い: `Ok(NotLinked)`。別の本人に連結済みの鍵も同じで、区別しない（`THRT-25`）。
+    ///   行も記録も変えない。
+    /// - 判定・行の削除・記録（種別は `ChangeKind::Unlink`）は、本人の行を固定した 1 つの原子的な操作で行う。
+    ///   読んでから別の文で書く形にせず、トランザクション・接続・ロックを外に出さない
+    ///   （`AUDB-2`・`AUDB-3`・`AUDB-15`・`IDLK-20`・`DPOL-37`）。型では縛れないので実装の義務。
+    /// - 記録を書けないときは操作ごと `Err` にする（`HOST-11`・`HOST-12`・`IDLK-7`）。拒否と `NotLinked` は
+    ///   状態も記録も書かない。
+    /// - 認証手段が 0 になる解除を許す口は無い。再適用の解除は別の操作として `TASK-752` が扱う。
+    ///   セッションの確認と step-up（`IDLK-9`）は呼び出し側（`TASK-752`）の義務。
+    /// - 成否不明は [`StoreError::Unknown`]。成功と読まない（`AUDB-28`）。誤りは DB の内部を運ばず、拒否の種類は
+    ///   利用者への応答にそのまま出さない（`AUDB-5`・`LIB-3`・`THRT-25`）。
+    fn unlink_external_identity(
+        &self,
+        unlink: Recorded<ExternalIdentityUnlink>,
+    ) -> impl Future<Output = Result<IdentityUnlinkOutcome, StoreError>> + Send {
+        async move {
+            let _ = unlink;
+            Ok(IdentityUnlinkOutcome::Unsupported)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -505,6 +652,17 @@ mod tests {
     fn summary_debug_hides_connection_id() {
         let s = LinkedIdentitySummary::new(ConnectionId::new("conn-secret-x").unwrap());
         for d in [format!("{s:?}"), format!("{s:#?}")] {
+            assert!(!d.contains("secret-x"), "{d}");
+        }
+    }
+
+    #[test]
+    fn unlink_debug_hides_values() {
+        let u = ExternalIdentityUnlink::new(
+            PrincipalId::new(b"pid-secret-x".to_vec()).unwrap(),
+            sample_key(),
+        );
+        for d in [format!("{u:?}"), format!("{u:#?}")] {
             assert!(!d.contains("secret-x"), "{d}");
         }
     }
