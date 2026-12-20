@@ -5,18 +5,60 @@
 //! 読み取りは保存した状態だけを見て、件数から導かない。〔モック〕の確認で、充足の根拠にしない（ACPT-7）。名前は仮称。
 
 use fandhe_auth_core::db_contract::{
-    CredentialEnrollment, CredentialId, CredentialName, CredentialRevocation, CredentialStore,
-    EnrollmentStore, LeasedOutboxNotice, NewCredential, OutboxEntryId, OutboxSenderId,
-    PrincipalHandle, PrincipalId, PrincipalRevocation, Recorded, Rejection, RevocationStore,
+    ChangeKind, CredentialEnrollment, CredentialId, CredentialName, CredentialRevocation,
+    CredentialStore, EnrollmentStore, ExternalIdentityKey, FirstPasskeyGrantId,
+    FirstPasskeyGrantRedemption, FirstPasskeyGrantRoute, LeasedOutboxNotice, NewCredential,
+    NewFirstPasskeyGrant, OutboxEntryId, OutboxSenderId, PendingFirstPasskeyGrant, PrincipalHandle,
+    PrincipalId, PrincipalRevocation, Recorded, Rejection, RevocationStore, SessionId,
     SessionRevocation, StoreError, StoredCredential,
 };
+use fandhe_auth_core::external_assertion::ConnectionId;
 use fandhe_auth_db_tests::contract::enrollment::EnrollmentSeed;
 use std::future::{Future, ready};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GrantStatus {
+    Pending,
+    Consumed,
+    Revoked,
+}
+
+/// 許可の 1 行（試験用）。`sid` の照合は試験の中の `expose()` 同士に限る（SECR-10）。
+struct GrantRow {
+    id: FirstPasskeyGrantId,
+    principal: PrincipalId,
+    identity: ExternalIdentityKey,
+    sid: SessionId,
+    expires_at_ms: i64,
+    status: GrantStatus,
+    route: FirstPasskeyGrantRoute,
+}
+
+impl GrantRow {
+    /// 本人・外部 Identity の鍵・`sid` の全てが一致するか。
+    fn binds(
+        &self,
+        principal: &PrincipalId,
+        identity: &ExternalIdentityKey,
+        sid: &SessionId,
+    ) -> bool {
+        &self.principal == principal
+            && &self.identity == identity
+            && self.sid.expose() == sid.expose()
+    }
+}
+
 #[derive(Default)]
 struct State {
+    grants: Vec<GrantRow>,
+    /// 成功した変更の記録。変更と同じロックの中で積む（HOST-11・HOST-12）。
+    records: Vec<ChangeKind>,
+    /// 判定材料（試験用の私的な集合。入力の形は TASK-759 と人の確認待ち）。既定は空で、全て有効。
+    unlinked: Vec<ExternalIdentityKey>,
+    disabled_connections: Vec<ConnectionId>,
+    disabled_principals: Vec<PrincipalId>,
     /// （本人, credential ID, 失効済みか）。
     creds: Vec<(PrincipalId, CredentialId, bool)>,
     enrollments: Vec<(PrincipalId, CredentialEnrollment)>,
@@ -39,6 +81,168 @@ impl MemoryEnrollmentStore {
             let _guard = self.state.lock().unwrap();
             panic!("poison for test");
         }));
+    }
+
+    /// 連結の解除を入れる（試験用。契約の操作ではない）。
+    pub fn unlink_for_test(&self, key: &ExternalIdentityKey) {
+        self.state.lock().unwrap().unlinked.push(key.clone());
+    }
+
+    /// 接続の無効を入れる（試験用）。
+    pub fn disable_connection_for_test(&self, id: &ConnectionId) {
+        self.state
+            .lock()
+            .unwrap()
+            .disabled_connections
+            .push(id.clone());
+    }
+
+    /// 本人の無効を入れる（試験用）。
+    pub fn disable_principal_for_test(&self, p: &PrincipalId) {
+        self.state
+            .lock()
+            .unwrap()
+            .disabled_principals
+            .push(p.clone());
+    }
+
+    /// 本人の許可の件数（未消費・消費済み・取り消し済み）。値は返さない（試験用）。
+    pub fn grant_status_counts_for_test(&self, p: &PrincipalId) -> (usize, usize, usize) {
+        let g = self.state.lock().unwrap();
+        let n = |s| {
+            g.grants
+                .iter()
+                .filter(|r| &r.principal == p && r.status == s)
+                .count()
+        };
+        (
+            n(GrantStatus::Pending),
+            n(GrantStatus::Consumed),
+            n(GrantStatus::Revoked),
+        )
+    }
+
+    /// 積まれた記録の種別（試験用）。
+    pub fn record_kinds_for_test(&self) -> Vec<ChangeKind> {
+        self.state.lock().unwrap().records.clone()
+    }
+
+    /// 失効済みを含む credential の行数（試験用）。
+    pub fn credential_count_for_test(&self) -> usize {
+        self.state.lock().unwrap().creds.len()
+    }
+
+    fn issue_now(&self, grant: Recorded<NewFirstPasskeyGrant>) -> Result<(), StoreError> {
+        let (n, recs) = grant.into_parts();
+        let mut g = self.state.lock().map_err(|_| StoreError::Unknown)?;
+        // 全ての判定を通してから書く。拒否のときは何も変えない。
+        if g.disabled_principals.contains(n.principal()) {
+            return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+        }
+        match g.enrollments.iter().find(|(p, _)| p == n.principal()) {
+            None => return Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
+            Some((_, CredentialEnrollment::Enrolled)) => {
+                return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
+            }
+            Some(_) => {}
+        }
+        if g.grants.iter().any(|r| &r.id == n.id()) {
+            return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
+        }
+        for r in g.grants.iter_mut() {
+            if &r.principal == n.principal() && r.status == GrantStatus::Pending {
+                r.status = GrantStatus::Revoked;
+            }
+        }
+        g.grants.push(GrantRow {
+            id: n.id().clone(),
+            principal: n.principal().clone(),
+            identity: n.identity().clone(),
+            sid: n.sid().clone(),
+            expires_at_ms: n.expires_at_ms(),
+            status: GrantStatus::Pending,
+            route: FirstPasskeyGrantRoute::Reissue,
+        });
+        g.records.extend(recs.iter().map(|r| r.kind()));
+        Ok(())
+    }
+
+    fn consume_now(
+        &self,
+        redemption: Recorded<FirstPasskeyGrantRedemption>,
+        now_ms: i64,
+    ) -> Result<(), StoreError> {
+        let (r, recs) = redemption.into_parts();
+        let mut g = self.state.lock().map_err(|_| StoreError::Unknown)?;
+        let uniform = StoreError::Rejected(Rejection::AlreadyConsumed);
+        // THRT-25: 結び付きの不一致・無い・使用済み・無効は一様に AlreadyConsumed。
+        let Some(idx) = g.grants.iter().position(|x| {
+            &x.id == r.id()
+                && x.status == GrantStatus::Pending
+                && x.binds(r.principal(), r.identity(), r.sid())
+        }) else {
+            return Err(uniform);
+        };
+        let key = g.grants[idx].identity.clone();
+        if g.unlinked.contains(&key)
+            || g.disabled_connections.contains(key.connection_id())
+            || g.disabled_principals.contains(r.principal())
+        {
+            return Err(uniform);
+        }
+        // AUDB-16: ちょうどは期限切れ。
+        if now_ms >= g.grants[idx].expires_at_ms {
+            return Err(StoreError::Rejected(Rejection::Expired));
+        }
+        match g.enrollments.iter().find(|(p, _)| p == r.principal()) {
+            None => return Err(uniform),
+            Some((_, CredentialEnrollment::Enrolled)) => {
+                return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
+            }
+            Some(_) => {}
+        }
+        let cred = r.credential();
+        if g.creds.iter().any(|(_, id, _)| id == cred.credential_id()) {
+            return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
+        }
+        g.grants[idx].status = GrantStatus::Consumed;
+        g.creds.push((
+            cred.principal().clone(),
+            cred.credential_id().clone(),
+            false,
+        ));
+        if let Some((_, e)) = g.enrollments.iter_mut().find(|(p, _)| p == r.principal()) {
+            *e = CredentialEnrollment::Enrolled;
+        }
+        g.records.extend(recs.iter().map(|x| x.kind()));
+        Ok(())
+    }
+
+    fn find_now(
+        &self,
+        principal: &PrincipalId,
+        sid: &SessionId,
+        now_ms: i64,
+    ) -> Result<Option<PendingFirstPasskeyGrant>, StoreError> {
+        let g = self.state.lock().map_err(|_| StoreError::Unknown)?;
+        let not_enrolled = g
+            .enrollments
+            .iter()
+            .any(|(p, e)| p == principal && *e == CredentialEnrollment::NotEnrolled);
+        if !not_enrolled || g.disabled_principals.contains(principal) {
+            return Ok(None);
+        }
+        Ok(g.grants
+            .iter()
+            .find(|x| {
+                x.status == GrantStatus::Pending
+                    && &x.principal == principal
+                    && x.sid.expose() == sid.expose()
+                    && now_ms < x.expires_at_ms
+                    && !g.unlinked.contains(&x.identity)
+                    && !g.disabled_connections.contains(x.identity.connection_id())
+            })
+            .map(|x| PendingFirstPasskeyGrant::new(x.id.clone(), x.expires_at_ms, x.route)))
     }
 
     fn register_now(&self, c: &NewCredential) -> Result<(), StoreError> {
@@ -83,6 +287,30 @@ impl EnrollmentStore for MemoryEnrollmentStore {
                 .find(|(p, _)| p == principal)
                 .map(|(_, e)| *e)
         }))
+    }
+
+    fn issue_first_passkey_grant(
+        &self,
+        grant: Recorded<NewFirstPasskeyGrant>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(self.issue_now(grant))
+    }
+
+    fn consume_first_passkey_grant(
+        &self,
+        redemption: Recorded<FirstPasskeyGrantRedemption>,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(self.consume_now(redemption, now_ms))
+    }
+
+    fn find_pending_first_passkey_grant(
+        &self,
+        principal: &PrincipalId,
+        sid: &SessionId,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<Option<PendingFirstPasskeyGrant>, StoreError>> + Send {
+        ready(self.find_now(principal, sid, now_ms))
     }
 }
 
