@@ -1,4 +1,4 @@
-//! DGRT-1・DGRT-2: 成功応答の 5 項目の試験（〔モック〕。TASK-411 4/8）。
+//! DGRT-1・DGRT-2: 成功応答の 5 項目、DGRT-22: `no-store` の試験（〔モック〕。TASK-411 4/8・5/8）。
 
 use super::*;
 use crate::client_registry::{
@@ -152,5 +152,44 @@ fn debug_never_shows_codes() {
     }
     for text in out {
         assert!(!text.contains(&device) && !text.contains(&user));
+    }
+}
+
+#[test]
+fn headers_are_exactly_cache_control_no_store() {
+    // DGRT-22
+    let regs = registrations();
+    for body in ["client_id=app-a", "client_id=app-a&scope=s:extra"] {
+        let s = scoped(&regs, body);
+        let ok = make(&s, &random_code("d"), &random_code("u"), URI).unwrap();
+        let h = ok.headers();
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0], ("Cache-Control", "no-store"));
+        assert_eq!(h[0], START_SUCCESS_CACHE_CONTROL);
+    }
+}
+
+#[test]
+fn no_store_value_is_single_directive() {
+    // DGRT-22: 緩める指令を足させない。
+    let v = START_SUCCESS_CACHE_CONTROL.1;
+    assert_eq!(v, "no-store");
+    assert!(!v.contains(','));
+    for bad in ["private", "public", "max-age"] {
+        assert!(!v.contains(bad));
+    }
+}
+
+#[test]
+fn headers_do_not_carry_codes() {
+    // DGRT-22・SECR-26・27
+    let regs = registrations();
+    let s = scoped(&regs, "client_id=app-a");
+    let (device, user) = (random_code("d"), random_code("u"));
+    let ok = make(&s, &device, &user, URI).unwrap();
+    for (n, v) in ok.headers() {
+        for c in [&device, &user] {
+            assert!(!n.contains(c.as_str()) && !v.contains(c.as_str()));
+        }
     }
 }
