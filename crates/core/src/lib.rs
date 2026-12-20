@@ -101,6 +101,14 @@ mod delivered_code;
     not(test),
     expect(
         dead_code,
+        reason = "crate-private until placement (LIB-15 / crate-provider) and publicity are decided by a human; the remaining start steps land in TASK-411 2/8-8/8"
+    )
+)]
+mod device_authorization;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
         reason = "kept crate-private until the module name and placement are decided by a human; the entry point lands in TASK-777"
     )
 )]
