@@ -9,6 +9,12 @@
 
 ### Changed
 
+- `fandhe-auth-core` の `IdentityLinkStore` に、既定の実装つきのメソッド `unlink_external_identity` を追加した（`TASK-794` 2/6・`IDLK-8`・`AUDB-74`。承認なしの先取りで人の確認待ち。互換を保つ追加）。
+  既定の実装は解除せず `IdentityUnlinkOutcome::Unsupported` を返す（安全側。`HOST-23`）。`Rejection` に `LastLoginMethod` を足した（`non_exhaustive`）。
+  `Unsupported` は「解除していない」ことを表し、doc に明記した。既定の実装そのものが `Unsupported` を返し何も変えないことの試験を足した（2026-12-20 の利用者の答えを反映。決定 ID は未記録）（→ 2026-12-20: spec の `D-2026-12-20-1` の (3)(a)(b) に記録された）。
+  上の「承認なしの先取り」は、2026-12-20 の利用者の答えで承認の形になった（必須にするかは確認待ち）。
+  必須にするか・追加先と段階は人の確認待ち。解除を行う実装する側は上書きして、判定（解除の後に認証手段が残るか）・行の削除・記録（`ChangeKind::Unlink`）を 1 つの原子的な操作で実装する。
+  `Rejection` の網羅の `match` は crate 内のみで更新済み（外の crate では `non_exhaustive` のため網羅の `match` は書けず、利用側の変更は不要）。
 - `fandhe-auth-core` に `SubjectSource`（`OidcSub`・`OauthStableId`。`non_exhaustive`）・`PluginDescriptor::new_with_subject_source`・`PluginDescriptor::subject_source`・
   `PluginRegisterError::SubjectSourceNotAllowed` を足した（`TASK-732` 3/8・`PLG-15`・`D-2026-12-19-4` の (3)(c)。互換を保つ追加）。
   `PluginDescriptor::new` の引数は変えず、出所は方式から決める（OIDC 型は `OidcSub`、OAuth 型は `OauthStableId`）。出所を明示するときは `new_with_subject_source` を使う。
@@ -24,6 +30,7 @@
 
 ### Added
 
+- `fandhe-auth-core` に、解除の入力型 `ExternalIdentityUnlink`・結果型 `IdentityUnlinkOutcome` と、拒否の種類 `Rejection::LastLoginMethod` を追加した（`TASK-794` 2/6）。
 - `fandhe-auth-core` の `EnrollmentStore` に、最初の passkey の登録の許可の `issue_first_passkey_grant`・`consume_first_passkey_grant`・`find_pending_first_passkey_grant` を追加した（`TASK-796` 2/6・`AUDB-79`・`IDLK-22`）。
   どれも既定の実装つき（`Err(Unknown)`。未対応を成功と読ませない。`HOST-23`）で、既存の実装はそのままコンパイルできる。必須にするかは人の確認待ち。
   型 `FirstPasskeyGrantId`・`FirstPasskeyGrantRoute`・`NewFirstPasskeyGrant`・`FirstPasskeyGrantRedemption`・`PendingFirstPasskeyGrant` も足した。
