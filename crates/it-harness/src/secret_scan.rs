@@ -17,6 +17,7 @@ use fandhe_auth_secret::SecretString;
 use crate::scan_registry::{RegistryKind, StageLabel, ValueRegistry};
 
 mod builtin;
+mod collect;
 mod control;
 mod encode;
 mod needle;
@@ -24,6 +25,7 @@ mod needle;
 mod surface;
 
 pub use builtin::builtin_control;
+pub use collect::{CaptureBuffer, Emission, ErrorSamples, LogCapture, LogPath, route_control};
 pub use control::{
     CheckedScan, ControlFailure, ControlOutcome, ControlReport, PowerControl, checked_scan,
     run_controls,

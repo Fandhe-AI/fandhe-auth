@@ -15,7 +15,7 @@ use crate::scan_registry::{RegistryKind, StageLabel, ValueRegistry};
 const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789>?";
 
 /// 実行時の乱数（`RandomState` の種）から 32 文字の値を作る。標準と url の符号化が分かれるまで引き直す。
-fn random_value() -> Vec<u8> {
+pub(super) fn random_value() -> Vec<u8> {
     let state = RandomState::new();
     let mut n = 0u64;
     loop {
@@ -45,14 +45,12 @@ fn log(leak: Option<Vec<u8>>) -> Vec<Surface> {
     vec![Surface::bytes(SurfaceKind::Log, out)]
 }
 
-/// 生・base64・base64url・16 進の各 1 行と、出さない構成 2 つ（値なし・`SecretString` の `{:?}`）の対照を作る。
-#[must_use]
-pub fn builtin_control() -> PowerControl {
-    let v = random_value();
+/// 対照用の登録簿（主の値 `v` と別の 2 値）と段。
+pub(super) fn stage_registry(v: &[u8]) -> (ValueRegistry, StageLabel) {
     let stage = StageLabel::new("control").expect("fixed stage label");
     let mut registry = ValueRegistry::new();
     for (kind, value) in [
-        (RegistryKind::RefreshToken, v.clone()),
+        (RegistryKind::RefreshToken, v.to_vec()),
         (RegistryKind::AccessToken, random_value()),
         (RegistryKind::ClientSecret, random_value()),
     ] {
@@ -60,6 +58,14 @@ pub fn builtin_control() -> PowerControl {
             .record_bytes(kind, &stage, &value)
             .expect("non-empty value");
     }
+    (registry, stage)
+}
+
+/// 生・base64・base64url・16 進の各 1 行と、出さない構成 2 つ（値なし・`SecretString` の `{:?}`）の対照を作る。
+#[must_use]
+pub fn builtin_control() -> PowerControl {
+    let v = random_value();
+    let (registry, stage) = stage_registry(&v);
     let redacted = {
         let s = SecretString::new(String::from_utf8(v.clone()).unwrap_or_default());
         format!("{s:?}").into_bytes()

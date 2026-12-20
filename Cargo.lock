@@ -339,8 +339,11 @@ dependencies = [
  "fandhe-auth-console-stub",
  "fandhe-auth-rp-stub",
  "fandhe-auth-secret",
+ "log",
  "ring",
  "serde_json",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
