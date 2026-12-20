@@ -21,7 +21,7 @@
 | 4 | デバイスコード | 128 ビット以上 | 鍵なし SHA-256 | なし | `SECR-1`・`SECR-7`・`SECR-34` | 無い（`request_id` だけ） | `TASK-508` |
 | 5 | 招待トークン | 128 ビット以上 | 鍵なし SHA-256 | なし | `SECR-1`・`SECR-34` | `invitations.secret_sha256`・`reinvitations.secret_sha256`・`registration_attempts.invitation_sha256` | `TASK-504` の後続の段 |
 | 6 | 復旧コードの秘密部 | 128 ビット | 鍵なし SHA-256 | なし | `SECR-2`・`SECR-4`・`SECR-34`（`SECR-1` の対象に数えない） | `recovery_code.rs` の `secret_sha256` | `TASK-505` |
-| 7 | ユーザーコード | 低エントロピー | HMAC | `SECR-9` の保管先 | `SECR-7`・`SECR-34`・`DGRT-23` | 無い | `TASK-508`（一意性は #690） |
+| 7 | ユーザーコード | 低エントロピー | HMAC | `SECR-9` の保管先 | `SECR-7`・`SECR-34`・`DGRT-23` | `device_requests.user_code_hmac`（仮置き） | `TASK-508`（一意性は #690） |
 | 8 | 確認コード | 低エントロピー | HMAC | `SECR-9` の保管先 | `SECR-34` | 無い | #691 |
 
 ## 全行に共通の規則
@@ -42,7 +42,7 @@ client secret（`SECR-8`・`TASK-507`）、署名鍵（`SECR-5`・`TASK-506`）�
 
 ## 集計
 
-分母 8。鍵なし SHA-256 が 6、HMAC が 2。今の列がある値が 5（#1〜#3・#5・#6）、無い値が 3（#4・#7・#8）。
+分母 8。鍵なし SHA-256 が 6、HMAC が 2。今の列がある値が 6（#1〜#3・#5〜#7）、無い値が 2（#4・#8）。
 
 ## 未決・残り
 
