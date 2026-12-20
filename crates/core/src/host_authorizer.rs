@@ -11,6 +11,7 @@
 //! 人の承認を `Allow` だけで通さない判定は `human_approval`（HOST-16・HAPR-1。#5287。crate 内のみ）。
 //!
 //! 管理者の 5 操作（招待・再招待・停止・再開・削除）の関門は `admin_operation`（HAPR-20。#5699。crate 内のみ）。
+//! 使い方と行・試験の対応は `docs/records/task-789-*.md`（#5702）。
 //!
 //! 再招待の注記の型と検証は `reinvite_attestation`（HAPR-10。#550。crate 内のみ。判定の関数には渡さない）。
 //!
