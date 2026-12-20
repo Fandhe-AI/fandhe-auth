@@ -39,3 +39,35 @@ git でリモートから 1 回だけ取得し（clone か fetch と fast-forwar
 - 変更のある DB の自動の掃除を入れるか（以前に cargo-audit が残したファイルがある環境では最初に 2 になり得る）
 - cargo-deny の版を上げたときの DB のディレクトリ名の測り直しの手順
 - 範囲外: `ci.yml` への結線（TASK-680）・定期の実行（TASK-681）
+
+## 2/4 取得なし・`--locked` の実行の入口（#371）
+
+`scripts/run-dependency-audit.sh`（`make audit-run`。名前は暫定）を足した。前に `make audit-fetch` で DB を 1 回取得しておく。取得はしない。DPOL-33 を満たした・確定したとは書かない（ACPT-7）。
+
+### 設計
+
+- 事前の条件（1 つでも欠ければ道具を起動せず 2）: `check-audit-config.sh no-fetch` が 0・cargo-deny の版が測った版と一致・`deny.toml` に `db-path`／`db-urls` が無い・2 つの DB が clean で main ブランチ上・HEAD が一致・両 lockfile の `Cargo.toml`・`Cargo.lock` が通常のファイル。
+- cargo-deny: 検査ごとに別の実行（4 検査 × 2 lockfile）。`cargo-deny --locked --format json check --config <root>/deny.toml --disable-fetch <検査>` を直接起動し、cwd を各ディレクトリに固定する。
+- cargo-audit（各 lockfile で 1 回）: 直前に同じ cwd で `check-audit-config.sh no-fetch` を流し、`cargo-audit audit --no-fetch --file Cargo.lock --json` だけを起動する。`--ignore`・`--stale`・`--db`・`-D` 等は付けない。
+- **cargo-audit 0.22.2 には `--locked` が無い**（`--help` で確認）。受け入れ条件の「全ての実行に `--locked`」は cargo-deny にだけ成り立つ。cargo-audit は `--no-fetch --file Cargo.lock`・cwd の固定・lockfile が通常のファイルであることの事前確認で代える。
+- 判定（fail-closed）: 終了コード 0 かつ error 0 件で合格、非 0 かつ error（cargo-audit は vulnerability）1 件以上で検出あり（1）、読めない・食い違いは 2。cargo-deny の終了コードのビットは入口の終了コードにしない。失敗が出ても残りの実行は全て流す。
+- 出力は版・件数・advisory ID・ラベル化したディレクトリだけ。道具の生の出力と絶対パスは出さない。この出力は 3/4 の記録の様式ではない。
+
+### 検証
+
+- `make test-hooks` の part 25（通信しない）: 偽の道具で argv・cwd・実行回数（10 回）・各 1／2 の形・事前の条件で道具の起動が 0 回・定数の一致・argv の静的な走査（陽性対照つき）。
+- 実物（cargo-deny 0.19.8・cargo-audit 0.22.2）で `make audit-fetch` の後に `make audit-run` を実行（参考結果）: 10 回の実行が全て読め、DB の commit が表示された。cargo-audit は 2 つの lockfile とも脆弱性 0 件。cargo-deny の advisories・sources は 0 件。bans は root で error 10 件・fuzz で 1 件、licenses は fuzz で error 1 件があり、終了コード 1（検出あり）になった。これらの中身の判定は人が行う（DPOL-35）。
+- 既知の脆弱性を持つ lockfile での陽性対照・通信を塞いだ実行・使い捨ての HOME での実行は未検証。
+
+### 限界
+
+`HOME` の差し替え・偽の git リポジトリ・DB の git 設定の細工・実行中の DB の更新（TOCTOU）は防げない。実行の前後の不変の確認は 4/4、記録の様式は 3/4、`ci.yml` への結線は TASK-680。
+
+### 未決（人が決める）
+
+- ターゲットとスクリプトの名前
+- `--offline` を足すか（yanked の確認で index を取りに行くかは未検証）
+- cargo-audit に `-D` を付けるか（unmaintained・yanked を失敗にするか）
+- cargo-deny の版を上げたときの argv の形の測り直し
+- `check-license-exceptions.sh` を入口から呼ぶか
+- `.claude/rules/dependency-policy.md`・`.claude/agents/quality/dependency-auditor.md` の暫定の手順（`cargo deny fetch` と取得を兼ねる cargo-audit）の置き換え。両ファイルは context 予算を超えており、原文を移す整理と一緒に別の作業で行う

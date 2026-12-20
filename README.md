@@ -167,6 +167,7 @@ crate の段階と一覧の記録は `docs/records/task-714-crate-stages.md` に
 | `make audit-cfg` | `scripts/check-audit-config.sh fetch` | 取得の前の段（`CARGO_HOME` は未設定か空だけ）。cargo-audit が読む設定（cwd の `.cargo/audit.toml`・`CARGO_HOME` の `audit.toml`・repo 内の同名ファイル）が無いこと（承認済みは無し）を検査する。cargo-audit 0.22.2 の読み込み先の実測に基づき、版が違えば検査不能（2）。cargo-audit は流さない（DPOL-34・TASK-679。名前は暫定） |
 | `make audit-cfg-nofetch` | `scripts/check-audit-config.sh no-fetch` | 取得なしの段。上に加えて、advisory-db が git の作業ツリーの最上位で advisory が 1 件以上あり、変更（未追跡・無視されたファイルを含む）が無いことを確かめる（DPOL-33・DPOL-34・TASK-679。名前は暫定） |
 | `make audit-fetch` | `scripts/fetch-advisory-db.sh` | advisory DB の取得を 1 回に固定する入口（DPOL-33・TASK-679 1/4。名前は暫定）。git で 1 回だけ取得し、cargo-deny 用の DB は cargo-audit 用の DB からローカルで埋めて同じ commit にそろえる。変更のある DB・fast-forward できない DB は消さず 2 で止める。通信する |
+| `make audit-run` | `scripts/run-dependency-audit.sh` | 取得なしの依存の監査の実行の入口（DPOL-33・TASK-679 2/4。名前は暫定）。cargo-deny の 4 検査と cargo-audit を、ルートと `crates/trial-deps/fuzz` の 2 つの lockfile で流す。cargo-deny は `--locked --disable-fetch`、cargo-audit は `--no-fetch --file Cargo.lock`（cargo-audit に `--locked` は無い）。前に `make audit-fetch`。0 全て合格・1 検出あり・2 検査不能
 | `make it-db` | `scripts/it-db.sh` | ハーネスの DB 結合試験（Docker 必須・`#[ignore]` の試験を流す。CI では流さない。名前は暫定） |
 | `make it-db-ci` | `scripts/it-db-ci.sh` | CI の DB ジョブの入口（Docker・Docker Compose・openssl 必須・枠の試験 `db_job_frame` だけを流す。0 件は失敗。名前は暫定） |
 | `make e2e-chrome` | `scripts/e2e-chrome.sh` | ハーネスの Chrome の E2E（chromedriver 必須・`#[ignore]` の試験を流す。結果は〔仮想〕。CI では流さない。名前は暫定） |
