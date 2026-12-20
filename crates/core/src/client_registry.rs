@@ -21,6 +21,7 @@
 //! 起動時の検証関数（仮称 `AuthConfig::validate`）への結線は TODO(#5294)。検査は `OCL-63` の 2026-12-01 追記・2026-12-11 の注と追記、`D-2026-12-11-1` の (3)(問5)、`D-2026-12-11-3` の (3)(表8) に従い、どれも狭めない。
 //! `backchannel_logout_uri` の https 検査（`OCL-13`。TASK-302 1/4）は `backchannel_logout` が持ち、`load` が必ず呼ぶ。
 //! public の交換の判定（資格情報不要・PKCE 必須。`OCL-5`）は `public_exchange`（#423）。
+//! scope の付与の規則（省略は既定・明示は既定 ∪ 明示・許可の外は拒否。`OCL-11`）は `scope_grant`（TASK-300 の #427）。
 //! 整合検査の入力の型・(A)(B) の検知・仮称 `check_consistency` は `consistency`（TASK-790。`OCL-62`）。
 
 mod backchannel_logout;
@@ -29,6 +30,7 @@ mod consistency;
 mod credentials;
 mod load;
 mod public_exchange;
+mod scope_grant;
 
 use std::collections::BTreeSet;
 
