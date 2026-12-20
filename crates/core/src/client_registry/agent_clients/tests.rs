@@ -17,10 +17,12 @@ fn load(entries: Vec<RegistrationEntry>) -> Result<LoadedRegistrations, Registra
     load_with_limit(entries, CommonLifetimeMax::new(u64::MAX))
 }
 
+/// 実装の 2 件の入力（`agent_dpop_entry`・`agent_bearer_entry`）を、共通の上限つきで読み込む。
 fn loaded() -> LoadedRegistrations {
     load(vec![agent_dpop_entry(), agent_bearer_entry()]).unwrap()
 }
 
+/// 期待の集合を試験側のリテラルから作る。
 fn set(v: &[&str]) -> std::collections::BTreeSet<String> {
     v.iter().map(|s| (*s).to_owned()).collect()
 }
@@ -82,7 +84,8 @@ fn runtime_secret() -> String {
 }
 
 fn rejection_of(extra: (&str, RegistrationValue)) -> (&'static str, CombinationReason) {
-    // 登録の入力へ項目を足すには、同じ項目を作り直した入力を使う。
+    // 拒否の試験は実装の入力を流用せず、`entry_items` の独立した入力へ 1 項目だけ足して検査する
+    // （実装側の値の変更で、検査する入力が暗黙に変わらないようにするため）。
     let mut items = entry_items();
     items.push((extra.0.to_owned(), extra.1));
     let e = load(vec![RegistrationEntry::new(items)]).err().unwrap();
@@ -92,6 +95,7 @@ fn rejection_of(extra: (&str, RegistrationValue)) -> (&'static str, CombinationR
     }
 }
 
+/// `agent_dpop_entry` と同じ形の入力を、実装を参照せず手で持つ（意図的な複製。期待を実装から導かない）。
 fn entry_items() -> Vec<(String, RegistrationValue)> {
     use RegistrationValue as V;
     let t = |s: &str| V::Text(s.to_owned());
