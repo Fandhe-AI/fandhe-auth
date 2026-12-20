@@ -1,4 +1,5 @@
-//! 開発プロファイルの選択と localhost の判定（`OPRV-8`・`OPRV-73`・`DPOL-32` の例外 (i)。TASK-302 の 3/4）。名前は仮称（提案）。
+//! 開発プロファイルの選択と localhost の判定（`OPRV-8`・`OPRV-73`・`DPOL-32` の例外 (i) の候補。TASK-302 の 3/4）。名前は仮称（提案）。
+//! 例外 (i) としての承認は未確認で、人の記録の後に走査の許可リストへ載せる。それまでは承認済みと読まない。
 //!
 //! [`ProviderProfile::Development`] が、http の例外を受け付ける唯一の入口である。許すのは scheme を `http` にすることだけで、
 //! userinfo・host・port・path の検査は外れない。`Default` を持たず、bool の引数・feature・環境変数も置かない。
@@ -43,7 +44,13 @@ fn issuer_host_is_localhost(iss: &str) -> bool {
     if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) {
         return false;
     }
+    if !iss.bytes().all(url_syntax::char_ok) {
+        return false;
+    }
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    if !url_syntax::percent_encoding_ok(&rest[end..]) {
+        return false;
+    }
     let authority = &rest[..end];
     if authority.contains('@') || authority.starts_with('[') {
         return false;
@@ -139,6 +146,8 @@ mod tests {
             "http://localhost:0",
             "http://localhost:",
             "http://localhost:99999",
+            "http://localhost/a b",
+            "http://localhost/a%zz",
             "ftp://localhost",
             "localhost",
             "",
