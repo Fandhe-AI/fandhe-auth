@@ -11,7 +11,7 @@
 
 - `fandhe-auth-core` の `IdentityLinkStore` に、既定の実装つきのメソッド `unlink_external_identity` を追加した（`TASK-794` 2/6・`IDLK-8`・`AUDB-74`。承認なしの先取りで人の確認待ち。互換を保つ追加）。
   既定の実装は解除せず `IdentityUnlinkOutcome::Unsupported` を返す（安全側。`HOST-23`）。`Rejection` に `LastLoginMethod` を足した（`non_exhaustive`）。
-  `Unsupported` は「解除していない」ことを表し、doc に明記した。既定の実装そのものが `Unsupported` を返し何も変えないことの試験を足した（2026-12-20 の利用者の答えを反映。決定 ID は未記録）。
+  `Unsupported` は「解除していない」ことを表し、doc に明記した。既定の実装そのものが `Unsupported` を返し何も変えないことの試験を足した（2026-12-20 の利用者の答えを反映。決定 ID は未記録）（→ 2026-12-20: spec の `D-2026-12-20-1` の (3)(a)(b) に記録された）。
   上の「承認なしの先取り」は、2026-12-20 の利用者の答えで承認の形になった（必須にするかは確認待ち）。
   必須にするか・追加先と段階は人の確認待ち。解除を行う実装する側は上書きして、判定（解除の後に認証手段が残るか）・行の削除・記録（`ChangeKind::Unlink`）を 1 つの原子的な操作で実装する。
   `Rejection` の網羅の `match` は crate 内のみで更新済み（外の crate では `non_exhaustive` のため網羅の `match` は書けず、利用側の変更は不要）。
