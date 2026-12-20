@@ -20,6 +20,8 @@
 //!
 //! 契約テストと許可に倒す変異の検知は `contract_tests`（試験ビルドだけ。#5289）。
 //!
+//! 管理者の 5 操作の関門の契約テストと、認可を省く変異の検知は `admin_operation_contract_tests`（試験ビルドだけ。#5701）。
+//!
 //! 本段で扱わないもの: `HostDeps` と `dyn` の取り方（TASK-714）。
 //!
 //! # 使い方（組込み先向け。#5290）
@@ -141,6 +143,8 @@ use crate::external_login::IdentifierError;
     )
 )]
 pub(crate) mod admin_operation;
+#[cfg(test)]
+mod admin_operation_contract_tests;
 #[cfg(test)]
 mod contract_tests;
 mod decide;
