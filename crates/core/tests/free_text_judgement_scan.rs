@@ -496,10 +496,12 @@ struct Def {
     generics: BTreeMap<String, String>,
     /// 型引数の既定型（省略した使い方で入る型）。
     /// 型引数（寿命を除く）の位置ごとの既定型。
-    defaults: Vec<Option<String>>,
+    defaults: Defaults,
 }
 
 type Defs = BTreeMap<String, Vec<Def>>;
+/// 型引数の（名前, 既定型）の並び。
+type Defaults = Vec<(String, Option<String>)>;
 
 struct Src {
     file: String,
@@ -603,13 +605,14 @@ fn parse_generics(inner: &str) -> BTreeMap<String, String> {
 }
 
 /// 総称型の宣言の既定型（`T = String` の右辺）の並びを返す。型引数を省いた使い方はこの型になる。
-fn parse_defaults(inner: &str) -> Vec<Option<String>> {
+fn parse_defaults(inner: &str) -> Defaults {
     let mut out = Vec::new();
     for p in split_top(inner) {
         if p.starts_with('\'') {
             continue;
         }
         let b = p.as_bytes();
+        let name = read_ident(p.trim_start_matches("const ").trim(), 0).to_string();
         let before = out.len();
         let mut depth = 0i32;
         for (k, ch) in b.iter().enumerate() {
@@ -618,21 +621,21 @@ fn parse_defaults(inner: &str) -> Vec<Option<String>> {
                 b'>' if k > 0 && b[k - 1] == b'-' => {}
                 b')' | b']' | b'}' | b'>' => depth -= 1,
                 b'=' if depth == 0 => {
-                    out.push(Some(p[k + 1..].trim().to_string()));
+                    out.push((name.clone(), Some(p[k + 1..].trim().to_string())));
                     break;
                 }
                 _ => {}
             }
         }
         if out.len() == before {
-            out.push(None);
+            out.push((name, None));
         }
     }
     out
 }
 
-/// `ty` の中の `id<...>` ごとに、明示された型引数（寿命を除く）の数の最小を返す（省略は 0）。
-fn explicit_arg_count(ty: &str, id: &str) -> usize {
+/// `ty` の中の `id<...>` のうち明示された型引数（寿命を除く）が最も少ないものの並びを返す（省略は空）。
+fn explicit_args(ty: &str, id: &str) -> Vec<String> {
     find_words(ty, id)
         .into_iter()
         .map(|at| {
@@ -643,13 +646,27 @@ fn explicit_arg_count(ty: &str, id: &str) -> usize {
                 split_top(&ty[i + 1..c])
                     .iter()
                     .filter(|a| !a.starts_with('\''))
-                    .count()
+                    .map(|a| a.trim().to_string())
+                    .collect()
             } else {
-                0
+                Vec::new()
             }
         })
-        .min()
-        .unwrap_or(0)
+        .min_by_key(Vec::len)
+        .unwrap_or_default()
+}
+
+/// `t` の語 `name` を `to` へ置き換える。
+fn replace_word(t: &str, name: &str, to: &str) -> String {
+    let mut out = String::new();
+    let mut last = 0;
+    for at in find_words(t, name) {
+        out.push_str(&t[last..at]);
+        out.push_str(to);
+        last = at + name.len();
+    }
+    out.push_str(&t[last..]);
+    out
 }
 
 /// `where` 節の `T: 境界` を総称型の境界へ足す。
@@ -711,7 +728,7 @@ fn at_item_start(p: &Prod, pos: usize) -> bool {
 
 fn collect_defs(p: &Prod, defs: &mut Defs) {
     let m = &p.masked;
-    let generics_at = |after: usize| -> (BTreeMap<String, String>, Vec<Option<String>>, usize) {
+    let generics_at = |after: usize| -> (BTreeMap<String, String>, Defaults, usize) {
         let i = skip_ws(m, after);
         if m[i..].starts_with('<')
             && let Some(c) = match_angle(m, i)
@@ -1388,12 +1405,25 @@ fn walk(ty: &str, cx: &Cx, depth: usize, seen: &mut BTreeSet<String>, out: &mut 
                     }
                 }
                 // HAPR-9: 型引数を省いた使い方は既定型になるので、既定型も同じ走査に掛ける（解けない既定型は検査不能になる）。
-                // 明示した型引数の位置には既定型を当てない（HAPR-9）。
-                let explicit = explicit_arg_count(ty, id);
-                for t in d.defaults.iter().skip(explicit).flatten() {
-                    if walk(t, cx, depth + 1, seen, out) {
-                        out.carriers.insert(id.to_string());
-                    }
+                // 明示した型引数と先行する既定型を型パラメーターへ代入してから既定型を辿る（`U = T` の `T` を呼び出し側の文脈で解かない）。
+                let args = explicit_args(ty, id);
+                let mut vals: Vec<(String, String)> = Vec::new();
+                for (k, (name, dflt)) in d.defaults.iter().enumerate() {
+                    let val = if let Some(a) = args.get(k) {
+                        a.clone()
+                    } else if let Some(t) = dflt {
+                        let mut t = t.clone();
+                        for (n, v) in &vals {
+                            t = replace_word(&t, n, v);
+                        }
+                        if walk(&t, cx, depth + 1, seen, out) {
+                            out.carriers.insert(id.to_string());
+                        }
+                        t
+                    } else {
+                        String::new()
+                    };
+                    vals.push((name.clone(), val));
                 }
             }
             continue;
@@ -2478,6 +2508,12 @@ fn synthetic_positive_controls() {
     assert!(r2c_violations(&o).is_empty(), "{:?}", r2c_violations(&o));
     let o = syn(&format!("{w}pub const fn verify_w(i: W) {{}}"));
     assert!(!r2c_violations(&o).is_empty(), "既定型の文字列が通る");
+    // 先行する型引数を既定型へ代入する（`U = T`。HAPR-9）。
+    let w2 = "pub struct W<T, U = T>(T, U);\n";
+    let o = syn(&format!("{w2}pub const fn verify_w(i: W<u32>) {{}}"));
+    assert!(r2c_violations(&o).is_empty(), "{:?}", r2c_violations(&o));
+    let o = syn(&format!("{w2}pub const fn verify_w(i: W<String>) {{}}"));
+    assert!(!r2c_violations(&o).is_empty(), "文字列が通る");
     assert!(GENERIC_PASSTHROUGH.iter().all(|g| !g.2.is_empty()));
     // 各エントリは実際に当たる（当たらない行は外す）。
     for (func, g, _) in GENERIC_PASSTHROUGH {
