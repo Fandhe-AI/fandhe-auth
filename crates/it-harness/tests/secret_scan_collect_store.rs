@@ -5,6 +5,10 @@
 use std::time::Duration;
 
 use fandhe_auth_console_stub::config::{AgentCredentialConfig, ConsoleStubConfig};
+use fandhe_auth_console_stub::credential::{
+    CredentialScript, OAuthErrorCode, RevokeAnswer, ScriptedCredentialPorts, StartAnswer,
+    TokenAnswer,
+};
 use fandhe_auth_it_harness::scan_registry::{RegistryKind, StageLabel, ValueRegistry};
 use fandhe_auth_it_harness::secret_scan::{
     Emission, Form, PowerControl, RecordSamples, ScanPlan, Surface, SurfaceKind, builtin_control,
@@ -21,7 +25,6 @@ use fandhe_auth_rp_stub::config::{RpStubConfig, StubValue};
 use fandhe_auth_rp_stub::feed::{ChangeFeedFetcher, ChangeFeedPort, FeedResponse};
 use fandhe_auth_rp_stub::logout::LogoutReceipt;
 use fandhe_auth_rp_stub::presentation::ReceivedIdentity;
-use fandhe_auth_secret::SecretString;
 
 fn passes(c: &PowerControl) {
     let r = run_controls(c);
@@ -356,6 +359,30 @@ fn task518_running_stubs_are_collected_and_scan_clean() {
     .expect("running");
 
     let mut s = RecordSamples::stub_store();
+    co.with(|c| {
+        let mut ports = ScriptedCredentialPorts::new(CredentialScript {
+            start: StartAnswer::Started {
+                expires_in: 600,
+                interval: 5,
+            },
+            token: TokenAnswer::Rejected {
+                status: 400,
+                error: OAuthErrorCode::AuthorizationPending,
+            },
+            revoke_token: RevokeAnswer::Revoked { status: 200 },
+            revoke_registration: RevokeAnswer::Revoked { status: 200 },
+        });
+        c.credential
+            .start("agent", None, &mut ports)
+            .expect("start");
+    })
+    .expect("running");
+
+    let mut empty = RecordSamples::stub_store();
+    let fresh = ConsoleStubHandle::default();
+    assert!(!collect_console_session(&fresh, &mut empty));
+    assert!(empty.is_incomplete());
+
     assert!(collect_rp_session(&rp, &mut s));
     assert!(collect_console_session(&co, &mut s));
     assert!(!s.is_empty(), "nothing was collected");
@@ -392,6 +419,3 @@ fn secr23_audit_with_registered_value_is_found_and_other_registry_is_clean() {
     s.push_field("audit_row", &format!("{{\"client\":\"{secret}\"}}"));
     assert!(scan_exit(s.into_surface(), SurfaceKind::Audit, &other) == 0);
 }
-
-#[allow(dead_code)]
-fn _unused(_: SecretString) {}

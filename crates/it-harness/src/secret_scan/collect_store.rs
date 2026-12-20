@@ -3,20 +3,20 @@
 //! 役割: 記録を欄ごとに書き出して 16 進の `SecretString` で貯め、走査の入力 [`Surface`] にする。
 //! `Debug` が値を伏せる型（`FeedEntry` 等）を `{:?}` で集めると何も出ない面になるので、欄を明示して書き出す。
 //! 契約: 空・起動していない・集めきれなかった記録は面にしたうえで空を許さず、走査側で検査不能（2）になる。
-//! `Debug` は種類と件数だけ（SECR-11・SECR-30）。合格は AAUD-30・AAUD-31 の確定ではない（ACPT-7）。
+//! `Debug` は件数と取りこぼしの有無だけ（SECR-11・SECR-30）。合格は AAUD-30・AAUD-31 の確定ではない（ACPT-7）。
 //! 名前は仮置きで、人が確認する。
 
 use std::fmt::{self, Debug, Write as _};
 
-use fandhe_auth_console_stub::contract::contract_record;
-use fandhe_auth_console_stub::record::CallLog;
+use fandhe_auth_console_stub::record::{CallLog, CallRecord as ConsoleCallRecord};
 use fandhe_auth_rp_stub::assertion::CallRecord;
-use fandhe_auth_rp_stub::fault::InjectionLog;
-use fandhe_auth_rp_stub::feed::{ChangeFeedFetcher, FeedEntryKind};
+use fandhe_auth_rp_stub::fault::{InjectionLog, InjectionRecord};
+use fandhe_auth_rp_stub::feed::{ChangeFeedFetcher, FeedEntry, FeedEntryKind, FetchRecord};
 use fandhe_auth_rp_stub::heartbeat::HeartbeatRecord;
 use fandhe_auth_rp_stub::logout::LogoutReceipt;
 use fandhe_auth_rp_stub::presentation::ReceivedIdentity;
 use fandhe_auth_secret::SecretString;
+use serde_json::Value;
 
 use super::collect::{hex_string, join_surface};
 use super::{Surface, SurfaceKind};
@@ -209,10 +209,16 @@ impl RecordSamples {
     /// 変更のフィードの取得の記録（取り込んだ項目・取得の記録・カーソル）。`Debug` は伏せるので欄を書き出す。
     pub fn push_feed(&mut self, feed: &ChangeFeedFetcher) {
         for e in feed.entries() {
-            if let Some(j) = &e.jti {
+            let FeedEntry {
+                jti,
+                kind,
+                claims,
+                duplicate,
+            } = e;
+            if let Some(j) = jti {
                 self.push_field("feed.jti", j);
             }
-            match &e.kind {
+            match kind {
                 FeedEntryKind::Session { sid, pairs } => {
                     if let Some(s) = sid {
                         self.push_field("feed.sid", s);
@@ -224,34 +230,75 @@ impl RecordSamples {
                 }
                 FeedEntryKind::Principal => self.push_field("feed.kind", "principal"),
             }
-            for (k, v) in &e.claims {
+            for (k, v) in claims {
                 self.push_field("feed.claim.key", k);
-                self.push_field("feed.claim.value", &v.to_string());
+                self.push_json_value("feed.claim.value", v);
             }
-            self.push_debug("feed.duplicate", &e.duplicate);
+            self.push_debug("feed.duplicate", duplicate);
         }
         for r in feed.records() {
-            self.push_debug("feed.fetch.at", &r.at);
-            self.push_field("feed.fetch.assertion_jti", &r.assertion_jti);
-            self.push_debug("feed.fetch.outcome", &r.outcome);
+            let FetchRecord {
+                at,
+                assertion_jti,
+                outcome,
+            } = r;
+            self.push_debug("feed.fetch.at", at);
+            self.push_field("feed.fetch.assertion_jti", assertion_jti);
+            self.push_debug("feed.fetch.outcome", outcome);
         }
         if let Some(c) = feed.cursor() {
             self.push_field("feed.cursor", c);
         }
     }
 
+    /// JSON の値を、文字列は元の値と JSON 表現の両方で、配列・オブジェクトは再帰して書き出す（エスケープ形を持たない走査器向け）。
+    fn push_json_value(&mut self, label: &'static str, v: &Value) {
+        match v {
+            Value::String(s) => {
+                self.push_field(label, s);
+                let json = v.to_string();
+                // エスケープで形が変わるときだけ JSON 表現も足す（変わらなければ同じ値が二重に数えられる）。
+                if json.get(1..json.len() - 1) != Some(s.as_str()) {
+                    self.push_field(label, &json);
+                }
+            }
+            Value::Array(items) => {
+                for i in items {
+                    self.push_json_value(label, i);
+                }
+            }
+            Value::Object(m) => {
+                for (k, i) in m {
+                    self.push_field(label, k);
+                    self.push_json_value(label, i);
+                }
+            }
+            other => self.push_field(label, &other.to_string()),
+        }
+    }
+
     /// 障害注入の呼び出しの記録（種類・番号・論理時刻・注入の種類。値を持たない）。
     pub fn push_injection_log(&mut self, log: &InjectionLog) {
         for r in log.records() {
-            self.push_debug("injection.record", r);
+            let InjectionRecord {
+                kind,
+                call_index,
+                at,
+                injected,
+            } = r;
+            self.push_debug("injection.kind", kind);
+            self.push_debug("injection.call_index", call_index);
+            self.push_debug("injection.at", at);
+            self.push_debug("injection.injected", injected);
         }
     }
 
     /// console の stub の呼び出しの記録（種別と結果だけ。値を持たない設計）。
     pub fn push_call_log(&mut self, log: &CallLog) {
         for r in log.records() {
-            self.push_field("console.call.kind", r.kind.as_str());
-            self.push_debug("console.call.outcome", &r.outcome);
+            let ConsoleCallRecord { kind, outcome } = r;
+            self.push_field("console.call.kind", kind.as_str());
+            self.push_debug("console.call.outcome", outcome);
         }
     }
 
@@ -281,14 +328,18 @@ pub fn collect_rp_session(handle: &RpStubHandle, out: &mut RecordSamples) -> boo
     collected.is_some()
 }
 
-/// 起動中の console の stub の記録（発行・失効の呼び出し・契約の記録）を集める。起動していなければ検査不能に倒して `false`。
+/// 起動中の console の stub の呼び出しの記録（発行・失効）を集める。固定の契約情報は面に入れない。
+/// 起動していない・呼び出しの記録が空なら検査不能に倒して `false`。
 pub fn collect_console_session(handle: &ConsoleStubHandle, out: &mut RecordSamples) -> bool {
     let collected = handle.with(|s| {
+        if s.credential.log().records().is_empty() {
+            return false;
+        }
         out.push_call_log(s.credential.log());
-        out.push_debug("console.contract", &contract_record());
+        true
     });
-    if collected.is_none() {
+    if collected != Some(true) {
         out.mark_incomplete();
     }
-    collected.is_some()
+    collected == Some(true)
 }
