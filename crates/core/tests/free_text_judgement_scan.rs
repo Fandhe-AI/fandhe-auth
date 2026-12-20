@@ -132,7 +132,7 @@ fn lex(src: &str) -> Result<Lexed, String> {
             'r' if matches!(next, Some('"' | '#'))
                 && (i == 0
                     || !ident(c[i - 1])
-                    || (c[i - 1] == 'b' && (i < 2 || !ident(c[i - 2])))) =>
+                    || (matches!(c[i - 1], 'b' | 'c') && (i < 2 || !ident(c[i - 2])))) =>
             {
                 let mut j = i + 1;
                 while c.get(j) == Some(&'#') {
@@ -1159,14 +1159,27 @@ fn walk(ty: &str, cx: &Cx, depth: usize, seen: &mut BTreeSet<String>, out: &mut 
     }
     let squashed: String = ty.chars().filter(|c| !c.is_whitespace()).collect();
     let mut direct = squashed.contains("[u8]") || squashed.contains("Vec<u8>");
+    // HAPR-9: `F::Output` のような総称型の関連型は境界まで解けないので検査不能にする。
+    for g in cx.generics.keys() {
+        let pat = format!("{g}::");
+        let b = squashed.as_bytes();
+        let mut from = 0;
+        while let Some(p) = squashed[from..].find(&pat) {
+            let at = from + p;
+            if at == 0 || !is_id(b[at - 1]) {
+                out.unresolved.insert(format!("{g}::<関連型>"));
+            }
+            from = at + pat.len();
+        }
+    }
     for id in idents(ty) {
         let id = id.as_str();
         if KEYWORDS.contains(&id) || id == "u8" && direct {
             continue;
         }
         if id == "Self" {
-            if let Some(s) = &cx.self_ty {
-                walk(
+            if let Some(s) = &cx.self_ty
+                && walk(
                     &s.clone(),
                     &Cx {
                         self_ty: None,
@@ -1175,7 +1188,9 @@ fn walk(ty: &str, cx: &Cx, depth: usize, seen: &mut BTreeSet<String>, out: &mut 
                     depth + 1,
                     seen,
                     out,
-                );
+                )
+            {
+                direct = true;
             }
             continue;
         }
@@ -1372,6 +1387,8 @@ struct Hit {
     word: String,
     kind: &'static str,
     name: String,
+    /// リテラルの開始位置。同じ行の同じ語のリテラルも出現ごとに数えるため（HAPR-8）。
+    pos: usize,
 }
 
 fn is_llm_word(w: &str) -> bool {
@@ -1433,13 +1450,14 @@ fn word_hits(srcs: &[(String, String)]) -> Result<Vec<Hit>, String> {
                     "ident",
                     ident,
                     ident,
+                    0,
                 );
             } else {
                 i += 1;
             }
         }
         for l in &p.lits {
-            collect(&mut hits, file, p.line(l.pos), "lit", &l.decoded, "");
+            collect(&mut hits, file, p.line(l.pos), "lit", &l.decoded, "", l.pos);
         }
     }
     Ok(hits.into_iter().collect())
@@ -1452,6 +1470,7 @@ fn collect(
     kind: &'static str,
     text: &str,
     name: &str,
+    pos: usize,
 ) {
     let t = words(text);
     for w in &t {
@@ -1463,6 +1482,7 @@ fn collect(
                 word: w.clone(),
                 kind,
                 name: name.to_string(),
+                pos,
             });
         }
     }
@@ -1474,6 +1494,7 @@ fn collect(
             word: w,
             kind,
             name: name.to_string(),
+            pos,
         });
     }
 }
@@ -1634,35 +1655,90 @@ const CARRIER_CLASSES: [(&str, &str, &str); 47] = [
         "運用の再招待の入力。注記の ID を運ぶので除外できない",
     ),
 ];
-// 生の文字列・バイト列の引数の名前（`(引数名, 分類, 理由)`）。
-const RAW_ARG_NAMES: [(&str, &str, &str); 11] = [
+// 生の文字列・バイト列の引数（`(関数, 引数名, 分類, 理由)`。関数単位で許可する。D-2026-12-12-14）。
+const RAW_ARG_NAMES: [(&str, &str, &str, &str); 17] = [
     (
-        "cnf_jkt",
+        "check_sub_format",
+        "sub",
         "PUBLIC",
-        "DPoP の鍵の thumbprint（公開鍵から導く値）",
+        "`sub` の値。形だけ検査する",
     ),
-    ("params", "PUBLIC", "PKCE の要求のパラメーターの組"),
-    ("payload", "TOKEN", "署名の対象のバイト列"),
     (
+        "verify_api_key_recorded",
         "raw",
         "SECRET",
         "API キーの生の値（資格情報。形だけ検査する）",
     ),
-    ("request_method", "PUBLIC", "HTTP のメソッド名"),
-    ("requested", "PUBLIC", "要求された scope の並び"),
-    ("sub", "PUBLIC", "`sub` の値。形だけ検査する"),
     (
+        "verify_api_key",
+        "raw",
+        "SECRET",
+        "API キーの生の値（資格情報。形だけ検査する）",
+    ),
+    (
+        "check_before_lookup",
+        "raw",
+        "SECRET",
+        "API キーの生の値（資格情報。形だけ検査する）",
+    ),
+    (
+        "check_registered",
+        "requested",
+        "PUBLIC",
+        "要求された scope の並び",
+    ),
+    (
+        "grant_scope",
+        "requested",
+        "PUBLIC",
+        "要求された scope の並び",
+    ),
+    (
+        "check_cnf_jkt",
+        "cnf_jkt",
+        "PUBLIC",
+        "DPoP の鍵の thumbprint（公開鍵から導く値）",
+    ),
+    ("check_header_count", "values", "PUBLIC", "ヘッダの値の並び"),
+    (
+        "check_compact_jwt",
+        "value",
+        "TOKEN",
+        "compact JWT のバイト列",
+    ),
+    (
+        "check_htu",
+        "trusted_public_url",
+        "PUBLIC",
+        "組込み先が渡す公開 URL の設定値",
+    ),
+    ("check_htm", "request_method", "PUBLIC", "HTTP のメソッド名"),
+    (
+        "check_authorization_pkce",
+        "params",
+        "PUBLIC",
+        "PKCE の要求のパラメーターの組",
+    ),
+    ("issue_compact", "payload", "TOKEN", "署名の対象のバイト列"),
+    ("issue_for_alg", "payload", "TOKEN", "署名の対象のバイト列"),
+    (
+        "issue_for_client",
+        "payload",
+        "TOKEN",
+        "署名の対象のバイト列",
+    ),
+    (
+        "consume_state_text",
         "text",
         "OPAQUE",
         "passkey の state の不透明な値（人が書く文ではない）",
     ),
     (
-        "trusted_public_url",
-        "PUBLIC",
-        "組込み先が渡す公開 URL の設定値",
+        "consume_login_state",
+        "text",
+        "OPAQUE",
+        "passkey の state の不透明な値（人が書く文ではない）",
     ),
-    ("value", "TOKEN", "compact JWT のバイト列"),
-    ("values", "PUBLIC", "ヘッダの値の並び"),
 ];
 // 自由文らしい名前の引数（R1。`(関数, 引数, 分類, 理由)`）。分類「自由文」は 0 件を求める。
 const FREE_CANDIDATES: [(&str, &str, &str, &str); 3] = [
@@ -1961,7 +2037,7 @@ fn r2c_violations(obs: &Obs) -> Vec<String> {
                     ));
                 }
             }
-            if a.raw && !RAW_ARG_NAMES.iter().any(|t| t.0 == a.name) {
+            if a.raw && !RAW_ARG_NAMES.iter().any(|t| t.0 == r.name && t.1 == a.name) {
                 v.push(format!(
                     "R2c {}:{} 関数 {} の生の文字列の引数 {} が表に無い",
                     rel(&r.file),
@@ -2007,7 +2083,7 @@ fn table_violations() -> Vec<String> {
             v.push(format!("表 {t}: 分類か理由が不正"));
         }
     }
-    for (t, c, why) in RAW_ARG_NAMES {
+    for (_f, t, c, why) in RAW_ARG_NAMES {
         if !CLASSES.contains(&c) || why.is_empty() {
             v.push(format!("表 {t}: 分類か理由が不正"));
         }
@@ -2056,7 +2132,7 @@ fn word_violations(hits: &[Hit]) -> Vec<String> {
     for ((file, word), n) in lit_counts {
         let ok = LLM_WORD_ALLOW_LIT
             .iter()
-            .any(|a| file.ends_with(a.0) && a.1 == word && n <= a.2);
+            .any(|a| file == a.0 && a.1 == word && n <= a.2);
         if !ok {
             v.push(format!(
                 "R3 {file}: LLM・AI の語 {word} のリテラルが {n} 件で、許可の表に無いか上限を超える"
@@ -2166,10 +2242,25 @@ fn synthetic_positive_controls() {
         "pub enum E { A(String), B }\nconst fn judge_conditions(i: E) -> bool { true }",
         "const fn judge_conditions<T: AsRef<str>>(i: T) -> bool { true }",
         "const fn judge_conditions(i: &impl AsRef<str>) -> bool { true }",
+        // 具体化した `Self` を引数にする（HAPR-9）。
+        "pub struct G<T>(T);\nimpl G<String> { const fn judge_conditions(a: Self) -> bool { true } }",
     ] {
         let o = syn(src);
         assert!(has(&r2a_violations(&o), "R2a"), "検知されない: {src}");
     }
+    // 関連型は境界まで解けないので検査不能にする（HAPR-9）。
+    let o = syn("const fn judge_conditions<F: Fn() -> String>(f: F::Output) -> bool { true }");
+    assert!(r2c_violations(&o).iter().any(|s| s.contains("検査不能")));
+    // 同じ行の同じ語のリテラルも出現ごとに数える（HAPR-8）。
+    let h = word_hits(&[(
+        "syn.rs".into(),
+        "fn f() { let a = (\"llm\", \"llm\"); }".into(),
+    )])
+    .unwrap();
+    assert_eq!(h.iter().filter(|x| x.kind == "lit").count(), 2);
+    // raw C 文字列の中身は文字列として読む（edition 2024）。
+    let h = word_hits(&[("syn.rs".into(), "fn f() { let a = cr\"openai\"; }".into())]).unwrap();
+    assert!(h.iter().any(|x| x.kind == "lit" && x.word == "openai"));
     // 受け手の型の中身も数える（`self`）。
     let o = syn("pub struct S { pub t: String }\nimpl S { fn approval_input(&self) -> u8 { 0 } }");
     assert!(chain_observed(&o).contains("approval_input|self|S"));
