@@ -256,6 +256,9 @@ jobs:
       - name: make test
         run: make test
 
+      - name: make scan-report
+        run: make scan-report
+
       - name: Remove target/tmp before cache save
         # actions/cache の除外パターン（!）は子孫に効かず target/tmp が保存されるため、保存の前に消す（#55）。
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'

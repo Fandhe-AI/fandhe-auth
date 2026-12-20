@@ -88,7 +88,7 @@ pub struct MeteredSink<S: AppendOnlySink, C: LagClock> {
     clock: C,
     limit: Option<MaxLag>,
     pending: BTreeMap<TransferSeq, Duration>,
-    arrived: BTreeSet<TransferSeq>,
+    arrived: BTreeMap<TransferSeq, Duration>,
     samples: Vec<Duration>,
     committed: u64,
     unmatched_arrivals: u64,
@@ -104,7 +104,7 @@ impl<S: AppendOnlySink, C: LagClock> MeteredSink<S, C> {
             clock,
             limit: limit_for(mode),
             pending: BTreeMap::new(),
-            arrived: BTreeSet::new(),
+            arrived: BTreeMap::new(),
             samples: Vec::new(),
             committed: 0,
             unmatched_arrivals: 0,
@@ -138,6 +138,16 @@ impl<S: AppendOnlySink, C: LagClock> MeteredSink<S, C> {
         Ok(())
     }
 
+    /// 時計の今（crate 内。時刻の点を同じ時計で押すため）。
+    pub(super) fn now(&self) -> Duration {
+        self.clock.now()
+    }
+
+    /// 位置ごとの最初の到達時刻の写し（crate 内。位置を公開 API に出さない）。
+    pub(super) fn arrivals(&self) -> BTreeMap<TransferSeq, Duration> {
+        self.arrived.clone()
+    }
+
     /// 切断点の写し用（未到達の位置・到達済みの位置・登録の件数）。件数のあふれを抱えていれば `None`。
     /// 位置を公開 API に出さないため crate 内に限る。
     pub(super) fn positions(&self) -> Option<(BTreeSet<TransferSeq>, BTreeSet<TransferSeq>, u64)> {
@@ -146,7 +156,7 @@ impl<S: AppendOnlySink, C: LagClock> MeteredSink<S, C> {
         }
         Some((
             self.pending.keys().copied().collect(),
-            self.arrived.clone(),
+            self.arrived.keys().copied().collect(),
             self.committed,
         ))
     }
@@ -206,14 +216,14 @@ impl<S: AppendOnlySink, C: LagClock> AppendOnlySink for MeteredSink<S, C> {
             match self.pending.remove(&r.seq()) {
                 // 最初の到達だけを数える。時計の逆転は標本に入れず件数に残す（飽和で 0 にしない）。
                 Some(t) => {
-                    self.arrived.insert(r.seq());
+                    self.arrived.insert(r.seq(), at);
                     match at.checked_sub(t) {
                         Some(d) => self.samples.push(d),
                         None => Self::bump(&mut self.clock_reversed, &mut self.counter_overflow),
                     }
                 }
                 // 登録済みの記録の 2 回目以降の到達は未登録の到達に数えない。
-                None if self.arrived.contains(&r.seq()) => {}
+                None if self.arrived.contains_key(&r.seq()) => {}
                 None => Self::bump(&mut self.unmatched_arrivals, &mut self.counter_overflow),
             }
         }
@@ -241,7 +251,7 @@ impl<S: AppendOnlySink, C: LagClock> fmt::Debug for MeteredSink<S, C> {
 }
 
 /// 最近順位法（順位 = ceil(p·n/100)、補間なし、整数演算）。`sorted` は昇順。
-fn percentile(sorted: &[Duration], p: u128) -> Option<Duration> {
+pub(super) fn percentile(sorted: &[Duration], p: u128) -> Option<Duration> {
     let n = sorted.len() as u128;
     if n == 0 {
         return None;

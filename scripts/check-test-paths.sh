@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 試験用の経路を示す feature 定義・cfg の分岐（2/8・#362）と、環境変数・設定・引数・ヘッダの入力の経路（3/8・#363）を走査する（TASK-676・DPOL-28・DPOL-30・DPOL-32・HOST-22）。
-# 呼び出し元: `make test-paths`。`make check`・CI へは結線しない（8/8・#368）。検査を外す引数・環境変数・個別ファイルの除外は作らない。
+# 呼び出し元: `make test-paths` と `make check`（CI の `check` ジョブ。8/8・#368）。検査を外す引数・環境変数・個別ファイルの除外は作らない。
 # 規則 ID・語の表・既知の cfg 名の表・名前は〔提案〕で暫定（Claude の案。決めるのは人。ACPT-7）。許可リストは作らない（承認は人の記録の後）。
 #   F1 feature の定義名・値・`features = [...]`・暗黙の feature の名前が語の表に当たる（V・L・S・M の語は部分一致、一般の語は `-` 区切りの完全一致）
 #   F2 cfg の述語の `feature = "x"` の x が語の表に当たる
@@ -9,6 +9,10 @@
 #   F5 `any(test|doctest, 他)` の形の述語、`debug_assertions` を含む述語
 #   E1 環境変数 / E2 設定ファイル・fs / E3 引数 / E4 要求のヘッダ名・型 / E5 ビルド時の値（env!・include*!・build.rs の環境変数） / E6 標準入力・process・socket・`use std::*`
 #   E は `::` のパスで照合し（`use` は展開）、本番の領域（mod の木で届き cfg(test) の項目の外）だけ合否に入れる。`list I4` は設定の口の一覧で合否に入れない。
+#   自己試験に `POC_MUTATION` を 1 件として検出する対照を含む（7/8・#367）。
+#   `list I5` は環境変数の読み取りの一覧（4/8・#364）で合否に入れない。件数 2 行は 0 件でも出し、名前は全体が大文字の識別子のリテラルだけ出す（他は (non-literal)）。
+#   `list I7` は検証を外す語・試験用ログインの語・ログインを省く分岐の語の一覧（6/8・#366）で合否に入れない。語ごとの件数は 0 件でも出す。文字列は名前を `-` にし中身を出さない。意味は判定しない。
+#   `list I6` は scope とクレームの対応表の一覧（5/8・#365）で合否に入れない。件数 2 行は 0 件でも出し、名前は識別子か語の表の語だけ出す。
 # 合否は PROD_DIRS（+ ルートの Cargo.toml）。TEST_ONLY_DIRS は `T:` 接頭辞の参考で合否に入れない。範囲は表 1 つで変える（未決）。
 # L の語は crates/e2e-harness/tests/prod_feature_scan.rs の LOGIN_FEATURES・prod_build_scan.rs の LOGIN_WORDS に揃える。
 # 述語は字句解析して閉じ括弧まで読む（複数行の cfg_attr を数える）。文字列・コメントの中は数えない。毎回、先に自己試験を流す。
@@ -34,9 +38,11 @@ write_judge() {
   cat >"${WORK}/judge.py" <<'PY'
 import os, re, sys, tomllib
 
-SUBSTR = ["disable", "skip_", "bypass", "no_csrf", "insecure", "allow_all", "without_gate", "no_gate", "unchecked",
-            "test-login", "test_login", "testlogin", "poc6-test", "poc6_test",
-            "skip_login", "login_bypass", "no_auth", "noauth", "auto_login", "fake_login", "mutation", "poc"]
+V_WORDS = ["disable", "skip_", "bypass", "no_csrf", "insecure", "allow_all", "without_gate", "no_gate", "unchecked"]
+L_WORDS = ["test-login", "test_login", "testlogin", "poc6-test", "poc6_test"]
+S_WORDS = ["skip_login", "login_bypass", "no_auth", "noauth", "auto_login", "fake_login"]
+M_WORDS = ["mutation", "poc"]
+SUBSTR = V_WORDS + L_WORDS + S_WORDS + M_WORDS
 WORDS = {"test", "mock", "fake", "stub", "dummy", "fault", "inject", "debug", "danger", "dev", "http", "localhost", "loopback"}
 KNOWN = {"feature", "test", "doctest", "doc", "debug_assertions", "overflow_checks", "panic", "proc_macro", "unix", "windows",
             "miri", "ub_checks", "relocation_model", "sanitize", "fmt_debug", "clippy", "rustfmt"}
@@ -776,6 +782,149 @@ def list_i4(toks, mp):
     return out
 
 
+I5_FN = {"var": "read", "var_os": "read", "vars": "read-all", "vars_os": "read-all", "set_var": "write", "remove_var": "write"}
+I5_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+
+
+def list_i5(toks, mp, ehits):
+    """環境変数の読み取りの一覧（合否に入れない）: [(トークン番号, 行, 種類, 名前)]。
+    scan_e の E1 と env!・option_env! の一致を必ず 1 行以上にし、分類できない形は other にする。
+    名前は全体が I5_NAME に一致するリテラルだけ出し、他は (non-literal)。"""
+    n, out, seen = len(toks), [], set()
+    env_alias, bare = {"env"}, {}
+    for x in range(n):
+        if toks[x][0] == "id" and toks[x][1] == "use" and not is_p(toks, x + 1, "<") and not (x > 0 and is_p(toks, x - 1, ".")):
+            ap = []
+            try:
+                use_tree(toks, mp, x + 1, [], ap)
+            except Insp:
+                continue
+            for segs, _pl, al in ap:
+                if segs[:2] == ["std", "env"] and al != "_":
+                    if len(segs) == 2:
+                        env_alias.add(al or "env")
+                    elif len(segs) == 3 and segs[2] in I5_FN:
+                        bare[al or segs[2]] = segs[2]
+
+    def add(idx, ln, kind, nm, end=None):
+        # 同じ呼び出しを複数の経路で拾うので、パスの終わりの位置で重複を除く（同じ行の別の呼び出しは残す）
+        key = (idx if end is None else end, kind, nm)
+        if key not in seen:
+            seen.add(key)
+            out.append((idx, ln, kind, nm))
+
+    def path_at(i):
+        segs, j = [toks[i][1]], i + 1
+        while is_p(toks, j, ":") and is_p(toks, j + 1, ":") and j + 2 < n and toks[j + 2][0] == "id":
+            segs.append(toks[j + 2][1])
+            j += 3
+        return segs, j
+
+    def arg(j):
+        if is_p(toks, j, "(") and j + 1 < n and toks[j + 1][0] == "str":
+            return toks[j + 1][1] if I5_NAME.fullmatch(toks[j + 1][1]) else "(non-literal)"
+        return "(non-literal)"
+
+    for idx, ln, r, nm in ehits:
+        if not (r == "E1" or (r == "E5" and nm in ("env!", "option_env!"))):
+            continue
+        if toks[idx][1] == "use":
+            add(idx, ln, "crate" if nm.split("::")[0] in ENV_CRATES else "import", "-")
+            continue
+        segs, j = path_at(idx)
+        if r == "E5":
+            add(idx, ln, "build", arg(j + 1) if is_p(toks, j, "!") else "(non-literal)", j)
+        elif nm.split("::")[0] in ENV_CRATES:
+            add(idx, ln, "crate", "-", j)
+        else:
+            kind = I5_FN.get(nm.split("::")[-1])
+            if kind in ("read", "write"):
+                add(idx, ln, kind, arg(j), j)
+            elif kind:
+                add(idx, ln, kind, "-", j)
+            else:
+                add(idx, ln, "other", nm.split("::")[-1], j)
+    for i in range(n):
+        if toks[i][0] != "id" or (i > 0 and is_p(toks, i - 1, ".")):
+            continue
+        segs, j = path_at(i)
+        if not is_p(toks, j, "("):
+            continue
+        fn = I5_FN.get(segs[-1]) if len(segs) >= 2 and segs[-2] in env_alias else None
+        if fn is None and len(segs) == 1 and segs[0] in bare:
+            fn = I5_FN[bare[segs[0]]]
+        if fn in ("read", "write"):
+            add(i, toks[i][2], fn, arg(j), j)
+        elif fn:
+            add(i, toks[i][2], fn, "-", j)
+    return out
+
+
+I6_SCOPE = {"profile", "email", "address", "phone"}
+I6_CLAIM = {"name", "given_name", "family_name", "middle_name", "nickname", "preferred_username", "picture", "website", "gender", "birthdate", "zoneinfo", "locale", "updated_at", "email_verified", "phone_number", "phone_number_verified"}
+I6_SCOPE_OK = I6_SCOPE | {"openid", "offline_access"}
+I6_TABLE_WORDS = {"scope", "map", "table", "mapping", "extension"}
+
+
+def i6_words(ident):
+    parts = re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+", ident.replace("_", " "))
+    out = set()
+    for w in parts:
+        w = w.lower()
+        out.add(w[:-1] if len(w) > 3 and w.endswith("s") else w)
+    return out
+
+
+def list_i6(toks):
+    """scope とクレームの対応表に当たるものの一覧（合否に入れない）: [(トークン番号, 行, 種類, 名前)]。
+    識別子は `claim` と scope・map 等の語の両方を含むもの、文字列は語の表の語だけ。名前は識別子か表の語。"""
+    out = []
+    for i, (k, v, ln) in enumerate(toks):
+        if k == "id":
+            w = i6_words(v)
+            if "claim" in w and w & I6_TABLE_WORDS:
+                out.append((i, ln, "table-name", v))
+        elif k == "str":
+            parts = v.split()
+            if not parts or not all(x.lower() in I6_SCOPE_OK | I6_CLAIM for x in parts):
+                continue
+            for x in parts:
+                x = x.lower()
+                if x in I6_SCOPE:
+                    out.append((i, ln, "scope-literal", x))
+                elif x in I6_CLAIM:
+                    out.append((i, ln, "claim-literal", x))
+    return out
+
+
+def norm_forms(v):
+    low = v.lower().replace("-", "_")
+    snake = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", v)).lower().replace("-", "_")
+    return (low, snake)
+
+
+I7_WORDS = []
+for _c, _ws in (("V", V_WORDS), ("L", L_WORDS), ("S", S_WORDS)):
+    for _w in _ws:
+        _n = _w.lower().replace("-", "_")
+        if (_c, _n) not in I7_WORDS:
+            I7_WORDS.append((_c, _n))
+
+
+def list_i7(toks):
+    """検証を外す語（V）・試験用ログインの語（L）・ログインを省く分岐の語（S）の一覧（合否に入れない）:
+    [(トークン番号, 行, 区分, 種類, 語, 名前)]。名前は識別子そのもの、文字列は `-`（中身を出さない）。"""
+    out = []
+    for i, (k, v, ln) in enumerate(toks):
+        if k not in ("id", "str"):
+            continue
+        forms = norm_forms(v)
+        for c, w in I7_WORDS:
+            if any(w in f for f in forms):
+                out.append((i, ln, c, k, w, v if k == "id" else "-"))
+    return out
+
+
 # ---- 自己試験 ----
 def selftest():
     bad = []
@@ -846,6 +995,77 @@ def selftest():
         if whole:
             return set()
         return {r for idx, _ln, r, _nm in scan_e(toks, mp) if not in_ranges(ranges, idx)}
+
+    def i5_rows(src):
+        toks = lex(src)
+        mp = match_map(toks)
+        return sorted((k, nm) for _i, _ln, k, nm in list_i5(toks, mp, scan_e(toks, mp)))
+
+    for label, src, want in (
+        ("I5 var literal", 'fn a() { let _ = std::env::var("AB_1"); }', [("read", "AB_1")]),
+        ("I5 var_os", 'fn a() { let _ = std::env::var_os("AB"); }', [("read", "AB")]),
+        ("I5 non-literal", 'fn a() { let _ = std::env::var(NAME); let _ = std::env::var("low"); }', [("read", "(non-literal)"), ("read", "(non-literal)")]),
+        ("I5 vars", "fn a() { let _ = std::env::vars(); }", [("read-all", "-")]),
+        ("I5 set_var", 'fn a() { std::env::set_var("AB", "x"); }', [("write", "AB")]),
+        ("I5 use then call", 'use std::env;\nfn a() { let _ = env::var("AB"); }', [("import", "-"), ("read", "AB")]),
+        ("I5 alias", 'use std::env as e;\nfn a() { let _ = e::var("AB"); }', [("import", "-"), ("read", "AB")]),
+        ("I5 env!", 'const A: &str = env!("CARGO_PKG_NAME");', [("build", "CARGO_PKG_NAME")]),
+        ("I5 same line twice", 'fn a() { let _ = std::env::var("AB"); let _ = std::env::var("AB"); }', [("read", "AB"), ("read", "AB")]),
+        ("I5 fn alias", 'use std::env::var as v;\nfn a() { let _ = v("AB"); }', [("import", "-"), ("read", "AB")]),
+        ("I5 crate alias", 'use dotenvy as d;\nfn a() { d::dotenv(); }', [("crate", "-")]),
+        ("I5 other", "fn a() { let _ = std::env::temp_dir(); }", [("other", "temp_dir")]),
+        ("I5 args not listed", "fn a() { for _x in std::env::args() {} }", []),
+        ("I5 comment and string ignored", '// std::env::var("A")\nfn a() { let _ = "std::env::var(\\"A\\")"; }', []),
+    ):
+        chk(label, i5_rows(src) == sorted(want))
+
+    # M 対照: PoC-1 の変異のスイッチの読み取り 1 箇所が E1 と I5 にちょうど 1 件で出る（DPOL-30）
+    m_src = 'pub fn m() -> Option<String> { std::env::var("POC_MUTATION").ok().filter(|s| !s.is_empty()) }'
+    m_toks = lex(m_src)
+    m_mp = match_map(m_toks)
+    m_e = scan_e(m_toks, m_mp)
+    chk("M control POC_MUTATION E1", [(r, nm) for _i, _ln, r, nm in m_e] == [("E1", "std::env::var")])
+    chk("M control POC_MUTATION I5", i5_rows(m_src) == [("read", "POC_MUTATION")])
+
+    def i6_rows(src):
+        return sorted((k, nm) for _i, _ln, k, nm in list_i6(lex(src)))
+
+    for label, src, want in (
+        ("I6 CamelCase table", "struct ScopeClaims;", [("table-name", "ScopeClaims")]),
+        ("I6 snake table", "fn scope_claims() {}", [("table-name", "scope_claims")]),
+        ("I6 screaming table", "const CLAIMS_BY_SCOPE: u8 = 0;", [("table-name", "CLAIMS_BY_SCOPE")]),
+        ("I6 ClaimMap", "struct ClaimMap;", [("table-name", "ClaimMap")]),
+        ("I6 scope literal", 'const A: &str = "profile";', [("scope-literal", "profile")]),
+        ("I6 scope list", 'const A: &str = "openid profile";', [("scope-literal", "profile")]),
+        ("I6 claim literal", 'const A: &str = "given_name";', [("claim-literal", "given_name")]),
+        ("I6 comment ignored", "// ScopeClaims \"profile\"\nfn a() {}", []),
+        ("I6 sentence ignored", 'const A: &str = "the email address";', []),
+        ("I6 plain claims ignored", "struct AccessTokenClaims; struct AuthCodeScope;", []),
+        ("I6 openid only ignored", 'const A: &str = "openid";', []),
+    ):
+        chk(label, i6_rows(src) == sorted(want))
+
+    def i7_rows(src):
+        return sorted((c, k, w, nm) for _i, _ln, c, k, w, nm in list_i7(lex(src)))
+
+    for label, src, want in (
+        ("I7 V snake", "fn skip_csrf() {}", [("V", "id", "skip_", "skip_csrf")]),
+        ("I7 V camel", "struct NoCsrf;", [("V", "id", "no_csrf", "NoCsrf")]),
+        ("I7 V camel skip", "fn a(SkipVerify: u8) {}", [("V", "id", "skip_", "SkipVerify")]),
+        ("I7 V camel allow", "struct AllowAll;", [("V", "id", "allow_all", "AllowAll")]),
+        ("I7 V camel gate", "struct WithoutGate;", [("V", "id", "without_gate", "WithoutGate")]),
+        ("I7 V string", 'const A: &str = "x-skip-csrf";', [("V", "str", "skip_", "-")]),
+        ("I7 comment ignored", "// disable bypass\nfn a() {}", []),
+        ("I7 L", "fn TestLogin() {}", [("L", "id", "test_login", "TestLogin"), ("L", "id", "testlogin", "TestLogin")]),
+        ("I7 S", "struct AutoLogin;", [("S", "id", "auto_login", "AutoLogin")]),
+        ("I7 multi", "fn skip_login() {}", [("S", "id", "skip_login", "skip_login"), ("V", "id", "skip_", "skip_login")]),
+        ("I7 skip_ws kept", "fn skip_ws() {}", [("V", "id", "skip_", "skip_ws")]),
+        ("I7 no hit", "enum RpProfile { Development } fn enabled() {} fn checked() {}", []),
+    ):
+        chk(label, i7_rows(src) == sorted(want))
+    for _c, _w in I7_WORDS:
+        if _c == "V":
+            chk("I7 V word " + _w, any(r[2] == _w for r in i7_rows("fn " + _w + "x() {}")))
 
     for label, src, want in (
         ("E1 env::var path", 'fn a() { let _ = std::env::var("X"); }', {"E1"}),
@@ -926,6 +1146,10 @@ def scan(root, files, prod, test_only):
     counts = {("G", r): 0 for r in RULES}
     counts.update({("T", r): 0 for r in RULES})
     cache, i4_lines = {}, []
+    i5_p, i5_t, i5_tb = [], [], {}
+    i6_p, i6_t = [], 0
+    i7_p, i7_t = [], 0
+    i7_w = {(c, w): [0, 0] for c, w in I7_WORDS}
 
     def get_toks(rel):
         if rel not in cache:
@@ -1142,6 +1366,9 @@ def scan(root, files, prod, test_only):
             if (rel in prod_reached or rel in test_reached or (cl == "G" and member in prod and re.match(r"crates/[^/]+/src/", rel))) and path_attr(toks, mp):
                 raise Insp("path-attribute")
             i4 = list_i4(toks, mp)
+            i5 = list_i5(toks, mp, ehits)
+            i6 = list_i6(toks)
+            i7 = list_i7(toks)
         except Insp as e:
             add_err("%s: %s" % (rel, e))
             continue
@@ -1156,6 +1383,29 @@ def scan(root, files, prod, test_only):
                     counts[("T", r)] += 1
                 else:
                     emit("G", r, rel, ln, nm)
+            is_b = rel in build_scripts or base == "build.rs"
+            for idx, ln, kind, nm in i5:
+                if is_b and kind in ("read", "read-all", "other"):
+                    kind = "build"
+                if ec == "T" or whole or in_ranges(ranges, idx):
+                    if kind == "build":
+                        i5_tb[nm] = i5_tb.get(nm, 0) + 1
+                    else:
+                        i5_t.append("list I5 T %s %s:%d %s" % (kind, rel, ln, nm))
+                else:
+                    i5_p.append("list I5 P %s %s:%d %s" % (kind, rel, ln, nm))
+            for idx, ln, kind, nm in i6:
+                if ec == "T" or whole or in_ranges(ranges, idx):
+                    i6_t += 1
+                else:
+                    i6_p.append("list I6 P %s %s:%d %s" % (kind, rel, ln, nm))
+            for idx, ln, c, kind, w, nm in i7:
+                if ec == "T" or whole or in_ranges(ranges, idx):
+                    i7_t += 1
+                    i7_w[(c, w)][1] += 1
+                else:
+                    i7_w[(c, w)][0] += 1
+                    i7_p.append((c, kind, "%s:%d" % (rel, ln), nm, w))
             if ec in ("P", "B") and not whole:
                 for idx, ln, kind, nm in i4:
                     if not in_ranges(ranges, idx):
@@ -1190,6 +1440,23 @@ def scan(root, files, prod, test_only):
     for m, v in sorted(dfalse_by.items()):
         out.append("list I3 default-features-false %s %d" % (m, v))
     out.extend(i4_lines)
+    out.append("list I5 production %d" % len(i5_p))
+    out.append("list I5 test-only %d" % (len(i5_t) + sum(i5_tb.values())))
+    out.extend(sorted(i5_p))
+    out.extend(sorted(i5_t))
+    for k, v in sorted(i5_tb.items()):
+        out.append("list I5 T build %s x%d" % (k, v))
+    out.append("list I6 production %d" % len(i6_p))
+    out.append("list I6 test-only %d" % i6_t)
+    out.extend(sorted(i6_p))
+    i7_g = {}
+    for c, kind, loc, nm, w in i7_p:
+        i7_g.setdefault((c, kind, loc, nm), set()).add(w)
+    out.append("list I7 production %d" % len(i7_p))
+    out.append("list I7 test-only %d" % i7_t)
+    for (c, w), (np_, nt) in sorted(i7_w.items()):
+        out.append("list I7 word %s %s %d %d" % (c, w, np_, nt))
+    out.extend(sorted("list I7 P %s %s %s %s %s" % (c, kind, loc, ",".join(sorted(ws)), nm) for (c, kind, loc, nm), ws in i7_g.items()))
     for e in errors:
         out.append("error: %s" % e)
     for r in RULES:

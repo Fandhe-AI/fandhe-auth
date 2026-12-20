@@ -305,6 +305,8 @@ mod tests {
             AdminAction::Suspend,
             AdminAction::IssueApiKey,
             AdminAction::RevokeApiKey,
+            AdminAction::Resume,
+            AdminAction::Delete,
         ] {
             let m = run(authorize_admin_action(
                 &Fixed(Ok(Decision::Allow)),

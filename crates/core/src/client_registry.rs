@@ -19,12 +19,22 @@
 //! `OCL-3` の 2026-11-30 の追記（`D-2026-11-30-4`）の「クライアントの表示名」`client_name`（必須。`D-2026-12-11-1` の (3)(問5)(i)）は一覧と型にある。
 //! 名前の検査（`OCL-63`）は `client_name` module の `check_client_name` が持ち、`load::load_registrations` が必ず呼ぶ（TASK-296 の #6292・#420）。
 //! 起動時の検証関数（仮称 `AuthConfig::validate`）への結線は TODO(#5294)。検査は `OCL-63` の 2026-12-01 追記・2026-12-11 の注と追記、`D-2026-12-11-1` の (3)(問5)、`D-2026-12-11-3` の (3)(表8) に従い、どれも狭めない。
+//! `backchannel_logout_uri` の https 検査（`OCL-13`。TASK-302 1/4）は `backchannel_logout` が持ち、`load` が必ず呼ぶ。
+//! public の交換の判定（資格情報不要・PKCE 必須。`OCL-5`）は `public_exchange`（#423）。
+//! 寿命と宣言した上限・共通の上限の起動時の検査（`OCL-7` の (ア)(イ)。TASK-298 の 3/8・4/8）は `lifetime_limit` が持ち、`load` が必ず呼ぶ。
+//! scope の付与の規則（省略は既定・明示は既定 ∪ 明示・許可の外は拒否。`OCL-11`）は `scope_grant`（TASK-300 の #427）。
+//! 登録の寿命から `iat`・`exp` を決める部品は `token_lifetime`（TASK-298 の 1/8。`OCL-6`）。
 //! 整合検査の入力の型・(A)(B) の検知・仮称 `check_consistency` は `consistency`（TASK-790。`OCL-62`）。
 
+mod backchannel_logout;
 mod client_name;
 mod consistency;
 mod credentials;
+mod lifetime_limit;
 mod load;
+mod public_exchange;
+mod scope_grant;
+mod token_lifetime;
 
 use std::collections::BTreeSet;
 
@@ -99,7 +109,7 @@ impl RedirectUri {
     }
 }
 
-/// 寿命（整数の秒。`D-2026-10-21-19` の (1)。`OCL-6`・`OCL-7`）。上限との照合は TASK-298。
+/// 寿命（整数の秒。`D-2026-10-21-19` の (1)。`OCL-6`・`OCL-7`）。発行への反映は `token_lifetime`。宣言した上限の起動時の検査は `lifetime_limit`（#457）、共通の上限の検査も `lifetime_limit`（#458）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct LifetimeSecs(u64);
 
@@ -219,7 +229,7 @@ impl ClientRegistration {
     pub(crate) fn dpop_required(&self) -> bool {
         self.dpop_required
     }
-    /// バックチャネルログアウトの宛先（`OCL-13`。検査は #431）。取得も送信もしない（`HOST-7`）。
+    /// バックチャネルログアウトの宛先（`OCL-13`。検査は `backchannel_logout`）。取得も送信もしない（`HOST-7`）。
     pub(crate) fn backchannel_logout_uri(&self) -> Option<&str> {
         self.backchannel_logout_uri.as_deref()
     }

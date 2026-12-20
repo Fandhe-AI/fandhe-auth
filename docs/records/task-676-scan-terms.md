@@ -140,108 +140,13 @@ ls crates/{core,secret,db-tests,client,plugin-oidc,backend}/build.rs 2>/dev/null
 `git grep` は一致 0 のとき終了コード 1 を返すが、`wc -l` に通すので値は件数として読む。`src/` のほか各 `Cargo.toml` の `[features]`・`build.rs` も見た。
 上の件数は 2026-12-19 に新しく流した結果で、判定は人が行う。
 
-## 9. 2/8 の走査の道具（#362）
+9〜14 節（2/8〜7/8 の段ごとの記録）は `docs/records/task-676-scan-stages.md` へ原文のまま移した。
 
-`scripts/check-test-paths.sh`（`make test-paths`）を足した。名前・規則 ID（F1〜F5）・語の表・既知の cfg 名の表は Claude の案で暫定。
-`make check`・CI へは結線していない（8/8・#368）。許可リストは作っていない（許可は人の記録の後。`D-2026-12-12-16`）。
+## 15. 8/8 の結線（#368）
 
-### 9.1 道具の読み方
+事実だけを書く。判定の欄は空。
 
-- 1/8 の行の grep は、複数行の `#[cfg_attr(` を数え落とす。この道具はソースを字句解析し、述語を閉じ括弧まで読む（文字列・コメントの中は数えない）。
-- 走査の範囲は workspace の全 14 メンバーの `*.rs`・`Cargo.toml` とルートの `Cargo.toml`。合否は本番 6 crate とルート。試験専用 8 crate は `T:` の参考。
-  範囲は 3 節の未決のままで、表（`PROD_DIRS`・`TEST_ONLY_DIRS`）の変更 1 つで変えられる。
-- 規則: F1 feature の名前（定義・値・`features = [...]`・暗黙）が語の表に当たる / F2 `cfg(feature = "x")` の x が語の表に当たる /
-  F3 x がそのメンバーで未定義 / F4 既知でない cfg 名（manifest の `check-cfg`・target の cfg・`build.rs` の `rustc-cfg` を含む）/
-  F5 `any(test|doctest, 他)` と `debug_assertions`。
-- 語の表: 1/8 の V・L・S の語に `mutation`・`poc` を足した部分一致と、`test`・`mock`・`fake`・`stub`・`dummy`・`fault`・`inject`・`debug`・`danger`・`dev`・`http`・`localhost`・`loopback` の `-` 区切りの完全一致。
-- 検査不能（終了コード 2）: 表に無い・表にあるのに無いメンバー、読めない TOML・UTF-8、`.cargo/config*`、括弧の不一致、述語の `$`、番兵（`secret` の `serde` の feature と cfg）の欠け。
-- 限界: マクロが作る属性・`include!`・`#[path]`・`RUSTFLAGS` の実行時の値・解決後の feature 集合（`prod_feature_scan.rs`）・語の表に無い名前は見えない。
-
-### 9.2 実行結果（事実だけ。判定の欄は空）
-
-`bash scripts/check-test-paths.sh` を base（`origin/main` の `2a01e50a`）の worktree で 2026-12-19 に新しく流した。終了コード 0、`scan errors: 0`。
-
-| 規則 | 本番 | `T:`（試験専用） |
-| --- | --- | --- |
-| F1 | 0 | 1（`adapter-pg` の `fault-injection`） |
-| F2 | 0 | 82（`adapter-pg` の `src/` の `fault-injection`） |
-| F3・F4・F5 | 各 0 | 各 0 |
-
-一覧（合否に入れない）: I1 本番の feature の定義は `secret` の `serde` の 1 件。I2 本番の cfg の原子は `feature = "serde"` が 10、`test`・`doctest` が 281、その他が 1。
-I3 `default-features = false` の依存は `core` 3・`plugin-oidc` 1・`secret` 1。
-
-1/8 の行の grep（feature 指定 11 行・`cfg(test)` を除く 14 行）との件数の違いは、数える単位が行から述語の原子に変わったことと、`test`・`doctest` の原子を数えること、
-複数行の `cfg_attr` を数えることによる。同じ母集団の比較ではない。
-
-自己試験（走査の前に毎回）と `scripts/hooks/test-hooks-23.sh` が、規則ごとの違反・試験専用メンバーの参考・検査不能の形・引数の拒否を固定する。
-本番メンバーに `#[cfg(feature = "test-login")]` を足した作業用の一時の木では終了コード 1 になった（F2 と F3 が 1 件ずつ）。
-
-| 判定 | |
-| --- | --- |
-| 人の判定 | |
-
-### 9.3 未決・人に伺う点
-
-- 合否の範囲（本番 6 crate か workspace 全体か。`adapter-pg` の `fault-injection` が `T:` に出ている）。
-- 語の表の採否（S の案・一般の語・`dev`・`http`・`localhost`）、既知の cfg 名の表、F5 の `debug_assertions` の扱い、`.cargo/config*` を検査不能にする扱い。
-- 許可済みの例外 3 件（`D-2026-12-12-16`・`17`）をいつ許可リストへ載せるか。今の走査には当たらない見込みだが、実装後に確かめる。
-- ターゲット名 `test-paths`・script 名・規則 ID。`make check`・CI への結線と `.claude/rules/verification.md` の行は 8/8（#368）。
-
-## 10. 3/8 の走査（#363。環境変数・設定・引数・ヘッダの経路）
-
-`DPOL-30`・`DPOL-32`・`HOST-22`。2/8 の `scripts/check-test-paths.sh`（`make test-paths`）を拡張した。字句解析・括弧の対応・メンバーの分類・検査不能の扱いを二重に持たないため、新しい script は作らない。
-規則 ID・語の表・名前は〔提案〕で暫定（Claude の案。決めるのは人。`ACPT-7`）。この節は事実だけで、判定の欄は空にする。
-
-### 10.1 規則
-
-| ID | 対象（本番の領域） |
-| --- | --- |
-| E1 | `std::env` のパス（引数の関数を除く）、`dotenvy` 等の crate |
-| E2 | `std::fs`・`File::open`・`OpenOptions`、`config`・`figment`・`toml` 等の crate |
-| E3 | `std::env::args`・`args_os`、`clap` 等の crate |
-| E4 | 要求のヘッダ名の文字列リテラル（表の名前と `x-` 接頭辞。応答だけのヘッダ名は除く）、`HeaderMap`・`HeaderName`・`HeaderValue` |
-| E5 | `env!`・`option_env!`・`include*!`、`build.rs` の環境変数の読み取り |
-| E6 | 標準入力・`std::process::Command`・socket の型・`use std::*` 等 |
-
-- パスは `::` でつないで照合し、`use` のグループ・別名・glob は展開する。単独の識別子 `env`、`.` の後ろの欄名、`std::net` の IP アドレスの型は数えない。
-- 本番の領域は構造で決める: `src/lib.rs`・`main.rs`・`bin/`・manifest の `path` から `mod x;` を追い、`#[cfg(test)]`・`all(test, …)` の項目（その先の `mod x;` のファイルを含む）は試験専用にする。
-  `any(test, 他)`・`not(test)` は本番。欄・腕・文に付いた属性は範囲にしない。検査不能（終了コード 2）: 解決できない・2 つ候補がある `mod`、`src/` の `#[path]`、どこからも届かない `src/` の `.rs`。
-- 許可リスト・検査を外す引数・環境変数・ファイル単位の除外は作らない。分類（検証を外すものか設定の値か）は道具が判断せず、1 件でも出れば終了コード 1 にして人に分類を求める。
-- 出力は規則・相対パス:行・名前だけ。`T:` の E は件数だけ。
-
-### 10.2 実行結果（事実だけ）
-
-`bash scripts/check-test-paths.sh` を base（`origin/main` の `7821397f`）に本変更を載せた木で 2026-12-19 に新しく流した。終了コード 0、`scan errors: 0`。
-
-| 規則 | 本番 | `T:`（試験の領域） |
-| --- | --- | --- |
-| E1 | 0 | 10 |
-| E2 | 0 | 116 |
-| E3 | 0 | 4 |
-| E4 | 0 | 43 |
-| E5 | 0 | 67 |
-| E6 | 0 | 227 |
-
-本番 6 crate に `build.rs` は無い。0 件は「この表と語に当たるものが無い」ことを表すだけで、検証が外せないことの証拠ではない。
-
-### 10.3 一覧 I4（合否に入れない。組込み先が渡す設定の口の候補）
-
-名前が `Config`・`Profile`・`Mode`・`Policy`・`Settings`・`Options` で終わる `pub` な型と、`pub` な `bool` の欄・引数。「人の判定」の欄は空。
-
-| 種類 | 場所 | 名前 | 人の判定 |
-| --- | --- | --- | --- |
-| type | `core/src/auth_config.rs:59` | `AuthConfig` | |
-| type | `core/src/rp_config.rs:66` | `RpProfile` | |
-| type | `core/src/security_headers.rs:273`・`356`・`474`・`495`・`516` | `StyleSrcMode`・`ContentSecurityPolicy`・`FrameOptions`・`ContentTypeOptions`・`ReferrerPolicy` | |
-| bool-arg | `core/src/db_contract/session.rs:162` | `new.is_current` | |
-| type | `db-tests/src/contract/token/concurrent.rs:66` | `ConcurrentPresentConfig` | |
-| bool-field | `db-tests/src/contract/revocation/principal_scope.rs:98`・`102`、`token/agent_reuse.rs:49` | `agent`・`agent_lineage`・`registration_revoked` | |
-
-### 10.4 限界と未決・人に伺う点
-
-- 限界: マクロが作るコード、依存の crate の内部、表に無い crate 名・ヘッダ名、定数の連結で作る名前、別名を付けた型の先は見えない。本体は HTTP を受けないので E4 は語の照合に留まる。組込み先の最終のバイナリは対象外。
-  人のレビュー（`TASK-83`）の代わりにならず、`DPOL-30`・`DPOL-32` を確定にしない。
-- 合否の範囲（本番 6 crate か workspace 全体か）。`DPOL-32` の前提は全 crate と読める。
-- E5（ビルド時の値）を失敗にしてよいか。cargo が渡す `CARGO_*` を分けるか。
-- 規則 ID・語の表・ヘッダ名の表。許可済みの例外 3 件を許可リストへ載せる時期（今の規則では `RpProfile` は I4 の一覧に出るだけで違反にならない）。I4 の各行が検証を無効にできる口に当たるか。
-- 対象外: 環境変数の一覧の点検は 4/8、scope とクレームの表は 5/8、検証を外す語の走査は 6/8、`POC_MUTATION` の対照は 7/8、`make check`・CI・`verification.md` への結線は 8/8。
+- 15.1 結線: `scripts/check.sh` の末尾から `scripts/check-test-paths.sh` を呼ぶ。`make check` と CI の `check` ジョブ（`ci.yml` は変えていない）の両方で流れる。外す引数・環境変数・個別ファイルの除外は作らない。合否の範囲・規則・語の表・終了コードは 7/8 までのまま。許可リストは作らない（今の木では検出が無い。`D-2026-12-12-15`〜`17`）。結線の試験は part 22 のスタブの並びと part 23 の先頭。
+- 15.2 環境変数の一覧: `list I5`（件数の 2 行と各行）は、成否によらず `check` ジョブのログに毎回出る。実装時点のローカルの結果は、終了コード 0、`list I5 production 0`・`list I5 test-only 66`、F1〜F5・E1〜E6 は全て 0、`scan errors: 0`。陰性の確かめ（一時の変更。コミットしない）: 本番の crate に環境変数の読み取りを 1 行足すと `make check` が非 0 になった。
+- 15.3 CI の結果: 未検証（push の前。PR の `check` ジョブのログを読んだ後に追記する）。
+- 15.4 限界と未決（人に伺う点）: 合否の範囲（本番 6 crate か workspace 全体か）。`list I4`〜`I7` を合否に入れるか。許可済みの例外 3 件を許可リストに載せる時期。ターゲット名・規則 ID。`make check` が python3 3.11 以上を要するようになった点（無ければ検査不能で失敗する）。発見的な走査で、`TASK-83` の代わりにならず、`DPOL-28`・`DPOL-30`・`DPOL-32` を確定にしない。継続の対照は `TASK-100`・`TASK-678` の範囲。人の判定: （空）

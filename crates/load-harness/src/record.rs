@@ -241,8 +241,9 @@ fn is_ref_shape(s: &str) -> bool {
 /// ハーネスの出力に当てはめたもので、満たしたものではない（実環境の走査は組込み先の担当）。対象は stub の設定の
 /// 4 欄から負荷の記録へ値が流れないことの回帰の検出と、設定の口（`with_rp_stub_record`）を通した it-run の記録に
 /// 登録簿の値が現れないことの確認まで（it-run の記録に入るのは欄名と印だけで、設定の値が届く経路は無い）。
-/// 署名鍵の秘密値は対象外で、未確認のまま持ち越し。
-// TODO(TASK-500): 署名鍵の秘密値を登録簿に入れて走査する（AAUD-30・AAUD-31。#1391）。
+/// 署名鍵の秘密値（PKCS#8 の全文と `d`）は、試験の側で鍵を作って登録簿に入れて照合する（`tests/trial_run.rs` の
+/// `signing_key_with_secrets`。#6050）。
+// 後処理の走査は `tests/trial_run.rs` の `post_scan` が `checked_scan` で行う（AAUD-30・AAUD-31）。
 // 出力の面の秘密値の扱いは TASK-518（SECR-23。#1407）。
 pub(crate) fn is_fixed_shape(text: &str) -> bool {
     text.len() <= MAX_RECORD_BYTES
