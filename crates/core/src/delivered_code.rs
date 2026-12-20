@@ -2,7 +2,9 @@
 //!
 //! 根拠は `AMTH-8`・`LIFE-63`・`HOST-2`・`HOST-17`・`SECR-34`・`D-2026-12-19-5` の (3)(b)(c)。
 //! ログイン用のコードと復旧の確認コード（`LIFE-63`）で共通の生成部で、乱数は [`Rng`] からだけ得る。
-//! 保存・期限・一度だけの消費・計数はこの module の外（後の段）で、これがあっても `AMTH-8` を満たしたことにはならない（`ACPT-7`）。
+//! 保存の形（TASK-764 2/10）は [`DeliveredCode::digest_for_storage`] が作る HMAC-SHA-256 のダイジェストで、平文を残さない
+//! （`AMTH-9`・`AUDB-76`・`SECR-34`・`SECR-9`。HMAC は `low_entropy_hmac` の型と口を使い、鍵は口の実装の中だけ。`D-2026-12-19-6` の (3)(a)）。
+//! 提出されたコードとの照合・期限・一度だけの消費・計数は後の段で作らない。これがあっても `AMTH-8`・`AMTH-9` を満たしたことにはならない（`ACPT-7`）。
 //! 名前・置き場は仮称で、人の確認待ち。長さの上限は spec に値が無く置かない（`HOST-17`）。
 //!
 //! TODO(#5294): `AuthConfig::validate` から [`CodeFormat::from_config`] を呼び、拒否された設定で起動しない。
@@ -12,6 +14,9 @@ use std::fmt;
 use fandhe_auth_secret::SecretString;
 
 use crate::auth_config::AuthConfig;
+use crate::low_entropy_hmac::{
+    LowEntropyHmac, LowEntropyHmacError, LowEntropyKind, LowEntropyMacPort,
+};
 use crate::ports::{Rng, RngError};
 
 /// 長さの下限（`AMTH-8` の 2026-12-19 の追記。`D-2026-12-19-5` の (3)(c)）。
@@ -110,6 +115,99 @@ impl DeliveredCode {
     }
 }
 
+/// 保存するコードの用途。用途ごとに HMAC の用途の語が違い、別の用途の照合では一致しない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeliveredCodePurpose {
+    /// ログイン用（`AMTH-8`）。
+    Login,
+    /// 復旧の確認コード（`LIFE-63`）。
+    RecoveryConfirmation,
+}
+
+impl DeliveredCodePurpose {
+    fn kind(self) -> LowEntropyKind {
+        match self {
+            Self::Login => LowEntropyKind::DeliveredLoginCode,
+            Self::RecoveryConfirmation => LowEntropyKind::RecoveryConfirmationCode,
+        }
+    }
+}
+
+/// 保存の失敗。値も原因も運ばない。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StoreCodeError {
+    /// 入力が不正。
+    InvalidInput,
+    /// 口が失敗した。平文・鍵なしのハッシュでは代替しない。
+    Unavailable,
+}
+
+impl fmt::Debug for StoreCodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::InvalidInput => "StoreCodeError::InvalidInput",
+            Self::Unavailable => "StoreCodeError::Unavailable",
+        })
+    }
+}
+
+impl fmt::Display for StoreCodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::InvalidInput => "code storage failed: invalid input",
+            Self::Unavailable => "code storage failed: unavailable",
+        })
+    }
+}
+
+impl std::error::Error for StoreCodeError {}
+
+/// コードの保存の形（HMAC-SHA-256 の 32 バイト）。平文の欄を持たない。
+///
+/// `Clone`・`PartialEq`・`Hash`・`Display`・直列化を持たず、`Debug` は固定の文字列（`SECR-11`）。
+/// 6 桁のコードでは別の記録の間でダイジェストが同じになるのが普通なので、検索の鍵にも一意の鍵にもしない。
+/// 別の手段（要求の ID など。後の段）で引いた記録とだけ比べる。照合の関数はこの段に無い。
+pub(crate) struct StoredCodeDigest {
+    hmac: LowEntropyHmac,
+    purpose: DeliveredCodePurpose,
+}
+
+impl StoredCodeDigest {
+    pub(crate) fn purpose(&self) -> DeliveredCodePurpose {
+        self.purpose
+    }
+
+    /// 保存の列に入れる 32 バイト。
+    pub(crate) fn as_bytes(&self) -> &[u8; 32] {
+        self.hmac.as_bytes()
+    }
+}
+
+impl fmt::Debug for StoredCodeDigest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("StoredCodeDigest(..)")
+    }
+}
+
+impl DeliveredCode {
+    /// 平文を残さない保存の形を作る。値は複製せず `LowEntropyHmac::of` へ渡す（`SECR-15`・`SECR-30`）。
+    ///
+    /// # Errors
+    ///
+    /// 入力が不正なら [`StoreCodeError::InvalidInput`]、口の失敗なら [`StoreCodeError::Unavailable`]。
+    pub(crate) fn digest_for_storage(
+        &self,
+        purpose: DeliveredCodePurpose,
+        port: &dyn LowEntropyMacPort,
+    ) -> Result<StoredCodeDigest, StoreCodeError> {
+        let hmac = LowEntropyHmac::of(purpose.kind(), &self.value, port).map_err(|e| match e {
+            LowEntropyHmacError::InvalidInput => StoreCodeError::InvalidInput,
+            LowEntropyHmacError::Unavailable => StoreCodeError::Unavailable,
+        })?;
+        Ok(StoredCodeDigest { hmac, purpose })
+    }
+}
+
 /// `format` の長さの数字のコードを `rng` から作る（`AMTH-8`・`HOST-2`）。
 ///
 /// 棄却法で 10 通りを等確率にする。`Rng` の失敗・埋め直しの上限は値を作らずに `Err`。
@@ -146,3 +244,5 @@ pub(crate) fn generate_code(
 
 #[cfg(test)]
 mod generate_tests;
+#[cfg(test)]
+mod store_tests;
