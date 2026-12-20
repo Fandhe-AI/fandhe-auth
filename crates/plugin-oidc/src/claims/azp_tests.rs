@@ -5,8 +5,8 @@ use fandhe_auth_core::external_assertion::AssertionIssuer;
 use fandhe_auth_core::external_login::{ConnectionId, PluginError};
 
 use super::{
-    AudienceVerified, AuthorizedPartyVerified, IssuerVerified, verify_id_token_audience,
-    verify_id_token_authorized_party, verify_id_token_issuer,
+    AudienceVerified, AuthorizedPartyVerified, IssuerVerified, audience_verified_for_test,
+    verify_id_token_audience, verify_id_token_authorized_party, verify_id_token_issuer,
 };
 use crate::id_token::{ConnectionClientId, ConnectionIssuer};
 use crate::signature::verified_for_test;
@@ -175,15 +175,36 @@ fn plg_9_5_duplicate_azp_is_rejected_by_azp_check_itself() {
     let p = format!(
         "{{\"iss\":\"{ISS}\",\"aud\":\"client-a\",\"azp\":\"client-a\",\"azp\":\"client-b\"}}"
     );
-    let v = AudienceVerified {
-        issuer: IssuerVerified {
-            signature: verified_for_test("conn-a", &p),
-            issuer: AssertionIssuer::new(ISS).unwrap(),
-        },
-        audiences: vec!["client-a".to_string()],
-    };
+    let v = direct_input(&p);
     let r = verify_id_token_authorized_party(v, &client("conn-a", "client-a"));
     assert_eq!(r.err(), Some(PluginError::InvalidResponse));
+}
+
+fn direct_input(payload: &str) -> AudienceVerified {
+    audience_verified_for_test(
+        IssuerVerified {
+            signature: verified_for_test("conn-a", payload),
+            issuer: AssertionIssuer::new(ISS).unwrap(),
+        },
+        vec!["client-a".to_string()],
+    )
+}
+
+#[test]
+fn plg_9_5_escaped_azp_key_is_decoded_for_duplicate_and_lookup() {
+    let c = client("conn-a", "client-a");
+    // エスケープ付きと素の azp の併存は重複（InvalidResponse）。
+    let dup = format!(
+        "{{\"iss\":\"{ISS}\",\"aud\":\"client-a\",\"\\u0061zp\":\"client-a\",\"azp\":\"client-a\"}}"
+    );
+    let r = verify_id_token_authorized_party(direct_input(&dup), &c);
+    assert_eq!(r.err(), Some(PluginError::InvalidResponse));
+    // エスケープ付き単独でも azp として扱う（不一致は拒否、一致は通る）。
+    let bad = format!("{{\"iss\":\"{ISS}\",\"aud\":\"client-a\",\"\\u0061zp\":\"client-b\"}}");
+    let r = verify_id_token_authorized_party(direct_input(&bad), &c);
+    assert_eq!(r.err(), Some(PluginError::Claim));
+    let ok = format!("{{\"iss\":\"{ISS}\",\"aud\":\"client-a\",\"\\u0061zp\":\"client-a\"}}");
+    assert!(verify_id_token_authorized_party(direct_input(&ok), &c).is_ok());
 }
 
 #[test]

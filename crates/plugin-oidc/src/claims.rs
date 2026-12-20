@@ -155,6 +155,15 @@ impl AuthorizedPartyVerified {
     }
 }
 
+/// 試験専用: 前段を通さず `azp` 照合の入力を作る（前段の重複キー拒否を迂回して直接呼ぶ試験のため）。
+#[cfg(test)]
+pub(crate) fn audience_verified_for_test(
+    issuer: IssuerVerified,
+    audiences: Vec<String>,
+) -> AudienceVerified {
+    AudienceVerified { issuer, audiences }
+}
+
 impl fmt::Debug for AuthorizedPartyVerified {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("AuthorizedPartyVerified(<redacted>)")
@@ -186,7 +195,8 @@ pub(crate) fn verify_id_token_authorized_party(
     let azp = {
         let payload = verified.issuer_verified().signature().payload().expose();
         let members = json::top_level_members(payload).ok_or(PluginError::InvalidResponse)?;
-        // 重複キーは上の走査が `None` にするので、`azp` は 0 件か 1 件。1 件を超えたら失敗させる。
+        // `top_level_members` の `key` はエスケープを解いた名前（`\u0061zp` も `azp`）で、重複もその名前で判定して
+        // `None` にする。よって `azp` は 0 件か 1 件。1 件を超えたら失敗させる。
         let mut found = members.iter().filter(|m| m.key == "azp");
         let first = found.next().map(|m| m.raw);
         if found.next().is_some() {
