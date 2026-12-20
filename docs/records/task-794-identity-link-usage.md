@@ -1,6 +1,6 @@
 # TASK-794 6/6 連結・解除の使い方と全体の確認（#5603）
 
-`docs/records/` の `identity-link-store.md`（`TASK-794` の記録）の `## 6/6` の本文。置き場の 30 KB の予算（`.claude/rules/context-budget.md`）のため主題で分けた。
+`docs/records/` の 接頭辞 `task-794-` を付けた `identity-link-store.md`（`TASK-794` の記録）の `## 6/6` の本文。置き場の 30 KB の予算（`.claude/rules/context-budget.md`）のため主題で分けた。
 名前・id は全て仮称〔提案〕。spec の本文は写さず ID で引く。`docs/spec` の原文は、この段では再確認していない。
 
 ## 1. 段ごとの対応
@@ -16,7 +16,7 @@
 
 ## 2. 使い方（`TASK-794` の増分だけ）
 
-連結・引き当て・一覧の基本は `TASK-751` の記録（`docs/records/` の `external-identity.md`）の 8/8 と `TASK-757` の記録（同 `linked-identities.md`）の 6/6 に委ねる。
+連結・引き当て・一覧の基本は `TASK-751` の記録（`docs/records/` の 接頭辞 `task-751-` を付けた `external-identity.md`）の 8/8 と `TASK-757` の記録（同 接頭辞 `task-757-` を付けた `linked-identities.md`）の 6/6 に委ねる。
 コード例は書かない。compile される rustdoc の例（`crates/core/src/db_contract.rs` 周辺の `IdentityLinkStore`・`IdentityUnlinkOutcome` の doc）を読む。
 
 ### 2.1 公開の型と操作

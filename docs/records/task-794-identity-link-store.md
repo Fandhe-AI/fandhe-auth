@@ -247,7 +247,7 @@ Claude の案（人の確認待ち）:
 
 ## 6/6 使い方の文書と全体の確認（#5603）
 
-本文は予算のため 同じ `docs/records/` の `identity-link-usage.md`（`TASK-794` の記録）に置いた（使い方・新規に実行した結果・限界と残り）。
+本文は予算のため 同じ `docs/records/` の 接頭辞 `task-794-` を付けた `identity-link-usage.md`（`TASK-794` の記録）に置いた（使い方・新規に実行した結果・限界と残り）。
 
 - 使い方の文書: 同ファイルの 2 章。
 - `cargo test` が通る: 同 3 章（`make test` と個別の行）。
