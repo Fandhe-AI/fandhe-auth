@@ -22,13 +22,14 @@ struct State {
     links: Vec<(PrincipalId, ExternalIdentityKey)>,
     records: Vec<ChangeKind>,
     passkeys: Vec<PrincipalId>,
+    enabled_connections: Vec<ConnectionId>,
     disabled_connections: Vec<ConnectionId>,
 }
 
 /// 連結の行と変更記録を 1 つのロックで持つメモリ実装（変更と記録を同じ単位にする。HOST-11・HOST-12）。
 ///
 /// 解除の判定材料（失効していない passkey・無効化した接続）も同じロックで持ち、読んでから消す 2 段に割らない
-/// （IDLK-8・IDLK-20）。接続は無効化されていなければ有効と読む（Claude の案。人の確認待ち）。
+/// （IDLK-8・IDLK-20）。有効と確認済みの接続（`enable_connection_for_test`）だけを数え、有効性が不明な接続は数えない（IDLK-8）。
 #[derive(Default)]
 pub struct MemoryIdentityLinkStore {
     state: Mutex<State>,
@@ -69,6 +70,7 @@ impl MemoryIdentityLinkStore {
             links,
             records,
             passkeys,
+            enabled_connections,
             disabled_connections,
         } = &*g;
         let mut out = Vec::new();
@@ -80,6 +82,11 @@ impl MemoryIdentityLinkStore {
         }
         out.extend(records.iter().map(|r| format!("{r:?}").into_bytes()));
         out.extend(passkeys.iter().map(|p| p.as_bytes().to_vec()));
+        out.extend(
+            enabled_connections
+                .iter()
+                .map(|c| c.as_str().as_bytes().to_vec()),
+        );
         out.extend(
             disabled_connections
                 .iter()
@@ -111,6 +118,15 @@ impl MemoryIdentityLinkStore {
         Ok(true)
     }
 
+    /// 接続を有効と確認済みにする（試験用。IDLK-8）。確認していない接続は認証手段に数えない。
+    pub fn enable_connection_for_test(&self, connection: &ConnectionId) {
+        self.state
+            .lock()
+            .expect("lock")
+            .enabled_connections
+            .push(connection.clone());
+    }
+
     /// 接続を無効化する（行は消さない。IDLK-10）。
     pub fn disable_connection_for_test(&self, connection: &ConnectionId) {
         self.state
@@ -133,6 +149,7 @@ impl MemoryIdentityLinkStore {
             .filter(|(p, k)| {
                 p == principal
                     && Some(k) != except
+                    && g.enabled_connections.contains(k.connection_id())
                     && !g.disabled_connections.contains(k.connection_id())
             })
             .count();
@@ -192,6 +209,7 @@ impl MemoryIdentityLinkStore {
             links: g.links.clone(),
             records: g.records.clone(),
             passkeys: g.passkeys.clone(),
+            enabled_connections: g.enabled_connections.clone(),
             disabled_connections: g.disabled_connections.clone(),
         };
         match Self::apply_unlink(&mut scratch, &unlink, &kinds, Some(at)) {
@@ -261,6 +279,7 @@ impl MemoryIdentityLinkStore {
             links: g.links.clone(),
             records: g.records.clone(),
             passkeys: g.passkeys.clone(),
+            enabled_connections: g.enabled_connections.clone(),
             disabled_connections: g.disabled_connections.clone(),
         };
         match Self::apply_link(&mut scratch, &link, &kinds, Some(at)) {

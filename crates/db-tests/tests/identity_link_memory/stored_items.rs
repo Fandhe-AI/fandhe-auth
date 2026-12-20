@@ -53,12 +53,13 @@ fn m1(code: &str, state: &[&str], holder: &[&str]) -> usize {
     n
 }
 
-// passkeys・disabled_connections は連結の行の列ではなく、解除の判定材料（別の表の模擬）を同じ単位で読むための欄
+// passkeys・enabled_connections・disabled_connections は連結の行の列ではなく、解除の判定材料（別の表の模擬）を同じ単位で読むための欄
 // （意図した更新。検査は緩めない。AUDB-6・IDLK-8）。
-const STATE_FIELDS: [&str; 4] = [
+const STATE_FIELDS: [&str; 5] = [
     "links:Vec<(PrincipalId,ExternalIdentityKey)>",
     "records:Vec<ChangeKind>",
     "passkeys:Vec<PrincipalId>",
+    "enabled_connections:Vec<ConnectionId>",
     "disabled_connections:Vec<ConnectionId>",
 ];
 const HOLDER_FIELDS: [&str; 1] = ["state:Mutex<State>"];

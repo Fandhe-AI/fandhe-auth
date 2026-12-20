@@ -8,7 +8,7 @@ use super::{
 use fandhe_auth_core::db_contract::IdentityLinkStore;
 use fandhe_auth_core::db_contract::{
     ChangeKind, ExternalIdentityKey, ExternalIdentityUnlink, IdentityLinkOutcome,
-    IdentityUnlinkOutcome, Recorded, Rejection, StoreError,
+    IdentityUnlinkOutcome, PrincipalId, Recorded, Rejection, StoreError,
 };
 use fandhe_auth_core::external_assertion::ConnectionId;
 use fandhe_auth_db_tests::contract::identity_link::boundary::{
@@ -69,9 +69,22 @@ fn idlk8_unlink_with_other_valid_link_succeeds() {
     let k2 = key("c2", "i", "s");
     link(&s, 1, &k1).unwrap();
     link(&s, 1, &k2).unwrap();
+    s.enable_connection_for_test(&conn("c2"));
     assert_eq!(unlink(&s, 1, &k1), UNLINKED);
     assert_eq!(list(&s, 1), vec![k2]);
     assert_eq!(counts(&s), (1, 3));
+}
+
+#[test]
+fn idlk8_unconfirmed_connection_does_not_count() {
+    let s = MemoryIdentityLinkStore::new();
+    let k1 = key("c1", "i", "s");
+    let k2 = key("c2", "i", "s");
+    link(&s, 1, &k1).unwrap();
+    link(&s, 1, &k2).unwrap();
+    // 有効と確認していない接続だけが残る解除は成功させない。
+    assert_eq!(unlink(&s, 1, &k1), LAST);
+    assert_eq!(counts(&s), (2, 2));
 }
 
 #[test]
@@ -91,6 +104,8 @@ fn idlk8_disabled_connection_does_not_count_and_row_stays() {
     let live = key("c-live", "i", "s");
     link(&s, 1, &dead).unwrap();
     link(&s, 1, &live).unwrap();
+    s.enable_connection_for_test(&conn("c-dead"));
+    s.enable_connection_for_test(&conn("c-live"));
     s.disable_connection_for_test(&conn("c-dead"));
     assert_eq!(list(&s, 1).len(), 2, "IDLK-10: 無効化しても行は消えない");
     assert_eq!(unlink(&s, 1, &live), LAST);
@@ -221,10 +236,13 @@ fn interrupted_unlink_passes_rejection_through() {
 #[test]
 fn secr23_debug_hides_passkey_and_disabled_values() {
     let s = MemoryIdentityLinkStore::new();
-    s.add_passkey_for_test(&who(77));
+    s.add_passkey_for_test(&PrincipalId::new(b"pid-secret-p".to_vec()).unwrap());
+    s.enable_connection_for_test(&conn("conn-secret-e"));
     s.disable_connection_for_test(&conn("conn-secret-y"));
     for out in [format!("{s:?}"), format!("{s:#?}")] {
         assert!(!out.contains("secret-y"), "{out}");
+        assert!(!out.contains("secret-e"), "{out}");
+        assert!(!out.contains("secret-p"), "{out}");
     }
 }
 
@@ -279,6 +297,7 @@ fn idlk8_concurrent_unlinks_never_leave_zero_methods() {
         let ks = [key("c1", "i", "s"), key("c2", "i", "s")];
         for k in &ks {
             link(&s, 1, k).unwrap();
+            s.enable_connection_for_test(k.connection_id());
         }
         let jobs: Vec<Box<dyn FnOnce() -> UnlinkResult + Send + '_>> = ks
             .iter()
