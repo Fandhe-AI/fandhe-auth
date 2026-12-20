@@ -214,12 +214,25 @@ impl fmt::Debug for PresentedToken {
     }
 }
 
+/// 段 1 の成功の印。形を通ったトークンを運び、この関数の成功でしか作れない（`DPOL-28`）。
+/// 解析部（`TASK-685`）はこの型を受けて [`DecodedJws`] を作る。
+pub(crate) struct ShapeChecked {
+    #[allow(dead_code)] // TODO(TASK-685): 解析部が受け取る。
+    token: PresentedToken,
+}
+
+impl fmt::Debug for ShapeChecked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ShapeChecked(<redacted>)")
+    }
+}
+
 /// 段 1: 長さと形。どの解析よりも先に当てる。解析（base64url・JSON）は行わない。
 /// 長さが 0 か上限超過は `too_long`、`.` がちょうど 2 つで 3 部分とも非空でなければ `malformed`。
 pub(crate) fn check_shape(
     policy: &VerifierPolicy,
-    token: &PresentedToken,
-) -> Result<(), Rejection> {
+    token: PresentedToken,
+) -> Result<ShapeChecked, Rejection> {
     let raw = token.0.expose();
     if raw.is_empty() || raw.len() > policy.max_token_len {
         return Err(Rejection::TooLong);
@@ -227,7 +240,7 @@ pub(crate) fn check_shape(
     let mut parts = raw.split('.');
     let ok = (0..3).all(|_| parts.next().is_some_and(|p| !p.is_empty())) && parts.next().is_none();
     if ok {
-        Ok(())
+        Ok(ShapeChecked { token })
     } else {
         Err(Rejection::Malformed)
     }
@@ -240,8 +253,10 @@ pub(crate) struct DecodedJws {
     typ: Option<String>,
     kid: Option<String>,
     claims: ClaimSet,
-    signing_input: Vec<u8>,
-    signature: Vec<u8>,
+    /// 署名の対象の文字列（`<header>.<payload>` の base64url）。バイト列への戻しは署名の口の実装が行う。
+    signing_input: SecretString,
+    /// 署名の base64url の文字列。デコードは署名の口の実装が行う。
+    signature: SecretString,
 }
 
 impl DecodedJws {
@@ -251,15 +266,15 @@ impl DecodedJws {
         typ: Option<&str>,
         kid: Option<&str>,
         claims: ClaimSet,
-        signature: &[u8],
+        signature: &str,
     ) -> Self {
         Self {
             alg: alg.to_owned(),
             typ: typ.map(str::to_owned),
             kid: kid.map(str::to_owned),
             claims,
-            signing_input: b"header.payload".to_vec(),
-            signature: signature.to_vec(),
+            signing_input: SecretString::new("header.payload"),
+            signature: SecretString::new(signature),
         }
     }
 }
@@ -275,8 +290,8 @@ pub(crate) struct HeaderChecked {
     alg: AllowedAlg,
     kid: String,
     claims: ClaimSet,
-    signing_input: Vec<u8>,
-    signature: Vec<u8>,
+    signing_input: SecretString,
+    signature: SecretString,
 }
 
 impl fmt::Debug for HeaderChecked {
@@ -296,7 +311,11 @@ pub(crate) fn check_header(
     if jws.typ.as_deref() != Some(policy.kind.typ()) {
         return Err(Rejection::TypMismatch);
     }
-    let kid = jws.kid.ok_or(Rejection::MissingKid)?;
+    // 空の `kid` は無いものとして扱う。
+    let kid = jws
+        .kid
+        .filter(|k| !k.is_empty())
+        .ok_or(Rejection::MissingKid)?;
     Ok(HeaderChecked {
         alg,
         kid,
@@ -307,7 +326,7 @@ pub(crate) fn check_header(
 }
 
 /// 型付きの JWK の 1 件。解析済みの値だけを持つ（解析は `TASK-685`）。
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct JwkEntry {
     pub(crate) kid: String,
     /// 鍵の `alg`。許可する方式でなければ `None`。
@@ -316,13 +335,35 @@ pub(crate) struct JwkEntry {
     pub(crate) kty_matches: bool,
 }
 
+impl fmt::Debug for JwkEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("JwkEntry(<redacted>)")
+    }
+}
+
+/// 段 3 の成功の印。このヘッダのために選ばれた鍵への借用と、署名の検証に要る材料を持つ。
+/// [`select_key`] だけが作る（`DPOL-28`・`SIGN-5`）。`Clone` は無い。
+pub(crate) struct KeySelected<'a> {
+    key: &'a JwkEntry,
+    alg: AllowedAlg,
+    claims: ClaimSet,
+    signing_input: SecretString,
+    signature: SecretString,
+}
+
+impl fmt::Debug for KeySelected<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("KeySelected(<redacted>)")
+    }
+}
+
 /// 段 3: `kid` の完全一致 1 件を選ぶ。同じ `kid` が複数なら `malformed`、該当無し・`use`/`kty` 不適合は
 /// `unknown_kid`、鍵の `alg` とヘッダの `alg` が違えば `key_alg_mismatch`（`SIGN-5`）。
 // TODO(TASK-672): RSA の鍵長の下限の検査（値は人が決める。鍵の解析も要る）。
 pub(crate) fn select_key<'a>(
-    header: &HeaderChecked,
+    header: HeaderChecked,
     keys: &'a [JwkEntry],
-) -> Result<&'a JwkEntry, Rejection> {
+) -> Result<KeySelected<'a>, Rejection> {
     let mut hits = keys.iter().filter(|k| k.kid == header.kid);
     let key = hits.next().ok_or(Rejection::UnknownKid)?;
     if hits.next().is_some() {
@@ -334,7 +375,13 @@ pub(crate) fn select_key<'a>(
     if key.alg != Some(header.alg) {
         return Err(Rejection::KeyAlgMismatch);
     }
-    Ok(key)
+    Ok(KeySelected {
+        key,
+        alg: header.alg,
+        claims: header.claims,
+        signing_input: header.signing_input,
+        signature: header.signature,
+    })
 }
 
 /// 口が返す拒否。理由の詳細は運ばない。
@@ -351,8 +398,8 @@ pub(crate) trait ThinJwsVerifyPort {
     fn verify(
         &self,
         key: &JwkEntry,
-        signing_input: &[u8],
-        signature: &[u8],
+        signing_input: &SecretString,
+        signature: &SecretString,
     ) -> Result<(), SignatureRejected>;
 }
 
@@ -367,22 +414,22 @@ impl fmt::Debug for SignatureAccepted {
     }
 }
 
-/// 段 4: 署名。口の `alg` がヘッダと違えば口を呼ばず `key_alg_mismatch`、署名が空なら `bad_signature`。
+/// 段 4: 署名。選ばれた鍵（[`KeySelected`]）だけを受ける。口の `alg` がヘッダと違えば口を呼ばず
+/// `key_alg_mismatch`、署名が空なら `bad_signature`。
 pub(crate) fn verify_signature(
-    header: HeaderChecked,
-    key: &JwkEntry,
+    selected: KeySelected<'_>,
     port: &dyn ThinJwsVerifyPort,
 ) -> Result<SignatureAccepted, Rejection> {
-    if port.alg() != header.alg {
+    if port.alg() != selected.alg {
         return Err(Rejection::KeyAlgMismatch);
     }
-    if header.signature.is_empty() {
+    if selected.signature.expose().is_empty() {
         return Err(Rejection::BadSignature);
     }
-    port.verify(key, &header.signing_input, &header.signature)
+    port.verify(selected.key, &selected.signing_input, &selected.signature)
         .map_err(|_| Rejection::BadSignature)?;
     Ok(SignatureAccepted {
-        claims: header.claims,
+        claims: selected.claims,
     })
 }
 
@@ -429,12 +476,12 @@ pub(crate) fn check_claims(
         return Err(Rejection::MissingClaim);
     }
     match claims.get("iss") {
-        Some(ClaimValue::Str(s)) if *s == policy.issuer.0 => {}
+        Some(ClaimValue::Str(s)) if s.expose() == policy.issuer.0 => {}
         _ => return Err(Rejection::IssMismatch),
     }
     match claims.get("aud") {
-        Some(ClaimValue::Str(s)) if *s == policy.audience.0 => {}
-        Some(ClaimValue::StrArray(v)) if v.contains(&policy.audience.0) => {}
+        Some(ClaimValue::Str(s)) if s.expose() == policy.audience.0 => {}
+        Some(ClaimValue::StrArray(v)) if v.iter().any(|a| a.expose() == policy.audience.0) => {}
         Some(ClaimValue::Str(_) | ClaimValue::StrArray(_)) => return Err(Rejection::AudMismatch),
         _ => return Err(Rejection::Malformed),
     }
@@ -449,7 +496,7 @@ pub(crate) fn check_claims(
     }
     for name in ["sub", "sid", "jti", "client_id", "scope"] {
         match claims.get(name) {
-            Some(ClaimValue::Str(s)) if !s.is_empty() => {}
+            Some(ClaimValue::Str(s)) if !s.expose().is_empty() => {}
             Some(_) => return Err(Rejection::Malformed),
             None => {}
         }
@@ -461,7 +508,7 @@ pub(crate) fn check_claims(
         }
         match claims.get("events") {
             Some(ClaimValue::Object(keys))
-                if keys.iter().any(|k| k == BACKCHANNEL_LOGOUT_EVENT) => {}
+                if keys.iter().any(|k| k.expose() == BACKCHANNEL_LOGOUT_EVENT) => {}
             Some(ClaimValue::Object(_)) => return Err(Rejection::MissingClaim),
             _ => return Err(Rejection::Malformed),
         }

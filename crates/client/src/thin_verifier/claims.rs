@@ -2,12 +2,15 @@
 
 use std::fmt;
 
-/// クレームの値。object はキーの名前だけを持つ（Logout の `events` の照合に足りる）。
+use fandhe_auth_secret::SecretString;
+
+/// クレームの値。文字列は個人情報を含みうるので `SecretString` で持つ（`SECR-10`・`SECR-30`）。
+/// object はキーの名前だけを持つ（Logout の `events` の照合に足りる）。
 pub(crate) enum ClaimValue {
-    Str(String),
-    StrArray(Vec<String>),
+    Str(SecretString),
+    StrArray(Vec<SecretString>),
     Int(i64),
-    Object(Vec<String>),
+    Object(Vec<SecretString>),
     Other,
 }
 

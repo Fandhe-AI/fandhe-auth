@@ -20,7 +20,7 @@ fn policy(kind: TokenKind) -> VerifierPolicy {
 }
 
 fn s(v: &str) -> ClaimValue {
-    ClaimValue::Str(v.to_owned())
+    ClaimValue::Str(SecretString::new(v))
 }
 
 fn claims(kind: TokenKind) -> Vec<(String, ClaimValue)> {
@@ -33,7 +33,7 @@ fn claims(kind: TokenKind) -> Vec<(String, ClaimValue)> {
                 "aud" => s(AUD),
                 "exp" => ClaimValue::Int(NOW + 10),
                 "iat" => ClaimValue::Int(NOW - 10),
-                "events" => ClaimValue::Object(vec![BACKCHANNEL_LOGOUT_EVENT.to_owned()]),
+                "events" => ClaimValue::Object(vec![SecretString::new(BACKCHANNEL_LOGOUT_EVENT)]),
                 _ => s("x"),
             };
             ((*n).to_owned(), v)
@@ -51,7 +51,12 @@ impl ThinJwsVerifyPort for FakePort {
     fn alg(&self) -> AllowedAlg {
         self.alg
     }
-    fn verify(&self, _: &JwkEntry, _: &[u8], _: &[u8]) -> Result<(), SignatureRejected> {
+    fn verify(
+        &self,
+        _: &JwkEntry,
+        _: &SecretString,
+        _: &SecretString,
+    ) -> Result<(), SignatureRejected> {
         if self.ok {
             Ok(())
         } else {
@@ -75,7 +80,7 @@ fn jws(kind: TokenKind, entries: Vec<(String, ClaimValue)>) -> DecodedJws {
         Some(kind.typ()),
         Some("k1"),
         ClaimSet::new(entries).unwrap(),
-        b"sig",
+        "sig",
     )
 }
 
@@ -87,10 +92,9 @@ fn run(
     let p = policy(kind);
     let h = check_header(&p, jws(kind, entries))?;
     let k = key();
-    let keys = [k.clone()];
-    let sel = select_key(&h, &keys)?;
+    let keys = [k];
+    let sel = select_key(h, &keys)?;
     let acc = verify_signature(
-        h,
         sel,
         &FakePort {
             alg: AllowedAlg::Es256,
@@ -139,15 +143,21 @@ fn kind_fixes_typ() {
 fn shape_checks_length_and_parts() {
     let p = policy(TokenKind::Id);
     let t = |v: &str| PresentedToken::new(SecretString::new(v));
-    assert_eq!(check_shape(&p, &t("a.b.c")), Ok(()));
-    assert_eq!(check_shape(&p, &t("")), Err(Rejection::TooLong));
+    assert!(check_shape(&p, t("a.b.c")).is_ok());
+    assert_eq!(check_shape(&p, t("")).unwrap_err(), Rejection::TooLong);
     assert_eq!(
-        check_shape(&p, &t(&"a".repeat(65))),
-        Err(Rejection::TooLong)
+        check_shape(&p, t(&"a".repeat(65))).unwrap_err(),
+        Rejection::TooLong
     );
-    assert_eq!(check_shape(&p, &t("a.b")), Err(Rejection::Malformed));
-    assert_eq!(check_shape(&p, &t("a..c")), Err(Rejection::Malformed));
-    assert_eq!(check_shape(&p, &t("a.b.c.d")), Err(Rejection::Malformed));
+    assert_eq!(check_shape(&p, t("a.b")).unwrap_err(), Rejection::Malformed);
+    assert_eq!(
+        check_shape(&p, t("a..c")).unwrap_err(),
+        Rejection::Malformed
+    );
+    assert_eq!(
+        check_shape(&p, t("a.b.c.d")).unwrap_err(),
+        Rejection::Malformed
+    );
 }
 
 #[test]
@@ -163,7 +173,7 @@ fn debug_does_not_leak() {
 fn header_rejections() {
     let p = policy(TokenKind::Access);
     let mk = |alg: &str, typ: Option<&str>, kid: Option<&str>| {
-        DecodedJws::for_test(alg, typ, kid, ClaimSet::new(vec![]).unwrap(), b"s")
+        DecodedJws::for_test(alg, typ, kid, ClaimSet::new(vec![]).unwrap(), "s")
     };
     // SIGN-5・SIGN-10
     assert_eq!(
@@ -186,62 +196,59 @@ fn header_rejections() {
         check_header(&p, mk("ES256", Some("at+jwt"), None)).unwrap_err(),
         Rejection::MissingKid
     );
+    assert_eq!(
+        check_header(&p, mk("ES256", Some("at+jwt"), Some(""))).unwrap_err(),
+        Rejection::MissingKid
+    );
 }
 
 #[test]
 fn key_selection() {
     let p = policy(TokenKind::Id);
-    let h = check_header(&p, jws(TokenKind::Id, claims(TokenKind::Id))).unwrap();
-    assert!(select_key(&h, &[key()]).is_ok());
-    assert_eq!(select_key(&h, &[]).unwrap_err(), Rejection::UnknownKid);
+    let h = || check_header(&p, jws(TokenKind::Id, claims(TokenKind::Id))).unwrap();
+    assert!(select_key(h(), &[key()]).is_ok());
+    assert_eq!(select_key(h(), &[]).unwrap_err(), Rejection::UnknownKid);
     assert_eq!(
-        select_key(&h, &[key(), key()]).unwrap_err(),
+        select_key(h(), &[key(), key()]).unwrap_err(),
         Rejection::Malformed
     );
     let mut k = key();
     k.use_sig = false;
-    assert_eq!(select_key(&h, &[k]).unwrap_err(), Rejection::UnknownKid);
+    assert_eq!(select_key(h(), &[k]).unwrap_err(), Rejection::UnknownKid);
     let mut k = key();
     k.alg = Some(AllowedAlg::Rs256);
-    assert_eq!(select_key(&h, &[k]).unwrap_err(), Rejection::KeyAlgMismatch);
+    assert_eq!(
+        select_key(h(), &[k]).unwrap_err(),
+        Rejection::KeyAlgMismatch
+    );
 }
 
 #[test]
 fn signature_port_stage() {
     let p = policy(TokenKind::Id);
-    let mk = || check_header(&p, jws(TokenKind::Id, claims(TokenKind::Id))).unwrap();
-    let k = key();
-    let bad = FakePort {
-        alg: AllowedAlg::Es256,
-        ok: false,
+    let keys = [key()];
+    let sel = |sig: &str| {
+        let d = DecodedJws::for_test(
+            "ES256",
+            Some("JWT"),
+            Some("k1"),
+            ClaimSet::new(vec![]).unwrap(),
+            sig,
+        );
+        select_key(check_header(&p, d).unwrap(), &keys).unwrap()
     };
+    let port = |alg, ok| FakePort { alg, ok };
     assert_eq!(
-        verify_signature(mk(), &k, &bad).unwrap_err(),
+        verify_signature(sel("sig"), &port(AllowedAlg::Es256, false)).unwrap_err(),
         Rejection::BadSignature
     );
-    let wrong = FakePort {
-        alg: AllowedAlg::Rs256,
-        ok: true,
-    };
     assert_eq!(
-        verify_signature(mk(), &k, &wrong).unwrap_err(),
+        verify_signature(sel("sig"), &port(AllowedAlg::Rs256, true)).unwrap_err(),
         Rejection::KeyAlgMismatch
     );
-    let good = FakePort {
-        alg: AllowedAlg::Es256,
-        ok: true,
-    };
-    assert!(verify_signature(mk(), &k, &good).is_ok());
-    let empty = DecodedJws::for_test(
-        "ES256",
-        Some("JWT"),
-        Some("k1"),
-        ClaimSet::new(vec![]).unwrap(),
-        b"",
-    );
-    let h = check_header(&p, empty).unwrap();
+    assert!(verify_signature(sel("sig"), &port(AllowedAlg::Es256, true)).is_ok());
     assert_eq!(
-        verify_signature(h, &k, &good).unwrap_err(),
+        verify_signature(sel(""), &port(AllowedAlg::Es256, true)).unwrap_err(),
         Rejection::BadSignature
     );
 }
@@ -278,7 +285,10 @@ fn claims_rejections() {
             k,
             with(
                 "aud",
-                Some(ClaimValue::StrArray(vec!["a".into(), AUD.into()]))
+                Some(ClaimValue::StrArray(vec![
+                    SecretString::new("a"),
+                    SecretString::new(AUD)
+                ]))
             ),
             true
         )
@@ -331,7 +341,10 @@ fn logout_needs_backchannel_event() {
         .into_iter()
         .filter(|(n, _)| n != "events")
         .collect();
-    c.push(("events".into(), ClaimValue::Object(vec!["other".into()])));
+    c.push((
+        "events".into(),
+        ClaimValue::Object(vec![SecretString::new("other")]),
+    ));
     assert_eq!(run(k, c, true).unwrap_err(), Rejection::MissingClaim);
 }
 
