@@ -24,7 +24,7 @@
 | シグナル | RL2 | 0 件 | 走査と `make lib-deps` の runtime の区分 |
 | 設定ファイルの監視・更新時刻のポーリング | RL3・RL8 | 0 件 | 走査（ソースと直接の依存）と `make test-paths` の設定ファイル・process・socket の区分 |
 | 再読み込みの名前の API | RL4 | 0 件 | 走査 |
-| 登録のスナップショットの変更口 | RL5 | `&mut self` / `mut self` のメソッド 0 件 | 走査（`ClientRegistration`・`LoadedRegistrations`） |
+| 登録のスナップショットの変更口 | RL5 | `&mut self` / `mut self` のメソッド 0 件 | 走査（`ClientRegistration`・`LoadedRegistrations` を型名に含む `impl` ヘッダ全般。registry の本番ファイル全体） |
 | 登録の内部の可変性・外からの読み込み | RL6 | 0 件（`HOST-22`） | 走査（`client_registry` の本番の部分） |
 | 公開の設定の型の変更口 | RL7 | `&mut self` 0 件 | 走査（`AuthConfig`） |
 
@@ -36,6 +36,7 @@
 ### 限界
 
 - 語の一覧に無い名前・マクロで組む名前・推移の依存・組込み先の最終バイナリは見えない。
+- 走査は文字列の走査で、型の解決をしない。型の別名（`type X = ClientRegistration;`）経由の `impl`、マクロが生む `impl`、`#[cfg(test)] mod` より後ろの本番コードは見えない。
 - 外す口（許可リスト・環境変数・feature）は置かない（`DPOL-30`〜`DPOL-32`）。
 
 ### 実行の記録

@@ -323,12 +323,20 @@ fn find_all(text: &str, needle: &str) -> Vec<usize> {
         .collect()
 }
 
-/// 本番の部分: 最初の `#[cfg(test)]` の行より前。
+/// 本番の部分: 最初の `#[cfg(test)] mod ...` の行より前。
+/// 項目単位の `#[cfg(test)]`（`mod` 以外）は本番の部分を切らない（後ろの本番コードを外さないため）。
 fn prod_part(text: &str) -> &str {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let mut off = 0;
-    for l in text.split_inclusive('\n') {
+    for (i, l) in lines.iter().enumerate() {
         if l.trim() == "#[cfg(test)]" {
-            return &text[..off];
+            let next = lines[i + 1..]
+                .iter()
+                .map(|x| x.trim())
+                .find(|x| !x.is_empty() && !x.starts_with("#["));
+            if next.is_some_and(|x| x.starts_with("mod ") || x.starts_with("pub mod ")) {
+                return &text[..off];
+            }
         }
         off += l.len();
     }
@@ -343,15 +351,80 @@ fn in_registry(name: &str) -> bool {
     name == REGISTRY || name.starts_with("core/src/client_registry/")
 }
 
-/// `anchor` で始まる `{ ... }` のブロックの本文（波括弧の対応で切る）と本文の開始位置。
-fn blocks<'a>(text: &'a str, anchor: &str) -> Vec<(usize, &'a str)> {
-    let mut out = Vec::new();
-    for (i, _) in text.match_indices(anchor) {
-        let Some(open) = text[i..].find('{').map(|k| i + k) else {
+/// 文字列・raw 文字列・文字リテラルの中身を空白にする（長さと改行は保つ。波括弧の対応を数えるため）。
+fn blank_literals(src: &str) -> String {
+    let b = src.as_bytes();
+    let mut out = b.to_vec();
+    let blank = |out: &mut Vec<u8>, from: usize, to: usize| {
+        for c in &mut out[from..to.min(b.len())] {
+            if *c != b'\n' {
+                *c = b' ';
+            }
+        }
+    };
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                let e = string_end(b, i);
+                blank(&mut out, i, e);
+                i = e;
+            }
+            b'\'' => match char_end(src, i) {
+                Some(e) => {
+                    blank(&mut out, i, e);
+                    i = e;
+                }
+                None => i += 1,
+            },
+            c if is_ident(c) => {
+                let s = i;
+                while i < b.len() && is_ident(b[i]) {
+                    i += 1;
+                }
+                if matches!(&b[s..i], b"r" | b"br" | b"cr")
+                    && let Some(e) = raw_string_end(b, i)
+                {
+                    blank(&mut out, i, e);
+                    i = e;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    String::from_utf8(out).expect("空白への置き換えは ASCII")
+}
+
+fn has_word(h: &str, w: &str) -> bool {
+    let b = h.as_bytes();
+    h.match_indices(w).any(|(i, _)| {
+        (i == 0 || !is_ident(b[i - 1])) && b.get(i + w.len()).is_none_or(|c| !is_ident(*c))
+    })
+}
+
+/// 型名 `types` のどれかを含む `impl` ヘッダ（ジェネリクス・トレイト実装・`where` を含む）の
+/// ブロック本文の `mut self` を数える。ヘッダの形は問わない。対象のブロックが 0 件なら `Err`。
+fn mut_self_in_impls(
+    text: &str,
+    types: &[&str],
+    rule: &str,
+    name: &str,
+) -> Result<Vec<String>, String> {
+    let code = blank_literals(text);
+    let b = code.as_bytes();
+    let (mut v, mut found) = (Vec::new(), 0usize);
+    for (i, _) in code.match_indices("impl") {
+        if (i > 0 && is_ident(b[i - 1])) || b.get(i + 4).is_some_and(|c| is_ident(*c)) {
+            continue;
+        }
+        let Some(open) = code[i..].find('{').map(|k| i + k) else {
             continue;
         };
+        if code[i..open].contains(';') || !types.iter().any(|t| has_word(&code[i..open], t)) {
+            continue;
+        }
         let (mut depth, mut end) = (0usize, None);
-        for (k, c) in text[open..].char_indices() {
+        for (k, c) in code[open..].char_indices() {
             match c {
                 '{' => depth += 1,
                 '}' => {
@@ -364,28 +437,15 @@ fn blocks<'a>(text: &'a str, anchor: &str) -> Vec<(usize, &'a str)> {
                 _ => {}
             }
         }
-        if let Some(e) = end {
-            out.push((open, &text[open..e]));
+        // 閉じないブロックは末尾までを対象にする（見逃す方向に倒さない）。
+        let end = end.unwrap_or(code.len());
+        found += 1;
+        for (k, _) in code[open..end].match_indices("mut self") {
+            v.push(format!("{rule} {name}:{}", line_of(&code, open + k)));
         }
     }
-    out
-}
-
-fn mut_self_in_blocks(
-    text: &str,
-    anchor: &str,
-    rule: &str,
-    name: &str,
-) -> Result<Vec<String>, String> {
-    let bs = blocks(text, anchor);
-    if bs.is_empty() {
-        return Err(format!("{name}: 錨 `{anchor}` が無い"));
-    }
-    let mut v = Vec::new();
-    for (open, body) in bs {
-        for (k, _) in body.match_indices("mut self") {
-            v.push(format!("{rule} {name}:{}", line_of(text, open + k)));
-        }
+    if found == 0 {
+        return Err(format!("{name}: 型 {types:?} の impl が無い"));
     }
     Ok(v)
 }
@@ -507,20 +567,32 @@ fn check(
             .find(|(n, _)| *n == name)
             .map(|(_, t)| t.as_str())
     };
+    const REG_TYPES: [&str; 2] = ["ClientRegistration", "LoadedRegistrations"];
     let reg = get(REGISTRY).ok_or("client_registry.rs が無い")?;
-    v.extend(mut_self_in_blocks(
+    v.extend(mut_self_in_impls(
         prod_part(reg),
-        "impl ClientRegistration {",
+        &REG_TYPES,
         "RL5",
         REGISTRY,
     )?);
     let load = get(REGISTRY_LOAD).ok_or("client_registry/load.rs が無い")?;
-    v.extend(mut_self_in_blocks(
+    v.extend(mut_self_in_impls(
         prod_part(load),
-        "impl LoadedRegistrations {",
+        &REG_TYPES,
         "RL5",
         REGISTRY_LOAD,
     )?);
+    // 上の 2 ファイル以外の registry の本番ファイルも、型名を含む impl は全て数える（0 件でもよい）。
+    for (name, t) in &texts {
+        let other = in_registry(name) && !is_test_file(name);
+        if other
+            && *name != REGISTRY
+            && *name != REGISTRY_LOAD
+            && let Ok(x) = mut_self_in_impls(prod_part(t), &REG_TYPES, "RL5", name)
+        {
+            v.extend(x);
+        }
+    }
     let ac = get(AUTH_CONFIG).ok_or("auth_config.rs が無い")?;
     let ac = prod_part(ac);
     if !ac.contains("impl AuthConfig {") {
@@ -670,6 +742,51 @@ fn rl5_detects_mut_self_in_registration_blocks_only() {
         "impl LoadedRegistrations {}\nimpl Slots {\n    fn t(&mut self) {}\n}\n",
     );
     assert!(ok.is_empty(), "{ok:?}");
+}
+
+/// RL5 の錨は impl ヘッダの形によらない（ジェネリクス・トレイト実装・別ファイル・文字列中の波括弧）。
+#[test]
+fn rl5_detects_other_impl_header_forms() {
+    for (name, text) in [
+        (
+            REGISTRY,
+            "impl<'a> ClientRegistration<'a> {\n    fn s(&mut self) {}\n}\n",
+        ),
+        (
+            REGISTRY,
+            "impl Tr for ClientRegistration {\n    fn s(&mut self) {}\n}\n",
+        ),
+        (
+            REGISTRY,
+            "impl ClientRegistration\n{\n    fn s(&mut self) {}\n}\n",
+        ),
+        (
+            REGISTRY_LOAD,
+            "impl LoadedRegistrations {}\nimpl Tr for LoadedRegistrations where X: Y {\n    fn s(&mut self) {}\n}\n",
+        ),
+        (
+            "core/src/client_registry/more.rs",
+            "impl ClientRegistration {\n    fn s(&mut self) {}\n}\n",
+        ),
+        (
+            REGISTRY,
+            "impl ClientRegistration {\n    fn f() { let _ = \"{\"; }\n    fn s(&mut self) {}\n}\n",
+        ),
+    ] {
+        let v = with_file(name, text);
+        assert_eq!(rules(&v), vec!["RL5"], "{text}: {v:?}");
+    }
+    // 項目単位の `#[cfg(test)]` の後ろの本番コードも数える。
+    let v = with_file(
+        REGISTRY,
+        "#[cfg(test)]\nfn t() {}\nimpl ClientRegistration {\n    fn s(&mut self) {}\n}\n",
+    );
+    assert_eq!(rules(&v), vec!["RL5"], "{v:?}");
+    let v = with_file(
+        "core/src/client_registry/more.rs",
+        "#[cfg(test)]\nfn t() {}\nuse std::sync::Mutex;\n",
+    );
+    assert_eq!(rules(&v), vec!["RL6"], "{v:?}");
 }
 
 #[test]
