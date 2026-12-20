@@ -16,7 +16,7 @@
 
 .DEFAULT_GOAL := help
 
-.PHONY: help scan-report doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps db-deps db-writes no-vendored ssl-roots ssl-direct test-paths jwt-backend jwt-features rsa-absent license-exceptions deny-expiry crypto-scan ci-needs html-scan plugin-args method-add secret-impl db-contract audit-ids audit-cfg audit-cfg-nofetch audit-fetch audit-run pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial fault-trial api-diff lib-api deprecation non-exhaustive ci-timing
+.PHONY: help scan-report doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps core-deps core-calls db-deps db-writes no-vendored ssl-roots ssl-direct test-paths jwt-backend jwt-features rsa-absent license-exceptions deny-expiry crypto-scan ci-needs html-scan plugin-args method-add secret-impl db-contract audit-ids audit-cfg audit-cfg-nofetch audit-fetch audit-run pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial fault-trial api-diff lib-api deprecation non-exhaustive ci-timing
 
 help: ## このヘルプを表示する（Make 非依存の一覧: scripts/help.sh）
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## /{printf "  \033[36mmake %-11s\033[0m %s\n", $$1, $$2}' $(firstword $(MAKEFILE_LIST))
@@ -27,7 +27,7 @@ doctor: ## 開発環境を診断する（読み取りのみ・何も導入しな
 setup: ## Git hooks を有効化し .env を雛形から作成する（再実行可）。直接: scripts/setup.sh
 	@scripts/setup.sh
 
-check: ## editorconfig-checker + shellcheck + 暗号の自作の走査（crypto-scan）+ ci-complete の needs の検査（ci-needs）+ 秘密値の型の実装の数の走査（secret-impl）+ 契約テストの語と汎用 CRUD の trait の走査（db-contract）+ 監査の記録の内部 ID の走査（audit-ids）+ 表への書き込みの走査（db-writes）+ 試験用の経路と入力の経路の走査（test-paths。ソースは変更しない）。直接: scripts/check.sh
+check: ## editorconfig-checker + shellcheck + 暗号の自作の走査（crypto-scan）+ ci-complete の needs の検査（ci-needs）+ 秘密値の型の実装の数の走査（secret-impl）+ 契約テストの語と汎用 CRUD の trait の走査（db-contract）+ 監査の記録の内部 ID の走査（audit-ids）+ 表への書き込みの走査（db-writes）+ 試験用の経路と入力の経路の走査（test-paths）+ 認証コアの直接の呼び出しの走査（core-calls。ソースは変更しない）。直接: scripts/check.sh
 	@scripts/check.sh
 
 test-hooks: ## scripts/hooks/ のフックスクリプト自体の回帰テスト（bash + git が基本。part 7 の crate-deps と part 12 の lib-deps と part 22 の db-deps と part 21 の non-exhaustive（clippy も要る）だけ cargo、part 13 の ci-timing と part 15 の pr-base-check だけ jq が要り、無ければローカルは SKIP、CI では失敗）。直接: scripts/hooks/test-hooks.sh
@@ -61,6 +61,14 @@ crate-deps: ## crate 間の依存の向きの検査（許可表との照合）�
 # lib-deps は暫定の名前（人が確定する）。TASK-714・LIB-2。lint の末尾からも呼ぶ（#5164）。
 lib-deps: ## 本体の crate の通常の依存の禁止 crate の検査（cargo tree。陰性対照つき。検査のみ）。直接: scripts/check-lib-deps.sh
 	@scripts/check-lib-deps.sh
+
+# core-deps・core-calls は暫定の名前（人が決める）。TASK-659 (4/8)・DPOL-1。core-deps は cargo が要り check には入れない（lint・CI への結線は #1673）。
+core-deps: ## 認証コア（fandhe-auth-core）の依存に DPOL-1 の禁止の crate が 0 件かの検査（cargo tree。自己試験つき。検査のみ）。直接: scripts/check-core-deps.sh
+	@scripts/check-core-deps.sh
+
+# core-calls も暫定の名前。python3 3.11 以上が要る。check からも呼ばれる。
+core-calls: ## 認証コアの本番ソースに時刻・乱数・ファイル・ネットワークの直接の呼び出しが 0 件かの走査（発見的。自己試験つき。検査のみ）。直接: scripts/check-core-calls.sh
+	@scripts/check-core-calls.sh
 
 # db-deps は暫定の名前（人が確定する）。TASK-663 (2/4)・DPOL-7。lint から呼ばれる（4/4）。
 db-deps: ## RP 向け・共有型・frontend の crate が DB 実装に依存しない（0 件）ことの検査（cargo tree。dev・全 feature を含む。陰性対照つき。検査のみ）。直接: scripts/check-db-deps.sh
