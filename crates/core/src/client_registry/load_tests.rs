@@ -4,9 +4,10 @@
 use fandhe_auth_secret::SecretString;
 
 use super::client_name::RejectionReason;
+use super::lifetime_limit::CommonLifetimeMax;
 use super::load::{
-    LoadFailure, RegistrationEntry, RegistrationValue as V, UnknownItem,
-    load_registrations as load_with_profile,
+    LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError,
+    RegistrationValue as V, UnknownItem, load_registrations as load_with_limit,
 };
 use super::{CLIENT_REGISTRATION_ITEM_NAMES, ClientType, TokenEndpointAuthMethod};
 use crate::provider_profile::ProviderProfile;
@@ -16,10 +17,15 @@ fn dev_profile() -> ProviderProfile {
 }
 use crate::signing_alg::SigningAlg;
 
+/// 試験用の共通の上限。既存の試験の宣言した上限より大きい値で、要件の値ではない。
 fn load_registrations(
     entries: Vec<RegistrationEntry>,
-) -> Result<super::load::LoadedRegistrations, super::load::RegistrationLoadError> {
-    load_with_profile(entries, ProviderProfile::Production)
+) -> Result<LoadedRegistrations, RegistrationLoadError> {
+    load_with_limit(
+        entries,
+        ProviderProfile::Production,
+        CommonLifetimeMax::new(u64::MAX),
+    )
 }
 
 // SECR-23: 秘密値らしい固定値をコミットしないため、試験の値は実行時に組み立てる。
@@ -721,6 +727,13 @@ fn ocl13_loaded_userinfo_bcl_is_rejected_with_index() {
         e.to_string(),
         "registration 1: rejected item backchannel_logout_uri: must not contain user information"
     );
+}
+
+fn load_with_profile(
+    entries: Vec<RegistrationEntry>,
+    profile: ProviderProfile,
+) -> Result<LoadedRegistrations, RegistrationLoadError> {
+    load_with_limit(entries, profile, CommonLifetimeMax::new(u64::MAX))
 }
 
 fn bcl_items(uri: &str) -> Vec<(&'static str, V)> {

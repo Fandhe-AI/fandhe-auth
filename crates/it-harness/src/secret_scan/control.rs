@@ -2,7 +2,7 @@
 //!
 //! 役割: わざと値を出した構成（生・base64・base64url・16 進の各 1 回）と、出さない構成（2 回）の出力を、
 //! 本番の面と同じ入口 [`scan`] に通し、期待と違えば走査全体を失敗にする。対照専用の照合は持たない。
-//! わざと出す仕掛けは試験の側にあり、この crate の本体には置かない（DPOL-28〜32）。
+//! 標準の対照は `builtin`（メモリだけ。外す口を持たない。DPOL-28〜32）。
 //!
 //! 契約: 合格は「出した形の主の針が 1 件・1 行で、検査不能なし」。他の形の一致は条件にしない
 //! （値によっては base64 と base64url が一致して両方に数えられ、条件にすると不安定になる）。
@@ -226,6 +226,55 @@ impl CheckedScan {
         } else {
             1
         }
+    }
+
+    /// 結果の要約（固定の語彙と件数だけ。値・針・段の名前・本文・パスは出さない。SECR-11・SECR-23）。
+    #[must_use]
+    pub fn summary(&self) -> String {
+        use std::fmt::Write as _;
+        let (m, c) = (&self.main, &self.controls);
+        let (r, v, n) = (c.raw_detected(), c.variants_detected(), c.negatives_clean());
+        let mut o = String::from("format: fandhe-auth-secret-scan-report/1\n");
+        let _ = writeln!(o, "exit: {}", self.exit_code());
+        let _ = writeln!(
+            o,
+            "controls: passed={} raw={}/{} variants={}/{} negatives={}/{}",
+            c.passed(),
+            r.0,
+            r.1,
+            v.0,
+            v.1,
+            n.0,
+            n.1
+        );
+        let _ = writeln!(
+            o,
+            "registry: stages={} needles={} bytes={}",
+            m.stage_counts.len(),
+            m.needle_count,
+            m.bytes_scanned
+        );
+        for (k, cnt) in &m.surface_counts {
+            let _ = writeln!(o, "surface {}: {cnt}", k.label());
+        }
+        for f in Form::ALL {
+            let _ = writeln!(o, "form {f:?}: {}", m.count_by_form(f));
+        }
+        let _ = writeln!(
+            o,
+            "detail={} wrapped={} jwt={} unscannable={}",
+            m.detail_matches(),
+            m.wrapped_matches(),
+            m.jwt_matches(),
+            m.unscannable_total()
+        );
+        for (u, cnt) in &m.unscannable {
+            let _ = writeln!(o, "unscannable {u:?}: {cnt}");
+        }
+        for (k, cnt) in &m.short_values {
+            let _ = writeln!(o, "short {}: {cnt}", k.label());
+        }
+        o
     }
 }
 
