@@ -1,5 +1,5 @@
 //! `aud` の照合の試験（`PLG-9` の (3)(4)）。失敗の文言にはケースの番号だけを出し、値を出さない（`SECR-23`）。
-//! 複数の `aud` での `azp` の拒否（`PLG-9` の (5)）は 6/10（`TASK-731`）で足す。この段の通過は受理ではない。
+//! `azp` の照合（`PLG-9` の (5)）は `azp_tests`。この段の通過は受理ではない。
 
 use fandhe_auth_core::external_assertion::AssertionIssuer;
 use fandhe_auth_core::external_login::{ConnectionId, PluginError};
@@ -153,7 +153,7 @@ fn plg_9_aud_outputs_never_show_values() {
     assert!(!format!("{err:?}{err}").contains("MARK"));
 }
 
-// 複数の `aud` で `azp` が無いものはこの段では通る。拒否は 6/10（`TASK-731`）。(5) の受理には数えない。
+// 複数の `aud` で `azp` が無いものはこの段では通る。拒否は `azp` の段。
 #[test]
 fn multiple_audiences_are_flagged_for_azp_check() {
     assert!(
