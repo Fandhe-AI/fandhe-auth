@@ -410,6 +410,14 @@ fa_has "guard skip: changed line" "audit-run: invariant: changed (<root>/Cargo.l
 ra_fx
 ra_run "invariant: rewriting the same content is unchanged" 0 FAKE_AUDIT_HOOK='cp Cargo.lock ../Cargo.lock.tmp && cat ../Cargo.lock.tmp > Cargo.lock && rm ../Cargo.lock.tmp'
 fa_has "invariant: same content rewrite" "audit-run: invariant: unchanged"
+# 併発（P2）: changed と unreadable は両方出し、unchanged は出さない。読めない形は fuzz の Cargo.lock を読めなくして作る（root では作れないので飛ばす）
+if [ "$(id -u)" -ne 0 ]; then
+  ra_fx
+  ra_run "invariant: changed and unreadable together exits 2" 2 FAKE_DENY_HOOK="echo x >> ${fa_root}/Cargo.lock" FAKE_AUDIT_HOOK='chmod 000 Cargo.lock'
+  fa_has "invariant both: changed line" "audit-run: invariant: changed (<root>/Cargo.lock"
+  fa_has "invariant both: unreadable line" "audit-run: invariant: unreadable"
+  fa_ok "invariant both: no unchanged line" test -z "$(grep -xF 'audit-run: invariant: unchanged' "${work_dir}/out" || true)"
+fi
 
 # 静的な走査: 対象は run-dependency-audit.sh と check-rsa-absent.sh の 2 ファイル。scripts/*.sh の cargo-deny・cargo-audit の起動の行は固定のフラグを持つ
 ra_scan() { # 標準入力の行から、起動の形（直後にフラグが続く）で固定のフラグを欠くものを数える

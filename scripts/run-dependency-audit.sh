@@ -321,15 +321,18 @@ for rd in "${RUN_DIRS[@]}"; do
   fi
   i=$((i + 1))
 done
+# changed と unreadable は併発しうるので独立に出し、どちらも無いときだけ unchanged
 if [ "${#inv_changed[@]}" -gt 0 ]; then
   for item in "${inv_changed[@]}"; do
     echo "audit-run: invariant: changed (${item})"
   done
   worst=2
-elif [ "${inv_unreadable}" -ne 0 ]; then
+fi
+if [ "${inv_unreadable}" -ne 0 ]; then
   echo "audit-run: invariant: unreadable"
   worst=2
-else
+fi
+if [ "${#inv_changed[@]}" -eq 0 ] && [ "${inv_unreadable}" -eq 0 ]; then
   echo "audit-run: invariant: unchanged"
 fi
 
