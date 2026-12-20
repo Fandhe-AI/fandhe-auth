@@ -471,7 +471,7 @@ ra_exc 2000-01-01
 ra_run "expiry findings and a tool finding exit 1" 1 FAKE_AUDIT_VULN=1
 ra_fx
 ra_exc 2099-01-01
-sed -i '/承認の根拠/d' "${fa_root}/deny.toml"
+grep -v "承認の根拠" "${fa_root}/deny.toml" > "${fa_root}/deny.toml.new" && mv "${fa_root}/deny.toml.new" "${fa_root}/deny.toml"
 ra_run "exception without an approval heading exits 1" 1
 fa_has "approval: findings line" "audit-run: exception expiry: findings (exit 1)"
 ra_fx

@@ -55,7 +55,7 @@ de_run "pass before the deadline" 0 2027-01-01
 de_run "deadline day itself passes" 0 2027-06-12
 de_run "the day after is X1" 1 2027-06-13
 de_has "X1 line" "violation: X1 licenses.exceptions#1"
-if grep -q 'a@=1.0.0\|/' "${work_dir}/out"; then fail "check-deny-expiry: output has no crate name or path" "$(cat "${work_dir}/out")"; else pass "check-deny-expiry: output has no crate name or path"; fi
+if grep -Eq 'a@=1.0.0|/' "${work_dir}/out"; then fail "check-deny-expiry: output has no crate name or path" "$(cat "${work_dir}/out")"; else pass "check-deny-expiry: output has no crate name or path"; fi
 de_run "arguments are rejected" 2 2027-01-01 extra
 de_run "bad date output is unusable" 2 "not-a-date"
 de_run "impossible date output is unusable" 2 2027-02-30
@@ -138,7 +138,7 @@ ${de_ap//利用者の決定/Claudeの決定}
 ${de_ex}"
 de_run "A2 automated role" 1 2027-01-01
 de_has "A2 line" "violation: A2 licenses.exceptions#1"
-if grep -q 'Claude\|D-2099\|利用者' "${work_dir}/out"; then fail "check-deny-expiry: A2 output has no role or decision id" "$(cat "${work_dir}/out")"; else pass "check-deny-expiry: A2 output has no role or decision id"; fi
+if grep -Eq 'Claude|D-2099|利用者' "${work_dir}/out"; then fail "check-deny-expiry: A2 output has no role or decision id" "$(cat "${work_dir}/out")"; else pass "check-deny-expiry: A2 output has no role or decision id"; fi
 de_toml "[licenses]
 ${de_head}
 ${de_ap//D-2099-01-01-1/}
