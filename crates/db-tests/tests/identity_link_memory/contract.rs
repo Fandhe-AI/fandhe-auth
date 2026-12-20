@@ -140,9 +140,9 @@ fn boundary_table_detects_leftover_link() {
 #[test]
 fn memory_store_passes_the_unlink_table() {
     let table = unlink_cases();
-    assert_eq!(table.len(), 11);
+    assert_eq!(table.len(), 12);
     let r = run(run_cases("memory", MemoryIdentityLinkStore::new, &table));
-    assert_eq!((r.executed(), r.failed()), (11, 0), "{:?}", r.outcomes);
+    assert_eq!((r.executed(), r.failed()), (12, 0), "{:?}", r.outcomes);
 }
 
 #[test]

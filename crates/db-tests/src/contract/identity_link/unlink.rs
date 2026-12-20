@@ -171,6 +171,10 @@ pub fn unlink_cases<S: IdentityLinkStore + IdentityLinkConditionSeed + IdentityL
             run: inactive_connection_not_counted::<S>,
         },
         Case {
+            id: "AUDB-74/unlink-unconfirmed-connection-not-counted",
+            run: unconfirmed_connection_not_counted::<S>,
+        },
+        Case {
             id: "AUDB-74/unlink-other-principal-not-linked",
             run: other_principal_not_linked::<S>,
         },
@@ -292,6 +296,30 @@ fn inactive_connection_not_counted<
             expect_unlink(store, &p, &kb, UKind::Last, &ctx).await?;
             seeded(store.seed_passkey(&p).await, &ctx)?;
             expect_unlink(store, &p, &kb, UKind::Unlinked, &ctx).await?;
+            expect_listed(store, &p, &ka, 1, &ctx).await?;
+        }
+        Ok(())
+    })
+}
+
+/// IDLK-8: 有効と確認済みにしていない接続の連結は認証手段に数えず、最後の有効な連結の解除は拒否する。
+fn unconfirmed_connection_not_counted<
+    S: IdentityLinkStore + IdentityLinkConditionSeed + IdentityLinkReadBack,
+>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for n in 0..SERIAL {
+            let ctx = format!("attempt {n}");
+            let p = who(&format!("ul9-{n}"))?;
+            let ka = key(&format!("ul9a-{n}"), "ul-iss", "ul-sub")?;
+            let kb = key(&format!("ul9b-{n}"), "ul-iss", "ul-sub")?;
+            linked(store, &p, &ka, &ctx).await?;
+            linked(store, &p, &kb, &ctx).await?;
+            seeded(store.mark_connection_active(kb.connection_id()).await, &ctx)?;
+            let before = counts(store, &ctx).await?;
+            expect_unlink(store, &p, &kb, UKind::Last, &ctx).await?;
+            expect_untouched(store, &p, &kb, before, &ctx).await?;
             expect_listed(store, &p, &ka, 1, &ctx).await?;
         }
         Ok(())

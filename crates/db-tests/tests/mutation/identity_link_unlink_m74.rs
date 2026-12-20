@@ -355,7 +355,7 @@ const ALL: [&Mutant; 6] = [
 #[test]
 fn control_passes_unlink_table() {
     let r = block_on(run_cases("control", control, &unlink_cases()));
-    assert_eq!((r.executed(), r.failed()), (11, 0), "{:?}", r.outcomes);
+    assert_eq!((r.executed(), r.failed()), (12, 0), "{:?}", r.outcomes);
 }
 
 #[test]
