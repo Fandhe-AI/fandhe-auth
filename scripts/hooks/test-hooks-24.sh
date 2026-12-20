@@ -165,6 +165,16 @@ t="$(cc_tree c11f)"
 cc_add "${t}" crates/core/src/lib.rs 'fn f(p: &[u8]) { let _ = <&[u8; 4]>::try_from(p); }'
 cc_run "C11f angle without a file function name passes" "${t}" 0 "K3=0"
 
+# C12 マクロ変数を関数名・モジュール名の位置に置く形（DPOL-1）は検査不能
+t="$(cc_tree c12a)"
+# shellcheck disable=SC2016 # 単引用符の中は Rust のマクロ変数（展開しない）
+cc_add "${t}" crates/core/src/lib.rs 'macro_rules! m { ($f:ident) => { std::path::Path::$f(p) } }' 'fn g(p: &std::path::Path) { m!(exists); }'
+cc_run "C12a macro variable in function name position" "${t}" 2 "macro-variable-in-path"
+t="$(cc_tree c12b)"
+# shellcheck disable=SC2016 # 単引用符の中は Rust のマクロ変数（展開しない）
+cc_add "${t}" crates/core/src/lib.rs 'macro_rules! m { ($m:ident) => { std::$m::read(p) } }' 'fn g(p: &str) { let _ = m!(fs); }'
+cc_run "C12b macro variable in module position" "${t}" 2 "macro-variable-in-path"
+
 # C7 引数を渡すと 2（外す口を作らない）
 c7_rc=0
 t="$(cc_tree c7)"

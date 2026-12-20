@@ -6,6 +6,7 @@
 # 試験の範囲は正確に cfg(test)・cfg(all(test, ...)) の付いた項目だけを除き、lib.rs から mod をたどって試験専用のファイルも決める。
 # std::path の型のファイルを読む関連関数（PATH_FS）は、関数名を起点に `::` の前の修飾子を分類する（`<T>::f`・`<T as Tr>::f`・先頭 `::`・crate／self 経由の別名を含む）。
 # 修飾子が別名・std の根に解けない形（super・Self・型の別名・自分の型・ジェネリクス・射影・参照・配列・タプル・マクロ変数）は、合格にせず検査不能にする（〔提案〕。決めるのは人）。
+# マクロ変数は修飾子・型の位置に加え、std・別名の根から始まるパスの途中・関数名の位置（std::path::Path::$f・std::$m::read）も検査不能にする。
 # 限界: 依存の中の読み取り・外部マクロの展開・型の解決が要るメソッド・build.rs・組込み先の実装は見えない。発見的な走査で、
 # 人のレビュー（TASK-83）の代わりにならず、DPOL-1 を確定にしない（CG-2・ACPT-7）。毎回、先に自己試験を流す。
 # 出力は規則 ID・件数・相対パス:行・当たったパス名だけ（ソースの行の中身・絶対パスは出さない）。
@@ -507,6 +508,7 @@ def rules(toks):
     """語の並びから (規則, 行, 名前) と、参考の語の数（出力・コンパイル時の読み取りのマクロ）を返す。"""
     hits, info, n = [], {}, len(toks)
     aliases, skip, i, allents, selfents = {}, [], 0, [], []
+    pend = []
     while i < n:
         if isid(toks, i, "use") and not isp(toks, i + 1, "<") and not isp(toks, i - 1, ".") and not (isp(toks, i - 1, ":") and isp(toks, i - 2, ":")):
             ents, j = parse_use(toks, i + 1)
@@ -574,6 +576,10 @@ def rules(toks):
                     j += 3
                 else:
                     break
+            # DPOL-1: std・別名の根から始まるパスの途中に `::$変数` が来る形（std::path::Path::$f(p)・std::$m::read(p)）は、
+            # マクロの展開後の名前を追えないので、合格にせず検査不能にする（違反が既にあれば、その違反が失敗として出る）
+            if isp(toks, j, "$") and (segs[0] in STD_ROOTS or segs[0] in aliases):
+                pend.append(Insp("macro-variable-in-path"))
             if len(segs) < 2:
                 continue
             # DPOL-1: self::別名::… / crate::別名::… は別名を展開して判定する
@@ -593,7 +599,6 @@ def rules(toks):
     # DPOL-1: ファイルを読む関連関数の名前（PATH_FS）を起点に、`::` の前の修飾子を後ろ向きに取って分類する。
     # 山括弧付き（<T>::f・<T as Tr>::f・<::std::path::Path>::f）は型の名指しの形に依らず、ここで関数名まで含めて判定する。
     # 修飾子が追えない形（別名に無い先頭・super・自分の型・型の別名・ジェネリクス・射影・参照・配列・タプル）は合格にせず検査不能にする。
-    pend = []
     for i, t in enumerate(toks):
         if i in skipset or t[0] != "id" or t[1] not in PATH_FS:
             continue
@@ -945,6 +950,9 @@ def selftest():
         "shadow-use-then-type-angle-trait": ("use subtle::Choice as P;\nfn f(p: &std::path::Path) { type P = std::path::Path; let _ = <P as Tr>::exists(p); }", "qualified-path-unresolved"),
         "shadow-inline-mod": ("use subtle::Choice as P;\nmod b { type P = std::path::Path; fn f(p: &P) { let _ = P::metadata(p); } }", "path-fs-qualifier-unresolved"),
         "shadow-std-pure-alias": ("use std::time::Duration as P;\nfn f(p: &std::path::Path) { type P = std::path::Path; let _ = <P>::metadata(p); }", "qualified-path-unresolved"),
+        "macro-var-fn-name": ("macro_rules! m { ($f:ident) => { std::path::Path::$f(p) } }", "macro-variable-in-path"),
+        "macro-var-module": ("macro_rules! m { ($m:ident) => { std::$m::read(p) } }", "macro-variable-in-path"),
+        "macro-var-alias-root": ("use std::path::Path;\nmacro_rules! m { ($f:ident) => { Path::$f(p) } }", "macro-variable-in-path"),
         "plain-projection": ("fn f() { let _ = <Path as Tr>::Out::exists(p); }", "qualified-path-form"),
     }.items():
         got, r = rules_of(src)
@@ -981,6 +989,7 @@ def selftest():
         "use serde::Deserialize;\nfn f(d: D, p: &[u8]) { let _ = <&[u8; 4]>::try_from(p); let _ = <String as serde::Deserialize>::deserialize(d); }",
         "fn f<D: Tr>() { let _ = <D::Error as serde::de::Error>::custom(m); let _ = <D as Tr>::name(); }",
         "use std::path::Path;\nfn f(a: u8, b: u8, p: &Path) -> Vec<Vec<u8>> { let _ = a < b; let _ = a > b; let _ = Path::new(\"x\"); let _ = p.exists(); let _ = Vec::<u8>::new(); Vec::new() }",
+        "macro_rules! m { ($n:expr) => { std::time::Duration::from_secs($n) }; () => { $crate::foo::bar() } }",
         "use std::path::Path as P;\nfn f() { let _ = P::new(\"x\"); let _ = <P>::new(\"x\"); let _ = <P as AsRef<str>>::as_ref; }",
         "fn f() { let _ = Foo::existing(); let _ = a::b::metadata_of(); let _ = x.is_file(); }",
     ]
