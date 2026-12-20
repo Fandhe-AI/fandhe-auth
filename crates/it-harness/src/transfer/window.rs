@@ -145,13 +145,13 @@ fn ages<'a>(
     (Dist::from_samples(lo), Dist::from_samples(up))
 }
 
-/// 切断点の写しに対し、復元点ごとに失う件数と経過を数える。誤りは fail-closed で途中の結果を返さない。
+/// 切断点の写しに対し、`points`（狭義の昇順）の復元点ごとに失う件数と経過を数える。誤りは fail-closed で途中の結果を返さない。
 pub(super) fn sweep(
     cut: &RestoreCut,
     acks: &AckLog,
     stamps: &[Stamp],
     cut_now: Duration,
-    points: &RestorePoints,
+    points: &[u32],
     restore_after: &mut dyn FnMut(u32) -> Result<Box<dyn TransferSource>, TrialError>,
     (batch_limit, max_batches): (NonZeroUsize, NonZeroUsize),
 ) -> Result<Sweep, TrialError> {
@@ -159,8 +159,8 @@ pub(super) fn sweep(
     let mut rev = 0u64;
     let (pending_age_lower, pending_age_upper) =
         ages(cut.pending().iter(), &by_seq, cut_now, &mut rev);
-    let mut out = Vec::with_capacity(points.0.len());
-    for &r in &points.0 {
+    let mut out = Vec::with_capacity(points.len());
+    for &r in points {
         let mut restored = restore_after(r)?;
         let (loss, lost) =
             measure_restore_loss_detailed(cut, acks, restored.as_mut(), batch_limit, max_batches)

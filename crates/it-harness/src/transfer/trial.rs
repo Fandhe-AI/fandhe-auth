@@ -403,7 +403,7 @@ where
 
 /// [`run_timed_transfer_trial`] と同じ流れで、切断点（全発行の後）の写しに対し復元点の列の各点で失う件数と経過も数える。
 ///
-/// 復元点ごとに試行を流し直さず、同じ 1 回の切断点を使う。`restore_after` は復元点ごとに昇順で呼ぶ。
+/// 復元点ごとに試行を流し直さず、同じ 1 回の切断点を使う。`restore_after` は復元点ごとに昇順で 1 回ずつ呼ぶ。試行の `restore_point` が列に無いときは、昇順の位置に併せて呼び、報告にはその点を載せない。
 /// 時刻の点が要るので常に時刻つきで流す。誤りは fail-closed で途中の結果を返さない（TASK-29 3/8）。
 pub fn run_restore_window_trial<C>(
     mode: &TransferMode,
@@ -514,27 +514,45 @@ where
     };
     let cut = RestoreCut::capture(sink).map_err(TrialError::Loss)?;
     let cut_now = sink.now();
-    let swept = match sweep_points {
-        Some(points) => Some(sweep(
-            &cut,
-            &acks,
-            &stamps,
-            cut_now,
-            points,
-            restore_after,
-            (plan.batch_limit, max_batches),
-        )?),
-        None => None,
+    // 復元点は昇順で 1 回ずつ呼ぶ。掃引では plan.restore_point を列に併せ、その点の結果を再利用する。
+    let (swept, restore_loss) = match sweep_points {
+        Some(points) => {
+            let mut all = points.points().to_vec();
+            if let Err(pos) = all.binary_search(&plan.restore_point) {
+                all.insert(pos, plan.restore_point);
+            }
+            let mut sw = sweep(
+                &cut,
+                &acks,
+                &stamps,
+                cut_now,
+                &all,
+                restore_after,
+                (plan.batch_limit, max_batches),
+            )?;
+            let loss = sw
+                .points
+                .iter()
+                .find(|p| p.restore_point == plan.restore_point)
+                .map(|p| p.loss)
+                .ok_or(TrialError::InvalidPlan)?;
+            sw.points
+                .retain(|p| points.points().contains(&p.restore_point));
+            (Some(sw), loss)
+        }
+        None => {
+            let mut restored = restore_after(plan.restore_point)?;
+            let loss = measure_restore_loss(
+                &cut,
+                &acks,
+                restored.as_mut(),
+                plan.batch_limit,
+                max_batches,
+            )
+            .map_err(TrialError::Loss)?;
+            (None, loss)
+        }
     };
-    let mut restored = restore_after(plan.restore_point)?;
-    let restore_loss = measure_restore_loss(
-        &cut,
-        &acks,
-        restored.as_mut(),
-        plan.batch_limit,
-        max_batches,
-    )
-    .map_err(TrialError::Loss)?;
     pass(src, sink, plan.batch_limit, max_batches)?;
     let after_catch_up = sink.report().map_err(TrialError::Lag)?;
     let timing = if timed {
