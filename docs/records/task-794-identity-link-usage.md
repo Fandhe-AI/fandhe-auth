@@ -72,8 +72,8 @@
 | `make build` | 0 | - | - | - | 0 |
 | `make test`（`cargo test --workspace --locked`） | 0 | 4315（各 `test result` 行の合計） | 0 | 200 | 0 |
 | `make lint` | 0 | - | - | - | 0 |
-
-`make check`・`make secret-scan` はコミット前に実行する。
+| `make check` | 0 | - | - | - | 0 |
+| `make secret-scan` | 0 | - | - | - | 0 |
 
 全て〔モック〕・メモリ実装・走査の結果で、`AUDB-74`・`IDLK-7`・`IDLK-8`・`IDLK-20` を満たしたことを意味しない（`ACPT-7`・`CG-2`）。
 
