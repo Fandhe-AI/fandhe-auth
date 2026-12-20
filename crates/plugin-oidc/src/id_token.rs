@@ -299,3 +299,55 @@ impl<'a> SignatureInput<'a> {
         self.token
     }
 }
+
+/// `iat`・`nbf` の時刻のずれの許容（`PLG-10`・`D-2026-12-19-13` の (3)(a)）。`exp` には当てない。
+/// 既定は 60 秒で、0〜300 秒の範囲だけ作れる（範囲外は拒否し、丸めない）。値が決定済みなので既定を持つ
+/// （値が未決の `JwksUriLimits` とは違う）。名前・置き場は〔提案〕。
+// TODO(TASK-743): 検査を通した接続の設定からこの型を作って渡す。環境変数・ファイルは読まない。
+///
+/// ```
+/// use fandhe_auth_plugin_oidc::id_token::ClockSkewTolerance;
+/// assert_eq!(ClockSkewTolerance::default().as_millis(), 60_000);
+/// assert_eq!(ClockSkewTolerance::from_secs(0).unwrap().as_millis(), 0);
+/// assert_eq!(ClockSkewTolerance::from_secs(300).unwrap().as_millis(), 300_000);
+/// assert!(ClockSkewTolerance::from_secs(-1).is_none());
+/// assert!(ClockSkewTolerance::from_secs(301).is_none());
+/// ```
+///
+/// 文字列から作る道（`FromStr`）を持たない。
+///
+/// ```compile_fail
+/// use fandhe_auth_plugin_oidc::id_token::ClockSkewTolerance;
+/// let _: ClockSkewTolerance = "60".parse().unwrap();
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClockSkewTolerance {
+    millis: i64,
+}
+
+impl ClockSkewTolerance {
+    /// 許容の上限（秒）。
+    const MAX_SECS: i64 = 300;
+
+    /// 秒で指定して作る。0〜300 の範囲外（負を含む）は `None`。
+    pub const fn from_secs(secs: i64) -> Option<Self> {
+        if secs < 0 || secs > Self::MAX_SECS {
+            return None;
+        }
+        Some(Self {
+            millis: secs * 1000,
+        })
+    }
+
+    /// 許容（UTC ミリ秒。`Clock::now` と同じ単位）。
+    pub const fn as_millis(&self) -> i64 {
+        self.millis
+    }
+}
+
+impl Default for ClockSkewTolerance {
+    /// 60 秒（`D-2026-12-19-13` の (3)(a)）。
+    fn default() -> Self {
+        Self { millis: 60_000 }
+    }
+}
