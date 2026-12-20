@@ -26,6 +26,14 @@ fn new_leaves_undecided_values_unset() {
     assert_eq!(c.outbox_lease(), None);
 }
 
+/// AMTH-8・LIFE-63: コードの長さの既定は 6、文字集合は数字だけ。
+#[test]
+fn new_has_default_delivered_code_format() {
+    let c = AuthConfig::new();
+    assert_eq!(c.delivered_code_length(), 6);
+    assert_eq!(c.delivered_code_alphabet(), "0123456789");
+}
+
 #[test]
 fn default_equals_new() {
     assert_eq!(AuthConfig::default(), AuthConfig::new());
@@ -65,7 +73,15 @@ fn with_setters_change_only_their_field() {
     assert_eq!(c.external_login_flow_ttl(), Some(d));
     assert_eq!(c.status_snapshot_max_age(), None);
 
-    let c = base.with_outbox_lease(d);
+    let c = base.clone().with_outbox_lease(d);
     assert_eq!(c.outbox_lease(), Some(d));
     assert_eq!(c.external_login_flow_ttl(), None);
+
+    let c = base.clone().with_delivered_code_length(8);
+    assert_eq!(c.delivered_code_length(), 8);
+    assert_eq!(c.delivered_code_alphabet(), "0123456789");
+
+    let c = base.with_delivered_code_alphabet("abc");
+    assert_eq!(c.delivered_code_alphabet(), "abc");
+    assert_eq!(c.delivered_code_length(), 6);
 }

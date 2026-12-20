@@ -27,7 +27,7 @@
 //! assert_eq!(c.max_partition(), Some(Duration::from_secs(60)));
 //! assert_eq!(c.first_passkey_grant_ttl(), None);
 //! ```
-//! 欄は非公開で構造体リテラルから作れない。次の `compile_fail` は 8 欄すべてを書き、落ちる理由を欄の非公開（E0451）
+//! 欄は非公開で構造体リテラルから作れない。次の `compile_fail` は 10 欄すべてを書き、落ちる理由を欄の非公開（E0451）
 //! だけにしてある。ただし誤りの番号は照合されず、別の理由の誤りでも通る弱い確認なので、欄の名前・型を変えたらこの例も直す。
 //! ```compile_fail
 //! use fandhe_auth_core::auth_config::AuthConfig;
@@ -41,6 +41,8 @@
 //!     status_snapshot_max_age: None,
 //!     external_login_flow_ttl: None,
 //!     outbox_lease: None,
+//!     delivered_code_length: 6,
+//!     delivered_code_alphabet: String::new(),
 //! };
 //! ```
 
@@ -49,6 +51,13 @@ use std::time::Duration;
 /// 再送の打ち切り R と変更のフィードの保持期間 F の既定値（7 日）。
 /// 出典は `RVPG-30` の 2026-10-30 の追記（`D-2026-10-27-3`・`D-2026-10-27-4`・`A-2026-10-30-6`）。
 const DEFAULT_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// メール・SMS で届けるコードの長さの既定値（6 桁）。出典は `AMTH-8` の 2026-12-19 の追記と `LIFE-63`
+/// （`D-2026-12-19-5` の (3)(c)）。型を `u8` にするのは表せる範囲を絞るためで、上限の値を決めたわけではない。
+const DEFAULT_DELIVERED_CODE_LENGTH: u8 = 6;
+
+/// 届けるコードの文字集合の既定値（数字だけ。同上）。
+const DEFAULT_DELIVERED_CODE_ALPHABET: &str = "0123456789";
 
 /// 本体の設定（仮称）。組込み先が起動時に値を入れ、検査（#5294）へ渡す。
 ///
@@ -65,6 +74,8 @@ pub struct AuthConfig {
     status_snapshot_max_age: Option<Duration>,
     external_login_flow_ttl: Option<Duration>,
     outbox_lease: Option<Duration>,
+    delivered_code_length: u8,
+    delivered_code_alphabet: String,
 }
 
 impl AuthConfig {
@@ -80,6 +91,8 @@ impl AuthConfig {
             status_snapshot_max_age: None,
             external_login_flow_ttl: None,
             outbox_lease: None,
+            delivered_code_length: DEFAULT_DELIVERED_CODE_LENGTH,
+            delivered_code_alphabet: DEFAULT_DELIVERED_CODE_ALPHABET.to_owned(),
         }
     }
 
@@ -140,6 +153,21 @@ impl AuthConfig {
         self
     }
 
+    /// 届けるコードの長さを設定する（`AMTH-8`・`LIFE-63`）。6 未満は検査で拒否される。
+    #[must_use]
+    pub fn with_delivered_code_length(mut self, value: u8) -> Self {
+        self.delivered_code_length = value;
+        self
+    }
+
+    /// 届けるコードの文字集合の指定を設定する（`AMTH-8`）。数字（`0123456789`）以外は検査で拒否される。
+    /// 組込み先が渡す生の指定で、秘密値ではない。
+    #[must_use]
+    pub fn with_delivered_code_alphabet(mut self, value: impl Into<String>) -> Self {
+        self.delivered_code_alphabet = value.into();
+        self
+    }
+
     /// 再送の打ち切りの時間 R。
     #[must_use]
     pub fn notice_retry_cutoff(&self) -> Duration {
@@ -186,6 +214,18 @@ impl AuthConfig {
     #[must_use]
     pub fn outbox_lease(&self) -> Option<Duration> {
         self.outbox_lease
+    }
+
+    /// 届けるコードの長さ。
+    #[must_use]
+    pub fn delivered_code_length(&self) -> u8 {
+        self.delivered_code_length
+    }
+
+    /// 届けるコードの文字集合の指定。
+    #[must_use]
+    pub fn delivered_code_alphabet(&self) -> &str {
+        &self.delivered_code_alphabet
     }
 }
 
