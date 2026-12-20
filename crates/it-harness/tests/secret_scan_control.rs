@@ -52,12 +52,14 @@ fn rand(n: usize) -> Vec<u8> {
     b
 }
 
-/// 標準と url で符号化が分かれる、改行を含まない値。
+/// 標準と url で符号化が分かれる、有効な UTF-8（英数字と `>`・`?`。標準と url の符号化が分かれる字を含める）の値。登録と出力で同じ値を共有できる
+/// （損失変換で別の値にならない。AAUD-31・SECR-11）。
 fn value() -> Vec<u8> {
+    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789>?";
     loop {
         let v: Vec<u8> = rand(32)
             .into_iter()
-            .map(|b| if b == b'\n' || b == b'\r' { 0xa5 } else { b })
+            .map(|b| A[usize::from(b) % A.len()])
             .collect();
         if STANDARD_NO_PAD.encode(&v) != URL_SAFE_NO_PAD.encode(&v) {
             return v;
@@ -85,6 +87,8 @@ enum Emit {
     Plain,
     /// 値を `SecretString` の `{:?}` で書く（型で遮断する構成）。
     Redacted,
+    /// 遮断せず、値をそのまま `{:?}` で書く（型の遮断が効かない構成。陰性対照が失敗するはず）。
+    LeakDebug,
     /// 値をその形で `times` 行書く。
     Leak(Form, usize),
 }
@@ -101,7 +105,11 @@ fn write_log(dir: &TestDir, v: &[u8], emit: Emit) -> Surface {
     match emit {
         Emit::Plain => {}
         Emit::Redacted => {
-            let s = SecretString::new(String::from_utf8_lossy(v).into_owned());
+            let s = SecretString::new(String::from_utf8(v.to_vec()).expect("utf8"));
+            out.extend(format!("refresh_token={s:?}\n").into_bytes());
+        }
+        Emit::LeakDebug => {
+            let s = String::from_utf8(v.to_vec()).expect("utf8");
             out.extend(format!("refresh_token={s:?}\n").into_bytes());
         }
         Emit::Leak(form, times) => {
@@ -262,6 +270,12 @@ fn mismatch_with_expectation_fails_the_scan() {
     e[4] = Emit::Leak(Form::Hex, 1);
     let c = control_with(&dir, &v, registry(&v), e);
     assert!(assert_fails(&dir, &v, &c, "d") == ControlFailure::MatchInNegative);
+
+    // (h) 型で遮断せず同じ値を出す構成は、陰性対照が失敗する
+    let mut e = GOOD;
+    e[5] = Emit::LeakDebug;
+    let c = control_with(&dir, &v, registry(&v), e);
+    assert!(assert_fails(&dir, &v, &c, "h") == ControlFailure::MatchInNegative);
 }
 
 #[test]
