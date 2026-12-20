@@ -148,11 +148,48 @@ Claude の読み・案で、判定ではない。方式・上限の値・推奨�
 | 項目 | 扱い |
 | --- | --- |
 | 保存先の停止の注入・`SIGTERM`／`SIGKILL`・実際の復元 | `TASK-483` |
-| 復元点の掃引（M4） | #1689 |
+| 復元点の掃引（M4） | 3/8（#1689）で作成済み（下の節） |
 | 本番の測定・値・外れ値 | #1690 |
 | 比較表 | #1691 |
 | PostgreSQL と実の時計で複数回流す試験 | 未作成。`issuance_transfer_modes_pg.rs` の補助を共有する整理とあわせて後続（Docker 要）。この段は未検証 |
 | 並行の発行 | 転送元が逐次の発行しか扱えない。並行数は 1 |
 | `memory_mib`・`virtualization`・`build_profile` | `unknown`。`load-harness` への辺は人の確認が要る |
+
+方式・上限の値・推奨・判定は書かない。
+
+## 3/8（#1689）復元の窓を測る材料
+
+Claude の読み・案で、判定ではない。模擬の結果は `AAUD-11` の確定に数えない（`ACPT-7`・`CG-2`）。規則 1 の確認の記録に当たらない。名前・キー名・形式の識別子は仮称。基準の spec の pin は `2598f1f`（`origin/main` の `docs/spec`）。
+
+### 置き場と流し方
+
+`crates/it-harness/src/transfer/window.rs`（型・記録）と `trial.rs` の `run_restore_window_trial`（入口）。試験は `crates/it-harness/tests/transfer_restore_window.rs`。
+
+```
+cargo test -p fandhe-auth-it-harness --locked --test transfer_restore_window
+```
+
+公開の型・既存の形式（`transfer-trial/1`・`transfer-measure/1`・`transfer-restore-loss/1`）は変えない。足すだけである。
+
+### 作りと記録の形式
+
+- 切断点は全発行の後の 1 つに固定する。同じ 1 回の切断点の写しに対し、昇順の復元点の列の各点で `measure_restore_loss` と同じ数え方を呼ぶ。復元点ごとに試行を流し直さない（実の時計で回ごとのばらつきが掃引に混ざらないため）。
+- 記録は `fandhe-auth-it-transfer-restore-window/1`。行は `condition:`（`restore_points` を含む）・`condition_machine:`・`run_record:`・`cut:`・`cut_metric:`（未到達の経過）・`window:`（点ごとの M4）・`window_metric:`（失う記録の経過）・`count:`・`worst_run:`（点ごと。`lost` が最大の回、同値は小さい番号、全回 0 なら最小の番号）・`note:`・空の `judgment:`。
+- 経過の下限は `切断点の時刻 - a1`、上限は `- a0`。時計が逆行した標本は外し `window_clock_reversed` に数える。
+
+### 合否
+
+不変量だけで決める。`committed = transferred + pending`・`pending = restored + lost`・`lost = lost_acknowledged + lost_unacknowledged`・`lost` は復元点について増えない。遅れの値の大小・件数の多少では決めない。
+
+### 残り（受け持つ段・未決）
+
+| 項目 | 扱い |
+| --- | --- |
+| 切断の時刻を動かす軸（発行の途中で切る） | 作らない。切断の後の応答が `AckLog` に混ざるため（`TASK-482` 8/8 の記録） |
+| PostgreSQL と実の時計で流す掃引 | 未作成（Docker 要）。未検証 |
+| 保存先の停止の注入・`SIGTERM`／`SIGKILL`・実際の復元 | `TASK-483` |
+| 実際の測定・値・外れ値・負荷の状況 | #1690 |
+| 比較表 | #1691 |
+| 方式の決定 | #1692（利用者） |
 
 方式・上限の値・推奨・判定は書かない。
