@@ -11,8 +11,10 @@ de_lib="${HOOKS_DIR}/../lib.sh"
 de_lic="${HOOKS_DIR}/../check-license-exceptions.sh"
 de_real_deny="${HOOKS_DIR}/../../deny.toml"
 de_seq=0
+de_ap='# 承認の根拠: 利用者の決定（2026-12-19。D-2099-01-01-1 の (3)(a)）。'
 de_block='# 理由: x
 # 期限: 2027-06-12 見直し
+# 承認の根拠: 利用者の決定（2026-12-19。D-2099-01-01-1 の (3)(a)）。
 [[licenses.exceptions]]
 crate = "a@=1.0.0"
 allow = ["MIT"]'
@@ -105,14 +107,71 @@ allow = []'
 de_run "X4 stray deadline heading" 1 2027-01-01
 de_has "X4 line" "violation: X4 line#1"
 
+# 承認の根拠の行（TASK-671 4/4）: A1・A2・A3。出力に役割・決定 ID を出さない
+de_ex='[[licenses.exceptions]]
+crate = "a@=1.0.0"
+allow = ["MIT"]'
+de_head='# 期限: 2027-06-12 x'
+de_toml "[licenses]
+${de_head}
+${de_ex}"
+de_run "A1 no approval heading" 1 2027-01-01
+de_has "A1 line" "violation: A1 licenses.exceptions#1"
+de_toml "[licenses]
+${de_head}
+${de_ap}
+${de_ex}"
+de_run "approval heading with a trailing period passes" 0 2027-01-01
+de_toml "[licenses]
+${de_head}
+${de_ap%。}
+${de_ex}"
+de_run "approval heading without a trailing period passes" 0 2027-01-01
+de_toml "[licenses]
+${de_head}
+${de_ap//利用者の決定/利用者が指名した人の決定}
+${de_ex}"
+de_run "designated person role passes" 0 2027-01-01
+de_toml "[licenses]
+${de_head}
+${de_ap//利用者の決定/Claudeの決定}
+${de_ex}"
+de_run "A2 automated role" 1 2027-01-01
+de_has "A2 line" "violation: A2 licenses.exceptions#1"
+if grep -q 'Claude\|D-2099\|利用者' "${work_dir}/out"; then fail "check-deny-expiry: A2 output has no role or decision id" "$(cat "${work_dir}/out")"; else pass "check-deny-expiry: A2 output has no role or decision id"; fi
+de_toml "[licenses]
+${de_head}
+${de_ap//D-2099-01-01-1/}
+${de_ex}"
+de_run "A2 missing decision id" 1 2027-01-01
+de_toml "[licenses]
+${de_head}
+${de_ap//2026-12-19/2027-01-02}
+${de_ex}"
+de_run "A2 future approval date" 1 2027-01-01
+de_toml "[licenses]
+${de_head}
+${de_ap}
+${de_ap}
+${de_ex}"
+de_run "A2 two approval headings" 1 2027-01-01
+de_toml "# 承認の根拠: 利用者の決定（2026-12-19。D-2099-01-01-1 の (3)）
+
+[licenses]
+allow = []"
+de_run "A3 stray approval heading" 1 2027-01-01
+de_has "A3 line" "violation: A3 line#1"
+
 # 配列の区分
-de_toml '[advisories]
+de_toml "[advisories]
 ignore = [
   # 期限: 2027-06-12
-  "RUSTSEC-2099-0001",
+  ${de_ap}
+  \"RUSTSEC-2099-0001\",
   # 期限: 2027-01-01
-  { id = "RUSTSEC-2099-0002" },
-]'
+  ${de_ap}
+  { id = \"RUSTSEC-2099-0002\" },
+]"
 de_run "array form passes before the earliest deadline" 0 2026-12-31
 de_run "array form: the second element is X1" 1 2027-01-02
 de_has "array X1 line" "violation: X1 advisories.ignore#2"
