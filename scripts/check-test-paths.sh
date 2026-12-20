@@ -9,6 +9,7 @@
 #   F5 `any(test|doctest, 他)` の形の述語、`debug_assertions` を含む述語
 #   E1 環境変数 / E2 設定ファイル・fs / E3 引数 / E4 要求のヘッダ名・型 / E5 ビルド時の値（env!・include*!・build.rs の環境変数） / E6 標準入力・process・socket・`use std::*`
 #   E は `::` のパスで照合し（`use` は展開）、本番の領域（mod の木で届き cfg(test) の項目の外）だけ合否に入れる。`list I4` は設定の口の一覧で合否に入れない。
+#   自己試験に `POC_MUTATION` を 1 件として検出する対照を含む（7/8・#367）。
 #   `list I5` は環境変数の読み取りの一覧（4/8・#364）で合否に入れない。件数 2 行は 0 件でも出し、名前は全体が大文字の識別子のリテラルだけ出す（他は (non-literal)）。
 #   `list I7` は検証を外す語・試験用ログインの語・ログインを省く分岐の語の一覧（6/8・#366）で合否に入れない。語ごとの件数は 0 件でも出す。文字列は名前を `-` にし中身を出さない。意味は判定しない。
 #   `list I6` は scope とクレームの対応表の一覧（5/8・#365）で合否に入れない。件数 2 行は 0 件でも出し、名前は識別子か語の表の語だけ出す。
@@ -1017,6 +1018,14 @@ def selftest():
         ("I5 comment and string ignored", '// std::env::var("A")\nfn a() { let _ = "std::env::var(\\"A\\")"; }', []),
     ):
         chk(label, i5_rows(src) == sorted(want))
+
+    # M 対照: PoC-1 の変異のスイッチの読み取り 1 箇所が E1 と I5 にちょうど 1 件で出る（DPOL-30）
+    m_src = 'pub fn m() -> Option<String> { std::env::var("POC_MUTATION").ok().filter(|s| !s.is_empty()) }'
+    m_toks = lex(m_src)
+    m_mp = match_map(m_toks)
+    m_e = scan_e(m_toks, m_mp)
+    chk("M control POC_MUTATION E1", [(r, nm) for _i, _ln, r, nm in m_e] == [("E1", "std::env::var")])
+    chk("M control POC_MUTATION I5", i5_rows(m_src) == [("read", "POC_MUTATION")])
 
     def i6_rows(src):
         return sorted((k, nm) for _i, _ln, k, nm in list_i6(lex(src)))
