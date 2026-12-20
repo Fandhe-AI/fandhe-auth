@@ -1,7 +1,7 @@
 # TASK-298 設定の再読み込みの口の記録
 
-`TASK-298` の記録の置き場。対象のビヘイビアは `OCL-6`・`OCL-7`・`OCL-8`。この段は 6/8（Issue #460）。
-7/8（#461）・8/8（#462）は同じファイルへ追記する。
+`TASK-298` の記録の置き場。対象のビヘイビアは `OCL-6`・`OCL-7`・`OCL-8`。この段は 6/8（Issue #460）と 7/8（#461）。
+8/8（#462）は同じファイルへ追記する。
 
 この文書は設計の記述であり、判定・値の決定・「確定」への変更は人が行う（`ACPT-7`）。
 `OCL-8` のステータスは検討中のまま変えない。spec の本文は転記せず、ID で引く。
@@ -44,8 +44,40 @@
 - 2026-12-20。`cargo test -p fandhe-auth-core --test no_config_reload_scan --locked`: 10 件 pass・失敗 0（終了コード 0）。
 - 本体 4 crate の違反は 0 件。結果は〔仮想〕で、`OCL-8` を確定にしない（`ACPT-7`）。人のセキュリティレビュー（`TASK-83`）の代わりにならない。
 
+## 7/8 違反する設定の拒否と旧い写し（#461）
+
+### 分担
+
+プロセス単位（待ち受けを始めない・終了コード・旧いプロセスの生存・切り替え）は組込み先の反映手順の担当（`OCL-8` の分担・`D-2026-10-30-1`・`A-2026-10-30-5`）。
+本体にはプロセスが無いため、「旧いインスタンスが影響を受けない」を「先に読み込んだ `LoadedRegistrations` が、違反する設定の `Err` の後も変わらず使える（適用された件数 0）」と読み替えて確かめる（計画上の読みで、判定は人）。
+
+### 本体で確かめたこと
+
+試験は `crates/core/src/client_registry/lifetime_limit/old_snapshot_tests.rs`。期待はリテラルで、旧い写しの件数・順・寿命・上限・`issued_window` の幅・無い `client_id` の 6 点が変わった件数を数える。
+
+- `ocl8_rejected_lifetime_configs_leave_the_old_snapshot_unchanged`: 宣言した上限の超過・共通の上限の超過を先頭・途中・末尾に置いた 6 通りで、位置と理由を確かめ、件数 0。
+- `ocl8_rejection_of_a_config_reusing_old_client_ids_applies_nothing`: 旧い `client_id` を別の寿命で持つ設定の拒否で、一部も適用されない。
+- `ocl8_other_load_failures_leave_the_old_snapshot_unchanged`: 同じ `client_id` の 2 件・項目の欠けでも件数 0。
+- `ocl8_old_snapshot_keeps_issuing_after_rejections_and_a_new_valid_load`: 拒否の後と正しい別の設定の読み込みの後も旧い写しは変わらず、新しい写しと状態を共有しない。
+- `ocl8_old_snapshot_serves_while_a_violating_load_is_rejected`: 2 スレッドで、旧い写しの参照と違反する設定の拒否を 1,000 回ずつ並べ、違いが 0・拒否が 1,000。
+
+### 構造による保証
+
+`load_registrations` は入力を所有で受ける純関数で、共有の状態を持たない。変更口と内部の可変性が 0 件であることは 6/8 の走査（RL5・RL6）が確かめる。この試験は、将来キャッシュや共有の登録表が入ったときの回帰の見張りである。
+
+### 限界
+
+- プロセス単位の確かめは未検証（組込み先）。
+- `AuthConfig::validate`（仮称）への結線は TODO(#5294)。
+- 拒否理由の通知と更新手順は 8/8（#462）。
+
+### 実行の記録
+
+- 2026-12-20。`cargo test -p fandhe-auth-core --locked old_snapshot`: 5 件 pass・失敗 0（終了コード 0）。
+- 結果は〔モック〕で、`OCL-8` を確定にしない（`ACPT-7`）。人のセキュリティレビュー（`TASK-83`）の代わりにならない。
+
 ## 残り
 
-- 7/8: 違反する設定の起動が旧いインスタンスに影響しないこと（#461）。8/8: 拒否理由の通知と更新手順（#462）。
+- 8/8: 拒否理由の通知と更新手順（#462）。
 - `AuthConfig::validate`（仮称）への結線は TODO(#5294)。
 - 監視・シグナルの crate を `check-lib-deps.sh` の禁止の表に足すかは人が決める。
