@@ -13,9 +13,9 @@
 
 ### 組込み先
 
-1. 起動処理で `PluginRegistry::new()` を作り、各 Plugin の `PluginDescriptor::new(id, method, contract_version, capabilities, subject_source)`（登録は方式と subject の出所の組も検査する。`TASK-732` 3/8） を `register(&mut self)` で明示的に登録する（`crates/core/src/plugin_registry.rs`）。
+1. 起動処理で `PluginRegistry::new()` を作り、各 Plugin の `PluginDescriptor::new(id, method, contract_version, capabilities, subject_source)`（登録は方式と subject の出所の組も検査する。`TASK-732` 3/8）を `register(&mut self)` で明示的に登録する（`crates/core/src/plugin_registry.rs`）。
 2. 登録の後は `&PluginRegistry` で渡す。共有の参照からは登録できず、`compile_fail` の doctest で固定されている。
-3. 誤り `PluginRegisterError` は 3 種別: 識別子の重複・契約の版を受けない・方式を今は登録できない（SAML は暫定で拒否。`D-2026-12-02-4`）。拒否されても登録済みの集合は変わらない。
+3. 誤り `PluginRegisterError` は 4 種別: 識別子の重複・契約の版を受けない・方式を今は登録できない（SAML は暫定で拒否。`D-2026-12-02-4`）・subject の出所を受けない。拒否されても登録済みの集合は変わらない。
 4. 本体は Plugin を探さず、動的にロードせず、自動でも登録しない。契約テストに合格していない Plugin を本番に登録しないのは組込み先の責務（`PLG-22`）。
 5. 接続の解決は `ConnectionLookup` の後に登録簿の `contains`・`descriptor` を引く。未登録の Plugin の接続は開始で拒否される（#6591）。有効化の側の拒否はまだ無い（`TASK-743`）。
 
