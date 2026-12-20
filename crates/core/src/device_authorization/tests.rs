@@ -11,6 +11,7 @@ fn defect(ct: Option<&str>, body: &[u8]) -> StartRequestDefect {
             assert_eq!(r.status(), 400);
             d
         }
+        Err(StartRejection::InvalidClient(_)) => panic!("unexpected invalid_client"),
         Ok(_) => panic!("accepted: {body:?}"),
     }
 }
