@@ -230,7 +230,7 @@ fa_ok "run-dependency-audit: run dirs match check-audit-config.sh" test -n "${ra
 
 ra_fx() {
   fa_fx
-  cp "${ra_src}" scripts/
+  cp "${ra_src}" "${HOOKS_DIR}/../check-deny-expiry.sh" scripts/
   mkdir -p "${fa_root}/crates/trial-deps/fuzz"
   for d in . crates/trial-deps/fuzz; do
     printf '[package]\nname = "x"\n' > "${d}/Cargo.toml"
@@ -449,6 +449,29 @@ fa_ok "record form: run db commit line" rf_line run-dependency-audit.sh "audit-r
 fa_ok "record form: run stage line" rf_line run-dependency-audit.sh "audit-run: stage: no-fetch"
 fa_ok "record form: run invariant line" rf_line run-dependency-audit.sh "audit-run: invariant: "
 fa_ok "record form: run result line" rf_line run-dependency-audit.sh "audit-run: result: "
+fa_ok "record form: run exception expiry line" rf_line run-dependency-audit.sh "audit-run: exception expiry: "
 fa_ok "record form: positive control rejects an unknown line" test "$(rf_line fetch-advisory-db.sh "fetch-advisory-db: no-such-line: " && echo y || echo n)" = "n"
+
+# 例外の期限（TASK-671 2/4）。fixture の deny.toml は例外 0 件で、上の事例の数は変わらない
+ra_exc() { # <期限> : 例外 1 件の deny.toml を置く
+  printf '[advisories]\nversion = 2\n[licenses]\nallow = []\n# 理由: x\n# 期限: %s x\n[[licenses.exceptions]]\ncrate = "a@=1.0.0"\nallow = ["MIT"]\n' "$1" > "${fa_root}/deny.toml"
+}
+ra_fx
+ra_exc 2000-01-01
+ra_run "expired exception exits 1 (runs every tool)" 1
+fa_has "expiry: findings line" "audit-run: exception expiry: findings (exit 1)"
+fa_has "expiry: result findings" "audit-run: result: findings"
+fa_ok "expiry: all 10 tool runs still happen" test "$(ra_count '.')" = "10"
+ra_fx
+ra_exc 2099-01-01
+ra_run "future exception exits 0" 0
+fa_has "expiry: ok line" "audit-run: exception expiry: ok"
+ra_fx
+ra_exc 2000-01-01
+ra_run "expiry findings and a tool finding exit 1" 1 FAKE_AUDIT_VULN=1
+ra_fx
+printf '[advisories]\nignore = [ { id = "A" }, { id = "B" } ]\n' > "${fa_root}/deny.toml"
+ra_run "unreadable exception form exits 2" 2
+fa_has "expiry: error line" "audit-run: exception expiry: error (exit 2)"
 
 finish "part 25"
