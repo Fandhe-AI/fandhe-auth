@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/hooks/ のフックスクリプト自体の回帰テストの part 25（TASK-679 1/4・#370・DPOL-33）。
+# scripts/hooks/ のフックスクリプト自体の回帰テストの part 25（TASK-679 1/4・#370・2/4・#371・DPOL-33）。
 # fetch-advisory-db.sh（`make audit-fetch`）を、通信せずに流す。PATH の先頭の偽の git が、定数の取得先をローカルの上流へ読み替えて実物の git を呼ぶ。
 # 偽の cargo-deny・cargo-audit は版だけを答え、ほかの引数で呼ばれたら記録して失敗する。DPOL-33 を確定にしない（ACPT-7）。
 # 入口は test-hooks.sh。part の間で状態は引き継がない。期待は緩めない（AUDB-6）。
@@ -213,5 +213,178 @@ rc=0
 env -u CARGO_HOME GIT_DIR="${work_dir}/nonexistent" GIT_CONFIG_GLOBAL="${work_dir}/gitconfig-evil" FAKE_DENY_VER="${fa_deny_ver}" PATH="${fa_root}/bin:${PATH}" HOME="${fa_home}" \
   "${HOOK_BASH}" scripts/fetch-advisory-db.sh > "${work_dir}/out" 2>&1 || rc=$?
 if [ "${rc}" -eq 0 ]; then pass "fetch-advisory-db: inherited GIT_DIR and insteadOf do not matter"; else fail "fetch-advisory-db: inherited GIT_DIR and insteadOf do not matter" "exit ${rc}" "output: $(cat "${work_dir}/out")"; fi
+
+# ---- 2/4（#371）: run-dependency-audit.sh（`make audit-run`）。偽の道具が argv と cwd を記録し、用意した JSON を返す ----
+ra_src="${HOOKS_DIR}/../run-dependency-audit.sh"
+ra_deny_ver="$(sed -n 's/^VERIFIED_CARGO_DENY_VERSION="\(.*\)"$/\1/p' "${ra_src}")"
+ra_dirname="$(sed -n 's/^DENY_DB_DIRNAME="\(.*\)"$/\1/p' "${ra_src}")"
+ra_dirs="$(sed -n 's/^RUN_DIRS=(\(.*\))$/\1/p' "${ra_src}")"
+cfg_dirs="$(sed -n 's/^AUDIT_RUN_DIRS=(\(.*\))$/\1/p' "${fa_cfg}")"
+fa_ok "run-dependency-audit: cargo-deny version matches fetch-advisory-db.sh" test -n "${ra_deny_ver}" -a "${ra_deny_ver}" = "${fa_deny_ver}"
+ra_audit_ver="$(sed -n 's/^VERIFIED_CARGO_AUDIT_VERSION="\(.*\)"$/\1/p' "${ra_src}")"
+fa_ok "run-dependency-audit: cargo-audit version matches check-audit-config.sh" test -n "${ra_audit_ver}" -a "${ra_audit_ver}" = "${fa_audit_ver}"
+fa_ok "run-dependency-audit: db directory name matches" test "${ra_dirname}" = "${fa_dirname}"
+fa_ok "run-dependency-audit: run dirs match check-audit-config.sh" test -n "${ra_dirs}" -a "${ra_dirs}" = "${cfg_dirs}"
+
+ra_fx() {
+  fa_fx
+  cp "${ra_src}" scripts/
+  mkdir -p "${fa_root}/crates/trial-deps/fuzz"
+  for d in . crates/trial-deps/fuzz; do
+    printf '[package]\nname = "x"\n' > "${d}/Cargo.toml"
+    printf 'version = 4\n' > "${d}/Cargo.lock"
+  done
+  fa_old_dbs
+  cat > "${fa_root}/bin/cargo-deny" <<FAKE
+#!/bin/sh
+[ "\$1" = "--version" ] && { echo "cargo-deny \${FAKE_DENY_VER}"; exit 0; }
+for last; do :; done
+echo "deny|\$(basename "\$(pwd)")|\$*" >> "${fa_tlog}"
+if [ "\${FAKE_DENY_FAIL:-}" = "\$last" ]; then
+  echo '{"fields":{"severity":"error","code":"vulnerability","advisory":{"id":"RUSTSEC-2099-0001"}},"type":"diagnostic"}' >&2
+  echo '{"fields":{"advisories":{"errors":1}},"type":"summary"}' >&2
+  exit 1
+fi
+[ -z "\${FAKE_DENY_BROKEN:-}" ] || exit 2
+[ -z "\${FAKE_DENY_LIAR:-}" ] || echo '{"fields":{"severity":"error","code":"x"},"type":"diagnostic"}' >&2
+[ -z "\${FAKE_DENY_SUMERR:-}" ] || { echo '{"fields":{"advisories":{"errors":1}},"type":"summary"}' >&2; exit 0; }
+echo '{"fields":{"advisories":{"errors":0}},"type":"summary"}' >&2
+exit 0
+FAKE
+  cat > "${fa_root}/bin/cargo-audit" <<FAKE
+#!/bin/sh
+[ "\$2" = "--version" ] && { echo "cargo-audit-audit \${FAKE_AUDIT_VER:-${fa_audit_ver}}"; exit 0; }
+echo "audit|\$(basename "\$(pwd)")|\$*" >> "${fa_tlog}"
+if [ -n "\${FAKE_AUDIT_VULN:-}" ]; then
+  echo '{"vulnerabilities":{"count":1,"list":[{"advisory":{"id":"RUSTSEC-2099-0001"}}]},"warnings":{}}'
+  exit 1
+fi
+if [ -n "\${FAKE_AUDIT_WARN:-}" ]; then
+  echo '{"vulnerabilities":{"found":false,"count":0,"list":[]},"warnings":{"unmaintained":[{"kind":"unmaintained"}]}}'
+  exit 0
+fi
+if [ -n "\${FAKE_AUDIT_WARN_OBJ:-}" ]; then
+  echo '{"vulnerabilities":{"found":false,"count":0,"list":[]},"warnings":{"unmaintained":{"count":1,"list":[{"kind":"unmaintained"}]}}}'
+  exit 0
+fi
+if [ -n "\${FAKE_AUDIT_WARN_BAD:-}" ]; then
+  echo '{"vulnerabilities":{"found":false,"count":0,"list":[]},"warnings":{"unmaintained":5}}'
+  exit 0
+fi
+echo '{"vulnerabilities":{"found":false,"count":0,"list":[]},"warnings":{}}'
+exit 0
+FAKE
+  chmod +x "${fa_root}/bin/cargo-deny" "${fa_root}/bin/cargo-audit"
+}
+ra_run() { # <名前> <期待の終了コード> [env NAME=VALUE...]
+  local name="$1" want="$2" rc=0
+  shift 2
+  : > "${fa_tlog}"
+  env -u CARGO_HOME -u GIT_DIR FAKE_DENY_VER="${fa_deny_ver}" PATH="${fa_root}/bin:${PATH}" HOME="${fa_home}" ${@+"$@"} \
+    "${HOOK_BASH}" scripts/run-dependency-audit.sh > "${work_dir}/out" 2>&1 || rc=$?
+  if [ "${rc}" -eq "${want}" ]; then pass "run-dependency-audit: ${name}"; else fail "run-dependency-audit: ${name}" "exit ${rc} (expected ${want})" "output: $(cat "${work_dir}/out")"; fi
+}
+ra_count() { grep -c -- "$1" "${fa_tlog}" || true; }
+
+# 合格の形
+ra_fx
+ra_run "all pass exits 0" 0
+fa_ok "pass: 10 tool runs (8 deny + 2 audit)" test "$(ra_count '.')" = "10"
+fa_ok "pass: every cargo-deny run has --locked and --disable-fetch and the strict deny.toml" test "$(grep -c '^deny|.*--locked .*--config .*/deny.toml --disable-fetch ' "${fa_tlog}")" = "8"
+fa_ok "pass: 4 checks in each of 2 dirs" test "$(grep -c '^deny|repo|' "${fa_tlog}")" = "4" -a "$(grep -c '^deny|fuzz|' "${fa_tlog}")" = "4"
+fa_ok "pass: every cargo-audit run is exactly audit --no-fetch --file Cargo.lock --json" test "$(grep -c '^audit|.*|audit --no-fetch --file Cargo.lock --json$' "${fa_tlog}")" = "2"
+fa_ok "pass: cargo-audit runs in each run dir" test "$(ra_count '^audit|repo|')" = "1" -a "$(ra_count '^audit|fuzz|')" = "1"
+fa_ok "pass: no fetch subcommand" test "$(ra_count 'deny|.*|fetch')" = "0" -a "$(ra_count '^deny|[^|]*|fetch')" = "0"
+fa_ok "pass: no git network use" test -z "$(grep -E 'fetch|clone|pull' "${fa_log}" || true)"
+fa_has "record: result ok" "audit-run: result: ok"
+fa_has "record: db commit" "audit-run: db commit: $(fa_head "$(fa_adb)")"
+fa_ok "output has no absolute path" test -z "$(grep -F -- "${work_dir}" "${work_dir}/out" || true)"
+
+# 1 の形（残りの実行は全部流れる）
+ra_fx
+ra_run "cargo-deny finding exits 1" 1 FAKE_DENY_FAIL=bans
+fa_ok "deny finding: all 10 runs still happen" test "$(ra_count '.')" = "10"
+fa_has "deny finding: advisory id shown" "advisories: RUSTSEC-2099-0001"
+fa_has "deny finding: result findings" "audit-run: result: findings"
+ra_fx
+ra_run "cargo-audit vulnerability exits 1" 1 FAKE_AUDIT_VULN=1
+fa_ok "audit finding: all 10 runs still happen" test "$(ra_count '.')" = "10"
+fa_has "audit finding: id shown" "vulnerabilities 1"
+ra_fx
+ra_run "cargo-audit warnings (kind arrays) exits 0" 0 FAKE_AUDIT_WARN=1
+fa_has "audit warnings: counted" "warnings 1"
+ra_fx
+ra_run "cargo-audit warnings (count/list objects) exits 0" 0 FAKE_AUDIT_WARN_OBJ=1
+fa_has "audit warnings object: counted" "warnings 1"
+ra_fx
+ra_run "cargo-audit unreadable warnings exits 2" 2 FAKE_AUDIT_WARN_BAD=1
+
+# 2 の形（読めない・食い違い）
+ra_fx
+ra_run "nonzero without readable errors exits 2" 2 FAKE_DENY_BROKEN=1
+ra_fx
+ra_run "zero exit with errors in output exits 2" 2 FAKE_DENY_LIAR=1
+ra_run "summary errors without diagnostics exits 2" 2 FAKE_DENY_SUMERR=1
+
+# 事前の条件の失敗は、道具を 1 度も起動せずに 2
+ra_pre() { # <名前>
+  ra_run "$1 exits 2" 2 ${2+"$2"}
+  fa_ok "$1: no tool run" test ! -s "${fa_tlog}"
+}
+ra_fx
+ra_pre "cargo-deny version differs" FAKE_DENY_VER=0.0.1
+ra_fx
+ra_pre "cargo-audit version differs" FAKE_AUDIT_VER=0.0.1
+ra_fx
+printf '[advisories]\ndb-path = "x"\n' > deny.toml
+ra_pre "deny.toml with db-path"
+ra_fx
+rm -rf "$(fa_adb)"
+ra_pre "missing DB"
+ra_fx
+echo x > "$(fa_ddb)/stray.md"
+ra_pre "changed DB"
+ra_fx
+(cd "$(fa_ddb)" && echo y > crates/x/y.md && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -q -m "chore: diverge")
+ra_pre "DB HEADs differ"
+ra_fx
+rm Cargo.lock
+ra_pre "missing Cargo.lock"
+ra_fx
+rm crates/trial-deps/fuzz/Cargo.lock
+ln -s ../../../Cargo.lock crates/trial-deps/fuzz/Cargo.lock
+ra_pre "Cargo.lock is a symlink"
+ra_fx
+ra_pre "CARGO_HOME set" CARGO_HOME="${fa_home}/.cargo"
+ra_fx
+rc=0
+env -u CARGO_HOME FAKE_DENY_VER="${fa_deny_ver}" PATH="${fa_root}/bin:${PATH}" HOME="${fa_home}" "${HOOK_BASH}" scripts/run-dependency-audit.sh extra > "${work_dir}/out" 2>&1 || rc=$?
+if [ "${rc}" -eq 2 ]; then pass "run-dependency-audit: argument is rejected"; else fail "run-dependency-audit: argument is rejected" "exit ${rc}"; fi
+
+# 1 で止まる形: 承認していない audit.toml なら道具を起動しない
+ra_fx
+mkdir -p .cargo
+printf '[advisories]\nignore = ["RUSTSEC-2099-0001"]\n' > .cargo/audit.toml
+ra_run "unapproved audit.toml exits 1 (stopped by the guard)" 1
+fa_ok "audit.toml: no tool run" test ! -s "${fa_tlog}"
+
+# 静的な走査: 対象は run-dependency-audit.sh と check-rsa-absent.sh の 2 ファイル。scripts/*.sh の cargo-deny・cargo-audit の起動の行は固定のフラグを持つ
+ra_scan() { # 標準入力の行から、起動の形（直後にフラグが続く）で固定のフラグを欠くものを数える
+  local n=0 line
+  while IFS= read -r line; do
+    case "${line}" in '#'* | *'--version'*) continue ;; esac
+    if printf '%s\n' "${line}" | grep -Eq '(^|[ (])cargo[- ]deny --'; then
+      case "${line}" in *--locked*--disable-fetch* | *--disable-fetch*--locked*) ;; *) n=$((n + 1)) ;; esac
+    elif printf '%s\n' "${line}" | grep -Eq '(^|[ (])cargo audit( |$)'; then
+      n=$((n + 1))
+    elif printf '%s\n' "${line}" | grep -Eq '(^|[ (])cargo-audit audit'; then
+      case "${line}" in *--no-fetch*) ;; *) n=$((n + 1)) ;; esac
+    fi
+  done
+  echo "${n}"
+}
+fa_ok "static scan: scripts have no run without fixed flags" test "$(cat "${HOOKS_DIR}"/../run-dependency-audit.sh "${HOOKS_DIR}"/../check-rsa-absent.sh | ra_scan)" = "0"
+fa_ok "static scan: positive control detects a run without --disable-fetch" test "$(printf '%s\n' 'cargo-deny --locked check bans' | ra_scan)" = "1"
+fa_ok "static scan: positive control detects cargo audit via cargo" test "$(printf '%s\n' 'cargo audit --no-fetch' | ra_scan)" = "1"
 
 finish "part 25"

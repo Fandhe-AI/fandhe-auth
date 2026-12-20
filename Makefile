@@ -16,7 +16,7 @@
 
 .DEFAULT_GOAL := help
 
-.PHONY: help doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps db-deps db-writes no-vendored ssl-roots ssl-direct test-paths jwt-backend jwt-features rsa-absent license-exceptions crypto-scan ci-needs html-scan plugin-args method-add secret-impl db-contract audit-ids audit-cfg audit-cfg-nofetch audit-fetch pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial fault-trial api-diff lib-api deprecation non-exhaustive ci-timing
+.PHONY: help doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps db-deps db-writes no-vendored ssl-roots ssl-direct test-paths jwt-backend jwt-features rsa-absent license-exceptions crypto-scan ci-needs html-scan plugin-args method-add secret-impl db-contract audit-ids audit-cfg audit-cfg-nofetch audit-fetch audit-run pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial fault-trial api-diff lib-api deprecation non-exhaustive ci-timing
 
 help: ## このヘルプを表示する（Make 非依存の一覧: scripts/help.sh）
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## /{printf "  \033[36mmake %-11s\033[0m %s\n", $$1, $$2}' $(firstword $(MAKEFILE_LIST))
@@ -110,6 +110,10 @@ audit-cfg-nofetch: ## audit-cfg の取得なしの段（cargo-audit --no-fetch �
 # audit-fetch は暫定の名前（人が確定する）。DPOL-33・TASK-679 1/4。通信する。cargo-deny・cargo-audit には取得させず、git で 1 回だけ取得して 2 つの DB を同じ commit にそろえる。
 audit-fetch: ## advisory DB の取得を 1 回に固定する入口（git で 1 回取得し、2 つの道具の DB を同じ commit にそろえる。変更のある DB は消さず 2 で止める。通信する）。直接: scripts/fetch-advisory-db.sh
 	@scripts/fetch-advisory-db.sh
+
+# audit-run は暫定の名前（人が確定する）。DPOL-33・TASK-679 2/4。取得しない。前に make audit-fetch を流す。
+audit-run: ## 取得なしの依存の監査の実行の入口（cargo-deny 4 検査と cargo-audit を 2 つの lockfile で流す。cargo-deny は --locked --disable-fetch、cargo-audit は --no-fetch。0 全て合格・1 検出あり・2 検査不能）。直接: scripts/run-dependency-audit.sh
+	@scripts/run-dependency-audit.sh
 
 # crypto-scan は暫定の名前（人が確定する）。check からも呼ばれる（TASK-715 4/4）。LIB-21・DPOL-4・DPOL-47・TASK-715 (3/4)。
 crypto-scan: ## 自作の暗号処理の走査（合否は本番メンバーの C1〜C5。試験専用 crate と N1・N2 は参考の警告。発見的で人のレビューの代わりにならない。make check からも呼ばれる。検査のみ）。直接: scripts/check-crypto-primitives.sh
