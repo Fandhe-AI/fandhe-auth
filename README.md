@@ -40,7 +40,7 @@ MIT OR Apache-2.0 のデュアルライセンスです（[LICENSE-MIT](./LICENSE
 | `Cargo.toml`・`Cargo.lock`・`crates/` | Cargo の workspace（virtual workspace）と段階 1 の crate 雛形（`crates/<名前>`、crate 名は `fandhe-auth-<名前>`）。members は明示列挙する（後述の「ビルド」） |
 | `Makefile` | `scripts/` を呼ぶだけの薄い入口（`make help` で一覧） |
 | `rustfmt.toml` | rustfmt の設定（edition のみ。値は 2024。`D-2026-11-20-12`） |
-| `scripts/` | 処理の実体（`help` / `doctor` / `setup` / `check` / `lint` / `check-crate-deps` / `check-lib-deps` / `check-core-deps` / `check-db-deps` / `check-db-writes` / `check-openssl-vendored` / `check-openssl-roots` / `check-openssl-direct` / `check-test-paths` / `check-jwt-backend` / `check-jwt-features` / `check-rsa-absent` / `check-license-exceptions` / `check-crypto-primitives` / `check-safe-html` / `check-plugin-args` / `check-method-addition` / `check-secret-impl` / `check-db-contract` / `check-audit-ids` / `check-ci-complete` / `dev-pg-check` / `it-db` / `it-db-ci` / `e2e-chrome`）。Make なしでも直接実行できる |
+| `scripts/` | 処理の実体（`help` / `doctor` / `setup` / `check` / `lint` / `check-crate-deps` / `check-lib-deps` / `check-core-deps` / `check-core-calls` / `check-db-deps` / `check-db-writes` / `check-openssl-vendored` / `check-openssl-roots` / `check-openssl-direct` / `check-test-paths` / `check-jwt-backend` / `check-jwt-features` / `check-rsa-absent` / `check-license-exceptions` / `check-crypto-primitives` / `check-safe-html` / `check-plugin-args` / `check-method-addition` / `check-secret-impl` / `check-db-contract` / `check-audit-ids` / `check-ci-complete` / `dev-pg-check` / `it-db` / `it-db-ci` / `e2e-chrome`）。Make なしでも直接実行できる |
 | `scripts/hooks/` | lefthook から呼ばれる Git hooks の実体 |
 | `dev/postgres/` | 開発・検証用 PostgreSQL の Docker 構成（`TASK-5`）。契約テストを流す参照実装向けで、本番では Docker を必須にしない。手順は [dev/postgres/README.md](./dev/postgres/README.md) |
 | `lefthook.yml` | Git hooks 定義（pre-commit / commit-msg） |
@@ -67,7 +67,7 @@ MIT OR Apache-2.0 のデュアルライセンスです（[LICENSE-MIT](./LICENSE
 | [editorconfig-checker](https://github.com/editorconfig-checker/editorconfig-checker) | `.editorconfig` 準拠チェック | ✓ |
 | [ShellCheck](https://www.shellcheck.net/) | シェルスクリプトの lint | ✓ |
 | Rust toolchain（cargo・rustfmt・clippy） | `make fmt`・`make lint`（stable の 1.100 以上が要る。`D-2026-11-20-12`） | ✓ |
-| [Python](https://www.python.org/) 3.11 以上（`python3`・標準の `tomllib`） | `make no-vendored`・`make ssl-direct`・`make test-paths`・`make check`・`make lint`（`scripts/check-openssl-vendored.sh` が `.cargo/config*` の TOML の解析に、`scripts/check-openssl-direct.sh`・`scripts/check-test-paths.sh` が `Cargo.toml` の解析に使う。無い・3.11 未満だと検査不能で失敗する） | ✓ |
+| [Python](https://www.python.org/) 3.11 以上（`python3`・標準の `tomllib`） | `make no-vendored`・`make ssl-direct`・`make test-paths`・`make check`・`make lint`（`scripts/check-openssl-vendored.sh` が `.cargo/config*` の TOML の解析に、`scripts/check-openssl-direct.sh`・`scripts/check-test-paths.sh` が `Cargo.toml` の解析に、`scripts/check-core-calls.sh`（直接実行。make は #1672）が `Cargo.toml` の解析に使う。無い・3.11 未満だと検査不能で失敗する） | ✓ |
 | [cargo-deny](https://github.com/EmbarkStudios/cargo-deny)（CI の版 0.19.8） | `make rsa-absent`（`make lint` には入れない。CI の lint ジョブの別 step で入れる） | 任意 |
 | [direnv](https://direnv.net/) | `.env` の自動読み込み | 任意 |
 | Docker・Docker Compose v2 以降・openssl | 開発・検証用 PostgreSQL 、`make pg-check`・`make it-db`（[dev/postgres/README.md](./dev/postgres/README.md)） | 任意 |
