@@ -18,15 +18,15 @@ use std::task::{Poll, Waker};
 
 pub mod shared;
 
-/// 後続が受け取る、先頭が結果を出せなかったときの誤り。
+/// 更新が結果を出せなかったときの誤り。先頭・後続のどちらが受け取るかは各列挙子に書く。
 ///
 /// 内部で再試行しない。古い値での再提示は系列の失効を招くため、判断は呼び出し側に残す。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CoalesceError {
-    /// 先頭の future が完了せずに捨てられた（取り消し・panic の巻き戻し）。
+    /// 先頭の future が完了せずに捨てられた（取り消し・panic の巻き戻し）。後続だけが受け取る。
     LeaderAbandoned,
-    /// 共有の排他・世代の読み取りに失敗した。更新は出していない。
+    /// 共有の排他の取得に失敗した。更新は出していない。先頭も同じインスタンスの後続も受け取る。
     SharedLockFailed,
 }
 

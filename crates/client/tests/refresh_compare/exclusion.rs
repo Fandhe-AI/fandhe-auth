@@ -6,7 +6,9 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 
-use fandhe_auth_client::refresh_coalesce::shared::{SharedRefresh, SharedRefreshCoalescer};
+use fandhe_auth_client::refresh_coalesce::shared::{
+    SessionLock, SharedRefresh, SharedRefreshCoalescer,
+};
 use fandhe_auth_client::refresh_coalesce::{CoalesceError, SessionRefreshCoalescer};
 
 use crate::frame::{Outcome, block_on, join_all, yield_once};
@@ -34,7 +36,10 @@ async fn exchange_and_store(lock: &MemLock, provider: &FakeProvider, key: u32) -
 }
 
 fn req<'a>(inst: &'a Inst, lock: &'a MemLock, provider: &'a FakeProvider, key: u32) -> Req<'a> {
-    Box::pin(inst.run(key, move || exchange_and_store(lock, provider, key)))
+    let observed = lock.generation_of(key);
+    Box::pin(inst.run(key, observed, move || {
+        exchange_and_store(lock, provider, key)
+    }))
 }
 
 fn setup() -> (FakeProvider, MemLock) {
@@ -182,26 +187,61 @@ fn acquire_failure_never_reaches_the_provider_and_is_not_retried() {
 }
 
 #[test]
-fn generation_failure_never_acquires_or_reaches_the_provider() {
-    let (provider, lock) = setup();
+fn generation_read_failure_is_reported_to_the_caller_before_run() {
+    let (_provider, lock) = setup();
     lock.fail_next_generation();
     let a = Inst::new(lock.clone());
-    let out = [block_on(req(&a, &lock, &provider, KEY))];
-    assert!(
-        out.iter()
-            .all(|r| *r == Err(CoalesceError::SharedLockFailed))
-    );
-    assert_eq!(provider.arrivals(), 0);
+    // 世代は呼び出し側が読む。読めなければ run に入らず、排他も取らない。
+    assert!(block_on(lock.generation(&KEY)).is_err());
     assert_eq!((lock.generations(), lock.acquires()), (1, 0));
-    // 失敗は 1 回で終わり、次の要求は新しく始まる。
+    assert!(block_on(lock.generation(&KEY)).is_ok());
+    let provider = FakeProvider::new();
     assert!(
         block_on(req(&a, &lock, &provider, KEY)) == Ok(SharedRefresh::Renewed(Outcome::Renewed))
     );
 }
 
+#[test]
+fn acquire_failure_after_waiting_reaches_the_leader_and_same_instance_followers() {
+    let (provider, lock) = setup();
+    let (a, b) = (Inst::new(lock.clone()), Inst::new(lock.clone()));
+    let mut holder = parked_leader(&b, KEY);
+    assert!(poll_once(&mut holder).is_none());
+    let mut lead = req(&a, &lock, &provider, KEY);
+    let mut follower = req(&a, &lock, &provider, KEY);
+    assert!(poll_once(&mut lead).is_none());
+    assert!(poll_once(&mut follower).is_none());
+    lock.fail_next_grant();
+    drop(holder);
+    assert!(poll_once(&mut lead) == Some(Err(CoalesceError::SharedLockFailed)));
+    assert!(poll_once(&mut follower) == Some(Err(CoalesceError::SharedLockFailed)));
+    assert_eq!(provider.arrivals(), 0);
+    assert_eq!(lock.held_now(), 0);
+}
+
+#[test]
+fn a_request_joining_between_store_and_release_does_not_refresh_again() {
+    let (provider, lock) = setup();
+    let (a, b) = (Inst::new(lock.clone()), Inst::new(lock.clone()));
+    let next = provider.initial();
+    // B は A が保存する前の世代で更新が要ると判断している。
+    let mut waiter = req(&b, &lock, &provider, KEY);
+    let l = lock.clone();
+    let mut holder: Req<'_> = Box::pin(a.run(KEY, 0, move || async move {
+        l.store(KEY, next);
+        std::future::pending::<Outcome>().await
+    }));
+    assert!(poll_once(&mut holder).is_none());
+    assert_eq!(lock.generation_of(KEY), 1);
+    assert!(poll_once(&mut waiter).is_none());
+    drop(holder);
+    assert!(poll_once(&mut waiter) == Some(Ok(SharedRefresh::RenewedElsewhere)));
+    assert_eq!(provider.arrivals(), 0);
+}
+
 /// 先頭が排他を持ったまま止まっている状態を作る。
 fn parked_leader<'a>(inst: &'a Inst, key: u32) -> Req<'a> {
-    Box::pin(async move { inst.run(key, std::future::pending::<Outcome>).await })
+    Box::pin(async move { inst.run(key, 0, std::future::pending::<Outcome>).await })
 }
 
 #[test]
@@ -227,7 +267,7 @@ fn dropping_the_holding_leader_releases_and_abandons_followers() {
 fn a_panicking_lead_releases_the_exclusion() {
     let (provider, lock) = setup();
     let a = Inst::new(lock.clone());
-    let mut lead: Req<'_> = Box::pin(a.run(KEY, || async {
+    let mut lead: Req<'_> = Box::pin(a.run(KEY, 0, || async {
         yield_once().await;
         panic!("boom")
     }));
@@ -274,7 +314,7 @@ fn run_is_send_when_the_lock_futures_are() {
     fn assert_send<T: Send>(_: &T) {}
     let lock = MemLock::new(FakeProvider::new().initial());
     let inst = Inst::new(lock);
-    assert_send(&inst.run(KEY, || async { Outcome::Renewed }));
+    assert_send(&inst.run(KEY, 0, || async { Outcome::Renewed }));
 }
 
 #[test]

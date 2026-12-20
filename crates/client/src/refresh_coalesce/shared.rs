@@ -1,7 +1,7 @@
 //! 複数インスタンスにまたがる更新の排他の契約と、束ねとの結び付け（OCL-56・AUDB-20・AUDB-19）。
 //!
 //! 1 プロセス内の束ねだけでは、インスタンスごとに先頭が 1 件ずつ Provider へ出て系列が失効する。
-//! 共有の記録の排他と世代の比較で、インスタンスをまたいでも Provider へ出すのを 1 件にする。
+//! 共有の記録の排他と、要求に結び付けた世代の比較で、インスタンスをまたいでも Provider へ出すのを 1 件にする。
 //! 排他の実装（DB・共有キャッシュ）は組込み先のストレージが満たす条件で、この crate は作らない
 //! （D-2026-10-17-32 の (1)、LIB-16）。束ねを外す設定・feature・環境変数は置かない。
 
@@ -25,7 +25,8 @@ pub trait SessionLock<K: ?Sized> {
     /// 排他・世代の読み取りの失敗。内容は呼び出し側へ出さない。
     type Error;
 
-    /// 排他を取らずに、共有の記録の今の世代を読む。
+    /// 排他を取らずに、共有の記録の今の世代を読む。呼び出し側は、更新が要ると判断した時点の
+    /// 保存中の refresh と同時にこれを読み、`run` の `observed` に渡す。
     fn generation(&self, key: &K) -> impl Future<Output = Result<u64, Self::Error>>;
 
     /// `key` の排他を取り、取った時点の世代と一緒に返す。
@@ -45,11 +46,13 @@ pub enum SharedRefresh<T> {
 
 /// 1 プロセス内の束ねと、インスタンスをまたぐ排他を、順序を固定して合成する。
 ///
-/// - 前提: 保存中の refresh は `run` に渡す `lead` の中（排他を取った後）で読む。
+/// - 前提: 保存中の refresh は `run` に渡す `lead` の中（排他を取った後）で読む。`observed` は、
+///   更新が要ると判断した時点の世代で、排他を取った後に読んだ世代と比べる。排他の中で読み直した
+///   世代を基準にすると、他が保存した後・解放前に来た要求が重複して更新する（OCL-56・AUDB-20）。
 /// - 戻り値: 先頭は `lead` の結果、後続はその複製。他のインスタンスが先に更新していれば
 ///   [`SharedRefresh::RenewedElsewhere`]（`lead` は呼ばない）。
-/// - 誤り: 排他・世代の読み取りに失敗したら [`CoalesceError::SharedLockFailed`]。`lead` は呼ばず、
-///   排他なしで交換に落とさず、内部で再試行しない。同じインスタンスの後続も同じ誤りを受ける。
+/// - 誤り: 排他の取得に失敗したら [`CoalesceError::SharedLockFailed`]。`lead` は呼ばず、
+///   排他なしで交換に落とさず、内部で再試行しない。先頭も同じインスタンスの後続も同じ誤りを受ける。
 /// - key・結果を `Debug`・誤りに出さない。`Debug` は実装しない。
 pub struct SharedRefreshCoalescer<K, T, L> {
     inner: SessionRefreshCoalescer<K, Result<SharedRefresh<T>, CoalesceError>>,
@@ -72,7 +75,13 @@ where
     L: SessionLock<K>,
 {
     /// `key` の更新を、インスタンス内で束ね、インスタンスをまたいで排他して実行する。
-    pub async fn run<F, Fut>(&self, key: K, lead: F) -> Result<SharedRefresh<T>, CoalesceError>
+    /// `observed` は、この更新が要ると判断した時点で読んだ世代。
+    pub async fn run<F, Fut>(
+        &self,
+        key: K,
+        observed: u64,
+        lead: F,
+    ) -> Result<SharedRefresh<T>, CoalesceError>
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = T>,
@@ -81,14 +90,11 @@ where
         let lock_key = key.clone();
         self.inner
             .run(key, || async move {
-                let Ok(before) = lock.generation(&lock_key).await else {
-                    return Err(CoalesceError::SharedLockFailed);
-                };
                 let Ok((guard, held)) = lock.acquire(&lock_key).await else {
                     return Err(CoalesceError::SharedLockFailed);
                 };
-                // 待つ間に世代が進んでいれば、他のインスタンスが更新を終えている。
-                if held != before {
+                // 判断した後に世代が進んでいれば、他のインスタンスが更新を終えている。
+                if held != observed {
                     drop(guard);
                     return Ok(SharedRefresh::RenewedElsewhere);
                 }

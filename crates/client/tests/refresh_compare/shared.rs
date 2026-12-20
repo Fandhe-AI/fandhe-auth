@@ -30,6 +30,7 @@ struct State {
     generations: usize,
     fail_acquire: bool,
     fail_generation: bool,
+    fail_grant: bool,
 }
 
 struct Inner {
@@ -73,6 +74,7 @@ impl MemLock {
                 generations: 0,
                 fail_acquire: false,
                 fail_generation: false,
+                fail_grant: false,
             }),
         }))
     }
@@ -114,6 +116,11 @@ impl MemLock {
 
     pub fn fail_next_acquire(&self) {
         self.0.st().fail_acquire = true;
+    }
+
+    /// 待った末、排他を渡す時点で 1 回だけ失敗させる。
+    pub fn fail_next_grant(&self) {
+        self.0.st().fail_grant = true;
     }
 
     pub fn fail_next_generation(&self) {
@@ -199,6 +206,10 @@ impl Future for Acquire {
             }
             return Poll::Pending;
         }
+        if std::mem::take(&mut s.fail_grant) {
+            return Poll::Ready(Err(MockError));
+        }
+        let slot = inner.slot(&mut s, key);
         slot.holders += 1;
         slot.waiters.retain(|(i, _)| *i != id);
         let generation = slot.generation;
