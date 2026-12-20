@@ -5,7 +5,7 @@
 //! 印を受ける口 [`judge_human_approval`] と、`bool` と列挙だけを受ける `judge_conditions` に分ける（HAPR-9）。
 //! 時刻・乱数・I/O を読まない（`DPOL-1`・`LIB-3`）。窓の判定と値は持たない（TODO(TASK-238)）。
 //!
-//! 作らないもの: 承認の証拠の型（結果は誰でも読める列挙で、承認・権限の根拠にしない）。5 操作の契約（TODO(TASK-789)）、
+//! 作らないもの: 承認の証拠の型（結果は誰でも読める列挙で、承認・権限の根拠にしない）。再開・削除を含む 5 操作の関門は `admin_operation`、
 //! 復旧・再招待の発行（TODO(TASK-263)）、資格情報の種別（TODO(TASK-457)・TODO(TASK-781)）、監査（TODO(TASK-724)）。
 //! 状態: 名前・置き場は仮称で人の確認待ち（`D-2026-12-11-5` の (5)(c)。`ACPT-7`）。決まるまで `pub(crate)`。
 
@@ -80,6 +80,8 @@ const fn judge_conditions(action: AdminAction, input: HumanApprovalInput) -> Hum
         AdminAction::Reinvite => true,
         AdminAction::Invite
         | AdminAction::Suspend
+        | AdminAction::Resume
+        | AdminAction::Delete
         | AdminAction::IssueApiKey
         | AdminAction::RevokeApiKey => false,
     };
@@ -155,12 +157,14 @@ mod tests {
     assert_not_impl!(HumanApprovalOutcome: From<Decision>);
     assert_not_impl!(HumanApprovalInput: Default);
 
-    const ACTIONS: [AdminAction; 5] = [
+    const ACTIONS: [AdminAction; 7] = [
         AdminAction::Invite,
         AdminAction::Reinvite,
         AdminAction::Suspend,
         AdminAction::IssueApiKey,
         AdminAction::RevokeApiKey,
+        AdminAction::Resume,
+        AdminAction::Delete,
     ];
     const METHODS: [Option<HumanConfirmationMethod>; 4] = [
         None,
@@ -236,8 +240,8 @@ mod tests {
                 passed += usize::from(got);
             }
         }
-        // 再招待 3、ほか 4 操作が各 4。
-        assert_eq!(passed, 19);
+        // 再招待 3、ほか 6 操作が各 4。
+        assert_eq!(passed, 27);
     }
 
     #[test]
