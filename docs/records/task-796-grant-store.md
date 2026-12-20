@@ -140,7 +140,36 @@
 
 ## 2/6 許可の保存の契約の trait を作る（#5606）
 
-未着手。
+- 基準: 作業時の base は origin/main の `1cb1b701`。`docs/spec` の pin は計画の段階で `2598f1f` を読んだ（`AUDB-79`・`IDLK-22`・`IDLK-23`・`PKEY-42`）。
+  この作業では spec を読み直しておらず、食い違いの有無は未検証。
+- 自動運転のため人に伺えず、1/6 の 6 章の 1〜6 は安全側の先取りの案として決めた。全て人の確認待ちで、判定ではない。
+
+| 1/6 の 6 章 | この段の案 |
+| --- | --- |
+| 1 持ち分 | trait の操作の形と契約の doc は本段。許可の規則（結び付け・認証強度・期限の設定）と消費の経路の結線は `TASK-759`（#5568〜#5577）に残す |
+| 2 trait | `EnrollmentStore` に足す。既定の実装つきで必須にしない（互換を保つ追加。必須にするかは人の確認待ち） |
+| 3 発行の置き場 | `issue_first_passkey_grant` は再発行の単位だけ。受諾・JIT の口は未決で、入力型に経路の欄を持たせず、単位を割る形を塞ぐ |
+| 4 外部 Identity | 鍵（`ExternalIdentityKey`。接続 ID を含む）で持つ |
+| 5 `sid` | 既存の `SessionId`。等値比較は持たず、照合は DB の条件の中 |
+| 6 拒否の種類 | `Rejection` に足さない。結び付きの不一致・無い・取り消し・消費済み・連結の解除・無効は `AlreadyConsumed`、一致して期限切れだけ `Expired`、重複と登録済みは `AlreadyRegistered` |
+
+足したもの: `crates/core/src/db_contract/first_passkey_grant.rs`（型 5 つ）、`EnrollmentStore` の 3 操作、`StoreError::unsupported()`（crate 内。既定の実装の値。
+`contract_side` の走査 C2 が契約側での `StoreError::Unknown` の構築を禁じており、走査を緩めず、値の構築を定義の中に置いた。置き方は人の確認待ち）。
+`db_contract_enrollment_no_revert` の C1 は 4 操作の固定の列挙へ意図して更新した（規則は緩めず、戻す操作・5 つ目の操作・欠けの陰性の例を足した。`AUDB-6`）。
+
+申し送り（コードの `TODO(TASK-796)` が追跡先）:
+- 復元の後の全部の取り消し（`ORST-23`・`D-2026-12-12-15`）と取り消しの記録の種別。#5609 の前に置き場を伺う。
+- 判定材料（接続・本人が有効か）の渡し方は doc に実装の義務として書いただけで、入力の形は `TASK-759`（#5570）と人の確認待ち。
+- 連結の解除との競合の試験の時期は #5609・`TASK-794`。open の #7163 とは `db_contract.rs`・`CHANGELOG.md` で衝突しうる。
+- メモリ実装は #5608、契約テストと変異は #5609、使い方は #5610。
+
+受け入れ条件: (a) trait の操作がある（`enrollment.rs`）。(b) 発行（再発行の単位）と消費の操作がある。(c) `make build`・`make test`・`make lint`・`make check` が終了コード 0。
+`make non-exhaustive` は既存の 53 件で失敗し、今回の型は一覧に無い。`make lib-api` は `cargo-public-api` が無く未検証。`make api-diff` も未検証。
+`AUDB-79` を満たした根拠にならない（`CG-2`）。AI の監査の合格を安全の確定にしない。
+
+### 判定
+
+（空欄。記入は人）
 
 ## 3/6 登録状態の保存の契約を作る（#5607）
 

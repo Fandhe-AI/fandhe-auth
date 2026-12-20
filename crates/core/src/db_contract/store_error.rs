@@ -147,6 +147,14 @@ impl fmt::Display for Rejection {
     }
 }
 
+impl StoreError {
+    /// 未対応の既定の実装が返す値（成否不明と同じ [`Unknown`](Self::Unknown)。fail-closed。`HOST-23`）。
+    /// 契約側で分類しないため、値の構築はこの型の定義の中に置く（`AUDB-5`・`AUDB-30`）。
+    pub(crate) const fn unsupported() -> Self {
+        Self::Unknown
+    }
+}
+
 impl fmt::Display for StoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // D-2026-11-20-13: 誤りの文言は固定の英文
