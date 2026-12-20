@@ -3,9 +3,12 @@
 //! 値はすべて試験の値で、要件の値ではない（`ACPT-7`）。本番の登録の値は組込み先が設定として持つ
 //! （`AGCR-4`・`AGCR-6` の担当の分割。`D-2026-10-16-14` の (10)）。本体に本番の値を置かない。
 //! 入力は `load::load_registrations` だけを通し、検査を外す経路を持たない。
+//! 他のクライアントと同じ 1 回の読み込みの試験は `integration_tests`（2/4）。
 
 use super::load::{RegistrationEntry, RegistrationValue as V};
 
+#[cfg(test)]
+mod integration_tests;
 #[cfg(test)]
 mod tests;
 
