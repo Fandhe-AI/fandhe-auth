@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/hooks/ のフックスクリプト自体の回帰テストの part 23（TASK-676 2/8・3/8・4/8・5/8・#362・#363・#364・#365・DPOL-28・DPOL-30・DPOL-32）。
+# scripts/hooks/ のフックスクリプト自体の回帰テストの part 23（TASK-676 2/8・3/8・4/8・5/8・6/8・#362・#363・#364・#365・#366・DPOL-28・DPOL-30・DPOL-32）。
 # check-test-paths.sh（`make test-paths`）の入口を使い捨ての git の木で流し、規則ごとの違反・検査不能が検知されることを固定する。
 # 入口は test-hooks.sh。bash・git・python3（3.11 以上。tomllib）・mktemp・cp が要る。前提が無ければ CI では失敗、ローカルでは skip する。
 # 発見的な走査の試験で、人のレビュー（TASK-83）の代わりにならず、DPOL-28・DPOL-30・DPOL-32 を確定にしない（ACPT-7）。
@@ -304,6 +304,28 @@ tp_run "I6 injection path is listed in I5" "${t}" 1 "[check-test-paths.sh] list 
 t="$(tp_tree i6g)"; tp_add "${t}" crates/core/src/lib.rs 'pub const S: &str = "the email address";'
 tp_run "I6 sentence is not listed" "${t}" 0 "${P} production 0"
 if [[ "${TP_LAST_OUT}" == *"email address"* ]]; then fail "test-paths: I6 hides source text" "leaked: ${TP_LAST_OUT}"; else pass "test-paths: I6 hides source text"; fi
+
+# I7 検証を外す語の一覧（6/8。合否に入れない）
+P="[check-test-paths.sh] list I7"
+t="$(tp_tree i7a)"
+tp_run "I7 baseline lists zero rows" "${t}" 0 "${P} production 0" "${P} test-only 0" "${P} word V disable 0 0"
+t="$(tp_tree i7b)"; tp_add "${t}" crates/core/src/lib.rs 'pub fn skip_csrf() {}'
+tp_run "I7 production word is listed and passes" "${t}" 0 "${P} production 1" "${P} P V id crates/core/src/lib.rs:2 skip_ skip_csrf" "${P} word V skip_ 1 0"
+t="$(tp_tree i7c)"; tp_add "${t}" crates/core/src/lib.rs 'pub struct NoCsrf;'
+tp_run "I7 CamelCase word is split" "${t}" 0 "${P} P V id crates/core/src/lib.rs:2 no_csrf NoCsrf"
+t="$(tp_tree i7d)"; tp_add "${t}" crates/core/src/lib.rs 'pub const A: &str = "allow-all-secretish";'
+tp_run "I7 string hit hides the name" "${t}" 0 "${P} P V str crates/core/src/lib.rs:2 allow_all -"
+if [[ "${TP_LAST_OUT}" == *"secretish"* ]]; then fail "test-paths: I7 hides string text" "leaked: ${TP_LAST_OUT}"; else pass "test-paths: I7 hides string text"; fi
+t="$(tp_tree i7e)"; tp_add "${t}" crates/core/src/lib.rs '#[cfg(test)]' 'mod t { fn bypass() {} }'
+tp_run "I7 cfg(test) word is counted as test-only" "${t}" 0 "${P} production 0" "${P} test-only 1" "${P} word V bypass 0 1"
+t="$(tp_tree i7f)"; tp_add "${t}" crates/rp-stub/src/lib.rs 'pub fn disable_all() {}'
+tp_run "I7 test-only member word is counted as test-only" "${t}" 0 "${P} production 0" "${P} test-only 1"
+t="$(tp_tree i7g)"; tp_add "${t}" crates/core/src/lib.rs '// disable bypass' 'pub fn a() {}'
+tp_run "I7 comment is not counted" "${t}" 0 "${P} production 0" "${P} test-only 0"
+t="$(tp_tree i7h)"; tp_add "${t}" crates/core/src/lib.rs 'pub fn test_login() {}'
+tp_run "I7 login word is listed as L" "${t}" 0 "${P} P L id crates/core/src/lib.rs:2 test_login test_login"
+t="$(tp_tree i7i)"; tp_add "${t}" crates/core/src/lib.rs '#[cfg(feature = "test-login")]' 'pub fn a() {}'
+tp_viol "I7 test-login feature still fails F2 and F3" "${t}" F2=1 F3=1
 
 # C7 引数を渡すと 2（外す口を作らない）
 c7_rc=0

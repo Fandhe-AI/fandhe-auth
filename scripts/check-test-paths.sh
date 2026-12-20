@@ -10,6 +10,7 @@
 #   E1 環境変数 / E2 設定ファイル・fs / E3 引数 / E4 要求のヘッダ名・型 / E5 ビルド時の値（env!・include*!・build.rs の環境変数） / E6 標準入力・process・socket・`use std::*`
 #   E は `::` のパスで照合し（`use` は展開）、本番の領域（mod の木で届き cfg(test) の項目の外）だけ合否に入れる。`list I4` は設定の口の一覧で合否に入れない。
 #   `list I5` は環境変数の読み取りの一覧（4/8・#364）で合否に入れない。件数 2 行は 0 件でも出し、名前は全体が大文字の識別子のリテラルだけ出す（他は (non-literal)）。
+#   `list I7` は検証を外す語・試験用ログインの語・ログインを省く分岐の語の一覧（6/8・#366）で合否に入れない。語ごとの件数は 0 件でも出す。文字列は名前を `-` にし中身を出さない。意味は判定しない。
 #   `list I6` は scope とクレームの対応表の一覧（5/8・#365）で合否に入れない。件数 2 行は 0 件でも出し、名前は識別子か語の表の語だけ出す。
 # 合否は PROD_DIRS（+ ルートの Cargo.toml）。TEST_ONLY_DIRS は `T:` 接頭辞の参考で合否に入れない。範囲は表 1 つで変える（未決）。
 # L の語は crates/e2e-harness/tests/prod_feature_scan.rs の LOGIN_FEATURES・prod_build_scan.rs の LOGIN_WORDS に揃える。
@@ -36,9 +37,11 @@ write_judge() {
   cat >"${WORK}/judge.py" <<'PY'
 import os, re, sys, tomllib
 
-SUBSTR = ["disable", "skip_", "bypass", "no_csrf", "insecure", "allow_all", "without_gate", "no_gate", "unchecked",
-            "test-login", "test_login", "testlogin", "poc6-test", "poc6_test",
-            "skip_login", "login_bypass", "no_auth", "noauth", "auto_login", "fake_login", "mutation", "poc"]
+V_WORDS = ["disable", "skip_", "bypass", "no_csrf", "insecure", "allow_all", "without_gate", "no_gate", "unchecked"]
+L_WORDS = ["test-login", "test_login", "testlogin", "poc6-test", "poc6_test"]
+S_WORDS = ["skip_login", "login_bypass", "no_auth", "noauth", "auto_login", "fake_login"]
+M_WORDS = ["mutation", "poc"]
+SUBSTR = V_WORDS + L_WORDS + S_WORDS + M_WORDS
 WORDS = {"test", "mock", "fake", "stub", "dummy", "fault", "inject", "debug", "danger", "dev", "http", "localhost", "loopback"}
 KNOWN = {"feature", "test", "doctest", "doc", "debug_assertions", "overflow_checks", "panic", "proc_macro", "unix", "windows",
             "miri", "ub_checks", "relocation_model", "sanitize", "fmt_debug", "clippy", "rustfmt"}
@@ -893,6 +896,34 @@ def list_i6(toks):
     return out
 
 
+def norm_forms(v):
+    low = v.lower().replace("-", "_")
+    snake = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", v)).lower().replace("-", "_")
+    return (low, snake)
+
+
+I7_WORDS = []
+for _c, _ws in (("V", V_WORDS), ("L", L_WORDS), ("S", S_WORDS)):
+    for _w in _ws:
+        _n = _w.lower().replace("-", "_")
+        if (_c, _n) not in I7_WORDS:
+            I7_WORDS.append((_c, _n))
+
+
+def list_i7(toks):
+    """検証を外す語（V）・試験用ログインの語（L）・ログインを省く分岐の語（S）の一覧（合否に入れない）:
+    [(トークン番号, 行, 区分, 種類, 語, 名前)]。名前は識別子そのもの、文字列は `-`（中身を出さない）。"""
+    out = []
+    for i, (k, v, ln) in enumerate(toks):
+        if k not in ("id", "str"):
+            continue
+        forms = norm_forms(v)
+        for c, w in I7_WORDS:
+            if any(w in f for f in forms):
+                out.append((i, ln, c, k, w, v if k == "id" else "-"))
+    return out
+
+
 # ---- 自己試験 ----
 def selftest():
     bad = []
@@ -1005,6 +1036,28 @@ def selftest():
     ):
         chk(label, i6_rows(src) == sorted(want))
 
+    def i7_rows(src):
+        return sorted((c, k, w, nm) for _i, _ln, c, k, w, nm in list_i7(lex(src)))
+
+    for label, src, want in (
+        ("I7 V snake", "fn skip_csrf() {}", [("V", "id", "skip_", "skip_csrf")]),
+        ("I7 V camel", "struct NoCsrf;", [("V", "id", "no_csrf", "NoCsrf")]),
+        ("I7 V camel skip", "fn a(SkipVerify: u8) {}", [("V", "id", "skip_", "SkipVerify")]),
+        ("I7 V camel allow", "struct AllowAll;", [("V", "id", "allow_all", "AllowAll")]),
+        ("I7 V camel gate", "struct WithoutGate;", [("V", "id", "without_gate", "WithoutGate")]),
+        ("I7 V string", 'const A: &str = "x-skip-csrf";', [("V", "str", "skip_", "-")]),
+        ("I7 comment ignored", "// disable bypass\nfn a() {}", []),
+        ("I7 L", "fn TestLogin() {}", [("L", "id", "test_login", "TestLogin"), ("L", "id", "testlogin", "TestLogin")]),
+        ("I7 S", "struct AutoLogin;", [("S", "id", "auto_login", "AutoLogin")]),
+        ("I7 multi", "fn skip_login() {}", [("S", "id", "skip_login", "skip_login"), ("V", "id", "skip_", "skip_login")]),
+        ("I7 skip_ws kept", "fn skip_ws() {}", [("V", "id", "skip_", "skip_ws")]),
+        ("I7 no hit", "enum RpProfile { Development } fn enabled() {} fn checked() {}", []),
+    ):
+        chk(label, i7_rows(src) == sorted(want))
+    for _c, _w in I7_WORDS:
+        if _c == "V":
+            chk("I7 V word " + _w, any(r[2] == _w for r in i7_rows("fn " + _w + "x() {}")))
+
     for label, src, want in (
         ("E1 env::var path", 'fn a() { let _ = std::env::var("X"); }', {"E1"}),
         ("E1 use group alias", "use std::{env as e, fs};", {"E1", "E2"}),
@@ -1086,6 +1139,8 @@ def scan(root, files, prod, test_only):
     cache, i4_lines = {}, []
     i5_p, i5_t, i5_tb = [], [], {}
     i6_p, i6_t = [], 0
+    i7_p, i7_t = [], 0
+    i7_w = {(c, w): [0, 0] for c, w in I7_WORDS}
 
     def get_toks(rel):
         if rel not in cache:
@@ -1304,6 +1359,7 @@ def scan(root, files, prod, test_only):
             i4 = list_i4(toks, mp)
             i5 = list_i5(toks, mp, ehits)
             i6 = list_i6(toks)
+            i7 = list_i7(toks)
         except Insp as e:
             add_err("%s: %s" % (rel, e))
             continue
@@ -1334,6 +1390,13 @@ def scan(root, files, prod, test_only):
                     i6_t += 1
                 else:
                     i6_p.append("list I6 P %s %s:%d %s" % (kind, rel, ln, nm))
+            for idx, ln, c, kind, w, nm in i7:
+                if ec == "T" or whole or in_ranges(ranges, idx):
+                    i7_t += 1
+                    i7_w[(c, w)][1] += 1
+                else:
+                    i7_w[(c, w)][0] += 1
+                    i7_p.append((c, kind, "%s:%d" % (rel, ln), nm, w))
             if ec in ("P", "B") and not whole:
                 for idx, ln, kind, nm in i4:
                     if not in_ranges(ranges, idx):
@@ -1377,6 +1440,14 @@ def scan(root, files, prod, test_only):
     out.append("list I6 production %d" % len(i6_p))
     out.append("list I6 test-only %d" % i6_t)
     out.extend(sorted(i6_p))
+    i7_g = {}
+    for c, kind, loc, nm, w in i7_p:
+        i7_g.setdefault((c, kind, loc, nm), set()).add(w)
+    out.append("list I7 production %d" % len(i7_p))
+    out.append("list I7 test-only %d" % i7_t)
+    for (c, w), (np_, nt) in sorted(i7_w.items()):
+        out.append("list I7 word %s %s %d %d" % (c, w, np_, nt))
+    out.extend(sorted("list I7 P %s %s %s %s %s" % (c, kind, loc, ",".join(sorted(ws)), nm) for (c, kind, loc, nm), ws in i7_g.items()))
     for e in errors:
         out.append("error: %s" % e)
     for r in RULES:
