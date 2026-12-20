@@ -60,7 +60,10 @@ block="$(printf '%s\n' "${out}" | awk -v b="${begin_line}" -v e="${end_line}" '$
 has() {
   printf '%s\n' "${block}" | awk -v p="$1" 'index($0, p) == 1 {found = 1} END {exit !found}'
 }
-if [ -z "${block}" ] || ! has "format: fandhe-auth-secret-scan-report/" || ! has "exit: 0" || ! has "controls: passed=true "; then
+is_line() {
+  printf '%s\n' "${block}" | awk -v p="$1" '$0 == p {found = 1} END {exit !found}'
+}
+if [ -z "${block}" ] || ! has "format: fandhe-auth-secret-scan-report/" || ! is_line "exit: 0" || ! has "controls: passed=true "; then
   echo "error: the scan report block is empty, malformed, or not a passing result; nothing is printed" >&2
   exit 1
 fi

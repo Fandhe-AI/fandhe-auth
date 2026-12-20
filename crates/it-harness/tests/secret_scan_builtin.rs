@@ -18,16 +18,30 @@ fn builtin_control_passes_one_three_two() {
     assert!(r.passed(), "builtin control did not pass");
 }
 
-fn prod_registry() -> (ValueRegistry, StageLabel) {
+/// 実行時の乱数（`RandomState` の種）から作る模擬の値。固定の値を置かない（secret-values.md）。
+fn runtime_value() -> Vec<u8> {
+    use std::hash::{BuildHasher, Hasher};
+    let state = std::collections::hash_map::RandomState::new();
+    let mut v = Vec::with_capacity(32);
+    let mut n = 0u64;
+    while v.len() < 32 {
+        let mut h = state.build_hasher();
+        h.write_u64(n);
+        n += 1;
+        for b in h.finish().to_le_bytes() {
+            v.push(b'a' + b % 26);
+        }
+    }
+    v
+}
+
+fn prod_registry() -> (ValueRegistry, StageLabel, Vec<u8>) {
     let stage = StageLabel::new("prod").unwrap();
     let mut reg = ValueRegistry::new();
-    reg.record_bytes(
-        RegistryKind::SigningKeyScalar,
-        &stage,
-        b"production-like-value-0123456789",
-    )
-    .unwrap();
-    (reg, stage)
+    let value = runtime_value();
+    reg.record_bytes(RegistryKind::SigningKeyScalar, &stage, &value)
+        .unwrap();
+    (reg, stage, value)
 }
 
 fn plan(stage: StageLabel) -> ScanPlan {
@@ -40,7 +54,7 @@ fn plan(stage: StageLabel) -> ScanPlan {
 
 #[test]
 fn summary_has_fixed_vocabulary_only() {
-    let (reg, stage) = prod_registry();
+    let (reg, stage, value) = prod_registry();
     let clean = Surface::bytes(SurfaceKind::Log, b"nothing here\n".to_vec());
     let cs = checked_scan(&reg, &plan(stage), &[clean], &builtin_control());
     assert!(cs.exit_code() == 0, "clean surface was not 0");
@@ -54,20 +68,23 @@ fn summary_has_fixed_vocabulary_only() {
         !s.contains("prod") && !s.contains("control\n"),
         "summary leaked a stage name"
     );
-    assert!(!s.contains("production-like"), "summary leaked a value");
+    assert!(
+        !s.contains(&String::from_utf8(value).unwrap()),
+        "summary leaked a value"
+    );
 }
 
 #[test]
 fn summary_does_not_leak_values_on_match() {
-    let (reg, stage) = prod_registry();
-    let hit = Surface::bytes(
-        SurfaceKind::Log,
-        b"x=production-like-value-0123456789\n".to_vec(),
-    );
+    let (reg, stage, value) = prod_registry();
+    let mut line = b"x=".to_vec();
+    line.extend(&value);
+    line.push(b'\n');
+    let hit = Surface::bytes(SurfaceKind::Log, line);
     let cs = checked_scan(&reg, &plan(stage), &[hit], &builtin_control());
     assert!(cs.exit_code() == 1, "match was not 1");
     assert!(
-        !cs.summary().contains("production-like"),
+        !cs.summary().contains(&String::from_utf8(value).unwrap()),
         "summary leaked a value"
     );
 }

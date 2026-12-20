@@ -241,7 +241,7 @@ fn run_small_trial() -> (String, Vec<SecretString>, CheckedScan) {
     surfaces.push(Surface::bytes(SurfaceKind::Log, text.clone().into_bytes()));
     let scan = post_scan(
         &key_secrets,
-        &[path.as_path()],
+        &[path.as_path(), path2.as_path(), it_path.as_path()],
         surfaces,
         vec![SurfaceKind::Log, SurfaceKind::ResultFile],
     );
