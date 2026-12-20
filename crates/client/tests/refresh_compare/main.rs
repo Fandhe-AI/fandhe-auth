@@ -4,9 +4,11 @@
 //! 「束ねる」側は client の本実装（TASK-597 2/6）を包む。
 //! 模擬（`FakeProvider`）の合格は AUDB-20・OCL-56 の根拠にならない（ACPT-7）。
 
+mod exclusion;
 mod frame;
 mod paths;
 mod provider;
+mod shared;
 
 use frame::*;
 use paths::*;

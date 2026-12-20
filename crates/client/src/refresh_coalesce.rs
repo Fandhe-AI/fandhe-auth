@@ -2,8 +2,9 @@
 //!
 //! 同じ key の更新が重なったとき、先頭の 1 件だけが Provider へ更新を出し、後続はその結果の
 //! 複製を受け取る。重なった提示を Provider へ出さないので、`AUDB-19` の系列の失効（再ログイン）
-//! を起こさない。契約（`AUDB-19`）そのものは変えず、この束ねは 1 プロセス内に限る。
-//! 複数インスタンスの排他は組込み先のストレージ実装が満たす条件である（OCL-56）。
+//! を起こさない。契約（`AUDB-19`）そのものは変えない。
+//! この束ねは 1 プロセス内に限り、インスタンスをまたぐ排他の契約と合成は [`shared`] が持つ。
+//! 排他の実装は組込み先のストレージが満たす条件である（OCL-56）。
 //!
 //! 束ねを外す設定・feature・環境変数は置かない。
 
@@ -15,20 +16,25 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Poll, Waker};
 
-/// 後続が受け取る、先頭が結果を出せなかったときの誤り。
+pub mod shared;
+
+/// 更新が結果を出せなかったときの誤り。先頭・後続のどちらが受け取るかは各列挙子に書く。
 ///
 /// 内部で再試行しない。古い値での再提示は系列の失効を招くため、判断は呼び出し側に残す。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CoalesceError {
-    /// 先頭の future が完了せずに捨てられた（取り消し・panic の巻き戻し）。
+    /// 先頭の future が完了せずに捨てられた（取り消し・panic の巻き戻し）。後続だけが受け取る。
     LeaderAbandoned,
+    /// 共有の排他の取得に失敗した。更新は出していない。先頭も同じインスタンスの後続も受け取る。
+    SharedLockFailed,
 }
 
 impl fmt::Display for CoalesceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             CoalesceError::LeaderAbandoned => f.write_str("refresh leader was abandoned"),
+            CoalesceError::SharedLockFailed => f.write_str("shared refresh lock failed"),
         }
     }
 }
