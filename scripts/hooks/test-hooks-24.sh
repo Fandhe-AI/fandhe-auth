@@ -349,6 +349,18 @@ t="$(cc_tree c15g)"
 printf 'core\tsrc/lib.rs\tm\t%064d\t \n' 0 >> "${t}/scripts/check-core-calls-macros.allow"
 cc_run "C15g allowlist row with an empty note is not inspectable" "${t}" 2 "macro-allowlist-malformed"
 
+# C16 mod $x;（マクロ変数の名前のモジュール）は、試験専用に分類される経路を作るので検査不能
+t="$(cc_tree c16a)"
+# shellcheck disable=SC2016 # 単引用符の中は Rust のマクロ変数（展開しない）
+cc_add "${t}" crates/core/src/lib.rs 'macro_rules! m { ($n:ident) => { mod $n; } }' 'm!(x);' '#[cfg(test)]' 'mod x;'
+cc_add "${t}" crates/core/src/x.rs 'fn f() { let _ = std::fs::read("x"); }'
+cc_run "C16a mod with a macro variable name beside cfg(test) mod is not inspectable" "${t}" 2 "mod-macro-variable"
+t="$(cc_tree c16b)"
+# shellcheck disable=SC2016 # 単引用符の中は Rust のマクロ変数（展開しない）
+cc_add "${t}" crates/core/src/lib.rs 'macro_rules! m { ($n:ident) => { mod $n; } }' 'm!(x);' '#[cfg(all(test, any()))]' 'mod x;'
+cc_add "${t}" crates/core/src/x.rs 'fn f() { let _ = std::fs::read("x"); }'
+cc_run "C16b mod with a macro variable name beside cfg(all(test, any())) mod is not inspectable" "${t}" 2 "mod-macro-variable"
+
 # C7 引数を渡すと 2（外す口を作らない）
 c7_rc=0
 t="$(cc_tree c7)"

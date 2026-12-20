@@ -452,6 +452,11 @@ def find_mods(toks):
     stack, out, i, n = [], [], 0, len(toks)
     while i < n:
         t = toks[i]
+        # DPOL-1: `mod $x;`（マクロ変数の名前のモジュール）は、どのファイルを取り込むか追えない。宣言を数えないまま
+        # 別の経路（#[cfg(test)] mod x; など）で同じファイルが試験専用と分類されうるので、検査不能にする
+        if (t[0] == "id" and t[1] == "mod" and len(t) == 3 and isp(toks, i + 1, "$")
+                and not isp(toks, i - 1, ".") and not (isp(toks, i - 1, ":") and isp(toks, i - 2, ":"))):
+            raise Insp("mod-macro-variable")
         if t[0] == "id" and t[1] == "mod" and len(t) == 3 and isid(toks, i + 1) and not isp(toks, i - 1, ".") and not (isp(toks, i - 1, ":") and isp(toks, i - 2, ":")):
             name = toks[i + 1][1]
             if isp(toks, i + 2, ";"):
@@ -1358,6 +1363,12 @@ def selftest():
     # ${…}（メタ変数の式）は許可表の外に置けない。許可表が無い走査でも、`$` の直後の `{` は検査不能にする
     if not any("macro-variable-in-path" in e for e in run({LIB: "macro_rules! c { ($a:ident) => { ${concat($a, x)}(p) } }"})["errors"]):
         bad.append("metavariable expression is not an error")
+    # `mod $x;`（マクロ変数の名前のモジュール）は、本番のたどりで届かないファイルを試験専用に分類させうるので、検査不能にする
+    for k, extra_attr in {"cfg-test": "#[cfg(test)]", "cfg-all-test-false": "#[cfg(all(test, any()))]"}.items():
+        src = "macro_rules! m { ($n:ident) => { mod $n; } }\nm!(x);\n%s\nmod x;" % extra_attr
+        got, r = rules_of(src, {"src/x.rs": "fn f() { let _ = std::fs::read(\"x\"); }"})
+        if got or not any("mod-macro-variable" in e for e in r["errors"]):
+            bad.append("mod with a macro variable name (%s) is not an error: %s %s" % (k, got, r["errors"]))
     # 試験の範囲（cfg(test)・試験専用ファイル）の走査は参考。追えない形（型の別名 P 経由の P::metadata など）は合否に入れず、件数だけ数える
     ta = "type P = std::path::Path;\n"
     for k, (src, extra) in {
