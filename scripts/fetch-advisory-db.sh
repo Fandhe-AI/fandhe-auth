@@ -14,7 +14,7 @@
 # 終了コード: 0 成功 / 1 設定の検査の違反（check-audit-config.sh） / 2 取得の失敗・検査不能（fail-closed）。
 set -euo pipefail
 unset CDPATH
-for required_cmd in git grep date dirname cargo-deny; do
+for required_cmd in git grep date dirname basename mkdir python3 cargo-deny; do
   if ! command -v "${required_cmd}" > /dev/null 2>&1; then
     echo "error: required command not found on PATH: ${required_cmd}" >&2
     exit 2
@@ -62,15 +62,31 @@ if [ "${deny_version}" != "cargo-deny ${VERIFIED_CARGO_DENY_VERSION}" ]; then
   exit 2
 fi
 
-# 3: deny.toml が DB の置き場・取得先を変えていないこと（grep は 0 件で 1、失敗で 2 以上）
-if [ -e "${ROOT_DIR}/deny.toml" ]; then
-  grep_rc=0
-  grep -q -E '^[[:space:]]*(db-path|db-urls)[[:space:]]*=' "${ROOT_DIR}/deny.toml" 2> /dev/null || grep_rc=$?
-  if [ "${grep_rc}" -eq 0 ]; then
+# 3: deny.toml が DB の置き場・取得先を変えていないこと（TOML を構造として読む。引用符付き・ドット付きのキーも見る）。
+#    壊れたシンボリックリンクは -L で存在として扱い、読めなければ検査不能（2）。
+if [ -e "${ROOT_DIR}/deny.toml" ] || [ -L "${ROOT_DIR}/deny.toml" ]; then
+  python3 -I -c 'import tomllib' > /dev/null 2>&1 || {
+    echo "error: python3 with tomllib (3.11+) is required to inspect deny.toml" >&2
+    exit 2
+  }
+  deny_rc=0
+  python3 -I -c '
+import sys, tomllib
+try:
+    with open(sys.argv[1], "rb") as f:
+        d = tomllib.load(f)
+except Exception:
+    sys.exit(2)
+adv = d.get("advisories", {})
+if not isinstance(adv, dict):
+    sys.exit(2)
+sys.exit(3 if ("db-path" in adv or "db-urls" in adv) else 0)
+' "${ROOT_DIR}/deny.toml" > /dev/null 2>&1 || deny_rc=$?
+  if [ "${deny_rc}" -eq 3 ]; then
     echo "error: deny.toml sets db-path or db-urls; the fetch entry refuses to run" >&2
     exit 2
-  elif [ "${grep_rc}" -ne 1 ]; then
-    echo "error: cannot read deny.toml" >&2
+  elif [ "${deny_rc}" -ne 0 ]; then
+    echo "error: cannot read or parse deny.toml" >&2
     exit 2
   fi
 fi
@@ -104,6 +120,16 @@ for existing in "${audit_db}" "${deny_db}"; do
   if [ -e "${existing}" ] || [ -L "${existing}" ]; then
     if ! db_clean "${existing}"; then
       echo "error: an existing advisory DB is not a clean git work tree; it is not removed automatically" >&2
+      exit 2
+    fi
+  fi
+done
+# 既存の DB は main ブランチ上であること（detached HEAD 等だと merge --ff-only で main が進まず片側だけ進む）。
+for existing in "${audit_db}" "${deny_db}"; do
+  if [ -e "${existing}" ] || [ -L "${existing}" ]; then
+    cur_ref="$(run_git -C "${existing}" symbolic-ref -q HEAD 2> /dev/null)" || cur_ref=""
+    if [ "${cur_ref}" != "refs/heads/${ADVISORY_BRANCH}" ]; then
+      echo "error: an existing advisory DB is not on the ${ADVISORY_BRANCH} branch; it is not repaired automatically" >&2
       exit 2
     fi
   fi
