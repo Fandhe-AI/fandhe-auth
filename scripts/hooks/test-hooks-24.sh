@@ -365,6 +365,17 @@ t="$(cc_tree c16c)"
 cc_add "${t}" crates/core/src/lib.rs 'macro_rules! m { ($k:tt, $n:ident) => { $k $n; } }' 'm!(mod, x);' '#[cfg(all(test, any()))]' 'mod x;'
 cc_add "${t}" crates/core/src/x.rs 'fn f() { let _ = std::fs::read("x"); }'
 cc_run "C16c mod passed as a macro argument beside cfg(all(test, any())) mod is not inspectable" "${t}" 2 "mod-form"
+t="$(cc_tree c16d)"
+# shellcheck disable=SC2016 # 単引用符の中は Rust のマクロ変数（展開しない）
+cc_add "${t}" crates/core/src/lib.rs 'macro_rules! m { ($k:tt $a:ident {} $b:ident) => { $k $b; } }' 'm!(mod x {} y);' '#[cfg(all(test, any()))]' 'mod y;'
+cc_add "${t}" crates/core/src/y.rs 'fn f() { let _ = std::fs::read("x"); }'
+cc_run "C16d mod and an inline declaration inside macro arguments is not inspectable" "${t}" 2 "mod-in-macro"
+t="$(cc_tree c16e)"
+# shellcheck disable=SC2016 # 単引用符の中は Rust のマクロ変数（展開しない）
+cc_add "${t}" crates/core/src/lib.rs 'macro_rules! m { ($k:tt $a:ident ; $b:ident) => { $k $b; } }' 'm!(mod x; y);' '#[cfg(all(test, any()))]' 'mod y;'
+cc_add "${t}" crates/core/src/x.rs 'fn f() {}'
+cc_add "${t}" crates/core/src/y.rs 'fn f() { let _ = std::fs::read("x"); }'
+cc_run "C16e mod declaration with a decoy file inside macro arguments is not inspectable" "${t}" 2 "mod-in-macro"
 
 # C7 引数を渡すと 2（外す口を作らない）
 c7_rc=0

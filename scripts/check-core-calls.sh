@@ -450,6 +450,7 @@ def split_tokens(toks):
 def find_mods(toks):
     """`mod x;` の宣言を (入れ子のインラインのモジュール名の並び, 名前) で返す。"""
     stack, out, i, n = [], [], 0, len(toks)
+    mstack = []  # 開いた括弧ごとに「マクロ呼び出しの引数・macro_rules! の本体か」
     while i < n:
         t = toks[i]
         # DPOL-1: `mod $x;`（マクロ変数の名前のモジュール）は、どのファイルを取り込むか追えない。宣言を数えないまま
@@ -462,6 +463,11 @@ def find_mods(toks):
         if (t[0] == "id" and t[1] == "mod" and len(t) == 3 and not isid(toks, i + 1)
                 and not isp(toks, i - 1, ".") and not (isp(toks, i - 1, ":") and isp(toks, i - 2, ":"))):
             raise Insp("mod-form")
+        # DPOL-1: マクロ呼び出しの引数（`名前!` の直後の括弧の中）と macro_rules! の本体の中の `mod` は、形によらず検査不能にする。
+        # 引数の中の `mod x {}`・`mod x;` を宣言と読むと、マクロが組み立てる宣言（`m!(mod x {} y)` が `$k $b;` に入る形など）と
+        # 別の経路で同じファイルが試験専用に分類されうる
+        if t[0] == "id" and t[1] == "mod" and len(t) == 3 and any(mstack):
+            raise Insp("mod-in-macro")
         if t[0] == "id" and t[1] == "mod" and len(t) == 3 and isid(toks, i + 1) and not isp(toks, i - 1, ".") and not (isp(toks, i - 1, ":") and isp(toks, i - 2, ":")):
             name = toks[i + 1][1]
             if isp(toks, i + 2, ";"):
@@ -470,9 +476,15 @@ def find_mods(toks):
                 continue
             if isp(toks, i + 2, "{"):
                 stack.append(name)
+                mstack.append(False)
                 i += 3
                 continue
             raise Insp("mod-syntax")
+        if t[0] == "p" and t[1] in "([{":
+            mstack.append((isp(toks, i - 1, "!") and isid(toks, i - 2))
+                          or (isid(toks, i - 1) and isp(toks, i - 2, "!") and isid(toks, i - 3, "macro_rules")))
+        elif t[0] == "p" and t[1] in ")]}" and mstack:
+            mstack.pop()
         if t[0] == "p" and t[1] == "{":
             stack.append(None)
         elif t[0] == "p" and t[1] == "}":
@@ -1374,6 +1386,19 @@ def selftest():
         got, r = rules_of(src, {"src/x.rs": "fn f() { let _ = std::fs::read(\"x\"); }"})
         if got or not any("mod-macro-variable" in e for e in r["errors"]):
             bad.append("mod with a macro variable name (%s) is not an error: %s %s" % (k, got, r["errors"]))
+    # マクロ呼び出しの引数・macro_rules! の本体の中の `mod` は形によらず検査不能（`m!(mod x {} y)`・`m!(mod x; y)` と囮の x.rs）
+    for k, src in {
+        "inline-decoy": "macro_rules! m { ($k:tt $a:ident {} $b:ident) => { $k $b; } }\nm!(mod x {} y);\n#[cfg(all(test, any()))]\nmod y;",
+        "semi-decoy": "macro_rules! m { ($k:tt $a:ident ; $b:ident) => { $k $b; } }\nm!(mod x; y);\n#[cfg(all(test, any()))]\nmod y;",
+        "brace-call": "m! { mod x; }\n#[cfg(test)]\nmod y;",
+        "bracket-call": "m![mod x {}];\n#[cfg(test)]\nmod y;",
+    }.items():
+        got, r = rules_of(src, {"src/x.rs": "fn f() {}", "src/y.rs": "fn f() { let _ = std::fs::read(\"x\"); }"})
+        if got or not any("mod-in-macro" in e for e in r["errors"]):
+            bad.append("mod inside a macro (%s) is not an error: %s %s" % (k, got, r["errors"]))
+    got, r = rules_of("mod a;\nmod b { mod c; }\nfn f() { if !(1 == 2) {} let _ = x != (3); }", {"src/a.rs": "", "src/b/c.rs": ""})
+    if got or r["errors"]:
+        bad.append("ordinary mod declarations and negations are rejected: %s %s" % (got, r["errors"]))
     # `mod` をマクロの引数として渡す形（`m!(mod, x)`）も、宣言を数えずに試験専用へ分類させうるので検査不能にする
     src = "macro_rules! m { ($k:tt, $n:ident) => { $k $n; } }\nm!(mod, x);\n#[cfg(all(test, any()))]\nmod x;"
     got, r = rules_of(src, {"src/x.rs": "fn f() { let _ = std::fs::read(\"x\"); }"})
