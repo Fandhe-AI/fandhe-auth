@@ -243,7 +243,7 @@ fn is_ref_shape(s: &str) -> bool {
 /// 登録簿の値が現れないことの確認まで（it-run の記録に入るのは欄名と印だけで、設定の値が届く経路は無い）。
 /// 署名鍵の秘密値（PKCS#8 の全文と `d`）は、試験の側で鍵を作って登録簿に入れて照合する（`tests/trial_run.rs` の
 /// `signing_key_with_secrets`。#6050）。
-// TODO(TASK-500): ハーネスの出力を it-harness の `checked_scan` の後処理へ結線する（AAUD-30・AAUD-31。#1392）。
+// 後処理の走査は `tests/trial_run.rs` の `post_scan` が `checked_scan` で行う（AAUD-30・AAUD-31）。
 // 出力の面の秘密値の扱いは TASK-518（SECR-23。#1407）。
 pub(crate) fn is_fixed_shape(text: &str) -> bool {
     text.len() <= MAX_RECORD_BYTES
