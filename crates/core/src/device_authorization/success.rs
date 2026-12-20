@@ -83,7 +83,7 @@ impl StartSuccess {
         })
     }
 
-    /// 成功応答に付けるヘッダ（DGRT-22）。本文（`members()`）と同じ値から取り出し、出力は組込み先が行う（LIB-1）。
+    /// 成功応答に付けるヘッダ（DGRT-22）。固定の定数 `START_SUCCESS_CACHE_CONTROL`（no-store）だけを返し、本文の値には依らない。出力は組込み先が行う（LIB-1）。
     #[must_use]
     pub(crate) fn headers(&self) -> [(&'static str, &'static str); 1] {
         [START_SUCCESS_CACHE_CONTROL]
