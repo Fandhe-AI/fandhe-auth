@@ -2,7 +2,7 @@
 //!
 //! 読み方: 本体 4 crate（`core`・`secret`・`db-tests`・`client`）の `src/` の全 `.rs`（コメントを除く。`#[cfg(test)]` も数える）と `Cargo.toml` を、
 //! 規則 RL1〜RL8 で数える（0 件で合格）。RL1 待ち受け・RL2 シグナル・RL3 監視と更新時刻・RL4 再読み込みの名前・
-//! RL5 登録の `&mut self`・RL6 登録の内部の可変性とファイル・環境変数・RL7 `AuthConfig` の `&mut self`・RL8 監視系の直接の依存。
+//! RL5 登録の `&mut self`・RL6 登録の内部の可変性とファイル・環境変数・RL7 `AuthConfig` の `&mut self`（空白・ライフタイム付きも）・RL8 監視系の直接の依存。
 //! 外す口（許可リスト・環境変数・feature）は置かない（`DPOL-30`〜`DPOL-32`）。誤検出は語の一覧か名前を直して解く。
 //!
 //! 限界: 一覧に無い名前、マクロで組む名前、推移の依存（runtime・HTTP は `make lib-deps`）、組込み先の実行時の経路は見えない。
@@ -323,6 +323,34 @@ fn find_all(text: &str, needle: &str) -> Vec<usize> {
         .collect()
 }
 
+/// `&mut self`（`& mut self`・`&'a mut self` を含む）の出現の行番号。
+fn find_mut_self(text: &str) -> Vec<usize> {
+    let b = text.as_bytes();
+    text.match_indices("mut self")
+        .filter(|(i, _)| {
+            let mut j = *i;
+            let skip_ws = |mut j: usize| {
+                while j > 0 && b[j - 1].is_ascii_whitespace() {
+                    j -= 1;
+                }
+                j
+            };
+            j = skip_ws(j);
+            if j > 0 && (b[j - 1].is_ascii_alphanumeric() || b[j - 1] == b'_') {
+                let mut k = j;
+                while k > 0 && (b[k - 1].is_ascii_alphanumeric() || b[k - 1] == b'_') {
+                    k -= 1;
+                }
+                if k > 0 && b[k - 1] == b'\'' {
+                    j = skip_ws(k - 1);
+                }
+            }
+            j > 0 && b[j - 1] == b'&'
+        })
+        .map(|(i, _)| line_of(text, i))
+        .collect()
+}
+
 /// 本番の部分: 最初の `#[cfg(test)] mod ...` の行より前。
 /// 項目単位の `#[cfg(test)]`（`mod` 以外）は本番の部分を切らない（後ろの本番コードを外さないため）。
 fn prod_part(text: &str) -> &str {
@@ -468,6 +496,11 @@ fn fn_names(text: &str) -> Vec<(usize, String)> {
     out
 }
 
+/// 依存名の照合用: 引用符（`"`・`'`）を除き、`_` を `-` にそろえる。
+fn norm_dep(k: &str) -> String {
+    k.trim_matches(|c| c == '"' || c == '\'').replace('_', "-")
+}
+
 fn manifest_violations(name: &str, text: &str) -> Vec<String> {
     let mut v = Vec::new();
     let mut in_deps = false;
@@ -483,7 +516,8 @@ fn manifest_violations(name: &str, text: &str) -> Vec<String> {
                 .filter(|(p, _)| kind(p))
                 .map(|(_, k)| k.to_string());
             if let Some(k) = &table_key {
-                let k = k.trim_matches('"');
+                let k = norm_dep(k);
+                let k = k.as_str();
                 if RL8.iter().any(|p| k.starts_with(p)) {
                     v.push(format!("RL8 {name}:{} {k}", n + 1));
                 }
@@ -493,12 +527,13 @@ fn manifest_violations(name: &str, text: &str) -> Vec<String> {
         if !in_deps && table_key.is_none() {
             continue;
         }
-        let key = line
-            .split(['=', ' '])
-            .next()
-            .unwrap_or("")
-            .trim_matches('"');
-        let renamed = RL8.iter().any(|p| line.contains(&format!("\"{p}")));
+        let key = line.split(['=', ' ']).next().unwrap_or("");
+        let key = norm_dep(key);
+        let key = key.as_str();
+        let renamed = RL8.iter().any(|p| {
+            let l = line.replace('_', "-");
+            l.contains(&format!("\"{p}")) || l.contains(&format!("'{p}"))
+        });
         if (in_deps && RL8.iter().any(|p| key.starts_with(p))) || renamed {
             v.push(format!("RL8 {name}:{} {key}", n + 1));
         }
@@ -599,7 +634,7 @@ fn check(
         return Err("auth_config.rs に錨 `impl AuthConfig {` が無い".into());
     }
     v.extend(
-        find_all(ac, "&mut self")
+        find_mut_self(ac)
             .into_iter()
             .map(|l| format!("RL7 {AUTH_CONFIG}:{l}")),
     );
@@ -810,6 +845,18 @@ fn rl6_detects_interior_mutability_and_io_in_registry_prod_part_only() {
 }
 
 #[test]
+fn rl7_detects_spaced_and_lifetime_mut_self() {
+    for src in [
+        "fn s(& mut self) {}",
+        "fn s(&'a mut self) {}",
+        "fn s(&'a  mut self) {}",
+    ] {
+        let v = with_file(AUTH_CONFIG, &format!("impl AuthConfig {{\n    {src}\n}}\n"));
+        assert_eq!(rules(&v), vec!["RL7"], "{src}");
+    }
+}
+
+#[test]
 fn rl7_detects_mut_self_in_auth_config_but_not_consuming_builders() {
     let v = with_file(
         AUTH_CONFIG,
@@ -832,6 +879,10 @@ fn rl8_detects_watcher_dependencies_but_not_dev_dependencies() {
         "[dependencies]\nnotify-debouncer-mini = { version = \"0.4\" }\n",
         "[build-dependencies]\nsignal-hook = \"0.3\"\n",
         "[target.'cfg(unix)'.dependencies]\nctrlc = \"3\"\n",
+        "[dependencies]\nsignal_hook = \"0.3\"\n",
+        "[dependencies]\n'notify' = \"6\"\n",
+        "[dependencies.'signal_hook']\nversion = \"0.3\"\n",
+        "[dependencies]\nw = { package = 'inotify', version = \"0.10\" }\n",
         "[dependencies.hotwatch]\nversion = \"0.5\"\n",
         "[dependencies]\nw = { package = \"inotify\", version = \"0.10\" }\n",
     ] {
