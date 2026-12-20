@@ -421,6 +421,89 @@ fn default_summaries_follow_the_key_list() {
     );
 }
 
+/// 解除の既定の実装を確かめる参照モデル。`unlink_external_identity` を上書きしない
+/// （ほかの操作は行と記録の件数を持つだけで、既定の実装が何も変えないことを見るための器）。
+struct UnlinkDefaultModel {
+    rows: Mutex<Vec<(PrincipalId, ExternalIdentityKey)>>,
+    records: Mutex<usize>,
+}
+
+impl IdentityLinkStore for UnlinkDefaultModel {
+    fn link_external_identity(
+        &self,
+        link: Recorded<ExternalIdentityLink>,
+    ) -> impl Future<Output = Result<IdentityLinkOutcome, StoreError>> + Send {
+        let (l, recs) = link.into_parts();
+        self.rows
+            .lock()
+            .unwrap()
+            .push((l.principal().clone(), l.key().clone()));
+        *self.records.lock().unwrap() += recs.len();
+        std::future::ready(Ok(IdentityLinkOutcome::Linked))
+    }
+
+    fn find_linked_principal(
+        &self,
+        _: &ExternalIdentityKey,
+    ) -> impl Future<Output = Result<Option<PrincipalId>, StoreError>> + Send {
+        std::future::ready(Ok(None))
+    }
+
+    fn list_external_identities(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<Vec<ExternalIdentityKey>, StoreError>> + Send {
+        let r = self
+            .rows
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(p, _)| p == principal)
+            .map(|(_, k)| k.clone())
+            .collect();
+        std::future::ready(Ok(r))
+    }
+}
+
+/// `IDLK-8`・`AUDB-74`・`HOST-23`: 解除の既定の実装（上書きしない型）は `Ok(Unsupported)` を返し、
+/// 行も記録も変えない。`Unsupported` は「解除していない」で、`Unlinked`・`NotLinked` とは別の結果（〔モック〕）。
+#[test]
+fn default_unlink_is_unsupported_and_changes_nothing() {
+    let m = UnlinkDefaultModel {
+        rows: Mutex::new(vec![]),
+        records: Mutex::new(0),
+    };
+    block_on(m.link_external_identity(Recorded::new(
+        ExternalIdentityLink::new(pid(1), key("c1", "i", "s1")),
+        ChangeKind::Link,
+    )))
+    .unwrap();
+    let before_rows = m.rows.lock().unwrap().clone();
+    let before_records = *m.records.lock().unwrap();
+    assert_eq!(before_rows.len(), 1);
+
+    // 連結済みの鍵・連結の無い鍵・ほかの本人の鍵のいずれでも、結果は Unsupported のまま。
+    for (p, k) in [
+        (1, key("c1", "i", "s1")),
+        (1, key("c9", "i", "s9")),
+        (2, key("c1", "i", "s1")),
+    ] {
+        let got = block_on(m.unlink_external_identity(Recorded::new(
+            ExternalIdentityUnlink::new(pid(p), k),
+            ChangeKind::Unlink,
+        )));
+        assert_eq!(got, Ok(IdentityUnlinkOutcome::Unsupported));
+        assert_ne!(got, Ok(IdentityUnlinkOutcome::Unlinked));
+        assert_ne!(got, Ok(IdentityUnlinkOutcome::NotLinked));
+    }
+    assert_eq!(*m.rows.lock().unwrap(), before_rows);
+    assert_eq!(*m.records.lock().unwrap(), before_records);
+    assert_eq!(
+        block_on(m.list_external_identities(&pid(1))).unwrap(),
+        vec![key("c1", "i", "s1")]
+    );
+}
+
 #[test]
 fn stored_link_returns_given_values_and_summary_copies_only_allowed() {
     let k = key("c", "i", "s");
