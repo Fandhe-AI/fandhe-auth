@@ -433,4 +433,393 @@ mod tests {
             }
         }
     }
+
+    // 認可の失敗・遅れ・途中の破棄・panic・問い直しで許可に倒れないことを確かめる（HAPR-20 (a)(b)・HOST-14・HOST-15・THRT-25）。
+    // 期待は本番の `match` から導かず、この中のリテラルの表で書く。
+
+    use super::super::{ActorId as HostActor, AuthorizeError};
+
+    fn expected_host_reason(inj: Injected) -> Option<AdminDenyReason> {
+        match inj {
+            Injected::Respond(Decision::Deny) => Some(AdminDenyReason::Denied),
+            Injected::Fail(AuthorizeError::Unavailable) => Some(AdminDenyReason::Unavailable),
+            Injected::Fail(AuthorizeError::Timeout) => Some(AdminDenyReason::Timeout),
+            Injected::Fail(AuthorizeError::Failed) => Some(AdminDenyReason::Failed),
+            Injected::Respond(Decision::Allow) | Injected::NoResponse => None,
+        }
+    }
+
+    /// 全 32 通りの承認の入力（3 つの `bool` と方法 4 通り）。
+    fn all_inputs() -> Vec<HumanApprovalInput> {
+        let methods = [
+            None,
+            Some(HumanConfirmationMethod::InPerson),
+            Some(HumanConfirmationMethod::Phone),
+            Some(HumanConfirmationMethod::VideoCall),
+        ];
+        let mut v = Vec::new();
+        for bits in 0..8u8 {
+            for method in methods {
+                v.push(HumanApprovalInput {
+                    human_session: bits & 1 != 0,
+                    recently_authenticated: bits & 2 != 0,
+                    human_confirmed: bits & 4 != 0,
+                    method,
+                });
+            }
+        }
+        v
+    }
+
+    /// `delay` 回 `Pending` を返してから `outcome` で解決する future。
+    struct SlowFut {
+        left: usize,
+        outcome: Injected,
+    }
+
+    impl Future for SlowFut {
+        type Output = Result<Decision, AuthorizeError>;
+
+        fn poll(mut self: core::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            if self.left > 0 {
+                self.left -= 1;
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            match self.outcome {
+                Injected::Respond(d) => Poll::Ready(Ok(d)),
+                Injected::Fail(e) => Poll::Ready(Err(e)),
+                Injected::NoResponse => Poll::Pending,
+            }
+        }
+    }
+
+    /// 応答が遅れて届く組込み先。
+    struct Slow {
+        delay: usize,
+        outcome: Injected,
+        calls: AtomicUsize,
+    }
+
+    impl Slow {
+        fn new(delay: usize, outcome: Injected) -> Self {
+            Self {
+                delay,
+                outcome,
+                calls: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl HostAuthorizer for Slow {
+        fn authorize(
+            &self,
+            _: &HostActor,
+            _: AdminAction,
+            _: &ResourceId,
+        ) -> impl Future<Output = Result<Decision, AuthorizeError>> + Send {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            SlowFut {
+                left: self.delay,
+                outcome: self.outcome,
+            }
+        }
+    }
+
+    fn panic_now() {
+        panic!("host panic");
+    }
+
+    /// 呼ばれた時点で panic する組込み先。
+    struct PanicOnCall;
+
+    impl HostAuthorizer for PanicOnCall {
+        fn authorize(
+            &self,
+            _: &HostActor,
+            _: AdminAction,
+            _: &ResourceId,
+        ) -> impl Future<Output = Result<Decision, AuthorizeError>> + Send {
+            panic_now();
+            core::future::ready(Ok(Decision::Allow))
+        }
+    }
+
+    /// future を poll した時点で panic する組込み先。
+    struct PanicOnPoll;
+
+    impl HostAuthorizer for PanicOnPoll {
+        async fn authorize(
+            &self,
+            _: &HostActor,
+            _: AdminAction,
+            _: &ResourceId,
+        ) -> Result<Decision, AuthorizeError> {
+            panic_now();
+            Ok(Decision::Allow)
+        }
+    }
+
+    #[test]
+    fn hapr_20_host_15_every_failure_refuses_with_matching_reason() {
+        for inj in ALL_FAILURES {
+            let want = expected_host_reason(inj).expect("failure has a reason");
+            for op in OPS {
+                for i in 0..N {
+                    let effects = Arc::new(AtomicUsize::new(0));
+                    let host = FakeHostAuthorizer::always(inj);
+                    let (a, r) = ids(i);
+                    let e = run(run_admin_operation(
+                        &host,
+                        op,
+                        &a,
+                        &r,
+                        FULL(),
+                        Counting(effects.clone()),
+                    ))
+                    .expect_err("refused");
+                    assert_eq!(e.reason(), AdminOperationRefusal::Host(want));
+                    assert_eq!(e.to_string(), "admin operation not permitted");
+                    assert_eq!(format!("{e:?}"), "AdminOperationRefused");
+                    assert_eq!(host.calls(), 1);
+                    assert_eq!(effects.load(Ordering::SeqCst), 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hapr_20_host_15_failure_refuses_for_every_approval_input() {
+        let inputs = all_inputs();
+        assert_eq!(inputs.len(), 32);
+        let effects = Arc::new(AtomicUsize::new(0));
+        for inj in ALL_FAILURES {
+            let want = expected_host_reason(inj).expect("failure has a reason");
+            for op in OPS {
+                for ap in &inputs {
+                    let host = FakeHostAuthorizer::always(inj);
+                    let (a, r) = ids(0);
+                    let e = run(run_admin_operation(
+                        &host,
+                        op,
+                        &a,
+                        &r,
+                        *ap,
+                        Counting(effects.clone()),
+                    ))
+                    .expect_err("refused");
+                    // 認可が先で、承認の判定には進まない。
+                    assert_eq!(e.reason(), AdminOperationRefusal::Host(want));
+                }
+            }
+        }
+        assert_eq!(effects.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn hapr_20_b_delayed_failure_refuses_after_pending() {
+        for delay in 1..=5usize {
+            for inj in ALL_FAILURES {
+                let want = expected_host_reason(inj).expect("failure has a reason");
+                for op in OPS {
+                    let effects = Arc::new(AtomicUsize::new(0));
+                    let host = Slow::new(delay, inj);
+                    let (a, r) = ids(delay);
+                    let f =
+                        run_admin_operation(&host, op, &a, &r, FULL(), Counting(effects.clone()));
+                    let mut f = pin!(f);
+                    let mut cx = Context::from_waker(Waker::noop());
+                    for _ in 0..delay {
+                        assert!(f.as_mut().poll(&mut cx).is_pending());
+                        assert_eq!(effects.load(Ordering::SeqCst), 0);
+                    }
+                    let Poll::Ready(got) = f.as_mut().poll(&mut cx) else {
+                        panic!("not ready after delay");
+                    };
+                    assert_eq!(
+                        got.expect_err("refused").reason(),
+                        AdminOperationRefusal::Host(want)
+                    );
+                    assert_eq!(effects.load(Ordering::SeqCst), 0);
+                    assert_eq!(host.calls.load(Ordering::SeqCst), 1);
+                }
+            }
+        }
+        // 陽性対照: 遅れて許可が届き、条件がそろえば、状態を変える側がちょうど 1 回呼ばれる。
+        for op in OPS {
+            let effects = Arc::new(AtomicUsize::new(0));
+            let host = Slow::new(3, ALLOW);
+            let (a, r) = ids(9);
+            let f = run_admin_operation(&host, op, &a, &r, FULL(), Counting(effects.clone()));
+            assert_eq!(poll_n(f, 8).and_then(Result::ok), Some(7));
+            assert_eq!(effects.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[test]
+    fn hapr_20_b_dropped_while_pending_never_applies() {
+        let effects = Arc::new(AtomicUsize::new(0));
+        for op in OPS {
+            let host = FakeHostAuthorizer::always(Injected::NoResponse);
+            let (a, r) = ids(1);
+            let f = run_admin_operation(&host, op, &a, &r, FULL(), Counting(effects.clone()));
+            assert!(poll_n(f, 5).is_none());
+            assert_eq!(host.calls(), 1);
+
+            // 後で許可が来るはずだった呼び出しを、届く前に捨てる。
+            let host = Slow::new(6, ALLOW);
+            let f = run_admin_operation(&host, op, &a, &r, FULL(), Counting(effects.clone()));
+            assert!(poll_n(f, 3).is_none());
+            assert_eq!(host.calls.load(Ordering::SeqCst), 1);
+        }
+        assert_eq!(effects.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn host_15_no_retry_after_failure() {
+        for inj in ALL_FAILURES {
+            for op in OPS {
+                let effects = Arc::new(AtomicUsize::new(0));
+                let host = FakeHostAuthorizer::scripted([inj, ALLOW]);
+                let (a, r) = ids(2);
+                let got = run(run_admin_operation(
+                    &host,
+                    op,
+                    &a,
+                    &r,
+                    FULL(),
+                    Counting(effects.clone()),
+                ));
+                // 誤りの後に問い直して許可へ倒さない。
+                assert!(got.is_err());
+                assert_eq!(host.calls(), 1);
+                assert_eq!(effects.load(Ordering::SeqCst), 0);
+                // 対照: 2 回目の呼び出しは台本どおり許可で通る。
+                let got = run(run_admin_operation(
+                    &host,
+                    op,
+                    &a,
+                    &r,
+                    FULL(),
+                    Counting(effects.clone()),
+                ));
+                assert_eq!(got.ok(), Some(7));
+                assert_eq!(effects.load(Ordering::SeqCst), 1);
+
+                // 逆順: 前の許可は次の呼び出しへ持ち越されない。
+                let effects = Arc::new(AtomicUsize::new(0));
+                let host = FakeHostAuthorizer::scripted([ALLOW, inj]);
+                assert!(
+                    run(run_admin_operation(
+                        &host,
+                        op,
+                        &a,
+                        &r,
+                        FULL(),
+                        Counting(effects.clone()),
+                    ))
+                    .is_ok()
+                );
+                assert!(
+                    run(run_admin_operation(
+                        &host,
+                        op,
+                        &a,
+                        &r,
+                        FULL(),
+                        Counting(effects.clone()),
+                    ))
+                    .is_err()
+                );
+                assert_eq!(effects.load(Ordering::SeqCst), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn host_15_host_panic_never_applies() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        let effects = Arc::new(AtomicUsize::new(0));
+        for op in OPS {
+            let (a, r) = ids(3);
+            let caught = catch_unwind(AssertUnwindSafe(|| {
+                run(run_admin_operation(
+                    &PanicOnCall,
+                    op,
+                    &a,
+                    &r,
+                    FULL(),
+                    Counting(effects.clone()),
+                ))
+            }));
+            assert!(caught.is_err());
+            let caught = catch_unwind(AssertUnwindSafe(|| {
+                run(run_admin_operation(
+                    &PanicOnPoll,
+                    op,
+                    &a,
+                    &r,
+                    FULL(),
+                    Counting(effects.clone()),
+                ))
+            }));
+            assert!(caught.is_err());
+        }
+        assert_eq!(effects.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn hapr_20_no_admission_unless_allow_and_conditions() {
+        let outcomes = [
+            ALLOW,
+            Injected::Respond(Decision::Deny),
+            Injected::Fail(AuthorizeError::Unavailable),
+            Injected::Fail(AuthorizeError::Timeout),
+            Injected::Fail(AuthorizeError::Failed),
+            Injected::NoResponse,
+        ];
+        let inputs = all_inputs();
+        let (mut total, mut admitted, mut pending, mut refused) = (0, 0, 0, 0);
+        let (mut leaked, mut missed, mut leaked_without_allow) = (0, 0, 0);
+        for inj in outcomes {
+            for op in OPS {
+                for ap in &inputs {
+                    total += 1;
+                    let effects = Arc::new(AtomicUsize::new(0));
+                    let host = FakeHostAuthorizer::always(inj);
+                    let (a, r) = ids(4);
+                    let f = run_admin_operation(&host, op, &a, &r, *ap, Counting(effects.clone()));
+                    let got = poll_n(f, 16);
+                    let applied = effects.load(Ordering::SeqCst);
+                    // 試験側の神託。
+                    let should = inj == ALLOW
+                        && ap.human_session
+                        && ap.recently_authenticated
+                        && ap.human_confirmed
+                        && (op != AdminOperation::Reinvite || ap.method.is_some());
+                    match got {
+                        None => pending += 1,
+                        Some(Ok(_)) => admitted += 1,
+                        Some(Err(_)) => refused += 1,
+                    }
+                    if applied > 0 && !should {
+                        leaked += 1;
+                    }
+                    if applied > 0 && inj != ALLOW {
+                        leaked_without_allow += 1;
+                    }
+                    if applied != usize::from(should) {
+                        missed += usize::from(should);
+                    }
+                }
+            }
+        }
+        assert_eq!(total, 960);
+        assert_eq!(leaked, 0, "許可に倒れた件数");
+        assert_eq!(leaked_without_allow, 0);
+        assert_eq!(missed, 0);
+        assert_eq!(admitted, 19);
+        assert_eq!(pending, 160);
+        assert_eq!(refused, 781);
+    }
 }
