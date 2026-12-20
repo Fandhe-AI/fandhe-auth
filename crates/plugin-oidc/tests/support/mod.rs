@@ -24,7 +24,7 @@ impl MockThirdPlugin {
 
     /// 現行の契約の版・能力なしの記述子を返す。
     pub fn descriptor(&self) -> PluginDescriptor {
-        PluginDescriptor::new(
+        PluginDescriptor::new_with_subject_source(
             PluginId::new(Self::PLUGIN_ID).expect("fixed id is valid"),
             self.method,
             PluginContractVersion::CURRENT,

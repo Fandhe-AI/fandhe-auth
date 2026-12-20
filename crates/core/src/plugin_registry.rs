@@ -41,7 +41,7 @@
 //!
 //! let mut registry = PluginRegistry::new();
 //! let id = PluginId::new("p").unwrap();
-//! let d = PluginDescriptor::new(
+//! let d = PluginDescriptor::new_with_subject_source(
 //!     id.clone(),
 //!     ExternalAuthMethod::Oidc,
 //!     PluginContractVersion::CURRENT,
@@ -62,7 +62,7 @@
 //!
 //! let registry = PluginRegistry::new();
 //! let shared = &registry;
-//! let d = PluginDescriptor::new(
+//! let d = PluginDescriptor::new_with_subject_source(
 //!     PluginId::new("p").unwrap(),
 //!     ExternalAuthMethod::Oidc,
 //!     PluginContractVersion::CURRENT,
@@ -115,21 +115,7 @@
 //!
 //! let _ = SubjectSource::Email;
 //! ```
-//! 出所を渡さない記述子は作れない（既定値を置かない）。
-//! ```compile_fail
-//! use fandhe_auth_core::external_login::PluginId;
-//! use fandhe_auth_core::plugin_registry::{
-//!     ExternalAuthMethod, PluginContractVersion, PluginDescriptor,
-//! };
-//! use std::collections::BTreeSet;
-//!
-//! let _ = PluginDescriptor::new(
-//!     PluginId::new("p").unwrap(),
-//!     ExternalAuthMethod::Oidc,
-//!     PluginContractVersion::CURRENT,
-//!     BTreeSet::new(),
-//! );
-//! ```
+//! 出所を渡さない `new` は方式から決まる出所を使う（互換のため。下の `new` の説明）。
 
 // TODO(TASK-743): 有効化の入口（`validate_connection` と結果を受ける口）で、接続の Plugin を `contains` で引き、未登録なら拒否する（PLG-23）。
 // TODO(TASK-745): 必須の能力の検査を足す（`PLG-24` の期待は緩めない）。
@@ -188,7 +174,7 @@ impl PluginContractVersion {
 /// メール・表示名・ログイン名の値は置かない（識別は `IDLK-1` の 3 つ組だけ）。値を足すのは minor（`LIB-8`）で、
 /// 人が決めて記録した後に限る（`D-2026-12-11-1` の (3)(問3)）。
 /// 本体は宣言を信じるだけで、外部 IdP が実際に再割り当てしないかは確かめられない。確かめるのは Plugin と組込み先で、
-/// 提供元の文書による。提供元ごとの項目の対応は未決（同 (5)(d)）。
+/// 提供元の文書による。提供元ごとの項目の対応は未決（`D-2026-12-19-4` の (5)(d)）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum SubjectSource {
@@ -230,8 +216,30 @@ pub struct PluginDescriptor {
 }
 
 impl PluginDescriptor {
-    /// 全ての欄を引数で明示して作る。合格する既定値は置かない（`PLG-24`）。
+    /// 出所を方式から決めて作る（互換のため。`TASK-732` 3/8）。OIDC 型は `OidcSub`、OAuth 型は `OauthStableId` で、
+    /// 登録の検査が許す組だけを選ぶ（権限を緩めない）。SAML は方式の検査で先に拒否される暫定で、出所は `OidcSub` とする。
+    /// 出所を明示するときは [`Self::new_with_subject_source`] を使う。
     pub fn new(
+        plugin_id: PluginId,
+        method: ExternalAuthMethod,
+        contract_version: PluginContractVersion,
+        capabilities: BTreeSet<PluginCapability>,
+    ) -> Self {
+        let subject_source = match method {
+            ExternalAuthMethod::OAuth => SubjectSource::OauthStableId,
+            ExternalAuthMethod::Oidc | ExternalAuthMethod::Saml => SubjectSource::OidcSub,
+        };
+        Self::new_with_subject_source(
+            plugin_id,
+            method,
+            contract_version,
+            capabilities,
+            subject_source,
+        )
+    }
+
+    /// 全ての欄を引数で明示して作る。合格する既定値は置かない（`PLG-24`）。
+    pub fn new_with_subject_source(
         plugin_id: PluginId,
         method: ExternalAuthMethod,
         contract_version: PluginContractVersion,
@@ -394,7 +402,7 @@ mod tests {
     }
 
     fn ds(id: &str, m: ExternalAuthMethod, s: SubjectSource) -> PluginDescriptor {
-        PluginDescriptor::new(
+        PluginDescriptor::new_with_subject_source(
             PluginId::new(id).unwrap(),
             m,
             V::CURRENT,
@@ -486,6 +494,17 @@ mod tests {
             Err(PluginRegisterError::SubjectSourceNotAllowed)
         );
         assert_eq!(r.register(d("a", ExternalAuthMethod::Oidc)), Ok(()));
+    }
+
+    // PLG-15: 出所を渡さない new は、方式から決まる許可の組を選ぶ（互換のため）。
+    #[test]
+    fn plg15_new_without_source_picks_allowed_pair() {
+        for m in [ExternalAuthMethod::Oidc, ExternalAuthMethod::OAuth] {
+            let desc =
+                PluginDescriptor::new(PluginId::new("a").unwrap(), m, V::CURRENT, BTreeSet::new());
+            assert_eq!(desc.subject_source(), src(m));
+            assert_eq!(PluginRegistry::new().register(desc), Ok(()));
+        }
     }
 
     // PLG-15: getter は宣言した出所を返す。

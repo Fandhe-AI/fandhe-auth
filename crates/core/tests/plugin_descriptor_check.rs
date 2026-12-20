@@ -14,7 +14,7 @@ fn pid(id: &str) -> PluginId {
 }
 
 fn d(id: &str, m: ExternalAuthMethod, v: PluginContractVersion) -> PluginDescriptor {
-    PluginDescriptor::new(
+    PluginDescriptor::new_with_subject_source(
         pid(id),
         m,
         v,

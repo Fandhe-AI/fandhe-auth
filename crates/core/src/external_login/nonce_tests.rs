@@ -106,7 +106,7 @@ impl Rng for FailFrom {
 
 pub(super) fn oauth_registry() -> PluginRegistry {
     let mut r = PluginRegistry::new();
-    r.register(PluginDescriptor::new(
+    r.register(PluginDescriptor::new_with_subject_source(
         PluginId::new("plugin-a").unwrap(),
         ExternalAuthMethod::OAuth,
         PluginContractVersion::CURRENT,

@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub(super) fn registry_of(ids: &[&str]) -> PluginRegistry {
     let mut r = PluginRegistry::new();
     for id in ids {
-        r.register(PluginDescriptor::new(
+        r.register(PluginDescriptor::new_with_subject_source(
             PluginId::new(*id).unwrap(),
             ExternalAuthMethod::Oidc,
             PluginContractVersion::CURRENT,
@@ -150,7 +150,7 @@ fn plg_23_lookalike_plugin_ids_are_not_treated_as_registered() {
 #[test]
 fn plg_23_plugin_whose_registration_was_rejected_cannot_begin() {
     let mut plugins = PluginRegistry::new();
-    let saml = PluginDescriptor::new(
+    let saml = PluginDescriptor::new_with_subject_source(
         PluginId::new("saml-plugin").unwrap(),
         ExternalAuthMethod::Saml,
         PluginContractVersion::CURRENT,

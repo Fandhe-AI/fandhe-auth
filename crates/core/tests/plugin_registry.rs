@@ -9,7 +9,7 @@ use fandhe_auth_core::plugin_registry::{
 use std::collections::BTreeSet;
 
 fn desc(id: &str) -> PluginDescriptor {
-    PluginDescriptor::new(
+    PluginDescriptor::new_with_subject_source(
         PluginId::new(id).unwrap(),
         ExternalAuthMethod::Oidc,
         PluginContractVersion::CURRENT,
@@ -79,7 +79,7 @@ fn error_display_is_fixed_english_proposal_not_in_spec() {
 }
 
 fn desc_with(id: &str, m: ExternalAuthMethod, v: PluginContractVersion) -> PluginDescriptor {
-    PluginDescriptor::new(
+    PluginDescriptor::new_with_subject_source(
         pid(id),
         m,
         v,

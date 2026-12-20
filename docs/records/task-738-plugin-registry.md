@@ -13,7 +13,7 @@
 
 ### 組込み先
 
-1. 起動処理で `PluginRegistry::new()` を作り、各 Plugin の `PluginDescriptor::new(id, method, contract_version, capabilities, subject_source)`（登録は方式と subject の出所の組も検査する。`TASK-732` 3/8）を `register(&mut self)` で明示的に登録する（`crates/core/src/plugin_registry.rs`）。
+1. 起動処理で `PluginRegistry::new()` を作り、各 Plugin の `PluginDescriptor::new(id, method, contract_version, capabilities)`（出所は方式から決まる。明示は `new_with_subject_source`。登録は方式と subject の出所の組も検査する。`TASK-732` 3/8）を `register(&mut self)` で明示的に登録する（`crates/core/src/plugin_registry.rs`）。
 2. 登録の後は `&PluginRegistry` で渡す。共有の参照からは登録できず、`compile_fail` の doctest で固定されている。
 3. 誤り `PluginRegisterError` は 4 種別: 識別子の重複・契約の版を受けない・方式を今は登録できない（SAML は暫定で拒否。`D-2026-12-02-4`）・subject の出所を受けない。拒否されても登録済みの集合は変わらない。
 4. 本体は Plugin を探さず、動的にロードせず、自動でも登録しない。契約テストに合格していない Plugin を本番に登録しないのは組込み先の責務（`PLG-22`）。
@@ -21,7 +21,7 @@
 
 ### Plugin の作者
 
-- 記述子に方式（閉じた列挙）・契約の版（`PluginContractVersion::CURRENT` と major が同じで minor が以下）・能力（今は列挙子 0）を入れる。自己申告で検査を省く欄は無い（`PLG-43`）。
+- 記述子に方式（閉じた列挙）・契約の版（`PluginContractVersion::CURRENT` と major が同じで minor が以下）・能力（今は列挙子 0）・subject の出所（`SubjectSource`。`new_with_subject_source` で明示、`new` は方式から決める）を入れる。自己申告で検査を省く欄は無い（`PLG-43`）。
 
 ### 3 種類目以降を足す人
 
@@ -37,6 +37,7 @@
 ## 変えるときの手順
 
 - 方式を足す: `register` の網羅の `match`・`plugin_registry.rs` の試験の `expected`・`ALL`（手書きで、漏れは型で検知されない）を合わせて直す。
+- 出所を足す: `subject_source_allowed`・試験の `expected_source`・`ALL_SOURCES`（手書きで、漏れは型で検知されない）を合わせて直す。方式を足すときも `subject_source_allowed` の組を決める。
 - 契約の版を上げる: `CURRENT` と、`TASK-717` の版の対応の記録を直す。
   - 2026-12-17 の追記: 対応の記録は `crates/core/plugin-contract-versions.md`、検査は `crates/core/tests/plugin_contract_version_table.rs`（`TASK-717` 5/8・#5217）。行は末尾に足す。
 - 能力の欄を足す: `TASK-745` の受け持ち（subject の出所は `TASK-732` 3/8 で足した）で、`PLG-24` の期待を緩めない。
@@ -82,7 +83,7 @@
 ## 限界・残り
 
 - `PLG-23`: 有効化の経路の拒否は `TASK-743`。`RegisteredConnection::new` が公開の間は、接続が登録済みである保証が無い（`TASK-743`）。動的ロード系の crate・探索の恒常の検査が無い。
-- `PLG-24`: 必須の能力は `TASK-745`、subject の出所は `TASK-732`、接続の方式との一致は `TASK-743`、版の対応の記録は `TASK-717`。
+- `PLG-24`: 必須の能力は `TASK-745`、subject の出所は `TASK-732` 3/8 で実装済み（提供元ごとの項目の対応は未決）、接続の方式との一致は `TASK-743`、版の対応の記録は `TASK-717`。
 - `PLG-25`: 3 種類目を契約テストに掛けることは `PLG-36` の契約テスト待ち。開始から完了までの流れは #5391・`TASK-714` の後。Plugin の trait は未決。
 - 走査は発見的で、一覧に無い名前・`concat!` やマクロで組む名前・エスケープで書いた名前は見えない。人のレビュー（`TASK-83`）の代わりにならない。
 - この Issue を閉じても上の残りは解消しない。追跡は親 #5421。

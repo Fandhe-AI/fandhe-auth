@@ -82,7 +82,7 @@ impl ConnectionLookup for Exact {
 
 fn registry(method: ExternalAuthMethod) -> PluginRegistry {
     let mut r = PluginRegistry::new();
-    r.register(PluginDescriptor::new(
+    r.register(PluginDescriptor::new_with_subject_source(
         PluginId::new("p").unwrap(),
         method,
         PluginContractVersion::CURRENT,
