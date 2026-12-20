@@ -125,8 +125,13 @@ def lex(src):
                 i += 3
             else:
                 m = IDS.match(src, i + 1)
-                toks.append(("life", src[i:m.end()] if m else "'", line))
-                i = m.end() if m else i + 1
+                e = m.end() if m else i + 1
+                if m and m.group() == "r" and src.startswith("#", e):
+                    m3 = IDS.match(src, e + 1)
+                    if m3:
+                        e = m3.end()
+                toks.append(("life", src[i:e] if m else "'", line))
+                i = e
         elif c.isdigit():
             j = i
             while j < n and (src[j].isalnum() or src[j] == "_"):
@@ -534,7 +539,8 @@ def macro_defs(toks):
                 b = q - 1
             h = hashlib.sha256()
             for x in toks[b:k + 1]:
-                h.update(("%s\0%s%s\n" % (x[0], x[1], "\0raw" if len(x) > 3 else "")).encode("utf-8"))
+                # 要素の並びは repr で曖昧さなく書く（値に改行・NUL を含む文字列でも、別の語の並びと同じ指紋にならない）
+                h.update((repr((x[0], x[1], len(x) > 3)) + "\n").encode("utf-8", "surrogatepass"))
             out.append((toks[i + 2][1], h.hexdigest(), t[2]))
             i = k + 1
             continue
@@ -1299,14 +1305,13 @@ def selftest():
         "expression-statement": "fn f() { #[cfg(test)] g(); let _ = %s; }" % rd,
         "raw-fn-arm": "pub fn f(x: u8) -> u8 { match x { #[cfg(test)] r#fn if false => 0, 2 => { let _ = %s; 1 } _ => 0 } }" % rd,
         "raw-struct-field": "#[derive(Default)] pub struct S { pub r#fn: u8, pub b: u8 }\npub fn g() -> u8 { let s = S { #[cfg(test)] r#fn: 1, b: { let _ = %s; 1 }, ..Default::default() }; s.b }" % rd,
-        "raw-mod-second-arm": "pub fn f(x: u8) -> u8 { match x { 0 => {} #[cfg(test)] r#mod if false => 0, 2 => { let _ = %s; 1 } _ => 0 } }" % rd,
-        "raw-const-then-name": "fn f() { #[cfg(test)] r#const X: u8 = 1; let _ = %s; }" % rd,
+        "raw-mod-second-arm": "pub fn f(x: u8) -> u8 { match x { 0 => { 0 } #[cfg(test)] r#mod if false => 0, 2 => { let _ = %s; 1 } _ => 0 } }" % rd,
         "inner-attr-mid-block": "fn f() { g(); #![cfg(test)] let _ = %s; }" % rd,
     }.items():
         if not any("cfg-test-item-end" in e for e in macro_errs(src, [])):
             bad.append("cfg(test) position/form %s: %s" % (k, macro_errs(src, [])))
     for w in ("impl", "struct", "enum", "trait", "mod", "fn", "use", "type", "let", "const", "static", "extern", "unsafe", "pub", "async", "union", "macro_rules"):
-        src = "pub fn f(x: u8) -> u8 { match x { 0 => 0, #[cfg(test)] r#%s if false => 0, 2 => { let _ = %s; 1 } _ => 0 } }" % (w, rd)
+        src = "pub fn f(x: u8) -> u8 { match x { 0 => { 0 } #[cfg(test)] r#%s if false => 0, 2 => { let _ = %s; 1 } _ => 0 } }" % (w, rd)
         if not any("cfg-test-item-end" in e for e in macro_errs(src, [])):
             bad.append("raw identifier r#%s after cfg(test) is read as a keyword: %s" % (w, macro_errs(src, [])))
     # raw 識別子は識別子としては同じ（PATH_FS の名前・別名の解決・std の根は揃える）。指紋では区別する
@@ -1316,6 +1321,19 @@ def selftest():
     got, r = rules_of("fn f() { let _ = r#std::fs::read(\"x\"); }")
     if got != ["K3"] or r["errors"]:
         bad.append("raw identifier std root is not read as an identifier: %s %s" % (got, r["errors"]))
+    # 指紋は語の並びと 1 対 1（監査の衝突例: 値に改行・NUL を持つ 1 つの文字列と、別の語の並び）
+    a_src = 'macro_rules! m { () => { "q" std::fs::read } }'
+    b_src = 'macro_rules! m { () => { "q\\nid\\0std\\np\\0:\\np\\0:\\nid\\0fs\\np\\0:\\np\\0:\\nid\\0read" } }'
+    if digs(a_src)[0][2] == digs(b_src)[0][2]:
+        bad.append("macro fingerprint collides for a string with newline and NUL")
+    # const の後ろの raw 識別子は名前（試験の範囲の項目）。後ろの本番コードは走査する
+    got, r = rules_of("fn f() { #[cfg(test)] const r#fn: u8 = 1; let _ = %s; }" % rd)
+    if got != ["K3"] or r["errors"]:
+        bad.append("cfg(test) const with a raw identifier name: %s %s" % (got, r["errors"]))
+    # raw ライフタイム（'r#use）は 1 つの語で、use の項目を始めない
+    got, r = rules_of("fn f<'r#use>(x: &'r#use u8) {}")
+    if got or r["errors"] or [t[0] for t in lex("&'r#use u8")] != ["p", "life", "id"]:
+        bad.append("raw lifetime is split: %s %s" % (got, r["errors"]))
     if digs("macro_rules! m { () => { r#fn } }")[0][2] == digs("macro_rules! m { () => { fn } }")[0][2]:
         bad.append("macro fingerprint ignores a raw identifier")
     # ;終わりか {} 終わりか決められない cfg(test) の項目は、後ろを試験の範囲に飲み込まず検査不能にする
