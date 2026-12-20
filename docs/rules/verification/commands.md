@@ -24,6 +24,7 @@
 | 監査の記録が持つ内部 ID の外への出口（`crates/*/src/`） | `make audit-ids` | R1〜R3 が 0 件で検査不能も無い（終了コード 0。1 = 違反か自己試験の失敗、2 = 検査不能）。発見的な走査で、人のレビュー（TASK-83）の代わりにならず、AAUD-42 を確定にしない。`make check` にも入る（TASK-785 4/4。名前は暫定） |
 | Plugin の引数の範囲 | `make plugin-args` | 自己試験が通り、`crates/` の P1〜P3 が 0 件（終了コード 0。1 = 違反か自己試験の失敗、2 = 検査不能。trait が無い間は 2 で、合格として扱わない）。発見的な走査で、人のレビュー（TASK-83）の代わりにならない。`make check` には入れない（PLG-20・TASK-737 2/6。名前は暫定） |
 | cargo-audit が読む設定 | `make audit-cfg`（取得の前）・`make audit-cfg-nofetch`（`--no-fetch` の前） | 承認していない `audit.toml` が無いことの検査。後者は advisory-db の状態も確かめる（DPOL-33・DPOL-34・TASK-679。名前は暫定） |
+| advisory DB の取得（`scripts/fetch-advisory-db.sh`） | `make audit-fetch`（通信する） | 取得がちょうど 1 回で、2 つの道具の DB の HEAD が一致し変更 0 件（終了コード 0）。回帰は `make test-hooks` の part 25（通信しない）。DPOL-33 を確定にしない（TASK-679 1/4。名前は暫定） |
 | `lefthook.yml`・`scripts/hooks/` の時間予算 | `time lefthook run pre-commit --all-files` | `.claude/rules/git-hooks.md` の時間予算の確認 |
 | 秘密情報の検査規則（`scripts/hooks/secret-scan.sh`） | `make secret-scan` と `make test-hooks` | 追跡ファイル全体で合計 0 件（終了コード 0）。規則の追加は `scripts/hooks/test-hooks-N.sh` の該当する part にも足す |
 | `Makefile`・`scripts/*.sh` | `make help` と `scripts/help.sh` の一致 | `.claude/rules/makefile.md` の手順 5 |
