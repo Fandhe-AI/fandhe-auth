@@ -38,6 +38,7 @@ cat <<'EOF'
   jwt-features scripts/check-jwt-features.sh jsonwebtoken の暗号 backend の feature が aws_lc_rs だけの検査（本番の木で rust_crypto が無く aws_lc_rs があること。許可の表の外の feature も違反。参考の B・C・D は警告。jsonwebtoken が 0 件でも合格だが DPOL-17 を満たしたとは言わない。名前・規則は〔提案〕で暫定。RP 向け crate が走査の範囲に無ければ検査不能（2）。自己試験つき。検査のみ）
   rsa-absent scripts/check-rsa-absent.sh bans と `cargo tree -i rsa` の両方で本番 crate 全体に rsa が 0 件の検査（bans の banned 診断を JSON で数え、本番の木の逆引きは「一致なし」または「出力なし」だけ合格。deny.toml の rsa の項目と graph の形も検査。bans の rsa 以外の error は参考の件数で、残る間は DPOL-18 を満たしたとは言わない。規則は〔提案〕で暫定。RP 向け crate が走査の範囲に無ければ検査不能（2）。自己試験つき。検査のみ）
   license-exceptions scripts/check-license-exceptions.sh deny.toml の LGPL の例外（r-efi@=6.0.0）の前提の検査（cargo metadata と Cargo.lock で r-efi が crates.io 由来・6.0.0・三重の式であること、deny.toml の例外が 1 件だけであること。自己試験つき。検査のみ）
+  deny-expiry scripts/check-deny-expiry.sh   deny.toml の例外の期限切れ・期限の欠けの検査（例外ごとの `# 期限: YYYY-MM-DD` を UTC の今日と比べる。自己試験つき。0 合格・1 違反・2 検査不能。検査のみ）
   crypto-scan scripts/check-crypto-primitives.sh 自作の暗号処理の走査（合否は本番メンバーの C1〜C5。試験専用 crate と N1・N2 は参考の警告。発見的で人のレビューの代わりにならない。make check からも呼ばれる。検査のみ）
   ci-needs    scripts/check-ci-complete.sh   ci-complete の needs と ci.yml の全ジョブの一致・if: always()・skipped の許容の対の検査（ci-complete の本文と、ci.yml と同じディレクトリの pr-title.yml のファイル全体は正規形と照合し、解釈できない・不正な UTF-8・シンボリックリンクは終了コード 2。同じディレクトリの別の workflow ファイルのジョブの check 名が `ci-complete`・`pr-title.yml` の check 名と同じ形（ジョブ ID が `ci-complete` なら `name` の値によらず。`ci.yml` 内の `pr-title.yml` と同名のジョブを含む。大文字小文字・空白の連なりを畳む）と、照合できない形（名前の式・`~`／`null` の `name`・閉じない引用符やフロー形式（深い行を含む）・`strategy`・読めない構造）も終了コード 2。発見的な行の走査で YAML を完全には解釈せず、限界は script の冒頭に書いてある。make check からも呼ばれる。検査のみ）
   html-scan   scripts/check-safe-html.sh     HTML の出力が SafeHtml に限られることの走査（合否は本番メンバーの H0〜H11。試験専用 crate は参考の警告。発見的で人のレビューの代わりにならない。検査のみ）
@@ -49,7 +50,7 @@ cat <<'EOF'
   audit-cfg   scripts/check-audit-config.sh fetch  cargo-audit が読む設定が無いこと（承認済みは無し）の検査。取得の前の段（CARGO_HOME は既定のみ。cargo-audit 0.22.2 の読み込み先。検査のみ）
   audit-cfg-nofetch scripts/check-audit-config.sh no-fetch  audit-cfg の取得なしの段（cargo-audit --no-fetch の前。advisory-db の状態の検査を加える。検査のみ）
   audit-fetch scripts/fetch-advisory-db.sh  advisory DB の取得を 1 回に固定する入口（git で 1 回取得し、2 つの道具の DB を同じ commit にそろえる。変更のある DB は消さず 2 で止める。通信する）
-  audit-run   scripts/run-dependency-audit.sh  取得なしの依存の監査の実行の入口（cargo-deny 4 検査と cargo-audit を 2 つの lockfile で流す。cargo-deny は --locked --disable-fetch、cargo-audit は --no-fetch。0 全て合格・1 検出あり・2 検査不能）
+  audit-run   scripts/run-dependency-audit.sh  取得なしの依存の監査の実行の入口（cargo-deny 4 検査と cargo-audit を 2 つの lockfile で流す。cargo-deny は --locked --disable-fetch、cargo-audit は --no-fetch。例外の期限の確認も含む。0 全て合格・1 検出あり・2 検査不能）
   pg-check    scripts/dev-pg-check.sh        開発・検証用 PostgreSQL の起動の確かめ（起動中が対象。起動・停止はしない。CI 外）
   it-db       scripts/it-db.sh               ハーネスの DB 結合試験（Docker 必須・#[ignore] の試験を流す。CI 外）
   it-db-ci    scripts/it-db-ci.sh            CI の DB ジョブの入口（Docker・Docker Compose・openssl 必須・枠の試験だけを流す。0 件は失敗）

@@ -16,7 +16,7 @@
 
 .DEFAULT_GOAL := help
 
-.PHONY: help scan-report doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps db-deps db-writes no-vendored ssl-roots ssl-direct test-paths jwt-backend jwt-features rsa-absent license-exceptions crypto-scan ci-needs html-scan plugin-args method-add secret-impl db-contract audit-ids audit-cfg audit-cfg-nofetch audit-fetch audit-run pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial fault-trial api-diff lib-api deprecation non-exhaustive ci-timing
+.PHONY: help scan-report doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps db-deps db-writes no-vendored ssl-roots ssl-direct test-paths jwt-backend jwt-features rsa-absent license-exceptions deny-expiry crypto-scan ci-needs html-scan plugin-args method-add secret-impl db-contract audit-ids audit-cfg audit-cfg-nofetch audit-fetch audit-run pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial fault-trial api-diff lib-api deprecation non-exhaustive ci-timing
 
 help: ## このヘルプを表示する（Make 非依存の一覧: scripts/help.sh）
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## /{printf "  \033[36mmake %-11s\033[0m %s\n", $$1, $$2}' $(firstword $(MAKEFILE_LIST))
@@ -112,8 +112,12 @@ audit-fetch: ## advisory DB の取得を 1 回に固定する入口（git で 1 
 	@scripts/fetch-advisory-db.sh
 
 # audit-run は暫定の名前（人が確定する）。DPOL-33・TASK-679 2/4。取得しない。前に make audit-fetch を流す。
-audit-run: ## 取得なしの依存の監査の実行の入口（cargo-deny 4 検査と cargo-audit を 2 つの lockfile で流す。cargo-deny は --locked --disable-fetch、cargo-audit は --no-fetch。0 全て合格・1 検出あり・2 検査不能）。直接: scripts/run-dependency-audit.sh
+audit-run: ## 取得なしの依存の監査の実行の入口（cargo-deny 4 検査と cargo-audit を 2 つの lockfile で流す。cargo-deny は --locked --disable-fetch、cargo-audit は --no-fetch。例外の期限の確認も含む。0 全て合格・1 検出あり・2 検査不能）。直接: scripts/run-dependency-audit.sh
 	@scripts/run-dependency-audit.sh
+
+# deny-expiry は暫定の名前（人が確定する）。DPOL-20・TASK-671 2/4。audit-run からも呼ばれる。make lint・CI へは結線しない（TASK-680）。
+deny-expiry: ## deny.toml の例外の期限切れ・期限の欠けの検査（例外ごとの `# 期限: YYYY-MM-DD` を UTC の今日と比べる。自己試験つき。0 合格・1 違反・2 検査不能。検査のみ）。直接: scripts/check-deny-expiry.sh
+	@scripts/check-deny-expiry.sh
 
 # crypto-scan は暫定の名前（人が確定する）。check からも呼ばれる（TASK-715 4/4）。LIB-21・DPOL-4・DPOL-47・TASK-715 (3/4)。
 crypto-scan: ## 自作の暗号処理の走査（合否は本番メンバーの C1〜C5。試験専用 crate と N1・N2 は参考の警告。発見的で人のレビューの代わりにならない。make check からも呼ばれる。検査のみ）。直接: scripts/check-crypto-primitives.sh

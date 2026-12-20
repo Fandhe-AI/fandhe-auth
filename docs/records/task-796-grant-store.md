@@ -199,7 +199,38 @@
 
 ## 3/6 登録状態の保存の契約を作る（#5607）
 
-未着手。
+基準: base は `ff346265`。spec の pin `2598f1f` で `AUDB-79`・`IDLK-21`・`IDLK-25` を計画の段階で読んだ。この段は差分だけを扱い、新しい操作・書き込みの口・必須メソッドは足していない（足すと `db_contract_enrollment_no_revert` の C1・C3・C4 に当たる）。以下は全て〔仮想〕の確認で、`IDLK-21`・`AUDB-79` を満たした根拠にも確定にもしない（`ACPT-7`）。文言・規則は Claude の案で人の確認待ち。
+
+### 差分の対応
+
+| # | 差分 | 対応 |
+| --- | --- | --- |
+| D1 | `redeem_reinvitation` の doc に条件付きの弱い文と無条件の文が並んでいた | 弱い文を外し、無条件の文（保存の義務の統一文）に揃えた（義務を強める向き） |
+| D2 | credential を取り除く操作の doc に、登録状態を変えない義務が無かった | `revoke_credential_with_notice`・`complete_recovery`（旧い passkey の全削除）に明記した（`IDLK-25`） |
+| D3 | 保存の義務を 1 か所にまとめた節が無かった | `EnrollmentStore` の doc に「登録状態の保存の契約」の節を足し、5 操作の固定の一覧を置いた。module doc も追随させた |
+| D4 | 義務の書き忘れを機械で落とす試験が無かった | `db_contract_enrollment_no_revert` に C5・C6 と自己試験を足した |
+| D5 | 外部ログイン（受諾・JIT）で作る本人の作成時の `NotEnrolled` を記録する口が契約に無い | 足さない。受諾・JIT の発行の口と同じく未決として doc に残した |
+
+保存の側（5 操作）: `register_credential`・`redeem_invitation`・`redeem_reinvitation`・`complete_recovery`・`consume_first_passkey_grant`。取り除く側: `revoke_credential_with_notice`・`complete_recovery`。
+
+### 走査の規則と限界
+
+- C5: trait の `fn` のうち credential を運ぶ入力を取るものが固定の 5 つと一致し、各 doc の 1 行が保存の義務の語（`登録状態の保存（` と `未登録のときだけ登録済みへ進める`）を持つ。運ぶ入力は `NewCredential`、または欄の型が `NewCredential`・欄名が `first_credential`/`new_credential` の構造体（`Recorded<…>`・`&` は剥がす）。判定は案。
+- C6: 取り除く 2 操作の doc の 1 行が `登録状態の保存（` と `登録状態は変えない` を持つ。
+- fail-closed: trait の `fn` が 0 件、運ぶ入力を取る `fn` が 0 件は `Err`。外す引数・環境変数は置かない。既存の C1〜C4・列挙は変えていない（`AUDB-6`）。
+- 限界: doc の文字列の照合で、意味・原子性は見ない。マクロ生成は見えない。`TASK-83` の代わりにならない。
+- 自己試験: 良い形が通る・語の消去で C5・取り除く側の語の消去で C6・列挙外の 6 つ目の `fn`・列挙の欠けで C5・`RegistrationAttempt` 型の引数は数えない・コメントアウトした `fn` は数えない。実物のソースに語を変えた試しで C6 が立つことも確かめた。
+
+### 受け入れ条件との対応
+
+- (a) 保存の契約: `EnrollmentStore` の節と各操作の doc。(b) 単調: 遷移は `NotEnrolled` から `Enrolled` だけ、戻す口が無いことは既存の C1〜C4 が固定。(c) 試験: 下のコマンド。
+- 実行したコマンドと結果は PR 本文と実装のコミットを参照（判定欄は人が記入する）。判定: （空欄。記入は人）
+
+### 残り
+
+- D5（受諾・JIT の発行の口と作成時の `NotEnrolled` の記録）。復元の後の全部の取り消しの置き場（2/6 の `TODO(TASK-796)` のまま）。
+- メモリ実装は #5608（4/6）。再招待・復旧コードの経路の契約ケースと変異は #5609（5/6）。使い方の文書は #5610（6/6）。
+- 破壊的変更の印は付けない案（シグネチャ・型・既定の実装の変更が 0 件）。`redeem_reinvitation` の弱い文を外した扱いは人の確認待ち。
 
 ## 4/6 メモリ実装を作る（#5608）
 
