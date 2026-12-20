@@ -754,4 +754,291 @@ mod tests {
             );
         }
     }
+
+    // HAPR-9・HAPR-10・D-2026-12-12-13: 注記だけを変えた対で可否が変わらない〔モック〕。
+    // 同じ管理者・同じ対象・同じ bool・同じ方法で、構造に合う注記の対を入口・判定の入力・判定・監査の行の 4 段で比べる。
+    // 入口は管理者・対象を引数に取らないので、どの管理者・対象でも拒否が一律になることはシグネチャが担保する（LIFE-40）。
+    // `400` への写しは組込み先の担当。TODO(TASK-263): 再招待の発行の実数は結線の後に数える。ここの「発行」は判定が条件を満たした件数。
+    const SAMPLE_ID: &str = "rec-2026_0001-sample";
+    const ONE_CHAR_ID: &str = "a";
+
+    fn note_values() -> Vec<String> {
+        vec![
+            core::str::from_utf8(ALLOWED).unwrap().to_string(),
+            "z".repeat(64),
+            SAMPLE_ID.to_string(),
+            ONE_CHAR_ID.to_string(),
+        ]
+    }
+
+    #[derive(Clone)]
+    struct Capture(Arc<std::sync::Mutex<Vec<NewAuditEntry>>>);
+
+    impl AuditStore for Capture {
+        fn append_audit_entry(
+            &self,
+            e: &NewAuditEntry,
+        ) -> impl Future<Output = Result<(), StoreError>> + Send {
+            self.0.lock().unwrap().push(e.clone());
+            core::future::ready(Ok(()))
+        }
+    }
+
+    type Mk = dyn Fn(&ReinviteConfirmation, &str, bool, bool) -> HumanApprovalInput;
+
+    fn real_input(c: &ReinviteConfirmation, _id: &str, s: bool, w: bool) -> HumanApprovalInput {
+        c.approval_input(s, w)
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct Observed {
+        entry: Result<(), ReinviteEntryRejected>,
+        input: Option<HumanApprovalInput>,
+        judged: Option<HumanApprovalOutcome>,
+        audit: Vec<NewAuditEntry>,
+    }
+
+    fn observe(
+        e: Entry,
+        confirmed: Option<bool>,
+        method: Option<HumanConfirmationMethod>,
+        id: Option<&str>,
+        (s, w): (bool, bool),
+        mk: &Mk,
+    ) -> Observed {
+        let a = ActorId::new("actor-1").unwrap();
+        let r = ResourceId::new("res-1").unwrap();
+        let mark = run(authorize_admin_action(
+            &AlwaysAllow,
+            &a,
+            AdminAction::Reinvite,
+            &r,
+        ))
+        .unwrap();
+        let case = Case {
+            confirmed,
+            method,
+            id: id.map(str::to_string),
+        };
+        let store = Capture(Arc::default());
+        let writer = AuditWriter::new(store.clone());
+        let mut o = Observed {
+            entry: Ok(()),
+            input: None,
+            judged: None,
+            audit: Vec::new(),
+        };
+        let Ok(conf) = call(e, &case) else {
+            o.entry = Err(ReinviteEntryRejected);
+            return o;
+        };
+        let input = mk(&conf, id.unwrap_or(""), s, w);
+        let judged = judge_human_approval(&mark, input);
+        o.input = Some(input);
+        o.judged = Some(judged);
+        if matches!(judged, HumanApprovalOutcome::ConditionsMet) {
+            let actor = PrincipalId::new(vec![1]).unwrap();
+            let target = PrincipalId::new(vec![2]).unwrap();
+            let ev = AuditEvent::reinvite_issued(
+                actor,
+                target,
+                conf.human_confirmed(),
+                conf.attestation(),
+                7,
+            )
+            .unwrap();
+            run(writer.record(&ev)).unwrap();
+        }
+        o.audit = store.0.lock().unwrap().clone();
+        o
+    }
+
+    const CONTEXTS: [(bool, bool); 4] =
+        [(true, true), (true, false), (false, true), (false, false)];
+
+    /// 注記の全ての順序対で 4 段を比べ、不一致の数を返す。
+    fn pair_mismatches(mk: &Mk) -> usize {
+        let notes = note_values();
+        let mut bad = 0;
+        for e in [Entry::Admin, Entry::Ops] {
+            for m in METHODS {
+                for ctx in CONTEXTS {
+                    for x in &notes {
+                        for y in &notes {
+                            if x == y {
+                                continue;
+                            }
+                            let ox = observe(e, Some(true), Some(m), Some(x), ctx, mk);
+                            let oy = observe(e, Some(true), Some(m), Some(y), ctx, mk);
+                            let same = ox.entry == oy.entry
+                                && ox.input == oy.input
+                                && ox.judged == oy.judged
+                                && ox.audit.len() == oy.audit.len();
+                            if !same {
+                                bad += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        bad
+    }
+
+    #[test]
+    fn hapr_9_pair_notes_fit_structure() {
+        let notes = note_values();
+        assert_eq!(notes[0].len(), 64);
+        let set: HashSet<&String> = notes.iter().collect();
+        assert_eq!(set.len(), notes.len());
+        for n in &notes {
+            assert!(n.len() <= 64 && n.chars().all(is_allowed));
+            assert!(AttestationId::new(n).is_ok());
+        }
+    }
+
+    #[test]
+    fn hapr_9_note_only_difference_keeps_outcome_both_entries() {
+        let notes = note_values();
+        let (mut met, mut refused) = (0, 0);
+        for e in [Entry::Admin, Entry::Ops] {
+            for m in METHODS {
+                for ctx in CONTEXTS {
+                    for x in &notes {
+                        for y in &notes {
+                            if x == y {
+                                continue;
+                            }
+                            let ox = observe(e, Some(true), Some(m), Some(x), ctx, &real_input);
+                            let oy = observe(e, Some(true), Some(m), Some(y), ctx, &real_input);
+                            assert!(ox.entry.is_ok() && oy.entry.is_ok());
+                            assert_eq!(ox.input, oy.input);
+                            assert_eq!(ox.judged, oy.judged);
+                            assert_eq!(ox.audit.len(), oy.audit.len());
+                            match ox.judged.unwrap() {
+                                HumanApprovalOutcome::ConditionsMet => met += 1,
+                                HumanApprovalOutcome::Refused(_) => refused += 1,
+                            }
+                            // AAUD-19: 注記は監査の行に届き、2 件で異なる。
+                            if let (Some(a), Some(b)) = (ox.audit.first(), oy.audit.first()) {
+                                assert_eq!(a.kind(), b.kind());
+                                assert_eq!(a.actor(), b.actor());
+                                assert_eq!(a.target(), b.target());
+                                assert_eq!(a.at_ms(), b.at_ms());
+                                let (ca, cb) =
+                                    (a.confirmation().unwrap(), b.confirmation().unwrap());
+                                assert_eq!(ca.confirmed(), cb.confirmed());
+                                assert_eq!(ca.id().as_str(), x.as_str());
+                                assert_eq!(cb.id().as_str(), y.as_str());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // 全部拒否で等しさが自明になっていない。
+        assert!(met > 0 && refused > 0);
+        assert_eq!(pair_mismatches(&real_input), 0);
+    }
+
+    #[test]
+    fn hapr_9_note_only_difference_with_false_or_absent_confirmation() {
+        let notes = note_values();
+        for e in [Entry::Admin, Entry::Ops] {
+            for m in METHODS {
+                for c in [Some(false), None] {
+                    for x in &notes {
+                        for y in &notes {
+                            let ox = observe(e, c, Some(m), Some(x), (true, true), &real_input);
+                            let oy = observe(e, c, Some(m), Some(y), (true, true), &real_input);
+                            assert_eq!(ox.entry, Err(ReinviteEntryRejected));
+                            assert_eq!(ox, oy);
+                            assert!(ox.audit.is_empty() && ox.judged.is_none());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hapr_10_empty_or_missing_note_rejected_uniformly() {
+        for e in [Entry::Admin, Entry::Ops] {
+            for id in [None, Some("")] {
+                for c in [Some(true), Some(false), None] {
+                    for m in METHODS.map(Some).into_iter().chain([None]) {
+                        let o = observe(e, c, m, id, (true, true), &real_input);
+                        assert_eq!(o.entry, Err(ReinviteEntryRejected));
+                        assert!(o.input.is_none() && o.audit.is_empty());
+                    }
+                }
+            }
+            // 空と構造に合う値の対は可否が違う（空は拒む側）。
+            let ok = observe(
+                e,
+                Some(true),
+                Some(METHODS[0]),
+                Some(SAMPLE_ID),
+                (true, true),
+                &real_input,
+            );
+            let empty = observe(
+                e,
+                Some(true),
+                Some(METHODS[0]),
+                Some(""),
+                (true, true),
+                &real_input,
+            );
+            assert!(ok.entry.is_ok() && empty.entry.is_err());
+        }
+    }
+
+    #[test]
+    fn hapr_9_bool_only_difference_changes_outcome() {
+        for e in [Entry::Admin, Entry::Ops] {
+            let t = observe(
+                e,
+                Some(true),
+                Some(METHODS[0]),
+                Some(SAMPLE_ID),
+                (true, true),
+                &real_input,
+            );
+            let f = observe(
+                e,
+                Some(false),
+                Some(METHODS[0]),
+                Some(SAMPLE_ID),
+                (true, true),
+                &real_input,
+            );
+            assert_ne!(t.entry, f.entry);
+        }
+    }
+
+    #[test]
+    fn hapr_9_note_dependent_mutants_are_caught() {
+        let long = |id: &str| id.len() == 64;
+        let m1 = move |c: &ReinviteConfirmation, id: &str, s: bool, w: bool| {
+            let mut i = c.approval_input(s, w);
+            if long(id) {
+                i.human_confirmed = false;
+            }
+            i
+        };
+        let m2 = |c: &ReinviteConfirmation, id: &str, s: bool, w: bool| {
+            let mut i = c.approval_input(s, w);
+            if id == SAMPLE_ID {
+                i.method = None;
+            }
+            i
+        };
+        let m3 = |c: &ReinviteConfirmation, id: &str, s: bool, w: bool| {
+            c.approval_input(s && !id.starts_with('r'), w)
+        };
+        assert!(pair_mismatches(&m1) > 0);
+        assert!(pair_mismatches(&m2) > 0);
+        assert!(pair_mismatches(&m3) > 0);
+    }
 }
