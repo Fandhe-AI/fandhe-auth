@@ -10,13 +10,14 @@
 //! （`DPOL-28`・`DPOL-30`〜`DPOL-32`）。暫定の公開コンストラクタを置かない件そのものは、spec の根拠なし（この repo の方針）。
 //!
 //! 状態: 名前・置き場はすべて仮称・〔提案〕で、人の確認待ちである（ACPT-7）。この module があることは `PLG-11` を満たしたことを
-//! 意味しない。subject の出所の値の集合（G11）は未決で、ここに置かない（`TASK-732` の受け先。着手の前に利用者が決める。
-//! `D-2026-11-21-12` の (4)(b)・`D-2026-11-21-14`。決めた記録は無い）。
+//! 意味しない。subject の出所の値の集合は `plugin_registry::SubjectSource` に置く（`D-2026-12-19-4` の (3)(c)）。
+//!
+//! 検証前の値: `UntrustedExternalInput`（`untrusted` module。`PLG-12`）が持つ。
 //!
 //! やらないこと（受け先）:
 //! - 方式ごとの検証済みの根拠の中身・照合・「不明」の欄: `TASK-743`
-//! - 属性・subject の安定性の検査: #5399（`PLG-15`）。検証前後の値の型の分離: #5398（`PLG-12`）
-//! - 網羅の試験・fuzz・秘密値の確認・使い方の文書: #5400〜#5404
+//! - subject の安定性の検査: 記述子の出所の宣言を登録で検査する（`plugin_registry`。`PLG-15`）
+//! - 正の試験は assembly_tests（#5400）。負の試験・fuzz・秘密値の確認・使い方の文書: #5401〜#5404
 //!
 //! 外から作れないことは次で確かめる。`compile_fail` は別の誤りでも合格になるため、同じ import の合格の例を先に置く（陽性対照）。
 //! ```
@@ -88,8 +89,12 @@
 
 use core::fmt;
 
+#[cfg(test)]
+mod assembly_tests;
 mod identity_key;
+mod untrusted;
 pub use identity_key::ExternalIdentityKey;
+pub use untrusted::{UntrustedExternalInput, UntrustedInputKind};
 
 /// 接続 ID。`external_login` の型を再公開し、1 つの型に統一する（`PLG-1`）。
 /// 開始時に固定した接続 ID と検証結果の接続 ID を、型変換なしで比べられる。
@@ -101,7 +106,9 @@ pub struct AssertionIssuer(String);
 
 /// 外部の subject（仮称）。空文字だけを拒否する。
 ///
-/// TODO(#5399): 安定した識別子であることの検査と、メール・表示名を識別に使わない規則を足す（PLG-15）。
+/// 中身は検査しない不透明な値で、安定性は記述子の `SubjectSource` の宣言を登録で検査して扱う（`PLG-15`）。
+/// 本体は IdP が実際に再割り当てしないかを確かめられない。識別は `ExternalIdentityKey` の 3 つ組だけで、
+/// メール・表示名・ログイン名は使わない（`IDLK-1`）。
 /// `Debug` は値を出さず固定の印にする（`IDLK-18`・`SECR-23`。subject は個人を指す識別子）。
 ///
 /// TODO(#5403): 秘密値の確認の試験（`SECR-23` の走査）をこの型にも広げる。
@@ -211,7 +218,7 @@ impl VerificationScope {
 /// `Debug` は認証根拠の種別だけを出す。subject は `IDLK-18` により出さない。issuer・接続 ID を
 /// 出してよいかは規約に無いため、伏せる側に倒した（決まったら見直す）。
 ///
-/// TODO(#5399): 属性（メールなど。識別にも連結にも使わない）を足す。
+/// TODO(TASK-756): 属性（メールなど。識別にも連結にも使わない）を足す。
 #[derive(Clone, PartialEq, Eq)]
 pub struct ExternalAssertion {
     connection_id: ConnectionId,

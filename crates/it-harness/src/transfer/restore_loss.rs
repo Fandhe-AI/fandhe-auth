@@ -99,6 +99,11 @@ impl RestoreCut {
             committed,
         })
     }
+
+    /// 未到達の位置（crate 内。位置を公開 API に出さない）。
+    pub(super) fn pending(&self) -> &BTreeSet<TransferSeq> {
+        &self.pending
+    }
 }
 
 impl fmt::Debug for RestoreCut {
@@ -236,6 +241,17 @@ pub fn measure_restore_loss(
     batch_limit: NonZeroUsize,
     max_batches: NonZeroUsize,
 ) -> Result<RestoreLossReport, RestoreLossError> {
+    measure_restore_loss_detailed(cut, acks, restored, batch_limit, max_batches).map(|(r, _)| r)
+}
+
+/// [`measure_restore_loss`] と同じ数え方で、失う位置の集合も返す（crate 内。位置を公開 API に出さない）。
+pub(super) fn measure_restore_loss_detailed(
+    cut: &RestoreCut,
+    acks: &AckLog,
+    restored: &mut dyn TransferSource,
+    batch_limit: NonZeroUsize,
+    max_batches: NonZeroUsize,
+) -> Result<(RestoreLossReport, BTreeSet<TransferSeq>), RestoreLossError> {
     let survivors = scan_survivors(cut, restored, batch_limit, max_batches)?;
 
     let pending = to_u64(cut.pending.len())?;
@@ -248,7 +264,9 @@ pub fn measure_restore_loss(
     }
     let mut lost = 0u64;
     let mut lost_acknowledged = 0u64;
+    let mut lost_set = BTreeSet::new();
     for seq in cut.pending.iter().filter(|s| !survivors.contains(s)) {
+        lost_set.insert(*seq);
         lost = lost.checked_add(1).ok_or(RestoreLossError::Overflow)?;
         if acks.acked.contains(seq) {
             lost_acknowledged = lost_acknowledged
@@ -268,7 +286,7 @@ pub fn measure_restore_loss(
             .filter(|s| !cut.pending.contains(s) && !cut.arrived.contains(s))
             .count(),
     )?;
-    Ok(RestoreLossReport {
+    let report = RestoreLossReport {
         committed,
         transferred,
         pending,
@@ -278,5 +296,6 @@ pub fn measure_restore_loss(
         lost_unacknowledged: sub(lost, lost_acknowledged)?,
         sink_only,
         unmatched_acknowledgements: unmatched,
-    })
+    };
+    Ok((report, lost_set))
 }

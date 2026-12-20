@@ -10,13 +10,18 @@
 //!
 //! 人の承認を `Allow` だけで通さない判定は `human_approval`（HOST-16・HAPR-1。#5287。crate 内のみ）。
 //!
+//! 管理者の 5 操作（招待・再招待・停止・再開・削除）の関門は `admin_operation`（HAPR-20。#5699。crate 内のみ）。
+//! 使い方と行・試験の対応は `docs/records/` の TASK-789 の記録（#5702。ファイル名の頭は `task-789-appr` で、`docs/records/` で 1 件だけに当たる）。
+//!
 //! 再招待の注記の型と検証は `reinvite_attestation`（HAPR-10。#550。crate 内のみ。判定の関数には渡さない）。
 //!
-//! 管理者の再招待の本文から確認の明示と注記を受ける入口は `reinvite_entry`（HAPR-8。#552。crate 内のみ）。
+//! 管理者の再招待の本文から確認の明示と注記を受ける入口は `reinvite_entry`（HAPR-8。#552。運用コマンドの attest は #553。crate 内のみ）。
 //!
 //! 代替アダプター（許可・拒否の固定値と失敗の注入）は `fake`（試験ビルドだけ。#5288）。
 //!
 //! 契約テストと許可に倒す変異の検知は `contract_tests`（試験ビルドだけ。#5289）。
+//!
+//! 管理者の 5 操作の関門の契約テストと、認可を省く変異の検知は `admin_operation_contract_tests`（試験ビルドだけ。#5701）。
 //!
 //! 本段で扱わないもの: `HostDeps` と `dyn` の取り方（TASK-714）。
 //!
@@ -131,6 +136,16 @@ use core::future::Future;
 
 use crate::external_login::IdentifierError;
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until issuance (TASK-263) and transitions call the gate and the placement is decided by a human"
+    )
+)]
+pub(crate) mod admin_operation;
+#[cfg(test)]
+mod admin_operation_contract_tests;
 #[cfg(test)]
 mod contract_tests;
 mod decide;
@@ -140,7 +155,7 @@ pub(crate) mod fake;
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until admin operations land (TASK-789) and the placement of approval evidence is decided by a human"
+        reason = "crate-private until issuance and transitions call the admin gate (TASK-263) and the placement of approval evidence is decided by a human"
     )
 )]
 pub(crate) mod human_approval;
@@ -208,10 +223,10 @@ impl ResourceId {
     }
 }
 
-/// 認可を問う管理操作。HOST-14 の操作の欄が名指す 4 つと、`AMTH-24` の他の本人のキーの失効（集合は〔提案〕）。
+/// 認可を問う管理操作。HOST-14 の操作の欄が名指す 4 つ、`HAPR-20` の再開・削除、`AMTH-24` の他の本人のキーの失効（集合は〔提案〕）。
 ///
 /// 値の文字列表現（監査のラベル等）は未定のため持たない。
-// TODO(TASK-789): HOST-16 が挙げる人の承認を要する操作の契約と、復旧の承認などの追加。発行の規則は TODO(TASK-263)。
+// TODO(TASK-263): 復旧の承認などの追加と発行の規則。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum AdminAction {
@@ -225,6 +240,11 @@ pub enum AdminAction {
     IssueApiKey,
     /// 他の本人の API Key の失効（`AMTH-24`。自分のキーの失効は認可を要しない）。
     RevokeApiKey,
+    // 判別値を変えないため、既存の列挙子の後ろに足す（cargo-semver-checks の enum_no_repr_variant_discriminant_changed）。
+    /// 再開。
+    Resume,
+    /// 削除。
+    Delete,
 }
 
 /// 認可の判定。2 値に閉じる。

@@ -79,7 +79,11 @@ fn writes_with_owner_only_modes_and_expected_format() {
     assert_eq!(mode(f.path().parent().unwrap()), 0o700);
     let text = fs::read_to_string(f.path()).unwrap();
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines[0], "fandhe-auth-scan-registry/1");
+    // SECR-23: 行・パスは assert_eq!/assert_ne! に渡さない。固定の文言の真偽値で見る。
+    assert!(
+        lines[0] == "fandhe-auth-scan-registry/1",
+        "format line differs"
+    );
     assert_eq!(lines.len(), r.len() + 2);
     for (l, e) in lines[1..=r.len()].iter().zip(r.entries()) {
         let cols: Vec<&str> = l.split('\t').collect();
@@ -90,7 +94,10 @@ fn writes_with_owner_only_modes_and_expected_format() {
             && cols[2] == e.hex_value().expose();
         assert!(same, "registry line differs from entry");
     }
-    assert_eq!(lines[r.len() + 1], format!("count\t{}", r.len()));
+    assert!(
+        lines[r.len() + 1] == format!("count\t{}", r.len()),
+        "count line differs"
+    );
     assert!(text.ends_with('\n'));
 }
 
@@ -103,7 +110,7 @@ fn two_writes_make_distinct_files_and_do_not_touch_the_first() {
     let a = r.write_new(&place, &[&surface]).unwrap();
     let before = fs::read(a.path()).unwrap();
     let b = r.write_new(&place, &[&surface]).unwrap();
-    assert_ne!(a.path(), b.path());
+    assert!(a.path() != b.path(), "the two files share a path");
     // SECR-23: ファイル全体は値を含むので真偽値で比べる。
     assert!(
         fs::read(a.path()).unwrap() == before,
@@ -128,7 +135,10 @@ fn repository_and_target_locations_are_rejected() {
     let r = registry();
     for p in [env!("CARGO_MANIFEST_DIR"), env!("CARGO_TARGET_TMPDIR")] {
         let e = r.write_new(Path::new(p), &[&surface]);
-        assert_eq!(e.err(), Some(RegistryError::PlacementInRepository), "{p}");
+        assert!(
+            e.err() == Some(RegistryError::PlacementInRepository),
+            "repository placement was not rejected"
+        );
     }
 }
 
@@ -261,4 +271,33 @@ fn registry_file_debug_shows_no_path() {
     let f = registry().write_new(&place, &[&surface]).unwrap();
     let shown = format!("{f:?}{f:#?}");
     assert!(!shown.contains(place.to_str().unwrap()) && !shown.contains('/'));
+}
+
+#[test]
+fn placement_writable_by_others_is_rejected_unless_sticky() {
+    let r = registry();
+    // umask に依らせず、モードを明示する。
+    for (m, ok) in [
+        (0o777, false),
+        (0o775, false),
+        (0o770, false),
+        (0o1777, true),
+        (0o755, true),
+        (0o700, true),
+    ] {
+        let t = TestDir::new();
+        let surface = t.sub("surface");
+        let place = t.sub("place");
+        fs::set_permissions(&place, fs::Permissions::from_mode(m)).unwrap();
+        let res = r.write_new(&place, &[&surface]);
+        if ok {
+            assert!(res.is_ok(), "an acceptable placement was rejected");
+        } else {
+            assert!(
+                res.err() == Some(RegistryError::PlacementWritableByOthers),
+                "a writable placement was accepted"
+            );
+            assert!(names(&place).is_empty());
+        }
+    }
 }

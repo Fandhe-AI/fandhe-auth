@@ -82,7 +82,7 @@ fn uisf_34_premises_yield_one_surface() {
 
 // 再招待の完了の契約が返す拒否を理由に当てる。網羅の match（wildcard なし）で、Rejection に列挙子が
 // 足されるとコンパイルが落ちる。AlreadyRegistered の扱いは未決で None（UISF-34 の前提に無い）。
-// Reused・CapacityReached・AlreadyLinked は redeem_reinvitation の契約が返さない。
+// Reused・CapacityReached・AlreadyLinked・LastLoginMethod は redeem_reinvitation の契約が返さない。
 const fn from_store(r: Rejection) -> Option<ReinviteFailureReason> {
     match r {
         Rejection::AlreadyConsumed => Some(ReinviteFailureReason::Rejected),
@@ -90,7 +90,8 @@ const fn from_store(r: Rejection) -> Option<ReinviteFailureReason> {
         Rejection::AlreadyRegistered
         | Rejection::Reused
         | Rejection::CapacityReached
-        | Rejection::AlreadyLinked => None,
+        | Rejection::AlreadyLinked
+        | Rejection::LastLoginMethod => None,
     }
 }
 
@@ -104,6 +105,7 @@ fn uisf_34_store_rejections_map_into_reason_set() {
         Rejection::Reused,
         Rejection::CapacityReached,
         Rejection::AlreadyLinked,
+        Rejection::LastLoginMethod,
     ];
     let mapped: Vec<_> = all.into_iter().filter_map(from_store).collect();
     assert_eq!(mapped.len(), 2);

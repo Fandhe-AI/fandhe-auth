@@ -55,7 +55,7 @@ description: >
 | `help` | Makefile の `awk`（Make 非依存の一覧は `scripts/help.sh`） | 一覧の表示のみ |
 | `doctor` | `scripts/doctor.sh` | 読み取りのみ。何も導入・更新・修復しない。必須ツール欠落時は非 0 |
 | `setup` | `scripts/setup.sh` | 冪等（再実行しても安全）。`lefthook install` と `.env` 雛形の配置のみで、既存の `.env` は上書きしない。ツール本体は導入しない |
-| `check` | `scripts/check.sh` | ソースを変更しない（自動修正しない）。editorconfig-checker + shellcheck + crypto-scan（`scripts/check-crypto-primitives.sh`。TASK-715 4/4）+ ci-needs（`scripts/check-ci-complete.sh`。TASK-6 10/10）+ secret-impl（`scripts/check-secret-impl.sh`。TASK-511 8/8）+ db-contract（`scripts/check-db-contract.sh`。TASK-584 8/8）+ audit-ids（`scripts/check-audit-ids.sh`。TASK-785 4/4）+ db-writes（`scripts/check-db-writes.sh`。TASK-663 4/4）。CI の `check` ジョブと同一 |
+| `check` | `scripts/check.sh` | ソースを変更しない（自動修正しない）。editorconfig-checker + shellcheck + crypto-scan（`scripts/check-crypto-primitives.sh`。TASK-715 4/4）+ ci-needs（`scripts/check-ci-complete.sh`。TASK-6 10/10）+ secret-impl（`scripts/check-secret-impl.sh`。TASK-511 8/8）+ db-contract（`scripts/check-db-contract.sh`。TASK-584 8/8）+ audit-ids（`scripts/check-audit-ids.sh`。TASK-785 4/4）+ db-writes（`scripts/check-db-writes.sh`。TASK-663 4/4）+ test-paths（TASK-676 8/8）。CI の `check` ジョブと同一 |
 | `test-hooks` | `scripts/hooks/test-hooks.sh`（入口。本体は `test-hooks-N.sh`、共有部は `test-hooks-lib.sh`） | 一時 git リポジトリで検証し作業ツリーを変更しない。依存は bash + git が基本で、part 7（crate-deps）と part 12（lib-deps）と part 22（db-deps）と part 21（non-exhaustive。clippy も要る）だけ cargo、part 13（ci-timing）と part 15（pr-base-check）だけ jq が要り（part 7 の crate-deps の試験と part 12・13・15・21・22 は、無ければローカルは TAP の `# SKIP`、CI では失敗。part 12 と part 22 の作業場所は repo の `target/` の下）、part 16（ci-needs）は script 本体が bash・awk・sort・comm・uniq・grep・cut・head・tr・wc・od・dirname・basename を使う（試験の準備は sed・cp・ln・chmod 等も使う）（part 16 に skip の経路は無く、道具が無ければ script が 2 を返す）。CI の `test-hooks` ジョブと同一 |
 | `secret-scan` | `scripts/hooks/secret-scan.sh --tracked` | 検査のみ。追跡ファイル全体の秘密情報の混入を規則表で検査し、規則 ID ごとの件数・合計・ファイル名だけを出す（値は出さない）。0 件で 0・検出で 1・検査不能で 2。CI の `secret scan (tracked files)` ジョブは `scripts/secret-scan-ci.sh` 経由で本検出器を呼ぶ（#51。TASK-6）。名前は暫定 |
 | `scan-canary` | `scripts/secret-scan-canary.sh` | 検査のみ。元の index・作業ツリー・object store を変えない。実行時に組み立てたダミーを足した一時 index で、検出器が 1 を返し、`--summary` の出力が許可した集計行の集合と完全に一致し（余計な行があれば失敗）、ダミーの値が出力に無ければ 0。検出能力の異常は 1、検出器が検査不能（2 等）・準備や読み取りの失敗は 2。元のリポジトリの hooks は起動しない。CI の `secret scan (tracked files)` ジョブは `scripts/secret-scan-ci.sh` 経由で本検出器を呼ぶ（#51。TASK-6）。名前は暫定 |
@@ -70,7 +70,7 @@ description: >
 | `no-vendored` | `scripts/check-openssl-vendored.sh` | 検査のみ。`openssl-sys` の `vendored` が依存解決に 0 件かを陰性対照つきで確かめる（DPOL-13・TASK-667）。終了コードの 1（違反）・2（検査不能）の区別はスクリプトの直接実行に適用される（make 経由ではレシピが 1 で終了しても make 自体は 2 を返す）。名前は暫定 |
 | `ssl-roots` | `scripts/check-openssl-roots.sh` | 検査のみ。`openssl`・`openssl-sys` の逆依存の根（直接の親）が許可表の正確な名前の中だけで、来源が crates.io であることを `cargo tree --prefix depth` で確かめる（DPOL-10・DPOL-11・TASK-665 2/6）。範囲は `no-vendored` の走査 A と同じ。許可表と読みは〔提案〕で暫定。自己試験つき。終了コードの 1（違反・自己試験の失敗）・2（検査不能）の区別は直接実行に適用される。`lint` の末尾から呼ばれる（5/6）。名前は暫定 |
 | `ssl-direct` | `scripts/check-openssl-direct.sh` | 検査のみ。`openssl`・`openssl-sys` の直接宣言が本番の `Cargo.toml` に 0 件であることを tomllib と `cargo metadata --no-deps` で確かめる（DPOL-10・DPOL-11・TASK-665 3/6）。規則は〔提案〕で暫定。自己試験つき。終了コードの 1・2 の区別は直接実行に適用される。`lint` の末尾から呼ばれる（5/6）。名前は暫定 |
-| `test-paths` | `scripts/check-test-paths.sh` | 検査のみ。試験用の経路を示す feature 定義・`cfg(…)` の分岐を、`Cargo.toml`（tomllib）とソース（字句解析で述語を閉じ括弧まで）から走査し、入力の経路 E1〜E6（環境変数・設定・引数・ヘッダ・ビルド時の値・標準入力等。`mod` の木で本番の領域を決める。`list I4` は一覧のみ）を走査する（DPOL-28・DPOL-30・DPOL-32・HOST-22・TASK-676 2/8・3/8）。合否は本番メンバーの F1〜F5・E1〜E6、試験専用メンバーは `T:` の参考。許可リストなし。規則・語の表は〔提案〕で暫定。自己試験つき。終了コードの 1・2 の区別は直接実行に適用される。`make check`・CI へは未結線（8/8）。名前は暫定 |
+| `test-paths` | `scripts/check-test-paths.sh` | 検査のみ。試験用の経路を示す feature 定義・`cfg(…)` の分岐を、`Cargo.toml`（tomllib）とソース（字句解析で述語を閉じ括弧まで）から走査し、入力の経路 E1〜E6（環境変数・設定・引数・ヘッダ・ビルド時の値・標準入力等。`mod` の木で本番の領域を決める。`list I4` は一覧のみ）を走査する（DPOL-28・DPOL-30・DPOL-32・HOST-22・TASK-676 2/8・3/8）。合否は本番メンバーの F1〜F5・E1〜E6、試験専用メンバーは `T:` の参考。許可リストなし。規則・語の表は〔提案〕で暫定。自己試験つき。終了コードの 1・2 の区別は直接実行に適用される。`check` からも呼ばれる（8/8）。名前は暫定 |
 | `jwt-backend` | `scripts/check-jwt-backend.sh` | 検査のみ。JWT の署名・検証が `aws-lc-rs`・`ring` に限られることを木で確かめる（DPOL-10・DPOL-11・TASK-665 4/6）。規則は〔提案〕で暫定。自己試験つき。`lint` の末尾から呼ばれる（5/6）。名前は暫定 |
 | `jwt-features` | `scripts/check-jwt-features.sh` | 検査のみ。`jsonwebtoken` の暗号 backend の feature が `aws_lc_rs` だけ（`rust_crypto` 無し）を `cargo tree -e features` で確認（DPOL-17・TASK-669 1/4）。規則は〔提案〕で暫定・自己試験つき。RP 向けが範囲外なら 2。`lint` へはまだ 4/4。名前は暫定 |
 | `rsa-absent` | `scripts/check-rsa-absent.sh` | 検査のみ。bans の `banned` 診断と `cargo tree -i rsa` の両方で `rsa` 0 件・`deny.toml` の形（C1）を確認（DPOL-18・TASK-669 2/4）。規則は〔提案〕で暫定・自己試験つき。RP 向けが範囲外なら 2。`lint` へはまだ 4/4。名前は暫定 |
@@ -83,6 +83,7 @@ description: >
 | `plugin-args` | `scripts/check-plugin-args.sh` | 検査のみ。`ExternalLoginPlugin` の引数が当該の接続と流れに限られることを発見的に走査する（PLG-20・TASK-737 2/6）。合否は規則 P1〜P3、trait が無い間は P0 で検査不能（終了コード 2）。自己試験つき。`check` へは結線しない。名前は暫定 |
 | `audit-cfg` | `scripts/check-audit-config.sh fetch` | 検査のみ。取得の前の段で、`CARGO_HOME` が未設定か空であることも確かめる（取得なしの段も同じ）。cargo-audit が読む設定（cwd の `.cargo/audit.toml`・`CARGO_HOME` の `audit.toml`・repo 内の同名ファイル）が無いことを確かめる。cargo-audit は流さない。0 合格・1 違反・2 検査不能で、1・2 の区別は直接実行に限る（DPOL-34・TASK-679。名前は暫定） |
 | `audit-cfg-nofetch` | `scripts/check-audit-config.sh no-fetch` | 検査のみ。取得なし（`--no-fetch`）の前の段で、`audit-cfg` の検査に加えて、advisory-db が git の作業ツリーの最上位で advisory が 1 件以上あり、変更（未追跡・無視されたファイルを含む）が無いことを確かめる。0・1・2 の意味は同じ（DPOL-33・DPOL-34・TASK-679。名前は暫定） |
+| `audit-fetch` | `scripts/fetch-advisory-db.sh` | 通信する。git で DB を 1 回だけ取得し 2 つの道具の DB をそろえる。変更のある DB は消さず 2（DPOL-33・TASK-679 1/4。名前は暫定） |
 | `pg-check` | `scripts/dev-pg-check.sh` | 起動中の開発・検証用 PostgreSQL の起動の確かめ。起動・停止はしない。CI へは載せない（TASK-6）。名前は暫定。手順の正は `dev/postgres/README.md` |
 | `it-db` | `scripts/it-db.sh` | ハーネス（`crates/it-harness`）の Docker を使う結合試験（`#[ignore]`）の明示の入口。Docker 必須・CI 外（TASK-6）。パスワードは試験プロセスの中で生成する。名前は暫定 |
 | `it-db-ci` | `scripts/it-db-ci.sh` | CI の DB ジョブの入口。Docker・openssl 必須。枠の試験（`db_job_frame`）だけを `--ignored` で流し、一致 0 件は失敗（AUDB-6 の向き）。CI の `it-db-ci` ジョブと同一（TASK-6 5/10）。パスワードは試験プロセスの中で生成する。名前は暫定 |
@@ -146,12 +147,4 @@ here-string の所在（2026-12-12。origin/main `1ea3bda` のスクリプトの
 
 （→ 2026-12-12 の 2 回目の答え: 7 か所とも、`D-2026-12-12-3` の (3)(c) で、秘密値に当たらないと利用者が答えた（「今の中身に限り」は同 (4)(d)。記録者の読み）。7 か所のスクリプトの行に、11 か所と同じ形の注記（コメントだけ。処理は変えない）を足した。上の「判定はまだ無い」の文は記録した時点のもので、書き換えない。流れる中身は 2026-12-12 に原文で 1 か所ずつ確かめ、秘密値が流れうるものは無かった）
 
-| 所在 | 流れる中身 | 読んだ中身 |
-| --- | --- | --- |
-| `scripts/ci-changes.sh` の親の取得 | `parents` | `git rev-list --parents -n 1 HEAD` の出力（commit ID） |
-| `scripts/pr-base-check.sh` の timeline の読み取り | `tl_result` | `jq` が整えた 2 語の出力（1 語目は `same`/`diff`、2 語目は時刻の数値か `none`） |
-| `scripts/check-lib-deps.sh` の feature 指定の分解（`build_feature_args`） | 引数 `$1` | `PROD_FEATURES`（`<crate>/<feature>` のカンマ区切り。feature 名） |
-| `scripts/check-lib-deps.sh` の feature 指定の対象の確認（`check_feature_targets`） | 引数 `$1` | 同上 |
-| `scripts/check-safe-html.sh` の workspace members の読み取り | `members` | `Cargo.toml` の members 配列のパス文字列 |
-| `scripts/hooks/test-hooks-14.sh` の octopus merge の確認 | `git rev-list --parents -n 1 HEAD` の出力 | 試験用の一時リポジトリの commit ID |
-| `scripts/check-ci-complete.sh` の別の workflow の job 名の検査 | `oparsed` | `awk` が workflow ファイルから取り出した job 名と job ID（エラー行があれば here-string の前に終了コード 2 で止まり、流れない） |
+表は `docs/rules/makefile/here-string-unannotated.md` へ移した（原文のまま）。

@@ -4,11 +4,20 @@
 use fandhe_auth_secret::SecretString;
 
 use super::client_name::RejectionReason;
+use super::lifetime_limit::CommonLifetimeMax;
 use super::load::{
-    LoadFailure, RegistrationEntry, RegistrationValue as V, UnknownItem, load_registrations,
+    LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError,
+    RegistrationValue as V, UnknownItem, load_registrations as load_with_limit,
 };
 use super::{CLIENT_REGISTRATION_ITEM_NAMES, ClientType, TokenEndpointAuthMethod};
 use crate::signing_alg::SigningAlg;
+
+/// 試験用の共通の上限。既存の試験の宣言した上限より大きい値で、要件の値ではない。
+fn load_registrations(
+    entries: Vec<RegistrationEntry>,
+) -> Result<LoadedRegistrations, RegistrationLoadError> {
+    load_with_limit(entries, CommonLifetimeMax::new(u64::MAX))
+}
 
 // SECR-23: 秘密値らしい固定値をコミットしないため、試験の値は実行時に組み立てる。
 fn runtime_value(i: usize) -> String {
@@ -656,5 +665,57 @@ fn ocl5_loaded_public_client_needs_pkce_but_no_credentials() {
     assert_eq!(
         check_public_code_exchange(p, PresentedCredentials::Absent, None),
         Err(PublicExchangeRejection::PkceMissing)
+    );
+}
+
+#[test]
+fn ocl13_loaded_https_bcl_is_accepted_and_absent_is_accepted() {
+    let mut c = required("a");
+    c.push(("backchannel_logout_uri", t("https://rp.example/bcl")));
+    assert!(load_registrations(vec![entry(c), entry(required("b"))]).is_ok());
+}
+
+#[test]
+fn ocl13_loaded_http_bcl_is_rejected_with_index() {
+    use super::backchannel_logout::BackchannelLogoutReason;
+    let mut bad = required("b");
+    bad.push(("backchannel_logout_uri", t("http://rp.example/bcl")));
+    let e = load_registrations(vec![entry(required("a")), entry(bad)])
+        .err()
+        .unwrap();
+    assert_eq!(e.index(), 1);
+    match e.failure() {
+        LoadFailure::RejectedBackchannelLogoutUri(r) => {
+            assert_eq!(r.item(), "backchannel_logout_uri");
+            assert_eq!(r.reason(), BackchannelLogoutReason::NotHttps);
+        }
+        other => panic!("unexpected failure: {other:?}"),
+    }
+    assert_eq!(
+        e.to_string(),
+        "registration 1: rejected item backchannel_logout_uri: must be an https URL"
+    );
+}
+
+#[test]
+fn ocl13_loaded_userinfo_bcl_is_rejected_with_index() {
+    use super::backchannel_logout::BackchannelLogoutReason;
+    let uri = format!("{}://{}@rp.example/bcl", "https", "u:p");
+    let mut bad = required("b");
+    bad.push(("backchannel_logout_uri", t(&uri)));
+    let e = load_registrations(vec![entry(required("a")), entry(bad)])
+        .err()
+        .unwrap();
+    assert_eq!(e.index(), 1);
+    match e.failure() {
+        LoadFailure::RejectedBackchannelLogoutUri(r) => {
+            assert_eq!(r.item(), "backchannel_logout_uri");
+            assert_eq!(r.reason(), BackchannelLogoutReason::UserInfo);
+        }
+        other => panic!("unexpected failure: {other:?}"),
+    }
+    assert_eq!(
+        e.to_string(),
+        "registration 1: rejected item backchannel_logout_uri: must not contain user information"
     );
 }
