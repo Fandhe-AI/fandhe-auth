@@ -282,9 +282,9 @@ def attr_end(toks, i):
     raise Insp("unclosed-attribute")
 
 
-def item_is_semi(toks, k):
-    """項目の先頭（可視性・修飾子の後）の 1 語だけで `;` 終わりかを決める（const fn・ジェネリクスの const は波括弧終わり）。"""
-    n, j = len(toks), k
+def skip_mods(toks, k):
+    """項目の先頭の可視性・修飾子（pub・pub(..)・async・unsafe・default・safe・extern "abi"）を飛ばした位置と、extern を飛ばしたかを返す。"""
+    n, j, ext = len(toks), k, False
     while j < n:
         if isid(toks, j, "pub"):
             j += 1
@@ -302,11 +302,37 @@ def item_is_semi(toks, k):
         elif isid(toks, j) and toks[j][1] in ("async", "unsafe", "default", "safe"):
             j += 1
         elif isid(toks, j, "extern"):
+            ext = True
             j += 1
             if j < n and toks[j][0] == "str":
                 j += 1
         else:
             break
+    return j, ext
+
+
+def item_form_ok(toks, k):
+    """cfg(test) の後ろが、試験の範囲にしてよい項目か `let` の形か。許す形だけを True にする（それ以外は呼び出し側が検査不能にする）。"""
+    j, ext = skip_mods(toks, k)
+    if not isid(toks, j):
+        return ext and isp(toks, j, "{")
+    w = toks[j][1]
+    if w in ("fn", "mod", "struct", "enum", "impl", "trait", "use", "type", "let"):
+        return True
+    if w == "const":
+        return isid(toks, j + 1) and (toks[j + 1][1] in ("fn", "unsafe", "async", "extern") or isp(toks, j + 2, ":"))
+    if w == "static":
+        return (isid(toks, j + 1, "mut") and isid(toks, j + 2)) or (isid(toks, j + 1) and isp(toks, j + 2, ":"))
+    if w == "union":
+        return isid(toks, j + 1) and (isp(toks, j + 2, "{") or isp(toks, j + 2, "<"))
+    if w == "macro_rules":
+        return isp(toks, j + 1, "!") and isid(toks, j + 2)
+    return False
+
+
+def item_is_semi(toks, k):
+    """項目の先頭（可視性・修飾子の後）の 1 語だけで `;` 終わりかを決める（const fn・ジェネリクスの const は波括弧終わり）。"""
+    j, _ = skip_mods(toks, k)
     if not isid(toks, j):
         return False
     w = toks[j][1]
@@ -362,6 +388,10 @@ def split_tokens(toks):
                         break
                     inner = isp(toks, j + 1, "!")
                     if cfg_kind(e[1]):
+                        # 試験の範囲にしてよいのは、`#` の直前がファイル先頭・`;`・`{`・`}`・`]` で、後ろが項目か let の形のときだけ。
+                        # match の腕・構造体式の欄・ジェネリクス・閉包の引数・配列の要素などに付いた cfg(test) は、範囲が決まらないので検査不能
+                        if not (i == 0 or (toks[i - 1][0] == "p" and toks[i - 1][1] in (("{", "]") if inner else (";", "{", "}", "]")))):
+                            raise Insp("cfg-test-item-end")
                         if inner:
                             if bd == 0:
                                 rem.extend(toks[i:])
@@ -385,6 +415,8 @@ def split_tokens(toks):
                 if jumped:
                     continue
                 if testy:
+                    if not item_form_ok(toks, j):
+                        raise Insp("cfg-test-item-end")
                     k = item_end(toks, j)
                     rem.extend(toks[i:k])
                     i = k
@@ -1240,6 +1272,26 @@ def selftest():
             bad.append("macro fingerprint ignores %s" % k)
     if digs("#[macro_export]\n#[allow(unused)]\n" + f1)[0][2] == digs("#[macro_export]\n" + f1)[0][2]:
         bad.append("macro fingerprint ignores a second attribute")
+    # cfg(test) を試験の範囲にするのは、直前が先頭・`;`・`{`・`}`・`]` で、後ろが項目か let の形のときだけ。それ以外の位置・形は、
+    # 後ろの本番コードを飲み込まず検査不能にする（match の腕・構造体式の欄・ジェネリクス・閉包の引数・配列の要素など）
+    rd = "std::fs::read(\"x\")"
+    for k, src in {
+        "match-arm": "fn f(x: u8) { match x { 0 => 0, #[cfg(test)] 1 => 0, 2 => { let _ = %s; 1 } _ => 0 }; }" % rd,
+        "match-arm-all-test": "fn f(x: u8) { match x { 0 => 0, #[cfg(all(test, unix))] 1 => 0, 2 => { let _ = %s; 1 } _ => 0 }; }" % rd,
+        "match-arm-macro": "fn f(x: u8) { match x { 0 => 0, #[cfg(test)] 1 => 0, 2 => { macro_rules! m { () => { %s } } 1 } _ => 0 }; }" % rd,
+        "match-first-arm": "fn f(x: u8) { match x { #[cfg(test)] 1 => 0, 2 => { let _ = %s; 1 } _ => 0 }; }" % rd,
+        "match-arm-union-binding": "fn f(x: u8) { match x { #[cfg(test)] union => 0, _ => { let _ = %s; 1 } }; }" % rd,
+        "struct-field": "fn f() { let _ = S { #[cfg(test)] a: 1, b: { %s } }; }" % rd,
+        "generic-const": "fn f<#[cfg(test)] const N: usize, T>(x: T) { let _ = %s; }" % rd,
+        "generic-lifetime": "fn f<#[cfg(test)] 'a, T>(x: &'a T) { let _ = %s; }" % rd,
+        "generic-type": "fn f<#[cfg(test)] U, T>(x: T) { let _ = %s; }" % rd,
+        "closure-arg": "fn f() { let _ = |#[cfg(test)] _a: u8, _b: u8| { let _ = %s; }; }" % rd,
+        "array-element": "fn f() { let _ = [#[cfg(test)] 1, { %s }, 3]; }" % rd,
+        "expression-statement": "fn f() { #[cfg(test)] g(); let _ = %s; }" % rd,
+        "inner-attr-mid-block": "fn f() { g(); #![cfg(test)] let _ = %s; }" % rd,
+    }.items():
+        if not any("cfg-test-item-end" in e for e in macro_errs(src, [])):
+            bad.append("cfg(test) position/form %s: %s" % (k, macro_errs(src, [])))
     # ;終わりか {} 終わりか決められない cfg(test) の項目は、後ろを試験の範囲に飲み込まず検査不能にする
     for k, src in {
         "const-block-then-call": "fn f() { #[cfg(test)] const {}\n let _ = std::fs::read(\"x\"); }",

@@ -34,10 +34,15 @@ cc_add() {
 }
 
 CC_OUT=""
-# cc_allow_row <木> <マクロ名>: 直前の cc_run の出力にある許可表の外の定義の指紋を、その木の許可表の行に足す（人が確かめて足す手順の再現）。
+# cc_allow_row <木> <マクロ名> <ケース名>: 直前の cc_run の出力にある許可表の外の定義の指紋を、その木の許可表の行に足す（人が確かめて足す手順の再現）。
+# 指紋が取り出せなければ、行を足さずにケース名つきで fail を出す（part 全体を止めない）。
 cc_allow_row() {
   local dig
-  dig="$(printf '%s' "${CC_OUT}" | grep -o "macro-rules-not-allowlisted $2 [0-9a-f]\{64\}" | head -1 | awk '{print $3}')"
+  dig="$(printf '%s' "${CC_OUT}" | grep -o "macro-rules-not-allowlisted $2 [0-9a-f]\{64\}" | head -1 | awk '{print $3}' || true)"
+  if [ -z "${dig}" ]; then
+    fail "core-calls: $3: fingerprint of macro $2 not found in the output" "${CC_OUT}"
+    return 0
+  fi
   printf 'core\tsrc/lib.rs\t%s\t%s\n' "$2" "${dig}" >> "$1/scripts/check-core-calls-macros.allow"
 }
 # cc_run <ケース名> <木> <期待の終了コード> [期待する出力の部分文字列]...
@@ -202,7 +207,7 @@ if [[ "${CC_OUT}" == *"macro-variable-in-path"* ]]; then
 else
   pass "core-calls: C12f form check does not fire on the allowed shapes"
 fi
-cc_allow_row "${t}" a
+cc_allow_row "${t}" a "C12f"
 cc_run "C12f allowlisted dollar-crate and fixed-name shapes pass with K3=0" "${t}" 0 "core: K1=0 K2=0 K3=0"
 t="$(cc_tree c12g)"
 # shellcheck disable=SC2016 # 単引用符の中は Rust のマクロ変数（展開しない）
@@ -229,7 +234,7 @@ if [[ "${CC_OUT}" == *"macro-variable-in-path"* ]]; then
 else
   pass "core-calls: C12k form check does not fire away from path separators"
 fi
-cc_allow_row "${t}" r
+cc_allow_row "${t}" r "C12k"
 cc_run "C12k allowlisted separator-free repetitions pass with K3=0" "${t}" 0 "core: K1=0 K2=0 K3=0"
 
 # C13 macro_rules! の許可表（マクロの展開は字句の走査では追えないので、定義を許可表で縛る）
@@ -298,6 +303,24 @@ cc_run "C14d allowlist row for a non-gate crate is not inspectable" "${t}" 2 "ma
 t="$(cc_tree c14e)"
 printf 'core\tsrc/lib.rs\tm n\t%064d\n' 0 >> "${t}/scripts/check-core-calls-macros.allow"
 cc_run "C14e allowlist row with a non-identifier name is not inspectable" "${t}" 2 "macro-allowlist-malformed"
+
+# C14f〜: 位置・形が許す形（直前が先頭・; { } ]、後ろが項目か let）でない cfg(test) は、後ろの std::fs::read を飲み込まず検査不能
+cc_pos() { # <ケース名> <木の名前> <追記する行>...
+  local tt label="$1" name="$2"
+  shift 2
+  tt="$(cc_tree "${name}")"
+  cc_add "${tt}" crates/core/src/lib.rs "$@"
+  cc_run "${label}" "${tt}" 2 "cfg-test-item-end"
+}
+cc_pos "C14f cfg(test) on a match arm" c14f 'fn f(x: u8) { match x { 0 => 0, #[cfg(test)] 1 => 0, 2 => { let _ = std::fs::read("x"); 1 } _ => 0 }; }'
+cc_pos "C14g cfg(all(test, unix)) on a match arm" c14g 'fn f(x: u8) { match x { 0 => 0, #[cfg(all(test, unix))] 1 => 0, 2 => { let _ = std::fs::read("x"); 1 } _ => 0 }; }'
+cc_pos "C14h cfg(test) on a match arm before a macro definition" c14h 'fn f(x: u8) { match x { 0 => 0, #[cfg(test)] 1 => 0, 2 => { macro_rules! m { () => { std::fs::read("x") } } 1 } _ => 0 }; }'
+cc_pos "C14i cfg(test) on a struct expression field" c14i 'fn f() { let _ = S { #[cfg(test)] a: 1, b: { std::fs::read("x") } }; }'
+cc_pos "C14j cfg(test) on a const generic parameter" c14j 'fn f<#[cfg(test)] const N: usize, T>(x: T) { let _ = std::fs::read("x"); }'
+cc_pos "C14k cfg(test) on a type parameter" c14k 'fn f<#[cfg(test)] U, T>(x: T) { let _ = std::fs::read("x"); }'
+cc_pos "C14l cfg(test) on a closure argument" c14l 'fn f() { let _ = |#[cfg(test)] _a: u8, _b: u8| { let _ = std::fs::read("x"); }; }'
+cc_pos "C14m cfg(test) on an array element" c14m 'fn f() { let _ = [#[cfg(test)] 1, { std::fs::read("x") }, 3]; }'
+cc_pos "C14n cfg(test) on an expression statement" c14n 'fn f() { #[cfg(test)] g(); let _ = std::fs::read("x"); }'
 
 # C7 引数を渡すと 2（外す口を作らない）
 c7_rc=0
