@@ -190,6 +190,26 @@ t="$(cc_tree c12f)"
 # shellcheck disable=SC2016 # 単引用符の中は Rust のマクロ変数（展開しない）
 cc_add "${t}" crates/core/src/lib.rs 'macro_rules! a { ($t:ty) => { let _ = <$t as AmbiguousIfImpl<_>>::some_item; $crate::foo::bar() } }'
 cc_run "C12f dollar-crate path and fixed function name behind a macro-variable type pass" "${t}" 0 "K3=0"
+t="$(cc_tree c12g)"
+# shellcheck disable=SC2016 # 単引用符の中は Rust のマクロ変数（展開しない）
+cc_add "${t}" crates/core/src/lib.rs 'macro_rules! m { ($($s:ident)*) => { std::$($s)*::read(p) } }'
+cc_run "C12g macro repetition in module position" "${t}" 2 "macro-variable-in-path"
+t="$(cc_tree c12h)"
+# shellcheck disable=SC2016 # 単引用符の中は Rust のマクロ変数（展開しない）
+cc_add "${t}" crates/core/src/lib.rs 'macro_rules! m { ($($f:ident)*) => { std::path::Path::$($f)*(p) } }'
+cc_run "C12h macro repetition in function name position" "${t}" 2 "macro-variable-in-path"
+t="$(cc_tree c12i)"
+# shellcheck disable=SC2016 # 単引用符の中は Rust のマクロ変数（展開しない）
+cc_add "${t}" crates/core/src/lib.rs 'macro_rules! m { ($($s:ident)::*) => { $($s)::*::read(p) } }'
+cc_run "C12i macro repetition with a path separator" "${t}" 2 "macro-variable-in-path"
+t="$(cc_tree c12j)"
+# shellcheck disable=SC2016 # 単引用符の中は Rust のマクロ変数（展開しない）
+cc_add "${t}" crates/core/src/lib.rs 'macro_rules! m { ($n:ident) => { $n!("x.rs") } }'
+cc_run "C12j macro variable invoked as a macro" "${t}" 2 "macro-variable-in-path"
+t="$(cc_tree c12k)"
+# shellcheck disable=SC2016 # 単引用符の中は Rust のマクロ変数（展開しない）
+cc_add "${t}" crates/core/src/lib.rs 'macro_rules! r { ($($x:expr),*) => { foo($($x),*) }; ($t:ty: $($b:tt)+) => { impl<T: ?Sized + $($b)+> Tr for T {} } }'
+cc_run "C12k macro repetition away from path separators passes" "${t}" 0 "K3=0"
 
 # C7 引数を渡すと 2（外す口を作らない）
 c7_rc=0

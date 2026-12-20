@@ -6,7 +6,8 @@
 # 試験の範囲は正確に cfg(test)・cfg(all(test, ...)) の付いた項目だけを除き、lib.rs から mod をたどって試験専用のファイルも決める。
 # std::path の型のファイルを読む関連関数（PATH_FS）は、関数名を起点に `::` の前の修飾子を分類する（`<T>::f`・`<T as Tr>::f`・先頭 `::`・crate／self 経由の別名を含む）。
 # 修飾子が別名・std の根に解けない形（super・Self・型の別名・自分の型・ジェネリクス・射影・参照・配列・タプル・マクロ変数）は、合格にせず検査不能にする（〔提案〕。決めるのは人）。
-# マクロ変数がパスの区切りと隣り合う形（`::$x`・`.$x`・`$x::`。根・別名・crate／self の別によらない。`$crate::` と関数名が固定の `<$t as Tr>::名前` は除く）も検査不能にする。
+# マクロ変数・繰り返し `$( … )` がパスの区切りと隣り合う形（`::$x`・`.$x`・`$x::`・`::$( … )*`・`$( … )*::`・区切り語が `::`／`.` の `$( … )::*`。根・別名・crate／self の別によらない）と、
+# マクロ変数を `!` で呼ぶ形（`$n!(…)`。走査しないファイルを取り込める）も検査不能にする。`$crate::` と関数名が固定の `<$t as Tr>::名前` は除く。
 # 限界: 依存の中の読み取り・外部マクロの展開・型の解決が要るメソッド・build.rs・組込み先の実装は見えない。発見的な走査で、
 # 人のレビュー（TASK-83）の代わりにならず、DPOL-1 を確定にしない（CG-2・ACPT-7）。毎回、先に自己試験を流す。
 # 出力は規則 ID・件数・相対パス:行・当たったパス名だけ（ソースの行の中身・絶対パスは出さない）。
@@ -600,10 +601,9 @@ def rules(toks):
     # 関数名が固定で PATH_FS に無ければ追う必要が無く（PATH_FS なら下の走査が、`>::$f` なら `::$x` が検査不能にする）、実コードにあるので通す。
     # 違反が既にあれば、その違反が失敗として出る
     for i, t in enumerate(toks):
-        if i in skipset or not (t[0] == "p" and t[1] == "$" and isid(toks, i + 1)):
+        if i in skipset or not (t[0] == "p" and t[1] == "$"):
             continue
-        if (isp(toks, i - 1, ":") and isp(toks, i - 2, ":")) or isp(toks, i - 1, ".") or (
-                isp(toks, i + 2, ":") and isp(toks, i + 3, ":") and toks[i + 1][1] != "crate"):
+        if sep_adjacent(toks, i):
             pend.append(Insp("macro-variable-in-path"))
     for i, t in enumerate(toks):
         if i in skipset or t[0] != "id" or t[1] not in PATH_FS:
@@ -626,6 +626,48 @@ def rules(toks):
     if pend and not hits:
         raise pend[0]
     return hits, info
+
+
+def sep_adjacent(toks, i):
+    """toks[i] が `$` のとき、マクロ変数・繰り返しがパスの区切り（`::`・`.`）と隣り合う、または名前を `!` で呼ぶ形か。
+    `$x`・`$( … )` ＋ 区切り語 ＋ `*`／`+`／`?` の前後、区切り語そのものが `::`・`.` の形を含む。`$crate::` は自分の crate の根なので除く。"""
+    if isp(toks, i - 1, ".") or (isp(toks, i - 1, ":") and isp(toks, i - 2, ":")):
+        return True
+    if isid(toks, i + 1):
+        if isp(toks, i + 2, ":") and isp(toks, i + 3, ":") and toks[i + 1][1] != "crate":
+            return True
+        return isp(toks, i + 2, "!") and not isp(toks, i + 3, "=")
+    if not isp(toks, i + 1, "("):
+        return False
+    d, k = 0, i + 1
+    while k < len(toks):
+        if isp(toks, k, "("):
+            d += 1
+        elif isp(toks, k, ")"):
+            d -= 1
+            if d == 0:
+                break
+        k += 1
+    if k >= len(toks):
+        return True
+
+    def at_sep(e):
+        return isp(toks, e, ".") or (isp(toks, e, ":") and isp(toks, e + 1, ":"))
+
+    e = k + 1
+    if at_sep(e):
+        return True
+
+    def isop(x):
+        return x < len(toks) and toks[x][0] == "p" and toks[x][1] in ("*", "+", "?")
+
+    if isop(e) and not isop(e + 1):
+        e += 1
+    else:
+        e += 1
+        if isop(e):
+            e += 1
+    return at_sep(e)
 
 
 def qual_before(toks, i):
@@ -968,6 +1010,17 @@ def selftest():
         "macro-var-angle-type-and-fn": ("macro_rules! m { ($t:ty, $f:ident) => { <$t>::$f(p) } }", "macro-variable-in-path"),
         "macro-var-method": ("macro_rules! m { ($f:ident) => { p.$f() } }", "macro-variable-in-path"),
         "macro-var-dollar-crate-fn": ("macro_rules! m { ($f:ident) => { $crate::util::$f(p) } }", "macro-variable-in-path"),
+        "macro-rep-module": ("macro_rules! m { ($($s:ident)*) => { std::$($s)*::read(p) } }", "macro-variable-in-path"),
+        "macro-rep-fn-name": ("macro_rules! m { ($($f:ident)*) => { std::path::Path::$($f)*(p) } }", "macro-variable-in-path"),
+        "macro-rep-dollar-crate": ("macro_rules! m { ($($f:ident)*) => { $crate::$($f)*(p) } }", "macro-variable-in-path"),
+        "macro-rep-sep-colons": ("macro_rules! m { ($($s:ident)::*) => { $($s)::*::read(p) } }", "macro-variable-in-path"),
+        "macro-rep-sep-colons-after-std": ("macro_rules! m { ($($s:ident)::*) => { std::$($s)::*(p) } }", "macro-variable-in-path"),
+        "macro-rep-sep-dot": ("macro_rules! m { ($($s:ident).*) => { $($s).*(p) } }", "macro-variable-in-path"),
+        "macro-rep-before-colons": ("macro_rules! m { ($($s:ident)*) => { $($s)*::read(p) } }", "macro-variable-in-path"),
+        "macro-rep-before-dot": ("macro_rules! m { ($($s:ident)*) => { p.$($s)*() } }", "macro-variable-in-path"),
+        "macro-rep-sep-then-colons": ("macro_rules! m { ($($s:ident),*) => { $($s),*::read(p) } }", "macro-variable-in-path"),
+        "macro-rep-unclosed": ("macro_rules! m { () => { $(x } }", "macro-variable-in-path"),
+        "macro-var-bang-include": ("macro_rules! m { ($n:ident) => { $n!(\"x.rs\") } }", "macro-variable-in-path"),
         "macro-var-alias-root": ("use std::path::Path;\nmacro_rules! m { ($f:ident) => { Path::$f(p) } }", "macro-variable-in-path"),
         "plain-projection": ("fn f() { let _ = <Path as Tr>::Out::exists(p); }", "qualified-path-form"),
     }.items():
@@ -1008,6 +1061,8 @@ def selftest():
         "macro_rules! m { ($n:expr) => { std::time::Duration::from_secs($n) }; () => { $crate::foo::bar() } }",
         # 実コードの形: `$crate::` の経路と、関数名が固定の `<$t as Tr<_>>::名前`
         "macro_rules! h { ($m:literal) => {{ struct M; impl $crate::ui_safety::Markup for M { const T: &'static str = $m; } $crate::ui_safety::SafeHtml::__from_markup::<M>() }}; }",
+        # 繰り返しがパスの区切りと隣り合わない形（引数・境界・比較）は通す
+        "macro_rules! r { ($($x:expr),*) => { foo($($x),*) }; ($t:ty: $($b:tt)+) => { impl<T: ?Sized + $($b)+> Tr for T {} }; ($a:expr) => { $a != 1 } }",
         "macro_rules! a { ($t:ty) => { let _ = <$t as AmbiguousIfImpl<_>>::some_item; let _ = <$t as AmbiguousIfImpl<_>>::probe; let _ = Y::<$t>(core::marker::PhantomData); } }",
         "use std::path::Path as P;\nfn f() { let _ = P::new(\"x\"); let _ = <P>::new(\"x\"); let _ = <P as AsRef<str>>::as_ref; }",
         "fn f() { let _ = Foo::existing(); let _ = a::b::metadata_of(); let _ = x.is_file(); }",
