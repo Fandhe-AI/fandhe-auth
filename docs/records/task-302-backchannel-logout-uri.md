@@ -29,7 +29,7 @@
 範囲は `D-2026-12-12-17` の (3)(c) に従い、issue の文（loopback の http）より狭い。受け付けるのは、開発プロファイルを選び、scheme が `http` で、host が `OPRV-73` の localhost の判定（`localhost` か `.localhost` で終わる完全なラベルの名前。ASCII の大文字小文字は区別しない。末尾のドットは拒否）を通る URL だけ。`127.0.0.1`・`[::1]` は開発でも `NotHttps`。
 
 - 判定の順序（開発の http）: `//` が無ければ `Malformed`。authority に `@` があれば host の解析より前に `UserInfo`（1/4 と 2/4 の申し送りのとおり、localhost の判定に飛ばさない）。localhost でなければ `NotHttps`。その後に port・percent の検査（`Malformed`）。https の判定はプロファイルによらず同じ。本番の http は userinfo つきでも `NotHttps` のまま。
-- `ProviderProfile`（`provider_profile`。crate 内。`Default`・bool の引数・feature・環境変数なし）を、`DPOL-32` の例外 (i) の唯一の入口として新設した。拒否の理由の列挙・誤りの文言は増減しない。
+- `ProviderProfile`（`provider_profile`。crate 内。`Default`・bool の引数・feature・環境変数なし）を、`DPOL-32` の例外 (i) の候補（http を受け付ける唯一の入口）として新設した。例外 (i) としての承認は未確認で、承認済みと読まない（走査の許可リストへは未掲載）。拒否の理由の列挙・誤りの文言は増減しない。
 - `TASK-273` への申し送り: 開発を選べるのを発行者の URL が localhost のときに限る検査と `ValidConfig` への結線（#3570）、`iss`・`redirect_uri` での `is_localhost_host` の再利用、`DPOL-32` の走査の許可リストへの載せ方（承認は人の記録の後）。
 - `OCL-13` は検討中のまま（`ACPT-7`）。
 
