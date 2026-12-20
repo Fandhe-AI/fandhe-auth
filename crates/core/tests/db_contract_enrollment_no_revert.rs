@@ -259,12 +259,16 @@ fn scan_items(src: &str) -> Result<(Vec<(String, Vec<(String, String)>)>, Vec<Tr
             ));
         }
         doc.clear();
+        let before = depth;
         depth += brace_delta(t);
         if depth == 0 {
             if let Some(c) = cur.take() {
                 structs.push(c);
             }
-            trait_base = None;
+            // `pub trait` の宣言と `{` が別行でも、`{` に入る前は解除しない。
+            if before > 0 || t.contains('}') {
+                trait_base = None;
+            }
         }
     }
     Ok((structs, fns))
