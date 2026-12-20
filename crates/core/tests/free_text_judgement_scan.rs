@@ -494,6 +494,8 @@ struct Def {
     /// 欄・列挙子の中身の型の文字列。別名は 1 件の本体。
     types: Vec<String>,
     generics: BTreeMap<String, String>,
+    /// 型引数の既定型（省略した使い方で入る型）。
+    defaults: Vec<String>,
 }
 
 type Defs = BTreeMap<String, Vec<Def>>;
@@ -599,6 +601,31 @@ fn parse_generics(inner: &str) -> BTreeMap<String, String> {
     g
 }
 
+/// 総称型の宣言の既定型（`T = String` の右辺）の並びを返す。型引数を省いた使い方はこの型になる。
+fn parse_defaults(inner: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for p in split_top(inner) {
+        if p.starts_with("const ") || p.starts_with('\'') {
+            continue;
+        }
+        let b = p.as_bytes();
+        let mut depth = 0i32;
+        for (k, ch) in b.iter().enumerate() {
+            match ch {
+                b'(' | b'[' | b'{' | b'<' => depth += 1,
+                b'>' if k > 0 && b[k - 1] == b'-' => {}
+                b')' | b']' | b'}' | b'>' => depth -= 1,
+                b'=' if depth == 0 => {
+                    out.push(p[k + 1..].trim().to_string());
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
 /// `where` 節の `T: 境界` を総称型の境界へ足す。
 fn add_where_bounds(generics: &mut BTreeMap<String, String>, seg: &str) {
     let Some(w) = find_words(seg, "where").first().copied() else {
@@ -658,14 +685,18 @@ fn at_item_start(p: &Prod, pos: usize) -> bool {
 
 fn collect_defs(p: &Prod, defs: &mut Defs) {
     let m = &p.masked;
-    let generics_at = |after: usize| -> (BTreeMap<String, String>, usize) {
+    let generics_at = |after: usize| -> (BTreeMap<String, String>, Vec<String>, usize) {
         let i = skip_ws(m, after);
         if m[i..].starts_with('<')
             && let Some(c) = match_angle(m, i)
         {
-            return (parse_generics(&m[i + 1..c]), c + 1);
+            return (
+                parse_generics(&m[i + 1..c]),
+                parse_defaults(&m[i + 1..c]),
+                c + 1,
+            );
         }
-        (BTreeMap::new(), i)
+        (BTreeMap::new(), Vec::new(), i)
     };
     for kw in ["struct", "enum", "type"] {
         for at in find_words(m, kw) {
@@ -677,9 +708,10 @@ fn collect_defs(p: &Prod, defs: &mut Defs) {
             if name.is_empty() {
                 continue;
             }
-            let (generics, rest) = generics_at(ns + name.len());
+            let (generics, defaults, rest) = generics_at(ns + name.len());
             let mut def = Def {
                 generics,
+                defaults,
                 ..Def::default()
             };
             if kw == "type" {
@@ -1230,12 +1262,14 @@ fn idents(t: &str) -> Vec<String> {
     out
 }
 
-/// 型の文字列にある `impl` の境界の並び（`impl` の直後から、括弧の外の `,`・閉じ括弧・`=` まで）を返す。
+/// 型の文字列にある `impl`・`dyn` の境界の並び（その語の直後から、括弧の外の `,`・閉じ括弧・`=` まで）を返す。
 fn impl_bounds(ty: &str) -> Vec<String> {
     let c: Vec<char> = ty.chars().collect();
     let mut out = Vec::new();
-    for at in find_words(ty, "impl") {
-        let mut i = ty[..at].chars().count() + 4;
+    let mut ats: Vec<usize> = find_words(ty, "impl");
+    ats.extend(find_words(ty, "dyn"));
+    for at in ats {
+        let mut i = ty[..at].chars().count() + if ty[at..].starts_with("dyn") { 3 } else { 4 };
         let mut nest = 0i32;
         let mut b = String::new();
         while i < c.len() {
@@ -1279,14 +1313,15 @@ fn walk(ty: &str, cx: &Cx, depth: usize, seen: &mut BTreeSet<String>, out: &mut 
             from = at + pat.len();
         }
     }
-    // HAPR-9: `impl Trait` の引数にも総称型と同じ境界検査を掛ける（引数の型の直下だけ）。
+    // HAPR-9: `impl Trait`・`dyn Trait` の引数にも総称型と同じ境界検査を掛ける（引数の型の直下だけ）。
     if depth == 0 {
         for bound in impl_bounds(ty) {
             let narrowing = idents(&bound)
                 .iter()
                 .any(|b| !KEYWORDS.contains(&b.as_str()) && !WEAK_BOUNDS.contains(&b.as_str()));
             if !narrowing {
-                out.unresolved.insert(format!("<impl {}>", bound.trim()));
+                out.unresolved
+                    .insert(format!("<impl/dyn {}>", bound.trim()));
             }
         }
     }
@@ -1325,6 +1360,12 @@ fn walk(ty: &str, cx: &Cx, depth: usize, seen: &mut BTreeSet<String>, out: &mut 
                 };
                 for t in &d.types {
                     if walk(t, &inner, depth + 1, seen, out) {
+                        out.carriers.insert(id.to_string());
+                    }
+                }
+                // HAPR-9: 型引数を省いた使い方は既定型になるので、既定型も同じ走査に掛ける（解けない既定型は検査不能になる）。
+                for t in &d.defaults {
+                    if walk(t, cx, depth + 1, seen, out) {
                         out.carriers.insert(id.to_string());
                     }
                 }
@@ -2373,6 +2414,7 @@ fn synthetic_positive_controls() {
         "const fn judge_conditions(i: &impl AsRef<str>) -> bool { true }",
         // 具体化した `Self` を引数にする（HAPR-9）。
         "pub struct G<T>(T);\nimpl G<String> { const fn judge_conditions(a: Self) -> bool { true } }",
+        "pub struct W<T = String>(T);\nconst fn judge_conditions(i: W) -> bool { true }",
     ] {
         let o = syn(src);
         assert!(has(&r2a_violations(&o), "R2a"), "検知されない: {src}");
@@ -2388,6 +2430,11 @@ fn synthetic_positive_controls() {
         "const fn judge_conditions(i: impl Clone) -> bool { true }",
         "const fn judge_conditions(i: &impl Clone) -> bool { true }",
         "const fn judge_conditions(i: Option<impl Clone + Send>) -> bool { true }",
+        "const fn judge_conditions(i: &dyn std::fmt::Display) -> bool { true }",
+        "const fn judge_conditions(i: Box<dyn std::fmt::Display>) -> bool { true }",
+        "const fn judge_conditions(i: &dyn Clone) -> bool { true }",
+        // 既定型が文字列のラッパーを型引数を省いて渡す（HAPR-9）。
+        "pub struct W<T = Mystery>(T);\nconst fn judge_conditions(i: W) -> bool { true }",
     ] {
         let o = syn(src);
         assert!(
