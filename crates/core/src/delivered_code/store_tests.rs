@@ -2,6 +2,7 @@
 
 use std::sync::Mutex;
 
+use fandhe_auth_secret::SecretString;
 use ring::hmac;
 
 use super::{
@@ -41,14 +42,20 @@ impl LowEntropyMacPort for RingMac {
 /// 呼び出しの回数と、入力が期待と一致したかだけを記録する（入力の本体は残さない）。
 struct RecordingMac {
     inner: RingMac,
-    expected: Vec<u8>,
+    purpose: &'static [u8],
+    expected: SecretString,
     calls: Mutex<Vec<bool>>,
 }
 
 impl LowEntropyMacPort for RecordingMac {
     fn mac_sha256(&self, parts: &[&[u8]]) -> Result<[u8; 32], LowEntropyMacPortFailed> {
-        let got: Vec<u8> = parts.iter().flat_map(|p| p.iter().copied()).collect();
-        self.calls.lock().expect("lock").push(got == self.expected);
+        let mut want = Vec::new();
+        for p in [self.purpose, self.expected.expose().as_bytes()] {
+            want.extend_from_slice(&u32::try_from(p.len()).expect("small").to_be_bytes());
+            want.extend_from_slice(p);
+        }
+        let matched = parts.iter().flat_map(|p| p.iter()).eq(want.iter());
+        self.calls.lock().expect("lock").push(matched);
         self.inner.mac_sha256(parts)
     }
 }
@@ -157,15 +164,11 @@ fn digest_is_keyed() {
 #[test]
 fn port_is_called_once_with_length_prefixed_input() {
     let c = code(103);
-    let purpose = b"fandhe-auth/low-entropy/recovery-confirmation-code/v1";
-    let mut expected = Vec::new();
-    for p in [purpose.as_slice(), c.expose().as_bytes()] {
-        expected.extend_from_slice(&u32::try_from(p.len()).expect("small").to_be_bytes());
-        expected.extend_from_slice(p);
-    }
+    let purpose: &'static [u8] = b"fandhe-auth/low-entropy/recovery-confirmation-code/v1";
     let port = RecordingMac {
         inner: RingMac::from_seed(5),
-        expected,
+        purpose,
+        expected: SecretString::new(c.expose().to_owned()),
         calls: Mutex::new(Vec::new()),
     };
     let _ = digest(&c, DeliveredCodePurpose::RecoveryConfirmation, &port);
