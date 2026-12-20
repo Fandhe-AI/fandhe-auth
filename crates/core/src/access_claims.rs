@@ -11,9 +11,12 @@
 //! JSON への直列化は `payload`（#452）。範囲外: 署名への接続、ID トークンの他のクレーム（OPRV-38）。
 //! `sid` の導出部品は `sid`（TASK-335 1/6。#487）。
 //! 3 クライアント × 1,000 件の発行の試験は `bulk_issuance_tests`（〔モック〕。#451）。
+//! 標準の scope のクレーム名を載せない検査は `standard_claims`（CLM-24。TASK-343 1/6。#494）。
 //! この型があっても CLM-1 を満たしたことにはならない（ACPT-7）。置き場と名前は仮称で、人の確認待ち（LIB-15）。
 
 use core::fmt;
+
+use standard_claims::is_standard_scope_claim_name;
 
 /// 本人トークンの 9 クレームの名前。`CLM-1` の並び。
 pub(crate) const ACCESS_TOKEN_CLAIM_NAMES: [&str; 9] = [
@@ -208,6 +211,7 @@ impl AccessTokenClaims {
     /// 全てを検めて組み立てる。文字列が空、`aud` が空または空の要素を含むときは拒否する。
     /// 認証のクレームが空のとき、`iss` が `/` で終わるとき（名前に `//` を生じさせない。CLM-17）も拒否する。
     /// 組み立てた 13 の名前のどれかが禁止パターンに当たるとき（`iss` 由来の名前を含む）も拒否する（CLM-3）。
+    /// 標準の scope のクレーム名（`email` など）に当たる名前も拒否する（CLM-24）。
     /// 長さ・文字種・形は検めない（別の TASK の担当）。
     pub(crate) fn new(parts: AccessTokenClaimParts<'_>) -> Result<Self, ClaimsBuildError> {
         let strings = [
@@ -248,7 +252,7 @@ impl AccessTokenClaims {
         if claims
             .claim_names()
             .into_iter()
-            .any(is_forbidden_claim_name)
+            .any(|n| is_forbidden_claim_name(n) || is_standard_scope_claim_name(n))
         {
             return Err(ClaimsBuildError);
         }
@@ -352,6 +356,7 @@ pub(crate) mod draft;
 pub(crate) mod jti;
 pub(crate) mod payload;
 pub(crate) mod sid;
+pub(crate) mod standard_claims;
 pub(crate) mod sub;
 
 #[cfg(test)]
