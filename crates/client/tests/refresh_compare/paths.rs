@@ -1,6 +1,8 @@
-//! 更新の経路。束ねない側と、束ねる側の代役、陰性対照用の経路。
+//! 更新の経路。束ねない側と、束ねる側の本実装、陰性対照用の経路。
 
 use std::sync::Mutex;
+
+use fandhe_auth_client::refresh_coalesce::SessionRefreshCoalescer;
 
 use crate::frame::{Composition, Ctx, Outcome, RefreshPath, Renewal, yield_once};
 use crate::provider::Exchange;
@@ -9,8 +11,7 @@ use crate::provider::Exchange;
 pub fn new_path(c: Composition) -> Box<dyn RefreshPath> {
     match c {
         Composition::Unbundled => Box::new(UnbundledPath),
-        // TODO(TASK-597): #1452 の直列化の本実装に差し替える。
-        Composition::Bundled => Box::new(StandInBundledPath::new()),
+        Composition::Bundled => Box::new(ClientBundledPath::new()),
     }
 }
 
@@ -38,59 +39,37 @@ impl RefreshPath for UnbundledPath {
     }
 }
 
-enum Flight {
-    Idle,
-    Running,
-    Done(Outcome),
-}
-
-/// 束ねる側の代役。先頭の 1 件だけが Provider へ出し、後続は結果を共有する。
-pub struct StandInBundledPath {
-    flight: Mutex<Flight>,
+/// 本実装（`SessionRefreshCoalescer`）を包む束ねる経路。
+pub struct ClientBundledPath {
+    coalescer: SessionRefreshCoalescer<(), Outcome>,
     save: bool,
 }
 
-impl StandInBundledPath {
+impl ClientBundledPath {
     pub fn new() -> Self {
-        StandInBundledPath {
-            flight: Mutex::new(Flight::Idle),
+        ClientBundledPath {
+            coalescer: SessionRefreshCoalescer::new(),
             save: true,
         }
     }
 
     /// 新しい refresh を保存しない陰性対照。
     pub fn without_store() -> Self {
-        StandInBundledPath {
-            flight: Mutex::new(Flight::Idle),
+        ClientBundledPath {
+            coalescer: SessionRefreshCoalescer::new(),
             save: false,
         }
     }
 }
 
-impl RefreshPath for StandInBundledPath {
+impl RefreshPath for ClientBundledPath {
     fn renew<'a>(&'a self, ctx: &'a Ctx<'a>) -> Renewal<'a> {
         Box::pin(async move {
-            let lead = {
-                let mut f = self.flight.lock().expect("flight lock");
-                match *f {
-                    Flight::Idle => {
-                        *f = Flight::Running;
-                        true
-                    }
-                    _ => false,
-                }
-            };
-            if lead {
-                let o = exchange_and_store(ctx, self.save).await;
-                *self.flight.lock().expect("flight lock") = Flight::Done(o);
-                return o;
-            }
-            loop {
-                if let Flight::Done(o) = *self.flight.lock().expect("flight lock") {
-                    return o;
-                }
-                yield_once().await;
-            }
+            // 保存中の refresh は束ねの中（先頭になった後）で読む。
+            self.coalescer
+                .run((), || exchange_and_store(ctx, self.save))
+                .await
+                .unwrap_or(Outcome::Failed)
         })
     }
 }

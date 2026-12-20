@@ -109,6 +109,21 @@ fn valid_machine_value(v: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
+/// 実行の記録の名前が全て正しい形か（`None` は可）。
+pub(super) fn valid_run_names(run_records: &[Option<String>]) -> bool {
+    run_records.iter().flatten().all(|n| valid_run_name(n))
+}
+
+/// 機材の行が許可リストのキー・正しい値の形で、キーの重複が無いか。
+pub(super) fn valid_machine(machine: &[(&'static str, String)]) -> bool {
+    machine.iter().enumerate().all(|(i, (k, v))| {
+        MACHINE_KEYS.contains(k)
+            && valid_machine_value(k)
+            && valid_machine_value(v)
+            && !machine[..i].iter().any(|(p, _)| p == k)
+    })
+}
+
 /// 複数回の測定。構築時に検査する。
 #[derive(Clone, Debug)]
 pub struct TransferMeasurement {
@@ -128,17 +143,11 @@ impl TransferMeasurement {
         if runs.is_empty() || runs.len() != run_records.len() {
             return Err(MeasureError::InvalidRuns);
         }
-        if run_records.iter().flatten().any(|n| !valid_run_name(n)) {
+        if !valid_run_names(&run_records) {
             return Err(MeasureError::InvalidRunRecord);
         }
-        for (i, (k, v)) in machine.iter().enumerate() {
-            if !MACHINE_KEYS.contains(k)
-                || !valid_machine_value(k)
-                || !valid_machine_value(v)
-                || machine[..i].iter().any(|(p, _)| p == k)
-            {
-                return Err(MeasureError::InvalidMachine);
-            }
+        if !valid_machine(&machine) {
+            return Err(MeasureError::InvalidMachine);
         }
         let first = condition_of(&runs[0])?;
         for r in &runs[1..] {
@@ -255,7 +264,7 @@ impl TransferMeasurement {
     }
 }
 
-fn condition_of(t: &TimedTransferTrial) -> Result<Vec<(String, String)>, MeasureError> {
+pub(super) fn condition_of(t: &TimedTransferTrial) -> Result<Vec<(String, String)>, MeasureError> {
     let all = t.report.entries().map_err(|_| MeasureError::Render)?;
     let mut out: Vec<(String, String)> = all
         .into_iter()
