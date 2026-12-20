@@ -153,6 +153,7 @@ try:
     if kind == "deny":
         errors = warnings = 0
         seen_summary = False
+        sum_errors = 0
         with open(err_p, encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
@@ -161,6 +162,9 @@ try:
                 o = json.loads(line)
                 if o.get("type") == "summary":
                     seen_summary = True
+                    # DPOL-34: 集計（fields の各検査の errors）の構造を検証し、診断の件数と照合する
+                    for v in o["fields"].values():
+                        sum_errors += int(v["errors"])
                 elif o.get("type") == "diagnostic":
                     fl = o.get("fields", {})
                     sev = fl.get("severity")
@@ -173,6 +177,8 @@ try:
                         ids.add(i)
         if not seen_summary:
             raise ValueError("no summary")
+        if sum_errors != errors:
+            raise ValueError("summary and diagnostics disagree")
         n, w = errors, warnings
         label = "errors"
     else:
@@ -216,8 +222,11 @@ run_one() {
   "$@" > "${tmp_dir}/out" 2> "${tmp_dir}/err" || rc=$?
   line="$(summarize "${kind}" "${rc}")" || sum_rc=$?
   echo "audit-run: ${label}: ${line}"
-  if [ "${sum_rc}" -eq 2 ] || { [ "${sum_rc}" -eq 1 ] && [ "${worst}" -ne 2 ]; }; then
-    worst="${sum_rc}"
+  # DPOL-34: 0・1 以外（2・想定外の終了コード）は検査不能（fail-closed）
+  if [ "${sum_rc}" -eq 1 ] && [ "${worst}" -ne 2 ]; then
+    worst=1
+  elif [ "${sum_rc}" -ne 0 ] && [ "${sum_rc}" -ne 1 ]; then
+    worst=2
   fi
 }
 
@@ -235,8 +244,10 @@ for rd in "${RUN_DIRS[@]}"; do
   (cd "${ROOT_DIR}/${rd}" && "${DIR}/check-audit-config.sh" no-fetch > /dev/null) || guard_rc=$?
   if [ "${guard_rc}" -ne 0 ]; then
     echo "audit-run: ${label} cargo-audit: skipped, config check exit ${guard_rc}"
-    if [ "${guard_rc}" -eq 2 ] || { [ "${guard_rc}" -eq 1 ] && [ "${worst}" -ne 2 ]; }; then
-      worst="${guard_rc}"
+    if [ "${guard_rc}" -eq 1 ] && [ "${worst}" -ne 2 ]; then
+      worst=1
+    elif [ "${guard_rc}" -ne 1 ]; then
+      worst=2
     fi
     continue
   fi

@@ -245,6 +245,7 @@ if [ "\${FAKE_DENY_FAIL:-}" = "\$last" ]; then
 fi
 [ -z "\${FAKE_DENY_BROKEN:-}" ] || exit 2
 [ -z "\${FAKE_DENY_LIAR:-}" ] || echo '{"fields":{"severity":"error","code":"x"},"type":"diagnostic"}' >&2
+[ -z "\${FAKE_DENY_SUMERR:-}" ] || { echo '{"fields":{"advisories":{"errors":1}},"type":"summary"}' >&2; exit 0; }
 echo '{"fields":{"advisories":{"errors":0}},"type":"summary"}' >&2
 exit 0
 FAKE
@@ -301,6 +302,7 @@ ra_fx
 ra_run "nonzero without readable errors exits 2" 2 FAKE_DENY_BROKEN=1
 ra_fx
 ra_run "zero exit with errors in output exits 2" 2 FAKE_DENY_LIAR=1
+ra_run "summary errors without diagnostics exits 2" 2 FAKE_DENY_SUMERR=1
 
 # 事前の条件の失敗は、道具を 1 度も起動せずに 2
 ra_pre() { # <名前>
