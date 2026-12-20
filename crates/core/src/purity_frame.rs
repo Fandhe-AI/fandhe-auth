@@ -1,7 +1,7 @@
 //! 時刻・乱数・ID を引数で受ける判定の property test の枠（`DPOL-3`。名前は暫定）。試験ビルドだけ。
 //!
 //! 同じ入力から口（時計・乱数）を毎回作り直して 2 回流し、出力が一致することを確かめる。
-//! 失敗時に生成した値を出さない（`SECR-23`・`SECR-26`）: 値は `Generated` に入れ、assert は固定の文言にする。
+//! 失敗時に生成した値を出さない（`SECR-23`・`SECR-26`）: strategy 側で `.prop_map(Generated)` して入力を包み、assert は固定の文言にする。
 //! 本番の純粋性とは別に、入力の生成は試験側の乱数で行う。
 
 use proptest::prelude::ProptestConfig;
@@ -80,6 +80,22 @@ mod tests {
         let c = config();
         assert!(c.failure_persistence.is_none());
         assert_eq!(c.cases, PURITY_CASES);
+    }
+
+    #[test]
+    fn failing_input_display_hides_generated_value() {
+        use proptest::prelude::*;
+        use proptest::test_runner::{TestCaseError, TestRunner};
+        const SENTINEL: i64 = 7_246_813_579;
+        let mut runner = TestRunner::new(config());
+        let err = runner
+            .run(&Just(SENTINEL).prop_map(Generated), |_| {
+                Err(TestCaseError::fail("expected"))
+            })
+            .unwrap_err();
+        let shown = err.to_string();
+        assert!(shown.contains("Generated(<generated>)"));
+        assert!(!shown.contains(&SENTINEL.to_string()));
     }
 
     #[test]

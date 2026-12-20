@@ -1,6 +1,6 @@
 //! 時刻・期限・乱数から作る ID を引数で受ける判定の property test（`DPOL-3`）。枠は `purity_frame`。
 //!
-//! 同じ入力から 2 回流して出力が一致することを確かめる。比較は固定の文言の `prop_assert!` で、値を書式に入れない。
+//! 同じ入力から 2 回流して出力が一致することを確かめる。入力は strategy 側で `Generated` に包み、比較は固定の文言の `prop_assert!` で、値を書式に入れない。
 
 use crate::access_claims::jti::new_access_jti;
 use crate::db_contract::outbox_lease_expires_at_ms;
@@ -45,23 +45,20 @@ proptest! {
     #![proptest_config(config())]
 
     #[test]
-    fn dpol3_invite_decision_is_same_for_same_time_and_record(rec in record(), now in any::<i64>()) {
-        let g = Generated((rec, now));
+    fn dpol3_invite_decision_is_same_for_same_time_and_record(g in (record(), any::<i64>()).prop_map(Generated)) {
         let (rec, now) = g.0;
         prop_assert!(same_output(|| decide(rec, now)), "invite decision differs between runs");
     }
 
     #[test]
-    fn dpol3_invite_accepted_only_when_unused_and_before_expiry(rec in record(), now in any::<i64>()) {
-        let g = Generated((rec, now));
+    fn dpol3_invite_accepted_only_when_unused_and_before_expiry(g in (record(), any::<i64>()).prop_map(Generated)) {
         let (rec, now) = g.0;
         let expected = matches!(rec, Some((exp, InviteUseState::Unused)) if now < exp);
         prop_assert!(decide(rec, now).is_ok() == expected, "acceptance differs from rule");
     }
 
     #[test]
-    fn dpol3_outbox_lease_expiry_is_same_and_checked_add(now in any::<i64>(), lease in 1u32..) {
-        let g = Generated((now, lease));
+    fn dpol3_outbox_lease_expiry_is_same_and_checked_add(g in (any::<i64>(), 1u32..).prop_map(Generated)) {
         let (now, lease) = g.0;
         let lease = NonZeroU32::new(lease).unwrap();
         prop_assert!(
@@ -75,8 +72,7 @@ proptest! {
     }
 
     #[test]
-    fn dpol3_access_jti_is_same_for_same_random_bytes(bytes in proptest::collection::vec(any::<u8>(), 0..=32)) {
-        let g = Generated(bytes);
+    fn dpol3_access_jti_is_same_for_same_random_bytes(g in proptest::collection::vec(any::<u8>(), 0..=32).prop_map(Generated)) {
         let bytes = g.0;
         prop_assert!(
             same_output(|| new_access_jti(&ScriptedRng::new(&bytes))),

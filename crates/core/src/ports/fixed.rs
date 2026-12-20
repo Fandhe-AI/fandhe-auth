@@ -70,13 +70,15 @@ impl ScriptedRng {
 
 impl Rng for ScriptedRng {
     fn fill(&self, buf: &mut [u8]) -> Result<(), RngError> {
-        let start = self.pos.load(Ordering::Relaxed);
-        let end = start
-            .checked_add(buf.len())
-            .filter(|e| *e <= self.bytes.len())
-            .ok_or(RngError::Unavailable)?;
-        buf.copy_from_slice(&self.bytes[start..end]);
-        self.pos.store(end, Ordering::Relaxed);
+        // 範囲の予約を 1 回の原子操作で行い、並行しても同じバイトを返さない（`HOST-2`）。
+        let len = self.bytes.len();
+        let start = self
+            .pos
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |s| {
+                s.checked_add(buf.len()).filter(|e| *e <= len)
+            })
+            .map_err(|_| RngError::Unavailable)?;
+        buf.copy_from_slice(&self.bytes[start..start + buf.len()]);
         Ok(())
     }
 }
