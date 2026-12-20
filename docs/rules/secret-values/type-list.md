@@ -108,3 +108,4 @@
 - `fandhe-auth-it-harness` の `Needle`・`Index`（`crates/it-harness/src/secret_scan/needle.rs`。crate 内。針を 16 進の `SecretString` で持ち、生バイトは照合の間だけ局所に置く。索引の鍵は先頭 8 バイトのハッシュ。`Debug` は固定の文字列で、試験で値が出ないことを確かめる。TASK-500 3/6・SECR-10・SECR-29・SECR-30・SECR-33。試験専用の入れ物）
 - `fandhe-auth-it-harness` の `PowerControl`（`crates/it-harness/src/secret_scan/control.rs`。試験専用。対照用の登録簿と構成ごとの面を持つ入れ物で、値は `ValueRegistry` の `SecretString` のまま。`Debug` は面の数だけ。TASK-500 4/6・SECR-10・SECR-11・SECR-32。試験専用の入れ物）
 - `fandhe-auth-core` の `DeliveredCode`（`crates/core/src/delivered_code.rs`。crate 内限定の `pub(crate)`。メール・SMS で届けるコードを `SecretString` で持ち、`Debug` は固定の文字列。取り出しは `expose` だけ。TASK-764 1/10・AMTH-8・LIFE-63・SECR-10・SECR-29・SECR-30）
+- `fandhe-auth-core` の `UntrustedExternalInput`（`crates/core/src/external_assertion/untrusted.rs`。公開。検証前の外部入力の値を `SecretString` で持ち、取り出しは `expose_for_verification` だけ。`Debug` は種別だけを出し値を出さない。`Display`・`Serialize`・`PartialEq` は実装しない。TASK-732 2/8・PLG-12・SECR-10・SECR-29・SECR-32）
