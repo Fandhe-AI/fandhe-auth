@@ -71,3 +71,30 @@ git でリモートから 1 回だけ取得し（clone か fetch と fast-forwar
 - cargo-deny の版を上げたときの argv の形の測り直し
 - `check-license-exceptions.sh` を入口から呼ぶか
 - `.claude/rules/dependency-policy.md`・`.claude/agents/quality/dependency-auditor.md` の暫定の手順（`cargo deny fetch` と取得を兼ねる cargo-audit）の置き換え。両ファイルは context 予算を超えており、原文を移す整理と一緒に別の作業で行う
+
+## 3/4 commit と取得日の記録の様式（#372）
+
+様式を `docs/dependency-audit/record-form.md`（名前は暫定）に置いた。`DPOL-33` を満たした・確定したとは書かない（ACPT-7）。
+
+### 設計
+
+- 取得日を知っているのは取得の段（`make audit-fetch`）だけで、実行の段は知らない。様式で各欄の出どころの行を固定し、取得の段と実行の段の commit を突き合わせる。
+- 一致しない・欠ける・40 桁の 16 進でないときは「未記録」に倒す（fail-closed）。取得日を commit の日時・mtime・reflog・記入日で代えない。
+- `scripts/*.sh` の本体は変えない。`<cargo-home>` の下に状態ファイルを作らない（DB の中に置くと変更ありで止まる）。
+
+### 検証
+
+- `make test-hooks` の part 25: 様式が引く出力の行がスクリプトの `echo` と様式の両方にあること（陽性対照つき）、取得の時刻の形・commit が 40 桁の 16 進であること、実行の commit が取得の commit と一致すること。
+
+### 限界
+
+- 取得の時刻はファイルに残らないので、取得の出力を失えば「未記録」になる。時刻は取得を始める直前の値。
+- 取得から実行までに DB が変わらないことは commit の一致でしか見ない。実行の途中の不変は 4/4。
+
+### 未決（人が決める）
+
+- 様式のパスと名前
+- 取得の時刻を DB の外のファイルに残すか
+- スクリプトが記録の行を直接出すか
+- 記入済みの記録の置き場（`TASK-680`・`TASK-681`）
+- dependency-auditor の暫定の手順の「未記録」を様式へ切り替える時期（context 予算を超えている `.claude/rules/dependency-policy.md`・`.claude/agents/quality/dependency-auditor.md` の整理と一緒に行う）
