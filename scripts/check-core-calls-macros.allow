@@ -1,12 +1,12 @@
 # check-core-calls.sh が読む macro_rules! の許可表（TASK-659 3/8・DPOL-1）。
 # マクロの展開は字句の走査では追えないので、走査対象の本番コードの macro_rules! の定義をここで縛る。
-# 1 行 = crate・crate 内のファイル・名前・定義の語の指紋（sha256）をタブで区切る。# 始まりと空行は無視。
+# 1 行 = crate（gate の crate 名に限る）・crate 内のファイル・名前（識別子）・定義の語の指紋（sha256。直前の属性・文字リテラル・ライフタイム名を含む）をタブで区切る。# 始まりと空行は無視。
 # 許可表に無い定義・指紋の変化（定義の中身の変更）・件数の増加・実体の無い行は、検査不能（終了コード 2）になる。
 # 行を足す・直すのは人が定義を確かめてから（〔提案〕。ACPT-7）。指紋は、検査不能の出力（macro-rules-not-allowlisted <名前> <指紋>）に出る。
 # 試験の範囲（cfg(test)・試験専用ファイル）の定義は対象にしない。
-core	src/db_contract/audit.rs	audit_bytes_id	9d9624966fbedfc1dff6ed7a70b03d58ec484cfe97a68ff4eb565c03f058c9ae
-core	src/db_contract/pending_authz.rs	opaque_secret	2f1050fe77ca0f9d6033be84759ddb65254a5b4c76514afc1e0085f9db841d47
-core	src/db_contract/revocation.rs	opaque_id	4141c32373cd2e2de7359765668554a6c2a5ccce4ab0d902122840598f84ebc9
+core	src/db_contract/audit.rs	audit_bytes_id	d215ef14f7b06c7fd1f033e3fd8f54e8fb212d0488812de59aa608f077ffae1d
+core	src/db_contract/pending_authz.rs	opaque_secret	7068ed1a56729b0ca0a49313d74a275ed99e5fb856fce33d79a9d743bd691041
+core	src/db_contract/revocation.rs	opaque_id	9dcc9cd38c8a9e6d80531d42c876ee3f0e9a4b05ec0522efa1a51bbeed010ce6
 core	src/external_assertion.rs	non_empty_newtype	cdf0165547203ab8f272ee160af46324e533739ec285c070506899ae0ea9d64a
-core	src/invitation/binding.rs	fixed_debug	09c3a42d322ae7a46f29131fe580e6afe27b5c117053c76c429bf44363cc612e
-core	src/ui_safety.rs	html_literal	0918b049f64d0a399d696632a6c08ba1bd393f48708702d98b0974b7b0a3fd15
+core	src/invitation/binding.rs	fixed_debug	e1bca900afd2b0f1ef0b490d9fef1af6e1a4d26ee3358d09feed2904a3bf8bec
+core	src/ui_safety.rs	html_literal	822bdb0527b377574a919099c4a15466992789a6991de5f90983de5d5591742b

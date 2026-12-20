@@ -118,14 +118,14 @@ def lex(src):
                     j += 1
                 if j >= n:
                     raise Insp("unterminated-char")
-                toks.append(("chr", "", line))
+                toks.append(("chr", src[i:j + 1], line))
                 i = j + 1
             elif i + 2 < n and src[i + 2] == "'" and src[i + 1] != "'":
-                toks.append(("chr", "", line))
+                toks.append(("chr", src[i:i + 3], line))
                 i += 3
             else:
                 m = IDS.match(src, i + 1)
-                toks.append(("life", "", line))
+                toks.append(("life", src[i:m.end()] if m else "'", line))
                 i = m.end() if m else i + 1
         elif c.isdigit():
             j = i
@@ -170,7 +170,7 @@ def lex(src):
                     k += 1
                 if k >= n:
                     raise Insp("unterminated-char")
-                toks.append(("chr", "", line))
+                toks.append(("chr", src[i:k + 1], line))
                 i = k + 1
                 continue
             toks.append(("id", w, line))
@@ -310,9 +310,16 @@ def item_is_semi(toks, k):
     if not isid(toks, j):
         return False
     w = toks[j][1]
+    # `;` 終わりか `{}` 終わりかを決められない形（const { … }・static の閉包など）は、試験の範囲を誤って広げないよう検査不能にする
     if w == "const":
-        return not (isid(toks, j + 1) and toks[j + 1][1] in ("fn", "unsafe", "async", "extern"))
-    return w in ("static", "type", "use", "let")
+        if isid(toks, j + 1):
+            return toks[j + 1][1] not in ("fn", "unsafe", "async", "extern")
+        raise Insp("cfg-test-item-end")
+    if w == "static":
+        if isid(toks, j + 1):
+            return True
+        raise Insp("cfg-test-item-end")
+    return w in ("type", "use", "let")
 
 
 def item_end(toks, k):
@@ -470,8 +477,22 @@ def macro_defs(toks):
                 k += 1
             if k >= n:
                 raise Insp("unclosed-bracket")
+            b = i
+            while isp(toks, b - 1, "]"):
+                dd, q = 0, b - 1
+                while q >= 0:
+                    if isp(toks, q, "]"):
+                        dd += 1
+                    elif isp(toks, q, "["):
+                        dd -= 1
+                        if dd == 0:
+                            break
+                    q -= 1
+                if q < 1 or not isp(toks, q - 1, "#"):
+                    break
+                b = q - 1
             h = hashlib.sha256()
-            for x in toks[i:k + 1]:
+            for x in toks[b:k + 1]:
                 h.update(("%s\0%s\n" % (x[0], x[1])).encode("utf-8"))
             out.append((toks[i + 2][1], h.hexdigest(), t[2]))
             i = k + 1
@@ -1207,6 +1228,30 @@ def selftest():
     }.items():
         if not any(why in e for e in macro_errs(src, allow, {"src/x.rs": ""} if k == "cfg-attr-path" else None)):
             bad.append("macro allowlist %s: want %s, got %s" % (k, why, macro_errs(src, allow)))
+    # 指紋は文字リテラル・ライフタイム名・直前の属性も含める（中身の違いを見逃さない）
+    f1 = "macro_rules! m { () => { let _ = 'a'; let _: &'a u8; } }"
+    for k, v in {
+        "char": f1.replace("'a'", "'b'"),
+        "lifetime": f1.replace("&'a u8", "&'b u8"),
+        "attribute": "#[macro_export]\n" + f1,
+        "byte-char": f1.replace("'a'", "b'a'"),
+    }.items():
+        if digs(v)[0][2] == digs(f1)[0][2]:
+            bad.append("macro fingerprint ignores %s" % k)
+    if digs("#[macro_export]\n#[allow(unused)]\n" + f1)[0][2] == digs("#[macro_export]\n" + f1)[0][2]:
+        bad.append("macro fingerprint ignores a second attribute")
+    # ;終わりか {} 終わりか決められない cfg(test) の項目は、後ろを試験の範囲に飲み込まず検査不能にする
+    for k, src in {
+        "const-block-then-call": "fn f() { #[cfg(test)] const {}\n let _ = std::fs::read(\"x\"); }",
+        "const-block-then-macro": "fn f() { #[cfg(test)] const {}\n macro_rules! m { () => { std::fs::read(\"x\") } } }",
+        "static-closure": "fn f() { #[cfg(test)] static || {}\n let _ = std::fs::read(\"x\"); }",
+        "unsafe-const-block": "fn f() { #[cfg(test)] unsafe const {}\n let _ = std::fs::read(\"x\"); }",
+    }.items():
+        if not any("cfg-test-item-end" in e for e in macro_errs(src, [])):
+            bad.append("cfg(test) item end %s: %s" % (k, macro_errs(src, [])))
+    got, r = rules_of("#[cfg(test)]\nconst X: u8 = 1;\n#[cfg(test)]\nstatic mut Y: u8 = 0;\n#[cfg(test)]\nconst fn g() {}\n#[cfg(test)]\nconst _: () = ();\nfn v() { let _ = std::time::Instant::now(); }")
+    if got != ["K1"] or r["errors"]:
+        bad.append("cfg(test) const/static items must end at ; or {}: %s %s" % (got, r["errors"]))
     # ${…}（メタ変数の式）は許可表の外に置けない。許可表が無い走査でも、`$` の直後の `{` は検査不能にする
     if not any("macro-variable-in-path" in e for e in run({LIB: "macro_rules! c { ($a:ident) => { ${concat($a, x)}(p) } }"})["errors"]):
         bad.append("metavariable expression is not an error")
@@ -1292,7 +1337,8 @@ def read_allow(root, listed):
         if not ln.strip() or ln.startswith("#"):
             continue
         parts = ln.split("\t")
-        if len(parts) != 4 or not re.fullmatch(r"[0-9a-f]{64}", parts[3]) or not parts[1].startswith("src/"):
+        if (len(parts) != 4 or not re.fullmatch(r"[0-9a-f]{64}", parts[3]) or not parts[1].startswith("src/")
+                or parts[0] not in [g[0] for g in GATE] or not re.fullmatch(r"[^\W\d]\w*", parts[2])):
             raise Insp("macro-allowlist-malformed")
         out.setdefault(parts[0], []).append((parts[1], parts[2], parts[3]))
     return out

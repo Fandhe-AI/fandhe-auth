@@ -34,6 +34,12 @@ cc_add() {
 }
 
 CC_OUT=""
+# cc_allow_row <木> <マクロ名>: 直前の cc_run の出力にある許可表の外の定義の指紋を、その木の許可表の行に足す（人が確かめて足す手順の再現）。
+cc_allow_row() {
+  local dig
+  dig="$(printf '%s' "${CC_OUT}" | grep -o "macro-rules-not-allowlisted $2 [0-9a-f]\{64\}" | head -1 | awk '{print $3}')"
+  printf 'core\tsrc/lib.rs\t%s\t%s\n' "$2" "${dig}" >> "$1/scripts/check-core-calls-macros.allow"
+}
 # cc_run <ケース名> <木> <期待の終了コード> [期待する出力の部分文字列]...
 cc_run() {
   local label="$1" root="$2" want="$3" rc=0 s ok=1
@@ -196,6 +202,8 @@ if [[ "${CC_OUT}" == *"macro-variable-in-path"* ]]; then
 else
   pass "core-calls: C12f form check does not fire on the allowed shapes"
 fi
+cc_allow_row "${t}" a
+cc_run "C12f allowlisted dollar-crate and fixed-name shapes pass with K3=0" "${t}" 0 "core: K1=0 K2=0 K3=0"
 t="$(cc_tree c12g)"
 # shellcheck disable=SC2016 # 単引用符の中は Rust のマクロ変数（展開しない）
 cc_add "${t}" crates/core/src/lib.rs 'macro_rules! m { ($($s:ident)*) => { std::$($s)*::read(p) } }'
@@ -221,6 +229,8 @@ if [[ "${CC_OUT}" == *"macro-variable-in-path"* ]]; then
 else
   pass "core-calls: C12k form check does not fire away from path separators"
 fi
+cc_allow_row "${t}" r
+cc_run "C12k allowlisted separator-free repetitions pass with K3=0" "${t}" 0 "core: K1=0 K2=0 K3=0"
 
 # C13 macro_rules! の許可表（マクロの展開は字句の走査では追えないので、定義を許可表で縛る）
 # shellcheck disable=SC2016 # 単引用符の中は Rust のマクロ変数（展開しない）
@@ -270,6 +280,24 @@ cc_run "C13l path attribute hidden in cfg_attr is not inspectable" "${t}" 2 "cfg
 t="$(cc_tree c13m)"
 cc_add "${t}" crates/core/src/lib.rs '#[cfg(test)]' 'mod tests { macro_rules! k { () => {} } }'
 cc_run "C13m macro_rules in the test range is not counted" "${t}" 0 "core: K1=0"
+
+# C14 cfg(test) の項目の終わりを決められない形（const { … } など）が、後ろの本番コードを試験の範囲に飲み込まない
+t="$(cc_tree c14a)"
+cc_add "${t}" crates/core/src/lib.rs 'fn f() {' '    #[cfg(test)] const {}' '    let _ = std::fs::read("x");' '}'
+cc_run "C14a cfg(test) const block before a direct call is not inspectable" "${t}" 2 "cfg-test-item-end"
+t="$(cc_tree c14b)"
+cc_add "${t}" crates/core/src/lib.rs 'fn f() {' '    #[cfg(test)] const {}' '    macro_rules! m { () => { std::fs::read("x") } }' '}'
+cc_run "C14b cfg(test) const block before a macro definition is not inspectable" "${t}" 2 "cfg-test-item-end"
+t="$(cc_tree c14c)"
+cc_add "${t}" crates/core/src/lib.rs '#[cfg(test)]' 'const X: u8 = 1;' '#[cfg(test)]' 'const fn g() {}' 'fn v() { let _ = std::fs::read("x"); }'
+cc_run "C14c cfg(test) const item ends at semicolon or braces and the next item is scanned" "${t}" 1 "K3=1"
+# 許可表の行の crate 欄は gate の crate 名に限り、名前欄は識別子に限る
+t="$(cc_tree c14d)"
+printf 'secret\tsrc/lib.rs\tm\t%064d\n' 0 >> "${t}/scripts/check-core-calls-macros.allow"
+cc_run "C14d allowlist row for a non-gate crate is not inspectable" "${t}" 2 "macro-allowlist-malformed"
+t="$(cc_tree c14e)"
+printf 'core\tsrc/lib.rs\tm n\t%064d\n' 0 >> "${t}/scripts/check-core-calls-macros.allow"
+cc_run "C14e allowlist row with a non-identifier name is not inspectable" "${t}" 2 "macro-allowlist-malformed"
 
 # C7 引数を渡すと 2（外す口を作らない）
 c7_rc=0
