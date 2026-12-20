@@ -10,9 +10,16 @@ use crate::device_authorization::{
 };
 
 const FORM: Option<&str> = Some("application/x-www-form-urlencoded");
-const DEVICE: &str = "dev-code-value-0001";
-const USER: &str = "usr-code-0002";
 const URI: &str = "https://auth.example/device";
+
+// SECR-26・27: 試験の秘密値も実行時に生成する。
+fn random_code(prefix: &str) -> String {
+    use ring::rand::{SecureRandom, SystemRandom};
+    let mut b = [0u8; 12];
+    SystemRandom::new().fill(&mut b).unwrap();
+    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!("{prefix}{hex}")
+}
 
 fn t(s: &str) -> V {
     V::Text(s.to_owned())
@@ -65,7 +72,8 @@ fn has_exactly_the_five_members_in_order() {
     let regs = registrations();
     for body in ["client_id=app-a", "client_id=app-a&scope=s:extra"] {
         let s = scoped(&regs, body);
-        let ok = make(&s, DEVICE, USER, URI).unwrap();
+        let (device, user) = (random_code("d"), random_code("u"));
+        let ok = make(&s, &device, &user, URI).unwrap();
         let m = ok.members();
         let names: Vec<&str> = m.iter().map(|(n, _)| *n).collect();
         assert_eq!(names, START_SUCCESS_MEMBERS);
@@ -85,10 +93,11 @@ fn has_exactly_the_five_members_in_order() {
 fn values_are_returned_as_given() {
     let regs = registrations();
     let s = scoped(&regs, "client_id=app-a");
-    let ok = make(&s, DEVICE, USER, URI).unwrap();
+    let (device, user) = (random_code("d"), random_code("u"));
+    let ok = make(&s, &device, &user, URI).unwrap();
     let m = ok.members();
-    assert!(matches!(&m[0].1, StartSuccessValue::Secret(v) if v.expose() == DEVICE));
-    assert!(matches!(&m[1].1, StartSuccessValue::Secret(v) if v.expose() == USER));
+    assert!(matches!(&m[0].1, StartSuccessValue::Secret(v) if v.expose() == device));
+    assert!(matches!(&m[1].1, StartSuccessValue::Secret(v) if v.expose() == user));
     assert!(matches!(&m[2].1, StartSuccessValue::Text(v) if *v == URI));
     assert!(matches!(m[3].1, StartSuccessValue::Seconds(77)));
     assert!(matches!(m[4].1, StartSuccessValue::Seconds(3)));
@@ -98,17 +107,26 @@ fn values_are_returned_as_given() {
 fn empty_code_or_uri_is_refused() {
     let regs = registrations();
     let s = scoped(&regs, "client_id=app-a");
-    assert!(make(&s, "", USER, URI).is_none());
-    assert!(make(&s, DEVICE, "", URI).is_none());
-    assert!(make(&s, DEVICE, USER, "").is_none());
+    let (device, user) = (random_code("d"), random_code("u"));
+    assert!(make(&s, "", &user, URI).is_none());
+    assert!(make(&s, &device, "", URI).is_none());
+    assert!(make(&s, &device, &user, "").is_none());
 }
 
 #[test]
 fn has_no_url_that_skips_code_entry() {
     let regs = registrations();
     let s = scoped(&regs, "client_id=app-a");
-    let uri_with_code = format!("{URI}?user_code={USER}");
-    let ok = make(&s, DEVICE, USER, &uri_with_code).unwrap();
+    let (device, user) = (random_code("d"), random_code("u"));
+    // SECR-25: コード付き・クエリ・フラグメント付きの URI は拒否する。
+    for bad in [
+        format!("{URI}?user_code={user}"),
+        format!("{URI}?x=1"),
+        format!("{URI}#{user}"),
+    ] {
+        assert!(make(&s, &device, &user, &bad).is_none());
+    }
+    let ok = make(&s, &device, &user, URI).unwrap();
     let m = ok.members();
     assert_eq!(m.len(), 5);
     // 走査（UISF-13）が名前の字面を数えるため、組み立てて比べる。
@@ -121,13 +139,13 @@ fn has_no_url_that_skips_code_entry() {
 fn debug_never_shows_codes() {
     let regs = registrations();
     let s = scoped(&regs, "client_id=app-a");
-    let ok = make(&s, DEVICE, USER, URI).unwrap();
+    let (device, user) = (random_code("d"), random_code("u"));
+    let ok = make(&s, &device, &user, URI).unwrap();
     let mut out = vec![format!("{ok:?}"), format!("{ok:#?}")];
     for (_, v) in ok.members() {
         out.push(format!("{v:?}"));
     }
     for text in out {
-        assert!(!text.contains(DEVICE) && !text.contains(USER));
-        assert!(!text.contains("dev-code") && !text.contains("usr-code"));
+        assert!(!text.contains(&device) && !text.contains(&user));
     }
 }

@@ -11,7 +11,7 @@ use fandhe_auth_secret::SecretString;
 
 use super::StartScoped;
 
-/// 成功応答の項目名（RFC 8628 3.2 の順）。`verification_uri_complete` は入れない（DGRT-2）。
+/// 成功応答の項目名（RFC 8628 3.2 の順）。コード入力を飛ばす完全形の URI の項目は入れない（DGRT-2）。
 pub(crate) const START_SUCCESS_MEMBERS: [&str; 5] = [
     "device_code",
     "user_code",
@@ -49,7 +49,8 @@ pub(crate) struct StartSuccess {
 }
 
 impl StartSuccess {
-    /// 5 項目から作る。コード・URI のどれかが空なら `None`（fail-closed）。0 の秒数は型で作れない。
+    /// 5 項目から作る。コード・URI のどれかが空、または URI がクエリ（`?`）・フラグメント（`#`）を
+    /// 含むなら `None`（fail-closed。コードを URL に載せない。SECR-25・DGRT-2）。0 の秒数は型で作れない。
     /// 期限・間隔の下限・上限はここで見ない（`TASK-417`）。
     #[must_use]
     pub(crate) fn new(
@@ -63,6 +64,7 @@ impl StartSuccess {
         if device_code.expose().is_empty()
             || user_code.expose().is_empty()
             || verification_uri.is_empty()
+            || verification_uri.contains(['?', '#'])
         {
             return None;
         }
