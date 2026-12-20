@@ -179,6 +179,7 @@ pub mod ui_safety;
 )]
 mod unicode_text;
 pub mod uniform_failure;
+mod url_syntax;
 
 // 招待の値の検査と登録の開始の判定は [`invitation`] に置く（仮称。`LIFE-4`）。
 

@@ -11,6 +11,7 @@
 use std::fmt;
 
 use super::ClientRegistration;
+use crate::url_syntax::{self, char_ok};
 
 pub(super) const ITEM: &str = "backchannel_logout_uri";
 
@@ -53,30 +54,17 @@ impl fmt::Display for BackchannelLogoutRejected {
 
 impl std::error::Error for BackchannelLogoutRejected {}
 
-fn char_ok(b: u8) -> bool {
-    b.is_ascii_graphic()
-        && !matches!(
-            b,
-            b'\\' | b'"' | b'<' | b'>' | b'^' | b'`' | b'{' | b'|' | b'}'
-        )
-}
-
+/// host。末尾のドット 1 つ（絶対形の FQDN）は有効な表記として認める。
 fn host_ok(host: &str) -> bool {
-    !host.is_empty()
-        && host.split('.').all(|label| {
-            !label.is_empty()
-                && label
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        })
+    url_syntax::host_ok(host.strip_suffix('.').unwrap_or(host))
 }
 
+/// port。先頭ゼロは有効な表記として認める（`0443` は 443）。0 は拒否する。
 fn port_ok(s: &str) -> bool {
     !s.is_empty()
-        && !s.starts_with('0')
-        && s.len() <= 5
         && s.bytes().all(|b| b.is_ascii_digit())
-        && s.parse::<u16>().is_ok()
+        && s.trim_start_matches('0').len() <= 5
+        && s.parse::<u16>().is_ok_and(|p| p != 0)
 }
 
 fn authority_ok(authority: &str) -> bool {

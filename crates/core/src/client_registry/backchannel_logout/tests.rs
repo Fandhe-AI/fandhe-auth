@@ -21,6 +21,8 @@ fn ocl13_https_is_accepted() {
         "HTTPS://rp.example/bcl",
         "https://[2001:db8::1]/bcl",
         "https://[2001:db8::1]:8443/bcl",
+        "https://rp.example./bcl",
+        "https://rp.example:0443/bcl",
     ] {
         assert_eq!(verdict(u), Ok(()), "{u}");
     }
@@ -61,6 +63,10 @@ fn ocl13_malformed_is_rejected() {
         "https://[::1/",
         "https://[::1]x/",
         "https://rp..example/",
+        "https://rp.example../",
+        "https://./",
+        "https://rp.example:000/",
+        "https://rp.example:065536/",
         " https://rp.example/",
         "https://rp.example/ ",
         "https://rp.example/\t",
