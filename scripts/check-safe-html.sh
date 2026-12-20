@@ -54,7 +54,12 @@
 #   H6: HTML の属性名の表（ATTRS）の引用符つきの値への書式の差し込み（`href="{…}"`）。H7: 同じ行に `html` がある `.as_str(`・`.into_string(`（SafeHtml の出口の持ち出し）。
 #   H8: 名前に `html` を含む fn・const・static の型に SafeHtml が無い（署名が 20 行で閉じない形も違反）。
 #   H9: テンプレートの拡張子（`.hbs`・`.tera`・`.j2`・`.vue`・`.tsx` 等。大小を問わない）の追跡ファイル。
-# 境界: インラインスクリプト・イベント属性は 5/8（#5799）、エスケープの網羅は 3/8（#5797）で扱い、ここには足さない。
+#   H10・H11（インラインスクリプト・イベント属性。TASK-771 (5/8)・UISF-19・UISF-2。規則 ID・式は暫定で、人が決める）。対象は H4〜H9 と同じ。`html_literal!` の中も数える（H3 は取り除く）:
+#   H10: `<script`（大小を問わない。`/`・空白・`\x3c`・`\u{3c}` の形を含む。`src` 付きも数える）と、`=` の直後（引用符は可。空白がある形は同じ行にタグ `<[A-Za-z]` がある行だけ）の `javascript:`・`vbscript:`。
+#   H11: `on` で始まる属性（`=` の前に空白が無い形。空白がある形は同じ行にタグ `<[A-Za-z]` がある行だけ）。名前の表は持たない（`?once=1` 等の誤検出は書き方を変えて直す）。
+#   限界: 行ごとの正規表現。マクロ・`concat!`・行をまたぐ属性は見えない。`=` の後ろでない `javascript:`（`format!` で組む形等）、タグの無い行の空白つき `on… =` は見落とす。
+#   `<style>`・`style=`・`srcdoc` は対象外（CSP は TASK-772）。
+# 境界: エスケープの網羅は 3/8（#5797）で扱い、ここには足さない。
 # H4〜H9 の限界: 行ごとの正規表現で字句を追わず、マクロ・`concat!`・1 文字ずつ足す書き方は見えない。H7 は `html` が行に無い受け手を、H6 は表に無い属性と引用符なしの値を、
 #   H8 は名前に `html` が無い文字列を返す関数を、H6 は属性値の途中（`class="a {}"`）への差し込みを（引用符の直後の `{` だけ照合する）、H5 は定義のファイルの中の文字参照を見ない。テンプレートエンジンの依存は `make lib-deps` の担当。
 # 限界: マクロ（paste・concat_idents 等）で作った識別子は見えない。`#[path]` は出現を H3 に数える（`# [path`・`#![ path`・`cfg_attr` の行の `path` の語・
@@ -226,6 +231,11 @@ H5RE='&(lt|gt|amp|quot|apos|nbsp|#[0-9]+|#[xX][0-9a-fA-F]+);'
 H6ATTRS='href|src|action|formaction|value|content|name|id|class|style|title|alt|for|type|placeholder|lang|dir|rel|method|target|poster|cite|srcdoc|data-[a-z0-9-]+'
 H6RE="(^|[^A-Za-z0-9_-])(${H6ATTRS})=(\\\\\"|\"|')\\{([^{]|\$)"
 H7RE='[hH][tT][mM][lL].*\.(as_str|into_string)[[:space:]]*\(|\.(as_str|into_string)[[:space:]]*\(.*[hH][tT][mM][lL]|SafeHtml[[:space:]]*::[[:space:]]*(as_str|into_string)'
+
+# H10・H11（インラインスクリプト・イベント属性。TASK-771 (5/8)）の式。規則 ID・式は暫定で、人が決める。
+H10TAG='(<|\\x3c|\\u\{[0_]*3_*c_*\})[[:space:]]*/?[[:space:]]*script'
+H10URL="=(\\\\\"|\"|')?[[:space:]]*(java|vb)script:|<[A-Za-z].*=[[:space:]]+(\\\\\"|\"|')?[[:space:]]*(java|vb)script:"
+H11RE='(^|[^A-Za-z0-9_-])on[a-z]+=|<[A-Za-z].*[^A-Za-z0-9_-]on[a-z]+[[:space:]]+='
 
 # run_grep <出力先> <規則> <file> <grep の引数>...: 標準入力を grep し、一致した行を `規則<TAB>file:行` で出力先へ足す。
 # grep の終了コードが 0（一致）・1（なし）以外なら検査不能（2）で止める。
@@ -451,13 +461,15 @@ scan_html_items() {
   rm -f -- "${res}"
 }
 
-# ins_rules <出力先> <接尾辞> <file> <def|-> <入力>: H4〜H8 を入力へ当てる。def のとき H5 は飛ばす（エスケープの本体のため）。
+# ins_rules <出力先> <接尾辞> <file> <def|-> <入力>: H4〜H8・H10・H11 を入力へ当てる。def のとき H5 は飛ばす（エスケープの本体のため）。
 ins_rules() {
   local out="$1" sfx="$2" f="$3" def="$4" in="$5"
   run_grep "${out}" "H4${sfx}" "${f}" -E -- "${H4RE}" <"${in}"
   [ "${def}" = def ] || run_grep "${out}" "H5${sfx}" "${f}" -E -- "${H5RE}" <"${in}"
   run_grep "${out}" "H6${sfx}" "${f}" -E -- "${H6RE}" <"${in}"
   run_grep "${out}" "H7${sfx}" "${f}" -E -- "${H7RE}" <"${in}"
+  run_grep "${out}" "H10${sfx}" "${f}" -E -i -- "${H10TAG}|${H10URL}" <"${in}"
+  run_grep "${out}" "H11${sfx}" "${f}" -E -i -- "${H11RE}" <"${in}"
   scan_html_items "${out}" "${sfx}" "${f}" "${in}"
 }
 
@@ -714,7 +726,7 @@ scan_tree() {
   }
 
   fails=0
-  for r in H0 H1 H2 H3 H4 H5 H6 H7 H8 H9; do
+  for r in H0 H1 H2 H3 H4 H5 H6 H7 H8 H9 H10 H11; do
     count_lines "^${r}	" "${out}"
     log "${r}: ${COUNT}"
     show_lines "^${r}	" "${out}" 's/^[^	]*	/  /'
@@ -2144,6 +2156,31 @@ selftest() {
   ins S446 H8 neg 'pub fn name_html(&self) -> SafeHtml {'
   ins S447 H8 neg 'pub fn rows_html(' '    &self,' ') -> impl Iterator<Item = SafeHtml> + '"'"'_ {'
   ins S448 H8 neg 'fn html_of(&self) -> SafeHtml;'
+  ins S460 H10 pos 'let s = "<script>alert(1)</script>";'
+  ins S461 H10 pos 'const P: SafeHtml = html_literal!("<p><script>x</script></p>");'
+  ins S462 H10 pos 'let s = "<SCRIPT src=x>";'
+  ins S463 H10 pos 'let s = "\\x3cscript";'
+  ins S464 H10 pos 'let s = "<a href=\"javascript:x\">";'
+  ins S465 H10 pos "let s = \"<a href='JavaScript:x'>\";"
+  ins S465b H10 pos 'let s = "<a href = \"javascript:x\">";'
+  ins S466 H10 neg 'let script = 1;'
+  ins S467 H10 neg 'fn run_script() {}'
+  ins S468 H10 neg '// <script>'
+  ins S469 H10 neg 'let s = "javascript:alert(1)";'
+  ins S470 H11 pos 'const P: SafeHtml = html_literal!("<a onclick=\"x\">");'
+  ins S471 H11 pos 'let s = "<img src=x onerror=alert(1)>";'
+  ins S472 H11 pos 'let s = "<svg/onload=x>";'
+  ins S473 H11 pos 'let s = "<div onclick = \"x\">";'
+  ins S474 H11 neg 'let one = 1;'
+  ins S475 H11 neg 'let once = [a];'
+  ins S476 H11 neg 'let s = json;'
+  ins S477 H11 neg '// onclick=x'
+  mk ins.rs '#[cfg(test)]' 'mod tests {' '    fn t() { let _ = "<script>"; let _ = "onerror=x"; }' '}' 'const E: &str = "<script>";'
+  : >"${out}"
+  scan_insert "${out}" "${t}/ins.rs"
+  [ "$(grep -c '^H10	' "${out}")" -eq 1 ] || fail_selftest S478 "H10 outside the test range not counted once"
+  grep -q '^T:H10t	' "${out}" || fail_selftest S478 "H10t advisory missing"
+  grep -q '^T:H11t	' "${out}" || fail_selftest S478 "H11t advisory missing"
   ins S448a H8 pos 'pub fn render_html(h: SafeHtml) -> String {'
   # 試験の範囲の中の一致は合否に入れず、範囲の後ろの本番の行は数える
   mk ins.rs '#[cfg(test)]' 'mod tests {' '    fn t() { let _ = "&lt;"; }' '}' 'const E: &str = "&amp;";'
@@ -2164,6 +2201,13 @@ selftest() {
   ttr S453 H7 'let s = page_html.into_string();'
   ttr S454 H8 'fn page_html() -> String { String::new() }'
   ttr S455 H9 'x' 'page.HBS'
+  ttr S457 H10 'let s = "<script>alert(1)</script>";'
+  ttr S458 H11 'let s = "<img src=x onerror=alert(1)>";'
+  tt_tree
+  printf '%s\n' 'let s = "<script>"; let t = "<a onclick=x>";' >"${t}/tree/crates/rp-stub/src/bad2.rs"
+  tt S459 0 'violations 0'
+  tt_has S459 '  H10 crates/rp-stub/src/bad2.rs:1'
+  tt_has S459 '  H11 crates/rp-stub/src/bad2.rs:1'
   tt_tree
   printf '%s\n' 'let s = "&lt;"; let r = PreEscaped(x);' >"${t}/tree/crates/rp-stub/src/bad.rs"
   tt S456 0 'violations 0'

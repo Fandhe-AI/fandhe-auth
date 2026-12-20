@@ -124,7 +124,7 @@ ci-needs: ## ci-complete の needs と ci.yml の全ジョブの一致・if: alw
 	@scripts/check-ci-complete.sh
 
 # html-scan は暫定の名前（人が決める）。make check・CI への結線は TASK-771 (8/8)（#5802）。UISF-2・UISF-18・TASK-771 (2/8)・(4/8)。
-html-scan: ## HTML の出力が SafeHtml に限られることの走査（合否は本番メンバーの H0〜H9。試験専用 crate は参考の警告。発見的で人のレビューの代わりにならない。検査のみ）。直接: scripts/check-safe-html.sh
+html-scan: ## HTML の出力が SafeHtml に限られることの走査（合否は本番メンバーの H0〜H11。試験専用 crate は参考の警告。発見的で人のレビューの代わりにならない。検査のみ）。直接: scripts/check-safe-html.sh
 	@scripts/check-safe-html.sh
 
 # secret-impl は暫定の名前（人が決める）。make check（CI の check ジョブ）からも呼ばれる（TASK-511 8/8）。SECR-15・SECR-31・TASK-511 (7/8)。
