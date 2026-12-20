@@ -157,7 +157,6 @@ fn plg_9_5_nested_or_renamed_azp_is_not_read() {
 
 #[test]
 fn plg_9_5_duplicate_azp_key_is_invalid_response() {
-    let c = client("conn-a", "client-a");
     let p = format!(
         "{{\"iss\":\"{ISS}\",\"aud\":\"client-a\",\"azp\":\"client-a\",\"azp\":\"client-a\"}}"
     );
@@ -168,7 +167,6 @@ fn plg_9_5_duplicate_azp_key_is_invalid_response() {
     );
     let r = verify_id_token_issuer(verified_for_test("conn-a", &p), &issuer);
     assert_eq!(r.err(), Some(PluginError::InvalidResponse));
-    let _ = c;
 }
 
 #[test]
