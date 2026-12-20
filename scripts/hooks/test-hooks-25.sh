@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/hooks/ のフックスクリプト自体の回帰テストの part 25（TASK-679 1/4・#370・2/4・#371・DPOL-33）。
+# scripts/hooks/ のフックスクリプト自体の回帰テストの part 25（TASK-679 1/4・#370・2/4・#371・4/4・#373・DPOL-33）。
 # fetch-advisory-db.sh（`make audit-fetch`）を、通信せずに流す。PATH の先頭の偽の git が、定数の取得先をローカルの上流へ読み替えて実物の git を呼ぶ。
 # 偽の cargo-deny・cargo-audit は版だけを答え、ほかの引数で呼ばれたら記録して失敗する。DPOL-33 を確定にしない（ACPT-7）。
 # 入口は test-hooks.sh。part の間で状態は引き継がない。期待は緩めない（AUDB-6）。
@@ -242,6 +242,7 @@ ra_fx() {
 [ "\$1" = "--version" ] && { echo "cargo-deny \${FAKE_DENY_VER}"; exit 0; }
 for last; do :; done
 echo "deny|\$(basename "\$(pwd)")|\$*" >> "${fa_tlog}"
+[ -z "\${FAKE_DENY_HOOK:-}" ] || sh -c "\$FAKE_DENY_HOOK"
 if [ "\${FAKE_DENY_FAIL:-}" = "\$last" ]; then
   echo '{"fields":{"severity":"error","code":"vulnerability","advisory":{"id":"RUSTSEC-2099-0001"}},"type":"diagnostic"}' >&2
   echo '{"fields":{"advisories":{"errors":1}},"type":"summary"}' >&2
@@ -257,6 +258,7 @@ FAKE
 #!/bin/sh
 [ "\$2" = "--version" ] && { echo "cargo-audit-audit \${FAKE_AUDIT_VER:-${fa_audit_ver}}"; exit 0; }
 echo "audit|\$(basename "\$(pwd)")|\$*" >> "${fa_tlog}"
+[ -z "\${FAKE_AUDIT_HOOK:-}" ] || [ "\$(basename "\$(pwd)")" != fuzz ] || sh -c "\$FAKE_AUDIT_HOOK"
 if [ -n "\${FAKE_AUDIT_VULN:-}" ]; then
   echo '{"vulnerabilities":{"count":1,"list":[{"advisory":{"id":"RUSTSEC-2099-0001"}}]},"warnings":{}}'
   exit 1
@@ -303,6 +305,8 @@ fa_has "record: db commit" "audit-run: db commit: $(fa_head "$(fa_adb)")"
 fa_ok "record: audit-run db commit matches a 40 hex commit" grep -Eq '^audit-run: db commit: [0-9a-f]{40}$' "${work_dir}/out"
 fa_ok "record: stage line is no-fetch" grep -qxF 'audit-run: stage: no-fetch' "${work_dir}/out"
 fa_ok "output has no absolute path" test -z "$(grep -F -- "${work_dir}" "${work_dir}/out" || true)"
+fa_ok "invariant: unchanged line on a pass" grep -qxF 'audit-run: invariant: unchanged' "${work_dir}/out"
+fa_ok "output has no 64 hex hash" test -z "$(grep -E '[0-9a-f]{64}' "${work_dir}/out" || true)"
 
 # 1 の形（残りの実行は全部流れる）
 ra_fx
@@ -372,6 +376,49 @@ printf '[advisories]\nignore = ["RUSTSEC-2099-0001"]\n' > .cargo/audit.toml
 ra_run "unapproved audit.toml exits 1 (stopped by the guard)" 1
 fa_ok "audit.toml: no tool run" test ! -s "${fa_tlog}"
 
+# 4/4（#373）: 実行の前後の不変の確認。変化は最後の cargo-audit の実行（fuzz）の中で起こす（途中の ガードに捕まらない形）
+ra_inv() { # <名前> <期待の終了コード> <changed に含まれる語> [env...]
+  local name="$1" want="$2" word="$3"
+  shift 3
+  ra_run "invariant: ${name} exits ${want}" "${want}" ${@+"$@"}
+  fa_has "invariant ${name}: changed line" "audit-run: invariant: changed (${word}"
+  fa_has "invariant ${name}: result error" "audit-run: result: error"
+  fa_ok "invariant ${name}: all 10 runs happened" test "$(ra_count '.')" = "10"
+}
+ra_fx
+ra_inv "fuzz Cargo.lock appended" 2 "<root>/crates/trial-deps/fuzz/Cargo.lock" FAKE_AUDIT_HOOK='echo x >> Cargo.lock'
+fa_ok "invariant: output has no absolute path or hash" test -z "$(grep -E -- "${work_dir}|[0-9a-f]{64}" "${work_dir}/out" || true)"
+ra_fx
+ra_inv "root Cargo.lock changed by cargo-deny" 2 "<root>/Cargo.lock" FAKE_DENY_HOOK="echo x >> ${fa_root}/Cargo.lock"
+ra_fx
+ra_inv "audit DB gets an untracked file" 2 "advisory db (cargo-audit)" FAKE_AUDIT_HOOK="echo x > $(fa_adb)/stray.md"
+ra_fx
+ra_inv "deny DB gets an untracked file" 2 "advisory db (cargo-deny)" FAKE_AUDIT_HOOK="echo x > $(fa_ddb)/stray.md"
+ra_fx
+ra_inv "both DBs move to the same new commit" 2 "advisory db" FAKE_AUDIT_HOOK="cd $(fa_adb) && echo n > crates/x/n.md && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -q -m n && cd $(fa_ddb) && git pull -q --ff-only $(fa_adb) main"
+ra_fx
+ra_inv "DB switched to another branch" 2 "advisory db (cargo-audit)" FAKE_AUDIT_HOOK="git -C $(fa_adb) checkout -q -b other"
+ra_fx
+ra_inv "fuzz Cargo.lock replaced by a symlink" 2 "<root>/crates/trial-deps/fuzz/Cargo.lock" FAKE_AUDIT_HOOK="rm Cargo.lock && ln -s ../../../Cargo.lock Cargo.lock"
+ra_fx
+ra_inv "findings do not hide a change (2 wins over 1)" 2 "<root>/crates/trial-deps/fuzz/Cargo.lock" FAKE_DENY_FAIL=bans FAKE_AUDIT_HOOK='echo x >> Cargo.lock'
+ra_fx
+ra_run "invariant: check runs even when the guard skips a cargo-audit" 2 \
+  FAKE_DENY_HOOK="echo x >> ${fa_root}/Cargo.lock; mkdir -p ${fa_root}/crates/trial-deps/fuzz/.cargo; printf '[advisories]\\nignore = [\"RUSTSEC-2099-0001\"]\\n' > ${fa_root}/crates/trial-deps/fuzz/.cargo/audit.toml"
+fa_has "guard skip: skipped line" "cargo-audit: skipped"
+fa_has "guard skip: changed line" "audit-run: invariant: changed (<root>/Cargo.lock"
+ra_fx
+ra_run "invariant: rewriting the same content is unchanged" 0 FAKE_AUDIT_HOOK='cp Cargo.lock ../Cargo.lock.tmp && cat ../Cargo.lock.tmp > Cargo.lock && rm ../Cargo.lock.tmp'
+fa_has "invariant: same content rewrite" "audit-run: invariant: unchanged"
+# 併発（P2）: changed と unreadable は両方出し、unchanged は出さない。読めない形は fuzz の Cargo.lock を読めなくして作る（root では作れないので飛ばす）
+if [ "$(id -u)" -ne 0 ]; then
+  ra_fx
+  ra_run "invariant: changed and unreadable together exits 2" 2 FAKE_DENY_HOOK="echo x >> ${fa_root}/Cargo.lock" FAKE_AUDIT_HOOK='chmod 000 Cargo.lock'
+  fa_has "invariant both: changed line" "audit-run: invariant: changed (<root>/Cargo.lock"
+  fa_has "invariant both: unreadable line" "audit-run: invariant: unreadable"
+  fa_ok "invariant both: no unchanged line" test -z "$(grep -xF 'audit-run: invariant: unchanged' "${work_dir}/out" || true)"
+fi
+
 # 静的な走査: 対象は run-dependency-audit.sh と check-rsa-absent.sh の 2 ファイル。scripts/*.sh の cargo-deny・cargo-audit の起動の行は固定のフラグを持つ
 ra_scan() { # 標準入力の行から、起動の形（直後にフラグが続く）で固定のフラグを欠くものを数える
   local n=0 line
@@ -400,6 +447,7 @@ fa_ok "record form: fetch commit line" rf_line fetch-advisory-db.sh "fetch-advis
 fa_ok "record form: fetch time line" rf_line fetch-advisory-db.sh "fetch-advisory-db: fetched at (UTC): "
 fa_ok "record form: run db commit line" rf_line run-dependency-audit.sh "audit-run: db commit: "
 fa_ok "record form: run stage line" rf_line run-dependency-audit.sh "audit-run: stage: no-fetch"
+fa_ok "record form: run invariant line" rf_line run-dependency-audit.sh "audit-run: invariant: "
 fa_ok "record form: run result line" rf_line run-dependency-audit.sh "audit-run: result: "
 fa_ok "record form: positive control rejects an unknown line" test "$(rf_line fetch-advisory-db.sh "fetch-advisory-db: no-such-line: " && echo y || echo n)" = "n"
 
