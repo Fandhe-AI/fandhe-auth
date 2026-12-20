@@ -211,6 +211,8 @@ def judge(p, glob=False):
         if len(p) == 1:
             return ("K6", name)
         m, rest = p[1], p[2:]
+        if glob and m not in PURE:
+            return ("K6", name + "::*")
         if m == "path":
             if not glob and len(rest) >= 2 and rest[0] in ("Path", "PathBuf") and rest[1] in PATH_FS:
                 return ("K3", name)
@@ -570,6 +572,9 @@ def rules(toks):
                     j += 3
                 else:
                     break
+            # DPOL-1: <型>::関連関数 の山括弧付き完全修飾は、型の後の関数名まで含めて判定する
+            if isp(toks, i - 1, "<") and isp(toks, j + 1, ">") and isp(toks, j + 2, ":") and isp(toks, j + 3, ":") and isid(toks, j + 4):
+                segs = segs + [toks[j + 4][1]]
             if len(segs) < 2:
                 continue
             # DPOL-1: self::別名::… / crate::別名::… は別名を展開して判定する
@@ -745,11 +750,12 @@ def selftest():
         "K4-path": "fn f() { let _ = core::net::UdpSocket::bind(a); }",
         "K6": "use std::env;",
         "K6-glob": "use std::time::*;",
+        "K6-glob-path": "use std::path::*;\nfn f(p: &Path) { let _ = Path::metadata(p); }",
         "K6-rootalias": "use std as s;",
     }
     want = {"K1": "K1", "K1-instant": "K1", "K1-nested": "K1", "K1-alias": "K1", "K1-mod": "K1", "K1-macro": "K1",
             "K1-multi": "K1", "K2": "K2", "K2-hasher": "K2", "K3": "K3", "K3-method": "K3", "K4": "K4", "K4-path": "K4", "K6": "K6",
-            "K6-glob": "K6", "K6-rootalias": "K6"}
+            "K6-glob": "K6", "K6-glob-path": "K6", "K6-rootalias": "K6"}
     for k, src in pos.items():
         got, _ = rules_of(src)
         if got != [want[k]]:
@@ -792,6 +798,7 @@ def selftest():
     for k, src in {
         "K3-path-qualified": "fn f(p: &std::path::Path) { let _ = std::path::Path::metadata(p); }",
         "K3-path-alias": "use std::path as q;\nfn f(p: &q::Path) { let _ = q::Path::exists(p); }",
+        "K3-path-angle": "fn f(p: &std::path::Path) { let _ = <std::path::Path>::metadata(p); }",
         "K3-path-type-alias": "use std::path::Path as P;\nfn f(p: &P) { let _ = P::metadata(p); }",
     }.items():
         got, r = rules_of(src)
