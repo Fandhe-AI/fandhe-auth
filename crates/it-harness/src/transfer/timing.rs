@@ -7,7 +7,6 @@
 //! 合格は AAUD-11 の確定に数えない（ACPT-7）。名前・キー名は仮称で、人が確認する。
 
 use std::collections::BTreeMap;
-use std::fmt;
 use std::time::Duration;
 
 use super::TransferSeq;
@@ -200,15 +199,3 @@ impl TimingReport {
         ]
     }
 }
-
-/// 時間の集計の誤り（固定の文言）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TimingError;
-
-impl fmt::Display for TimingError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("transfer timing: invalid input")
-    }
-}
-
-impl std::error::Error for TimingError {}

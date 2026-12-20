@@ -112,6 +112,10 @@ impl TransferSource for Feed {
 }
 
 fn run(mode: &TransferMode, hidden: Option<u64>) -> TimedTransferTrial {
+    run_step(mode, hidden, STEP_NS)
+}
+
+fn run_step(mode: &TransferMode, hidden: Option<u64>, step: u64) -> TimedTransferTrial {
     let t = Arc::new(AtomicU64::new(0));
     let mut sink = MeteredSink::new(MemoryAppendOnlySink::new(), Fake(t.clone()), mode);
     let mut wait = Fake(t.clone());
@@ -127,7 +131,7 @@ fn run(mode: &TransferMode, hidden: Option<u64>) -> TimedTransferTrial {
         mode,
         &plan(),
         &mut |i| {
-            t.fetch_add(STEP_NS, Ordering::SeqCst);
+            t.fetch_add(step, Ordering::SeqCst);
             let seq = u64::from(i) * 10;
             issue_log.lock().unwrap().push(rec(seq));
             Ok(TransferSeq(seq))
@@ -204,6 +208,54 @@ fn aaud11_worst_run_picks_the_lowest_run_on_ties_and_none_without_samples() {
     .unwrap();
     // 応答の分布は (ii) でも成功が標本になるので、標本 0 件の行は無い。
     assert!(none.contains("worst_run: response_upper by=p99_ns run=1 "));
+    // 全発行が待ちの上限で失敗すると応答の標本が 0 件になり、run=none。
+    let empty = TransferMeasurement::new(
+        vec![run(&awaiting(), Some(10))],
+        vec![None],
+        machine_conditions(),
+    )
+    .unwrap()
+    .render()
+    .unwrap();
+    assert!(empty.contains("worst_run: response_upper by=p99_ns run=none "));
+    // 2 回目の p99 が大きければ run=2。
+    let second = TransferMeasurement::new(
+        vec![
+            run(&awaiting(), None),
+            run_step(&awaiting(), None, STEP_NS * 2),
+        ],
+        vec![None, None],
+        machine_conditions(),
+    )
+    .unwrap()
+    .render()
+    .unwrap();
+    assert!(second.contains("worst_run: response_upper by=p99_ns run=2 "));
+}
+
+#[test]
+fn aaud11_await_batching_is_a_condition() {
+    let other = TransferMode::AwaitBeforeResponse(
+        AwaitPolicy::new(
+            WaitLimit::new(Duration::from_millis(30)).unwrap(),
+            Duration::from_millis(10),
+            nz(5),
+            nz(4),
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        TransferMeasurement::new(
+            vec![run(&awaiting(), None), run(&other, None)],
+            vec![None, None],
+            machine_conditions()
+        )
+        .unwrap_err(),
+        MeasureError::InvalidRuns
+    );
+    let text = measurement(&awaiting(), 1).render().unwrap();
+    assert!(text.contains("condition: transfer_trial_await_batch_limit 4 "));
+    assert!(text.contains("condition: transfer_trial_await_max_batches_per_attempt 4 "));
 }
 
 #[test]
@@ -261,9 +313,21 @@ fn aaud11_rejects_invalid_runs_and_never_overwrites() {
         .unwrap_err(),
         MeasureError::InvalidRuns
     );
+    let mut dup = machine_conditions();
+    dup.push(("cpu_count", "1".to_owned()));
+    assert_eq!(
+        TransferMeasurement::new(vec![run(&awaiting(), None)], vec![None], dup).unwrap_err(),
+        MeasureError::InvalidMachine
+    );
+    let mut badkey = machine_conditions();
+    badkey.push(("x\njudgment: ok", "1".to_owned()));
+    assert_eq!(
+        TransferMeasurement::new(vec![run(&awaiting(), None)], vec![None], badkey).unwrap_err(),
+        MeasureError::InvalidMachine
+    );
     for bad in ["", "a\njudgment: ok", "a b", "a\tb", "caf\u{e9}"] {
         let mut mm = machine_conditions();
-        mm.push(("extra", bad.to_owned()));
+        mm.push(("arch", bad.to_owned()));
         assert_eq!(
             TransferMeasurement::new(vec![run(&awaiting(), None)], vec![None], mm).unwrap_err(),
             MeasureError::InvalidMachine

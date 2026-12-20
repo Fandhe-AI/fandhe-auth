@@ -34,6 +34,16 @@ const CONDITION_KEYS: [&str; 10] = [
     "transfer_trial_max_lag_ns",
 ];
 
+/// 機材の行に使えるキー（許可リスト。重複は拒否）。
+const MACHINE_KEYS: [&str; 6] = [
+    "cpu_count",
+    "memory_mib",
+    "arch",
+    "os_family",
+    "virtualization",
+    "build_profile",
+];
+
 /// 測定の誤り。固定の文言だけ。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MeasureError {
@@ -121,8 +131,14 @@ impl TransferMeasurement {
         if run_records.iter().flatten().any(|n| !valid_run_name(n)) {
             return Err(MeasureError::InvalidRunRecord);
         }
-        if machine.iter().any(|(_, v)| !valid_machine_value(v)) {
-            return Err(MeasureError::InvalidMachine);
+        for (i, (k, v)) in machine.iter().enumerate() {
+            if !MACHINE_KEYS.contains(k)
+                || !valid_machine_value(k)
+                || !valid_machine_value(v)
+                || machine[..i].iter().any(|(p, _)| p == k)
+            {
+                return Err(MeasureError::InvalidMachine);
+            }
         }
         let first = condition_of(&runs[0])?;
         for r in &runs[1..] {
@@ -241,8 +257,18 @@ impl TransferMeasurement {
 
 fn condition_of(t: &TimedTransferTrial) -> Result<Vec<(String, String)>, MeasureError> {
     let all = t.report.entries().map_err(|_| MeasureError::Render)?;
-    Ok(all
+    let mut out: Vec<(String, String)> = all
         .into_iter()
         .filter(|(k, _)| CONDITION_KEYS.contains(&k.as_str()))
-        .collect())
+        .collect();
+    let (bl, mb) = t.await_batching.map_or_else(
+        || ("none".to_owned(), "none".to_owned()),
+        |(b, m)| (b.get().to_string(), m.get().to_string()),
+    );
+    out.push(("transfer_trial_await_batch_limit".to_owned(), bl));
+    out.push((
+        "transfer_trial_await_max_batches_per_attempt".to_owned(),
+        mb,
+    ));
+    Ok(out)
 }

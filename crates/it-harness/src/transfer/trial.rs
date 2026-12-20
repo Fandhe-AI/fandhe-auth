@@ -18,6 +18,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::await_response::WaitClock;
 use super::lag::{LagClock, LagMeterError, LagReport, MeteredSink};
+use super::memory::MemoryAppendOnlySink;
 use super::mode::TransferMode;
 use super::pump::transfer_pass;
 use super::respond::respond;
@@ -159,6 +160,8 @@ pub struct TimedTransferTrial {
     pub report: TransferTrialReport,
     /// 時刻の点から作った分布と件数。
     pub timing: TimingReport,
+    /// 待機方式の転送条件（1 バッチの最大件数・1 回の試行の最大バッチ数）。遅れの方式では `None`。
+    pub await_batching: Option<(NonZeroUsize, NonZeroUsize)>,
 }
 
 impl TransferTrialReport {
@@ -374,17 +377,17 @@ where
 ///
 /// 実際の commit は `issue` の呼び出しの中にあり、遅れの上限は呼び出しの直前（`a0`）、下限は返った直後（`a1`）から数える。
 /// 成功を返さなかった発行は理由別の件数で数え、応答の分布に入れない。
-pub fn run_timed_transfer_trial<S, C>(
+/// 保存先はメモリの参照実装だけを受け付ける（記録の保存先の欄が常に参照実装を指すため）。
+pub fn run_timed_transfer_trial<C>(
     mode: &TransferMode,
     plan: &TrialPlan,
     issue: &mut dyn FnMut(u32) -> Result<TransferSeq, TrialError>,
     src: &mut dyn TransferSource,
-    sink: &mut MeteredSink<S, C>,
+    sink: &mut MeteredSink<MemoryAppendOnlySink, C>,
     wait: &mut dyn WaitClock,
     restore_after: &mut dyn FnMut(u32) -> Result<Box<dyn TransferSource>, TrialError>,
 ) -> Result<TimedTransferTrial, TrialError>
 where
-    S: AppendOnlySink,
     C: LagClock,
 {
     let io = TrialIo {
@@ -433,17 +436,19 @@ where
     let mut stamps: Vec<Stamp> = Vec::new();
     let mut failures = FailureCounts::default();
     for i in 1..=plan.issuances.get() {
-        let a0 = sink.now();
+        let a0 = if timed { sink.now() } else { Duration::ZERO };
         let seq = issue(i)?;
-        let a1 = sink.now();
+        let a1 = if timed { sink.now() } else { Duration::ZERO };
         sink.note_commit(seq).map_err(TrialError::Lag)?;
         // AAUD-11: 待機の上限は応答 1 回ごとに数える。共有の時計の累積（発行・前の応答の待ち）を上限と比べない。
         let mut per_response = PerResponseClock::start(wait);
-        let s = sink.now();
+        let s = if timed { sink.now() } else { Duration::ZERO };
         let mut r: Option<Duration> = None;
         match respond(mode, (), seq, src, sink, &mut per_response) {
             Ok(_) => {
-                r = Some(sink.now());
+                if timed {
+                    r = Some(sink.now());
+                }
                 acks.note_acknowledged(seq).map_err(TrialError::Loss)?;
                 counts.acknowledged += 1;
             }
@@ -497,5 +502,11 @@ where
             restore_loss,
         },
         timing,
+        await_batching: match mode {
+            TransferMode::AwaitBeforeResponse(p) => {
+                Some((p.batch_limit(), p.max_batches_per_attempt()))
+            }
+            TransferMode::BoundedLag(_) => None,
+        },
     })
 }
