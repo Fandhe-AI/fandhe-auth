@@ -318,3 +318,10 @@ fn runner_detects_always_allow() {
 fn runner_detects_always_reject() {
     assert!(!mismatches(|_, _| CsrfGateDecision::Reject).is_empty());
 }
+
+/// パス除外は #609（3/8）で入る。それまで `excluded_exact` だけが不一致になる。
+/// #609・#611 で `vec![]` に直す。
+#[test]
+fn decide_matches_table_except_exclusion() {
+    assert_eq!(mismatches(super::decide), vec!["excluded_exact"]);
+}

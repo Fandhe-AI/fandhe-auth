@@ -1734,7 +1734,7 @@ const CLASSES: [&str; 8] = [
     "ID", "SECRET", "PUBLIC", "STRUCT", "DISPLAY", "ATTEST", "TOKEN", "OPAQUE",
 ];
 // 文字列を運ぶ葉を直接持つ型（`(型, 分類, 理由)`）。分類は主題の目安で、Claude の案。
-const CARRIER_CLASSES: [(&str, &str, &str); 48] = [
+const CARRIER_CLASSES: [(&str, &str, &str); 50] = [
     ("AccessTokenJti", "ID", "失効の対象を引く不透明な識別子"),
     (
         "ActorId",
@@ -1806,6 +1806,16 @@ const CARRIER_CLASSES: [(&str, &str, &str); 48] = [
     ("ConnectionClientId", "ID", "接続先のクライアント ID"),
     ("ConnectionId", "ID", "接続の識別子"),
     ("CredentialId", "ID", "認証手段の不透明な識別子"),
+    (
+        "CsrfGatePolicy",
+        "PUBLIC",
+        "許可 origin と除外 path の設定値。完全一致の比較だけで、自由文の判定に使わない（CSRF-1）",
+    ),
+    (
+        "CsrfGateRequest",
+        "STRUCT",
+        "メソッド・path・Sec-Fetch-Site・Origin の値の束。完全一致の比較だけで、自由文の判定に使わない（CSRF-1）",
+    ),
     ("DeviceRequestId", "ID", "不透明な識別子"),
     ("FlowId", "ID", "フローの識別子。生成は呼び出し元"),
     (
