@@ -63,7 +63,7 @@ tag に `Cargo.lock` が無い（`D-2026-10-28-2`。下の 4 章で取り直し�
 
 2/4 の節は、(ア) と (イ) の比較表と、現状 (ウ) との差の記録である。向きは `D-2026-12-19-4` の (3)(f) で決まっており、この節はその記録で、優劣の判定を含まない。
 `DPOL-46` は検討中のまま有効で、この節は置き換えも確定もしない（`ACPT-7`）。判定・`DPOL-46` への反映は親の #205 で人が行う（同 (5)(g)）。
-(ア)＝`rustls` の `aws_lc_rs` に揃える、(イ)＝`fandhe-backend` の `ring` 0.17 に揃える、(ウ)＝今の 2 つのまま許す。
+(ア)＝`rustls` の `aws_lc_rs` に揃える、(イ)＝`fandhe-backend` の側の `ring` に揃える（版などの値は写さず、1/4 の 4 章の repo・commit・位置で引く）、(ウ)＝今の 2 つのまま許す。
 
 ### 2/4-1. 基準
 
@@ -83,9 +83,9 @@ tag に `Cargo.lock` が無い（`D-2026-10-28-2`。下の 4 章で取り直し�
 | `rustls` の根 | 同 `-i rustls` | 0。`sqlx-core` v0.9.1 経由で `adapter-pg` のみ |
 | `rustls` の feature | `cargo tree --locked --workspace -e features --target all -i rustls` | 0。`rustls` の feature `ring` が `sqlx` の `tls-rustls`（`adapter-pg` の依存）から有効になる |
 | `openssl`・`rsa` | 同 `-i openssl`・`-i rsa` | `openssl` は 101（`package ID specification ... did not match any packages`）。`rsa` も同じ誤りで、いずれも lock に無い |
-| 本体 5 crate の `ring` | `cargo tree --locked -p fandhe-auth-<crate> -e normal --target all -i ring` | `core`・`plugin-oidc` は 0（`nothing to print`）。`secret`・`db-tests`・`client` は 101（lock のグラフに `ring` が無い） |
-| 本体 5 crate の `aws-lc-rs` | 同 `-i aws-lc-rs` | 5 crate とも 101（グラフに無い） |
-| crate の性質 | `cargo metadata --locked --format-version 1` を `python3 -I` で読む | 2/4-3 の比較表の「ライセンス」から「ビルド時の依存」まで |
+| 段階 1 の 5 crate（本体 4 crate と同梱 Plugin）の `ring` | `cargo tree --locked -p fandhe-auth-<crate> -e normal --target all -i ring` | `core`・`plugin-oidc` は 0（`nothing to print`）。`secret`・`db-tests`・`client` は 101（lock のグラフに `ring` が無い） |
+| 段階 1 の 5 crate（本体 4 crate と同梱 Plugin）の `aws-lc-rs` | 同 `-i aws-lc-rs` | 5 crate とも 101（グラフに無い） |
+| crate の性質 | `cargo metadata --locked --format-version 1` を `python3 -I` で読む | 2/4-3 の比較表で `cargo metadata` を出典とする項目（揃える相手の宣言・ライセンス・`rust_version`・ビルド時の依存・`links`・feature の例・FIPS） |
 
 ### 2/4-3. (ア)(イ) の比較表
 
@@ -116,13 +116,15 @@ tag に `Cargo.lock` が無い（`D-2026-10-28-2`。下の 4 章で取り直し�
 |---|---|---|---|---|
 | `adapter-pg` | 試験専用 | normal（直接）と dev | なし | `sqlx` の `tls-rustls` が `rustls` の `ring` を有効にする |
 | `rp-stub` | 試験専用 | normal（直接） | なし | なし |
-| `it-harness`・`load-harness` | 試験専用 | dev（直接）。`rp-stub` 経由で normal | なし | なし |
-| `core`・`plugin-oidc` | 本体 | dev のみ（`-e normal` の `-i ring` は 0 件） | なし | なし |
+| `it-harness` | 試験専用 | dev（直接）。`rp-stub` 経由で normal | なし | なし |
+| `load-harness` | 試験専用 | dev のみ（直接も `rp-stub` 経由も dev。`[dependencies]` は空） | なし | なし |
+| `core` | 本体 | dev のみ（`-e normal` の `-i ring` は 0 件） | なし | なし |
+| `plugin-oidc` | 同梱 Plugin（本体に含めない。`LIB-14`・`PLG-26`） | dev のみ（`-e normal` の `-i ring` は 0 件） | なし | なし |
 | `secret`・`db-tests`・`client` | 本体 | なし（`db-tests` は `core` 経由の dev のみ） | なし | なし |
 | `trial-deps` | 試験専用 | なし | dev（`jsonwebtoken` の `aws_lc_rs` と直接） | なし |
 
 `D-2026-12-19-4` の (3)(f) の 4 点（本体の向き・試験専用の `ring` を残すこと・TLS は組込み先が選ぶこと・`fandhe-backend` の部品の `ring` で完全には 1 つにならないこと）との対応は次のとおり並べる。
-- 本体の向き: 本体 5 crate の normal の辺に `ring`・`aws-lc-rs` は 0 件。
+- 本体の向き: 段階 1 の 5 crate（本体 4 crate と同梱 Plugin）の normal の辺に `ring`・`aws-lc-rs` は 0 件。
 - 試験専用の `ring`: `adapter-pg`・`rp-stub`・各 harness の辺がこれに当たる。
 - TLS: `rustls` の根は `adapter-pg` の `sqlx` だけで、選ぶ feature は `ring`。
 - `aws-lc-rs`: 根は `trial-deps` の dev だけ。
