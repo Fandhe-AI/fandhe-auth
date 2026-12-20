@@ -16,7 +16,7 @@
 
 .DEFAULT_GOAL := help
 
-.PHONY: help scan-report doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps core-deps core-calls db-deps db-writes no-vendored ssl-roots ssl-direct test-paths jwt-backend jwt-features rsa-absent license-exceptions deny-expiry crypto-scan ci-needs html-scan plugin-args method-add secret-impl db-contract audit-ids audit-cfg audit-cfg-nofetch audit-fetch audit-run pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial fault-trial api-diff lib-api deprecation non-exhaustive ci-timing spec-count
+.PHONY: help scan-report doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps core-deps core-calls db-deps db-writes no-vendored ssl-roots ssl-direct test-paths jwt-backend jwt-features rsa-absent license-exceptions deny-expiry crypto-scan ci-needs html-scan plugin-args method-add secret-impl db-contract audit-ids audit-cfg audit-cfg-nofetch audit-fetch audit-run pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial fault-trial api-diff lib-api deprecation non-exhaustive ci-timing spec-count spec-check
 
 help: ## このヘルプを表示する（Make 非依存の一覧: scripts/help.sh）
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## /{printf "  \033[36mmake %-11s\033[0m %s\n", $$1, $$2}' $(firstword $(MAKEFILE_LIST))
@@ -216,3 +216,7 @@ non-exhaustive: ## 公開の列挙型・構造体の #[non_exhaustive] の検査
 # spec-count は暫定の名前（人が決める）。spec を読むだけで書き込まない。docs/spec 未取得なら 2。make check・CI には入れない。TASK-74 4/6・ACPT-7。
 spec-count: ## spec の 04-behavior の振る舞いの行を数え、README のステータスサマリーの表と突き合わせる（一致は材料で判定ではない。読むだけ。spec 未取得なら 2。make check・CI には入れない）。直接: scripts/spec-status-count.sh
 	@scripts/spec-status-count.sh
+
+# spec-check は暫定の名前（人が決める）。spec を読むだけで書き込まない。docs/spec 未取得なら 2。make check・CI には入れない。結果は材料で判定ではない。TASK-74 5/6・ACPT-7。
+spec-check: ## spec の 04-behavior の確定の根拠・仮想の合格・確定の記録を数える全行の検査（該当ありは 1・検査不能は 2。読むだけ。変更の検査は直接 scripts/spec-status-check.sh --base <base> <head>。make check・CI には入れない）。直接: scripts/spec-status-check.sh
+	@scripts/spec-status-check.sh

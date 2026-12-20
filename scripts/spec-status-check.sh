@@ -1,0 +1,330 @@
+#!/usr/bin/env bash
+# spec の 04-behavior/ の「確定」を数える検査（TASK-74 5/6・ACPT-7・D-2026-11-21-6）。仮想の合格による確定・根拠欄のない確定・記録の欠けを数え、
+# 記録なしで確定にする変更を止める。呼び出し元: `make spec-check`（名前は暫定）。spec を読むだけで書き込まない。`make check`・CI へは結線しない（CI は spec を取得できない）。
+# 使い方: scripts/spec-status-check.sh [<04-behavior のディレクトリ>]            全行の検査（省くと docs/spec/04-behavior）
+#         scripts/spec-status-check.sh --base <base のディレクトリ> <head のディレクトリ>   変更の検査（入力はディレクトリだけで git に依存しない）
+# 区分の決め方は厳しい側の暫定（U-4・U-11 が未決）。結果は材料で判定ではなく、AI・自動処理は「確定」にしない（ACPT-7）。
+#   全行: no-evidence・virtual-for-real・virtual-no-scope・bad-confirm-record・confirm-record-on-pending と、サマリーの一致（spec-status-count.sh）。
+#   変更: confirm-without-record・stage3-target・bad-confirm-record・confirm-record-on-pending。判定票との照合（R2・R3・R5）は作らず、段 3 の対象は止めて人に渡す。
+# 出力: stdout に `count: <区分>=<n>` と `result:`。stderr に `finding: <区分>: <file>:<line>: <ID>` と誤り。行の本文は出さない。
+# 終了コード: 0 = 該当 0 / 1 = 該当あり / 2 = 検査不能（読めない・解釈できない行・重複 ID・symlink・起点の欠け・引数の誤り）。2 は 1 より優先する（R1）。
+# 0 件は通過の証明ではなく、段 3(c) の人の確かめに代わらない。BSD awk（macOS）は未検証。
+set -euo pipefail
+unset CDPATH
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=./lib.sh
+source "${DIR}/lib.sh"
+export LC_ALL=C
+
+# U-4（暫定）: 実機・人の操作の項目の集合を作る起点の ID。各行の「対応 ID」から実行時に集める。
+SEED_IDS="ACPT-8 ACPT-9 ACPT-10 ACPT-11"
+
+usage() {
+  echo "usage: $(basename "$0") [<04-behavior directory>] | --base <base directory> <head directory>" >&2
+  exit 2
+}
+
+MODE="full"
+BASE_ARG=""
+HEAD_ARG=""
+case "${1:-}" in
+  --base)
+    [ "$#" -eq 3 ] || usage
+    MODE="diff"
+    BASE_ARG="$2"
+    HEAD_ARG="$3"
+    ;;
+  -*) usage ;;
+  *)
+    [ "$#" -le 1 ] || usage
+    HEAD_ARG="${1:-}"
+    ;;
+esac
+if [ "${MODE}" = diff ]; then
+  case "${BASE_ARG}" in -*) usage ;; esac
+  case "${HEAD_ARG}" in -*) usage ;; esac
+fi
+
+for c in awk sort find mktemp cat sed grep rm cmp; do
+  require_cmd "${c}" || exit 2
+done
+
+if [ "${MODE}" = full ] && [ -z "${HEAD_ARG}" ]; then
+  HEAD_DIR="${ROOT_DIR}/docs/spec/04-behavior"
+  if [ ! -d "${HEAD_DIR}" ]; then
+    echo "error: docs/spec is not fetched (see .claude/rules/spec-reference.md for how to fetch it)" >&2
+    exit 2
+  fi
+else
+  HEAD_DIR="${HEAD_ARG}"
+fi
+BASE_DIR="${BASE_ARG}"
+for d in "${HEAD_DIR}" ${BASE_DIR:+"${BASE_DIR}"}; do
+  if [ ! -d "${d}" ] || [ ! -r "${d}" ]; then
+    echo "error: cannot read directory: ${d}" >&2
+    exit 2
+  fi
+done
+# 相対パスのまま cd するため、先に絶対パスへ直す。
+HEAD_DIR="$(cd "${HEAD_DIR}" && pwd)"
+[ -z "${BASE_DIR}" ] || BASE_DIR="$(cd "${BASE_DIR}" && pwd)"
+
+TMP_DIR="$(mktemp -d)" || exit 2
+trap 'rm -rf -- "${TMP_DIR}"' EXIT
+
+cat > "${TMP_DIR}/parse.awk" <<'AWK'
+function trim(s) { gsub(/^[ \t]+/, "", s); gsub(/[ \t]+$/, "", s); return s }
+function bad(msg) { printf "error: %s:%d: %s\n", FILENAME, FNR, msg > "/dev/stderr"; err = 1 }
+BEGIN { out = ENVIRON["PARSE_OUT"] }
+{
+  line = $0; sub(/\r$/, "", line)
+  if (substr(line, 1, 1) != "|") next
+  n = split(line, f, "|")
+  id = trim(f[2])
+  if (id !~ /^[A-Z][A-Z0-9]*-[0-9]+$/) next
+  kind = trim(f[3])
+  if (kind == "移管" || kind == "一部移管" || kind == "置き換え") { st = "xfer" }
+  else if (kind != "Must" && kind != "Should" && kind != "Could") { bad("unrecognized second cell in ID row " id); next }
+  else {
+    s3 = trim(f[4])
+    if (s3 == "確定") st = "conf"
+    else if (s3 == "検討中") st = "pend"
+    else { bad("unrecognized status cell in ID row " id); next }
+    if (id in seen) { bad("duplicate ID " id " (first at " seen[id] ")"); next }
+    seen[id] = FILENAME ":" FNR
+  }
+  # 本文は 4 つ目の区切りより後。tab は区切りに使うため空白へ直す。
+  s = line
+  for (k = 1; k <= 4; k++) { p = index(s, "|"); if (p == 0) { s = ""; break } s = substr(s, p + 1) }
+  sub(/[ \t]*\|[ \t]*$/, "", s)
+  gsub(/\t/, " ", s)
+  printf "%s\t%s\t%s\t%d\t%s\n", id, st, FILENAME, FNR, trim(s) > out
+}
+END { close(out); if (err) exit 2 }
+AWK
+
+cat > "${TMP_DIR}/lib.awk" <<'AWK'
+function trim(s) { gsub(/^[ \t]+/, "", s); gsub(/[ \t]+$/, "", s); return s }
+function init_lab() {
+  LAB[1] = "〔実機〕"; LAB[2] = "〔仮想〕"; LAB[3] = "〔モック〕"; LAB[4] = "〔資料〕"; LAB[5] = "〔人の操作〕"
+  SCOPE = "仮想 authenticator の範囲"
+}
+function has_label(s,   i) { for (i = 1; i <= 5; i++) if (index(s, LAB[i]) > 0) return 1; return 0 }
+# 根拠の印（**根拠**・根拠:・根拠：）以降を返す。印が無ければ EVF=0。
+function evid(body,   p, q, r) {
+  p = index(body, "**根拠**"); q = index(body, "根拠:"); r = index(body, "根拠：")
+  if (q > 0 && (p == 0 || q < p)) p = q
+  if (r > 0 && (p == 0 || r < p)) p = r
+  if (p == 0) { EVF = 0; return "" }
+  EVF = 1
+  return substr(body, p)
+}
+# **確定の記録** の記録本文を R に集める。<br> で区切れない出現は UNPARSEABLE として 1 件足す（止める側）。
+function records(body, R,   n, seg, i, s, k, tmp, c, M) {
+  split("", R); k = 0; M = "**確定の記録**"
+  n = split(body, seg, "<br>")
+  for (i = 1; i <= n; i++) {
+    s = trim(seg[i])
+    if (index(s, M) == 1) { s = substr(s, length(M) + 1); sub(/^(:|：)/, "", s); R[++k] = trim(s) }
+  }
+  tmp = body; c = gsub(/\*\*確定の記録\*\*/, "", tmp)
+  if (c != k) R[++k] = "UNPARSEABLE"
+  return k
+}
+function ai_like(v,   s, t, i, w) {
+  s = tolower(v)
+  split("claude codex gpt copilot gemini llm bot 自動 エージェント", w, " ")
+  for (i = 1; i <= 9; i++) if (index(s, w[i]) > 0) return 1
+  t = s; gsub(/[^a-z0-9]+/, " ", t); t = " " t " "
+  return index(t, " ai ") > 0
+}
+# 確定の記録 1 件が R4 の条件に当たれば 1。値の中身の正しさは判定せず、形と欠けだけを見る。
+function rec_bad(t,   n, a, i, p, key, val, ok, parts, m) {
+  split("", F)
+  n = split(t, a, / ; /)
+  for (i = 1; i <= n; i++) {
+    p = index(a[i], "=")
+    if (p == 0) return 1
+    key = trim(substr(a[i], 1, p - 1)); val = trim(substr(a[i], p + 1))
+    F[key] = val
+  }
+  split("日付 ラベル 環境 対象の版 出典 出力 件数 結果 記入者 判定者", parts, " ")
+  for (i = 1; i <= 10; i++) if (!(parts[i] in F) || F[parts[i]] == "") return 1
+  if (F["結果"] != "合格") return 1
+  if (F["件数"] !~ /^[0-9]+\/[0-9]+$/) return 1
+  split(F["件数"], m, "/")
+  if (m[1] + 0 != m[2] + 0 || m[2] + 0 == 0) return 1
+  ok = 0
+  for (i = 1; i <= 5; i++) if (F["ラベル"] == LAB[i]) ok = 1
+  if (!ok) return 1
+  if (F["環境"] == "-" || index(F["環境"], "予定:") == 1 || index(F["環境"], "予定：") == 1) return 1
+  if (ai_like(F["記入者"]) || ai_like(F["判定者"])) return 1
+  if (F["ラベル"] == "〔人の操作〕") {
+    split("手順 機材の種類 ブラウザの版 実施者", parts, " ")
+    for (i = 1; i <= 4; i++) if (!(parts[i] in F) || F[parts[i]] == "") return 1
+  }
+  if (F["ラベル"] == "〔仮想〕" && index(F["環境"], SCOPE) == 0) return 1
+  return 0
+}
+function fnd(cat, file, ln, id) {
+  C[cat]++
+  printf "finding: %s: %s:%s: %s\n", cat, file, ln, id > "/dev/stderr"
+}
+AWK
+
+cat > "${TMP_DIR}/full.awk" <<'AWK'
+BEGIN { FS = "\t"; init_lab(); nseed = split(ENVIRON["SEED_IDS"], SEED, " ") }
+{ n++; ID[n] = $1; ST[$1] = $2; FL[$1] = $3; LN[$1] = $4; BODY[$1] = $5 }
+END {
+  # 集合: 起点の行の「対応 ID」から同じ cell の次の <br>（または **根拠**）までの、バッククォートで囲んだ ID。
+  nset = 0
+  for (i = 1; i <= nseed; i++) {
+    s = SEED[i]
+    if (!(s in ST) || ST[s] == "xfer") { printf "error: seed row %s not found\n", s > "/dev/stderr"; exit 2 }
+    b = BODY[s]; M = "**対応 ID**"; p = index(b, M)
+    if (p == 0) { printf "error: seed row %s has no 対応 ID mark\n", s > "/dev/stderr"; exit 2 }
+    r = substr(b, p + length(M))
+    q = index(r, "<br>"); if (q > 0) r = substr(r, 1, q - 1)
+    q = index(r, "**根拠**"); if (q > 0) r = substr(r, 1, q - 1)
+    while ((p = index(r, "`")) > 0) {
+      r = substr(r, p + 1); q = index(r, "`")
+      if (q == 0) break
+      t = substr(r, 1, q - 1); r = substr(r, q + 1)
+      if (t ~ /^[A-Z][A-Z0-9]*-[0-9]+$/ && !(t in SET)) { SET[t] = 1; nset++ }
+    }
+  }
+  if (nset == 0) { print "error: the real-device ID set is empty" > "/dev/stderr"; exit 2 }
+  for (i = 1; i <= n; i++) {
+    id = ID[i]; st = ST[id]
+    if (st == "xfer") continue
+    nr = records(BODY[id], R)
+    for (k = 1; k <= nr; k++) {
+      if (rec_bad(R[k])) fnd("bad-confirm-record", FL[id], LN[id], id)
+      if (st == "pend") fnd("confirm-record-on-pending", FL[id], LN[id], id)
+    }
+    if (st != "conf") continue
+    ev = evid(BODY[id])
+    if (!EVF || !has_label(ev)) fnd("no-evidence", FL[id], LN[id], id)
+    virt = (index(ev, "〔仮想〕") > 0); scope = (index(ev, SCOPE) > 0)
+    if (virt && !scope) fnd("virtual-no-scope", FL[id], LN[id], id)
+    if ((id in SET) && index(ev, "〔実機〕") == 0 && index(ev, "〔人の操作〕") == 0 && !scope) fnd("virtual-for-real", FL[id], LN[id], id)
+  }
+  split("no-evidence virtual-for-real virtual-no-scope bad-confirm-record confirm-record-on-pending", cats, " ")
+  for (i = 1; i <= 5; i++) { printf "count: %s=%d\n", cats[i], C[cats[i]] + 0; tot += C[cats[i]] }
+  exit (tot > 0) ? 1 : 0
+}
+AWK
+
+cat > "${TMP_DIR}/diff.awk" <<'AWK'
+BEGIN { FS = "\t"; init_lab() }
+{
+  side = $1; id = $2
+  if (!(id in SEEN)) { SEEN[id] = 1; IDS[++n] = id }
+  if ($3 == "xfer") { XF[side, id] = 1; next }
+  S[side, id] = $3; F_[side, id] = $4; L_[side, id] = $5; B[side, id] = $6
+}
+function state(side, id) { return ((side, id) in S) ? S[side, id] : (((side, id) in XF) ? "xfer" : "none") }
+END {
+  for (i = 1; i <= n; i++) {
+    id = IDS[i]; b = state("B", id); h = state("H", id)
+    file = ((("H", id) in F_) ? F_["H", id] : ((("B", id) in F_) ? F_["B", id] : "-"))
+    ln = ((("H", id) in L_) ? L_["H", id] : ((("B", id) in L_) ? L_["B", id] : "0"))
+    split("", BS)
+    if (b == "conf" || b == "pend") { nb = records(B["B", id], BR); for (k = 1; k <= nb; k++) BS[BR[k]] = 1 }
+    newn = 0; newbad = 0
+    if (h == "conf" || h == "pend") {
+      nh = records(B["H", id], HR)
+      for (k = 1; k <= nh; k++) if (!(HR[k] in BS)) {
+        newn++
+        if (rec_bad(HR[k])) { newbad++; fnd("bad-confirm-record", file, ln, id) }
+        if (h == "pend") fnd("confirm-record-on-pending", file, ln, id)
+      }
+    }
+    s3 = 0
+    if (h == "conf") {
+      if (b == "conf") { if (B["H", id] != B["B", id]) s3 = 1 }
+      else {
+        s3 = 1
+        if (newn == 0 || newbad > 0) fnd("confirm-without-record", file, ln, id)
+      }
+    } else if (b == "conf") s3 = 1
+    if (s3) fnd("stage3-target", file, ln, id)
+  }
+  if (ENVIRON["README_DIFF"] == "1") fnd("stage3-target", "README.md", 0, "-")
+  split("confirm-without-record stage3-target bad-confirm-record confirm-record-on-pending", cats, " ")
+  for (i = 1; i <= 4; i++) { printf "count: %s=%d\n", cats[i], C[cats[i]] + 0; tot += C[cats[i]] }
+  exit (tot > 0) ? 1 : 0
+}
+AWK
+
+# prep_dir <dir> <out>: 一覧の検査（symlink・通常でないもの・名前）と、振る舞いの行の解釈。解釈できなければ 2。
+prep_dir() {
+  local dir="$1" out="$2" files="${TMP_DIR}/files.$$.$RANDOM"
+  (
+    cd "${dir}" || exit 2
+    if ! find . -maxdepth 1 -name '*.md' ! -type f > "${files}.bad"; then exit 2; fi
+    if [ -s "${files}.bad" ]; then
+      echo "error: non-regular *.md entry (symlink etc.) in the directory" >&2
+      exit 2
+    fi
+    if ! find . -maxdepth 1 -type f -name '*.md' ! -name README.md | sed 's|^\./||' | sort > "${files}"; then exit 2; fi
+    if [ ! -s "${files}" ]; then
+      echo "error: no target *.md files (other than README.md) in the directory" >&2
+      exit 2
+    fi
+    if grep -q -v -E '^[A-Za-z0-9][A-Za-z0-9._-]*\.md$' "${files}"; then
+      echo "error: unexpected file name in the directory" >&2
+      exit 2
+    fi
+    : > "${out}"
+    # shellcheck disable=SC2046 # ファイル名は上で安全な文字だけに限っている
+    if ! PARSE_OUT="${out}" awk -f "${TMP_DIR}/parse.awk" -- $(cat "${files}"); then
+      echo "error: cannot interpret the behavior rows; no result" >&2
+      exit 2
+    fi
+  )
+}
+
+rc=0
+if [ "${MODE}" = full ]; then
+  prep_dir "${HEAD_DIR}" "${TMP_DIR}/head.tsv" || exit 2
+  # 同じディレクトリの README が symlink 等なら prep_dir が 2 にしている。
+  arc=0
+  SEED_IDS="${SEED_IDS}" awk -f "${TMP_DIR}/lib.awk" -f "${TMP_DIR}/full.awk" "${TMP_DIR}/head.tsv" || arc=$?
+  [ "${arc}" -le 1 ] || { echo "error: cannot run the check; no result" >&2; exit 2; }
+  rc="${arc}"
+  src=0
+  "${DIR}/spec-status-count.sh" "${HEAD_DIR}" > /dev/null || src=$?
+  case "${src}" in
+    0) echo "count: summary=match" ;;
+    1) echo "count: summary=mismatch"; [ "${rc}" -ne 0 ] || rc=1 ;;
+    *) echo "error: summary check could not run; no result" >&2; exit 2 ;;
+  esac
+else
+  prep_dir "${BASE_DIR}" "${TMP_DIR}/base.tsv" || exit 2
+  prep_dir "${HEAD_DIR}" "${TMP_DIR}/head.tsv" || exit 2
+  rd=0
+  if [ -e "${BASE_DIR}/README.md" ] && [ -e "${HEAD_DIR}/README.md" ]; then
+    cmp -s -- "${BASE_DIR}/README.md" "${HEAD_DIR}/README.md" || rd=1
+  elif [ -e "${BASE_DIR}/README.md" ] || [ -e "${HEAD_DIR}/README.md" ]; then
+    rd=1
+  fi
+  {
+    sed 's/^/B\t/' "${TMP_DIR}/base.tsv"
+    sed 's/^/H\t/' "${TMP_DIR}/head.tsv"
+  } > "${TMP_DIR}/both.tsv"
+  arc=0
+  README_DIFF="${rd}" awk -f "${TMP_DIR}/lib.awk" -f "${TMP_DIR}/diff.awk" "${TMP_DIR}/both.tsv" || arc=$?
+  [ "${arc}" -le 1 ] || { echo "error: cannot run the check; no result" >&2; exit 2; }
+  rc="${arc}"
+  if [ "${rc}" -ne 0 ]; then
+    echo "note: stage-3 targets or record problems need a human check at stage 3(c); R2, R3, R5, version match, trailer and PR existence are not checked here" >&2
+  fi
+fi
+
+if [ "${rc}" -ne 0 ]; then
+  echo "result: findings (material only; not a judgment)"
+else
+  echo "result: none found (material only; not a judgment; 0 is not proof of pass)"
+fi
+exit "${rc}"

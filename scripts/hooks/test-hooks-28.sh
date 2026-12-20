@@ -1,0 +1,199 @@
+#!/usr/bin/env bash
+# scripts/hooks/ のフックスクリプト自体の回帰テストの part 28（TASK-74 5/6・ACPT-7・D-2026-11-21-6）。
+# spec-status-check.sh を、実行時に合成した入力（起点の ACPT-8〜11 と、実在しない接頭辞 ZZA-・ZZR-・ZZX-）で流す。spec の本文・ID は写さない。
+# 全行の検査（件数・終了コード）と変更の検査（記録なしの確定・段 3 の対象）を分けて確かめる。ACPT-7 を確定にしない。
+# 入口は test-hooks.sh。part の間で状態は引き継がない。期待は緩めない（AUDB-6）。
+set -euo pipefail
+# shellcheck source=./test-hooks-core.sh
+source "$(dirname "${BASH_SOURCE[0]}")/test-hooks-core.sh"
+
+ck_tool="${HOOKS_DIR}/../spec-status-check.sh"
+ck_seq=0
+ck_marker="QQMARKERQQ"
+ck_good='<br>**確定の記録**: 日付=2026-01-01 ; ラベル=〔実機〕 ; 環境=架空 ; 対象の版=abc1234 ; 出典=ZZA-1 ; 出力=終了コード 0 ; 件数=3/3 ; 結果=合格 ; 記入者=利用者 ; 判定者=利用者'
+ck_ev='**根拠**: 〔実機〕 試験'
+# ck_row <ID> <状態: 確定|検討中> <本文>
+ck_row() { printf '| %s | Must | %s | %s |\n' "$1" "$2" "$3"; }
+# shellcheck disable=SC2016 # 行の本文のバッククォートは文字そのもの
+# ck_mk <dir> [行...]: 起点の行（s.md。集合は ZZR-1・ZZR-2・ZZR-3）と a.md（引数の行）と、件数が合う README を作る
+ck_mk() {
+  local d="$1" c p
+  shift
+  mkdir -p "${d}"
+  {
+    ck_row ACPT-8 検討中 '**時期**: 統合。**対応 ID**: `ZZR-1`・`ZZR-2`<br>**根拠**: x'
+    ck_row ACPT-9 検討中 '**対応 ID**: 検討中 1（`ZZR-2`）**根拠**: x'
+    ck_row ACPT-10 検討中 '**対応 ID**: `ZZR-3`'
+    ck_row ACPT-11 検討中 '**対応 ID**: `ZZR-3`・確定の再確認 `ZZR-1`'
+  } > "${d}/s.md"
+  : > "${d}/a.md"
+  if [ "$#" -gt 0 ]; then printf '%s\n' "$@" > "${d}/a.md"; fi
+  c="$(grep -c '| 確定 |' "${d}/a.md" || true)"
+  p="$(grep -c '| 検討中 |' "${d}/a.md" || true)"
+  printf '%s\n' "## ステータスサマリー" "" "| ファイル | 確定 | 検討中 | 合計 |" "|---|---|---|---|" \
+    "| \`a.md\` | ${c} | ${p} | $((c + p)) |" "| \`s.md\` | 0 | 4 | 4 |" "| **合計** | **${c}** | **$((p + 4))** | **$((c + p + 4))** |" > "${d}/README.md"
+}
+ck_new() { ck_seq=$((ck_seq + 1)); ck_dir="${work_dir}/ck-${ck_seq}"; ck_mk "${ck_dir}" "$@"; }
+ck_out=""
+ck_err=""
+# ck_run <名前> <期待の終了コード> [引数...]
+ck_run() {
+  local name="$1" want="$2" rc=0
+  shift 2
+  "${ck_tool}" "$@" > "${work_dir}/ck.out" 2> "${work_dir}/ck.err" || rc=$?
+  ck_out="$(cat "${work_dir}/ck.out")"
+  ck_err="$(cat "${work_dir}/ck.err")"
+  if [ "${rc}" -eq "${want}" ]; then pass "spec-status-check: ${name} exits ${want}"; else fail "spec-status-check: ${name} exits ${want}" "got ${rc}"; fi
+  case "${ck_out}${ck_err}" in
+    *"${ck_marker}"*) fail "spec-status-check: ${name} does not leak row text" ;;
+    *) pass "spec-status-check: ${name} does not leak row text" ;;
+  esac
+}
+# ck_cnt <名前> <区分> <値>
+ck_cnt() {
+  case "${ck_out}" in
+    *"count: $2=$3"$'\n'* | *"count: $2=$3") pass "spec-status-check: $1: $2=$3" ;;
+    *) fail "spec-status-check: $1: $2=$3" "out: $(printf '%s' "${ck_out}" | tr '\n' ' ')" ;;
+  esac
+}
+ck_all0() { # 全行の検査の 5 区分が 0
+  local k
+  for k in no-evidence virtual-for-real virtual-no-scope bad-confirm-record confirm-record-on-pending; do ck_cnt "$1" "${k}" 0; done
+}
+ck_errhas() {
+  case "${ck_err}" in *"$2"*) pass "spec-status-check: $1" ;; *) fail "spec-status-check: $1" "missing: $2" ;; esac
+}
+
+# ---- 全行の検査 ----
+ck_new "$(ck_row ZZA-1 確定 "${ck_ev}${ck_good}")" "$(ck_row ZZA-2 確定 "${ck_marker} ${ck_ev}")" "$(ck_row ZZR-1 確定 '**根拠**: 〔人の操作〕 x')" \
+  "$(ck_row ZZR-2 確定 '**根拠**: 〔仮想〕 仮想 authenticator の範囲')" "$(ck_row ZZA-3 検討中 'x')" "| ZZX-1 | 移管 | x |"
+ck_run "all good" 0 "${ck_dir}"
+ck_all0 "all good"
+ck_cnt "all good" summary match
+
+ck_new "$(ck_row ZZA-1 確定 '本文だけ 〔実機〕')"; ck_run "no evidence mark" 1 "${ck_dir}"; ck_cnt "no mark" no-evidence 1
+ck_new "$(ck_row ZZA-1 確定 '**根拠**: ラベルなし')"; ck_run "no label after mark" 1 "${ck_dir}"; ck_cnt "no label" no-evidence 1
+ck_new "$(ck_row ZZA-1 確定 '〔実機〕 前提 **根拠**: ラベルなし')"; ck_run "label only before mark" 1 "${ck_dir}"; ck_cnt "label before mark" no-evidence 1
+ck_new "$(ck_row ZZA-1 確定 '根拠: 〔資料〕 x')"; ck_run "ascii colon mark" 0 "${ck_dir}"; ck_cnt "ascii colon mark" no-evidence 0
+ck_new "$(ck_row ZZA-1 確定 '根拠： 〔資料〕 x')"; ck_run "fullwidth colon mark" 0 "${ck_dir}"; ck_cnt "fullwidth colon mark" no-evidence 0
+ck_new "$(ck_row ZZA-1 検討中 'x')"; ck_run "pending needs no evidence" 0 "${ck_dir}"; ck_cnt "pending" no-evidence 0
+
+ck_new "$(ck_row ZZR-1 確定 '**根拠**: 〔仮想〕 x')"; ck_run "virtual for real" 1 "${ck_dir}"
+ck_cnt "virtual for real" virtual-for-real 1; ck_cnt "virtual for real" virtual-no-scope 1; ck_errhas "names the ID" "ZZR-1"
+ck_new "$(ck_row ZZR-1 確定 '**根拠**: 〔モック〕 x')"; ck_run "mock for real" 1 "${ck_dir}"; ck_cnt "mock for real" virtual-for-real 1; ck_cnt "mock for real" virtual-no-scope 0
+ck_new "$(ck_row ZZR-1 確定 '**根拠**: 〔資料〕 x')"; ck_run "document for real" 1 "${ck_dir}"; ck_cnt "document for real" virtual-for-real 1
+ck_new "$(ck_row ZZR-1 確定 '**根拠**: 〔仮想〕 仮想 authenticator の範囲')"; ck_run "virtual with scope" 0 "${ck_dir}"; ck_all0 "virtual with scope"
+ck_new "$(ck_row ZZR-1 確定 '**根拠**: 〔実機〕 〔仮想〕 x')"; ck_run "real plus virtual no scope" 1 "${ck_dir}"
+ck_cnt "real plus virtual" virtual-for-real 0; ck_cnt "real plus virtual" virtual-no-scope 1
+ck_new "$(ck_row ZZR-1 確定 '**根拠**: 〔人の操作〕 x')"; ck_run "human operation" 0 "${ck_dir}"
+ck_new "$(ck_row ZZA-5 確定 '**根拠**: 〔仮想〕 x')"; ck_run "virtual outside the set" 1 "${ck_dir}"
+ck_cnt "outside set" virtual-for-real 0; ck_cnt "outside set" virtual-no-scope 1
+ck_new "$(ck_row ZZR-3 確定 '**根拠**: 〔仮想〕 仮想 authenticator の範囲 x')"; ck_run "second seed row targets are in the set" 0 "${ck_dir}"
+
+# 記録の欠けを 1 つずつ（確定の行に付ける。期待は bad-confirm-record=1）
+ck_bad() { # <名前> <記録の文字列>
+  ck_new "$(ck_row ZZA-1 確定 "${ck_ev}$2")"
+  ck_run "record: $1" 1 "${ck_dir}"
+  ck_cnt "record: $1" bad-confirm-record 1
+}
+ck_bad "count 0/0" "${ck_good/件数=3\/3/件数=0\/0}"
+ck_bad "count 2/3" "${ck_good/件数=3\/3/件数=2\/3}"
+ck_bad "count 4/3" "${ck_good/件数=3\/3/件数=4\/3}"
+ck_bad "count -/3" "${ck_good/件数=3\/3/件数=-\/3}"
+ck_bad "result failed" "${ck_good/結果=合格/結果=不合格}"
+ck_bad "env planned" "${ck_good/環境=架空/環境=予定:架空}"
+ck_bad "env dash" "${ck_good/環境=架空/環境=-}"
+ck_bad "env empty" "${ck_good/環境=架空/環境=}"
+ck_bad "judge empty" "${ck_good/判定者=利用者/判定者=}"
+ck_bad "judge is AI word" "${ck_good/判定者=利用者/判定者=Claude}"
+ck_bad "judge is standalone ai" "${ck_good/判定者=利用者/判定者=an AI tool}"
+ck_bad "writer empty" "${ck_good/記入者=利用者/記入者=}"
+ck_bad "writer automatic" "${ck_good/記入者=利用者/記入者=自動処理}"
+ck_bad "label unknown" "${ck_good/ラベル=〔実機〕/ラベル=〔未確かめ〕}"
+ck_bad "version empty" "${ck_good/対象の版=abc1234/対象の版=}"
+ck_bad "missing field" "${ck_good/ ; 出力=終了コード 0/}"
+ck_bad "not key=value" "${ck_good} ; 補足だけ"
+ck_bad "human-operation fields missing" "${ck_good/ラベル=〔実機〕/ラベル=〔人の操作〕} ; 手順=ZZA-1 ; 機材の種類=架空 ; ブラウザの版=1"
+ck_bad "human-operation field empty" "${ck_good/ラベル=〔実機〕/ラベル=〔人の操作〕} ; 手順=ZZA-1 ; 機材の種類=架空 ; ブラウザの版=1 ; 実施者="
+ck_bad "virtual env without scope" "${ck_good/ラベル=〔実機〕/ラベル=〔仮想〕}"
+ck_bad "unparseable inline record" " 本文中の **確定の記録**: x"
+ck_new "$(ck_row ZZA-1 確定 "${ck_ev}${ck_good/ラベル=〔実機〕/ラベル=〔人の操作〕} ; 手順=ZZA-1 ; 機材の種類=架空 ; ブラウザの版=1 ; 実施者=利用者")"
+ck_run "record: complete human operation" 0 "${ck_dir}"; ck_all0 "complete human operation"
+ck_new "$(ck_row ZZA-1 確定 "${ck_ev}${ck_good/ラベル=〔実機〕/ラベル=〔仮想〕}")" ; sed -i.bak 's/環境=架空/環境=仮想 authenticator の範囲/' "${ck_dir}/a.md"; rm -f "${ck_dir}/a.md.bak"
+ck_run "record: virtual with scope in env" 0 "${ck_dir}"; ck_all0 "virtual with scope in env"
+ck_new "$(ck_row ZZA-1 確定 "${ck_ev}${ck_good} ; 判定の記録=ZZA-1")" "$(ck_row ZZA-2 確定 "${ck_ev}${ck_good/結果=合格/結果=不合格}")"
+ck_run "good record does not offset a bad one" 1 "${ck_dir}"; ck_cnt "no offset" bad-confirm-record 1
+
+ck_new "$(ck_row ZZA-1 確定 "${ck_ev}<br>**試験の記録**: 日付=2026-01-01 ; ラベル=〔実機〕 ; 結果=未実施 ; 件数=-/-")"
+ck_run "test record is not checked" 0 "${ck_dir}"; ck_all0 "test record"
+ck_new "$(ck_row ZZA-1 検討中 "x${ck_good}")"; ck_run "confirm record on pending" 1 "${ck_dir}"
+ck_cnt "on pending" confirm-record-on-pending 1; ck_cnt "on pending" bad-confirm-record 0
+
+ck_new "$(ck_row ZZA-1 確定 "${ck_ev}")"; sed -i.bak 's/| 1 | 0 | 1 |/| 0 | 1 | 1 |/' "${ck_dir}/README.md"; rm -f "${ck_dir}/README.md.bak"
+ck_run "summary mismatch" 1 "${ck_dir}"; ck_cnt "summary mismatch" summary mismatch; ck_all0 "summary mismatch"
+
+# ---- 全行の検査: 検査不能（2。該当があっても 2 が優先） ----
+ck_new "$(ck_row ZZA-1 確定 'x')"; sed -i.bak '/^| ACPT-9 /d' "${ck_dir}/s.md"; rm -f "${ck_dir}/s.md.bak"; ck_run "seed row missing" 2 "${ck_dir}"
+ck_new; sed -i.bak 's/\*\*対応 ID\*\*/対応/' "${ck_dir}/s.md"; rm -f "${ck_dir}/s.md.bak"; ck_run "no mark in seed rows" 2 "${ck_dir}"
+ck_new; sed -i.bak 's/`//g' "${ck_dir}/s.md"; rm -f "${ck_dir}/s.md.bak"; ck_run "empty set" 2 "${ck_dir}"
+ck_new "| ZZA-1 | Must | 確定済み | x |"; ck_run "bad status" 2 "${ck_dir}"
+ck_new "| ZZA-1 | 統合 | 確定 | x |"; ck_run "unknown kind" 2 "${ck_dir}"
+ck_new "$(ck_row ZZA-1 確定 x)" "$(ck_row ZZA-1 検討中 x)"; ck_run "duplicate ID" 2 "${ck_dir}"
+ck_new "$(ck_row ZZA-1 確定 'x')"; ln -s a.md "${ck_dir}/l.md"; ck_run "symlink md with findings present" 2 "${ck_dir}"
+ck_new; : > "${ck_dir}/bad name.md"; ck_run "unsafe file name" 2 "${ck_dir}"
+ck_new; rm "${ck_dir}/README.md"; ck_run "missing README (summary cannot run)" 2 "${ck_dir}"
+ck_run "missing directory" 2 "${work_dir}/ck-none"
+ck_new; ck_run "two args" 2 "${ck_dir}" "${ck_dir}"
+ck_run "unknown option" 2 --bogus
+ck_run "base needs two dirs" 2 --base "${ck_dir}"
+ck_run "option-like dir" 2 --base "${ck_dir}" --x
+
+# ---- 変更の検査 ----
+ck_base() { ck_new "$(ck_row ZZA-1 検討中 'x')" "$(ck_row ZZA-2 確定 "${ck_marker} ${ck_ev}${ck_good}")" "$(ck_row ZZA-3 検討中 "x${ck_good}")" "| ZZX-1 | 移管 | x |"; ck_b="${ck_dir}"; }
+# ck_head <行...>: base と同じ README の head を作る
+ck_head() { ck_seq=$((ck_seq + 1)); ck_h="${work_dir}/ck-${ck_seq}"; ck_mk "${ck_h}" "$@"; cp "${ck_b}/README.md" "${ck_h}/README.md"; }
+ck_d4() { # <名前> <cwr> <stage3> <bad> <pending>
+  ck_cnt "$1" confirm-without-record "$2"; ck_cnt "$1" stage3-target "$3"; ck_cnt "$1" bad-confirm-record "$4"; ck_cnt "$1" confirm-record-on-pending "$5"
+}
+ck_b_a1() { ck_row ZZA-1 検討中 'x'; }
+ck_b_a2() { ck_row ZZA-2 確定 "${ck_marker} ${ck_ev}${ck_good}"; }
+ck_b_a3() { ck_row ZZA-3 検討中 "x${ck_good}"; }
+
+ck_base; ck_head "$(ck_b_a1)" "$(ck_b_a2)" "$(ck_b_a3)" "| ZZX-1 | 移管 | x |"
+ck_run "diff: no change" 0 --base "${ck_b}" "${ck_h}"; ck_d4 "no change" 0 0 0 0
+ck_head "$(ck_row ZZA-1 確定 "${ck_ev}")" "$(ck_b_a2)" "$(ck_b_a3)"
+ck_run "diff: confirm without record" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "confirm without record" 1 1 0 0; ck_errhas "names the ID" "ZZA-1"
+ck_head "$(ck_row ZZA-1 確定 "${ck_ev}${ck_good}")" "$(ck_b_a2)" "$(ck_b_a3)"
+ck_run "diff: confirm with a new good record is still a stage-3 target" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "confirm with record" 0 1 0 0
+ck_head "$(ck_row ZZA-1 確定 "${ck_ev}${ck_good/件数=3\/3/件数=0\/0}")" "$(ck_b_a2)" "$(ck_b_a3)"
+ck_run "diff: confirm with a bad record" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "confirm with bad record" 1 1 1 0
+ck_head "$(ck_b_a1)" "$(ck_b_a2)" "$(ck_row ZZA-3 確定 "${ck_ev}${ck_good}")"
+ck_run "diff: record reused from base" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "record reuse" 1 1 0 0
+ck_head "$(ck_b_a1)" "$(ck_b_a2)" "$(ck_b_a3)" "$(ck_row ZZA-9 確定 "${ck_ev}")"
+ck_run "diff: new confirmed row without record" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "new row no record" 1 1 0 0
+ck_head "$(ck_b_a1)" "$(ck_b_a2)" "$(ck_b_a3)" "$(ck_row ZZA-9 確定 "${ck_ev}${ck_good}")"
+ck_run "diff: new confirmed row with record" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "new row with record" 0 1 0 0
+ck_head "$(ck_row ZZA-1 確定 "${ck_ev}${ck_good}")" "$(ck_b_a2)" "$(ck_b_a3)" "$(ck_row ZZA-4 確定 "${ck_ev}${ck_good/結果=合格/結果=不合格}")"
+ck_run "diff: good and bad records do not offset" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "mixed" 1 2 1 0
+ck_head "$(ck_b_a1)" "$(ck_row ZZA-2 検討中 "${ck_marker} x")" "$(ck_b_a3)"
+ck_run "diff: confirmed back to pending" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "back to pending" 0 1 0 0
+ck_head "$(ck_b_a1)" "$(ck_b_a3)"
+ck_run "diff: confirmed row removed" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "removed" 0 1 0 0
+ck_head "$(ck_b_a1)" "$(ck_b_a3)" "| ZZA-2 | 移管 | x |"
+ck_run "diff: confirmed row moved to transfer table" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "moved to transfer" 0 1 0 0
+ck_head "$(ck_b_a1)" "$(ck_row ZZA-2 確定 "${ck_marker} ${ck_ev}${ck_good} 追記")" "$(ck_b_a3)"
+ck_run "diff: confirmed row body changed" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "body changed" 0 1 0 0
+ck_head "$(ck_b_a1)" "$(ck_b_a2)" "$(ck_b_a3)" "$(ck_row ZZX-1 確定 "${ck_ev}${ck_good}")"
+ck_run "diff: transferred ID revived as confirmed" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "revived" 0 1 0 0
+ck_head "$(ck_b_a1)" "$(ck_b_a2)" "$(ck_row ZZA-3 検討中 "x${ck_good}${ck_good/日付=2026-01-01/日付=2026-02-02}")"
+ck_run "diff: new record on a pending row" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "record on pending" 0 0 0 1
+ck_head "$(ck_b_a1)" "$(ck_b_a2)" "$(ck_b_a3)"; printf '\n追記\n' >> "${ck_h}/README.md"
+ck_run "diff: README changed" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "README changed" 0 1 0 0; ck_errhas "names README" "README.md"
+ck_head "$(ck_b_a1)" "$(ck_b_a2)" "$(ck_b_a3)"; ln -s a.md "${ck_h}/z.md"
+ck_run "diff: symlink in head" 2 --base "${ck_b}" "${ck_h}"
+ck_run "diff: head directory missing" 2 --base "${ck_b}" "${work_dir}/ck-none"
+ck_run "diff: base directory missing" 2 --base "${work_dir}/ck-none" "${ck_b}"
+ck_head "$(ck_b_a1)" "| ZZA-9 | Must | 確定済み | x |"
+ck_run "diff: uninterpretable status in head" 2 --base "${ck_b}" "${ck_h}"
+
+finish "test-hooks-28"

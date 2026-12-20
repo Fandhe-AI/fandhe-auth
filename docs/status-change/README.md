@@ -75,6 +75,8 @@
 
 （追記 #221）`spec-status-count.sh`（`make spec-count`）は #221 で入った。`spec-status-check.sh` は #222、`tools.md` は #223 で足す。集計の一致は材料で、判定ではない。
 
+（追記 #222）`spec-status-check.sh`（`make spec-check`）は #222 で入った。使い方は 2 つある。`scripts/spec-status-check.sh [<04-behavior>]` は全行を検査し、根拠欄のない確定・仮想の合格による確定・`**確定の記録**` の欠けを数える。`scripts/spec-status-check.sh --base <base> <head>` は変更を検査し、記録なしで確定にする変更を数え、段 3 の対象を止めて人に渡す。区分の決め方は U-4・U-11 が未決のため厳しい側の暫定である。結果は材料で、判定ではない。判定票との照合（R2・R3・R5）・対象の版の一致・trailer・PR の実在は道具で照合せず、人が段 3(c) で確かめる。使い方の文書（`tools.md`）は #223 で足す。
+
 ### 道具の限界
 
 - 道具は spec を読むだけで、書き込まない。検出の件数が 0 でも、確定への変更が人の判定であったことの証明にはならない。
