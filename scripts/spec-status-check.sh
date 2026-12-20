@@ -93,9 +93,9 @@ BEGIN { out = ENVIRON["PARSE_OUT"]; txt = ENVIRON["TEXT_OUT"] }
     if (id in seen) { bad("duplicate ID " id " (first at " seen[id] ")"); next }
     seen[id] = FILENAME ":" FNR
   }
-  # 本文は 4 つ目の区切りより後。tab は区切りに使うため空白へ直す。
+  # 本文は 4 つ目（移管行は 3 つ目）の区切りより後。tab は区切りに使うため空白へ直す。
   s = line
-  for (k = 1; k <= 4; k++) { p = index(s, "|"); if (p == 0) { s = ""; break } s = substr(s, p + 1) }
+  for (k = 1; k <= (st == "xfer" ? 3 : 4); k++) { p = index(s, "|"); if (p == 0) { s = ""; break } s = substr(s, p + 1) }
   sub(/[ \t]*\|[ \t]*$/, "", s)
   gsub(/\t/, " ", s)
   printf "%s\t%s\t%s\t%d\t%s\t%s\n", id, st, FILENAME, FNR, kind, trim(s) > out
@@ -222,23 +222,28 @@ BEGIN { FS = "\t"; init_lab(); nseed = split(ENVIRON["DIFF_WATCH_IDS"], WATCH, "
 {
   side = $1; id = $2
   if (!(id in SEEN)) { SEEN[id] = 1; IDS[++n] = id }
-  if ($3 == "xfer") { XF[side, id] = 1; next }
+  if ($3 == "xfer") { XF[side, id] = 1; XB[side, id] = $6 "\t" $7; F_[side, id] = $4; L_[side, id] = $5; next }
+  if (side == "B") { split(id, pp, "-"); if (pp[2] + 0 > MAXN[pp[1]]) MAXN[pp[1]] = pp[2] + 0 }
   S[side, id] = $3; F_[side, id] = $4; L_[side, id] = $5; K_[side, id] = $6; B[side, id] = $7
 }
 # 優先度・状態・本文のどれかが base と head で違えば 1。
 function chg(id) {
   if (state("B", id) != state("H", id)) return 1
+  if ((("B", id) in XF) && XB["B", id] != XB["H", id]) return 1
   if ((("B", id) in S) && (B["B", id] != B["H", id] || K_["B", id] != K_["H", id])) return 1
   return 0
 }
-# 本文のバッククォートで囲んだ ID の参照先のどれかが変わっていれば 1（どちらにも無い参照は照合できないため見ない）。
+# 本文のバッククォートで囲んだ ID の参照先のどれかが変わっていれば 1。どちらの表にも無い参照は照合できないため UNRES に数えて止める（段 3 の対象）。
 function ref_chg(body,   r, p, q, t) {
   r = body
   while ((p = index(r, "`")) > 0) {
     r = substr(r, p + 1); q = index(r, "`")
     if (q == 0) break
     t = substr(r, 1, q - 1); r = substr(r, q + 1)
-    if (t ~ /^[A-Z][A-Z0-9]*-[0-9]+$/ && (t in SEEN) && chg(t)) return 1
+    if (t ~ /^[A-Z][A-Z0-9]*-[0-9]+$/) {
+      if (!(t in SEEN)) UNRES = 1
+      else if (chg(t)) return 1
+    }
   }
   return 0
 }
@@ -261,16 +266,19 @@ END {
     }
     s3 = 0
     if (h == "conf") {
-      if (b == "conf") { if (chg(id) || ref_chg(B["H", id])) s3 = 1 }
+      UNRES = 0
+      if (b == "conf") { if (chg(id) || ref_chg(B["H", id]) || UNRES) s3 = 1 }
       else {
         s3 = 1
         if (newn == 0 || newbad > 0) fnd("confirm-without-record", file, ln, id)
       }
     } else if (b == "conf") s3 = 1
+    else if ((b == "xfer" && h != "none") && chg(id)) s3 = 1
+    else if (b == "none" && h == "pend") { split(id, pp, "-"); if (pp[2] + 0 < MAXN[pp[1]]) s3 = 1 }
     if (s3) fnd("stage3-target", file, ln, id)
   }
   # 検討中の起点の行（ACPT-7〜11）の変更は、確定行の根拠の読み方を変えるため止める。
-  for (i = 1; i <= nseed; i++) if ((WATCH[i] in SEEN) && chg(WATCH[i])) {
+  for (i = 1; i <= nseed; i++) if ((WATCH[i] in SEEN) && state("B", WATCH[i]) != "conf" && state("H", WATCH[i]) != "conf" && chg(WATCH[i])) {
     id = WATCH[i]
     fnd("stage3-target", ((("H", id) in F_) ? F_["H", id] : F_["B", id]), ((("H", id) in L_) ? L_["H", id] : L_["B", id]), id)
   }

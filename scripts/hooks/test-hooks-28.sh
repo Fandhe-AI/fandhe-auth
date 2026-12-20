@@ -214,4 +214,19 @@ ck_new "$(ck_row ZZA-1 検討中 'x')" "$(ck_row ZZA-2 確定 "${ck_marker} ${ck
 ck_head "$(ck_row ZZA-1 検討中 'y')" "$(ck_row ZZA-2 確定 "${ck_marker} ${ck_ev} \`ZZA-1\`${ck_good}")"
 ck_run "diff: referenced row changed" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "referenced row" 0 1 0 0; ck_errhas "names the referencing row" "ZZA-2"
 
+# 照合できない参照先・移管行の本文変更・欠番からの復活・起点の二重計上は段 3 の対象（重複しない）。
+ck_new "$(ck_row ZZA-1 確定 "${ck_ev} \`ZZQ-9\`${ck_good}")"; ck_b="${ck_dir}"
+ck_head "$(ck_row ZZA-1 確定 "${ck_ev} \`ZZQ-9\`${ck_good}")"
+ck_run "diff: unresolvable reference stops" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "unresolvable ref" 0 1 0 0; ck_errhas "names the row" "ZZA-1"
+ck_base; ck_head "$(ck_b_a1)" "$(ck_b_a2)" "$(ck_b_a3)" "| ZZX-1 | 移管 | y |"
+ck_run "diff: transfer row body changed" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "transfer body" 0 1 0 0
+ck_base; ck_head "$(ck_b_a1)" "$(ck_b_a2)" "$(ck_b_a3)" "$(ck_row ZZX-1 検討中 x)"
+ck_run "diff: transferred ID revived as pending" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "revived pending" 0 1 0 0
+ck_new "$(ck_row ZZA-1 検討中 x)" "$(ck_row ZZA-5 検討中 x)"; ck_b="${ck_dir}"
+ck_head "$(ck_row ZZA-1 検討中 x)" "$(ck_row ZZA-5 検討中 x)" "$(ck_row ZZA-3 検討中 x)"
+ck_run "diff: new pending ID below the base maximum (gap revived)" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "gap revived" 0 1 0 0
+ck_new "$(ck_row ACPT-7 確定 "${ck_ev}${ck_good}")"; ck_b="${ck_dir}"
+ck_head "$(ck_row ACPT-7 確定 "${ck_ev}${ck_good} 追記")"
+ck_run "diff: confirmed watch row changed counts once" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "watch once" 0 1 0 0
+
 finish "test-hooks-28"
