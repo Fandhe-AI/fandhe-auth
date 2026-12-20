@@ -5,10 +5,18 @@ use fandhe_auth_secret::SecretString;
 
 use super::client_name::RejectionReason;
 use super::load::{
-    LoadFailure, RegistrationEntry, RegistrationValue as V, UnknownItem, load_registrations,
+    LoadFailure, RegistrationEntry, RegistrationValue as V, UnknownItem,
+    load_registrations as load_with_profile,
 };
 use super::{CLIENT_REGISTRATION_ITEM_NAMES, ClientType, TokenEndpointAuthMethod};
+use crate::provider_profile::ProviderProfile;
 use crate::signing_alg::SigningAlg;
+
+fn load_registrations(
+    entries: Vec<RegistrationEntry>,
+) -> Result<super::load::LoadedRegistrations, super::load::RegistrationLoadError> {
+    load_with_profile(entries, ProviderProfile::Production)
+}
 
 // SECR-23: 秘密値らしい固定値をコミットしないため、試験の値は実行時に組み立てる。
 fn runtime_value(i: usize) -> String {
@@ -709,4 +717,38 @@ fn ocl13_loaded_userinfo_bcl_is_rejected_with_index() {
         e.to_string(),
         "registration 1: rejected item backchannel_logout_uri: must not contain user information"
     );
+}
+
+fn bcl_items(uri: &str) -> Vec<(&'static str, V)> {
+    with("backchannel_logout_uri", t(uri))
+}
+
+#[test]
+fn ocl13_dev_profile_accepts_localhost_http_and_production_rejects_it() {
+    let uri = "http://localhost:8080/bcl";
+    assert!(load_with_profile(vec![entry(bcl_items(uri))], ProviderProfile::Development).is_ok());
+    let e = load_with_profile(vec![entry(bcl_items(uri))], ProviderProfile::Production)
+        .err()
+        .unwrap();
+    assert!(matches!(
+        e.failure(),
+        LoadFailure::RejectedBackchannelLogoutUri(r)
+            if r.reason() == super::backchannel_logout::BackchannelLogoutReason::NotHttps
+    ));
+}
+
+#[test]
+fn ocl13_dev_profile_rejects_userinfo_for_the_whole_load() {
+    let uri = format!("http://{}@localhost/", "u:p");
+    let e = load_with_profile(
+        vec![entry(required("a")), entry(bcl_items(&uri))],
+        ProviderProfile::Development,
+    )
+    .err()
+    .unwrap();
+    assert!(matches!(
+        e.failure(),
+        LoadFailure::RejectedBackchannelLogoutUri(r)
+            if r.reason() == super::backchannel_logout::BackchannelLogoutReason::UserInfo
+    ));
 }

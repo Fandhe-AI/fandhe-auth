@@ -18,6 +18,7 @@
 //! - [`rp_config`]: RP の設定の環境区分の型と、開発の区分の検査・本番の区分の受理の条件（一部。残りは TASK-197 の後続。crate 内。`PKEY-17`）。プロファイルの設定値（`PKEY-17`）と、拒否したときに起動しない実行（`PKEY-17`〜`PKEY-19`）は組込み先。
 //!   不明な値の扱い（設定の文字列の読み込みを組込み先に任せる）は 2026-12-01 の利用者の決定で、spec に記録なし。
 //! - `client_registry`: 登録済みクライアントの登録の項目の型・項目名の一覧・静的な設定からの読み込み、表示名の検査（`OCL-63`）。crate 内にとどめる。
+//! - `provider_profile`: 開発プロファイルの選択と localhost の判定（`OPRV-73`・`DPOL-32`）。crate 内にとどめる。
 //! - `unicode_text`: 表示名の検査に使う Unicode 18.0.0 の判定（拒否する符号位置・前後の空白・NFC）。crate 内にとどめる。
 //!
 
@@ -144,6 +145,14 @@ mod passkey_state;
 mod passkey_state_tests;
 pub mod plugin_registry;
 pub mod ports;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until the development profile is wired to the validated config (#3570)"
+    )
+)]
+mod provider_profile;
 pub mod recovery_input;
 pub mod recovery_notice;
 pub mod recovery_screen;
