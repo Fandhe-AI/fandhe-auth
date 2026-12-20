@@ -26,6 +26,7 @@ use super::restore_loss::{
     AckLog, RestoreCut, RestoreLossError, RestoreLossReport, measure_restore_loss,
 };
 use super::timing::{FailureCounts, Stamp, TimingReport};
+use super::window::{RestorePoints, RestoreWindowTrial, Sweep, sweep};
 use super::{AppendOnlySink, TransferSeq, TransferSource};
 
 /// 出力の形式の識別子（仮置き）。
@@ -370,7 +371,7 @@ where
         wait,
         restore_after,
     };
-    run_inner(mode, plan, io, false).map(|t| t.report)
+    run_inner(mode, plan, io, false, None).map(|(t, _)| t.report)
 }
 
 /// [`run_transfer_trial`] と同じ流れで、時刻の点（`sink` の時計で押す）から遅れの下限・上限と応答までの時間も集計する。
@@ -397,7 +398,42 @@ where
         wait,
         restore_after,
     };
-    run_inner(mode, plan, io, true)
+    run_inner(mode, plan, io, true, None).map(|(t, _)| t)
+}
+
+/// [`run_timed_transfer_trial`] と同じ流れで、切断点（全発行の後）の写しに対し復元点の列の各点で失う件数と経過も数える。
+///
+/// 復元点ごとに試行を流し直さず、同じ 1 回の切断点を使う。`restore_after` は復元点ごとに昇順で呼ぶ。
+/// 時刻の点が要るので常に時刻つきで流す。誤りは fail-closed で途中の結果を返さない（TASK-29 3/8）。
+pub fn run_restore_window_trial<C>(
+    mode: &TransferMode,
+    points: &RestorePoints,
+    issue: &mut dyn FnMut(u32) -> Result<TransferSeq, TrialError>,
+    src: &mut dyn TransferSource,
+    sink: &mut MeteredSink<MemoryAppendOnlySink, C>,
+    wait: &mut dyn WaitClock,
+    restore_after: &mut dyn FnMut(u32) -> Result<Box<dyn TransferSource>, TrialError>,
+) -> Result<RestoreWindowTrial, TrialError>
+where
+    C: LagClock,
+{
+    let plan = points.plan();
+    let io = TrialIo {
+        issue,
+        src,
+        sink,
+        wait,
+        restore_after,
+    };
+    let (trial, sw) = run_inner(mode, plan, io, true, Some(points))?;
+    let sw = sw.ok_or(TrialError::InvalidPlan)?;
+    Ok(RestoreWindowTrial {
+        trial,
+        pending_age_lower: sw.pending_age_lower,
+        pending_age_upper: sw.pending_age_upper,
+        points: sw.points,
+        clock_reversed: sw.clock_reversed,
+    })
 }
 
 /// `run_inner` が借りる発行・転送元・受け側・待ち・復元の束。
@@ -414,7 +450,8 @@ fn run_inner<S, C>(
     plan: &TrialPlan,
     io: TrialIo<'_, S, C>,
     timed: bool,
-) -> Result<TimedTransferTrial, TrialError>
+    sweep_points: Option<&RestorePoints>,
+) -> Result<(TimedTransferTrial, Option<Sweep>), TrialError>
 where
     S: AppendOnlySink,
     C: LagClock,
@@ -476,6 +513,19 @@ where
         BTreeMap::new()
     };
     let cut = RestoreCut::capture(sink).map_err(TrialError::Loss)?;
+    let cut_now = sink.now();
+    let swept = match sweep_points {
+        Some(points) => Some(sweep(
+            &cut,
+            &acks,
+            &stamps,
+            cut_now,
+            points,
+            restore_after,
+            (plan.batch_limit, max_batches),
+        )?),
+        None => None,
+    };
     let mut restored = restore_after(plan.restore_point)?;
     let restore_loss = measure_restore_loss(
         &cut,
@@ -492,7 +542,7 @@ where
     } else {
         TimingReport::build(&[], &arrivals_cut, &arrivals_cut, failures)
     };
-    Ok(TimedTransferTrial {
+    let trial = TimedTransferTrial {
         report: TransferTrialReport {
             plan: *plan,
             mode_entries: mode_entries(mode),
@@ -508,5 +558,6 @@ where
             }
             TransferMode::BoundedLag(_) => None,
         },
-    })
+    };
+    Ok((trial, swept))
 }
