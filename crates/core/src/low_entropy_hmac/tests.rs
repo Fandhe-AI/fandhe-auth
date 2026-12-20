@@ -23,8 +23,12 @@ impl RingMac {
 }
 
 impl LowEntropyMacPort for RingMac {
-    fn mac_sha256(&self, input: &[u8]) -> Result<[u8; 32], LowEntropyMacPortFailed> {
-        let t = hmac::sign(&self.0, input);
+    fn mac_sha256(&self, parts: &[&[u8]]) -> Result<[u8; 32], LowEntropyMacPortFailed> {
+        let mut ctx = hmac::Context::with_key(&self.0);
+        for p in parts {
+            ctx.update(p);
+        }
+        let t = ctx.sign();
         let mut out = [0u8; 32];
         out.copy_from_slice(t.as_ref());
         Ok(out)
@@ -49,19 +53,20 @@ impl RecordingMac {
 }
 
 impl LowEntropyMacPort for RecordingMac {
-    fn mac_sha256(&self, input: &[u8]) -> Result<[u8; 32], LowEntropyMacPortFailed> {
+    fn mac_sha256(&self, parts: &[&[u8]]) -> Result<[u8; 32], LowEntropyMacPortFailed> {
         let matched = self.expected.as_ref().is_some_and(|(purpose, v)| {
-            input == expected_input(purpose, v.expose().as_bytes()).as_slice()
+            let want = expected_input(purpose, v.expose().as_bytes());
+            parts.iter().flat_map(|p| p.iter()).eq(want.iter())
         });
         self.calls.lock().expect("lock").push(matched);
-        self.inner.mac_sha256(input)
+        self.inner.mac_sha256(parts)
     }
 }
 
 struct FailingMac;
 
 impl LowEntropyMacPort for FailingMac {
-    fn mac_sha256(&self, _input: &[u8]) -> Result<[u8; 32], LowEntropyMacPortFailed> {
+    fn mac_sha256(&self, _parts: &[&[u8]]) -> Result<[u8; 32], LowEntropyMacPortFailed> {
         Err(LowEntropyMacPortFailed)
     }
 }

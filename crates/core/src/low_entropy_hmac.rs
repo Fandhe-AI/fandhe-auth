@@ -49,8 +49,11 @@ impl fmt::Debug for LowEntropyMacPortFailed {
 /// 鍵が無いときは `Err` を返し、乱数・仮の鍵・鍵なしのハッシュで `Ok` を返さないこと。
 /// 入力・鍵・出力をログに出さないこと（`SECR-23`）。
 pub(crate) trait LowEntropyMacPort: Send + Sync {
-    /// `input` の MAC（32 バイト）を返す。
-    fn mac_sha256(&self, input: &[u8]) -> Result<[u8; 32], LowEntropyMacPortFailed>;
+    /// `parts` を順に連結した入力の MAC（32 バイト）を返す。
+    ///
+    /// 値の平文を core が複製・連結しないよう、部品のまま渡す（`SECR-15`・`SECR-30`）。
+    /// 実装は連結せず、HMAC の逐次の更新で順に与えること。
+    fn mac_sha256(&self, parts: &[&[u8]]) -> Result<[u8; 32], LowEntropyMacPortFailed>;
 }
 
 /// 保存の失敗。値も原因も運ばない。
@@ -78,37 +81,8 @@ pub(crate) struct LowEntropyHmac {
     digest: [u8; 32],
 }
 
-/// 値の平文を含む入力の複製。drop で 0 にする（`SECR-16`・`SECR-22` と同じ方針。`secret` の `wipe` と同じ書き方）。
-struct WipedInput(Vec<u8>);
-
-impl Drop for WipedInput {
-    fn drop(&mut self) {
-        self.0.clear();
-        self.0.resize(self.0.capacity(), 0);
-        std::hint::black_box(self.0.as_mut_slice());
-    }
-}
-
-/// 用途の語と値を、u32 BE の長さを前に付けて連結する。長さが `u32` を超えたら `None`。
-/// 途中で `None` になっても、組みかけの複製は `WipedInput` の drop で消える。
-fn mac_input(kind: LowEntropyKind, value: &[u8]) -> Option<WipedInput> {
-    let purpose = kind.purpose();
-    // 確保の前に長さを検査する（u32 超過・加算の溢れは確保しない）。
-    let plen = u32::try_from(purpose.len()).ok()?;
-    let vlen = u32::try_from(value.len()).ok()?;
-    let cap = 8usize
-        .checked_add(purpose.len())?
-        .checked_add(value.len())?;
-    let mut out = WipedInput(Vec::with_capacity(cap));
-    out.0.extend_from_slice(&plen.to_be_bytes());
-    out.0.extend_from_slice(purpose);
-    out.0.extend_from_slice(&vlen.to_be_bytes());
-    out.0.extend_from_slice(value);
-    Some(out)
-}
-
 impl LowEntropyHmac {
-    /// 空の値・長すぎる値は `InvalidInput`（口は呼ばない）。`expose` は入力を組む直前の 1 回だけ（`SECR-16`）。
+    /// 空の値・長すぎる値は `InvalidInput`（口は呼ばない）。`expose` は口へ渡す直前の 1 回だけ（`SECR-16`）。
     pub(crate) fn of(
         kind: LowEntropyKind,
         value: &SecretString,
@@ -118,9 +92,13 @@ impl LowEntropyHmac {
         if bytes.is_empty() {
             return Err(LowEntropyHmacError::InvalidInput);
         }
-        let input = mac_input(kind, bytes).ok_or(LowEntropyHmacError::InvalidInput)?;
+        // 用途の語と値を、u32 BE の長さを前に付けた順で渡す。値は複製せず、長さだけを先に検査する。
+        let purpose = kind.purpose();
+        let plen = u32::try_from(purpose.len()).map_err(|_| LowEntropyHmacError::InvalidInput)?;
+        let vlen = u32::try_from(bytes.len()).map_err(|_| LowEntropyHmacError::InvalidInput)?;
+        let (plen, vlen) = (plen.to_be_bytes(), vlen.to_be_bytes());
         let digest = port
-            .mac_sha256(&input.0)
+            .mac_sha256(&[&plen, purpose, &vlen, bytes])
             .map_err(|_| LowEntropyHmacError::Unavailable)?;
         Ok(Self { kind, digest })
     }
