@@ -126,7 +126,7 @@
 | `make test`（5/8） | 0 | 3751 passed・0 failed |
 | `cargo test -p fandhe-auth-core --locked --lib reinvite_entry`・`--test approval_screen_scan`（7/8） | 0 | 26 passed・17 passed・0 failed |
 | `make lint`・`make check`（7/8） | 0 | 指摘 0 |
-| `make test`（7/8） | 0 | 4018 passed・0 failed |
+| `make test`（7/8） | 0 | 4120 passed・0 failed |
 | `make secret-scan` | 0 | 0 件 |
 
 ## 2026-12-20 の追記（TASK-789 6/6。#5702。上の文は記録した時点のもので、書き換えない）
