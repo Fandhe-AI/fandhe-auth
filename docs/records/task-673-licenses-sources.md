@@ -15,7 +15,7 @@
 
 ### 2. 基準
 
-- base: `origin/main` の `4572456c`。`deny.toml` の blob hash: `f3ae1bbfe7a740c7f7b56fca65ff178dd3614d74`。`Cargo.lock` の blob hash: `43c17f024427b6a1ebfffba60625b7ee479f4a17`。`crates/trial-deps/fuzz/Cargo.lock` の blob hash: `579049c1ae090c0cb225efa397c68ea4d39b8da0`。
+- base: `origin/main` の `4572456c`。`deny.toml` の blob hash: `f3ae1bbfe7a740c7f7b56fca65ff178dd3614d74`。`Cargo.lock` の blob hash: `6fb0d82239b3dceccecf1f945b6db0ec3529ab85`。`crates/trial-deps/fuzz/Cargo.lock` の blob hash: `579049c1ae090c0cb225efa397c68ea4d39b8da0`。
 - ツールの版: cargo 1.100.0 (3acc79c0c 2026-11-05)、cargo-deny 0.19.8。取得日: 2026-12-19。
 
 ### 3. 構成と手順
@@ -113,7 +113,7 @@ cargo deny --locked --offline --format json check --config <worktree>/deny.toml 
 
 ### 2. 基準
 
-- 実行したツリー: `origin/main` の `70d1e922` の上のこの PR の変更。`deny.toml` の blob hash は変更前 `f3ae1bbfe7a740c7f7b56fca65ff178dd3614d74`、変更後 `5e8eb4ac6f4d57b4a548b33351c80a95b861a108`（表と、`MIT`・`Apache-2.0` を外したコピーの検査は、コメントを変える前の `e9272b12dad07dbec06d27bfca2fb0bfb41ed00c` で流した。その後はコメントだけを変えて `2e0c1891…`、さらに検査の説明のコメントを足して `3063a125…`、監査の指摘を直して `5e8eb4ac6f4d57b4a548b33351c80a95b861a108` になった。`cargo deny --locked --offline check --config deny.toml licenses`（repo の設定のまま）は最後の版で流し直して終了コード 0）。`Cargo.lock` の blob hash: `43c17f024427b6a1ebfffba60625b7ee479f4a17`（変更なし）。
+- 実行したツリー: `origin/main` の `70d1e922` の上のこの PR の変更。`deny.toml` の blob hash は変更前 `f3ae1bbfe7a740c7f7b56fca65ff178dd3614d74`、変更後 `123e86c73b6ea6275577ccc8221c4dce0a4ac2ee`（表と、`MIT`・`Apache-2.0` を外したコピーの検査は、コメントを変える前の `e9272b12dad07dbec06d27bfca2fb0bfb41ed00c` で流した。その後はコメントだけを変えて `2e0c1891…`、さらに検査の説明のコメントを足して `3063a125…`、監査の指摘を直して `5e8eb4ac6f4d57b4a548b33351c80a95b861a108` になった。`cargo deny --locked --offline check --config deny.toml licenses`（repo の設定のまま）は最後の版で流し直して終了コード 0）。`Cargo.lock` の blob hash: `6fb0d82239b3dceccecf1f945b6db0ec3529ab85`（変更なし）。
 - 記録時点のローカルの `origin/main`（`249db3f3`）でも、`deny.toml` と `Cargo.lock` の blob hash は上の変更前・変更なしの値と同じ。
 - ツールの版: cargo 1.100.0、cargo-deny 0.19.8。取得日: 2026-12-19。
 
@@ -231,12 +231,12 @@ cargo-deny 0.19.8 が自動で読む設定の場所（使い捨ての構成で�
 
 ### 2. 基準
 
-- base: `origin/main` の `efe73842`。`deny.toml` の blob hash: `5e8eb4ac6f4d57b4a548b33351c80a95b861a108`。`Cargo.lock` の blob hash: `43c17f024427b6a1ebfffba60625b7ee479f4a17`。`crates/trial-deps/fuzz/Cargo.lock` の blob hash: `579049c1ae090c0cb225efa397c68ea4d39b8da0`。
+- base: `origin/main` の `df15ce81`。`deny.toml` の blob hash: `123e86c73b6ea6275577ccc8221c4dce0a4ac2ee`。`Cargo.lock` の blob hash: `6fb0d82239b3dceccecf1f945b6db0ec3529ab85`。`crates/trial-deps/fuzz/Cargo.lock` の blob hash: `579049c1ae090c0cb225efa397c68ea4d39b8da0`。
 - ツールの版: cargo 1.100.0 (3acc79c0c 2026-11-05)、cargo-deny 0.19.8。取得日: 2026-12-20。
 
 ### 3. 構成と手順
 
-- 履歴: `git log -p -- deny.toml`（4 commit）の差分のうち、`"BSL-1.0"` を含む削除行、`LGPL-2.1-or-later`・`r-efi@` を含むコメント以外の削除行を数えた。`git log -S` で追加の commit も確かめた。
+- 履歴: `git log -p -- deny.toml`（5 commit）の差分のうち、`"BSL-1.0"` を含む削除行、`LGPL-2.1-or-later`・`r-efi@` を含むコメント以外の削除行を数えた。`git log -S` で追加の commit も確かめた。
 - 設定: `deny.toml` の `"BSL-1.0",` の行数と `[[licenses.exceptions]]` の節の数を `grep` で数えた。
 - 検査: repo のルートと `crates/trial-deps/fuzz` で、次を実行した（終了コードは同じ呼び出しの中で読んだ）。
 
@@ -256,7 +256,7 @@ cargo deny --locked --offline --format json check --config <設定> licenses
 | `LGPL-2.1-or-later`・`r-efi@` を含むコメント以外の削除行 | 0 件 | |
 | `git log -S'"BSL-1.0"' -- deny.toml` | `22e934b0`（追加）だけ | |
 | `git log -S'LGPL-2.1-or-later' -- deny.toml` | `3d8e0219`（追加）だけ | |
-| 今の `deny.toml` の `"BSL-1.0",` | `allow` の 37 行目に 1 行 | |
+| 今の `deny.toml` の `"BSL-1.0",` | `allow` の 38 行目に 1 行 | |
 | 今の `[[licenses.exceptions]]` | 1 節（`crate = "r-efi@=6.0.0"`・`allow = ["LGPL-2.1-or-later"]`） | |
 | `make license-exceptions` | 終了コード 0。`selftest ok (S1-S49, E1 x 72)` | |
 | `git grep -n "BSL-1.0" -- scripts Makefile .github` | 0 件 | |
@@ -265,7 +265,7 @@ licenses の検査（終了コード・summary の error・`rejected`）:
 
 | 実行 | 終了コード | error | `rejected` | 判定 |
 |---|---|---|---|---|
-| ルート（repo の設定のまま。warning 2 は `license-not-encountered`。対象は `allow` の 35・36 行目の `BSD-2-Clause`・`MPL-2.0`） | 0 | 0 | なし | |
+| ルート（repo の設定のまま。warning 2 は `license-not-encountered`。対象は `allow` の 36・37 行目の `BSD-2-Clause`・`MPL-2.0`） | 0 | 0 | なし | |
 | (i) `BSL-1.0` を外したコピー | 0 | 0 | なし | |
 | (ii) 例外の節を外したコピー | 0 | 0 | なし | |
 | (iii) 両方を外したコピー | 0 | 0 | なし | |
@@ -284,7 +284,7 @@ licenses の検査（終了コード・summary の error・`rejected`）:
 
 - 参考結果である（CI への結線は `TASK-680`。本番の依存解決での検査は #359）。`DPOL-24` を満たした・確定したとは書かない。
 - `[licenses]` は既定で dev-dependencies だけで届く crate を見ない（2/6 の 6 章）。`whoami` の届き方は上のとおりで、その式が評価されたかは追っていない。
-- cargo-deny は 1 版だけで見た。履歴の確認は origin/main の `deny.toml` の 4 commit に限る。
+- cargo-deny は 1 版だけで見た。履歴の確認は origin/main の `deny.toml` の 5 commit に限る。
 - `BSL-1.0` の行の削除は、機械では止まらない（5 章）。
 
 ### 7. 未決・人が決めること
