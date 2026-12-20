@@ -179,7 +179,7 @@ def lex(src):
 STD_ROOTS = ("std", "core", "alloc")
 # 全体が純粋（時刻・乱数・ファイル・ネットワークを読まない）と分類した std のモジュール
 PURE = set("""borrow cmp error fmt future hint iter mem num sync any array char convert marker ops option result slice str
-string vec boxed rc cell pin task default clone ascii primitive ptr prelude path f32 f64 i8 i16 i32 i64 i128 isize u8 u16
+string vec boxed rc cell pin task default clone ascii primitive ptr prelude f32 f64 i8 i16 i32 i64 i128 isize u8 u16
 u32 u64 u128 usize""".split())
 TIME_OK = {"Duration", "TryFromFloatSecsError"}
 ADDR_OK = {"IpAddr", "Ipv4Addr", "Ipv6Addr", "SocketAddr", "SocketAddrV4", "SocketAddrV6", "AddrParseError",
@@ -195,6 +195,9 @@ CONFIRMED = {"fandhe_auth_secret", "psl", "subtle"}
 # 直後の先頭 `::` が式・パスの始まりになる語（途中の区切りとは読まない）
 EXPR_KW = {"return", "else", "in", "match", "if", "while", "break", "continue", "move", "as", "mut", "ref", "let", "yield",
     "await", "loop", "unsafe", "async", "where", "for", "impl", "dyn", "pub", "use"}
+# std::path の型の関連関数のうちファイルを読むもの（完全修飾・別名経由の呼び出しを K3 にする）
+PATH_FS = {"metadata", "canonicalize", "read_dir", "read_link", "symlink_metadata", "try_exists", "exists", "is_file",
+    "is_dir", "is_symlink"}
 K3_METHODS = {"canonicalize", "read_dir", "read_link", "symlink_metadata", "try_exists"}
 INFO_MACROS = {"println", "eprintln", "print", "eprint", "dbg", "include_str", "include_bytes", "include", "env", "option_env"}
 RULES = ("K1", "K2", "K3", "K4", "K5", "K6")
@@ -208,6 +211,10 @@ def judge(p, glob=False):
         if len(p) == 1:
             return ("K6", name)
         m, rest = p[1], p[2:]
+        if m == "path":
+            if not glob and len(rest) >= 2 and rest[0] in ("Path", "PathBuf") and rest[1] in PATH_FS:
+                return ("K3", name)
+            return None
         if glob:
             return None if m in PURE else ("K6", name + "::*")
         if m == "time":
@@ -565,6 +572,9 @@ def rules(toks):
                     break
             if len(segs) < 2:
                 continue
+            # DPOL-1: self::別名::… / crate::別名::… は別名を展開して判定する
+            if segs[0] in ("self", "crate") and len(segs) >= 3 and segs[1] in aliases:
+                segs = segs[1:]
             if segs[0] in aliases:
                 for e in [x for a in aliases[segs[0]] for x in expand(a, aliases)]:
                     if e[0] in ("crate", "self", "super") or judge(e) is not None:
@@ -769,12 +779,23 @@ def selftest():
         "K1-chain-alias-rev": "use t::Instant;\nuse std::time as t;",
         "K1-self-import-alias": "use std::time as t;\nuse self::t::Instant;\nfn f() { let _ = Instant::now(); }",
         "K1-self-import-alias-rev": "use self::t::Instant;\nuse std::time as t;\nfn f() { let _ = Instant::now(); }",
+        "K1-self-expr-alias": "use std::time as t;\nfn f() { let _ = self::t::Instant::now(); }",
+        "K1-crate-expr-alias": "use std::time as t;\nfn f() { let _ = crate::t::Instant::now(); }",
         "K1-self-import-external": "use subtle::{self, ConstantTimeEq};\nfn f() { let _ = std::time::Instant::now(); }",
         "K1-const-generic-cfg-test": "#[cfg(test)]\nfn f<const N: usize>() {}\nfn g() { let _ = std::time::Instant::now(); }",
         "K1-inner-cfg-test-block": "mod m { #![cfg(test)]\n fn t() {} }\nfn g() { let _ = std::time::Instant::now(); }",
     }.items():
         got, r = rules_of(src)
         if got != ["K1"] or r["errors"]:
+            bad.append("positive %s: %s %s" % (k, got, r["errors"]))
+
+    for k, src in {
+        "K3-path-qualified": "fn f(p: &std::path::Path) { let _ = std::path::Path::metadata(p); }",
+        "K3-path-alias": "use std::path as q;\nfn f(p: &q::Path) { let _ = q::Path::exists(p); }",
+        "K3-path-type-alias": "use std::path::Path as P;\nfn f(p: &P) { let _ = P::metadata(p); }",
+    }.items():
+        got, r = rules_of(src)
+        if got != ["K3"] or r["errors"]:
             bad.append("positive %s: %s %s" % (k, got, r["errors"]))
 
     for k, src in {
