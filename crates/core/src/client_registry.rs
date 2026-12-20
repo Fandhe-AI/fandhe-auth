@@ -22,6 +22,7 @@
 //! `backchannel_logout_uri` の https 検査（`OCL-13`。TASK-302 1/4）は `backchannel_logout` が持ち、`load` が必ず呼ぶ。
 //! public の交換の判定（資格情報不要・PKCE 必須。`OCL-5`）は `public_exchange`（#423）。
 //! scope の付与の規則（省略は既定・明示は既定 ∪ 明示・許可の外は拒否。`OCL-11`）は `scope_grant`（TASK-300 の #427）。
+//! 登録の寿命から `iat`・`exp` を決める部品は `token_lifetime`（TASK-298 の 1/8。`OCL-6`）。
 //! 整合検査の入力の型・(A)(B) の検知・仮称 `check_consistency` は `consistency`（TASK-790。`OCL-62`）。
 
 mod backchannel_logout;
@@ -31,6 +32,7 @@ mod credentials;
 mod load;
 mod public_exchange;
 mod scope_grant;
+mod token_lifetime;
 
 use std::collections::BTreeSet;
 
@@ -105,7 +107,7 @@ impl RedirectUri {
     }
 }
 
-/// 寿命（整数の秒。`D-2026-10-21-19` の (1)。`OCL-6`・`OCL-7`）。上限との照合は TASK-298。
+/// 寿命（整数の秒。`D-2026-10-21-19` の (1)。`OCL-6`・`OCL-7`）。発行への反映は `token_lifetime`。上限の起動時の検査は TASK-298 の #457・#458。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct LifetimeSecs(u64);
 
