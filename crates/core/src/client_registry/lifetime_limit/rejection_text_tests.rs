@@ -2,16 +2,20 @@
 //! 通知の経路・終了コード・待ち受けは組込み先の範囲（`D-2026-10-30-1`）。本体が渡すのは `RegistrationLoadError` の文まで。
 //! 数値は試験の値で、要件の値ではない。結果は〔モック〕で、`OCL-8` を確定にしない（`ACPT-7`）。
 
-use super::CommonLifetimeMax;
 use super::tests::entry;
+use super::{CommonLifetimeMax, FirstPartyRpLifetimeMax};
 use crate::client_registry::load::{RegistrationEntry, RegistrationLoadError, load_registrations};
 
 const MAX: u64 = 300;
 
 fn rejected(entries: Vec<RegistrationEntry>) -> RegistrationLoadError {
-    load_registrations(entries, CommonLifetimeMax::new(MAX))
-        .map(|_| ())
-        .expect_err("must reject")
+    load_registrations(
+        entries,
+        CommonLifetimeMax::new(MAX),
+        FirstPartyRpLifetimeMax::new(u64::MAX),
+    )
+    .map(|_| ())
+    .expect_err("must reject")
 }
 
 fn assert_reportable<E: std::error::Error + Send + Sync + 'static>() {}
