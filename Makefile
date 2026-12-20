@@ -52,7 +52,7 @@ fmt: ## rustfmt で整形を適用する（ソースを書き換える）。直�
 	@cargo fmt --all
 
 # CI の lint ジョブがこれを呼ぶ（TASK-6）。clippy の警告・整形の差分は非 0 で失敗する。
-lint: ## rustfmt の差分検査 + clippy -D warnings + crate 間の依存の向き + vendored 検査 + 本体の禁止の依存の検査 + DB 実装への依存の検査（db-deps）+ openssl の根・直接宣言・JWT の backend・JWT の feature の検査（ssl-roots・ssl-direct・jwt-backend・jwt-features。rsa-absent は cargo-deny が要るため CI の別 step）+ LGPL の例外の前提の検査（license-exceptions。ソースは変更しない）。直接: scripts/lint.sh
+lint: ## rustfmt の差分検査 + clippy -D warnings + crate 間の依存の向き + vendored 検査 + 本体の禁止の依存の検査 + DB 実装への依存の検査（db-deps）+ openssl の根・直接宣言・JWT の backend・JWT の feature の検査（ssl-roots・ssl-direct・jwt-backend・jwt-features。rsa-absent は cargo-deny が要るため CI の別 step）+ LGPL の例外の前提の検査（license-exceptions）+ 認証コアの禁止の依存の検査（core-deps。ソースは変更しない）。直接: scripts/lint.sh
 	@scripts/lint.sh
 
 crate-deps: ## crate 間の依存の向きの検査（許可表との照合）。直接: scripts/check-crate-deps.sh
@@ -62,7 +62,7 @@ crate-deps: ## crate 間の依存の向きの検査（許可表との照合）�
 lib-deps: ## 本体の crate の通常の依存の禁止 crate の検査（cargo tree。陰性対照つき。検査のみ）。直接: scripts/check-lib-deps.sh
 	@scripts/check-lib-deps.sh
 
-# core-deps・core-calls は暫定の名前（人が決める）。TASK-659 (4/8)・DPOL-1。core-deps は cargo が要り check には入れない（lint・CI への結線は #1673）。
+# core-deps・core-calls は暫定の名前（人が決める）。TASK-659 (4/8)・DPOL-1。core-deps は cargo が要り check には入れない。lint の末尾から呼ばれる（#1673。CI の lint ジョブ）。
 core-deps: ## 認証コア（fandhe-auth-core）の依存に DPOL-1 の禁止の crate が 0 件かの検査（cargo tree。自己試験つき。検査のみ）。直接: scripts/check-core-deps.sh
 	@scripts/check-core-deps.sh
 

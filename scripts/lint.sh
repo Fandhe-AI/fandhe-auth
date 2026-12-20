@@ -8,6 +8,7 @@
 # JWT の backend の feature の検査（check-jwt-features.sh。DPOL-17・TASK-669 4/4）も末尾で流す。rsa の検査（`make rsa-absent`。DPOL-18）は cargo-deny が要るため、CI の lint ジョブの別 step で流す。
 # deny.toml の LGPL の例外（r-efi@=6.0.0）の前提（crates.io の出所・三重の式・例外の形）の検査（check-license-exceptions.sh。DPOL-22・DPOL-24・TASK-673 3/6）も末尾で流す
 # （`cargo metadata` は解決を見るだけでビルドしない）。
+# 認証コアの DPOL-1 の禁止の依存の検査（check-core-deps.sh。DPOL-1・TASK-659 5/8）も末尾で流す（`cargo tree` は解決を見るだけでビルドしない）。
 # --all-features は使わない（DPOL-31）。CI の lint ジョブが `make lint` 経由で呼ぶ（TASK-6）。
 # 呼び出し元: `make lint`。
 set -euo pipefail
@@ -39,3 +40,4 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 "${DIR}/check-jwt-backend.sh"
 "${DIR}/check-jwt-features.sh"
 "${DIR}/check-license-exceptions.sh"
+"${DIR}/check-core-deps.sh"
