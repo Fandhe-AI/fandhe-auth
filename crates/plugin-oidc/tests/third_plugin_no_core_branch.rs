@@ -19,12 +19,22 @@ use fandhe_auth_core::plugin_registry::{
 use support::MockThirdPlugin;
 
 fn descriptor(id: &str, method: ExternalAuthMethod) -> PluginDescriptor {
-    PluginDescriptor::new(
+    PluginDescriptor::new_with_subject_source(
         PluginId::new(id).unwrap(),
         method,
         PluginContractVersion::CURRENT,
         BTreeSet::new(),
+        source_for(method),
     )
+}
+
+fn source_for(method: ExternalAuthMethod) -> fandhe_auth_core::plugin_registry::SubjectSource {
+    match method {
+        ExternalAuthMethod::OAuth => {
+            fandhe_auth_core::plugin_registry::SubjectSource::OauthStableId
+        }
+        _ => fandhe_auth_core::plugin_registry::SubjectSource::OidcSub,
+    }
 }
 
 fn first() -> PluginDescriptor {
@@ -172,7 +182,13 @@ fn plg25_outcome_does_not_depend_on_plugin_id() {
     // 条件ごとの結果（登録の結果・件数・contains・2 重登録の結果）。
     let run = |id: &str, method, version| {
         let mut registry = PluginRegistry::new();
-        let d = PluginDescriptor::new(PluginId::new(id).unwrap(), method, version, BTreeSet::new());
+        let d = PluginDescriptor::new_with_subject_source(
+            PluginId::new(id).unwrap(),
+            method,
+            version,
+            BTreeSet::new(),
+            source_for(method),
+        );
         let first = registry.register(d.clone());
         let second = registry.register(d);
         (

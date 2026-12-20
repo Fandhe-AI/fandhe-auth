@@ -24,11 +24,17 @@ impl MockThirdPlugin {
 
     /// 現行の契約の版・能力なしの記述子を返す。
     pub fn descriptor(&self) -> PluginDescriptor {
-        PluginDescriptor::new(
+        PluginDescriptor::new_with_subject_source(
             PluginId::new(Self::PLUGIN_ID).expect("fixed id is valid"),
             self.method,
             PluginContractVersion::CURRENT,
             BTreeSet::new(),
+            match self.method {
+                ExternalAuthMethod::OAuth => {
+                    fandhe_auth_core::plugin_registry::SubjectSource::OauthStableId
+                }
+                _ => fandhe_auth_core::plugin_registry::SubjectSource::OidcSub,
+            },
         )
     }
 }
