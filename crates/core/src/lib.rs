@@ -93,10 +93,18 @@ pub mod db_contract;
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until placement (LIB-15 / crate-amth) and publicity are decided by a human; callers land in TASK-764 2/10 onward"
+        reason = "crate-private until placement (LIB-15 / crate-amth) and publicity are decided by a human; callers land in TASK-764 3/10 onward"
     )
 )]
 mod delivered_code;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until placement (LIB-15 / crate-provider) and publicity are decided by a human; the remaining start steps land in TASK-411 2/8-8/8"
+    )
+)]
+mod device_authorization;
 #[cfg_attr(
     not(test),
     expect(
