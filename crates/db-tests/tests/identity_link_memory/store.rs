@@ -9,6 +9,9 @@ use fandhe_auth_core::db_contract::{
     IdentityLinkOutcome, IdentityLinkStore, IdentityUnlinkOutcome, LinkedIdentitySummary,
     PrincipalId, Recorded, Rejection, StoreError,
 };
+use fandhe_auth_db_tests::contract::identity_link::boundary::{
+    IdentityLinkInjection, IdentityLinkInterrupted, IdentityLinkReadBack, IdentityLinkRecordCounts,
+};
 use std::future::{Future, ready};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
@@ -68,13 +71,14 @@ impl MemoryIdentityLinkStore {
         out
     }
 
-    fn link_now(
-        &self,
-        link: Recorded<ExternalIdentityLink>,
+    /// 判定と書き込みを `State` に対して行う。`at` があればその点で打ち切り、`State` を書き換えたまま返す
+    /// （呼び出し側が複製を捨てる）。
+    fn apply_link(
+        g: &mut State,
+        link: &ExternalIdentityLink,
+        records: &[ChangeKind],
+        at: Option<IdentityLinkInjection>,
     ) -> Result<IdentityLinkOutcome, StoreError> {
-        let (link, records) = link.into_parts();
-        // 判定と書き込みを 1 回のロックの中で行う（読んでから書く 2 段に割らない。AUDB-15）。
-        let mut g = self.state.lock().map_err(|_| StoreError::Unknown)?;
         if let Some((owner, _)) = g.links.iter().find(|(_, k)| k == link.key()) {
             return if owner == link.principal() {
                 Ok(IdentityLinkOutcome::Unchanged)
@@ -91,8 +95,48 @@ impl MemoryIdentityLinkStore {
             return Err(StoreError::Rejected(Rejection::AlreadyLinked));
         }
         g.links.push((link.principal().clone(), link.key().clone()));
-        g.records.extend(records.iter().map(|r| r.kind()));
+        if at == Some(IdentityLinkInjection::AfterLinkChange) {
+            return Err(StoreError::Unknown);
+        }
+        g.records.extend(records.iter().copied());
+        if at == Some(IdentityLinkInjection::AfterRecord) {
+            return Err(StoreError::Unknown);
+        }
+        if at == Some(IdentityLinkInjection::BeforeCommit) {
+            return Err(StoreError::Unknown);
+        }
         Ok(IdentityLinkOutcome::Linked)
+    }
+
+    fn link_now(
+        &self,
+        link: Recorded<ExternalIdentityLink>,
+    ) -> Result<IdentityLinkOutcome, StoreError> {
+        let (link, records) = link.into_parts();
+        let kinds: Vec<ChangeKind> = records.iter().map(|r| r.kind()).collect();
+        // 判定と書き込みを 1 回のロックの中で行う（読んでから書く 2 段に割らない。AUDB-15）。
+        let mut g = self.state.lock().map_err(|_| StoreError::Unknown)?;
+        Self::apply_link(&mut g, &link, &kinds, None)
+    }
+
+    /// 注入点で打ち切り、複製を捨てて commit しない（`Err` の種類は呼び出し側が見ない）。
+    fn link_interrupted_now(
+        &self,
+        link: Recorded<ExternalIdentityLink>,
+        at: IdentityLinkInjection,
+    ) -> Result<(), StoreError> {
+        let (link, records) = link.into_parts();
+        let kinds: Vec<ChangeKind> = records.iter().map(|r| r.kind()).collect();
+        let g = self.state.lock().map_err(|_| StoreError::Unknown)?;
+        let mut scratch = State {
+            links: g.links.clone(),
+            records: g.records.clone(),
+        };
+        match Self::apply_link(&mut scratch, &link, &kinds, Some(at)) {
+            Err(e) => Err(e),
+            // 注入点を通らずに成功した場合も commit しない。
+            Ok(_) => Err(StoreError::Unknown),
+        }
     }
 }
 
@@ -155,5 +199,41 @@ impl IdentityLinkStore for MemoryIdentityLinkStore {
                 .map(|(_, k)| LinkedIdentitySummary::new(k.connection_id().clone()))
                 .collect()
         }))
+    }
+}
+
+impl IdentityLinkReadBack for MemoryIdentityLinkStore {
+    fn link_record_counts(
+        &self,
+    ) -> impl Future<Output = Result<IdentityLinkRecordCounts, StoreError>> + Send {
+        ready(self.state.lock().map_err(|_| StoreError::Unknown).map(|g| {
+            IdentityLinkRecordCounts {
+                link: g.records.iter().filter(|k| **k == ChangeKind::Link).count(),
+                unlink: g
+                    .records
+                    .iter()
+                    .filter(|k| **k == ChangeKind::Unlink)
+                    .count(),
+            }
+        }))
+    }
+}
+
+impl IdentityLinkInterrupted for MemoryIdentityLinkStore {
+    fn link_interrupted(
+        &self,
+        link: Recorded<ExternalIdentityLink>,
+        at: IdentityLinkInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(self.link_interrupted_now(link, at))
+    }
+
+    // TODO(TASK-794): 4/6 で解除を実装した後に注入を実装する。それまでは成否不明で、成功と読まれない（AUDB-28）。
+    fn unlink_interrupted(
+        &self,
+        _unlink: Recorded<ExternalIdentityUnlink>,
+        _at: IdentityLinkInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(Err(StoreError::Unknown))
     }
 }

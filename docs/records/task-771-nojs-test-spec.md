@@ -124,3 +124,64 @@ JS の切り方:
 ## 10. 判定
 
 （人が記入する。）
+
+## 11. 7/8 の実施（試験用ページ・〔仮想〕）
+
+基準: 実装の base は `a09dc96c`、`docs/spec` の pin は `2598f1f`。この節は追記で、1〜10 章の文は書き換えない。10 章の判定は空のまま。
+
+### 11.1 採った JS の切り方（暫定・人の確認待ち。`DPOL-30`〜`32`）
+
+- Chrome: `goog:chromeOptions.prefs` の `profile.managed_default_content_settings.javascript = 2`（第一候補）。流して P1 が成り立ったので、第二候補は試していない。
+- Firefox: 既存の 2 つの pref に `javascript.enabled = false` を足す（未検証。11.4）。
+- ページの CSP で代用していない（`UISF-35` の前提はブラウザの JS の無効であるため）。flag は変えず（Chrome は `--headless=new` だけ、Firefox は `-headless` だけ）、検証を外す意味の flag・pref は足していない。
+- 足した場所は試験専用の crate の別の関数・別のコンストラクタ（`new_session_request_javascript_off`・`new_javascript_off`）だけ。既存の `new_session_request` は変えない。本番の設定・feature・環境変数に切り替えの口は無い。
+- 8 章の未決（pref・flag を足してよいか）は答えが出ていない。承認済みとは扱わない。
+
+### 11.2 暫定の値（ハーネスの安全上の値で、要件の値ではない）
+
+ブラウザは Chrome と Firefox。回数は画面ごと・ブラウザごと・JS の有無ごとに 1 回。JS 無効の後の待ちは 2 秒（加えて区切りの要求を受付が数えるまで期限 10 秒）。JS 有効の陽性対照は期限 10 秒のポーリング。
+
+### 11.3 試験のファイルと関数
+
+- `crates/e2e-harness/tests/chrome_nojs.rs`: `javascript_off_blocks_passkey_ops_and_forms_still_work_chrome`（`#[ignore]`。`make e2e-chrome`）
+- `crates/e2e-harness/tests/firefox_nojs.rs`: `javascript_off_blocks_passkey_ops_and_forms_still_work_firefox`（`#[ignore]`。`make e2e-firefox`）
+- `crates/e2e-harness/tests/nojs_host.rs`: ブラウザ不要の受付の試験 7 件（`make test`）
+- `crates/e2e-harness/tests/chrome_component.rs`・`firefox_component.rs`: JS 無効の要求の形を固定する試験（各 1 件）
+- 受付・画面は `tests/support/nojs_host.rs`、記録は `tests/support/nojs_record.rs`（format: `fandhe-auth-e2e-nojs-record/1`）。判定に `execute_*` を使わず、受付が数えた要求と credential の件数で判定する。
+
+### 11.4 結果（6 章と同じ列）
+
+| 画面・操作 | 種別 | ブラウザ | JS を切った方法 | P1 | P2 | 状態を変える要求 | credential | 案内の要素 | POST・遷移 | GET | 比較の有効性 | 日時 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `/login`・`/reauth`・`/passkey/add`（JS 無効） | 試験用ページ〔仮想〕 | Chrome（主番号 159） | 暫定の pref（11.1） | 成立（`probe` 0） | 成立 | 各 0 | 各 0 | 各 1 | － | － | 有効 | 2026-12-20 |
+| 同（JS 有効の陽性対照） | 試験用ページ〔仮想〕 | Chrome（主番号 159） | － | － | 成立（`probe` 3） | 累計 2・4・6（開始と終了） | 累計 1・2・3 | 各 0 | － | － | 有効 | 2026-12-20 |
+| ログアウト・全セッション失効（素の form） | 試験用ページ〔仮想〕 | Chrome（主番号 159） | 暫定の pref（11.1） | － | － | － | － | － | 各 1・遷移あり（`/done` 2 回） | 各 0 | 有効 | 2026-12-20 |
+| 全て | 試験用ページ | Firefox | － | 未検証 | 未検証 | 未検証 | 未検証 | 未検証 | 未検証 | 未検証 | 未検証 | － |
+
+Firefox は未検証。作業環境に geckodriver・Firefox が無く、環境が無いときに自動で飛ばす分岐は作っていない（`DPOL-30`〜`32`）。実行は人の作業（`make e2e-firefox`）。
+
+### 11.5 観測と単純化
+
+- `Origin`: form の POST は `Referrer-Policy: no-referrer` の下で `Origin: null` として届いた（own 0・null 2・none 0・other 0）。受付は CSRF の判定をせず、分類を数えて記録に出すだけ。判定の扱いは本体・組込み先の担当で、この観測は人が読む。
+- 3 画面とも同じ操作（`navigator.credentials.create`）にした。試験用ページの単純化で、本番の画面の作りを示さない。
+- JS 無効の noscript の案内（`#js-required`）は、JS 無効で 1 件・有効で 0 件だった。JS を本当に切ったことの追加の対照。
+
+### 11.6 限界
+
+- 試験用ページの結果を、組込み先の画面・実機の結果に数えない。結果は〔仮想〕で、`UISF-35`・`UISF-8` の合格にも確定にも数えない（`ACPT-7`・`ACPT-8`）。人のセキュリティレビュー（`TASK-83`）の代わりにならない。
+- noscript の観測は試験用ページの作りに依る。区切りの要求（`/barrier`）は順序の完全な保証ではない。
+
+### 11.7 実行したコマンドと終了コード
+
+| コマンド | 終了コード・結果 |
+| --- | --- |
+| `make lint` | 0 |
+| `make test` | 0 |
+| `make check` | 0 |
+| `make secret-scan` | 0（合計 0 件） |
+| `make e2e-chrome` | 0（11.8） |
+| `make e2e-firefox` | 未検証（ドライバ・ブラウザ無し） |
+
+### 11.8 `make e2e-chrome` の結果
+
+新規に実行して終了コード 0。`--show-output` の `successes:` に `javascript_off_blocks_passkey_ops_and_forms_still_work_chrome` の完全な名前があり、`test result: ok. 1 passed`。出力した記録は `p1: true`・`p2: true`・`comparison_valid: true`・`completed: true`・`evidence: Virtual`・`counts_as_real_device: false`。
