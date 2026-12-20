@@ -84,6 +84,17 @@
 - core が確かめるのは 1 種類の拒否まで。語のままの方法の 100 件と `400` への写しは組込み先の担当。発行の実数は `TASK-263` の結線の後。
 - 〔モック〕で、`HAPR-10` を満たした根拠にも「確定」への変更にもならない（`ACPT-7`）。
 
+## 注記だけを変えた要求での可否不変の試験（TASK-456 7/8。#555）
+
+- `HAPR-9`・`HAPR-10`・`D-2026-12-12-13`。`reinvite_entry.rs` の `mod tests` に置く（入口の型の置き場の走査を変えないため）。
+- 比べる注記は、64 文字ちょうど 2 値・固定のサンプル・1 文字の 4 値。2 つの入口・3 つの方法・4 つの文脈（本人のセッションと再認証の組）で、全ての順序対を流す。
+- 同じ管理者・同じ対象・同じ bool・同じ方法で、入口の可否・判定の入力・判定・監査の行の 4 段が等しい。監査の行は、種類・actor・対象・時刻・確認の真偽が等しく、注記は送った値のまま届く（`AAUD-19`）。
+- 判定は条件を満たす側と拒否の側の両方が現れる（等しさが自明でないこと）。確認が偽・無しの対は、どの注記でも同じ拒否で、判定・監査に進まない。
+- 空・欠けの注記は、方法・bool・入口によらず一律に拒む。空と構造に合う値の対は可否が違う（空は拒む側）。`400` への写しは組込み先の担当。
+- 対照は 2 つ。bool だけを変えると可否が変わる。注記に依存する 3 つの変異体（判定の入力の作り方を差し替えた閉包）は、どれも不一致を検出する。
+- 方法の種類の不変は `human_approval.rs` の `hapr_9_identifiers_and_method_kind_do_not_change_outcome` が持つ。発行の実数は `TASK-263` の結線の後。
+- 〔モック〕で、`HAPR-9` を満たした根拠にも「確定」への変更にもならない（`ACPT-7`）。
+
 ## 限界
 
 - 試験は〔モック〕〔仮想〕で、行を満たした根拠にも「確定」にもならない（`ACPT-7`・`CG-2`）。
@@ -113,6 +124,9 @@
 | `cargo test -p fandhe-auth-core --locked --lib reinvite_entry`・`--test approval_screen_scan`（5/8） | 0 | 12 passed・17 passed・0 failed |
 | `make lint`・`make build`・`make check`（5/8） | 0 | 指摘 0 |
 | `make test`（5/8） | 0 | 3751 passed・0 failed |
+| `cargo test -p fandhe-auth-core --locked --lib reinvite_entry`・`--test approval_screen_scan`（7/8） | 0 | 26 passed・17 passed・0 failed |
+| `make lint`・`make check`（7/8） | 0 | 指摘 0 |
+| `make test`（7/8） | 0 | 4120 passed・0 failed |
 | `make secret-scan` | 0 | 0 件 |
 
 ## 2026-12-20 の追記（TASK-789 6/6。#5702。上の文は記録した時点のもので、書き換えない）
