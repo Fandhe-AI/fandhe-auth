@@ -25,6 +25,7 @@
 //! 再読み込みの口が無いことの走査は `tests/no_config_reload_scan.rs`、列挙は `docs/records/task-298-config-reload.md`（TASK-298 6/8・`OCL-8`）。
 //! scope の付与の規則（省略は既定・明示は既定 ∪ 明示・許可の外は拒否。`OCL-11`）は `scope_grant`（TASK-300 の #427）。
 //! 登録の寿命から `iat`・`exp` を決める部品は `token_lifetime`（TASK-298 の 1/8。`OCL-6`）。
+//! エージェント用クライアントの試験用の登録の入力は `agent_clients`（TASK-301。`OCL-12`）。
 //! 整合検査の入力の型・(A)(B) の検知・仮称 `check_consistency` は `consistency`（TASK-790。`OCL-62`）。
 
 mod backchannel_logout;
@@ -276,6 +277,8 @@ impl ClientRegistration {
     }
 }
 
+#[cfg(test)]
+mod agent_clients;
 #[cfg(test)]
 mod item_names_tests;
 #[cfg(test)]
