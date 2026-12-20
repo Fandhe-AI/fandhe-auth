@@ -67,6 +67,12 @@ pub enum Shape {
     ListsOtherPrincipals,
     /// 連結済みの一覧（要約）の接続 ID の欄に外部の subject を載せる（IDLK-18）。
     ExposesSubjectInList,
+    /// 拒否された消費でも登録状態を登録済みにする（AUDB-79）。
+    UpdatesEnrollmentUnconditionally,
+    /// 再発行で旧い許可を取り消さず、有効な許可が複数残る（AUDB-79）。
+    KeepsOldGrantOnReissue,
+    /// 許可の読み取りが `sid` の結び付きを見ない（AUDB-79）。
+    FindIgnoresBinding,
 }
 
 /// 壊した実装の記述。`targets` はこの変異を捕まえるべきケースの id（AUDB-4）。

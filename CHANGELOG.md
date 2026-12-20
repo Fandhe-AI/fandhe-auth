@@ -9,6 +9,10 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` に `contract::enrollment::grant`（`grant_cases`・`GrantEffects`・`GrantStore`・`FirstPasskeyGrantReadBack`・`FirstPasskeyGrantConditionSeed`・`FirstPasskeyGrantRestoreRevocation`）と
+  `grant::injection`（`grant_injection_cases`・`FirstPasskeyGrantInterrupted`・`GrantIssueInjection`・`GrantConsumeInjection`）を追加した（`TASK-796` 5/6・`AUDB-79`・`ORST-23`・`D-2026-12-12-15`・`LIB-12`）。
+  既存の `enrollment::cases` は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
+  移行: 許可の保存を実装する側は、新しい表を流すなら試験専用の 4 つの口を実装する（既定の実装は無い）。流さなければ変更は不要。
 - `fandhe-auth-db-tests` に `contract::identity_link::boundary`（`boundary_cases`・`IdentityLinkInjection`・`IdentityLinkInterrupted`・`IdentityLinkReadBack`・`IdentityLinkRecordCounts`）を追加した（`TASK-794` 3/6・`AUDB-74`・`IDLK-7`）。
   既存の `cases` は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。
 
