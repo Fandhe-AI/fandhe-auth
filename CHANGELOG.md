@@ -7,8 +7,16 @@
 
 ## [Unreleased]
 
+### Added
+
+- `fandhe-auth-db-tests` に `contract::identity_link::boundary`（`boundary_cases`・`IdentityLinkInjection`・`IdentityLinkInterrupted`・`IdentityLinkReadBack`・`IdentityLinkRecordCounts`）を追加した（`TASK-794` 3/6・`AUDB-74`・`IDLK-7`）。
+  既存の `cases` は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。
+
 ### Changed
 
+- **破壊的変更**: `fandhe-auth-core` の `IdentityLinkStore` の契約の doc に、トランザクション境界の節を足した（`TASK-794` 3/6・`AUDB-74`・`IDLK-7`・`IDLK-20`）。
+  無効な本人への連結は `Err(Rejected(AlreadyLinked))` で拒否し、判定材料（本人の状態・接続の有効・passkey の失効の状態）は実装が同じ単位の中で読む義務を足した。
+  署名は同じだが契約が厳しくなる（承認なしの先取りで人の確認待ち）。移行: 連結の実装は本人の行を固定して有効かを判定し、解除の実装は残る認証手段を同じ単位の中で数える。
 - `fandhe-auth-core` の `IdentityLinkStore` に、既定の実装つきのメソッド `unlink_external_identity` を追加した（`TASK-794` 2/6・`IDLK-8`・`AUDB-74`。承認なしの先取りで人の確認待ち。互換を保つ追加）。
   既定の実装は解除せず `IdentityUnlinkOutcome::Unsupported` を返す（安全側。`HOST-23`）。`Rejection` に `LastLoginMethod` を足した（`non_exhaustive`）。
   `Unsupported` は「解除していない」ことを表し、doc に明記した。既定の実装そのものが `Unsupported` を返し何も変えないことの試験を足した（2026-12-20 の利用者の答えを反映。決定 ID は未記録）（→ 2026-12-20: spec の `D-2026-12-20-1` の (3)(a)(b) に記録された）。
