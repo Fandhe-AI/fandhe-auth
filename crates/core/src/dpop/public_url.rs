@@ -7,7 +7,8 @@
 
 use core::fmt;
 
-use super::htu::{char_ok, normalize};
+use super::htu::normalize;
+use crate::url_syntax::char_ok;
 
 /// 解決の口への入力。要求の path だけを運び、scheme・authority・query・fragment を持てない。
 pub(crate) struct RequestPath(String);
