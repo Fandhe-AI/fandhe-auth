@@ -16,7 +16,7 @@
 #      manifest のディレクトリとその上位の全てのディレクトリにあるこの 3 つの名前を読む（実行で確かめた。リポジトリの外の上位は見ない）。
 # r-efi が依存に 1 つも無いときは合格（例外は使われないだけで、緩みにならない。無いことは情報として出す）。
 # 範囲: ルートの workspace と crates/trial-deps/fuzz（別 workspace）。git が追跡する Cargo.lock（.agents/ の見本を除く）がこの 2 つ以外にあれば検査不能（2）。
-# 毎回、先に自己試験を流す。出力は規則名・crate 名・版・件数だけ（license・source・パスは出さない）。
+# 毎回、先に自己試験を流す。出力は規則名・crate 名・版・件数だけ（license・source・パスは出さない。ただし E1 は固定の 3 つの名前の相対パスを出す）。
 # 限界: `cargo deny` 単独の実行では例外がそのまま効く（この検査は make lint の中で並べて見る）。.cargo/config の source 置換（vendoring 等）の出所の置換は metadata に出ず見えない（式が変われば
 #       L3 で検知する。式が三重のまま中身だけ違う差し替えは残る）。リポジトリの外の上位のディレクトリの例外のファイルは見ない。
 #       checksum の値そのものは固定せず形だけ見る。期限（2027-06-12）の切れの検出は TASK-671 の範囲で、まだ無い。発見的な検査で、人のレビュー（TASK-83）の代わりにならない。
@@ -90,7 +90,7 @@ judge_lock() {
   pipe_ok "${ps[@]}" || return 2
 }
 
-# judge_deny <deny.toml>: 違反を 1 行ずつ（D1〜D5）出す。コメント行・空行は読まない。読めなければ 2。
+# judge_deny <deny.toml>: 違反を 1 行ずつ（D1〜D6）出す。コメント行・空行は読まない。読めなければ 2。
 judge_deny() {
   [ -r "$1" ] || return 2
   awk -v crate="${EXC_CRATE_LINE}" -v allow="${EXC_ALLOW_LINE}" '
@@ -419,23 +419,19 @@ main() {
 
   selftest
 
-  local viol="" out rc ws locks want have n found=0
+  local viol="" out ws locks want have n found=0
   # deny.toml の例外の形
-  rc=0
-  out="$(judge_deny "${ROOT_DIR}/deny.toml")" || exit 2
-  if [ "${rc}" -ne 0 ]; then
+  out="$(judge_deny "${ROOT_DIR}/deny.toml")" || {
     log "error: cannot read deny.toml; cannot inspect"
     exit 2
-  fi
+  }
   [ -z "${out}" ] || viol="${viol}${out//$'\n'/ }"$'\n'
 
   # Cargo.lock の一覧が検査する workspace と一致すること
-  rc=0
-  locks="$(tracked_locks)" || exit 2
-  if [ "${rc}" -ne 0 ]; then
+  locks="$(tracked_locks)" || {
     log "error: cannot list tracked Cargo.lock files; cannot inspect"
     exit 2
-  fi
+  }
   want="$(printf '%s\n' "${EXPECTED_LOCKS[@]}" | sort)" || {
     log "error: cannot sort the expected Cargo.lock list; cannot inspect"
     exit 2
@@ -447,24 +443,29 @@ main() {
 
   for ws in "${WORKSPACES[@]}"; do
     have="${ROOT_DIR}/${ws}"
-    out="$(extra_config_files "${ROOT_DIR}" "${ws}")" || exit 2
+    out="$(extra_config_files "${ROOT_DIR}" "${ws}")" || {
+      log "error: cannot look for extra config files (${ws}); cannot inspect"
+      exit 2
+    }
     [ -z "${out}" ] || viol="${viol}[${ws}] E1 ${out//$'\n'/ }"$'\n'
-    run_meta "${have}" locked "${WORK}/meta.json" "${WORK}/meta.err" || exit 2
-    rc=0
-    out="$(judge_meta "${WORK}/meta.json")" || exit 2
-    if [ "${rc}" -ne 0 ]; then
+    run_meta "${have}" locked "${WORK}/meta.json" "${WORK}/meta.err" || {
+      log "error: cargo metadata did not run (${ws}); cannot inspect"
+      exit 2
+    }
+    out="$(judge_meta "${WORK}/meta.json")" || {
       log "error: cannot read cargo metadata output (${ws}); cannot inspect"
       exit 2
-    fi
+    }
     [ -z "${out}" ] || viol="${viol}[${ws}] ${out//$'\n'/ }"$'\n'
-    n="$(jq -r --arg name "${EXC_NAME}" '[.packages[] | select(.name == $name)] | length' "${WORK}/meta.json")" || exit 2
+    n="$(jq -r --arg name "${EXC_NAME}" '[.packages[] | select(.name == $name)] | length' "${WORK}/meta.json")" || {
+      log "error: cannot count ${EXC_NAME} packages (${ws}); cannot inspect"
+      exit 2
+    }
     found=$((found + n))
-    rc=0
-    out="$(judge_lock "${have}/Cargo.lock")" || exit 2
-    if [ "${rc}" -ne 0 ]; then
+    out="$(judge_lock "${have}/Cargo.lock")" || {
       log "error: cannot read Cargo.lock (${ws}); cannot inspect"
       exit 2
-    fi
+    }
     [ -z "${out}" ] || viol="${viol}[${ws}] ${out//$'\n'/ }"$'\n'
     log "scan ${ws}: ${EXC_NAME} packages: ${n}"
   done
