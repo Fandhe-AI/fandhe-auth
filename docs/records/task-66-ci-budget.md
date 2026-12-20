@@ -158,7 +158,7 @@ spec の本文は写さない。数値は `task-6-ci-timing.md` の §4（初回
 
 | 群 | 系統 | 量 | 実測 中央値 / p90 / 最大（3.1 の行） | 予算の案（推奨） | 代案 | 余裕（この節で計算） | 上限 ÷ p90（この節で計算） |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| PR ごと | ci.yml / pull_request | 壁時計 | 376 / 423 / 535（PR ごと） | 600（10 分） | 120（現行の目安。`.claude/rules/github-actions.md` のチェックリスト 11）、900（最長ジョブの timeout の 15 分） | 177 | 1.42 |
+| PR ごと | ci.yml / pull_request | 壁時計 | 376 / 423 / 535（PR ごと） | 600（10 分） | 120（現行の目安。`.claude/rules/github-actions.md` のチェックリスト 11）、900（`make build + make test`・`make lint` の timeout の 15 分） | 177 | 1.42 |
 | PR ごと | ci.yml / pull_request | ジョブ合計 | 1093 / 1262 / 1407（PR ごと） | 1800（30 分） | 1500（25 分） | 538 | 1.43 |
 | PR ごと | pr-title.yml / pull_request | 壁時計 | 19 / 31 / 37（PR ごと） | 120（2 分） | 60 | 89 | 3.87 |
 | PR ごと | ai-review.yml / pull_request | 壁時計 | 170 / 273 / 880（PR ごと） | 予算に数えない参考の行 | 600（10 分）を上限にする | - | - |
@@ -173,7 +173,7 @@ spec の本文は写さない。数値は `task-6-ci-timing.md` の §4（初回
 - PR のジョブ合計は、p90 の約 1.4 倍。壁時計の上限と同じ倍率にして、2 つの上限の厳しさを揃える。
 - main への push は、壁時計の中央値 884 秒が macOS の 2 ジョブ（実行 p90 は 811 秒と 826 秒）で決まるため、PR より長い上限にする。p90 の 1.30 倍で、最大 1063 秒に 137 秒の余裕。余裕が小さいので、macOS の runner の待ちが延びると超えうる。代案の 1500 秒は p90 の 1.62 倍。
 - 定期は、検査が結線されていない（`TASK-681`）ため、時間の記録が根拠にならない。推奨の値は GitHub ホステッドの 1 ジョブの上限（5.5）に収めるための見込みで、結線の後に取り直す。
-- 既存の `timeout-minutes`（`ci.yml`）との照合: `make build + make test` と `make lint` は 15 分、`make api-diff` は 30 分。PR の壁時計 600 秒は、ジョブ単独の timeout より短い。そのため、ジョブが timeout 近くまで走る前に予算の超過として見える。実測の最長ジョブは 3.2 の `make build + make test`（実行 p90 372）と `secret scan`（同 357）。
+- 既存の `timeout-minutes`（`ci.yml`）との照合: `make build + make test` と `make lint` は 15 分、`make api-diff` は 30 分。PR の壁時計 600 秒は、`make build + make test`・`make lint`（15 分）と `make api-diff`（30 分）の timeout より短い（10 分のジョブは 600 秒と同値で、`ci-complete` の 5 分は 300 秒）。そのため、ジョブが timeout 近くまで走る前に予算の超過として見える。実測の最長ジョブは 3.2 の `make build + make test`（実行 p90 372）と `secret scan`（同 357）。
 
 ### 5.4 枠に入る予定の試験の見込み
 
