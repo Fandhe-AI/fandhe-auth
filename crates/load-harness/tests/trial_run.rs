@@ -254,7 +254,23 @@ fn run_small_trial() -> (String, Vec<SecretString>, CheckedScan) {
     (text, registry, scan)
 }
 
-/// 試験の後処理の走査（AAUD-30・AAUD-31）。登録簿は成果物の外（`temp_dir`）にモード 600 で書いて読み戻し、
+/// `CARGO_TARGET_TMPDIR` 配下に、試験ごとに別名（プロセス番号・時刻・連番）の専用ディレクトリを作る。消すのは呼び出し側。
+fn tempdir_in_target() -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "load-postscan-{}-{nanos}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// 試験の後処理の走査（AAUD-30・AAUD-31）。登録簿は成果物の外（`temp_dir` 配下の自動採番の専用ディレクトリ）にモード 600 で書いて読み戻し、
 /// 検出力の対照つきの入口 `checked_scan` に通す。`scan()` 単独の 0 を合格にしない。
 /// 設定の 4 欄は対応する種類が無いため、局所の照合（`assert_no_leak`・`printable_body`）に残す。
 fn post_scan(
@@ -274,6 +290,7 @@ fn post_scan(
     {
         reg.record_bytes(kind, &stage, &secret_raw(s)).unwrap();
     }
+    // 登録簿の置き場は workspace の外が要件（`check_placement`）。名前は write_new が自動採番する。
     let file = reg.write_new(&std::env::temp_dir(), placement).unwrap();
     let read = ValueRegistry::read_from(file.path()).unwrap();
     let plan = ScanPlan {
@@ -327,8 +344,9 @@ fn print_checked_scan_report() {
 #[test]
 fn post_scan_fails_on_leak_and_missing_surface() {
     let (_key, key_secrets) = signing_key_with_secrets("kid-post-scan.test");
-    let dir = std::env::temp_dir();
-    let p = dir.join(format!("fandhe-load-postscan-{}.txt", std::process::id()));
+    // 作って消す専用ディレクトリ（名前は自動採番。共有の temp に置かない）。
+    let tmp = tempdir_in_target();
+    let p = tmp.join("result.txt");
     std::fs::write(&p, b"clean result file\n").unwrap();
     let leak = secret_raw(&key_secrets[1])
         .iter()
@@ -359,7 +377,7 @@ fn post_scan_fails_on_leak_and_missing_surface() {
         vec![Surface::bytes(SurfaceKind::Log, b"ok\n".to_vec())],
         both,
     );
-    std::fs::remove_file(&p).unwrap();
+    std::fs::remove_dir_all(&tmp).unwrap();
     assert!(clean.exit_code() == 0, "clean surfaces were not 0");
     assert!(hit.exit_code() == 1, "registered value was not detected");
     assert!(missing.exit_code() == 2, "missing surface kind was not 2");
