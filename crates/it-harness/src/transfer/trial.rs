@@ -6,6 +6,7 @@
 //! 安全: 出力・`Debug`・誤りは固定の文言と件数・時間（ns）だけで、位置・中身・RPO の例外のラベルを載せない（SECR-23・AAUD-30）。
 //! 環境変数・設定・feature で切り替える経路を作らない（DPOL-30〜32）。名前・キー名・形は仮称で、人が確認する。
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fmt::Write as _;
 use std::fs::OpenOptions;
@@ -13,16 +14,18 @@ use std::io::Write as _;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::await_response::WaitClock;
 use super::lag::{LagClock, LagMeterError, LagReport, MeteredSink};
+use super::memory::MemoryAppendOnlySink;
 use super::mode::TransferMode;
 use super::pump::transfer_pass;
 use super::respond::respond;
 use super::restore_loss::{
     AckLog, RestoreCut, RestoreLossError, RestoreLossReport, measure_restore_loss,
 };
+use super::timing::{FailureCounts, Stamp, TimingReport};
 use super::{AppendOnlySink, TransferSeq, TransferSource};
 
 /// 出力の形式の識別子（仮置き）。
@@ -148,6 +151,17 @@ pub struct TransferTrialReport {
     at_cut: LagReport,
     after_catch_up: LagReport,
     restore_loss: RestoreLossReport,
+}
+
+/// 時間の集計を添えた試行の記録。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TimedTransferTrial {
+    /// 既存の形式の記録。
+    pub report: TransferTrialReport,
+    /// 時刻の点から作った分布と件数。
+    pub timing: TimingReport,
+    /// 待機方式の転送条件（1 バッチの最大件数・1 回の試行の最大バッチ数）。遅れの方式では `None`。
+    pub await_batching: Option<(NonZeroUsize, NonZeroUsize)>,
 }
 
 impl TransferTrialReport {
@@ -349,6 +363,69 @@ where
     S: AppendOnlySink,
     C: LagClock,
 {
+    let io = TrialIo {
+        issue,
+        src,
+        sink,
+        wait,
+        restore_after,
+    };
+    run_inner(mode, plan, io, false).map(|t| t.report)
+}
+
+/// [`run_transfer_trial`] と同じ流れで、時刻の点（`sink` の時計で押す）から遅れの下限・上限と応答までの時間も集計する。
+///
+/// 実際の commit は `issue` の呼び出しの中にあり、遅れの上限は呼び出しの直前（`a0`）、下限は返った直後（`a1`）から数える。
+/// 成功を返さなかった発行は理由別の件数で数え、応答の分布に入れない。
+/// 保存先はメモリの参照実装だけを受け付ける（記録の保存先の欄が常に参照実装を指すため）。
+pub fn run_timed_transfer_trial<C>(
+    mode: &TransferMode,
+    plan: &TrialPlan,
+    issue: &mut dyn FnMut(u32) -> Result<TransferSeq, TrialError>,
+    src: &mut dyn TransferSource,
+    sink: &mut MeteredSink<MemoryAppendOnlySink, C>,
+    wait: &mut dyn WaitClock,
+    restore_after: &mut dyn FnMut(u32) -> Result<Box<dyn TransferSource>, TrialError>,
+) -> Result<TimedTransferTrial, TrialError>
+where
+    C: LagClock,
+{
+    let io = TrialIo {
+        issue,
+        src,
+        sink,
+        wait,
+        restore_after,
+    };
+    run_inner(mode, plan, io, true)
+}
+
+/// `run_inner` が借りる発行・転送元・受け側・待ち・復元の束。
+struct TrialIo<'a, S: AppendOnlySink, C: LagClock> {
+    issue: &'a mut dyn FnMut(u32) -> Result<TransferSeq, TrialError>,
+    src: &'a mut dyn TransferSource,
+    sink: &'a mut MeteredSink<S, C>,
+    wait: &'a mut dyn WaitClock,
+    restore_after: &'a mut dyn FnMut(u32) -> Result<Box<dyn TransferSource>, TrialError>,
+}
+
+fn run_inner<S, C>(
+    mode: &TransferMode,
+    plan: &TrialPlan,
+    io: TrialIo<'_, S, C>,
+    timed: bool,
+) -> Result<TimedTransferTrial, TrialError>
+where
+    S: AppendOnlySink,
+    C: LagClock,
+{
+    let TrialIo {
+        issue,
+        src,
+        sink,
+        wait,
+        restore_after,
+    } = io;
     let max_batches = usize::try_from(plan.issuances.get())
         .ok()
         .and_then(|n| n.checked_add(1))
@@ -356,17 +433,32 @@ where
         .ok_or(TrialError::InvalidPlan)?;
     let mut acks = AckLog::new();
     let mut counts = AckCounts::default();
+    let mut stamps: Vec<Stamp> = Vec::new();
+    let mut failures = FailureCounts::default();
     for i in 1..=plan.issuances.get() {
+        let a0 = if timed { sink.now() } else { Duration::ZERO };
         let seq = issue(i)?;
+        let a1 = if timed { sink.now() } else { Duration::ZERO };
         sink.note_commit(seq).map_err(TrialError::Lag)?;
         // AAUD-11: 待機の上限は応答 1 回ごとに数える。共有の時計の累積（発行・前の応答の待ち）を上限と比べない。
         let mut per_response = PerResponseClock::start(wait);
+        let s = if timed { sink.now() } else { Duration::ZERO };
+        let mut r: Option<Duration> = None;
         match respond(mode, (), seq, src, sink, &mut per_response) {
             Ok(_) => {
+                if timed {
+                    r = Some(sink.now());
+                }
                 acks.note_acknowledged(seq).map_err(TrialError::Loss)?;
                 counts.acknowledged += 1;
             }
-            Err(_) => counts.not_acknowledged += 1,
+            Err(e) => {
+                failures.note(e.kind);
+                counts.not_acknowledged += 1;
+            }
+        }
+        if timed {
+            stamps.push(Stamp { seq, a0, a1, s, r });
         }
         match mode {
             TransferMode::AwaitBeforeResponse(_) => {}
@@ -378,6 +470,11 @@ where
         }
     }
     let at_cut = sink.report().map_err(TrialError::Lag)?;
+    let arrivals_cut: BTreeMap<TransferSeq, Duration> = if timed {
+        sink.arrivals()
+    } else {
+        BTreeMap::new()
+    };
     let cut = RestoreCut::capture(sink).map_err(TrialError::Loss)?;
     let mut restored = restore_after(plan.restore_point)?;
     let restore_loss = measure_restore_loss(
@@ -390,12 +487,26 @@ where
     .map_err(TrialError::Loss)?;
     pass(src, sink, plan.batch_limit, max_batches)?;
     let after_catch_up = sink.report().map_err(TrialError::Lag)?;
-    Ok(TransferTrialReport {
-        plan: *plan,
-        mode_entries: mode_entries(mode),
-        acks: counts,
-        at_cut,
-        after_catch_up,
-        restore_loss,
+    let timing = if timed {
+        TimingReport::build(&stamps, &arrivals_cut, &sink.arrivals(), failures)
+    } else {
+        TimingReport::build(&[], &arrivals_cut, &arrivals_cut, failures)
+    };
+    Ok(TimedTransferTrial {
+        report: TransferTrialReport {
+            plan: *plan,
+            mode_entries: mode_entries(mode),
+            acks: counts,
+            at_cut,
+            after_catch_up,
+            restore_loss,
+        },
+        timing,
+        await_batching: match mode {
+            TransferMode::AwaitBeforeResponse(p) => {
+                Some((p.batch_limit(), p.max_batches_per_attempt()))
+            }
+            TransferMode::BoundedLag(_) => None,
+        },
     })
 }
