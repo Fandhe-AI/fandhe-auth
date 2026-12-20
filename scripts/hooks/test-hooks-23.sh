@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/hooks/ のフックスクリプト自体の回帰テストの part 23（TASK-676 2/8・3/8・4/8・5/8・6/8・7/8・#362・#363・#364・#365・#366・#367・DPOL-28・DPOL-30・DPOL-32）。
+# scripts/hooks/ のフックスクリプト自体の回帰テストの part 23（TASK-676 2/8〜8/8・#362〜#368・DPOL-28・DPOL-30・DPOL-32）。
 # check-test-paths.sh（`make test-paths`）の入口を使い捨ての git の木で流し、規則ごとの違反・検査不能が検知されることを固定する。
 # 入口は test-hooks.sh。bash・git・python3（3.11 以上。tomllib）・mktemp・cp が要る。前提が無ければ CI では失敗、ローカルでは skip する。
 # 発見的な走査の試験で、人のレビュー（TASK-83）の代わりにならず、DPOL-28・DPOL-30・DPOL-32 を確定にしない（ACPT-7）。
@@ -81,6 +81,41 @@ tp_add() {
 }
 
 TP_LAST_OUT=""
+# 結線の試験（8/8・#368。python3 が無くても流す）。check.sh が test-paths を呼び、その失敗が check.sh の失敗になる
+# shellcheck disable=SC2016 # check.sh の行をそのまま（展開せず）探す
+if grep -Fxq '"${DIR}/check-test-paths.sh"' "${HOOKS_DIR}/../check.sh"; then
+  pass "check.sh calls check-test-paths.sh as a bare command line"
+else
+  fail "check.sh calls check-test-paths.sh as a bare command line" "line not found in scripts/check.sh"
+fi
+ck="${work_dir}/tp-ck"
+mkdir -p "${ck}/scripts" "${ck}/dev" "${ck}/bin"
+cp "${HOOKS_DIR}/../check.sh" "${HOOKS_DIR}/../lib.sh" "${ck}/scripts/"
+for ck_s in check-crypto-primitives check-ci-complete check-secret-impl check-db-contract check-audit-ids check-db-writes check-test-paths; do
+  # shellcheck disable=SC2016 # スタブ内で展開させるため単引用符のままにする
+  printf '#!/usr/bin/env bash\n[ "${STUB_TARGET:-}" = "%s" ] && exit "${STUB_RC:-0}"\nexit 0\n' "${ck_s}" > "${ck}/scripts/${ck_s}.sh"
+done
+for ck_s in editorconfig-checker shellcheck; do
+  printf '#!/usr/bin/env bash\nexit 0\n' > "${ck}/bin/${ck_s}"
+done
+chmod +x "${ck}/scripts/"*.sh "${ck}/bin/"*
+ck_got=0
+PATH="${ck}/bin:${PATH}" "${HOOK_BASH}" "${ck}/scripts/check.sh" > /dev/null 2>&1 || ck_got=$?
+if [ "${ck_got}" -eq 0 ]; then
+  pass "check.sh: all checks exit 0 -> check.sh exit 0 (with test-paths)"
+else
+  fail "check.sh: all checks exit 0 -> check.sh exit 0 (with test-paths)" "got ${ck_got}"
+fi
+for ck_rc in 1 2; do
+  ck_got=0
+  PATH="${ck}/bin:${PATH}" STUB_TARGET=check-test-paths STUB_RC="${ck_rc}" "${HOOK_BASH}" "${ck}/scripts/check.sh" > /dev/null 2>&1 || ck_got=$?
+  if [ "${ck_got}" -ne 0 ]; then
+    pass "check.sh: check-test-paths.sh exit ${ck_rc} -> check.sh exit ${ck_got}"
+  else
+    fail "check.sh: check-test-paths.sh exit ${ck_rc} -> check.sh exit 0" "check.sh must fail when check-test-paths.sh fails"
+  fi
+done
+
 if ! command -v python3 > /dev/null 2>&1 || ! python3 -I -c 'import tomllib' > /dev/null 2>&1; then
   if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
     fail "test-paths: prerequisites (python3 with tomllib) are required in CI" "missing prerequisite" ""
