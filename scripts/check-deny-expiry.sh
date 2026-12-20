@@ -194,6 +194,12 @@ def selftest():
 
 
 root, today = sys.argv[1], sys.argv[2]
+# tomllib が無い環境は自己試験の失敗（1）ではなく検査不能（2）にする
+try:
+    import tomllib  # noqa: F401
+except Exception:
+    print("error: tomllib is not available", file=sys.stderr)
+    sys.exit(2)
 if not selftest():
     sys.exit(1)
 path = os.path.join(root, "deny.toml")
