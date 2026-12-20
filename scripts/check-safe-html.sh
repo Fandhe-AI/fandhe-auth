@@ -55,7 +55,7 @@
 #   H8: 名前に `html` を含む fn・const・static の型に SafeHtml が無い（署名が 20 行で閉じない形も違反）。
 #   H9: テンプレートの拡張子（`.hbs`・`.tera`・`.j2`・`.vue`・`.tsx` 等。大小を問わない）の追跡ファイル。
 #   H10・H11（インラインスクリプト・イベント属性。TASK-771 (5/8)・UISF-19・UISF-2。規則 ID・式は暫定で、人が決める）。対象は H4〜H9 と同じ。`html_literal!` の中も数える（H3 は取り除く）:
-#   H10: `<script`（大小を問わない。`/`・空白・`\x3c`・`\u{3c}` の形を含む。`src` 付きも数える）と、`=` の直後（空白なし。引用符は可）の `javascript:`・`vbscript:`。
+#   H10: `<script`（大小を問わない。`/`・空白・`\x3c`・`\u{3c}` の形を含む。`src` 付きも数える）と、`=` の直後（引用符は可。空白がある形は同じ行にタグ `<[A-Za-z]` がある行だけ）の `javascript:`・`vbscript:`。
 #   H11: `on` で始まる属性（`=` の前に空白が無い形。空白がある形は同じ行にタグ `<[A-Za-z]` がある行だけ）。名前の表は持たない（`?once=1` 等の誤検出は書き方を変えて直す）。
 #   限界: 行ごとの正規表現。マクロ・`concat!`・行をまたぐ属性は見えない。`=` の後ろでない `javascript:`（`format!` で組む形等）、タグの無い行の空白つき `on… =` は見落とす。
 #   `<style>`・`style=`・`srcdoc` は対象外（CSP は TASK-772）。
@@ -234,7 +234,7 @@ H7RE='[hH][tT][mM][lL].*\.(as_str|into_string)[[:space:]]*\(|\.(as_str|into_stri
 
 # H10・H11（インラインスクリプト・イベント属性。TASK-771 (5/8)）の式。規則 ID・式は暫定で、人が決める。
 H10TAG='(<|\\x3c|\\u\{[0_]*3_*c_*\})[[:space:]]*/?[[:space:]]*script'
-H10URL="=(\\\\\"|\"|')?[[:space:]]*(java|vb)script:"
+H10URL="=(\\\\\"|\"|')?[[:space:]]*(java|vb)script:|<[A-Za-z].*=[[:space:]]+(\\\\\"|\"|')?[[:space:]]*(java|vb)script:"
 H11RE='(^|[^A-Za-z0-9_-])on[a-z]+=|<[A-Za-z].*[^A-Za-z0-9_-]on[a-z]+[[:space:]]+='
 
 # run_grep <出力先> <規則> <file> <grep の引数>...: 標準入力を grep し、一致した行を `規則<TAB>file:行` で出力先へ足す。
@@ -2162,6 +2162,7 @@ selftest() {
   ins S463 H10 pos 'let s = "\\x3cscript";'
   ins S464 H10 pos 'let s = "<a href=\"javascript:x\">";'
   ins S465 H10 pos "let s = \"<a href='JavaScript:x'>\";"
+  ins S465b H10 pos 'let s = "<a href = \"javascript:x\">";'
   ins S466 H10 neg 'let script = 1;'
   ins S467 H10 neg 'fn run_script() {}'
   ins S468 H10 neg '// <script>'
