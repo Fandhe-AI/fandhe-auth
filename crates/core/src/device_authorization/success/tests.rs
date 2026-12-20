@@ -123,6 +123,11 @@ fn has_no_url_that_skips_code_entry() {
         format!("{URI}?user_code={user}"),
         format!("{URI}?x=1"),
         format!("{URI}#{user}"),
+        "javascript:alert(1)".to_owned(),
+        "data:text/html,x".to_owned(),
+        "http://auth.example/device".to_owned(),
+        "https://".to_owned(),
+        "https://auth.example/de vice".to_owned(),
     ] {
         assert!(make(&s, &device, &user, &bad).is_none());
     }

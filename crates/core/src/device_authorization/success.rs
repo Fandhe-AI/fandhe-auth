@@ -49,9 +49,11 @@ pub(crate) struct StartSuccess {
 }
 
 impl StartSuccess {
-    /// 5 項目から作る。コード・URI のどれかが空、または URI がクエリ（`?`）・フラグメント（`#`）を
-    /// 含むなら `None`（fail-closed。コードを URL に載せない。SECR-25・DGRT-2）。0 の秒数は型で作れない。
-    /// 期限・間隔の下限・上限はここで見ない（`TASK-417`）。
+    /// 5 項目から作る。`_scoped` は検査を通った要求の証拠で、値は読まない（検査済みの要求からしか
+    /// 作れないようにする型の鍵。DGRT-30〜32）。コードが空、または URI が `https://` で始まらない
+    /// （許可リスト）・`https://` の後が空・クエリ（`?`）・フラグメント（`#`）・空白／制御文字を含むなら
+    /// `None`（fail-closed。コードを URL に載せない。SECR-25・DGRT-2）。0 の秒数は型で作れない。
+    /// 期限・間隔の下限・上限、URI の host・長さの検査はここで見ない（`TASK-417` ほか。組込み先への要求値）。
     #[must_use]
     pub(crate) fn new(
         _scoped: &StartScoped<'_>,
@@ -63,8 +65,7 @@ impl StartSuccess {
     ) -> Option<Self> {
         if device_code.expose().is_empty()
             || user_code.expose().is_empty()
-            || verification_uri.is_empty()
-            || verification_uri.contains(['?', '#'])
+            || !is_plain_https_uri(&verification_uri)
         {
             return None;
         }
@@ -102,6 +103,18 @@ impl StartSuccess {
                 StartSuccessValue::Seconds(self.interval.get()),
             ),
         ]
+    }
+}
+
+// https の許可リスト。`javascript:`・`data:`・`http:` と、コードを載せうるクエリ・フラグメントを通さない。
+fn is_plain_https_uri(uri: &str) -> bool {
+    match uri.strip_prefix("https://") {
+        Some(rest) => {
+            !rest.is_empty()
+                && !rest.contains(['?', '#'])
+                && !rest.chars().any(|c| c.is_whitespace() || c.is_control())
+        }
+        None => false,
     }
 }
 
