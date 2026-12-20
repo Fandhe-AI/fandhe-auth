@@ -4,6 +4,8 @@
 # 日付・対象を差し替える引数・環境変数は作らない（DPOL-30〜32）。検査のみで、ソースは変えない。DPOL-20 を確定にしない（ACPT-7）。
 # 規則（〔提案〕・暫定。決めるのは人）: X1 期限切れ（当日は合格） / X2 期限の見出しが無い / X3 見出しが 2 つ以上・値の形の誤り・ありえない日付 /
 #   X4 どの例外の塊にも属さない見出し / X5 cargo-deny が読む別の例外のファイルがある。例外の行の形を読めないときは 2（fail-closed）。
+# 承認の根拠の行（TASK-671 4/4。〔提案〕・暫定）: A1 塊に `# 承認の根拠:` の行が無い / A2 見出しが 2 つ以上・値の形の誤り（役割は 2 値の許可リスト・ありえる日・未来でない日・決定 ID・項）/
+#   A3 どの例外の塊にも属さない承認の根拠の行。形だけを見る。人の承認であること・決定 ID の実在は確かめられない（人が決める）。
 # 毎回、先に固定の見本で自己試験を流す。出力は規則名・区分と通し番号・固定の名前だけ（crate 名・パス・本文は出さない。SECR-23）。
 # 終了コード: 0 合格 / 1 違反か自己試験の失敗 / 2 検査不能（1 より優先）。
 set -euo pipefail
@@ -37,6 +39,8 @@ DIRS = [".", "crates", "crates/trial-deps", "crates/trial-deps/fuzz"]
 KEYS = ["advisories.ignore", "bans.skip", "bans.skip-tree", "licenses.exceptions"]
 ARR = {"ignore": ("advisories", "advisories.ignore"), "skip": ("bans", "bans.skip"), "skip-tree": ("bans", "bans.skip-tree")}
 HEAD = re.compile(r"^\s*#\s*期限:(.*)$")
+APPR = re.compile(r"^\s*#\s*承認の根拠:(.*)$")
+APPR_VAL = re.compile(r"^(利用者|利用者が指名した人)の決定（([0-9]{4}-[0-9]{2}-[0-9]{2})。D-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]+ の (\S.*)）。?$")
 
 
 class Unreadable(Exception):
@@ -97,6 +101,17 @@ def anchors(lines):
     return res
 
 
+def appr_ok(val, today):
+    m = APPR_VAL.match(val)
+    if not m:
+        return False
+    try:
+        d = datetime.date.fromisoformat(m.group(2))
+    except ValueError:
+        return False
+    return d <= datetime.date.fromisoformat(today)
+
+
 def judge(text, today, extras=()):
     try:
         import tomllib
@@ -118,17 +133,27 @@ def judge(text, today, extras=()):
             raise Unreadable()
     viols = []
     used = set()
+    used_a = set()
     for key in KEYS:
         for n, a in enumerate(anc[key], 1):
             label = "%s#%d" % (key, n)
             j = a - 1
             heads = []
+            apprs = []
             while j >= 0 and re.match(r"^\s*#", lines[j]):
                 m = HEAD.match(lines[j])
                 if m:
                     heads.append(m.group(1).strip())
                     used.add(j)
+                m = APPR.match(lines[j])
+                if m:
+                    apprs.append(m.group(1).strip())
+                    used_a.add(j)
                 j -= 1
+            if not apprs:
+                viols.append("A1 " + label)
+            elif len(apprs) > 1 or not appr_ok(apprs[0], today):
+                viols.append("A2 " + label)
             if not heads:
                 viols.append("X2 " + label)
                 continue
@@ -147,16 +172,21 @@ def judge(text, today, extras=()):
     for i, line in enumerate(lines):
         if HEAD.match(line) and i not in used:
             viols.append("X4 line#%d" % (i + 1))
+    for i, line in enumerate(lines):
+        if APPR.match(line) and i not in used_a:
+            viols.append("A3 line#%d" % (i + 1))
     for e in extras:
         viols.append("X5 " + e)
     return viols, sum(cnt.values())
 
 
 def selftest():
+    ap = "# 承認の根拠: 利用者の決定（2026-12-19。D-2099-01-01-1 の (3)(a)）。"
+
     def lic(*head):
-        return "# stray\n[licenses]\nallow = []\n" + "".join(h + "\n" for h in head) + '[[licenses.exceptions]]\ncrate = "a@=1.0.0"\nallow = ["MIT"]\n'
+        return "# stray\n[licenses]\nallow = []\n" + "".join(h + "\n" for h in head + (ap,)) + '[[licenses.exceptions]]\ncrate = "a@=1.0.0"\nallow = ["MIT"]\n'
     ok = "# 期限: 2027-06-12 見直し"
-    multi = '[advisories]\nignore = [\n  # 期限: 2027-06-12\n  "RUSTSEC-2099-0001",\n  # 期限: 2027-01-01\n  { id = "RUSTSEC-2099-0002" },\n]\n'
+    multi = '[advisories]\nignore = [\n  # 期限: 2027-06-12\n  # 承認の根拠: 利用者の決定（2026-12-19。D-2099-01-01-1 の (3)）\n  "RUSTSEC-2099-0001",\n  # 期限: 2027-01-01\n  # 承認の根拠: 利用者が指名した人の決定（2026-12-19。D-2099-01-01-1 の (3)）\n  { id = "RUSTSEC-2099-0002" },\n]\n'
     cases = [
         ("pass", lic("# 理由: x", ok), "2027-06-12", (), []),
         ("pass-end", lic(ok + " "), "2027-06-12", (), []),
@@ -167,6 +197,17 @@ def selftest():
         ("x3-cal", lic("# 期限: 2027-02-30 x"), "2027-01-01", (), ["X3 licenses.exceptions#1"]),
         ("x3-two", lic(ok, ok), "2027-01-01", (), ["X3 licenses.exceptions#1"]),
         ("x4", lic(ok).replace("# stray", "# 期限: 2027-06-12"), "2027-01-01", (), ["X4 line#1"]),
+        ("a1", lic(ok).replace(ap + "\n", ""), "2027-01-01", (), ["A1 licenses.exceptions#1"]),
+        ("a2-ai", lic(ok).replace("利用者の決定", "AIの決定"), "2027-01-01", (), ["A2 licenses.exceptions#1"]),
+        ("a2-claude", lic(ok).replace("利用者の決定", "Claudeの決定"), "2027-01-01", (), ["A2 licenses.exceptions#1"]),
+        ("a2-no-id", lic(ok).replace("D-2099-01-01-1", ""), "2027-01-01", (), ["A2 licenses.exceptions#1"]),
+        ("a2-no-item", lic(ok).replace(" の (3)(a)", ""), "2027-01-01", (), ["A2 licenses.exceptions#1"]),
+        ("a2-empty", lic(ok).replace(ap, "# 承認の根拠:"), "2027-01-01", (), ["A2 licenses.exceptions#1"]),
+        ("a2-future", lic(ok), "2026-12-18", (), ["A2 licenses.exceptions#1"]),
+        ("a2-cal", lic(ok).replace("2026-12-19", "2026-02-30"), "2027-01-01", (), ["A2 licenses.exceptions#1"]),
+        ("a2-two", lic(ok, ap), "2027-01-01", (), ["A2 licenses.exceptions#1"]),
+        ("a-no-period", lic(ok).replace("）。", "）"), "2027-01-01", (), []),
+        ("a3", lic(ok).replace("# stray", ap), "2027-01-01", (), ["A3 line#1"]),
         ("x5", lic(ok), "2027-01-01", ("deny.exceptions.toml",), ["X5 deny.exceptions.toml"]),
         ("zero", "[advisories]\nignore = []\n", "2099-01-01", (), []),
         ("array-pass", multi, "2027-01-01", (), []),

@@ -454,7 +454,7 @@ fa_ok "record form: positive control rejects an unknown line" test "$(rf_line fe
 
 # 例外の期限（TASK-671 2/4）。fixture の deny.toml は例外 0 件で、上の事例の数は変わらない
 ra_exc() { # <期限> : 例外 1 件の deny.toml を置く
-  printf '[advisories]\nversion = 2\n[licenses]\nallow = []\n# 理由: x\n# 期限: %s x\n[[licenses.exceptions]]\ncrate = "a@=1.0.0"\nallow = ["MIT"]\n' "$1" > "${fa_root}/deny.toml"
+  printf '[advisories]\nversion = 2\n[licenses]\nallow = []\n# 理由: x\n# 期限: %s x\n# 承認の根拠: 利用者の決定（2026-12-19。D-2099-01-01-1 の (3)）。\n[[licenses.exceptions]]\ncrate = "a@=1.0.0"\nallow = ["MIT"]\n' "$1" > "${fa_root}/deny.toml"
 }
 ra_fx
 ra_exc 2000-01-01
@@ -469,6 +469,11 @@ fa_has "expiry: ok line" "audit-run: exception expiry: ok"
 ra_fx
 ra_exc 2000-01-01
 ra_run "expiry findings and a tool finding exit 1" 1 FAKE_AUDIT_VULN=1
+ra_fx
+ra_exc 2099-01-01
+grep -v "承認の根拠" "${fa_root}/deny.toml" > "${fa_root}/deny.toml.new" && mv "${fa_root}/deny.toml.new" "${fa_root}/deny.toml"
+ra_run "exception without an approval heading exits 1" 1
+fa_has "approval: findings line" "audit-run: exception expiry: findings (exit 1)"
 ra_fx
 printf '[advisories]\nignore = [ { id = "A" }, { id = "B" } ]\n' > "${fa_root}/deny.toml"
 ra_run "unreadable exception form exits 2" 2
