@@ -10,14 +10,19 @@
 //! どれも store を取らない同期の純関数で、拒否された要求から要求が作られる経路は無い。
 //! 評価順は入口（`invalid_request`）、クライアント（`invalid_client`）、scope（`invalid_scope`）の順。
 //! この順は仮置きで人の確認待ち（PoC は `Authorization` ヘッダを重複の検査より先に見ていた）。
+//! 検査を通った `StartScoped` から成功応答の 5 項目（`StartSuccess`。`DGRT-1`・`DGRT-2`。TASK-411 4/8）を作る。
+//! JSON の文字列化・`no-store`・記録は組込み先と後の段が行う。
 
 mod form;
+mod success;
 
 use std::collections::BTreeMap;
 use std::fmt;
 
 use fandhe_auth_secret::SecretString;
 use form::{FormDefect, parse_form};
+#[allow(unused_imports)]
+pub(crate) use success::{START_SUCCESS_MEMBERS, StartSuccess, StartSuccessValue};
 
 use crate::client_registry::{
     ClientRegistration, ClientType, LoadedRegistrations, ScopeRejection, check_registered,
