@@ -292,6 +292,24 @@ fn claims_rejections() {
         run(k, with("exp", Some(s("1"))), true).unwrap_err(),
         Rejection::Malformed
     );
+    // クレームの形: iat は整数、sub・jti・scope は空でない文字列
+    for bad in [s("1"), ClaimValue::Int(1)] {
+        let name = if matches!(bad, ClaimValue::Int(_)) {
+            "jti"
+        } else {
+            "iat"
+        };
+        assert_eq!(
+            run(k, with(name, Some(bad)), true).unwrap_err(),
+            Rejection::Malformed
+        );
+    }
+    for name in ["sub", "scope", "client_id"] {
+        assert_eq!(
+            run(k, with(name, Some(s(""))), true).unwrap_err(),
+            Rejection::Malformed
+        );
+    }
     assert_eq!(
         run(k, with("jti", None), true).unwrap_err(),
         Rejection::MissingClaim

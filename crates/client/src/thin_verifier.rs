@@ -405,6 +405,8 @@ impl fmt::Debug for AcceptedClaims {
 
 /// 段 5: クレーム。`now` は UNIX 秒で、時計は直接読まない。`exp <= now` は拒否し許容は置かない（`SIGN-17`）。
 // TODO(TASK-320): nonce・at_hash・コールバックの `iss` パラメータの照合。
+// TODO(TASK-672): ID トークンの `aud` が複数要素のときの `azp` の検査（OIDC Core 3.1.3.7）。3/6 以降で実装する。
+// TODO(TASK-672): 未来の `iat` の拒否（許容幅の扱いを決めてから 3/6 以降で実装する）。
 pub(crate) fn check_claims(
     policy: &VerifierPolicy,
     accepted: SignatureAccepted,
@@ -440,6 +442,17 @@ pub(crate) fn check_claims(
         Some(ClaimValue::Int(exp)) if *exp > now => {}
         Some(ClaimValue::Int(_)) => return Err(Rejection::Expired),
         _ => return Err(Rejection::Malformed),
+    }
+    // `iat` は整数、文字列のクレームは空でない文字列に限る（クレームの形。あるものだけ見る）。
+    if !matches!(claims.get("iat"), Some(ClaimValue::Int(_))) {
+        return Err(Rejection::Malformed);
+    }
+    for name in ["sub", "sid", "jti", "client_id", "scope"] {
+        match claims.get(name) {
+            Some(ClaimValue::Str(s)) if !s.is_empty() => {}
+            Some(_) => return Err(Rejection::Malformed),
+            None => {}
+        }
     }
     if kind == TokenKind::Logout {
         // Back-Channel Logout 1.0 の 2.4: `sub` か `sid` の少なくとも 1 つが要る。
