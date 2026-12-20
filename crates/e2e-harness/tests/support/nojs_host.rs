@@ -420,7 +420,9 @@ pub fn run(js_off: &DriverHandle, js_on: &DriverHandle, browser: Browser) {
         let done0 = host.done();
         button(js_off, selector);
         let reached = wait_until(POLL_DEADLINE, || host.done() > done0);
-        let moved = js_off.current_url().expect("url") != before;
+        let moved = wait_until(POLL_DEADLINE, || {
+            js_off.current_url().map(|u| u != before).unwrap_or(false)
+        });
         let (p, g) = (get(post), get(get_n));
         forms_ok &= p == 1 && g == 0 && reached && moved;
         rec.form_row(selector_name(selector), p, g, moved, host.done());
@@ -494,8 +496,4 @@ fn selector_name(selector: &str) -> &'static str {
     } else {
         "logout"
     }
-}
-
-pub fn browser_label(b: Browser) -> String {
-    format!("{b:?}")
 }
