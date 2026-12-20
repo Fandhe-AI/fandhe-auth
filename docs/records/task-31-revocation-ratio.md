@@ -89,8 +89,9 @@ judgment:
 
 - 実行日 2026-12-20。読んだ spec の版は 1/6 と同じ `9d9f12c`（この段では読み直していない）。
 - コマンド: `cargo test -p fandhe-auth-adapter-pg --locked --test refresh_concurrent_suite_pg -- --ignored --nocapture` を、試験の外から 10 回起動（N = 10 は仮置きで要件の値ではない。人の確認待ち）。最初の 1 回も数え、測り捨てなし。各回の所要は約 15 秒。
-- 条件（10 回とも同一。`class=test_condition`）: PostgreSQL のイメージは `dev/postgres/compose.yaml` のタグ（`17.12`）、`server_version_num=170012`、`deadlock_timeout=1s`、試行数 100、負荷用のプール 70、tokio の worker 4、build profile `debug`。機材は cpu_count 10・arch x86_64・os_family unix・memory_mib と virtualization は `unknown`。
+- 条件（10 回とも同一。`class=test_condition`）: PostgreSQL のイメージは `dev/postgres/compose.yaml` のタグ（`17.12`）、`server_version_num=170012`、`deadlock_timeout=1s`、試行数 100、負荷用のプール 70、tokio の worker 4。build profile は取得元が無く `unknown`（コマンドは `--release` なしの `cargo test`。この段の採取時は `debug` と記録したが、推測の値で、確かめていない）。機材は cpu_count 10・arch x86_64・os_family unix・memory_mib と virtualization は `unknown`。
 - 同時に掛かっていた他の作業の負荷は統制しておらず、未知。環境が違う実行とは混ぜない。
+- 手順 3 の各回の開始・終了時刻（UTC）は、2/6 では採取していない（未採取）。
 - 各回の終了コードは 10 回とも 0。デッドロックの増分は 2 並列・64 並列とも 10 回すべて 0 件（下の `deadlocks=0` の行。デッドロック 0 件の確認は同じ実行で行った）。失敗した回・止めた回は無い。
 - 区間: `present_window` は同時の回転の開始から全戻り値がそろうまで。`run_wall` は seed と読み返し・判定を含む壁時計で別の量。PoC-1 の「試験 1 回分の全体の時間」とは同じではなく、B2 にこれを採るかは未決。
 - 下の行は各回の標準エラーから機械で抜き出した（手で書き写していない）。試行ごとの生の行は commit しない（置き場は未決）。

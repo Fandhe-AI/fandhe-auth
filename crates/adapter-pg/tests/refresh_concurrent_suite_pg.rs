@@ -35,25 +35,35 @@ fn safe_value(v: &str) -> String {
 }
 
 /// 条件の行（`class=test_condition`。試験の値で要件の値ではない。AUDB-23）。
-fn condition_line(trials: u32, server_version_num: &str, deadlock_timeout: &str) -> String {
+fn condition_line(
+    trials: u32,
+    server_version_num: &str,
+    deadlock_timeout: &str,
+    build_profile: &str,
+) -> String {
     format!(
         "ratio_condition: trials={trials} pool={POOL} worker_threads={WORKERS} server_version_num={} deadlock_timeout={} build_profile={} class=test_condition refs=harness_config",
         safe_value(server_version_num),
         safe_value(deadlock_timeout),
-        if cfg!(debug_assertions) {
-            "debug"
-        } else {
-            "release"
-        },
+        safe_value(build_profile),
     )
 }
 
-/// 実行ごとの行。`sum_ns` は u128 で足して u64 に飽和させる。`deadlocks` が安定しなければ `none`。
+/// 実行ごとの行。標本 0 件の `min_ns`・`max_ns`・`sum_ns` は `none`。`sum_ns` は u128 で足して u64 に飽和させる。`deadlocks` が安定しなければ `none`。
 fn run_line(parallel: usize, nanos: &[u64], deadlocks: Option<i64>) -> String {
     let n = nanos.len();
-    let min = nanos.iter().min().copied().unwrap_or(0);
-    let max = nanos.iter().max().copied().unwrap_or(0);
-    let sum = u64::try_from(nanos.iter().map(|&v| u128::from(v)).sum::<u128>()).unwrap_or(u64::MAX);
+    // 標本 0 件は値が無いので 0 ではなく `none`（load.md の方針）。
+    let (min, max, sum) = if nanos.is_empty() {
+        ("none".to_owned(), "none".to_owned(), "none".to_owned())
+    } else {
+        let sum =
+            u64::try_from(nanos.iter().map(|&v| u128::from(v)).sum::<u128>()).unwrap_or(u64::MAX);
+        (
+            nanos.iter().min().copied().unwrap_or(0).to_string(),
+            nanos.iter().max().copied().unwrap_or(0).to_string(),
+            sum.to_string(),
+        )
+    };
     let d = deadlocks.map_or_else(|| "none".to_owned(), |v| v.to_string());
     format!(
         "ratio_run: parallel={parallel} interval=present_window class=measured n={n} min_ns={min} max_ns={max} sum_ns={sum} deadlocks={d} refs=measured"
@@ -86,6 +96,10 @@ fn ratio_lines_are_fixed_vocabulary_and_saturate() {
             .contains("sum_ns=18446744073709551615 deadlocks=none")
     );
     assert_eq!(
+        run_line(64, &[], Some(0)),
+        "ratio_run: parallel=64 interval=present_window class=measured n=0 min_ns=none max_ns=none sum_ns=none deadlocks=0 refs=measured"
+    );
+    assert_eq!(
         run_wall_line(64, Duration::from_nanos(5)),
         "ratio_run_wall: parallel=64 interval=run_wall class=measured ns=5 refs=measured"
     );
@@ -97,7 +111,7 @@ fn ratio_condition_rejects_injection_and_secret_words() {
         assert_eq!(safe_value(bad), "unknown", "{bad:?}");
     }
     assert_eq!(safe_value("1s"), "1s");
-    let line = condition_line(100, "170000", "1s\nevil");
+    let line = condition_line(100, "170000", "1s\nevil", "unknown");
     assert!(line.contains("deadlock_timeout=unknown"));
     assert!(!line.contains('\n'));
     for w in ["jti", "host", "password", "/home", "postgres://"] {
@@ -128,25 +142,22 @@ async fn contract_scale_suite_reports_rotation_timing_and_zero_deadlocks() {
     let machine = fandhe_auth_it_harness::transfer::measure::machine_conditions();
     let version = show(&stats, "SHOW server_version_num").await;
     let dl_timeout = show(&stats, "SHOW deadlock_timeout").await;
+    // build_profile は推測せず machine_conditions の値（確かめる手段が無ければ unknown）を出す。
+    let build_profile = machine
+        .iter()
+        .find(|(k, _)| *k == "build_profile")
+        .map_or("unknown", |(_, v)| v.as_str());
     eprintln!(
         "{}",
         condition_line(
             ConcurrentPresentConfig::new(Parallelism::ALL[0]).trials(),
             &version,
-            &dl_timeout
+            &dl_timeout,
+            build_profile
         )
     );
     for (k, v) in &machine {
-        let v = if *k == "build_profile" {
-            if cfg!(debug_assertions) {
-                "debug"
-            } else {
-                "release"
-            }
-            .to_owned()
-        } else {
-            safe_value(v)
-        };
+        let v = safe_value(v);
         eprintln!("condition_machine: {k} {v} class=test_condition refs=harness_config");
     }
     let mut deltas = Vec::new();
