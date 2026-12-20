@@ -88,6 +88,13 @@ assert_not_impl!(LowEntropyHmac: core::fmt::Display);
 assert_not_impl!(LowEntropyHmac: Clone);
 assert_not_impl!(LowEntropyHmac: PartialEq);
 assert_not_impl!(LowEntropyHmac: core::hash::Hash);
+// SECR-10・SECR-29: 鍵を持つ試験用の口は、値が出る trait を実装しない。
+assert_not_impl!(RingMac: core::fmt::Debug);
+assert_not_impl!(RingMac: core::fmt::Display);
+assert_not_impl!(RingMac: Clone);
+assert_not_impl!(RecordingMac: core::fmt::Debug);
+assert_not_impl!(RecordingMac: core::fmt::Display);
+assert_not_impl!(RecordingMac: Clone);
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
