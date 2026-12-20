@@ -202,3 +202,31 @@ K1 時刻 / K2 乱数（`RandomState`・`HashMap`・`HashSet`）/ K3 ファイ�
 走査は発見的で、通っても `DPOL-1` を満たしたとも「確定」とも読まない（`ACPT-7`・`CG-2`）。
 
 判定: （人が記入）
+
+## 5/8 CI への結線（#1673）
+
+目的と範囲: `core-deps` を CI で流す（`DPOL-1`・`D-2026-12-19-2`）。`core-calls` は 4/8 で `make check` に入っており、CI の `check` ジョブで既に流れる。範囲外は property test（#1674・#1675）、期限の根拠（#1676）。
+
+足したもの:
+
+- `scripts/lint.sh` の末尾に `check-core-deps.sh` を裸の行で結線した（fail-closed。1・2 のどちらでも lint が失敗する）。CI の `lint` ジョブは `make lint` を呼ぶため、`.github/` は変えていない（ジョブ名・required の登録も変えない）。
+- `scripts/hooks/test-hooks-12.sh` に、stub の 0・1・2 の試験と lint.sh の行一致の試験を足した。
+- `Makefile`・`scripts/help.sh`・README・`.claude/rules/makefile.md` の説明を直した。
+
+実行した検査（ローカル。CI の値ではない）:
+
+| コマンド | 結果 |
+| --- | --- |
+| `make lint` | 終了コード 0（`selftest ok (C1-C8)`・`scan fandhe-auth-core: 0`・ok 行あり。温かいキャッシュで約 26 秒、うち core-deps は数秒） |
+| `make test-hooks` | `# passed: 2891, failed: 0` |
+| `make check` | 終了コード 0 |
+
+CI で流れた証拠: 未検証（PR の CI の `lint` ジョブのログの `ok: no DPOL-1 forbidden dependency in fandhe-auth-core` と、`check` ジョブの `core-calls` の行を見るまで）。
+
+陽性対照: lint.sh の複製から core-deps の行を消すと、行一致の検査（`grep -Fxq`）が不一致になる（試験が fail になる条件）。実行後に `target/` に `core-deps.*` の作業ディレクトリは残らない。
+
+未決（人が決める）: `core-deps` と `lib-deps` の二重走査の扱い（今回は両方流す）、集約ターゲットの要否、ターゲット名（暫定）。
+
+走査は発見的で、通っても `DPOL-1` を満たしたとも「確定」とも読まない（`ACPT-7`・`CG-2`）。
+
+判定: （人が記入）
