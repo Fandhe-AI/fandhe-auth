@@ -14,7 +14,18 @@ fn pid(id: &str) -> PluginId {
 }
 
 fn d(id: &str, m: ExternalAuthMethod, v: PluginContractVersion) -> PluginDescriptor {
-    PluginDescriptor::new(pid(id), m, v, BTreeSet::new())
+    PluginDescriptor::new(
+        pid(id),
+        m,
+        v,
+        BTreeSet::new(),
+        match m {
+            ExternalAuthMethod::OAuth => {
+                fandhe_auth_core::plugin_registry::SubjectSource::OauthStableId
+            }
+            _ => fandhe_auth_core::plugin_registry::SubjectSource::OidcSub,
+        },
+    )
 }
 
 fn ver(major: u16, minor: u16) -> PluginContractVersion {

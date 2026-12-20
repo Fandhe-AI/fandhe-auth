@@ -87,6 +87,11 @@ fn registry(method: ExternalAuthMethod) -> PluginRegistry {
         method,
         PluginContractVersion::CURRENT,
         BTreeSet::new(),
+        if method == ExternalAuthMethod::OAuth {
+            crate::plugin_registry::SubjectSource::OauthStableId
+        } else {
+            crate::plugin_registry::SubjectSource::OidcSub
+        },
     ))
     .unwrap();
     r

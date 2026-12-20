@@ -29,6 +29,12 @@ impl MockThirdPlugin {
             self.method,
             PluginContractVersion::CURRENT,
             BTreeSet::new(),
+            match self.method {
+                ExternalAuthMethod::OAuth => {
+                    fandhe_auth_core::plugin_registry::SubjectSource::OauthStableId
+                }
+                _ => fandhe_auth_core::plugin_registry::SubjectSource::OidcSub,
+            },
         )
     }
 }

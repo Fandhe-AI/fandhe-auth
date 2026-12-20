@@ -9,6 +9,10 @@
 
 ### Changed
 
+- **破壊的変更**: `fandhe-auth-core` の `PluginDescriptor::new` に、必須の引数 `subject_source: SubjectSource` を末尾に足した（`TASK-732` 3/8・`PLG-15`・`D-2026-12-19-4` の (3)(c)）。
+  あわせて `SubjectSource`（`OidcSub`・`OauthStableId`。`non_exhaustive`）・`PluginDescriptor::subject_source`・`PluginRegisterError::SubjectSourceNotAllowed` を足した。
+  登録は方式と出所の組を検査し、OIDC 型は `OidcSub`、OAuth 型は `OauthStableId` だけを受ける（この組の規則は提案で、spec に無い）。契約の版は上げていない。
+  移行: 記述子を作る箇所で、OIDC 型は `OidcSub`、OAuth 型は `OauthStableId` を渡す。
 - **破壊的変更**: `fandhe-auth-core` の監査の追記 `NewAuditEntry` に、人による確認の 3 項目（確認の明示・方法・ID）を持つ省略可能な欄を追加した（`TASK-456` 3/8・`AAUD-19`・`HAPR-10`）。
   公開の型 `AuditConfirmation`・`AuditConfirmationId`・`AuditConfirmationMethod` と、`NewAuditEntry::with_confirmation`・`confirmation()` を足した。型と口の追加は互換を保つが、
   契約テスト `AUDB-50/fields`・`AUDB-50/missing` の期待が確認の欄まで厳しくなる（`LIB-12`）。

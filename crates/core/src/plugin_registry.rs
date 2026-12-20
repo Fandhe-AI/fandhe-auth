@@ -9,9 +9,10 @@
 //! 同じ [`PluginId`] の 2 重登録は拒否し、登録済みの集合を変えない。登録済みの記述子の上書き 0・削除 0
 //! （公開 API に口が無い。追加は `&mut` を持つ側ならできる）。
 //!
-//! 登録時に、方式・契約の版・識別子の重複を検査する（`PLG-24`・`D-2026-11-21-9` の (4)(a)〜(e)）。不適格なら拒否し、
-//! 登録済みの集合を変えない。必須の能力（`TASK-745`）と subject の出所（`TASK-732`）はまだ検査しないので、
+//! 登録時に、方式・subject の出所・契約の版・識別子の重複を検査する（`PLG-24`・`PLG-15`・`D-2026-11-21-9` の (4)(a)〜(e)）。
+//! 不適格なら拒否し、登録済みの集合を変えない。必須の能力（`TASK-745`）はまだ検査しないので、
 //! 登録の成功は記述子の検査の全てに合格した保証にならない。
+//! subject の出所は [`SubjectSource`] で宣言し、閉じた 2 値だけを受ける（`D-2026-12-19-4` の (3)(c)）。
 //!
 //! 信頼の範囲（`PLG-22`）: 登録する Plugin は、本体と同じプロセスで動く信頼済みのコードとして扱う。
 //! - 型や trait で渡すものを絞るのは誤りを防ぐためで、悪意のあるコードからの隔離にはならない。
@@ -19,7 +20,8 @@
 //! - 契約テストに合格していない Plugin を本番に登録しないのは、組込み先の責務である。
 //!
 //! やらないことと受け先:
-//! - subject の出所の欄と値の集合: `TASK-732`
+//! - 提供元ごとの項目の対応: `D-2026-12-19-4` の (5)(d)。SAML の暫定を解く扱い: 同 (5)(c)
+//! - 完了のときに、結果と記述子の出所を突き合わせる照合: `TASK-743`
 //! - 必須の能力が 0 件の間の検査（`PLG-24`）: `TASK-745`
 //! - 接続の方式との一致と方式ごとの検査（`PLG-42`・`PLG-43`）: `TASK-743`
 //! - 契約の版と本体の版の対応: `plugin-contract-versions.md` に記録し `tests/plugin_contract_version_table.rs` が検査する（`LIB-10`・#5217）
@@ -33,7 +35,7 @@
 //! ```
 //! use fandhe_auth_core::external_login::PluginId;
 //! use fandhe_auth_core::plugin_registry::{
-//!     ExternalAuthMethod, PluginContractVersion, PluginDescriptor, PluginRegistry,
+//!     ExternalAuthMethod, PluginContractVersion, PluginDescriptor, PluginRegistry, SubjectSource,
 //! };
 //! use std::collections::BTreeSet;
 //!
@@ -44,6 +46,7 @@
 //!     ExternalAuthMethod::Oidc,
 //!     PluginContractVersion::CURRENT,
 //!     BTreeSet::new(),
+//!     SubjectSource::OidcSub,
 //! );
 //! registry.register(d).unwrap();
 //! let shared = &registry;
@@ -53,7 +56,7 @@
 //! ```compile_fail
 //! use fandhe_auth_core::external_login::PluginId;
 //! use fandhe_auth_core::plugin_registry::{
-//!     ExternalAuthMethod, PluginContractVersion, PluginDescriptor, PluginRegistry,
+//!     ExternalAuthMethod, PluginContractVersion, PluginDescriptor, PluginRegistry, SubjectSource,
 //! };
 //! use std::collections::BTreeSet;
 //!
@@ -64,6 +67,7 @@
 //!     ExternalAuthMethod::Oidc,
 //!     PluginContractVersion::CURRENT,
 //!     BTreeSet::new(),
+//!     SubjectSource::OidcSub,
 //! );
 //! shared.register(d).unwrap();
 //! ```
@@ -78,7 +82,7 @@
 //! ```compile_fail
 //! use fandhe_auth_core::external_login::PluginId;
 //! use fandhe_auth_core::plugin_registry::{
-//!     ExternalAuthMethod, PluginContractVersion, PluginDescriptor,
+//!     ExternalAuthMethod, PluginContractVersion, PluginDescriptor, SubjectSource,
 //! };
 //! use std::collections::BTreeSet;
 //!
@@ -87,6 +91,7 @@
 //!     method: ExternalAuthMethod::Oidc,
 //!     contract_version: PluginContractVersion::CURRENT,
 //!     capabilities: BTreeSet::new(),
+//!     subject_source: SubjectSource::OidcSub,
 //! };
 //! ```
 //! ```compile_fail
@@ -99,9 +104,34 @@
 //!
 //! let _ = PluginContractVersion { major: 1, minor: 0 };
 //! ```
+//! 出所は 2 値だけで、メール・表示名・ログイン名は表せない（`PLG-15`）。先に陽性対照を置く。
+//! ```
+//! use fandhe_auth_core::plugin_registry::SubjectSource;
+//!
+//! let _ = (SubjectSource::OidcSub, SubjectSource::OauthStableId);
+//! ```
+//! ```compile_fail
+//! use fandhe_auth_core::plugin_registry::SubjectSource;
+//!
+//! let _ = SubjectSource::Email;
+//! ```
+//! 出所を渡さない記述子は作れない（既定値を置かない）。
+//! ```compile_fail
+//! use fandhe_auth_core::external_login::PluginId;
+//! use fandhe_auth_core::plugin_registry::{
+//!     ExternalAuthMethod, PluginContractVersion, PluginDescriptor,
+//! };
+//! use std::collections::BTreeSet;
+//!
+//! let _ = PluginDescriptor::new(
+//!     PluginId::new("p").unwrap(),
+//!     ExternalAuthMethod::Oidc,
+//!     PluginContractVersion::CURRENT,
+//!     BTreeSet::new(),
+//! );
+//! ```
 
 // TODO(TASK-743): 有効化の入口（`validate_connection` と結果を受ける口）で、接続の Plugin を `contains` で引き、未登録なら拒否する（PLG-23）。
-// TODO(TASK-732): subject の出所の欄を足す。
 // TODO(TASK-745): 必須の能力の検査を足す（`PLG-24` の期待は緩めない）。
 use std::collections::BTreeSet;
 use std::fmt;
@@ -153,6 +183,34 @@ impl PluginContractVersion {
     }
 }
 
+/// subject の出所の宣言（`PLG-15`・`D-2026-12-02-4`・`D-2026-12-19-4` の (3)(c)）。閉じた許可の集合で、値は 2 つだけ。
+///
+/// メール・表示名・ログイン名の値は置かない（識別は `IDLK-1` の 3 つ組だけ）。値を足すのは minor（`LIB-8`）で、
+/// 人が決めて記録した後に限る（`D-2026-12-11-1` の (3)(問3)）。
+/// 本体は宣言を信じるだけで、外部 IdP が実際に再割り当てしないかは確かめられない。確かめるのは Plugin と組込み先で、
+/// 提供元の文書による。提供元ごとの項目の対応は未決（同 (5)(d)）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SubjectSource {
+    /// OIDC の ID トークンの `sub`。
+    OidcSub,
+    /// OAuth 型の提供元が持つ、再割り当てされない識別子。
+    OauthStableId,
+}
+
+/// 方式と出所の組を受けるか。全組を網羅の `match` で書き、値を足すと選択を強制される（fail-closed）。
+/// 組の対応は提案で spec に無い（`D-2026-12-19-4` の (5) の外の未決）。SAML は方式の検査で先に落ちる暫定（同 (5)(c)）。
+fn subject_source_allowed(method: ExternalAuthMethod, source: SubjectSource) -> bool {
+    match (method, source) {
+        (ExternalAuthMethod::Oidc, SubjectSource::OidcSub) => true,
+        (ExternalAuthMethod::Oidc, SubjectSource::OauthStableId) => false,
+        (ExternalAuthMethod::OAuth, SubjectSource::OauthStableId) => true,
+        (ExternalAuthMethod::OAuth, SubjectSource::OidcSub) => false,
+        (ExternalAuthMethod::Saml, SubjectSource::OidcSub) => false,
+        (ExternalAuthMethod::Saml, SubjectSource::OauthStableId) => false,
+    }
+}
+
 /// Plugin が宣言する能力。spec に値の定めが無いため、列挙子は置かない（`PLG-37`・`D-2026-11-21-9` の (4)(c)(d)。名前は提案）。
 /// 列挙子の追加は minor。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -168,6 +226,7 @@ pub struct PluginDescriptor {
     method: ExternalAuthMethod,
     contract_version: PluginContractVersion,
     capabilities: BTreeSet<PluginCapability>,
+    subject_source: SubjectSource,
 }
 
 impl PluginDescriptor {
@@ -177,12 +236,14 @@ impl PluginDescriptor {
         method: ExternalAuthMethod,
         contract_version: PluginContractVersion,
         capabilities: BTreeSet<PluginCapability>,
+        subject_source: SubjectSource,
     ) -> Self {
         Self {
             plugin_id,
             method,
             contract_version,
             capabilities,
+            subject_source,
         }
     }
 
@@ -205,6 +266,11 @@ impl PluginDescriptor {
     pub fn capabilities(&self) -> &BTreeSet<PluginCapability> {
         &self.capabilities
     }
+
+    /// 宣言した subject の出所（`PLG-15`）。
+    pub fn subject_source(&self) -> SubjectSource {
+        self.subject_source
+    }
 }
 
 /// 登録の失敗。種別だけを持ち、識別子・版の値は持たない。
@@ -217,6 +283,8 @@ pub enum PluginRegisterError {
     UnsupportedContractVersion,
     /// 方式を今は登録できない（名前は提案）。
     MethodNotRegistrable,
+    /// subject の出所が方式に対して許可の外（`PLG-15`）。
+    SubjectSourceNotAllowed,
 }
 
 impl fmt::Display for PluginRegisterError {
@@ -227,6 +295,9 @@ impl fmt::Display for PluginRegisterError {
                 f.write_str("plugin contract version is not supported")
             }
             Self::MethodNotRegistrable => f.write_str("plugin method is not registrable"),
+            Self::SubjectSourceNotAllowed => {
+                f.write_str("plugin subject source is not allowed for the method")
+            }
         }
     }
 }
@@ -250,7 +321,7 @@ impl PluginRegistry {
         Self::default()
     }
 
-    /// 記述子を検査して登録する。方式・契約の版・識別子の重複のどれかが不適格なら `Err` で、集合を変えない
+    /// 記述子を検査して登録する。方式・subject の出所・契約の版・識別子の重複のどれかが不適格なら `Err` で、集合を変えない
     /// （上書き 0・削除 0）。追加は `&mut self` を持つ側ならいつでもできる（凍結はしない）。
     /// 成功は、Plugin が安全であることや監査・契約テストに合格したことを意味しない（信頼の範囲は module の説明。`PLG-22`）。
     pub fn register(&mut self, descriptor: PluginDescriptor) -> Result<(), PluginRegisterError> {
@@ -259,6 +330,9 @@ impl PluginRegistry {
         match descriptor.method() {
             ExternalAuthMethod::Oidc | ExternalAuthMethod::OAuth => {}
             ExternalAuthMethod::Saml => return Err(PluginRegisterError::MethodNotRegistrable),
+        }
+        if !subject_source_allowed(descriptor.method(), descriptor.subject_source()) {
+            return Err(PluginRegisterError::SubjectSourceNotAllowed);
         }
         if !descriptor
             .contract_version()
@@ -304,11 +378,29 @@ mod tests {
     use super::PluginContractVersion as V;
     use super::{
         ExternalAuthMethod, PluginDescriptor, PluginId, PluginRegisterError, PluginRegistry,
+        SubjectSource,
     };
     use std::collections::BTreeSet;
 
+    fn src(m: ExternalAuthMethod) -> SubjectSource {
+        match m {
+            ExternalAuthMethod::OAuth => SubjectSource::OauthStableId,
+            _ => SubjectSource::OidcSub,
+        }
+    }
+
     fn d(id: &str, m: ExternalAuthMethod) -> PluginDescriptor {
-        PluginDescriptor::new(PluginId::new(id).unwrap(), m, V::CURRENT, BTreeSet::new())
+        ds(id, m, src(m))
+    }
+
+    fn ds(id: &str, m: ExternalAuthMethod, s: SubjectSource) -> PluginDescriptor {
+        PluginDescriptor::new(
+            PluginId::new(id).unwrap(),
+            m,
+            V::CURRENT,
+            BTreeSet::new(),
+            s,
+        )
     }
 
     // 網羅の match: 方式を足すと、ここで受けるか拒否するかの選択を強制される（PLG-24）。
@@ -343,6 +435,64 @@ mod tests {
                 assert_eq!(r.len(), 2);
                 assert!(r.contains(&id));
             }
+        }
+    }
+
+    // 全出所の一覧。SubjectSource に列挙子を足したら expected_source と一緒に更新する（手書きで、漏れは型では検知できない）。
+    const ALL_SOURCES: [SubjectSource; 2] = [SubjectSource::OidcSub, SubjectSource::OauthStableId];
+
+    // 網羅の match: 出所を足すと、ここで受けるか拒否するかの選択を強制される（PLG-15）。
+    // 方式と出所の組の対応は提案で spec に無い。
+    fn expected_source(m: ExternalAuthMethod, s: SubjectSource) -> Result<(), PluginRegisterError> {
+        match (m, s) {
+            (ExternalAuthMethod::Saml, _) => Err(PluginRegisterError::MethodNotRegistrable),
+            (ExternalAuthMethod::Oidc, SubjectSource::OidcSub)
+            | (ExternalAuthMethod::OAuth, SubjectSource::OauthStableId) => Ok(()),
+            (ExternalAuthMethod::Oidc, SubjectSource::OauthStableId)
+            | (ExternalAuthMethod::OAuth, SubjectSource::OidcSub) => {
+                Err(PluginRegisterError::SubjectSourceNotAllowed)
+            }
+        }
+    }
+
+    // PLG-15: 全ての方式 x 出所の組に明示の結果がある（組の規則は提案。spec に無い）。拒否では集合が変わらない。
+    #[test]
+    fn plg15_every_method_source_pair_has_explicit_outcome() {
+        for m in ALL {
+            for s in ALL_SOURCES {
+                let mut r = PluginRegistry::new();
+                r.register(d("keep", ExternalAuthMethod::Oidc)).unwrap();
+                let want = expected_source(m, s);
+                assert_eq!(r.register(ds("x", m, s)), want);
+                let id = PluginId::new("x").unwrap();
+                if want.is_err() {
+                    assert_eq!(r.len(), 1);
+                    assert!(!r.contains(&id));
+                } else {
+                    assert_eq!(r.len(), 2);
+                    assert!(r.contains(&id));
+                }
+            }
+        }
+    }
+
+    // 出所で拒否された識別子は予約されない（提案。spec に無い）。
+    #[test]
+    fn rejected_subject_source_does_not_reserve_plugin_id_proposal_not_in_spec() {
+        let mut r = PluginRegistry::new();
+        let bad = ds("a", ExternalAuthMethod::Oidc, SubjectSource::OauthStableId);
+        assert_eq!(
+            r.register(bad),
+            Err(PluginRegisterError::SubjectSourceNotAllowed)
+        );
+        assert_eq!(r.register(d("a", ExternalAuthMethod::Oidc)), Ok(()));
+    }
+
+    // PLG-15: getter は宣言した出所を返す。
+    #[test]
+    fn plg15_descriptor_keeps_declared_source() {
+        for s in ALL_SOURCES {
+            assert_eq!(ds("a", ExternalAuthMethod::Oidc, s).subject_source(), s);
         }
     }
 

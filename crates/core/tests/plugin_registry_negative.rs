@@ -1,7 +1,7 @@
 //! TASK-738 4/8（#5425）: Plugin 登録の負の試験。根拠は `PLG-23`・`PLG-24`・`PLG-37`。
 //! SAML の拒否は暫定（`D-2026-12-02-4` の (3)(d)）。
 //!
-//! 範囲外: 必須の能力の欠け（`TASK-745`）、subject の出所（`TASK-732`）、未登録の Plugin での開始・有効化（#6273）、
+//! 範囲外: 必須の能力の欠け（`TASK-745`）、方式と出所の組の検査（`TASK-732` 3/8。登録簿の単体試験が持つ）、未登録の Plugin での開始・有効化（#6273）、
 //! 動的ロード・探索の走査（`PLG-23`）、接続の検査（`TASK-743`）。欄も列挙子も無いので、ここでは負例を置かない。
 //!
 //! 限界: 〔仮想〕の確認で、`PLG-24` を満たした根拠や確定にならない（ACPT-7）。人のレビュー（TASK-83）の代わりにならない。
@@ -18,7 +18,18 @@ fn pid(id: &str) -> PluginId {
 }
 
 fn desc(id: &str, method: ExternalAuthMethod, v: PluginContractVersion) -> PluginDescriptor {
-    PluginDescriptor::new(pid(id), method, v, BTreeSet::new())
+    PluginDescriptor::new(
+        pid(id),
+        method,
+        v,
+        BTreeSet::new(),
+        match method {
+            ExternalAuthMethod::OAuth => {
+                fandhe_auth_core::plugin_registry::SubjectSource::OauthStableId
+            }
+            _ => fandhe_auth_core::plugin_registry::SubjectSource::OidcSub,
+        },
+    )
 }
 
 fn valid(id: &str) -> PluginDescriptor {

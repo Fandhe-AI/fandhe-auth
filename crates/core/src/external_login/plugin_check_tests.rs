@@ -24,6 +24,7 @@ pub(super) fn registry_of(ids: &[&str]) -> PluginRegistry {
             ExternalAuthMethod::Oidc,
             PluginContractVersion::CURRENT,
             BTreeSet::new(),
+            crate::plugin_registry::SubjectSource::OidcSub,
         ))
         .unwrap();
     }
@@ -154,6 +155,7 @@ fn plg_23_plugin_whose_registration_was_rejected_cannot_begin() {
         ExternalAuthMethod::Saml,
         PluginContractVersion::CURRENT,
         BTreeSet::new(),
+        crate::plugin_registry::SubjectSource::OidcSub,
     );
     assert!(plugins.register(saml).is_err());
     let err = begin_plugin("saml-plugin", &plugins).unwrap_err();

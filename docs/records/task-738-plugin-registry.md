@@ -13,7 +13,7 @@
 
 ### 組込み先
 
-1. 起動処理で `PluginRegistry::new()` を作り、各 Plugin の `PluginDescriptor::new(id, method, contract_version, capabilities)` を `register(&mut self)` で明示的に登録する（`crates/core/src/plugin_registry.rs`）。
+1. 起動処理で `PluginRegistry::new()` を作り、各 Plugin の `PluginDescriptor::new(id, method, contract_version, capabilities, subject_source)`（登録は方式と subject の出所の組も検査する。`TASK-732` 3/8） を `register(&mut self)` で明示的に登録する（`crates/core/src/plugin_registry.rs`）。
 2. 登録の後は `&PluginRegistry` で渡す。共有の参照からは登録できず、`compile_fail` の doctest で固定されている。
 3. 誤り `PluginRegisterError` は 3 種別: 識別子の重複・契約の版を受けない・方式を今は登録できない（SAML は暫定で拒否。`D-2026-12-02-4`）。拒否されても登録済みの集合は変わらない。
 4. 本体は Plugin を探さず、動的にロードせず、自動でも登録しない。契約テストに合格していない Plugin を本番に登録しないのは組込み先の責務（`PLG-22`）。
@@ -39,7 +39,7 @@
 - 方式を足す: `register` の網羅の `match`・`plugin_registry.rs` の試験の `expected`・`ALL`（手書きで、漏れは型で検知されない）を合わせて直す。
 - 契約の版を上げる: `CURRENT` と、`TASK-717` の版の対応の記録を直す。
   - 2026-12-17 の追記: 対応の記録は `crates/core/plugin-contract-versions.md`、検査は `crates/core/tests/plugin_contract_version_table.rs`（`TASK-717` 5/8・#5217）。行は末尾に足す。
-- 能力・subject の出所の欄を足す: `TASK-745`・`TASK-732` の受け持ちで、`PLG-24` の期待を緩めない。
+- 能力の欄を足す: `TASK-745` の受け持ち（subject の出所は `TASK-732` 3/8 で足した）で、`PLG-24` の期待を緩めない。
 - IdP の語を足す: `no_idp_branch_scan.rs` の `IDP_WORDS` と、各語が各形で検知される試験を合わせて直す。
 
 ## 結果 1: 全体の確かめ

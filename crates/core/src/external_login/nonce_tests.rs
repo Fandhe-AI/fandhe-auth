@@ -111,6 +111,7 @@ pub(super) fn oauth_registry() -> PluginRegistry {
         ExternalAuthMethod::OAuth,
         PluginContractVersion::CURRENT,
         BTreeSet::new(),
+        crate::plugin_registry::SubjectSource::OauthStableId,
     ))
     .unwrap();
     r
