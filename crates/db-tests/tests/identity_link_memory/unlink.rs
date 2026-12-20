@@ -320,6 +320,7 @@ fn idlk20_concurrent_unlink_and_passkey_removal_keep_one_method() {
         let s = MemoryIdentityLinkStore::new();
         let k = key("c", "i", "s");
         link(&s, 1, &k).unwrap();
+        s.enable_connection_for_test(k.connection_id());
         s.add_passkey_for_test(&who(1));
         let b = Barrier::new(2);
         let (u, r) = std::thread::scope(|sc| {

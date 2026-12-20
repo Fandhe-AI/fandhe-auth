@@ -196,15 +196,15 @@
 
 - 解除 `unlink_external_identity`: 本人と鍵の完全一致の判定、残る認証手段の数、行の削除、`ChangeKind::Unlink` の記録を 1 回のロックの中で行う（`IDLK-8`・`IDLK-20`・`AUDB-15`）。一致する行が無ければ `NotLinked`（別の本人に連結済みの鍵も同じ。`THRT-25`）。残る手段が 0 なら `Err(Rejected(LastLoginMethod))` で行も記録も変えない。
 - 解除の注入 `unlink_interrupted`: 通常の解除と判定を共有し（`apply_unlink`）、複製に流して捨てる。3 点（`AfterLinkChange`・`AfterRecord`・`BeforeCommit`）で `Err(Unknown)`。拒否はそのまま返す。
-- 判定の材料の 2 欄 `passkeys`・`disabled_connections` を同じ `Mutex<State>` に置き、試験用の口 `add_passkey_for_test`・`remove_passkey_for_test`・`disable_connection_for_test` を足した。
+- 判定の材料の 3 欄 `passkeys`・`enabled_connections`・`disabled_connections` を同じ `Mutex<State>` に置き、試験用の口 `add_passkey_for_test`・`remove_passkey_for_test`・`enable_connection_for_test`・`disable_connection_for_test` を足した。
 - 試験 `unlink.rs`: 逐次（passkey・別の連結が残る解除、最後の手段の拒否、無効化した接続、別の本人の鍵、完全一致、解除の後の連結し直しと一意性、繰り返し、毒のロック、注入 3 点、拒否の素通し、`Debug`）と実スレッドの同時（同じ解除、2 接続の同時の解除、解除と passkey の削除、解除と連結）。
 
 Claude の案（人の確認待ち）:
 
-- 接続の有効の既定は「無効化されていなければ有効」。`IDLK-8` の「有効と確かめられない接続は数えない」を実 DB でどう当てるかは組込み先の義務のまま。
+- 接続の有効の既定は「未確認」で、有効と確認済み（`enable_connection_for_test`）かつ無効化されていない接続だけを認証手段に数える。`IDLK-8` の「有効と確かめられない接続は数えない」を実 DB でどう当てるかは組込み先の義務のまま。
 - `remove_passkey_for_test` の拒否の模擬（`AUDB-66` と同じ形。passkey の削除の契約は `TASK-753`）。
 - `unlink_interrupted` で `NotLinked`（点を通らない場合）も commit せず `Err(Unknown)` にする。
-- `STATE_FIELDS` を 2 欄から 4 欄に更新した。足した 2 欄は連結の行の列ではなく解除の判定材料で、`IDLK-19` の保存項目は増やしていない。M1 の検査は緩めていない（`AUDB-6`）。
+- `STATE_FIELDS` を 2 欄から 5 欄（3 欄追加）に更新した。足した 3 欄は連結の行の列ではなく解除の判定材料で、`IDLK-19` の保存項目は増やしていない。M1 の検査は緩めていない（`AUDB-6`）。
 
 未充足と受け先:
 
