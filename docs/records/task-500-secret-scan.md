@@ -242,7 +242,35 @@ PoC の既知の欠け（`03-poc/ops-resilience/README.md` の (c)(d)。鍵の�
 
 ## 5/6 後処理と CI（#1392）
 
-（5/6 が追記する）
+型と契約（〔提案〕。名前は仮称）:
+
+- `secret_scan::builtin_control()`: メモリの面だけの標準の対照（生・base64・base64url・16 進の各 1 行と、出さない 2 構成）。値は実行時の乱数で、ファイルを作らない。
+- `CheckedScan::summary()`: 固定の語彙と件数だけの要約（形式 `fandhe-auth-secret-scan-report/1`）。値・針・段の名前・パス・本文を出さない。
+
+所在:
+
+- 後処理: `crates/load-harness/tests/trial_run.rs` の `post_scan`。`run_small_trial` が記録のファイルを消す前に、3 ファイル（`ResultFile`）と標準出力へ出す本文（`Log`）を `checked_scan` に通し、`exit_code() == 0` を主試験が確かめる。登録簿は `temp_dir` にモード 600 で書いて読み戻し、走査の後に消す。同じプロセスで済むため、実行用のバイナリとプロセスをまたぐ受け渡しは作らない。
+- 入口: `make scan-report`（`scripts/scan-report.sh`）。要約の区画だけを出す。
+- CI: `build-test` に `make scan-report` のステップを 1 つ足した（`make test` の直後）。結果はジョブのログに残る。`uses:`・`with:`・`if:`・`env:` は足していない。
+
+引き継ぎの消化: make・CI・後処理への結線は済。`scan()` 単独の 0 は合格にしない。わざと出す部品のうち標準の対照を src に置いた。`TODO(TASK-500)` は 2 か所とも外した。
+
+限界:
+
+- 対象は `load-harness` の小さな試し実行の面（`Log`・`ResultFile`）だけ。DB ダンプは `TASK-510`、監査と面の網羅は `TASK-518`・`TASK-519` に残る。
+- 設定の 4 欄は対応する種類が無く、局所の照合（`assert_no_leak`・`printable_body`）のまま。
+- 入口は専用の `TMPDIR` を trap で消す。SIGKILL や `cargo test` の直接実行では登録簿の置き場が残りうる。
+- `docs/harness/load.md` の「結線が未実施」の記述は古くなったが、ファイルが予算を超えているため触っていない（残り）。
+
+受け入れ条件との対応:
+
+| 条件 | 試験・入口 | 判定 |
+| --- | --- | --- |
+| 試験の後処理で走査が流れる | `small_trial_run_writes_record_without_requirement_values`・`post_scan_fails_on_leak_and_missing_surface` | （人） |
+| CI で走査が流れ結果が残る | `build-test` の `make scan-report` | （人） |
+| 標準の対照が合格する | `builtin_control_passes_one_three_two`・`summary_has_fixed_vocabulary_only` | （人） |
+
+人の確認が要る点: 各名前（仮称）、標準の対照を `it-harness` の src に置くこと、後処理の対象を小さな試し実行に限ること、ジョブのログを「結果が残る」とすること、`build-test` へのステップ追加（方針パス）。合格は `AAUD-30`・`AAUD-31` の確定ではない（`ACPT-7`）。
 
 ## 6/6 結果の記録（#1393）
 
