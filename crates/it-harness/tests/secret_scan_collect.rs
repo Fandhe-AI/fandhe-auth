@@ -120,7 +120,7 @@ fn secr23_tracing_stdout_via_closure_is_a_make_writer() {
 }
 
 /// `Debug` は固定の文字列にして、値は `Display` の連鎖の 2 段目にしか出ないようにする。
-struct Inner(String);
+struct Inner(SecretString);
 impl fmt::Debug for Inner {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Inner")
@@ -128,7 +128,7 @@ impl fmt::Debug for Inner {
 }
 impl fmt::Display for Inner {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "inner {}", self.0)
+        write!(f, "inner {}", self.0.expose())
     }
 }
 impl std::error::Error for Inner {}
@@ -151,7 +151,7 @@ impl std::error::Error for Outer {
 }
 
 /// 値を `Display` で出す末尾の誤りに、`depth` 段の包みをかぶせた連鎖。
-struct Wrap(Option<Box<Wrap>>, String);
+struct Wrap(Option<Box<Wrap>>, SecretString);
 impl fmt::Debug for Wrap {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Wrap")
@@ -159,7 +159,7 @@ impl fmt::Debug for Wrap {
 }
 impl fmt::Display for Wrap {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.1)
+        f.write_str(self.1.expose())
     }
 }
 impl std::error::Error for Wrap {
@@ -217,7 +217,10 @@ fn runtime_secret() -> String {
 #[test]
 fn secr26_error_sample_display_leak_is_detected() {
     // source() の 2 段目の Display に出る形。
-    let c = error_scan(|s| Outer(Inner(s.to_owned())), &runtime_secret());
+    let c = error_scan(
+        |s| Outer(Inner(SecretString::new(s.to_owned()))),
+        &runtime_secret(),
+    );
     assert!(c.controls.passed(), "controls did not pass");
     assert!(c.main.exit_code() == 1, "leak was not reported as 1");
     assert!(c.main.count_by_form(Form::Raw) > 0, "no raw match");
@@ -227,9 +230,9 @@ fn secr26_error_sample_display_leak_is_detected() {
 fn secr26_error_chain_over_limit_is_unscannable() {
     // 17 段目にだけ値がある連鎖は、打ち切りを検査不能（2）として伝える。
     let secret = runtime_secret();
-    let mut e = Wrap(None, format!("leaf {secret}"));
+    let mut e = Wrap(None, SecretString::new(format!("leaf {secret}")));
     for _ in 0..16 {
-        e = Wrap(Some(Box::new(e)), "layer".to_owned());
+        e = Wrap(Some(Box::new(e)), SecretString::new("layer".to_owned()));
     }
     let mut samples = ErrorSamples::new();
     samples.push_error(&e);
@@ -257,9 +260,12 @@ fn secr26_failed_format_is_unscannable() {
 #[test]
 fn secr26_error_sample_clean_chain_is_zero() {
     assert!(
-        error_scan(|_| Outer(Inner("masked".to_owned())), &runtime_secret())
-            .main
-            .exit_code()
+        error_scan(
+            |_| Outer(Inner(SecretString::new("masked".to_owned()))),
+            &runtime_secret()
+        )
+        .main
+        .exit_code()
             == 0
     );
 }
