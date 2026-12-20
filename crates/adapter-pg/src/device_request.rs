@@ -21,6 +21,11 @@ pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS device_requests (\
     user_code_hmac bytea CHECK (user_code_hmac IS NULL OR octet_length(user_code_hmac) = 32), \
     CONSTRAINT device_requests_request_id_key UNIQUE (request_id))";
 
+/// 列を足す前の表で作られた試験用の DB のための補い（試験の準備専用で migration ではない）。索引の作成より前に流す。
+pub(crate) const USER_CODE_COLUMN_SCHEMA: &str = "ALTER TABLE device_requests \
+    ADD COLUMN IF NOT EXISTS user_code_hmac bytea \
+    CHECK (user_code_hmac IS NULL OR octet_length(user_code_hmac) = 32)";
+
 /// 有効な要求（待機・承認）の間でユーザーコードの HMAC を一意にする部分一意索引（DGRT-23・AUDB-2）。
 /// 終端の状態は索引から外れる。
 pub(crate) const USER_CODE_INDEX_SCHEMA: &str = "CREATE UNIQUE INDEX IF NOT EXISTS \
@@ -46,6 +51,7 @@ const SELECT: &str = "SELECT state, expires_at FROM device_requests WHERE reques
 /// 表を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
 pub async fn install_device_request_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
     sqlx::query(SCHEMA).execute(pool).await?;
+    sqlx::query(USER_CODE_COLUMN_SCHEMA).execute(pool).await?;
     sqlx::query(USER_CODE_INDEX_SCHEMA)
         .execute(pool)
         .await
@@ -200,7 +206,7 @@ impl DeviceRequestStore for PgDeviceRequestStore {
         let pool = self.pool.clone();
         let id = request.id().as_bytes().to_vec();
         let exp = request.expires_at_ms();
-        let hmac = user_code.as_bytes().to_vec();
+        let hmac = user_code.expose().to_vec();
         async move {
             // 読んでから判定せず、書き込み 2 文を 1 つのトランザクションで流す。重複は部分一意索引が弾く。
             let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
