@@ -12,6 +12,7 @@ mod form;
 use std::collections::BTreeMap;
 use std::fmt;
 
+use fandhe_auth_secret::SecretString;
 use form::{FormDefect, parse_form};
 
 /// 拒否の内部の分類。入力の値を持たず、外へは `invalid_request` の 1 種類だけを出す。
@@ -55,47 +56,65 @@ impl StartRejection {
 }
 
 /// 検査を通った開始の要求。`check_start_request` の `Ok` からしか作れない。
-#[derive(Clone, PartialEq, Eq)]
+///
+/// 引数の値には `client_secret` などの秘密値が入りうるため `SecretString` で持ち、取り出しは
+/// `expose()` を通す（SECR-10・SECR-16）。`PartialEq`・`Eq` は導出しない。
+#[derive(Clone)]
 pub(crate) struct StartRequest {
-    params: BTreeMap<String, String>,
+    params: BTreeMap<String, SecretString>,
 }
 
 impl StartRequest {
     /// `client_id`（空でない。登録との照合は後の段）。
     #[must_use]
     pub(crate) fn client_id(&self) -> &str {
-        self.params.get("client_id").map_or("", String::as_str)
+        self.param("client_id").unwrap_or("")
     }
 
     /// 名前で引数を引く（decode 済み）。
     #[must_use]
     pub(crate) fn param(&self, name: &str) -> Option<&str> {
-        self.params.get(name).map(String::as_str)
+        self.params.get(name).map(SecretString::expose)
     }
 }
 
-// 値に秘密が入りうるため、名前だけを出す（SECR-23）。
+// 値に秘密が入りうるため、入力に依存しない固定の文字列だけを出す（SECR-11）。
 impl fmt::Debug for StartRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("StartRequest")
-            .field("params", &self.params.len())
-            .finish_non_exhaustive()
+        f.debug_struct("StartRequest").finish_non_exhaustive()
     }
 }
 
 const FORM_MEDIA_TYPE: &str = "application/x-www-form-urlencoded";
 
+/// Content-Type の parameter 値。token か、対になった引用符で囲んだ値だけを受ける。
+fn param_value(v: &str) -> Option<&str> {
+    let v = v.trim();
+    if let Some(inner) = v.strip_prefix('"') {
+        let inner = inner.strip_suffix('"')?;
+        return (!inner.contains(['"', '\\'])).then_some(inner);
+    }
+    (!v.is_empty() && !v.contains(['"', '\\', ' '])).then_some(v)
+}
+
+/// form の media type で、parameter が全て `name=value` の構文で、charset があれば UTF-8 のときだけ true。
+/// 曖昧な形（`=` の無い parameter・空の parameter・片側だけの引用符）は拒否する。
 fn form_content_type(value: &str) -> bool {
     let mut parts = value.split(';');
     let media = parts.next().unwrap_or("").trim();
     if !media.eq_ignore_ascii_case(FORM_MEDIA_TYPE) {
         return false;
     }
-    parts.all(|p| match p.split_once('=') {
-        Some((name, v)) if name.trim().eq_ignore_ascii_case("charset") => {
-            v.trim().trim_matches('"').eq_ignore_ascii_case("utf-8")
-        }
-        _ => true,
+    parts.all(|p| {
+        let Some((name, v)) = p.split_once('=') else {
+            return false;
+        };
+        let name = name.trim();
+        let Some(v) = param_value(v) else {
+            return false;
+        };
+        !name.is_empty()
+            && (!name.eq_ignore_ascii_case("charset") || v.eq_ignore_ascii_case("utf-8"))
     })
 }
 
@@ -122,6 +141,10 @@ pub(crate) fn check_start_request(
     if params.get("client_id").is_none_or(String::is_empty) {
         return reject(StartRequestDefect::ClientIdMissing);
     }
+    let params = params
+        .into_iter()
+        .map(|(k, v)| (k, SecretString::new(v)))
+        .collect();
     Ok(StartRequest { params })
 }
 

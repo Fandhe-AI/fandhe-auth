@@ -34,3 +34,10 @@ fn rejects_duplicates_after_decoding() {
 fn similar_names_are_not_duplicates() {
     assert!(parse_form(b"client_idx=a&client_id=b").is_ok());
 }
+
+#[test]
+fn rejects_empty_names() {
+    for body in [&b"=x"[..], b"client_id=a&=x", b"a=1&="] {
+        assert_eq!(parse_form(body), Err(FormDefect::Malformed), "{body:?}");
+    }
+}

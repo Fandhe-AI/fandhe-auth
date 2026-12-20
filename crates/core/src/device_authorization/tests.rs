@@ -153,3 +153,33 @@ fn arbitrary_bytes_never_panic() {
         }
     }
 }
+
+#[test]
+fn debug_is_fixed_regardless_of_params() {
+    let a = check_start_request(FORM, b"client_id=a").unwrap();
+    let b = check_start_request(FORM, b"client_id=bbbb&x=1&y=2&client_secret=s").unwrap();
+    assert_eq!(format!("{a:?}"), format!("{b:?}"));
+}
+
+#[test]
+fn ambiguous_content_type_parameters_are_rejected() {
+    for ct in [
+        "application/x-www-form-urlencoded; charset",
+        "application/x-www-form-urlencoded; charset=\"utf-8",
+        "application/x-www-form-urlencoded; charset=utf-8\"",
+        "application/x-www-form-urlencoded; charset=\"\"utf-8\"\"",
+        "application/x-www-form-urlencoded;;",
+        "application/x-www-form-urlencoded; =utf-8",
+        "application/x-www-form-urlencoded; a",
+    ] {
+        assert!(!form_content_type(ct), "{ct}");
+    }
+    for ct in [
+        "application/x-www-form-urlencoded",
+        "application/x-www-form-urlencoded; charset=UTF-8",
+        "application/x-www-form-urlencoded; charset=\"utf-8\"",
+        "application/x-www-form-urlencoded; boundary=x",
+    ] {
+        assert!(form_content_type(ct), "{ct}");
+    }
+}

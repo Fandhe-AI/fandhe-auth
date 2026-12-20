@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 /// 解析の誤り。入力の値を持たない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FormDefect {
-    /// `%` の後が 16 進 2 桁でない、または decode 後が UTF-8 でない。
+    /// `%` の後が 16 進 2 桁でない、decode 後が UTF-8 でない、または名前が空。
     Malformed,
     /// decode 後の名前が重複している。
     Duplicate,
@@ -57,6 +57,10 @@ pub(super) fn parse_form(body: &[u8]) -> Result<BTreeMap<String, String>, FormDe
             Some(p) => (&pair[..p], &pair[p + 1..]),
             None => (pair, &pair[pair.len()..]),
         };
+        // 空の名前は曖昧な入力として拒否する。
+        if name.is_empty() {
+            return Err(FormDefect::Malformed);
+        }
         let name = decode(name)?;
         let value = decode(value)?;
         if map.insert(name, value).is_some() {
