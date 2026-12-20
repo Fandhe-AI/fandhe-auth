@@ -13,8 +13,8 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${DIR}/lib.sh"
 
 reject_args "$(basename "$0")" "$@"
-require_cmd python3
-require_cmd date
+require_cmd python3 || exit 2
+require_cmd date || exit 2
 
 today="$(date -u +%Y-%m-%d)" || {
   echo "error: cannot read the date" >&2
@@ -98,7 +98,13 @@ def anchors(lines):
 
 
 def judge(text, today, extras=()):
-    import tomllib
+    try:
+        import tomllib
+    except Exception:
+        raise Unreadable()
+    # 複数行文字列の中の偽の見出し・例外行で件数を合わせられるため、行ベースの走査では解釈せず拒否する（fail-closed）。
+    if '"""' in text or "'''" in text:
+        raise Unreadable()
     try:
         d = tomllib.loads(text)
         cnt = counts(d)
@@ -176,6 +182,7 @@ def selftest():
             print("error: selftest failed (%s)" % name, file=sys.stderr)
             return False
     bad = ['[advisories]\nignore = [ { id = "A" }, { id = "B" } ]\n', "[licenses]\nexceptions = [ { crate = \"a\", allow = [\"MIT\"] } ]\n", "[advisories\n"]
+    bad.append('[licenses]\nallow = []\n[[licenses.exceptions]]\ncrate = "a@=1.0.0"\nallow = ["MIT"]\nreason = \'\'\'\n# 期限: 2099-01-01\n[[licenses.exceptions]]\n\'\'\'\n')
     for k, text in enumerate(bad):
         try:
             judge(text, "2027-01-01")

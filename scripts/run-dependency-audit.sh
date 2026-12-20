@@ -12,7 +12,7 @@
 # 終了コード: 0 全て合格 / 1 検出あり / 2 事前の条件の失敗・検査不能・実行の前後で DB か Cargo.lock が変わった（fail-closed。1 より優先）。
 set -euo pipefail
 unset CDPATH
-for required_cmd in git python3 cargo-deny cargo-audit mktemp rm rmdir dirname basename; do
+for required_cmd in git python3 date cargo-deny cargo-audit mktemp rm rmdir dirname basename; do
   if ! command -v "${required_cmd}" > /dev/null 2>&1; then
     echo "error: required command not found on PATH: ${required_cmd}" >&2
     exit 2
