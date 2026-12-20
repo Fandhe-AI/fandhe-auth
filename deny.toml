@@ -47,7 +47,7 @@ confidence-threshold = 0.8
 #       今の r-efi は MIT で通るため使われないが、維持する（DPOL-24・D-2026-10-17-34 の (2)）。
 # 対象: r-efi の 6.0.0 だけ（crate = "r-efi@=6.0.0" は版の完全一致。0.19.8 で 6.0.1・7.0.0 には当たらないことを確かめた。ビルドメタデータは区別されず 6.0.0+x にも当たる）。
 #       足すのは LGPL-2.1-or-later だけ。版が上がると例外は効かず、将来の版が LGPL だけに変わっても通らない。
-# 期限: 2027-06-12。期限が来たら利用者が見直す。期限切れの自動の検出は TASK-671 の範囲で、まだ無い。
+# 期限: 2027-06-12 期限が来たら利用者が見直す。期限切れの自動の検出は TASK-671 の範囲で、まだ無い。
 # 承認の根拠: 利用者の決定（2026-12-19。D-2026-12-19-12 の (3)(a)）。
 # 検査: scripts/check-license-exceptions.sh（make license-exceptions。make lint から呼ぶ）が cargo metadata --locked と Cargo.lock で、
 #       r-efi が crates.io 由来・6.0.0・MIT OR Apache-2.0 OR LGPL-2.1-or-later の三重の式であることと、この例外が上の 1 件だけであることを確かめる。
