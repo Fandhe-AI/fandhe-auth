@@ -852,6 +852,7 @@ fn revoke_all_then_consume_zero<S: GrantStore>(store: &S) -> CaseFuture<'_> {
             for p in [&pa.p, &pb.p, &pc.p] {
                 expect_enrollment(store, p, CredentialEnrollment::NotEnrolled, "state", a).await?;
             }
+            expect_enrollment(store, &pd.p, CredentialEnrollment::Enrolled, "d-state", a).await?;
             // 発行し直すと使える。
             issue_ok(store, &pa, &ids[4], "issue-again", a).await?;
             let again = redemption(&pa, &ids[4], &cid(C_REVOKE_ALL, a, 4)?);
