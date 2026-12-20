@@ -28,14 +28,19 @@ fn hex_string(bytes: &[u8]) -> SecretString {
     SecretString::new(String::from_utf8(encode::hex(bytes, false)).unwrap_or_default())
 }
 
-fn join_surface(kind: SurfaceKind, pieces: &[SecretString]) -> Surface {
+fn join_surface(kind: SurfaceKind, pieces: &[SecretString], incomplete: bool) -> Surface {
     let mut all = String::new();
     for p in pieces {
         all.push_str(p.expose());
     }
+    let hex = SecretString::new(all);
     Surface {
         kind,
-        source: SurfaceSource::Bytes(SecretString::new(all)),
+        source: if incomplete {
+            SurfaceSource::Incomplete(hex)
+        } else {
+            SurfaceSource::Bytes(hex)
+        },
         allow_empty: false,
     }
 }
@@ -63,7 +68,7 @@ impl CaptureBuffer {
     #[must_use]
     pub fn take_surface(&self, kind: SurfaceKind) -> Surface {
         let taken = std::mem::take(&mut *lock(&self.pieces));
-        join_surface(kind, &taken)
+        join_surface(kind, &taken, false)
     }
 }
 
@@ -176,12 +181,15 @@ impl LogCapture {
 #[derive(Default)]
 pub struct ErrorSamples {
     lines: Vec<SecretString>,
+    /// 整形の失敗・連鎖の打ち切りがあった（走査側で検査不能になる）。
+    incomplete: bool,
 }
 
 impl fmt::Debug for ErrorSamples {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ErrorSamples")
             .field("len", &self.lines.len())
+            .field("incomplete", &self.incomplete)
             .finish()
     }
 }
@@ -207,29 +215,40 @@ impl ErrorSamples {
             .push(hex_string(format!("{tag}: {body}\n").as_bytes()));
     }
 
+    /// 整形して 1 行にする。整形が失敗したら見本にせず、取りこぼしとして覚える。
+    fn format_line(&mut self, tag: &str, f: impl FnOnce(&mut String) -> fmt::Result) {
+        let mut s = String::new();
+        if f(&mut s).is_ok() {
+            self.line(tag, &s);
+        } else {
+            self.incomplete = true;
+        }
+    }
+
+    /// 取りこぼしがあったか（整形の失敗・連鎖の打ち切り）。あれば面は検査不能になる。
+    #[must_use]
+    pub fn is_incomplete(&self) -> bool {
+        self.incomplete
+    }
+
     /// `Display` の見本。
     pub fn push_display(&mut self, v: &dyn Display) {
-        let mut s = String::new();
-        let _ = write!(s, "{v}");
-        self.line("display", &s);
+        self.format_line("display", |s| write!(s, "{v}"));
     }
 
     /// `Debug`（`{:?}`・`{:#?}`）の見本。
     pub fn push_debug(&mut self, v: &dyn Debug) {
-        let mut s = String::new();
-        let _ = write!(s, "{v:?}");
-        self.line("debug", &s);
-        s.clear();
-        let _ = write!(s, "{v:#?}");
-        self.line("debug-alt", &s);
+        self.format_line("debug", |s| write!(s, "{v:?}"));
+        self.format_line("debug-alt", |s| write!(s, "{v:#?}"));
     }
 
-    /// 誤りと `source()` の連鎖の各段の `Display`・`Debug`（深さは 16 まで）。
+    /// 誤りと `source()` の連鎖の各段の `Display`・`Debug`（深さは 16 まで。超えたら検査不能）。
     pub fn push_error(&mut self, e: &dyn Error) {
         let mut cur: Option<&dyn Error> = Some(e);
         let mut depth = 0;
         while let Some(err) = cur {
             if depth >= MAX_CHAIN {
+                self.incomplete = true;
                 break;
             }
             self.push_display(&err);
@@ -242,18 +261,30 @@ impl ErrorSamples {
     /// 見本を `ErrorSample` の面にする。空なら走査側で検査不能になる。
     #[must_use]
     pub fn into_surface(self) -> Surface {
-        join_surface(SurfaceKind::ErrorSample, &self.lines)
+        join_surface(SurfaceKind::ErrorSample, &self.lines, self.incomplete)
     }
 }
 
 /// 経路の対照が出させる中身。`Debug` は値を出さない。
 pub enum Emission<'a> {
-    /// 値を 1 つ含む 1 行（形ごとに 1 回）。
-    Leak(Vec<u8>),
+    /// 値を 1 つ含む 1 行（形ごとに 1 回）。16 進の `SecretString` で持つ（SECR-30・SECR-33）。
+    /// 送出の直前に [`Emission::leak_line`] で局所に戻す。
+    Leak(SecretString),
     /// 値を書かない固定の行。
     Silent,
     /// `SecretString` そのもの（`{:?}` で出させる。値は出ない）。
     Redacted(&'a SecretString),
+}
+
+impl Emission<'_> {
+    /// `Leak` の行を局所に復元する（送出の直前だけで使い、保持しない）。`Leak` 以外は `None`。
+    #[must_use]
+    pub fn leak_line(&self) -> Option<Vec<u8>> {
+        match self {
+            Self::Leak(h) => Some(encode::hex_decode(h.expose().as_bytes()).unwrap_or_default()),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Debug for Emission<'_> {
@@ -269,7 +300,7 @@ pub fn route_control(mut emit: impl FnMut(Emission<'_>) -> Surface) -> PowerCont
     let leak = |bytes: Vec<u8>| {
         let mut line = b"refresh_token=".to_vec();
         line.extend(bytes);
-        Emission::Leak(line)
+        Emission::Leak(hex_string(&line))
     };
     let secret = SecretString::new(String::from_utf8(v.clone()).unwrap_or_default());
     PowerControl {

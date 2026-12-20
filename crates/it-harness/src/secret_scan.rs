@@ -60,6 +60,8 @@ impl SurfaceKind {
 pub(crate) enum SurfaceSource {
     /// 本文は 16 進の `SecretString` で持つ（SECR-30・SECR-33）。読むときだけ局所に戻す。
     Bytes(SecretString),
+    /// 集めきれなかった本文（整形の失敗・連鎖の打ち切り）。中身は走査し、検査不能も立てる。
+    Incomplete(SecretString),
     File(PathBuf),
     Dir(PathBuf),
 }

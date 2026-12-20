@@ -8,8 +8,8 @@ use std::process::{Command, Stdio};
 
 use fandhe_auth_it_harness::scan_registry::{RegistryKind, StageLabel, ValueRegistry};
 use fandhe_auth_it_harness::secret_scan::{
-    CaptureBuffer, Emission, ErrorSamples, LogCapture, LogPath, PowerControl, ScanPlan, Surface,
-    SurfaceKind, builtin_control, checked_scan, route_control, run_controls,
+    CaptureBuffer, Emission, ErrorSamples, Form, LogCapture, LogPath, PowerControl, ScanPlan,
+    Surface, SurfaceKind, builtin_control, checked_scan, route_control, run_controls,
 };
 use fandhe_auth_it_harness::{
     ComponentKind, Harness, HarnessConfig, HarnessErrorKind, RpStubComponent,
@@ -59,7 +59,7 @@ fn through_child(path: LogPath, body: &[u8]) -> Surface {
 
 fn emission_bytes(e: Emission<'_>) -> Vec<u8> {
     match e {
-        Emission::Leak(l) => l,
+        Emission::Leak(_) => e.leak_line().expect("leak line"),
         Emission::Silent => b"nothing to see".to_vec(),
         Emission::Redacted(s) => format!("value={s:?}").into_bytes(),
     }
@@ -96,8 +96,9 @@ fn secr23_tracing_route_control_detects_one_and_three() {
             .without_time()
             .finish();
         tracing::subscriber::with_default(sub, || match &e {
-            Emission::Leak(l) => {
-                tracing::info!("{}", String::from_utf8_lossy(l));
+            Emission::Leak(_) => {
+                let l = e.leak_line().expect("leak line");
+                tracing::info!("{}", String::from_utf8_lossy(&l));
             }
             Emission::Silent => tracing::info!("nothing to see"),
             Emission::Redacted(s) => tracing::info!(value = ?s, "debug field"),
@@ -118,8 +119,13 @@ fn secr23_tracing_stdout_via_closure_is_a_make_writer() {
     assert!(!buf.is_empty(), "nothing was captured");
 }
 
-#[derive(Debug)]
+/// `Debug` は固定の文字列にして、値は `Display` の連鎖の 2 段目にしか出ないようにする。
 struct Inner(String);
+impl fmt::Debug for Inner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Inner")
+    }
+}
 impl fmt::Display for Inner {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "inner {}", self.0)
@@ -127,8 +133,12 @@ impl fmt::Display for Inner {
 }
 impl std::error::Error for Inner {}
 
-#[derive(Debug)]
 struct Outer(Inner);
+impl fmt::Debug for Outer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Outer")
+    }
+}
 impl fmt::Display for Outer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("outer")
@@ -140,20 +150,56 @@ impl std::error::Error for Outer {
     }
 }
 
-/// 値を含む誤りを 1 本流した見本が検出されるか（形ごとの陽性対照の代わりに、生の値の一致を数える）。
-fn error_scan(make: impl Fn(&str) -> Outer, secret: &str) -> i32 {
+/// 値を `Display` で出す末尾の誤りに、`depth` 段の包みをかぶせた連鎖。
+struct Wrap(Option<Box<Wrap>>, String);
+impl fmt::Debug for Wrap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Wrap")
+    }
+}
+impl fmt::Display for Wrap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.1)
+    }
+}
+impl std::error::Error for Wrap {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.0.as_deref().map(|w| w as _)
+    }
+}
+
+/// 整形に失敗する `Display`。
+struct BadFmt;
+impl fmt::Display for BadFmt {
+    fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+        Err(fmt::Error)
+    }
+}
+
+fn scan_samples(
+    samples: ErrorSamples,
+    secret: &str,
+) -> fandhe_auth_it_harness::secret_scan::CheckedScan {
     let stage = StageLabel::new("prod").unwrap();
     let mut reg = ValueRegistry::new();
     reg.record_bytes(RegistryKind::RefreshToken, &stage, secret.as_bytes())
         .unwrap();
-    let mut samples = ErrorSamples::new();
-    samples.push_error(&make(secret));
     let plan = ScanPlan {
         expected_stages: vec![stage],
         expected_surfaces: vec![SurfaceKind::ErrorSample],
         registry_path: None,
     };
-    checked_scan(&reg, &plan, &[samples.into_surface()], &builtin_control()).exit_code()
+    checked_scan(&reg, &plan, &[samples.into_surface()], &builtin_control())
+}
+
+/// 値を含む誤りを 1 本流した見本の走査結果。
+fn error_scan(
+    make: impl Fn(&str) -> Outer,
+    secret: &str,
+) -> fandhe_auth_it_harness::secret_scan::CheckedScan {
+    let mut samples = ErrorSamples::new();
+    samples.push_error(&make(secret));
+    scan_samples(samples, secret)
 }
 
 fn runtime_secret() -> String {
@@ -171,12 +217,51 @@ fn runtime_secret() -> String {
 #[test]
 fn secr26_error_sample_display_leak_is_detected() {
     // source() の 2 段目の Display に出る形。
-    assert!(error_scan(|s| Outer(Inner(s.to_owned())), &runtime_secret()) != 0);
+    let c = error_scan(|s| Outer(Inner(s.to_owned())), &runtime_secret());
+    assert!(c.controls.passed(), "controls did not pass");
+    assert!(c.main.exit_code() == 1, "leak was not reported as 1");
+    assert!(c.main.count_by_form(Form::Raw) > 0, "no raw match");
+}
+
+#[test]
+fn secr26_error_chain_over_limit_is_unscannable() {
+    // 17 段目にだけ値がある連鎖は、打ち切りを検査不能（2）として伝える。
+    let secret = runtime_secret();
+    let mut e = Wrap(None, format!("leaf {secret}"));
+    for _ in 0..16 {
+        e = Wrap(Some(Box::new(e)), "layer".to_owned());
+    }
+    let mut samples = ErrorSamples::new();
+    samples.push_error(&e);
+    assert!(samples.is_incomplete(), "truncation was not recorded");
+    let c = scan_samples(samples, &secret);
+    assert!(
+        c.main.exit_code() == 2,
+        "truncated chain was not unscannable"
+    );
+}
+
+#[test]
+fn secr26_failed_format_is_unscannable() {
+    let mut samples = ErrorSamples::new();
+    samples.push_display(&BadFmt);
+    samples.push_display(&"ok");
+    assert!(samples.is_incomplete(), "format failure was not recorded");
+    let c = scan_samples(samples, &runtime_secret());
+    assert!(
+        c.main.exit_code() == 2,
+        "format failure was not unscannable"
+    );
 }
 
 #[test]
 fn secr26_error_sample_clean_chain_is_zero() {
-    assert!(error_scan(|_| Outer(Inner("masked".to_owned())), &runtime_secret()) == 0);
+    assert!(
+        error_scan(|_| Outer(Inner("masked".to_owned())), &runtime_secret())
+            .main
+            .exit_code()
+            == 0
+    );
 }
 
 #[test]

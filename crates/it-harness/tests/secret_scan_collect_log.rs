@@ -34,7 +34,10 @@ fn secr23_log_crate_route_control_detects_one_three_two() {
 
     let c = route_control(|e| {
         match &e {
-            Emission::Leak(l) => log::info!("{}", String::from_utf8_lossy(l)),
+            Emission::Leak(_) => {
+                let l = e.leak_line().expect("leak line");
+                log::info!("{}", String::from_utf8_lossy(&l));
+            }
             Emission::Silent => log::info!("nothing to see"),
             Emission::Redacted(s) => log::info!("value={s:?}"),
         }

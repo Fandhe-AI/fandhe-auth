@@ -110,6 +110,11 @@ pub(super) fn load(s: &Surface, out: Sink<'_>) {
             let b = encode::hex_decode(h.expose().as_bytes()).unwrap_or_default();
             piece(&b, &mut track);
         }
+        SurfaceSource::Incomplete(h) => {
+            let b = encode::hex_decode(h.expose().as_bytes()).unwrap_or_default();
+            piece(&b, &mut track);
+            track(Loaded::Unscannable(Unscannable::SurfaceUnreadable));
+        }
         SurfaceSource::File(p) => read_file(p, &mut track),
         SurfaceSource::Dir(p) => match fs::symlink_metadata(p) {
             Ok(m) if m.file_type().is_dir() => walk(p, 0, &mut track),
@@ -134,7 +139,7 @@ pub(super) fn load(s: &Surface, out: Sink<'_>) {
 /// 登録簿のファイル（解決済みの絶対パス）が面と同じか、その中にあるか。
 pub(super) fn registry_inside(registry: &Path, s: &Surface) -> bool {
     match &s.source {
-        SurfaceSource::Bytes(_) => false,
+        SurfaceSource::Bytes(_) | SurfaceSource::Incomplete(_) => false,
         SurfaceSource::File(p) => p.canonicalize().is_ok_and(|c| c == registry),
         SurfaceSource::Dir(p) => p.canonicalize().is_ok_and(|c| registry.starts_with(c)),
     }
