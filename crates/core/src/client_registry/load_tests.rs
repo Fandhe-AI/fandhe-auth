@@ -687,3 +687,26 @@ fn ocl13_loaded_http_bcl_is_rejected_with_index() {
         "registration 1: rejected item backchannel_logout_uri: must be an https URL"
     );
 }
+
+#[test]
+fn ocl13_loaded_userinfo_bcl_is_rejected_with_index() {
+    use super::backchannel_logout::BackchannelLogoutReason;
+    let uri = format!("{}://{}@rp.example/bcl", "https", "u:p");
+    let mut bad = required("b");
+    bad.push(("backchannel_logout_uri", t(&uri)));
+    let e = load_registrations(vec![entry(required("a")), entry(bad)])
+        .err()
+        .unwrap();
+    assert_eq!(e.index(), 1);
+    match e.failure() {
+        LoadFailure::RejectedBackchannelLogoutUri(r) => {
+            assert_eq!(r.item(), "backchannel_logout_uri");
+            assert_eq!(r.reason(), BackchannelLogoutReason::UserInfo);
+        }
+        other => panic!("unexpected failure: {other:?}"),
+    }
+    assert_eq!(
+        e.to_string(),
+        "registration 1: rejected item backchannel_logout_uri: must not contain user information"
+    );
+}
