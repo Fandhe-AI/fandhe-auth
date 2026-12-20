@@ -19,7 +19,7 @@
 | 実行の段 | `audit-run: stage: no-fetch` の有無 |
 | 道具の版 | `cargo-deny --version`・`cargo-audit audit --version` の出力 |
 | 実行の結果 | `audit-run: result: ` の値。参考結果で、中身の判定は人が行う（`DPOL-35`） |
-| 実行の前後で DB・Cargo.lock が不変か | 未確認（4/4 #373） |
+| 実行の前後で DB・Cargo.lock が不変か | `audit-run: invariant: ` の行（`unchanged`／`changed (...)`／`unreadable`）。行が無いときは「未確認」 |
 
 ## 未記録の規則
 
@@ -29,6 +29,8 @@
 - 2 つの commit が一致しない
 - 値が 40 桁の 16 進でない
 - 必要な行が無い
+
+`audit-run: invariant: unchanged` の行が無いときは、不変の欄を「未確認」とする（`changed`・`unreadable` はその値のまま写し、実行の結果は error になる）。
 
 取得日は、DB の commit の日時・ファイルの mtime・reflog・記入日・`ls-remote`・道具の取得のログのどれでも代えない。
 
