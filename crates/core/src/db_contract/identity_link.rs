@@ -368,7 +368,10 @@ pub enum IdentityLinkOutcome {
     Unchanged,
 }
 
-/// 解除の操作が成功したときの結果（仮称）。
+/// 解除の操作が `Ok` で返す結果（仮称）。
+///
+/// `Unsupported` は成功ではない。解除を行う実装が無く、解除していない（行も記録も何も変えていない）ことを表す。
+/// `Unlinked` だけが解除の成立で、`NotLinked` は連結が無かったことを表す。
 ///
 /// 最後の認証手段を失う解除は結果ではなく [`Rejection::LastLoginMethod`](super::Rejection::LastLoginMethod)。
 /// 成否不明は [`StoreError::Unknown`]（`AUDB-28`）。列挙子を足しても破壊的変更にならない（`non_exhaustive`）。
