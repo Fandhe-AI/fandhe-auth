@@ -19,6 +19,7 @@ use fandhe_auth_core::approval_summary::SummaryItem;
 const SUMMARY: &str = "src/approval_summary.rs";
 const CONFIRM: &str = "src/approval_confirmation.rs";
 const HUMAN_APPROVAL: &str = "src/host_authorizer/human_approval.rs";
+const ADMIN_OPERATION: &str = "src/host_authorizer/admin_operation.rs";
 const REINVITE_ENTRY: &str = "src/host_authorizer/reinvite_entry.rs";
 // HAPR-8: 再招待の確認の明示を受ける入口の名前（固定）。この 2 件だけ。
 const REINVITE_ENTRIES: [&str; 2] = ["accept_admin_body", "accept_ops_attest"];
@@ -974,7 +975,13 @@ fn prod_files() -> Vec<PathBuf> {
     for dir in PROD_SRC {
         rs_files(Path::new(dir), &mut files);
     }
-    for want in [SUMMARY, CONFIRM, HUMAN_APPROVAL, REINVITE_ENTRY] {
+    for want in [
+        SUMMARY,
+        CONFIRM,
+        HUMAN_APPROVAL,
+        ADMIN_OPERATION,
+        REINVITE_ENTRY,
+    ] {
         assert!(
             files.iter().any(|f| f == Path::new(want)),
             "走査した一覧に {want} が無い（パッケージの根で動いていない）"
@@ -1089,6 +1096,11 @@ fn hapr_3_confirmation_has_no_automatic_approver_or_free_text() {
     assert_none(
         "人の承認の入力",
         check_confirmation_inputs(&read(HUMAN_APPROVAL)),
+    );
+    // HAPR-20: 管理者の 5 操作の関門も同じ規則。
+    assert_none(
+        "管理操作の関門の入力",
+        check_confirmation_inputs(&read(ADMIN_OPERATION)),
     );
 }
 
