@@ -8,6 +8,7 @@
 # - 契約テストの本体の語と汎用 CRUD の trait の走査（TASK-584 8/8・AUDB-1・AUDB-3。scripts/check-db-contract.sh。外す引数・環境変数は無い）
 # - 監査の記録が持つ内部 ID の外への出口の走査（TASK-785 4/4・AAUD-42。scripts/check-audit-ids.sh。外す引数・環境変数は無い）
 # - 表への書き込みの走査（TASK-663 4/4・DPOL-7。scripts/check-db-writes.sh。外す引数・環境変数は無い）
+# - 試験用の経路と入力の経路の走査（TASK-676 8/8・DPOL-28・DPOL-30・DPOL-32。scripts/check-test-paths.sh。外す引数・環境変数は無い。python3 3.11 以上〔tomllib〕が要り、無ければ検査不能で失敗）
 # ツールが無い場合は「未検査で成功」にせず失敗させる。
 # 言語固有のチェック（fmt --check・lint・test 等）は派生リポジトリで追記する。
 set -euo pipefail
@@ -46,3 +47,6 @@ log "audit-ids (scripts/check-audit-ids.sh)"
 
 log "db-writes (scripts/check-db-writes.sh)"
 "${DIR}/check-db-writes.sh"
+
+log "test-paths (scripts/check-test-paths.sh)"
+"${DIR}/check-test-paths.sh"
