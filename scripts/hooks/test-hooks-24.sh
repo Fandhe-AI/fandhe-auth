@@ -21,6 +21,7 @@ cc_tree() {
   printf '%s\n' 'pub fn s() {}' > "${root}/crates/secret/src/lib.rs"
   printf '%s\n' 'mod ports;' 'use std::time::Duration;' 'pub fn a(_d: Duration) {}' > "${root}/crates/core/src/lib.rs"
   printf '%s\n' 'pub trait Clock {}' 'pub trait Rng {}' > "${root}/crates/core/src/ports.rs"
+  printf '%s\n' '# macro_rules! の許可表（空）' > "${root}/scripts/check-core-calls-macros.allow"
   printf '%s' "${root}"
 }
 
@@ -189,7 +190,12 @@ cc_run "C12e macro variable as path root" "${t}" 2 "macro-variable-in-path"
 t="$(cc_tree c12f)"
 # shellcheck disable=SC2016 # 単引用符の中は Rust のマクロ変数（展開しない）
 cc_add "${t}" crates/core/src/lib.rs 'macro_rules! a { ($t:ty) => { let _ = <$t as AmbiguousIfImpl<_>>::some_item; $crate::foo::bar() } }'
-cc_run "C12f dollar-crate path and fixed function name behind a macro-variable type pass" "${t}" 0 "K3=0"
+cc_run "C12f dollar-crate path and fixed function name behind a macro-variable type: only the allowlist stops it" "${t}" 2 "macro-rules-not-allowlisted a"
+if [[ "${CC_OUT}" == *"macro-variable-in-path"* ]]; then
+  fail "core-calls: C12f form check does not fire on the allowed shapes" "unexpected macro-variable-in-path: ${CC_OUT}"
+else
+  pass "core-calls: C12f form check does not fire on the allowed shapes"
+fi
 t="$(cc_tree c12g)"
 # shellcheck disable=SC2016 # 単引用符の中は Rust のマクロ変数（展開しない）
 cc_add "${t}" crates/core/src/lib.rs 'macro_rules! m { ($($s:ident)*) => { std::$($s)*::read(p) } }'
@@ -209,7 +215,61 @@ cc_run "C12j macro variable invoked as a macro" "${t}" 2 "macro-variable-in-path
 t="$(cc_tree c12k)"
 # shellcheck disable=SC2016 # 単引用符の中は Rust のマクロ変数（展開しない）
 cc_add "${t}" crates/core/src/lib.rs 'macro_rules! r { ($($x:expr),*) => { foo($($x),*) }; ($t:ty: $($b:tt)+) => { impl<T: ?Sized + $($b)+> Tr for T {} } }'
-cc_run "C12k macro repetition away from path separators passes" "${t}" 0 "K3=0"
+cc_run "C12k macro repetition away from path separators: only the allowlist stops it" "${t}" 2 "macro-rules-not-allowlisted r"
+if [[ "${CC_OUT}" == *"macro-variable-in-path"* ]]; then
+  fail "core-calls: C12k form check does not fire away from path separators" "unexpected macro-variable-in-path: ${CC_OUT}"
+else
+  pass "core-calls: C12k form check does not fire away from path separators"
+fi
+
+# C13 macro_rules! の許可表（マクロの展開は字句の走査では追えないので、定義を許可表で縛る）
+# shellcheck disable=SC2016 # 単引用符の中は Rust のマクロ変数（展開しない）
+mac_src='macro_rules! m { ($a:ident) => { $a() } }'
+t="$(cc_tree c13a)"
+# shellcheck disable=SC2016 # 単引用符の中は Rust のマクロ変数（展開しない）
+cc_add "${t}" crates/core/src/lib.rs "${mac_src}" 'fn g() {}' 'fn f() { m!(g); }'
+cc_run "C13a macro_rules outside the allowlist is not inspectable" "${t}" 2 "macro-rules-not-allowlisted m"
+mac_dig="$(printf '%s' "${CC_OUT}" | grep -o 'macro-rules-not-allowlisted m [0-9a-f]\{64\}' | head -1 | awk '{print $3}')"
+printf 'core\tsrc/lib.rs\tm\t%s\n' "${mac_dig}" >> "${t}/scripts/check-core-calls-macros.allow"
+cc_run "C13b macro_rules exactly as allowlisted passes" "${t}" 0 "core: K1=0"
+cc_add "${t}" crates/core/src/lib.rs "${mac_src}"
+cc_run "C13c macro_rules count increase is not inspectable" "${t}" 2 "macro-rules-not-allowlisted m"
+t2="$(cc_tree c13d)"
+printf 'core\tsrc/lib.rs\tm\t%s\n' "${mac_dig}" >> "${t2}/scripts/check-core-calls-macros.allow"
+cc_run "C13d allowlist row without a definition is not inspectable" "${t2}" 2 "macro-rules-allowlist-row-missing"
+t="$(cc_tree c13e)"
+# shellcheck disable=SC2016 # 単引用符の中は Rust のマクロ変数（展開しない）
+cc_add "${t}" crates/core/src/lib.rs "${mac_src/\$a()/\$a(1)}" 'fn g() {}'
+printf 'core\tsrc/lib.rs\tm\t%s\n' "${mac_dig}" >> "${t}/scripts/check-core-calls-macros.allow"
+cc_run "C13e macro_rules body changed after allowlisting is not inspectable" "${t}" 2 "macro-rules-not-allowlisted m"
+t="$(cc_tree c13f)"
+rm "${t}/scripts/check-core-calls-macros.allow"
+cc_run "C13f missing allowlist file is not inspectable" "${t}" 2 "macro-allowlist-missing"
+t="$(cc_tree c13g)"
+printf 'core\tsrc/lib.rs\tm\tnot-a-digest\n' >> "${t}/scripts/check-core-calls-macros.allow"
+cc_run "C13g malformed allowlist row is not inspectable" "${t}" 2 "macro-allowlist-malformed"
+t="$(cc_tree c13h)"
+# shellcheck disable=SC2016 # 単引用符の中は Rust のマクロ変数（展開しない）
+cc_add "${t}" crates/core/src/lib.rs 'macro_rules! m { ($($s:ident)=>*) => { std::$($s)=>*::fs::read(p) } }' 'fn f() { m!(a); }'
+cc_run "C13h two-token separator repetition outside the allowlist" "${t}" 2 "macro-rules-not-allowlisted m"
+t="$(cc_tree c13i)"
+# shellcheck disable=SC2016 # 単引用符の中は Rust のマクロ変数（展開しない）
+cc_add "${t}" crates/core/src/lib.rs 'macro_rules! n { ($($a:tt)*) => { $($a)* fs::read(p) } }' 'fn f() { n!(std::); }'
+cc_run "C13i path passed by the caller outside the allowlist" "${t}" 2 "macro-rules-not-allowlisted n"
+t="$(cc_tree c13j)"
+# shellcheck disable=SC2016 # 単引用符の中は Rust のマクロ変数（展開しない）
+cc_add "${t}" crates/core/src/lib.rs 'macro_rules! c { ($a:ident, $b:ident) => { ${concat($a, $b)}(p) } }' 'fn f() { c!(a, b); }'
+cc_run "C13j metavariable expression outside the allowlist" "${t}" 2 "macro-rules-not-allowlisted c"
+t="$(cc_tree c13k)"
+cc_add "${t}" crates/core/src/lib.rs 'macro m() {}'
+cc_run "C13k decl_macro is not inspectable" "${t}" 2 "macro-decl-form"
+t="$(cc_tree c13l)"
+cc_add "${t}" crates/core/src/lib.rs '#[cfg_attr(all(), path = "x.rs")]' 'mod x;'
+cc_add "${t}" crates/core/src/x.rs 'fn x() {}'
+cc_run "C13l path attribute hidden in cfg_attr is not inspectable" "${t}" 2 "cfg-attr-hidden-form"
+t="$(cc_tree c13m)"
+cc_add "${t}" crates/core/src/lib.rs '#[cfg(test)]' 'mod tests { macro_rules! k { () => {} } }'
+cc_run "C13m macro_rules in the test range is not counted" "${t}" 0 "core: K1=0"
 
 # C7 引数を渡すと 2（外す口を作らない）
 c7_rc=0

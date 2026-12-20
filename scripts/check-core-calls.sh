@@ -8,6 +8,9 @@
 # 修飾子が別名・std の根に解けない形（super・Self・型の別名・自分の型・ジェネリクス・射影・参照・配列・タプル・マクロ変数）は、合格にせず検査不能にする（〔提案〕。決めるのは人）。
 # マクロ変数・繰り返し `$( … )` がパスの区切りと隣り合う形（`::$x`・`.$x`・`$x::`・`::$( … )*`・`$( … )*::`・区切り語が `::`／`.` の `$( … )::*`。根・別名・crate／self の別によらない）と、
 # マクロ変数を `!` で呼ぶ形（`$n!(…)`。走査しないファイルを取り込める）も検査不能にする。`$crate::` と関数名が固定の `<$t as Tr>::名前` は除く。
+# マクロの展開は字句の走査では追えないので、走査対象の本番コードの macro_rules! の定義を許可表（scripts/check-core-calls-macros.allow。ファイル・名前・定義の語の指紋）で縛る。
+# 許可表に無い定義・定義の中身の変更・件数の増加・実体の無い行・decl_macro（`macro`）・定義の形でない macro_rules・cfg_attr で隠した path／macro 系の属性は検査不能（rc=2）。
+# 新しいマクロは人が許可表に足すまで通らない（〔提案〕）。試験の範囲の定義は対象にしない（本番に入らない）。下の形ごとの検査（`$` の隣り合い・PATH_FS の修飾子）は多層として残す。
 # 限界: 依存の中の読み取り・外部マクロの展開・型の解決が要るメソッド・build.rs・組込み先の実装は見えない。発見的な走査で、
 # 人のレビュー（TASK-83）の代わりにならず、DPOL-1 を確定にしない（CG-2・ACPT-7）。毎回、先に自己試験を流す。
 # 出力は規則 ID・件数・相対パス:行・当たったパス名だけ（ソースの行の中身・絶対パスは出さない）。
@@ -24,7 +27,7 @@ cleanup() { [ -n "${WORK}" ] && rm -rf "${WORK}" 2>/dev/null || true; }
 
 write_judge() {
   cat >"${WORK}/judge.py" <<'PY'
-import os, re, sys, tomllib
+import hashlib, os, re, sys, tomllib
 
 
 class Insp(Exception):
@@ -204,6 +207,7 @@ PATH_FS = {"metadata", "canonicalize", "read_dir", "read_link", "symlink_metadat
     "is_dir", "is_symlink"}
 K3_METHODS = {"canonicalize", "read_dir", "read_link", "symlink_metadata", "try_exists"}
 INFO_MACROS = {"println", "eprintln", "print", "eprint", "dbg", "include_str", "include_bytes", "include", "env", "option_env"}
+CFG_ATTR_HIDE = {"path", "macro_rules", "macro", "macro_export", "macro_use", "include"}
 RULES = ("K1", "K2", "K3", "K4", "K5", "K6")
 
 
@@ -428,7 +432,77 @@ def forbidden_forms(toks):
                 return "include-macro"
             if t[1] == "extern" and isid(toks, i + 1, "crate"):
                 return "extern-crate"
+            if t[1] == "cfg_attr" and isp(toks, i - 1, "["):
+                d, k = 0, i - 1
+                while k < len(toks):
+                    if isp(toks, k, "["):
+                        d += 1
+                    elif isp(toks, k, "]"):
+                        d -= 1
+                        if d == 0:
+                            break
+                    elif toks[k][0] == "id" and toks[k][1] in CFG_ATTR_HIDE:
+                        return "cfg-attr-hidden-form"
+                    k += 1
     return None
+
+
+def macro_defs(toks):
+    """本番の語の並びにある macro_rules! の定義を (名前, 定義の語の指紋, 行) の並びで返す。
+    定義の形でない macro_rules・decl_macro（`macro`）は検査不能。定義の中は指紋に含め、中の入れ子は別に数えない。"""
+    out, n, i = [], len(toks), 0
+    while i < n:
+        t = toks[i]
+        if t[0] == "id" and t[1] == "macro":
+            raise Insp("macro-decl-form")
+        if t[0] == "id" and t[1] == "macro_rules":
+            if not (isp(toks, i + 1, "!") and isid(toks, i + 2) and i + 3 < n and toks[i + 3][0] == "p"
+                    and toks[i + 3][1] in "([{") or isp(toks, i - 1, ".") or isp(toks, i - 1, ":"):
+                raise Insp("macro-rules-form")
+            d, k = 0, i + 3
+            while k < n:
+                if toks[k][0] == "p" and toks[k][1] in "([{":
+                    d += 1
+                elif toks[k][0] == "p" and toks[k][1] in ")]}":
+                    d -= 1
+                    if d == 0:
+                        break
+                k += 1
+            if k >= n:
+                raise Insp("unclosed-bracket")
+            h = hashlib.sha256()
+            for x in toks[i:k + 1]:
+                h.update(("%s\0%s\n" % (x[0], x[1])).encode("utf-8"))
+            out.append((toks[i + 2][1], h.hexdigest(), t[2]))
+            i = k + 1
+            continue
+        i += 1
+    return out
+
+
+def check_macros(prodtok, prod, allow):
+    """走査対象の本番コードの macro_rules! の定義を許可表（(ファイル, 名前, 指紋) の多重集合）と照合する。
+    マクロの展開は字句の走査では追えないので、定義を許可表で縛る。許可表に無い定義・指紋の変化・件数の増加・
+    実体の無い許可表の行は、すべて検査不能（終了コード 2）。"""
+    errs, left = [], {}
+    for row in allow:
+        left[row] = left.get(row, 0) + 1
+    for f in sorted(prod):
+        try:
+            defs = macro_defs(prodtok[f])
+        except Insp as e:
+            errs.append("%s: %s" % (f, e))
+            continue
+        for name, dig, _ in defs:
+            key = (f, name, dig)
+            if left.get(key, 0) > 0:
+                left[key] -= 1
+            else:
+                errs.append("%s: macro-rules-not-allowlisted %s %s" % (f, name, dig))
+    for (f, name, dig), c in sorted(left.items()):
+        if c > 0:
+            errs.append("%s: macro-rules-allowlist-row-missing %s %s" % (f, name, dig))
+    return errs
 
 
 def parse_use(toks, i):
@@ -637,6 +711,8 @@ def sep_adjacent(toks, i):
         if isp(toks, i + 2, ":") and isp(toks, i + 3, ":") and toks[i + 1][1] != "crate":
             return True
         return isp(toks, i + 2, "!") and not isp(toks, i + 3, "=")
+    if isp(toks, i + 1, "{"):
+        return True
     if not isp(toks, i + 1, "("):
         return False
     d, k = 0, i + 1
@@ -803,7 +879,7 @@ def dep_names(doc, ws=None):
     return out
 
 
-def scan_crate(files, manifest, sentinel=None, ws_manifest=""):
+def scan_crate(files, manifest, sentinel=None, ws_manifest="", macro_allow=None):
     """files: crate 内の相対パス -> 本文（src/ の *.rs）。戻り値は辞書（hits・thits・errors・counts・info）。"""
     res = {"hits": [], "thits": [], "errors": [], "nprod": 0, "ntest": 0, "info": {}}
     err = res["errors"]
@@ -852,6 +928,8 @@ def scan_crate(files, manifest, sentinel=None, ws_manifest=""):
             err.append("%s: unreachable" % f)
     if err:
         return res
+    # 許可表の照合は個別の形の検査と重ねる（多層）。どちらの理由も出す
+    merr = check_macros(prodtok, prod, macro_allow) if macro_allow is not None else []
     for f in sorted(files):
         try:
             if f in prod:
@@ -868,6 +946,7 @@ def scan_crate(files, manifest, sentinel=None, ws_manifest=""):
                 res["info"][k] = res["info"].get(k, 0) + v
         except Insp as e:
             err.append("%s: %s" % (f, e))
+    err.extend(merr)
     if sentinel:
         sf, words = sentinel
         t = prodtok.get(sf, [])
@@ -1092,6 +1171,49 @@ def selftest():
     if r["errors"] or got or r["ntest"] != 1:
         bad.append("boundary: cfg(test) mod beside production mod")
 
+    # DPOL-1: マクロの展開は字句の走査では追えないので、macro_rules! の定義を許可表（ファイル・名前・指紋）で縛る
+    def digs(src):
+        return [(LIB, n, d) for n, d, _ in macro_defs(lex(src))]
+
+    def macro_errs(src, allow, extra=None):
+        d = {LIB: src}
+        d.update(extra or {})
+        return run_allow(d, allow)["errors"]
+
+    def run_allow(d, allow):
+        return scan_crate(d, "[package]\nname = \"x\"\n", None, "", allow)
+
+    m1 = "macro_rules! m { ($a:ident) => { $a() } }\nfn f() { m!(g); }"
+    if macro_errs(m1, digs(m1)):
+        bad.append("allowlisted macro_rules is rejected: %s" % macro_errs(m1, digs(m1)))
+    if macro_errs("fn f() {}", []):
+        bad.append("no macro with an empty allowlist is rejected")
+    for k, (src, allow, why) in {
+        "not-allowlisted": (m1, [], "macro-rules-not-allowlisted"),
+        "body-changed": (m1.replace("$a()", "$a(1)"), digs(m1), "macro-rules-not-allowlisted"),
+        "name-changed": (m1.replace("macro_rules! m ", "macro_rules! n ").replace("m!(g)", "n!(g)"), digs(m1), "macro-rules-not-allowlisted"),
+        "count-increase": (m1 + "\n" + m1, digs(m1), "macro-rules-not-allowlisted"),
+        "stale-row": ("fn f() {}", digs(m1), "macro-rules-allowlist-row-missing"),
+        "concat-metavar": ("macro_rules! c { ($a:ident, $b:ident) => { ${concat($a, $b)}(p) } }\nfn f() { c!(a, b); }", [], "macro-rules-not-allowlisted"),
+        "two-token-separator": ("macro_rules! m { ($($s:ident)=>*) => { std::$($s)=>*::fs::read(p) } }\nfn f() { m!(a); }", [], "macro-rules-not-allowlisted"),
+        "path-passed-by-caller": ("macro_rules! n { ($($a:tt)*) => { $($a)* fs::read(p) } }\nfn f() { n!(std::); }", [], "macro-rules-not-allowlisted"),
+        "macro-export": ("#[macro_export]\nmacro_rules! m { () => {} }", [], "macro-rules-not-allowlisted"),
+        "nested-definition": ("macro_rules! o { () => { macro_rules! i { () => { std::fs::read(p) } } } }", [], "macro-rules-not-allowlisted"),
+        "decl-macro": ("macro m() {}", [], "macro-decl-form"),
+        "macro-rules-not-a-definition": ("fn f() { let _ = macro_rules; }", [], "macro-rules-form"),
+        "macro-rules-path-qualified": ("fn f() { ::macro_rules!(x); }", [], "macro-rules-form"),
+        "cfg-attr-path": ("#[cfg_attr(all(), path = \"x.rs\")]\nmod x;", [], "cfg-attr-hidden-form"),
+        "cfg-attr-macro-export": ("#[cfg_attr(all(), macro_export)]\nmacro_rules! m { () => {} }", [], "cfg-attr-hidden-form"),
+    }.items():
+        if not any(why in e for e in macro_errs(src, allow, {"src/x.rs": ""} if k == "cfg-attr-path" else None)):
+            bad.append("macro allowlist %s: want %s, got %s" % (k, why, macro_errs(src, allow)))
+    # ${…}（メタ変数の式）は許可表の外に置けない。許可表が無い走査でも、`$` の直後の `{` は検査不能にする
+    if not any("macro-variable-in-path" in e for e in run({LIB: "macro_rules! c { ($a:ident) => { ${concat($a, x)}(p) } }"})["errors"]):
+        bad.append("metavariable expression is not an error")
+    # 試験の範囲（cfg(test)・試験専用ファイル）の定義は許可表の対象にしない（本番に入らない）
+    tm = "#[cfg(test)]\nmod t { macro_rules! m { () => {} } }\n#[cfg(test)]\nmod u;"
+    if macro_errs(tm, [], {"src/u.rs": "macro_rules! k { () => {} }"}):
+        bad.append("test-range macro_rules is counted")
     err_cases = {
         "unreachable": ({LIB: "", "src/x.rs": ""}, None),
         "mod-not-found": ({LIB: "mod nope;"}, None),
@@ -1153,6 +1275,29 @@ GATE = [("core", ("src/ports.rs", ["Clock", "Rng"]))]
 INFORMATIONAL = [("secret", None)]
 
 
+ALLOW_PATH = "scripts/check-core-calls-macros.allow"
+
+
+def read_allow(root, listed):
+    """macro_rules! の許可表（1 行 = crate・crate 内のファイル・名前・指紋をタブで区切る。# 始まりと空行は無視）。{crate: [(ファイル, 名前, 指紋)]}。"""
+    if ALLOW_PATH not in listed or os.path.islink(os.path.join(root, ALLOW_PATH)):
+        raise Insp("macro-allowlist-missing")
+    try:
+        with open(os.path.join(root, ALLOW_PATH), "rb") as fh:
+            text = fh.read().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        raise Insp("macro-allowlist-unreadable")
+    out = {}
+    for ln in text.split("\n"):
+        if not ln.strip() or ln.startswith("#"):
+            continue
+        parts = ln.split("\t")
+        if len(parts) != 4 or not re.fullmatch(r"[0-9a-f]{64}", parts[3]) or not parts[1].startswith("src/"):
+            raise Insp("macro-allowlist-malformed")
+        out.setdefault(parts[0], []).append((parts[1], parts[2], parts[3]))
+    return out
+
+
 def main():
     if sys.argv[1] == "selftest":
         b = selftest()
@@ -1173,11 +1318,16 @@ def main():
     except (OSError, UnicodeDecodeError):
         print("error: workspace Cargo.toml unreadable")
         sys.exit(2)
+    try:
+        allow = read_allow(root, listed)
+    except Insp as e:
+        print("error: %s" % e)
+        sys.exit(2)
     total, errors = 0, 0
     for name, sen in GATE + INFORMATIONAL:
         gate = (name, sen) in GATE
         files, manifest, e0 = read_crate(root, name, listed)
-        res = scan_crate(files, manifest, sen, wsm) if not e0 else {"hits": [], "thits": [], "errors": e0, "nprod": 0, "ntest": 0, "info": {}}
+        res = scan_crate(files, manifest, sen, wsm, allow.get(name, []) if gate else None) if not e0 else {"hits": [], "thits": [], "errors": e0, "nprod": 0, "ntest": 0, "info": {}}
         tag = "" if gate else "I:"
         for r, f, ln, nm in sorted(res["hits"]):
             print("%slist %s %s:%d %s" % (tag, r, "crates/%s/%s" % (name, f) if not f.startswith("crates/") else f, ln, nm))
@@ -1228,7 +1378,7 @@ main() {
     exit 1
   fi
   log "selftest ok"
-  git -C "${ROOT_DIR}" ls-files -z --cached --others --exclude-standard -- crates/core crates/secret >"${WORK}/files.lst" || {
+  git -C "${ROOT_DIR}" ls-files -z --cached --others --exclude-standard -- crates/core crates/secret scripts/check-core-calls-macros.allow >"${WORK}/files.lst" || {
     log "error: git ls-files failed; cannot inspect"
     exit 2
   }
