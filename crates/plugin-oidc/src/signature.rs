@@ -13,7 +13,7 @@
 
 use core::fmt;
 
-use fandhe_auth_core::external_login::PluginError;
+use fandhe_auth_core::external_login::{ConnectionId, PluginError};
 use fandhe_auth_secret::SecretString;
 
 use crate::id_token::SignatureInput;
@@ -73,11 +73,17 @@ pub(crate) trait JwsVerifyPort {
 /// 署名が合った、という結果だけを表す。作れるのは [`verify_id_token_signature`] の成功だけ。
 /// ペイロードは個人情報を含みうるため秘密値の型で持つ。`Clone`・`Default`・`Display` は実装せず、`Debug` は値を出さない。
 pub(crate) struct VerifiedSignature {
+    connection_id: ConnectionId,
     alg: String,
     payload: SecretString,
 }
 
 impl VerifiedSignature {
+    /// 検証に使った、固定済みの接続の ID。後段が期待値の接続と突き合わせる（`PLG-9`）。
+    pub(crate) fn connection_id(&self) -> &ConnectionId {
+        &self.connection_id
+    }
+
     /// 接続の固定値との一致を確かめた、ヘッダの `alg`。本体の照合に渡す観測値（`TASK-743`）。
     pub(crate) fn alg(&self) -> &str {
         &self.alg
@@ -255,6 +261,7 @@ pub(crate) fn verify_id_token_signature<P: JwsVerifyPort + ?Sized>(
     port.verify(&selected, parts.signing_input.as_bytes(), &signature)
         .map_err(|_| rejected)?;
     Ok(VerifiedSignature {
+        connection_id: input.connection_id().clone(),
         alg,
         payload: SecretString::new(payload),
     })
@@ -262,3 +269,7 @@ pub(crate) fn verify_id_token_signature<P: JwsVerifyPort + ?Sized>(
 
 #[cfg(test)]
 mod tests;
+
+// cfg(test) の範囲に限る試験用の入口（本番ビルドには入らない）。
+#[cfg(test)]
+pub(crate) use tests::verified_for_test;
