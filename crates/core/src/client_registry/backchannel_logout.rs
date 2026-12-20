@@ -145,7 +145,7 @@ fn judge(raw: &str, profile: ProviderProfile) -> Result<(), BackchannelLogoutRea
     if !first_ok || !sb.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')) {
         return Err(Malformed);
     }
-    if scheme.eq_ignore_ascii_case("http") && profile == ProviderProfile::Development {
+    if scheme.eq_ignore_ascii_case("http") && profile.is_development() {
         return judge_dev_http(rest);
     }
     if !scheme.eq_ignore_ascii_case("https") {

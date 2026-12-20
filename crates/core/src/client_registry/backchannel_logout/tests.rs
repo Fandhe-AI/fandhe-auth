@@ -7,6 +7,10 @@ use crate::client_registry::ClientType;
 use crate::client_registry::tests::base;
 use crate::provider_profile::ProviderProfile;
 
+fn dev_profile() -> ProviderProfile {
+    ProviderProfile::development_for_issuer("http://localhost").unwrap()
+}
+
 fn verdict(uri: &str) -> Result<(), R> {
     verdict_in(uri, ProviderProfile::Production)
 }
@@ -180,7 +184,7 @@ fn ocl13_rejection_carries_no_value() {
 }
 
 fn dev(uri: &str) -> Result<(), R> {
-    verdict_in(uri, ProviderProfile::Development)
+    verdict_in(uri, dev_profile())
 }
 
 #[test]
@@ -303,7 +307,7 @@ fn ocl13_dev_rejection_carries_no_value() {
         ),
     ] {
         c.backchannel_logout_uri = Some(uri);
-        let e = check_backchannel_logout_uri(&c, ProviderProfile::Development).unwrap_err();
+        let e = check_backchannel_logout_uri(&c, dev_profile()).unwrap_err();
         for s in [e.to_string(), format!("{e:?}")] {
             assert!(
                 !s.contains(&secret_part) && !s.contains("rp.example") && !s.contains("alice"),

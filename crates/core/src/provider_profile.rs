@@ -2,8 +2,11 @@
 //!
 //! [`ProviderProfile::Development`] が、http の例外を受け付ける唯一の入口である。許すのは scheme を `http` にすることだけで、
 //! userinfo・host・port・path の検査は外れない。`Default` を持たず、bool の引数・feature・環境変数も置かない。
-//! crate の外へ出さない。開発を選べるのを発行者の URL が localhost のときに限る検査と `ValidConfig` への結線は `TASK-273`。
-//! TODO(#3570): 発行者の URL が localhost のときだけ `Development` を選べる検査を足す。
+//! crate の外へ出さない。`Development` は [`ProviderProfile::development_for_issuer`] だけが作り、発行者（`iss`）の host が localhost の
+//! ときに限る（作れなければ `None`）。変種の中身は module の外から作れないので、直接 `Development` を組み立てる経路は無い。
+//! 暫定: `ValidConfig` への結線（設定から `iss` を受けて本構成を選ぶ口）は未実装で、`TASK-273`・#3570 で足す。
+//! それまでは本番の経路から `Development` を作る呼び出しを置かない。
+//! TODO(#3570): `ValidConfig` から `development_for_issuer` を呼ぶ結線を足す。
 
 use crate::url_syntax;
 
@@ -12,8 +15,49 @@ use crate::url_syntax;
 pub(crate) enum ProviderProfile {
     /// 本番。https だけを受け付ける。
     Production,
-    /// 開発。localhost の名前に限り http も受け付ける。
-    Development,
+    /// 開発。localhost の名前に限り http も受け付ける。module の外からは作れない（[`DevToken`]）。
+    Development(DevToken),
+}
+
+/// `Development` を module の外から直接作らせないための印。欄が private なので、この module の外では値を作れない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DevToken(());
+
+impl ProviderProfile {
+    /// 発行者（`iss`）の URL の host が localhost の名前のときだけ `Development` を返す。それ以外・解釈できない形・
+    /// ユーザー情報つきは `None`（本番の発行者では開発を選べない。`DPOL-32`）。
+    pub(crate) fn development_for_issuer(iss: &str) -> Option<Self> {
+        issuer_host_is_localhost(iss).then_some(Self::Development(DevToken(())))
+    }
+
+    /// 開発のプロファイルか。
+    pub(crate) fn is_development(&self) -> bool {
+        matches!(self, Self::Development(_))
+    }
+}
+
+fn issuer_host_is_localhost(iss: &str) -> bool {
+    let Some((scheme, rest)) = iss.split_once("://") else {
+        return false;
+    };
+    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) {
+        return false;
+    }
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..end];
+    if authority.contains('@') || authority.starts_with('[') {
+        return false;
+    }
+    let (host, port) = match authority.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
+    };
+    let port_ok = port.is_none_or(|p| {
+        !p.is_empty()
+            && p.bytes().all(|b| b.is_ascii_digit())
+            && p.parse::<u16>().is_ok_and(|n| n != 0)
+    });
+    port_ok && is_localhost_host(host)
 }
 
 /// 生の host（port・角括弧を含まない）が localhost の名前か。
@@ -72,7 +116,45 @@ mod tests {
     }
 
     #[test]
+    fn dpol32_development_only_for_localhost_issuer() {
+        for iss in [
+            "http://localhost",
+            "https://localhost:8443",
+            "http://a.localhost:3000/path",
+            "HTTP://LOCALHOST",
+        ] {
+            let p = ProviderProfile::development_for_issuer(iss);
+            assert!(p.is_some_and(|p| p.is_development()), "{iss}");
+        }
+    }
+
+    #[test]
+    fn dpol32_development_not_created_for_non_localhost_issuer() {
+        for iss in [
+            "https://auth.example.com",
+            "http://localhost.example.com",
+            "http://127.0.0.1",
+            "http://[::1]",
+            "http://u@localhost",
+            "http://localhost:0",
+            "http://localhost:",
+            "http://localhost:99999",
+            "ftp://localhost",
+            "localhost",
+            "",
+            "http://",
+        ] {
+            assert!(
+                ProviderProfile::development_for_issuer(iss).is_none(),
+                "{iss:?}"
+            );
+        }
+    }
+
+    #[test]
     fn profiles_are_distinct() {
-        assert_ne!(ProviderProfile::Production, ProviderProfile::Development);
+        let dev = ProviderProfile::development_for_issuer("http://localhost").unwrap();
+        assert_ne!(ProviderProfile::Production, dev);
+        assert!(!ProviderProfile::Production.is_development());
     }
 }

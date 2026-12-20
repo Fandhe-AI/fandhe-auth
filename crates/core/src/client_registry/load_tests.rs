@@ -10,6 +10,10 @@ use super::load::{
 };
 use super::{CLIENT_REGISTRATION_ITEM_NAMES, ClientType, TokenEndpointAuthMethod};
 use crate::provider_profile::ProviderProfile;
+
+fn dev_profile() -> ProviderProfile {
+    ProviderProfile::development_for_issuer("http://localhost").unwrap()
+}
 use crate::signing_alg::SigningAlg;
 
 fn load_registrations(
@@ -726,7 +730,7 @@ fn bcl_items(uri: &str) -> Vec<(&'static str, V)> {
 #[test]
 fn ocl13_dev_profile_accepts_localhost_http_and_production_rejects_it() {
     let uri = "http://localhost:8080/bcl";
-    assert!(load_with_profile(vec![entry(bcl_items(uri))], ProviderProfile::Development).is_ok());
+    assert!(load_with_profile(vec![entry(bcl_items(uri))], dev_profile()).is_ok());
     let e = load_with_profile(vec![entry(bcl_items(uri))], ProviderProfile::Production)
         .err()
         .unwrap();
@@ -742,7 +746,7 @@ fn ocl13_dev_profile_rejects_userinfo_for_the_whole_load() {
     let uri = format!("http://{}@localhost/", "u:p");
     let e = load_with_profile(
         vec![entry(required("a")), entry(bcl_items(&uri))],
-        ProviderProfile::Development,
+        dev_profile(),
     )
     .err()
     .unwrap();
