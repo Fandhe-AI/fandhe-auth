@@ -180,7 +180,7 @@ PoC の既知の欠け（`03-poc/ops-resilience/README.md` の (c)(d)。鍵の�
 - 針を作る途中のバイト列と索引の鍵は `SecretString` の外に一時的に残りうる。
 - 置き場の親の検査は親の権限だけを見る。祖先の権限・親の所有者・ACL は見ない。
 - 読み戻しはモード 600 の通常のファイルだけで、開いた後に dev/ino を照合する。プロセスをまたぐ段取りは #1392。
-- 合格は `AAUD-30`・`AAUD-31` を満たしたことにも「確定」にも当たらない（`ACPT-7`・`CG-2`）。発見的な走査で、人のレビュー（`TASK-83`）の代わりにならない。
+- 合格は `AAUD-30`・`AAUD-31` を満たしたことにも「確定」にも当たらない（`ACPT-7`・`CG-2`）。発見的な走査で、`TASK-83` の代わりにならない。
 
 ### #1391・#1392 への引き継ぎ
 
@@ -274,4 +274,36 @@ PoC の既知の欠け（`03-poc/ops-resilience/README.md` の (c)(d)。鍵の�
 
 ## 6/6 結果の記録（#1393）
 
-（6/6 が追記する）
+基準: `origin/main` `1086091f`、spec の pin `2598f1fd`。spec の submodule が worktree に無く、期待の読みは計画の時点の言い換え。
+実行: `make scan-report`（終了コード 0）、`it-harness` の走査系 6 本（43 件）・`trial_run`（11 件、ignored 2）は失敗 0。
+
+```text
+format: fandhe-auth-secret-scan-report/1
+exit: 0
+controls: passed=true raw=1/1 variants=3/3 negatives=2/2
+registry: stages=1 needles=22 bytes=8511
+surface result-file: 3
+surface log: 1
+form Raw: 0
+form Base64: 0
+form Base64Url: 0
+form Hex: 0
+detail=0 wrapped=0 jwt=0 unscannable=0
+```
+
+| 期待 | 対応する結果 | 未確認・差 | 判定 |
+| --- | --- | --- | --- |
+| `AAUD-30` 4 形の一致 0 件 | 上の `form` 4 行と `exit` | 面は試し実行の log・結果ファイルだけ。監査・DB ダンプ・誤り応答は未走査 | （人） |
+| `AAUD-30` JWT の形 0 件 | 上の `jwt=0` | 同上 | （人） |
+| `AAUD-30` 登録簿を実行時に作り成果物の外へ 600 で置く | `scan_registry_file`（モード・置き場の拒否） | SIGKILL では登録簿が残りうる（5/6 の限界） | （人） |
+| `AAUD-30` 確定の範囲の外（他の段の鍵）と外へ移る予定の部分 | なし | 運用の試験（鍵の更新・復元など）の後の走査は未実施。受け先の確認の記録までは行を狭めない | （人） |
+| `AAUD-31` 生の 1 行を 1/1 | `controls` の raw、`deliberate_raw_line_is_detected_one_of_one` | 模擬の出力。実物の Provider の標準出力ではなく、値は乱数 | （人） |
+| `AAUD-31` 変種を 3/3 | `controls` の variants、`deliberate_variants_are_detected_three_of_three` | 同上 | （人） |
+| `AAUD-31` 出さない構成が 2 回とも 0 件 | `controls` の negatives、`non_leaking_configurations_are_zero_twice` | 2 構成は「値を書かない」と `SecretString` の `{:?}`で、spec の根拠の構成とは違う | （人） |
+| `AAUD-31` 期待と違えば走査を失敗 | `mismatch_with_expectation_fails_the_scan`・`unscannable_controls_fail_the_scan` | 発見的な走査 | （人） |
+
+位置づけ: 判定は人が行う（`ACPT-7`・`CG-2`）。合格は `AAUD-30`・`AAUD-31` を満たしたことにも確定にも当たらない。証拠は〔仮想〕〔モック〕で、〔実機〕の項目を確定にしない。`TASK-83` の代わりにならない。
+
+残り: 面の網羅（`TASK-518`・`TASK-519`・`TASK-510`）、実物の Provider の出力による対照、`docs/harness/load.md` の古い「結線が未実施」の記述、1/6 の未決。
+
+受け入れ条件: 結果の記録（上の区画）・期待ごとの一覧（上の表）・判定は人が行う旨（位置づけ）。判定は（人）。
