@@ -93,7 +93,7 @@ mod client_registry;
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until the module name and placement are confirmed by a human; the decision lands in TASK-523 2/8 and 3/8"
+        reason = "crate-private until the module name and publicity are confirmed by a human; the decision lands in TASK-523 2/8 and 3/8"
     )
 )]
 mod csrf_gate;
