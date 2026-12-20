@@ -142,7 +142,7 @@ fn verdict_refuses_trial_count_mismatch() {
     );
 }
 
-fn run_bundled_label(
+fn run_with_path_and_verdict(
     path: impl Fn() -> Box<dyn crate::frame::RefreshPath>,
     expect_overlap: bool,
     c: Composition,
@@ -158,7 +158,7 @@ fn is_relogin_err(e: Result<(), VerdictError>) -> bool {
 
 #[test]
 fn control_unbundled_path_fails_bundled_verdict() {
-    let e = run_bundled_label(
+    let e = run_with_path_and_verdict(
         || Box::new(crate::paths::UnbundledPath),
         false,
         Composition::Bundled,
@@ -168,7 +168,7 @@ fn control_unbundled_path_fails_bundled_verdict() {
 
 #[test]
 fn control_not_storing_fails_bundled_verdict() {
-    let e = run_bundled_label(
+    let e = run_with_path_and_verdict(
         || Box::new(crate::paths::ClientBundledPath::without_store()),
         false,
         Composition::Bundled,
@@ -178,7 +178,7 @@ fn control_not_storing_fails_bundled_verdict() {
 
 #[test]
 fn control_serial_path_fails_on_provider_arrivals() {
-    let e = run_bundled_label(
+    let e = run_with_path_and_verdict(
         || Box::new(crate::paths::SerialPath::new()),
         false,
         Composition::Bundled,
@@ -194,7 +194,7 @@ fn control_serial_path_fails_on_provider_arrivals() {
 
 #[test]
 fn control_leader_only_fails_on_not_all_renewed() {
-    let e = run_bundled_label(
+    let e = run_with_path_and_verdict(
         || Box::new(crate::paths::LeaderOnlyPath::new()),
         false,
         Composition::Bundled,
@@ -211,7 +211,7 @@ fn control_leader_only_fails_on_not_all_renewed() {
 
 #[test]
 fn control_bundled_path_fails_unbundled_verdict() {
-    let e = run_bundled_label(
+    let e = run_with_path_and_verdict(
         || Box::new(crate::paths::ClientBundledPath::new()),
         false,
         Composition::Unbundled,
