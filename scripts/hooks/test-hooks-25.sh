@@ -123,6 +123,8 @@ fa_has "record: remote fetches line" "fetch-advisory-db: remote fetches: 1"
 fa_has "record: commit line" "fetch-advisory-db: commit: $(fa_head "${fa_up}")"
 fa_has "record: result line" "fetch-advisory-db: result: ok"
 fa_ok "output has no absolute path" test -z "$(grep -F -- "${work_dir}" "${work_dir}/out" || true)"
+fa_ok "record: fetched-at line is UTC ISO8601" grep -Eq '^fetch-advisory-db: fetched at \(UTC\): [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' "${work_dir}/out"
+fa_ok "record: commit line is 40 hex" grep -Eq '^fetch-advisory-db: commit: [0-9a-f]{40}$' "${work_dir}/out"
 
 # 2: 古い DB（上流で改名・削除されたファイルが残らない）
 fa_fx
@@ -298,6 +300,8 @@ fa_ok "pass: no fetch subcommand" test "$(ra_count 'deny|.*|fetch')" = "0" -a "$
 fa_ok "pass: no git network use" test -z "$(grep -E 'fetch|clone|pull' "${fa_log}" || true)"
 fa_has "record: result ok" "audit-run: result: ok"
 fa_has "record: db commit" "audit-run: db commit: $(fa_head "$(fa_adb)")"
+fa_ok "record: audit-run db commit matches a 40 hex commit" grep -Eq '^audit-run: db commit: [0-9a-f]{40}$' "${work_dir}/out"
+fa_ok "record: stage line is no-fetch" grep -qxF 'audit-run: stage: no-fetch' "${work_dir}/out"
 fa_ok "output has no absolute path" test -z "$(grep -F -- "${work_dir}" "${work_dir}/out" || true)"
 
 # 1 の形（残りの実行は全部流れる）
@@ -386,5 +390,17 @@ ra_scan() { # 標準入力の行から、起動の形（直後にフラグが続
 fa_ok "static scan: scripts have no run without fixed flags" test "$(cat "${HOOKS_DIR}"/../run-dependency-audit.sh "${HOOKS_DIR}"/../check-rsa-absent.sh | ra_scan)" = "0"
 fa_ok "static scan: positive control detects a run without --disable-fetch" test "$(printf '%s\n' 'cargo-deny --locked check bans' | ra_scan)" = "1"
 fa_ok "static scan: positive control detects cargo audit via cargo" test "$(printf '%s\n' 'cargo audit --no-fetch' | ra_scan)" = "1"
+
+# 記録の様式（docs/dependency-audit/record-form.md）が引く出力の行が、スクリプトの echo と様式の両方にある
+rf_form="${HOOKS_DIR}/../../docs/dependency-audit/record-form.md"
+rf_line() { # <スクリプト> <行>
+  grep -qF -- "echo \"$2" "${HOOKS_DIR}/../$1" && grep -qF -- "$2" "${rf_form}"
+}
+fa_ok "record form: fetch commit line" rf_line fetch-advisory-db.sh "fetch-advisory-db: commit: "
+fa_ok "record form: fetch time line" rf_line fetch-advisory-db.sh "fetch-advisory-db: fetched at (UTC): "
+fa_ok "record form: run db commit line" rf_line run-dependency-audit.sh "audit-run: db commit: "
+fa_ok "record form: run stage line" rf_line run-dependency-audit.sh "audit-run: stage: no-fetch"
+fa_ok "record form: run result line" rf_line run-dependency-audit.sh "audit-run: result: "
+fa_ok "record form: positive control rejects an unknown line" test "$(rf_line fetch-advisory-db.sh "fetch-advisory-db: no-such-line: " && echo y || echo n)" = "n"
 
 finish "part 25"
