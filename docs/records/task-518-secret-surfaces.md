@@ -99,3 +99,33 @@
 | --- | --- | --- |
 | 運用の試験の後にログと誤りの応答の見本が集まる | 1・2 節（本番の経路は 4 節の限界） | （人） |
 | 集めたものを走査の入力として渡せる | 1 節 | （人） |
+
+## 3/6 監査の応答と stub の記録の収集（#1406）
+
+〔提案〕（名前は仮称で、人が確認する）。収集の部品は `crates/it-harness/src/secret_scan/collect_store.rs`。走査の入力は `TASK-500` の `Surface`（`SurfaceKind::Audit`・`SurfaceKind::StubStore`）。
+
+### 1. 型と契約
+- `RecordSamples`: `audit()`・`stub_store()` の 2 種類だけ作れる。`push_field`・`push_bytes`・`push_debug` と、記録の型ごとの書き出し（Logout・本人トークン・assertion の呼び出し・生存確認・フィード・障害注入・console の呼び出し）を持つ。本文は 16 進の `SecretString`。`Debug` は件数と取りこぼしの有無だけ。
+- `Debug` が値を伏せる型（`FeedEntry` 等）は `{:?}` で集めると何も出ない面になるので、欄を明示して書き出す。構造体は全ての欄を分解して書くので、欄が増えるとコンパイルが止まる。
+- `collect_rp_session`・`collect_console_session`: 起動中のハンドルから集める。起動前・停止後・lock の毒化は取りこぼしとして覚え、面は検査不能（2）になる。
+- 空の `RecordSamples` も面にして、空を許す口は持たない（走査側で検査不能）。
+
+### 2. 陽性対照（試験名）
+- `route_control` を記録の型ごとに通す（`secr23_logout_…`・`secr23_identity_…`・`secr23_assertion_…`・`secr23_feed_…`・`secr26_audit_…`）。生 1/1・変種 3/3・出さない 2/2。対照の判定は種類 `Log` の面だけを見るため、対照では `into_control_surface` で種類を置き換える。
+- 記録用: `Debug` だけで集めるとフィードの値が 0 件になる（`secr23_debug_only_…`）。
+- 起動中の stub から集めて走査する試験は〔仮想〕で、発行者を起動した運用の試験ではない（`task518_running_stubs_…`）。
+
+### 3. 監査の経路
+- 型の辺（`core`・`db-tests`）は `it-harness` に無いので、監査の行は `adapter-pg` の試験で取る（`crates/adapter-pg/tests/audit_scan_pg.rs`。`#[ignore]`・Docker 必須・`make it-db`。CI には載らない）。
+- 表 `audit_entries` を `row_to_json` で全ての列ごと平文に読み戻し、`RecordSamples::audit` に渡す（`ReadBackAuditEntry` の `Debug` は伏せるので使わない）。空の表は検査不能、入れた値は当たり、別の登録簿は 0 件。
+
+### 4. 限界・引き継ぎ・人の確認が要る点
+- 依存・許可表・Cargo.toml は変えていない。console の stub の保存先の走査は 5/6、6 種の面を 1 つの `ScanPlan` で流すのは 4/6（同時に組めるのは `adapter-pg` の試験だけ）。
+- 人の確認: 名前と置き場・stub が受けた中身（`push_bytes`）を面に足すか・監査を生の行で取ること・`Debug` に頼らない書き出し・対照用の面の置き換え。
+- フィードの `jti` は claims にも入るので 1 行の対照にならず、claims の値とカーソルで対照にした。
+
+### 5. 受け入れ条件との対応
+| 受け入れ条件 | 当たる節 | 判定 |
+| --- | --- | --- |
+| 監査の応答と stub の記録が集まる | 1〜3 節 | （人） |
+| 集めたものを走査の入力として渡せる | 1 節（`into_surface`） | （人） |
