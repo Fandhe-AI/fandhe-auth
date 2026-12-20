@@ -82,6 +82,18 @@ pub(crate) fn decode_string(raw: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// `raw` が JSON の整数の字句（`-?(0|[1-9][0-9]*)`）ちょうど 1 個で `i64` に収まるなら、その値を返す。
+/// 小数・指数・`+`・先頭ゼロ・前後の空白・`i64` を超える値は `None`（受理を絞る向き。`exp` 等の NumericDate 用）。
+/// 写し元は core の `dpop` の `parse_integer`（非公開）。統合するかは人の確認待ち（`TASK-83`）。
+pub(crate) fn decode_integer(raw: &str) -> Option<i64> {
+    let digits = raw.strip_prefix('-').unwrap_or(raw);
+    let b = digits.as_bytes();
+    if b.is_empty() || !b.iter().all(u8::is_ascii_digit) || (b[0] == b'0' && b.len() > 1) {
+        return None;
+    }
+    raw.parse::<i64>().ok()
+}
+
 struct Parser<'a> {
     text: &'a str,
     s: &'a [u8],
@@ -343,7 +355,9 @@ impl<'a> Parser<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{array_elements, decode_string, is_single_object, top_level_members};
+    use super::{
+        array_elements, decode_integer, decode_string, is_single_object, top_level_members,
+    };
 
     #[test]
     fn plg_8_accepts_single_objects() {
@@ -430,6 +444,44 @@ mod tests {
         );
         for bad in ["", "{}", "[1,]", "[1", "1]", "[\"a\":1]", "[] []", "[1,,2]"] {
             assert!(array_elements(bad).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn plg_9_decode_integer_accepts_only_integer_lexemes() {
+        for (raw, want) in [
+            ("0", 0),
+            ("1", 1),
+            ("-1", -1),
+            ("-0", 0),
+            ("1700000000", 1_700_000_000),
+            ("9223372036854775807", i64::MAX),
+            ("-9223372036854775808", i64::MIN),
+        ] {
+            assert_eq!(decode_integer(raw), Some(want), "{raw}");
+        }
+        for bad in [
+            "01",
+            "+1",
+            "1.0",
+            "1.5",
+            "1e9",
+            "1E9",
+            "-",
+            "",
+            " 1",
+            "1 ",
+            "\"1\"",
+            "null",
+            "true",
+            "[]",
+            "{}",
+            "[1]",
+            "--1",
+            "9223372036854775808",
+            "-9223372036854775809",
+        ] {
+            assert_eq!(decode_integer(bad), None, "{bad}");
         }
     }
 }
