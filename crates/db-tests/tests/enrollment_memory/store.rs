@@ -14,6 +14,13 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_core::external_assertion::ConnectionId;
 use fandhe_auth_db_tests::contract::enrollment::EnrollmentSeed;
+use fandhe_auth_db_tests::contract::enrollment::grant::injection::{
+    FirstPasskeyGrantInterrupted, GrantConsumeInjection, GrantIssueInjection,
+};
+use fandhe_auth_db_tests::contract::enrollment::grant::{
+    FirstPasskeyGrantConditionSeed, FirstPasskeyGrantReadBack, FirstPasskeyGrantRestoreRevocation,
+    GrantEffects,
+};
 use std::future::{Future, ready};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
@@ -26,6 +33,7 @@ enum GrantStatus {
 }
 
 /// 許可の 1 行（試験用）。`sid` の照合は試験の中の `expose()` 同士に限る（SECR-10）。
+#[derive(Clone)]
 struct GrantRow {
     id: FirstPasskeyGrantId,
     principal: PrincipalId,
@@ -50,11 +58,11 @@ impl GrantRow {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct State {
     grants: Vec<GrantRow>,
     /// 成功した変更の記録。変更と同じロックの中で積む（HOST-11・HOST-12）。
-    records: Vec<ChangeKind>,
+    records: Vec<(PrincipalId, ChangeKind)>,
     /// 判定材料（試験用の私的な集合。入力の形は TASK-759 と人の確認待ち）。既定は空で、全て有効。
     unlinked: Vec<ExternalIdentityKey>,
     disabled_connections: Vec<ConnectionId>,
@@ -124,7 +132,13 @@ impl MemoryEnrollmentStore {
 
     /// 積まれた記録の種別（試験用）。
     pub fn record_kinds_for_test(&self) -> Vec<ChangeKind> {
-        self.state.lock().unwrap().records.clone()
+        self.state
+            .lock()
+            .unwrap()
+            .records
+            .iter()
+            .map(|(_, k)| *k)
+            .collect()
     }
 
     /// 失効済みを含む credential の行数（試験用）。
@@ -132,38 +146,16 @@ impl MemoryEnrollmentStore {
         self.state.lock().unwrap().creds.len()
     }
 
-    fn issue_now(&self, grant: Recorded<NewFirstPasskeyGrant>) -> Result<(), StoreError> {
-        let (n, recs) = grant.into_parts();
+    fn issue_now(
+        &self,
+        grant: Recorded<NewFirstPasskeyGrant>,
+        stop: Option<GrantIssueInjection>,
+    ) -> Result<(), StoreError> {
         let mut g = self.state.lock().map_err(|_| StoreError::Unknown)?;
-        // 全ての判定を通してから書く。拒否のときは何も変えない。
-        if g.disabled_principals.contains(n.principal()) {
-            return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
-        }
-        match g.enrollments.iter().find(|(p, _)| p == n.principal()) {
-            None => return Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
-            Some((_, CredentialEnrollment::Enrolled)) => {
-                return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
-            }
-            Some(_) => {}
-        }
-        if g.grants.iter().any(|r| &r.id == n.id()) {
-            return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
-        }
-        for r in g.grants.iter_mut() {
-            if &r.principal == n.principal() && r.status == GrantStatus::Pending {
-                r.status = GrantStatus::Revoked;
-            }
-        }
-        g.grants.push(GrantRow {
-            id: n.id().clone(),
-            principal: n.principal().clone(),
-            identity: n.identity().clone(),
-            sid: n.sid().clone(),
-            expires_at_ms: n.expires_at_ms(),
-            status: GrantStatus::Pending,
-            route: FirstPasskeyGrantRoute::Reissue,
-        });
-        g.records.extend(recs.iter().map(|r| r.kind()));
+        // 写しに書き、最後まで進んだときだけ入れ替える。途中の失敗は何も残さない（同じ単位）。
+        let mut w = g.clone();
+        issue_steps(&mut w, grant, stop)?;
+        *g = w;
         Ok(())
     }
 
@@ -171,50 +163,12 @@ impl MemoryEnrollmentStore {
         &self,
         redemption: Recorded<FirstPasskeyGrantRedemption>,
         now_ms: i64,
+        stop: Option<GrantConsumeInjection>,
     ) -> Result<(), StoreError> {
-        let (r, recs) = redemption.into_parts();
         let mut g = self.state.lock().map_err(|_| StoreError::Unknown)?;
-        let uniform = StoreError::Rejected(Rejection::AlreadyConsumed);
-        // THRT-25: 結び付きの不一致・無い・使用済み・無効は一様に AlreadyConsumed。
-        let Some(idx) = g.grants.iter().position(|x| {
-            &x.id == r.id()
-                && x.status == GrantStatus::Pending
-                && x.binds(r.principal(), r.identity(), r.sid())
-        }) else {
-            return Err(uniform);
-        };
-        let key = g.grants[idx].identity.clone();
-        if g.unlinked.contains(&key)
-            || g.disabled_connections.contains(key.connection_id())
-            || g.disabled_principals.contains(r.principal())
-        {
-            return Err(uniform);
-        }
-        // AUDB-16: ちょうどは期限切れ。
-        if now_ms >= g.grants[idx].expires_at_ms {
-            return Err(StoreError::Rejected(Rejection::Expired));
-        }
-        match g.enrollments.iter().find(|(p, _)| p == r.principal()) {
-            None => return Err(uniform),
-            Some((_, CredentialEnrollment::Enrolled)) => {
-                return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
-            }
-            Some(_) => {}
-        }
-        let cred = r.credential();
-        if g.creds.iter().any(|(_, id, _)| id == cred.credential_id()) {
-            return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
-        }
-        g.grants[idx].status = GrantStatus::Consumed;
-        g.creds.push((
-            cred.principal().clone(),
-            cred.credential_id().clone(),
-            false,
-        ));
-        if let Some((_, e)) = g.enrollments.iter_mut().find(|(p, _)| p == r.principal()) {
-            *e = CredentialEnrollment::Enrolled;
-        }
-        g.records.extend(recs.iter().map(|x| x.kind()));
+        let mut w = g.clone();
+        consume_steps(&mut w, redemption, now_ms, stop)?;
+        *g = w;
         Ok(())
     }
 
@@ -270,6 +224,119 @@ impl MemoryEnrollmentStore {
     }
 }
 
+/// 再発行の段。契約の文の並びに沿い、`stop` の位置に着いたら `Unknown` を返す（注入の経路も同じ関数を通る）。
+fn issue_steps(
+    g: &mut State,
+    grant: Recorded<NewFirstPasskeyGrant>,
+    stop: Option<GrantIssueInjection>,
+) -> Result<(), StoreError> {
+    let hit = |at| {
+        if stop == Some(at) {
+            Err(StoreError::Unknown)
+        } else {
+            Ok(())
+        }
+    };
+    let (n, recs) = grant.into_parts();
+    if g.disabled_principals.contains(n.principal()) {
+        return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+    }
+    match g.enrollments.iter().find(|(p, _)| p == n.principal()) {
+        None => return Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
+        Some((_, CredentialEnrollment::Enrolled)) => {
+            return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
+        }
+        Some(_) => {}
+    }
+    if g.grants.iter().any(|r| &r.id == n.id()) {
+        return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
+    }
+    for r in g.grants.iter_mut() {
+        if &r.principal == n.principal() && r.status == GrantStatus::Pending {
+            r.status = GrantStatus::Revoked;
+        }
+    }
+    hit(GrantIssueInjection::AfterRevokeOld)?;
+    g.grants.push(GrantRow {
+        id: n.id().clone(),
+        principal: n.principal().clone(),
+        identity: n.identity().clone(),
+        sid: n.sid().clone(),
+        expires_at_ms: n.expires_at_ms(),
+        status: GrantStatus::Pending,
+        route: FirstPasskeyGrantRoute::Reissue,
+    });
+    hit(GrantIssueInjection::AfterInsertNew)?;
+    g.records
+        .extend(recs.iter().map(|r| (n.principal().clone(), r.kind())));
+    hit(GrantIssueInjection::AfterRecord)?;
+    hit(GrantIssueInjection::BeforeCommit)
+}
+
+/// 消費の段。`issue_steps` と同じ作りで、全ての判定を通してから書く。
+fn consume_steps(
+    g: &mut State,
+    redemption: Recorded<FirstPasskeyGrantRedemption>,
+    now_ms: i64,
+    stop: Option<GrantConsumeInjection>,
+) -> Result<(), StoreError> {
+    let hit = |at| {
+        if stop == Some(at) {
+            Err(StoreError::Unknown)
+        } else {
+            Ok(())
+        }
+    };
+    let (r, recs) = redemption.into_parts();
+    let uniform = StoreError::Rejected(Rejection::AlreadyConsumed);
+    // THRT-25: 結び付きの不一致・無い・使用済み・無効は一様に AlreadyConsumed。
+    let Some(idx) = g.grants.iter().position(|x| {
+        &x.id == r.id()
+            && x.status == GrantStatus::Pending
+            && x.binds(r.principal(), r.identity(), r.sid())
+    }) else {
+        return Err(uniform);
+    };
+    let key = g.grants[idx].identity.clone();
+    if g.unlinked.contains(&key)
+        || g.disabled_connections.contains(key.connection_id())
+        || g.disabled_principals.contains(r.principal())
+    {
+        return Err(uniform);
+    }
+    // AUDB-16: ちょうどは期限切れ。
+    if now_ms >= g.grants[idx].expires_at_ms {
+        return Err(StoreError::Rejected(Rejection::Expired));
+    }
+    match g.enrollments.iter().find(|(p, _)| p == r.principal()) {
+        None => return Err(uniform),
+        Some((_, CredentialEnrollment::Enrolled)) => {
+            return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
+        }
+        Some(_) => {}
+    }
+    let cred = r.credential();
+    if g.creds.iter().any(|(_, id, _)| id == cred.credential_id()) {
+        return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
+    }
+    g.grants[idx].status = GrantStatus::Consumed;
+    hit(GrantConsumeInjection::AfterGrantUpdate)?;
+    g.creds.push((
+        cred.principal().clone(),
+        cred.credential_id().clone(),
+        false,
+    ));
+    hit(GrantConsumeInjection::AfterCredentialInsert)?;
+    if let Some((_, e)) = g.enrollments.iter_mut().find(|(p, _)| p == r.principal()) {
+        *e = CredentialEnrollment::Enrolled;
+    }
+    hit(GrantConsumeInjection::AfterEnrollmentUpdate)?;
+    g.records
+        .extend(recs.iter().map(|x| (r.principal().clone(), x.kind())));
+    hit(GrantConsumeInjection::AfterRecord)?;
+    hit(GrantConsumeInjection::BeforeCommit)
+}
+
 impl std::fmt::Debug for MemoryEnrollmentStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("MemoryEnrollmentStore(..)")
@@ -293,7 +360,7 @@ impl EnrollmentStore for MemoryEnrollmentStore {
         &self,
         grant: Recorded<NewFirstPasskeyGrant>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        ready(self.issue_now(grant))
+        ready(self.issue_now(grant, None))
     }
 
     fn consume_first_passkey_grant(
@@ -301,7 +368,7 @@ impl EnrollmentStore for MemoryEnrollmentStore {
         redemption: Recorded<FirstPasskeyGrantRedemption>,
         now_ms: i64,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        ready(self.consume_now(redemption, now_ms))
+        ready(self.consume_now(redemption, now_ms, None))
     }
 
     fn find_pending_first_passkey_grant(
@@ -311,6 +378,102 @@ impl EnrollmentStore for MemoryEnrollmentStore {
         now_ms: i64,
     ) -> impl Future<Output = Result<Option<PendingFirstPasskeyGrant>, StoreError>> + Send {
         ready(self.find_now(principal, sid, now_ms))
+    }
+}
+
+impl FirstPasskeyGrantReadBack for MemoryEnrollmentStore {
+    fn grant_effects(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<GrantEffects, StoreError>> + Send {
+        ready(self.state.lock().map_err(|_| StoreError::Unknown).map(|g| {
+            let n = |s| {
+                g.grants
+                    .iter()
+                    .filter(|r| &r.principal == principal && r.status == s)
+                    .count()
+            };
+            let rec = |k| {
+                g.records
+                    .iter()
+                    .filter(|(p, kind)| p == principal && *kind == k)
+                    .count()
+            };
+            GrantEffects {
+                pending: n(GrantStatus::Pending),
+                consumed: n(GrantStatus::Consumed),
+                revoked: n(GrantStatus::Revoked),
+                credentials: g.creds.iter().filter(|(p, _, _)| p == principal).count(),
+                issuance_records: rec(ChangeKind::FirstPasskeyGrantIssuance),
+                consumption_records: rec(ChangeKind::FirstPasskeyGrantConsumption),
+            }
+        }))
+    }
+}
+
+impl FirstPasskeyGrantConditionSeed for MemoryEnrollmentStore {
+    fn mark_identity_unlinked(
+        &self,
+        key: &ExternalIdentityKey,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.unlink_for_test(key);
+        ready(Ok(()))
+    }
+
+    fn mark_connection_inactive(
+        &self,
+        connection: &ConnectionId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.disable_connection_for_test(connection);
+        ready(Ok(()))
+    }
+
+    fn mark_principal_inactive(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.disable_principal_for_test(principal);
+        ready(Ok(()))
+    }
+}
+
+impl FirstPasskeyGrantRestoreRevocation for MemoryEnrollmentStore {
+    fn revoke_all_usable_first_passkey_grants(
+        &self,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(
+            self.state
+                .lock()
+                .map_err(|_| StoreError::Unknown)
+                .map(|mut g| {
+                    for r in g
+                        .grants
+                        .iter_mut()
+                        .filter(|r| r.status == GrantStatus::Pending)
+                    {
+                        r.status = GrantStatus::Revoked;
+                    }
+                }),
+        )
+    }
+}
+
+impl FirstPasskeyGrantInterrupted for MemoryEnrollmentStore {
+    fn issue_first_passkey_grant_interrupted(
+        &self,
+        grant: Recorded<NewFirstPasskeyGrant>,
+        at: GrantIssueInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(self.issue_now(grant, Some(at)))
+    }
+
+    fn consume_first_passkey_grant_interrupted(
+        &self,
+        redemption: Recorded<FirstPasskeyGrantRedemption>,
+        now_ms: i64,
+        at: GrantConsumeInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(self.consume_now(redemption, now_ms, Some(at)))
     }
 }
 
