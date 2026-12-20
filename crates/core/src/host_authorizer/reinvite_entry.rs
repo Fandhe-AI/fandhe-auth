@@ -131,10 +131,15 @@ mod tests {
     };
     use super::*;
     use crate::audit_writer::AuditEvent;
+    use crate::audit_writer::AuditWriter;
     use crate::db_contract::PrincipalId;
+    use crate::db_contract::{AuditStore, NewAuditEntry, StoreError};
     use core::future::Future;
     use core::pin::pin;
     use core::task::{Context, Poll, Waker};
+    use std::collections::HashSet;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     macro_rules! assert_not_impl {
         ($t:ty: $($bound:tt)+) => {
@@ -417,6 +422,336 @@ mod tests {
                     HumanApprovalOutcome::Refused(_)
                 ));
             }
+        }
+    }
+
+    // HAPR-10・HAPR-9・D-2026-12-12-13: 構造に合わない注記の拒否を分類ごとに 100 件ずつ流す〔モック〕。
+    // 欠陥は 1 件に 1 つだけ。分類 1・5・6 は欠陥の値が 1 つなので、100 件の差は方法・正しい欄・経路の主体で付ける。
+    // 語から列挙への変換と `400` への写しは組込み先の担当で、ここは `None` で届く契約までを確かめる。
+    // TODO(TASK-263): 再招待の発行の実数は結線の後に数える。ここの「発行」は判定が条件を満たした件数。
+    const ALLOWED: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    const N: usize = 100;
+
+    #[derive(Clone)]
+    struct Case {
+        confirmed: Option<bool>,
+        method: Option<HumanConfirmationMethod>,
+        id: Option<String>,
+    }
+
+    #[derive(Clone, Copy)]
+    enum Entry {
+        Admin,
+        Ops,
+    }
+
+    #[derive(Default, Debug, PartialEq, Eq)]
+    struct Counts {
+        rejected: usize,
+        accepted: usize,
+        conditions_met: usize,
+        events: usize,
+        appended: usize,
+    }
+
+    struct CountingStore(Arc<AtomicUsize>);
+
+    impl AuditStore for CountingStore {
+        fn append_audit_entry(
+            &self,
+            _: &NewAuditEntry,
+        ) -> impl Future<Output = Result<(), StoreError>> + Send {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            core::future::ready(Ok(()))
+        }
+    }
+
+    fn call(e: Entry, c: &Case) -> Result<ReinviteConfirmation, ReinviteEntryRejected> {
+        match e {
+            Entry::Admin => accept_admin_body(body(c.confirmed, c.method, c.id.as_deref())),
+            Entry::Ops => accept_ops_attest(ops(c.confirmed, c.method, c.id.as_deref())),
+        }
+    }
+
+    /// 入口 → 判定 → 監査の組み立て → 追記の順に通し、各段を数える。
+    fn drive(e: Entry, cases: &[Case]) -> Counts {
+        let a = ActorId::new("actor-1").unwrap();
+        let r = ResourceId::new("res-1").unwrap();
+        let mark = run(authorize_admin_action(
+            &AlwaysAllow,
+            &a,
+            AdminAction::Reinvite,
+            &r,
+        ))
+        .unwrap();
+        let stored = Arc::new(AtomicUsize::new(0));
+        let writer = AuditWriter::new(CountingStore(stored.clone()));
+        let mut n = Counts::default();
+        for (i, c) in cases.iter().enumerate() {
+            let conf = match call(e, c) {
+                Err(err) => {
+                    assert_eq!(err, ReinviteEntryRejected, "case {i}");
+                    n.rejected += 1;
+                    continue;
+                }
+                Ok(conf) => conf,
+            };
+            n.accepted += 1;
+            if !matches!(
+                judge_human_approval(&mark, conf.approval_input(true, true)),
+                HumanApprovalOutcome::ConditionsMet
+            ) {
+                continue;
+            }
+            n.conditions_met += 1;
+            let actor = PrincipalId::new(vec![1, i as u8]).unwrap();
+            let target = PrincipalId::new(vec![2, i as u8]).unwrap();
+            let ev = AuditEvent::reinvite_issued(
+                actor,
+                target,
+                conf.human_confirmed(),
+                conf.attestation(),
+                7,
+            );
+            if let Some(ev) = ev {
+                n.events += 1;
+                run(writer.record(&ev)).unwrap();
+            }
+        }
+        n.appended = stored.load(Ordering::SeqCst);
+        n
+    }
+
+    fn method_at(i: usize) -> Option<HumanConfirmationMethod> {
+        Some(METHODS[i % METHODS.len()])
+    }
+
+    fn with_id(i: usize, id: String) -> Case {
+        Case {
+            confirmed: Some(true),
+            method: method_at(i),
+            id: Some(id),
+        }
+    }
+
+    fn disallowed_chars() -> Vec<char> {
+        let mut v: Vec<char> = (0x20u8..=0x7e)
+            .filter(|b| !ALLOWED.contains(b))
+            .map(char::from)
+            .collect();
+        v.extend([
+            'é', 'あ', 'Ａ', 'ｱ', '€', '→', '\u{200b}', '\u{202e}', '\u{feff}',
+        ]);
+        v
+    }
+
+    fn control_chars() -> Vec<char> {
+        (0u32..=0x1f)
+            .chain([0x7f])
+            .chain(0x80..=0x9f)
+            .filter_map(char::from_u32)
+            .collect()
+    }
+
+    /// 欠陥の文字を先頭・中間・末尾のどこかに 1 つ入れた、互いに別の ID を作る。
+    fn with_one_char(i: usize, ch: char) -> String {
+        match i % 3 {
+            0 => format!("{ch}x{i}"),
+            1 => format!("x{i}{ch}y"),
+            _ => format!("x{i}{ch}"),
+        }
+    }
+
+    fn out_of_charset_cases() -> Vec<Case> {
+        let bad = disallowed_chars();
+        (0..N)
+            .map(|i| with_id(i, with_one_char(i, bad[i % bad.len()])))
+            .collect()
+    }
+
+    fn control_char_cases() -> Vec<Case> {
+        let ctl = control_chars();
+        (0..N)
+            .map(|i| with_id(i, with_one_char(i, ctl[(i * 7) % ctl.len()])))
+            .collect()
+    }
+
+    fn over_long_cases() -> Vec<Case> {
+        (0..N)
+            .map(|i| {
+                let id = (0..65 + i)
+                    .map(|k| char::from(ALLOWED[(i + k) % ALLOWED.len()]))
+                    .collect();
+                with_id(i, id)
+            })
+            .collect()
+    }
+
+    fn missing_method_cases() -> Vec<Case> {
+        (0..N)
+            .map(|i| Case {
+                confirmed: Some(true),
+                method: None,
+                id: Some(format!("rec-{i:03}")),
+            })
+            .collect()
+    }
+
+    fn missing_id_cases() -> Vec<Case> {
+        (0..N)
+            .map(|i| Case {
+                confirmed: Some(true),
+                method: method_at(i),
+                id: None,
+            })
+            .collect()
+    }
+
+    fn empty_id_cases() -> Vec<Case> {
+        (0..N).map(|i| with_id(i, String::new())).collect()
+    }
+
+    fn assert_none_pass(cases: &[Case]) {
+        assert_eq!(cases.len(), N);
+        for e in [Entry::Admin, Entry::Ops] {
+            let n = drive(e, cases);
+            let zero = Counts {
+                rejected: N,
+                ..Counts::default()
+            };
+            assert_eq!(n, zero);
+        }
+    }
+
+    #[test]
+    fn hapr_10_method_outside_enum_arrives_absent_and_is_rejected_100_each_entry() {
+        assert_none_pass(&missing_method_cases());
+    }
+
+    #[test]
+    fn hapr_10_out_of_charset_id_rejected_100_each_entry() {
+        assert_none_pass(&out_of_charset_cases());
+    }
+
+    #[test]
+    fn hapr_10_over_64_id_rejected_100_each_entry() {
+        assert_none_pass(&over_long_cases());
+    }
+
+    #[test]
+    fn hapr_10_control_char_id_rejected_100_each_entry() {
+        assert_none_pass(&control_char_cases());
+    }
+
+    #[test]
+    fn hapr_10_missing_attestation_rejected_100_each_entry() {
+        assert_none_pass(&missing_id_cases());
+    }
+
+    #[test]
+    fn hapr_10_empty_id_rejected_100_each_entry() {
+        assert_none_pass(&empty_id_cases());
+    }
+
+    fn ids(cases: &[Case]) -> HashSet<String> {
+        cases.iter().filter_map(|c| c.id.clone()).collect()
+    }
+
+    fn is_allowed(c: char) -> bool {
+        c.is_ascii() && ALLOWED.contains(&(c as u8))
+    }
+
+    #[test]
+    fn hapr_10_case_sets_hold_one_fault_each() {
+        let sets = [
+            out_of_charset_cases(),
+            control_char_cases(),
+            over_long_cases(),
+            missing_method_cases(),
+            missing_id_cases(),
+            empty_id_cases(),
+        ];
+        for s in &sets {
+            assert_eq!(s.len(), N);
+        }
+        for c in &sets[0] {
+            let id = c.id.as_deref().unwrap();
+            assert!(id.len() <= 64);
+            assert!(!id.chars().any(char::is_control));
+            assert_eq!(id.chars().filter(|c| !is_allowed(*c)).count(), 1);
+        }
+        for c in &sets[1] {
+            let id = c.id.as_deref().unwrap();
+            assert!(id.len() <= 64);
+            assert_eq!(id.chars().filter(|c| c.is_control()).count(), 1);
+            assert_eq!(id.chars().filter(|c| !is_allowed(*c)).count(), 1);
+        }
+        for c in &sets[2] {
+            let id = c.id.as_deref().unwrap();
+            assert!(id.len() > 64 && id.chars().all(is_allowed));
+        }
+        for i in [0, 1, 2] {
+            assert_eq!(ids(&sets[i]).len(), N);
+        }
+        for c in &sets[3] {
+            assert!(c.method.is_none() && c.id.as_deref().is_some_and(|s| !s.is_empty()));
+        }
+        for c in &sets[4] {
+            assert!(c.method.is_some() && c.id.is_none());
+        }
+        for c in &sets[5] {
+            assert!(c.method.is_some() && c.id.as_deref() == Some(""));
+        }
+        // 全ての分類で確認は真。欠陥は ID か方法の 1 つだけ。
+        assert!(sets.iter().flatten().all(|c| c.confirmed == Some(true)));
+    }
+
+    /// 陽性の対照: 欠陥だけを取り除いた双子は保存まで届く。0 件の数え上げが空振りでないことを示す。
+    #[test]
+    fn hapr_10_repaired_cases_reach_the_store() {
+        let repaired: Vec<Case> = [
+            out_of_charset_cases(),
+            control_char_cases(),
+            over_long_cases(),
+            missing_method_cases(),
+            missing_id_cases(),
+            empty_id_cases(),
+        ]
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(|(i, c)| {
+            let id = match c.id.as_deref() {
+                None | Some("") => format!("rec-{i:03}"),
+                Some(s) => {
+                    let fixed: String = s
+                        .chars()
+                        .map(|c| if is_allowed(c) { c } else { 'x' })
+                        .collect();
+                    fixed[..fixed.len().min(64)].to_string()
+                }
+            };
+            Case {
+                confirmed: c.confirmed,
+                method: c.method.or(method_at(i)),
+                id: Some(id),
+            }
+        })
+        .collect();
+        assert_eq!(repaired.len(), 6 * N);
+        for e in [Entry::Admin, Entry::Ops] {
+            let n = drive(e, &repaired);
+            let all = 6 * N;
+            assert_eq!(
+                n,
+                Counts {
+                    rejected: 0,
+                    accepted: all,
+                    conditions_met: all,
+                    events: all,
+                    appended: all
+                }
+            );
         }
     }
 }
