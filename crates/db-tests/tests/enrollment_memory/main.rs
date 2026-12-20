@@ -3,6 +3,7 @@
 //! 契約テストの表は `contract.rs`、変異の検知は `tests/mutation/enrollment_idlk21.rs`。
 
 mod contract;
+mod first_passkey_grant;
 mod store;
 
 use fandhe_auth_core::db_contract::{

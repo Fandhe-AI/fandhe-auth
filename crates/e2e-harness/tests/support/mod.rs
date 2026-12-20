@@ -11,6 +11,10 @@ pub mod invite_host;
 #[cfg(unix)]
 pub mod invite_record;
 #[cfg(unix)]
+pub mod nojs_host;
+#[cfg(unix)]
+pub mod nojs_record;
+#[cfg(unix)]
 pub mod passkey;
 #[cfg(unix)]
 pub mod sso_host;

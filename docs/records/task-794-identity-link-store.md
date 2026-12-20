@@ -168,7 +168,27 @@
 
 ## 3/6 連結・解除のトランザクション境界の契約（#5600）
 
-未着手。
+足したもの:
+
+- core の `IdentityLinkStore` の doc に「トランザクション境界」の節（単位に入るもの、途中の状態が見えないこと、拒否・`Retryable`（と commit 前の失敗）の `Err` で確定した変更が無いこと（`Unknown` は途中の状態を確定せず原子性は保つが、commit 後の断線などで操作全体が反映済みの可能性があり成否は不明。`AUDB-28`）、同時の組、判定材料を実装が単位の中で読むこと）。署名は変えていない。
+  連結の doc に「本人が有効かの判定と、無効な本人への連結の拒否」、解除の doc に「判定材料を同じ単位の中で読む」を 1 項ずつ足した。
+- db-tests の `contract::identity_link::boundary`: 注入点 `IdentityLinkInjection`・`LINK_POINTS`、試験専用の `IdentityLinkInterrupted`・`IdentityLinkReadBack`・`IdentityLinkRecordCounts`、表 `boundary_cases`（`AUDB-74/link-injection-no-partial`・`AUDB-74/link-record-same-unit`）。`grant_suite` には結線しない。
+- メモリ実装に読み返しと連結の注入を実装した（判定は `apply_link` を通常の連結と共有）。`unlink_interrupted` は 4/6 までの間 `Err(Unknown)`（`TODO(TASK-794)`）。
+- 壊れた包み（注入点でも確定してから `Err`）で表が不合格になる試験を足した（空振りの防止。変異の正式の検知は 5/6）。
+
+承認なしの先取り（Claude の案。人の確認待ちで、6 章 5〜7 への仮の答え）:
+
+- 無効な本人への連結の拒否の種類: `Rejection` に列挙子を足さず `Err(Rejected(AlreadyLinked))` に一様に寄せた（`THRT-25`）。種類が決まったら doc の 1 文を差し替える。
+- 判定材料の渡し方: 呼び出し側が先に読んで渡す口は置かず、実装が本人の行を固定した同じ単位の中で読む（`AUDB-2`・`AUDB-15`）。2/6 の「数えるための入力の渡し方は 3/6 で決める」への案。
+
+申し送り:
+
+- 解除の境界のケースと `unlink_interrupted` の実装は 4/6・5/6。
+- 本人の無効化を準備する口と「無効な本人への連結 0 件」のケース、`IDLK-20` の同時の組は 5/6。
+- 台帳と復元の後の再適用は `TASK-752`・`TASK-560`。行の内部 ID・状態の欄（6 章 2〜4）は人の判断待ち。
+- 実 DB での原子性は組込み先。
+
+判定欄は空のままで、人が記入する。〔モック〕の合格を `AUDB-74`・`IDLK-7` の充足の根拠にしない（`ACPT-7`・CG-2）。
 
 ## 4/6 メモリ実装（#5601）
 
