@@ -36,7 +36,7 @@
 
 ## 2/4（#1155）他のクライアントと同じ読み込み
 
-- 置いたもの: 試験専用の `client_registry/agent_clients/integration_tests.rs` の 9 件の試験。本番コード・公開 API・依存は足していない。
+- 置いたもの: 試験専用の `client_registry/agent_clients/integration_tests.rs` の 10 件の試験。本番コード・公開 API・依存は足していない。
   - エージェント 2 件と、confidential 2 件・非エージェントの public 1 件を、同じ 1 回の `load_registrations` で読む（順序・種別・値）。
   - 非エージェントの結果は、エージェントを混ぜても単独のときと変わらない。エージェントの値は並びの位置によらない。
   - 同じ検査・同じ拒否を受ける: 宣言した上限の超過（全体を拒否し位置を返す）・共通の上限の超過・必須の項目の欠け・未知の項目（位置だけ）・`client_id` の重複。
