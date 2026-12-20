@@ -6,7 +6,7 @@
 # 試験の範囲は正確に cfg(test)・cfg(all(test, ...)) の付いた項目だけを除き、lib.rs から mod をたどって試験専用のファイルも決める。
 # std::path の型のファイルを読む関連関数（PATH_FS）は、関数名を起点に `::` の前の修飾子を分類する（`<T>::f`・`<T as Tr>::f`・先頭 `::`・crate／self 経由の別名を含む）。
 # 修飾子が別名・std の根に解けない形（super・Self・型の別名・自分の型・ジェネリクス・射影・参照・配列・タプル・マクロ変数）は、合格にせず検査不能にする（〔提案〕。決めるのは人）。
-# マクロ変数は修飾子・型の位置に加え、std・別名の根から始まるパスの途中・関数名の位置（std::path::Path::$f・std::$m::read）も検査不能にする。
+# マクロ変数がパスの区切りと隣り合う形（`::$x`・`.$x`・`$x::`。根・別名・crate／self の別によらない。`$crate::` と関数名が固定の `<$t as Tr>::名前` は除く）も検査不能にする。
 # 限界: 依存の中の読み取り・外部マクロの展開・型の解決が要るメソッド・build.rs・組込み先の実装は見えない。発見的な走査で、
 # 人のレビュー（TASK-83）の代わりにならず、DPOL-1 を確定にしない（CG-2・ACPT-7）。毎回、先に自己試験を流す。
 # 出力は規則 ID・件数・相対パス:行・当たったパス名だけ（ソースの行の中身・絶対パスは出さない）。
@@ -576,10 +576,6 @@ def rules(toks):
                     j += 3
                 else:
                     break
-            # DPOL-1: std・別名の根から始まるパスの途中に `::$変数` が来る形（std::path::Path::$f(p)・std::$m::read(p)）は、
-            # マクロの展開後の名前を追えないので、合格にせず検査不能にする（違反が既にあれば、その違反が失敗として出る）
-            if isp(toks, j, "$") and (segs[0] in STD_ROOTS or segs[0] in aliases):
-                pend.append(Insp("macro-variable-in-path"))
             if len(segs) < 2:
                 continue
             # DPOL-1: self::別名::… / crate::別名::… は別名を展開して判定する
@@ -599,6 +595,16 @@ def rules(toks):
     # DPOL-1: ファイルを読む関連関数の名前（PATH_FS）を起点に、`::` の前の修飾子を後ろ向きに取って分類する。
     # 山括弧付き（<T>::f・<T as Tr>::f・<::std::path::Path>::f）は型の名指しの形に依らず、ここで関数名まで含めて判定する。
     # 修飾子が追えない形（別名に無い先頭・super・自分の型・型の別名・ジェネリクス・射影・参照・配列・タプル）は合格にせず検査不能にする。
+    # DPOL-1: マクロ変数がパスの区切りと隣り合う形は、根・別名・crate／self の別によらず、展開後の名前を追えないので検査不能にする
+    # （`::$x`・`.$x`・`$x::`。`$crate::` は自分の crate の根で、std へは出ないので除く）。山括弧の `<$t as Tr>::固定の名前` は
+    # 関数名が固定で PATH_FS に無ければ追う必要が無く（PATH_FS なら下の走査が、`>::$f` なら `::$x` が検査不能にする）、実コードにあるので通す。
+    # 違反が既にあれば、その違反が失敗として出る
+    for i, t in enumerate(toks):
+        if i in skipset or not (t[0] == "p" and t[1] == "$" and isid(toks, i + 1)):
+            continue
+        if (isp(toks, i - 1, ":") and isp(toks, i - 2, ":")) or isp(toks, i - 1, ".") or (
+                isp(toks, i + 2, ":") and isp(toks, i + 3, ":") and toks[i + 1][1] != "crate"):
+            pend.append(Insp("macro-variable-in-path"))
     for i, t in enumerate(toks):
         if i in skipset or t[0] != "id" or t[1] not in PATH_FS:
             continue
@@ -944,7 +950,7 @@ def selftest():
         "plain-self": ("impl Tr for std::path::Path { fn g(&self) { let _ = Self::metadata(self); } }", "path-fs-qualifier-unresolved"),
         "plain-super": ("fn f(p: &Path) { let _ = super::Path::metadata(p); }", "path-fs-qualifier-unresolved"),
         "plain-crate-local": ("fn f(p: &Path) { let _ = crate::util::exists(p); }", "path-fs-qualifier-unresolved"),
-        "plain-macro-var": ("macro_rules! m { ($t:ty) => { $t::metadata(p) } }", "path-fs-qualifier-unresolved"),
+        "plain-macro-var": ("macro_rules! m { ($t:ty) => { $t::metadata(p) } }", "macro-variable-in-path"),
         "shadow-use-then-type-plain": ("use subtle::Choice as P;\nfn f(p: &std::path::Path) { type P = std::path::Path; let _ = P::metadata(p); }", "path-fs-qualifier-unresolved"),
         "shadow-use-then-type-angle": ("use subtle::Choice as P;\nfn f(p: &std::path::Path) { type P = std::path::Path; let _ = <P>::metadata(p); }", "qualified-path-unresolved"),
         "shadow-use-then-type-angle-trait": ("use subtle::Choice as P;\nfn f(p: &std::path::Path) { type P = std::path::Path; let _ = <P as Tr>::exists(p); }", "qualified-path-unresolved"),
@@ -952,6 +958,16 @@ def selftest():
         "shadow-std-pure-alias": ("use std::time::Duration as P;\nfn f(p: &std::path::Path) { type P = std::path::Path; let _ = <P>::metadata(p); }", "qualified-path-unresolved"),
         "macro-var-fn-name": ("macro_rules! m { ($f:ident) => { std::path::Path::$f(p) } }", "macro-variable-in-path"),
         "macro-var-module": ("macro_rules! m { ($m:ident) => { std::$m::read(p) } }", "macro-variable-in-path"),
+        "macro-var-crate-alias": ("use std::path::Path;\nmacro_rules! m { ($f:ident) => { crate::Path::$f(p) } }", "macro-variable-in-path"),
+        "macro-var-self-alias": ("use std::path::Path;\nmacro_rules! m { ($f:ident) => { self::Path::$f(p) } }", "macro-variable-in-path"),
+        "macro-var-dollar-crate-alias": ("use std::path::Path;\nmacro_rules! m { ($f:ident) => { $crate::Path::$f(p) } }", "macro-variable-in-path"),
+        "macro-var-angle-std-fn": ("macro_rules! m { ($f:ident) => { <std::path::Path>::$f(p) } }", "macro-variable-in-path"),
+        "macro-var-angle-alias-fn": ("use std::path::Path;\nmacro_rules! m { ($f:ident) => { <Path>::$f(p) } }", "macro-variable-in-path"),
+        "macro-var-angle-trait-fn": ("use std::path::Path;\nmacro_rules! m { ($f:ident) => { <Path as Tr>::$f(p) } }", "macro-variable-in-path"),
+        "macro-var-root": ("macro_rules! m { ($r:ident) => { $r::fs::read(p) } }", "macro-variable-in-path"),
+        "macro-var-angle-type-and-fn": ("macro_rules! m { ($t:ty, $f:ident) => { <$t>::$f(p) } }", "macro-variable-in-path"),
+        "macro-var-method": ("macro_rules! m { ($f:ident) => { p.$f() } }", "macro-variable-in-path"),
+        "macro-var-dollar-crate-fn": ("macro_rules! m { ($f:ident) => { $crate::util::$f(p) } }", "macro-variable-in-path"),
         "macro-var-alias-root": ("use std::path::Path;\nmacro_rules! m { ($f:ident) => { Path::$f(p) } }", "macro-variable-in-path"),
         "plain-projection": ("fn f() { let _ = <Path as Tr>::Out::exists(p); }", "qualified-path-form"),
     }.items():
@@ -990,6 +1006,9 @@ def selftest():
         "fn f<D: Tr>() { let _ = <D::Error as serde::de::Error>::custom(m); let _ = <D as Tr>::name(); }",
         "use std::path::Path;\nfn f(a: u8, b: u8, p: &Path) -> Vec<Vec<u8>> { let _ = a < b; let _ = a > b; let _ = Path::new(\"x\"); let _ = p.exists(); let _ = Vec::<u8>::new(); Vec::new() }",
         "macro_rules! m { ($n:expr) => { std::time::Duration::from_secs($n) }; () => { $crate::foo::bar() } }",
+        # 実コードの形: `$crate::` の経路と、関数名が固定の `<$t as Tr<_>>::名前`
+        "macro_rules! h { ($m:literal) => {{ struct M; impl $crate::ui_safety::Markup for M { const T: &'static str = $m; } $crate::ui_safety::SafeHtml::__from_markup::<M>() }}; }",
+        "macro_rules! a { ($t:ty) => { let _ = <$t as AmbiguousIfImpl<_>>::some_item; let _ = <$t as AmbiguousIfImpl<_>>::probe; let _ = Y::<$t>(core::marker::PhantomData); } }",
         "use std::path::Path as P;\nfn f() { let _ = P::new(\"x\"); let _ = <P>::new(\"x\"); let _ = <P as AsRef<str>>::as_ref; }",
         "fn f() { let _ = Foo::existing(); let _ = a::b::metadata_of(); let _ = x.is_file(); }",
     ]
