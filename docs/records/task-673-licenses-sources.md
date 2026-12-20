@@ -113,7 +113,7 @@ cargo deny --locked --offline --format json check --config <worktree>/deny.toml 
 
 ### 2. 基準
 
-- 実行したツリー: `origin/main` の `70d1e922` の上のこの PR の変更。`deny.toml` の blob hash は変更前 `f3ae1bbfe7a740c7f7b56fca65ff178dd3614d74`、変更後 `123e86c73b6ea6275577ccc8221c4dce0a4ac2ee`（表と、`MIT`・`Apache-2.0` を外したコピーの検査は、コメントを変える前の `e9272b12dad07dbec06d27bfca2fb0bfb41ed00c` で流した。その後はコメントだけを変えて `2e0c1891…`、さらに検査の説明のコメントを足して `3063a125…`、監査の指摘を直して `5e8eb4ac6f4d57b4a548b33351c80a95b861a108` になった。`cargo deny --locked --offline check --config deny.toml licenses`（repo の設定のまま）は最後の版で流し直して終了コード 0）。`Cargo.lock` の blob hash: `43c17f024427b6a1ebfffba60625b7ee479f4a17`（変更なし）。
+- 実行したツリー: `origin/main` の `70d1e922` の上のこの PR の変更。`deny.toml` の blob hash は変更前 `f3ae1bbfe7a740c7f7b56fca65ff178dd3614d74`、変更後 `5e8eb4ac6f4d57b4a548b33351c80a95b861a108`（表と、`MIT`・`Apache-2.0` を外したコピーの検査は、コメントを変える前の `e9272b12dad07dbec06d27bfca2fb0bfb41ed00c` で流した。その後はコメントだけを変えて `2e0c1891…`、さらに検査の説明のコメントを足して `3063a125…`、監査の指摘を直して `5e8eb4ac6f4d57b4a548b33351c80a95b861a108` になった。`cargo deny --locked --offline check --config deny.toml licenses`（repo の設定のまま）は最後の版で流し直して終了コード 0）。`Cargo.lock` の blob hash: `43c17f024427b6a1ebfffba60625b7ee479f4a17`（変更なし）。
 - 記録時点のローカルの `origin/main`（`249db3f3`）でも、`deny.toml` と `Cargo.lock` の blob hash は上の変更前・変更なしの値と同じ。
 - ツールの版: cargo 1.100.0、cargo-deny 0.19.8。取得日: 2026-12-19。
 
