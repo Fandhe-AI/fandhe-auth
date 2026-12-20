@@ -97,6 +97,8 @@ pub trait EnrollmentStore: Send + Sync {
     /// - 記録を書けないときは操作ごと失敗にする（`HOST-11`・`HOST-12`）。監査に許可の識別子を含めない（`IDLK-22`）。
     /// - 範囲は再発行だけ。受諾・JIT の発行は招待の消費・本人の作成・連結・セッションの確立と同じ単位に入れる必要があり、
     ///   この操作では行わない（その口は未決）。
+    /// - 新しいセッションの確立はこの単位に入れない。`grant` の `sid` は確立済みのセッションのものを渡す前提で、
+    ///   確立を同じ単位に含めるかは未決（`task-796-grant-store.md` の 2 章の注。`AUDB-2`・`AUDB-79`）。
     ///
     /// 既定の実装は `Err(StoreError::Unknown)`。
     fn issue_first_passkey_grant(

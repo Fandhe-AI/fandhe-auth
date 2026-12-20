@@ -38,6 +38,8 @@
 - `crates/core/tests/db_contract_token.rs` の `Row`（`SecretString` を持つ試験専用の模擬の行。非公開で `Debug` は実装しない。TASK-594・SECR-10・SECR-29・SECR-32）
 - `crates/core/tests/db_contract_principal_sessions.rs` の `Row`・`Model`（`Row` は `SessionId` を持ち、`Model` は `Row` を入れる。どちらも試験専用の模擬。非公開で `Debug` は実装しない。TASK-608 2/8・SECR-10・SECR-29・SECR-32）
 - `crates/core/tests/db_contract_session_principal.rs` の `Row`・`Model`（`Row` は提示された値を `SecretString`、識別子を `SessionId` で持ち、`Model` は `Row` を入れる。どちらも試験専用の模擬。非公開で `Debug` を実装しない。TASK-625 1/6・SECR-10・SECR-29・SECR-32）
+- `fandhe-auth-core` の `NewFirstPasskeyGrant`・`FirstPasskeyGrantRedemption`（`crates/core/src/db_contract/first_passkey_grant.rs`。公開。どちらも `SessionId` を持ち、`Debug` は固定の文字列。`sid` は返す口を持つが等値比較しない。TASK-796 2/6・SECR-10・SECR-29・SECR-30）
+- `crates/core/tests/db_contract_first_passkey_grant.rs` の `Row`・`Model`（`Row` は `SessionId` を持ち、`Model` は `Row` を入れる。どちらも試験専用の模擬。非公開で `Debug` を実装しない。TASK-796 2/6・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/src/contract/recovery_flow.rs` の `RecoveryFlowFixture`（非公開。旧い復旧コードの秘密部を実行時に作って `SecretString` で持つ試験専用の入れ物。`Debug` は固定の文字列の手書き。TASK-621 3/6・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/src/contract/recovery_flow.rs` の `RecoverySeedPlan`（公開。`PresentedRecoveryCode` と `SessionId` を持つ試験の準備専用の入れ物。`Debug` は実装しない。TASK-621 3/6・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/tests/recovery_code_concurrent.rs` の `Entry`（`SecretString` を持つ試験専用の模擬の行。非公開で `Debug` は実装しない。SECR-10・SECR-29・SECR-32）
