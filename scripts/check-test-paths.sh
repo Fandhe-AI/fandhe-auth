@@ -10,6 +10,7 @@
 #   E1 環境変数 / E2 設定ファイル・fs / E3 引数 / E4 要求のヘッダ名・型 / E5 ビルド時の値（env!・include*!・build.rs の環境変数） / E6 標準入力・process・socket・`use std::*`
 #   E は `::` のパスで照合し（`use` は展開）、本番の領域（mod の木で届き cfg(test) の項目の外）だけ合否に入れる。`list I4` は設定の口の一覧で合否に入れない。
 #   `list I5` は環境変数の読み取りの一覧（4/8・#364）で合否に入れない。件数 2 行は 0 件でも出し、名前は全体が大文字の識別子のリテラルだけ出す（他は (non-literal)）。
+#   `list I6` は scope とクレームの対応表の一覧（5/8・#365）で合否に入れない。件数 2 行は 0 件でも出し、名前は識別子か語の表の語だけ出す。
 # 合否は PROD_DIRS（+ ルートの Cargo.toml）。TEST_ONLY_DIRS は `T:` 接頭辞の参考で合否に入れない。範囲は表 1 つで変える（未決）。
 # L の語は crates/e2e-harness/tests/prod_feature_scan.rs の LOGIN_FEATURES・prod_build_scan.rs の LOGIN_WORDS に揃える。
 # 述語は字句解析して閉じ括弧まで読む（複数行の cfg_attr を数える）。文字列・コメントの中は数えない。毎回、先に自己試験を流す。
@@ -855,6 +856,43 @@ def list_i5(toks, mp, ehits):
     return out
 
 
+I6_SCOPE = {"profile", "email", "address", "phone"}
+I6_CLAIM = {"name", "given_name", "family_name", "middle_name", "nickname", "preferred_username", "picture", "website", "gender", "birthdate", "zoneinfo", "locale", "updated_at", "email_verified", "phone_number", "phone_number_verified"}
+I6_SCOPE_OK = I6_SCOPE | {"openid", "offline_access"}
+I6_TABLE_WORDS = {"scope", "map", "table", "mapping", "extension"}
+
+
+def i6_words(ident):
+    parts = re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+", ident.replace("_", " "))
+    out = set()
+    for w in parts:
+        w = w.lower()
+        out.add(w[:-1] if len(w) > 3 and w.endswith("s") else w)
+    return out
+
+
+def list_i6(toks):
+    """scope とクレームの対応表に当たるものの一覧（合否に入れない）: [(トークン番号, 行, 種類, 名前)]。
+    識別子は `claim` と scope・map 等の語の両方を含むもの、文字列は語の表の語だけ。名前は識別子か表の語。"""
+    out = []
+    for i, (k, v, ln) in enumerate(toks):
+        if k == "id":
+            w = i6_words(v)
+            if "claim" in w and w & I6_TABLE_WORDS:
+                out.append((i, ln, "table-name", v))
+        elif k == "str":
+            parts = v.split()
+            if not parts or not all(x.lower() in I6_SCOPE_OK | I6_CLAIM for x in parts):
+                continue
+            for x in parts:
+                x = x.lower()
+                if x in I6_SCOPE:
+                    out.append((i, ln, "scope-literal", x))
+                elif x in I6_CLAIM:
+                    out.append((i, ln, "claim-literal", x))
+    return out
+
+
 # ---- 自己試験 ----
 def selftest():
     bad = []
@@ -949,6 +987,24 @@ def selftest():
     ):
         chk(label, i5_rows(src) == sorted(want))
 
+    def i6_rows(src):
+        return sorted((k, nm) for _i, _ln, k, nm in list_i6(lex(src)))
+
+    for label, src, want in (
+        ("I6 CamelCase table", "struct ScopeClaims;", [("table-name", "ScopeClaims")]),
+        ("I6 snake table", "fn scope_claims() {}", [("table-name", "scope_claims")]),
+        ("I6 screaming table", "const CLAIMS_BY_SCOPE: u8 = 0;", [("table-name", "CLAIMS_BY_SCOPE")]),
+        ("I6 ClaimMap", "struct ClaimMap;", [("table-name", "ClaimMap")]),
+        ("I6 scope literal", 'const A: &str = "profile";', [("scope-literal", "profile")]),
+        ("I6 scope list", 'const A: &str = "openid profile";', [("scope-literal", "profile")]),
+        ("I6 claim literal", 'const A: &str = "given_name";', [("claim-literal", "given_name")]),
+        ("I6 comment ignored", "// ScopeClaims \"profile\"\nfn a() {}", []),
+        ("I6 sentence ignored", 'const A: &str = "the email address";', []),
+        ("I6 plain claims ignored", "struct AccessTokenClaims; struct AuthCodeScope;", []),
+        ("I6 openid only ignored", 'const A: &str = "openid";', []),
+    ):
+        chk(label, i6_rows(src) == sorted(want))
+
     for label, src, want in (
         ("E1 env::var path", 'fn a() { let _ = std::env::var("X"); }', {"E1"}),
         ("E1 use group alias", "use std::{env as e, fs};", {"E1", "E2"}),
@@ -1029,6 +1085,7 @@ def scan(root, files, prod, test_only):
     counts.update({("T", r): 0 for r in RULES})
     cache, i4_lines = {}, []
     i5_p, i5_t, i5_tb = [], [], {}
+    i6_p, i6_t = [], 0
 
     def get_toks(rel):
         if rel not in cache:
@@ -1246,6 +1303,7 @@ def scan(root, files, prod, test_only):
                 raise Insp("path-attribute")
             i4 = list_i4(toks, mp)
             i5 = list_i5(toks, mp, ehits)
+            i6 = list_i6(toks)
         except Insp as e:
             add_err("%s: %s" % (rel, e))
             continue
@@ -1271,6 +1329,11 @@ def scan(root, files, prod, test_only):
                         i5_t.append("list I5 T %s %s:%d %s" % (kind, rel, ln, nm))
                 else:
                     i5_p.append("list I5 P %s %s:%d %s" % (kind, rel, ln, nm))
+            for idx, ln, kind, nm in i6:
+                if ec == "T" or whole or in_ranges(ranges, idx):
+                    i6_t += 1
+                else:
+                    i6_p.append("list I6 P %s %s:%d %s" % (kind, rel, ln, nm))
             if ec in ("P", "B") and not whole:
                 for idx, ln, kind, nm in i4:
                     if not in_ranges(ranges, idx):
@@ -1311,6 +1374,9 @@ def scan(root, files, prod, test_only):
     out.extend(sorted(i5_t))
     for k, v in sorted(i5_tb.items()):
         out.append("list I5 T build %s x%d" % (k, v))
+    out.append("list I6 production %d" % len(i6_p))
+    out.append("list I6 test-only %d" % i6_t)
+    out.extend(sorted(i6_p))
     for e in errors:
         out.append("error: %s" % e)
     for r in RULES:

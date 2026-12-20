@@ -102,6 +102,15 @@ fn check_placement(parent: &Path, surfaces: &[&Path]) -> Result<PathBuf, Registr
             return Err(RegistryError::PlacementInSurface);
         }
     }
+    // ほかの利用者（グループを含む）が書き込めて sticky も無い親では、作ったものを差し替えられる。
+    // 見るのは親だけ（祖先・所有者・ACL は見ない）。
+    let mode = fs::metadata(&canon)
+        .map_err(|_| RegistryError::PlacementUnavailable)?
+        .permissions()
+        .mode();
+    if mode & 0o022 != 0 && mode & 0o1000 == 0 {
+        return Err(RegistryError::PlacementWritableByOthers);
+    }
     Ok(canon)
 }
 
