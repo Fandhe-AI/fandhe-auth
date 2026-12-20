@@ -73,6 +73,8 @@
 `scripts/spec-status-count.sh`（集計と README の表との突き合わせ）と `scripts/spec-status-check.sh`（全行の検査と変更の検査）は、後続の PR で追加する。
 使い方・終了コード・検出の区分は `tools.md` に書く（同じく後続の PR）。この PR の時点では、どちらも存在しない。
 
+（追記 #221）`spec-status-count.sh`（`make spec-count`）は #221 で入った。`spec-status-check.sh` は #222、`tools.md` は #223 で足す。集計の一致は材料で、判定ではない。
+
 ### 道具の限界
 
 - 道具は spec を読むだけで、書き込まない。検出の件数が 0 でも、確定への変更が人の判定であったことの証明にはならない。

@@ -16,7 +16,7 @@
 
 .DEFAULT_GOAL := help
 
-.PHONY: help scan-report doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps db-deps db-writes no-vendored ssl-roots ssl-direct test-paths jwt-backend jwt-features rsa-absent license-exceptions crypto-scan ci-needs html-scan plugin-args method-add secret-impl db-contract audit-ids audit-cfg audit-cfg-nofetch audit-fetch audit-run pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial fault-trial api-diff lib-api deprecation non-exhaustive ci-timing
+.PHONY: help scan-report doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps db-deps db-writes no-vendored ssl-roots ssl-direct test-paths jwt-backend jwt-features rsa-absent license-exceptions crypto-scan ci-needs html-scan plugin-args method-add secret-impl db-contract audit-ids audit-cfg audit-cfg-nofetch audit-fetch audit-run pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial fault-trial api-diff lib-api deprecation non-exhaustive ci-timing spec-count
 
 help: ## このヘルプを表示する（Make 非依存の一覧: scripts/help.sh）
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## /{printf "  \033[36mmake %-11s\033[0m %s\n", $$1, $$2}' $(firstword $(MAKEFILE_LIST))
@@ -200,3 +200,7 @@ deprecation: ## 破壊的変更時の deprecated の規則の検査（API_BASELI
 # non-exhaustive は暫定の名前（人が確定する）。make check・CI への結線は未定。LIB-22・TASK-717 (6/8)（#5218）。
 non-exhaustive: ## 公開の列挙型・構造体の #[non_exhaustive] の検査（clippy の exhaustive_enums・exhaustive_structs を --force-warn で流し、付けない型は直前の doc に「non_exhaustive を付けない理由: …」の行が要る。違反で 1・検査不能で 2。自己試験つき。CI 外。検査のみ）。直接: scripts/check-non-exhaustive.sh
 	@scripts/check-non-exhaustive.sh
+
+# spec-count は暫定の名前（人が決める）。spec を読むだけで書き込まない。docs/spec 未取得なら 2。make check・CI には入れない。TASK-74 4/6・ACPT-7。
+spec-count: ## spec の 04-behavior の振る舞いの行を数え、README のステータスサマリーの表と突き合わせる（一致は材料で判定ではない。読むだけ。spec 未取得なら 2。make check・CI には入れない）。直接: scripts/spec-status-count.sh
+	@scripts/spec-status-count.sh
