@@ -332,7 +332,7 @@ P="[check-test-paths.sh] list I5"
 t="$(tp_tree m1)"; tp_add "${t}" crates/core/src/lib.rs 'pub fn m() -> Option<String> { std::env::var("POC_MUTATION").ok().filter(|s| !s.is_empty()) }'
 tp_viol "M1 POC_MUTATION read is exactly one E1" "${t}" E1=1
 tp_run "M1 POC_MUTATION read is listed once in I5" "${t}" 1 "${P} production 1" "${P} P read crates/core/src/lib.rs:2 POC_MUTATION"
-if [[ "${TP_LAST_OUT}" == *"filter"* || "${TP_LAST_OUT}" == "${t}"* || "${TP_LAST_OUT}" == *"${work_dir}"* ]]; then fail "test-paths: M1 hides source text and absolute path" "leaked: ${TP_LAST_OUT}"; else pass "test-paths: M1 hides source text and absolute path"; fi
+if [[ "${TP_LAST_OUT}" == *"filter"* || "${TP_LAST_OUT}" == *"${t}"* || "${TP_LAST_OUT}" == *"${work_dir}"* ]]; then fail "test-paths: M1 hides source text and absolute path" "leaked: ${TP_LAST_OUT}"; else pass "test-paths: M1 hides source text and absolute path"; fi
 t="$(tp_tree m2)"; tp_add "${t}" crates/core/src/lib.rs '#[cfg(test)]' 'mod t { fn m() { let _ = std::env::var("POC_MUTATION"); } }'
 tp_run "M2 POC_MUTATION in cfg(test) is not a production hit" "${t}" 0 "${P} production 0" "${P} T read crates/core/src/lib.rs:3 POC_MUTATION"
 t="$(tp_tree m3)"; tp_add "${t}" crates/core/src/lib.rs 'pub fn m() { let _ = std::env::var("POC_MUTATION"); }' 'pub fn n() { let _ = std::env::var("POC_MUTATION"); }'
