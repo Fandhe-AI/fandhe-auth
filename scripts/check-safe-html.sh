@@ -56,7 +56,7 @@
 #   H9: テンプレートの拡張子（`.hbs`・`.tera`・`.j2`・`.vue`・`.tsx` 等。大小を問わない）の追跡ファイル。
 # 境界: インラインスクリプト・イベント属性は 5/8（#5799）、エスケープの網羅は 3/8（#5797）で扱い、ここには足さない。
 # H4〜H9 の限界: 行ごとの正規表現で字句を追わず、マクロ・`concat!`・1 文字ずつ足す書き方は見えない。H7 は `html` が行に無い受け手を、H6 は表に無い属性と引用符なしの値を、
-#   H8 は名前に `html` が無い文字列を返す関数を、H5 は定義のファイルの中の文字参照を見ない。テンプレートエンジンの依存は `make lib-deps` の担当。
+#   H8 は名前に `html` が無い文字列を返す関数を、H6 は属性値の途中（`class="a {}"`）への差し込みを（引用符の直後の `{` だけ照合する）、H5 は定義のファイルの中の文字参照を見ない。テンプレートエンジンの依存は `make lib-deps` の担当。
 # 限界: マクロ（paste・concat_idents 等）で作った識別子は見えない。`#[path]` は出現を H3 に数える（`# [path`・`#![ path`・`cfg_attr` の行の `path` の語・
 #   行頭の `path =` も数える。`path = …;` の代入のような行も当たる誤検出は安全側）が、取り込み先のファイルの追跡は追わない（出現だけを数える）。
 #   `.gitignore` で無視された本番メンバーの `*.rs`（`git ls-files --others --ignored --exclude-standard`）が 1 件でもあれば検査不能（2。走査の一覧に入らないため。
@@ -415,7 +415,7 @@ scan_h3() {
 }
 
 # scan_html_items <出力先> <接尾辞> <file> <入力>: H8。名前に html（大小を問わない）を含む fn・const・static の型に SafeHtml が無ければ違反。
-# fn は `{`・`;` まで、const・static は `=`・`;` までを署名とみなし、20 行で閉じなければ違反（fail-safe）。
+# fn は `{`・`;` まで、const・static は `=`・`;` までを署名とみなし、20 行で閉じなければ違反（fail-safe）。fn に `->` があれば最後の `->` の後ろ（戻り値型）だけで判定する。
 scan_html_items() {
   local out="$1" sfx="$2" f="$3" in="$4" ln res="${1}.h8"
   awk '
@@ -428,7 +428,7 @@ scan_html_items() {
         tok = substr(low, st)
         sub(/^[^a-z0-9_]/, "", tok)
         kind = (tok ~ /^fn[ \t]/) ? "fn" : "var"
-        sig = ""; closed = 0
+        sig = ""; closed = 0; has_ret = 0
         for (j = i; j <= NR && j < i + 20; j++) {
           s = L[j]
           if (j == i) s = substr(L[i], st)
@@ -437,6 +437,7 @@ scan_html_items() {
           if (e > 0) { sig = sig " " substr(s, 1, e); closed = 1; break }
           sig = sig " " s
         }
+        if (kind == "fn") { while ((a = index(sig, "->")) > 0) { sig = substr(sig, a + 2); has_ret = 1 } }
         if (!closed || index(sig, "SafeHtml") == 0) print i
       }
     }
@@ -2143,6 +2144,7 @@ selftest() {
   ins S446 H8 neg 'pub fn name_html(&self) -> SafeHtml {'
   ins S447 H8 neg 'pub fn rows_html(' '    &self,' ') -> impl Iterator<Item = SafeHtml> + '"'"'_ {'
   ins S448 H8 neg 'fn html_of(&self) -> SafeHtml;'
+  ins S448a H8 pos 'pub fn render_html(h: SafeHtml) -> String {'
   # 試験の範囲の中の一致は合否に入れず、範囲の後ろの本番の行は数える
   mk ins.rs '#[cfg(test)]' 'mod tests {' '    fn t() { let _ = "&lt;"; }' '}' 'const E: &str = "&amp;";'
   : >"${out}"
@@ -2152,16 +2154,16 @@ selftest() {
   # 通しの木: 本番メンバーの違反は 1、試験専用メンバーは参考だけ
   ttr() {
     tt_tree
-    printf '%s\n' "$4" >"${t}/tree/crates/client/src/${5:-bad.rs}"
+    printf '%s\n' "$3" >"${t}/tree/crates/client/src/${4:-bad.rs}"
     tt "$1" 1 "$2: 1"
     tt_cnt "$1" "$2" 1
   }
-  ttr S450 H4 x 'let r = PreEscaped(name);'
-  ttr S451 H5 x 'let s = "&lt;";'
-  ttr S452 H6 x 'let s = format!("href=\"{}\"", u);'
-  ttr S453 H7 x 'let s = page_html.into_string();'
-  ttr S454 H8 x 'fn page_html() -> String { String::new() }'
-  ttr S455 H9 x 'x' 'page.HBS'
+  ttr S450 H4 'let r = PreEscaped(name);'
+  ttr S451 H5 'let s = "&lt;";'
+  ttr S452 H6 'let s = format!("href=\"{}\"", u);'
+  ttr S453 H7 'let s = page_html.into_string();'
+  ttr S454 H8 'fn page_html() -> String { String::new() }'
+  ttr S455 H9 'x' 'page.HBS'
   tt_tree
   printf '%s\n' 'let s = "&lt;"; let r = PreEscaped(x);' >"${t}/tree/crates/rp-stub/src/bad.rs"
   tt S456 0 'violations 0'
