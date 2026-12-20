@@ -49,8 +49,14 @@
 #     引用符の外の 0x80 以上のバイト（非 ASCII。1 行目の UTF-8 BOM を含む。引用符の中の文字列・`#` の後ろのコメントは通す）、深さ 0 で見出しでも `key =` でもない行（許可リスト）も 2。
 #     依存の `path` は `"../<本番メンバー>"` の 1 形だけ（外・下位・試験専用メンバー・読めない形は 2）。ルートの `[patch]`・`[replace]`・`[workspace.dependencies]` と、今の値以外の `exclude` も 2。
 #     ルートの `members` の値の中の `#`・`'` の引用符・制御文字・引用符の外の非 ASCII・1 行目の BOM も 2。本番メンバーの下（tests/・benches/・examples/ を含む）の別の `Cargo.toml`（大小違いを含む）も 2
-# 境界: 利用者の値の挿入（`format!`・`push_str` 等）は 4/8（#5798）、インラインスクリプト・イベント属性は 5/8（#5799）、
-#   エスケープの網羅は 3/8（#5797）で扱い、ここには足さない。
+#   H4〜H9（利用者の値の挿入。TASK-771 (4/8)・UISF-18。規則 ID・属性名・拡張子の表は暫定で、人が決める）。対象は H3 と同じ範囲で、コメント行と試験の範囲は除く（範囲の中は参考の `T:H<n>t`）:
+#   H4: `PreEscaped`・テンプレートの `|safe`・`text/html`。H5: 定義のファイルの外の HTML の文字参照（`&lt;` 等。手書きのエスケープ）。
+#   H6: HTML の属性名の表（ATTRS）の引用符つきの値への書式の差し込み（`href="{…}"`）。H7: 同じ行に `html` がある `.as_str(`・`.into_string(`（SafeHtml の出口の持ち出し）。
+#   H8: 名前に `html` を含む fn・const・static の型に SafeHtml が無い（署名が 20 行で閉じない形も違反）。
+#   H9: テンプレートの拡張子（`.hbs`・`.tera`・`.j2`・`.vue`・`.tsx` 等。大小を問わない）の追跡ファイル。
+# 境界: インラインスクリプト・イベント属性は 5/8（#5799）、エスケープの網羅は 3/8（#5797）で扱い、ここには足さない。
+# H4〜H9 の限界: 行ごとの正規表現で字句を追わず、マクロ・`concat!`・1 文字ずつ足す書き方は見えない。H7 は `html` が行に無い受け手を、H6 は表に無い属性と引用符なしの値を、
+#   H8 は名前に `html` が無い文字列を返す関数を、H5 は定義のファイルの中の文字参照を見ない。テンプレートエンジンの依存は `make lib-deps` の担当。
 # 限界: マクロ（paste・concat_idents 等）で作った識別子は見えない。`#[path]` は出現を H3 に数える（`# [path`・`#![ path`・`cfg_attr` の行の `path` の語・
 #   行頭の `path =` も数える。`path = …;` の代入のような行も当たる誤検出は安全側）が、取り込み先のファイルの追跡は追わない（出現だけを数える）。
 #   `.gitignore` で無視された本番メンバーの `*.rs`（`git ls-files --others --ignored --exclude-standard`）が 1 件でもあれば検査不能（2。走査の一覧に入らないため。
@@ -213,6 +219,13 @@ H3_INC_META=":[[:space:]]*meta${BR}|#[[:space:]]*!?[[:space:]]*\\[[[:space:]]*\\
 H3_INCLUDE="${H3_INC_MACRO}|${H3_INC_ATTR}|${H3_INC_CFGATTR}|^[[:space:]]*path[[:space:]]*=|${H3_INC_PATH}|${H3_INC_HASH}|${H3_INC_META}"
 # 定義のファイルの指紋に入れる行（check_h0。EXPECT_DEF と完全一致で 1 回ずつ）
 H0RE="${BL}(Markup|__from_markup|derive|macro_rules|macro|mod|impl|pub|inner|transmute|include|include_str|include_bytes|stringify)${BR}|\\\$|SafeHtml[[:space:]]*\{|->.*(SafeHtml|Self)|for[[:space:]]+(SafeHtml|Self)|\\\$[[:space:]]*[A-Za-z_][A-Za-z0-9_]*[[:space:]]*:[[:space:]]*[a-z]+|${BL}TEXT${BR}|#\\[path"
+
+# H4〜H9（利用者の値の挿入。TASK-771 (4/8)）の式。規則 ID・属性名の表は暫定で、人が決める。
+H4RE='PreEscaped|(^|[^|])\|[[:space:]]*safe([[:space:]]*(\}|\||\)|%)|[[:space:]]*$)|text/html'
+H5RE='&(lt|gt|amp|quot|apos|nbsp|#[0-9]+|#[xX][0-9a-fA-F]+);'
+H6ATTRS='href|src|action|formaction|value|content|name|id|class|style|title|alt|for|type|placeholder|lang|dir|rel|method|target|poster|cite|srcdoc|data-[a-z0-9-]+'
+H6RE="(^|[^A-Za-z0-9_-])(${H6ATTRS})=(\\\\\"|\"|')\\{([^{]|\$)"
+H7RE='[hH][tT][mM][lL].*\.(as_str|into_string)[[:space:]]*\(|\.(as_str|into_string)[[:space:]]*\(.*[hH][tT][mM][lL]|SafeHtml[[:space:]]*::[[:space:]]*(as_str|into_string)'
 
 # run_grep <出力先> <規則> <file> <grep の引数>...: 標準入力を grep し、一致した行を `規則<TAB>file:行` で出力先へ足す。
 # grep の終了コードが 0（一致）・1（なし）以外なら検査不能（2）で止める。
@@ -399,6 +412,78 @@ scan_h3() {
     exit 2
   }
   rm -f -- "${flt}" "${raw}"
+}
+
+# scan_html_items <出力先> <接尾辞> <file> <入力>: H8。名前に html（大小を問わない）を含む fn・const・static の型に SafeHtml が無ければ違反。
+# fn は `{`・`;` まで、const・static は `=`・`;` までを署名とみなし、20 行で閉じなければ違反（fail-safe）。
+scan_html_items() {
+  local out="$1" sfx="$2" f="$3" in="$4" ln res="${1}.h8"
+  awk '
+    { L[NR] = $0 }
+    END {
+      for (i = 1; i <= NR; i++) {
+        low = tolower(L[i])
+        if (!match(low, /(^|[^a-z0-9_])(fn|const|static)[ \t]+(mut[ \t]+)?[a-z0-9_]*html/)) continue
+        st = RSTART
+        tok = substr(low, st)
+        sub(/^[^a-z0-9_]/, "", tok)
+        kind = (tok ~ /^fn[ \t]/) ? "fn" : "var"
+        sig = ""; closed = 0
+        for (j = i; j <= NR && j < i + 20; j++) {
+          s = L[j]
+          if (j == i) s = substr(L[i], st)
+          if (kind == "fn") { e = index(s, "{"); e2 = index(s, ";"); if (e == 0 || (e2 > 0 && e2 < e)) e = e2 }
+          else { e = index(s, "="); e2 = index(s, ";"); if (e == 0 || (e2 > 0 && e2 < e)) e = e2 }
+          if (e > 0) { sig = sig " " substr(s, 1, e); closed = 1; break }
+          sig = sig " " s
+        }
+        if (!closed || index(sig, "SafeHtml") == 0) print i
+      }
+    }
+  ' <"${in}" >"${res}" || {
+    log "error: awk failed (rule H8); cannot inspect"
+    exit 2
+  }
+  while IFS= read -r ln || [ -n "${ln}" ]; do
+    printf 'H8%s\t%s:%s\n' "${sfx}" "${f}" "${ln}" >>"${out}"
+  done <"${res}"
+  rm -f -- "${res}"
+}
+
+# ins_rules <出力先> <接尾辞> <file> <def|-> <入力>: H4〜H8 を入力へ当てる。def のとき H5 は飛ばす（エスケープの本体のため）。
+ins_rules() {
+  local out="$1" sfx="$2" f="$3" def="$4" in="$5"
+  run_grep "${out}" "H4${sfx}" "${f}" -E -- "${H4RE}" <"${in}"
+  [ "${def}" = def ] || run_grep "${out}" "H5${sfx}" "${f}" -E -- "${H5RE}" <"${in}"
+  run_grep "${out}" "H6${sfx}" "${f}" -E -- "${H6RE}" <"${in}"
+  run_grep "${out}" "H7${sfx}" "${f}" -E -- "${H7RE}" <"${in}"
+  scan_html_items "${out}" "${sfx}" "${f}" "${in}"
+}
+
+# scan_insert <出力先> <file> [def]: H4〜H8。試験の範囲の中の一致は合否に入れず参考（T:H4t〜T:H8t）。
+scan_insert() {
+  local out="$1" f="$2" def="${3:--}" flt="${1}.inf" raw="${1}.inr" rng="${1}.int" tg="${1}.intg"
+  h3_filter "${f}" >"${flt}" || {
+    log "error: insert filter failed; cannot inspect"
+    exit 2
+  }
+  : >"${raw}"
+  ins_rules "${raw}" "" "${f}" "${def}" "${flt}"
+  h3_filter "${f}" range >"${rng}" || {
+    log "error: insert range filter failed; cannot inspect"
+    exit 2
+  }
+  : >"${tg}"
+  ins_rules "${tg}" "t" "${f}" "${def}" "${rng}"
+  sort -u "${tg}" | sed 's/^/T:/' >>"${out}" || {
+    log "error: sort failed; cannot inspect"
+    exit 2
+  }
+  sort -u "${raw}" >>"${out}" || {
+    log "error: sort failed; cannot inspect"
+    exit 2
+  }
+  rm -f -- "${flt}" "${raw}" "${rng}" "${tg}"
 }
 
 # check_h0 <出力先> <file>: 定義のファイルの指紋を EXPECT_DEF と照合する。ファイルが読めなければ検査不能（2）。
@@ -596,6 +681,7 @@ scan_tree() {
     # SafeHtml を通さない HTML の入口（テンプレートのファイル）。
     case "${p}" in
       *.[hH][tT][mM] | *.[hH][tT][mM][lL] | *.[xX][hH][tT][mM][lL]) printf 'H3\t%s:html-file\n' "${p}" >>"${dst}" ;;
+      *.[hH][bB][sS] | *.[hH][aA][nN][dD][lL][eE][bB][aA][rR][sS] | *.[mM][uU][sS][tT][aA][cC][hH][eE] | *.[tT][eE][rR][aA] | *.[jJ]2 | *.[jJ][iI][nN][jJ][aA] | *.[jJ][iI][nN][jJ][aA]2 | *.[lL][iI][qQ][uU][iI][dD] | *.[aA][sS][kK][aA][mM][aA] | *.[eE][jJ][sS] | *.[eE][rR][bB] | *.[tT][wW][iI][gG] | *.[nN][jJ][kK] | *.[vV][uU][eE] | *.[sS][vV][eE][lL][tT][eE] | *.[jJ][sS][xX] | *.[tT][sS][xX]) printf 'H9\t%s:template-file\n' "${p}" >>"${dst}" ;;
     esac
     case "${p}" in
       *.rs)
@@ -607,7 +693,10 @@ scan_tree() {
         # H3 は本番メンバーの全 `*.rs`。メンバー直下の tests/・benches/・examples/ だけを除く（`src/tests/` のような深い位置は除かない）。
         case "${p#crates/"${top}"/}" in
           tests/* | benches/* | examples/*) ;;
-          *) scan_h3 "${dst}" "${p}" ;;
+          *)
+            scan_h3 "${dst}" "${p}"
+            if [ "${p}" = "${DEF_FILE}" ]; then scan_insert "${dst}" "${p}" def; else scan_insert "${dst}" "${p}"; fi
+            ;;
         esac
         ;;
     esac
@@ -624,7 +713,7 @@ scan_tree() {
   }
 
   fails=0
-  for r in H0 H1 H2 H3; do
+  for r in H0 H1 H2 H3 H4 H5 H6 H7 H8 H9; do
     count_lines "^${r}	" "${out}"
     log "${r}: ${COUNT}"
     show_lines "^${r}	" "${out}" 's/^[^	]*	/  /'
@@ -1065,6 +1154,8 @@ selftest() {
     case "$2" in
       ident) scan_ident "${out}" "${t}/$5" ;;
       h3) scan_h3 "${out}" "${t}/$5" ;;
+      ins) scan_insert "${out}" "${t}/$5" ;;
+      insdef) scan_insert "${out}" "${t}/$5" def ;;
     esac
     expect_count "$1" "$3" "$4" "${out}"
   }
@@ -2015,6 +2106,67 @@ selftest() {
   mt S409 2 '[dependencies]' 'a = { base = "x" }'
   mt S410 0 '[dependencies]' 'database = "1"' 'base64 = "1"' 'base-x = "1"' 'my_base = "1"'
   mt S411 0 '[package]' 'name = "x"' 'description = "cargo-features base"' '[dependencies]' 'a = { version = "1", features = ["base"] } # base'
+  # H4〜H9（利用者の値の挿入。TASK-771 4/8）。ins <S 名> <規則> <pos|neg> <行>...
+  ins() {
+    local sn="$1" rule="$2" pn="$3"
+    shift 3
+    mk ins.rs "$@"
+    chk "${sn}" ins "${rule}" "${pn}" ins.rs
+  }
+  ins S420 H4 pos 'let r = PreEscaped(name);'
+  ins S421 H4 pos 'let s = "{{ name|safe }}";'
+  ins S422 H4 pos 'let h = ("Content-Type", "text/html");'
+  ins S423 H4 neg 'if a || safe {'
+  ins S424 H4 neg 'let safe = true;'
+  ins S425 H4 neg '// PreEscaped'
+  ins S426 H5 pos 's.push_str("&lt;");'
+  ins S427 H5 pos "s.replace('<', \"&#60;\");"
+  ins S428 H5 pos 'let s = "&#x3C;";'
+  ins S429 H5 neg 'let x: &str = y;'
+  mk ins.rs 's.push_str("&lt;");'
+  chk S430 insdef H5 neg ins.rs
+  ins S431 H6 pos 'format!("href=\"{}\"", u)'
+  ins S432 H6 pos 'let s = r#"title="{t}""#;'
+  ins S433 H6 pos "format!(\"data-x='{v}'\")"
+  ins S434 H6 neg 'format!("DPoP error_description=\"{word}\"")'
+  ins S435 H6 neg 'format!("?id={}", x)'
+  ins S436 H6 neg 'format!("value=\"{{x}}\"")'
+  ins S437 H7 pos 'let s = page_html.into_string();'
+  ins S438 H7 pos 'out.push_str(c.name_html().as_str());'
+  ins S439 H7 pos 'let s = SafeHtml::as_str(&h);'
+  ins S440 H7 neg 'let s = name.as_str();'
+  ins S441 H7 neg 'let h = c.name_html();'
+  ins S442 H8 pos 'pub fn render_html(&self) -> String {'
+  ins S443 H8 pos 'pub fn page_html(' '    &self,' ') -> String {'
+  ins S444 H8 pos 'const LOGIN_HTML: &str = "x";'
+  ins S445 H8 pos 'pub fn open_html(' '    &self,' '    a: u8,'
+  ins S446 H8 neg 'pub fn name_html(&self) -> SafeHtml {'
+  ins S447 H8 neg 'pub fn rows_html(' '    &self,' ') -> impl Iterator<Item = SafeHtml> + '"'"'_ {'
+  ins S448 H8 neg 'fn html_of(&self) -> SafeHtml;'
+  # 試験の範囲の中の一致は合否に入れず、範囲の後ろの本番の行は数える
+  mk ins.rs '#[cfg(test)]' 'mod tests {' '    fn t() { let _ = "&lt;"; }' '}' 'const E: &str = "&amp;";'
+  : >"${out}"
+  scan_insert "${out}" "${t}/ins.rs"
+  [ "$(grep -c '^H5	' "${out}")" -eq 1 ] || fail_selftest S449 "H5 outside the test range not counted once"
+  grep -q '^T:H5t	' "${out}" || fail_selftest S449 "H5t advisory missing"
+  # 通しの木: 本番メンバーの違反は 1、試験専用メンバーは参考だけ
+  ttr() {
+    tt_tree
+    printf '%s\n' "$4" >"${t}/tree/crates/client/src/${5:-bad.rs}"
+    tt "$1" 1 "$2: 1"
+    tt_cnt "$1" "$2" 1
+  }
+  ttr S450 H4 x 'let r = PreEscaped(name);'
+  ttr S451 H5 x 'let s = "&lt;";'
+  ttr S452 H6 x 'let s = format!("href=\"{}\"", u);'
+  ttr S453 H7 x 'let s = page_html.into_string();'
+  ttr S454 H8 x 'fn page_html() -> String { String::new() }'
+  ttr S455 H9 x 'x' 'page.HBS'
+  tt_tree
+  printf '%s\n' 'let s = "&lt;"; let r = PreEscaped(x);' >"${t}/tree/crates/rp-stub/src/bad.rs"
+  tt S456 0 'violations 0'
+  tt_has S456 '  H5 crates/rp-stub/src/bad.rs:1'
+  tt_has S456 '  H4 crates/rp-stub/src/bad.rs:1'
   if [ "${ST_FAIL}" -ne 0 ]; then
     exit 1
   fi
