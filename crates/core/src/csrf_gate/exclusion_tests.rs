@@ -100,7 +100,8 @@ fn non_excluded_path_still_uses_sec_fetch_site_and_origin() {
     assert_eq!(decide(&p, &origin), CsrfGateDecision::Allow);
 }
 
-/// TASK-523: 判定は同期で I/O を持たない。部分一致の走査で、人のレビューの代わりにならない。
+/// TASK-523: 判定は同期で I/O を持たない。`csrf_gate.rs` 単一ファイルの文字列走査による補助の検査で、
+/// 呼び出し先の定義までは見ない。主たる証拠は関数の型（同期の `fn`）と、人のレビューに置く。
 #[test]
 fn decide_is_sync_without_io() {
     let _: fn(&CsrfGatePolicy, &CsrfGateRequest<'_>) -> CsrfGateDecision = decide;
