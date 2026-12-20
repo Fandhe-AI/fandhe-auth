@@ -16,7 +16,7 @@
 
 .DEFAULT_GOAL := help
 
-.PHONY: help doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps db-deps db-writes no-vendored ssl-roots ssl-direct test-paths jwt-backend jwt-features rsa-absent license-exceptions crypto-scan ci-needs html-scan plugin-args method-add secret-impl db-contract audit-ids audit-cfg audit-cfg-nofetch audit-fetch audit-run pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial fault-trial api-diff lib-api deprecation non-exhaustive ci-timing
+.PHONY: help scan-report doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps db-deps db-writes no-vendored ssl-roots ssl-direct test-paths jwt-backend jwt-features rsa-absent license-exceptions crypto-scan ci-needs html-scan plugin-args method-add secret-impl db-contract audit-ids audit-cfg audit-cfg-nofetch audit-fetch audit-run pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial fault-trial api-diff lib-api deprecation non-exhaustive ci-timing
 
 help: ## このヘルプを表示する（Make 非依存の一覧: scripts/help.sh）
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## /{printf "  \033[36mmake %-11s\033[0m %s\n", $$1, $$2}' $(firstword $(MAKEFILE_LIST))
@@ -52,7 +52,7 @@ fmt: ## rustfmt で整形を適用する（ソースを書き換える）。直�
 	@cargo fmt --all
 
 # CI の lint ジョブがこれを呼ぶ（TASK-6）。clippy の警告・整形の差分は非 0 で失敗する。
-lint: ## rustfmt の差分検査 + clippy -D warnings + crate 間の依存の向き + vendored 検査 + 本体の禁止の依存の検査 + DB 実装への依存の検査（db-deps）+ openssl の根・直接宣言・JWT の backend の検査（ssl-roots・ssl-direct・jwt-backend）+ LGPL の例外の前提の検査（license-exceptions。ソースは変更しない）。直接: scripts/lint.sh
+lint: ## rustfmt の差分検査 + clippy -D warnings + crate 間の依存の向き + vendored 検査 + 本体の禁止の依存の検査 + DB 実装への依存の検査（db-deps）+ openssl の根・直接宣言・JWT の backend・JWT の feature の検査（ssl-roots・ssl-direct・jwt-backend・jwt-features。rsa-absent は cargo-deny が要るため CI の別 step）+ LGPL の例外の前提の検査（license-exceptions。ソースは変更しない）。直接: scripts/lint.sh
 	@scripts/lint.sh
 
 crate-deps: ## crate 間の依存の向きの検査（許可表との照合）。直接: scripts/check-crate-deps.sh
@@ -87,7 +87,7 @@ test-paths: ## 試験用の経路を示す feature 定義・cfg の分岐と、�
 jwt-backend: ## JWT の署名・検証が aws-lc-rs か ring に限られることの検査（本番の木で JWT の crate 以下の推移閉包に openssl 系・別の暗号 backend が無く、aws-lc-rs か ring があること。JWT の crate の表の外・本番メンバーの直接の別 backend も違反。参考の B・C は警告。名前・規則は〔提案〕で暫定。自己試験つき。検査のみ）。直接: scripts/check-jwt-backend.sh
 	@scripts/check-jwt-backend.sh
 
-# jwt-features は暫定の名前（人が確定する）。TASK-669 (1/4)・DPOL-17。`lint` からはまだ呼ばない（4/4）。
+# jwt-features は暫定の名前（人が確定する）。TASK-669 (1/4)・DPOL-17。`lint` の末尾から呼ぶ（4/4）。
 jwt-features: ## jsonwebtoken の暗号 backend の feature が aws_lc_rs だけの検査（本番の木で rust_crypto が無く aws_lc_rs があること。許可の表の外の feature も違反。参考の B・C・D は警告。jsonwebtoken が 0 件でも合格だが DPOL-17 を満たしたとは言わない。名前・規則は〔提案〕で暫定。RP 向け crate が走査の範囲に無ければ検査不能（2）。自己試験つき。検査のみ）。直接: scripts/check-jwt-features.sh
 	@scripts/check-jwt-features.sh
 
@@ -95,7 +95,7 @@ jwt-features: ## jsonwebtoken の暗号 backend の feature が aws_lc_rs だけ
 license-exceptions: ## deny.toml の LGPL の例外（r-efi@=6.0.0）の前提の検査（cargo metadata と Cargo.lock で r-efi が crates.io 由来・6.0.0・三重の式であること、deny.toml の例外が 1 件だけであること。自己試験つき。検査のみ）。直接: scripts/check-license-exceptions.sh
 	@scripts/check-license-exceptions.sh
 
-# rsa-absent は暫定の名前（人が確定する）。TASK-669 (2/4)・DPOL-18。`lint`・CI からはまだ呼ばない（4/4）。
+# rsa-absent は暫定の名前（人が確定する）。TASK-669 (2/4)・DPOL-18。`lint` には入れず（cargo-deny が要る）、CI の lint ジョブの別 step で呼ぶ（4/4）。
 rsa-absent: ## bans と `cargo tree -i rsa` の両方で本番 crate 全体に rsa が 0 件の検査（bans の banned 診断を JSON で数え、本番の木の逆引きは「一致なし」または「出力なし」だけ合格。deny.toml の rsa の項目と graph の形も検査。bans の rsa 以外の error は参考の件数で、残る間は DPOL-18 を満たしたとは言わない。規則は〔提案〕で暫定。RP 向け crate が走査の範囲に無ければ検査不能（2）。自己試験つき。検査のみ）。直接: scripts/check-rsa-absent.sh
 	@scripts/check-rsa-absent.sh
 
@@ -172,6 +172,10 @@ e2e-firefox: ## ハーネスの Firefox の E2E（geckodriver・Firefox 必須�
 # load-trial は暫定の名前（人が確定する）。計測・負荷のハーネスの小さな試し実行の明示の入口。CI には載せない（同じ試験は make test に入っている。TASK-12 10/10）。
 load-trial: ## 計測・負荷のハーネスの小さな試し実行（Docker 不要・stub が相手・記録の本文を標準出力に出す・0 件は失敗。CI 外）。直接: scripts/load-trial.sh
 	@scripts/load-trial.sh
+
+# scan-report は暫定の名前（人が確定する）。試験の後処理の走査（検出力の対照つき）の要約だけを出す入口。CI の build-test でも流す（TASK-500 5/6）。
+scan-report: ## 後処理の走査の結果の要約（固定の語彙と件数だけ・対照つき・0 件の合格は要約が揃うときだけ）。直接: scripts/scan-report.sh
+	@scripts/scan-report.sh
 
 # ci-timing は暫定の名前（人が確定する）。CI の中では流さない（TASK-6 9/10。#56）。
 ci-timing: ## CI のジョブごとの実行時間の記録を取る（読み取りのみ。gh の認証・jq・ネットワークが要る。CI 外）。直接: scripts/ci-timing.sh report

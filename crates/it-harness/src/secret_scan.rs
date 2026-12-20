@@ -6,7 +6,7 @@
 //! 契約: 調べられない状態（空の登録簿・読めない面・圧縮・短い値など）は「一致 0 件」にせず検査不能（2）に
 //! する。一致と検査不能が重なれば 1。検査を外す引数・環境変数は持たない（DPOL-30〜32）。値・針・本文・
 //! パスは `Debug`・`Display` に出さない（SECR-11・SECR-23）。合格は AAUD-30・AAUD-31 の確定ではない（ACPT-7）。
-//! 検出力の対照（4/6。AAUD-31）は `control`。名前・形式は仮置きで、人が確認する。面の読み込みは Unix 限定。
+//! 検出力の対照（4/6。AAUD-31）は `control`、標準の対照（5/6）は `builtin`。名前・形式は仮置きで、人が確認する。面の読み込みは Unix 限定。
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -16,12 +16,14 @@ use fandhe_auth_secret::SecretString;
 
 use crate::scan_registry::{RegistryKind, StageLabel, ValueRegistry};
 
+mod builtin;
 mod control;
 mod encode;
 mod needle;
 #[cfg(unix)]
 mod surface;
 
+pub use builtin::builtin_control;
 pub use control::{
     CheckedScan, ControlFailure, ControlOutcome, ControlReport, PowerControl, checked_scan,
     run_controls,
