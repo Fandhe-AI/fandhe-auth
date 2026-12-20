@@ -218,13 +218,15 @@ mod tests {
             AdminAction::Suspend,
             AdminAction::IssueApiKey,
             AdminAction::RevokeApiKey,
+            AdminAction::Resume,
+            AdminAction::Delete,
         ];
         for x in actions {
             let _ = run(h.authorize(&a, x, &r));
         }
-        assert_eq!(h.calls(), 5);
+        assert_eq!(h.calls(), 7);
         let got = h.requests();
-        assert_eq!(got.len(), 5);
+        assert_eq!(got.len(), 7);
         for (g, x) in got.iter().zip(actions) {
             assert_eq!(g, &(a.clone(), x, r.clone()));
         }

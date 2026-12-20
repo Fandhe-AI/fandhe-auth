@@ -31,6 +31,7 @@
 //! 登録済みの本人に最初の登録のモードを使わせない規則は `first_enrollment` に置く（仮称・crate 内・人の確認待ち。TASK-758 4/6。結線は TASK-782）。
 //! 本人トークンの 9 クレームの型は `access_claims` に置く（仮称・crate 内・人の確認待ち。TASK-327 1/8）。
 //! 自社 API Key／PAT の値の形式（接頭辞・乱数部・チェックサムの生成と解析。`AMTH-15`）と、平文を発行の戻り値で 1 回だけ返す形（`AMTH-16`）・保存用の鍵なし SHA-256 のハッシュ（`AMTH-17`）・保存の契約（`AUDB-77`）・ハッシュで引く定数時間の照合（`AMTH-17`・`AMTH-18`）・拒否の外向きの 1 種類化（`AMTH-18`）は `api_key` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-766）。
+//! メール・SMS で届けるコードの生成部は `delivered_code` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-764 1/10）。
 
 #![forbid(unsafe_code)]
 
@@ -86,6 +87,14 @@ pub mod auth_event_sink;
 )]
 mod client_registry;
 pub mod db_contract;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until placement (LIB-15 / crate-amth) and publicity are decided by a human; callers land in TASK-764 2/10 onward"
+    )
+)]
+mod delivered_code;
 #[cfg_attr(
     not(test),
     expect(
@@ -170,6 +179,7 @@ pub mod ui_safety;
 )]
 mod unicode_text;
 pub mod uniform_failure;
+mod url_syntax;
 
 // 招待の値の検査と登録の開始の判定は [`invitation`] に置く（仮称。`LIFE-4`）。
 
