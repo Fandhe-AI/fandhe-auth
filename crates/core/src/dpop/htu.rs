@@ -35,24 +35,6 @@ impl fmt::Debug for NormalizedHtu {
     }
 }
 
-pub(super) fn char_ok(b: u8) -> bool {
-    b.is_ascii_graphic()
-        && !matches!(
-            b,
-            b'\\' | b'"' | b'<' | b'>' | b'^' | b'`' | b'{' | b'|' | b'}'
-        )
-}
-
-fn host_ok(host: &str) -> bool {
-    !host.is_empty()
-        && host.split('.').all(|label| {
-            !label.is_empty()
-                && label
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        })
-}
-
 fn parse_port(s: &str) -> Option<u16> {
     if s.is_empty() || s.starts_with('0') || !s.bytes().all(|b| b.is_ascii_digit()) || s.len() > 5 {
         return None;
@@ -62,7 +44,7 @@ fn parse_port(s: &str) -> Option<u16> {
 
 /// `raw` を正規化する。解釈できない値・userinfo つきは `None`（fail closed）。
 pub(super) fn normalize(raw: &str) -> Option<NormalizedHtu> {
-    if raw.is_empty() || !raw.bytes().all(char_ok) {
+    if raw.is_empty() || !raw.bytes().all(crate::url_syntax::char_ok) {
         return None;
     }
     let (scheme_str, rest) = raw.split_once(':')?;
@@ -101,7 +83,7 @@ pub(super) fn normalize(raw: &str) -> Option<NormalizedHtu> {
             Some((h, p)) => (h, Some(p)),
             None => (authority, None),
         };
-        if !host_ok(h) {
+        if !crate::url_syntax::host_ok(h) {
             return None;
         }
         (h.to_ascii_lowercase(), p)
