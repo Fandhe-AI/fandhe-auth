@@ -17,7 +17,7 @@
 | 実行の段の DB の commit | `audit-run: db commit: ` の行（`make audit-run`） |
 | 2 つの commit の一致 | 一致／不一致 |
 | 実行の段 | `audit-run: stage: no-fetch` の有無 |
-| 道具の版 | `cargo-deny --version`・`cargo-audit --version` の出力 |
+| 道具の版 | `cargo-deny --version`・`cargo-audit audit --version` の出力 |
 | 実行の結果 | `audit-run: result: ` の値。参考結果で、中身の判定は人が行う（`DPOL-35`） |
 | 実行の前後で DB・Cargo.lock が不変か | 未確認（4/4 #373） |
 

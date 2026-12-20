@@ -84,7 +84,7 @@ git でリモートから 1 回だけ取得し（clone か fetch と fast-forwar
 
 ### 検証
 
-- `make test-hooks` の part 25: 様式が引く出力の行がスクリプトの `echo` と様式の両方にあること（陽性対照つき）、取得の時刻の形・commit が 40 桁の 16 進であること、実行の commit が取得の commit と一致すること。
+- `make test-hooks` の part 25: 様式が引く出力の行がスクリプトの `echo` と様式の両方にあること（陽性対照つき）、取得の時刻の形・commit が 40 桁の 16 進であること、実行の commit が配置済み DB の HEAD と一致すること。
 
 ### 限界
 
