@@ -272,4 +272,4 @@ mod tests;
 
 // cfg(test) の範囲に限る試験用の入口（本番ビルドには入らない）。
 #[cfg(test)]
-pub(crate) use tests::verified_for_test;
+pub(crate) use tests::{Pair, RingEs256, jwks_of, verified_for_test};
