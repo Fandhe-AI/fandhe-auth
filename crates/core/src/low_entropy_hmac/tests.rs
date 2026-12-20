@@ -31,13 +31,30 @@ impl LowEntropyMacPort for RingMac {
     }
 }
 
-/// 呼び出しの入力を記録する口。
-struct RecordingMac(RingMac, Mutex<Vec<Vec<u8>>>);
+/// 呼び出しの回数と、入力が期待と一致したかだけを記録する口（入力の本体は残さない。`SECR-23`）。
+struct RecordingMac {
+    inner: RingMac,
+    expected: Option<(&'static [u8], SecretString)>,
+    calls: Mutex<Vec<bool>>,
+}
+
+impl RecordingMac {
+    fn new(inner: RingMac, expected: Option<(&'static [u8], SecretString)>) -> Self {
+        Self {
+            inner,
+            expected,
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+}
 
 impl LowEntropyMacPort for RecordingMac {
     fn mac_sha256(&self, input: &[u8]) -> Result<[u8; 32], LowEntropyMacPortFailed> {
-        self.1.lock().expect("lock").push(input.to_vec());
-        self.0.mac_sha256(input)
+        let matched = self.expected.as_ref().is_some_and(|(purpose, v)| {
+            input == expected_input(purpose, v.expose().as_bytes()).as_slice()
+        });
+        self.calls.lock().expect("lock").push(matched);
+        self.inner.mac_sha256(input)
     }
 }
 
@@ -108,9 +125,10 @@ fn expected_input(purpose: &[u8], value: &[u8]) -> Vec<u8> {
 #[test]
 fn digest_is_real_hmac_over_length_prefixed_input() {
     let (port, key) = RingMac::from_seed(1);
-    let v = secret("12345678");
+    let text = eight_digits(&FixedRng::new(101));
+    let v = secret(&text);
     let h = LowEntropyHmac::of(LowEntropyKind::Confirmation, &v, &port).expect("ok");
-    let input = expected_input(super::CONFIRMATION_PURPOSE, b"12345678");
+    let input = expected_input(super::CONFIRMATION_PURPOSE, text.as_bytes());
     let want = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, &key), &input);
     assert!(
         h.as_bytes().as_slice() == want.as_ref(),
@@ -125,10 +143,11 @@ fn digest_is_real_hmac_over_length_prefixed_input() {
 #[test]
 fn digest_is_not_keyless_sha256() {
     let (port, _) = RingMac::from_seed(2);
-    let h = LowEntropyHmac::of(LowEntropyKind::UserCode, &secret("ABCD-EFGH"), &port).expect("ok");
+    let text = user_code_like(&FixedRng::new(102));
+    let h = LowEntropyHmac::of(LowEntropyKind::UserCode, &secret(&text), &port).expect("ok");
     for input in [
-        b"ABCD-EFGH".to_vec(),
-        expected_input(super::USER_CODE_PURPOSE, b"ABCD-EFGH"),
+        text.as_bytes().to_vec(),
+        expected_input(super::USER_CODE_PURPOSE, text.as_bytes()),
     ] {
         let d = ring::digest::digest(&ring::digest::SHA256, &input);
         assert!(h.as_bytes().as_slice() != d.as_ref(), "must be keyed");
@@ -139,7 +158,7 @@ fn digest_is_not_keyless_sha256() {
 fn different_keys_give_different_digests() {
     let (a, _) = RingMac::from_seed(3);
     let (b, _) = RingMac::from_seed(4);
-    let v = secret("12345678");
+    let v = secret(&eight_digits(&FixedRng::new(103)));
     let x = LowEntropyHmac::of(LowEntropyKind::UserCode, &v, &a).expect("ok");
     let y = LowEntropyHmac::of(LowEntropyKind::UserCode, &v, &b).expect("ok");
     assert!(!x.same_as(&y), "key must change the digest");
@@ -148,7 +167,7 @@ fn different_keys_give_different_digests() {
 #[test]
 fn kinds_are_separated_and_deterministic() {
     let (port, _) = RingMac::from_seed(5);
-    let v = secret("12345678");
+    let v = secret(&eight_digits(&FixedRng::new(104)));
     let u1 = LowEntropyHmac::of(LowEntropyKind::UserCode, &v, &port).expect("ok");
     let u2 = LowEntropyHmac::of(LowEntropyKind::UserCode, &v, &port).expect("ok");
     let c = LowEntropyHmac::of(LowEntropyKind::Confirmation, &v, &port).expect("ok");
@@ -163,27 +182,25 @@ fn kinds_are_separated_and_deterministic() {
 #[test]
 fn port_is_called_once_with_whole_input() {
     let (inner, _) = RingMac::from_seed(6);
-    let port = RecordingMac(inner, Mutex::new(Vec::new()));
-    let _ = LowEntropyHmac::of(LowEntropyKind::UserCode, &secret("WXYZ-2345"), &port).expect("ok");
-    let calls = port.1.lock().expect("lock");
+    let text = user_code_like(&FixedRng::new(105));
+    let port = RecordingMac::new(inner, Some((super::USER_CODE_PURPOSE, secret(&text))));
+    let _ = LowEntropyHmac::of(LowEntropyKind::UserCode, &secret(&text), &port).expect("ok");
+    let calls = port.calls.lock().expect("lock");
     assert!(calls.len() == 1, "port must be called exactly once");
-    assert!(
-        calls[0] == expected_input(super::USER_CODE_PURPOSE, b"WXYZ-2345"),
-        "input must be length-prefixed purpose and value"
-    );
+    assert!(calls[0], "input must be length-prefixed purpose and value");
 }
 
 #[test]
 fn empty_value_is_rejected_without_calling_port() {
     let (inner, _) = RingMac::from_seed(7);
-    let port = RecordingMac(inner, Mutex::new(Vec::new()));
+    let port = RecordingMac::new(inner, None);
     let r = LowEntropyHmac::of(LowEntropyKind::UserCode, &secret(""), &port);
     assert!(
         matches!(r, Err(LowEntropyHmacError::InvalidInput)),
         "empty is invalid"
     );
     assert!(
-        port.1.lock().expect("lock").is_empty(),
+        port.calls.lock().expect("lock").is_empty(),
         "port must not be called"
     );
 }
@@ -192,7 +209,7 @@ fn empty_value_is_rejected_without_calling_port() {
 fn port_failure_is_unavailable_with_no_fallback() {
     let r = LowEntropyHmac::of(
         LowEntropyKind::Confirmation,
-        &secret("12345678"),
+        &secret(&eight_digits(&FixedRng::new(106))),
         &FailingMac,
     );
     assert!(
@@ -208,7 +225,8 @@ fn port_failure_is_unavailable_with_no_fallback() {
 #[test]
 fn debug_output_is_fixed_and_leaks_nothing() {
     let (port, key) = RingMac::from_seed(8);
-    let v = secret("98765432");
+    let text = eight_digits(&FixedRng::new(107));
+    let v = secret(&text);
     let h = LowEntropyHmac::of(LowEntropyKind::Confirmation, &v, &port).expect("ok");
     let digest_hex = hex(h.as_bytes());
     #[derive(Debug)]
@@ -224,9 +242,7 @@ fn debug_output_is_fixed_and_leaks_nothing() {
         "nested debug must stay fixed"
     );
     assert!(
-        !nested.contains(&digest_hex)
-            && !nested.contains(&hex(&key))
-            && !nested.contains("98765432"),
+        !nested.contains(&digest_hex) && !nested.contains(&hex(&key)) && !nested.contains(&text),
         "no digest, key, or value in debug"
     );
 }
@@ -264,7 +280,7 @@ fn stored_form_holds_no_plaintext_for_low_entropy_values() {
 #[test]
 fn matches_stored_and_same_as() {
     let (port, _) = RingMac::from_seed(11);
-    let v = secret("12345678");
+    let v = secret(&eight_digits(&FixedRng::new(108)));
     let a = LowEntropyHmac::of(LowEntropyKind::UserCode, &v, &port).expect("ok");
     let b = LowEntropyHmac::of(LowEntropyKind::UserCode, &v, &port).expect("ok");
     let other = LowEntropyHmac::of(LowEntropyKind::Confirmation, &v, &port).expect("ok");

@@ -92,12 +92,18 @@ impl Drop for WipedInput {
 /// 用途の語と値を、u32 BE の長さを前に付けて連結する。長さが `u32` を超えたら `None`。
 /// 途中で `None` になっても、組みかけの複製は `WipedInput` の drop で消える。
 fn mac_input(kind: LowEntropyKind, value: &[u8]) -> Option<WipedInput> {
-    let mut out = WipedInput(Vec::with_capacity(8 + kind.purpose().len() + value.len()));
-    for p in [kind.purpose(), value] {
-        out.0
-            .extend_from_slice(&u32::try_from(p.len()).ok()?.to_be_bytes());
-        out.0.extend_from_slice(p);
-    }
+    let purpose = kind.purpose();
+    // 確保の前に長さを検査する（u32 超過・加算の溢れは確保しない）。
+    let plen = u32::try_from(purpose.len()).ok()?;
+    let vlen = u32::try_from(value.len()).ok()?;
+    let cap = 8usize
+        .checked_add(purpose.len())?
+        .checked_add(value.len())?;
+    let mut out = WipedInput(Vec::with_capacity(cap));
+    out.0.extend_from_slice(&plen.to_be_bytes());
+    out.0.extend_from_slice(purpose);
+    out.0.extend_from_slice(&vlen.to_be_bytes());
+    out.0.extend_from_slice(value);
     Some(out)
 }
 
