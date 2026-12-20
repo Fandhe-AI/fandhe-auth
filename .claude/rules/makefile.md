@@ -83,6 +83,7 @@ description: >
 | `plugin-args` | `scripts/check-plugin-args.sh` | 検査のみ。`ExternalLoginPlugin` の引数が当該の接続と流れに限られることを発見的に走査する（PLG-20・TASK-737 2/6）。合否は規則 P1〜P3、trait が無い間は P0 で検査不能（終了コード 2）。自己試験つき。`check` へは結線しない。名前は暫定 |
 | `audit-cfg` | `scripts/check-audit-config.sh fetch` | 検査のみ。取得の前の段で、`CARGO_HOME` が未設定か空であることも確かめる（取得なしの段も同じ）。cargo-audit が読む設定（cwd の `.cargo/audit.toml`・`CARGO_HOME` の `audit.toml`・repo 内の同名ファイル）が無いことを確かめる。cargo-audit は流さない。0 合格・1 違反・2 検査不能で、1・2 の区別は直接実行に限る（DPOL-34・TASK-679。名前は暫定） |
 | `audit-cfg-nofetch` | `scripts/check-audit-config.sh no-fetch` | 検査のみ。取得なし（`--no-fetch`）の前の段で、`audit-cfg` の検査に加えて、advisory-db が git の作業ツリーの最上位で advisory が 1 件以上あり、変更（未追跡・無視されたファイルを含む）が無いことを確かめる。0・1・2 の意味は同じ（DPOL-33・DPOL-34・TASK-679。名前は暫定） |
+| `audit-fetch` | `scripts/fetch-advisory-db.sh` | 通信する。git で DB を 1 回だけ取得し 2 つの道具の DB をそろえる。変更のある DB は消さず 2（DPOL-33・TASK-679 1/4。名前は暫定） |
 | `pg-check` | `scripts/dev-pg-check.sh` | 起動中の開発・検証用 PostgreSQL の起動の確かめ。起動・停止はしない。CI へは載せない（TASK-6）。名前は暫定。手順の正は `dev/postgres/README.md` |
 | `it-db` | `scripts/it-db.sh` | ハーネス（`crates/it-harness`）の Docker を使う結合試験（`#[ignore]`）の明示の入口。Docker 必須・CI 外（TASK-6）。パスワードは試験プロセスの中で生成する。名前は暫定 |
 | `it-db-ci` | `scripts/it-db-ci.sh` | CI の DB ジョブの入口。Docker・openssl 必須。枠の試験（`db_job_frame`）だけを `--ignored` で流し、一致 0 件は失敗（AUDB-6 の向き）。CI の `it-db-ci` ジョブと同一（TASK-6 5/10）。パスワードは試験プロセスの中で生成する。名前は暫定 |
@@ -146,12 +147,4 @@ here-string の所在（2026-12-12。origin/main `1ea3bda` のスクリプトの
 
 （→ 2026-12-12 の 2 回目の答え: 7 か所とも、`D-2026-12-12-3` の (3)(c) で、秘密値に当たらないと利用者が答えた（「今の中身に限り」は同 (4)(d)。記録者の読み）。7 か所のスクリプトの行に、11 か所と同じ形の注記（コメントだけ。処理は変えない）を足した。上の「判定はまだ無い」の文は記録した時点のもので、書き換えない。流れる中身は 2026-12-12 に原文で 1 か所ずつ確かめ、秘密値が流れうるものは無かった）
 
-| 所在 | 流れる中身 | 読んだ中身 |
-| --- | --- | --- |
-| `scripts/ci-changes.sh` の親の取得 | `parents` | `git rev-list --parents -n 1 HEAD` の出力（commit ID） |
-| `scripts/pr-base-check.sh` の timeline の読み取り | `tl_result` | `jq` が整えた 2 語の出力（1 語目は `same`/`diff`、2 語目は時刻の数値か `none`） |
-| `scripts/check-lib-deps.sh` の feature 指定の分解（`build_feature_args`） | 引数 `$1` | `PROD_FEATURES`（`<crate>/<feature>` のカンマ区切り。feature 名） |
-| `scripts/check-lib-deps.sh` の feature 指定の対象の確認（`check_feature_targets`） | 引数 `$1` | 同上 |
-| `scripts/check-safe-html.sh` の workspace members の読み取り | `members` | `Cargo.toml` の members 配列のパス文字列 |
-| `scripts/hooks/test-hooks-14.sh` の octopus merge の確認 | `git rev-list --parents -n 1 HEAD` の出力 | 試験用の一時リポジトリの commit ID |
-| `scripts/check-ci-complete.sh` の別の workflow の job 名の検査 | `oparsed` | `awk` が workflow ファイルから取り出した job 名と job ID（エラー行があれば here-string の前に終了コード 2 で止まり、流れない） |
+表は `docs/rules/makefile/here-string-unannotated.md` へ移した（原文のまま）。

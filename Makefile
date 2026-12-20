@@ -16,7 +16,7 @@
 
 .DEFAULT_GOAL := help
 
-.PHONY: help doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps db-deps db-writes no-vendored ssl-roots ssl-direct test-paths jwt-backend jwt-features rsa-absent crypto-scan ci-needs html-scan plugin-args method-add secret-impl db-contract audit-ids audit-cfg audit-cfg-nofetch pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial fault-trial api-diff lib-api deprecation non-exhaustive ci-timing
+.PHONY: help doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps db-deps db-writes no-vendored ssl-roots ssl-direct test-paths jwt-backend jwt-features rsa-absent license-exceptions crypto-scan ci-needs html-scan plugin-args method-add secret-impl db-contract audit-ids audit-cfg audit-cfg-nofetch audit-fetch pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial fault-trial api-diff lib-api deprecation non-exhaustive ci-timing
 
 help: ## このヘルプを表示する（Make 非依存の一覧: scripts/help.sh）
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## /{printf "  \033[36mmake %-11s\033[0m %s\n", $$1, $$2}' $(firstword $(MAKEFILE_LIST))
@@ -52,7 +52,7 @@ fmt: ## rustfmt で整形を適用する（ソースを書き換える）。直�
 	@cargo fmt --all
 
 # CI の lint ジョブがこれを呼ぶ（TASK-6）。clippy の警告・整形の差分は非 0 で失敗する。
-lint: ## rustfmt の差分検査 + clippy -D warnings + crate 間の依存の向き + vendored 検査 + 本体の禁止の依存の検査 + DB 実装への依存の検査（db-deps）+ openssl の根・直接宣言・JWT の backend の検査（ssl-roots・ssl-direct・jwt-backend。ソースは変更しない）。直接: scripts/lint.sh
+lint: ## rustfmt の差分検査 + clippy -D warnings + crate 間の依存の向き + vendored 検査 + 本体の禁止の依存の検査 + DB 実装への依存の検査（db-deps）+ openssl の根・直接宣言・JWT の backend の検査（ssl-roots・ssl-direct・jwt-backend）+ LGPL の例外の前提の検査（license-exceptions。ソースは変更しない）。直接: scripts/lint.sh
 	@scripts/lint.sh
 
 crate-deps: ## crate 間の依存の向きの検査（許可表との照合）。直接: scripts/check-crate-deps.sh
@@ -91,6 +91,10 @@ jwt-backend: ## JWT の署名・検証が aws-lc-rs か ring に限られるこ�
 jwt-features: ## jsonwebtoken の暗号 backend の feature が aws_lc_rs だけの検査（本番の木で rust_crypto が無く aws_lc_rs があること。許可の表の外の feature も違反。参考の B・C・D は警告。jsonwebtoken が 0 件でも合格だが DPOL-17 を満たしたとは言わない。名前・規則は〔提案〕で暫定。RP 向け crate が走査の範囲に無ければ検査不能（2）。自己試験つき。検査のみ）。直接: scripts/check-jwt-features.sh
 	@scripts/check-jwt-features.sh
 
+# license-exceptions は暫定の名前（人が確定する）。TASK-673 (3/6)・DPOL-22・DPOL-24。`lint` の末尾から呼ばれる。
+license-exceptions: ## deny.toml の LGPL の例外（r-efi@=6.0.0）の前提の検査（cargo metadata と Cargo.lock で r-efi が crates.io 由来・6.0.0・三重の式であること、deny.toml の例外が 1 件だけであること。自己試験つき。検査のみ）。直接: scripts/check-license-exceptions.sh
+	@scripts/check-license-exceptions.sh
+
 # rsa-absent は暫定の名前（人が確定する）。TASK-669 (2/4)・DPOL-18。`lint`・CI からはまだ呼ばない（4/4）。
 rsa-absent: ## bans と `cargo tree -i rsa` の両方で本番 crate 全体に rsa が 0 件の検査（bans の banned 診断を JSON で数え、本番の木の逆引きは「一致なし」または「出力なし」だけ合格。deny.toml の rsa の項目と graph の形も検査。bans の rsa 以外の error は参考の件数で、残る間は DPOL-18 を満たしたとは言わない。規則は〔提案〕で暫定。RP 向け crate が走査の範囲に無ければ検査不能（2）。自己試験つき。検査のみ）。直接: scripts/check-rsa-absent.sh
 	@scripts/check-rsa-absent.sh
@@ -102,6 +106,10 @@ audit-cfg: ## cargo-audit が読む設定が無いこと（承認済みは無し
 # audit-cfg-nofetch も暫定の名前。取得なし（--no-fetch）の cargo-audit の前の段で、advisory-db が git の作業ツリーの最上位・advisory 1 件以上・変更なしであることも確かめる（CARGO_HOME は両方の段で既定のみ）。
 audit-cfg-nofetch: ## audit-cfg の取得なしの段（cargo-audit --no-fetch の前。advisory-db の状態の検査を加える。検査のみ）。直接: scripts/check-audit-config.sh no-fetch
 	@scripts/check-audit-config.sh no-fetch
+
+# audit-fetch は暫定の名前（人が確定する）。DPOL-33・TASK-679 1/4。通信する。cargo-deny・cargo-audit には取得させず、git で 1 回だけ取得して 2 つの DB を同じ commit にそろえる。
+audit-fetch: ## advisory DB の取得を 1 回に固定する入口（git で 1 回取得し、2 つの道具の DB を同じ commit にそろえる。変更のある DB は消さず 2 で止める。通信する）。直接: scripts/fetch-advisory-db.sh
+	@scripts/fetch-advisory-db.sh
 
 # crypto-scan は暫定の名前（人が確定する）。check からも呼ばれる（TASK-715 4/4）。LIB-21・DPOL-4・DPOL-47・TASK-715 (3/4)。
 crypto-scan: ## 自作の暗号処理の走査（合否は本番メンバーの C1〜C5。試験専用 crate と N1・N2 は参考の警告。発見的で人のレビューの代わりにならない。make check からも呼ばれる。検査のみ）。直接: scripts/check-crypto-primitives.sh

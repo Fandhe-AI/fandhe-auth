@@ -13,7 +13,13 @@
 //! `state` の結び付けと一度だけの使用はこの crate の規則とし、Cookie の発行と属性は
 //! 組込み先が受け持つ（OCL-49）。
 
+//! セッション単位の更新の束ねは [`refresh_coalesce`] が持つ（OCL-56 の (b)）。複数インスタンスの
+//! 排他は、契約（trait）と束ねへの結び付けを [`refresh_coalesce::shared`] が持ち、排他の実装は
+//! 組込み先のストレージが満たす（AUDB-20）。
+
 #![forbid(unsafe_code)]
+
+pub mod refresh_coalesce;
 
 // TODO(TASK-320): コールバックの照合（state・nonce・PKCE・iss・at_hash）を実装する。
 // TODO(TASK-538): state に結び付ける Cookie の扱いを決めて置く。

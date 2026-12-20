@@ -114,3 +114,136 @@ spec の本文は写さず ID で引く。基準は pin 済みの spec の `fbc2
 
 - 測定項目の表の「足りない」の行（M6・M7・M1 の起点の幅）は 2/8、M4 の掃引は 3/8。
 - 制約の「停止・失敗の注入」「実際の復元」は、受け持つ段を人が決めるまで持ち越す。
+
+## 2/8（#1688）転送の遅れを繰り返し測る材料
+
+Claude の読み・案で、判定ではない。方式・上限の値・推奨は書かない。名前・キー名・形式の語はすべて仮称で、人の確認待ち。
+模擬の結果は `AAUD-11` の確定に数えず（`ACPT-7`・`CG-2`）、`AAUD-11` は検討中のまま。この段は規則 1 の確認の記録に当たらない。
+
+### 置き場と流し方
+
+- `crates/it-harness/src/transfer/timing.rs`（時刻の点と分布）・`measure.rs`（複数回の記録）・`trial.rs` の `run_timed_transfer_trial`。既存の `run_transfer_trial` と形式 `fandhe-auth-it-transfer-trial/1` は変えない。
+- 試験: `cargo test -p fandhe-auth-it-harness --locked --test transfer_measure`（メモリと偽の時計。値は台本どおりで実測ではない）。
+- 記録の形式は `fandhe-auth-it-transfer-measure/1`。`class=`・`refs=` の語は `docs/harness/load.md` から借りるが、`fandhe-auth-load-record/1` に準拠するとは言わない（2 形式の結び方は 1/8 の未決のまま）。
+  行は `condition`・`condition_machine`・`run_record`・`trial`・`count`・`metric`・`worst_run`・`note`・空の `judgment:`。
+
+### 時刻の点（1/8 の案との差）
+
+時刻はすべて `MeteredSink` の時計で押す。外から押せるのは `issue` の呼び出しの直前（`a0`）と直後（`a1`）まで。実際の commit はその間にあり、`a0〜a1` は発行の呼び出し全体の幅になる（1/8 の案の「commit の直前」とは差がある）。
+
+| 名前 | 式 |
+| --- | --- |
+| `lag_lower` / `lag_upper` | `到達 - a1` / `到達 - a0`（切断点と追いついた後の 2 つ。追いついた後はハーネスの時間が混ざる） |
+| `response_lower` / `response_upper` | `応答 - a1` / `応答 - a0`（成功だけ） |
+| `respond_call` | `respond` の中だけ（(i) の待ちが足す時間） |
+
+時計の逆行は標本から外し `timing_clock_reversed` の件数で残す。件数は標本の件数ではなく延べで、同じ発行が切断点・追いついた後・応答の集計のそれぞれで逆行すれば、その数だけ数える。位置取得を `issue` から切り離す 3 段の形（`prepare`・`commit`・`locate`）は作っていない（`a1` が位置取得の後になる）。
+
+### M1〜M9 のうち埋めたもの
+
+- M1 の起点の幅・M6・M7 の時間切れと成功を返さなかった理由別の件数（`timed_out`・`transfer_error`・`mode_mismatch`）・繰り返しと最悪の回（p99 が最大の回。同値なら小さい番号）・条件の行（`repetitions`・`concurrency 1`・`sink memory_reference`・`restore model`・機材は `cpu_count`・`arch`・`os_family` だけ。ほかは `unknown`）。
+
+### 残り（受け持つ段・未決）
+
+| 項目 | 扱い |
+| --- | --- |
+| 保存先の停止の注入・`SIGTERM`／`SIGKILL`・実際の復元 | `TASK-483` |
+| 復元点の掃引（M4） | 3/8（#1689）で作成済み（下の節） |
+| 本番の測定・値・外れ値 | #1690 |
+| 比較表 | #1691 |
+| PostgreSQL と実の時計で複数回流す試験 | 未作成。`issuance_transfer_modes_pg.rs` の補助を共有する整理とあわせて後続（Docker 要）。この段は未検証 |
+| 並行の発行 | 転送元が逐次の発行しか扱えない。並行数は 1 |
+| `memory_mib`・`virtualization`・`build_profile` | `unknown`。`load-harness` への辺は人の確認が要る |
+
+方式・上限の値・推奨・判定は書かない。
+
+## 3/8（#1689）復元の窓を測る材料
+
+Claude の読み・案で、判定ではない。模擬の結果は `AAUD-11` の確定に数えない（`ACPT-7`・`CG-2`）。規則 1 の確認の記録に当たらない。名前・キー名・形式の識別子は仮称。基準の spec の pin は `2598f1f`（`origin/main` の `docs/spec`）。
+
+### 置き場と流し方
+
+`crates/it-harness/src/transfer/window.rs`（型・記録）と `trial.rs` の `run_restore_window_trial`（入口）。試験は `crates/it-harness/tests/transfer_restore_window.rs`。
+
+```
+cargo test -p fandhe-auth-it-harness --locked --test transfer_restore_window
+```
+
+公開の型・既存の形式（`transfer-trial/1`・`transfer-measure/1`・`transfer-restore-loss/1`）は変えない。足すだけである。
+
+### 作りと記録の形式
+
+- 切断点は全発行の後の 1 つに固定する。同じ 1 回の切断点の写しに対し、昇順の復元点の列の各点で `measure_restore_loss` と同じ数え方を呼ぶ。復元点ごとに試行を流し直さない（実の時計で回ごとのばらつきが掃引に混ざらないため）。
+- 記録は `fandhe-auth-it-transfer-restore-window/1`。行は `condition:`（`restore_points` を含む）・`condition_machine:`・`run_record:`・`cut:`・`cut_metric:`（未到達の経過）・`window:`（点ごとの M4）・`window_metric:`（失う記録の経過）・`count:`・`worst_run:`（点ごと。`lost` が最大の回、同値は小さい番号、全回 0 なら最小の番号）・`note:`・空の `judgment:`。
+- 経過の下限は `切断点の時刻 - a1`、上限は `- a0`。時計が逆行した標本は外し `window_clock_reversed` に数える。
+
+### 合否
+
+不変量だけで決める。`committed = transferred + pending`・`pending = restored + lost`・`lost = lost_acknowledged + lost_unacknowledged`・`lost` は復元点について増えない。遅れの値の大小・件数の多少では決めない。
+
+### 残り（受け持つ段・未決）
+
+| 項目 | 扱い |
+| --- | --- |
+| 切断の時刻を動かす軸（発行の途中で切る） | 作らない。切断の後の応答が `AckLog` に混ざるため（`TASK-482` 8/8 の記録） |
+| PostgreSQL と実の時計で流す掃引 | 未作成（Docker 要）。未検証 |
+| 保存先の停止の注入・`SIGTERM`／`SIGKILL`・実際の復元 | `TASK-483` |
+| 実際の測定・値・外れ値・負荷の状況 | #1690 |
+| 比較表 | #1691 |
+| 方式の決定 | #1692（利用者） |
+
+方式・上限の値・推奨・判定は書かない。
+
+## 4/8（#1690）測定の実行と結果
+
+Claude の読み・案で、判定ではない。方式・上限の値・推奨・比較表は書かない（比較表は #1691、方式の決定は #1692 で利用者）。
+保存先はメモリの参照実装、復元はモデルの模擬で、結果は `AAUD-11` の確定に数えない（`ACPT-7`・`CG-2`）。規則 1 の確認の記録に当たらない。基準の spec の pin は `2598f1f`、コードの基準は `2c749463`。実行日は 2026-12-20（UTC）。
+
+### 入口と条件
+
+- 入口は `crates/it-harness/tests/transfer_measure_run.rs`（`#[ignore]`。通常の `make test`・CI では流れない）。2 方式を同じ条件で、実の時計（`SystemLagClock`・`SystemWaitClock`）・メモリの転送元で流す。
+- 条件は試験の定数で、要件の値でも候補でもない。発行 200 回・転送の間隔 60 件・バッチ 4・復元点 0,50,100,150,200・繰り返し 5 回・`concurrency 1`。共通の条件（発行数・転送の間隔・バッチ・復元点・時計・転送元）は両方式で揃え、30 ms の上限は `wait_limit_ns`（待ち上限）と `max_lag_ns`（遅れ上限）にそれぞれ置いた。方式固有の行（`mode`・`wait_limit_ns`・`poll_interval_ns`・`max_lag_ns`・`await_*`）を除いて、2 方式の `transfer_trial_*` の条件の行は一致する。
+- ビルドは `cargo test` 既定の test プロファイル（最適化なし）。機材は 10 CPU の x86_64（`memory_mib`・`virtualization`・`build_profile` は `unknown` のまま）。
+
+### 負荷の状況
+
+他の負荷で値が乱れうる。実行の前後に取った値は次のとおり。
+
+| 実行 | 前後の loadavg（1・5・15 分） | `rustc`・`cargo` | コンテナ |
+| --- | --- | --- | --- |
+| 1 回目 | 4.07・8.27・10.16（前後で同じ） | 0・0 | 11 |
+| 2 回目 | 3.60・8.03・10.06（前後で同じ） | 0・0 | 11 |
+
+別の worktree で他の自動実行が同じ機材を使っていた可能性があり、負荷平均の 5・15 分値は高い。実行自体は 1 秒未満で、ビルドは先に済んでいる。
+
+### 実行の一覧
+
+| # | コマンド | 結果 | 備考 |
+| --- | --- | --- | --- |
+| 1 | `cargo test -p fandhe-auth-it-harness --locked --test transfer_measure_run -- --ignored --test-threads=1` | 2 件成功（終了コードは出力の取り込みで取り損ね） | 繰り返し 10 回。出力が 1 ファイル約 40 KB で、記録の 30 KB の目安を超えるため、本文は写さず 2 回目へ置き換えた。失敗・外れ値の除外ではない |
+| 2 | 同上 | 2 件成功・終了コード 0・約 0.03 秒 | 繰り返し 5 回。本文を下の 4 ファイルに写した |
+
+PostgreSQL と実の時計で時刻つきの複数回流す入口は作っていない（未作成・未検証。`issuance_transfer_modes_pg.rs` の補助を共有する整理が要り、Docker を使うため）。
+
+### 結果の本文（全行を写した。要約・間引き・外れ値の除外なし）
+
+- `docs/records/transfer-measure-4of8-await-lag.md`（`await_before_response`・`transfer-measure/1`）
+- `docs/records/transfer-measure-4of8-bounded-lag.md`（`bounded_lag`・`transfer-measure/1`）
+- `docs/records/transfer-measure-4of8-await-window.md`（`await_before_response`・`transfer-restore-window/1`）
+- `docs/records/transfer-measure-4of8-bounded-window.md`（`bounded_lag`・`transfer-restore-window/1`）
+
+記録の中の `timed_out`・`transfer_error`・`mode_mismatch`・`timing_clock_reversed`・`window_clock_reversed` は全回 0。試験は不変量（`committed = transferred + pending`・`pending = restored + lost`・`lost = lost_acknowledged + lost_unacknowledged`・追いついた後の `pending` は 0・`lost` が復元点について増えない）だけで合否を決め、値の大小では決めない。
+
+### 外れ値の扱い
+
+閾値を作らず除外もしない。各回の p99・max は記録にそのまま並ぶ。最悪の回は記録の `worst_run:` の行（p99 が最大の回、同値は小さい番号）が示す。回ごとに最大値が p99 より大きく外れる行があり、その回も省いていない。
+
+### 制約（再掲）
+
+- 遅れの起点は `a0`〜`a1`（発行の呼び出し全体）の幅を持つ。メモリの発行は DB の処理を含まない。追いついた後の遅れにはハーネスの時間が混ざる。
+- 復元は転送元から読み切って写すモデルで、実際の復元ではない。
+- 停止の注入・`SIGTERM`／`SIGKILL`・実際の復元は `TASK-483`。並行の発行は測らない。
+
+### 2/8・3/8 の「残り」への対応
+
+上の表は書き換えない。「本番の測定・値・外れ値・負荷の状況（#1690）」の行は本節で扱った（模擬の範囲）。PostgreSQL と実の時計の掃引は未作成・未検証のまま。比較表は #1691、方式の決定は #1692。

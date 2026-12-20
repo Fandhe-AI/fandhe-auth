@@ -19,11 +19,16 @@ use fandhe_auth_core::approval_summary::SummaryItem;
 const SUMMARY: &str = "src/approval_summary.rs";
 const CONFIRM: &str = "src/approval_confirmation.rs";
 const HUMAN_APPROVAL: &str = "src/host_authorizer/human_approval.rs";
+const ADMIN_OPERATION: &str = "src/host_authorizer/admin_operation.rs";
 const REINVITE_ENTRY: &str = "src/host_authorizer/reinvite_entry.rs";
-// HAPR-8: 再招待の確認の明示を受ける入口の名前（固定）。2 件目は #553 の運用コマンドの attest だけ。
-const REINVITE_ENTRIES: [&str; 1] = ["accept_admin_body"];
+// HAPR-8: 再招待の確認の明示を受ける入口の名前（固定）。この 2 件だけ。
+const REINVITE_ENTRIES: [&str; 2] = ["accept_admin_body", "accept_ops_attest"];
 // 入口の型。発行の結線（TASK-263）で使う箇所は、決まった時点でこの走査の許可に足す。
-const REINVITE_ENTRY_TYPES: [&str; 2] = ["ReinviteConfirmation", "AdminReinviteBody"];
+const REINVITE_ENTRY_TYPES: [&str; 3] = [
+    "ReinviteConfirmation",
+    "AdminReinviteBody",
+    "OpsAttestInput",
+];
 // 自動の承認者・LLM を示す語。
 const AUTO_APPROVER_WORDS: [&str; 8] = [
     "ai",
@@ -830,6 +835,7 @@ fn check_attestation_off_judgement(src: &str) -> Vec<String> {
                 "AuditConfirmationMethod",
                 "ReinviteConfirmation",
                 "AdminReinviteBody",
+                "OpsAttestInput",
                 "ReinviteEntryRejected",
             ]
             .contains(id)
@@ -841,7 +847,7 @@ fn check_attestation_off_judgement(src: &str) -> Vec<String> {
 // HAPR-8・HAPR-3: 再招待の確認の明示を受ける入口は固定の一覧だけで、自動の承認者を示す語が無い。
 fn check_reinvite_entry(src: &str) -> Vec<String> {
     let c = lines_or_return!(src);
-    let entries: BTreeSet<String> = items(&c.lines)
+    let mut entries: Vec<String> = items(&c.lines)
         .iter()
         .filter(|i| {
             i.kind == Kind::Fn
@@ -853,6 +859,7 @@ fn check_reinvite_entry(src: &str) -> Vec<String> {
         })
         .map(|i| i.name.clone())
         .collect();
+    entries.sort();
     let mut v = Vec::new();
     // 型の定義の探索は `pub struct` の形だけを見るため、`pub(crate)` を畳む。
     let lines: Vec<String> = c
@@ -867,7 +874,9 @@ fn check_reinvite_entry(src: &str) -> Vec<String> {
         Some(_) => {}
         None => v.push("ReinviteConfirmation の定義が無い".to_string()),
     }
-    if entries != names(&REINVITE_ENTRIES) {
+    let mut want: Vec<String> = REINVITE_ENTRIES.iter().map(|s| s.to_string()).collect();
+    want.sort();
+    if entries != want {
         v.push(format!("確認の入口が固定の一覧と違う: {entries:?}"));
     }
     v.extend(forbidden_words(&c.lines, &AUTO_APPROVER_WORDS));
@@ -966,7 +975,13 @@ fn prod_files() -> Vec<PathBuf> {
     for dir in PROD_SRC {
         rs_files(Path::new(dir), &mut files);
     }
-    for want in [SUMMARY, CONFIRM, HUMAN_APPROVAL, REINVITE_ENTRY] {
+    for want in [
+        SUMMARY,
+        CONFIRM,
+        HUMAN_APPROVAL,
+        ADMIN_OPERATION,
+        REINVITE_ENTRY,
+    ] {
         assert!(
             files.iter().any(|f| f == Path::new(want)),
             "走査した一覧に {want} が無い（パッケージの根で動いていない）"
@@ -1081,6 +1096,11 @@ fn hapr_3_confirmation_has_no_automatic_approver_or_free_text() {
     assert_none(
         "人の承認の入力",
         check_confirmation_inputs(&read(HUMAN_APPROVAL)),
+    );
+    // HAPR-20: 管理者の 5 操作の関門も同じ規則。
+    assert_none(
+        "管理操作の関門の入力",
+        check_confirmation_inputs(&read(ADMIN_OPERATION)),
     );
 }
 
@@ -1353,10 +1373,43 @@ fn scanner_reinvite_entry_positive_controls() {
     assert!(
         !check_reinvite_entry(&r(
             "/// 入口に共通の検査。",
-            "pub(crate) fn accept_ops_attest(b: AdminReinviteBody<'_>) -> Result<ReinviteConfirmation, ReinviteEntryRejected> {\n    accept_admin_body(b)\n}\n\n/// 入口に共通の検査。"
+            "pub(crate) fn accept_other_attest(b: AdminReinviteBody<'_>) -> Result<ReinviteConfirmation, ReinviteEntryRejected> {\n    accept_admin_body(b)\n}\n\n/// 入口に共通の検査。"
         ))
         .is_empty(),
-        "2 つ目の入口を足した変異"
+        "3 つ目の入口を足した変異"
+    );
+    assert!(
+        !check_reinvite_entry(&r(
+            "pub(crate) fn accept_ops_attest(",
+            "pub(crate) fn accept_renamed("
+        ))
+        .is_empty(),
+        "入口を改名した変異（一覧の欠け）"
+    );
+    assert!(
+        !check_reinvite_entry(&r(
+            "/// 入口に共通の検査。",
+            "impl AdminReinviteBody<'_> {\n    pub(crate) fn accept_admin_body(self) -> Result<ReinviteConfirmation, ReinviteEntryRejected> {\n        loop {}\n    }\n}\n\n/// 入口に共通の検査。"
+        ))
+        .is_empty(),
+        "入口と同名の関数を別の impl に足した変異（重複）"
+    );
+    let ops_file = (
+        "src/other.rs".to_string(),
+        "pub(crate) struct S<'a> {\n    i: OpsAttestInput<'a>,\n}\n".to_string(),
+    );
+    assert!(
+        !check_entry_types_confined(&[ops_file]).is_empty(),
+        "他のファイルに運用コマンドの入口の型を置いた変異"
+    );
+    assert!(
+        !check_attestation_off_judgement(&mutated(
+            HUMAN_APPROVAL,
+            "pub(crate) struct HumanApprovalInput {",
+            "pub(crate) struct HumanApprovalInput {\n    c: OpsAttestInput<'static>,"
+        ))
+        .is_empty(),
+        "判定の側に運用コマンドの入口の型を足した変異"
     );
     assert!(
         !check_reinvite_entry(&r(

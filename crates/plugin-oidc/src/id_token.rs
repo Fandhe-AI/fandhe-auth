@@ -69,9 +69,55 @@
 //! use fandhe_auth_plugin_oidc::id_token::ConnectionAlg;
 //! let _ = ConnectionAlg::default();
 //! ```
+//!
+//! `ConnectionIssuer` は接続 ID と組で作り、`FromStr`・`Default` が無い（`PLG-9`）。
+//!
+//! ```
+//! use fandhe_auth_core::external_assertion::AssertionIssuer;
+//! use fandhe_auth_core::external_login::ConnectionId;
+//! use fandhe_auth_plugin_oidc::id_token::ConnectionIssuer;
+//! let i = ConnectionIssuer::new(
+//!     ConnectionId::new("conn-a").unwrap(),
+//!     AssertionIssuer::new("https://idp.example").unwrap(),
+//! );
+//! assert_eq!(i.issuer().as_str(), "https://idp.example");
+//! assert_eq!(format!("{i:?}"), "ConnectionIssuer { .. }");
+//! ```
+//!
+//! ```compile_fail
+//! use fandhe_auth_plugin_oidc::id_token::ConnectionIssuer;
+//! let _ = ConnectionIssuer::default();
+//! ```
+//!
+//! ```compile_fail
+//! use fandhe_auth_plugin_oidc::id_token::ConnectionIssuer;
+//! let _: ConnectionIssuer = "https://idp.example".parse().unwrap();
+//! ```
+//!
+//! `ConnectionClientId` は接続 ID と組で作り、空は作れない。`FromStr`・`Default` が無い（`PLG-9`・`TASK-731` 5/10）。
+//!
+//! ```
+//! use fandhe_auth_core::external_login::ConnectionId;
+//! use fandhe_auth_plugin_oidc::id_token::ConnectionClientId;
+//! let c = ConnectionClientId::new(ConnectionId::new("conn-a").unwrap(), "client-a").unwrap();
+//! assert_eq!(c.client_id(), "client-a");
+//! assert_eq!(format!("{c:?}"), "ConnectionClientId { .. }");
+//! assert!(ConnectionClientId::new(ConnectionId::new("conn-a").unwrap(), "").is_none());
+//! ```
+//!
+//! ```compile_fail
+//! use fandhe_auth_plugin_oidc::id_token::ConnectionClientId;
+//! let _ = ConnectionClientId::default();
+//! ```
+//!
+//! ```compile_fail
+//! use fandhe_auth_plugin_oidc::id_token::ConnectionClientId;
+//! let _: ConnectionClientId = "client-a".parse().unwrap();
+//! ```
 
 use core::fmt;
 
+use fandhe_auth_core::external_assertion::AssertionIssuer;
 use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_secret::SecretString;
 
@@ -128,6 +174,86 @@ impl ConnectionAlg {
     /// 方式の名前。
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+/// 接続の設定で固定した issuer（`PLG-9` の (1)）。接続 ID と組で持ち、別の接続の値の取り違えを照合側で拒否する。
+///
+/// 値は接続の登録済みの設定からだけ渡す。トークン・discovery・JWKS から作らない（型だけでは出どころを保証しない）。
+/// 形（`https` 等）の検査・複数の許可・別表記の受け入れは持たない（登録時の検査は `TASK-743`、実物の表記は `PLG-45`）。
+/// `FromStr`・`Default`・`Deserialize`・`Display` は実装せず、`Debug` は値を出さない。
+// TODO(TASK-743): 検査済みの接続の型から作る形に置き換える。
+#[derive(Clone, PartialEq, Eq)]
+pub struct ConnectionIssuer {
+    connection_id: ConnectionId,
+    issuer: AssertionIssuer,
+}
+
+impl ConnectionIssuer {
+    /// 固定した接続の ID と、その接続の issuer から作る。
+    pub fn new(connection_id: ConnectionId, issuer: AssertionIssuer) -> Self {
+        Self {
+            connection_id,
+            issuer,
+        }
+    }
+
+    /// 固定した接続の ID。
+    pub fn connection_id(&self) -> &ConnectionId {
+        &self.connection_id
+    }
+
+    /// 接続の issuer。
+    pub fn issuer(&self) -> &AssertionIssuer {
+        &self.issuer
+    }
+}
+
+impl fmt::Debug for ConnectionIssuer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConnectionIssuer").finish_non_exhaustive()
+    }
+}
+
+/// 接続の設定で固定した `client_id`（`PLG-9` の (3)(4)。`aud` の期待値）。接続 ID と組で持つ。
+///
+/// 値は接続の登録済みの設定からだけ渡す。トークン・discovery・JWKS から作らない（型だけでは出どころを保証しない）。
+/// 空は作れない。形の検査・別表記・複数の許可は持たない（登録時の検査は `TASK-743`）。
+/// `FromStr`・`Default`・`Deserialize`・`Display` は実装せず、`Debug` は値を出さない。
+// TODO(TASK-743): 検査済みの接続の型から作る形に置き換える。
+#[derive(Clone, PartialEq, Eq)]
+pub struct ConnectionClientId {
+    connection_id: ConnectionId,
+    client_id: String,
+}
+
+impl ConnectionClientId {
+    /// 固定した接続の ID と `client_id` から作る。`client_id` が空なら `None`。
+    pub fn new(connection_id: ConnectionId, client_id: impl Into<String>) -> Option<Self> {
+        let client_id = client_id.into();
+        if client_id.is_empty() {
+            return None;
+        }
+        Some(Self {
+            connection_id,
+            client_id,
+        })
+    }
+
+    /// 固定した接続の ID。
+    pub fn connection_id(&self) -> &ConnectionId {
+        &self.connection_id
+    }
+
+    /// 接続の `client_id`。
+    pub fn client_id(&self) -> &str {
+        &self.client_id
+    }
+}
+
+impl fmt::Debug for ConnectionClientId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConnectionClientId").finish_non_exhaustive()
     }
 }
 

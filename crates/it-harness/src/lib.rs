@@ -18,6 +18,8 @@
 //! 2 サービスの SSO の構成は [`sso`]（TASK-662。発行者の実体は `TASK-716` まで未起動）。
 //! 追記専用の保存先への転送の差し替え口と本体は [`transfer`]（TASK-482。AAUD-11）。
 //! 実行時に生成した秘密値の登録簿（走査の針の元）は [`scan_registry`]（TASK-500 2/6。AAUD-30。書き出しは Unix 限定）。
+//! 登録簿の値の変種を面に掛ける走査は [`secret_scan`]（TASK-500 3/6。AAUD-30・AAUD-31。面の読み込みは Unix 限定）。
+//! 走査の検出力の対照は [`secret_scan`] の `checked_scan`・`run_controls`（TASK-500 4/6。AAUD-31）。
 //! 使い方と構成の下書きは `docs/harness/integration.md`、手順どおりのサンプルは `tests/sample.rs`。
 
 #![forbid(unsafe_code)]
@@ -30,6 +32,7 @@ pub mod harness;
 pub mod record;
 pub mod rp_stub;
 pub mod scan_registry;
+pub mod secret_scan;
 pub mod sso;
 pub mod transfer;
 
