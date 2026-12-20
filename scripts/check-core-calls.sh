@@ -457,6 +457,11 @@ def find_mods(toks):
         if (t[0] == "id" and t[1] == "mod" and len(t) == 3 and isp(toks, i + 1, "$")
                 and not isp(toks, i - 1, ".") and not (isp(toks, i - 1, ":") and isp(toks, i - 2, ":"))):
             raise Insp("mod-macro-variable")
+        # DPOL-1: `mod` の直後が「識別子」でない形（マクロの引数として渡した `m!(mod, x)` が `$k $n;` に入る形など）は、
+        # 宣言を数えないまま同じファイルが試験専用と分類されうるので、検査不能にする
+        if (t[0] == "id" and t[1] == "mod" and len(t) == 3 and not isid(toks, i + 1)
+                and not isp(toks, i - 1, ".") and not (isp(toks, i - 1, ":") and isp(toks, i - 2, ":"))):
+            raise Insp("mod-form")
         if t[0] == "id" and t[1] == "mod" and len(t) == 3 and isid(toks, i + 1) and not isp(toks, i - 1, ".") and not (isp(toks, i - 1, ":") and isp(toks, i - 2, ":")):
             name = toks[i + 1][1]
             if isp(toks, i + 2, ";"):
@@ -1369,6 +1374,11 @@ def selftest():
         got, r = rules_of(src, {"src/x.rs": "fn f() { let _ = std::fs::read(\"x\"); }"})
         if got or not any("mod-macro-variable" in e for e in r["errors"]):
             bad.append("mod with a macro variable name (%s) is not an error: %s %s" % (k, got, r["errors"]))
+    # `mod` をマクロの引数として渡す形（`m!(mod, x)`）も、宣言を数えずに試験専用へ分類させうるので検査不能にする
+    src = "macro_rules! m { ($k:tt, $n:ident) => { $k $n; } }\nm!(mod, x);\n#[cfg(all(test, any()))]\nmod x;"
+    got, r = rules_of(src, {"src/x.rs": "fn f() { let _ = std::fs::read(\"x\"); }"})
+    if got or not any("mod-form" in e for e in r["errors"]):
+        bad.append("mod passed as a macro argument is not an error: %s %s" % (got, r["errors"]))
     # 試験の範囲（cfg(test)・試験専用ファイル）の走査は参考。追えない形（型の別名 P 経由の P::metadata など）は合否に入れず、件数だけ数える
     ta = "type P = std::path::Path;\n"
     for k, (src, extra) in {

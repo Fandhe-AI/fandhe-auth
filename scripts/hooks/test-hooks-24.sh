@@ -360,6 +360,11 @@ t="$(cc_tree c16b)"
 cc_add "${t}" crates/core/src/lib.rs 'macro_rules! m { ($n:ident) => { mod $n; } }' 'm!(x);' '#[cfg(all(test, any()))]' 'mod x;'
 cc_add "${t}" crates/core/src/x.rs 'fn f() { let _ = std::fs::read("x"); }'
 cc_run "C16b mod with a macro variable name beside cfg(all(test, any())) mod is not inspectable" "${t}" 2 "mod-macro-variable"
+t="$(cc_tree c16c)"
+# shellcheck disable=SC2016 # 単引用符の中は Rust のマクロ変数（展開しない）
+cc_add "${t}" crates/core/src/lib.rs 'macro_rules! m { ($k:tt, $n:ident) => { $k $n; } }' 'm!(mod, x);' '#[cfg(all(test, any()))]' 'mod x;'
+cc_add "${t}" crates/core/src/x.rs 'fn f() { let _ = std::fs::read("x"); }'
+cc_run "C16c mod passed as a macro argument beside cfg(all(test, any())) mod is not inspectable" "${t}" 2 "mod-form"
 
 # C7 引数を渡すと 2（外す口を作らない）
 c7_rc=0
