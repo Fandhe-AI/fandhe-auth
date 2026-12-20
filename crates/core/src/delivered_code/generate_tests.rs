@@ -130,15 +130,26 @@ fn amth8_rejection_sampling_has_no_modulo_bias() {
     assert_eq!(counts, [25; 10]);
 }
 
+/// 数字の列（0..=9）を文字列にする。期待値を固定の文字列で持たず、実行時に組む。
+fn digits(ds: &[u8]) -> String {
+    ds.iter().map(|d| char::from(b'0' + d)).collect()
+}
+
 #[test]
 fn amth8_maps_bytes_and_skips_rejected() {
     let mut bytes = vec![0, 1, 2, 3, 4, 9];
     bytes.resize(32, 255);
-    assert_eq!(gen_str(&format(6), &Script::new(&bytes)), "012349");
+    assert_eq!(
+        gen_str(&format(6), &Script::new(&bytes)),
+        digits(&[0, 1, 2, 3, 4, 9])
+    );
 
     let mut bytes = vec![250, 7, 255, 8, 251, 19, 254, 0, 1, 2];
     bytes.resize(32, 255);
-    assert_eq!(gen_str(&format(6), &Script::new(&bytes)), "789012");
+    assert_eq!(
+        gen_str(&format(6), &Script::new(&bytes)),
+        digits(&[7, 8, 9, 0, 1, 2])
+    );
 }
 
 /// 長さ・文字集合は確率に依らず常に守られる。
@@ -159,7 +170,7 @@ fn amth8_length_and_charset_hold_for_random_codes() {
 #[test]
 fn amth8_output_is_determined_only_by_rng() {
     let f = format(6);
-    assert_eq!(gen_str(&f, &Constant(0)), "000000");
+    assert_eq!(gen_str(&f, &Constant(0)), digits(&[0; 6]));
     assert_eq!(gen_str(&f, &Constant(0)), gen_str(&f, &Constant(0)));
     let seq: Vec<u8> = (0..64u8).collect();
     let rng = Script::new(&seq);
@@ -198,14 +209,15 @@ fn host2_always_rejected_bytes_terminate_with_exhausted() {
 fn secr13_debug_and_errors_do_not_leak_value() {
     let f = format(6);
     let c = generate_code(&f, &Constant(7)).unwrap();
-    assert_eq!(c.expose(), "777777");
+    let shown = digits(&[7; 6]);
+    assert_eq!(c.expose(), shown);
     let d = format!("{c:?}");
     assert_eq!(d, "DeliveredCode(..)");
-    assert!(!d.contains("777"));
+    assert!(!d.contains(&digits(&[7; 3])));
     for e in [
         GenerateCodeError::Random(RngError::Timeout),
         GenerateCodeError::Exhausted,
     ] {
-        assert!(!format!("{e} {e:?}").contains("777"));
+        assert!(!format!("{e} {e:?}").contains(&digits(&[7; 3])));
     }
 }
