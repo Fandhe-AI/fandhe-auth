@@ -108,9 +108,9 @@ fn valid_requests_are_accepted() {
     assert_eq!(r.client_id(), "abc");
     let r = check_start_request(FORM, b"client_id=a%20b+c&scope=openid&x=1").unwrap();
     assert_eq!(r.client_id(), "a b c");
-    assert_eq!(r.param("scope"), Some("openid"));
-    assert_eq!(r.param("x"), Some("1"));
-    assert_eq!(r.param("nope"), None);
+    assert_eq!(r.param("scope").map(SecretString::expose), Some("openid"));
+    assert_eq!(r.param("x").map(SecretString::expose), Some("1"));
+    assert!(r.param("nope").is_none());
     assert!(check_start_request(FORM, b"client_idx=a&client_id=b").is_ok());
 }
 

@@ -68,13 +68,16 @@ impl StartRequest {
     /// `client_id`（空でない。登録との照合は後の段）。
     #[must_use]
     pub(crate) fn client_id(&self) -> &str {
-        self.param("client_id").unwrap_or("")
+        self.params
+            .get("client_id")
+            .map_or("", SecretString::expose)
     }
 
-    /// 名前で引数を引く（decode 済み）。
+    /// 名前で引数を引く（decode 済み）。秘密値を `&str` で返さず、取り出しは呼び出し側の
+    /// `expose()` に限る（SECR-10・SECR-16）。
     #[must_use]
-    pub(crate) fn param(&self, name: &str) -> Option<&str> {
-        self.params.get(name).map(SecretString::expose)
+    pub(crate) fn param(&self, name: &str) -> Option<&SecretString> {
+        self.params.get(name)
     }
 }
 
