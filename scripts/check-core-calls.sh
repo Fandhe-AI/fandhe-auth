@@ -156,7 +156,8 @@ def lex(src):
                     m2 = IDS.match(src, k)
                     if not m2:
                         raise Insp("unsupported-token")
-                    toks.append(("id", m2.group(), line))
+                    # raw 識別子（r#fn など）は語の値を揃えたまま、4 つ目の要素で印を付ける（キーワードとして読まない。識別子としては同じ）
+                    toks.append(("id", m2.group(), line, "raw"))
                     i = m2.end()
                     continue
             if w in ("b", "c") and j < n and src[j] == '"':
@@ -252,7 +253,13 @@ def isp(toks, i, ch):
 
 
 def isid(toks, i, w=None):
-    return 0 <= i < len(toks) and toks[i][0] == "id" and (w is None or toks[i][1] == w)
+    """識別子か。w を渡したときはキーワード・固定の語の照合なので、raw 識別子（r#fn）は当てない。"""
+    return 0 <= i < len(toks) and toks[i][0] == "id" and (w is None or (toks[i][1] == w and len(toks[i]) == 3))
+
+
+def kwid(toks, i):
+    """キーワードになり得る識別子か（raw 識別子を除く）。"""
+    return isid(toks, i) and len(toks[i]) == 3
 
 
 def cfg_kind(vals):
@@ -299,7 +306,7 @@ def skip_mods(toks, k):
                             j += 1
                             break
                     j += 1
-        elif isid(toks, j) and toks[j][1] in ("async", "unsafe", "default", "safe"):
+        elif kwid(toks, j) and toks[j][1] in ("async", "unsafe", "default", "safe"):
             j += 1
         elif isid(toks, j, "extern"):
             ext = True
@@ -316,11 +323,13 @@ def item_form_ok(toks, k):
     j, ext = skip_mods(toks, k)
     if not isid(toks, j):
         return ext and isp(toks, j, "{")
+    if not kwid(toks, j):
+        return False
     w = toks[j][1]
     if w in ("fn", "mod", "struct", "enum", "impl", "trait", "use", "type", "let"):
         return True
     if w == "const":
-        return isid(toks, j + 1) and (toks[j + 1][1] in ("fn", "unsafe", "async", "extern") or isp(toks, j + 2, ":"))
+        return isid(toks, j + 1) and ((kwid(toks, j + 1) and toks[j + 1][1] in ("fn", "unsafe", "async", "extern")) or isp(toks, j + 2, ":"))
     if w == "static":
         return (isid(toks, j + 1, "mut") and isid(toks, j + 2)) or (isid(toks, j + 1) and isp(toks, j + 2, ":"))
     if w == "union":
@@ -333,13 +342,13 @@ def item_form_ok(toks, k):
 def item_is_semi(toks, k):
     """項目の先頭（可視性・修飾子の後）の 1 語だけで `;` 終わりかを決める（const fn・ジェネリクスの const は波括弧終わり）。"""
     j, _ = skip_mods(toks, k)
-    if not isid(toks, j):
+    if not kwid(toks, j):
         return False
     w = toks[j][1]
     # `;` 終わりか `{}` 終わりかを決められない形（const { … }・static の閉包など）は、試験の範囲を誤って広げないよう検査不能にする
     if w == "const":
         if isid(toks, j + 1):
-            return toks[j + 1][1] not in ("fn", "unsafe", "async", "extern")
+            return not (kwid(toks, j + 1) and toks[j + 1][1] in ("fn", "unsafe", "async", "extern"))
         raise Insp("cfg-test-item-end")
     if w == "static":
         if isid(toks, j + 1):
@@ -438,7 +447,7 @@ def find_mods(toks):
     stack, out, i, n = [], [], 0, len(toks)
     while i < n:
         t = toks[i]
-        if t[0] == "id" and t[1] == "mod" and isid(toks, i + 1) and not isp(toks, i - 1, ".") and not (isp(toks, i - 1, ":") and isp(toks, i - 2, ":")):
+        if t[0] == "id" and t[1] == "mod" and len(t) == 3 and isid(toks, i + 1) and not isp(toks, i - 1, ".") and not (isp(toks, i - 1, ":") and isp(toks, i - 2, ":")):
             name = toks[i + 1][1]
             if isp(toks, i + 2, ";"):
                 out.append((tuple(x for x in stack if x), name))
@@ -525,7 +534,7 @@ def macro_defs(toks):
                 b = q - 1
             h = hashlib.sha256()
             for x in toks[b:k + 1]:
-                h.update(("%s\0%s\n" % (x[0], x[1])).encode("utf-8"))
+                h.update(("%s\0%s%s\n" % (x[0], x[1], "\0raw" if len(x) > 3 else "")).encode("utf-8"))
             out.append((toks[i + 2][1], h.hexdigest(), t[2]))
             i = k + 1
             continue
@@ -817,7 +826,7 @@ def qual_before(toks, i):
         if k < 0:
             raise Insp("qualified-path-form")
         # 型の後の山括弧（Foo<T>::f）・turbofish（f::<T>::g）は修飾付きパスの始まりではない
-        if (isid(toks, k - 1) and toks[k - 1][1] not in EXPR_KW) or (isp(toks, k - 1, ":") and isp(toks, k - 2, ":")):
+        if (isid(toks, k - 1) and not (kwid(toks, k - 1) and toks[k - 1][1] in EXPR_KW)) or (isp(toks, k - 1, ":") and isp(toks, k - 2, ":")):
             raise Insp("qualified-path-form")
         c, segs = k + 1, []
         if isp(toks, c, ":") and isp(toks, c + 1, ":"):
@@ -1003,7 +1012,7 @@ def scan_crate(files, manifest, sentinel=None, ws_manifest="", macro_allow=None)
     if sentinel:
         sf, words = sentinel
         t = prodtok.get(sf, [])
-        got = {t[i + 1][1] for i in range(len(t) - 1) if t[i] == ("id", "trait", t[i][2]) or (t[i][0] == "id" and t[i][1] == "trait" and t[i + 1][0] == "id")}
+        got = {t[i + 1][1] for i in range(len(t) - 1) if (t[i][0] == "id" and t[i][1] == "trait" and len(t[i]) == 3 and t[i + 1][0] == "id")}
         if not set(words) <= got:
             err.append("sentinel: %s lacks trait %s" % (sf, "/".join(sorted(set(words) - got))))
     return res
@@ -1288,10 +1297,27 @@ def selftest():
         "closure-arg": "fn f() { let _ = |#[cfg(test)] _a: u8, _b: u8| { let _ = %s; }; }" % rd,
         "array-element": "fn f() { let _ = [#[cfg(test)] 1, { %s }, 3]; }" % rd,
         "expression-statement": "fn f() { #[cfg(test)] g(); let _ = %s; }" % rd,
+        "raw-fn-arm": "pub fn f(x: u8) -> u8 { match x { #[cfg(test)] r#fn if false => 0, 2 => { let _ = %s; 1 } _ => 0 } }" % rd,
+        "raw-struct-field": "#[derive(Default)] pub struct S { pub r#fn: u8, pub b: u8 }\npub fn g() -> u8 { let s = S { #[cfg(test)] r#fn: 1, b: { let _ = %s; 1 }, ..Default::default() }; s.b }" % rd,
+        "raw-mod-second-arm": "pub fn f(x: u8) -> u8 { match x { 0 => {} #[cfg(test)] r#mod if false => 0, 2 => { let _ = %s; 1 } _ => 0 } }" % rd,
+        "raw-const-then-name": "fn f() { #[cfg(test)] r#const X: u8 = 1; let _ = %s; }" % rd,
         "inner-attr-mid-block": "fn f() { g(); #![cfg(test)] let _ = %s; }" % rd,
     }.items():
         if not any("cfg-test-item-end" in e for e in macro_errs(src, [])):
             bad.append("cfg(test) position/form %s: %s" % (k, macro_errs(src, [])))
+    for w in ("impl", "struct", "enum", "trait", "mod", "fn", "use", "type", "let", "const", "static", "extern", "unsafe", "pub", "async", "union", "macro_rules"):
+        src = "pub fn f(x: u8) -> u8 { match x { 0 => 0, #[cfg(test)] r#%s if false => 0, 2 => { let _ = %s; 1 } _ => 0 } }" % (w, rd)
+        if not any("cfg-test-item-end" in e for e in macro_errs(src, [])):
+            bad.append("raw identifier r#%s after cfg(test) is read as a keyword: %s" % (w, macro_errs(src, [])))
+    # raw 識別子は識別子としては同じ（PATH_FS の名前・別名の解決・std の根は揃える）。指紋では区別する
+    got, r = rules_of("use std::path::Path;\nfn f(p: &Path) { let _ = Path::r#metadata(p); let _ = <Path>::r#exists(p); }")
+    if got != ["K3", "K3"] or r["errors"]:
+        bad.append("raw identifier function name is not read as an identifier: %s %s" % (got, r["errors"]))
+    got, r = rules_of("fn f() { let _ = r#std::fs::read(\"x\"); }")
+    if got != ["K3"] or r["errors"]:
+        bad.append("raw identifier std root is not read as an identifier: %s %s" % (got, r["errors"]))
+    if digs("macro_rules! m { () => { r#fn } }")[0][2] == digs("macro_rules! m { () => { fn } }")[0][2]:
+        bad.append("macro fingerprint ignores a raw identifier")
     # ;終わりか {} 終わりか決められない cfg(test) の項目は、後ろを試験の範囲に飲み込まず検査不能にする
     for k, src in {
         "const-block-then-call": "fn f() { #[cfg(test)] const {}\n let _ = std::fs::read(\"x\"); }",

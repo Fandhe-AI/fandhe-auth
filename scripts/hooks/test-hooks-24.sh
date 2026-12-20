@@ -321,6 +321,9 @@ cc_pos "C14k cfg(test) on a type parameter" c14k 'fn f<#[cfg(test)] U, T>(x: T) 
 cc_pos "C14l cfg(test) on a closure argument" c14l 'fn f() { let _ = |#[cfg(test)] _a: u8, _b: u8| { let _ = std::fs::read("x"); }; }'
 cc_pos "C14m cfg(test) on an array element" c14m 'fn f() { let _ = [#[cfg(test)] 1, { std::fs::read("x") }, 3]; }'
 cc_pos "C14n cfg(test) on an expression statement" c14n 'fn f() { #[cfg(test)] g(); let _ = std::fs::read("x"); }'
+cc_pos "C14o cfg(test) before a raw keyword identifier in a match arm" c14o 'pub fn f(x: u8) -> u8 { match x { #[cfg(test)] r#fn if false => 0, 2 => { let _ = std::fs::read("x"); 1 } _ => 0 } }'
+cc_pos "C14p cfg(test) before a raw keyword identifier as a struct expression field" c14p '#[derive(Default)] pub struct S { pub r#fn: u8, pub b: u8 }' 'pub fn g() -> u8 { let s = S { #[cfg(test)] r#fn: 1, b: { let _ = std::fs::read("x"); 1 }, ..Default::default() }; s.b }'
+cc_pos "C14q cfg(test) before a raw keyword identifier in the second match arm" c14q 'pub fn f(x: u8) -> u8 { match x { 0 => {} #[cfg(test)] r#mod if false => 0, 2 => { let _ = std::fs::read("x"); 1 } _ => 0 } }'
 
 # C7 引数を渡すと 2（外す口を作らない）
 c7_rc=0
