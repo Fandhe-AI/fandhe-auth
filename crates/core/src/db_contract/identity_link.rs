@@ -402,6 +402,9 @@ pub enum IdentityUnlinkOutcome {
     Unlinked,
     /// その本人にその鍵の連結が無い。未連結と別の本人に連結済みを区別しない（`THRT-25`）。行も記録も変えない。
     NotLinked,
+    /// この実装は解除に未対応（既定の実装が返す）。何も変えず、記録も書かない。呼び出し側は解除できたと読まず、
+    /// 利用者へは `NotLinked` と区別して外に出さない（`THRT-25`）。仮称で人の確認待ち。
+    Unsupported,
 }
 
 /// 外部 Identity の連結の永続化の契約（仮称。人の確認待ち）。
@@ -452,8 +455,8 @@ pub enum IdentityUnlinkOutcome {
 /// }
 /// ```
 ///
-/// 操作は必須で、本体の無い実装は通らない（既定の実装で緩めない。`HOST-23`）。ただし `list_linked_identity_summaries` は
-/// 互換を保つ追加のため、既定の実装（`list_external_identities` から要約を作る。安全側）を持つ。
+/// 保存・取得の操作は必須で、本体の無い実装は通らない（既定の実装で緩めない。`HOST-23`）。ただし `list_linked_identity_summaries` と
+/// `unlink_external_identity` は互換を保つ追加のため、既定の実装を持つ（前者は一覧から要約を作る、後者は解除しない拒否。いずれも安全側）。
 ///
 /// ```compile_fail
 /// use fandhe_auth_core::db_contract::IdentityLinkStore;
@@ -535,7 +538,11 @@ pub trait IdentityLinkStore: Send + Sync {
         }
     }
 
-    /// 外部 Identity の連結を本人から外す（解除。`IDLK-8`・`AUDB-74`）。必須で、既定の実装は置かない（`HOST-23`）。
+    /// 外部 Identity の連結を本人から外す（解除。`IDLK-8`・`AUDB-74`）。
+    ///
+    /// 既定の実装は何も変えず `Ok(Unsupported)` を返す（解除しない安全側。契約の側は誤りの分類を持たないため結果の列挙子で表す。`HOST-23`・`D-2026-11-21-8`）。
+    /// 既存の実装を壊さない互換を保つ追加のためで、解除を行う実装する側は上書きする。この操作を必須にするか・
+    /// 追加先と段階は人の確認待ち（ACPT-7）。以下は上書きする実装の契約。
     ///
     /// - 対象は、本人と鍵（3 要素の完全一致。正規化しない）の両方が一致する 1 行だけ。ほかの本人の連結は変えない。
     /// - 解除の後にログインできる認証手段が 1 つ以上残るときだけ成立する（`IDLK-8`）。残らなければ
@@ -555,7 +562,12 @@ pub trait IdentityLinkStore: Send + Sync {
     fn unlink_external_identity(
         &self,
         unlink: Recorded<ExternalIdentityUnlink>,
-    ) -> impl Future<Output = Result<IdentityUnlinkOutcome, StoreError>> + Send;
+    ) -> impl Future<Output = Result<IdentityUnlinkOutcome, StoreError>> + Send {
+        async move {
+            let _ = unlink;
+            Ok(IdentityUnlinkOutcome::Unsupported)
+        }
+    }
 }
 
 #[cfg(test)]

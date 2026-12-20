@@ -9,9 +9,9 @@
 
 ### Changed
 
-- **破壊的変更**: `fandhe-auth-core` の `IdentityLinkStore` に必須メソッド `unlink_external_identity` を追加した（`TASK-794` 2/6・`IDLK-8`・`AUDB-74`。承認なしの先取りで人の確認待ち）。
-  既定の実装は置かない（`HOST-23`）。`Rejection` に `LastLoginMethod` を足した（`non_exhaustive`）。
-  移行: 実装する側は、判定（解除の後に認証手段が残るか）・行の削除・記録（`ChangeKind::Unlink`）を 1 つの原子的な操作で実装する。
+- `fandhe-auth-core` の `IdentityLinkStore` に、既定の実装つきのメソッド `unlink_external_identity` を追加した（`TASK-794` 2/6・`IDLK-8`・`AUDB-74`。承認なしの先取りで人の確認待ち。互換を保つ追加）。
+  既定の実装は解除せず `IdentityUnlinkOutcome::Unsupported` を返す（安全側。`HOST-23`）。`Rejection` に `LastLoginMethod` を足した（`non_exhaustive`）。
+  必須にするか・追加先と段階は人の確認待ち。解除を行う実装する側は上書きして、判定（解除の後に認証手段が残るか）・行の削除・記録（`ChangeKind::Unlink`）を 1 つの原子的な操作で実装する。
   `Rejection` の網羅の `match` は crate 内のみで更新済み（外の crate では `non_exhaustive` のため網羅の `match` は書けず、利用側の変更は不要）。
 - **破壊的変更**: `fandhe-auth-core` の監査の追記 `NewAuditEntry` に、人による確認の 3 項目（確認の明示・方法・ID）を持つ省略可能な欄を追加した（`TASK-456` 3/8・`AAUD-19`・`HAPR-10`）。
   公開の型 `AuditConfirmation`・`AuditConfirmationId`・`AuditConfirmationMethod` と、`NewAuditEntry::with_confirmation`・`confirmation()` を足した。型と口の追加は互換を保つが、

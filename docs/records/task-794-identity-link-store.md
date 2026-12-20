@@ -113,8 +113,8 @@
 
 ### 1. 足したもの
 
-- `IdentityLinkStore` に必須メソッド `unlink_external_identity`（仮称）。入力型 `ExternalIdentityUnlink`、結果型 `IdentityUnlinkOutcome`（`Unlinked`・`NotLinked`。`non_exhaustive`）、拒否の種類 `Rejection::LastLoginMethod`。
-- 既存の保存・取得の 4 操作と `StoredIdentityLink` は変えない。既定の実装は置かない（`HOST-23`）。必須メソッドの追加なので破壊的変更（CHANGELOG）。
+- `IdentityLinkStore` に既定の実装つきのメソッド `unlink_external_identity`（仮称）。入力型 `ExternalIdentityUnlink`、結果型 `IdentityUnlinkOutcome`（`Unlinked`・`NotLinked`・`Unsupported`。`non_exhaustive`）、拒否の種類 `Rejection::LastLoginMethod`。
+- 既存の保存・取得の 4 操作と `StoredIdentityLink` は変えない。`unlink_external_identity` は互換を保つため既定の実装つき（解除せず `IdentityUnlinkOutcome::Unsupported`。安全側。`HOST-23`）。必須にするか・追加先と段階は人の確認待ち。
 - 参照モデルの試験（〔モック〕）は `crates/core/tests/db_contract_identity_link.rs`。メモリ実装は解除を `Err(Unknown)` にし、本当の解除は 4/6、契約テストのケースは 5/6。
 
 ### 2. 承認なしの先取り
