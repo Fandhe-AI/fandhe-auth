@@ -1,5 +1,5 @@
 //! 寿命・共通の上限の超過の検査の試験（`OCL-7` の (ア)(イ)。TASK-298 3/8・4/8）。期待は実装から導かず、リテラルで持つ。
-//! 60・61・500・501 は試験の値で、要件の値ではない。境界ちょうどの起動の確認は #459 の担当。
+//! 60・61・500・501 は試験の値で、要件の値ではない。(ウ) 境界ちょうどの受理は `accept_tests`（#459）。
 
 use super::{
     CommonLifetimeMax, DECLARED_ITEM, ITEM, LifetimeLimitReason as R, check_lifetime_limit,
@@ -61,7 +61,7 @@ const REQUIRED_NAMES: [&str; 10] = [
     "first_party_rp",
 ];
 
-fn entry(id: &str, lifetime: i64, max: i64) -> RegistrationEntry {
+pub(super) fn entry(id: &str, lifetime: i64, max: i64) -> RegistrationEntry {
     let t = |s: &str| V::Text(s.to_owned());
     let l = |v: &[&str]| V::TextList(v.iter().map(|s| (*s).to_owned()).collect());
     let values = [
