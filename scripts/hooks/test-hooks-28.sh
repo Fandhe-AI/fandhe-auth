@@ -148,6 +148,13 @@ ck_run "unknown option" 2 --bogus
 ck_run "base needs two dirs" 2 --base "${ck_dir}"
 ck_run "option-like dir" 2 --base "${ck_dir}" --x
 
+# 範囲の語の例外は〔仮想〕の根拠に限る（〔モック〕・〔資料〕だけの実機項目は virtual-for-real）。
+ck_new "$(ck_row ZZR-1 確定 '**根拠**: 〔モック〕 仮想 authenticator の範囲')"; ck_run "mock evidence with scope word" 1 "${ck_dir}"; ck_cnt "mock with scope" virtual-for-real 1
+ck_new "$(ck_row ZZR-1 確定 '**根拠**: 〔資料〕 仮想 authenticator の範囲')"; ck_run "document evidence with scope word" 1 "${ck_dir}"; ck_cnt "document with scope" virtual-for-real 1
+# 移管・置き換えの行は同じ ID の確定行を上書きしない。
+ck_new "$(ck_row ZZA-1 確定 '本文だけ')" "| ZZA-1 | 一部移管 | x |"; ck_run "xfer row after a confirmed row" 1 "${ck_dir}"; ck_cnt "xfer after" no-evidence 1
+ck_new "| ZZA-1 | 一部移管 | x |" "$(ck_row ZZA-1 確定 '本文だけ')"; ck_run "xfer row before a confirmed row" 1 "${ck_dir}"; ck_cnt "xfer before" no-evidence 1
+
 # ---- 変更の検査 ----
 ck_base() { ck_new "$(ck_row ZZA-1 検討中 'x')" "$(ck_row ZZA-2 確定 "${ck_marker} ${ck_ev}${ck_good}")" "$(ck_row ZZA-3 検討中 "x${ck_good}")" "| ZZX-1 | 移管 | x |"; ck_b="${ck_dir}"; }
 # ck_head <行...>: base と同じ README の head を作る
@@ -195,5 +202,16 @@ ck_run "diff: head directory missing" 2 --base "${ck_b}" "${work_dir}/ck-none"
 ck_run "diff: base directory missing" 2 --base "${work_dir}/ck-none" "${ck_b}"
 ck_head "$(ck_b_a1)" "| ZZA-9 | Must | 確定済み | x |"
 ck_run "diff: uninterpretable status in head" 2 --base "${ck_b}" "${ck_h}"
+
+# 優先度だけの変更・表以外の行の変更・起点の行の変更・参照先の変更は段 3 の対象。
+ck_head "$(ck_b_a1)" "$(printf '| %s | Should | 確定 | %s |\n' ZZA-2 "${ck_marker} ${ck_ev}${ck_good}")" "$(ck_b_a3)"
+ck_run "diff: priority only changed" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "priority changed" 0 1 0 0
+ck_head "$(ck_b_a1)" "$(ck_b_a2)" "$(ck_b_a3)" "確定の範囲: 変更した宣言"
+ck_run "diff: non-row line added" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "non-row line" 0 1 0 0
+ck_head "$(ck_b_a1)" "$(ck_b_a2)" "$(ck_b_a3)"; sed 's/統合/統合x/' "${ck_h}/s.md" > "${ck_h}/s.tmp" && mv "${ck_h}/s.tmp" "${ck_h}/s.md"
+ck_run "diff: seed row changed" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "seed row" 0 1 0 0; ck_errhas "names the seed" "ACPT-8"
+ck_new "$(ck_row ZZA-1 検討中 'x')" "$(ck_row ZZA-2 確定 "${ck_marker} ${ck_ev} \`ZZA-1\`${ck_good}")"; ck_b="${ck_dir}"
+ck_head "$(ck_row ZZA-1 検討中 'y')" "$(ck_row ZZA-2 確定 "${ck_marker} ${ck_ev} \`ZZA-1\`${ck_good}")"
+ck_run "diff: referenced row changed" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "referenced row" 0 1 0 0; ck_errhas "names the referencing row" "ZZA-2"
 
 finish "test-hooks-28"

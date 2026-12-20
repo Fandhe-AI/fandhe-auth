@@ -75,13 +75,13 @@ trap 'rm -rf -- "${TMP_DIR}"' EXIT
 cat > "${TMP_DIR}/parse.awk" <<'AWK'
 function trim(s) { gsub(/^[ \t]+/, "", s); gsub(/[ \t]+$/, "", s); return s }
 function bad(msg) { printf "error: %s:%d: %s\n", FILENAME, FNR, msg > "/dev/stderr"; err = 1 }
-BEGIN { out = ENVIRON["PARSE_OUT"] }
+BEGIN { out = ENVIRON["PARSE_OUT"]; txt = ENVIRON["TEXT_OUT"] }
 {
   line = $0; sub(/\r$/, "", line)
-  if (substr(line, 1, 1) != "|") next
+  if (substr(line, 1, 1) != "|") { print FILENAME "\t" line > txt; next }
   n = split(line, f, "|")
   id = trim(f[2])
-  if (id !~ /^[A-Z][A-Z0-9]*-[0-9]+$/) next
+  if (id !~ /^[A-Z][A-Z0-9]*-[0-9]+$/) { print FILENAME "\t" line > txt; next }
   kind = trim(f[3])
   if (kind == "移管" || kind == "一部移管" || kind == "置き換え") { st = "xfer" }
   else if (kind != "Must" && kind != "Should" && kind != "Could") { bad("unrecognized second cell in ID row " id); next }
@@ -98,9 +98,9 @@ BEGIN { out = ENVIRON["PARSE_OUT"] }
   for (k = 1; k <= 4; k++) { p = index(s, "|"); if (p == 0) { s = ""; break } s = substr(s, p + 1) }
   sub(/[ \t]*\|[ \t]*$/, "", s)
   gsub(/\t/, " ", s)
-  printf "%s\t%s\t%s\t%d\t%s\n", id, st, FILENAME, FNR, trim(s) > out
+  printf "%s\t%s\t%s\t%d\t%s\t%s\n", id, st, FILENAME, FNR, kind, trim(s) > out
 }
-END { close(out); if (err) exit 2 }
+END { close(out); close(txt); if (err) exit 2 }
 AWK
 
 cat > "${TMP_DIR}/lib.awk" <<'AWK'
@@ -174,7 +174,9 @@ AWK
 
 cat > "${TMP_DIR}/full.awk" <<'AWK'
 BEGIN { FS = "\t"; init_lab(); nseed = split(ENVIRON["SEED_IDS"], SEED, " ") }
-{ n++; ID[n] = $1; ST[$1] = $2; FL[$1] = $3; LN[$1] = $4; BODY[$1] = $5 }
+# xfer 行（移管・置き換え）は検査の対象外。同じ ID の確定行を上書き・二重計上させない。
+$2 == "xfer" { next }
+{ n++; ID[n] = $1; ST[$1] = $2; FL[$1] = $3; LN[$1] = $4; BODY[$1] = $6 }
 END {
   # 集合: 起点の行の「対応 ID」から同じ cell の次の <br>（または **根拠**）までの、バッククォートで囲んだ ID。
   nset = 0
@@ -207,7 +209,7 @@ END {
     if (!EVF || !has_label(ev)) fnd("no-evidence", FL[id], LN[id], id)
     virt = (index(ev, "〔仮想〕") > 0); scope = (index(ev, SCOPE) > 0)
     if (virt && !scope) fnd("virtual-no-scope", FL[id], LN[id], id)
-    if ((id in SET) && index(ev, "〔実機〕") == 0 && index(ev, "〔人の操作〕") == 0 && !scope) fnd("virtual-for-real", FL[id], LN[id], id)
+    if ((id in SET) && index(ev, "〔実機〕") == 0 && index(ev, "〔人の操作〕") == 0 && !(virt && scope)) fnd("virtual-for-real", FL[id], LN[id], id)
   }
   split("no-evidence virtual-for-real virtual-no-scope bad-confirm-record confirm-record-on-pending", cats, " ")
   for (i = 1; i <= 5; i++) { printf "count: %s=%d\n", cats[i], C[cats[i]] + 0; tot += C[cats[i]] }
@@ -216,12 +218,29 @@ END {
 AWK
 
 cat > "${TMP_DIR}/diff.awk" <<'AWK'
-BEGIN { FS = "\t"; init_lab() }
+BEGIN { FS = "\t"; init_lab(); nseed = split(ENVIRON["DIFF_WATCH_IDS"], WATCH, " ") }
 {
   side = $1; id = $2
   if (!(id in SEEN)) { SEEN[id] = 1; IDS[++n] = id }
   if ($3 == "xfer") { XF[side, id] = 1; next }
-  S[side, id] = $3; F_[side, id] = $4; L_[side, id] = $5; B[side, id] = $6
+  S[side, id] = $3; F_[side, id] = $4; L_[side, id] = $5; K_[side, id] = $6; B[side, id] = $7
+}
+# 優先度・状態・本文のどれかが base と head で違えば 1。
+function chg(id) {
+  if (state("B", id) != state("H", id)) return 1
+  if ((("B", id) in S) && (B["B", id] != B["H", id] || K_["B", id] != K_["H", id])) return 1
+  return 0
+}
+# 本文のバッククォートで囲んだ ID の参照先のどれかが変わっていれば 1（どちらにも無い参照は照合できないため見ない）。
+function ref_chg(body,   r, p, q, t) {
+  r = body
+  while ((p = index(r, "`")) > 0) {
+    r = substr(r, p + 1); q = index(r, "`")
+    if (q == 0) break
+    t = substr(r, 1, q - 1); r = substr(r, q + 1)
+    if (t ~ /^[A-Z][A-Z0-9]*-[0-9]+$/ && (t in SEEN) && chg(t)) return 1
+  }
+  return 0
 }
 function state(side, id) { return ((side, id) in S) ? S[side, id] : (((side, id) in XF) ? "xfer" : "none") }
 END {
@@ -242,7 +261,7 @@ END {
     }
     s3 = 0
     if (h == "conf") {
-      if (b == "conf") { if (B["H", id] != B["B", id]) s3 = 1 }
+      if (b == "conf") { if (chg(id) || ref_chg(B["H", id])) s3 = 1 }
       else {
         s3 = 1
         if (newn == 0 || newbad > 0) fnd("confirm-without-record", file, ln, id)
@@ -250,7 +269,13 @@ END {
     } else if (b == "conf") s3 = 1
     if (s3) fnd("stage3-target", file, ln, id)
   }
+  # 検討中の起点の行（ACPT-7〜11）の変更は、確定行の根拠の読み方を変えるため止める。
+  for (i = 1; i <= nseed; i++) if ((WATCH[i] in SEEN) && chg(WATCH[i])) {
+    id = WATCH[i]
+    fnd("stage3-target", ((("H", id) in F_) ? F_["H", id] : F_["B", id]), ((("H", id) in L_) ? L_["H", id] : L_["B", id]), id)
+  }
   if (ENVIRON["README_DIFF"] == "1") fnd("stage3-target", "README.md", 0, "-")
+  if (ENVIRON["TEXT_DIFF"] == "1") fnd("stage3-target", "non-row-lines", 0, "-")
   split("confirm-without-record stage3-target bad-confirm-record confirm-record-on-pending", cats, " ")
   for (i = 1; i <= 4; i++) { printf "count: %s=%d\n", cats[i], C[cats[i]] + 0; tot += C[cats[i]] }
   exit (tot > 0) ? 1 : 0
@@ -259,7 +284,7 @@ AWK
 
 # prep_dir <dir> <out>: 一覧の検査（symlink・通常でないもの・名前）と、振る舞いの行の解釈。解釈できなければ 2。
 prep_dir() {
-  local dir="$1" out="$2" files="${TMP_DIR}/files.$$.$RANDOM"
+  local dir="$1" out="$2" txt="$3" files="${TMP_DIR}/files.$$.$RANDOM"
   (
     cd "${dir}" || exit 2
     if ! find . -maxdepth 1 -name '*.md' ! -type f > "${files}.bad"; then exit 2; fi
@@ -276,9 +301,9 @@ prep_dir() {
       echo "error: unexpected file name in the directory" >&2
       exit 2
     fi
-    : > "${out}"
+    : > "${out}"; : > "${txt}"
     # shellcheck disable=SC2046 # ファイル名は上で安全な文字だけに限っている
-    if ! PARSE_OUT="${out}" awk -f "${TMP_DIR}/parse.awk" -- $(cat "${files}"); then
+    if ! PARSE_OUT="${out}" TEXT_OUT="${txt}" awk -f "${TMP_DIR}/parse.awk" -- $(cat "${files}"); then
       echo "error: cannot interpret the behavior rows; no result" >&2
       exit 2
     fi
@@ -287,7 +312,7 @@ prep_dir() {
 
 rc=0
 if [ "${MODE}" = full ]; then
-  prep_dir "${HEAD_DIR}" "${TMP_DIR}/head.tsv" || exit 2
+  prep_dir "${HEAD_DIR}" "${TMP_DIR}/head.tsv" "${TMP_DIR}/head.txt" || exit 2
   # 同じディレクトリの README が symlink 等なら prep_dir が 2 にしている。
   arc=0
   SEED_IDS="${SEED_IDS}" awk -f "${TMP_DIR}/lib.awk" -f "${TMP_DIR}/full.awk" "${TMP_DIR}/head.tsv" || arc=$?
@@ -301,8 +326,11 @@ if [ "${MODE}" = full ]; then
     *) echo "error: summary check could not run; no result" >&2; exit 2 ;;
   esac
 else
-  prep_dir "${BASE_DIR}" "${TMP_DIR}/base.tsv" || exit 2
-  prep_dir "${HEAD_DIR}" "${TMP_DIR}/head.tsv" || exit 2
+  prep_dir "${BASE_DIR}" "${TMP_DIR}/base.tsv" "${TMP_DIR}/base.txt" || exit 2
+  prep_dir "${HEAD_DIR}" "${TMP_DIR}/head.tsv" "${TMP_DIR}/head.txt" || exit 2
+  # 表の行以外（冒頭の確定範囲・適用範囲の宣言と注記など）の変更は解釈せず、止める側に倒す。
+  td=0
+  cmp -s -- "${TMP_DIR}/base.txt" "${TMP_DIR}/head.txt" || td=1
   rd=0
   if [ -e "${BASE_DIR}/README.md" ] && [ -e "${HEAD_DIR}/README.md" ]; then
     cmp -s -- "${BASE_DIR}/README.md" "${HEAD_DIR}/README.md" || rd=1
@@ -310,11 +338,11 @@ else
     rd=1
   fi
   {
-    sed 's/^/B\t/' "${TMP_DIR}/base.tsv"
-    sed 's/^/H\t/' "${TMP_DIR}/head.tsv"
+    awk '{ printf "B\t%s\n", $0 }' "${TMP_DIR}/base.tsv"
+    awk '{ printf "H\t%s\n", $0 }' "${TMP_DIR}/head.tsv"
   } > "${TMP_DIR}/both.tsv"
   arc=0
-  README_DIFF="${rd}" awk -f "${TMP_DIR}/lib.awk" -f "${TMP_DIR}/diff.awk" "${TMP_DIR}/both.tsv" || arc=$?
+  README_DIFF="${rd}" TEXT_DIFF="${td}" DIFF_WATCH_IDS="ACPT-7 ${SEED_IDS}" awk -f "${TMP_DIR}/lib.awk" -f "${TMP_DIR}/diff.awk" "${TMP_DIR}/both.tsv" || arc=$?
   [ "${arc}" -le 1 ] || { echo "error: cannot run the check; no result" >&2; exit 2; }
   rc="${arc}"
   if [ "${rc}" -ne 0 ]; then
