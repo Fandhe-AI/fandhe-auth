@@ -18,7 +18,11 @@
 
 ## 2/4 userinfo の拒否（#433）
 
-未着手。
+- 専用の理由 `UserInfo`（文言は英語の固定文。値は持たない。`SECR-11`・`SECR-23`）を足した。拒否の有無は 1/4 から変わらず、理由が `Malformed` から切り替わるだけである。
+- 判定の順序: http など https 以外は `NotHttps` が先（userinfo つきの http も `NotHttps`）。https では authority（`//` の後から最初の `/`・`?`・`#` の手前）に `@` が 1 つでもあれば、host・port の解析より前に `UserInfo` とする。空の userinfo・`@` が複数・host や port が不正な形・IPv6・見かけの host を偽る形を含む。
+- authority の外（path・query・fragment）の `@` は userinfo ではなく、受け付けたままにする。host の `%40` は `Malformed` のまま。
+- #434 への申し送り: 開発構成で localhost の http を受け付ける例外を足すときも、`has_userinfo` の判定がその例外に飛ばされない位置に置く（`OCL-13`・`DPOL-32`）。この段では例外を足さない。
+- `OCL-13` は検討中のまま（`ACPT-7`）。
 
 ## 3/4 開発構成（#434）
 
