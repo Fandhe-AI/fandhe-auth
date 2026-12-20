@@ -1013,7 +1013,7 @@ const STRUCTURAL: [&str; 62] = [
 ];
 
 // 外部 crate・std の名前の分類（`(名前, 運ぶか, 理由)`）。中身が見えない型は理由に書く。
-const EXTERNAL: [(&str, bool, &str); 38] = [
+const EXTERNAL: [(&str, bool, &str); 39] = [
     (
         "AdminOperationEffect",
         false,
@@ -1141,6 +1141,11 @@ const EXTERNAL: [(&str, bool, &str); 38] = [
     ),
     (
         "Stores",
+        false,
+        "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
+    ),
+    (
+        "ThinJwsVerifyPort",
         false,
         "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
     ),
@@ -1734,7 +1739,7 @@ const CLASSES: [&str; 8] = [
     "ID", "SECRET", "PUBLIC", "STRUCT", "DISPLAY", "ATTEST", "TOKEN", "OPAQUE",
 ];
 // 文字列を運ぶ葉を直接持つ型（`(型, 分類, 理由)`）。分類は主題の目安で、Claude の案。
-const CARRIER_CLASSES: [(&str, &str, &str); 50] = [
+const CARRIER_CLASSES: [(&str, &str, &str); 57] = [
     ("AccessTokenJti", "ID", "失効の対象を引く不透明な識別子"),
     (
         "ActorId",
@@ -1781,6 +1786,16 @@ const CARRIER_CLASSES: [(&str, &str, &str); 50] = [
         "ID",
         "不透明な識別子。`Debug` は値を出さない",
     ),
+    (
+        "ClaimSet",
+        "SECRET",
+        "検証中のクレームの集合。ペイロードを運ぶため秘密として扱い、Debug は値を出さない",
+    ),
+    (
+        "ClaimValue",
+        "SECRET",
+        "検証中のクレームの値。ペイロードを運ぶため秘密として扱う",
+    ),
     ("ClientId", "ID", "登録済みクライアントの識別子"),
     (
         "ClientName",
@@ -1816,8 +1831,29 @@ const CARRIER_CLASSES: [(&str, &str, &str); 50] = [
         "STRUCT",
         "メソッド・path・Sec-Fetch-Site・Origin の値の束。完全一致の比較だけで、自由文の判定に使わない（CSRF-1）",
     ),
+    (
+        "DecodedJws",
+        "SECRET",
+        "解析済みの JWS の部品。トークン由来の値で、Debug は値を出さない",
+    ),
     ("DeviceRequestId", "ID", "不透明な識別子"),
+    ("ExpectedAudience", "PUBLIC", "登録の設定の aud。空を拒む"),
+    (
+        "ExpectedIssuer",
+        "PUBLIC",
+        "登録の設定の iss。https で始まる値だけを受ける",
+    ),
     ("FlowId", "ID", "フローの識別子。生成は呼び出し元"),
+    (
+        "HeaderChecked",
+        "SECRET",
+        "ヘッダ検査済みの JWS の部品。トークン由来の値で、Debug は値を出さない",
+    ),
+    (
+        "JwkEntry",
+        "PUBLIC",
+        "型付きの公開鍵の識別と属性。kid・alg・use・kty の適合だけを持つ",
+    ),
     (
         "JwksDocument",
         "PUBLIC",
