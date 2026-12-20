@@ -13,17 +13,19 @@ use fandhe_auth_core::external_assertion::ConnectionId;
 use fandhe_auth_db_tests::contract::identity_link::boundary::{
     IdentityLinkInjection, IdentityLinkInterrupted, IdentityLinkReadBack, IdentityLinkRecordCounts,
 };
+use fandhe_auth_db_tests::contract::identity_link::unlink::IdentityLinkConditionSeed;
 use std::future::{Future, ready};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct State {
     links: Vec<(PrincipalId, ExternalIdentityKey)>,
     records: Vec<ChangeKind>,
     passkeys: Vec<PrincipalId>,
     enabled_connections: Vec<ConnectionId>,
     disabled_connections: Vec<ConnectionId>,
+    inactive_principals: Vec<PrincipalId>,
 }
 
 /// 連結の行と変更記録を 1 つのロックで持つメモリ実装（変更と記録を同じ単位にする。HOST-11・HOST-12）。
@@ -72,6 +74,7 @@ impl MemoryIdentityLinkStore {
             passkeys,
             enabled_connections,
             disabled_connections,
+            inactive_principals,
         } = &*g;
         let mut out = Vec::new();
         for (p, k) in links {
@@ -92,6 +95,7 @@ impl MemoryIdentityLinkStore {
                 .iter()
                 .map(|c| c.as_str().as_bytes().to_vec()),
         );
+        out.extend(inactive_principals.iter().map(|p| p.as_bytes().to_vec()));
         out
     }
 
@@ -134,6 +138,15 @@ impl MemoryIdentityLinkStore {
             .expect("lock")
             .disabled_connections
             .push(connection.clone());
+    }
+
+    /// 本人を無効化する（試験用）。無効な本人への連結は拒否する。
+    pub fn deactivate_principal_for_test(&self, principal: &PrincipalId) {
+        self.state
+            .lock()
+            .expect("lock")
+            .inactive_principals
+            .push(principal.clone());
     }
 
     /// 本人に残る認証手段の数。`except` の行は数えない。
@@ -205,13 +218,7 @@ impl MemoryIdentityLinkStore {
         let (unlink, records) = unlink.into_parts();
         let kinds: Vec<ChangeKind> = records.iter().map(|r| r.kind()).collect();
         let g = self.state.lock().map_err(|_| StoreError::Unknown)?;
-        let mut scratch = State {
-            links: g.links.clone(),
-            records: g.records.clone(),
-            passkeys: g.passkeys.clone(),
-            enabled_connections: g.enabled_connections.clone(),
-            disabled_connections: g.disabled_connections.clone(),
-        };
+        let mut scratch = g.clone();
         match Self::apply_unlink(&mut scratch, &unlink, &kinds, Some(at)) {
             Err(e) => Err(e),
             Ok(_) => Err(StoreError::Unknown),
@@ -226,6 +233,10 @@ impl MemoryIdentityLinkStore {
         records: &[ChangeKind],
         at: Option<IdentityLinkInjection>,
     ) -> Result<IdentityLinkOutcome, StoreError> {
+        // 本人の有効を同じロックの中で見る（THRT-25: 拒否の種類は `AlreadyLinked` に寄せる）。
+        if g.inactive_principals.contains(link.principal()) {
+            return Err(StoreError::Rejected(Rejection::AlreadyLinked));
+        }
         if let Some((owner, _)) = g.links.iter().find(|(_, k)| k == link.key()) {
             return if owner == link.principal() {
                 Ok(IdentityLinkOutcome::Unchanged)
@@ -275,13 +286,7 @@ impl MemoryIdentityLinkStore {
         let (link, records) = link.into_parts();
         let kinds: Vec<ChangeKind> = records.iter().map(|r| r.kind()).collect();
         let g = self.state.lock().map_err(|_| StoreError::Unknown)?;
-        let mut scratch = State {
-            links: g.links.clone(),
-            records: g.records.clone(),
-            passkeys: g.passkeys.clone(),
-            enabled_connections: g.enabled_connections.clone(),
-            disabled_connections: g.disabled_connections.clone(),
-        };
+        let mut scratch = g.clone();
         match Self::apply_link(&mut scratch, &link, &kinds, Some(at)) {
             Err(e) => Err(e),
             // 注入点を通らずに成功した場合も commit しない。
@@ -383,5 +388,39 @@ impl IdentityLinkInterrupted for MemoryIdentityLinkStore {
         at: IdentityLinkInjection,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         ready(self.unlink_interrupted_now(unlink, at))
+    }
+}
+
+impl IdentityLinkConditionSeed for MemoryIdentityLinkStore {
+    fn seed_passkey(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.add_passkey_for_test(principal);
+        ready(Ok(()))
+    }
+
+    fn mark_connection_active(
+        &self,
+        connection: &ConnectionId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.enable_connection_for_test(connection);
+        ready(Ok(()))
+    }
+
+    fn mark_connection_inactive(
+        &self,
+        connection: &ConnectionId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.disable_connection_for_test(connection);
+        ready(Ok(()))
+    }
+
+    fn mark_principal_inactive(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.deactivate_principal_for_test(principal);
+        ready(Ok(()))
     }
 }
