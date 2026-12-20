@@ -4,8 +4,11 @@
 //! （`D-2026-12-03-20` の (4)(c)(ii)）。
 //! 本体は HTTP を受けない（`LIB-1`）。組込み先が渡す Content-Type の値と生の本文を読み、受け付けるか
 //! `invalid_request` かを返す。状態コード・JSON 本文・`no-store` の出力は組込み先が行う。
-//! `DeviceRequestStore::start_device_request` を呼んでよいのは、`check_start_request` が `Ok` を返した後だけ。
-//! この関数は store を取らない同期の純関数で、拒否された要求から要求が作られる経路は無い。
+//! `DeviceRequestStore::start_device_request` を呼んでよいのは、`check_start_request` と `check_start_client`
+//! （未知のクライアント・クライアント認証の拒否。`DGRT-31`・TASK-411 2/8）の両方が `Ok` を返した後だけ。
+//! どちらも store を取らない同期の純関数で、拒否された要求から要求が作られる経路は無い。
+//! 評価順は入口（`invalid_request`）が先、クライアント（`invalid_client`）が後。この順は仮置きで人の確認待ち
+//! （PoC は `Authorization` ヘッダを重複の検査より先に見ていた）。
 
 mod form;
 
@@ -14,6 +17,8 @@ use std::fmt;
 
 use fandhe_auth_secret::SecretString;
 use form::{FormDefect, parse_form};
+
+use crate::client_registry::{ClientRegistration, ClientType, LoadedRegistrations};
 
 /// 拒否の内部の分類。入力の値を持たず、外へは `invalid_request` の 1 種類だけを出す。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,11 +35,24 @@ pub(crate) enum StartRequestDefect {
     ClientIdMissing,
 }
 
+/// クライアントの拒否の内部の分類。値を持たず、外へは `invalid_client` の 1 種類だけを出す（列挙の手掛かりを与えない）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StartClientDefect {
+    /// 登録に無い `client_id`。
+    UnknownClient,
+    /// confidential のクライアント。開始はクライアント認証を実装しないため認証の失敗として扱う（〔提案〕。人の確認待ち）。
+    NotPublicClient,
+    /// 公開クライアントに資格情報が付いている。
+    CredentialsPresented,
+}
+
 /// 開始の要求の拒否。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StartRejection {
     /// 400 の `invalid_request`。
     InvalidRequest(StartRequestDefect),
+    /// 401 の `invalid_client`（`DGRT-31`・`DGRT-39`）。
+    InvalidClient(StartClientDefect),
 }
 
 impl StartRejection {
@@ -43,6 +61,7 @@ impl StartRejection {
     pub(crate) const fn oauth_error(self) -> &'static str {
         match self {
             StartRejection::InvalidRequest(_) => "invalid_request",
+            StartRejection::InvalidClient(_) => "invalid_client",
         }
     }
 
@@ -51,6 +70,7 @@ impl StartRejection {
     pub(crate) const fn status(self) -> u16 {
         match self {
             StartRejection::InvalidRequest(_) => 400,
+            StartRejection::InvalidClient(_) => 401,
         }
     }
 }
@@ -156,5 +176,76 @@ pub(crate) fn check_start_request(
     Ok(StartRequest { params })
 }
 
+/// `Authorization` ヘッダの有無。値は本体に運ばない（秘密値の経路を増やさない）。
+/// 空・不正な値でも `Present` として渡す。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AuthorizationHeader {
+    Absent,
+    Present,
+}
+
+/// クライアント認証の資格情報を運ぶ本文の引数名（`OCL-5`）。値は空でも提示として扱う。
+const CLIENT_CREDENTIAL_PARAMS: [&str; 3] =
+    ["client_secret", "client_assertion", "client_assertion_type"];
+
+/// 検査を通った開始の要求と、その登録。`check_start_client` の `Ok` からしか作れない。
+pub(crate) struct StartClient<'r> {
+    request: StartRequest,
+    registration: &'r ClientRegistration,
+}
+
+impl<'r> StartClient<'r> {
+    #[must_use]
+    pub(crate) fn request(&self) -> &StartRequest {
+        &self.request
+    }
+
+    #[must_use]
+    pub(crate) fn registration(&self) -> &'r ClientRegistration {
+        self.registration
+    }
+}
+
+// `client_id`・引数・登録の値を出さない固定の文字列（SECR-11）。
+impl fmt::Debug for StartClient<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StartClient").finish_non_exhaustive()
+    }
+}
+
+/// 未知のクライアントとクライアント認証を拒否する（`DGRT-31`・`OCL-5`）。
+///
+/// 評価順は未知、confidential、資格情報の提示。どれも外へは 401 の `invalid_client` の 1 種類。
+/// 資格情報は名前の有無だけを見る。`client_id` と違い、値が空でも提示として拒否する（fail-closed）。
+///
+/// # Errors
+/// 上のとおり `invalid_client`。
+pub(crate) fn check_start_client<'r>(
+    request: StartRequest,
+    authorization: AuthorizationHeader,
+    registrations: &'r LoadedRegistrations,
+) -> Result<StartClient<'r>, StartRejection> {
+    let reject = |d| Err(StartRejection::InvalidClient(d));
+    let Some(registration) = registrations.get(request.client_id()) else {
+        return reject(StartClientDefect::UnknownClient);
+    };
+    if registration.client_type() != ClientType::Public {
+        return reject(StartClientDefect::NotPublicClient);
+    }
+    if authorization == AuthorizationHeader::Present
+        || CLIENT_CREDENTIAL_PARAMS
+            .iter()
+            .any(|n| request.param(n).is_some())
+    {
+        return reject(StartClientDefect::CredentialsPresented);
+    }
+    Ok(StartClient {
+        request,
+        registration,
+    })
+}
+
+#[cfg(test)]
+mod client_tests;
 #[cfg(test)]
 mod tests;
