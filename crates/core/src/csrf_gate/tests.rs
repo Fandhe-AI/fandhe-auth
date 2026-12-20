@@ -319,9 +319,39 @@ fn runner_detects_always_reject() {
     assert!(!mismatches(|_, _| CsrfGateDecision::Reject).is_empty());
 }
 
-/// パス除外は #609（3/8）で入る。それまで `excluded_exact` だけが不一致になる。
-/// #609・#611 で `vec![]` に直す。
+/// 全行が期待どおり。#611（5/8）が最終の確認を持つ。
 #[test]
-fn decide_matches_table_except_exclusion() {
-    assert_eq!(mismatches(super::decide), vec!["excluded_exact"]);
+fn decide_matches_table() {
+    assert_eq!(mismatches(super::decide), Vec::<&str>::new());
+}
+
+/// 検出力の対照: 除外を前方一致で判定する緩んだ実装を表が見つける（CSRF-20）。
+#[test]
+fn runner_detects_prefix_exclusion() {
+    let found = mismatches(|policy, request| {
+        if !matches!(request.method, "GET" | "HEAD" | "OPTIONS")
+            && policy
+                .excluded_paths
+                .iter()
+                .any(|p| request.path.starts_with(p.as_str()))
+        {
+            return CsrfGateDecision::NotChecked;
+        }
+        super::decide(policy, request)
+    });
+    assert!(found.contains(&"e_exclusion_prefix_is_checked"));
+    assert!(found.contains(&"e_exclusion_trailing_slash_is_checked"));
+}
+
+/// 検出力の対照: 除外を見ない実装を表が見つける。
+#[test]
+fn runner_detects_missing_exclusion() {
+    let found = mismatches(|policy, request| {
+        let no_exclusion = CsrfGatePolicy {
+            allowed_origins: policy.allowed_origins.clone(),
+            excluded_paths: vec![],
+        };
+        super::decide(&no_exclusion, request)
+    });
+    assert!(found.contains(&"excluded_exact"));
 }
