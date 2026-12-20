@@ -6,7 +6,7 @@
 # 走査: `cargo tree --locked -p fandhe-auth-core -e features,normal,build --target all`（lib-deps と同じ厳しい側。build を含める範囲は人の確認待ち）。
 # 限界: dev の依存・既定でない feature・表に無い名前は見ない。secret の本番 feature の後ろの依存は lib-deps が secret として見る。
 # 実行のたびに自己試験（C1〜C8）を先に流す。出力は crate 名・件数・区分だけ（cargo の生の出力は絶対パスを含み得るため出さない）。
-# 検査を外す引数・環境変数は作らない（DPOL-30〜32）。呼び出し元: 直接実行（make への結線は #1672。名前は暫定）。
+# 検査を外す引数・環境変数は作らない（DPOL-30〜32）。呼び出し元: make core-deps（#1672）。lint.sh・CI への結線は #1673。名前は暫定。
 #
 # 終了コード: 0 合格 / 1 違反または自己試験の異常 / 2 検査不能（fail-closed）。
 set -euo pipefail

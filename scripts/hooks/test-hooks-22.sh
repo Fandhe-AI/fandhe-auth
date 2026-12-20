@@ -82,7 +82,7 @@ fi
 ck="${dp_root}/ck"
 mkdir -p "${ck}/scripts" "${ck}/dev" "${ck}/bin"
 cp "${HOOKS_DIR}/../check.sh" "${HOOKS_DIR}/../lib.sh" "${ck}/scripts/"
-for ck_s in check-crypto-primitives check-ci-complete check-secret-impl check-db-contract check-audit-ids check-db-writes check-test-paths; do
+for ck_s in check-crypto-primitives check-ci-complete check-secret-impl check-db-contract check-audit-ids check-db-writes check-test-paths check-core-calls; do
   # shellcheck disable=SC2016 # スタブ内で展開させるため単引用符のままにする
   printf '#!/usr/bin/env bash\n[ "${STUB_TARGET:-}" = "%s" ] && exit "${STUB_RC:-0}"\nexit 0\n' "${ck_s}" > "${ck}/scripts/${ck_s}.sh"
 done
