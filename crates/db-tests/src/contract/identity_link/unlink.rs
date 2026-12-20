@@ -311,9 +311,9 @@ fn unconfirmed_connection_not_counted<
     Box::pin(async move {
         for n in 0..SERIAL {
             let ctx = format!("attempt {n}");
-            let p = who(&format!("ul9-{n}"))?;
-            let ka = key(&format!("ul9a-{n}"), "ul-iss", "ul-sub")?;
-            let kb = key(&format!("ul9b-{n}"), "ul-iss", "ul-sub")?;
+            let p = who(&format!("ul12-{n}"))?;
+            let ka = key(&format!("ul12a-{n}"), "ul-iss", "ul-sub")?;
+            let kb = key(&format!("ul12b-{n}"), "ul-iss", "ul-sub")?;
             linked(store, &p, &ka, &ctx).await?;
             linked(store, &p, &kb, &ctx).await?;
             seeded(store.mark_connection_active(kb.connection_id()).await, &ctx)?;

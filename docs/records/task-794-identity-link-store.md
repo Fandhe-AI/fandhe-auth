@@ -218,7 +218,7 @@ Claude の案（人の確認待ち）:
 
 ### 1. 足したもの（名前・id は仮称で人の確認待ち）
 
-- `crates/db-tests/src/contract/identity_link/unlink.rs`: 試験専用の `IdentityLinkConditionSeed`（passkey・接続の有効・接続の無効・本人の無効。既定の実装なし。契約の操作ではない）と、解除の表 `unlink_cases`（11 件）。
+- `crates/db-tests/src/contract/identity_link/unlink.rs`: 試験専用の `IdentityLinkConditionSeed`（passkey・接続の有効・接続の無効・本人の無効。既定の実装なし。契約の操作ではない）と、解除の表 `unlink_cases`（12 件）。
   接続は「有効と確認済み」にするまで数えない（`IDLK-8`）。
 - `boundary.rs`: `UNLINK_POINTS` と `unlink_boundary_cases`（2 件。注入で「解除だけ」が残らないこと、解除の記録の増え方）。`boundary_cases`・`cases`・`summary_cases` は変えない。いずれも `grant_suite` に結線しない。
 - メモリ実装: 本人の無効の欄を足し、無効な本人への連結を同じロックの中で `AlreadyLinked` で拒否する（3/6 の契約の doc の義務。拒否の種類は 3/6 の Claude の案のまま）。`stored_items.rs` の `STATE_FIELDS` は 5 から 6（判定材料の欄で、連結の行の列ではない。検査は緩めていない）。
