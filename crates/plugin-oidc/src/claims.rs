@@ -165,7 +165,10 @@ impl fmt::Debug for AuthorizedPartyVerified {
 ///
 /// - 前提: `aud` の照合を通った [`AudienceVerified`] だけを受ける。
 /// - 規則: `azp` があれば文字列 1 個で `client_id` と完全一致。無ければ `aud` が 1 つのときだけ通す。
-///   `aud` が 1 つで `azp` が不一致のものの拒否は〔提案〕（安全側。人の確認待ち）。
+///   `aud` が 1 つで `azp` が不一致のものの拒否は〔提案〕（安全側。人の確認待ち。確認の追跡は `TASK-731` の 6/10 と
+///   本体の照合の `TASK-743`。確認が済むまで挙動は変えない）。
+/// - 重複キー: この関数自身が `top_level_members` でペイロード全体を走査し、最上位の重複キー（`azp` を含む全て）は
+///   前段の結果によらず `None` になる。`azp` を 1 件目だけ読んで通す経路は無い。
 /// - エラー: 接続・`client_id` の取り違え、欠落、型違い、不一致は [`PluginError::Claim`]。重複キーは [`PluginError::InvalidResponse`]。
 pub(crate) fn verify_id_token_authorized_party(
     verified: AudienceVerified,
@@ -183,7 +186,13 @@ pub(crate) fn verify_id_token_authorized_party(
     let azp = {
         let payload = verified.issuer_verified().signature().payload().expose();
         let members = json::top_level_members(payload).ok_or(PluginError::InvalidResponse)?;
-        members.iter().find(|m| m.key == "azp").map(|m| m.raw)
+        // 重複キーは上の走査が `None` にするので、`azp` は 0 件か 1 件。1 件を超えたら失敗させる。
+        let mut found = members.iter().filter(|m| m.key == "azp");
+        let first = found.next().map(|m| m.raw);
+        if found.next().is_some() {
+            return Err(PluginError::InvalidResponse);
+        }
+        first
     };
     match azp {
         // PLG-9 (5)、複数の `aud` では必須。単一でも不一致は拒否する（〔提案〕）。

@@ -5,8 +5,8 @@ use fandhe_auth_core::external_assertion::AssertionIssuer;
 use fandhe_auth_core::external_login::{ConnectionId, PluginError};
 
 use super::{
-    AuthorizedPartyVerified, verify_id_token_audience, verify_id_token_authorized_party,
-    verify_id_token_issuer,
+    AudienceVerified, AuthorizedPartyVerified, IssuerVerified, verify_id_token_audience,
+    verify_id_token_authorized_party, verify_id_token_issuer,
 };
 use crate::id_token::{ConnectionClientId, ConnectionIssuer};
 use crate::signature::verified_for_test;
@@ -166,6 +166,23 @@ fn plg_9_5_duplicate_azp_key_is_invalid_response() {
         AssertionIssuer::new(ISS).unwrap(),
     );
     let r = verify_id_token_issuer(verified_for_test("conn-a", &p), &issuer);
+    assert_eq!(r.err(), Some(PluginError::InvalidResponse));
+}
+
+#[test]
+fn plg_9_5_duplicate_azp_is_rejected_by_azp_check_itself() {
+    // 前段を通さず azp 照合を直接呼ぶ。重複 azp は InvalidResponse。
+    let p = format!(
+        "{{\"iss\":\"{ISS}\",\"aud\":\"client-a\",\"azp\":\"client-a\",\"azp\":\"client-b\"}}"
+    );
+    let v = AudienceVerified {
+        issuer: IssuerVerified {
+            signature: verified_for_test("conn-a", &p),
+            issuer: AssertionIssuer::new(ISS).unwrap(),
+        },
+        audiences: vec!["client-a".to_string()],
+    };
+    let r = verify_id_token_authorized_party(v, &client("conn-a", "client-a"));
     assert_eq!(r.err(), Some(PluginError::InvalidResponse));
 }
 
