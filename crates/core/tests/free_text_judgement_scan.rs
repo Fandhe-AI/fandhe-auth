@@ -495,7 +495,8 @@ struct Def {
     types: Vec<String>,
     generics: BTreeMap<String, String>,
     /// 型引数の既定型（省略した使い方で入る型）。
-    defaults: Vec<String>,
+    /// 型引数（寿命を除く）の位置ごとの既定型。
+    defaults: Vec<Option<String>>,
 }
 
 type Defs = BTreeMap<String, Vec<Def>>;
@@ -602,13 +603,14 @@ fn parse_generics(inner: &str) -> BTreeMap<String, String> {
 }
 
 /// 総称型の宣言の既定型（`T = String` の右辺）の並びを返す。型引数を省いた使い方はこの型になる。
-fn parse_defaults(inner: &str) -> Vec<String> {
+fn parse_defaults(inner: &str) -> Vec<Option<String>> {
     let mut out = Vec::new();
     for p in split_top(inner) {
-        if p.starts_with("const ") || p.starts_with('\'') {
+        if p.starts_with('\'') {
             continue;
         }
         let b = p.as_bytes();
+        let before = out.len();
         let mut depth = 0i32;
         for (k, ch) in b.iter().enumerate() {
             match ch {
@@ -616,14 +618,38 @@ fn parse_defaults(inner: &str) -> Vec<String> {
                 b'>' if k > 0 && b[k - 1] == b'-' => {}
                 b')' | b']' | b'}' | b'>' => depth -= 1,
                 b'=' if depth == 0 => {
-                    out.push(p[k + 1..].trim().to_string());
+                    out.push(Some(p[k + 1..].trim().to_string()));
                     break;
                 }
                 _ => {}
             }
         }
+        if out.len() == before {
+            out.push(None);
+        }
     }
     out
+}
+
+/// `ty` の中の `id<...>` ごとに、明示された型引数（寿命を除く）の数の最小を返す（省略は 0）。
+fn explicit_arg_count(ty: &str, id: &str) -> usize {
+    find_words(ty, id)
+        .into_iter()
+        .map(|at| {
+            let i = skip_ws(ty, at + id.len());
+            if ty[i..].starts_with('<')
+                && let Some(c) = match_angle(ty, i)
+            {
+                split_top(&ty[i + 1..c])
+                    .iter()
+                    .filter(|a| !a.starts_with('\''))
+                    .count()
+            } else {
+                0
+            }
+        })
+        .min()
+        .unwrap_or(0)
 }
 
 /// `where` 節の `T: 境界` を総称型の境界へ足す。
@@ -685,7 +711,7 @@ fn at_item_start(p: &Prod, pos: usize) -> bool {
 
 fn collect_defs(p: &Prod, defs: &mut Defs) {
     let m = &p.masked;
-    let generics_at = |after: usize| -> (BTreeMap<String, String>, Vec<String>, usize) {
+    let generics_at = |after: usize| -> (BTreeMap<String, String>, Vec<Option<String>>, usize) {
         let i = skip_ws(m, after);
         if m[i..].starts_with('<')
             && let Some(c) = match_angle(m, i)
@@ -1362,7 +1388,9 @@ fn walk(ty: &str, cx: &Cx, depth: usize, seen: &mut BTreeSet<String>, out: &mut 
                     }
                 }
                 // HAPR-9: 型引数を省いた使い方は既定型になるので、既定型も同じ走査に掛ける（解けない既定型は検査不能になる）。
-                for t in &d.defaults {
+                // 明示した型引数の位置には既定型を当てない（HAPR-9）。
+                let explicit = explicit_arg_count(ty, id);
+                for t in d.defaults.iter().skip(explicit).flatten() {
                     if walk(t, cx, depth + 1, seen, out) {
                         out.carriers.insert(id.to_string());
                     }
@@ -2444,13 +2472,27 @@ fn synthetic_positive_controls() {
             "検知されない: {src}"
         );
     }
+    // 明示した型引数には既定型を当てない（HAPR-9）。
+    let w = "pub struct W<T = String>(T);\n";
+    let o = syn(&format!("{w}pub const fn verify_w(i: W<u32>) {{}}"));
+    assert!(r2c_violations(&o).is_empty(), "{:?}", r2c_violations(&o));
+    let o = syn(&format!("{w}pub const fn verify_w(i: W) {{}}"));
+    assert!(!r2c_violations(&o).is_empty(), "既定型の文字列が通る");
     assert!(GENERIC_PASSTHROUGH.iter().all(|g| !g.2.is_empty()));
     // 各エントリは実際に当たる（当たらない行は外す）。
     for (func, g, _) in GENERIC_PASSTHROUGH {
-        let src = format!("const fn {func}<{g}>(i: {g}) -> bool {{ true }}");
+        // 公開関数にして J1 の走査対象へ登録されることを確かめる（HAPR-9）。
+        let src = format!("pub const fn {func}<{g}>(i: {g}) -> bool {{ true }}");
+        let o = syn(&src);
+        assert!(o.j1.iter().any(|r| r.name == func), "走査対象外: {func}");
+        assert!(r2c_violations(&o).is_empty(), "除外が効かない: {func}");
+        // 許可の無い名前なら同じ形が検査不能になる。
+        let src = format!("pub const fn judge_conditions<{g}>(i: {g}) -> bool {{ true }}");
         assert!(
-            r2c_violations(&syn(&src)).is_empty(),
-            "除外が効かない: {func}"
+            r2c_violations(&syn(&src))
+                .iter()
+                .any(|s| s.contains("検査不能")),
+            "許可なしで拒否されない: {func}"
         );
     }
     // 関連型は境界まで解けないので検査不能にする（HAPR-9）。
