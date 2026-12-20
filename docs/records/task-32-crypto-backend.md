@@ -78,20 +78,20 @@ tag に `Cargo.lock` が無い（`D-2026-10-28-2`。下の 4 章で取り直し�
 
 | 確かめたこと | コマンド | 終了コード・結果 |
 |---|---|---|
-| `ring` の根 | `cargo tree --locked --workspace -e normal,build,dev --target all -i ring` | 0。4 章の表 |
+| `ring` の根 | `cargo tree --locked --workspace -e normal,build,dev --target all -i ring` | 0。2/4-4 の表 |
 | `aws-lc-rs` の根 | 同 `-i aws-lc-rs` | 0。`jsonwebtoken` v12.0.0 経由で `trial-deps` の dev 依存のみ |
 | `rustls` の根 | 同 `-i rustls` | 0。`sqlx-core` v0.9.1 経由で `adapter-pg` のみ |
 | `rustls` の feature | `cargo tree --locked --workspace -e features --target all -i rustls` | 0。`rustls` の feature `ring` が `sqlx` の `tls-rustls`（`adapter-pg` の依存）から有効になる |
 | `openssl`・`rsa` | 同 `-i openssl`・`-i rsa` | `openssl` は 101（`package ID specification ... did not match any packages`）。`rsa` も同じ誤りで、いずれも lock に無い |
 | 本体 5 crate の `ring` | `cargo tree --locked -p fandhe-auth-<crate> -e normal --target all -i ring` | `core`・`plugin-oidc` は 0（`nothing to print`）。`secret`・`db-tests`・`client` は 101（lock のグラフに `ring` が無い） |
 | 本体 5 crate の `aws-lc-rs` | 同 `-i aws-lc-rs` | 5 crate とも 101（グラフに無い） |
-| crate の性質 | `cargo metadata --locked --format-version 1` を `python3 -I` で読む | 4 章の表の「ライセンス」から「build 依存」まで |
+| crate の性質 | `cargo metadata --locked --format-version 1` を `python3 -I` で読む | 2/4-3 の比較表の「ライセンス」から「ビルド時の依存」まで |
 
 ### 2/4-3. (ア)(イ) の比較表
 
 | 観点 | (ア) `aws-lc-rs` | (イ) `ring` | 出典 |
 |---|---|---|---|
-| 揃える相手の宣言 | `rustls` の feature `aws_lc_rs`（`rustls` 0.23.49 の `features` に `aws-lc-rs`・`aws_lc_rs` がある） | `fandhe-backend` の側の `ring` 0.17。値は写さず、相手の repo・commit・位置で引く | 1/4 の 4 章（`D-2026-10-15-21`）、`cargo metadata` |
+| 揃える相手の宣言 | `rustls` の feature `aws_lc_rs`（`rustls` 0.23.49 の `features` に `aws-lc-rs`・`aws_lc_rs` がある） | `fandhe-backend` の側の `ring` の宣言。版などの値は写さず、相手の repo・commit・位置で引く | 1/4 の 4 章（`D-2026-10-15-21`）、`cargo metadata` |
 | この repo の lock の版 | `aws-lc-rs` 1.19.0（`aws-lc-sys` 0.47.0） | `ring` 0.17.14 | `Cargo.lock` |
 | ライセンス | `ISC AND (Apache-2.0 OR ISC)`（`aws-lc-sys` は複数の許諾の連結） | `Apache-2.0 AND ISC` | `cargo metadata` の `license` |
 | `rust_version` | 1.71.0（本 repo の MSRV は 1.100） | 1.66.0 | `cargo metadata` |
