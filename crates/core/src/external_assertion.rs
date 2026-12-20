@@ -15,7 +15,7 @@
 //!
 //! やらないこと（受け先）:
 //! - 方式ごとの検証済みの根拠の中身・照合・「不明」の欄: `TASK-743`
-//! - 属性・subject の安定性の検査: #5399（`PLG-15`）。検証前後の値の型の分離: #5398（`PLG-12`）
+//! - 属性・subject の安定性の検査: #5399（`PLG-15`）。検証前の値は `UntrustedExternalInput`（`untrusted` module。`PLG-12`）
 //! - 網羅の試験・fuzz・秘密値の確認・使い方の文書: #5400〜#5404
 //!
 //! 外から作れないことは次で確かめる。`compile_fail` は別の誤りでも合格になるため、同じ import の合格の例を先に置く（陽性対照）。
@@ -89,7 +89,9 @@
 use core::fmt;
 
 mod identity_key;
+mod untrusted;
 pub use identity_key::ExternalIdentityKey;
+pub use untrusted::{UntrustedExternalInput, UntrustedInputKind};
 
 /// 接続 ID。`external_login` の型を再公開し、1 つの型に統一する（`PLG-1`）。
 /// 開始時に固定した接続 ID と検証結果の接続 ID を、型変換なしで比べられる。
