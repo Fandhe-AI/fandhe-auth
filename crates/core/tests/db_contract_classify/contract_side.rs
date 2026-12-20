@@ -2,6 +2,8 @@
 //!
 //! C1: DB 固有の語。C2: 契約側での `StoreError`・`Rejection` の値の構築・参照（分類は実装側の中だけ）。
 //! 契約側に C2 が要る段が出たら、走査を緩めず人に伺う。
+//! C2 は、値の構築の補助（`unsupported`。未対応の既定の実装が使う）の呼び出しと、定義の外での型への `impl` も数える。
+//! 許すのは `UNSUPPORTED_ALLOWED` の (ファイル名, 行, 件数) だけで、他の形・他のファイル・件数の超過は当たりになる。
 //! 発見的な走査で、マクロ生成・`use StoreError::*`・行をまたぐ語は見えない。TASK-83 の代わりにならない。
 //! 除くのは `//` の行と `#[cfg(test)]` の項目だけ。出力は規則 ID・相対パス:行・語だけで、行の中身は出さない。
 
@@ -24,6 +26,20 @@ const C2: &[&str] = &[
     "StoreError::Unknown",
     "Rejection::",
 ];
+
+/// 既定の実装が未対応を返すための補助（`StoreError::unsupported`）の許す形。(ファイル名, 行の全体〔前後の空白を除く〕, 最大の件数)。
+/// 定義は `pub(super)`（契約側の module の中に限る）で、呼び出しは `EnrollmentStore` の既定の実装の 3 件だけ。
+/// 可視性を `pub(crate)` 以上に戻した定義の行・別のファイル・別の形・件数の超過は C2 の当たりになる。
+const UNSUPPORTED_ALLOWED: &[(&str, &str, usize)] = &[
+    (
+        "store_error.rs",
+        "pub(super) const fn unsupported() -> Self {",
+        1,
+    ),
+    ("enrollment.rs", "Err(StoreError::unsupported())", 3),
+];
+/// `StoreError`・`Rejection` の定義のファイル。ここでだけ型への `impl` を持てる。
+const ERROR_TYPES_FILE: &str = "store_error.rs";
 
 /// 引用符で囲んだ 5 文字の `[0-9A-Z]` で数字を含むもの（SQLSTATE の形）。
 fn has_quoted_code(line: &str) -> bool {
@@ -55,6 +71,22 @@ pub fn count_c1(line: &str) -> Vec<&'static str> {
 
 fn count_c2(line: &str) -> Vec<&'static str> {
     C2.iter().copied().filter(|w| line.contains(w)).collect()
+}
+
+/// 識別子の境界で語 `word` が現れるか。
+fn has_word(line: &str, word: &str) -> bool {
+    let is_id = |c: char| c.is_alphanumeric() || c == '_';
+    line.match_indices(word).any(|(i, _)| {
+        !line[..i].chars().next_back().is_some_and(is_id)
+            && !line[i + word.len()..].chars().next().is_some_and(is_id)
+    })
+}
+
+/// 型 `ty` への `impl`（`impl ty`・`impl .. for ty`）が現れるか（空白の連なりは 1 つに畳む）。
+fn impls_type(line: &str, ty: &str) -> bool {
+    let l = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    l.starts_with("impl")
+        && (has_word(&l, &format!("impl {ty}")) || has_word(&l, &format!("for {ty}")))
 }
 
 /// 字句の状態（行をまたぐ文字列・ブロックコメント用）。
@@ -177,14 +209,35 @@ fn live_lines(src: &str) -> Vec<(usize, &str)> {
     out
 }
 
-/// (規則 ID, 行番号, 語)。
-fn scan(src: &str) -> Vec<(&'static str, usize, &'static str)> {
+/// (規則 ID, 行番号, 語)。ファイル名は `unsupported` の許す形と型への `impl` の判定に使う。
+fn scan_file(file: &str, src: &str) -> Vec<(&'static str, usize, &'static str)> {
     let mut v = Vec::new();
+    let mut used = vec![0usize; UNSUPPORTED_ALLOWED.len()];
     for (n, line) in live_lines(src) {
         v.extend(count_c1(line).into_iter().map(|w| ("C1", n, w)));
         v.extend(count_c2(line).into_iter().map(|w| ("C2", n, w)));
+        if has_word(line, "unsupported") {
+            let t = line.trim();
+            let slot = UNSUPPORTED_ALLOWED
+                .iter()
+                .position(|(f, l, _)| *f == file && *l == t);
+            match slot {
+                Some(k) if used[k] < UNSUPPORTED_ALLOWED[k].2 => used[k] += 1,
+                _ => v.push(("C2", n, "unsupported")),
+            }
+        }
+        if file != ERROR_TYPES_FILE
+            && (impls_type(line, "StoreError") || impls_type(line, "Rejection"))
+        {
+            v.push(("C2", n, "impl-error-type-outside-definition"));
+        }
     }
     v
+}
+
+/// ファイル名を問わない走査（C1・値の構築の語の試験用。`unsupported` の許す形が無いファイルとして数える）。
+fn scan(src: &str) -> Vec<(&'static str, usize, &'static str)> {
+    scan_file("other.rs", src)
 }
 
 /// `.rs` を再帰的に集める（サブディレクトリのモジュールも走査に入れる。読めない場合は失敗させる）。
@@ -226,7 +279,8 @@ fn contract_side_has_no_db_words_and_no_classification() {
     for f in &files {
         let src = fs::read_to_string(f).expect("read contract source");
         let rel = f.strip_prefix(root).unwrap_or(f).display().to_string();
-        for (rule, n, w) in scan(&src) {
+        let name = f.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        for (rule, n, w) in scan_file(name, &src) {
             report.push(format!("{rule} {rel}:{n} {w}"));
         }
     }
@@ -302,4 +356,115 @@ fn scan_exclusions_ignore_braces_in_strings_and_comments() {
     // 項目内の `{` を含む文字列は閉じ括弧を隠さず、項目内の語は数えない
     let src = "#[cfg(test)]\nmod t { const S: &str = \"}\"; fn f() { let _ = StoreError::Unknown; } }\nlet a = \"23505\";\n";
     assert_eq!(scan(src).len(), 1);
+}
+
+fn c2_words(file: &str, src: &str) -> Vec<&'static str> {
+    scan_file(file, src)
+        .into_iter()
+        .filter(|(r, _, _)| *r == "C2")
+        .map(|(_, _, w)| w)
+        .collect()
+}
+
+#[test]
+fn unsupported_allowed_forms_pass_and_other_forms_are_caught() {
+    let def = "impl StoreError {\n    pub(super) const fn unsupported() -> Self {\n        Self::Unknown\n    }\n}\n";
+    // 許す形: 定義 1 件・既定の実装の 3 件
+    assert!(c2_words("store_error.rs", def).is_empty());
+    let three = "Err(StoreError::unsupported())\n".repeat(3);
+    assert!(c2_words("enrollment.rs", &three).is_empty());
+    // 件数の超過（4 件目）
+    let four = "Err(StoreError::unsupported())\n".repeat(4);
+    assert_eq!(c2_words("enrollment.rs", &four), ["unsupported"]);
+    // 別のファイル（契約側の他の module。可視性は module の中に限るだけで、ファイルは走査が縛る）
+    assert_eq!(
+        c2_words("session.rs", "Err(StoreError::unsupported())\n"),
+        ["unsupported"]
+    );
+    // 別の形（束縛・関数の参照・別名・空白・行末のコメント）
+    for src in [
+        "let e = StoreError::unsupported();\n",
+        "x.map_err(StoreError::unsupported)\n",
+        "Err(E::unsupported())\n",
+        "Err(StoreError::unsupported ())\n",
+        "Err(StoreError::unsupported()) // x\n",
+        "Err(StoreError::unsupported()).into()\n",
+    ] {
+        assert_eq!(c2_words("enrollment.rs", src), ["unsupported"], "{src}");
+    }
+    // 定義の可視性を戻した形
+    for vis in ["pub(crate)", "pub", ""] {
+        let src = format!("    {vis} const fn unsupported() -> Self {{\n");
+        assert_eq!(c2_words("store_error.rs", &src), ["unsupported"], "{vis}");
+    }
+    // 語の境界: 別の識別子は数えない
+    assert!(c2_words("other.rs", "let unsupported_alphabet = 1;\n").is_empty());
+    // cfg(test) の項目・コメントは除く
+    assert!(
+        c2_words(
+            "other.rs",
+            "#[cfg(test)]\nmod t { fn f() { let _ = StoreError::unsupported(); } }\n"
+        )
+        .is_empty()
+    );
+    assert!(c2_words("other.rs", "// StoreError::unsupported()\n").is_empty());
+}
+
+#[test]
+fn error_type_impls_outside_the_definition_file_are_caught() {
+    for src in [
+        "impl StoreError {\n",
+        "impl  StoreError {\n",
+        "impl Rejection {\n",
+        "impl From<X> for StoreError {\n",
+        "impl<T> From<T> for Rejection\n",
+    ] {
+        assert_eq!(
+            c2_words("enrollment.rs", src),
+            ["impl-error-type-outside-definition"],
+            "{src}"
+        );
+        assert!(c2_words("store_error.rs", src).is_empty(), "{src}");
+    }
+    // 型を使うだけの行は当たらない
+    assert!(c2_words("enrollment.rs", "impl EnrollmentStore for Unit {\n").is_empty());
+    assert!(
+        c2_words(
+            "enrollment.rs",
+            "pub trait X: Send { fn f() -> Result<(), StoreError>; }\n"
+        )
+        .is_empty()
+    );
+}
+
+/// 実際のファイルへの変異: 抜け道を作る変更が走査で落ちる（今のファイルは当たり 0 件）。
+#[test]
+fn real_files_mutations_are_caught() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/db_contract");
+    let store_error = fs::read_to_string(root.join("store_error.rs")).expect("read store_error.rs");
+    let enrollment = fs::read_to_string(root.join("enrollment.rs")).expect("read enrollment.rs");
+    assert!(c2_words("store_error.rs", &store_error).is_empty());
+    assert!(c2_words("enrollment.rs", &enrollment).is_empty());
+
+    // 可視性を戻す
+    let widened = store_error.replacen(
+        "pub(super) const fn unsupported",
+        "pub(crate) const fn unsupported",
+        1,
+    );
+    assert_ne!(widened, store_error, "mutation did not apply");
+    assert_eq!(c2_words("store_error.rs", &widened), ["unsupported"]);
+
+    // 既定の実装の外（新しい関数の本体）で呼ぶ: 件数の超過になる
+    let extra = format!(
+        "{enrollment}\nfn bypass() -> Result<(), StoreError> {{\n    Err(StoreError::unsupported())\n}}\n"
+    );
+    assert_eq!(c2_words("enrollment.rs", &extra), ["unsupported"]);
+
+    // 別のファイルへ同じ行を移す
+    assert_eq!(
+        c2_words("session.rs", &enrollment).len(),
+        3,
+        "the three defaults must be caught in any other file"
+    );
 }
