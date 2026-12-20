@@ -171,7 +171,10 @@ fn ocl12_application_independent_of_order() {
     v.reverse();
     let r = load(v);
     assert_eq!(scope_tally(&r).mismatch, 0);
-    assert_eq!(lifetime_tally(&r).mismatch, 0);
+    let lifetime = lifetime_tally(&r);
+    assert_eq!(lifetime.mismatch, 0);
+    assert_eq!(lifetime.refused, 0);
+    assert_eq!(lifetime.compared, TABLE.len() * 1_000);
     assert_eq!(dpop_tally(&r).mismatch, 0);
 }
 
