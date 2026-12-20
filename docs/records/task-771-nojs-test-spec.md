@@ -185,3 +185,35 @@ Firefox は未検証。作業環境に geckodriver・Firefox が無く、環境�
 ### 11.8 `make e2e-chrome` の結果
 
 新規に実行して終了コード 0。`--show-output` の `successes:` に `javascript_off_blocks_passkey_ops_and_forms_still_work_chrome` の完全な名前があり、`test result: ok. 1 passed`。出力した記録は `p1: true`・`p2: true`・`comparison_valid: true`・`completed: true`・`evidence: Virtual`・`counts_as_real_device: false`。
+
+## 12. 8/8: 走査の検査への結線と全体の確認（#5802）
+
+結線（`make check` への追加）は行っていない。走査が終了コード 0 にならないため。走査の規則・分類・期待・許可リストは変えていない（DPOL-30〜32）。
+
+### 12.1 測った結果
+
+測った commit は `cd4c9bb4`。コマンドは `scripts/check-safe-html.sh`。
+
+| 条件 | 終了コード | 内容 |
+| --- | --- | --- |
+| 変更前 | 2 | `unreadable or unsafe member manifest`。`crates/secret/Cargo.toml` の自己 dev-dependency が `path = "."` で、`check_manifest_paths` が通す `"../<本番メンバー>"` の形でなかった |
+| `path = "../secret"` に変更後（同じディレクトリを指す。依存は増えない） | 1 | `scanned: production files 558, test-only files 311; violations 136` |
+
+規則ごとの件数: H1 が 30、H3 が 106、H0・H2・H4〜H11 は各 0。selftest は ok。
+
+### 12.2 残りの内訳（直していない）
+
+- H1（30 件）: `super::store::*`・`super::test_support::*`・`Why::*`・`fandhe_auth_core::db_contract::*` など、`super`・`self` 以外の glob の import。明示の import への書き換えで直せる見込み。`crates/core`（api_key・jws_issue・invitation・ports・auth_event_sink・host_authorizer・audit_writer・rp_config・tests）と `crates/client/tests/refresh_compare` に分布する
+- H3（106 件）: `include_str!`・`env!("CARGO_MANIFEST_DIR")` を使う試験、局所変数の名前 `path`、他の走査の試験が持つ `path` を含む固定の文字列、本番のソースの `macro_rules!` の `$m:meta` の受け渡し。分布は `adapter-pg`・`core`・`e2e-harness`・`it-harness`・`load-harness`・`trial-deps`
+
+### 12.3 要対応（決める人は利用者）
+
+- 本番メンバーの `tests/`・`*_tests.rs` を合否に数えるか
+- 試験の `include_str!`・`env!` の扱い
+- 他の走査の固定の文字列の扱い
+- 本番のマクロの `$m:meta` の扱い
+- 上が決まって走査が 0 件になった後の別の PR で、`scripts/check.sh` 等への結線（#5802 は開いたまま）
+
+発見的な走査で、人のレビュー（TASK-83）の代わりにならず、UISF-2・UISF-18 を確定にしない（CG-2・ACPT-7）。
+
+判定: （人が記入する。）
