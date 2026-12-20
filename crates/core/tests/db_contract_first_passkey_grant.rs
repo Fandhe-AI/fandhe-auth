@@ -135,7 +135,13 @@ impl EnrollmentStore for Model {
                 x.spent = true;
                 Ok(())
             }
-            Some(x) if !x.spent && now_ms >= x.expires_at_ms => {
+            // THRT-25: 結び付きが一致して期限切れのときだけ Expired。不一致は一様に AlreadyConsumed。
+            Some(x)
+                if !x.spent
+                    && &x.principal == r.principal()
+                    && x.sid.expose() == r.sid().expose()
+                    && now_ms >= x.expires_at_ms =>
+            {
                 Err(StoreError::Rejected(Rejection::Expired))
             }
             _ => Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
@@ -200,6 +206,21 @@ fn model_issue_find_consume_roundtrip() {
     block_on(m.consume_first_passkey_grant(redemption(1, 1, "s"), 99)).unwrap();
     assert_eq!(
         block_on(m.consume_first_passkey_grant(redemption(1, 1, "s"), 99)),
+        Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+    );
+}
+
+#[test]
+fn expired_with_mismatched_binding_is_not_distinguished() {
+    let m = Model::default();
+    block_on(m.issue_first_passkey_grant(new_grant(1, 1, "s", 100))).unwrap();
+    // 期限切れでも本人・sid が不一致なら Expired でなく AlreadyConsumed（THRT-25）。
+    assert_eq!(
+        block_on(m.consume_first_passkey_grant(redemption(2, 1, "s"), 100)),
+        Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+    );
+    assert_eq!(
+        block_on(m.consume_first_passkey_grant(redemption(1, 1, "x"), 100)),
         Err(StoreError::Rejected(Rejection::AlreadyConsumed))
     );
 }
