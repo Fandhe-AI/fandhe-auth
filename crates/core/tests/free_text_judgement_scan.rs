@@ -1379,7 +1379,8 @@ fn walk(ty: &str, cx: &Cx, depth: usize, seen: &mut BTreeSet<String>, out: &mut 
                         self_ty: None,
                         ..clone_cx(cx)
                     },
-                    depth + 1,
+                    // HAPR-9: 展開後の総称型引数も関数の引数の型の直下として検査するので、深さを増やさない（`Self` は 1 段しか展開しない）。
+                    depth,
                     seen,
                     out,
                 )
@@ -1390,7 +1391,9 @@ fn walk(ty: &str, cx: &Cx, depth: usize, seen: &mut BTreeSet<String>, out: &mut 
         }
         if let Some(def) = cx.defs.get(id) {
             out.reached.insert(id.to_string());
-            if !seen.insert(id.to_string()) {
+            // HAPR-9: 同じ型でも具体化した型引数が違えば別の訪問にする（既定型の走査を落とさない）。
+            let args = explicit_args(ty, id);
+            if !seen.insert(format!("{id}<{}>", args.join(","))) {
                 continue;
             }
             for d in def {
@@ -1406,7 +1409,6 @@ fn walk(ty: &str, cx: &Cx, depth: usize, seen: &mut BTreeSet<String>, out: &mut 
                 }
                 // HAPR-9: 型引数を省いた使い方は既定型になるので、既定型も同じ走査に掛ける（解けない既定型は検査不能になる）。
                 // 明示した型引数と先行する既定型を型パラメーターへ代入してから既定型を辿る（`U = T` の `T` を呼び出し側の文脈で解かない）。
-                let args = explicit_args(ty, id);
                 let mut vals: Vec<(String, String)> = Vec::new();
                 for (k, (name, dflt)) in d.defaults.iter().enumerate() {
                     let val = if let Some(a) = args.get(k) {
@@ -1882,7 +1884,19 @@ const CARRIER_CLASSES: [(&str, &str, &str); 47] = [
     ),
 ];
 // 生の文字列・バイト列の引数（`(関数, 引数名, 分類, 理由)`。関数単位で許可する。D-2026-12-12-14）。
-const RAW_ARG_NAMES: [(&str, &str, &str, &str); 17] = [
+const RAW_ARG_NAMES: [(&str, &str, &str, &str); 19] = [
+    (
+        "check_start_request",
+        "content_type",
+        "PUBLIC",
+        "Content-Type の値。形だけ検査する（DGRT-30）",
+    ),
+    (
+        "check_start_request",
+        "body",
+        "PUBLIC",
+        "form の生の本文。形だけ検査する（DGRT-30）",
+    ),
     (
         "check_sub_format",
         "sub",
@@ -1967,7 +1981,19 @@ const RAW_ARG_NAMES: [(&str, &str, &str, &str); 17] = [
     ),
 ];
 // 自由文らしい名前の引数（R1。`(関数, 引数, 分類, 理由)`）。分類「自由文」は 0 件を求める。
-const FREE_CANDIDATES: [(&str, &str, &str, &str); 3] = [
+const FREE_CANDIDATES: [(&str, &str, &str, &str); 5] = [
+    (
+        "check_start_request",
+        "content_type",
+        "PUBLIC",
+        "Content-Type の値で、人が書く文ではない",
+    ),
+    (
+        "check_start_request",
+        "body",
+        "PUBLIC",
+        "form の生の本文で、人が書く文ではない",
+    ),
     (
         "consume_login_state",
         "text",
@@ -2501,6 +2527,25 @@ fn synthetic_positive_controls() {
             r2c_violations(&o).iter().any(|s| s.contains("検査不能")),
             "検知されない: {src}"
         );
+    }
+    // 総称型の impl の中の `Self` 引数は展開後も未解決の型引数を検査不能にする（HAPR-9）。
+    for src in [
+        "pub struct W<T>(T);\nimpl<T> W<T> { pub const fn judge_conditions(a: Self) -> bool { true } }",
+        "pub struct W<T>(T);\nimpl<T: Clone> W<T> { pub const fn judge_conditions(a: Self) -> bool { true } }",
+    ] {
+        let o = syn(src);
+        assert!(
+            r2c_violations(&o).iter().any(|s| s.contains("検査不能")),
+            "検知されない: {src}"
+        );
+    }
+    // 同じ型の異なる具体化は別に走査する（先の欄が W<u32>、後の欄が既定型 String の W。HAPR-9）。
+    for src in [
+        "pub struct W<T = String>(T);\npub struct In { pub a: W<u32>, pub b: W }\nconst fn judge_conditions(i: In) -> bool { true }",
+        "pub struct W<T = String>(T);\nconst fn judge_conditions(a: W<u32>, b: W) -> bool { true }",
+    ] {
+        let o = syn(src);
+        assert!(has(&r2a_violations(&o), "R2a"), "検知されない: {src}");
     }
     // 明示した型引数には既定型を当てない（HAPR-9）。
     let w = "pub struct W<T = String>(T);\n";
