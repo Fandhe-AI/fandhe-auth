@@ -193,3 +193,57 @@ cargo test -p fandhe-auth-it-harness --locked --test transfer_restore_window
 | 方式の決定 | #1692（利用者） |
 
 方式・上限の値・推奨・判定は書かない。
+
+## 4/8（#1690）測定の実行と結果
+
+Claude の読み・案で、判定ではない。方式・上限の値・推奨・比較表は書かない（比較表は #1691、方式の決定は #1692 で利用者）。
+保存先はメモリの参照実装、復元はモデルの模擬で、結果は `AAUD-11` の確定に数えない（`ACPT-7`・`CG-2`）。規則 1 の確認の記録に当たらない。基準の spec の pin は `2598f1f`、コードの基準は `2c749463`。実行日は 2026-12-20（UTC）。
+
+### 入口と条件
+
+- 入口は `crates/it-harness/tests/transfer_measure_run.rs`（`#[ignore]`。通常の `make test`・CI では流れない）。2 方式を同じ条件で、実の時計（`SystemLagClock`・`SystemWaitClock`）・メモリの転送元で流す。
+- 条件は試験の定数で、要件の値でも候補でもない。発行 200 回・転送の間隔 60 件・バッチ 4・復元点 0,50,100,150,200・繰り返し 5 回・`concurrency 1`。待ちの上限と確認の間隔は両方式で揃え、2 方式の `transfer_trial_*` の条件の行は方式の欄を除いて一致する。
+- ビルドは `cargo test` 既定の test プロファイル（最適化なし）。機材は 10 CPU の x86_64（`memory_mib`・`virtualization`・`build_profile` は `unknown` のまま）。
+
+### 負荷の状況
+
+他の負荷で値が乱れうる。実行の前後に取った値は次のとおり。
+
+| 実行 | 前後の loadavg（1・5・15 分） | `rustc`・`cargo` | コンテナ |
+| --- | --- | --- | --- |
+| 1 回目 | 4.07・8.27・10.16（前後で同じ） | 0・0 | 11 |
+| 2 回目 | 3.60・8.03・10.06（前後で同じ） | 0・0 | 11 |
+
+別の worktree で他の自動実行が同じ機材を使っていた可能性があり、負荷平均の 5・15 分値は高い。実行自体は 1 秒未満で、ビルドは先に済んでいる。
+
+### 実行の一覧
+
+| # | コマンド | 結果 | 備考 |
+| --- | --- | --- | --- |
+| 1 | `cargo test -p fandhe-auth-it-harness --locked --test transfer_measure_run -- --ignored --test-threads=1` | 2 件成功（終了コードは出力の取り込みで取り損ね） | 繰り返し 10 回。出力が 1 ファイル約 40 KB で、記録の 30 KB の目安を超えるため、本文は写さず 2 回目へ置き換えた。失敗・外れ値の除外ではない |
+| 2 | 同上 | 2 件成功・終了コード 0・約 0.03 秒 | 繰り返し 5 回。本文を下の 4 ファイルに写した |
+
+PostgreSQL と実の時計で時刻つきの複数回流す入口は作っていない（未作成・未検証。`issuance_transfer_modes_pg.rs` の補助を共有する整理が要り、Docker を使うため）。
+
+### 結果の本文（全行を写した。要約・間引き・外れ値の除外なし）
+
+- `docs/records/transfer-measure-4of8-await-lag.md`（`await_before_response`・`transfer-measure/1`）
+- `docs/records/transfer-measure-4of8-bounded-lag.md`（`bounded_lag`・`transfer-measure/1`）
+- `docs/records/transfer-measure-4of8-await-window.md`（`await_before_response`・`transfer-restore-window/1`）
+- `docs/records/transfer-measure-4of8-bounded-window.md`（`bounded_lag`・`transfer-restore-window/1`）
+
+記録の中の `timed_out`・`transfer_error`・`mode_mismatch`・`timing_clock_reversed`・`window_clock_reversed` は全回 0。試験は不変量（`committed = transferred + pending`・`pending = restored + lost`・`lost = lost_acknowledged + lost_unacknowledged`・追いついた後の `pending` は 0・`lost` が復元点について増えない）だけで合否を決め、値の大小では決めない。
+
+### 外れ値の扱い
+
+閾値を作らず除外もしない。各回の p99・max は記録にそのまま並ぶ。最悪の回は記録の `worst_run:` の行（p99 が最大の回、同値は小さい番号）が示す。回ごとに最大値が p99 より大きく外れる行があり、その回も省いていない。
+
+### 制約（再掲）
+
+- 遅れの起点は `a0`〜`a1`（発行の呼び出し全体）の幅を持つ。メモリの発行は DB の処理を含まない。追いついた後の遅れにはハーネスの時間が混ざる。
+- 復元は転送元から読み切って写すモデルで、実際の復元ではない。
+- 停止の注入・`SIGTERM`／`SIGKILL`・実際の復元は `TASK-483`。並行の発行は測らない。
+
+### 2/8・3/8 の「残り」への対応
+
+上の表は書き換えない。「本番の測定・値・外れ値・負荷の状況（#1690）」の行は本節で扱った（模擬の範囲）。PostgreSQL と実の時計の掃引は未作成・未検証のまま。比較表は #1691、方式の決定は #1692。
