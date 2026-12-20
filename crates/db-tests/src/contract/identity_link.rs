@@ -1,6 +1,6 @@
 //! 領域「外部 Identity の連結」の契約テストの本体（TASK-751 7/8。`AUDB-74` の操作 (1)(2)(5)・`IDLK-1`〜`IDLK-3`・`IDLK-6`）。
 //!
-//! 戻り値だけで判定する。連結の記録の件数・失敗の注入は契約の口が無く未充足（受け先は `TASK-794`・`TASK-752`）（→ 2026-12-20: 連結の分の口と表を `TASK-794` 3/6 で [`boundary::boundary_cases`] に足した。解除の分は 5/6）。解除は口を `TASK-794` 2/6 で足したが、ケースは未作成（同 5/6）。
+//! 戻り値だけで判定する。連結の記録の件数・失敗の注入は契約の口が無く未充足（受け先は `TASK-794`・`TASK-752`）（→ 2026-12-20: 連結の分の口と表を `TASK-794` 3/6 で [`boundary::boundary_cases`] に足した。解除の分は 5/6）。解除の表は [`unlink::unlink_cases`]（同 5/6）。
 //! 並行は `join_all`（ランタイムなし）で出す。実スレッドや複数接続の同時は実装側の試験が持つ。
 //! 本数・回数は PoC のパラメータで要件の値ではない。ケース id・名前は仮称で人の確認待ち。
 //! 0 件の表や〔モック〕の合格を `IDLK-2`・`AUDB-74` の充足の根拠にしない（AUDB-6・ACPT-7）。
@@ -9,6 +9,7 @@
 
 pub mod boundary;
 pub mod summary;
+pub mod unlink;
 
 use super::join_all;
 use crate::runner::{Case, CaseFuture};
