@@ -78,12 +78,25 @@ pub(crate) struct LowEntropyHmac {
     digest: [u8; 32],
 }
 
+/// 値の平文を含む入力の複製。drop で 0 にする（`SECR-16`・`SECR-22` と同じ方針。`secret` の `wipe` と同じ書き方）。
+struct WipedInput(Vec<u8>);
+
+impl Drop for WipedInput {
+    fn drop(&mut self) {
+        self.0.clear();
+        self.0.resize(self.0.capacity(), 0);
+        std::hint::black_box(self.0.as_mut_slice());
+    }
+}
+
 /// 用途の語と値を、u32 BE の長さを前に付けて連結する。長さが `u32` を超えたら `None`。
-fn mac_input(kind: LowEntropyKind, value: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
+/// 途中で `None` になっても、組みかけの複製は `WipedInput` の drop で消える。
+fn mac_input(kind: LowEntropyKind, value: &[u8]) -> Option<WipedInput> {
+    let mut out = WipedInput(Vec::with_capacity(8 + kind.purpose().len() + value.len()));
     for p in [kind.purpose(), value] {
-        out.extend_from_slice(&u32::try_from(p.len()).ok()?.to_be_bytes());
-        out.extend_from_slice(p);
+        out.0
+            .extend_from_slice(&u32::try_from(p.len()).ok()?.to_be_bytes());
+        out.0.extend_from_slice(p);
     }
     Some(out)
 }
@@ -101,7 +114,7 @@ impl LowEntropyHmac {
         }
         let input = mac_input(kind, bytes).ok_or(LowEntropyHmacError::InvalidInput)?;
         let digest = port
-            .mac_sha256(&input)
+            .mac_sha256(&input.0)
             .map_err(|_| LowEntropyHmacError::Unavailable)?;
         Ok(Self { kind, digest })
     }
