@@ -20,6 +20,9 @@
 
 ### Added
 
+- `fandhe-auth-core` の `EnrollmentStore` に、最初の passkey の登録の許可の `issue_first_passkey_grant`・`consume_first_passkey_grant`・`find_pending_first_passkey_grant` を追加した（`TASK-796` 2/6・`AUDB-79`・`IDLK-22`）。
+  どれも既定の実装つき（`Err(Unknown)`。未対応を成功と読ませない。`HOST-23`）で、既存の実装はそのままコンパイルできる。必須にするかは人の確認待ち。
+  型 `FirstPasskeyGrantId`・`FirstPasskeyGrantRoute`・`NewFirstPasskeyGrant`・`FirstPasskeyGrantRedemption`・`PendingFirstPasskeyGrant` も足した。
 - `fandhe-auth-db-tests` に、連結済みの外部 Identity の一覧（要約）の契約テストの表 `contract::identity_link::summary::summary_cases` を追加した（`TASK-757` 5/6・`IDLK-18`）。
   既存の `identity_link::cases` は変えず、`grant_suite` にも結線しない。他の本人の行を混ぜる実装を落とす。
 - `fandhe-auth-core` に、連結の行が保存してよい項目を限る型 `StoredIdentityLink` を追加した（`TASK-757` 3/6・`IDLK-19`）。

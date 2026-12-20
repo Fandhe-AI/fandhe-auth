@@ -1,6 +1,6 @@
 //! 契約に登録状態を戻す口が無いことの走査（`TASK-758` 3/6。参照: `IDLK-21` の操作 (3)・`IDLK-25`・`AUDB-79`）。
 //!
-//! 読み方: `db_contract` のソースで、`EnrollmentStore` の `fn` が `credential_enrollment` だけ（C1）、`CredentialEnrollment` の
+//! 読み方: `db_contract` のソースで、`EnrollmentStore` の `fn` が読み取りと許可の 3 操作の 4 つだけ（C1。`TASK-796` 2/6 で列挙を意図して更新。規則は緩めない）、`CredentialEnrollment` の
 //! 固有の `fn` が `is_enrolled` だけ（C2）、状態を引数に取る `fn` が 0 件（C3）、型名が定義と再公開の外に現れない（C4）を確かめる。
 //! 文字列の照合でマクロ生成は見えない。対象が 0 件・見出しが無い形は失敗にし、外す口は置かない。
 //! 正当な書き込みを足すときは列挙を意図して更新し、規則は緩めない。語の一覧は提案で人の確認待ち。
@@ -10,6 +10,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const TY: &str = "credentialenrollment";
+
+/// `EnrollmentStore` が持ってよい操作の固定の列挙（順序込み）。登録状態を戻す口はここに入れない（`AUDB-6`）。
+const ALLOWED_OPS: [&str; 4] = [
+    "credential_enrollment",
+    "issue_first_passkey_grant",
+    "consume_first_passkey_grant",
+    "find_pending_first_passkey_grant",
+];
 
 /// コメント行と `#[cfg(test)]` 以降を除き、空白を畳んで小文字にする。
 fn code(src: &str) -> String {
@@ -138,7 +146,7 @@ fn check(files: &[(String, String)]) -> Result<Vec<&'static str>, String> {
         let c = code(src);
         if let Ok(b) = block(&c, "pub trait enrollmentstore") {
             trait_seen = true;
-            if names(b) != ["credential_enrollment"] {
+            if names(b) != ALLOWED_OPS {
                 bad.push("C1");
             }
         }
@@ -198,7 +206,10 @@ fn contract_has_no_way_to_revert_enrollment() {
 const GOOD: &str = "pub enum CredentialEnrollment { NotEnrolled, Enrolled }\n\
     impl CredentialEnrollment {\n    pub const fn is_enrolled(self) -> bool { true }\n}\n\
     pub trait EnrollmentStore: Send + Sync {\n    // fn revert(&self);\n\
-    fn credential_enrollment(\n        &self,\n        p: &PrincipalId,\n    ) -> impl Future<Output = Result<Option<CredentialEnrollment>, StoreError>> + Send;\n}\n\
+    fn credential_enrollment(\n        &self,\n        p: &PrincipalId,\n    ) -> impl Future<Output = Result<Option<CredentialEnrollment>, StoreError>> + Send;\n\
+    fn issue_first_passkey_grant(&self, g: Recorded<NewFirstPasskeyGrant>) -> impl Future<Output = Result<(), StoreError>> + Send { async move { Err(StoreError::Unknown) } }\n\
+    fn consume_first_passkey_grant(&self, r: Recorded<FirstPasskeyGrantRedemption>, n: i64) -> impl Future<Output = Result<(), StoreError>> + Send { async move { Err(StoreError::Unknown) } }\n\
+    fn find_pending_first_passkey_grant(&self, p: &PrincipalId, s: &SessionId, n: i64) -> impl Future<Output = Result<Option<PendingFirstPasskeyGrant>, StoreError>> + Send { async move { Err(StoreError::Unknown) } }\n}\n\
     #[cfg(test)]\nmod tests { fn set_enrollment(e: CredentialEnrollment) {} }\n";
 
 fn f(name: &str, src: &str) -> (String, String) {
@@ -221,6 +232,23 @@ fn scan_flags_synthetic_violations_and_accepts_the_good_shape() {
     );
     assert_eq!(
         check(&[f("db_contract/enrollment.rs", &c1), reexport.clone()]),
+        Ok(vec!["C1"])
+    );
+
+    // C1: 5 つ目の操作（許可の操作に似た名前でも、列挙に無ければ立つ）。
+    let c1b = GOOD.replace(
+        "fn credential_enrollment(",
+        "fn clear_first_passkey_grant(&self) -> impl Future<Output = Result<(), StoreError>> + Send;\n    fn credential_enrollment(",
+    );
+    assert_eq!(
+        check(&[f("db_contract/enrollment.rs", &c1b), reexport.clone()]),
+        Ok(vec!["C1"])
+    );
+
+    // C1: 許可の操作が 1 つ欠けても立つ（列挙は固定）。
+    let c1c = GOOD.replace("find_pending_first_passkey_grant", "x_pending");
+    assert_eq!(
+        check(&[f("db_contract/enrollment.rs", &c1c), reexport.clone()]),
         Ok(vec!["C1"])
     );
 
