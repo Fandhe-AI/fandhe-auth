@@ -9,6 +9,7 @@ use fandhe_auth_core::db_contract::{
     IdentityLinkOutcome, IdentityLinkStore, IdentityUnlinkOutcome, LinkedIdentitySummary,
     PrincipalId, Recorded, Rejection, StoreError,
 };
+use fandhe_auth_core::external_assertion::ConnectionId;
 use fandhe_auth_db_tests::contract::identity_link::boundary::{
     IdentityLinkInjection, IdentityLinkInterrupted, IdentityLinkReadBack, IdentityLinkRecordCounts,
 };
@@ -20,9 +21,15 @@ use std::sync::Mutex;
 struct State {
     links: Vec<(PrincipalId, ExternalIdentityKey)>,
     records: Vec<ChangeKind>,
+    passkeys: Vec<PrincipalId>,
+    enabled_connections: Vec<ConnectionId>,
+    disabled_connections: Vec<ConnectionId>,
 }
 
 /// 連結の行と変更記録を 1 つのロックで持つメモリ実装（変更と記録を同じ単位にする。HOST-11・HOST-12）。
+///
+/// 解除の判定材料（失効していない passkey・無効化した接続）も同じロックで持ち、読んでから消す 2 段に割らない
+/// （IDLK-8・IDLK-20）。有効と確認済みの接続（`enable_connection_for_test`）だけを数え、有効性が不明な接続は数えない（IDLK-8）。
 #[derive(Default)]
 pub struct MemoryIdentityLinkStore {
     state: Mutex<State>,
@@ -59,7 +66,13 @@ impl MemoryIdentityLinkStore {
     /// 保存している全行の値をバイト列で返す（IDLK-19 の走査用。`State` を分解するので欄が増えると落ちる）。
     pub fn dump_for_test(&self) -> Vec<Vec<u8>> {
         let g = self.state.lock().expect("lock");
-        let State { links, records } = &*g;
+        let State {
+            links,
+            records,
+            passkeys,
+            enabled_connections,
+            disabled_connections,
+        } = &*g;
         let mut out = Vec::new();
         for (p, k) in links {
             out.push(p.as_bytes().to_vec());
@@ -68,7 +81,141 @@ impl MemoryIdentityLinkStore {
             out.push(k.subject().as_str().as_bytes().to_vec());
         }
         out.extend(records.iter().map(|r| format!("{r:?}").into_bytes()));
+        out.extend(passkeys.iter().map(|p| p.as_bytes().to_vec()));
+        out.extend(
+            enabled_connections
+                .iter()
+                .map(|c| c.as_str().as_bytes().to_vec()),
+        );
+        out.extend(
+            disabled_connections
+                .iter()
+                .map(|c| c.as_str().as_bytes().to_vec()),
+        );
         out
+    }
+
+    /// 失効していない passkey を 1 本足す（試験用）。
+    pub fn add_passkey_for_test(&self, principal: &PrincipalId) {
+        self.state
+            .lock()
+            .expect("lock")
+            .passkeys
+            .push(principal.clone());
+    }
+
+    /// 最後の passkey の削除を模擬する（IDLK-20 の (2)）。削除後に残る手段が 0 なら拒否して何も変えない。
+    pub fn remove_passkey_for_test(&self, principal: &PrincipalId) -> Result<bool, StoreError> {
+        let mut g = self.state.lock().map_err(|_| StoreError::Unknown)?;
+        let Some(i) = g.passkeys.iter().position(|p| p == principal) else {
+            return Ok(false);
+        };
+        let rest = Self::login_methods(&g, principal, None) - 1;
+        if rest == 0 {
+            return Ok(false);
+        }
+        g.passkeys.remove(i);
+        Ok(true)
+    }
+
+    /// 接続を有効と確認済みにする（試験用。IDLK-8）。確認していない接続は認証手段に数えない。
+    pub fn enable_connection_for_test(&self, connection: &ConnectionId) {
+        self.state
+            .lock()
+            .expect("lock")
+            .enabled_connections
+            .push(connection.clone());
+    }
+
+    /// 接続を無効化する（行は消さない。IDLK-10）。
+    pub fn disable_connection_for_test(&self, connection: &ConnectionId) {
+        self.state
+            .lock()
+            .expect("lock")
+            .disabled_connections
+            .push(connection.clone());
+    }
+
+    /// 本人に残る認証手段の数。`except` の行は数えない。
+    fn login_methods(
+        g: &State,
+        principal: &PrincipalId,
+        except: Option<&ExternalIdentityKey>,
+    ) -> usize {
+        let passkeys = g.passkeys.iter().filter(|p| *p == principal).count();
+        let links = g
+            .links
+            .iter()
+            .filter(|(p, k)| {
+                p == principal
+                    && Some(k) != except
+                    && g.enabled_connections.contains(k.connection_id())
+                    && !g.disabled_connections.contains(k.connection_id())
+            })
+            .count();
+        passkeys + links
+    }
+
+    /// 解除の判定・削除・記録を `State` に対して行う。`at` の扱いは `apply_link` と同じ。
+    fn apply_unlink(
+        g: &mut State,
+        unlink: &ExternalIdentityUnlink,
+        records: &[ChangeKind],
+        at: Option<IdentityLinkInjection>,
+    ) -> Result<IdentityUnlinkOutcome, StoreError> {
+        let Some(i) = g
+            .links
+            .iter()
+            .position(|(p, k)| p == unlink.principal() && k == unlink.key())
+        else {
+            return Ok(IdentityUnlinkOutcome::NotLinked);
+        };
+        if Self::login_methods(g, unlink.principal(), Some(unlink.key())) == 0 {
+            return Err(StoreError::Rejected(Rejection::LastLoginMethod));
+        }
+        g.links.remove(i);
+        if at == Some(IdentityLinkInjection::AfterLinkChange) {
+            return Err(StoreError::Unknown);
+        }
+        g.records.extend(records.iter().copied());
+        if at == Some(IdentityLinkInjection::AfterRecord)
+            || at == Some(IdentityLinkInjection::BeforeCommit)
+        {
+            return Err(StoreError::Unknown);
+        }
+        Ok(IdentityUnlinkOutcome::Unlinked)
+    }
+
+    fn unlink_now(
+        &self,
+        unlink: Recorded<ExternalIdentityUnlink>,
+    ) -> Result<IdentityUnlinkOutcome, StoreError> {
+        let (unlink, records) = unlink.into_parts();
+        let kinds: Vec<ChangeKind> = records.iter().map(|r| r.kind()).collect();
+        let mut g = self.state.lock().map_err(|_| StoreError::Unknown)?;
+        Self::apply_unlink(&mut g, &unlink, &kinds, None)
+    }
+
+    /// 注入点で打ち切り、複製を捨てて commit しない。`Ok` になった場合も commit せず `Unknown`。
+    fn unlink_interrupted_now(
+        &self,
+        unlink: Recorded<ExternalIdentityUnlink>,
+        at: IdentityLinkInjection,
+    ) -> Result<(), StoreError> {
+        let (unlink, records) = unlink.into_parts();
+        let kinds: Vec<ChangeKind> = records.iter().map(|r| r.kind()).collect();
+        let g = self.state.lock().map_err(|_| StoreError::Unknown)?;
+        let mut scratch = State {
+            links: g.links.clone(),
+            records: g.records.clone(),
+            passkeys: g.passkeys.clone(),
+            enabled_connections: g.enabled_connections.clone(),
+            disabled_connections: g.disabled_connections.clone(),
+        };
+        match Self::apply_unlink(&mut scratch, &unlink, &kinds, Some(at)) {
+            Err(e) => Err(e),
+            Ok(_) => Err(StoreError::Unknown),
+        }
     }
 
     /// 判定と書き込みを `State` に対して行う。`at` があればその点で打ち切り、`State` を書き換えたまま返す
@@ -131,6 +278,9 @@ impl MemoryIdentityLinkStore {
         let mut scratch = State {
             links: g.links.clone(),
             records: g.records.clone(),
+            passkeys: g.passkeys.clone(),
+            enabled_connections: g.enabled_connections.clone(),
+            disabled_connections: g.disabled_connections.clone(),
         };
         match Self::apply_link(&mut scratch, &link, &kinds, Some(at)) {
             Err(e) => Err(e),
@@ -147,12 +297,11 @@ impl std::fmt::Debug for MemoryIdentityLinkStore {
 }
 
 impl IdentityLinkStore for MemoryIdentityLinkStore {
-    // TODO(TASK-794): 4/6 で解除を実装する。それまでは成否不明で、成功と読まれない（AUDB-28）。
     fn unlink_external_identity(
         &self,
-        _unlink: Recorded<ExternalIdentityUnlink>,
+        unlink: Recorded<ExternalIdentityUnlink>,
     ) -> impl Future<Output = Result<IdentityUnlinkOutcome, StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
+        ready(self.unlink_now(unlink))
     }
 
     fn link_external_identity(
@@ -228,12 +377,11 @@ impl IdentityLinkInterrupted for MemoryIdentityLinkStore {
         ready(self.link_interrupted_now(link, at))
     }
 
-    // TODO(TASK-794): 4/6 で解除を実装した後に注入を実装する。それまでは成否不明で、成功と読まれない（AUDB-28）。
     fn unlink_interrupted(
         &self,
-        _unlink: Recorded<ExternalIdentityUnlink>,
-        _at: IdentityLinkInjection,
+        unlink: Recorded<ExternalIdentityUnlink>,
+        at: IdentityLinkInjection,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
+        ready(self.unlink_interrupted_now(unlink, at))
     }
 }
