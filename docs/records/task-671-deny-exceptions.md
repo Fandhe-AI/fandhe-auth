@@ -11,5 +11,5 @@
   - `ignore` の `{ id, reason }` と文字列だけの ID は、どちらも終了コード 0（`advisory-not-detected` の警告が 1 件）。
   - `ignore` の `{ crate, reason }` は終了コード 0（`yanked-not-detected` の警告が 1 件）。yanked の版への無視で、advisory には効かない。
   - `[bans] skip` の `{ crate, reason }` は設定として読めた（`unmatched-skip` の警告が 1 件）。
-- 既存の `[[licenses.exceptions]]` の r-efi の塊は、必須の 4 見出し（理由・対象・期限・承認の根拠）を持ち、様式に合うと書き手は読む。塊は変えていない。
+- 既存の `[[licenses.exceptions]]` の r-efi の塊は、必須の 4 見出し（理由・対象・期限・承認の根拠）を持ち、様式に合うと書き手は読む。期限行だけ、日付の直後の句点を空白に改めて様式（日付の直後は空白か行末）に合わせた。ほかは変えていない。
 - 限界: advisory の ID での無視は crate を限れない。様式に合うかの機械的な検査と期限切れの検出は #335 以降で、今は無い。
