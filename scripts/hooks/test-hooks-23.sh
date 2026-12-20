@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/hooks/ のフックスクリプト自体の回帰テストの part 23（TASK-676 2/8・3/8・4/8・5/8・6/8・#362・#363・#364・#365・#366・DPOL-28・DPOL-30・DPOL-32）。
+# scripts/hooks/ のフックスクリプト自体の回帰テストの part 23（TASK-676 2/8・3/8・4/8・5/8・6/8・7/8・#362・#363・#364・#365・#366・#367・DPOL-28・DPOL-30・DPOL-32）。
 # check-test-paths.sh（`make test-paths`）の入口を使い捨ての git の木で流し、規則ごとの違反・検査不能が検知されることを固定する。
 # 入口は test-hooks.sh。bash・git・python3（3.11 以上。tomllib）・mktemp・cp が要る。前提が無ければ CI では失敗、ローカルでは skip する。
 # 発見的な走査の試験で、人のレビュー（TASK-83）の代わりにならず、DPOL-28・DPOL-30・DPOL-32 を確定にしない（ACPT-7）。
@@ -326,6 +326,17 @@ t="$(tp_tree i7h)"; tp_add "${t}" crates/core/src/lib.rs 'pub fn test_login() {}
 tp_run "I7 login word is listed as L" "${t}" 0 "${P} P L id crates/core/src/lib.rs:2 test_login test_login"
 t="$(tp_tree i7i)"; tp_add "${t}" crates/core/src/lib.rs '#[cfg(feature = "test-login")]' 'pub fn a() {}'
 tp_viol "I7 test-login feature still fails F2 and F3" "${t}" F2=1 F3=1
+
+# M POC_MUTATION を 1 件として検出する対照（7/8。DPOL-30。E1 と list I5 の既存の規則を固定するだけで、規則は足さない）
+P="[check-test-paths.sh] list I5"
+t="$(tp_tree m1)"; tp_add "${t}" crates/core/src/lib.rs 'pub fn m() -> Option<String> { std::env::var("POC_MUTATION").ok().filter(|s| !s.is_empty()) }'
+tp_viol "M1 POC_MUTATION read is exactly one E1" "${t}" E1=1
+tp_run "M1 POC_MUTATION read is listed once in I5" "${t}" 1 "${P} production 1" "${P} P read crates/core/src/lib.rs:2 POC_MUTATION"
+if [[ "${TP_LAST_OUT}" == *"filter"* || "${TP_LAST_OUT}" == *"${t}"* || "${TP_LAST_OUT}" == *"${work_dir}"* ]]; then fail "test-paths: M1 hides source text and absolute path" "leaked: ${TP_LAST_OUT}"; else pass "test-paths: M1 hides source text and absolute path"; fi
+t="$(tp_tree m2)"; tp_add "${t}" crates/core/src/lib.rs '#[cfg(test)]' 'mod t { fn m() { let _ = std::env::var("POC_MUTATION"); } }'
+tp_run "M2 POC_MUTATION in cfg(test) is not a production hit" "${t}" 0 "${P} production 0" "${P} T read crates/core/src/lib.rs:3 POC_MUTATION"
+t="$(tp_tree m3)"; tp_add "${t}" crates/core/src/lib.rs 'pub fn m() { let _ = std::env::var("POC_MUTATION"); }' 'pub fn n() { let _ = std::env::var("POC_MUTATION"); }'
+tp_viol "M3 two read sites are two E1" "${t}" E1=2
 
 # C7 引数を渡すと 2（外す口を作らない）
 c7_rc=0
