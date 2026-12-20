@@ -24,6 +24,7 @@ fn s(v: &str) -> ClaimValue {
 }
 
 fn claims(kind: TokenKind) -> Vec<(String, ClaimValue)> {
+    let extra = (kind == TokenKind::Logout).then(|| ("sid".to_owned(), s("x")));
     kind.required_claims()
         .iter()
         .map(|n| {
@@ -37,6 +38,7 @@ fn claims(kind: TokenKind) -> Vec<(String, ClaimValue)> {
             };
             ((*n).to_owned(), v)
         })
+        .chain(extra)
         .collect()
 }
 
@@ -313,6 +315,20 @@ fn logout_needs_backchannel_event() {
         .collect();
     c.push(("events".into(), ClaimValue::Object(vec!["other".into()])));
     assert_eq!(run(k, c, true).unwrap_err(), Rejection::MissingClaim);
+}
+
+#[test]
+fn logout_needs_sub_or_sid() {
+    // OpenID Connect Back-Channel Logout 1.0 の 2.4: sub・sid のどちらも無いものは拒否
+    let k = TokenKind::Logout;
+    let base = || -> Vec<_> { claims(k).into_iter().filter(|(n, _)| n != "sid").collect() };
+    assert_eq!(run(k, base(), true).unwrap_err(), Rejection::MissingClaim);
+    let mut c = base();
+    c.push(("sub".into(), s("x")));
+    assert!(run(k, c, true).is_ok());
+    let mut c = base();
+    c.push(("sid".into(), s("x")));
+    assert!(run(k, c, true).is_ok());
 }
 
 #[test]

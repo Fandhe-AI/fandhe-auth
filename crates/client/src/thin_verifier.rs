@@ -442,6 +442,10 @@ pub(crate) fn check_claims(
         _ => return Err(Rejection::Malformed),
     }
     if kind == TokenKind::Logout {
+        // Back-Channel Logout 1.0 の 2.4: `sub` か `sid` の少なくとも 1 つが要る。
+        if claims.get("sub").is_none() && claims.get("sid").is_none() {
+            return Err(Rejection::MissingClaim);
+        }
         match claims.get("events") {
             Some(ClaimValue::Object(keys))
                 if keys.iter().any(|k| k == BACKCHANNEL_LOGOUT_EVENT) => {}
