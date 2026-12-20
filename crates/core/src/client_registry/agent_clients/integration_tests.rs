@@ -82,7 +82,7 @@ fn web_public() -> RegistrationEntry {
     entry(base("web-public", "public", 17, 43, true))
 }
 
-fn others() -> Vec<RegistrationEntry> {
+pub(super) fn others() -> Vec<RegistrationEntry> {
     vec![conf_jwt(), conf_basic(), web_public()]
 }
 

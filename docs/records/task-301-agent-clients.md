@@ -45,3 +45,17 @@
 - 〔モック〕の単体試験で、`OCL-12` を確定にしない（`ACPT-7`）。
 - 残り: scope・有効期限・DPoP の適用は 3/4（#1156）、証明の無い要求の拒否は 4/4（#1157）。
 - `load_registrations` への引数の追加（#7217）はこの時点で未マージ。マージ後は `integration_tests.rs` の `load` と `tests.rs` の `load` の呼び出しを合わせる。
+
+## 3/4（#1156）登録のとおりの適用
+
+- 置いたもの: 試験専用の `client_registry/agent_clients/apply_tests.rs` の 5 件の試験。本番コード・公開 API・依存は足していない。
+  `integration_tests.rs` の `others()` の可視性を `pub(super)` にした（非エージェント 3 件の入力を共用するため）。
+- 読み方: エージェント 2 件と非エージェント 3 件を 1 回の `load_registrations` で読み、その登録を適用する側へそのまま渡す。
+  期待は試験側のリテラルの表（クライアントごとの既定の scope・追加できる scope・寿命・DPoP の要否）で持ち、不一致の件数が 0 であることと、比べた件数が表から計算した値と等しいことを確かめる。
+  - scope: `grant_scope`（省略は既定にちょうど一致・明示は既定 ∪ 明示）と `check_registered`。他のクライアントの scope は `NotRegistered` で拒否される。
+  - 有効期限: `issued_window` の `exp − iat` が登録の寿命と一致する（時刻 1,000 通り × 5 件。拒否 0 件）。
+  - DPoP の要否: 登録が渡す `dpop_required()` が表のとおり（`agent-dpop` だけが真）。ここまでが 3/4 の範囲。
+  - 入力の並びを逆にしても集計が変わらない。値を入れ替えた登録では不一致が 0 より大きくなる（集計が空振りしない対照）。
+- 結線は未了: scope は #2937、寿命は TASK-284 で発行の経路へつなぐ。DPoP の「必須なら証明の無い要求を拒否する」判定は 4/4（#1157）で、証明の検証は `AGCR-11`〜`AGCR-24`（`TASK-431` の確認待ち）。
+- 〔モック〕の単体試験で、`OCL-12` を確定にしない（`ACPT-7`）。値は試験の値で要件の値ではない。
+- `load_registrations` への引数の追加（#7217）は未マージ。マージ後は `apply_tests.rs` の `load` も `integration_tests.rs`・`tests.rs` の `load` と合わせる。
