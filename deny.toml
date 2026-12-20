@@ -2,7 +2,7 @@
 # [sources] は TASK-673 (5/6) で足す。
 # CI への結線は TASK-680。それまでの cargo-deny の結果は参考結果である。
 # 例外は licenses の exceptions の r-efi の 1 件だけで、advisories の ignore・bans の skip／skip-tree は入れない（DPOL-20）。
-# やむを得ず足すときは、理由・期限・対象の範囲を同じ場所に書き、人が承認・記録する。
+# やむを得ず足すときは、理由・期限・対象の範囲を同じ場所に書き、人が承認・記録する。様式は docs/dependency-audit/exception-form.md。
 
 [graph]
 # TASK-668・DPOL-16 が求める cargo-deny のグラフの設定。試験用 feature を含む上位集合で見る。
@@ -16,6 +16,7 @@ unsound = "all"
 # yank された版は拒否する。
 yanked = "deny"
 # 例外は空（DPOL-20）。足すときは理由・期限・対象の範囲を同じ場所に書き、人が承認・記録する。
+# 様式は docs/dependency-audit/exception-form.md（TASK-671）。
 ignore = []
 
 [licenses]
