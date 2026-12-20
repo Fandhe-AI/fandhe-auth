@@ -6,7 +6,7 @@ use fandhe_auth_core::external_login::{ConnectionId, PluginError};
 
 use super::{IssuerVerified, verify_id_token_issuer};
 use crate::id_token::ConnectionIssuer;
-use crate::signature::tests::verified_for_test;
+use crate::signature::verified_for_test;
 
 const ISS: &str = "https://idp.example.com";
 

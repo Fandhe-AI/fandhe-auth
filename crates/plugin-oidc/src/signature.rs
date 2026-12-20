@@ -268,4 +268,8 @@ pub(crate) fn verify_id_token_signature<P: JwsVerifyPort + ?Sized>(
 }
 
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;
+
+// cfg(test) の範囲に限る試験用の入口（本番ビルドには入らない）。
+#[cfg(test)]
+pub(crate) use tests::verified_for_test;
