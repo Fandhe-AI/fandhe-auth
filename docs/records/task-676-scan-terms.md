@@ -306,7 +306,7 @@ scope からクレームへの対応表（`CLM-25`）は、本番の領域にも
 
 ### 12.2 実行結果（事実だけ）
 
-- 基点: `origin/main` の `d83a3eeb` に 5/8 の変更を足した木。コマンドは `bash scripts/check-test-paths.sh`。
+- 基点: `origin/main` の `4cc1df85` に 5/8 の変更を足した木。コマンドは `bash scripts/check-test-paths.sh`。
 - 終了コード 0。F1〜F5・E1〜E6 は本番で各 0、`scan errors: 0`。
 - `list I6 production 6`・`list I6 test-only 22`。
 
