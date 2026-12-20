@@ -1,11 +1,11 @@
-//! ID トークンの `iss`（4/10）・`aud`（5/10）の照合（`TASK-731`。名前・置き場・誤りの対応付けは〔提案〕で人の確認待ち）。
+//! ID トークンの `iss`（4/10）・`aud`（5/10）・`azp`（6/10）の照合（`TASK-731`。名前・置き場・誤りの対応付けは〔提案〕で人の確認待ち）。
 //!
 //! 根拠: `PLG-9` の (1)(2)(3)(4)・`PLG-38`・`SECR-23`。入力は署名が合ったペイロード（[`VerifiedSignature`]）だけで、
 //! 署名の検証の前には呼べない。後段（`aud`・`azp`・`exp`・`iat`）は [`IssuerVerified`] を受ける形にして `iss` を飛ばせなくする。
 //! 比較は JSON のエスケープを解いた後のバイト単位の完全一致だけ。正規化・大文字小文字の畳み込み・URL の解析はしない。
 //! 接続 ID が期待値と違えば拒否する。誤りは値を運ばない [`PluginError`] だけ。
-//! `aud` は [`IssuerVerified`] を受け、`client_id` を含むことだけを見る。複数の `aud` での `azp` の必須と照合
-//! （`PLG-9` の (5)）は 6/10 で、この段を通っても受理ではない（`ACPT-7`）。
+//! `aud` は [`IssuerVerified`] を受け、`client_id` を含むことだけを見る。`azp` は [`AudienceVerified`] を受ける。
+//! 本体の照合は `TASK-743`。この段を通っても受理ではない（`ACPT-7`・`D-2026-12-19-4` の (3)(b)）。
 
 use core::fmt;
 
@@ -142,7 +142,85 @@ fn parse_audiences(raw: &str) -> Option<Vec<String>> {
     Some(values)
 }
 
+/// `azp` の照合を通った印。作れるのは [`verify_id_token_authorized_party`] の成功だけ。
+/// `Clone`・`Default`・`Display` は実装せず、`Debug` は値を出さない。
+pub(crate) struct AuthorizedPartyVerified {
+    audience: AudienceVerified,
+}
+
+impl AuthorizedPartyVerified {
+    /// `aud` の照合の結果。
+    pub(crate) fn audience_verified(&self) -> &AudienceVerified {
+        &self.audience
+    }
+}
+
+/// 試験専用: 前段を通さず `azp` 照合の入力を作る（前段の重複キー拒否を迂回して直接呼ぶ試験のため）。
+#[cfg(test)]
+pub(crate) fn audience_verified_for_test(
+    issuer: IssuerVerified,
+    audiences: Vec<String>,
+) -> AudienceVerified {
+    AudienceVerified { issuer, audiences }
+}
+
+impl fmt::Debug for AuthorizedPartyVerified {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AuthorizedPartyVerified(<redacted>)")
+    }
+}
+
+/// `azp` を `expected` の `client_id` と照らす（`PLG-9` の (5)。`D-2026-12-17-5` の (3)(a)）。
+///
+/// - 前提: `aud` の照合を通った [`AudienceVerified`] だけを受ける。
+/// - 規則: `azp` があれば文字列 1 個で `client_id` と完全一致。無ければ `aud` が 1 つのときだけ通す。
+///   `aud` が 1 つで `azp` が不一致のものの拒否は〔提案〕（安全側。人の確認待ち。確認の追跡は `TASK-731` の 6/10 と
+///   本体の照合の `TASK-743`。確認が済むまで挙動は変えない）。
+/// - 重複キー: この関数自身が `top_level_members` でペイロード全体を走査し、最上位の重複キー（`azp` を含む全て）は
+///   前段の結果によらず `None` になる。`azp` を 1 件目だけ読んで通す経路は無い。
+/// - エラー: 接続・`client_id` の取り違え、欠落、型違い、不一致は [`PluginError::Claim`]。重複キーは [`PluginError::InvalidResponse`]。
+pub(crate) fn verify_id_token_authorized_party(
+    verified: AudienceVerified,
+    expected: &ConnectionClientId,
+) -> Result<AuthorizedPartyVerified, PluginError> {
+    let rejected = PluginError::Claim;
+    if verified.issuer_verified().signature().connection_id() != expected.connection_id()
+        || !verified
+            .audiences()
+            .iter()
+            .any(|a| a == expected.client_id())
+    {
+        return Err(rejected);
+    }
+    let azp = {
+        let payload = verified.issuer_verified().signature().payload().expose();
+        let members = json::top_level_members(payload).ok_or(PluginError::InvalidResponse)?;
+        // `top_level_members` の `key` はエスケープを解いた名前（`\u0061zp` も `azp`）で、重複もその名前で判定して
+        // `None` にする。よって `azp` は 0 件か 1 件。1 件を超えたら失敗させる。
+        let mut found = members.iter().filter(|m| m.key == "azp");
+        let first = found.next().map(|m| m.raw);
+        if found.next().is_some() {
+            return Err(PluginError::InvalidResponse);
+        }
+        first
+    };
+    match azp {
+        // PLG-9 (5)、複数の `aud` では必須。単一でも不一致は拒否する（〔提案〕）。
+        Some(raw) => {
+            let observed = json::decode_string(raw).ok_or(rejected)?;
+            if observed != expected.client_id() {
+                return Err(rejected);
+            }
+        }
+        None if verified.has_multiple_audiences() => return Err(rejected),
+        None => {}
+    }
+    Ok(AuthorizedPartyVerified { audience: verified })
+}
+
 #[cfg(test)]
 mod aud_tests;
+#[cfg(test)]
+mod azp_tests;
 #[cfg(test)]
 mod tests;
