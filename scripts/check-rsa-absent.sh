@@ -111,7 +111,11 @@ judge_bans() {
 
 # classify_tree <終了コード> <stdout のファイル> <stderr のファイル>: HIT / ABSENT / NONE を出す。それ以外は 2。
 classify_tree() {
-  local rc="$1" out="$2" err="$3" n
+  local rc="$1" out="$2" err="$3" n sz nonul
+  # 標準エラーに NUL があると grep がバイナリ扱いにして行の判定が狂い得る。読み方を変えず、検査不能（2）に倒す。
+  sz="$(wc -c <"${err}" 2>/dev/null)" || return 2
+  nonul="$(tr -d '\000' <"${err}" 2>/dev/null | wc -c)" || return 2
+  [ -n "${sz}" ] && [ "${sz}" = "${nonul}" ] || return 2
   if [ "${rc}" -eq 0 ]; then
     if [ -s "${out}" ]; then
       echo HIT
@@ -186,6 +190,20 @@ texpect() {
   fi
 }
 
+# texpect_nul <id> <終了コード> <stderr の printf 書式（\0 で NUL を入れる）> <期待>: NUL を含む標準エラーの合成（bash の変数は NUL を持てないため書式で渡す）。
+texpect_nul() {
+  local grc=0 got
+  : >"${WORK}/t.out"
+  # shellcheck disable=SC2059
+  printf "$3" >"${WORK}/t.err"
+  got="$(classify_tree "$2" "${WORK}/t.out" "${WORK}/t.err")" || grc=$?
+  [ "${grc}" -eq 0 ] || got=ERR
+  if [ "${got}" != "$4" ]; then
+    log "FAIL selftest $1: got ${got} (expected $4)"
+    exit 1
+  fi
+}
+
 # fixture <名> <app の Cargo.toml の追加本文>: 偽の rsa・rsa-x・mid を持つ app を作り、lockfile を生成する。
 fixture() {
   local f="${WORK}/fx/$1"
@@ -256,6 +274,15 @@ selftest() {
   texpect T1e 101 "" $'error: failed to parse lock file\n' ERR
   texpect T1f 101 "" "${nm}"$'\nerror: failed to get `x`\n' ERR
   texpect T1g 0 "" "" ERR
+  # 一致なしの文と木の出力が同時にある（標準出力が空でない失敗）は検査不能
+  texpect T1h 101 $'rsa v0.1.0\n' "${nm}"$'\n' ERR
+  # NUL を含む標準エラーは検査不能（他が合格する本文に NUL の行を足す）
+  texpect_nul T1i 101 "${nm}"'\n\0x\n' ERR
+  texpect_nul T1j 101 "${nm}"'\n\0\n' ERR
+  texpect_nul T1k 101 '\0'"${nm}"'\n' ERR
+  texpect_nul T1l 0 'warning: nothing to print.\n\0x\n' ERR
+  texpect_nul T1m 0 'warning: nothing to print.\n' ABSENT
+  texpect_nul T1n 101 "${nm}"'\n' NONE
   # T2: 他の cargo とのロック待ちの行（LOCKWAIT_RE が無視する 1 種類だけ。ERR の各行は他が合格する本文と組んで、類似の行だけが ERR の理由になる）
   local lw=$'    Blocking waiting for file lock on package cache\n'
   texpect T2a 101 "" "${lw}${nm}"$'\n\nhelp: a package with a similar name exists: `psl`\n' NONE
