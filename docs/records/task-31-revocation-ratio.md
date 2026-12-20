@@ -51,7 +51,7 @@ Claude の読み（決定ではない）: `AUDB-33` の「試験の実行時間�
 4. 全ての実行を記録し、選り好みで落とさない。
 5. デッドロックの増分が 0 でない実行や失敗した実行は、再実行で上書きしない。実測のまま記録して人に知らせ、その実行の分布から R の候補を作らない（`AUDB-6` の趣旨）。
 6. 環境（上の条件）が違う実行の分布は混ぜない。
-7. #1442 への申し送り: 繰り返しのループの置き方（スクリプトか試験か）と、実行全体の時間（B2）の出力の行は今は無い。足すかは #1442 の計画で決める。この段では `crates/`・Makefile・scripts を変えない。
+7. （2026-12-20 追記: 2/6 では、繰り返しは試験の外から N 回起動する形にした。jti が試行番号から決まり、DB は起動のたびに新しくなるため、1 プロセス内のループでは jti が衝突する。行は `ratio_run`・`ratio_run_wall` を足した。）#1442 への申し送り: 繰り返しのループの置き方（スクリプトか試験か）と、実行全体の時間（B2）の出力の行は今は無い。足すかは #1442 の計画で決める。この段では `crates/`・Makefile・scripts を変えない。
 
 ## 記録の形（下書き）
 
@@ -84,3 +84,110 @@ judgment:
 ## 後段との関係
 
 - 2/6（#1442）: 繰り返して測る。3/6（#1443）: 候補を整理する（値は決めない）。4/6（#1444）: 利用者が R を決めて `D-` を残す。5/6・6/6（#1445・#1446）: `AUDB-33` の更新案と spec への反映の確認。反映の TASK は `TASK-596`。
+
+## 測定の結果（2/6。#1442。事実。合否の判定ではない）
+
+- 実行日 2026-12-20。読んだ spec の版は 1/6 と同じ `9d9f12c`（この段では読み直していない）。
+- コマンド: `cargo test -p fandhe-auth-adapter-pg --locked --test refresh_concurrent_suite_pg -- --ignored --nocapture` を、試験の外から 10 回起動（N = 10 は仮置きで要件の値ではない。人の確認待ち）。最初の 1 回も数え、測り捨てなし。各回の所要は約 15 秒。
+- 条件（10 回とも同一。`class=test_condition`）: PostgreSQL のイメージは `dev/postgres/compose.yaml` のタグ（`17.12`）、`server_version_num=170012`、`deadlock_timeout=1s`、試行数 100、負荷用のプール 70、tokio の worker 4、build profile `debug`。機材は cpu_count 10・arch x86_64・os_family unix・memory_mib と virtualization は `unknown`。
+- 同時に掛かっていた他の作業の負荷は統制しておらず、未知。環境が違う実行とは混ぜない。
+- 各回の終了コードは 10 回とも 0。デッドロックの増分は 2 並列・64 並列とも 10 回すべて 0 件（下の `deadlocks=0` の行。デッドロック 0 件の確認は同じ実行で行った）。失敗した回・止めた回は無い。
+- 区間: `present_window` は同時の回転の開始から全戻り値がそろうまで。`run_wall` は seed と読み返し・判定を含む壁時計で別の量。PoC-1 の「試験 1 回分の全体の時間」とは同じではなく、B2 にこれを採るかは未決。
+- 下の行は各回の標準エラーから機械で抜き出した（手で書き写していない）。試行ごとの生の行は commit しない（置き場は未決）。
+
+### 並列 64（主）
+
+```
+run=1 timing: n=100 min_ns=34414327 p50_ns=42091642 p95_ns=59331229 p99_ns=67678575 max_ns=84950050 class=measured
+run=1 ratio_run: parallel=64 interval=present_window class=measured n=100 min_ns=34414327 max_ns=84950050 sum_ns=4444615339 deadlocks=0 refs=measured
+run=1 ratio_run_wall: parallel=64 interval=run_wall class=measured ns=4868879243 refs=measured
+run=1 refresh-concurrent-suite parallel=64 trials=100 deadlocks=0
+run=2 timing: n=100 min_ns=33548615 p50_ns=40654775 p95_ns=53780778 p99_ns=56457939 max_ns=58510055 class=measured
+run=2 ratio_run: parallel=64 interval=present_window class=measured n=100 min_ns=33548615 max_ns=58510055 sum_ns=4224035286 deadlocks=0 refs=measured
+run=2 ratio_run_wall: parallel=64 interval=run_wall class=measured ns=4637273398 refs=measured
+run=2 refresh-concurrent-suite parallel=64 trials=100 deadlocks=0
+run=3 timing: n=100 min_ns=32583864 p50_ns=40516272 p95_ns=52105401 p99_ns=57839088 max_ns=69194257 class=measured
+run=3 ratio_run: parallel=64 interval=present_window class=measured n=100 min_ns=32583864 max_ns=69194257 sum_ns=4233736710 deadlocks=0 refs=measured
+run=3 ratio_run_wall: parallel=64 interval=run_wall class=measured ns=4652128842 refs=measured
+run=3 refresh-concurrent-suite parallel=64 trials=100 deadlocks=0
+run=4 timing: n=100 min_ns=35919042 p50_ns=45358022 p95_ns=58951570 p99_ns=71223627 max_ns=71860826 class=measured
+run=4 ratio_run: parallel=64 interval=present_window class=measured n=100 min_ns=35919042 max_ns=71860826 sum_ns=4615876664 deadlocks=0 refs=measured
+run=4 ratio_run_wall: parallel=64 interval=run_wall class=measured ns=5059645772 refs=measured
+run=4 refresh-concurrent-suite parallel=64 trials=100 deadlocks=0
+run=5 timing: n=100 min_ns=35194593 p50_ns=45316711 p95_ns=60582954 p99_ns=66535276 max_ns=71058687 class=measured
+run=5 ratio_run: parallel=64 interval=present_window class=measured n=100 min_ns=35194593 max_ns=71058687 sum_ns=4641609937 deadlocks=0 refs=measured
+run=5 ratio_run_wall: parallel=64 interval=run_wall class=measured ns=5093463951 refs=measured
+run=5 refresh-concurrent-suite parallel=64 trials=100 deadlocks=0
+run=6 timing: n=100 min_ns=39063501 p50_ns=56351430 p95_ns=84364482 p99_ns=101653346 max_ns=113038851 class=measured
+run=6 ratio_run: parallel=64 interval=present_window class=measured n=100 min_ns=39063501 max_ns=113038851 sum_ns=5936747982 deadlocks=0 refs=measured
+run=6 ratio_run_wall: parallel=64 interval=run_wall class=measured ns=6477109607 refs=measured
+run=6 refresh-concurrent-suite parallel=64 trials=100 deadlocks=0
+run=7 timing: n=100 min_ns=37284837 p50_ns=70084085 p95_ns=92792582 p99_ns=102691720 max_ns=118820100 class=measured
+run=7 ratio_run: parallel=64 interval=present_window class=measured n=100 min_ns=37284837 max_ns=118820100 sum_ns=6777804997 deadlocks=0 refs=measured
+run=7 ratio_run_wall: parallel=64 interval=run_wall class=measured ns=7391070884 refs=measured
+run=7 refresh-concurrent-suite parallel=64 trials=100 deadlocks=0
+run=8 timing: n=100 min_ns=29956973 p50_ns=45422354 p95_ns=58122853 p99_ns=64773590 max_ns=67721373 class=measured
+run=8 ratio_run: parallel=64 interval=present_window class=measured n=100 min_ns=29956973 max_ns=67721373 sum_ns=4609388415 deadlocks=0 refs=measured
+run=8 ratio_run_wall: parallel=64 interval=run_wall class=measured ns=5070737183 refs=measured
+run=8 refresh-concurrent-suite parallel=64 trials=100 deadlocks=0
+run=9 timing: n=100 min_ns=32278372 p50_ns=53185417 p95_ns=74876027 p99_ns=105522072 max_ns=148006371 class=measured
+run=9 ratio_run: parallel=64 interval=present_window class=measured n=100 min_ns=32278372 max_ns=148006371 sum_ns=5547135341 deadlocks=0 refs=measured
+run=9 ratio_run_wall: parallel=64 interval=run_wall class=measured ns=6121278585 refs=measured
+run=9 refresh-concurrent-suite parallel=64 trials=100 deadlocks=0
+run=10 timing: n=100 min_ns=33894666 p50_ns=43969630 p95_ns=58963996 p99_ns=80842660 max_ns=91800562 class=measured
+run=10 ratio_run: parallel=64 interval=present_window class=measured n=100 min_ns=33894666 max_ns=91800562 sum_ns=4618990753 deadlocks=0 refs=measured
+run=10 ratio_run_wall: parallel=64 interval=run_wall class=measured ns=5060089087 refs=measured
+run=10 refresh-concurrent-suite parallel=64 trials=100 deadlocks=0
+```
+
+### 並列 2（参考）
+
+```
+run=1 timing: n=100 min_ns=1378573 p50_ns=1910160 p95_ns=2873042 p99_ns=4072555 max_ns=4909030 class=measured
+run=1 ratio_run: parallel=2 interval=present_window class=measured n=100 min_ns=1378573 max_ns=4909030 sum_ns=199993841 deadlocks=0 refs=measured
+run=1 ratio_run_wall: parallel=2 interval=run_wall class=measured ns=456604932 refs=measured
+run=1 refresh-concurrent-suite parallel=2 trials=100 deadlocks=0
+run=2 timing: n=100 min_ns=1441848 p50_ns=1940662 p95_ns=2842843 p99_ns=4057123 max_ns=5666610 class=measured
+run=2 ratio_run: parallel=2 interval=present_window class=measured n=100 min_ns=1441848 max_ns=5666610 sum_ns=209188667 deadlocks=0 refs=measured
+run=2 ratio_run_wall: parallel=2 interval=run_wall class=measured ns=473860765 refs=measured
+run=2 refresh-concurrent-suite parallel=2 trials=100 deadlocks=0
+run=3 timing: n=100 min_ns=1245488 p50_ns=1670502 p95_ns=2595825 p99_ns=3849890 max_ns=4859758 class=measured
+run=3 ratio_run: parallel=2 interval=present_window class=measured n=100 min_ns=1245488 max_ns=4859758 sum_ns=182417795 deadlocks=0 refs=measured
+run=3 ratio_run_wall: parallel=2 interval=run_wall class=measured ns=408603784 refs=measured
+run=3 refresh-concurrent-suite parallel=2 trials=100 deadlocks=0
+run=4 timing: n=100 min_ns=1459676 p50_ns=2511403 p95_ns=5778753 p99_ns=6164138 max_ns=7671089 class=measured
+run=4 ratio_run: parallel=2 interval=present_window class=measured n=100 min_ns=1459676 max_ns=7671089 sum_ns=290397038 deadlocks=0 refs=measured
+run=4 ratio_run_wall: parallel=2 interval=run_wall class=measured ns=680883521 refs=measured
+run=4 refresh-concurrent-suite parallel=2 trials=100 deadlocks=0
+run=5 timing: n=100 min_ns=1292583 p50_ns=1697815 p95_ns=2725393 p99_ns=4572592 max_ns=5663592 class=measured
+run=5 ratio_run: parallel=2 interval=present_window class=measured n=100 min_ns=1292583 max_ns=5663592 sum_ns=186997947 deadlocks=0 refs=measured
+run=5 ratio_run_wall: parallel=2 interval=run_wall class=measured ns=417667705 refs=measured
+run=5 refresh-concurrent-suite parallel=2 trials=100 deadlocks=0
+run=6 timing: n=100 min_ns=1372715 p50_ns=1738293 p95_ns=2515420 p99_ns=4148453 max_ns=5018957 class=measured
+run=6 ratio_run: parallel=2 interval=present_window class=measured n=100 min_ns=1372715 max_ns=5018957 sum_ns=190108577 deadlocks=0 refs=measured
+run=6 ratio_run_wall: parallel=2 interval=run_wall class=measured ns=435785085 refs=measured
+run=6 refresh-concurrent-suite parallel=2 trials=100 deadlocks=0
+run=7 timing: n=100 min_ns=1441318 p50_ns=1922180 p95_ns=2813816 p99_ns=4194648 max_ns=6646549 class=measured
+run=7 ratio_run: parallel=2 interval=present_window class=measured n=100 min_ns=1441318 max_ns=6646549 sum_ns=207531480 deadlocks=0 refs=measured
+run=7 ratio_run_wall: parallel=2 interval=run_wall class=measured ns=471990563 refs=measured
+run=7 refresh-concurrent-suite parallel=2 trials=100 deadlocks=0
+run=8 timing: n=100 min_ns=2366701 p50_ns=3164234 p95_ns=4523001 p99_ns=5641485 max_ns=11101786 class=measured
+run=8 ratio_run: parallel=2 interval=present_window class=measured n=100 min_ns=2366701 max_ns=11101786 sum_ns=334695184 deadlocks=0 refs=measured
+run=8 ratio_run_wall: parallel=2 interval=run_wall class=measured ns=766707514 refs=measured
+run=8 refresh-concurrent-suite parallel=2 trials=100 deadlocks=0
+run=9 timing: n=100 min_ns=1326741 p50_ns=1775190 p95_ns=2542548 p99_ns=3485950 max_ns=5501039 class=measured
+run=9 ratio_run: parallel=2 interval=present_window class=measured n=100 min_ns=1326741 max_ns=5501039 sum_ns=191816886 deadlocks=0 refs=measured
+run=9 ratio_run_wall: parallel=2 interval=run_wall class=measured ns=429820347 refs=measured
+run=9 refresh-concurrent-suite parallel=2 trials=100 deadlocks=0
+run=10 timing: n=100 min_ns=1245694 p50_ns=1570408 p95_ns=2329138 p99_ns=3482842 max_ns=7145599 class=measured
+run=10 ratio_run: parallel=2 interval=present_window class=measured n=100 min_ns=1245694 max_ns=7145599 sum_ns=172477920 deadlocks=0 refs=measured
+run=10 ratio_run_wall: parallel=2 interval=run_wall class=measured ns=386875021 refs=measured
+run=10 refresh-concurrent-suite parallel=2 trials=100 deadlocks=0
+```
+
+決めていないこと: R の値・候補の選び（A〜D、B1/B2）・2 並列を R の対象に含めるか・N の確定・生の記録の置き場・キー名と区間名の仮称。候補の整理は #1443、決定は #1444（利用者）。参照実装での結果は `AUDB-33` の確定にも組込み先の合格にも数えない（ACPT-7）。
+
+```
+ratio_limit: R class=undecided value=none refs=AUDB-33
+judgment:
+```
