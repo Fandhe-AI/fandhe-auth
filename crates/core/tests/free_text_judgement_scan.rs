@@ -5,7 +5,7 @@
 //! R2 型の規則（`D-2026-12-12-14`）。引数の型を欄・列挙子・別名・境界までたどり、文字列を運ぶ型を数える。
 //! R3 LLM・AI の API の語、R4 自動承認の語（PoC-8 の S3 の語に足した語。本番全体）。
 //!
-//! 限界: マクロが作るコード・`include!`・別名の再輸出・`where` 節・外部 crate の型の中身・trait のメソッド宣言は見えない。
+//! 限界: マクロが作るコード・`include!`・別名の再輸出・外部 crate の型の中身・trait のメソッド宣言は見えない。
 //! 〔仮想〕の静的な走査で、`HAPR-9` を満たした根拠でも確定でもない（`ACPT-7`・`CG-2`）。人のセキュリティレビュー（`TASK-83`）の代わりにならない。
 //! 失敗の文言には規則・パス・行・識別子と型の名前だけを出し、リテラルの本文は出さない。
 
@@ -1207,7 +1207,7 @@ const GENERIC_PASSTHROUGH: [(&str, &str, &str); 6] = [
     (
         "revoke_api_key_with_session",
         "H",
-        "認可の口の型引数。この関数では使わない",
+        "認可の口の型引数。値は持たない",
     ),
 ];
 
@@ -1313,16 +1313,14 @@ fn walk(ty: &str, cx: &Cx, depth: usize, seen: &mut BTreeSet<String>, out: &mut 
             from = at + pat.len();
         }
     }
-    // HAPR-9: `impl Trait`・`dyn Trait` の引数にも総称型と同じ境界検査を掛ける（引数の型の直下だけ）。
-    if depth == 0 {
-        for bound in impl_bounds(ty) {
-            let narrowing = idents(&bound)
-                .iter()
-                .any(|b| !KEYWORDS.contains(&b.as_str()) && !WEAK_BOUNDS.contains(&b.as_str()));
-            if !narrowing {
-                out.unresolved
-                    .insert(format!("<impl/dyn {}>", bound.trim()));
-            }
+    // HAPR-9: `impl Trait`・`dyn Trait` にも総称型と同じ境界検査を掛ける（欄・別名の中も含め、深さによらない）。
+    for bound in impl_bounds(ty) {
+        let narrowing = idents(&bound)
+            .iter()
+            .any(|b| !KEYWORDS.contains(&b.as_str()) && !WEAK_BOUNDS.contains(&b.as_str()));
+        if !narrowing {
+            out.unresolved
+                .insert(format!("<impl/dyn {}>", bound.trim()));
         }
     }
     for id in idents(ty) {
@@ -2433,6 +2431,10 @@ fn synthetic_positive_controls() {
         "const fn judge_conditions(i: &dyn std::fmt::Display) -> bool { true }",
         "const fn judge_conditions(i: Box<dyn std::fmt::Display>) -> bool { true }",
         "const fn judge_conditions(i: &dyn Clone) -> bool { true }",
+        // 構造体の欄・型別名の中の dyn も検査する（HAPR-9）。
+        "pub struct W { pub b: Box<dyn std::fmt::Display> }\nconst fn judge_conditions(i: W) -> bool { true }",
+        "type A = Box<dyn std::fmt::Display>;\nconst fn judge_conditions(i: A) -> bool { true }",
+        "pub struct W { pub b: Box<dyn std::fmt::Display> }\nconst fn judge_conditions(i: Option<W>) -> bool { true }",
         // 既定型が文字列のラッパーを型引数を省いて渡す（HAPR-9）。
         "pub struct W<T = Mystery>(T);\nconst fn judge_conditions(i: W) -> bool { true }",
     ] {
@@ -2443,6 +2445,14 @@ fn synthetic_positive_controls() {
         );
     }
     assert!(GENERIC_PASSTHROUGH.iter().all(|g| !g.2.is_empty()));
+    // 各エントリは実際に当たる（当たらない行は外す）。
+    for (func, g, _) in GENERIC_PASSTHROUGH {
+        let src = format!("const fn {func}<{g}>(i: {g}) -> bool {{ true }}");
+        assert!(
+            r2c_violations(&syn(&src)).is_empty(),
+            "除外が効かない: {func}"
+        );
+    }
     // 関連型は境界まで解けないので検査不能にする（HAPR-9）。
     let o = syn("const fn judge_conditions<F: Fn() -> String>(f: F::Output) -> bool { true }");
     assert!(r2c_violations(&o).iter().any(|s| s.contains("検査不能")));
