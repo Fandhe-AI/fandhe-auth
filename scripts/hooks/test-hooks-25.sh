@@ -221,6 +221,8 @@ ra_dirname="$(sed -n 's/^DENY_DB_DIRNAME="\(.*\)"$/\1/p' "${ra_src}")"
 ra_dirs="$(sed -n 's/^RUN_DIRS=(\(.*\))$/\1/p' "${ra_src}")"
 cfg_dirs="$(sed -n 's/^AUDIT_RUN_DIRS=(\(.*\))$/\1/p' "${fa_cfg}")"
 fa_ok "run-dependency-audit: cargo-deny version matches fetch-advisory-db.sh" test -n "${ra_deny_ver}" -a "${ra_deny_ver}" = "${fa_deny_ver}"
+ra_audit_ver="$(sed -n 's/^VERIFIED_CARGO_AUDIT_VERSION="\(.*\)"$/\1/p' "${ra_src}")"
+fa_ok "run-dependency-audit: cargo-audit version matches check-audit-config.sh" test -n "${ra_audit_ver}" -a "${ra_audit_ver}" = "${fa_audit_ver}"
 fa_ok "run-dependency-audit: db directory name matches" test "${ra_dirname}" = "${fa_dirname}"
 fa_ok "run-dependency-audit: run dirs match check-audit-config.sh" test -n "${ra_dirs}" -a "${ra_dirs}" = "${cfg_dirs}"
 
@@ -251,13 +253,25 @@ exit 0
 FAKE
   cat > "${fa_root}/bin/cargo-audit" <<FAKE
 #!/bin/sh
-[ "\$2" = "--version" ] && { echo "cargo-audit-audit ${fa_audit_ver}"; exit 0; }
+[ "\$2" = "--version" ] && { echo "cargo-audit-audit \${FAKE_AUDIT_VER:-${fa_audit_ver}}"; exit 0; }
 echo "audit|\$(basename "\$(pwd)")|\$*" >> "${fa_tlog}"
 if [ -n "\${FAKE_AUDIT_VULN:-}" ]; then
   echo '{"vulnerabilities":{"count":1,"list":[{"advisory":{"id":"RUSTSEC-2099-0001"}}]},"warnings":{}}'
   exit 1
 fi
-echo '{"vulnerabilities":{"count":0,"list":[]},"warnings":{}}'
+if [ -n "\${FAKE_AUDIT_WARN:-}" ]; then
+  echo '{"vulnerabilities":{"found":false,"count":0,"list":[]},"warnings":{"unmaintained":[{"kind":"unmaintained"}]}}'
+  exit 0
+fi
+if [ -n "\${FAKE_AUDIT_WARN_OBJ:-}" ]; then
+  echo '{"vulnerabilities":{"found":false,"count":0,"list":[]},"warnings":{"unmaintained":{"count":1,"list":[{"kind":"unmaintained"}]}}}'
+  exit 0
+fi
+if [ -n "\${FAKE_AUDIT_WARN_BAD:-}" ]; then
+  echo '{"vulnerabilities":{"found":false,"count":0,"list":[]},"warnings":{"unmaintained":5}}'
+  exit 0
+fi
+echo '{"vulnerabilities":{"found":false,"count":0,"list":[]},"warnings":{}}'
 exit 0
 FAKE
   chmod +x "${fa_root}/bin/cargo-deny" "${fa_root}/bin/cargo-audit"
@@ -296,6 +310,14 @@ ra_fx
 ra_run "cargo-audit vulnerability exits 1" 1 FAKE_AUDIT_VULN=1
 fa_ok "audit finding: all 10 runs still happen" test "$(ra_count '.')" = "10"
 fa_has "audit finding: id shown" "vulnerabilities 1"
+ra_fx
+ra_run "cargo-audit warnings (kind arrays) exits 0" 0 FAKE_AUDIT_WARN=1
+fa_has "audit warnings: counted" "warnings 1"
+ra_fx
+ra_run "cargo-audit warnings (count/list objects) exits 0" 0 FAKE_AUDIT_WARN_OBJ=1
+fa_has "audit warnings object: counted" "warnings 1"
+ra_fx
+ra_run "cargo-audit unreadable warnings exits 2" 2 FAKE_AUDIT_WARN_BAD=1
 
 # 2 の形（読めない・食い違い）
 ra_fx
@@ -311,6 +333,8 @@ ra_pre() { # <名前>
 }
 ra_fx
 ra_pre "cargo-deny version differs" FAKE_DENY_VER=0.0.1
+ra_fx
+ra_pre "cargo-audit version differs" FAKE_AUDIT_VER=0.0.1
 ra_fx
 printf '[advisories]\ndb-path = "x"\n' > deny.toml
 ra_pre "deny.toml with db-path"
@@ -344,7 +368,7 @@ printf '[advisories]\nignore = ["RUSTSEC-2099-0001"]\n' > .cargo/audit.toml
 ra_run "unapproved audit.toml exits 1 (stopped by the guard)" 1
 fa_ok "audit.toml: no tool run" test ! -s "${fa_tlog}"
 
-# 静的な走査: scripts/*.sh の cargo-deny・cargo-audit の起動の行は固定のフラグを持つ
+# 静的な走査: 対象は run-dependency-audit.sh と check-rsa-absent.sh の 2 ファイル。scripts/*.sh の cargo-deny・cargo-audit の起動の行は固定のフラグを持つ
 ra_scan() { # 標準入力の行から、起動の形（直後にフラグが続く）で固定のフラグを欠くものを数える
   local n=0 line
   while IFS= read -r line; do

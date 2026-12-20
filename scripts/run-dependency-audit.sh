@@ -27,6 +27,7 @@ fi
 
 # fetch-advisory-db.sh・check-audit-config.sh と同じ値（part 25 で一致を試験する）。
 VERIFIED_CARGO_DENY_VERSION="0.19.8"
+VERIFIED_CARGO_AUDIT_VERSION="0.22.2"
 DENY_DB_DIRNAME="advisory-db-3157b0e258782691"
 RUN_DIRS=(. crates/trial-deps/fuzz)
 ADVISORY_BRANCH="main"
@@ -48,6 +49,13 @@ fi
 deny_version=""
 if ! deny_version="$(cargo-deny --version 2> /dev/null)" || [ "${deny_version}" != "cargo-deny ${VERIFIED_CARGO_DENY_VERSION}" ]; then
   echo "error: cargo-deny version differs from the measured one (${VERIFIED_CARGO_DENY_VERSION})" >&2
+  exit 2
+fi
+
+# 2b: cargo-audit の版（fetch-advisory-db.sh・check-audit-config.sh と同じ測った版）
+audit_version=""
+if ! audit_version="$(cargo-audit audit --version 2> /dev/null)" || [ "${audit_version}" != "cargo-audit-audit ${VERIFIED_CARGO_AUDIT_VERSION}" ]; then
+  echo "error: cargo-audit version differs from the measured one (${VERIFIED_CARGO_AUDIT_VERSION})" >&2
   exit 2
 fi
 
@@ -190,7 +198,15 @@ try:
             i = clean(item["advisory"]["id"])
             if i:
                 ids.add(i)
-        w = sum(len(x) for x in o.get("warnings", {}).values())
+        # warnings は kind ごとの配列（実物）。{"count", "list"} の形でも読む。読めない形は検査不能
+        w = 0
+        for x in o.get("warnings", {}).values():
+            if isinstance(x, list):
+                w += len(x)
+            elif isinstance(x, dict) and isinstance(x.get("list"), list):
+                w += len(x["list"])
+            else:
+                raise ValueError("unreadable warnings")
         label = "vulnerabilities"
 except Exception:
     print("exit %d, unreadable output" % rc)
