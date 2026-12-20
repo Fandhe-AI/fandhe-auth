@@ -12,6 +12,7 @@ fn defect(ct: Option<&str>, body: &[u8]) -> StartRequestDefect {
             d
         }
         Err(StartRejection::InvalidClient(_)) => panic!("unexpected invalid_client"),
+        Err(StartRejection::InvalidScope(_)) => panic!("unexpected invalid_scope"),
         Ok(_) => panic!("accepted: {body:?}"),
     }
 }
