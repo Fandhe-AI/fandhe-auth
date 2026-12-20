@@ -27,7 +27,7 @@ doctor: ## 開発環境を診断する（読み取りのみ・何も導入しな
 setup: ## Git hooks を有効化し .env を雛形から作成する（再実行可）。直接: scripts/setup.sh
 	@scripts/setup.sh
 
-check: ## editorconfig-checker + shellcheck + 暗号の自作の走査（crypto-scan）+ ci-complete の needs の検査（ci-needs）+ 秘密値の型の実装の数の走査（secret-impl）+ 契約テストの語と汎用 CRUD の trait の走査（db-contract）+ 監査の記録の内部 ID の走査（audit-ids）+ 表への書き込みの走査（db-writes。ソースは変更しない）。直接: scripts/check.sh
+check: ## editorconfig-checker + shellcheck + 暗号の自作の走査（crypto-scan）+ ci-complete の needs の検査（ci-needs）+ 秘密値の型の実装の数の走査（secret-impl）+ 契約テストの語と汎用 CRUD の trait の走査（db-contract）+ 監査の記録の内部 ID の走査（audit-ids）+ 表への書き込みの走査（db-writes）+ 試験用の経路と入力の経路の走査（test-paths。ソースは変更しない）。直接: scripts/check.sh
 	@scripts/check.sh
 
 test-hooks: ## scripts/hooks/ のフックスクリプト自体の回帰テスト（bash + git が基本。part 7 の crate-deps と part 12 の lib-deps と part 22 の db-deps と part 21 の non-exhaustive（clippy も要る）だけ cargo、part 13 の ci-timing と part 15 の pr-base-check だけ jq が要り、無ければローカルは SKIP、CI では失敗）。直接: scripts/hooks/test-hooks.sh
@@ -80,7 +80,7 @@ ssl-roots: ## openssl の逆依存の根が許可表（webauthn-rs 系の正確�
 ssl-direct: ## openssl の直接宣言（依存の表・別名 package・workspace.dependencies・patch・replace）が本番の Cargo.toml に 0 件かの検査（tomllib で構造として読み、cargo metadata の依存名も照合。試験専用メンバー・別 workspace は参考の警告。名前・節・規則は〔提案〕で暫定。自己試験つき。検査のみ）。直接: scripts/check-openssl-direct.sh
 	@scripts/check-openssl-direct.sh
 
-test-paths: ## 試験用の経路を示す feature 定義・cfg の分岐と、環境変数・設定・引数・ヘッダの入力の経路の走査（合否は本番メンバーの F1〜F5・E1〜E6・試験専用 crate は参考の警告。述語を字句解析して閉じ括弧まで読み、mod の木で本番の領域を決める。自己試験つき。名前・規則は〔提案〕で暫定。検査のみ）。直接: scripts/check-test-paths.sh
+test-paths: ## 試験用の経路を示す feature 定義・cfg の分岐と、環境変数・設定・引数・ヘッダの入力の経路の走査（合否は本番メンバーの F1〜F5・E1〜E6・試験専用 crate は参考の警告。述語を字句解析して閉じ括弧まで読み、mod の木で本番の領域を決める。自己試験つき。名前・規則は〔提案〕で暫定。make check からも呼ばれる。検査のみ）。直接: scripts/check-test-paths.sh
 	@scripts/check-test-paths.sh
 
 # jwt-backend は暫定の名前（人が確定する）。TASK-665 (4/6)・DPOL-10・DPOL-11。`lint` の末尾から呼ばれる（5/6）。
