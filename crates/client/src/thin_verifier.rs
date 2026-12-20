@@ -287,6 +287,8 @@ impl fmt::Debug for DecodedJws {
 
 /// 段 2 の成功の印。許可された `alg`・一致した `typ`・`kid` を持つ。
 pub(crate) struct HeaderChecked {
+    /// 検査開始時の方針。最終段まで同じ方針だけを使う（`DPOL-28`・`SIGN-10`）。
+    policy: VerifierPolicy,
     alg: AllowedAlg,
     kid: String,
     claims: ClaimSet,
@@ -317,6 +319,7 @@ pub(crate) fn check_header(
         .filter(|k| !k.is_empty())
         .ok_or(Rejection::MissingKid)?;
     Ok(HeaderChecked {
+        policy: policy.clone(),
         alg,
         kid,
         claims: jws.claims,
@@ -344,6 +347,7 @@ impl fmt::Debug for JwkEntry {
 /// 段 3 の成功の印。このヘッダのために選ばれた鍵への借用と、署名の検証に要る材料を持つ。
 /// [`select_key`] だけが作る（`DPOL-28`・`SIGN-5`）。`Clone` は無い。
 pub(crate) struct KeySelected<'a> {
+    policy: VerifierPolicy,
     key: &'a JwkEntry,
     alg: AllowedAlg,
     claims: ClaimSet,
@@ -376,6 +380,7 @@ pub(crate) fn select_key<'a>(
         return Err(Rejection::KeyAlgMismatch);
     }
     Ok(KeySelected {
+        policy: header.policy,
         key,
         alg: header.alg,
         claims: header.claims,
@@ -405,6 +410,7 @@ pub(crate) trait ThinJwsVerifyPort {
 
 /// 段 4 の成功の印。口が受理したときだけ作られ、`Clone`・`Default` は無い。
 pub(crate) struct SignatureAccepted {
+    policy: VerifierPolicy,
     claims: ClaimSet,
 }
 
@@ -429,6 +435,7 @@ pub(crate) fn verify_signature(
     port.verify(selected.key, &selected.signing_input, &selected.signature)
         .map_err(|_| Rejection::BadSignature)?;
     Ok(SignatureAccepted {
+        policy: selected.policy,
         claims: selected.claims,
     })
 }
@@ -450,15 +457,15 @@ impl fmt::Debug for AcceptedClaims {
     }
 }
 
-/// 段 5: クレーム。`now` は UNIX 秒で、時計は直接読まない。`exp <= now` は拒否し許容は置かない（`SIGN-17`）。
+/// 段 5: クレーム。方針は段 2 で結び付いたものだけを使う。`now` は UNIX 秒で、時計は直接読まない。`exp <= now` は拒否し許容は置かない（`SIGN-17`）。
 // TODO(TASK-320): nonce・at_hash・コールバックの `iss` パラメータの照合。
 // TODO(TASK-672): ID トークンの `aud` が複数要素のときの `azp` の検査（OIDC Core 3.1.3.7）。3/6 以降で実装する。
 // TODO(TASK-672): 未来の `iat` の拒否（許容幅の扱いを決めてから 3/6 以降で実装する）。
 pub(crate) fn check_claims(
-    policy: &VerifierPolicy,
     accepted: SignatureAccepted,
     now: i64,
 ) -> Result<AcceptedClaims, Rejection> {
+    let policy = accepted.policy;
     let claims = accepted.claims;
     let kind = policy.kind;
     if kind

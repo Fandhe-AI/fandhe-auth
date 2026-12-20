@@ -101,7 +101,7 @@ fn run(
             ok,
         },
     )?;
-    check_claims(&p, acc, NOW)
+    check_claims(acc, NOW)
 }
 
 #[test]
