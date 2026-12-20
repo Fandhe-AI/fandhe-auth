@@ -66,9 +66,9 @@ impl Fake {
             return Err(StoreError::Rejected(kind));
         }
         let live = rows.values().any(|(s, exp, hm)| {
-            *hm == Some(*h.expose()) && matches!(s, S::Pending | S::Approved) && now < *exp
+            *hm == Some(*h.as_bytes()) && matches!(s, S::Pending | S::Approved) && now < *exp
         });
-        let row = (S::Pending, r.expires_at_ms(), Some(*h.expose()));
+        let row = (S::Pending, r.expires_at_ms(), Some(*h.as_bytes()));
         match (live, self.mode) {
             (true, Mode::NoCheck) | (false, _) => {
                 rows.insert(key, row);

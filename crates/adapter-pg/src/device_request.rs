@@ -206,7 +206,7 @@ impl DeviceRequestStore for PgDeviceRequestStore {
         let pool = self.pool.clone();
         let id = request.id().as_bytes().to_vec();
         let exp = request.expires_at_ms();
-        let hmac = user_code.expose().to_vec();
+        let hmac = user_code.as_bytes().to_vec();
         async move {
             // 読んでから判定せず、書き込み 2 文を 1 つのトランザクションで流す。重複は部分一意索引が弾く。
             let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;

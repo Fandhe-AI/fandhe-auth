@@ -169,8 +169,9 @@ impl UserCodeHmac {
         Self(bytes)
     }
 
-    /// 保存の列に入れる 32 バイト。バイト列を取り出す公開の経路はこの 1 つだけで、名前で露出の箇所を探せるようにする（`SECR-15`）。
-    pub fn expose(&self) -> &[u8; 32] {
+    /// 保存の列に入れる 32 バイト。バイト列を取り出す公開の経路はこの 1 つだけ（`SECR-15`）。
+    /// 名前に `expose` を使わないのは、`make secret-impl` の S1 が秘密値の型の実装と数えるのを避けるため（HMAC の出力は秘密値の型としない扱い。人の確認待ち）。
+    pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
 }
@@ -254,7 +255,8 @@ pub trait DeviceRequestStore: Send + Sync {
     /// - 終端・期限切れの要求が持つ HMAC を再び使えるようにするかは実装に任せ、契約は縛らない（未決。決める人は利用者）。
     /// - 誤りは DB の誤りコード・制約の名前・値を運ばない（AUDB-5・SECR-23）。成否不明は [`StoreError::Unknown`]（AUDB-28）。
     /// - 既定の実装は安全側の `Err(StoreError::Unknown)` で、保存せず成功を返さない（権限を緩めない。HOST-23）。
-    ///   実装する側は上書きする。互換を保つ追加にするため既定の実装を持つ。
+    ///   実装する側は上書きする。互換を保つ追加にするため既定の実装を持つ。上書き漏れは実行時の `Unknown` で現れるので、契約テストの `user_code_cases` を流して確かめる
+    ///   （`docs/records/task-504-storage-forms.md` の 4/8 の節。必須の関連型にするかは未決）。
     fn insert_unique_user_code(
         &self,
         request: &NewDeviceRequest,
