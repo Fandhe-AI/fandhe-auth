@@ -151,6 +151,17 @@ impl fmt::Display for Rejection {
     }
 }
 
+impl StoreError {
+    /// 未対応の既定の実装が返す値（成否不明と同じ [`Unknown`](Self::Unknown)。fail-closed。`HOST-23`）。
+    /// 契約側で分類しないため、値の構築はこの型の定義の中に置く（`AUDB-5`・`AUDB-30`）。
+    ///
+    /// 呼んでよいのは trait の既定の実装だけ（今は `EnrollmentStore` の許可の 3 操作）。可視性は契約側の module の中に限り、
+    /// 契約側の走査 C2（`contract_side`）が、許した形（ファイル・行・件数）以外の呼び出しと可視性の拡大を検知する。
+    pub(super) const fn unsupported() -> Self {
+        Self::Unknown
+    }
+}
+
 impl fmt::Display for StoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // D-2026-11-20-13: 誤りの文言は固定の英文

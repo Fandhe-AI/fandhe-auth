@@ -24,3 +24,5 @@ git で 1 回だけ取得し、もう 1 つの道具の DB はそのローカル
 2026-12-20 の追記（#371。TASK-679 2/4。上の文は記録した時点のもので、書き換えない）: 取得なし・`--locked` の実行の入口 `scripts/run-dependency-audit.sh`（`make audit-run`。名前は暫定）を足した。取得は `make audit-fetch`、その後の実行は `make audit-run`。`cargo deny fetch` と、取得を兼ねる `cargo-audit audit` の手順は、この 2 つで置き換えられる（規約側の暫定の手順の書き換えは未実施）。cargo-audit には `--locked` が無い。「参考結果」「未評価」「未記録」の扱いは変えない。詳細は `docs/records/task-679-audit-run.md`。
 
 2026-12-20 の追記（#372。TASK-679 3/4。上の文は記録した時点のもので、書き換えない）: 記録の様式を `docs/dependency-audit/record-form.md` に置いた。`make audit-fetch` と `make audit-run` で流したときは、この様式で commit と取得日を記録できる。暫定の手順（`cargo deny fetch` と、取得を兼ねる `cargo-audit`）で流した報告は、今までどおり「未記録」とする。「参考結果」「未評価」の扱いは変えない。
+
+2026-12-20 の追記（#373。TASK-679 4/4。上の文は記録した時点のもので、書き換えない）: `make audit-run` は実行の前後で 2 つの DB と各 `Cargo.lock` が変わらないことを確かめ、変われば終了コード 2 と `audit-run: invariant: changed (...)` の行を出す。記録の様式の不変の欄はこの行から写す。途中で戻った変化は見えない。「参考結果」「未評価」「未記録」の扱いは変えない。詳細は `docs/records/task-679-audit-run.md`。
