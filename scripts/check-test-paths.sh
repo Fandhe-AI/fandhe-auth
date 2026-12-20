@@ -912,7 +912,7 @@ for _c, _ws in (("V", V_WORDS), ("L", L_WORDS), ("S", S_WORDS)):
 
 def list_i7(toks):
     """検証を外す語（V）・試験用ログインの語（L）・ログインを省く分岐の語（S）の一覧（合否に入れない）:
-    [(トークン番号, 行, 区分, 種類, 語のリスト, 名前)]。名前は識別子そのもの、文字列は `-`（中身を出さない）。"""
+    [(トークン番号, 行, 区分, 種類, 語, 名前)]。名前は識別子そのもの、文字列は `-`（中身を出さない）。"""
     out = []
     for i, (k, v, ln) in enumerate(toks):
         if k not in ("id", "str"):
@@ -1442,7 +1442,7 @@ def scan(root, files, prod, test_only):
     out.extend(sorted(i6_p))
     i7_g = {}
     for c, kind, loc, nm, w in i7_p:
-        i7_g.setdefault((c, kind, loc, nm), []).append(w)
+        i7_g.setdefault((c, kind, loc, nm), set()).add(w)
     out.append("list I7 production %d" % len(i7_p))
     out.append("list I7 test-only %d" % i7_t)
     for (c, w), (np_, nt) in sorted(i7_w.items()):
