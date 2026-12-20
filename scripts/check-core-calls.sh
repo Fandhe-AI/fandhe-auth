@@ -4,6 +4,8 @@
 # 規則 K1 時刻 / K2 乱数 / K3 ファイル / K4 ネットワーク / K5 外部 crate（Cargo.toml）/ K6 分類外の std・glob・モジュールの別名。
 # 規則 ID・分類の表・名前は〔提案〕で暫定（Claude の案。決めるのは人。ACPT-7）。外す引数・環境変数・個別ファイルの除外は作らない（DPOL-30〜32）。
 # 試験の範囲は正確に cfg(test)・cfg(all(test, ...)) の付いた項目だけを除き、lib.rs から mod をたどって試験専用のファイルも決める。
+# std::path の型のファイルを読む関連関数（PATH_FS）は、関数名を起点に `::` の前の修飾子を分類する（`<T>::f`・`<T as Tr>::f`・先頭 `::`・crate／self 経由の別名を含む）。
+# 修飾子が別名・std の根に解けない形（super・Self・型の別名・自分の型・ジェネリクス・射影・参照・配列・タプル・マクロ変数）は、合格にせず検査不能にする（〔提案〕。決めるのは人）。
 # 限界: 依存の中の読み取り・外部マクロの展開・型の解決が要るメソッド・build.rs・組込み先の実装は見えない。発見的な走査で、
 # 人のレビュー（TASK-83）の代わりにならず、DPOL-1 を確定にしない（CG-2・ACPT-7）。毎回、先に自己試験を流す。
 # 出力は規則 ID・件数・相対パス:行・当たったパス名だけ（ソースの行の中身・絶対パスは出さない）。
@@ -572,9 +574,6 @@ def rules(toks):
                     j += 3
                 else:
                     break
-            # DPOL-1: <型>::関連関数 の山括弧付き完全修飾は、型の後の関数名まで含めて判定する
-            if isp(toks, i - 1, "<") and isp(toks, j + 1, ">") and isp(toks, j + 2, ":") and isp(toks, j + 3, ":") and isid(toks, j + 4):
-                segs = segs + [toks[j + 4][1]]
             if len(segs) < 2:
                 continue
             # DPOL-1: self::別名::… / crate::別名::… は別名を展開して判定する
@@ -591,7 +590,111 @@ def rules(toks):
                 v = judge(segs)
                 if v:
                     hits.append((v[0], t[2], v[1]))
+    # DPOL-1: ファイルを読む関連関数の名前（PATH_FS）を起点に、`::` の前の修飾子を後ろ向きに取って分類する。
+    # 山括弧付き（<T>::f・<T as Tr>::f・<::std::path::Path>::f）は型の名指しの形に依らず、ここで関数名まで含めて判定する。
+    # 修飾子が追えない形（別名に無い先頭・super・自分の型・型の別名・ジェネリクス・射影・参照・配列・タプル）は合格にせず検査不能にする。
+    pend = []
+    for i, t in enumerate(toks):
+        if i in skipset or t[0] != "id" or t[1] not in PATH_FS:
+            continue
+        if not (isp(toks, i - 1, ":") and isp(toks, i - 2, ":")):
+            continue
+        if isp(toks, i + 1, "!") and not isp(toks, i + 2, "="):
+            continue
+        try:
+            kind, segs = qual_before(toks, i)
+            if kind == "angle":
+                for v in fs_classify(segs, t[1], aliases, "qualified-path-unresolved"):
+                    hits.append((v[0], t[2], v[1]))
+            else:
+                # 山括弧でない修飾子の違反は上の走査が数える（二重に数えない）。ここは検査不能の判定だけ
+                fs_classify(segs, t[1], aliases, "path-fs-qualifier-unresolved")
+        except Insp as e:
+            pend.append(e)
+    # 違反が既にあれば（use std::path::* の K6 など）その違反が失敗として出る。違反が無いときだけ検査不能にする
+    if pend and not hits:
+        raise pend[0]
     return hits, info
+
+
+def qual_before(toks, i):
+    """toks[i]（`::` の直後の関数名）の修飾子を ("angle", 型のパス) か ("path", 識別子の並び) で返す。追えない形は検査不能。"""
+    j = i - 3
+    if isp(toks, j, ">") and not (isp(toks, j - 1, "-") or isp(toks, j - 1, "=")):
+        d, k = 0, j
+        while k >= 0:
+            if isp(toks, k, ">") and not (isp(toks, k - 1, "-") or isp(toks, k - 1, "=")):
+                d += 1
+            elif isp(toks, k, "<"):
+                d -= 1
+                if d == 0:
+                    break
+            elif toks[k][0] == "p" and toks[k][1] in ";{}":
+                raise Insp("qualified-path-form")
+            k -= 1
+        if k < 0:
+            raise Insp("qualified-path-form")
+        # 型の後の山括弧（Foo<T>::f）・turbofish（f::<T>::g）は修飾付きパスの始まりではない
+        if (isid(toks, k - 1) and toks[k - 1][1] not in EXPR_KW) or (isp(toks, k - 1, ":") and isp(toks, k - 2, ":")):
+            raise Insp("qualified-path-form")
+        c, segs = k + 1, []
+        if isp(toks, c, ":") and isp(toks, c + 1, ":"):
+            c += 2
+        while isid(toks, c) and toks[c][1] != "as":
+            segs.append(toks[c][1])
+            if isp(toks, c + 1, ":") and isp(toks, c + 2, ":"):
+                c += 3
+            else:
+                c += 1
+                break
+        if not segs or not (c == j or isid(toks, c, "as")):
+            raise Insp("qualified-path-form")
+        return "angle", segs
+    segs, c = [], j
+    while isid(toks, c):
+        segs.insert(0, toks[c][1])
+        if isp(toks, c - 1, ":") and isp(toks, c - 2, ":"):
+            c -= 3
+        else:
+            break
+    else:
+        # 先頭の `::`（大域のパス）の前が `>` なら、<T>::関連型::f の射影（比較・=> との区別は付けず検査不能に倒す）
+        if isp(toks, c, ">") and not (isp(toks, c - 1, "-") or isp(toks, c - 1, "=")):
+            raise Insp("qualified-path-form")
+    if not segs:
+        raise Insp("path-fs-qualifier-unresolved")
+    return "path", segs
+
+
+def fs_classify(segs, f, aliases, why):
+    """修飾子 + 関数名（PATH_FS）を分類し、新しい違反の並びを返す。違反か検査不能の 2 値にする。
+    先頭が別名・std の根に解けない形、および解いた先が違反にならない形（use … as P と同名の type P = … の食い違いなど）は why で検査不能にする。"""
+    full = segs + [f]
+    h = segs[0]
+    if h in ("self", "crate") and len(segs) >= 2 and segs[1] in aliases:
+        full = full[1:]
+        h = full[0]
+    out, bad = [], False
+    if h in STD_ROOTS:
+        v = judge(full)
+        if v:
+            out.append(v)
+        else:
+            bad = True
+    elif h in aliases:
+        for e in [x for a in aliases[h] for x in expand(a, aliases)]:
+            if judge(e) is not None:
+                continue
+            v = judge(e + full[1:])
+            if v:
+                out.append(v)
+            else:
+                bad = True
+    else:
+        bad = True
+    if bad:
+        raise Insp(why)
+    return out
 
 
 def mod_dir(f):
@@ -795,6 +898,59 @@ def selftest():
         if got != ["K1"] or r["errors"]:
             bad.append("positive %s: %s %s" % (k, got, r["errors"]))
 
+    # DPOL-1: 山括弧付き完全修飾（<T>::f・<T as Tr>::f）は、型の名指し方（単一の識別子・別名・先頭 ::・crate／self 経由）に依らず分類する
+    pimp = "use std::path::Path;\nuse std::path::Path as P;\nuse std::path as q;\nuse std::path::PathBuf;\n"
+    for k, body in {
+        "K3-angle-single-ident": "<Path>::metadata(p)",
+        "K3-angle-alias": "<P>::metadata(p)",
+        "K3-angle-leading-colons": "<::std::path::Path>::metadata(p)",
+        "K3-angle-core-root": "<::core::path::Path>::metadata(p)",
+        "K3-angle-module-alias": "<q::Path>::exists(p)",
+        "K3-angle-self-alias": "<self::P>::metadata(p)",
+        "K3-angle-crate-alias": "<crate::P>::is_file(p)",
+        "K3-angle-as-trait": "<Path as AsRef<OsStr>>::metadata(p)",
+        "K3-angle-as-trait-leading": "<::std::path::Path as Tr>::canonicalize(p)",
+        "K3-angle-as-alias-trait": "<P as Tr>::read_dir(p)",
+        "K3-angle-pathbuf": "<PathBuf>::try_exists(p)",
+        "K3-angle-fn-pointer": "<Path>::symlink_metadata",
+        "K3-angle-after-return": "return <Path>::exists(p)",
+        "K3-angle-after-arrow": "match 1 { _ => <Path>::is_dir(p), }",
+    }.items():
+        src = pimp + "fn f(p: &Path) { let _ = %s; }" % body
+        got, r = rules_of(src)
+        if got != ["K3"] or r["errors"]:
+            bad.append("positive %s: %s %s" % (k, got, r["errors"]))
+    # 解決できない修飾子は合格にせず、理由名つきの検査不能にする（構文の誤りと区別するため理由名まで確かめる）
+    for k, (src, why) in {
+        "angle-super": ("use std::path::Path;\nfn f(p: &Path) { let _ = <super::Path>::metadata(p); }", "qualified-path-unresolved"),
+        "angle-local": ("fn f(p: &Foo) { let _ = <Foo>::exists(p); }", "qualified-path-unresolved"),
+        "angle-self-type": ("fn f(p: &Foo) { let _ = <Self>::exists(p); }", "qualified-path-unresolved"),
+        "angle-crate-local": ("fn f(p: &Foo) { let _ = <crate::Foo as Tr>::metadata(p); }", "qualified-path-unresolved"),
+        "angle-ref": ("use std::path::Path;\nfn f(p: &Path) { let _ = <&Path>::metadata(p); }", "qualified-path-form"),
+        "angle-tuple": ("fn f() { let _ = <(Path)>::exists(p); }", "qualified-path-form"),
+        "angle-slice": ("fn f() { let _ = <[Path]>::exists(p); }", "qualified-path-form"),
+        "angle-generic": ("use std::path::Path;\nfn f() { let _ = <Foo<Path>>::exists(p); }", "qualified-path-form"),
+        "angle-nested": ("use std::path::Path;\nfn f() { let _ = <<Path as Tr>::Out>::exists(p); }", "qualified-path-form"),
+        "angle-projection": ("use std::path::Path;\nfn f() { let _ = <Path as Tr>::Out::exists(p); }", "qualified-path-form"),
+        "angle-dyn": ("fn f() { let _ = <dyn Tr>::exists(p); }", "qualified-path-form"),
+        "angle-macro-var": ("macro_rules! m { ($t:ty) => { <$t>::metadata(p) } }", "qualified-path-form"),
+        "angle-generic-after-type": ("fn f() { let _ = Foo<Bar>::exists(p); }", "qualified-path-form"),
+        "plain-type-alias": ("type P = std::path::Path;\nfn f(p: &P) { let _ = P::metadata(p); }", "path-fs-qualifier-unresolved"),
+        "plain-self": ("impl Tr for std::path::Path { fn g(&self) { let _ = Self::metadata(self); } }", "path-fs-qualifier-unresolved"),
+        "plain-super": ("fn f(p: &Path) { let _ = super::Path::metadata(p); }", "path-fs-qualifier-unresolved"),
+        "plain-crate-local": ("fn f(p: &Path) { let _ = crate::util::exists(p); }", "path-fs-qualifier-unresolved"),
+        "plain-macro-var": ("macro_rules! m { ($t:ty) => { $t::metadata(p) } }", "path-fs-qualifier-unresolved"),
+        "shadow-use-then-type-plain": ("use subtle::Choice as P;\nfn f(p: &std::path::Path) { type P = std::path::Path; let _ = P::metadata(p); }", "path-fs-qualifier-unresolved"),
+        "shadow-use-then-type-angle": ("use subtle::Choice as P;\nfn f(p: &std::path::Path) { type P = std::path::Path; let _ = <P>::metadata(p); }", "qualified-path-unresolved"),
+        "shadow-use-then-type-angle-trait": ("use subtle::Choice as P;\nfn f(p: &std::path::Path) { type P = std::path::Path; let _ = <P as Tr>::exists(p); }", "qualified-path-unresolved"),
+        "shadow-inline-mod": ("use subtle::Choice as P;\nmod b { type P = std::path::Path; fn f(p: &P) { let _ = P::metadata(p); } }", "path-fs-qualifier-unresolved"),
+        "shadow-std-pure-alias": ("use std::time::Duration as P;\nfn f(p: &std::path::Path) { type P = std::path::Path; let _ = <P>::metadata(p); }", "qualified-path-unresolved"),
+        "plain-projection": ("fn f() { let _ = <Path as Tr>::Out::exists(p); }", "qualified-path-form"),
+    }.items():
+        got, r = rules_of(src)
+        if not any(why in e for e in r["errors"]):
+            bad.append("cannot-inspect %s: want %s, got %s %s" % (k, why, got, r["errors"]))
+
     for k, src in {
         "K3-path-qualified": "fn f(p: &std::path::Path) { let _ = std::path::Path::metadata(p); }",
         "K3-path-alias": "use std::path as q;\nfn f(p: &q::Path) { let _ = q::Path::exists(p); }",
@@ -821,6 +977,12 @@ def selftest():
         "#[cfg(all(test, unix))]\nfn t() { let _ = std::time::Instant::now(); }\nfn ok() {}",
         "pub use std::time::Duration;\nuse subtle::{self, ConstantTimeEq};\nfn f() {}",
         "mod local { pub fn time() {} }\nfn f() { local::time(); let _ = crate::local::time(); }",
+        # 実コードの山括弧付き呼び出し（関数名が PATH_FS に無い）・比較・ジェネリクス・メソッド呼び出しは通す
+        "use serde::Deserialize;\nfn f(d: D, p: &[u8]) { let _ = <&[u8; 4]>::try_from(p); let _ = <String as serde::Deserialize>::deserialize(d); }",
+        "fn f<D: Tr>() { let _ = <D::Error as serde::de::Error>::custom(m); let _ = <D as Tr>::name(); }",
+        "use std::path::Path;\nfn f(a: u8, b: u8, p: &Path) -> Vec<Vec<u8>> { let _ = a < b; let _ = a > b; let _ = Path::new(\"x\"); let _ = p.exists(); let _ = Vec::<u8>::new(); Vec::new() }",
+        "use std::path::Path as P;\nfn f() { let _ = P::new(\"x\"); let _ = <P>::new(\"x\"); let _ = <P as AsRef<str>>::as_ref; }",
+        "fn f() { let _ = Foo::existing(); let _ = a::b::metadata_of(); let _ = x.is_file(); }",
     ]
     for i, src in enumerate(neg):
         got, r = rules_of(src)

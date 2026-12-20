@@ -142,6 +142,29 @@ t="$(cc_tree c10)"
 cc_add "${t}" crates/core/src/lib.rs 'mod m { use std::time as t; pub use t; }' 'fn f() { let _ = m::t::Instant::now(); }'
 cc_run "C10 aliased std module re-export" "${t}" 2 "std-module-reexport"
 
+# C11 山括弧付き完全修飾のファイルアクセス（DPOL-1）。単一の識別子・別名・先頭 ::・特性つきは K3、追えない修飾子は検査不能
+t="$(cc_tree c11a)"
+cc_add "${t}" crates/core/src/lib.rs 'use std::path::Path;' 'fn f(p: &Path) { let _ = <Path>::metadata(p); }'
+cc_run "C11a angle single ident is K3" "${t}" 1 "K3=1" "std::path::Path::metadata"
+t="$(cc_tree c11b)"
+cc_add "${t}" crates/core/src/lib.rs 'fn f(p: &std::path::Path) { let _ = <::std::path::Path as AsRef<str>>::metadata(p); }'
+cc_run "C11b angle leading colons with trait is K3" "${t}" 1 "K3=1"
+t="$(cc_tree c11c)"
+cc_add "${t}" crates/core/src/lib.rs 'use std::path::Path as P;' 'fn f(p: &P) { let _ = <P>::exists(p); }'
+cc_run "C11c angle alias is K3" "${t}" 1 "K3=1"
+t="$(cc_tree c11d)"
+cc_add "${t}" crates/core/src/lib.rs 'fn f(p: &Foo) { let _ = <Foo>::exists(p); }'
+cc_run "C11d angle unresolved qualifier is not inspectable" "${t}" 2 "qualified-path-unresolved"
+t="$(cc_tree c11e)"
+cc_add "${t}" crates/core/src/lib.rs 'type P = std::path::Path;' 'fn f(p: &P) { let _ = P::metadata(p); }'
+cc_run "C11e type alias qualifier is not inspectable" "${t}" 2 "path-fs-qualifier-unresolved"
+t="$(cc_tree c11g)"
+cc_add "${t}" crates/core/src/lib.rs 'use subtle::Choice as P;' 'fn f(p: &std::path::Path) { type P = std::path::Path; let _ = <P>::metadata(p); }'
+cc_run "C11g alias shadowed by a same-name type alias is not inspectable" "${t}" 2 "qualified-path-unresolved"
+t="$(cc_tree c11f)"
+cc_add "${t}" crates/core/src/lib.rs 'fn f(p: &[u8]) { let _ = <&[u8; 4]>::try_from(p); }'
+cc_run "C11f angle without a file function name passes" "${t}" 0 "K3=0"
+
 # C7 引数を渡すと 2（外す口を作らない）
 c7_rc=0
 t="$(cc_tree c7)"
