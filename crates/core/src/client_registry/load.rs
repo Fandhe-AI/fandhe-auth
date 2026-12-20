@@ -2,7 +2,8 @@
 //!
 //! 組込み先が設定を読み、項目名と値の組へ詰めて渡す。この module はファイル・環境変数・書式を扱わない（`HOST-22`）。
 //! 結果は不変で、登録を変える口を持たない（`OCL-2`・`OCL-8` の向き）。必須の項目の欠け（#420）・表示名の検査（`OCL-63`）・
-//! 種別と認証方式の組み合わせの検査（`OCL-5`）・`backchannel_logout_uri` の https 検査（`OCL-13`）は読み込みの中で必ず行う。一部でも拒否すれば全体を拒否する。
+//! 種別と認証方式の組み合わせの検査（`OCL-5`）・`backchannel_logout_uri` の https 検査（`OCL-13`）・
+//! 寿命・宣言した上限・共通の上限の検査（`OCL-7`。DB に触れる前に拒否する）は読み込みの中で必ず行う。一部でも拒否すれば全体を拒否する。
 //! 型の誤りは位置と一覧の項目名だけを持ち、入力の値を載せない。一覧に無い項目の名前は入力そのものなので、
 //! `UnknownItem` は名前を保持も出力もせず、常にその登録の中の位置だけを返す。
 
@@ -13,6 +14,7 @@ use fandhe_auth_secret::SecretString;
 use super::backchannel_logout::{BackchannelLogoutRejected, check_backchannel_logout_uri};
 use super::client_name::{RegistrationRejected, check_client_name};
 use super::credentials::{CombinationRejected, check_credentials};
+use super::lifetime_limit::{CommonLifetimeMax, LifetimeLimitRejected, check_lifetime_limit};
 use super::{
     CLIENT_REGISTRATION_ITEM_NAMES, ClientId, ClientName, ClientRegistration, ClientType,
     LifetimeSecs, RedirectUri, SectorId, TokenEndpointAuthMethod, VerificationKey,
@@ -91,6 +93,8 @@ pub(crate) enum LoadFailure {
     RejectedCombination(CombinationRejected),
     /// `backchannel_logout_uri` の検査を通らない（`OCL-13`）。項目名と理由だけを持つ。
     RejectedBackchannelLogoutUri(BackchannelLogoutRejected),
+    /// 寿命が宣言した上限を超える（`OCL-7` の (ア)）。項目名と理由だけを持つ。
+    RejectedLifetime(LifetimeLimitRejected),
 }
 
 /// 読み込みの失敗。何件目の登録か（0 始まり）と理由だけを持つ。
@@ -131,6 +135,7 @@ impl std::fmt::Display for RegistrationLoadError {
             LoadFailure::RejectedBackchannelLogoutUri(r) => {
                 write!(f, "registration {i}: rejected item {r}")
             }
+            LoadFailure::RejectedLifetime(r) => write!(f, "registration {i}: rejected item {r}"),
         }
     }
 }
@@ -170,8 +175,10 @@ impl std::fmt::Debug for LoadedRegistrations {
 
 /// 入力を登録へ変換する。1 件でも拒否すれば全体を `Err` にし、一部だけの結果は返さない。
 /// 空の入力は空の写しを返す（仮の扱い）。
+/// 共通の上限は必須で、寿命の検査（`OCL-7`）の中で必ず使う。
 pub(crate) fn load_registrations(
     entries: Vec<RegistrationEntry>,
+    common_max: CommonLifetimeMax,
 ) -> Result<LoadedRegistrations, RegistrationLoadError> {
     let mut items: Vec<ClientRegistration> = Vec::with_capacity(entries.len());
     for (index, entry) in entries.into_iter().enumerate() {
@@ -181,6 +188,8 @@ pub(crate) fn load_registrations(
         check_credentials(&reg).map_err(|r| wrap(LoadFailure::RejectedCombination(r)))?;
         check_backchannel_logout_uri(&reg)
             .map_err(|r| wrap(LoadFailure::RejectedBackchannelLogoutUri(r)))?;
+        check_lifetime_limit(&reg, common_max)
+            .map_err(|r| wrap(LoadFailure::RejectedLifetime(r)))?;
         if items.iter().any(|c| c.client_id() == reg.client_id()) {
             return Err(wrap(LoadFailure::RepeatedClientId));
         }

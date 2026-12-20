@@ -71,3 +71,59 @@ git でリモートから 1 回だけ取得し（clone か fetch と fast-forwar
 - cargo-deny の版を上げたときの argv の形の測り直し
 - `check-license-exceptions.sh` を入口から呼ぶか
 - `.claude/rules/dependency-policy.md`・`.claude/agents/quality/dependency-auditor.md` の暫定の手順（`cargo deny fetch` と取得を兼ねる cargo-audit）の置き換え。両ファイルは context 予算を超えており、原文を移す整理と一緒に別の作業で行う
+
+## 3/4 commit と取得日の記録の様式（#372）
+
+様式を `docs/dependency-audit/record-form.md`（名前は暫定）に置いた。`DPOL-33` を満たした・確定したとは書かない（ACPT-7）。
+
+### 設計
+
+- 取得日を知っているのは取得の段（`make audit-fetch`）だけで、実行の段は知らない。様式で各欄の出どころの行を固定し、取得の段と実行の段の commit を突き合わせる。
+- 一致しない・欠ける・40 桁の 16 進でないときは「未記録」に倒す（fail-closed）。取得日を commit の日時・mtime・reflog・記入日で代えない。
+- `scripts/*.sh` の本体は変えない。`<cargo-home>` の下に状態ファイルを作らない（DB の中に置くと変更ありで止まる）。
+
+### 検証
+
+- `make test-hooks` の part 25: 様式が引く出力の行がスクリプトの `echo` と様式の両方にあること（陽性対照つき）、取得の時刻の形・commit が 40 桁の 16 進であること、実行の commit が配置済み DB の HEAD と一致すること。
+
+### 限界
+
+- 取得の時刻はファイルに残らないので、取得の出力を失えば「未記録」になる。時刻は取得を始める直前の値。
+- 取得から実行までに DB が変わらないことは commit の一致でしか見ない。実行の途中の不変は 4/4。
+
+### 未決（人が決める）
+
+- 様式のパスと名前
+- 取得の時刻を DB の外のファイルに残すか
+- スクリプトが記録の行を直接出すか
+- 記入済みの記録の置き場（`TASK-680`・`TASK-681`）
+- dependency-auditor の暫定の手順の「未記録」を様式へ切り替える時期（context 予算を超えている `.claude/rules/dependency-policy.md`・`.claude/agents/quality/dependency-auditor.md` の整理と一緒に行う）
+
+## 4/4 実行の前後の不変の確認（#373）
+
+`scripts/run-dependency-audit.sh` が、実行の前の控えと実行の後の照合を行う。`DPOL-33` を満たした・確定したとは書かない（ACPT-7）。名前・行の文言は暫定。
+
+### 設計
+
+- 実行の前: 2 つの DB の HEAD（互いに一致済み）を基準とし、各 `Cargo.lock` の内容の sha256 を `python3 -I` の `hashlib` で求めて変数に持つ（一時ファイルを足さない）。
+- 実行の後（全ての経路が通る、結果の判定の前）: 2 つの DB が clean（未追跡・無視を含む）・`main` 上・実行の前の HEAD のまま、各 `Cargo.lock` が通常のファイルで sha256 が同じ、を確かめる。
+- 変われば `audit-run: invariant: changed (<項目>)` を出して終了コード 2（検出あり 1 より優先）。読めなければ `unreadable` で 2。不変なら `audit-run: invariant: unchanged`。パス・ハッシュ値は出さない（SECR-23）。DB・lockfile は直さず戻さない。
+- 実行ごとの照合は入れない（git の呼び出しが増えるため。受け入れ条件は前後）。
+
+### 検証
+
+- `make test-hooks` の part 25: 最後の cargo-audit の実行の中で、lockfile の追記・cargo-deny による root lockfile の変更・各 DB の未追跡ファイル・2 つの DB が同じ新しい commit へ進む形・別ブランチへの切り替え・lockfile のシンボリックリンク化を起こし、いずれも 2 と `changed` の行になること。検出あり 1 との併発は 2。同じ内容の書き直しは `unchanged`。
+- 実物の道具での実行は未検証。
+
+### 限界
+
+- 前後の比較のため、途中で変わって戻った変化・1 回の実行の最中の変化は見えない。DB のロックは取らない。
+- 内容の比較のため、同じ内容での書き直しは不変と扱う。`Cargo.toml`・`deny.toml` は比較しない。
+- `HOME` の差し替え・偽の git リポジトリ・DB の git 設定の細工は 2/4 と同じく防げない。
+
+### 未決（人が決める）
+
+- 実行ごとの照合を入れるか
+- `Cargo.toml`・`deny.toml` も比較するか
+- 行の文言と名前
+- 記入済みの記録の置き場（`TASK-680`・`TASK-681`）

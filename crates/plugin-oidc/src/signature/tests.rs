@@ -1,5 +1,5 @@
 //! 署名の検証の試験（`PLG-8` の (1)(2)(5)(6)）。ES256 の合否は本物の `ring` で確かめる。
-//! stub の口の合格は実物の暗号の拒否の証拠ではない（`ACPT-7`）。RS256 の実署名と本体の `alg` の照合は `TASK-739`・`TASK-743`、負の試験のまとめは #5473。
+//! stub の口の合格は実物の暗号の拒否の証拠ではない（`ACPT-7`）。RS256 の実署名と本体の `alg` の照合は `TASK-739`・`TASK-743`、全段を通す負の試験は `id_token_negative_tests`。
 
 use fandhe_auth_core::external_login::{ConnectionId, PluginError};
 use fandhe_auth_secret::SecretString;
@@ -15,7 +15,7 @@ use crate::jose::base64url::encode;
 use crate::jwks::ConnectionJwks;
 
 /// ES256 に固定した口。`kty`・`crv` が合わない鍵は拒否する。
-struct RingEs256;
+pub(crate) struct RingEs256;
 
 impl JwsVerifyPort for RingEs256 {
     fn alg(&self) -> &'static str {
@@ -71,12 +71,12 @@ impl JwsVerifyPort for AcceptAll {
     }
 }
 
-struct Pair {
+pub(crate) struct Pair {
     kp: EcdsaKeyPair,
 }
 
 impl Pair {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let rng = SystemRandom::new();
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
         let kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
@@ -84,7 +84,7 @@ impl Pair {
         Self { kp }
     }
 
-    fn jwk(&self, kid: &str, extra: &str) -> String {
+    pub(crate) fn jwk(&self, kid: &str, extra: &str) -> String {
         let p = self.kp.public_key().as_ref();
         format!(
             "{{\"kty\":\"EC\",\"crv\":\"P-256\",\"kid\":\"{kid}\",\"x\":\"{}\",\"y\":\"{}\"{extra}}}",
@@ -93,7 +93,7 @@ impl Pair {
         )
     }
 
-    fn sign(&self, header: &str, payload: &str) -> String {
+    pub(crate) fn sign(&self, header: &str, payload: &str) -> String {
         let input = format!(
             "{}.{}",
             encode(header.as_bytes()),
@@ -146,7 +146,7 @@ fn run_with_alg<P: JwsVerifyPort>(
     verify_id_token_signature(&SignatureInput::new(&id, &alg, &t), &jwks, port)
 }
 
-fn jwks_of(keys: &[String]) -> String {
+pub(crate) fn jwks_of(keys: &[String]) -> String {
     format!("{{\"keys\":[{}]}}", keys.join(","))
 }
 

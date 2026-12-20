@@ -3,10 +3,12 @@
 # cargo-deny の 4 検査と cargo-audit を、ルートと crates/trial-deps/fuzz の 2 つの lockfile で固定の argv で流す。取得はしない。
 # cargo-deny は `--locked --disable-fetch`。cargo-audit 0.22.2 には `--locked` が無く、`--no-fetch --file Cargo.lock` と cwd の固定・
 #   lockfile が通常のファイルであることの事前確認で代える（「cargo-audit に --locked が付く」は成り立たない）。
-# 実行の前後の不変の確認は 4/4、記録の様式は 3/4。ここの出力は記録の様式ではない。引数・argv を変える環境変数は取らない（DPOL-30〜32）。
-# 限界: HOME の差し替え・偽の git リポジトリ・DB の git 設定の細工・実行中の DB の更新（TOCTOU）は防げない。DB のロックは取らない。
+# 実行の前後で 2 つの DB（clean・main 上・実行の前の HEAD のまま）と各 Cargo.lock（通常のファイル・内容の sha256）が同じかを確かめる（4/4）。
+#   記録の様式は 3/4。ここの出力は記録の様式ではない。引数・argv を変える環境変数は取らない（DPOL-30〜32）。
+# 限界: 前後の比較のため、途中で変わって戻った変化・1 回の実行の最中の変化（TOCTOU）は見えない。同じ内容での書き直しは不変と扱う。
+#   HOME の差し替え・偽の git リポジトリ・DB の git 設定の細工は防げない。DB のロックは取らない。変化は直さず戻さない。
 # 出力は版・件数・advisory ID だけ。道具の生の出力と絶対パスは出さない（SECR-23）。
-# 終了コード: 0 全て合格 / 1 検出あり / 2 事前の条件の失敗・検査不能（fail-closed）。
+# 終了コード: 0 全て合格 / 1 検出あり / 2 事前の条件の失敗・検査不能・実行の前後で DB か Cargo.lock が変わった（fail-closed。1 より優先）。
 set -euo pipefail
 unset CDPATH
 for required_cmd in git python3 cargo-deny cargo-audit mktemp rm rmdir dirname basename; do
@@ -140,6 +142,25 @@ for rd in "${RUN_DIRS[@]}"; do
   done
 done
 
+# 6: 実行の前の控え。Cargo.lock の sha256 を変数に持つ（一時ファイルを足さない）。
+lock_sha() {
+  local sum
+  sum="$(python3 -I -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$1" 2> /dev/null)" || return 1
+  case "${sum}" in
+    *[!0-9a-f]* | '') return 1 ;;
+  esac
+  [ "${#sum}" -eq 64 ] || return 1
+  printf '%s' "${sum}"
+}
+lock_before=()
+for rd in "${RUN_DIRS[@]}"; do
+  sum="$(lock_sha "${ROOT_DIR}/${rd}/Cargo.lock")" || {
+    echo "error: cannot read ${rd}/Cargo.lock" >&2
+    exit 2
+  }
+  lock_before+=("${sum}")
+done
+
 tmp_dir="$(mktemp -d)"
 # shellcheck disable=SC2329 # trap から呼ばれる
 cleanup() {
@@ -271,6 +292,49 @@ for rd in "${RUN_DIRS[@]}"; do
     in_dir "${ROOT_DIR}/${rd}" \
     cargo-audit audit --no-fetch --file Cargo.lock --json
 done
+
+# 実行の後の照合。変化は固定の語だけで出す（パス・ハッシュ値は出さない。SECR-23）。変化・読めない形は 2。
+inv_changed=()
+inv_unreadable=0
+for db in "${audit_db}" "${deny_db}"; do
+  if [ "${db}" = "${audit_db}" ]; then dbl="advisory db (cargo-audit)"; else dbl="advisory db (cargo-deny)"; fi
+  if [ ! -d "${db}" ] || ! db_clean "${db}"; then
+    inv_changed+=("${dbl}")
+    continue
+  fi
+  cur_ref="$(run_git -C "${db}" symbolic-ref -q HEAD 2> /dev/null)" || cur_ref=""
+  cur_head="$(db_head "${db}")" || { inv_unreadable=1; continue; }
+  if [ "${cur_ref}" != "refs/heads/${ADVISORY_BRANCH}" ] || [ "${cur_head}" != "${head_a}" ]; then
+    inv_changed+=("${dbl}")
+  fi
+done
+i=0
+for rd in "${RUN_DIRS[@]}"; do
+  if [ "${rd}" = "." ]; then label="<root>"; else label="<root>/${rd}"; fi
+  lf="${ROOT_DIR}/${rd}/Cargo.lock"
+  if [ ! -f "${lf}" ] || [ -L "${lf}" ]; then
+    inv_changed+=("${label}/Cargo.lock")
+  elif cur_sum="$(lock_sha "${lf}")"; then
+    [ "${cur_sum}" = "${lock_before[${i}]}" ] || inv_changed+=("${label}/Cargo.lock")
+  else
+    inv_unreadable=1
+  fi
+  i=$((i + 1))
+done
+# changed と unreadable は併発しうるので独立に出し、どちらも無いときだけ unchanged
+if [ "${#inv_changed[@]}" -gt 0 ]; then
+  for item in "${inv_changed[@]}"; do
+    echo "audit-run: invariant: changed (${item})"
+  done
+  worst=2
+fi
+if [ "${inv_unreadable}" -ne 0 ]; then
+  echo "audit-run: invariant: unreadable"
+  worst=2
+fi
+if [ "${#inv_changed[@]}" -eq 0 ] && [ "${inv_unreadable}" -eq 0 ]; then
+  echo "audit-run: invariant: unchanged"
+fi
 
 case "${worst}" in
   0) echo "audit-run: result: ok" ;;

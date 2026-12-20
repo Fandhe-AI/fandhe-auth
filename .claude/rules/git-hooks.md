@@ -117,6 +117,7 @@ description: >
         （→ 2026-12-17（#5219）: part 21 を足した。`check-non-exhaustive.sh` を使い捨ての workspace で通しで流す負の試験で、cargo と clippy が要る（無ければ CI では失敗、ローカルでは SKIP）。part 17〜20 も実体にある。上の文は記録した時点のもので、書き換えない）
         （→ 2026-12-19（#296）: part 22 を足した。`check-db-writes.sh`（cargo 不要）と `check-db-deps.sh`（cargo が要る。無ければ CI では失敗、ローカルでは SKIP）を使い捨ての workspace で流し、足すと 1・検査不能は 2 になる対照と、`check.sh` の結線の試験を持つ。part 12 の `lint.sh` の試験にも `check-db-deps.sh` を足した。上の文は記録した時点のもので、書き換えない）
         （→ 2026-12-19（#309）: part 12 の `lint.sh` の試験に `check-openssl-roots.sh`・`check-openssl-direct.sh`・`check-jwt-backend.sh` を足した。上の文は記録した時点のもので、書き換えない）
+        （→ 2026-12-19（#332）: part 12 に `check-jwt-features.sh` の結線・ci.yml の lint ジョブの step・`install-cargo-deny.sh` の負の試験を足した。上の文は記録した時点のもので、書き換えない）
         （→ 2026-12-19（#370。TASK-679 1/4）: part 25 を足した（part 24 は別の変更が使う）。`fetch-advisory-db.sh`（`make audit-fetch`）を、偽の git・cargo-deny・cargo-audit で通信せずに流す。リモートの取得がちょうど 1 回であること・2 つの DB の HEAD の一致・変更のある DB の停止（2）・取得の失敗（2）・設定の違反（1）を固定する）
 5. 編集後に以下を実行し、summary の合計時間をユーザーへ報告する（1 秒以上なら構成を見直す）
 

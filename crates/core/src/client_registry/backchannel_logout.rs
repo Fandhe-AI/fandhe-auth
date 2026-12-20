@@ -4,8 +4,9 @@
 //! （`A-2026-10-16-16` の (3)・`D-2026-10-17-29` の (1)）。項目が省略されていれば検査しない。
 //! 名前解決も接続もしない（`HOST-7`）。検査を外す引数・設定は置かない（`DPOL-32`）。
 //! 理由は値（scheme・host・userinfo を含む）を持たない（`SECR-11`・`SECR-23`）。
+//! userinfo つきは host・port の解析より前に専用の理由で拒否する（`D-2026-10-17-65` の (2)）。
 //! 自前の最小限の解析で、人の確認（`TASK-83`）は未了。`load::load_registrations` が必ず呼ぶ。
-//! TODO(#433): userinfo の専用の理由。TODO(#434): 開発構成の例外。TODO(#435): 1 クライアント 1 件の制約。
+//! TODO(#434): 開発構成の例外（userinfo の判定を飛ばさない）。TODO(#435): 1 クライアント 1 件の制約。
 //! 許すネットワークの CIDR と送出時の宛先の検査は `TASK-389`・`TASK-401`。
 
 use std::fmt;
@@ -20,8 +21,10 @@ pub(super) const ITEM: &str = "backchannel_logout_uri";
 pub(crate) enum BackchannelLogoutReason {
     /// https 以外の scheme。
     NotHttps,
-    /// 解釈できない URL（userinfo つきを含む。#433 までの fail-closed）。
+    /// 解釈できない URL。
     Malformed,
+    /// 宛先にユーザー情報（`user:pass@` の形）を含む（`D-2026-10-17-65` の (2)）。
+    UserInfo,
 }
 
 /// 項目名つきの拒否。入力の値は持たない。
@@ -47,6 +50,7 @@ impl fmt::Display for BackchannelLogoutRejected {
         let why = match self.reason {
             BackchannelLogoutReason::NotHttps => "must be an https URL",
             BackchannelLogoutReason::Malformed => "is not a valid URL",
+            BackchannelLogoutReason::UserInfo => "must not contain user information",
         };
         write!(f, "{}: {why}", self.item)
     }
@@ -90,8 +94,19 @@ fn authority_ok(authority: &str) -> bool {
     host_ok(host) && port.is_none_or(port_ok)
 }
 
+/// authority（`//` の後から最初の `/`・`?`・`#` の手前まで）を切り出す。
+fn split_authority(rest: &str) -> (&str, &str) {
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    rest.split_at(end)
+}
+
+/// authority に `@` があればユーザー情報つき。host・port の解析より前に判定する。
+fn has_userinfo(authority: &str) -> bool {
+    authority.contains('@')
+}
+
 fn judge(raw: &str) -> Result<(), BackchannelLogoutReason> {
-    use BackchannelLogoutReason::{Malformed, NotHttps};
+    use BackchannelLogoutReason::{Malformed, NotHttps, UserInfo};
     if raw.is_empty() || !raw.bytes().all(char_ok) {
         return Err(Malformed);
     }
@@ -105,8 +120,11 @@ fn judge(raw: &str) -> Result<(), BackchannelLogoutReason> {
         return Err(NotHttps);
     }
     let rest = rest.strip_prefix("//").ok_or(Malformed)?;
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    if authority_ok(&rest[..end]) && url_syntax::percent_encoding_ok(&rest[end..]) {
+    let (authority, tail) = split_authority(rest);
+    if has_userinfo(authority) {
+        return Err(UserInfo);
+    }
+    if authority_ok(authority) && url_syntax::percent_encoding_ok(tail) {
         Ok(())
     } else {
         Err(Malformed)

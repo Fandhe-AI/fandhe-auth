@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # 本番 crate 全体で `rsa`（RUSTSEC-2023-0071）が 0 件であることを、cargo-deny の bans と `cargo tree -i rsa` の 2 経路で検査する（TASK-669 (2/4)・DPOL-18）。
-# 呼び出し元: `make rsa-absent`。`make lint`・CI へはまだ結線しない（TASK-669 4/4）。検査を外す引数・環境変数は作らない（DPOL-30〜32）。
+# 呼び出し元: `make rsa-absent`・CI の lint ジョブの別 step（cargo-deny が要るため `make lint` には入れない。TASK-669 4/4）。検査を外す引数・環境変数は作らない（DPOL-30〜32）。
 #
 # 規則（どれも Claude の読み・案で〔提案〕・暫定。決めるのは人。ACPT-7）:
 #   B1  厳格版 deny.toml の bans の診断（code が banned で crate が rsa）が 1 件以上。終了コードでは判定しない（wildcard 等の別の error でも 2 になるため）。
 #   T1  `cargo tree -e normal,build --target all -i rsa`（本番メンバー + PROD_FEATURES）に木が出る。「一致なし」と木が空（ABSENT）は合格、それ以外の失敗は検査不能（2）。
+#       cargo のロック待ちの通知（`Blocking waiting for file lock on package cache` の 1 行）だけは判定に使わない。
 #   C1  deny.toml の形: [bans] deny に crate が版なしの `rsa` の要素がちょうど 1 つで、キーは crate・reason だけ（wrappers 等で緩めない）。
 #       [graph] は all-features = true だけ（exclude・targets 等の絞り込みなし）。
 # bans の rsa 以外の error・warning は参考の件数だけ出し、合否に入れない。bans に別の error が残る間は DPOL-18 を満たしたとは言わない。
@@ -96,6 +97,10 @@ for b in bad:
 sys.exit(1 if bad else 0)
 '
 
+# 他の cargo と同時に動くと、cargo が標準エラーに出す待ちの通知（package cache のロック待ち）。結果の分類では無視する 1 種類だけ。
+# 末尾までの完全一致（類似の文は無視しない）。再試行や -q では避けない（標準エラーの他の行は今までどおり判定に使う）。
+LOCKWAIT_RE='^[[:space:]]*Blocking waiting for file lock on package cache$'
+
 # shellcheck disable=SC2016
 NOMATCH_MSG='error: package ID specification `rsa` did not match any packages'
 
@@ -106,13 +111,17 @@ judge_bans() {
 
 # classify_tree <終了コード> <stdout のファイル> <stderr のファイル>: HIT / ABSENT / NONE を出す。それ以外は 2。
 classify_tree() {
-  local rc="$1" out="$2" err="$3" n
+  local rc="$1" out="$2" err="$3" n sz nonul
+  # 標準エラーに NUL があると grep がバイナリ扱いにして行の判定が狂い得る。読み方を変えず、検査不能（2）に倒す。
+  sz="$(wc -c <"${err}" 2>/dev/null)" || return 2
+  nonul="$(tr -d '\000' <"${err}" 2>/dev/null | wc -c)" || return 2
+  [ -n "${sz}" ] && [ "${sz}" = "${nonul}" ] || return 2
   if [ "${rc}" -eq 0 ]; then
     if [ -s "${out}" ]; then
       echo HIT
       return 0
     fi
-    n="$(grep -v -e '^[[:space:]]*$' -e '^To find dependencies that require' "${err}" 2>/dev/null | grep -cvx 'warning: nothing to print\.' || true)"
+    n="$(grep -v -e '^[[:space:]]*$' -e "${LOCKWAIT_RE}" -e '^To find dependencies that require' "${err}" 2>/dev/null | grep -cvx 'warning: nothing to print\.' || true)"
     if [ "${n}" = "0" ] && grep -qx 'warning: nothing to print\.' "${err}" 2>/dev/null; then
       echo ABSENT
       return 0
@@ -120,8 +129,8 @@ classify_tree() {
     return 2
   fi
   [ -s "${out}" ] && return 2
-  # help: の行と空行は無視する。残りは rsa についての一致なしの 1 種類だけ。
-  n="$(grep -v -e '^[[:space:]]*$' -e '^help:' "${err}" 2>/dev/null | grep -cvxF "${NOMATCH_MSG}" || true)"
+  # help: の行・空行・ロック待ちの行は無視する。残りは rsa についての一致なしの 1 種類だけ。
+  n="$(grep -v -e '^[[:space:]]*$' -e "${LOCKWAIT_RE}" -e '^help:' "${err}" 2>/dev/null | grep -cvxF "${NOMATCH_MSG}" || true)"
   if [ "${n}" = "0" ] && grep -qxF "${NOMATCH_MSG}" "${err}" 2>/dev/null; then
     echo NONE
     return 0
@@ -177,6 +186,20 @@ texpect() {
   [ "${grc}" -eq 0 ] || got=ERR
   if [ "${got}" != "$5" ]; then
     log "FAIL selftest $1: got ${got} (expected $5)"
+    exit 1
+  fi
+}
+
+# texpect_nul <id> <終了コード> <stderr の printf 書式（\0 で NUL を入れる）> <期待>: NUL を含む標準エラーの合成（bash の変数は NUL を持てないため書式で渡す）。
+texpect_nul() {
+  local grc=0 got
+  : >"${WORK}/t.out"
+  # shellcheck disable=SC2059
+  printf "$3" >"${WORK}/t.err"
+  got="$(classify_tree "$2" "${WORK}/t.out" "${WORK}/t.err")" || grc=$?
+  [ "${grc}" -eq 0 ] || got=ERR
+  if [ "${got}" != "$4" ]; then
+    log "FAIL selftest $1: got ${got} (expected $4)"
     exit 1
   fi
 }
@@ -251,6 +274,30 @@ selftest() {
   texpect T1e 101 "" $'error: failed to parse lock file\n' ERR
   texpect T1f 101 "" "${nm}"$'\nerror: failed to get `x`\n' ERR
   texpect T1g 0 "" "" ERR
+  # 一致なしの文と木の出力が同時にある（標準出力が空でない失敗）は検査不能
+  texpect T1h 101 $'rsa v0.1.0\n' "${nm}"$'\n' ERR
+  # NUL を含む標準エラーは検査不能（他が合格する本文に NUL の行を足す）
+  texpect_nul T1i 101 "${nm}"'\n\0x\n' ERR
+  texpect_nul T1j 101 "${nm}"'\n\0\n' ERR
+  texpect_nul T1k 101 '\0'"${nm}"'\n' ERR
+  texpect_nul T1l 0 'warning: nothing to print.\n\0x\n' ERR
+  texpect_nul T1m 0 'warning: nothing to print.\n' ABSENT
+  texpect_nul T1n 101 "${nm}"'\n' NONE
+  # T2: 他の cargo とのロック待ちの行（LOCKWAIT_RE が無視する 1 種類だけ。ERR の各行は他が合格する本文と組んで、類似の行だけが ERR の理由になる）
+  local lw=$'    Blocking waiting for file lock on package cache\n'
+  texpect T2a 101 "" "${lw}${nm}"$'\n\nhelp: a package with a similar name exists: `psl`\n' NONE
+  texpect T2b 0 "" "${lw}"$'warning: nothing to print.\n\nTo find dependencies that require specific target platforms, try x\n' ABSENT
+  texpect T2c 0 $'rsa v0.1.0\n' "${lw}" HIT
+  texpect T2d 101 "" "${lw}"$'error: failed to parse lock file\n' ERR
+  texpect T2e 0 "" "${lw}"$'warning: nothing to print.\nerror: other\n' ERR
+  texpect T2f 0 "" "${lw}" ERR
+  texpect T2g 101 "" "${lw}" ERR
+  texpect T2h 101 "" "${lw}${lw}${nm}"$'\n' NONE
+  texpect T2i 101 "" $'    Blocking waiting for file lock on package cache x\n'"${nm}"$'\n' ERR
+  texpect T2j 0 "" $'    Blocking waiting for file lock on package cache x\nwarning: nothing to print.\n' ERR
+  texpect T2k 101 "" $'    Blocking waiting for file lock on package cache.\n'"${nm}"$'\n' ERR
+  texpect T2l 101 "" $'    Blocking waiting for file lock on the package cache\n'"${nm}"$'\n' ERR
+  texpect T2m 0 "" $'x Blocking waiting for file lock on package cache\nwarning: nothing to print.\n' ERR
 
   # B: cargo-deny の出力の読み（合成）
   local s='{"fields":{"bans":{"errors":0,"helps":0,"notes":0,"warnings":0}},"type":"summary"}'$'\n'
@@ -266,7 +313,7 @@ selftest() {
   bexpect B1h 1 "${s}" 2
   bexpect B1i 0 "${s}${s}" 2
 
-  log "selftest ok (F1-F7, C1, T1, B1)"
+  log "selftest ok (F1-F7, C1, T1, T2, B1)"
 }
 
 cleanup() { chmod -R u+rwx "${WORK}" 2>/dev/null || true; rm -rf "${WORK}" 2>/dev/null || true; }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # jsonwebtoken の暗号 backend の feature が `aws_lc_rs` だけであることを `cargo tree -e features` で検査する（TASK-669 (1/4)・DPOL-17）。
-# 呼び出し元: `make jwt-features`。`make lint`・CI へはまだ結線しない（TASK-669 4/4）。検査を外す引数・環境変数は作らない（DPOL-30〜32）。
+# 呼び出し元: `make jwt-features`・`make lint`（scripts/lint.sh の末尾。TASK-669 4/4）。検査を外す引数・環境変数は作らない（DPOL-30〜32）。
 #
 # 規則（どれも Claude の読み・案で〔提案〕・暫定。決めるのは人。ACPT-7）。名前は完全一致。`jsonwebtoken` の package の節ごとに判定する:
 #   F1  節の feature に `rust_crypto` がある（`rsa` を引く道。DPOL-17 の本体）。

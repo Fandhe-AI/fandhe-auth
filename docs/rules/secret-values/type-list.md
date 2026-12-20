@@ -38,6 +38,8 @@
 - `crates/core/tests/db_contract_token.rs` の `Row`（`SecretString` を持つ試験専用の模擬の行。非公開で `Debug` は実装しない。TASK-594・SECR-10・SECR-29・SECR-32）
 - `crates/core/tests/db_contract_principal_sessions.rs` の `Row`・`Model`（`Row` は `SessionId` を持ち、`Model` は `Row` を入れる。どちらも試験専用の模擬。非公開で `Debug` は実装しない。TASK-608 2/8・SECR-10・SECR-29・SECR-32）
 - `crates/core/tests/db_contract_session_principal.rs` の `Row`・`Model`（`Row` は提示された値を `SecretString`、識別子を `SessionId` で持ち、`Model` は `Row` を入れる。どちらも試験専用の模擬。非公開で `Debug` を実装しない。TASK-625 1/6・SECR-10・SECR-29・SECR-32）
+- `fandhe-auth-core` の `NewFirstPasskeyGrant`・`FirstPasskeyGrantRedemption`（`crates/core/src/db_contract/first_passkey_grant.rs`。公開。どちらも `SessionId` を持ち、`Debug` は固定の文字列。`sid` は返す口を持つが等値比較しない。TASK-796 2/6・SECR-10・SECR-29・SECR-30）
+- `crates/core/tests/db_contract_first_passkey_grant.rs` の `Row`・`Model`（`Row` は `SessionId` を持ち、`Model` は `Row` を入れる。どちらも試験専用の模擬。非公開で `Debug` を実装しない。TASK-796 2/6・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/src/contract/recovery_flow.rs` の `RecoveryFlowFixture`（非公開。旧い復旧コードの秘密部を実行時に作って `SecretString` で持つ試験専用の入れ物。`Debug` は固定の文字列の手書き。TASK-621 3/6・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/src/contract/recovery_flow.rs` の `RecoverySeedPlan`（公開。`PresentedRecoveryCode` と `SessionId` を持つ試験の準備専用の入れ物。`Debug` は実装しない。TASK-621 3/6・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/tests/recovery_code_concurrent.rs` の `Entry`（`SecretString` を持つ試験専用の模擬の行。非公開で `Debug` は実装しない。SECR-10・SECR-29・SECR-32）
@@ -108,3 +110,6 @@
 - `fandhe-auth-it-harness` の `Needle`・`Index`（`crates/it-harness/src/secret_scan/needle.rs`。crate 内。針を 16 進の `SecretString` で持ち、生バイトは照合の間だけ局所に置く。索引の鍵は先頭 8 バイトのハッシュ。`Debug` は固定の文字列で、試験で値が出ないことを確かめる。TASK-500 3/6・SECR-10・SECR-29・SECR-30・SECR-33。試験専用の入れ物）
 - `fandhe-auth-it-harness` の `PowerControl`（`crates/it-harness/src/secret_scan/control.rs`。試験専用。対照用の登録簿と構成ごとの面を持つ入れ物で、値は `ValueRegistry` の `SecretString` のまま。`Debug` は面の数だけ。TASK-500 4/6・SECR-10・SECR-11・SECR-32。試験専用の入れ物）
 - `fandhe-auth-core` の `DeliveredCode`（`crates/core/src/delivered_code.rs`。crate 内限定の `pub(crate)`。メール・SMS で届けるコードを `SecretString` で持ち、`Debug` は固定の文字列。取り出しは `expose` だけ。TASK-764 1/10・AMTH-8・LIFE-63・SECR-10・SECR-29・SECR-30）
+- `fandhe-auth-core` の `UntrustedExternalInput`（`crates/core/src/external_assertion/untrusted.rs`。公開。検証前の外部入力の値を `SecretString` で持ち、取り出しは `expose_for_verification` だけ。`Debug` は種別だけを出し値を出さない。`Display`・`Serialize`・`PartialEq` は実装しない。TASK-732 2/8・PLG-12・SECR-10・SECR-29・SECR-32）
+- `crates/core/src/low_entropy_hmac/tests.rs` の `RingMac`（HMAC の鍵を `ring::hmac::Key` で持つ試験専用の口。鍵は実行時に作る。`Debug`・`Display`・`Clone` は実装せず、型の検査で確かめる。試験 module 内の非公開の型。TASK-504 3/8・SECR-10・SECR-29・SECR-32）
+- `crates/core/src/low_entropy_hmac/tests.rs` の `RecordingMac`（`SecretString` で期待する値を持つ試験専用の代替の口。呼び出しごとの一致の真偽だけを記録し、入力は残さない。`Debug`・`Display`・`Clone` は実装せず、型の検査で確かめる。試験 module 内の非公開の型。TASK-504 3/8・SECR-10・SECR-29・SECR-32）
