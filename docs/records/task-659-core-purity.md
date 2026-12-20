@@ -230,3 +230,38 @@ CI で流れた証拠: 未検証（PR の CI の `lint` ジョブのログの `o
 走査は発見的で、通っても `DPOL-1` を満たしたとも「確定」とも読まない（`ACPT-7`・`CG-2`）。
 
 判定: （人が記入）
+
+## 6/8 property test の枠（#1674）
+
+目的と範囲: 時刻・乱数・ID を引数で受ける判定を、同じ入力から 2 回流して出力が一致することで確かめる枠を置く（`DPOL-3`）。範囲外は 10,000 例の実行と反例 0 件の記録（#1675）、期限の判定と時刻の列の根拠（#1676。`TASK-593` から引く）、継続（`TASK-116`）。この段では 10,000 例の設定・「反例 0 件」の主張・`TASK-593` の参照は足していない。
+
+足したもの（いずれも試験ビルドだけ。本番の型・関数の可視性と derive は変えていない）:
+
+- 枠 `purity_frame`（名前は暫定）: 例数の置き場 `PURITY_CASES`・設定 `config()`・失敗の表示を固定文字列にする包み型 `Generated`・2 回流して比べる `same_output`。
+- 乱数の再生器 `ScriptedRng`（`ports/fixed.rs`）: 生成したバイト列を乱数の出力として入れる。予測できる値で、暗号論的な乱数ではない。
+- 対象 4 つ: 招待の判定（`invitation::decide_reason`。時刻・期限・一度だけの消費）、貸出の期限（`db_contract::outbox_lease_expires_at_ms`）、乱数から作る ID（`access_claims::jti::new_access_jti`）、外部ログインの期限（`FlowTtl::expires_at`。private の module のため `external_login` の子の試験に置いた）。
+- 扱わなかった対象（7/8 以降か `TASK-116` で足すかを人が決める。Claude の案）: `passkey_state::StateId::generate`（比較に `expose()` が要り `SECR-16` の呼び出し箇所に関わる）、`api_key` の ID 生成、外部ログインの state・nonce・`code_verifier` の生成、再使用の検知・再認証の要否の判定関数。
+
+守り方（`SECR-23`・`SECR-26`）: `failure_persistence: None`（回帰の記録ファイルを木にもディスクにも残さない）、生成値は `Generated` に入れる、assert は固定の文言で値を書式に入れない。
+
+例数: 256 を `PURITY_CASES` の 1 箇所に置いた。proptest の既定と同じで、PoC のパラメータであり要件の値ではない。
+
+依存の追加: core の dev-dependencies に proptest 1.12.0（feature `std` だけ）。理由は `DPOL-3` の property test。承認は `D-2026-12-14-1` の (3)(c) の常設で、期限は 2027-06-14。`Cargo.lock` の差分は core の依存の並びの 1 行だけ（新しい package・版の追加なし）。本番の依存の木は 1/8 と同じ 4 件のまま。
+
+実行した検査（ローカル。CI の値ではない）:
+
+| コマンド | 結果 |
+| --- | --- |
+| `cargo test --locked -p fandhe-auth-core --lib purity` | 10 件成功（自己試験 5・対象 5） |
+| `make lint`（`core-deps` を含む） | ok |
+| `make core-calls` | ok（K1〜K6 が 0 件。新しい 3 ファイルは試験専用） |
+| `make secret-impl`・`make crate-deps` | ok |
+| `cargo tree --locked -i proptest -e normal,build --target all` | 本番の辺からの逆依存なし |
+
+陽性対照: `same_output` が、隠れたカウンタと、閉包の外で共有した状態を持つ乱数で不一致（`false`）を返すことを自己試験で確かめた（`f(x) == f(x)` が常に通る空振りの検査になっていないこと）。
+
+限界: core に `IdGen` は無く、ID は `&dyn Rng` から作る生成器で扱った。proptest の入力の生成は試験側の乱数で、本番の純粋性とは別。この枠があっても `DPOL-3` を満たしたことにはならない（`ACPT-7`・`CG-2`）。
+
+未決（人が決める）: 対象の広げ方、module 名、例数（7/8）。
+
+判定: （人が記入）

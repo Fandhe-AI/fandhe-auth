@@ -819,6 +819,8 @@ mod flow_store_contract_tests;
 #[cfg(test)]
 mod flow_store_tests;
 #[cfg(test)]
+mod flow_ttl_purity_tests;
+#[cfg(test)]
 mod flow_ttl_tests;
 #[cfg(test)]
 mod nonce_tests;
