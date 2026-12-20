@@ -166,6 +166,7 @@ crate の段階と一覧の記録は `docs/records/task-714-crate-stages.md` に
 | `make license-exceptions` | `scripts/check-license-exceptions.sh` | `deny.toml` の LGPL の例外（`r-efi@=6.0.0`）の前提を検査する（`cargo metadata --locked` と `Cargo.lock` で `r-efi` が crates.io 由来・6.0.0・`MIT OR Apache-2.0 OR LGPL-2.1-or-later` の 3 項の OR であること、`deny.toml` の例外が 1 件だけで別の例外のファイルが無いこと。DPOL-22・DPOL-24・TASK-673 3/6）。`make lint` の末尾からも呼ぶ。自己試験つき。`cargo deny` 単独の実行では例外がそのまま効く。名前は暫定。終了コード 0 / 1（違反か自己試験の失敗）/ 2（検査不能） |
 | `make audit-cfg` | `scripts/check-audit-config.sh fetch` | 取得の前の段（`CARGO_HOME` は未設定か空だけ）。cargo-audit が読む設定（cwd の `.cargo/audit.toml`・`CARGO_HOME` の `audit.toml`・repo 内の同名ファイル）が無いこと（承認済みは無し）を検査する。cargo-audit 0.22.2 の読み込み先の実測に基づき、版が違えば検査不能（2）。cargo-audit は流さない（DPOL-34・TASK-679。名前は暫定） |
 | `make audit-cfg-nofetch` | `scripts/check-audit-config.sh no-fetch` | 取得なしの段。上に加えて、advisory-db が git の作業ツリーの最上位で advisory が 1 件以上あり、変更（未追跡・無視されたファイルを含む）が無いことを確かめる（DPOL-33・DPOL-34・TASK-679。名前は暫定） |
+| `make audit-fetch` | `scripts/fetch-advisory-db.sh` | advisory DB の取得を 1 回に固定する入口（DPOL-33・TASK-679 1/4。名前は暫定）。git で 1 回だけ取得し、cargo-deny 用の DB は cargo-audit 用の DB からローカルで埋めて同じ commit にそろえる。変更のある DB・fast-forward できない DB は消さず 2 で止める。通信する |
 | `make it-db` | `scripts/it-db.sh` | ハーネスの DB 結合試験（Docker 必須・`#[ignore]` の試験を流す。CI では流さない。名前は暫定） |
 | `make it-db-ci` | `scripts/it-db-ci.sh` | CI の DB ジョブの入口（Docker・Docker Compose・openssl 必須・枠の試験 `db_job_frame` だけを流す。0 件は失敗。名前は暫定） |
 | `make e2e-chrome` | `scripts/e2e-chrome.sh` | ハーネスの Chrome の E2E（chromedriver 必須・`#[ignore]` の試験を流す。結果は〔仮想〕。CI では流さない。名前は暫定） |
