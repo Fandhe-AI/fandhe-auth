@@ -4,9 +4,12 @@
 //! （`AGCR-4`・`AGCR-6` の担当の分割。`D-2026-10-16-14` の (10)）。本体に本番の値を置かない。
 //! 入力は `load::load_registrations` だけを通し、検査を外す経路を持たない。
 //! 他のクライアントと同じ 1 回の読み込みの試験は `integration_tests`（2/4）。
+//! 登録のとおりの適用の試験は `apply_tests`（3/4）。
 
 use super::load::{RegistrationEntry, RegistrationValue as V};
 
+#[cfg(test)]
+mod apply_tests;
 #[cfg(test)]
 mod integration_tests;
 #[cfg(test)]
