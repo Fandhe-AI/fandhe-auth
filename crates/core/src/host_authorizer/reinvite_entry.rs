@@ -6,7 +6,8 @@
 //! 方法の語から列挙への変換は組込み先の担当で、知らない語は別の方法に読み替えず `None` で渡す。
 //! 通っても承認ではない。認可の印・本人のセッション・再認証の窓の判定が別に要る（HAPR-1・HOST-16）。
 //! 判定へは `bool` と方法だけを渡し（[`ReinviteConfirmation::approval_input`]）、注記は監査の保存にだけ渡す（HAPR-9）。
-//! 運用コマンドの attest の入口は #553 が同じ型で足す。名前・公開範囲は仮称で人の確認待ち（`D-2026-12-11-5` の (5)(c)。`ACPT-7`）。
+//! 入口は 2 つだけ（HAPR-8）。管理者の本文の [`accept_admin_body`] と、運用コマンドの attest の [`accept_ops_attest`]。
+//! 名前・公開範囲は仮称で人の確認待ち（`D-2026-12-11-5` の (5)(c)。`ACPT-7`）。
 
 use core::fmt;
 
@@ -83,6 +84,28 @@ pub(crate) fn accept_admin_body(
     confirm(body.human_confirmed, body.method, body.attestation_id)
 }
 
+/// 運用コマンドの attest からデコードした値。無い欄は `None`。引数の解析・語から列挙への変換は組込み先の担当。
+pub(crate) struct OpsAttestInput<'a> {
+    pub(crate) human_confirmed: Option<bool>,
+    pub(crate) method: Option<HumanConfirmationMethod>,
+    pub(crate) attestation_id: Option<&'a str>,
+}
+
+impl fmt::Debug for OpsAttestInput<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("OpsAttestInput(..)")
+    }
+}
+
+/// 運用コマンドの attest を受ける入口。管理者の入口と同じ検査・同じ型を返す。
+/// - フラグが無いときは `None` で渡す。真で補わない。
+/// - 通っても承認ではない（HOST-16）。呼べる資格情報の制限は `TASK-457`、発行条件は `TASK-265`。
+pub(crate) fn accept_ops_attest(
+    input: OpsAttestInput<'_>,
+) -> Result<ReinviteConfirmation, ReinviteEntryRejected> {
+    confirm(input.human_confirmed, input.method, input.attestation_id)
+}
+
 /// 入口に共通の検査。全部そろい、確認が真のときだけ通す。
 fn confirm(
     human_confirmed: Option<bool>,
@@ -130,6 +153,7 @@ mod tests {
     assert_not_impl!(ReinviteConfirmation: From<bool>);
     assert_not_impl!(ReinviteConfirmation: Clone);
     assert_not_impl!(AdminReinviteBody<'static>: Default);
+    assert_not_impl!(OpsAttestInput<'static>: Default);
     assert_not_impl!(ReinviteEntryRejected: Default);
 
     const METHODS: [HumanConfirmationMethod; 3] = [
@@ -287,6 +311,112 @@ mod tests {
             let conf = ev.entry().confirmation().unwrap();
             assert!(conf.confirmed());
             assert_eq!(conf.id().as_str(), "id-1");
+        }
+    }
+
+    fn ops<'a>(
+        c: Option<bool>,
+        m: Option<HumanConfirmationMethod>,
+        id: Option<&'a str>,
+    ) -> OpsAttestInput<'a> {
+        OpsAttestInput {
+            human_confirmed: c,
+            method: m,
+            attestation_id: id,
+        }
+    }
+
+    #[test]
+    fn hapr_8_ops_attest_passes_for_every_method() {
+        for m in METHODS {
+            let c = accept_ops_attest(ops(Some(true), Some(m), Some("id-1"))).unwrap();
+            assert!(c.human_confirmed());
+            assert_eq!(c.attestation().method(), m);
+            assert_eq!(c.attestation().id().as_str(), "id-1");
+        }
+    }
+
+    #[test]
+    fn hapr_8_ops_attest_matches_admin_entry_for_all_inputs() {
+        let long = "a".repeat(65);
+        let ids: [Option<&str>; 7] = [
+            None,
+            Some(""),
+            Some("ok_Id-9"),
+            Some(&long),
+            Some("a\nb"),
+            Some("a b"),
+            Some("あ"),
+        ];
+        let methods = [None, Some(METHODS[0]), Some(METHODS[1]), Some(METHODS[2])];
+        for c in [None, Some(false), Some(true)] {
+            for m in methods {
+                for id in ids {
+                    let a = accept_admin_body(body(c, m, id));
+                    let o = accept_ops_attest(ops(c, m, id));
+                    let expect_ok = c == Some(true) && m.is_some() && id == Some("ok_Id-9");
+                    assert_eq!(o.is_ok(), expect_ok, "{c:?} {m:?} {id:?}");
+                    match (a, o) {
+                        (Ok(a), Ok(o)) => {
+                            assert_eq!(a.human_confirmed(), o.human_confirmed());
+                            assert_eq!(a.attestation().method(), o.attestation().method());
+                            assert_eq!(
+                                a.attestation().id().as_str(),
+                                o.attestation().id().as_str()
+                            );
+                        }
+                        (Err(a), Err(o)) => assert_eq!(a, o),
+                        _ => panic!("入口で結果が違う: {c:?} {m:?} {id:?}"),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hapr_8_ops_attest_without_flag_or_false_is_rejected() {
+        for m in METHODS {
+            for c in [None, Some(false)] {
+                assert!(accept_ops_attest(ops(c, Some(m), Some("id-1"))).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn hapr_9_ops_attest_hides_id() {
+        let i = ops(Some(true), Some(METHODS[0]), Some("id-secret-5"));
+        for s in [format!("{i:?}"), format!("{i:#?}")] {
+            assert!(!s.contains("secret") && !s.contains("id-"), "{s}");
+        }
+        let e =
+            accept_ops_attest(ops(Some(true), Some(METHODS[0]), Some("Sec-ret_77\n"))).unwrap_err();
+        let s = format!("{e} {e:?}");
+        assert!(!s.contains("Sec") && !s.contains("77"), "{s}");
+    }
+
+    #[test]
+    fn host_16_ops_attest_alone_is_not_approval() {
+        let a = ActorId::new("actor-1").unwrap();
+        let r = ResourceId::new("res-1").unwrap();
+        let mark = run(authorize_admin_action(
+            &AlwaysAllow,
+            &a,
+            AdminAction::Reinvite,
+            &r,
+        ))
+        .unwrap();
+        for m in METHODS {
+            let c = accept_ops_attest(ops(Some(true), Some(m), Some("id-1"))).unwrap();
+            assert!(matches!(
+                judge_human_approval(&mark, c.approval_input(true, true)),
+                HumanApprovalOutcome::ConditionsMet
+            ));
+            for (s, w) in [(false, true), (true, false), (false, false)] {
+                assert!(matches!(
+                    judge_human_approval(&mark, c.approval_input(s, w)),
+                    HumanApprovalOutcome::Refused(_)
+                ));
+            }
         }
     }
 }

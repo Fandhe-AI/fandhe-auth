@@ -134,6 +134,11 @@ fn debug_and_errors_do_not_show_values() {
         RegistryError::ModeMismatch,
         RegistryError::WriteFailed,
         RegistryError::CleanupFailed,
+        RegistryError::PlacementWritableByOthers,
+        RegistryError::ReadFailed,
+        RegistryError::UnknownFormat,
+        RegistryError::Truncated,
+        RegistryError::MalformedEntry,
     ];
     for e in errs {
         let s = format!("{e} {e:?}");

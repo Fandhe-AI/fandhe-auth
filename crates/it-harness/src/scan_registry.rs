@@ -15,6 +15,8 @@ use fandhe_auth_secret::SecretString;
 #[cfg(unix)]
 mod file;
 #[cfg(unix)]
+mod read;
+#[cfg(unix)]
 pub use file::RegistryFile;
 
 /// 登録簿の形式の識別子（仮置き。形式を変えたら末尾の版を上げる）。
@@ -75,6 +77,11 @@ impl RegistryKind {
         Self::ClientAssertion,
     ];
 
+    /// `label` の逆引き。未知の語は `None`。
+    pub fn from_label(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.label() == s)
+    }
+
     /// 書き出しに使う固定の ASCII の語。
     pub fn label(self) -> &'static str {
         match self {
@@ -130,6 +137,16 @@ pub enum RegistryError {
     WriteFailed,
     /// 後片付けに失敗した。
     CleanupFailed,
+    /// 置き場の親を、ほかの利用者が書き込めて sticky も無い（AAUD-30）。
+    PlacementWritableByOthers,
+    /// 登録簿のファイルを開けない・通常のファイルでない・読めない。
+    ReadFailed,
+    /// 形式の識別子が違う。
+    UnknownFormat,
+    /// 件数の行が無い・件数が合わない・末尾が欠けている。
+    Truncated,
+    /// 行の形・種類・段・16 進が不正。
+    MalformedEntry,
 }
 
 impl fmt::Display for RegistryError {
@@ -148,6 +165,13 @@ impl fmt::Display for RegistryError {
             Self::ModeMismatch => "scan registry error: unexpected permissions",
             Self::WriteFailed => "scan registry error: write failed",
             Self::CleanupFailed => "scan registry error: cleanup failed",
+            Self::PlacementWritableByOthers => {
+                "scan registry error: placement is writable by others"
+            }
+            Self::ReadFailed => "scan registry error: read failed",
+            Self::UnknownFormat => "scan registry error: unknown format",
+            Self::Truncated => "scan registry error: truncated registry",
+            Self::MalformedEntry => "scan registry error: malformed entry",
         })
     }
 }
