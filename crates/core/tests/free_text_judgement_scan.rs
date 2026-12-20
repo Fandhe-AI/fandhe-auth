@@ -1230,6 +1230,34 @@ fn idents(t: &str) -> Vec<String> {
     out
 }
 
+/// 型の文字列にある `impl` の境界の並び（`impl` の直後から、括弧の外の `,`・閉じ括弧・`=` まで）を返す。
+fn impl_bounds(ty: &str) -> Vec<String> {
+    let c: Vec<char> = ty.chars().collect();
+    let mut out = Vec::new();
+    for at in find_words(ty, "impl") {
+        let mut i = ty[..at].chars().count() + 4;
+        let mut nest = 0i32;
+        let mut b = String::new();
+        while i < c.len() {
+            match c[i] {
+                '<' | '(' | '[' => nest += 1,
+                '>' | ')' | ']' => {
+                    if nest == 0 {
+                        break;
+                    }
+                    nest -= 1;
+                }
+                ',' | '=' if nest == 0 => break,
+                _ => {}
+            }
+            b.push(c[i]);
+            i += 1;
+        }
+        out.push(b);
+    }
+    out
+}
+
 /// 型の文字列に生の文字列の葉が直接あるかを返す。使っている利用者定義の型は `out` に記録する。
 fn walk(ty: &str, cx: &Cx, depth: usize, seen: &mut BTreeSet<String>, out: &mut Out) -> bool {
     if depth > MAX_DEPTH {
@@ -1249,6 +1277,17 @@ fn walk(ty: &str, cx: &Cx, depth: usize, seen: &mut BTreeSet<String>, out: &mut 
                 out.unresolved.insert(format!("{g}::<関連型>"));
             }
             from = at + pat.len();
+        }
+    }
+    // HAPR-9: `impl Trait` の引数にも総称型と同じ境界検査を掛ける（引数の型の直下だけ）。
+    if depth == 0 {
+        for bound in impl_bounds(ty) {
+            let narrowing = idents(&bound)
+                .iter()
+                .any(|b| !KEYWORDS.contains(&b.as_str()) && !WEAK_BOUNDS.contains(&b.as_str()));
+            if !narrowing {
+                out.unresolved.insert(format!("<impl {}>", bound.trim()));
+            }
         }
     }
     for id in idents(ty) {
@@ -2345,6 +2384,10 @@ fn synthetic_positive_controls() {
         "const fn judge_conditions<T = String>(i: T) -> bool { true }",
         "const fn judge_conditions<T: std::fmt::Display>(i: T) -> bool { true }",
         "const fn judge_conditions<T: ToString>(i: T) -> bool { true }",
+        "const fn judge_conditions(i: impl std::fmt::Display) -> bool { true }",
+        "const fn judge_conditions(i: impl Clone) -> bool { true }",
+        "const fn judge_conditions(i: &impl Clone) -> bool { true }",
+        "const fn judge_conditions(i: Option<impl Clone + Send>) -> bool { true }",
     ] {
         let o = syn(src);
         assert!(
