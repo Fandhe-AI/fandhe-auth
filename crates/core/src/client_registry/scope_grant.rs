@@ -27,11 +27,14 @@ fn is_permitted(reg: &ClientRegistration, token: &str) -> bool {
     reg.default_scopes.contains(token) || reg.grantable_scopes.contains(token)
 }
 
-/// 要求の scope が許可の集合の内にあるか確かめる（token・refresh の経路でも使う）。
+/// 要求の scope が許可の集合の内にあるか確かめる（token・refresh の経路でも使う）。空の明示は `grant_scope` と同じく拒否する。
 pub(crate) fn check_registered(
     reg: &ClientRegistration,
     requested: &[String],
 ) -> Result<(), ScopeRejection> {
+    if requested.is_empty() {
+        return Err(ScopeRejection::EmptyRequest);
+    }
     if requested.iter().all(|t| is_permitted(reg, t)) {
         Ok(())
     } else {
@@ -46,9 +49,6 @@ pub(crate) fn grant_scope(
 ) -> Result<AuthCodeScope, ScopeRejection> {
     let mut granted: BTreeSet<String> = reg.default_scopes.clone();
     if let Some(explicit) = requested {
-        if explicit.is_empty() {
-            return Err(ScopeRejection::EmptyRequest);
-        }
         check_registered(reg, explicit)?;
         granted.extend(explicit.iter().cloned());
     }

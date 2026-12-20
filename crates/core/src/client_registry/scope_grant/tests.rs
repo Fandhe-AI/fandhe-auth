@@ -85,6 +85,8 @@ fn ocl11_check_registered_for_token_and_refresh() {
 fn ocl11_empty_explicit_is_rejected() {
     let r = reg(&["openid"], &["profile"]);
     assert_eq!(grant_scope(&r, Some(&[])).unwrap_err(), EmptyRequest);
+    // token・refresh の経路で直接呼んでも空は拒否する（fail-closed）
+    assert_eq!(check_registered(&r, &[]), Err(EmptyRequest));
 }
 
 #[test]
