@@ -126,8 +126,8 @@ fn sign5_ten_categories_by_kind_and_alg() {
 }
 
 #[test]
-fn sign5_both_algs_allowed_still_rejects_nine_categories() {
-    // SIGN-5: 両方式を許可しても、許可リスト外の区分を除く 9 区分は拒否のまま。
+fn sign5_both_algs_allowed_still_rejects_eight_categories() {
+    // SIGN-5: 両方式を許可しても、方式の書き換え・許可リスト外の 2 区分を除く拒否 8 区分（正常系を足して 9 区分）は拒否のまま。
     let mut rejected = 0;
     for kind in KINDS {
         for alg in ALGS {
