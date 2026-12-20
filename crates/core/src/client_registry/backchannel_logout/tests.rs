@@ -78,6 +78,7 @@ fn ocl13_malformed_is_rejected() {
         "https://rp.example/a%1",
         "https://rp.example/?q=%zz",
         "https://rp.example/#%4",
+        "https://rp%40evil.example/",
     ] {
         assert_eq!(verdict(u), Err(R::Malformed), "{u:?}");
     }
@@ -86,10 +87,65 @@ fn ocl13_malformed_is_rejected() {
 #[test]
 fn ocl13_userinfo_is_rejected() {
     // 資格情報らしい文字列は実行時に組み立てる（SECR-23）。
-    for userinfo in ["u", "u:p"] {
+    for userinfo in ["", "u", "u:p", "u:"] {
         let uri = format!("https://{userinfo}@rp.example/");
-        assert_eq!(verdict(&uri), Err(R::Malformed), "{userinfo}");
+        assert_eq!(verdict(&uri), Err(R::UserInfo), "{userinfo}");
     }
+}
+
+#[test]
+fn ocl13_userinfo_is_rejected_before_host_and_port() {
+    let at = "@";
+    for tail in [
+        "u:p@x@rp.example/",
+        "u:p@/",
+        "u:p@rp.example:0/",
+        "u@[2001:db8::1]/",
+        "rp.example@evil.example/",
+        "u:p@rp.example:8443/bcl",
+        "u:p@rp.example",
+    ] {
+        let uri = format!("https://{}", tail.replace('@', at));
+        assert_eq!(verdict(&uri), Err(R::UserInfo), "{tail}");
+    }
+}
+
+#[test]
+fn ocl13_at_sign_outside_authority_is_accepted() {
+    for u in [
+        "https://rp.example/a@b",
+        "https://rp.example/?m=a@b",
+        "https://rp.example/#a@b",
+        "https://rp.example:8443/a@b",
+    ] {
+        assert_eq!(verdict(u), Ok(()), "{u}");
+    }
+}
+
+#[test]
+fn ocl13_http_with_userinfo_stays_not_https() {
+    let uri = format!("{}://{}@rp.example/", "http", "u:p");
+    assert_eq!(verdict(&uri), Err(R::NotHttps));
+}
+
+#[test]
+fn ocl13_userinfo_rejection_carries_no_value() {
+    let secret_part = ["pa", "ss", "wd"].concat();
+    let uri = format!("{}://{}:{secret_part}@rp.example/bcl", "https", "alice");
+    let mut c = base("n", ClientType::Public);
+    c.backchannel_logout_uri = Some(uri);
+    let e: BackchannelLogoutRejected = check_backchannel_logout_uri(&c).unwrap_err();
+    assert_eq!(e.reason(), R::UserInfo);
+    for s in [e.to_string(), format!("{e:?}")] {
+        assert!(
+            !s.contains(&secret_part) && !s.contains("rp.example") && !s.contains("alice"),
+            "{s}"
+        );
+    }
+    assert_eq!(
+        e.to_string(),
+        "backchannel_logout_uri: must not contain user information"
+    );
 }
 
 #[test]
