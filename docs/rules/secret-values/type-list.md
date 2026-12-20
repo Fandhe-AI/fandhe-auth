@@ -103,4 +103,5 @@
 - `fandhe-auth-it-harness` の `ValueRegistry`（`crates/it-harness/src/scan_registry.rs`。試験専用。`RegistryEntry` を `Vec` で束ねて保持し、値は各 entry の `SecretString` のまま。追加だけで上書き・削除の口を持たない。`Debug` は件数だけ。TASK-500 2/6・SECR-10・SECR-11・SECR-29・SECR-32。試験専用の入れ物）
 - `fandhe-auth-it-harness` の `Surface`（`crates/it-harness/src/secret_scan.rs`。試験専用。走査する面の種類と中身。メモリ上の本文は 16 進の `SecretString` で持ち、読むときだけ局所に戻す。`Debug` は種類だけ。TASK-500 3/6・SECR-10・SECR-11・SECR-30・SECR-33。試験専用の入れ物）
 - `fandhe-auth-it-harness` の `Needle`・`Index`（`crates/it-harness/src/secret_scan/needle.rs`。crate 内。針を 16 進の `SecretString` で持ち、生バイトは照合の間だけ局所に置く。索引の鍵は先頭 8 バイトのハッシュ。`Debug` は固定の文字列で、試験で値が出ないことを確かめる。TASK-500 3/6・SECR-10・SECR-29・SECR-30・SECR-33。試験専用の入れ物）
+- `fandhe-auth-it-harness` の `PowerControl`（`crates/it-harness/src/secret_scan/control.rs`。試験専用。対照用の登録簿と構成ごとの面を持つ入れ物で、値は `ValueRegistry` の `SecretString` のまま。`Debug` は面の数だけ。TASK-500 4/6・SECR-10・SECR-11・SECR-32。試験専用の入れ物）
 - `fandhe-auth-core` の `DeliveredCode`（`crates/core/src/delivered_code.rs`。crate 内限定の `pub(crate)`。メール・SMS で届けるコードを `SecretString` で持ち、`Debug` は固定の文字列。取り出しは `expose` だけ。TASK-764 1/10・AMTH-8・LIFE-63・SECR-10・SECR-29・SECR-30）
