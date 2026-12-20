@@ -231,14 +231,15 @@ pub enum AdminAction {
     Reinvite,
     /// 停止。
     Suspend,
-    /// 再開。
-    Resume,
-    /// 削除。
-    Delete,
     /// API Key の発行。
     IssueApiKey,
     /// 他の本人の API Key の失効（`AMTH-24`。自分のキーの失効は認可を要しない）。
     RevokeApiKey,
+    // 判別値を変えないため、既存の列挙子の後ろに足す（cargo-semver-checks の enum_no_repr_variant_discriminant_changed）。
+    /// 再開。
+    Resume,
+    /// 削除。
+    Delete,
 }
 
 /// 認可の判定。2 値に閉じる。

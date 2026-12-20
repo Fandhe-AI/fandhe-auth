@@ -330,6 +330,25 @@ mod tests {
                 assert!(got.is_err());
             }
         }
+        // 確認済みでも方法が無い再招待は拒否する（MethodMissing）。
+        for i in 0..N {
+            let host = FakeHostAuthorizer::always(ALLOW);
+            let (a, r) = ids(i);
+            let ap = HumanApprovalInput {
+                human_confirmed: true,
+                method: None,
+                ..FULL()
+            };
+            let got = run(run_admin_operation(
+                &host,
+                AdminOperation::Reinvite,
+                &a,
+                &r,
+                ap,
+                Counting(effects.clone()),
+            ));
+            assert!(got.is_err());
+        }
         assert_eq!(effects.load(Ordering::SeqCst), 0);
     }
 
