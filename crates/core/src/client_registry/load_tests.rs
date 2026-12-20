@@ -4,9 +4,10 @@
 use fandhe_auth_secret::SecretString;
 
 use super::client_name::RejectionReason;
+use super::lifetime_limit::CommonLifetimeMax;
 use super::load::{
-    LoadFailure, RegistrationEntry, RegistrationValue as V, UnknownItem,
-    load_registrations as load_with_profile,
+    LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError,
+    RegistrationValue as V, UnknownItem, load_registrations as load_with_limit,
 };
 use super::{CLIENT_REGISTRATION_ITEM_NAMES, ClientType, TokenEndpointAuthMethod};
 use crate::provider_profile::ProviderProfile;
@@ -16,9 +17,17 @@ fn dev_profile() -> ProviderProfile {
 }
 use crate::signing_alg::SigningAlg;
 
+/// 試験用の共通の上限。既存の試験の宣言した上限より大きい値で、要件の値ではない。
+fn load_with_profile(
+    entries: Vec<RegistrationEntry>,
+    profile: ProviderProfile,
+) -> Result<LoadedRegistrations, RegistrationLoadError> {
+    load_with_limit(entries, profile, CommonLifetimeMax::new(u64::MAX))
+}
+
 fn load_registrations(
     entries: Vec<RegistrationEntry>,
-) -> Result<super::load::LoadedRegistrations, super::load::RegistrationLoadError> {
+) -> Result<LoadedRegistrations, RegistrationLoadError> {
     load_with_profile(entries, ProviderProfile::Production)
 }
 

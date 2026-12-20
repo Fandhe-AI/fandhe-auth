@@ -32,7 +32,8 @@ const LINK_FNS: [&str; 5] = [
     "last_login_at_ms",
 ];
 const NEW_PARAMS: [&str; 3] = ["ExternalIdentityLink", "i64", "Option<i64>"];
-const STORE_OUTPUTS: [&str; 4] = [
+const STORE_OUTPUTS: [&str; 5] = [
+    "IdentityUnlinkOutcome",
     "IdentityLinkOutcome",
     "Option<PrincipalId>",
     "Vec<ExternalIdentityKey>",
