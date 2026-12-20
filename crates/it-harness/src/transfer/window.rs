@@ -134,8 +134,9 @@ fn ages<'a>(
     let (mut lo, mut up) = (Vec::new(), Vec::new());
     for seq in seqs {
         let Some(st) = by_seq.get(seq) else { continue };
+        // a1 < a0（発行中の逆行）は下限が上限を上回るので、逆行として数えて両分布から外す。
         match (cut_now.checked_sub(st.a1), cut_now.checked_sub(st.a0)) {
-            (Some(l), Some(u)) => {
+            (Some(l), Some(u)) if st.a1 >= st.a0 => {
                 lo.push(l);
                 up.push(u);
             }
@@ -145,13 +146,13 @@ fn ages<'a>(
     (Dist::from_samples(lo), Dist::from_samples(up))
 }
 
-/// 切断点の写しに対し、`points`（狭義の昇順）の復元点ごとに失う件数と経過を数える。誤りは fail-closed で途中の結果を返さない。
+/// 切断点の写しに対し、`points`（狭義の昇順）の復元点ごとに失う件数と経過を数える。経過の計算と逆行の加算は `report` に含む点だけ。誤りは fail-closed で途中の結果を返さない。
 pub(super) fn sweep(
     cut: &RestoreCut,
     acks: &AckLog,
     stamps: &[Stamp],
     cut_now: Duration,
-    points: &[u32],
+    (points, report): (&[u32], &[u32]),
     restore_after: &mut dyn FnMut(u32) -> Result<Box<dyn TransferSource>, TrialError>,
     (batch_limit, max_batches): (NonZeroUsize, NonZeroUsize),
 ) -> Result<Sweep, TrialError> {
@@ -165,7 +166,14 @@ pub(super) fn sweep(
         let (loss, lost) =
             measure_restore_loss_detailed(cut, acks, restored.as_mut(), batch_limit, max_batches)
                 .map_err(TrialError::Loss)?;
-        let (lost_age_lower, lost_age_upper) = ages(lost.iter(), &by_seq, cut_now, &mut rev);
+        let (lost_age_lower, lost_age_upper) = if report.contains(&r) {
+            ages(lost.iter(), &by_seq, cut_now, &mut rev)
+        } else {
+            (
+                Dist::from_samples(Vec::new()),
+                Dist::from_samples(Vec::new()),
+            )
+        };
         out.push(WindowPoint {
             restore_point: r,
             loss,
@@ -212,6 +220,13 @@ impl RestoreWindowMeasurement {
         }
         let first = condition_of(&runs[0].trial).map_err(|_| WindowError::Render)?;
         let first_points = point_list(&runs[0]);
+        let issuances = runs[0].trial.report.plan().issuances();
+        if first_points.is_empty()
+            || !first_points.windows(2).all(|w| w[0] < w[1])
+            || first_points.last().is_some_and(|&l| l > issuances)
+        {
+            return Err(WindowError::InvalidPoints);
+        }
         for r in &runs[1..] {
             let c = condition_of(&r.trial).map_err(|_| WindowError::Render)?;
             if c != first || point_list(r) != first_points {

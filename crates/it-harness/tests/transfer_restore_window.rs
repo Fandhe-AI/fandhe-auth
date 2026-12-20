@@ -84,6 +84,10 @@ fn plan() -> TrialPlan {
     TrialPlan::new(ISSUANCES, 4, 4, 4, SourceKind::Memory, ClockKind::Fake).unwrap()
 }
 
+fn system_plan() -> TrialPlan {
+    TrialPlan::new(ISSUANCES, 4, 4, 4, SourceKind::Memory, ClockKind::System).unwrap()
+}
+
 fn points(v: &[u32]) -> RestorePoints {
     RestorePoints::new(v.to_vec(), &plan()).unwrap()
 }
@@ -345,7 +349,7 @@ fn aaud11_window_runs_with_system_clocks() {
     let log = shared.clone();
     let r = run_restore_window_trial(
         &mode,
-        &points(&[0, 3, 7]),
+        &RestorePoints::new(vec![0, 3, 7], &system_plan()).unwrap(),
         &mut |i| {
             let seq = u64::from(i) * 10;
             log.lock().unwrap().push(rec(seq));

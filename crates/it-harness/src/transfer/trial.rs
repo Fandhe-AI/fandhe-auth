@@ -166,6 +166,11 @@ pub struct TimedTransferTrial {
 }
 
 impl TransferTrialReport {
+    /// 試行の条件（復元点列の検査用）。
+    pub(super) fn plan(&self) -> &TrialPlan {
+        &self.plan
+    }
+
     /// 切断点での遅れの集計。
     pub fn at_cut(&self) -> &LagReport {
         &self.at_cut
@@ -526,7 +531,7 @@ where
                 &acks,
                 &stamps,
                 cut_now,
-                &all,
+                (&all, points.points()),
                 restore_after,
                 (plan.batch_limit, max_batches),
             )?;
