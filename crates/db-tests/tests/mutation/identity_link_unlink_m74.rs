@@ -1,0 +1,429 @@
+//! 変異（仮称 m74u-*）: 連結の解除を壊した実装（TASK-794 5/6。AUDB-74・IDLK-8・IDLK-10・THRT-25・AUDB-4）。
+//!
+//! 6 種を足す。読んでから書く 2 往復、残る認証手段の判定の欠け、無効な接続を数える、鍵だけで消す、
+//! 行の削除だけ先に確定する、無効な本人への連結。
+//! 重複を許す変異（鍵・（本人, 接続 ID）の一意・再連結の重なり）は `identity_link_m74`（TASK-751 7/8）が持つ。
+//! 模擬の保存は往復ごとに順を譲り、結果は毎回同じになる（AUDB-15）。
+//! 〔モック〕の検知で、AUDB-74・IDLK-8 の充足・確定の根拠にしない（ACPT-7）。不合格の理由に値を入れない（SECR-23〜27）。
+
+use super::block_on;
+use super::frame::{Detection, Mutant, MutationSummary, Shape, run_mutant};
+use super::yield_once;
+use fandhe_auth_core::db_contract::{
+    ChangeKind, ExternalIdentityKey, ExternalIdentityLink, ExternalIdentityUnlink,
+    IdentityLinkOutcome, IdentityLinkStore, IdentityUnlinkOutcome, PrincipalId, Recorded,
+    Rejection, StoreError,
+};
+use fandhe_auth_core::external_assertion::ConnectionId;
+use fandhe_auth_db_tests::contract::identity_link::boundary::{
+    IdentityLinkInjection, IdentityLinkInterrupted, IdentityLinkReadBack, IdentityLinkRecordCounts,
+    unlink_boundary_cases,
+};
+use fandhe_auth_db_tests::contract::identity_link::unlink::{
+    IdentityLinkConditionSeed, unlink_cases,
+};
+use fandhe_auth_db_tests::runner::run_cases;
+use std::sync::Mutex;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Control,
+    SplitUnlink,
+    SkipsLastMethod,
+    CountsInactiveConnection,
+    UnlinksByKeyOnly,
+    SeparateUnlinkCommit,
+    LinksInactivePrincipal,
+}
+
+#[derive(Default)]
+struct State {
+    rows: Vec<(PrincipalId, ExternalIdentityKey)>,
+    records: Vec<ChangeKind>,
+    passkeys: Vec<PrincipalId>,
+    active: Vec<ConnectionId>,
+    inactive: Vec<ConnectionId>,
+    inactive_principals: Vec<PrincipalId>,
+}
+
+/// 対照と変異の差は `mode` だけ。ロックは `await` の向こうへ持ち越さない。
+struct Links {
+    state: Mutex<State>,
+    mode: Mode,
+}
+
+impl std::fmt::Debug for Links {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Links(..)")
+    }
+}
+
+enum Decision {
+    NotLinked,
+    Last,
+    Remove,
+}
+
+impl Links {
+    /// 状態を変えずに解除の結果を決める。
+    fn decide(&self, g: &State, u: &ExternalIdentityUnlink) -> Decision {
+        let by_key = self.mode == Mode::UnlinksByKeyOnly;
+        let Some((owner, _)) = g
+            .rows
+            .iter()
+            .find(|(p, k)| k == u.key() && (by_key || p == u.principal()))
+        else {
+            return Decision::NotLinked;
+        };
+        let counts_inactive = self.mode == Mode::CountsInactiveConnection;
+        let passkeys = g.passkeys.iter().filter(|p| *p == owner).count();
+        let links = g
+            .rows
+            .iter()
+            .filter(|(p, k)| {
+                p == owner
+                    && k != u.key()
+                    && g.active.contains(k.connection_id())
+                    && (counts_inactive || !g.inactive.contains(k.connection_id()))
+            })
+            .count();
+        if self.mode != Mode::SkipsLastMethod && passkeys + links == 0 {
+            return Decision::Last;
+        }
+        Decision::Remove
+    }
+
+    fn remove(&self, g: &mut State, u: &ExternalIdentityUnlink) -> bool {
+        let by_key = self.mode == Mode::UnlinksByKeyOnly;
+        let Some(i) = g
+            .rows
+            .iter()
+            .position(|(p, k)| k == u.key() && (by_key || p == u.principal()))
+        else {
+            return false;
+        };
+        g.rows.remove(i);
+        true
+    }
+
+    fn finish(
+        d: Decision,
+        removed: bool,
+        g: &mut State,
+        kinds: Vec<ChangeKind>,
+    ) -> Result<IdentityUnlinkOutcome, StoreError> {
+        match d {
+            Decision::NotLinked => Ok(IdentityUnlinkOutcome::NotLinked),
+            Decision::Last => Err(StoreError::Rejected(Rejection::LastLoginMethod)),
+            Decision::Remove if removed => {
+                g.records.extend(kinds);
+                Ok(IdentityUnlinkOutcome::Unlinked)
+            }
+            Decision::Remove => Ok(IdentityUnlinkOutcome::NotLinked),
+        }
+    }
+}
+
+impl IdentityLinkStore for Links {
+    async fn unlink_external_identity(
+        &self,
+        unlink: Recorded<ExternalIdentityUnlink>,
+    ) -> Result<IdentityUnlinkOutcome, StoreError> {
+        let (u, records) = unlink.into_parts();
+        let kinds: Vec<ChangeKind> = records.iter().map(|r| r.kind()).collect();
+        yield_once().await;
+        if self.mode == Mode::SplitUnlink {
+            // 変異: 往復 1 で判定し、往復 2 で再確認せずに消す。
+            let d = self.decide(&self.state.lock().unwrap(), &u);
+            yield_once().await;
+            let mut g = self.state.lock().unwrap();
+            let removed = !matches!(d, Decision::Remove) || self.remove(&mut g, &u);
+            return Self::finish(d, removed, &mut g, kinds);
+        }
+        let mut g = self.state.lock().unwrap();
+        let d = self.decide(&g, &u);
+        let removed = matches!(d, Decision::Remove) && self.remove(&mut g, &u);
+        Self::finish(d, removed, &mut g, kinds)
+    }
+
+    async fn link_external_identity(
+        &self,
+        link: Recorded<ExternalIdentityLink>,
+    ) -> Result<IdentityLinkOutcome, StoreError> {
+        let (link, records) = link.into_parts();
+        let kinds: Vec<ChangeKind> = records.iter().map(|r| r.kind()).collect();
+        yield_once().await;
+        let mut g = self.state.lock().unwrap();
+        if self.mode != Mode::LinksInactivePrincipal
+            && g.inactive_principals.contains(link.principal())
+        {
+            return Err(StoreError::Rejected(Rejection::AlreadyLinked));
+        }
+        if let Some((owner, _)) = g.rows.iter().find(|(_, k)| k == link.key()) {
+            return if owner == link.principal() {
+                Ok(IdentityLinkOutcome::Unchanged)
+            } else {
+                Err(StoreError::Rejected(Rejection::AlreadyLinked))
+            };
+        }
+        let same_conn = g.rows.iter().any(|(p, k)| {
+            p == link.principal()
+                && k.connection_id().as_str() == link.key().connection_id().as_str()
+        });
+        if same_conn {
+            return Err(StoreError::Rejected(Rejection::AlreadyLinked));
+        }
+        g.rows.push((link.principal().clone(), link.key().clone()));
+        g.records.extend(kinds);
+        Ok(IdentityLinkOutcome::Linked)
+    }
+
+    async fn find_linked_principal(
+        &self,
+        key: &ExternalIdentityKey,
+    ) -> Result<Option<PrincipalId>, StoreError> {
+        yield_once().await;
+        let g = self.state.lock().unwrap();
+        Ok(g.rows
+            .iter()
+            .find(|(_, k)| k == key)
+            .map(|(p, _)| p.clone()))
+    }
+
+    async fn list_external_identities(
+        &self,
+        principal: &PrincipalId,
+    ) -> Result<Vec<ExternalIdentityKey>, StoreError> {
+        yield_once().await;
+        let g = self.state.lock().unwrap();
+        Ok(g.rows
+            .iter()
+            .filter(|(p, _)| p == principal)
+            .map(|(_, k)| k.clone())
+            .collect())
+    }
+}
+
+impl IdentityLinkConditionSeed for Links {
+    async fn seed_passkey(&self, principal: &PrincipalId) -> Result<(), StoreError> {
+        yield_once().await;
+        self.state.lock().unwrap().passkeys.push(principal.clone());
+        Ok(())
+    }
+    async fn mark_connection_active(&self, connection: &ConnectionId) -> Result<(), StoreError> {
+        yield_once().await;
+        self.state.lock().unwrap().active.push(connection.clone());
+        Ok(())
+    }
+    async fn mark_connection_inactive(&self, connection: &ConnectionId) -> Result<(), StoreError> {
+        yield_once().await;
+        self.state.lock().unwrap().inactive.push(connection.clone());
+        Ok(())
+    }
+    async fn mark_principal_inactive(&self, principal: &PrincipalId) -> Result<(), StoreError> {
+        yield_once().await;
+        self.state
+            .lock()
+            .unwrap()
+            .inactive_principals
+            .push(principal.clone());
+        Ok(())
+    }
+}
+
+impl IdentityLinkReadBack for Links {
+    async fn link_record_counts(&self) -> Result<IdentityLinkRecordCounts, StoreError> {
+        yield_once().await;
+        let g = self.state.lock().unwrap();
+        let n = |k: ChangeKind| g.records.iter().filter(|r| **r == k).count();
+        Ok(IdentityLinkRecordCounts {
+            link: n(ChangeKind::Link),
+            unlink: n(ChangeKind::Unlink),
+        })
+    }
+}
+
+impl IdentityLinkInterrupted for Links {
+    async fn link_interrupted(
+        &self,
+        _link: Recorded<ExternalIdentityLink>,
+        _at: IdentityLinkInjection,
+    ) -> Result<(), StoreError> {
+        yield_once().await;
+        Err(StoreError::Unknown)
+    }
+    async fn unlink_interrupted(
+        &self,
+        unlink: Recorded<ExternalIdentityUnlink>,
+        _at: IdentityLinkInjection,
+    ) -> Result<(), StoreError> {
+        let (u, _records) = unlink.into_parts();
+        yield_once().await;
+        if self.mode == Mode::SeparateUnlinkCommit {
+            // 変異: 行の削除を別の commit で先に確定し、あとの失敗で巻き戻さない。
+            let mut g = self.state.lock().unwrap();
+            if matches!(self.decide(&g, &u), Decision::Remove) {
+                self.remove(&mut g, &u);
+            }
+        }
+        Err(StoreError::Unknown)
+    }
+}
+
+fn store(mode: Mode) -> Links {
+    Links {
+        state: Mutex::new(State::default()),
+        mode,
+    }
+}
+
+fn control() -> Links {
+    store(Mode::Control)
+}
+
+const SPLIT_UNLINK: Mutant = Mutant {
+    id: "m74u-split-unlink",
+    shape: Shape::SplitReadThenWrite,
+    targets: &["AUDB-74/unlink-concurrent-two-identities"],
+};
+const SKIPS_LAST: Mutant = Mutant {
+    id: "m74u-skips-last-method",
+    shape: Shape::SkipsLastMethodCheck,
+    targets: &["AUDB-74/unlink-last-method-rejected"],
+};
+const COUNTS_INACTIVE: Mutant = Mutant {
+    id: "m74u-counts-inactive-connection",
+    shape: Shape::CountsInactiveConnection,
+    targets: &["AUDB-74/unlink-inactive-connection-not-counted"],
+};
+const BY_KEY_ONLY: Mutant = Mutant {
+    id: "m74u-unlink-by-key-only",
+    shape: Shape::UnlinksByKeyOnly,
+    targets: &["AUDB-74/unlink-other-principal-not-linked"],
+};
+const SEPARATE_COMMIT: Mutant = Mutant {
+    id: "m74u-unlink-separate-commit",
+    shape: Shape::SeparateAutocommit,
+    targets: &["AUDB-74/unlink-injection-no-partial"],
+};
+const LINKS_INACTIVE: Mutant = Mutant {
+    id: "m74u-links-inactive-principal",
+    shape: Shape::SkipsPrincipalCheck,
+    targets: &["AUDB-74/link-inactive-principal-rejected"],
+};
+
+fn mode_of(m: &Mutant) -> Mode {
+    match m.id {
+        "m74u-split-unlink" => Mode::SplitUnlink,
+        "m74u-skips-last-method" => Mode::SkipsLastMethod,
+        "m74u-counts-inactive-connection" => Mode::CountsInactiveConnection,
+        "m74u-unlink-by-key-only" => Mode::UnlinksByKeyOnly,
+        "m74u-unlink-separate-commit" => Mode::SeparateUnlinkCommit,
+        "m74u-links-inactive-principal" => Mode::LinksInactivePrincipal,
+        other => unreachable!("未知の変異 ID: {other}"),
+    }
+}
+
+/// 境界の表で捕まえる変異。
+fn on_boundary(m: &Mutant) -> bool {
+    m.id == SEPARATE_COMMIT.id
+}
+
+fn detect(m: &Mutant) -> Detection {
+    let mode = mode_of(m);
+    if on_boundary(m) {
+        return block_on(run_mutant(
+            ("control", control, &unlink_boundary_cases()),
+            (m, move || store(mode), &unlink_boundary_cases()),
+        ));
+    }
+    block_on(run_mutant(
+        ("control", control, &unlink_cases()),
+        (m, move || store(mode), &unlink_cases()),
+    ))
+}
+
+const ALL: [&Mutant; 6] = [
+    &SPLIT_UNLINK,
+    &SKIPS_LAST,
+    &COUNTS_INACTIVE,
+    &BY_KEY_ONLY,
+    &SEPARATE_COMMIT,
+    &LINKS_INACTIVE,
+];
+
+#[test]
+fn control_passes_unlink_table() {
+    let r = block_on(run_cases("control", control, &unlink_cases()));
+    assert_eq!((r.executed(), r.failed()), (11, 0), "{:?}", r.outcomes);
+}
+
+#[test]
+fn control_passes_unlink_boundary_table() {
+    let r = block_on(run_cases("control", control, &unlink_boundary_cases()));
+    assert_eq!((r.executed(), r.failed()), (2, 0), "{:?}", r.outcomes);
+}
+
+#[test]
+fn control_as_mutant_is_undetected() {
+    let d = block_on(run_mutant(
+        ("control", control, &unlink_cases()),
+        (&SPLIT_UNLINK, control, &unlink_cases()),
+    ));
+    assert_eq!(d, Detection::Undetected { failed: vec![] });
+}
+
+fn assert_detected(m: &Mutant) {
+    match detect(m) {
+        Detection::Detected { failed } => {
+            for t in m.targets {
+                assert!(
+                    failed.contains(t),
+                    "{}: target {t} not failed: {failed:?}",
+                    m.id
+                );
+            }
+        }
+        other => panic!("{}: {other:?}", m.id),
+    }
+}
+
+#[test]
+fn split_unlink_is_detected() {
+    assert_detected(&SPLIT_UNLINK);
+}
+
+#[test]
+fn skips_last_method_is_detected() {
+    assert_detected(&SKIPS_LAST);
+}
+
+#[test]
+fn counts_inactive_connection_is_detected() {
+    assert_detected(&COUNTS_INACTIVE);
+}
+
+#[test]
+fn unlink_by_key_only_is_detected() {
+    assert_detected(&BY_KEY_ONLY);
+}
+
+#[test]
+fn unlink_separate_commit_is_detected() {
+    assert_detected(&SEPARATE_COMMIT);
+}
+
+#[test]
+fn links_inactive_principal_is_detected() {
+    assert_detected(&LINKS_INACTIVE);
+}
+
+#[test]
+fn summary_records_identity_link_unlink_m74() {
+    let mut summary = MutationSummary::default();
+    for m in ALL {
+        summary.push(m, detect(m));
+    }
+    assert_eq!(summary.executed(), 6);
+    assert_eq!(summary.undetected(), 0);
+}

@@ -8,9 +8,13 @@ use fandhe_auth_core::db_contract::{
     IdentityLinkStore, IdentityUnlinkOutcome, LinkedIdentitySummary, PrincipalId, Recorded,
     StoreError,
 };
+use fandhe_auth_core::external_assertion::ConnectionId;
 use fandhe_auth_db_tests::contract::identity_link::boundary::{
     IdentityLinkInjection, IdentityLinkInterrupted, IdentityLinkReadBack, IdentityLinkRecordCounts,
-    boundary_cases,
+    boundary_cases, unlink_boundary_cases,
+};
+use fandhe_auth_db_tests::contract::identity_link::unlink::{
+    IdentityLinkConditionSeed, unlink_cases,
 };
 use fandhe_auth_db_tests::contract::identity_link::{cases, summary::summary_cases};
 use fandhe_auth_db_tests::runner::run_cases;
@@ -131,4 +135,147 @@ fn boundary_table_detects_leftover_link() {
         .map(|o| o.id)
         .collect();
     assert_eq!(failed, vec!["AUDB-74/link-injection-no-partial"]);
+}
+
+#[test]
+fn memory_store_passes_the_unlink_table() {
+    let table = unlink_cases();
+    assert_eq!(table.len(), 11);
+    let r = run(run_cases("memory", MemoryIdentityLinkStore::new, &table));
+    assert_eq!((r.executed(), r.failed()), (11, 0), "{:?}", r.outcomes);
+}
+
+#[test]
+fn memory_store_passes_the_unlink_boundary_table() {
+    let table = unlink_boundary_cases();
+    assert_eq!(table.len(), 2);
+    let r = run(run_cases("memory", MemoryIdentityLinkStore::new, &table));
+    assert_eq!((r.executed(), r.failed()), (2, 0), "{:?}", r.outcomes);
+}
+
+impl IdentityLinkConditionSeed for LeakyStore {
+    fn seed_passkey(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.0.seed_passkey(principal)
+    }
+    fn mark_connection_active(
+        &self,
+        connection: &ConnectionId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.0.mark_connection_active(connection)
+    }
+    fn mark_connection_inactive(
+        &self,
+        connection: &ConnectionId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.0.mark_connection_inactive(connection)
+    }
+    fn mark_principal_inactive(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.0.mark_principal_inactive(principal)
+    }
+}
+
+/// 解除を確定してから `Err` を返す壊れた包み（空振りの防止）。
+struct LeakyUnlinkStore(LeakyStore);
+
+impl IdentityLinkStore for LeakyUnlinkStore {
+    fn link_external_identity(
+        &self,
+        link: Recorded<ExternalIdentityLink>,
+    ) -> impl Future<Output = Result<IdentityLinkOutcome, StoreError>> + Send {
+        self.0.link_external_identity(link)
+    }
+    fn find_linked_principal(
+        &self,
+        key: &ExternalIdentityKey,
+    ) -> impl Future<Output = Result<Option<PrincipalId>, StoreError>> + Send {
+        self.0.find_linked_principal(key)
+    }
+    fn list_external_identities(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<Vec<ExternalIdentityKey>, StoreError>> + Send {
+        self.0.list_external_identities(principal)
+    }
+    fn unlink_external_identity(
+        &self,
+        unlink: Recorded<ExternalIdentityUnlink>,
+    ) -> impl Future<Output = Result<IdentityUnlinkOutcome, StoreError>> + Send {
+        self.0.unlink_external_identity(unlink)
+    }
+}
+
+impl IdentityLinkReadBack for LeakyUnlinkStore {
+    fn link_record_counts(
+        &self,
+    ) -> impl Future<Output = Result<IdentityLinkRecordCounts, StoreError>> + Send {
+        self.0.link_record_counts()
+    }
+}
+
+impl IdentityLinkConditionSeed for LeakyUnlinkStore {
+    fn seed_passkey(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.0.seed_passkey(principal)
+    }
+    fn mark_connection_active(
+        &self,
+        connection: &ConnectionId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.0.mark_connection_active(connection)
+    }
+    fn mark_connection_inactive(
+        &self,
+        connection: &ConnectionId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.0.mark_connection_inactive(connection)
+    }
+    fn mark_principal_inactive(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.0.mark_principal_inactive(principal)
+    }
+}
+
+impl IdentityLinkInterrupted for LeakyUnlinkStore {
+    fn link_interrupted(
+        &self,
+        link: Recorded<ExternalIdentityLink>,
+        at: IdentityLinkInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.0.0.link_interrupted(link, at)
+    }
+    async fn unlink_interrupted(
+        &self,
+        unlink: Recorded<ExternalIdentityUnlink>,
+        _at: IdentityLinkInjection,
+    ) -> Result<(), StoreError> {
+        self.0.0.unlink_external_identity(unlink).await?;
+        Err(StoreError::Unknown)
+    }
+}
+
+#[test]
+fn unlink_boundary_table_detects_leftover_unlink() {
+    let table = unlink_boundary_cases();
+    let r = run(run_cases(
+        "leaky-unlink",
+        || LeakyUnlinkStore(LeakyStore(MemoryIdentityLinkStore::new())),
+        &table,
+    ));
+    let failed: Vec<_> = r
+        .outcomes
+        .iter()
+        .filter(|o| o.failure.is_some())
+        .map(|o| o.id)
+        .collect();
+    assert_eq!(failed, vec!["AUDB-74/unlink-injection-no-partial"]);
 }

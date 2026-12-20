@@ -216,7 +216,34 @@ Claude の案（人の確認待ち）:
 
 ## 5/6 契約テスト（#5602）
 
-未着手。
+### 1. 足したもの（名前・id は仮称で人の確認待ち）
+
+- `crates/db-tests/src/contract/identity_link/unlink.rs`: 試験専用の `IdentityLinkConditionSeed`（passkey・接続の有効・接続の無効・本人の無効。既定の実装なし。契約の操作ではない）と、解除の表 `unlink_cases`（11 件）。
+  接続は「有効と確認済み」にするまで数えない（`IDLK-8`）。
+- `boundary.rs`: `UNLINK_POINTS` と `unlink_boundary_cases`（2 件。注入で「解除だけ」が残らないこと、解除の記録の増え方）。`boundary_cases`・`cases`・`summary_cases` は変えない。いずれも `grant_suite` に結線しない。
+- メモリ実装: 本人の無効の欄を足し、無効な本人への連結を同じロックの中で `AlreadyLinked` で拒否する（3/6 の契約の doc の義務。拒否の種類は 3/6 の Claude の案のまま）。`stored_items.rs` の `STATE_FIELDS` は 5 から 6（判定材料の欄で、連結の行の列ではない。検査は緩めていない）。
+- 変異 `m74u-*` の 6 種（`tests/mutation/identity_link_unlink_m74.rs`）: 読んでから書く 2 往復、残る認証手段の判定の欠け、無効な接続を数える、鍵だけで消す、削除だけ先に確定する、無効な本人への連結。
+  対照は 2 つの表で全件合格し、変異は狙いのケースが落ちる。
+- 空振りの防止: 解除を確定してから `Err` を返す包みで、境界の表の不合格が `unlink-injection-no-partial` だけになる。
+
+### 2. 受け入れ条件との対応
+
+- 契約テストがある: `unlink_cases`・`unlink_boundary_cases`。
+- メモリ実装で通る: `memory_store_passes_the_unlink_table`・`memory_store_passes_the_unlink_boundary_table`。
+- 同じ組の重複を許す変異の検知: `m74-drop-key-unique`・`m74-relink-appends` などの既存の変異（`DropsLinkUniqueness`）が持つ。この段では新しい変異として足していない。解除の後の連結し直しの一意は `relink-after-unlink` が見る。
+- 3/6 の `link-record-same-unit` が再連結の記録の件数（`Unchanged` は +0）を確かめている。
+
+### 3. 未充足と受け先
+
+- 復元の後の再適用での解除のやり直し、未適用の記録がある本人の拒否（`D-2026-12-12-17`）: 契約に操作も台帳も無い。受け先は `TASK-752`・`TASK-560`（open）。
+- 行の内部 ID の再利用禁止（`D-2026-12-12-16`）: 人の判断待ち（1 章の 6 章の 2〜4）。
+- `IDLK-20` の (2) 解除と passkey の最後の削除の同時: 削除は `IdentityLinkStore` の操作でなく（`TASK-753`）、実装側の実スレッドの試験が持つ。
+- `IDLK-20` の (3) 連結と本人の無効化、(4) 連結と接続の無効化の同時: 結果だけでは直列の順と変異を見分けられず、同時の形は未確認。接続の無効化の後の新規の連結の拒否（`IDLK-10`）は契約の doc に義務が無く、足していない。
+- 解除でのセッションの失効（`Q-2026-10-30-11`）は未決。実 DB の原子性・複数プロセスの同時は組込み先。6/6（#5603）は使い方の文書と結果の記録。
+
+### 4. 判定
+
+〔モック〕の合格で、`AUDB-74`・`IDLK-8`・`IDLK-20` の充足・確定の根拠にしない（`ACPT-7`・`CG-2`）。判定欄は人が記入する。
 
 ## 6/6 使い方の文書と全体の確認（#5603）
 
