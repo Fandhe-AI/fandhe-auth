@@ -1,4 +1,4 @@
-//! ID トークンの `iss`（4/10）・`aud`（5/10）・`azp`（6/10）の照合（`TASK-731`。名前・置き場・誤りの対応付けは〔提案〕で人の確認待ち）。
+//! ID トークンの `iss`（4/10）・`aud`（5/10）・`azp`（6/10）・`exp`（7/10）の照合（`TASK-731`。名前・置き場・誤りの対応付けは〔提案〕で人の確認待ち）。
 //!
 //! 根拠: `PLG-9` の (1)(2)(3)(4)・`PLG-38`・`SECR-23`。入力は署名が合ったペイロード（[`VerifiedSignature`]）だけで、
 //! 署名の検証の前には呼べない。後段（`aud`・`azp`・`exp`・`iat`）は [`IssuerVerified`] を受ける形にして `iss` を飛ばせなくする。
@@ -218,9 +218,63 @@ pub(crate) fn verify_id_token_authorized_party(
     Ok(AuthorizedPartyVerified { audience: verified })
 }
 
+/// `exp` の検証を通った印。作れるのは [`verify_id_token_expiry`] の成功だけ。
+/// `iat` の検証（8/10）はこれを受ける。`Clone`・`Default`・`Display` は実装せず、`Debug` は値を出さない。
+pub(crate) struct ExpiryVerified {
+    authorized_party: AuthorizedPartyVerified,
+}
+
+impl ExpiryVerified {
+    /// `azp` の照合の結果。
+    pub(crate) fn authorized_party_verified(&self) -> &AuthorizedPartyVerified {
+        &self.authorized_party
+    }
+}
+
+impl fmt::Debug for ExpiryVerified {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ExpiryVerified(<redacted>)")
+    }
+}
+
+/// 最上位の `exp`（UTC 秒の整数）が `now_unix_ms`（UTC ミリ秒。`Clock::now` と同じ単位）より後のときだけ通す
+/// （`PLG-10`・`AUDB-16`: `now < exp`。ちょうどは拒否）。
+///
+/// - 時刻は呼び出し側が渡す値だけで決め、OS の時刻を読まない。本番の入口で `Clock` から 1 回読んで渡す結線は
+///   `TODO(TASK-739)`（`Clock` の公開の形は #5234）。この引数の形は〔提案〕。
+/// - 時刻のずれの許容は当てない（`D-2026-12-19-13` の (3)(a)。許容は `iat`・`nbf` だけ）。
+/// - `exp` は JSON 整数の字句だけを受ける（小数・指数・文字列は拒否。〔提案〕）。比較は `i128` で行い桁あふれしない。
+/// - エラー: 欠落・型違い・期限切れは [`PluginError::Claim`]。非 object・重複キーは [`PluginError::InvalidResponse`]。
+///   値は運ばない（`SECR-23`）。通っても受理ではない（本体の照合は `TASK-743`。`ACPT-7`）。
+pub(crate) fn verify_id_token_expiry(
+    verified: AuthorizedPartyVerified,
+    now_unix_ms: i64,
+) -> Result<ExpiryVerified, PluginError> {
+    let rejected = PluginError::Claim;
+    let exp = {
+        let payload = verified
+            .audience_verified()
+            .issuer_verified()
+            .signature()
+            .payload()
+            .expose();
+        let members = json::top_level_members(payload).ok_or(PluginError::InvalidResponse)?;
+        let raw = members.iter().find(|m| m.key == "exp").ok_or(rejected)?.raw;
+        json::decode_integer(raw).ok_or(rejected)?
+    };
+    if i128::from(now_unix_ms) >= i128::from(exp) * 1000 {
+        return Err(rejected);
+    }
+    Ok(ExpiryVerified {
+        authorized_party: verified,
+    })
+}
+
 #[cfg(test)]
 mod aud_tests;
 #[cfg(test)]
 mod azp_tests;
+#[cfg(test)]
+mod exp_tests;
 #[cfg(test)]
 mod tests;
