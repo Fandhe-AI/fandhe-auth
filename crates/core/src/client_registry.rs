@@ -27,12 +27,14 @@
 //! scope の付与の規則（省略は既定・明示は既定 ∪ 明示・許可の外は拒否。`OCL-11`）は `scope_grant`（TASK-300 の #427）。
 //! 登録の寿命から `iat`・`exp` を決める部品は `token_lifetime`（TASK-298 の 1/8。`OCL-6`）。
 //! エージェント用クライアントの試験用の登録の入力は `agent_clients`（TASK-301。`OCL-12`）。
+//! DPoP 必須の登録で証明の無い要求を拒否する判定（`OCL-12`。TASK-301 4/4）は `dpop_requirement`。証明の検証には繋げていない。
 //! 整合検査の入力の型・(A)(B) の検知・仮称 `check_consistency` は `consistency`（TASK-790。`OCL-62`）。
 
 mod backchannel_logout;
 mod client_name;
 mod consistency;
 mod credentials;
+mod dpop_requirement;
 mod lifetime_limit;
 mod load;
 mod public_exchange;
