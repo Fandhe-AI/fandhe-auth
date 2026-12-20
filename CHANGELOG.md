@@ -13,6 +13,9 @@
   `fandhe-auth-db-tests` に `contract::device_request::user_code_cases`（4 件。`suite` に結線しない）を追加した。
   移行: `DeviceRequestStore` を実装する側は、有効な要求の間の HMAC の一意性を DB の制約で守り、違反を `Collision` に分類して返す。既定の実装は無い（`HOST-23`）。
   `Rejection` は `non_exhaustive` で、外の crate の `match` は変更不要。
+- **破壊的変更**: `fandhe-auth-db-tests` に `contract::identity_link::unlink`（`unlink_cases`・`IdentityLinkConditionSeed`）と、`boundary` の `unlink_boundary_cases`・`UNLINK_POINTS` を追加した（`TASK-794` 5/6・`AUDB-74`・`IDLK-8`・`IDLK-20`・`LIB-12`）。
+  既存の表は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
+  移行: 保存を実装する側は、解除の表（`unlink_cases`）を流すなら試験専用の `IdentityLinkConditionSeed`・`IdentityLinkReadBack` の 2 つを実装し、境界の表（`unlink_boundary_cases`）も流すなら `IdentityLinkInterrupted` を加えた 3 つを実装する（既定の実装は無い）。流さなければ変更は不要。
 - **破壊的変更**: `fandhe-auth-db-tests` に `contract::enrollment::grant`（`grant_cases`・`GrantEffects`・`GrantStore`・`FirstPasskeyGrantReadBack`・`FirstPasskeyGrantConditionSeed`・`FirstPasskeyGrantRestoreRevocation`）と
   `grant::injection`（`grant_injection_cases`・`FirstPasskeyGrantInterrupted`・`GrantIssueInjection`・`GrantConsumeInjection`）を追加した（`TASK-796` 5/6・`AUDB-79`・`ORST-23`・`D-2026-12-12-15`・`LIB-12`）。
   既存の `enrollment::cases` は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。

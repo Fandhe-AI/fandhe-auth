@@ -63,6 +63,14 @@ pub enum Shape {
     SkipsEnrollmentUpdate,
     /// 記録の無い本人を未登録と読む（IDLK-21）。
     ReadsUnknownAsNotEnrolled,
+    /// 解除が残る認証手段の判定を外す（IDLK-8。変異 m74u-skips-last-method）。
+    SkipsLastMethodCheck,
+    /// 解除の残る認証手段の数え方に、無効化した接続の連結も含める（IDLK-8・IDLK-10）。
+    CountsInactiveConnection,
+    /// 解除が本人を見ず、鍵だけで行を消す（THRT-25・AUDB-74）。
+    UnlinksByKeyOnly,
+    /// 連結が本人の有効を見ない（AUDB-74）。
+    SkipsPrincipalCheck,
     /// 連結済みの一覧（要約）にほかの本人の行を混ぜる（IDLK-18）。
     ListsOtherPrincipals,
     /// 連結済みの一覧（要約）の接続 ID の欄に外部の subject を載せる（IDLK-18）。

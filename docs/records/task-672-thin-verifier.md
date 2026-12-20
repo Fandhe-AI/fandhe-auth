@@ -60,4 +60,18 @@ PoC-5 の検証部の形（〔実機〕）に沿う。ソースは写さない�
 
 - 文書だけで、`DPOL-21` を満たしたとは言わない（未評価）。AI のレビューの合格を安全の確定にしない（`CG-2`）。人のレビューの扱いは今の規約のまま。
 
+## 2/6 検証部の骨格（#340）
+
+`crates/client/src/thin_verifier.rs`（非公開 module。全て `pub(crate)`。名前は仮称・〔提案〕）に、署名の検証以外の検査の骨格を置いた。
+
+- 方針: `VerifierPolicy`（`iss`・`aud`・種別・許可する方式・長さの上限を必須の引数で受け、`Default` なし。`OCL-59`・`SIGN-50`）。許可する方式 `AllowedAlg` は ES256・RS256 だけで、`none`・HS 系は表せず、discovery・ヘッダから導く経路は無い（`OCL-54`・`OCL-52`）。
+- 段の鎖: `check_shape`（長さと形）→ `check_header`（`alg`・`typ`・`kid`。`SIGN-9`・`SIGN-10`）→ `select_key`（`kid` の完全一致 1 件。`SIGN-5`）→ `verify_signature`（口 `ThinJwsVerifyPort` を呼ぶ）→ `check_claims`（`iss`・`aud`・`exp`・種別ごとの必須と禁止。`SIGN-11`・`SIGN-17`）。前の段の成功だけが次の入力型を作る。
+- 拒否の理由は `Rejection`（区分の名前だけを運ぶ。`OCL-55`）。トークン・クレームは `Debug` に値を出さない（`SECR-11`）。
+- 種別ごとの必須・禁止のクレーム: アクセスは `SIGN-11` の値。ID・Logout は PoC-5 の形の〔提案〕で、要件の値ではなく人の確認待ち。
+- 依存: `client` → `secret` の 1 辺だけ（許可表の内）。外部の crate は増えていない。
+
+持たないもの（追跡先）: JWS の解析 `TODO(TASK-685)`、口の本番の実装・暗号 crate の採否・RSA の鍵長の下限 `TODO(TASK-672)`（6 章 (i)(iii)(v) は未決のまま）、コールバックの照合 `TODO(TASK-320)`、`REQ-16` のポリシーの組み立て `TODO(TASK-324)`。試験の網羅は 3/6。
+
+読んだ spec の版は `9d9f12c`（この記録の pin `2598f1f` と違う）。`DPOL-21`・`OCL-54`・`OCL-55` を満たしたとは言わない（未評価。`ACPT-7`・`CG-2`）。規則 1 の確認の記録・`LIB-15` の判定に当たらない。
+
 判定者・日付・結果: （空。人が記入する）

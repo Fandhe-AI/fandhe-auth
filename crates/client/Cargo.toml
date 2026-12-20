@@ -10,3 +10,7 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+# 許可表（scripts/check-crate-deps.sh）にある辺。秘密値の型だけに依存する（LIB-16・DPOL-7）。
+fandhe-auth-secret = { path = "../secret" }
