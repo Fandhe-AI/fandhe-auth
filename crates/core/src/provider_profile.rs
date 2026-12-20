@@ -1,13 +1,14 @@
-//! 開発プロファイルの選択と localhost の判定（`OPRV-8`・`OPRV-73`・`DPOL-32` の例外 (i) の候補。TASK-302 の 3/4）。名前は仮称（提案）。
-//! 例外 (i) としての承認は未確認で、人の記録の後に走査の許可リストへ載せる。それまでは承認済みと読まない。
+//! 開発プロファイルの選択と localhost の判定（`OPRV-8`・`OPRV-73`・`DPOL-32` の例外 (i)。TASK-302 の 3/4）。名前は仮称（提案）。
+//! 例外 (i) に含める利用者の決定は `D-2026-12-12-17` の (3)(c) にある（`D-2026-12-12-15` の (3)(b)・`D-2026-12-12-16` の (3)(b)）。
+//! 未了なのは `DPOL-32` の走査の許可リストへの掲載と走査の拡張で、`#3570`・`TASK-273` で行う。許可リストへ載せるのは利用者の決定の記録の後。
 //!
 //! [`ProviderProfile::Development`] が、http の例外を受け付ける唯一の入口である。許すのは scheme を `http` にすることだけで、
 //! userinfo・host・port・path の検査は外れない。`Default` を持たず、bool の引数・feature・環境変数も置かない。
 //! crate の外へ出さない。`Development` は [`ProviderProfile::development_for_issuer`] だけが作り、発行者（`iss`）の host が localhost の
 //! ときに限る（作れなければ `None`）。変種の中身は module の外から作れないので、直接 `Development` を組み立てる経路は無い。
 //! 暫定: `ValidConfig` への結線（設定から `iss` を受けて本構成を選ぶ口）は未実装で、`TASK-273`・#3570 で足す。
-//! それまでは本番の経路から `Development` を作る呼び出しを置かない。
-//! TODO(#3570): `ValidConfig` から `development_for_issuer` を呼ぶ結線を足す。
+//! 結線までは `development_for_issuer` を `#[cfg(test)]` にとどめ、本番の経路から `Development` を作れないようにする（呼ばないことを型で強いる）。
+//! TODO(#3570・TASK-273): `ValidConfig` から `development_for_issuer` を呼ぶ結線を足すときに `cfg(test)` を外し、`ValidConfig` 経由に限る。
 
 use crate::url_syntax;
 
@@ -27,6 +28,9 @@ pub(crate) struct DevToken(());
 impl ProviderProfile {
     /// 発行者（`iss`）の URL の host が localhost の名前のときだけ `Development` を返す。それ以外・解釈できない形・
     /// ユーザー情報つきは `None`（本番の発行者では開発を選べない。`DPOL-32`）。
+    ///
+    /// 結線（#3570・TASK-273）までは試験だけが呼べる（`cfg(test)`）。
+    #[cfg(test)]
     pub(crate) fn development_for_issuer(iss: &str) -> Option<Self> {
         issuer_host_is_localhost(iss).then_some(Self::Development(DevToken(())))
     }
@@ -37,6 +41,7 @@ impl ProviderProfile {
     }
 }
 
+#[cfg(test)]
 fn issuer_host_is_localhost(iss: &str) -> bool {
     let Some((scheme, rest)) = iss.split_once("://") else {
         return false;

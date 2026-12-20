@@ -11,13 +11,13 @@ use super::load::{
 };
 use super::{CLIENT_REGISTRATION_ITEM_NAMES, ClientType, TokenEndpointAuthMethod};
 use crate::provider_profile::ProviderProfile;
+use crate::signing_alg::SigningAlg;
 
 fn dev_profile() -> ProviderProfile {
     ProviderProfile::development_for_issuer("http://localhost").unwrap()
 }
-use crate::signing_alg::SigningAlg;
 
-/// 試験用の共通の上限。既存の試験の宣言した上限より大きい値で、要件の値ではない。
+/// 試験用の共通の上限（`u64::MAX`）で、プロファイルを指定して読む。上限は既存の試験の宣言した上限より大きい値で、要件の値ではない。
 fn load_with_profile(
     entries: Vec<RegistrationEntry>,
     profile: ProviderProfile,
@@ -25,6 +25,7 @@ fn load_with_profile(
     load_with_limit(entries, profile, CommonLifetimeMax::new(u64::MAX))
 }
 
+/// 本番のプロファイルで読む。
 fn load_registrations(
     entries: Vec<RegistrationEntry>,
 ) -> Result<LoadedRegistrations, RegistrationLoadError> {
