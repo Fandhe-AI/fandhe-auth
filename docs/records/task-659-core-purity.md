@@ -172,3 +172,33 @@ K1 時刻 / K2 乱数（`RandomState`・`HashMap`・`HashSet`）/ K3 ファイ�
 - → 上の `mod $x;` の限界の追記（2026-12-20。12 回目の監査）: マクロ呼び出しの引数（`名前!` の直後の括弧 `()`・`[]`・`{}` の中）と `macro_rules!` の本体の中の `mod` は、形によらず理由名 `mod-in-macro` の検査不能（2）にした（引数の中の `mod x {}`・`mod x;` を宣言と読むと、マクロが組み立てる宣言と別の経路で同じファイルが試験専用に分類されうるため）。`mod $x`・`mod` の直後が識別子でない形は、この検査より先に `mod-macro-variable`・`mod-form` になる。
 - → 限界（2026-12-20 の追記。12 回目の監査）: 依存先（`fandhe-auth-secret`・`psl`・`subtle`）のマクロや proc-macro が `mod` を作る経路は、字句の走査では見えない。許可表は本 crate の `macro_rules!` の定義だけを縛り、依存先のマクロの展開は対象外。依存の分類（`CONFIRMED`）と人のレビュー（`TASK-83`）に委ねる点で、この走査はその経路が無いことを確かめない。
 - → part 24 の件数の更新（2026-12-20 の追記。12 回目の監査）: 88 件・失敗 0（`make test-hooks` は `# passed: 2704, failed: 0`）。件数は追記した時点の数で、試験を足すたびに増える。
+
+## 4/8 make ターゲットへのまとめ（#1672）
+
+目的と範囲: 2/8・3/8 の検査を make から流せるようにする（`DPOL-1`・`D-2026-12-19-2`）。範囲外は `scripts/lint.sh`・CI の明示の結線（#1673）、property test（#1674・#1675）、期限の根拠（#1676）。
+
+足したもの:
+
+- `make core-deps`（`scripts/check-core-deps.sh`）・`make core-calls`（`scripts/check-core-calls.sh`）。`Makefile`・`scripts/help.sh`・README・`.claude/rules/makefile.md` に載せた。名前は暫定（人が決める）。
+- `make check`（`scripts/check.sh`）の末尾に `core-calls` を結線した。結線の試験は `scripts/hooks/test-hooks-24.sh`（stub の列挙は part 22・23 にも足した）。
+- `core-deps` は cargo が要り、CI の `check` ジョブに Rust が無いため `check` に入れない。結線は #1673。
+- CI の `check` ジョブ（`make check`）が `core-calls` を流すようになる。`.github/` は変えていない。
+- `.claude/rules/makefile.md` は 30,413 バイトから 28,801 バイトへ縮めた（here-string の注記ありの表を `docs/rules/makefile/here-string-annotated.md` へ原文のまま移した。移した先は 2,876 バイト）。
+
+実行した検査（ローカル、温かいキャッシュ。CI の値ではない）:
+
+| コマンド | 結果 |
+| --- | --- |
+| `make core-deps` | 終了コード 0（`scan fandhe-auth-core: 0`） |
+| `make core-calls` | 終了コード 0（K1〜K6 が 0 件。約 0.5 秒） |
+| `make check` | 終了コード 0 |
+| `make test-hooks` | `# passed: 2772, failed: 0` |
+| `make lint` | 終了コード 0 |
+| 陽性対照（複製した木の core に `SystemTime::now()` を足す） | `check-core-calls.sh` が 1 |
+| 引数つきの直接実行 | 2 スクリプトとも 2 |
+
+未決（人が決める）: ターゲット名、両検査を 1 つで流す集約ターゲットの要否、`core-deps` と `lib-deps` の二重走査の扱い（#1673）。
+
+走査は発見的で、通っても `DPOL-1` を満たしたとも「確定」とも読まない（`ACPT-7`・`CG-2`）。
+
+判定: （人が記入）

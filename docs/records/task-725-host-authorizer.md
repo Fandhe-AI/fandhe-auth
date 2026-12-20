@@ -95,6 +95,39 @@
 - 方法の種類の不変は `human_approval.rs` の `hapr_9_identifiers_and_method_kind_do_not_change_outcome` が持つ。発行の実数は `TASK-263` の結線の後。
 - 〔モック〕で、`HAPR-9` を満たした根拠にも「確定」への変更にもならない（`ACPT-7`）。
 
+## 自由文の引数と LLM 語の走査（TASK-456 8/8。#556）
+
+試験 `crates/core/tests/free_text_judgement_scan.rs`（std だけ。依存なし）が、本番の全 crate（`crates/core`・`secret`・`db-tests`・`client`・`plugin-oidc`・`backend` の `src`。試験部は除く）に次を掛ける。参照は `HAPR-8`・`HAPR-9`・`D-2026-12-12-13`・`D-2026-12-12-14`。issue の受け入れ条件は表示専用の分類を `HAPR-10` と引くが、spec で分類を持つのは `HAPR-9` の操作の欄で、ここでは `HAPR-9` で引く（食い違い）。
+
+| 規則 | 内容 |
+|---|---|
+| R1 | 名前の規則（PoC-11 の手順 7 の語）で抜いた公開関数（J1）の、自由文らしい名前の文字列の引数。全件を固定の表（`FREE_CANDIDATES`）に分類し、「自由文」は 0 件を求める |
+| R2a | 純粋な判定（`judge_conditions`・`judge_confirmation`）の引数は、文字列を運ぶ型も表示専用の型も 0 件。除外の表は当てない |
+| R2b | 連鎖（J2。`judge_human_approval`・`run_admin_operation`・`after_authorization`・`approval_input` の受け手・入口 2 件・`confirm`）が運ぶ文字列の観測を固定の表（`CHAIN_OBSERVED`）と完全一致で照合 |
+| R2c | J1 の引数が運ぶ型を欄・列挙子・別名・境界までたどり、文字列を直接持つ型を `CARRIER_CLASSES`、生の文字列の引数名を `RAW_ARG_NAMES` に全件分類。表に無い型・解けない型は失敗（検査不能） |
+| R3 | LLM・AI の API の語（PoC-8 の S3 の語に、`ai` など 11 語を足した）を識別子とリテラルで数える。許可は `prompt`・`completion` の正当な使い方だけを表に固定 |
+| R4 | 自動承認の語（`auto`+`approve`・`accept`・`grant`、`skip`+`auth`、`bypass`、`approved by` の後に機械を指す語）。表は置かず 0 件 |
+
+観測（`HAPR-9` の確認の記録。作業ツリーで流した値）:
+
+- 走査したファイル 213・J1 の関数 139・J2 の関数 9。型の解けない名前は 0（外部の型・port の trait・マクロ生成の ID は `EXTERNAL` に理由つきで固定）。
+- R2a は 0 件（`judge_conditions`・`judge_confirmation` は文字列を運ばない）。
+- R3 は `prompt`・`completion` だけで、いずれも OIDC の `prompt` パラメーターと、ログイン・復旧の完了を指す語（許可の表）。足した語（`ai` など）と R4 は本番で 0 件。
+- **文言どおり型で数えると、J1 の引数が文字列を運ぶ型は 0 件にならない**（`SecretString`・各種 ID・`ClientName` など。分類は表）。連鎖でも `ActorId`・`ResourceId`（空だけを拒み、字種・長さは検査しない）と、注記を運ぶ `AttestationId`・`AdminReinviteBody`・`OpsAttestInput`、入口 `confirm` の生の `&str` が観測される。受け入れ条件の「判定関数の自由文の引数が 0 件」と「形を検査した不透明な ID だけを除外」は、0 件を示せていない。0 にするために表を緩める・名前の規則を狭める・本番の型を変えることはしていない（`AUDB-6`）。表は今の状態の固定で、増減は見直しを求める失敗になる。
+- 除外の表（`OPAQUE_ID_EXCLUSIONS`）は 0 件。置けるのは字種と長さの両方を検査する不透明な ID の型だけで、注記を運ぶ型は置けない（`exclusion_violations` と陽性対照）。`ActorId`・`ResourceId` は数える側に残した（Claude の読み）。
+- 表示専用の自由文の表（`DISPLAY_ONLY`）は実行の前に固定し、純粋な判定の引数から届かないことを確かめる。
+
+対照: 本物のソースへの変異 4 件（`judge_conditions` への生の引数・判定の入力への欄・連鎖の引数・LLM の語）と、合成の陽性（R1・R2a の 7 形・`self`・R2c・検査不能・除外・表示専用・R3・R4 の 5 形）、陰性（コメント・`enrollment`・試験部・複数行の署名・`->`・読めない形）。
+
+限界: マクロが作るコード（`macro_rules!` の中の型は `EXTERNAL` で固定）・`include!`・別名の再輸出・`where` 節・外部 crate の型の中身・trait のメソッド宣言（`pub` の無い宣言）は見えない。〔仮想〕の静的な走査で、`HAPR-8`・`HAPR-9` を満たした根拠にも「確定」にもならず、人のレビュー（`TASK-83`）の代わりにならない（`ACPT-7`・`CG-2`）。`make` ターゲット・`make check` への結線はしていない（`cargo test` で流れる）。
+
+人が決めること（Claude の案を含む。決定ではない）:
+
+- 不透明な資格情報の値（生の `&str`・`SecretString`）を、型の規則で数える対象にするか。PoC-11 の 4.5 の分類と `D-2026-12-12-14` の文言の差。
+- `ActorId`・`ResourceId` を「形を検査した」と見るか（今は数える側）。連鎖の入口と `approval_input` に注記の型・生の ID が届くことをどう扱うか。
+- 名前の規則への J2 の追加、`prompt`・`completion` の許可の表、`DISPLAY_ONLY`・分類の語、足した LLM の語。
+- 0 にするための本番の型の変更（newtype 化など）を別の TASK で行うか。本段では起票していない（追跡先は利用者に伺う）。
+
 ## 限界
 
 - 試験は〔モック〕〔仮想〕で、行を満たした根拠にも「確定」にもならない（`ACPT-7`・`CG-2`）。
@@ -128,6 +161,11 @@
 | `make lint`・`make check`（7/8） | 0 | 指摘 0 |
 | `make test`（7/8） | 0 | 4120 passed・0 failed |
 | `make secret-scan` | 0 | 0 件 |
+| `cargo test -p fandhe-auth-core --locked --test free_text_judgement_scan --test approval_screen_scan`（8/8） | 0 | 7 passed・17 passed・0 failed |
+| `make lint`（8/8） | 0 | 指摘 0 |
+| `make test`（8/8） | 0 | 310 件の `test result` の合計で 4129 passed・0 failed |
+| `make check`（8/8） | 0 | 指摘 0 |
+| `make secret-scan`（8/8） | 0 | 0 件（3451 ファイル） |
 
 ## 2026-12-20 の追記（TASK-789 6/6。#5702。上の文は記録した時点のもので、書き換えない）
 
