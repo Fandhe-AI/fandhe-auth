@@ -2,12 +2,13 @@
 //!
 //! 試験専用で、型名・ファイル名は仮称。同じセッションの更新を同時に出し、再ログインの試行数を数える。
 //! 「束ねる」側は client の本実装（TASK-597 2/6）を包む。
-//! 契約規模の合否判定（4/6。OCL-56 の (a)(b)）は `contract.rs`。
+//! 契約規模の合否判定（4/6。OCL-56 の (a)(b)）は `contract.rs`、2 インスタンスの比較（5/6）は `instances.rs`。
 //! 模擬（`FakeProvider`）の合格は AUDB-20・OCL-56 の根拠にならない（ACPT-7）。
 
 mod contract;
 mod exclusion;
 mod frame;
+mod instances;
 mod paths;
 mod provider;
 mod shared;
