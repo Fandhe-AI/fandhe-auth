@@ -73,6 +73,11 @@ fn ocl13_malformed_is_rejected() {
         "https://rp.example/\n",
         "https://rp.example/a b",
         "https://rp.exämple/",
+        "https://rp.example/%GG",
+        "https://rp.example/%",
+        "https://rp.example/a%1",
+        "https://rp.example/?q=%zz",
+        "https://rp.example/#%4",
     ] {
         assert_eq!(verdict(u), Err(R::Malformed), "{u:?}");
     }

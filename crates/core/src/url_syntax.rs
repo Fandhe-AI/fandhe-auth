@@ -20,3 +20,13 @@ pub(crate) fn host_ok(host: &str) -> bool {
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-')
         })
 }
+
+/// 全ての `%` の後に 2 桁の 16 進数が続く（パーセントエンコーディングの構文。RFC 3986 の 2.1）。
+pub(crate) fn percent_encoding_ok(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.iter().enumerate().all(|(i, &c)| {
+        c != b'%'
+            || b.get(i + 1..i + 3)
+                .is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit))
+    })
+}

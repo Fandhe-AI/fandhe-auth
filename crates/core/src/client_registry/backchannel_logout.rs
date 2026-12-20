@@ -106,7 +106,7 @@ fn judge(raw: &str) -> Result<(), BackchannelLogoutReason> {
     }
     let rest = rest.strip_prefix("//").ok_or(Malformed)?;
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    if authority_ok(&rest[..end]) {
+    if authority_ok(&rest[..end]) && url_syntax::percent_encoding_ok(&rest[end..]) {
         Ok(())
     } else {
         Err(Malformed)
