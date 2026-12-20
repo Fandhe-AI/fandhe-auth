@@ -1124,10 +1124,13 @@ const EXTERNAL: [(&str, bool, &str); 38] = [
 ];
 
 /// 型を絞らない境界。これだけの総称型は文字列を保持し得る。
-const WEAK_BOUNDS: [&str; 14] = [
+const WEAK_BOUNDS: [&str; 16] = [
     "Clone",
     "Copy",
     "Debug",
+    // `String` は `Display`・`ToString` を満たすので、これらも文字列を除かない（HAPR-9）。
+    "Display",
+    "ToString",
     "Send",
     "Sync",
     "Sized",
@@ -2340,6 +2343,8 @@ fn synthetic_positive_controls() {
         "const fn judge_conditions<T>(i: T) -> bool { true }",
         "const fn judge_conditions<T: Clone>(i: T) -> bool { true }",
         "const fn judge_conditions<T = String>(i: T) -> bool { true }",
+        "const fn judge_conditions<T: std::fmt::Display>(i: T) -> bool { true }",
+        "const fn judge_conditions<T: ToString>(i: T) -> bool { true }",
     ] {
         let o = syn(src);
         assert!(
