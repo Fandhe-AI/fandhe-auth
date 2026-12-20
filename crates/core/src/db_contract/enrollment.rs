@@ -4,6 +4,7 @@
 //! 型を置いただけで `IDLK-21` を満たしたことにはならず、満たすかは実装（組込み先）と契約テストで確かめる。
 //! 単独の書き込みの口は置かない。更新は credential を保存する各操作の義務で、同じ単位で未登録のときだけの条件付き更新を行う（`AUDB-79`・`IDLK-21`）。
 //! 許可の発行（再発行の単位）・消費・読み取りの操作と型は `TASK-796` 2/6 で足した（案で人の確認待ち）。
+//! 保存の義務は `EnrollmentStore` の「登録状態の保存の契約」に 1 か所でまとめた（`TASK-796` 3/6）。新しい操作は足さない。
 //! 範囲外: 許可の規則（結び付けの判定・認証強度・期限の設定）と消費の経路の結線（`TASK-759`）・契約テスト（5/6）。最初の登録のモードの規則は `crate::first_enrollment`（4/6）。
 
 use std::future::Future;
@@ -78,6 +79,19 @@ impl CredentialEnrollment {
 /// assert_store::<Unit>();
 /// ```
 ///
+/// # 登録状態の保存の契約（`TASK-796` 3/6。文言は案で人の確認待ち）
+///
+/// - 遷移は `NotEnrolled` から `Enrolled` への 1 方向だけ。単独の書き込みの口は置かない（`AUDB-79`・`IDLK-21`）。
+/// - 更新する操作の固定の一覧: [`CredentialStore::register_credential`](super::CredentialStore::register_credential)・
+///   [`InvitationStore::redeem_invitation`](super::InvitationStore::redeem_invitation)・
+///   [`InvitationStore::redeem_reinvitation`](super::InvitationStore::redeem_reinvitation)・
+///   [`RecoveryFlowStore::complete_recovery`](super::RecoveryFlowStore::complete_recovery)・
+///   [`Self::consume_first_passkey_grant`]。どれも credential の保存と同じ単位で、未登録のときだけの条件付きで更新する。
+/// - credential を取り除く操作（`revoke_credential_with_notice`・`complete_recovery` の旧い passkey の削除）は登録状態を変えない（`IDLK-25`）。
+/// - 登録状態は passkey の件数から導かない。成否不明は成功と読まず、読み直す（`AUDB-28`）。
+/// - 外部ログイン・JIT で作る本人の作成時の `NotEnrolled` の記録の口は未決（受諾・JIT の発行の口と同じ）。
+/// - 型は原子性を縛れない。実装（組込み先）の義務で、契約テストで確かめる。
+///
 /// `credential_enrollment` は必須。許可の 3 操作は互換を保つ追加のため既定の実装を持つ（必須にするかは人の確認待ち）。
 /// 既定の実装は何も読まず書かず `Err(StoreError::Unknown)` を返す（fail-closed。未対応を成功・該当なしと読ませない。`HOST-23`）。
 pub trait EnrollmentStore: Send + Sync {
@@ -118,6 +132,7 @@ pub trait EnrollmentStore: Send + Sync {
     ///   1 つのトランザクションで行う。割らない（`AUDB-2`）。
     /// - 成立の条件は全て: 未消費・取り消しでない・`now_ms < expires_at`（ちょうどは期限切れ。DB の時刻を使わない。`AUDB-16`）・
     ///   本人と鍵と `sid` の一致・連結が残る・接続が有効・本人が有効・未登録。判定材料の渡し方は人の確認待ち。
+    /// - 登録状態の保存（`IDLK-21`・`AUDB-79`）: credential の保存と同じ原子的な単位で、登録状態を未登録のときだけ登録済みへ進める条件付き更新を行う。拒否・失敗では登録状態を変えない。
     /// - 同時の消費の成功は高々 1 件で、DB の条件で守る（`AUDB-15`）。
     /// - 拒否と失敗の後は何も残さず、許可は未消費のまま残す。
     /// - 拒否の種類: 結び付きの不一致・無い・取り消し済み・消費済み・連結の解除・接続や本人の無効は一様に `Rejected(AlreadyConsumed)`

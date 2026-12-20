@@ -4,6 +4,9 @@
 //! 固有の `fn` が `is_enrolled` だけ（C2）、状態を引数に取る `fn` が 0 件（C3）、型名が定義と再公開の外に現れない（C4）を確かめる。
 //! 文字列の照合でマクロ生成は見えない。対象が 0 件・見出しが無い形は失敗にし、外す口は置かない。
 //! 正当な書き込みを足すときは列挙を意図して更新し、規則は緩めない。語の一覧は提案で人の確認待ち。
+//! 保存の義務の走査（`TASK-796` 3/6。規則は案で人の確認待ち）: C5 は trait の `fn` のうち credential を運ぶ入力（`NewCredential`、または欄の型が
+//! `NewCredential`・欄名が `first_credential`/`new_credential` の構造体）を取るものが固定の 5 つ（`WRITERS`）と一致し、各 doc が保存の義務の語を持つこと。
+//! C6 は取り除く 2 操作（`REMOVERS`）の doc が登録状態を変えない義務の語を持つこと。doc の文字列の照合で、意味までは見ない。
 //! 〔仮想〕の確認で、`IDLK-21` を確定にせず（`ACPT-7`・`CG-2`）、人のセキュリティレビュー（`TASK-83`）の代わりにならない。
 
 use std::fs;
@@ -132,6 +135,240 @@ fn without_pub_use(s: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// 登録状態の保存の義務を持つ操作の固定の列挙（`credential` を運ぶ入力を取る trait の `fn`）。
+const WRITERS: [&str; 5] = [
+    "register_credential",
+    "redeem_invitation",
+    "redeem_reinvitation",
+    "complete_recovery",
+    "consume_first_passkey_grant",
+];
+/// credential を取り除く操作の固定の列挙。
+const REMOVERS: [&str; 2] = ["revoke_credential_with_notice", "complete_recovery"];
+/// 保存の側の doc の 1 行が持つ語（C5）と、取り除く側の語（C6）。
+const SW_KEYS: [&str; 2] = ["登録状態の保存（", "未登録のときだけ登録済みへ進める"];
+const SR_KEYS: [&str; 2] = ["登録状態の保存（", "登録状態は変えない"];
+const CARRIER_FIELDS: [&str; 2] = ["first_credential", "new_credential"];
+
+struct TraitFn {
+    name: String,
+    args: String,
+    doc: Vec<String>,
+}
+
+fn brace_delta(t: &str) -> isize {
+    t.chars().fold(0, |d, c| match c {
+        '{' => d + 1,
+        '}' => d - 1,
+        _ => d,
+    })
+}
+
+fn fn_name(t: &str) -> Option<&str> {
+    let mut t = t;
+    loop {
+        let before = t;
+        for p in ["pub ", "pub(crate) ", "const ", "async ", "unsafe "] {
+            t = t.strip_prefix(p).unwrap_or(t);
+        }
+        if t == before {
+            break;
+        }
+    }
+    let rest = t.strip_prefix("fn ")?;
+    let end = rest.find(['(', '<'])?;
+    Some(rest[..end].trim())
+}
+
+/// `(` から対応する `)` までの中身（行をまたぐ）。
+fn paren_args(lines: &[&str], start: usize) -> Option<String> {
+    let mut joined = String::new();
+    for l in &lines[start..] {
+        joined.push_str(l.trim());
+        joined.push(' ');
+        if let Some(a) = joined.find('(') {
+            let mut depth = 0usize;
+            for (i, c) in joined[a..].char_indices() {
+                match c {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some(joined[a + 1..a + i].to_owned());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 構造体の `(名前, 欄の (名前, 型) の一覧)` と、trait の `fn`（doc つき）。`#[cfg(test)]` 以降は読まない。
+#[allow(clippy::type_complexity)]
+fn scan_items(src: &str) -> Result<(Vec<(String, Vec<(String, String)>)>, Vec<TraitFn>), String> {
+    let lines: Vec<&str> = src
+        .lines()
+        .take_while(|l| l.trim() != "#[cfg(test)]")
+        .collect();
+    let (mut structs, mut fns) = (Vec::new(), Vec::new());
+    let (mut depth, mut doc) = (0isize, Vec::<String>::new());
+    let mut trait_base: Option<isize> = None;
+    let mut cur: Option<(String, Vec<(String, String)>)> = None;
+    for (i, raw) in lines.iter().enumerate() {
+        let t = raw.trim();
+        if let Some(d) = t.strip_prefix("///") {
+            doc.push(d.trim().to_owned());
+            continue;
+        }
+        if t.starts_with("//") || t.starts_with("#[") {
+            continue;
+        }
+        if t.starts_with("pub trait ") && trait_base.is_none() {
+            trait_base = Some(depth);
+        } else if let Some(b) = trait_base
+            && depth == b + 1
+            && let Some(name) = fn_name(t)
+        {
+            let args = paren_args(&lines, i).ok_or("fn の引数の閉じが無い")?;
+            fns.push(TraitFn {
+                name: name.to_owned(),
+                args,
+                doc: std::mem::take(&mut doc),
+            });
+        }
+        let top = depth == 0;
+        if top
+            && let Some(rest) = t.strip_prefix("pub struct ")
+            && rest.contains('{')
+        {
+            cur = Some((
+                rest.split(['{', ' ']).next().unwrap_or("").to_owned(),
+                vec![],
+            ));
+        } else if let Some((_, fields)) = cur.as_mut()
+            && depth == 1
+            && let Some((n, ty)) = t.trim_start_matches("pub ").split_once(':')
+        {
+            fields.push((
+                n.trim().to_owned(),
+                ty.trim().trim_end_matches(',').to_owned(),
+            ));
+        }
+        doc.clear();
+        depth += brace_delta(t);
+        if depth == 0 {
+            if let Some(c) = cur.take() {
+                structs.push(c);
+            }
+            trait_base = None;
+        }
+    }
+    Ok((structs, fns))
+}
+
+/// 引数の型から `&`・`mut`・`Recorded<…>` を剥がした名前の一覧。
+fn arg_types(args: &str) -> Vec<String> {
+    let (mut parts, mut depth, mut cur) = (Vec::new(), 0usize, String::new());
+    for c in args.chars() {
+        match c {
+            '<' | '(' => depth += 1,
+            '>' | ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(std::mem::take(&mut cur));
+                continue;
+            }
+            _ => {}
+        }
+        cur.push(c);
+    }
+    parts.push(cur);
+    parts
+        .iter()
+        .filter_map(|p| p.split_once(':'))
+        .map(|(_, ty)| {
+            let mut ty = ty.trim();
+            loop {
+                let next = ty
+                    .trim_start_matches('&')
+                    .trim()
+                    .trim_start_matches("mut ")
+                    .trim();
+                let next = next
+                    .strip_prefix("Recorded<")
+                    .and_then(|r| r.strip_suffix('>'))
+                    .unwrap_or(next);
+                if next == ty {
+                    break;
+                }
+                ty = next;
+            }
+            ty.to_owned()
+        })
+        .collect()
+}
+
+fn has_line(doc: &[String], keys: &[&str]) -> bool {
+    doc.iter().any(|l| keys.iter().all(|k| l.contains(k)))
+}
+
+/// C5・C6。対象の `fn` が 1 つも無い・運ぶ入力の型が 0 件の形は `Err`（fail-closed）。
+fn check_enrollment_writes(files: &[(String, String)]) -> Result<Vec<&'static str>, String> {
+    let (mut carriers, mut all_fns) = (vec!["NewCredential".to_owned()], Vec::new());
+    for (_, src) in files {
+        let (structs, fns) = scan_items(src)?;
+        for (n, fields) in structs {
+            if fields
+                .iter()
+                .any(|(f, ty)| ty == "NewCredential" || CARRIER_FIELDS.contains(&f.as_str()))
+            {
+                carriers.push(n);
+            }
+        }
+        all_fns.extend(fns);
+    }
+    if all_fns.is_empty() {
+        return Err("trait の fn が 0 件".into());
+    }
+    let mut bad = Vec::new();
+    let mut found: Vec<&str> = all_fns
+        .iter()
+        .filter(|f| arg_types(&f.args).iter().any(|t| carriers.contains(t)))
+        .map(|f| f.name.as_str())
+        .collect();
+    if found.is_empty() {
+        return Err("credential を運ぶ入力を取る fn が 0 件".into());
+    }
+    found.sort_unstable();
+    let mut want = WRITERS.to_vec();
+    want.sort_unstable();
+    if found != want {
+        bad.push("C5");
+    }
+    for w in WRITERS {
+        let ok = all_fns
+            .iter()
+            .filter(|f| f.name == w)
+            .all(|f| has_line(&f.doc, &SW_KEYS));
+        if !ok || !all_fns.iter().any(|f| f.name == w) {
+            bad.push("C5");
+        }
+    }
+    for r in REMOVERS {
+        let ok = all_fns
+            .iter()
+            .filter(|f| f.name == r)
+            .all(|f| has_line(&f.doc, &SR_KEYS));
+        if !ok || !all_fns.iter().any(|f| f.name == r) {
+            bad.push("C6");
+        }
+    }
+    bad.sort_unstable();
+    bad.dedup();
+    Ok(bad)
 }
 
 /// 違反した規則。`files` は `(相対名, ソース)`。見出しが無い形は `Err`（fail-closed）。
@@ -307,4 +544,106 @@ fn scan_flags_synthetic_violations_and_accepts_the_good_shape() {
 fn scan_fails_closed_when_targets_are_missing() {
     assert!(check(&[]).is_err());
     assert!(check(&[f("db_contract/x.rs", "pub struct A;\n")]).is_err());
+}
+
+#[test]
+fn contract_docs_carry_the_enrollment_write_obligations() {
+    let files = real_files();
+    assert_eq!(check_enrollment_writes(&files), Ok(vec![]));
+}
+
+const SW: &str =
+    "登録状態の保存（`IDLK-21`）: 同じ単位で、登録状態を未登録のときだけ登録済みへ進める。";
+const SR: &str = "登録状態の保存（`IDLK-25`）: 取り除いても登録状態は変えない。";
+
+/// 合成の契約のソース。`extra` は trait に足す `fn`。
+fn writes_src(sw: &[&str], sr: &[&str], extra: &str) -> String {
+    let doc = |n: &str| {
+        let mut d = String::new();
+        if sw.contains(&n) {
+            d.push_str(&format!("    /// {SW}\n"));
+        }
+        if sr.contains(&n) {
+            d.push_str(&format!("    /// {SR}\n"));
+        }
+        d
+    };
+    let w = |n: &str, arg: &str| {
+        format!(
+            "{}    // memo\n    fn {n}(\n        &self,\n        a: {arg},\n    ) -> impl Future<Output = Result<(), StoreError>> + Send;\n",
+            doc(n)
+        )
+    };
+    format!(
+        concat!(
+            "pub struct NewCredential {{\n    principal: PrincipalId,\n}}\n",
+            "pub struct InvRedeem {{\n    first_credential: CredentialId,\n}}\n",
+            "pub struct Reinv {{\n    new_credential: CredentialId,\n}}\n",
+            "pub struct Recov {{\n    credential: NewCredential,\n}}\n",
+            "pub struct Grant {{\n    credential: NewCredential,\n}}\n",
+            "pub struct RegistrationAttempt {{\n    credential: CredentialId,\n}}\n",
+            "pub trait Store: Send + Sync {{\n{}{}{}{}{}{}{}",
+            "    // fn fake(&self, a: NewCredential);\n{}}}\n",
+            "#[cfg(test)]\nmod tests {{ fn t(a: NewCredential) {{}} }}\n",
+        ),
+        w("register_credential", "&NewCredential"),
+        w("redeem_invitation", "Recorded<InvRedeem>"),
+        w("redeem_reinvitation", "Recorded<Reinv>"),
+        w("complete_recovery", "Recorded<Recov>"),
+        w("consume_first_passkey_grant", "Recorded<Grant>"),
+        w("revoke_credential_with_notice", "Recorded<Rev>"),
+        w("note_attempt", "Recorded<RegistrationAttempt>"),
+        extra,
+    )
+}
+
+const ALL_W: [&str; 5] = [
+    "register_credential",
+    "redeem_invitation",
+    "redeem_reinvitation",
+    "complete_recovery",
+    "consume_first_passkey_grant",
+];
+const ALL_R: [&str; 2] = ["revoke_credential_with_notice", "complete_recovery"];
+
+fn run(src: &str) -> Result<Vec<&'static str>, String> {
+    check_enrollment_writes(&[f("db_contract/x.rs", src)])
+}
+
+#[test]
+fn write_scan_flags_synthetic_violations_and_accepts_the_good_shape() {
+    // 良い形と、運ぶ入力でない `RegistrationAttempt` の `fn` は数えない。
+    assert_eq!(run(&writes_src(&ALL_W, &ALL_R, "")), Ok(vec![]));
+
+    // C5: 保存の語を 1 つから消す。
+    let mut w = ALL_W.to_vec();
+    w.retain(|n| *n != "redeem_reinvitation");
+    assert_eq!(run(&writes_src(&w, &ALL_R, "")), Ok(vec!["C5"]));
+
+    // C5: 運ぶ入力を取る 6 つ目の fn（名前が似ていても列挙に無ければ立つ）。
+    let extra = "    fn register_credential_again(\n        &self,\n        a: &NewCredential,\n    ) -> impl Future<Output = Result<(), StoreError>> + Send;\n";
+    assert_eq!(run(&writes_src(&ALL_W, &ALL_R, extra)), Ok(vec!["C5"]));
+    let extra =
+        "    fn redeem_more(&self, a: Recorded<InvRedeem>) -> impl Future<Output = ()> + Send;\n";
+    assert_eq!(run(&writes_src(&ALL_W, &ALL_R, extra)), Ok(vec!["C5"]));
+
+    // C5: 列挙の 1 つが欠ける。
+    let gone = writes_src(&ALL_W, &ALL_R, "").replace("fn redeem_invitation(", "fn redeem_other(");
+    assert_eq!(run(&gone), Ok(vec!["C5"]));
+
+    // C6: 取り除く側の語を消す。
+    assert_eq!(
+        run(&writes_src(&ALL_W, &["complete_recovery"], "")),
+        Ok(vec!["C6"])
+    );
+    assert_eq!(run(&writes_src(&ALL_W, &[], "")), Ok(vec!["C6"]));
+
+    // コメントアウトした fn（`// fn fake`）は数えない（良い形で通ることが対照）。
+}
+
+#[test]
+fn write_scan_fails_closed_without_targets() {
+    assert!(check_enrollment_writes(&[]).is_err());
+    assert!(run("pub struct A;\n").is_err());
+    assert!(run("pub trait T {\n    fn a(&self, x: u8);\n}\n").is_err());
 }
