@@ -15,6 +15,10 @@
   上の「承認なしの先取り」は、2026-12-20 の利用者の答えで承認の形になった（必須にするかは確認待ち）。
   必須にするか・追加先と段階は人の確認待ち。解除を行う実装する側は上書きして、判定（解除の後に認証手段が残るか）・行の削除・記録（`ChangeKind::Unlink`）を 1 つの原子的な操作で実装する。
   `Rejection` の網羅の `match` は crate 内のみで更新済み（外の crate では `non_exhaustive` のため網羅の `match` は書けず、利用側の変更は不要）。
+- `fandhe-auth-core` に `SubjectSource`（`OidcSub`・`OauthStableId`。`non_exhaustive`）・`PluginDescriptor::new_with_subject_source`・`PluginDescriptor::subject_source`・
+  `PluginRegisterError::SubjectSourceNotAllowed` を足した（`TASK-732` 3/8・`PLG-15`・`D-2026-12-19-4` の (3)(c)。互換を保つ追加）。
+  `PluginDescriptor::new` の引数は変えず、出所は方式から決める（OIDC 型は `OidcSub`、OAuth 型は `OauthStableId`）。出所を明示するときは `new_with_subject_source` を使う。
+  登録は方式と出所の組を検査する（この組の規則は提案で、spec に無い）。契約の版は上げていない。
 - **破壊的変更**: `fandhe-auth-core` の監査の追記 `NewAuditEntry` に、人による確認の 3 項目（確認の明示・方法・ID）を持つ省略可能な欄を追加した（`TASK-456` 3/8・`AAUD-19`・`HAPR-10`）。
   公開の型 `AuditConfirmation`・`AuditConfirmationId`・`AuditConfirmationMethod` と、`NewAuditEntry::with_confirmation`・`confirmation()` を足した。型と口の追加は互換を保つが、
   契約テスト `AUDB-50/fields`・`AUDB-50/missing` の期待が確認の欄まで厳しくなる（`LIB-12`）。
