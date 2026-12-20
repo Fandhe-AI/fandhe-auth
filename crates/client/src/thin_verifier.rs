@@ -1,0 +1,524 @@
+//! RP 向けの自前の薄い検証部の骨格（TASK-672 2/6。`DPOL-21`・`OCL-54`・`OCL-55`）。
+//!
+//! 署名の検証以外の検査（長さと形・`alg`・`typ`・`kid`・`iss`・`aud`・`exp`・種別ごとのクレーム）を持つ。
+//! 署名の計算は既存の crate に任せ、ここには口（[`ThinJwsVerifyPort`]）だけを置く（`DPOL-4`・`DPOL-47`）。
+//! 段は前の段の成功だけが次の入力型を作れる鎖で、検証を外す設定・feature は置かない（`DPOL-28`）。
+//! 名前はどれも仮称で、crate の外へ出さない。満たしたとは言わない（`ACPT-7`）。
+
+use std::fmt;
+
+use fandhe_auth_secret::SecretString;
+
+mod claims;
+pub(crate) use claims::{ClaimSet, ClaimValue};
+
+#[cfg(test)]
+mod tests;
+
+/// Back-Channel Logout のイベントのキー（OpenID Connect Back-Channel Logout 1.0 の 2.4）。
+const BACKCHANNEL_LOGOUT_EVENT: &str = "http://schemas.openid.net/event/backchannel-logout";
+
+/// トークンの種別。`typ` と必須・禁止のクレームを固定する（`SIGN-9`・`SIGN-10`・`SIGN-11`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TokenKind {
+    Id,
+    Access,
+    Logout,
+}
+
+impl TokenKind {
+    pub(crate) fn typ(self) -> &'static str {
+        match self {
+            TokenKind::Id => "JWT",
+            TokenKind::Access => "at+jwt",
+            TokenKind::Logout => "logout+jwt",
+        }
+    }
+
+    /// アクセスは `SIGN-11`。ID・Logout は PoC-5 の形の〔提案〕で、要件の値ではない（人の確認待ち）。
+    pub(crate) fn required_claims(self) -> &'static [&'static str] {
+        match self {
+            TokenKind::Access => &[
+                "iss",
+                "sub",
+                "aud",
+                "exp",
+                "iat",
+                "jti",
+                "client_id",
+                "scope",
+                "sid",
+            ],
+            TokenKind::Id => &["iss", "sub", "aud", "exp", "iat", "sid"],
+            TokenKind::Logout => &["iss", "aud", "exp", "iat", "jti", "events"],
+        }
+    }
+
+    pub(crate) fn forbidden_claims(self) -> &'static [&'static str] {
+        match self {
+            TokenKind::Access => &["events", "nonce", "at_hash"],
+            TokenKind::Id => &["events", "scope", "client_id", "jti"],
+            TokenKind::Logout => &["nonce", "scope", "at_hash", "client_id"],
+        }
+    }
+}
+
+/// 許可できる署名方式。非対称の 2 方式だけで、`none`・HS 系は表せない（`SIGN-50`・`OCL-52`）。
+/// `FromStr`・`Default` は置かず、discovery・ヘッダ・JWKS から導く経路を持たない（`OCL-54`・`SIGN-6`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AllowedAlg {
+    Es256,
+    Rs256,
+}
+
+impl AllowedAlg {
+    /// 名前の完全一致だけで作る。登録の設定の値と、ヘッダの `alg` の解釈の両方に使う。
+    pub(crate) fn from_exact_name(name: &str) -> Option<Self> {
+        match name {
+            "ES256" => Some(AllowedAlg::Es256),
+            "RS256" => Some(AllowedAlg::Rs256),
+            _ => None,
+        }
+    }
+}
+
+/// 方針の値の不正。値は運ばない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PolicyRejected {
+    IssuerNotHttps,
+    AudienceEmpty,
+    NoAllowedAlg,
+    MaxLenZero,
+}
+
+/// 期待する `iss`。`https://` で始まり後ろが空でない値だけ（`SIGN-50`）。固定値は置かない（`DPOL-48`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ExpectedIssuer(String);
+
+impl ExpectedIssuer {
+    pub(crate) fn new(value: impl Into<String>) -> Result<Self, PolicyRejected> {
+        let v = value.into();
+        match v.strip_prefix("https://") {
+            Some(rest) if !rest.is_empty() => Ok(Self(v)),
+            _ => Err(PolicyRejected::IssuerNotHttps),
+        }
+    }
+}
+
+/// 期待する `aud`。空でない値だけ（`SIGN-50`。値はサービスごと）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ExpectedAudience(String);
+
+impl ExpectedAudience {
+    pub(crate) fn new(value: impl Into<String>) -> Result<Self, PolicyRejected> {
+        let v = value.into();
+        if v.is_empty() {
+            Err(PolicyRejected::AudienceEmpty)
+        } else {
+            Ok(Self(v))
+        }
+    }
+}
+
+/// 検証の方針。全ての値を必須の引数で受け、既定値・`Default` は持たない（`OCL-59`）。
+/// 欄は非公開で、構造体リテラルでは作れない。PoC の長さの値は要件の値ではないので置かない。
+#[derive(Debug, Clone)]
+pub(crate) struct VerifierPolicy {
+    issuer: ExpectedIssuer,
+    audience: ExpectedAudience,
+    kind: TokenKind,
+    allowed: Vec<AllowedAlg>,
+    max_token_len: usize,
+}
+
+impl VerifierPolicy {
+    pub(crate) fn new(
+        issuer: ExpectedIssuer,
+        audience: ExpectedAudience,
+        kind: TokenKind,
+        allowed: Vec<AllowedAlg>,
+        max_token_len: usize,
+    ) -> Result<Self, PolicyRejected> {
+        if allowed.is_empty() {
+            return Err(PolicyRejected::NoAllowedAlg);
+        }
+        if max_token_len == 0 {
+            return Err(PolicyRejected::MaxLenZero);
+        }
+        Ok(Self {
+            issuer,
+            audience,
+            kind,
+            allowed,
+            max_token_len,
+        })
+    }
+}
+
+/// 拒否の理由（`OCL-55`・`SIGN-5`）。区分の名前だけを運び、入力の値は持たない。綴りは〔提案〕。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Rejection {
+    TooLong,
+    Malformed,
+    AlgNotAllowed,
+    MissingKid,
+    UnknownKid,
+    KeyAlgMismatch,
+    TypMismatch,
+    BadSignature,
+    IssMismatch,
+    AudMismatch,
+    Expired,
+    MissingClaim,
+    ForbiddenClaim,
+}
+
+impl Rejection {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Rejection::TooLong => "too_long",
+            Rejection::Malformed => "malformed",
+            Rejection::AlgNotAllowed => "alg_not_allowed",
+            Rejection::MissingKid => "missing_kid",
+            Rejection::UnknownKid => "unknown_kid",
+            Rejection::KeyAlgMismatch => "key_alg_mismatch",
+            Rejection::TypMismatch => "typ_mismatch",
+            Rejection::BadSignature => "bad_signature",
+            Rejection::IssMismatch => "iss_mismatch",
+            Rejection::AudMismatch => "aud_mismatch",
+            Rejection::Expired => "expired",
+            Rejection::MissingClaim => "missing_claim",
+            Rejection::ForbiddenClaim => "forbidden_claim",
+        }
+    }
+}
+
+impl fmt::Display for Rejection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// 提示されたトークン。秘密値の型で持ち、`Debug` は値を出さない（`SECR-11`・`SECR-12`）。
+pub(crate) struct PresentedToken(SecretString);
+
+impl PresentedToken {
+    pub(crate) fn new(value: SecretString) -> Self {
+        Self(value)
+    }
+}
+
+impl fmt::Debug for PresentedToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PresentedToken(<redacted>)")
+    }
+}
+
+/// 段 1 の成功の印。形を通ったトークンを運び、この関数の成功でしか作れない（`DPOL-28`）。
+/// 解析部（`TASK-685`）はこの型を受けて [`DecodedJws`] を作る。
+pub(crate) struct ShapeChecked {
+    #[allow(dead_code)] // TODO(TASK-685): 解析部が受け取る。
+    token: PresentedToken,
+}
+
+impl fmt::Debug for ShapeChecked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ShapeChecked(<redacted>)")
+    }
+}
+
+/// 段 1: 長さと形。どの解析よりも先に当てる。解析（base64url・JSON）は行わない。
+/// 長さが 0 か上限超過は `too_long`、`.` がちょうど 2 つで 3 部分とも非空でなければ `malformed`。
+pub(crate) fn check_shape(
+    policy: &VerifierPolicy,
+    token: PresentedToken,
+) -> Result<ShapeChecked, Rejection> {
+    let raw = token.0.expose();
+    if raw.is_empty() || raw.len() > policy.max_token_len {
+        return Err(Rejection::TooLong);
+    }
+    let mut parts = raw.split('.');
+    let ok = (0..3).all(|_| parts.next().is_some_and(|p| !p.is_empty())) && parts.next().is_none();
+    if ok {
+        Ok(ShapeChecked { token })
+    } else {
+        Err(Rejection::Malformed)
+    }
+}
+
+/// 解析済みの JWS の部品。作るのは JWS の解析部だけの想定で、本番の作り方はまだ無い。
+// TODO(TASK-685): compact JWS の base64url・JSON の読み取りを置き、ここへ渡す。
+pub(crate) struct DecodedJws {
+    alg: String,
+    typ: Option<String>,
+    kid: Option<String>,
+    claims: ClaimSet,
+    /// 署名の対象の文字列（`<header>.<payload>` の base64url）。バイト列への戻しは署名の口の実装が行う。
+    signing_input: SecretString,
+    /// 署名の base64url の文字列。デコードは署名の口の実装が行う。
+    signature: SecretString,
+}
+
+impl DecodedJws {
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        alg: &str,
+        typ: Option<&str>,
+        kid: Option<&str>,
+        claims: ClaimSet,
+        signature: &str,
+    ) -> Self {
+        Self {
+            alg: alg.to_owned(),
+            typ: typ.map(str::to_owned),
+            kid: kid.map(str::to_owned),
+            claims,
+            signing_input: SecretString::new("header.payload"),
+            signature: SecretString::new(signature),
+        }
+    }
+}
+
+impl fmt::Debug for DecodedJws {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DecodedJws(<redacted>)")
+    }
+}
+
+/// 段 2 の成功の印。許可された `alg`・一致した `typ`・`kid` を持つ。
+pub(crate) struct HeaderChecked {
+    /// 検査開始時の方針。最終段まで同じ方針だけを使う（`DPOL-28`・`SIGN-10`）。
+    policy: VerifierPolicy,
+    alg: AllowedAlg,
+    kid: String,
+    claims: ClaimSet,
+    signing_input: SecretString,
+    signature: SecretString,
+}
+
+impl fmt::Debug for HeaderChecked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("HeaderChecked(<redacted>)")
+    }
+}
+
+/// 段 2: ヘッダ。`jku`・`jwk`・`x5u`・`x5c` は型に欄が無く、読まない（鍵をトークンから受け取らない）。
+pub(crate) fn check_header(
+    policy: &VerifierPolicy,
+    jws: DecodedJws,
+) -> Result<HeaderChecked, Rejection> {
+    let alg = AllowedAlg::from_exact_name(&jws.alg)
+        .filter(|a| policy.allowed.contains(a))
+        .ok_or(Rejection::AlgNotAllowed)?;
+    if jws.typ.as_deref() != Some(policy.kind.typ()) {
+        return Err(Rejection::TypMismatch);
+    }
+    // 空の `kid` は無いものとして扱う。
+    let kid = jws
+        .kid
+        .filter(|k| !k.is_empty())
+        .ok_or(Rejection::MissingKid)?;
+    Ok(HeaderChecked {
+        policy: policy.clone(),
+        alg,
+        kid,
+        claims: jws.claims,
+        signing_input: jws.signing_input,
+        signature: jws.signature,
+    })
+}
+
+/// 型付きの JWK の 1 件。解析済みの値だけを持つ（解析は `TASK-685`）。
+#[derive(Clone)]
+pub(crate) struct JwkEntry {
+    pub(crate) kid: String,
+    /// 鍵の `alg`。許可する方式でなければ `None`。
+    pub(crate) alg: Option<AllowedAlg>,
+    pub(crate) use_sig: bool,
+    pub(crate) kty_matches: bool,
+}
+
+impl fmt::Debug for JwkEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("JwkEntry(<redacted>)")
+    }
+}
+
+/// 段 3 の成功の印。このヘッダのために選ばれた鍵への借用と、署名の検証に要る材料を持つ。
+/// [`select_key`] だけが作る（`DPOL-28`・`SIGN-5`）。`Clone` は無い。
+pub(crate) struct KeySelected<'a> {
+    policy: VerifierPolicy,
+    key: &'a JwkEntry,
+    alg: AllowedAlg,
+    claims: ClaimSet,
+    signing_input: SecretString,
+    signature: SecretString,
+}
+
+impl fmt::Debug for KeySelected<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("KeySelected(<redacted>)")
+    }
+}
+
+/// 段 3: `kid` の完全一致 1 件を選ぶ。同じ `kid` が複数なら `malformed`、該当無し・`use`/`kty` 不適合は
+/// `unknown_kid`、鍵の `alg` とヘッダの `alg` が違えば `key_alg_mismatch`（`SIGN-5`）。
+// TODO(TASK-672): RSA の鍵長の下限の検査（値は人が決める。鍵の解析も要る）。
+pub(crate) fn select_key<'a>(
+    header: HeaderChecked,
+    keys: &'a [JwkEntry],
+) -> Result<KeySelected<'a>, Rejection> {
+    let mut hits = keys.iter().filter(|k| k.kid == header.kid);
+    let key = hits.next().ok_or(Rejection::UnknownKid)?;
+    if hits.next().is_some() {
+        return Err(Rejection::Malformed);
+    }
+    if !key.use_sig || !key.kty_matches {
+        return Err(Rejection::UnknownKid);
+    }
+    if key.alg != Some(header.alg) {
+        return Err(Rejection::KeyAlgMismatch);
+    }
+    Ok(KeySelected {
+        policy: header.policy,
+        key,
+        alg: header.alg,
+        claims: header.claims,
+        signing_input: header.signing_input,
+        signature: header.signature,
+    })
+}
+
+/// 口が返す拒否。理由の詳細は運ばない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SignatureRejected;
+
+/// 署名の検証の口。計算は既存の crate が行い、この crate では書かない（`DPOL-4`・`DPOL-47`・`LIB-21`）。
+///
+/// 実装の義務: 方式を [`alg`](Self::alg) に固定する・鍵の形が合わなければ拒否する・常に成功しない。
+/// 既定の実装つきのメソッドは置かない（`HOST-23`）。本番の実装はまだ無い。
+// TODO(TASK-672): 暗号 crate の採否は人の記録待ち（記録の 6 章 (i)）。決まったら本番の実装を置く。
+pub(crate) trait ThinJwsVerifyPort {
+    fn alg(&self) -> AllowedAlg;
+    fn verify(
+        &self,
+        key: &JwkEntry,
+        signing_input: &SecretString,
+        signature: &SecretString,
+    ) -> Result<(), SignatureRejected>;
+}
+
+/// 段 4 の成功の印。口が受理したときだけ作られ、`Clone`・`Default` は無い。
+pub(crate) struct SignatureAccepted {
+    policy: VerifierPolicy,
+    claims: ClaimSet,
+}
+
+impl fmt::Debug for SignatureAccepted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SignatureAccepted(<redacted>)")
+    }
+}
+
+/// 段 4: 署名。選ばれた鍵（[`KeySelected`]）だけを受ける。口の `alg` がヘッダと違えば口を呼ばず
+/// `key_alg_mismatch`、署名が空なら `bad_signature`。
+pub(crate) fn verify_signature(
+    selected: KeySelected<'_>,
+    port: &dyn ThinJwsVerifyPort,
+) -> Result<SignatureAccepted, Rejection> {
+    if port.alg() != selected.alg {
+        return Err(Rejection::KeyAlgMismatch);
+    }
+    if selected.signature.expose().is_empty() {
+        return Err(Rejection::BadSignature);
+    }
+    port.verify(selected.key, &selected.signing_input, &selected.signature)
+        .map_err(|_| Rejection::BadSignature)?;
+    Ok(SignatureAccepted {
+        policy: selected.policy,
+        claims: selected.claims,
+    })
+}
+
+/// 段 5 の成功の結果。検証の受理であって、セッションの発行ではない（照合は `TASK-320`）。
+pub(crate) struct AcceptedClaims {
+    claims: ClaimSet,
+}
+
+impl AcceptedClaims {
+    pub(crate) fn claims(&self) -> &ClaimSet {
+        &self.claims
+    }
+}
+
+impl fmt::Debug for AcceptedClaims {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AcceptedClaims(<redacted>)")
+    }
+}
+
+/// 段 5: クレーム。方針は段 2 で結び付いたものだけを使う。`now` は UNIX 秒で、時計は直接読まない。`exp <= now` は拒否し許容は置かない（`SIGN-17`）。
+// TODO(TASK-320): nonce・at_hash・コールバックの `iss` パラメータの照合。
+// TODO(TASK-672): ID トークンの `aud` が複数要素のときの `azp` の検査（OIDC Core 3.1.3.7）。3/6 以降で実装する。
+// TODO(TASK-672): 未来の `iat` の拒否（許容幅の扱いを決めてから 3/6 以降で実装する）。
+pub(crate) fn check_claims(
+    accepted: SignatureAccepted,
+    now: i64,
+) -> Result<AcceptedClaims, Rejection> {
+    let policy = accepted.policy;
+    let claims = accepted.claims;
+    let kind = policy.kind;
+    if kind
+        .forbidden_claims()
+        .iter()
+        .any(|n| claims.get(n).is_some())
+    {
+        return Err(Rejection::ForbiddenClaim);
+    }
+    if kind
+        .required_claims()
+        .iter()
+        .any(|n| claims.get(n).is_none())
+    {
+        return Err(Rejection::MissingClaim);
+    }
+    match claims.get("iss") {
+        Some(ClaimValue::Str(s)) if s.expose() == policy.issuer.0 => {}
+        _ => return Err(Rejection::IssMismatch),
+    }
+    match claims.get("aud") {
+        Some(ClaimValue::Str(s)) if s.expose() == policy.audience.0 => {}
+        Some(ClaimValue::StrArray(v)) if v.iter().any(|a| a.expose() == policy.audience.0) => {}
+        Some(ClaimValue::Str(_) | ClaimValue::StrArray(_)) => return Err(Rejection::AudMismatch),
+        _ => return Err(Rejection::Malformed),
+    }
+    match claims.get("exp") {
+        Some(ClaimValue::Int(exp)) if *exp > now => {}
+        Some(ClaimValue::Int(_)) => return Err(Rejection::Expired),
+        _ => return Err(Rejection::Malformed),
+    }
+    // `iat` は整数、文字列のクレームは空でない文字列に限る（クレームの形。あるものだけ見る）。
+    if !matches!(claims.get("iat"), Some(ClaimValue::Int(_))) {
+        return Err(Rejection::Malformed);
+    }
+    for name in ["sub", "sid", "jti", "client_id", "scope"] {
+        match claims.get(name) {
+            Some(ClaimValue::Str(s)) if !s.expose().is_empty() => {}
+            Some(_) => return Err(Rejection::Malformed),
+            None => {}
+        }
+    }
+    if kind == TokenKind::Logout {
+        // Back-Channel Logout 1.0 の 2.4: `sub` か `sid` の少なくとも 1 つが要る。
+        if claims.get("sub").is_none() && claims.get("sid").is_none() {
+            return Err(Rejection::MissingClaim);
+        }
+        match claims.get("events") {
+            Some(ClaimValue::Object(keys))
+                if keys.iter().any(|k| k.expose() == BACKCHANNEL_LOGOUT_EVENT) => {}
+            Some(ClaimValue::Object(_)) => return Err(Rejection::MissingClaim),
+            _ => return Err(Rejection::Malformed),
+        }
+    }
+    Ok(AcceptedClaims { claims })
+}
