@@ -41,12 +41,18 @@ impl fmt::Debug for LifetimeRefused {
 
 /// 登録の寿命から `iat`・`exp` を決める。
 /// - 戻り値: `iat = now_ms / 1000`（切り捨て）、`exp = iat + 登録の寿命`。
-/// - エラー: 加算が溢れる、または寿命が宣言した最大を超える登録は発行しない（fail-closed）。
+/// - 引数: `Clock::now` と同じ型（UTC ミリ秒の `i64`）。負の値は発行しない。
+/// - エラー: 寿命が 0、加算が溢れる、寿命が宣言した最大を超える、時刻が負の場合は発行しない（fail-closed）。
+///   寿命 0 は `exp == iat` で発行時点で失効する組になるため拒否する（`SIGN-17`）。
 pub(crate) fn issued_window(
     reg: &ClientRegistration,
-    now_ms: u64,
+    now_ms: i64,
 ) -> Result<IssuedWindow, LifetimeRefused> {
     let lifetime = reg.token_lifetime_secs().get();
+    if lifetime == 0 {
+        return Err(LifetimeRefused);
+    }
+    let now_ms = u64::try_from(now_ms).map_err(|_| LifetimeRefused)?;
     // OCL-7: 起動時の検査を経ない登録でも、宣言した最大を超える寿命は作らない（多層の防御）。
     if lifetime > reg.declared_max_lifetime_secs().get() {
         return Err(LifetimeRefused);

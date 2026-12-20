@@ -51,6 +51,21 @@ fn overflow_is_refused() {
 }
 
 #[test]
+fn zero_lifetime_is_refused() {
+    assert_eq!(
+        issued_window(&reg(0, 300), 1_700_000_000_000),
+        Err(LifetimeRefused)
+    );
+}
+
+#[test]
+fn negative_time_is_refused() {
+    let r = reg(60, 3600);
+    assert_eq!(issued_window(&r, -1), Err(LifetimeRefused));
+    assert_eq!(issued_window(&r, i64::MIN), Err(LifetimeRefused));
+}
+
+#[test]
 fn lifetime_above_declared_max_is_refused() {
     assert_eq!(
         issued_window(&reg(301, 300), 1_700_000_000_000),
