@@ -1,9 +1,12 @@
-//! 宣言した上限の超過の検査の試験（`OCL-7` の (ア)。TASK-298 3/8）。期待は実装から導かず、リテラルで持つ。
-//! 60・61 は試験の値で、要件の値ではない。境界ちょうどの起動の確認は #459 の担当。
+//! 寿命・共通の上限の超過の検査の試験（`OCL-7` の (ア)(イ)。TASK-298 3/8・4/8）。期待は実装から導かず、リテラルで持つ。
+//! 60・61・500・501 は試験の値で、要件の値ではない。境界ちょうどの起動の確認は #459 の担当。
 
-use super::{ITEM, LifetimeLimitReason as R, check_lifetime_limit};
+use super::{
+    CommonLifetimeMax, DECLARED_ITEM, ITEM, LifetimeLimitReason as R, check_lifetime_limit,
+};
 use crate::client_registry::load::{
-    LoadFailure, RegistrationEntry, RegistrationValue as V, load_registrations,
+    LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError,
+    RegistrationValue as V, load_registrations as load_with_limit,
 };
 use crate::client_registry::tests::base;
 use crate::client_registry::{ClientType, LifetimeSecs};
@@ -12,7 +15,7 @@ fn verdict(lifetime: u64, max: u64) -> Result<(), R> {
     let mut c = base("n", ClientType::Public);
     c.token_lifetime_secs = LifetimeSecs(lifetime);
     c.declared_max_lifetime_secs = LifetimeSecs(max);
-    check_lifetime_limit(&c).map_err(|e| e.reason())
+    check_lifetime_limit(&c, CommonLifetimeMax::new(u64::MAX)).map_err(|e| e.reason())
 }
 
 #[test]
@@ -20,7 +23,7 @@ fn ocl7_one_second_over_declared_max_is_rejected() {
     let mut c = base("n", ClientType::Public);
     c.token_lifetime_secs = LifetimeSecs(61);
     c.declared_max_lifetime_secs = LifetimeSecs(60);
-    let e = check_lifetime_limit(&c).expect_err("must reject");
+    let e = check_lifetime_limit(&c, CommonLifetimeMax::new(u64::MAX)).expect_err("must reject");
     assert_eq!(e.item(), "token_lifetime_secs");
     assert_eq!(e.item(), ITEM);
     assert_eq!(e.reason(), R::ExceedsDeclaredMax);
@@ -37,6 +40,12 @@ fn ocl7_at_or_below_declared_max_is_accepted() {
 fn ocl7_extreme_values_do_not_overflow() {
     assert_eq!(verdict(u64::MAX, u64::MAX), Ok(()));
     assert_eq!(verdict(u64::MAX, u64::MAX - 1), Err(R::ExceedsDeclaredMax));
+}
+
+fn load_registrations(
+    entries: Vec<RegistrationEntry>,
+) -> Result<LoadedRegistrations, RegistrationLoadError> {
+    load_with_limit(entries, CommonLifetimeMax::new(u64::MAX))
 }
 
 const REQUIRED_NAMES: [&str; 10] = [
@@ -117,5 +126,80 @@ fn ocl7_rejection_text_does_not_contain_the_values() {
     assert_eq!(
         e.to_string(),
         "registration 0: rejected item token_lifetime_secs: exceeds declared_max_lifetime_secs"
+    );
+}
+
+fn common(lifetime: u64, declared: u64, common_max: u64) -> Result<(), (R, &'static str)> {
+    let mut c = base("n", ClientType::Public);
+    c.token_lifetime_secs = LifetimeSecs(lifetime);
+    c.declared_max_lifetime_secs = LifetimeSecs(declared);
+    check_lifetime_limit(&c, CommonLifetimeMax::new(common_max)).map_err(|e| (e.reason(), e.item()))
+}
+
+#[test]
+fn ocl7_declared_max_one_second_over_common_max_is_rejected() {
+    assert_eq!(
+        common(1, 501, 500),
+        Err((R::ExceedsCommonMax, "declared_max_lifetime_secs"))
+    );
+    assert_eq!(DECLARED_ITEM, "declared_max_lifetime_secs");
+}
+
+#[test]
+fn ocl7_declared_max_at_or_below_common_max_is_accepted() {
+    assert_eq!(common(1, 500, 500), Ok(()));
+    assert_eq!(common(1, 499, 500), Ok(()));
+}
+
+#[test]
+fn ocl7_declared_violation_is_checked_first() {
+    assert_eq!(
+        common(1, 501, 500),
+        Err((R::ExceedsCommonMax, "declared_max_lifetime_secs"))
+    );
+    assert_eq!(
+        common(502, 501, 500),
+        Err((R::ExceedsDeclaredMax, "token_lifetime_secs"))
+    );
+}
+
+#[test]
+fn ocl7_common_max_extreme_values_do_not_overflow() {
+    assert_eq!(common(1, u64::MAX, u64::MAX), Ok(()));
+    assert_eq!(
+        common(1, u64::MAX, u64::MAX - 1),
+        Err((R::ExceedsCommonMax, "declared_max_lifetime_secs"))
+    );
+}
+
+#[test]
+fn ocl7_loader_rejects_declared_max_over_common_max() {
+    let e = load_with_limit(
+        vec![entry("a", 1, 500), entry("b", 1, 501), entry("c", 1, 500)],
+        CommonLifetimeMax::new(500),
+    )
+    .expect_err("must reject all");
+    assert_eq!(e.index(), 1);
+    assert!(matches!(
+        e.failure(),
+        LoadFailure::RejectedLifetime(r) if r.reason() == R::ExceedsCommonMax
+    ));
+    assert!(load_with_limit(vec![entry("a", 1, 500)], CommonLifetimeMax::new(500)).is_ok());
+}
+
+#[test]
+fn ocl7_common_max_rejection_text_does_not_contain_the_values() {
+    let e = load_with_limit(
+        vec![entry("a", 1, 7_654_321)],
+        CommonLifetimeMax::new(1_234_567),
+    )
+    .map(|_| ());
+    let e = e.expect_err("reject");
+    for s in [e.to_string(), format!("{e:?}")] {
+        assert!(!s.contains("7654321") && !s.contains("1234567"), "{s}");
+    }
+    assert_eq!(
+        e.to_string(),
+        "registration 0: rejected item declared_max_lifetime_secs: exceeds common lifetime limit"
     );
 }
