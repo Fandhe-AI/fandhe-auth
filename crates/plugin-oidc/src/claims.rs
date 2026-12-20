@@ -1,4 +1,4 @@
-//! ID トークンの `iss`（4/10）・`aud`（5/10）・`azp`（6/10）・`exp`（7/10）の照合（`TASK-731`。名前・置き場・誤りの対応付けは〔提案〕で人の確認待ち）。
+//! ID トークンの `iss`（4/10）・`aud`（5/10）・`azp`（6/10）・`exp`（7/10）・`iat`/`nbf`（8/10）の照合（`TASK-731`。名前・置き場・誤りの対応付けは〔提案〕で人の確認待ち）。
 //!
 //! 根拠: `PLG-9` の (1)(2)(3)(4)・`PLG-38`・`SECR-23`。入力は署名が合ったペイロード（[`VerifiedSignature`]）だけで、
 //! 署名の検証の前には呼べない。後段（`aud`・`azp`・`exp`・`iat`）は [`IssuerVerified`] を受ける形にして `iss` を飛ばせなくする。
@@ -12,7 +12,7 @@ use core::fmt;
 use fandhe_auth_core::external_assertion::AssertionIssuer;
 use fandhe_auth_core::external_login::PluginError;
 
-use crate::id_token::{ConnectionClientId, ConnectionIssuer};
+use crate::id_token::{ClockSkewTolerance, ConnectionClientId, ConnectionIssuer};
 use crate::jose::json;
 use crate::signature::VerifiedSignature;
 
@@ -219,7 +219,7 @@ pub(crate) fn verify_id_token_authorized_party(
 }
 
 /// `exp` の検証を通った印。作れるのは [`verify_id_token_expiry`] の成功だけ。
-/// `iat` の検証（8/10）はこれを受ける。`Clone`・`Default`・`Display` は実装せず、`Debug` は値を出さない。
+/// `iat`・`nbf` の検証（8/10）はこれを受ける。`Clone`・`Default`・`Display` は実装せず、`Debug` は値を出さない。
 pub(crate) struct ExpiryVerified {
     authorized_party: AuthorizedPartyVerified,
 }
@@ -270,11 +270,74 @@ pub(crate) fn verify_id_token_expiry(
     })
 }
 
+/// `iat`・`nbf` の検証を通った印。作れるのは [`verify_id_token_issued_at`] の成功だけ。
+/// `Clone`・`Default`・`Display` は実装せず、`Debug` は値を出さない。
+pub(crate) struct IssuedAtVerified {
+    expiry: ExpiryVerified,
+}
+
+impl IssuedAtVerified {
+    /// `exp` の検証の結果。
+    pub(crate) fn expiry_verified(&self) -> &ExpiryVerified {
+        &self.expiry
+    }
+}
+
+impl fmt::Debug for IssuedAtVerified {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("IssuedAtVerified(<redacted>)")
+    }
+}
+
+/// 最上位の `iat`（必須）と `nbf`（任意）が `now_unix_ms + tolerance` を越えて未来なら拒否する
+/// （`PLG-10`・`D-2026-12-19-4` の (3)(b)・`D-2026-12-19-13` の (3)(a)）。許容ちょうどは通し、1 ms でも越えれば拒否する。
+///
+/// - 時刻は引数だけで決め、OS の時刻を読まない（結線は `TODO(TASK-739)`）。名前・引数の形は〔提案〕。
+/// - `iat` の欠落・非整数は拒否する。`nbf` は無ければ通すが、あるのに整数でない値（`null` を含む）は拒否する。
+/// - 過去側の下限は置かない。比較は `i128` で行い桁あふれしない。
+/// - エラー: 欠落・型違い・未来は [`PluginError::Claim`]。非 object・重複キーは [`PluginError::InvalidResponse`]。
+///   値は運ばない（`SECR-23`）。通っても受理ではない（本体の照合は `TASK-743`。`ACPT-7`）。
+// TODO(TASK-739): `Clock` から読んだ時刻を渡す結線。
+pub(crate) fn verify_id_token_issued_at(
+    verified: ExpiryVerified,
+    now_unix_ms: i64,
+    tolerance: &ClockSkewTolerance,
+) -> Result<IssuedAtVerified, PluginError> {
+    let rejected = PluginError::Claim;
+    let limit = i128::from(now_unix_ms) + i128::from(tolerance.as_millis());
+    {
+        let payload = verified
+            .authorized_party_verified()
+            .audience_verified()
+            .issuer_verified()
+            .signature()
+            .payload()
+            .expose();
+        let members = json::top_level_members(payload).ok_or(PluginError::InvalidResponse)?;
+        let iat = {
+            let raw = members.iter().find(|m| m.key == "iat").ok_or(rejected)?.raw;
+            json::decode_integer(raw).ok_or(rejected)?
+        };
+        if i128::from(iat) * 1000 > limit {
+            return Err(rejected);
+        }
+        if let Some(m) = members.iter().find(|m| m.key == "nbf") {
+            let nbf = json::decode_integer(m.raw).ok_or(rejected)?;
+            if i128::from(nbf) * 1000 > limit {
+                return Err(rejected);
+            }
+        }
+    }
+    Ok(IssuedAtVerified { expiry: verified })
+}
+
 #[cfg(test)]
 mod aud_tests;
 #[cfg(test)]
 mod azp_tests;
 #[cfg(test)]
 mod exp_tests;
+#[cfg(test)]
+mod iat_tests;
 #[cfg(test)]
 mod tests;
