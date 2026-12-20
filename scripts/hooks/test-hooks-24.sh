@@ -34,7 +34,7 @@ cc_add() {
 }
 
 CC_OUT=""
-# cc_allow_row <木> <マクロ名> <ケース名>: 直前の cc_run の出力にある許可表の外の定義の指紋を、その木の許可表の行に足す（人が確かめて足す手順の再現）。
+# cc_allow_row <木> <マクロ名> <ケース名> [注記]: 直前の cc_run の出力にある許可表の外の定義の指紋を、その木の許可表の行に足す（人が確かめて足す手順の再現）。
 # 指紋が取り出せなければ、行を足さずにケース名つきで fail を出す（part 全体を止めない）。
 cc_allow_row() {
   local dig
@@ -43,7 +43,7 @@ cc_allow_row() {
     fail "core-calls: $3: fingerprint of macro $2 not found in the output" "${CC_OUT}"
     return 0
   fi
-  printf 'core\tsrc/lib.rs\t%s\t%s\n' "$2" "${dig}" >> "$1/scripts/check-core-calls-macros.allow"
+  printf 'core\tsrc/lib.rs\t%s\t%s%s\n' "$2" "${dig}" "${4:+$'\t'$4}" >> "$1/scripts/check-core-calls-macros.allow"
 }
 # cc_run <ケース名> <木> <期待の終了コード> [期待する出力の部分文字列]...
 cc_run() {
@@ -324,6 +324,30 @@ cc_pos "C14n cfg(test) on an expression statement" c14n 'fn f() { #[cfg(test)] g
 cc_pos "C14o cfg(test) before a raw keyword identifier in a match arm" c14o 'pub fn f(x: u8) -> u8 { match x { #[cfg(test)] r#fn if false => 0, 2 => { let _ = std::fs::read("x"); 1 } _ => 0 } }'
 cc_pos "C14p cfg(test) before a raw keyword identifier as a struct expression field" c14p '#[derive(Default)] pub struct S { pub r#fn: u8, pub b: u8 }' 'pub fn g() -> u8 { let s = S { #[cfg(test)] r#fn: 1, b: { let _ = std::fs::read("x"); 1 }, ..Default::default() }; s.b }'
 cc_pos "C14q cfg(test) before a raw keyword identifier in the second match arm" c14q 'pub fn f(x: u8) -> u8 { match x { 0 => { 0 } #[cfg(test)] r#mod if false => 0, 2 => { let _ = std::fs::read("x"); 1 } _ => 0 } }'
+
+# C15 試験の範囲の走査で追えない形は参考（件数だけ）で合否に入れない。範囲の境界を決められない形は検査不能のまま
+t="$(cc_tree c15a)"
+cc_add "${t}" crates/core/src/lib.rs 'type P = std::path::Path;' '#[cfg(test)]' 'mod t { fn f(p: &P) { let _ = P::metadata(p); } }'
+cc_run "C15a cannot-inspect form inside cfg(test) is informational" "${t}" 0 "core: K1=0 K2=0 K3=0" "test-range cannot-inspect (informational)=1"
+t="$(cc_tree c15b)"
+cc_add "${t}" crates/core/src/lib.rs 'type P = std::path::Path;' 'fn f(p: &P) { let _ = P::metadata(p); }'
+cc_run "C15b the same form in production is not inspectable" "${t}" 2 "path-fs-qualifier-unresolved"
+t="$(cc_tree c15c)"
+cc_add "${t}" crates/core/src/lib.rs 'type P = std::path::Path;' '#[cfg(test)]' 'mod t { fn f(p: &P) { let _ = P::metadata(p); } }' 'fn g(x: u8) { match x { 0 => { 0 } #[cfg(test)] 1 => 0, _ => 0 }; }'
+cc_run "C15c undecidable test-range boundary stays not inspectable" "${t}" 2 "cfg-test-item-end"
+# 許可表の注記の欄（5 つ目。理由・追跡先）とコメント行
+t="$(cc_tree c15d)"
+cc_add "${t}" crates/core/src/lib.rs "${mac_src}" 'fn g() {}' 'fn f() { m!(g); }'
+cc_run "C15d macro_rules outside the allowlist (before adding a noted row)" "${t}" 2 "macro-rules-not-allowlisted m"
+printf '%s\n' '# 理由と追跡先（コメント行は無視）' >> "${t}/scripts/check-core-calls-macros.allow"
+cc_allow_row "${t}" m "C15d" "本番のマクロ。中身は人が確かめる。TASK-659・#7141"
+cc_run "C15e allowlist row with a note column passes" "${t}" 0 "core: K1=0"
+t="$(cc_tree c15f)"
+printf 'core\tsrc/lib.rs\tm\t%064d\tnote\textra\n' 0 >> "${t}/scripts/check-core-calls-macros.allow"
+cc_run "C15f allowlist row with six columns is not inspectable" "${t}" 2 "macro-allowlist-malformed"
+t="$(cc_tree c15g)"
+printf 'core\tsrc/lib.rs\tm\t%064d\t \n' 0 >> "${t}/scripts/check-core-calls-macros.allow"
+cc_run "C15g allowlist row with an empty note is not inspectable" "${t}" 2 "macro-allowlist-malformed"
 
 # C7 引数を渡すと 2（外す口を作らない）
 c7_rc=0

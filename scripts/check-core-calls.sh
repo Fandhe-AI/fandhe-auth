@@ -949,7 +949,7 @@ def dep_names(doc, ws=None):
 
 def scan_crate(files, manifest, sentinel=None, ws_manifest="", macro_allow=None):
     """files: crate 内の相対パス -> 本文（src/ の *.rs）。戻り値は辞書（hits・thits・errors・counts・info）。"""
-    res = {"hits": [], "thits": [], "errors": [], "nprod": 0, "ntest": 0, "info": {}}
+    res = {"hits": [], "thits": [], "errors": [], "nprod": 0, "ntest": 0, "info": {}, "tinsp": 0}
     err = res["errors"]
     if "src/lib.rs" not in files:
         err.append("src/lib.rs: missing")
@@ -1004,16 +1004,23 @@ def scan_crate(files, manifest, sentinel=None, ws_manifest="", macro_allow=None)
                 res["nprod"] += 1
                 h, inf = rules(prodtok[f])
                 res["hits"].extend((r, f, ln, nm) for r, ln, nm in h)
-                th, _ = rules(remtok[f]) if remtok[f] else ([], {})
+                ttoks = remtok[f]
             else:
                 res["ntest"] += 1
                 inf = {}
-                th, _ = rules(lexed[f])
-            res["thits"].extend((r, f, ln, nm) for r, ln, nm in th)
+                ttoks = lexed[f]
             for k, v in inf.items():
                 res["info"][k] = res["info"].get(k, 0) + v
         except Insp as e:
             err.append("%s: %s" % (f, e))
+            continue
+        # 試験の範囲の走査は参考。ここで追えない形は合否に入れず件数だけ数える（試験を合否から除く契約）。
+        # 試験の範囲の境界そのものを決められない形（cfg-test-item-end など）は、上の語の分割・走査で検査不能になる
+        try:
+            th, _ = rules(ttoks) if ttoks else ([], {})
+            res["thits"].extend((r, f, ln, nm) for r, ln, nm in th)
+        except Insp:
+            res["tinsp"] += 1
     err.extend(merr)
     if sentinel:
         sf, words = sentinel
@@ -1351,6 +1358,23 @@ def selftest():
     # ${…}（メタ変数の式）は許可表の外に置けない。許可表が無い走査でも、`$` の直後の `{` は検査不能にする
     if not any("macro-variable-in-path" in e for e in run({LIB: "macro_rules! c { ($a:ident) => { ${concat($a, x)}(p) } }"})["errors"]):
         bad.append("metavariable expression is not an error")
+    # 試験の範囲（cfg(test)・試験専用ファイル）の走査は参考。追えない形（型の別名 P 経由の P::metadata など）は合否に入れず、件数だけ数える
+    ta = "type P = std::path::Path;\n"
+    for k, (src, extra) in {
+        "cfg-test-mod": (ta + "#[cfg(test)]\nmod t { fn f(p: &P) { let _ = P::metadata(p); } }", None),
+        "cfg-test-fn": (ta + "#[cfg(test)]\nfn f(p: &P) { let _ = P::metadata(p); }", None),
+        "test-only-file": (ta + "#[cfg(test)]\nmod u;", {"src/u.rs": "fn f(p: &P) { let _ = P::metadata(p); }"}),
+    }.items():
+        got, r = rules_of(src, extra)
+        if got or r["errors"] or r["tinsp"] != 1:
+            bad.append("test-range cannot-inspect %s must not fail the scan: %s %s %s" % (k, got, r["errors"], r["tinsp"]))
+    # 同じ形が本番にあれば検査不能。試験の範囲の境界を決められない形も検査不能のまま
+    got, r = rules_of(ta + "fn f(p: &P) { let _ = P::metadata(p); }")
+    if not r["errors"]:
+        bad.append("the same form in production is not an error")
+    got, r = rules_of(ta + "#[cfg(test)]\nmod t { fn f(p: &P) { let _ = P::metadata(p); } }\nfn g(x: u8) { match x { 0 => { 0 } #[cfg(test)] 1 => 0, _ => 0 }; }")
+    if not any("cfg-test-item-end" in e for e in r["errors"]):
+        bad.append("test-range boundary that cannot be decided is not an error")
     # 試験の範囲（cfg(test)・試験専用ファイル）の定義は許可表の対象にしない（本番に入らない）
     tm = "#[cfg(test)]\nmod t { macro_rules! m { () => {} } }\n#[cfg(test)]\nmod u;"
     if macro_errs(tm, [], {"src/u.rs": "macro_rules! k { () => {} }"}):
@@ -1420,7 +1444,7 @@ ALLOW_PATH = "scripts/check-core-calls-macros.allow"
 
 
 def read_allow(root, listed):
-    """macro_rules! の許可表（1 行 = crate・crate 内のファイル・名前・指紋をタブで区切る。# 始まりと空行は無視）。{crate: [(ファイル, 名前, 指紋)]}。"""
+    """macro_rules! の許可表（1 行 = crate・crate 内のファイル・名前・指紋 [・注記] をタブで区切る。# 始まりと空行は無視）。{crate: [(ファイル, 名前, 指紋)]}。"""
     if ALLOW_PATH not in listed or os.path.islink(os.path.join(root, ALLOW_PATH)):
         raise Insp("macro-allowlist-missing")
     try:
@@ -1433,7 +1457,8 @@ def read_allow(root, listed):
         if not ln.strip() or ln.startswith("#"):
             continue
         parts = ln.split("\t")
-        if (len(parts) != 4 or not re.fullmatch(r"[0-9a-f]{64}", parts[3]) or not parts[1].startswith("src/")
+        # 5 つ目の欄は任意の注記（理由・追跡先。許可の判定には使わない）。欄の数・形が外れる行は検査不能
+        if (len(parts) not in (4, 5) or (len(parts) == 5 and not parts[4].strip()) or not re.fullmatch(r"[0-9a-f]{64}", parts[3]) or not parts[1].startswith("src/")
                 or parts[0] not in [g[0] for g in GATE] or not re.fullmatch(r"[^\W\d]\w*", parts[2])):
             raise Insp("macro-allowlist-malformed")
         out.setdefault(parts[0], []).append((parts[1], parts[2], parts[3]))
@@ -1469,7 +1494,7 @@ def main():
     for name, sen in GATE + INFORMATIONAL:
         gate = (name, sen) in GATE
         files, manifest, e0 = read_crate(root, name, listed)
-        res = scan_crate(files, manifest, sen, wsm, allow.get(name, []) if gate else None) if not e0 else {"hits": [], "thits": [], "errors": e0, "nprod": 0, "ntest": 0, "info": {}}
+        res = scan_crate(files, manifest, sen, wsm, allow.get(name, []) if gate else None) if not e0 else {"hits": [], "thits": [], "errors": e0, "nprod": 0, "ntest": 0, "info": {}, "tinsp": 0}
         tag = "" if gate else "I:"
         for r, f, ln, nm in sorted(res["hits"]):
             print("%slist %s %s:%d %s" % (tag, r, "crates/%s/%s" % (name, f) if not f.startswith("crates/") else f, ln, nm))
@@ -1481,6 +1506,7 @@ def main():
         print("%s%s: files prod=%d test-only=%d" % (tag, name, res["nprod"], res["ntest"]))
         print("%s%s: %s" % (tag, name, " ".join("%s=%d" % (r, cnt[r]) for r in RULES)))
         print("%s%s: test-range hits (informational)=%d" % (tag, name, len(res["thits"])))
+        print("%s%s: test-range cannot-inspect (informational)=%d" % (tag, name, res["tinsp"]))
         print("%s%s: macros (informational) %s" % (tag, name, " ".join("%s=%d" % kv for kv in sorted(res["info"].items())) or "none"))
         if gate:
             total += len(res["hits"])
