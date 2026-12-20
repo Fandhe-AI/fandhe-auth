@@ -3,7 +3,7 @@
 //! 名前・置き場は仮称で人の確認待ち（ACPT-7）。置き場は `LIB-15` の判定まで core の crate 内
 //! （`D-2026-12-03-20` の (4)(c)(ii)）。
 //! 本体は HTTP を受けない（`LIB-1`）。組込み先が渡す Content-Type の値と生の本文を読み、受け付けるか
-//! `invalid_request` かを返す。状態コード・JSON 本文・`no-store` の出力は組込み先が行う。
+//! `invalid_request` かを返す。状態コード・JSON 本文・ヘッダの出力は組込み先が行う。
 //! `DeviceRequestStore::start_device_request` を呼んでよいのは、`check_start_request`・`check_start_client`
 //! （未知のクライアント・クライアント認証の拒否。`DGRT-31`・TASK-411 2/8）・`check_start_scope`
 //! （許可していない scope の拒否。`DGRT-32`・TASK-411 3/8）の 3 つが全て `Ok` を返した後だけ。
@@ -11,7 +11,8 @@
 //! 評価順は入口（`invalid_request`）、クライアント（`invalid_client`）、scope（`invalid_scope`）の順。
 //! この順は仮置きで人の確認待ち（PoC は `Authorization` ヘッダを重複の検査より先に見ていた）。
 //! 検査を通った `StartScoped` から成功応答の 5 項目（`StartSuccess`。`DGRT-1`・`DGRT-2`。TASK-411 4/8）を作る。
-//! JSON の文字列化・`no-store`・記録は組込み先と後の段が行う。
+//! 成功応答の `no-store` の要求値は `StartSuccess::headers()` が持つ（`DGRT-22`。5/8）。誤りの応答の `no-store` はまだ持たない（`DGRT-39`）。
+//! JSON の文字列化・ヘッダの出力・記録は組込み先と後の段が行う。
 
 mod form;
 mod success;

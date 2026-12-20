@@ -1,7 +1,8 @@
 //! 開始の成功応答の 5 項目（`DGRT-1`・`DGRT-2`。TASK-411 4/8）。
 //!
 //! 名前・置き場は仮称で人の確認待ち（ACPT-7・`LIB-15`）。本体は名前と値の対までを返し、
-//! JSON の文字列化・状態コード・`no-store` は組込み先が行う（`LIB-1`）。
+//! JSON の文字列化・状態コード・ヘッダの出力は組込み先が行う（`LIB-1`）。
+//! 付けるヘッダの要求値（`Cache-Control: no-store`。`DGRT-22`。検討中。TASK-411 5/8）は `StartSuccess::headers()` が持つ。
 //! 期限・間隔・URI・コードの値は引数で受け、本番の値はここに置かない（`TASK-417` ほかの担当）。
 
 use std::fmt;
@@ -19,6 +20,10 @@ pub(crate) const START_SUCCESS_MEMBERS: [&str; 5] = [
     "expires_in",
     "interval",
 ];
+
+/// 成功応答に付けるヘッダ（DGRT-22）。device_code は bearer の秘密なので中間のキャッシュに残さない。
+/// 名前・値は固定の語だけで、外からの文字列を入れる口と、緩める指令は置かない。
+pub(crate) const START_SUCCESS_CACHE_CONTROL: (&str, &str) = ("Cache-Control", "no-store");
 
 /// 項目の値。種類で JSON の文字列か数値かを組込み先が決める。
 pub(crate) enum StartSuccessValue<'a> {
@@ -76,6 +81,12 @@ impl StartSuccess {
             expires_in: expires_in_secs,
             interval: interval_secs,
         })
+    }
+
+    /// 成功応答に付けるヘッダ（DGRT-22）。本文（`members()`）と同じ値から取り出し、出力は組込み先が行う（LIB-1）。
+    #[must_use]
+    pub(crate) fn headers(&self) -> [(&'static str, &'static str); 1] {
+        [START_SUCCESS_CACHE_CONTROL]
     }
 
     /// `START_SUCCESS_MEMBERS` と同じ順の名前と値。取り出しの経路はこれだけ。
