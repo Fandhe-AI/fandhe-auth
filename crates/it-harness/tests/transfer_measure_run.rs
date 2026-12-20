@@ -41,7 +41,7 @@ fn rec(seq: u64) -> TransferRecord {
     )
 }
 
-/// 2 方式で同じ条件（M9 の行は方式の欄を除いて一致）。
+/// 共通条件は両方式で揃え、30 ms の上限を遅れ上限・待ち上限にそれぞれ置く（方式固有の行を除いて M9 の行は一致）。
 fn bounded() -> TransferMode {
     TransferMode::BoundedLag(LagPolicy::new(
         MaxLag::new(Duration::from_millis(30)).unwrap(),

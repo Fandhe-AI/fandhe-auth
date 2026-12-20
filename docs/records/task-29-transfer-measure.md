@@ -202,7 +202,7 @@ Claude の読み・案で、判定ではない。方式・上限の値・推奨�
 ### 入口と条件
 
 - 入口は `crates/it-harness/tests/transfer_measure_run.rs`（`#[ignore]`。通常の `make test`・CI では流れない）。2 方式を同じ条件で、実の時計（`SystemLagClock`・`SystemWaitClock`）・メモリの転送元で流す。
-- 条件は試験の定数で、要件の値でも候補でもない。発行 200 回・転送の間隔 60 件・バッチ 4・復元点 0,50,100,150,200・繰り返し 5 回・`concurrency 1`。待ちの上限と確認の間隔は両方式で揃え、2 方式の `transfer_trial_*` の条件の行は方式の欄を除いて一致する。
+- 条件は試験の定数で、要件の値でも候補でもない。発行 200 回・転送の間隔 60 件・バッチ 4・復元点 0,50,100,150,200・繰り返し 5 回・`concurrency 1`。共通の条件（発行数・転送の間隔・バッチ・復元点・時計・転送元）は両方式で揃え、30 ms の上限は `wait_limit_ns`（待ち上限）と `max_lag_ns`（遅れ上限）にそれぞれ置いた。方式固有の行（`mode`・`wait_limit_ns`・`poll_interval_ns`・`max_lag_ns`・`await_*`）を除いて、2 方式の `transfer_trial_*` の条件の行は一致する。
 - ビルドは `cargo test` 既定の test プロファイル（最適化なし）。機材は 10 CPU の x86_64（`memory_mib`・`virtualization`・`build_profile` は `unknown` のまま）。
 
 ### 負荷の状況
