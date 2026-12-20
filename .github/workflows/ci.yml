@@ -50,7 +50,7 @@ env:
   EDITORCONFIG_CHECKER_SHA256: "cd32084fce5f3d49ba49697f362ac3a114989715c98819303247dd54c1f368b0"
   SHELLCHECK_VERSION: "0.11.0"
   SHELLCHECK_SHA256: "8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198"
-  # 依存の検査の道具（deps-audit ジョブ）。版は暫定で、人が確定する。SHA256 は 2026-11-20 に資産を実測し、
+  # 依存の検査の道具（deps-audit・lint ジョブ）。版は暫定で、人が確定する。SHA256 は 2026-11-20 に資産を実測し、
   # リリース API の digest と一致することを確認した値（x86_64-unknown-linux-musl の資産）。
   CARGO_DENY_VERSION: "0.19.8"
   CARGO_DENY_SHA256: "70e769ae3872e34d45132b17040859175e11401dc12dddb0303e0b8c7d088f3f"
@@ -276,7 +276,7 @@ jobs:
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
   # Rust の整形の差分検査と lint（TASK-6）。ローカルの `make lint` と同じ契約で、rustfmt の差分・
-  # clippy の警告（-D warnings）・crate 間の依存の向きの検査・vendored の検査（DPOL-13）のどれかが非 0 なら失敗する。
+  # clippy の警告（-D warnings）・crate 間の依存の向きの検査・vendored の検査（DPOL-13）・JWT の backend の検査（DPOL-17）・rsa の検査（DPOL-18。別 step）のどれかが非 0 なら失敗する。
   # --all-features は付けない（DPOL-31）。依存の列挙（check-crate-deps.sh）と vendored の参考走査（check-openssl-vendored.sh の走査 B）にだけ使い、
   # ビルド・clippy・合否判定では使わない。
   # toolchain は MSRV の版（Cargo.toml の rust-version）を rustup で入れて使う。MSRV の値は D-2026-11-20-12、
@@ -327,6 +327,13 @@ jobs:
 
       - name: make lint
         run: make lint
+
+      - name: Install pinned cargo-deny
+        # rsa の検査（make rsa-absent。DPOL-18・TASK-669 4/4）が使う。版と SHA256 は最上位の env（deps-audit ジョブと共用）。
+        run: scripts/install-cargo-deny.sh
+
+      - name: make rsa-absent
+        run: make rsa-absent
 
       - name: Remove target/tmp before cache save
         # actions/cache の除外パターン（!）は子孫に効かず target/tmp が保存されるため、保存の前に消す（#55）。

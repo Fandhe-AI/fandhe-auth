@@ -25,7 +25,7 @@ cat <<'EOF'
   build       cargo build --workspace --locked   workspace 全体をビルドする（--locked。--all-features は使わない）
   test        cargo test --workspace --locked    workspace 全体の試験を流す
   fmt         cargo fmt --all                rustfmt で整形を適用する（ソースを書き換える）
-  lint        scripts/lint.sh                rustfmt の差分検査 + clippy -D warnings + crate 間の依存の向き + vendored 検査 + 本体の禁止の依存の検査 + DB 実装への依存の検査（db-deps）+ openssl の根・直接宣言・JWT の backend の検査（ssl-roots・ssl-direct・jwt-backend）+ LGPL の例外の前提の検査（license-exceptions。ソースは変更しない）
+  lint        scripts/lint.sh                rustfmt の差分検査 + clippy -D warnings + crate 間の依存の向き + vendored 検査 + 本体の禁止の依存の検査 + DB 実装への依存の検査（db-deps）+ openssl の根・直接宣言・JWT の backend・JWT の feature の検査（ssl-roots・ssl-direct・jwt-backend・jwt-features。rsa-absent は cargo-deny が要るため CI の別 step）+ LGPL の例外の前提の検査（license-exceptions。ソースは変更しない）
   crate-deps  scripts/check-crate-deps.sh    crate 間の依存の向きの検査（許可表との照合）
   lib-deps    scripts/check-lib-deps.sh      本体の crate の通常の依存の禁止 crate の検査（cargo tree。陰性対照つき。検査のみ）
   db-deps     scripts/check-db-deps.sh       RP 向け・共有型・frontend の crate が DB 実装に依存しない（0 件）ことの検査（cargo tree。dev・全 feature を含む。陰性対照つき。検査のみ）
@@ -68,6 +68,7 @@ CI 向けに直接実行するコマンド:
 
   scripts/install-msrv.sh [COMPONENT...]  CI 向け。Cargo.toml の MSRV（scripts/msrv.sh が読む。終了コード 2 = 読めない）の toolchain を rustup で入れて既定にし、後続のステップへ RUSTUP_TOOLCHAIN で渡す（配布元の変数が設定済みなら 2。component は引数で渡す）
   scripts/install-api-diff-tools.sh     CI 向け（api-diff ジョブ）。cargo-semver-checks だけを版と SHA256 を検証して入れ、PATH に足す（env の宣言が要る。0 以外の失敗は全て 2）
+  scripts/install-cargo-deny.sh         CI 向け（lint ジョブ。make rsa-absent が使う）。cargo-deny を版と SHA256 を検証して入れ、PATH に足す（env の宣言が要る。0 以外の失敗は全て 2）
   scripts/secret-scan-ci.sh [PATH]      CI 向けの入口（PATH は走査対象のリポジトリのルート）。HEAD の tree から作った一時 index を --summary（件数のみ公開）で走査し、続けて陰性対照を実行。作業中の index は読まない。終了コード 0 = 検出なし / 1 = 検出、または陰性対照の失敗（検出器の異常）/ 2 = 検査不能
   scripts/ci-changes.sh                 CI 向け（check ジョブ）。フックに関わる変更の有無を macos=true / macos=false の 1 行で出す（main 向けの PR でフックに関わるファイルが変わっていないときだけ false。判定できなければ true。2026-12-08 から出力は macOS の 2 ジョブの起動の条件に使っていない）
   scripts/pr-base-check.sh              CI 向け（pr-title.yml）。PR の timeline の最新の base の付け替えの後に、head で ci.yml の run が作られたかを確かめる（gh・jq が要る。入力は環境変数。終了コード 0 = 付け替えなしか run あり / 1 = run なし / 2 = 検査不能）
