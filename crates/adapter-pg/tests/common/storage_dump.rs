@@ -2,7 +2,7 @@
 //!
 //! 種類ごとに 1,000 件の値を発行し、群ごとに 使用・消費・失効・期限切れ・手つかず に分けて流す。期限切れは操作の
 //! `now_ms` を期限より後にして起こす（AUDB-16。sleep しない）。回転・交換で生まれる値も登録する。
-//! 走査と一致 0 件の判定は #693、変異は #694。参照実装・〔仮想〕での合格で、確定に数えない（ACPT-7・CG-2）。
+//! 登録簿とダンプを走査にかける `scan_dump` もここに置く（#693。変異は #694）。参照実装・〔仮想〕での合格で、確定に数えない（ACPT-7・CG-2）。
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -24,6 +24,9 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_db_tests::contract::auth_code::{binding_for, recorded_issued, test_grant};
 use fandhe_auth_db_tests::contract::token::RefreshSeed;
 use fandhe_auth_it_harness::scan_registry::{RegistryKind, StageLabel, ValueRegistry};
+use fandhe_auth_it_harness::secret_scan::{
+    CheckedScan, ScanPlan, Surface, SurfaceKind, builtin_control, checked_scan,
+};
 use fandhe_auth_secret::SecretString;
 use sqlx::PgPool;
 
@@ -31,7 +34,7 @@ use sqlx::PgPool;
 pub const PER_KIND: usize = 1_000;
 /// 群の大きさ。4 群（使用・消費・失効・期限切れ）で `PER_KIND` を割り、余りは手つかず。
 const GROUP: usize = 200;
-const STAGE: &str = "task504-storage-run";
+pub const STAGE: &str = "task504-storage-run";
 /// 期限より前の時刻と、後の時刻。
 const BEFORE: i64 = 100;
 const AFTER: i64 = 90_000;
@@ -417,4 +420,18 @@ pub fn dump_tables(dump: &[u8]) -> BTreeSet<String> {
                 .map(|(n, _)| n.trim_matches('"').to_owned())
         })
         .collect()
+}
+
+/// 登録簿の値をダンプに掛け、検出力の対照つきの結果を返す（SECR-1・SECR-34・AAUD-30・AAUD-31）。
+///
+/// 変異の store で流した登録簿とダンプも渡せる（#694）。対照の無い走査は使わない。
+/// 呼び出し側の出力は `summary()`（件数と固定の語）だけにし、値・ダンプの本文を出さない（SECR-23）。
+pub fn scan_dump(registry: &ValueRegistry, dump: Vec<u8>) -> CheckedScan {
+    let plan = ScanPlan {
+        expected_stages: vec![StageLabel::new(STAGE).expect("stage")],
+        expected_surfaces: vec![SurfaceKind::DbDump],
+        registry_path: None,
+    };
+    let surfaces = [Surface::bytes(SurfaceKind::DbDump, dump)];
+    checked_scan(registry, &plan, &surfaces, &builtin_control())
 }
