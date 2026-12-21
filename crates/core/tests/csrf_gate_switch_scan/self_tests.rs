@@ -421,6 +421,32 @@ fn k5_detects_receivers_outside_test_side() {
         "if let Some(s) = decide(&self.policy, &req).rejection_status() {",
         "let e = decide(&self.policy, &req);\n        if let Some(s) = decide(&self.policy, &req).rejection_status() {",
     );
+    // CSRF-7: 拒否処理を常に偽の条件で無効にする受付・else で迂回する受付。
+    let hd = "if let Some(s) = decide(&self.policy, &req).rejection_status() {\n            return s;\n        }";
+    assert_hits(
+        "K5",
+        RECEIVER,
+        hd,
+        "if let Some(s) = decide(&self.policy, &req).rejection_status() {\n            if 1 == 2 {\n                return s;\n            }\n        }",
+    );
+    assert_hits(
+        "K5",
+        RECEIVER,
+        hd,
+        "if 1 == 2 {\n            if let Some(s) = decide(&self.policy, &req).rejection_status() {\n                return s;\n            }\n        }",
+    );
+    assert_hits(
+        "K5",
+        RECEIVER,
+        hd,
+        "if let Some(s) = decide(&self.policy, &req).rejection_status() {\n            return s;\n        } else {\n            let _ = 0;\n        }",
+    );
+    assert_hits(
+        "K5",
+        RECEIVER,
+        "if let Some(s) = decide(&self.policy, &req).rejection_status() {",
+        "if let Some(s) = decide(&self.policy, &req).rejection_status().filter(|_| false) {",
+    );
 }
 
 #[test]

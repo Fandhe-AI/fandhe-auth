@@ -491,16 +491,63 @@ pub fn scan(tree: &Tree) -> Result<Vec<Violation>, String> {
         .iter()
         .find(|i| i.start >= a && i.start < b && i.text == "handler")
         .map(|i| i.start);
-    // CSRF-7: 判定の結果を捨てて handler へ進む形を許さない。`decide` と handler の間に、
-    // 結果を読む `rejection_status` と、拒否で抜ける `return` がある。
-    let rejects_before_handler = |c: usize, hd: usize| {
-        let status = rids
+    // CSRF-7: 判定の結果を捨てる形・拒否処理を条件で無効にする形を許さない。`decide` は `handle` 直下の文
+    // `if let Some(X) = decide(..).rejection_status() { return ..X..; }`（else なし・条件の足し込みなし）で受ける。
+    let ws = |s: &str| {
+        s.chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect::<String>()
+    };
+    let rejects_before_handler = |c: usize, hd: usize| -> bool {
+        let pre = ws(&rc[a..c]);
+        let Some(p) = pre.rfind("ifletSome(") else {
+            return false;
+        };
+        let Some(x) = pre[p + 10..].strip_suffix(")=") else {
+            return false;
+        };
+        let ident_ok = !x.is_empty() && x.chars().all(|ch| ch.is_alphanumeric() || ch == '_');
+        let before = &pre[..p];
+        let top_level = rc[a..c].matches('{').count() == rc[a..c].matches('}').count();
+        if !ident_ok || !top_level || !(before.is_empty() || before.ends_with([';', '}'])) {
+            return false;
+        }
+        let Some(rs) = rids
             .iter()
-            .find(|i| i.start > c && i.start < hd && i.text == "rejection_status");
-        status.is_some_and(|s| {
-            rids.iter()
-                .any(|i| i.start > s.start && i.start < hd && i.text == "return")
-        })
+            .find(|i| i.start > c && i.start < hd && i.text == "rejection_status")
+        else {
+            return false;
+        };
+        let call = ws(&rc[c..rs.start]);
+        if !call.starts_with("decide(")
+            || !call.ends_with(").")
+            || call.contains(['{', ';', '|'])
+            || call.contains("&&")
+        {
+            return false;
+        }
+        if !ws(&rc[rs.end..hd]).starts_with("(){") {
+            return false;
+        }
+        let Some(open) = rc[rs.end..].find('{').map(|k| rs.end + k) else {
+            return false;
+        };
+        let Some(close) = match_close(&rc, open) else {
+            return false;
+        };
+        let body = &rc[open + 1..close];
+        let bids = idents(body);
+        const BAD: [&str; 8] = [
+            "if", "match", "while", "loop", "for", "else", "false", "let",
+        ];
+        let ok = bids.first().is_some_and(|i| i.text == "return")
+            && bids.iter().any(|i| i.text == x)
+            && !bids.iter().any(|i| BAD.contains(&i.text.as_str()))
+            && !body.contains("&&")
+            && !body.contains("||")
+            && body.trim_end().ends_with(';')
+            && body.matches(';').count() == 1;
+        ok && close < hd && !rc[close + 1..].trim_start().starts_with("else")
     };
     match (calls.as_slice(), handler) {
         ([c], Some(hd)) if *c < hd && rejects_before_handler(*c, hd) => {}
