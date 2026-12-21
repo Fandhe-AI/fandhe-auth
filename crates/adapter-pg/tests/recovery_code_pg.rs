@@ -162,12 +162,12 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
 }
 
 /// 8 本を作る。識別部は 16 バイトで本ごとに異なり、秘密部は実行時の乱数（写しは期待値の計算だけに使う）。
-fn batch(tag: u8) -> Vec<(Vec<u8>, String)> {
+fn batch(tag: u8) -> Vec<(Vec<u8>, SecretString)> {
     (0..8u8)
         .map(|i| {
             (
                 vec![tag.wrapping_mul(16).wrapping_add(i); 16],
-                rand_secret(),
+                SecretString::new(rand_secret()),
             )
         })
         .collect()
@@ -176,16 +176,13 @@ fn batch(tag: u8) -> Vec<(Vec<u8>, String)> {
 async fn reissue(
     store: &PgRecoveryCodeStore,
     principal: &PrincipalId,
-    codes: &[(Vec<u8>, String)],
+    codes: &[(Vec<u8>, SecretString)],
 ) {
     let new: Vec<NewRecoveryCode> = codes
         .iter()
         .map(|(id, s)| {
-            NewRecoveryCode::new(
-                RecoveryCodeId::new(id.clone()).expect("id"),
-                SecretString::new(s.clone()),
-            )
-            .expect("new code")
+            NewRecoveryCode::new(RecoveryCodeId::new(id.clone()).expect("id"), s.clone())
+                .expect("new code")
         })
         .collect();
     let change =
@@ -198,7 +195,7 @@ async fn reissue(
 }
 
 /// 新しい組の 8 行が、1 コード 1 行で秘密部は SHA-256 の 32 バイトだけであること。
-async fn assert_one_row_per_code(pool: &sqlx::PgPool, codes: &[(Vec<u8>, String)]) {
+async fn assert_one_row_per_code(pool: &sqlx::PgPool, codes: &[(Vec<u8>, SecretString)]) {
     let mut digests = std::collections::HashSet::new();
     for (id, secret) in codes {
         let rows: Vec<(Vec<u8>, Vec<u8>, Vec<u8>)> = sqlx::query_as(
@@ -213,12 +210,12 @@ async fn assert_one_row_per_code(pool: &sqlx::PgPool, codes: &[(Vec<u8>, String)
         assert_eq!(code_id.len(), 16, "code_id is the id part only");
         assert_eq!(digest.len(), 32, "secret part is a 32-byte digest");
         assert!(
-            *digest == sha256(secret),
+            *digest == sha256(secret.expose()),
             "digest is SHA-256 of the secret part"
         );
         for col in [code_id, principal, digest] {
             assert!(
-                !contains(col, secret.as_bytes()),
+                !contains(col, secret.expose().as_bytes()),
                 "no plaintext in any column"
             );
         }
