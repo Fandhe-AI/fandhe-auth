@@ -11,6 +11,7 @@
 //! L の境界（ちょうど・1 秒超）の試験は `first_party_boundary_tests`（`OCL-9`。TASK-299 の 2/6・#465）。
 //! 「ステートレス検証のみ」の印を持つ登録の寿命が例外の上限以下かの検査は `check_stateless_exception_lifetime`（`OCL-10`。TASK-299 の 4/6・#467）。
 //! 共通の上限の 1 秒超の拒否は `first_party_common_tests`、発行の `exp − iat` が L を超える件数 0 は `first_party_issued_tests`（`OCL-9`。TASK-299 の 3/6・#466）。
+//! 例外の上限の境界は `stateless_exception_boundary_tests`、発行の `exp − iat` と登録の寿命の一致は `stateless_exception_issued_tests`（`OCL-10`。TASK-299 の 5/6・#468）。
 
 use std::fmt;
 
@@ -186,6 +187,12 @@ mod first_party_common_tests;
 
 #[cfg(test)]
 mod first_party_issued_tests;
+
+#[cfg(test)]
+mod stateless_exception_boundary_tests;
+
+#[cfg(test)]
+mod stateless_exception_issued_tests;
 
 #[cfg(test)]
 mod accept_tests;
