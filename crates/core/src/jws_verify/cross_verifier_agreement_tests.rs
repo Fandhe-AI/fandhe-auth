@@ -191,10 +191,20 @@ fn core_matches_cross_verifier_table_for_every_pair() {
             }
         }
     }
-    // RS256 の既知の組: 正しく発行した署名（合成の署名）だけ。外来の署名は含めない。
+    // RS256 の既知の組: SyntheticRs256 で発行した未改ざんの署名だけ。
+    // 改ざん・別方式・外来の署名のケースは含めない。
+    const ISSUED: [&str; 7] = [
+        "valid",
+        "unknown_kid",
+        "iss_mismatch",
+        "aud_mismatch",
+        "expired_past",
+        "exp_equal_now",
+        "exp_one_second_ahead",
+    ];
     let known: Vec<_> = inputs
         .iter()
-        .filter(|(_, a, c, _, _)| *a == SigningAlg::Rs256 && *c != "foreign_signature")
+        .filter(|(_, a, c, _, _)| *a == SigningAlg::Rs256 && ISSUED.contains(c))
         .map(|(_, _, _, _, i)| {
             let (h, p, s) = parts(&i.token);
             (
