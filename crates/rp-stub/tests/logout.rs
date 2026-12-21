@@ -273,3 +273,43 @@ fn rejects_unknown_or_missing_kid() {
     );
     assert!(r.received().is_empty());
 }
+
+/// TASK-355 5/6（`SIGN-16` の関連・`RVPG-16`・`OCL-41`）: 最悪の形の N_max 件の組を載せた通知（ES256 だけ。組のクレーム名は仮置き。TODO(#1264)）が通る。
+/// 受け口の模擬は長さの上限を置かず、8,192 文字（PoC-5 の既定。対照用）を超えても全組を受ける。通っても確定にしない（ACPT-7）。
+#[test]
+fn n_max_worst_case_grouped_logout_token_is_accepted() {
+    const N_MAX: usize = 217;
+    let host = format!("{0}.{0}.{0}.{1}.test", "a".repeat(63), "b".repeat(56));
+    assert_eq!(host.len(), 253);
+    let iss = format!("https://{host}");
+    // 64 文字の VSCHAR を全て `"` と `\` にした値。件番号ごとに並びを変える。
+    let vschar = |n: usize| -> String {
+        (0..64)
+            .map(|i| if (n >> (i % 8)) & 1 == 1 { '"' } else { '\\' })
+            .collect()
+    };
+    let pairs: Vec<Value> = (0..N_MAX)
+        .map(|i| json!({"client_id": vschar(i), "sid": format!("s{i:063}")}))
+        .collect();
+    let tail = "t".repeat(32);
+    let claims = json!({
+        "iss": iss, "sub": format!("u{:063}", 0), "aud": vschar(N_MAX + 1), "iat": 900, "exp": 1_020,
+        "jti": format!("j{:063}", 0),
+        "events": {EVENT: {}, format!("{iss}/event/{tail}"): {}},
+        GROUPED_CLAIM: pairs,
+        format!("{iss}/claims/{tail}"): "x",
+    });
+    let key = new_key();
+    let mut r = LogoutTokenReceiver::new(
+        vec![VerificationKey::es256("k1", key.public_key().as_ref())],
+        LogoutExpectations {
+            issuer: iss,
+            audience: vschar(N_MAX + 1),
+        },
+    );
+    let token = sign(&key, &header(), &claims);
+    assert!(token.len() > 8192, "len={}", token.len());
+    let got = r.receive(&token, NOW).unwrap();
+    assert_eq!(got.pairs.len(), N_MAX);
+    assert_eq!(r.applied_pairs().len(), N_MAX);
+}
