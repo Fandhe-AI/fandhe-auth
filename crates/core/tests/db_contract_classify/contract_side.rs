@@ -2,6 +2,8 @@
 //!
 //! C1: DB 固有の語。C2: 契約側での `StoreError`・`Rejection` の値の構築・参照（分類は実装側の中だけ）。
 //! 契約側に C2 が要る段が出たら、走査を緩めず人に伺う。
+//! 頭は行頭のほか `}`・`;`・`{`・`]`・`*/`・`unsafe`／`default` の後の `impl` から取り、行末の `//` を落として終わりを探す。
+//! const 引数・`[T; N]` の中の `{`・`;` では閉じない。ブロックコメント・文字列中の `//`・マクロが作る `impl` は見えない。
 //! C2 は、値の構築の補助（`unsupported`。未対応の既定の実装が使う）の呼び出しと、定義の外での型への `impl` も数える。
 //! 許すのは `UNSUPPORTED_ALLOWED` の (ファイル名, 行, 件数) だけで、他の形・他のファイル・件数の超過は当たりになる。
 //! 発見的な走査で、マクロ生成・`use StoreError::*`・行をまたぐ語は見えない。TASK-83 の代わりにならない。
@@ -82,19 +84,132 @@ fn has_word(line: &str, word: &str) -> bool {
     })
 }
 
-/// 行が項目 `impl` の頭か（`impl `・`impl<`）。
-fn starts_impl(line: &str) -> bool {
-    let t = line.trim_start();
-    t.strip_prefix("impl")
-        .is_some_and(|r| !r.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+/// 行末の `//` 以降を落としたコード部分。文字列中の `//`・ブロックコメントは見ない（発見的な走査の限界）。
+fn strip_line_comment(line: &str) -> &str {
+    line.find("//").map_or(line, |i| &line[..i])
 }
 
-/// `impl` の頭（`{`・`;` の前まで。複数行はつないだもの）が `StoreError`・`Rejection` の語を含むか。
-/// `::` の後ろ（`super::StoreError`・`crate::db_contract::Rejection`）も語として数え、`impl<T>` の後の改行も越える。
-/// 型の引数・境界に出る形（`impl From<Rejection> for X`）も数える（広めに当てる側に倒す）。
+/// コード部分の中で、項目の位置にある語 `impl` のバイト位置（AUDB-5・AUDB-30）。
+/// 前が行頭・`]`（属性）・`}`・`;`・`{`・`*/` のとき項目とみなし、前の `unsafe`・`default` は読み飛ばす。
+/// `-> impl Trait`・`x: impl Trait` のような型の位置の `impl` は拾わない。
+fn impl_starts(code: &str) -> Vec<usize> {
+    let is_id = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = Vec::new();
+    for (p, _) in code.match_indices("impl") {
+        if code[..p].chars().next_back().is_some_and(is_id)
+            || code[p + 4..].chars().next().is_some_and(is_id)
+        {
+            continue;
+        }
+        let mut before = code[..p].trim_end();
+        loop {
+            let stripped = ["unsafe", "default"].iter().find_map(|w| {
+                before
+                    .strip_suffix(w)
+                    .filter(|r| !r.chars().next_back().is_some_and(is_id))
+            });
+            match stripped {
+                Some(r) => before = r.trim_end(),
+                None => break,
+            }
+        }
+        let ok =
+            before.is_empty() || before.ends_with([']', '}', ';', '{']) || before.ends_with("*/");
+        if ok {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// 頭の終わり（`<`・`(`・`[` の外の最初の `{`・`;` の位置）。
+/// 深さが 1 以上の `{`（const 引数）は対応する `}` まで飛ばし、対応が無ければ未終了（`None`）。
+fn header_end(code: &str) -> Option<usize> {
+    let cs: Vec<(usize, char)> = code.char_indices().collect();
+    let mut depth = 0i32;
+    let mut k = 0;
+    while k < cs.len() {
+        let (i, c) = cs[k];
+        match c {
+            '<' | '(' | '[' => depth += 1,
+            '>' if k > 0 && cs[k - 1].1 == '-' => {}
+            '>' | ')' | ']' => depth = (depth - 1).max(0),
+            '{' | ';' if depth == 0 => return Some(i),
+            '{' => {
+                let mut nest = 0;
+                loop {
+                    match cs.get(k).map(|x| x.1) {
+                        Some('{') => nest += 1,
+                        Some('}') => nest -= 1,
+                        Some(_) => {}
+                        None => return None,
+                    }
+                    if nest == 0 {
+                        break;
+                    }
+                    k += 1;
+                }
+            }
+            _ => {}
+        }
+        k += 1;
+    }
+    None
+}
+
+/// 頭（終わりの前まで。複数行はつないだもの）が `StoreError`・`Rejection` の語を含むか。
+/// `::` の後ろも語として数え、型の引数・境界に出る形（`impl From<Rejection> for X`）も数える（広めに当てる側）。
 fn impl_header_names_error_type(header: &str) -> bool {
-    let head = header.split(['{', ';']).next().unwrap_or(header);
-    has_word(head, "StoreError") || has_word(head, "Rejection")
+    has_word(header, "StoreError") || has_word(header, "Rejection")
+}
+
+/// 閉じていない `impl` の頭。`code` は終わりの判定用（行末コメントを除く）、`names` は語を数える本文。
+struct OpenHeader {
+    start: usize,
+    code: String,
+    names: String,
+}
+
+/// 1 行ぶんの頭の処理。開いている頭を進め、行内の新しい頭を開き、当たった頭の開始行を返す。
+fn step_impl_headers(open: &mut Vec<OpenHeader>, n: usize, line: &str) -> Vec<usize> {
+    let code = strip_line_comment(line);
+    let mut hits = Vec::new();
+    let mut still = Vec::new();
+    for mut h in open.drain(..) {
+        let base = h.code.len() + 1;
+        h.code.push(' ');
+        h.code.push_str(code);
+        match header_end(&h.code) {
+            Some(e) => {
+                let names = format!("{} {}", h.names, &h.code[base.min(e)..e]);
+                if impl_header_names_error_type(&names) {
+                    hits.push(h.start);
+                }
+            }
+            None => {
+                h.names.push(' ');
+                h.names.push_str(line);
+                still.push(h);
+            }
+        }
+    }
+    for p in impl_starts(code) {
+        let sub = &code[p..];
+        match header_end(sub) {
+            Some(e) => {
+                if impl_header_names_error_type(&sub[..e]) {
+                    hits.push(n);
+                }
+            }
+            None => still.push(OpenHeader {
+                start: n,
+                code: sub.to_string(),
+                names: line[p..].to_string(),
+            }),
+        }
+    }
+    *open = still;
+    hits
 }
 
 /// 字句の状態（行をまたぐ文字列・ブロックコメント用）。
@@ -221,8 +336,7 @@ fn live_lines(src: &str) -> Vec<(usize, &str)> {
 fn scan_file(file: &str, src: &str) -> Vec<(&'static str, usize, &'static str)> {
     let mut v = Vec::new();
     let mut used = vec![0usize; UNSUPPORTED_ALLOWED.len()];
-    // 閉じていない `impl` の頭（開始の行番号, つないだ本文）
-    let mut open_impl: Option<(usize, String)> = None;
+    let mut open_impl: Vec<OpenHeader> = Vec::new();
     for (n, line) in live_lines(src) {
         v.extend(count_c1(line).into_iter().map(|w| ("C1", n, w)));
         v.extend(count_c2(line).into_iter().map(|w| ("C2", n, w)));
@@ -236,26 +350,17 @@ fn scan_file(file: &str, src: &str) -> Vec<(&'static str, usize, &'static str)> 
                 _ => v.push(("C2", n, "unsupported")),
             }
         }
-        if open_impl.is_none() && starts_impl(line) {
-            open_impl = Some((n, String::new()));
-        }
-        if let Some((start, header)) = open_impl.as_mut() {
-            header.push(' ');
-            header.push_str(line.trim());
-            if line.contains(['{', ';']) {
-                if file != ERROR_TYPES_FILE && impl_header_names_error_type(header) {
-                    v.push(("C2", *start, "impl-error-type-outside-definition"));
-                }
-                open_impl = None;
+        for start in step_impl_headers(&mut open_impl, n, line) {
+            if file != ERROR_TYPES_FILE {
+                v.push(("C2", start, "impl-error-type-outside-definition"));
             }
         }
     }
     // 閉じないまま終わった頭も判定する
-    if let Some((start, header)) = open_impl
-        && file != ERROR_TYPES_FILE
-        && impl_header_names_error_type(&header)
-    {
-        v.push(("C2", start, "impl-error-type-outside-definition"));
+    for h in open_impl {
+        if file != ERROR_TYPES_FILE && impl_header_names_error_type(&h.names) {
+            v.push(("C2", h.start, "impl-error-type-outside-definition"));
+        }
     }
     v
 }
@@ -561,4 +666,96 @@ fn real_files_mutations_are_caught() {
     }
     // 定義のファイルの内容をサブディレクトリの同名のファイルに置く
     assert!(!c2_words("sub/store_error.rs", &store_error).is_empty());
+}
+
+const IMPL_WORD: &str = "impl-error-type-outside-definition";
+
+fn impl_hits(file: &str, src: &str) -> Vec<usize> {
+    scan_file(file, src)
+        .into_iter()
+        .filter(|(_, _, w)| *w == IMPL_WORD)
+        .map(|(_, n, _)| n)
+        .collect()
+}
+
+/// 当たる形: 定義のファイルの外では 1 件、定義のファイルでは 0 件、サブディレクトリの同名では 1 件。
+#[test]
+fn impl_header_gaps_are_closed() {
+    for src in [
+        // 1 行に 2 つ目の impl
+        "impl Foo for Bar {} impl Baz for StoreError {}\n",
+        "impl Foo for Bar { } impl<T> From<T> for Rejection {\n",
+        "impl<T>\n    Foo<T> for Bar {} impl X for StoreError {}\n",
+        // const 引数・配列長の中の `{`・`;`
+        "impl Foo<{ N }> for StoreError {\n",
+        "impl Foo<{ 1 + 2 }, { N }> for Rejection {}\n",
+        "impl Foo<{\n    N\n}> for StoreError {\n",
+        "impl From<[u8; 4]> for StoreError {\n",
+        // 途中の行の行末コメント
+        "impl<T> // {\n    From<T> for StoreError\n{\n",
+        "impl<T> From<T> // ;\nfor Rejection {\n",
+        // unsafe・属性と同じ行
+        "unsafe impl Send for StoreError {}\n",
+        "unsafe impl Sync for Rejection {}\n",
+        "#[allow(unused)] impl From<X> for StoreError {\n",
+        "#[doc(hidden)] unsafe impl Send for StoreError {}\n",
+        "#[allow(x)]\nunsafe impl Send for Rejection {}\n",
+        // 以前から当たる形（緩めていない）
+        "impl Foo for Bar // StoreError\n{\n",
+    ] {
+        assert_eq!(impl_hits("enrollment.rs", src).len(), 1, "{src}");
+        assert!(impl_hits("store_error.rs", src).is_empty(), "{src}");
+        assert_eq!(impl_hits("sub/store_error.rs", src).len(), 1, "{src}");
+    }
+    // 2 つとも当たる形は 2 件で、同じ開始行
+    assert_eq!(
+        impl_hits(
+            "enrollment.rs",
+            "impl A for StoreError {} impl B for Rejection {}\n"
+        ),
+        [1, 1]
+    );
+    // 開始行は頭の最初の行
+    assert_eq!(
+        impl_hits(
+            "enrollment.rs",
+            "x();\nimpl<T>\n    Foo<{ N }> for StoreError {\n"
+        ),
+        [2]
+    );
+}
+
+/// 当たらない形: 実ファイルにある型の位置の `impl`・コメント中・本体の中の語。
+#[test]
+fn impl_header_gaps_do_not_overreach() {
+    for src in [
+        "    ) -> impl Future<Output = Result<(), StoreError>> + Send;\n",
+        "    ) -> impl Future<Output = Result<(), StoreError>> + Send {\n",
+        "    pub fn new(name: impl Into<String>) -> Option<Self> {\n",
+        "fn f(x: impl Into<Rejection>) {}\n",
+        "impl Foo for Bar { fn f() -> impl Iterator<Item = StoreError> {} }\n",
+        "impl Foo for Bar { // StoreError\n",
+        "x(); // impl X for StoreError {\n",
+        "impl Foo<{ N }> for Bar {}\n",
+        "unsafe impl Send for Unit {}\n",
+    ] {
+        assert!(impl_hits("enrollment.rs", src).is_empty(), "{src}");
+    }
+}
+
+/// 実際のファイルへの変異: 追加した 3 つの形が走査で落ちる。
+#[test]
+fn real_files_impl_header_mutations_are_caught() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/db_contract");
+    let enrollment = fs::read_to_string(root.join("enrollment.rs")).expect("read enrollment.rs");
+    assert!(impl_hits("enrollment.rs", &enrollment).is_empty());
+    for tail in [
+        "\nunsafe impl Send for StoreError {}\n",
+        "\nimpl Foo for Bar {} impl Baz for StoreError {}\n",
+        "\nimpl<T> // {\n    From<T> for Rejection\n{\n}\n",
+    ] {
+        let mutated = format!("{enrollment}{tail}");
+        assert_ne!(mutated, enrollment, "mutation did not apply");
+        assert_eq!(impl_hits("enrollment.rs", &mutated).len(), 1, "{tail}");
+    }
 }
