@@ -1744,7 +1744,7 @@ const CLASSES: [&str; 8] = [
     "ID", "SECRET", "PUBLIC", "STRUCT", "DISPLAY", "ATTEST", "TOKEN", "OPAQUE",
 ];
 // 文字列を運ぶ葉を直接持つ型（`(型, 分類, 理由)`）。分類は主題の目安で、Claude の案。
-const CARRIER_CLASSES: [(&str, &str, &str); 59] = [
+const CARRIER_CLASSES: [(&str, &str, &str); 60] = [
     ("AccessTokenJti", "ID", "失効の対象を引く不透明な識別子"),
     (
         "ActorId",
@@ -1766,6 +1766,11 @@ const CARRIER_CLASSES: [(&str, &str, &str); 59] = [
         "ApiKeyScope",
         "PUBLIC",
         "scope の集合。空の要素を拒む設定・要求の値",
+    ),
+    (
+        "AuthCodeScope",
+        "PUBLIC",
+        "RFC 6749 3.3 の scope-token の字種を検査する空でない集合で、人が書く文ではない（OCL-11）",
     ),
     (
         "AssertionIssuer",
