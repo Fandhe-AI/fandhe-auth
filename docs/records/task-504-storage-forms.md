@@ -21,7 +21,7 @@
 | 4 | デバイスコード | 128 ビット以上 | 鍵なし SHA-256 | なし | `SECR-1`・`SECR-7`・`SECR-34` | 無い（`request_id` だけ） | `TASK-508` |
 | 5 | 招待トークン | 128 ビット以上 | 鍵なし SHA-256 | なし | `SECR-1`・`SECR-34` | `invitations.secret_sha256`・`reinvitations.secret_sha256`・`registration_attempts.invitation_sha256` | `TASK-504` の後続の段 |
 | 6 | 復旧コードの秘密部 | 128 ビット | 鍵なし SHA-256 | なし | `SECR-2`・`SECR-4`・`SECR-34`（`SECR-1` の対象に数えない） | `recovery_code.rs` の `secret_sha256` | `TASK-505` |
-| 7 | ユーザーコード | 低エントロピー | HMAC | `SECR-9` の保管先 | `SECR-7`・`SECR-34`・`DGRT-23` | 無い | `TASK-508`（一意性は #690） |
+| 7 | ユーザーコード | 低エントロピー | HMAC | `SECR-9` の保管先 | `SECR-7`・`SECR-34`・`DGRT-23` | `device_requests.user_code_hmac`（仮置き） | `TASK-508`（一意性は #690） |
 | 8 | 確認コード | 低エントロピー | HMAC | `SECR-9` の保管先 | `SECR-34` | 無い | #691 |
 
 ## 全行に共通の規則
@@ -42,7 +42,7 @@ client secret（`SECR-8`・`TASK-507`）、署名鍵（`SECR-5`・`TASK-506`）�
 
 ## 集計
 
-分母 8。鍵なし SHA-256 が 6、HMAC が 2。今の列がある値が 5（#1〜#3・#5・#6）、無い値が 3（#4・#7・#8）。
+分母 8。鍵なし SHA-256 が 6、HMAC が 2。今の列がある値が 6（#1〜#3・#5〜#7）、無い値が 2（#4・#8）。
 
 ## 未決・残り
 
@@ -81,3 +81,17 @@ client secret（`SECR-8`・`TASK-507`）、署名鍵（`SECR-5`・`TASK-506`）�
 - 範囲外: 提出されたコードとの照合の関数、期限・一度だけの消費、計数、保存の契約、`db_contract` への結線。
 - 未決: 列挙子名・型名・用途の語は仮称で人の確認待ち（`LIB-15`）。要求の ID を MAC の入力に入れるかは後の段で扱う。ダイジェストは検索の鍵・一意の鍵にしない。
 - `AMTH-9`・`AUDB-76`・`SECR-34`・`SECR-9` を満たしたことにはならない（`ACPT-7`）。
+
+## 4/8（#690）有効な要求の間のユーザーコードの HMAC の一意性（3/8 の追記。分母 8 は変えない）
+
+- 契約: `DeviceRequestStore::insert_unique_user_code`（仮称。必須のメソッドで既定の実装は置かない。HOST-23）、運び手 `UserCodeHmac`（32 バイト。鍵・平文を持たない）、拒否の種類 `Rejection::Collision`。
+  有効とは `Pending`・`Approved` かつ `now_ms < expires_at_ms`（`AUDB-16`）。同じ ID は `AlreadyRegistered` で、衝突と区別する。
+- 未決（決める人は利用者）: 名前・置き場（`LIB-15`）、終端・期限切れの要求が持つ HMAC を再び使えるようにするか（契約は縛らない。参照実装は使えるようにする）。
+- 参照実装（`adapter-pg`。試験専用）: 列 `user_code_hmac` と、`state IN ('pending','approved')` の部分一意索引。1 つのトランザクションで、期限切れの保持を外す UPDATE と INSERT を流し、違反は索引名で `Collision` に分類する。
+- 試験: `user_code_cases`（衝突・同時の競合・異なる HMAC・同じ ID）。偽の実装の合格と変異 4 種の検知は `db-tests/tests/device_request_user_code.rs`（spec に変異 ID は無い）。PostgreSQL は `device_request_contract_pg.rs`（`make it-db`）。
+- 対応表 #7 の「今の列」は参照実装の `device_requests.user_code_hmac`（仮置き）。3/8 の `LowEntropyHmac`（用途 `UserCode`）からの結線と本物のユーザーコードの生成は `TASK-508`。
+- 範囲外: 衝突後の作り直し・`503`・監査（`TASK-414`）、3 つの鍵の結び付け（`TASK-612`）、確認コードの保存（#691）、全表のダンプの走査（#692〜#694）、鍵の保管（`TASK-509`）。
+- `UserCodeHmac` は HMAC の出力だけを運び、値は `fandhe-auth-secret` の `SecretString`（16 進）で持つ（`WebauthnStatePayload` と同じ形）。取り出しは `expose()` の 1 つだけで、`as_bytes()`・公開の欄は無い。秘密値扱いは安全側の暫定で、秘密値の一覧に含めるか、3/8 の `LowEntropyHmac` との統合（置き換え）は `TASK-508` で扱い、人の確認待ち（`SECR-15`・`SECR-31`・`ACPT-7`）。
+- 参照実装の schema の進化: `install_device_request_schema` は `ADD COLUMN IF NOT EXISTS` で旧い試験用の表に列を足してから索引を作る。試験専用で、本番の migration は組込み先。
+- 既定の実装は置かない（権限を緩めない・契約側の走査 C2 の許可リストを広げない。HOST-23・AUDB-6）。上書き漏れはコンパイルで止まるため、破壊的変更として印を付けた。
+- この追加で `DGRT-23`・`SECR-34` を満たしたことにはならない（`ACPT-7`・`CG-2`）。

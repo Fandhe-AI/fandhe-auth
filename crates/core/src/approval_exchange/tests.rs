@@ -67,6 +67,15 @@ impl DeviceRequestStore for MemStore {
             .insert(r.id().as_bytes().to_vec(), (S::INITIAL, r.expires_at_ms()));
         std::future::ready(Ok(()))
     }
+    fn insert_unique_user_code(
+        &self,
+        _: &NewDeviceRequest,
+        _: &crate::db_contract::UserCodeHmac,
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        // 試験専用: この表では流さない。成否不明は失敗として扱う
+        std::future::ready(Err(StoreError::Unknown))
+    }
     fn approve_device_request(
         &self,
         id: &DeviceRequestId,
@@ -192,6 +201,15 @@ impl DeviceRequestStore for FixedStore {
         &self,
         _: &NewDeviceRequest,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn insert_unique_user_code(
+        &self,
+        _: &NewDeviceRequest,
+        _: &crate::db_contract::UserCodeHmac,
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        // 試験専用: この表では流さない。成否不明は失敗として扱う
         std::future::ready(Err(StoreError::Unknown))
     }
     fn approve_device_request(

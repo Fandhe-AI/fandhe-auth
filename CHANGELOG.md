@@ -9,6 +9,10 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-core` の `DeviceRequestStore` に `insert_unique_user_code`（必須のメソッド。既定の実装は置かない）、運び手の型 `UserCodeHmac`、拒否の種類 `Rejection::Collision` を追加した（`TASK-504` 4/8・`DGRT-23`・`SECR-34`・`AUDB-44`。名前は仮称で人の確認待ち）。
+  `DeviceRequestStore` を実装する側は `insert_unique_user_code` の実装が要る（権限を緩める既定の実装を置かない。`HOST-23`）。有効な要求の間の HMAC の一意性を DB の制約で守り、違反を `Collision` に分類して返す。
+  `fandhe-auth-db-tests` に `contract::device_request::user_code_cases`（4 件）を追加した。既存の表は変えず、`suite` に結線しない。契約テストの追加は印を付ける側に倒した（`LIB-12`）。`Rejection` は `non_exhaustive` で、外の crate の `match` は変更不要。
+  移行: `DeviceRequestStore` の実装は `insert_unique_user_code` を足す。
 - **破壊的変更**: `fandhe-auth-db-tests` に `contract::identity_link::unlink`（`unlink_cases`・`IdentityLinkConditionSeed`）と、`boundary` の `unlink_boundary_cases`・`UNLINK_POINTS` を追加した（`TASK-794` 5/6・`AUDB-74`・`IDLK-8`・`IDLK-20`・`LIB-12`）。
   既存の表は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
   移行: 保存を実装する側は、解除の表（`unlink_cases`）を流すなら試験専用の `IdentityLinkConditionSeed`・`IdentityLinkReadBack` の 2 つを実装し、境界の表（`unlink_boundary_cases`）も流すなら `IdentityLinkInterrupted` を加えた 3 つを実装する（既定の実装は無い）。流さなければ変更は不要。
@@ -21,6 +25,10 @@
 
 ### Changed
 
+- **破壊的変更**: workspace の版（`[workspace.package] version`。全 crate が従う）を `0.0.0` から `0.0.1` に上げた（`TASK-504` 4/8・`LIB-8`・`D-2026-12-17-3`。利用者の決定）。
+  理由は、`DeviceRequestStore` に必須のメソッド `insert_unique_user_code` を足した破壊的変更を、`make api-diff` が版を上げた変更として通すため（`0.0.x` の上げは cargo の読みで major）。
+  公開した版はまだ無い（`publish = false`）。移行は上の `TASK-504` 4/8 の項のとおり。
+  `D-2026-12-17-4` の (3)(b)（版を上げる変更は人のリリース PR に限り、公開前は `0.0.0` を維持）の、この PR に限った例外として利用者が決めた。(3)(b) は改めていない。
 - **破壊的変更**: `fandhe-auth-core` の `IdentityLinkStore` の契約の doc に、トランザクション境界の節を足した（`TASK-794` 3/6・`AUDB-74`・`IDLK-7`・`IDLK-20`）。
   無効な本人への連結は `Err(Rejected(AlreadyLinked))` で拒否し、判定材料（本人の状態・接続の有効・passkey の失効の状態）は実装が同じ単位の中で読む義務を足した。
   署名は同じだが契約が厳しくなる（承認なしの先取りで人の確認待ち）。移行: 連結の実装は本人の行を固定して有効かを判定し、解除の実装は残る認証手段を同じ単位の中で数える。
