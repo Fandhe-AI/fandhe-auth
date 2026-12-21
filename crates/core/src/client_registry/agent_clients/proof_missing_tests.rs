@@ -6,7 +6,7 @@
 use super::integration_tests::others;
 use super::{AGENT_BEARER, AGENT_DPOP, agent_bearer_entry, agent_dpop_entry, public_agent};
 use crate::client_registry::dpop_requirement::{PresentedDpopProof, require_dpop_proof};
-use crate::client_registry::lifetime_limit::CommonLifetimeMax;
+use crate::client_registry::lifetime_limit::{CommonLifetimeMax, FirstPartyRpLifetimeMax};
 use crate::client_registry::load::{LoadedRegistrations, RegistrationEntry, load_registrations};
 
 /// (client_id, DPoP 必須か)。
@@ -22,7 +22,12 @@ const TABLE: [(&str, bool); 5] = [
 const N: usize = 100;
 
 fn load(entries: Vec<RegistrationEntry>) -> LoadedRegistrations {
-    load_registrations(entries, CommonLifetimeMax::new(1_000)).unwrap()
+    load_registrations(
+        entries,
+        CommonLifetimeMax::new(1_000),
+        FirstPartyRpLifetimeMax::new(1_000),
+    )
+    .unwrap()
 }
 
 fn mixed() -> Vec<RegistrationEntry> {

@@ -5,7 +5,7 @@
 
 use super::integration_tests::others;
 use super::{AGENT_BEARER, AGENT_DPOP, agent_bearer_entry, agent_dpop_entry, public_agent};
-use crate::client_registry::lifetime_limit::CommonLifetimeMax;
+use crate::client_registry::lifetime_limit::{CommonLifetimeMax, FirstPartyRpLifetimeMax};
 use crate::client_registry::load::{LoadedRegistrations, RegistrationEntry, load_registrations};
 use crate::client_registry::scope_grant::{ScopeRejection, check_registered, grant_scope};
 use crate::client_registry::token_lifetime::issued_window;
@@ -43,7 +43,12 @@ const PROBES: [&str; 4] = ["agent-test-a", "agent-test-b", "openid", "profile"];
 
 /// 全ての宣言した上限より大きい試験用の共通の上限。
 fn load(entries: Vec<RegistrationEntry>) -> LoadedRegistrations {
-    load_registrations(entries, CommonLifetimeMax::new(1_000)).unwrap()
+    load_registrations(
+        entries,
+        CommonLifetimeMax::new(1_000),
+        FirstPartyRpLifetimeMax::new(1_000),
+    )
+    .unwrap()
 }
 
 fn mixed() -> Vec<RegistrationEntry> {

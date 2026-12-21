@@ -14,7 +14,10 @@ use fandhe_auth_secret::SecretString;
 use super::backchannel_logout::{BackchannelLogoutRejected, check_backchannel_logout_uri};
 use super::client_name::{RegistrationRejected, check_client_name};
 use super::credentials::{CombinationRejected, check_credentials};
-use super::lifetime_limit::{CommonLifetimeMax, LifetimeLimitRejected, check_lifetime_limit};
+use super::lifetime_limit::{
+    CommonLifetimeMax, FirstPartyRpLifetimeMax, LifetimeLimitRejected,
+    check_first_party_rp_lifetime, check_lifetime_limit,
+};
 use super::{
     CLIENT_REGISTRATION_ITEM_NAMES, ClientId, ClientName, ClientRegistration, ClientType,
     LifetimeSecs, RedirectUri, SectorId, TokenEndpointAuthMethod, VerificationKey,
@@ -93,7 +96,7 @@ pub(crate) enum LoadFailure {
     RejectedCombination(CombinationRejected),
     /// `backchannel_logout_uri` の検査を通らない（`OCL-13`）。項目名と理由だけを持つ。
     RejectedBackchannelLogoutUri(BackchannelLogoutRejected),
-    /// 寿命が宣言した上限を超える（`OCL-7` の (ア)）。項目名と理由だけを持つ。
+    /// 寿命が宣言した上限を超える（`OCL-7` の (ア)）、または自社 RP 向けの L を超える（`OCL-9`）。項目名と理由だけを持つ。
     RejectedLifetime(LifetimeLimitRejected),
 }
 
@@ -175,10 +178,11 @@ impl std::fmt::Debug for LoadedRegistrations {
 
 /// 入力を登録へ変換する。1 件でも拒否すれば全体を `Err` にし、一部だけの結果は返さない。
 /// 空の入力は空の写しを返す（仮の扱い）。
-/// 共通の上限は必須で、寿命の検査（`OCL-7`）の中で必ず使う。
+/// 共通の上限と自社 RP 向けの上限 L（`OCL-9`）は必須で、寿命の検査の中で必ず使う。
 pub(crate) fn load_registrations(
     entries: Vec<RegistrationEntry>,
     common_max: CommonLifetimeMax,
+    first_party_max: FirstPartyRpLifetimeMax,
 ) -> Result<LoadedRegistrations, RegistrationLoadError> {
     let mut items: Vec<ClientRegistration> = Vec::with_capacity(entries.len());
     for (index, entry) in entries.into_iter().enumerate() {
@@ -189,6 +193,8 @@ pub(crate) fn load_registrations(
         check_backchannel_logout_uri(&reg)
             .map_err(|r| wrap(LoadFailure::RejectedBackchannelLogoutUri(r)))?;
         check_lifetime_limit(&reg, common_max)
+            .map_err(|r| wrap(LoadFailure::RejectedLifetime(r)))?;
+        check_first_party_rp_lifetime(&reg, first_party_max)
             .map_err(|r| wrap(LoadFailure::RejectedLifetime(r)))?;
         if items.iter().any(|c| c.client_id() == reg.client_id()) {
             return Err(wrap(LoadFailure::RepeatedClientId));

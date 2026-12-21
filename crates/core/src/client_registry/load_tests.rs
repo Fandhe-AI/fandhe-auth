@@ -4,7 +4,7 @@
 use fandhe_auth_secret::SecretString;
 
 use super::client_name::RejectionReason;
-use super::lifetime_limit::CommonLifetimeMax;
+use super::lifetime_limit::{CommonLifetimeMax, FirstPartyRpLifetimeMax};
 use super::load::{
     LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError,
     RegistrationValue as V, UnknownItem, load_registrations as load_with_limit,
@@ -16,7 +16,11 @@ use crate::signing_alg::SigningAlg;
 fn load_registrations(
     entries: Vec<RegistrationEntry>,
 ) -> Result<LoadedRegistrations, RegistrationLoadError> {
-    load_with_limit(entries, CommonLifetimeMax::new(u64::MAX))
+    load_with_limit(
+        entries,
+        CommonLifetimeMax::new(u64::MAX),
+        FirstPartyRpLifetimeMax::new(u64::MAX),
+    )
 }
 
 // SECR-23: 秘密値らしい固定値をコミットしないため、試験の値は実行時に組み立てる。
