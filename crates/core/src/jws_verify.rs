@@ -15,6 +15,7 @@
 //! （`iss_mismatch`・`aud_mismatch`・`expired`。SIGN-5・SIGN-17）。`exp == now`（同じ秒の全ミリ秒）の拒否の境界は `exp_boundary_tests`（TASK-353 の 6/8）。
 //! 導く構成との対照（TASK-353 の 7/8。`derived_allowlist_control_tests`）: 試験の中だけのモデルで、本番に導く経路は置かない（SIGN-6）。
 //! 検証部の間の一致（TASK-353 の 8/8。`cross_verifier_agreement_tests`）: client と同一の対照表で 78 組の判定を確かめる。下流の接続は TASK-371・ACPT-45。
+//! `typ` の取り違えの行列は `typ_confusion_tests`（SIGN-10。TASK-351 の 4/6）。
 //! 置き場と名前は提案で、人の確認待ち（`LIB-15`・`D-2026-12-03-20`）。この型があっても
 //! SIGN-5・SIGN-6・SIGN-17 を満たしたことにはならない（ACPT-7）。
 
@@ -304,5 +305,7 @@ mod key_mixup_tests;
 mod signature_stage;
 #[cfg(test)]
 mod signature_stage_tests;
+#[cfg(test)]
+mod typ_confusion_tests;
 #[cfg(test)]
 mod typ_match_tests;
