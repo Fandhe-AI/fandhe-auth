@@ -1955,7 +1955,7 @@ const CARRIER_CLASSES: [(&str, &str, &str); 60] = [
     ),
 ];
 // 生の文字列・バイト列の引数（`(関数, 引数名, 分類, 理由)`。関数単位で許可する。D-2026-12-12-14）。
-const RAW_ARG_NAMES: [(&str, &str, &str, &str); 22] = [
+const RAW_ARG_NAMES: [(&str, &str, &str, &str); 23] = [
     (
         "verify_compact",
         "token",
@@ -2063,6 +2063,12 @@ const RAW_ARG_NAMES: [(&str, &str, &str, &str); 22] = [
         "passkey の state の不透明な値（人が書く文ではない）",
     ),
     (
+        "consume_finish_state",
+        "text",
+        "OPAQUE",
+        "passkey の state の不透明な値（人が書く文ではない）",
+    ),
+    (
         "development_for_issuer",
         "iss",
         "PUBLIC",
@@ -2070,7 +2076,7 @@ const RAW_ARG_NAMES: [(&str, &str, &str, &str); 22] = [
     ),
 ];
 // 自由文らしい名前の引数（R1。`(関数, 引数, 分類, 理由)`）。分類「自由文」は 0 件を求める。
-const FREE_CANDIDATES: [(&str, &str, &str, &str); 5] = [
+const FREE_CANDIDATES: [(&str, &str, &str, &str); 6] = [
     (
         "check_start_request",
         "content_type",
@@ -2085,6 +2091,12 @@ const FREE_CANDIDATES: [(&str, &str, &str, &str); 5] = [
     ),
     (
         "consume_login_state",
+        "text",
+        "OPAQUE",
+        "passkey の state の不透明な値",
+    ),
+    (
+        "consume_finish_state",
         "text",
         "OPAQUE",
         "passkey の state の不透明な値",
