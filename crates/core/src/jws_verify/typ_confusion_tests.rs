@@ -2,7 +2,7 @@
 //! ES256 は試験専用 `ring` の実署名・実検証、RS256 は合成の署名と既知の組の口。本番の口は TODO(#436)。
 //! `iss`・`aud`・`exp` は設定と一致させ、拒否の理由が `typ` だけであることを陽性対照で示す。
 //! 通っても SIGN-10 を確定にしない（ACPT-7）。失敗の表示は向き・方式・件数だけで、トークンを出さない（SECR-23）。
-//! 外部の綴りの件数は `external_typ_tests`（5/6）、全件受理は #1201。
+//! 外部の綴りの件数は `external_typ_tests`（5/6）、全件受理は `issued_typ_acceptance_tests`（6/6）。
 
 use std::collections::BTreeMap;
 

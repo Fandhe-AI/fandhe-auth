@@ -1,6 +1,6 @@
 //! 検証側の `typ` の完全一致の試験（SIGN-10・SIGN-14・SIGN-15。TASK-351 の 3/6）。〔モック〕
 //! ES256 は試験専用 `ring` の実署名、RS256 は合成の署名と既知の組の口。`iss`・`aud`・`exp` は設定と一致させ、`typ` だけを変える。
-//! 取り違え 6 通りの 100 件の行列は `typ_confusion_tests`（4/6）、外部の綴りの件数は `external_typ_tests`（5/6）、全件受理は #1201。
+//! 取り違え 6 通りの 100 件の行列は `typ_confusion_tests`（4/6）、外部の綴りの件数は `external_typ_tests`（5/6）、全件受理は `issued_typ_acceptance_tests`（6/6）。
 //! 通っても SIGN-10・SIGN-14 を確定にしない（ACPT-7）。失敗の表示は区分名と件数だけで、トークンを出さない（SECR-23）。
 
 use super::signature_stage::*;
