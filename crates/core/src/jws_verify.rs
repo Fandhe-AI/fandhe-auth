@@ -22,6 +22,7 @@
 //! 符号化・`nbf`・署名長の負の入力（TASK-355 の 2/6。SIGN-16。`encoding_negative_tests`）: `nbf` が未来のトークンは `claims_stage` が `not_yet_valid` で拒む。
 //! UTF-8 以外の符号化（TASK-355 の 3/6。SIGN-60。`non_utf8_encoding_tests`）: ヘッダ・ペイロードの UTF-16・UTF-32・不正な UTF-8 は `invalid_encoding`。
 //! `org_id` のポリシー（TASK-352 の 6/8。SIGN-13。`org_id_policy`・`org_id_policy_tests`）: 本人トークンの経路は `org_id` を要求しない。
+//! 解析の panic 0 件と UTF-8 の対照（TASK-355 の 4/6。SIGN-60。`parse_panic_tests`）。
 //! 置き場と名前は提案で、人の確認待ち（`LIB-15`・`D-2026-12-03-20`）。この型があっても
 //! SIGN-5・SIGN-6・SIGN-17 を満たしたことにはならない（ACPT-7）。
 
@@ -373,6 +374,8 @@ mod non_utf8_encoding_tests;
 mod org_id_policy;
 #[cfg(test)]
 mod org_id_policy_tests;
+#[cfg(test)]
+mod parse_panic_tests;
 mod signature_stage;
 #[cfg(test)]
 mod signature_stage_tests;

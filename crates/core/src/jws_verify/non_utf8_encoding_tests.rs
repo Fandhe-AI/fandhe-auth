@@ -9,13 +9,13 @@ use crate::dpop::base64url;
 use crate::es256_sign::Es256SignPort;
 use crate::jws_issue::test_support::{RingEs256, SyntheticRs256, kid, test_jwks};
 
-const NOW_MS: i64 = 1_700_000_000_000;
-const NOW_S: i64 = NOW_MS / 1000;
-const ES_KID: &str = "es-test-key.1";
-const RS_KID: &str = "rs-test-key.1";
+pub(super) const NOW_MS: i64 = 1_700_000_000_000;
+pub(super) const NOW_S: i64 = NOW_MS / 1000;
+pub(super) const ES_KID: &str = "es-test-key.1";
+pub(super) const RS_KID: &str = "rs-test-key.1";
 const PER_CELL: usize = 100;
 
-fn config(kind: TokenKind, alg: SigningAlg) -> VerifierConfig {
+pub(super) fn config(kind: TokenKind, alg: SigningAlg) -> VerifierConfig {
     VerifierConfig::new(
         VerifyIssuer::new("https://issuer.example").unwrap(),
         VerifyAudience::new("svc-a").unwrap(),
@@ -24,7 +24,7 @@ fn config(kind: TokenKind, alg: SigningAlg) -> VerifierConfig {
     )
 }
 
-fn cells() -> Vec<(TokenKind, SigningAlg)> {
+pub(super) fn cells() -> Vec<(TokenKind, SigningAlg)> {
     TokenKind::ALL
         .iter()
         .flat_map(|k| SigningAlg::ALL.iter().map(move |a| (*k, *a)))
@@ -33,14 +33,14 @@ fn cells() -> Vec<(TokenKind, SigningAlg)> {
 
 /// JSON テキストの符号化。`Bad` は正しい JSON の文字列の値の中に不正なバイト列を差し込む。
 #[derive(Clone, Copy, Debug)]
-enum Enc {
+pub(super) enum Enc {
     Utf8,
     Utf16 { be: bool, bom: bool },
     Utf32 { be: bool, bom: bool },
     Bad(&'static [u8]),
 }
 
-const BAD_SEQUENCES: [&[u8]; 8] = [
+pub(super) const BAD_SEQUENCES: [&[u8]; 8] = [
     &[0x80],
     &[0xC0, 0xAF],
     &[0xED, 0xA0, 0x80],
@@ -93,14 +93,14 @@ fn render(prefix: &str, filler: &str, suffix: &str, enc: Enc) -> Vec<u8> {
     }
 }
 
-struct Spec {
-    kind: TokenKind,
-    alg: SigningAlg,
-    filler: String,
+pub(super) struct Spec {
+    pub(super) kind: TokenKind,
+    pub(super) alg: SigningAlg,
+    pub(super) filler: String,
     /// ヘッダ・ペイロードの JSON の末尾に足す埋め草のメンバーの値。
-    extra: &'static str,
-    h_enc: Enc,
-    p_enc: Enc,
+    pub(super) extra: &'static str,
+    pub(super) h_enc: Enc,
+    pub(super) p_enc: Enc,
 }
 
 struct Built {
@@ -108,13 +108,13 @@ struct Built {
     known: Vec<Triple>,
 }
 
-struct Rig {
-    es: RingEs256,
-    keys: VerifyKeySet,
+pub(super) struct Rig {
+    pub(super) es: RingEs256,
+    pub(super) keys: VerifyKeySet,
 }
 
 impl Rig {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let es = RingEs256::new();
         let jwks = test_jwks(&es, &kid(ES_KID), &kid(RS_KID));
         let keys = key_set_from(&jwks);
@@ -160,7 +160,7 @@ impl Rig {
     }
 
     /// 署名の段からクレームの段まで通す。戻りは (結果, 署名の口の呼び出し回数)。
-    fn check(&self, s: &Spec) -> (Result<(), VerifyRejection>, usize) {
+    pub(super) fn check(&self, s: &Spec) -> (Result<(), VerifyRejection>, usize) {
         let built = self.build(s);
         let cfg = config(s.kind, s.alg);
         let (es, rs) = (RingEs256Verify::new(), ExactRs256Verify::new(built.known));
@@ -178,7 +178,7 @@ impl Rig {
 }
 
 /// 件番号ごとに長さと文字を変える埋め草。ASCII・`é`・`あ`・サロゲートの対になる `𝄞` を混ぜる。
-fn filler(n: usize) -> String {
+pub(super) fn filler(n: usize) -> String {
     let unit = ["a", "é", "あ", "𝄞"][n % 4];
     unit.repeat(n % 7)
 }
@@ -403,7 +403,7 @@ fn escaped_nul_is_not_an_encoding_error() {
     }
 }
 
-/// 拒否しすぎていないことの対照（正式な確認は 4/6）。多バイトの UTF-8 を含む正しいトークンは受理される。
+/// 拒否しすぎていないことの対照（正式な確認は `parse_panic_tests`〔4/6〕）。多バイトの UTF-8 を含む正しいトークンは受理される。
 #[test]
 fn same_rig_accepts_valid_utf8_with_multibyte() {
     let rig = Rig::new();
