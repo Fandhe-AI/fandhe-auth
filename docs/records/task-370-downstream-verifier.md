@@ -91,3 +91,34 @@ spec の本文・他所有者（`fandhe-backend`）の値と本文は写さず�
 - `OCL-54` の字句と 2026-12-12 の追記の読みの食い違いは、`task-672-thin-verifier.md` の 1/6 の 4 章と 6/6 の前提 (b) を引くだけにし、ここでは直さない。
 - 取り直し（`SIGN-46`・`jwks-refresh`）は 5/8・`TASK-372` の範囲で、この手順に含めない。
 - 受け入れ試験の件数つきの実行は `TASK-371`、流し直しは `ACPT-45`・`TASK-89`。
+
+## 2/8 RP 向け crate の中の薄い検証部の骨組み（#1220）
+
+基準: 読んだ spec の checkout（`9d9f12c`）と、実装の base（`52548a30`）。
+
+### 1. 骨組みの所在
+
+- `crates/client/src/thin_verifier.rs`（`TASK-672` 2/6）を `TASK-370` の骨組みとして使う。2 つ目の module は作らない（重複を避ける。`D-2026-12-12-14` の (3)(d)）。詳細は `task-672-thin-verifier.md` の 1/6 の 3 章・2/6 を引く。
+- 段の鎖は `check_shape` → `check_header` → `select_key` → `verify_signature` → `check_claims`。前の段の成功だけが次の入力型を作る（`DPOL-28`）。
+
+### 2. 受け入れ条件との対応
+
+- 署名の検証を既存の crate に任せる形（AC1）: 署名は口 `ThinJwsVerifyPort` に任せる。実装の義務（方式の固定・鍵の形の拒否・常に成功しないこと）は trait の doc にある。`none`・HS 系は `AllowedAlg` で表せない（`OCL-52`・`SIGN-50`）。
+- 署名の検証を自前で実装した箇所がない（AC2）: 次を確かめた（結果は着手時の実行）。
+  - `make crypto-scan` が C1〜C5 とも 0 件。
+  - `cargo tree -p fandhe-auth-client -e normal,build` の直接の依存が `fandhe-auth-secret` だけ。
+  - `impl ThinJwsVerifyPort for` は `cfg(test)` の配下（`thin_verifier/tests*`）にしか無い。
+  - 限界: `crypto-scan` は発見的な走査で、人のレビュー（`TASK-83`）の代わりにならない。
+
+### 3. まだ無いもの
+
+- 口の本番の実装と暗号 crate の採否（`TODO(TASK-672)`。人の記録待ち）。JWS の解析（`TODO(TASK-685)`）。そのため今は本物のトークンを検証できない。
+- `REQ-16` との関係は 1/8 の 4 章で人が判定する。
+
+### 4. 後続の段との境界
+
+- 3/8: `iss`・`typ`・方式の検査と `org_id` を要求しないこと。4/8: `aud` のサービスごとの値。5/8: 取り直し。6/8: `DPOL-18` と `rsa` の bans。7/8: ポリシーの値の契約の文書。8/8: overlay の波及。
+
+`SIGN-49`・`SIGN-50` を満たしたとは言わない（未評価。`ACPT-7`・`CG-2`）。規則 1 の確認の記録（`D-2026-12-03-20` の (4)(c)(i)）と `LIB-15` の判定には当たらない。
+
+判定者・日付・結果: （空。人が記入する）
