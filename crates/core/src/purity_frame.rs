@@ -9,13 +9,13 @@ use std::fmt;
 
 /// 1 つの property の例数。置き場はここだけ。
 ///
-/// PoC のパラメータで要件の値ではない（`DPOL-3`）。今は proptest の既定と同じで、10,000 への引き上げは #1675。
-// TODO(#1675): 例数を 10,000 にして反例 0 件を記録する。
-pub(crate) const PURITY_CASES: u32 = 256;
+/// 10,000 は `DPOL-3` の目安で、PoC のパラメータであり要件の値ではない。
+pub(crate) const PURITY_CASES: u32 = 10_000;
 
 /// 例数を `PURITY_CASES` にし、回帰の記録ファイルを切る設定。
 ///
 /// 記録は生成した値をディスクに残し、木にも生成物を残すため使わない。
+/// `cases` は明示の欄で、環境変数 `PROPTEST_CASES` では下がらない。
 pub(crate) fn config() -> ProptestConfig {
     ProptestConfig {
         cases: PURITY_CASES,
@@ -80,6 +80,32 @@ mod tests {
         let c = config();
         assert!(c.failure_persistence.is_none());
         assert_eq!(c.cases, PURITY_CASES);
+    }
+
+    /// `DPOL-3`: `config()` で `PURITY_CASES` 回の例が実際に流れる。別の例数でも数えが追従する（陽性対照）。
+    #[test]
+    fn config_runs_exactly_purity_cases_examples() {
+        use proptest::prelude::*;
+        use proptest::test_runner::TestRunner;
+        use std::sync::atomic::AtomicU32;
+        let count = |c: ProptestConfig| {
+            let n = AtomicU32::new(0);
+            TestRunner::new(c)
+                .run(&any::<u8>(), |_| {
+                    n.fetch_add(1, Ordering::Relaxed);
+                    Ok(())
+                })
+                .unwrap();
+            n.load(Ordering::Relaxed)
+        };
+        assert_eq!(count(config()), PURITY_CASES);
+        assert_eq!(
+            count(ProptestConfig {
+                cases: 3,
+                ..config()
+            }),
+            3
+        );
     }
 
     #[test]

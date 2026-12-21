@@ -54,6 +54,26 @@ impl RpStubSession {
         }
     }
 
+    /// 全ての欄を分解して返す（設定は除く）。記録の収集が欄の増減でコンパイルを止めるために使う
+    /// （`secret_scan::collect_rp_session`。TASK-518 3/6）。
+    pub(crate) fn fields(
+        &self,
+    ) -> (
+        &RpJwksEndpoint,
+        &HeartbeatReceiver,
+        &AuthJwksFetcher,
+        &ChangeFeedFetcher,
+    ) {
+        let Self {
+            config: _,
+            jwks,
+            heartbeat,
+            auth_jwks,
+            feed,
+        } = self;
+        (jwks, heartbeat, auth_jwks, feed)
+    }
+
     /// 起動時の設定。含めない受け口を試験側が組むために使う。
     pub fn config(&self) -> &RpStubConfig {
         &self.config

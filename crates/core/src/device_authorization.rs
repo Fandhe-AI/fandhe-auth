@@ -14,6 +14,7 @@
 //! 成功応答の `no-store` の要求値は `StartSuccess::headers()` が持つ（`DGRT-22`。5/8）。誤りの応答の `no-store` はまだ持たない（`DGRT-39`）。
 //! 記録する scope は `record::record_start_scope` が決める（`DGRT-3`。〔提案〕。6/8）。
 //! `verification_uri` は `verification_uri::DeviceIssuer` から `<issuer>/device` の形で組み立てる（`DGRT-1`・`DGRT-2`。7/8）。
+//! 期限・間隔・コードの長さの値は `TASK-417` が宣言する（`DGRT-21`）。成功と 3 種類の誤りの通しの試験は `shape_tests`（8/8）。
 //! JSON の文字列化・ヘッダの出力・DB への保存は組込み先と後の段が行う。
 
 mod form;
@@ -353,5 +354,7 @@ pub(crate) fn check_start_scope(
 mod client_tests;
 #[cfg(test)]
 mod scope_tests;
+#[cfg(test)]
+mod shape_tests;
 #[cfg(test)]
 mod tests;
