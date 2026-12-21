@@ -91,7 +91,8 @@ client secret（`SECR-8`・`TASK-507`）、署名鍵（`SECR-5`・`TASK-506`）�
 - 試験: `user_code_cases`（衝突・同時の競合・異なる HMAC・同じ ID）。偽の実装の合格と変異 4 種の検知は `db-tests/tests/device_request_user_code.rs`（spec に変異 ID は無い）。PostgreSQL は `device_request_contract_pg.rs`（`make it-db`）。
 - 対応表 #7 の「今の列」は参照実装の `device_requests.user_code_hmac`（仮置き）。3/8 の `LowEntropyHmac`（用途 `UserCode`）からの結線と本物のユーザーコードの生成は `TASK-508`。
 - 範囲外: 衝突後の作り直し・`503`・監査（`TASK-414`）、3 つの鍵の結び付け（`TASK-612`）、確認コードの保存（#691）、全表のダンプの走査（#692〜#694）、鍵の保管（`TASK-509`）。
-- `UserCodeHmac` は HMAC の出力だけを運ぶ保存の形で、`fandhe-auth-secret` の秘密値の型とは扱わない（`StoredCodeDigest` と同じ。バイト列の公開の経路は `as_bytes()` の 1 つ。名前に `expose` を使わないのは `make secret-impl` の S1 に数えられないため）。秘密値の型に当たるか、3/8 の `LowEntropyHmac` との統合（置き換え）は `TASK-508` で扱い、人の確認待ち（`SECR-15`・`SECR-31`・`ACPT-7`）。
+- `UserCodeHmac` は HMAC の出力だけを運び、値は `fandhe-auth-secret` の `SecretString`（16 進）で持つ（`WebauthnStatePayload` と同じ形）。取り出しは `expose()` の 1 つだけで、`as_bytes()`・公開の欄は無い。秘密値扱いは安全側の暫定で、秘密値の一覧に含めるか、3/8 の `LowEntropyHmac` との統合（置き換え）は `TASK-508` で扱い、人の確認待ち（`SECR-15`・`SECR-31`・`ACPT-7`）。
 - 参照実装の schema の進化: `install_device_request_schema` は `ADD COLUMN IF NOT EXISTS` で旧い試験用の表に列を足してから索引を作る。試験専用で、本番の migration は組込み先。
-- 既定の実装を置く根拠は、互換を保つ追加にするため（`HOST-23`）。上書き漏れの実装は実行時に `Unknown` で現れるため、契約テストの `user_code_cases` を流して確かめる（流さない実装は検知できない。必須の関連型・契約側の走査は未決で、決める人は利用者）。
+- 既定の実装を置く根拠は、互換を保つ追加にするため（`HOST-23`）。上書き漏れの実装は実行時に `Unknown` で現れるため、契約テストの `user_code_cases` を流して確かめる（`user_code_cases` を流さない実装は検知できない。`grant_suite` への結線・必須の関連型・契約側の走査は未決で、決める人は利用者）
+- 許可リスト（`db_contract_classify/contract_side.rs` の `UNSUPPORTED_ALLOWED`）に足した項の承認は未取得（人の確認待ち）。範囲は `insert_unique_user_code` の既定の実装 1 件、見直しの契機は必須の関連型への変更か `DeviceRequestStore` の改版。
 - この追加で `DGRT-23`・`SECR-34` を満たしたことにはならない（`ACPT-7`・`CG-2`）。

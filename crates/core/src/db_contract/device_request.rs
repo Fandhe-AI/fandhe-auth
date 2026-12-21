@@ -7,6 +7,8 @@
 use std::fmt;
 use std::future::Future;
 
+use fandhe_auth_secret::SecretString;
+
 use super::StoreError;
 
 /// デバイスコードの要求の状態（AUDB-13。名前は仮称で人の確認待ち）。
@@ -156,23 +158,41 @@ impl NewDeviceRequest {
 
 /// ユーザーコードの HMAC（32 バイト。`DGRT-23`・`SECR-34`。名前は仮称で人の確認待ち）。
 ///
-/// HMAC の出力だけを運び、鍵も平文も持たない。`fandhe-auth-secret` の秘密値の型ではなく、保存の形の運び手である
-/// （`StoredCodeDigest` と同じ扱い。秘密値の型と読むかは人の確認待ち。`SECR-15`・`SECR-31`・`ACPT-7`）。
-/// 3/8 の `LowEntropyHmac` との置き換えは `TASK-508` で扱う（`docs/records/task-504-storage-forms.md` の 4/8 の節）。`Debug` は固定の文字列で、`Display`・`Serialize` は無い。
-/// 比較は実装側がバイト列で行う。
+/// HMAC の出力だけを運び、鍵も平文も持たない。値は `fandhe-auth-secret` の `SecretString`（16 進）で持ち、
+/// 取り出しは [`UserCodeHmac::expose`] だけ（`SECR-10`・`SECR-16`・`SECR-30`。秘密値扱いは安全側の暫定で、
+/// 一覧に含めるかは人の確認待ち。`SECR-15`・`SECR-31`・`ACPT-7`）。
+/// `Debug` は固定の文字列で、`Display`・`Serialize`・`PartialEq` は無い。比較は実装側が `expose()` の値で行う。
+/// 3/8 の `LowEntropyHmac` との置き換えは `TASK-508`（`docs/records/task-504-storage-forms.md` の 4/8 の節）。
 #[derive(Clone)]
-pub struct UserCodeHmac([u8; 32]);
+pub struct UserCodeHmac(SecretString);
 
 impl UserCodeHmac {
     /// HMAC の出力から作る。
     pub fn new(bytes: [u8; 32]) -> Self {
-        Self(bytes)
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut hex = String::with_capacity(64);
+        for b in bytes {
+            hex.push(char::from(HEX[usize::from(b >> 4)]));
+            hex.push(char::from(HEX[usize::from(b & 0x0f)]));
+        }
+        Self(SecretString::new(hex))
     }
 
-    /// 保存の列に入れる 32 バイト。バイト列を取り出す公開の経路はこの 1 つだけ（`SECR-15`）。
-    /// 名前に `expose` を使わないのは、`make secret-impl` の S1 が秘密値の型の実装と数えるのを避けるため（HMAC の出力は秘密値の型としない扱い。人の確認待ち）。
-    pub fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
+    /// 値を明示的に取り出す唯一の経路（`SECR-16`）。保存の列に入れる直前・比較の直前だけで呼び、戻り値をログ・誤り・記録に渡さない。
+    pub fn expose(&self) -> [u8; 32] {
+        let h = self.0.expose().as_bytes();
+        let mut out = [0u8; 32];
+        for (i, o) in out.iter_mut().enumerate() {
+            *o = (nibble(h[2 * i]) << 4) | nibble(h[2 * i + 1]);
+        }
+        out
+    }
+}
+
+fn nibble(c: u8) -> u8 {
+    match c {
+        b'0'..=b'9' => c - b'0',
+        _ => c - b'a' + 10,
     }
 }
 

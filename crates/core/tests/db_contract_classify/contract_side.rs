@@ -37,7 +37,10 @@ const UNSUPPORTED_ALLOWED: &[(&str, &str, usize)] = &[
         1,
     ),
     ("enrollment.rs", "Err(StoreError::unsupported())", 3),
-    // TASK-504 4/8: 互換を保つ追加の既定の実装（安全側の拒否。HOST-23）。許可の追加は人の確認待ち。
+    // TASK-504 4/8: 互換を保つ追加の既定の実装（安全側の拒否。HOST-23）。
+    // - 承認: 未取得（人の確認待ち。承認の日付は人が記入する。ACPT-7）。
+    // - 範囲: `device_request.rs` の `insert_unique_user_code` の既定の実装 1 件だけ。
+    // - 見直しの契機: 必須の関連型で上書き漏れを検知する形に決まったとき、または `DeviceRequestStore` の移管・改版のとき。
     (
         "device_request.rs",
         "std::future::ready(Err(StoreError::unsupported()))",
