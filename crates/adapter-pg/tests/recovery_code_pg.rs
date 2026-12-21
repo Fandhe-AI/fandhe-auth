@@ -3,12 +3,13 @@
 
 mod common;
 
-use common::rand_secret;
+use common::{rand_secret, sha256};
 use fandhe_auth_adapter_pg::{
     PgRecoveryCodeStore, consume_recovery_code_in, install_recovery_code_schema,
 };
 use fandhe_auth_core::db_contract::{
-    PresentedRecoveryCode, PrincipalId, RecoveryCodeId, RecoveryCodeStore, Rejection, StoreError,
+    ChangeKind, NewRecoveryCode, PresentedRecoveryCode, PrincipalId, Recorded, RecoveryCodeId,
+    RecoveryCodeReissue, RecoveryCodeStore, Rejection, StoreError,
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use fandhe_auth_secret::SecretString;
@@ -151,6 +152,159 @@ async fn recovery_code_is_hashed_and_consumed_once() {
         .await
         .expect("count");
     assert_eq!(rows, 2);
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+/// 8 本を作る。識別部は 16 バイトで本ごとに異なり、秘密部は実行時の乱数（写しは期待値の計算だけに使う）。
+fn batch(tag: u8) -> Vec<(Vec<u8>, String)> {
+    (0..8u8)
+        .map(|i| {
+            (
+                vec![tag.wrapping_mul(16).wrapping_add(i); 16],
+                rand_secret(),
+            )
+        })
+        .collect()
+}
+
+async fn reissue(
+    store: &PgRecoveryCodeStore,
+    principal: &PrincipalId,
+    codes: &[(Vec<u8>, String)],
+) {
+    let new: Vec<NewRecoveryCode> = codes
+        .iter()
+        .map(|(id, s)| {
+            NewRecoveryCode::new(
+                RecoveryCodeId::new(id.clone()).expect("id"),
+                SecretString::new(s.clone()),
+            )
+            .expect("new code")
+        })
+        .collect();
+    let change =
+        RecoveryCodeReissue::new(principal.clone(), new, 1_700_000_000_000).expect("reissue");
+    let rec = Recorded::new(change, ChangeKind::Revocation).with_kind(ChangeKind::Issuance);
+    store
+        .reissue_recovery_codes(rec)
+        .await
+        .expect("reissue stored");
+}
+
+/// 新しい組の 8 行が、1 コード 1 行で秘密部は SHA-256 の 32 バイトだけであること。
+async fn assert_one_row_per_code(pool: &sqlx::PgPool, codes: &[(Vec<u8>, String)]) {
+    let mut digests = std::collections::HashSet::new();
+    for (id, secret) in codes {
+        let rows: Vec<(Vec<u8>, Vec<u8>, Vec<u8>)> = sqlx::query_as(
+            "SELECT code_id, principal_id, secret_sha256 FROM recovery_codes WHERE code_id = $1",
+        )
+        .bind(id)
+        .fetch_all(pool)
+        .await
+        .expect("rows");
+        assert_eq!(rows.len(), 1, "one row per code");
+        let (code_id, principal, digest) = &rows[0];
+        assert_eq!(code_id.len(), 16, "code_id is the id part only");
+        assert_eq!(digest.len(), 32, "secret part is a 32-byte digest");
+        assert!(
+            *digest == sha256(secret),
+            "digest is SHA-256 of the secret part"
+        );
+        for col in [code_id, principal, digest] {
+            assert!(
+                !contains(col, secret.as_bytes()),
+                "no plaintext in any column"
+            );
+        }
+        assert!(digests.insert(digest.clone()), "digests are distinct");
+    }
+    assert_eq!(digests.len(), codes.len());
+}
+
+/// 1 コード 1 行の形（SECR-3）と、秘密部が SHA-256 だけの列（SECR-4・SECR-2 の列の部分）。
+/// 参照実装の合格で、組込み先の合格に数えない。SECR-3 の確定の範囲を広げず、SECR-4 は検討中のまま（ACPT-7）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn reissue_stores_one_row_per_code_with_sha256_only() {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_recovery_code_schema(&pool).await.expect("schema");
+    let store = PgRecoveryCodeStore::new(pool.clone());
+    let principal = PrincipalId::new(vec![7u8; 16]).expect("principal");
+
+    // 列に文字列・直列化の型が 0 件。陽性の対照として列は 0 件でない（AUDB-6）。
+    let total: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM information_schema.columns WHERE table_name = 'recovery_codes'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("columns");
+    assert!(total > 0, "column check must see the table");
+    let bad: i64 = sqlx::query_scalar(concat!(
+        "SELECT count(*) FROM information_schema.columns WHERE table_name = 'recovery_codes' ",
+        "AND data_type IN ('text','character varying','character','json','jsonb','xml','ARRAY','USER-DEFINED')"
+    ))
+    .fetch_one(&pool)
+    .await
+    .expect("bad columns");
+    assert_eq!(bad, 0, "no delimited or serialized columns");
+
+    let first = batch(1);
+    reissue(&store, &principal, &first).await;
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM recovery_codes WHERE principal_id = $1")
+        .bind(principal.as_bytes())
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(n, 8, "eight codes are eight rows");
+    assert_one_row_per_code(&pool, &first).await;
+
+    // 再発行しても 1 コード 1 行のまま。旧い組は失効、新しい組は未使用。
+    let second = batch(2);
+    reissue(&store, &principal, &second).await;
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM recovery_codes WHERE principal_id = $1")
+        .bind(principal.as_bytes())
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(n, 16, "reissue keeps one row per code");
+    let revoked: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM recovery_codes WHERE principal_id = $1 AND revoked",
+    )
+    .bind(principal.as_bytes())
+    .fetch_one(&pool)
+    .await
+    .expect("revoked");
+    assert_eq!(revoked, 8, "previous set is revoked");
+    let fresh: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM recovery_codes WHERE principal_id = $1 AND NOT revoked AND NOT consumed",
+    )
+    .bind(principal.as_bytes())
+    .fetch_one(&pool)
+    .await
+    .expect("fresh");
+    assert_eq!(fresh, 8, "new set is unused");
+    assert_one_row_per_code(&pool, &second).await;
 
     pool.close().await;
     running.stop().expect("stops");
