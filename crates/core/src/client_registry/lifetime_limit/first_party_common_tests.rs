@@ -6,7 +6,10 @@
 
 use super::first_party_tests::entry as entry_same;
 use super::tests::entry;
-use super::{CommonLifetimeMax, FirstPartyRpLifetimeMax, LifetimeLimitReason as R};
+use super::{
+    CommonLifetimeMax, FirstPartyRpLifetimeMax, LifetimeLimitReason as R,
+    StatelessExceptionLifetimeMax,
+};
 use crate::client_registry::load::{
     LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError, load_registrations,
 };
@@ -23,6 +26,7 @@ fn load(
         entries,
         CommonLifetimeMax::new(common),
         FirstPartyRpLifetimeMax::new(l),
+        StatelessExceptionLifetimeMax::new(u64::MAX),
     )
 }
 

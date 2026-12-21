@@ -4,7 +4,7 @@
 use super::tests::REQUIRED_NAMES;
 use super::{
     CommonLifetimeMax, FirstPartyRpLifetimeMax, LifetimeLimitReason as R,
-    check_first_party_rp_lifetime,
+    StatelessExceptionLifetimeMax, check_first_party_rp_lifetime,
 };
 use crate::client_registry::load::{
     LoadFailure, RegistrationEntry, RegistrationValue as V, load_registrations,
@@ -70,6 +70,7 @@ pub(super) fn entry(id: &str, lifetime: i64, first_party: bool) -> RegistrationE
         V::Integer(lifetime),
         V::Flag(false),
         V::Flag(first_party),
+        V::Flag(false),
     ];
     RegistrationEntry::new(
         REQUIRED_NAMES
@@ -88,6 +89,7 @@ fn load(
         entries,
         CommonLifetimeMax::new(u64::MAX),
         FirstPartyRpLifetimeMax::new(l),
+        StatelessExceptionLifetimeMax::new(u64::MAX),
     )
     .map(|r| r.len())
 }

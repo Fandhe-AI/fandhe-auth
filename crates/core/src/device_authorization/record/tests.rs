@@ -9,7 +9,7 @@ use crate::approval_summary::{
 };
 use crate::client_registry::{
     CommonLifetimeMax, FirstPartyRpLifetimeMax, LoadedRegistrations, RegistrationEntry,
-    RegistrationValue as V, load_registrations,
+    RegistrationValue as V, StatelessExceptionLifetimeMax, load_registrations,
 };
 use crate::device_authorization::{
     AuthorizationHeader, check_start_client, check_start_request, check_start_scope,
@@ -49,6 +49,7 @@ fn registrations() -> LoadedRegistrations {
                 ("declared_max_lifetime_secs", V::Integer(22)),
                 ("dpop_required", V::Flag(false)),
                 ("first_party_rp", V::Flag(true)),
+                ("stateless_verification_only", V::Flag(false)),
             ];
             RegistrationEntry::new(items.into_iter().map(|(n, v)| (n.to_owned(), v)).collect())
         })
@@ -57,6 +58,7 @@ fn registrations() -> LoadedRegistrations {
         entries,
         CommonLifetimeMax::new(u64::MAX),
         FirstPartyRpLifetimeMax::new(u64::MAX),
+        StatelessExceptionLifetimeMax::new(u64::MAX),
     )
     .unwrap()
 }
