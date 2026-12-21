@@ -6,6 +6,7 @@
 //! `exp` は JSON の整数だけを秒として読み、`now >= exp` を拒む。許容幅・外す設定は置かない（SIGN-17・DPOL-28）。
 //! 無い・型違いのクレームは `Malformed`〔提案〕。全ての種別で `iss` の前に必須・禁止の集合を照合する（`claim_sets`。SIGN-11・SIGN-12。Logout は `RVPG-7`・`RVPG-14`）。
 //! `nbf` は任意で、あるなら整数の秒として `exp` の後に照合し、`now < nbf` を `NotYetValid` で拒む（許容 0。TASK-355 の 2/6・SIGN-16）。
+//! ペイロードが UTF-8 でない（生の NUL・BOM を含む）ときは `InvalidEncoding`（TASK-355 の 3/6・SIGN-60）。
 //! `exp == now` は同じ秒の全ミリ秒を含めて拒む（SIGN-17）。判定は JWT ライブラリの既定に委ねず、この段の比較で行う（本番の依存に該当のライブラリは無い。
 //! 読みは人の確認待ち。ACPT-7）。境界の試験は `exp_boundary_tests`（TASK-353 の 6/8）。
 //! `typ` は署名の段で照合済みで、ここでは印の種別が設定と同じことだけ確かめる（SIGN-10）。範囲外: ID トークンの `azp`・`nonce`・`at_hash` の関係（OIDC の規則）。
@@ -78,7 +79,7 @@ impl VerifierConfig {
         }
         let payload = checked.payload_part();
         let bytes = base64url::decode(payload.as_bytes()).ok_or(VerifyRejection::Malformed)?;
-        let text = core::str::from_utf8(&bytes).map_err(|_| VerifyRejection::Malformed)?;
+        let text = super::json_text(&bytes)?;
         let members = top_level_members(text).ok_or(VerifyRejection::Malformed)?;
         // SIGN-11・SIGN-12: 禁止 → 必須の順（client の薄い検証部と同じ）。`iss` より先。
         let sets = self.claim_sets();
