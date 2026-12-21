@@ -9,12 +9,13 @@ use std::fmt;
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, ChangeKind, PresentedSession, PrincipalId, PrincipalSessionSummary,
     Recorded, Rejection, SessionAuthentication, SessionId, SessionOriginRevocation,
-    SessionReauthentication, SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore,
-    StoreError,
+    SessionReauthentication, SessionRecord, SessionRevocation, SessionScope,
+    SessionScopeAssignment, SessionStore, StoreError,
 };
 use sqlx::{PgPool, Row};
 
 const UNIQUE_KEY: &str = "auth_sessions_session_id_key";
+const LINEAGE_UNIQUE_KEY: &str = "auth_sessions_session_lineage_id_key";
 
 /// 時刻は UTC ミリ秒の整数だけ（AUDB-16）。平文の ID の列は持たない（SESS-2・HOST-10）。
 pub(crate) const SCHEMA_SESSIONS: &str = "CREATE TABLE IF NOT EXISTS auth_sessions (\
@@ -26,7 +27,9 @@ pub(crate) const SCHEMA_SESSIONS: &str = "CREATE TABLE IF NOT EXISTS auth_sessio
     last_active_at_ms bigint NOT NULL, \
     revoked_at_ms bigint NULL, \
     scope text NULL CHECK (scope IN ('standard','recovery_passkey_registration')), \
-    CONSTRAINT auth_sessions_session_id_key UNIQUE (session_id_sha256))";
+    session_lineage_id bytea NULL CHECK (session_lineage_id IS NULL OR octet_length(session_lineage_id) > 0), \
+    CONSTRAINT auth_sessions_session_id_key UNIQUE (session_id_sha256), \
+    CONSTRAINT auth_sessions_session_lineage_id_key UNIQUE (session_lineage_id))";
 
 /// 失効の記録（HOST-11）。自由な文字列・JSON・秘密値の欄を持たない（HOST-10）。
 pub(crate) const SCHEMA_RECORDS: &str = "CREATE TABLE IF NOT EXISTS session_change_records (\
@@ -49,6 +52,16 @@ const LIST_PRINCIPAL: &str = "SELECT s.created_at_ms, s.auth_time_ms, s.last_act
 const SEED: &str = "INSERT INTO auth_sessions \
     (session_id_sha256, created_at_ms, auth_time_ms, expires_at_ms, last_active_at_ms) \
     VALUES ($1, $2, $3, $4, $2)";
+
+/// 行・本人の結び付き・発行の記録を 1 文で書く。途中で失敗すれば全体が戻る（HOST-11・HOST-12）。先に読まない（AUDB-2）。
+/// `session_lineage_id` は論理名 `lineage_id`（SessionRecordColumn）の列。refresh の系譜の列と JOIN で混ざらない名前にした。
+const INSERT_SESSION: &str = "WITH s AS (\
+    INSERT INTO auth_sessions (session_id_sha256, session_lineage_id, created_at_ms, auth_time_ms, \
+    expires_at_ms, last_active_at_ms, revoked_at_ms) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING row_id), \
+    p AS (INSERT INTO session_principals (session_row_id, principal_id) \
+    SELECT row_id, $8 FROM s RETURNING session_row_id) \
+    INSERT INTO session_change_records (session_row_id, kind, at_ms) \
+    SELECT p.session_row_id, k, $3 FROM p CROSS JOIN unnest($9::text[]) AS k";
 
 /// 1 文の条件付き更新。先に読まず、`last_active_at_ms` だけを書く（AUDB-2・AUDB-3・SESS-18）。
 /// 値を小さくしないのは `GREATEST` で表す。
@@ -121,6 +134,32 @@ pub(crate) fn presented_session_id(presented: &PresentedSession) -> SessionId {
     );
     let hex: String = digest.as_ref().iter().map(|b| format!("{b:02x}")).collect();
     SessionId::new(hex).expect("hex digest is never empty")
+}
+
+/// 値のハッシュから行の鍵を導く（参照実装の仮置き。人の確認待ち。ACPT-7）。
+///
+/// `presented_session_id` と同じ値になる（`SHA-256(hex(値の SHA-256))`）ので、作った行は提示値から既存の経路で引ける。
+/// 値と `SessionId` の関係（未決。TASK-213）を決めるものではない。平文も平文の 16 進も保存しない（SESS-2・SECR-23）。
+fn row_key_from_value_hash(hash: &SessionRecord) -> Vec<u8> {
+    // SECR-16: expose はハッシュ化の直前だけ。
+    let hex: String = hash
+        .value_hash()
+        .expose()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    ring::digest::digest(&ring::digest::SHA256, hex.as_bytes())
+        .as_ref()
+        .to_vec()
+}
+
+/// 作成の挿入行数（記録の件数ぶん）から契約の結果へ。種別 0 件・件数の不一致は成功にしない（HOST-11・AUDB-28）。
+fn inserted_from_rows(rows: u64, kinds_len: usize) -> Result<(), StoreError> {
+    if kinds_len != 0 && rows == kinds_len as u64 {
+        Ok(())
+    } else {
+        Err(StoreError::Unknown)
+    }
 }
 
 /// 未知の種別は `None`（`ChangeKind` は `non_exhaustive`）。
@@ -203,7 +242,9 @@ fn scope_rejection(row: Option<(bool, bool)>) -> Rejection {
 /// SQLSTATE と制約名から契約の分類へ。既定は `Unknown`（AUDB-28）。
 fn classify(code: Option<&str>, constraint: Option<&str>) -> StoreError {
     match (code, constraint) {
-        (Some("23505"), Some(UNIQUE_KEY)) => StoreError::Rejected(Rejection::AlreadyRegistered),
+        (Some("23505"), Some(UNIQUE_KEY | LINEAGE_UNIQUE_KEY)) => {
+            StoreError::Rejected(Rejection::AlreadyRegistered)
+        }
         (Some("40001" | "40P01"), _) => StoreError::Retryable,
         _ => StoreError::Unknown,
     }
@@ -262,6 +303,41 @@ impl fmt::Debug for PgSessionStore {
 }
 
 impl SessionStore for PgSessionStore {
+    fn insert_session(
+        &self,
+        record: Recorded<SessionRecord>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        let pool = self.pool.clone();
+        let (row, records) = record.into_parts();
+        let key = row_key_from_value_hash(&row);
+        let names: Option<Vec<String>> = records
+            .iter()
+            .map(|r| kind_name(r.kind()).map(str::to_owned))
+            .collect();
+        async move {
+            // HOST-12・HOST-11: 未知の種別・記録 0 件は DB に触れず失敗にする。
+            let names = names.ok_or(StoreError::Unknown)?;
+            let n = names.len();
+            if n == 0 {
+                return Err(StoreError::Unknown);
+            }
+            sqlx::query(INSERT_SESSION)
+                .bind(key)
+                .bind(row.lineage().as_bytes().to_vec())
+                .bind(row.created_at_ms())
+                .bind(row.auth_time_ms())
+                .bind(row.expires_at_ms())
+                .bind(row.last_active_at_ms())
+                .bind(row.revoked_at_ms())
+                .bind(row.principal().as_bytes().to_vec())
+                .bind(names)
+                .execute(&pool)
+                .await
+                .map_err(|e| classify_sqlx(&e))
+                .and_then(|r| inserted_from_rows(r.rows_affected(), n))
+        }
+    }
+
     fn authenticate_session(
         &self,
         presented: &PresentedSession,
@@ -517,6 +593,36 @@ mod tests {
         assert!(q.contains("$2 < s.expires_at_ms"));
         assert!(q.contains("join session_principals"));
         assert!(!q.contains("$3"));
+    }
+
+    #[test]
+    fn insert_is_one_statement_without_prior_read() {
+        let q = INSERT_SESSION.to_ascii_lowercase();
+        assert!(q.starts_with("with s as (insert into auth_sessions"));
+        for w in ["select * ", "for update", "now()", ";", "update "] {
+            assert!(!q.contains(w), "{w}");
+        }
+        assert!(q.contains("insert into session_principals"));
+        assert!(q.contains("insert into session_change_records"));
+    }
+
+    #[test]
+    fn inserted_rows_must_match_kinds() {
+        assert_eq!(inserted_from_rows(1, 1), Ok(()));
+        assert_eq!(inserted_from_rows(0, 0), Err(StoreError::Unknown));
+        assert_eq!(inserted_from_rows(0, 1), Err(StoreError::Unknown));
+        assert_eq!(inserted_from_rows(2, 1), Err(StoreError::Unknown));
+    }
+
+    #[test]
+    fn lineage_key_conflict_is_already_registered() {
+        let dup = StoreError::Rejected(Rejection::AlreadyRegistered);
+        assert_eq!(classify(Some("23505"), Some(LINEAGE_UNIQUE_KEY)), dup);
+        assert_eq!(classify(Some("23505"), Some(UNIQUE_KEY)), dup);
+        assert_eq!(
+            classify(Some("23505"), Some("session_principals_pkey")),
+            StoreError::Unknown
+        );
     }
 
     #[test]
