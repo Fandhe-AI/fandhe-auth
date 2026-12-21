@@ -110,33 +110,37 @@ st_mk() {
   { for i in 8 9 10 11; do printf '| ACPT-%s | Must | 検討中 | **対応 ID**: `ZZR-1` |\n' "${i}"; done; } > "${d}/s.md"
   printf '%s\n' "$@" > "${d}/a.md"
   c="$(grep -c '| 確定 |' "${d}/a.md" || true)"; p="$(grep -c '| 検討中 |' "${d}/a.md" || true)"
-  printf '%s\n' "| ファイル | 確定 | 検討中 | 合計 |" "|---|---|---|---|" "| \`a.md\` | ${c} | ${p} | $((c + p)) |" \
+  printf '%s\n' "## ステータスサマリー" "" "| ファイル | 確定 | 検討中 | 合計 |" "|---|---|---|---|" "| \`a.md\` | ${c} | ${p} | $((c + p)) |" \
     "| \`s.md\` | 0 | 4 | 4 |" "| **合計** | **${c}** | **$((p + 4))** | **$((c + p + 4))** |" > "${d}/README.md"
 }
-# st_ro <名前> <ルート...> -- <コマンド...>: 流す前後で目録が同じ（終了コードは問わない。誤りなら別の試験が見る）
+# st_ro <名前> <期待する終了コード> <ルート...> -- <コマンド...>: 流す前後で目録が同じで、終了コードが期待どおり（2 = 検査不能を合格にしない。AUDB-6）
 st_ro() {
-  local name="$1" a b rc=0 roots=()
-  shift
+  local name="$1" want="$2" a b rc=0 roots=()
+  shift 2
   while [ "$1" != "--" ]; do roots+=("$1"); shift; done
   shift
   a="$(st_snap "${roots[@]}")"
   "$@" > /dev/null 2>&1 || rc=$?
   b="$(st_snap "${roots[@]}")"
-  if [ -z "${a}" ]; then fail "spec-status: ${name} leaves inputs unchanged" "empty snapshot"
+  if [ "${rc}" != "${want}" ]; then fail "spec-status: ${name} exit code" "want ${want} got ${rc}"
+  elif [ -z "${a}" ]; then fail "spec-status: ${name} leaves inputs unchanged" "empty snapshot"
   elif [ "${a}" = "${b}" ]; then pass "spec-status: ${name} leaves inputs unchanged (rc=${rc})"
   else fail "spec-status: ${name} leaves inputs unchanged"; fi
 }
 st_ck="${HOOKS_DIR}/../spec-status-check.sh"
 ss_fx
-st_ro "count match" "${ss_dir}" -- "${ss_tool}" "${ss_dir}"
+st_ro "count match" 0 "${ss_dir}" -- "${ss_tool}" "${ss_dir}"
 ss_fx; ss_readme 3 1 4 0 1 1 3 2 5
-st_ro "count mismatch" "${ss_dir}" -- "${ss_tool}" "${ss_dir}"
+st_ro "count mismatch" 1 "${ss_dir}" -- "${ss_tool}" "${ss_dir}"
 st_mk "${work_dir}/st-b1" '| ZZA-1 | Must | 検討中 | x |'
 st_mk "${work_dir}/st-h1" '| ZZA-1 | Must | 確定 | **根拠**: 〔資料〕 x |' '| ZZA-2 | Must | 検討中 | x |'
-st_ro "check full (findings)" "${work_dir}/st-h1" -- "${st_ck}" "${work_dir}/st-h1/04-behavior"
-st_ro "check diff (findings)" "${work_dir}/st-b1" "${work_dir}/st-h1" -- "${st_ck}" --base "${work_dir}/st-b1/04-behavior" "${work_dir}/st-h1/04-behavior"
+st_mk "${work_dir}/st-f1" '| ZZA-1 | Must | 確定 | x |'
+st_ro "check full (findings)" 1 "${work_dir}/st-f1" -- "${st_ck}" "${work_dir}/st-f1/04-behavior"
+st_mk "${work_dir}/st-f0" '| ZZA-1 | Must | 検討中 | x |'
+st_ro "check full (none)" 0 "${work_dir}/st-f0" -- "${st_ck}" "${work_dir}/st-f0/04-behavior"
+st_ro "check diff (findings)" 1 "${work_dir}/st-b1" "${work_dir}/st-h1" -- "${st_ck}" --base "${work_dir}/st-b1/04-behavior" "${work_dir}/st-h1/04-behavior"
 st_mk "${work_dir}/st-h2" '| ZZA-1 | Must | 検討中 | x |'
-st_ro "check diff (none)" "${work_dir}/st-b1" "${work_dir}/st-h2" -- "${st_ck}" --base "${work_dir}/st-b1/04-behavior" "${work_dir}/st-h2/04-behavior"
+st_ro "check diff (none)" 0 "${work_dir}/st-b1" "${work_dir}/st-h2" -- "${st_ck}" --base "${work_dir}/st-b1/04-behavior" "${work_dir}/st-h2/04-behavior"
 # 目録の比較自体が違いを検出すること（陽性対照）
 st_a="$(st_snap "${work_dir}/st-h2")"; printf 'z\n' >> "${work_dir}/st-h2/04-behavior/a.md"; st_b="$(st_snap "${work_dir}/st-h2")"
 if [ "${st_a}" != "${st_b}" ]; then pass "spec-status: snapshot detects a changed input"; else fail "spec-status: snapshot detects a changed input"; fi
