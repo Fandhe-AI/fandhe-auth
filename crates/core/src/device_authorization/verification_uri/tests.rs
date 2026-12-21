@@ -39,11 +39,24 @@ fn refuses_malformed_issuers() {
         "https://:8443",
         "https://issuer.example.test:",
         "https://issuer.example.test:80a",
+        "https://issuer.example.test:0",
+        "https://issuer.example.test:65536",
+        "https://issuer.example.test:99999",
+        "https://issuer.example.test:0443",
+        "https://issuer.example.test:123456",
         "https://issuer.example.test//x",
         "https://issuer.example.test/./x",
         "https://issuer.example.test/../x",
         "https://issuer.example.test/a//b",
     ] {
         assert!(DeviceIssuer::new(bad).is_none(), "{bad:?}");
+    }
+}
+
+#[test]
+fn accepts_port_bounds() {
+    for ok in ["1", "443", "65535"] {
+        let base = format!("{ISSUER}:{ok}");
+        assert!(DeviceIssuer::new(&base).is_some(), "{base}");
     }
 }

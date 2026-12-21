@@ -45,7 +45,7 @@ impl DeviceIssuer {
             return None;
         }
         if let Some(p) = port
-            && (p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()))
+            && !port_ok(p)
         {
             return None;
         }
@@ -59,6 +59,15 @@ impl DeviceIssuer {
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// ポートは 1..=65535 の 10 進（先頭 0 なし）。`dpop::htu` の検査と同じ水準で fail-closed。
+fn port_ok(p: &str) -> bool {
+    !p.is_empty()
+        && !p.starts_with('0')
+        && p.len() <= 5
+        && p.bytes().all(|b| b.is_ascii_digit())
+        && p.parse::<u16>().is_ok()
 }
 
 /// `<issuer>/device`（`DGRT-1`）。検査済みの型と固定の定数だけから作り、要求の値を混ぜる引数は持たない。
