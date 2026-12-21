@@ -78,8 +78,8 @@
 | `advisories.ignore` の件数 | `<件数>` |
 | `[[licenses.exceptions]]` の件数 | `<件数>` |
 | bans の `rsa` の `wrappers` の有無 | `<有／無>` |
-| 例外版（`deny-d21-exception.toml`）を使ったか | `<使っていない>`。それ以外、または不明なら「未記録」 |
-| `cargo-audit` に渡した `--ignore` と `audit.toml` | `make audit-cfg` の結果（無ければ「未確認」） |
+| 例外版（`deny-d21-exception.toml`）を使ったか | `<使っていない>`。使ったなら「使った（厳格版の記録としては未記録扱い）」、不明なら「不明（未記録）」と分けて書く |
+| `cargo-audit` に渡した `--ignore` と `audit.toml` | `audit.toml` は `make audit-cfg` の結果（無ければ「未確認」）。`--ignore` は実行コマンドに渡した有無を別に「なし」か「指定値」で書く（`audit-cfg` は `--ignore` を検査しない。`DPOL-34`）。分からなければ「未確認」 |
 | `cargo-deny` に渡した `--config` | `<パス>` |
 
 ### 道具の版と advisory DB
