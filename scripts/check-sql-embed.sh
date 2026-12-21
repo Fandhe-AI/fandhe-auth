@@ -8,7 +8,7 @@
 # 範囲: `sqlx` に依存する crates/ の crate の全 *.rs（src・tests・benches。#[cfg(test)] も除かない）。足した crate も自動で入る。
 # 前提の確かめ P0（外れたら 2）: Cargo.lock の sqlx が 1 件で 0.9.1、依存の行が default-features = false で macros を含まない。
 # 規則（合否。コメントと文字列の中身を除いた「コード」に当てる。語の一覧は Claude の案で、人の確認を待つ）:
-#   Q1 AssertSqlSafe / Q2 `.leak(`・`::leak(`（'static への漏らし） / Q3 QueryBuilder・Separated / Q4 copy_in_raw・copy_out_raw・PgListener
+#   Q1 AssertSqlSafe / Q2 `.leak`・`::leak`（関数値で渡す形を含む）（'static への漏らし） / Q3 QueryBuilder・Separated / Q4 copy_in_raw・copy_out_raw・PgListener
 # 終了コード: 0 合格 / 1 違反または自己試験の失敗 / 2 検査不能（対象 0・P0 の不成立・閉じないコメントや文字列・git や awk の失敗・制御文字のパス）。1 を優先。
 # 出力は規則 ID・件数・相対パス:行・当たった語だけ（行の中身・絶対パスは出さない）。
 # 限界: psql 経由の SQL（it-harness・dev-pg-check.sh・dev/）・マクロが作るコード・include!・#[path]・build.rs・依存先・組込み先の実装は見ない。BSD awk は未検証。
@@ -123,7 +123,7 @@ FNR == 1 { fin(); PF = FILENAME; blk = 0; instr = 0; inraw = 0; rawn = 0 }
   strip($0)
   loc = FILENAME ":" FNR
   if (match(SK, /(^|[^A-Za-z0-9_])AssertSqlSafe([^A-Za-z0-9_]|$)/)) print "Q1\t" loc "\tAssertSqlSafe"
-  if (match(SK, /(\.|::)[ \t]*leak[ \t]*\(/)) print "Q2\t" loc "\tleak"
+  if (match(SK, /(\.|::)[ \t]*leak([^A-Za-z0-9_]|$)/)) print "Q2\t" loc "\tleak"
   if (match(SK, /(^|[^A-Za-z0-9_])QueryBuilder([^A-Za-z0-9_]|$)/)) print "Q3\t" loc "\tQueryBuilder"
   if (match(SK, /(^|[^A-Za-z0-9_])Separated([^A-Za-z0-9_]|$)/)) print "Q3\t" loc "\tSeparated"
   if (match(SK, /(^|[^A-Za-z0-9_])copy_in_raw([^A-Za-z0-9_]|$)/)) print "Q4\t" loc "\tcopy_in_raw"
@@ -209,6 +209,8 @@ selftest() {
   st Q1 1 Q1 "let r = sqlx::query(${a}(format!(\"x\")));"
   st Q2 1 Q2 "let s: &'static str = Box::${l}(x);"
   st Q2-method 1 Q2 "let s = x.${l}();"
+  st Q2-fnvalue 1 Q2 "let v = it.map(String::${l});"
+  st Q2-fnvalue-eol 1 Q2 "let v = it.map(Box::${l}"
   st Q3 1 Q3 "let mut b = ${q}::new(\"x\");"
   st Q3-separated 1 Q3 "let s: Separated<'_, '_, Pg, &str>;"
   st Q4 1 Q4 "conn.${c}(\"COPY\");"
@@ -218,6 +220,7 @@ selftest() {
 ${ok}"
   st neg-string 0 - "let m = \"${a} ${q}\"; let r = r#\"Box::${l}()\"#;"
   st neg-ident 0 - "let my${a}x = 1; let ${l} = 2;"
+  st neg-ident-suffix 0 - "let a = x.${l}ed; let b = x.${l}_all();"
   st P0-version 2 - "${ok}" 0.9.2
   st P0-macros 2 - "${ok}" 0.9.1 'sqlx = { version = "=0.9.1", default-features = false, features = ["macros"] }'
   st P0-defaults 2 - "${ok}" 0.9.1 'sqlx = { version = "=0.9.1" }'

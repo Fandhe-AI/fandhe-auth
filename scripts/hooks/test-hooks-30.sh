@@ -37,6 +37,8 @@ printf 'pub fn f() { let _ = sqlx::query(%s(String::new())); }\n' "${se_a}" > "$
 se_expect "SE1 assert-safe wrapper -> 1 (Q1)" 1 "violation: Q1 crates/x/src/lib.rs:1"
 printf 'pub fn f(s: String) { let _: &str = Box::%s(s.into_boxed_str()); }\n' "${se_l}" > "${se}/crates/x/src/lib.rs"
 se_expect "SE2 leak -> 1 (Q2)" 1 "violation: Q2 crates/x/src/lib.rs:1"
+printf 'pub fn f(v: Vec<String>) { let _: Vec<&str> = v.into_iter().map(String::%s).collect(); }\n' "${se_l}" > "${se}/crates/x/src/lib.rs"
+se_expect "SE2b leak as function value -> 1 (Q2)" 1 "violation: Q2 crates/x/src/lib.rs:1"
 printf '// %s\nfn f() { let _ = "Box::%s()"; }\n' "${se_a}" "${se_l}" > "${se}/crates/x/src/lib.rs"
 se_expect "SE3 comment and string only -> 0" 0 "scan: Q1=0"
 printf '[[package]]\nname = "sqlx"\nversion = "0.9.2"\n' > "${se}/Cargo.lock"
