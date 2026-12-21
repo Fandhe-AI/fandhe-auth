@@ -87,6 +87,31 @@ impl Rs256SignPort for SyntheticRs256 {
     }
 }
 
+/// `SyntheticRs256` とは modulus も署名の並びも違う、2 本目の合成の RS256 の口（別の鍵による署名の試験用。〔モック〕）。
+pub(crate) struct AltSyntheticRs256;
+
+impl AltSyntheticRs256 {
+    pub(crate) fn modulus() -> Vec<u8> {
+        let mut v = vec![0x80];
+        v.extend(std::iter::repeat_n(0x5c, RS_LEN - 1));
+        v
+    }
+
+    pub(crate) fn signature() -> Vec<u8> {
+        vec![0x3c; RS_LEN]
+    }
+}
+
+impl Rs256SignPort for AltSyntheticRs256 {
+    fn public_modulus(&self) -> Result<Vec<u8>, Rs256SignPortFailed> {
+        Ok(Self::modulus())
+    }
+
+    fn sign_rs256(&self, _: &[u8]) -> Result<Vec<u8>, Rs256SignPortFailed> {
+        Ok(Self::signature())
+    }
+}
+
 pub(crate) struct TestJwk {
     pub(crate) kid: String,
     pub(crate) kty: &'static str,
