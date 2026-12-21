@@ -16,6 +16,7 @@
 //! 導く構成との対照（TASK-353 の 7/8。`derived_allowlist_control_tests`）: 試験の中だけのモデルで、本番に導く経路は置かない（SIGN-6）。
 //! 検証部の間の一致（TASK-353 の 8/8。`cross_verifier_agreement_tests`）: client と同一の対照表で 78 組の判定を確かめる。下流の接続は TASK-371・ACPT-45。
 //! `typ` の取り違えの行列は `typ_confusion_tests`（SIGN-10。TASK-351 の 4/6）。外部の綴りの拒否の件数は `external_typ_tests`（SIGN-15。5/6）。
+//! 発行した 3 種類 × 2 方式の全件受理は `issued_typ_acceptance_tests`（SIGN-14。6/6）。
 //! 置き場と名前は提案で、人の確認待ち（`LIB-15`・`D-2026-12-03-20`）。この型があっても
 //! SIGN-5・SIGN-6・SIGN-17 を満たしたことにはならない（ACPT-7）。
 
@@ -302,6 +303,8 @@ mod external_typ_tests;
 mod forged_alg_tests;
 #[cfg(test)]
 mod header_stage_tests;
+#[cfg(test)]
+mod issued_typ_acceptance_tests;
 #[cfg(test)]
 mod key_mixup_tests;
 mod signature_stage;
