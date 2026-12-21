@@ -46,7 +46,7 @@ se_expect "SE4 lock version changed -> 2 (cannot inspect)" 2 "P0 not satisfied"
 printf '[[package]]\nname = "sqlx"\nversion = "0.9.1"\n' > "${se}/Cargo.lock"
 printf '[dependencies]\nsqlx = { version = "=0.9.1", default-features = false, features = ["macros"] }\n' > "${se}/crates/x/Cargo.toml"
 se_expect "SE5 macros feature -> 2 (cannot inspect)" 2 "P0 not satisfied"
-se_expect "SE6 argument rejected -> 2" 2 "" --bogus
+se_expect "SE6 argument rejected -> 2" 2 "usage:" --bogus
 rm -rf "${se}/crates"
 se_expect "SE7 no crates -> 2 (cannot inspect)" 2 "no crate depends on sqlx"
 

@@ -5,7 +5,8 @@
 # 検査を外す引数・環境変数・個別の除外・許可リストは作らない（DPOL-30〜32。理由つきの一覧は TASK-632 3/6 で足す）。
 #
 # 前提（sqlx 0.9.1 の型の関門）: query 系と execute は `&'static str`・AssertSqlSafe・SqlStr しか受けない。実行時の文字列が SQL に届く口は規則の 4 つ。
-# 範囲: `sqlx` に依存する crates/ の crate の全 *.rs（src・tests・benches。#[cfg(test)] も除かない）。足した crate も自動で入る。
+# 依存の宣言は python3 3.11 以上（tomllib）で TOML として読む（無ければ検査不能で 2）。
+# 範囲: `sqlx`・`sqlx-core`・`sqlx-postgres` に依存する crates/ の crate の全 *.rs（src・tests・benches。#[cfg(test)] も除かない）。足した crate も自動で入る。
 # 前提の確かめ P0（外れたら 2）: Cargo.lock の sqlx が 1 件で 0.9.1、依存の行が default-features = false で macros を含まない。
 # 規則（合否。コメントと文字列の中身を除いた「コード」に当てる。語の一覧は Claude の案で、人の確認を待つ）:
 #   Q1 AssertSqlSafe / Q2 `.leak`・`::leak`（関数値で渡す形を含む）（'static への漏らし） / Q3 QueryBuilder・Separated / Q4 copy_in_raw・copy_out_raw・PgListener
@@ -118,17 +119,21 @@ function fin(   ) {
   if (PF != "" && (blk > 0 || instr || inraw)) print "ERR\t" PF "\tunclosed"
 }
 BEGIN { for (c = 32; c < 127; c++) PR = PR sprintf("%c", c) }
-FNR == 1 { fin(); PF = FILENAME; blk = 0; instr = 0; inraw = 0; rawn = 0 }
+FNR == 1 { fin(); PF = FILENAME; blk = 0; instr = 0; inraw = 0; rawn = 0; LASTC = "" }
 {
   strip($0)
   loc = FILENAME ":" FNR
   if (match(SK, /(^|[^A-Za-z0-9_])AssertSqlSafe([^A-Za-z0-9_]|$)/)) print "Q1\t" loc "\tAssertSqlSafe"
   if (match(SK, /(\.|::)[ \t]*leak([^A-Za-z0-9_]|$)/)) print "Q2\t" loc "\tleak"
+  else if (LASTC ~ /(\.|::)$/ && match(SK, /^[ \t]*leak([^A-Za-z0-9_]|$)/)) print "Q2\t" loc "\tleak"
   if (match(SK, /(^|[^A-Za-z0-9_])QueryBuilder([^A-Za-z0-9_]|$)/)) print "Q3\t" loc "\tQueryBuilder"
   if (match(SK, /(^|[^A-Za-z0-9_])Separated([^A-Za-z0-9_]|$)/)) print "Q3\t" loc "\tSeparated"
   if (match(SK, /(^|[^A-Za-z0-9_])copy_in_raw([^A-Za-z0-9_]|$)/)) print "Q4\t" loc "\tcopy_in_raw"
   if (match(SK, /(^|[^A-Za-z0-9_])copy_out_raw([^A-Za-z0-9_]|$)/)) print "Q4\t" loc "\tcopy_out_raw"
   if (match(SK, /(^|[^A-Za-z0-9_])PgListener([^A-Za-z0-9_]|$)/)) print "Q4\t" loc "\tPgListener"
+  # 行をまたぐ照合のため、直前までの「コード」の末尾 2 文字（空白・コメント・文字列の中身を除く）を持ち越す。
+  t = SK; gsub(/[ \t]+$/, "", t)
+  if (t != "") LASTC = (length(t) > 1) ? substr(t, length(t) - 1) : LASTC substr(t, 1, 1)
 }
 END { fin() }
 AWK
@@ -136,9 +141,53 @@ AWK
 AWK_PROG="${AWK_LEX}
 ${AWK_MAIN}"
 
+PY_TOML="$(
+  cat <<'PY'
+import sys, tomllib
+SQLX = {"sqlx", "sqlx-core", "sqlx-postgres", "sqlx-macros", "sqlx-macros-core"}
+d = tomllib.load(open(sys.argv[1], "rb"))
+tabs = []
+def deps_of(t):
+    for k in ("dependencies", "dev-dependencies", "build-dependencies"):
+        if isinstance(t.get(k), dict):
+            tabs.append(t[k])
+deps_of(d)
+for tv in (d.get("target") or {}).values():
+    if isinstance(tv, dict):
+        deps_of(tv)
+found = bad = nsqlx = 0
+for t in tabs:
+    for key, v in t.items():
+        name = v.get("package", key) if isinstance(v, dict) else key
+        if name not in SQLX:
+            continue
+        found += 1
+        if name in ("sqlx-macros", "sqlx-macros-core"):
+            bad += 1
+        elif name == "sqlx":
+            nsqlx += 1
+            feats = v.get("features", []) if isinstance(v, dict) else []
+            if (not isinstance(v, dict) or key != "sqlx" or "workspace" in v
+                    or v.get("default-features", True) is not False
+                    or any("macros" in str(f) for f in feats)):
+                bad += 1
+for vals in (d.get("features") or {}).values():
+    for f in vals if isinstance(vals, list) else []:
+        f = str(f)
+        if f.startswith("dep:sqlx") or ("sqlx" in f and "macros" in f):
+            bad += 1
+if found == 0:
+    print("none")
+elif bad or nsqlx > 1:
+    print("bad")
+else:
+    print("ok")
+PY
+)"
+
 # inspect <root> <out>: root の木を走査し、規則の行を out に書く。戻り値 0 合格・1 違反・2 検査不能（理由は log）。
 inspect() {
-  local root="$1" out="$2" tl="${TMP_DIR}/tomls" fl="${TMP_DIR}/files" p d line ver ncrate=0 nq nerr
+  local root="$1" out="$2" tl="${TMP_DIR}/tomls" fl="${TMP_DIR}/files" p d st ver ncrate=0 nq nerr
   local -a files=()
   : >"${out}"
   [ -d "${root}" ] || { log "error: no root"; return 2; }
@@ -147,27 +196,28 @@ inspect() {
   while IFS= read -r -d '' p; do
     case "${p}" in *[[:cntrl:]]*) log "error: control character in path"; return 2 ;; esac
     [ -f "${root}/${p}" ] && [ ! -L "${root}/${p}" ] && [ -r "${root}/${p}" ] || { log "error: unreadable ${p}"; return 2; }
-    # sqlx への依存の宣言（行の形・テーブルの形・別名）。見つけたら P0 の形を確かめる。
-    if grep -aEq '^[[:space:]]*(sqlx[[:space:]]*[=.]|\[[A-Za-z.-]*dependencies\.sqlx\]|.*package[[:space:]]*=[[:space:]]*"sqlx")' "${root}/${p}"; then
-      line="$(grep -aE '^[[:space:]]*sqlx[[:space:]]*=[[:space:]]*\{' "${root}/${p}" || true)"
-      if [ "$(printf '%s\n' "${line}" | grep -c .)" -ne 1 ] || ! printf '%s' "${line}" | grep -qE 'default-features[[:space:]]*=[[:space:]]*false' || printf '%s' "${line}" | grep -q 'macros'; then
-        log "P0 not satisfied: sqlx dependency form or features in ${p}"
-        return 2
-      fi
-      d="$(dirname "${p}")"
-      ncrate=$((ncrate + 1))
-      git -C "${root}" ls-files -z --cached --others --exclude-standard -- "${d}/" >>"${fl}" 2>/dev/null || { log "error: git ls-files failed"; return 2; }
-    fi
+    # sqlx 系への依存の宣言を TOML の構造として読む（複数行・単引用符・target・[features] の経由を含む）。見つけたら P0 の形を確かめる。
+    st="$(python3 -I -c "${PY_TOML}" "${root}/${p}" 2>/dev/null)" || { log "error: cannot parse ${p}"; return 2; }
+    case "${st}" in
+      none) continue ;;
+      ok) ;;
+      *) log "P0 not satisfied: sqlx dependency form or features in ${p}"; return 2 ;;
+    esac
+    d="$(dirname "${p}")"
+    ncrate=$((ncrate + 1))
+    git -C "${root}" ls-files -z --cached --others --exclude-standard -- "${d}/" >>"${fl}" 2>/dev/null || { log "error: git ls-files failed"; return 2; }
   done <"${tl}"
   [ "${ncrate}" -gt 0 ] || { log "error: no crate depends on sqlx"; return 2; }
   ver="$(awk '$0 == "name = \"sqlx\"" { n++; getline; v = $0 } END { print n + 0 "|" v }' "${root}/Cargo.lock" 2>/dev/null)" || { log "error: cannot read Cargo.lock"; return 2; }
   [ "${ver}" = '1|version = "0.9.1"' ] || { log "P0 not satisfied: Cargo.lock sqlx entry"; return 2; }
-  while IFS= read -r -d '' p; do
+  # BSD sort は -z を持たないので、NUL を改行に替えて通常の sort -u を使う（改行を含むパスは分割され、読めないパスとして 2 になる）。
+  tr '\0' '\n' <"${fl}" | sort -u >"${fl}.s" || { log "error: sort failed"; return 2; }
+  while IFS= read -r p; do
     case "${p}" in *[[:cntrl:]]*) log "error: control character in path"; return 2 ;; esac
     case "${p}" in *.rs) ;; *) continue ;; esac
     [ -f "${root}/${p}" ] && [ ! -L "${root}/${p}" ] && [ -r "${root}/${p}" ] || { log "error: unreadable ${p}"; return 2; }
     files+=("${p}")
-  done < <(sort -zu "${fl}")
+  done <"${fl}.s"
   [ "${#files[@]}" -gt 0 ] || { log "error: no .rs files in scope"; return 2; }
   (cd "${root}" && awk "${AWK_PROG}" "${files[@]}") >"${out}" 2>/dev/null || { log "error: awk failed"; return 2; }
   nerr="$(awk -F'\t' '$1 == "ERR"' "${out}" | grep -c . || true)"
@@ -225,6 +275,30 @@ ${ok}"
   st P0-macros 2 - "${ok}" 0.9.1 'sqlx = { version = "=0.9.1", default-features = false, features = ["macros"] }'
   st P0-defaults 2 - "${ok}" 0.9.1 'sqlx = { version = "=0.9.1" }'
   st P0-workspace 2 - "${ok}" 0.9.1 'sqlx.workspace = true'
+  st Q2-multiline 1 Q2 "let s: &'static str = Box::
+    ${l}(x);"
+  st Q2-multiline-comment 1 Q2 "let s = x.
+    // note
+    ${l}();"
+  st Q2-dot-eol 1 Q2 "let s = x
+    .${l}();"
+  st P0-multiline-macros 2 - "${ok}" 0.9.1 'sqlx = { version = "=0.9.1", default-features = false, features = [
+  "postgres",
+  "macros",
+] }'
+  st P0-single-quote 2 - "${ok}" 0.9.1 "sqlx = { version = '=0.9.1', features = ['postgres'] }"
+  st P0-table-form 2 - "${ok}" 0.9.1 '[dependencies.sqlx]
+version = "=0.9.1"
+features = ["macros"]'
+  st P0-features-section 2 - "${ok}" 0.9.1 'sqlx = { version = "=0.9.1", default-features = false }
+[features]
+m = ["sqlx/macros"]'
+  st P0-features-optional 2 - "${ok}" 0.9.1 'sqlx = { version = "=0.9.1", default-features = false }
+[features]
+m = ["sqlx?/macros"]'
+  st P0-sqlx-macros-dep 2 - "${ok}" 0.9.1 'sqlx = { version = "=0.9.1", default-features = false }
+sqlx-macros = "0.9.1"'
+  st sqlx-core-in-scope 1 Q1 "let r = ${a}(x);" 0.9.1 'sqlx-core = "0.9.1"'
   st unclosed 2 - '/* never closed'
   st unclosed-str 2 - 'let s = "never closed;'
   # 対象 0（sqlx に依存する crate が無い／ .rs が無い）。
@@ -239,7 +313,7 @@ ${ok}"
 main() {
   local c rc=0 out
   reject_args "$(basename "$0")" "$@"
-  for c in git awk mktemp sort grep dirname; do
+  for c in git awk mktemp sort grep dirname python3 tr; do
     require_cmd "${c}" || exit 2
   done
   cd "${ROOT_DIR}" 2>/dev/null || die2 "cannot enter repository root"

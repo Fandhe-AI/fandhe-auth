@@ -11,6 +11,7 @@
 # - 試験用の経路と入力の経路の走査（TASK-676 8/8・DPOL-28・DPOL-30・DPOL-32。scripts/check-test-paths.sh。外す引数・環境変数は無い。python3 3.11 以上〔tomllib〕が要り、無ければ検査不能で失敗）
 # - 認証コアの直接の呼び出しの走査（TASK-659 4/8・DPOL-1。scripts/check-core-calls.sh。外す引数・環境変数は無い。python3 3.11 以上〔tomllib〕が要り、無ければ検査不能で失敗）
 # - ブラウザ側のストレージ API の使用の走査（TASK-190 6/8・PKEY-9。scripts/check-storage-api.sh。外す引数・環境変数は無い）
+# - 契約の実装の SQL への値の埋め込みの走査（TASK-632 1/6・AUDB-44。scripts/check-sql-embed.sh。外す引数・環境変数は無い。python3 3.11 以上〔tomllib〕が要り、無ければ検査不能で失敗）
 # ツールが無い場合は「未検査で成功」にせず失敗させる。
 # 言語固有のチェック（fmt --check・lint・test 等）は派生リポジトリで追記する。
 set -euo pipefail
