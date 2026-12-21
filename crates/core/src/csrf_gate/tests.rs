@@ -29,10 +29,8 @@ struct Case {
 }
 
 fn policy() -> CsrfGatePolicy {
-    CsrfGatePolicy {
-        allowed_origins: vec![SELF_ORIGIN.to_owned()],
-        excluded_paths: vec![EXCLUDED.to_owned()],
-    }
+    CsrfGatePolicy::new(vec![SELF_ORIGIN.to_owned()], vec![EXCLUDED.to_owned()])
+        .expect("valid exclusion entries")
 }
 
 fn case(
@@ -180,6 +178,26 @@ fn table() -> Vec<Case> {
             EXCLUDED,
             None,
             None,
+            NotChecked,
+        ),
+        // CSRF-22: 除外のパスにブラウザ由来のヘッダが付いても、今は NotChecked（拒否しない）。
+        // CSRF-22 は TASK-529 で拒否する（未実装）。除外をヘッダの無い要求に限る変更はしない（CSRF-14 と衝突する）。
+        case(
+            "excluded_with_cross_site_is_not_checked_until_task_529",
+            Category::Excluded,
+            "POST",
+            EXCLUDED,
+            Some("cross-site"),
+            None,
+            NotChecked,
+        ),
+        case(
+            "excluded_with_foreign_origin_is_not_checked_until_task_529",
+            Category::Excluded,
+            "POST",
+            EXCLUDED,
+            None,
+            Some(OTHER_HOST),
             NotChecked,
         ),
         case(
@@ -347,10 +365,8 @@ fn runner_detects_prefix_exclusion() {
 #[test]
 fn runner_detects_missing_exclusion() {
     let found = mismatches(|policy, request| {
-        let no_exclusion = CsrfGatePolicy {
-            allowed_origins: policy.allowed_origins.clone(),
-            excluded_paths: vec![],
-        };
+        let no_exclusion = CsrfGatePolicy::new(policy.allowed_origins.clone(), vec![])
+            .expect("empty exclusion list");
         super::decide(&no_exclusion, request)
     });
     assert!(found.contains(&"excluded_exact"));

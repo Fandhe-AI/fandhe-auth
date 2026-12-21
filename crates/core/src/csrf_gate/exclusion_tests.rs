@@ -130,6 +130,40 @@ fn malformed_exclusion_entries_are_rejected() {
             CsrfGatePolicyError::ExcludedPathHasQueryOrFragment,
         ),
         ("/?", CsrfGatePolicyError::ExcludedPathHasQueryOrFragment),
+        ("/", CsrfGatePolicyError::ExcludedPathIsRoot),
+        ("//", CsrfGatePolicyError::ExcludedPathHasEmptySegment),
+        ("//token", CsrfGatePolicyError::ExcludedPathHasEmptySegment),
+        ("/a//b", CsrfGatePolicyError::ExcludedPathHasEmptySegment),
+        ("/.", CsrfGatePolicyError::ExcludedPathHasDotSegment),
+        ("/..", CsrfGatePolicyError::ExcludedPathHasDotSegment),
+        ("/a/./b", CsrfGatePolicyError::ExcludedPathHasDotSegment),
+        ("/a/../b", CsrfGatePolicyError::ExcludedPathHasDotSegment),
+        ("/%74oken", CsrfGatePolicyError::ExcludedPathHasPercent),
+        ("/a%2Fb", CsrfGatePolicyError::ExcludedPathHasPercent),
+        (
+            "/to ken",
+            CsrfGatePolicyError::ExcludedPathHasWhitespaceOrControl,
+        ),
+        (
+            "/token ",
+            CsrfGatePolicyError::ExcludedPathHasWhitespaceOrControl,
+        ),
+        (
+            "/to\tken",
+            CsrfGatePolicyError::ExcludedPathHasWhitespaceOrControl,
+        ),
+        (
+            "/to\nken",
+            CsrfGatePolicyError::ExcludedPathHasWhitespaceOrControl,
+        ),
+        (
+            "/to\0ken",
+            CsrfGatePolicyError::ExcludedPathHasWhitespaceOrControl,
+        ),
+        (
+            "/to\u{3000}ken",
+            CsrfGatePolicyError::ExcludedPathHasWhitespaceOrControl,
+        ),
     ];
     for (entry, expected) in cases {
         assert_eq!(build(&[entry]).err(), Some(expected), "{entry:?}");
@@ -153,7 +187,13 @@ fn policy_error_debug_does_not_echo_entry() {
 #[test]
 fn well_formed_entries_keep_exact_match_semantics() {
     for ok in [
-        "/token", "/", "/a/b", "/token*", "/Token", "/token/", "/%74oken",
+        "/token",
+        "/a/b",
+        "/token*",
+        "/Token",
+        "/token/",
+        "/.well-known/x",
+        "/a..b",
     ] {
         let ex = [ok];
         assert_eq!(run(&ex, "POST", ok), CsrfGateDecision::NotChecked, "{ok}");

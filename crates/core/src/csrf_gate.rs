@@ -5,10 +5,15 @@
 //! ヘッダの値は組込み先が取り出して渡す。core は HTTP のヘッダの型を持たない（DPOL-1）。
 //!
 //! 除外のパス（`CSRF-20`・`CSRF-21`）。除外した項目は `Sec-Fetch-Site`・`Origin` を見ずに検査の対象外になる。
+//! - `NotChecked` は通過を意味しない。この module の検査をしなかったという結果で、除外のパスでは、バックチャネルの
+//!   ブラウザ由来のヘッダの拒否（`CSRF-22`。core の `BackchannelGuard`〔仮称〕）が別に要る。今の `decide` は除外のパスに
+//!   `Sec-Fetch-Site: cross-site` や `Origin` が付いていても `NotChecked` を返し、拒否しない。
+//!   `TODO(TASK-529)`: `CSRF-22` の拒否を足すまで、組込み先は `NotChecked` を通過として扱わない。
 //! - 除外にできるのは、ブラウザを通らないクライアントのパスだけで、そのパスは Cookie を認証に使わず、クライアント認証または
 //!   資格情報の検証を前提とする（`CSRF-20` の期待、`CSRF-21` の本体の部分）。どのパスがこれに当たるかの一覧は組込み先の経路表が持ち、
 //!   `CSRF-21` は検討中のため、一覧の範囲と区分は人が判断して記録する（AI は確定しない）。core はこの条件を満たすかを判定できない。
-//! - 項目は 1 パス 1 件の完全一致で、[`CsrfGatePolicy::new`] が形だけを検査する: 空でなく、`/` で始まり、`?`・`#` を含まない。
+//! - 項目は 1 パス 1 件の完全一致で、[`CsrfGatePolicy::new`] が形だけを検査する: 空でなく、`/` で始まり、`/` だけでなく、
+//!   `?`・`#`・`%`・空白・制御文字・`//`・`.`／`..` のセグメントを含まない（[`CsrfGatePolicyError`]）。
 //!   検査を通らない項目があれば政策を作らない（黙って捨てない。`CSRF-7`）。前方一致・ワイルドカードにはならず、`*` も文字そのものとして一致する。
 //! - 一致は正規化しない。大文字小文字・末尾の `/`・パーセント符号化の違う `request.path` は一致しない。`request.path` は、組込み先が
 //!   除外の項目と同じ形（クエリ・フラグメントを除いたパス）で渡す。
@@ -24,10 +29,13 @@ pub(crate) struct CsrfGateRequest<'a> {
 
 /// 判定の設定。除外のパスは 1 パス 1 件で、完全一致で使う（`CSRF-20`）。
 ///
-/// 除外の項目の形は [`CsrfGatePolicy::new`] だけが検査する。module 内（試験を含む）の外から欄を直に組み立てる道は置かない。
+/// 欄は非公開で、crate の他の module からは [`CsrfGatePolicy::new`]（形の検査つき）でしか作れない。子 module（試験）からは
+/// 欄を直に組み立てられるが、試験でも `new` を通す（形の検査を通らない設定で表を流さないため）。
 #[derive(Debug, Clone)]
 pub(crate) struct CsrfGatePolicy {
     allowed_origins: Vec<String>,
+    /// 除外のパス。`CSRF-14` の `POST /authorize` の例外はここに入れない（ブラウザを通る経路で、`CSRF-20` のバックチャネルの
+    /// 除外とは別の規則）。`TODO(TASK-528)`: 別の欄か別の型で受ける。
     excluded_paths: Vec<String>,
 }
 
@@ -40,6 +48,16 @@ pub(crate) enum CsrfGatePolicyError {
     ExcludedPathNotAbsolute,
     /// `?`（クエリ）か `#`（フラグメント）を含む項目。照合は、クエリを除いたパスと行う。
     ExcludedPathHasQueryOrFragment,
+    /// 空白か制御文字を含む項目。
+    ExcludedPathHasWhitespaceOrControl,
+    /// `%`（パーセント符号化）を含む項目。照合は復号しない。
+    ExcludedPathHasPercent,
+    /// `//`（空のセグメント）を含む項目。
+    ExcludedPathHasEmptySegment,
+    /// `/` だけの項目（ルートの除外は広すぎる）。
+    ExcludedPathIsRoot,
+    /// `.`・`..` のセグメントを含む項目。
+    ExcludedPathHasDotSegment,
 }
 
 impl CsrfGatePolicy {
@@ -60,6 +78,21 @@ impl CsrfGatePolicy {
             }
             if p.contains(['?', '#']) {
                 return Err(CsrfGatePolicyError::ExcludedPathHasQueryOrFragment);
+            }
+            if p.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                return Err(CsrfGatePolicyError::ExcludedPathHasWhitespaceOrControl);
+            }
+            if p.contains('%') {
+                return Err(CsrfGatePolicyError::ExcludedPathHasPercent);
+            }
+            if p.contains("//") {
+                return Err(CsrfGatePolicyError::ExcludedPathHasEmptySegment);
+            }
+            if p == "/" {
+                return Err(CsrfGatePolicyError::ExcludedPathIsRoot);
+            }
+            if p.split('/').any(|seg| seg == "." || seg == "..") {
+                return Err(CsrfGatePolicyError::ExcludedPathHasDotSegment);
             }
         }
         Ok(Self {
@@ -92,7 +125,10 @@ impl CsrfGateDecision {
 
 /// `CSRF-1` の判定。純関数で、I/O・確保を持たない。検査を外す口は置かない（`CSRF-7`）。
 ///
-/// `NotChecked` になるのは安全なメソッドと、除外のパスへの完全一致の 2 つだけ。
+/// `NotChecked` になるのは安全なメソッドと、除外のパスへの完全一致の 2 つだけ。`NotChecked` は通過を意味しない
+/// （この検査をしなかったという結果）。除外のパスでは `Sec-Fetch-Site`・`Origin` を見ず、ブラウザ由来のヘッダ付きの要求も
+/// `NotChecked` を返す。`CSRF-22` の拒否（core の `BackchannelGuard`〔仮称〕）が別に要る。
+/// `TODO(TASK-529)`: `CSRF-22` の拒否を足す。除外を、ヘッダの無い要求に限る形にはしない（`CSRF-14` と衝突する）。
 /// 許可は (a) `Sec-Fetch-Site` が `same-origin`・`none`、(c) その欄が無く `Origin` が
 /// 許可リストと完全一致、の 2 条件だけ。他の入力は全て `Reject`（fail-closed）。
 pub(crate) fn decide(policy: &CsrfGatePolicy, request: &CsrfGateRequest<'_>) -> CsrfGateDecision {
