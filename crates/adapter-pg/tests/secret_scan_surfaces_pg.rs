@@ -142,7 +142,6 @@ async fn secr26_task518_db_surfaces_scan_with_run_registry() {
         .expect("connect");
     install_audit_schema(&pool).await.expect("schema");
     let store = PgAuditStore::new(pool.clone());
-    let password = ep.password.expose().to_owned();
     let value = runtime_value();
 
     // 実行で実際に返る core の誤り（閉じた pool への追記）。範囲は `StoreError` に限る。
@@ -182,7 +181,7 @@ async fn secr26_task518_db_surfaces_scan_with_run_registry() {
     );
     let rows = read_rows(&pool).await;
     assert_eq!(rows.len(), 1);
-    let out = scan(&password, &value, &rows, errs(None), &result_dir);
+    let out = scan(ep.password.expose(), &value, &rows, errs(None), &result_dir);
     assert!(out.controls.passed(), "controls did not pass");
     assert!(out.main.total_matches() == 0, "registered value was found");
     let known: BTreeMap<Unscannable, usize> =
@@ -198,7 +197,8 @@ async fn secr26_task518_db_surfaces_scan_with_run_registry() {
         Ok(())
     );
     let rows = read_rows(&pool).await;
-    let out = scan(&password, &value, &rows, errs(None), &result_dir);
+    let out = scan(ep.password.expose(), &value, &rows, errs(None), &result_dir);
+    assert!(out.controls.passed(), "controls did not pass");
     assert!(out.exit_code() == 1, "planted audit value was not reported");
     assert!(matches_for(&out, SurfaceKind::Audit) > 0, "no audit match");
     for k in ALL_KINDS.into_iter().filter(|k| *k != SurfaceKind::Audit) {
@@ -207,7 +207,14 @@ async fn secr26_task518_db_surfaces_scan_with_run_registry() {
 
     // 植えた構成（ErrorSample）: 誤りの見本に値が出れば当たる。
     let rows = vec!["{\"id\":1}".to_owned()];
-    let out = scan(&password, &value, &rows, errs(Some(&value)), &result_dir);
+    let out = scan(
+        ep.password.expose(),
+        &value,
+        &rows,
+        errs(Some(&value)),
+        &result_dir,
+    );
+    assert!(out.controls.passed(), "controls did not pass");
     assert!(out.exit_code() == 1, "planted error value was not reported");
     assert!(
         matches_for(&out, SurfaceKind::ErrorSample) > 0,

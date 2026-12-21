@@ -30,6 +30,7 @@ use fandhe_auth_rp_stub::assertion::{
 };
 use fandhe_auth_rp_stub::config::{RpStubConfig, StubValue};
 use fandhe_auth_rp_stub::feed::{ChangeFeedPort, FeedResponse};
+use fandhe_auth_secret::SecretString;
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
 
@@ -87,12 +88,23 @@ fn der_tlv(b: &[u8]) -> (u8, &[u8], &[u8]) {
     (b[0], &b[hdr..hdr + len], &b[hdr + len..])
 }
 
-/// 実行の中で作った秘密値。鍵と assertion は走査の前に作り、実行で実際に使う。
+/// 実行の中で作った秘密値（SECR-30）。鍵のバイト列は 16 進にして `SecretString` で持ち、`expose` は使う直前だけ。
+/// assertion は実行が実際に送った値を `Collected` で回収する（ここでは作らない）。
 struct Material {
-    pkcs8: Vec<u8>,
-    scalar: Vec<u8>,
-    assertion: Vec<u8>,
-    value: String,
+    pkcs8_hex: SecretString,
+    scalar_hex: SecretString,
+    value: SecretString,
+}
+
+fn to_hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn from_hex(s: &str) -> Vec<u8> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hex"))
+        .collect()
 }
 
 /// PKCS#8 { INTEGER, SEQUENCE, OCTET STRING { ECPrivateKey { INTEGER 1, OCTET STRING d, .. } } } から `d` を取る。
@@ -116,16 +128,10 @@ fn material() -> Material {
             .expect("generate")
             .as_ref()
             .to_vec();
-    let key = AssertionSigningKey::from_pkcs8("kid-surfaces", &pkcs8).expect("key");
-    let caller = RpAssertionCaller::new(&rp_config(), target(), key);
-    let assertion = caller
-        .sign(&caller.conforming_claims("jti-surfaces", 1_700_000_000))
-        .expect("sign");
     Material {
-        scalar: scalar_of(&pkcs8),
-        assertion: assertion.expose_compact().as_bytes().to_vec(),
-        pkcs8,
-        value: runtime_value(),
+        scalar_hex: SecretString::new(to_hex(&scalar_of(&pkcs8))),
+        pkcs8_hex: SecretString::new(to_hex(&pkcs8)),
+        value: SecretString::new(runtime_value()),
     }
 }
 
@@ -172,12 +178,19 @@ fn console_config() -> (ConsoleStubConfig, AgentCredentialConfig) {
     )
 }
 
-struct OnePort(Vec<serde_json::Value>);
+/// 実際に送る要求の `client_assertion` を秘密値の型で回収する（AAUD-30）。
+struct OnePort {
+    items: Vec<serde_json::Value>,
+    assertions: Vec<SecretString>,
+}
 
 impl ChangeFeedPort for OnePort {
-    fn fetch(&mut self, _request: &AssertionRequest) -> FeedResponse {
+    fn fetch(&mut self, request: &AssertionRequest) -> FeedResponse {
+        if let Some(a) = request.param("client_assertion") {
+            self.assertions.push(SecretString::new(a.to_owned()));
+        }
         FeedResponse::Items {
-            items: std::mem::take(&mut self.0),
+            items: std::mem::take(&mut self.items),
             next_cursor: Some("cursor-1".to_owned()),
         }
     }
@@ -197,6 +210,7 @@ struct Collected {
     surfaces: Vec<Surface>,
     dirs: Vec<PathBuf>,
     result_dir: PathBuf,
+    assertions: Vec<SecretString>,
 }
 
 fn collect(m: &Material, planted: Option<SurfaceKind>) -> Collected {
@@ -217,6 +231,7 @@ fn collect(m: &Material, planted: Option<SurfaceKind>) -> Collected {
     let mut errs = ErrorSamples::new();
     let mut store = RecordSamples::stub_store();
     let mut db_surface = None;
+    let mut assertions: Vec<SecretString> = Vec::new();
 
     tracing::subscriber::with_default(sub, || {
         let (cc, ac) = console_config();
@@ -232,18 +247,24 @@ fn collect(m: &Material, planted: Option<SurfaceKind>) -> Collected {
         .expect("start");
 
         let note = if plant(SurfaceKind::StubStore) {
-            m.value.clone()
+            m.value.expose().to_owned()
         } else {
             "plain".to_owned()
         };
         rp.with(|s| {
             let cfg = s.config().clone();
-            let key = AssertionSigningKey::from_pkcs8("kid-surfaces", &m.pkcs8).expect("key");
+            let key =
+                AssertionSigningKey::from_pkcs8("kid-surfaces", &from_hex(m.pkcs8_hex.expose()))
+                    .expect("key");
             let caller = RpAssertionCaller::new(&cfg, target(), key);
-            let mut port = OnePort(vec![serde_json::json!({"jti": "feed-jti-1", "note": note})]);
+            let mut port = OnePort {
+                items: vec![serde_json::json!({"jti": "feed-jti-1", "note": note})],
+                assertions: Vec::new(),
+            };
             s.feed
                 .fetch(&caller, &mut port, "assertion-jti", 100)
                 .expect("fetch");
+            assertions.append(&mut port.assertions);
         })
         .expect("running");
         co.with(|c| {
@@ -280,7 +301,7 @@ fn collect(m: &Material, planted: Option<SurfaceKind>) -> Collected {
             .expect_err("empty registry is rejected");
         errs.push_error(&empty);
         if plant(SurfaceKind::ErrorSample) {
-            errs.push_display(&format!("failed with {}", m.value));
+            errs.push_display(&format!("failed with {}", m.value.expose()));
         }
 
         let record = running
@@ -292,16 +313,16 @@ fn collect(m: &Material, planted: Option<SurfaceKind>) -> Collected {
             .expect("console record");
         record.write_new(&result_dir).expect("write record");
         if plant(SurfaceKind::ResultFile) {
-            std::fs::write(result_dir.join("extra.txt"), &m.value).expect("extra");
+            std::fs::write(result_dir.join("extra.txt"), m.value.expose()).expect("extra");
         }
         if plant(SurfaceKind::Log) {
-            tracing::info!("value={}", m.value);
-            log::info!("value={}", m.value);
+            tracing::info!("value={}", m.value.expose());
+            log::info!("value={}", m.value.expose());
         }
         if plant(SurfaceKind::DbDump) {
             let d = scratch_dir("dump");
             let p = d.join("dump.sql");
-            std::fs::write(&p, format!("-- {}\n", m.value)).expect("dump");
+            std::fs::write(&p, format!("-- {}\n", m.value.expose())).expect("dump");
             db_surface = Some(Surface::file(SurfaceKind::DbDump, p));
             dirs.push(d);
         }
@@ -318,6 +339,7 @@ fn collect(m: &Material, planted: Option<SurfaceKind>) -> Collected {
         surfaces,
         dirs,
         result_dir,
+        assertions,
     }
 }
 
@@ -325,13 +347,27 @@ fn collect(m: &Material, planted: Option<SurfaceKind>) -> Collected {
 fn scan(m: &Material, c: &Collected) -> CheckedScan {
     let stage = StageLabel::new("task518-stub-run").unwrap();
     let mut reg = ValueRegistry::new();
+    // 実行が実際に送った assertion を回収して、走査の前に登録する（AAUD-30）。
+    assert!(!c.assertions.is_empty(), "no assertion was collected");
     for (kind, bytes) in [
-        (RegistryKind::SigningKeyPkcs8, m.pkcs8.as_slice()),
-        (RegistryKind::SigningKeyScalar, m.scalar.as_slice()),
-        (RegistryKind::ClientAssertion, m.assertion.as_slice()),
-        (RegistryKind::SessionValue, m.value.as_bytes()),
+        (
+            RegistryKind::SigningKeyPkcs8,
+            from_hex(m.pkcs8_hex.expose()),
+        ),
+        (
+            RegistryKind::SigningKeyScalar,
+            from_hex(m.scalar_hex.expose()),
+        ),
+        (
+            RegistryKind::SessionValue,
+            m.value.expose().as_bytes().to_vec(),
+        ),
     ] {
-        reg.record_bytes(kind, &stage, bytes).unwrap();
+        reg.record_bytes(kind, &stage, &bytes).unwrap();
+    }
+    for a in &c.assertions {
+        reg.record_bytes(RegistryKind::ClientAssertion, &stage, a.expose().as_bytes())
+            .unwrap();
     }
     let file = reg
         .write_new(&std::env::temp_dir(), &[c.result_dir.as_path()])
