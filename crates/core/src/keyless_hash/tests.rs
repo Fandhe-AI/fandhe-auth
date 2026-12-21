@@ -188,11 +188,71 @@ fn kinds_are_only_high_entropy_values() {
         HighEntropyKind::Refresh,
         HighEntropyKind::Authorization,
         HighEntropyKind::Invitation,
+        HighEntropyKind::RecoveryCodeSecret,
     ] {
         let _row = match k {
             HighEntropyKind::Refresh => 2,
             HighEntropyKind::Authorization => 3,
             HighEntropyKind::Invitation => 5,
+            HighEntropyKind::RecoveryCodeSecret => 6,
         };
     }
+}
+
+#[test]
+fn recovery_code_secret_digest_is_sha256_of_secret_part_only() {
+    use crate::db_contract::{PresentedRecoveryCode, PrincipalId, RecoveryCodeId};
+    let rng = FixedRng::new(6);
+    let (v, _) = make_value(&rng);
+    let id_bytes = random_bytes(&rng);
+    let principal_bytes = random_bytes(&rng);
+    let code = PresentedRecoveryCode::new(
+        PrincipalId::new(principal_bytes.to_vec()).expect("principal"),
+        RecoveryCodeId::new(id_bytes.to_vec()).expect("id"),
+        v,
+    )
+    .expect("code");
+    let h = KeylessSha256Hash::of(HighEntropyKind::RecoveryCodeSecret, code.secret(), &RingSha)
+        .expect("non-empty");
+    let want = RingSha.digest(code.secret().expose().as_bytes());
+    assert!(
+        *h.as_bytes() == want,
+        "digest must be SHA-256 of secret part only"
+    );
+    let mut joined = id_bytes.to_vec();
+    joined.extend_from_slice(code.secret().expose().as_bytes());
+    assert!(
+        *h.as_bytes() != RingSha.digest(&joined),
+        "id part must not be mixed in"
+    );
+    let mut with_principal = principal_bytes.to_vec();
+    with_principal.extend_from_slice(code.secret().expose().as_bytes());
+    assert!(
+        *h.as_bytes() != RingSha.digest(&with_principal),
+        "principal must not be mixed in"
+    );
+    let refresh = KeylessSha256Hash::of(HighEntropyKind::Refresh, code.secret(), &RingSha)
+        .expect("non-empty");
+    assert!(!h.same_as(&refresh), "different kind must not match");
+}
+
+#[test]
+fn recovery_code_secret_stored_form_holds_no_plaintext() {
+    let rng = FixedRng::new(7);
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..1000 {
+        let (v, raw) = make_value(&rng);
+        let h = KeylessSha256Hash::of(HighEntropyKind::RecoveryCodeSecret, &v, &RingSha)
+            .expect("non-empty");
+        let d = h.as_bytes();
+        assert!(d.len() == 32, "stored form is 32 bytes");
+        assert!(!contains(d, raw.as_slice()), "raw bytes must not appear");
+        assert!(
+            !contains(d, v.expose().as_bytes()),
+            "encoded value must not appear"
+        );
+        assert!(!hex(d).contains(&hex(&raw)), "hex form must not appear");
+        assert!(seen.insert(*d), "digests must be distinct");
+    }
+    assert!(seen.len() == 1000, "1000 values give 1000 digests");
 }

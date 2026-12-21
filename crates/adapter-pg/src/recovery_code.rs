@@ -15,7 +15,7 @@ use crate::session::kind_name;
 
 const PRIMARY_KEY: &str = "recovery_codes_code_id_key";
 
-/// 1 コード 1 行（SECR-3）。平文・可逆な形の列と時刻の列は持たない（SECR-4・AUDB-16）。
+/// 1 コード 1 行（SECR-3）。形は `D-2026-12-19-5` の (3)(a)（TASK-505）。平文・可逆な形の列と時刻の列は持たない（SECR-4・AUDB-16）。
 /// `revoked` は再発行・失効で立てる（AUDB-49）。時刻は記録の表に書く。
 pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS recovery_codes (\
     code_id bytea NOT NULL CHECK (octet_length(code_id) > 0), \
