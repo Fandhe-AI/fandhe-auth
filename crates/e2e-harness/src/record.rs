@@ -152,6 +152,15 @@ impl RunResult {
             Err(e) => Self::HarnessError(e.kind()),
         }
     }
+
+    /// handle なし認証の呼び出しの結果から作る。
+    #[cfg(unix)]
+    pub fn from_handle_less(r: &Result<crate::handle_less::HandleLessOutcome, E2eError>) -> Self {
+        match r {
+            Ok(o) => Self::classify(o.succeeded(), o.error_name()),
+            Err(e) => Self::HarnessError(e.kind()),
+        }
+    }
 }
 
 impl fmt::Display for RunResult {
