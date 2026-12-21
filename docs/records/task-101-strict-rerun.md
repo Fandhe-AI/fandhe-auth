@@ -333,4 +333,85 @@ cargo-deny（client を根にした範囲）。判定の列は人が書く。
 
 ## 4/4 例外の下書き（#349）
 
-未記入（#349 で追記）。
+AI の下書きで、承認ではない。承認・採否・合否の判定は人が行い、下の「人が記入」の欄は全て空のままにする（`ACPT-23`・`ACPT-7`・`CG-2`）。様式は `docs/dependency-audit/exception-form.md`。`deny.toml`・各 `Cargo.toml`・様式は変えていない。
+
+### 1. 基準
+
+| 項目 | 値 |
+| --- | --- |
+| 対象の repo の commit | `f1877703522887297b2de434bfb5b1ebefd1e326` |
+| `deny.toml` の blob | `b0055a81ca6b5e7ed65df0bb73551bb3d61d9922`（1/4〜3/4 と同じ） |
+| 3/4 の基準（`409aff45`）からの入力の差 | `deny.toml`・2 つの `Cargo.lock`・各 `Cargo.toml` とも差なし（`git diff --stat` が空） |
+| 下書きの元 | 上の 1/4〜3/4 の結果。wildcard の内訳だけ cargo-deny の bans（`--locked --format json --disable-fetch`）で取り直した |
+
+### 2. advisory（`advisories.ignore`）
+
+検出は 2 つの lockfile とも 0 件（1/4・2/4）で、下書きの対象の advisory は無い。事実の記録で、例外の要否の判定ではない。
+
+### 3. licenses の `NCSA`（fuzz の lockfile の `libfuzzer-sys` 0.4.13）
+
+道を 2 つ並べる。どちらも選ばない。どちらも、fuzz の lockfile を本番の範囲に含めるか（2/4 の未決）の答えによる。
+
+道 A（例外）。下書き（markdown の中だけ。`deny.toml` には置かない）:
+
+```toml
+# 例外: licenses.exceptions の libfuzzer-sys
+# 理由: fuzz の道具の crate の式が AND NCSA を含み、DPOL-23 により全ての項が許可済みでないと通らない。本番の依存の木には入らない（D-2026-11-20-9）
+# 対象: libfuzzer-sys@=0.4.13
+# 期限: 2027-06-12 期限までに許可リストの扱いとあわせて見直す（案。r-efi の前例に揃えた。上限は人が決める）
+# 承認の根拠: <人が記入>
+[[licenses.exceptions]]
+crate = "libfuzzer-sys@=0.4.13"
+allow = ["NCSA"]
+```
+
+道 B（例外ではない）: `[licenses] allow` に `NCSA` を足す。足すなら同じ PR で `scripts/check-license-exceptions.sh` の `KNOWN_ALLOW` も直す（`deny.toml` の注）。`DPOL-22` の 2026-11-20 追記・`D-2026-11-20-9` はこちらの道と読めるが、`deny.toml` の注は全体許可か crate 限りかを `TASK-668` の未決としており、食い違う。
+
+人の承認の記録（空の表。様式の 3/4）:
+
+| 欄 | 案 | 人が記入 |
+| --- | --- | --- |
+| 区分 | `licenses.exceptions`（道 A のとき） | `<人が記入>` |
+| 対象 | `libfuzzer-sys@=0.4.13`（`NCSA`） | `<人が記入>` |
+| 承認した理由 | 上の `# 理由:` と同じ趣旨 | `<人が記入>` |
+| 承認した期限 | `2027-06-12`（案） | `<人が記入>` |
+| 承認した人の役割 | （案なし） | `<人が記入>` |
+| 指名の根拠 | （案なし） | `<人が記入>` |
+| 承認日（UTC） | （案なし） | `<人が記入>` |
+| 決定 ID と項 | （案なし） | `<人が記入>` |
+| 新規か延長か | 新規（案） | `<人が記入>` |
+| AI・自動処理による承認 | 0 件（固定） | 0 件 |
+
+### 4. bans の `wildcard`（root 9・fuzz 1）
+
+様式の 4 区分の外にあり、無理に当てない。root の 9 件は、版を持たない path 依存を宣言する crate の数（`adapter-pg`・`core`・`db-tests`・`e2e-harness`・`it-harness`・`load-harness`・`plugin-oidc`・`rp-stub`・`trial-deps`）で、fuzz の 1 件は `trial-deps-fuzz`（`fandhe-auth-secret` への path 依存）。
+
+- 選択肢 1（例外ではない）: path 依存に版を付ける。前例は PR #7307（client の secret への path 依存を `=` で固定。今は `=0.0.1`）。
+- 選択肢 2: `allow-wildcard-paths` を置く。`deny.toml` の注は、例外になり期限つきの人の承認が無いので置かないとしている。様式の区分に無く、`make deny-expiry` の期限の検査の対象にならない。置くなら様式の区分の追加（`TASK-671` の改訂）が要る。振る舞い（publish の有無での効き方）は未検証。
+
+### 5. warning（参考）
+
+bans の `duplicate` 4 件は `multiple-versions = "warn"` のため今は error ではなく、例外を要しない。deny に上げるか（`TASK-680`）次第で `bans.skip` の検討が要りうる。下書きは作らない。
+
+### 6. 書き手の読み（事実の言い換えに限る）
+
+- error は wildcard 10 件と fuzz の `NCSA` 1 件。このうち例外の様式に当たるのは `NCSA` の道 A だけ。
+- この段で `TASK-101` の 1/4〜4/4 が揃った。親 #345 の判定は人が行う。
+
+### 7. 残り
+
+wildcard と `NCSA` の直しの追跡先は、利用者が決めるまで未起票。
+
+### 8. 限界
+
+- AI の下書きで、承認ではない（`CG-2`）。`ACPT-23` を満たした・確定したとは述べない。
+- spec は pin（`503b0ee`）ではない作業ツリーで読んだ。
+- advisory DB・道具は 1 時点の結果。
+
+### 9. 未決（人が決める）
+
+- `NCSA` の道 A／B。
+- fuzz の lockfile を本番の範囲に含めるか。
+- wildcard の直し方と、`allow-wildcard-paths` を様式の区分に足すか。
+- 期限の値と上限。
+- 承認者の役割と決定 ID。
