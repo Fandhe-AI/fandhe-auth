@@ -4,7 +4,7 @@
 use super::*;
 
 fn policy_from_names(kind: TokenKind, names: &[&str]) -> Result<VerifierPolicy, PolicyRejected> {
-    // 登録の設定の名前の列から許可リストを組む想定。許可できない名前は落ちる。
+    // 登録の設定の名前の列から許可リストを組む想定。この試験用の組み立てが許可できない名前を落とすのは試験の都合で、不正名の扱い（除外か拒否か）は TASK-324 で決める。
     let allowed = names
         .iter()
         .filter_map(|n| AllowedAlg::from_exact_name(n))
@@ -52,7 +52,7 @@ fn ocl59_names_that_cannot_be_allowed_leave_the_list_empty() {
 fn ocl59_a_list_with_a_valid_name_builds() {
     for kind in KINDS {
         assert!(policy_from_names(kind, &["ES256"]).is_ok());
-        assert!(policy_from_names(kind, &["none", "RS256"]).is_ok());
+        assert!(policy_from_names(kind, &["ES256", "RS256"]).is_ok());
     }
 }
 
