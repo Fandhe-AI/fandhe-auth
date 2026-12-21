@@ -106,6 +106,11 @@ ck_cnt "virtual evidence plus real test record" virtual-for-real 1; ck_cnt "virt
 ck_new "$(ck_row ZZR-1 確定 "**根拠**: 〔資料〕 x${ck_good}")"; ck_run "document evidence with a real-device record" 1 "${ck_dir}"; ck_cnt "document evidence plus real record" virtual-for-real 1
 ck_new "$(ck_row ZZA-1 確定 "**根拠**: 〔実機〕 試験${ck_tr}${ck_good}")"; ck_run "real evidence followed by both records" 0 "${ck_dir}"; ck_all0 "real evidence followed by both records"
 
+# 太字でない記録の語（「試験の記録:」「確定の記録:」）以降も根拠本文に数えない。
+ck_new "$(ck_row ZZA-1 確定 '**根拠**: ラベルなし<br>試験の記録: ラベル=〔実機〕 x')"; ck_run "label only after a plain test-record word" 1 "${ck_dir}"; ck_cnt "plain test record word" no-evidence 1
+ck_new "$(ck_row ZZA-1 確定 '**根拠**: ラベルなし 確定の記録: 〔実機〕 x')"; ck_run "label only after a plain confirm-record word" 1 "${ck_dir}"; ck_cnt "plain confirm record word" no-evidence 1
+ck_new "$(ck_row ZZA-1 確定 '**根拠**: 〔実機〕 x<br>試験の記録: ラベル=〔資料〕')"; ck_run "label before a plain record word" 0 "${ck_dir}"; ck_cnt "label before plain record word" no-evidence 0
+
 # 記録の欠けを 1 つずつ（確定の行に付ける。期待は bad-confirm-record=1）
 ck_bad() { # <名前> <記録の文字列>
   ck_new "$(ck_row ZZA-1 確定 "${ck_ev}$2")"
@@ -326,6 +331,18 @@ ck_lay; rm "${ck_lr}/h/01-brainstorm.md"; ln -s ../b/01-brainstorm.md "${ck_lr}/
 ck_lay; ln -s a.md "${ck_lr}/h/03-poc/l.md"; ck_run "diff: symlink under 03-poc" 2 --base "${ck_lb}" "${ck_lh}"
 ck_lay; rm -r "${ck_lr}/h/03-poc"; ln -s ../b/03-poc "${ck_lr}/h/03-poc"; ck_run "diff: 03-poc is a symlink" 2 --base "${ck_lb}" "${ck_lh}"
 ck_lay; printf 'x\n' >> "${ck_lr}/h/01-brainstorm.md"; rm "${ck_lr}/b/01-brainstorm.md"; ck_run "diff: findings present but a target is missing" 2 --base "${ck_lb}" "${ck_lh}"
+
+# 確定の行が本文で引く文書（*.md）は、入力の中か 1 つ上で base と head を比べる。照合できなければ検査不能。
+ck_dr="$(ck_row ZZA-1 確定 "${ck_ev} 05-tasks.md を参照")"
+ck_lay "${ck_dr}"; printf 't\n' > "${ck_lr}/b/05-tasks.md"; printf 't\n' > "${ck_lr}/h/05-tasks.md"
+ck_run "diff: referenced document unchanged" 0 --base "${ck_lb}" "${ck_lh}"; ck_d4 "doc ref same" 0 0 0 0
+ck_lay "${ck_dr}"; printf 't\n' > "${ck_lr}/b/05-tasks.md"; printf 'u\n' > "${ck_lr}/h/05-tasks.md"
+ck_run "diff: referenced document changed" 1 --base "${ck_lb}" "${ck_lh}"; ck_d4 "doc ref changed" 0 1 0 0; ck_errhas "names doc-ref" "doc-ref"
+ck_lay "${ck_dr}"; ck_run "diff: referenced document missing" 2 --base "${ck_lb}" "${ck_lh}"
+ck_lay "${ck_dr}"; printf 't\n' > "${ck_lr}/b/05-tasks.md"; ck_run "diff: referenced document only on base" 2 --base "${ck_lb}" "${ck_lh}"
+ck_lay "$(ck_row ZZA-1 確定 "${ck_ev} ../x.md")"; ck_run "diff: referenced path with .." 2 --base "${ck_lb}" "${ck_lh}"
+ck_lay "$(ck_row ZZA-1 確定 "${ck_ev} \`migration/m.md\`")"; mkdir "${ck_lr}/b/migration" "${ck_lr}/h/migration"; printf 'a\n' > "${ck_lr}/b/migration/m.md"; printf 'b\n' > "${ck_lr}/h/migration/m.md"
+ck_run "diff: referenced document in a subdirectory changed" 1 --base "${ck_lb}" "${ck_lh}"; ck_d4 "subdir doc ref changed" 0 1 0 0
 
 # base に無い ID の追加は、新規か欠番（最大番号を含む）の復活かを履歴なしでは区別できないため、番号によらず止める。移管行の削除も止める。
 ck_new "$(ck_row ZZA-1 検討中 x)" "| ZZA-5 | 移管 | x |"; ck_b="${ck_dir}"

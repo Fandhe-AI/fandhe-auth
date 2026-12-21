@@ -138,13 +138,13 @@ function init_lab() {
   SCOPE = "仮想 authenticator の範囲"
 }
 function has_label(s,   i) { for (i = 1; i <= 5; i++) if (index(s, LAB[i]) > 0) return 1; return 0 }
-# 根拠本文を返す: 根拠の印（**根拠**・根拠:・根拠：）から、最初の記録の見出し（**確定の記録**・**試験の記録**）の手前まで。印が無ければ EVF=0。
+# 根拠本文を返す: 根拠の印（**根拠**・根拠:・根拠：）から、最初の記録の語（確定の記録・試験の記録。太字でない形・「試験の記録:」の形も含む）の手前まで。印が無ければ EVF=0。
 # 記録は根拠本文ではない（記録のラベルで根拠欄のラベルの欠けを埋めない・記録の〔実機〕で仮想の根拠を実機の根拠にしない）。
 # 記録の見出しより後ろにしか印が無い行も EVF=0（止める側）。
 function evid(body,   p, q, r, c) {
   c = body
-  q = index(c, "**確定の記録**"); if (q > 0) c = substr(c, 1, q - 1)
-  q = index(c, "**試験の記録**"); if (q > 0) c = substr(c, 1, q - 1)
+  q = index(c, "確定の記録"); if (q > 0) c = substr(c, 1, q - 1)
+  q = index(c, "試験の記録"); if (q > 0) c = substr(c, 1, q - 1)
   p = index(c, "**根拠**"); q = index(c, "根拠:"); r = index(c, "根拠：")
   if (q > 0 && (p == 0 || q < p)) p = q
   if (r > 0 && (p == 0 || r < p)) p = r
@@ -326,6 +326,7 @@ END {
   if (ENVIRON["PLAN_DIFF"] == "1") fnd("stage3-target", "02-poc-plan.md", 0, "-")
   if (ENVIRON["POC_DIFF"] == "1") fnd("stage3-target", "03-poc", 0, "-")
   if (ENVIRON["TEXT_DIFF"] == "1") fnd("stage3-target", "non-row-lines", 0, "-")
+  if (ENVIRON["DOCREF_DIFF"] == "1") fnd("stage3-target", "doc-ref", 0, "-")
   split("confirm-without-record stage3-target bad-confirm-record confirm-record-on-pending", cats, " ")
   for (i = 1; i <= 4; i++) { printf "count: %s=%d\n", cats[i], C[cats[i]] + 0; tot += C[cats[i]] }
   exit (tot > 0) ? 1 : 0
@@ -439,12 +440,40 @@ else
   prc=0
   diff -r -q -- "${bp}/03-poc" "${hp}/03-poc" > /dev/null 2>&1 || prc=$?
   case "${prc}" in 0) ;; 1) pd=1 ;; *) echo "error: cannot compare 03-poc/; no result" >&2; exit 2 ;; esac
+  # 確定の行が本文で引く文書のパス（*.md）: 01-brainstorm.md・02-poc-plan.md・03-poc/ は上の全文の比較に任せ、他は入力の中か入力の 1 つ上で base と head を比べる。
+  # 照合できない参照（..・絶対パス・書式の外・どちらかの側に無い・通常のファイルでない・symlink）は検査不能（2）。
+  awk -F '\t' '$2 == "conf" { r = $6; while (match(r, "[A-Za-z0-9._/-]+\\.md")) { print substr(r, RSTART, RLENGTH); r = substr(r, RSTART + RLENGTH) } }' "${TMP_DIR}/base.tsv" "${TMP_DIR}/head.tsv" | sort -u > "${TMP_DIR}/docrefs.txt" || exit 2
+  ddr=0
+  while IFS= read -r ref; do
+    [ -n "${ref}" ] || continue
+    pth="${ref#docs/spec/}"
+    case "${pth}" in
+      /* | *..* | .*) echo "error: a document reference cannot be resolved; no result" >&2; exit 2 ;;
+      01-brainstorm.md | 02-poc-plan.md | 03-poc/*) continue ;;
+    esac
+    pth="${pth#04-behavior/}"
+    if [ -e "${BASE_DIR}/${pth}" ] || [ -e "${HEAD_DIR}/${pth}" ]; then ba="${BASE_DIR}/${pth}"; ha="${HEAD_DIR}/${pth}"; else ba="${bp}/${pth}"; ha="${hp}/${pth}"; fi
+    if [ -e "${ba}" ] && [ -e "${ha}" ]; then
+      for q in "${ba}" "${ha}"; do
+        if [ ! -f "${q}" ] || [ -L "${q}" ] || [ ! -r "${q}" ]; then
+          echo "error: a referenced document is not a regular readable file; no result" >&2
+          exit 2
+        fi
+      done
+      files_differ "${ba}" "${ha}" || ddr=1
+    elif [ -e "${BASE_DIR}/${pth}" ] || [ -e "${HEAD_DIR}/${pth}" ]; then
+      ddr=1
+    else
+      echo "error: a referenced document is missing on one side; no result" >&2
+      exit 2
+    fi
+  done < "${TMP_DIR}/docrefs.txt"
   {
     awk '{ printf "B\t%s\n", $0 }' "${TMP_DIR}/base.tsv"
     awk '{ printf "H\t%s\n", $0 }' "${TMP_DIR}/head.tsv"
   } > "${TMP_DIR}/both.tsv"
   arc=0
-  README_DIFF="${rd}" TEXT_DIFF="${td}" BRAIN_DIFF="${bd}" PLAN_DIFF="${ppd}" POC_DIFF="${pd}" DIFF_WATCH_IDS="ACPT-7 ${SEED_IDS}" awk -f "${TMP_DIR}/lib.awk" -f "${TMP_DIR}/diff.awk" "${TMP_DIR}/both.tsv" || arc=$?
+  README_DIFF="${rd}" TEXT_DIFF="${td}" BRAIN_DIFF="${bd}" PLAN_DIFF="${ppd}" POC_DIFF="${pd}" DOCREF_DIFF="${ddr}" DIFF_WATCH_IDS="ACPT-7 ${SEED_IDS}" awk -f "${TMP_DIR}/lib.awk" -f "${TMP_DIR}/diff.awk" "${TMP_DIR}/both.tsv" || arc=$?
   [ "${arc}" -le 1 ] || { echo "error: cannot run the check; no result" >&2; exit 2; }
   rc="${arc}"
   if [ "${rc}" -ne 0 ]; then
