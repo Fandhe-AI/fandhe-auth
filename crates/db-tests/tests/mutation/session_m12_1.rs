@@ -169,6 +169,15 @@ impl SessionExpirySeed for SimSessions {
 }
 
 impl SessionStore for SimSessions {
+    fn insert_session(
+        &self,
+        _record: fandhe_auth_core::db_contract::Recorded<
+            fandhe_auth_core::db_contract::SessionRecord,
+        >,
+    ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
+    {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
     fn authenticate_session(
         &self,
         _presented: &fandhe_auth_core::db_contract::PresentedSession,

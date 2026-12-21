@@ -14,7 +14,7 @@ use fandhe_auth_secret::SecretString;
 
 use super::{
     PrincipalId, Recorded, SessionAuthentication, SessionOriginRevocation, SessionReauthentication,
-    SessionScopeAssignment, StoreError,
+    SessionRecord, SessionScopeAssignment, StoreError,
 };
 
 /// 認証セッションの内部識別子（不透明な文字列。仮称）。
@@ -206,6 +206,7 @@ impl PrincipalSessionSummary {
 ///
 /// TASK-608 2/8 で `list_principal_sessions` も同じ形の必須メソッドとして足した。
 /// TASK-625 1/6 で `authenticate_session` も同じ形の必須メソッドとして足した。
+/// TASK-213 3/8 で `insert_session` を既定の実装つき（未対応の誤り）で足した。
 ///
 /// 原子的な単位: 延長は未失効のときだけの 1 つの条件付きの更新、失効も 1 更新（AUDB-21）。
 ///
@@ -214,10 +215,16 @@ impl PrincipalSessionSummary {
 ///     PrincipalId, PrincipalSessionSummary, Recorded, SessionAuthentication, SessionId, SessionOriginRevocation,
 ///     SessionReauthentication,
 ///     SessionRevocation, SessionScopeAssignment, SessionStore, StoreError,
-///     AuthenticatedSession, PresentedSession,
+///     AuthenticatedSession, PresentedSession, SessionRecord,
 /// };
 /// struct Unit;
 /// impl SessionStore for Unit {
+///     fn insert_session(
+///         &self,
+///         _record: Recorded<SessionRecord>,
+///     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+///         std::future::ready(Err(StoreError::Unknown))
+///     }
 ///     fn authenticate_session(
 ///         &self,
 ///         _presented: &PresentedSession,
@@ -284,6 +291,35 @@ impl PrincipalSessionSummary {
 // TODO(TASK-376): 失効の 2 操作（`revoke_session`・`revoke_sessions_by_connection`）を残すか畳むか、通知の義務を足すかは未決（決める人は利用者）。
 // 通知の記録を伴う失効は `RevocationStore::revoke_session_with_notice`（AUDB-62）。それまで既存の 2 操作は通知の記録を約束しない。
 pub trait SessionStore: Send + Sync {
+    /// ログイン直後のセッション行を作って保存する（`SESS-2`・`SESS-13`・`HOST-11`）。
+    ///
+    /// - 受け取るもの: 値のハッシュだけを持つ [`SessionRecord`]。平文の値は型の上で入らない（`SESS-2`）。
+    /// - 原子性: 行・本人の結び付き・[`Recorded`] の記録を 1 つの原子的な操作で書く。どれかが書けなければ全体を失敗にし、
+    ///   「行だけ」「記録だけ」「本人なしの行」を残さない（`HOST-11`・`HOST-12`・`AUDB-2`）。型では縛れない実装の義務。
+    /// - 本人: 同じ単位で結び付ける。作った行は `list_principal_sessions` と本人単位の失効の対象になる（`AUDB-47`）。
+    /// - 重複: 値のハッシュか系譜 ID が既にある行と重なれば、保存も上書きもせず
+    ///   [`StoreError::Rejected`]（[`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered)）を返す。どちらが重なったかは区別しない。再試行しない（`AUDB-30`）。
+    /// - 時刻: 記録の時刻を含め `record` の欄だけを使い、DB の時計を読まない（`AUDB-16`）。成否不明は `Unknown`（`AUDB-28`）。
+    ///   DB の誤りコード・問い合わせ文を出さない（`AUDB-5`）。
+    ///
+    /// 呼び出し側の義務: 記録の種別に `ChangeKind::Issuance` を含める（型では縛れない）。スコープは保存しない
+    /// （`assign_session_scope` で別に保存し、未保存は `session_authentication` が fail-closed で読む）。
+    ///
+    /// 未決（決める人は利用者）: 名前、系譜 ID・`SessionId`・値の関係（`TASK-213`）、期限が作成時刻以前の行を契約で拒否するか、拒否の種別。
+    /// この宣言だけで `SESS-2`・`SESS-13` を満たしたと読まない（`ACPT-7`）。
+    ///
+    /// 既定の実装は何も書かず未対応の誤り（`StoreError::unsupported()`）を返す（fail-closed。未対応を成功と読ませない。`HOST-23`）。
+    /// 既存の実装を壊さずに足すための既定で、保存する実装は必ず上書きする。
+    fn insert_session(
+        &self,
+        record: Recorded<SessionRecord>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        async move {
+            let _ = record;
+            Err(StoreError::unsupported())
+        }
+    }
+
     /// 提示されたセッションの値から（セッション ID, 本人）を 1 回の操作で引く（`AUDB-59`。検討中）。
     ///
     /// - 読み取り専用: 行も記録も変えない。延長（`touch_session`）はしない。
