@@ -1,0 +1,14 @@
+# 検証部の間の対照表（TASK-353 8/8・SIGN-5・SIGN-17）。core と client で同一の内容を置く。
+valid accept
+alg_none alg_not_allowed
+alg_hs256 alg_not_allowed
+alg_rewritten alg_not_allowed
+alg_outside_allowlist alg_not_allowed
+key_alg_mismatch key_alg_mismatch
+unknown_kid unknown_kid
+foreign_signature bad_signature
+iss_mismatch iss_mismatch
+aud_mismatch aud_mismatch
+expired_past expired
+exp_equal_now expired
+exp_one_second_ahead accept

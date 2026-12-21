@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 
 use fandhe_auth_secret::SecretString;
 
+mod cross_verifier_agreement;
 mod redaction;
 mod rejection_matrix;
 mod stages;
