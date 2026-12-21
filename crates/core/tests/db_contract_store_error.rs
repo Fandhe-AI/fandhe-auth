@@ -13,6 +13,7 @@ fn classify(k: u8) -> StoreError {
         5 => StoreError::Rejected(Rejection::CapacityReached),
         6 => StoreError::Rejected(Rejection::AlreadyLinked),
         7 => StoreError::Rejected(Rejection::LastLoginMethod),
+        8 => StoreError::Rejected(Rejection::Collision),
         _ => StoreError::Unknown,
     }
 }
@@ -38,6 +39,7 @@ fn rejection_kinds_are_readable_outside_crate() {
         Rejection::CapacityReached,
         Rejection::AlreadyLinked,
         Rejection::LastLoginMethod,
+        Rejection::Collision,
     ];
     for (i, w) in want.into_iter().enumerate() {
         let e = classify(u8::try_from(i + 1).unwrap());

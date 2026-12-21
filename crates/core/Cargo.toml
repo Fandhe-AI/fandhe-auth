@@ -31,6 +31,10 @@ unicode-normalization = { version = "0.1.26", default-features = false }
 # 既に Cargo.lock にある版・同じ feature（crates/trial-deps と同じ）。範囲は fandhe-auth-core の dev-dependencies だけで、本番の依存の木に入れない
 # （D-2026-12-14-1 の (3)(c) の常設の承認。期限 2027-06-14）。
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+# 試験専用: `UserCodeHmac` が `Serialize` を実装しないことの否定の型試験で、trait 名を指すためだけに使う（SECR-17。derive・feature なし）。
+# 既に Cargo.lock にある版（secret の任意の依存と同じ）。範囲は fandhe-auth-core の dev-dependencies だけで、本番の依存の木に入れない
+# （D-2026-12-14-1 の (3)(c) の常設の承認。期限 2027-06-14）。
+serde = { version = "1.0.230", default-features = false }
 
 [lints]
 workspace = true
