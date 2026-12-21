@@ -42,6 +42,23 @@ cargo +nightly fuzz run <対象> "$tmp/c" -- \
 
 合否: 2 対象とも panic 0 件（artifacts は空）。
 
+### 2026-12-21 の追記（c1b32c0d の修正の後）
+
+上の 300 秒の記録（`external_assertion_inputs` の 23873193 回、`plugin_registry_register` の 15530187 回）は、`c1b32c0d` の修正の前のコードで流したものである。
+`c1b32c0d` で `external_assertion_inputs` に `ConnectionId`・`PluginId`・`AssertionIssuer` の非正規化の確認を足したため、この対象を修正後のコードで回し直した。
+`plugin_registry_register` は回し直していない（上の記録のまま、修正前のコードのもの）。
+
+- 実行したコード: コミット `c1b32c0d`（作業ツリーに未コミットの差分なし）
+- 日付（UTC）: 2026-12-21
+- `cargo +nightly --version`・`cargo fuzz --version`: 上の記録と同じ（cargo 1.102.0-nightly (f93c676e3 2026-11-15)・cargo-fuzz 0.13.2）
+- 条件: 上の「実行の命令」と同じ（`-max_total_time=300 -timeout=10 -rss_limit_mb=2048`、空の corpus から開始、corpus・artifacts・ログはリポジトリの外の一時ディレクトリに受け、終了後に消した）
+
+| 対象 | 指定 | 実行回数と秒数 | 終了コード | crash・timeout・OOM | artifacts の件数 |
+| --- | --- | --- | --- | --- | --- |
+| `external_assertion_inputs` | 300 秒 | Done 24213622 runs in 301 second(s) | 0 | 0 件 | 0 件 |
+
+事実の記録のみで、結果の判定はここに書かない（`ACPT-7`）。
+
 ## 限界
 
 - `ExternalAssertion` そのものは `VerificationScope` が crate 外から作れないため対象外で、単体試験が持つ。
