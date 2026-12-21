@@ -17,7 +17,7 @@ use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeBinding, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, ChangeKind,
     Contact, CredentialId, DeviceRequestId, DeviceRequestStore, InvitationRedemption,
     InvitationStore, IssuedTokenSet, NewAuthCode, NewDeviceRequest, NewRefresh,
-    PresentedInvitation, PresentedRefresh, PrincipalId, Recorded, RefreshJti,
+    PresentedInvitation, PresentedRefresh, PrincipalId, Recorded, RecoveryCodeStore, RefreshJti,
     RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome, RegistrationBinding,
     Rejection, SessionId, SessionRevocation, SessionStore, StoreError, TokenStore, UserCodeHmac,
     WebauthnStateId,
@@ -405,13 +405,22 @@ pub async fn run_all(pool: &PgPool) -> IssuedRun {
 /// 全種類を流す。refresh だけ渡された store で流す。種類の中は順に、種類どうしは並行に流す。
 pub async fn run_with<S: TokenStore + RefreshSeed>(pool: &PgPool, tokens: &S) -> IssuedRun {
     let recovery_store = PgRecoveryCodeStore::new(pool.clone());
+    run_with_stores(pool, tokens, &recovery_store).await
+}
+
+/// 全種類を流す。refresh と復旧コードを渡された store で流す（変異の試験用。TASK-505 5/6）。
+pub async fn run_with_stores<S: TokenStore + RefreshSeed, R: RecoveryCodeStore>(
+    pool: &PgPool,
+    tokens: &S,
+    recovery: &R,
+) -> IssuedRun {
     let (s, r, c, i, d, (rv_issued, recovery, recovery_probe)) = tokio::join!(
         sessions(pool),
         refreshes(tokens),
         auth_codes(pool),
         invitations(pool),
         device_requests(pool),
-        recovery_codes(&recovery_store),
+        recovery_codes(recovery),
     );
     let stage = StageLabel::new(STAGE).expect("stage");
     let mut registry = ValueRegistry::new();
@@ -501,5 +510,42 @@ pub fn read_m25_1(c: &CheckedScan) -> M25Reading {
         refresh_matches: sum(true),
         other_matches: sum(false),
         jwt: c.main.jwt_matches(),
+    }
+}
+
+/// 1 種類だけの一致を見る判定の読み（件数だけ。値は持たない。SECR-23）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KindReading {
+    pub controls_passed: bool,
+    pub unscannable: usize,
+    pub kind_matches: usize,
+    pub other_matches: usize,
+}
+
+impl KindReading {
+    /// 対象の種類だけに一致があり、対照が通り、検査不能が無いときだけ検知とみなす。
+    pub fn detected(&self) -> bool {
+        self.controls_passed
+            && self.unscannable == 0
+            && self.kind_matches > 0
+            && self.other_matches == 0
+    }
+}
+
+/// 走査の結果から、`kind` だけを対象にした判定を読む。
+pub fn read_only_kind(c: &CheckedScan, kind: RegistryKind) -> KindReading {
+    let sum = |is_kind: bool| -> usize {
+        c.main
+            .detections
+            .iter()
+            .filter(|d| (d.secret_kind == kind) == is_kind)
+            .map(|d| d.matches)
+            .sum()
+    };
+    KindReading {
+        controls_passed: c.controls.passed(),
+        unscannable: c.main.unscannable_total(),
+        kind_matches: sum(true),
+        other_matches: sum(false),
     }
 }
