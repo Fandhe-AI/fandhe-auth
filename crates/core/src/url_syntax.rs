@@ -1,4 +1,4 @@
-//! URL の最小限の構文検査の共有部品（`dpop::htu`・`client_registry::backchannel_logout` が使う）。
+//! URL の最小限の構文検査の共有部品（`dpop::htu`・`client_registry::backchannel_logout`・`provider_profile` が使う）。
 //! 名前解決も接続もしない（`HOST-7`）。
 
 /// URL に現れてよい文字（ASCII の可視文字から URL で使えない記号を除く）。
@@ -29,4 +29,74 @@ pub(crate) fn percent_encoding_ok(s: &str) -> bool {
             || b.get(i + 1..i + 3)
                 .is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit))
     })
+}
+
+/// authority（`//` の後から最初の `/`・`?`・`#` の手前まで）と、そこから後ろを分ける。
+pub(crate) fn split_authority(rest: &str) -> (&str, &str) {
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    rest.split_at(end)
+}
+
+/// authority に `@` があればユーザー情報つき。host・port の解析より前に判定する。
+pub(crate) fn has_userinfo(authority: &str) -> bool {
+    authority.contains('@')
+}
+
+/// authority を最初の `:` で host と port に分ける。角括弧の形（IPv6 リテラル）は `None`。
+pub(crate) fn split_host_port(authority: &str) -> Option<(&str, Option<&str>)> {
+    if authority.starts_with('[') {
+        return None;
+    }
+    Some(match authority.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
+    })
+}
+
+/// port。数字だけで 1〜65535。先頭ゼロは有効な表記として認める（`0443` は 443）。
+pub(crate) fn port_ok(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes().all(|b| b.is_ascii_digit())
+        && s.trim_start_matches('0').len() <= 5
+        && s.parse::<u16>().is_ok_and(|p| p != 0)
+}
+
+#[cfg(test)]
+mod authority_tests {
+    use super::*;
+
+    #[test]
+    fn dpol32_split_authority_cuts_at_first_delimiter() {
+        assert_eq!(split_authority("a.b/x?y"), ("a.b", "/x?y"));
+        assert_eq!(split_authority("a.b?y/x"), ("a.b", "?y/x"));
+        assert_eq!(split_authority("a.b#f"), ("a.b", "#f"));
+        assert_eq!(split_authority("a.b"), ("a.b", ""));
+    }
+
+    #[test]
+    fn dpol32_has_userinfo_detects_at() {
+        assert!(has_userinfo("u@h"));
+        assert!(!has_userinfo("h:80"));
+    }
+
+    #[test]
+    fn dpol32_split_host_port_cases() {
+        assert_eq!(split_host_port("[::1]:80"), None);
+        assert_eq!(split_host_port("h"), Some(("h", None)));
+        assert_eq!(split_host_port("h:80"), Some(("h", Some("80"))));
+        assert_eq!(split_host_port("h:80:90"), Some(("h", Some("80:90"))));
+        assert_eq!(split_host_port("h:"), Some(("h", Some(""))));
+    }
+
+    #[test]
+    fn dpol32_port_ok_boundaries() {
+        for ok in ["1", "0443", "65535", "0065535"] {
+            assert!(port_ok(ok), "{ok}");
+        }
+        for ng in [
+            "", "0", "000", "65536", "065536", "+80", "8a", " 80", "123456",
+        ] {
+            assert!(!port_ok(ng), "{ng}");
+        }
+    }
 }
