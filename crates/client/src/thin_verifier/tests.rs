@@ -14,6 +14,7 @@ mod logout_token_length;
 mod redaction;
 mod rejection_matrix;
 mod settings_required;
+mod sign50_policy_values;
 mod stages;
 
 use super::*;

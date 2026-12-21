@@ -122,3 +122,35 @@ spec の本文・他所有者（`fandhe-backend`）の値と本文は写さず�
 `SIGN-49`・`SIGN-50` を満たしたとは言わない（未評価。`ACPT-7`・`CG-2`）。規則 1 の確認の記録（`D-2026-12-03-20` の (4)(c)(i)）と `LIB-15` の判定には当たらない。
 
 判定者・日付・結果: （空。人が記入する）
+
+## 3/8 iss・typ・方式の検査と org_id を要求しないこと（#1221）
+
+基準: 実装の base（`973e1329`）。この段では本番コードを変えず、試験で固定する。
+
+### 1. 所在
+
+- 検査の本体は `TASK-672` 2/6・3/6 の既存のコード（`thin_verifier.rs`）。対応する型と関数は `ExpectedIssuer::new`・`TokenKind::typ`・`check_header`・`AllowedAlg`・`check_claims`。
+- 許可リストの組み立ての経路は `TASK-324`、値の契約の文書は 7/8 が持つ。
+
+### 2. 受け入れ条件と試験の対応
+
+| 条件 | 試験（`thin_verifier/tests/sign50_policy_values.rs`） |
+| --- | --- |
+| `iss` は https（AC1） | `sign50_issuer_production_entry_accepts_https_only`・`sign50_access_token_with_http_iss_is_rejected` |
+| `typ` は `at+jwt`（AC1） | `sign50_access_typ_is_exactly_at_jwt` |
+| 方式は ES256 と RS256（AC1） | `sign50_es256_and_rs256_are_both_accepted_on_access_path`・`sign50_none_hs_and_other_algs_never_reach_the_port` |
+| `org_id` を要求しない（AC2。`SIGN-13` の (イ)） | `sign50_sign13_access_does_not_require_org_claims` |
+
+既存の `stages.rs`・`rejection_matrix.rs`・`settings_required.rs`・`issuer_production.rs` の試験も同じ値を別の角度で確かめる。
+
+### 3. 未決・限界
+
+- `org_id` を持つ本人トークンを受理するか拒否するかは未決で、人が決める。試験は固定していない。
+- `SIGN-13` の (ア)（`org_id` 必須の経路）はこの crate の範囲外。
+- 本物の署名と解析が無く、偽の口による確認にとどまる（`TODO(TASK-685)`・`TODO(TASK-672)`）。
+- `REQ-16` 0.5.0 との対照は 1/8 の手順による。
+- 開発用の発行者の入口を足す別の変更が入ったら、本番の入口 `new` が https だけのままであることを読み直す。
+
+`SIGN-49`・`SIGN-50` を満たしたとは言わない（`ACPT-7`・`CG-2`）。規則 1 の確認の記録（`D-2026-12-03-20` の (4)(c)(i)）と `LIB-15` の判定には当たらない。
+
+判定者・日付・結果: （空。人が記入する）
