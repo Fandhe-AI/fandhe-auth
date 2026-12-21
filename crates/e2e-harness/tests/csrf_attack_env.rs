@@ -20,7 +20,11 @@ fn http(port: u16, host: &str, method: &str, target: &str, extra: &[&str]) -> St
         req.push_str(e);
         req.push_str("\r\n");
     }
-    if method == "POST" {
+    // Content-Length は 1 本だけ送る（2 本だと重複の拒否経路になり、上限の検査を確かめられない）。
+    let has_len = extra
+        .iter()
+        .any(|e| e.to_ascii_lowercase().starts_with("content-length:"));
+    if method == "POST" && !has_len {
         req.push_str("Content-Length: 0\r\n");
     }
     req.push_str("Connection: close\r\n\r\n");
@@ -280,10 +284,20 @@ fn form_routes_reject_get_and_oversized_body() {
         &host,
         "POST",
         "/memo",
-        &["Content-Length: 999999"],
+        &["Content-Length: 4097"],
     );
     assert!(status(&r).contains("400"));
     assert!(env.attempts().is_empty());
+    // 上限ちょうど（4096）の本文は 400 にならない。400 が本文の上限超過によることの対照。
+    let mut s = TcpStream::connect(("127.0.0.1", env.port(Role::Target))).expect("connect");
+    let head = format!(
+        "POST /memo HTTP/1.1\r\nHost: {host}\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n"
+    );
+    s.write_all(head.as_bytes()).expect("write");
+    s.write_all(&[b'a'; 4096]).expect("write body");
+    let mut out = String::new();
+    let _ = s.read_to_string(&mut out);
+    assert!(!status(&out).contains("400"), "{out}");
 }
 
 #[test]

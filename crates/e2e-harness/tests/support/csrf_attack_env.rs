@@ -379,8 +379,7 @@ fn route(sh: &Shared, role: Role, method: &str, path: &str, head: &str) -> Resp 
             sh.probes.lock().expect("lock").push(p);
             html("<!doctype html><html><body>probe</body></html>".into(), vec![])
         }
-        (Role::Target, "POST", p) if FormKind::from_path(p).is_some() => {
-            let form = FormKind::from_path(p).expect("form");
+        (Role::Target, "POST", p) if let Some(form) = FormKind::from_path(p) => {
             let probe = classify(sh, head);
             sh.attempts.lock().expect("lock").push(Attempt { form, probe });
             html("<!doctype html><html><body><p id=\"received\">received</p></body></html>".into(), vec![])
