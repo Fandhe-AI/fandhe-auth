@@ -10,7 +10,7 @@
 //! `alg` の書き換えは `alg_not_allowed`（SIGN-5）。署名の部・`kid`・鍵は見ない。
 //! 署名の段（TASK-353 の 4/8。`signature_stage`）: `kid` で鍵の集合から鍵を引き、鍵の方式の食い違い・署名の不一致を拒む
 //! （`unknown_kid`・`key_alg_mismatch`・`bad_signature`。SIGN-5・SIGN-6）。鍵は組込み先が型付きで渡す集合だけから引き、
-//! ヘッダの `jwk`・`jku`・`x5u`・`x5c` から取る口は置かない（SIGN-16）。範囲外: JWKS の解析・`typ` の照合（SIGN-10）・本番の口の実装（TODO(#436)）。
+//! ヘッダの `jwk`・`jku`・`x5u`・`x5c` から取る口は置かない（SIGN-16）。`typ` は `alg` の次・`kid` の前に完全一致で照合する（TASK-351 の 3/6。SIGN-10・SIGN-14・SIGN-15）。範囲外: JWKS の解析・本番の口の実装（TODO(#436)）。
 //! クレームの段（TASK-353 の 5/8。`claims_stage`）: 署名の段を通ったペイロードの `iss`・`aud`・`exp` を照合する
 //! （`iss_mismatch`・`aud_mismatch`・`expired`。SIGN-5・SIGN-17）。`exp == now`（同じ秒の全ミリ秒）の拒否の境界は `exp_boundary_tests`（TASK-353 の 6/8）。
 //! 導く構成との対照（TASK-353 の 7/8。`derived_allowlist_control_tests`）: 試験の中だけのモデルで、本番に導く経路は置かない（SIGN-6）。
@@ -150,6 +150,9 @@ pub(crate) enum VerifyRejection {
     AudMismatch,
     /// `exp` を過ぎている（`now >= exp`。SIGN-5・SIGN-17。許容幅は置かない）。
     Expired,
+    /// ヘッダの `typ` が、設定の種別の綴りと大文字小文字を区別して完全一致しない・欠落・文字列でない
+    /// （SIGN-10・SIGN-14・SIGN-15）。綴り `typ_mismatch` は PoC と client に揃えた〔提案〕で、人の確認待ち。
+    TypMismatch,
 }
 
 impl VerifyRejection {
@@ -164,6 +167,7 @@ impl VerifyRejection {
             Self::IssMismatch => "iss_mismatch",
             Self::AudMismatch => "aud_mismatch",
             Self::Expired => "expired",
+            Self::TypMismatch => "typ_mismatch",
         }
     }
 }
@@ -179,6 +183,7 @@ impl fmt::Debug for VerifyRejection {
             Self::IssMismatch => "IssMismatch",
             Self::AudMismatch => "AudMismatch",
             Self::Expired => "Expired",
+            Self::TypMismatch => "TypMismatch",
         })
     }
 }
@@ -188,6 +193,7 @@ impl fmt::Debug for VerifyRejection {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct AlgAllowlist {
     alg: SigningAlg,
+    kind: TokenKind,
 }
 
 impl AlgAllowlist {
@@ -218,9 +224,10 @@ fn header_alg(token: &str) -> Result<String, VerifyRejection> {
         .ok_or(VerifyRejection::AlgNotAllowed)
 }
 
-/// ヘッダの `alg`・`kid`（エスケープを解いた文字列。欠落・文字列でない値は `None`）。
+/// ヘッダの `alg`・`typ`・`kid`（エスケープを解いた文字列。欠落・文字列でない値は `None`）。
 struct ParsedHeader {
     alg: Option<String>,
+    typ: Option<String>,
     kid: Option<String>,
 }
 
@@ -244,6 +251,7 @@ fn parse_header(token: &str) -> Result<ParsedHeader, VerifyRejection> {
     };
     Ok(ParsedHeader {
         alg: get("alg"),
+        typ: get("typ"),
         kid: get("kid"),
     })
 }
@@ -251,7 +259,10 @@ fn parse_header(token: &str) -> Result<ParsedHeader, VerifyRejection> {
 impl VerifierConfig {
     /// 登録の方式だけの許可リスト（SIGN-5・SIGN-6）。
     pub(crate) fn allowlist(&self) -> AlgAllowlist {
-        AlgAllowlist { alg: self.alg }
+        AlgAllowlist {
+            alg: self.alg,
+            kind: self.kind,
+        }
     }
 }
 
@@ -293,3 +304,5 @@ mod key_mixup_tests;
 mod signature_stage;
 #[cfg(test)]
 mod signature_stage_tests;
+#[cfg(test)]
+mod typ_match_tests;
