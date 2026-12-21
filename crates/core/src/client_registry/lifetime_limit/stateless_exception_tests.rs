@@ -49,6 +49,7 @@ pub(super) fn entry(id: &str, lifetime: i64, first_party: bool, mark: bool) -> R
 fn load(entries: Vec<RegistrationEntry>, l: u64, max: u64) -> Result<usize, ()> {
     load_registrations(
         entries,
+        crate::provider_profile::ProviderProfile::Production,
         CommonLifetimeMax::new(u64::MAX),
         FirstPartyRpLifetimeMax::new(l),
         StatelessExceptionLifetimeMax::new(max),
@@ -100,6 +101,7 @@ fn ocl10_debug_of_the_limit_does_not_show_the_value() {
 fn ocl10_loader_always_applies_the_exception_and_rejects_all() {
     let e = load_registrations(
         vec![entry("a", 120, false, true), entry("b", 121, false, true)],
+        crate::provider_profile::ProviderProfile::Production,
         CommonLifetimeMax::new(u64::MAX),
         FirstPartyRpLifetimeMax::new(u64::MAX),
         StatelessExceptionLifetimeMax::new(120),
@@ -122,6 +124,7 @@ fn ocl10_loader_always_applies_the_exception_and_rejects_all() {
 fn ocl10_first_party_limit_still_applies_to_a_marked_registration() {
     let e = load_registrations(
         vec![entry("a", 301, true, true)],
+        crate::provider_profile::ProviderProfile::Production,
         CommonLifetimeMax::new(u64::MAX),
         FirstPartyRpLifetimeMax::new(300),
         StatelessExceptionLifetimeMax::new(u64::MAX),
@@ -137,6 +140,7 @@ fn ocl10_first_party_limit_still_applies_to_a_marked_registration() {
 fn ocl10_load_rejection_text_does_not_contain_the_values() {
     let e = load_registrations(
         vec![entry("a", 7_654_321, false, true)],
+        crate::provider_profile::ProviderProfile::Production,
         CommonLifetimeMax::new(u64::MAX),
         FirstPartyRpLifetimeMax::new(u64::MAX),
         StatelessExceptionLifetimeMax::new(1_234_567),

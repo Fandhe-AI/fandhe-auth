@@ -743,18 +743,6 @@ fn ocl13_loaded_userinfo_bcl_is_rejected_with_index() {
     );
 }
 
-fn load_with_profile(
-    entries: Vec<RegistrationEntry>,
-    profile: ProviderProfile,
-) -> Result<LoadedRegistrations, RegistrationLoadError> {
-    load_with_limit(
-        entries,
-        profile,
-        CommonLifetimeMax::new(u64::MAX),
-        FirstPartyRpLifetimeMax::new(u64::MAX),
-    )
-}
-
 fn bcl_items(uri: &str) -> Vec<(&'static str, V)> {
     with("backchannel_logout_uri", t(uri))
 }
