@@ -20,7 +20,7 @@
 ### 2. 前提の確認
 
 - #47（`TASK-6`）・#321（`TASK-668`）・#338（`TASK-672`）の issue は CLOSED。閉じていることは合格の判定ではない。
-- `deny.toml` は `[graph]`・`[advisories]`・`[licenses]`・`[bans]`・`[sources]` を持ち、`advisories.ignore = []`、bans の `rsa` の deny が 1 件、`skip`・`skip-tree`・`allow-wildcard-paths`・`allow-git` は無い。
+- `deny.toml` は `[graph]`・`[advisories]`・`[licenses]`・`[bans]`・`[sources]` を持ち、`advisories.ignore = []`、bans の `rsa` の deny が 1 件、`skip`・`skip-tree`・`allow-wildcard-paths` は無く、`allow-git` は空（`[]`）である。
 - 例外の設定のファイル（`deny.toml` 以外の `deny*.toml`）は追跡されていない。`[[licenses.exceptions]]` は r-efi の 1 件だけ（承認の記録は `D-2026-12-19-12`）。今の r-efi は MIT で通るので使われない。
 - `TASK-672` の限界: client の検証部の暗号 crate はまだ採用されておらず、採用したら流し直しが要る（`docs/records/task-672-thin-verifier.md`）。
 
