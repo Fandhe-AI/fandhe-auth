@@ -136,7 +136,7 @@ fi
 # ---------------------------------------------------------------- check-crate-deps: dev 限定の許可
 # load-harness -> it-harness・rp-stub は dev の辺に限って許可する。normal・build に移したら拒否する。
 # 使い捨ての workspace を作って実際のスクリプトで検証する（cargo が無い環境では実行しない）。
-if command -v cargo > /dev/null 2>&1; then
+if command -v cargo > /dev/null 2>&1 && command -v python3 > /dev/null 2>&1 && python3 -I -c 'import tomllib' > /dev/null 2>&1; then
   # cm_table <fixture> [<区分>|<crates/名前>]...: 検査が読む対応表（coding-rust.md の節）を fixture に書く（#6356）。
   cm_table() {
     local fx="$1" row bt=$'\x60'
@@ -156,14 +156,14 @@ if command -v cargo > /dev/null 2>&1; then
   printf '[workspace]\nresolver = "2"\nmembers = ["crates/*"]\n' > "${deps_fx}/Cargo.toml"
   for c in it-harness rp-stub; do
     mkdir -p "${deps_fx}/crates/${c}/src"
-    printf '[package]\nname = "fandhe-auth-%s"\nversion = "0.0.0"\nedition = "2021"\n' "${c}" > "${deps_fx}/crates/${c}/Cargo.toml"
+    printf '[package]\nname = "fandhe-auth-%s"\nversion = "0.0.0"\nedition = "2021"\npublish = false\n' "${c}" > "${deps_fx}/crates/${c}/Cargo.toml"
     : > "${deps_fx}/crates/${c}/src/lib.rs"
   done
   cm_table "${deps_fx}" "試験専用|crates/it-harness" "試験専用|crates/rp-stub" "試験専用|crates/load-harness"
   mkdir -p "${deps_fx}/crates/load-harness/src"
   : > "${deps_fx}/crates/load-harness/src/lib.rs"
   for section in dev-dependencies dependencies build-dependencies; do
-    printf '[package]\nname = "fandhe-auth-load-harness"\nversion = "0.0.0"\nedition = "2021"\n\n[%s]\nfandhe-auth-it-harness = { path = "../it-harness" }\nfandhe-auth-rp-stub = { path = "../rp-stub" }\n' "${section}" > "${deps_fx}/crates/load-harness/Cargo.toml"
+    printf '[package]\nname = "fandhe-auth-load-harness"\nversion = "0.0.0"\nedition = "2021"\npublish = false\n\n[%s]\nfandhe-auth-it-harness = { path = "../it-harness" }\nfandhe-auth-rp-stub = { path = "../rp-stub" }\n' "${section}" > "${deps_fx}/crates/load-harness/Cargo.toml"
     rm -f "${deps_fx}/Cargo.lock"
     rc=0
     deps_out="$(cd "${deps_fx}" && export HOME="${real_home}" && cargo generate-lockfile --offline 2>&1 && "${HOOK_BASH}" scripts/check-crate-deps.sh 2>&1)" || rc=$?
@@ -186,11 +186,11 @@ if command -v cargo > /dev/null 2>&1; then
   cd_fx="${work_dir}/crate-deps-client-fx"
   mkdir -p "${cd_fx}/scripts"
   cp "${HOOKS_DIR}/../check-crate-deps.sh" "${HOOKS_DIR}/../lib.sh" "${cd_fx}/scripts/"
-  printf '[workspace]\nresolver = "2"\nmembers = ["crates/*"]\n' > "${cd_fx}/Cargo.toml"
+  printf '[workspace]\nresolver = "2"\nmembers = ["crates/*"]\n\n[workspace.package]\npublish = false\n' > "${cd_fx}/Cargo.toml"
   cm_table "${cd_fx}" "段階 1|crates/secret" "段階 1|crates/core" "段階 1|crates/db-tests" "段階 1|crates/client"
   cd_write() {
     mkdir -p "${cd_fx}/crates/$1/src"
-    printf '[package]\nname = "fandhe-auth-%s"\nversion = "0.0.0"\nedition = "2021"\n%s\n' "$1" "$2" > "${cd_fx}/crates/$1/Cargo.toml"
+    printf '[package]\nname = "fandhe-auth-%s"\nversion = "0.0.0"\nedition = "2021"\npublish.workspace = true\n%s\n' "$1" "$2" > "${cd_fx}/crates/$1/Cargo.toml"
     : > "${cd_fx}/crates/$1/src/lib.rs"
   }
   cd_run() {
@@ -230,10 +230,10 @@ fandhe-auth-${cd_target} = { path = \"../${cd_target}\", optional = true }"
   cm_fx="${work_dir}/crate-deps-map-fx"
   mkdir -p "${cm_fx}/scripts"
   cp "${HOOKS_DIR}/../check-crate-deps.sh" "${HOOKS_DIR}/../lib.sh" "${cm_fx}/scripts/"
-  printf '[workspace]\nresolver = "2"\nmembers = ["crates/*"]\n' > "${cm_fx}/Cargo.toml"
+  printf '[workspace]\nresolver = "2"\nmembers = ["crates/*"]\n\n[workspace.package]\npublish = false\n' > "${cm_fx}/Cargo.toml"
   cm_write() {
     mkdir -p "${cm_fx}/crates/$1/src"
-    printf '[package]\nname = "fandhe-auth-%s"\nversion = "0.0.0"\nedition = "2021"\n%s\n' "$1" "$2" > "${cm_fx}/crates/$1/Cargo.toml"
+    printf '[package]\nname = "fandhe-auth-%s"\nversion = "0.0.0"\nedition = "2021"\npublish.workspace = true\n%s\n' "$1" "$2" > "${cm_fx}/crates/$1/Cargo.toml"
     : > "${cm_fx}/crates/$1/src/lib.rs"
   }
   cm_run() {
@@ -269,12 +269,71 @@ fandhe-auth-secret = { path = "../secret" }'
   cm_run "NG: category not allowed in workspace" 1 "must not be in the workspace: fandhe-auth-core"
   cm_table "${cm_fx}" "試験専用|crates/secret" "段階 1|crates/core"
   cm_run "NG: non-test crate -> test-only crate (allowed by the table)" 1 "forbidden dependency by category: fandhe-auth-core (段階 1) -> fandhe-auth-secret"
-else
-  # cargo が無いとき、CI では失敗にする（#5163 の試験を素通りさせない。part 12 と同じ形）。ローカルは skip。
-  if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
-    fail "crate-deps: cargo is required in CI" "missing prerequisite"
+  # publish の形の照合（#6510。D-2026-12-09-2 の (3)(P-20)・LIB-14）。段階 1 は継承、それ以外は publish = false の直書きだけが合格。
+  pb_fx="${work_dir}/crate-deps-publish-fx"
+  mkdir -p "${pb_fx}/scripts"
+  cp "${HOOKS_DIR}/../check-crate-deps.sh" "${HOOKS_DIR}/../lib.sh" "${pb_fx}/scripts/"
+  printf '[workspace]\nresolver = "2"\nmembers = ["crates/*"]\n\n[workspace.package]\npublish = false\n' > "${pb_fx}/Cargo.toml"
+  cm_table "${pb_fx}" "段階 1|crates/secret" "試験専用|crates/rp-stub" "段階 2|crates/backend"
+  # pb_write <名前> <publish の行（空なら無し）>
+  pb_write() {
+    mkdir -p "${pb_fx}/crates/$1/src"
+    printf '[package]\nname = "fandhe-auth-%s"\nversion = "0.0.0"\nedition = "2021"\n%s\n' "$1" "$2" > "${pb_fx}/crates/$1/Cargo.toml"
+    : > "${pb_fx}/crates/$1/src/lib.rs"
+  }
+  # pb_set <secret の行> <rp-stub の行> <backend の行>
+  pb_set() { pb_write secret "$1"; pb_write rp-stub "$2"; pb_write backend "$3"; }
+  pb_run() {
+    local label="$1" want="$2" frag="${3-}" rc=0 out
+    rm -f "${pb_fx}/Cargo.lock"
+    out="$(cd "${pb_fx}" && HOME="${real_home}" cargo generate-lockfile --offline 2>&1 && HOME="${real_home}" "${HOOK_BASH}" scripts/check-crate-deps.sh 2>&1)" || rc=$?
+    if [ "${rc}" -eq "${want}" ] && { [ -z "${frag}" ] || [[ "${out}" == *"${frag}"* ]]; }; then
+      pass "crate-deps: publish: ${label}"
+    else
+      fail "crate-deps: publish: ${label}" "expected exit ${want} with '${frag}', got ${rc}: ${out}"
+    fi
+  }
+  pb_wsp='publish.workspace = true'
+  pb_f='publish = false'
+  pb_set "${pb_wsp}" "${pb_f}" "${pb_f}"
+  pb_run "OK: stage 1 inherits, others publish = false" 0 "publish: 3 manifests"
+  pb_set 'publish = { workspace = true }' "${pb_f}" "${pb_f}"
+  pb_run "OK: stage 1 inline inheritance" 0
+  pb_set "${pb_wsp}" "${pb_wsp}" "${pb_f}"
+  pb_run "NG: test-only crate inherits" 1 "publish setting does not match the stage: crates/rp-stub"
+  pb_set "${pb_wsp}" 'publish = { workspace = true }' "${pb_f}"
+  pb_run "NG: test-only crate inherits inline" 1 "publish setting does not match the stage: crates/rp-stub"
+  pb_set "${pb_wsp}" "" "${pb_f}"
+  pb_run "NG: test-only crate has no publish key" 1 "publish setting does not match the stage: crates/rp-stub"
+  pb_set "${pb_wsp}" 'publish = true' "${pb_f}"
+  pb_run "NG: test-only crate publish = true" 1 "publish setting does not match the stage: crates/rp-stub"
+  pb_set "${pb_wsp}" 'publish = []' "${pb_f}"
+  pb_run "NG: test-only crate publish = []" 1 "publish setting does not match the stage: crates/rp-stub"
+  pb_set "${pb_wsp}" "${pb_f}" "${pb_wsp}"
+  pb_run "NG: stage 2 crate inherits" 1 "publish setting does not match the stage: crates/backend"
+  pb_set "${pb_f}" "${pb_f}" "${pb_f}"
+  pb_run "NG: stage 1 crate writes publish = false" 1 "publish setting does not match the stage: crates/secret"
+  pb_set "" "${pb_f}" "${pb_f}"
+  pb_run "NG: stage 1 crate has no publish key" 1 "publish setting does not match the stage: crates/secret"
+  pb_set "${pb_wsp}" "${pb_f}" "${pb_f}"
+  pb_fake="${work_dir}/crate-deps-publish-fakebin"
+  mkdir -p "${pb_fake}"
+  printf '#!/bin/sh\nexit 1\n' > "${pb_fake}/python3"
+  chmod +x "${pb_fake}/python3"
+  rm -f "${pb_fx}/Cargo.lock"
+  pb_rc=0
+  pb_out="$(cd "${pb_fx}" && HOME="${real_home}" cargo generate-lockfile --offline 2>&1 && PATH="${pb_fake}:${PATH}" HOME="${real_home}" "${HOOK_BASH}" scripts/check-crate-deps.sh 2>&1)" || pb_rc=$?
+  if [ "${pb_rc}" -eq 2 ] && [[ "${pb_out}" == *"tomllib"* ]]; then
+    pass "crate-deps: publish: NG: python3 without tomllib is inspection failure"
   else
-    echo "ok - crate-deps # SKIP cargo not found (not counted as a pass)"
+    fail "crate-deps: publish: NG: python3 without tomllib" "expected exit 2 with 'tomllib', got ${pb_rc}: ${pb_out}"
+  fi
+else
+  # cargo か python3（tomllib）が無いとき、CI では失敗にする（#5163 の試験を素通りさせない。part 12 と同じ形）。ローカルは skip。
+  if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
+    fail "crate-deps: cargo and python3 (tomllib) are required in CI" "missing prerequisite"
+  else
+    echo "ok - crate-deps # SKIP cargo or python3 with tomllib not found (not counted as a pass)"
   fi
 fi
 
