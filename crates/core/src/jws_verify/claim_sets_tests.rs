@@ -1,5 +1,5 @@
 //! アクセストークン・ID トークンの必須・禁止クレームの集合の試験（SIGN-11・SIGN-12。TASK-352 の 1/8・2/8。〔モック〕）。
-//! ES256 は試験専用 `ring` の実署名で、署名の段を通したトークンだけを入力にする。件数の行列は #1207。
+//! ES256 は試験専用 `ring` の実署名で、署名の段を通したトークンだけを入力にする。件数の行列は `claim_presence_matrix_tests`。
 //! 通っても SIGN-11・SIGN-12（検討中）を満たしたことにはならない（ACPT-7）。失敗の表示に値を出さない（SECR-23）。
 
 use super::claim_sets::{ClaimNameSets, ID_FILL, LOGOUT_FILL, kind_fill};
