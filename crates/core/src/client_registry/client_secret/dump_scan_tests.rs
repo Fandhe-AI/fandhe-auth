@@ -129,7 +129,8 @@ fn split_blocks<'a>(d: &'a [u8], sep: &[u8]) -> Vec<&'a [u8]> {
     let mut start = 0;
     let mut i = 0;
     while i + sep.len() <= d.len() {
-        if &d[i..i + sep.len()] == sep {
+        // 区切りは行頭の `--` の行だけ。値の末尾の `--` を区切りと取り違えない。
+        if (i == 0 || d[i - 1] == b'\n') && &d[i..i + sep.len()] == sep {
             out.push(&d[start..i]);
             i += sep.len();
             start = i;
