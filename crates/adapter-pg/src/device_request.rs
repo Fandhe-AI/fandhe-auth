@@ -5,11 +5,12 @@ use std::future::Future;
 
 use fandhe_auth_core::db_contract::{
     DeviceRequestId, DeviceRequestState, DeviceRequestStep, DeviceRequestStore, NewDeviceRequest,
-    Rejection, StoreError,
+    Rejection, StoreError, UserCodeHmac,
 };
 use sqlx::{PgPool, Row};
 
 const UNIQUE_CONSTRAINT: &str = "device_requests_request_id_key";
+const USER_CODE_INDEX: &str = "device_requests_user_code_hmac_active";
 
 /// 表の定義。一意は名前付きの一意制約で守る（AUDB-2）。期限は UTC ミリ秒の整数で持つ（AUDB-16）。
 /// 期限切れは状態として保存せず、時刻から導く。
@@ -17,7 +18,26 @@ pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS device_requests (\
     request_id bytea NOT NULL CHECK (octet_length(request_id) > 0), \
     state text NOT NULL CHECK (state IN ('pending', 'approved', 'denied', 'exchanged')), \
     expires_at bigint NOT NULL, \
+    user_code_hmac bytea CHECK (user_code_hmac IS NULL OR octet_length(user_code_hmac) = 32), \
     CONSTRAINT device_requests_request_id_key UNIQUE (request_id))";
+
+/// 列を足す前の表で作られた試験用の DB のための補い（試験の準備専用で migration ではない）。索引の作成より前に流す。
+pub(crate) const USER_CODE_COLUMN_SCHEMA: &str = "ALTER TABLE device_requests \
+    ADD COLUMN IF NOT EXISTS user_code_hmac bytea \
+    CHECK (user_code_hmac IS NULL OR octet_length(user_code_hmac) = 32)";
+
+/// 有効な要求（待機・承認）の間でユーザーコードの HMAC を一意にする部分一意索引（DGRT-23・AUDB-2）。
+/// 終端の状態は索引から外れる。
+pub(crate) const USER_CODE_INDEX_SCHEMA: &str = "CREATE UNIQUE INDEX IF NOT EXISTS \
+    device_requests_user_code_hmac_active ON device_requests (user_code_hmac) \
+    WHERE user_code_hmac IS NOT NULL AND state IN ('pending', 'approved')";
+
+/// 期限切れの保持を外す。期限切れは遷移せず読む口でも `Expired` なので、観測できる振る舞いは変わらない。
+const RELEASE_EXPIRED: &str = "UPDATE device_requests SET user_code_hmac = NULL \
+    WHERE user_code_hmac = $1 AND state IN ('pending', 'approved') AND expires_at <= $2";
+
+const INSERT_WITH_USER_CODE: &str = "INSERT INTO device_requests (request_id, state, expires_at, user_code_hmac) \
+    VALUES ($1, 'pending', $2, $3)";
 
 const INSERT: &str =
     "INSERT INTO device_requests (request_id, state, expires_at) VALUES ($1, 'pending', $2)";
@@ -30,7 +50,12 @@ const SELECT: &str = "SELECT state, expires_at FROM device_requests WHERE reques
 
 /// 表を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
 pub async fn install_device_request_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
-    sqlx::query(SCHEMA).execute(pool).await.map(|_| ())
+    sqlx::query(SCHEMA).execute(pool).await?;
+    sqlx::query(USER_CODE_COLUMN_SCHEMA).execute(pool).await?;
+    sqlx::query(USER_CODE_INDEX_SCHEMA)
+        .execute(pool)
+        .await
+        .map(|_| ())
 }
 
 /// `DeviceRequestStore` の参照実装。
@@ -86,6 +111,7 @@ fn classify(code: Option<&str>, constraint: Option<&str>) -> StoreError {
         (Some("23505"), Some(UNIQUE_CONSTRAINT)) => {
             StoreError::Rejected(Rejection::AlreadyRegistered)
         }
+        (Some("23505"), Some(USER_CODE_INDEX)) => StoreError::Rejected(Rejection::Collision),
         (Some("40001" | "40P01"), _) => StoreError::Retryable,
         _ => StoreError::Unknown,
     }
@@ -171,6 +197,44 @@ impl DeviceRequestStore for PgDeviceRequestStore {
         }
     }
 
+    fn insert_unique_user_code(
+        &self,
+        request: &NewDeviceRequest,
+        user_code: &UserCodeHmac,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let pool = self.pool.clone();
+        let id = request.id().as_bytes().to_vec();
+        let exp = request.expires_at_ms();
+        let hmac = user_code.expose().to_vec();
+        async move {
+            // 読んでから判定せず、書き込み 2 文を 1 つのトランザクションで流す。重複は部分一意索引が弾く。
+            let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
+            let released = sqlx::query(RELEASE_EXPIRED)
+                .bind(&hmac)
+                .bind(now_ms)
+                .execute(&mut *tx)
+                .await;
+            if let Err(e) = released {
+                let _ = tx.rollback().await;
+                return Err(classify_sqlx(&e));
+            }
+            let inserted = sqlx::query(INSERT_WITH_USER_CODE)
+                .bind(id)
+                .bind(exp)
+                .bind(hmac)
+                .execute(&mut *tx)
+                .await;
+            match inserted {
+                Ok(_) => tx.commit().await.map_err(|e| classify_sqlx(&e)),
+                Err(e) => {
+                    let _ = tx.rollback().await;
+                    Err(classify_sqlx(&e))
+                }
+            }
+        }
+    }
+
     fn approve_device_request(
         &self,
         id: &DeviceRequestId,
@@ -236,6 +300,10 @@ mod tests {
             StoreError::Rejected(Rejection::AlreadyRegistered)
         );
         assert_eq!(classify(Some("23505"), Some("other")), StoreError::Unknown);
+        assert_eq!(
+            classify(Some("23505"), Some(USER_CODE_INDEX)),
+            StoreError::Rejected(Rejection::Collision)
+        );
     }
 
     #[test]

@@ -55,16 +55,18 @@ description: >
 | `help` | Makefile の `awk`（Make 非依存の一覧は `scripts/help.sh`） | 一覧の表示のみ |
 | `doctor` | `scripts/doctor.sh` | 読み取りのみ。何も導入・更新・修復しない。必須ツール欠落時は非 0 |
 | `setup` | `scripts/setup.sh` | 冪等（再実行しても安全）。`lefthook install` と `.env` 雛形の配置のみで、既存の `.env` は上書きしない。ツール本体は導入しない |
-| `check` | `scripts/check.sh` | ソースを変更しない（自動修正しない）。editorconfig-checker + shellcheck + crypto-scan（`scripts/check-crypto-primitives.sh`。TASK-715 4/4）+ ci-needs（`scripts/check-ci-complete.sh`。TASK-6 10/10）+ secret-impl（`scripts/check-secret-impl.sh`。TASK-511 8/8）+ db-contract（`scripts/check-db-contract.sh`。TASK-584 8/8）+ audit-ids（`scripts/check-audit-ids.sh`。TASK-785 4/4）+ db-writes（`scripts/check-db-writes.sh`。TASK-663 4/4）+ test-paths（TASK-676 8/8）。CI の `check` ジョブと同一 |
+| `check` | `scripts/check.sh` | ソースを変更しない（自動修正しない）。editorconfig-checker + shellcheck + crypto-scan（`scripts/check-crypto-primitives.sh`。TASK-715 4/4）+ ci-needs（`scripts/check-ci-complete.sh`。TASK-6 10/10）+ secret-impl（`scripts/check-secret-impl.sh`。TASK-511 8/8）+ db-contract（`scripts/check-db-contract.sh`。TASK-584 8/8）+ audit-ids（`scripts/check-audit-ids.sh`。TASK-785 4/4）+ db-writes（`scripts/check-db-writes.sh`。TASK-663 4/4）+ test-paths（TASK-676 8/8）+ core-calls（`scripts/check-core-calls.sh`。TASK-659 4/8）。CI の `check` ジョブと同一 |
 | `test-hooks` | `scripts/hooks/test-hooks.sh`（入口。本体は `test-hooks-N.sh`、共有部は `test-hooks-lib.sh`） | 一時 git リポジトリで検証し作業ツリーを変更しない。依存は bash + git が基本で、part 7（crate-deps）と part 12（lib-deps）と part 22（db-deps）と part 21（non-exhaustive。clippy も要る）だけ cargo、part 13（ci-timing）と part 15（pr-base-check）だけ jq が要り（part 7 の crate-deps の試験と part 12・13・15・21・22 は、無ければローカルは TAP の `# SKIP`、CI では失敗。part 12 と part 22 の作業場所は repo の `target/` の下）、part 16（ci-needs）は script 本体が bash・awk・sort・comm・uniq・grep・cut・head・tr・wc・od・dirname・basename を使う（試験の準備は sed・cp・ln・chmod 等も使う）（part 16 に skip の経路は無く、道具が無ければ script が 2 を返す）。CI の `test-hooks` ジョブと同一 |
 | `secret-scan` | `scripts/hooks/secret-scan.sh --tracked` | 検査のみ。追跡ファイル全体の秘密情報の混入を規則表で検査し、規則 ID ごとの件数・合計・ファイル名だけを出す（値は出さない）。0 件で 0・検出で 1・検査不能で 2。CI の `secret scan (tracked files)` ジョブは `scripts/secret-scan-ci.sh` 経由で本検出器を呼ぶ（#51。TASK-6）。名前は暫定 |
 | `scan-canary` | `scripts/secret-scan-canary.sh` | 検査のみ。元の index・作業ツリー・object store を変えない。実行時に組み立てたダミーを足した一時 index で、検出器が 1 を返し、`--summary` の出力が許可した集計行の集合と完全に一致し（余計な行があれば失敗）、ダミーの値が出力に無ければ 0。検出能力の異常は 1、検出器が検査不能（2 等）・準備や読み取りの失敗は 2。元のリポジトリの hooks は起動しない。CI の `secret scan (tracked files)` ジョブは `scripts/secret-scan-ci.sh` 経由で本検出器を呼ぶ（#51。TASK-6）。名前は暫定 |
 | `build` | `cargo build --workspace --locked`（直書き） | ソースを変更しない。`--locked` で `Cargo.lock` の外を解決しない。`--all-features` は付けない（DPOL-31）。CI の `build-test` ジョブと同一（TASK-6）。名前は暫定 |
 | `test` | `cargo test --workspace --locked`（直書き） | ソースを変更しない。`--locked`・`--all-features` なし。CI の `build-test` ジョブと同一（TASK-6）。名前は暫定 |
 | `fmt` | `cargo fmt --all`（直書き） | rustfmt を適用する（ソースを書き換える唯一の make ターゲット） |
-| `lint` | `scripts/lint.sh` | 検査のみ。`cargo fmt --check`・clippy `-D warnings`・`crate-deps`・`no-vendored`・`lib-deps`・`db-deps`（末尾。TASK-663 4/4）・`ssl-roots`・`ssl-direct`・`jwt-backend`（末尾。TASK-665 5/6）・`jwt-features`（末尾。669 4/4）。CI の `lint` ジョブと同一（TASK-6） |
+| `lint` | `scripts/lint.sh` | 検査のみ。`cargo fmt --check`・clippy `-D warnings`・`crate-deps`・`no-vendored`・`lib-deps`・`db-deps`（末尾。TASK-663 4/4）・`ssl-roots`・`ssl-direct`・`jwt-backend`（末尾。TASK-665 5/6）・`jwt-features`（末尾。669 4/4）・`core-deps`（末尾。TASK-659 5/8）。CI の `lint` ジョブと同一（TASK-6） |
 | `crate-deps` | `scripts/check-crate-deps.sh` | 検査のみ。crate 間の依存の向きを許可表と照合する。表に無い member・辺は失敗（fail-closed） |
 | `lib-deps` | `scripts/check-lib-deps.sh` | 検査のみ。本体の crate の通常の依存に禁止の crate が 0 件かを `cargo tree` と陰性対照で確かめる（LIB-2・TASK-714）。終了コードは 0 合格・1 違反・2 検査不能（直接実行のとき）。名前は暫定 |
+| `core-deps` | `scripts/check-core-deps.sh` | 検査のみ。`fandhe-auth-core` の依存に DPOL-1 の禁止の crate が 0 件かを `cargo tree` と自己試験で確かめる（DPOL-1・TASK-659 2/8・4/8）。cargo が要り `check` には入れない（check ジョブに Rust が無い）。`lint` の末尾から呼ばれる（#1673）。終了コードの 1・2 の区別は直接実行に適用される。名前は暫定 |
+| `core-calls` | `scripts/check-core-calls.sh` | 検査のみ。`fandhe-auth-core` の本番ソースに時刻・乱数・ファイル・ネットワークの直接の呼び出しが 0 件かを字句で走査する（DPOL-1・TASK-659 3/8・4/8）。git と python3 3.11 以上が要る。自己試験つき。終了コードの 1・2 の区別は直接実行に適用される。`check` からも呼ばれる（4/8）。名前は暫定 |
 | `db-deps` | `scripts/check-db-deps.sh` | 検査のみ。RP 向け・共有型・frontend の crate の推移の依存（dev・全 feature を含む）に DB 実装・DB ドライバーが 0 件かを `cargo tree` と陰性対照で確かめる（DPOL-7・TASK-663 2/4）。終了コードは 0 合格・1 違反・2 検査不能（直接実行のとき）。`lint` の末尾から呼ばれる（4/4）。名前は暫定 |
 | `db-writes` | `scripts/check-db-writes.sh` | 検査のみ。RP 向け・共有型・frontend の crate のソースに、SQL の書き込み・DDL（W1。表の名前は問わない）・ストレージ契約の名指し（W2）・`*.sql`（W3）が 0 件かを走査と陰性対照で確かめる（DPOL-7・TASK-663 3/4）。終了コードは 0 合格・1 違反・2 検査不能（直接実行のとき）。`check` の末尾から呼ばれる（4/4）。名前は暫定 |
 | `no-vendored` | `scripts/check-openssl-vendored.sh` | 検査のみ。`openssl-sys` の `vendored` が依存解決に 0 件かを陰性対照つきで確かめる（DPOL-13・TASK-667）。終了コードの 1（違反）・2（検査不能）の区別はスクリプトの直接実行に適用される（make 経由ではレシピが 1 で終了しても make 自体は 2 を返す）。名前は暫定 |
@@ -76,7 +78,7 @@ description: >
 | `rsa-absent` | `scripts/check-rsa-absent.sh` | bans と `cargo tree -i rsa` の両方で `rsa` 0 件・`deny.toml` の形（C1）を確認（DPOL-18・TASK-669 2/4）。規則は〔提案〕で暫定・自己試験つき。RP 範囲外なら 2。CI の別 step（cargo-deny が要る。4/4）。名前は暫定 |
 | `crypto-scan` | `scripts/check-crypto-primitives.sh` | 検査のみ。暗号の基本処理の自作を発見的に走査する（LIB-21・DPOL-4・DPOL-47・TASK-715 3/4）。`check` からも呼ばれる（4/4）。合否は本番メンバーの規則 C1〜C5、試験専用メンバーと N1・N2 は参考の警告。陽性・陰性対照の自己試験つき。終了コードの 1（違反）・2（検査不能）の区別は直接実行に適用される。名前は暫定 |
 | `ci-needs` | `scripts/check-ci-complete.sh` | 契約の本文は `docs/rules/makefile/ci-needs-contract.md` に原文のまま移した（context 予算。#5219）。`ci.yml` のジョブの追加・`ci-complete` の変更・`pr-title.yml` の変更の前に読む |
-| `html-scan` | `scripts/check-safe-html.sh` | 検査のみ。HTML の出力が SafeHtml に限られることを発見的に走査する（UISF-2・UISF-18・TASK-771 2/8）。合否は本番メンバーの規則 H0〜H3、試験専用メンバーは参考の警告。自己試験つき。終了コードの 1（違反）・2（検査不能）の区別は直接実行に適用される。`check` への結線は #5802。名前は暫定 |
+| `html-scan` | `scripts/check-safe-html.sh` | 検査のみ。HTML の出力が SafeHtml に限られることを発見的に走査する（UISF-2・UISF-18・TASK-771 2/8・4/8・5/8）。合否は本番メンバーの規則 H0〜H11、試験専用メンバーは参考の警告。自己試験つき。終了コードの 1（違反）・2（検査不能）の区別は直接実行に適用される。`check` への結線は #5802。名前は暫定 |
 | `secret-impl` | `scripts/check-secret-impl.sh` | 検査のみ。秘密値の型の実装が workspace に 1 つ（`crates/secret`）かを発見的に数える（SECR-15・SECR-31・TASK-511 7/8）。合否は S1 が 1 件で場所が正しく S2 が 0 件、R1・R2 は参考。自己試験つき。終了コードの 1（違反）・2（検査不能）の区別は直接実行に適用される。`check` からも呼ばれる（TASK-511 8/8）。名前は暫定 |
 | `db-contract` | `scripts/check-db-contract.sh` | 検査のみ。契約テストの本体に DB 固有の語が無いこと（W1。AUDB-3）と汎用 CRUD の trait が無いこと（G1〜G3。AUDB-1）を発見的に数える（TASK-584 6/8・7/8）。合否は W1・G1〜G3 が 0 件、X1・X2 は参考。自己試験つき。終了コードの 1（違反・自己試験の失敗）・2（検査不能）の区別は直接実行に適用される（make 経由ではレシピの失敗で make は 2 を返す）。`check` からも呼ばれる（TASK-584 8/8）。名前は暫定 |
 | `audit-ids` | `scripts/check-audit-ids.sh` | 検査のみ。内部の本人 ID・認証イベント ID が公開 API の戻り値・照会の口・カーソルに出ないことを発見的に数える（AAUD-42・TASK-785 2/4）。合否は R1〜R3 が 0 件、X2・試験専用メンバーは参考。自己試験つき。終了コードの 1（違反・自己試験の失敗）・2（検査不能）の区別は直接実行に適用される。`check` からも呼ばれる（TASK-785 4/4）。名前は暫定 |
@@ -130,19 +132,7 @@ here-string の所在（2026-12-12。origin/main `1ea3bda` のスクリプトの
 
 注記（`#6203`）がある 11 か所。判定は利用者（`D-2026-12-12-1` の (3)(d)）で、根拠の列だけが Claude の読み:
 
-| 所在 | 流れる中身 | 秘密値が無いと見た根拠 |
-| --- | --- | --- |
-| `scripts/check-crate-deps.sh` の workspace 一覧の読み取り | `members_out` | `cargo tree --depth 0`（`-e normal,build,dev`）の出力。crate 名・版・path 依存のローカルの絶対パス |
-| `scripts/check-crate-deps.sh` の member ごとの normal・build の辺の読み取り | `prod_out` | `cargo tree`（`-e normal,build`）の出力。crate 名・版・path 依存のローカルの絶対パス |
-| `scripts/check-crate-deps.sh` の member ごとの全辺の読み取り | `deps_out` | `cargo tree`（`-e normal,build,dev`）の出力。同上（`-e features` が無いので feature 名は出ない） |
-| `scripts/check-lib-deps.sh` の木から禁止の名前を拾う処理（`find_violations`） | 関数の引数 `$1`（木の本文） | `cargo tree`（`-e features,normal,build`）の出力（`pkg_tree` が返す）。crate 名・版・feature 名・path 依存のローカルの絶対パス |
-| `scripts/check-lib-deps.sh` の木に起点の crate があるかを確かめる処理（`pkg_tree`） | `t` | `run_tree` が返す `cargo tree`（`-e features,normal,build`）の出力。同上 |
-| `scripts/check-lib-deps.sh` の違反の表示（本体の検査の主処理） | `viol` | `find_violations` の出力（crate 名と区分） |
-| `scripts/check-openssl-vendored.sh` の workspace 一覧の読み取り | `out` | `run_tree --workspace --depth 0` の出力（`-e features,normal,build`）。crate 名・版・path 依存のローカルの絶対パス（深さ 0 で feature の行は出ない、は Claude の読み。cargo は流して確かめていない） |
-| `scripts/check-openssl-vendored.sh` の規則の数え上げ（`count_rule`） | `tree` | `cargo tree`（`-e features,normal,build`）の出力。crate 名・版・feature 名・path 依存のローカルの絶対パス |
-| `scripts/check-openssl-vendored.sh` の `openssl-sys` の数え上げ | 関数の引数 `$1`（木の本文） | `cargo tree`（`-e features,normal,build`）の出力。crate 名・版・feature 名・path 依存のローカルの絶対パス |
-| `scripts/hooks/test-hooks-lib.sh` の `check_scan` の漏れ確認 | `leak_needles` | 試験の中で実行時に組み立てた、秘密値の形の例示値。実際の秘密値ではない（この 11 か所の中では、例示値を扱うのはここだけ。ほかの試験の part も例示値を使う） |
-| `scripts/hooks/shellcheck-staged.sh` の大きさの照合 | `wc_out` | `wc -c` の出力（staged の `*.sh` の大きさとファイル名） |
+表は `docs/rules/makefile/here-string-annotated.md` へ移した（原文のまま）。
 
 注記が無い 7 か所。判定はまだ無い。#6203 で追う（中身は原文から読んだもので、判定ではない）:
 

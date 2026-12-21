@@ -22,7 +22,11 @@ type Req<'a> = Pin<Box<dyn Future<Output = Res> + 'a>>;
 const KEY: u32 = 1;
 
 /// 保存中の refresh は排他の後（`lead` の中）で読む。
-async fn exchange_and_store(lock: &MemLock, provider: &FakeProvider, key: u32) -> Outcome {
+pub(crate) async fn exchange_and_store(
+    lock: &MemLock,
+    provider: &FakeProvider,
+    key: u32,
+) -> Outcome {
     let presented = lock.read(key);
     yield_once().await;
     match provider.exchange(presented).await {

@@ -7,6 +7,8 @@
 use std::fmt;
 use std::future::Future;
 
+use fandhe_auth_secret::SecretString;
+
 use super::StoreError;
 
 /// デバイスコードの要求の状態（AUDB-13。名前は仮称で人の確認待ち）。
@@ -154,6 +156,70 @@ impl NewDeviceRequest {
     }
 }
 
+/// ユーザーコードの HMAC（32 バイト。`DGRT-23`・`SECR-34`。名前は仮称で人の確認待ち）。
+///
+/// HMAC の出力だけを運び、鍵も平文も持たない。値は `fandhe-auth-secret` の `SecretString`（16 進）で持ち、
+/// 取り出しは [`UserCodeHmac::expose`] だけ（`SECR-10`・`SECR-16`・`SECR-30`。秘密値扱いは安全側の暫定で、
+/// 一覧に含めるかは人の確認待ち。`SECR-15`・`SECR-31`・`ACPT-7`）。
+/// `Debug` は固定の文字列で、`Display`・`Serialize`・`PartialEq` は無い。比較は実装側が `expose()` の値で行う。
+/// 3/8 の `LowEntropyHmac` との置き換えは `TASK-508`（`docs/records/task-504-storage-forms.md` の 4/8 の節）。
+///
+/// `Display`・`PartialEq`・`AsRef`・`Deref` が無いこと（暗黙の取り出しを許さない。`SECR-13`・`SECR-32`）:
+///
+/// ```compile_fail
+/// let h = fandhe_auth_core::db_contract::UserCodeHmac::new([0; 32]);
+/// let _ = format!("{h}");
+/// ```
+///
+/// ```compile_fail
+/// let a = fandhe_auth_core::db_contract::UserCodeHmac::new([0; 32]);
+/// let b = a.clone();
+/// let _ = a == b;
+/// ```
+///
+/// ```compile_fail
+/// let h = fandhe_auth_core::db_contract::UserCodeHmac::new([0; 32]);
+/// let _: &[u8] = h.as_ref();
+/// ```
+#[derive(Clone)]
+pub struct UserCodeHmac(SecretString);
+
+impl UserCodeHmac {
+    /// HMAC の出力から作る。
+    pub fn new(bytes: [u8; 32]) -> Self {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut hex = String::with_capacity(64);
+        for b in bytes {
+            hex.push(char::from(HEX[usize::from(b >> 4)]));
+            hex.push(char::from(HEX[usize::from(b & 0x0f)]));
+        }
+        Self(SecretString::new(hex))
+    }
+
+    /// 値を明示的に取り出す唯一の経路（`SECR-16`）。保存の列に入れる直前・比較の直前だけで呼び、戻り値をログ・誤り・記録に渡さない。
+    pub fn expose(&self) -> [u8; 32] {
+        let h = self.0.expose().as_bytes();
+        let mut out = [0u8; 32];
+        for (i, o) in out.iter_mut().enumerate() {
+            *o = (nibble(h[2 * i]) << 4) | nibble(h[2 * i + 1]);
+        }
+        out
+    }
+}
+
+fn nibble(c: u8) -> u8 {
+    match c {
+        b'0'..=b'9' => c - b'0',
+        _ => c - b'a' + 10,
+    }
+}
+
+impl fmt::Debug for UserCodeHmac {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("UserCodeHmac(..)")
+    }
+}
+
 /// デバイスコードの永続化の契約（仮称。人の確認待ち）。
 ///
 /// 全領域を受ける汎用の読み書きの口ではない（AUDB-1）。共有して使う前提を `Send + Sync` で表す。
@@ -175,11 +241,14 @@ impl NewDeviceRequest {
 ///
 /// ```
 /// use fandhe_auth_core::db_contract::{
-///     DeviceRequestId, DeviceRequestState, DeviceRequestStore, NewDeviceRequest, StoreError,
+///     DeviceRequestId, DeviceRequestState, DeviceRequestStore, NewDeviceRequest, StoreError, UserCodeHmac,
 /// };
 /// struct Unit;
 /// impl DeviceRequestStore for Unit {
 ///     fn start_device_request(&self, _: &NewDeviceRequest) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+///         std::future::ready(Ok(()))
+///     }
+///     fn insert_unique_user_code(&self, _: &NewDeviceRequest, _: &UserCodeHmac, _: i64) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
 ///         std::future::ready(Ok(()))
 ///     }
 ///     fn approve_device_request(&self, _: &DeviceRequestId, _: i64) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
@@ -212,6 +281,23 @@ pub trait DeviceRequestStore: Send + Sync {
     fn start_device_request(
         &self,
         request: &NewDeviceRequest,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// ユーザーコードの HMAC と一緒に待機で保存する（`DGRT-23`・`SECR-34`・`AUDB-44`。名前は仮称）。
+    ///
+    /// - 成功: 同じ ID の行も、同じ HMAC を持つ有効な要求も無いときだけ `Ok(())`。1 つの原子的な単位で保存する。
+    ///   有効とは `Pending`・`Approved` で、かつ `now_ms < expires_at_ms`（AUDB-16）。
+    /// - 同じ ID が既にある: `AlreadyRegistered`。上書きしない。
+    /// - 同じ HMAC の有効な要求がある: [`Rejection::Collision`](super::Rejection::Collision)。保存せず、保持側も変えない。
+    /// - 同時: 同じ HMAC の開始を同時に出しても成功は高々 1 件。DB の一意性の制約で防ぎ、読んでから書く判定にしない（AUDB-2・AUDB-15）。
+    /// - 終端・期限切れの要求が持つ HMAC を再び使えるようにするかは実装に任せ、契約は縛らない（未決。決める人は利用者）。
+    /// - 誤りは DB の誤りコード・制約の名前・値を運ばない（AUDB-5・SECR-23）。成否不明は [`StoreError::Unknown`]（AUDB-28）。
+    /// - 必須のメソッド（破壊的変更。HOST-23。`docs/records/task-504-storage-forms.md` の 4/8 の節）。
+    fn insert_unique_user_code(
+        &self,
+        request: &NewDeviceRequest,
+        user_code: &UserCodeHmac,
+        now_ms: i64,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
 
     /// `Pending` → `Approved`（共通の契約は trait の doc）。

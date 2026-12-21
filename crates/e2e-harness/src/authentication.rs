@@ -157,7 +157,7 @@ impl AuthenticationOutcome {
 }
 
 /// `http://<host>[:<port>]` の形の origin からホストを取り出す。形が違えば `None`。
-fn origin_host(origin: &str) -> Option<&str> {
+pub(crate) fn origin_host(origin: &str) -> Option<&str> {
     let rest = origin.strip_prefix("http://")?;
     let (host, port) = match rest.split_once(':') {
         Some((h, p)) => (h, Some(p)),

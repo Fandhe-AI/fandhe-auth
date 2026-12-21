@@ -1,0 +1,14 @@
+# check-core-calls.sh が読む macro_rules! の許可表（TASK-659 3/8・DPOL-1）。
+# マクロの展開は字句の走査では追えないので、走査対象の本番コードの macro_rules! の定義をここで縛る。
+# 1 行 = crate（gate の crate 名に限る）・crate 内のファイル・名前（識別子）・定義の語の指紋（sha256。直前の属性・文字リテラル・ライフタイム名を含む）をタブで区切る。# 始まりと空行は無視。
+# 許可表に無い定義・指紋の変化（定義の中身の変更）・件数の増加・実体の無い行は、検査不能（終了コード 2）になる。
+# 行を足す・直すのは人が定義を確かめてから（〔提案〕。ACPT-7）。指紋は、検査不能の出力（macro-rules-not-allowlisted <名前> <指紋>）に出る。
+# 試験の範囲（cfg(test)・試験専用ファイル）の定義は対象にしない。
+# 理由: 本番のマクロの定義は走査（字句）で展開を追えないので、人が中身を確かめて載せる。追跡先: TASK-659・#7141（走査の結線は #1672・#1673）。
+# 5 つ目の欄は注記（理由・追跡先。判定には使わない）。指紋は機械的に取り直したもので、定義の中身は人が確かめる点（ACPT-7）。
+core	src/db_contract/audit.rs	audit_bytes_id	6594976133f05af8255f3f1d4ff8a4b23fe642ceec85285529eaa9003b04f3f9	本番のマクロ。中身は人が確かめる。TASK-659・#7141
+core	src/db_contract/pending_authz.rs	opaque_secret	d406be8f90ec587e4c0dad0b358ed36713a05623269cabc771e1f23004bb74b2	本番のマクロ。中身は人が確かめる。TASK-659・#7141
+core	src/db_contract/revocation.rs	opaque_id	a4a984419235017173c68d561b01843e851c9fdd7657e5d34d2467bf1a5e3ecf	本番のマクロ。中身は人が確かめる。TASK-659・#7141
+core	src/external_assertion.rs	non_empty_newtype	9f03150599ef92d05b1c37a9211f6dd4a9309e47b299d58edbd109a1f3b8a024	本番のマクロ。中身は人が確かめる。TASK-659・#7141
+core	src/invitation/binding.rs	fixed_debug	4ac64047e79ba01c25e1efb047d733f2e580e491bee2a79fdbdd923934eabd13	本番のマクロ。中身は人が確かめる。TASK-659・#7141
+core	src/ui_safety.rs	html_literal	a32daa8535db4f0b7ce654fb0cb1ab9ff3d9ed1050bb0c8d4f29b7b13703878a	本番のマクロ。中身は人が確かめる。TASK-659・#7141

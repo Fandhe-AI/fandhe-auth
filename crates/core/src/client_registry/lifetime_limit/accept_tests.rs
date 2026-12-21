@@ -3,7 +3,7 @@
 //! 結果は〔モック〕の試験で確かめる範囲で、`OCL-7` を確定にしない（`ACPT-7`）。
 
 use super::tests::entry;
-use super::{CommonLifetimeMax, LifetimeLimitReason as R};
+use super::{CommonLifetimeMax, FirstPartyRpLifetimeMax, LifetimeLimitReason as R};
 use crate::client_registry::load::{
     LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError, load_registrations,
 };
@@ -13,7 +13,11 @@ fn load_at(
     entries: Vec<RegistrationEntry>,
     common_max: u64,
 ) -> Result<LoadedRegistrations, RegistrationLoadError> {
-    load_registrations(entries, CommonLifetimeMax::new(common_max))
+    load_registrations(
+        entries,
+        CommonLifetimeMax::new(common_max),
+        FirstPartyRpLifetimeMax::new(u64::MAX),
+    )
 }
 
 fn exact() -> Vec<RegistrationEntry> {
