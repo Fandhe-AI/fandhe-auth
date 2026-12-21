@@ -42,6 +42,7 @@ use core::fmt;
 mod ath;
 pub(crate) mod base64url;
 mod claims;
+pub(crate) use claims::parse_integer;
 mod cnf;
 mod compact;
 #[cfg(test)]

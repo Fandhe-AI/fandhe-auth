@@ -194,48 +194,68 @@ pub(crate) fn test_jwks(es: &RingEs256, es_kid: &SigningKeyId, rs_kid: &SigningK
 
 /// 3 種 × 2 方式 × `per_cell` 件を作る。`payload` は件ごとに違う、秘密でない最小の JSON（本物のクレームではない）。
 pub(crate) fn issue_matrix(per_cell: usize) -> Matrix {
+    let build = |_: TokenKind, n: usize| format!("{{\"n\":{n}}}");
+    let (jwks, es_kid, rs_kid, mut sets) = issue_matrix_payloads(per_cell, &[&build]);
+    Matrix {
+        jwks,
+        es_kid,
+        rs_kid,
+        records: sets.remove(0),
+    }
+}
+
+/// 同じ鍵で、呼び出し側のペイロードの組み立て関数ごとに 3 種 × 2 方式 × `per_cell` 件を作る。
+/// 戻りは (JWKS, ES256 の kid, RS256 の kid, 関数ごとの記録)。
+pub(crate) fn issue_matrix_payloads(
+    per_cell: usize,
+    builders: &[&dyn Fn(TokenKind, usize) -> String],
+) -> (TestJwks, String, String, Vec<Vec<IssuedRecord>>) {
     let es = RingEs256::new();
     let rs = SyntheticRs256::new();
     let rs_key = accept_rs256_key(&rs).expect("3072 bit modulus");
     let es_kid = kid("es-test-key.1");
     let rs_kid = kid("rs-test-key.1");
     let jwks = test_jwks(&es, &es_kid, &rs_kid);
-    let mut records = Vec::with_capacity(per_cell * 6);
-    for kind in TokenKind::ALL {
-        for n in 0..per_cell {
-            let payload = format!("{{\"n\":{n}}}");
-            let keys = [
-                IssueKey::Es256 {
-                    kid: &es_kid,
-                    port: &es,
-                },
-                IssueKey::Rs256 {
-                    kid: &rs_kid,
-                    key: &rs_key,
-                },
-            ];
-            for key in &keys {
-                let token = issue_compact(kind, key, payload.as_bytes()).expect("issue");
-                let header_b64 = token.expose().split('.').next().expect("header");
-                let header_json =
-                    String::from_utf8(base64url::decode(header_b64.as_bytes()).expect("b64"))
-                        .expect("utf8");
-                records.push(IssuedRecord {
-                    kind,
-                    alg: key.alg(),
-                    kid: key.kid().as_str().to_owned(),
-                    header_json,
-                    token,
-                });
+    let keys = [
+        IssueKey::Es256 {
+            kid: &es_kid,
+            port: &es,
+        },
+        IssueKey::Rs256 {
+            kid: &rs_kid,
+            key: &rs_key,
+        },
+    ];
+    let mut sets = Vec::with_capacity(builders.len());
+    for build in builders {
+        let mut records = Vec::with_capacity(per_cell * 6);
+        for kind in TokenKind::ALL {
+            for n in 0..per_cell {
+                let payload = build(kind, n);
+                for key in &keys {
+                    let token = issue_compact(kind, key, payload.as_bytes()).expect("issue");
+                    let header_b64 = token.expose().split('.').next().expect("header");
+                    let header_json =
+                        String::from_utf8(base64url::decode(header_b64.as_bytes()).expect("b64"))
+                            .expect("utf8");
+                    records.push(IssuedRecord {
+                        kind,
+                        alg: key.alg(),
+                        kid: key.kid().as_str().to_owned(),
+                        header_json,
+                        token,
+                    });
+                }
             }
         }
+        sets.push(records);
     }
-    Matrix {
+    (
         jwks,
-        es_kid: es_kid.as_str().to_owned(),
-        rs_kid: rs_kid.as_str().to_owned(),
-        records,
-    }
+        es_kid.as_str().to_owned(),
+        rs_kid.as_str().to_owned(),
+        sets,
+    )
 }
 
 /// 署名の経路とは独立の ES256 の検証器。JSON 解析器を足さないため、ヘッダは正準の形との完全一致で、
