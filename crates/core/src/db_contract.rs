@@ -291,6 +291,7 @@ mod device_request;
 mod enrollment;
 mod external;
 mod first_passkey_grant;
+mod hex32;
 mod identity_link;
 mod invitation;
 mod issuance;

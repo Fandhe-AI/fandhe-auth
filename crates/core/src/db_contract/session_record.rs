@@ -58,30 +58,12 @@ pub struct SessionValueHash(SecretString);
 impl SessionValueHash {
     /// ハッシュの出力から作る。
     pub fn new(bytes: [u8; 32]) -> Self {
-        const HEX: &[u8; 16] = b"0123456789abcdef";
-        let mut hex = String::with_capacity(64);
-        for b in bytes {
-            hex.push(char::from(HEX[usize::from(b >> 4)]));
-            hex.push(char::from(HEX[usize::from(b & 0x0f)]));
-        }
-        Self(SecretString::new(hex))
+        Self(super::hex32::encode(bytes))
     }
 
     /// 値を明示的に取り出す唯一の経路（SECR-16）。保存の列に入れる直前・比較の直前だけで呼ぶ。
     pub fn expose(&self) -> [u8; 32] {
-        let h = self.0.expose().as_bytes();
-        let mut out = [0u8; 32];
-        for (i, o) in out.iter_mut().enumerate() {
-            *o = (nibble(h[2 * i]) << 4) | nibble(h[2 * i + 1]);
-        }
-        out
-    }
-}
-
-fn nibble(c: u8) -> u8 {
-    match c {
-        b'0'..=b'9' => c - b'0',
-        _ => c - b'a' + 10,
+        super::hex32::decode(&self.0)
     }
 }
 
