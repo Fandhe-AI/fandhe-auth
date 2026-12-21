@@ -255,7 +255,7 @@ BEGIN { FS = "\t"; init_lab(); nseed = split(ENVIRON["DIFF_WATCH_IDS"], WATCH, "
 {
   side = $1; id = $2
   if (!(id in SEEN)) { SEEN[id] = 1; IDS[++n] = id }
-  if ($3 == "xfer") { XF[side, id] = 1; XB[side, id] = $6 "\t" $7; F_[side, id] = $4; L_[side, id] = $5; next }
+  if ($3 == "xfer") { XB[side, id] = (((side, id) in XF) ? XB[side, id] "\n" : "") $6 "\t" $7; XF[side, id] = 1; F_[side, id] = $4; L_[side, id] = $5; next }
   S[side, id] = $3; F_[side, id] = $4; L_[side, id] = $5; K_[side, id] = $6; B[side, id] = $7
 }
 # 優先度・状態・本文のどれかが base と head で違えば 1。

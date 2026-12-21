@@ -245,6 +245,14 @@ ck_head "$(ck_row ZZA-1 確定 "${ck_ev} \`ZZQ-9\`${ck_good}")"
 ck_run "diff: unresolvable reference stops" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "unresolvable ref" 0 1 0 0; ck_errhas "names the row" "ZZA-1"
 ck_base; ck_head "$(ck_b_a1)" "$(ck_b_a2)" "$(ck_b_a3)" "| ZZX-1 | 移管 | y |"
 ck_run "diff: transfer row body changed" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "transfer body" 0 1 0 0
+# 同じ ID の移管行が複数ある入力は全件を比べる（先行行の変更・削除を見落とさない）。
+ck_new "$(ck_row ZZA-1 検討中 'x')" "| ZZX-1 | 移管 | x |" "| ZZX-1 | 移管 | y |"; ck_b="${ck_dir}"
+ck_head "$(ck_b_a1)" "| ZZX-1 | 移管 | x |" "| ZZX-1 | 移管 | y |"
+ck_run "diff: duplicate transfer rows unchanged" 0 --base "${ck_b}" "${ck_h}"; ck_d4 "dup xfer same" 0 0 0 0
+ck_head "$(ck_b_a1)" "| ZZX-1 | 移管 | z |" "| ZZX-1 | 移管 | y |"
+ck_run "diff: first of duplicate transfer rows changed" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "dup xfer first changed" 0 1 0 0
+ck_head "$(ck_b_a1)" "| ZZX-1 | 移管 | y |"
+ck_run "diff: first of duplicate transfer rows deleted" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "dup xfer first deleted" 0 1 0 0
 ck_base; ck_head "$(ck_b_a1)" "$(ck_b_a2)" "$(ck_b_a3)" "$(ck_row ZZX-1 検討中 x)"
 ck_run "diff: transferred ID revived as pending" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "revived pending" 0 1 0 0
 ck_new "$(ck_row ZZA-1 検討中 x)" "$(ck_row ZZA-5 検討中 x)"; ck_b="${ck_dir}"
