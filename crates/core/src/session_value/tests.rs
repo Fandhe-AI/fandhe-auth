@@ -26,8 +26,8 @@ impl Sha256Port for RingSha {
     }
 }
 
-/// 呼び出しの入力を記録する口。
-struct RecordingSha(RefCell<Vec<Vec<u8>>>);
+/// 呼び出しの入力を記録する口。入力はセッション平文なので `SecretString` で持つ（SECR-30・SECR-33）。
+struct RecordingSha(RefCell<Vec<SecretString>>);
 
 impl RecordingSha {
     fn new() -> Self {
@@ -37,7 +37,9 @@ impl RecordingSha {
 
 impl Sha256Port for RecordingSha {
     fn digest(&self, input: &[u8]) -> [u8; 32] {
-        self.0.borrow_mut().push(input.to_vec());
+        self.0.borrow_mut().push(SecretString::new(
+            String::from_utf8_lossy(input).into_owned(),
+        ));
         RingSha.digest(input)
     }
 }
@@ -93,7 +95,7 @@ fn hashes_whole_plaintext_once() {
     let calls = sha.0.borrow();
     assert!(calls.len() == 1, "sha must be called exactly once");
     assert!(
-        calls[0] == plain.expose().as_bytes(),
+        calls[0].expose() == plain.expose(),
         "input must be the whole plaintext"
     );
     assert!(
