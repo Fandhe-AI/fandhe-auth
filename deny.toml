@@ -1,6 +1,6 @@
 # TASK-668 の厳格版。今は [graph]・[advisories]・[licenses]・[bans]・[sources] を持つ。
 # [sources] は TASK-673 (5/6) で足した。
-# CI への結線は TASK-680。それまでの cargo-deny の結果は参考結果である。
+# TASK-680 1/6 で設定を整えた。CI への結線は TASK-680 2/6。結線までの cargo-deny の結果は参考結果である。
 # 例外は licenses の exceptions の r-efi の 1 件だけで、advisories の ignore・bans の skip／skip-tree は入れない（DPOL-20）。
 # やむを得ず足すときは、理由・期限・対象の範囲を同じ場所に書き、人が承認・記録する。様式は docs/dependency-audit/exception-form.md。
 # 期限切れは make deny-expiry（make audit-run からも呼ぶ。TASK-671 2/4）が検出する。
@@ -64,10 +64,11 @@ crate = "r-efi@=6.0.0"
 allow = ["LGPL-2.1-or-later"]
 
 [bans]
-# 複数版は warn（暫定。参考結果の間は止めない。deny への引き上げは CI への結線の TASK-680 で決める）。DPOL-20 は例外を入れない規則で、skip 系は足さない。
+# 複数版は warn（暫定。参考結果の間は止めない。TASK-680 1/6 では warn のまま置く。Claude の案で、決定ではない。deny に上げると skip の例外が要るため、上げるかは人が決める）。DPOL-20 は例外を入れない規則で、skip 系は足さない。
 multiple-versions = "warn"
 # ワイルドカード版の依存は deny（DPOL-20）。path 依存の許可（allow-wildcard-paths）は例外になり、
 # 期限つきの人の承認が無いので置かない。
+# path 依存は version を書いて満たす（TASK-680 1/6）。allow-wildcard-paths は足さない。
 wildcards = "deny"
 # rsa は DPOL-15・DPOL-18・DPOL-21 で決まった名前。ほかの名前を足すかは未定（TASK-668 で決める）。
 deny = [{ crate = "rsa", reason = "RUSTSEC-2023-0071 (DPOL-15, DPOL-18)" }]
