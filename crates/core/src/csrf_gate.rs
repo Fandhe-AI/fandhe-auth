@@ -1,15 +1,17 @@
-//! CSRF の Gate の判定の入出力の型（`CSRF-1`・`CSRF-20`）。
+//! CSRF の Gate の判定の入出力の型（`CSRF-1`・`CSRF-20`・`CSRF-22`）。
 //!
 //! 置き場が core であることは `D-2026-12-19-4` の (3)(a) で決まった。module 名・型名は仮称で、crate 内にとどめる（TASK-523）。
-//! Sec-Fetch-Site・Origin・安全なメソッドの判定は 2/8 で入った。パス除外の完全一致（`CSRF-20`）は 3/8 で入った。Gate の登録と 403 応答の送出は組込み先が行う（`D-2026-10-30-1`）。
+//! Sec-Fetch-Site・Origin・安全なメソッドの判定は 2/8 で入った。パス除外の完全一致（`CSRF-20`）と、除外のパスでのブラウザ由来のヘッダの拒否（`CSRF-22`）は 3/8 で入った。Gate の登録と 403 応答の送出は組込み先が行う（`D-2026-10-30-1`）。
 //! ヘッダの値は組込み先が取り出して渡す。core は HTTP のヘッダの型を持たない（DPOL-1）。
 //!
-//! 除外のパス（`CSRF-20`・`CSRF-21`）。除外した項目は `Sec-Fetch-Site`・`Origin` を見ずに検査の対象外になる。
-//! - `NotChecked` は通過を意味しない。この module の検査をしなかったという結果で、除外のパスでは、バックチャネルの
-//!   ブラウザ由来のヘッダの拒否（`CSRF-22`。core の `BackchannelGuard`〔仮称〕）が別に要る。今の `decide` は除外のパスに
-//!   `Sec-Fetch-Site: cross-site` や `Origin` が付いていても `NotChecked` を返し、拒否しない。
-//!   `TODO(TASK-529)`: `CSRF-22` の拒否を足すまで、除外のパスについては、組込み先が `CSRF-22` のブラウザ由来のヘッダの拒否を
-//!   自分で行うか、除外を設定しない。
+//! 除外のパス（`CSRF-20`・`CSRF-21`・`CSRF-22`）。除外したパスの要求は、`Sec-Fetch-Site`・`Origin` の許可の判定（`CSRF-1`）の
+//! 対象外になるが、ブラウザ由来のヘッダ（`Origin`・`Sec-Fetch-Site`・`Sec-Fetch-Mode`・`Sec-Fetch-Dest`）のどれかが付いた要求は
+//! 値によらず `Reject` になる（`CSRF-22`。除外にできるのはブラウザを通らないクライアントのパスだけ）。どれも付いていなければ `NotChecked`。
+//! - `NotChecked` は通過を意味しない。この module の検査をしなかったという結果で、バックチャネルのクライアント認証または
+//!   資格情報の検証（`CSRF-21`）は別に要る。
+//!   `TODO(TASK-529)`: `CSRF-22` の拒否は今は `decide` の中にある。`BackchannelGuard`〔仮称〕として分けるかは TASK-529 で決める。
+//!   TASK-529 の対象に `CSRF-23`（`/revoke`・`/introspect` の同じ試験。検討中）もあり、ここでは確かめたと書かない。
+//!   安全なメソッドは除外のパスでも `NotChecked` のまま（`CSRF-4`）。
 //! - 除外にできるのは、ブラウザを通らないクライアントのパスだけで、そのパスは Cookie を認証に使わず、クライアント認証または
 //!   資格情報の検証を前提とする（`CSRF-20` の期待、`CSRF-21` の本体の部分）。どのパスがこれに当たるかの一覧は組込み先の経路表が持ち、
 //!   `CSRF-21` は検討中のため、一覧の範囲と区分は人が判断して記録する（AI は確定しない）。core はこの条件を満たすかを判定できない。
@@ -26,6 +28,20 @@ pub(crate) struct CsrfGateRequest<'a> {
     pub(crate) path: &'a str,
     pub(crate) sec_fetch_site: Option<&'a str>,
     pub(crate) origin: Option<&'a str>,
+    /// `Sec-Fetch-Mode`。除外のパスでブラウザ由来かの判定（`CSRF-22`）にだけ使い、`CSRF-1` の許可の判定には使わない。
+    pub(crate) sec_fetch_mode: Option<&'a str>,
+    /// `Sec-Fetch-Dest`。`sec_fetch_mode` と同じく、除外のパスの判定（`CSRF-22`）にだけ使う。
+    pub(crate) sec_fetch_dest: Option<&'a str>,
+}
+
+impl CsrfGateRequest<'_> {
+    /// ブラウザ由来のヘッダ（`CSRF-22`）のどれかが付いているか。値は見ず、付いていれば真（空文字・未知の値も含む）。
+    const fn has_browser_header(&self) -> bool {
+        self.origin.is_some()
+            || self.sec_fetch_site.is_some()
+            || self.sec_fetch_mode.is_some()
+            || self.sec_fetch_dest.is_some()
+    }
 }
 
 /// 判定の設定。除外のパスは 1 パス 1 件で、完全一致で使う（`CSRF-20`）。
@@ -108,7 +124,7 @@ impl CsrfGatePolicy {
 pub(crate) enum CsrfGateDecision {
     /// 検査して通す。
     Allow,
-    /// 検査の対象外（安全なメソッド、除外のパスへの完全一致）。
+    /// 検査の対象外（安全なメソッド、ブラウザ由来のヘッダが無い除外のパスへの完全一致）。通過を意味しない。
     NotChecked,
     /// 403 を本文なしで返し、状態を変えない。応答の送出は組込み先。
     Reject,
@@ -126,12 +142,12 @@ impl CsrfGateDecision {
 
 /// `CSRF-1` の判定。純関数で、I/O・確保を持たない。検査を外す口は置かない（`CSRF-7`）。
 ///
-/// `NotChecked` になるのは安全なメソッドと、除外のパスへの完全一致の 2 つだけ。`NotChecked` は通過を意味しない
-/// （この検査をしなかったという結果）。除外のパスでは `Sec-Fetch-Site`・`Origin` を見ず、ブラウザ由来のヘッダ付きの要求も
-/// `NotChecked` を返す。`CSRF-22` の拒否（core の `BackchannelGuard`〔仮称〕）が別に要る。
-/// `TODO(TASK-529)`: `CSRF-22` の拒否を足す。置き場（この Gate の中か `BackchannelGuard` か）は TASK-529 で決める。
-/// 後で除外のパスの表の期待を `Reject` に変えるのは、厳しくする向きなので許される。
-/// 許可は (a) `Sec-Fetch-Site` が `same-origin`・`none`、(c) その欄が無く `Origin` が
+/// `NotChecked` になるのは安全なメソッドと、ブラウザ由来のヘッダが無い除外のパスへの完全一致の 2 つだけ。`NotChecked` は
+/// 通過を意味しない（この検査をしなかったという結果）。除外のパスへの完全一致でも、`Origin`・`Sec-Fetch-Site`・`Sec-Fetch-Mode`・
+/// `Sec-Fetch-Dest` のどれかが付いていれば値によらず `Reject`（`CSRF-22`。値が `same-origin` や自 origin でも許可しない）。
+/// 安全なメソッドは先に `NotChecked` になり、この拒否は掛からない。
+/// `TODO(TASK-529)`: `CSRF-22` の拒否を `BackchannelGuard`〔仮称〕に分けるかは TASK-529 で決める。
+/// 除外のパス以外の許可は (a) `Sec-Fetch-Site` が `same-origin`・`none`、(c) その欄が無く `Origin` が
 /// 許可リストと完全一致、の 2 条件だけ。他の入力は全て `Reject`（fail-closed）。
 pub(crate) fn decide(policy: &CsrfGatePolicy, request: &CsrfGateRequest<'_>) -> CsrfGateDecision {
     // CSRF-4: 安全なメソッドは検査しない。メソッド名は大文字小文字を区別する（RFC 9110）。
@@ -141,7 +157,12 @@ pub(crate) fn decide(policy: &CsrfGatePolicy, request: &CsrfGateRequest<'_>) -> 
     // CSRF-20: 除外は 1 パス 1 件の完全一致。前方一致・ワイルドカード・正規化（末尾の `/`・大文字小文字・
     // パーセント符号化・クエリの除去）をしない。一致しなければ下の検査に進む（fail-closed）。
     if policy.excluded_paths.iter().any(|p| p == request.path) {
-        return CsrfGateDecision::NotChecked;
+        // CSRF-22: 除外はブラウザを通らないクライアントのパスだけ。ブラウザ由来のヘッダが 1 つでも付けば、値を見ずに拒否する。
+        return if request.has_browser_header() {
+            CsrfGateDecision::Reject
+        } else {
+            CsrfGateDecision::NotChecked
+        };
     }
 
     // CSRF-1 (a)(b): Sec-Fetch-Site があればその値だけで決め、Origin へは落とさない。
