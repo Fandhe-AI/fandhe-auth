@@ -280,6 +280,20 @@ ck_run "diff: 03-poc reference target changed only" 1 --base "${ck_lb}" "${ck_lh
 ck_lay; mkdir -p "${ck_lr}/b/other"; cp -R "${ck_lh}" "${ck_lr}/b/other/04-behavior"
 ck_run "diff: different inputs sharing a parent" 2 --base "${ck_lb}" "${ck_lr}/b/other/04-behavior"
 ck_run "diff: same input twice" 0 --base "${ck_lb}" "${ck_lb}"
+# 親が symlink: 論理パスでは親が違って見えても、解決すると同じ親（別の入力）なら検査不能。
+ck_lay; cp -R "${ck_lh}" "${ck_lr}/b/04-other"; ln -s b "${ck_lr}/bl"
+ck_run "diff: different inputs under a symlinked parent" 2 --base "${ck_lb}" "${ck_lr}/bl/04-other"
+ck_run "diff: same input through a symlinked parent" 0 --base "${ck_lb}" "${ck_lr}/bl/04-behavior"
+# 入力ディレクトリ自体が symlink（末尾の / があっても）は検査不能。
+ck_lay; ln -s "${ck_lh}" "${ck_lr}/h/lnk"
+ck_run "diff: head input is a symlink" 2 --base "${ck_lb}" "${ck_lr}/h/lnk"
+ck_run "diff: head input is a symlink with a trailing slash" 2 --base "${ck_lb}" "${ck_lr}/h/lnk/"
+ck_run "diff: base input is a symlink" 2 --base "${ck_lr}/h/lnk" "${ck_lb}"
+# 引く先が両側とも空なら比べる中身が無く、0 にしない。片側だけ空なら違いとして止める。
+ck_lay; : > "${ck_lr}/b/01-brainstorm.md"; : > "${ck_lr}/h/01-brainstorm.md"; ck_run "diff: 01-brainstorm.md empty on both sides" 2 --base "${ck_lb}" "${ck_lh}"
+ck_lay; rm "${ck_lr}/b/03-poc/a.md" "${ck_lr}/h/03-poc/a.md"; ck_run "diff: 03-poc empty on both sides" 2 --base "${ck_lb}" "${ck_lh}"
+ck_lay; : > "${ck_lr}/h/01-brainstorm.md"; ck_run "diff: 01-brainstorm.md emptied in head" 1 --base "${ck_lb}" "${ck_lh}"; ck_d4 "brainstorm emptied" 0 1 0 0
+ck_lay; rm "${ck_lr}/h/03-poc/a.md"; ck_run "diff: 03-poc emptied in head" 1 --base "${ck_lb}" "${ck_lh}"; ck_d4 "poc emptied" 0 1 0 0
 ck_lay; rm "${ck_lr}/h/01-brainstorm.md"; ck_run "diff: head 01-brainstorm.md missing" 2 --base "${ck_lb}" "${ck_lh}"
 ck_lay; rm "${ck_lr}/b/01-brainstorm.md"; ck_run "diff: base 01-brainstorm.md missing" 2 --base "${ck_lb}" "${ck_lh}"
 ck_lay; rm -r "${ck_lr}/h/03-poc"; ck_run "diff: head 03-poc missing" 2 --base "${ck_lb}" "${ck_lh}"

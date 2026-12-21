@@ -8,7 +8,7 @@
 #   変更: confirm-without-record・stage3-target・bad-confirm-record・confirm-record-on-pending。判定票との照合（R2・R3・R5）は作らず、段 3 の対象は止めて人に渡す。
 #   引く先の変更（段 3 の対象の 7）: 表の行の参照は解釈できる範囲（バッククォートの ID）だけ見る。決定 ID・A-・03-poc の参照は書式を解釈せず、入力の 1 つ上の 01-brainstorm.md・03-poc/ の全文の違いで止める（厳しい側の暫定）。
 # 出力: stdout に `count: <区分>=<n>` と `result:`。stderr に `finding: <区分>: <file>:<line>: <ID>` と誤り。行の本文は出さない。
-# 終了コード: 0 = 該当 0 / 1 = 該当あり / 2 = 検査不能（読めない・解釈できない行・重複 ID・symlink・起点の欠け・変更の検査で 1 つ上の 01-brainstorm.md・03-poc/ の欠け・引数の誤り）。2 は 1 より優先する（R1）。
+# 終了コード: 0 = 該当 0 / 1 = 該当あり / 2 = 検査不能（読めない・解釈できない行・重複 ID・symlink・起点の欠け・変更の検査で 1 つ上の 01-brainstorm.md・03-poc/ の欠け・両側とも空・入力ディレクトリ自体が symlink・別の入力が（symlink を解決しても）同じ親を共有する形・比較の I/O の誤り・引数の誤り）。2 は 1 より優先する（R1）。
 # 0 件は通過の証明ではなく、段 3(c) の人の確かめに代わらない。BSD awk（macOS）は未検証。
 set -euo pipefail
 unset CDPATH
@@ -66,9 +66,30 @@ for d in "${HEAD_DIR}" ${BASE_DIR:+"${BASE_DIR}"}; do
     exit 2
   fi
 done
-# 相対パスのまま cd するため、先に絶対パスへ直す。
-HEAD_DIR="$(cd "${HEAD_DIR}" && pwd)"
-[ -z "${BASE_DIR}" ] || BASE_DIR="$(cd "${BASE_DIR}" && pwd)"
+# 変更の検査では入力ディレクトリ自体が symlink の形を検査不能にする（引く先の親の比較が、別の入力を同じものとして扱うのを防ぐ）。末尾の / は外してから見る。
+if [ "${MODE}" = diff ]; then
+  for d in "${BASE_DIR}" "${HEAD_DIR}"; do
+    while [ "${d}" != "/" ] && [ "${d}" != "${d%/}" ]; do d="${d%/}"; done
+    if [ -L "${d}" ]; then
+      echo "error: input directory is a symlink: ${d}" >&2
+      exit 2
+    fi
+  done
+fi
+# 相対パスのまま cd するため、先に絶対パスへ直す（親の symlink は解決した物理パスにする）。
+HEAD_DIR="$(cd -P "${HEAD_DIR}" && pwd -P)"
+[ -z "${BASE_DIR}" ] || BASE_DIR="$(cd -P "${BASE_DIR}" && pwd -P)"
+
+# files_differ <a> <b>: 0 = 同じ / 1 = 違う。cmp の I/O の誤り（2 以上）は「違う」に畳まず検査不能（exit 2）にする。
+files_differ() {
+  local frc=0
+  cmp -s -- "$1" "$2" || frc=$?
+  case "${frc}" in
+    0) return 0 ;;
+    1) return 1 ;;
+    *) echo "error: cannot compare files; no result" >&2; exit 2 ;;
+  esac
+}
 
 TMP_DIR="$(mktemp -d)" || exit 2
 trap 'rm -rf -- "${TMP_DIR}"' EXIT
@@ -346,10 +367,10 @@ else
   prep_dir "${HEAD_DIR}" "${TMP_DIR}/head.tsv" "${TMP_DIR}/head.txt" || exit 2
   # 表の行以外（冒頭の確定範囲・適用範囲の宣言と注記など）の変更は解釈せず、止める側に倒す。
   td=0
-  cmp -s -- "${TMP_DIR}/base.txt" "${TMP_DIR}/head.txt" || td=1
+  files_differ "${TMP_DIR}/base.txt" "${TMP_DIR}/head.txt" || td=1
   rd=0
   if [ -e "${BASE_DIR}/README.md" ] && [ -e "${HEAD_DIR}/README.md" ]; then
-    cmp -s -- "${BASE_DIR}/README.md" "${HEAD_DIR}/README.md" || rd=1
+    files_differ "${BASE_DIR}/README.md" "${HEAD_DIR}/README.md" || rd=1
   elif [ -e "${BASE_DIR}/README.md" ] || [ -e "${HEAD_DIR}/README.md" ]; then
     rd=1
   fi
@@ -359,7 +380,7 @@ else
   pd=0
   bp="$(dirname "${BASE_DIR}")"
   hp="$(dirname "${HEAD_DIR}")"
-  if [ "${bp}" = "${hp}" ] && [ "${BASE_DIR}" != "${HEAD_DIR}" ]; then
+  if [ "${bp}" -ef "${hp}" ] && ! [ "${BASE_DIR}" -ef "${HEAD_DIR}" ]; then
     echo "error: base and head are different inputs under the same parent; 01-brainstorm.md and 03-poc/ would be compared with themselves; no result" >&2
     exit 2
   fi
@@ -375,7 +396,17 @@ else
       exit 2
     fi
   done
-  cmp -s -- "${bp}/01-brainstorm.md" "${hp}/01-brainstorm.md" || bd=1
+  # 両側とも空の引く先は比べる中身が無い（0 を通過に読ませない）。片側だけ空なら違いとして止める。
+  if [ ! -s "${bp}/01-brainstorm.md" ] && [ ! -s "${hp}/01-brainstorm.md" ]; then
+    echo "error: 01-brainstorm.md is empty on both sides; nothing to compare; no result" >&2
+    exit 2
+  fi
+  if ! find "${bp}/03-poc" -type f -print -quit > "${TMP_DIR}/poc.b" || ! find "${hp}/03-poc" -type f -print -quit > "${TMP_DIR}/poc.h"; then exit 2; fi
+  if [ ! -s "${TMP_DIR}/poc.b" ] && [ ! -s "${TMP_DIR}/poc.h" ]; then
+    echo "error: 03-poc/ has no file on both sides; nothing to compare; no result" >&2
+    exit 2
+  fi
+  files_differ "${bp}/01-brainstorm.md" "${hp}/01-brainstorm.md" || bd=1
   prc=0
   diff -r -q -- "${bp}/03-poc" "${hp}/03-poc" > /dev/null 2>&1 || prc=$?
   case "${prc}" in 0) ;; 1) pd=1 ;; *) echo "error: cannot compare 03-poc/; no result" >&2; exit 2 ;; esac
