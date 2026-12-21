@@ -130,11 +130,17 @@ impl Rig {
         }
     }
 
-    fn sign(&self, alg: SigningAlg, header_json: &str, who: Signer) -> (String, Vec<Triple>) {
+    fn sign(
+        &self,
+        kind: TokenKind,
+        alg: SigningAlg,
+        header_json: &str,
+        who: Signer,
+    ) -> (String, Vec<Triple>) {
         let payload = format!(
             "{{\"iss\":\"https://issuer.example\",\"aud\":\"svc-a\",\"exp\":{}{}}}",
             NOW_MS / 1000 + 600,
-            super::claim_sets::ACCESS_FILL
+            super::claim_sets::kind_fill(kind)
         );
         let input = format!(
             "{}.{}",
@@ -180,7 +186,7 @@ impl Rig {
         header_json: &str,
         who: Signer,
     ) -> (Result<(), VerifyRejection>, usize) {
-        let (token, known) = self.sign(alg, header_json, who);
+        let (token, known) = self.sign(kind, alg, header_json, who);
         let cfg = config(kind, alg);
         let (es, rs) = (RingEs256Verify::new(), ExactRs256Verify::new(known));
         let ports = VerifyPorts {
