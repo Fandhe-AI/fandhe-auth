@@ -5,7 +5,7 @@
 
 use super::first_party_tests::entry as entry_same;
 use super::tests::entry;
-use super::{CommonLifetimeMax, FirstPartyRpLifetimeMax};
+use super::{CommonLifetimeMax, FirstPartyRpLifetimeMax, StatelessExceptionLifetimeMax};
 use crate::access_claims::AccessTokenClaims;
 use crate::access_claims::draft::AccessTokenClaimsDraft;
 use crate::client_registry::ClientRegistration;
@@ -37,6 +37,7 @@ fn loaded(l: u64, common: u64) -> Vec<ClientRegistration> {
         entries,
         CommonLifetimeMax::new(common),
         FirstPartyRpLifetimeMax::new(l),
+        StatelessExceptionLifetimeMax::new(u64::MAX),
     )
     .expect("accept");
     ids.iter()
@@ -125,11 +126,13 @@ fn ocl9_over_configs_yield_no_registrations_to_issue_from() {
         vec![entry_same("a", 301, true)],
         CommonLifetimeMax::new(1_000),
         FirstPartyRpLifetimeMax::new(300),
+        StatelessExceptionLifetimeMax::new(u64::MAX),
     );
     let over_common = load_registrations(
         vec![entry_same("a", 301, true)],
         CommonLifetimeMax::new(300),
         FirstPartyRpLifetimeMax::new(1_000),
+        StatelessExceptionLifetimeMax::new(u64::MAX),
     );
     assert!(over_l.is_err());
     assert!(over_common.is_err());

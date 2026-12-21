@@ -9,6 +9,7 @@
 //! 拒否の理由を組込み先へ渡す文の試験は `rejection_text_tests`（#462・`OCL-8`）。
 //! 自社 RP 向けの印を持つ登録の寿命が L 以下かの検査は `check_first_party_rp_lifetime`（`OCL-9`・`OCL-10`。TASK-299 の 1/6・#464）。
 //! L の境界（ちょうど・1 秒超）の試験は `first_party_boundary_tests`（`OCL-9`。TASK-299 の 2/6・#465）。
+//! 「ステートレス検証のみ」の印を持つ登録の寿命が例外の上限以下かの検査は `check_stateless_exception_lifetime`（`OCL-10`。TASK-299 の 4/6・#467）。
 //! 共通の上限の 1 秒超の拒否は `first_party_common_tests`、発行の `exp − iat` が L を超える件数 0 は `first_party_issued_tests`（`OCL-9`。TASK-299 の 3/6・#466）。
 
 use std::fmt;
@@ -51,6 +52,23 @@ impl fmt::Debug for FirstPartyRpLifetimeMax {
     }
 }
 
+/// 「ステートレス検証のみ」の印を持つ登録の寿命の例外の上限（秒）。値は組込み先が定め、本体は既定値を持たない
+/// （必須の引数。`OCL-10`・`HOST-17`）。名前は仮称。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StatelessExceptionLifetimeMax(u64);
+
+impl StatelessExceptionLifetimeMax {
+    pub(crate) fn new(secs: u64) -> Self {
+        Self(secs)
+    }
+}
+
+impl fmt::Debug for StatelessExceptionLifetimeMax {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("StatelessExceptionLifetimeMax")
+    }
+}
+
 /// 拒否の理由。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LifetimeLimitReason {
@@ -60,6 +78,8 @@ pub(crate) enum LifetimeLimitReason {
     ExceedsCommonMax,
     /// 自社 RP 向けの登録の寿命が L を超える（`OCL-9`）。
     FirstPartyRpOverLimit,
+    /// 「ステートレス検証のみ」の登録の寿命が例外の上限を超える（`OCL-10`）。
+    StatelessExceptionOverLimit,
 }
 
 /// 項目名つきの拒否。入力の値は持たない。
@@ -86,6 +106,9 @@ impl fmt::Display for LifetimeLimitRejected {
             LifetimeLimitReason::ExceedsDeclaredMax => "exceeds declared_max_lifetime_secs",
             LifetimeLimitReason::ExceedsCommonMax => "exceeds common lifetime limit",
             LifetimeLimitReason::FirstPartyRpOverLimit => "exceeds first-party RP lifetime limit",
+            LifetimeLimitReason::StatelessExceptionOverLimit => {
+                "exceeds stateless-verification exception lifetime limit"
+            }
         };
         write!(f, "{}: {why}", self.item)
     }
@@ -130,8 +153,27 @@ pub(crate) fn check_first_party_rp_lifetime(
     Ok(())
 }
 
+/// 「ステートレス検証のみ」の印（`stateless_verification_only`）を持つ登録の寿命が例外の上限を超えたら拒否する（`OCL-10`）。
+/// 印の無い登録は対象外。ちょうどは受理し、1 秒超は拒否する。比較だけで加算しない。値は拒否に載せない。
+/// 上限は組込み先の値で、本体に置かない。結果は〔モック〕の試験で確かめる範囲で、確定にしない（`ACPT-7`）。
+pub(crate) fn check_stateless_exception_lifetime(
+    reg: &ClientRegistration,
+    max: StatelessExceptionLifetimeMax,
+) -> Result<(), LifetimeLimitRejected> {
+    if reg.stateless_verification_only() && reg.token_lifetime_secs() > LifetimeSecs(max.0) {
+        return Err(LifetimeLimitRejected {
+            item: ITEM,
+            reason: LifetimeLimitReason::StatelessExceptionOverLimit,
+        });
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod stateless_exception_tests;
 
 #[cfg(test)]
 mod first_party_tests;

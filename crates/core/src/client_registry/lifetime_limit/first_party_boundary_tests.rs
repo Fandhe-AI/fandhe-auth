@@ -4,7 +4,10 @@
 //! 結果は〔モック〕の範囲で `OCL-9` を確定にしない（`ACPT-7`）。共通の上限の 1 秒超は `first_party_common_tests`、`exp − iat` の集計は `first_party_issued_tests`（#466）。
 
 use super::first_party_tests::{entry, verdict};
-use super::{CommonLifetimeMax, FirstPartyRpLifetimeMax, LifetimeLimitReason as R};
+use super::{
+    CommonLifetimeMax, FirstPartyRpLifetimeMax, LifetimeLimitReason as R,
+    StatelessExceptionLifetimeMax,
+};
 use crate::client_registry::load::{
     LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError, load_registrations,
 };
@@ -23,6 +26,7 @@ fn load(
         entries,
         CommonLifetimeMax::new(common),
         FirstPartyRpLifetimeMax::new(l),
+        StatelessExceptionLifetimeMax::new(u64::MAX),
     )
 }
 

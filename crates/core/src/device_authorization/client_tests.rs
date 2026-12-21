@@ -3,7 +3,7 @@
 use super::*;
 use crate::client_registry::{
     CommonLifetimeMax, FirstPartyRpLifetimeMax, LoadedRegistrations, RegistrationEntry,
-    RegistrationValue as V, load_registrations,
+    RegistrationValue as V, StatelessExceptionLifetimeMax, load_registrations,
 };
 
 const FORM: Option<&str> = Some("application/x-www-form-urlencoded");
@@ -28,6 +28,7 @@ fn entry(id: &str, ty: &str) -> RegistrationEntry {
         ("declared_max_lifetime_secs", V::Integer(22)),
         ("dpop_required", V::Flag(false)),
         ("first_party_rp", V::Flag(true)),
+        ("stateless_verification_only", V::Flag(false)),
     ];
     if ty == "confidential" {
         items.push(("token_endpoint_auth_method", t("private_key_jwt")));
@@ -41,6 +42,7 @@ fn registrations() -> LoadedRegistrations {
         vec![entry("pub-1", "public"), entry("conf-1", "confidential")],
         CommonLifetimeMax::new(u64::MAX),
         FirstPartyRpLifetimeMax::new(u64::MAX),
+        StatelessExceptionLifetimeMax::new(u64::MAX),
     )
     .unwrap()
 }
