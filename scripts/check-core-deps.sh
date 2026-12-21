@@ -114,6 +114,7 @@ load_deny_table() {
       llm-api | local-inference | llm-framework | vector | fulltext | answer-search)
         case "${kind}" in exact | word | token) ;; *) log "error: unknown kind in the SECR-28 deny table; cannot inspect"; return 2 ;; esac
         [[ "${val}" =~ ^[a-z0-9_-]+$ ]] || { log "error: malformed value in the SECR-28 deny table; cannot inspect"; return 2; }
+        val="$(norm_name "${val}")"
         seen="${seen}${cat} "
         ;;
       api-endpoint)
@@ -138,9 +139,9 @@ load_deny_table() {
 # norm_name <名前>: 小文字化し _ を - に揃える。
 norm_name() { printf '%s' "$1" | LC_ALL=C tr 'A-Z_' 'a-z-'; }
 
-# match_deny <名前>: 当たれば区分を出して 0。exact・word・token の順（先勝ち）。
+# match_deny <名前>: 当たれば区分を出して 0。表の行順で先に当たった行の区分を出す（先勝ち）。
 match_deny() {
-  local n ent cat rest kind val w
+  local n ent cat rest kind val
   n="$(norm_name "$1")"
   for ent in ${DENY[@]+"${DENY[@]}"}; do
     cat="${ent%%|*}"
@@ -151,9 +152,7 @@ match_deny() {
       exact) [ "${n}" = "${val}" ] && { printf '%s\n' "${cat}"; return 0; } ;;
       word) case "${n}" in *"${val}"*) printf '%s\n' "${cat}"; return 0 ;; esac ;;
       token)
-        for w in ${n//-/ }; do
-          [ "${w}" = "${val}" ] && { printf '%s\n' "${cat}"; return 0; }
-        done
+        case "-${n}-" in *"-${val}-"*) printf '%s\n' "${cat}"; return 0 ;; esac
         ;;
     esac
   done

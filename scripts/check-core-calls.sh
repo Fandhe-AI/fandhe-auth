@@ -231,7 +231,7 @@ def deny_norm(name):
 
 
 def deny_match(name):
-    """SECR-28 の表で名前を照合する（exact・word・token の順）。当たれば区分、無ければ None。"""
+    """SECR-28 の表で名前を照合する（表の行順の先勝ち）。当たれば区分、無ければ None。"""
     n = deny_norm(name)
     for cat, kind, val in DENY:
         if kind == "exact" and n == val:
@@ -263,7 +263,7 @@ def parse_deny(text):
             raise Insp("deny-table-malformed")
         cat, kind, val = parts
         if cat in DENY_NAME_CATS and kind in ("exact", "word", "token") and re.fullmatch(r"[a-z0-9_-]+", val):
-            pass
+            val = deny_norm(val)
         elif cat == "api-endpoint" and kind == "literal" and re.fullmatch(r"[a-z0-9._/-]+", val):
             pass
         else:
