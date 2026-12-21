@@ -100,7 +100,7 @@ jwt-features: ## jsonwebtoken の暗号 backend の feature が aws_lc_rs だけ
 	@scripts/check-jwt-features.sh
 
 # license-exceptions は暫定の名前（人が確定する）。TASK-673 (3/6)・DPOL-22・DPOL-24。`lint` の末尾から呼ばれる。
-license-exceptions: ## deny.toml の LGPL の例外（r-efi@=6.0.0）の前提の検査（cargo metadata と Cargo.lock で r-efi が crates.io 由来・6.0.0・三重の式であること、deny.toml の例外が 1 件だけであること。自己試験つき。検査のみ）。直接: scripts/check-license-exceptions.sh
+license-exceptions: ## deny.toml の LGPL の例外（r-efi@=6.0.0）の前提の検査（cargo metadata と Cargo.lock で r-efi が crates.io 由来・6.0.0・三重の式であること、deny.toml の例外が 1 件だけであること、[licenses] の節の形と allow への追加。自己試験つき。検査のみ）。直接: scripts/check-license-exceptions.sh
 	@scripts/check-license-exceptions.sh
 
 # rsa-absent は暫定の名前（人が確定する）。TASK-669 (2/4)・DPOL-18。`lint` には入れず（cargo-deny が要る）、CI の lint ジョブの別 step で呼ぶ（4/4）。
