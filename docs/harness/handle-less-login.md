@@ -110,3 +110,37 @@
 - 期待と違う結果が出ても、期待を緩めず、別の案に黙って差し替えない。記録して人に確かめる（`AUDB-6` の趣旨）。
 - 検証を外す方向に作らない（RP ID の完全一致・`userVerification: required` を保つ）。
 - 記録は事実で、判定でも「確定」でもない（`ACPT-7`）。
+
+## 11. 試験コード（2/8、#391。追記）
+
+1〜10 節の文（特に 4 節・9 節の判定）は書き換えない。この節は 4 節の手順を流す試験コードの置き場と、2/8 で仮に置いた点を記す。
+3/8（Chrome）・4/8（Firefox）で流すまで、5 節の N/10 は埋めていない（未実行）。
+
+| 対象 | 置き場 |
+| --- | --- |
+| H0〜H3 の script・結果の型 | `crates/e2e-harness/src/handle_less.rs`（`mediation` はここだけ。`authentication.rs` は 0 件のまま） |
+| H ごとの流れ・ケース A/B・10 回の数え方 | `crates/e2e-harness/tests/support/handle_less.rs` |
+| Chrome の試験（`#[ignore]` 7 本） | `crates/e2e-harness/tests/chrome_handle_less.rs` |
+| Firefox の試験（`#[ignore]` 7 本） | `crates/e2e-harness/tests/firefox_handle_less.rs` |
+
+試験関数は H1・H2・H3・H4-H2・H4-H3・H5-A・H5-B の 7 本で、H0 の診断は各セッションの始めに 1 行（真偽か `unknown`）出す。
+
+流し方（既存の `make e2e-chrome`・`make e2e-firefox` の列には足していない）:
+
+```bash
+cargo test -p fandhe-auth-e2e-harness --locked --test chrome_handle_less -- --ignored --test-threads=1 --show-output
+cargo test -p fandhe-auth-e2e-harness --locked --test firefox_handle_less -- --ignored --test-threads=1 --show-output
+```
+
+- 入口を既存の列に足さない理由: H3 が WebDriver で解決するかは未確認で、失敗し得る。`run_e2e` は失敗した target で止まるため、既存の入口の合否の意味が変わる。make の入口を足すか、既存の列に足すかは 3/8・4/8 か人が決める（未決）。
+- 操作の種類（`PasskeyOperation`）は増やさない（5 節への答え）。`scope.rs` と `tests/scope.rs` が 2 件に固定しており、増やすには spec の変更が先。H の区別は試験関数ごとの記録（`--show-output` の試験名の後ろ）で付ける。
+- H3 の結果は既存の `RunResult` で分ける（成功は `succeeded`、拒否は `rejected:<名前>`、時間切れは `harness_timeout`、実行できないは `harness_error`・`check_failed`）。合格の条件は H2 と同じで緩めない。解決しなければ試験が失敗し、その事実が記録に残る。
+
+2/8 で仮に置いたこと（Claude の読み・案。人が 3/8 の前に確かめる。決定ではない）:
+
+- ケース B の作り方: 2 案とも実装済みで、`tests/support/handle_less.rs` の `CASE_B` で切り替える。仮置きは `hasResidentKey: false`。どちらでも毎回 `isResidentCredential` が false であることを確かめる。
+- H5 の「同じセッションの後で」: 1 セッションの中で登録・H2 の形・H3 の形を順に試み、最後のハンドル入力の認証 1 件だけを数える。H2・H3 の形の結果は前提の操作で、数えず判定しない。
+- H4: 対照（ハンドル入力）の記録は別の `RecordSink` に分ける。`HarnessScript`・`OriginMismatch` 等の無効の回（事前確認の失敗・検査の失敗・ドライバの誤りを含む。H1・H2/H3・H5 も同じ分類）は数えないが、1 件でもあれば試験を失敗にする（ハーネスの問題を隠さない）。拒否と時間切れは分けて記録する。
+- `PKEY-30` に H2 と H3 のどちらを当てるかは決めていない。
+
+守っていること: 認証（handle なし）は `userHandle`・署名・`authenticatorData`・credential ID を Rust へ返さない（比較はページ内で、返すのは真偽・長さ・失敗の名前だけ）。登録は credential ID を後続のハンドル入力の認証用に不透明な `CredentialRef` としてだけ渡し、`Debug` や記録へ出さない。RP ID は試験用 origin のホストとの完全一致に限る。結果は〔仮想〕で、実機・Safari に数えず、サーバー側の検証（`TASK-716` 待ち）は主張しない。
