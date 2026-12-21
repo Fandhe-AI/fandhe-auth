@@ -17,7 +17,7 @@
 //! やらないこと（受け先）:
 //! - 方式ごとの検証済みの根拠の中身・照合・「不明」の欄: `TASK-743`
 //! - subject の安定性の検査: 記述子の出所の宣言を登録で検査する（`plugin_registry`。`PLG-15`）
-//! - 正の試験は assembly_tests（#5400）、負の試験は `tests/external_assertion_negative.rs`（#5401）。fuzz・秘密値の確認・使い方の文書: #5402〜#5404
+//! - 正の試験は assembly_tests（#5400）、負の試験は `tests/external_assertion_negative.rs`（#5401）。fuzz は `crates/trial-deps/fuzz/fuzz_targets/` の 2 本（#5402）、秘密値の確認・使い方の文書: #5403・#5404
 //!
 //! 外から作れないことは次で確かめる。`compile_fail` は別の誤りでも合格になるため、同じ import の合格の例を先に置く（陽性対照）。
 //! ```
