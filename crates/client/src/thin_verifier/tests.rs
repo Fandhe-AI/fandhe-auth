@@ -8,6 +8,7 @@ use fandhe_auth_secret::SecretString;
 mod cross_verifier_agreement;
 mod redaction;
 mod rejection_matrix;
+mod settings_required;
 mod stages;
 
 use super::*;
