@@ -4,6 +4,7 @@
 use fandhe_auth_secret::SecretString;
 
 use super::client_name::RejectionReason;
+use super::client_secret::{ClientSecretFormReason, phc_fixture};
 use super::lifetime_limit::{
     CommonLifetimeMax, FirstPartyRpLifetimeMax, StatelessExceptionLifetimeMax,
 };
@@ -109,7 +110,7 @@ fn with(name: &'static str, v: V) -> Vec<(&'static str, V)> {
 
 #[test]
 fn ocl1_three_confidential_clients_are_loaded_in_order() {
-    let secret = runtime_value(1);
+    let secret = phc_fixture(1);
     let mut a = with("client_type", t("confidential"));
     a.push(("token_endpoint_auth_method", t("private_key_jwt")));
     a.push(("verification_keys", l(&["jwk-a"])));
@@ -294,7 +295,7 @@ fn one_bad_entry_rejects_everything_with_its_position() {
 
 #[test]
 fn secr11_secr13_secr30_no_value_reaches_debug_or_error_text() {
-    let secret = runtime_value(7);
+    let secret = phc_fixture(7);
     let mut items = with("client_type", t("confidential"));
     items.push(("token_endpoint_auth_method", t("client_secret_basic")));
     items.push((
@@ -403,7 +404,7 @@ fn ocl5_three_wrong_combinations_are_rejected_with_the_item_name() {
 
 #[test]
 fn ocl5_valid_combinations_load() {
-    let s = runtime_value(4);
+    let s = phc_fixture(4);
     assert!(load_registrations(vec![entry(required("a"))]).is_ok());
     assert!(
         load_registrations(vec![entry(combo(
@@ -779,3 +780,54 @@ fn ocl13_dev_profile_rejects_userinfo_for_the_whole_load() {
 
 #[cfg(test)]
 mod bcl_one_per_client_tests;
+
+// SECR-8・OCL-18: 保存値が PHC 文字列の形でなければ全体を拒否し、値は出さない。
+#[test]
+fn secr8_non_phc_client_secret_rejects_whole_set_without_value() {
+    let plain = runtime_value(9);
+    for bad in [plain.clone(), String::new()] {
+        let e = load_registrations(vec![
+            entry(required("a")),
+            entry(combo(
+                "confidential",
+                Some("client_secret_basic"),
+                false,
+                Some(&bad),
+            )),
+        ])
+        .err()
+        .unwrap();
+        assert_eq!(e.index(), 1);
+        let LoadFailure::RejectedClientSecretForm(r) = e.failure() else {
+            panic!("not a client secret form rejection");
+        };
+        assert_eq!(r.item(), "client_secret_hash");
+        let want = if bad.is_empty() {
+            ClientSecretFormReason::Empty
+        } else {
+            ClientSecretFormReason::NotPhcForm
+        };
+        assert_eq!(r.reason(), want);
+        for o in [format!("{e:?}"), format!("{e}")] {
+            assert!(
+                bad.is_empty() || !o.contains(plain.as_str()),
+                "output shows a secret value"
+            );
+        }
+    }
+}
+
+#[test]
+fn secr8_phc_client_secret_value_does_not_reach_output() {
+    let s = phc_fixture(5);
+    let loaded = load_registrations(vec![entry(combo(
+        "confidential",
+        Some("client_secret_basic"),
+        false,
+        Some(&s),
+    ))])
+    .unwrap();
+    for o in [format!("{loaded:?}"), format!("{loaded:#?}")] {
+        assert!(!o.contains(s.as_str()), "output shows a secret value");
+    }
+}

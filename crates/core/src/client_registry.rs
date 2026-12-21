@@ -28,7 +28,7 @@
 //! 登録の寿命から `iat`・`exp` を決める部品は `token_lifetime`（TASK-298 の 1/8。`OCL-6`）。
 //! エージェント用クライアントの試験用の登録の入力は `agent_clients`（TASK-301。`OCL-12`）。
 //! DPoP 必須の登録で証明の無い要求を拒否する判定（`OCL-12`。TASK-301 4/4）は `dpop_requirement`。証明の検証には繋げていない。
-//! client secret を使う登録の判定（`SECR-8`・`OCL-18`。TASK-507 1/4）は `client_secret`。
+//! client secret を使う登録の判定（`SECR-8`・`OCL-18`。TASK-507 1/4）と、保存値が argon2id の PHC 文字列の形かの検査（2/4）は `client_secret`。
 //! 整合検査の入力の型・(A)(B) の検知・仮称 `check_consistency` は `consistency`（TASK-790。`OCL-62`）。
 
 mod backchannel_logout;
@@ -268,7 +268,8 @@ impl ClientRegistration {
     pub(crate) fn verification_keys(&self) -> &[VerificationKey] {
         &self.verification_keys
     }
-    /// client secret の argon2 のハッシュ（`OCL-18`・`SECR-8`）。値は `expose` で読み、出力に出さない。
+    /// client secret の argon2id のハッシュ（`OCL-18`・`SECR-8`）。読み込み時に PHC 文字列の形を検査済み（形だけで、本当にハッシュかは確かめられない）。
+    /// 値は `expose` で読み、出力に出さない。
     pub(crate) fn client_secret_hash(&self) -> Option<&SecretString> {
         self.client_secret_hash.as_ref()
     }
