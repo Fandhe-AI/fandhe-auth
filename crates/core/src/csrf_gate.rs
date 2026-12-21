@@ -1,6 +1,7 @@
 //! CSRF の Gate の判定の入出力の型（`CSRF-1`・`CSRF-20`・`CSRF-22`）。
 //!
-//! 置き場が core であることは `D-2026-12-19-4` の (3)(a) で決まった。module 名・型名は仮称で、crate 内にとどめる（TASK-523）。
+//! 置き場が core であることは `D-2026-12-19-4` の (3)(a) で決まった。module 名・型名は仮称で、名前の確定は人が行う（TASK-523）。
+//! 2026-12-21 の追記: 公開に変えた（`TASK-524` 3/8。根拠は #627 のコメントの決定で、spec に記録なし）。外の crate から呼ぶときも、ヘッダの契約（`CsrfGateRequest` の doc。`CSRF-22`）を守る。
 //! Sec-Fetch-Site・Origin・安全なメソッドの判定は 2/8 で入った。パス除外の完全一致（`CSRF-20`）と、除外のパスでのブラウザ由来のヘッダの拒否（`CSRF-22`）は 3/8 で入った。Gate の登録と 403 応答の送出は組込み先が行う（`D-2026-10-30-1`）。
 //! 試験専用の受付（`test_receiver`。`#[cfg(test)]` で本番のビルドに入らない）と `CSRF-4` の代わりの経路の試験は 6/8 で入った。`CSRF-5` の代わりの経路での 403 の試験（`origin_reject_tests`）は 7/8 で入った。本番の経路・Gate の登録・DB の確認は組込み先が行う。
 //! 検査を外す口（feature・cfg・環境変数・実行時の設定）が 0 件で、受付が試験専用の側だけにあることの走査は 8/8 で入った（`crates/core/tests/csrf_gate_switch_scan/`。`CSRF-7`）。登録箇所が 1 つであること・本番の経路から Gate なしの受付へ届かないことは #610 と組込み先に残る。
@@ -31,16 +32,18 @@
 /// 契約（`CSRF-22`）: ヘッダが付いていれば、値が空・UTF-8 でない・重複していても必ず `Some` にする。値を読めなければ、
 /// 組込み先が要求を拒否する（`None` にしない）。`None` に落とすと、ブラウザ由来のヘッダが付いた要求でも、除外のパスでだけ
 /// 拒否が外れる（`decide` は `None` を「ヘッダが付いていない」と読む）。
+///
+/// non_exhaustive を付けない理由: 組込み先・試験が欄を直接組み立てる入力の型で、欄の集合は `CSRF-1`・`CSRF-22` の入力に固定し、走査（K4）が形を固定する。
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct CsrfGateRequest<'a> {
-    pub(crate) method: &'a str,
-    pub(crate) path: &'a str,
-    pub(crate) sec_fetch_site: Option<&'a str>,
-    pub(crate) origin: Option<&'a str>,
+pub struct CsrfGateRequest<'a> {
+    pub method: &'a str,
+    pub path: &'a str,
+    pub sec_fetch_site: Option<&'a str>,
+    pub origin: Option<&'a str>,
     /// `Sec-Fetch-Mode`。除外のパスでブラウザ由来かの判定（`CSRF-22`）にだけ使い、`CSRF-1` の許可の判定には使わない。
-    pub(crate) sec_fetch_mode: Option<&'a str>,
+    pub sec_fetch_mode: Option<&'a str>,
     /// `Sec-Fetch-Dest`。`sec_fetch_mode` と同じく、除外のパスの判定（`CSRF-22`）にだけ使う。
-    pub(crate) sec_fetch_dest: Option<&'a str>,
+    pub sec_fetch_dest: Option<&'a str>,
 }
 
 impl CsrfGateRequest<'_> {
@@ -58,7 +61,7 @@ impl CsrfGateRequest<'_> {
 /// 欄は非公開で、crate の他の module からは [`CsrfGatePolicy::new`]（形の検査つき）でしか作れない。子 module（試験）からは
 /// 欄を直に組み立てられるが、試験でも `new` を通す（形の検査を通らない設定で表を流さないため）。
 #[derive(Debug, Clone)]
-pub(crate) struct CsrfGatePolicy {
+pub struct CsrfGatePolicy {
     allowed_origins: Vec<String>,
     /// 除外のパス。`CSRF-14` の `POST /authorize` の例外はここに入れない（ブラウザを通る経路で、`CSRF-20` のバックチャネルの
     /// 除外とは別の規則）。`TODO(TASK-528)`: 別の欄か別の型で受ける。
@@ -67,7 +70,8 @@ pub(crate) struct CsrfGatePolicy {
 
 /// 除外のパスの項目が形の検査を通らなかった理由。項目の値は持たない（外へ出さない）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CsrfGatePolicyError {
+#[non_exhaustive]
+pub enum CsrfGatePolicyError {
     /// 空の項目。
     EmptyExcludedPath,
     /// `/` で始まらない項目（パスとして成立しない。URL 形式を含む）。
@@ -91,7 +95,7 @@ impl CsrfGatePolicy {
     ///
     /// 検査するのは形だけで、項目が除外にできるパスか（ブラウザを通らず、クライアント認証が前提か。`CSRF-21`）は検査しない。
     /// 除外の項目を空にすれば全てのパスが検査の対象になる。`allowed_origins` は検査せず、完全一致で使う（`CSRF-1`）。
-    pub(crate) fn new(
+    pub fn new(
         allowed_origins: Vec<String>,
         excluded_paths: Vec<String>,
     ) -> Result<Self, CsrfGatePolicyError> {
@@ -130,7 +134,8 @@ impl CsrfGatePolicy {
 
 /// 判定の結果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CsrfGateDecision {
+#[non_exhaustive]
+pub enum CsrfGateDecision {
     /// 検査して通す。
     Allow,
     /// 検査の対象外（安全なメソッド、ブラウザ由来のヘッダが無い除外のパスへの完全一致）。通過を意味しない。
@@ -141,7 +146,7 @@ pub(crate) enum CsrfGateDecision {
 
 impl CsrfGateDecision {
     /// 拒否のときの HTTP 状態。本文の欄は持たず、拒否の理由も外へ分けない（`CSRF-1`）。
-    pub(crate) const fn rejection_status(self) -> Option<u16> {
+    pub const fn rejection_status(self) -> Option<u16> {
         match self {
             Self::Reject => Some(403),
             Self::Allow | Self::NotChecked => None,
@@ -158,7 +163,7 @@ impl CsrfGateDecision {
 /// `TODO(TASK-529)`: `CSRF-22` の拒否を `BackchannelGuard`〔仮称〕に分けるかは TASK-529 で決める。
 /// 除外のパス以外の許可は (a) `Sec-Fetch-Site` が `same-origin`・`none`、(c) その欄が無く `Origin` が
 /// 許可リストと完全一致、の 2 条件だけ。他の入力は全て `Reject`（fail-closed）。
-pub(crate) fn decide(policy: &CsrfGatePolicy, request: &CsrfGateRequest<'_>) -> CsrfGateDecision {
+pub fn decide(policy: &CsrfGatePolicy, request: &CsrfGateRequest<'_>) -> CsrfGateDecision {
     // CSRF-4: 安全なメソッドは検査しない。メソッド名は大文字小文字を区別する（RFC 9110）。
     if matches!(request.method, "GET" | "HEAD" | "OPTIONS") {
         return CsrfGateDecision::NotChecked;

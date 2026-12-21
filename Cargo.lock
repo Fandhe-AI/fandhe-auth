@@ -332,6 +332,7 @@ dependencies = [
 name = "fandhe-auth-e2e-harness"
 version = "0.0.1"
 dependencies = [
+ "fandhe-auth-core",
  "fandhe-auth-secret",
  "serde_json",
 ]

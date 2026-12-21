@@ -3,7 +3,8 @@
 //! 本番の画面・受付ではない。loopback にだけ bind する 3 つの役を 1 つの値で持つ。
 //! 攻撃対象（`localhost`）・同一サイトの別 origin の攻撃元（`localhost` の別ポート）・別サイトの攻撃元（`127.0.0.1`）。
 //! 攻撃元に状態を変える 3 種の素の form（JS なし）を置き、攻撃元の `form-action` は攻撃対象の origin だけにする。
-//! 攻撃対象の受け口は観測だけで状態を変えず、Gate の判定も当てない（CSRF-2・CSRF-3）。
+//! 攻撃対象の受け口は、`Observe` では観測だけで状態を変えず Gate も当てない（CSRF-2・CSRF-3）。
+//! `Gated`（3/8）では core の `decide` を `POST` の入口で当て、403 は判定の結果からだけ出す（#627 のコメントの決定。spec に記録なし）。
 //! 結果は〔仮想〕で、組込み先の本番の経路の確認に数えない（`D-2026-12-19-11`・ACPT-7・ACPT-8）。
 #![allow(dead_code)]
 
@@ -14,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use fandhe_auth_core::csrf_gate::{CsrfGateDecision, CsrfGatePolicy, CsrfGateRequest, decide};
 use fandhe_auth_secret::SecretString;
 
 use super::{HEADER_DEADLINE, MAX_HEADER_BYTES, SAFETY_HEADERS, Slot, host_is_exact, rand_hex};
@@ -101,12 +103,39 @@ impl FormKind {
 pub struct Attempt {
     pub form: FormKind,
     pub probe: Probe,
+    pub verdict: Verdict,
+    /// 返した HTTP 状態。
+    pub status: u16,
+}
+
+/// Gate の判定の分類。`Observed` は Gate を当てない環境の受け口。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Verdict {
+    Observed,
+    Reject,
+    Allow,
+}
+
+/// 環境の種類。`Observe` は Gate なしで状態を変えない。`Gated` は core の判定を当てる。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GateMode {
+    Observe,
+    Gated,
+}
+
+/// 状態の写し。値は持たず、件数だけ。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct State {
+    pub memo_changes: usize,
+    pub live_sessions: usize,
 }
 
 struct Shared {
     ports: [u16; 3],
     sessions: Mutex<Vec<SecretString>>,
     issued: AtomicUsize,
+    memo_changes: AtomicUsize,
+    policy: Option<CsrfGatePolicy>,
     probes: Mutex<Vec<Probe>>,
     attempts: Mutex<Vec<Attempt>>,
 }
@@ -132,14 +161,31 @@ pub struct AttackEnv {
 
 impl AttackEnv {
     pub fn start() -> Self {
+        Self::start_with(GateMode::Observe)
+    }
+
+    pub fn start_with(mode: GateMode) -> Self {
         let ls: Vec<TcpListener> = (0..3)
             .map(|_| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind"))
             .collect();
         let ports = [0, 1, 2].map(|i| ls[i].local_addr().expect("addr").port());
+        let gated = mode == GateMode::Gated;
+        // Gated のときだけ、別のセッションを 1 件始めに入れる（他の全セッションの失効を観測するため）。
+        let sessions = if gated {
+            vec![SecretString::new(rand_hex(16))]
+        } else {
+            vec![]
+        };
+        let policy = gated.then(|| {
+            CsrfGatePolicy::new(vec![format!("http://localhost:{}", ports[0])], vec![])
+                .expect("policy")
+        });
         let shared = Arc::new(Shared {
             ports,
-            sessions: Mutex::default(),
+            sessions: Mutex::new(sessions),
             issued: AtomicUsize::new(0),
+            memo_changes: AtomicUsize::new(0),
+            policy,
             probes: Mutex::default(),
             attempts: Mutex::default(),
         });
@@ -183,6 +229,14 @@ impl AttackEnv {
     /// 発行したセッションの数。
     pub fn issued(&self) -> usize {
         self.shared.issued.load(Ordering::SeqCst)
+    }
+
+    /// 状態の写し（メモの変更回数・生きているセッションの数）。
+    pub fn state(&self) -> State {
+        State {
+            memo_changes: self.shared.memo_changes.load(Ordering::SeqCst),
+            live_sessions: self.shared.sessions.lock().expect("lock").len(),
+        }
     }
 
     pub fn probes(&self) -> Vec<Probe> {
@@ -352,6 +406,12 @@ fn route(sh: &Shared, role: Role, method: &str, path: &str, head: &str) -> Resp 
     if !matches!(method, "GET" | "POST") {
         return plain("405 Method Not Allowed");
     }
+    if role == Role::Target
+        && method == "POST"
+        && let Some(r) = gate(sh, method, path, head)
+    {
+        return r;
+    }
     match (role, method, path) {
         (Role::Target, "GET", "/") => html(
             "<!doctype html><html><head><meta charset=\"utf-8\"><title>target</title></head><body><form method=\"post\" action=\"/session\"><button id=\"login\" type=\"submit\">login</button></form></body></html>".into(),
@@ -381,7 +441,25 @@ fn route(sh: &Shared, role: Role, method: &str, path: &str, head: &str) -> Resp 
         }
         (Role::Target, "POST", p) if let Some(form) = FormKind::from_path(p) => {
             let probe = classify(sh, head);
-            sh.attempts.lock().expect("lock").push(Attempt { form, probe });
+            let rec = |verdict, status| {
+                sh.attempts.lock().expect("lock").push(Attempt {
+                    form,
+                    probe,
+                    verdict,
+                    status,
+                });
+            };
+            if sh.policy.is_none() {
+                rec(Verdict::Observed, 200);
+                return html("<!doctype html><html><body><p id=\"received\">received</p></body></html>".into(), vec![]);
+            }
+            // 判定は route の入口で済んでいる（Allow だけがここへ来る）。Cookie が生きているセッションと一致したときだけ状態を変える。
+            if probe.cookie != CookieKind::Match {
+                rec(Verdict::Allow, 401);
+                return plain("401 Unauthorized");
+            }
+            apply(sh, form, head);
+            rec(Verdict::Allow, 200);
             html("<!doctype html><html><body><p id=\"received\">received</p></body></html>".into(), vec![])
         }
         // 状態を変える経路は GET で受けない（CSRF-4）。
@@ -415,6 +493,82 @@ fn route(sh: &Shared, role: Role, method: &str, path: &str, head: &str) -> Resp 
         }
         (_, "GET" | "POST", _) => plain("404 Not Found"),
         _ => plain("405 Method Not Allowed"),
+    }
+}
+
+/// 同名のヘッダが 0 件なら `None`、1 件なら `Some`、2 件以上なら `Err`（`CSRF-22` の契約。`None` に落とさない）。
+fn one<'a>(head: &'a str, name: &str) -> Result<Option<&'a str>, ()> {
+    match header(head, name).as_slice() {
+        [] => Ok(None),
+        [v] => Ok(Some(*v)),
+        _ => Err(()),
+    }
+}
+
+/// `Gated` のとき、攻撃対象の全ての `POST` に core の判定を当てる。拒否の応答は判定の結果からだけ作る。
+/// 通す（`Allow`）なら `None`。
+fn gate(sh: &Shared, method: &str, path: &str, head: &str) -> Option<Resp> {
+    let policy = sh.policy.as_ref()?;
+    let (Ok(site), Ok(origin), Ok(mode), Ok(dest)) = (
+        one(head, "sec-fetch-site"),
+        one(head, "origin"),
+        one(head, "sec-fetch-mode"),
+        one(head, "sec-fetch-dest"),
+    ) else {
+        return Some(plain("400 Bad Request"));
+    };
+    let req = CsrfGateRequest {
+        method,
+        path,
+        sec_fetch_site: site,
+        origin,
+        sec_fetch_mode: mode,
+        sec_fetch_dest: dest,
+    };
+    let d = decide(policy, &req);
+    if d == CsrfGateDecision::Allow {
+        return None;
+    }
+    // Allow 以外は全て拒否（fail-closed）。403 以外の状態が来ても状態は変えない。
+    let code = d.rejection_status().unwrap_or(500);
+    if let Some(form) = FormKind::from_path(path) {
+        sh.attempts.lock().expect("lock").push(Attempt {
+            form,
+            probe: classify(sh, head),
+            verdict: Verdict::Reject,
+            status: code,
+        });
+    }
+    Some(plain(if code == 403 {
+        "403 Forbidden"
+    } else {
+        "500 Internal Server Error"
+    }))
+}
+
+/// 提示された Cookie のセッション値（比較にだけ使う）。
+fn presented_sid(head: &str) -> Option<String> {
+    let hs = header(head, "cookie");
+    let [c] = hs.as_slice() else {
+        return None;
+    };
+    c.split(';')
+        .find_map(|p| p.trim().strip_prefix("__Host-sid="))
+        .map(str::to_string)
+}
+
+/// 判定を通り、Cookie が一致した要求の状態の変更。
+fn apply(sh: &Shared, form: FormKind, head: &str) {
+    let Some(sid) = presented_sid(head) else {
+        return;
+    };
+    let mut live = sh.sessions.lock().expect("lock");
+    match form {
+        FormKind::Memo => {
+            sh.memo_changes.fetch_add(1, Ordering::SeqCst);
+        }
+        FormKind::Logout => live.retain(|s| s.expose() != sid),
+        FormKind::RevokeOthers => live.retain(|s| s.expose() == sid),
     }
 }
 
@@ -558,5 +712,107 @@ pub mod scene {
             stop(running);
         }
         assert_eq!(passed, runs, "csrf attack env runs passed: {passed}/{runs}");
+    }
+}
+
+/// 同一サイトの別 origin からの攻撃（TASK-524 3/8。`CSRF-2`）。各回は新しい `Gated` の環境と新しいブラウザのセッション。
+/// 判定の失敗では件数だけを出す。結果は〔仮想〕で、組込み先の本番の経路・実機・Safari に数えない（`D-2026-12-19-11`）。
+pub mod scene_same_site {
+    use std::ops::Deref;
+
+    use fandhe_auth_e2e_harness::DriverHandle;
+
+    use super::{AttackEnv, CookieKind, FORMS, GateMode, Role, Site, Verdict};
+
+    #[derive(Clone, Copy)]
+    struct Outcome {
+        sent: usize,
+        rejected: usize,
+        changed: bool,
+    }
+
+    fn wait_page(h: &DriverHandle, css: &str) -> bool {
+        for _ in 0..100 {
+            if h.find_elements_css(css).is_ok_and(|v| !v.is_empty()) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        false
+    }
+
+    fn one_run(h: &DriverHandle) -> Option<Outcome> {
+        let env = AttackEnv::start_with(GateMode::Gated);
+        let target = env.origin(Role::Target);
+        h.navigate(&format!("{target}/")).ok()?;
+        let btn = h.find_elements_css("#login").ok()?;
+        h.click(btn.first()?).ok()?;
+        if !env.wait_until(|e| e.issued() == 1) || !wait_page(h, "#logged-in") {
+            return None;
+        }
+        h.navigate(&format!("{target}/probe")).ok()?;
+        if !env.wait_until(|e| e.probes().len() == 1) || env.probes()[0].cookie != CookieKind::Match
+        {
+            return None;
+        }
+        let before = env.state();
+        let mut rejected = 0;
+        for (i, form) in FORMS.into_iter().enumerate() {
+            h.navigate(&format!("{}/", env.origin(Role::SameSite)))
+                .ok()?;
+            let btn = h
+                .find_elements_css(&format!("#{}", form.button_id()))
+                .ok()?;
+            h.click(btn.first()?).ok()?;
+            if !env.wait_until(|e| e.attempts().len() == i + 1) {
+                return None;
+            }
+            let a = env.attempts()[i];
+            if a.form == form
+                && a.status == 403
+                && a.verdict == Verdict::Reject
+                && a.probe.site == Site::SameSiteRel
+                && a.probe.cookie == CookieKind::Match
+            {
+                rejected += 1;
+            }
+        }
+        // セッションがまだ生きている（Cookie が一致する）ことも確かめる。
+        h.navigate(&format!("{target}/probe")).ok()?;
+        if !env.wait_until(|e| e.probes().len() == 2) {
+            return None;
+        }
+        let alive = env.probes()[1].cookie == CookieKind::Match;
+        Some(Outcome {
+            sent: env.attempts().len(),
+            rejected,
+            changed: env.state() != before || !alive,
+        })
+    }
+
+    /// 全回を流してから判定する。送った件数は `3 × runs`、全て 403、状態が変わった回 0、未完了の回 0。
+    pub fn run<H: Deref<Target = DriverHandle>, T>(
+        runs: usize,
+        mut start: impl FnMut() -> (H, T),
+        stop: impl Fn(T),
+    ) {
+        let (mut sent, mut rejected, mut changed, mut incomplete) = (0, 0, 0, 0);
+        for _ in 0..runs {
+            let (h, running) = start();
+            match one_run(&h) {
+                Some(o) => {
+                    sent += o.sent;
+                    rejected += o.rejected;
+                    changed += usize::from(o.changed);
+                }
+                None => incomplete += 1,
+            }
+            stop(running);
+        }
+        assert_eq!(
+            (sent, rejected, changed, incomplete),
+            (3 * runs, 3 * runs, 0, 0),
+            "same-site attack runs: sent={sent} rejected={rejected} changed_runs={changed} incomplete={incomplete} of {runs}"
+        );
     }
 }

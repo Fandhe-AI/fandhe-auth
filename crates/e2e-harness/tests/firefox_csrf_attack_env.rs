@@ -29,3 +29,11 @@ fn start() -> (
 fn csrf_attack_env_cookie_attached_three_runs_firefox() {
     support::csrf_attack_env::scene::run(3, start, |r| r.stop().expect("stop"));
 }
+
+/// 同一サイトの別 origin からの攻撃（`CSRF-2`）。3 種の form を 50 回ずつ送り、全て 403・状態が変わった回 0 を確かめる。
+/// 結果は〔仮想〕で、実機・Safari・組込み先の本番の経路に数えない（`D-2026-12-19-11`・ACPT-7・ACPT-8）。
+#[test]
+#[ignore = "geckodriver と Firefox が要る。make e2e-firefox で流す"]
+fn csrf_same_site_attack_rejected_fifty_runs_firefox() {
+    support::csrf_attack_env::scene_same_site::run(50, start, |r| r.stop().expect("stop"));
+}
