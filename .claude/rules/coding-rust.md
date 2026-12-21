@@ -49,6 +49,7 @@ TASK-3・TASK-5 の追随は「推奨で決めた置き方」と書かれてい�
 | 予定（未作成） | Provider・passkey・方式（TOTP・コード・API Key）の任意の別 crate | 自社発行の Provider（署名と鍵・エージェントの認可を含む）・passkey の検証・方式の検証 | 名前・段階は未決（`D-2026-12-03-20` の (5)(d)。`crate-provider`・`crate-passkey`・`crate-amth` は仮の呼び名）。`LIB-15` の判定を人が記録するまで足さず、今の行の置き場で扱う（同 (4)(c)(ii)）。足す前に利用者に確かめる |
 
 2026-12-21 追記（#6356）: この表は `scripts/check-crate-deps.sh` が読む。workspace の member は 2 列目に `` `crates/<名前>` `` を書き、同じディレクトリを 2 行に書かない。member と表の食い違いは検査が失敗にする。
+2026-12-21 追記（#6510。`D-2026-12-09-2` の (3)(P-20)・`LIB-14`）: 同じ検査が `publish` の形も区分と照合する。段階 1 は `publish.workspace = true` の継承、ほかの区分は各 `Cargo.toml` の `publish = false` の直書きだけを合格にし、外れた形は失敗にする。
 
 - 「組込み先の担当」の crate の名前は、将来の切り出し候補として spec に残るだけで、本体の最初のリリースに含まれない（LIB-14）。
 - `fandhe-auth-backend`（`crates/backend`）: 名前の採用は `D-2026-10-29-2` で spec に記録済み（`D-2026-11-06-6`）。役割は spec に合わせ、
