@@ -1,7 +1,7 @@
 //! CLM-25: `profile` に 1 つのクレームを対応づけた表のもとで、許可されたクライアントにだけ載る試験（TASK-343 5/6・#498。〔モック〕）。
 //!
 //! 登録の読み込み → scope の付与（OCL-11）→ 本人トークンの組み立て → 対応表からの選び出し。認可コードの store は 2/6 で確かめ済みのため通さない。
-//! 本番の結線は無い。CLM-25 の確定の根拠にしない（ACPT-7）。空の既定の表での試験は #499 の担当。
+//! 本番の結線は無い。CLM-25 の確定の根拠にしない（ACPT-7）。空の既定の表での試験は `default_table_flow_tests`（#499）。
 
 use super::super::standard_claims::is_standard_scope_claim_name;
 use super::super::{AccessTokenClaimParts, AccessTokenClaims};

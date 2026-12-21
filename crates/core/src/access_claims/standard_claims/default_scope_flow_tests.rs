@@ -155,7 +155,7 @@ fn count_standard<S: AsRef<str>>(names: &[S]) -> usize {
 }
 
 /// JSON オブジェクトの最上位のキーを順に返す。文字列（エスケープを含む）・入れ子・配列の値を飛ばす。
-fn top_level_keys(json: &str) -> Vec<String> {
+pub(in crate::access_claims) fn top_level_keys(json: &str) -> Vec<String> {
     let mut keys = Vec::new();
     let (mut depth, mut in_str, mut esc) = (0usize, false, false);
     let (mut cur, mut key_slot, mut prev) = (String::new(), false, ' ');
