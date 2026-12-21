@@ -297,7 +297,8 @@ fn form_routes_reject_get_and_oversized_body() {
     s.write_all(&[b'a'; 4096]).expect("write body");
     let mut out = String::new();
     let _ = s.read_to_string(&mut out);
-    assert!(!status(&out).contains("400"), "{out}");
+    assert!(status(&out).contains("200"), "{out}");
+    assert_eq!(env.attempts().len(), 1);
 }
 
 #[test]
