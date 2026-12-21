@@ -140,7 +140,7 @@ cargo test -p fandhe-auth-e2e-harness --locked --test firefox_handle_less -- --i
 
 - ケース B の作り方: 2 案とも実装済みで、`tests/support/handle_less.rs` の `CASE_B` で切り替える。仮置きは `hasResidentKey: false`。どちらでも毎回 `isResidentCredential` が false であることを確かめる。
 - H5 の「同じセッションの後で」: 1 セッションの中で登録・H2 の形・H3 の形を順に試み、最後のハンドル入力の認証 1 件だけを数える。H2・H3 の形の結果は前提の操作で、数えず判定しない。
-- H4: 対照（ハンドル入力）の記録は別の `RecordSink` に分ける。`HarnessScript`・`OriginMismatch` 等の無効の回は数えないが、1 件でもあれば試験を失敗にする（ハーネスの問題を隠さない）。拒否と時間切れは分けて記録する。
+- H4: 対照（ハンドル入力）の記録は別の `RecordSink` に分ける。`HarnessScript`・`OriginMismatch` 等の無効の回（事前確認の失敗・検査の失敗・ドライバの誤りを含む。H1・H2/H3・H5 も同じ分類）は数えないが、1 件でもあれば試験を失敗にする（ハーネスの問題を隠さない）。拒否と時間切れは分けて記録する。
 - `PKEY-30` に H2 と H3 のどちらを当てるかは決めていない。
 
-守っていること: `userHandle`・署名・`authenticatorData`・credential ID の生値は Rust へ返さない（比較はページ内で、返すのは真偽・長さ・失敗の名前だけ）。RP ID は試験用 origin のホストとの完全一致に限る。結果は〔仮想〕で、実機・Safari に数えず、サーバー側の検証（`TASK-716` 待ち）は主張しない。
+守っていること: 認証（handle なし）は `userHandle`・署名・`authenticatorData`・credential ID を Rust へ返さない（比較はページ内で、返すのは真偽・長さ・失敗の名前だけ）。登録は credential ID を後続のハンドル入力の認証用に不透明な `CredentialRef` としてだけ渡し、`Debug` や記録へ出さない。RP ID は試験用 origin のホストとの完全一致に限る。結果は〔仮想〕で、実機・Safari に数えず、サーバー側の検証（`TASK-716` 待ち）は主張しない。

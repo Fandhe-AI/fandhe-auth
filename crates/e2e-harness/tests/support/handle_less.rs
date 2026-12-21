@@ -267,15 +267,25 @@ fn series(browser: Browser, mut body: impl FnMut(&Session, &mut RecordSink) -> V
     t
 }
 
-fn v(ok: bool) -> Verdict {
-    if ok { Verdict::Pass } else { Verdict::Fail }
+/// 1 回の結果を数え方に写す。ハーネス起因（事前確認の失敗・検査の失敗・ドライバの誤り）は無効にし、通常の失敗と分ける。
+fn judge(run: RunResult) -> Verdict {
+    match run {
+        RunResult::Succeeded => Verdict::Pass,
+        RunResult::PreflightFailed | RunResult::CheckFailed | RunResult::HarnessError(_) => {
+            Verdict::Invalid
+        }
+        _ => Verdict::Fail,
+    }
 }
 
 /// H1: ケース A の登録が成功し、resident の credential が 1 件。合格は 10/10。
 pub fn h1(browser: Browser) {
     let t = series(browser, |s, sink| {
         let (_aid, cred) = s.register(Case::A, sink);
-        v(cred.is_ok())
+        match cred {
+            Ok(_) => Verdict::Pass,
+            Err(run) => judge(run),
+        }
     });
     assert_eq!(
         (t.pass, t.invalid),
@@ -288,10 +298,10 @@ pub fn h1(browser: Browser) {
 pub fn h2_h3(browser: Browser, m: Mediation) {
     let t = series(browser, |s, sink| {
         let (aid, cred) = s.register(Case::A, sink);
-        if cred.is_err() {
-            return Verdict::Fail;
+        if let Err(run) = cred {
+            return judge(run);
         }
-        v(s.handle_less(&aid, Case::A, m, Some(sink)) == RunResult::Succeeded)
+        judge(s.handle_less(&aid, Case::A, m, Some(sink)))
     });
     assert_eq!(
         (t.pass, t.invalid),
@@ -330,14 +340,15 @@ pub fn h4(browser: Browser, m: Mediation) {
 pub fn h5(browser: Browser, case: Case) {
     let t = series(browser, |s, sink| {
         let (aid, cred) = s.register(case, sink);
-        let Ok(cred) = cred else {
-            return Verdict::Fail;
+        let cred = match cred {
+            Ok(c) => c,
+            Err(run) => return judge(run),
         };
         // 前提の操作。結果は数えない・判定しない。
         for m in [Mediation::Modal, Mediation::Conditional] {
             s.handle_less(&aid, case, m, None);
         }
-        v(s.handle_input(&aid, case, &cred, sink) == RunResult::Succeeded)
+        judge(s.handle_input(&aid, case, &cred, sink))
     });
     assert_eq!(
         (t.pass, t.invalid),

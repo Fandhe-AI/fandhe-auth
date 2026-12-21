@@ -6,8 +6,9 @@
 //! （ACPT-7・ACPT-8）。`mediation` の指定はこのファイルにだけ置く（`authentication.rs` は 0 件を保つ）。
 //!
 //! 安全: スクリプトは定数で、値は `args`（JSON）で渡す。`residentKey`・`mediation` は列挙から固定の語に写す（A03）。
-//! 登録時の `user.id`・credential ID はページ内のグローバルにだけ保持し、`userHandle`・署名・`authenticatorData` と
-//! 同様に Rust へ返さない（SECR-11・SECR-23）。
+//! 登録時の `user.id` はページ内のグローバルにだけ保持する。登録は credential ID を、後続のハンドル入力の認証用に
+//! 不透明な `CredentialRef` としてだけ Rust へ渡し、`Debug` や記録へ出さない。認証（handle なし）は `userHandle`・署名・
+//! `authenticatorData`・credential ID を返さない（SECR-11・SECR-23）。
 
 use serde_json::{Value, json};
 
@@ -55,8 +56,9 @@ impl Mediation {
     }
 }
 
-/// resident key の登録のスクリプト。`[0]` RP ID、`[1]` origin、`[2]` residentKey。登録時の `user.id`・credential ID は
-/// ページ内のグローバルにだけ置き、返すのは既存の登録と同じ形（credential ID は後続の認証の入力）。
+/// resident key の登録のスクリプト。`[0]` RP ID、`[1]` origin、`[2]` residentKey。登録時の `user.id` は
+/// ページ内のグローバルにだけ置く。返すのは既存の登録と同じ形で、credential ID は後続のハンドル入力の認証用に
+/// 不透明な `CredentialRef` としてだけ渡す。
 const REGISTER_SCRIPT: &str = r#"
 const done = arguments[arguments.length - 1];
 const rpId = arguments[0];
