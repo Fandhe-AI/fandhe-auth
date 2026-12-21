@@ -125,3 +125,31 @@ Logout Token の必須の欠けは `malformed` から `missing_claim` になり�
 ### 範囲外
 
 `org_id` のポリシー（#1208・#1209）、`nonce`・`at_hash` の関係（#1210）、下流の検証部での同じ区分（`TASK-371`）。集合の見直し（上の各「未決」）は利用者が決める。
+
+## 6/8: `org_id` を要求しない経路
+
+対象は `SIGN-13`（本人トークンの経路は `org_id` を要求しない）。〔モック〕で、`SIGN-13` を確定にしない（ACPT-7）。人のレビュー（TASK-83）の代わりにならない（CG-2）。
+
+実装は `crates/core/src/jws_verify/org_id_policy.rs`（`OrgIdPolicy`・`VerifierConfig::org_id_policy`）と、`claims_stage.rs` の `check_claims` の 1 行（禁止 → 必須の直後）。変種は `NotRequired` の 1 つだけで、「要求する」変種は本番に置かない。自社 RP が自ら発行するトークンの経路は core に無く、経路を混ぜる口を型で 0 件にするため。`VerifierConfig::new` の引数・設定の文字列から作る口は増やさない（`assert_not_impl!` で固定）。`MissingOrgId` は本番の `VerifyRejection` に足さない。
+
+試験は `org_id_policy_tests.rs`。種別 3 × 方式 2 の全設定でポリシーが `NotRequired`。`org*` を持たない Access を各方式 300 件発行し、全段を通ることを確かめる。
+
+件数の読み（記録者の読みで、spec の決定ではない）: `SIGN-13` の操作の「各方式 300 件」に合わせた。
+
+| 方式 | 件数 | 受理 | 拒否 |
+| --- | --- | --- | --- |
+| ES256 | 300 | 300 | 0 |
+| RS256 | 300 | 300 | 0 |
+
+### 振る舞いの変化
+
+無し。受理・拒否の結果は変えない（AUDB-6）。
+
+### 未決（決める人は利用者）
+
+- 本人トークンの経路で `org*` を持つトークンを拒否に足すか（`SIGN-11` の禁止の集合との関係）。
+- 綴り・置き場（`LIB-15`）。
+
+### 範囲外
+
+`org_id` 必須のポリシーでの対照と経路を混ぜないことの確認（#1209）、`nonce`・`at_hash` の関係（#1210）、下流の検証部への値の受け渡し（`SIGN-50`・`TASK-371`）。

@@ -5,6 +5,7 @@
 //! `iss` は完全一致（正規化しない）。`aud` は文字列の一致か、文字列の配列が期待値を含むこと（RFC 7519 4.1.3）。
 //! `exp` は JSON の整数だけを秒として読み、`now >= exp` を拒む。許容幅・外す設定は置かない（SIGN-17・DPOL-28）。
 //! 無い・型違いのクレームは `Malformed`〔提案〕。全ての種別で `iss` の前に必須・禁止の集合を照合する（`claim_sets`。SIGN-11・SIGN-12。Logout は `RVPG-7`・`RVPG-14`）。
+//! `org_id` のポリシー（`org_id_policy`。SIGN-13・TASK-352 の 6/8）は禁止 → 必須の直後に照合し、`NotRequired` だけで何も拒まない。
 //! `nbf` は任意で、あるなら整数の秒として `exp` の後に照合し、`now < nbf` を `NotYetValid` で拒む（許容 0。TASK-355 の 2/6・SIGN-16）。
 //! ペイロードが UTF-8 でない（生の NUL・BOM を含む）ときは `InvalidEncoding`（TASK-355 の 3/6・SIGN-60）。
 //! `exp == now` は同じ秒の全ミリ秒を含めて拒む（SIGN-17）。判定は JWT ライブラリの既定に委ねず、この段の比較で行う（本番の依存に該当のライブラリは無い。
@@ -84,6 +85,8 @@ impl VerifierConfig {
         // SIGN-11・SIGN-12: 禁止 → 必須の順（client の薄い検証部と同じ）。`iss` より先。
         let sets = self.claim_sets();
         sets.check(&members)?;
+        // SIGN-13: 本人トークンの経路は `org_id` を要求しないポリシーで構成する。
+        self.org_id_policy().check(&members)?;
         // 型の照合の順: `iat` は整数 → 必須の文字列 → あるときだけの文字列 → `events` のメンバー（client の薄い検証部と同じ綴り）。
         parse_integer(raw_of(&members, "iat")?).ok_or(VerifyRejection::Malformed)?;
         for name in sets.string_claims() {
