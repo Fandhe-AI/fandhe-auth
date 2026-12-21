@@ -1,5 +1,5 @@
 //! 「ステートレス検証のみ」の印と例外の上限の検査の試験（`OCL-10`。TASK-299 4/6・#467）。期待はリテラルで持つ。
-//! 120・121・7654321 などは試験の値で、要件の値ではない。境界の網羅と `exp − iat` の一致は #468。
+//! 120・121・7654321 などは試験の値で、要件の値ではない。境界の網羅は `stateless_exception_boundary_tests`、`exp − iat` の一致は `stateless_exception_issued_tests`（#468）。
 
 use super::tests::REQUIRED_NAMES;
 use super::{
@@ -12,7 +12,7 @@ use crate::client_registry::load::{
 use crate::client_registry::tests::base;
 use crate::client_registry::{ClientType, LifetimeSecs};
 
-fn verdict(mark: bool, lifetime: u64, max: u64) -> Result<(), R> {
+pub(super) fn verdict(mark: bool, lifetime: u64, max: u64) -> Result<(), R> {
     let mut c = base("n", ClientType::Public);
     c.stateless_verification_only = mark;
     c.token_lifetime_secs = LifetimeSecs(lifetime);
@@ -21,7 +21,7 @@ fn verdict(mark: bool, lifetime: u64, max: u64) -> Result<(), R> {
 }
 
 /// 宣言した上限は寿命と同じにし、先に `ExceedsDeclaredMax` が出ないようにする。
-fn entry(id: &str, lifetime: i64, first_party: bool, mark: bool) -> RegistrationEntry {
+pub(super) fn entry(id: &str, lifetime: i64, first_party: bool, mark: bool) -> RegistrationEntry {
     let t = |s: &str| V::Text(s.to_owned());
     let l = |v: &[&str]| V::TextList(v.iter().map(|s| (*s).to_owned()).collect());
     let values = [
