@@ -154,3 +154,32 @@ spec の本文・他所有者（`fandhe-backend`）の値と本文は写さず�
 `SIGN-49`・`SIGN-50` を満たしたとは言わない（`ACPT-7`・`CG-2`）。規則 1 の確認の記録（`D-2026-12-03-20` の (4)(c)(i)）と `LIB-15` の判定には当たらない。
 
 判定者・日付・結果: （空。人が記入する）
+
+## 4/8 aud をサービスごとの値で受ける形（#1222）
+
+基準: 実装の base（`ebdfbd92`）。この段では本番コードを変えず、試験で固定する。
+
+### 1. 所在
+
+- `aud` は `ExpectedAudience`（空を拒む。`Default` なし）を `VerifierPolicy::new` の必須の引数で受け、`check_claims` が文字列の完全一致または配列のどれかとの完全一致で照合する（`thin_verifier.rs`）。
+- 組み立ての経路は `TODO(TASK-324)`、値の契約の文書は 7/8 が持つ。
+
+### 2. 受け入れ条件と試験の対応
+
+| 条件 | 試験（`thin_verifier/tests/sign50_audience_per_service.rs`） |
+| --- | --- |
+| `aud` は検証するサービスごとの値（AC1） | `sign50_aud_each_service_accepts_only_its_own_audience`・`sign50_aud_per_service_holds_for_every_kind`・`sign50_aud_array_with_only_other_services_is_rejected`・`sign50_aud_near_miss_of_own_value_is_rejected` |
+| 他所有者の値を写さない（AC2） | 試験の値は架空（`svc-a`・`svc-b`）。`REQ-16` の名前・欄・本文を写していない。本番の `ExpectedAudience::new` の呼び出しは 0 件（`git grep -n 'ExpectedAudience::new(' -- crates` で、試験以外の行が 0 件） |
+
+既存の `stages.rs` の `audience_must_be_non_empty`・`aud_shapes` も引く（重ねない）。
+
+### 3. 未決・限界
+
+- 値の出どころの読みが 2 つある（`D-2026-10-17-61` の (3) は discovery から、`free_text_judgement_scan.rs` の表は登録の設定）。どちらにするかは人が決め、試験にはどちらも入れていない。
+- 空白だけの `aud` の拒否・`aud` の書式の要求・1 つの方針に複数の `aud` を持たせることは値の決定で、人が決める。固定していない。
+- 本物の署名と解析が無く、偽の口による確認にとどまる（`TODO(TASK-685)`・`TODO(TASK-672)`）。`azp` の検査は `TODO(TASK-672)`。
+- `AGCR-52` は本体の範囲外の行で、満たしたとは言わない。
+
+`SIGN-49`・`SIGN-50` を満たしたとは言わない（`ACPT-7`・`CG-2`）。規則 1 の確認の記録（`D-2026-12-03-20` の (4)(c)(i)）と `LIB-15` の判定には当たらない。
+
+判定者・日付・結果: （空。人が記入する）
