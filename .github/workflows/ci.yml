@@ -3,7 +3,7 @@
 # ローカル（`make check`）・Git hooks（lefthook.yml）・CI が同じコマンド契約を共有する。
 # CI 側で独自のチェックを定義せず、scripts/ の実体を呼ぶ（make スキルの「入口は複数でも
 # 実処理の定義は一つ」）。Rust のビルドと試験は build-test ジョブ、整形と lint は lint ジョブ、秘密情報の検査は secret-scan ジョブ、DB の結合試験の枠は it-db-ci ジョブで流す（TASK-6）。
-# 依存の検査（cargo-deny・cargo-audit）の枠は deps-audit ジョブで、道具の導入と監査の対象の commit の取得だけを置く（TASK-6 6/10。検査は未結線）。
+# 依存の検査（cargo-deny・cargo-audit）の枠は deps-audit ジョブで、道具の導入・監査の対象の commit の取得・5 つの検査の実行を置く（TASK-6 6/10・TASK-680 2/6）。
 # 公開 API の差分検査（make api-diff）は api-diff ジョブで流す（TASK-717 3/8。基準は PR の base の先端〔暫定〕）。
 # 言語固有のジョブを足すときは、必ず ci-complete の needs にも追加すること。
 # ジョブ・発火条件の追加・変更時は .claude/rules/github-actions.md に従う。
@@ -527,11 +527,12 @@ jobs:
             target/
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
-  # 依存の検査の枠（TASK-6 6/10。#53）。cargo-deny・cargo-audit を版固定 + SHA256 検証で導入するだけで、検査は流さない。
-  # 緑でも DPOL-34（4 検査 + cargo-audit の合格）を満たしたことにならない。名前の「frame」は結線時に外す見込み。
+  # 依存の検査（TASK-6 6/10・TASK-680 2/6。#53・#1040）。cargo-deny・cargo-audit を版固定 + SHA256 検証で導入し、
+  # TASK-679 の入口で 4 検査 + cargo-audit を 2 つの lockfile に流す。緑は 5 つの実行の成功で、DPOL-34 の確定ではない（ACPT-7）。
+  # 名前の「frame」は利用者の指示待ちで残す。入口と deny.toml は PR の head の版で走る（信頼の形は未決。人が決める）。
   # context は required に個別登録済みのため、名前を変える前に利用者の指示を待つ（.claude/rules/github-actions.md の「依存の検査の拡張点」）。
-  # 結線は TASK-680（前提: deny.toml の厳格版 TASK-668・監査の実行スクリプトと advisory DB の記録 TASK-679）。
-  # 定期の系統の枠は scheduled.yml（#54）で、定期の監査の結線は TASK-681（#1046）。結線の契約は .claude/rules/github-actions.md の「依存の検査の拡張点」。
+  # 前提: deny.toml の厳格版 TASK-668・監査の実行スクリプトと advisory DB の記録 TASK-679。
+  # 定期の系統の枠は scheduled.yml（#54）で、定期の監査の結線は TASK-681（#1046）。結線の契約は docs/rules/github-actions/deps-audit.md（.claude/rules/github-actions.md の「依存の検査の拡張点」の移し先）。
   # ジョブ ID は変えず、ci-complete の needs から外さない。if: による skip・continue-on-error は付けない（DPOL-34）。
   # 監査の対象の commit は、PR では PR の head（github.event.pull_request.head.sha）、push では github.sha とする。
   # actions/checkout の既定は GitHub が作る merge commit で、DPOL-34 の合否を PR の head で決める
@@ -546,7 +547,7 @@ jobs:
       # トークンを渡すと permissions: {} も保てないため、secret-scan の取得と同じく匿名の git fetch で取る。
       # この処理は scripts/ に置かない（取得の前にはリポジトリが無い）。git の出力は捨て（件名・パスを公開ログへ出さない。SECR-23）、
       # 値は env 経由で渡す。ログに出すのは照合済みの sha・イベント名・固定のファイル名だけ。
-      # 両方の lockfile（契約の 4）が取得した commit にあることまでを確かめ、監査そのものは TASK-680 で結線する。
+      # 両方の lockfile（契約の 4）が取得した commit にあることまでを確かめ、監査は後続の step で流す。
       # 定期の系統（TASK-681）の対象の commit は、そのとき決める。
       - name: Fetch audit target (PR head / pushed commit)
         env:
@@ -616,7 +617,19 @@ jobs:
           echo "${actual_deny}"
           echo "${actual_audit}"
 
-      # TODO(TASK-680): TASK-679 の入口（scripts/ と make ターゲット）を呼ぶ 4 検査 + cargo-audit をここへ結線する。
+      - name: Install MSRV toolchain
+        # cargo-deny の cargo metadata が cargo を要る。取得した commit の scripts/ を使う（lint・api-diff と同じ呼び方）。
+        run: scripts/install-msrv.sh
+
+      # DPOL-33: advisory DB は 1 回だけ取得し、以後は --disable-fetch・--no-fetch（入口が固定）。commit と取得日時は入口がログに出す。
+      # 記入済みの記録の置き場は未決（TASK-680・TASK-681）。
+      - name: Fetch the advisory DB once (make audit-fetch)
+        run: make audit-fetch
+
+      # DPOL-34: 4 検査 + cargo-audit を 2 つの lockfile で流す。0 合格・1 検出あり・2 検査不能で、非 0 は失敗。
+      # 入口と deny.toml は PR の head の版が走る。信頼の形は未決（#1040）で、人が決める。
+      - name: Run the 5 checks on both lockfiles without fetching (make audit-run)
+        run: make audit-run
 
   # 公開 API の差分検査（TASK-717 3/8・LIB-8・LIB-18）。入口は make api-diff（ローカルと同じ契約・終了コード）。
   # 基準は checkout の merge commit の第 1 親（PR では base の先端、push では直前の main）。比較の相手は base（D-2026-12-17-2。公開版ができた後は改めて決める）。

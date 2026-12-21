@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # cargo-audit が読む設定が「承認済み（現時点は無し）」の状態であることを、cargo-audit の起動の前に確かめる（TASK-679・DPOL-34）。
-# 理由: deps-audit の契約（.claude/rules/github-actions.md「依存の検査の拡張点」）が固定するのは cargo-deny の設定（deny.toml）だけで、
+# 理由: deps-audit の契約（.claude/rules/github-actions.md「依存の検査の拡張点」（本文は docs/rules/github-actions/deps-audit.md））が固定するのは cargo-deny の設定（deny.toml）だけで、
 # cargo-audit は別の場所の audit.toml を黙って読み、[advisories] ignore 等で検出を抑えたまま成功し得る。その成功が DPOL-34 の合格に
 # 入らないよう、承認していない設定の存在を失敗にする。呼び出し元: TASK-679 の監査の入口（cargo-audit を起動する直前に同じ環境・同じ cwd で呼ぶ）・
 # TASK-680 の結線・`make audit-cfg`。検査を外す引数・環境変数は作らない（DPOL-30〜32）。

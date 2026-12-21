@@ -31,3 +31,27 @@
 - (e) `.claude/rules/dependency-policy.md` に NCSA が許可リストにあるという古い文が残る。予算超過のファイルなので縮める作業と一緒に直す。
 - (f) 例外が空であることの機械の検査を足すか。
 - (g) workspace の version を上げるときは `=0.0.1` の全箇所を直す。
+
+## 2/6 CI への結線（#1040）
+
+### 結線の形
+
+- `ci.yml` の `deps-audit` に、`scripts/install-msrv.sh`・`make audit-fetch`・`make audit-run` の 3 step を既存の 3 step の後ろへ足した。ジョブ ID・名前（required の context）・`needs`・`permissions: {}` は変えず、`if:`・`continue-on-error` は付けない。
+- `check-ci-complete.sh` の許可リスト（step のキー・env・uses）は広げていない。
+- 契約の記述は `docs/rules/github-actions/deps-audit.md` へ移した（元は `.claude/rules/github-actions.md`）。
+
+### 実測（2026-12-21、main の写し、`--disable-fetch`）
+
+- root の bans・licenses・sources は rc=0。fuzz の bans・sources は rc=0。fuzz の licenses は rc=4（`libfuzzer-sys` の NCSA）。
+- advisories と cargo-audit は PR の実際の run の行を正とする（ローカルでは未検証）。
+
+### 人の判断が要る点（マージを止める）
+
+- (a) NCSA の許可の範囲。決まるまで `deps-audit` は赤になり、`ci-complete` も赤になる。許可・例外は足していない（DPOL-20）。
+- (b) 信頼の形。入口と `deny.toml` は PR の head の版で走り、PR が書き換えられる。trusted にするには入口の改修が要る。
+- (c) 名前の「frame」と required の context の差し替え（利用者の指示待ち。ruleset は触らない）。
+- (d) `CARGO_HOME` が runner で設定されていると入口は 2 で止まる。実際の run で確かめる。
+
+### 範囲外
+
+3/6 以降（成功の条件の確認・失敗する変更の作成・マージ拒否の確認・定期の実行との境界）。この記録は `DPOL-34` を満たした・確定したとは述べない。

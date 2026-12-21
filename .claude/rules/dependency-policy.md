@@ -63,7 +63,7 @@ description: >
   作るまで下の基準を手元の確認に使う。MPL-2.0 を `fandhe-backend` の許可リストに足さない条件は緩めない（DPOL-45。移管済み）。
   2026-12-19 の追記（#322。上の文は記録した時点のもので、書き換えない）: `deny.toml` は TASK-668 (1/6) で置いた。範囲は `[graph]` の `all-features = true` と `[bans]` の `rsa` の deny だけで、`[advisories]`・`[licenses]`・`[sources]` は未（例外は無い。DPOL-20）。
 - advisories・bans・licenses・sources の 4 検査と `cargo-audit` の 5 つが全て成功しない変更はマージしない（DPOL-34）。
-  CI の枠は `ci.yml` の `deps-audit`（道具の導入だけ。TASK-6 6/10）で、検査の結線は TASK-680。契約は `./github-actions.md` の「依存の検査の拡張点」。
+  CI の枠は `ci.yml` の `deps-audit`（道具の導入と 5 つの検査の実行。TASK-680 2/6 で結線）。契約は `./github-actions.md` の「依存の検査の拡張点」（移した先を指す）。
 - 依存の変更のたびと、変更が無い期間も 1 日 1 回流す。1 日 1 回は初期値で、本番の開始から 3 か月の後に見直す。新しい advisory が
   見つかったら運用の監視の警報の経路（DPOL-34 の改訂では組込み先が持つ）で運用担当（人）へ知らせる（DPOL-35）。
 - advisory DB は実行の前に 1 回だけ取得し、全ての実行に `--disable-fetch`（cargo deny）・`--no-fetch`（cargo audit）を付ける。

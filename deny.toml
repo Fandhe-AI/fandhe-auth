@@ -1,6 +1,6 @@
 # TASK-668 の厳格版。今は [graph]・[advisories]・[licenses]・[bans]・[sources] を持つ。
 # [sources] は TASK-673 (5/6) で足した。
-# TASK-680 1/6 で設定を整えた。CI への結線は TASK-680 2/6。結線までの cargo-deny の結果は参考結果である。
+# TASK-680 1/6 で設定を整えた。CI への結線は TASK-680 2/6（deps-audit ジョブ）。
 # 例外は licenses の exceptions の r-efi の 1 件だけで、advisories の ignore・bans の skip／skip-tree は入れない（DPOL-20）。
 # やむを得ず足すときは、理由・期限・対象の範囲を同じ場所に書き、人が承認・記録する。様式は docs/dependency-audit/exception-form.md。
 # 期限切れは make deny-expiry（make audit-run からも呼ぶ。TASK-671 2/4）が検出する。
