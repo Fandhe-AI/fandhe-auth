@@ -1,5 +1,5 @@
 //! 自社 RP 向けの寿命の上限 L の検査の試験（`OCL-9`。TASK-299 1/6・#464）。期待は実装から導かず、リテラルで持つ。
-//! 300・301・7654321 などは試験の値で、要件の値ではない。L の境界の網羅と発行の `exp − iat` の集計は後段（#465）。
+//! 300・301・7654321 などは試験の値で、要件の値ではない。L の境界の網羅は `first_party_boundary_tests`（#465）、発行の `exp − iat` の集計は後段（#466）。
 
 use super::tests::REQUIRED_NAMES;
 use super::{
@@ -12,7 +12,7 @@ use crate::client_registry::load::{
 use crate::client_registry::tests::base;
 use crate::client_registry::{ClientType, LifetimeSecs};
 
-fn verdict(first_party: bool, lifetime: u64, l: u64) -> Result<(), R> {
+pub(super) fn verdict(first_party: bool, lifetime: u64, l: u64) -> Result<(), R> {
     let mut c = base("n", ClientType::Public);
     c.first_party_rp = first_party;
     c.token_lifetime_secs = LifetimeSecs(lifetime);
@@ -55,7 +55,8 @@ fn ocl9_debug_of_l_does_not_show_the_value() {
     assert!(!s.contains("7654321"), "{s}");
 }
 
-fn entry(id: &str, lifetime: i64, first_party: bool) -> RegistrationEntry {
+/// 宣言した上限は寿命と同じにし、先に `ExceedsDeclaredMax` が出ないようにする。
+pub(super) fn entry(id: &str, lifetime: i64, first_party: bool) -> RegistrationEntry {
     let t = |s: &str| V::Text(s.to_owned());
     let l = |v: &[&str]| V::TextList(v.iter().map(|s| (*s).to_owned()).collect());
     let values = [
