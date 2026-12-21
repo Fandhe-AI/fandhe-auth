@@ -1,5 +1,5 @@
 //! register・reauth・passkeys/add の finish の照合の試験（TASK-190 4/8。`PKEY-14`・`PKEY-10`・`PKEY-11`・`AUDB-28`・SECR-23）。
-//! store は〔モック〕で、契約の充足の根拠にせず、`PKEY-14` の確定の範囲も広げない。100 件の数え上げは #730。
+//! store は〔モック〕で、契約の充足の根拠にせず、`PKEY-14` の確定の範囲も広げない。100 件の数え上げは `finish_count_tests`。
 
 use super::consume_tests::{FixedStore, MemStore, block_on, issued, pid, random_text};
 use super::finish::{

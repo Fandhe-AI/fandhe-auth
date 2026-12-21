@@ -7,7 +7,7 @@
 //! 無い・型違いのクレームは `Malformed`〔提案〕。TODO(TASK-352): 無いときの `missing_claim`（SIGN-11）。
 //! `exp == now` は同じ秒の全ミリ秒を含めて拒む（SIGN-17）。判定は JWT ライブラリの既定に委ねず、この段の比較で行う（本番の依存に該当のライブラリは無い。
 //! 読みは人の確認待ち。ACPT-7）。境界の試験は `exp_boundary_tests`（TASK-353 の 6/8）。
-//! 範囲外: `typ` の照合（SIGN-10）・種別ごとのクレーム（SIGN-11）・ID トークンの `azp`（OIDC の規則）。
+//! `typ` は署名の段で照合済みで、ここでは印の種別が設定と同じことだけ確かめる（SIGN-10）。範囲外: 種別ごとのクレーム（SIGN-11）・ID トークンの `azp`（OIDC の規則）。
 //! [`ClaimsChecked`] は受理ではない（ACPT-7）。置き場と名前は提案で、人の確認待ち（`LIB-15`・`D-2026-12-03-20`）。
 
 use core::fmt;
@@ -18,7 +18,7 @@ use crate::dpop::json_shape::{TopMember, decode_string, decode_string_array, top
 use crate::dpop::{base64url, parse_integer};
 use crate::signing_alg::SigningAlg;
 
-/// クレームの段を通った印。受理ではない（`typ`・種別ごとのクレームが未了。ACPT-7）。
+/// クレームの段を通った印。受理ではない（`typ` は照合済み、種別ごとのクレームが未了。TASK-352・ACPT-7）。
 pub(crate) struct ClaimsChecked<'t> {
     alg: SigningAlg,
     payload: &'t str,
@@ -63,7 +63,7 @@ fn aud_contains(raw: &str, expected: &str) -> Result<bool, VerifyRejection> {
 
 impl VerifierConfig {
     /// 署名の段を通ったトークンの `iss`・`aud`・`exp` を照合する。`now_unix_ms` は UTC のミリ秒（時計は読まない）。
-    /// 設定の方式と印の方式が違うときは `AlgNotAllowed`（別の設定で通した印の流用を拒む）。
+    /// 設定の方式と印の方式が違うときは `AlgNotAllowed`、種別が違うときは `TypMismatch`（別の設定で通した印の流用を拒む）。
     pub(crate) fn check_claims<'t>(
         &self,
         checked: SignatureChecked<'t>,
@@ -71,6 +71,9 @@ impl VerifierConfig {
     ) -> Result<ClaimsChecked<'t>, VerifyRejection> {
         if checked.alg() != self.alg() {
             return Err(VerifyRejection::AlgNotAllowed);
+        }
+        if checked.kind() != self.kind() {
+            return Err(VerifyRejection::TypMismatch);
         }
         let payload = checked.payload_part();
         let bytes = base64url::decode(payload.as_bytes()).ok_or(VerifyRejection::Malformed)?;
