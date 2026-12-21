@@ -314,11 +314,11 @@ END {
     else if (b == "xfer" && chg(id)) s3 = 1   # 移管行の本文変更・削除（h が none の形を含む）
     else if (b == "none" && h != "none") s3 = 1   # base に無い ID の追加は、新規か欠番（最大番号を含む）の復活かを履歴なしでは区別できないため、番号によらず止める
     if (xchg(id)) s3 = 1   # 通常行と同じ ID の移管行の追加・変更・削除（状態が変わらない形を含む）
-    if (s3) fnd("stage3-target", file, ln, id)
+    if (s3) { fnd("stage3-target", file, ln, id); S3DONE[id] = 1 }
   }
   # 検討中の起点の行（ACPT-7〜11）の変更は、確定行の根拠の読み方を変えるため止める。
-  for (i = 1; i <= nseed; i++) if ((WATCH[i] in SEEN) && state("B", WATCH[i]) != "conf" && state("H", WATCH[i]) != "conf" && chg(WATCH[i])) {
-    id = WATCH[i]
+  for (i = 1; i <= nseed; i++) if (!(WATCH[i] in S3DONE) && (WATCH[i] in SEEN) && state("B", WATCH[i]) != "conf" && state("H", WATCH[i]) != "conf" && chg(WATCH[i])) {
+    id = WATCH[i]; S3DONE[id] = 1
     fnd("stage3-target", ((("H", id) in F_) ? F_["H", id] : F_["B", id]), ((("H", id) in L_) ? L_["H", id] : L_["B", id]), id)
   }
   if (ENVIRON["README_DIFF"] == "1") fnd("stage3-target", "README.md", 0, "-")
