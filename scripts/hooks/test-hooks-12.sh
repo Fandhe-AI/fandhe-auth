@@ -362,7 +362,7 @@ ld_pf=""
 rm -rf "${ld_fx}/co-glob-probe"
 
 # (9) check-core-deps.sh（TASK-659 2/8・DPOL-1）: core だけの木を DPOL-1 の分類の行で検査する。同じ使い捨ての workspace で流す。
-cp "${HOOKS_DIR}/../check-core-deps.sh" "${ld_fx}/scripts/"
+cp "${HOOKS_DIR}/../check-core-deps.sh" "${HOOKS_DIR}/../search-llm-deny.txt" "${ld_fx}/scripts/"
 # cd_run <名前> <期待の終了状態> [期待する出力の断片] [引数...]
 cd_run() {
   local name="$1" want="$2" frag="${3-}" rc=0 out
@@ -427,5 +427,30 @@ sed -i.bak '/host|family|fandhe-/d' "${ld_fx}/scripts/check-lib-deps.sh"
 cd_run "cannot inspect: frontend row removed from the table" 2 "no rows in the derived table"
 mv "${ld_fx}/scripts/check-lib-deps.sh.bak" "${ld_fx}/scripts/check-lib-deps.sh"
 rm -f "${ld_fx}/scripts/check-lib-deps.sh.bak"
+
+# SECR-28（TASK-521 2/4）: 検索・LLM の表。偽 crate fx-openai-x の直接・推移は 1、語の境界の外の名前は 0、表が壊れていれば 2。
+mkdir -p "${ld_fx}/crates/fx-openai-x/src" "${ld_fx}/crates/enrollment/src"
+printf '[package]\nname = "fx-openai-x"\nversion = "0.0.0"\nedition = "2021"\n' > "${ld_fx}/crates/fx-openai-x/Cargo.toml"
+: > "${ld_fx}/crates/fx-openai-x/src/lib.rs"
+printf '[package]\nname = "enrollment"\nversion = "0.0.0"\nedition = "2021"\n' > "${ld_fx}/crates/enrollment/Cargo.toml"
+: > "${ld_fx}/crates/enrollment/src/lib.rs"
+ld_write core '[dependencies]
+fx-openai-x = { path = "../fx-openai-x" }'
+cd_run "SECR-28 NG: direct search/LLM dependency" 1 "violation: fandhe-auth-core -> fx-openai-x [secr28:llm-api]"
+printf '[package]\nname = "mid"\nversion = "0.0.0"\nedition = "2021"\n[dependencies]\nfx-openai-x = { path = "../fx-openai-x" }\n' > "${ld_fx}/crates/mid/Cargo.toml"
+ld_write core '[dependencies]
+mid = { path = "../mid" }'
+cd_run "SECR-28 NG: transitive search/LLM dependency" 1 "[secr28:llm-api]"
+ld_write core '[dependencies]
+enrollment = { path = "../enrollment" }'
+cd_run "SECR-28 OK: name that only contains llm inside a word" 0 "scan fandhe-auth-core (SECR-28): 0"
+ld_write core ""
+printf 'llm-api|regex|openai\n' >> "${ld_fx}/scripts/search-llm-deny.txt"
+cd_run "SECR-28 cannot inspect: unknown kind in the deny table" 2 "unknown kind"
+cp "${HOOKS_DIR}/../search-llm-deny.txt" "${ld_fx}/scripts/"
+rm -f "${ld_fx}/scripts/search-llm-deny.txt"
+cd_run "SECR-28 cannot inspect: deny table missing" 2 "deny table missing"
+cp "${HOOKS_DIR}/../search-llm-deny.txt" "${ld_fx}/scripts/"
+printf '[package]\nname = "mid"\nversion = "0.0.0"\nedition = "2021"\n[dependencies]\n%s = { path = "../%s" }\n' "${ld_bad}" "${ld_bad}" > "${ld_fx}/crates/mid/Cargo.toml"
 
 finish "part 12"
