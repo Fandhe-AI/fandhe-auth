@@ -221,8 +221,9 @@ fn run_matrix(label: &str, bad: impl Fn(usize) -> Enc) {
             assert_eq!(
                 res,
                 Err(VerifyRejection::InvalidEncoding),
-                "{label} part={part} kind={kind:?} alg={alg:?} n={n} enc={:?}",
-                s.h_enc
+                "{label} part={part} kind={kind:?} alg={alg:?} n={n} h_enc={:?} p_enc={:?}",
+                s.h_enc,
+                s.p_enc
             );
             accepted += usize::from(res.is_ok());
             // ヘッダの誤りは署名の口の前で拒む。ペイロードだけの誤りは署名の段を通り、クレームの段で拒む。
