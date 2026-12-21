@@ -56,10 +56,13 @@
 | --- | --- |
 | 引数 `now_ms: i64` | `exchange_auth_code`・`insert_unique_user_code`・`approve_device_request`・`deny_device_request`・`exchange_device_request`・`device_request_state`・`consume_first_passkey_grant`・`find_pending_first_passkey_grant`・`redeem_invitation`・`redeem_reinvitation`・`find_pending_authz`・`resume_pending_authz`・`purge_expired_pending_authz`・`lease_outbox_notice`・`complete_outbox_notice`・`authenticate_session`・`touch_session`・`session_authentication`・`list_principal_sessions`・`switch_active_signing_key`・`consume_webauthn_state` |
 | 入力の型の欄（`at_ms`・`now_ms`） | `append_audit_entry`（`NewAuditEntry.at_ms`）・発行の記録（`PrincipalClientIssuance.at_ms`）・`register_principal_contact`・`assign_principal_role`・`revoke_unused_recovery_codes`・`reissue_recovery_codes`・`start_recovery`・`complete_recovery`・`revoke_*_with_notice` の 5 つ・`revoke_session`・`revoke_sessions_by_connection`・`record_session_reauthentication`・`assign_session_scope`・`record_registration_attempt`・`rotate_refresh`（`RefreshRotation.now_ms`）・`revoke_refresh_lineage` |
-| 期限の値だけを入力で受ける（作成の時刻の欄は見当たらない） | `issue_auth_code`・`start_device_request`・`issue_first_passkey_grant`・`hold_pending_authz`（作成と期限の両方）・`issue_webauthn_state` |
-| 時刻を受け取る口が無い | `register_credential`・`list_credentials`・`update_sign_count`・`find_principal_by_handle`・`rename_credential`・`credential_enrollment`・`issue_with_request_id`・`issuance_exists`・`issued_clients_of_principal`・`match_registration_attempt`・`consume_recovery_code`・`find_recovery_code_owner`・`register_signing_key`・`active_signing_keys`・`put_connection_registration`・`list_connection_registrations`・`IdentityLinkStore` の 5 つ・`RateLimitStore`（メソッド 0 件） |
+| 期限の値だけを入力で受ける（作成の時刻の欄は見当たらない） | `issue_auth_code`・`start_device_request`・`issue_first_passkey_grant`・`issue_webauthn_state` |
+| 作成と期限の両方を入力で受ける | `hold_pending_authz` |
+| 時刻を受け取る口が無い | `register_credential`・`list_credentials`・`update_sign_count`・`find_principal_by_handle`・`rename_credential`・`credential_enrollment`・`issue_with_request_id`・`issuance_exists`・`issued_clients_of_principal`・`match_registration_attempt`・`consume_recovery_code`（実装は確認済み・時刻不使用。下記）・`find_recovery_code_owner`・`register_signing_key`・`active_signing_keys`・`put_connection_registration`・`list_connection_registrations`・`IdentityLinkStore` の 5 つ・`RateLimitStore`（メソッド 0 件） |
 
-「口が無い」の中で、時刻の記録を伴いうるのは `link_external_identity`・`unlink_external_identity`（出力の `StoredIdentityLink` が `linked_at_ms`・`last_login_at_ms` を持つが、入力 `ExternalIdentityLink` に時刻の欄は見当たらない）と `consume_recovery_code`（消費の時刻）。この 3 件は、時刻の出所が契約から見えない。`adapter-pg` に実装が無く、本番の実装がどこから時刻を得るかは確かめられない。事実として残し、扱いは人が決める。
+「口が無い」の中で、時刻の記録を伴いうるのは `link_external_identity`・`unlink_external_identity`（出力の `StoredIdentityLink` が `linked_at_ms`・`last_login_at_ms` を持つが、入力 `ExternalIdentityLink` に時刻の欄は見当たらない）の 2 件。この 2 件は、時刻の出所が契約から見えない。`adapter-pg` に実装が無く、本番の実装がどこから時刻を得るかは確かめられない。事実として残し、扱いは人が決める。
+
+`consume_recovery_code` は `adapter-pg` の `PgRecoveryCodeStore`（`crates/adapter-pg/src/recovery_code.rs`）に実装があり、時刻を使わず `consumed = TRUE` に更新する（SQL 定数 `CONSUME`）。実装確認済み・時刻不使用として、上の 2 件から分ける。
 
 (b) 実装側（adapter-pg）。2 章のとおり本番の経路で時計の読み出しは Rust・SQL・DDL とも 0 件。時刻の列は、引数か入力の欄から `$n` で bind されている（試験の準備用の固定リテラル `0`・`i64::MAX` を除く）。モジュールごとに全文を読んだのではなく、2 章の走査と、SQL 定数の `at_ms`・`expires_at_ms`・`$n` の使い方で確かめた。
 
@@ -76,6 +79,6 @@
 ## 6. 限界と未決
 
 - 字句の走査で、マクロ・文字列の連結・依存先の中・組込み先の実装は見えない。人のレビュー（`TASK-83`）の代わりにならず、`AUDB-61` を確定にしない。
-- 未決: SQL の時刻関数の検査を未整備のモジュールに広げるか／この走査を script にするか／4 章(a)の 3 件の時刻の出所。
+- 未決: SQL の時刻関数の検査を未整備のモジュールに広げるか／この走査を script にするか／4 章(a)の 2 件（`link_external_identity`・`unlink_external_identity`）の時刻の出所。
 
 判定: （人が記入）
