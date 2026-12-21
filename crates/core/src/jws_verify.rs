@@ -139,7 +139,7 @@ pub(crate) enum VerifyRejection {
     UnknownKid,
     /// `kid` の指す鍵の方式が、登録の方式と違う（SIGN-5・SIGN-6）。
     KeyAlgMismatch,
-    /// 署名が合わない・長さが合わない・空（SIGN-5）。
+    /// 署名が合わない・長さが合わない・空（SIGN-5）。署名の部が base64url として不正（非正準を含む）な場合は `Malformed`。
     BadSignature,
 }
 
