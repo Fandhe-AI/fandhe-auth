@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # fandhe-auth-core の本番のソースに、時刻・乱数・ファイル・ネットワークの直接の呼び出しが 0 件であることを走査する
-# （TASK-659 (3/8)・DPOL-1。DPOL-2・DPOL-3 は関連。手順と未決は docs/records/task-659-core-purity.md）。
+# （TASK-659 (3/8)・DPOL-1。DPOL-2・DPOL-3 は関連。手順と未決は docs/records/task-659-purity-scan.md、全体は docs/records/task-659-core-purity.md）。
 # 規則 K1 時刻 / K2 乱数 / K3 ファイル / K4 ネットワーク / K5 外部 crate（Cargo.toml）/ K6 分類外の std・glob・モジュールの別名。
 # 規則 ID・分類の表・名前は〔提案〕で暫定（Claude の案。決めるのは人。ACPT-7）。外す引数・環境変数・個別ファイルの除外は作らない（DPOL-30〜32）。
 # 試験の範囲は正確に cfg(test)・cfg(all(test, ...)) の付いた項目だけを除き、lib.rs から mod をたどって試験専用のファイルも決める。
@@ -14,7 +14,7 @@
 # 限界: 依存の中の読み取り・外部マクロの展開・型の解決が要るメソッド・build.rs・組込み先の実装は見えない。発見的な走査で、
 # 人のレビュー（TASK-83）の代わりにならず、DPOL-1 を確定にしない（CG-2・ACPT-7）。毎回、先に自己試験を流す。
 # 出力は規則 ID・件数・相対パス:行・当たったパス名だけ（ソースの行の中身・絶対パスは出さない）。
-# 呼び出し元: 直接実行（make・CI への結線は #1672・#1673）。
+# 呼び出し元: make core-calls・make check（scripts/check.sh。#1672）。CI は check ジョブ経由。lint.sh・CI の確かめは #1673。
 # 終了コード: 0 合格 / 1 違反か自己試験の失敗 / 2 検査不能（到達しない・読めない・番兵の欠け・python3 3.11 未満）。
 set -euo pipefail
 unset CDPATH

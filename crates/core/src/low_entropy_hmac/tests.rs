@@ -310,10 +310,17 @@ fn matches_stored_and_same_as() {
 #[test]
 fn kinds_are_only_low_entropy_values() {
     // 網羅の match: 列挙子を足すと更新を強いる。高エントロピーの種類（HighEntropyKind）とは別の型。
-    for k in [LowEntropyKind::UserCode, LowEntropyKind::Confirmation] {
+    for k in [
+        LowEntropyKind::UserCode,
+        LowEntropyKind::Confirmation,
+        LowEntropyKind::DeliveredLoginCode,
+        LowEntropyKind::RecoveryConfirmationCode,
+    ] {
+        // 後ろの 2 つは storage-forms の分母（8）の外で、行番号を持たない。
         let _row = match k {
-            LowEntropyKind::UserCode => 7,
-            LowEntropyKind::Confirmation => 8,
+            LowEntropyKind::UserCode => Some(7),
+            LowEntropyKind::Confirmation => Some(8),
+            LowEntropyKind::DeliveredLoginCode | LowEntropyKind::RecoveryConfirmationCode => None,
         };
     }
 }

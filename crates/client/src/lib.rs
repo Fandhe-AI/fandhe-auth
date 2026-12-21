@@ -21,6 +21,19 @@
 
 pub mod refresh_coalesce;
 
+// 薄い検証部の骨格（TASK-672 2/6。DPOL-21・OCL-54・OCL-55）。呼び出し元が付くまでは未使用。
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "wired by the JWS parser and the production port (TASK-685, TASK-672)"
+    )
+)]
+mod thin_verifier;
+
 // TODO(TASK-320): コールバックの照合（state・nonce・PKCE・iss・at_hash）を実装する。
 // TODO(TASK-538): state に結び付ける Cookie の扱いを決めて置く。
 // TODO(TASK-714): 本体のサーバー側へ依存しないことの検査を置く（LIB-16）。
+// TODO(TASK-685): compact JWS の base64url・JSON の読み取りの置き場を決めて置く。
+// TODO(TASK-672): 署名の口の本番の実装・暗号 crate の採否・RSA の鍵長の下限（人の記録待ち）。
+// TODO(TASK-324): REQ-16 のポリシーの値の組み立ての経路（OCL-54）。

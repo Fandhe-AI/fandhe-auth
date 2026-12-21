@@ -341,6 +341,7 @@
 
 use std::net::IpAddr;
 
+use crate::device_authorization::record::StartRecordedScope;
 use crate::ui_safety::SafeHtml;
 
 /// 要約の項目（`UISF-24`）。後続の走査・契約テストが [`SummaryItem::ALL`] で引く。
@@ -554,12 +555,13 @@ impl std::fmt::Debug for RegisteredClient {
 
 /// 要求に記録した scope（`DGRT-3`）。出所は [`Provenance::ServerRecorded`]。
 ///
-/// 値の検査は持たない。scope の記録は `DGRT-3`（#1289）、許可の検査は `DGRT-32`（#1286）が持つ
+/// 値の検査は持たない。scope の記録は `DGRT-3`、許可の検査は `DGRT-32` が持つ
 /// （どちらも `TASK-411`。検査を持つ型は `ScopePolicy`〔spec の `library-boundary-map.md` の仮称〕）。
 /// `Default`・`From<Vec<String>>`・`Deref` を持たない（`compile_fail` で確かめた。上の `RegisteredClient` の注に
 /// 一覧がある）。型の名前は仮称で、人の確認待ち。
-// TODO(#1286): 公開の口は #1286（`DGRT-32` の許可の検査）と #1289（`DGRT-3` の記録）の両方が揃ってから開く。
-// 揃ったら検査を通った scope を受ける口（形は未定〔提案〕）を足し、試験用の口は置き換える。
+// crate 内の口は `from_device_start` だけ（検査を通った記録の型だけを受ける）。公開の口は、`DeclaredEnvironment`（#3871）・
+// `RegisteredClient`（#2148・#6235）の検査と揃える条件が残るので、まだ開けない。
+// TODO(#3871): 公開の口は上の条件が揃ってから開く（形は未定〔提案〕）。
 #[derive(Debug, Clone)]
 pub struct RecordedScopes(Vec<String>);
 
@@ -568,6 +570,18 @@ impl RecordedScopes {
     #[cfg(test)]
     pub(crate) fn from_recorded_request(scopes: Vec<String>) -> Self {
         Self(scopes)
+    }
+
+    /// 開始の要求に記録した scope から作る（`DGRT-3`）。辞書順で持つ。crate の中だけで、記録の型以外を受けない。
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "crate-private until the public entry is opened (see the note above)"
+        )
+    )]
+    pub(crate) fn from_device_start(record: &StartRecordedScope) -> Self {
+        Self(record.iter().map(str::to_owned).collect())
     }
 
     /// 記録した順に 1 件ずつエスケープした scope（`UISF-2`）。区切り・連結はしない。
@@ -637,7 +651,6 @@ impl ApprovalSummary {
     ///
     /// 検査を通った値を受ける口（形は未定〔提案〕）を #3871（`TASK-412`）で足すまで、crate の外は [`DeclaredEnvironment`] を作れない
     /// ので、この関数も crate の外からは呼べない（`DGRT-33`）。
-    // TODO(#1289): 要求の記録（`DGRT-3`）の型からの組み立てを、`TASK-411` の型ができたら足す。
     // TODO(#3868): 観測した接続元（`DGRT-4`）の型からの組み立てを、`TASK-412` の型ができたら足す。
     pub fn new(
         client: RegisteredClient,

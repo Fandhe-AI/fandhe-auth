@@ -60,6 +60,10 @@ const SOURCED_ALL: [&str; 5] = [
     "StartSource",
     "StartedAt",
 ];
+// 検査を通った記録の型だけを受ける、試験用でない crate 内の作り口（DGRT-3。名前・可視性・置き場・署名の完全一致で 1 件だけ許す）。
+const CHECKED_CTOR: &str = "from_device_start";
+const CHECKED_CTOR_SIG: &str =
+    "pub(crate) fn from_device_start(record: &StartRecordedScope) -> Self {";
 const CTORS: [&str; 3] = [
     "from_unverified_declaration",
     "from_registration",
@@ -653,7 +657,29 @@ fn check_unverified_constructors(src: &str) -> Vec<String> {
             _ => v.push(format!("{name} の定義が 1 件ではない")),
         }
     }
-    for i in its.iter().filter(|i| !CTORS.contains(&i.name.as_str())) {
+    let checked: Vec<&Item> = its
+        .iter()
+        .filter(|i| i.kind == Kind::Fn && i.name == CHECKED_CTOR)
+        .collect();
+    match checked.as_slice() {
+        [i] => {
+            if i.vis != "pub(crate)"
+                || i.impl_ty.as_deref() != Some("RecordedScopes")
+                || i.attrs.iter().any(|a| a.contains("cfg(test)"))
+            {
+                v.push(format!("{CHECKED_CTOR} の可視性か置き場が違う"));
+            }
+            let sigs = c.lines.iter().filter(|l| l.trim() == CHECKED_CTOR_SIG);
+            if sigs.count() != 1 {
+                v.push(format!("{CHECKED_CTOR} の署名が記録の型の参照だけではない"));
+            }
+        }
+        _ => v.push(format!("{CHECKED_CTOR} の定義が 1 件ではない")),
+    }
+    for i in its
+        .iter()
+        .filter(|i| !CTORS.contains(&i.name.as_str()) && i.name != CHECKED_CTOR)
+    {
         let in_sourced = i.impl_ty.as_deref().is_some_and(|t| SOURCED.contains(&t));
         // 戻り値の一部（`Result<T, &str>` の `T` など）が値で出所つきの型なら数える。
         let by_value = names_by_value(&i.ty, |t| {
@@ -1065,7 +1091,7 @@ fn uisf_37_summary_files_have_no_code_or_link_identifiers() {
     }
 }
 
-// 検査を通った値を受ける口を足すとき（#3871・#2148・#1286・#1289・#6235）は、検査が揃ったことを確かめてこの期待を更新する。
+// 検査を通った値を受ける口を足すとき（#3871・#2148・#6235。#1286・#1289 は `from_device_start` で揃った）は、検査が揃ったことを確かめてこの期待を更新する。
 #[test]
 fn uisf_12_unverified_constructors_are_test_only() {
     assert_none("作り口", check_unverified_constructors(&read(SUMMARY)));
@@ -1213,6 +1239,34 @@ fn scanner_positive_controls() {
         check_unverified_constructors(&s(
             "impl DeclaredEnvironment {",
             "impl DeclaredEnvironment {\n    pub fn forge() -> Self {\n        Self(String::new())\n    }",
+        )),
+    );
+    hit(
+        "検査済みの口が pub",
+        check_unverified_constructors(&s(
+            "pub(crate) fn from_device_start",
+            "pub fn from_device_start",
+        )),
+    );
+    hit(
+        "検査済みの口が Vec を受ける",
+        check_unverified_constructors(&s(
+            "from_device_start(record: &StartRecordedScope)",
+            "from_device_start(record: Vec<String>)",
+        )),
+    );
+    hit(
+        "検査済みの口が 2 件",
+        check_unverified_constructors(&s(
+            "impl RecordedScopes {",
+            "impl RecordedScopes {\n    pub(crate) fn from_device_start(record: &StartRecordedScope) -> Self {\n        Self(vec![])\n    }",
+        )),
+    );
+    hit(
+        "検査済みの口の欠け",
+        check_unverified_constructors(&s(
+            "    pub(crate) fn from_device_start",
+            "    pub(crate) fn from_device_start_x",
         )),
     );
     hit(

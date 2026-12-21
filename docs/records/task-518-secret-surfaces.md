@@ -65,3 +65,69 @@
 | --- | --- | --- |
 | 面ごとの対象と取得方法の一覧がある | 1 節 | （人） |
 | `SECR-23`・`SECR-26` に対応づけてある | 1 節の根拠の列・3 節 | （人） |
+
+## 2/6 ログと誤りの応答の見本の収集（#1405）
+
+〔提案〕（名前は仮称で、人が確認する）。収集の部品は `crates/it-harness/src/secret_scan/collect.rs`。走査の入力は `TASK-500` の `Surface`（`SurfaceKind::Log`・`SurfaceKind::ErrorSample`）。
+
+### 1. 型と契約
+- `CaptureBuffer`: `io::Write`。書かれた片を 16 進の `SecretString` で貯める。`Debug` は固定の文字列。`Fn() -> CaptureBuffer` は `tracing-subscriber` の書き込み先にできる。
+- `LogCapture`・`LogPath`: 経路は `Stdout`・`Stderr`・`Tracing`・`LogCrate` の 4 つ（stdout と stderr を分けるのは〔提案〕）。`into_surfaces` は 4 面を固定の順で返す。空の経路を許す口は持たない。`empty_paths` は出力 0 の経路の語だけを返す。
+- `ErrorSamples`: `push_error`（`source()` の連鎖を深さ 16 まで。`Display`・`{:?}`・`{:#?}`）・`push_display`・`push_debug`。`Debug` は件数だけ。
+- `route_control`・`Emission`: 経路ごとの陽性対照（生・base64・base64url・16 進の各 1 回と、出さない 2 構成）を `TASK-500` の `PowerControl` として作る。値は実行時の乱数。
+
+### 2. 経路ごとの捕獲と陽性対照（試験名）
+- stdout・stderr: 子プロセス（`sh -c cat`）へ値を stdin で渡し、`Output` を `push_output` で取り込む（`secr23_stdout_…`・`secr23_stderr_…`）。プロセス内の標準出力は `unsafe` 禁止のため捕まえない。
+- `tracing`: 局所の subscriber（`secr23_tracing_…`）。`log`: `set_logger` が 1 回だけなので別の試験バイナリ（`secret_scan_collect_log.rs`）。いずれも生 1/1・変種 3/3・出さない 2/2。
+- 誤りの見本: `source()` の 2 段目に値が出る形は検出、`SecretString` の `Debug` や伏せた連鎖は 0 件（`secr26_…`）。
+
+### 3. 依存の追加
+`it-harness` の `[dev-dependencies]` に `tracing`・`tracing-subscriber`・`log` を足した。版と feature は `trial-deps` と今の木にそろえ、新しい package・feature は増えない（`Cargo.lock` の差は `it-harness` の依存の並びだけ）。本番の木には入らない。根拠は `D-2026-11-20-14` の (4)(f)・`D-2026-12-14-1` の (3)(c)。
+
+### 4. 空の扱いと限界
+- 空の経路・空の見本は面として渡り、走査側で検査不能（2）になる。`allow_empty` は付けない。
+- 運用の試し実行は stub だけの〔仮想〕で、発行者を起動した運用の試験ではない。本番の crate は今 `tracing`・`log` を出さないため、その 2 経路は運用の面として空（未網羅）。
+- core の誤りの型の見本は未収集。`it-harness` → core の辺は許可表の確認が要るので足していない（`adapter-pg` 経由の案を 4/6 の確認点にする）。
+- 低エントロピーの値は針にしない（`TASK-500` の限界）。
+
+### 5. 引き継ぎと人の確認が要る点
+- 3/6・4/6: 6 種の面を 1 つの `ScanPlan` に通す。ログの 4 面は 1 つでも空なら検査不能になるので、4/6 で経路の扱い（空を未網羅として記録するか）を決める。
+- 人の確認: 名前と置き場・4 経路の分け方・誤りの見本の形・dev 依存 3 件・core の見本の集め方・stub だけの〔仮想〕の扱い。
+
+### 6. 受け入れ条件との対応
+| 受け入れ条件 | 当たる節 | 判定 |
+| --- | --- | --- |
+| 運用の試験の後にログと誤りの応答の見本が集まる | 1・2 節（本番の経路は 4 節の限界） | （人） |
+| 集めたものを走査の入力として渡せる | 1 節 | （人） |
+
+## 3/6 監査の応答と stub の記録の収集（#1406）
+
+〔提案〕（名前は仮称で、人が確認する）。収集の部品は `crates/it-harness/src/secret_scan/collect_store.rs`。走査の入力は `TASK-500` の `Surface`（`SurfaceKind::Audit`・`SurfaceKind::StubStore`）。
+
+### 1. 型と契約
+- `RecordSamples`: `audit()`・`stub_store()` の 2 種類だけ作れる。`push_field`・`push_bytes`・`push_debug` と、記録の型ごとの書き出し（Logout・本人トークン・assertion の呼び出し・生存確認・フィード・障害注入・console の呼び出し）を持つ。本文は 16 進の `SecretString`。`Debug` は件数と取りこぼしの有無だけ。
+- `Debug` が値を伏せる型（`FeedEntry` 等）は `{:?}` で集めると何も出ない面になるので、欄を明示して書き出す。構造体は全ての欄を分解して書くので、欄が増えるとコンパイルが止まる。
+- `collect_rp_session`・`collect_console_session`: 起動中のハンドルから集める。起動前・停止後・lock の毒化は取りこぼしとして覚え、面は検査不能（2）になる。起動していてもフィード（`jti`・`sid`・claims・取得の記録・カーソル。値を持ちうる欄）から 1 行も集まらなければ、生存確認の行や収集先の別の記録があっても取りこぼしとして覚える。値を持つ欄が 1 行も無い面は合格に数えない（生存確認は値を持たないので合否の数に入れない）。
+- 空の `RecordSamples` も面にして、空を許す口は持たない（走査側で検査不能）。
+
+### 2. 陽性対照（試験名）
+- `route_control` を記録の型ごとに通す（`secr23_logout_…`・`secr23_identity_…`・`secr23_assertion_…`・`secr23_feed_…`・`secr26_audit_…`）。生 1/1・変種 3/3・出さない 2/2。対照の判定は種類 `Log` の面だけを見るため、対照では `into_control_surface` で種類を置き換える。
+- 記録用: `Debug` だけで集めるとフィードの値が 0 件になる（`secr23_debug_only_…`）。
+- 起動中の stub から集めて走査する試験は〔仮想〕で、発行者を起動した運用の試験ではない（`task518_running_stubs_…`）。
+
+### 3. 監査の経路
+- 型の辺（`core`・`db-tests`）は `it-harness` に無いので、監査の行は `adapter-pg` の試験で取る（`crates/adapter-pg/tests/audit_scan_pg.rs`。`#[ignore]`・Docker 必須・`make it-db`。CI には載らない）。
+- 表 `audit_entries` を `row_to_json` で全ての列ごと平文に読み戻し、`RecordSamples::audit` に渡す（`ReadBackAuditEntry` の `Debug` は伏せるので使わない）。空の表は検査不能、入れた値は当たり、別の登録簿は 0 件。
+
+### 4. 限界・引き継ぎ・人の確認が要る点
+- 依存は、フィードのクレームの値（JSON）を欄ごとに書き出すため `serde_json` を `crates/it-harness` の `[dependencies]` に足した（試験専用の crate で本番の木に入らない。版は `rp-stub` と同じ。人の確認待ち）。許可表は変えていない。console の stub の保存先の走査は 5/6、6 種の面を 1 つの `ScanPlan` で流すのは 4/6（同時に組めるのは `adapter-pg` の試験だけ）。
+- 人の確認: 名前と置き場・stub が受けた中身（`push_bytes`）を面に足すか・監査を生の行で取ること・`Debug` に頼らない書き出し・対照用の面の置き換え。
+- `collect_rp_session` が集めない欄: `jwks`（RP が公開する JWKS。公開鍵と提供の時刻・版・キャッシュの印だけ）・`auth_jwks`（取得した公開鍵と取得の時刻・契機・結果だけ）。どちらも秘密値を持つ欄が無いので面に入れない。`RpStubSession` を `fields` で全ての欄に分解して読むので、欄が増えるとコンパイルが止まり、集めるかを人が決め直す。
+- claims の JSON は、文字列の値とオブジェクトのキーを元の値で書き出し、エスケープで形が変わるときだけエスケープした形も足す。限界: 数値は `serde_json` の表記で書き出すため、f64 に書き直された数値は元の表記と変わりうる（元の表記は集めない）。
+- フィードの `jti` は claims にも入るので 1 行の対照にならず、claims の値とカーソルで対照にした。
+
+### 5. 受け入れ条件との対応
+| 受け入れ条件 | 当たる節 | 判定 |
+| --- | --- | --- |
+| 監査の応答と stub の記録が集まる | 1〜3 節 | （人） |
+| 集めたものを走査の入力として渡せる | 1 節（`into_surface`） | （人） |
