@@ -107,7 +107,109 @@ error の中身（出力の事実だけ）:
 
 ## 2/4 cargo-audit と件数の照合（#347）
 
-未記入（#347 で追記）。
+### 1. 基準
+
+| 項目 | 値 |
+| --- | --- |
+| 対象の repo の commit | `5fde558b6cbb0b6db3dc6856bb5a783d56120efc` |
+| `deny.toml` の blob | `b0055a81ca6b5e7ed65df0bb73551bb3d61d9922`（1/4 と同じ） |
+| spec の pin | `503b0ee7826cea8a3341ec5391b6b693cd381ced` |
+| cargo / cargo-deny / cargo-audit | 1.100.0 / 0.19.8 / 0.22.2 |
+| 実行日（UTC） | 2026-12-21 |
+| 1/4 の基準からの入力の差 | 2 つの `Cargo.lock`・`deny.toml`・各 `Cargo.toml` とも差なし（`git diff --stat` が空） |
+
+結果は 1/4 の流用ではなく、新しく流し直したもの。
+
+### 2. 手順
+
+`make audit-cfg`、`make audit-fetch`（通信はこの 1 回だけ）、`scripts/run-dependency-audit.sh`（終了コードを make を通さず取るため直接実行）の順に前景で流した。
+`audit-run` の要約行は advisory の warning の kind 別の内訳を持たないので、補足として、2 つの lockfile それぞれで次を流した。
+
+- `check-audit-config.sh no-fetch`（終了コード 0）に続けて `cargo-audit audit --no-fetch --file Cargo.lock --json`。JSON の `vulnerabilities` と `warnings` の kind 別の件数・ID を数えた。
+- `cargo-deny --locked --format json check --disable-fetch` の 4 検査。診断の `severity`・`code`・advisory の ID を数えた。
+- `make rsa-absent`、`cargo tree --locked --workspace -e normal,build --target all -i rsa`、2 つの `Cargo.lock` の `name = "rsa"` の件数。
+- 流し終えた後の `git diff --exit-code`（2 つの `Cargo.lock`・`deny.toml`）。
+
+### 3. 記録の欄（`docs/dependency-audit/record-form.md`）
+
+| 欄 | 値 |
+| --- | --- |
+| 記入日（UTC） | 2026-12-21 |
+| 対象の repo の commit | `5fde558b6cbb0b6db3dc6856bb5a783d56120efc` |
+| 取得の段の DB の commit | `6fe4086e32f60eab01f048dee05c271c9b681994` |
+| 取得日時（UTC） | 2026-12-21T02:44:53Z |
+| 取得日 | 2026-12-21 |
+| 実行の段の DB の commit | `6fe4086e32f60eab01f048dee05c271c9b681994` |
+| 2 つの commit の一致 | 一致 |
+| 実行の段 | no-fetch |
+| 道具の版 | cargo-deny 0.19.8・cargo-audit 0.22.2 |
+| 実行の結果 | findings |
+| 例外の期限の確認 | ok |
+| 実行の前後で DB・Cargo.lock が不変か | unchanged |
+
+### 4. cargo-audit の結果
+
+| lockfile | 終了コード | vulnerabilities | warnings（unmaintained・unsound・yanked・notice） | `audit-run` の行との一致 | 判定 |
+| --- | --- | --- | --- | --- | --- |
+| root | 0 | 0 件（ID なし） | 0 件 | 一致 | |
+| fuzz | 0 | 0 件（ID なし） | 0 件 | 一致 | |
+
+`audit.toml` は無く（`audit-cfg` が ok）、cargo-audit に渡した ignore は無い。
+
+### 5. advisory の照合（cargo-deny と cargo-audit）
+
+| lockfile | cargo-deny advisories（error / warning、ID） | cargo-audit（vulnerabilities / warnings、ID） | 集合の一致 |
+| --- | --- | --- | --- |
+| root | 0 / 0、ID なし | 0 / 0、ID なし | 一致（どちらも空） |
+| fuzz | 0 / 0、ID なし | 0 / 0、ID なし | 一致（どちらも空） |
+
+- 検出された advisory は 2 つの lockfile とも 0 件。`advisories.ignore = []` なので、無視・例外にされた advisory も無い。
+- bans・licenses・sources の診断にも advisory の ID は無かった。
+
+### 6. rsa の照合
+
+| 見方 | 結果 |
+| --- | --- |
+| bans の `banned` の診断 | root・fuzz とも 0 件 |
+| `cargo tree -i rsa`（本番の機能、`--all-features` なし） | `package ID specification rsa did not match any packages`（依存木に `rsa` が無い。実行の失敗ではない） |
+| `Cargo.lock` の `name = "rsa"` | root 0 件・fuzz 0 件 |
+| `RUSTSEC-2023-0071` | cargo-deny・cargo-audit とも検出なし |
+| `make rsa-absent` | 終了コード 0（B1 0 件・T1 `NONE`。ほかの bans の error が残るので `DPOL-18` は満たされない旨も出力された） |
+
+### 7. licenses・sources の照合
+
+| lockfile | 検査 | 補足の実行（error / warning） | `audit-run` の行 | 1/4 との差 |
+| --- | --- | --- | --- | --- |
+| root | licenses | 0 / license-not-encountered 2 | 一致 | なし |
+| root | sources | 0 / 0 | 一致 | なし |
+| fuzz | licenses | rejected 1 / license-not-encountered 9 | 一致 | なし |
+| fuzz | sources | 0 / 0 | 一致 | なし |
+
+参考: bans は root が wildcard 9・duplicate 4、fuzz が wildcard 1 で、`audit-run` の行・1/4 と一致した。
+
+### 8. 書き手の読み（事実の言い換えに限る）
+
+- 「未対応の advisory」を「検出され、`deny.toml` に ignore・例外の記録が無い advisory」と読むと、2 つの lockfile とも 0 件だった（この読みは書き手のもの）。
+- 本番の依存に `rsa` は無い（bans・依存木・`Cargo.lock`・advisory の 4 経路とも 0 件）。
+- ライセンスは root が error 0。fuzz は `libfuzzer-sys` の `NCSA` の rejected が 1 件残る。sources は error 0。
+- 実行の前後で DB・2 つの `Cargo.lock`・`deny.toml` は変わらなかった（`audit-run` の invariant と `git diff`）。
+
+### 9. 残り
+
+- fuzz の licenses の rejected 1 件が残る間は、「ライセンスの違反 0 件」の条件は成り立たない。bans の wildcard（root 9・fuzz 1）が残る間は `DPOL-18` も満たされない。直し方は人が決める（`DPOL-20`・`DPOL-22`）。この段では設定を変えていない。追跡先は利用者が決めるまで未起票。
+- RP 向け crate と PoC の持ち込みの確認は 3/4（#348）、例外の下書きは 4/4（#349）。
+
+### 10. 限界
+
+- advisory DB の 1 時点、道具の 1 版での結果。`--all-features` の上位集合で見ている。path 依存・source 置換は sources では見えない。
+- cargo-audit は `--locked` を持たないので、前後の比較（invariant と `git diff`）で代えた。
+- AI の確認で、人のレビューではない（`CG-2`）。`ACPT-23` を満たした・確定したとは述べない。
+
+### 11. 未決（人が決める）
+
+- fuzz の lockfile（試験専用）を「本番の crate」の判定に含めるか（root と fuzz の結果を並べた）。
+- fuzz の `NCSA` と wildcard の直し方。
+- 各表の判定の欄。
 
 ## 3/4 RP 向け crate と PoC の持ち込みの確認（#348）
 

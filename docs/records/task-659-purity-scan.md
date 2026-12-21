@@ -57,3 +57,11 @@ K1 時刻 / K2 乱数（`RandomState`・`HashMap`・`HashSet`）/ K3 ファイ�
 - → 限界（2026-12-20 の追記。12 回目の監査）: 依存先（`fandhe-auth-secret`・`psl`・`subtle`）のマクロや proc-macro が `mod` を作る経路は、字句の走査では見えない。許可表は本 crate の `macro_rules!` の定義だけを縛り、依存先のマクロの展開は対象外。依存の分類（`CONFIRMED`）と人のレビュー（`TASK-83`）に委ねる点で、この走査はその経路が無いことを確かめない。
 - → part 24 の件数の更新（2026-12-20 の追記。12 回目の監査）: 88 件・失敗 0（`make test-hooks` は `# passed: 2704, failed: 0`）。件数は追記した時点の数で、試験を足すたびに増える。
 
+### 7. 追記（2026-12-21。#7226。上の 1〜6 は記録した時点のもので、書き換えない）
+
+以下は 〔提案〕で暫定。決めるのは人。発見的な走査で、人のレビュー（`TASK-83`）の代わりにならず、`DPOL-1` を確定にしない（`ACPT-7`）。
+
+- → 6 の未決の「`fandhe-auth-secret` の `Cargo.toml` の分類エラー」の表示: 参考の crate（今は secret）で誤り（検査不能）があるとき、`K1=0` などの件数の行を出さず `I:<名>: not scanned (…)` の 1 行にした。誤りの行（`I:error:`）と集めた当たり（`I:list`）は今のまま出す。最後に `ok:` が出る場合は、続けて `note: informational crate(s) not scanned` を出す。終了コード（参考は合否に入れない）・分類の表・gate の出力の形は変えていない。
+- 未決（人が決める。実装では変えていない）: `serde` を分類の表（`CONFIRMED`）に入れて secret を本走査させるか（表は core と共有で、足すと core の本番の依存に `serde` が入っても通る）/ `fandhe-auth-secret` を合否に入れるか。
+- 自己試験に `report_lines` の 4 ケース、part 24 に I1〜I4 を足した。
+
