@@ -1,10 +1,13 @@
 //! 自社 RP 向けの寿命の上限 L の境界の試験（`OCL-9`。TASK-299 2/6・#465）。ちょうど L は受理、1 秒超は拒否。
 //! 期待は実装から導かず、リテラルで持つ。1・60・300・86_400 などは試験の値で、要件の値ではない（L の実値は組込み先の値）。
 //! 「起動」は読み込みの受理までで、待ち受けと終了コードは組込み先の範囲（`D-2026-10-30-1`）。
-//! 結果は〔モック〕の範囲で `OCL-9` を確定にしない（`ACPT-7`）。`exp − iat` の集計と共通の上限の 1 秒超は #466。
+//! 結果は〔モック〕の範囲で `OCL-9` を確定にしない（`ACPT-7`）。共通の上限の 1 秒超は `first_party_common_tests`、`exp − iat` の集計は `first_party_issued_tests`（#466）。
 
 use super::first_party_tests::{entry, verdict};
-use super::{CommonLifetimeMax, FirstPartyRpLifetimeMax, LifetimeLimitReason as R};
+use super::{
+    CommonLifetimeMax, FirstPartyRpLifetimeMax, LifetimeLimitReason as R,
+    StatelessExceptionLifetimeMax,
+};
 use crate::client_registry::load::{
     LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError, load_registrations,
 };
@@ -23,6 +26,7 @@ fn load(
         entries,
         CommonLifetimeMax::new(common),
         FirstPartyRpLifetimeMax::new(l),
+        StatelessExceptionLifetimeMax::new(u64::MAX),
     )
 }
 

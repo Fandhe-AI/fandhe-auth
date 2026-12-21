@@ -6,7 +6,7 @@ use fandhe_auth_secret::SecretString;
 
 use super::{agent_bearer_entry, agent_dpop_entry};
 use crate::client_registry::lifetime_limit::{
-    CommonLifetimeMax, FirstPartyRpLifetimeMax, LifetimeLimitReason,
+    CommonLifetimeMax, FirstPartyRpLifetimeMax, LifetimeLimitReason, StatelessExceptionLifetimeMax,
 };
 use crate::client_registry::load::{
     LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError,
@@ -23,6 +23,7 @@ fn load(
         entries,
         CommonLifetimeMax::new(common_max),
         FirstPartyRpLifetimeMax::new(u64::MAX),
+        StatelessExceptionLifetimeMax::new(u64::MAX),
     )
 }
 
@@ -64,6 +65,7 @@ fn base(
         ("declared_max_lifetime_secs", V::Integer(declared)),
         ("dpop_required", V::Flag(false)),
         ("first_party_rp", V::Flag(first_party)),
+        ("stateless_verification_only", V::Flag(false)),
     ]
 }
 
@@ -105,6 +107,7 @@ fn agent_shaped_items() -> Vec<(&'static str, V)> {
         ("declared_max_lifetime_secs", V::Integer(74)),
         ("dpop_required", V::Flag(true)),
         ("first_party_rp", V::Flag(false)),
+        ("stateless_verification_only", V::Flag(false)),
     ]
 }
 
@@ -273,7 +276,7 @@ fn ocl12_agent_unknown_item_rejected_by_position() {
     let e = load(vec![entry(items)], 100).err().unwrap();
     assert_eq!(e.index(), 0);
     match e.failure() {
-        LoadFailure::UnknownItem(u) => assert_eq!(u.position(), 10),
+        LoadFailure::UnknownItem(u) => assert_eq!(u.position(), 11),
         _ => panic!("expected an unknown item rejection"),
     }
 }

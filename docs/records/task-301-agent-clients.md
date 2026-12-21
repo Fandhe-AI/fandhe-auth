@@ -19,6 +19,7 @@
 | declared_max_lifetime_secs | 74 | 26 |
 | dpop_required | true | false |
 | first_party_rp | false | false |
+| stateless_verification_only | false | false |
 
 値はすべて試験の値で、要件の値ではない。2 件で値を変えたのは、後続の適用の試験が取り違えを見分けられるようにするため。
 

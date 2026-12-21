@@ -102,7 +102,7 @@ impl fmt::Debug for Rs256Signature {
 }
 
 /// modulus のビット長。空と先頭 0 は呼び出し側が先に弾く。
-fn bit_len(modulus: &[u8]) -> usize {
+pub(crate) fn bit_len(modulus: &[u8]) -> usize {
     match modulus.first() {
         Some(first) => (modulus.len() - 1) * 8 + (8 - first.leading_zeros() as usize),
         None => 0,

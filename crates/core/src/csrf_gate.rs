@@ -2,6 +2,8 @@
 //!
 //! 置き場が core であることは `D-2026-12-19-4` の (3)(a) で決まった。module 名・型名は仮称で、crate 内にとどめる（TASK-523）。
 //! Sec-Fetch-Site・Origin・安全なメソッドの判定は 2/8 で入った。パス除外の完全一致（`CSRF-20`）と、除外のパスでのブラウザ由来のヘッダの拒否（`CSRF-22`）は 3/8 で入った。Gate の登録と 403 応答の送出は組込み先が行う（`D-2026-10-30-1`）。
+//! 試験専用の受付（`test_receiver`。`#[cfg(test)]` で本番のビルドに入らない）と `CSRF-4` の代わりの経路の試験は 6/8 で入った。`CSRF-5` の代わりの経路での 403 の試験（`origin_reject_tests`）は 7/8 で入った。本番の経路・Gate の登録・DB の確認は組込み先が行う。
+//! 検査を外す口（feature・cfg・環境変数・実行時の設定）が 0 件で、受付が試験専用の側だけにあることの走査は 8/8 で入った（`crates/core/tests/csrf_gate_switch_scan/`。`CSRF-7`）。登録箇所が 1 つであること・本番の経路から Gate なしの受付へ届かないことは #610 と組込み先に残る。
 //! ヘッダの値は組込み先が取り出して渡す。core は HTTP のヘッダの型を持たない（DPOL-1）。
 //!
 //! 除外のパス（`CSRF-20`・`CSRF-21`・`CSRF-22`）。除外したパスの要求は、`Sec-Fetch-Site`・`Origin` の許可の判定（`CSRF-1`）の
@@ -191,5 +193,11 @@ pub(crate) fn decide(policy: &CsrfGatePolicy, request: &CsrfGateRequest<'_>) -> 
 mod decide_tests;
 #[cfg(test)]
 mod exclusion_tests;
+#[cfg(test)]
+mod get_route_tests;
+#[cfg(test)]
+mod origin_reject_tests;
+#[cfg(test)]
+mod test_receiver;
 #[cfg(test)]
 mod tests;

@@ -2,6 +2,7 @@
 # scripts/hooks/ のフックスクリプト自体の回帰テストの part 27（TASK-74 4/6・ACPT-7・D-2026-11-21-6）。
 # spec-status-count.sh を、実行時に合成した入力（実在しない接頭辞 ZZA-・ZZB-）で流す。spec の本文・ID は写さない。
 # 一致・不一致・解釈できない行・前提の欠けを分けて確かめる。ACPT-7 を確定にしない。
+# 6/6: 両道具が入力を書き換えないこと（目録の前後比較）と、区分・終了コードが docs/status-change/tools.md に載っていることも確かめる。
 # 入口は test-hooks.sh。part の間で状態は引き継がない。期待は緩めない（AUDB-6）。
 set -euo pipefail
 # shellcheck source=./test-hooks-core.sh
@@ -89,5 +90,81 @@ ss_run "two tables" 2 "${ss_dir}"
 
 ss_fx; ss_run "two args" 2 "${ss_dir}" "${ss_dir}"
 ss_run "unknown option" 2 --bogus
+
+# ---- TASK-74 6/6: 読むだけであること ----
+# st_snap <ルート...>: 各ルート以下の一覧と cksum（親の 01-brainstorm.md 等を含めるため、親を渡す）
+st_snap() {
+  local r
+  for r in "$@"; do
+    find "${r}" | LC_ALL=C sort
+    find "${r}" -type f | LC_ALL=C sort | while IFS= read -r f; do cksum < "${f}"; done
+  done
+}
+# st_mk <ルート> <a.md の行...>: <ルート>/04-behavior と、その親の引く先を作る
+st_mk() {
+  local root="$1" d c p
+  d="${root}/04-behavior"; shift
+  mkdir -p "${d}" "${root}/03-poc"
+  printf 'b\n' > "${root}/01-brainstorm.md"; printf 'p\n' > "${root}/02-poc-plan.md"; printf 'x\n' > "${root}/03-poc/a.md"
+  # shellcheck disable=SC2016 # 本文のバッククォートは文字そのもの
+  { for i in 8 9 10 11; do printf '| ACPT-%s | Must | 検討中 | **対応 ID**: `ZZR-1` |\n' "${i}"; done; } > "${d}/s.md"
+  printf '%s\n' "$@" > "${d}/a.md"
+  c="$(grep -c '| 確定 |' "${d}/a.md" || true)"; p="$(grep -c '| 検討中 |' "${d}/a.md" || true)"
+  printf '%s\n' "## ステータスサマリー" "" "| ファイル | 確定 | 検討中 | 合計 |" "|---|---|---|---|" "| \`a.md\` | ${c} | ${p} | $((c + p)) |" \
+    "| \`s.md\` | 0 | 4 | 4 |" "| **合計** | **${c}** | **$((p + 4))** | **$((c + p + 4))** |" > "${d}/README.md"
+}
+# st_ro <名前> <期待する終了コード> <ルート...> -- <コマンド...>: 流す前後で目録が同じで、終了コードが期待どおり（2 = 検査不能を合格にしない。AUDB-6）
+st_ro() {
+  local name="$1" want="$2" a b rc=0 roots=()
+  shift 2
+  while [ "$1" != "--" ]; do roots+=("$1"); shift; done
+  shift
+  a="$(st_snap "${roots[@]}")"
+  "$@" > /dev/null 2>&1 || rc=$?
+  b="$(st_snap "${roots[@]}")"
+  if [ "${rc}" != "${want}" ]; then fail "spec-status: ${name} exit code" "want ${want} got ${rc}"
+  elif [ -z "${a}" ]; then fail "spec-status: ${name} leaves inputs unchanged" "empty snapshot"
+  elif [ "${a}" = "${b}" ]; then pass "spec-status: ${name} leaves inputs unchanged (rc=${rc})"
+  else fail "spec-status: ${name} leaves inputs unchanged"; fi
+}
+st_ck="${HOOKS_DIR}/../spec-status-check.sh"
+ss_fx
+st_ro "count match" 0 "${ss_dir}" -- "${ss_tool}" "${ss_dir}"
+ss_fx; ss_readme 3 1 4 0 1 1 3 2 5
+st_ro "count mismatch" 1 "${ss_dir}" -- "${ss_tool}" "${ss_dir}"
+st_mk "${work_dir}/st-b1" '| ZZA-1 | Must | 検討中 | x |'
+st_mk "${work_dir}/st-h1" '| ZZA-1 | Must | 確定 | **根拠**: 〔資料〕 x |' '| ZZA-2 | Must | 検討中 | x |'
+st_mk "${work_dir}/st-f1" '| ZZA-1 | Must | 確定 | x |'
+st_ro "check full (findings)" 1 "${work_dir}/st-f1" -- "${st_ck}" "${work_dir}/st-f1/04-behavior"
+st_mk "${work_dir}/st-f0" '| ZZA-1 | Must | 検討中 | x |'
+st_ro "check full (none)" 0 "${work_dir}/st-f0" -- "${st_ck}" "${work_dir}/st-f0/04-behavior"
+st_ro "check diff (findings)" 1 "${work_dir}/st-b1" "${work_dir}/st-h1" -- "${st_ck}" --base "${work_dir}/st-b1/04-behavior" "${work_dir}/st-h1/04-behavior"
+st_mk "${work_dir}/st-h2" '| ZZA-1 | Must | 検討中 | x |'
+st_ro "check diff (none)" 0 "${work_dir}/st-b1" "${work_dir}/st-h2" -- "${st_ck}" --base "${work_dir}/st-b1/04-behavior" "${work_dir}/st-h2/04-behavior"
+# 目録の比較自体が違いを検出すること（陽性対照）
+st_a="$(st_snap "${work_dir}/st-h2")"; printf 'z\n' >> "${work_dir}/st-h2/04-behavior/a.md"; st_b="$(st_snap "${work_dir}/st-h2")"
+if [ "${st_a}" != "${st_b}" ]; then pass "spec-status: snapshot detects a changed input"; else fail "spec-status: snapshot detects a changed input"; fi
+
+# ---- TASK-74 6/6: tools.md と道具の一致 ----
+st_doc="${HOOKS_DIR}/../../docs/status-change/tools.md"
+st_chk="${HOOKS_DIR}/../spec-status-check.sh"
+st_has() { # <label> <needle>
+  if grep -q -F -- "$2" "${st_doc}"; then pass "tools.md: $1"; else fail "tools.md: $1" "missing: $2"; fi
+}
+if [ -f "${st_doc}" ] && [ -r "${st_doc}" ]; then
+  pass "tools.md exists"
+  st_cats="$(grep -o 'split("[a-z0-9 -]*", cats' "${st_chk}" | sed 's/^split("//; s/", cats$//' | tr ' ' '\n' | LC_ALL=C sort -u | grep -E '^[a-z0-9-]+$' || true)"
+  st_locs="$(grep -o 'fnd("stage3-target", "[A-Za-z0-9.-]*"' "${st_chk}" | sed 's/.*, "//; s/"$//' | grep -E '^[A-Za-z0-9.-]+$' | LC_ALL=C sort -u || true)"
+  if [ -n "${st_cats}" ]; then pass "tools.md: categories extracted"; else fail "tools.md: categories extracted" "0 found"; fi
+  if [ -n "${st_locs}" ]; then pass "tools.md: stage3 locations extracted"; else fail "tools.md: stage3 locations extracted" "0 found"; fi
+  for st_k in ${st_cats} ${st_locs} summary; do st_has "mentions ${st_k}" "\`${st_k}\`"; done
+  st_has "exit code 0" "0 ="
+  st_has "exit code 1" "1 ="
+  st_has "exit code 2" "2 ="
+  st_has "no AI confirm sentence" "AI・自動処理は「確定」にしない"
+  st_has "cites ACPT-7" "ACPT-7"
+else
+  fail "tools.md exists and is readable" "${st_doc}"
+fi
 
 finish "test-hooks-27"

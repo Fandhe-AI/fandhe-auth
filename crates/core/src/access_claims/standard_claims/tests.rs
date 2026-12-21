@@ -4,7 +4,7 @@ use super::super::{
 use super::*;
 
 // 期待は判定とは別に、試験側で持つ（OIDC Core 1.0 の 5.4 節）。
-const EXPECTED: [&str; 19] = [
+pub(super) const EXPECTED: [&str; 19] = [
     "name",
     "family_name",
     "given_name",

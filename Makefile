@@ -30,7 +30,7 @@ setup: ## Git hooks を有効化し .env を雛形から作成する（再実行
 check: ## editorconfig-checker + shellcheck + 暗号の自作の走査（crypto-scan）+ ci-complete の needs の検査（ci-needs）+ 秘密値の型の実装の数の走査（secret-impl）+ 契約テストの語と汎用 CRUD の trait の走査（db-contract）+ 監査の記録の内部 ID の走査（audit-ids）+ 表への書き込みの走査（db-writes）+ 試験用の経路と入力の経路の走査（test-paths）+ 認証コアの直接の呼び出しの走査（core-calls。ソースは変更しない）。直接: scripts/check.sh
 	@scripts/check.sh
 
-test-hooks: ## scripts/hooks/ のフックスクリプト自体の回帰テスト（bash + git が基本。part 7 の crate-deps と part 12 の lib-deps と part 22 の db-deps と part 21 の non-exhaustive（clippy も要る）だけ cargo、part 13 の ci-timing と part 15 の pr-base-check だけ jq が要り、無ければローカルは SKIP、CI では失敗）。直接: scripts/hooks/test-hooks.sh
+test-hooks: ## scripts/hooks/ のフックスクリプト自体の回帰テスト（bash + git が基本。part 7 の crate-deps（python3 の tomllib も要る）と part 12 の lib-deps と part 22 の db-deps と part 21 の non-exhaustive（clippy も要る）だけ cargo、part 13 の ci-timing と part 15 の pr-base-check だけ jq が要り、無ければローカルは SKIP、CI では失敗）。直接: scripts/hooks/test-hooks.sh
 	@scripts/hooks/test-hooks.sh
 
 # secret-scan は暫定の名前（人が確定する）。scripts/secret-scan-ci.sh（--tracked --summary と scan-canary 相当）は CI の secret scan ジョブが呼ぶ（#51。TASK-6）。
@@ -63,11 +63,11 @@ lib-deps: ## 本体の crate の通常の依存の禁止 crate の検査（cargo
 	@scripts/check-lib-deps.sh
 
 # core-deps・core-calls は暫定の名前（人が決める）。TASK-659 (4/8)・DPOL-1。core-deps は cargo が要り check には入れない。lint の末尾から呼ばれる（#1673。CI の lint ジョブ）。
-core-deps: ## 認証コア（fandhe-auth-core）の依存に DPOL-1 の禁止の crate が 0 件かの検査（cargo tree。自己試験つき。検査のみ）。直接: scripts/check-core-deps.sh
+core-deps: ## 認証コア（fandhe-auth-core）の依存に DPOL-1 の禁止の crate と検索・LLM の禁止（SECR-28。scripts/search-llm-deny.txt）が 0 件かの検査（cargo tree。自己試験つき。検査のみ）。直接: scripts/check-core-deps.sh
 	@scripts/check-core-deps.sh
 
 # core-calls も暫定の名前。python3 3.11 以上が要る。check からも呼ばれる。
-core-calls: ## 認証コアの本番ソースに時刻・乱数・ファイル・ネットワークの直接の呼び出しが 0 件かの走査（発見的。自己試験つき。検査のみ）。直接: scripts/check-core-calls.sh
+core-calls: ## 認証コアの本番ソースに時刻・乱数・ファイル・ネットワークの直接の呼び出しと検索・LLM の呼び出し（SECR-28）が 0 件かの走査（発見的。自己試験つき。検査のみ）。直接: scripts/check-core-calls.sh
 	@scripts/check-core-calls.sh
 
 # db-deps は暫定の名前（人が確定する）。TASK-663 (2/4)・DPOL-7。lint から呼ばれる（4/4）。

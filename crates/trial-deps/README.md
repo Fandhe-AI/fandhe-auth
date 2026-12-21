@@ -14,6 +14,7 @@
   - `TASK-518`（`SECR-23`）・`TASK-514`（`SECR-21`）・`TASK-116`・`TASK-117`
   - `TASK-513`: 派生 `Debug` の入れ物の試験（`SECR-13`）と、乱数の probe の本番版
   - `TASK-500`: 陽性対照、つまり検出力の確認（`AAUD-30`・`AAUD-31`）
+  - `TASK-732` (6/8): 外部アサーションの部品と Plugin 登録の fuzz の対象 2 本（`fuzz/fuzz_targets/`）。この crate を消すときは本番の fuzz の置き場（`TASK-117`）へ移す。置き場は仮で、人が確定する
   - `TASK-511`: `SECR-11` の property test（`prop_debug`）と fuzz
   - `TASK-667` (3/4): `DPOL-14` の試験（`tests/dpol14_rsa_pkcs8.rs`）。引き取り先は RS256 の署名の実装を置く本番の crate とその TASK で、spec 上の番号は未定（置き場は人が確定する）。
   - `TASK-667` (4/4): `tests/dpol14_pem_form.rs`。`crates/` に `from_rsa_der` が無いことの走査（ガード）と、本番に `from_rsa_pem` という名前が現れたら人の確認を促す観測（`jsonwebtoken` を経ない RS256 の鍵の読み込み〔`aws-lc-rs` の直接の呼び出しなど〕は拾わない）。本番に RS256 の鍵の読み込みはまだ無く、PEM の形を使う確認は未検証。引き取りは `TASK-347`（#439）と読んだ（書き手の読みで、人が確定する）
@@ -44,6 +45,7 @@
 | `proptest` | `tests/prop_debug.rs` | 任意の `String` から作った `SecretString` の `Debug` が常に固定文字列で、値を含まない。`expose()` が往復する。K8 の形を試すもので、対象の P-n・F-n ではない | `SECR-11`（K8 の形。`ACPT-37` の対象外） |
 | `syn` | `src/scan.rs` の `#[cfg(test)]` | `syn::parse_file` で、秘密値らしい欄名で型が生の `String` の欄を拾う。edition 2024 の構文を読める | `SECR-21` |
 | `jsonwebtoken`（`aws_lc_rs`・`use_pem`）+ `aws-lc-rs` | `tests/dpol14_rsa_pkcs8.rs` | 実行時に生成した RS256 の鍵が PKCS#8 で PKCS#1 の読み手に拒否される（陽性対照）。`from_rsa_der` に PKCS#8 の DER を渡すと `encode` が署名の誤りで失敗する。`from_rsa_pem` に PKCS#8 の PEM を渡すと署名でき、公開鍵で検証できる。〔仮想〕で、確定ではない | `DPOL-14` |
+| `cargo-fuzz` / `libfuzzer-sys` | `fuzz/fuzz_targets/external_assertion_inputs.rs`・`plugin_registry_register.rs` | 外部アサーションの部品（newtype・`UntrustedExternalInput`・`ExternalIdentityKey`・`AuthEvidence`）の性質と、`PluginRegistry::register` の受理が模型と一致し拒否で登録簿が変わらないこと。`TASK-732` の成果物で、`ACPT-38` の対象外。置き場は仮（記録は `docs/records/task-732-fuzz.md`） | `PLG-11`・`PLG-12`・`PLG-15`・`IDLK-1`・`IDLK-18` |
 | `cargo-fuzz` / `libfuzzer-sys` | `fuzz/fuzz_targets/secret_debug.rs` | 任意のバイト列を UTF-8 として読めたら `SecretString` にし、`Debug` が固定で `expose()` が往復する。K8 の形を試すもので、対象の P-n・F-n ではない | `SECR-11`（K8 の形。`ACPT-38` の対象外） |
 
 範囲外: `SECR-23` の本番の試験（`TASK-518`）、`SECR-21` の本番の走査と CI への組み込み（`TASK-514`）、本番の property test と fuzz の継続（`TASK-116`・`TASK-117`）。
