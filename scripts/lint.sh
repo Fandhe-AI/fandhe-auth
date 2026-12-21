@@ -9,7 +9,7 @@
 # deny.toml の LGPL の例外（r-efi@=6.0.0）の前提（crates.io の出所・三重の式・例外の形・[licenses] の節の形）の検査（check-license-exceptions.sh。DPOL-22・DPOL-24・TASK-673 3/6）も末尾で流す
 # （`cargo metadata` は解決を見るだけでビルドしない）。
 # 認証コアの DPOL-1 の禁止の依存の検査（check-core-deps.sh。DPOL-1・TASK-659 5/8）も末尾で流す（`cargo tree` は解決を見るだけでビルドしない）。
-# --all-features は使わない（DPOL-31）。CI の lint ジョブが `make lint` 経由で呼ぶ（TASK-6）。
+# --all-features は使わない（DPOL-31。`cargo metadata` での読み取りは除く。TASK-673 の記録 §3）。CI の lint ジョブが `make lint` 経由で呼ぶ（TASK-6）。
 # 呼び出し元: `make lint`。
 set -euo pipefail
 # 相対パスの cd が CDPATH に左右されない（CDPATH=. で cd が移動先を標準出力へ出し DIR が 2 行になる）ように、DIR の解決より前に外す（#6173）。

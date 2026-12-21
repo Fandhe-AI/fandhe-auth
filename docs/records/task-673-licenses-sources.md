@@ -296,14 +296,14 @@ licenses の検査（終了コード・summary の error・`rejected`）:
 
 ### 1. 扱い（Claude の読み・案で〔提案〕・暫定。決めるのは人。ACPT-7）
 
-- `judge_licenses` を足した。拒否を既定にし、`[licenses]` の節で認める形（`allow = [` の複数行の配列・`confidence-threshold = <数値>`）以外を D7、`allow` の項目が `KNOWN_ALLOW`（今の 11 項目）に無ければ D8、配列が閉じない形を D9（2）とした。違反は 1。
+- `judge_licenses` を足した。拒否を既定にし、`[licenses]` の節で認める形（`allow = [` の複数行の配列・`confidence-threshold = <数値>`）以外を D7、`allow` の項目が `KNOWN_ALLOW`（今の 11 項目）に無ければ D8、配列が閉じない形・配列中の見出しは ID を出さず 2 で止まる扱いとした。allow の行が無い形も D7。違反は 1。
 - 項目の削除・並べ替えは見ない。削除を守るかは 4/6 の §7 の未決で、先取りしない。
 - 限界: `confidence-threshold` の値、`[bans]` の skip 系・`[advisories]` の ignore は対象外（期限は `make deny-expiry`）。
 - 項目を足すときは、人の承認・記録と同じ PR で `KNOWN_ALLOW` も直す。
 
 ### 2. 結果（判定の欄は空）
 
-- 自己試験は S50〜S69（正しい形・追加・削除・並べ替え・1 行の配列・引用符・複数要素・行末コメント・未知のキー・別の見出し・空白入りの見出し・引用符付きのキー・ルートの dotted key・他の節の licenses の語・閉じない配列・読めないファイル・sort の失敗）。`make license-exceptions` は終了コード 0。
+- 自己試験は S50〜S70（allow の行が無い形を含む。正しい形・追加・削除・並べ替え・1 行の配列・引用符・複数要素・行末コメント・未知のキー・別の見出し・空白入りの見出し・引用符付きのキー・ルートの dotted key・他の節の licenses の語・閉じない配列・読めないファイル・sort の失敗）。`make license-exceptions` は終了コード 0。
 
 ### 3. 記述の揃え
 

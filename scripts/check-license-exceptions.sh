@@ -12,7 +12,7 @@
 #   D1〜D6 deny.toml の例外が r-efi@=6.0.0・LGPL-2.1-or-later だけの 1 件でない（増えた・形が変わった・allow や clarify に LGPL が入った・
 #          コメント以外の行にバックスラッシュがある。"\u004cGPL…" の形の逃げを塞ぐ）。
 #   D7〜D9 deny.toml の [licenses] の節の想定外の行（allow の複数行の形・confidence-threshold 以外のキー・別の licenses の見出し・節の外の licenses の語）が D7、
-#          allow に既知の一覧（KNOWN_ALLOW）に無い項目があれば D8、allow の配列が閉じない形は D9（2）。削除・並べ替えと confidence-threshold の値は見ない。
+#          allow に既知の一覧（KNOWN_ALLOW）に無い項目があれば D8、allow の配列が閉じない形・配列中の見出しは ID を出さず 2 で止まる。allow の行が無い・2 つ以上ある形も D7。削除・並べ替えと confidence-threshold の値は見ない。
 #          [bans] の skip 系・[advisories] の ignore はこの検査の対象外（期限は make deny-expiry）。
 #   E1 cargo-deny が自動で読む別の例外のファイル（deny.exceptions.toml・.deny.exceptions.toml・.cargo/deny.exceptions.toml）がある。検査する workspace のディレクトリから
 #      リポジトリのルートまでの各ディレクトリで、存在だけで違反にする（未追跡・シンボリックリンク・ディレクトリも含む）。cargo-deny 0.19.8 は --config を渡しても、
@@ -121,7 +121,7 @@ judge_deny() {
 }
 
 # judge_licenses <deny.toml>: [licenses] の節の想定外の行（D7）と allow の既知でない項目（D8）を出す。拒否を既定にし、認める形だけを列挙する。
-# 読めない・allow の配列が閉じない形は 2（D9）。項目の削除・並べ替えは見ない（削除の扱いは記録 task-673 の未決）。出力は規則の ID だけ。
+# 読めない・allow の配列が閉じない形・配列中の見出しは ID を出さず 2。項目の削除・並べ替えは見ない（削除の扱いは記録 task-673 の未決）。出力は規則の ID だけ。
 judge_licenses() {
   [ -r "$1" ] || return 2
   awk -v known="|${KNOWN_ALLOW}|" '
@@ -152,7 +152,7 @@ judge_licenses() {
     }
     END {
       if (bad || inarr) exit 2
-      if (nlic != 1 || nallow > 1) print "D7"
+      if (nlic != 1 || nallow != 1) print "D7"
     }' "$1" | sort -u
   local -a ps=("${PIPESTATUS[@]}")
   pipe_ok "${ps[@]}" || return 2
@@ -359,7 +359,7 @@ selftest() {
     judge_deny "${WORK}/d.toml" >/dev/null
   ) || rc=$?
   expect S47 2 "" "${rc}" ""
-  # judge_licenses（D7〜D9）: 今の deny.toml と同じ形の見本。削除・並べ替えは見ない
+  # judge_licenses（D7・D8）: 今の deny.toml と同じ形の見本。削除・並べ替えは見ない
   local lb la
   lb=$'[graph]\nall-features = true\n\n[advisories]\nignore = []\n\n[licenses]\n# c\nallow = [\n    "MIT",\n    "Apache-2.0 WITH LLVM-exception",\n    "BSL-1.0",\n]\nconfidence-threshold = 0.8\n\n[[licenses.exceptions]]\ncrate = "r-efi@=6.0.0"\nallow = ["LGPL-2.1-or-later"]\n\n[bans]\ndeny = [{ crate = "rsa", reason = "x" }]\n\n[sources]\nallow-registry = ["https://example.invalid"]\nallow-git = []'
   lexp() {
@@ -399,6 +399,7 @@ licenses = 1'}"
   la="${lb/'    "BSL-1.0",
 ]'/'    "BSL-1.0",'}"
   lexp S67 2 "" "${la}"
+  lexp S70 0 "D7" "${lb/$'allow = [\n    "MIT",\n    "Apache-2.0 WITH LLVM-exception",\n    "BSL-1.0",\n]\n'/}"
   expect S68 2 "" "$(judge_licenses "${WORK}/nonexistent" >/dev/null 2>&1 && echo 0 || echo $?)" ""
   printf '%s\n' "${lb}" >"${WORK}/d.toml"
   rc=0
@@ -448,7 +449,7 @@ licenses = 1'}"
       done
     done
   done
-  log "selftest ok (S1-S69, E1 x 72)"
+  log "selftest ok (S1-S70, E1 x 72)"
 }
 
 cleanup() { rm -rf "${WORK}" 2>/dev/null || true; }
