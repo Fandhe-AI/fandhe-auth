@@ -1,7 +1,7 @@
 # TASK-673 licenses・sources の記録
 
-`TASK-673`（親 Issue #353）の記録の置き場。根拠は `DPOL-22`〜`DPOL-25`（このファイルの今の節は `DPOL-23`・`DPOL-22` の LGPL の例外）。
-4/6〜6/6（Issue #357〜#359）の節は、各段で後から追記する。
+`TASK-673`（親 Issue #353）の記録の置き場。根拠は `DPOL-22`〜`DPOL-25`（このファイルの今の節は `DPOL-23`・`DPOL-22` の LGPL の例外・`DPOL-24` の許可リストの維持）。
+5/6（Issue #358）の sources の記録は `task-673-sources.md` に置く。6/6（Issue #359）の licenses と sources の結果は、予算の 30 KB のため `task-673-sources.md` の 6/6 の節に置く。
 
 この文書は実行したコマンドと出力の事実だけを書く。判定・「確定」への変更・例外の承認は人が行う（`ACPT-7`）。
 判定の欄は空けてある。spec の本文は転記せず ID で引く。
@@ -220,3 +220,93 @@ cargo-deny 0.19.8 が自動で読む設定の場所（使い捨ての構成で�
 
 - 例外を足せる場所は、別の例外のファイルの 3 つの名前を、manifest のディレクトリ以上の全てのディレクトリに置く形だった。E1 はこの 3 つの名前を、2 つの workspace のディレクトリからリポジトリのルートまでで見る。
 - 監査の指摘（高 0・中 1・低 5）を受けて、E1・D6・パイプの終了コードの確認・限界の書き直しを足した。
+
+## 4/6 許可リストの維持（#357）
+
+### 1. 目的と範囲
+
+- `DPOL-24` の維持の対象のうち、`BSL-1.0` と `LGPL-2.1-or-later` が今の設定に残っていて、外す変更が履歴に 0 件であることを、実行した結果で示す（根拠 `D-2026-10-17-34` の (2)・`D-2026-12-19-12` の (3)(a)・`D-2026-12-19-14`）。
+- `BSL-1.0` は `[licenses].allow` に入っている（1/6）。`LGPL-2.1-or-later` は全体の許可にせず、`r-efi@=6.0.0` に限った `[[licenses.exceptions]]` として維持している（3/6。期限 2027-06-12）。
+- 記録だけの段で、`deny.toml`・`Cargo.toml`・`Cargo.lock`・スクリプト・Makefile・CI は変えない。常設の検査と CI への結線は `TASK-680` の範囲。
+
+### 2. 基準
+
+- base: `origin/main` の `df15ce81`。`deny.toml` の blob hash: `123e86c73b6ea6275577ccc8221c4dce0a4ac2ee`。`Cargo.lock` の blob hash: `6fb0d82239b3dceccecf1f945b6db0ec3529ab85`。`crates/trial-deps/fuzz/Cargo.lock` の blob hash: `579049c1ae090c0cb225efa397c68ea4d39b8da0`。
+- ツールの版: cargo 1.100.0 (3acc79c0c 2026-11-05)、cargo-deny 0.19.8。取得日: 2026-12-20。
+
+### 3. 構成と手順
+
+- 履歴: `git log -p -- deny.toml`（5 commit）の差分のうち、`"BSL-1.0"` を含む削除行、`LGPL-2.1-or-later`・`r-efi@` を含むコメント以外の削除行を数えた。`git log -S` で追加の commit も確かめた。
+- 設定: `deny.toml` の `"BSL-1.0",` の行数と `[[licenses.exceptions]]` の節の数を `grep` で数えた。
+- 検査: repo のルートと `crates/trial-deps/fuzz` で、次を実行した（終了コードは同じ呼び出しの中で読んだ）。
+
+```text
+cargo deny --locked --offline --format json check --config <設定> licenses
+```
+
+- 外したときの比較: `deny.toml` のコピーを `<tmp>` に 3 つ作った。(i) `"BSL-1.0",` の 1 行だけを外したもの（`diff` の差 1 行）、(ii) `[[licenses.exceptions]]` の見出しと 2 行を外したもの（差 3 行）、(iii) 両方を外したもの（差 4 行）。ルートで同じ検査を流した。
+- 使われ方: `cargo metadata --locked --offline --format-version 1 --all-features` で、式に `BSL`・`LGPL` を含む crate と `whoami` を列挙した（ルートと `crates/trial-deps/fuzz`）。
+- 既存の検査: `make license-exceptions`。`git grep -n "BSL-1.0" -- scripts Makefile .github` の件数。
+
+### 4. 結果（判定の列は空）
+
+| 確認 | 結果 | 判定 |
+|---|---|---|
+| `deny.toml` で `"BSL-1.0"` を削除する差分の行 | 0 件 | |
+| `LGPL-2.1-or-later`・`r-efi@` を含むコメント以外の削除行 | 0 件 | |
+| `git log -S'"BSL-1.0"' -- deny.toml` | `22e934b0`（追加）だけ | |
+| `git log -S'LGPL-2.1-or-later' -- deny.toml` | `3d8e0219`（追加）だけ | |
+| 今の `deny.toml` の `"BSL-1.0",` | `allow` の 38 行目に 1 行 | |
+| 今の `[[licenses.exceptions]]` | 1 節（`crate = "r-efi@=6.0.0"`・`allow = ["LGPL-2.1-or-later"]`） | |
+| `make license-exceptions` | 終了コード 0。`selftest ok (S1-S49, E1 x 72)` | |
+| `git grep -n "BSL-1.0" -- scripts Makefile .github` | 0 件 | |
+
+licenses の検査（終了コード・summary の error・`rejected`）:
+
+| 実行 | 終了コード | error | `rejected` | 判定 |
+|---|---|---|---|---|
+| ルート（repo の設定のまま。warning 2 は `license-not-encountered`。対象は `allow` の 36・37 行目の `BSD-2-Clause`・`MPL-2.0`） | 0 | 0 | なし | |
+| (i) `BSL-1.0` を外したコピー | 0 | 0 | なし | |
+| (ii) 例外の節を外したコピー | 0 | 0 | なし | |
+| (iii) 両方を外したコピー | 0 | 0 | なし | |
+| `crates/trial-deps/fuzz`（設定のまま） | 4 | 1 | `libfuzzer-sys` 0.4.13（2/6・3/6 と同じ） | |
+
+- `cargo metadata`（`--all-features`）の `license` の式: `BSL-1.0` を含むのは `whoami` 2.1.3（`Apache-2.0 OR BSL-1.0 OR MIT`）だけ。`LGPL` を含むのは `r-efi` 6.0.0（`MIT OR Apache-2.0 OR LGPL-2.1-or-later`）だけ。`crates/trial-deps/fuzz` では `r-efi` だけ。
+- `cargo tree -i whoami` では、`whoami` は `sqlx-postgres` 経由で届く（先頭の経路は `fandhe-auth-adapter-pg` の `[dev-dependencies]`）。
+
+### 5. 読み（書き手の読み。判定ではない）
+
+- 履歴では、2 件はどちらも追加の commit だけで、外す変更は 0 件だった。今の設定にも 2 件がある。
+- どちらの項も、今の依存の式は `OR` の他の選択肢（`MIT` 等）で通るため、外しても licenses の検査の結果は変わらなかった（(i)〜(iii) とも終了コード 0）。つまり、`cargo deny` の結果だけでは 2 件の削除は検知できない。
+- `BSL-1.0` の行の削除を止める機械的な検査は、`scripts/`・`Makefile`・`.github/` に無い。`LGPL-2.1-or-later` の例外の削除・変更は `make license-exceptions` の D 系の規則が止める（`r-efi` がある限り。3/6 の 8 章）。
+
+### 6. 限界
+
+- 参考結果である（CI への結線は `TASK-680`。本番の依存解決での検査は #359）。`DPOL-24` を満たした・確定したとは書かない。
+- `[licenses]` は既定で dev-dependencies だけで届く crate を見ない（2/6 の 6 章）。`whoami` の届き方は上のとおりで、その式が評価されたかは追っていない。
+- cargo-deny は 1 版だけで見た。履歴の確認は origin/main の `deny.toml` の 5 commit に限る。
+- `BSL-1.0` の行の削除は、機械では止まらない（5 章）。
+
+### 7. 未決・人が決めること
+
+- `BSL-1.0` の行の維持を機械的に守る検査を足すか。足すなら置き場（`scripts/check-license-exceptions.sh` の拡張か `TASK-680`）。決める人は利用者。
+- 期限（2027-06-12）が来たときの見直しは 3/6 の 7 章のとおり。
+
+## 3/6 の追記: licenses の節の検知と記述の揃え（#7182）
+
+### 1. 扱い（Claude の読み・案で〔提案〕・暫定。決めるのは人。ACPT-7）
+
+- `judge_licenses` を足した。拒否を既定にし、`[licenses]` の節で認める形（`allow = [` の複数行の配列・`confidence-threshold = <数値>`）以外を D7、`allow` の項目が `KNOWN_ALLOW`（今の 11 項目）に無ければ D8、配列が閉じない形・配列中の見出しは ID を出さず 2 で止まる扱いとした。allow の行が無い形も D7。違反は 1。
+- 項目の削除・並べ替えは見ない。削除を守るかは 4/6 の §7 の未決で、先取りしない。
+- 限界: `confidence-threshold` の値、`[bans]` の skip 系・`[advisories]` の ignore は対象外（期限は `make deny-expiry`）。
+- 項目を足すときは、人の承認・記録と同じ PR で `KNOWN_ALLOW` も直す。
+
+### 2. 結果（判定の欄は空）
+
+- 自己試験は S50〜S70（allow の行が無い形を含む。正しい形・追加・削除・並べ替え・1 行の配列・引用符・複数要素・行末コメント・未知のキー・別の見出し・空白入りの見出し・引用符付きのキー・ルートの dotted key・他の節の licenses の語・閉じない配列・読めないファイル・sort の失敗）。`make license-exceptions` は終了コード 0。
+
+### 3. 記述の揃え
+
+- `cargo metadata` の実体は `--locked --all-features`。`commands.md`・`README.md`・`deny.toml`・スクリプト冒頭を実体に揃えた。`README.md` の「`--all-features` でビルド・試験をしない」（DPOL-31）はビルド・試験の話で、メタデータの読み取りとは矛盾しないと読む（Claude の読み）。
+
+判定: （空）

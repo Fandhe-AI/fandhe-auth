@@ -20,6 +20,8 @@
 //! 実行時に生成した秘密値の登録簿（走査の針の元）は [`scan_registry`]（TASK-500 2/6。AAUD-30。書き出しは Unix 限定）。
 //! 登録簿の値の変種を面に掛ける走査は [`secret_scan`]（TASK-500 3/6。AAUD-30・AAUD-31。面の読み込みは Unix 限定）。
 //! 走査の検出力の対照は [`secret_scan`] の `checked_scan`・`run_controls`（TASK-500 4/6。AAUD-31）。
+//! ログの経路別の捕獲と誤りの応答の見本の収集は [`secret_scan`] の `collect`（TASK-518 2/6。SECR-23・SECR-26）。
+//! 監査の応答と stub の記録の収集は [`secret_scan`] の `collect_store`（TASK-518 3/6。SECR-23・SECR-26）。
 //! 使い方と構成の下書きは `docs/harness/integration.md`、手順どおりのサンプルは `tests/sample.rs`。
 
 #![forbid(unsafe_code)]

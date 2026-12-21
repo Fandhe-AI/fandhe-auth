@@ -53,6 +53,29 @@ pub fn new_session_request() -> Value {
     })
 }
 
+/// `POST /session` の本文（JavaScript 無効）。TASK-771 7/8 の `UISF-35` の試験専用で、暫定・人の確認待ち（DPOL-30〜32）。
+/// [`new_session_request`] の引数と pref 2 つに、JavaScript を切る pref 1 つだけを足す。検証を外す意味の引数・pref は足さない。
+pub fn new_session_request_javascript_off() -> Value {
+    json!({
+        "capabilities": {
+            "alwaysMatch": {
+                "browserName": "firefox",
+                "moz:firefoxOptions": {
+                    "args": ["-headless"],
+                    "prefs": {
+                        "security.webauth.webauthn_enable_softtoken": true,
+                        "security.webauth.webauthn_enable_usbtoken": false,
+                        (JAVASCRIPT_OFF_PREF): false
+                    }
+                }
+            }
+        }
+    })
+}
+
+/// JavaScript を切る pref 名（暫定。TASK-771 7/8）。
+pub const JAVASCRIPT_OFF_PREF: &str = "javascript.enabled";
+
 fn port_args(port: u16) -> Vec<String> {
     vec!["--port".to_owned(), port.to_string()]
 }
@@ -68,6 +91,18 @@ impl GeckoDriverComponent {
             DriverSpec {
                 port_args,
                 session_request: new_session_request,
+                browser_name: "firefox",
+            },
+        ))
+    }
+
+    /// JavaScript を無効にしたセッションの構成要素（`UISF-35` の試験専用。暫定・人の確認待ち。起動はしない）。
+    pub fn new_javascript_off(config: GeckoDriverConfig) -> Self {
+        Self(DriverComponent::new(
+            config,
+            DriverSpec {
+                port_args,
+                session_request: new_session_request_javascript_off,
                 browser_name: "firefox",
             },
         ))

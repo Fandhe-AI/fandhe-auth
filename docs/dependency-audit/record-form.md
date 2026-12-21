@@ -19,6 +19,7 @@
 | 実行の段 | `audit-run: stage: no-fetch` の有無 |
 | 道具の版 | `cargo-deny --version`・`cargo-audit audit --version` の出力 |
 | 実行の結果 | `audit-run: result: ` の値。参考結果で、中身の判定は人が行う（`DPOL-35`） |
+| 例外の期限の確認 | `audit-run: exception expiry: ` の行（`ok`／`findings (exit 1)`／`error (exit N)`）。行が無いときは「未確認」 |
 | 実行の前後で DB・Cargo.lock が不変か | `audit-run: invariant: ` の行（`unchanged`／`changed (...)`／`unreadable`）。行が無いときは「未確認」 |
 
 ## 未記録の規則

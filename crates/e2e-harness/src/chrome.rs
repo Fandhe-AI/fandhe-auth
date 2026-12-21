@@ -44,6 +44,26 @@ pub fn new_session_request() -> Value {
     })
 }
 
+/// `POST /session` の本文（JavaScript 無効）。TASK-771 7/8 の `UISF-35` の試験専用で、暫定・人の確認待ち（DPOL-30〜32）。
+/// flag は `--headless=new` だけで、足すのはコンテンツ設定の pref 1 つ（JavaScript をブロックする。機能を絞る側）。
+/// 検証を外す意味の flag・pref は足さない。[`new_session_request`] は変えない。
+pub fn new_session_request_javascript_off() -> Value {
+    json!({
+        "capabilities": {
+            "alwaysMatch": {
+                "browserName": "chrome",
+                "goog:chromeOptions": {
+                    "args": ["--headless=new"],
+                    "prefs": { (JAVASCRIPT_OFF_PREF): 2 }
+                }
+            }
+        }
+    })
+}
+
+/// JavaScript をブロックするコンテンツ設定の pref 名（暫定。TASK-771 7/8）。
+pub const JAVASCRIPT_OFF_PREF: &str = "profile.managed_default_content_settings.javascript";
+
 fn port_args(port: u16) -> Vec<String> {
     vec![format!("--port={port}")]
 }
@@ -59,6 +79,18 @@ impl ChromeDriverComponent {
             DriverSpec {
                 port_args,
                 session_request: new_session_request,
+                browser_name: "chrome",
+            },
+        ))
+    }
+
+    /// JavaScript を無効にしたセッションの構成要素（`UISF-35` の試験専用。暫定・人の確認待ち。起動はしない）。
+    pub fn new_javascript_off(config: ChromeDriverConfig) -> Self {
+        Self(DriverComponent::new(
+            config,
+            DriverSpec {
+                port_args,
+                session_request: new_session_request_javascript_off,
                 browser_name: "chrome",
             },
         ))

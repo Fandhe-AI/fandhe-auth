@@ -19,6 +19,7 @@
 //!   不明な値の扱い（設定の文字列の読み込みを組込み先に任せる）は 2026-12-01 の利用者の決定で、spec に記録なし。
 //! - `client_registry`: 登録済みクライアントの登録の項目の型・項目名の一覧・静的な設定からの読み込み、表示名の検査（`OCL-63`）。crate 内にとどめる。
 //! - `provider_profile`: 開発プロファイルの選択と localhost の判定（`OPRV-73`・`DPOL-32`）。crate 内にとどめる。
+//! - `csrf_gate`: CSRF の Gate の判定（`CSRF-1`）の入出力の型・判定（パス除外を除く）・判定表。置き場が core であることは `D-2026-12-19-4` の (3)(a) で決まった。module 名は仮称で、crate 内にとどめる（TASK-523）。
 //! - `unicode_text`: 表示名の検査に使う Unicode 18.0.0 の判定（拒否する符号位置・前後の空白・NFC）。crate 内にとどめる。
 //!
 
@@ -89,15 +90,31 @@ pub mod auth_event_sink;
     )
 )]
 mod client_registry;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until the module name and publicity are confirmed by a human; the decision lands in TASK-523 2/8 and 3/8"
+    )
+)]
+mod csrf_gate;
 pub mod db_contract;
 #[cfg_attr(
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until placement (LIB-15 / crate-amth) and publicity are decided by a human; callers land in TASK-764 2/10 onward"
+        reason = "crate-private until placement (LIB-15 / crate-amth) and publicity are decided by a human; callers land in TASK-764 3/10 onward"
     )
 )]
 mod delivered_code;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until placement (LIB-15 / crate-provider) and publicity are decided by a human; the remaining start steps land in TASK-411 2/8-8/8"
+    )
+)]
+mod device_authorization;
 #[cfg_attr(
     not(test),
     expect(
@@ -171,6 +188,10 @@ pub mod ports;
     )
 )]
 mod provider_profile;
+#[cfg(test)]
+pub(crate) mod purity_frame;
+#[cfg(test)]
+mod purity_tests;
 pub mod recovery_input;
 pub mod recovery_notice;
 pub mod recovery_screen;
