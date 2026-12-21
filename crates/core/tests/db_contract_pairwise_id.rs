@@ -1,4 +1,4 @@
-//! TASK-707 1/8: `PairwiseIdStore` の型と操作の固定の列挙の確認（AUDB-72・CLM-41。名前は仮称で人の確認待ち）。
+//! `PairwiseIdStore` の型と操作の固定の列挙の確認（AUDB-72・CLM-41。名前は仮称で人の確認待ち）。
 //!
 //! 走査は文字列の照合で、マクロ生成は見えない。対象が 0 件・見出しが無い形は失敗にする。
 //! 〔仮想〕の確認で、AUDB-72 を確定にせず（ACPT-7・CG-2）、人のセキュリティレビュー（TASK-83）の代わりにならない。
@@ -148,9 +148,13 @@ fn ops(src: &str) -> Result<Vec<(String, String)>, String> {
 }
 
 fn check(src: &str) -> Result<(), String> {
+    check_with(src, &ALLOWED_OPS)
+}
+
+fn check_with(src: &str, allowed: &[&str]) -> Result<(), String> {
     let o = ops(src)?;
     let names: Vec<&str> = o.iter().map(|(n, _)| n.as_str()).collect();
-    if names != ALLOWED_OPS {
+    if names != allowed {
         return Err(format!("P1: 操作の列挙が違う {names:?}"));
     }
     for (n, r) in &o {
@@ -186,13 +190,19 @@ fn scan_detects_violations() {
     );
     assert!(check(&extra).unwrap_err().starts_with("P1"));
     let upd = base.replace("find_pairwise_sub(", "update_pairwise_sub(");
-    assert!(check(&upd).is_err());
+    assert!(check(&upd).unwrap_err().starts_with("P1"));
+    // 列挙を保ったまま更新の語に当てると P2 だけが働く。
+    let allowed = [
+        "obtain_pairwise_sub",
+        "update_pairwise_sub",
+        "obtain_pairwise_sid",
+        "find_pairwise_sid",
+    ];
+    assert!(check_with(&upd, &allowed).unwrap_err().starts_with("P2"));
     let rev = base.replace(
         "Result<Option<PairwiseSub>, StoreError>> + Send;",
         "Result<Option<PrincipalId>, StoreError>> + Send;",
     );
     assert!(check(&rev).unwrap_err().starts_with("P3"));
-    let mut_name = ALLOWED_OPS.map(|s| s.replace("obtain_pairwise_sub", "set_pairwise_sub"));
-    assert_ne!(mut_name, ALLOWED_OPS);
     assert!(check("// nothing").is_err());
 }
