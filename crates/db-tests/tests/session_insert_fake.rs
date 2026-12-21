@@ -4,7 +4,8 @@
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded,
     Rejection, SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
-    SessionRecord, SessionRevocation, SessionScopeAssignment, SessionStore, StoreError,
+    SessionRecord, SessionRevocation, SessionScopeAssignment, SessionStore, SessionValueHash,
+    StoreError,
 };
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::runner::{Report, run_cases};
@@ -38,7 +39,7 @@ enum Mode {
 }
 
 struct Row {
-    hash: [u8; 32],
+    hash: SessionValueHash,
     lineage: Vec<u8>,
     principal: Vec<u8>,
     created: i64,
@@ -68,7 +69,9 @@ impl SessionStore for Fake {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (r, _) = record.into_parts();
         let mut rows = self.rows.lock().unwrap();
-        let dup_hash = rows.iter().any(|x| x.hash == r.value_hash().expose());
+        let dup_hash = rows
+            .iter()
+            .any(|x| x.hash.expose() == r.value_hash().expose());
         let dup_lineage = rows.iter().any(|x| x.lineage == r.lineage().as_bytes());
         let reject = match self.mode {
             Mode::NoDuplicateCheck => false,
@@ -84,7 +87,7 @@ impl SessionStore for Fake {
             r.principal().as_bytes().to_vec()
         };
         rows.push(Row {
-            hash: r.value_hash().expose(),
+            hash: SessionValueHash::new(r.value_hash().expose()),
             lineage: r.lineage().as_bytes().to_vec(),
             principal,
             created: r.created_at_ms(),
