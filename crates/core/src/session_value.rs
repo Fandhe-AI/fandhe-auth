@@ -66,7 +66,8 @@ pub(crate) fn issue_session_value(
     sha: &dyn Sha256Port,
 ) -> Result<IssuedSessionValue, RngError> {
     let mut buf = [0u8; SESSION_VALUE_RANDOM_BYTES];
-    // 失敗したらバッファは符号化せず捨てる（`HOST-2`）。消去は `fandhe-auth-secret` の共有実装に任せる（`SECR-22`）。
+    // 失敗したらバッファは符号化せず捨てる（`HOST-2`）。作業用の `buf`（失敗時の途中まで埋まった分も含む）は消去しない
+    // （`zeroize` の採否は未定で、最善努力の範囲外。`delivered_code.rs` と同じ扱い）。消去されるのは符号化後の `SecretString` だけ（`SECR-22`）。
     rng.fill(&mut buf)?;
     let plaintext = SecretString::new(base64url::encode(&buf));
     // 非空の値なので `None` にならない。到達しない分岐は値を作らず失敗に畳む（fail-closed）。
