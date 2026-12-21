@@ -139,11 +139,20 @@ fn s2_module_has_no_unscanned_production_file() {
         .iter()
         .filter(|p| {
             let n = p.file_name().unwrap().to_string_lossy();
+            // 相対パスで比べる（他のサブディレクトリの同名ファイルを許さない）。
+            let rel = p
+                .strip_prefix(&dir)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
             !n.ends_with("_tests.rs")
-                && n != "signature_stage.rs"
-                && n != "claims_stage.rs"
-                && n != "claim_sets.rs"
-                && n != "logout.rs"
+                && !matches!(
+                    rel.as_str(),
+                    "signature_stage.rs"
+                        | "claims_stage.rs"
+                        | "claim_sets.rs"
+                        | "claim_sets/logout.rs"
+                )
         })
         .collect();
     assert!(
