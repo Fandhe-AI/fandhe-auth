@@ -6,7 +6,7 @@ use fandhe_auth_secret::SecretString;
 use super::{AGENT_BEARER, AGENT_DPOP, agent_bearer_entry, agent_dpop_entry};
 use crate::client_registry::ClientType;
 use crate::client_registry::credentials::CombinationReason;
-use crate::client_registry::lifetime_limit::CommonLifetimeMax;
+use crate::client_registry::lifetime_limit::{CommonLifetimeMax, FirstPartyRpLifetimeMax};
 use crate::client_registry::load::{
     LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError, RegistrationValue,
     load_registrations as load_with_limit,
@@ -14,7 +14,11 @@ use crate::client_registry::load::{
 
 /// 試験用の共通の上限。登録の寿命より大きい値で、要件の値ではない。
 fn load(entries: Vec<RegistrationEntry>) -> Result<LoadedRegistrations, RegistrationLoadError> {
-    load_with_limit(entries, CommonLifetimeMax::new(u64::MAX))
+    load_with_limit(
+        entries,
+        CommonLifetimeMax::new(u64::MAX),
+        FirstPartyRpLifetimeMax::new(u64::MAX),
+    )
 }
 
 /// 実装の 2 件の入力（`agent_dpop_entry`・`agent_bearer_entry`）を、共通の上限つきで読み込む。

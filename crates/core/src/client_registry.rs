@@ -21,7 +21,7 @@
 //! 起動時の検証関数（仮称 `AuthConfig::validate`）への結線は TODO(#5294)。検査は `OCL-63` の 2026-12-01 追記・2026-12-11 の注と追記、`D-2026-12-11-1` の (3)(問5)、`D-2026-12-11-3` の (3)(表8) に従い、どれも狭めない。
 //! `backchannel_logout_uri` の https 検査（`OCL-13`。TASK-302 1/4）は `backchannel_logout` が持ち、`load` が必ず呼ぶ。
 //! public の交換の判定（資格情報不要・PKCE 必須。`OCL-5`）は `public_exchange`（#423）。
-//! 寿命と宣言した上限・共通の上限の起動時の検査（`OCL-7` の (ア)(イ)。TASK-298 の 3/8・4/8）は `lifetime_limit` が持ち、`load` が必ず呼ぶ。
+//! 寿命と宣言した上限・共通の上限の起動時の検査（`OCL-7` の (ア)(イ)。TASK-298 の 3/8・4/8）は `lifetime_limit` が持ち、`load` が必ず呼ぶ。自社 RP 向けの寿命の上限 L の検査（`OCL-9`。TASK-299 1/6・#464）も同じ module。
 //! 再読み込みの口が無いことの走査は `tests/no_config_reload_scan.rs`、列挙は `docs/records/task-298-config-reload.md`（TASK-298 6/8・`OCL-8`）。
 //! 違反する設定の拒否が旧い写しに影響しないことの試験は `lifetime_limit/old_snapshot_tests.rs`（TASK-298 7/8・#461）。
 //! scope の付与の規則（省略は既定・明示は既定 ∪ 明示・許可の外は拒否。`OCL-11`）は `scope_grant`（TASK-300 の #427）。
@@ -45,7 +45,7 @@ use std::collections::BTreeSet;
 
 // デバイス認可の開始（`device_authorization`）が登録を引くための crate 内の再公開。試験の登録は検査つきの `load_registrations` で作る。
 #[cfg(test)]
-pub(crate) use lifetime_limit::CommonLifetimeMax;
+pub(crate) use lifetime_limit::{CommonLifetimeMax, FirstPartyRpLifetimeMax};
 pub(crate) use load::LoadedRegistrations;
 #[cfg(test)]
 pub(crate) use load::{RegistrationEntry, RegistrationValue, load_registrations};
