@@ -172,3 +172,43 @@
 | 各面に実行時の登録簿の値を掛ける | 1・2 節 | （人） |
 | 専用の照合を書かず `TASK-500` の道具だけを使う | 1 節 | （人） |
 | 各面で一致 0 件を assert で確かめる | 2・3 節 | （人） |
+
+## 5/6 console の stub の保存先を含む走査（#1408）
+
+〔提案〕の節。判定欄は（人）のまま。値・針・本文・パスは書かない。
+
+### 1. 保存先の読み
+- この repo の console の stub は sans-IO の in-process の模擬で、DB・ファイルの保存先を持たない（`docs/stubs/console-stub.md`）。PoC-11 の「保存先を含む走査」に当たるものとして、運用の 1 回の間に stub が保持・受信したものを全て面に入れた。
+  - 発行・失効の呼び出しの記録（`collect_console_session`。4/6 から）。
+  - 配送の確認（①②③）の呼び出しの記録、障害注入の記録（配送の口・資格情報の口。基準線の構成でも 1 呼び出しにつき 1 件）。
+  - 受けた答え: introspection の状態と本文のバイト列、開始・交換・失効の答え（発行の答えの `scope`・`cnf_jkt` の文字列は分解して書き出す）、②③ の答え。
+  - stub が保持する設定の文字列（`ConsoleStubConfig`・`AgentCredentialConfig` の全ての欄。欄が増えるとコンパイルが止まる）。
+- stub が引数で借りるだけの値（agent token・`device_code`・DPoP の proof・失効させる token）は面に入れず、登録簿に入れて、保存先に残らないことを走査で確かめる。
+
+### 2. 部品と試験名
+- 部品: `ReceivedRecorder`・`Received`・`collect_console_store`（`crates/it-harness/src/secret_scan/collect_console.rs`）、`RecordSamples` の `push_console_injections`・`push_console_config`・`append`。口を `RecordingDeliveryPorts<ReceivedRecorder<FaultInjecting…<Scripted…>>>` の順に重ね、注入の後に stub が実際に受けた答えを記録する。
+- 陽性対照（生 1/1・変種 3/3・出さない 2/2）: `secr26_console_introspection_body_route_control`・`secr26_console_issued_credential_route_control`（`scope`・`cnf_jkt`）・`secr26_console_config_route_control`。
+- `secr23_debug_only_collection_of_console_body_misses_the_value`（`Debug` だけで集めると本文が 0 件になる記録用の対照）、`secr11_debug_of_received_recorder_shows_no_content`、`secr26_console_store_without_content_is_unscannable`（未起動・配送の未実行・値を持ちうる受信の行が無い場合は検査不能で、揃えば集まる）。
+- 走査 A: `secr26_task518_console_store_planted_value_is_found`（introspection の本文に登録した値を 1 つ植えると、`StubStore` だけで当たり、終了コード 1）。
+
+### 3. 登録簿に足した種類と規模
+- 配送ごとの agent token と失効させる token は `AccessToken`、`device_code` は `DeviceCode`、DPoP の proof は合う種類が無いので `SessionValue`（種類は増やしていない）。
+- 配送の回数 N は 32（定数）。登録した console の値は 35 件。PoC の 47,333 件は PoC のパラメータで要件の値ではないので assert に固定せず、詰め物で数を合わせていない。走査 A（3 試験）の実行は 1 秒未満（0.78 秒）。1 配送あたりの面の行数は、コードからの見積りで約 19 行（実測ではない）。
+
+### 4. 一致 0 件の assert と既知の欠け
+- 走査 A の assert（対照の合格・JWT の形を含む一致 0 件・種類ごとの 0 件・終了コード 2）は変えていない。既知の欠け（`MissingSurfaceKind` 2・`SurfaceEmpty` 4）は完全一致のまま。`allow_empty`・詰め物・期待する種類の削除は使わない。
+
+### 5. 限界
+- 応答は `Scripted` の〔仮想〕で、発行者を起動した運用の試験ではない。実物の console は `TASK-520`。〔仮想〕の合格で `SECR-26` の確定の範囲を広げない（`ACPT-7`）。
+- console の stub の introspection の要求は client assertion を持たない（`client_id` だけ）ので、PoC の既知の欠け（console 役の introspection 用 client assertion）はこの stub では生じず、試せない。未網羅。
+- 低エントロピーの値は針にしない。面ごとの最終の結果の記録は 6/6（#1409）。
+
+### 6. 人の確認が要る点
+- 受けた中身を面に足したこと（stub の記録は値を持たない設計のため、足さないと 0 件が空の検査になる）、保存先の読み（1 節）、proof を `SessionValue` で登録したこと、N と PoC の規模の差、`SECR-26` の 2026-10-30 の絞り込み（本体が渡すデータの範囲）との読み。
+- `type-list.md` が 30 KB を超えていたため、試験専用の入れ物の行を原文のまま `type-list-test-only.md` へ移した。
+
+### 7. 受け入れ条件との対応
+| 受け入れ条件 | 当たる節 | 判定 |
+| --- | --- | --- |
+| stub の保存先も同じ道具（`checked_scan`）で走査される | 1・2・3 節 | （人） |
+| その走査で一致が 0 件になる | 4 節 | （人） |
