@@ -46,7 +46,7 @@ fn shared_stamp(rp: &ConfidentialRp, n: usize) -> String {
 /// secret から作った印だけを受理する偽の口。呼び出しを数える。
 struct SharedKeyPort {
     alg: AllowedAlg,
-    prefix: String,
+    prefix: SecretString,
     calls: Cell<usize>,
 }
 
@@ -54,7 +54,7 @@ impl SharedKeyPort {
     fn new(rp: &ConfidentialRp) -> Self {
         Self {
             alg: rp.registered[0],
-            prefix: format!("shared:{}:", rp.client_secret.expose()),
+            prefix: SecretString::new(format!("shared:{}:", rp.client_secret.expose())),
             calls: Cell::new(0),
         }
     }
@@ -71,7 +71,7 @@ impl ThinJwsVerifyPort for SharedKeyPort {
         signature: &SecretString,
     ) -> Result<(), SignatureRejected> {
         self.calls.set(self.calls.get() + 1);
-        if signature.expose().starts_with(&self.prefix) {
+        if signature.expose().starts_with(self.prefix.expose()) {
             Ok(())
         } else {
             Err(SignatureRejected)
