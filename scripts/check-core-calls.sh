@@ -14,6 +14,7 @@
 # 限界: 依存の中の読み取り・外部マクロの展開・型の解決が要るメソッド・build.rs・組込み先の実装は見えない。発見的な走査で、
 # 人のレビュー（TASK-83）の代わりにならず、DPOL-1 を確定にしない（CG-2・ACPT-7）。毎回、先に自己試験を流す。
 # 出力は規則 ID・件数・相対パス:行・当たったパス名だけ（ソースの行の中身・絶対パスは出さない）。
+# 参考の crate（secret）で誤りがあれば走査していないので、件数の行を出さず `I:<名>: not scanned` と note を出す（終了コードは変えない。#7226）。
 # 呼び出し元: make core-calls・make check（scripts/check.sh。#1672）。CI は check ジョブ経由。lint.sh・CI の確かめは #1673。
 # 終了コード: 0 合格 / 1 違反か自己試験の失敗 / 2 検査不能（到達しない・読めない・番兵の欠け・python3 3.11 未満）。
 set -euo pipefail
@@ -1443,6 +1444,24 @@ def selftest():
         bad.append("sentinel present: %s" % r["errors"])
     if not run({LIB: ""}, "[package]\nname=\"x\"\n[lib]\npath=\"other.rs\"\n")["errors"]:
         bad.append("cannot-inspect lib path")
+    # 参考の crate の報告（#7226）: 誤りがあれば件数の行を出さず not scanned にし、gate の行は変えない
+    def rep(gate, errs, hits=()):
+        return report_lines("x", gate, {"hits": list(hits), "thits": [], "errors": errs, "nprod": 0, "ntest": 0, "info": {}, "tinsp": 0})
+
+    ra = rep(False, ["Cargo.toml: unclassified-dependency serde"])
+    if not (len(ra) == 1 and "I:x: not scanned" in ra[0] and "K1=" not in ra[0] and "files prod=" not in ra[0]):
+        bad.append("informational with errors must report not scanned only")
+    rb = rep(False, [])
+    if not any(x == "I:x: K1=0 K2=0 K3=0 K4=0 K5=0 K6=0" for x in rb) or any("not scanned" in x for x in rb):
+        bad.append("informational without errors must report counts")
+    rg = rep(True, ["e"])
+    if not any(x == "x: K1=0 K2=0 K3=0 K4=0 K5=0 K6=0" for x in rg) or any("not scanned" in x for x in rg):
+        bad.append("gate report must keep counts regardless of errors")
+    rr = run({LIB: "pub fn s() {}"}, manifest="[package]\nname = \"x\"\n[dependencies]\nserde = \"1\"\n", sentinel=None)
+    rc_ = report_lines("x", False, rr)
+    if not rr["errors"] or any("K1=" in x for x in rc_) or not any("not scanned" in x for x in rc_):
+        bad.append("unclassified dependency in informational must report not scanned")
+
     return bad
 
 
@@ -1511,6 +1530,23 @@ def read_allow(root, listed):
     return out
 
 
+def report_lines(name, gate, res):
+    """件数の行。参考の crate で誤りがあれば走査していないので、合格に見える件数の行を出さず not scanned にする（#7226）。"""
+    tag = "" if gate else "I:"
+    if not gate and res["errors"]:
+        return ["%s%s: not scanned (cannot inspect: %d error(s); informational, not in the gate; no rule counts)" % (tag, name, len(res["errors"]))]
+    cnt = {r: 0 for r in RULES}
+    for h in res["hits"]:
+        cnt[h[0]] += 1
+    return [
+        "%s%s: files prod=%d test-only=%d" % (tag, name, res["nprod"], res["ntest"]),
+        "%s%s: %s" % (tag, name, " ".join("%s=%d" % (r, cnt[r]) for r in RULES)),
+        "%s%s: test-range hits (informational)=%d" % (tag, name, len(res["thits"])),
+        "%s%s: test-range cannot-inspect (informational)=%d" % (tag, name, res["tinsp"]),
+        "%s%s: macros (informational) %s" % (tag, name, " ".join("%s=%d" % kv for kv in sorted(res["info"].items())) or "none"),
+    ]
+
+
 def main():
     if sys.argv[1] == "selftest":
         b = selftest()
@@ -1546,14 +1582,8 @@ def main():
             print("%slist %s %s:%d %s" % (tag, r, "crates/%s/%s" % (name, f) if not f.startswith("crates/") else f, ln, nm))
         for e in res["errors"]:
             print("%serror: %s: %s" % (tag, name, e))
-        cnt = {r: 0 for r in RULES}
-        for h in res["hits"]:
-            cnt[h[0]] += 1
-        print("%s%s: files prod=%d test-only=%d" % (tag, name, res["nprod"], res["ntest"]))
-        print("%s%s: %s" % (tag, name, " ".join("%s=%d" % (r, cnt[r]) for r in RULES)))
-        print("%s%s: test-range hits (informational)=%d" % (tag, name, len(res["thits"])))
-        print("%s%s: test-range cannot-inspect (informational)=%d" % (tag, name, res["tinsp"]))
-        print("%s%s: macros (informational) %s" % (tag, name, " ".join("%s=%d" % kv for kv in sorted(res["info"].items())) or "none"))
+        for ln in report_lines(name, gate, res):
+            print(ln)
         if gate:
             total += len(res["hits"])
             errors += len(res["errors"])
@@ -1600,7 +1630,12 @@ main() {
   out="$(python3 -I "${WORK}/judge.py" scan "${ROOT_DIR}" "${WORK}/files.lst")" || rc=$?
   printf '%s\n' "${out}" | while IFS= read -r line; do if [ -n "${line}" ]; then log "${line}"; fi; done
   case "${rc}" in
-    0) log "ok: no direct time, randomness, file or network call in fandhe-auth-core production source (heuristic; DPOL-1)" ;;
+    0)
+      log "ok: no direct time, randomness, file or network call in fandhe-auth-core production source (heuristic; DPOL-1)"
+      if grep -Eq '^I:[^ ]+: not scanned' <<<"${out}"; then
+        log "note: informational crate(s) not scanned (see I:error above); not in the gate, no rule counts"
+      fi
+      ;;
     1) log "FAIL: direct call found in fandhe-auth-core production source (DPOL-1)" ;;
     *) log "error: cannot inspect (see errors above)" ;;
   esac

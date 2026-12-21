@@ -412,6 +412,35 @@ cc_add "${t}" crates/core/src/x.rs 'fn f() {}'
 cc_add "${t}" crates/core/src/y.rs 'fn f() { let _ = std::fs::read("x"); }'
 cc_run "C16e mod declaration with a decoy file inside macro arguments is not inspectable" "${t}" 2 "mod-in-macro"
 
+# I 参考の crate の走査の誤りを合格の件数に見せない（#7226）。終了コードは 0 のまま（合否に入れない）
+# cc_absent <ケース名> <出力に含まれてはならない部分文字列>...: 直前の cc_run の出力に含まれないことを確かめる
+cc_absent() {
+  local label="$1" s ok=1
+  shift
+  for s in "$@"; do
+    [[ "${CC_OUT}" != *"${s}"* ]] || ok=0
+  done
+  if [ "${ok}" -eq 1 ]; then
+    pass "core-calls: ${label}"
+  else
+    fail "core-calls: ${label}" "output must not contain: $*: ${CC_OUT}"
+  fi
+}
+t="$(cc_tree i1)"
+printf '[package]\nname = "x-secret"\nversion = "0.0.0"\n[dependencies]\nserde = "1"\n' > "${t}/crates/secret/Cargo.toml"
+cc_run "I1 informational unclassified dependency is reported as not scanned" "${t}" 0 "I:error: secret: Cargo.toml: unclassified-dependency serde" "I:secret: not scanned" "note: informational crate(s) not scanned" "core: K1=0 K2=0 K3=0 K4=0 K5=0 K6=0"
+cc_absent "I1 no pass-looking counts for the unscanned crate" "I:secret: K1=" "I:secret: files prod="
+t="$(cc_tree i2)"
+rm "${t}/crates/secret/src/lib.rs"
+cc_run "I2 informational unreadable crate is reported as not scanned" "${t}" 0 "I:secret: not scanned"
+cc_absent "I2 no pass-looking counts for the unscanned crate" "I:secret: K1="
+t="$(cc_tree i3)"
+cc_run "I3 informational crate without errors keeps its counts" "${t}" 0 "I:secret: K1=0 K2=0 K3=0 K4=0 K5=0 K6=0"
+cc_absent "I3 no not-scanned report without errors" "not scanned"
+t="$(cc_tree i4)"
+cc_add "${t}" crates/secret/src/lib.rs 'use std::fs::File;'
+cc_run "I4 informational real hit stays outside the gate" "${t}" 0 "I:secret: K1=0 K2=0 K3=1"
+
 # C7 引数を渡すと 2（外す口を作らない）
 c7_rc=0
 t="$(cc_tree c7)"
