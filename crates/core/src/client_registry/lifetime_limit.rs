@@ -9,6 +9,7 @@
 //! 拒否の理由を組込み先へ渡す文の試験は `rejection_text_tests`（#462・`OCL-8`）。
 //! 自社 RP 向けの印を持つ登録の寿命が L 以下かの検査は `check_first_party_rp_lifetime`（`OCL-9`・`OCL-10`。TASK-299 の 1/6・#464）。
 //! L の境界（ちょうど・1 秒超）の試験は `first_party_boundary_tests`（`OCL-9`。TASK-299 の 2/6・#465）。
+//! 共通の上限の 1 秒超の拒否は `first_party_common_tests`、発行の `exp − iat` が L を超える件数 0 は `first_party_issued_tests`（`OCL-9`。TASK-299 の 3/6・#466）。
 
 use std::fmt;
 
@@ -137,6 +138,12 @@ mod first_party_tests;
 
 #[cfg(test)]
 mod first_party_boundary_tests;
+
+#[cfg(test)]
+mod first_party_common_tests;
+
+#[cfg(test)]
+mod first_party_issued_tests;
 
 #[cfg(test)]
 mod accept_tests;
