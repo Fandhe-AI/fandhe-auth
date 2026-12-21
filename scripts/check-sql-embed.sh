@@ -7,7 +7,7 @@
 # 前提（sqlx 0.9.1 の型の関門）: query 系と execute は `&'static str`・AssertSqlSafe・SqlStr しか受けない。実行時の文字列が SQL に届く口は規則の 4 つ。
 # 依存の宣言は python3 3.11 以上（tomllib）で TOML として読む（無ければ検査不能で 2）。
 # 範囲: `sqlx`・`sqlx-core`・`sqlx-postgres` に依存する crates/ の crate の全 *.rs（src・tests・benches。#[cfg(test)] も除かない）。足した crate も自動で入る。
-# 前提の確かめ P0（外れたら 2）: Cargo.lock の sqlx が 1 件で 0.9.1、依存の行が default-features = false で macros を含まない。
+# 前提の確かめ P0（外れたら 2）: Cargo.lock の sqlx が 1 件で 0.9.1・sqlx-core と sqlx-postgres は在れば全件 0.9.1、依存の行が default-features = false で macros を含まない。
 # 規則（合否。コメントと文字列の中身を除いた「コード」に当てる。語の一覧は Claude の案で、人の確認を待つ）:
 #   Q1 AssertSqlSafe / Q2 `.leak`・`::leak`（関数値で渡す形を含む）（'static への漏らし） / Q3 QueryBuilder・Separated / Q4 copy_in_raw・copy_out_raw・PgListener
 # 終了コード: 0 合格 / 1 違反または自己試験の失敗 / 2 検査不能（対象 0・P0 の不成立・閉じないコメントや文字列・git や awk の失敗・制御文字のパス）。1 を優先。
@@ -124,8 +124,8 @@ FNR == 1 { fin(); PF = FILENAME; blk = 0; instr = 0; inraw = 0; rawn = 0; LASTC 
   strip($0)
   loc = FILENAME ":" FNR
   if (match(SK, /(^|[^A-Za-z0-9_])AssertSqlSafe([^A-Za-z0-9_]|$)/)) print "Q1\t" loc "\tAssertSqlSafe"
-  if (match(SK, /(\.|::)[ \t]*leak([^A-Za-z0-9_]|$)/)) print "Q2\t" loc "\tleak"
-  else if (LASTC ~ /(\.|::)$/ && match(SK, /^[ \t]*leak([^A-Za-z0-9_]|$)/)) print "Q2\t" loc "\tleak"
+  if (match(SK, /(\.|::)[ \t]*(r#)?leak([^A-Za-z0-9_]|$)/)) print "Q2\t" loc "\tleak"
+  else if (LASTC ~ /(\.|::)$/ && match(SK, /^[ \t]*(r#)?leak([^A-Za-z0-9_]|$)/)) print "Q2\t" loc "\tleak"
   if (match(SK, /(^|[^A-Za-z0-9_])QueryBuilder([^A-Za-z0-9_]|$)/)) print "Q3\t" loc "\tQueryBuilder"
   if (match(SK, /(^|[^A-Za-z0-9_])Separated([^A-Za-z0-9_]|$)/)) print "Q3\t" loc "\tSeparated"
   if (match(SK, /(^|[^A-Za-z0-9_])copy_in_raw([^A-Za-z0-9_]|$)/)) print "Q4\t" loc "\tcopy_in_raw"
@@ -164,6 +164,11 @@ for t in tabs:
         found += 1
         if name in ("sqlx-macros", "sqlx-macros-core"):
             bad += 1
+        elif name in ("sqlx-core", "sqlx-postgres"):
+            feats = v.get("features", []) if isinstance(v, dict) else []
+            if (key != name or (isinstance(v, dict) and "workspace" in v)
+                    or any("macros" in str(f) for f in feats)):
+                bad += 1
         elif name == "sqlx":
             nsqlx += 1
             feats = v.get("features", []) if isinstance(v, dict) else []
@@ -187,7 +192,7 @@ PY
 
 # inspect <root> <out>: root の木を走査し、規則の行を out に書く。戻り値 0 合格・1 違反・2 検査不能（理由は log）。
 inspect() {
-  local root="$1" out="$2" tl="${TMP_DIR}/tomls" fl="${TMP_DIR}/files" p d st ver ncrate=0 nq nerr
+  local root="$1" out="$2" tl="${TMP_DIR}/tomls" fl="${TMP_DIR}/files" p d st ver nsx nbad ncrate=0 nq nerr
   local -a files=()
   : >"${out}"
   [ -d "${root}" ] || { log "error: no root"; return 2; }
@@ -208,8 +213,10 @@ inspect() {
     git -C "${root}" ls-files -z --cached --others --exclude-standard -- "${d}/" >>"${fl}" 2>/dev/null || { log "error: git ls-files failed"; return 2; }
   done <"${tl}"
   [ "${ncrate}" -gt 0 ] || { log "error: no crate depends on sqlx"; return 2; }
-  ver="$(awk '$0 == "name = \"sqlx\"" { n++; getline; v = $0 } END { print n + 0 "|" v }' "${root}/Cargo.lock" 2>/dev/null)" || { log "error: cannot read Cargo.lock"; return 2; }
-  [ "${ver}" = '1|version = "0.9.1"' ] || { log "P0 not satisfied: Cargo.lock sqlx entry"; return 2; }
+  ver="$(awk '/^name = "(sqlx|sqlx-core|sqlx-postgres)"$/ { n = $3; gsub(/"/, "", n); getline; v = $3; gsub(/"/, "", v); print n "|" v }' "${root}/Cargo.lock" 2>/dev/null)" || { log "error: cannot read Cargo.lock"; return 2; }
+  nsx="$(printf '%s\n' "${ver}" | grep -c '^sqlx|' || true)"
+  nbad="$(printf '%s\n' "${ver}" | grep -v '^$' | grep -vc '|0\.9\.1$' || true)"
+  if [ "${nsx}" -ne 1 ] || [ "${nbad}" -ne 0 ]; then log "P0 not satisfied: Cargo.lock sqlx entries"; return 2; fi
   # BSD sort は -z を持たないので、NUL を改行に替えて通常の sort -u を使う（改行を含むパスは分割され、読めないパスとして 2 になる）。
   tr '\0' '\n' <"${fl}" | sort -u >"${fl}.s" || { log "error: sort failed"; return 2; }
   while IFS= read -r p; do
@@ -232,20 +239,21 @@ inspect() {
 
 # mk_tree <dir> <rs の中身> [lock の版] [sqlx の行]: 自己試験の木を作る。
 mk_tree() {
-  local d="$1" body="$2" ver="${3:-0.9.1}" dep="${4:-}"
+  local d="$1" body="$2" ver="${3:-0.9.1}" dep="${4:-}" lockx="${5:-}"
   [ -n "${dep}" ] || dep='sqlx = { version = "=0.9.1", default-features = false, features = ["postgres"] }'
   rm -rf "${d}"
   mkdir -p "${d}/crates/a/src" || die2 "cannot create selftest tree"
   printf '[package]\nname = "a"\n[dependencies]\n%s\n' "${dep}" >"${d}/crates/a/Cargo.toml"
   printf '%s\n' "${body}" >"${d}/crates/a/src/lib.rs"
   printf '[[package]]\nname = "sqlx"\nversion = "%s"\n' "${ver}" >"${d}/Cargo.lock"
+  [ -z "${lockx}" ] || printf '%s\n' "${lockx}" >>"${d}/Cargo.lock"
   git -C "${d}" init -q >/dev/null 2>&1 || die2 "git init failed"
 }
 
 # st <ラベル> <期待の戻り値> <期待の規則|-> <rs の中身> [版] [sqlx の行]
 st() {
   local label="$1" want="$2" rule="$3" body="$4" rc=0 d="${TMP_DIR}/st" o="${TMP_DIR}/st.out"
-  mk_tree "${d}" "${body}" "${5:-0.9.1}" "${6:-}"
+  mk_tree "${d}" "${body}" "${5:-0.9.1}" "${6:-}" "${7:-}"
   inspect "${d}" "${o}" 2>/dev/null || rc=$?
   [ "${rc}" -eq "${want}" ] || { log "FAIL selftest ${label}: expected ${want}, got ${rc}"; exit 1; }
   if [ "${rule}" != - ]; then
@@ -299,6 +307,20 @@ m = ["sqlx?/macros"]'
   st P0-sqlx-macros-dep 2 - "${ok}" 0.9.1 'sqlx = { version = "=0.9.1", default-features = false }
 sqlx-macros = "0.9.1"'
   st sqlx-core-in-scope 1 Q1 "let r = ${a}(x);" 0.9.1 'sqlx-core = "0.9.1"'
+  st Q2-raw-ident 1 Q2 "let v = it.map(String::r#${l});"
+  st Q2-raw-ident-method 1 Q2 "let s = x.r#${l}();"
+  st Q2-raw-ident-eol 1 Q2 "let s = x.
+    r#${l}();"
+  st P0-core-version 2 - "${ok}" 0.9.1 'sqlx-core = "0.9.1"' '[[package]]
+name = "sqlx-core"
+version = "0.8.0"'
+  st P0-postgres-version 2 - "${ok}" 0.9.1 'sqlx-postgres = "0.9.1"' '[[package]]
+name = "sqlx-postgres"
+version = "0.8.0"'
+  st core-ok 0 - "${ok}" 0.9.1 'sqlx-core = "0.9.1"' '[[package]]
+name = "sqlx-core"
+version = "0.9.1"'
+  st P0-core-macros 2 - "${ok}" 0.9.1 'sqlx-core = { version = "0.9.1", features = ["macros"] }'
   st unclosed 2 - '/* never closed'
   st unclosed-str 2 - 'let s = "never closed;'
   # 対象 0（sqlx に依存する crate が無い／ .rs が無い）。
