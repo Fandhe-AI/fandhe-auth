@@ -105,16 +105,36 @@ fn d3(lines: &[(usize, String)]) -> Vec<usize> {
     ];
     lines
         .iter()
-        .filter(|(_, l)| {
+        .enumerate()
+        .filter(|(i, (_, l))| {
             let imp = l.contains("impl")
                 && (l.contains("for AllowedAlg") || l.contains("for VerifierPolicy"))
                 && TRAITS.iter().any(|t| l.contains(t));
-            let der =
-                l.contains("#[derive(") && (l.contains("Deserialize") || l.contains("Default"));
+            let der = l.contains("#[derive(")
+                && (l.contains("Deserialize") || l.contains("Default"))
+                && derive_target_is_guarded(&lines[*i..]);
             imp || der
         })
-        .map(|(n, _)| *n)
+        .map(|(_, (n, _))| *n)
         .collect()
+}
+
+/// derive の直後の型定義が `AllowedAlg`・`VerifierPolicy` かを見る（対象外の型は拒否しない）。
+fn derive_target_is_guarded(rest: &[(usize, String)]) -> bool {
+    for (_, l) in rest {
+        let t = l.trim_start();
+        if let Some(pos) = t.find("struct ").or_else(|| t.find("enum ")) {
+            let after = &t[pos..];
+            let name = after
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("")
+                .trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_');
+            let name = name.split(['<', '(', '{']).next().unwrap_or("");
+            return name == "AllowedAlg" || name == "VerifierPolicy";
+        }
+    }
+    false
 }
 
 fn scan_all() -> Vec<(PathBuf, Vec<(usize, String)>)> {
@@ -204,7 +224,28 @@ fn detectors_flag_positive_controls() {
     assert_eq!(d2(&numbered("AllowedAlg::from_exact_name\n(&x)")).len(), 1);
     assert_eq!(d3(&numbered("impl FromStr for AllowedAlg {")).len(), 1);
     assert_eq!(d3(&numbered("impl AllowedAlg {")).len(), 0);
-    assert_eq!(d3(&numbered("#[derive(Debug, Deserialize)]")).len(), 1);
+    assert_eq!(
+        d3(&numbered(
+            "#[derive(Debug, Deserialize)]\npub struct AllowedAlg;"
+        ))
+        .len(),
+        1
+    );
+    assert_eq!(
+        d3(&numbered(
+            "#[derive(Default)]\n#[non_exhaustive]\npub struct VerifierPolicy {"
+        ))
+        .len(),
+        1
+    );
+    // 対象外の型の derive は拒否しない
+    assert_eq!(
+        d3(&numbered(
+            "#[derive(Default, Deserialize)]\npub struct Other;"
+        ))
+        .len(),
+        0
+    );
 }
 
 #[test]
