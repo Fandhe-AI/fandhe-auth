@@ -49,10 +49,11 @@ impl M25PlainRefreshStore {
         }
     }
 
-    async fn write_plain(&self, plain: &str) -> Result<(), StoreError> {
+    async fn write_plain(&self, plain: &SecretString) -> Result<(), StoreError> {
+        // expose() は SQL バインド直前だけに局所化する（SECR-10・SECR-16）
         let done = sqlx::query(PLAIN_SET)
-            .bind(plain)
-            .bind(sha256(plain))
+            .bind(plain.expose())
+            .bind(sha256(plain.expose()))
             .execute(&self.pool)
             .await
             .map_err(|_| StoreError::Unknown)?;
@@ -68,7 +69,7 @@ impl TokenStore for M25PlainRefreshStore {
         rotation: Recorded<RefreshRotation>,
     ) -> Result<RefreshRotationOutcome, StoreError> {
         let (change, records) = rotation.into_parts();
-        let plain = change.next().secret().expose().to_owned();
+        let plain = change.next().secret().clone();
         let mut kinds = records.iter().map(|r| r.kind());
         let mut rebuilt = Recorded::new(change, kinds.next().expect("record"));
         for k in kinds {
@@ -92,7 +93,7 @@ impl TokenStore for M25PlainRefreshStore {
 impl RefreshSeed for M25PlainRefreshStore {
     async fn seed_refresh(&self, first: &NewRefresh) -> Result<(), StoreError> {
         self.inner.seed_refresh(first).await?;
-        self.write_plain(first.secret().expose()).await
+        self.write_plain(first.secret()).await
     }
 }
 
