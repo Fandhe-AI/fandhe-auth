@@ -42,3 +42,32 @@ ID トークンの `iss`・`aud`・`exp` の欠けは `malformed` から `missin
 ### 範囲外
 
 Logout Token の集合（#1205）、件数の行列（#1206・#1207）、`org_id` のポリシー（#1208・#1209）、`nonce`・`at_hash` の関係（#1210）。
+
+## 3/8: Logout Token の集合
+
+対象は `SIGN-12`（検討中）。集合の持ち主は `RVPG-7`（確定。PoC-7 の範囲）・`RVPG-14`（検討中）で、`SIGN-12` は検証部がそれを設定として使う側。この PR は案を読み込ませるだけで、`SIGN-12` を確定にしない（ACPT-7）。
+
+実装は `crates/core/src/jws_verify/claim_sets/logout.rs`（定義）と `claim_sets.rs`（設定への読み込み）。client のリテラルとは独立に持つ。
+
+- 必須 6: `iss`・`aud`・`exp`・`iat`・`jti`・`events`
+- 禁止 4: `nonce`・`scope`・`at_hash`・`client_id`（最上位の名前だけ。入れ子のキーは当たらない）
+- 少なくとも 1 つ: `sub` か `sid`。`RVPG-14` の組の一覧の通知は `sid` を持たないので、両方の必須にはしない
+- `events`: object で、Back-Channel Logout 1.0 の 2.4 のイベント名のメンバーを持つ。メンバーの値の形は見ない（client の薄い検証部と同じ）
+- 型: `iat` は整数、`jti` は空でない文字列、`sub`・`sid` はあるときだけ空でない文字列
+
+拒否の綴りは client と揃える。`events` が object でなければ `malformed`、イベント名が無ければ `missing_claim`。
+
+### 振る舞いの変化
+
+Logout Token の必須の欠けは `malformed` から `missing_claim` になり、禁止クレームは `forbidden_claim` で拒否される。受理は増えない（`AUDB-6`）。
+`TASK-353` の検証部間の一致の記録の「範囲外の既知の差（必須クレームの欠け）」のうち Logout の分が解ける（当該の記録は書き換えない）。
+
+### 未決（決める人は利用者）
+
+- クライアントごとの通知で `sub`・`sid` の両方を求めるか（`RVPG-7`・`RVPG-14`）
+- `events` のメンバーの値の形（`{}`）まで見るか
+- `RVPG-13` の独自のイベント名・クレーム名との関係
+
+### 範囲外
+
+件数の行列（#1206・#1207）、`org_id` のポリシー（#1208・#1209）、`nonce`・`at_hash` の関係（#1210）、`exp − iat`（`RVPG-9`）、`jti` の一意・再送（`RVPG-8`）、`sid`・`sub` と通知の値の一致（`TASK-379`）。
