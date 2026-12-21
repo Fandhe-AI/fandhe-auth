@@ -20,6 +20,7 @@
 //! 禁止のヘッダ項目（TASK-355 の 1/6。SIGN-16）: `verify_compact` が `typ` の次・`kid` を引く前に `crit`・`jku`・`x5u`・`jwk`・`x5c` を `forbidden_header` で拒む。`check_compact` は見ない。
 //! アクセストークン・ID トークン・Logout Token の必須・禁止クレームの集合（TASK-352 の 1/8〜3/8。`claim_sets`。取り違えの件数は `claim_shape_confusion_tests`〔4/8〕、欠け・追加の件数は `claim_presence_matrix_tests`〔5/8〕。Logout の持ち主は `RVPG-7`・`RVPG-14`）: `claims_stage` が `iss` の前に禁止 → 必須の順で照合する（`forbidden_claim`・`missing_claim`。SIGN-11・SIGN-12〔検討中。ID は案〕）。
 //! 符号化・`nbf`・署名長の負の入力（TASK-355 の 2/6。SIGN-16。`encoding_negative_tests`）: `nbf` が未来のトークンは `claims_stage` が `not_yet_valid` で拒む。
+//! UTF-8 以外の符号化（TASK-355 の 3/6。SIGN-60。`non_utf8_encoding_tests`）: ヘッダ・ペイロードの UTF-16・UTF-32・不正な UTF-8 は `invalid_encoding`。
 //! 置き場と名前は提案で、人の確認待ち（`LIB-15`・`D-2026-12-03-20`）。この型があっても
 //! SIGN-5・SIGN-6・SIGN-17 を満たしたことにはならない（ACPT-7）。
 
@@ -167,6 +168,9 @@ pub(crate) enum VerifyRejection {
     ForbiddenHeader,
     /// `nbf` が未来（`now < nbf`。許容 0。SIGN-16）。綴り `not_yet_valid`・許容 0・置き場は〔提案〕で、人の確認待ち（`LIB-15`・ACPT-7）。
     NotYetValid,
+    /// ヘッダかペイロードの JSON が UTF-8 でない（UTF-16・UTF-32・不正なバイト列。SIGN-60・RFC 8725 3.7）。
+    /// 綴り `invalid_encoding`・生の NUL と UTF-8 の BOM をこの区分に数える判定・置き場は〔提案〕で、人の確認待ち（`LIB-15`・ACPT-7）。
+    InvalidEncoding,
 }
 
 impl VerifyRejection {
@@ -186,6 +190,7 @@ impl VerifyRejection {
             Self::ForbiddenClaim => "forbidden_claim",
             Self::ForbiddenHeader => "forbidden_header",
             Self::NotYetValid => "not_yet_valid",
+            Self::InvalidEncoding => "invalid_encoding",
         }
     }
 }
@@ -206,6 +211,7 @@ impl fmt::Debug for VerifyRejection {
             Self::ForbiddenClaim => "ForbiddenClaim",
             Self::ForbiddenHeader => "ForbiddenHeader",
             Self::NotYetValid => "NotYetValid",
+            Self::InvalidEncoding => "InvalidEncoding",
         })
     }
 }
@@ -238,7 +244,7 @@ impl AlgAllowlist {
     }
 }
 
-/// ヘッダの最上位の `alg`（エスケープを解いた文字列）。欠落・文字列でない値は `AlgNotAllowed`、形の崩れは `Malformed`。
+/// ヘッダの最上位の `alg`（エスケープを解いた文字列）。欠落・文字列でない値は `AlgNotAllowed`、形の崩れは `Malformed`、UTF-8 でない符号化は `InvalidEncoding`。
 /// 署名の部は空でもここでは見ない（`none` を `alg_not_allowed` に落とす）。
 fn header_alg(token: &str) -> Result<String, VerifyRejection> {
     parse_header(token)?
@@ -258,6 +264,19 @@ struct ParsedHeader {
     forbidden: bool,
 }
 
+/// 復号したヘッダ・ペイロードのバイト列を JSON のテキストとして読む（SIGN-60）。UTF-8 の BOM・不正な UTF-8・生の NUL
+/// （BOM なしの UTF-16・UTF-32 は必ず含む）は `InvalidEncoding`。文法の誤りは呼び出し側が `Malformed` で拒む。
+fn json_text(bytes: &[u8]) -> Result<&str, VerifyRejection> {
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        return Err(VerifyRejection::InvalidEncoding);
+    }
+    let text = core::str::from_utf8(bytes).map_err(|_| VerifyRejection::InvalidEncoding)?;
+    if text.contains('\0') {
+        return Err(VerifyRejection::InvalidEncoding);
+    }
+    Ok(text)
+}
+
 /// 部が 3 つちょうどのトークンのヘッダを 1 回の走査で解析する。形の崩れは `Malformed`。
 fn parse_header(token: &str) -> Result<ParsedHeader, VerifyRejection> {
     let mut parts = token.split('.');
@@ -267,7 +286,7 @@ fn parse_header(token: &str) -> Result<ParsedHeader, VerifyRejection> {
         return Err(VerifyRejection::Malformed);
     };
     let bytes = crate::dpop::base64url::decode(h.as_bytes()).ok_or(VerifyRejection::Malformed)?;
-    let text = core::str::from_utf8(&bytes).map_err(|_| VerifyRejection::Malformed)?;
+    let text = json_text(&bytes)?;
     let members =
         crate::dpop::json_shape::top_level_members(text).ok_or(VerifyRejection::Malformed)?;
     let get = |name: &str| {
@@ -348,6 +367,8 @@ mod issued_typ_acceptance_tests;
 mod key_mixup_tests;
 #[cfg(test)]
 mod logout_claim_set_tests;
+#[cfg(test)]
+mod non_utf8_encoding_tests;
 mod signature_stage;
 #[cfg(test)]
 mod signature_stage_tests;

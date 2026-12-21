@@ -353,6 +353,7 @@ fn not_yet_valid_reason_is_distinct_and_carries_no_input() {
         VerifyRejection::MissingClaim,
         VerifyRejection::ForbiddenClaim,
         VerifyRejection::ForbiddenHeader,
+        VerifyRejection::InvalidEncoding,
     ];
     assert!(others.iter().all(|r| r.reason() != "not_yet_valid"));
 }
