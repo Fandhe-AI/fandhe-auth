@@ -278,6 +278,10 @@ pub trait DeviceRequestStore: Send + Sync {
     ///
     /// 同じ ID が既にあれば保存せず上書きしない。結果は
     /// [`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered)（AUDB-30）。
+    ///
+    /// ユーザーコードの HMAC を持たない行を保存する口で、HMAC の一意性は検査しない。
+    /// ユーザーコードを伴う開始は [`insert_unique_user_code`](Self::insert_unique_user_code)
+    /// で保存し、この口で代えない（DGRT-23・SECR-34）。
     fn start_device_request(
         &self,
         request: &NewDeviceRequest,

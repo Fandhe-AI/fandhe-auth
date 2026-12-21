@@ -13,14 +13,18 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
+/// 偽の実装は即時に完了する。上限を超えたら `Pending` を返し続けたと見なして失敗にする（AUDB-6）。
+const POLL_LIMIT: usize = 1_000;
+
 fn block_on<F: Future>(fut: F) -> F::Output {
     let mut fut = std::pin::pin!(fut);
     let mut cx = Context::from_waker(Waker::noop());
-    loop {
+    for _ in 0..POLL_LIMIT {
         if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
             return v;
         }
     }
+    panic!("future did not complete within the poll limit");
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -236,4 +240,62 @@ fn id_conflict_reported_as_collision_is_detected() {
     let r = run(Mode::IdAsCollision);
     assert_eq!(r.executed(), 4);
     assert!(r.failed() >= 1);
+}
+
+/// 全ての操作が完了しない実装。止まらずに失敗として表に出ること（AUDB-6）。
+struct NeverReady;
+
+impl DeviceRequestStore for NeverReady {
+    fn start_device_request(
+        &self,
+        _: &NewDeviceRequest,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::pending()
+    }
+    fn insert_unique_user_code(
+        &self,
+        _: &NewDeviceRequest,
+        _: &UserCodeHmac,
+        _: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::pending()
+    }
+    fn approve_device_request(
+        &self,
+        _: &DeviceRequestId,
+        _: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::pending()
+    }
+    fn deny_device_request(
+        &self,
+        _: &DeviceRequestId,
+        _: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::pending()
+    }
+    fn exchange_device_request(
+        &self,
+        _: &DeviceRequestId,
+        _: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::pending()
+    }
+    fn device_request_state(
+        &self,
+        _: &DeviceRequestId,
+        _: i64,
+    ) -> impl Future<Output = Result<Option<S>, StoreError>> + Send {
+        std::future::pending()
+    }
+}
+
+#[test]
+#[should_panic(expected = "future did not complete within the poll limit")]
+fn never_completing_store_fails_instead_of_hanging() {
+    let _ = block_on(run_cases(
+        "never-ready",
+        || NeverReady,
+        &contract::device_request::user_code_cases(),
+    ));
 }
