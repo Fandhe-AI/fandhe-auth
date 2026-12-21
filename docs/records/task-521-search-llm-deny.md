@@ -122,3 +122,69 @@
 - 合否の crate の範囲（今は core だけ。secret は core の木の中で見る）、`MEMBER_CLASS` の `outside-gate` の分類（Provider 層に当たるか）、語の採否、K7 の名前、データファイルの名前と置き場、PoC の拒否リストの名前を公開の repo に置く扱い、`HAPR-1` の「走査の語の一覧は `DPOL-30` の一覧に従う」との関係は未決。
 - 陽性対照は part 12・24 の fixture で確かめた。実際の木への混入の確かめは #1680 に引き継ぐ。セキュリティ監査（`security-auditor`）は未実施。
 - 判定: （人が記入）
+
+## 3/4 CI での実行の確かめ（#1680）
+
+### 1. 目的と範囲
+
+- 2/4 で載せた依存の検査と呼び出しの検査（K7）が CI で実際に流れること、実際の木に禁止の名前・語を混ぜると検知されることを確かめ、事実だけを記録する。`.github/`・`scripts/`・`Makefile`・`crates/` は変えていない。
+- 範囲外: 0 件の正式な記録（#1681）、`TASK-453` の走査、合否の範囲の判断（人が決める）。
+
+### 2. 結線の経路
+
+- `ci.yml` の `lint` ジョブ → `make lint` → `scripts/lint.sh` → `check-core-deps.sh`（依存）。
+- `ci.yml` の `check` ジョブ → `make check` → `scripts/check.sh` → `check-core-calls.sh`（呼び出し。K7）。
+- 行の一致は test-hooks の part 12（`lint.sh`）・part 24（`check.sh`）が固定している。required に登録されたチェックの名前は変えていない。
+
+### 3. CI での実行
+
+- main への push の run（`da6b1855`、run `50729114361`）は、この記録を書いた時点で pending だった。main の push での実行は未検証。
+- 代わりに、2/4 の PR（#7335）の head（`6f5b2f81`）の `pull_request` の run `50728163341`（`ci-complete` を含む全ジョブが success、macOS の 2 ジョブは skipped）のログから、検査の行を抜き出した。
+- `make lint (rustfmt + clippy + crate-deps)` ジョブ:
+  - `[check-core-deps.sh] selftest ok (C1-C14)`
+  - `[check-core-deps.sh] scan fandhe-auth-core (SECR-28): 0`
+  - `[check-core-deps.sh] ok: no search/LLM/answer-search client in fandhe-auth-core (SECR-28)`
+- `make check (editorconfig-checker + shellcheck)` ジョブ:
+  - `[check-core-calls.sh] selftest ok`
+  - `[check-core-calls.sh] core: K1=0 K2=0 K3=0 K4=0 K5=0 K6=0 K7=0`（本番 153・test-only 174 ファイル）
+  - `[check-core-calls.sh] I:secret: not scanned (cannot inspect: 1 error(s); informational, not in the gate; no rule counts)`（原因は `I:error: secret: Cargo.toml: unclassified-dependency serde`）
+  - `[check-core-calls.sh] ok: no direct time, randomness, file or network call in fandhe-auth-core production source (heuristic; DPOL-1)`
+- この PR 自身の CI の行は、見るまで未検証。
+
+### 4. member ごとの走査範囲（事実だけ）
+
+| member | 分類（`MEMBER_CLASS`） | 依存の照合（SECR-28） | 呼び出しの走査（K7） |
+| --- | --- | --- | --- |
+| `core` | `gate` | 対象（木の根） | 対象（合否に入る） |
+| `secret` | `outside-gate` | core の木の中にあるので名前は照合される | `not scanned`（参考扱い。合否の外） |
+| `plugin-oidc` | `outside-gate` | core の木に入らなければ対象外 | 走査の対象外 |
+| `backend` | `outside-gate` | 同上 | 走査の対象外 |
+| 残りの 10 member | `outside-gate` | 同上 | 走査の対象外 |
+
+- 独立した Provider の crate は無い。Provider 層の実体（`client_registry`・`device_authorization`・`jws_issue`・`es256_sign`・`dpop`・`access_claims` など）は `crates/core/src` にあり、合否の対象に入っている。
+
+### 5. 実際の木での陽性対照
+
+使い捨ての worktree（`origin/main` の `da6b1855`）で流し、各ケースの後に戻した。コミットしていない。
+
+| ケース | 混入の種類 | 道具 | 終了コード | 出た行（当たった語・区分だけ） |
+| --- | --- | --- | --- | --- |
+| (i) | `crates/core/src` の本番ファイルに、表の完全一致の名前を根にした `use` | `check-core-calls.sh` | 1 | K7 の違反 1 件（`qdrant_client`）。`K7=1` |
+| (ii) | 同じ本番ファイルに、表の literal の語を含む文字列 | `check-core-calls.sh` | 1 | K7 の違反 1 件（`api.openai.com`）。`K7=1` |
+| (iii) | 表の完全一致の名前を package 名に持つ空の path crate を、`crates/core/Cargo.toml` の依存に足す（`Cargo.lock` はオフラインで更新） | `check-core-deps.sh` | 1 | `violation: fandhe-auth-core -> qdrant-client [secr28:vector]` |
+
+- 後始末: `git status --porcelain` が 0 行になるまで戻し、worktree と一時の crate を消した。
+
+### 6. 受け入れ条件との対応（事実だけ）
+
+- 認証コア（`crates/core`。今の Provider 層の実体を含む）は、CI の `lint`・`check` の両ジョブで合否の対象として走査され、実際の木への混入は 3 通りとも終了コード 1 で検知された。
+- `secret` は依存の照合では core の木に入るが、呼び出しの走査では `not scanned`（`serde` の未分類）。`plugin-oidc`・`backend` などは呼び出しの走査の対象外。
+- どの member を Provider 層として合否に入れるかは未決で、「Provider 層に対して実行される」の条件は今の構成では一部しか満たしていない。
+
+### 7. 限界と未決（人が決める）
+
+- 2/4 の 5 節の限界と未決はそのまま残る。発見的な走査で、人のレビュー（`TASK-83`）の代わりにならない（`CG-2`）。`SECR-28` を満たしたとは書かない。
+- `secret` の `serde` の分類の欠けで K7 が掛からない件の扱い（`TASK-659` 側の分類の追加）。
+- 合否の範囲を `crates/core` の外へ広げるか、`MEMBER_CLASS` の分類。
+- main の push の run の確認、この PR の CI の確認は未検証。
+- 判定: （人が記入）
