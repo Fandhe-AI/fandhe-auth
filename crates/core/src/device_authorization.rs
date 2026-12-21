@@ -13,11 +13,13 @@
 //! 検査を通った `StartScoped` から成功応答の 5 項目（`StartSuccess`。`DGRT-1`・`DGRT-2`。TASK-411 4/8）を作る。
 //! 成功応答の `no-store` の要求値は `StartSuccess::headers()` が持つ（`DGRT-22`。5/8）。誤りの応答の `no-store` はまだ持たない（`DGRT-39`）。
 //! 記録する scope は `record::record_start_scope` が決める（`DGRT-3`。〔提案〕。6/8）。
+//! `verification_uri` は `verification_uri::DeviceIssuer` から `<issuer>/device` の形で組み立てる（`DGRT-1`・`DGRT-2`。7/8）。
 //! JSON の文字列化・ヘッダの出力・DB への保存は組込み先と後の段が行う。
 
 mod form;
 pub(crate) mod record;
 mod success;
+mod verification_uri;
 
 use std::collections::BTreeMap;
 use std::fmt;

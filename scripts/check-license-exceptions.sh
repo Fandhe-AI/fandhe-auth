@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# deny.toml の LGPL の例外（r-efi@=6.0.0）が効く前提を `cargo metadata --locked` と Cargo.lock で確かめる（TASK-673 (3/6)・DPOL-22・DPOL-24）。
+# deny.toml の LGPL の例外（r-efi@=6.0.0）が効く前提を `cargo metadata --locked --all-features` と Cargo.lock で確かめる（TASK-673 (3/6)・DPOL-22・DPOL-24）。
 # 呼び出し元: `make license-exceptions`。CI へは scripts/lint.sh（`make lint`・lint ジョブ）から呼ばれる。検査を外す引数・環境変数は作らない（DPOL-30〜32）。
 # 根拠: 利用者の決定（2026-12-19。AI レビューの P1 への対応の伺い。spec の D-2026-12-19-14 の (3) に記録済み）。cargo-deny の例外は名前と版だけを見るため、
 #       出所の差し替え（git・path・[patch]）や式の変化（単独 LGPL）を cargo deny 単独では止められない。ここで補う。
@@ -11,6 +11,9 @@
 #   K1〜K3 Cargo.lock の同じ package で、版・source・checksum（64 桁の 16 進）が合わない。
 #   D1〜D6 deny.toml の例外が r-efi@=6.0.0・LGPL-2.1-or-later だけの 1 件でない（増えた・形が変わった・allow や clarify に LGPL が入った・
 #          コメント以外の行にバックスラッシュがある。"\u004cGPL…" の形の逃げを塞ぐ）。
+#   D7・D8 deny.toml の [licenses] の節の想定外の行（allow の複数行の形・confidence-threshold 以外のキー・別の licenses の見出し・節の外の licenses の語）が D7、
+#          allow に既知の一覧（KNOWN_ALLOW）に無い項目があれば D8、allow の配列が閉じない形・配列中の見出しは ID を出さず 2 で止まる。allow の行が無い・2 つ以上ある形も D7。削除・並べ替えと confidence-threshold の値は見ない。
+#          [bans] の skip 系・[advisories] の ignore はこの検査の対象外（期限は make deny-expiry）。
 #   E1 cargo-deny が自動で読む別の例外のファイル（deny.exceptions.toml・.deny.exceptions.toml・.cargo/deny.exceptions.toml）がある。検査する workspace のディレクトリから
 #      リポジトリのルートまでの各ディレクトリで、存在だけで違反にする（未追跡・シンボリックリンク・ディレクトリも含む）。cargo-deny 0.19.8 は --config を渡しても、
 #      manifest のディレクトリとその上位の全てのディレクトリにあるこの 3 つの名前を読む（実行で確かめた。リポジトリの外の上位は見ない）。
@@ -35,6 +38,8 @@ EXC_REGISTRY='registry+https://github.com/rust-lang/crates.io-index'
 EXC_LIC_A="MIT"
 EXC_LIC_B="Apache-2.0"
 EXC_LIC_C="LGPL-2.1-or-later"
+# [licenses] allow の既知の項目（DPOL-22 の許可リスト。| 区切り）。足すときは人の承認・記録（DPOL-20・DPOL-22）と同じ PR で直す。
+KNOWN_ALLOW="MIT|Apache-2.0|Apache-2.0 WITH LLVM-exception|Unicode-3.0|BSD-3-Clause|ISC|BSD-2-Clause|MPL-2.0|BSL-1.0|CDLA-Permissive-2.0|Zlib"
 # 検査する workspace（ルートからの相対）。Cargo.lock の一覧と合わなければ 2。
 WORKSPACES=(. crates/trial-deps/fuzz)
 EXPECTED_LOCKS=(Cargo.lock crates/trial-deps/fuzz/Cargo.lock)
@@ -110,6 +115,44 @@ judge_deny() {
       if (hdr != 1) print "D1"
       if (hdr == 1 && (nb != 2 || b[1] != crate || b[2] != allow)) print "D3"
       if (lgpl != 1) print "D4"
+    }' "$1" | sort -u
+  local -a ps=("${PIPESTATUS[@]}")
+  pipe_ok "${ps[@]}" || return 2
+}
+
+# judge_licenses <deny.toml>: [licenses] の節の想定外の行（D7）と allow の既知でない項目（D8）を出す。拒否を既定にし、認める形だけを列挙する。
+# 読めない・allow の配列が閉じない形・配列中の見出しは ID を出さず 2。項目の削除・並べ替えは見ない（削除の扱いは記録 task-673 の未決）。出力は規則の ID だけ。
+judge_licenses() {
+  [ -r "$1" ] || return 2
+  awk -v known="|${KNOWN_ALLOW}|" '
+    /^[ \t]*#/ || /^[ \t]*$/ { next }
+    {
+      line = $0
+      gsub(/^[ \t]+/, "", line); gsub(/[ \t]+$/, "", line)
+      if (line ~ /^\[/) {
+        if (inarr) { bad = 1; exit }
+        if (line == "[licenses]") { nlic++; sec = "lic" }
+        else if (line == "[[licenses.exceptions]]") sec = "exc"
+        else { sec = "other"; if (line ~ /licenses/) print "D7" }
+        next
+      }
+      if (inarr) {
+        if (line == "]") { inarr = 0; next }
+        if (line ~ /^"[A-Za-z0-9.+ -]+",?$/) {
+          el = line; sub(/,$/, "", el); gsub(/"/, "", el)
+          if (index(known, "|" el "|") == 0) print "D8"
+        } else print "D7"
+        next
+      }
+      if (sec == "") { print "D7"; next }
+      if (sec == "lic") {
+        if (line == "allow = [") { inarr = 1; nallow++ }
+        else if (line !~ /^confidence-threshold = [0-9.]+$/) print "D7"
+      } else if (sec == "other" && line ~ /licenses/) print "D7"
+    }
+    END {
+      if (bad || inarr) exit 2
+      if (nlic != 1 || nallow != 1) print "D7"
     }' "$1" | sort -u
   local -a ps=("${PIPESTATUS[@]}")
   pipe_ok "${ps[@]}" || return 2
@@ -316,6 +359,58 @@ selftest() {
     judge_deny "${WORK}/d.toml" >/dev/null
   ) || rc=$?
   expect S47 2 "" "${rc}" ""
+  # judge_licenses（D7・D8）: 今の deny.toml と同じ形の見本。削除・並べ替えは見ない
+  local lb la
+  lb=$'[graph]\nall-features = true\n\n[advisories]\nignore = []\n\n[licenses]\n# c\nallow = [\n    "MIT",\n    "Apache-2.0 WITH LLVM-exception",\n    "BSL-1.0",\n]\nconfidence-threshold = 0.8\n\n[[licenses.exceptions]]\ncrate = "r-efi@=6.0.0"\nallow = ["LGPL-2.1-or-later"]\n\n[bans]\ndeny = [{ crate = "rsa", reason = "x" }]\n\n[sources]\nallow-registry = ["https://example.invalid"]\nallow-git = []'
+  lexp() {
+    local id="$1" rc="$2" want="$3" got grc=0 f="${WORK}/j.toml"
+    printf '%s\n' "$4" >"${f}"
+    got="$(judge_licenses "${f}")" || grc=$?
+    expect "${id}" "${rc}" "${want}" "${grc}" "${got}"
+  }
+  lexp S50 0 "" "${lb}"
+  lexp S51 0 "D8" "${lb/'    "MIT",'/'    "MIT",
+    "GPL-3.0-only",'}"
+  lexp S52 0 "D8" "${lb/'    "MIT",'/'    "MIT",
+    "NCSA",'}"
+  lexp S53 0 "" "${lb/'    "BSL-1.0",'/}"
+  lexp S54 0 "" "${lb/'    "MIT",
+    "Apache-2.0 WITH LLVM-exception",'/'    "Apache-2.0 WITH LLVM-exception",
+    "MIT",'}"
+  lexp S55 0 "D7" "${lb/$'allow = [\n    "MIT",\n    "Apache-2.0 WITH LLVM-exception",\n    "BSL-1.0",\n]'/'allow = ["MIT", "GPL-3.0-only"]'}"
+  lexp S56 0 "D7" "${lb/'    "MIT",'/"    'MIT',"}"
+  lexp S57 0 "D7" "${lb/'    "MIT",'/'    "MIT", "ISC",'}"
+  lexp S58 0 "D7" "${lb/'    "MIT",'/'    "MIT", # x'}"
+  lexp S59 0 "D7" "${lb/'confidence-threshold = 0.8'/'confidence-threshold = 0.8
+private = { ignore = true }'}"
+  lexp S60 0 "D7" "${lb/'[[licenses.exceptions]]'/'[licenses.private]
+ignore = true
+
+[[licenses.exceptions]]'}"
+  lexp S61 0 "D7" "${lb/'[licenses]'/'[ licenses ]'}"
+  lexp S62 0 "D7" "${lb/'allow = [
+'/'"allow" = [
+'}"
+  lexp S63 0 "D7" $'licenses.allow = ["GPL-3.0-only"]\n'"${lb}"
+  lexp S64 0 "D7" "${lb/'[bans]'/'[bans]
+licenses = 1'}"
+  lexp S65 0 "D7" "${lb/'confidence-threshold = 0.8'/'unknown-key = true'}"
+  lexp S66 0 "D7" "${lb}"$'\n[licenses]\nconfidence-threshold = 0.8'
+  la="${lb/'    "BSL-1.0",
+]'/'    "BSL-1.0",'}"
+  lexp S67 2 "" "${la}"
+  lexp S70 0 "D7" "${lb/$'allow = [\n    "MIT",\n    "Apache-2.0 WITH LLVM-exception",\n    "BSL-1.0",\n]\n'/}"
+  expect S68 2 "" "$(judge_licenses "${WORK}/nonexistent" >/dev/null 2>&1 && echo 0 || echo $?)" ""
+  printf '%s\n' "${lb}" >"${WORK}/d.toml"
+  rc=0
+  (
+    sort() {
+      cat >/dev/null
+      return 1
+    }
+    judge_licenses "${WORK}/d.toml" >/dev/null
+  ) || rc=$?
+  expect S69 2 "" "${rc}" ""
   # E1: 別の例外のファイル（3 つの名前 × ルート・中間・workspace のディレクトリ。通常のファイル・ディレクトリ・壊れたシンボリックリンク）。何も無ければ出力なし。
   local er="${WORK}/er" name loc kind ws
   mkdir -p "${er}/crates/trial-deps/fuzz" || {
@@ -354,7 +449,7 @@ selftest() {
       done
     done
   done
-  log "selftest ok (S1-S49, E1 x 72)"
+  log "selftest ok (S1-S70, E1 x 72)"
 }
 
 cleanup() { rm -rf "${WORK}" 2>/dev/null || true; }
@@ -423,6 +518,11 @@ main() {
   # deny.toml の例外の形
   out="$(judge_deny "${ROOT_DIR}/deny.toml")" || {
     log "error: cannot read deny.toml; cannot inspect"
+    exit 2
+  }
+  [ -z "${out}" ] || viol="${viol}${out//$'\n'/ }"$'\n'
+  out="$(judge_licenses "${ROOT_DIR}/deny.toml")" || {
+    log "error: cannot read the [licenses] section of deny.toml; cannot inspect"
     exit 2
   }
   [ -z "${out}" ] || viol="${viol}${out//$'\n'/ }"$'\n'

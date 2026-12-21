@@ -27,6 +27,7 @@ ignore = []
 # NCSA は入れていない。libfuzzer-sys のために全体許可にするか crate 限りの例外（[[licenses.exceptions]]）にするかは
 # TASK-668 の未決で、人が許可の範囲を記録するまで足さない（DPOL-20・DPOL-22 の 2026-11-20 追記・D-2026-11-20-9）。
 # LGPL はここに入れない。crate を限った例外は下の [[licenses.exceptions]] に置く。
+# 項目を足すときは、人の承認・記録と同じ PR で scripts/check-license-exceptions.sh の KNOWN_ALLOW も直す（足すだけで D8 になる）。
 allow = [
     "MIT",
     "Apache-2.0",
@@ -50,9 +51,9 @@ confidence-threshold = 0.8
 #       足すのは LGPL-2.1-or-later だけ。版が上がると例外は効かず、将来の版が LGPL だけに変わっても通らない。
 # 期限: 2027-06-12 期限が来たら利用者が見直す。期限切れは make deny-expiry と make audit-run が検出する（TASK-671 2/4）。
 # 承認の根拠: 利用者の決定（2026-12-19。D-2026-12-19-12 の (3)(a)）。
-# 検査: scripts/check-license-exceptions.sh（make license-exceptions。make lint から呼ぶ）が cargo metadata --locked と Cargo.lock で、
+# 検査: scripts/check-license-exceptions.sh（make license-exceptions。make lint から呼ぶ）が cargo metadata --locked --all-features と Cargo.lock で、
 #       r-efi が crates.io 由来・6.0.0・MIT OR Apache-2.0 OR LGPL-2.1-or-later の三重の式であることと、この例外が上の 1 件だけであることを確かめる。
-#       差し替え（git・path・[patch]）・単独 LGPL・版違い・例外の追加（別の例外のファイル deny.exceptions.toml 等の存在を含む）を検知する（自己試験と使い捨ての構成で確認）。r-efi の版が上がると L1 で止まり、見直しになる。
+#       差し替え（git・path・[patch]）・単独 LGPL・版違い・例外の追加（別の例外のファイル deny.exceptions.toml 等の存在を含む）・[licenses] の節の想定外の行・allow への未知の項目の追加を検知する（自己試験と使い捨ての構成で確認）。r-efi の版が上がると L1 で止まり、見直しになる。
 #       根拠: 利用者の決定（2026-12-19。AI レビューの P1 への対応の伺い。spec の D-2026-12-19-14 の (3) に記録済み）。
 # 限界: cargo deny 単独の実行では、この例外は名前と版だけを見て効く（出所・式・ビルドメタデータは見ない）。上の検査は make lint で並べて見る。
 #       検査の範囲はルートと crates/trial-deps/fuzz の workspace で、checksum は形だけ見る。リポジトリの外の上位のディレクトリの例外のファイルは見ない。
