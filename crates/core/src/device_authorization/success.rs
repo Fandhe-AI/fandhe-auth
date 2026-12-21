@@ -11,6 +11,7 @@ use std::num::NonZeroU64;
 use fandhe_auth_secret::SecretString;
 
 use super::StartScoped;
+use super::verification_uri::{DeviceIssuer, verification_uri};
 
 /// 成功応答の項目名（RFC 8628 3.2 の順）。コード入力を飛ばす完全形の URI の項目は入れない（DGRT-2）。
 pub(crate) const START_SUCCESS_MEMBERS: [&str; 5] = [
@@ -55,19 +56,21 @@ pub(crate) struct StartSuccess {
 
 impl StartSuccess {
     /// 5 項目から作る。`_scoped` は検査を通った要求の証拠で、値は読まない（検査済みの要求からしか
-    /// 作れないようにする型の鍵。DGRT-30〜32）。コードが空、または URI が `https://` で始まらない
-    /// （許可リスト）・`https://` の後が空・クエリ（`?`）・フラグメント（`#`）・空白／制御文字を含むなら
+    /// 作れないようにする型の鍵。DGRT-30〜32）。`verification_uri` は検査済みの発行者から
+    /// `<issuer>/device` に組み立て（DGRT-1。任意の URI は受けない）、組み立てた値も `https` の許可リスト・
+    /// クエリ／フラグメント／空白／制御文字なしで再検査する。コードが空、または再検査に通らなければ
     /// `None`（fail-closed。コードを URL に載せない。SECR-25・DGRT-2）。0 の秒数は型で作れない。
-    /// 期限・間隔の下限・上限、URI の host・長さの検査はここで見ない（`TASK-417` ほか。組込み先への要求値）。
+    /// 期限・間隔の下限・上限はここで見ない（`TASK-417` ほか。組込み先への要求値）。
     #[must_use]
     pub(crate) fn new(
         _scoped: &StartScoped<'_>,
         device_code: SecretString,
         user_code: SecretString,
-        verification_uri: String,
+        issuer: &DeviceIssuer,
         expires_in_secs: NonZeroU64,
         interval_secs: NonZeroU64,
     ) -> Option<Self> {
+        let verification_uri = verification_uri(issuer);
         if device_code.expose().is_empty()
             || user_code.expose().is_empty()
             || !is_plain_https_uri(&verification_uri)
