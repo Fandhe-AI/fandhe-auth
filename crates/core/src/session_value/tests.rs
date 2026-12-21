@@ -176,12 +176,17 @@ fn rng_failure_makes_nothing_and_skips_sha() {
 fn no_collisions_in_1000_real_issues() {
     // ダンプ走査（#765・#766）の代わりではない。
     let rng = RealRng(SystemRandom::new());
-    let mut plains = std::collections::HashSet::new();
+    // 平文は生の文字列の集合に写さず、`SecretString` のまま明示的に比べる（SECR-10・SECR-30・SECR-33）。
+    let mut plains: Vec<SecretString> = Vec::new();
     let mut hashes = std::collections::HashSet::new();
     for _ in 0..1000 {
         let mut i = issue_session_value(&rng, &RingSha).expect("rng ok");
         let p = i.take_plaintext().expect("first take");
-        assert!(plains.insert(p.expose().to_owned()), "plaintext unique");
+        assert!(
+            plains.iter().all(|q| q.expose() != p.expose()),
+            "plaintext unique"
+        );
+        plains.push(p);
         assert!(hashes.insert(i.hash().expose()), "hash unique");
     }
 }
