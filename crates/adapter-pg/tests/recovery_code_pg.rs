@@ -265,6 +265,26 @@ async fn reissue_stores_one_row_per_code_with_sha256_only() {
     .await
     .expect("bad columns");
     assert_eq!(bad, 0, "no delimited or serialized columns");
+    // TASK-505: 列の集合は完全一致。argon2・鍵付きハッシュ・salt の列が 0 件。
+    let mut cols: Vec<(String, String)> = sqlx::query_as(concat!(
+        "SELECT column_name::text, data_type::text FROM information_schema.columns ",
+        "WHERE table_name = 'recovery_codes'"
+    ))
+    .fetch_all(&pool)
+    .await
+    .expect("column set");
+    cols.sort();
+    let want: Vec<(String, String)> = [
+        ("code_id", "bytea"),
+        ("consumed", "boolean"),
+        ("principal_id", "bytea"),
+        ("revoked", "boolean"),
+        ("secret_sha256", "bytea"),
+    ]
+    .iter()
+    .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+    .collect();
+    assert_eq!(cols, want, "recovery_codes column set is fixed");
 
     let first = batch(1);
     reissue(&store, &principal, &first).await;
