@@ -12,7 +12,7 @@
 //! （`unknown_kid`・`key_alg_mismatch`・`bad_signature`。SIGN-5・SIGN-6）。鍵は組込み先が型付きで渡す集合だけから引き、
 //! ヘッダの `jwk`・`jku`・`x5u`・`x5c` から取る口は置かない（SIGN-16）。範囲外: JWKS の解析・`typ` の照合（SIGN-10）・本番の口の実装（TODO(#436)）。
 //! クレームの段（TASK-353 の 5/8。`claims_stage`）: 署名の段を通ったペイロードの `iss`・`aud`・`exp` を照合する
-//! （`iss_mismatch`・`aud_mismatch`・`expired`。SIGN-5・SIGN-17）。TODO(#506): `exp` の境界（試験と記録）。
+//! （`iss_mismatch`・`aud_mismatch`・`expired`。SIGN-5・SIGN-17）。`exp == now`（同じ秒の全ミリ秒）の拒否の境界は `exp_boundary_tests`（TASK-353 の 6/8）。
 //! 置き場と名前は提案で、人の確認待ち（`LIB-15`・`D-2026-12-03-20`）。この型があっても
 //! SIGN-5・SIGN-6・SIGN-17 を満たしたことにはならない（ACPT-7）。
 
@@ -276,6 +276,8 @@ mod claims_stage;
 mod claims_stage_tests;
 #[cfg(test)]
 mod config_tests;
+#[cfg(test)]
+mod exp_boundary_tests;
 #[cfg(test)]
 mod forged_alg_tests;
 #[cfg(test)]
