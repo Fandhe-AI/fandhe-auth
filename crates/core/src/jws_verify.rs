@@ -17,6 +17,7 @@
 //! 検証部の間の一致（TASK-353 の 8/8。`cross_verifier_agreement_tests`）: client と同一の対照表で 78 組の判定を確かめる。下流の接続は TASK-371・ACPT-45。
 //! `typ` の取り違えの行列は `typ_confusion_tests`（SIGN-10。TASK-351 の 4/6）。外部の綴りの拒否の件数は `external_typ_tests`（SIGN-15。5/6）。
 //! 発行した 3 種類 × 2 方式の全件受理は `issued_typ_acceptance_tests`（SIGN-14。6/6）。
+//! アクセストークンの必須・禁止クレームの集合（TASK-352 の 1/8。`claim_sets`）: `claims_stage` が `iss` の前に禁止 → 必須の順で照合する（`forbidden_claim`・`missing_claim`。SIGN-11）。
 //! 置き場と名前は提案で、人の確認待ち（`LIB-15`・`D-2026-12-03-20`）。この型があっても
 //! SIGN-5・SIGN-6・SIGN-17 を満たしたことにはならない（ACPT-7）。
 
@@ -155,6 +156,10 @@ pub(crate) enum VerifyRejection {
     /// ヘッダの `typ` が、設定の種別の綴りと大文字小文字を区別して完全一致しない・欠落・文字列でない
     /// （SIGN-10・SIGN-14・SIGN-15）。綴り `typ_mismatch` は PoC と client に揃えた〔提案〕で、人の確認待ち。
     TypMismatch,
+    /// 種別の必須クレームが 1 つ以上無い（SIGN-11）。綴り `missing_claim` は client と PoC に揃えた〔提案〕で、人の確認待ち。
+    MissingClaim,
+    /// 種別の禁止クレームがある（SIGN-11）。値は問わない。綴り `forbidden_claim` は同じく〔提案〕。
+    ForbiddenClaim,
 }
 
 impl VerifyRejection {
@@ -170,6 +175,8 @@ impl VerifyRejection {
             Self::AudMismatch => "aud_mismatch",
             Self::Expired => "expired",
             Self::TypMismatch => "typ_mismatch",
+            Self::MissingClaim => "missing_claim",
+            Self::ForbiddenClaim => "forbidden_claim",
         }
     }
 }
@@ -186,6 +193,8 @@ impl fmt::Debug for VerifyRejection {
             Self::AudMismatch => "AudMismatch",
             Self::Expired => "Expired",
             Self::TypMismatch => "TypMismatch",
+            Self::MissingClaim => "MissingClaim",
+            Self::ForbiddenClaim => "ForbiddenClaim",
         })
     }
 }
@@ -284,6 +293,9 @@ macro_rules! assert_not_impl {
 
 #[cfg(test)]
 mod allowlist_tests;
+mod claim_sets;
+#[cfg(test)]
+mod claim_sets_tests;
 #[cfg(test)]
 mod claims_mismatch_tests;
 mod claims_stage;

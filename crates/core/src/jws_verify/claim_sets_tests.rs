@@ -1,0 +1,208 @@
+//! アクセストークンの必須・禁止クレームの集合の試験（SIGN-11。TASK-352 の 1/8。〔モック〕）。
+//! ES256 は試験専用 `ring` の実署名で、署名の段を通したトークンだけを入力にする。件数の行列は #1206・#1207。
+//! 通っても SIGN-11 を満たしたことにはならない（ACPT-7）。失敗の表示に値を出さない（SECR-23）。
+
+use super::claim_sets::{ClaimNameSets, access_fill};
+use super::signature_stage::*;
+use super::signature_stage_tests::{ExactRs256Verify, RingEs256Verify, key_set_from};
+use super::*;
+use crate::access_claims::ACCESS_TOKEN_CLAIM_NAMES;
+use crate::jws_issue::test_support::{RingEs256, kid, test_jwks};
+use crate::jws_issue::{IssueKey, issue_compact};
+
+const NOW_MS: i64 = 1_700_000_000_000;
+const REQUIRED: [&str; 9] = [
+    "iss",
+    "sub",
+    "aud",
+    "exp",
+    "iat",
+    "jti",
+    "client_id",
+    "scope",
+    "sid",
+];
+const FORBIDDEN: [&str; 3] = ["events", "nonce", "at_hash"];
+
+fn config(kind: TokenKind) -> VerifierConfig {
+    VerifierConfig::new(
+        VerifyIssuer::new("https://issuer.example").unwrap(),
+        VerifyAudience::new("svc-a").unwrap(),
+        kind,
+        SigningAlg::Es256,
+    )
+}
+
+/// 9 クレームを (名前, JSON の値) で持つ正常なペイロードの素。
+fn full_members() -> Vec<(&'static str, String)> {
+    let exp = (NOW_MS / 1000 + 600).to_string();
+    vec![
+        ("iss", "\"https://issuer.example\"".into()),
+        ("sub", "\"x\"".into()),
+        ("aud", "\"svc-a\"".into()),
+        ("exp", exp),
+        ("iat", "1700000000".into()),
+        ("jti", "\"x\"".into()),
+        ("client_id", "\"x\"".into()),
+        ("scope", "\"x\"".into()),
+        ("sid", "\"x\"".into()),
+    ]
+}
+
+fn json(members: &[(&str, String)]) -> String {
+    let body: Vec<_> = members
+        .iter()
+        .map(|(k, v)| format!("\"{k}\":{v}"))
+        .collect();
+    format!("{{{}}}", body.join(","))
+}
+
+/// 設定の種別で発行・署名の段まで通し、クレームの段の結果を返す。
+fn run(kind: TokenKind, payload: &str) -> Result<(), VerifyRejection> {
+    let es = RingEs256::new();
+    let es_kid = kid("es-test-key.1");
+    let keys = key_set_from(&test_jwks(&es, &es_kid, &kid("rs-test-key.1")));
+    let key = IssueKey::Es256 {
+        kid: &es_kid,
+        port: &es,
+    };
+    let token = issue_compact(kind, &key, payload.as_bytes())
+        .expect("issue")
+        .expose()
+        .to_owned();
+    let (ev, rv) = (RingEs256Verify::new(), ExactRs256Verify::new(vec![]));
+    let ports = VerifyPorts {
+        es256: &ev,
+        rs256: &rv,
+    };
+    let cfg = config(kind);
+    let checked = cfg
+        .allowlist()
+        .verify_compact(&token, &keys, &ports)
+        .expect("signature stage passes");
+    cfg.check_claims(checked, NOW_MS).map(|_| ())
+}
+
+fn run_access(members: &[(&str, String)]) -> Result<(), VerifyRejection> {
+    run(TokenKind::Access, &json(members))
+}
+
+#[test]
+fn sets_are_the_literal_sign11_values() {
+    let sets = config(TokenKind::Access).claim_sets().expect("access");
+    assert_eq!(sets.names(), (&REQUIRED[..], &FORBIDDEN[..]));
+}
+
+#[test]
+fn required_set_equals_issued_claim_names() {
+    let mut issued = ACCESS_TOKEN_CLAIM_NAMES.to_vec();
+    let mut required = REQUIRED.to_vec();
+    issued.sort_unstable();
+    required.sort_unstable();
+    assert_eq!(issued, required);
+}
+
+#[test]
+fn required_and_forbidden_do_not_overlap() {
+    assert!(REQUIRED.iter().all(|n| !FORBIDDEN.contains(n)));
+}
+
+#[test]
+fn only_access_has_sets() {
+    assert!(config(TokenKind::Access).claim_sets().is_some());
+    assert!(config(TokenKind::Id).claim_sets().is_none());
+    assert!(config(TokenKind::Logout).claim_sets().is_none());
+}
+
+#[test]
+fn full_access_token_passes() {
+    assert_eq!(run_access(&full_members()), Ok(()));
+}
+
+#[test]
+fn each_missing_required_claim_is_missing_claim() {
+    for name in REQUIRED {
+        let m: Vec<_> = full_members()
+            .into_iter()
+            .filter(|(k, _)| *k != name)
+            .collect();
+        assert_eq!(run_access(&m), Err(VerifyRejection::MissingClaim), "{name}");
+    }
+}
+
+#[test]
+fn each_forbidden_claim_is_forbidden_claim_even_when_null() {
+    for name in FORBIDDEN {
+        for value in ["\"x\"", "null", "{}", "1"] {
+            let mut m = full_members();
+            m.push((name, value.to_owned()));
+            assert_eq!(
+                run_access(&m),
+                Err(VerifyRejection::ForbiddenClaim),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn forbidden_is_checked_before_missing() {
+    let mut m: Vec<_> = full_members()
+        .into_iter()
+        .filter(|(k, _)| *k != "sub")
+        .collect();
+    m.push(("nonce", "\"x\"".into()));
+    assert_eq!(run_access(&m), Err(VerifyRejection::ForbiddenClaim));
+}
+
+#[test]
+fn missing_is_checked_before_iss_mismatch() {
+    let mut m: Vec<_> = full_members()
+        .into_iter()
+        .filter(|(k, _)| *k != "sid")
+        .collect();
+    m[0].1 = "\"https://other.example\"".into();
+    assert_eq!(run_access(&m), Err(VerifyRejection::MissingClaim));
+}
+
+#[test]
+fn names_are_matched_exactly_case_sensitive() {
+    // 大文字の綴りは禁止に当たらない。必須の綴り違いは欠けになる。
+    let mut m = full_members();
+    m.push(("Nonce", "\"x\"".into()));
+    assert_eq!(run_access(&m), Ok(()));
+    let mut m = full_members();
+    m[1].0 = "Sub";
+    assert_eq!(run_access(&m), Err(VerifyRejection::MissingClaim));
+}
+
+#[test]
+fn id_and_logout_are_not_checked_against_sets() {
+    // 禁止名があっても今の振る舞いのまま（TODO(TASK-352): #1204・#1205）。
+    let base = format!(
+        "{{\"iss\":\"https://issuer.example\",\"aud\":\"svc-a\",\"exp\":{},\"nonce\":\"x\"}}",
+        NOW_MS / 1000 + 600
+    );
+    assert_eq!(run(TokenKind::Id, &base), Ok(()));
+    assert_eq!(run(TokenKind::Logout, &base), Ok(()));
+    assert_eq!(access_fill(TokenKind::Id), "");
+}
+
+#[test]
+fn reasons_and_debug_are_fixed_spellings() {
+    assert_eq!(VerifyRejection::MissingClaim.reason(), "missing_claim");
+    assert_eq!(VerifyRejection::ForbiddenClaim.reason(), "forbidden_claim");
+    assert_eq!(
+        format!("{:?}", VerifyRejection::MissingClaim),
+        "MissingClaim"
+    );
+    assert_eq!(
+        format!("{:?}", VerifyRejection::ForbiddenClaim),
+        "ForbiddenClaim"
+    );
+    let shown = format!("{:?}", config(TokenKind::Access).claim_sets());
+    assert!(!shown.contains("marker"));
+}
+
+assert_not_impl!(ClaimNameSets: Default);
+assert_not_impl!(ClaimNameSets: core::str::FromStr);
