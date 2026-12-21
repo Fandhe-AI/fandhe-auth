@@ -3,7 +3,7 @@
 
 use super::{
     CommonLifetimeMax, DECLARED_ITEM, FirstPartyRpLifetimeMax, ITEM, LifetimeLimitReason as R,
-    check_lifetime_limit,
+    StatelessExceptionLifetimeMax, check_lifetime_limit,
 };
 use crate::client_registry::load::{
     LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError,
@@ -52,10 +52,11 @@ fn load_registrations(
         ProviderProfile::Production,
         CommonLifetimeMax::new(u64::MAX),
         FirstPartyRpLifetimeMax::new(u64::MAX),
+        StatelessExceptionLifetimeMax::new(u64::MAX),
     )
 }
 
-pub(super) const REQUIRED_NAMES: [&str; 10] = [
+pub(super) const REQUIRED_NAMES: [&str; 11] = [
     "client_id",
     "client_name",
     "client_type",
@@ -66,6 +67,7 @@ pub(super) const REQUIRED_NAMES: [&str; 10] = [
     "declared_max_lifetime_secs",
     "dpop_required",
     "first_party_rp",
+    "stateless_verification_only",
 ];
 
 pub(super) fn entry(id: &str, lifetime: i64, max: i64) -> RegistrationEntry {
@@ -82,6 +84,7 @@ pub(super) fn entry(id: &str, lifetime: i64, max: i64) -> RegistrationEntry {
         V::Integer(max),
         V::Flag(false),
         V::Flag(true),
+        V::Flag(false),
     ];
     RegistrationEntry::new(
         REQUIRED_NAMES
@@ -186,6 +189,7 @@ fn ocl7_loader_rejects_declared_max_over_common_max() {
         ProviderProfile::Production,
         CommonLifetimeMax::new(500),
         FirstPartyRpLifetimeMax::new(u64::MAX),
+        StatelessExceptionLifetimeMax::new(u64::MAX),
     )
     .expect_err("must reject all");
     assert_eq!(e.index(), 1);
@@ -199,6 +203,7 @@ fn ocl7_loader_rejects_declared_max_over_common_max() {
             ProviderProfile::Production,
             CommonLifetimeMax::new(500),
             FirstPartyRpLifetimeMax::new(u64::MAX),
+            StatelessExceptionLifetimeMax::new(u64::MAX),
         )
         .is_ok()
     );
@@ -211,6 +216,7 @@ fn ocl7_common_max_rejection_text_does_not_contain_the_values() {
         ProviderProfile::Production,
         CommonLifetimeMax::new(1_234_567),
         FirstPartyRpLifetimeMax::new(u64::MAX),
+        StatelessExceptionLifetimeMax::new(u64::MAX),
     )
     .map(|_| ());
     let e = e.expect_err("reject");

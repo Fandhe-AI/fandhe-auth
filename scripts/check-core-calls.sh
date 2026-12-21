@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # fandhe-auth-core の本番のソースに、時刻・乱数・ファイル・ネットワークの直接の呼び出しが 0 件であることを走査する
 # （TASK-659 (3/8)・DPOL-1。DPOL-2・DPOL-3 は関連。手順と未決は docs/records/task-659-purity-scan.md、全体は docs/records/task-659-core-purity.md）。
-# 規則 K1 時刻 / K2 乱数 / K3 ファイル / K4 ネットワーク / K5 外部 crate（Cargo.toml）/ K6 分類外の std・glob・モジュールの別名。
+# 規則 K1 時刻 / K2 乱数 / K3 ファイル / K4 ネットワーク / K5 外部 crate（Cargo.toml）/ K6 分類外の std・glob・モジュールの別名 /
+# K7 検索・LLM・回答検索（SECR-28・TASK-521 2/4。scripts/search-llm-deny.txt の表。依存・パスの根・API の文字列。表が壊れていれば検査不能）。
 # 規則 ID・分類の表・名前は〔提案〕で暫定（Claude の案。決めるのは人。ACPT-7）。外す引数・環境変数・個別ファイルの除外は作らない（DPOL-30〜32）。
 # 試験の範囲は正確に cfg(test)・cfg(all(test, ...)) の付いた項目だけを除き、lib.rs から mod をたどって試験専用のファイルも決める。
 # std::path の型のファイルを読む関連関数（PATH_FS）は、関数名を起点に `::` の前の修飾子を分類する（`<T>::f`・`<T as Tr>::f`・先頭 `::`・crate／self 経由の別名を含む）。
@@ -215,7 +216,75 @@ PATH_FS = {"metadata", "canonicalize", "read_dir", "read_link", "symlink_metadat
 K3_METHODS = {"canonicalize", "read_dir", "read_link", "symlink_metadata", "try_exists"}
 INFO_MACROS = {"println", "eprintln", "print", "eprint", "dbg", "include_str", "include_bytes", "include", "env", "option_env"}
 CFG_ATTR_HIDE = {"path", "macro_rules", "macro", "macro_export", "macro_use", "include"}
-RULES = ("K1", "K2", "K3", "K4", "K5", "K6")
+RULES = ("K1", "K2", "K3", "K4", "K5", "K6", "K7")
+DENY_PATH = "scripts/search-llm-deny.txt"
+DENY_NAME_CATS = ("llm-api", "local-inference", "llm-framework", "vector", "fulltext", "answer-search")
+DENY = []
+# workspace の member の分類（SECR-28）。表に無い member は検査不能。足すのは人が分類を確かめてから（ACPT-7。Provider 層に当たるかは未決）
+MEMBER_CLASS = {"crates/core": "gate", **{"crates/" + m: "outside-gate" for m in (
+    "secret", "db-tests", "client", "plugin-oidc", "rp-stub", "console-stub", "it-harness", "e2e-harness", "load-harness",
+    "backend", "trial-deps", "minimal-host", "adapter-pg")}}
+
+
+def deny_norm(name):
+    return name.lower().replace("_", "-")
+
+
+def deny_match(name):
+    """SECR-28 の表で名前を照合する（表の行順の先勝ち）。当たれば区分、無ければ None。"""
+    n = deny_norm(name)
+    for cat, kind, val in DENY:
+        if kind == "exact" and n == val:
+            return cat
+        if kind == "word" and val in n:
+            return cat
+        if kind == "token" and val in n.split("-"):
+            return cat
+    return None
+
+
+def deny_literal(text):
+    """文字列リテラルに API のホスト・パスの語（literal の行）が含まれれば、その値。"""
+    low = text.lower()
+    for cat, kind, val in DENY:
+        if kind == "literal" and val in low:
+            return val
+    return None
+
+
+def parse_deny(text):
+    """表の本文を [(区分, kind, 値)] にする。形が違う・区分の欠け・literal が 0 行なら検査不能。"""
+    out = []
+    for ln in text.split("\n"):
+        if not ln.strip() or ln.startswith("#"):
+            continue
+        parts = ln.split("|")
+        if len(parts) != 3:
+            raise Insp("deny-table-malformed")
+        cat, kind, val = parts
+        if cat in DENY_NAME_CATS and kind in ("exact", "word", "token") and re.fullmatch(r"[a-z0-9_-]+", val):
+            val = deny_norm(val)
+        elif cat == "api-endpoint" and kind == "literal" and re.fullmatch(r"[a-z0-9._/-]+", val):
+            pass
+        else:
+            raise Insp("deny-table-malformed")
+        out.append((cat, kind, deny_norm(val) if kind != "literal" else val))
+    if any(not [r for r in out if r[0] == c] for c in DENY_NAME_CATS) or not [r for r in out if r[1] == "literal"]:
+        raise Insp("deny-table-incomplete")
+    return out
+
+
+def read_deny(root, listed):
+    """SECR-28 の表を追跡対象から読む（一覧に無い・シンボリックリンク・読めない・形が違えば検査不能）。"""
+    full = os.path.join(root, DENY_PATH)
+    if DENY_PATH not in listed or os.path.islink(full):
+        raise Insp("deny-table-missing")
+    try:
+        with open(full, "rb") as fh:
+            text = fh.read().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        raise Insp("deny-table-unreadable")
+    return parse_deny(text)
 
 
 def judge(p, glob=False):
@@ -251,6 +320,8 @@ def judge(p, glob=False):
         return None if m in PURE else ("K6", name)
     if r.replace("-", "_") in K5_TABLE:
         return ("K5", r)
+    if deny_match(r):
+        return ("K7", r)
     return None
 
 
@@ -758,6 +829,14 @@ def rules(toks):
                 v = judge(segs)
                 if v:
                     hits.append((v[0], t[2], v[1]))
+            elif segs[0] not in ("crate", "self", "super", "Self") and deny_match(segs[0]):
+                hits.append(("K7", t[2], segs[0]))
+    # SECR-28: API のホスト・パスの語を含む文字列（本文は出さず、当たった語だけ報告する）
+    for i, t in enumerate(toks):
+        if t[0] == "str":
+            lit = deny_literal(t[1])
+            if lit:
+                hits.append(("K7", t[2], lit))
     # DPOL-1: ファイルを読む関連関数の名前（PATH_FS）を起点に、`::` の前の修飾子を後ろ向きに取って分類する。
     # 山括弧付き（<T>::f・<T as Tr>::f・<::std::path::Path>::f）は型の名指しの形に依らず、ここで関数名まで含めて判定する。
     # 修飾子が追えない形（別名に無い先頭・super・自分の型・型の別名・ジェネリクス・射影・参照・配列・タプル）は合格にせず検査不能にする。
@@ -995,7 +1074,9 @@ def scan_crate(files, manifest, sentinel=None, ws_manifest="", macro_allow=None)
         return res
     for name in names:
         norm = name.replace("-", "_")
-        if norm in K5_TABLE:
+        if deny_match(name):
+            res["hits"].append(("K7", "Cargo.toml", 0, name))
+        elif norm in K5_TABLE:
             res["hits"].append(("K5", "Cargo.toml", 0, name))
         elif norm not in CONFIRMED:
             err.append("Cargo.toml: unclassified-dependency %s" % name)
@@ -1054,8 +1135,10 @@ def scan_crate(files, manifest, sentinel=None, ws_manifest="", macro_allow=None)
     return res
 
 
-def selftest():
+def selftest(table=None):
+    global DENY
     bad = []
+    DENY = table
     LIB = "src/lib.rs"
 
     def run(files, manifest="[package]\nname = \"x\"\n", sentinel=None, ws=""):
@@ -1452,15 +1535,50 @@ def selftest():
     if not (len(ra) == 1 and "I:x: not scanned" in ra[0] and "K1=" not in ra[0] and "files prod=" not in ra[0]):
         bad.append("informational with errors must report not scanned only")
     rb = rep(False, [])
-    if not any(x == "I:x: K1=0 K2=0 K3=0 K4=0 K5=0 K6=0" for x in rb) or any("not scanned" in x for x in rb):
+    if not any(x == "I:x: K1=0 K2=0 K3=0 K4=0 K5=0 K6=0 K7=0" for x in rb) or any("not scanned" in x for x in rb):
         bad.append("informational without errors must report counts")
     rg = rep(True, ["e"])
-    if not any(x == "x: K1=0 K2=0 K3=0 K4=0 K5=0 K6=0" for x in rg) or any("not scanned" in x for x in rg):
+    if not any(x == "x: K1=0 K2=0 K3=0 K4=0 K5=0 K6=0 K7=0" for x in rg) or any("not scanned" in x for x in rg):
         bad.append("gate report must keep counts regardless of errors")
     rr = run({LIB: "pub fn s() {}"}, manifest="[package]\nname = \"x\"\n[dependencies]\nserde = \"1\"\n", sentinel=None)
     rc_ = report_lines("x", False, rr)
     if not rr["errors"] or any("K1=" in x for x in rc_) or not any("not scanned" in x for x in rc_):
         bad.append("unclassified dependency in informational must report not scanned")
+
+    # K7（SECR-28）: 陽性・陰性・表と member の異常
+    def k7(src, manifest="[package]\nname = \"x\"\n"):
+        return [h[0] for h in run({LIB: src}, manifest)["hits"]]
+
+    pos7 = {"use": "use tantivy::Index;", "use-alias": "use async_openai as a;", "expr": "fn f() { let _ = qdrant_client::Qdrant::new(); }"}
+    pos7["literal"] = "fn f() -> &'static str { \"https://API.OpenAI.com/v1/chat/completions\" }"
+    for k, src in pos7.items():
+        if "K7" not in k7(src):
+            bad.append("positive K7 %s" % k)
+    for k, mf in {"dep": "[package]\nname = \"x\"\n[dependencies]\nopenai = \"1\"\n",
+                  "target-dep": "[package]\nname = \"x\"\n[target.'cfg(unix)'.dependencies]\ntantivy = \"1\"\n",
+                  "alias-dep": "[package]\nname = \"x\"\n[dependencies]\nzz = { package = \"async-openai\", version = \"1\" }\n"}.items():
+        r = run({LIB: ""}, mf)
+        if [h[0] for h in r["hits"]] != ["K7"] or r["errors"]:
+            bad.append("positive K7 manifest %s" % k)
+    neg7 = {"subtle": "use subtle::ConstantTimeEq;", "prompt": "fn prompt_login() {}", "completion": "struct RecoveryCompletion;"}
+    neg7["enroll"] = "fn f() -> &'static str { \"enrollment\" }"
+    for k, src in neg7.items():
+        if "K7" in k7(src):
+            bad.append("negative K7 %s" % k)
+    for k, txt in {"empty": "", "cols": "llm-api|exact\n", "kind": "llm-api|regex|openai\n", "nocat": "\n".join(
+            "%s|exact|zz" % c for c in DENY_NAME_CATS[1:]) + "\napi-endpoint|literal|a.b\n", "noliteral": "\n".join(
+            "%s|exact|zz" % c for c in DENY_NAME_CATS) + "\n", "value": "\n".join("%s|exact|zz" % c for c in DENY_NAME_CATS) + "\napi-endpoint|literal|A B\n"}.items():
+        try:
+            parse_deny(txt)
+            bad.append("deny table %s must be cannot-inspect" % k)
+        except Insp:
+            pass
+    if member_errors(["crates/core", "crates/unknown"]) != ["unclassified-workspace-member crates/unknown"]:
+        bad.append("unclassified member must be cannot-inspect")
+    if not member_errors(["crates/*"]) or not member_errors(None):
+        bad.append("glob or unreadable members must be cannot-inspect")
+    if member_errors(list(MEMBER_CLASS)):
+        bad.append("known members must pass")
 
     return bad
 
@@ -1530,6 +1648,13 @@ def read_allow(root, listed):
     return out
 
 
+def member_errors(members):
+    """workspace.members の各要素が分類の表にあるか（SECR-28）。表に無い・glob・読めない形は検査不能の理由を返す。"""
+    if not isinstance(members, list) or not all(isinstance(m, str) for m in members):
+        return ["workspace-members-unreadable"]
+    return ["unclassified-workspace-member %s" % m for m in members if m not in MEMBER_CLASS]
+
+
 def report_lines(name, gate, res):
     """件数の行。参考の crate で誤りがあれば走査していないので、合格に見える件数の行を出さず not scanned にする（#7226）。"""
     tag = "" if gate else "I:"
@@ -1548,11 +1673,7 @@ def report_lines(name, gate, res):
 
 
 def main():
-    if sys.argv[1] == "selftest":
-        b = selftest()
-        for x in b:
-            print("selftest failed: %s" % x)
-        sys.exit(1 if b else 0)
+    global DENY
     root = sys.argv[2]
     with open(sys.argv[3], "rb") as fh:
         raw = fh.read().split(b"\0")
@@ -1562,10 +1683,29 @@ def main():
         print("error: non-UTF-8 path")
         sys.exit(2)
     try:
+        DENY = read_deny(root, listed)
+    except Insp as e:
+        print("error: %s" % e)
+        sys.exit(2)
+    if sys.argv[1] == "selftest":
+        b = selftest(DENY)
+        for x in b:
+            print("selftest failed: %s" % x)
+        sys.exit(1 if b else 0)
+    try:
         with open(os.path.join(root, "Cargo.toml"), "rb") as fh:
             wsm = fh.read().decode("utf-8")
     except (OSError, UnicodeDecodeError):
         print("error: workspace Cargo.toml unreadable")
+        sys.exit(2)
+    try:
+        members = (tomllib.loads(wsm).get("workspace") or {}).get("members")
+    except tomllib.TOMLDecodeError:
+        members = None
+    merrs = member_errors(members)
+    for e in merrs:
+        print("error: %s (SECR-28: classify before passing)" % e)
+    if merrs:
         sys.exit(2)
     try:
         allow = read_allow(root, listed)
@@ -1615,17 +1755,21 @@ main() {
   fi
   write_judge
   local rc=0 line out
-  out="$(python3 -I "${WORK}/judge.py" selftest)" || rc=$?
+  git -C "${ROOT_DIR}" ls-files -z --cached --others --exclude-standard -- crates/core crates/secret scripts/check-core-calls-macros.allow scripts/search-llm-deny.txt >"${WORK}/files.lst" || {
+    log "error: git ls-files failed; cannot inspect"
+    exit 2
+  }
+  out="$(python3 -I "${WORK}/judge.py" selftest "${ROOT_DIR}" "${WORK}/files.lst")" || rc=$?
   if [ "${rc}" -ne 0 ]; then
     printf '%s\n' "${out}" | while IFS= read -r line; do log "${line}"; done
+    if [ "${rc}" -eq 2 ]; then
+      log "error: cannot inspect (see errors above)"
+      exit 2
+    fi
     log "error: selftest failed"
     exit 1
   fi
   log "selftest ok"
-  git -C "${ROOT_DIR}" ls-files -z --cached --others --exclude-standard -- crates/core crates/secret scripts/check-core-calls-macros.allow >"${WORK}/files.lst" || {
-    log "error: git ls-files failed; cannot inspect"
-    exit 2
-  }
   rc=0
   out="$(python3 -I "${WORK}/judge.py" scan "${ROOT_DIR}" "${WORK}/files.lst")" || rc=$?
   printf '%s\n' "${out}" | while IFS= read -r line; do if [ -n "${line}" ]; then log "${line}"; fi; done

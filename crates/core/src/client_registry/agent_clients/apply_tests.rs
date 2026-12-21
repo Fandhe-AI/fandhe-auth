@@ -5,7 +5,9 @@
 
 use super::integration_tests::others;
 use super::{AGENT_BEARER, AGENT_DPOP, agent_bearer_entry, agent_dpop_entry, public_agent};
-use crate::client_registry::lifetime_limit::{CommonLifetimeMax, FirstPartyRpLifetimeMax};
+use crate::client_registry::lifetime_limit::{
+    CommonLifetimeMax, FirstPartyRpLifetimeMax, StatelessExceptionLifetimeMax,
+};
 use crate::client_registry::load::{LoadedRegistrations, RegistrationEntry, load_registrations};
 use crate::client_registry::scope_grant::{ScopeRejection, check_registered, grant_scope};
 use crate::client_registry::token_lifetime::issued_window;
@@ -48,6 +50,7 @@ fn load(entries: Vec<RegistrationEntry>) -> LoadedRegistrations {
         crate::provider_profile::ProviderProfile::Production,
         CommonLifetimeMax::new(1_000),
         FirstPartyRpLifetimeMax::new(1_000),
+        StatelessExceptionLifetimeMax::new(u64::MAX),
     )
     .unwrap()
 }

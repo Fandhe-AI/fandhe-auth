@@ -3,7 +3,7 @@
 //! 数値は試験の値で、要件の値ではない。結果は〔モック〕で、`OCL-8` を確定にしない（`ACPT-7`）。
 
 use super::tests::entry;
-use super::{CommonLifetimeMax, FirstPartyRpLifetimeMax};
+use super::{CommonLifetimeMax, FirstPartyRpLifetimeMax, StatelessExceptionLifetimeMax};
 use crate::client_registry::load::{RegistrationEntry, RegistrationLoadError, load_registrations};
 
 const MAX: u64 = 300;
@@ -14,6 +14,7 @@ fn rejected(entries: Vec<RegistrationEntry>) -> RegistrationLoadError {
         crate::provider_profile::ProviderProfile::Production,
         CommonLifetimeMax::new(MAX),
         FirstPartyRpLifetimeMax::new(u64::MAX),
+        StatelessExceptionLifetimeMax::new(u64::MAX),
     )
     .map(|_| ())
     .expect_err("must reject")

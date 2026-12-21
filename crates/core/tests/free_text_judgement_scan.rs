@@ -1013,7 +1013,7 @@ const STRUCTURAL: [&str; 62] = [
 ];
 
 // 外部 crate・std の名前の分類（`(名前, 運ぶか, 理由)`）。中身が見えない型は理由に書く。
-const EXTERNAL: [(&str, bool, &str); 39] = [
+const EXTERNAL: [(&str, bool, &str); 40] = [
     (
         "AdminOperationEffect",
         false,
@@ -1126,6 +1126,11 @@ const EXTERNAL: [(&str, bool, &str); 39] = [
     ),
     (
         "Rs256SignPort",
+        false,
+        "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
+    ),
+    (
+        "Rs256VerifyPort",
         false,
         "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
     ),
@@ -1739,7 +1744,7 @@ const CLASSES: [&str; 8] = [
     "ID", "SECRET", "PUBLIC", "STRUCT", "DISPLAY", "ATTEST", "TOKEN", "OPAQUE",
 ];
 // 文字列を運ぶ葉を直接持つ型（`(型, 分類, 理由)`）。分類は主題の目安で、Claude の案。
-const CARRIER_CLASSES: [(&str, &str, &str); 57] = [
+const CARRIER_CLASSES: [(&str, &str, &str); 59] = [
     ("AccessTokenJti", "ID", "失効の対象を引く不透明な識別子"),
     (
         "ActorId",
@@ -1859,6 +1864,11 @@ const CARRIER_CLASSES: [(&str, &str, &str); 57] = [
         "PUBLIC",
         "公開鍵の集合。`Debug` は中身を出さない",
     ),
+    (
+        "Material",
+        "PUBLIC",
+        "検証用の公開鍵の材料（点・modulus・exponent）。判定は方式の列挙子で行い、文字列の中身では行わない",
+    ),
     ("PluginId", "ID", "Plugin の識別子"),
     ("PrincipalId", "ID", "本人の不透明な識別子"),
     (
@@ -1908,6 +1918,11 @@ const CARRIER_CLASSES: [(&str, &str, &str); 57] = [
     ),
     ("SectorId", "ID", "sector の識別子"),
     (
+        "SignatureChecked",
+        "TOKEN",
+        "署名の段を通った印。未解析のペイロードの部を持つが、判定は設定との完全一致で、自由文は使わない。`Debug` は値を出さない",
+    ),
+    (
         "StartRequest",
         "STRUCT",
         "デバイス認可の開始の検査済みの引数の束。値は秘密値の型で持つ",
@@ -1935,7 +1950,19 @@ const CARRIER_CLASSES: [(&str, &str, &str); 57] = [
     ),
 ];
 // 生の文字列・バイト列の引数（`(関数, 引数名, 分類, 理由)`。関数単位で許可する。D-2026-12-12-14）。
-const RAW_ARG_NAMES: [(&str, &str, &str, &str); 20] = [
+const RAW_ARG_NAMES: [(&str, &str, &str, &str); 22] = [
+    (
+        "verify_compact",
+        "token",
+        "SECRET",
+        "JWS の compact の生の値（資格情報。ヘッダの `alg`・`kid` を引き、署名を口に渡す）",
+    ),
+    (
+        "check_compact",
+        "token",
+        "SECRET",
+        "JWS の compact の生の値（資格情報。ヘッダの `alg` だけを許可リストと照合する）",
+    ),
     (
         "check_start_request",
         "content_type",

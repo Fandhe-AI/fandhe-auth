@@ -75,8 +75,9 @@ pub(crate) fn check_required_claims(
     })
 }
 
+// jws_verify のクレームの段（`exp`）と整数の受理の範囲を揃えるため crate 内へ広げた。
 /// JSON の整数の字句 `-?(0|[1-9][0-9]*)` だけを `i64` として読む。
-fn parse_integer(raw: &str) -> Option<i64> {
+pub(crate) fn parse_integer(raw: &str) -> Option<i64> {
     let digits = raw.strip_prefix('-').unwrap_or(raw);
     let ok = match digits.as_bytes() {
         [b'0'] => true,

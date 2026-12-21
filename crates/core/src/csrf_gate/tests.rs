@@ -1,4 +1,4 @@
-//! `CSRF-1` の組み合わせ表の期待値。判定の実装を足す段で `mismatches` に渡して全件を通す。
+//! `CSRF-1` の組み合わせ表の期待値。`decide` を `mismatches` に渡して全件を通し、14 件の対応を名前で固定する。
 //! 表を緩める変更（行を減らす・期待を `Allow` にする）はしない。
 
 use super::{CsrfGateDecision, CsrfGatePolicy, CsrfGateRequest};
@@ -421,7 +421,8 @@ fn runner_detects_always_reject() {
     assert!(!mismatches(|_, _| CsrfGateDecision::Reject).is_empty());
 }
 
-/// 全行が期待どおり。#611（5/8）が最終の確認を持つ。
+/// 全行が期待どおり（#611・5/8）。14 件の対応は `fourteen_cases_are_pinned_to_rows`。
+/// Gate の登録と応答の送出は組込み先の確認で、この試験の範囲外。
 #[test]
 fn decide_matches_table() {
     assert_eq!(mismatches(super::decide), Vec::<&str>::new());
@@ -501,4 +502,155 @@ fn runner_detects_checking_only_site_and_origin_on_excluded_path() {
             "excluded_with_sec_fetch_dest_is_rejected"
         ]
     );
+}
+
+/// `CSRF-1` の根拠欄（PoC-12 の内訳）の 14 項目と表の行名の対応（main の読み。人の確認は未了）。
+/// 14 番目（403 で本文なし）は全行に掛かるので行名を持たない。
+const FOURTEEN_CASES: [(&str, &[&str], CsrfGateDecision); 14] = [
+    (
+        "sfs_same_origin",
+        &["a_same_origin"],
+        CsrfGateDecision::Allow,
+    ),
+    ("sfs_none", &["a_none"], CsrfGateDecision::Allow),
+    ("sfs_same_site", &["b_same_site"], CsrfGateDecision::Reject),
+    (
+        "sfs_cross_site",
+        &["b_cross_site"],
+        CsrfGateDecision::Reject,
+    ),
+    ("origin_match", &["c_exact_origin"], CsrfGateDecision::Allow),
+    (
+        "origin_mismatch",
+        &["d_other_host", "d_other_scheme"],
+        CsrfGateDecision::Reject,
+    ),
+    (
+        "origin_other_port",
+        &["d_other_port"],
+        CsrfGateDecision::Reject,
+    ),
+    ("origin_null", &["d_null_origin"], CsrfGateDecision::Reject),
+    (
+        "no_headers",
+        &["e_post_none", "e_put_none", "e_patch_none", "e_delete_none"],
+        CsrfGateDecision::Reject,
+    ),
+    (
+        "method_get",
+        &["safe_get_cross_site"],
+        CsrfGateDecision::NotChecked,
+    ),
+    ("method_head", &["safe_head"], CsrfGateDecision::NotChecked),
+    (
+        "method_options",
+        &["safe_options"],
+        CsrfGateDecision::NotChecked,
+    ),
+    (
+        "path_exclusion_exact_only",
+        &[
+            "excluded_exact",
+            "e_exclusion_prefix_is_checked",
+            "e_exclusion_trailing_slash_is_checked",
+        ],
+        CsrfGateDecision::NotChecked,
+    ),
+    ("reject_has_no_body", &[], CsrfGateDecision::Reject),
+];
+
+/// 13 項目が指す行名のうち、`rows` に無いものを返す。
+fn missing_pinned(rows: &[Case]) -> Vec<&'static str> {
+    FOURTEEN_CASES
+        .iter()
+        .flat_map(|(_, names, _)| names.iter().copied())
+        .filter(|n| rows.iter().filter(|c| c.name == *n).count() != 1)
+        .collect()
+}
+
+#[test]
+fn table_row_names_are_unique() {
+    let rows = table();
+    for c in &rows {
+        assert_eq!(
+            rows.iter().filter(|o| o.name == c.name).count(),
+            1,
+            "{}",
+            c.name
+        );
+    }
+}
+
+#[test]
+fn fourteen_cases_are_pinned_to_rows() {
+    assert_eq!(FOURTEEN_CASES.len(), 14);
+    assert_eq!(missing_pinned(&table()), Vec::<&str>::new());
+    let rows = table();
+    for (label, names, want) in FOURTEEN_CASES {
+        for n in names {
+            // 除外の完全一致の対（接頭辞・末尾スラッシュ）だけは期待が逆で、表の期待を別に確かめる。
+            let row = rows.iter().find(|c| c.name == *n).expect("pinned row");
+            let expected = if n.starts_with("e_exclusion_") {
+                CsrfGateDecision::Reject
+            } else {
+                want
+            };
+            assert_eq!(row.expected, expected, "{label}/{n}");
+        }
+    }
+}
+
+#[test]
+fn fourteen_cases_pass_with_decide() {
+    let policy = policy();
+    let rows = table();
+    for (label, names, _) in FOURTEEN_CASES {
+        for n in names {
+            let row = rows.iter().find(|c| c.name == *n).expect("pinned row");
+            assert_eq!(
+                super::decide(&policy, &row.request),
+                row.expected,
+                "{label}/{n}"
+            );
+        }
+    }
+}
+
+/// 状態コードの対応が表と一致しない行の名前を返す。
+fn status_mismatches(
+    decide: impl Fn(&CsrfGatePolicy, &CsrfGateRequest<'_>) -> CsrfGateDecision,
+    status: impl Fn(CsrfGateDecision) -> Option<u16>,
+) -> Vec<&'static str> {
+    let policy = policy();
+    table()
+        .iter()
+        .filter(|c| {
+            let want = (c.expected == CsrfGateDecision::Reject).then_some(403);
+            status(decide(&policy, &c.request)) != want
+        })
+        .map(|c| c.name)
+        .collect()
+}
+
+/// 14 番目: 拒否は 403 だけで、他は応答を作らない。`CsrfGateDecision` は本文を運ばない。
+/// 実際の応答の送出は組込み先の確認で、ここでは満たしたとしない。
+#[test]
+fn rejection_status_follows_table() {
+    let none = status_mismatches(super::decide, CsrfGateDecision::rejection_status);
+    assert_eq!(none, Vec::<&str>::new());
+}
+
+#[test]
+fn pinning_detects_dropped_row() {
+    let mut rows = table();
+    rows.retain(|c| c.name != "d_other_port");
+    assert_eq!(missing_pinned(&rows), vec!["d_other_port"]);
+}
+
+#[test]
+fn rejection_status_check_detects_wrong_mapping() {
+    let found = status_mismatches(super::decide, |d| {
+        (d != CsrfGateDecision::Allow).then_some(403)
+    });
+    assert!(found.contains(&"safe_head"));
 }

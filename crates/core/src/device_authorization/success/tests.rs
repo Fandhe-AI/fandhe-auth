@@ -3,7 +3,7 @@
 use super::*;
 use crate::client_registry::{
     CommonLifetimeMax, FirstPartyRpLifetimeMax, LoadedRegistrations, RegistrationEntry,
-    RegistrationValue as V, load_registrations,
+    RegistrationValue as V, StatelessExceptionLifetimeMax, load_registrations,
 };
 use crate::device_authorization::verification_uri::DeviceIssuer;
 use crate::device_authorization::{
@@ -43,6 +43,7 @@ fn registrations() -> LoadedRegistrations {
         ("declared_max_lifetime_secs", V::Integer(22)),
         ("dpop_required", V::Flag(false)),
         ("first_party_rp", V::Flag(true)),
+        ("stateless_verification_only", V::Flag(false)),
     ];
     let e = RegistrationEntry::new(items.into_iter().map(|(n, v)| (n.to_owned(), v)).collect());
     load_registrations(
@@ -50,6 +51,7 @@ fn registrations() -> LoadedRegistrations {
         crate::provider_profile::ProviderProfile::Production,
         CommonLifetimeMax::new(u64::MAX),
         FirstPartyRpLifetimeMax::new(u64::MAX),
+        StatelessExceptionLifetimeMax::new(u64::MAX),
     )
     .unwrap()
 }

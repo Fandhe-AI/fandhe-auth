@@ -6,7 +6,9 @@ use fandhe_auth_secret::SecretString;
 use super::{AGENT_BEARER, AGENT_DPOP, agent_bearer_entry, agent_dpop_entry};
 use crate::client_registry::ClientType;
 use crate::client_registry::credentials::CombinationReason;
-use crate::client_registry::lifetime_limit::{CommonLifetimeMax, FirstPartyRpLifetimeMax};
+use crate::client_registry::lifetime_limit::{
+    CommonLifetimeMax, FirstPartyRpLifetimeMax, StatelessExceptionLifetimeMax,
+};
 use crate::client_registry::load::{
     LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError, RegistrationValue,
     load_registrations as load_with_limit,
@@ -19,6 +21,7 @@ fn load(entries: Vec<RegistrationEntry>) -> Result<LoadedRegistrations, Registra
         crate::provider_profile::ProviderProfile::Production,
         CommonLifetimeMax::new(u64::MAX),
         FirstPartyRpLifetimeMax::new(u64::MAX),
+        StatelessExceptionLifetimeMax::new(u64::MAX),
     )
 }
 
@@ -121,6 +124,7 @@ fn entry_items() -> Vec<(String, RegistrationValue)> {
         ("declared_max_lifetime_secs".to_owned(), V::Integer(74)),
         ("dpop_required".to_owned(), V::Flag(true)),
         ("first_party_rp".to_owned(), V::Flag(false)),
+        ("stateless_verification_only".to_owned(), V::Flag(false)),
     ]
 }
 

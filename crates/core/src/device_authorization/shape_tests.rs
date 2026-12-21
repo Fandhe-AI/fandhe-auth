@@ -12,7 +12,7 @@ use super::verification_uri::DeviceIssuer;
 use super::*;
 use crate::client_registry::{
     CommonLifetimeMax, FirstPartyRpLifetimeMax, LoadedRegistrations, RegistrationEntry,
-    RegistrationValue as V, load_registrations,
+    RegistrationValue as V, StatelessExceptionLifetimeMax, load_registrations,
 };
 use record::record_start_scope;
 
@@ -49,6 +49,7 @@ fn entry(id: &str, ty: &str) -> RegistrationEntry {
         ("declared_max_lifetime_secs", V::Integer(22)),
         ("dpop_required", V::Flag(false)),
         ("first_party_rp", V::Flag(true)),
+        ("stateless_verification_only", V::Flag(false)),
     ];
     if ty == "confidential" {
         items.push(("token_endpoint_auth_method", t("private_key_jwt")));
@@ -63,6 +64,7 @@ fn registrations() -> LoadedRegistrations {
         crate::provider_profile::ProviderProfile::Production,
         CommonLifetimeMax::new(u64::MAX),
         FirstPartyRpLifetimeMax::new(u64::MAX),
+        StatelessExceptionLifetimeMax::new(u64::MAX),
     )
     .unwrap()
 }

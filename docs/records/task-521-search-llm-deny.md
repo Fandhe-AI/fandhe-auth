@@ -92,3 +92,146 @@
 - PoC の拒否リストの名前を、公開の repo の一覧に含める形が spec の「まとまった転記」に当たるか（`TASK-456` は PoC-8 S3 の語を公開のコードに載せている）。
 - `HAPR-1` の「走査の語の一覧は `DPOL-30` の一覧に従う」と、本一覧との関係。
 - 判定: （人が記入）
+
+## 2/4 TASK-659 の道具への搭載（#1679）
+
+### 1. 目的と範囲
+
+- 1/4 の禁止の一覧を、`TASK-659` の `scripts/check-core-deps.sh`（依存）と `scripts/check-core-calls.sh`（呼び出し。規則 K7）で照合できるようにした。2 本は既に `scripts/lint.sh`・`scripts/check.sh` から呼ばれ、`.github/` は変えていない。
+- 範囲外: CI の結線の確かめ（#1680）、0 件の記録（#1681）、`TASK-453` の走査。
+
+### 2. 表の置き場（案 (B)。〔提案〕・暫定。決めるのは人）
+
+- `scripts/check-lib-deps.sh` の `FORBIDDEN` は変えず、新しいデータファイル `scripts/search-llm-deny.txt` を 2 本から読む。理由: 案 (A) は `make lib-deps` の 4 crate を合否に広げ、範囲は未決（下の 5 節）。`match_forbidden` は知らない kind を黙って無視するため、`word` を足すと `check-db-deps.sh` で黙った抜けを生む恐れがある。core-calls は Python で bash の配列を読めない。
+- 行数: 完全一致 69・語 34・token 1（`llm`。語の境界つき。計 35）・literal 6。1/4 の 4 節の表は時点の記録で、以後はデータファイルを正とする。
+- 照合は小文字化し `_` と `-` を同一視する。名前の 6 区分のどれかか literal が 0 行、知らない区分・kind、欄の違い、文字種の違反、表が無い・読めない・シンボリックリンクは検査不能（2）。検査を外す引数・環境変数は無い。
+
+### 3. 検査の中身
+
+- `check-core-deps.sh`: `fandhe-auth-core` の木の名前（既存の 1 回の `cargo tree`）を表と照合し、`violation: … [secr28:<区分>]` と `scan fandhe-auth-core (SECR-28): N` を出す。自己試験 C9〜C14（正規化・語・token の境界・短い完全一致だけの語・fixture の直接と推移・表の異常）を足した。
+- `check-core-calls.sh`: 規則 K7 を足した。Cargo.toml の依存名（K5・未分類の判定より先）、`use` と式のパスの根、本番の文字列のうち literal の語を含むもの（出力は当たった語だけで、リテラルの本文は出さない）。workspace の member は分類の表（`MEMBER_CLASS`）に無ければ、glob も含めて検査不能にする（Provider の crate が足されたら分類するまで合格にしない）。既存の `K1=0 … K6=0` の期待は `K7=0` を足す形に直した。
+- 識別子の LLM の語は `crates/core/tests/free_text_judgement_scan.rs`（R3）が正のままで、表には入れない。
+
+### 4. 今の結果（事実だけ。判定の欄は空）
+
+`make core-deps`・`make core-calls`・`make lib-deps`・`make db-deps`・`make lint`・`make check` は終了コード 0。`make test-hooks` は `# passed: 3556, failed: 0`。`fandhe-auth-core` の SECR-28 の当たりは 0 件、K7=0。引数付きの直接実行は 2 本とも 2。
+
+### 5. 限界と未決（人が決める）
+
+- 表に無い名前、dev の依存・既定でない feature、依存の中の呼び出し、組込み先の実装は見えない。発見的な走査で、人のレビュー（`TASK-83`）の代わりにならない（`CG-2`）。`SECR-28` を満たしたとは書かない。
+- 合否の crate の範囲（今は core だけ。secret は core の木の中で見る）、`MEMBER_CLASS` の `outside-gate` の分類（Provider 層に当たるか）、語の採否、K7 の名前、データファイルの名前と置き場、PoC の拒否リストの名前を公開の repo に置く扱い、`HAPR-1` の「走査の語の一覧は `DPOL-30` の一覧に従う」との関係は未決。
+- 陽性対照は part 12・24 の fixture で確かめた。実際の木への混入の確かめは #1680 に引き継ぐ。セキュリティ監査（`security-auditor`）は未実施。
+- 判定: （人が記入）
+
+## 3/4 CI での実行の確かめ（#1680）
+
+### 1. 目的と範囲
+
+- 2/4 で載せた依存の検査と呼び出しの検査（K7）が CI で実際に流れること、実際の木に禁止の名前・語を混ぜると検知されることを確かめ、事実だけを記録する。`.github/`・`scripts/`・`Makefile`・`crates/` は変えていない。
+- 範囲外: 0 件の正式な記録（#1681）、`TASK-453` の走査、合否の範囲の判断（人が決める）。
+
+### 2. 結線の経路
+
+- `ci.yml` の `lint` ジョブ → `make lint` → `scripts/lint.sh` → `check-core-deps.sh`（依存）。
+- `ci.yml` の `check` ジョブ → `make check` → `scripts/check.sh` → `check-core-calls.sh`（呼び出し。K7）。
+- 行の一致は test-hooks の part 12（`lint.sh`）・part 24（`check.sh`）が固定している。required に登録されたチェックの名前は変えていない。
+
+### 3. CI での実行
+
+- main への push の run（`da6b1855`、run `50729114361`）は、この記録を書いた時点で pending だった。main の push での実行は未検証。
+- 代わりに、2/4 の PR（#7335）の head（`6f5b2f81`）の `pull_request` の run `50728163341`（`ci-complete` を含む全ジョブが success、macOS の 2 ジョブは skipped）のログから、検査の行を抜き出した。
+- `make lint (rustfmt + clippy + crate-deps)` ジョブ:
+  - `[check-core-deps.sh] selftest ok (C1-C14)`
+  - `[check-core-deps.sh] scan fandhe-auth-core (SECR-28): 0`
+  - `[check-core-deps.sh] ok: no search/LLM/answer-search client in fandhe-auth-core (SECR-28)`
+- `make check (editorconfig-checker + shellcheck)` ジョブ:
+  - `[check-core-calls.sh] selftest ok`
+  - `[check-core-calls.sh] core: K1=0 K2=0 K3=0 K4=0 K5=0 K6=0 K7=0`（本番 153・test-only 174 ファイル）
+  - `[check-core-calls.sh] I:secret: not scanned (cannot inspect: 1 error(s); informational, not in the gate; no rule counts)`（原因は `I:error: secret: Cargo.toml: unclassified-dependency serde`）
+  - `[check-core-calls.sh] ok: no direct time, randomness, file or network call in fandhe-auth-core production source (heuristic; DPOL-1)`
+- この PR 自身の CI の行は、見るまで未検証。
+
+### 4. member ごとの走査範囲（事実だけ）
+
+| member | 分類（`MEMBER_CLASS`） | 依存の照合（SECR-28） | 呼び出しの走査（K7） |
+| --- | --- | --- | --- |
+| `core` | `gate` | 対象（木の根） | 対象（合否に入る） |
+| `secret` | `outside-gate` | core の木の中にあるので名前は照合される | `not scanned`（参考扱い。合否の外） |
+| `plugin-oidc` | `outside-gate` | core の木に入らなければ対象外 | 走査の対象外 |
+| `backend` | `outside-gate` | 同上 | 走査の対象外 |
+| 残りの 10 member | `outside-gate` | 同上 | 走査の対象外 |
+
+- 独立した Provider の crate は無い。Provider 層の実体（`client_registry`・`device_authorization`・`jws_issue`・`es256_sign`・`dpop`・`access_claims` など）は `crates/core/src` にあり、合否の対象に入っている。
+
+### 5. 実際の木での陽性対照
+
+使い捨ての worktree（`origin/main` の `da6b1855`）で流し、各ケースの後に戻した。コミットしていない。
+
+| ケース | 混入の種類 | 道具 | 終了コード | 出た行（当たった語・区分だけ） |
+| --- | --- | --- | --- | --- |
+| (i) | `crates/core/src` の本番ファイルに、表の完全一致の名前を根にした `use` | `check-core-calls.sh` | 1 | K7 の違反 1 件（`qdrant_client`）。`K7=1` |
+| (ii) | 同じ本番ファイルに、表の literal の語を含む文字列 | `check-core-calls.sh` | 1 | K7 の違反 1 件（`api.openai.com`）。`K7=1` |
+| (iii) | 表の完全一致の名前を package 名に持つ空の path crate を、`crates/core/Cargo.toml` の依存に足す（`Cargo.lock` はオフラインで更新） | `check-core-deps.sh` | 1 | `violation: fandhe-auth-core -> qdrant-client [secr28:vector]` |
+
+- 後始末: `git status --porcelain` が 0 行になるまで戻し、worktree と一時の crate を消した。
+
+### 6. 受け入れ条件との対応（事実だけ）
+
+- 認証コア（`crates/core`。今の Provider 層の実体を含む）は、CI の `lint`・`check` の両ジョブで合否の対象として走査され、実際の木への混入は 3 通りとも終了コード 1 で検知された。
+- `secret` は依存の照合では core の木に入るが、呼び出しの走査では `not scanned`（`serde` の未分類）。`plugin-oidc`・`backend` などは呼び出しの走査の対象外。
+- どの member を Provider 層として合否に入れるかは未決で、「Provider 層に対して実行される」の条件は今の構成では一部しか満たしていない。
+
+### 7. 限界と未決（人が決める）
+
+- 2/4 の 5 節の限界と未決はそのまま残る。発見的な走査で、人のレビュー（`TASK-83`）の代わりにならない（`CG-2`）。`SECR-28` を満たしたとは書かない。
+- `secret` の `serde` の分類の欠けで K7 が掛からない件の扱い（`TASK-659` 側の分類の追加）。
+- 合否の範囲を `crates/core` の外へ広げるか、`MEMBER_CLASS` の分類。
+- main の push の run の確認、この PR の CI の確認は未検証。
+- 判定: （人が記入）
+
+## 4/4 検索・LLM を経由する経路が 0 件であることの記録（#1681）
+
+### 1. 目的と範囲
+
+- `SECR-28` の「検索・LLM を経由する経路が 0 件」を、2/4・3/4 の道具の今の結果として記録する。判定は人が行う（`ACPT-7`）。
+- 範囲外: 合否の範囲の判断、`TASK-453` の走査、`TASK-659` 側の `serde` の分類、親 #1677 を閉じること。
+
+### 2. 基準
+
+- base: `origin/main` の `826dfeb9`。`docs/spec` の pin は `503b0ee`。`cargo 1.100.0`・`rustc 1.100.0`。
+- 道具（`scripts/check-core-deps.sh`・`scripts/check-core-calls.sh`・`scripts/search-llm-deny.txt`）の最終変更は `da6b1855`（3/4 から変わっていない）。
+- 禁止の表の行数は 2/4 の 2 節と一致した（完全一致 69・語 34・token 1・literal 6）。
+
+### 3. 経路ごとの結果（新規に実行）
+
+| 経路 | 道具 | コマンド | 終了コード | 件数 |
+| --- | --- | --- | --- | --- |
+| 依存の名前 | `check-core-deps.sh` | `make core-deps` | 0 | `scan fandhe-auth-core (SECR-28): 0` |
+| `Cargo.toml` の依存名・`use`／パスの根・本番の文字列の literal | `check-core-calls.sh`（K7） | `make core-calls` | 0 | `K1`〜`K7` が全て 0（本番 153・test-only 176 ファイル） |
+| 識別子の LLM の語 | `crates/core/tests/free_text_judgement_scan.rs`（R3） | `make test` の中 | 未実行 | 未検証（この記録では流していない） |
+
+- `core-calls` は `I:secret: not scanned`（情報のみ、ゲート外）を出した。
+
+### 4. 検出力
+
+- 自己試験は通った（`core-deps` は `selftest ok (C1-C14)`、`core-calls` は `selftest ok`）。
+- 実際の木への陽性対照 3 通り（終了コード 1）は 3/4 の 5 節の記録を引く。今回は流し直していない。
+
+### 5. CI での実行
+
+- main の push の `ci.yml` の run は、確認時点で成功したものが無かった（`826dfeb9` の run `50731132684` は pending、`973ddaee` の run `50730318278` は queued、直近の他は cancelled）。main の push での実行は未検証。
+- 3/4 の 3 節の PR の run（`50728163341`）の記録は 3/4 に残る。この PR 自身の CI は未検証。
+
+### 6. 受け入れ条件との対応（事実だけ）
+
+- `crates/core`（今の Provider 層の実体を含む）では、検索・LLM を経由する経路は、実行した `check-core-deps.sh` と `check-core-calls.sh` の範囲で 0 件だった。この 0 件は R3（`free_text_judgement_scan.rs`）には当たらない。R3 は未実行で、0 件と確かめていない。
+- `secret` は依存の照合では core の木に入るが、K7 では `not scanned`。`plugin-oidc`・`backend` ほかは呼び出しの走査の対象外。どの member を Provider 層とするかは未決。
+
+### 7. 限界と未決（人が決める）
+
+- 2/4 の 5 節・3/4 の 7 節の未決はそのまま残る（合否の crate の範囲、`MEMBER_CLASS`、dev の依存と既定でない feature、語の採否、`HAPR-1` と `DPOL-30` の一覧の関係、PoC の拒否リストの名前の公開の扱い）。
+- 発見的な走査で、人のレビュー（`TASK-83`）の代わりにならない（`CG-2`）。`SECR-28` を満たしたとは書かない。AI のセキュリティ監査はこの記録の作成時点では未実施。
+
+### 8. 判定
+
+- 判定: （人が記入）

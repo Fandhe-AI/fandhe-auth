@@ -4,7 +4,9 @@ use super::DpopRequirementRejection::ProofMissing;
 use super::PresentedDpopProof::{Absent, Present};
 use super::require_dpop_proof;
 use crate::client_registry::agent_clients::{agent_bearer_entry, agent_dpop_entry};
-use crate::client_registry::lifetime_limit::{CommonLifetimeMax, FirstPartyRpLifetimeMax};
+use crate::client_registry::lifetime_limit::{
+    CommonLifetimeMax, FirstPartyRpLifetimeMax, StatelessExceptionLifetimeMax,
+};
 use crate::client_registry::load::load_registrations;
 
 fn run(
@@ -22,6 +24,7 @@ fn run(
         crate::provider_profile::ProviderProfile::Production,
         CommonLifetimeMax::new(1_000),
         FirstPartyRpLifetimeMax::new(1_000),
+        StatelessExceptionLifetimeMax::new(u64::MAX),
     )
     .unwrap();
     require_dpop_proof(r.get(id).unwrap(), proof)

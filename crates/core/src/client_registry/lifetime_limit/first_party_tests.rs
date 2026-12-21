@@ -1,10 +1,10 @@
 //! 自社 RP 向けの寿命の上限 L の検査の試験（`OCL-9`。TASK-299 1/6・#464）。期待は実装から導かず、リテラルで持つ。
-//! 300・301・7654321 などは試験の値で、要件の値ではない。L の境界の網羅は `first_party_boundary_tests`（#465）、発行の `exp − iat` の集計は後段（#466）。
+//! 300・301・7654321 などは試験の値で、要件の値ではない。L の境界の網羅は `first_party_boundary_tests`（#465）、発行の `exp − iat` の集計は `first_party_issued_tests`（#466）。
 
 use super::tests::REQUIRED_NAMES;
 use super::{
     CommonLifetimeMax, FirstPartyRpLifetimeMax, LifetimeLimitReason as R,
-    check_first_party_rp_lifetime,
+    StatelessExceptionLifetimeMax, check_first_party_rp_lifetime,
 };
 use crate::client_registry::load::{
     LoadFailure, RegistrationEntry, RegistrationValue as V, load_registrations,
@@ -70,6 +70,7 @@ pub(super) fn entry(id: &str, lifetime: i64, first_party: bool) -> RegistrationE
         V::Integer(lifetime),
         V::Flag(false),
         V::Flag(first_party),
+        V::Flag(false),
     ];
     RegistrationEntry::new(
         REQUIRED_NAMES
@@ -89,6 +90,7 @@ fn load(
         crate::provider_profile::ProviderProfile::Production,
         CommonLifetimeMax::new(u64::MAX),
         FirstPartyRpLifetimeMax::new(l),
+        StatelessExceptionLifetimeMax::new(u64::MAX),
     )
     .map(|r| r.len())
 }

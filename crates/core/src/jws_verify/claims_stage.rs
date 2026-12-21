@@ -1,0 +1,97 @@
+//! クレームの段（SIGN-5・SIGN-17。TASK-353 の 5/8）。
+//!
+//! 役割: 署名の段を通ったペイロードの `iss`・`aud`・`exp` を設定と照合する。入力は [`SignatureChecked`] だけで、
+//! 署名の段の前には呼べない。照合の順序は `iss` → `aud` → `exp` で固定（複数が誤るときの理由はこの順で決まる）。
+//! `iss` は完全一致（正規化しない）。`aud` は文字列の一致か、文字列の配列が期待値を含むこと（RFC 7519 4.1.3）。
+//! `exp` は JSON の整数だけを秒として読み、`now >= exp` を拒む。許容幅・外す設定は置かない（SIGN-17・DPOL-28）。
+//! 無い・型違いのクレームは `Malformed`〔提案〕。TODO(TASK-352): 無いときの `missing_claim`（SIGN-11）。
+//! `exp == now` は同じ秒の全ミリ秒を含めて拒む（SIGN-17）。判定は JWT ライブラリの既定に委ねず、この段の比較で行う（本番の依存に該当のライブラリは無い。
+//! 読みは人の確認待ち。ACPT-7）。境界の試験は `exp_boundary_tests`（TASK-353 の 6/8）。
+//! 範囲外: `typ` の照合（SIGN-10）・種別ごとのクレーム（SIGN-11）・ID トークンの `azp`（OIDC の規則）。
+//! [`ClaimsChecked`] は受理ではない（ACPT-7）。置き場と名前は提案で、人の確認待ち（`LIB-15`・`D-2026-12-03-20`）。
+
+use core::fmt;
+
+use super::signature_stage::SignatureChecked;
+use super::{VerifierConfig, VerifyRejection};
+use crate::dpop::json_shape::{TopMember, decode_string, decode_string_array, top_level_members};
+use crate::dpop::{base64url, parse_integer};
+use crate::signing_alg::SigningAlg;
+
+/// クレームの段を通った印。受理ではない（`typ`・種別ごとのクレームが未了。ACPT-7）。
+pub(crate) struct ClaimsChecked<'t> {
+    alg: SigningAlg,
+    payload: &'t str,
+}
+
+impl<'t> ClaimsChecked<'t> {
+    pub(crate) fn alg(&self) -> SigningAlg {
+        self.alg
+    }
+
+    /// 署名の段が確かめた、未解析のペイロードの部（base64url）。
+    pub(crate) fn payload_part(&self) -> &'t str {
+        self.payload
+    }
+}
+
+// SECR-23: ペイロードを出さない。
+impl fmt::Debug for ClaimsChecked<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClaimsChecked")
+            .field("alg", &self.alg)
+            .finish_non_exhaustive()
+    }
+}
+
+fn raw_of<'a>(members: &[TopMember<'a>], name: &str) -> Result<&'a str, VerifyRejection> {
+    members
+        .iter()
+        .find(|m| m.key == name)
+        .map(|m| m.raw)
+        .ok_or(VerifyRejection::Malformed)
+}
+
+/// `aud` は文字列か文字列の配列。期待値と完全一致する要素があれば `true`。他の型は `Malformed`。
+fn aud_contains(raw: &str, expected: &str) -> Result<bool, VerifyRejection> {
+    if let Some(s) = decode_string(raw) {
+        return Ok(s == expected);
+    }
+    let items = decode_string_array(raw).ok_or(VerifyRejection::Malformed)?;
+    Ok(items.iter().any(|i| i == expected))
+}
+
+impl VerifierConfig {
+    /// 署名の段を通ったトークンの `iss`・`aud`・`exp` を照合する。`now_unix_ms` は UTC のミリ秒（時計は読まない）。
+    /// 設定の方式と印の方式が違うときは `AlgNotAllowed`（別の設定で通した印の流用を拒む）。
+    pub(crate) fn check_claims<'t>(
+        &self,
+        checked: SignatureChecked<'t>,
+        now_unix_ms: i64,
+    ) -> Result<ClaimsChecked<'t>, VerifyRejection> {
+        if checked.alg() != self.alg() {
+            return Err(VerifyRejection::AlgNotAllowed);
+        }
+        let payload = checked.payload_part();
+        let bytes = base64url::decode(payload.as_bytes()).ok_or(VerifyRejection::Malformed)?;
+        let text = core::str::from_utf8(&bytes).map_err(|_| VerifyRejection::Malformed)?;
+        let members = top_level_members(text).ok_or(VerifyRejection::Malformed)?;
+
+        let iss = decode_string(raw_of(&members, "iss")?).ok_or(VerifyRejection::Malformed)?;
+        if iss != self.issuer().as_str() {
+            return Err(VerifyRejection::IssMismatch);
+        }
+        if !aud_contains(raw_of(&members, "aud")?, self.audience().as_str())? {
+            return Err(VerifyRejection::AudMismatch);
+        }
+        let exp = parse_integer(raw_of(&members, "exp")?).ok_or(VerifyRejection::Malformed)?;
+        // exp は秒、now はミリ秒。i128 で桁あふれしない。`now >= exp` は期限切れ（SIGN-17）。
+        if i128::from(exp) * 1000 <= i128::from(now_unix_ms) {
+            return Err(VerifyRejection::Expired);
+        }
+        Ok(ClaimsChecked {
+            alg: checked.alg(),
+            payload,
+        })
+    }
+}

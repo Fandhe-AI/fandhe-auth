@@ -52,6 +52,7 @@ fn public_agent(
         ("declared_max_lifetime_secs", V::Integer(declared_max)),
         ("dpop_required", V::Flag(dpop_required)),
         ("first_party_rp", V::Flag(false)),
+        ("stateless_verification_only", V::Flag(false)),
     ];
     RegistrationEntry::new(items.into_iter().map(|(n, v)| (n.to_owned(), v)).collect())
 }

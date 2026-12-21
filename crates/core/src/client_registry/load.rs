@@ -16,7 +16,8 @@ use super::client_name::{RegistrationRejected, check_client_name};
 use super::credentials::{CombinationRejected, check_credentials};
 use super::lifetime_limit::{
     CommonLifetimeMax, FirstPartyRpLifetimeMax, LifetimeLimitRejected,
-    check_first_party_rp_lifetime, check_lifetime_limit,
+    StatelessExceptionLifetimeMax, check_first_party_rp_lifetime, check_lifetime_limit,
+    check_stateless_exception_lifetime,
 };
 use super::{
     CLIENT_REGISTRATION_ITEM_NAMES, ClientId, ClientName, ClientRegistration, ClientType,
@@ -179,12 +180,13 @@ impl std::fmt::Debug for LoadedRegistrations {
 
 /// 入力を登録へ変換する。1 件でも拒否すれば全体を `Err` にし、一部だけの結果は返さない。
 /// 空の入力は空の写しを返す（仮の扱い）。
-/// 共通の上限と自社 RP 向けの上限 L（`OCL-9`）は必須で、寿命の検査の中で必ず使う。
+/// 共通の上限・自社 RP 向けの上限 L（`OCL-9`）・「ステートレス検証のみ」の例外の上限（`OCL-10`）は必須で、寿命の検査の中で必ず使う。
 pub(crate) fn load_registrations(
     entries: Vec<RegistrationEntry>,
     profile: ProviderProfile,
     common_max: CommonLifetimeMax,
     first_party_max: FirstPartyRpLifetimeMax,
+    stateless_max: StatelessExceptionLifetimeMax,
 ) -> Result<LoadedRegistrations, RegistrationLoadError> {
     let mut items: Vec<ClientRegistration> = Vec::with_capacity(entries.len());
     for (index, entry) in entries.into_iter().enumerate() {
@@ -197,6 +199,8 @@ pub(crate) fn load_registrations(
         check_lifetime_limit(&reg, common_max)
             .map_err(|r| wrap(LoadFailure::RejectedLifetime(r)))?;
         check_first_party_rp_lifetime(&reg, first_party_max)
+            .map_err(|r| wrap(LoadFailure::RejectedLifetime(r)))?;
+        check_stateless_exception_lifetime(&reg, stateless_max)
             .map_err(|r| wrap(LoadFailure::RejectedLifetime(r)))?;
         if items.iter().any(|c| c.client_id() == reg.client_id()) {
             return Err(wrap(LoadFailure::RepeatedClientId));
@@ -345,6 +349,7 @@ fn convert(entry: RegistrationEntry) -> Result<ClientRegistration, LoadFailure> 
         client_secret_hash: s.opt("client_secret_hash", secret)?,
         sector_identifier: s.opt("sector_identifier", text)?.map(SectorId),
         first_party_rp: s.req("first_party_rp", flag)?,
+        stateless_verification_only: s.req("stateless_verification_only", flag)?,
         introspect_audiences: set(s.opt("introspect_audiences", list)?.unwrap_or_default()),
     })
 }

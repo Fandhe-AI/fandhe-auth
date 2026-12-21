@@ -3,7 +3,10 @@
 //! 結果は〔モック〕の試験で確かめる範囲で、`OCL-7` を確定にしない（`ACPT-7`）。
 
 use super::tests::entry;
-use super::{CommonLifetimeMax, FirstPartyRpLifetimeMax, LifetimeLimitReason as R};
+use super::{
+    CommonLifetimeMax, FirstPartyRpLifetimeMax, LifetimeLimitReason as R,
+    StatelessExceptionLifetimeMax,
+};
 use crate::client_registry::load::{
     LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError, load_registrations,
 };
@@ -19,6 +22,7 @@ fn load_at(
         ProviderProfile::Production,
         CommonLifetimeMax::new(common_max),
         FirstPartyRpLifetimeMax::new(u64::MAX),
+        StatelessExceptionLifetimeMax::new(u64::MAX),
     )
 }
 
