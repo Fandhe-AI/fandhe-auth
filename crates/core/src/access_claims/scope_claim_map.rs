@@ -52,7 +52,11 @@ fn is_reserved_claim(name: &str) -> bool {
         .iter()
         .chain(AUTHN_CLAIM_NAMES.iter())
         .any(|r| name.eq_ignore_ascii_case(r))
-        || name.ends_with(AUTH_EVENT_ID_CLAIM_PATH)
+        || name
+            .len()
+            .checked_sub(AUTH_EVENT_ID_CLAIM_PATH.len())
+            .and_then(|at| name.as_bytes().get(at..))
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(AUTH_EVENT_ID_CLAIM_PATH.as_bytes()))
         || name.eq_ignore_ascii_case(event_id)
         || is_forbidden_claim_name(name)
 }

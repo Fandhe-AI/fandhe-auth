@@ -92,6 +92,10 @@ fn rejects_each_invalid_case_without_leaking_input() {
             ScopeClaimMapError::ReservedClaim { index: 0 },
         ),
         (
+            cfg(&[("p", &["https://i.example/claims/AUTH_EVENT_ID"])]),
+            ScopeClaimMapError::ReservedClaim { index: 0 },
+        ),
+        (
             cfg(&[("p", &["Groups"])]),
             ScopeClaimMapError::ReservedClaim { index: 0 },
         ),
