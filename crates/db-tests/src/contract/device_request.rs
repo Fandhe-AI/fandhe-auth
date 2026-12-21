@@ -8,7 +8,7 @@ use super::{StoreFuture, join_all};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     DeviceRequestId, DeviceRequestState, DeviceRequestStep, DeviceRequestStore, NewDeviceRequest,
-    Rejection, StoreError,
+    Rejection, StoreError, UserCodeHmac,
 };
 
 /// 同時に出す承認の本数。
@@ -24,6 +24,11 @@ const ID_TAG: u8 = 0xA5;
 const TAG_EXCHANGE: u8 = 0xA6;
 const TAG_AFTER_END: u8 = 0xA7;
 const TAG_REVERSE: u8 = 0xA8;
+/// ユーザーコードの一意性のケースの印（`user_code_cases`）。
+const TAG_UC_COLLIDE: u8 = 0xA9;
+const TAG_UC_RACE: u8 = 0xAA;
+const TAG_UC_DISTINCT: u8 = 0xAB;
+const TAG_UC_SAME_ID: u8 = 0xAC;
 /// 渡す現在時刻（時計は読まない。AUDB-16）。
 const NOW_MS: i64 = 1_700_000_000_000;
 /// 期限（`NOW_MS` の 5 分後）。
@@ -401,5 +406,180 @@ fn no_reverse_transition<S: DeviceRequestStore>(store: &S) -> CaseFuture<'_> {
             }
         }
         Ok(())
+    })
+}
+
+/// 同時に出すユーザーコードの開始の本数。
+const UC_STARTERS: usize = 64;
+/// 異なる HMAC を同時に保存する本数。
+const UC_DISTINCT: usize = 256;
+
+/// ユーザーコードの一意性のケース表（DGRT-23・SECR-34。ADB の番号は無い）。`cases` とは別の表で、`suite` には結線しない。
+///
+/// 終端・期限切れの要求が持つ HMAC の再使用は縛らない（契約が実装に任せる。未決）。
+pub fn user_code_cases<S: DeviceRequestStore>() -> Vec<Case<S>> {
+    vec![
+        Case {
+            id: "DGRT-23",
+            run: user_code_collides_with_live_request::<S>,
+        },
+        Case {
+            id: "DGRT-23",
+            run: concurrent_same_user_code_one_winner::<S>,
+        },
+        Case {
+            id: "DGRT-23",
+            run: distinct_user_codes_never_collide::<S>,
+        },
+        Case {
+            id: "DGRT-23",
+            run: same_id_is_already_registered_not_collision::<S>,
+        },
+    ]
+}
+
+/// 印と連番だけで決まるバイト列。鍵も平文も無い。
+fn make_hmac(tag: u8, n: u64) -> UserCodeHmac {
+    let mut raw = [tag; 32];
+    raw[24..].copy_from_slice(&n.to_be_bytes());
+    UserCodeHmac::new(raw)
+}
+
+async fn start_uc<S: DeviceRequestStore>(
+    store: &S,
+    id: &DeviceRequestId,
+    hmac: &UserCodeHmac,
+) -> Result<(), StoreError> {
+    store
+        .insert_unique_user_code(
+            &NewDeviceRequest::new(id.clone(), EXPIRES_AT_MS),
+            hmac,
+            NOW_MS,
+        )
+        .await
+}
+
+/// DGRT-23: 有効な（待機・承認）要求と同じ HMAC の開始は `Collision`。保存されず、保持側は変わらない。
+fn user_code_collides_with_live_request<S: DeviceRequestStore>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let first = make_id(TAG_UC_COLLIDE, 0)?;
+        let hmac = make_hmac(TAG_UC_COLLIDE, 0);
+        start_uc(store, &first, &hmac)
+            .await
+            .map_err(|_| "first start failed".to_string())?;
+        for (n, approve) in [(1u64, false), (2, true)] {
+            if approve {
+                expect_ok(store, &first, Op::Approve, NOW_MS).await?;
+            }
+            let second = make_id(TAG_UC_COLLIDE, n)?;
+            match start_uc(store, &second, &hmac).await {
+                Err(StoreError::Rejected(Rejection::Collision)) => {}
+                Ok(()) => return Err("colliding start succeeded".to_string()),
+                Err(_) => return Err("colliding start: wrong result".to_string()),
+            }
+            match store.device_request_state(&second, NOW_MS).await {
+                Ok(None) => {}
+                _ => return Err("colliding request was stored".to_string()),
+            }
+            let want = if approve {
+                DeviceRequestState::Approved
+            } else {
+                DeviceRequestState::Pending
+            };
+            expect_state(store, &first, NOW_MS, want).await?;
+        }
+        Ok(())
+    })
+}
+
+/// DGRT-23: 同じ HMAC・別々の ID の開始 64 本を同時に出す試行を 100 回行い、成功がちょうど 1 件、
+/// 残りは全て `Collision`、`Pending` と見える要求がちょうど 1 件であること。
+fn concurrent_same_user_code_one_winner<S: DeviceRequestStore>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for attempt in 0..ATTEMPTS {
+            let fail = |m: String| format!("attempt {attempt}: {m}");
+            let hmac = make_hmac(TAG_UC_RACE, attempt as u64);
+            let ids = (0..UC_STARTERS)
+                .map(|i| make_id(TAG_UC_RACE, (attempt * UC_STARTERS + i) as u64))
+                .collect::<Result<Vec<_>, _>>()?;
+            let reqs: Vec<NewDeviceRequest> = ids
+                .iter()
+                .map(|id| NewDeviceRequest::new(id.clone(), EXPIRES_AT_MS))
+                .collect();
+            let futs: Vec<StoreFuture<'_>> = reqs
+                .iter()
+                .map(|r| -> StoreFuture<'_> {
+                    Box::pin(store.insert_unique_user_code(r, &hmac, NOW_MS))
+                })
+                .collect();
+            let results = join_all(futs).await;
+            let ok = results.iter().filter(|r| r.is_ok()).count();
+            let collided = results
+                .iter()
+                .filter(|r| matches!(r, Err(StoreError::Rejected(Rejection::Collision))))
+                .count();
+            if ok != 1 || collided != UC_STARTERS - 1 {
+                return Err(fail(format!(
+                    "success={ok} collision={collided} of {UC_STARTERS}"
+                )));
+            }
+            let mut pending = 0;
+            for id in &ids {
+                match store.device_request_state(id, NOW_MS).await {
+                    Ok(Some(DeviceRequestState::Pending)) => pending += 1,
+                    Ok(None) => {}
+                    _ => return Err(fail("unexpected state".to_string())),
+                }
+            }
+            if pending != 1 {
+                return Err(fail(format!("pending={pending}")));
+            }
+        }
+        Ok(())
+    })
+}
+
+/// DGRT-23: 異なる HMAC の開始 256 本を同時に出すと全て成功する（偽の衝突 0 件）。
+fn distinct_user_codes_never_collide<S: DeviceRequestStore>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let pairs = (0..UC_DISTINCT)
+            .map(|i| {
+                Ok((
+                    make_id(TAG_UC_DISTINCT, i as u64)?,
+                    make_hmac(TAG_UC_DISTINCT, i as u64),
+                ))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let reqs: Vec<NewDeviceRequest> = pairs
+            .iter()
+            .map(|(id, _)| NewDeviceRequest::new(id.clone(), EXPIRES_AT_MS))
+            .collect();
+        let futs: Vec<StoreFuture<'_>> = reqs
+            .iter()
+            .zip(&pairs)
+            .map(|(r, (_, h))| -> StoreFuture<'_> {
+                Box::pin(store.insert_unique_user_code(r, h, NOW_MS))
+            })
+            .collect();
+        let ok = join_all(futs).await.iter().filter(|r| r.is_ok()).count();
+        if ok != UC_DISTINCT {
+            return Err(format!("success={ok} of {UC_DISTINCT}"));
+        }
+        Ok(())
+    })
+}
+
+/// DGRT-23・AUDB-30: 同じ ID・別の HMAC の 2 本目は `AlreadyRegistered` で、`Collision` ではない。
+fn same_id_is_already_registered_not_collision<S: DeviceRequestStore>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let id = make_id(TAG_UC_SAME_ID, 0)?;
+        start_uc(store, &id, &make_hmac(TAG_UC_SAME_ID, 0))
+            .await
+            .map_err(|_| "first start failed".to_string())?;
+        match start_uc(store, &id, &make_hmac(TAG_UC_SAME_ID, 1)).await {
+            Err(StoreError::Rejected(Rejection::AlreadyRegistered)) => Ok(()),
+            Ok(()) => Err("same id succeeded".to_string()),
+            Err(_) => Err("same id: wrong result".to_string()),
+        }
     })
 }
