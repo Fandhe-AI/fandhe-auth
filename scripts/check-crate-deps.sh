@@ -235,7 +235,7 @@ for i in "${!members[@]}"; do
     publish_args+=("${pcat}" "${member_dirs[$i]}")
   fi
 done
-publish_out="$(python3 -I -c "${PUBLISH_PY}" "${ROOT_DIR}" "${publish_args[@]}")" || {
+publish_out="$(python3 -I -c "${PUBLISH_PY}" "${ROOT_DIR}" ${publish_args[@]+"${publish_args[@]}"})" || {
   log "error: publish setting inspection failed"
   exit 2
 }
