@@ -108,10 +108,7 @@ fn ocl10_one_over_without_the_mark_is_outside_the_exception() {
         u64::MAX,
         300,
     );
-    match r {
-        Ok(regs) => assert_eq!(regs.len(), 1),
-        Err(e) => assert!(!is_exception_rejection(&e)),
-    }
+    assert_eq!(r.expect("loads without the mark").len(), 1);
 }
 
 #[test]
