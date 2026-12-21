@@ -6,11 +6,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+use super::storage_dump_recovery::{RecoveryOutcomes, recovery_codes};
 use super::{rand_secret, sha256};
 use fandhe_auth_adapter_pg::{
-    PgAuthCodeStore, PgDeviceRequestStore, PgInvitationStore, PgSessionStore,
+    PgAuthCodeStore, PgDeviceRequestStore, PgInvitationStore, PgRecoveryCodeStore, PgSessionStore,
     install_auth_code_schema, install_device_request_schema, install_invitation_schema,
-    install_session_schema, install_token_schema,
+    install_recovery_code_schema, install_session_schema, install_token_schema,
 };
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeBinding, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, ChangeKind,
@@ -36,11 +37,13 @@ pub const PER_KIND: usize = 1_000;
 pub const GROUP: usize = 200;
 pub const STAGE: &str = "task504-storage-run";
 /// 期限より前の時刻と、後の時刻。
-const BEFORE: i64 = 100;
+pub const BEFORE: i64 = 100;
+/// 失効・再発行の時刻。
+pub const REVOKE_AT: i64 = 600;
 const AFTER: i64 = 90_000;
 const EXPIRY: i64 = 50_000;
 
-type Issued = Vec<(RegistryKind, SecretString)>;
+pub type Issued = Vec<(RegistryKind, SecretString)>;
 
 /// 群ごとの操作の結果の数（値は持たない）。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +60,10 @@ pub struct Outcomes {
 pub struct IssuedRun {
     pub registry: ValueRegistry,
     pub outcomes: BTreeMap<&'static str, Outcomes>,
+    /// 復旧コードの操作の数（期限が無いので `outcomes` には混ぜない。TASK-505 4/6）。
+    pub recovery: RecoveryOutcomes,
+    /// 復旧コードの手つかずの 1 本の秘密部。陽性対照の期待値の計算だけに使い、出さない。
+    pub recovery_probe: SecretString,
 }
 
 fn is_expired<T>(r: &Result<T, StoreError>) -> bool {
@@ -375,7 +382,7 @@ async fn device_requests(pool: &PgPool) -> (Issued, Outcomes) {
     (issued, o)
 }
 
-/// 5 種の表を入れる。
+/// 6 種の表を入れる。
 pub async fn install_schemas(pool: &PgPool) {
     install_session_schema(pool).await.expect("session schema");
     install_token_schema(pool).await.expect("token schema");
@@ -384,6 +391,9 @@ pub async fn install_schemas(pool: &PgPool) {
     install_device_request_schema(pool)
         .await
         .expect("device schema");
+    install_recovery_code_schema(pool)
+        .await
+        .expect("recovery schema");
 }
 
 /// 表を入れて全種類を流す（参照実装の store）。
@@ -394,12 +404,14 @@ pub async fn run_all(pool: &PgPool) -> IssuedRun {
 
 /// 全種類を流す。refresh だけ渡された store で流す。種類の中は順に、種類どうしは並行に流す。
 pub async fn run_with<S: TokenStore + RefreshSeed>(pool: &PgPool, tokens: &S) -> IssuedRun {
-    let (s, r, c, i, d) = tokio::join!(
+    let recovery_store = PgRecoveryCodeStore::new(pool.clone());
+    let (s, r, c, i, d, (rv_issued, recovery, recovery_probe)) = tokio::join!(
         sessions(pool),
         refreshes(tokens),
         auth_codes(pool),
         invitations(pool),
         device_requests(pool),
+        recovery_codes(&recovery_store),
     );
     let stage = StageLabel::new(STAGE).expect("stage");
     let mut registry = ValueRegistry::new();
@@ -416,7 +428,15 @@ pub async fn run_with<S: TokenStore + RefreshSeed>(pool: &PgPool, tokens: &S) ->
         }
         outcomes.insert(name, o);
     }
-    IssuedRun { registry, outcomes }
+    for (kind, v) in rv_issued {
+        registry.record_value(kind, &stage, &v).expect("record");
+    }
+    IssuedRun {
+        registry,
+        outcomes,
+        recovery,
+        recovery_probe,
+    }
 }
 
 /// プレーンのダンプの `COPY public.<名前> (` の行から表の名前だけを取る（行の中身は返さない）。
