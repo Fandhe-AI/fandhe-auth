@@ -7,9 +7,15 @@
 #[cfg(unix)]
 pub mod conformance;
 #[cfg(unix)]
+pub mod handle_less;
+#[cfg(unix)]
 pub mod invite_host;
 #[cfg(unix)]
 pub mod invite_record;
+#[cfg(unix)]
+pub mod nojs_host;
+#[cfg(unix)]
+pub mod nojs_record;
 #[cfg(unix)]
 pub mod passkey;
 #[cfg(unix)]

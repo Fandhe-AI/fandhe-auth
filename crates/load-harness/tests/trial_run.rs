@@ -11,6 +11,10 @@ use std::time::Duration;
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
 
+use fandhe_auth_it_harness::scan_registry::{RegistryKind, StageLabel, ValueRegistry};
+use fandhe_auth_it_harness::secret_scan::{
+    CheckedScan, ScanPlan, Surface, SurfaceKind, builtin_control, checked_scan,
+};
 use fandhe_auth_it_harness::{ComponentKind, Harness, HarnessConfig, RpStubComponent, VersionInfo};
 use fandhe_auth_load_harness::{
     ApprovedValues, CallResult, ComparisonValue, ComponentConditions, ConditionComponent,
@@ -25,6 +29,8 @@ use fandhe_auth_secret::SecretString;
 /// 照合済みの本文を挟む固定の行。`scripts/load-trial.sh` の同名の文字列と一致させる。
 const PRINT_BEGIN: &str = "-----BEGIN LOAD RECORD BODY-----";
 const PRINT_END: &str = "-----END LOAD RECORD BODY-----";
+const SCAN_BEGIN: &str = "-----BEGIN SECRET SCAN REPORT-----";
+const SCAN_END: &str = "-----END SECRET SCAN REPORT-----";
 const T0: u64 = 1_000;
 const HOST_MARK: &str = "load-canary-host.example.test";
 const CLIENT_MARK: &str = "load-canary-client.test";
@@ -65,7 +71,7 @@ const META: [&str; 6] = [
 
 /// 主試験の本体。記録を書いて検査し、停止と後片付けまで済ませてから、記録の本文と照合の登録簿を返す。
 /// 主試験と、本文を出す専用の試験（`print_checked_load_record_body`）が同じ試行を使い回す。
-fn run_small_trial() -> (String, Vec<SecretString>) {
+fn run_small_trial() -> (String, Vec<SecretString>, CheckedScan) {
     // 照合の登録簿は、stub へ実際に渡す設定そのもの（同じインスタンス）から、渡す前に作る。
     let cfg = rp_config();
     // 署名鍵は試験の側で作り、秘密値（PKCS#8 の全文と `d`）を登録簿に足す（#6050・SECR-23・AAUD-30）。
@@ -226,17 +232,81 @@ fn run_small_trial() -> (String, Vec<SecretString>) {
         &registry,
     );
 
+    // 後処理: 消す前の 3 ファイルと標準出力へ出す本文を、同じ入口の走査に通す（AAUD-30・AAUD-31・TASK-500 5/6）。
+    let files = [&path, &path2, &it_path];
+    let mut surfaces: Vec<Surface> = files
+        .iter()
+        .map(|p| Surface::file(SurfaceKind::ResultFile, p.as_path()))
+        .collect();
+    surfaces.push(Surface::bytes(SurfaceKind::Log, text.clone().into_bytes()));
+    let scan = post_scan(
+        &key_secrets,
+        &[path.as_path(), path2.as_path(), it_path.as_path()],
+        surfaces,
+        vec![SurfaceKind::Log, SurfaceKind::ResultFile],
+    );
+
     running.stop().unwrap();
     std::fs::remove_file(&path).unwrap();
     std::fs::remove_file(&path2).unwrap();
     std::fs::remove_file(&it_path).unwrap();
 
-    (text, registry)
+    (text, registry, scan)
+}
+
+/// `CARGO_TARGET_TMPDIR` 配下に、試験ごとに別名（プロセス番号・時刻・連番）の専用ディレクトリを作る。消すのは呼び出し側。
+fn tempdir_in_target() -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "load-postscan-{}-{nanos}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// 試験の後処理の走査（AAUD-30・AAUD-31）。登録簿は成果物の外（`temp_dir` 配下の自動採番の専用ディレクトリ）にモード 600 で書いて読み戻し、
+/// 検出力の対照つきの入口 `checked_scan` に通す。`scan()` 単独の 0 を合格にしない。
+/// 設定の 4 欄は対応する種類が無いため、局所の照合（`assert_no_leak`・`printable_body`）に残す。
+fn post_scan(
+    key_secrets: &[SecretString],
+    placement: &[&Path],
+    surfaces: Vec<Surface>,
+    expected: Vec<SurfaceKind>,
+) -> CheckedScan {
+    let stage = StageLabel::new("load-trial").unwrap();
+    let mut reg = ValueRegistry::new();
+    for (kind, s) in [
+        RegistryKind::SigningKeyPkcs8,
+        RegistryKind::SigningKeyScalar,
+    ]
+    .into_iter()
+    .zip(key_secrets)
+    {
+        reg.record_bytes(kind, &stage, &secret_raw(s)).unwrap();
+    }
+    // 登録簿の置き場は workspace の外が要件（`check_placement`）。名前は write_new が自動採番する。
+    let file = reg.write_new(&std::env::temp_dir(), placement).unwrap();
+    let read = ValueRegistry::read_from(file.path()).unwrap();
+    let plan = ScanPlan {
+        expected_stages: vec![stage],
+        expected_surfaces: expected,
+        registry_path: Some(file.path().to_path_buf()),
+    };
+    let out = checked_scan(&read, &plan, &surfaces, &builtin_control());
+    file.close().unwrap();
+    out
 }
 
 #[test]
 fn small_trial_run_writes_record_without_requirement_values() {
-    let (text, registry) = run_small_trial();
+    let (text, registry, scan) = run_small_trial();
+    assert!(scan.exit_code() == 0, "post-trial secret scan did not pass");
     // 出す本文そのものを秘密値の各表現の照合（`printable_body`）に通せることを、本文を出さずに確かめる（SECR-23）。
     // 本文を出すかどうかは環境変数・設定に依らない。出す入口は下の `#[ignore]` の試験だけ。
     assert!(
@@ -251,12 +321,66 @@ fn small_trial_run_writes_record_without_requirement_values() {
 #[test]
 #[ignore = "prints the checked record body; run via make load-trial"]
 fn print_checked_load_record_body() {
-    let (text, registry) = run_small_trial();
+    let (text, registry, scan) = run_small_trial();
+    assert!(scan.exit_code() == 0, "post-trial secret scan did not pass");
     // SECR-23・AAUD-30: 標準出力へ渡す本文そのものを、登録簿（設定の 4 欄に入れた値の全文と、署名鍵の秘密値 2 件〔PKCS#8 の全文・`d`〕）の
     // 生・base64・base64url・16 進の各形と JWT の形で走査する。一致したら本文を出さず失敗させる。
     let body = printable_body(&text, &registry).unwrap();
     // `scripts/load-trial.sh` が照合済みの本文を見分けるための固定の開始行・終了行（ちょうど 1 区画だけ出す）。
     println!("{PRINT_BEGIN}\n{body}{PRINT_END}");
+}
+
+/// 後処理の結果の要約（固定の語彙と件数だけ）を固定の区画で出す専用の試験。`make scan-report`
+/// （`scripts/scan-report.sh`）が `--ignored --exact` で選んだときだけ出す。環境変数では切り替えない（DPOL-32）。
+#[test]
+#[ignore = "prints the checked scan report; run via make scan-report"]
+fn print_checked_scan_report() {
+    let (_text, _registry, scan) = run_small_trial();
+    assert!(scan.exit_code() == 0, "post-trial secret scan did not pass");
+    println!("{SCAN_BEGIN}\n{}{SCAN_END}", scan.summary());
+}
+
+/// 後処理の入口は、登録した値の混入を 1、面の種類の欠けを 2 にし、0 にしない。
+#[test]
+fn post_scan_fails_on_leak_and_missing_surface() {
+    let (_key, key_secrets) = signing_key_with_secrets("kid-post-scan.test");
+    // 作って消す専用ディレクトリ（名前は自動採番。共有の temp に置かない）。
+    let tmp = tempdir_in_target();
+    let p = tmp.join("result.txt");
+    std::fs::write(&p, b"clean result file\n").unwrap();
+    let leak = secret_raw(&key_secrets[1])
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    let both = vec![SurfaceKind::Log, SurfaceKind::ResultFile];
+    let surfaces = |log: Vec<u8>| {
+        vec![
+            Surface::file(SurfaceKind::ResultFile, p.as_path()),
+            Surface::bytes(SurfaceKind::Log, log),
+        ]
+    };
+    let clean = post_scan(
+        &key_secrets,
+        &[p.as_path()],
+        surfaces(b"ok\n".to_vec()),
+        both.clone(),
+    );
+    let hit = post_scan(
+        &key_secrets,
+        &[p.as_path()],
+        surfaces(format!("x={leak}\n").into_bytes()),
+        both.clone(),
+    );
+    let missing = post_scan(
+        &key_secrets,
+        &[p.as_path()],
+        vec![Surface::bytes(SurfaceKind::Log, b"ok\n".to_vec())],
+        both,
+    );
+    std::fs::remove_dir_all(&tmp).unwrap();
+    assert!(clean.exit_code() == 0, "clean surfaces were not 0");
+    assert!(hit.exit_code() == 1, "registered value was not detected");
+    assert!(missing.exit_code() == 2, "missing surface kind was not 2");
 }
 
 /// 主試験の照合の登録簿: 設定の 4 欄と、署名鍵の秘密値（PKCS#8 の全文・`d`）。
@@ -384,7 +508,7 @@ fn it_record_started_line(r: &fandhe_auth_it_harness::RunRecord) -> String {
 // （`signing_key_with_secrets`。#6050）。書き出した 3 種のファイル（it-run の記録・負荷の記録・再書き出し）はすべて
 // 読み戻して照合する。形の一覧からの独立は固定ベクトルの試験で見る（#6039）。残りは、実環境の走査。
 // 実環境の走査は組込み先の担当（AAUD-30 の 2026-10-30 の追記）。
-// TODO(TASK-500): ハーネスの出力を it-harness の `checked_scan` の後処理へ結線する（AAUD-30・AAUD-31。#1392）。
+// 後処理の走査は `post_scan`（`run_small_trial` の末尾）が `checked_scan` で行う（AAUD-30・AAUD-31）。
 // 出力の面の秘密値の扱いは TASK-518（SECR-23。#1407）。
 
 /// 実行時に乱数から作る 16 バイトの値（固定の値をソースに置かない）。`RandomState` は実行ごとに種が変わる。

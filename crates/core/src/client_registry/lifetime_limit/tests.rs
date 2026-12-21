@@ -2,7 +2,8 @@
 //! 60・61・500・501 は試験の値で、要件の値ではない。(ウ) 境界ちょうどの受理は `accept_tests`（#459）。
 
 use super::{
-    CommonLifetimeMax, DECLARED_ITEM, ITEM, LifetimeLimitReason as R, check_lifetime_limit,
+    CommonLifetimeMax, DECLARED_ITEM, FirstPartyRpLifetimeMax, ITEM, LifetimeLimitReason as R,
+    check_lifetime_limit,
 };
 use crate::client_registry::load::{
     LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError,
@@ -50,10 +51,11 @@ fn load_registrations(
         entries,
         ProviderProfile::Production,
         CommonLifetimeMax::new(u64::MAX),
+        FirstPartyRpLifetimeMax::new(u64::MAX),
     )
 }
 
-const REQUIRED_NAMES: [&str; 10] = [
+pub(super) const REQUIRED_NAMES: [&str; 10] = [
     "client_id",
     "client_name",
     "client_type",
@@ -183,6 +185,7 @@ fn ocl7_loader_rejects_declared_max_over_common_max() {
         vec![entry("a", 1, 500), entry("b", 1, 501), entry("c", 1, 500)],
         ProviderProfile::Production,
         CommonLifetimeMax::new(500),
+        FirstPartyRpLifetimeMax::new(u64::MAX),
     )
     .expect_err("must reject all");
     assert_eq!(e.index(), 1);
@@ -194,7 +197,8 @@ fn ocl7_loader_rejects_declared_max_over_common_max() {
         load_with_limit(
             vec![entry("a", 1, 500)],
             ProviderProfile::Production,
-            CommonLifetimeMax::new(500)
+            CommonLifetimeMax::new(500),
+            FirstPartyRpLifetimeMax::new(u64::MAX),
         )
         .is_ok()
     );
@@ -206,6 +210,7 @@ fn ocl7_common_max_rejection_text_does_not_contain_the_values() {
         vec![entry("a", 1, 7_654_321)],
         ProviderProfile::Production,
         CommonLifetimeMax::new(1_234_567),
+        FirstPartyRpLifetimeMax::new(u64::MAX),
     )
     .map(|_| ());
     let e = e.expect_err("reject");

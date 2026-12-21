@@ -4,7 +4,7 @@
 use fandhe_auth_secret::SecretString;
 
 use super::client_name::RejectionReason;
-use super::lifetime_limit::CommonLifetimeMax;
+use super::lifetime_limit::{CommonLifetimeMax, FirstPartyRpLifetimeMax};
 use super::load::{
     LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError,
     RegistrationValue as V, UnknownItem, load_registrations as load_with_limit,
@@ -22,7 +22,12 @@ fn load_with_profile(
     entries: Vec<RegistrationEntry>,
     profile: ProviderProfile,
 ) -> Result<LoadedRegistrations, RegistrationLoadError> {
-    load_with_limit(entries, profile, CommonLifetimeMax::new(u64::MAX))
+    load_with_limit(
+        entries,
+        profile,
+        CommonLifetimeMax::new(u64::MAX),
+        FirstPartyRpLifetimeMax::new(u64::MAX),
+    )
 }
 
 /// 本番のプロファイルで読む。
@@ -731,6 +736,18 @@ fn ocl13_loaded_userinfo_bcl_is_rejected_with_index() {
         e.to_string(),
         "registration 1: rejected item backchannel_logout_uri: must not contain user information"
     );
+}
+
+fn load_with_profile(
+    entries: Vec<RegistrationEntry>,
+    profile: ProviderProfile,
+) -> Result<LoadedRegistrations, RegistrationLoadError> {
+    load_with_limit(
+        entries,
+        profile,
+        CommonLifetimeMax::new(u64::MAX),
+        FirstPartyRpLifetimeMax::new(u64::MAX),
+    )
 }
 
 fn bcl_items(uri: &str) -> Vec<(&'static str, V)> {

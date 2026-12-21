@@ -453,6 +453,15 @@ impl DeviceRequestStore for DeviceStore {
         .await
     }
 
+    async fn insert_unique_user_code(
+        &self,
+        _: &NewDeviceRequest,
+        _: &fandhe_auth_core::db_contract::UserCodeHmac,
+        _: i64,
+    ) -> Result<(), StoreError> {
+        // 試験専用: この表では流さない。成否不明は失敗として扱う
+        Err(StoreError::Unknown)
+    }
     async fn approve_device_request(
         &self,
         id: &DeviceRequestId,

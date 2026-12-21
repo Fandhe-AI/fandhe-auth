@@ -132,6 +132,15 @@ impl DeviceRequestStore for Fake {
         };
         std::future::ready(res)
     }
+    fn insert_unique_user_code(
+        &self,
+        _: &NewDeviceRequest,
+        _: &fandhe_auth_core::db_contract::UserCodeHmac,
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        // 試験専用: この表では流さない。成否不明は失敗として扱う
+        std::future::ready(Err(StoreError::Unknown))
+    }
     fn approve_device_request(
         &self,
         id: &DeviceRequestId,
@@ -196,6 +205,14 @@ impl DeviceRequestStore for ArcStore {
         r: &NewDeviceRequest,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.0.start_device_request(r)
+    }
+    fn insert_unique_user_code(
+        &self,
+        r: &NewDeviceRequest,
+        h: &fandhe_auth_core::db_contract::UserCodeHmac,
+        n: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.0.insert_unique_user_code(r, h, n)
     }
     fn approve_device_request(
         &self,

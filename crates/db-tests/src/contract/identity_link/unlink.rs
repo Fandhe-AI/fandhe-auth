@@ -1,0 +1,545 @@
+//! 連結の解除の契約テストの本体（TASK-794 5/6。`AUDB-74`・`IDLK-8`・`IDLK-10`・`IDLK-20`）。
+//!
+//! 戻り値と読み返し（`find_linked_principal`・`list_external_identities`・`link_record_counts`）で判定する。
+//! 判定材料（passkey・接続の有効・本人の無効）は試験専用の [`IdentityLinkConditionSeed`] で準備する。
+//! 本数・回数は PoC のパラメータで要件の値ではない。ケース id・名前は仮称で人の確認待ち。
+//! 〔モック〕の合格を `AUDB-74`・`IDLK-8` の充足の根拠にしない（ACPT-7）。不合格の理由に鍵・本人の値を入れない（SECR-23〜27）。
+//! 未充足: 復元の後の再適用（`TASK-752`・`TASK-560`）、passkey の削除との同時（`TASK-753`）。
+
+use super::boundary::{IdentityLinkReadBack, IdentityLinkRecordCounts};
+use super::{Kind, PARALLEL, expect_listed, find, join_all, key, kind, link, list, who};
+use crate::runner::{Case, CaseFuture};
+use fandhe_auth_core::db_contract::{
+    ChangeKind, ExternalIdentityKey, ExternalIdentityUnlink, IdentityLinkStore,
+    IdentityUnlinkOutcome, PrincipalId, Recorded, Rejection, StoreError,
+};
+use fandhe_auth_core::external_assertion::ConnectionId;
+use std::future::Future;
+use std::pin::Pin;
+
+/// 直列のケースの試行の回数（試験の値で要件の値ではない）。
+const SERIAL: usize = 20;
+/// 同時のケースの試行の回数。
+const CONCURRENT: usize = 10;
+/// 同時に解除する本人の数。
+const IDENTITIES: usize = 32;
+
+/// 試験専用の判定材料の準備（仮称）。契約の操作ではない。既定の実装は置かない（HOST-23）。
+///
+/// 解除が数える認証手段（失効していない passkey・有効な接続）と本人の無効を、実装が同じ単位で読む材料として入れる。
+/// 判定材料の正式な入力の形は未決で、契約にしない。接続は「有効と確認済み」にするまで数えない（`IDLK-8`）。
+pub trait IdentityLinkConditionSeed: Send + Sync {
+    /// 失効していない passkey を 1 本入れる。
+    fn seed_passkey(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+    /// 接続を有効と確認済みにする。
+    fn mark_connection_active(
+        &self,
+        connection: &ConnectionId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+    /// 接続を無効化する。連結の行は消さない（`IDLK-10`）。
+    fn mark_connection_inactive(
+        &self,
+        connection: &ConnectionId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+    /// 本人を無効化する。
+    fn mark_principal_inactive(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+}
+
+type UnlinkResult = Result<IdentityUnlinkOutcome, StoreError>;
+type UnlinkFuture<'a> = Pin<Box<dyn Future<Output = UnlinkResult> + Send + 'a>>;
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum UKind {
+    Unlinked,
+    NotLinked,
+    Last,
+    Other,
+}
+
+fn ukind(r: &UnlinkResult) -> UKind {
+    match r {
+        Ok(IdentityUnlinkOutcome::Unlinked) => UKind::Unlinked,
+        Ok(IdentityUnlinkOutcome::NotLinked) => UKind::NotLinked,
+        Err(StoreError::Rejected(Rejection::LastLoginMethod)) => UKind::Last,
+        // `Unsupported`・`Retryable`・`Unknown`・ほかの拒否は不合格（AUDB-6・AUDB-28・AUDB-30）。
+        _ => UKind::Other,
+    }
+}
+
+/// 解除と連結の結果をまとめて待つための和。
+enum Mixed {
+    Unlink(UnlinkResult),
+    Link(super::LinkResult),
+}
+
+fn ucount(rs: &[UnlinkResult], k: UKind) -> usize {
+    rs.iter().filter(|r| ukind(r) == k).count()
+}
+
+/// 解除を 1 回出す。
+pub(super) fn unlink<'a, S: IdentityLinkStore>(
+    store: &'a S,
+    principal: &PrincipalId,
+    key: &ExternalIdentityKey,
+) -> UnlinkFuture<'a> {
+    let u = ExternalIdentityUnlink::new(principal.clone(), key.clone());
+    Box::pin(store.unlink_external_identity(Recorded::new(u, ChangeKind::Unlink)))
+}
+
+pub(super) async fn counts<S: IdentityLinkReadBack>(
+    store: &S,
+    ctx: &str,
+) -> Result<IdentityLinkRecordCounts, String> {
+    store
+        .link_record_counts()
+        .await
+        .map_err(|_| format!("{ctx}: read back failed"))
+}
+
+fn seeded(r: Result<(), StoreError>, ctx: &str) -> Result<(), String> {
+    r.map_err(|_| format!("{ctx}: seed failed"))
+}
+
+/// 連結して `Linked` を確かめる。
+async fn linked<S: IdentityLinkStore>(
+    store: &S,
+    p: &PrincipalId,
+    k: &ExternalIdentityKey,
+    ctx: &str,
+) -> Result<(), String> {
+    if kind(&link(store, p, k).await) != Kind::Linked {
+        return Err(format!("{ctx}: link is not Linked"));
+    }
+    Ok(())
+}
+
+async fn expect_unlink<S: IdentityLinkStore>(
+    store: &S,
+    p: &PrincipalId,
+    k: &ExternalIdentityKey,
+    want: UKind,
+    ctx: &str,
+) -> Result<(), String> {
+    if ukind(&unlink(store, p, k).await) != want {
+        return Err(format!("{ctx}: unexpected unlink result"));
+    }
+    Ok(())
+}
+
+/// 連結の行 `want` が残り、記録が `before` のままであること。
+async fn expect_untouched<S: IdentityLinkStore + IdentityLinkReadBack>(
+    store: &S,
+    p: &PrincipalId,
+    k: &ExternalIdentityKey,
+    before: IdentityLinkRecordCounts,
+    ctx: &str,
+) -> Result<(), String> {
+    if find(store, k, ctx).await?.as_ref() != Some(p) {
+        return Err(format!("{ctx}: link was changed"));
+    }
+    expect_listed(store, p, k, 1, ctx).await?;
+    if counts(store, ctx).await? != before {
+        return Err(format!("{ctx}: record count changed"));
+    }
+    Ok(())
+}
+
+/// 連結の解除の契約のケース表（`AUDB-74`・`IDLK-8`・`IDLK-10`・`IDLK-20`）。
+pub fn unlink_cases<S: IdentityLinkStore + IdentityLinkConditionSeed + IdentityLinkReadBack>()
+-> Vec<Case<S>> {
+    vec![
+        Case {
+            id: "AUDB-74/unlink-last-method-rejected",
+            run: last_method_rejected::<S>,
+        },
+        Case {
+            id: "AUDB-74/unlink-with-passkey",
+            run: with_passkey::<S>,
+        },
+        Case {
+            id: "AUDB-74/unlink-other-active-link",
+            run: other_active_link::<S>,
+        },
+        Case {
+            id: "AUDB-74/unlink-inactive-connection-not-counted",
+            run: inactive_connection_not_counted::<S>,
+        },
+        Case {
+            id: "AUDB-74/unlink-unconfirmed-connection-not-counted",
+            run: unconfirmed_connection_not_counted::<S>,
+        },
+        Case {
+            id: "AUDB-74/unlink-other-principal-not-linked",
+            run: other_principal_not_linked::<S>,
+        },
+        Case {
+            id: "AUDB-74/unlink-exact-match",
+            run: exact_match::<S>,
+        },
+        Case {
+            id: "AUDB-74/unlink-concurrent-two-identities",
+            run: concurrent_two_identities::<S>,
+        },
+        Case {
+            id: "AUDB-74/unlink-concurrent-same",
+            run: concurrent_same::<S>,
+        },
+        Case {
+            id: "AUDB-74/unlink-and-link-serial",
+            run: unlink_and_link_serial::<S>,
+        },
+        Case {
+            id: "AUDB-74/relink-after-unlink",
+            run: relink_after_unlink::<S>,
+        },
+        Case {
+            id: "AUDB-74/link-inactive-principal-rejected",
+            run: link_inactive_principal_rejected::<S>,
+        },
+    ]
+}
+
+/// IDLK-8: 有効な連結 1 件だけの本人の解除は最後の認証手段として拒否し、行も記録も変えない。
+fn last_method_rejected<S: IdentityLinkStore + IdentityLinkConditionSeed + IdentityLinkReadBack>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for n in 0..SERIAL {
+            let ctx = format!("attempt {n}");
+            let p = who(&format!("ul1-{n}"))?;
+            let k = key(&format!("ul1c-{n}"), "ul-iss", "ul-sub")?;
+            linked(store, &p, &k, &ctx).await?;
+            seeded(store.mark_connection_active(k.connection_id()).await, &ctx)?;
+            let before = counts(store, &ctx).await?;
+            expect_unlink(store, &p, &k, UKind::Last, &ctx).await?;
+            expect_untouched(store, &p, &k, before, &ctx).await?;
+        }
+        Ok(())
+    })
+}
+
+/// IDLK-8・HOST-11: passkey が残るなら解除でき、行は消え、解除の記録だけが 1 件増える。
+fn with_passkey<S: IdentityLinkStore + IdentityLinkConditionSeed + IdentityLinkReadBack>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for n in 0..SERIAL {
+            let ctx = format!("attempt {n}");
+            let p = who(&format!("ul2-{n}"))?;
+            let k = key(&format!("ul2c-{n}"), "ul-iss", "ul-sub")?;
+            seeded(store.seed_passkey(&p).await, &ctx)?;
+            linked(store, &p, &k, &ctx).await?;
+            let before = counts(store, &ctx).await?;
+            expect_unlink(store, &p, &k, UKind::Unlinked, &ctx).await?;
+            if find(store, &k, &ctx).await?.is_some() || !list(store, &p, &ctx).await?.is_empty() {
+                return Err(format!("{ctx}: link left after unlink"));
+            }
+            let after = counts(store, &ctx).await?;
+            if after.unlink != before.unlink + 1 || after.link != before.link {
+                return Err(format!("{ctx}: record count"));
+            }
+        }
+        Ok(())
+    })
+}
+
+/// IDLK-8: ほかに有効な連結が残る間は解除でき、最後の 1 件は拒否する。
+fn other_active_link<S: IdentityLinkStore + IdentityLinkConditionSeed + IdentityLinkReadBack>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for n in 0..SERIAL {
+            let ctx = format!("attempt {n}");
+            let p = who(&format!("ul3-{n}"))?;
+            let k1 = key(&format!("ul3a-{n}"), "ul-iss", "ul-sub")?;
+            let k2 = key(&format!("ul3b-{n}"), "ul-iss", "ul-sub")?;
+            for k in [&k1, &k2] {
+                linked(store, &p, k, &ctx).await?;
+                seeded(store.mark_connection_active(k.connection_id()).await, &ctx)?;
+            }
+            expect_unlink(store, &p, &k1, UKind::Unlinked, &ctx).await?;
+            let before = counts(store, &ctx).await?;
+            expect_unlink(store, &p, &k2, UKind::Last, &ctx).await?;
+            expect_untouched(store, &p, &k2, before, &ctx).await?;
+        }
+        Ok(())
+    })
+}
+
+/// IDLK-8・IDLK-10: 無効化した接続の連結は認証手段に数えず、無効化しても行は消えない。
+fn inactive_connection_not_counted<
+    S: IdentityLinkStore + IdentityLinkConditionSeed + IdentityLinkReadBack,
+>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for n in 0..SERIAL {
+            let ctx = format!("attempt {n}");
+            let p = who(&format!("ul4-{n}"))?;
+            let ka = key(&format!("ul4a-{n}"), "ul-iss", "ul-sub")?;
+            let kb = key(&format!("ul4b-{n}"), "ul-iss", "ul-sub")?;
+            for k in [&ka, &kb] {
+                linked(store, &p, k, &ctx).await?;
+                seeded(store.mark_connection_active(k.connection_id()).await, &ctx)?;
+            }
+            seeded(
+                store.mark_connection_inactive(ka.connection_id()).await,
+                &ctx,
+            )?;
+            expect_listed(store, &p, &ka, 1, &ctx).await?;
+            expect_unlink(store, &p, &kb, UKind::Last, &ctx).await?;
+            seeded(store.seed_passkey(&p).await, &ctx)?;
+            expect_unlink(store, &p, &kb, UKind::Unlinked, &ctx).await?;
+            expect_listed(store, &p, &ka, 1, &ctx).await?;
+        }
+        Ok(())
+    })
+}
+
+/// IDLK-8: 有効と確認済みにしていない接続の連結は認証手段に数えず、最後の有効な連結の解除は拒否する。
+fn unconfirmed_connection_not_counted<
+    S: IdentityLinkStore + IdentityLinkConditionSeed + IdentityLinkReadBack,
+>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for n in 0..SERIAL {
+            let ctx = format!("attempt {n}");
+            let p = who(&format!("ul12-{n}"))?;
+            let ka = key(&format!("ul12a-{n}"), "ul-iss", "ul-sub")?;
+            let kb = key(&format!("ul12b-{n}"), "ul-iss", "ul-sub")?;
+            linked(store, &p, &ka, &ctx).await?;
+            linked(store, &p, &kb, &ctx).await?;
+            seeded(store.mark_connection_active(kb.connection_id()).await, &ctx)?;
+            let before = counts(store, &ctx).await?;
+            expect_unlink(store, &p, &kb, UKind::Last, &ctx).await?;
+            expect_untouched(store, &p, &kb, before, &ctx).await?;
+            expect_listed(store, &p, &ka, 1, &ctx).await?;
+        }
+        Ok(())
+    })
+}
+
+/// THRT-25: 別の本人の鍵の解除は連結が無い扱いで、行も記録も変えない。
+fn other_principal_not_linked<
+    S: IdentityLinkStore + IdentityLinkConditionSeed + IdentityLinkReadBack,
+>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for n in 0..SERIAL {
+            let ctx = format!("attempt {n}");
+            let (a, b) = (who(&format!("ul5a-{n}"))?, who(&format!("ul5b-{n}"))?);
+            let k = key(&format!("ul5c-{n}"), "ul-iss", "ul-sub")?;
+            seeded(store.seed_passkey(&a).await, &ctx)?;
+            seeded(store.seed_passkey(&b).await, &ctx)?;
+            linked(store, &a, &k, &ctx).await?;
+            let before = counts(store, &ctx).await?;
+            expect_unlink(store, &b, &k, UKind::NotLinked, &ctx).await?;
+            expect_untouched(store, &a, &k, before, &ctx).await?;
+        }
+        Ok(())
+    })
+}
+
+/// IDLK-1: 大文字小文字だけ違う鍵では解除されない。
+fn exact_match<S: IdentityLinkStore + IdentityLinkConditionSeed + IdentityLinkReadBack>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let p = who("ul6")?;
+        seeded(store.seed_passkey(&p).await, "exact")?;
+        let k = key("ul6c", "ul-iss", "ul-sub")?;
+        linked(store, &p, &k, "exact").await?;
+        let before = counts(store, "exact").await?;
+        for other in [
+            key("ul6c", "ul-iss", "UL-SUB")?,
+            key("ul6c", "UL-ISS", "ul-sub")?,
+            key("UL6C", "ul-iss", "ul-sub")?,
+        ] {
+            expect_unlink(store, &p, &other, UKind::NotLinked, "exact").await?;
+        }
+        expect_untouched(store, &p, &k, before, "exact").await
+    })
+}
+
+/// IDLK-20 (1)・AUDB-74 (3): 有効な連結を 2 件ずつ持つ本人たちの解除を同時に出す。
+/// 本人ごとに成立はちょうど 1 件で、残りは最後の認証手段として拒否される。
+fn concurrent_two_identities<
+    S: IdentityLinkStore + IdentityLinkConditionSeed + IdentityLinkReadBack,
+>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for n in 0..CONCURRENT {
+            let ctx = format!("attempt {n}");
+            let mut ps = Vec::new();
+            let mut ks = Vec::new();
+            for i in 0..IDENTITIES {
+                let p = who(&format!("ul7-{n}-{i}"))?;
+                for c in 0..2 {
+                    let k = key(&format!("ul7c-{n}-{i}-{c}"), "ul-iss", "ul-sub")?;
+                    linked(store, &p, &k, &ctx).await?;
+                    seeded(store.mark_connection_active(k.connection_id()).await, &ctx)?;
+                    ks.push(k);
+                }
+                ps.push(p);
+            }
+            let before = counts(store, &ctx).await?;
+            let futs: Vec<UnlinkFuture<'_>> = ks
+                .iter()
+                .enumerate()
+                .map(|(j, k)| unlink(store, &ps[j / 2], k))
+                .collect();
+            let rs = join_all(futs).await;
+            for (i, p) in ps.iter().enumerate() {
+                let pair = &rs[2 * i..2 * i + 2];
+                if ucount(pair, UKind::Unlinked) != 1 || ucount(pair, UKind::Last) != 1 {
+                    return Err(format!("{ctx}: identity {i} outcome pair"));
+                }
+                if list(store, p, &ctx).await?.len() != 1 {
+                    return Err(format!("{ctx}: identity {i} remaining links"));
+                }
+            }
+            let after = counts(store, &ctx).await?;
+            if after.unlink != before.unlink + IDENTITIES || after.link != before.link {
+                return Err(format!("{ctx}: record count"));
+            }
+        }
+        Ok(())
+    })
+}
+
+/// IDLK-20・AUDB-15: 同じ解除を同時に出しても成立は 1 件で、残りは連結が無い扱い。記録は 1 件だけ。
+fn concurrent_same<S: IdentityLinkStore + IdentityLinkConditionSeed + IdentityLinkReadBack>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for n in 0..CONCURRENT {
+            let ctx = format!("attempt {n}");
+            let p = who(&format!("ul8-{n}"))?;
+            let k = key(&format!("ul8c-{n}"), "ul-iss", "ul-sub")?;
+            seeded(store.seed_passkey(&p).await, &ctx)?;
+            linked(store, &p, &k, &ctx).await?;
+            let before = counts(store, &ctx).await?;
+            let futs: Vec<UnlinkFuture<'_>> =
+                (0..PARALLEL).map(|_| unlink(store, &p, &k)).collect();
+            let rs = join_all(futs).await;
+            if ucount(&rs, UKind::Unlinked) != 1 || ucount(&rs, UKind::NotLinked) != PARALLEL - 1 {
+                return Err(format!("{ctx}: outcomes"));
+            }
+            let after = counts(store, &ctx).await?;
+            if after.unlink != before.unlink + 1 || after.link != before.link {
+                return Err(format!("{ctx}: record count"));
+            }
+        }
+        Ok(())
+    })
+}
+
+/// IDLK-20 (1): 解除と別の接続の新しい連結を同時に出す。結果と最後の状態が、どちらかの直列の順と一致する。
+fn unlink_and_link_serial<
+    S: IdentityLinkStore + IdentityLinkConditionSeed + IdentityLinkReadBack,
+>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for n in 0..CONCURRENT {
+            let ctx = format!("attempt {n}");
+            let p = who(&format!("ul9-{n}"))?;
+            let k1 = key(&format!("ul9a-{n}"), "ul-iss", "ul-sub")?;
+            let k2 = key(&format!("ul9b-{n}"), "ul-iss", "ul-sub")?;
+            linked(store, &p, &k1, &ctx).await?;
+            for k in [&k1, &k2] {
+                seeded(store.mark_connection_active(k.connection_id()).await, &ctx)?;
+            }
+            let before = counts(store, &ctx).await?;
+            let u = unlink(store, &p, &k1);
+            let l = link(store, &p, &k2);
+            let futs: Vec<Pin<Box<dyn Future<Output = Mixed> + Send + '_>>> = vec![
+                Box::pin(async move { Mixed::Unlink(u.await) }),
+                Box::pin(async move { Mixed::Link(l.await) }),
+            ];
+            let mut rs = join_all(futs).await.into_iter();
+            let (Some(Mixed::Unlink(ru)), Some(Mixed::Link(rl))) = (rs.next(), rs.next()) else {
+                return Err(format!("{ctx}: results"));
+            };
+            if kind(&rl) != Kind::Linked {
+                return Err(format!("{ctx}: concurrent link is not Linked"));
+            }
+            let listed = list(store, &p, &ctx).await?;
+            let after = counts(store, &ctx).await?;
+            let ok = match ukind(&ru) {
+                // 解除が先: 残る手段が無く拒否され、連結が後で入る。
+                UKind::Last => listed.len() == 2 && after.unlink == before.unlink,
+                // 連結が先: 解除は成立する。
+                UKind::Unlinked => listed == vec![k2.clone()] && after.unlink == before.unlink + 1,
+                _ => false,
+            };
+            if !ok || after.link != before.link + 1 {
+                return Err(format!("{ctx}: result is not a serial order"));
+            }
+        }
+        Ok(())
+    })
+}
+
+/// AUDB-74・IDLK-2: 解除の後に同じ鍵で連結し直せて、別の本人の連結は拒否され、重複は 0 件。
+fn relink_after_unlink<S: IdentityLinkStore + IdentityLinkConditionSeed + IdentityLinkReadBack>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for n in 0..SERIAL {
+            let ctx = format!("attempt {n}");
+            let (a, b) = (who(&format!("ul10a-{n}"))?, who(&format!("ul10b-{n}"))?);
+            let k = key(&format!("ul10c-{n}"), "ul-iss", "ul-sub")?;
+            seeded(store.seed_passkey(&a).await, &ctx)?;
+            let before = counts(store, &ctx).await?;
+            linked(store, &a, &k, &ctx).await?;
+            expect_unlink(store, &a, &k, UKind::Unlinked, &ctx).await?;
+            linked(store, &a, &k, &ctx).await?;
+            if kind(&link(store, &b, &k).await) != Kind::Rejected {
+                return Err(format!("{ctx}: other principal is not rejected"));
+            }
+            expect_listed(store, &a, &k, 1, &ctx).await?;
+            let after = counts(store, &ctx).await?;
+            if after.link != before.link + 2 || after.unlink != before.unlink + 1 {
+                return Err(format!("{ctx}: record count"));
+            }
+        }
+        Ok(())
+    })
+}
+
+/// AUDB-74・THRT-25: 無効な本人への連結は拒否し、行も記録も増やさない（拒否の種類は `AlreadyLinked` に寄せる。Claude の案）。
+fn link_inactive_principal_rejected<
+    S: IdentityLinkStore + IdentityLinkConditionSeed + IdentityLinkReadBack,
+>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for n in 0..SERIAL {
+            let ctx = format!("attempt {n}");
+            let p = who(&format!("ul11-{n}"))?;
+            let k = key(&format!("ul11c-{n}"), "ul-iss", "ul-sub")?;
+            seeded(store.mark_principal_inactive(&p).await, &ctx)?;
+            let before = counts(store, &ctx).await?;
+            if kind(&link(store, &p, &k).await) != Kind::Rejected {
+                return Err(format!("{ctx}: inactive principal is not rejected"));
+            }
+            if find(store, &k, &ctx).await?.is_some() || !list(store, &p, &ctx).await?.is_empty() {
+                return Err(format!("{ctx}: link left for inactive principal"));
+            }
+            if counts(store, &ctx).await? != before {
+                return Err(format!("{ctx}: record count changed"));
+            }
+        }
+        Ok(())
+    })
+}

@@ -102,6 +102,7 @@ pub enum StoreError {
 ///         Rejection::CapacityReached => 4,
 ///         Rejection::AlreadyLinked => 5,
 ///         Rejection::LastLoginMethod => 6,
+///         Rejection::Collision => 7,
 ///     }
 /// }
 /// ```
@@ -134,6 +135,10 @@ pub enum Rejection {
     AlreadyLinked,
     /// 最後の認証手段（解除の後にログインできる手段が残らない。`IDLK-8`。仮称。TASK-794 2/6）。
     LastLoginMethod,
+    /// 一意性の制約の違反による衝突（`DGRT-23`。今はユーザーコードの HMAC だけ。仮称）。
+    ///
+    /// 再試行しない契約の結果（`AUDB-30`）。作り直すかは呼び出し元が決める（`TASK-414`）。値を運ばない。
+    Collision,
 }
 
 impl fmt::Display for Rejection {
@@ -147,6 +152,7 @@ impl fmt::Display for Rejection {
             Self::CapacityReached => "capacity reached",
             Self::AlreadyLinked => "already linked",
             Self::LastLoginMethod => "last login method",
+            Self::Collision => "collision",
         })
     }
 }
@@ -179,7 +185,7 @@ impl std::error::Error for StoreError {}
 mod tests {
     use super::*;
 
-    fn every_rejection() -> [Rejection; 7] {
+    fn every_rejection() -> [Rejection; 8] {
         // 網羅の match: 列挙子が増えるとここでコンパイルが止まる
         let probe = |r: Rejection| match r {
             Rejection::AlreadyRegistered
@@ -188,7 +194,8 @@ mod tests {
             | Rejection::Reused
             | Rejection::CapacityReached
             | Rejection::AlreadyLinked
-            | Rejection::LastLoginMethod => r,
+            | Rejection::LastLoginMethod
+            | Rejection::Collision => r,
         };
         [
             probe(Rejection::AlreadyRegistered),
@@ -198,6 +205,7 @@ mod tests {
             probe(Rejection::CapacityReached),
             probe(Rejection::AlreadyLinked),
             probe(Rejection::LastLoginMethod),
+            probe(Rejection::Collision),
         ]
     }
 
@@ -239,7 +247,7 @@ mod tests {
     #[test]
     fn variants_are_distinct() {
         let all = every_kind();
-        assert_eq!(all.len(), 9);
+        assert_eq!(all.len(), 10);
         for (i, a) in all.iter().enumerate() {
             for b in &all[i + 1..] {
                 assert_ne!(a, b);
