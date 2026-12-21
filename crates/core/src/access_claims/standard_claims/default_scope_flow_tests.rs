@@ -63,6 +63,7 @@ fn entry(id: &str, default: &[&str], grantable: &[&str]) -> RegistrationEntry {
         ("declared_max_lifetime_secs", V::Integer(22)),
         ("dpop_required", V::Flag(false)),
         ("first_party_rp", V::Flag(true)),
+        ("stateless_verification_only", V::Flag(false)),
     ];
     RegistrationEntry::new(items.into_iter().map(|(n, v)| (n.to_owned(), v)).collect())
 }
