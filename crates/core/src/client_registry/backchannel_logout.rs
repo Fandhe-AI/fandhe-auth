@@ -66,14 +66,6 @@ fn host_ok(host: &str) -> bool {
     url_syntax::host_ok(host.strip_suffix('.').unwrap_or(host))
 }
 
-/// port。先頭ゼロは有効な表記として認める（`0443` は 443）。0 は拒否する。
-fn port_ok(s: &str) -> bool {
-    !s.is_empty()
-        && s.bytes().all(|b| b.is_ascii_digit())
-        && s.trim_start_matches('0').len() <= 5
-        && s.parse::<u16>().is_ok_and(|p| p != 0)
-}
-
 fn authority_ok(authority: &str) -> bool {
     if authority.is_empty() || authority.contains('@') {
         return false;
@@ -86,45 +78,25 @@ fn authority_ok(authority: &str) -> bool {
             return false;
         }
         return match inner[close + 1..].strip_prefix(':') {
-            Some(p) => port_ok(p),
+            Some(p) => url_syntax::port_ok(p),
             None => close + 1 == inner.len(),
         };
     }
-    let (host, port) = match authority.split_once(':') {
-        Some((h, p)) => (h, Some(p)),
-        None => (authority, None),
+    let Some((host, port)) = url_syntax::split_host_port(authority) else {
+        return false;
     };
-    host_ok(host) && port.is_none_or(port_ok)
-}
-
-/// authority（`//` の後から最初の `/`・`?`・`#` の手前まで）を切り出す。
-fn split_authority(rest: &str) -> (&str, &str) {
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    rest.split_at(end)
-}
-
-/// authority に `@` があればユーザー情報つき。host・port の解析より前に判定する。
-fn has_userinfo(authority: &str) -> bool {
-    authority.contains('@')
-}
-
-/// authority から port と角括弧を除いた生の host。角括弧の形（IPv6 リテラル）は `None`。
-fn raw_host(authority: &str) -> Option<&str> {
-    if authority.starts_with('[') {
-        return None;
-    }
-    Some(authority.split_once(':').map_or(authority, |(h, _)| h))
+    host_ok(host) && port.is_none_or(url_syntax::port_ok)
 }
 
 /// 開発プロファイルの http。userinfo を host の判定より前に拒否し、localhost 以外は `NotHttps`。
 fn judge_dev_http(rest: &str) -> Result<(), BackchannelLogoutReason> {
     use BackchannelLogoutReason::{Malformed, NotHttps, UserInfo};
     let rest = rest.strip_prefix("//").ok_or(Malformed)?;
-    let (authority, tail) = split_authority(rest);
-    if has_userinfo(authority) {
+    let (authority, tail) = url_syntax::split_authority(rest);
+    if url_syntax::has_userinfo(authority) {
         return Err(UserInfo);
     }
-    if !raw_host(authority).is_some_and(is_localhost_host) {
+    if !url_syntax::split_host_port(authority).is_some_and(|(h, _)| is_localhost_host(h)) {
         return Err(NotHttps);
     }
     if authority_ok(authority) && url_syntax::percent_encoding_ok(tail) {
@@ -152,8 +124,8 @@ fn judge(raw: &str, profile: ProviderProfile) -> Result<(), BackchannelLogoutRea
         return Err(NotHttps);
     }
     let rest = rest.strip_prefix("//").ok_or(Malformed)?;
-    let (authority, tail) = split_authority(rest);
-    if has_userinfo(authority) {
+    let (authority, tail) = url_syntax::split_authority(rest);
+    if url_syntax::has_userinfo(authority) {
         return Err(UserInfo);
     }
     if authority_ok(authority) && url_syntax::percent_encoding_ok(tail) {

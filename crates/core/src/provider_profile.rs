@@ -52,24 +52,14 @@ fn issuer_host_is_localhost(iss: &str) -> bool {
     if !iss.bytes().all(url_syntax::char_ok) {
         return false;
     }
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    if !url_syntax::percent_encoding_ok(&rest[end..]) {
+    let (authority, tail) = url_syntax::split_authority(rest);
+    if !url_syntax::percent_encoding_ok(tail) || url_syntax::has_userinfo(authority) {
         return false;
     }
-    let authority = &rest[..end];
-    if authority.contains('@') || authority.starts_with('[') {
+    let Some((host, port)) = url_syntax::split_host_port(authority) else {
         return false;
-    }
-    let (host, port) = match authority.split_once(':') {
-        Some((h, p)) => (h, Some(p)),
-        None => (authority, None),
     };
-    let port_ok = port.is_none_or(|p| {
-        !p.is_empty()
-            && p.bytes().all(|b| b.is_ascii_digit())
-            && p.parse::<u16>().is_ok_and(|n| n != 0)
-    });
-    port_ok && is_localhost_host(host)
+    port.is_none_or(url_syntax::port_ok) && is_localhost_host(host)
 }
 
 /// 生の host（port・角括弧を含まない）が localhost の名前か。
@@ -134,6 +124,11 @@ mod tests {
             "https://localhost:8443",
             "http://a.localhost:3000/path",
             "HTTP://LOCALHOST",
+            "http://localhost:0443",
+            "http://localhost:65535",
+            "http://localhost?x",
+            "http://localhost#f",
+            "http://localhost/a@b",
         ] {
             let p = ProviderProfile::development_for_issuer(iss);
             assert!(p.is_some_and(|p| p.is_development()), "{iss}");
@@ -151,6 +146,11 @@ mod tests {
             "http://localhost:0",
             "http://localhost:",
             "http://localhost:99999",
+            "http://localhost:000",
+            "http://localhost:065536",
+            "http://localhost:80:90",
+            "http://localhost.",
+            "http://[::1]:80",
             "http://localhost/a b",
             "http://localhost/a%zz",
             "ftp://localhost",
