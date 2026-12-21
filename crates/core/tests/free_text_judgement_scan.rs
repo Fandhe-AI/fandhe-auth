@@ -1829,7 +1829,7 @@ const CARRIER_CLASSES: [(&str, &str, &str); 57] = [
     (
         "CsrfGateRequest",
         "STRUCT",
-        "メソッド・path・Sec-Fetch-Site・Origin の値の束。完全一致の比較だけで、自由文の判定に使わない（CSRF-1）",
+        "メソッド・path・Sec-Fetch-Site・Origin・Sec-Fetch-Mode・Sec-Fetch-Dest の値の束。完全一致の比較だけで、自由文の判定に使わない（CSRF-1）",
     ),
     (
         "DecodedJws",
