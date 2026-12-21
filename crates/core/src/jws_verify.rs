@@ -17,6 +17,7 @@
 //! 検証部の間の一致（TASK-353 の 8/8。`cross_verifier_agreement_tests`）: client と同一の対照表で 78 組の判定を確かめる。下流の接続は TASK-371・ACPT-45。
 //! `typ` の取り違えの行列は `typ_confusion_tests`（SIGN-10。TASK-351 の 4/6）。外部の綴りの拒否の件数は `external_typ_tests`（SIGN-15。5/6）。
 //! 発行した 3 種類 × 2 方式の全件受理は `issued_typ_acceptance_tests`（SIGN-14。6/6）。
+//! 禁止のヘッダ項目（TASK-355 の 1/6。SIGN-16）: `verify_compact` が `typ` の次・`kid` を引く前に `crit`・`jku`・`x5u`・`jwk`・`x5c` を `forbidden_header` で拒む。`check_compact` は見ない。
 //! アクセストークン・ID トークンの必須・禁止クレームの集合（TASK-352 の 1/8・2/8。`claim_sets`）: `claims_stage` が `iss` の前に禁止 → 必須の順で照合する（`forbidden_claim`・`missing_claim`。SIGN-11・SIGN-12〔検討中。ID は案〕）。
 //! 置き場と名前は提案で、人の確認待ち（`LIB-15`・`D-2026-12-03-20`）。この型があっても
 //! SIGN-5・SIGN-6・SIGN-17 を満たしたことにはならない（ACPT-7）。
@@ -160,6 +161,9 @@ pub(crate) enum VerifyRejection {
     MissingClaim,
     /// 種別の禁止クレームがある（SIGN-11）。値は問わない。綴り `forbidden_claim` は同じく〔提案〕。
     ForbiddenClaim,
+    /// ヘッダに `crit`・`jku`・`x5u`・`jwk`・`x5c` のいずれかがある（SIGN-16。値は問わない）。
+    /// `x5c` の拒否と綴り `forbidden_header` は〔提案〕で、人の確認待ち。
+    ForbiddenHeader,
 }
 
 impl VerifyRejection {
@@ -177,6 +181,7 @@ impl VerifyRejection {
             Self::TypMismatch => "typ_mismatch",
             Self::MissingClaim => "missing_claim",
             Self::ForbiddenClaim => "forbidden_claim",
+            Self::ForbiddenHeader => "forbidden_header",
         }
     }
 }
@@ -195,6 +200,7 @@ impl fmt::Debug for VerifyRejection {
             Self::TypMismatch => "TypMismatch",
             Self::MissingClaim => "MissingClaim",
             Self::ForbiddenClaim => "ForbiddenClaim",
+            Self::ForbiddenHeader => "ForbiddenHeader",
         })
     }
 }
@@ -235,11 +241,16 @@ fn header_alg(token: &str) -> Result<String, VerifyRejection> {
         .ok_or(VerifyRejection::AlgNotAllowed)
 }
 
-/// ヘッダの `alg`・`typ`・`kid`（エスケープを解いた文字列。欠落・文字列でない値は `None`）。
+/// 最上位にあれば値によらず拒むヘッダのメンバー名（SIGN-16）。`crit` は理解する拡張を持たないため（RFC 7515 4.1.11）。
+/// `x5c` は安全側の追加〔提案〕。
+const FORBIDDEN_HEADER_MEMBERS: [&str; 5] = ["crit", "jku", "x5u", "jwk", "x5c"];
+
+/// ヘッダの `alg`・`typ`・`kid`（エスケープを解いた文字列。欠落・文字列でない値は `None`）と、禁止のメンバーの有無。
 struct ParsedHeader {
     alg: Option<String>,
     typ: Option<String>,
     kid: Option<String>,
+    forbidden: bool,
 }
 
 /// 部が 3 つちょうどのトークンのヘッダを 1 回の走査で解析する。形の崩れは `Malformed`。
@@ -264,6 +275,9 @@ fn parse_header(token: &str) -> Result<ParsedHeader, VerifyRejection> {
         alg: get("alg"),
         typ: get("typ"),
         kid: get("kid"),
+        forbidden: members
+            .iter()
+            .any(|m| FORBIDDEN_HEADER_MEMBERS.contains(&&*m.key)),
     })
 }
 
@@ -311,6 +325,8 @@ mod derived_allowlist_control_tests;
 mod exp_boundary_tests;
 #[cfg(test)]
 mod external_typ_tests;
+#[cfg(test)]
+mod forbidden_header_tests;
 #[cfg(test)]
 mod forged_alg_tests;
 #[cfg(test)]
