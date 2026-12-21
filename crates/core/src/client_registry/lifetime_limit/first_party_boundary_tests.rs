@@ -3,54 +3,16 @@
 //! 「起動」は読み込みの受理までで、待ち受けと終了コードは組込み先の範囲（`D-2026-10-30-1`）。
 //! 結果は〔モック〕の範囲で `OCL-9` を確定にしない（`ACPT-7`）。`exp − iat` の集計と共通の上限の 1 秒超は #466。
 
-use super::tests::REQUIRED_NAMES;
-use super::{
-    CommonLifetimeMax, FirstPartyRpLifetimeMax, LifetimeLimitReason as R,
-    check_first_party_rp_lifetime,
-};
+use super::first_party_tests::{entry, verdict};
+use super::{CommonLifetimeMax, FirstPartyRpLifetimeMax, LifetimeLimitReason as R};
 use crate::client_registry::load::{
-    LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError,
-    RegistrationValue as V, load_registrations,
+    LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError, load_registrations,
 };
-use crate::client_registry::tests::base;
-use crate::client_registry::{ClientType, LifetimeSecs};
 
 /// (lifetime, L) の表で、lifetime == L。
 const AT_L: [(u64, u64); 4] = [(1, 1), (60, 60), (300, 300), (86_400, 86_400)];
 /// (lifetime, L) の表で、lifetime == L + 1。
 const ONE_OVER: [(u64, u64); 4] = [(2, 1), (61, 60), (301, 300), (86_401, 86_400)];
-
-fn verdict(first_party: bool, lifetime: u64, l: u64) -> Result<(), R> {
-    let mut c = base("n", ClientType::Public);
-    c.first_party_rp = first_party;
-    c.token_lifetime_secs = LifetimeSecs(lifetime);
-    check_first_party_rp_lifetime(&c, FirstPartyRpLifetimeMax::new(l)).map_err(|e| e.reason())
-}
-
-/// 宣言した上限は寿命と同じにし、先に `ExceedsDeclaredMax` が出ないようにする。
-fn entry(id: &str, lifetime: i64, first_party: bool) -> RegistrationEntry {
-    let t = |s: &str| V::Text(s.to_owned());
-    let l = |v: &[&str]| V::TextList(v.iter().map(|s| (*s).to_owned()).collect());
-    let values = [
-        t(id),
-        t("n"),
-        t("public"),
-        l(&["https://x.example/cb"]),
-        l(&["openid"]),
-        l(&["openid"]),
-        V::Integer(lifetime),
-        V::Integer(lifetime),
-        V::Flag(false),
-        V::Flag(first_party),
-    ];
-    RegistrationEntry::new(
-        REQUIRED_NAMES
-            .iter()
-            .map(|n| (*n).to_owned())
-            .zip(values)
-            .collect(),
-    )
-}
 
 fn load(
     entries: Vec<RegistrationEntry>,
