@@ -117,7 +117,7 @@ fn a5_rejection_debug_does_not_echo_input() {
     assert!(!dbg.contains("leak-marker"));
 }
 
-fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(super) fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for e in fs::read_dir(dir).unwrap() {
         let p = e.unwrap().path();
         if p.is_dir() {
@@ -174,7 +174,7 @@ fn arm_lines(src: &str) -> usize {
         .count()
 }
 
-fn is_test_file(p: &Path) -> bool {
+pub(super) fn is_test_file(p: &Path) -> bool {
     let n = p.file_name().unwrap().to_string_lossy();
     n.ends_with("_tests.rs")
         || n == "tests.rs"
