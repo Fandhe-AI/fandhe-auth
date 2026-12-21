@@ -130,7 +130,7 @@ crate の段階と一覧の記録は `docs/records/task-714-crate-stages.md` に
 | 2 | `make test` | `cargo test --workspace --locked` | 試験を流す（現時点で試験は 0 件） |
 | 3 | `make fmt` | `cargo fmt --all` | 整形を適用する（ソースを書き換える） |
 | 4 | `make lint` | `scripts/lint.sh` | rustfmt の差分検査・clippy `-D warnings`・crate 間の依存の向き・vendored の検査・本体の禁止の依存の検査（`make lib-deps` と同じ。末尾で呼ぶ）・DB 実装への依存の検査・openssl の根・直接宣言・JWT の backend・JWT の feature の検査（`ssl-roots`・`ssl-direct`・`jwt-backend`・`jwt-features`。末尾で呼ぶ）・LGPL の例外の前提の検査（`license-exceptions`。末尾で呼ぶ）・認証コアの禁止の依存の検査（`core-deps`。末尾で呼ぶ） |
-| 5 | `make crate-deps` | `scripts/check-crate-deps.sh` | crate 間の依存の向きだけを許可表と照合する |
+| 5 | `make crate-deps` | `scripts/check-crate-deps.sh` | crate 間の依存の向きを許可表と照合し、member を `.claude/rules/coding-rust.md` の表とも照合する |
 
 約束:
 
@@ -153,7 +153,7 @@ crate の段階と一覧の記録は `docs/records/task-714-crate-stages.md` に
 | `make check` | `scripts/check.sh` | editorconfig-checker + shellcheck + 暗号の自作の走査（`make crypto-scan` と同じ）+ `ci-complete` の `needs` の検査（`make ci-needs` と同じ）+ 秘密値の型の実装の数の走査（`make secret-impl` と同じ）+ 契約テストの語と汎用 CRUD の trait の走査（`make db-contract` と同じ）+ 監査の記録の内部 ID の走査（`make audit-ids` と同じ）+ 表への書き込みの走査（`make db-writes` と同じ）+ 試験用の経路と入力の経路の走査（`make test-paths` と同じ）+ 認証コアの直接の呼び出しの走査（`make core-calls` と同じ。ソースは変更しない） |
 | `make fmt` | `cargo fmt --all` | rustfmt で整形を適用する（ソースを書き換える） |
 | `make lint` | `scripts/lint.sh` | rustfmt の差分検査 + clippy `-D warnings` + crate 間の依存の向きの検査 + vendored の検査 + 本体の禁止の依存の検査（`lib-deps`）+ DB 実装への依存の検査（`db-deps`。DPOL-7）+ openssl の根・直接宣言・JWT の backend の検査（`ssl-roots`・`ssl-direct`・`jwt-backend`。DPOL-10・DPOL-11・TASK-665 5/6）+ JWT の feature の検査（`jwt-features`。DPOL-17・TASK-669 4/4）+ LGPL の例外の前提の検査（`license-exceptions`。TASK-673 3/6）+ 認証コアの禁止の依存の検査（`core-deps`。DPOL-1・TASK-659 5/8）（CI の `lint` ジョブと同じ契約。`rsa-absent` は cargo-deny が要るため `lint` ジョブの別 step） |
-| `make crate-deps` | `scripts/check-crate-deps.sh` | crate 間の依存の向きを許可表と照合する（外部の禁止 crate は `make lib-deps`、RP 向けの DB 実装への非依存は `make db-deps`） |
+| `make crate-deps` | `scripts/check-crate-deps.sh` | crate 間の依存の向きを許可表と照合し、member と `coding-rust.md` の表の食い違いも失敗にする（外部の禁止 crate は `make lib-deps`、RP 向けの DB 実装への非依存は `make db-deps`） |
 | `make lib-deps` | `scripts/check-lib-deps.sh` | 本体の crate（core・secret・db-tests・client）の通常の依存（normal・build。既定 feature + `PROD_FEATURES`）に、禁止の crate（Plugin・組込み先・SDK・HTTP サーバー・HTTP クライアントの具象 crate（`reqwest`・`ureq`・`isahc`・`surf`）・`web-sys`・DB ドライバー・非同期ランタイム）が 0 件かを `cargo tree` で検査する（LIB-2・TASK-714）。禁止の表は〔提案〕・暫定。全 feature の走査は参考の警告。表が空・表が本体の crate 自身に当たる・対象が無い・`cargo tree` の失敗は検査不能（2）。陰性対照つき。`make lint` の末尾からも呼ぶ（#5164）。`deny.toml` の bans の一覧は TASK-668 のまま。名前は暫定 |
 | `make core-deps` | `scripts/check-core-deps.sh` | `fandhe-auth-core` の依存（推移を含む）に DPOL-1 の分類の禁止の crate が 0 件かを `cargo tree` と自己試験で確かめる（DPOL-1・TASK-659 2/8・4/8）。終了コードは 0 合格・1 違反・2 検査不能（直接実行のとき）。cargo が要るため `make check` には入れない。`make lint` の末尾で流れ、CI の lint ジョブで実行される（#1673）。名前は暫定 |
 | `make core-calls` | `scripts/check-core-calls.sh` | `fandhe-auth-core` の本番ソースに時刻・乱数・ファイル・ネットワークの直接の呼び出しが 0 件かを字句で走査する（DPOL-1・TASK-659 3/8・4/8）。git と python3 3.11 以上が要り、cargo は要らない。終了コードは 0 合格・1 違反・2 検査不能（直接実行のとき）。発見的で人のレビュー（TASK-83）の代わりにならない。`make check`（CI の `check` ジョブ）からも呼ばれる。名前は暫定 |

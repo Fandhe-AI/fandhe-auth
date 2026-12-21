@@ -137,6 +137,19 @@ fi
 # load-harness -> it-harness・rp-stub は dev の辺に限って許可する。normal・build に移したら拒否する。
 # 使い捨ての workspace を作って実際のスクリプトで検証する（cargo が無い環境では実行しない）。
 if command -v cargo > /dev/null 2>&1; then
+  # cm_table <fixture> [<区分>|<crates/名前>]...: 検査が読む対応表（coding-rust.md の節）を fixture に書く（#6356）。
+  cm_table() {
+    local fx="$1" row bt=$'\x60'
+    shift
+    mkdir -p "${fx}/.claude/rules"
+    {
+      printf '# fixture\n\n## workspace と crate\n\n| 区分 | crate（ディレクトリ） | 役割 | 扱い |\n| --- | --- | --- | --- |\n'
+      for row in "$@"; do
+        printf '| %s | x（%s%s%s） | r | t |\n' "${row%%|*}" "${bt}" "${row#*|}" "${bt}"
+      done
+      printf '\n## next\n'
+    } > "${fx}/.claude/rules/coding-rust.md"
+  }
   deps_fx="${work_dir}/crate-deps-fx"
   mkdir -p "${deps_fx}/scripts" "${deps_fx}/crates"
   cp "${HOOKS_DIR}/../check-crate-deps.sh" "${HOOKS_DIR}/../lib.sh" "${deps_fx}/scripts/"
@@ -146,6 +159,7 @@ if command -v cargo > /dev/null 2>&1; then
     printf '[package]\nname = "fandhe-auth-%s"\nversion = "0.0.0"\nedition = "2021"\n' "${c}" > "${deps_fx}/crates/${c}/Cargo.toml"
     : > "${deps_fx}/crates/${c}/src/lib.rs"
   done
+  cm_table "${deps_fx}" "試験専用|crates/it-harness" "試験専用|crates/rp-stub" "試験専用|crates/load-harness"
   mkdir -p "${deps_fx}/crates/load-harness/src"
   : > "${deps_fx}/crates/load-harness/src/lib.rs"
   for section in dev-dependencies dependencies build-dependencies; do
@@ -173,6 +187,7 @@ if command -v cargo > /dev/null 2>&1; then
   mkdir -p "${cd_fx}/scripts"
   cp "${HOOKS_DIR}/../check-crate-deps.sh" "${HOOKS_DIR}/../lib.sh" "${cd_fx}/scripts/"
   printf '[workspace]\nresolver = "2"\nmembers = ["crates/*"]\n' > "${cd_fx}/Cargo.toml"
+  cm_table "${cd_fx}" "段階 1|crates/secret" "段階 1|crates/core" "段階 1|crates/db-tests" "段階 1|crates/client"
   cd_write() {
     mkdir -p "${cd_fx}/crates/$1/src"
     printf '[package]\nname = "fandhe-auth-%s"\nversion = "0.0.0"\nedition = "2021"\n%s\n' "$1" "$2" > "${cd_fx}/crates/$1/Cargo.toml"
@@ -211,6 +226,49 @@ extra = [\"dep:fandhe-auth-${cd_target}\"]
 fandhe-auth-${cd_target} = { path = \"../${cd_target}\", optional = true }"
     cd_run "NG: client -> ${cd_target} as optional dependency" 1 "forbidden dependency: fandhe-auth-client -> fandhe-auth-${cd_target}"
   done
+  # 対応表の検査（#6356。D-2026-11-21-7・D-2026-11-21-8）。表と members の食い違い・読めない表・区分による拒否。
+  cm_fx="${work_dir}/crate-deps-map-fx"
+  mkdir -p "${cm_fx}/scripts"
+  cp "${HOOKS_DIR}/../check-crate-deps.sh" "${HOOKS_DIR}/../lib.sh" "${cm_fx}/scripts/"
+  printf '[workspace]\nresolver = "2"\nmembers = ["crates/*"]\n' > "${cm_fx}/Cargo.toml"
+  cm_write() {
+    mkdir -p "${cm_fx}/crates/$1/src"
+    printf '[package]\nname = "fandhe-auth-%s"\nversion = "0.0.0"\nedition = "2021"\n%s\n' "$1" "$2" > "${cm_fx}/crates/$1/Cargo.toml"
+    : > "${cm_fx}/crates/$1/src/lib.rs"
+  }
+  cm_run() {
+    local label="$1" want="$2" frag="${3-}" rc=0 out
+    rm -f "${cm_fx}/Cargo.lock"
+    out="$(cd "${cm_fx}" && HOME="${real_home}" cargo generate-lockfile --offline 2>&1 && HOME="${real_home}" "${HOOK_BASH}" scripts/check-crate-deps.sh 2>&1)" || rc=$?
+    if [ "${rc}" -eq "${want}" ] && { [ -z "${frag}" ] || [[ "${out}" == *"${frag}"* ]]; }; then
+      pass "crate-deps: map: ${label}"
+    else
+      fail "crate-deps: map: ${label}" "expected exit ${want} with '${frag}', got ${rc}: ${out}"
+    fi
+  }
+  cm_write secret ""
+  cm_write core '[dependencies]
+fandhe-auth-secret = { path = "../secret" }'
+  cm_table "${cm_fx}" "段階 1|crates/secret" "段階 1|crates/core"
+  cm_run "OK: table and members agree" 0 "crate mapping table: 2 rows"
+  cm_write client '[dependencies]
+fandhe-auth-secret = { path = "../secret" }'
+  cm_run "NG: member not in table" 1 "workspace member not in crate mapping table: fandhe-auth-client"
+  rm -rf "${cm_fx}/crates/client"
+  cm_table "${cm_fx}" "段階 1|crates/secret" "段階 1|crates/core" "段階 1|crates/ghost"
+  cm_run "NG: table directory is not a member" 1 "not a workspace member: crates/ghost"
+  cm_table "${cm_fx}" "段階 1|crates/secret" "段階 1|crates/core" "段階 1|crates/core"
+  cm_run "NG: duplicate directory" 2 "more than once"
+  cm_table "${cm_fx}"
+  cm_run "NG: no crates/ rows" 2 "no crates/ rows"
+  printf '# fixture\n\n## other\n' > "${cm_fx}/.claude/rules/coding-rust.md"
+  cm_run "NG: heading missing" 2 "section not found"
+  rm -f "${cm_fx}/.claude/rules/coding-rust.md"
+  cm_run "NG: table file missing" 2 "cannot read crate mapping table"
+  cm_table "${cm_fx}" "段階 1|crates/secret" "組込み先の担当|crates/core"
+  cm_run "NG: category not allowed in workspace" 1 "must not be in the workspace: fandhe-auth-core"
+  cm_table "${cm_fx}" "試験専用|crates/secret" "段階 1|crates/core"
+  cm_run "NG: non-test crate -> test-only crate (allowed by the table)" 1 "forbidden dependency by category: fandhe-auth-core (段階 1) -> fandhe-auth-secret"
 else
   # cargo が無いとき、CI では失敗にする（#5163 の試験を素通りさせない。part 12 と同じ形）。ローカルは skip。
   if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
