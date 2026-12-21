@@ -22,7 +22,7 @@ spec の本文は転記せず ID で引く。「確定」「準拠」「検証�
 
 - 実行時の base: `origin/main` の `ff52f99`。
 - spec の pin: `5f97f38cddf6e3d4e813ec2a416243968e53294c`（`docs/spec`。base の tree が指す値）。
-- `Cargo.toml`（workspace）の実測: `[workspace.package]` の `version = "0.0.0"`・`publish = false`。公開版はまだ無い。 （→ 2026-12-21: `TASK-504` 4/8 の PR（#7295）で、利用者が workspace の版を `0.0.1` に上げると決めた。根拠は `D-2026-12-17-3`。`CHANGELOG.md` の Unreleased を参照。以降の実測の版は `0.0.1`）
+- `Cargo.toml`（workspace）の実測: `[workspace.package]` の `version = "0.0.0"`・`publish = false`。公開版はまだ無い。 （→ 2026-12-21: `TASK-504` 4/8 の PR（#7295）で、利用者が workspace の版を `0.0.1` に上げると決めた。根拠は `D-2026-12-17-3`、(3)(b) の例外は `D-2026-12-21-1`。`CHANGELOG.md` の Unreleased を参照。以降の実測の版は `0.0.1`）
   `publish = false` の理由は「crates.io へ公開するかは別に決める」（`D-2026-10-27-8`）。
 
 ### 3. 版付けの方針
