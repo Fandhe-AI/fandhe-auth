@@ -346,6 +346,25 @@ fn task518_running_stubs_are_collected_and_scan_clean() {
     )
     .expect("start");
 
+    // フィードに値を持つ記録（取り込んだ項目・カーソル・取得の記録）を入れる。入れないと検査不能になる。
+    rp.with(|s| {
+        let cfg = s.config().clone();
+        let caller = RpAssertionCaller::new(
+            &cfg,
+            AssertionTarget {
+                issuer: "https://auth.example.test".to_owned(),
+            },
+            AssertionSigningKey::generate("kid-test").expect("key"),
+        );
+        let mut port = OnePort {
+            items: vec![serde_json::json!({"jti": "feed-jti-1", "note": "plain"})],
+            cursor: Some("cursor-1".to_owned()),
+        };
+        s.feed
+            .fetch(&caller, &mut port, "assertion-jti", 100)
+            .expect("fetch");
+    })
+    .expect("running");
     rp.with(|s| {
         s.heartbeat.receive(
             &fandhe_auth_rp_stub::heartbeat::Heartbeat {
@@ -399,6 +418,55 @@ fn task518_running_stubs_are_collected_and_scan_clean() {
         !collect_rp_session(&rp, &mut after),
         "stopped stub collected"
     );
+}
+
+/// AAUD-30・AAUD-31: 値を持たない生存確認だけでフィードが空の RP は、検査不能になる。
+#[test]
+fn aaud30_heartbeat_only_rp_with_empty_feed_is_unscannable() {
+    let rp_comp = RpStubComponent::new(rp_config());
+    let rp = rp_comp.handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(rp_comp))).expect("start");
+    rp.with(|s| {
+        s.heartbeat.receive(
+            &fandhe_auth_rp_stub::heartbeat::Heartbeat {
+                instance: "instance-a".to_owned(),
+                db: None,
+                pending: Some(3),
+            },
+            10,
+        );
+    })
+    .expect("running");
+
+    let secret = runtime_secret();
+    let mut s = RecordSamples::stub_store();
+    assert!(
+        !collect_rp_session(&rp, &mut s),
+        "heartbeat-only RP was accepted"
+    );
+    assert!(s.is_incomplete());
+    assert!(!s.is_empty(), "heartbeat lines should still be collected");
+    assert!(
+        scan_exit(s.into_surface(), SurfaceKind::StubStore, &secret) == 2,
+        "heartbeat-only RP was not unscannable"
+    );
+    running.stop().expect("stop");
+}
+
+/// SECR-23: JSON のオブジェクトのキー（claims の最上位と入れ子）は、エスケープで形が変わるときだけ
+/// エスケープした形の行が 1 行増える。変わらないキーは増えない。
+#[test]
+fn secr23_feed_object_keys_are_collected_in_escaped_form() {
+    let lines = |item: serde_json::Value| {
+        let mut s = RecordSamples::stub_store();
+        s.push_feed(&feed_with(item, None));
+        s.len()
+    };
+    let plain = lines(serde_json::json!({"jti": "j1", "ab": {"cd": "v"}}));
+    let top = lines(serde_json::json!({"jti": "j1", "a\"b": {"cd": "v"}}));
+    let nested = lines(serde_json::json!({"jti": "j1", "ab": {"c\\d": "v"}}));
+    assert!(top == plain + 1, "top-level key escaped form missing");
+    assert!(nested == plain + 1, "nested key escaped form missing");
 }
 
 /// AAUD-30・AAUD-31: 起動済みでも記録が空の RP は、収集先に別の記録があっても検査不能になる。

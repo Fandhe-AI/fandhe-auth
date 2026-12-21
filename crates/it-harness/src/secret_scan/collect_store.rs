@@ -231,7 +231,7 @@ impl RecordSamples {
                 FeedEntryKind::Principal => self.push_field("feed.kind", "principal"),
             }
             for (k, v) in claims {
-                self.push_field("feed.claim.key", k);
+                self.push_string_forms("feed.claim.key", k);
                 self.push_json_value("feed.claim.value", v);
             }
             self.push_debug("feed.duplicate", duplicate);
@@ -251,17 +251,21 @@ impl RecordSamples {
         }
     }
 
-    /// JSON の値を、文字列は元の値と JSON 表現の両方で、配列・オブジェクトは再帰して書き出す（エスケープ形を持たない走査器向け）。
+    /// 文字列を元の値で書き出し、JSON のエスケープで形が変わるときだけエスケープした形も足す
+    /// （エスケープ形を持たない走査器向け。変わらなければ同じ値が二重に数えられる）。
+    fn push_string_forms(&mut self, label: &'static str, s: &str) {
+        self.push_field(label, s);
+        let json = Value::String(s.to_owned()).to_string();
+        if json.get(1..json.len() - 1) != Some(s) {
+            self.push_field(label, &json);
+        }
+    }
+
+    /// JSON の値を、文字列（オブジェクトのキーを含む）は元の値と JSON 表現の両方で、配列・オブジェクトは再帰して書き出す。
+    /// 限界: 数値は `serde_json` の表記で書き出すので、f64 に書き直された数値は元の表記と変わりうる。
     fn push_json_value(&mut self, label: &'static str, v: &Value) {
         match v {
-            Value::String(s) => {
-                self.push_field(label, s);
-                let json = v.to_string();
-                // エスケープで形が変わるときだけ JSON 表現も足す（変わらなければ同じ値が二重に数えられる）。
-                if json.get(1..json.len() - 1) != Some(s.as_str()) {
-                    self.push_field(label, &json);
-                }
-            }
+            Value::String(s) => self.push_string_forms(label, s),
             Value::Array(items) => {
                 for i in items {
                     self.push_json_value(label, i);
@@ -269,7 +273,7 @@ impl RecordSamples {
             }
             Value::Object(m) => {
                 for (k, i) in m {
-                    self.push_field(label, k);
+                    self.push_string_forms(label, k);
                     self.push_json_value(label, i);
                 }
             }
@@ -317,15 +321,21 @@ impl RecordSamples {
 }
 
 /// 起動中の RP の stub の記録（生存確認・フィード）を集める。起動前・停止後・lock の毒化は検査不能に倒して `false`。
-/// 起動していても RP から 1 行も集まらなければ、`out` に既にある別の記録によらず取りこぼしを覚えて `false`
-/// （空の RP の記録が他の記録に隠れて合格しない。AAUD-30・AAUD-31）。
+/// 値を持ちうるのはフィード（`jti`・`sid`・claims・取得の記録・カーソル）で、生存確認は値を持たない。
+/// 起動していてもフィードから 1 行も集まらなければ、生存確認や `out` に既にある別の記録によらず
+/// 取りこぼしを覚えて `false`（値を持つ欄が 1 行も無い面を合格に数えない。AAUD-30・AAUD-31）。
+/// 集めない欄: `jwks`（RP が公開する JWKS。公開鍵と提供の時刻・版だけ）・`auth_jwks`（取得した公開鍵と取得の結果だけ）。
+/// どちらも秘密値を持つ欄が無い。欄が増えると `fields` の分解でコンパイルが止まる。
 pub fn collect_rp_session(handle: &RpStubHandle, out: &mut RecordSamples) -> bool {
-    let before = out.len();
     let collected = handle.with(|s| {
-        out.push_heartbeats(s.heartbeat.records());
-        out.push_feed(&s.feed);
+        let (jwks, heartbeat, auth_jwks, feed) = s.fields();
+        let _ = (jwks, auth_jwks);
+        out.push_heartbeats(heartbeat.records());
+        let before_feed = out.len();
+        out.push_feed(feed);
+        out.len() > before_feed
     });
-    let gathered = collected.is_some() && out.len() > before;
+    let gathered = collected == Some(true);
     if !gathered {
         out.mark_incomplete();
     }
