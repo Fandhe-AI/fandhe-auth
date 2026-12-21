@@ -1,0 +1,31 @@
+//! Firefox のブラウザ攻撃の E2E の環境の自己確認（`#[ignore]`。`make e2e-firefox` で流す。CI 外。TASK-524 1/8）。
+//!
+//! ログイン済みの `SameSite=Lax` の Cookie が、同一サイトの別 origin・別サイトの攻撃元ページのリンクの遷移で付くことを 3 回流して確かめる。
+//! Gate の判定は当てず、攻撃の成否も見ない（環境の確認だけ）。結果は〔仮想〕で、実機・Safari・組込み先の本番の経路に数えない
+//! （CSRF-2・CSRF-3・D-2026-12-19-11・ACPT-7・ACPT-8）。geckodriver と Firefox が無ければ失敗する（DPOL-30〜32）。
+#![cfg(unix)]
+
+mod support;
+
+use fandhe_auth_e2e_harness::{
+    Browser, E2eConfig, E2eHarness, GeckoDriverComponent, GeckoDriverConfig, PasskeyOperation,
+};
+
+fn start() -> (
+    fandhe_auth_e2e_harness::FirefoxHandle,
+    fandhe_auth_e2e_harness::RunningE2e,
+) {
+    let c = GeckoDriverComponent::new(GeckoDriverConfig::new("geckodriver"));
+    let h = c.handle();
+    let r = E2eHarness::start(
+        E2eConfig::new(PasskeyOperation::Registration, Browser::Firefox).with(Box::new(c)),
+    )
+    .expect("start");
+    (h, r)
+}
+
+#[test]
+#[ignore = "geckodriver と Firefox が要る。make e2e-firefox で流す"]
+fn csrf_attack_env_cookie_attached_three_runs_firefox() {
+    support::csrf_attack_env::scene::run(3, start, |r| r.stop().expect("stop"));
+}

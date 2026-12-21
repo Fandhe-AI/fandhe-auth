@@ -1,0 +1,190 @@
+//! ブラウザ攻撃の E2E の環境そのものの試験（ブラウザなし。生の TCP。`make test` で流れる。TASK-524 1/8）。
+//!
+//! 3 役の Host の完全一致・セッションの発行条件・観測の分類・攻撃元のページの形を確かめる。Gate の判定は当てない。
+//! 結果は〔仮想〕で、組込み先の本番の経路の確認に数えない（D-2026-12-19-11）。
+#![cfg(unix)]
+
+mod support;
+
+use std::io::{Read, Write};
+use std::net::TcpStream;
+
+use support::csrf_attack_env::{AttackEnv, CookieKind, OriginKind, Probe, Role, Site};
+
+fn http(port: u16, host: &str, method: &str, target: &str, extra: &[&str]) -> String {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    let mut req = format!("{method} {target} HTTP/1.1\r\nHost: {host}\r\n");
+    for e in extra {
+        req.push_str(e);
+        req.push_str("\r\n");
+    }
+    if method == "POST" {
+        req.push_str("Content-Length: 0\r\n");
+    }
+    req.push_str("Connection: close\r\n\r\n");
+    s.write_all(req.as_bytes()).expect("write");
+    let mut out = String::new();
+    s.read_to_string(&mut out).expect("read");
+    out
+}
+
+fn host_of(env: &AttackEnv, r: Role) -> String {
+    env.origin(r).trim_start_matches("http://").to_string()
+}
+
+fn req(env: &AttackEnv, r: Role, method: &str, path: &str, extra: &[&str]) -> String {
+    http(env.port(r), &host_of(env, r), method, path, extra)
+}
+
+fn status(r: &str) -> &str {
+    r.split("\r\n").next().unwrap_or("")
+}
+
+fn login(env: &AttackEnv) -> String {
+    let origin = format!("Origin: {}", env.origin(Role::Target));
+    let r = req(env, Role::Target, "POST", "/session", &[&origin]);
+    assert!(status(&r).contains("200"));
+    let line = r
+        .split("\r\n")
+        .find(|l| l.starts_with("Set-Cookie:"))
+        .expect("set-cookie");
+    line.trim_start_matches("Set-Cookie:").trim().to_string()
+}
+
+#[test]
+fn origins_have_expected_site_relation() {
+    let env = AttackEnv::start();
+    assert!(env.origin(Role::Target).starts_with("http://localhost:"));
+    assert!(env.origin(Role::SameSite).starts_with("http://localhost:"));
+    assert!(env.origin(Role::CrossSite).starts_with("http://127.0.0.1:"));
+    assert_ne!(env.port(Role::Target), env.port(Role::SameSite));
+}
+
+#[test]
+fn host_mismatch_is_rejected_on_all_roles() {
+    let env = AttackEnv::start();
+    for r in [Role::Target, Role::SameSite, Role::CrossSite] {
+        let p = env.port(r);
+        let other = if r == Role::CrossSite {
+            format!("localhost:{p}")
+        } else {
+            format!("127.0.0.1:{p}")
+        };
+        assert!(status(&http(p, &other, "GET", "/", &[])).contains("400"));
+        let dup = format!("Host: {}", host_of(&env, r));
+        assert!(status(&http(p, &host_of(&env, r), "GET", "/", &[&dup])).contains("400"));
+        assert!(status(&req(&env, r, "GET", "/", &[])).contains("200"));
+    }
+    // 他の役の Host も通らない。
+    let t = env.port(Role::Target);
+    let s = host_of(&env, Role::SameSite);
+    assert!(status(&http(t, &s, "GET", "/", &[])).contains("400"));
+}
+
+#[test]
+fn session_issued_only_for_exact_single_origin() {
+    let env = AttackEnv::start();
+    let me = format!("Origin: {}", env.origin(Role::Target));
+    let atk = format!("Origin: {}", env.origin(Role::SameSite));
+    let cases: [Vec<&str>; 4] = [vec![], vec!["Origin: null"], vec![&atk], vec![&me, &me]];
+    for extra in &cases {
+        let r = req(&env, Role::Target, "POST", "/session", extra);
+        assert!(status(&r).contains("403"), "{}", status(&r));
+        assert!(!r.contains("Set-Cookie"));
+    }
+    assert_eq!(env.issued(), 0);
+    let c = login(&env);
+    for attr in [
+        "__Host-sid=",
+        "Secure",
+        "HttpOnly",
+        "SameSite=Lax",
+        "Path=/",
+    ] {
+        assert!(c.contains(attr), "{attr}");
+    }
+    assert!(!c.contains("Domain"));
+    assert_eq!(env.issued(), 1);
+}
+
+#[test]
+fn probe_classifies_without_reflecting_input() {
+    let env = AttackEnv::start();
+    let c = login(&env);
+    let pair = c.split(';').next().expect("pair").to_string();
+    let ck = format!("Cookie: {pair}");
+    let origin = format!("Origin: {}", env.origin(Role::Target));
+    let r = req(
+        &env,
+        Role::Target,
+        "GET",
+        "/probe",
+        &[&ck, "Sec-Fetch-Site: same-site", &origin],
+    );
+    assert!(!r.contains(&pair) && !r.contains("same-site"));
+    req(
+        &env,
+        Role::Target,
+        "GET",
+        "/probe",
+        &[
+            "Cookie: __Host-sid=forged",
+            "Sec-Fetch-Site: cross-site",
+            "Origin: null",
+        ],
+    );
+    req(&env, Role::Target, "GET", "/probe", &[]);
+    assert_eq!(
+        env.probes(),
+        vec![
+            Probe {
+                site: Site::SameSiteRel,
+                cookie: CookieKind::Match,
+                origin: OriginKind::SelfOrigin
+            },
+            Probe {
+                site: Site::CrossSiteRel,
+                cookie: CookieKind::Mismatch,
+                origin: OriginKind::Null
+            },
+            Probe {
+                site: Site::Absent,
+                cookie: CookieKind::Absent,
+                origin: OriginKind::Absent
+            },
+        ]
+    );
+}
+
+#[test]
+fn attacker_pages_link_to_target_probe_and_set_no_cookie() {
+    let env = AttackEnv::start();
+    for r in [Role::SameSite, Role::CrossSite] {
+        let resp = req(&env, r, "GET", "/", &[]);
+        assert!(resp.contains(&format!("href=\"{}/probe\"", env.origin(Role::Target))));
+        assert!(!resp.contains("Set-Cookie") && !resp.contains("<form"));
+        assert!(resp.contains("form-action 'none'"));
+        for h in [
+            "Content-Security-Policy:",
+            "X-Frame-Options: DENY",
+            "X-Content-Type-Options: nosniff",
+            "Referrer-Policy:",
+        ] {
+            assert!(resp.contains(h), "{h}");
+        }
+        assert!(status(&req(&env, r, "GET", "/probe", &[])).contains("404"));
+        assert!(status(&req(&env, r, "POST", "/session", &[])).contains("404"));
+    }
+    assert_eq!(env.issued(), 0);
+    assert!(env.probes().is_empty());
+}
+
+#[test]
+fn unknown_route_and_method_do_not_change_state() {
+    let env = AttackEnv::start();
+    assert!(status(&req(&env, Role::Target, "GET", "/nope", &[])).contains("404"));
+    assert!(status(&req(&env, Role::Target, "DELETE", "/session", &[])).contains("405"));
+    assert!(status(&req(&env, Role::Target, "GET", "/session", &[])).contains("404"));
+    assert_eq!(env.issued(), 0);
+    assert!(env.probes().is_empty());
+}

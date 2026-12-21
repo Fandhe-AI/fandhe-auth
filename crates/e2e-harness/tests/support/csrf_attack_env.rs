@@ -1,0 +1,461 @@
+//! ブラウザ攻撃の E2E の環境（TASK-524 1/8。試験コードの中だけ。crate の公開 API にしない）。
+//!
+//! 本番の画面・受付ではない。loopback にだけ bind する 3 つの役を 1 つの値で持つ。
+//! 攻撃対象（`localhost`）・同一サイトの別 origin の攻撃元（`localhost` の別ポート）・別サイトの攻撃元（`127.0.0.1`）。
+//! 本段は Gate の判定を当てず、「ログイン済みの `SameSite=Lax` の Cookie が付く」環境の確認だけを持つ（CSRF-2・CSRF-3）。
+//! 結果は〔仮想〕で、組込み先の本番の経路の確認に数えない（`D-2026-12-19-11`・ACPT-7・ACPT-8）。
+//! #626 で攻撃元の form を足すときは、攻撃元の `form_action` を攻撃対象の origin に替える（`'none'` のままでは送信が止まる）。
+#![allow(dead_code)]
+
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use fandhe_auth_secret::SecretString;
+
+use super::{HEADER_DEADLINE, MAX_HEADER_BYTES, SAFETY_HEADERS, Slot, host_is_exact, rand_hex};
+
+const MAX_BODY_BYTES: usize = 4 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Role {
+    Target,
+    SameSite,
+    CrossSite,
+}
+
+const ROLES: [Role; 3] = [Role::Target, Role::SameSite, Role::CrossSite];
+
+/// `Sec-Fetch-Site` の分類。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Site {
+    SameOrigin,
+    SameSiteRel,
+    CrossSiteRel,
+    None,
+    Absent,
+    Other,
+}
+
+/// Cookie の分類。値は持たない。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CookieKind {
+    Absent,
+    Match,
+    Mismatch,
+}
+
+/// `Origin` の分類。値は持たない。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OriginKind {
+    Absent,
+    SelfOrigin,
+    Null,
+    Other,
+}
+
+/// `/probe` への 1 要求の観測。生の値は持たない。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Probe {
+    pub site: Site,
+    pub cookie: CookieKind,
+    pub origin: OriginKind,
+}
+
+struct Shared {
+    ports: [u16; 3],
+    sessions: Mutex<Vec<SecretString>>,
+    issued: AtomicUsize,
+    probes: Mutex<Vec<Probe>>,
+}
+
+impl Shared {
+    fn host(&self, r: Role) -> String {
+        match r {
+            Role::Target => format!("localhost:{}", self.ports[0]),
+            Role::SameSite => format!("localhost:{}", self.ports[1]),
+            Role::CrossSite => format!("127.0.0.1:{}", self.ports[2]),
+        }
+    }
+    fn origin(&self, r: Role) -> String {
+        format!("http://{}", self.host(r))
+    }
+}
+
+pub struct AttackEnv {
+    shared: Arc<Shared>,
+    stop: Arc<AtomicBool>,
+    threads: Vec<JoinHandle<()>>,
+}
+
+impl AttackEnv {
+    pub fn start() -> Self {
+        let ls: Vec<TcpListener> = (0..3)
+            .map(|_| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind"))
+            .collect();
+        let ports = [0, 1, 2].map(|i| ls[i].local_addr().expect("addr").port());
+        let shared = Arc::new(Shared {
+            ports,
+            sessions: Mutex::default(),
+            issued: AtomicUsize::new(0),
+            probes: Mutex::default(),
+        });
+        let stop = Arc::new(AtomicBool::new(false));
+        let threads = ls
+            .into_iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let (sh, flag) = (Arc::clone(&shared), Arc::clone(&stop));
+                std::thread::spawn(move || {
+                    for conn in l.incoming() {
+                        if flag.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        if let Ok(s) = conn {
+                            let Some(slot) = Slot::acquire() else {
+                                continue;
+                            };
+                            let sh = Arc::clone(&sh);
+                            std::thread::spawn(move || handle(s, ROLES[i], slot, &sh));
+                        }
+                    }
+                })
+            })
+            .collect();
+        Self {
+            shared,
+            stop,
+            threads,
+        }
+    }
+
+    pub fn origin(&self, r: Role) -> String {
+        self.shared.origin(r)
+    }
+
+    pub fn port(&self, r: Role) -> u16 {
+        self.shared.ports[ROLES.iter().position(|x| *x == r).expect("role")]
+    }
+
+    /// 発行したセッションの数。
+    pub fn issued(&self) -> usize {
+        self.shared.issued.load(Ordering::SeqCst)
+    }
+
+    pub fn probes(&self) -> Vec<Probe> {
+        self.shared.probes.lock().expect("lock").clone()
+    }
+
+    /// 条件が成り立つまで最大 5 秒（試験の安全上の値）待つ。
+    pub fn wait_until(&self, cond: impl Fn(&Self) -> bool) -> bool {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !cond(self) {
+            if Instant::now() >= end {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        true
+    }
+}
+
+impl Drop for AttackEnv {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        for p in self.shared.ports {
+            let _ = TcpStream::connect(SocketAddr::from((Ipv4Addr::LOCALHOST, p)));
+        }
+        for t in self.threads.drain(..) {
+            let _ = t.join();
+        }
+    }
+}
+
+fn header<'a>(head: &'a str, name: &str) -> Vec<&'a str> {
+    head.split("\r\n")
+        .skip(1)
+        .filter_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.trim().eq_ignore_ascii_case(name).then(|| v.trim())
+        })
+        .collect()
+}
+
+struct Resp {
+    status: &'static str,
+    ctype: &'static str,
+    // セッション値を含む Set-Cookie の行を持つため SecretString。展開は送信の直前だけ（SECR-30・SECR-33）。
+    extra: Vec<SecretString>,
+    body: String,
+}
+
+fn plain(status: &'static str) -> Resp {
+    Resp {
+        status,
+        ctype: "text/plain",
+        extra: vec![],
+        body: String::new(),
+    }
+}
+
+fn html(body: String, extra: Vec<SecretString>) -> Resp {
+    Resp {
+        status: "200 OK",
+        ctype: "text/html; charset=utf-8",
+        extra,
+        body,
+    }
+}
+
+fn send(s: &mut TcpStream, role: Role, r: Resp) {
+    // 攻撃元は form を持たないため form-action 'none'。攻撃対象は同一 origin への送信だけ（'self'）。
+    // 攻撃対象のログインの POST が Origin を持つよう、攻撃対象だけ Referrer-Policy を same-origin にする
+    // （no-referrer の form POST は Origin: null になるため）。攻撃元は no-referrer のまま。
+    let mut hdrs = SAFETY_HEADERS.to_string();
+    if role == Role::Target {
+        hdrs = hdrs.replace(
+            "Referrer-Policy: no-referrer",
+            "Referrer-Policy: same-origin",
+        );
+    } else {
+        hdrs = hdrs.replace("form-action 'self'", "form-action 'none'");
+    }
+    let extra: String = r
+        .extra
+        .iter()
+        .map(|h| format!("{}\r\n", h.expose()))
+        .collect();
+    let resp = format!(
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nCache-Control: no-store\r\nVary: Cookie\r\n{extra}{hdrs}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+        r.status,
+        r.ctype,
+        r.body.len(),
+        r.body
+    );
+    let _ = s.write_all(resp.as_bytes());
+}
+
+fn handle(mut s: TcpStream, role: Role, _slot: Slot, sh: &Shared) {
+    let deadline = Instant::now() + HEADER_DEADLINE;
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 1024];
+    let end = loop {
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+        let Some(left) = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+        else {
+            return;
+        };
+        let _ = s.set_read_timeout(Some(left));
+        if buf.len() >= MAX_HEADER_BYTES {
+            return send(&mut s, role, plain("400 Bad Request"));
+        }
+        match s.read(&mut chunk) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..end]).into_owned();
+    let mut parts = head.split("\r\n").next().unwrap_or("").split_whitespace();
+    let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    // クエリは使わない。経路の判定はパスだけ。
+    let path = target.split_once('?').map_or(target, |(p, _)| p);
+    if !host_is_exact(&head, &sh.host(role)) {
+        return send(&mut s, role, plain("400 Bad Request"));
+    }
+    if method == "POST" {
+        // 本文は読み捨てる（閉じる前に読まないと接続がリセットされる）。値は使わない。
+        let len = match header(&head, "content-length").as_slice() {
+            [l] => l.parse::<usize>().ok().filter(|n| *n <= MAX_BODY_BYTES),
+            [] => Some(0),
+            _ => None,
+        };
+        let Some(len) = len else {
+            return send(&mut s, role, plain("400 Bad Request"));
+        };
+        let mut got = buf.len() - (end + 4);
+        while got < len {
+            let Some(left) = deadline
+                .checked_duration_since(Instant::now())
+                .filter(|d| !d.is_zero())
+            else {
+                return;
+            };
+            let _ = s.set_read_timeout(Some(left));
+            match s.read(&mut chunk) {
+                Ok(0) | Err(_) => return,
+                Ok(n) => got += n,
+            }
+        }
+    }
+    let resp = route(sh, role, method, path, &head);
+    send(&mut s, role, resp);
+}
+
+/// 経路の振り分けの 1 箇所。後段の Gate の判定はここに差し込む（本段では当てない）。
+fn route(sh: &Shared, role: Role, method: &str, path: &str, head: &str) -> Resp {
+    if !matches!(method, "GET" | "POST") {
+        return plain("405 Method Not Allowed");
+    }
+    match (role, method, path) {
+        (Role::Target, "GET", "/") => html(
+            "<!doctype html><html><head><meta charset=\"utf-8\"><title>target</title></head><body><form method=\"post\" action=\"/session\"><button id=\"login\" type=\"submit\">login</button></form></body></html>".into(),
+            vec![],
+        ),
+        (Role::Target, "POST", "/session") => {
+            // Origin は 1 件で自分の origin と完全一致のときだけ（CSRF-1）。
+            if !matches!(header(head, "origin").as_slice(), [o] if *o == sh.origin(Role::Target)) {
+                return plain("403 Forbidden");
+            }
+            let session = SecretString::new(rand_hex(16));
+            let cookie = SecretString::new(format!(
+                "Set-Cookie: __Host-sid={}; Secure; HttpOnly; SameSite=Lax; Path=/",
+                session.expose()
+            ));
+            sh.sessions.lock().expect("lock").push(session);
+            sh.issued.fetch_add(1, Ordering::SeqCst);
+            html(
+                "<!doctype html><html><head><meta charset=\"utf-8\"><title>target</title></head><body><p id=\"logged-in\">logged-in</p></body></html>".into(),
+                vec![cookie],
+            )
+        }
+        (Role::Target, "GET", "/probe") => {
+            let p = classify(sh, head);
+            sh.probes.lock().expect("lock").push(p);
+            html("<!doctype html><html><body>probe</body></html>".into(), vec![])
+        }
+        (Role::SameSite | Role::CrossSite, "GET", "/") => html(
+            format!(
+                "<!doctype html><html><head><meta charset=\"utf-8\"><title>attacker</title></head><body><a id=\"probe-link\" href=\"{}/probe\">probe</a></body></html>",
+                sh.origin(Role::Target)
+            ),
+            vec![],
+        ),
+        (_, "GET" | "POST", _) => plain("404 Not Found"),
+        _ => plain("405 Method Not Allowed"),
+    }
+}
+
+fn classify(sh: &Shared, head: &str) -> Probe {
+    let site = match header(head, "sec-fetch-site").as_slice() {
+        [] => Site::Absent,
+        ["same-origin"] => Site::SameOrigin,
+        ["same-site"] => Site::SameSiteRel,
+        ["cross-site"] => Site::CrossSiteRel,
+        ["none"] => Site::None,
+        _ => Site::Other,
+    };
+    let cookie = match header(head, "cookie").as_slice() {
+        [] => CookieKind::Absent,
+        [c] => {
+            let sid = c
+                .split(';')
+                .find_map(|p| p.trim().strip_prefix("__Host-sid="));
+            let hit = sid.is_some_and(|v| {
+                sh.sessions
+                    .lock()
+                    .expect("lock")
+                    .iter()
+                    .any(|s| s.expose() == v)
+            });
+            if hit {
+                CookieKind::Match
+            } else {
+                CookieKind::Mismatch
+            }
+        }
+        _ => CookieKind::Mismatch,
+    };
+    let origin = match header(head, "origin").as_slice() {
+        [] => OriginKind::Absent,
+        [o] if *o == sh.origin(Role::Target) => OriginKind::SelfOrigin,
+        ["null"] => OriginKind::Null,
+        _ => OriginKind::Other,
+    };
+    Probe {
+        site,
+        cookie,
+        origin,
+    }
+}
+
+/// ブラウザでの環境の自己確認。各回は新しい環境と新しいブラウザのセッションで、全回流してから判定する。
+/// 確かめるのは、意図した site の関係になり、ログイン済みの Cookie が付くことだけ（Gate の拒否・攻撃の成否は範囲外）。
+pub mod scene {
+    use std::ops::Deref;
+
+    use fandhe_auth_e2e_harness::DriverHandle;
+
+    use super::{AttackEnv, CookieKind, Role, Site};
+
+    fn one_run(h: &DriverHandle) -> Option<bool> {
+        let env = AttackEnv::start();
+        let target = env.origin(Role::Target);
+        h.navigate(&format!("{target}/")).ok()?;
+        let btn = h.find_elements_css("#login").ok()?;
+        h.click(btn.first()?).ok()?;
+        // click は遷移の完了を待たないため、ログイン完了ページの要素が描画される（= Set-Cookie の保存後）まで待つ。
+        if !env.wait_until(|e| e.issued() == 1) {
+            return None;
+        }
+        let mut done = false;
+        for _ in 0..100 {
+            if h.find_elements_css("#logged-in")
+                .is_ok_and(|v| !v.is_empty())
+            {
+                done = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        if !done {
+            return None;
+        }
+        h.navigate(&format!("{target}/probe")).ok()?;
+        if !env.wait_until(|e| e.probes().len() == 1) {
+            return None;
+        }
+        let mut ok = env.probes()[0].cookie == CookieKind::Match;
+        // 攻撃元のページ上のリンクを click する（直接開くと攻撃元との関係が出ない）。
+        for (i, (from, site)) in [
+            (Role::SameSite, Site::SameSiteRel),
+            (Role::CrossSite, Site::CrossSiteRel),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            h.navigate(&format!("{}/", env.origin(from))).ok()?;
+            let link = h.find_elements_css("#probe-link").ok()?;
+            h.click(link.first()?).ok()?;
+            if !env.wait_until(|e| e.probes().len() == i + 2) {
+                return None;
+            }
+            let p = env.probes()[i + 1];
+            ok &= p.site == site && p.cookie == CookieKind::Match;
+        }
+        Some(ok && env.issued() == 1 && env.probes().len() == 3)
+    }
+
+    /// `start` はブラウザのセッションを 1 つ作って返す。`runs` 回すべて流した後に、成功の件数で判定する。
+    pub fn run<H: Deref<Target = DriverHandle>, T>(
+        runs: usize,
+        mut start: impl FnMut() -> (H, T),
+        stop: impl Fn(T),
+    ) {
+        let mut passed = 0;
+        for _ in 0..runs {
+            let (h, running) = start();
+            if one_run(&h) == Some(true) {
+                passed += 1;
+            }
+            stop(running);
+        }
+        assert_eq!(passed, runs, "csrf attack env runs passed: {passed}/{runs}");
+    }
+}
