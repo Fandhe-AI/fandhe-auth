@@ -347,9 +347,15 @@ macro_rules! assert_not_impl {
     };
 }
 
-// SECR-17・SECR-32: `UserCodeHmac` は出力・暗黙の取り出しの経路（`Serialize`・`Display`・`Deref`・`AsRef`・`PartialEq`）を持たない。
+// SECR-17・SECR-32: `UserCodeHmac` は出力・暗黙の取り出しの経路（`Serialize`・`Display`・`Deref`・`AsRef`・`Borrow`・`Hash`・`Into<[u8; 32]>`・`PartialEq`）を持たない。
 assert_not_impl!(fandhe_auth_core::db_contract::UserCodeHmac: serde::Serialize);
 assert_not_impl!(fandhe_auth_core::db_contract::UserCodeHmac: core::ops::Deref);
 assert_not_impl!(fandhe_auth_core::db_contract::UserCodeHmac: core::fmt::Display);
 assert_not_impl!(fandhe_auth_core::db_contract::UserCodeHmac: AsRef<[u8]>);
 assert_not_impl!(fandhe_auth_core::db_contract::UserCodeHmac: PartialEq);
+assert_not_impl!(fandhe_auth_core::db_contract::UserCodeHmac: AsRef<str>);
+assert_not_impl!(fandhe_auth_core::db_contract::UserCodeHmac: core::borrow::Borrow<str>);
+assert_not_impl!(fandhe_auth_core::db_contract::UserCodeHmac: core::borrow::Borrow<[u8]>);
+assert_not_impl!(fandhe_auth_core::db_contract::UserCodeHmac: core::hash::Hash);
+assert_not_impl!(fandhe_auth_core::db_contract::UserCodeHmac: Into<[u8; 32]>);
+assert_not_impl!(fandhe_auth_core::db_contract::UserCodeHmac: PartialEq<[u8; 32]>);
