@@ -7,7 +7,7 @@
 //! 範囲外: クレームの中身（TASK-327 ほか）・`kid` の採番（SIGN-27）・JWKS の公開（TASK-356）・
 //! 本番の口の実装と置き場（DPOL-1・`LIB-15`・`D-2026-12-17-5` の (5)(c) が未決）。
 //! `typ` の綴りは [`TokenKind::typ`] の 1 か所だけで、置き場とヘッダの組み立て箇所の数は試験（`typ_single_site_tests`。SIGN-9）が固定する。
-//! 発行の出力の `typ` の集計は後続の段（TASK-351 の 2/6）で扱う。
+//! 発行の出力の `typ` の種別ごとの集計は試験（`typ_tally_tests`。〔モック〕）にある（TASK-351 の 2/6）。
 //! 発行したヘッダ `(kid, alg)` と JWKS の照合は試験（`header_jwks_tests`。〔モック〕）にある（6/8）。
 //! 許可外の `alg` の件数は試験（`alg_allowlist_tests`。〔モック〕）にある（7/8）。
 //! TODO(#436): 本番の口の実装と、RS256 の実鍵での検証（TASK-347 の親）。
@@ -234,3 +234,5 @@ pub(crate) mod test_support;
 mod tests;
 #[cfg(test)]
 mod typ_single_site_tests;
+#[cfg(test)]
+mod typ_tally_tests;
