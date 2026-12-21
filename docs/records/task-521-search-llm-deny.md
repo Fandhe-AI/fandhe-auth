@@ -188,3 +188,50 @@
 - 合否の範囲を `crates/core` の外へ広げるか、`MEMBER_CLASS` の分類。
 - main の push の run の確認、この PR の CI の確認は未検証。
 - 判定: （人が記入）
+
+## 4/4 検索・LLM を経由する経路が 0 件であることの記録（#1681）
+
+### 1. 目的と範囲
+
+- `SECR-28` の「検索・LLM を経由する経路が 0 件」を、2/4・3/4 の道具の今の結果として記録する。判定は人が行う（`ACPT-7`）。
+- 範囲外: 合否の範囲の判断、`TASK-453` の走査、`TASK-659` 側の `serde` の分類、親 #1677 を閉じること。
+
+### 2. 基準
+
+- base: `origin/main` の `826dfeb9`。`docs/spec` の pin は `503b0ee`。`cargo 1.100.0`・`rustc 1.100.0`。
+- 道具（`scripts/check-core-deps.sh`・`scripts/check-core-calls.sh`・`scripts/search-llm-deny.txt`）の最終変更は `da6b1855`（3/4 から変わっていない）。
+- 禁止の表の行数は 2/4 の 2 節と一致した（完全一致 69・語 34・token 1・literal 6）。
+
+### 3. 経路ごとの結果（新規に実行）
+
+| 経路 | 道具 | コマンド | 終了コード | 件数 |
+| --- | --- | --- | --- | --- |
+| 依存の名前 | `check-core-deps.sh` | `make core-deps` | 0 | `scan fandhe-auth-core (SECR-28): 0` |
+| `Cargo.toml` の依存名・`use`／パスの根・本番の文字列の literal | `check-core-calls.sh`（K7） | `make core-calls` | 0 | `K1`〜`K7` が全て 0（本番 153・test-only 176 ファイル） |
+| 識別子の LLM の語 | `crates/core/tests/free_text_judgement_scan.rs`（R3） | `make test` の中 | 未実行 | 未検証（この記録では流していない） |
+
+- `core-calls` は `I:secret: not scanned`（情報のみ、ゲート外）を出した。
+
+### 4. 検出力
+
+- 自己試験は通った（`core-deps` は `selftest ok (C1-C14)`、`core-calls` は `selftest ok`）。
+- 実際の木への陽性対照 3 通り（終了コード 1）は 3/4 の 5 節の記録を引く。今回は流し直していない。
+
+### 5. CI での実行
+
+- main の push の `ci.yml` の run は、確認時点で成功したものが無かった（`826dfeb9` の run `50731132684` は pending、`973ddaee` の run `50730318278` は queued、直近の他は cancelled）。main の push での実行は未検証。
+- 3/4 の 3 節の PR の run（`50728163341`）の記録は 3/4 に残る。この PR 自身の CI は未検証。
+
+### 6. 受け入れ条件との対応（事実だけ）
+
+- `crates/core`（今の Provider 層の実体を含む）では、検索・LLM を経由する経路は、実行した `check-core-deps.sh` と `check-core-calls.sh` の範囲で 0 件だった。この 0 件は R3（`free_text_judgement_scan.rs`）には当たらない。R3 は未実行で、0 件と確かめていない。
+- `secret` は依存の照合では core の木に入るが、K7 では `not scanned`。`plugin-oidc`・`backend` ほかは呼び出しの走査の対象外。どの member を Provider 層とするかは未決。
+
+### 7. 限界と未決（人が決める）
+
+- 2/4 の 5 節・3/4 の 7 節の未決はそのまま残る（合否の crate の範囲、`MEMBER_CLASS`、dev の依存と既定でない feature、語の採否、`HAPR-1` と `DPOL-30` の一覧の関係、PoC の拒否リストの名前の公開の扱い）。
+- 発見的な走査で、人のレビュー（`TASK-83`）の代わりにならない（`CG-2`）。`SECR-28` を満たしたとは書かない。AI のセキュリティ監査はこの記録の作成時点では未実施。
+
+### 8. 判定
+
+- 判定: （人が記入）
