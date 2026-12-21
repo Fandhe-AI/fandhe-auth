@@ -50,6 +50,14 @@ fn issuer_rejections_and_positive_control() {
         "https://issuer.example ",
         "https://iss uer.example",
         "issuer.example",
+        "https:///path",
+        "https:///",
+        "https://issuer.example?x=1",
+        "https://issuer.example/p#frag",
+        "https://user@issuer.example",
+        "https://issuer.example/p@q",
+        "https://issuer.\u{7}example",
+        "https://issuer.example\n",
     ] {
         assert_eq!(
             VerifyIssuer::new(bad),

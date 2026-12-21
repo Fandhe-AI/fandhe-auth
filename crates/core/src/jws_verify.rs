@@ -18,7 +18,7 @@ use crate::signing_alg::SigningAlg;
 /// 設定の入力を拒んだ区分。入力の値は運ばない。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VerifierConfigRejected {
-    /// `iss` が `https://` で始まらない・本体が空・末尾が `/`・空白や制御文字を含む（CLM-17）。
+    /// `iss` が `https://` で始まらない・本体が空・ホストが空・末尾が `/`・`?`・`#`・`@` や空白・制御文字を含む（CLM-17）。
     IssuerInvalid,
     /// `aud` が空。
     AudienceEmpty,
@@ -42,8 +42,9 @@ impl VerifyIssuer {
         let value = value.into();
         let ok = value
             .strip_prefix("https://")
-            .is_some_and(|rest| !rest.is_empty())
+            .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'))
             && !value.ends_with('/')
+            && !value.contains(['?', '#', '@'])
             && !value.chars().any(|c| c.is_whitespace() || c.is_control());
         if ok {
             Ok(Self(value))
