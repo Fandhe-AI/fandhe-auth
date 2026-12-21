@@ -9,7 +9,10 @@ use core::fmt;
 
 use fandhe_auth_secret::SecretString;
 
-use crate::db_contract::SessionValueHash;
+use crate::db_contract::{
+    ChangeKind, PrincipalId, Recorded, SessionLineageId, SessionRecord, SessionStore,
+    SessionValueHash, StoreError,
+};
 use crate::dpop::base64url;
 use crate::dpop::thumbprint::Sha256Port;
 use crate::keyless_hash::{HighEntropyKind, KeylessSha256Hash};
@@ -87,6 +90,56 @@ pub(crate) fn session_value_hash(
 ) -> Option<SessionValueHash> {
     KeylessSha256Hash::of(HighEntropyKind::Session, value, sha)
         .map(|h| SessionValueHash::new(*h.as_bytes()))
+}
+
+/// ログイン直後のセッション作成の失敗。値は持たない（`SECR-23`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SessionCreateError {
+    /// 期限が作成時刻以前。乱数もストアも使わずに拒否する（fail-closed）。
+    Window,
+    /// 乱数の失敗。ストアは呼ばない（`HOST-2`）。
+    Random(RngError),
+    /// ストアの拒否・失敗。再試行しない（`AUDB-30`）。
+    Store(StoreError),
+}
+
+/// 値を発行し、ハッシュだけを `insert_session` で保存し、成功したときだけ平文を返す（`SESS-2`・`SESS-13`・`HOST-11`）。
+///
+/// - 戻り値: Cookie に載せる平文。ストアが失敗したら返さず捨てる。成否不明（`Unknown`）で行が残っても、値を誰も持たず使えない。
+/// - 記録の種別は `Issuance`。スコープは保存しない（`assign_session_scope` の範囲）。
+///
+/// # Errors
+///
+/// 期限の逆転・乱数の失敗・ストアの失敗。
+pub(crate) async fn create_login_session<S: SessionStore>(
+    store: &S,
+    rng: &dyn Rng,
+    sha: &dyn Sha256Port,
+    lineage: SessionLineageId,
+    principal: PrincipalId,
+    created_at_ms: i64,
+    expires_at_ms: i64,
+) -> Result<SecretString, SessionCreateError> {
+    if expires_at_ms <= created_at_ms {
+        return Err(SessionCreateError::Window);
+    }
+    let mut issued = issue_session_value(rng, sha).map_err(SessionCreateError::Random)?;
+    // 平文は 1 回だけ取り出せる。到達しない `None` は値を作らず失敗に畳む（fail-closed）。
+    let plaintext = issued
+        .take_plaintext()
+        .ok_or(SessionCreateError::Random(RngError::Unavailable))?;
+    let record = SessionRecord::at_login(
+        lineage,
+        principal,
+        issued.into_hash(),
+        created_at_ms,
+        expires_at_ms,
+    );
+    store
+        .insert_session(Recorded::new(record, ChangeKind::Issuance))
+        .await
+        .map_err(SessionCreateError::Store)?;
+    Ok(plaintext)
 }
 
 #[cfg(test)]

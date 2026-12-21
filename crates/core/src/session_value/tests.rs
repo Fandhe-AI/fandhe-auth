@@ -195,3 +195,192 @@ fn no_collisions_in_1000_real_issues() {
 fn empty_value_has_no_hash() {
     assert!(session_value_hash(&SecretString::new(String::new()), &RingSha).is_none());
 }
+
+mod create {
+    use std::future::Future;
+    use std::sync::Mutex;
+    use std::task::{Context, Poll, Waker};
+
+    use super::{FailingRng, RingSha, SessionValueHash};
+    use crate::db_contract::{
+        AuthenticatedSession, ChangeKind, PresentedSession, PrincipalId, PrincipalSessionSummary,
+        Recorded, Rejection, SessionAuthentication, SessionId, SessionLineageId,
+        SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRevocation,
+        SessionScopeAssignment, SessionStore, StoreError,
+    };
+    use crate::ports::fixed::FixedRng;
+    use crate::session_value::{SessionCreateError, create_login_session, session_value_hash};
+
+    fn block_on<F: Future>(f: F) -> F::Output {
+        let mut f = std::pin::pin!(f);
+        let mut cx = Context::from_waker(Waker::noop());
+        loop {
+            if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+                return v;
+            }
+        }
+    }
+
+    /// 受けた行を保持する模擬（〔モック〕。契約の充足の根拠にしない）。ほかの操作は `Unknown`。
+    struct Fake {
+        result: Result<(), StoreError>,
+        seen: Mutex<Vec<(SessionRecord, Vec<ChangeKind>)>>,
+    }
+
+    impl Fake {
+        fn new(result: Result<(), StoreError>) -> Self {
+            Self {
+                result,
+                seen: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    #[cfg(test)]
+    impl SessionStore for Fake {
+        fn insert_session(
+            &self,
+            record: Recorded<SessionRecord>,
+        ) -> impl Future<Output = Result<(), StoreError>> + Send {
+            let (row, records) = record.into_parts();
+            let kinds = records.iter().map(|r| r.kind()).collect();
+            self.seen.lock().unwrap().push((row, kinds));
+            std::future::ready(self.result)
+        }
+        fn authenticate_session(
+            &self,
+            _: &PresentedSession,
+            _: i64,
+        ) -> impl Future<Output = Result<Option<AuthenticatedSession>, StoreError>> + Send {
+            std::future::ready(Err(StoreError::Unknown))
+        }
+        fn touch_session(
+            &self,
+            _: &SessionId,
+            _: i64,
+        ) -> impl Future<Output = Result<(), StoreError>> + Send {
+            std::future::ready(Err(StoreError::Unknown))
+        }
+        fn revoke_session(
+            &self,
+            _: Recorded<SessionRevocation>,
+        ) -> impl Future<Output = Result<(), StoreError>> + Send {
+            std::future::ready(Err(StoreError::Unknown))
+        }
+        fn revoke_sessions_by_connection(
+            &self,
+            _: Recorded<SessionOriginRevocation>,
+        ) -> impl Future<Output = Result<(), StoreError>> + Send {
+            std::future::ready(Err(StoreError::Unknown))
+        }
+        fn record_session_reauthentication(
+            &self,
+            _: Recorded<SessionReauthentication>,
+        ) -> impl Future<Output = Result<(), StoreError>> + Send {
+            std::future::ready(Err(StoreError::Unknown))
+        }
+        fn session_authentication(
+            &self,
+            _: &SessionId,
+            _: i64,
+        ) -> impl Future<Output = Result<Option<SessionAuthentication>, StoreError>> + Send
+        {
+            std::future::ready(Err(StoreError::Unknown))
+        }
+        fn assign_session_scope(
+            &self,
+            _: Recorded<SessionScopeAssignment>,
+        ) -> impl Future<Output = Result<(), StoreError>> + Send {
+            std::future::ready(Err(StoreError::Unknown))
+        }
+        fn list_principal_sessions(
+            &self,
+            _: &PrincipalId,
+            _: Option<&SessionId>,
+            _: i64,
+        ) -> impl Future<Output = Result<Vec<PrincipalSessionSummary>, StoreError>> + Send {
+            std::future::ready(Err(StoreError::Unknown))
+        }
+    }
+
+    fn ids() -> (SessionLineageId, PrincipalId) {
+        (
+            SessionLineageId::new(vec![7, 7]).unwrap(),
+            PrincipalId::new(vec![1, 2]).unwrap(),
+        )
+    }
+
+    fn create(
+        store: &Fake,
+        rng: &dyn crate::ports::Rng,
+        created: i64,
+        expires: i64,
+    ) -> Result<fandhe_auth_secret::SecretString, SessionCreateError> {
+        let (l, p) = ids();
+        block_on(create_login_session(
+            store, rng, &RingSha, l, p, created, expires,
+        ))
+    }
+
+    #[test]
+    fn stores_only_the_hash_and_returns_the_plaintext() {
+        let store = Fake::new(Ok(()));
+        let plain = create(&store, &FixedRng::new(11), 1_000, 5_000).expect("created");
+        let seen = store.seen.lock().unwrap();
+        assert!(seen.len() == 1, "exactly one insert");
+        let (row, kinds) = &seen[0];
+        let want: SessionValueHash = session_value_hash(&plain, &RingSha).unwrap();
+        assert!(
+            row.value_hash().expose() == want.expose(),
+            "hash of the returned value"
+        );
+        assert!(kinds == &[ChangeKind::Issuance], "issuance record");
+        assert!(row.created_at_ms() == 1_000, "created");
+        assert!(row.auth_time_ms() == 1_000, "auth_time at login");
+        assert!(row.last_active_at_ms() == 1_000, "last_active at login");
+        assert!(row.expires_at_ms() == 5_000, "expiry as given");
+        assert!(row.revoked_at_ms().is_none(), "not revoked");
+    }
+
+    #[test]
+    fn store_failure_returns_no_plaintext() {
+        for e in [
+            StoreError::Unknown,
+            StoreError::Retryable,
+            StoreError::Rejected(Rejection::AlreadyRegistered),
+        ] {
+            let store = Fake::new(Err(e));
+            let r = create(&store, &FixedRng::new(12), 1, 2);
+            assert!(
+                r.err() == Some(SessionCreateError::Store(e)),
+                "store error passes through"
+            );
+            assert!(store.seen.lock().unwrap().len() == 1, "no retry");
+        }
+    }
+
+    #[test]
+    fn rng_failure_does_not_call_the_store() {
+        let store = Fake::new(Ok(()));
+        let r = create(&store, &FailingRng, 1, 2);
+        assert!(matches!(r, Err(SessionCreateError::Random(_))), "rng error");
+        assert!(store.seen.lock().unwrap().is_empty(), "store untouched");
+    }
+
+    #[test]
+    fn inverted_window_is_rejected_before_rng_and_store() {
+        let store = Fake::new(Ok(()));
+        for (c, e) in [(5, 5), (5, 4)] {
+            let r = create(&store, &FailingRng, c, e);
+            assert!(r.err() == Some(SessionCreateError::Window), "window");
+        }
+        assert!(store.seen.lock().unwrap().is_empty(), "store untouched");
+    }
+
+    #[test]
+    fn error_debug_has_no_value() {
+        let store = Fake::new(Err(StoreError::Unknown));
+        let r = create(&store, &FixedRng::new(13), 1, 2);
+        assert!(format!("{r:?}") == "Err(Store(Unknown))", "fixed debug");
+    }
+}
