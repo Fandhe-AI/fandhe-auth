@@ -259,9 +259,15 @@ BEGIN { FS = "\t"; init_lab(); nseed = split(ENVIRON["DIFF_WATCH_IDS"], WATCH, "
   S[side, id] = $3; F_[side, id] = $4; L_[side, id] = $5; K_[side, id] = $6; B[side, id] = $7
 }
 # 優先度・状態・本文のどれかが base と head で違えば 1。
+# 移管行は通常行の有無と独立に、base と head の有無・本文（全件）を比べる（head だけに足された移管行も変更）。
+function xchg(id) {
+  if ((("B", id) in XF) != (("H", id) in XF)) return 1
+  if ((("B", id) in XF) && XB["B", id] != XB["H", id]) return 1
+  return 0
+}
 function chg(id) {
   if (state("B", id) != state("H", id)) return 1
-  if ((("B", id) in XF) && XB["B", id] != XB["H", id]) return 1
+  if (xchg(id)) return 1
   if ((("B", id) in S) && (B["B", id] != B["H", id] || K_["B", id] != K_["H", id])) return 1
   return 0
 }
@@ -307,6 +313,7 @@ END {
     } else if (b == "conf") s3 = 1
     else if (b == "xfer" && chg(id)) s3 = 1   # 移管行の本文変更・削除（h が none の形を含む）
     else if (b == "none" && h != "none") s3 = 1   # base に無い ID の追加は、新規か欠番（最大番号を含む）の復活かを履歴なしでは区別できないため、番号によらず止める
+    if (xchg(id)) s3 = 1   # 通常行と同じ ID の移管行の追加・変更・削除（状態が変わらない形を含む）
     if (s3) fnd("stage3-target", file, ln, id)
   }
   # 検討中の起点の行（ACPT-7〜11）の変更は、確定行の根拠の読み方を変えるため止める。

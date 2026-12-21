@@ -341,6 +341,9 @@ ck_head "$(ck_row ZZA-1 検討中 x)" "| ZZA-5 | 移管 | x |" "| ZZA-9 | 移管
 ck_run "diff: new transfer row above the maximum" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "new xfer above max" 0 1 0 0
 ck_head "$(ck_row ZZA-1 検討中 x)"
 ck_run "diff: transfer row deleted" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "xfer row deleted" 0 1 0 0
+ck_new "$(ck_row ZZA-1 検討中 x)"; ck_b="${ck_dir}"
+ck_head "$(ck_row ZZA-1 検討中 x)" "| ZZA-1 | 一部移管 | x |"
+ck_run "diff: transfer row added to an existing normal id" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "xfer added same id" 0 1 0 0
 
 # サブディレクトリの *.md は読まないため検査不能。空文字の引数は既定に読み替えず引数の誤り。空白・glob を含むパスも 1 語のまま扱う。
 ck_new "$(ck_row ZZA-1 検討中 x)"; mkdir "${ck_dir}/sub"; : > "${ck_dir}/sub/x.md"; ck_run "md in a subdirectory (full)" 2 "${ck_dir}"
