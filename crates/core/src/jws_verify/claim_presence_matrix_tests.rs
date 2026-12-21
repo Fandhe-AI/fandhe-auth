@@ -95,7 +95,7 @@ fn render(m: &Members) -> String {
     format!("{{{}}}", body.join(","))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Mutation {
     Base,
     Drop(&'static str),
@@ -231,7 +231,7 @@ fn run(env: &Env<'_>, kind: TokenKind, muts: &[Mutation]) -> usize {
             assert_eq!(res.len(), PER_CELL, "cell size {kind:?} {alg:?}");
             for (n, r) in res.iter().enumerate() {
                 // 受理（Ok）も理由の違いも、ここで落ちる。トークンは出さない（SECR-23）。
-                assert_eq!(*r, Err(want), "{kind:?} {alg:?} index {n}");
+                assert_eq!(*r, Err(want), "{kind:?} {m:?} {alg:?} index {n}");
             }
             cells += 1;
         }
