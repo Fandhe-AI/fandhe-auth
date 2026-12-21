@@ -1,0 +1,262 @@
+#!/usr/bin/env bash
+# 契約の実装の SQL に、値を文字列として埋め込める口が無い（0 件）ことを走査で検査する（TASK-632 1/6・AUDB-44。AUDB-43 は移管済みで実行は組込み先）。
+# 入口は `make sql-embed`（名前は暫定。人が決める）。`make check`（scripts/check.sh）からも呼ばれる。
+# 発見的な走査で、人のレビュー（TASK-83）の代わりにならない（CG-2）。この repo の参照実装の合格は組込み先の合格に数えず、AUDB-43 を確定にしない（ACPT-7）。
+# 検査を外す引数・環境変数・個別の除外・許可リストは作らない（DPOL-30〜32。理由つきの一覧は TASK-632 3/6 で足す）。
+#
+# 前提（sqlx 0.9.1 の型の関門）: query 系と execute は `&'static str`・AssertSqlSafe・SqlStr しか受けない。実行時の文字列が SQL に届く口は規則の 4 つ。
+# 範囲: `sqlx` に依存する crates/ の crate の全 *.rs（src・tests・benches。#[cfg(test)] も除かない）。足した crate も自動で入る。
+# 前提の確かめ P0（外れたら 2）: Cargo.lock の sqlx が 1 件で 0.9.1、依存の行が default-features = false で macros を含まない。
+# 規則（合否。コメントと文字列の中身を除いた「コード」に当てる。語の一覧は Claude の案で、人の確認を待つ）:
+#   Q1 AssertSqlSafe / Q2 `.leak(`・`::leak(`（'static への漏らし） / Q3 QueryBuilder・Separated / Q4 copy_in_raw・copy_out_raw・PgListener
+# 終了コード: 0 合格 / 1 違反または自己試験の失敗 / 2 検査不能（対象 0・P0 の不成立・閉じないコメントや文字列・git や awk の失敗・制御文字のパス）。1 を優先。
+# 出力は規則 ID・件数・相対パス:行・当たった語だけ（行の中身・絶対パスは出さない）。
+# 限界: psql 経由の SQL（it-harness・dev-pg-check.sh・dev/）・マクロが作るコード・include!・#[path]・build.rs・依存先・組込み先の実装は見ない。BSD awk は未検証。
+set -euo pipefail
+unset CDPATH
+export LC_ALL=C
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=./lib.sh
+source "${DIR}/lib.sh"
+
+TMP_DIR=""
+
+die2() {
+  log "error: $1; cannot inspect"
+  exit 2
+}
+
+cleanup_sql() {
+  [ -z "${TMP_DIR}" ] || rm -rf "${TMP_DIR}" 2>/dev/null || true
+}
+
+AWK_LEX="$(
+  cat <<'AWK'
+function emit(c, k) {
+  if (k == "c") { CODE = CODE c; SK = SK c; CM = CM " " }
+  else if (k == "s") { CODE = CODE c; SK = SK " "; CM = CM " " }
+  else { CODE = CODE " "; SK = SK " "; CM = CM c }
+}
+
+# strip(line): CODE（コメントだけ空白）・SK（コメントと文字列の中身を空白）・CM（コメントだけ残す）を作る。状態は行をまたいで持つ。
+function strip(line,   i, n, c, c2, n1, j, h, pc, pp, ok, e) {
+  CODE = ""; SK = ""; CM = ""
+  n = length(line); i = 1
+  while (i <= n) {
+    c = substr(line, i, 1)
+    if (blk > 0) {
+      c2 = substr(line, i, 2)
+      if (c2 == "*/") { blk--; emit("*", "m"); emit("/", "m"); i += 2 }
+      else if (c2 == "/*") { blk++; emit("/", "m"); emit("*", "m"); i += 2 }
+      else { emit(c, "m"); i++ }
+      continue
+    }
+    if (inraw) {
+      if (c == "\"") {
+        h = 0
+        while (h < rawn && substr(line, i + 1 + h, 1) == "#") h++
+        if (h == rawn) { inraw = 0; for (j = 0; j <= h; j++) emit(substr(line, i + j, 1), "s"); i += 1 + h }
+        else { emit(c, "s"); i++ }
+      } else { emit(c, "s"); i++ }
+      continue
+    }
+    if (instr) {
+      if (c == "\\") { emit(c, "s"); if (i < n) emit(substr(line, i + 1, 1), "s"); i += 2 }
+      else if (c == "\"") { instr = 0; emit(c, "s"); i++ }
+      else { emit(c, "s"); i++ }
+      continue
+    }
+    c2 = substr(line, i, 2)
+    if (c2 == "//") { while (i <= n) { emit(substr(line, i, 1), "m"); i++ }; break }
+    if (c2 == "/*") { blk = 1; emit("/", "m"); emit("*", "m"); i += 2; continue }
+    if (c == "\"") { instr = 1; emit(c, "s"); i++; continue }
+    if (c == "r") {
+      pc = (i > 1) ? substr(line, i - 1, 1) : ""
+      pp = (i > 2) ? substr(line, i - 2, 1) : ""
+      ok = (pc == "" || pc !~ /[A-Za-z0-9_]/ || ((pc == "b" || pc == "c") && (pp == "" || pp !~ /[A-Za-z0-9_]/)))
+      if (ok) {
+        j = i + 1; h = 0
+        while (substr(line, j, 1) == "#") { h++; j++ }
+        if (substr(line, j, 1) == "\"") {
+          inraw = 1; rawn = h
+          for (e = i; e <= j; e++) emit(substr(line, e, 1), "s")
+          i = j + 1; continue
+        }
+      }
+    }
+    if (c == "'") {
+      n1 = substr(line, i + 1, 1)
+      if (n1 == "\\") {
+        j = i + 3
+        while (j <= n && substr(line, j, 1) != "'") j++
+        if (j > n) j = n
+        for (e = i; e <= j; e++) emit(substr(line, e, 1), "s")
+        i = j + 1; continue
+      }
+      if (n1 != "" && substr(line, i + 2, 1) == "'") {
+        for (e = i; e <= i + 2; e++) emit(substr(line, e, 1), "s")
+        i += 3; continue
+      }
+      if (n1 != "" && index(PR, n1) == 0) {
+        for (j = i + 2; j <= i + 5 && j <= n; j++) if (substr(line, j, 1) == "'") break
+        if (j <= i + 5 && j <= n) {
+          for (e = i; e <= j; e++) emit(substr(line, e, 1), "s")
+          i = j + 1; continue
+        }
+      }
+    }
+    emit(c, "c"); i++
+  }
+}
+
+AWK
+)"
+
+AWK_MAIN="$(
+  cat <<'AWK'
+function fin(   ) {
+  if (PF != "" && (blk > 0 || instr || inraw)) print "ERR\t" PF "\tunclosed"
+}
+BEGIN { for (c = 32; c < 127; c++) PR = PR sprintf("%c", c) }
+FNR == 1 { fin(); PF = FILENAME; blk = 0; instr = 0; inraw = 0; rawn = 0 }
+{
+  strip($0)
+  loc = FILENAME ":" FNR
+  if (match(SK, /(^|[^A-Za-z0-9_])AssertSqlSafe([^A-Za-z0-9_]|$)/)) print "Q1\t" loc "\tAssertSqlSafe"
+  if (match(SK, /(\.|::)[ \t]*leak[ \t]*\(/)) print "Q2\t" loc "\tleak"
+  if (match(SK, /(^|[^A-Za-z0-9_])QueryBuilder([^A-Za-z0-9_]|$)/)) print "Q3\t" loc "\tQueryBuilder"
+  if (match(SK, /(^|[^A-Za-z0-9_])Separated([^A-Za-z0-9_]|$)/)) print "Q3\t" loc "\tSeparated"
+  if (match(SK, /(^|[^A-Za-z0-9_])copy_in_raw([^A-Za-z0-9_]|$)/)) print "Q4\t" loc "\tcopy_in_raw"
+  if (match(SK, /(^|[^A-Za-z0-9_])copy_out_raw([^A-Za-z0-9_]|$)/)) print "Q4\t" loc "\tcopy_out_raw"
+  if (match(SK, /(^|[^A-Za-z0-9_])PgListener([^A-Za-z0-9_]|$)/)) print "Q4\t" loc "\tPgListener"
+}
+END { fin() }
+AWK
+)"
+AWK_PROG="${AWK_LEX}
+${AWK_MAIN}"
+
+# inspect <root> <out>: root の木を走査し、規則の行を out に書く。戻り値 0 合格・1 違反・2 検査不能（理由は log）。
+inspect() {
+  local root="$1" out="$2" tl="${TMP_DIR}/tomls" fl="${TMP_DIR}/files" p d line ver ncrate=0 nq nerr
+  local -a files=()
+  : >"${out}"
+  [ -d "${root}" ] || { log "error: no root"; return 2; }
+  git -C "${root}" ls-files -z --cached --others --exclude-standard -- 'crates/*/Cargo.toml' >"${tl}" 2>/dev/null || { log "error: git ls-files failed"; return 2; }
+  : >"${fl}"
+  while IFS= read -r -d '' p; do
+    case "${p}" in *[[:cntrl:]]*) log "error: control character in path"; return 2 ;; esac
+    [ -f "${root}/${p}" ] && [ ! -L "${root}/${p}" ] && [ -r "${root}/${p}" ] || { log "error: unreadable ${p}"; return 2; }
+    # sqlx への依存の宣言（行の形・テーブルの形・別名）。見つけたら P0 の形を確かめる。
+    if grep -aEq '^[[:space:]]*(sqlx[[:space:]]*[=.]|\[[A-Za-z.-]*dependencies\.sqlx\]|.*package[[:space:]]*=[[:space:]]*"sqlx")' "${root}/${p}"; then
+      line="$(grep -aE '^[[:space:]]*sqlx[[:space:]]*=[[:space:]]*\{' "${root}/${p}" || true)"
+      if [ "$(printf '%s\n' "${line}" | grep -c .)" -ne 1 ] || ! printf '%s' "${line}" | grep -qE 'default-features[[:space:]]*=[[:space:]]*false' || printf '%s' "${line}" | grep -q 'macros'; then
+        log "P0 not satisfied: sqlx dependency form or features in ${p}"
+        return 2
+      fi
+      d="$(dirname "${p}")"
+      ncrate=$((ncrate + 1))
+      git -C "${root}" ls-files -z --cached --others --exclude-standard -- "${d}/" >>"${fl}" 2>/dev/null || { log "error: git ls-files failed"; return 2; }
+    fi
+  done <"${tl}"
+  [ "${ncrate}" -gt 0 ] || { log "error: no crate depends on sqlx"; return 2; }
+  ver="$(awk '$0 == "name = \"sqlx\"" { n++; getline; v = $0 } END { print n + 0 "|" v }' "${root}/Cargo.lock" 2>/dev/null)" || { log "error: cannot read Cargo.lock"; return 2; }
+  [ "${ver}" = '1|version = "0.9.1"' ] || { log "P0 not satisfied: Cargo.lock sqlx entry"; return 2; }
+  while IFS= read -r -d '' p; do
+    case "${p}" in *[[:cntrl:]]*) log "error: control character in path"; return 2 ;; esac
+    case "${p}" in *.rs) ;; *) continue ;; esac
+    [ -f "${root}/${p}" ] && [ ! -L "${root}/${p}" ] && [ -r "${root}/${p}" ] || { log "error: unreadable ${p}"; return 2; }
+    files+=("${p}")
+  done < <(sort -zu "${fl}")
+  [ "${#files[@]}" -gt 0 ] || { log "error: no .rs files in scope"; return 2; }
+  (cd "${root}" && awk "${AWK_PROG}" "${files[@]}") >"${out}" 2>/dev/null || { log "error: awk failed"; return 2; }
+  nerr="$(awk -F'\t' '$1 == "ERR"' "${out}" | grep -c . || true)"
+  if [ "${nerr}" -gt 0 ]; then
+    awk -F'\t' '$1 == "ERR" { print "error: unclosed comment or string in " $2 }' "${out}" >&2
+    return 2
+  fi
+  nq="$(grep -c . "${out}" || true)"
+  [ "${nq}" -eq 0 ] || return 1
+  return 0
+}
+
+# mk_tree <dir> <rs の中身> [lock の版] [sqlx の行]: 自己試験の木を作る。
+mk_tree() {
+  local d="$1" body="$2" ver="${3:-0.9.1}" dep="${4:-}"
+  [ -n "${dep}" ] || dep='sqlx = { version = "=0.9.1", default-features = false, features = ["postgres"] }'
+  rm -rf "${d}"
+  mkdir -p "${d}/crates/a/src" || die2 "cannot create selftest tree"
+  printf '[package]\nname = "a"\n[dependencies]\n%s\n' "${dep}" >"${d}/crates/a/Cargo.toml"
+  printf '%s\n' "${body}" >"${d}/crates/a/src/lib.rs"
+  printf '[[package]]\nname = "sqlx"\nversion = "%s"\n' "${ver}" >"${d}/Cargo.lock"
+  git -C "${d}" init -q >/dev/null 2>&1 || die2 "git init failed"
+}
+
+# st <ラベル> <期待の戻り値> <期待の規則|-> <rs の中身> [版] [sqlx の行]
+st() {
+  local label="$1" want="$2" rule="$3" body="$4" rc=0 d="${TMP_DIR}/st" o="${TMP_DIR}/st.out"
+  mk_tree "${d}" "${body}" "${5:-0.9.1}" "${6:-}"
+  inspect "${d}" "${o}" 2>/dev/null || rc=$?
+  [ "${rc}" -eq "${want}" ] || { log "FAIL selftest ${label}: expected ${want}, got ${rc}"; exit 1; }
+  if [ "${rule}" != - ]; then
+    grep -q "^${rule}"$'\t' "${o}" || { log "FAIL selftest ${label}: ${rule} not reported"; exit 1; }
+  fi
+}
+
+selftest() {
+  local a="Assert""SqlSafe" q="Query""Builder" l="le""ak" c="copy_in""_raw" ok='let r = sqlx::query("select 1");'
+  st clean 0 - "${ok}"
+  st Q1 1 Q1 "let r = sqlx::query(${a}(format!(\"x\")));"
+  st Q2 1 Q2 "let s: &'static str = Box::${l}(x);"
+  st Q2-method 1 Q2 "let s = x.${l}();"
+  st Q3 1 Q3 "let mut b = ${q}::new(\"x\");"
+  st Q3-separated 1 Q3 "let s: Separated<'_, '_, Pg, &str>;"
+  st Q4 1 Q4 "conn.${c}(\"COPY\");"
+  st Q4-listener 1 Q4 "let l = Pg""Listener::connect();"
+  st neg-comment 0 - "// ${a} ${q} Box::${l}()
+/* ${c} */
+${ok}"
+  st neg-string 0 - "let m = \"${a} ${q}\"; let r = r#\"Box::${l}()\"#;"
+  st neg-ident 0 - "let my${a}x = 1; let ${l} = 2;"
+  st P0-version 2 - "${ok}" 0.9.2
+  st P0-macros 2 - "${ok}" 0.9.1 'sqlx = { version = "=0.9.1", default-features = false, features = ["macros"] }'
+  st P0-defaults 2 - "${ok}" 0.9.1 'sqlx = { version = "=0.9.1" }'
+  st P0-workspace 2 - "${ok}" 0.9.1 'sqlx.workspace = true'
+  st unclosed 2 - '/* never closed'
+  st unclosed-str 2 - 'let s = "never closed;'
+  # 対象 0（sqlx に依存する crate が無い／ .rs が無い）。
+  mk_tree "${TMP_DIR}/st" "${ok}" 0.9.1 'serde = "1"'
+  [ "$(inspect "${TMP_DIR}/st" "${TMP_DIR}/st.out" >/dev/null 2>&1; echo $?)" -eq 2 ] || { log "FAIL selftest no-crate: not 2"; exit 1; }
+  mk_tree "${TMP_DIR}/st" "${ok}"
+  rm -f "${TMP_DIR}/st/crates/a/src/lib.rs"
+  [ "$(inspect "${TMP_DIR}/st" "${TMP_DIR}/st.out" >/dev/null 2>&1; echo $?)" -eq 2 ] || { log "FAIL selftest no-rs: not 2"; exit 1; }
+  log "selftest ok (Q1-Q4, negatives, P0, cannot-inspect)"
+}
+
+main() {
+  local c rc=0 out
+  reject_args "$(basename "$0")" "$@"
+  for c in git awk mktemp sort grep dirname; do
+    require_cmd "${c}" || exit 2
+  done
+  cd "${ROOT_DIR}" 2>/dev/null || die2 "cannot enter repository root"
+  TMP_DIR="$(mktemp -d 2>/dev/null)" || die2 "cannot create work dir"
+  trap cleanup_sql EXIT
+  selftest
+  out="${TMP_DIR}/scan.out"
+  inspect "${ROOT_DIR}" "${out}" || rc=$?
+  if [ "${rc}" -eq 2 ]; then
+    exit 2
+  fi
+  awk -F'\t' '{ print "violation: " $1 " " $2 " [" $3 "]" }' "${out}" >&2
+  log "scan: Q1=$(grep -c '^Q1' "${out}" || true) Q2=$(grep -c '^Q2' "${out}" || true) Q3=$(grep -c '^Q3' "${out}" || true) Q4=$(grep -c '^Q4' "${out}" || true)"
+  if [ "${rc}" -ne 0 ]; then
+    log "FAIL: value-embedding path into SQL (AUDB-44)"
+    exit 1
+  fi
+  log "ok: no value-embedding path into SQL (AUDB-44; heuristic scan, not a confirmation of AUDB-43)"
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  main "$@"
+fi

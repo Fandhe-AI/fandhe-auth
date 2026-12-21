@@ -58,3 +58,6 @@ log "core-calls (scripts/check-core-calls.sh)"
 
 log "storage-api (scripts/check-storage-api.sh)"
 "${DIR}/check-storage-api.sh"
+
+log "sql-embed (scripts/check-sql-embed.sh)"
+"${DIR}/check-sql-embed.sh"
