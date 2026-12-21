@@ -4,7 +4,7 @@
 //! 署名の長さを見て、口へ検証を渡す。鍵は組込み先が型付きで渡す [`VerifyKeySet`] だけから引く
 //! （ヘッダの `jwk`・`jku`・`x5u`・`x5c` から鍵を取る口は置かない。SIGN-16）。鍵の方式は列挙子だけで決まる（SIGN-6）。
 //! 暗号は自作せず口で受ける（DPOL-47・LIB-21）。本番の口の実装は TODO(#436)。
-//! 範囲外: JWKS の JSON の解析・`typ` の照合（SIGN-10）・`iss`・`aud`・`exp`（#505・#506）。
+//! 範囲外: JWKS の JSON の解析・`typ` の照合（SIGN-10）。`iss`・`aud`・`exp` はクレームの段（`claims_stage`）。
 //! [`SignatureChecked`] は署名の段を通ったことだけを表し、受理ではない（ACPT-7）。
 //! 置き場と名前は提案で、人の確認待ち（`LIB-15`・`D-2026-12-03-20`）。
 
@@ -171,7 +171,7 @@ impl<'t> SignatureChecked<'t> {
     }
 }
 
-// SECR-23: ペイロードを出さない。ペイロードの部は後続の段（#505・#506）が読む。
+// SECR-23: ペイロードを出さない。ペイロードの部は後続のクレームの段が読む。
 impl fmt::Debug for SignatureChecked<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SignatureChecked")

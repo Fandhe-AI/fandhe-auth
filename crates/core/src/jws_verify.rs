@@ -4,14 +4,15 @@
 //! 種別（`typ` の引き元）・期待する `iss`・`aud` として、全て必須の引数で受ける。
 //! ヘッダの `alg` は信用しない。方式・`typ` をヘッダ・JWKS・discovery の文字列から作る・上書きする経路は型に置かない
 //! （SIGN-6・RFC 8725 3.1。`Default`・`FromStr`・`Deserialize`・setter・検証を外す設定も置かない。DPOL-28）。
-//! 範囲外: `alg` 以外のヘッダ項目の解析・後続の段で足す拒否の区分（`VerifyRejection` は足した分のみ）・`exp`・署名の口。
+//! 範囲外: `alg` 以外のヘッダ項目の解析・後続の段で足す拒否の区分（`VerifyRejection` は足した分のみ）・署名の口。
 //! 許可リスト（`AlgAllowlist`）は設定の登録の方式 1 つだけを持ち、作る口は `VerifierConfig::allowlist` の 1 つ（TASK-353 の 2/8）。
 //! ヘッダの段（TASK-353 の 3/8）: compact のトークンからヘッダの `alg` だけを取り出して許可リストと照合する。`none`・HS 系・
 //! `alg` の書き換えは `alg_not_allowed`（SIGN-5）。署名の部・`kid`・鍵は見ない。
 //! 署名の段（TASK-353 の 4/8。`signature_stage`）: `kid` で鍵の集合から鍵を引き、鍵の方式の食い違い・署名の不一致を拒む
 //! （`unknown_kid`・`key_alg_mismatch`・`bad_signature`。SIGN-5・SIGN-6）。鍵は組込み先が型付きで渡す集合だけから引き、
 //! ヘッダの `jwk`・`jku`・`x5u`・`x5c` から取る口は置かない（SIGN-16）。範囲外: JWKS の解析・`typ` の照合（SIGN-10）・本番の口の実装（TODO(#436)）。
-//! TODO(#505): `iss`・`aud`・期限切れ。TODO(#506): `exp` の境界。
+//! クレームの段（TASK-353 の 5/8。`claims_stage`）: 署名の段を通ったペイロードの `iss`・`aud`・`exp` を照合する
+//! （`iss_mismatch`・`aud_mismatch`・`expired`。SIGN-5・SIGN-17）。TODO(#506): `exp` の境界（試験と記録）。
 //! 置き場と名前は提案で、人の確認待ち（`LIB-15`・`D-2026-12-03-20`）。この型があっても
 //! SIGN-5・SIGN-6・SIGN-17 を満たしたことにはならない（ACPT-7）。
 
@@ -141,6 +142,12 @@ pub(crate) enum VerifyRejection {
     KeyAlgMismatch,
     /// 署名が合わない・長さが合わない・空（SIGN-5）。署名の部が base64url として不正（非正準を含む）な場合は `Malformed`。
     BadSignature,
+    /// `iss` が設定の期待値と完全一致しない（SIGN-5）。
+    IssMismatch,
+    /// `aud` が設定の期待値を含まない（SIGN-5）。
+    AudMismatch,
+    /// `exp` を過ぎている（`now >= exp`。SIGN-5・SIGN-17。許容幅は置かない）。
+    Expired,
 }
 
 impl VerifyRejection {
@@ -152,6 +159,9 @@ impl VerifyRejection {
             Self::UnknownKid => "unknown_kid",
             Self::KeyAlgMismatch => "key_alg_mismatch",
             Self::BadSignature => "bad_signature",
+            Self::IssMismatch => "iss_mismatch",
+            Self::AudMismatch => "aud_mismatch",
+            Self::Expired => "expired",
         }
     }
 }
@@ -164,6 +174,9 @@ impl fmt::Debug for VerifyRejection {
             Self::UnknownKid => "UnknownKid",
             Self::KeyAlgMismatch => "KeyAlgMismatch",
             Self::BadSignature => "BadSignature",
+            Self::IssMismatch => "IssMismatch",
+            Self::AudMismatch => "AudMismatch",
+            Self::Expired => "Expired",
         })
     }
 }
@@ -256,6 +269,11 @@ macro_rules! assert_not_impl {
 
 #[cfg(test)]
 mod allowlist_tests;
+#[cfg(test)]
+mod claims_mismatch_tests;
+mod claims_stage;
+#[cfg(test)]
+mod claims_stage_tests;
 #[cfg(test)]
 mod config_tests;
 #[cfg(test)]
