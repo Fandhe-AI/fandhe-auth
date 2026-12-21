@@ -11,6 +11,7 @@ use crate::client_registry::load::{
 };
 use crate::client_registry::tests::base;
 use crate::client_registry::{ClientType, LifetimeSecs};
+use crate::provider_profile::ProviderProfile;
 
 fn verdict(lifetime: u64, max: u64) -> Result<(), R> {
     let mut c = base("n", ClientType::Public);
@@ -48,6 +49,7 @@ fn load_registrations(
 ) -> Result<LoadedRegistrations, RegistrationLoadError> {
     load_with_limit(
         entries,
+        ProviderProfile::Production,
         CommonLifetimeMax::new(u64::MAX),
         FirstPartyRpLifetimeMax::new(u64::MAX),
         StatelessExceptionLifetimeMax::new(u64::MAX),
@@ -184,6 +186,7 @@ fn ocl7_common_max_extreme_values_do_not_overflow() {
 fn ocl7_loader_rejects_declared_max_over_common_max() {
     let e = load_with_limit(
         vec![entry("a", 1, 500), entry("b", 1, 501), entry("c", 1, 500)],
+        ProviderProfile::Production,
         CommonLifetimeMax::new(500),
         FirstPartyRpLifetimeMax::new(u64::MAX),
         StatelessExceptionLifetimeMax::new(u64::MAX),
@@ -197,6 +200,7 @@ fn ocl7_loader_rejects_declared_max_over_common_max() {
     assert!(
         load_with_limit(
             vec![entry("a", 1, 500)],
+            ProviderProfile::Production,
             CommonLifetimeMax::new(500),
             FirstPartyRpLifetimeMax::new(u64::MAX),
             StatelessExceptionLifetimeMax::new(u64::MAX),
@@ -209,6 +213,7 @@ fn ocl7_loader_rejects_declared_max_over_common_max() {
 fn ocl7_common_max_rejection_text_does_not_contain_the_values() {
     let e = load_with_limit(
         vec![entry("a", 1, 7_654_321)],
+        ProviderProfile::Production,
         CommonLifetimeMax::new(1_234_567),
         FirstPartyRpLifetimeMax::new(u64::MAX),
         StatelessExceptionLifetimeMax::new(u64::MAX),

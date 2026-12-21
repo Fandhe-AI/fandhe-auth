@@ -12,18 +12,32 @@ use super::load::{
     RegistrationValue as V, UnknownItem, load_registrations as load_with_limit,
 };
 use super::{CLIENT_REGISTRATION_ITEM_NAMES, ClientType, TokenEndpointAuthMethod};
+use crate::provider_profile::ProviderProfile;
 use crate::signing_alg::SigningAlg;
 
-/// 試験用の共通の上限。既存の試験の宣言した上限より大きい値で、要件の値ではない。
-fn load_registrations(
+fn dev_profile() -> ProviderProfile {
+    ProviderProfile::development_for_issuer("http://localhost").unwrap()
+}
+
+/// 試験用の共通の上限（`u64::MAX`）で、プロファイルを指定して読む。上限は既存の試験の宣言した上限より大きい値で、要件の値ではない。
+fn load_with_profile(
     entries: Vec<RegistrationEntry>,
+    profile: ProviderProfile,
 ) -> Result<LoadedRegistrations, RegistrationLoadError> {
     load_with_limit(
         entries,
+        profile,
         CommonLifetimeMax::new(u64::MAX),
         FirstPartyRpLifetimeMax::new(u64::MAX),
         StatelessExceptionLifetimeMax::new(u64::MAX),
     )
+}
+
+/// 本番のプロファイルで読む。
+fn load_registrations(
+    entries: Vec<RegistrationEntry>,
+) -> Result<LoadedRegistrations, RegistrationLoadError> {
+    load_with_profile(entries, ProviderProfile::Production)
 }
 
 // SECR-23: 秘密値らしい固定値をコミットしないため、試験の値は実行時に組み立てる。
@@ -727,4 +741,38 @@ fn ocl13_loaded_userinfo_bcl_is_rejected_with_index() {
         e.to_string(),
         "registration 1: rejected item backchannel_logout_uri: must not contain user information"
     );
+}
+
+fn bcl_items(uri: &str) -> Vec<(&'static str, V)> {
+    with("backchannel_logout_uri", t(uri))
+}
+
+#[test]
+fn ocl13_dev_profile_accepts_localhost_http_and_production_rejects_it() {
+    let uri = "http://localhost:8080/bcl";
+    assert!(load_with_profile(vec![entry(bcl_items(uri))], dev_profile()).is_ok());
+    let e = load_with_profile(vec![entry(bcl_items(uri))], ProviderProfile::Production)
+        .err()
+        .unwrap();
+    assert!(matches!(
+        e.failure(),
+        LoadFailure::RejectedBackchannelLogoutUri(r)
+            if r.reason() == super::backchannel_logout::BackchannelLogoutReason::NotHttps
+    ));
+}
+
+#[test]
+fn ocl13_dev_profile_rejects_userinfo_for_the_whole_load() {
+    let uri = format!("http://{}@localhost/", "u:p");
+    let e = load_with_profile(
+        vec![entry(required("a")), entry(bcl_items(&uri))],
+        dev_profile(),
+    )
+    .err()
+    .unwrap();
+    assert!(matches!(
+        e.failure(),
+        LoadFailure::RejectedBackchannelLogoutUri(r)
+            if r.reason() == super::backchannel_logout::BackchannelLogoutReason::UserInfo
+    ));
 }

@@ -26,6 +26,7 @@ const N: usize = 100;
 fn load(entries: Vec<RegistrationEntry>) -> LoadedRegistrations {
     load_registrations(
         entries,
+        crate::provider_profile::ProviderProfile::Production,
         CommonLifetimeMax::new(1_000),
         FirstPartyRpLifetimeMax::new(1_000),
         StatelessExceptionLifetimeMax::new(u64::MAX),

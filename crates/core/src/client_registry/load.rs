@@ -2,7 +2,7 @@
 //!
 //! 組込み先が設定を読み、項目名と値の組へ詰めて渡す。この module はファイル・環境変数・書式を扱わない（`HOST-22`）。
 //! 結果は不変で、登録を変える口を持たない（`OCL-2`・`OCL-8` の向き）。必須の項目の欠け（#420）・表示名の検査（`OCL-63`）・
-//! 種別と認証方式の組み合わせの検査（`OCL-5`）・`backchannel_logout_uri` の https 検査（`OCL-13`）・
+//! 種別と認証方式の組み合わせの検査（`OCL-5`）・`backchannel_logout_uri` の https 検査と開発プロファイルの localhost の例外（`OCL-13`）・
 //! 寿命・宣言した上限・共通の上限の検査（`OCL-7`。DB に触れる前に拒否する）は読み込みの中で必ず行う。一部でも拒否すれば全体を拒否する。
 //! 型の誤りは位置と一覧の項目名だけを持ち、入力の値を載せない。一覧に無い項目の名前は入力そのものなので、
 //! `UnknownItem` は名前を保持も出力もせず、常にその登録の中の位置だけを返す。
@@ -23,6 +23,7 @@ use super::{
     CLIENT_REGISTRATION_ITEM_NAMES, ClientId, ClientName, ClientRegistration, ClientType,
     LifetimeSecs, RedirectUri, SectorId, TokenEndpointAuthMethod, VerificationKey,
 };
+use crate::provider_profile::ProviderProfile;
 use crate::signing_alg::SigningAlg;
 
 /// 項目の値。型は項目ごとに決まり、合わなければ拒否する。
@@ -182,6 +183,7 @@ impl std::fmt::Debug for LoadedRegistrations {
 /// 共通の上限・自社 RP 向けの上限 L（`OCL-9`）・「ステートレス検証のみ」の例外の上限（`OCL-10`）は必須で、寿命の検査の中で必ず使う。
 pub(crate) fn load_registrations(
     entries: Vec<RegistrationEntry>,
+    profile: ProviderProfile,
     common_max: CommonLifetimeMax,
     first_party_max: FirstPartyRpLifetimeMax,
     stateless_max: StatelessExceptionLifetimeMax,
@@ -192,7 +194,7 @@ pub(crate) fn load_registrations(
         let reg = convert(entry).map_err(wrap)?;
         check_client_name(&reg).map_err(|r| wrap(LoadFailure::RejectedItem(r)))?;
         check_credentials(&reg).map_err(|r| wrap(LoadFailure::RejectedCombination(r)))?;
-        check_backchannel_logout_uri(&reg)
+        check_backchannel_logout_uri(&reg, profile)
             .map_err(|r| wrap(LoadFailure::RejectedBackchannelLogoutUri(r)))?;
         check_lifetime_limit(&reg, common_max)
             .map_err(|r| wrap(LoadFailure::RejectedLifetime(r)))?;

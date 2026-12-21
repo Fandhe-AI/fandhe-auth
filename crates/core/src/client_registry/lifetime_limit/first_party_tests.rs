@@ -87,6 +87,7 @@ fn load(
 ) -> Result<usize, crate::client_registry::load::RegistrationLoadError> {
     load_registrations(
         entries,
+        crate::provider_profile::ProviderProfile::Production,
         CommonLifetimeMax::new(u64::MAX),
         FirstPartyRpLifetimeMax::new(l),
         StatelessExceptionLifetimeMax::new(u64::MAX),

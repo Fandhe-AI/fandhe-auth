@@ -5,11 +5,20 @@ use super::{
 };
 use crate::client_registry::ClientType;
 use crate::client_registry::tests::base;
+use crate::provider_profile::ProviderProfile;
+
+fn dev_profile() -> ProviderProfile {
+    ProviderProfile::development_for_issuer("http://localhost").unwrap()
+}
 
 fn verdict(uri: &str) -> Result<(), R> {
+    verdict_in(uri, ProviderProfile::Production)
+}
+
+fn verdict_in(uri: &str, profile: ProviderProfile) -> Result<(), R> {
     let mut c = base("n", ClientType::Public);
     c.backchannel_logout_uri = Some(uri.to_owned());
-    check_backchannel_logout_uri(&c).map_err(|e| e.reason())
+    check_backchannel_logout_uri(&c, profile).map_err(|e| e.reason())
 }
 
 #[test]
@@ -31,7 +40,10 @@ fn ocl13_https_is_accepted() {
 #[test]
 fn ocl13_absent_is_accepted() {
     let c = base("n", ClientType::Public);
-    assert_eq!(check_backchannel_logout_uri(&c), Ok(()));
+    assert_eq!(
+        check_backchannel_logout_uri(&c, ProviderProfile::Production),
+        Ok(())
+    );
 }
 
 #[test]
@@ -134,7 +146,8 @@ fn ocl13_userinfo_rejection_carries_no_value() {
     let uri = format!("{}://{}:{secret_part}@rp.example/bcl", "https", "alice");
     let mut c = base("n", ClientType::Public);
     c.backchannel_logout_uri = Some(uri);
-    let e: BackchannelLogoutRejected = check_backchannel_logout_uri(&c).unwrap_err();
+    let e: BackchannelLogoutRejected =
+        check_backchannel_logout_uri(&c, ProviderProfile::Production).unwrap_err();
     assert_eq!(e.reason(), R::UserInfo);
     for s in [e.to_string(), format!("{e:?}")] {
         assert!(
@@ -155,7 +168,8 @@ fn ocl13_rejection_carries_no_value() {
     let uri = format!("{}://{}:{secret_part}@rp.example/bcl", "http", "user");
     let mut c = base("n", ClientType::Public);
     c.backchannel_logout_uri = Some(uri);
-    let e: BackchannelLogoutRejected = check_backchannel_logout_uri(&c).unwrap_err();
+    let e: BackchannelLogoutRejected =
+        check_backchannel_logout_uri(&c, ProviderProfile::Production).unwrap_err();
     assert_eq!(e.item(), ITEM);
     for s in [e.to_string(), format!("{e:?}")] {
         assert!(
@@ -167,4 +181,139 @@ fn ocl13_rejection_carries_no_value() {
         e.to_string(),
         "backchannel_logout_uri: must be an https URL"
     );
+}
+
+fn dev(uri: &str) -> Result<(), R> {
+    verdict_in(uri, dev_profile())
+}
+
+#[test]
+fn ocl13_dev_localhost_http_is_accepted() {
+    for u in [
+        "http://localhost/bcl",
+        "http://localhost:8080/bcl",
+        "HTTP://LOCALHOST/bcl",
+        "http://LocalHost:18201/bcl?x=1",
+        "http://rp.localhost/bcl",
+        "http://a.b.localhost:3000/",
+        "http://localhost",
+        "http://localhost:08080/bcl",
+    ] {
+        assert_eq!(dev(u), Ok(()), "{u}");
+    }
+}
+
+#[test]
+fn ocl13_dev_https_unchanged() {
+    for u in [
+        "https://rp.example/bcl",
+        "https://rp.example./bcl",
+        "https://[2001:db8::1]/",
+    ] {
+        assert_eq!(dev(u), Ok(()), "{u}");
+    }
+    assert_eq!(dev("https://rp.example:0/"), Err(R::Malformed));
+}
+
+#[test]
+fn ocl13_dev_non_localhost_http_is_rejected() {
+    for u in [
+        "http://127.0.0.1/bcl",
+        "http://127.0.0.1:8080/",
+        "http://[::1]/bcl",
+        "http://[::1]:8080/",
+        "http://[::ffff:127.0.0.1]/",
+        "http://0.0.0.0/",
+        "http://localhost.example.com/",
+        "http://examplelocalhost/",
+        "http://localhost./",
+        "http://a.localhost./",
+        "http://.localhost/",
+        "http://rp.example/bcl",
+        "http://localhost.localdomain/",
+    ] {
+        assert_eq!(dev(u), Err(R::NotHttps), "{u}");
+    }
+}
+
+#[test]
+fn ocl13_dev_other_schemes_stay_not_https() {
+    for u in ["ftp://localhost/x", "ws://localhost/"] {
+        assert_eq!(dev(u), Err(R::NotHttps), "{u}");
+    }
+}
+
+#[test]
+fn ocl13_dev_localhost_malformed() {
+    for u in [
+        "http://localhost:0/",
+        "http://localhost:65536/",
+        "http://localhost:/",
+        "http://localhost/%GG",
+        "http:/localhost/",
+        "http:localhost",
+        "http://localhost/a b",
+    ] {
+        assert_eq!(dev(u), Err(R::Malformed), "{u}");
+    }
+}
+
+#[test]
+fn ocl13_dev_userinfo_is_rejected() {
+    // 資格情報らしい文字列は実行時に組み立てる（SECR-23）。
+    let at = "@";
+    for tail in [
+        "u:p@localhost/",
+        "u@localhost:8080/",
+        "@localhost/",
+        "localhost@rp.example/",
+        "localhost:8080@rp.example/",
+        "rp.example@localhost/",
+        "u:p@rp.example/",
+    ] {
+        let uri = format!("http://{}", tail.replace('@', at));
+        assert_eq!(dev(&uri), Err(R::UserInfo), "{tail}");
+    }
+    let uri = format!("https://{}{at}localhost/", "u:p");
+    assert_eq!(dev(&uri), Err(R::UserInfo));
+}
+
+#[test]
+fn ocl13_prod_localhost_http_stays_rejected() {
+    for u in [
+        "http://localhost:8080/",
+        "http://rp.localhost/",
+        "http://127.0.0.1/",
+        "http://[::1]/",
+    ] {
+        assert_eq!(verdict(u), Err(R::NotHttps), "{u}");
+    }
+    let uri = format!("http://{}@localhost/", "u:p");
+    assert_eq!(verdict(&uri), Err(R::NotHttps));
+}
+
+#[test]
+fn ocl13_dev_rejection_carries_no_value() {
+    let secret_part = ["pa", "ss", "wd"].concat();
+    let mut c = base("n", ClientType::Public);
+    for (uri, text) in [
+        (
+            format!("{}://alice:{secret_part}@localhost/bcl", "http"),
+            "backchannel_logout_uri: must not contain user information",
+        ),
+        (
+            format!("http://rp.example/{secret_part}"),
+            "backchannel_logout_uri: must be an https URL",
+        ),
+    ] {
+        c.backchannel_logout_uri = Some(uri);
+        let e = check_backchannel_logout_uri(&c, dev_profile()).unwrap_err();
+        for s in [e.to_string(), format!("{e:?}")] {
+            assert!(
+                !s.contains(&secret_part) && !s.contains("rp.example") && !s.contains("alice"),
+                "{s}"
+            );
+        }
+        assert_eq!(e.to_string(), text);
+    }
 }

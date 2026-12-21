@@ -2,16 +2,19 @@
 //!
 //! 本番では https だけを受け付ける allow-list で、http・その他の scheme・解釈できない URL は拒否する
 //! （`A-2026-10-16-16` の (3)・`D-2026-10-17-29` の (1)）。項目が省略されていれば検査しない。
+//! 開発プロファイルでだけ、localhost の名前（`OPRV-73`）の http も受け付ける。IP リテラルは開発でも拒否し、
+//! userinfo・port・percent の検査は https と同じ（`D-2026-12-12-17` の (3)(c)・`DPOL-32`）。
 //! 名前解決も接続もしない（`HOST-7`）。検査を外す引数・設定は置かない（`DPOL-32`）。
 //! 理由は値（scheme・host・userinfo を含む）を持たない（`SECR-11`・`SECR-23`）。
 //! userinfo つきは host・port の解析より前に専用の理由で拒否する（`D-2026-10-17-65` の (2)）。
 //! 自前の最小限の解析で、人の確認（`TASK-83`）は未了。`load::load_registrations` が必ず呼ぶ。
-//! TODO(#434): 開発構成の例外（userinfo の判定を飛ばさない）。TODO(#435): 1 クライアント 1 件の制約。
+//! TODO(#435): 1 クライアント 1 件の制約。
 //! 許すネットワークの CIDR と送出時の宛先の検査は `TASK-389`・`TASK-401`。
 
 use std::fmt;
 
 use super::ClientRegistration;
+use crate::provider_profile::{ProviderProfile, is_localhost_host};
 use crate::url_syntax::{self, char_ok};
 
 pub(super) const ITEM: &str = "backchannel_logout_uri";
@@ -105,7 +108,33 @@ fn has_userinfo(authority: &str) -> bool {
     authority.contains('@')
 }
 
-fn judge(raw: &str) -> Result<(), BackchannelLogoutReason> {
+/// authority から port と角括弧を除いた生の host。角括弧の形（IPv6 リテラル）は `None`。
+fn raw_host(authority: &str) -> Option<&str> {
+    if authority.starts_with('[') {
+        return None;
+    }
+    Some(authority.split_once(':').map_or(authority, |(h, _)| h))
+}
+
+/// 開発プロファイルの http。userinfo を host の判定より前に拒否し、localhost 以外は `NotHttps`。
+fn judge_dev_http(rest: &str) -> Result<(), BackchannelLogoutReason> {
+    use BackchannelLogoutReason::{Malformed, NotHttps, UserInfo};
+    let rest = rest.strip_prefix("//").ok_or(Malformed)?;
+    let (authority, tail) = split_authority(rest);
+    if has_userinfo(authority) {
+        return Err(UserInfo);
+    }
+    if !raw_host(authority).is_some_and(is_localhost_host) {
+        return Err(NotHttps);
+    }
+    if authority_ok(authority) && url_syntax::percent_encoding_ok(tail) {
+        Ok(())
+    } else {
+        Err(Malformed)
+    }
+}
+
+fn judge(raw: &str, profile: ProviderProfile) -> Result<(), BackchannelLogoutReason> {
     use BackchannelLogoutReason::{Malformed, NotHttps, UserInfo};
     if raw.is_empty() || !raw.bytes().all(char_ok) {
         return Err(Malformed);
@@ -115,6 +144,9 @@ fn judge(raw: &str) -> Result<(), BackchannelLogoutReason> {
     let first_ok = sb.next().is_some_and(|b| b.is_ascii_alphabetic());
     if !first_ok || !sb.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')) {
         return Err(Malformed);
+    }
+    if scheme.eq_ignore_ascii_case("http") && profile.is_development() {
+        return judge_dev_http(rest);
     }
     if !scheme.eq_ignore_ascii_case("https") {
         return Err(NotHttps);
@@ -134,10 +166,13 @@ fn judge(raw: &str) -> Result<(), BackchannelLogoutReason> {
 /// `backchannel_logout_uri` を検査する。省略（`None`）は受け付ける。
 pub(crate) fn check_backchannel_logout_uri(
     registration: &ClientRegistration,
+    profile: ProviderProfile,
 ) -> Result<(), BackchannelLogoutRejected> {
     match registration.backchannel_logout_uri() {
         None => Ok(()),
-        Some(raw) => judge(raw).map_err(|reason| BackchannelLogoutRejected { item: ITEM, reason }),
+        Some(raw) => {
+            judge(raw, profile).map_err(|reason| BackchannelLogoutRejected { item: ITEM, reason })
+        }
     }
 }
 

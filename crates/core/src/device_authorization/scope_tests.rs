@@ -39,6 +39,7 @@ fn registrations() -> LoadedRegistrations {
             entry("app-a", &["s:extra"]),
             entry("app-b", &["s:extra", "s:other"]),
         ],
+        crate::provider_profile::ProviderProfile::Production,
         CommonLifetimeMax::new(u64::MAX),
         FirstPartyRpLifetimeMax::new(u64::MAX),
         StatelessExceptionLifetimeMax::new(u64::MAX),
