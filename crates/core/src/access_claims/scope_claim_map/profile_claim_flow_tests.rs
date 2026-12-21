@@ -3,7 +3,7 @@
 //! 登録の読み込み → scope の付与（OCL-11）→ 本人トークンの組み立て → 対応表からの選び出し。認可コードの store は 2/6 で確かめ済みのため通さない。
 //! 本番の結線は無い。CLM-25 の確定の根拠にしない（ACPT-7）。空の既定の表での試験は #499 の担当。
 
-use super::super::standard_claims::STANDARD_SCOPE_CLAIM_NAMES;
+use super::super::standard_claims::is_standard_scope_claim_name;
 use super::super::{AccessTokenClaimParts, AccessTokenClaims};
 use super::{ScopeClaimMap, ScopeClaimMapConfig};
 use crate::client_registry::{
@@ -52,17 +52,9 @@ fn registrations() -> LoadedRegistrations {
 
 /// 標準クレーム名に当たる件数（大文字小文字を区別せず、全体と最後の `/` の後ろを見る）。
 fn count_standard<S: AsRef<str>>(names: &[S]) -> usize {
-    let hit = |s: &str| {
-        STANDARD_SCOPE_CLAIM_NAMES
-            .iter()
-            .any(|e| s.eq_ignore_ascii_case(e))
-    };
     names
         .iter()
-        .filter(|n| {
-            let n = n.as_ref();
-            hit(n) || n.rsplit_once('/').is_some_and(|(_, t)| hit(t))
-        })
+        .filter(|n| is_standard_scope_claim_name(n.as_ref()))
         .count()
 }
 
