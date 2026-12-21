@@ -86,19 +86,6 @@ fn rejection_debug_does_not_echo_input() {
     assert!(!dbg.contains("leak-marker"));
 }
 
-macro_rules! assert_not_impl {
-    ($t:ty: $($bound:tt)+) => {
-        const _: fn() = || {
-            trait AmbiguousIfImpl<A> {
-                fn some_item() {}
-            }
-            impl<T: ?Sized> AmbiguousIfImpl<()> for T {}
-            impl<T: ?Sized + $($bound)+> AmbiguousIfImpl<u8> for T {}
-            let _ = <$t as AmbiguousIfImpl<_>>::some_item;
-        };
-    };
-}
-
 // SIGN-6: 方式・設定を文字列や既定値から作る道が無い。
 assert_not_impl!(VerifierConfig: Default);
 assert_not_impl!(VerifierConfig: core::str::FromStr);
@@ -110,7 +97,7 @@ assert_not_impl!(VerifyAudience: Default);
 
 /// 本体の走査: 導く経路・検証を外す語の件数。
 fn forbidden_hits(src: &str) -> usize {
-    const WORDS: [&str; 10] = [
+    const WORDS: [&str; 20] = [
         "impl FromStr",
         "impl Default",
         "impl TryFrom<&str>",
@@ -121,8 +108,32 @@ fn forbidden_hits(src: &str) -> usize {
         "allow_all",
         "set_alg",
         "from_header",
+        "discovery",
+        "jwks",
+        "values_supported",
+        "from_exact_name",
+        "from_name",
+        "parse_alg",
+        "impl From<",
+        "FromIterator",
+        "Vec<SigningAlg>",
+        "[SigningAlg]",
     ];
-    WORDS.iter().map(|w| src.matches(w).count()).sum()
+    // 腕の形（空白の揺れを畳んだ写しで数える）。
+    const ARMS: [&str; 2] = ["\"ES256\" =>", "\"RS256\" =>"];
+    let lower = src.to_lowercase();
+    let flat = src.split_whitespace().collect::<Vec<_>>().join(" ");
+    let words: usize = WORDS
+        .iter()
+        .map(|w| {
+            if w.chars().all(|c| c.is_ascii_lowercase()) {
+                lower.matches(w).count()
+            } else {
+                src.matches(w).count()
+            }
+        })
+        .sum();
+    words + ARMS.iter().map(|w| flat.matches(w).count()).sum::<usize>()
 }
 
 #[test]
@@ -146,4 +157,21 @@ fn scan_detects_violations() {
         2
     );
     assert_eq!(forbidden_hits("fn ok() {}"), 0);
+    for bad in [
+        "fn Discovery() {}",
+        "let u = JWKS_URI;",
+        "id_token_signing_alg_values_supported",
+        "AllowedAlg::from_exact_name(x)",
+        "fn from_name() {}",
+        "fn parse_alg() {}",
+        "impl From<&str> for X {}",
+        "impl FromIterator<A> for X {}",
+        "let v: Vec<SigningAlg>;",
+        "let v: &[SigningAlg];",
+        "match s { \"ES256\" => 1, _ => 2 }",
+        "match s { \"RS256\"  =>  1, _ => 2 }",
+    ] {
+        assert_eq!(forbidden_hits(bad), 1, "{bad}");
+    }
+    assert_eq!(forbidden_hits("fn header_name(header_alg: &str) {}"), 0);
 }
