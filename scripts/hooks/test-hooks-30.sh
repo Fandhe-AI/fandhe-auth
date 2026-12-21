@@ -1,12 +1,22 @@
 #!/usr/bin/env bash
 # scripts/hooks/ のフックスクリプト自体の回帰テストの part 30（TASK-632 1/6・AUDB-44）。
 # check-sql-embed.sh を使い捨ての git の木で実際に流し、値を SQL へ埋め込める口を足すと失敗することと、check.sh への結線を固定する（検出力の対照）。
-# 入口は test-hooks.sh。part の間で状態は引き継がない。期待は緩めない（AUDB-6）。判定は終了コードと出力の断片の両方で行う。
+# 入口は test-hooks.sh。python3（3.11 以上。tomllib）が要る。前提が無ければ CI では失敗、ローカルでは skip する。part の間で状態は引き継がない。期待は緩めない（AUDB-6）。判定は終了コードと出力の断片の両方で行う。
 set -euo pipefail
 # shellcheck source=./test-hooks-core.sh
 source "$(dirname "${BASH_SOURCE[0]}")/test-hooks-core.sh"
 
 cd "${work_dir}"
+
+if ! command -v python3 > /dev/null 2>&1 || ! python3 -I -c 'import tomllib' > /dev/null 2>&1; then
+  if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
+    fail "sql-embed: prerequisites (python3 with tomllib) are required in CI" "missing prerequisite" ""
+  else
+    echo "ok - sql-embed: skipped (python3 with tomllib not found)"
+  fi
+  finish "part 30"
+  exit 0
+fi
 
 se="${work_dir}/se"
 mkdir -p "${se}/scripts" "${se}/crates/x/src"
