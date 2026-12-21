@@ -12,7 +12,7 @@ use super::super::{AccessTokenClaimParts, AccessTokenClaims};
 use super::tests::EXPECTED;
 use crate::client_registry::{
     CommonLifetimeMax, FirstPartyRpLifetimeMax, LoadedRegistrations, RegistrationEntry,
-    RegistrationValue as V, grant_scope, load_registrations,
+    RegistrationValue as V, StatelessExceptionLifetimeMax, grant_scope, load_registrations,
 };
 use crate::db_contract::{
     AccessTokenJti, AuthCodeBinding, AuthCodeClientId, AuthCodeGrant, AuthCodeGrantId,
@@ -77,6 +77,7 @@ fn registrations() -> LoadedRegistrations {
         ],
         CommonLifetimeMax::new(u64::MAX),
         FirstPartyRpLifetimeMax::new(u64::MAX),
+        StatelessExceptionLifetimeMax::new(u64::MAX),
     )
     .unwrap()
 }
