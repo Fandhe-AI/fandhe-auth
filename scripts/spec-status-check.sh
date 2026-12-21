@@ -271,17 +271,21 @@ function chg(id) {
   if ((("B", id) in S) && (B["B", id] != B["H", id] || K_["B", id] != K_["H", id])) return 1
   return 0
 }
-# 本文のバッククォートで囲んだ表の行の ID の参照先のどれかが変わっていれば 1（決定 ID・A-・03-poc は本関数で解釈せず、END 側の全文の比較に任せる）。どちらの表にも無い参照は照合できないため UNRES に数えて止める（段 3 の対象）。
-function ref_chg(body,   r, p, q, t) {
-  r = body
-  while ((p = index(r, "`")) > 0) {
-    r = substr(r, p + 1); q = index(r, "`")
-    if (q == 0) break
-    t = substr(r, 1, q - 1); r = substr(r, q + 1)
-    if (t ~ /^[A-Z][A-Z0-9]*-[0-9]+$/) {
-      if (!(t in SEEN)) UNRES = 1
-      else if (chg(t)) return 1
-    }
+# 本文の表の行の ID（バッククォートの有無によらず、前後が英数字・ハイフンでない `XXX-n`）の参照先のどれかが変わっていれば 1（決定 ID・A-・03-poc は本関数で解釈せず、END 側の全文の比較に任せる）。どちらの表にも無い参照は照合できないため UNRES に数えて止める（段 3 の対象）。
+function ref_chg(body,   r, t, pre, post, prevc) {
+  r = body; prevc = ""
+  # 記録欄（確定の記録・試験の記録）の出典は参照に数えない（記録は records() で別に比べる）。
+  t = index(r, "**確定の記録**"); if (t > 0) r = substr(r, 1, t - 1)
+  t = index(r, "**試験の記録**"); if (t > 0) r = substr(r, 1, t - 1)
+  while (match(r, /[A-Z][A-Z0-9]*-[0-9]+/)) {
+    t = substr(r, RSTART, RLENGTH)
+    pre = (RSTART > 1) ? substr(r, RSTART - 1, 1) : prevc
+    post = substr(r, RSTART + RLENGTH, 1)
+    prevc = substr(r, RSTART + RLENGTH - 1, 1)
+    r = substr(r, RSTART + RLENGTH)
+    if (pre ~ /[A-Za-z0-9-]/ || post ~ /[A-Za-z0-9-]/) continue
+    if (!(t in SEEN)) UNRES = 1
+    else if (chg(t)) return 1
   }
   return 0
 }
@@ -461,8 +465,6 @@ else
         fi
       done
       files_differ "${ba}" "${ha}" || ddr=1
-    elif [ -e "${BASE_DIR}/${pth}" ] || [ -e "${HEAD_DIR}/${pth}" ]; then
-      ddr=1
     else
       echo "error: a referenced document is missing on one side; no result" >&2
       exit 2

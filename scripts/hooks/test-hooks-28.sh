@@ -244,6 +244,11 @@ ck_new "$(ck_row ZZA-1 検討中 'x')" "$(ck_row ZZA-2 確定 "${ck_marker} ${ck
 ck_head "$(ck_row ZZA-1 検討中 'y')" "$(ck_row ZZA-2 確定 "${ck_marker} ${ck_ev} \`ZZA-1\`${ck_good}")"
 ck_run "diff: referenced row changed" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "referenced row" 0 1 0 0; ck_errhas "names the referencing row" "ZZA-2"
 
+# バッククォートのない ID 参照の先の変更も止める。
+ck_new "$(ck_row ZZA-1 検討中 'x')" "$(ck_row ZZA-2 確定 "${ck_marker} ${ck_ev} ZZA-1 を参照${ck_good}")"; ck_b="${ck_dir}"
+ck_head "$(ck_row ZZA-1 検討中 'y')" "$(ck_row ZZA-2 確定 "${ck_marker} ${ck_ev} ZZA-1 を参照${ck_good}")"
+ck_run "diff: bare referenced row changed" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "bare referenced row" 0 1 0 0; ck_errhas "names the referencing row" "ZZA-2"
+
 # 照合できない参照先・移管行の本文変更・欠番からの復活・起点の二重計上は段 3 の対象（重複しない）。
 ck_new "$(ck_row ZZA-1 確定 "${ck_ev} \`ZZQ-9\`${ck_good}")"; ck_b="${ck_dir}"
 ck_head "$(ck_row ZZA-1 確定 "${ck_ev} \`ZZQ-9\`${ck_good}")"
@@ -340,6 +345,7 @@ ck_lay "${ck_dr}"; printf 't\n' > "${ck_lr}/b/05-tasks.md"; printf 'u\n' > "${ck
 ck_run "diff: referenced document changed" 1 --base "${ck_lb}" "${ck_lh}"; ck_d4 "doc ref changed" 0 1 0 0; ck_errhas "names doc-ref" "doc-ref"
 ck_lay "${ck_dr}"; ck_run "diff: referenced document missing" 2 --base "${ck_lb}" "${ck_lh}"
 ck_lay "${ck_dr}"; printf 't\n' > "${ck_lr}/b/05-tasks.md"; ck_run "diff: referenced document only on base" 2 --base "${ck_lb}" "${ck_lh}"
+ck_lay "${ck_dr}"; printf 't\n' > "${ck_lr}/h/05-tasks.md"; ck_run "diff: referenced document only on head" 2 --base "${ck_lb}" "${ck_lh}"
 ck_lay "$(ck_row ZZA-1 確定 "${ck_ev} ../x.md")"; ck_run "diff: referenced path with .." 2 --base "${ck_lb}" "${ck_lh}"
 ck_lay "$(ck_row ZZA-1 確定 "${ck_ev} \`migration/m.md\`")"; mkdir "${ck_lr}/b/migration" "${ck_lr}/h/migration"; printf 'a\n' > "${ck_lr}/b/migration/m.md"; printf 'b\n' > "${ck_lr}/h/migration/m.md"
 ck_run "diff: referenced document in a subdirectory changed" 1 --base "${ck_lb}" "${ck_lh}"; ck_d4 "subdir doc ref changed" 0 1 0 0
