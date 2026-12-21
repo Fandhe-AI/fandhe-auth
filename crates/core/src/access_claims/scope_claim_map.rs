@@ -3,13 +3,14 @@
 //! 本番の既定は空で、本番のコードで非空の設定を作る口は置かない（試験用の表の差し込み経路 0 件。DPOL-28・HOST-22）。
 //! 非空の設定は `#[cfg(test)]` の `for_test` か子 module の試験（private の欄）だけが作る。読み込み後は不変で、再読み込みの口を持たない（OCL-8）。
 //! 読み込みは fail-closed で、1 件でも不正なら全体を拒否する。誤りは位置だけを運び、入力の名前を持たない（AGCR-27）。
-//! 試験用の差し込み口は `#[cfg(test)]` の `for_test` だけ（TASK-343 4/6。#497）。発行への結線は 5/6（#498）。使わない拡張点の扱いは D-2026-12-03-20 の (3)(c)(xv) と規則 1 に未決の点がある。
+//! 試験用の差し込み口は `#[cfg(test)]` の `for_test` だけ（TASK-343 4/6。#497）。付与済みの scope からの選び出しは `claims_for_granted`（5/6。#498。試験は `profile_claim_flow_tests`）。載せる先は OPRV-38・OPRV-48 の担当。使わない拡張点の扱いは D-2026-12-03-20 の (3)(c)(xv) と規則 1 に未決の点がある。
 //! この型があっても CLM-25 を満たしたことにはならない（ACPT-7）。置き場と名前は仮称で、人の確認待ち（LIB-15）。
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::is_forbidden_claim_name;
 use super::{ACCESS_TOKEN_CLAIM_NAMES, AUTH_EVENT_ID_CLAIM_PATH, AUTHN_CLAIM_NAMES};
+use crate::db_contract::AuthCodeScope;
 
 /// 対応表の設定の形。scope 名とクレーム名の列を持つ。既定は空。
 #[derive(Debug, Default)]
@@ -104,6 +105,13 @@ impl ScopeClaimMap {
             .into_iter()
             .flat_map(|s| s.iter().map(String::as_str))
     }
+
+    /// 付与済みの scope（OCL-11 を通った `AuthCodeScope`）に対応するクレーム名の和集合（CLM-25）。
+    /// 付与されなかった scope からは選ばない。本人トークンの 13 個（CLM-24）には足さず、載せる先は OPRV-38・OPRV-48 の担当。
+    /// この関数があっても CLM-25 を満たしたことにはならない（ACPT-7）。
+    pub(crate) fn claims_for_granted(&self, granted: &AuthCodeScope) -> BTreeSet<&str> {
+        granted.iter().flat_map(|s| self.claims_for(s)).collect()
+    }
 }
 
 /// 試験用の表の差し込み口（CLM-25・DPOL-28）。`#[cfg(test)]` の中にだけあり、本番のビルドには存在しない。
@@ -120,5 +128,7 @@ impl ScopeClaimMapConfig {
     }
 }
 
+#[cfg(test)]
+mod profile_claim_flow_tests;
 #[cfg(test)]
 mod tests;
