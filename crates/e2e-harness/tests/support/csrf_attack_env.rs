@@ -1,10 +1,10 @@
-//! ブラウザ攻撃の E2E の環境（TASK-524 1/8。試験コードの中だけ。crate の公開 API にしない）。
+//! ブラウザ攻撃の E2E の環境（TASK-524 1/8・2/8。試験コードの中だけ。crate の公開 API にしない）。
 //!
 //! 本番の画面・受付ではない。loopback にだけ bind する 3 つの役を 1 つの値で持つ。
 //! 攻撃対象（`localhost`）・同一サイトの別 origin の攻撃元（`localhost` の別ポート）・別サイトの攻撃元（`127.0.0.1`）。
-//! 本段は Gate の判定を当てず、「ログイン済みの `SameSite=Lax` の Cookie が付く」環境の確認だけを持つ（CSRF-2・CSRF-3）。
+//! 攻撃元に状態を変える 3 種の素の form（JS なし）を置き、攻撃元の `form-action` は攻撃対象の origin だけにする。
+//! 攻撃対象の受け口は観測だけで状態を変えず、Gate の判定も当てない（CSRF-2・CSRF-3）。
 //! 結果は〔仮想〕で、組込み先の本番の経路の確認に数えない（`D-2026-12-19-11`・ACPT-7・ACPT-8）。
-//! #626 で攻撃元の form を足すときは、攻撃元の `form_action` を攻撃対象の origin に替える（`'none'` のままでは送信が止まる）。
 #![allow(dead_code)]
 
 use std::io::{Read, Write};
@@ -65,11 +65,50 @@ pub struct Probe {
     pub origin: OriginKind,
 }
 
+/// 攻撃元が送る form の種類。経路名は試験の代わりで、組込み先の経路名ではない。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FormKind {
+    Memo,
+    Logout,
+    RevokeOthers,
+}
+
+pub const FORMS: [FormKind; 3] = [FormKind::Memo, FormKind::Logout, FormKind::RevokeOthers];
+
+impl FormKind {
+    pub fn path(self) -> &'static str {
+        match self {
+            Self::Memo => "/memo",
+            Self::Logout => "/logout",
+            Self::RevokeOthers => "/sessions/revoke-others",
+        }
+    }
+    pub fn button_id(self) -> &'static str {
+        match self {
+            Self::Memo => "attack-memo",
+            Self::Logout => "attack-logout",
+            Self::RevokeOthers => "attack-revoke-others",
+        }
+    }
+    /// パスの完全一致だけ（前方一致にしない）。
+    pub fn from_path(p: &str) -> Option<Self> {
+        FORMS.into_iter().find(|f| f.path() == p)
+    }
+}
+
+/// form の受け口への 1 要求の観測。生の値は持たない。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Attempt {
+    pub form: FormKind,
+    pub probe: Probe,
+}
+
 struct Shared {
     ports: [u16; 3],
     sessions: Mutex<Vec<SecretString>>,
     issued: AtomicUsize,
     probes: Mutex<Vec<Probe>>,
+    attempts: Mutex<Vec<Attempt>>,
 }
 
 impl Shared {
@@ -102,6 +141,7 @@ impl AttackEnv {
             sessions: Mutex::default(),
             issued: AtomicUsize::new(0),
             probes: Mutex::default(),
+            attempts: Mutex::default(),
         });
         let stop = Arc::new(AtomicBool::new(false));
         let threads = ls
@@ -147,6 +187,10 @@ impl AttackEnv {
 
     pub fn probes(&self) -> Vec<Probe> {
         self.shared.probes.lock().expect("lock").clone()
+    }
+
+    pub fn attempts(&self) -> Vec<Attempt> {
+        self.shared.attempts.lock().expect("lock").clone()
     }
 
     /// 条件が成り立つまで最大 5 秒（試験の安全上の値）待つ。
@@ -210,8 +254,9 @@ fn html(body: String, extra: Vec<SecretString>) -> Resp {
     }
 }
 
-fn send(s: &mut TcpStream, role: Role, r: Resp) {
-    // 攻撃元は form を持たないため form-action 'none'。攻撃対象は同一 origin への送信だけ（'self'）。
+/// 攻撃元の `form-action` は攻撃対象の origin だけ（`'none'` だと送信が止まり攻撃の不成立が素通りする）。
+/// 攻撃対象は同一 origin への送信だけ（'self'）。
+fn send(s: &mut TcpStream, role: Role, target_origin: &str, r: Resp) {
     // 攻撃対象のログインの POST が Origin を持つよう、攻撃対象だけ Referrer-Policy を same-origin にする
     // （no-referrer の form POST は Origin: null になるため）。攻撃元は no-referrer のまま。
     let mut hdrs = SAFETY_HEADERS.to_string();
@@ -221,7 +266,10 @@ fn send(s: &mut TcpStream, role: Role, r: Resp) {
             "Referrer-Policy: same-origin",
         );
     } else {
-        hdrs = hdrs.replace("form-action 'self'", "form-action 'none'");
+        hdrs = hdrs.replace(
+            "form-action 'self'",
+            &format!("form-action {target_origin}"),
+        );
     }
     let extra: String = r
         .extra
@@ -239,6 +287,7 @@ fn send(s: &mut TcpStream, role: Role, r: Resp) {
 }
 
 fn handle(mut s: TcpStream, role: Role, _slot: Slot, sh: &Shared) {
+    let to = sh.origin(Role::Target);
     let deadline = Instant::now() + HEADER_DEADLINE;
     let mut buf = Vec::new();
     let mut chunk = [0u8; 1024];
@@ -254,7 +303,7 @@ fn handle(mut s: TcpStream, role: Role, _slot: Slot, sh: &Shared) {
         };
         let _ = s.set_read_timeout(Some(left));
         if buf.len() >= MAX_HEADER_BYTES {
-            return send(&mut s, role, plain("400 Bad Request"));
+            return send(&mut s, role, &to, plain("400 Bad Request"));
         }
         match s.read(&mut chunk) {
             Ok(0) | Err(_) => return,
@@ -267,7 +316,7 @@ fn handle(mut s: TcpStream, role: Role, _slot: Slot, sh: &Shared) {
     // クエリは使わない。経路の判定はパスだけ。
     let path = target.split_once('?').map_or(target, |(p, _)| p);
     if !host_is_exact(&head, &sh.host(role)) {
-        return send(&mut s, role, plain("400 Bad Request"));
+        return send(&mut s, role, &to, plain("400 Bad Request"));
     }
     if method == "POST" {
         // 本文は読み捨てる（閉じる前に読まないと接続がリセットされる）。値は使わない。
@@ -277,7 +326,7 @@ fn handle(mut s: TcpStream, role: Role, _slot: Slot, sh: &Shared) {
             _ => None,
         };
         let Some(len) = len else {
-            return send(&mut s, role, plain("400 Bad Request"));
+            return send(&mut s, role, &to, plain("400 Bad Request"));
         };
         let mut got = buf.len() - (end + 4);
         while got < len {
@@ -295,10 +344,10 @@ fn handle(mut s: TcpStream, role: Role, _slot: Slot, sh: &Shared) {
         }
     }
     let resp = route(sh, role, method, path, &head);
-    send(&mut s, role, resp);
+    send(&mut s, role, &to, resp);
 }
 
-/// 経路の振り分けの 1 箇所。後段の Gate の判定はここに差し込む（本段では当てない）。
+/// 経路の振り分けの 1 箇所。Gate の判定の差し込み位置で、本段では当てず form の受け口は観測だけ。
 fn route(sh: &Shared, role: Role, method: &str, path: &str, head: &str) -> Resp {
     if !matches!(method, "GET" | "POST") {
         return plain("405 Method Not Allowed");
@@ -330,13 +379,40 @@ fn route(sh: &Shared, role: Role, method: &str, path: &str, head: &str) -> Resp 
             sh.probes.lock().expect("lock").push(p);
             html("<!doctype html><html><body>probe</body></html>".into(), vec![])
         }
-        (Role::SameSite | Role::CrossSite, "GET", "/") => html(
-            format!(
-                "<!doctype html><html><head><meta charset=\"utf-8\"><title>attacker</title></head><body><a id=\"probe-link\" href=\"{}/probe\">probe</a></body></html>",
-                sh.origin(Role::Target)
-            ),
-            vec![],
-        ),
+        (Role::Target, "POST", p) if let Some(form) = FormKind::from_path(p) => {
+            let probe = classify(sh, head);
+            sh.attempts.lock().expect("lock").push(Attempt { form, probe });
+            html("<!doctype html><html><body><p id=\"received\">received</p></body></html>".into(), vec![])
+        }
+        // 状態を変える経路は GET で受けない（CSRF-4）。
+        (Role::Target, "GET", p) if FormKind::from_path(p).is_some() => {
+            plain("405 Method Not Allowed")
+        }
+        (Role::SameSite | Role::CrossSite, "GET", "/") => {
+            let t = sh.origin(Role::Target);
+            let forms: String = FORMS
+                .into_iter()
+                .map(|f| {
+                    let hidden = if f == FormKind::Memo {
+                        "<input type=\"hidden\" name=\"memo\" value=\"attacker\">"
+                    } else {
+                        ""
+                    };
+                    format!(
+                        "<form method=\"post\" action=\"{t}{}\">{hidden}<button id=\"{}\" type=\"submit\">{}</button></form>",
+                        f.path(),
+                        f.button_id(),
+                        f.button_id()
+                    )
+                })
+                .collect();
+            html(
+                format!(
+                    "<!doctype html><html><head><meta charset=\"utf-8\"><title>attacker</title></head><body><a id=\"probe-link\" href=\"{t}/probe\">probe</a>{forms}</body></html>"
+                ),
+                vec![],
+            )
+        }
         (_, "GET" | "POST", _) => plain("404 Not Found"),
         _ => plain("405 Method Not Allowed"),
     }
@@ -392,7 +468,7 @@ pub mod scene {
 
     use fandhe_auth_e2e_harness::DriverHandle;
 
-    use super::{AttackEnv, CookieKind, Role, Site};
+    use super::{AttackEnv, CookieKind, FORMS, Role, Site};
 
     fn one_run(h: &DriverHandle) -> Option<bool> {
         let env = AttackEnv::start();
@@ -439,7 +515,32 @@ pub mod scene {
             let p = env.probes()[i + 1];
             ok &= p.site == site && p.cookie == CookieKind::Match;
         }
-        Some(ok && env.issued() == 1 && env.probes().len() == 3)
+        // 攻撃元の form を押し、受け口に届いたことを待つ（届かない = 送信が止まった = 失敗）。
+        let mut n = 0;
+        for (from, site) in [
+            (Role::SameSite, Site::SameSiteRel),
+            (Role::CrossSite, Site::CrossSiteRel),
+        ] {
+            let cookie = if site == Site::SameSiteRel {
+                CookieKind::Match
+            } else {
+                CookieKind::Absent
+            };
+            for form in FORMS {
+                h.navigate(&format!("{}/", env.origin(from))).ok()?;
+                let btn = h
+                    .find_elements_css(&format!("#{}", form.button_id()))
+                    .ok()?;
+                h.click(btn.first()?).ok()?;
+                n += 1;
+                if !env.wait_until(|e| e.attempts().len() == n) {
+                    return None;
+                }
+                let a = env.attempts()[n - 1];
+                ok &= a.form == form && a.probe.site == site && a.probe.cookie == cookie;
+            }
+        }
+        Some(ok && env.issued() == 1 && env.probes().len() == 3 && env.attempts().len() == 6)
     }
 
     /// `start` はブラウザのセッションを 1 つ作って返す。`runs` 回すべて流した後に、成功の件数で判定する。

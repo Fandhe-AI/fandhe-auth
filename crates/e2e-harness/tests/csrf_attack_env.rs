@@ -1,4 +1,4 @@
-//! ブラウザ攻撃の E2E の環境そのものの試験（ブラウザなし。生の TCP。`make test` で流れる。TASK-524 1/8）。
+//! ブラウザ攻撃の E2E の環境そのものの試験（ブラウザなし。生の TCP。`make test` で流れる。TASK-524 1/8・2/8）。
 //!
 //! 3 役の Host の完全一致・セッションの発行条件・観測の分類・攻撃元のページの形を確かめる。Gate の判定は当てない。
 //! 結果は〔仮想〕で、組込み先の本番の経路の確認に数えない（D-2026-12-19-11）。
@@ -9,7 +9,9 @@ mod support;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 
-use support::csrf_attack_env::{AttackEnv, CookieKind, OriginKind, Probe, Role, Site};
+use support::csrf_attack_env::{
+    AttackEnv, Attempt, CookieKind, FORMS, OriginKind, Probe, Role, Site,
+};
 
 fn http(port: u16, host: &str, method: &str, target: &str, extra: &[&str]) -> String {
     let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
@@ -18,7 +20,11 @@ fn http(port: u16, host: &str, method: &str, target: &str, extra: &[&str]) -> St
         req.push_str(e);
         req.push_str("\r\n");
     }
-    if method == "POST" {
+    // Content-Length は 1 本だけ送る（2 本だと重複の拒否経路になり、上限の検査を確かめられない）。
+    let has_len = extra
+        .iter()
+        .any(|e| e.to_ascii_lowercase().starts_with("content-length:"));
+    if method == "POST" && !has_len {
         req.push_str("Content-Length: 0\r\n");
     }
     req.push_str("Connection: close\r\n\r\n");
@@ -157,26 +163,142 @@ fn probe_classifies_without_reflecting_input() {
 }
 
 #[test]
-fn attacker_pages_link_to_target_probe_and_set_no_cookie() {
+fn attacker_pages_have_three_forms_to_target_and_set_no_cookie() {
     let env = AttackEnv::start();
+    let target = env.origin(Role::Target);
     for r in [Role::SameSite, Role::CrossSite] {
         let resp = req(&env, r, "GET", "/", &[]);
-        assert!(resp.contains(&format!("href=\"{}/probe\"", env.origin(Role::Target))));
-        assert!(!resp.contains("Set-Cookie") && !resp.contains("<form"));
-        assert!(resp.contains("form-action 'none'"));
+        assert!(resp.contains(&format!("href=\"{target}/probe\"")));
+        assert!(!resp.contains("Set-Cookie"));
+        assert_eq!(resp.matches("<form").count(), 3);
+        for f in FORMS {
+            assert!(resp.contains(&format!(
+                "<form method=\"post\" action=\"{target}{}\">",
+                f.path()
+            )));
+            assert!(resp.contains(&format!("id=\"{}\"", f.button_id())));
+        }
+        assert!(!resp.contains("<script") && !resp.contains("onload"));
+        assert!(
+            resp.contains(&format!("form-action {target};"))
+                || resp.contains(&format!("form-action {target}\r\n"))
+        );
+        assert!(!resp.contains("form-action 'none'") && !resp.contains("form-action 'self'"));
         for h in [
             "Content-Security-Policy:",
+            "default-src 'none'",
+            "base-uri 'none'",
+            "frame-ancestors 'none'",
             "X-Frame-Options: DENY",
             "X-Content-Type-Options: nosniff",
-            "Referrer-Policy:",
+            "Referrer-Policy: no-referrer",
         ] {
             assert!(resp.contains(h), "{h}");
         }
         assert!(status(&req(&env, r, "GET", "/probe", &[])).contains("404"));
         assert!(status(&req(&env, r, "POST", "/session", &[])).contains("404"));
+        for f in FORMS {
+            assert!(status(&req(&env, r, "POST", f.path(), &[])).contains("404"));
+            assert!(status(&req(&env, r, "GET", f.path(), &[])).contains("404"));
+        }
     }
+    let t = req(&env, Role::Target, "GET", "/", &[]);
+    assert!(t.contains("form-action 'self'"));
     assert_eq!(env.issued(), 0);
-    assert!(env.probes().is_empty());
+    assert!(env.probes().is_empty() && env.attempts().is_empty());
+}
+
+#[test]
+fn form_routes_observe_without_state_change() {
+    let env = AttackEnv::start();
+    let c = login(&env);
+    let pair = c.split(';').next().expect("pair").to_string();
+    let ck = format!("Cookie: {pair}");
+    let mut want = vec![];
+    for f in FORMS {
+        let r = req(
+            &env,
+            Role::Target,
+            "POST",
+            f.path(),
+            &[&ck, "Sec-Fetch-Site: same-site", "Origin: null"],
+        );
+        assert!(status(&r).contains("200"));
+        assert!(!r.contains(&pair) && !r.contains("same-site"));
+        want.push(Attempt {
+            form: f,
+            probe: Probe {
+                site: Site::SameSiteRel,
+                cookie: CookieKind::Match,
+                origin: OriginKind::Null,
+            },
+        });
+        let r = req(
+            &env,
+            Role::Target,
+            "POST",
+            f.path(),
+            &[
+                "Cookie: __Host-sid=forged",
+                "Sec-Fetch-Site: cross-site",
+                "Origin: null",
+            ],
+        );
+        assert!(status(&r).contains("200"));
+        want.push(Attempt {
+            form: f,
+            probe: Probe {
+                site: Site::CrossSiteRel,
+                cookie: CookieKind::Mismatch,
+                origin: OriginKind::Null,
+            },
+        });
+        assert!(status(&req(&env, Role::Target, "POST", f.path(), &[])).contains("200"));
+        want.push(Attempt {
+            form: f,
+            probe: Probe {
+                site: Site::Absent,
+                cookie: CookieKind::Absent,
+                origin: OriginKind::Absent,
+            },
+        });
+    }
+    assert_eq!(env.attempts(), want);
+    assert_eq!(env.issued(), 1);
+    // 受け口は状態を変えない: 同じ Cookie が引き続き一致する。
+    req(&env, Role::Target, "GET", "/probe", &[&ck]);
+    assert_eq!(env.probes()[0].cookie, CookieKind::Match);
+}
+
+#[test]
+fn form_routes_reject_get_and_oversized_body() {
+    let env = AttackEnv::start();
+    for f in FORMS {
+        let r = req(&env, Role::Target, "GET", &format!("{}?x=1", f.path()), &[]);
+        assert!(status(&r).contains("405"));
+    }
+    assert!(status(&req(&env, Role::Target, "POST", "/memo/x", &[])).contains("404"));
+    let host = host_of(&env, Role::Target);
+    let r = http(
+        env.port(Role::Target),
+        &host,
+        "POST",
+        "/memo",
+        &["Content-Length: 4097"],
+    );
+    assert!(status(&r).contains("400"));
+    assert!(env.attempts().is_empty());
+    // 上限ちょうど（4096）の本文は 400 にならない。400 が本文の上限超過によることの対照。
+    let mut s = TcpStream::connect(("127.0.0.1", env.port(Role::Target))).expect("connect");
+    let head = format!(
+        "POST /memo HTTP/1.1\r\nHost: {host}\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n"
+    );
+    s.write_all(head.as_bytes()).expect("write");
+    s.write_all(&[b'a'; 4096]).expect("write body");
+    let mut out = String::new();
+    let _ = s.read_to_string(&mut out);
+    assert!(status(&out).contains("200"), "{out}");
+    assert_eq!(env.attempts().len(), 1);
 }
 
 #[test]
