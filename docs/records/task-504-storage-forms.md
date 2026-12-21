@@ -168,3 +168,12 @@ client secret（`SECR-8`・`TASK-507`）、署名鍵（`SECR-5`・`TASK-506`）�
 - 流した試験（実行日 2026-12-21、対象の 5 ファイルを `cargo test -p fandhe-auth-adapter-pg --test <名前> -- --ignored` で流し、全て passed・failed 0）: 新規の `recovery_sha256_pg`、既存の `recovery_code_pg`・`recovery_code_contract_pg`・`recovery_flow_pg`・`recovery_flow_contract_pg`。`make it-db` 全体は時間内に終わらず未検証。
 - 範囲外と追跡先: 確認コードを含む流れは `TASK-257`、ダンプの走査は #740、変異 M4-2 は #741、client secret は #742、NIST の原文の確かめは `D-2026-12-19-5` の (5)(a)。
 - この合格は〔仮想〕の参照実装での確かめで、`SECR-2`・`SECR-3`・`SECR-4` を満たした・確定にしたことにはならない（`ACPT-7`・`CG-2`）。
+
+## TASK-505 4/6（#740）全表のダンプの復旧コードでの走査（分母 8 は変えない）
+
+- 置き場: 駆動は `crates/adapter-pg/tests/common/storage_dump_recovery.rs`、確認は `storage_dump_pg.rs` の (f)（`#[ignore]`。CI の外）。本人 100 人に 8 本（800 本）を契約の発行の口で入れ、25 人ずつの群で 消費（照合・再提示の拒否を含む）・失効・再発行（+200 本）・手つかず に分ける。合計 1,000 本で、1 本につき秘密部と全体の 2 件、針は 2,000 件。
+- 「全体」は試験専用の仮の形（識別部の 16 進 + `.` + 秘密部）で、発行・表示の形は未決（人の確認待ち。発行・表示の TASK で決める）。識別部は `code_id` として正当にダンプへ入るので、単独では針にしない。
+- 確かめたこと: 針が 2,000 件、行が 1,000 行、消費済み・失効のみ・未使用の行と記録の行がある、ダンプの表に復旧の 2 表が入る、`RecoveryCode` の一致が 0 件（既存の全形の 0 件・対照・検査不能 0 件に加えて）、`recovery_codes` に文字列・直列化の列が 0 件、手つかずの 1 本の SHA-256（bytea の 16 進）がダンプに入る（空振りの防止）。Docker なしの `#[test]` で、秘密部・全体・base64url の検出と、SHA-256 の 16 進と識別部だけでは検出しないことを確かめる（CI の `make test`）。
+- 流した試験（2026-12-21）: `storage_dump_pg`・`storage_dump_m25_1_pg` を `-- --ignored` で流し、どちらも passed・failed 0（M25-1 の判定は変わらない）。出力は件数と固定の語だけ。
+- 範囲外と追跡先: 変異 M4-2 は #741、client secret は #742、確認コードを含む流れは `TASK-257`、NIST の原文の確かめは `D-2026-12-19-5` の (5)(a)。
+- この合格は〔仮想〕の参照実装での確かめで、`SECR-2`・`SECR-3`・`SECR-4` を満たした・確定にしたことにはならない（`ACPT-7`・`CG-2`）。
