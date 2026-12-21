@@ -16,12 +16,12 @@ ck_ev='**根拠**: 〔実機〕 試験'
 ck_row() { printf '| %s | Must | %s | %s |\n' "$1" "$2" "$3"; }
 # shellcheck disable=SC2016 # 行の本文のバッククォートは文字そのもの
 # ck_mk <dir> [行...]: 起点の行（s.md。集合は ZZR-1・ZZR-2・ZZR-3）と a.md（引数の行）と、件数が合う README を作る。
-# 変更の検査が読む引く先（dir の 1 つ上の 01-brainstorm.md・03-poc/）も作る。dir ごとに別の親に置く（<親>/04-behavior）。
+# 変更の検査が読む引く先（dir の 1 つ上の 01-brainstorm.md・02-poc-plan.md・03-poc/）も作る。dir ごとに別の親に置く（<親>/04-behavior）。
 ck_mk() {
   local d="$1" c p q
   shift
   mkdir -p "${d}"
-  q="$(dirname "${d}")"; mkdir -p "${q}/03-poc"; printf 'brainstorm\n' > "${q}/01-brainstorm.md"; printf 'poc\n' > "${q}/03-poc/a.md"
+  q="$(dirname "${d}")"; mkdir -p "${q}/03-poc"; printf 'brainstorm\n' > "${q}/01-brainstorm.md"; printf 'plan\n' > "${q}/02-poc-plan.md"; printf 'poc\n' > "${q}/03-poc/a.md"
   {
     ck_row ACPT-8 検討中 '**時期**: 統合。**対応 ID**: `ZZR-1`・`ZZR-2`<br>**根拠**: x'
     ck_row ACPT-9 検討中 '**対応 ID**: 検討中 1（`ZZR-2`）**根拠**: x'
@@ -294,6 +294,14 @@ ck_lay; : > "${ck_lr}/b/01-brainstorm.md"; : > "${ck_lr}/h/01-brainstorm.md"; ck
 ck_lay; rm "${ck_lr}/b/03-poc/a.md" "${ck_lr}/h/03-poc/a.md"; ck_run "diff: 03-poc empty on both sides" 2 --base "${ck_lb}" "${ck_lh}"
 ck_lay; : > "${ck_lr}/h/01-brainstorm.md"; ck_run "diff: 01-brainstorm.md emptied in head" 1 --base "${ck_lb}" "${ck_lh}"; ck_d4 "brainstorm emptied" 0 1 0 0
 ck_lay; rm "${ck_lr}/h/03-poc/a.md"; ck_run "diff: 03-poc emptied in head" 1 --base "${ck_lb}" "${ck_lh}"; ck_d4 "poc emptied" 0 1 0 0
+# 02-poc-plan.md も 01-brainstorm.md と同じ扱い（違えば止め、無い・symlink・両側が空は 2）。
+ck_lay; printf 'ラベル変更\n' >> "${ck_lr}/h/02-poc-plan.md"
+ck_run "diff: 02-poc-plan.md changed" 1 --base "${ck_lb}" "${ck_lh}"; ck_d4 "plan changed" 0 1 0 0; ck_errhas "names 02-poc-plan.md" "02-poc-plan.md"
+ck_lay; rm "${ck_lr}/h/02-poc-plan.md"; ck_run "diff: head 02-poc-plan.md missing" 2 --base "${ck_lb}" "${ck_lh}"
+ck_lay; rm "${ck_lr}/b/02-poc-plan.md"; ck_run "diff: base 02-poc-plan.md missing" 2 --base "${ck_lb}" "${ck_lh}"
+ck_lay; rm "${ck_lr}/h/02-poc-plan.md"; ln -s ../b/02-poc-plan.md "${ck_lr}/h/02-poc-plan.md"; ck_run "diff: 02-poc-plan.md is a symlink" 2 --base "${ck_lb}" "${ck_lh}"
+ck_lay; : > "${ck_lr}/b/02-poc-plan.md"; : > "${ck_lr}/h/02-poc-plan.md"; ck_run "diff: 02-poc-plan.md empty on both sides" 2 --base "${ck_lb}" "${ck_lh}"
+ck_lay; : > "${ck_lr}/h/02-poc-plan.md"; ck_run "diff: 02-poc-plan.md emptied in head" 1 --base "${ck_lb}" "${ck_lh}"; ck_d4 "plan emptied" 0 1 0 0
 ck_lay; rm "${ck_lr}/h/01-brainstorm.md"; ck_run "diff: head 01-brainstorm.md missing" 2 --base "${ck_lb}" "${ck_lh}"
 ck_lay; rm "${ck_lr}/b/01-brainstorm.md"; ck_run "diff: base 01-brainstorm.md missing" 2 --base "${ck_lb}" "${ck_lh}"
 ck_lay; rm -r "${ck_lr}/h/03-poc"; ck_run "diff: head 03-poc missing" 2 --base "${ck_lb}" "${ck_lh}"
@@ -302,5 +310,29 @@ ck_lay; rm "${ck_lr}/h/01-brainstorm.md"; ln -s ../b/01-brainstorm.md "${ck_lr}/
 ck_lay; ln -s a.md "${ck_lr}/h/03-poc/l.md"; ck_run "diff: symlink under 03-poc" 2 --base "${ck_lb}" "${ck_lh}"
 ck_lay; rm -r "${ck_lr}/h/03-poc"; ln -s ../b/03-poc "${ck_lr}/h/03-poc"; ck_run "diff: 03-poc is a symlink" 2 --base "${ck_lb}" "${ck_lh}"
 ck_lay; printf 'x\n' >> "${ck_lr}/h/01-brainstorm.md"; rm "${ck_lr}/b/01-brainstorm.md"; ck_run "diff: findings present but a target is missing" 2 --base "${ck_lb}" "${ck_lh}"
+
+# base に無い ID の追加は、新規か欠番の復活かを番号で確かめる。base の最大番号は移管行も含め、接頭辞が base に無い・最大番号以下は止める。
+ck_new "$(ck_row ZZA-1 検討中 x)" "| ZZA-5 | 移管 | x |"; ck_b="${ck_dir}"
+ck_head "$(ck_row ZZA-1 検討中 x)" "| ZZA-5 | 移管 | x |" "$(ck_row ZZA-4 検討中 x)"
+ck_run "diff: new pending ID below a transferred maximum" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "below transfer max" 0 1 0 0
+ck_head "$(ck_row ZZA-1 検討中 x)" "| ZZA-5 | 移管 | x |" "$(ck_row ZZA-6 検討中 x)"
+ck_run "diff: new pending ID above the maximum" 0 --base "${ck_b}" "${ck_h}"; ck_d4 "above max" 0 0 0 0
+ck_head "$(ck_row ZZA-1 検討中 x)" "| ZZA-5 | 移管 | x |" "$(ck_row ZZQ-1 検討中 x)"
+ck_run "diff: new pending ID with a prefix absent from base" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "new prefix" 0 1 0 0
+ck_head "$(ck_row ZZA-1 検討中 x)" "| ZZA-5 | 移管 | x |" "| ZZA-2 | 移管 | x |"
+ck_run "diff: new transfer row below the maximum" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "new xfer below max" 0 1 0 0
+ck_head "$(ck_row ZZA-1 検討中 x)" "| ZZA-5 | 移管 | x |" "| ZZA-9 | 移管 | x |"
+ck_run "diff: new transfer row above the maximum" 0 --base "${ck_b}" "${ck_h}"; ck_d4 "new xfer above max" 0 0 0 0
+
+# サブディレクトリの *.md は読まないため検査不能。空文字の引数は既定に読み替えず引数の誤り。空白・glob を含むパスも 1 語のまま扱う。
+ck_new "$(ck_row ZZA-1 検討中 x)"; mkdir "${ck_dir}/sub"; : > "${ck_dir}/sub/x.md"; ck_run "md in a subdirectory (full)" 2 "${ck_dir}"
+ck_new "$(ck_row ZZA-1 検討中 x)"; ck_b="${ck_dir}"; ck_head "$(ck_row ZZA-1 検討中 x)"; mkdir "${ck_h}/sub"; : > "${ck_h}/sub/x.md"
+ck_run "md in a subdirectory (diff head)" 2 --base "${ck_b}" "${ck_h}"
+ck_run "empty argument (full)" 2 ""
+ck_run "empty head argument" 2 --base "${ck_b}" ""
+ck_run "empty base argument" 2 --base "" "${ck_b}"
+ck_w="${work_dir}/we ird [x]* ?/04-behavior"; ck_mk "${ck_w}" "$(ck_row ZZA-1 検討中 x)"
+ck_run "path with spaces and glob characters (full)" 0 "${ck_w}"; ck_all0 "weird path"
+ck_run "path with spaces and glob characters (diff)" 0 --base "${ck_w}" "${ck_w}"
 
 finish "test-hooks-28"

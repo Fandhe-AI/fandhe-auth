@@ -2,13 +2,13 @@
 # spec の 04-behavior/ の「確定」を数える検査（TASK-74 5/6・ACPT-7・D-2026-11-21-6）。仮想の合格による確定・根拠欄のない確定・記録の欠けを数え、
 # 記録なしで確定にする変更を止める。呼び出し元: `make spec-check`（名前は暫定）。spec を読むだけで書き込まない。`make check`・CI へは結線しない（CI は spec を取得できない）。
 # 使い方: scripts/spec-status-check.sh [<04-behavior のディレクトリ>]            全行の検査（省くと docs/spec/04-behavior）
-#         scripts/spec-status-check.sh --base <base のディレクトリ> <head のディレクトリ>   変更の検査（入力はディレクトリだけで git に依存しない。各ディレクトリの 1 つ上の 01-brainstorm.md と 03-poc/ も読む）
+#         scripts/spec-status-check.sh --base <base のディレクトリ> <head のディレクトリ>   変更の検査（入力はディレクトリだけで git に依存しない。各ディレクトリの 1 つ上の 01-brainstorm.md・02-poc-plan.md・03-poc/ も読む）
 # 区分の決め方は厳しい側の暫定（U-4・U-11 が未決）。結果は材料で判定ではなく、AI・自動処理は「確定」にしない（ACPT-7）。
 #   全行: no-evidence・virtual-for-real・virtual-no-scope・bad-confirm-record・confirm-record-on-pending と、サマリーの一致（spec-status-count.sh）。
 #   変更: confirm-without-record・stage3-target・bad-confirm-record・confirm-record-on-pending。判定票との照合（R2・R3・R5）は作らず、段 3 の対象は止めて人に渡す。
-#   引く先の変更（段 3 の対象の 7）: 表の行の参照は解釈できる範囲（バッククォートの ID）だけ見る。決定 ID・A-・03-poc の参照は書式を解釈せず、入力の 1 つ上の 01-brainstorm.md・03-poc/ の全文の違いで止める（厳しい側の暫定）。
+#   引く先の変更（段 3 の対象の 7）: 表の行の参照は解釈できる範囲（バッククォートの ID）だけ見る。決定 ID・A-・03-poc の参照は書式を解釈せず、入力の 1 つ上の 01-brainstorm.md・02-poc-plan.md・03-poc/ の全文の違いで止める（厳しい側の暫定）。
 # 出力: stdout に `count: <区分>=<n>` と `result:`。stderr に `finding: <区分>: <file>:<line>: <ID>` と誤り。行の本文は出さない。
-# 終了コード: 0 = 該当 0 / 1 = 該当あり / 2 = 検査不能（読めない・解釈できない行・重複 ID・symlink・起点の欠け・変更の検査で 1 つ上の 01-brainstorm.md・03-poc/ の欠け・両側とも空・入力ディレクトリ自体が symlink・別の入力が（symlink を解決しても）同じ親を共有する形・比較の I/O の誤り・引数の誤り）。2 は 1 より優先する（R1）。
+# 終了コード: 0 = 該当 0 / 1 = 該当あり / 2 = 検査不能（読めない・解釈できない行・重複 ID・symlink・起点の欠け・変更の検査で 1 つ上の 01-brainstorm.md・02-poc-plan.md・03-poc/ の欠け・両側とも空・入力ディレクトリ自体が symlink・別の入力が（symlink を解決しても）同じ親を共有する形・比較の I/O の誤り・引数の誤り）。2 は 1 より優先する（R1）。
 # 0 件は通過の証明ではなく、段 3(c) の人の確かめに代わらない。BSD awk（macOS）は未検証。
 set -euo pipefail
 unset CDPATH
@@ -39,9 +39,12 @@ case "${1:-}" in
   *)
     [ "$#" -le 1 ] || usage
     HEAD_ARG="${1:-}"
+    # 明示の空文字は既定の入力に読み替えず、引数の誤りにする（引数を省いたときだけ既定）。
+    if [ "$#" -eq 1 ] && [ -z "${HEAD_ARG}" ]; then usage; fi
     ;;
 esac
 if [ "${MODE}" = diff ]; then
+  [ -n "${BASE_ARG}" ] && [ -n "${HEAD_ARG}" ] || usage
   case "${BASE_ARG}" in -*) usage ;; esac
   case "${HEAD_ARG}" in -*) usage ;; esac
 fi
@@ -60,7 +63,10 @@ else
   HEAD_DIR="${HEAD_ARG}"
 fi
 BASE_DIR="${BASE_ARG}"
-for d in "${HEAD_DIR}" ${BASE_DIR:+"${BASE_DIR}"}; do
+# 空白・glob を含むパスでも 1 語のまま渡すため、配列に積む（BASE_DIR は変更の検査のときだけある）。
+in_dirs=("${HEAD_DIR}")
+if [ -n "${BASE_DIR}" ]; then in_dirs+=("${BASE_DIR}"); fi
+for d in "${in_dirs[@]}"; do
   if [ ! -d "${d}" ] || [ ! -r "${d}" ]; then
     echo "error: cannot read directory: ${d}" >&2
     exit 2
@@ -249,8 +255,9 @@ BEGIN { FS = "\t"; init_lab(); nseed = split(ENVIRON["DIFF_WATCH_IDS"], WATCH, "
 {
   side = $1; id = $2
   if (!(id in SEEN)) { SEEN[id] = 1; IDS[++n] = id }
+  # base の最大番号は移管行も含めて取る（移管した ID より後ろの欠番を新規と読まない）。
+  if (side == "B") { split(id, pp, "-"); if (!(pp[1] in MAXN) || pp[2] + 0 > MAXN[pp[1]]) MAXN[pp[1]] = pp[2] + 0 }
   if ($3 == "xfer") { XF[side, id] = 1; XB[side, id] = $6 "\t" $7; F_[side, id] = $4; L_[side, id] = $5; next }
-  if (side == "B") { split(id, pp, "-"); if (pp[2] + 0 > MAXN[pp[1]]) MAXN[pp[1]] = pp[2] + 0 }
   S[side, id] = $3; F_[side, id] = $4; L_[side, id] = $5; K_[side, id] = $6; B[side, id] = $7
 }
 # 優先度・状態・本文のどれかが base と head で違えば 1。
@@ -301,7 +308,11 @@ END {
       }
     } else if (b == "conf") s3 = 1
     else if ((b == "xfer" && h != "none") && chg(id)) s3 = 1
-    else if (b == "none" && h == "pend") { split(id, pp, "-"); if (pp[2] + 0 < MAXN[pp[1]]) s3 = 1 }
+    else if (b == "none" && h != "none") {
+      # base に無い ID の追加（新規か欠番の復活かを番号で確かめる）。base に同じ接頭辞の行が 1 件も無い・最大番号以下の番号は区別できないため止める。
+      split(id, pp, "-")
+      if (!(pp[1] in MAXN) || pp[2] + 0 <= MAXN[pp[1]]) s3 = 1
+    }
     if (s3) fnd("stage3-target", file, ln, id)
   }
   # 検討中の起点の行（ACPT-7〜11）の変更は、確定行の根拠の読み方を変えるため止める。
@@ -311,6 +322,7 @@ END {
   }
   if (ENVIRON["README_DIFF"] == "1") fnd("stage3-target", "README.md", 0, "-")
   if (ENVIRON["BRAIN_DIFF"] == "1") fnd("stage3-target", "01-brainstorm.md", 0, "-")
+  if (ENVIRON["PLAN_DIFF"] == "1") fnd("stage3-target", "02-poc-plan.md", 0, "-")
   if (ENVIRON["POC_DIFF"] == "1") fnd("stage3-target", "03-poc", 0, "-")
   if (ENVIRON["TEXT_DIFF"] == "1") fnd("stage3-target", "non-row-lines", 0, "-")
   split("confirm-without-record stage3-target bad-confirm-record confirm-record-on-pending", cats, " ")
@@ -327,6 +339,12 @@ prep_dir() {
     if ! find . -maxdepth 1 -name '*.md' ! -type f > "${files}.bad"; then exit 2; fi
     if [ -s "${files}.bad" ]; then
       echo "error: non-regular *.md entry (symlink etc.) in the directory" >&2
+      exit 2
+    fi
+    # サブディレクトリの *.md は読まないため、あれば検査不能にする（読み落として 0 にしない）。
+    if ! find . -name '*.md' > "${files}.all"; then exit 2; fi
+    if grep -q -v -E '^\./[^/]*$' "${files}.all"; then
+      echo "error: *.md file in a subdirectory of the input directory (not read)" >&2
       exit 2
     fi
     if ! find . -maxdepth 1 -type f -name '*.md' ! -name README.md | sed 's|^\./||' | sort > "${files}"; then exit 2; fi
@@ -374,20 +392,26 @@ else
   elif [ -e "${BASE_DIR}/README.md" ] || [ -e "${HEAD_DIR}/README.md" ]; then
     rd=1
   fi
-  # 確定の行が引く先（段 3 の対象の 7）のうち入力の外にあるもの: 入力の 1 つ上の 01-brainstorm.md と 03-poc/。引く参照を解釈せず、base と head の全文を比べて違えば止める
-  # （決定 ID・文書パスの書式に依らない粗い比較）。無い・通常のファイルでない・symlink・読めないは検査不能。
+  # 確定の行が引く先（段 3 の対象の 7）と確定の定義の文書（同 5 の 02-poc-plan.md）のうち入力の外にあるもの: 入力の 1 つ上の 01-brainstorm.md・02-poc-plan.md・03-poc/。
+  # 引く参照を解釈せず、base と head の全文を比べて違えば止める（決定 ID・文書パスの書式に依らない粗い比較）。無い・通常のファイルでない・symlink・読めない・両側とも空は検査不能。
   bd=0
+  ppd=0
   pd=0
   bp="$(dirname "${BASE_DIR}")"
   hp="$(dirname "${HEAD_DIR}")"
   if [ "${bp}" -ef "${hp}" ] && ! [ "${BASE_DIR}" -ef "${HEAD_DIR}" ]; then
-    echo "error: base and head are different inputs under the same parent; 01-brainstorm.md and 03-poc/ would be compared with themselves; no result" >&2
+    echo "error: base and head are different inputs under the same parent; the files one level above would be compared with themselves; no result" >&2
     exit 2
   fi
   for q in "${bp}" "${hp}"; do
-    if [ ! -f "${q}/01-brainstorm.md" ] || [ -L "${q}/01-brainstorm.md" ] || [ ! -r "${q}/01-brainstorm.md" ] \
-      || [ ! -d "${q}/03-poc" ] || [ -L "${q}/03-poc" ] || [ ! -r "${q}/03-poc" ] || [ ! -x "${q}/03-poc" ]; then
-      echo "error: 01-brainstorm.md or 03-poc/ is missing or not a regular readable entry one level above the input directory" >&2
+    for f in 01-brainstorm.md 02-poc-plan.md; do
+      if [ ! -f "${q}/${f}" ] || [ -L "${q}/${f}" ] || [ ! -r "${q}/${f}" ]; then
+        echo "error: ${f} is missing or not a regular readable file one level above the input directory" >&2
+        exit 2
+      fi
+    done
+    if [ ! -d "${q}/03-poc" ] || [ -L "${q}/03-poc" ] || [ ! -r "${q}/03-poc" ] || [ ! -x "${q}/03-poc" ]; then
+      echo "error: 03-poc/ is missing or not a regular readable directory one level above the input directory" >&2
       exit 2
     fi
     if ! find "${q}/03-poc" ! -type f ! -type d > "${TMP_DIR}/poc.bad"; then exit 2; fi
@@ -397,16 +421,20 @@ else
     fi
   done
   # 両側とも空の引く先は比べる中身が無い（0 を通過に読ませない）。片側だけ空なら違いとして止める。
-  if [ ! -s "${bp}/01-brainstorm.md" ] && [ ! -s "${hp}/01-brainstorm.md" ]; then
-    echo "error: 01-brainstorm.md is empty on both sides; nothing to compare; no result" >&2
-    exit 2
-  fi
-  if ! find "${bp}/03-poc" -type f -print -quit > "${TMP_DIR}/poc.b" || ! find "${hp}/03-poc" -type f -print -quit > "${TMP_DIR}/poc.h"; then exit 2; fi
+  for f in 01-brainstorm.md 02-poc-plan.md; do
+    if [ ! -s "${bp}/${f}" ] && [ ! -s "${hp}/${f}" ]; then
+      echo "error: ${f} is empty on both sides; nothing to compare; no result" >&2
+      exit 2
+    fi
+  done
+  # find の出力が空かは -s で見る（GNU だけの打ち切りの指定は BSD の find に無いため使わない）。
+  if ! find "${bp}/03-poc" -type f > "${TMP_DIR}/poc.b" || ! find "${hp}/03-poc" -type f > "${TMP_DIR}/poc.h"; then exit 2; fi
   if [ ! -s "${TMP_DIR}/poc.b" ] && [ ! -s "${TMP_DIR}/poc.h" ]; then
     echo "error: 03-poc/ has no file on both sides; nothing to compare; no result" >&2
     exit 2
   fi
   files_differ "${bp}/01-brainstorm.md" "${hp}/01-brainstorm.md" || bd=1
+  files_differ "${bp}/02-poc-plan.md" "${hp}/02-poc-plan.md" || ppd=1
   prc=0
   diff -r -q -- "${bp}/03-poc" "${hp}/03-poc" > /dev/null 2>&1 || prc=$?
   case "${prc}" in 0) ;; 1) pd=1 ;; *) echo "error: cannot compare 03-poc/; no result" >&2; exit 2 ;; esac
@@ -415,7 +443,7 @@ else
     awk '{ printf "H\t%s\n", $0 }' "${TMP_DIR}/head.tsv"
   } > "${TMP_DIR}/both.tsv"
   arc=0
-  README_DIFF="${rd}" TEXT_DIFF="${td}" BRAIN_DIFF="${bd}" POC_DIFF="${pd}" DIFF_WATCH_IDS="ACPT-7 ${SEED_IDS}" awk -f "${TMP_DIR}/lib.awk" -f "${TMP_DIR}/diff.awk" "${TMP_DIR}/both.tsv" || arc=$?
+  README_DIFF="${rd}" TEXT_DIFF="${td}" BRAIN_DIFF="${bd}" PLAN_DIFF="${ppd}" POC_DIFF="${pd}" DIFF_WATCH_IDS="ACPT-7 ${SEED_IDS}" awk -f "${TMP_DIR}/lib.awk" -f "${TMP_DIR}/diff.awk" "${TMP_DIR}/both.tsv" || arc=$?
   [ "${arc}" -le 1 ] || { echo "error: cannot run the check; no result" >&2; exit 2; }
   rc="${arc}"
   if [ "${rc}" -ne 0 ]; then
