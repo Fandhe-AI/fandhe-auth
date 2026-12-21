@@ -1,7 +1,7 @@
 //! login/finish に種類の違う state を送る数え上げ（TASK-190 追記 2/2。`PKEY-14`・`PKEY-10`・`PKEY-36`・`AUDB-16`・`AUDB-28`・SECR-23）。
 //! store は〔モック〕で、契約の充足の根拠にせず、`PKEY-14` の確定の範囲も広げない。
 //! 外へのコードの名前・状態コードは主張せず、外への形は `UniformFailure` が 1 種類であることだけを見る（`D-2026-12-11-1` の (5)(a)）。
-//! 本人の照合とほかの finish の組は #730 で扱う。
+//! 本人の照合とほかの finish の組は `finish_count_tests` で扱う。
 
 use std::collections::HashSet;
 
@@ -29,7 +29,12 @@ fn other_kinds() -> [StateBinding; 3] {
 }
 
 /// 1 つの rng から異なる ID の state を `n` 件、指定の種類で発行する（衝突すれば store が拒否して落ちる）。
-fn issue_kind(store: &CountStore, seed: u64, b: &StateBinding, n: usize) -> Vec<StateId> {
+pub(super) fn issue_kind(
+    store: &CountStore,
+    seed: u64,
+    b: &StateBinding,
+    n: usize,
+) -> Vec<StateId> {
     let rng = FixedRng::new(seed);
     (0..n)
         .map(|_| {
