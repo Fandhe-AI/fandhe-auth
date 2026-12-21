@@ -543,13 +543,19 @@ mod tests {
     fn hash_input_is_the_secret_only() {
         let s = rand_secret();
         let direct = ring::digest::digest(&ring::digest::SHA256, s.as_bytes());
-        assert_eq!(secret_sha256(&code(&s)), direct.as_ref());
+        assert!(
+            secret_sha256(&code(&s))[..] == *direct.as_ref(),
+            "hash input differs from the secret-only digest"
+        );
         let other = PresentedRecoveryCode::new(
             PrincipalId::new(vec![9; 16]).expect("principal"),
             RecoveryCodeId::new(vec![8; 16]).expect("id"),
             SecretString::new(s.clone()),
         )
         .expect("code");
-        assert_eq!(secret_sha256(&other), secret_sha256(&code(&s)));
+        assert!(
+            secret_sha256(&other) == secret_sha256(&code(&s)),
+            "hash depends on non-secret input"
+        );
     }
 }
