@@ -88,7 +88,7 @@ impl InvitationStore for Mem {
         >,
     ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
     {
-        // TODO(TASK-610): 実装は #839。成功と読まれる値は返さない。
+        // 成功と読まれる値は返さない。
         std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
     }
     fn match_registration_attempt(

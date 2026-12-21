@@ -47,7 +47,7 @@ pub struct AdminActionDenied {
 }
 
 impl AdminActionDenied {
-    // TODO(TASK-724): AuthEvent へ列挙子で渡す
+    // TODO(#7174): AuthEvent へ列挙子で渡す
     #[cfg_attr(
         not(test),
         expect(dead_code, reason = "AuthEvent の種別が入るまで読む箇所が無い")
