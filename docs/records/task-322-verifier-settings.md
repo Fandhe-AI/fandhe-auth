@@ -107,3 +107,28 @@
 
 - 読んだ spec の版: `503b0ee`（`origin/main` の pin）。
 - 判定者・日付・結果: （空。人が記入する）
+
+## 5/6 本番の構成の http の発行者（#1163）
+
+### 1. 読み（記録者の読み。人が確かめる点）
+
+- 「起動の拒否」は、起動の口がまだ無い（`TASK-320`・`TASK-324`）ので、`ExpectedIssuer::new` が `IssuerNotHttps` を返し `VerifierPolicy` を組めないことと読む（1/6 の「client を作る経路」の読みにそろえる）。
+- 「loopback」は `OCL-53` の追記（`D-2026-12-12-16`）に従い localhost に狭めて読む。本番の入口は loopback を含む http を全て拒む。開発の構成（6/6）は別の入口で足す想定で、`new` は緩めない。
+
+### 2. 足した試験
+
+- `thin_verifier/tests/issuer_production.rs`: loopback 以外の http 15 件（port・path・scheme の大小・localhost に似た名前・userinfo・末尾のドット等）と loopback の http 4 件が全て `IssuerNotHttps`（区分の一致で見る）。拒否した値からの方針は 0 件。https の 3 件は方針を組める（陽性対照）。
+- `thin_verifier/tests/derivation_scan.rs` に D4: `ExpectedIssuer` を `new` の外から作る構築の式・trait の実装・derive が 0 件（陽性対照つき）。
+- 手元の確かめ（コミットしていない）: `new` が `http://` も受けるように変えると、新しい試験 3 件が落ちる。
+- 本番のコードは変えていない。`DPOL-32` の許可リストには何も足していない。
+
+### 3. 限界・範囲外
+
+- 〔モック〕であり、`OCL-53` を満たしたことにはならない（`ACPT-7`・`CG-2`）。発見的な走査は人のレビュー（`TASK-83`）の代わりにならない。
+- 起動の口と設定の型は `TASK-320`・`TASK-324`。開発の構成と切り替えの試験は 6/6（#1164）。client は core に依存できない（`LIB-16`）ので、localhost の判定（`OPRV-73`）は client の側に持つ必要がある（6/6 への申し送り）。
+- `ExpectedIssuer` の検査を広げる話（host の書式・https の userinfo など）はこの段で扱わない。
+
+### 4. 判定
+
+- 読んだ spec の版: `503b0ee`（`origin/main` の pin）。
+- 判定者・日付・結果: （空。人が記入する）
