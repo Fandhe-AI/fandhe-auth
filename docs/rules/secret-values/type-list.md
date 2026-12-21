@@ -20,6 +20,7 @@
 - `fandhe-auth-core` の `PresentedReinvitation`・`ReinvitationRedemption`（`crates/core/src/db_contract/invitation.rs`。公開。再招待の値を `SecretString` で持ち、`Debug` は固定の文字列。TASK-610・SECR-10・SECR-29・SECR-30）
 - `crates/core/tests/db_contract_registration_attempt.rs` の `Vals`（試験の非公開の型。招待と結び付けの値を `SecretString` で持つ。SECR-10・SECR-29・SECR-30・SECR-33。試験専用の入れ物）
 - `fandhe-auth-adapter-pg` の `Ctx`（`crates/adapter-pg/tests/consume_once_multiprocess_pg.rs`。試験の非公開の型。試行ごとの seed を `SecretString` で持ち、`expose` は入力の導出と子への送信の直前だけ。`Debug` は実装しない。TASK-593 2/8・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
+- `fandhe-auth-core` の `UserCodeHmac`（`crates/core/src/db_contract/device_request.rs`。公開。HMAC の出力を `SecretString`（16 進）で持ち、取り出しは `expose` だけ。`Debug` は固定の文字列。TASK-504 4/8・SECR-10・SECR-29・SECR-30。秘密値扱いは暫定で、一覧に含めるかは人の判断待ち〔ACPT-7〕）
 - `fandhe-auth-core` の `PresentedRecoveryCode`（`crates/core/src/db_contract/recovery_code.rs`。公開。秘密部を `SecretString` で持ち、`Debug` は固定の文字列。SECR-10・SECR-29・SECR-30）
 - `fandhe-auth-core` の `NewRecoveryCode`・`RecoveryCodeReissue`（`crates/core/src/db_contract/recovery_code.rs`。公開。秘密部を `SecretString` で持ち、`Debug` は固定の文字列。TASK-610・SECR-10・SECR-29・SECR-30）
 - `fandhe-auth-core` の `RecoveryStart`・`RecoveryCompletion`（`crates/core/src/db_contract/recovery_flow.rs`。公開。`RecoveryStart` は提示された復旧コード（`PresentedRecoveryCode`）と復旧セッションの `SessionId`、`RecoveryCompletion` は `SessionId`・`NewCredential`・`NewRecoveryCode` の組を持ち、`Debug` は固定の文字列で、`crates/core/tests/db_contract_recovery_flow.rs` で値が出ないことを確かめる。TASK-621 2/6・SECR-10・SECR-29・SECR-30・SECR-32）
