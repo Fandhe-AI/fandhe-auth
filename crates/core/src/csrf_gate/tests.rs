@@ -18,7 +18,10 @@ enum Category {
     D,
     E,
     Safe,
+    /// 除外のパスで、ブラウザ由来のヘッダが無い（NotChecked）。
     Excluded,
+    /// 除外のパスで、ブラウザ由来のヘッダが付いている（CSRF-22。値によらず Reject）。
+    ExcludedBrowser,
 }
 
 struct Case {
@@ -29,10 +32,8 @@ struct Case {
 }
 
 fn policy() -> CsrfGatePolicy {
-    CsrfGatePolicy {
-        allowed_origins: vec![SELF_ORIGIN.to_owned()],
-        excluded_paths: vec![EXCLUDED.to_owned()],
-    }
+    CsrfGatePolicy::new(vec![SELF_ORIGIN.to_owned()], vec![EXCLUDED.to_owned()])
+        .expect("valid exclusion entries")
 }
 
 fn case(
@@ -52,8 +53,31 @@ fn case(
             path,
             sec_fetch_site,
             origin,
+            sec_fetch_mode: None,
+            sec_fetch_dest: None,
         },
         expected,
+    }
+}
+
+/// `Sec-Fetch-Mode`・`Sec-Fetch-Dest` を指定する行。除外のパスの POST だけを作る（CSRF-22）。
+fn case_fetch_meta(
+    name: &'static str,
+    sec_fetch_mode: Option<&'static str>,
+    sec_fetch_dest: Option<&'static str>,
+) -> Case {
+    Case {
+        name,
+        category: Category::ExcludedBrowser,
+        request: CsrfGateRequest {
+            method: "POST",
+            path: EXCLUDED,
+            sec_fetch_site: None,
+            origin: None,
+            sec_fetch_mode,
+            sec_fetch_dest,
+        },
+        expected: CsrfGateDecision::Reject,
     }
 }
 
@@ -182,6 +206,54 @@ fn table() -> Vec<Case> {
             None,
             NotChecked,
         ),
+        // CSRF-22: 除外のパスでも、ブラウザ由来のヘッダが付いていれば値によらず Reject（Sec-Fetch-Site が
+        // same-origin・none、Origin が自 origin のときも拒否する。非除外のパスなら Allow になる値）。
+        case(
+            "excluded_with_cross_site_is_rejected",
+            Category::ExcludedBrowser,
+            "POST",
+            EXCLUDED,
+            Some("cross-site"),
+            None,
+            Reject,
+        ),
+        case(
+            "excluded_with_foreign_origin_is_rejected",
+            Category::ExcludedBrowser,
+            "POST",
+            EXCLUDED,
+            None,
+            Some(OTHER_HOST),
+            Reject,
+        ),
+        case(
+            "excluded_with_same_origin_site_is_rejected",
+            Category::ExcludedBrowser,
+            "POST",
+            EXCLUDED,
+            Some("same-origin"),
+            None,
+            Reject,
+        ),
+        case(
+            "excluded_with_self_origin_is_rejected",
+            Category::ExcludedBrowser,
+            "POST",
+            EXCLUDED,
+            None,
+            Some(SELF_ORIGIN),
+            Reject,
+        ),
+        case_fetch_meta(
+            "excluded_with_sec_fetch_mode_is_rejected",
+            Some("cors"),
+            None,
+        ),
+        case_fetch_meta(
+            "excluded_with_sec_fetch_dest_is_rejected",
+            None,
+            Some("empty"),
+        ),
         case(
             "e_exclusion_prefix_is_checked",
             Category::E,
@@ -227,6 +299,7 @@ fn table_covers_csrf_1_combinations() {
         Category::E,
         Category::Safe,
         Category::Excluded,
+        Category::ExcludedBrowser,
     ] {
         assert!(rows.iter().any(|c| c.category == cat), "missing {cat:?}");
     }
@@ -239,6 +312,7 @@ fn table_expectations_follow_csrf_1() {
             Category::A | Category::C => CsrfGateDecision::Allow,
             Category::B | Category::D | Category::E => CsrfGateDecision::Reject,
             Category::Safe | Category::Excluded => CsrfGateDecision::NotChecked,
+            Category::ExcludedBrowser => CsrfGateDecision::Reject,
         };
         // 完全一致でない除外の行は E に置き、Reject を期待する。
         assert_eq!(c.expected, want, "{}", c.name);
@@ -254,6 +328,18 @@ fn table_rows_are_consistent() {
         let r = &c.request;
         let unsafe_method = !matches!(r.method, "GET" | "HEAD" | "OPTIONS");
         let excluded = policy.excluded_paths.iter().any(|p| p == r.path);
+        let has_browser_header = r.sec_fetch_site.is_some()
+            || r.origin.is_some()
+            || r.sec_fetch_mode.is_some()
+            || r.sec_fetch_dest.is_some();
+        // Mode・Dest は除外のパスの行（CSRF-22）だけが持つ。CSRF-1 の行は 2 欄を使わない。
+        if !matches!(c.category, Category::ExcludedBrowser) {
+            assert!(
+                r.sec_fetch_mode.is_none() && r.sec_fetch_dest.is_none(),
+                "{}",
+                c.name
+            );
+        }
         match c.category {
             Category::A => {
                 assert!(
@@ -298,13 +384,29 @@ fn table_rows_are_consistent() {
             }
             Category::Safe => assert!(!unsafe_method, "{}", c.name),
             Category::Excluded => {
-                assert!(excluded && unsafe_method, "{}", c.name);
+                assert!(
+                    excluded && unsafe_method && !has_browser_header,
+                    "{}",
+                    c.name
+                );
                 assert_eq!(c.expected, CsrfGateDecision::NotChecked, "{}", c.name);
             }
+            Category::ExcludedBrowser => {
+                assert!(
+                    excluded && unsafe_method && has_browser_header,
+                    "{}",
+                    c.name
+                );
+                assert_eq!(c.expected, CsrfGateDecision::Reject, "{}", c.name);
+            }
         }
-        // NotChecked は安全なメソッドか除外の完全一致の行だけ（CSRF-20）。
+        // NotChecked は安全なメソッドか、ブラウザ由来のヘッダが無い除外の完全一致の行だけ（CSRF-20・CSRF-22）。
         if c.expected == CsrfGateDecision::NotChecked {
-            assert!(!unsafe_method || excluded, "{}", c.name);
+            assert!(
+                !unsafe_method || (excluded && !has_browser_header),
+                "{}",
+                c.name
+            );
         }
     }
 }
@@ -319,9 +421,84 @@ fn runner_detects_always_reject() {
     assert!(!mismatches(|_, _| CsrfGateDecision::Reject).is_empty());
 }
 
-/// パス除外は #609（3/8）で入る。それまで `excluded_exact` だけが不一致になる。
-/// #609・#611 で `vec![]` に直す。
+/// 全行が期待どおり。#611（5/8）が最終の確認を持つ。
 #[test]
-fn decide_matches_table_except_exclusion() {
-    assert_eq!(mismatches(super::decide), vec!["excluded_exact"]);
+fn decide_matches_table() {
+    assert_eq!(mismatches(super::decide), Vec::<&str>::new());
+}
+
+/// 検出力の対照: 除外を前方一致で判定する緩んだ実装を表が見つける（CSRF-20）。
+#[test]
+fn runner_detects_prefix_exclusion() {
+    let found = mismatches(|policy, request| {
+        if !matches!(request.method, "GET" | "HEAD" | "OPTIONS")
+            && policy
+                .excluded_paths
+                .iter()
+                .any(|p| request.path.starts_with(p.as_str()))
+        {
+            return CsrfGateDecision::NotChecked;
+        }
+        super::decide(policy, request)
+    });
+    assert!(found.contains(&"e_exclusion_prefix_is_checked"));
+    assert!(found.contains(&"e_exclusion_trailing_slash_is_checked"));
+}
+
+/// 検出力の対照: 除外を見ない実装を表が見つける。
+#[test]
+fn runner_detects_missing_exclusion() {
+    let found = mismatches(|policy, request| {
+        let no_exclusion = CsrfGatePolicy::new(policy.allowed_origins.clone(), vec![])
+            .expect("empty exclusion list");
+        super::decide(&no_exclusion, request)
+    });
+    assert!(found.contains(&"excluded_exact"));
+}
+
+/// 検出力の対照: 除外のパスでブラウザ由来のヘッダを見ない実装を表が見つける（CSRF-22）。
+#[test]
+fn runner_detects_ignored_browser_headers_on_excluded_path() {
+    let found = mismatches(|policy, request| {
+        if !matches!(request.method, "GET" | "HEAD" | "OPTIONS")
+            && policy.excluded_paths.iter().any(|p| p == request.path)
+        {
+            return CsrfGateDecision::NotChecked;
+        }
+        super::decide(policy, request)
+    });
+    for name in [
+        "excluded_with_cross_site_is_rejected",
+        "excluded_with_foreign_origin_is_rejected",
+        "excluded_with_same_origin_site_is_rejected",
+        "excluded_with_self_origin_is_rejected",
+        "excluded_with_sec_fetch_mode_is_rejected",
+        "excluded_with_sec_fetch_dest_is_rejected",
+    ] {
+        assert!(found.contains(&name), "{name}");
+    }
+}
+
+/// 検出力の対照: Sec-Fetch-Site と Origin だけを見る実装は、Mode・Dest の行を見落とす（CSRF-22 は 4 つ全て）。
+#[test]
+fn runner_detects_checking_only_site_and_origin_on_excluded_path() {
+    let found = mismatches(|policy, request| {
+        if !matches!(request.method, "GET" | "HEAD" | "OPTIONS")
+            && policy.excluded_paths.iter().any(|p| p == request.path)
+        {
+            return if request.sec_fetch_site.is_some() || request.origin.is_some() {
+                CsrfGateDecision::Reject
+            } else {
+                CsrfGateDecision::NotChecked
+            };
+        }
+        super::decide(policy, request)
+    });
+    assert_eq!(
+        found,
+        vec![
+            "excluded_with_sec_fetch_mode_is_rejected",
+            "excluded_with_sec_fetch_dest_is_rejected"
+        ]
+    );
 }
