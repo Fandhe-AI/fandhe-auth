@@ -24,11 +24,15 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn hex_string(bytes: &[u8]) -> SecretString {
+pub(super) fn hex_string(bytes: &[u8]) -> SecretString {
     SecretString::new(String::from_utf8(encode::hex(bytes, false)).unwrap_or_default())
 }
 
-fn join_surface(kind: SurfaceKind, pieces: &[SecretString], incomplete: bool) -> Surface {
+pub(super) fn join_surface(
+    kind: SurfaceKind,
+    pieces: &[SecretString],
+    incomplete: bool,
+) -> Surface {
     let mut all = String::new();
     for p in pieces {
         all.push_str(p.expose());
