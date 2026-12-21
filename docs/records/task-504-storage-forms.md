@@ -134,3 +134,10 @@ client secret（`SECR-8`・`TASK-507`）、署名鍵（`SECR-5`・`TASK-506`）�
 - refresh が不透明な値で JWT でないこと（`D-2026-10-17-80`）: 平文が見える変異のダンプでも、駆動の refresh の JWT の形は 0 件。同じ DB に実行時に組んだ JWT の形を入れると 1 件以上数えられ、0 件が検出器の不調でないことを示す（`AAUD-31` と同じ考え方）。
 - 範囲外と追跡先: refresh の発行の実装がまだ無く、その値が不透明であることは発行の TASK で確かめる。署名鍵の M25-2（`TASK-506`）、復旧コードの M4-2（`TASK-505`）、デバイスコード（`TASK-508`）、`fandhe-db` での実測（`CG-7`）、`registration_attempts.binding_sha256` の分類（人の確認待ち）。
 - この合格は〔仮想〕の参照実装での確かめで、`SECR-1`・`SECR-34` を満たしたことにはならない（`ACPT-7`・`CG-2`）。親 #686 を閉じるか、成果物が spec とそろうかの判定は人が行う。値・ハッシュの実例は載せない。
+
+## TASK-505 1/6（#737）復旧コードの保存の列の形（分母 8 は変えない）
+
+- 列の形は既存（`recovery_codes`: `code_id`・`principal_id`・`secret_sha256`〔32 バイトの CHECK〕・`consumed`・`revoked`）のまま。形は spec の `D-2026-12-19-5` の (3)(a)（128 ビット・鍵なしの SHA-256・salt なし）による。人が NIST の原文を確かめた記録ではなく、同 (5)(a) の差が残る。salt・HMAC・argon2 は足していない。
+- 足したもの: `HighEntropyKind::RecoveryCodeSecret`（名前は仮称で人の確認待ち。`LIB-15`）と、秘密部だけの SHA-256 であることの単体試験。契約の発行の経路（`reissue_recovery_codes`）で 8 本が 8 行になり、秘密部が 32 バイトの SHA-256 だけで、文字列・直列化の型の列が 0 件であることの `make it-db` の試験（`recovery_code_pg.rs`）。
+- 範囲外と追跡先: 対応表の #6 の行の更新は #738、ダンプの走査は #740、変異 M4-2 は #741、client secret は #742。
+- この合格は〔仮想〕の参照実装での確かめで、`SECR-2`・`SECR-3`・`SECR-4` を確定にしない（`ACPT-7`・`CG-2`）。
