@@ -46,6 +46,8 @@ pub struct Outcomes {
     pub consumed: usize,
     pub revoked: usize,
     pub expired: usize,
+    /// 消費済みの値の再提示の拒否（失効ではない。ロールバックされるだけ）。
+    pub replay_rejected: usize,
 }
 
 /// 流した結果。登録簿と、種類ごとの操作の数。
@@ -288,7 +290,7 @@ async fn invitations(pool: &PgPool) -> (Issued, Outcomes) {
                 if i / GROUP == 1 {
                     let (rec, now) = redeem(2, BEFORE + 1);
                     assert!(store.redeem_invitation(rec, now).await.is_err());
-                    o.revoked += 1;
+                    o.replay_rejected += 1;
                 }
             }
             2 => {

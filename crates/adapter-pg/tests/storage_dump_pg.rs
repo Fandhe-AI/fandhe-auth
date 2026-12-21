@@ -67,8 +67,14 @@ async fn full_dump_after_use_consume_revoke_expire() {
 
     // (b) 状態ごとの操作の数がどの種類でも 0 でない（使用・消費・失効・期限切れのどれかを必ず含む）。
     for (name, o) in &run.outcomes {
+        // 招待には失効操作が未実装のため、失効は要求せず再提示の拒否を別に数える。
+        let invalidated = if *name == "invitation" {
+            o.replay_rejected
+        } else {
+            o.revoked
+        };
         assert!(
-            o.used + o.consumed > 0 && o.expired > 0 && o.revoked > 0,
+            o.used + o.consumed > 0 && o.expired > 0 && invalidated > 0,
             "state coverage missing for {name}"
         );
     }
