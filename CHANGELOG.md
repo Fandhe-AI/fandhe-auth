@@ -25,6 +25,9 @@
 
 ### Changed
 
+- **破壊的変更**: workspace の版（`[workspace.package] version`。全 crate が従う）を `0.0.0` から `0.0.1` に上げた（`TASK-504` 4/8・`LIB-8`・`D-2026-12-17-3`。利用者の決定）。
+  理由は、`DeviceRequestStore` に必須のメソッド `insert_unique_user_code` を足した破壊的変更を、`make api-diff` が版を上げた変更として通すため（`0.0.x` の上げは cargo の読みで major）。
+  公開した版はまだ無い（`publish = false`）。移行は上の `TASK-504` 4/8 の項のとおり。
 - **破壊的変更**: `fandhe-auth-core` の `IdentityLinkStore` の契約の doc に、トランザクション境界の節を足した（`TASK-794` 3/6・`AUDB-74`・`IDLK-7`・`IDLK-20`）。
   無効な本人への連結は `Err(Rejected(AlreadyLinked))` で拒否し、判定材料（本人の状態・接続の有効・passkey の失効の状態）は実装が同じ単位の中で読む義務を足した。
   署名は同じだが契約が厳しくなる（承認なしの先取りで人の確認待ち）。移行: 連結の実装は本人の行を固定して有効かを判定し、解除の実装は残る認証手段を同じ単位の中で数える。
