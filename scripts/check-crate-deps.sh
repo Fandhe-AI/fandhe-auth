@@ -132,6 +132,8 @@ map_category() {
 members_out="$(cargo tree "${TREE_ARGS[@]}" --workspace --depth 0)"
 members=()
 member_dirs=()
+# member のパスは ROOT_DIR 直下の crates/<名前> だけをディレクトリとして取る（D-2026-10-27-8）。
+root_real="$(pwd -P)"
 while IFS= read -r line; do
   if [ -n "${line}" ]; then
     members+=("${line%% *}")
@@ -140,8 +142,8 @@ while IFS= read -r line; do
     mpath="${mpath%)}"
     mdir=""
     case "${mpath}" in
-      */crates/*)
-        mname="${mpath##*/crates/}"
+      "${root_real}"/crates/*)
+        mname="${mpath#"${root_real}"/crates/}"
         case "${mname}" in
           */* | "" | *[!a-z0-9-]*) ;;
           *) mdir="crates/${mname}" ;;

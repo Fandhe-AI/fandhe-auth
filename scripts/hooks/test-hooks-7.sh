@@ -144,7 +144,7 @@ if command -v cargo > /dev/null 2>&1; then
     mkdir -p "${fx}/.claude/rules"
     {
       printf '# fixture\n\n## workspace と crate\n\n| 区分 | crate（ディレクトリ） | 役割 | 扱い |\n| --- | --- | --- | --- |\n'
-      for row in "$@"; do
+      for row; do
         printf '| %s | x（%s%s%s） | r | t |\n' "${row%%|*}" "${bt}" "${row#*|}" "${bt}"
       done
       printf '\n## next\n'
