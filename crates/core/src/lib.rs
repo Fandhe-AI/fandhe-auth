@@ -179,6 +179,10 @@ mod passkey_state;
 mod passkey_state_tests;
 pub mod plugin_registry;
 pub mod ports;
+#[cfg(test)]
+pub(crate) mod purity_frame;
+#[cfg(test)]
+mod purity_tests;
 pub mod recovery_input;
 pub mod recovery_notice;
 pub mod recovery_screen;
