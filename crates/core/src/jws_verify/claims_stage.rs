@@ -4,10 +4,11 @@
 //! 署名の段の前には呼べない。照合の順序は `iss` → `aud` → `exp` で固定（複数が誤るときの理由はこの順で決まる）。
 //! `iss` は完全一致（正規化しない）。`aud` は文字列の一致か、文字列の配列が期待値を含むこと（RFC 7519 4.1.3）。
 //! `exp` は JSON の整数だけを秒として読み、`now >= exp` を拒む。許容幅・外す設定は置かない（SIGN-17・DPOL-28）。
-//! 無い・型違いのクレームは `Malformed`〔提案〕。TODO(TASK-352): 無いときの `missing_claim`（SIGN-11）。
+//! 無い・型違いのクレームは `Malformed`〔提案〕。アクセストークンは `iss` の前に必須・禁止の集合を照合する（`claim_sets`。SIGN-11）。
+//! TODO(TASK-352): ID トークン・Logout Token の欠けは今も `Malformed`。集合は #1204・#1205 で足す。
 //! `exp == now` は同じ秒の全ミリ秒を含めて拒む（SIGN-17）。判定は JWT ライブラリの既定に委ねず、この段の比較で行う（本番の依存に該当のライブラリは無い。
 //! 読みは人の確認待ち。ACPT-7）。境界の試験は `exp_boundary_tests`（TASK-353 の 6/8）。
-//! `typ` は署名の段で照合済みで、ここでは印の種別が設定と同じことだけ確かめる（SIGN-10）。範囲外: 種別ごとのクレーム（SIGN-11）・ID トークンの `azp`（OIDC の規則）。
+//! `typ` は署名の段で照合済みで、ここでは印の種別が設定と同じことだけ確かめる（SIGN-10）。範囲外: ID・Logout の種別ごとのクレーム（SIGN-11）・ID トークンの `azp`（OIDC の規則）。
 //! [`ClaimsChecked`] は受理ではない（ACPT-7）。置き場と名前は提案で、人の確認待ち（`LIB-15`・`D-2026-12-03-20`）。
 
 use core::fmt;
@@ -18,7 +19,7 @@ use crate::dpop::json_shape::{TopMember, decode_string, decode_string_array, top
 use crate::dpop::{base64url, parse_integer};
 use crate::signing_alg::SigningAlg;
 
-/// クレームの段を通った印。受理ではない（`typ` は照合済み、種別ごとのクレームが未了。TASK-352・ACPT-7）。
+/// クレームの段を通った印。受理ではない（`typ` は照合済み、アクセストークン以外は種別ごとのクレームが未了。TASK-352・ACPT-7）。
 pub(crate) struct ClaimsChecked<'t> {
     alg: SigningAlg,
     payload: &'t str,
@@ -79,6 +80,18 @@ impl VerifierConfig {
         let bytes = base64url::decode(payload.as_bytes()).ok_or(VerifyRejection::Malformed)?;
         let text = core::str::from_utf8(&bytes).map_err(|_| VerifyRejection::Malformed)?;
         let members = top_level_members(text).ok_or(VerifyRejection::Malformed)?;
+        // SIGN-11: 禁止 → 必須の順（client の薄い検証部と同じ）。`iss` より先。
+        if let Some(sets) = self.claim_sets() {
+            sets.check(&members)?;
+            // SIGN-11: 必須のうち iss・aud・exp 以外の型。`iat` は整数、他の 5 つは空でない文字列（client の薄い検証部と同じ）。
+            parse_integer(raw_of(&members, "iat")?).ok_or(VerifyRejection::Malformed)?;
+            for name in ["sub", "jti", "client_id", "scope", "sid"] {
+                match decode_string(raw_of(&members, name)?) {
+                    Some(v) if !v.is_empty() => {}
+                    _ => return Err(VerifyRejection::Malformed),
+                }
+            }
+        }
 
         let iss = decode_string(raw_of(&members, "iss")?).ok_or(VerifyRejection::Malformed)?;
         if iss != self.issuer().as_str() {
