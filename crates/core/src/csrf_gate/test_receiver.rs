@@ -8,7 +8,7 @@ use super::{CsrfGatePolicy, CsrfGateRequest, decide};
 
 pub(super) const SELF_ORIGIN: &str = "https://auth.example.test";
 pub(super) const OTHER_ORIGIN: &str = "https://evil.example.test";
-const EXCLUDED: &str = "/token";
+pub(super) const EXCLUDED: &str = "/token";
 
 /// 状態を変える代わりの経路。受けるメソッドは `POST` だけ（`CSRF-4`）。デバイスの承認の口（`CSRF-5`）を含む。
 pub(super) const STATE_CHANGING_ROUTES: [&str; 5] = [
@@ -112,11 +112,20 @@ impl TestReceiver {
     pub(super) fn new(routes: Vec<Route>) -> Self {
         let policy = CsrfGatePolicy::new(vec![SELF_ORIGIN.to_owned()], vec![EXCLUDED.to_owned()])
             .expect("valid exclusion entries");
+        Self::with_policy(routes, policy)
+    }
+
+    /// 政策を呼び出し側が決める。政策は [`CsrfGatePolicy::new`] の形の検査を通ったものだけで、`handle` は必ず Gate を通る。
+    pub(super) fn with_policy(routes: Vec<Route>, policy: CsrfGatePolicy) -> Self {
         Self {
             policy,
             routes,
             store: Store::seeded(),
         }
+    }
+
+    pub(super) fn policy(&self) -> &CsrfGatePolicy {
+        &self.policy
     }
 
     pub(super) fn store(&self) -> &Store {
