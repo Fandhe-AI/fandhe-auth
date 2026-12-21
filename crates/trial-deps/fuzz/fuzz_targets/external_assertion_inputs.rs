@@ -63,18 +63,27 @@ fn run(u: &mut Unstructured<'_>) -> Result<(), libfuzzer_sys::arbitrary::Error> 
 
     // newtype: 空文字だけを拒否し、正規化しない。
     for x in [&c1, &i1, &s1] {
-        assert!(
-            ConnectionId::new(x.as_str()).is_ok() == !x.is_empty(),
-            "ConnectionId accepts exactly non-empty"
-        );
-        assert!(
-            PluginId::new(x.as_str()).is_ok() == !x.is_empty(),
-            "PluginId accepts exactly non-empty"
-        );
-        assert!(
-            AssertionIssuer::new(x.as_str()).is_ok() == !x.is_empty(),
-            "AssertionIssuer accepts exactly non-empty"
-        );
+        match ConnectionId::new(x.as_str()) {
+            Ok(v) => assert!(
+                !x.is_empty() && v.as_str() == x,
+                "ConnectionId accepted an empty value or normalized the value"
+            ),
+            Err(_) => assert!(x.is_empty(), "ConnectionId rejected a non-empty value"),
+        }
+        match PluginId::new(x.as_str()) {
+            Ok(v) => assert!(
+                !x.is_empty() && v.as_str() == x,
+                "PluginId accepted an empty value or normalized the value"
+            ),
+            Err(_) => assert!(x.is_empty(), "PluginId rejected a non-empty value"),
+        }
+        match AssertionIssuer::new(x.as_str()) {
+            Ok(v) => assert!(
+                !x.is_empty() && v.as_str() == x,
+                "AssertionIssuer accepted an empty value or normalized the value"
+            ),
+            Err(_) => assert!(x.is_empty(), "AssertionIssuer rejected a non-empty value"),
+        }
         match ExternalSubject::new(x.as_str()) {
             Ok(subject) => {
                 assert!(!x.is_empty(), "ExternalSubject accepted an empty value");
