@@ -40,11 +40,9 @@ fn entry(items: Vec<(&str, V)>) -> RegistrationEntry {
     RegistrationEntry::new(items.into_iter().map(|(n, v)| (n.to_owned(), v)).collect())
 }
 
-// SECR-23: 秘密値らしい固定値をコミットしないため、実行時に組み立てる。
+// SECR-23・SECR-8: 実行時に組み立てる PHC 形の値（読み込みが形を検査する）。
 fn runtime_value() -> String {
-    (0..16)
-        .map(|k| char::from(b'a' + ((k * 5 + 1) % 26) as u8))
-        .collect()
+    crate::client_registry::client_secret::phc_fixture(0)
 }
 
 /// 非エージェントの共通の項目。寿命・上限はエージェントの値（37/74・13/26）と重ならず、上限は 73 以下。
