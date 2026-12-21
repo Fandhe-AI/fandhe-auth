@@ -51,7 +51,7 @@ fn aud_ok(n: usize) -> String {
 }
 
 fn payload(kind: TokenKind, iss: &str, aud: &str, exp: i64) -> String {
-    let fill = super::claim_sets::access_fill(kind);
+    let fill = super::claim_sets::kind_fill(kind);
     format!("{{\"iss\":\"{iss}\",\"aud\":{aud},\"exp\":{exp}{fill}}}")
 }
 

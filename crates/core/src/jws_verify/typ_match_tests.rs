@@ -66,13 +66,14 @@ impl Rig {
     /// 署名の口に渡す既知の組と、署名済みのトークン。
     fn sign(
         &self,
+        kind: TokenKind,
         alg: SigningAlg,
         header_json: &str,
     ) -> (String, Vec<super::signature_stage_tests::Triple>) {
         let payload = format!(
             "{{\"iss\":\"https://issuer.example\",\"aud\":\"svc-a\",\"exp\":{}{}}}",
             NOW_MS / 1000 + 600,
-            super::claim_sets::ACCESS_FILL
+            super::claim_sets::kind_fill(kind)
         );
         let input = format!(
             "{}.{}",
@@ -123,7 +124,7 @@ impl Rig {
         alg: SigningAlg,
         header_json: &str,
     ) -> (Result<(), VerifyRejection>, usize) {
-        let (token, known) = self.sign(alg, header_json);
+        let (token, known) = self.sign(kind, alg, header_json);
         self.run(&config(kind, alg), &token, known)
     }
 }
@@ -267,7 +268,7 @@ fn signature_mark_cannot_cross_kinds() {
                     Some(kid_of(alg)),
                     Some(&typ_member(&quoted(from.typ()))),
                 );
-                let (token, known) = rig.sign(alg, &h);
+                let (token, known) = rig.sign(from, alg, &h);
                 // 種別 `from` の設定で署名の段を通した印を、種別 `to` の設定のクレームの段へ渡す。
                 let (es, rs) = (RingEs256Verify::new(), ExactRs256Verify::new(known));
                 let ports = VerifyPorts {

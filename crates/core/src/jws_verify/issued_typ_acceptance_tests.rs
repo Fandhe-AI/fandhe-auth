@@ -30,7 +30,7 @@ fn config(kind: TokenKind, alg: SigningAlg) -> VerifierConfig {
 }
 
 /// `iss`・`aud`・`exp` を設定と一致させたペイロード（`aud` は文字列と配列の両方の形）。
-fn payload(n: usize) -> String {
+fn payload(kind: TokenKind, n: usize) -> String {
     let aud = if n.is_multiple_of(2) {
         "\"svc-a\""
     } else {
@@ -39,7 +39,7 @@ fn payload(n: usize) -> String {
     format!(
         "{{\"iss\":\"https://issuer.example\",\"aud\":{aud},\"exp\":{}{}}}",
         NOW_MS / 1000 + 600 + n as i64,
-        super::claim_sets::ACCESS_FILL
+        super::claim_sets::kind_fill(kind)
     )
 }
 
@@ -94,8 +94,8 @@ fn sign14_issued_three_kinds_by_two_algs_are_all_accepted() {
         for kind in TokenKind::ALL {
             let cfg = config(kind, alg);
             for n in 0..PER_CELL {
-                let token =
-                    issue_for_client(kind, Some(alg), &keys, payload(n).as_bytes()).expect("issue");
+                let token = issue_for_client(kind, Some(alg), &keys, payload(kind, n).as_bytes())
+                    .expect("issue");
                 let compact = token.expose();
                 match header_fields(compact) {
                     Some(h) if h.typ == want_typ(kind) && h.alg == alg.header_name() => {
