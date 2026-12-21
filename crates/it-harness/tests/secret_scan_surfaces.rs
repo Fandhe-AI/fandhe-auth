@@ -12,15 +12,25 @@ use std::sync::{Mutex, Once};
 use std::time::Duration;
 
 use fandhe_auth_console_stub::config::{AgentCredentialConfig, ConsoleStubConfig};
+use fandhe_auth_console_stub::config::{CredentialFaultConfig, DeliveryFaultConfig};
 use fandhe_auth_console_stub::credential::{
-    CredentialScript, OAuthErrorCode, RevokeAnswer, ScriptedCredentialPorts, StartAnswer,
-    TokenAnswer,
+    CredentialScript, ExchangeOutcome, IssuedCredential, IssuedTokenType, RevokeAnswer,
+    ScriptedCredentialPorts, StartAnswer, TokenAnswer, TokenTypeHint,
 };
+use fandhe_auth_console_stub::delivery::{
+    AgentCredentialScript, DeliveryContext, DeliveryDecision, DeliveryPorts, DeliveryScript,
+    HostValidityRequest, ScriptedDeliveryPorts, ValidityAnswer, ValidityRequest, ValidityTarget,
+};
+use fandhe_auth_console_stub::fault::{FaultInjectingCredentialPorts, FaultInjectingDeliveryPorts};
+use fandhe_auth_console_stub::introspection::{
+    AuthorityRequirement, IntrospectionHttpResponse, IntrospectionRequest, TransportFailure,
+};
+use fandhe_auth_console_stub::record::RecordingDeliveryPorts;
 use fandhe_auth_it_harness::scan_registry::{RegistryKind, StageLabel, ValueRegistry};
 use fandhe_auth_it_harness::secret_scan::{
-    CaptureBuffer, CheckedScan, ErrorSamples, LogCapture, LogPath, RecordSamples, ScanPlan,
-    Surface, SurfaceKind, Unscannable, builtin_control, checked_scan, collect_console_session,
-    collect_rp_session,
+    CaptureBuffer, CheckedScan, ErrorSamples, LogCapture, LogPath, ReceivedRecorder, RecordSamples,
+    ScanPlan, Surface, SurfaceKind, Unscannable, builtin_control, checked_scan,
+    collect_console_session, collect_console_store, collect_rp_session,
 };
 use fandhe_auth_it_harness::{
     ConsoleStubComponent, Harness, HarnessConfig, RpStubComponent, VersionInfo,
@@ -95,6 +105,9 @@ struct Material {
     scalar_hex: SecretString,
     value: SecretString,
 }
+
+/// 配送ごとの agent token の数。PoC の規模（47,333 件）は要件の値ではないので合わせない。
+const DELIVERIES: usize = 32;
 
 fn to_hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
@@ -211,9 +224,43 @@ struct Collected {
     dirs: Vec<PathBuf>,
     result_dir: PathBuf,
     assertions: Vec<SecretString>,
+    /// console の stub に通した借りた値（agent token・失効させる token・`device_code`・proof）。
+    console_values: Vec<(RegistryKind, SecretString)>,
+}
+
+/// ① の本文の余分な欄に値を 1 つ足す（console の保存先の植え込み）。
+struct Planting<P> {
+    inner: P,
+    note: Option<SecretString>,
+}
+
+impl<P: DeliveryPorts> DeliveryPorts for Planting<P> {
+    fn introspect(
+        &mut self,
+        request: &IntrospectionRequest,
+        token: &str,
+    ) -> Result<IntrospectionHttpResponse, TransportFailure> {
+        let mut r = self.inner.introspect(request, token)?;
+        if let Some(n) = &self.note {
+            let mut v: serde_json::Value = serde_json::from_slice(&r.body).expect("json");
+            v["note"] = serde_json::Value::String(n.expose().to_owned());
+            r.body = v.to_string().into_bytes();
+        }
+        Ok(r)
+    }
+    fn query_validity(&mut self, r: &ValidityRequest) -> Result<ValidityAnswer, TransportFailure> {
+        self.inner.query_validity(r)
+    }
+    fn query_host(&mut self, r: &HostValidityRequest) -> Result<ValidityAnswer, TransportFailure> {
+        self.inner.query_host(r)
+    }
 }
 
 fn collect(m: &Material, planted: Option<SurfaceKind>) -> Collected {
+    collect_with(m, planted, false)
+}
+
+fn collect_with(m: &Material, planted: Option<SurfaceKind>, console_plant: bool) -> Collected {
     LOG_ONCE.call_once(|| {
         log::set_logger(&SINK).expect("first logger");
         log::set_max_level(log::LevelFilter::Info);
@@ -232,6 +279,7 @@ fn collect(m: &Material, planted: Option<SurfaceKind>) -> Collected {
     let mut store = RecordSamples::stub_store();
     let mut db_surface = None;
     let mut assertions: Vec<SecretString> = Vec::new();
+    let mut console_values: Vec<(RegistryKind, SecretString)> = Vec::new();
 
     tracing::subscriber::with_default(sub, || {
         let (cc, ac) = console_config();
@@ -267,28 +315,114 @@ fn collect(m: &Material, planted: Option<SurfaceKind>) -> Collected {
             assertions.append(&mut port.assertions);
         })
         .expect("running");
-        co.with(|c| {
-            let mut ports = ScriptedCredentialPorts::new(CredentialScript {
-                start: StartAnswer::Started {
-                    expires_in: 600,
-                    interval: 5,
-                },
-                token: TokenAnswer::Rejected {
-                    status: 400,
-                    error: OAuthErrorCode::AuthorizationPending,
-                },
-                revoke_token: RevokeAnswer::Revoked { status: 200 },
-                revoke_registration: RevokeAnswer::Revoked { status: 200 },
-            });
-            c.credential
-                .start("agent", None, &mut ports)
-                .expect("start");
-        })
-        .expect("running");
+        // 運用の 1 回: 開始 → 交換 → 配送の確認を N 回 → 失効。値は全て実行時の乱数で、stub は借りるだけ。
+        let (dlog, dinj, cinj, received) = co
+            .with(|c| {
+                let proof = runtime_value();
+                let device_code = runtime_value();
+                let revoked = runtime_value();
+                let script = CredentialScript {
+                    start: StartAnswer::Started {
+                        expires_in: 600,
+                        interval: 5,
+                    },
+                    token: TokenAnswer::Issued(IssuedCredential {
+                        token_type: IssuedTokenType::DPoP,
+                        expires_in: 300,
+                        scope: vec!["agent".to_owned()],
+                        refresh_issued: false,
+                        cnf_jkt: Some("jkt-1".to_owned()),
+                    }),
+                    revoke_token: RevokeAnswer::Revoked { status: 200 },
+                    revoke_registration: RevokeAnswer::Revoked { status: 200 },
+                };
+                let mut cred = ReceivedRecorder::new(FaultInjectingCredentialPorts::new(
+                    ScriptedCredentialPorts::new(script),
+                    CredentialFaultConfig::baseline(),
+                    |_: Duration| {},
+                ));
+                c.credential
+                    .start("agent", Some(&proof), &mut cred)
+                    .expect("start");
+                let out = c
+                    .credential
+                    .exchange(&device_code, Some(&proof), &mut cred)
+                    .expect("exchange");
+                assert!(matches!(out, ExchangeOutcome::Issued(_)), "not issued");
+                c.credential
+                    .revoke_token(
+                        &revoked,
+                        TokenTypeHint::AccessToken,
+                        Some(&proof),
+                        &mut cred,
+                    )
+                    .expect("revoke token");
+                c.credential
+                    .revoke_registration("registration-1", &mut cred)
+                    .expect("revoke registration");
+
+                let ctx = DeliveryContext {
+                    requirement: AuthorityRequirement {
+                        required_scope: "agent".to_owned(),
+                        bound_jkt: Some("jkt-1".to_owned()),
+                    },
+                    decider: ValidityTarget::Session {
+                        sid: "decider-sid".to_owned(),
+                    },
+                    delegation_ref: "delegation-1".to_owned(),
+                };
+                let mut deliv = RecordingDeliveryPorts::new(ReceivedRecorder::new(
+                    FaultInjectingDeliveryPorts::new(
+                        Planting {
+                            inner: ScriptedDeliveryPorts::new(DeliveryScript {
+                                agent: AgentCredentialScript::Active {
+                                    scope: "agent".to_owned(),
+                                    jkt: Some("jkt-1".to_owned()),
+                                    exp: 2000,
+                                },
+                                decider: ValidityAnswer::Valid,
+                                host: ValidityAnswer::Valid,
+                            }),
+                            note: console_plant.then(|| SecretString::new(m.value.expose())),
+                        },
+                        DeliveryFaultConfig::baseline(),
+                        |_: Duration| {},
+                    ),
+                ));
+                let mut tokens = Vec::new();
+                for _ in 0..DELIVERIES {
+                    let token = runtime_value();
+                    let d = c
+                        .delivery
+                        .check(&token, &ctx, 1000, &mut deliv)
+                        .expect("check");
+                    assert!(
+                        matches!(d, DeliveryDecision::Delivered { .. }),
+                        "not delivered"
+                    );
+                    tokens.push(token);
+                }
+                let dlog = deliv.log().clone();
+                let dinj = deliv.inner().inner().log().clone();
+                let cinj = cred.inner().log().clone();
+                let received = vec![deliv.into_inner().into_received(), cred.into_received()];
+                for t in tokens {
+                    console_values.push((RegistryKind::AccessToken, SecretString::new(t)));
+                }
+                console_values.push((RegistryKind::AccessToken, SecretString::new(revoked)));
+                console_values.push((RegistryKind::DeviceCode, SecretString::new(device_code)));
+                console_values.push((RegistryKind::SessionValue, SecretString::new(proof)));
+                (dlog, dinj, cinj, received)
+            })
+            .expect("running");
         assert!(collect_rp_session(&rp, &mut store), "rp not collected");
         assert!(
             collect_console_session(&co, &mut store),
             "console not collected"
+        );
+        assert!(
+            collect_console_store(&co, &dlog, &[&dinj, &cinj], received, &mut store),
+            "console store not collected"
         );
 
         // 実行で実際に返る誤り（二重の部品・空の登録簿の書き出し）。
@@ -340,6 +474,7 @@ fn collect(m: &Material, planted: Option<SurfaceKind>) -> Collected {
         dirs,
         result_dir,
         assertions,
+        console_values,
     }
 }
 
@@ -364,6 +499,14 @@ fn scan(m: &Material, c: &Collected) -> CheckedScan {
         ),
     ] {
         reg.record_bytes(kind, &stage, &bytes).unwrap();
+    }
+    assert!(
+        !c.console_values.is_empty(),
+        "no console value was collected"
+    );
+    for (kind, v) in &c.console_values {
+        reg.record_bytes(*kind, &stage, v.expose().as_bytes())
+            .unwrap();
     }
     for a in &c.assertions {
         reg.record_bytes(RegistryKind::ClientAssertion, &stage, a.expose().as_bytes())
@@ -456,4 +599,27 @@ fn secr23_task518_planted_value_is_found_per_kind() {
         }
         cleanup(c);
     }
+}
+
+/// console の stub の保存先（受けた本文）に登録した値を植えると、`StubStore` だけで当たる。
+/// RP のフィードの植え込みは console の経路を通らないので、console の 0 件が見落としでない根拠はこちら。
+#[test]
+fn secr26_task518_console_store_planted_value_is_found() {
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let m = material();
+    let c = collect_with(&m, None, true);
+    let out = scan(&m, &c);
+    assert!(out.controls.passed(), "controls did not pass");
+    assert!(out.exit_code() == 1, "planted value was not reported");
+    assert!(
+        matches_for(&out, SurfaceKind::StubStore) > 0,
+        "planted console value had no match"
+    );
+    for other in ALL_KINDS
+        .into_iter()
+        .filter(|k| *k != SurfaceKind::StubStore)
+    {
+        assert!(matches_for(&out, other) == 0, "match in another kind");
+    }
+    cleanup(c);
 }
