@@ -15,6 +15,7 @@ pub mod issuance_stop_run;
 pub mod outbox_proc;
 pub mod refresh;
 pub mod serializable;
+pub mod storage_dump;
 pub mod transfer_source;
 
 use std::collections::hash_map::RandomState;

@@ -41,7 +41,9 @@ pub mod transfer;
 
 pub use component::{Component, ComponentKind};
 pub use console_stub::{ConsoleStubComponent, ConsoleStubHandle, ConsoleStubSession};
-pub use database::{Database, DatabaseConfig, DatabaseEndpoint, EndpointHandle};
+pub use database::{
+    Database, DatabaseConfig, DatabaseEndpoint, DumpError, DumpHandle, EndpointHandle,
+};
 pub use fault::{FaultCategory, FaultKind, FaultRecord, FaultTimeline, RunMode};
 pub use harness::{
     CompositionEntry, CompositionRecord, Harness, HarnessConfig, HarnessError, HarnessErrorKind,
