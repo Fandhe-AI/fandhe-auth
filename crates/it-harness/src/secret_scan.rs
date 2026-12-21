@@ -17,6 +17,9 @@ use fandhe_auth_secret::SecretString;
 use crate::scan_registry::{RegistryKind, StageLabel, ValueRegistry};
 
 mod builtin;
+mod collect;
+mod collect_console;
+mod collect_store;
 mod control;
 mod encode;
 mod needle;
@@ -24,6 +27,9 @@ mod needle;
 mod surface;
 
 pub use builtin::builtin_control;
+pub use collect::{CaptureBuffer, Emission, ErrorSamples, LogCapture, LogPath, route_control};
+pub use collect_console::{Received, ReceivedRecorder, collect_console_store};
+pub use collect_store::{RecordSamples, collect_console_session, collect_rp_session};
 pub use control::{
     CheckedScan, ControlFailure, ControlOutcome, ControlReport, PowerControl, checked_scan,
     run_controls,
@@ -58,6 +64,8 @@ impl SurfaceKind {
 pub(crate) enum SurfaceSource {
     /// 本文は 16 進の `SecretString` で持つ（SECR-30・SECR-33）。読むときだけ局所に戻す。
     Bytes(SecretString),
+    /// 集めきれなかった本文（整形の失敗・連鎖の打ち切り）。中身は走査し、検査不能も立てる。
+    Incomplete(SecretString),
     File(PathBuf),
     Dir(PathBuf),
 }

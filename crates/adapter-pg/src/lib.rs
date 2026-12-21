@@ -99,6 +99,7 @@ mod test_util {
 mod ddl_time_columns {
     use super::*;
 
+    // DDL の定数を足すたびにこの一覧へ足す（走査の対象から外れないようにする）。
     const ALL_DDL: &[&str] = &[
         audit::SCHEMA,
         auth_code::SCHEMA,
@@ -107,6 +108,8 @@ mod ddl_time_columns {
         credential::SCHEMA,
         credential::HANDLES_SCHEMA,
         device_request::SCHEMA,
+        device_request::USER_CODE_COLUMN_SCHEMA,
+        device_request::USER_CODE_INDEX_SCHEMA,
         enrollment::SCHEMA,
         invitation::REINVITATIONS_SCHEMA,
         invitation::ATTEMPTS_SCHEMA,

@@ -14,8 +14,10 @@
 //! invitation の M6-1 は `invitation_m6_1`（TASK-592 4/4）。
 //! external の変異は `external_m83`（TASK-800 5/6）。
 //! 外部 Identity の連結の変異は `identity_link_m74`（TASK-751 7/8）。
+//! 外部 Identity の解除の変異は `identity_link_unlink_m74`（TASK-794 5/6）。
 //! 外部 Identity の一覧（要約）の変異は `identity_link_idlk18`（TASK-757 5/6）。
 //! 本人の登録状態の変異は `enrollment_idlk21`（TASK-758 5/6）。
+//! 最初の passkey の登録の許可の変異は `enrollment_grant`（TASK-796 5/6）。
 //! revocation notice の M13-1 は `revocation_notice_m13_1`（TASK-602 4/6）。
 //! audit の M23-1 は `audit_failure_m23_1`（TASK-601 4/4）。
 //! auth_code の M3-1〜M3-3 は `auth_code_m3`（TASK-589 7/8）。
@@ -32,6 +34,7 @@ mod consume_once_m7_1;
 mod credential_counter_race;
 mod credential_m1_1;
 mod device_request_m5_1;
+mod enrollment_grant;
 mod enrollment_idlk21;
 mod expiry_m8_1;
 mod external_m83;
@@ -39,6 +42,7 @@ mod frame;
 mod frame_tests;
 mod identity_link_idlk18;
 mod identity_link_m74;
+mod identity_link_unlink_m74;
 mod invitation_m6_1;
 mod issuance_m15_1;
 mod outbox_lease_m14;
