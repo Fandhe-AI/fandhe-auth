@@ -60,8 +60,9 @@ impl Rig {
             "[\"svc-a\"]".to_owned()
         };
         let payload = format!(
-            "{{\"iss\":\"https://issuer.example\",\"aud\":{aud},\"exp\":{}}}",
-            NOW_MS / 1000 + 600 + n as i64
+            "{{\"iss\":\"https://issuer.example\",\"aud\":{aud},\"exp\":{}{}}}",
+            NOW_MS / 1000 + 600 + n as i64,
+            super::claim_sets::ACCESS_FILL
         );
         let input = format!(
             "{}.{}",

@@ -41,15 +41,16 @@ fn parts(token: &str) -> (String, String, String) {
     (next(), next(), next())
 }
 
-fn good(_: TokenKind, n: usize) -> String {
+fn good(kind: TokenKind, n: usize) -> String {
     let aud = if n.is_multiple_of(2) {
         "\"svc-a\"".to_owned()
     } else {
         "[\"other\",\"svc-a\"]".to_owned()
     };
     format!(
-        "{{\"iss\":\"https://issuer.example\",\"aud\":{aud},\"exp\":{}}}",
-        NOW_S + 600 + n as i64
+        "{{\"iss\":\"https://issuer.example\",\"aud\":{aud},\"exp\":{}{}}}",
+        NOW_S + 600 + n as i64,
+        super::claim_sets::access_fill(kind)
     )
 }
 

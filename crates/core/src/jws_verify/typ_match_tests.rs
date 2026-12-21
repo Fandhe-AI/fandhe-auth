@@ -70,8 +70,9 @@ impl Rig {
         header_json: &str,
     ) -> (String, Vec<super::signature_stage_tests::Triple>) {
         let payload = format!(
-            "{{\"iss\":\"https://issuer.example\",\"aud\":\"svc-a\",\"exp\":{}}}",
-            NOW_MS / 1000 + 600
+            "{{\"iss\":\"https://issuer.example\",\"aud\":\"svc-a\",\"exp\":{}{}}}",
+            NOW_MS / 1000 + 600,
+            super::claim_sets::ACCESS_FILL
         );
         let input = format!(
             "{}.{}",

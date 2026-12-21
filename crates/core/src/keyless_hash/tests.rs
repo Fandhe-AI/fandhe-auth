@@ -185,12 +185,14 @@ fn matches_stored_and_same_as() {
 fn kinds_are_only_high_entropy_values() {
     // 網羅の match: 列挙子を足すと更新を強いる。低エントロピーの種類は無い。
     for k in [
+        HighEntropyKind::Session,
         HighEntropyKind::Refresh,
         HighEntropyKind::Authorization,
         HighEntropyKind::Invitation,
         HighEntropyKind::RecoveryCodeSecret,
     ] {
         let _row = match k {
+            HighEntropyKind::Session => 1,
             HighEntropyKind::Refresh => 2,
             HighEntropyKind::Authorization => 3,
             HighEntropyKind::Invitation => 5,

@@ -105,13 +105,14 @@ fn exp_equal_to_now_is_rejected_at_every_millisecond_of_that_second() {
 #[test]
 fn exp_equal_to_now_matrix_is_all_rejected() {
     const ISS: &str = "https://issuer.example";
-    let eq_now = |_: TokenKind, n: usize| {
+    let eq_now = |kind: TokenKind, n: usize| {
         let aud = if n.is_multiple_of(2) {
             "\"svc-a\""
         } else {
             "[\"other\",\"svc-a\"]"
         };
-        format!("{{\"iss\":\"{ISS}\",\"aud\":{aud},\"exp\":{NOW_S}}}")
+        let fill = super::claim_sets::access_fill(kind);
+        format!("{{\"iss\":\"{ISS}\",\"aud\":{aud},\"exp\":{NOW_S}{fill}}}")
     };
     let (jwks, _, _, sets) = issue_matrix_payloads(PER_CELL, &[&eq_now]);
     let keys = key_set_from(&jwks);
