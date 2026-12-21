@@ -138,7 +138,7 @@
 
 ### 1. 走査の置き場と登録簿の中身
 - 走査 A: `crates/it-harness/tests/secret_scan_surfaces.rs`（Docker 不要。`make test` で流れる）。段は `task518-stub-run`。登録簿は実行の中で作った 4 件（署名鍵の PKCS#8 全文・秘密のスカラー・その鍵で署名した client assertion・実行時の乱数 1 つ）。鍵は RP の stub のフィードの取得で実際に使う。
-- 走査 B: `crates/adapter-pg/tests/secret_scan_surfaces_pg.rs`（Docker 必須・`#[ignore]`・`make it-db`。CI には載らない）。段は `task518-db-run`。登録簿は DB のパスワード（`DbPassword`）と実行時の乱数 1 つ。
+- 走査 B: `crates/adapter-pg/tests/secret_scan_surfaces_pg.rs`（Docker 必須・`#[ignore]`・`make it-db`。CI には載らない。未結線の追跡は #7314）。段は `task518-db-run`。登録簿は DB のパスワード（`DbPassword`）と実行時の乱数 1 つ。
 - どちらも `post_scan` と同じ形（登録簿を `write_new` で workspace の外に書き、`read_from` で読み戻し、`registry_path` を指定して `checked_scan` に通し、`close`）。期待する種類は 6 つとも指定する。専用の照合は書かない。
 
 ### 2. 一致 0 件の assert と既知の欠け
@@ -159,7 +159,7 @@
 
 ### 5. 未網羅と限界
 - `DbDump` は `TASK-510`。`tracing`・`log` の経路は本番の crate に出す所が無く空。stdout・stderr は捕まえる子プロセスが無い。
-- 走査 B は CI に載らない。〔仮想〕の stub と参照実装の実行で、発行者を起動した運用の試験ではない。
+- 走査 B は CI に載らない（未結線の追跡は #7314。担当は人の判断）。〔仮想〕の stub と参照実装の実行で、発行者を起動した運用の試験ではない。
 - console の stub は、トークン値を返す応答を流していないので、トークンの登録は無い。
 - 面ごとの結果の最終の記録は 6/6（#1409）、console の stub の保存先は 5/6（#1408）。
 
