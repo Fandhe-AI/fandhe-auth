@@ -1935,7 +1935,13 @@ const CARRIER_CLASSES: [(&str, &str, &str); 57] = [
     ),
 ];
 // 生の文字列・バイト列の引数（`(関数, 引数名, 分類, 理由)`。関数単位で許可する。D-2026-12-12-14）。
-const RAW_ARG_NAMES: [(&str, &str, &str, &str); 19] = [
+const RAW_ARG_NAMES: [(&str, &str, &str, &str); 20] = [
+    (
+        "check_compact",
+        "token",
+        "SECRET",
+        "JWS の compact の生の値（資格情報。ヘッダの `alg` だけを許可リストと照合する）",
+    ),
     (
         "check_start_request",
         "content_type",
