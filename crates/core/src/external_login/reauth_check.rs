@@ -14,7 +14,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "no completion entry calls this yet (TASK-724, TASK-752); only tests call these"
+        reason = "no completion entry calls this yet (#7171, TASK-752); only tests call these"
     )
 )]
 
@@ -25,7 +25,7 @@ use crate::external_assertion::{EvidenceKind, VerificationScope};
 
 // TODO(TASK-743): 方式ごとの検証済みの根拠にこの時刻を載せ、「不明」を表す欄を足す。
 // TODO(TASK-752): 開始で受け付けた時刻を FlowState から渡す。
-// TODO(TASK-724): 完了の処理から呼び、Err は CompleteError の 1 種類に畳む。
+// TODO(#7171): 完了の処理から呼び、Err は CompleteError の 1 種類に畳む。
 
 /// 署名で守られた値から取った認証の時刻（UTC のミリ秒）。`VerificationScope` を持つ検証の側だけが作れる。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -29,7 +29,7 @@ use serde_json::Value;
 const BACKCHANNEL_LOGOUT_EVENT: &str = "http://schemas.openid.net/event/backchannel-logout";
 
 /// RVPG-14: 組の一覧を載せる独自のクレーム名。spec は名前を示していない（「独自のクレーム」）ため、試験用の仮置き。
-/// TODO(TASK-7): 本体側の送信器・RP の実物のクレーム名が決まったら置き換える。
+/// TODO(#1264): 本体側の送信器・RP の実物のクレーム名が決まったら置き換える。
 pub const GROUPED_CLAIM: &str = "session_pairs";
 
 /// RVPG-7: Logout Token が持ってはならないクレーム。

@@ -30,9 +30,9 @@
 //!
 //! D1・D2 は `compact`、D3 は `claims`、D4・D5 は `header`、D6 の鍵の形は `jwk`、thumbprint は `thumbprint` にある。
 //! 本物の SHA-256・ES256 での RFC 9449 の既知解は `rfc9449_kat_tests`（試験専用の依存。本番の crate は人が選ぶ）。
-//! TODO(TASK-428): thumbprint の SHA-256・ES256 の検証の本番の実装の結線（crate は人が選ぶ）。
+//! TODO(#7172): thumbprint の SHA-256・ES256 の検証の本番の実装の結線（crate は人が選ぶ）。
 //! TODO(TASK-429): nonce の検査。
-//! TODO(TASK-777): 依存の口を受ける検証の入口（4/6 で `verifier` に段を置いた。残りは後の段）。
+//! TODO(#7173): 依存の口を受ける検証の入口（4/6 で `verifier` に段を置いた。残りは後の段）。
 //!
 //! 2026-12-14 の追記（4/6）: 4 つの口を受ける段は `verifier`。入力は `&SignedProof` だけで、D1〜D6 の判定は入口へ繋げていない
 //! （TASK-431 の確認待ちは変わらない）。成功は受理ではなく、受理を返す経路は 0 件のまま。

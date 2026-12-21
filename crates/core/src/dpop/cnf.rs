@@ -15,7 +15,7 @@ use super::thumbprint::{Sha256Port, key_thumbprint};
 /// `None`（`cnf` や `jkt` が無い。bearer のトークン）・別の鍵・表記の揺れ（空・パディング・長さ違い・
 /// 標準の alphabet・大文字小文字違い）は全て拒否する。`cnf_jkt` は復号せず、正準の文字列と比べる。
 /// 拒否は全て [`DpopError::CnfJkt`]（入力の値を運ばない。AGCR-27・SECR-23）。
-// TODO(TASK-777): 検証の入口が資源の経路でだけ呼ぶ。
+// TODO(#7173): 検証の入口が資源の経路でだけ呼ぶ。
 pub(crate) fn check_cnf_jkt(
     signed: &SignedProof,
     cnf_jkt: Option<&str>,

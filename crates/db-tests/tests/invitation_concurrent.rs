@@ -285,7 +285,7 @@ impl InvitationStore for Fake {
         >,
     ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
     {
-        // TODO(TASK-610): 実装は #839。成功と読まれる値は返さない。
+        // 成功と読まれる値は返さない。
         std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
     }
     fn match_registration_attempt(
@@ -308,7 +308,7 @@ impl InvitationStore for Fake {
     ) -> impl std::future::Future<
         Output = Result<fandhe_auth_core::db_contract::PrincipalId, StoreError>,
     > + Send {
-        // TODO(TASK-610): 実装は #839。成功・本人 ID と読まれる値は返さない。
+        // 成功・本人 ID と読まれる値は返さない。
         std::future::ready(Err(StoreError::Unknown))
     }
     async fn redeem_invitation(

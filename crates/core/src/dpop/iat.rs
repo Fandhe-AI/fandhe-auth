@@ -55,7 +55,7 @@ impl IatWindow {
 /// D11: `iat` が `now_unix_ms`（UTC ミリ秒。`Clock::now` と同じ単位。AUDB-36）を中心とする窓の内側かを見る。
 ///
 /// 比較は i128 のミリ秒で行い、攻撃者が選べる `iat` の極端な値でも桁あふれしない。拒否は [`DpopError::Iat`]。
-// TODO(TASK-777): 検証の入口が `Clock` から読んだ時刻をここへ渡す。
+// TODO(#7173): 検証の入口が `Clock` から読んだ時刻をここへ渡す。
 pub(crate) fn check_iat(
     signed: &SignedProof,
     now_unix_ms: i64,

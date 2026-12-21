@@ -232,15 +232,15 @@ pub enum AuthEvent {
     #[non_exhaustive]
     ApiKeyAccepted { detail: ApiKeyEventDetail },
     /// TOTP の検証の拒否（`AMTH-22`・`AMTH-3`・`AMTH-4`）。失敗の試行。登録時の最初のコード（`AMTH-2`）を含むかは人の確認待ち。
-    // TODO(TASK-768): 本人の内部 ID・理由コードの欄
+    // TODO(#7175): 本人の内部 ID・理由コードの欄
     #[non_exhaustive]
     TotpRejected {},
     /// メール・SMS の認証コードの送出要求（`HOST-13`・`AMTH-11`）。参照。コードの保存（`AMTH-9`）との重なりは人の確認待ち。
-    // TODO(TASK-768): 本人の内部 ID・経路の欄（配送の口は TASK-765）
+    // TODO(#7175): 本人の内部 ID・経路の欄（配送の口は TASK-765）
     #[non_exhaustive]
     DeliveredCodeSendRequested {},
     /// メール・SMS の認証コードの検証の拒否（`AMTH-22`・`AMTH-9`）。失敗の試行。
-    // TODO(TASK-768): 本人の内部 ID・理由コードの欄
+    // TODO(#7175): 本人の内部 ID・理由コードの欄
     #[non_exhaustive]
     DeliveredCodeRejected {},
 }
