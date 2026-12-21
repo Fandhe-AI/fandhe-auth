@@ -40,12 +40,12 @@
 | LLM のフレームワーク | `llm`・`llm-chain`・`llm-chain-openai`・`langchain-rust` | `llm`（語の境界つき。下の注）・`langchain`・`embedding` |
 | 埋め込み・ベクトル検索・ベクトル DB | `qdrant-client`・`lancedb`・`pinecone-sdk`・`weaviate-community`・`chromadb`・`milvus-sdk-rust`・`faiss`・`hnsw`・`hnsw-rs`・`instant-distance`・`usearch`・`pgvector` | `qdrant`・`lancedb`・`pinecone`・`weaviate`・`chroma`・`milvus`・`faiss`・`hnsw`・`pgvector` |
 | 全文検索のエンジン・検索サービスのクライアント | `tantivy`・`elasticsearch`・`opensearch`・`meilisearch-sdk`・`typesense`・`typesense-client`・`algolia`・`algoliasearch`・`sonic-channel` | `tantivy`・`elasticsearch`・`opensearch`・`meilisearch`・`typesense`・`algolia` |
-| 回答検索・Web 検索の API | `tavily`・`serpapi`・`serper`・`perplexity`・`brave-search`・`exa`・`exa-py` | `tavily`・`serpapi`・`perplexity` |
+| 回答検索・Web 検索の API | `tavily`・`serpapi`・`serper`・`perplexity`・`brave-search`・`exa`・`exa-py` | `tavily`・`serpapi` |
 
 - 語 `llm` は部分文字列で照合すると `enrollment` のような語に当たる（本番 6 crate の `src` で 125 行・13 ファイルが `llm` を含む）。crate 名の語としては「`-`・`_` で区切った 1 語が `llm` に等しい」形に限る案とし、名前の部分文字列には使わない。呼び出しの語（5 節）も語の境界で照合する。
 - 誤検出の恐れがある短い語は語にせず、完全一致だけにする。`ort`・`exa`・`burn`・`tch` は他の名前の一部に当たるため完全一致のみ。`bing` は語にしない（本番 6 crate の `src` で `bing` を含む 10 行は全て `probing`）。
-- 既存の `FORBIDDEN`（`scripts/check-lib-deps.sh`）との重なり: `sdk` の `aws-sdk-` と `google-` の接頭辞、`host` の `fandhe-` の family（自社の vector DB を含む）、`http-client` の 4 行。重なる名前は既存の行で今も当たる。一覧を既存の表に足すか別に持つかは 6 節で決める。既存の行は緩めない（`AUDB-6`）。
-- 網羅の照合: PoC-11 の 5 節の完全一致 51 件・語 29 件を上の決まりに通し、完全一致の 51 件は全てこの一覧の完全一致か語に当たり、語の 29 件は全てこの一覧の語に含まれる。当たらない名前は 0 件（`scan-deps.py` の抽出と同じ形で読んだ）。この一覧の行数は完全一致 69 件・語 35 件。
+- 既存の `FORBIDDEN`（`scripts/check-lib-deps.sh`）との重なり: `sdk` の `aws-sdk-` と `google-` の接頭辞、`host` の `fandhe-` の family（自社の vector DB を含む）、`http-client` の 4 行。重なる名前は既存の行で今も当たる。一覧を既存の表に足すか別に持つかは 8 節の 2 案から #1679 の計画で選ぶ。既存の行は緩めない（`AUDB-6`）。
+- 網羅の照合: PoC-11 の 5 節の完全一致 51 件・語 29 件を上の決まりに通し、完全一致の 51 件は全てこの一覧の完全一致か語に当たり、語の 29 件は全てこの一覧の語に含まれる。当たらない名前は 0 件（`scan-deps.py` の抽出と同じ形で読んだ）。この一覧の行数は完全一致 69 件・語 35 件（語は区分をまたいで重なる `perplexity` を LLM の API の行にだけ置き、重複を除いた数）。
 
 ### 5. 禁止する呼び出しの一覧（〔提案〕・暫定）
 
