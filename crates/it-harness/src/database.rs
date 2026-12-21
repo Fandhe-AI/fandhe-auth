@@ -18,6 +18,7 @@
 //! CI の DB ジョブは枠の試験だけを流す（`tests/db_job_frame.rs`。#52）。他の Docker の試験を CI に載せるかは人が決める（TASK-6）。この構成要素の合格は実物の DB の合格に数えない（ACPT-7）。
 
 use std::collections::hash_map::RandomState;
+use std::fmt;
 use std::hash::{BuildHasher, Hasher};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -162,6 +163,90 @@ fn compose_command(
     cmd
 }
 
+/// ダンプを取る呼び出しを組み立てる。パスワードは環境変数にだけ載せ、argv に載せない（SECR-6）。
+/// 圧縮形式は作らず、プレーンの SQL だけを標準出力へ出す。
+fn dump_command(compose_file: &Path, project: &str, port: u16, password: &SecretString) -> Command {
+    let mut cmd = compose_command(
+        compose_file,
+        project,
+        port,
+        password,
+        &[
+            "exec",
+            "-T",
+            "-e",
+            "PGPASSWORD",
+            "postgres",
+            "pg_dump",
+            "--format=plain",
+            "--no-owner",
+            "--no-privileges",
+            "--encoding=UTF8",
+            "--dbname=host=127.0.0.1 port=5432 user=postgres dbname=postgres sslmode=require",
+        ],
+    );
+    cmd.env("PGPASSWORD", password.expose());
+    cmd
+}
+
+/// ダンプを取れない理由の種類。出力・パス・値は持たない（SECR-11・SECR-23）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DumpError {
+    /// 起動前または停止後で、接続情報が無い。
+    NotRunning,
+    /// `pg_dump` の失敗、または出力がプレーンのダンプの形でない。
+    Failed,
+}
+
+impl fmt::Debug for DumpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NotRunning => "DumpError::NotRunning",
+            Self::Failed => "DumpError::Failed",
+        })
+    }
+}
+
+const DUMP_MARK: &[u8] = b"-- PostgreSQL database dump";
+
+/// 先頭の数行にプレーンのダンプの印がある（`pg_dump` は `--` の行から始める）。
+fn has_dump_mark(out: &[u8]) -> bool {
+    let head = &out[..out.len().min(64)];
+    head.windows(DUMP_MARK.len()).any(|w| w == DUMP_MARK)
+}
+
+/// 認証 DB 全体のプレーンのダンプを取る口（TASK-504 6/8。SECR-1・SECR-34・AAUD-30）。
+///
+/// 起動前に [`Database::dump_handle`] で取り、起動後に [`DumpHandle::plain_dump`] を呼ぶ。出力はメモリのバイト列だけで、
+/// ファイルに書かない。走査は呼び出し側が行う。仮称で、名前と置き場は人の確認待ち（LIB-15）。
+#[derive(Clone)]
+pub struct DumpHandle {
+    compose_file: PathBuf,
+    project: String,
+    endpoint: EndpointHandle,
+}
+
+impl fmt::Debug for DumpHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DumpHandle(..)")
+    }
+}
+
+impl DumpHandle {
+    /// コンテナの中で `pg_dump --format=plain` を流し、標準出力を返す。標準エラーは捨てる。
+    pub fn plain_dump(&self) -> Result<Vec<u8>, DumpError> {
+        let ep = self.endpoint.get().ok_or(DumpError::NotRunning)?;
+        let mut cmd = dump_command(&self.compose_file, &self.project, ep.port, &ep.password);
+        cmd.stdout(Stdio::piped()).stderr(Stdio::null());
+        let out = cmd.output().map_err(|_| DumpError::Failed)?;
+        if out.status.success() && has_dump_mark(&out.stdout) {
+            Ok(out.stdout)
+        } else {
+            Err(DumpError::Failed)
+        }
+    }
+}
+
 /// 子プロセスの出力は誤りにも記録にも載せない。成功だけを返す。
 fn succeeds(mut cmd: Command) -> bool {
     cmd.stdout(Stdio::null()).stderr(Stdio::null());
@@ -226,6 +311,15 @@ impl Database {
     /// 接続情報のハンドル（clone で共有できる）。
     pub fn endpoint_handle(&self) -> EndpointHandle {
         self.handle.clone()
+    }
+
+    /// 全表のダンプを取る口（clone で共有できる。起動の前に取る）。
+    pub fn dump_handle(&self) -> DumpHandle {
+        DumpHandle {
+            compose_file: self.config.compose_file.clone(),
+            project: self.project.clone(),
+            endpoint: self.handle.clone(),
+        }
     }
 
     /// compose の project 名（試験ごとに固有。取り残しの確認に使う）。
@@ -389,5 +483,42 @@ mod tests {
             .collect();
         assert!(keys.contains(&PASSWORD_ENV.to_string()));
         assert!(keys.contains(&PORT_ENV.to_string()));
+    }
+
+    // SECR-6: ダンプの呼び出しもパスワードを argv に載せず、プレーン形式だけを使う。
+    #[test]
+    fn dump_command_keeps_password_out_of_argv_and_is_plain() {
+        let pw = generate_password().expect("password");
+        let cmd = dump_command(Path::new("compose.yaml"), "fa-it-test", 40000, &pw);
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.iter().all(|a| !a.contains(pw.expose())));
+        assert!(args.iter().any(|a| a == "--format=plain"));
+        assert!(
+            args.iter()
+                .all(|a| a != "-Fc" && !a.starts_with("--format=c"))
+        );
+        let keys: Vec<_> = cmd
+            .get_envs()
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        assert!(keys.contains(&"PGPASSWORD".to_string()));
+    }
+
+    // 起動前は接続情報が無く、NotRunning を返す。
+    #[test]
+    fn dump_before_start_is_not_running() {
+        let db = Database::new(DatabaseConfig::new());
+        assert_eq!(db.dump_handle().plain_dump(), Err(DumpError::NotRunning));
+        assert_eq!(format!("{:?}", db.dump_handle()), "DumpHandle(..)");
+    }
+
+    #[test]
+    fn dump_mark_is_checked_in_the_head_only() {
+        assert!(has_dump_mark(b"--\n-- PostgreSQL database dump\n--\n"));
+        assert!(!has_dump_mark(b""));
+        assert!(!has_dump_mark(b"PGDMP\x01\x0e"));
     }
 }
