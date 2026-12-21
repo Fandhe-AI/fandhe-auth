@@ -1,11 +1,13 @@
 //! TASK-504 (6/8): 使用・消費・失効・期限切れを含む一連の操作を流した認証 DB の全表をダンプし、
 //! 各種 1,000 件の発行値を登録簿に残す（SECR-1・SECR-34・AAUD-30・AUDB-16）。Docker が要るので `#[ignore]`（`make it-db`）。
 //! 7/8（#693）で、ダンプを値・base64・16 進で走査して一致 0 件を確かめる。変異 M25-1 は `storage_dump_m25_1_pg.rs`（#694）。
+//! TASK-505 4/6（#740）で復旧コード（秘密部と全体の 2 形・1,000 本分）も流し、同じダンプの走査で一致 0 件を確かめる（SECR-2・SECR-4）。
 //! 参照実装・〔仮想〕での合格で、確定に数えない（ACPT-7・CG-2）。出力には件数と表の名前だけを出す（SECR-23）。
 
 mod common;
 
 use common::storage_dump::{PER_KIND, dump_tables, run_all, scan_dump};
+use common::storage_dump_recovery::TOTAL_CODES;
 use common::{rand_secret, sha256};
 use fandhe_auth_it_harness::scan_registry::RegistryKind;
 use fandhe_auth_it_harness::secret_scan::Form;
@@ -176,6 +178,79 @@ async fn full_dump_after_use_consume_revoke_expire() {
         0
     );
 
+    // (f) 復旧コード（TASK-505 4/6）: 1,000 本・2 形の針が登録され、操作が全て流れ、一致が 0 件。
+    let needles = run
+        .registry
+        .entries()
+        .iter()
+        .filter(|e| e.kind() == RegistryKind::RecoveryCode)
+        .count();
+    assert_eq!(needles, TOTAL_CODES * 2, "recovery needle count");
+    let rv = run.recovery;
+    assert_eq!(rv.issued, TOTAL_CODES, "recovery issued count");
+    assert!(
+        rv.owner_found > 0
+            && rv.consumed > 0
+            && rv.replay_rejected > 0
+            && rv.revoked > 0
+            && rv.reissued > 0,
+        "recovery state coverage missing"
+    );
+    let rows = count(&pool, "SELECT count(*) FROM recovery_codes").await;
+    assert_eq!(rows, TOTAL_CODES as i64, "recovery row count");
+    assert!(count(&pool, "SELECT count(*) FROM recovery_codes WHERE consumed").await > 0);
+    assert!(
+        count(
+            &pool,
+            "SELECT count(*) FROM recovery_codes WHERE revoked AND NOT consumed"
+        )
+        .await
+            > 0
+    );
+    assert!(
+        count(
+            &pool,
+            "SELECT count(*) FROM recovery_codes WHERE NOT consumed AND NOT revoked"
+        )
+        .await
+            > 0
+    );
+    assert!(count(&pool, "SELECT count(*) FROM recovery_code_change_records").await > 0);
+    let tables = dump_tables(&bytes);
+    assert!(
+        tables.contains("recovery_codes") && tables.contains("recovery_code_change_records"),
+        "recovery tables missing from dump"
+    );
+    let recovery_matches: usize = checked
+        .main
+        .detections
+        .iter()
+        .filter(|d| d.secret_kind == RegistryKind::RecoveryCode)
+        .map(|d| d.matches)
+        .sum();
+    assert!(recovery_matches == 0, "{}", checked.summary());
+    assert_eq!(
+        count(
+            &pool,
+            concat!(
+                "SELECT count(*) FROM information_schema.columns ",
+                "WHERE table_schema = 'public' AND table_name = 'recovery_codes' ",
+                "AND data_type IN ('text', 'character varying', 'json', 'jsonb')"
+            )
+        )
+        .await,
+        0
+    );
+    // 陽性対照: 手つかずの 1 本の SHA-256（bytea の 16 進）がダンプに入っている。復旧の表が空でも通らない。
+    let rv_hex: String = sha256(run.recovery_probe.expose())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert!(
+        bytes.windows(rv_hex.len()).any(|w| w == rv_hex.as_bytes()),
+        "recovery positive control missing"
+    );
+
     // (d) 陽性対照: 期待のハッシュ（bytea の 16 進の出力）がダンプに入っている。ダンプが空でも列が空でも通らない。
     let probe = rand_secret();
     sqlx::query(
@@ -192,4 +267,53 @@ async fn full_dump_after_use_consume_revoke_expire() {
 
     pool.close().await;
     running.stop().expect("stops");
+}
+
+/// 依存を足さないための最小の base64url（パディングなし）。
+fn base64url(input: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::new();
+    for chunk in input.chunks(3) {
+        let n = chunk.iter().fold(0u32, |a, b| (a << 8) | u32::from(*b)) << (8 * (3 - chunk.len()));
+        for i in 0..=chunk.len() {
+            out.push(char::from(A[((n >> (18 - 6 * i)) & 63) as usize]));
+        }
+    }
+    out
+}
+
+/// Docker なしで、復旧コードの秘密部・全体・base64url の形を検出し、SHA-256 の 16 進と識別部だけでは検出しない（TASK-505 4/6）。
+#[test]
+fn recovery_reading_detects_plain_forms_only() {
+    use fandhe_auth_it_harness::scan_registry::{StageLabel, ValueRegistry};
+    use fandhe_auth_secret::SecretString;
+
+    let (id, secret) = (rand_secret(), rand_secret());
+    let whole = format!("{id}.{secret}");
+    let mut reg = ValueRegistry::new();
+    let stage = StageLabel::new(common::storage_dump::STAGE).expect("stage");
+    for v in [&secret, &whole] {
+        reg.record_value(
+            RegistryKind::RecoveryCode,
+            &stage,
+            &SecretString::new(v.clone()),
+        )
+        .expect("record");
+    }
+    let hits = |dump: Vec<u8>| -> usize {
+        let c = scan_dump(&reg, dump);
+        assert!(c.controls.passed() && c.main.unscannable_total() == 0);
+        c.main
+            .detections
+            .iter()
+            .filter(|d| d.secret_kind == RegistryKind::RecoveryCode)
+            .map(|d| d.matches)
+            .sum()
+    };
+    let hex: String = sha256(&secret).iter().map(|b| format!("{b:02x}")).collect();
+    assert!(hits(format!("COPY t\n{secret}\n").into_bytes()) >= 1);
+    assert!(hits(format!("COPY t\n{whole}\n").into_bytes()) >= 1);
+    let b64 = base64url(secret.as_bytes());
+    assert!(hits(format!("COPY t\n{b64}\n").into_bytes()) >= 1);
+    assert!(hits(format!("COPY t\n{id}\t\\x{hex}\n").into_bytes()) == 0);
 }
