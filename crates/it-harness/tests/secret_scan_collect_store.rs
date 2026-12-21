@@ -6,13 +6,22 @@ use std::time::Duration;
 
 use fandhe_auth_console_stub::config::{AgentCredentialConfig, ConsoleStubConfig};
 use fandhe_auth_console_stub::credential::{
-    CredentialScript, OAuthErrorCode, RevokeAnswer, ScriptedCredentialPorts, StartAnswer,
-    TokenAnswer,
+    CredentialScript, IssuedCredential, IssuedTokenType, OAuthErrorCode, RevokeAnswer,
+    ScriptedCredentialPorts, StartAnswer, TokenAnswer,
 };
+use fandhe_auth_console_stub::delivery::{
+    AgentCredentialScript, DeliveryContext, DeliveryPorts, DeliveryScript, ScriptedDeliveryPorts,
+    ValidityAnswer, ValidityTarget,
+};
+use fandhe_auth_console_stub::introspection::{
+    AuthorityRequirement, IntrospectionHttpResponse, IntrospectionRequest,
+};
+use fandhe_auth_console_stub::record::RecordingDeliveryPorts;
 use fandhe_auth_it_harness::scan_registry::{RegistryKind, StageLabel, ValueRegistry};
 use fandhe_auth_it_harness::secret_scan::{
-    Emission, Form, PowerControl, RecordSamples, ScanPlan, Surface, SurfaceKind, builtin_control,
-    checked_scan, collect_console_session, collect_rp_session, route_control, run_controls,
+    Emission, Form, PowerControl, Received, ReceivedRecorder, RecordSamples, ScanPlan, Surface,
+    SurfaceKind, builtin_control, checked_scan, collect_console_session, collect_console_store,
+    collect_rp_session, route_control, run_controls,
 };
 use fandhe_auth_it_harness::{
     ConsoleStubComponent, ConsoleStubHandle, Harness, HarnessConfig, RpStubComponent, RpStubHandle,
@@ -510,4 +519,238 @@ fn secr23_audit_with_registered_value_is_found_and_other_registry_is_clean() {
     let mut s = RecordSamples::audit();
     s.push_field("audit_row", &format!("{{\"client\":\"{secret}\"}}"));
     assert!(scan_exit(s.into_surface(), SurfaceKind::Audit, &other) == 0);
+}
+
+/// 固定の本文を返す ① の口。②③ は有効。
+struct FixedBody(Vec<u8>);
+
+impl DeliveryPorts for FixedBody {
+    fn introspect(
+        &mut self,
+        _r: &IntrospectionRequest,
+        _t: &str,
+    ) -> Result<IntrospectionHttpResponse, fandhe_auth_console_stub::introspection::TransportFailure>
+    {
+        Ok(IntrospectionHttpResponse {
+            status: 200,
+            body: self.0.clone(),
+        })
+    }
+    fn query_validity(
+        &mut self,
+        _r: &fandhe_auth_console_stub::delivery::ValidityRequest,
+    ) -> Result<ValidityAnswer, fandhe_auth_console_stub::introspection::TransportFailure> {
+        Ok(ValidityAnswer::Valid)
+    }
+    fn query_host(
+        &mut self,
+        _r: &fandhe_auth_console_stub::delivery::HostValidityRequest,
+    ) -> Result<ValidityAnswer, fandhe_auth_console_stub::introspection::TransportFailure> {
+        Ok(ValidityAnswer::Valid)
+    }
+}
+
+fn introspection_request() -> IntrospectionRequest {
+    IntrospectionRequest {
+        endpoint: "https://console.example.test/introspect".to_owned(),
+        client_id: "c.test".to_owned(),
+        token_type_hint: "access_token",
+    }
+}
+
+fn issued_script(scope: &str, jkt: &str) -> CredentialScript {
+    CredentialScript {
+        start: StartAnswer::Started {
+            expires_in: 600,
+            interval: 5,
+        },
+        token: TokenAnswer::Issued(IssuedCredential {
+            token_type: IssuedTokenType::DPoP,
+            expires_in: 300,
+            scope: vec![scope.to_owned()],
+            refresh_issued: false,
+            cnf_jkt: Some(jkt.to_owned()),
+        }),
+        revoke_token: RevokeAnswer::Revoked { status: 200 },
+        revoke_registration: RevokeAnswer::Revoked { status: 200 },
+    }
+}
+
+fn token_request() -> fandhe_auth_console_stub::credential::DeviceTokenRequest {
+    fandhe_auth_console_stub::credential::DeviceTokenRequest {
+        endpoint: "https://console.example.test/token".to_owned(),
+        client_id: "c.test".to_owned(),
+        grant_type: fandhe_auth_console_stub::credential::DEVICE_CODE_GRANT_TYPE,
+    }
+}
+
+fn introspect_through(body: Vec<u8>) -> ReceivedRecorder<FixedBody> {
+    let mut rec = ReceivedRecorder::new(FixedBody(body));
+    rec.introspect(&introspection_request(), "borrowed-token")
+        .expect("introspect");
+    rec
+}
+
+fn control_surface(r: Received) -> Surface {
+    let mut s = RecordSamples::stub_store();
+    s.append(r.into_samples());
+    s.into_control_surface()
+}
+
+#[test]
+fn secr26_console_introspection_body_route_control() {
+    passes(&route_control(|e| {
+        let t = text(&e);
+        control_surface(
+            introspect_through(format!("{{\"note\":\"{t}\"}}").into_bytes()).into_received(),
+        )
+    }));
+}
+
+#[test]
+fn secr26_console_issued_credential_route_control() {
+    for in_scope in [true, false] {
+        passes(&route_control(|e| {
+            let t = text(&e);
+            let (scope, jkt) = if in_scope {
+                (t.as_str(), "j")
+            } else {
+                ("s", t.as_str())
+            };
+            let mut rec =
+                ReceivedRecorder::new(ScriptedCredentialPorts::new(issued_script(scope, jkt)));
+            fandhe_auth_console_stub::credential::CredentialPorts::token(
+                &mut rec,
+                &token_request(),
+                "borrowed-device-code",
+                None,
+            )
+            .expect("token");
+            control_surface(rec.into_received())
+        }));
+    }
+}
+
+#[test]
+fn secr26_console_config_route_control() {
+    passes(&route_control(|e| {
+        let t = text(&e);
+        let (mut c, a) = console_config();
+        c.audience = t;
+        let mut s = RecordSamples::stub_store();
+        s.push_console_config(&c, &a);
+        s.into_control_surface()
+    }));
+}
+
+#[test]
+fn secr23_debug_only_collection_of_console_body_misses_the_value() {
+    let secret = runtime_secret();
+    let resp = IntrospectionHttpResponse {
+        status: 200,
+        body: format!("{{\"note\":\"{secret}\"}}").into_bytes(),
+    };
+    let mut s = RecordSamples::stub_store();
+    s.push_debug("resp", &resp);
+    assert!(!s.is_empty(), "nothing was collected");
+    assert!(
+        scan_one(s.into_surface(), &secret) == 0,
+        "debug-only collection found the value"
+    );
+}
+
+#[test]
+fn secr11_debug_of_received_recorder_shows_no_content() {
+    let secret = runtime_secret();
+    let rec = introspect_through(secret.clone().into_bytes());
+    assert!(
+        !format!("{rec:?}").contains(&secret),
+        "recorder debug showed content"
+    );
+    let r = rec.into_received();
+    assert!(
+        !format!("{r:?}").contains(&secret),
+        "received debug showed content"
+    );
+    assert!(r.value_rows() == 1);
+}
+
+#[test]
+fn secr26_console_store_without_content_is_unscannable() {
+    let secret = runtime_secret();
+    let mut delivered = RecordingDeliveryPorts::new(ScriptedDeliveryPorts::new(DeliveryScript {
+        agent: AgentCredentialScript::Inactive,
+        decider: ValidityAnswer::Valid,
+        host: ValidityAnswer::Valid,
+    }));
+    let (cc, ac) = console_config();
+    let co_comp = ConsoleStubComponent::new(cc.clone(), ac);
+    let co = co_comp.handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(co_comp))).expect("start");
+    let ctx = DeliveryContext {
+        requirement: AuthorityRequirement {
+            required_scope: "agent".to_owned(),
+            bound_jkt: None,
+        },
+        decider: ValidityTarget::Session {
+            sid: "sid".to_owned(),
+        },
+        delegation_ref: "ref".to_owned(),
+    };
+    let empty_log = delivered.log().clone();
+
+    // 配送を 1 回も呼んでいない。
+    let mut out = RecordSamples::stub_store();
+    let rows = introspect_through(b"{}".to_vec()).into_received();
+    assert!(!collect_console_store(
+        &co,
+        &empty_log,
+        &[],
+        vec![rows],
+        &mut out
+    ));
+    assert!(out.is_incomplete());
+    assert!(scan_exit(out.into_surface(), SurfaceKind::StubStore, &secret) == 2);
+
+    co.with(|c| c.delivery.check("borrowed-token", &ctx, 1, &mut delivered))
+        .expect("running")
+        .expect("check");
+
+    // 値を持ちうる受信の行が無い。
+    let mut out = RecordSamples::stub_store();
+    let none = ReceivedRecorder::new(FixedBody(Vec::new())).into_received();
+    assert!(!collect_console_store(
+        &co,
+        delivered.log(),
+        &[],
+        vec![none],
+        &mut out
+    ));
+    assert!(scan_exit(out.into_surface(), SurfaceKind::StubStore, &secret) == 2);
+
+    // 揃えば集まる。
+    let mut out = RecordSamples::stub_store();
+    let rows = introspect_through(b"{}".to_vec()).into_received();
+    assert!(collect_console_store(
+        &co,
+        delivered.log(),
+        &[],
+        vec![rows],
+        &mut out
+    ));
+    assert!(!out.is_incomplete());
+    assert!(scan_exit(out.into_surface(), SurfaceKind::StubStore, &secret) == 0);
+
+    // 起動していない。
+    running.stop().expect("stop");
+    let mut out = RecordSamples::stub_store();
+    let rows = introspect_through(b"{}".to_vec()).into_received();
+    assert!(!collect_console_store(
+        &co,
+        delivered.log(),
+        &[],
+        vec![rows],
+        &mut out
+    ));
+    assert!(out.is_incomplete());
 }
