@@ -1,13 +1,14 @@
 //! TASK-504 (6/8): 使用・消費・失効・期限切れを含む一連の操作を流した認証 DB の全表をダンプし、
 //! 各種 1,000 件の発行値を登録簿に残す（SECR-1・SECR-34・AAUD-30・AUDB-16）。Docker が要るので `#[ignore]`（`make it-db`）。
-//! 値の走査と一致 0 件の判定は #693、変異 M25-1 は #694。ここは走査にかける入力が空でないことまでを確かめる。
+//! 7/8（#693）で、ダンプを値・base64・16 進で走査して一致 0 件を確かめる。変異 M25-1 は #694。
 //! 参照実装・〔仮想〕での合格で、確定に数えない（ACPT-7・CG-2）。出力には件数と表の名前だけを出す（SECR-23）。
 
 mod common;
 
-use common::storage_dump::{PER_KIND, dump_tables, run_all};
+use common::storage_dump::{PER_KIND, dump_tables, run_all, scan_dump};
 use common::{rand_secret, sha256};
 use fandhe_auth_it_harness::scan_registry::RegistryKind;
+use fandhe_auth_it_harness::secret_scan::Form;
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 
@@ -126,6 +127,40 @@ async fn full_dump_after_use_consume_revoke_expire() {
         catalog,
         "dump tables differ from catalog"
     );
+
+    // (e) 走査: 値・base64（標準・URL 安全）・16 進と JWT の形が 0 件で、検査不能が無い。対照も通る。
+    // skipped_variants はユーザーコードが base64 として読めて短く復号されるための報告で、条件にしない。
+    // 失敗の文言は summary()（件数と固定の語）だけにし、値・ダンプを出さない。
+    let checked = scan_dump(&run.registry, bytes.clone());
+    println!("{}", checked.summary());
+    assert!(checked.controls.passed(), "{}", checked.summary());
+    assert!(checked.main.needle_count > 0, "{}", checked.summary());
+    assert!(
+        checked.main.bytes_scanned == bytes.len(),
+        "{}",
+        checked.summary()
+    );
+    assert!(
+        checked.main.unscannable_total() == 0,
+        "{}",
+        checked.summary()
+    );
+    for form in Form::ALL {
+        assert!(
+            checked.main.count_by_form(form) == 0,
+            "{}",
+            checked.summary()
+        );
+    }
+    assert!(
+        checked.main.detail_matches() == 0
+            && checked.main.wrapped_matches() == 0
+            && checked.main.jwt_matches() == 0
+            && checked.main.total_matches() == 0,
+        "{}",
+        checked.summary()
+    );
+    assert!(checked.exit_code() == 0, "{}", checked.summary());
 
     // (d) 陽性対照: 期待のハッシュ（bytea の 16 進の出力）がダンプに入っている。ダンプが空でも列が空でも通らない。
     let probe = rand_secret();
