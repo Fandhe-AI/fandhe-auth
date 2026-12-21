@@ -48,6 +48,8 @@ TASK-3・TASK-5 の追随は「推奨で決めた置き方」と書かれてい�
 | 位置が未定 | `-db-contract`・`-types`・`-webauthn`・`-provider`・`-keys` | 契約 trait・共有型・WebAuthn アダプタ・Provider 層・鍵管理 | 独立 crate か `-core` の中かは未定（`PoC-15` の後に `LIB-15` の基準で決める。判定は人。`DPOL-38`・`DPOL-41`。TASK-4 の扱い〔2026-11-20 の追随〕の (4) が挙げる残りの対象〔構文木の走査・property test と fuzz・構造化ログと計測の口〕に無い）。2026-12-03 の線引きでは、Provider 層と鍵管理は Provider の任意の別 crate、WebAuthn は passkey の任意の別 crate に置く向き。core の契約 trait は誰もが使う store だけで、任意の crate の store の契約はその crate が持つ向き（B-store）。名前は下の行と同じく未決 |
 | 予定（未作成） | Provider・passkey・方式（TOTP・コード・API Key）の任意の別 crate | 自社発行の Provider（署名と鍵・エージェントの認可を含む）・passkey の検証・方式の検証 | 名前・段階は未決（`D-2026-12-03-20` の (5)(d)。`crate-provider`・`crate-passkey`・`crate-amth` は仮の呼び名）。`LIB-15` の判定を人が記録するまで足さず、今の行の置き場で扱う（同 (4)(c)(ii)）。足す前に利用者に確かめる |
 
+2026-12-21 追記（#6356）: この表は `scripts/check-crate-deps.sh` が読む。workspace の member は 2 列目に `` `crates/<名前>` `` を書き、同じディレクトリを 2 行に書かない。member と表の食い違いは検査が失敗にする。
+
 - 「組込み先の担当」の crate の名前は、将来の切り出し候補として spec に残るだけで、本体の最初のリリースに含まれない（LIB-14）。
 - `fandhe-auth-backend`（`crates/backend`）: 名前の採用は `D-2026-10-29-2` で spec に記録済み（`D-2026-11-06-6`）。役割は spec に合わせ、
   段階 2 の任意の接続部品とする（利用者の決定 2026-11-19。この役割の決定は spec に記録が無く、役割は `LIB-14` に合わせる。
