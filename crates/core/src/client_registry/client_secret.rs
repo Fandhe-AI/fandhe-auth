@@ -8,6 +8,8 @@
 //! 2/4（#697）: 使う登録の `client_secret_hash` は argon2id の PHC 文字列の形だけを受ける（平文・空・他の方式は拒否）。
 //! 字句と構造だけを見る。ハッシュの計算・デコード・照合はしない（組込み先が作り、照合は `OCL-18`）。
 //! 形が合っても本当にハッシュかは確かめられない。厳しさ（`v=19` 必須・長さの範囲）は案で、強さの下限は置かない。
+//!
+//! 3/4（#698）: 読み込んだ登録の集合で列の保存形を検査する試験は `storage_form_tests`。
 
 use super::{ClientRegistration, ClientType, TokenEndpointAuthMethod};
 
@@ -165,5 +167,7 @@ pub(crate) fn phc_fixture(i: usize) -> String {
     )
 }
 
+#[cfg(test)]
+mod storage_form_tests;
 #[cfg(test)]
 mod tests;
