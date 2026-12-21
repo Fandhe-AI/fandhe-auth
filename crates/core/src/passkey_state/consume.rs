@@ -1,6 +1,6 @@
 //! state を一度だけ消費し期限を判定する処理（TASK-190 3/8。`PKEY-10`・`PKEY-11`・`AUDB-9`）。名前・形は仮称で人の確認待ち（ACPT-7）。
 //!
-//! 種類・本人の照合は行わず、読み戻した値をそのまま返す（login/finish の種類の照合は `login`、本人とほかの finish は後の段。TASK-190 4/8）。返った本人を照合しないまま受理に使わない。
+//! 種類・本人の照合は行わず、読み戻した値をそのまま返す（login/finish の種類の照合は `login`、ほかの finish の種類と本人の照合は `finish`）。返った本人を照合しないまま受理に使わない。
 //! 失敗は全て値を返さない（fail-closed）。消費は 1 回だけ呼び、再試行しない（`AUDB-5`・`AUDB-28`・`AUDB-30`）。
 
 use super::{StateId, payload, payload::DecodedState};
