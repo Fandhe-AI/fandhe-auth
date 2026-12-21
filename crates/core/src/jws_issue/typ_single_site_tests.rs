@@ -23,14 +23,6 @@ fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn is_test_file(p: &Path) -> bool {
-    let n = p.file_name().unwrap().to_string_lossy();
-    n.ends_with("_tests.rs")
-        || n == "tests.rs"
-        || n == "test_support.rs"
-        || p.components().any(|c| c.as_os_str() == "tests")
-}
-
 /// `#[cfg(test)]` の直後（他の属性・空行は飛ばす）にある `mod 名前;` の名前。
 fn test_gated_modules(src: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -101,7 +93,7 @@ fn spelling_hits(line: &str) -> [usize; 3] {
     [
         count(&l, "at+jwt"),
         count(&l, "logout+jwt"),
-        count(&l, "\"jwt\""),
+        count(&l, "\"jwt\"") + count(&l, "application/jwt"),
     ]
 }
 
@@ -123,10 +115,7 @@ fn scan() -> Scan {
     let mut files = Vec::new();
     rs_files(&src_root(), &mut files);
     let gated = test_gated_files(&files);
-    let prod = files
-        .into_iter()
-        .filter(|p| !is_test_file(p) && !gated.contains(p))
-        .collect();
+    let prod = files.into_iter().filter(|p| !gated.contains(p)).collect();
     Scan { prod, gated }
 }
 
@@ -195,6 +184,7 @@ fn sign9_scan_detects_other_spellings() {
         "\"application/at+jwt\"",
         "\"Logout+JWT\"",
         "\"jwt\"",
+        "\"application/JWT\"",
     ] {
         assert!(spelling_hits(l).iter().sum::<usize>() >= 1, "{l}");
     }
