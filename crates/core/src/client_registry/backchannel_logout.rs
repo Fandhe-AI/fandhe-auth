@@ -14,7 +14,9 @@
 use std::fmt;
 
 use super::ClientRegistration;
-use crate::provider_profile::{ProviderProfile, is_localhost_host};
+use crate::provider_profile::ProviderProfile;
+#[cfg(test)]
+use crate::provider_profile::is_localhost_host;
 use crate::url_syntax::{self, char_ok};
 
 pub(super) const ITEM: &str = "backchannel_logout_uri";
@@ -109,6 +111,7 @@ fn has_userinfo(authority: &str) -> bool {
 }
 
 /// authority から port と角括弧を除いた生の host。角括弧の形（IPv6 リテラル）は `None`。
+#[cfg(test)]
 fn raw_host(authority: &str) -> Option<&str> {
     if authority.starts_with('[') {
         return None;
@@ -117,6 +120,7 @@ fn raw_host(authority: &str) -> Option<&str> {
 }
 
 /// 開発プロファイルの http。userinfo を host の判定より前に拒否し、localhost 以外は `NotHttps`。
+#[cfg(test)]
 fn judge_dev_http(rest: &str) -> Result<(), BackchannelLogoutReason> {
     use BackchannelLogoutReason::{Malformed, NotHttps, UserInfo};
     let rest = rest.strip_prefix("//").ok_or(Malformed)?;
@@ -134,6 +138,23 @@ fn judge_dev_http(rest: &str) -> Result<(), BackchannelLogoutReason> {
     }
 }
 
+/// 開発の http を受けるか。結線（#3570・TASK-273）までは本番ビルドで常に false（DPOL-32）。
+#[cfg(test)]
+fn dev_http_allowed(scheme: &str, profile: ProviderProfile) -> bool {
+    scheme.eq_ignore_ascii_case("http") && profile.is_development()
+}
+
+#[cfg(not(test))]
+fn dev_http_allowed(_scheme: &str, _profile: ProviderProfile) -> bool {
+    false
+}
+
+/// 本番ビルドには開発の http の判定を置かない。常に `NotHttps`。
+#[cfg(not(test))]
+fn judge_dev_http(_rest: &str) -> Result<(), BackchannelLogoutReason> {
+    Err(BackchannelLogoutReason::NotHttps)
+}
+
 fn judge(raw: &str, profile: ProviderProfile) -> Result<(), BackchannelLogoutReason> {
     use BackchannelLogoutReason::{Malformed, NotHttps, UserInfo};
     if raw.is_empty() || !raw.bytes().all(char_ok) {
@@ -145,7 +166,7 @@ fn judge(raw: &str, profile: ProviderProfile) -> Result<(), BackchannelLogoutRea
     if !first_ok || !sb.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')) {
         return Err(Malformed);
     }
-    if scheme.eq_ignore_ascii_case("http") && profile.is_development() {
+    if dev_http_allowed(scheme, profile) {
         return judge_dev_http(rest);
     }
     if !scheme.eq_ignore_ascii_case("https") {

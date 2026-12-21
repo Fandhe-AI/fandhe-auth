@@ -10,6 +10,7 @@
 //! 結線までは `development_for_issuer` を `#[cfg(test)]` にとどめ、本番の経路から `Development` を作れないようにする（呼ばないことを型で強いる）。
 //! TODO(#3570・TASK-273): `ValidConfig` から `development_for_issuer` を呼ぶ結線を足すときに `cfg(test)` を外し、`ValidConfig` 経由に限る。
 
+#[cfg(test)]
 use crate::url_syntax;
 
 /// 起動時の設定で 1 か所だけ選ぶプロファイル。
@@ -18,6 +19,7 @@ pub(crate) enum ProviderProfile {
     /// 本番。https だけを受け付ける。
     Production,
     /// 開発。localhost の名前に限り http も受け付ける。module の外からは作れない（[`DevToken`]）。
+    /// 結線（#3570・TASK-273）までは作る経路が `cfg(test)` だけで、本番では作られない。
     Development(DevToken),
 }
 
@@ -35,7 +37,8 @@ impl ProviderProfile {
         issuer_host_is_localhost(iss).then_some(Self::Development(DevToken(())))
     }
 
-    /// 開発のプロファイルか。
+    /// 開発のプロファイルか。結線までは試験だけが呼べる（`cfg(test)`）。
+    #[cfg(test)]
     pub(crate) fn is_development(&self) -> bool {
         matches!(self, Self::Development(_))
     }
@@ -76,6 +79,8 @@ fn issuer_host_is_localhost(iss: &str) -> bool {
 ///
 /// `localhost` か、`.localhost` で終わる完全なラベルの名前。ASCII の大文字小文字は区別しない。
 /// 末尾のドット・IP リテラル・名前の一部の一致は拒否する。`iss`・`redirect_uri` の検査でも同じものを使う（`OPRV-73`）。
+/// 結線までは試験だけが使う（`cfg(test)`）。
+#[cfg(test)]
 pub(crate) fn is_localhost_host(host: &str) -> bool {
     if host.is_empty() || !host.is_ascii() || host.ends_with('.') || !url_syntax::host_ok(host) {
         return false;
