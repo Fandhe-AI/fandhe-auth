@@ -3,6 +3,7 @@
 //! 本体は個人情報を持たない。本人トークンと ID トークンの組み立てで、これらの名前を載せる経路を fail-closed で拒否する。
 //! 名前は OIDC Core 1.0 の 5.4 節〔資料〕に拠る。scope からクレームへの対応表（拡張点。CLM-25）はこの段の対象外。
 //! この型があっても CLM-24 を満たしたことにはならない（ACPT-7）。置き場と名前は仮称で、人の確認待ち（LIB-15）。
+//! 既定 scope の認可コードのフローを通す〔モック〕の試験は `default_scope_flow_tests`（TASK-343 2/6・#495）。
 
 /// 標準の scope が要求するクレーム名。`profile` 14・`email` 2・`address` 1・`phone` 2。
 pub(crate) const STANDARD_SCOPE_CLAIM_NAMES: [&str; 19] = [
@@ -44,3 +45,6 @@ pub(crate) fn is_standard_scope_claim_name(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod default_scope_flow_tests;
