@@ -1,6 +1,6 @@
 //! TASK-504 (6/8): 使用・消費・失効・期限切れを含む一連の操作を流した認証 DB の全表をダンプし、
 //! 各種 1,000 件の発行値を登録簿に残す（SECR-1・SECR-34・AAUD-30・AUDB-16）。Docker が要るので `#[ignore]`（`make it-db`）。
-//! 7/8（#693）で、ダンプを値・base64・16 進で走査して一致 0 件を確かめる。変異 M25-1 は #694。
+//! 7/8（#693）で、ダンプを値・base64・16 進で走査して一致 0 件を確かめる。変異 M25-1 は `storage_dump_m25_1_pg.rs`（#694）。
 //! 参照実装・〔仮想〕での合格で、確定に数えない（ACPT-7・CG-2）。出力には件数と表の名前だけを出す（SECR-23）。
 
 mod common;
@@ -161,6 +161,20 @@ async fn full_dump_after_use_consume_revoke_expire() {
         checked.summary()
     );
     assert!(checked.exit_code() == 0, "{}", checked.summary());
+
+    // refresh_tokens は 32 バイトのダイジェストと ID・時刻だけで、文字列・JSON の列が 0 件（SECR-1。M25-1 の対照）。
+    assert_eq!(
+        count(
+            &pool,
+            concat!(
+                "SELECT count(*) FROM information_schema.columns ",
+                "WHERE table_schema = 'public' AND table_name = 'refresh_tokens' ",
+                "AND data_type IN ('text', 'character varying', 'json', 'jsonb')"
+            )
+        )
+        .await,
+        0
+    );
 
     // (d) 陽性対照: 期待のハッシュ（bytea の 16 進の出力）がダンプに入っている。ダンプが空でも列が空でも通らない。
     let probe = rand_secret();

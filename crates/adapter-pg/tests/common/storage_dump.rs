@@ -2,7 +2,7 @@
 //!
 //! 種類ごとに 1,000 件の値を発行し、群ごとに 使用・消費・失効・期限切れ・手つかず に分けて流す。期限切れは操作の
 //! `now_ms` を期限より後にして起こす（AUDB-16。sleep しない）。回転・交換で生まれる値も登録する。
-//! 登録簿とダンプを走査にかける `scan_dump` もここに置く（#693。変異は #694）。参照実装・〔仮想〕での合格で、確定に数えない（ACPT-7・CG-2）。
+//! 登録簿とダンプを走査にかける `scan_dump` もここに置く（#693。変異の試験は `storage_dump_m25_1_pg.rs`）。参照実装・〔仮想〕での合格で、確定に数えない（ACPT-7・CG-2）。
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -33,7 +33,7 @@ use sqlx::PgPool;
 /// 種類ごとに最初に発行する値の件数。
 pub const PER_KIND: usize = 1_000;
 /// 群の大きさ。4 群（使用・消費・失効・期限切れ）で `PER_KIND` を割り、余りは手つかず。
-const GROUP: usize = 200;
+pub const GROUP: usize = 200;
 pub const STAGE: &str = "task504-storage-run";
 /// 期限より前の時刻と、後の時刻。
 const BEFORE: i64 = 100;
@@ -375,8 +375,8 @@ async fn device_requests(pool: &PgPool) -> (Issued, Outcomes) {
     (issued, o)
 }
 
-/// 5 種の表を入れ、全種類を流す。種類の中は順に、種類どうしは並行に流す。
-pub async fn run_all(pool: &PgPool) -> IssuedRun {
+/// 5 種の表を入れる。
+pub async fn install_schemas(pool: &PgPool) {
     install_session_schema(pool).await.expect("session schema");
     install_token_schema(pool).await.expect("token schema");
     install_auth_code_schema(pool).await.expect("code schema");
@@ -384,10 +384,19 @@ pub async fn run_all(pool: &PgPool) -> IssuedRun {
     install_device_request_schema(pool)
         .await
         .expect("device schema");
-    let tokens = super::refresh::Store::new(pool);
+}
+
+/// 表を入れて全種類を流す（参照実装の store）。
+pub async fn run_all(pool: &PgPool) -> IssuedRun {
+    install_schemas(pool).await;
+    run_with(pool, &super::refresh::Store::new(pool)).await
+}
+
+/// 全種類を流す。refresh だけ渡された store で流す。種類の中は順に、種類どうしは並行に流す。
+pub async fn run_with<S: TokenStore + RefreshSeed>(pool: &PgPool, tokens: &S) -> IssuedRun {
     let (s, r, c, i, d) = tokio::join!(
         sessions(pool),
-        refreshes(&tokens),
+        refreshes(tokens),
         auth_codes(pool),
         invitations(pool),
         device_requests(pool),
@@ -424,7 +433,7 @@ pub fn dump_tables(dump: &[u8]) -> BTreeSet<String> {
 
 /// 登録簿の値をダンプに掛け、検出力の対照つきの結果を返す（SECR-1・SECR-34・AAUD-30・AAUD-31）。
 ///
-/// 変異の store で流した登録簿とダンプも渡せる（#694）。対照の無い走査は使わない。
+/// 変異の store で流した登録簿とダンプも渡せる。対照の無い走査は使わない。
 /// 呼び出し側の出力は `summary()`（件数と固定の語）だけにし、値・ダンプの本文を出さない（SECR-23）。
 pub fn scan_dump(registry: &ValueRegistry, dump: Vec<u8>) -> CheckedScan {
     let plan = ScanPlan {
@@ -434,4 +443,43 @@ pub fn scan_dump(registry: &ValueRegistry, dump: Vec<u8>) -> CheckedScan {
     };
     let surfaces = [Surface::bytes(SurfaceKind::DbDump, dump)];
     checked_scan(registry, &plan, &surfaces, &builtin_control())
+}
+
+/// M25-1 の判定の読み（件数だけ。値は持たない。SECR-23）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct M25Reading {
+    pub controls_passed: bool,
+    pub unscannable: usize,
+    pub refresh_matches: usize,
+    pub other_matches: usize,
+    pub jwt: usize,
+}
+
+impl M25Reading {
+    /// refresh の種類だけに一致があり、対照が通り、検査不能が無いときだけ検知とみなす。
+    pub fn detected(&self) -> bool {
+        self.controls_passed
+            && self.unscannable == 0
+            && self.refresh_matches > 0
+            && self.other_matches == 0
+    }
+}
+
+/// 走査の結果から M25-1 の判定を読む。
+pub fn read_m25_1(c: &CheckedScan) -> M25Reading {
+    let sum = |is_refresh: bool| -> usize {
+        c.main
+            .detections
+            .iter()
+            .filter(|d| (d.secret_kind == RegistryKind::RefreshToken) == is_refresh)
+            .map(|d| d.matches)
+            .sum()
+    };
+    M25Reading {
+        controls_passed: c.controls.passed(),
+        unscannable: c.main.unscannable_total(),
+        refresh_matches: sum(true),
+        other_matches: sum(false),
+        jwt: c.main.jwt_matches(),
+    }
 }
