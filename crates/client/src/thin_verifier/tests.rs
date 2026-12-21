@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 
 use fandhe_auth_secret::SecretString;
 
+mod confidential_hs;
 mod cross_verifier_agreement;
 mod derivation_scan;
 mod discovery_control;
@@ -31,6 +32,14 @@ fn policy_with(kind: TokenKind, allowed: Vec<AllowedAlg>) -> VerifierPolicy {
         64,
     )
     .unwrap()
+}
+
+/// D のモデル。広告された名前の列をそのまま許可リストにする。
+fn allowed_from_discovery(advertised: &[&str]) -> Vec<AllowedAlg> {
+    advertised
+        .iter()
+        .filter_map(|n| AllowedAlg::from_exact_name(n))
+        .collect()
 }
 
 fn policy(kind: TokenKind) -> VerifierPolicy {

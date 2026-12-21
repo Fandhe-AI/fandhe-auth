@@ -6,14 +6,6 @@ use super::*;
 
 const PER_DIR: usize = 300;
 
-/// D のモデル。広告された名前の列をそのまま許可リストにする。
-fn allowed_from_discovery(advertised: &[&str]) -> Vec<AllowedAlg> {
-    advertised
-        .iter()
-        .filter_map(|n| AllowedAlg::from_exact_name(n))
-        .collect()
-}
-
 /// 方式ごとに `PER_DIR` 件の ID トークン。その方式の鍵で正しく署名された体（`sig-for-<kid>`）。
 fn tokens() -> Vec<(AllowedAlg, DecodedJws)> {
     let mut out = Vec::new();
