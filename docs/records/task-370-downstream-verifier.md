@@ -39,7 +39,7 @@ spec の本文・他所有者（`fandhe-backend`）の値と本文は写さず�
 段 1 区分の表を作る
 
 - `SIGN-5` の 10 区分すべて（期限切れとヘッダの `alg` の書き換えを含む。`SIGN-48` の 2026-12-12 の注）、`SIGN-10` の `typ` の取り違え 6 通り、`SIGN-11` のクレームの形の取り違え、`SIGN-17`（`exp == now` の拒否と `exp = now + 1` の受理）、正常系の ES256・RS256（`org*` を持たない本人トークン）。`none`・HS256 は負の区分として必ず含める（`OCL-54`・`SIGN-50`）。
-- 対照には `crates/client/tests/rejection_matrix.rs` と `cross_verifier_cases.txt` の区分名を使い、表の対応を記録に書く。
+- 対照には `crates/client/src/thin_verifier/tests/rejection_matrix.rs` と `crates/client/src/thin_verifier/tests/cross_verifier_cases.txt`（core 側の `crates/core/src/jws_verify/cross_verifier_cases.txt` ではない）の区分名を使い、表の対応を記録に書く。
 
 段 2 関数の経路
 
