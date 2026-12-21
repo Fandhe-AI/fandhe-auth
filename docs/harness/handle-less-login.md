@@ -144,3 +144,50 @@ cargo test -p fandhe-auth-e2e-harness --locked --test firefox_handle_less -- --i
 - `PKEY-30` に H2 と H3 のどちらを当てるかは決めていない。
 
 守っていること: 認証（handle なし）は `userHandle`・署名・`authenticatorData`・credential ID を Rust へ返さない（比較はページ内で、返すのは真偽・長さ・失敗の名前だけ）。登録は credential ID を後続のハンドル入力の認証用に不透明な `CredentialRef` としてだけ渡し、`Debug` や記録へ出さない。RP ID は試験用 origin のホストとの完全一致に限る。結果は〔仮想〕で、実機・Safari に数えず、サーバー側の検証（`TASK-716` 待ち）は主張しない。
+
+## 12. Chrome での実行（3/8、#392。追記）
+
+1〜11 節は書き換えていない。この節は 5 節の表の Chrome の行に当たる値を置く。結果は〔仮想〕（`Evidence::Virtual`。`counts_as_real_device`・`counts_as_safari` は false）で、実機・Safari に数えない（`ACPT-7`・`ACPT-8`）。サーバー側の検証は `TASK-716` 待ちで主張しない。判定・「確定」ではなく、`PKEY-30` は検討中のまま。
+
+環境と流し方:
+
+| 項目 | 値 |
+| --- | --- |
+| 実行日 | 2026-12-21 |
+| source | `ac38e010`（main） |
+| OS | Linux |
+| ブラウザ | Chromium（snap）の主番号 159（記録の `browser_version_major: 159`） |
+| ChromeDriver | 主番号 159 |
+| `CASE_B` | 仮置きの `NoResidentCapability`（11 節） |
+| 流し方 | 11 節の cargo の直接の起動を、`--exact` で 1 本ずつ（`--test-threads=1 --show-output`）。make の入口は使っていない |
+
+表 1（5 節の形。N は各起動の `tally` の `pass`）:
+
+| ブラウザ | H1 | H2 | H3 | H4-H2（成功 0 件） | H4-H3（成功 0 件） | H5-A | H5-B | H0（診断） |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Chrome | 10/10 | 10/10 | 10/10 | 10/10 | 10/10 | 10/10 | 10/10 | 記録のみ（下） |
+
+表 2（内訳。分類の件数は各起動の標準出力の `count` 行。試験の終了コードは 7 本とも ok）:
+
+| H | pass / fail / invalid | 登録 | 認証 |
+| --- | --- | --- | --- |
+| H1 | 10 / 0 / 0 | succeeded 10 | なし |
+| H2 | 10 / 0 / 0 | succeeded 10 | succeeded 10 |
+| H3 | 10 / 0 / 0 | succeeded 10 | succeeded 10 |
+| H4-H2 | 10 / 0 / 0 | succeeded 10 | rejected:NotAllowed 10（成功 0 件） |
+| H4-H3 | 10 / 0 / 0 | succeeded 10 | rejected:NotAllowed 10（成功 0 件） |
+| H5-A | 10 / 0 / 0 | succeeded 10 | succeeded 10（最後のハンドル入力の認証） |
+| H5-B | 10 / 0 / 0 | succeeded 10 | succeeded 10（最後のハンドル入力の認証） |
+
+- H4 の対照（ハンドル入力。別の記録）は H4-H2・H4-H3 とも認証 succeeded 10・登録 0 件で、handle なしの拒否は対照が成功する条件の下で起きている。
+- 拒否・時間切れ（`harness_timeout`）・`check_failed`・`harness_error`・`preflight_failed` は、上の rejected 以外すべて 0 件。無効の回（`invalid`）は 0 件。
+- H0（診断。合否に数えない）: 7 本の全セッション（各 10、計 70）で `isSecureContext` は true、`isConditionalMediationAvailable()` は true。`unknown` は 0 件。
+- H3 は WebDriver の仮想 authenticator で、選択の UI なしに 10/10 解決した（8 節の未確認の点への、この環境での観測。他のブラウザ・実機には広げない）。
+
+逸脱・開示:
+
+- 9 節・11 節の「3/8 の前に人が確かめる」事項（ケース B の作り方・H5 の読み・H4 の対照の分け方・回数）の確認の記録が見当たらないまま、2/8 の仮置きで流した。確認があったとは書かない。
+- 捨てた起動・流し直しは 0 回。7 本を 1 回ずつ流した結果をそのまま書いている。
+- 試験コード・期待・合格の条件は変えていない。make の入口は足していない（未決のまま）。
+
+未決（人が決める。Claude は決めない）: 結果の判定と成立しないブラウザの扱い、`PKEY-30` に H2 と H3 のどちらを当てるか、ケース B の作り方の確定、make の入口、`REQ-18` との関係（6/8）、Firefox（4/8）。
