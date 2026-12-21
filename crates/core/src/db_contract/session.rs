@@ -206,7 +206,7 @@ impl PrincipalSessionSummary {
 ///
 /// TASK-608 2/8 で `list_principal_sessions` も同じ形の必須メソッドとして足した。
 /// TASK-625 1/6 で `authenticate_session` も同じ形の必須メソッドとして足した。
-/// TASK-213 3/8 で `insert_session` も同じ形の必須メソッドとして足した。
+/// TASK-213 3/8 で `insert_session` を既定の実装つき（未対応の誤り）で足した。
 ///
 /// 原子的な単位: 延長は未失効のときだけの 1 つの条件付きの更新、失効も 1 更新（AUDB-21）。
 ///
@@ -307,10 +307,18 @@ pub trait SessionStore: Send + Sync {
     ///
     /// 未決（決める人は利用者）: 名前、系譜 ID・`SessionId`・値の関係（`TASK-213`）、期限が作成時刻以前の行を契約で拒否するか、拒否の種別。
     /// この宣言だけで `SESS-2`・`SESS-13` を満たしたと読まない（`ACPT-7`）。
+    ///
+    /// 既定の実装は何も書かず未対応の誤り（`StoreError::unsupported()`）を返す（fail-closed。未対応を成功と読ませない。`HOST-23`）。
+    /// 既存の実装を壊さずに足すための既定で、保存する実装は必ず上書きする。
     fn insert_session(
         &self,
         record: Recorded<SessionRecord>,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        async move {
+            let _ = record;
+            Err(StoreError::unsupported())
+        }
+    }
 
     /// 提示されたセッションの値から（セッション ID, 本人）を 1 回の操作で引く（`AUDB-59`。検討中）。
     ///
