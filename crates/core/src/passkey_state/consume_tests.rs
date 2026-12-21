@@ -84,7 +84,7 @@ impl FixedStore {
             calls: AtomicUsize::new(0),
         }
     }
-    fn calls(&self) -> usize {
+    pub(super) fn calls(&self) -> usize {
         self.calls.load(Ordering::Relaxed)
     }
 }
