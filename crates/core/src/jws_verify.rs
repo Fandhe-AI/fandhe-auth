@@ -19,7 +19,7 @@
 //! 発行した 3 種類 × 2 方式の全件受理は `issued_typ_acceptance_tests`（SIGN-14。6/6）。
 //! 禁止のヘッダ項目（TASK-355 の 1/6。SIGN-16）: `verify_compact` が `typ` の次・`kid` を引く前に `crit`・`jku`・`x5u`・`jwk`・`x5c` を `forbidden_header` で拒む。`check_compact` は見ない。
 //! 符号化・`nbf`・署名長の負の入力（TASK-355 の 2/6。SIGN-16。`encoding_negative_tests`）: `nbf` が未来のトークンは `claims_stage` が `not_yet_valid` で拒む。
-//! アクセストークン・ID トークンの必須・禁止クレームの集合（TASK-352 の 1/8・2/8。`claim_sets`）: `claims_stage` が `iss` の前に禁止 → 必須の順で照合する（`forbidden_claim`・`missing_claim`。SIGN-11・SIGN-12〔検討中。ID は案〕）。
+//! アクセストークン・ID トークン・Logout Token の必須・禁止クレームの集合（TASK-352 の 1/8〜3/8。`claim_sets`。Logout の持ち主は `RVPG-7`・`RVPG-14`）: `claims_stage` が `iss` の前に禁止 → 必須の順で照合する（`forbidden_claim`・`missing_claim`。SIGN-11・SIGN-12〔検討中。ID は案〕）。
 //! 置き場と名前は提案で、人の確認待ち（`LIB-15`・`D-2026-12-03-20`）。この型があっても
 //! SIGN-5・SIGN-6・SIGN-17 を満たしたことにはならない（ACPT-7）。
 
@@ -342,6 +342,8 @@ mod header_stage_tests;
 mod issued_typ_acceptance_tests;
 #[cfg(test)]
 mod key_mixup_tests;
+#[cfg(test)]
+mod logout_claim_set_tests;
 mod signature_stage;
 #[cfg(test)]
 mod signature_stage_tests;
