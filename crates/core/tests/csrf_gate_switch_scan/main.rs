@@ -268,6 +268,9 @@ pub fn scan(tree: &Tree) -> Result<Vec<Violation>, String> {
         if a.starts_with("cfg(") || (a.starts_with("cfg_attr(") && !lint_only) {
             out.push(v("K2", LIB, &lib, lib_mod));
         }
+        if a.starts_with("path=") || a.starts_with("path(") {
+            out.push(v("K3", LIB, &lib, lib_mod));
+        }
     }
 
     // K1・K2: manifest と build.rs。
@@ -284,7 +287,10 @@ pub fn scan(tree: &Tree) -> Result<Vec<Violation>, String> {
         for (n, line) in body.lines().enumerate() {
             let t = line.trim();
             if t.starts_with('[') {
-                in_features = t == "[features]";
+                in_features = t
+                    .split('#')
+                    .next()
+                    .is_some_and(|h| h.trim() == "[features]");
             } else if in_features
                 && !t.starts_with('#')
                 && let Some((name, _)) = t.split_once('=')
@@ -310,6 +316,7 @@ pub fn scan(tree: &Tree) -> Result<Vec<Violation>, String> {
     let gate_ids = idents(&gate);
     let mut prod = gate.clone().into_bytes();
     let mut declared: Vec<String> = Vec::new();
+    let mut test_mod_attrs: Vec<usize> = Vec::new();
     for (k, id) in gate_ids.iter().enumerate().filter(|(_, i)| i.text == "mod") {
         let Some(name) = gate_ids.get(k + 1) else {
             return Err("dangling mod".into());
@@ -324,11 +331,18 @@ pub fn scan(tree: &Tree) -> Result<Vec<Violation>, String> {
             continue;
         }
         declared.push(name.text.clone());
+        test_mod_attrs.push(first);
         let end = name.end + gate[name.end..].find(';').unwrap_or(0) + 1;
         for b in &mut prod[first..end] {
             if *b != b'\n' {
                 *b = b' ';
             }
+        }
+    }
+    // K2: `#[cfg(test)]` は `mod NAME;` の直前だけ。本番の関数・式に付く試験時だけの分岐は検査を外す口になる（DPOL-30・CSRF-7）。
+    for (off, a) in all_attrs(&gate) {
+        if a == "cfg(test)" && !test_mod_attrs.contains(&off) {
+            out.push(v("K2", GATE, &gate, off));
         }
     }
     let prod = String::from_utf8(prod).expect("ASCII の空白への置き換え");

@@ -119,6 +119,12 @@ fn k1_detects_feature_switches() {
             &format!("[features]\n{name} = []\n\n[dependencies]"),
         );
     }
+    assert_hits(
+        "K1",
+        CORE_MANIFEST,
+        "[dependencies]",
+        "[features] # c\nno-csrf = []\n\n[dependencies]",
+    );
     let mut t = good();
     edit(
         &mut t,
@@ -181,6 +187,26 @@ fn k2_detects_cfg_switches() {
         "fn main() { println!(\"cargo:rustc-cfg=x\"); }".into(),
     ));
     assert!(rules(&t).contains(&"K2"));
+}
+
+#[test]
+fn k2_detects_cfg_test_outside_mod_declaration() {
+    assert_hits(
+        "K2",
+        GATE,
+        "pub(crate) fn decide(policy: &CsrfGatePolicy, request: &CsrfGateRequest<'_>) -> CsrfGateDecision {",
+        "#[cfg(test)]\nfn bypass() {}\npub(crate) fn decide(policy: &CsrfGatePolicy, request: &CsrfGateRequest<'_>) -> CsrfGateDecision {",
+    );
+}
+
+#[test]
+fn k3_detects_lib_path_and_features_comment() {
+    assert_hits(
+        "K3",
+        LIB,
+        "mod csrf_gate;",
+        "#[path = \"x.rs\"]\nmod csrf_gate;",
+    );
 }
 
 #[test]
