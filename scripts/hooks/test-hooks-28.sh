@@ -90,6 +90,17 @@ ck_new "$(ck_row ZZA-5 確定 '**根拠**: 〔仮想〕 x')"; ck_run "virtual ou
 ck_cnt "outside set" virtual-for-real 0; ck_cnt "outside set" virtual-no-scope 1
 ck_new "$(ck_row ZZR-3 確定 '**根拠**: 〔仮想〕 仮想 authenticator の範囲 x')"; ck_run "second seed row targets are in the set" 0 "${ck_dir}"
 
+# 根拠本文と記録は分ける。記録のラベルで根拠欄のラベルの欠けを埋めず、記録の〔実機〕で仮想の根拠を実機の根拠にしない（確定の記録・試験の記録の両方）。
+ck_tr='<br>**試験の記録**: 日付=2026-01-01 ; ラベル=〔実機〕 ; 環境=架空 ; 対象の版=abc1234 ; 出典=ZZA-1 ; 出力=終了コード 0'
+ck_new "$(ck_row ZZA-1 確定 "**根拠**: ラベルなし${ck_good}")"; ck_run "label only in a confirm record" 1 "${ck_dir}"; ck_cnt "label only in confirm record" no-evidence 1
+ck_new "$(ck_row ZZA-1 確定 "**根拠**: ラベルなし${ck_tr}")"; ck_run "label only in a test record" 1 "${ck_dir}"; ck_cnt "label only in test record" no-evidence 1
+ck_new "$(ck_row ZZR-1 確定 "**根拠**: 〔仮想〕 x${ck_good}")"; ck_run "virtual evidence with a real-device confirm record" 1 "${ck_dir}"
+ck_cnt "virtual evidence plus real record" virtual-for-real 1; ck_cnt "virtual evidence plus real record" virtual-no-scope 1
+ck_new "$(ck_row ZZR-1 確定 "**根拠**: 〔仮想〕 x${ck_tr}")"; ck_run "virtual evidence with a real-device test record" 1 "${ck_dir}"
+ck_cnt "virtual evidence plus real test record" virtual-for-real 1; ck_cnt "virtual evidence plus real test record" virtual-no-scope 1
+ck_new "$(ck_row ZZR-1 確定 "**根拠**: 〔資料〕 x${ck_good}")"; ck_run "document evidence with a real-device record" 1 "${ck_dir}"; ck_cnt "document evidence plus real record" virtual-for-real 1
+ck_new "$(ck_row ZZA-1 確定 "**根拠**: 〔実機〕 試験${ck_tr}${ck_good}")"; ck_run "real evidence followed by both records" 0 "${ck_dir}"; ck_all0 "real evidence followed by both records"
+
 # 記録の欠けを 1 つずつ（確定の行に付ける。期待は bad-confirm-record=1）
 ck_bad() { # <名前> <記録の文字列>
   ck_new "$(ck_row ZZA-1 確定 "${ck_ev}$2")"
@@ -156,6 +167,8 @@ ck_new "$(ck_row ZZA-1 確定 '本文だけ')" "| ZZA-1 | 一部移管 | x |"; c
 ck_new "| ZZA-1 | 一部移管 | x |" "$(ck_row ZZA-1 確定 '本文だけ')"; ck_run "xfer row before a confirmed row" 1 "${ck_dir}"; ck_cnt "xfer before" no-evidence 1
 
 # ---- 変更の検査 ----
+# 変更の検査は入力の 1 つ上の 01-brainstorm.md と 03-poc/ も読む（ここでは ck-N が共有する work_dir を親にする。base と head が同じ親なら違いは出ない）。
+printf 'brainstorm\n' > "${work_dir}/01-brainstorm.md"; mkdir -p "${work_dir}/03-poc"; printf 'poc\n' > "${work_dir}/03-poc/a.md"
 ck_base() { ck_new "$(ck_row ZZA-1 検討中 'x')" "$(ck_row ZZA-2 確定 "${ck_marker} ${ck_ev}${ck_good}")" "$(ck_row ZZA-3 検討中 "x${ck_good}")" "| ZZX-1 | 移管 | x |"; ck_b="${ck_dir}"; }
 # ck_head <行...>: base と同じ README の head を作る
 ck_head() { ck_seq=$((ck_seq + 1)); ck_h="${work_dir}/ck-${ck_seq}"; ck_mk "${ck_h}" "$@"; cp "${ck_b}/README.md" "${ck_h}/README.md"; }
@@ -228,5 +241,45 @@ ck_run "diff: new pending ID below the base maximum (gap revived)" 1 --base "${c
 ck_new "$(ck_row ACPT-7 確定 "${ck_ev}${ck_good}")"; ck_b="${ck_dir}"
 ck_head "$(ck_row ACPT-7 確定 "${ck_ev}${ck_good} 追記")"
 ck_run "diff: confirmed watch row changed counts once" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "watch once" 0 1 0 0
+
+
+# 確定の行が引く先（段 3 の対象の 7）: 入力の 1 つ上の 01-brainstorm.md・03-poc/ を base と head で比べる（引く参照の書式は解釈しない）。
+# ck_lay [行...]: base と head を別の親（b/・h/）に作る。ck_lb・ck_lh が 04-behavior。行を省くと base の既定の行。
+ck_lay() {
+  local r x
+  ck_seq=$((ck_seq + 1)); r="${work_dir}/lay-${ck_seq}"
+  for x in b h; do
+    mkdir -p "${r}/${x}/03-poc"; printf 'brainstorm\n' > "${r}/${x}/01-brainstorm.md"; printf 'poc\n' > "${r}/${x}/03-poc/a.md"
+    if [ "$#" -gt 0 ]; then ck_mk "${r}/${x}/04-behavior" "$@"; else ck_mk "${r}/${x}/04-behavior" "$(ck_b_a1)" "$(ck_b_a2)" "$(ck_b_a3)"; fi
+  done
+  ck_lb="${r}/b/04-behavior"; ck_lh="${r}/h/04-behavior"; ck_lr="${r}"
+}
+ck_lay; ck_run "diff: separate parents, same targets" 0 --base "${ck_lb}" "${ck_lh}"; ck_d4 "same targets" 0 0 0 0
+ck_lay; printf 'D-2099-01-01-1 追記\n' >> "${ck_lr}/h/01-brainstorm.md"
+ck_run "diff: 01-brainstorm.md changed" 1 --base "${ck_lb}" "${ck_lh}"; ck_d4 "brainstorm changed" 0 1 0 0; ck_errhas "names 01-brainstorm.md" "01-brainstorm.md"
+ck_lay; printf 'changed\n' > "${ck_lr}/h/03-poc/a.md"
+ck_run "diff: 03-poc file changed" 1 --base "${ck_lb}" "${ck_lh}"; ck_d4 "poc file changed" 0 1 0 0; ck_errhas "names 03-poc" "03-poc"
+ck_lay; printf 'new\n' > "${ck_lr}/h/03-poc/b.md"
+ck_run "diff: 03-poc file added" 1 --base "${ck_lb}" "${ck_lh}"; ck_d4 "poc file added" 0 1 0 0
+ck_lay; rm "${ck_lr}/h/03-poc/a.md"
+ck_run "diff: 03-poc file removed" 1 --base "${ck_lb}" "${ck_lh}"; ck_d4 "poc file removed" 0 1 0 0
+ck_lay; printf 'x\n' >> "${ck_lr}/h/01-brainstorm.md"; printf 'y\n' >> "${ck_lr}/h/03-poc/a.md"
+ck_run "diff: both targets changed" 1 --base "${ck_lb}" "${ck_lh}"; ck_d4 "both targets changed" 0 2 0 0
+# 確定の行が日付つきの決定 ID・A-・03-poc の文書を引くとき: 引く先が同じなら止めず、引く先だけが変われば止める（確定の行の文字列は変わらない）。
+ck_dr="$(ck_row ZZA-2 確定 "${ck_ev} \`D-2099-01-01-1\` \`A-2099-01-01-1\` 03-poc/x.md${ck_good}")"
+ck_lay "$(ck_b_a1)" "${ck_dr}"; ck_run "diff: dated references, targets same" 0 --base "${ck_lb}" "${ck_lh}"; ck_d4 "dated refs same" 0 0 0 0
+ck_lay "$(ck_b_a1)" "${ck_dr}"; printf 'D-2099-01-01-1 改\n' >> "${ck_lr}/h/01-brainstorm.md"
+ck_run "diff: dated reference target changed only" 1 --base "${ck_lb}" "${ck_lh}"; ck_d4 "dated ref target changed" 0 1 0 0
+ck_lay "$(ck_b_a1)" "${ck_dr}"; printf 'poc 改\n' > "${ck_lr}/h/03-poc/a.md"
+ck_run "diff: 03-poc reference target changed only" 1 --base "${ck_lb}" "${ck_lh}"; ck_d4 "poc ref target changed" 0 1 0 0
+# 引く先が入力に無い・通常でない形は 0 にせず検査不能（2）。
+ck_lay; rm "${ck_lr}/h/01-brainstorm.md"; ck_run "diff: head 01-brainstorm.md missing" 2 --base "${ck_lb}" "${ck_lh}"
+ck_lay; rm "${ck_lr}/b/01-brainstorm.md"; ck_run "diff: base 01-brainstorm.md missing" 2 --base "${ck_lb}" "${ck_lh}"
+ck_lay; rm -r "${ck_lr}/h/03-poc"; ck_run "diff: head 03-poc missing" 2 --base "${ck_lb}" "${ck_lh}"
+ck_lay; rm -r "${ck_lr}/b/03-poc"; ck_run "diff: base 03-poc missing" 2 --base "${ck_lb}" "${ck_lh}"
+ck_lay; rm "${ck_lr}/h/01-brainstorm.md"; ln -s ../b/01-brainstorm.md "${ck_lr}/h/01-brainstorm.md"; ck_run "diff: 01-brainstorm.md is a symlink" 2 --base "${ck_lb}" "${ck_lh}"
+ck_lay; ln -s a.md "${ck_lr}/h/03-poc/l.md"; ck_run "diff: symlink under 03-poc" 2 --base "${ck_lb}" "${ck_lh}"
+ck_lay; rm -r "${ck_lr}/h/03-poc"; ln -s ../b/03-poc "${ck_lr}/h/03-poc"; ck_run "diff: 03-poc is a symlink" 2 --base "${ck_lb}" "${ck_lh}"
+ck_lay; printf 'x\n' >> "${ck_lr}/h/01-brainstorm.md"; rm "${ck_lr}/b/01-brainstorm.md"; ck_run "diff: findings present but a target is missing" 2 --base "${ck_lb}" "${ck_lh}"
 
 finish "test-hooks-28"

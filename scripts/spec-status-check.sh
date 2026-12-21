@@ -2,12 +2,13 @@
 # spec の 04-behavior/ の「確定」を数える検査（TASK-74 5/6・ACPT-7・D-2026-11-21-6）。仮想の合格による確定・根拠欄のない確定・記録の欠けを数え、
 # 記録なしで確定にする変更を止める。呼び出し元: `make spec-check`（名前は暫定）。spec を読むだけで書き込まない。`make check`・CI へは結線しない（CI は spec を取得できない）。
 # 使い方: scripts/spec-status-check.sh [<04-behavior のディレクトリ>]            全行の検査（省くと docs/spec/04-behavior）
-#         scripts/spec-status-check.sh --base <base のディレクトリ> <head のディレクトリ>   変更の検査（入力はディレクトリだけで git に依存しない）
+#         scripts/spec-status-check.sh --base <base のディレクトリ> <head のディレクトリ>   変更の検査（入力はディレクトリだけで git に依存しない。各ディレクトリの 1 つ上の 01-brainstorm.md と 03-poc/ も読む）
 # 区分の決め方は厳しい側の暫定（U-4・U-11 が未決）。結果は材料で判定ではなく、AI・自動処理は「確定」にしない（ACPT-7）。
 #   全行: no-evidence・virtual-for-real・virtual-no-scope・bad-confirm-record・confirm-record-on-pending と、サマリーの一致（spec-status-count.sh）。
 #   変更: confirm-without-record・stage3-target・bad-confirm-record・confirm-record-on-pending。判定票との照合（R2・R3・R5）は作らず、段 3 の対象は止めて人に渡す。
+#   引く先の変更（段 3 の対象の 7）: 表の行の参照は解釈できる範囲（バッククォートの ID）だけ見る。決定 ID・A-・03-poc の参照は書式を解釈せず、入力の 1 つ上の 01-brainstorm.md・03-poc/ の全文の違いで止める（厳しい側の暫定）。
 # 出力: stdout に `count: <区分>=<n>` と `result:`。stderr に `finding: <区分>: <file>:<line>: <ID>` と誤り。行の本文は出さない。
-# 終了コード: 0 = 該当 0 / 1 = 該当あり / 2 = 検査不能（読めない・解釈できない行・重複 ID・symlink・起点の欠け・引数の誤り）。2 は 1 より優先する（R1）。
+# 終了コード: 0 = 該当 0 / 1 = 該当あり / 2 = 検査不能（読めない・解釈できない行・重複 ID・symlink・起点の欠け・変更の検査で 1 つ上の 01-brainstorm.md・03-poc/ の欠け・引数の誤り）。2 は 1 より優先する（R1）。
 # 0 件は通過の証明ではなく、段 3(c) の人の確かめに代わらない。BSD awk（macOS）は未検証。
 set -euo pipefail
 unset CDPATH
@@ -45,7 +46,7 @@ if [ "${MODE}" = diff ]; then
   case "${HEAD_ARG}" in -*) usage ;; esac
 fi
 
-for c in awk sort find mktemp cat sed grep rm cmp; do
+for c in awk sort find mktemp cat sed grep rm cmp diff; do
   require_cmd "${c}" || exit 2
 done
 
@@ -110,14 +111,19 @@ function init_lab() {
   SCOPE = "仮想 authenticator の範囲"
 }
 function has_label(s,   i) { for (i = 1; i <= 5; i++) if (index(s, LAB[i]) > 0) return 1; return 0 }
-# 根拠の印（**根拠**・根拠:・根拠：）以降を返す。印が無ければ EVF=0。
-function evid(body,   p, q, r) {
-  p = index(body, "**根拠**"); q = index(body, "根拠:"); r = index(body, "根拠：")
+# 根拠本文を返す: 根拠の印（**根拠**・根拠:・根拠：）から、最初の記録の見出し（**確定の記録**・**試験の記録**）の手前まで。印が無ければ EVF=0。
+# 記録は根拠本文ではない（記録のラベルで根拠欄のラベルの欠けを埋めない・記録の〔実機〕で仮想の根拠を実機の根拠にしない）。
+# 記録の見出しより後ろにしか印が無い行も EVF=0（止める側）。
+function evid(body,   p, q, r, c) {
+  c = body
+  q = index(c, "**確定の記録**"); if (q > 0) c = substr(c, 1, q - 1)
+  q = index(c, "**試験の記録**"); if (q > 0) c = substr(c, 1, q - 1)
+  p = index(c, "**根拠**"); q = index(c, "根拠:"); r = index(c, "根拠：")
   if (q > 0 && (p == 0 || q < p)) p = q
   if (r > 0 && (p == 0 || r < p)) p = r
   if (p == 0) { EVF = 0; return "" }
   EVF = 1
-  return substr(body, p)
+  return substr(c, p)
 }
 # **確定の記録** の記録本文を R に集める。<br> で区切れない出現は UNPARSEABLE として 1 件足す（止める側）。
 function records(body, R,   n, seg, i, s, k, tmp, c, M) {
@@ -233,7 +239,7 @@ function chg(id) {
   if ((("B", id) in S) && (B["B", id] != B["H", id] || K_["B", id] != K_["H", id])) return 1
   return 0
 }
-# 本文のバッククォートで囲んだ ID の参照先のどれかが変わっていれば 1。どちらの表にも無い参照は照合できないため UNRES に数えて止める（段 3 の対象）。
+# 本文のバッククォートで囲んだ表の行の ID の参照先のどれかが変わっていれば 1（決定 ID・A-・03-poc は本関数で解釈せず、END 側の全文の比較に任せる）。どちらの表にも無い参照は照合できないため UNRES に数えて止める（段 3 の対象）。
 function ref_chg(body,   r, p, q, t) {
   r = body
   while ((p = index(r, "`")) > 0) {
@@ -283,6 +289,8 @@ END {
     fnd("stage3-target", ((("H", id) in F_) ? F_["H", id] : F_["B", id]), ((("H", id) in L_) ? L_["H", id] : L_["B", id]), id)
   }
   if (ENVIRON["README_DIFF"] == "1") fnd("stage3-target", "README.md", 0, "-")
+  if (ENVIRON["BRAIN_DIFF"] == "1") fnd("stage3-target", "01-brainstorm.md", 0, "-")
+  if (ENVIRON["POC_DIFF"] == "1") fnd("stage3-target", "03-poc", 0, "-")
   if (ENVIRON["TEXT_DIFF"] == "1") fnd("stage3-target", "non-row-lines", 0, "-")
   split("confirm-without-record stage3-target bad-confirm-record confirm-record-on-pending", cats, " ")
   for (i = 1; i <= 4; i++) { printf "count: %s=%d\n", cats[i], C[cats[i]] + 0; tot += C[cats[i]] }
@@ -345,12 +353,34 @@ else
   elif [ -e "${BASE_DIR}/README.md" ] || [ -e "${HEAD_DIR}/README.md" ]; then
     rd=1
   fi
+  # 確定の行が引く先（段 3 の対象の 7）のうち入力の外にあるもの: 入力の 1 つ上の 01-brainstorm.md と 03-poc/。引く参照を解釈せず、base と head の全文を比べて違えば止める
+  # （決定 ID・文書パスの書式に依らない粗い比較）。無い・通常のファイルでない・symlink・読めないは検査不能。
+  bd=0
+  pd=0
+  bp="$(dirname "${BASE_DIR}")"
+  hp="$(dirname "${HEAD_DIR}")"
+  for q in "${bp}" "${hp}"; do
+    if [ ! -f "${q}/01-brainstorm.md" ] || [ -L "${q}/01-brainstorm.md" ] || [ ! -r "${q}/01-brainstorm.md" ] \
+      || [ ! -d "${q}/03-poc" ] || [ -L "${q}/03-poc" ] || [ ! -r "${q}/03-poc" ] || [ ! -x "${q}/03-poc" ]; then
+      echo "error: 01-brainstorm.md or 03-poc/ is missing or not a regular readable entry one level above the input directory" >&2
+      exit 2
+    fi
+    if ! find "${q}/03-poc" ! -type f ! -type d > "${TMP_DIR}/poc.bad"; then exit 2; fi
+    if [ -s "${TMP_DIR}/poc.bad" ]; then
+      echo "error: non-regular entry (symlink etc.) under 03-poc/" >&2
+      exit 2
+    fi
+  done
+  cmp -s -- "${bp}/01-brainstorm.md" "${hp}/01-brainstorm.md" || bd=1
+  prc=0
+  diff -r -q -- "${bp}/03-poc" "${hp}/03-poc" > /dev/null 2>&1 || prc=$?
+  case "${prc}" in 0) ;; 1) pd=1 ;; *) echo "error: cannot compare 03-poc/; no result" >&2; exit 2 ;; esac
   {
     awk '{ printf "B\t%s\n", $0 }' "${TMP_DIR}/base.tsv"
     awk '{ printf "H\t%s\n", $0 }' "${TMP_DIR}/head.tsv"
   } > "${TMP_DIR}/both.tsv"
   arc=0
-  README_DIFF="${rd}" TEXT_DIFF="${td}" DIFF_WATCH_IDS="ACPT-7 ${SEED_IDS}" awk -f "${TMP_DIR}/lib.awk" -f "${TMP_DIR}/diff.awk" "${TMP_DIR}/both.tsv" || arc=$?
+  README_DIFF="${rd}" TEXT_DIFF="${td}" BRAIN_DIFF="${bd}" POC_DIFF="${pd}" DIFF_WATCH_IDS="ACPT-7 ${SEED_IDS}" awk -f "${TMP_DIR}/lib.awk" -f "${TMP_DIR}/diff.awk" "${TMP_DIR}/both.tsv" || arc=$?
   [ "${arc}" -le 1 ] || { echo "error: cannot run the check; no result" >&2; exit 2; }
   rc="${arc}"
   if [ "${rc}" -ne 0 ]; then
