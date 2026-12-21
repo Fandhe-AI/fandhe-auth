@@ -14,7 +14,7 @@ cc_lib="${HOOKS_DIR}/../lib.sh"
 cc_tree() {
   local root="${work_dir}/cc-$1"
   mkdir -p "${root}/scripts" "${root}/crates/core/src" "${root}/crates/secret/src"
-  cp "${cc_src}" "${cc_lib}" "${root}/scripts/"
+  cp "${cc_src}" "${cc_lib}" "${HOOKS_DIR}/../search-llm-deny.txt" "${root}/scripts/"
   printf '[workspace]\nmembers = ["crates/core", "crates/secret"]\n' > "${root}/Cargo.toml"
   printf '[package]\nname = "x-core"\nversion = "0.0.0"\n[dependencies]\npsl = "2"\n' > "${root}/crates/core/Cargo.toml"
   printf '[package]\nname = "x-secret"\nversion = "0.0.0"\n' > "${root}/crates/secret/Cargo.toml"
@@ -109,7 +109,7 @@ if ! command -v python3 > /dev/null 2>&1 || ! python3 -I -c 'import tomllib' > /
 fi
 
 t="$(cc_tree p0)"
-cc_run "baseline tree passes" "${t}" 0 "core: K1=0 K2=0 K3=0 K4=0 K5=0 K6=0" "selftest ok"
+cc_run "baseline tree passes" "${t}" 0 "core: K1=0 K2=0 K3=0 K4=0 K5=0 K6=0 K7=0" "selftest ok"
 
 # 規則ごとの違反（出力にソースの行の中身・絶対パスが出ないことも確かめる）
 cc_viol() { # <ケース名> <名前> <規則=1> <追記する行>
@@ -440,6 +440,40 @@ cc_absent "I3 no not-scanned report without errors" "not scanned"
 t="$(cc_tree i4)"
 cc_add "${t}" crates/secret/src/lib.rs 'use std::fs::File;'
 cc_run "I4 informational real hit stays outside the gate" "${t}" 0 "I:secret: K1=0 K2=0 K3=1"
+
+# K7（SECR-28・TASK-521 2/4）: 検索・LLM の表。依存・use・式のパス・API の文字列は 1、試験の範囲は参考、表の異常と未分類の member は 2
+cc_viol "K7 use of a search crate" k7a "K7=1" 'use tantivy::Index;'
+cc_viol "K7 expression path of a vector client" k7b "K7=1" 'fn q() { let _ = qdrant_client::Qdrant::new(); }'
+cc_viol "K7 API host in a string" k7c "K7=1" 'pub const U: &str = "https://API.OpenAI.com/v1/chat/completions";'
+if [[ "${CC_OUT}" == *"https://"* ]]; then
+  fail "core-calls: K7 output has no literal text" "leaked: ${CC_OUT}"
+else
+  pass "core-calls: K7 output has no literal text"
+fi
+t="$(cc_tree k7d)"
+printf '[package]\nname = "x-core"\nversion = "0.0.0"\n[dependencies]\nopenai = "1"\n' > "${t}/crates/core/Cargo.toml"
+cc_run "K7 search/LLM dependency in Cargo.toml" "${t}" 1 "K7=1" "list K7 crates/core/Cargo.toml:0 openai"
+t="$(cc_tree k7e)"
+cc_add "${t}" crates/core/src/lib.rs '#[cfg(test)]' 'mod t { use tantivy::Index; }'
+cc_run "K7 in the test range is informational" "${t}" 0 "K7=0"
+t="$(cc_tree k7f)"
+cc_add "${t}" crates/core/src/lib.rs 'pub const E: &str = "enrollment"; pub fn prompt_login() {}'
+cc_run "K7 does not hit enrollment or prompt_login" "${t}" 0 "K7=0"
+t="$(cc_tree k7g)"
+rm -f "${t}/scripts/search-llm-deny.txt"
+cc_run "K7 deny table missing is cannot-inspect" "${t}" 2 "deny-table-missing"
+t="$(cc_tree k7h)"
+printf 'llm-api|exact\n' > "${t}/scripts/search-llm-deny.txt"
+cc_run "K7 malformed deny table is cannot-inspect" "${t}" 2 "deny-table-malformed"
+t="$(cc_tree k7i)"
+grep -v '^fulltext|' "${HOOKS_DIR}/../search-llm-deny.txt" > "${t}/scripts/search-llm-deny.txt"
+cc_run "K7 deny table lacking a category is cannot-inspect" "${t}" 2 "deny-table-incomplete"
+t="$(cc_tree k7j)"
+printf '[workspace]\nmembers = ["crates/core", "crates/secret", "crates/unknown"]\n' > "${t}/Cargo.toml"
+cc_run "K7 unclassified workspace member is cannot-inspect" "${t}" 2 "unclassified-workspace-member crates/unknown"
+t="$(cc_tree k7k)"
+printf '[workspace]\nmembers = ["crates/*"]\n' > "${t}/Cargo.toml"
+cc_run "K7 glob workspace member is cannot-inspect" "${t}" 2 "unclassified-workspace-member crates/*"
 
 # C7 引数を渡すと 2（外す口を作らない）
 c7_rc=0

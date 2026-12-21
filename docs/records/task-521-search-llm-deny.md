@@ -92,3 +92,33 @@
 - PoC の拒否リストの名前を、公開の repo の一覧に含める形が spec の「まとまった転記」に当たるか（`TASK-456` は PoC-8 S3 の語を公開のコードに載せている）。
 - `HAPR-1` の「走査の語の一覧は `DPOL-30` の一覧に従う」と、本一覧との関係。
 - 判定: （人が記入）
+
+## 2/4 TASK-659 の道具への搭載（#1679）
+
+### 1. 目的と範囲
+
+- 1/4 の禁止の一覧を、`TASK-659` の `scripts/check-core-deps.sh`（依存）と `scripts/check-core-calls.sh`（呼び出し。規則 K7）で照合できるようにした。2 本は既に `scripts/lint.sh`・`scripts/check.sh` から呼ばれ、`.github/` は変えていない。
+- 範囲外: CI の結線の確かめ（#1680）、0 件の記録（#1681）、`TASK-453` の走査。
+
+### 2. 表の置き場（案 (B)。〔提案〕・暫定。決めるのは人）
+
+- `scripts/check-lib-deps.sh` の `FORBIDDEN` は変えず、新しいデータファイル `scripts/search-llm-deny.txt` を 2 本から読む。理由: 案 (A) は `make lib-deps` の 4 crate を合否に広げ、範囲は未決（下の 5 節）。`match_forbidden` は知らない kind を黙って無視するため、`word` を足すと `check-db-deps.sh` で黙った抜けを生む恐れがある。core-calls は Python で bash の配列を読めない。
+- 行数: 完全一致 69・語 34・token 1（`llm`。語の境界つき。計 35）・literal 6。1/4 の 4 節の表は時点の記録で、以後はデータファイルを正とする。
+- 照合は小文字化し `_` と `-` を同一視する。名前の 6 区分のどれかか literal が 0 行、知らない区分・kind、欄の違い、文字種の違反、表が無い・読めない・シンボリックリンクは検査不能（2）。検査を外す引数・環境変数は無い。
+
+### 3. 検査の中身
+
+- `check-core-deps.sh`: `fandhe-auth-core` の木の名前（既存の 1 回の `cargo tree`）を表と照合し、`violation: … [secr28:<区分>]` と `scan fandhe-auth-core (SECR-28): N` を出す。自己試験 C9〜C14（正規化・語・token の境界・短い完全一致だけの語・fixture の直接と推移・表の異常）を足した。
+- `check-core-calls.sh`: 規則 K7 を足した。Cargo.toml の依存名（K5・未分類の判定より先）、`use` と式のパスの根、本番の文字列のうち literal の語を含むもの（出力は当たった語だけで、リテラルの本文は出さない）。workspace の member は分類の表（`MEMBER_CLASS`）に無ければ、glob も含めて検査不能にする（Provider の crate が足されたら分類するまで合格にしない）。既存の `K1=0 … K6=0` の期待は `K7=0` を足す形に直した。
+- 識別子の LLM の語は `crates/core/tests/free_text_judgement_scan.rs`（R3）が正のままで、表には入れない。
+
+### 4. 今の結果（事実だけ。判定の欄は空）
+
+`make core-deps`・`make core-calls`・`make lib-deps`・`make db-deps`・`make lint`・`make check` は終了コード 0。`make test-hooks` は `# passed: 3556, failed: 0`。`fandhe-auth-core` の SECR-28 の当たりは 0 件、K7=0。引数付きの直接実行は 2 本とも 2。
+
+### 5. 限界と未決（人が決める）
+
+- 表に無い名前、dev の依存・既定でない feature、依存の中の呼び出し、組込み先の実装は見えない。発見的な走査で、人のレビュー（`TASK-83`）の代わりにならない（`CG-2`）。`SECR-28` を満たしたとは書かない。
+- 合否の crate の範囲（今は core だけ。secret は core の木の中で見る）、`MEMBER_CLASS` の `outside-gate` の分類（Provider 層に当たるか）、語の採否、K7 の名前、データファイルの名前と置き場、PoC の拒否リストの名前を公開の repo に置く扱い、`HAPR-1` の「走査の語の一覧は `DPOL-30` の一覧に従う」との関係は未決。
+- 陽性対照は part 12・24 の fixture で確かめた。実際の木への混入の確かめは #1680 に引き継ぐ。セキュリティ監査（`security-auditor`）は未実施。
+- 判定: （人が記入）

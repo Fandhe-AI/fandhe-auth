@@ -63,11 +63,11 @@ lib-deps: ## 本体の crate の通常の依存の禁止 crate の検査（cargo
 	@scripts/check-lib-deps.sh
 
 # core-deps・core-calls は暫定の名前（人が決める）。TASK-659 (4/8)・DPOL-1。core-deps は cargo が要り check には入れない。lint の末尾から呼ばれる（#1673。CI の lint ジョブ）。
-core-deps: ## 認証コア（fandhe-auth-core）の依存に DPOL-1 の禁止の crate が 0 件かの検査（cargo tree。自己試験つき。検査のみ）。直接: scripts/check-core-deps.sh
+core-deps: ## 認証コア（fandhe-auth-core）の依存に DPOL-1 の禁止の crate と検索・LLM の禁止（SECR-28。scripts/search-llm-deny.txt）が 0 件かの検査（cargo tree。自己試験つき。検査のみ）。直接: scripts/check-core-deps.sh
 	@scripts/check-core-deps.sh
 
 # core-calls も暫定の名前。python3 3.11 以上が要る。check からも呼ばれる。
-core-calls: ## 認証コアの本番ソースに時刻・乱数・ファイル・ネットワークの直接の呼び出しが 0 件かの走査（発見的。自己試験つき。検査のみ）。直接: scripts/check-core-calls.sh
+core-calls: ## 認証コアの本番ソースに時刻・乱数・ファイル・ネットワークの直接の呼び出しと検索・LLM の呼び出し（SECR-28）が 0 件かの走査（発見的。自己試験つき。検査のみ）。直接: scripts/check-core-calls.sh
 	@scripts/check-core-calls.sh
 
 # db-deps は暫定の名前（人が確定する）。TASK-663 (2/4)・DPOL-7。lint から呼ばれる（4/4）。
