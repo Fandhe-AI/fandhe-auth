@@ -14,7 +14,7 @@
 //!
 //! 入口 `begin_external_login` は `pub(crate)` で crate の外から呼べない（利用者の決定 2026-12-01。M1）。期限は設定の項目の検査を
 //! 通した `FlowExpiry` で受けるが、`validate`（#5294）と数値の境界（#5295）がまだ無く、保存の契約も crate 内のため、
-//! 公開し直すのは両方が決まってから（TODO(TASK-793)）。入口が外に出ないので [`BeginRequest`]・[`BeginOutcome`]・
+//! 公開し直すのは両方が決まってから（TODO(#5294)・TODO(#5295)）。入口が外に出ないので [`BeginRequest`]・[`BeginOutcome`]・
 //! [`FlowState`] などは今は外から作れないが、公開し直すときの型の名前・欄の形を変えないため公開のまま残し、下の `compile_fail` で確かめ続ける。
 //!
 //! 状態: 名前・置き場・module 名はすべて仮称で〔提案〕、人の確認待ち（ACPT-7）。この module があることは `PLG-1` を満たしたことを
@@ -612,12 +612,12 @@ pub struct BeginError {
 
 impl BeginError {
     /// 内部の分類。crate の外に出さない（公開の範囲は `AuthEvent` ができてから決め直す）。外向きの応答には使わない。
-    // TODO(TASK-724): AuthEvent の外部ログインの開始の失敗へ列挙子で渡す。それまでは試験だけが使う
+    // TODO(#5524): AuthEvent の外部ログインの開始の失敗へ列挙子で渡す。それまでは試験だけが使う
     #[cfg_attr(
         not(test),
         expect(
             dead_code,
-            reason = "kept crate-private until AuthEvent carries the begin failure (TASK-724); only tests call this yet"
+            reason = "kept crate-private until AuthEvent carries the begin failure (#5524); only tests call this yet"
         )
     )]
     pub(crate) fn reason(&self) -> BeginRejectReason {
