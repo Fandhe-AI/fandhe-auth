@@ -37,7 +37,7 @@ const BEFORE: i64 = 100;
 const AFTER: i64 = 90_000;
 const EXPIRY: i64 = 50_000;
 
-type Issued = Vec<(RegistryKind, String)>;
+type Issued = Vec<(RegistryKind, SecretString)>;
 
 /// 群ごとの操作の結果の数（値は持たない）。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -74,7 +74,7 @@ async fn sessions(pool: &PgPool) -> (Issued, Outcomes) {
             .seed_session(&id, BEFORE, 90, EXPIRY)
             .await
             .expect("seed session");
-        issued.push((RegistryKind::SessionValue, s));
+        issued.push((RegistryKind::SessionValue, SecretString::new(s)));
         match i / GROUP {
             0 => {
                 assert_eq!(store.touch_session(&id, 500).await, Ok(()));
@@ -123,11 +123,11 @@ pub async fn refreshes<S: TokenStore + RefreshSeed>(store: &S) -> (Issued, Outco
             .seed_refresh(&new_refresh(0xA0, i, &first, EXPIRY))
             .await
             .expect("seed refresh");
-        issued.push((RegistryKind::RefreshToken, first.clone()));
+        issued.push((RegistryKind::RefreshToken, SecretString::new(first.clone())));
         match i / GROUP {
             0 | 3 => {
                 let next = rand_secret();
-                issued.push((RegistryKind::RefreshToken, next.clone()));
+                issued.push((RegistryKind::RefreshToken, SecretString::new(next.clone())));
                 let r = store
                     .rotate_refresh(rotation(i, &first, &next, BEFORE))
                     .await;
@@ -136,7 +136,7 @@ pub async fn refreshes<S: TokenStore + RefreshSeed>(store: &S) -> (Issued, Outco
                 if i / GROUP == 3 {
                     // 消費済みの値の再提示は再利用として系列を失効する。
                     let again = rand_secret();
-                    issued.push((RegistryKind::RefreshToken, again.clone()));
+                    issued.push((RegistryKind::RefreshToken, SecretString::new(again.clone())));
                     let r = store
                         .rotate_refresh(rotation(i, &first, &again, BEFORE + 1))
                         .await;
@@ -154,7 +154,7 @@ pub async fn refreshes<S: TokenStore + RefreshSeed>(store: &S) -> (Issued, Outco
             }
             2 => {
                 let next = rand_secret();
-                issued.push((RegistryKind::RefreshToken, next.clone()));
+                issued.push((RegistryKind::RefreshToken, SecretString::new(next.clone())));
                 let r = store
                     .rotate_refresh(rotation(i, &first, &next, AFTER))
                     .await;
@@ -191,8 +191,11 @@ async fn auth_codes(pool: &PgPool) -> (Issued, Outcomes) {
             EXPIRY,
         );
         store.issue_auth_code(&new).await.expect("issue");
-        issued.push((RegistryKind::AuthorizationCode, code.clone()));
-        issued.push((RegistryKind::SessionValue, session));
+        issued.push((
+            RegistryKind::AuthorizationCode,
+            SecretString::new(code.clone()),
+        ));
+        issued.push((RegistryKind::SessionValue, SecretString::new(session)));
         if i / GROUP > 2 {
             continue;
         }
@@ -213,12 +216,12 @@ async fn auth_codes(pool: &PgPool) -> (Issued, Outcomes) {
         match i / GROUP {
             0 => {
                 assert!(r.is_ok());
-                issued.push((RegistryKind::RefreshToken, refresh));
+                issued.push((RegistryKind::RefreshToken, SecretString::new(refresh)));
                 o.consumed += 1;
             }
             1 => {
                 assert!(r.is_ok());
-                issued.push((RegistryKind::RefreshToken, refresh));
+                issued.push((RegistryKind::RefreshToken, SecretString::new(refresh)));
                 // 消費済みの再提示は拒否され、発行物を失効する。
                 let again = rand_secret();
                 let set2 = IssuedTokenSet::new(
@@ -232,13 +235,13 @@ async fn auth_codes(pool: &PgPool) -> (Issued, Outcomes) {
                     .exchange_auth_code(&value(), &binding, BEFORE + 1, recorded_issued(&set2))
                     .await;
                 assert!(r.is_err());
-                issued.push((RegistryKind::RefreshToken, again));
+                issued.push((RegistryKind::RefreshToken, SecretString::new(again)));
                 o.consumed += 1;
                 o.revoked += 1;
             }
             _ => {
                 assert!(is_expired(&r));
-                issued.push((RegistryKind::RefreshToken, refresh));
+                issued.push((RegistryKind::RefreshToken, SecretString::new(refresh)));
                 o.expired += 1;
             }
         }
@@ -262,7 +265,10 @@ async fn invitations(pool: &PgPool) -> (Issued, Outcomes) {
             .seed_invitation_with_contact(&mk(), &contact, EXPIRY)
             .await
             .expect("seed");
-        issued.push((RegistryKind::InvitationToken, secret.clone()));
+        issued.push((
+            RegistryKind::InvitationToken,
+            SecretString::new(secret.clone()),
+        ));
         let n = (i as u32).to_be_bytes();
         let redeem = |p: u8, now: i64| {
             let red = InvitationRedemption::new(
@@ -298,16 +304,21 @@ async fn invitations(pool: &PgPool) -> (Issued, Outcomes) {
 
 const USER_CODE_ALPHABET: &[u8] = b"BCDFGHJKLMNPQRSTVWXZ";
 
-fn user_code(seed: &str, used: &mut HashSet<String>) -> String {
-    // 20 文字の集合から 8 文字（LIFE-16 の代わりの値。本物の生成は TASK-508）。
-    let bytes = sha256(&format!("{seed}{}", used.len()));
-    let code: String = bytes
-        .iter()
-        .take(8)
-        .map(|b| char::from(USER_CODE_ALPHABET[usize::from(*b) % USER_CODE_ALPHABET.len()]))
-        .collect();
-    used.insert(code.clone());
-    code
+/// 重複の確認には値そのものでなくそのダイジェストだけを持つ（SECR-30・SECR-33）。
+fn user_code(seed: &str, used: &mut HashSet<Vec<u8>>) -> String {
+    // 20 文字の集合から 8 文字（LIFE-16 の代わりの値。本物の生成は TASK-508）。衝突したら別の入力で作り直す。
+    for attempt in 0u64.. {
+        let bytes = sha256(&format!("{seed}{attempt}"));
+        let code: String = bytes
+            .iter()
+            .take(8)
+            .map(|b| char::from(USER_CODE_ALPHABET[usize::from(*b) % USER_CODE_ALPHABET.len()]))
+            .collect();
+        if used.insert(sha256(&code)) {
+            return code;
+        }
+    }
+    unreachable!("attempt counter does not overflow")
 }
 
 async fn device_requests(pool: &PgPool) -> (Issued, Outcomes) {
@@ -315,7 +326,7 @@ async fn device_requests(pool: &PgPool) -> (Issued, Outcomes) {
     let (mut issued, mut o) = (Issued::new(), Outcomes::default());
     let key_text = rand_secret();
     let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key_text.as_bytes());
-    issued.push((RegistryKind::HmacKey, key_text));
+    issued.push((RegistryKind::HmacKey, SecretString::new(key_text)));
     let mut used = HashSet::new();
     for i in 0..PER_KIND {
         let code = user_code(&rand_secret(), &mut used);
@@ -334,7 +345,7 @@ async fn device_requests(pool: &PgPool) -> (Issued, Outcomes) {
             )
             .await
             .expect("insert");
-        issued.push((RegistryKind::UserCode, code));
+        issued.push((RegistryKind::UserCode, SecretString::new(code)));
         match i / GROUP {
             0 => {
                 assert_eq!(store.approve_device_request(&id, BEFORE).await, Ok(()));
@@ -387,9 +398,7 @@ pub async fn run_all(pool: &PgPool) -> IssuedRun {
         ("user_code", d),
     ] {
         for (kind, v) in issued {
-            registry
-                .record_value(kind, &stage, &SecretString::new(v))
-                .expect("record");
+            registry.record_value(kind, &stage, &v).expect("record");
         }
         outcomes.insert(name, o);
     }

@@ -488,7 +488,7 @@ mod tests {
     // SECR-6: ダンプの呼び出しもパスワードを argv に載せず、プレーン形式だけを使う。
     #[test]
     fn dump_command_keeps_password_out_of_argv_and_is_plain() {
-        let pw = SecretString::new("0123456789abcdef0123456789abcdef");
+        let pw = generate_password().expect("password");
         let cmd = dump_command(Path::new("compose.yaml"), "fa-it-test", 40000, &pw);
         let args: Vec<String> = cmd
             .get_args()

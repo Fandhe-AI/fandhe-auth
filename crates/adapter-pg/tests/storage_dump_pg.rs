@@ -68,7 +68,7 @@ async fn full_dump_after_use_consume_revoke_expire() {
     // (b) 状態ごとの操作の数がどの種類でも 0 でない（使用・消費・失効・期限切れのどれかを必ず含む）。
     for (name, o) in &run.outcomes {
         assert!(
-            o.used + o.consumed > 0 && o.expired > 0 && (o.revoked > 0 || *name == "session"),
+            o.used + o.consumed > 0 && o.expired > 0 && o.revoked > 0,
             "state coverage missing for {name}"
         );
     }
