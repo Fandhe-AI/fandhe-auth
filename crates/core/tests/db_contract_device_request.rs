@@ -149,6 +149,15 @@ impl DeviceRequestStore for Mem {
         };
         std::future::ready(r)
     }
+    fn insert_unique_user_code(
+        &self,
+        _: &NewDeviceRequest,
+        _: &fandhe_auth_core::db_contract::UserCodeHmac,
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        // 試験専用: この表では流さない。成否不明は失敗として扱う
+        std::future::ready(Err(StoreError::Unknown))
+    }
     fn approve_device_request(
         &self,
         id: &DeviceRequestId,
@@ -312,3 +321,41 @@ fn unknown_id_is_rejected_uniformly_and_reads_none() {
     }
     assert_eq!(block_on(m.device_request_state(&id, 0)), Ok(None));
 }
+
+// SECR-13・SECR-30・SECR-32: `UserCodeHmac` の出力防止。`Debug`（通常・詳細）は固定の文字列で、値を出さない。
+#[test]
+fn user_code_hmac_debug_is_fixed_string() {
+    use fandhe_auth_core::db_contract::UserCodeHmac;
+    let h = UserCodeHmac::new([0xab; 32]);
+    assert_eq!(format!("{h:?}"), "UserCodeHmac(..)");
+    assert_eq!(format!("{h:#?}"), "UserCodeHmac(..)");
+    // 取り出しは expose() だけで、値は往復する。
+    assert_eq!(h.expose(), [0xab; 32]);
+}
+
+/// 実装の無さを、実装すると包括 impl と衝突して曖昧になりコンパイルが落ちる形で確かめる。
+macro_rules! assert_not_impl {
+    ($t:ty: $($bound:tt)+) => {
+        const _: fn() = || {
+            trait AmbiguousIfImpl<A> {
+                fn some_item() {}
+            }
+            impl<T: ?Sized> AmbiguousIfImpl<()> for T {}
+            impl<T: ?Sized + $($bound)+> AmbiguousIfImpl<u8> for T {}
+            let _ = <$t as AmbiguousIfImpl<_>>::some_item;
+        };
+    };
+}
+
+// SECR-17・SECR-32: `UserCodeHmac` は出力・暗黙の取り出しの経路（`Serialize`・`Display`・`Deref`・`AsRef`・`Borrow`・`Hash`・`Into<[u8; 32]>`・`PartialEq`）を持たない。
+assert_not_impl!(fandhe_auth_core::db_contract::UserCodeHmac: serde::Serialize);
+assert_not_impl!(fandhe_auth_core::db_contract::UserCodeHmac: core::ops::Deref);
+assert_not_impl!(fandhe_auth_core::db_contract::UserCodeHmac: core::fmt::Display);
+assert_not_impl!(fandhe_auth_core::db_contract::UserCodeHmac: AsRef<[u8]>);
+assert_not_impl!(fandhe_auth_core::db_contract::UserCodeHmac: PartialEq);
+assert_not_impl!(fandhe_auth_core::db_contract::UserCodeHmac: AsRef<str>);
+assert_not_impl!(fandhe_auth_core::db_contract::UserCodeHmac: core::borrow::Borrow<str>);
+assert_not_impl!(fandhe_auth_core::db_contract::UserCodeHmac: core::borrow::Borrow<[u8]>);
+assert_not_impl!(fandhe_auth_core::db_contract::UserCodeHmac: core::hash::Hash);
+assert_not_impl!(fandhe_auth_core::db_contract::UserCodeHmac: Into<[u8; 32]>);
+assert_not_impl!(fandhe_auth_core::db_contract::UserCodeHmac: PartialEq<[u8; 32]>);

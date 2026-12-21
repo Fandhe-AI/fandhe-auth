@@ -129,3 +129,19 @@ fn geckodriver_receives_port_as_two_separate_arguments() {
     let port: u32 = lines[2].parse().expect("port number");
     assert!((1..=65535).contains(&port));
 }
+
+#[test]
+fn javascript_off_request_adds_only_the_javascript_pref() {
+    // TASK-771 7/8: 暫定・人の確認待ち。引数は変えず、pref は既存の 2 つに JavaScript の 1 つだけを足す。
+    let v = fandhe_auth_e2e_harness::firefox::new_session_request_javascript_off();
+    let o = &v["capabilities"]["alwaysMatch"]["moz:firefoxOptions"];
+    assert_eq!(o["args"], serde_json::json!(["-headless"]));
+    assert_eq!(
+        o["prefs"],
+        serde_json::json!({
+            "security.webauth.webauthn_enable_softtoken": true,
+            "security.webauth.webauthn_enable_usbtoken": false,
+            "javascript.enabled": false
+        })
+    );
+}

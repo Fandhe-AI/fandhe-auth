@@ -378,6 +378,15 @@ impl DeviceRequestStore for Unit {
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
+    fn insert_unique_user_code(
+        &self,
+        _: &NewDeviceRequest,
+        _: &fandhe_auth_core::db_contract::UserCodeHmac,
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        // 試験専用: この表では流さない。成否不明は失敗として扱う
+        std::future::ready(Err(StoreError::Unknown))
+    }
     fn approve_device_request(
         &self,
         _id: &DeviceRequestId,
@@ -831,6 +840,67 @@ impl EnrollmentSeed for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
+impl fandhe_auth_db_tests::contract::enrollment::grant::FirstPasskeyGrantReadBack for Unit {
+    fn grant_effects(
+        &self,
+        _: &PrincipalId,
+    ) -> impl std::future::Future<
+        Output = Result<
+            fandhe_auth_db_tests::contract::enrollment::grant::GrantEffects,
+            StoreError,
+        >,
+    > + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl fandhe_auth_db_tests::contract::enrollment::grant::FirstPasskeyGrantConditionSeed for Unit {
+    fn mark_identity_unlinked(
+        &self,
+        _: &fandhe_auth_core::db_contract::ExternalIdentityKey,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn mark_connection_inactive(
+        &self,
+        _: &fandhe_auth_core::external_assertion::ConnectionId,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn mark_principal_inactive(
+        &self,
+        _: &PrincipalId,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl fandhe_auth_db_tests::contract::enrollment::grant::FirstPasskeyGrantRestoreRevocation
+    for Unit
+{
+    fn revoke_all_usable_first_passkey_grants(
+        &self,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl fandhe_auth_db_tests::contract::enrollment::grant::injection::FirstPasskeyGrantInterrupted
+    for Unit
+{
+    fn issue_first_passkey_grant_interrupted(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::NewFirstPasskeyGrant>,
+        _: fandhe_auth_db_tests::contract::enrollment::grant::injection::GrantIssueInjection,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn consume_first_passkey_grant_interrupted(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::FirstPasskeyGrantRedemption>,
+        _: i64,
+        _: fandhe_auth_db_tests::contract::enrollment::grant::injection::GrantConsumeInjection,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl RateLimitStore for Unit {}
 impl IssuanceStore for Unit {
     fn issue_with_request_id(
@@ -1152,6 +1222,15 @@ fn enrollment_table_has_four_cases_and_unknown_is_a_failure() {
     // 準備・読み取りの成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::enrollment::cases());
     assert_eq!((report.executed(), report.failed(), calls), (4, 4, 4));
+}
+
+#[test]
+fn grant_tables_have_12_and_2_cases_and_unknown_is_a_failure() {
+    // 準備・読み取り・操作の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::enrollment::grant::grant_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (12, 12, 12));
+    let (report, calls) = run(contract::enrollment::grant::injection::grant_injection_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
 }
 
 #[test]

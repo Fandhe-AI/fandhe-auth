@@ -180,7 +180,7 @@ PoC の既知の欠け（`03-poc/ops-resilience/README.md` の (c)(d)。鍵の�
 - 針を作る途中のバイト列と索引の鍵は `SecretString` の外に一時的に残りうる。
 - 置き場の親の検査は親の権限だけを見る。祖先の権限・親の所有者・ACL は見ない。
 - 読み戻しはモード 600 の通常のファイルだけで、開いた後に dev/ino を照合する。プロセスをまたぐ段取りは #1392。
-- 合格は `AAUD-30`・`AAUD-31` を満たしたことにも「確定」にも当たらない（`ACPT-7`・`CG-2`）。発見的な走査で、人のレビュー（`TASK-83`）の代わりにならない。
+- 合格は `AAUD-30`・`AAUD-31` を満たしたことにも「確定」にも当たらない（`ACPT-7`・`CG-2`）。発見的な走査で、`TASK-83` の代わりにならない。
 
 ### #1391・#1392 への引き継ぎ
 
@@ -242,8 +242,68 @@ PoC の既知の欠け（`03-poc/ops-resilience/README.md` の (c)(d)。鍵の�
 
 ## 5/6 後処理と CI（#1392）
 
-（5/6 が追記する）
+型と契約（〔提案〕。名前は仮称）:
+
+- `secret_scan::builtin_control()`: メモリの面だけの標準の対照（生・base64・base64url・16 進の各 1 行と、出さない 2 構成）。値は実行時の乱数で、ファイルを作らない。
+- `CheckedScan::summary()`: 固定の語彙と件数だけの要約（形式 `fandhe-auth-secret-scan-report/1`）。値・針・段の名前・パス・本文を出さない。
+
+所在:
+
+- 後処理: `crates/load-harness/tests/trial_run.rs` の `post_scan`。`run_small_trial` が記録のファイルを消す前に、3 ファイル（`ResultFile`）と標準出力へ出す本文（`Log`）を `checked_scan` に通し、`exit_code() == 0` を主試験が確かめる。登録簿は `temp_dir` にモード 600 で書いて読み戻し、走査の後に消す。同じプロセスで済むため、実行用のバイナリとプロセスをまたぐ受け渡しは作らない。
+- 入口: `make scan-report`（`scripts/scan-report.sh`）。要約の区画だけを出す。
+- CI: `build-test` に `make scan-report` のステップを 1 つ足した（`make test` の直後）。結果はジョブのログに残る。`uses:`・`with:`・`if:`・`env:` は足していない。
+
+引き継ぎの消化: make・CI・後処理への結線は済。`scan()` 単独の 0 は合格にしない。わざと出す部品のうち標準の対照を src に置いた。`TODO(TASK-500)` は 2 か所とも外した。
+
+限界:
+
+- 対象は `load-harness` の小さな試し実行の面（`Log`・`ResultFile`）だけ。DB ダンプは `TASK-510`、監査と面の網羅は `TASK-518`・`TASK-519` に残る。
+- 設定の 4 欄は対応する種類が無く、局所の照合（`assert_no_leak`・`printable_body`）のまま。
+- 入口は専用の `TMPDIR` を trap で消す。SIGKILL や `cargo test` の直接実行では登録簿の置き場が残りうる。
+- `docs/harness/load.md` の「結線が未実施」の記述は古くなったが、ファイルが予算を超えているため触っていない（残り）。
+
+受け入れ条件との対応:
+
+| 条件 | 試験・入口 | 判定 |
+| --- | --- | --- |
+| 試験の後処理で走査が流れる | `small_trial_run_writes_record_without_requirement_values`・`post_scan_fails_on_leak_and_missing_surface` | （人） |
+| CI で走査が流れ結果が残る | `build-test` の `make scan-report` | （人） |
+| 標準の対照が合格する | `builtin_control_passes_one_three_two`・`summary_has_fixed_vocabulary_only` | （人） |
+
+人の確認が要る点: 各名前（仮称）、標準の対照を `it-harness` の src に置くこと、後処理の対象を小さな試し実行に限ること、ジョブのログを「結果が残る」とすること、`build-test` へのステップ追加（方針パス）。合格は `AAUD-30`・`AAUD-31` の確定ではない（`ACPT-7`）。
 
 ## 6/6 結果の記録（#1393）
 
-（6/6 が追記する）
+基準: `origin/main` `1086091f`、spec の pin `2598f1fd`。spec の submodule が worktree に無く、期待の読みは計画の時点の言い換え。
+実行: `make scan-report`（終了コード 0）、`it-harness` の走査系 6 本（43 件）・`trial_run`（11 件、ignored 2）は失敗 0。
+
+```text
+format: fandhe-auth-secret-scan-report/1
+exit: 0
+controls: passed=true raw=1/1 variants=3/3 negatives=2/2
+registry: stages=1 needles=22 bytes=8511
+surface result-file: 3
+surface log: 1
+form Raw: 0
+form Base64: 0
+form Base64Url: 0
+form Hex: 0
+detail=0 wrapped=0 jwt=0 unscannable=0
+```
+
+| 期待 | 対応する結果 | 未確認・差 | 判定 |
+| --- | --- | --- | --- |
+| `AAUD-30` 4 形の一致 0 件 | 上の `form` 4 行と `exit` | 面は試し実行の log・結果ファイルだけ。監査・DB ダンプ・誤り応答は未走査 | （人） |
+| `AAUD-30` JWT の形 0 件 | 上の `jwt=0` | 同上 | （人） |
+| `AAUD-30` 登録簿を実行時に作り成果物の外へ 600 で置く | `scan_registry_file`（モード・置き場の拒否） | SIGKILL では登録簿が残りうる（5/6 の限界） | （人） |
+| `AAUD-30` 確定の範囲の外（他の段の鍵）と外へ移る予定の部分 | なし | 運用の試験（鍵の更新・復元など）の後の走査は未実施。受け先の確認の記録までは行を狭めない | （人） |
+| `AAUD-31` 生の 1 行を 1/1 | `controls` の raw、`deliberate_raw_line_is_detected_one_of_one` | 模擬の出力。実物の Provider の標準出力ではなく、値は乱数 | （人） |
+| `AAUD-31` 変種を 3/3 | `controls` の variants、`deliberate_variants_are_detected_three_of_three` | 同上 | （人） |
+| `AAUD-31` 出さない構成が 2 回とも 0 件 | `controls` の negatives、`non_leaking_configurations_are_zero_twice` | 2 構成は「値を書かない」と `SecretString` の `{:?}`で、spec の根拠の構成とは違う | （人） |
+| `AAUD-31` 期待と違えば走査を失敗 | `mismatch_with_expectation_fails_the_scan`・`unscannable_controls_fail_the_scan` | 発見的な走査 | （人） |
+
+位置づけ: 判定は人が行う（`ACPT-7`・`CG-2`）。合格は `AAUD-30`・`AAUD-31` を満たしたことにも確定にも当たらない。証拠は〔仮想〕〔モック〕で、〔実機〕の項目を確定にしない。`TASK-83` の代わりにならない。
+
+残り: 面の網羅（`TASK-518`・`TASK-519`・`TASK-510`）、実物の Provider の出力による対照、`docs/harness/load.md` の古い「結線が未実施」の記述、1/6 の未決。
+
+受け入れ条件: 結果の記録（上の区画）・期待ごとの一覧（上の表）・判定は人が行う旨（位置づけ）。判定は（人）。

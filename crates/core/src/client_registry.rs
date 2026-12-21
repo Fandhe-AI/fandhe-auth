@@ -14,22 +14,27 @@
 //! （項目名つきで拒否する検査〔`credentials`。`OCL-5`〕が書けるようにするため。型で不正な状態を消すと検査の対象が無くなる）。
 //!
 //! 読み込みの口は crate 内にとどめる（検査を経ない登録を組込み先が作れないようにする）。公開の範囲は、検査が揃った（#420〜#422）ので人が決める。
-//! 「ステートレス検証のみ」の印（`OCL-10`）は型に入れていない。TODO(#463)。
+//! 「ステートレス検証のみ」の印（`OCL-10`）は `stateless_verification_only`。寿命の検査は `lifetime_limit` の `check_stateless_exception_lifetime`（境界の試験は `lifetime_limit` の `stateless_exception_boundary_tests`・`stateless_exception_issued_tests`、#468）。
 //! 「トークン交換を許す」の印（`OCL-61`。延期、`D-2026-11-06-4`）も入れていない。TODO(#3353)。
 //! `OCL-3` の 2026-11-30 の追記（`D-2026-11-30-4`）の「クライアントの表示名」`client_name`（必須。`D-2026-12-11-1` の (3)(問5)(i)）は一覧と型にある。
 //! 名前の検査（`OCL-63`）は `client_name` module の `check_client_name` が持ち、`load::load_registrations` が必ず呼ぶ（TASK-296 の #6292・#420）。
 //! 起動時の検証関数（仮称 `AuthConfig::validate`）への結線は TODO(#5294)。検査は `OCL-63` の 2026-12-01 追記・2026-12-11 の注と追記、`D-2026-12-11-1` の (3)(問5)、`D-2026-12-11-3` の (3)(表8) に従い、どれも狭めない。
 //! `backchannel_logout_uri` の https 検査（`OCL-13`。TASK-302 1/4）は `backchannel_logout` が持ち、`load` が必ず呼ぶ。
 //! public の交換の判定（資格情報不要・PKCE 必須。`OCL-5`）は `public_exchange`（#423）。
-//! 寿命と宣言した上限・共通の上限の起動時の検査（`OCL-7` の (ア)(イ)。TASK-298 の 3/8・4/8）は `lifetime_limit` が持ち、`load` が必ず呼ぶ。
+//! 寿命と宣言した上限・共通の上限の起動時の検査（`OCL-7` の (ア)(イ)。TASK-298 の 3/8・4/8）は `lifetime_limit` が持ち、`load` が必ず呼ぶ。自社 RP 向けの寿命の上限 L の検査（`OCL-9`。TASK-299 1/6・#464）も同じ module。
+//! 再読み込みの口が無いことの走査は `tests/no_config_reload_scan.rs`、列挙は `docs/records/task-298-config-reload.md`（TASK-298 6/8・`OCL-8`）。
+//! 違反する設定の拒否が旧い写しに影響しないことの試験は `lifetime_limit/old_snapshot_tests.rs`（TASK-298 7/8・#461）。
 //! scope の付与の規則（省略は既定・明示は既定 ∪ 明示・許可の外は拒否。`OCL-11`）は `scope_grant`（TASK-300 の #427）。
 //! 登録の寿命から `iat`・`exp` を決める部品は `token_lifetime`（TASK-298 の 1/8。`OCL-6`）。
+//! エージェント用クライアントの試験用の登録の入力は `agent_clients`（TASK-301。`OCL-12`）。
+//! DPoP 必須の登録で証明の無い要求を拒否する判定（`OCL-12`。TASK-301 4/4）は `dpop_requirement`。証明の検証には繋げていない。
 //! 整合検査の入力の型・(A)(B) の検知・仮称 `check_consistency` は `consistency`（TASK-790。`OCL-62`）。
 
 mod backchannel_logout;
 mod client_name;
 mod consistency;
 mod credentials;
+mod dpop_requirement;
 mod lifetime_limit;
 mod load;
 mod public_exchange;
@@ -37,6 +42,20 @@ mod scope_grant;
 mod token_lifetime;
 
 use std::collections::BTreeSet;
+
+// デバイス認可の開始（`device_authorization`）が登録を引くための crate 内の再公開。試験の登録は検査つきの `load_registrations` で作る。
+#[cfg(test)]
+pub(crate) use lifetime_limit::{
+    CommonLifetimeMax, FirstPartyRpLifetimeMax, StatelessExceptionLifetimeMax,
+};
+pub(crate) use load::LoadedRegistrations;
+#[cfg(test)]
+pub(crate) use load::{RegistrationEntry, RegistrationValue, load_registrations};
+// 開始の scope の検査（`device_authorization`）が許可の集合との照合に使う。
+pub(crate) use scope_grant::{ScopeRejection, check_registered};
+// 既定 scope のフローの試験（`access_claims`）が付与を引く。本番のビルドには入らない。
+#[cfg(test)]
+pub(crate) use scope_grant::grant_scope;
 
 use fandhe_auth_secret::SecretString;
 
@@ -64,6 +83,7 @@ pub(crate) const CLIENT_REGISTRATION_ITEM_NAMES: &[&str] = &[
     "first_party_rp",
     "introspect_audiences",
     "client_name",
+    "stateless_verification_only",
 ];
 
 /// クライアント識別子。文字種・長さの検査は持たない（`OCL-41`。TASK-315 の #2146・#2148）。
@@ -194,6 +214,7 @@ pub(crate) struct ClientRegistration {
     first_party_rp: bool,
     introspect_audiences: BTreeSet<String>,
     client_name: ClientName,
+    stateless_verification_only: bool,
 }
 
 impl ClientRegistration {
@@ -265,6 +286,12 @@ impl ClientRegistration {
     pub(crate) fn first_party_rp(&self) -> bool {
         self.first_party_rp
     }
+    /// 「ステートレス検証のみ」の印（`OCL-10`・`D-2026-10-21-11` の (1)。`OCL-40` と同じ流儀の真偽）。
+    ///
+    /// `first_party_rp` とは独立の印で、印ありの登録は寿命が例外の上限以内かを読み込みで検査する。
+    pub(crate) fn stateless_verification_only(&self) -> bool {
+        self.stateless_verification_only
+    }
     /// introspection を許す audience（`OCL-57`・`OCL-58`。省略は空）。
     pub(crate) fn introspect_audiences(&self) -> &BTreeSet<String> {
         &self.introspect_audiences
@@ -275,6 +302,8 @@ impl ClientRegistration {
     }
 }
 
+#[cfg(test)]
+mod agent_clients;
 #[cfg(test)]
 mod item_names_tests;
 #[cfg(test)]
@@ -342,6 +371,7 @@ mod tests {
             client_secret_hash: None,
             sector_identifier: Some(SectorId(format!("{id}.example"))),
             first_party_rp: false,
+            stateless_verification_only: false,
             introspect_audiences: BTreeSet::new(),
             client_name: ClientName(format!("Client {id}")),
         }
@@ -419,7 +449,7 @@ mod tests {
         assert!(c.backchannel_logout_uri().is_none());
         assert!(c.id_token_alg().is_none());
         assert!(c.introspect_audiences().is_empty());
-        assert!(!c.first_party_rp() && !c.dpop_required());
+        assert!(!c.first_party_rp() && !c.dpop_required() && !c.stateless_verification_only());
         assert_eq!(
             c.sector_identifier().map(SectorId::as_str),
             Some("d.example")

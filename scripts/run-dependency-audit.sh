@@ -7,11 +7,12 @@
 #   記録の様式は 3/4。ここの出力は記録の様式ではない。引数・argv を変える環境変数は取らない（DPOL-30〜32）。
 # 限界: 前後の比較のため、途中で変わって戻った変化・1 回の実行の最中の変化（TOCTOU）は見えない。同じ内容での書き直しは不変と扱う。
 #   HOME の差し替え・偽の git リポジトリ・DB の git 設定の細工は防げない。DB のロックは取らない。変化は直さず戻さない。
-# 出力は版・件数・advisory ID だけ。道具の生の出力と絶対パスは出さない（SECR-23）。
+# deny.toml の例外の期限は check-deny-expiry.sh で確かめ、期限切れ・承認の根拠の行の欠けなどは findings（1）に畳む（TASK-671 2/4・4/4）。
+# 出力は版・件数・advisory ID・期限の確認の固定の語だけ。道具の生の出力と絶対パスは出さない（SECR-23）。
 # 終了コード: 0 全て合格 / 1 検出あり / 2 事前の条件の失敗・検査不能・実行の前後で DB か Cargo.lock が変わった（fail-closed。1 より優先）。
 set -euo pipefail
 unset CDPATH
-for required_cmd in git python3 cargo-deny cargo-audit mktemp rm rmdir dirname basename; do
+for required_cmd in git python3 date cargo-deny cargo-audit mktemp rm rmdir dirname basename; do
   if ! command -v "${required_cmd}" > /dev/null 2>&1; then
     echo "error: required command not found on PATH: ${required_cmd}" >&2
     exit 2
@@ -87,6 +88,10 @@ if [ "${deny_rc}" -ne 0 ]; then
   echo "error: deny.toml cannot be read or sets db-path or db-urls" >&2
   exit 2
 fi
+
+# 3b: 例外の期限の確認（検査を外す口は無い）。道具の実行は止めず、結果を worst に畳み込む。
+expiry_rc=0
+"${DIR}/check-deny-expiry.sh" > /dev/null 2>&1 || expiry_rc=$?
 
 # 4: 2 つの DB が clean・main ブランチ上・同じ commit
 audit_db="${HOME}/.cargo/advisory-db"
@@ -269,6 +274,17 @@ run_one() {
 
 echo "audit-run: stage: no-fetch"
 echo "audit-run: db commit: ${head_a}"
+case "${expiry_rc}" in
+  0) echo "audit-run: exception expiry: ok" ;;
+  1)
+    echo "audit-run: exception expiry: findings (exit 1)"
+    [ "${worst}" -eq 2 ] || worst=1
+    ;;
+  *)
+    echo "audit-run: exception expiry: error (exit ${expiry_rc})"
+    worst=2
+    ;;
+esac
 for rd in "${RUN_DIRS[@]}"; do
   if [ "${rd}" = "." ]; then label="<root>"; else label="<root>/${rd}"; fi
   for chk in advisories bans licenses sources; do

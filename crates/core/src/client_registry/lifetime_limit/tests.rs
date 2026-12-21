@@ -2,7 +2,8 @@
 //! 60・61・500・501 は試験の値で、要件の値ではない。(ウ) 境界ちょうどの受理は `accept_tests`（#459）。
 
 use super::{
-    CommonLifetimeMax, DECLARED_ITEM, ITEM, LifetimeLimitReason as R, check_lifetime_limit,
+    CommonLifetimeMax, DECLARED_ITEM, FirstPartyRpLifetimeMax, ITEM, LifetimeLimitReason as R,
+    StatelessExceptionLifetimeMax, check_lifetime_limit,
 };
 use crate::client_registry::load::{
     LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError,
@@ -45,10 +46,15 @@ fn ocl7_extreme_values_do_not_overflow() {
 fn load_registrations(
     entries: Vec<RegistrationEntry>,
 ) -> Result<LoadedRegistrations, RegistrationLoadError> {
-    load_with_limit(entries, CommonLifetimeMax::new(u64::MAX))
+    load_with_limit(
+        entries,
+        CommonLifetimeMax::new(u64::MAX),
+        FirstPartyRpLifetimeMax::new(u64::MAX),
+        StatelessExceptionLifetimeMax::new(u64::MAX),
+    )
 }
 
-const REQUIRED_NAMES: [&str; 10] = [
+pub(super) const REQUIRED_NAMES: [&str; 11] = [
     "client_id",
     "client_name",
     "client_type",
@@ -59,6 +65,7 @@ const REQUIRED_NAMES: [&str; 10] = [
     "declared_max_lifetime_secs",
     "dpop_required",
     "first_party_rp",
+    "stateless_verification_only",
 ];
 
 pub(super) fn entry(id: &str, lifetime: i64, max: i64) -> RegistrationEntry {
@@ -75,6 +82,7 @@ pub(super) fn entry(id: &str, lifetime: i64, max: i64) -> RegistrationEntry {
         V::Integer(max),
         V::Flag(false),
         V::Flag(true),
+        V::Flag(false),
     ];
     RegistrationEntry::new(
         REQUIRED_NAMES
@@ -177,6 +185,8 @@ fn ocl7_loader_rejects_declared_max_over_common_max() {
     let e = load_with_limit(
         vec![entry("a", 1, 500), entry("b", 1, 501), entry("c", 1, 500)],
         CommonLifetimeMax::new(500),
+        FirstPartyRpLifetimeMax::new(u64::MAX),
+        StatelessExceptionLifetimeMax::new(u64::MAX),
     )
     .expect_err("must reject all");
     assert_eq!(e.index(), 1);
@@ -184,7 +194,15 @@ fn ocl7_loader_rejects_declared_max_over_common_max() {
         e.failure(),
         LoadFailure::RejectedLifetime(r) if r.reason() == R::ExceedsCommonMax
     ));
-    assert!(load_with_limit(vec![entry("a", 1, 500)], CommonLifetimeMax::new(500)).is_ok());
+    assert!(
+        load_with_limit(
+            vec![entry("a", 1, 500)],
+            CommonLifetimeMax::new(500),
+            FirstPartyRpLifetimeMax::new(u64::MAX),
+            StatelessExceptionLifetimeMax::new(u64::MAX),
+        )
+        .is_ok()
+    );
 }
 
 #[test]
@@ -192,6 +210,8 @@ fn ocl7_common_max_rejection_text_does_not_contain_the_values() {
     let e = load_with_limit(
         vec![entry("a", 1, 7_654_321)],
         CommonLifetimeMax::new(1_234_567),
+        FirstPartyRpLifetimeMax::new(u64::MAX),
+        StatelessExceptionLifetimeMax::new(u64::MAX),
     )
     .map(|_| ());
     let e = e.expect_err("reject");

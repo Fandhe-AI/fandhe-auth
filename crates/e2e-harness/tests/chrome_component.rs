@@ -59,3 +59,16 @@ fn handle_is_not_running_before_start() {
         E2eErrorKind::NotRunning
     );
 }
+
+#[test]
+fn javascript_off_request_adds_only_the_javascript_pref() {
+    // TASK-771 7/8: 暫定・人の確認待ち。flag は変えず、pref は JavaScript の 1 つだけ。
+    let v = fandhe_auth_e2e_harness::chrome::new_session_request_javascript_off();
+    let o = &v["capabilities"]["alwaysMatch"]["goog:chromeOptions"];
+    assert_eq!(o["args"], serde_json::json!(["--headless=new"]));
+    assert_eq!(
+        o["prefs"],
+        serde_json::json!({ "profile.managed_default_content_settings.javascript": 2 })
+    );
+    assert_eq!(v["capabilities"]["alwaysMatch"]["browserName"], "chrome");
+}

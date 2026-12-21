@@ -5,10 +5,11 @@
 //! 最上位のメンバー名の重複は、エスケープを解いたうえで比べて拒否する（RFC 7515 4 節・RFC 7519 4 節が許す安全側の拒否）。
 //! 対にならないサロゲートの `\u` と文字列中の制御文字も拒否する。再帰せず、明示のスタックで反復する。
 
+// jws_verify のヘッダの段と、受理の範囲（D2・D3 の走査）を揃えるため crate 内へ広げた。
 /// 最上位のメンバー。`key` はエスケープを解いた名前、`raw` は値の JSON テキスト（前後の空白を含まない）。
-pub(super) struct TopMember<'a> {
-    pub(super) key: String,
-    pub(super) raw: &'a str,
+pub(crate) struct TopMember<'a> {
+    pub(crate) key: String,
+    pub(crate) raw: &'a str,
 }
 
 /// `text` が単一の JSON object なら `true`。
@@ -17,7 +18,7 @@ pub(super) fn is_single_object(text: &str) -> bool {
 }
 
 /// 単一の JSON object の最上位のメンバーを順に返す。object でない・文法の誤り・重複キーは `None`。
-pub(super) fn top_level_members(text: &str) -> Option<Vec<TopMember<'_>>> {
+pub(crate) fn top_level_members(text: &str) -> Option<Vec<TopMember<'_>>> {
     let mut p = Parser {
         text,
         s: text.as_bytes(),
@@ -27,7 +28,7 @@ pub(super) fn top_level_members(text: &str) -> Option<Vec<TopMember<'_>>> {
 }
 
 /// `raw` が JSON の文字列ちょうど 1 個なら、エスケープを解いた値を返す。
-pub(super) fn decode_string(raw: &str) -> Option<String> {
+pub(crate) fn decode_string(raw: &str) -> Option<String> {
     let mut p = Parser {
         text: raw,
         s: raw.as_bytes(),
@@ -39,6 +40,44 @@ pub(super) fn decode_string(raw: &str) -> Option<String> {
         return None;
     }
     String::from_utf8(out).ok()
+}
+
+/// `raw` が JSON の文字列だけの配列ちょうど 1 個なら、エスケープを解いた要素を返す。
+/// 要素が文字列でない・入れ子・末尾のカンマ・後ろのゴミは `None`。空の配列は `Some` の空。
+pub(crate) fn decode_string_array(raw: &str) -> Option<Vec<String>> {
+    let mut p = Parser {
+        text: raw,
+        s: raw.as_bytes(),
+        pos: 0,
+    };
+    p.skip_ws();
+    p.eat(b'[')?;
+    p.skip_ws();
+    let mut items = Vec::new();
+    if p.peek() == Some(b']') {
+        p.pos += 1;
+    } else {
+        loop {
+            p.skip_ws();
+            let mut out = Vec::new();
+            p.string(Some(&mut out))?;
+            items.push(String::from_utf8(out).ok()?);
+            p.skip_ws();
+            match p.peek()? {
+                b',' => p.pos += 1,
+                b']' => {
+                    p.pos += 1;
+                    break;
+                }
+                _ => return None,
+            }
+        }
+    }
+    p.skip_ws();
+    if p.pos != p.s.len() {
+        return None;
+    }
+    Some(items)
 }
 
 struct Parser<'a> {
@@ -302,7 +341,7 @@ impl<'a> Parser<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_string, is_single_object, top_level_members};
+    use super::{decode_string, decode_string_array, is_single_object, top_level_members};
 
     #[test]
     fn agcr_12_accepts_single_objects() {
@@ -377,6 +416,34 @@ mod tests {
             "\"a\"\"b\"",
         ] {
             assert!(decode_string(bad).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn sign_5_decode_string_array_accepts_only_string_arrays() {
+        assert_eq!(decode_string_array("[]"), Some(vec![]));
+        assert_eq!(decode_string_array(" [ ] "), Some(vec![]));
+        assert_eq!(decode_string_array(r#"["a"]"#), Some(vec!["a".into()]));
+        assert_eq!(
+            decode_string_array(r#"[ "a" , "b" ]"#),
+            Some(vec!["a".into(), "b".into()])
+        );
+        assert_eq!(decode_string_array(r#"["\u0061"]"#), Some(vec!["a".into()]));
+        for bad in [
+            r#"["a",]"#,
+            r#"[,"a"]"#,
+            "[1]",
+            r#"[["a"]]"#,
+            r#"["a"] x"#,
+            r#""a""#,
+            "[",
+            r#"["a""#,
+            r#"["a" "b"]"#,
+            r#"["\ud800"]"#,
+            "[\"a\nb\"]",
+            "",
+        ] {
+            assert_eq!(decode_string_array(bad), None, "{bad:?}");
         }
     }
 }

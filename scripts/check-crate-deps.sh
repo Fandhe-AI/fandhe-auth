@@ -10,6 +10,11 @@
 # 外部の禁止の表（check-lib-deps.sh）の CI への結線（lint.sh の末尾から呼ぶ。#5164）と、HTTP クライアント・web-sys の 5 行の追加（#6213・#6204・#6209）は済んだ。
 # ほかの候補は今は足さない（check-lib-deps.sh の表のコメントを見よ）。
 # #5163: client が本体のサーバー側（core・db-tests）に依存しないことは、この許可表で見る（client の行は secret だけ。LIB-16）。試験は test-hooks-7.sh。
+# #6356（TASK-714 の追記。D-2026-11-21-7・D-2026-11-21-8・LIB-14・LIB-15）: crate の区分の対応表は .claude/rules/coding-rust.md の「workspace と crate」の表を直接読む（複製しない）。
+# 表が読めない・節が無い・crates/ の行が 0 件・同じディレクトリが 2 行は検査不能で 2。member が表に無い・表のディレクトリが member に無い・区分が workspace に置けない形は 1。
+# 区分が試験専用でない member から試験専用の member への辺は、許可表に関わらず 1（許可表を緩めない）。
+# #6510（TASK-714 の追記。D-2026-12-09-2 の (3)(P-20)・LIB-14）: publish の形も区分と照合する。段階 1 は publish.workspace = true の継承だけ、
+# それ以外の区分は各 Cargo.toml の publish = false の直書きだけを合格にし、未知の形は全て 1。python3（tomllib）が無い・manifest が読めないときは 2。
 # DB 非依存（DPOL-7・TASK-663）の検査は scripts/check-db-deps.sh（lint から呼ぶ）と scripts/check-db-writes.sh（check から呼ぶ）
 set -euo pipefail
 # 相対パスの cd が CDPATH に左右されない（CDPATH=. で cd が移動先を標準出力へ出し DIR が 2 行になる）ように、DIR の解決より前に外す（#6173）。
@@ -84,10 +89,71 @@ PROD_EDGES="normal,build"
 TREE_ARGS=(--locked --all-features --prefix none --format '{p}' -e "${TREE_EDGES}" --target all)
 PROD_ARGS=(--locked --all-features --prefix none --format '{p}' -e "${PROD_EDGES}" --target all)
 
+# 対応表（#6356）。各行は「区分<TAB>crates/<名前>」。パスは固定で、変える引数・環境変数は作らない（DPOL-30〜32）。
+MAP_FILE="${ROOT_DIR}/.claude/rules/coding-rust.md"
+MAP_HEADING="## workspace と crate"
+if [ ! -f "${MAP_FILE}" ] || [ ! -r "${MAP_FILE}" ]; then
+  log "error: cannot read crate mapping table: .claude/rules/coding-rust.md"
+  exit 2
+fi
+if ! grep -q -x -F "${MAP_HEADING}" "${MAP_FILE}"; then
+  log "error: crate mapping table section not found: ${MAP_HEADING}"
+  exit 2
+fi
+# 節（見出しから次の「## 」まで）の表の行から、1 列目の区分と 2 列目の crates/<名前> を全て取る。
+map_rows="$(awk -v heading="${MAP_HEADING}" '
+  $0 == heading { insec = 1; next }
+  insec && /^## / { exit }
+  insec && /^\| / {
+    n = split($0, c, "|")
+    if (n < 3) next
+    cat = c[2]; gsub(/^[ \t]+|[ \t]+$/, "", cat)
+    if (cat == "区分" || cat ~ /^-+$/) next
+    cell = c[3]
+    while (match(cell, /`crates\/[a-z0-9-]+`/)) {
+      d = substr(cell, RSTART + 1, RLENGTH - 2)
+      printf "%s\t%s\n", cat, d
+      cell = substr(cell, RSTART + RLENGTH)
+    }
+  }' "${MAP_FILE}")"
+if [ -z "${map_rows}" ]; then
+  log "error: crate mapping table has no crates/ rows: ${MAP_HEADING}"
+  exit 2
+fi
+map_dup="$(printf '%s\n' "${map_rows}" | cut -f2 | sort | uniq -d)"
+if [ -n "${map_dup}" ]; then
+  log "error: crate mapping table lists a directory more than once: $(printf '%s' "${map_dup}" | tr '\n' ' ')"
+  exit 2
+fi
+map_count="$(printf '%s\n' "${map_rows}" | wc -l | tr -d ' ')"
+# map_category <crates/名前>: 表の区分を返す。無ければ失敗する。
+map_category() {
+  printf '%s\n' "${map_rows}" | awk -F'\t' -v d="$1" '$2 == d { print $1; found = 1; exit } END { exit found ? 0 : 1 }'
+}
+
 members_out="$(cargo tree "${TREE_ARGS[@]}" --workspace --depth 0)"
 members=()
+member_dirs=()
+# member のパスは ROOT_DIR 直下の crates/<名前> だけをディレクトリとして取る（D-2026-10-27-8）。
+root_real="$(pwd -P)"
 while IFS= read -r line; do
-  [ -n "${line}" ] && members+=("${line%% *}")
+  if [ -n "${line}" ]; then
+    members+=("${line%% *}")
+    # 括弧の中のパスの末尾が crates/<名前>（1 段）のときだけディレクトリとして取る。それ以外は空（表に無い扱い）。
+    mpath="${line##* (}"
+    mpath="${mpath%)}"
+    mdir=""
+    case "${mpath}" in
+      "${root_real}"/crates/*)
+        mname="${mpath#"${root_real}"/crates/}"
+        case "${mname}" in
+          */* | "" | *[!a-z0-9-]*) ;;
+          *) mdir="crates/${mname}" ;;
+        esac
+        ;;
+    esac
+    member_dirs+=("${mdir}")
+  fi
 # here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は cargo tree の stdout（crate 名・版・feature 名・path 依存のローカルの絶対パス）で、秘密値の登録簿の値は含まない（Claude の読み）。秘密値には当たらない（2026-12-12 の利用者の答え。#6203）。
 done <<<"${members_out}"
 
@@ -97,6 +163,100 @@ if [ "${#members[@]}" -eq 0 ]; then
 fi
 
 violations=0
+# member の crate 名から表の区分を返す（member に無い・表に無ければ失敗）。
+category_of_crate() {
+  local i
+  for i in "${!members[@]}"; do
+    if [ "${members[$i]}" = "$1" ] && [ -n "${member_dirs[$i]}" ]; then
+      map_category "${member_dirs[$i]}"
+      return
+    fi
+  done
+  return 1
+}
+# 表と members の照合（両方向）と、区分が workspace に置けるものかの確認（#6356）。
+for i in "${!members[@]}"; do
+  if ! mcat="$(map_category "${member_dirs[$i]:-}")"; then
+    log "error: workspace member not in crate mapping table: ${members[$i]} (${member_dirs[$i]:-unknown dir})"
+    violations=$((violations + 1))
+    continue
+  fi
+  case "${mcat}" in
+    "段階 1" | "段階 2" | "試験専用") ;;
+    *)
+      log "error: workspace member has a category that must not be in the workspace: ${members[$i]} (${mcat})"
+      violations=$((violations + 1))
+      ;;
+  esac
+done
+while IFS=$'\t' read -r _ tdir; do
+  found=0
+  for md in "${member_dirs[@]}"; do
+    [ "${md}" = "${tdir}" ] && found=1
+  done
+  if [ "${found}" -eq 0 ]; then
+    log "error: crate mapping table lists a directory that is not a workspace member: ${tdir}"
+    violations=$((violations + 1))
+  fi
+# here-string: 中身は表の行（区分とディレクトリ名）だけで、秘密値の登録簿の値は含まない（Claude の読み。#6203 の扱いに揃える）。
+done <<<"${map_rows}"
+# publish の形の照合（#6510）。manifest を構造として読み（解決後の値は継承と直書きを区別できない）、区分ごとの許容の形だけを合格にする。
+require_cmd python3 || exit 2
+if ! python3 -I -c 'import tomllib' >/dev/null 2>&1; then
+  log "error: python3 with tomllib (3.11+) is required; cannot inspect publish settings"
+  exit 2
+fi
+PUBLISH_PY='
+import sys, tomllib
+root = sys.argv[1]
+args = sys.argv[2:]
+for i in range(0, len(args), 2):
+    cat, d = args[i], args[i + 1]
+    try:
+        with open(root + "/" + d + "/Cargo.toml", "rb") as f:
+            pkg = tomllib.load(f).get("package")
+    except (OSError, tomllib.TOMLDecodeError) as e:
+        print("unreadable\t" + d + "\t" + type(e).__name__)
+        continue
+    if not isinstance(pkg, dict):
+        print("unreadable\t" + d + "\tno-package")
+        continue
+    v = pkg.get("publish")
+    if cat == "段階 1":
+        ok = isinstance(v, dict) and set(v) == {"workspace"} and v["workspace"] is True
+    else:
+        ok = v is False
+    if not ok:
+        print("violation\t" + d + "\t" + cat)
+'
+publish_args=()
+for i in "${!members[@]}"; do
+  if [ -n "${member_dirs[$i]}" ] && pcat="$(map_category "${member_dirs[$i]}")"; then
+    publish_args+=("${pcat}" "${member_dirs[$i]}")
+  fi
+done
+publish_out="$(python3 -I -c "${PUBLISH_PY}" "${ROOT_DIR}" ${publish_args[@]+"${publish_args[@]}"})" || {
+  log "error: publish setting inspection failed"
+  exit 2
+}
+publish_unreadable=0
+while IFS=$'\t' read -r pkind pdir pcat; do
+  [ -n "${pkind}" ] || continue
+  if [ "${pkind}" = "unreadable" ]; then
+    log "error: cannot read package table of ${pdir}/Cargo.toml (${pcat})"
+    publish_unreadable=1
+  elif [ "${pcat}" = "段階 1" ]; then
+    log "error: publish setting does not match the stage: ${pdir} (${pcat}): expected publish.workspace = true"
+    violations=$((violations + 1))
+  else
+    log "error: publish setting does not match the stage: ${pdir} (${pcat}): expected publish = false (not inherited from the workspace)"
+    violations=$((violations + 1))
+  fi
+# here-string: 中身は crate のディレクトリ名と区分だけで、秘密値の登録簿の値は含まない（Claude の読み。#6203 の扱いに揃える）。
+done <<<"${publish_out}"
+if [ "${publish_unreadable}" -ne 0 ]; then
+  exit 2
+fi
 for member in "${members[@]}"; do
   if ! allowed="$(allowed_deps "${member}")"; then
     log "error: unknown workspace member: ${member} (add it to the allow table after confirming with the owner)"
@@ -138,6 +298,14 @@ for member in "${members[@]}"; do
     if [ "${ok}" -eq 0 ]; then
       log "error: forbidden dependency: ${member} -> ${dep}"
       violations=$((violations + 1))
+    else
+      # 区分による追加の拒否（許可表を緩めない）: 試験専用でない member から試験専用の member への辺（LIB-2・LIB-4・LIB-6）。
+      mcat_m="$(category_of_crate "${member}" || true)"
+      dcat_d="$(category_of_crate "${dep}" || true)"
+      if [ "${dcat_d}" = "試験専用" ] && [ -n "${mcat_m}" ] && [ "${mcat_m}" != "試験専用" ]; then
+        log "error: forbidden dependency by category: ${member} (${mcat_m}) -> ${dep} (試験専用)"
+        violations=$((violations + 1))
+      fi
     fi
   # here-string（bash 5.1 未満、または入力がパイプの容量を超えるときは TMPDIR の一時ファイルを使う）: 中身は cargo tree の stdout（crate 名・版・feature 名・path 依存のローカルの絶対パス）で、秘密値の登録簿の値は含まない（Claude の読み）。秘密値には当たらない（2026-12-12 の利用者の答え。#6203）。
   done <<<"${deps_out}"
@@ -147,4 +315,4 @@ if [ "${violations}" -ne 0 ]; then
   log "crate dependency direction check failed (${violations} violation(s))"
   exit 1
 fi
-log "crate dependency direction ok (${#members[@]} members)"
+log "crate dependency direction ok (${#members[@]} members, crate mapping table: ${map_count} rows, publish: $((${#publish_args[@]} / 2)) manifests)"

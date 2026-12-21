@@ -1,0 +1,289 @@
+//! 検証部の設定の型（SIGN-5 の前提・SIGN-6。TASK-353 の 1/8）。
+//!
+//! 役割: `fandhe-auth` 自身が JWT を検証するときの設定を、発行者ごとの登録の署名方式 1 つ・
+//! 種別（`typ` の引き元）・期待する `iss`・`aud` として、全て必須の引数で受ける。
+//! ヘッダの `alg` は信用しない。方式・`typ` をヘッダ・JWKS・discovery の文字列から作る・上書きする経路は型に置かない
+//! （SIGN-6・RFC 8725 3.1。`Default`・`FromStr`・`Deserialize`・setter・検証を外す設定も置かない。DPOL-28）。
+//! 範囲外: `alg` 以外のヘッダ項目の解析・後続の段で足す拒否の区分（`VerifyRejection` は足した分のみ）・署名の口。
+//! 許可リスト（`AlgAllowlist`）は設定の登録の方式 1 つだけを持ち、作る口は `VerifierConfig::allowlist` の 1 つ（TASK-353 の 2/8）。
+//! ヘッダの段（TASK-353 の 3/8）: compact のトークンからヘッダの `alg` だけを取り出して許可リストと照合する。`none`・HS 系・
+//! `alg` の書き換えは `alg_not_allowed`（SIGN-5）。署名の部・`kid`・鍵は見ない。
+//! 署名の段（TASK-353 の 4/8。`signature_stage`）: `kid` で鍵の集合から鍵を引き、鍵の方式の食い違い・署名の不一致を拒む
+//! （`unknown_kid`・`key_alg_mismatch`・`bad_signature`。SIGN-5・SIGN-6）。鍵は組込み先が型付きで渡す集合だけから引き、
+//! ヘッダの `jwk`・`jku`・`x5u`・`x5c` から取る口は置かない（SIGN-16）。範囲外: JWKS の解析・`typ` の照合（SIGN-10）・本番の口の実装（TODO(#436)）。
+//! クレームの段（TASK-353 の 5/8。`claims_stage`）: 署名の段を通ったペイロードの `iss`・`aud`・`exp` を照合する
+//! （`iss_mismatch`・`aud_mismatch`・`expired`。SIGN-5・SIGN-17）。`exp == now`（同じ秒の全ミリ秒）の拒否の境界は `exp_boundary_tests`（TASK-353 の 6/8）。
+//! 置き場と名前は提案で、人の確認待ち（`LIB-15`・`D-2026-12-03-20`）。この型があっても
+//! SIGN-5・SIGN-6・SIGN-17 を満たしたことにはならない（ACPT-7）。
+
+use core::fmt;
+
+use crate::jws_issue::TokenKind;
+use crate::signing_alg::SigningAlg;
+
+/// 設定の入力を拒んだ区分。入力の値は運ばない。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VerifierConfigRejected {
+    /// `iss` が `https://` で始まらない・本体が空・ホストが空・末尾が `/`・`?`・`#`・`@` や空白・制御文字を含む（CLM-17）。
+    IssuerInvalid,
+    /// `aud` が空。
+    AudienceEmpty,
+}
+
+impl fmt::Debug for VerifierConfigRejected {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::IssuerInvalid => "IssuerInvalid",
+            Self::AudienceEmpty => "AudienceEmpty",
+        })
+    }
+}
+
+/// 期待する `iss`。固定値は置かず呼び出し側から受ける（DPOL-48）。
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct VerifyIssuer(String);
+
+impl VerifyIssuer {
+    pub(crate) fn new(value: impl Into<String>) -> Result<Self, VerifierConfigRejected> {
+        let value = value.into();
+        let ok = value
+            .strip_prefix("https://")
+            .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'))
+            && !value.ends_with('/')
+            && !value.contains(['?', '#', '@'])
+            && !value.chars().any(|c| c.is_whitespace() || c.is_control());
+        if ok {
+            Ok(Self(value))
+        } else {
+            Err(VerifierConfigRejected::IssuerInvalid)
+        }
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// 期待する `aud`。空でない値だけを受ける。
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct VerifyAudience(String);
+
+impl VerifyAudience {
+    pub(crate) fn new(value: impl Into<String>) -> Result<Self, VerifierConfigRejected> {
+        let value = value.into();
+        if value.is_empty() {
+            Err(VerifierConfigRejected::AudienceEmpty)
+        } else {
+            Ok(Self(value))
+        }
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// 発行者 1 つ分の検証の設定。方式は登録の値で 1 つだけ持つ（SIGN-5）。
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct VerifierConfig {
+    issuer: VerifyIssuer,
+    audience: VerifyAudience,
+    kind: TokenKind,
+    alg: SigningAlg,
+}
+
+impl VerifierConfig {
+    pub(crate) fn new(
+        issuer: VerifyIssuer,
+        audience: VerifyAudience,
+        kind: TokenKind,
+        alg: SigningAlg,
+    ) -> Self {
+        Self {
+            issuer,
+            audience,
+            kind,
+            alg,
+        }
+    }
+
+    pub(crate) fn issuer(&self) -> &VerifyIssuer {
+        &self.issuer
+    }
+
+    pub(crate) fn audience(&self) -> &VerifyAudience {
+        &self.audience
+    }
+
+    pub(crate) fn kind(&self) -> TokenKind {
+        self.kind
+    }
+
+    pub(crate) fn alg(&self) -> SigningAlg {
+        self.alg
+    }
+
+    /// 期待する `typ`。種別から引く（対応表は `TokenKind::typ` の 1 か所。SIGN-9）。
+    pub(crate) fn expected_typ(&self) -> &'static str {
+        self.kind.typ()
+    }
+}
+
+/// 拒否の区分。入力の値は運ばない。区分は後続の段で足す。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VerifyRejection {
+    /// ヘッダの `alg` が、登録の方式と一致しない（SIGN-5・SIGN-6）。
+    AlgNotAllowed,
+    /// トークンの形が崩れている（部の数・base64url・JSON・重複キー）。SIGN-5 の表に無い区分で、綴りは人の確認待ち〔提案〕。
+    Malformed,
+    /// `kid` が無い・空・鍵の集合に無い（SIGN-5）。
+    UnknownKid,
+    /// `kid` の指す鍵の方式が、登録の方式と違う（SIGN-5・SIGN-6）。
+    KeyAlgMismatch,
+    /// 署名が合わない・長さが合わない・空（SIGN-5）。署名の部が base64url として不正（非正準を含む）な場合は `Malformed`。
+    BadSignature,
+    /// `iss` が設定の期待値と完全一致しない（SIGN-5）。
+    IssMismatch,
+    /// `aud` が設定の期待値を含まない（SIGN-5）。
+    AudMismatch,
+    /// `exp` を過ぎている（`now >= exp`。SIGN-5・SIGN-17。許容幅は置かない）。
+    Expired,
+}
+
+impl VerifyRejection {
+    /// 外へ出す理由の綴り。固定の文字列だけで、入力の値は運ばない。区分を足すときはこの `match` も伸ばす。
+    pub(crate) fn reason(self) -> &'static str {
+        match self {
+            Self::AlgNotAllowed => "alg_not_allowed",
+            Self::Malformed => "malformed",
+            Self::UnknownKid => "unknown_kid",
+            Self::KeyAlgMismatch => "key_alg_mismatch",
+            Self::BadSignature => "bad_signature",
+            Self::IssMismatch => "iss_mismatch",
+            Self::AudMismatch => "aud_mismatch",
+            Self::Expired => "expired",
+        }
+    }
+}
+
+impl fmt::Debug for VerifyRejection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::AlgNotAllowed => "AlgNotAllowed",
+            Self::Malformed => "Malformed",
+            Self::UnknownKid => "UnknownKid",
+            Self::KeyAlgMismatch => "KeyAlgMismatch",
+            Self::BadSignature => "BadSignature",
+            Self::IssMismatch => "IssMismatch",
+            Self::AudMismatch => "AudMismatch",
+            Self::Expired => "Expired",
+        })
+    }
+}
+
+/// 許可する署名方式。登録の方式 1 つだけで、要素数を型で固定する（SIGN-5）。
+/// 作る口は [`VerifierConfig::allowlist`] だけで、ヘッダ・JWKS・discovery から導く口は置かない（SIGN-6）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct AlgAllowlist {
+    alg: SigningAlg,
+}
+
+impl AlgAllowlist {
+    /// ヘッダの `alg` を登録の方式の綴りと完全一致で照合する。一致したときは設定側の方式を返す。
+    pub(crate) fn check(&self, header_alg: &str) -> Result<SigningAlg, VerifyRejection> {
+        if header_alg == self.alg.header_name() {
+            Ok(self.alg)
+        } else {
+            Err(VerifyRejection::AlgNotAllowed)
+        }
+    }
+}
+
+impl AlgAllowlist {
+    /// compact のトークンのヘッダの `alg` を取り出し、[`Self::check`] に渡す。鍵・`kid`・署名の部は見ない。
+    /// `Ok` は「`alg` の段を通った」だけで、トークンの受理ではない（検証は後続の段。ACPT-7）。
+    pub(crate) fn check_compact(&self, token: &str) -> Result<SigningAlg, VerifyRejection> {
+        let alg = header_alg(token)?;
+        self.check(&alg)
+    }
+}
+
+/// ヘッダの最上位の `alg`（エスケープを解いた文字列）。欠落・文字列でない値は `AlgNotAllowed`、形の崩れは `Malformed`。
+/// 署名の部は空でもここでは見ない（`none` を `alg_not_allowed` に落とす）。
+fn header_alg(token: &str) -> Result<String, VerifyRejection> {
+    parse_header(token)?
+        .alg
+        .ok_or(VerifyRejection::AlgNotAllowed)
+}
+
+/// ヘッダの `alg`・`kid`（エスケープを解いた文字列。欠落・文字列でない値は `None`）。
+struct ParsedHeader {
+    alg: Option<String>,
+    kid: Option<String>,
+}
+
+/// 部が 3 つちょうどのトークンのヘッダを 1 回の走査で解析する。形の崩れは `Malformed`。
+fn parse_header(token: &str) -> Result<ParsedHeader, VerifyRejection> {
+    let mut parts = token.split('.');
+    let (Some(h), Some(_), Some(_), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(VerifyRejection::Malformed);
+    };
+    let bytes = crate::dpop::base64url::decode(h.as_bytes()).ok_or(VerifyRejection::Malformed)?;
+    let text = core::str::from_utf8(&bytes).map_err(|_| VerifyRejection::Malformed)?;
+    let members =
+        crate::dpop::json_shape::top_level_members(text).ok_or(VerifyRejection::Malformed)?;
+    let get = |name: &str| {
+        members
+            .iter()
+            .find(|m| m.key == name)
+            .and_then(|m| crate::dpop::json_shape::decode_string(m.raw))
+    };
+    Ok(ParsedHeader {
+        alg: get("alg"),
+        kid: get("kid"),
+    })
+}
+
+impl VerifierConfig {
+    /// 登録の方式だけの許可リスト（SIGN-5・SIGN-6）。
+    pub(crate) fn allowlist(&self) -> AlgAllowlist {
+        AlgAllowlist { alg: self.alg }
+    }
+}
+
+#[cfg(test)]
+macro_rules! assert_not_impl {
+    ($t:ty: $($bound:tt)+) => {
+        const _: fn() = || {
+            trait AmbiguousIfImpl<A> {
+                fn some_item() {}
+            }
+            impl<T: ?Sized> AmbiguousIfImpl<()> for T {}
+            impl<T: ?Sized + $($bound)+> AmbiguousIfImpl<u8> for T {}
+            let _ = <$t as AmbiguousIfImpl<_>>::some_item;
+        };
+    };
+}
+
+#[cfg(test)]
+mod allowlist_tests;
+#[cfg(test)]
+mod claims_mismatch_tests;
+mod claims_stage;
+#[cfg(test)]
+mod claims_stage_tests;
+#[cfg(test)]
+mod config_tests;
+#[cfg(test)]
+mod exp_boundary_tests;
+#[cfg(test)]
+mod forged_alg_tests;
+#[cfg(test)]
+mod header_stage_tests;
+#[cfg(test)]
+mod key_mixup_tests;
+mod signature_stage;
+#[cfg(test)]
+mod signature_stage_tests;

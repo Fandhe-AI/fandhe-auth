@@ -4,7 +4,9 @@
 use fandhe_auth_secret::SecretString;
 
 use super::client_name::RejectionReason;
-use super::lifetime_limit::CommonLifetimeMax;
+use super::lifetime_limit::{
+    CommonLifetimeMax, FirstPartyRpLifetimeMax, StatelessExceptionLifetimeMax,
+};
 use super::load::{
     LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError,
     RegistrationValue as V, UnknownItem, load_registrations as load_with_limit,
@@ -16,7 +18,12 @@ use crate::signing_alg::SigningAlg;
 fn load_registrations(
     entries: Vec<RegistrationEntry>,
 ) -> Result<LoadedRegistrations, RegistrationLoadError> {
-    load_with_limit(entries, CommonLifetimeMax::new(u64::MAX))
+    load_with_limit(
+        entries,
+        CommonLifetimeMax::new(u64::MAX),
+        FirstPartyRpLifetimeMax::new(u64::MAX),
+        StatelessExceptionLifetimeMax::new(u64::MAX),
+    )
 }
 
 // SECR-23: 秘密値らしい固定値をコミットしないため、試験の値は実行時に組み立てる。
@@ -52,10 +59,11 @@ fn required(id: &str) -> Vec<(&'static str, V)> {
         ("declared_max_lifetime_secs", V::Integer(22)),
         ("dpop_required", V::Flag(false)),
         ("first_party_rp", V::Flag(true)),
+        ("stateless_verification_only", V::Flag(false)),
     ]
 }
 
-const REQUIRED_NAMES: [&str; 10] = [
+const REQUIRED_NAMES: [&str; 11] = [
     "client_id",
     "client_name",
     "client_type",
@@ -66,6 +74,7 @@ const REQUIRED_NAMES: [&str; 10] = [
     "declared_max_lifetime_secs",
     "dpop_required",
     "first_party_rp",
+    "stateless_verification_only",
 ];
 
 fn failure_of(items: Vec<(&str, V)>) -> LoadFailure {
@@ -242,7 +251,7 @@ fn unknown_repeated_and_duplicate_client_id_are_rejected() {
     items.push(("no_such_item", t("n")));
     assert_eq!(
         failure_of(items),
-        LoadFailure::UnknownItem(UnknownItem::new(10))
+        LoadFailure::UnknownItem(UnknownItem::new(11))
     );
     let mut items = required("a");
     items.push(("dpop_required", V::Flag(true)));
@@ -587,7 +596,7 @@ fn ocl3_ten_unknown_items_are_rejected_without_their_names() {
         items.push((name, t("v")));
         assert_eq!(
             unknown_text(items),
-            "registration 0: unknown item at position 10 (name withheld)"
+            "registration 0: unknown item at position 11 (name withheld)"
         );
     }
 }
@@ -613,7 +622,7 @@ fn unknown_item_names_are_never_retained_or_printed() {
         let e = load_registrations(vec![entry(items)]).err().unwrap();
         assert_eq!(
             e.to_string(),
-            "registration 0: unknown item at position 10 (name withheld)"
+            "registration 0: unknown item at position 11 (name withheld)"
         );
         if !name.is_empty() {
             for out in [format!("{e}"), format!("{e:?}")] {
@@ -623,7 +632,7 @@ fn unknown_item_names_are_never_retained_or_printed() {
         let LoadFailure::UnknownItem(u) = e.failure() else {
             panic!("expected UnknownItem");
         };
-        assert_eq!(u.position(), 10);
+        assert_eq!(u.position(), 11);
     }
 }
 

@@ -3,7 +3,7 @@
 
 use super::CLIENT_REGISTRATION_ITEM_NAMES;
 
-const EXPECTED: [&str; 17] = [
+const EXPECTED: [&str; 18] = [
     "client_id",
     "client_type",
     "redirect_uris",
@@ -21,6 +21,7 @@ const EXPECTED: [&str; 17] = [
     "first_party_rp",
     "introspect_audiences",
     "client_name",
+    "stateless_verification_only",
 ];
 
 #[test]

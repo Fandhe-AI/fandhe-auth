@@ -62,7 +62,7 @@ ld_expect db sqlx-zz-synthetic
 ld_expect runtime tokio-zz-synthetic
 ld_expect host fandhe-zz-synthetic
 ld_expect "" aws-sdkx google faceboo twitte xaws-sdk-a xgoogle-a xfacebook xtwitter xazure_a xfandhe-auth-plugin-a xfandhe-backend-a xsqlx-a xtokio-a
-# lint.sh の実行の試験（#5164）: cargo と各検査（check-crate-deps.sh・check-openssl-vendored.sh・check-lib-deps.sh・check-db-deps.sh・check-openssl-roots.sh・check-openssl-direct.sh・check-jwt-backend.sh・check-license-exceptions.sh）をスタブにし、
+# lint.sh の実行の試験（#5164）: cargo と各検査（check-crate-deps.sh・check-openssl-vendored.sh・check-lib-deps.sh・check-db-deps.sh・check-openssl-roots.sh・check-openssl-direct.sh・check-jwt-backend.sh・check-jwt-features.sh・check-license-exceptions.sh・check-core-deps.sh）をスタブにし、
 # どれも 0 なら lint.sh も 0、どれか 1 つが 1・2 を返すと lint.sh も失敗する。
 # 呼び出しが消える・`if false`・直前の `exit 0`・ヒアドキュメントで囲まれた形・`|| true` で効かなくなる変更を検出する。
 # `set +e` は検出しない（呼び出しが lint.sh の最後の行のとき、終了コードがそのまま返り挙動が変わらないため）。
@@ -70,7 +70,7 @@ ld_lint="${work_dir}/lint-fx"
 mkdir -p "${ld_lint}/scripts" "${ld_lint}/bin"
 cp "${HOOKS_DIR}/../lint.sh" "${HOOKS_DIR}/../lib.sh" "${ld_lint}/scripts/"
 # スタブは STUB_TARGET が自分の名前のときだけ STUB_RC で終わり、それ以外は 0 で終わる。
-for ld_s in check-crate-deps check-openssl-vendored check-lib-deps check-db-deps check-openssl-roots check-openssl-direct check-jwt-backend check-license-exceptions; do
+for ld_s in check-crate-deps check-openssl-vendored check-lib-deps check-db-deps check-openssl-roots check-openssl-direct check-jwt-backend check-jwt-features check-license-exceptions check-core-deps; do
   # shellcheck disable=SC2016 # スタブ内で展開させるため単引用符のままにする
   printf '#!/usr/bin/env bash\n[ "${STUB_TARGET:-}" = "%s" ] && exit "${STUB_RC:-0}"\nexit 0\n' "${ld_s}" > "${ld_lint}/scripts/${ld_s}.sh"
 done
@@ -85,7 +85,7 @@ if [ "${ld_got}" -eq 0 ]; then
 else
   fail "lint.sh: all checks exit 0 -> lint.sh exit 0" "got ${ld_got}"
 fi
-for ld_s in check-crate-deps check-openssl-vendored check-lib-deps check-db-deps check-openssl-roots check-openssl-direct check-jwt-backend check-license-exceptions; do
+for ld_s in check-crate-deps check-openssl-vendored check-lib-deps check-db-deps check-openssl-roots check-openssl-direct check-jwt-backend check-jwt-features check-license-exceptions check-core-deps; do
   for ld_rc in 1 2; do
     ld_got=0
     PATH="${ld_lint}/bin:${PATH}" STUB_TARGET="${ld_s}" STUB_RC="${ld_rc}" "${HOOK_BASH}" "${ld_lint}/scripts/lint.sh" > /dev/null 2>&1 || ld_got=$?
@@ -102,6 +102,13 @@ if grep -Fxq '"${DIR}/check-lib-deps.sh"' "${HOOKS_DIR}/../lint.sh"; then
   pass "lint.sh calls check-lib-deps.sh as a bare command line"
 else
   fail "lint.sh calls check-lib-deps.sh as a bare command line" "line not found in scripts/lint.sh"
+fi
+# lint.sh が check-core-deps.sh を呼ぶこと（TASK-659 5/8・DPOL-1）。上と同じ形（行全体の一致）。
+# shellcheck disable=SC2016 # lint.sh の行をそのまま（展開せず）探す
+if grep -Fxq '"${DIR}/check-core-deps.sh"' "${HOOKS_DIR}/../lint.sh"; then
+  pass "lint.sh calls check-core-deps.sh as a bare command line"
+else
+  fail "lint.sh calls check-core-deps.sh as a bare command line" "line not found in scripts/lint.sh"
 fi
 # lint.sh が check-db-deps.sh を呼ぶこと（TASK-663 4/4・DPOL-7）。上と同じ形（行全体の一致）。
 # shellcheck disable=SC2016 # lint.sh の行をそのまま（展開せず）探す
@@ -131,6 +138,37 @@ if grep -Fxq '"${DIR}/check-jwt-backend.sh"' "${HOOKS_DIR}/../lint.sh"; then
 else
   fail "lint.sh calls check-jwt-backend.sh as a bare command line" "line not found in scripts/lint.sh"
 fi
+# lint.sh が check-jwt-features.sh を呼ぶこと（TASK-669 4/4・DPOL-17）。上と同じ形（行全体の一致）。
+# shellcheck disable=SC2016 # lint.sh の行をそのまま（展開せず）探す
+if grep -Fxq '"${DIR}/check-jwt-features.sh"' "${HOOKS_DIR}/../lint.sh"; then
+  pass "lint.sh calls check-jwt-features.sh as a bare command line"
+else
+  fail "lint.sh calls check-jwt-features.sh as a bare command line" "line not found in scripts/lint.sh"
+fi
+# ci.yml の lint ジョブが cargo-deny の導入と make rsa-absent を呼ぶこと（TASK-669 4/4・DPOL-18）。step の削除を検出する（ci-needs は検出しない）。
+ci_lint_job="$(awk '/^  lint:$/{f=1;next} f&&/^  [a-z][a-z-]*:$/{exit} f' "${HOOKS_DIR}/../../.github/workflows/ci.yml")"
+for ci_run in "run: scripts/install-cargo-deny.sh" "run: make rsa-absent"; do
+  if printf '%s\n' "${ci_lint_job}" | grep -Fxq "        ${ci_run}"; then
+    pass "ci.yml lint job has '${ci_run}'"
+  else
+    fail "ci.yml lint job has '${ci_run}'" "step line not found in the lint job"
+  fi
+done
+# install-cargo-deny.sh は取得の前に環境の誤りを終了コード 2 で止める（ネットワークは使わない）。
+ic_sh="${HOOKS_DIR}/../install-cargo-deny.sh"
+ic_tmp="$(mktemp -d)"
+ic_ok_sha="$(printf '%064d' 0)"
+ic_case() { # <名前> <期待> <VERSION> <SHA256>
+  local ic_got=0
+  CARGO_DENY_VERSION="$3" CARGO_DENY_SHA256="$4" RUNNER_TEMP="${ic_tmp}" GITHUB_PATH="${ic_tmp}/path" \
+    "${HOOK_BASH}" "${ic_sh}" > /dev/null 2>&1 || ic_got=$?
+  if [ "${ic_got}" -eq "$2" ]; then pass "install-cargo-deny.sh: $1 -> exit $2"; else fail "install-cargo-deny.sh: $1 -> exit $2" "got ${ic_got}"; fi
+}
+ic_case "missing version" 2 "" "${ic_ok_sha}"
+ic_case "missing sha256" 2 "0.19.8" ""
+ic_case "invalid version" 2 "0.19" "${ic_ok_sha}"
+ic_case "invalid sha256" 2 "0.19.8" "xyz"
+rm -rf "${ic_tmp}"
 # lint.sh が check-license-exceptions.sh を呼ぶこと（TASK-673 3/6・DPOL-22・DPOL-24）。上と同じ形（行全体の一致）。
 # shellcheck disable=SC2016 # lint.sh の行をそのまま（展開せず）探す
 if grep -Fxq '"${DIR}/check-license-exceptions.sh"' "${HOOKS_DIR}/../lint.sh"; then
@@ -324,7 +362,7 @@ ld_pf=""
 rm -rf "${ld_fx}/co-glob-probe"
 
 # (9) check-core-deps.sh（TASK-659 2/8・DPOL-1）: core だけの木を DPOL-1 の分類の行で検査する。同じ使い捨ての workspace で流す。
-cp "${HOOKS_DIR}/../check-core-deps.sh" "${ld_fx}/scripts/"
+cp "${HOOKS_DIR}/../check-core-deps.sh" "${HOOKS_DIR}/../search-llm-deny.txt" "${ld_fx}/scripts/"
 # cd_run <名前> <期待の終了状態> [期待する出力の断片] [引数...]
 cd_run() {
   local name="$1" want="$2" frag="${3-}" rc=0 out
@@ -389,5 +427,30 @@ sed -i.bak '/host|family|fandhe-/d' "${ld_fx}/scripts/check-lib-deps.sh"
 cd_run "cannot inspect: frontend row removed from the table" 2 "no rows in the derived table"
 mv "${ld_fx}/scripts/check-lib-deps.sh.bak" "${ld_fx}/scripts/check-lib-deps.sh"
 rm -f "${ld_fx}/scripts/check-lib-deps.sh.bak"
+
+# SECR-28（TASK-521 2/4）: 検索・LLM の表。偽 crate fx-openai-x の直接・推移は 1、語の境界の外の名前は 0、表が壊れていれば 2。
+mkdir -p "${ld_fx}/crates/fx-openai-x/src" "${ld_fx}/crates/enrollment/src"
+printf '[package]\nname = "fx-openai-x"\nversion = "0.0.0"\nedition = "2021"\n' > "${ld_fx}/crates/fx-openai-x/Cargo.toml"
+: > "${ld_fx}/crates/fx-openai-x/src/lib.rs"
+printf '[package]\nname = "enrollment"\nversion = "0.0.0"\nedition = "2021"\n' > "${ld_fx}/crates/enrollment/Cargo.toml"
+: > "${ld_fx}/crates/enrollment/src/lib.rs"
+ld_write core '[dependencies]
+fx-openai-x = { path = "../fx-openai-x" }'
+cd_run "SECR-28 NG: direct search/LLM dependency" 1 "violation: fandhe-auth-core -> fx-openai-x [secr28:llm-api]"
+printf '[package]\nname = "mid"\nversion = "0.0.0"\nedition = "2021"\n[dependencies]\nfx-openai-x = { path = "../fx-openai-x" }\n' > "${ld_fx}/crates/mid/Cargo.toml"
+ld_write core '[dependencies]
+mid = { path = "../mid" }'
+cd_run "SECR-28 NG: transitive search/LLM dependency" 1 "[secr28:llm-api]"
+ld_write core '[dependencies]
+enrollment = { path = "../enrollment" }'
+cd_run "SECR-28 OK: name that only contains llm inside a word" 0 "scan fandhe-auth-core (SECR-28): 0"
+ld_write core ""
+printf 'llm-api|regex|openai\n' >> "${ld_fx}/scripts/search-llm-deny.txt"
+cd_run "SECR-28 cannot inspect: unknown kind in the deny table" 2 "unknown kind"
+cp "${HOOKS_DIR}/../search-llm-deny.txt" "${ld_fx}/scripts/"
+rm -f "${ld_fx}/scripts/search-llm-deny.txt"
+cd_run "SECR-28 cannot inspect: deny table missing" 2 "deny table missing"
+cp "${HOOKS_DIR}/../search-llm-deny.txt" "${ld_fx}/scripts/"
+printf '[package]\nname = "mid"\nversion = "0.0.0"\nedition = "2021"\n[dependencies]\n%s = { path = "../%s" }\n' "${ld_bad}" "${ld_bad}" > "${ld_fx}/crates/mid/Cargo.toml"
 
 finish "part 12"

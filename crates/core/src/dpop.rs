@@ -42,6 +42,7 @@ use core::fmt;
 mod ath;
 pub(crate) mod base64url;
 mod claims;
+pub(crate) use claims::parse_integer;
 mod cnf;
 mod compact;
 #[cfg(test)]
@@ -89,7 +90,7 @@ mod front_half_tests;
 mod header;
 mod htu;
 mod iat;
-mod json_shape;
+pub(crate) mod json_shape;
 mod jwk;
 mod limits;
 #[cfg(test)]
@@ -117,6 +118,7 @@ mod response_word;
 #[cfg(test)]
 mod rfc9449_kat_tests;
 mod signature;
+pub(crate) use signature::{Es256VerifyPort, SignatureRejected, UNCOMPRESSED_POINT_LEN};
 #[cfg(test)]
 mod test_support;
 pub(crate) mod thumbprint;

@@ -27,13 +27,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "fandhe-auth-core"
+version = "0.0.1"
+dependencies = [
+ "fandhe-auth-secret",
+ "psl",
+ "subtle",
+]
+
+[[package]]
 name = "fandhe-auth-secret"
-version = "0.0.0"
+version = "0.0.1"
 
 [[package]]
 name = "fandhe-auth-trial-deps-fuzz"
 version = "0.0.0"
 dependencies = [
+ "fandhe-auth-core",
  "fandhe-auth-secret",
  "libfuzzer-sys",
 ]
@@ -82,6 +92,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "psl"
+version = "2.1.278"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a389ccc4db30e33615745df51ee7462554c95526b733c449030cb429db8e44df"
+dependencies = [
+ "psl-types",
+]
+
+[[package]]
+name = "psl-types"
+version = "2.0.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33cb294fe86a74cbcf50d4445b37da762029549ebeea341421c7c70370f86cac"
+
+[[package]]
 name = "r-efi"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -92,3 +117,9 @@ name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+
+[[package]]
+name = "subtle"
+version = "2.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"

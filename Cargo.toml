@@ -8,6 +8,7 @@
 # （D-2026-11-20-3）。判定の記録は docs/interim/README.md の「backend の切り出しの記録」の判定の欄
 # （判定 (1)〜(4)）にあり、人が記入する。この注記は判定の根拠ではない。
 # 最初のリリースから除く仕組みは未決（Q-2026-11-20-1）。
+# （→ 2026-12-21 #6510: D-2026-12-09-2 の (3)(P-20) により、段階 1 以外は各 Cargo.toml に publish = false を直書きし、check-crate-deps.sh が表の区分と照合する）
 # TASK-3 (4/6): 同梱 Plugin（外部ログイン Plugin の OIDC 共通部品）は段階 1 のメンバーとして
 # crates/plugin-oidc に置く。本体には含めない（LIB-14・PLG-26）。名前 fandhe-auth-plugin-oidc は
 # D-2026-11-20-2 で決まった。crates.io の空きは未照会で、公開するかは別に決める（同決定）。
@@ -57,7 +58,7 @@ members = [
 exclude = ["crates/trial-deps/fuzz"]
 
 [workspace.package]
-version = "0.0.0"
+version = "0.0.1"
 # MSRV は 1.100、edition は 2024（利用者の決定 D-2026-11-20-12）。MSRV の値は CI も読む
 # （scripts/msrv.sh。.github/workflows/ci.yml の build-test・lint・it-db-ci・api-diff が scripts/install-msrv.sh 経由で入れる）ので、変えるときはここだけを直す。
 edition = "2024"

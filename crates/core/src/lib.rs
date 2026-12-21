@@ -13,11 +13,13 @@
 //!   [`external_login`]（外部ログインの開始の入口）・[`plugin_registry`]（Plugin の登録簿の入口）・[`host_authorizer`]（組込み先の認可のポートの契約と誤りの型）・
 //!   [`outbound_http`]（外向き通信の口の契約と誤りの型）・[`auth_event_sink`]（イベント・監査の送出のポート）・[`signing_alg`]（署名方式
 //!   〔ES256 既定・RS256 互換〕の型と登録の指定からの選択）・[`ui_safety`]（画面が守る安全条件の型。描画そのものは持たない。LIB-1）。
+//!   検証部の設定の型は crate 内の `jws_verify` に置く（仮称・人の確認待ち。TASK-353 1/8）。
 //! - [`db_contract`]: 認証 DB の契約 trait の置き場。core の module とする案は 2026-12-01 に利用者から委任を受けた主エージェントの案で、
 //!   決定ではなく spec に記録なし（DPOL-38 は〔提案〕として許す〔検討中〕）。module 名は仮称。
 //! - [`rp_config`]: RP の設定の環境区分の型と、開発の区分の検査・本番の区分の受理の条件（一部。残りは TASK-197 の後続。crate 内。`PKEY-17`）。プロファイルの設定値（`PKEY-17`）と、拒否したときに起動しない実行（`PKEY-17`〜`PKEY-19`）は組込み先。
 //!   不明な値の扱い（設定の文字列の読み込みを組込み先に任せる）は 2026-12-01 の利用者の決定で、spec に記録なし。
 //! - `client_registry`: 登録済みクライアントの登録の項目の型・項目名の一覧・静的な設定からの読み込み、表示名の検査（`OCL-63`）。crate 内にとどめる。
+//! - `csrf_gate`: CSRF の Gate の判定（`CSRF-1`）の入出力の型・判定（パス除外の完全一致を含む）・判定表。置き場が core であることは `D-2026-12-19-4` の (3)(a) で決まった。module 名は仮称で、crate 内にとどめる（TASK-523）。
 //! - `unicode_text`: 表示名の検査に使う Unicode 18.0.0 の判定（拒否する符号位置・前後の空白・NFC）。crate 内にとどめる。
 //!
 
@@ -88,15 +90,31 @@ pub mod auth_event_sink;
     )
 )]
 mod client_registry;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until the module name and publicity are confirmed by a human; the decision lands in TASK-523 2/8 and 3/8"
+    )
+)]
+mod csrf_gate;
 pub mod db_contract;
 #[cfg_attr(
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until placement (LIB-15 / crate-amth) and publicity are decided by a human; callers land in TASK-764 2/10 onward"
+        reason = "crate-private until placement (LIB-15 / crate-amth) and publicity are decided by a human; callers land in TASK-764 3/10 onward"
     )
 )]
 mod delivered_code;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until placement (LIB-15 / crate-provider) and publicity are decided by a human; the remaining start steps land in TASK-411 2/8-8/8"
+    )
+)]
+mod device_authorization;
 #[cfg_attr(
     not(test),
     expect(
@@ -137,6 +155,14 @@ mod jws_issue;
     not(test),
     expect(
         dead_code,
+        reason = "crate-private until placement (LIB-15) is decided by a human; callers land in later TASK-353 steps and TASK-354"
+    )
+)]
+mod jws_verify;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
         reason = "crate-private until placement (LIB-15) and publicity are decided by a human; callers land in later TASK-504 steps and the owning TASKs"
     )
 )]
@@ -162,6 +188,10 @@ mod passkey_state;
 mod passkey_state_tests;
 pub mod plugin_registry;
 pub mod ports;
+#[cfg(test)]
+pub(crate) mod purity_frame;
+#[cfg(test)]
+mod purity_tests;
 pub mod recovery_input;
 pub mod recovery_notice;
 pub mod recovery_screen;
