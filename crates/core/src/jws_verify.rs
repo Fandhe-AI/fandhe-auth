@@ -6,7 +6,8 @@
 //! （SIGN-6・RFC 8725 3.1。`Default`・`FromStr`・`Deserialize`・setter・検証を外す設定も置かない。DPOL-28）。
 //! 範囲外: ヘッダの解析・後続の段で足す拒否の区分（`VerifyRejection` は足した分のみ）・`exp`・署名の口。
 //! 許可リスト（`AlgAllowlist`）は設定の登録の方式 1 つだけを持ち、作る口は `VerifierConfig::allowlist` の 1 つ（TASK-353 の 2/8）。
-//! TODO(#503): `none`・HS 系・`alg` 書き換えの拒否。
+//! ヘッダの段（TASK-353 の 3/8）: compact のトークンからヘッダの `alg` だけを取り出して許可リストと照合する。`none`・HS 系・
+//! `alg` の書き換えは `alg_not_allowed`（SIGN-5）。署名の部・`kid`・鍵は見ない（TODO(#504)）。
 //! TODO(#505): `iss`・`aud`・期限切れ。TODO(#506): `exp` の境界。
 //! 置き場と名前は提案で、人の確認待ち（`LIB-15`・`D-2026-12-03-20`）。この型があっても
 //! SIGN-5・SIGN-6・SIGN-17 を満たしたことにはならない（ACPT-7）。
@@ -129,12 +130,25 @@ impl VerifierConfig {
 pub(crate) enum VerifyRejection {
     /// ヘッダの `alg` が、登録の方式と一致しない（SIGN-5・SIGN-6）。
     AlgNotAllowed,
+    /// トークンの形が崩れている（部の数・base64url・JSON・重複キー）。SIGN-5 の表に無い区分で、綴りは人の確認待ち〔提案〕。
+    Malformed,
+}
+
+impl VerifyRejection {
+    /// 外へ出す理由の綴り。固定の文字列だけで、入力の値は運ばない。区分を足すときはこの `match` も伸ばす。
+    pub(crate) fn reason(self) -> &'static str {
+        match self {
+            Self::AlgNotAllowed => "alg_not_allowed",
+            Self::Malformed => "malformed",
+        }
+    }
 }
 
 impl fmt::Debug for VerifyRejection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::AlgNotAllowed => "AlgNotAllowed",
+            Self::Malformed => "Malformed",
         })
     }
 }
@@ -155,6 +169,35 @@ impl AlgAllowlist {
             Err(VerifyRejection::AlgNotAllowed)
         }
     }
+}
+
+impl AlgAllowlist {
+    /// compact のトークンのヘッダの `alg` を取り出し、[`Self::check`] に渡す。鍵・`kid`・署名の部は見ない。
+    /// `Ok` は「`alg` の段を通った」だけで、トークンの受理ではない（検証は後続の段。ACPT-7）。
+    pub(crate) fn check_compact(&self, token: &str) -> Result<SigningAlg, VerifyRejection> {
+        let alg = header_alg(token)?;
+        self.check(&alg)
+    }
+}
+
+/// ヘッダの最上位の `alg`（エスケープを解いた文字列）。欠落・文字列でない値は `AlgNotAllowed`、形の崩れは `Malformed`。
+/// 署名の部は空でもここでは見ない（`none` を `alg_not_allowed` に落とす）。
+fn header_alg(token: &str) -> Result<String, VerifyRejection> {
+    let mut parts = token.split('.');
+    let (Some(h), Some(_), Some(_), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(VerifyRejection::Malformed);
+    };
+    let bytes = crate::dpop::base64url::decode(h.as_bytes()).ok_or(VerifyRejection::Malformed)?;
+    let text = core::str::from_utf8(&bytes).map_err(|_| VerifyRejection::Malformed)?;
+    let members =
+        crate::dpop::json_shape::top_level_members(text).ok_or(VerifyRejection::Malformed)?;
+    members
+        .iter()
+        .find(|m| m.key == "alg")
+        .and_then(|m| crate::dpop::json_shape::decode_string(m.raw))
+        .ok_or(VerifyRejection::AlgNotAllowed)
 }
 
 impl VerifierConfig {
@@ -182,3 +225,7 @@ macro_rules! assert_not_impl {
 mod allowlist_tests;
 #[cfg(test)]
 mod config_tests;
+#[cfg(test)]
+mod forged_alg_tests;
+#[cfg(test)]
+mod header_stage_tests;

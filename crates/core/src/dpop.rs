@@ -89,7 +89,7 @@ mod front_half_tests;
 mod header;
 mod htu;
 mod iat;
-mod json_shape;
+pub(crate) mod json_shape;
 mod jwk;
 mod limits;
 #[cfg(test)]
