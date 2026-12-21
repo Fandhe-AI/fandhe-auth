@@ -43,3 +43,12 @@
 - 流した試験（2026-12-21、`-- --ignored`）: `storage_dump_m4_2_pg`・`storage_dump_pg`・`storage_dump_m25_1_pg` がいずれも passed・failed 0。出力は件数と固定の語だけ。
 - 範囲外と追跡先: client secret の `argon2` を変えていない確認は #742、確認コードを含む流れは `TASK-257`、「全体」の発行・表示の形は未決（発行・表示の TASK で決める）、NIST の原文の確かめは `D-2026-12-19-5` の (5)(a)。
 - この合格は〔仮想〕の参照実装での確かめで、`SECR-2`・`SECR-3`・`SECR-4` を満たした・確定にしたことにはならない（`ACPT-7`・`CG-2`）。
+
+## TASK-505 6/6（#742）client secret の argon2 を変えていないことの確かめ（分母 8 は変えない）
+
+- 確かめた範囲: TASK-505 の 5 本のマージ（#7424・#7429・#7434・#7436・#7440）のどれも、`crates/core/src/client_registry` と `docs/records/task-507-client-secret.md` に触れていない（コミットごとの変更ファイル 0 件）。`TASK-505` 1/6 の親から確かめた時点の HEAD までの同じ範囲の差分も 0 件。`client_registry` に鍵なし SHA-256 の型（`KeylessSha256Hash`・`HighEntropyKind`）の参照が 0 件で、`HighEntropyKind` に client secret の種類が無い。`Cargo.lock` に `argon2`・`password-hash` の crate が無いままである。
+- `argon2` の語を含むファイルの集合は、1/6 の親の時点から `crates/adapter-pg/src/recovery_code.rs`・`crates/adapter-pg/tests/recovery_code_pg.rs` の 2 つが増えただけで、どちらも「`recovery_codes` に argon2 の列を足すと落ちる」ことを述べるコメントで、client secret の経路ではない。
+- 流した試験（実行日 2026-12-21、試験も本番コードも手直ししていない）: `cargo test -p fandhe-auth-core --locked --lib client_registry::client_secret` が 19 passed・failed 0（`storage_form_tests`・`dump_scan_tests` の試験を含む）、`client_registry::credentials` が 2 passed・failed 0、`client_registry::load_tests` が 40 passed・failed 0。
+- 限界: 試験は argon2id の PHC 文字列の形（字句と構造）だけを見ていて、argon2 のハッシュの計算・照合はしていない（argon2 の crate は依存に無い。`task-507-client-secret.md` の 2/4・3/4）。DB の実物の表は組込み先の担当（`D-2026-10-30-1`）。
+- 範囲外と追跡先: 確認コードを含む流れは `TASK-257`、「全体」の発行・表示の形は未決（発行・表示の TASK で決める）、NIST の原文の確かめは `D-2026-12-19-5` の (5)(a)、照合の crate の採否・強さの下限は `task-507-client-secret.md` の 2/4 の人の判断事項。
+- この合格は〔仮想〕の確かめで、`SECR-2`・`SECR-3`・`SECR-4`・`SECR-8` を満たした・確定にしたことにはならない。#736 の成果物が spec とそろっているかの判定は人が行う（`ACPT-7`・`CG-2`）。
