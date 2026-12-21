@@ -1,6 +1,13 @@
-//! 各項目を触る最小の単体試験。網羅の試験は 3/6。
+//! 骨格の単体試験。最小の確認はこのファイル、段ごとの境界・拒否の表・値の秘匿は子 module（TASK-672 3/6）。
+//! 相手は `for_test` と偽の口で、解析も本物の署名も無い。件数つきの契約テストは別の TASK が持つ。
+
+use std::cell::{Cell, RefCell};
 
 use fandhe_auth_secret::SecretString;
+
+mod redaction;
+mod rejection_matrix;
+mod stages;
 
 use super::*;
 
@@ -8,15 +15,134 @@ const ISS: &str = "https://issuer.example";
 const AUD: &str = "svc";
 const NOW: i64 = 1_000;
 
-fn policy(kind: TokenKind) -> VerifierPolicy {
+const KINDS: [TokenKind; 3] = [TokenKind::Id, TokenKind::Access, TokenKind::Logout];
+const ALGS: [AllowedAlg; 2] = [AllowedAlg::Es256, AllowedAlg::Rs256];
+
+fn policy_with(kind: TokenKind, allowed: Vec<AllowedAlg>) -> VerifierPolicy {
     VerifierPolicy::new(
         ExpectedIssuer::new(ISS).unwrap(),
         ExpectedAudience::new(AUD).unwrap(),
         kind,
-        vec![AllowedAlg::Es256],
+        allowed,
         64,
     )
     .unwrap()
+}
+
+fn policy(kind: TokenKind) -> VerifierPolicy {
+    policy_with(kind, vec![AllowedAlg::Es256])
+}
+
+fn alg_name(alg: AllowedAlg) -> &'static str {
+    match alg {
+        AllowedAlg::Es256 => "ES256",
+        AllowedAlg::Rs256 => "RS256",
+    }
+}
+
+fn other_alg(alg: AllowedAlg) -> AllowedAlg {
+    match alg {
+        AllowedAlg::Es256 => AllowedAlg::Rs256,
+        AllowedAlg::Rs256 => AllowedAlg::Es256,
+    }
+}
+
+fn key_for(kid: &str, alg: AllowedAlg) -> JwkEntry {
+    JwkEntry {
+        kid: kid.into(),
+        alg: Some(alg),
+        use_sig: true,
+        kty_matches: true,
+    }
+}
+
+fn jws_with(
+    alg: &str,
+    typ: Option<&str>,
+    kid: Option<&str>,
+    entries: Vec<(String, ClaimValue)>,
+    signature: &str,
+) -> DecodedJws {
+    DecodedJws::for_test(alg, typ, kid, ClaimSet::new(entries).unwrap(), signature)
+}
+
+/// 名前のクレームを外し、値があれば足した並び。
+fn with_claim(kind: TokenKind, name: &str, value: Option<ClaimValue>) -> Vec<(String, ClaimValue)> {
+    let mut c: Vec<_> = claims(kind)
+        .into_iter()
+        .filter(|(n, _)| n != name)
+        .collect();
+    if let Some(v) = value {
+        c.push((name.to_owned(), v));
+    }
+    c
+}
+
+/// 鍵に結び付く偽の口。署名の文字列が `sig-for-<kid>` のときだけ受理し、呼び出しを数える。
+struct KeyBoundPort {
+    alg: AllowedAlg,
+    calls: Cell<usize>,
+    last_kid: RefCell<Option<String>>,
+}
+
+impl KeyBoundPort {
+    fn new(alg: AllowedAlg) -> Self {
+        Self {
+            alg,
+            calls: Cell::new(0),
+            last_kid: RefCell::new(None),
+        }
+    }
+}
+
+impl ThinJwsVerifyPort for KeyBoundPort {
+    fn alg(&self) -> AllowedAlg {
+        self.alg
+    }
+    fn verify(
+        &self,
+        key: &JwkEntry,
+        _: &SecretString,
+        signature: &SecretString,
+    ) -> Result<(), SignatureRejected> {
+        self.calls.set(self.calls.get() + 1);
+        *self.last_kid.borrow_mut() = Some(key.kid.clone());
+        if signature.expose() == format!("sig-for-{}", key.kid) {
+            Ok(())
+        } else {
+            Err(SignatureRejected)
+        }
+    }
+}
+
+/// 段 2 から 5 を通しで流す。
+fn run_with(
+    policy: &VerifierPolicy,
+    jws: DecodedJws,
+    keys: &[JwkEntry],
+    port: &dyn ThinJwsVerifyPort,
+    now: i64,
+) -> Result<AcceptedClaims, Rejection> {
+    let h = check_header(policy, jws)?;
+    let sel = select_key(h, keys)?;
+    let acc = verify_signature(sel, port)?;
+    check_claims(acc, now)
+}
+
+/// 正しい署名の `k1` の鍵・ES256 で `entries` を通す（`typ` は種別どおり）。
+fn run_valid_sig(
+    kind: TokenKind,
+    entries: Vec<(String, ClaimValue)>,
+) -> Result<AcceptedClaims, Rejection> {
+    let port = KeyBoundPort::new(AllowedAlg::Es256);
+    let j = jws_with("ES256", Some(kind.typ()), Some("k1"), entries, "sig-for-k1");
+    run_with(
+        &policy(kind),
+        j,
+        &[key_for("k1", AllowedAlg::Es256)],
+        &port,
+        NOW,
+    )
 }
 
 fn s(v: &str) -> ClaimValue {
