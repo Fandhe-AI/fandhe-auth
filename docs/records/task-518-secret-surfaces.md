@@ -131,3 +131,44 @@
 | --- | --- | --- |
 | 監査の応答と stub の記録が集まる | 1〜3 節 | （人） |
 | 集めたものを走査の入力として渡せる | 1 節（`into_surface`） | （人） |
+
+## 4/6 各面に登録簿の値を掛ける走査（#1407）
+
+〔提案〕。名前・置き場・形は仮称で、人が確認する。判定欄は（人）。値・針・本文・パスは書かない。
+
+### 1. 走査の置き場と登録簿の中身
+- 走査 A: `crates/it-harness/tests/secret_scan_surfaces.rs`（Docker 不要。`make test` で流れる）。段は `task518-stub-run`。登録簿は実行の中で作った 4 件（署名鍵の PKCS#8 全文・秘密のスカラー・その鍵で署名した client assertion・実行時の乱数 1 つ）。鍵は RP の stub のフィードの取得で実際に使う。
+- 走査 B: `crates/adapter-pg/tests/secret_scan_surfaces_pg.rs`（Docker 必須・`#[ignore]`・`make it-db`。CI には載らない）。段は `task518-db-run`。登録簿は DB のパスワード（`DbPassword`）と実行時の乱数 1 つ。
+- どちらも `post_scan` と同じ形（登録簿を `write_new` で workspace の外に書き、`read_from` で読み戻し、`registry_path` を指定して `checked_scan` に通し、`close`）。期待する種類は 6 つとも指定する。専用の照合は書かない。
+
+### 2. 一致 0 件の assert と既知の欠け
+- 対照の合格・JWT の形を含む一致 0 件・種類ごとの一致 0 件・検査不能の写像が既知の欠けと完全一致、の 4 つを assert する。終了コードは 2 で、合格とは書かない。欠けが増減すると失敗するので、状況が変われば人が見直す。
+- 走査 A の既知の欠け: `Audit`・`DbDump` の `MissingSurfaceKind` 2 件、本番の経路が何も出さない 4 つのログの経路（stdout・stderr・tracing・log）の `SurfaceEmpty` 4 件。
+- 走査 B の既知の欠け: `Log`・`DbDump`・`StubStore` の `MissingSurfaceKind` 3 件。
+
+### 3. 種類ごとの陽性の相手（試験名）
+- 走査 A: `secr23_task518_planted_value_is_found_per_kind`（`Log`・`ErrorSample`・`StubStore`・`ResultFile`・`DbDump` の受け口。植えた種類だけで当たり、終了コードは 1）。
+- 走査 B: `secr26_task518_db_surfaces_scan_with_run_registry`（`Audit`・`ErrorSample`）。
+- 一致 0 件の試験は `secr23_task518_surfaces_scan_with_run_registry`。
+
+### 4. 引き継ぎ点への答え
+- 6 種を 1 つの走査に揃えられない: `Audit` の型の辺は `adapter-pg` の試験だけ、`DbDump` の取り出しは `TASK-510`、`StubStore` の辺は `adapter-pg` に無い（許可表は変えない）。2 つに分けた。`allow_empty`・詰め物・期待する種類の削除は使わない。
+- DB ダンプの受け方: 植える試験の中で `Surface::file(DbDump, ..)` を足せる形にした。本番の取り出しは `TASK-510`。
+- JWT の形: 例外の一覧は作らない。出れば検出として失敗する。登録簿に client assertion を足した。
+- core の誤りの見本: 走査 B で `StoreError`（閉じた pool への追記）に限って集めた。
+
+### 5. 未網羅と限界
+- `DbDump` は `TASK-510`。`tracing`・`log` の経路は本番の crate に出す所が無く空。stdout・stderr は捕まえる子プロセスが無い。
+- 走査 B は CI に載らない。〔仮想〕の stub と参照実装の実行で、発行者を起動した運用の試験ではない。
+- console の stub は、トークン値を返す応答を流していないので、トークンの登録は無い。
+- 面ごとの結果の最終の記録は 6/6（#1409）、console の stub の保存先は 5/6（#1408）。
+
+### 6. 人の確認が要る点
+- 名前と置き場・2 つに分けた形・既知の欠けを assert に固定した形・走査 B に `Log` を足すか・core の見本を `StoreError` に限ったこと。
+
+### 7. 受け入れ条件との対応
+| 受け入れ条件 | 当たる節 | 判定 |
+| --- | --- | --- |
+| 各面に実行時の登録簿の値を掛ける | 1・2 節 | （人） |
+| 専用の照合を書かず `TASK-500` の道具だけを使う | 1 節 | （人） |
+| 各面で一致 0 件を assert で確かめる | 2・3 節 | （人） |
