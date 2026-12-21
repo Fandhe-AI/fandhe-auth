@@ -47,4 +47,4 @@ pub(crate) fn is_standard_scope_claim_name(name: &str) -> bool {
 mod tests;
 
 #[cfg(test)]
-mod default_scope_flow_tests;
+pub(in crate::access_claims) mod default_scope_flow_tests;

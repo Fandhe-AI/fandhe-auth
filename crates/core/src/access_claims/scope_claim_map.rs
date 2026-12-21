@@ -129,6 +129,8 @@ impl ScopeClaimMapConfig {
 }
 
 #[cfg(test)]
+mod default_table_flow_tests;
+#[cfg(test)]
 mod profile_claim_flow_tests;
 #[cfg(test)]
 mod tests;
