@@ -222,7 +222,7 @@ pub mod security_headers;
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; callers land in later TASK-213 steps (#761)"
+        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; callers land in later TASK-213 steps (#761, #762)"
     )
 )]
 mod session_value;
