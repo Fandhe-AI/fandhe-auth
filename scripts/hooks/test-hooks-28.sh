@@ -175,7 +175,15 @@ ck_new "| ZZA-1 | 一部移管 | x |" "$(ck_row ZZA-1 確定 '本文だけ')"; c
 # 変更の検査は入力の 1 つ上の 01-brainstorm.md と 03-poc/ も読む（ck_mk が <親>/04-behavior ごとに作る）。
 ck_base() { ck_new "$(ck_row ZZA-1 検討中 'x')" "$(ck_row ZZA-2 確定 "${ck_marker} ${ck_ev}${ck_good}")" "$(ck_row ZZA-3 検討中 "x${ck_good}")" "| ZZX-1 | 移管 | x |"; ck_b="${ck_dir}"; }
 # ck_head <行...>: base と同じ README の head を作る
-ck_head() { ck_seq=$((ck_seq + 1)); ck_h="${work_dir}/ck-${ck_seq}/04-behavior"; ck_mk "${ck_h}" "$@"; cp "${ck_b}/README.md" "${ck_h}/README.md"; }
+# 移管行 ZZX-1 は ck_base の base にだけある。head の引数に無ければ（ck_head_nox が空のとき）自動で足し、他の試験が移管行の削除を拾わないようにする。
+ck_head_nox=""
+ck_head() {
+  ck_seq=$((ck_seq + 1)); ck_h="${work_dir}/ck-${ck_seq}/04-behavior"
+  if [ -z "${ck_head_nox}" ] && grep -q '^| ZZX-1 |' "${ck_b}"/*.md 2>/dev/null; then
+    case "$*" in *"| ZZX-1 |"*) ;; *) set -- "$@" "| ZZX-1 | 移管 | x |" ;; esac
+  fi
+  ck_mk "${ck_h}" "$@"; cp "${ck_b}/README.md" "${ck_h}/README.md"
+}
 ck_d4() { # <名前> <cwr> <stage3> <bad> <pending>
   ck_cnt "$1" confirm-without-record "$2"; ck_cnt "$1" stage3-target "$3"; ck_cnt "$1" bad-confirm-record "$4"; ck_cnt "$1" confirm-record-on-pending "$5"
 }
@@ -311,18 +319,20 @@ ck_lay; ln -s a.md "${ck_lr}/h/03-poc/l.md"; ck_run "diff: symlink under 03-poc"
 ck_lay; rm -r "${ck_lr}/h/03-poc"; ln -s ../b/03-poc "${ck_lr}/h/03-poc"; ck_run "diff: 03-poc is a symlink" 2 --base "${ck_lb}" "${ck_lh}"
 ck_lay; printf 'x\n' >> "${ck_lr}/h/01-brainstorm.md"; rm "${ck_lr}/b/01-brainstorm.md"; ck_run "diff: findings present but a target is missing" 2 --base "${ck_lb}" "${ck_lh}"
 
-# base に無い ID の追加は、新規か欠番の復活かを番号で確かめる。base の最大番号は移管行も含め、接頭辞が base に無い・最大番号以下は止める。
+# base に無い ID の追加は、新規か欠番（最大番号を含む）の復活かを履歴なしでは区別できないため、番号によらず止める。移管行の削除も止める。
 ck_new "$(ck_row ZZA-1 検討中 x)" "| ZZA-5 | 移管 | x |"; ck_b="${ck_dir}"
 ck_head "$(ck_row ZZA-1 検討中 x)" "| ZZA-5 | 移管 | x |" "$(ck_row ZZA-4 検討中 x)"
 ck_run "diff: new pending ID below a transferred maximum" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "below transfer max" 0 1 0 0
 ck_head "$(ck_row ZZA-1 検討中 x)" "| ZZA-5 | 移管 | x |" "$(ck_row ZZA-6 検討中 x)"
-ck_run "diff: new pending ID above the maximum" 0 --base "${ck_b}" "${ck_h}"; ck_d4 "above max" 0 0 0 0
+ck_run "diff: new pending ID above the maximum (revival of a deleted max is indistinguishable)" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "above max" 0 1 0 0
 ck_head "$(ck_row ZZA-1 検討中 x)" "| ZZA-5 | 移管 | x |" "$(ck_row ZZQ-1 検討中 x)"
 ck_run "diff: new pending ID with a prefix absent from base" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "new prefix" 0 1 0 0
 ck_head "$(ck_row ZZA-1 検討中 x)" "| ZZA-5 | 移管 | x |" "| ZZA-2 | 移管 | x |"
 ck_run "diff: new transfer row below the maximum" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "new xfer below max" 0 1 0 0
 ck_head "$(ck_row ZZA-1 検討中 x)" "| ZZA-5 | 移管 | x |" "| ZZA-9 | 移管 | x |"
-ck_run "diff: new transfer row above the maximum" 0 --base "${ck_b}" "${ck_h}"; ck_d4 "new xfer above max" 0 0 0 0
+ck_run "diff: new transfer row above the maximum" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "new xfer above max" 0 1 0 0
+ck_head "$(ck_row ZZA-1 検討中 x)"
+ck_run "diff: transfer row deleted" 1 --base "${ck_b}" "${ck_h}"; ck_d4 "xfer row deleted" 0 1 0 0
 
 # サブディレクトリの *.md は読まないため検査不能。空文字の引数は既定に読み替えず引数の誤り。空白・glob を含むパスも 1 語のまま扱う。
 ck_new "$(ck_row ZZA-1 検討中 x)"; mkdir "${ck_dir}/sub"; : > "${ck_dir}/sub/x.md"; ck_run "md in a subdirectory (full)" 2 "${ck_dir}"

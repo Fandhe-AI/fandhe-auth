@@ -255,8 +255,6 @@ BEGIN { FS = "\t"; init_lab(); nseed = split(ENVIRON["DIFF_WATCH_IDS"], WATCH, "
 {
   side = $1; id = $2
   if (!(id in SEEN)) { SEEN[id] = 1; IDS[++n] = id }
-  # base の最大番号は移管行も含めて取る（移管した ID より後ろの欠番を新規と読まない）。
-  if (side == "B") { split(id, pp, "-"); if (!(pp[1] in MAXN) || pp[2] + 0 > MAXN[pp[1]]) MAXN[pp[1]] = pp[2] + 0 }
   if ($3 == "xfer") { XF[side, id] = 1; XB[side, id] = $6 "\t" $7; F_[side, id] = $4; L_[side, id] = $5; next }
   S[side, id] = $3; F_[side, id] = $4; L_[side, id] = $5; K_[side, id] = $6; B[side, id] = $7
 }
@@ -307,12 +305,8 @@ END {
         if (newn == 0 || newbad > 0) fnd("confirm-without-record", file, ln, id)
       }
     } else if (b == "conf") s3 = 1
-    else if ((b == "xfer" && h != "none") && chg(id)) s3 = 1
-    else if (b == "none" && h != "none") {
-      # base に無い ID の追加（新規か欠番の復活かを番号で確かめる）。base に同じ接頭辞の行が 1 件も無い・最大番号以下の番号は区別できないため止める。
-      split(id, pp, "-")
-      if (!(pp[1] in MAXN) || pp[2] + 0 <= MAXN[pp[1]]) s3 = 1
-    }
+    else if (b == "xfer" && chg(id)) s3 = 1   # 移管行の本文変更・削除（h が none の形を含む）
+    else if (b == "none" && h != "none") s3 = 1   # base に無い ID の追加は、新規か欠番（最大番号を含む）の復活かを履歴なしでは区別できないため、番号によらず止める
     if (s3) fnd("stage3-target", file, ln, id)
   }
   # 検討中の起点の行（ACPT-7〜11）の変更は、確定行の根拠の読み方を変えるため止める。
