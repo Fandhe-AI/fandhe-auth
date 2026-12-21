@@ -191,3 +191,36 @@ cargo test -p fandhe-auth-e2e-harness --locked --test firefox_handle_less -- --i
 - 試験コード・期待・合格の条件は変えていない。make の入口は足していない（未決のまま）。
 
 未決（人が決める。Claude は決めない）: 結果の判定と成立しないブラウザの扱い、`PKEY-30` に H2 と H3 のどちらを当てるか、ケース B の作り方の確定、make の入口、`REQ-18` との関係（6/8）、Firefox（4/8）。
+
+## 13. Firefox での実行（4/8、#393。追記）
+
+1〜12 節は書き換えていない。この節は 5 節の表の Firefox の行に当たる値を置く場所で、12 節の Chrome の行とは別に残す。**今回は Firefox・geckodriver が PATH に無く、7 本とも流せていない（未検証）**。受け入れ条件の「結果を〔仮想〕の印つきで記録する」は未達で、実行は人の作業として残る。結果が出たときも〔仮想〕（`Evidence::Virtual`。`counts_as_real_device`・`counts_as_safari` は false）で、実機・Safari に数えない（`ACPT-7`・`ACPT-8`）。サーバー側の検証は `TASK-716` 待ちで主張しない。判定・「確定」ではなく、`PKEY-30` は検討中のまま。
+
+環境と流し方:
+
+| 項目 | 値 |
+| --- | --- |
+| 確認日 | 2026-12-21 |
+| source | `b8bf4c1b`（main。`crates/e2e-harness` は 2/8 の `ac38e010` から変えていない） |
+| OS | Linux |
+| Firefox | PATH に無い（`command -v firefox` が非 0） |
+| geckodriver | PATH に無い（`command -v geckodriver` が非 0） |
+| `CASE_B` | 仮置きの `NoResidentCapability`（11 節） |
+| 試みた起動 | 11 節の形で H1 の 1 本だけ（`--exact h1_resident_key_registration_firefox`） |
+
+試みの結果: 試験は `StartFailed`（`BrowserDriver`）で終了コード 101 となり、`pass` の件数は得られていない。Firefox・geckodriver の導入と PATH の変更は共有環境の変更に当たり、`docs/harness/e2e.md` の「環境変数を既定から変えた実行を記録に数える前に人に確かめる」に触れるため行っていない。pref・flag も足していない（`DPOL-30`〜`32`）。
+
+表 1（5 節の形。N/10 は 1 つも書かない）:
+
+| ブラウザ | H1 | H2 | H3 | H4-H2（成功 0 件） | H4-H3（成功 0 件） | H5-A | H5-B | H0（診断） |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Firefox | 未実行（未検証） | 未実行（未検証） | 未実行（未検証） | 未実行（未検証） | 未実行（未検証） | 未実行（未検証） | 未実行（未検証） | 未実行（未検証） |
+
+人の作業として、記録のある組み合わせ（Firefox 156〜158・geckodriver 0.37.1。`scripts/e2e-firefox.sh` の冒頭）を用意し、11 節の形で 7 本を `--exact` で 1 本ずつ流し、この表と 12 節の表 2 と同じ形の内訳を埋める。
+
+逸脱・開示:
+
+- 捨てた起動・流し直しは 0 回。試験コード・期待・合格の条件・`CASE_B`・make の入口は変えていない。
+- 9 節・11 節の「人が事前に確かめる」事項の確認の記録は、今回も見当たらない。
+
+未決（人が決める。Claude は決めない）: Firefox の実行そのもの、結果の判定と成立しないブラウザの扱い、`PKEY-30` に H2 と H3 のどちらを当てるか、ケース B の作り方の確定、make の入口、`REQ-18` との関係（6/8）、Safari・実機（5/8）。
