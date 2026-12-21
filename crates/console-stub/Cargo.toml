@@ -6,7 +6,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+# 段階 1 以外は publish を workspace から継がない（D-2026-12-09-2 の (3)(P-20)・TASK-714・#6510）。
+publish = false
 
 [lints]
 workspace = true
