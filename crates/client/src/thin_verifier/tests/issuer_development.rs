@@ -175,9 +175,17 @@ fn dev_policy(kind: TokenKind) -> VerifierPolicy {
 }
 
 fn run_dev(alg: &str, entries: Vec<(String, ClaimValue)>) -> Result<AcceptedClaims, Rejection> {
+    run_dev_sig(alg, entries, "sig-for-k1")
+}
+
+fn run_dev_sig(
+    alg: &str,
+    entries: Vec<(String, ClaimValue)>,
+    signature: &str,
+) -> Result<AcceptedClaims, Rejection> {
     let kind = TokenKind::Id;
     let port = KeyBoundPort::new(AllowedAlg::Es256);
-    let j = jws_with(alg, Some(kind.typ()), Some("k1"), entries, "sig-for-k1");
+    let j = jws_with(alg, Some(kind.typ()), Some("k1"), entries, signature);
     run_with(
         &dev_policy(kind),
         j,
@@ -204,5 +212,10 @@ fn ocl53_dev_policy_still_checks_iss_alg_and_signature() {
     assert_eq!(
         run_dev("HS256", good()).unwrap_err(),
         Rejection::AlgNotAllowed
+    );
+    // 偽の口は `sig-for-k1` 以外を拒む。開発の入口でも署名の検証は外れない。
+    assert_eq!(
+        run_dev_sig("ES256", good(), "sig-for-other").unwrap_err(),
+        Rejection::BadSignature
     );
 }
