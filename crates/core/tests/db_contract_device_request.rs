@@ -332,3 +332,24 @@ fn user_code_hmac_debug_is_fixed_string() {
     // 取り出しは expose() だけで、値は往復する。
     assert_eq!(h.expose(), [0xab; 32]);
 }
+
+/// 実装の無さを、実装すると包括 impl と衝突して曖昧になりコンパイルが落ちる形で確かめる。
+macro_rules! assert_not_impl {
+    ($t:ty: $($bound:tt)+) => {
+        const _: fn() = || {
+            trait AmbiguousIfImpl<A> {
+                fn some_item() {}
+            }
+            impl<T: ?Sized> AmbiguousIfImpl<()> for T {}
+            impl<T: ?Sized + $($bound)+> AmbiguousIfImpl<u8> for T {}
+            let _ = <$t as AmbiguousIfImpl<_>>::some_item;
+        };
+    };
+}
+
+// SECR-17・SECR-32: `UserCodeHmac` は出力・暗黙の取り出しの経路（`Serialize`・`Display`・`Deref`・`AsRef`・`PartialEq`）を持たない。
+assert_not_impl!(fandhe_auth_core::db_contract::UserCodeHmac: serde::Serialize);
+assert_not_impl!(fandhe_auth_core::db_contract::UserCodeHmac: core::ops::Deref);
+assert_not_impl!(fandhe_auth_core::db_contract::UserCodeHmac: core::fmt::Display);
+assert_not_impl!(fandhe_auth_core::db_contract::UserCodeHmac: AsRef<[u8]>);
+assert_not_impl!(fandhe_auth_core::db_contract::UserCodeHmac: PartialEq);

@@ -315,6 +315,7 @@ dependencies = [
  "proptest",
  "psl",
  "ring",
+ "serde",
  "subtle",
  "unicode-normalization",
 ]

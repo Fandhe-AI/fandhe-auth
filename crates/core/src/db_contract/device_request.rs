@@ -266,7 +266,7 @@ impl fmt::Debug for UserCodeHmac {
 /// }
 /// ```
 ///
-/// 操作は必須で、本体の無い実装は通らない（既定の実装で緩めない。HOST-23。互換のために足した `insert_unique_user_code` だけは、安全側の拒否を返す既定の実装を持つ）。
+/// 操作は必須で、本体の無い実装は通らない（既定の実装で緩めない。HOST-23）。
 ///
 /// ```compile_fail
 /// use fandhe_auth_core::db_contract::DeviceRequestStore;
@@ -292,8 +292,7 @@ pub trait DeviceRequestStore: Send + Sync {
     /// - 同時: 同じ HMAC の開始を同時に出しても成功は高々 1 件。DB の一意性の制約で防ぎ、読んでから書く判定にしない（AUDB-2・AUDB-15）。
     /// - 終端・期限切れの要求が持つ HMAC を再び使えるようにするかは実装に任せ、契約は縛らない（未決。決める人は利用者）。
     /// - 誤りは DB の誤りコード・制約の名前・値を運ばない（AUDB-5・SECR-23）。成否不明は [`StoreError::Unknown`]（AUDB-28）。
-    /// - 既定の実装は持たない必須のメソッドで、上書き漏れはコンパイルで止まる（権限を緩める既定の実装を置かない。HOST-23。破壊的変更。
-    ///   `docs/records/task-504-storage-forms.md` の 4/8 の節）。
+    /// - 必須のメソッド（破壊的変更。HOST-23。`docs/records/task-504-storage-forms.md` の 4/8 の節）。
     fn insert_unique_user_code(
         &self,
         request: &NewDeviceRequest,
