@@ -26,7 +26,7 @@ const REJECTED: Result<(), StoreError> = Err(StoreError::Rejected(Rejection::Alr
 const T0: i64 = 1_000;
 const EXPIRES: i64 = 100_000;
 
-type Batch = Vec<(Vec<u8>, String)>;
+type Batch = Vec<(Vec<u8>, SecretString)>;
 
 fn pid(b: u8) -> PrincipalId {
     PrincipalId::new(vec![b; 16]).expect("principal")
@@ -39,12 +39,12 @@ fn rid(id: &[u8]) -> RecoveryCodeId {
 /// 識別部は本ごとに異なる 16 バイト、秘密部は実行時の乱数。
 fn batch(tag: u8) -> Batch {
     (0..8u8)
-        .map(|i| (vec![tag * 16 + i; 16], rand_secret()))
+        .map(|i| (vec![tag * 16 + i; 16], SecretString::new(rand_secret())))
         .collect()
 }
 
-fn presented(p: u8, id: &[u8], secret: &str) -> PresentedRecoveryCode {
-    PresentedRecoveryCode::new(pid(p), rid(id), SecretString::new(secret.to_owned())).expect("code")
+fn presented(p: u8, id: &[u8], secret: &SecretString) -> PresentedRecoveryCode {
+    PresentedRecoveryCode::new(pid(p), rid(id), secret.clone()).expect("code")
 }
 
 fn rec<C>(c: C) -> Recorded<C> {
@@ -53,7 +53,7 @@ fn rec<C>(c: C) -> Recorded<C> {
 
 fn new_codes(b: &Batch) -> Vec<NewRecoveryCode> {
     b.iter()
-        .map(|(id, s)| NewRecoveryCode::new(rid(id), SecretString::new(s.clone())).expect("new"))
+        .map(|(id, s)| NewRecoveryCode::new(rid(id), s.clone()).expect("new"))
         .collect()
 }
 
@@ -66,7 +66,8 @@ async fn count(pool: &PgPool, sql: &'static str, p: &PrincipalId) -> i64 {
 }
 
 /// 本人の行が 1 コード 1 行で、組の各行が独立に計算した SHA-256（32 バイト）と一致し、どの列にも平文が無い。
-async fn assert_stored_as_sha256(pool: &PgPool, b: &Batch) {
+/// 平文は DB へ送らず、取り出した列のバイト列を Rust 側で調べる（SECR-10・SECR-23）。
+async fn assert_stored_as_sha256(pool: &PgPool, p: &PrincipalId, b: &Batch) {
     for (id, secret) in b {
         let rows: Vec<(Vec<u8>, Vec<u8>)> = sqlx::query_as(
             "SELECT secret_sha256, principal_id FROM recovery_codes WHERE code_id = $1",
@@ -76,19 +77,18 @@ async fn assert_stored_as_sha256(pool: &PgPool, b: &Batch) {
         .await
         .expect("rows");
         assert_eq!(rows.len(), 1, "1 コード 1 行");
-        assert_eq!(rows[0].0.len(), 32);
-        assert!(rows[0].0 == sha256(secret), "保存値が SHA-256 と一致");
-        let leaked: i64 = sqlx::query_scalar(concat!(
-            "SELECT count(*) FROM recovery_codes ",
-            "WHERE position(convert_to($1, 'UTF8') IN secret_sha256) > 0 ",
-            "OR position(convert_to($1, 'UTF8') IN code_id) > 0 ",
-            "OR position(convert_to($1, 'UTF8') IN principal_id) > 0"
-        ))
-        .bind(secret)
-        .fetch_one(pool)
-        .await
-        .expect("leak");
-        assert_eq!(leaked, 0, "平文は無い");
+        let (stored, owner) = (&rows[0].0, &rows[0].1);
+        assert_eq!(stored.len(), 32);
+        assert!(
+            *stored == sha256(secret.expose()),
+            "保存値が SHA-256 と一致"
+        );
+        assert!(owner.as_slice() == p.as_bytes(), "本人の行");
+        let needle = secret.expose().as_bytes();
+        let leaked = [stored, owner, id]
+            .iter()
+            .any(|col| col.windows(needle.len()).any(|w| w == needle));
+        assert!(!leaked, "平文は無い");
     }
 }
 
@@ -135,7 +135,7 @@ async fn recovery_flow_passes_with_sha256_storage() {
     // 2. 保存の形。空振りでないよう、行があることを先に確かめる。
     let total = "SELECT count(*) FROM recovery_codes WHERE principal_id = $1";
     assert_eq!(count(&pool, total, &p).await, 8);
-    assert_stored_as_sha256(&pool, &first).await;
+    assert_stored_as_sha256(&pool, &p, &first).await;
 
     // 3. 対照: 誤った秘密部・別の本人は同じ拒否で、行は変わらない。
     let (id0, s0) = (&first[0].0, &first[0].1);
@@ -145,9 +145,9 @@ async fn recovery_flow_passes_with_sha256_storage() {
             .await,
         Ok(None)
     );
-    for (who, secret) in [(1u8, rand_secret()), (2, s0.clone())] {
+    for (who, secret) in &[(1u8, SecretString::new(rand_secret())), (2, s0.clone())] {
         let st = RecoveryStart::new(
-            presented(who, id0, &secret),
+            presented(*who, id0, secret),
             SessionId::new(rand_secret()).expect("sid"),
             EXPIRES,
             T0,
@@ -160,9 +160,7 @@ async fn recovery_flow_passes_with_sha256_storage() {
 
     // 4. 照合と開始。1 本だけが消費され、行数は 8 のまま。
     assert_eq!(
-        codes
-            .find_recovery_code_owner(&rid(id0), &SecretString::new(s0.clone()))
-            .await,
+        codes.find_recovery_code_owner(&rid(id0), s0).await,
         Ok(Some(p.clone()))
     );
     let sid = SessionId::new(rand_secret()).expect("sid");
@@ -184,7 +182,7 @@ async fn recovery_flow_passes_with_sha256_storage() {
         "SELECT count(*) FROM recovery_codes WHERE principal_id = $1 AND revoked AND NOT consumed";
     assert_eq!(count(&pool, revoked, &p).await, 7);
     assert_eq!(count(&pool, unused, &p).await, 8);
-    assert_stored_as_sha256(&pool, &second).await;
+    assert_stored_as_sha256(&pool, &p, &second).await;
 
     // 6. 再発行した 1 本で次の復旧が通り、失効した旧いコードは拒否される。
     let old = &first[1];
