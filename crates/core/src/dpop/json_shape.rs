@@ -5,10 +5,11 @@
 //! 最上位のメンバー名の重複は、エスケープを解いたうえで比べて拒否する（RFC 7515 4 節・RFC 7519 4 節が許す安全側の拒否）。
 //! 対にならないサロゲートの `\u` と文字列中の制御文字も拒否する。再帰せず、明示のスタックで反復する。
 
+// jws_verify のヘッダの段と、受理の範囲（D2・D3 の走査）を揃えるため crate 内へ広げた。
 /// 最上位のメンバー。`key` はエスケープを解いた名前、`raw` は値の JSON テキスト（前後の空白を含まない）。
-pub(super) struct TopMember<'a> {
-    pub(super) key: String,
-    pub(super) raw: &'a str,
+pub(crate) struct TopMember<'a> {
+    pub(crate) key: String,
+    pub(crate) raw: &'a str,
 }
 
 /// `text` が単一の JSON object なら `true`。
@@ -17,7 +18,7 @@ pub(super) fn is_single_object(text: &str) -> bool {
 }
 
 /// 単一の JSON object の最上位のメンバーを順に返す。object でない・文法の誤り・重複キーは `None`。
-pub(super) fn top_level_members(text: &str) -> Option<Vec<TopMember<'_>>> {
+pub(crate) fn top_level_members(text: &str) -> Option<Vec<TopMember<'_>>> {
     let mut p = Parser {
         text,
         s: text.as_bytes(),
@@ -27,7 +28,7 @@ pub(super) fn top_level_members(text: &str) -> Option<Vec<TopMember<'_>>> {
 }
 
 /// `raw` が JSON の文字列ちょうど 1 個なら、エスケープを解いた値を返す。
-pub(super) fn decode_string(raw: &str) -> Option<String> {
+pub(crate) fn decode_string(raw: &str) -> Option<String> {
     let mut p = Parser {
         text: raw,
         s: raw.as_bytes(),
