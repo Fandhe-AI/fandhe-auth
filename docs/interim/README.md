@@ -161,6 +161,7 @@ PoC-15 の後に LIB-15 の基準で人が決める）で、中身は TASK-584�
 - PostgreSQL の参照実装は台帳の行 9 のとおり（`dev/postgres/`・TASK-5）。
 - `fandhe-db` 向けの実装・`-db-pg`・`-db-fandhe`・`-db-migrate` は組込み先の担当で、本体の workspace のメンバーにしない
   （LIB-14・DPOL-38）。`fandhe-db` 向けの実装の枠と点検の記録の様式は TASK-628 の範囲で、ここでは作らない。
+  2026-12-21 の追記（上の文は記録した時点のもので、書き換えない）: 点検の記録の様式は `docs/records/task-628-relax-check.md`（#882）。枠は作らない（`D-2026-12-19-2` の (3)(b)(iv)）。
 
 境界の規則（backend・frontend と同じ）:
 
