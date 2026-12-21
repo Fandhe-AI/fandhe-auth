@@ -90,6 +90,26 @@ pub enum CsrfGatePolicyError {
     ExcludedPathHasDotSegment,
 }
 
+impl std::fmt::Display for CsrfGatePolicyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // 項目の値は含めない（外へ出さない）。
+        f.write_str(match self {
+            Self::EmptyExcludedPath => "excluded path is empty",
+            Self::ExcludedPathNotAbsolute => "excluded path is not absolute",
+            Self::ExcludedPathHasQueryOrFragment => "excluded path has a query or fragment",
+            Self::ExcludedPathHasWhitespaceOrControl => {
+                "excluded path has whitespace or control characters"
+            }
+            Self::ExcludedPathHasPercent => "excluded path has percent-encoding",
+            Self::ExcludedPathHasEmptySegment => "excluded path has an empty segment",
+            Self::ExcludedPathIsRoot => "excluded path is the root",
+            Self::ExcludedPathHasDotSegment => "excluded path has a dot segment",
+        })
+    }
+}
+
+impl std::error::Error for CsrfGatePolicyError {}
+
 impl CsrfGatePolicy {
     /// 項目の形を検査して政策を作る（`CSRF-20`）。1 件でも通らなければ `Err` で、一部だけの政策は返さない。
     ///
@@ -146,6 +166,7 @@ pub enum CsrfGateDecision {
 
 impl CsrfGateDecision {
     /// 拒否のときの HTTP 状態。本文の欄は持たず、拒否の理由も外へ分けない（`CSRF-1`）。
+    #[must_use]
     pub const fn rejection_status(self) -> Option<u16> {
         match self {
             Self::Reject => Some(403),
@@ -163,6 +184,7 @@ impl CsrfGateDecision {
 /// `TODO(TASK-529)`: `CSRF-22` の拒否を `BackchannelGuard`〔仮称〕に分けるかは TASK-529 で決める。
 /// 除外のパス以外の許可は (a) `Sec-Fetch-Site` が `same-origin`・`none`、(c) その欄が無く `Origin` が
 /// 許可リストと完全一致、の 2 条件だけ。他の入力は全て `Reject`（fail-closed）。
+#[must_use]
 pub fn decide(policy: &CsrfGatePolicy, request: &CsrfGateRequest<'_>) -> CsrfGateDecision {
     // CSRF-4: 安全なメソッドは検査しない。メソッド名は大文字小文字を区別する（RFC 9110）。
     if matches!(request.method, "GET" | "HEAD" | "OPTIONS") {

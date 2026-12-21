@@ -364,7 +364,10 @@ fn handle(mut s: TcpStream, role: Role, _slot: Slot, sh: &Shared) {
             Ok(n) => buf.extend_from_slice(&chunk[..n]),
         }
     };
-    let head = String::from_utf8_lossy(&buf[..end]).into_owned();
+    // CSRF-22: ヘッダは UTF-8 として厳密に読む。置換せず、不正なら Gate に渡す前に 400 で拒否する。
+    let Ok(head) = String::from_utf8(buf[..end].to_vec()) else {
+        return send(&mut s, role, &to, plain("400 Bad Request"));
+    };
     let mut parts = head.split("\r\n").next().unwrap_or("").split_whitespace();
     let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
     // クエリは使わない。経路の判定はパスだけ。
@@ -547,14 +550,13 @@ fn gate(sh: &Shared, method: &str, path: &str, head: &str) -> Option<Resp> {
 }
 
 /// 提示された Cookie のセッション値（比較にだけ使う）。
-fn presented_sid(head: &str) -> Option<String> {
+fn presented_sid(head: &str) -> Option<&str> {
     let hs = header(head, "cookie");
     let [c] = hs.as_slice() else {
         return None;
     };
     c.split(';')
         .find_map(|p| p.trim().strip_prefix("__Host-sid="))
-        .map(str::to_string)
 }
 
 /// 判定を通り、Cookie が一致した要求の状態の変更。
