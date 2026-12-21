@@ -166,7 +166,7 @@ fn spec(kind: TokenKind, alg: SigningAlg, n: usize) -> Spec<'static> {
 #[test]
 fn padded_base64url_is_rejected_in_every_part() {
     let rig = Rig::new();
-    let mut count = [[0usize; 6]; 3];
+    let mut count = [0usize; 6];
     let (mut accepted, mut header_sig_calls, mut payload_calls) = (0usize, 0usize, 0usize);
     for (c, (kind, alg)) in cells().into_iter().enumerate() {
         for n in 0..PER_CELL {
@@ -196,13 +196,13 @@ fn padded_base64url_is_rejected_in_every_part() {
                     header_sig_calls += calls;
                 }
             }
-            count[0][c] += 1;
+            count[c] += 1;
         }
     }
     assert_eq!(accepted, 0);
     assert_eq!(header_sig_calls, 0);
     assert!(payload_calls > 0);
-    assert_eq!(count[0], [PER_CELL; 6]);
+    assert_eq!(count, [PER_CELL; 6]);
 }
 
 #[test]
@@ -322,10 +322,13 @@ fn nbf_with_non_integer_value_is_malformed() {
 fn expired_is_reported_before_future_nbf() {
     let rig = Rig::new();
     for (kind, alg) in cells() {
-        let claim = format!(",\"nbf\":{}", NOW_S + 10);
+        // 判定時刻（NOW_S + 700）より `nbf` が未来で、`exp`（NOW_S + 600）も過ぎた状態。
+        let claim = format!(",\"nbf\":{}", NOW_S + 1000);
         let mut s = spec(kind, alg, 0);
         s.extra_claim = &claim;
-        // exp = NOW_S + 600 を過ぎた時刻では `exp` の拒否が先。
+        // 対照: `exp` 内の時刻では `nbf` の拒否になる（nbf が未来であることの確認）。
+        assert_eq!(rig.check(&s, NOW_MS).0, Err(VerifyRejection::NotYetValid));
+        // 両方の拒否条件が成立する時刻では `exp` の拒否が先。
         assert_eq!(
             rig.check(&s, NOW_MS + 700_000).0,
             Err(VerifyRejection::Expired)
