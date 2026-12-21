@@ -239,3 +239,43 @@ CI で流れた証拠: 未検証（PR の CI の `lint` ジョブのログの `o
 限界と未決（人が決める）: `DPOL-3` の前提のうち再使用の検知・再認証の要否は対象外のまま。6/8 で保留した対象（`StateId::generate` ほか）の扱い、シードを固定するか、例数の見直しは未決。CI で 10,000 例が流れた証拠（PR の `build-test` ジョブ）は未検証。この結果で `DPOL-3` を満たしたとも「確定」とも読まない（`ACPT-7`・`CG-2`）。
 
 判定: （人が記入）
+
+## 8/8 期限判定と時刻の列の根拠（#1676）
+
+目的と範囲: 期限の判定が呼び出し元の渡した時刻だけで決まることと、時刻・期限の列が UTC ミリ秒の整数であることは、認証コアの側の試験では確かめない。`TASK-659` の内容と `DPOL-2` に従い、契約 trait の側の `TASK-593`（`AUDB-16`・`AUDB-36`）の根拠を引く。範囲外は新しい試験・コードの追加、6/8 で保留した対象、CI への結線。文書だけの変更で、1/8〜7/8 の文は書き換えない。
+
+基準: base は `aa41655d`、spec の pin は `503b0ee7`、cargo・rustc は 1.100.0。
+
+認証コアの側で確かめたこと: 招待の判定・貸出の期限・外部ログインの期限・ID の生成の 4 対象を、同じ入力から同じ出力になる性質として property test で流している（6/8・7/8 を参照）。期限の境界や列の型を確かめるものではない。
+
+`TASK-593` から引く根拠（親 #1422。記録は `docs/records/` 配下の `593-consume-expiry-types.md` で、前に `task-` が付く）:
+
+| 性質 | 根拠の行 | 段（Issue） | 置き場 | 層 |
+| --- | --- | --- | --- | --- |
+| 期限の判定が渡した時刻だけで決まる（境界 3 点・時刻の 3 配置） | `AUDB-16`・`ADB-8` | 4/8〜6/8（#1426〜#1428） | `crates/db-tests/src/contract/expiry_boundary.rs`・`crates/db-tests/tests/expiry_boundary_frame.rs`・`expiry_boundary_fake.rs`・`crates/adapter-pg/tests/expiry_boundary_pg.rs`（`expiry_is_judged_from_the_passed_time_only`） | 模擬・PG |
+| 期限の判定の変異の検知（M8-1） | 同上 | 同上 | `crates/db-tests/tests/mutation/expiry_m8_1.rs`・`expiry_boundary_pg.rs`（`m8_1_state_is_detected`） | 模擬・PG |
+| 時刻・期限の列が `BIGINT` で時刻の型が無い | `AUDB-36`・`ADB-21` | 7/8〜8/8（#1429・#1430） | `crates/db-tests/src/contract/type_roundtrip.rs`・`crates/adapter-pg/tests/type_roundtrip_pg.rs`（`time_columns_are_bigint_and_no_timestamp_types`） | PG |
+| uuid・bytea・ミリ秒・text の 10,000 件の往復 | 同上 | 同上 | `type_roundtrip_pg.rs`（`uuid_bytea_millis_text_round_trip_10000_each`・`contract_cases_pass_on_reference`）・`crates/db-tests/tests/type_roundtrip_frame.rs` | 模擬・PG |
+| 列の型の変異の検知（M21-2） | 同上 | 同上 | `crates/db-tests/tests/mutation/type_roundtrip_m21_2.rs`・`type_roundtrip_pg.rs`（`m21_2_is_detected`） | 模擬・PG |
+
+引くときの限界（`TASK-593` の記録の境界）:
+
+- 確定の範囲は、PostgreSQL 17 系の参照実装と `crates/db-tests` の模擬に限る。
+- M8-1 の検知は state の契約だけで、他の契約へ当てるのは `TASK-627`。復旧コードの契約は時刻を受けず、期限の試験に流せない。
+- 型の往復の試験の置き場は外へ移る予定で、受け先の確認は人が記録する（`AUDB-36` の追記・規則 1）。
+- 参照実装・模擬での合格と検知は、組込み先の実装の合格にも、`AUDB-16`・`AUDB-36`・`DPOL-2`・`DPOL-3` の充足や「確定」にも数えない（`ACPT-7`・`CG-2`）。
+
+実行した確認（ローカル。CI の値ではない）:
+
+| コマンド | 結果 |
+| --- | --- |
+| `cargo test -p fandhe-auth-db-tests --locked --test expiry_boundary_frame --test expiry_boundary_fake --test type_roundtrip_frame --test mutation` | 終了コード 0。14・2・6・200 件成功、失敗 0 |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test expiry_boundary_pg --test type_roundtrip_pg -- --ignored`（Docker） | 終了コード 0。2 件・4 件成功、失敗 0 |
+
+CI で流れるかの事実: PG 側の試験は `#[ignore]` で、CI の `it-db-ci`（`scripts/it-db-ci.sh`）は枠の試験だけを流す。`TASK-593` の PG 試験は CI で確かめていない（未検証）。
+
+継続: property test の継続は `TASK-116`（`ACPT-37`）。ただし `TASK-116` が受け持つのは DB の契約の不変条件で、6/8・7/8 で保留した core の対象（`StateId::generate`・`api_key` の ID 生成・外部ログインの state・nonce・`code_verifier` の生成・再使用の検知・再認証の要否）を受け持つとは書かない。
+
+未決（人が決める）: 保留した core の対象の扱い先、`TASK-593` の PG 試験を CI に載せるか、型の往復の置き場が移った後の引き先。
+
+判定: （人が記入）
