@@ -61,6 +61,7 @@ fn entry(id: &str, ty: &str) -> RegistrationEntry {
 fn registrations() -> LoadedRegistrations {
     load_registrations(
         vec![entry("app-a", "public"), entry("conf-1", "confidential")],
+        crate::provider_profile::ProviderProfile::Production,
         CommonLifetimeMax::new(u64::MAX),
         FirstPartyRpLifetimeMax::new(u64::MAX),
         StatelessExceptionLifetimeMax::new(u64::MAX),

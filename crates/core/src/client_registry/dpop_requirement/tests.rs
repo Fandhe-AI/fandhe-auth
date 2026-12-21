@@ -21,6 +21,7 @@ fn run(
     };
     let r = load_registrations(
         v,
+        crate::provider_profile::ProviderProfile::Production,
         CommonLifetimeMax::new(1_000),
         FirstPartyRpLifetimeMax::new(1_000),
         StatelessExceptionLifetimeMax::new(u64::MAX),

@@ -11,6 +11,7 @@ use crate::client_registry::load::{
     LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError, load_registrations,
 };
 use crate::client_registry::token_lifetime::issued_window;
+use crate::provider_profile::ProviderProfile;
 
 fn load_at(
     entries: Vec<RegistrationEntry>,
@@ -18,6 +19,7 @@ fn load_at(
 ) -> Result<LoadedRegistrations, RegistrationLoadError> {
     load_registrations(
         entries,
+        ProviderProfile::Production,
         CommonLifetimeMax::new(common_max),
         FirstPartyRpLifetimeMax::new(u64::MAX),
         StatelessExceptionLifetimeMax::new(u64::MAX),

@@ -11,6 +11,7 @@ const MAX: u64 = 300;
 fn rejected(entries: Vec<RegistrationEntry>) -> RegistrationLoadError {
     load_registrations(
         entries,
+        crate::provider_profile::ProviderProfile::Production,
         CommonLifetimeMax::new(MAX),
         FirstPartyRpLifetimeMax::new(u64::MAX),
         StatelessExceptionLifetimeMax::new(u64::MAX),

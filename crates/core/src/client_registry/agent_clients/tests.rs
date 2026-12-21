@@ -18,6 +18,7 @@ use crate::client_registry::load::{
 fn load(entries: Vec<RegistrationEntry>) -> Result<LoadedRegistrations, RegistrationLoadError> {
     load_with_limit(
         entries,
+        crate::provider_profile::ProviderProfile::Production,
         CommonLifetimeMax::new(u64::MAX),
         FirstPartyRpLifetimeMax::new(u64::MAX),
         StatelessExceptionLifetimeMax::new(u64::MAX),

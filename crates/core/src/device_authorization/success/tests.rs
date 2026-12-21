@@ -48,6 +48,7 @@ fn registrations() -> LoadedRegistrations {
     let e = RegistrationEntry::new(items.into_iter().map(|(n, v)| (n.to_owned(), v)).collect());
     load_registrations(
         vec![e],
+        crate::provider_profile::ProviderProfile::Production,
         CommonLifetimeMax::new(u64::MAX),
         FirstPartyRpLifetimeMax::new(u64::MAX),
         StatelessExceptionLifetimeMax::new(u64::MAX),

@@ -21,6 +21,7 @@ fn load_at(
 ) -> Result<LoadedRegistrations, crate::client_registry::load::RegistrationLoadError> {
     load_registrations(
         entries,
+        crate::provider_profile::ProviderProfile::Production,
         CommonLifetimeMax::new(common_max),
         FirstPartyRpLifetimeMax::new(u64::MAX),
         StatelessExceptionLifetimeMax::new(u64::MAX),

@@ -19,6 +19,7 @@ fn load(
 ) -> Result<LoadedRegistrations, RegistrationLoadError> {
     load_registrations(
         entries,
+        crate::provider_profile::ProviderProfile::Production,
         CommonLifetimeMax::new(common),
         FirstPartyRpLifetimeMax::new(l),
         StatelessExceptionLifetimeMax::new(max),

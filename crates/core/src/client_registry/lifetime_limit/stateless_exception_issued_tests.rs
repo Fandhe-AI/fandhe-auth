@@ -27,6 +27,7 @@ fn loaded(max: u64) -> Vec<ClientRegistration> {
         .collect();
     let regs = load_registrations(
         entries,
+        crate::provider_profile::ProviderProfile::Production,
         CommonLifetimeMax::new(u64::MAX),
         FirstPartyRpLifetimeMax::new(u64::MAX),
         StatelessExceptionLifetimeMax::new(max),

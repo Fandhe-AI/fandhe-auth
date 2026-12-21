@@ -76,6 +76,7 @@ fn registrations() -> LoadedRegistrations {
             // TODO(#2937): OPRV-49 の実装後、既定に標準 scope を含む登録は拒否される見込み。そのとき拒否の期待に変えるか外す。
             entry("client-c", &ALL_STANDARD, &ALL_STANDARD),
         ],
+        crate::provider_profile::ProviderProfile::Production,
         CommonLifetimeMax::new(u64::MAX),
         FirstPartyRpLifetimeMax::new(u64::MAX),
         StatelessExceptionLifetimeMax::new(u64::MAX),

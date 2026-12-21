@@ -35,6 +35,7 @@ fn loaded(l: u64, common: u64) -> Vec<ClientRegistration> {
         .collect();
     let loaded = load_registrations(
         entries,
+        crate::provider_profile::ProviderProfile::Production,
         CommonLifetimeMax::new(common),
         FirstPartyRpLifetimeMax::new(l),
         StatelessExceptionLifetimeMax::new(u64::MAX),
@@ -124,12 +125,14 @@ fn ocl9_counter_detects_over_threshold() {
 fn ocl9_over_configs_yield_no_registrations_to_issue_from() {
     let over_l = load_registrations(
         vec![entry_same("a", 301, true)],
+        crate::provider_profile::ProviderProfile::Production,
         CommonLifetimeMax::new(1_000),
         FirstPartyRpLifetimeMax::new(300),
         StatelessExceptionLifetimeMax::new(u64::MAX),
     );
     let over_common = load_registrations(
         vec![entry_same("a", 301, true)],
+        crate::provider_profile::ProviderProfile::Production,
         CommonLifetimeMax::new(300),
         FirstPartyRpLifetimeMax::new(1_000),
         StatelessExceptionLifetimeMax::new(u64::MAX),
