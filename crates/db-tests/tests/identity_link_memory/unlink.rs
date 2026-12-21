@@ -373,3 +373,18 @@ fn idlk20_concurrent_unlink_and_link_match_a_serial_order() {
 fn l_ok(r: Result<IdentityLinkOutcome, StoreError>) -> bool {
     r == Ok(IdentityLinkOutcome::Linked)
 }
+
+#[test]
+fn thrt25_inactive_principal_cannot_link_and_nothing_is_written() {
+    let s = MemoryIdentityLinkStore::new();
+    let k = key("c", "i", "s");
+    s.deactivate_principal_for_test(&who(1));
+    assert_eq!(
+        link(&s, 1, &k),
+        Err(StoreError::Rejected(Rejection::AlreadyLinked))
+    );
+    assert_eq!(counts(&s), (0, 0));
+    assert_eq!(find(&s, &k), None);
+    // 別の本人は連結できる。
+    assert!(link(&s, 2, &k).is_ok());
+}

@@ -5,7 +5,7 @@
 //! 契約テストと変異（巻き戻る時計・定数埋め）は `contract_tests` が持つ。
 
 use super::{Clock, Rng, RngError};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 /// 常に同じ UTC ミリ秒を返す時計。値は変わらないので非減少（`HOST-1`）。
 pub(crate) struct FixedClock(i64);
@@ -46,6 +46,39 @@ impl Rng for FixedRng {
             // 位置ごとに奇数の倍数をずらし、1 回の呼び出しの中の反復を避ける。
             *b = v.wrapping_add(i.wrapping_mul(0x9D));
         }
+        Ok(())
+    }
+}
+
+/// 与えたバイト列を先頭から順に返す乱数。足りなくなったら `Err(Unavailable)`。
+///
+/// 生成した任意のバイト列を「乱数の出力」として入力に入れる property test 用（`DPOL-3`）。
+/// 予測できる値で、暗号論的な乱数ではない。本番で使わない。
+pub(crate) struct ScriptedRng {
+    bytes: Vec<u8>,
+    pos: AtomicUsize,
+}
+
+impl ScriptedRng {
+    pub(crate) fn new(bytes: &[u8]) -> Self {
+        Self {
+            bytes: bytes.to_vec(),
+            pos: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl Rng for ScriptedRng {
+    fn fill(&self, buf: &mut [u8]) -> Result<(), RngError> {
+        // 範囲の予約を 1 回の原子操作で行い、並行しても同じバイトを返さない（`HOST-2`）。
+        let len = self.bytes.len();
+        let start = self
+            .pos
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |s| {
+                s.checked_add(buf.len()).filter(|e| *e <= len)
+            })
+            .map_err(|_| RngError::Unavailable)?;
+        buf.copy_from_slice(&self.bytes[start..start + buf.len()]);
         Ok(())
     }
 }
@@ -117,5 +150,16 @@ mod tests {
             (c.now(), r.fill(&mut [0u8; 4]))
         }
         assert_eq!(check(&FixedClock::new(5), &FixedRng::new(1)), (5, Ok(())));
+    }
+
+    #[test]
+    fn scripted_rng_replays_bytes_in_order_and_fails_when_short() {
+        let r = ScriptedRng::new(&[1, 2, 3, 4, 5]);
+        let (mut a, mut b) = ([0u8; 2], [0u8; 3]);
+        assert_eq!(r.fill(&mut a), Ok(()));
+        assert_eq!(r.fill(&mut b), Ok(()));
+        assert_eq!((a, b), ([1, 2], [3, 4, 5]));
+        assert_eq!(r.fill(&mut [0u8; 1]), Err(RngError::Unavailable));
+        assert_eq!(r.fill(&mut []), Ok(()));
     }
 }

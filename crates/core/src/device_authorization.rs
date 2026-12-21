@@ -3,15 +3,21 @@
 //! 名前・置き場は仮称で人の確認待ち（ACPT-7）。置き場は `LIB-15` の判定まで core の crate 内
 //! （`D-2026-12-03-20` の (4)(c)(ii)）。
 //! 本体は HTTP を受けない（`LIB-1`）。組込み先が渡す Content-Type の値と生の本文を読み、受け付けるか
-//! `invalid_request` かを返す。状態コード・JSON 本文・`no-store` の出力は組込み先が行う。
+//! `invalid_request` かを返す。状態コード・JSON 本文・ヘッダの出力は組込み先が行う。
 //! `DeviceRequestStore::start_device_request` を呼んでよいのは、`check_start_request`・`check_start_client`
 //! （未知のクライアント・クライアント認証の拒否。`DGRT-31`・TASK-411 2/8）・`check_start_scope`
 //! （許可していない scope の拒否。`DGRT-32`・TASK-411 3/8）の 3 つが全て `Ok` を返した後だけ。
 //! どれも store を取らない同期の純関数で、拒否された要求から要求が作られる経路は無い。
 //! 評価順は入口（`invalid_request`）、クライアント（`invalid_client`）、scope（`invalid_scope`）の順。
 //! この順は仮置きで人の確認待ち（PoC は `Authorization` ヘッダを重複の検査より先に見ていた）。
+//! 検査を通った `StartScoped` から成功応答の 5 項目（`StartSuccess`。`DGRT-1`・`DGRT-2`。TASK-411 4/8）を作る。
+//! 成功応答の `no-store` の要求値は `StartSuccess::headers()` が持つ（`DGRT-22`。5/8）。誤りの応答の `no-store` はまだ持たない（`DGRT-39`）。
+//! 記録する scope は `record::record_start_scope` が決める（`DGRT-3`。〔提案〕。6/8）。
+//! JSON の文字列化・ヘッダの出力・DB への保存は組込み先と後の段が行う。
 
 mod form;
+pub(crate) mod record;
+mod success;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -266,7 +272,7 @@ pub(crate) fn check_start_client<'r>(
 
 /// 検査を通った開始の要求と、明示された scope。`check_start_scope` の `Ok` からしか作れない。
 ///
-/// 省略時の既定の scope と、明示のときに記録する集合（明示のみか既定 ∪ 明示か）は記録の段（TASK-411 6/8）が決める。
+/// 省略時の既定と、明示のときに記録する集合は `record::record_start_scope` が決める（〔提案〕。人の確認待ち）。
 pub(crate) struct StartScoped<'r> {
     client: StartClient<'r>,
     requested_scope: Option<AuthCodeScope>,

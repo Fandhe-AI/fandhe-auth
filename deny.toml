@@ -1,5 +1,5 @@
-# TASK-668 の厳格版。今は [graph]・[advisories]・[licenses]・[bans] を持つ。
-# [sources] は TASK-673 (5/6) で足す。
+# TASK-668 の厳格版。今は [graph]・[advisories]・[licenses]・[bans]・[sources] を持つ。
+# [sources] は TASK-673 (5/6) で足した。
 # CI への結線は TASK-680。それまでの cargo-deny の結果は参考結果である。
 # 例外は licenses の exceptions の r-efi の 1 件だけで、advisories の ignore・bans の skip／skip-tree は入れない（DPOL-20）。
 # やむを得ず足すときは、理由・期限・対象の範囲を同じ場所に書き、人が承認・記録する。様式は docs/dependency-audit/exception-form.md。
@@ -57,7 +57,7 @@ confidence-threshold = 0.8
 # 限界: cargo deny 単独の実行では、この例外は名前と版だけを見て効く（出所・式・ビルドメタデータは見ない）。上の検査は make lint で並べて見る。
 #       検査の範囲はルートと crates/trial-deps/fuzz の workspace で、checksum は形だけ見る。リポジトリの外の上位のディレクトリの例外のファイルは見ない。
 #       .cargo/config の source 置換は出所の置換が見えない（式が変われば L3 で検知する。式が三重のまま中身だけ違う差し替えは残る）。
-#       出所の検査（[sources]）は TASK-673 (5/6) までまだ無い。
+#       出所の検査は [sources] が crates.io 以外の registry・git を拒否する（TASK-673 5/6）。path・[patch] の path・source 置換は見えない。
 [[licenses.exceptions]]
 crate = "r-efi@=6.0.0"
 allow = ["LGPL-2.1-or-later"]
@@ -70,3 +70,12 @@ multiple-versions = "warn"
 wildcards = "deny"
 # rsa は DPOL-15・DPOL-18・DPOL-21 で決まった名前。ほかの名前を足すかは未定（TASK-668 で決める）。
 deny = [{ crate = "rsa", reason = "RUSTSEC-2023-0071 (DPOL-15, DPOL-18)" }]
+
+[sources]
+# 根拠は DPOL-25・TASK-673 (5/6)。取得元は crates.io の registry だけにする。
+# crates.io 以外の registry・git からの取得は拒否する。allow-git・allow-org は空のまま（例外は置かない。DPOL-20）。
+# path 依存・[patch] の path での差し替え・.cargo/config の source 置換は、この検査では見えない。
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
