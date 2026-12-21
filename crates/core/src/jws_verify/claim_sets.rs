@@ -6,7 +6,7 @@
 //! ID トークンの集合は SIGN-12 の PoC の検証部の集合を出発点にした〔案〕で、根拠と未決は `docs/records/task-352-claim-sets.md`。
 //! 集合は固定で、空の集合や呼び出し側の集合を受ける口・`Default`・`Deserialize`・外す設定は置かない（SIGN-6・DPOL-28）。
 //! Logout Token の集合の持ち主は `RVPG-7`・`RVPG-14` で、`logout` に置く。`sub` か `sid` の少なくとも 1 つと、`events` のイベント名を追加で見る。
-//! 範囲外: 件数の行列（#1207）、`nonce`・`at_hash` との関係の照合（#1210）。
+//! 範囲外: 件数の行列（取り違えは `claim_shape_confusion_tests`、欠け・追加は `claim_presence_matrix_tests`）、`nonce`・`at_hash` との関係の照合（#1210）。
 //! 置き場と名前・拒否の綴りは提案で、人の確認待ち（`LIB-15`）。この型があっても SIGN-11・SIGN-12（検討中）を満たしたことにはならない（ACPT-7）。
 
 use super::{VerifierConfig, VerifyRejection};
