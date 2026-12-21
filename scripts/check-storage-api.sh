@@ -48,7 +48,7 @@ RULES=(
   'B2|s|idb-type|(^|[^A-Za-z0-9])(Idb|IDB)[A-Z]'
   'B2|s|gloo-storage|gloo[-_]storage'
   'B2|s|web-sys-storage-type|web_sys::Storage'
-  'B3|s|web-sys-feature|"(Storage|HtmlDocument|CacheStorage|StorageManager|CookieStore|Idb[A-Za-z]*)"'
+  "B3|s|web-sys-feature|[\"'](Storage|HtmlDocument|CacheStorage|StorageManager|CookieStore|Idb[A-Za-z]*)[\"']"
 )
 
 # check_file_list <基準ディレクトリ> <NUL 区切りの一覧>: 0 件・制御文字・シンボリックリンク・読めない／無いファイルは 2。
@@ -160,6 +160,8 @@ selftest() {
   [ "$(scan_file x/Cargo.toml "${fx}")" = 'B3|1|web-sys-feature' ] || { log "FAIL selftest B3-cargo: not detected"; exit 1; }
   printf 'features = ["%s"]\n' "$(printf 'Idb')Factory" >"${fx}/x/Cargo.toml"
   case "$(scan_file x/Cargo.toml "${fx}")" in *'B3|1|web-sys-feature'*) ;; *) log "FAIL selftest B3-idb: not detected"; exit 1 ;; esac
+  printf "features = ['%s']\n" "$(printf 'Stor')age" >"${fx}/x/Cargo.toml"
+  [ "$(scan_file x/Cargo.toml "${fx}")" = 'B3|1|web-sys-feature' ] || { log "FAIL selftest B3-single-quote: not detected"; exit 1; }
   expect_scan B3-other-file notcargo.toml "features = [\"$(printf 'Stor')age\"]" none
   # 陽性: NUL を含むバイナリ（wasm 相当）。
   printf 'AB\0\0%s\0CD\n' "$(printf 'session')Storage" >"${fx}/asset.wasm"
