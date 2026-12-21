@@ -160,3 +160,11 @@ client secret（`SECR-8`・`TASK-507`）、署名鍵（`SECR-5`・`TASK-506`）�
 - 確かめの置き場: 列の集合が許可の集合（`code_id`・`principal_id`・`secret_sha256`・`consumed`・`revoked`）と完全一致し、秘密部の列が 32 バイトの bytea 1 つだけであることの単体試験と、入力が秘密部のバイト列だけであることの単体試験（`recovery_code.rs`。CI の `make test`）。PG の `information_schema` の列の集合の完全一致（`recovery_code_pg.rs`。`make it-db`。CI の外）。
 - 範囲外と追跡先: 復旧の試験（#739）、ダンプの走査（#740）、変異 M4-2（#741）、client secret（#742）。
 - この合格は〔仮想〕の参照実装での確かめで、`SECR-2`・`SECR-3`・`SECR-4` を満たした・確定にしたことにはならない（`ACPT-7`・`CG-2`）。
+
+## TASK-505 3/6（#739）復旧の試験と SHA-256 の保存（分母 8 は変えない）
+
+- 置き場: `crates/adapter-pg/tests/recovery_sha256_pg.rs`（`#[ignore]`。CI の外）。契約の発行（`reissue_recovery_codes`）→ 照合 → 開始 → 完了と再発行 → 再開始を 1 つの DB で続け、各段の保存が鍵なしの SHA-256（32 バイト）で 1 コード 1 行、どの列にも平文が無いことを確かめる。期待値は Rust 側（`ring`）で計算する。
+- 対照: 誤った秘密部・別の本人は同じ拒否で、行は未消費のまま。失効した旧いコードも拒否。
+- 流した試験（実行日 2026-12-21、対象の 5 ファイルを `cargo test -p fandhe-auth-adapter-pg --test <名前> -- --ignored` で流し、全て passed・failed 0）: 新規の `recovery_sha256_pg`、既存の `recovery_code_pg`・`recovery_code_contract_pg`・`recovery_flow_pg`・`recovery_flow_contract_pg`。`make it-db` 全体は時間内に終わらず未検証。
+- 範囲外と追跡先: 確認コードを含む流れは `TASK-257`、ダンプの走査は #740、変異 M4-2 は #741、client secret は #742、NIST の原文の確かめは `D-2026-12-19-5` の (5)(a)。
+- この合格は〔仮想〕の参照実装での確かめで、`SECR-2`・`SECR-3`・`SECR-4` を満たした・確定にしたことにはならない（`ACPT-7`・`CG-2`）。
