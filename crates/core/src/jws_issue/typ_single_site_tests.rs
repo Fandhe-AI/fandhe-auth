@@ -34,11 +34,19 @@ fn test_gated_modules(src: &str) -> Vec<String> {
             continue;
         } else {
             if gated {
-                let rest = ["pub(crate) ", "pub(super) ", "pub "]
-                    .iter()
-                    .find_map(|p| line.strip_prefix(p))
-                    .unwrap_or(line);
-                if let Some(name) = rest.strip_prefix("mod ").and_then(|r| r.strip_suffix(';')) {
+                // `pub `・`pub(crate) `・`pub(in crate::x) ` などの可視性を外す。
+                let rest = match line.strip_prefix("pub") {
+                    Some(r) if r.starts_with(' ') => r.trim_start(),
+                    Some(r) if r.starts_with('(') => {
+                        r.split_once(')').map_or(line, |(_, t)| t.trim_start())
+                    }
+                    _ => line,
+                };
+                // `mod 名前;` と、子のファイルを持つ `mod 名前 {`（中身は inline）の両方。
+                if let Some(name) = rest
+                    .strip_prefix("mod ")
+                    .and_then(|r| r.strip_suffix(';').or_else(|| r.strip_suffix('{')))
+                {
                     out.push(name.trim().to_string());
                 }
             }
@@ -130,6 +138,16 @@ fn sign9_typ_spellings_live_only_in_token_kind() {
             "gated exclusion missing: {want}"
         );
     }
+    // 名前が試験用のファイルは全て `#[cfg(test)]` の宣言で除外されていること
+    // （名前だけでは除外しない。本番に混ざった試験名のファイルは走査の対象に残す）。
+    for p in &s.prod {
+        let name = p.file_name().unwrap().to_string_lossy().to_string();
+        assert!(
+            !(name.ends_with("_tests.rs") || name == "tests.rs" || name == "test_support.rs"),
+            "test-named file is not cfg(test)-gated: {}",
+            rel(p)
+        );
+    }
     let mut total = [0usize; 3];
     for p in &s.prod {
         let src = fs::read_to_string(p).unwrap();
@@ -188,6 +206,9 @@ fn sign9_scan_detects_other_spellings() {
     ] {
         assert!(spelling_hits(l).iter().sum::<usize>() >= 1, "{l}");
     }
+    // application/jwt は 3 つ目の綴りとして数える（SIGN-9）。
+    assert_eq!(spelling_hits("\"application/jwt\"")[2], 1);
+    assert_eq!(spelling_hits("\"Application/JWT\"")[2], 1);
     assert_eq!(typ_emit_hits("\"{\\\"typ\\\":\\\"x\\\"}\""), 1);
     assert_eq!(typ_emit_hits("r#\"{\"typ\":\"JWT\"}\"#"), 1);
     assert_eq!(typ_emit_hits("header_string(p, \"typ\")"), 0);
@@ -198,6 +219,12 @@ fn sign9_scan_detects_other_spellings() {
 fn sign9_test_gated_module_parser_has_positive_control() {
     let src = "#[cfg(test)]\nmod a;\nmod b;\n#[cfg(test)]\n#[allow(dead_code)]\npub(crate) mod c;";
     assert_eq!(test_gated_modules(src), ["a", "c"]);
+    assert_eq!(
+        test_gated_modules("#[cfg(test)]\npub(in crate::a) mod d;"),
+        ["d"]
+    );
+    let inline = "#[cfg(test)]\nmod t {\n    mod x;\n}";
+    assert_eq!(test_gated_modules(inline), ["t"]);
 }
 
 #[test]
