@@ -1,7 +1,7 @@
 //! `iss`・`aud`・期限切れの拒否の件数の行列（SIGN-5・SIGN-17。TASK-353 の 5/8）。
 //! 区分 3 × 種別 3 × 方式 2 × 各 100 件。ES256 は試験専用 `ring` の実署名・実検証、RS256 は合成の署名と既知の組の口〔モック〕。
 //! 全て正規に署名したトークンで、署名の段は通り、クレームの段だけが拒む。通っても SIGN-5・SIGN-17 を満たしたことにはならない（ACPT-7）。
-//! 失敗の表示は区分名と件数だけで、トークンを出さない（SECR-23）。`exp == now` の境界は TODO(#506)。
+//! 失敗の表示は区分名と件数だけで、トークンを出さない（SECR-23）。`exp == now` の境界は `exp_boundary_tests`。
 
 use super::signature_stage::*;
 use super::signature_stage_tests::{ExactRs256Verify, RingEs256Verify, key_set_from};
