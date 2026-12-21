@@ -2,7 +2,7 @@
 //! ES256 は試験専用 `ring` の実署名で、署名の段を通したトークンだけを入力にする。件数の行列は #1206・#1207。
 //! 通っても SIGN-11・SIGN-12（検討中）を満たしたことにはならない（ACPT-7）。失敗の表示に値を出さない（SECR-23）。
 
-use super::claim_sets::{ClaimNameSets, ID_FILL, kind_fill};
+use super::claim_sets::{ClaimNameSets, ID_FILL, LOGOUT_FILL, kind_fill};
 use super::signature_stage::*;
 use super::signature_stage_tests::{ExactRs256Verify, RingEs256Verify, key_set_from};
 use super::*;
@@ -89,7 +89,7 @@ fn run_access(members: &[(&str, String)]) -> Result<(), VerifyRejection> {
 
 #[test]
 fn sets_are_the_literal_sign11_values() {
-    let sets = config(TokenKind::Access).claim_sets().expect("access");
+    let sets = config(TokenKind::Access).claim_sets();
     assert_eq!(sets.names(), (&REQUIRED[..], &FORBIDDEN[..]));
 }
 
@@ -108,10 +108,27 @@ fn required_and_forbidden_do_not_overlap() {
 }
 
 #[test]
-fn only_logout_has_no_sets() {
-    assert!(config(TokenKind::Access).claim_sets().is_some());
-    assert!(config(TokenKind::Id).claim_sets().is_some());
-    assert!(config(TokenKind::Logout).claim_sets().is_none());
+fn every_kind_has_sets_and_logout_uses_the_logout_definition() {
+    // RVPG-7・RVPG-14: Logout の集合は `logout` の定義と同じ。
+    for kind in TokenKind::ALL {
+        let (required, forbidden) = config(kind).claim_sets().names();
+        assert!(required.iter().all(|n| !forbidden.contains(n)));
+    }
+    let sets = config(TokenKind::Logout).claim_sets();
+    assert_eq!(
+        sets.names(),
+        (
+            &["iss", "aud", "exp", "iat", "jti", "events"][..],
+            &["nonce", "scope", "at_hash", "client_id"][..]
+        )
+    );
+    assert_eq!(
+        sets.extra_names(),
+        (
+            &["sub", "sid"][..],
+            Some("http://schemas.openid.net/event/backchannel-logout")
+        )
+    );
 }
 
 #[test]
@@ -209,14 +226,16 @@ fn names_are_matched_exactly_case_sensitive() {
 }
 
 #[test]
-fn logout_is_not_checked_against_sets() {
-    // 禁止名があっても今の振る舞いのまま（TODO(TASK-352): #1205）。
+fn logout_with_forbidden_claim_is_forbidden_and_fill_is_logout_fill() {
     let base = format!(
-        "{{\"iss\":\"https://issuer.example\",\"aud\":\"svc-a\",\"exp\":{},\"nonce\":\"x\"}}",
+        "{{\"iss\":\"https://issuer.example\",\"aud\":\"svc-a\",\"exp\":{}{LOGOUT_FILL},\"nonce\":\"x\"}}",
         NOW_MS / 1000 + 600
     );
-    assert_eq!(run(TokenKind::Logout, &base), Ok(()));
-    assert_eq!(kind_fill(TokenKind::Logout), "");
+    assert_eq!(
+        run(TokenKind::Logout, &base),
+        Err(VerifyRejection::ForbiddenClaim)
+    );
+    assert_eq!(kind_fill(TokenKind::Logout), LOGOUT_FILL);
     assert_eq!(kind_fill(TokenKind::Id), ID_FILL);
 }
 
@@ -237,7 +256,7 @@ fn run_id(members: &[(&str, String)]) -> Result<(), VerifyRejection> {
 #[test]
 fn id_sets_are_the_literal_sign12_proposal() {
     // SIGN-12 の PoC の集合を出発点にした〔案〕。人の確認待ち（ACPT-7）。
-    let sets = config(TokenKind::Id).claim_sets().expect("id");
+    let sets = config(TokenKind::Id).claim_sets();
     assert_eq!(sets.names(), (&ID_REQUIRED[..], &ID_FORBIDDEN[..]));
     assert!(ID_REQUIRED.iter().all(|n| !ID_FORBIDDEN.contains(n)));
 }
