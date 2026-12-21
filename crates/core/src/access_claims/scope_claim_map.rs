@@ -1,9 +1,9 @@
 //! scope からクレームへの対応表（拡張点）を設定の形で持つ型と読み込み（CLM-25・DPOL-28）。
 //!
 //! 本番の既定は空で、本番のコードで非空の設定を作る口は置かない（試験用の表の差し込み経路 0 件。DPOL-28・HOST-22）。
-//! 非空の設定は子 module の試験だけが private の欄から作る。読み込み後は不変で、再読み込みの口を持たない（OCL-8）。
+//! 非空の設定は `#[cfg(test)]` の `for_test` か子 module の試験（private の欄）だけが作る。読み込み後は不変で、再読み込みの口を持たない（OCL-8）。
 //! 読み込みは fail-closed で、1 件でも不正なら全体を拒否する。誤りは位置だけを運び、入力の名前を持たない（AGCR-27）。
-//! 発行への結線は本段の対象外（TASK-343 4/6 以降）。使わない拡張点の扱いは D-2026-12-03-20 の (3)(c)(xv) と規則 1 に未決の点がある。
+//! 試験用の差し込み口は `#[cfg(test)]` の `for_test` だけ（TASK-343 4/6。#497）。発行への結線は 5/6（#498）。使わない拡張点の扱いは D-2026-12-03-20 の (3)(c)(xv) と規則 1 に未決の点がある。
 //! この型があっても CLM-25 を満たしたことにはならない（ACPT-7）。置き場と名前は仮称で、人の確認待ち（LIB-15）。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -103,6 +103,20 @@ impl ScopeClaimMap {
             .get(scope)
             .into_iter()
             .flat_map(|s| s.iter().map(String::as_str))
+    }
+}
+
+/// 試験用の表の差し込み口（CLM-25・DPOL-28）。`#[cfg(test)]` の中にだけあり、本番のビルドには存在しない。
+/// 形を作るだけで検査はしない。必ず `ScopeClaimMap::load` を通す。
+#[cfg(test)]
+impl ScopeClaimMapConfig {
+    pub(crate) fn for_test(entries: &[(&str, &[&str])]) -> Self {
+        Self {
+            entries: entries
+                .iter()
+                .map(|(s, cs)| (s.to_string(), cs.iter().map(|c| c.to_string()).collect()))
+                .collect(),
+        }
     }
 }
 
