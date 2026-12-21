@@ -8,8 +8,8 @@ use crate::approval_summary::{
     SummaryItem, SummaryValue,
 };
 use crate::client_registry::{
-    CommonLifetimeMax, LoadedRegistrations, RegistrationEntry, RegistrationValue as V,
-    load_registrations,
+    CommonLifetimeMax, FirstPartyRpLifetimeMax, LoadedRegistrations, RegistrationEntry,
+    RegistrationValue as V, load_registrations,
 };
 use crate::device_authorization::{
     AuthorizationHeader, check_start_client, check_start_request, check_start_scope,
@@ -53,7 +53,12 @@ fn registrations() -> LoadedRegistrations {
             RegistrationEntry::new(items.into_iter().map(|(n, v)| (n.to_owned(), v)).collect())
         })
         .collect();
-    load_registrations(entries, CommonLifetimeMax::new(u64::MAX)).unwrap()
+    load_registrations(
+        entries,
+        CommonLifetimeMax::new(u64::MAX),
+        FirstPartyRpLifetimeMax::new(u64::MAX),
+    )
+    .unwrap()
 }
 
 fn record(regs: &LoadedRegistrations, body: &str) -> Option<StartRecordedScope> {

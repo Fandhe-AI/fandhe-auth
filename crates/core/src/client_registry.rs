@@ -45,7 +45,7 @@ use std::collections::BTreeSet;
 
 // デバイス認可の開始（`device_authorization`）が登録を引くための crate 内の再公開。試験の登録は検査つきの `load_registrations` で作る。
 #[cfg(test)]
-pub(crate) use lifetime_limit::CommonLifetimeMax;
+pub(crate) use lifetime_limit::{CommonLifetimeMax, FirstPartyRpLifetimeMax};
 pub(crate) use load::LoadedRegistrations;
 #[cfg(test)]
 pub(crate) use load::{RegistrationEntry, RegistrationValue, load_registrations};

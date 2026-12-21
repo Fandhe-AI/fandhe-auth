@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::client_registry::{
-    CommonLifetimeMax, LoadedRegistrations, RegistrationEntry, RegistrationValue as V,
-    load_registrations,
+    CommonLifetimeMax, FirstPartyRpLifetimeMax, LoadedRegistrations, RegistrationEntry,
+    RegistrationValue as V, load_registrations,
 };
 use crate::device_authorization::verification_uri::DeviceIssuer;
 use crate::device_authorization::{
@@ -45,7 +45,12 @@ fn registrations() -> LoadedRegistrations {
         ("first_party_rp", V::Flag(true)),
     ];
     let e = RegistrationEntry::new(items.into_iter().map(|(n, v)| (n.to_owned(), v)).collect());
-    load_registrations(vec![e], CommonLifetimeMax::new(u64::MAX)).unwrap()
+    load_registrations(
+        vec![e],
+        CommonLifetimeMax::new(u64::MAX),
+        FirstPartyRpLifetimeMax::new(u64::MAX),
+    )
+    .unwrap()
 }
 
 fn scoped<'a>(regs: &'a LoadedRegistrations, body: &str) -> StartScoped<'a> {

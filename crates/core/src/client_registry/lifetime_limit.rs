@@ -7,7 +7,7 @@
 //! 結果は〔モック〕の試験で確かめる範囲で、`OCL-7` を確定にしない（`ACPT-7`）。(ウ) 境界ちょうどを含む受理は `accept_tests`（#459）。待ち受けの開始は組込み先の範囲。
 //! 違反する設定の拒否が旧い写しに影響しないことの試験は `old_snapshot_tests`（#461・`OCL-8`）。
 //! 拒否の理由を組込み先へ渡す文の試験は `rejection_text_tests`（#462・`OCL-8`）。
-//! 自社 RP 向けの印を持つ登録の寿命が L 以下かの検査は `check_first_party_rp_lifetime`（`OCL-9`。TASK-299 の 1/6・#464）。
+//! 自社 RP 向けの印を持つ登録の寿命が L 以下かの検査は `check_first_party_rp_lifetime`（`OCL-9`・`OCL-10`。TASK-299 の 1/6・#464）。
 
 use std::fmt;
 
