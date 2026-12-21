@@ -87,7 +87,7 @@ fn d1(lines: &[(usize, String)]) -> Vec<usize> {
 fn d2(lines: &[(usize, String)]) -> Vec<usize> {
     lines
         .iter()
-        .filter(|(_, l)| l.contains("AllowedAlg::from_exact_name("))
+        .filter(|(_, l)| l.contains("AllowedAlg::from_exact_name"))
         .map(|(n, _)| *n)
         .collect()
 }
@@ -196,6 +196,12 @@ fn detectors_flag_positive_controls() {
         1
     );
     assert_eq!(d2(&numbered("fn from_exact_name(name: &str)")).len(), 0);
+    // 関数値渡し・改行を挟む呼び出しも検出する
+    assert_eq!(
+        d2(&numbered("xs.filter_map(AllowedAlg::from_exact_name)")).len(),
+        1
+    );
+    assert_eq!(d2(&numbered("AllowedAlg::from_exact_name\n(&x)")).len(), 1);
     assert_eq!(d3(&numbered("impl FromStr for AllowedAlg {")).len(), 1);
     assert_eq!(d3(&numbered("impl AllowedAlg {")).len(), 0);
     assert_eq!(d3(&numbered("#[derive(Debug, Deserialize)]")).len(), 1);
