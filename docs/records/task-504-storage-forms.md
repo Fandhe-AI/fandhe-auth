@@ -20,7 +20,7 @@
 | 3 | 認可コード | 128 ビット以上 | 鍵なし SHA-256 | なし | `SECR-1`・`SECR-34` | `auth_codes.code_sha256` | `TASK-504` の後続の段 |
 | 4 | デバイスコード | 128 ビット以上 | 鍵なし SHA-256 | なし | `SECR-1`・`SECR-7`・`SECR-34` | 無い（`request_id` だけ） | `TASK-508` |
 | 5 | 招待トークン | 128 ビット以上 | 鍵なし SHA-256 | なし | `SECR-1`・`SECR-34` | `invitations.secret_sha256`・`reinvitations.secret_sha256`・`registration_attempts.invitation_sha256` | `TASK-504` の後続の段 |
-| 6 | 復旧コードの秘密部 | 128 ビット | 鍵なし SHA-256 | なし | `SECR-2`・`SECR-4`・`SECR-34`（`SECR-1` の対象に数えない） | `recovery_code.rs` の `secret_sha256` | `TASK-505` |
+| 6 | 復旧コードの秘密部 | 128 ビット | 鍵なし SHA-256 | なし | `SECR-2`・`SECR-4`・`SECR-34`・`D-2026-12-19-5` の (3)(a)（`SECR-1` の対象に数えない） | `recovery_codes.secret_sha256`（`recovery_code.rs`。参照実装） | `TASK-505`（#737〜#742） |
 | 7 | ユーザーコード | 低エントロピー | HMAC | `SECR-9` の保管先 | `SECR-7`・`SECR-34`・`DGRT-23` | `device_requests.user_code_hmac`（仮置き） | `TASK-508`（一意性は #690） |
 | 8 | 確認コード | 低エントロピー | HMAC | `SECR-9` の保管先 | `SECR-34` | 無い | #691 |
 
@@ -48,6 +48,7 @@ client secret（`SECR-8`・`TASK-507`）、署名鍵（`SECR-5`・`TASK-506`）�
 
 - セッション値と `SessionId` の関係（`TASK-213`。決める人は利用者）。参照実装は提示値の SHA-256 の 16 進を `SessionId` とし、列にさらにその SHA-256 を置く二重のハッシュで、仮置きである。
 - 復旧コードと NIST SP 800-63B-4 の保存の形の関係（`D-2026-12-18-6` の (5)(a)。伺う時期は `TASK-505` の着手前）。
+  （→ `D-2026-12-19-5` で今の形のまま進める利用者の決定が記録された。人が NIST の原文を確かめた記録ではなく、同 (5)(a) は残る。）
 - HMAC の鍵を受ける口が core に無い（範囲が未決。3/8 の #689 に関わる）。（→ 3/8 で用途を絞った口を置いた。下の節）
 - `SECR-34` は種類の記録を spec の行の中に求めると読める。この文書では代えられず、spec への反映は利用者の指示を待つ。
 - 走査（各種 1,000 件）・変異 M25-1・照会の試験は #691〜#694 で、この段では未実施。
@@ -150,3 +151,12 @@ client secret（`SECR-8`・`TASK-507`）、署名鍵（`SECR-5`・`TASK-506`）�
 - 未決: 長さ・`SessionId` と系譜 ID との関係・ハッシュ化の置き場（`SESS-2` の追記は本体、`PresentedSession` の doc は実装側）・`SessionValueHash::new` が公開で任意のバイト列から作れること（口を狭めるのは公開 API の変更で、#761・#762 の設計と人の確認に回す）。
 - 範囲外と追跡先: 作成・保存の操作と `SessionStore` は #761、照会は #762、全表のダンプ走査は #765・#766。
 - この合格は単体試験での確かめで、`SESS-2`・`SECR-1`・`SECR-34` を満たしたことにはならない（`ACPT-7`・`CG-2`）。
+
+## TASK-505 2/6（#738）ハッシュの種類の一覧への記載（分母 8 は変えない）
+
+- 対応表の #6 の行を、「更新の仕方」が `TASK-505` に割り当てた更新として直した。区分（128 ビット）・ハッシュの種類（鍵なし SHA-256）・鍵（なし）は変えず、分母 8 と集計（鍵なし SHA-256 が 6、HMAC が 2、今の列がある値が 6）も変わらない。
+- core の種類は `HighEntropyKind::RecoveryCodeSecret`（仮称。`LIB-15`）。
+- 「argon2・鍵付きの列が 0 件」の範囲は `recovery_codes` に限る。client secret の argon2id（`TASK-507`・#742）と #7 の `user_code_hmac` は別の行で、repo 全体の 0 件ではない。
+- 確かめの置き場: 列の集合が許可の集合（`code_id`・`principal_id`・`secret_sha256`・`consumed`・`revoked`）と完全一致し、秘密部の列が 32 バイトの bytea 1 つだけであることの単体試験と、入力が秘密部のバイト列だけであることの単体試験（`recovery_code.rs`。CI の `make test`）。PG の `information_schema` の列の集合の完全一致（`recovery_code_pg.rs`。`make it-db`。CI の外）。
+- 範囲外と追跡先: 復旧の試験（#739）、ダンプの走査（#740）、変異 M4-2（#741）、client secret（#742）。
+- この合格は〔仮想〕の参照実装での確かめで、`SECR-2`・`SECR-3`・`SECR-4` を満たした・確定にしたことにはならない（`ACPT-7`・`CG-2`）。
