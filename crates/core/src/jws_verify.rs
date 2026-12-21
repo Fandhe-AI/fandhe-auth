@@ -4,7 +4,7 @@
 //! 種別（`typ` の引き元）・期待する `iss`・`aud` として、全て必須の引数で受ける。
 //! ヘッダの `alg` は信用しない。方式・`typ` をヘッダ・JWKS・discovery の文字列から作る・上書きする経路は型に置かない
 //! （SIGN-6・RFC 8725 3.1。`Default`・`FromStr`・`Deserialize`・setter・検証を外す設定も置かない。DPOL-28）。
-//! 範囲外: ヘッダの解析・後続の段で足す拒否の区分（`VerifyRejection` は足した分のみ）・`exp`・署名の口。
+//! 範囲外: `alg` 以外のヘッダ項目の解析・後続の段で足す拒否の区分（`VerifyRejection` は足した分のみ）・`exp`・署名の口。
 //! 許可リスト（`AlgAllowlist`）は設定の登録の方式 1 つだけを持ち、作る口は `VerifierConfig::allowlist` の 1 つ（TASK-353 の 2/8）。
 //! ヘッダの段（TASK-353 の 3/8）: compact のトークンからヘッダの `alg` だけを取り出して許可リストと照合する。`none`・HS 系・
 //! `alg` の書き換えは `alg_not_allowed`（SIGN-5）。署名の部・`kid`・鍵は見ない（TODO(#504)）。
