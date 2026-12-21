@@ -132,6 +132,8 @@ pub(crate) struct VerifierPolicy {
 }
 
 impl VerifierPolicy {
+    /// `max_token_len` はバイト長の上限。`TokenKind::Logout` では、最悪の形の N_max 件の組を載せた
+    /// `logout_token` の長さ以上を渡す（`SIGN-16` の関連・`RVPG-16`・`OCL-41`）。この関数は下限を強制しない。
     pub(crate) fn new(
         issuer: ExpectedIssuer,
         audience: ExpectedAudience,

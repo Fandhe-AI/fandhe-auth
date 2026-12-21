@@ -22,6 +22,7 @@
 //! 符号化・`nbf`・署名長の負の入力（TASK-355 の 2/6。SIGN-16。`encoding_negative_tests`）: `nbf` が未来のトークンは `claims_stage` が `not_yet_valid` で拒む。
 //! UTF-8 以外の符号化（TASK-355 の 3/6。SIGN-60。`non_utf8_encoding_tests`）: ヘッダ・ペイロードの UTF-16・UTF-32・不正な UTF-8 は `invalid_encoding`。
 //! 解析の panic 0 件と UTF-8 の対照（TASK-355 の 4/6。SIGN-60。`parse_panic_tests`）。
+//! `logout_token` の長さ（TASK-355 の 5/6。`SIGN-16` の関連・`RVPG-16`。`logout_token_length_tests`）: 本体の検証部は長さの上限を置かず、最悪の形の N_max 件の組を載せた Logout Token が通る。
 //! 置き場と名前は提案で、人の確認待ち（`LIB-15`・`D-2026-12-03-20`）。この型があっても
 //! SIGN-5・SIGN-6・SIGN-17 を満たしたことにはならない（ACPT-7）。
 
@@ -368,6 +369,8 @@ mod issued_typ_acceptance_tests;
 mod key_mixup_tests;
 #[cfg(test)]
 mod logout_claim_set_tests;
+#[cfg(test)]
+mod logout_token_length_tests;
 #[cfg(test)]
 mod non_utf8_encoding_tests;
 #[cfg(test)]

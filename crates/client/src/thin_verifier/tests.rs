@@ -10,6 +10,7 @@ mod cross_verifier_agreement;
 mod derivation_scan;
 mod discovery_control;
 mod issuer_production;
+mod logout_token_length;
 mod redaction;
 mod rejection_matrix;
 mod settings_required;
