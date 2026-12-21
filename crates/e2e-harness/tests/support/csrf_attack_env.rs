@@ -187,7 +187,8 @@ fn header<'a>(head: &'a str, name: &str) -> Vec<&'a str> {
 struct Resp {
     status: &'static str,
     ctype: &'static str,
-    extra: Vec<String>,
+    // セッション値を含む Set-Cookie の行を持つため SecretString。展開は送信の直前だけ（SECR-30・SECR-33）。
+    extra: Vec<SecretString>,
     body: String,
 }
 
@@ -200,7 +201,7 @@ fn plain(status: &'static str) -> Resp {
     }
 }
 
-fn html(body: String, extra: Vec<String>) -> Resp {
+fn html(body: String, extra: Vec<SecretString>) -> Resp {
     Resp {
         status: "200 OK",
         ctype: "text/html; charset=utf-8",
@@ -222,7 +223,11 @@ fn send(s: &mut TcpStream, role: Role, r: Resp) {
     } else {
         hdrs = hdrs.replace("form-action 'self'", "form-action 'none'");
     }
-    let extra: String = r.extra.iter().map(|h| format!("{h}\r\n")).collect();
+    let extra: String = r
+        .extra
+        .iter()
+        .map(|h| format!("{}\r\n", h.expose()))
+        .collect();
     let resp = format!(
         "HTTP/1.1 {}\r\nContent-Type: {}\r\nCache-Control: no-store\r\nVary: Cookie\r\n{extra}{hdrs}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
         r.status,
@@ -309,14 +314,14 @@ fn route(sh: &Shared, role: Role, method: &str, path: &str, head: &str) -> Resp 
                 return plain("403 Forbidden");
             }
             let session = SecretString::new(rand_hex(16));
-            let cookie = format!(
+            let cookie = SecretString::new(format!(
                 "Set-Cookie: __Host-sid={}; Secure; HttpOnly; SameSite=Lax; Path=/",
                 session.expose()
-            );
+            ));
             sh.sessions.lock().expect("lock").push(session);
             sh.issued.fetch_add(1, Ordering::SeqCst);
             html(
-                "<!doctype html><html><head><meta charset=\"utf-8\"><title>target</title></head><body>logged-in</body></html>".into(),
+                "<!doctype html><html><head><meta charset=\"utf-8\"><title>target</title></head><body><p id=\"logged-in\">logged-in</p></body></html>".into(),
                 vec![cookie],
             )
         }
@@ -395,8 +400,21 @@ pub mod scene {
         h.navigate(&format!("{target}/")).ok()?;
         let btn = h.find_elements_css("#login").ok()?;
         h.click(btn.first()?).ok()?;
-        // click は遷移の完了を待たないため、発行が届くまで待つ。
+        // click は遷移の完了を待たないため、ログイン完了ページの要素が描画される（= Set-Cookie の保存後）まで待つ。
         if !env.wait_until(|e| e.issued() == 1) {
+            return None;
+        }
+        let mut done = false;
+        for _ in 0..100 {
+            if h.find_elements_css("#logged-in")
+                .is_ok_and(|v| !v.is_empty())
+            {
+                done = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        if !done {
             return None;
         }
         h.navigate(&format!("{target}/probe")).ok()?;

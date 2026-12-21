@@ -71,7 +71,6 @@ fn host_mismatch_is_rejected_on_all_roles() {
             format!("127.0.0.1:{p}")
         };
         assert!(status(&http(p, &other, "GET", "/", &[])).contains("400"));
-        assert!(status(&http(p, &other, "GET", "/", &[])).contains("400"));
         let dup = format!("Host: {}", host_of(&env, r));
         assert!(status(&http(p, &host_of(&env, r), "GET", "/", &[&dup])).contains("400"));
         assert!(status(&req(&env, r, "GET", "/", &[])).contains("200"));
