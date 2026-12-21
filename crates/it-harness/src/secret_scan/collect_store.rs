@@ -8,6 +8,10 @@
 
 use std::fmt::{self, Debug, Write as _};
 
+use fandhe_auth_console_stub::config::{AgentCredentialConfig, ConsoleStubConfig};
+use fandhe_auth_console_stub::fault::{
+    InjectionLog as ConsoleInjectionLog, InjectionRecord as ConsoleInjectionRecord,
+};
 use fandhe_auth_console_stub::record::{CallLog, CallRecord as ConsoleCallRecord};
 use fandhe_auth_rp_stub::assertion::CallRecord;
 use fandhe_auth_rp_stub::fault::{InjectionLog, InjectionRecord};
@@ -304,6 +308,69 @@ impl RecordSamples {
             self.push_field("console.call.kind", kind.as_str());
             self.push_debug("console.call.outcome", outcome);
         }
+    }
+
+    /// console の障害注入の記録（種類・番号・注入の内容。値を持たない）。
+    pub fn push_console_injections(&mut self, log: &ConsoleInjectionLog) {
+        for r in log.records() {
+            let ConsoleInjectionRecord {
+                kind,
+                call_index,
+                injected,
+            } = r;
+            self.push_field("console.injection.kind", kind.as_str());
+            self.push_debug("console.injection.call_index", call_index);
+            self.push_debug("console.injection.injected", injected);
+        }
+    }
+
+    /// console の stub が保持する設定の文字列。全ての欄を書き出す（欄が増えたらコンパイルが止まる）。
+    pub fn push_console_config(&mut self, c: &ConsoleStubConfig, a: &AgentCredentialConfig) {
+        let ConsoleStubConfig {
+            issuer,
+            audience,
+            client_id,
+            introspection_endpoint,
+            validity_endpoint,
+            delivery_window_max,
+        } = c;
+        self.push_field("console.config.issuer", issuer);
+        self.push_field("console.config.audience", audience);
+        self.push_field("console.config.client_id", client_id);
+        self.push_field(
+            "console.config.introspection_endpoint",
+            introspection_endpoint,
+        );
+        self.push_field("console.config.validity_endpoint", validity_endpoint);
+        self.push_debug("console.config.delivery_window_max", delivery_window_max);
+        let AgentCredentialConfig {
+            client_id,
+            device_authorization_endpoint,
+            token_endpoint,
+            revocation_endpoint,
+            registration_revocation_endpoint,
+        } = a;
+        self.push_field("console.agent.client_id", client_id);
+        self.push_field(
+            "console.agent.device_authorization_endpoint",
+            device_authorization_endpoint,
+        );
+        self.push_field("console.agent.token_endpoint", token_endpoint);
+        self.push_field("console.agent.revocation_endpoint", revocation_endpoint);
+        self.push_field(
+            "console.agent.registration_revocation_endpoint",
+            registration_revocation_endpoint,
+        );
+    }
+
+    /// 同じ種類の集め役の行を後ろに足す。種類が違えば取りこぼしにする。
+    pub fn append(&mut self, other: RecordSamples) {
+        if self.kind != other.kind {
+            self.incomplete = true;
+            return;
+        }
+        self.incomplete |= other.incomplete;
+        self.lines.extend(other.lines);
     }
 
     /// 面にする。空でも面にして、空を許す口は持たない（走査側で検査不能になる）。
