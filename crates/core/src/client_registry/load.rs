@@ -2,7 +2,7 @@
 //!
 //! 組込み先が設定を読み、項目名と値の組へ詰めて渡す。この module はファイル・環境変数・書式を扱わない（`HOST-22`）。
 //! 結果は不変で、登録を変える口を持たない（`OCL-2`・`OCL-8` の向き）。必須の項目の欠け（#420）・表示名の検査（`OCL-63`）・
-//! 種別と認証方式の組み合わせの検査（`OCL-5`）・`backchannel_logout_uri` の https 検査と開発プロファイルの localhost の例外（`OCL-13`）・
+//! 種別と認証方式の組み合わせの検査（`OCL-5`）・client secret の保存値の形の検査（`SECR-8`。argon2id の PHC 文字列だけ）・`backchannel_logout_uri` の https 検査と開発プロファイルの localhost の例外（`OCL-13`）・
 //! 寿命・宣言した上限・共通の上限の検査（`OCL-7`。DB に触れる前に拒否する）は読み込みの中で必ず行う。一部でも拒否すれば全体を拒否する。
 //! 型の誤りは位置と一覧の項目名だけを持ち、入力の値を載せない。一覧に無い項目の名前は入力そのものなので、
 //! `UnknownItem` は名前を保持も出力もせず、常にその登録の中の位置だけを返す。
@@ -13,6 +13,7 @@ use fandhe_auth_secret::SecretString;
 
 use super::backchannel_logout::{BackchannelLogoutRejected, check_backchannel_logout_uri};
 use super::client_name::{RegistrationRejected, check_client_name};
+use super::client_secret::{ClientSecretFormRejected, check_client_secret_storage};
 use super::credentials::{CombinationRejected, check_credentials};
 use super::lifetime_limit::{
     CommonLifetimeMax, FirstPartyRpLifetimeMax, LifetimeLimitRejected,
@@ -96,6 +97,8 @@ pub(crate) enum LoadFailure {
     RejectedItem(RegistrationRejected),
     /// 種別・認証方式・資格情報の組み合わせが合わない。項目名と理由だけを持つ。
     RejectedCombination(CombinationRejected),
+    /// client secret の保存値が argon2id の PHC 文字列の形でない（`SECR-8`）。項目名と理由だけを持つ。
+    RejectedClientSecretForm(ClientSecretFormRejected),
     /// `backchannel_logout_uri` の検査を通らない（`OCL-13`）。項目名と理由だけを持つ。
     RejectedBackchannelLogoutUri(BackchannelLogoutRejected),
     /// 寿命が宣言した上限を超える（`OCL-7` の (ア)）、または自社 RP 向けの L を超える（`OCL-9`）。項目名と理由だけを持つ。
@@ -136,6 +139,9 @@ impl std::fmt::Display for RegistrationLoadError {
             LoadFailure::RejectedItem(r) => write!(f, "registration {i}: rejected item {r}"),
             LoadFailure::RejectedCombination(r) => {
                 write!(f, "registration {i}: rejected combination {r}")
+            }
+            LoadFailure::RejectedClientSecretForm(r) => {
+                write!(f, "registration {i}: rejected item {r}")
             }
             LoadFailure::RejectedBackchannelLogoutUri(r) => {
                 write!(f, "registration {i}: rejected item {r}")
@@ -194,6 +200,8 @@ pub(crate) fn load_registrations(
         let reg = convert(entry).map_err(wrap)?;
         check_client_name(&reg).map_err(|r| wrap(LoadFailure::RejectedItem(r)))?;
         check_credentials(&reg).map_err(|r| wrap(LoadFailure::RejectedCombination(r)))?;
+        check_client_secret_storage(&reg)
+            .map_err(|r| wrap(LoadFailure::RejectedClientSecretForm(r)))?;
         check_backchannel_logout_uri(&reg, profile)
             .map_err(|r| wrap(LoadFailure::RejectedBackchannelLogoutUri(r)))?;
         check_lifetime_limit(&reg, common_max)
