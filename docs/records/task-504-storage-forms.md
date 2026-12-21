@@ -141,3 +141,12 @@ client secret（`SECR-8`・`TASK-507`）、署名鍵（`SECR-5`・`TASK-506`）�
 - 足したもの: `HighEntropyKind::RecoveryCodeSecret`（名前は仮称で人の確認待ち。`LIB-15`）と、秘密部だけの SHA-256 であることの単体試験。契約の発行の経路（`reissue_recovery_codes`）で 8 本が 8 行になり、秘密部が 32 バイトの SHA-256 だけで、文字列・直列化の型の列が 0 件であることの `make it-db` の試験（`recovery_code_pg.rs`）。
 - 範囲外と追跡先: 対応表の #6 の行の更新は #738、ダンプの走査は #740、変異 M4-2 は #741、client secret は #742。
 - この合格は〔仮想〕の参照実装での確かめで、`SECR-2`・`SECR-3`・`SECR-4` を確定にしない（`ACPT-7`・`CG-2`）。
+
+## TASK-213 2/8（#760）セッション値の保存の形（分母 8 は変えない）
+
+- 足したもの: `HighEntropyKind::Session`（名前は仮称で人の確認待ち。`LIB-15`）と、crate 内の `session_value`（`issue_session_value`・`session_value_hash`・`IssuedSessionValue`）。対応表の #1 の行は書き換えない。
+- 保存の形は値の全体の SHA-256 の 32 バイトで、`SessionValueHash` に移す（`SECR-1`・`SECR-34`）。発行も提示の照会も同じ `session_value_hash` を通す。平文は発行の戻り値から 1 回だけ move で渡す。乱数が失敗したら値もハッシュも作らない（`HOST-2`）。
+- 長さは 32 バイト（256 ビット）で、仮の値。spec が定めるのは 128 ビット以上までで、決める人は利用者（`ACPT-7`）。const assert で 128 ビットを下回らないことだけ縛る。
+- 未決: 長さ・`SessionId` と系譜 ID との関係・ハッシュ化の置き場（`SESS-2` の追記は本体、`PresentedSession` の doc は実装側）・`SessionValueHash::new` が公開で任意のバイト列から作れること（口を狭めるのは公開 API の変更で、#761・#762 の設計と人の確認に回す）。
+- 範囲外と追跡先: 作成・保存の操作と `SessionStore` は #761、照会は #762、全表のダンプ走査は #765・#766。
+- この合格は単体試験での確かめで、`SESS-2`・`SECR-1`・`SECR-34` を満たしたことにはならない（`ACPT-7`・`CG-2`）。
