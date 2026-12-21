@@ -203,6 +203,10 @@ impl AlgAllowlist {
         if header.typ.as_deref() != Some(self.kind.typ()) {
             return Err(VerifyRejection::TypMismatch);
         }
+        // SIGN-16: 禁止のヘッダ項目は鍵を引く前に拒み、鍵の集合も口も使わない。
+        if header.forbidden {
+            return Err(VerifyRejection::ForbiddenHeader);
+        }
         let key = header
             .kid
             .as_deref()
