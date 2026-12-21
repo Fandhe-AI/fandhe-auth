@@ -12,6 +12,7 @@
 //! `sid` の導出部品は `sid`（TASK-335 1/6。#487）。
 //! 3 クライアント × 1,000 件の発行の試験は `bulk_issuance_tests`（〔モック〕。#451）。
 //! 標準の scope のクレーム名を載せない検査は `standard_claims`（CLM-24。TASK-343 1/6。#494）。
+//! scope からクレームへの対応表（設定の形。CLM-25）は `scope_claim_map`（TASK-343 3/6。#496）。
 //! この型があっても CLM-1 を満たしたことにはならない（ACPT-7）。置き場と名前は仮称で、人の確認待ち（LIB-15）。
 
 use core::fmt;
@@ -355,6 +356,7 @@ impl AccessTokenClaims {
 pub(crate) mod draft;
 pub(crate) mod jti;
 pub(crate) mod payload;
+pub(crate) mod scope_claim_map;
 pub(crate) mod sid;
 pub(crate) mod standard_claims;
 pub(crate) mod sub;
