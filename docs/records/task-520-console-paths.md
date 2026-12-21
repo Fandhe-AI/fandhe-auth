@@ -35,8 +35,8 @@
 | 6 | エージェントの登録の失効の答え | 本体 → console | 状態コード・誤りの種別 | 持たない | 未実装 | `CallKind::RegistrationRevocation` | `AGCR-35`・`AGCR-36`（経路名は最終でない。`D-2026-10-17-84`） | （人） |
 | 7 | 誤りの応答（拒否の一様化） | 本体 → console | OAuth の誤りの種別・状態コード | 持たない | 失敗の一様化は `crates/core/src/uniform_failure.rs` | 各口の `Rejected` | `DGRT-39`・`OPRV-54` | （人） |
 | 8 | 配送の取り消し・訂正の通知（契約の候補 4。採否は未決） | 本体 → console（押し出し） | 取り消し・訂正の対象の識別 | 持たない | 未実装 | 相手なし | `ADLG-27`・`A-2026-10-28-13`・`TASK-64` | （人） |
-| 9 | 失効の通知・outbox からの配送（console が受け手になるかは仮定）〔提案〕 | 本体 → 組込み先 → console の可能性 | 失効の通知の項目 | 持たない | `crates/core/src/db_contract/revocation.rs`・`crates/core/src/audit_writer/notice_delivery.rs` | 相手なし | `RVPG-55`・`TASK-503` | （人） |
-| 10 | console 用の自社クライアントが受ける ID トークン等〔提案〕 | 本体 → console | 渡すかを含めて仮定 | 未定 | `crates/plugin-oidc`（console の sector 入りは保留） | 相手なし | `OCL-58`・`CLM-5`・`D-2026-10-16-24` の (2) | （人） |
+| 9 | 失効の通知・outbox からの配送（console が受け手になるかは仮定）〔提案〕 | 本体 → 組込み先 → console の可能性 | 失効の通知の項目 | 持たない | `crates/core/src/db_contract/revocation.rs`（失効の記録の契約まで。通知の配送処理は未実装） | 相手なし | `RVPG-55`・`TASK-503` | （人） |
+| 10 | console 用の自社クライアントが受ける ID トークン等〔提案〕 | 本体 → console | 渡すかを含めて仮定 | 未定 | 自社 OIDC Provider の発行側（未実装。console の sector 入りは保留） | 相手なし | `OCL-58`・`CLM-5`・`D-2026-10-16-24` の (2) | （人） |
 
 - 行 3・4 は、stub の型（`StartAnswer`・`IssuedCredential`）が `device_code`・`user_code`・トークンの文字列を欄に持たない。実物の答えは資格情報そのものを運ぶので、これは stub と実物の差として残る。console 側での永続化の禁止は `ADLG-20`・`ACPT-15` の範囲で、走査での扱いは 3/4 に回す。
 - 行 8〜10 は、候補として足したもので採否は人が決める。
