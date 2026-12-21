@@ -112,26 +112,51 @@ fn d3(lines: &[(usize, String)]) -> Vec<usize> {
                 && TRAITS.iter().any(|t| l.contains(t));
             let der = l.contains("#[derive(")
                 && (l.contains("Deserialize") || l.contains("Default"))
-                && derive_target_is_guarded(&lines[*i..]);
+                && derive_target_is(&lines[*i..], &["AllowedAlg", "VerifierPolicy"]);
             imp || der
         })
         .map(|(_, (n, _))| *n)
         .collect()
 }
 
-/// derive の直後の型定義が `AllowedAlg`・`VerifierPolicy` かを見る（対象外の型は拒否しない）。
-fn derive_target_is_guarded(rest: &[(usize, String)]) -> bool {
+/// D4（`TASK-322` 5/6。`OCL-53`）: `ExpectedIssuer` を `new` の外から作る口。
+/// 型の定義の行は数えず、構築の式・外から作る trait の実装・derive を数える。
+/// 検出するのは型名を書いた構築式（`ExpectedIssuer(` 等）に限る。`impl ExpectedIssuer` 内の
+/// `Self(` による構築は走査しない限界で、`new` 以外の口は人のレビュー（TASK-83）で確かめる。
+fn d4(lines: &[(usize, String)]) -> Vec<usize> {
+    const TRAITS: [&str; 6] = [
+        "Default",
+        "FromStr",
+        "From<",
+        "TryFrom<",
+        "FromIterator<",
+        "Deserialize",
+    ];
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(i, (_, l))| {
+            let ctor = l.contains("ExpectedIssuer(") && !l.contains("struct ExpectedIssuer");
+            let imp = l.contains("impl")
+                && l.contains("for ExpectedIssuer")
+                && TRAITS.iter().any(|t| l.contains(t));
+            let der = l.contains("#[derive(")
+                && (l.contains("Deserialize") || l.contains("Default"))
+                && derive_target_is(&lines[*i..], &["ExpectedIssuer"]);
+            ctor || imp || der
+        })
+        .map(|(_, (n, _))| *n)
+        .collect()
+}
+
+/// derive の直後の型定義が `targets` のいずれかかを見る（対象外の型は拒否しない）。
+fn derive_target_is(rest: &[(usize, String)], targets: &[&str]) -> bool {
     for (_, l) in rest {
         let t = l.trim_start();
         if let Some(pos) = t.find("struct ").or_else(|| t.find("enum ")) {
-            let after = &t[pos..];
-            let name = after
-                .split_whitespace()
-                .nth(1)
-                .unwrap_or("")
-                .trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_');
-            let name = name.split(['<', '(', '{']).next().unwrap_or("");
-            return name == "AllowedAlg" || name == "VerifierPolicy";
+            let name = t[pos..].split_whitespace().nth(1).unwrap_or("");
+            let name = name.split(['<', '(', '{', ';']).next().unwrap_or("");
+            return targets.contains(&name);
         }
     }
     false
@@ -195,6 +220,36 @@ fn ocl50_d3_no_external_constructors_for_allowlist_or_policy() {
         let hits = d3(&lines);
         assert!(hits.is_empty(), "D3 {} lines={hits:?}", rel.display());
     }
+}
+
+#[test]
+fn ocl53_d4_expected_issuer_has_no_constructor_outside_new() {
+    for (rel, lines) in scan_all() {
+        let hits = d4(&lines);
+        assert!(hits.is_empty(), "D4 {} lines={hits:?}", rel.display());
+    }
+}
+
+#[test]
+fn ocl53_d4_positive_controls() {
+    assert_eq!(d4(&numbered("let i = ExpectedIssuer(v);")).len(), 1);
+    assert_eq!(
+        d4(&numbered("pub(crate) struct ExpectedIssuer(String);")).len(),
+        0
+    );
+    assert_eq!(d4(&numbered("impl FromStr for ExpectedIssuer {")).len(), 1);
+    assert_eq!(d4(&numbered("impl ExpectedIssuer {")).len(), 0);
+    assert_eq!(
+        d4(&numbered(
+            "#[derive(Default)]\npub struct ExpectedIssuer(String);"
+        ))
+        .len(),
+        1
+    );
+    assert_eq!(
+        d4(&numbered("#[derive(Default)]\npub struct Other(String);")).len(),
+        0
+    );
 }
 
 fn numbered(src: &str) -> Vec<(usize, String)> {
