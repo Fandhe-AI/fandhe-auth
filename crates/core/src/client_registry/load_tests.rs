@@ -4,7 +4,7 @@
 use fandhe_auth_secret::SecretString;
 
 use super::client_name::RejectionReason;
-use super::lifetime_limit::CommonLifetimeMax;
+use super::lifetime_limit::{CommonLifetimeMax, FirstPartyRpLifetimeMax};
 use super::load::{
     LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError,
     RegistrationValue as V, UnknownItem, load_registrations as load_with_limit,
@@ -25,6 +25,7 @@ fn load_registrations(
         entries,
         ProviderProfile::Production,
         CommonLifetimeMax::new(u64::MAX),
+        FirstPartyRpLifetimeMax::new(u64::MAX),
     )
 }
 
@@ -733,7 +734,12 @@ fn load_with_profile(
     entries: Vec<RegistrationEntry>,
     profile: ProviderProfile,
 ) -> Result<LoadedRegistrations, RegistrationLoadError> {
-    load_with_limit(entries, profile, CommonLifetimeMax::new(u64::MAX))
+    load_with_limit(
+        entries,
+        profile,
+        CommonLifetimeMax::new(u64::MAX),
+        FirstPartyRpLifetimeMax::new(u64::MAX),
+    )
 }
 
 fn bcl_items(uri: &str) -> Vec<(&'static str, V)> {

@@ -11,8 +11,8 @@ use super::success::{START_SUCCESS_MEMBERS, StartSuccess};
 use super::verification_uri::DeviceIssuer;
 use super::*;
 use crate::client_registry::{
-    CommonLifetimeMax, LoadedRegistrations, RegistrationEntry, RegistrationValue as V,
-    load_registrations,
+    CommonLifetimeMax, FirstPartyRpLifetimeMax, LoadedRegistrations, RegistrationEntry,
+    RegistrationValue as V, load_registrations,
 };
 use record::record_start_scope;
 
@@ -62,6 +62,7 @@ fn registrations() -> LoadedRegistrations {
         vec![entry("app-a", "public"), entry("conf-1", "confidential")],
         crate::provider_profile::ProviderProfile::Production,
         CommonLifetimeMax::new(u64::MAX),
+        FirstPartyRpLifetimeMax::new(u64::MAX),
     )
     .unwrap()
 }

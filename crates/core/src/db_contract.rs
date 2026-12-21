@@ -112,6 +112,9 @@
 //!     fn start_device_request(&self, _: &NewDeviceRequest) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
+//!     fn insert_unique_user_code(&self, _: &NewDeviceRequest, _: &fandhe_auth_core::db_contract::UserCodeHmac, _: i64) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
 //!     fn approve_device_request(&self, _: &DeviceRequestId, _: i64) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
@@ -323,6 +326,7 @@ pub use credential::{
 };
 pub use device_request::{
     DeviceRequestId, DeviceRequestState, DeviceRequestStep, DeviceRequestStore, NewDeviceRequest,
+    UserCodeHmac,
 };
 pub use enrollment::{CredentialEnrollment, EnrollmentStore};
 pub use external::ExternalStore;

@@ -6,7 +6,7 @@ use fandhe_auth_secret::SecretString;
 use super::{AGENT_BEARER, AGENT_DPOP, agent_bearer_entry, agent_dpop_entry};
 use crate::client_registry::ClientType;
 use crate::client_registry::credentials::CombinationReason;
-use crate::client_registry::lifetime_limit::CommonLifetimeMax;
+use crate::client_registry::lifetime_limit::{CommonLifetimeMax, FirstPartyRpLifetimeMax};
 use crate::client_registry::load::{
     LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError, RegistrationValue,
     load_registrations as load_with_limit,
@@ -18,6 +18,7 @@ fn load(entries: Vec<RegistrationEntry>) -> Result<LoadedRegistrations, Registra
         entries,
         crate::provider_profile::ProviderProfile::Production,
         CommonLifetimeMax::new(u64::MAX),
+        FirstPartyRpLifetimeMax::new(u64::MAX),
     )
 }
 

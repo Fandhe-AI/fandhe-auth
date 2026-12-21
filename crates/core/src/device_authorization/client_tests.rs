@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::client_registry::{
-    CommonLifetimeMax, LoadedRegistrations, RegistrationEntry, RegistrationValue as V,
-    load_registrations,
+    CommonLifetimeMax, FirstPartyRpLifetimeMax, LoadedRegistrations, RegistrationEntry,
+    RegistrationValue as V, load_registrations,
 };
 
 const FORM: Option<&str> = Some("application/x-www-form-urlencoded");
@@ -41,6 +41,7 @@ fn registrations() -> LoadedRegistrations {
         vec![entry("pub-1", "public"), entry("conf-1", "confidential")],
         crate::provider_profile::ProviderProfile::Production,
         CommonLifetimeMax::new(u64::MAX),
+        FirstPartyRpLifetimeMax::new(u64::MAX),
     )
     .unwrap()
 }
