@@ -84,7 +84,7 @@ client secret（`SECR-8`・`TASK-507`）、署名鍵（`SECR-5`・`TASK-506`）�
 
 ## 4/8（#690）有効な要求の間のユーザーコードの HMAC の一意性（3/8 の追記。分母 8 は変えない）
 
-- 契約: `DeviceRequestStore::insert_unique_user_code`（仮称。互換を保つため安全側の拒否 `Unknown` を返す既定の実装つき。HOST-23）、運び手 `UserCodeHmac`（32 バイト。鍵・平文を持たない）、拒否の種類 `Rejection::Collision`。
+- 契約: `DeviceRequestStore::insert_unique_user_code`（仮称。必須のメソッドで既定の実装は置かない。HOST-23）、運び手 `UserCodeHmac`（32 バイト。鍵・平文を持たない）、拒否の種類 `Rejection::Collision`。
   有効とは `Pending`・`Approved` かつ `now_ms < expires_at_ms`（`AUDB-16`）。同じ ID は `AlreadyRegistered` で、衝突と区別する。
 - 未決（決める人は利用者）: 名前・置き場（`LIB-15`）、終端・期限切れの要求が持つ HMAC を再び使えるようにするか（契約は縛らない。参照実装は使えるようにする）。
 - 参照実装（`adapter-pg`。試験専用）: 列 `user_code_hmac` と、`state IN ('pending','approved')` の部分一意索引。1 つのトランザクションで、期限切れの保持を外す UPDATE と INSERT を流し、違反は索引名で `Collision` に分類する。
@@ -93,6 +93,5 @@ client secret（`SECR-8`・`TASK-507`）、署名鍵（`SECR-5`・`TASK-506`）�
 - 範囲外: 衝突後の作り直し・`503`・監査（`TASK-414`）、3 つの鍵の結び付け（`TASK-612`）、確認コードの保存（#691）、全表のダンプの走査（#692〜#694）、鍵の保管（`TASK-509`）。
 - `UserCodeHmac` は HMAC の出力だけを運び、値は `fandhe-auth-secret` の `SecretString`（16 進）で持つ（`WebauthnStatePayload` と同じ形）。取り出しは `expose()` の 1 つだけで、`as_bytes()`・公開の欄は無い。秘密値扱いは安全側の暫定で、秘密値の一覧に含めるか、3/8 の `LowEntropyHmac` との統合（置き換え）は `TASK-508` で扱い、人の確認待ち（`SECR-15`・`SECR-31`・`ACPT-7`）。
 - 参照実装の schema の進化: `install_device_request_schema` は `ADD COLUMN IF NOT EXISTS` で旧い試験用の表に列を足してから索引を作る。試験専用で、本番の migration は組込み先。
-- 既定の実装を置く根拠は、互換を保つ追加にするため（`HOST-23`）。上書き漏れの実装は実行時に `Unknown` で現れるため、契約テストの `user_code_cases` を流して確かめる（`user_code_cases` を流さない実装は検知できない。`grant_suite` への結線・必須の関連型・契約側の走査は未決で、決める人は利用者）
-- 許可リスト（`db_contract_classify/contract_side.rs` の `UNSUPPORTED_ALLOWED`）に足した項の承認は未取得（人の確認待ち）。範囲は `insert_unique_user_code` の既定の実装 1 件、見直しの契機は必須の関連型への変更か `DeviceRequestStore` の改版。
+- 既定の実装は置かない（権限を緩めない・契約側の走査 C2 の許可リストを広げない。HOST-23・AUDB-6）。上書き漏れはコンパイルで止まるため、破壊的変更として印を付けた。
 - この追加で `DGRT-23`・`SECR-34` を満たしたことにはならない（`ACPT-7`・`CG-2`）。

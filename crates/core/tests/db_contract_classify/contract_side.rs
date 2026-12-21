@@ -28,7 +28,7 @@ const C2: &[&str] = &[
 ];
 
 /// 既定の実装が未対応を返すための補助（`StoreError::unsupported`）の許す形。(`db_contract/` からの相対パス, 行の全体〔前後の空白を除く〕, 最大の件数)。
-/// 定義は `pub(super)`（契約側の module の中に限る）で、呼び出しは `EnrollmentStore` の既定の実装の 3 件と `DeviceRequestStore::insert_unique_user_code` の既定の実装の 1 件だけ。
+/// 定義は `pub(super)`（契約側の module の中に限る）で、呼び出しは `EnrollmentStore` の既定の実装の 3 件だけ。
 /// 可視性を `pub(crate)` 以上に戻した定義の行・別のファイル（サブディレクトリの同名のファイルを含む）・別の形・件数の超過は C2 の当たりになる。
 const UNSUPPORTED_ALLOWED: &[(&str, &str, usize)] = &[
     (
@@ -37,15 +37,6 @@ const UNSUPPORTED_ALLOWED: &[(&str, &str, usize)] = &[
         1,
     ),
     ("enrollment.rs", "Err(StoreError::unsupported())", 3),
-    // TASK-504 4/8: 互換を保つ追加の既定の実装（安全側の拒否。HOST-23）。
-    // - 承認: 未取得（人の確認待ち。承認の日付は人が記入する。ACPT-7）。
-    // - 範囲: `device_request.rs` の `insert_unique_user_code` の既定の実装 1 件だけ。
-    // - 見直しの契機: 必須の関連型で上書き漏れを検知する形に決まったとき、または `DeviceRequestStore` の移管・改版のとき。
-    (
-        "device_request.rs",
-        "std::future::ready(Err(StoreError::unsupported()))",
-        1,
-    ),
 ];
 /// `StoreError`・`Rejection` の定義のファイル（`db_contract/` からの相対パス）。ここでだけ型への `impl` を持てる。
 const ERROR_TYPES_FILE: &str = "store_error.rs";

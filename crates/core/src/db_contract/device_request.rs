@@ -163,6 +163,24 @@ impl NewDeviceRequest {
 /// 一覧に含めるかは人の確認待ち。`SECR-15`・`SECR-31`・`ACPT-7`）。
 /// `Debug` は固定の文字列で、`Display`・`Serialize`・`PartialEq` は無い。比較は実装側が `expose()` の値で行う。
 /// 3/8 の `LowEntropyHmac` との置き換えは `TASK-508`（`docs/records/task-504-storage-forms.md` の 4/8 の節）。
+///
+/// `Display`・`PartialEq`・`AsRef`・`Deref` が無いこと（暗黙の取り出しを許さない。`SECR-13`・`SECR-32`）:
+///
+/// ```compile_fail
+/// let h = fandhe_auth_core::db_contract::UserCodeHmac::new([0; 32]);
+/// let _ = format!("{h}");
+/// ```
+///
+/// ```compile_fail
+/// let a = fandhe_auth_core::db_contract::UserCodeHmac::new([0; 32]);
+/// let b = a.clone();
+/// let _ = a == b;
+/// ```
+///
+/// ```compile_fail
+/// let h = fandhe_auth_core::db_contract::UserCodeHmac::new([0; 32]);
+/// let _: &[u8] = h.as_ref();
+/// ```
 #[derive(Clone)]
 pub struct UserCodeHmac(SecretString);
 
@@ -274,18 +292,14 @@ pub trait DeviceRequestStore: Send + Sync {
     /// - 同時: 同じ HMAC の開始を同時に出しても成功は高々 1 件。DB の一意性の制約で防ぎ、読んでから書く判定にしない（AUDB-2・AUDB-15）。
     /// - 終端・期限切れの要求が持つ HMAC を再び使えるようにするかは実装に任せ、契約は縛らない（未決。決める人は利用者）。
     /// - 誤りは DB の誤りコード・制約の名前・値を運ばない（AUDB-5・SECR-23）。成否不明は [`StoreError::Unknown`]（AUDB-28）。
-    /// - 既定の実装は安全側の `Err(StoreError::Unknown)` で、保存せず成功を返さない（権限を緩めない。HOST-23）。
-    ///   実装する側は上書きする。互換を保つ追加にするため既定の実装を持つ。上書き漏れは実行時の `Unknown` で現れるので、契約テストの `user_code_cases` を流して確かめる
-    ///   （`docs/records/task-504-storage-forms.md` の 4/8 の節。必須の関連型にするかは未決）。
+    /// - 既定の実装は持たない必須のメソッドで、上書き漏れはコンパイルで止まる（権限を緩める既定の実装を置かない。HOST-23。破壊的変更。
+    ///   `docs/records/task-504-storage-forms.md` の 4/8 の節）。
     fn insert_unique_user_code(
         &self,
         request: &NewDeviceRequest,
         user_code: &UserCodeHmac,
         now_ms: i64,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        let _ = (request, user_code, now_ms);
-        std::future::ready(Err(StoreError::unsupported()))
-    }
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
 
     /// `Pending` → `Approved`（共通の契約は trait の doc）。
     fn approve_device_request(

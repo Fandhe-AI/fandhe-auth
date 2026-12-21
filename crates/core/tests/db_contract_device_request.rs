@@ -321,3 +321,14 @@ fn unknown_id_is_rejected_uniformly_and_reads_none() {
     }
     assert_eq!(block_on(m.device_request_state(&id, 0)), Ok(None));
 }
+
+// SECR-13・SECR-30・SECR-32: `UserCodeHmac` の出力防止。`Debug`（通常・詳細）は固定の文字列で、値を出さない。
+#[test]
+fn user_code_hmac_debug_is_fixed_string() {
+    use fandhe_auth_core::db_contract::UserCodeHmac;
+    let h = UserCodeHmac::new([0xab; 32]);
+    assert_eq!(format!("{h:?}"), "UserCodeHmac(..)");
+    assert_eq!(format!("{h:#?}"), "UserCodeHmac(..)");
+    // 取り出しは expose() だけで、値は往復する。
+    assert_eq!(h.expose(), [0xab; 32]);
+}
