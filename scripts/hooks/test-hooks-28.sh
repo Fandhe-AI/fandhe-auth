@@ -15,11 +15,13 @@ ck_ev='**根拠**: 〔実機〕 試験'
 # ck_row <ID> <状態: 確定|検討中> <本文>
 ck_row() { printf '| %s | Must | %s | %s |\n' "$1" "$2" "$3"; }
 # shellcheck disable=SC2016 # 行の本文のバッククォートは文字そのもの
-# ck_mk <dir> [行...]: 起点の行（s.md。集合は ZZR-1・ZZR-2・ZZR-3）と a.md（引数の行）と、件数が合う README を作る
+# ck_mk <dir> [行...]: 起点の行（s.md。集合は ZZR-1・ZZR-2・ZZR-3）と a.md（引数の行）と、件数が合う README を作る。
+# 変更の検査が読む引く先（dir の 1 つ上の 01-brainstorm.md・03-poc/）も作る。dir ごとに別の親に置く（<親>/04-behavior）。
 ck_mk() {
-  local d="$1" c p
+  local d="$1" c p q
   shift
   mkdir -p "${d}"
+  q="$(dirname "${d}")"; mkdir -p "${q}/03-poc"; printf 'brainstorm\n' > "${q}/01-brainstorm.md"; printf 'poc\n' > "${q}/03-poc/a.md"
   {
     ck_row ACPT-8 検討中 '**時期**: 統合。**対応 ID**: `ZZR-1`・`ZZR-2`<br>**根拠**: x'
     ck_row ACPT-9 検討中 '**対応 ID**: 検討中 1（`ZZR-2`）**根拠**: x'
@@ -33,7 +35,7 @@ ck_mk() {
   printf '%s\n' "## ステータスサマリー" "" "| ファイル | 確定 | 検討中 | 合計 |" "|---|---|---|---|" \
     "| \`a.md\` | ${c} | ${p} | $((c + p)) |" "| \`s.md\` | 0 | 4 | 4 |" "| **合計** | **${c}** | **$((p + 4))** | **$((c + p + 4))** |" > "${d}/README.md"
 }
-ck_new() { ck_seq=$((ck_seq + 1)); ck_dir="${work_dir}/ck-${ck_seq}"; ck_mk "${ck_dir}" "$@"; }
+ck_new() { ck_seq=$((ck_seq + 1)); ck_dir="${work_dir}/ck-${ck_seq}/04-behavior"; ck_mk "${ck_dir}" "$@"; }
 ck_out=""
 ck_err=""
 # ck_run <名前> <期待の終了コード> [引数...]
@@ -88,6 +90,9 @@ ck_cnt "real plus virtual" virtual-for-real 0; ck_cnt "real plus virtual" virtua
 ck_new "$(ck_row ZZR-1 確定 '**根拠**: 〔人の操作〕 x')"; ck_run "human operation" 0 "${ck_dir}"
 ck_new "$(ck_row ZZA-5 確定 '**根拠**: 〔仮想〕 x')"; ck_run "virtual outside the set" 1 "${ck_dir}"
 ck_cnt "outside set" virtual-for-real 0; ck_cnt "outside set" virtual-no-scope 1
+# 範囲の語は根拠本文だけで見る（厳しい側の暫定）。記録の環境が範囲を示しても、根拠本文に無ければ止める。
+ck_new "$(ck_row ZZA-1 確定 "**根拠**: 〔仮想〕 x${ck_good/ラベル=〔実機〕/ラベル=〔仮想〕}")"; sed -i.bak 's/環境=架空/環境=仮想 authenticator の範囲/' "${ck_dir}/a.md"; rm -f "${ck_dir}/a.md.bak"
+ck_run "scope word only in a record env" 1 "${ck_dir}"; ck_cnt "scope word only in record env" virtual-no-scope 1; ck_cnt "scope word only in record env" bad-confirm-record 0
 ck_new "$(ck_row ZZR-3 確定 '**根拠**: 〔仮想〕 仮想 authenticator の範囲 x')"; ck_run "second seed row targets are in the set" 0 "${ck_dir}"
 
 # 根拠本文と記録は分ける。記録のラベルで根拠欄のラベルの欠けを埋めず、記録の〔実機〕で仮想の根拠を実機の根拠にしない（確定の記録・試験の記録の両方）。
@@ -167,11 +172,10 @@ ck_new "$(ck_row ZZA-1 確定 '本文だけ')" "| ZZA-1 | 一部移管 | x |"; c
 ck_new "| ZZA-1 | 一部移管 | x |" "$(ck_row ZZA-1 確定 '本文だけ')"; ck_run "xfer row before a confirmed row" 1 "${ck_dir}"; ck_cnt "xfer before" no-evidence 1
 
 # ---- 変更の検査 ----
-# 変更の検査は入力の 1 つ上の 01-brainstorm.md と 03-poc/ も読む（ここでは ck-N が共有する work_dir を親にする。base と head が同じ親なら違いは出ない）。
-printf 'brainstorm\n' > "${work_dir}/01-brainstorm.md"; mkdir -p "${work_dir}/03-poc"; printf 'poc\n' > "${work_dir}/03-poc/a.md"
+# 変更の検査は入力の 1 つ上の 01-brainstorm.md と 03-poc/ も読む（ck_mk が <親>/04-behavior ごとに作る）。
 ck_base() { ck_new "$(ck_row ZZA-1 検討中 'x')" "$(ck_row ZZA-2 確定 "${ck_marker} ${ck_ev}${ck_good}")" "$(ck_row ZZA-3 検討中 "x${ck_good}")" "| ZZX-1 | 移管 | x |"; ck_b="${ck_dir}"; }
 # ck_head <行...>: base と同じ README の head を作る
-ck_head() { ck_seq=$((ck_seq + 1)); ck_h="${work_dir}/ck-${ck_seq}"; ck_mk "${ck_h}" "$@"; cp "${ck_b}/README.md" "${ck_h}/README.md"; }
+ck_head() { ck_seq=$((ck_seq + 1)); ck_h="${work_dir}/ck-${ck_seq}/04-behavior"; ck_mk "${ck_h}" "$@"; cp "${ck_b}/README.md" "${ck_h}/README.md"; }
 ck_d4() { # <名前> <cwr> <stage3> <bad> <pending>
   ck_cnt "$1" confirm-without-record "$2"; ck_cnt "$1" stage3-target "$3"; ck_cnt "$1" bad-confirm-record "$4"; ck_cnt "$1" confirm-record-on-pending "$5"
 }
@@ -249,7 +253,6 @@ ck_lay() {
   local r x
   ck_seq=$((ck_seq + 1)); r="${work_dir}/lay-${ck_seq}"
   for x in b h; do
-    mkdir -p "${r}/${x}/03-poc"; printf 'brainstorm\n' > "${r}/${x}/01-brainstorm.md"; printf 'poc\n' > "${r}/${x}/03-poc/a.md"
     if [ "$#" -gt 0 ]; then ck_mk "${r}/${x}/04-behavior" "$@"; else ck_mk "${r}/${x}/04-behavior" "$(ck_b_a1)" "$(ck_b_a2)" "$(ck_b_a3)"; fi
   done
   ck_lb="${r}/b/04-behavior"; ck_lh="${r}/h/04-behavior"; ck_lr="${r}"
@@ -273,6 +276,10 @@ ck_run "diff: dated reference target changed only" 1 --base "${ck_lb}" "${ck_lh}
 ck_lay "$(ck_b_a1)" "${ck_dr}"; printf 'poc 改\n' > "${ck_lr}/h/03-poc/a.md"
 ck_run "diff: 03-poc reference target changed only" 1 --base "${ck_lb}" "${ck_lh}"; ck_d4 "poc ref target changed" 0 1 0 0
 # 引く先が入力に無い・通常でない形は 0 にせず検査不能（2）。
+# base と head が別の入力で親が同じなら、引く先は自分自身との比較になるため検査不能（0 にしない）。同じ入力どうしは比べてよい。
+ck_lay; mkdir -p "${ck_lr}/b/other"; cp -R "${ck_lh}" "${ck_lr}/b/other/04-behavior"
+ck_run "diff: different inputs sharing a parent" 2 --base "${ck_lb}" "${ck_lr}/b/other/04-behavior"
+ck_run "diff: same input twice" 0 --base "${ck_lb}" "${ck_lb}"
 ck_lay; rm "${ck_lr}/h/01-brainstorm.md"; ck_run "diff: head 01-brainstorm.md missing" 2 --base "${ck_lb}" "${ck_lh}"
 ck_lay; rm "${ck_lr}/b/01-brainstorm.md"; ck_run "diff: base 01-brainstorm.md missing" 2 --base "${ck_lb}" "${ck_lh}"
 ck_lay; rm -r "${ck_lr}/h/03-poc"; ck_run "diff: head 03-poc missing" 2 --base "${ck_lb}" "${ck_lh}"

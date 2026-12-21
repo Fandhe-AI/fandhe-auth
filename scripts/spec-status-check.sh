@@ -359,6 +359,10 @@ else
   pd=0
   bp="$(dirname "${BASE_DIR}")"
   hp="$(dirname "${HEAD_DIR}")"
+  if [ "${bp}" = "${hp}" ] && [ "${BASE_DIR}" != "${HEAD_DIR}" ]; then
+    echo "error: base and head are different inputs under the same parent; 01-brainstorm.md and 03-poc/ would be compared with themselves; no result" >&2
+    exit 2
+  fi
   for q in "${bp}" "${hp}"; do
     if [ ! -f "${q}/01-brainstorm.md" ] || [ -L "${q}/01-brainstorm.md" ] || [ ! -r "${q}/01-brainstorm.md" ] \
       || [ ! -d "${q}/03-poc" ] || [ -L "${q}/03-poc" ] || [ ! -r "${q}/03-poc" ] || [ ! -x "${q}/03-poc" ]; then
