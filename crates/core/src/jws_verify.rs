@@ -5,7 +5,8 @@
 //! ヘッダの `alg` は信用しない。方式・`typ` をヘッダ・JWKS・discovery の文字列から作る・上書きする経路は型に置かない
 //! （SIGN-6・RFC 8725 3.1。`Default`・`FromStr`・`Deserialize`・setter・検証を外す設定も置かない。DPOL-28）。
 //! 範囲外: ヘッダの解析・拒否の区分・`exp`・署名の口。
-//! TODO(#502): 許可リストの固定と導く経路 0 件の確かめ。TODO(#503): `none`・HS 系・`alg` 書き換えの拒否。
+//! 許可リスト（`AlgAllowlist`）は設定の登録の方式 1 つだけを持ち、作る口は `VerifierConfig::allowlist` の 1 つ（TASK-353 の 2/8）。
+//! TODO(#503): `none`・HS 系・`alg` 書き換えの拒否。
 //! TODO(#505): `iss`・`aud`・期限切れ。TODO(#506): `exp` の境界。
 //! 置き場と名前は提案で、人の確認待ち（`LIB-15`・`D-2026-12-03-20`）。この型があっても
 //! SIGN-5・SIGN-6・SIGN-17 を満たしたことにはならない（ACPT-7）。
@@ -123,5 +124,61 @@ impl VerifierConfig {
     }
 }
 
+/// 拒否の区分。入力の値は運ばない。区分は後続の段で足す。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VerifyRejection {
+    /// ヘッダの `alg` が、登録の方式と一致しない（SIGN-5・SIGN-6）。
+    AlgNotAllowed,
+}
+
+impl fmt::Debug for VerifyRejection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::AlgNotAllowed => "AlgNotAllowed",
+        })
+    }
+}
+
+/// 許可する署名方式。登録の方式 1 つだけで、要素数を型で固定する（SIGN-5）。
+/// 作る口は [`VerifierConfig::allowlist`] だけで、ヘッダ・JWKS・discovery から導く口は置かない（SIGN-6）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct AlgAllowlist {
+    alg: SigningAlg,
+}
+
+impl AlgAllowlist {
+    /// ヘッダの `alg` を登録の方式の綴りと完全一致で照合する。一致したときは設定側の方式を返す。
+    pub(crate) fn check(&self, header_alg: &str) -> Result<SigningAlg, VerifyRejection> {
+        if header_alg == self.alg.header_name() {
+            Ok(self.alg)
+        } else {
+            Err(VerifyRejection::AlgNotAllowed)
+        }
+    }
+}
+
+impl VerifierConfig {
+    /// 登録の方式だけの許可リスト（SIGN-5・SIGN-6）。
+    pub(crate) fn allowlist(&self) -> AlgAllowlist {
+        AlgAllowlist { alg: self.alg }
+    }
+}
+
+#[cfg(test)]
+macro_rules! assert_not_impl {
+    ($t:ty: $($bound:tt)+) => {
+        const _: fn() = || {
+            trait AmbiguousIfImpl<A> {
+                fn some_item() {}
+            }
+            impl<T: ?Sized> AmbiguousIfImpl<()> for T {}
+            impl<T: ?Sized + $($bound)+> AmbiguousIfImpl<u8> for T {}
+            let _ = <$t as AmbiguousIfImpl<_>>::some_item;
+        };
+    };
+}
+
+#[cfg(test)]
+mod allowlist_tests;
 #[cfg(test)]
 mod config_tests;
