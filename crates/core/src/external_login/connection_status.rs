@@ -13,7 +13,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until the completion entry point lands (TASK-724); only tests call this yet"
+        reason = "crate-private until the completion entry point lands (#7168); only tests call this yet"
     )
 )]
 
@@ -66,7 +66,7 @@ pub(crate) trait ConnectionStatusLookup: Send + Sync {
 }
 
 /// 接続が有効だと確かめた印。作る道は [`verify_connection_active`] の成功だけで、複製できない。
-// TODO(TASK-724): Plugin の検証・本人や連結の作成へ進む処理にこの印を要求させる。
+// TODO(#7168): Plugin の検証・本人や連結の作成へ進む処理にこの印を要求させる。
 pub(crate) struct ConnectionActiveVerified<'a> {
     flow_state: &'a FlowState,
 }

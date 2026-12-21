@@ -21,7 +21,7 @@ use super::thumbprint::Sha256Port;
 /// 期待値を正準の形で作って文字列として完全一致で比べるので、復号の揺れを通さない。
 /// 通常の `==` を使うのは、トークンと `ath` の両方を提示者が持ち、比較の時間差から得る情報が無いため。
 /// 拒否は全て [`DpopError::Ath`]（入力の値を運ばない。AGCR-27・SECR-23）。
-// TODO(TASK-777): 検証の入口が資源の経路でだけ呼ぶ。
+// TODO(#7173): 検証の入口が資源の経路でだけ呼ぶ。
 pub(crate) fn check_ath(
     signed: &SignedProof,
     access_token: &SecretString,

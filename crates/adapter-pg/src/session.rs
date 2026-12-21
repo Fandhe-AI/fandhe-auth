@@ -338,7 +338,7 @@ impl SessionStore for PgSessionStore {
         }
     }
 
-    // TODO(TASK-598): 接続 ID の列はまだ持たない。実装まで DB に触れず失敗にする（HOST-12。安全側）。
+    // TODO(#5592): 接続 ID の列はまだ持たない。実装まで DB に触れず失敗にする（HOST-12。安全側）。
     fn revoke_sessions_by_connection(
         &self,
         _revocation: Recorded<SessionOriginRevocation>,

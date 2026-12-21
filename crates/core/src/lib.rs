@@ -27,7 +27,7 @@
 //! ログイン・ログアウトの戻り先 `return_to` の検査は [`return_to`] に置く（置き場は core の module とする案で、2026-12-02 に利用者が選んだ主エージェントの案。決定ではなく spec に記録なし。`D-2026-11-20-3` で未決。CSRF-33〜35）。
 
 //! DPoP proof の検証部（D1〜D9・D11〜D14）の枠は `dpop` に置く（置き場と module 名は提案で、人の確認待ち）。
-//! 決まるまで crate の外に出さない（TODO(TASK-777)）。
+//! 決まるまで crate の外に出さない（TODO(#7173)）。
 //! passkey の state の種類と本人を持つ型は `passkey_state` に置く（仮称・crate 内・人の確認待ち。TASK-190 1/8・2/8 で state の保存と `state_id` だけを返す処理、3/8 で一度だけの消費と期限の判定、追記 1/2 で login/finish の種類の照合を追加）。
 //! 監査の種類の列挙と `AuditStore` の上の書き手は `audit_writer` に置く（仮称・crate 内・人の確認待ち。TASK-477 2/8）。
 //! 状態の観測の型と `observe` の trait（`RVPG-62`・`AVLB-39`）は `status_observer` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-786）。
@@ -113,7 +113,7 @@ mod device_authorization;
     not(test),
     expect(
         dead_code,
-        reason = "kept crate-private until the module name and placement are decided by a human; the entry point lands in TASK-777"
+        reason = "kept crate-private until the module name and placement are decided by a human; the entry point lands in #7173"
     )
 )]
 mod dpop;

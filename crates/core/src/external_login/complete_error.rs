@@ -48,13 +48,13 @@ use core::fmt;
 /// crate の外に出さない（`BeginRejectReason` と同じ扱い）。欄を持たず、文字列の値・`Display`・`From`・`FromStr`・`Default` も
 /// 持たない（秘密値・外部の文字列を運ばない。`PLG-38`・`SECR-11`）。監査へは列挙子のまま渡し、文字列にするのは送り出すときだけ
 /// （監査のラベルの値はここに置かない。`HOST-10`・`HOST-13`）。外向きの応答には使わない（`THRT-25`）。
-// TODO(TASK-724): AuthEvent の外部ログインの完了の失敗へ列挙子で渡す。それまでは試験だけが使う。
+// TODO(#5524): AuthEvent の外部ログインの完了の失敗へ列挙子で渡す。それまでは試験だけが使う。
 // TODO(TASK-752): 連結・本人の段（連結済み・最初の passkey の許可の拒否・本人が無効）は生む処理ができてから足す。
 #[cfg_attr(
     not(test),
     expect(
         dead_code,
-        reason = "kept crate-private until AuthEvent carries the completion failure (TASK-724); no code constructs the variants yet"
+        reason = "kept crate-private until AuthEvent carries the completion failure (#5524); no code constructs the variants yet"
     )
 )]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,7 +67,7 @@ pub(crate) enum CompleteRejectReason {
     StateExpired,
     /// 別のブラウザ。結び付けの値の不一致（`PLG-2` の (1)。`binding`）。
     BindingMismatch,
-    /// 別の処理の `state`（`PLG-2` の (2)）。期待する処理 ID の口が未定で、まだ作る処理が無い（TODO(TASK-730)）。
+    /// 別の処理の `state`（`PLG-2` の (2)）。期待する処理 ID の口が未定で、まだ作る処理が無い（TODO(#7169)）。
     FlowMismatch,
     /// 別の接続のコールバック（`PLG-1`・`PLG-2` の (3)。`completion_target`）。
     ConnectionMismatch,
@@ -78,7 +78,7 @@ pub(crate) enum CompleteRejectReason {
     /// 無効化された接続（`PLG-40`・`PLG-32`。`TASK-746`）。
     ConnectionDisabled,
     /// Plugin の検証の失敗。署名・`iss`・`nonce`・外部 IdP の障害を 1 段に畳む（`PLG-32`・`PLG-38`）。
-    // TODO(TASK-724): `PluginError` の種別を監査の理由コードへ運ぶかは `AuthEvent` の形と一緒に決める。外部の文字列・原因の誤りは運ばない。
+    // TODO(#5524): `PluginError` の種別を監査の理由コードへ運ぶかは `AuthEvent` の形と一緒に決める。外部の文字列・原因の誤りは運ばない。
     PluginRejected,
     /// 根拠の欠落（`PLG-43`。`TASK-743`）。
     EvidenceMissing,
@@ -105,12 +105,12 @@ pub struct CompleteError {
 
 impl CompleteError {
     /// 分類から作る。crate の外には出さない。
-    // TODO(TASK-724): 完了の処理ができたら本番から呼ぶ。それまでは試験だけが使う。
+    // TODO(#7168): 完了の処理ができたら本番から呼ぶ。それまでは試験だけが使う。
     #[cfg_attr(
         not(test),
         expect(
             dead_code,
-            reason = "no completion code constructs the error yet (TASK-724); only tests call this"
+            reason = "no completion code constructs the error yet (#7168); only tests call this"
         )
     )]
     pub(crate) fn new(reason: CompleteRejectReason) -> Self {
@@ -118,12 +118,12 @@ impl CompleteError {
     }
 
     /// 内部の分類。外向きの応答には使わない。
-    // TODO(TASK-724): AuthEvent へ列挙子で渡す。それまでは試験だけが使う。
+    // TODO(#5524): AuthEvent へ列挙子で渡す。それまでは試験だけが使う。
     #[cfg_attr(
         not(test),
         expect(
             dead_code,
-            reason = "kept crate-private until AuthEvent carries the completion failure (TASK-724); only tests call this yet"
+            reason = "kept crate-private until AuthEvent carries the completion failure (#5524); only tests call this yet"
         )
     )]
     pub(crate) fn reason(&self) -> CompleteRejectReason {
