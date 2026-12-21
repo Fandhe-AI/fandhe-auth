@@ -181,7 +181,8 @@ fn table() -> Vec<Case> {
             NotChecked,
         ),
         // CSRF-22: 除外のパスにブラウザ由来のヘッダが付いても、今は NotChecked（拒否しない）。
-        // CSRF-22 は TASK-529 で拒否する（未実装）。除外をヘッダの無い要求に限る変更はしない（CSRF-14 と衝突する）。
+        // CSRF-22 は TASK-529 で拒否する（未実装）。置き場（Gate の中か BackchannelGuard か）は TASK-529 で決める。
+        // 後で期待を Reject に変えるのは、厳しくする向きなので許される。
         case(
             "excluded_with_cross_site_is_not_checked_until_task_529",
             Category::Excluded,

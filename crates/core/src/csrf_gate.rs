@@ -8,7 +8,8 @@
 //! - `NotChecked` は通過を意味しない。この module の検査をしなかったという結果で、除外のパスでは、バックチャネルの
 //!   ブラウザ由来のヘッダの拒否（`CSRF-22`。core の `BackchannelGuard`〔仮称〕）が別に要る。今の `decide` は除外のパスに
 //!   `Sec-Fetch-Site: cross-site` や `Origin` が付いていても `NotChecked` を返し、拒否しない。
-//!   `TODO(TASK-529)`: `CSRF-22` の拒否を足すまで、組込み先は `NotChecked` を通過として扱わない。
+//!   `TODO(TASK-529)`: `CSRF-22` の拒否を足すまで、除外のパスについては、組込み先が `CSRF-22` のブラウザ由来のヘッダの拒否を
+//!   自分で行うか、除外を設定しない。
 //! - 除外にできるのは、ブラウザを通らないクライアントのパスだけで、そのパスは Cookie を認証に使わず、クライアント認証または
 //!   資格情報の検証を前提とする（`CSRF-20` の期待、`CSRF-21` の本体の部分）。どのパスがこれに当たるかの一覧は組込み先の経路表が持ち、
 //!   `CSRF-21` は検討中のため、一覧の範囲と区分は人が判断して記録する（AI は確定しない）。core はこの条件を満たすかを判定できない。
@@ -128,7 +129,8 @@ impl CsrfGateDecision {
 /// `NotChecked` になるのは安全なメソッドと、除外のパスへの完全一致の 2 つだけ。`NotChecked` は通過を意味しない
 /// （この検査をしなかったという結果）。除外のパスでは `Sec-Fetch-Site`・`Origin` を見ず、ブラウザ由来のヘッダ付きの要求も
 /// `NotChecked` を返す。`CSRF-22` の拒否（core の `BackchannelGuard`〔仮称〕）が別に要る。
-/// `TODO(TASK-529)`: `CSRF-22` の拒否を足す。除外を、ヘッダの無い要求に限る形にはしない（`CSRF-14` と衝突する）。
+/// `TODO(TASK-529)`: `CSRF-22` の拒否を足す。置き場（この Gate の中か `BackchannelGuard` か）は TASK-529 で決める。
+/// 後で除外のパスの表の期待を `Reject` に変えるのは、厳しくする向きなので許される。
 /// 許可は (a) `Sec-Fetch-Site` が `same-origin`・`none`、(c) その欄が無く `Origin` が
 /// 許可リストと完全一致、の 2 条件だけ。他の入力は全て `Reject`（fail-closed）。
 pub(crate) fn decide(policy: &CsrfGatePolicy, request: &CsrfGateRequest<'_>) -> CsrfGateDecision {
