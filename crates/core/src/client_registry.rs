@@ -53,6 +53,9 @@ pub(crate) use load::LoadedRegistrations;
 pub(crate) use load::{RegistrationEntry, RegistrationValue, load_registrations};
 // 開始の scope の検査（`device_authorization`）が許可の集合との照合に使う。
 pub(crate) use scope_grant::{ScopeRejection, check_registered};
+// 既定 scope のフローの試験（`access_claims`）が付与を引く。本番のビルドには入らない。
+#[cfg(test)]
+pub(crate) use scope_grant::grant_scope;
 
 use fandhe_auth_secret::SecretString;
 
