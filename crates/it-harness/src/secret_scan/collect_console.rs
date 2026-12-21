@@ -233,8 +233,12 @@ pub fn collect_console_store(
         rows.append(r.samples);
     }
     let config = handle.with(|s| rows.push_console_config(s.config(), s.credential_config()));
-    let ok = config.is_some() && !delivery_log.records().is_empty() && value_rows > 0;
+    // 種類の不一致・行の取りこぼしは append が incomplete に反映するので、足した後の状態で見る。
     out.append(rows);
+    let ok = config.is_some()
+        && !delivery_log.records().is_empty()
+        && value_rows > 0
+        && !out.is_incomplete();
     if !ok {
         out.mark_incomplete();
     }

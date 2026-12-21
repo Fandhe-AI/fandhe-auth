@@ -34,6 +34,7 @@ use fandhe_auth_rp_stub::config::{RpStubConfig, StubValue};
 use fandhe_auth_rp_stub::feed::{ChangeFeedFetcher, ChangeFeedPort, FeedResponse};
 use fandhe_auth_rp_stub::logout::LogoutReceipt;
 use fandhe_auth_rp_stub::presentation::ReceivedIdentity;
+use fandhe_auth_secret::SecretString;
 
 fn passes(c: &PowerControl) {
     let r = run_controls(c);
@@ -521,8 +522,25 @@ fn secr23_audit_with_registered_value_is_found_and_other_registry_is_clean() {
     assert!(scan_exit(s.into_surface(), SurfaceKind::Audit, &other) == 0);
 }
 
-/// 固定の本文を返す ① の口。②③ は有効。
-struct FixedBody(Vec<u8>);
+/// 固定の本文を返す ① の口。②③ は有効。本文のバイト列は 16 進にして `SecretString` で持ち、
+/// `expose` は返す直前だけ（SECR-10・SECR-29・SECR-30。`Debug` は実装しない）。
+struct FixedBody(SecretString);
+
+fn hex_encode(bytes: &[u8]) -> SecretString {
+    use std::fmt::Write as _;
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        write!(s, "{b:02x}").expect("write to String");
+    }
+    SecretString::new(s)
+}
+
+fn hex_decode(h: &str) -> Vec<u8> {
+    (0..h.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&h[i..i + 2], 16).expect("hex"))
+        .collect()
+}
 
 impl DeliveryPorts for FixedBody {
     fn introspect(
@@ -533,7 +551,7 @@ impl DeliveryPorts for FixedBody {
     {
         Ok(IntrospectionHttpResponse {
             status: 200,
-            body: self.0.clone(),
+            body: hex_decode(self.0.expose()),
         })
     }
     fn query_validity(
@@ -585,7 +603,7 @@ fn token_request() -> fandhe_auth_console_stub::credential::DeviceTokenRequest {
 }
 
 fn introspect_through(body: Vec<u8>) -> ReceivedRecorder<FixedBody> {
-    let mut rec = ReceivedRecorder::new(FixedBody(body));
+    let mut rec = ReceivedRecorder::new(FixedBody(hex_encode(&body)));
     rec.introspect(&introspection_request(), "borrowed-token")
         .expect("introspect");
     rec
@@ -718,7 +736,7 @@ fn secr26_console_store_without_content_is_unscannable() {
 
     // 値を持ちうる受信の行が無い。
     let mut out = RecordSamples::stub_store();
-    let none = ReceivedRecorder::new(FixedBody(Vec::new())).into_received();
+    let none = ReceivedRecorder::new(FixedBody(hex_encode(&[]))).into_received();
     assert!(!collect_console_store(
         &co,
         delivered.log(),

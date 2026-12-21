@@ -231,7 +231,7 @@ struct Collected {
 /// ① の本文の余分な欄に値を 1 つ足す（console の保存先の植え込み）。
 struct Planting<P> {
     inner: P,
-    note: Option<String>,
+    note: Option<SecretString>,
 }
 
 impl<P: DeliveryPorts> DeliveryPorts for Planting<P> {
@@ -243,7 +243,7 @@ impl<P: DeliveryPorts> DeliveryPorts for Planting<P> {
         let mut r = self.inner.introspect(request, token)?;
         if let Some(n) = &self.note {
             let mut v: serde_json::Value = serde_json::from_slice(&r.body).expect("json");
-            v["note"] = serde_json::Value::String(n.clone());
+            v["note"] = serde_json::Value::String(n.expose().to_owned());
             r.body = v.to_string().into_bytes();
         }
         Ok(r)
@@ -383,7 +383,7 @@ fn collect_with(m: &Material, planted: Option<SurfaceKind>, console_plant: bool)
                                 decider: ValidityAnswer::Valid,
                                 host: ValidityAnswer::Valid,
                             }),
-                            note: console_plant.then(|| m.value.expose().to_owned()),
+                            note: console_plant.then(|| SecretString::new(m.value.expose())),
                         },
                         DeliveryFaultConfig::baseline(),
                         |_: Duration| {},
