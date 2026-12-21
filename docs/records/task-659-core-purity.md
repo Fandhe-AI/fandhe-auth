@@ -172,3 +172,96 @@ K1 時刻 / K2 乱数（`RandomState`・`HashMap`・`HashSet`）/ K3 ファイ�
 - → 上の `mod $x;` の限界の追記（2026-12-20。12 回目の監査）: マクロ呼び出しの引数（`名前!` の直後の括弧 `()`・`[]`・`{}` の中）と `macro_rules!` の本体の中の `mod` は、形によらず理由名 `mod-in-macro` の検査不能（2）にした（引数の中の `mod x {}`・`mod x;` を宣言と読むと、マクロが組み立てる宣言と別の経路で同じファイルが試験専用に分類されうるため）。`mod $x`・`mod` の直後が識別子でない形は、この検査より先に `mod-macro-variable`・`mod-form` になる。
 - → 限界（2026-12-20 の追記。12 回目の監査）: 依存先（`fandhe-auth-secret`・`psl`・`subtle`）のマクロや proc-macro が `mod` を作る経路は、字句の走査では見えない。許可表は本 crate の `macro_rules!` の定義だけを縛り、依存先のマクロの展開は対象外。依存の分類（`CONFIRMED`）と人のレビュー（`TASK-83`）に委ねる点で、この走査はその経路が無いことを確かめない。
 - → part 24 の件数の更新（2026-12-20 の追記。12 回目の監査）: 88 件・失敗 0（`make test-hooks` は `# passed: 2704, failed: 0`）。件数は追記した時点の数で、試験を足すたびに増える。
+
+## 4/8 make ターゲットへのまとめ（#1672）
+
+目的と範囲: 2/8・3/8 の検査を make から流せるようにする（`DPOL-1`・`D-2026-12-19-2`）。範囲外は `scripts/lint.sh`・CI の明示の結線（#1673）、property test（#1674・#1675）、期限の根拠（#1676）。
+
+足したもの:
+
+- `make core-deps`（`scripts/check-core-deps.sh`）・`make core-calls`（`scripts/check-core-calls.sh`）。`Makefile`・`scripts/help.sh`・README・`.claude/rules/makefile.md` に載せた。名前は暫定（人が決める）。
+- `make check`（`scripts/check.sh`）の末尾に `core-calls` を結線した。結線の試験は `scripts/hooks/test-hooks-24.sh`（stub の列挙は part 22・23 にも足した）。
+- `core-deps` は cargo が要り、CI の `check` ジョブに Rust が無いため `check` に入れない。結線は #1673。
+- CI の `check` ジョブ（`make check`）が `core-calls` を流すようになる。`.github/` は変えていない。
+- `.claude/rules/makefile.md` は 30,413 バイトから 28,801 バイトへ縮めた（here-string の注記ありの表を `docs/rules/makefile/here-string-annotated.md` へ原文のまま移した。移した先は 2,876 バイト）。
+
+実行した検査（ローカル、温かいキャッシュ。CI の値ではない）:
+
+| コマンド | 結果 |
+| --- | --- |
+| `make core-deps` | 終了コード 0（`scan fandhe-auth-core: 0`） |
+| `make core-calls` | 終了コード 0（K1〜K6 が 0 件。約 0.5 秒） |
+| `make check` | 終了コード 0 |
+| `make test-hooks` | `# passed: 2772, failed: 0` |
+| `make lint` | 終了コード 0 |
+| 陽性対照（複製した木の core に `SystemTime::now()` を足す） | `check-core-calls.sh` が 1 |
+| 引数つきの直接実行 | 2 スクリプトとも 2 |
+
+未決（人が決める）: ターゲット名、両検査を 1 つで流す集約ターゲットの要否、`core-deps` と `lib-deps` の二重走査の扱い（#1673）。
+
+走査は発見的で、通っても `DPOL-1` を満たしたとも「確定」とも読まない（`ACPT-7`・`CG-2`）。
+
+判定: （人が記入）
+
+## 5/8 CI への結線（#1673）
+
+目的と範囲: `core-deps` を CI で流す（`DPOL-1`・`D-2026-12-19-2`）。`core-calls` は 4/8 で `make check` に入っており、CI の `check` ジョブで既に流れる。範囲外は property test（#1674・#1675）、期限の根拠（#1676）。
+
+足したもの:
+
+- `scripts/lint.sh` の末尾に `check-core-deps.sh` を裸の行で結線した（fail-closed。1・2 のどちらでも lint が失敗する）。CI の `lint` ジョブは `make lint` を呼ぶため、`.github/` は変えていない（ジョブ名・required の登録も変えない）。
+- `scripts/hooks/test-hooks-12.sh` に、stub の 0・1・2 の試験と lint.sh の行一致の試験を足した。
+- `Makefile`・`scripts/help.sh`・README・`.claude/rules/makefile.md` の説明を直した。
+
+実行した検査（ローカル。CI の値ではない）:
+
+| コマンド | 結果 |
+| --- | --- |
+| `make lint` | 終了コード 0（`selftest ok (C1-C8)`・`scan fandhe-auth-core: 0`・ok 行あり。温かいキャッシュで約 26 秒、うち core-deps は数秒） |
+| `make test-hooks` | `# passed: 2891, failed: 0` |
+| `make check` | 終了コード 0 |
+
+CI で流れた証拠: 未検証（PR の CI の `lint` ジョブのログの `ok: no DPOL-1 forbidden dependency in fandhe-auth-core` と、`check` ジョブの `core-calls` の行を見るまで）。
+
+陽性対照: lint.sh の複製から core-deps の行を消すと、行一致の検査（`grep -Fxq`）が不一致になる（試験が fail になる条件）。実行後に `target/` に `core-deps.*` の作業ディレクトリは残らない。
+
+未決（人が決める）: `core-deps` と `lib-deps` の二重走査の扱い（今回は両方流す）、集約ターゲットの要否、ターゲット名（暫定）。
+
+走査は発見的で、通っても `DPOL-1` を満たしたとも「確定」とも読まない（`ACPT-7`・`CG-2`）。
+
+判定: （人が記入）
+
+## 6/8 property test の枠（#1674）
+
+目的と範囲: 時刻・乱数・ID を引数で受ける判定を、同じ入力から 2 回流して出力が一致することで確かめる枠を置く（`DPOL-3`）。範囲外は 10,000 例の実行と反例 0 件の記録（#1675）、期限の判定と時刻の列の根拠（#1676。`TASK-593` から引く）、継続（`TASK-116`）。この段では 10,000 例の設定・「反例 0 件」の主張・`TASK-593` の参照は足していない。
+
+足したもの（いずれも試験ビルドだけ。本番の型・関数の可視性と derive は変えていない）:
+
+- 枠 `purity_frame`（名前は暫定）: 例数の置き場 `PURITY_CASES`・設定 `config()`・失敗の表示を固定文字列にする包み型 `Generated`・2 回流して比べる `same_output`。
+- 乱数の再生器 `ScriptedRng`（`ports/fixed.rs`）: 生成したバイト列を乱数の出力として入れる。予測できる値で、暗号論的な乱数ではない。
+- 対象 4 つ: 招待の判定（`invitation::decide_reason`。時刻・期限・一度だけの消費）、貸出の期限（`db_contract::outbox_lease_expires_at_ms`）、乱数から作る ID（`access_claims::jti::new_access_jti`）、外部ログインの期限（`FlowTtl::expires_at`。private の module のため `external_login` の子の試験に置いた）。
+- 扱わなかった対象（7/8 以降か `TASK-116` で足すかを人が決める。Claude の案）: `passkey_state::StateId::generate`（比較に `expose()` が要り `SECR-16` の呼び出し箇所に関わる）、`api_key` の ID 生成、外部ログインの state・nonce・`code_verifier` の生成、再使用の検知・再認証の要否の判定関数。
+
+守り方（`SECR-23`・`SECR-26`）: `failure_persistence: None`（回帰の記録ファイルを木にもディスクにも残さない）、生成値は `Generated` に入れる、assert は固定の文言で値を書式に入れない。
+
+例数: 256 を `PURITY_CASES` の 1 箇所に置いた。proptest の既定と同じで、PoC のパラメータであり要件の値ではない。
+
+依存の追加: core の dev-dependencies に proptest 1.12.0（feature `std` だけ）。理由は `DPOL-3` の property test。承認は `D-2026-12-14-1` の (3)(c) の常設で、期限は 2027-06-14。`Cargo.lock` の差分は core の依存の並びの 1 行だけ（新しい package・版の追加なし）。本番の依存の木は 1/8 と同じ 4 件のまま。
+
+実行した検査（ローカル。CI の値ではない）:
+
+| コマンド | 結果 |
+| --- | --- |
+| `cargo test --locked -p fandhe-auth-core --lib purity` | 10 件成功（自己試験 5・対象 5） |
+| `make lint`（`core-deps` を含む） | ok |
+| `make core-calls` | ok（K1〜K6 が 0 件。新しい 3 ファイルは試験専用） |
+| `make secret-impl`・`make crate-deps` | ok |
+| `cargo tree --locked -i proptest -e normal,build --target all` | 本番の辺からの逆依存なし |
+
+陽性対照: `same_output` が、隠れたカウンタと、閉包の外で共有した状態を持つ乱数で不一致（`false`）を返すことを自己試験で確かめた（`f(x) == f(x)` が常に通る空振りの検査になっていないこと）。
+
+限界: core に `IdGen` は無く、ID は `&dyn Rng` から作る生成器で扱った。proptest の入力の生成は試験側の乱数で、本番の純粋性とは別。この枠があっても `DPOL-3` を満たしたことにはならない（`ACPT-7`・`CG-2`）。
+
+未決（人が決める）: 対象の広げ方、module 名、例数（7/8）。
+
+判定: （人が記入）

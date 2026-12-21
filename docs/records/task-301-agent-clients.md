@@ -59,3 +59,15 @@
 - 結線は未了: scope は #2937、寿命は TASK-284 で発行の経路へつなぐ。DPoP の「必須なら証明の無い要求を拒否する」判定は 4/4（#1157）で、証明の検証は `AGCR-11`〜`AGCR-24`（`TASK-431` の確認待ち）。
 - 〔モック〕の単体試験で、`OCL-12` を確定にしない（`ACPT-7`）。値は試験の値で要件の値ではない。
 - `load_registrations` への引数の追加（#7217）は未マージ。マージ後は `apply_tests.rs` の `load` も `integration_tests.rs`・`tests.rs` の `load` と合わせる。
+
+## 4/4（#1157）証明の無い要求の拒否
+
+- 置いたもの: 判定 1 つ（`client_registry/dpop_requirement.rs` の `require_dpop_proof`。crate 内）と、試験 2 ファイル（`dpop_requirement/tests.rs`・`agent_clients/proof_missing_tests.rs`）。公開 API・依存は足していない。
+  - 規則: 登録の `dpop_required()` が真で証明が無ければ `ProofMissing` で拒否。それ以外は `Ok`。`client_id`・種別・grant の種類では分岐せず、交換にも refresh にも同じく掛かる。判定を飛ばす入口は置かない（`HOST-23`）。
+  - `Ok` は証明の受理でも発行の許可でもない。証明が付いた要求は検証部（`AGCR-11`〜`AGCR-24`）を必ず通す。
+- 読み方: core に発行の経路は無いので、「発行 0 件」は、DPoP 必須の登録で証明の無い要求を判定が全件拒否し `Ok` が 0 件であることとして示した。結線は `TASK-423`（#2871・#2873）。
+- 切り分け: 証明の検証（`TASK-426`〜`TASK-428`・`TASK-777`、人の確認は `TASK-431`）には繋げていない。判定の module が `dpop` module を参照しないことを走査で確かめた（発見的で、人のレビューの代わりにならない）。
+- 対外の種類（`AGCR-2` の `invalid_dpop_proof`）への写しはこの段に置かず、結線の段で行う。
+- DPoP 不要の登録に証明が付いた場合の扱いは範囲外〔提案〕で、決めるのは人。
+- 〔モック〕の単体試験で、`OCL-12` を確定にしない（`ACPT-7`）。値は試験の値で要件の値ではない。
+- #7217 のマージ後は `proof_missing_tests.rs` と `dpop_requirement/tests.rs` の `load_registrations` の呼び出しも他の試験と合わせる。

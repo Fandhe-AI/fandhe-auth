@@ -7,6 +7,7 @@
 //! 暗号は自作せず口で受ける（`DPOL-47`・`LIB-21`）。SQL・通信は持たない。
 //! 名前・置き場・口の引数・用途の語は仮称で人の確認待ち（`LIB-15`・`D-2026-12-19-6` の (5)(a)）。公開の形と `db_contract` への結線は未決（TODO(#686)）。
 //! ユーザーコードの正規化は `TASK-508`・`DGRT-17`、鍵の保管・回転は `TASK-509`、照会の試験は #691。
+//! TASK-764 2/10 で、メール・SMS のコードの 2 用途（`DeliveredLoginCode`・`RecoveryConfirmationCode`）を足した。storage-forms の分母（8）の外で、名前・用途の語は仮称。
 //! 型を置いただけで `SECR-34`・`SECR-9` を満たしたことにはならない（`ACPT-7`）。
 
 use core::fmt;
@@ -16,12 +17,19 @@ use subtle::ConstantTimeEq;
 
 const USER_CODE_PURPOSE: &[u8] = b"fandhe-auth/low-entropy/user-code/v1";
 const CONFIRMATION_PURPOSE: &[u8] = b"fandhe-auth/low-entropy/confirmation/v1";
+const DELIVERED_LOGIN_CODE_PURPOSE: &[u8] = b"fandhe-auth/low-entropy/delivered-login-code/v1";
+const RECOVERY_CONFIRMATION_CODE_PURPOSE: &[u8] =
+    b"fandhe-auth/low-entropy/recovery-confirmation-code/v1";
 
 /// HMAC で保存してよい低エントロピーの値の種類。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LowEntropyKind {
     UserCode,
     Confirmation,
+    /// メール・SMS のログイン用のコード（`AMTH-8`・`AMTH-9`。TASK-764 2/10）。
+    DeliveredLoginCode,
+    /// 復旧の確認コード（`LIFE-63`。TASK-764 2/10）。
+    RecoveryConfirmationCode,
 }
 
 impl LowEntropyKind {
@@ -29,6 +37,8 @@ impl LowEntropyKind {
         match self {
             Self::UserCode => USER_CODE_PURPOSE,
             Self::Confirmation => CONFIRMATION_PURPOSE,
+            Self::DeliveredLoginCode => DELIVERED_LOGIN_CODE_PURPOSE,
+            Self::RecoveryConfirmationCode => RECOVERY_CONFIRMATION_CODE_PURPOSE,
         }
     }
 }

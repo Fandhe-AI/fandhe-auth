@@ -295,6 +295,9 @@ version = "0.0.0"
 [[package]]
 name = "fandhe-auth-client"
 version = "0.0.0"
+dependencies = [
+ "fandhe-auth-secret",
+]
 
 [[package]]
 name = "fandhe-auth-console-stub"
@@ -309,6 +312,7 @@ version = "0.0.0"
 dependencies = [
  "fandhe-auth-secret",
  "icu_properties",
+ "proptest",
  "psl",
  "ring",
  "subtle",

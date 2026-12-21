@@ -1,12 +1,13 @@
 //! 外部 Identity の連結のメモリ実装の試験（TASK-751 5/8。`IDLK-1`〜`IDLK-3`・`IDLK-6`。一覧は TASK-757 2/6 の `IDLK-18`）。
 //! 〔モック〕の確認で、`IDLK-2`・`AUDB-74` の充足・確定の根拠にしない（ACPT-7）。
 //! 契約テストの表は `contract.rs`、変異の検知は `tests/mutation/identity_link_m74.rs`（7/8）。同じメールでの自動連結の負の試験は `email_negative.rs`（6/8）。
-//! 保存した行の形と値の走査は `stored_items.rs`（TASK-757 4/6。`IDLK-19`）。
+//! 保存した行の形と値の走査は `stored_items.rs`（TASK-757 4/6。`IDLK-19`）。解除は `unlink.rs`（TASK-794 4/6。`IDLK-8`・`IDLK-20`）。
 
 mod contract;
 mod email_negative;
 mod store;
 mod stored_items;
+mod unlink;
 
 use fandhe_auth_core::db_contract::{
     ChangeKind, ExternalIdentityKey, ExternalIdentityLink, IdentityLinkOutcome, IdentityLinkStore,
