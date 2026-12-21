@@ -491,8 +491,19 @@ pub fn scan(tree: &Tree) -> Result<Vec<Violation>, String> {
         .iter()
         .find(|i| i.start >= a && i.start < b && i.text == "handler")
         .map(|i| i.start);
+    // CSRF-7: 判定の結果を捨てて handler へ進む形を許さない。`decide` と handler の間に、
+    // 結果を読む `rejection_status` と、拒否で抜ける `return` がある。
+    let rejects_before_handler = |c: usize, hd: usize| {
+        let status = rids
+            .iter()
+            .find(|i| i.start > c && i.start < hd && i.text == "rejection_status");
+        status.is_some_and(|s| {
+            rids.iter()
+                .any(|i| i.start > s.start && i.start < hd && i.text == "return")
+        })
+    };
     match (calls.as_slice(), handler) {
-        ([c], Some(hd)) if *c < hd => {}
+        ([c], Some(hd)) if *c < hd && rejects_before_handler(*c, hd) => {}
         _ => out.push(v("K5", RECEIVER, &rc, h)),
     }
     out.sort_by(|x, y| (x.rule, &x.path, x.line).cmp(&(y.rule, &y.path, y.line)));

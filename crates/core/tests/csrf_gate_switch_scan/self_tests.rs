@@ -34,7 +34,9 @@ const RECEIVER_BODY: &str = r"
 use super::decide;
 impl TestReceiver {
     pub(super) fn handle(&mut self) -> u16 {
-        let d = decide(&self.policy, &req);
+        if let Some(s) = decide(&self.policy, &req).rejection_status() {
+            return s;
+        }
         (route.handler)(&mut self.store);
         204
     }
@@ -316,7 +318,12 @@ fn k4_detects_runtime_settings() {
         "pub(crate) enum CsrfGateDecision",
         "fn no_csrf() {}\npub(crate) enum CsrfGateDecision",
     );
-    assert_hits("K4", RECEIVER, "let d =", "let skip_gate =");
+    assert_hits(
+        "K4",
+        RECEIVER,
+        "(route.handler)",
+        "let skip_gate = 0;\n        (route.handler)",
+    );
 }
 
 #[test]
@@ -390,20 +397,29 @@ fn k5_detects_receivers_outside_test_side() {
     assert_hits(
         "K5",
         RECEIVER,
-        "let d = decide(&self.policy, &req);",
+        "if let Some(s) = decide(&self.policy, &req).rejection_status() {\n            return s;\n        }",
         "let d = 0;",
     );
+    // CSRF-7: 結果を捨てて無条件に handler を呼ぶ受付。
     assert_hits(
         "K5",
         RECEIVER,
-        "let d = decide(&self.policy, &req);\n        (route.handler)(&mut self.store);",
+        "if let Some(s) = decide(&self.policy, &req).rejection_status() {\n            return s;\n        }",
+        "let _ = decide(&self.policy, &req);",
+    );
+    // 結果を読むが拒否で抜けない受付。
+    assert_hits("K5", RECEIVER, "return s;", "let _ = s;");
+    assert_hits(
+        "K5",
+        RECEIVER,
+        "if let Some(s) = decide(&self.policy, &req).rejection_status() {\n            return s;\n        }\n        (route.handler)(&mut self.store);",
         "(route.handler)(&mut self.store);\n        let d = decide(&self.policy, &req);",
     );
     assert_hits(
         "K5",
         RECEIVER,
-        "let d = decide(&self.policy, &req);",
-        "let d = decide(&self.policy, &req);\n        let e = decide(&self.policy, &req);",
+        "if let Some(s) = decide(&self.policy, &req).rejection_status() {",
+        "let e = decide(&self.policy, &req);\n        if let Some(s) = decide(&self.policy, &req).rejection_status() {",
     );
 }
 
