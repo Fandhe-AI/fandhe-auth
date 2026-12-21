@@ -317,15 +317,19 @@ impl RecordSamples {
 }
 
 /// 起動中の RP の stub の記録（生存確認・フィード）を集める。起動前・停止後・lock の毒化は検査不能に倒して `false`。
+/// 起動していても RP から 1 行も集まらなければ、`out` に既にある別の記録によらず取りこぼしを覚えて `false`
+/// （空の RP の記録が他の記録に隠れて合格しない。AAUD-30・AAUD-31）。
 pub fn collect_rp_session(handle: &RpStubHandle, out: &mut RecordSamples) -> bool {
+    let before = out.len();
     let collected = handle.with(|s| {
         out.push_heartbeats(s.heartbeat.records());
         out.push_feed(&s.feed);
     });
-    if collected.is_none() {
+    let gathered = collected.is_some() && out.len() > before;
+    if !gathered {
         out.mark_incomplete();
     }
-    collected.is_some()
+    gathered
 }
 
 /// 起動中の console の stub の呼び出しの記録（発行・失効）を集める。固定の契約情報は面に入れない。

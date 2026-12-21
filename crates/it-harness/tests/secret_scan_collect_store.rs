@@ -401,6 +401,30 @@ fn task518_running_stubs_are_collected_and_scan_clean() {
     );
 }
 
+/// AAUD-30・AAUD-31: 起動済みでも記録が空の RP は、収集先に別の記録があっても検査不能になる。
+#[test]
+fn aaud30_empty_running_rp_is_unscannable_even_if_other_records_exist() {
+    let rp_comp = RpStubComponent::new(rp_config());
+    let rp = rp_comp.handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(rp_comp))).expect("start");
+
+    let secret = runtime_secret();
+    let mut s = RecordSamples::stub_store();
+    // 別の面から集めた記録が既にある収集先（console の記録の役）。
+    s.push_field("console.call.kind", "start");
+    assert!(!s.is_empty());
+    assert!(
+        !collect_rp_session(&rp, &mut s),
+        "empty RP record was accepted"
+    );
+    assert!(s.is_incomplete());
+    assert!(
+        scan_exit(s.into_surface(), SurfaceKind::StubStore, &secret) == 2,
+        "empty RP record was not unscannable"
+    );
+    running.stop().expect("stop");
+}
+
 #[test]
 fn secr23_audit_with_registered_value_is_found_and_other_registry_is_clean() {
     let secret = runtime_secret();

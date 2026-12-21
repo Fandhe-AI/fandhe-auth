@@ -107,7 +107,7 @@
 ### 1. 型と契約
 - `RecordSamples`: `audit()`・`stub_store()` の 2 種類だけ作れる。`push_field`・`push_bytes`・`push_debug` と、記録の型ごとの書き出し（Logout・本人トークン・assertion の呼び出し・生存確認・フィード・障害注入・console の呼び出し）を持つ。本文は 16 進の `SecretString`。`Debug` は件数と取りこぼしの有無だけ。
 - `Debug` が値を伏せる型（`FeedEntry` 等）は `{:?}` で集めると何も出ない面になるので、欄を明示して書き出す。構造体は全ての欄を分解して書くので、欄が増えるとコンパイルが止まる。
-- `collect_rp_session`・`collect_console_session`: 起動中のハンドルから集める。起動前・停止後・lock の毒化は取りこぼしとして覚え、面は検査不能（2）になる。
+- `collect_rp_session`・`collect_console_session`: 起動中のハンドルから集める。起動前・停止後・lock の毒化は取りこぼしとして覚え、面は検査不能（2）になる。起動していても RP から 1 行も集まらなければ、収集先に別の記録があっても取りこぼしとして覚える（空の RP の記録が他の記録に隠れない）。
 - 空の `RecordSamples` も面にして、空を許す口は持たない（走査側で検査不能）。
 
 ### 2. 陽性対照（試験名）
@@ -120,7 +120,7 @@
 - 表 `audit_entries` を `row_to_json` で全ての列ごと平文に読み戻し、`RecordSamples::audit` に渡す（`ReadBackAuditEntry` の `Debug` は伏せるので使わない）。空の表は検査不能、入れた値は当たり、別の登録簿は 0 件。
 
 ### 4. 限界・引き継ぎ・人の確認が要る点
-- 依存・許可表・Cargo.toml は変えていない。console の stub の保存先の走査は 5/6、6 種の面を 1 つの `ScanPlan` で流すのは 4/6（同時に組めるのは `adapter-pg` の試験だけ）。
+- 依存は、フィードのクレームの値（JSON）を欄ごとに書き出すため `serde_json` を `crates/it-harness` の `[dependencies]` に足した（試験専用の crate で本番の木に入らない。版は `rp-stub` と同じ。人の確認待ち）。許可表は変えていない。console の stub の保存先の走査は 5/6、6 種の面を 1 つの `ScanPlan` で流すのは 4/6（同時に組めるのは `adapter-pg` の試験だけ）。
 - 人の確認: 名前と置き場・stub が受けた中身（`push_bytes`）を面に足すか・監査を生の行で取ること・`Debug` に頼らない書き出し・対照用の面の置き換え。
 - フィードの `jti` は claims にも入るので 1 行の対照にならず、claims の値とカーソルで対照にした。
 
