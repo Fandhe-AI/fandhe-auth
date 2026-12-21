@@ -1,0 +1,93 @@
+//! 認証セッションの値の生成と保存用ハッシュ（`SESS-2`・`SECR-1`・`SECR-34`）。
+//!
+//! 保存に回すのは `SessionValueHash` だけで、平文は発行の戻り値から 1 回だけ move で渡す。
+//! 乱数は `Rng`、SHA-256 は口で受け、暗号を自作しない（`DPOL-47`・`LIB-21`・`HOST-2`）。
+//! 未決: 値・`SessionId`・系譜 ID の関係（`TASK-213`）、ハッシュ化の置き場の食い違い（`SESS-2` の追記は本体）。
+//! 名前・置き場は仮称で人の確認待ち（`LIB-15`）。型を置いただけで `SESS-2`・`SECR-34` を満たしたことにはならない（`ACPT-7`）。
+
+use core::fmt;
+
+use fandhe_auth_secret::SecretString;
+
+use crate::db_contract::SessionValueHash;
+use crate::dpop::base64url;
+use crate::dpop::thumbprint::Sha256Port;
+use crate::keyless_hash::{HighEntropyKind, KeylessSha256Hash};
+use crate::ports::{Rng, RngError};
+
+/// 乱数部のバイト数。仮の値で決める人は利用者（spec が定めるのは 128 ビット以上まで。`SECR-34`）。
+// TODO(TASK-213): 長さは仮の値。人の決定待ち。
+const SESSION_VALUE_RANDOM_BYTES: usize = 32;
+/// 符号化した文字数（パディングなしの base64url）。
+const SESSION_VALUE_CHARS: usize =
+    SESSION_VALUE_RANDOM_BYTES.div_ceil(3) * 4 - (3 - SESSION_VALUE_RANDOM_BYTES % 3) % 3;
+
+const _: () = assert!(SESSION_VALUE_RANDOM_BYTES * 8 >= 128);
+const _: () = assert!(SESSION_VALUE_CHARS == 43);
+
+/// 発行したセッション値。平文は `take_plaintext` で 1 回だけ渡し、保存に回すのは `hash`・`into_hash` の形だけ。
+/// `Clone`・`PartialEq`・`Display` を持たず、`Debug` は固定の文字列（`SECR-10`・`SECR-11`）。
+pub(crate) struct IssuedSessionValue {
+    plaintext: Option<SecretString>,
+    hash: SessionValueHash,
+}
+
+// SECR-23: 値を出さない固定の文字列。
+impl fmt::Debug for IssuedSessionValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("IssuedSessionValue(..)")
+    }
+}
+
+impl IssuedSessionValue {
+    /// Cookie に載せる平文を 1 回だけ move で渡す。2 回目以降は `None`。
+    pub(crate) fn take_plaintext(&mut self) -> Option<SecretString> {
+        self.plaintext.take()
+    }
+
+    /// 保存してよい唯一の形。
+    pub(crate) fn hash(&self) -> &SessionValueHash {
+        &self.hash
+    }
+
+    /// 保存の形だけを取り出す。
+    pub(crate) fn into_hash(self) -> SessionValueHash {
+        self.hash
+    }
+}
+
+/// 新しいセッション値を発行する。`Rng` の失敗はそのまま返し、値もハッシュも作らない（`HOST-2`）。
+///
+/// # Errors
+///
+/// `rng` の失敗。
+pub(crate) fn issue_session_value(
+    rng: &dyn Rng,
+    sha: &dyn Sha256Port,
+) -> Result<IssuedSessionValue, RngError> {
+    let mut buf = [0u8; SESSION_VALUE_RANDOM_BYTES];
+    // 失敗したらバッファは符号化せず捨てる（`HOST-2`）。作業用の `buf`（失敗時の途中まで埋まった分も含む）は消去しない
+    // （`zeroize` の採否は未定で、最善努力の範囲外。`delivered_code.rs` と同じ扱い）。消去されるのは符号化後の `SecretString` だけ（`SECR-22`）。
+    rng.fill(&mut buf)?;
+    let plaintext = SecretString::new(base64url::encode(&buf));
+    // 非空の値なので `None` にならない。到達しない分岐は値を作らず失敗に畳む（fail-closed）。
+    let Some(hash) = session_value_hash(&plaintext, sha) else {
+        return Err(RngError::Unavailable);
+    };
+    Ok(IssuedSessionValue {
+        plaintext: Some(plaintext),
+        hash,
+    })
+}
+
+/// 値の全体を 1 回だけ鍵なしの SHA-256 にかけた保存の形。発行も提示（照会）もこの 1 経路を通す。空の値は `None`。
+pub(crate) fn session_value_hash(
+    value: &SecretString,
+    sha: &dyn Sha256Port,
+) -> Option<SessionValueHash> {
+    KeylessSha256Hash::of(HighEntropyKind::Session, value, sha)
+        .map(|h| SessionValueHash::new(*h.as_bytes()))
+}
+
+#[cfg(test)]
+mod tests;
