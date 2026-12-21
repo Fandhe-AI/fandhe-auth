@@ -2,6 +2,7 @@
 //! 署名の段を通したトークンだけを入力にする。通っても SIGN-5・SIGN-17 を満たしたことにはならない（ACPT-7）。
 //! 失敗の表示にトークン・クレームの値を出さない（SECR-23）。
 
+use super::claim_sets::ID_FILL as FILL;
 use super::claims_stage::ClaimsChecked;
 use super::signature_stage::*;
 use super::signature_stage_tests::{ExactRs256Verify, RingEs256Verify, key_set_from};
@@ -73,7 +74,7 @@ impl Fixture {
 
     fn check(&self, iss: &str, aud: &str, exp: &str) -> Result<(), VerifyRejection> {
         self.check_raw(
-            &format!("{{\"iss\":{iss},\"aud\":{aud},\"exp\":{exp}}}"),
+            &format!("{{\"iss\":{iss},\"aud\":{aud},\"exp\":{exp}{FILL}}}"),
             NOW_MS,
         )
     }
@@ -124,10 +125,11 @@ fn iss_must_match_exactly() {
             Err(VerifyRejection::Malformed)
         );
     }
-    let no_iss = format!("{{\"aud\":{AUD},\"exp\":{}}}", future());
+    // SIGN-12: ID の必須の欠けは集合の段で拒む（拒否のまま。受理は増えない。AUDB-6）。
+    let no_iss = format!("{{\"aud\":{AUD},\"exp\":{}{FILL}}}", future());
     assert_eq!(
         f.check_raw(&no_iss, NOW_MS),
-        Err(VerifyRejection::Malformed)
+        Err(VerifyRejection::MissingClaim)
     );
 }
 
@@ -163,10 +165,11 @@ fn aud_string_or_array_containing_expected() {
             "{bad}"
         );
     }
-    let no_aud = format!("{{\"iss\":{ISS},\"exp\":{}}}", future());
+    // SIGN-12: ID の必須の欠けは集合の段で拒む（拒否のまま。受理は増えない。AUDB-6）。
+    let no_aud = format!("{{\"iss\":{ISS},\"exp\":{}{FILL}}}", future());
     assert_eq!(
         f.check_raw(&no_aud, NOW_MS),
-        Err(VerifyRejection::Malformed)
+        Err(VerifyRejection::MissingClaim)
     );
 }
 
@@ -206,10 +209,11 @@ fn exp_must_be_a_plain_integer() {
             "{bad}"
         );
     }
-    let no_exp = format!("{{\"iss\":{ISS},\"aud\":{AUD}}}");
+    // SIGN-12: ID の必須の欠けは集合の段で拒む（拒否のまま。受理は増えない。AUDB-6）。
+    let no_exp = format!("{{\"iss\":{ISS},\"aud\":{AUD}{FILL}}}");
     assert_eq!(
         f.check_raw(&no_exp, NOW_MS),
-        Err(VerifyRejection::Malformed)
+        Err(VerifyRejection::MissingClaim)
     );
 }
 
@@ -221,7 +225,7 @@ fn payload_shape_errors_are_malformed() {
         "\"s\"",
         "{",
         &format!(
-            "{{\"iss\":{ISS},\"iss\":{ISS},\"aud\":{AUD},\"exp\":{}}}",
+            "{{\"iss\":{ISS},\"iss\":{ISS},\"aud\":{AUD},\"exp\":{}{FILL}}}",
             future()
         ),
     ] {
@@ -248,7 +252,7 @@ fn check_order_is_iss_then_aud_then_exp() {
 fn other_alg_config_is_rejected() {
     let f = Fixture::new();
     let t = f.token(&format!(
-        "{{\"iss\":{ISS},\"aud\":{AUD},\"exp\":{}}}",
+        "{{\"iss\":{ISS},\"aud\":{AUD},\"exp\":{}{FILL}}}",
         future()
     ));
     let res = f.run_with(&config(SigningAlg::Rs256), &t, NOW_MS);
@@ -259,7 +263,7 @@ fn other_alg_config_is_rejected() {
 fn mark_exposes_alg_and_payload_but_debug_hides_values() {
     let f = Fixture::new();
     let payload = format!(
-        "{{\"iss\":{ISS},\"aud\":{AUD},\"exp\":{},\"zz\":\"marker-9\"}}",
+        "{{\"iss\":{ISS},\"aud\":{AUD},\"exp\":{}{FILL},\"zz\":\"marker-9\"}}",
         future()
     );
     let t = f.token(&payload);
