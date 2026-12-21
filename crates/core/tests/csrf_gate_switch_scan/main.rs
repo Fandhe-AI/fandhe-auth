@@ -223,7 +223,7 @@ pub fn scan(tree: &Tree) -> Result<Vec<Violation>, String> {
         let code = mask(body, true);
         let ids = idents(&code);
         for id in &ids {
-            let next = &code[id.end..];
+            let next = code[id.end..].trim_start();
             let call = next.starts_with('!');
             let path = next.starts_with("::");
             let rule = match id.text.as_str() {
@@ -241,7 +241,7 @@ pub fn scan(tree: &Tree) -> Result<Vec<Violation>, String> {
             }
         }
         for (off, a) in all_attrs(&code) {
-            if a.starts_with("cfg(") && a != "cfg(test)" {
+            if a.starts_with("cfg(") && (a != "cfg(test)" || p == GATE_INTERIM) {
                 out.push(v("K2", p, &code, off));
             }
             if a.starts_with("path=") || a.starts_with("path(") {
@@ -261,9 +261,13 @@ pub fn scan(tree: &Tree) -> Result<Vec<Violation>, String> {
         if a.contains("feature") {
             out.push(v("K1", LIB, &lib, lib_mod));
         }
+        // `cfg_attr(not(test),LINT(..))` の単一の lint 属性だけ。lint の閉じ括弧が末尾の直前でなければ別属性が併記されている。
         let lint_only = ["expect(", "allow(", "warn(", "deny("].iter().any(|l| {
             a.strip_prefix("cfg_attr(not(test),")
-                .is_some_and(|r| r.starts_with(l))
+                .and_then(|r| r.strip_suffix(')'))
+                .is_some_and(|inner| {
+                    inner.starts_with(l) && match_close(inner, l.len() - 1) == Some(inner.len() - 1)
+                })
         });
         if a.starts_with("cfg(") || (a.starts_with("cfg_attr(") && !lint_only) {
             out.push(v("K2", LIB, &lib, lib_mod));

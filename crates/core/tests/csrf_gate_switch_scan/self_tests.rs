@@ -181,6 +181,24 @@ fn k2_detects_cfg_switches() {
         "cfg_attr(not(test), expect(dead_code, reason = \"x\"))]",
         "cfg_attr(not(test), cfg(unix))]",
     );
+    for bad in [
+        "cfg_attr(not(test), allow(dead_code), cfg(any()))]",
+        "cfg_attr(not(test), expect(dead_code), cfg(false))]",
+        "cfg_attr(not(test), expect(dead_code), path = \"x.rs\")]",
+    ] {
+        assert_hits(
+            "K2",
+            LIB,
+            "cfg_attr(not(test), expect(dead_code, reason = \"x\"))]",
+            bad,
+        );
+    }
+    assert_hits(
+        "K2",
+        GATE_INTERIM,
+        "// 枠だけ\n",
+        "#[cfg(test)]\nfn bypass() {}\n",
+    );
     let mut t = good();
     t.manifests.push((
         "crates/core/build.rs".into(),

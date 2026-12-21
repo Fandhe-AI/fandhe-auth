@@ -251,17 +251,23 @@ pub fn attrs_before(code: &str, pos: usize) -> (Vec<String>, usize) {
 /// `pos`（`mod`・`struct` 等の語頭）の直前に `pub`・`pub(..)` があれば、その先頭の位置。
 pub fn vis_start(code: &str, pos: usize) -> Option<usize> {
     let head = code[..pos].trim_end();
+    // 語頭のバイト位置（非 ASCII の語境界でも `len_utf8` の合計で求める）。
     let word_start = |s: &str| {
         s.len()
             - s.chars()
                 .rev()
                 .take_while(|c| c.is_alphanumeric() || *c == '_')
-                .count()
+                .map(char::len_utf8)
+                .sum::<usize>()
     };
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
     if head.ends_with(')') {
         let open = head.rfind('(')?;
         let before = head[..open].trim_end();
-        return before.ends_with("pub").then(|| before.len() - 3);
+        let s = before.len().checked_sub(3)?;
+        return (before.get(s..) == Some("pub")
+            && !before[..s].chars().next_back().is_some_and(is_word))
+        .then_some(s);
     }
     let ws = word_start(head);
     (&head[ws..] == "pub").then_some(ws)
