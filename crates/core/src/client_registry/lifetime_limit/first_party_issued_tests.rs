@@ -45,12 +45,12 @@ fn loaded(l: u64, common: u64) -> Vec<ClientRegistration> {
         .collect()
 }
 
-fn now_ms(i: usize) -> i64 {
+pub(super) fn now_ms(i: usize) -> i64 {
     let i = i64::try_from(i).unwrap();
     BASE_MS + i * 1_237 + (i * 7_919) % 1_000
 }
 
-fn issue(reg: &ClientRegistration, now_ms: i64) -> Option<u64> {
+pub(super) fn issue(reg: &ClientRegistration, now_ms: i64) -> Option<u64> {
     let w = issued_window(reg, now_ms).ok()?;
     let claims = AccessTokenClaims::from_draft(AccessTokenClaimsDraft {
         iss: Some("https://issuer.example.test"),

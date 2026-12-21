@@ -13,6 +13,7 @@
 //!   [`external_login`]（外部ログインの開始の入口）・[`plugin_registry`]（Plugin の登録簿の入口）・[`host_authorizer`]（組込み先の認可のポートの契約と誤りの型）・
 //!   [`outbound_http`]（外向き通信の口の契約と誤りの型）・[`auth_event_sink`]（イベント・監査の送出のポート）・[`signing_alg`]（署名方式
 //!   〔ES256 既定・RS256 互換〕の型と登録の指定からの選択）・[`ui_safety`]（画面が守る安全条件の型。描画そのものは持たない。LIB-1）。
+//!   検証部の設定の型は crate 内の `jws_verify` に置く（仮称・人の確認待ち。TASK-353 1/8）。
 //! - [`db_contract`]: 認証 DB の契約 trait の置き場。core の module とする案は 2026-12-01 に利用者から委任を受けた主エージェントの案で、
 //!   決定ではなく spec に記録なし（DPOL-38 は〔提案〕として許す〔検討中〕）。module 名は仮称。
 //! - [`rp_config`]: RP の設定の環境区分の型と、開発の区分の検査・本番の区分の受理の条件（一部。残りは TASK-197 の後続。crate 内。`PKEY-17`）。プロファイルの設定値（`PKEY-17`）と、拒否したときに起動しない実行（`PKEY-17`〜`PKEY-19`）は組込み先。
@@ -150,6 +151,14 @@ pub mod invitation;
     )
 )]
 mod jws_issue;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until placement (LIB-15) is decided by a human; callers land in later TASK-353 steps and TASK-354"
+    )
+)]
+mod jws_verify;
 #[cfg_attr(
     not(test),
     expect(

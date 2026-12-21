@@ -14,7 +14,7 @@
 //! （項目名つきで拒否する検査〔`credentials`。`OCL-5`〕が書けるようにするため。型で不正な状態を消すと検査の対象が無くなる）。
 //!
 //! 読み込みの口は crate 内にとどめる（検査を経ない登録を組込み先が作れないようにする）。公開の範囲は、検査が揃った（#420〜#422）ので人が決める。
-//! 「ステートレス検証のみ」の印（`OCL-10`）は `stateless_verification_only`。寿命の検査は `lifetime_limit` の `check_stateless_exception_lifetime`（境界の試験は #468）。
+//! 「ステートレス検証のみ」の印（`OCL-10`）は `stateless_verification_only`。寿命の検査は `lifetime_limit` の `check_stateless_exception_lifetime`（境界の試験は `lifetime_limit` の `stateless_exception_boundary_tests`・`stateless_exception_issued_tests`、#468）。
 //! 「トークン交換を許す」の印（`OCL-61`。延期、`D-2026-11-06-4`）も入れていない。TODO(#3353)。
 //! `OCL-3` の 2026-11-30 の追記（`D-2026-11-30-4`）の「クライアントの表示名」`client_name`（必須。`D-2026-12-11-1` の (3)(問5)(i)）は一覧と型にある。
 //! 名前の検査（`OCL-63`）は `client_name` module の `check_client_name` が持ち、`load::load_registrations` が必ず呼ぶ（TASK-296 の #6292・#420）。
