@@ -365,6 +365,8 @@ mod forged_alg_tests;
 #[cfg(test)]
 mod header_stage_tests;
 #[cfg(test)]
+mod id_nonce_at_hash_tests;
+#[cfg(test)]
 mod issued_typ_acceptance_tests;
 #[cfg(test)]
 mod key_mixup_tests;

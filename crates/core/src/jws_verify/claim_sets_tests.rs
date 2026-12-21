@@ -288,7 +288,7 @@ fn id_each_forbidden_claim_is_forbidden_claim() {
 
 #[test]
 fn id_nonce_and_at_hash_are_allowed() {
-    // OPRV-38: ID トークンの `nonce`・`at_hash` は禁止にしない。関係の照合は #1210。
+    // OPRV-38: ID トークンの `nonce`・`at_hash` は禁止にしない。件数の確かめは `id_nonce_at_hash_tests`、値の照合は TASK-284・TASK-320。
     let mut m = id_members();
     m.push(("nonce", "\"x\"".into()));
     m.push(("at_hash", "\"x\"".into()));
