@@ -24,7 +24,7 @@ const MISMATCHED_ORIGINS: [&str; 8] = [
 
 fn request(
     route: &str,
-    i: usize,
+    cookie: bool,
     method: &str,
     site: Option<&str>,
     origin: Option<&str>,
@@ -36,7 +36,7 @@ fn request(
     if let Some(origin) = origin {
         head.push_str(&format!("Origin: {origin}\r\n"));
     }
-    if i.is_multiple_of(2) {
+    if cookie {
         head.push_str("Cookie: dummy=1\r\n");
     }
     head.push_str("\r\n");
@@ -57,13 +57,23 @@ fn non_403(
         .collect()
 }
 
+// 軸は混合基数で直交させる（method: i % 4、Cookie の有無: (i / 4) % 2、Origin: i / 8）。N = 100 で全ての組が現れる。
+fn method_cookie(i: usize) -> (&'static str, bool) {
+    (
+        METHODS[i % METHODS.len()],
+        (i / METHODS.len()).is_multiple_of(2),
+    )
+}
+
 fn mismatched(route: &str, i: usize) -> String {
-    let origin = MISMATCHED_ORIGINS[i % MISMATCHED_ORIGINS.len()];
-    request(route, i, METHODS[i % METHODS.len()], None, Some(origin))
+    let (method, cookie) = method_cookie(i);
+    let origin = MISMATCHED_ORIGINS[(i / 8) % MISMATCHED_ORIGINS.len()];
+    request(route, cookie, method, None, Some(origin))
 }
 
 fn missing(route: &str, i: usize) -> String {
-    request(route, i, METHODS[i % METHODS.len()], None, None)
+    let (method, cookie) = method_cookie(i);
+    request(route, cookie, method, None, None)
 }
 
 #[test]
@@ -99,17 +109,19 @@ fn cross_and_same_site_with_bad_or_missing_origin_is_403() {
         let mut receiver = TestReceiver::new(routes_accepting("POST"));
         let before = receiver.store().clone();
         let bad = non_403(&mut receiver, N, |i| {
+            // site: i % 2、method・Cookie: (i / 2) を method_cookie に渡す、Origin: i / 16（周期 48 < N）。
             let site = if i % 2 == 0 {
                 "same-site"
             } else {
                 "cross-site"
             };
-            let origin = match (i / 2) % 3 {
+            let (method, cookie) = method_cookie(i / 2);
+            let origin = match (i / 16) % 3 {
                 0 => None,
                 1 => Some(OTHER_ORIGIN),
                 _ => Some("null"),
             };
-            request(route, i, METHODS[i % METHODS.len()], Some(site), origin)
+            request(route, cookie, method, Some(site), origin)
         });
         assert!(bad.is_empty(), "{route}: {bad:?}");
         assert_eq!(receiver.store(), &before, "{route}");
@@ -133,7 +145,7 @@ fn self_origin_without_fetch_metadata_is_accepted() {
     for route in STATE_CHANGING_ROUTES {
         let mut receiver = TestReceiver::new(routes_accepting("POST"));
         let before = receiver.store().clone();
-        let head = request(route, 0, "POST", None, Some(SELF_ORIGIN));
+        let head = request(route, true, "POST", None, Some(SELF_ORIGIN));
         assert_eq!(receiver.handle(&head).status, 204, "{route}");
         assert_ne!(receiver.store(), &before, "{route}");
     }
@@ -169,7 +181,7 @@ fn checker_detects_mismatched_origin_in_allow_list() {
         let mut receiver = TestReceiver::with_policy(routes_accepting("POST"), policy);
         let before = receiver.store().clone();
         let bad = non_403(&mut receiver, 10, |i| {
-            request(route, i, "POST", None, Some(origin))
+            request(route, i % 2 == 0, "POST", None, Some(origin))
         });
         assert_eq!(bad.len(), 10, "{origin}");
         assert_ne!(receiver.store(), &before, "{origin}");
