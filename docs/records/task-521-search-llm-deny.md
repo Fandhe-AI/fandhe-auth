@@ -224,7 +224,7 @@
 
 ### 6. 受け入れ条件との対応（事実だけ）
 
-- `crates/core`（今の Provider 層の実体を含む）では、検索・LLM を経由する経路は上の道具の範囲で 0 件だった。
+- `crates/core`（今の Provider 層の実体を含む）では、検索・LLM を経由する経路は、実行した `check-core-deps.sh` と `check-core-calls.sh` の範囲で 0 件だった。この 0 件は R3（`free_text_judgement_scan.rs`）には当たらない。R3 は未実行で、0 件と確かめていない。
 - `secret` は依存の照合では core の木に入るが、K7 では `not scanned`。`plugin-oidc`・`backend` ほかは呼び出しの走査の対象外。どの member を Provider 層とするかは未決。
 
 ### 7. 限界と未決（人が決める）
