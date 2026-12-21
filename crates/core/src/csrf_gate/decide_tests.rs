@@ -6,10 +6,9 @@ use CsrfGateDecision::{Allow, NotChecked, Reject};
 const SELF_ORIGIN: &str = "https://auth.example.test";
 
 fn policy(origins: &[&str]) -> CsrfGatePolicy {
-    CsrfGatePolicy {
-        allowed_origins: origins.iter().map(|s| (*s).to_owned()).collect(),
-        excluded_paths: vec![],
-    }
+    // 試験でも new を通す（形の検査を通らない設定で流さない）。
+    CsrfGatePolicy::new(origins.iter().map(|s| (*s).to_owned()).collect(), vec![])
+        .expect("valid exclusion entries")
 }
 
 fn run(method: &str, site: Option<&str>, origin: Option<&str>) -> CsrfGateDecision {
@@ -18,6 +17,8 @@ fn run(method: &str, site: Option<&str>, origin: Option<&str>) -> CsrfGateDecisi
         path: "/x",
         sec_fetch_site: site,
         origin,
+        sec_fetch_mode: None,
+        sec_fetch_dest: None,
     };
     decide(&policy(&[SELF_ORIGIN]), &req)
 }
@@ -69,6 +70,8 @@ fn second_allowed_origin_matches() {
         path: "/x",
         sec_fetch_site: None,
         origin: Some(SELF_ORIGIN),
+        sec_fetch_mode: None,
+        sec_fetch_dest: None,
     };
     assert_eq!(decide(&p, &req), Allow);
 }
@@ -80,6 +83,8 @@ fn empty_allow_list_rejects_everything() {
         path: "/x",
         sec_fetch_site: None,
         origin: Some(SELF_ORIGIN),
+        sec_fetch_mode: None,
+        sec_fetch_dest: None,
     };
     assert_eq!(decide(&policy(&[]), &req), Reject);
 }
@@ -91,6 +96,28 @@ fn safe_methods_are_not_checked_whatever_the_headers() {
             run(m, Some("cross-site"), Some("https://evil.example.test")),
             NotChecked
         );
+    }
+}
+
+/// `Sec-Fetch-Mode`・`Sec-Fetch-Dest` は除外のパスの判定（CSRF-22）にだけ使い、除外でないパスの許可の判定（CSRF-1）は変えない。
+#[test]
+fn mode_and_dest_do_not_affect_non_excluded_paths() {
+    let p = policy(&[SELF_ORIGIN]);
+    for (site, origin, want) in [
+        (Some("same-origin"), None, Allow),
+        (None, Some(SELF_ORIGIN), Allow),
+        (Some("cross-site"), Some(SELF_ORIGIN), Reject),
+        (None, None, Reject),
+    ] {
+        let req = CsrfGateRequest {
+            method: "POST",
+            path: "/x",
+            sec_fetch_site: site,
+            origin,
+            sec_fetch_mode: Some("cors"),
+            sec_fetch_dest: Some("empty"),
+        };
+        assert_eq!(decide(&p, &req), want, "{site:?} {origin:?}");
     }
 }
 

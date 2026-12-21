@@ -93,3 +93,57 @@ PoC-5 の検証部の形（〔実機〕）に沿う。ソースは写さない�
 読んだ spec の版は `9d9f12c`。`DPOL-21`・`SIGN-5`・`SIGN-10`・`SIGN-11`・`OCL-55` を満たしたとは言わない（未評価。`ACPT-7`・`CG-2`）。規則 1 の確認の記録・`LIB-15` の判定に当たらない。
 
 判定者・日付・結果: （空。人が記入する）
+
+## 4/6 RP 向け crate の bans の違反 0 件（#342）
+
+目的は `DPOL-21`（`DPOL-18` の RP 向け crate の部分）。`fandhe-auth-client` を根にした依存解決で、厳格版 `deny.toml` の bans の違反を 0 件にして記録に残す。
+
+- 基準: base は `f21da216`、cargo-deny 0.19.8（CI の版と同じ）、spec の版は `9d9f12c`。
+- 実行: `cargo deny --manifest-path crates/client/Cargo.toml --locked check --config deny.toml bans`。dev の辺を含む既定と `--exclude-dev` の 2 通り。`--config` を明示し、既定の設定で黙って通る形を除いた。
+- 変更前（計画の段の実測）: どちらも `wildcard` の error が 2 件、`banned` は 0 件で bans FAILED。出どころは client → secret の path 依存と、secret の dev-dependencies の自己参照で、どちらも `version` が無かった。
+- 変更後: どちらも終了コード 0。`cargo tree -p fandhe-auth-client -e normal,build -i rsa` は一致なし。`make rsa-absent` は T1 が NONE で合格。`Cargo.lock` は変わらない。
+- 直し方（〔提案〕。承認は得ていない）: 2 つの path 依存に `version = "=0.0.0"` を足した。`deny.toml` の `allow-wildcard-paths`・`skip` などの例外は使っていない（`DPOL-20`）。`=` を付けたのは版の取り違えを確実に落とすためで、workspace の版を上げるときは 2 行も直す結合がある。secret の自己参照の wildcard は cargo-deny の版で出方が違い（668 の 6/6）、CI の版では出るため直した。
+
+限界:
+
+- 記録した 1 回の実行で、常設の検査ではない。対照は 5/6（#343）、決まった形での流し直しは `TASK-101`、CI への結線は `TASK-680`。
+- workspace 全体の bans は、残り 9 crate の path 依存の wildcard（`make rsa-absent` の参考の件数で 9）で FAILED のまま。`DPOL-18` は満たさない。直し方と追跡先は未起票。
+- client の本番の依存は secret だけで、検証部の暗号 crate は未採用（1/6 の 6 章 (i)）。採用時に流し直しが要る。
+
+未決（人が決める）: wildcard の直し方として `version` を足す形を採るか、`=` を付けるか、残り 9 crate の扱いと追跡先。
+
+`DPOL-21` を満たしたとは言わない（未評価。`ACPT-7`・`CG-2`）。規則 1 の確認の記録・`LIB-15` の判定に当たらない。
+
+判定者・日付・結果: （空。人が記入する）
+
+## 5/6 RP 向け crate への rsa の混入の対照（#343）
+
+目的は `DPOL-21` の「`rsa` が混入したら bans が止める」。668 の 3/6 は repo の外の独立の小さな構成で bans の検出力を見た。本段は 4/6 で bans が 0 件になった実の `fandhe-auth-client` を根にし、未変更の client を陰性、`rsa` を 1 行足した client を陽性として対照を取る。記録だけの段で、常設の検査ではない（`TASK-680`・`TASK-101`）。
+
+- 基準: base は `c0fa67eb`、`deny.toml` の blob は `b0055a81`、cargo 1.100.0、cargo-deny 0.19.8（CI の版と同じ）、取得日 2026-12-21、spec の pin は `2598f1f`。
+- 構成: `git archive` で作った repo の外の一時コピー `<tmp>/neg`（未変更）と `<tmp>/pos`（`crates/client/Cargo.toml` の `[dependencies]` に `rsa = { version = "=0.9.10", default-features = false }` を 1 行足す）。版は 668 の 3/6 と同じ。
+- lock: 陽性は `--locked` なしの `cargo metadata` を 1 回だけ流して更新した。陰性との差で、既存の package の版は変わらず、追加は 21 package（`rsa` を含む）と `fandhe-auth-client` の依存への `rsa` の追加だけだった。lock の `rsa` は陰性 0 件・陽性 1 件（0.9.10）。compile はしていない。
+- 実行: 各構成で `cargo deny --manifest-path <root>/crates/client/Cargo.toml --locked --format json check --config <root>/deny.toml bans`。dev の辺を含む既定と `--exclude-dev` の 2 通り。`--config` を明示した。判定は終了コードだけでなく JSON の diagnostic の code 別の件数で読み、読めない行は 0 件だった。
+
+| 構成 | 実行 | 終了コード | error | warning | `cargo tree -i rsa`（normal,build） |
+|---|---|---|---|---|---|
+| 陰性（未変更の client） | 既定 | 0 | 0 | 0 | 一致なし |
+| 陰性 | `--exclude-dev` | 0 | 0 | 0 | 同上 |
+| 陽性（`rsa` を 1 行） | 既定 | 2 | `banned` 1（crate は `rsa`） | 0 | `rsa` から client への木が出る |
+| 陽性 | `--exclude-dev` | 2 | `banned` 1（crate は `rsa`） | 0 | 同上 |
+
+判定: （空。人が記入する）
+
+読み（書き手の読み）: 陽性と陰性の差は `rsa` の 1 行だけで、`banned` の 1 件はその差から出た。`wildcard` は両構成で 0 件。4/6 で wildcard を消したので、client を根にした終了コードで `rsa` の有無を区別できる。`deny.toml` に例外は足していない（`DPOL-20`）。
+
+限界:
+
+- 1 回の記録で、常設の検査ではない。
+- 直接の依存の 1 形だけを見た。推移・別名・dev だけ・optional の形は `TASK-669` の 2/4 の偽 crate の自己試験の範囲で、本段では流していない。
+- client の本番の依存は secret だけで、検証部の暗号 crate は未採用（1/6 の 6 章 (i)）。採用時に流し直しが要る。
+- workspace 全体の bans は、残り 9 crate の wildcard で FAILED のまま。`DPOL-18` は満たさない。
+- 名前で当たる bans の検出力だけを見た。advisories・licenses・sources は見ていない。cargo-deny は 1 版だけで流し、推移の依存の版はその日の解決による。
+
+`DPOL-21` を満たしたとは言わない（未評価。`ACPT-7`・`CG-2`）。規則 1 の確認の記録・`LIB-15` の判定に当たらない。
+
+判定者・日付・結果: （空。人が記入する）
