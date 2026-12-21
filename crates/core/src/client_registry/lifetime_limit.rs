@@ -8,6 +8,7 @@
 //! 違反する設定の拒否が旧い写しに影響しないことの試験は `old_snapshot_tests`（#461・`OCL-8`）。
 //! 拒否の理由を組込み先へ渡す文の試験は `rejection_text_tests`（#462・`OCL-8`）。
 //! 自社 RP 向けの印を持つ登録の寿命が L 以下かの検査は `check_first_party_rp_lifetime`（`OCL-9`・`OCL-10`。TASK-299 の 1/6・#464）。
+//! L の境界（ちょうど・1 秒超）の試験は `first_party_boundary_tests`（`OCL-9`。TASK-299 の 2/6・#465）。
 
 use std::fmt;
 
@@ -133,6 +134,9 @@ mod tests;
 
 #[cfg(test)]
 mod first_party_tests;
+
+#[cfg(test)]
+mod first_party_boundary_tests;
 
 #[cfg(test)]
 mod accept_tests;
