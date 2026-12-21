@@ -123,88 +123,127 @@ fn success_shape_through_all_checks() {
 
 fn error_cases() -> Vec<(
     Option<&'static str>,
-    &'static str,
+    String,
     AuthorizationHeader,
     &'static str,
     u16,
 )> {
     let p = AuthorizationHeader::Present;
     let json = Some("application/json");
+    // SECR-26・27: 資格情報の欄に入れる値は実行時に生成する。
+    let secret = random_code("cs-");
+    let assertion = random_code("ca-");
     vec![
-        (FORM, "scope=s%3Aextra", ABSENT, "invalid_request", 400),
-        (FORM, "", ABSENT, "invalid_request", 400),
-        (FORM, "client_id=", ABSENT, "invalid_request", 400),
         (
             FORM,
-            "client_id=app-a&client_id=app-a",
+            "scope=s%3Aextra".to_owned(),
+            ABSENT,
+            "invalid_request",
+            400,
+        ),
+        (FORM, "".to_owned(), ABSENT, "invalid_request", 400),
+        (
+            FORM,
+            "client_id=".to_owned(),
+            ABSENT,
+            "invalid_request",
+            400,
+        ),
+        (
+            FORM,
+            "client_id=app-a&client_id=app-a".to_owned(),
             ABSENT,
             "invalid_request",
             400,
         ),
         (
             json,
-            "{\"client_id\":\"app-a\"}",
+            "{\"client_id\":\"app-a\"}".to_owned(),
             ABSENT,
             "invalid_request",
             400,
         ),
         (
             FORM,
-            "{\"client_id\":\"app-a\"}",
+            "{\"client_id\":\"app-a\"}".to_owned(),
             ABSENT,
             "invalid_request",
             400,
         ),
-        (None, "client_id=app-a", ABSENT, "invalid_request", 400),
-        (FORM, "client_id=nope", ABSENT, "invalid_client", 401),
+        (
+            None,
+            "client_id=app-a".to_owned(),
+            ABSENT,
+            "invalid_request",
+            400,
+        ),
         (
             FORM,
-            "client_id=app-a&client_secret=v",
+            "client_id=nope".to_owned(),
             ABSENT,
             "invalid_client",
             401,
         ),
         (
             FORM,
-            "client_id=app-a&client_secret=",
+            format!("client_id=app-a&client_secret={secret}"),
             ABSENT,
             "invalid_client",
             401,
         ),
         (
             FORM,
-            "client_id=app-a&client_assertion=v",
+            "client_id=app-a&client_secret=".to_owned(),
             ABSENT,
             "invalid_client",
             401,
         ),
         (
             FORM,
-            "client_id=app-a&client_assertion_type=x",
+            format!("client_id=app-a&client_assertion={assertion}"),
             ABSENT,
             "invalid_client",
             401,
         ),
-        (FORM, "client_id=app-a", p, "invalid_client", 401),
-        (FORM, "client_id=conf-1", ABSENT, "invalid_client", 401),
         (
             FORM,
-            "client_id=app-a&scope=s%3Aother",
+            "client_id=app-a&client_assertion_type=x".to_owned(),
+            ABSENT,
+            "invalid_client",
+            401,
+        ),
+        (FORM, "client_id=app-a".to_owned(), p, "invalid_client", 401),
+        (
+            FORM,
+            "client_id=conf-1".to_owned(),
+            ABSENT,
+            "invalid_client",
+            401,
+        ),
+        (
+            FORM,
+            "client_id=app-a&scope=s%3Aother".to_owned(),
             ABSENT,
             "invalid_scope",
             400,
         ),
         (
             FORM,
-            "client_id=app-a&scope=s%3Aextra%20s%3Aother",
+            "client_id=app-a&scope=s%3Aextra%20s%3Aother".to_owned(),
             ABSENT,
             "invalid_scope",
             400,
         ),
-        (FORM, "client_id=app-a&scope=", ABSENT, "invalid_scope", 400),
         (
             FORM,
-            "client_id=app-a&scope=s%3Aextra%20%20s%3Abase",
+            "client_id=app-a&scope=".to_owned(),
+            ABSENT,
+            "invalid_scope",
+            400,
+        ),
+        (
+            FORM,
+            "client_id=app-a&scope=s%3Aextra%20%20s%3Abase".to_owned(),
             ABSENT,
             "invalid_scope",
             400,
@@ -217,11 +256,12 @@ fn error_cases() -> Vec<(
 fn error_shapes_are_the_three_kinds() {
     let regs = registrations();
     let mut seen = BTreeSet::new();
-    for (ct, body, auth, error, status) in error_cases() {
-        let Err(r) = drive(ct, body, auth, &regs) else {
-            panic!("not rejected: {body:?}");
+    for (i, (ct, body, auth, error, status)) in error_cases().into_iter().enumerate() {
+        // 本文は資格情報を含みうるため、失敗メッセージには出さず番号だけを示す。
+        let Err(r) = drive(ct, &body, auth, &regs) else {
+            panic!("not rejected: case {i}");
         };
-        assert_eq!((r.oauth_error(), r.status()), (error, status), "{body:?}");
+        assert_eq!((r.oauth_error(), r.status()), (error, status), "case {i}");
         seen.insert((r.oauth_error(), r.status()));
     }
     let want: BTreeSet<_> = [
