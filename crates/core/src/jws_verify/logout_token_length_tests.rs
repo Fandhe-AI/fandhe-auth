@@ -9,6 +9,7 @@ use super::*;
 use crate::dpop::base64url;
 use crate::es256_sign::Es256SignPort;
 use crate::jws_issue::test_support::{RingEs256, SyntheticRs256, kid, test_jwks};
+use fandhe_auth_secret::SecretString;
 
 /// 組の件数の上限 N_max（`TASK-42`・`OCL-41`）。
 const N_MAX: usize = 217;
@@ -58,7 +59,7 @@ fn kid_long(tag: &str) -> String {
 }
 
 struct Built {
-    token: String,
+    token: SecretString,
     known: Vec<Triple>,
 }
 
@@ -115,7 +116,7 @@ fn build(es: &RingEs256, alg: SigningAlg, n: usize) -> Built {
         }
     };
     Built {
-        token: format!("{input}.{}", base64url::encode(&sig)),
+        token: SecretString::new(format!("{input}.{}", base64url::encode(&sig))),
         known,
     }
 }
@@ -139,10 +140,14 @@ fn run(alg: SigningAlg, n: usize) -> (Result<(), VerifyRejection>, usize, usize)
     };
     let res = cfg
         .allowlist()
-        .verify_compact(&built.token, &keys, &ports)
+        .verify_compact(built.token.expose(), &keys, &ports)
         .and_then(|c| cfg.check_claims(c, NOW_MS))
         .map(|_| ());
-    (res, built.token.len(), esv.calls.get() + rsv.calls.get())
+    (
+        res,
+        built.token.expose().len(),
+        esv.calls.get() + rsv.calls.get(),
+    )
 }
 
 #[test]
