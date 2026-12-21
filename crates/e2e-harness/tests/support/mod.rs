@@ -7,6 +7,8 @@
 #[cfg(unix)]
 pub mod conformance;
 #[cfg(unix)]
+pub mod csrf_attack_env;
+#[cfg(unix)]
 pub mod handle_less;
 #[cfg(unix)]
 pub mod invite_host;
@@ -27,6 +29,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+/// OS の乱数源（Linux の `/dev/urandom`）から作る 16 進。固定の値をコミットしない。
+pub fn rand_hex(bytes: usize) -> String {
+    let mut b = vec![0u8; bytes];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut b))
+        .expect("OS random source /dev/urandom is not readable (e2e sso tests need Linux)");
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
 
 pub struct TestOrigin {
     port: u16,

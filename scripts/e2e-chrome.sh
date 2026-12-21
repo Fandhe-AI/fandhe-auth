@@ -11,4 +11,4 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${DIR}/lib.sh"
 
 reject_args "$(basename "$0")" "$@"
-run_e2e "e2e-chrome" chromedriver chrome_registration chrome_authentication chrome_conformance_login chrome_invite_start chrome_sso_sub_sid chrome_nojs
+run_e2e "e2e-chrome" chromedriver chrome_registration chrome_authentication chrome_conformance_login chrome_invite_start chrome_sso_sub_sid chrome_csrf_attack_env chrome_nojs

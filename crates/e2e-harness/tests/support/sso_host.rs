@@ -15,7 +15,7 @@ use std::time::Instant;
 
 use fandhe_auth_secret::SecretString;
 
-use super::{HEADER_DEADLINE, MAX_HEADER_BYTES, SAFETY_HEADERS, Slot, host_is_exact};
+use super::{HEADER_DEADLINE, MAX_HEADER_BYTES, SAFETY_HEADERS, Slot, host_is_exact, rand_hex};
 
 const MAX_BODY_BYTES: usize = 4 * 1024;
 
@@ -76,15 +76,6 @@ pub fn client_blind_supply() -> Supply {
         m.push((session.clone(), v.clone()));
         v
     })
-}
-
-/// OS の乱数源（Linux の `/dev/urandom`）から作る 16 進。固定の値をコミットしない。
-pub fn rand_hex(bytes: usize) -> String {
-    let mut b = vec![0u8; bytes];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut b))
-        .expect("OS random source /dev/urandom is not readable (e2e sso tests need Linux)");
-    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 struct CodeEntry {

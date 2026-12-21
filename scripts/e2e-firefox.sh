@@ -18,4 +18,4 @@ source "${DIR}/lib.sh"
 
 reject_args "$(basename "$0")" "$@"
 log "requires a Firefox + geckodriver pair with WebDriver virtual authenticator support (recorded as working: Firefox 156-158 + geckodriver 0.37.1); see the header of this script"
-run_e2e "e2e-firefox" geckodriver firefox_registration firefox_authentication firefox_conformance_login firefox_invite_start firefox_sso_sub_sid firefox_nojs
+run_e2e "e2e-firefox" geckodriver firefox_registration firefox_authentication firefox_conformance_login firefox_invite_start firefox_sso_sub_sid firefox_csrf_attack_env firefox_nojs
