@@ -130,7 +130,7 @@ impl AuthCodeStore for OneSlotStore {
     }
 }
 
-/// 実行時に組み立てる非秘密でない値（ソースに秘密値らしいリテラルを置かない。SECR-23）。
+/// 実行時に組み立てる秘密でない値（ソースに秘密値らしいリテラルを置かない。SECR-23）。
 fn runtime_value(tag: &str, n: usize) -> String {
     use std::hash::{BuildHasher, Hasher};
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
@@ -205,7 +205,7 @@ struct Counts {
     user_claims_mismatch: usize,
 }
 
-/// 1 回分のフロー。付与した scope の文字列を返すため、`Counts` へ足す。
+/// 1 回分のフロー。結果の集計を `Counts` へ足す。
 fn run_flow(regs: &LoadedRegistrations, client: &str, n: usize, c: &mut Counts) {
     let reg = regs.get(client).expect("registered");
     // authorize: scope を省略（既定。OCL-11）。
