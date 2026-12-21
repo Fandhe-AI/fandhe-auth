@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # fandhe-auth-core の本番のソースに、時刻・乱数・ファイル・ネットワークの直接の呼び出しが 0 件であることを走査する
-# （TASK-659 (3/8)・DPOL-1。DPOL-2・DPOL-3 は関連。手順と未決は docs/records/task659-core-purity-source-scan.md、全体は docs/records/task-659-core-purity.md）。
+# （TASK-659 (3/8)・DPOL-1。DPOL-2・DPOL-3 は関連。手順と未決は docs/records/task-659-purity-scan.md、全体は docs/records/task-659-core-purity.md）。
 # 規則 K1 時刻 / K2 乱数 / K3 ファイル / K4 ネットワーク / K5 外部 crate（Cargo.toml）/ K6 分類外の std・glob・モジュールの別名。
 # 規則 ID・分類の表・名前は〔提案〕で暫定（Claude の案。決めるのは人。ACPT-7）。外す引数・環境変数・個別ファイルの除外は作らない（DPOL-30〜32）。
 # 試験の範囲は正確に cfg(test)・cfg(all(test, ...)) の付いた項目だけを除き、lib.rs から mod をたどって試験専用のファイルも決める。
