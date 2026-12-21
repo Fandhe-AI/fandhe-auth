@@ -115,6 +115,16 @@
 //!
 //! let _ = SubjectSource::Email;
 //! ```
+//! ```compile_fail
+//! use fandhe_auth_core::plugin_registry::SubjectSource;
+//!
+//! let _ = SubjectSource::DisplayName;
+//! ```
+//! ```compile_fail
+//! use fandhe_auth_core::plugin_registry::SubjectSource;
+//!
+//! let _ = SubjectSource::LoginName;
+//! ```
 //! 出所を渡さない `new` は方式から決まる出所を使う（互換のため。下の `new` の説明）。
 
 // TODO(TASK-743): 有効化の入口（`validate_connection` と結果を受ける口）で、接続の Plugin を `contains` で引き、未登録なら拒否する（PLG-23）。
