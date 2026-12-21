@@ -15,6 +15,12 @@ use crate::dpop::base64url;
 use crate::jws_issue::test_support::{IssuedRecord, SyntheticRs256, issue_matrix_payloads};
 
 const PER_CELL: usize = 100;
+/// アクセストークンの検証部で ID の形（区画 100 件 × 方式 2）のうち nonce 無しの半数。
+const ID_SHAPE_MISSING: usize = 2 * PER_CELL / 2;
+/// 同 nonce 有りの半数。
+const ID_SHAPE_FORBIDDEN: usize = 2 * PER_CELL / 2;
+/// Logout の形（区画 100 件 × 方式 2）は全て forbidden_claim。
+const LOGOUT_SHAPE_FORBIDDEN: usize = 2 * PER_CELL;
 const NOW_MS: i64 = 1_700_000_000_000;
 const NOW_S: i64 = NOW_MS / 1000;
 const LOGOUT_EVENT: &str = "{\"http://schemas.openid.net/event/backchannel-logout\":{}}";
@@ -217,10 +223,10 @@ fn sign11_access_verifier_rejects_id_and_logout_shapes_100_per_alg() {
     let total: usize = reasons.values().sum();
     assert_eq!(total, 4 * PER_CELL);
     // ID の形（which 0）は missing と forbidden の両方、Logout の形（which 1）は forbidden だけ。
-    assert_eq!(reasons.get("missing_claim"), Some(&(2 * PER_CELL / 2)));
+    assert_eq!(reasons.get("missing_claim"), Some(&ID_SHAPE_MISSING));
     assert_eq!(
         reasons.get("forbidden_claim"),
-        Some(&(2 * PER_CELL / 2 + 2 * PER_CELL))
+        Some(&(ID_SHAPE_FORBIDDEN + LOGOUT_SHAPE_FORBIDDEN))
     );
     assert!(
         reasons
@@ -247,11 +253,11 @@ fn sign12_id_and_logout_verifiers_reject_other_shapes_100_each() {
 }
 
 #[test]
-fn shape_builders_produce_payloads_accepted_by_their_own_kind() {
+fn own_shape_positive_control_and_set_sizes() {
     let f = fixture();
     assert_own_shapes_accepted(&f);
     assert_eq!(f.sets[2].len(), 6 * PER_CELL);
-    // 取り違えの形そのものは、その形の種別として発行すれば受理される（形の正しさ）。
+    // 取り違えの形の集合の大きさ（各 6 区画 × 100 件）。形そのものの正しさは陽性対照（own の集合）でだけ確かめる。
     for (which, set) in f.sets[..2].iter().enumerate() {
         assert_eq!(set.len(), 6 * PER_CELL, "set {which}");
     }
