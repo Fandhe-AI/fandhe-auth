@@ -2,12 +2,7 @@ use super::super::standard_claims::STANDARD_SCOPE_CLAIM_NAMES;
 use super::*;
 
 fn cfg(entries: &[(&str, &[&str])]) -> ScopeClaimMapConfig {
-    ScopeClaimMapConfig {
-        entries: entries
-            .iter()
-            .map(|(s, cs)| (s.to_string(), cs.iter().map(|c| c.to_string()).collect()))
-            .collect(),
-    }
+    ScopeClaimMapConfig::for_test(entries)
 }
 
 #[test]
@@ -113,4 +108,27 @@ fn rejects_each_invalid_case_without_leaking_input() {
         assert_eq!(err, expected);
         assert!(!format!("{err:?}").contains(secret));
     }
+}
+
+#[test]
+fn injected_profile_table_maps_exactly_one_claim() {
+    let m =
+        ScopeClaimMap::load(&ScopeClaimMapConfig::for_test(&[("profile", &["locale"])])).unwrap();
+    assert!(!m.is_empty());
+    assert_eq!(m.claims_for("profile").collect::<Vec<_>>(), ["locale"]);
+    for scope in ["openid", "email", "address", "phone", "unknown"] {
+        assert_eq!(m.claims_for(scope).count(), 0);
+    }
+}
+
+#[test]
+fn injected_table_is_still_validated_by_load() {
+    assert_eq!(
+        ScopeClaimMap::load(&ScopeClaimMapConfig::for_test(&[("profile", &["sub"])])).err(),
+        Some(ScopeClaimMapError::ReservedClaim { index: 0 })
+    );
+    assert_eq!(
+        ScopeClaimMap::load(&ScopeClaimMapConfig::for_test(&[("openid", &["a"])])).err(),
+        Some(ScopeClaimMapError::ReservedScope { index: 0 })
+    );
 }
