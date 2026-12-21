@@ -36,7 +36,7 @@ pub struct PairwiseSector {
 
 impl PairwiseSector {
     /// 登録された sector。空なら `None`。
-    pub fn registered(value: String) -> Option<Self> {
+    pub fn from_registered_sector(value: String) -> Option<Self> {
         Self::make(PairwiseSectorKind::Registered, value)
     }
 

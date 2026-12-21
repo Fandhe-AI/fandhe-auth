@@ -24,9 +24,9 @@ fn sid_limits_length_and_charset() {
 
 #[test]
 fn kinds_match_constructors() {
-    assert!(PairwiseSector::registered(String::new()).is_none());
+    assert!(PairwiseSector::from_registered_sector(String::new()).is_none());
     assert!(SidClientId::new(String::new()).is_none());
-    let r = PairwiseSector::registered("s".into()).unwrap();
+    let r = PairwiseSector::from_registered_sector("s".into()).unwrap();
     let d = PairwiseSector::client_id_deemed("s".into()).unwrap();
     assert_eq!(r.kind(), PairwiseSectorKind::Registered);
     assert_eq!(d.kind(), PairwiseSectorKind::ClientIdDeemed);
@@ -41,7 +41,7 @@ fn kinds_match_constructors() {
 #[test]
 fn debug_never_shows_values() {
     const V: &str = "zzmarker";
-    let sector = PairwiseSector::registered(V.into()).unwrap();
+    let sector = PairwiseSector::from_registered_sector(V.into()).unwrap();
     let sub = PairwiseSub::new(V.into()).unwrap();
     let sid = PairwiseSid::new(V.into()).unwrap();
     let client = SidClientId::new(V.into()).unwrap();

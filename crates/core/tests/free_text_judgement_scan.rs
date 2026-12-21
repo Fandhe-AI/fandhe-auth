@@ -1962,7 +1962,7 @@ const CARRIER_CLASSES: [(&str, &str, &str); 61] = [
 // 生の文字列・バイト列の引数（`(関数, 引数名, 分類, 理由)`。関数単位で許可する。D-2026-12-12-14）。
 const RAW_ARG_NAMES: [(&str, &str, &str, &str); 25] = [
     (
-        "registered",
+        "from_registered_sector",
         "value",
         "ID",
         "pairwise の sector の鍵（TASK-707 1/8）。空だけ拒み、保存の鍵になる",
