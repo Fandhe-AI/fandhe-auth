@@ -136,13 +136,6 @@ client secret（`SECR-8`・`TASK-507`）、署名鍵（`SECR-5`・`TASK-506`）�
 - 範囲外と追跡先: refresh の発行の実装がまだ無く、その値が不透明であることは発行の TASK で確かめる。署名鍵の M25-2（`TASK-506`）、復旧コードの M4-2（`TASK-505`）、デバイスコード（`TASK-508`）、`fandhe-db` での実測（`CG-7`）、`registration_attempts.binding_sha256` の分類（人の確認待ち）。
 - この合格は〔仮想〕の参照実装での確かめで、`SECR-1`・`SECR-34` を満たしたことにはならない（`ACPT-7`・`CG-2`）。親 #686 を閉じるか、成果物が spec とそろうかの判定は人が行う。値・ハッシュの実例は載せない。
 
-## TASK-505 1/6（#737）復旧コードの保存の列の形（分母 8 は変えない）
-
-- 列の形は既存（`recovery_codes`: `code_id`・`principal_id`・`secret_sha256`〔32 バイトの CHECK〕・`consumed`・`revoked`）のまま。形は spec の `D-2026-12-19-5` の (3)(a)（128 ビット・鍵なしの SHA-256・salt なし）による。人が NIST の原文を確かめた記録ではなく、同 (5)(a) の差が残る。salt・HMAC・argon2 は足していない。
-- 足したもの: `HighEntropyKind::RecoveryCodeSecret`（名前は仮称で人の確認待ち。`LIB-15`）と、秘密部だけの SHA-256 であることの単体試験。契約の発行の経路（`reissue_recovery_codes`）で 8 本が 8 行になり、秘密部が 32 バイトの SHA-256 だけで、文字列・直列化の型の列が 0 件であることの `make it-db` の試験（`recovery_code_pg.rs`）。
-- 範囲外と追跡先: 対応表の #6 の行の更新は #738、ダンプの走査は #740、変異 M4-2 は #741、client secret は #742。
-- この合格は〔仮想〕の参照実装での確かめで、`SECR-2`・`SECR-3`・`SECR-4` を確定にしない（`ACPT-7`・`CG-2`）。
-
 ## TASK-213 2/8（#760）セッション値の保存の形（分母 8 は変えない）
 
 - 足したもの: `HighEntropyKind::Session`（名前は仮称で人の確認待ち。`LIB-15`）と、crate 内の `session_value`（`issue_session_value`・`session_value_hash`・`IssuedSessionValue`）。対応表の #1 の行は書き換えない。
@@ -152,28 +145,4 @@ client secret（`SECR-8`・`TASK-507`）、署名鍵（`SECR-5`・`TASK-506`）�
 - 範囲外と追跡先: 作成・保存の操作と `SessionStore` は #761、照会は #762、全表のダンプ走査は #765・#766。
 - この合格は単体試験での確かめで、`SESS-2`・`SECR-1`・`SECR-34` を満たしたことにはならない（`ACPT-7`・`CG-2`）。
 
-## TASK-505 2/6（#738）ハッシュの種類の一覧への記載（分母 8 は変えない）
-
-- 対応表の #6 の行を、「更新の仕方」が `TASK-505` に割り当てた更新として直した。区分（128 ビット）・ハッシュの種類（鍵なし SHA-256）・鍵（なし）は変えず、分母 8 と集計（鍵なし SHA-256 が 6、HMAC が 2、今の列がある値が 6）も変わらない。
-- core の種類は `HighEntropyKind::RecoveryCodeSecret`（仮称。`LIB-15`）。
-- 「argon2・鍵付きの列が 0 件」の範囲は `recovery_codes` に限る。client secret の argon2id（`TASK-507`・#742）と #7 の `user_code_hmac` は別の行で、repo 全体の 0 件ではない。
-- 確かめの置き場: 列の集合が許可の集合（`code_id`・`principal_id`・`secret_sha256`・`consumed`・`revoked`）と完全一致し、秘密部の列が 32 バイトの bytea 1 つだけであることの単体試験と、入力が秘密部のバイト列だけであることの単体試験（`recovery_code.rs`。CI の `make test`）。PG の `information_schema` の列の集合の完全一致（`recovery_code_pg.rs`。`make it-db`。CI の外）。
-- 範囲外と追跡先: 復旧の試験（#739）、ダンプの走査（#740）、変異 M4-2（#741）、client secret（#742）。
-- この合格は〔仮想〕の参照実装での確かめで、`SECR-2`・`SECR-3`・`SECR-4` を満たした・確定にしたことにはならない（`ACPT-7`・`CG-2`）。
-
-## TASK-505 3/6（#739）復旧の試験と SHA-256 の保存（分母 8 は変えない）
-
-- 置き場: `crates/adapter-pg/tests/recovery_sha256_pg.rs`（`#[ignore]`。CI の外）。契約の発行（`reissue_recovery_codes`）→ 照合 → 開始 → 完了と再発行 → 再開始を 1 つの DB で続け、各段の保存が鍵なしの SHA-256（32 バイト）で 1 コード 1 行、どの列にも平文が無いことを確かめる。期待値は Rust 側（`ring`）で計算する。
-- 対照: 誤った秘密部・別の本人は同じ拒否で、行は未消費のまま。失効した旧いコードも拒否。
-- 流した試験（実行日 2026-12-21、対象の 5 ファイルを `cargo test -p fandhe-auth-adapter-pg --test <名前> -- --ignored` で流し、全て passed・failed 0）: 新規の `recovery_sha256_pg`、既存の `recovery_code_pg`・`recovery_code_contract_pg`・`recovery_flow_pg`・`recovery_flow_contract_pg`。`make it-db` 全体は時間内に終わらず未検証。
-- 範囲外と追跡先: 確認コードを含む流れは `TASK-257`、ダンプの走査は #740、変異 M4-2 は #741、client secret は #742、NIST の原文の確かめは `D-2026-12-19-5` の (5)(a)。
-- この合格は〔仮想〕の参照実装での確かめで、`SECR-2`・`SECR-3`・`SECR-4` を満たした・確定にしたことにはならない（`ACPT-7`・`CG-2`）。
-
-## TASK-505 4/6（#740）全表のダンプの復旧コードでの走査（分母 8 は変えない）
-
-- 置き場: 駆動は `crates/adapter-pg/tests/common/storage_dump_recovery.rs`、確認は `storage_dump_pg.rs` の (f)（`#[ignore]`。CI の外）。本人 100 人に 8 本（800 本）を契約の発行の口で入れ、25 人ずつの群で 消費（照合・再提示の拒否を含む）・失効・再発行（+200 本）・手つかず に分ける。合計 1,000 本で、1 本につき秘密部と全体の 2 件、針は 2,000 件。
-- 「全体」は試験専用の仮の形（識別部の 16 進 + `.` + 秘密部）で、発行・表示の形は未決（人の確認待ち。発行・表示の TASK で決める）。識別部は `code_id` として正当にダンプへ入るので、単独では針にしない。
-- 確かめたこと: 針が 2,000 件、行が 1,000 行、消費済み・失効のみ・未使用の行と記録の行がある、ダンプの表に復旧の 2 表が入る、`RecoveryCode` の一致が 0 件（既存の全形の 0 件・対照・検査不能 0 件に加えて）、`recovery_codes` に文字列・直列化の列が 0 件、手つかずの 1 本の SHA-256（bytea の 16 進）がダンプに入る（空振りの防止）。Docker なしの `#[test]` で、秘密部・全体・base64url の検出と、SHA-256 の 16 進と識別部だけでは検出しないことを確かめる（CI の `make test`）。
-- 流した試験（2026-12-21）: `storage_dump_pg`・`storage_dump_m25_1_pg` を `-- --ignored` で流し、どちらも passed・failed 0（M25-1 の判定は変わらない）。出力は件数と固定の語だけ。
-- 範囲外と追跡先: 変異 M4-2 は #741、client secret は #742、確認コードを含む流れは `TASK-257`、NIST の原文の確かめは `D-2026-12-19-5` の (5)(a)。
-- この合格は〔仮想〕の参照実装での確かめで、`SECR-2`・`SECR-3`・`SECR-4` を満たした・確定にしたことにはならない（`ACPT-7`・`CG-2`）。
+TASK-505 の節（1/6〜）は `recovery-code-storage.md` へ移した。
