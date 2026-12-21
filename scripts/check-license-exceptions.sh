@@ -11,7 +11,7 @@
 #   K1〜K3 Cargo.lock の同じ package で、版・source・checksum（64 桁の 16 進）が合わない。
 #   D1〜D6 deny.toml の例外が r-efi@=6.0.0・LGPL-2.1-or-later だけの 1 件でない（増えた・形が変わった・allow や clarify に LGPL が入った・
 #          コメント以外の行にバックスラッシュがある。"\u004cGPL…" の形の逃げを塞ぐ）。
-#   D7〜D9 deny.toml の [licenses] の節の想定外の行（allow の複数行の形・confidence-threshold 以外のキー・別の licenses の見出し・節の外の licenses の語）が D7、
+#   D7・D8 deny.toml の [licenses] の節の想定外の行（allow の複数行の形・confidence-threshold 以外のキー・別の licenses の見出し・節の外の licenses の語）が D7、
 #          allow に既知の一覧（KNOWN_ALLOW）に無い項目があれば D8、allow の配列が閉じない形・配列中の見出しは ID を出さず 2 で止まる。allow の行が無い・2 つ以上ある形も D7。削除・並べ替えと confidence-threshold の値は見ない。
 #          [bans] の skip 系・[advisories] の ignore はこの検査の対象外（期限は make deny-expiry）。
 #   E1 cargo-deny が自動で読む別の例外のファイル（deny.exceptions.toml・.deny.exceptions.toml・.cargo/deny.exceptions.toml）がある。検査する workspace のディレクトリから
