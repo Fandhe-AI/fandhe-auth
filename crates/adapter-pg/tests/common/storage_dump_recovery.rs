@@ -6,7 +6,7 @@
 //! 正当にダンプへ入るので針にしない。参照実装・〔仮想〕での合格で、確定に数えない（ACPT-7・CG-2）。
 
 use super::rand_secret;
-use super::storage_dump::{BEFORE, Issued, REVOKE_AT};
+use super::storage_dump::{BEFORE, Issued, REVOKE_AT, id16};
 use fandhe_auth_core::db_contract::{
     ChangeKind, NewRecoveryCode, PresentedRecoveryCode, PrincipalId, Recorded, RecoveryCodeId,
     RecoveryCodeReissue, RecoveryCodeRevocation, RecoveryCodeStore, Rejection, StoreError,
@@ -32,12 +32,6 @@ pub struct RecoveryOutcomes {
     pub reissued: usize,
 }
 
-fn bytes16(tag: u8, i: usize) -> Vec<u8> {
-    let mut v = vec![tag; 8];
-    v.extend_from_slice(&(i as u64).to_be_bytes());
-    v
-}
-
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
@@ -55,7 +49,7 @@ struct Code {
 fn mint(next: &mut usize, issued: &mut Issued) -> Vec<Code> {
     (0..PER_PRINCIPAL)
         .map(|_| {
-            let id = bytes16(0xF0, *next);
+            let id = id16(0xF0, *next);
             *next += 1;
             let secret = SecretString::new(rand_secret());
             let whole = SecretString::new(format!("{}.{}", hex(&id), secret.expose()));
@@ -88,7 +82,7 @@ pub async fn recovery_codes<R: RecoveryCodeStore>(
     let (mut issued, mut o, mut next) = (Issued::new(), RecoveryOutcomes::default(), 0usize);
     let mut probe = None;
     for n in 0..PRINCIPALS {
-        let p = PrincipalId::new(bytes16(0xF1, n)).expect("principal");
+        let p = PrincipalId::new(id16(0xF1, n)).expect("principal");
         let codes = mint(&mut next, &mut issued);
         store
             .reissue_recovery_codes(reissue(&p, &codes, BEFORE))

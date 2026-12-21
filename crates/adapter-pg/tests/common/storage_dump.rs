@@ -70,7 +70,7 @@ fn is_expired<T>(r: &Result<T, StoreError>) -> bool {
     matches!(r, Err(StoreError::Rejected(Rejection::Expired)))
 }
 
-fn id16(tag: u8, i: usize) -> Vec<u8> {
+pub(super) fn id16(tag: u8, i: usize) -> Vec<u8> {
     let mut v = vec![tag; 8];
     v.extend_from_slice(&(i as u64).to_be_bytes());
     v
