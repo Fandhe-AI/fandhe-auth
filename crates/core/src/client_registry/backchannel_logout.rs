@@ -8,7 +8,8 @@
 //! 理由は値（scheme・host・userinfo を含む）を持たない（`SECR-11`・`SECR-23`）。
 //! userinfo つきは host・port の解析より前に専用の理由で拒否する（`D-2026-10-17-65` の (2)）。
 //! 自前の最小限の解析で、人の確認（`TASK-83`）は未了。`load::load_registrations` が必ず呼ぶ。
-//! TODO(#435): 1 クライアント 1 件の制約。
+//! 1 クライアント 1 件は `load` が保つ（同じ項目の 2 回目は `RepeatedItem`、一覧の形は `InvalidItem`。TASK-302 4/4）。
+//! sector の受け口（`OCL-42`）とは別の欄で、重ね書きの拒否は TASK-316（#2155）が持つ。
 //! 許すネットワークの CIDR と送出時の宛先の検査は `TASK-389`・`TASK-401`。
 
 use std::fmt;

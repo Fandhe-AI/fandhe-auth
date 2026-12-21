@@ -776,3 +776,6 @@ fn ocl13_dev_profile_rejects_userinfo_for_the_whole_load() {
             if r.reason() == super::backchannel_logout::BackchannelLogoutReason::UserInfo
     ));
 }
+
+#[cfg(test)]
+mod bcl_one_per_client_tests;

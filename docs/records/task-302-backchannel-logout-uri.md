@@ -35,4 +35,10 @@
 
 ## 4/4 1 クライアント 1 件の制約・構成別の試験（#435）
 
-未着手。許すネットワークの CIDR は `TASK-389`。
+本番のロジックの変更は無い。1 クライアント 1 件は既存の loader が保つ。試験は `crates/core/src/client_registry/load_tests/bcl_one_per_client_tests.rs`。
+
+- 1 つの登録に項目を 2 回入れると、値の組によらず `RepeatedItem`（本番・開発の両方。項目の重なりの判定が URL の判定より前）。一覧の形は 1 件でも `InvalidItem`。同じ `client_id` の再登録は `RepeatedClientId`。拒否の文言に入力の値は出ない（`SECR-11`・`SECR-23`）。
+- sector の受け口（`OCL-42`）との分離は、今ある範囲だけ確かめた: 項目の一覧に logout の宛先は 1 つ、判定が `sector_identifier`・`first_party_rp` の有無で変わらない、同じ sector の 2 クライアントが各自の値を持つ。受け口の欄の形と重ね書きの拒否は `TASK-316`（#2152・#2155）へ申し送る。満たしたかの判定は人が行う（`ACPT-7`）。
+- 構成別の表（`D-2026-12-12-17` の (3)(c)）: 本番と開発の差は localhost の http（開発のみ受付）、ユーザー情報つきの localhost の http（本番は `NotHttps`、開発は `UserInfo`）、不正な port（本番は `NotHttps`、開発は `Malformed`）。IP リテラルは開発でも `NotHttps`。
+- 範囲外: 許すネットワークの CIDR（`TASK-389`）、送出時の検査（`TASK-389`・`TASK-401`）、`DPOL-32` の走査の許可リスト（`TASK-273`・#3570）。
+- `OCL-13` は検討中のまま（`ACPT-7`）。
