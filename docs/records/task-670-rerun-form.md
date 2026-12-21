@@ -44,9 +44,10 @@
 | `deny.toml` の blob | `b0055a81ca6b5e7ed65df0bb73551bb3d61d9922`（4 段とも同じ） | 同上 |
 | spec の pin | `503b0ee7826cea8a3341ec5391b6b693cd381ced` | 同上 |
 | 道具の版 | cargo 1.100.0・cargo-deny 0.19.8・cargo-audit 0.22.2 | 同上 |
-| advisory DB の commit | `6fe4086e32f60eab01f048dee05c271c9b681994`（取得の段。1/4・2/4・3/4 に記載。2/4 は実行の段と一致、1/4 は DB・Cargo.lock が不変） | 1/4 と 2/4 の「記録の欄」、3/4 の「記録の欄」 |
+| advisory DB の commit | `6fe4086e32f60eab01f048dee05c271c9b681994`（取得の段。1/4・2/4・3/4 に記載。1/4・2/4 は実行の段の一致と DB・`Cargo.lock` の不変を確認済み、3/4 は実行の段の DB commit が未記載） | 1/4 と 2/4 の「記録の欄」、3/4 の「記録の欄」 |
 | 取得日時（UTC） | 2026-12-21T02:24:09Z（1/4）・02:44:53Z（2/4）・03:16:32Z（3/4） | 同上 |
 | 例外の使用 | `advisories.ignore` は 0 件、`audit.toml` は無し、cargo-audit への ignore は無し、例外の設定のファイルは追跡されていない | 1/4 の「2. 前提の確認」、2/4 の「4. cargo-audit の結果」 |
+| `[[licenses.exceptions]]` | 1 件（`r-efi`。今は MIT で通るので未使用。1/4 節 6 で除外しても件数が変わらないことを確認済み。承認の記録は `D-2026-12-19-12`） | 1/4 の「2. 前提の確認」・節 6 |
 
 流した対象は repo の `deny.toml` と repo の 2 つの lockfile（root・fuzz）。spec の PoC 用の設定と、PoC の試験用ワークスペースへの cargo-deny・cargo-audit の流し直しは含まない。
 
@@ -59,7 +60,7 @@ spec の既存の追記の書き方にならった案。
 > - 検出 0 件だった項目（いずれも 1 時点の結果）: advisories（2 つの lockfile）、sources、bans の `banned`、`rsa`（bans・依存木・`Cargo.lock`・advisory の 4 経路）、cargo-audit の vulnerabilities と warnings、RP 向け crate の 4 検査（dev の辺を含む・含まない）、PoC の持ち込みの 4 つの見方（PoC-4・PoC-5・PoC-7 の 3 領域）。
 > - 残る error: bans の `wildcard`（root 9・fuzz 1）、fuzz の licenses の `rejected` 1（`libfuzzer-sys` の `NCSA`）。違反 0 件とは読めない。直し方は人が決める（`DPOL-20`・`DPOL-22`）。
 > - 限界: RP 向け crate の依存は repo 内の 2 crate だけで、検証部の暗号 crate は未採用（採用後に流し直しが要る）。PoC は pin ではない作業ツリーから読んだ。advisory DB・道具は 1 時点。`rsa` の陽性の対照は `TASK-672` の記録を引いた。
-> - この追記は結果の事実の記録で、判定は人が行う。）
+> - この追記は結果の事実の記録で、判定は人が行う。
 
 この案が変えないもの:
 
@@ -85,6 +86,7 @@ spec の既存の追記の書き方にならった案。
 - PoC の試験用ワークスペースの `rsa` の流し直しの担い手と時期。未実施のまま根拠欄に足すか、流してから足すか。
 - 「検討中の理由」の文を改めるか。改めるなら文は人が決める。
 - `wildcard`・`NCSA` の直し方と追跡先（未起票）、fuzz の lockfile・試験専用 crate を本番の範囲に含めるか（`TASK-101` から引き継ぎ）。
+- `r-efi` の例外が「例外を外した」の対象に入るか（1/4 節 10 の論点の引き継ぎ。1/4 節 6 は両方の結果を並べただけ）。
 - spec への反映の時期と PR（利用者の指示待ち）。
 
 ### 7. 限界
