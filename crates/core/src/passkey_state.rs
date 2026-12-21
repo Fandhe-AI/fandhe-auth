@@ -25,6 +25,8 @@ mod login_tests;
 mod payload;
 #[cfg(test)]
 mod payload_tests;
+#[cfg(test)]
+mod start_output_tests;
 
 use crate::db_contract::{PrincipalId, WebauthnStateId};
 use crate::ports::{Rng, RngError};
