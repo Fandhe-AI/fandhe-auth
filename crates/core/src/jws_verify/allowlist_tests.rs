@@ -130,7 +130,7 @@ fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
 
 #[test]
 fn s2_module_has_no_unscanned_production_file() {
-    // 期待: jws_verify/ の本番のファイルは無い（増えたら走査の対象に足すまで失敗する）。
+    // 期待: jws_verify/ の本番のファイルは signature_stage.rs だけ（s3 が src 全体を走査する。増えたら足すまで失敗する）。
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/jws_verify");
     let mut files = Vec::new();
     rs_files(&dir, &mut files);
@@ -138,10 +138,8 @@ fn s2_module_has_no_unscanned_production_file() {
     let prod: Vec<_> = files
         .iter()
         .filter(|p| {
-            !p.file_name()
-                .unwrap()
-                .to_string_lossy()
-                .ends_with("_tests.rs")
+            let n = p.file_name().unwrap().to_string_lossy();
+            !n.ends_with("_tests.rs") && n != "signature_stage.rs"
         })
         .collect();
     assert!(

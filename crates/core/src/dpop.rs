@@ -117,6 +117,7 @@ mod response_word;
 #[cfg(test)]
 mod rfc9449_kat_tests;
 mod signature;
+pub(crate) use signature::{Es256VerifyPort, SignatureRejected, UNCOMPRESSED_POINT_LEN};
 #[cfg(test)]
 mod test_support;
 pub(crate) mod thumbprint;

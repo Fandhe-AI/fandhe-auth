@@ -7,7 +7,10 @@
 //! 範囲外: `alg` 以外のヘッダ項目の解析・後続の段で足す拒否の区分（`VerifyRejection` は足した分のみ）・`exp`・署名の口。
 //! 許可リスト（`AlgAllowlist`）は設定の登録の方式 1 つだけを持ち、作る口は `VerifierConfig::allowlist` の 1 つ（TASK-353 の 2/8）。
 //! ヘッダの段（TASK-353 の 3/8）: compact のトークンからヘッダの `alg` だけを取り出して許可リストと照合する。`none`・HS 系・
-//! `alg` の書き換えは `alg_not_allowed`（SIGN-5）。署名の部・`kid`・鍵は見ない（TODO(#504)）。
+//! `alg` の書き換えは `alg_not_allowed`（SIGN-5）。署名の部・`kid`・鍵は見ない。
+//! 署名の段（TASK-353 の 4/8。`signature_stage`）: `kid` で鍵の集合から鍵を引き、鍵の方式の食い違い・署名の不一致を拒む
+//! （`unknown_kid`・`key_alg_mismatch`・`bad_signature`。SIGN-5・SIGN-6）。鍵は組込み先が型付きで渡す集合だけから引き、
+//! ヘッダの `jwk`・`jku`・`x5u`・`x5c` から取る口は置かない（SIGN-16）。範囲外: JWKS の解析・`typ` の照合（SIGN-10）・本番の口の実装（TODO(#436)）。
 //! TODO(#505): `iss`・`aud`・期限切れ。TODO(#506): `exp` の境界。
 //! 置き場と名前は提案で、人の確認待ち（`LIB-15`・`D-2026-12-03-20`）。この型があっても
 //! SIGN-5・SIGN-6・SIGN-17 を満たしたことにはならない（ACPT-7）。
@@ -132,6 +135,12 @@ pub(crate) enum VerifyRejection {
     AlgNotAllowed,
     /// トークンの形が崩れている（部の数・base64url・JSON・重複キー）。SIGN-5 の表に無い区分で、綴りは人の確認待ち〔提案〕。
     Malformed,
+    /// `kid` が無い・空・鍵の集合に無い（SIGN-5）。
+    UnknownKid,
+    /// `kid` の指す鍵の方式が、登録の方式と違う（SIGN-5・SIGN-6）。
+    KeyAlgMismatch,
+    /// 署名が合わない・長さが合わない・空（SIGN-5）。
+    BadSignature,
 }
 
 impl VerifyRejection {
@@ -140,6 +149,9 @@ impl VerifyRejection {
         match self {
             Self::AlgNotAllowed => "alg_not_allowed",
             Self::Malformed => "malformed",
+            Self::UnknownKid => "unknown_kid",
+            Self::KeyAlgMismatch => "key_alg_mismatch",
+            Self::BadSignature => "bad_signature",
         }
     }
 }
@@ -149,6 +161,9 @@ impl fmt::Debug for VerifyRejection {
         f.write_str(match self {
             Self::AlgNotAllowed => "AlgNotAllowed",
             Self::Malformed => "Malformed",
+            Self::UnknownKid => "UnknownKid",
+            Self::KeyAlgMismatch => "KeyAlgMismatch",
+            Self::BadSignature => "BadSignature",
         })
     }
 }
@@ -183,6 +198,19 @@ impl AlgAllowlist {
 /// ヘッダの最上位の `alg`（エスケープを解いた文字列）。欠落・文字列でない値は `AlgNotAllowed`、形の崩れは `Malformed`。
 /// 署名の部は空でもここでは見ない（`none` を `alg_not_allowed` に落とす）。
 fn header_alg(token: &str) -> Result<String, VerifyRejection> {
+    parse_header(token)?
+        .alg
+        .ok_or(VerifyRejection::AlgNotAllowed)
+}
+
+/// ヘッダの `alg`・`kid`（エスケープを解いた文字列。欠落・文字列でない値は `None`）。
+struct ParsedHeader {
+    alg: Option<String>,
+    kid: Option<String>,
+}
+
+/// 部が 3 つちょうどのトークンのヘッダを 1 回の走査で解析する。形の崩れは `Malformed`。
+fn parse_header(token: &str) -> Result<ParsedHeader, VerifyRejection> {
     let mut parts = token.split('.');
     let (Some(h), Some(_), Some(_), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
@@ -193,11 +221,16 @@ fn header_alg(token: &str) -> Result<String, VerifyRejection> {
     let text = core::str::from_utf8(&bytes).map_err(|_| VerifyRejection::Malformed)?;
     let members =
         crate::dpop::json_shape::top_level_members(text).ok_or(VerifyRejection::Malformed)?;
-    members
-        .iter()
-        .find(|m| m.key == "alg")
-        .and_then(|m| crate::dpop::json_shape::decode_string(m.raw))
-        .ok_or(VerifyRejection::AlgNotAllowed)
+    let get = |name: &str| {
+        members
+            .iter()
+            .find(|m| m.key == name)
+            .and_then(|m| crate::dpop::json_shape::decode_string(m.raw))
+    };
+    Ok(ParsedHeader {
+        alg: get("alg"),
+        kid: get("kid"),
+    })
 }
 
 impl VerifierConfig {
@@ -229,3 +262,8 @@ mod config_tests;
 mod forged_alg_tests;
 #[cfg(test)]
 mod header_stage_tests;
+#[cfg(test)]
+mod key_mixup_tests;
+mod signature_stage;
+#[cfg(test)]
+mod signature_stage_tests;
