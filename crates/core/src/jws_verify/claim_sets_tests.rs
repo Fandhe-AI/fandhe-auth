@@ -131,6 +131,38 @@ fn each_missing_required_claim_is_missing_claim() {
 }
 
 #[test]
+fn sign11_required_claim_types_null_and_empty_are_malformed() {
+    // SIGN-11: iat は整数、sub・jti・client_id・scope・sid は空でない文字列。
+    let bad = [
+        ("iat", "null"),
+        ("iat", "\"1\""),
+        ("sub", "null"),
+        ("sub", "\"\""),
+        ("jti", "\"\""),
+        ("client_id", "null"),
+        ("scope", "\"\""),
+        ("sid", "7"),
+    ];
+    for (name, value) in bad {
+        let m: Vec<_> = full_members()
+            .into_iter()
+            .map(|(k, v)| {
+                if k == name {
+                    (k, value.to_owned())
+                } else {
+                    (k, v)
+                }
+            })
+            .collect();
+        assert_eq!(
+            run_access(&m),
+            Err(VerifyRejection::Malformed),
+            "{name}={value}"
+        );
+    }
+}
+
+#[test]
 fn each_forbidden_claim_is_forbidden_claim_even_when_null() {
     for name in FORBIDDEN {
         for value in ["\"x\"", "null", "{}", "1"] {

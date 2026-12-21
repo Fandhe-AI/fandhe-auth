@@ -2,7 +2,7 @@
 //!
 //! 役割: 種別から固定の集合を引き、署名の段を通ったペイロードの最上位のクレーム名と照合する。
 //! 禁止（`events`・`nonce`・`at_hash`）→ 必須 9 つの順で、名前の完全一致だけを見る。値の型は `claims_stage` が受け持つ。
-//! 必須の 9 つは発行側の `CLM-1` と同じ並びだが、検証側の独立のリテラルとして持つ。
+//! 必須の 9 つは発行側の `CLM-1` と同じ集合（並びは別）だが、検証側の独立のリテラルとして持つ。
 //! 集合は固定で、空の集合や呼び出し側の集合を受ける口・`Default`・`Deserialize`・外す設定は置かない（SIGN-6・DPOL-28）。
 //! 範囲外: ID トークン（#1204）・Logout Token（#1205）の集合、件数の行列（#1206・#1207）。
 //! 置き場と名前・拒否の綴りは提案で、人の確認待ち（`LIB-15`）。この型があっても SIGN-11 を満たしたことにはならない（ACPT-7）。
@@ -48,14 +48,6 @@ impl ClaimNameSets {
     }
 }
 
-#[cfg(test)]
-impl ClaimNameSets {
-    /// 試験用: （必須, 禁止）の名前の並び。
-    pub(crate) fn names(&self) -> (&'static [&'static str], &'static [&'static str]) {
-        (self.required, self.forbidden)
-    }
-}
-
 impl VerifierConfig {
     /// 設定の種別の集合。アクセストークンだけが `Some`。
     pub(crate) fn claim_sets(&self) -> Option<ClaimNameSets> {
@@ -67,6 +59,14 @@ impl VerifierConfig {
             // TODO(TASK-352): ID トークンの集合は #1204、Logout Token の集合は #1205 で足す
             TokenKind::Id | TokenKind::Logout => None,
         }
+    }
+}
+
+#[cfg(test)]
+impl ClaimNameSets {
+    /// 試験用: （必須, 禁止）の名前の並び。
+    pub(crate) fn names(&self) -> (&'static [&'static str], &'static [&'static str]) {
+        (self.required, self.forbidden)
     }
 }
 

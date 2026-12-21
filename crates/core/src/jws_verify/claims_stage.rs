@@ -83,6 +83,14 @@ impl VerifierConfig {
         // SIGN-11: 禁止 → 必須の順（client の薄い検証部と同じ）。`iss` より先。
         if let Some(sets) = self.claim_sets() {
             sets.check(&members)?;
+            // SIGN-11: 必須のうち iss・aud・exp 以外の型。`iat` は整数、他の 5 つは空でない文字列（client の薄い検証部と同じ）。
+            parse_integer(raw_of(&members, "iat")?).ok_or(VerifyRejection::Malformed)?;
+            for name in ["sub", "jti", "client_id", "scope", "sid"] {
+                match decode_string(raw_of(&members, name)?) {
+                    Some(v) if !v.is_empty() => {}
+                    _ => return Err(VerifyRejection::Malformed),
+                }
+            }
         }
 
         let iss = decode_string(raw_of(&members, "iss")?).ok_or(VerifyRejection::Malformed)?;
