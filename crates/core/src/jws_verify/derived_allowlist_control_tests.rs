@@ -63,9 +63,9 @@ fn derive(source: &str, r: &IssuedRecord, jwks: &TestJwks) -> Option<SigningAlg>
     }
 }
 
-fn run<'t>(
+fn run(
     cfg: &VerifierConfig,
-    r: &'t IssuedRecord,
+    r: &IssuedRecord,
     keys: &VerifyKeySet,
     ports: &VerifyPorts<'_>,
 ) -> Result<SigningAlg, VerifyRejection> {
