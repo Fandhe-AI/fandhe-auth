@@ -1,7 +1,8 @@
 //! 開発の構成で localhost の http の発行者だけを受ける試験（`TASK-322` 6/6。`OCL-53` の開発側）。
 //! 〔モック〕の水準で、通っても `OCL-53` を満たしたことにならない（`ACPT-7`・`CG-2`）。
 //! 値は core の `provider_profile` の `oprv73_*`・`dpol32_development_*` と `url_syntax` の
-//! `dpol32_port_ok_boundaries` にそろえる（自動の突き合わせは無い）。
+//! `dpol32_port_ok_boundaries` にそろえる。文字・`%XX`・host・port の規則は `url_syntax` の対照表で
+//! 突き合わせるが、localhost の判定自体は手でそろえる。
 
 use super::*;
 
