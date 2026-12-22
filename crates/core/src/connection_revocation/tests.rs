@@ -39,12 +39,10 @@ enum Behavior {
 }
 
 /// `connection` が `None` の行は passkey など接続 ID の無い手段。
-/// 系譜の印はセッションの失効時刻から導かず、別に持つ。
 struct Row {
     connection: Option<ConnectionId>,
     principal: PrincipalId,
     revoked_at: Option<i64>,
-    lineage_revoked: bool,
 }
 
 struct Call {
@@ -69,7 +67,6 @@ impl Fake {
                 connection: c.map(conn),
                 principal: PrincipalId::new(vec![principal]).expect("principal id"),
                 revoked_at: None,
-                lineage_revoked: false,
             })
             .collect();
         Self {
@@ -80,12 +77,10 @@ impl Fake {
         }
     }
 
-    /// 行ごとの (セッションの失効時刻, 系譜の失効の印)。
-    fn state(&self) -> Vec<(Option<i64>, bool)> {
+    /// 行ごとのセッションの失効時刻。系譜は扱わない（確かめは `db-tests` の `AUDB-78/lineage`）。
+    fn state(&self) -> Vec<Option<i64>> {
         let rows = self.rows.lock().unwrap();
-        rows.iter()
-            .map(|r| (r.revoked_at, r.lineage_revoked))
-            .collect()
+        rows.iter().map(|r| r.revoked_at).collect()
     }
 
     fn apply(&self, revocation: Recorded<SessionOriginRevocation>) -> Result<(), StoreError> {
@@ -112,7 +107,6 @@ impl Fake {
                     && target.principal().is_none_or(|p| *p == row.principal));
             if hit && row.revoked_at.is_none() {
                 row.revoked_at = Some(target.at_ms());
-                row.lineage_revoked = true;
                 changed = true;
             }
         }
@@ -200,24 +194,22 @@ const MIXED: [(Option<&str>, u8); 9] = [
     (None, 3),
 ];
 
-/// C を失効させた後、C の行だけがセッションも系譜も失効しているか。
+/// C を失効させた後、C の行のセッションだけが失効しているか。
 fn only_connection_c_revoked(store: &Fake) -> bool {
     let got = block_on(revoke_established_by_connection(store, conn("conn-c"), 100));
     got.is_ok()
-        && store.state().iter().enumerate().all(|(i, &s)| {
-            if i < 3 {
-                s == (Some(100), true)
-            } else {
-                s == (None, false)
-            }
-        })
+        && store.state().iter().enumerate().all(
+            |(i, &s)| {
+                if i < 3 { s == Some(100) } else { s.is_none() }
+            },
+        )
 }
 
 #[test]
-fn revokes_sessions_and_lineages_of_the_connection_only() {
+fn revokes_sessions_of_the_connection_only() {
     let store = Fake::new(Behavior::Matching, &MIXED);
     assert!(
-        store.state().iter().all(|&s| s == (None, false)),
+        store.state().iter().all(Option::is_none),
         "nothing revoked before the call"
     );
     assert!(only_connection_c_revoked(&store), "only connection C");
@@ -234,7 +226,7 @@ fn revokes_every_principal_of_the_connection() {
     let got = block_on(revoke_established_by_connection(&store, conn("conn-c"), 7));
     assert!(got == Ok(()), "revoked");
     assert!(
-        store.state().iter().all(|&s| s == (Some(7), true)),
+        store.state().iter().all(|&s| s == Some(7)),
         "all principals"
     );
 }
@@ -265,7 +257,7 @@ fn similar_connection_ids_are_untouched() {
     let got = block_on(revoke_established_by_connection(&store, conn("conn-c"), 7));
     assert!(got == Ok(()), "zero targets succeed");
     assert!(
-        store.state().iter().all(|&s| s == (None, false)),
+        store.state().iter().all(Option::is_none),
         "exact match only"
     );
 }
