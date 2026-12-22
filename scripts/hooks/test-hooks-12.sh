@@ -4,6 +4,7 @@
 # 作業場所は repo の target/ の下（共有の /tmp の親の .cargo/config.toml を別の利用者に置かれて任意のコードが走るのを防ぐ。本体の check-lib-deps.sh と同じ理由）。
 # check-core-deps.sh（TASK-659 2/8）の試験も含む。期待は緩めない（AUDB-6）。part の間で状態は引き継がない。
 set -euo pipefail
+# grep -q を pipe で受けると、先に終わった grep により書き手が SIGPIPE になり、pipefail で「一致なし」に化けるため、プロセス置換で渡す（#7505）。
 # shellcheck source=./test-hooks-core.sh
 source "$(dirname "${BASH_SOURCE[0]}")/test-hooks-core.sh"
 
@@ -148,7 +149,7 @@ fi
 # ci.yml の lint ジョブが cargo-deny の導入と make rsa-absent を呼ぶこと（TASK-669 4/4・DPOL-18）。step の削除を検出する（ci-needs は検出しない）。
 ci_lint_job="$(awk '/^  lint:$/{f=1;next} f&&/^  [a-z][a-z-]*:$/{exit} f' "${HOOKS_DIR}/../../.github/workflows/ci.yml")"
 for ci_run in "run: scripts/install-cargo-deny.sh" "run: make rsa-absent"; do
-  if printf '%s\n' "${ci_lint_job}" | grep -Fxq "        ${ci_run}"; then
+  if grep -Fxq "        ${ci_run}" < <(printf '%s\n' "${ci_lint_job}"); then
     pass "ci.yml lint job has '${ci_run}'"
   else
     fail "ci.yml lint job has '${ci_run}'" "step line not found in the lint job"

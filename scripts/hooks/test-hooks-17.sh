@@ -2,6 +2,7 @@
 # scripts/hooks/ のフックスクリプト自体の回帰テストの part 17（TASK-717 追記・#6330）。lib-api-lib.sh の判定を、道具を使わずに fixture の一覧と対応表で流す。
 # LIB-1 の分類（区分の無い項目）と LIB-3 の走査の負の試験。cargo は要らない。期待は緩めない（AUDB-6）。part の間で状態は引き継がない。
 set -euo pipefail
+# grep -q を pipe で受けると、先に終わった grep により書き手が SIGPIPE になり、pipefail で「一致なし」に化けるため、プロセス置換で渡す（#7505）。
 # shellcheck source=./test-hooks-core.sh
 source "$(dirname "${BASH_SOURCE[0]}")/test-hooks-core.sh"
 # shellcheck source=../lib-api-lib.sh
@@ -42,7 +43,7 @@ EOT
 la_run() {
   local name="$1" want="$2" list="$3" classes="$4" frag="${5:-}" out rc=0
   out="$( { libapi_judge "${classes}" core "${list}"; } | libapi_verdict)" || rc=$?
-  if [ "${rc}" = "${want}" ] && { [ -z "${frag}" ] || printf '%s\n' "${out}" | grep -qF -- "${frag}"; }; then
+  if [ "${rc}" = "${want}" ] && { [ -z "${frag}" ] || grep -qF -- "${frag}" < <(printf '%s\n' "${out}"); }; then
     pass "lib-api: ${name} -> ${want}"
   else
     fail "lib-api: ${name} -> ${want}" "got ${rc}"
