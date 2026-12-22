@@ -182,3 +182,63 @@ spec の本文は写さず ID で引く。型・module・関数の名前は仮�
 判定者:
 判定日:
 結果:
+
+## 4/8 ID トークンの検証の組み込み（#1169）
+
+根拠の ID: `OCL-47`（模擬の範囲で確定）、`OCL-54`・`OCL-55`・`OCL-59`（検討中）、`SIGN-5`・`SIGN-16`・`SIGN-17`・`SIGN-45`・`SIGN-47`・`SIGN-50`、
+`LIB-16`、`DPOL-4`・`DPOL-28`・`DPOL-47`、`HOST-23`、`SECR-10`・`SECR-11`・`SECR-30`。どの行も満たしたとは言わない（`ACPT-7`）。
+
+検証部（`thin_verifier/id_token.rs` の `IdTokenVerifier`）が、薄い検証部の段と JWKS の取り直しをつなぎ、口 `IdTokenVerifyPort` を実装する。
+
+### 読み（Claude の読み・案。決定ではない）
+
+- 許可する署名方式は登録の 1 つだけを受ける（`SIGN-5` の読み）。署名の口の方式が違えば作らない。長さの上限は呼び出し側の必須の引数で、値は置かない。
+- 作成時と違う `issuer`・`client_id` は、どの口も呼ばずに `IssMismatch`・`AudMismatch` にする（別の発行者の鍵で検証しないため）。
+- 時刻が得られないときは `Expired` にする。
+- 署名の対象と署名は crate が提示されたトークンから切り出し、解析の口には作らせない。
+- `nonce` の照合は 2/8 のまま `complete` が行う。
+
+### 足した試験（全て偽の口〔モック〕）
+
+- `thin_verifier/tests/id_token.rs`: 作れない設定、ES256・RS256 の受理、署名の口に渡る文字列、拒否の理由の表と署名の口の回数、
+  `max_stale`、時刻の不明、知らない `kid` だけが取り直しを促すこと、期待値の取り違え、`Debug`。
+- `authorization_start/callback/tests/id_token_wiring.rs`: 本物の `IdTokenVerifier` を `complete` に渡し、受理、拒否の理由、`nonce`、署名と `nonce` の順。
+- 偽の口は `thin_verifier/tests/id_token_fakes.rs`（2 つの試験で共有するため、`mod tests` を `cfg(test)` のまま crate 内に見せた）。
+
+### 変異の確認（作業ツリーで一時的に入れて戻した。括弧は落ちた試験の例）
+
+- `aud` に `redirect_uri` を渡す（結線の試験を含む 10 件）。
+- `TokenKind::Id` を `Access` にする（`a_correct_token_is_accepted_for_both_algorithms` など 10 件）。
+- 署名の口の拒否を捨てる（`each_defect_is_rejected_with_its_reason` など 11 件）。
+- 作成時の方式の一致の検査を外す（`unusable_settings_do_not_make_a_verifier`）。
+- `issuer`・`client_id` の一致の検査を外す（`different_expectations_are_rejected_before_any_port`）。
+- `keys.select` を `select_key` にする（`only_an_unknown_kid_prompts_a_refetch`）。
+- 時刻が得られないときに 0 を使う（`an_unknown_time_is_treated_as_expired`）。
+
+### 限界
+
+- 解析・署名・時計・JWKS の取得の本番の実装は無く、実物の ID トークンは検証できない。
+- 解析の口の義務（厳格な base64url・重複キー・`crit` などの拒否）は型では保証できない。
+- JWKS がその発行者のものかは型で確かめられず、呼び出し側の前提になる。
+- `PartiallyMatched` は、本番の口と `state` の一度だけの使用が無いため、セッションの発行の根拠にしない。
+- 専用の監査エージェント（`security-auditor`）による監査は実行していない。行ったのは実装者の自己点検だけで、
+  人のセキュリティレビュー（`TASK-83`）の代わりにならない。実行したら、日付と結果をこの節に追記する。
+
+### 範囲外
+
+- 件数の試験（#1170・#1171）、拒否の記録（#1172）、結果の整理（#1173）、`state` の一度だけの使用（`TASK-321`）。
+- 解析の本番の実装（`TASK-685`）、署名の本番の実装（暗号 crate の採否は人の記録待ち）、文字列の設定から方式を作る経路（`TASK-324`）、公開 API 化。
+- 複数の `aud` のときの `azp` の検査と、未来の `iat` の拒否（`check_claims` の TODO が指す `TASK-672` の issue は閉じており、追跡先が無い）。
+  今は、複数の `aud` の 1 つが一致すれば `azp` を見ずに通る。
+
+### 人が確かめる点
+
+- 登録の署名方式を 1 つに限ること。
+- `issuer`・`client_id` の取り違えを `IssMismatch`・`AudMismatch` に含めること（#1172 で区別が要るか）。
+- `IdTokenVerifyPort` は crate 内の差し替え口として残る。公開 API にするときは外から差し替えられない形にする（`OCL-59` の (a)）。
+- `TokenKind::Id` の必須・禁止のクレームは〔提案〕のまま。
+- 型・module・区分の名前と置き場。
+
+判定者:
+判定日:
+結果:

@@ -16,10 +16,11 @@ use crate::url_syntax;
 
 mod claims;
 pub(crate) use claims::{ClaimSet, ClaimValue};
-mod jwks_refresh;
+pub(crate) mod id_token;
+pub(crate) mod jwks_refresh;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// Back-Channel Logout のイベントのキー（OpenID Connect Back-Channel Logout 1.0 の 2.4）。
 const BACKCHANNEL_LOGOUT_EVENT: &str = "http://schemas.openid.net/event/backchannel-logout";
@@ -96,6 +97,8 @@ pub(crate) enum PolicyRejected {
     AudienceEmpty,
     NoAllowedAlg,
     MaxLenZero,
+    /// 署名の口の方式が登録の方式と違う。
+    SignaturePortAlgMismatch,
 }
 
 /// 期待する `iss`。`https://` で始まり後ろが空でない値だけ（`SIGN-50`）。固定値は置かない（`DPOL-48`）。
@@ -286,9 +289,7 @@ impl fmt::Debug for PresentedToken {
 }
 
 /// 段 1 の成功の印。形を通ったトークンを運び、この関数の成功でしか作れない（`DPOL-28`）。
-/// 解析部（`TASK-685`）はこの型を受けて [`DecodedJws`] を作る。
 pub(crate) struct ShapeChecked {
-    #[allow(dead_code)] // TODO(TASK-685): 解析部が受け取る。
     token: PresentedToken,
 }
 
@@ -317,8 +318,64 @@ pub(crate) fn check_shape(
     }
 }
 
-/// 解析済みの JWS の部品。作るのは JWS の解析部だけの想定で、本番の作り方はまだ無い。
-// TODO(TASK-685): compact JWS の base64url・JSON の読み取りを置き、ここへ渡す。
+/// 解析の口が返すヘッダとペイロードの値。署名の対象と署名は含めない。
+pub(crate) struct DecodedSegments {
+    pub(crate) alg: String,
+    pub(crate) typ: Option<String>,
+    pub(crate) kid: Option<String>,
+    pub(crate) claims: ClaimSet,
+}
+
+impl fmt::Debug for DecodedSegments {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DecodedSegments(<redacted>)")
+    }
+}
+
+/// 解析の失敗。値は運ばない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DecodeFailed;
+
+/// compact JWS のヘッダとペイロードの解析の口。引数は base64url のままの 2 部分。
+///
+/// 実装の義務（型では保証できない）: パディングなしの base64url を厳格に読む・JSON の重複キーは失敗・
+/// `crit`・`jku`・`x5u`・`jwk`・`x5c` があれば失敗（`SIGN-16`）・値を保持も記録もしない。
+/// 既定の実装は置かない（`HOST-23`）。
+// TODO(TASK-685): 本番の実装の置き場を決めて置く。
+pub(crate) trait JwsDecodePort {
+    fn decode(
+        &self,
+        header: &SecretString,
+        payload: &SecretString,
+    ) -> Result<DecodedSegments, DecodeFailed>;
+}
+
+impl ShapeChecked {
+    /// 解析して [`DecodedJws`] を作る（本番の作り方はこれだけ）。署名の対象（最後の `.` より前）と
+    /// 署名は提示されたトークンから切り出し、口には作らせない。失敗は `malformed`。
+    pub(crate) fn decode(self, port: &dyn JwsDecodePort) -> Result<DecodedJws, Rejection> {
+        let (signing_input, signature) = self
+            .token
+            .0
+            .expose()
+            .rsplit_once('.')
+            .ok_or(Rejection::Malformed)?;
+        let (header, payload) = signing_input.split_once('.').ok_or(Rejection::Malformed)?;
+        let segments = port
+            .decode(&SecretString::new(header), &SecretString::new(payload))
+            .map_err(|_| Rejection::Malformed)?;
+        Ok(DecodedJws {
+            alg: segments.alg,
+            typ: segments.typ,
+            kid: segments.kid,
+            claims: segments.claims,
+            signing_input: SecretString::new(signing_input),
+            signature: SecretString::new(signature),
+        })
+    }
+}
+
+/// 解析済みの JWS の部品。本番では [`ShapeChecked::decode`] だけが作る。
 pub(crate) struct DecodedJws {
     alg: String,
     typ: Option<String>,
