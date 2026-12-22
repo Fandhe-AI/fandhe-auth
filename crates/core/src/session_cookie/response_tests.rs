@@ -4,6 +4,7 @@
 //! 結果は〔仮想〕。字句の計数は発見的で、人のレビュー（`TASK-83`）の代わりにならない。
 
 use fandhe_auth_secret::SecretString;
+use ring::rand::{SecureRandom, SystemRandom};
 
 use super::cookie_receiver::{Action, ROUTES, Receiver};
 use super::set_cookie_value::SetCookieValueError;
@@ -17,8 +18,11 @@ fn cookie() -> SessionCookieAttributes {
     SessionCookieAttributes::new(NAME, SameSite::Lax).expect("valid name and Lax")
 }
 
-fn dummy_value() -> String {
-    std::iter::repeat_n('a', 43).collect()
+/// 試験用のセッション値。固定の値を直書きせず、呼ぶたびに作る。
+fn random_value() -> String {
+    let mut bytes = [0u8; 32];
+    SystemRandom::new().fill(&mut bytes).expect("system rng");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// ヘッダ値を「名前の一致する Cookie の値」と、並べ替えた属性に分ける。
@@ -53,12 +57,13 @@ fn is_single_clear(head: &str) -> bool {
 // SESS-1
 #[test]
 fn build_carries_the_value_and_exactly_the_four_attributes() {
+    let expected = random_value();
     let header = cookie()
-        .build(SecretString::new(dummy_value()))
+        .build(SecretString::new(expected.clone()))
         .expect("valid value")
         .into_secret();
     let (value, attributes) = split_cookie(header.expose()).expect("cookie name");
-    assert!(value == dummy_value(), "value is carried as given");
+    assert!(value == expected, "value is carried as given");
     assert!(attributes == ISSUE_ATTRIBUTES, "attributes differ");
 }
 
@@ -83,10 +88,15 @@ fn build_rejects_empty_and_non_cookie_octets() {
         cookie().build(SecretString::new(String::new())),
         Err(SetCookieValueError::Empty)
     ));
+    let ok = random_value();
     for bad in [
         "\r", "\n", ";", ",", " ", "\t", "\"", "\\", "\0", "\x7f", "é",
     ] {
-        for value in [format!("a{bad}b"), format!("ab{bad}"), format!("{bad}ab")] {
+        for value in [
+            format!("{ok}{bad}{ok}"),
+            format!("{ok}{bad}"),
+            format!("{bad}{ok}"),
+        ] {
             assert!(
                 matches!(
                     cookie().build(SecretString::new(value)),
@@ -101,15 +111,16 @@ fn build_rejects_empty_and_non_cookie_octets() {
 // SECR-11・SECR-23
 #[test]
 fn debug_output_does_not_carry_the_value() {
+    let marker = random_value();
     let built = cookie()
-        .build(SecretString::new("marker".to_owned()))
+        .build(SecretString::new(marker.clone()))
         .expect("valid value");
-    assert!(!format!("{built:?}").contains("marker"));
+    assert!(!format!("{built:?}").contains(&marker));
     assert!(!format!("{:?}", cookie().clear()).contains(NAME));
     let error = cookie()
-        .build(SecretString::new("marker;".to_owned()))
+        .build(SecretString::new(format!("{marker};")))
         .expect_err("separator");
-    assert!(!format!("{error:?}").contains("marker"));
+    assert!(!format!("{error:?}").contains(&marker));
 }
 
 // SESS-1・SESS-5: 全経路を流し、付いた経路と本数・形を確かめる。
@@ -160,7 +171,8 @@ fn every_route_sets_at_most_one_expected_cookie() {
 // SESS-1: 組み立てに失敗した発行は Cookie を付けない。
 #[test]
 fn failed_build_sets_no_cookie() {
-    let response = Receiver::new(cookie()).issue_response(SecretString::new("a;b".to_owned()));
+    let bad = format!("{};{}", random_value(), random_value());
+    let response = Receiver::new(cookie()).issue_response(SecretString::new(bad));
     assert_eq!(response.status, 500);
     assert!(response.headers.is_empty());
 }
@@ -175,15 +187,17 @@ fn checkers_reject_broken_responses() {
         }
         head + "\r\n"
     };
-    let issue = "__Host-sid=x; Path=/; Secure; HttpOnly; SameSite=Lax";
+    let value = random_value();
+    let pair = format!("{NAME}={value}");
+    let issue = format!("{pair}; Path=/; Secure; HttpOnly; SameSite=Lax");
     let clear = "__Host-sid=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0";
-    assert!(is_single_issue(&head(&[issue])));
+    assert!(is_single_issue(&head(&[&issue])));
     assert!(is_single_clear(&head(&[clear])));
     for bad in [
         head(&[]),
-        head(&[issue, issue]),
-        head(&["__Host-sid=x; Path=/; Secure; SameSite=Lax"]),
-        head(&["__Host-sid=x; Path=/; Secure; HttpOnly; SameSite=Lax; Domain=a.test"]),
+        head(&[&issue, &issue]),
+        head(&[&format!("{pair}; Path=/; Secure; SameSite=Lax")]),
+        head(&[&format!("{issue}; Domain=a.test")]),
     ] {
         assert!(!is_single_issue(&bad));
     }
@@ -229,6 +243,7 @@ fn receiver_attaches_in_exactly_two_places() {
 }
 
 // SESS-1・SESS-5: 値の型を作る公開の入口は `build` と `clear` だけ（可視性の確認の補助）。
+// 可視性の書き方によらず、関数の追加と `pub` の追加を不合格にする。
 #[test]
 fn value_type_has_two_public_constructors() {
     let code = code_of(include_str!("set_cookie_value.rs"));
@@ -238,6 +253,24 @@ fn value_type_has_two_public_constructors() {
         .filter_map(|rest| rest.split('(').next())
         .collect();
     assert_eq!(public_fns, ["into_secret", "build", "clear"]);
+    let all_fns: Vec<&str> = code
+        .split("fn")
+        .skip(1)
+        .filter_map(|rest| rest.split('(').next())
+        .collect();
+    assert_eq!(
+        all_fns,
+        [
+            "fmt",
+            "into_secret",
+            "build",
+            "clear",
+            "assemble",
+            "is_cookie_octet"
+        ]
+    );
+    // 型 2 つと上の 3 関数だけ。`pub`・`pub(super)` の入口が増えれば数が変わる。
+    assert_eq!(code.matches("pub").count(), 5);
     assert_eq!(code.matches("SetCookieValue(SecretString::new(").count(), 1);
     assert_eq!(code.matches("self.assemble(").count(), 2);
 }
