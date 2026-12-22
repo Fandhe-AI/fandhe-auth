@@ -293,3 +293,68 @@ PostgreSQL の 12 件は、今回の実行で各試験が合格した（試験�
 - `make lint`・`make test` の全体は流していない。
 
 判定: （人が記入）
+
+## 6/6 書き分ける規約とそろえる規約（#918）
+
+基準の commit: `89704401`。実行日: 2026-12-22。対象は `TASK-632`・`AUDB-44`。spec は pin（`503b0ee`）の該当の行を読んだ。
+
+- 受け入れ条件 1（時刻の型・UPSERT の衝突対象・埋め込み禁止が両実装で同じ形）: **未充足**。PostgreSQL の UPSERT の 4 文が規約の文言と合わず、`fandhe-db` 側の実装が無く比べられない。
+- 受け入れ条件 2（credential ID の列の型と HMAC の一意性の制約が書き分けとして記録されている）: 下の表に記録した。`AUDB-44` を満たした・確定したとはしない（ACPT-7）。
+
+### そろえる規約
+
+規約の根拠は `AUDB-44`・`D-2026-10-17-45` の (1)。パスは `crates/adapter-pg/` から。
+
+| 規約 | PostgreSQL の側 | `fandhe-db` 側 |
+| --- | --- | --- |
+| 時刻の型は UTC ミリ秒の `bigint`（`AUDB-36`） | DDL の時刻の列の宣言は全て `bigint`（下の試験の穴あり） | 実装が無く未実測 |
+| UPSERT の衝突対象（`AUDB-38`。移管済み） | 下の 6 文のうち 4 文が合わない | 同上 |
+| 値を文へ埋め込まない（`AUDB-43`。移管済み） | 走査 Q1〜Q4 が 0 件 | 同上 |
+
+### UPSERT の衝突対象
+
+規約の文言は `A-2026-10-16-10` による（衝突対象は `UNIQUE` 制約の列にし、`PRIMARY KEY` に宣言した列にしない）。
+同項は製品の実装と `fandhe-db` の実装の規約で、PoC-1 の実装の書き換えの提案ではないとする。参照実装に当てるのは Claude の読みである。`DO NOTHING` の文も数えた。
+
+| 文（`src/`） | 表 | 衝突対象 | 対象の制約 | 文言との一致 |
+| --- | --- | --- | --- | --- |
+| `auth_code.rs` の `INSERT_REVOCATION_RECORD` | `auth_code_change_records` | `(code_sha256, kind)` | `UNIQUE` | 合う |
+| `issuance.rs` の `INSERT` | `principal_client_issuances` | `ON CONSTRAINT principal_client_issuances_key` | `UNIQUE (principal_id, client_id)` | 対象は `UNIQUE`。指し方は列でなく制約名 |
+| `credential.rs` の `INSERT` | `principal_enrollments` | `(principal_id)` | `PRIMARY KEY`（制約名は `_key`） | 合わない |
+| `flow_state.rs` の `INSERT` | `flow_states` | `(state_key)` | `PRIMARY KEY` | 合わない |
+| `recovery_flow.rs` の `REVOKE_ALL_CREDENTIALS` | `credential_revocations` | `(credential_id)` | `PRIMARY KEY` | 合わない |
+| `revocation.rs` の `REVOKE_CREDENTIAL` | `credential_revocations` | `(credential_id)` | `PRIMARY KEY` | 合わない |
+
+- 合わないのは書き方の規約で、一意性は各表の `PRIMARY KEY`・`UNIQUE` の宣言が持つ（`AUDB-8` の試験は下で流した）。
+- 加算式の UPSERT は `adapter-pg` に無い。試験コードの対象なしの `ON CONFLICT DO NOTHING`（障害注入の準備）は範囲外。
+
+### 書き分けるもの
+
+| 項目 | PostgreSQL の形 | `fandhe-db` 向けに決まっている扱い | 共通のまま保つもの |
+| --- | --- | --- | --- |
+| credential ID の列の型 | `bytea`（`credentials`・`registration_attempts`・`credential_revocations`） | 正規の base64url の `TEXT`（`D-2026-10-17-56` の (1)(2)。未実装） | 契約の型 `CredentialId` は不透明なバイト列で列の型を決めない。一意性は `AUDB-8` |
+| ユーザーコードの HMAC の一意性の制約 | 部分一意索引 `device_requests_user_code_hmac_active`。違反は `Rejection::Collision`（要求 ID の重複は `AlreadyRegistered`） | 制約の書き方を DB ごとに書き分ける（`D-2026-10-17-64` の (1)）。形はここに書かない。未実装 | 操作 `insert_unique_user_code` と契約テストの本体 `user_code_cases`（`DGRT-23`） |
+
+outbox の貸出は `FOR UPDATE SKIP LOCKED`、有効な署名鍵は部分一意索引 `signing_keys_active_alg_key` のまま（`D-2026-10-17-45` の (1)）。形を寄せていないので、PoC-1 の確かめ直しの条件には当たらないと読んだ（Claude の読み）。
+
+### 確かめ
+
+| コマンド（`cargo test` は `--locked`） | 終了コードと結果 |
+| --- | --- |
+| `make sql-embed` | 0（`Q1=0 Q2=0 Q3=0 Q4=0`） |
+| `make db-contract` | 0（W1・G1〜G3 が 0 件） |
+| `cargo test -p fandhe-auth-adapter-pg --lib` | 0（184 passed。`ddl_time_columns` と `device_request`・`credential` の分類の試験を含む） |
+| `cargo test -p fandhe-auth-db-tests --test device_request_user_code` | 0（6 passed。模擬〔モック〕） |
+| `-p fandhe-auth-adapter-pg --test type_roundtrip_pg -- --ignored time_columns_are_bigint_and_no_timestamp_types` | 0（1 passed。Docker の PostgreSQL） |
+| 同 `--test device_request_contract_pg -- --ignored user_code_cases_leave_no_live_duplicates` | 0（1 passed。同上） |
+| 同 `--test credential_contract_pg -- --ignored concurrent_registration_leaves_one_row_per_credential_id` | 0（1 passed。同上） |
+
+### 限界と未決
+
+- 時刻の型の試験の穴: `flow_state::SCHEMA` が `ALL_DDL` に無く（`*SCHEMA*` の名前の定数 40 のうち 39）、カタログの試験も `install_flow_state_schema` を呼ばない。`flow_states.expires_at_ms` が `bigint` であることは目で確かめた。
+- 合わない 4 文を直すか例外にするかは未決（決める人は利用者）。この節では直さない。
+- 列の型は名前が `credential_id` の列だけを拾った。走査と grep は発見的で、人のレビュー（`TASK-83`）の代わりにならない（CG-2）。
+- `AUDB-38`・`AUDB-39`・`AUDB-43` は移管済みで、実行は組込み先。参照実装と模擬の結果を組込み先の合格に数えない（ACPT-7・`AUDB-6`）。
+- `TASK-628` を前提に持つタスクの扱いは未決（`D-2026-12-19-2` の (5)(c)）。`make lint`・`make test` の全体は流していない。
+
+判定: （人が記入）
