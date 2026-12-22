@@ -636,6 +636,10 @@ mod authenticate {
             prod.contains("fn authenticate_presented_session"),
             "entry point is in the scanned range"
         );
+        assert!(
+            prod.contains("fn record_passkey_reauthentication"),
+            "reauthentication entry point is in the scanned range"
+        );
         for w in [
             "static ",
             "OnceLock",
@@ -649,6 +653,192 @@ mod authenticate {
             "BTreeMap",
         ] {
             assert!(!prod.contains(w), "stateful item in production part: {w}");
+        }
+    }
+}
+
+mod reauthenticate {
+    use std::future::Future;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context, Poll, Waker};
+
+    use crate::db_contract::{
+        AuthenticatedSession, ChangeKind, PresentedSession, PrincipalId, PrincipalSessionSummary,
+        Recorded, Rejection, SessionAuthentication, SessionId, SessionOriginRevocation,
+        SessionReauthentication, SessionRecord, SessionRevocation, SessionScopeAssignment,
+        SessionStore, StoreError,
+    };
+    use crate::session_value::{SessionReauthError, record_passkey_reauthentication};
+
+    fn block_on<F: Future>(f: F) -> F::Output {
+        let mut f = std::pin::pin!(f);
+        let mut cx = Context::from_waker(Waker::noop());
+        // 模擬は即時に完了するので、上限を超えたら試験の失敗にする（無限待ちにしない）。
+        for _ in 0..1_000 {
+            if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+                return v;
+            }
+        }
+        panic!("future stayed pending");
+    }
+
+    /// 再認証の呼び出しを記録し、ほかの操作は回数だけ数える模擬（〔モック〕。契約の充足の根拠にしない）。
+    struct ReauthFake {
+        result: Result<(), StoreError>,
+        seen: Mutex<Vec<(SessionReauthentication, Vec<ChangeKind>)>>,
+        others: AtomicUsize,
+    }
+
+    impl ReauthFake {
+        fn new(result: Result<(), StoreError>) -> Self {
+            Self {
+                result,
+                seen: Mutex::new(Vec::new()),
+                others: AtomicUsize::new(0),
+            }
+        }
+        fn other<T: Send>(&self) -> std::future::Ready<Result<T, StoreError>> {
+            self.others.fetch_add(1, Ordering::SeqCst);
+            std::future::ready(Err(StoreError::Unknown))
+        }
+    }
+
+    #[cfg(test)]
+    impl SessionStore for ReauthFake {
+        fn insert_session(
+            &self,
+            _: Recorded<SessionRecord>,
+        ) -> impl Future<Output = Result<(), StoreError>> + Send {
+            self.other()
+        }
+        fn authenticate_session(
+            &self,
+            _: &PresentedSession,
+            _: i64,
+        ) -> impl Future<Output = Result<Option<AuthenticatedSession>, StoreError>> + Send {
+            self.other()
+        }
+        fn touch_session(
+            &self,
+            _: &SessionId,
+            _: i64,
+        ) -> impl Future<Output = Result<(), StoreError>> + Send {
+            self.other()
+        }
+        fn revoke_session(
+            &self,
+            _: Recorded<SessionRevocation>,
+        ) -> impl Future<Output = Result<(), StoreError>> + Send {
+            self.other()
+        }
+        fn revoke_sessions_by_connection(
+            &self,
+            _: Recorded<SessionOriginRevocation>,
+        ) -> impl Future<Output = Result<(), StoreError>> + Send {
+            self.other()
+        }
+        fn record_session_reauthentication(
+            &self,
+            r: Recorded<SessionReauthentication>,
+        ) -> impl Future<Output = Result<(), StoreError>> + Send {
+            let (row, records) = r.into_parts();
+            let kinds = records.iter().map(|x| x.kind()).collect();
+            self.seen.lock().unwrap().push((row, kinds));
+            std::future::ready(self.result)
+        }
+        fn session_authentication(
+            &self,
+            _: &SessionId,
+            _: i64,
+        ) -> impl Future<Output = Result<Option<SessionAuthentication>, StoreError>> + Send
+        {
+            self.other()
+        }
+        fn assign_session_scope(
+            &self,
+            _: Recorded<SessionScopeAssignment>,
+        ) -> impl Future<Output = Result<(), StoreError>> + Send {
+            self.other()
+        }
+        fn list_principal_sessions(
+            &self,
+            _: &PrincipalId,
+            _: Option<&SessionId>,
+            _: i64,
+        ) -> impl Future<Output = Result<Vec<PrincipalSessionSummary>, StoreError>> + Send {
+            self.other()
+        }
+    }
+
+    const ID: &str = "reauth-target";
+
+    fn run(store: &ReauthFake, at_ms: i64) -> Result<(), SessionReauthError> {
+        let session = AuthenticatedSession::new(
+            SessionId::new(ID.to_owned()).expect("id"),
+            PrincipalId::new(vec![1, 2]).unwrap(),
+        );
+        block_on(record_passkey_reauthentication(store, &session, at_ms))
+    }
+
+    // SESS-13・AUDB-2・SESS-18: 再認証の操作だけを 1 回呼ぶ。
+    #[test]
+    fn calls_only_the_reauthentication_operation_once() {
+        let store = ReauthFake::new(Ok(()));
+        assert!(run(&store, 4_242) == Ok(()), "recorded");
+        let seen = store.seen.lock().unwrap();
+        assert!(seen.len() == 1, "exactly one call");
+        let (row, kinds) = &seen[0];
+        assert!(row.id().expose() == ID, "same id");
+        assert!(row.at_ms() == 4_242, "time passed through");
+        assert!(kinds == &[ChangeKind::Issuance], "one record");
+        assert!(
+            store.others.load(Ordering::SeqCst) == 0,
+            "no other operation"
+        );
+    }
+
+    // THRT-25: 条件に合わない拒否は区別しない 1 種類。
+    #[test]
+    fn expired_rejection_is_invalid() {
+        let store = ReauthFake::new(Err(StoreError::Rejected(Rejection::Expired)));
+        assert!(
+            run(&store, 1) == Err(SessionReauthError::Invalid),
+            "invalid"
+        );
+        assert!(store.seen.lock().unwrap().len() == 1, "no retry");
+    }
+
+    // AUDB-28・AUDB-30: ストアの失敗は成功にせず、再試行しない。
+    #[test]
+    fn store_errors_fail_without_retry() {
+        for e in [
+            StoreError::Unknown,
+            StoreError::Retryable,
+            StoreError::Rejected(Rejection::AlreadyRegistered),
+        ] {
+            let store = ReauthFake::new(Err(e));
+            assert!(
+                run(&store, 1) == Err(SessionReauthError::Store(e)),
+                "failed"
+            );
+            assert!(store.seen.lock().unwrap().len() == 1, "no retry");
+            assert!(
+                store.others.load(Ordering::SeqCst) == 0,
+                "no other operation"
+            );
+        }
+    }
+
+    // SECR-11・SECR-23: 誤りの Debug は固定の文字列で、ID を含まない。
+    #[test]
+    fn error_debug_has_no_value() {
+        for (e, want) in [
+            (StoreError::Rejected(Rejection::Expired), "Err(Invalid)"),
+            (StoreError::Unknown, "Err(Store(Unknown))"),
+        ] {
+            let r = format!("{:?}", run(&ReauthFake::new(Err(e)), 1));
+            assert!(r == want, "fixed debug");
         }
     }
 }
