@@ -358,4 +358,11 @@ PostgreSQL の outbox の貸出は `FOR UPDATE SKIP LOCKED`、有効な署名鍵
 - `AUDB-38`・`AUDB-39`・`AUDB-43` は移管済みで、実行は組込み先。参照実装と模擬の結果を組込み先の合格に数えない（ACPT-7・`AUDB-6`）。
 - `TASK-628` を前提に持つタスクの扱いは未決（`D-2026-12-19-2` の (5)(c)）。`make lint`・`make test` の全体は流していない。
 
+### 注（2026-12-22）
+
+- UPSERT の 4 文: 利用者の決定は「今の形で残し閉じる (推奨)」（選択肢への回答。伺ったのは Claude。記録は #912 の issuecomment-7948773970）。`adapter-pg` は試験専用の参照実装で、`A-2026-10-16-10` の UPSERT の規約の対象外として扱う。伺いでは、`D-2026-10-17-45` の (1) が両方の DB でそろえるとしていることも示した。決定は参照実装の 4 文に限り、製品の実装（組込み先）と `fandhe-db` の実装に当てる規約は変えない。
+- 残りの追跡先: 変異は `TASK-627`（#3254）、`fandhe-db` の側は `TASK-91`（#4914）・`TASK-94`（#4939）・`TASK-96`（#4951）。
+- 上の時刻の型の試験の穴について、`ALL_DDL` とカタログの試験に `flow_states` を足し、`ALL_DDL` への足し忘れで落ちる試験を足した。`cargo test -p fandhe-auth-adapter-pg --locked` に `--lib` を付けて 0（185 passed）、`--test type_roundtrip_pg -- --ignored` で 0（4 passed。Docker の PostgreSQL）。列の型を一時的に `timestamptz`・`integer` にすると両方とも 101。`ALL_DDL` から `flow_state::SCHEMA` を抜くと足し忘れの試験は 101（定数 40 に対して 39）。
+- 受け入れ条件の未充足は変わらず、`AUDB-44`・`AUDB-36` を満たした・確定したとはしない（ACPT-7）。
+
 判定: （人が記入）
