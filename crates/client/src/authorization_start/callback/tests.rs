@@ -1,0 +1,516 @@
+//! コールバックの照合の試験（`OCL-47`・`OCL-59` の (a)）。全て偽の口〔モック〕で、値は実行時に作る。
+//! 本物の SHA-256・署名・Provider は使わない。通っても満たしたことにならない（`ACPT-7`・`CG-2`）。
+
+use std::hash::{DefaultHasher, Hasher};
+use std::pin::pin;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::{Context, Poll, Waker};
+
+use super::super::provider_metadata::{
+    MetadataFetchFailed, ProviderMetadata, ProviderMetadataSource,
+};
+use super::super::request_values::{RandomFailed, RandomSource, base64url};
+use super::super::{AuthorizationSettings, AuthorizationStarter, StartedAuthorization};
+use super::*;
+use crate::thin_verifier::{
+    AllowedAlg, ClaimSet, DecodedJws, ExpectedAudience, JwkEntry, SignatureRejected,
+    ThinJwsVerifyPort, TokenKind, VerifierPolicy, check_claims, check_header, select_key,
+    verify_signature,
+};
+
+const ISSUER: &str = "https://issuer.example";
+const TOKEN_ENDPOINT: &str = "https://issuer.example/token";
+const REDIRECT: &str = "https://rp.example/callback";
+const CLIENT: &str = "client-a";
+const NOW: i64 = 1_000;
+
+/// 待たない future だけを駆動する。
+fn ready<F: Future>(future: F) -> F::Output {
+    match pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(out) => out,
+        Poll::Pending => panic!("pending"),
+    }
+}
+
+/// 偽の SHA-256。任意の長さの入力を受ける（暗号の強さは持たない）。
+struct FakeSha;
+
+impl Sha256Port for FakeSha {
+    fn digest(&self, input: &[u8]) -> [u8; 32] {
+        let mut out = [0; 32];
+        for (lane, chunk) in (0u8..).zip(out.chunks_mut(8)) {
+            let mut hasher = DefaultHasher::new();
+            hasher.write_u8(lane);
+            hasher.write(input);
+            chunk.copy_from_slice(&hasher.finish().to_be_bytes());
+        }
+        out
+    }
+}
+
+#[derive(Default)]
+struct CountingRandom(AtomicUsize);
+
+impl RandomSource for CountingRandom {
+    fn fill(&self, buf: &mut [u8]) -> Result<(), RandomFailed> {
+        let n = self.0.fetch_add(1, Ordering::SeqCst) + 1;
+        buf.fill(0);
+        buf[..8].copy_from_slice(&(n as u64).to_be_bytes());
+        Ok(())
+    }
+}
+
+struct Source;
+
+impl ProviderMetadataSource for Source {
+    fn fetch(
+        &self,
+        _: &ExpectedIssuer,
+    ) -> impl Future<Output = Result<ProviderMetadata, MetadataFetchFailed>> + Send {
+        std::future::ready(Ok(ProviderMetadata {
+            issuer: ISSUER.to_owned(),
+            authorization_endpoint: "https://issuer.example/authorize".to_owned(),
+            token_endpoint: TOKEN_ENDPOINT.to_owned(),
+            code_challenge_methods: vec!["S256".to_owned()],
+        }))
+    }
+}
+
+/// 同じ開始の口から `N` 件の要求を作る（値は全て異なる）。
+fn start<const N: usize>() -> [StartedAuthorization; N] {
+    let settings = AuthorizationSettings::new(
+        ExpectedIssuer::new(ISSUER).unwrap(),
+        CLIENT,
+        REDIRECT,
+        vec!["openid".to_owned()],
+    )
+    .unwrap();
+    let starter = ready(AuthorizationStarter::from_metadata_source(
+        settings, &Source,
+    ))
+    .unwrap();
+    let random = CountingRandom::default();
+    std::array::from_fn(|_| starter.start(&random, &FakeSha).unwrap())
+}
+
+/// 認可要求の URL の引数（対象の値は符号化されない文字だけ）。
+fn param(started: &StartedAuthorization, name: &str) -> String {
+    let (_, query) = started.redirect.expose().split_once('?').unwrap();
+    query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
+        .unwrap()
+        .to_owned()
+}
+
+fn runtime_value(label: &str) -> String {
+    format!("{label}-{}", std::process::id())
+}
+
+/// 偽の Provider の交換。`code_verifier` が開始時の `code_challenge` に合わなければ拒む。
+struct Exchange {
+    challenge: String,
+    failure: Option<CodeExchangeFailed>,
+    calls: Mutex<Vec<[String; 4]>>,
+}
+
+impl Exchange {
+    fn for_request(started: &StartedAuthorization) -> Self {
+        Self {
+            challenge: param(started, "code_challenge"),
+            failure: None,
+            calls: Mutex::default(),
+        }
+    }
+
+    fn count(&self) -> usize {
+        self.calls.lock().unwrap().len()
+    }
+}
+
+impl CodeExchangePort for Exchange {
+    fn exchange(
+        &self,
+        request: CodeExchangeRequest<'_>,
+    ) -> impl Future<Output = Result<ExchangedTokens, CodeExchangeFailed>> + Send {
+        self.calls.lock().unwrap().push(
+            [
+                request.token_endpoint(),
+                request.client_id(),
+                request.redirect_uri(),
+                request.code().expose(),
+            ]
+            .map(str::to_owned),
+        );
+        let digest = FakeSha.digest(request.expose_code_verifier().as_bytes());
+        let reply = match self.failure {
+            Some(failure) => Err(failure),
+            None if base64url(&digest) != self.challenge => Err(CodeExchangeFailed::Rejected),
+            None => Ok(ExchangedTokens::new(
+                PresentedToken::new(SecretString::new("a.b.c")),
+                SecretString::new(runtime_value("access")),
+            )),
+        };
+        std::future::ready(reply)
+    }
+}
+
+/// ID トークンの `nonce` のクレームの形。
+enum NonceClaim {
+    Str(String),
+    Int,
+    Absent,
+}
+
+struct AcceptAll;
+
+impl ThinJwsVerifyPort for AcceptAll {
+    fn alg(&self) -> AllowedAlg {
+        AllowedAlg::Es256
+    }
+    fn verify(
+        &self,
+        _: &JwkEntry,
+        _: &SecretString,
+        _: &SecretString,
+    ) -> Result<(), SignatureRejected> {
+        Ok(())
+    }
+}
+
+/// 偽の検証部。署名と解析だけを偽り、段の鎖は本物を通して [`AcceptedClaims`] を作る。
+struct Verifier {
+    nonce: NonceClaim,
+    exp: i64,
+    calls: AtomicUsize,
+}
+
+impl Verifier {
+    fn with(nonce: NonceClaim) -> Self {
+        Self {
+            nonce,
+            exp: NOW + 10,
+            calls: AtomicUsize::new(0),
+        }
+    }
+
+    fn for_request(started: &StartedAuthorization) -> Self {
+        Self::with(NonceClaim::Str(param(started, "nonce")))
+    }
+
+    fn count(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+
+    fn accept(
+        &self,
+        issuer: &ExpectedIssuer,
+        client_id: &str,
+    ) -> Result<AcceptedClaims, Rejection> {
+        let text = |v: &str| ClaimValue::Str(SecretString::new(v));
+        let mut claims = vec![
+            ("iss".to_owned(), text(issuer.as_str())),
+            ("sub".to_owned(), text("subject")),
+            ("aud".to_owned(), text(client_id)),
+            ("exp".to_owned(), ClaimValue::Int(self.exp)),
+            ("iat".to_owned(), ClaimValue::Int(NOW - 10)),
+            ("sid".to_owned(), text("session")),
+        ];
+        match &self.nonce {
+            NonceClaim::Str(v) => claims.push(("nonce".to_owned(), text(v))),
+            NonceClaim::Int => claims.push(("nonce".to_owned(), ClaimValue::Int(1))),
+            NonceClaim::Absent => {}
+        }
+        let policy = VerifierPolicy::new(
+            issuer.clone(),
+            ExpectedAudience::new(client_id).unwrap(),
+            TokenKind::Id,
+            vec![AllowedAlg::Es256],
+            64,
+        )
+        .unwrap();
+        let claims = ClaimSet::new(claims).unwrap();
+        let jws = DecodedJws::for_test("ES256", Some("JWT"), Some("k1"), claims, "sig");
+        let keys = [JwkEntry {
+            kid: "k1".to_owned(),
+            alg: Some(AllowedAlg::Es256),
+            use_sig: true,
+            kty_matches: true,
+        }];
+        let selected = select_key(check_header(&policy, jws)?, &keys)?;
+        check_claims(verify_signature(selected, &AcceptAll)?, NOW)
+    }
+}
+
+impl IdTokenVerifyPort for Verifier {
+    fn verify_id_token(
+        &self,
+        _: PresentedToken,
+        issuer: &ExpectedIssuer,
+        client_id: &str,
+    ) -> impl Future<Output = Result<AcceptedClaims, Rejection>> + Send {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        std::future::ready(self.accept(issuer, client_id))
+    }
+}
+
+fn params(state: Option<&str>, code: Option<&str>) -> CallbackParams {
+    CallbackParams::new(state.map(SecretString::new), code.map(SecretString::new))
+}
+
+fn complete(
+    pending: PendingAuthorization,
+    params: CallbackParams,
+    exchange: &Exchange,
+    verifier: &Verifier,
+) -> Result<PartiallyMatched, CallbackRejected> {
+    ready(pending.complete(params, &FakeSha, exchange, verifier))
+}
+
+// OCL-47: 全て一致すれば通り、交換の要求は開始した要求の値を運ぶ。
+#[test]
+fn matching_callback_passes_and_calls_each_port_once() {
+    let [started] = start();
+    let (exchange, verifier) = (
+        Exchange::for_request(&started),
+        Verifier::for_request(&started),
+    );
+    let code = runtime_value("code");
+    let state = param(&started, "state");
+    let matched = complete(
+        started.pending,
+        params(Some(&state), Some(&code)),
+        &exchange,
+        &verifier,
+    )
+    .unwrap();
+    assert_eq!(matched.access_token().expose(), runtime_value("access"));
+    assert!(matched.claims().claims().get("sub").is_some());
+    assert_eq!(
+        *exchange.calls.lock().unwrap(),
+        [[TOKEN_ENDPOINT, CLIENT, REDIRECT, code.as_str()].map(str::to_owned)]
+    );
+    assert_eq!(verifier.count(), 1);
+}
+
+// OCL-47: `state` が合わなければ、交換も検証も呼ばない。
+#[test]
+fn state_mismatch_stops_before_any_port() {
+    for case in 0..5 {
+        let [started, other] = start();
+        let (exchange, verifier) = (
+            Exchange::for_request(&started),
+            Verifier::for_request(&started),
+        );
+        let state = param(&started, "state");
+        let presented = match case {
+            0 => Some(param(&other, "state")),
+            // 同じ長さで末尾の 1 文字だけが違う。
+            1 => {
+                let (head, last) = state.split_at(state.len() - 1);
+                Some(format!("{head}{}", if last == "0" { "1" } else { "0" }))
+            }
+            2 => Some(format!("{state}0")),
+            3 => Some(String::new()),
+            _ => None,
+        };
+        let got = complete(
+            started.pending,
+            params(presented.as_deref(), Some("code")),
+            &exchange,
+            &verifier,
+        );
+        assert_eq!(got.unwrap_err(), CallbackRejected::StateMismatch, "{case}");
+        assert_eq!((exchange.count(), verifier.count()), (0, 0), "{case}");
+    }
+}
+
+/// 常に同じ値を返す壊れた SHA-256。
+struct ConstantSha;
+
+impl Sha256Port for ConstantSha {
+    fn digest(&self, _: &[u8]) -> [u8; 32] {
+        [0; 32]
+    }
+}
+
+// OCL-59 の (a): 照合の結果は、呼び出し側が渡す SHA-256 の実装に頼らない（読み）。
+#[test]
+fn a_broken_sha256_port_does_not_make_values_match() {
+    for swap_state in [true, false] {
+        let [started, other] = start();
+        let exchange = Exchange::for_request(&started);
+        let verifier = Verifier::for_request(if swap_state { &started } else { &other });
+        let state = param(if swap_state { &other } else { &started }, "state");
+        // 偽の Provider は `FakeSha` で challenge を比べるので、交換は通る。
+        let got = ready(started.pending.complete(
+            params(Some(&state), Some("code")),
+            &ConstantSha,
+            &exchange,
+            &verifier,
+        ));
+        let expected = if swap_state {
+            CallbackRejected::StateMismatch
+        } else {
+            CallbackRejected::NonceMismatch
+        };
+        assert_eq!(got.unwrap_err(), expected);
+    }
+}
+
+#[test]
+fn missing_code_stops_before_the_exchange() {
+    for code in [None, Some("")] {
+        let [started] = start();
+        let (exchange, verifier) = (
+            Exchange::for_request(&started),
+            Verifier::for_request(&started),
+        );
+        let state = param(&started, "state");
+        let got = complete(
+            started.pending,
+            params(Some(&state), code),
+            &exchange,
+            &verifier,
+        );
+        assert_eq!(got.unwrap_err(), CallbackRejected::CodeMissing);
+        assert_eq!(exchange.count(), 0);
+    }
+}
+
+// OCL-47: 交換には自分の要求の `code_verifier` が載るので、別の要求の challenge には通らない。
+#[test]
+fn code_verifier_of_another_request_is_rejected_by_the_provider() {
+    let [first, second] = start();
+    let (exchange, verifier) = (
+        Exchange::for_request(&second),
+        Verifier::for_request(&first),
+    );
+    let state = param(&first, "state");
+    let got = complete(
+        first.pending,
+        params(Some(&state), Some("code")),
+        &exchange,
+        &verifier,
+    );
+    assert_eq!(got.unwrap_err(), CallbackRejected::CodeExchangeRejected);
+    assert_eq!((exchange.count(), verifier.count()), (1, 0));
+}
+
+#[test]
+fn unavailable_exchange_is_not_treated_as_success() {
+    let [started] = start();
+    let mut exchange = Exchange::for_request(&started);
+    exchange.failure = Some(CodeExchangeFailed::Unavailable);
+    let verifier = Verifier::for_request(&started);
+    let state = param(&started, "state");
+    let got = complete(
+        started.pending,
+        params(Some(&state), Some("code")),
+        &exchange,
+        &verifier,
+    );
+    assert_eq!(got.unwrap_err(), CallbackRejected::CodeExchangeUnavailable);
+    assert_eq!(verifier.count(), 0);
+}
+
+#[test]
+fn id_token_rejection_keeps_its_reason() {
+    let [started] = start();
+    let exchange = Exchange::for_request(&started);
+    let mut verifier = Verifier::for_request(&started);
+    verifier.exp = NOW;
+    let state = param(&started, "state");
+    let got = complete(
+        started.pending,
+        params(Some(&state), Some("code")),
+        &exchange,
+        &verifier,
+    );
+    assert_eq!(
+        got.unwrap_err(),
+        CallbackRejected::IdToken(Rejection::Expired)
+    );
+}
+
+// OCL-47: `nonce` は検証を通ったクレームと比べる。
+#[test]
+fn nonce_mismatch_is_rejected() {
+    for case in 0..5 {
+        let [started, other] = start();
+        let exchange = Exchange::for_request(&started);
+        let claim = match case {
+            0 => NonceClaim::Str(param(&other, "nonce")),
+            1 => NonceClaim::Str(String::new()),
+            2 => NonceClaim::Str(format!("{}0", param(&started, "nonce"))),
+            3 => NonceClaim::Int,
+            _ => NonceClaim::Absent,
+        };
+        let verifier = Verifier::with(claim);
+        let state = param(&started, "state");
+        let got = complete(
+            started.pending,
+            params(Some(&state), Some("code")),
+            &exchange,
+            &verifier,
+        );
+        assert_eq!(got.unwrap_err(), CallbackRejected::NonceMismatch, "{case}");
+        assert_eq!(verifier.count(), 1, "{case}");
+    }
+}
+
+// OCL-59 の (a): 2 つの要求の値は入れ替えても通らない。
+#[test]
+fn values_cannot_be_swapped_between_requests() {
+    for swapped in [false, true] {
+        let [a, b] = start();
+        let (mine, theirs) = if swapped { (b, a) } else { (a, b) };
+        let exchange = Exchange::for_request(&theirs);
+        let verifier = Verifier::for_request(&theirs);
+        let state = param(&theirs, "state");
+        let got = complete(
+            mine.pending,
+            params(Some(&state), Some("code")),
+            &exchange,
+            &verifier,
+        );
+        assert_eq!(got.unwrap_err(), CallbackRejected::StateMismatch);
+    }
+}
+
+#[test]
+fn debug_output_shows_no_values() {
+    let [started] = start();
+    let (exchange, verifier) = (
+        Exchange::for_request(&started),
+        Verifier::for_request(&started),
+    );
+    let secrets = [
+        param(&started, "state"),
+        param(&started, "nonce"),
+        started.pending.code_verifier.expose().to_owned(),
+        runtime_value("code"),
+        runtime_value("access"),
+    ];
+    let callback = params(Some(&secrets[0]), Some(&secrets[3]));
+    let code = SecretString::new(secrets[3].as_str());
+    let request = CodeExchangeRequest {
+        token_endpoint: TOKEN_ENDPOINT,
+        client_id: CLIENT,
+        redirect_uri: REDIRECT,
+        code: &code,
+        code_verifier: &started.pending.code_verifier,
+    };
+    let tokens = ExchangedTokens::new(
+        PresentedToken::new(SecretString::new(secrets[1].as_str())),
+        SecretString::new(secrets[4].as_str()),
+    );
+    let mut shown =
+        format!("{callback:?}{callback:#?}{request:?}{request:#?}{tokens:?}{tokens:#?}");
+    let matched = complete(started.pending, callback, &exchange, &verifier).unwrap();
+    shown.push_str(&format!("{matched:?}{matched:#?}"));
+    for secret in &secrets {
+        assert!(!shown.contains(secret.as_str()), "value in Debug");
+    }
+}
