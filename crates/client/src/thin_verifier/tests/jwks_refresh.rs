@@ -331,6 +331,44 @@ fn successful_refreshes_restart_max_stale() {
 }
 
 #[test]
+fn max_stale_counts_from_the_start_of_the_fetch() {
+    // 取得にかかる時間。周期より短くして、取り直しを挟まない。
+    const FETCH: u64 = 50;
+    let rig = Rig::new(Reply::Hang);
+    let (keys, mut driver) = jwks_refresh(intervals());
+    let mut run = pin!(driver.run(&rig.source, &rig.timer));
+    rig.poll(run.as_mut());
+    rig.source.set(keys_reply(&["k1"]));
+    rig.advance_and_poll(FETCH, run.as_mut());
+    assert_eq!(rig.source.calls(), 1);
+
+    // ここからは poll せず、時計だけを進める（取り直しで起点が動かないように）。
+    rig.timer.advance(secs(MAX_STALE - FETCH));
+    assert_eq!(rig.kids(&keys), ["k1"]);
+    rig.timer.advance(Duration::from_nanos(1));
+    assert!(rig.kids(&keys).is_empty());
+    assert_eq!(rig.select(&keys, "k1"), Err(Rejection::UnknownKid));
+}
+
+#[test]
+fn unknown_kid_after_the_floor_is_refetched_without_waiting_for_the_period() {
+    let rig = Rig::new(keys_reply(&["k1"]));
+    let (keys, mut driver) = jwks_refresh(intervals());
+    let mut run = pin!(driver.run(&rig.source, &rig.timer));
+    rig.poll(run.as_mut());
+    rig.source.set(keys_reply(&["k1", "k2"]));
+    // 下限は過ぎ、定期の周期には届かない時点。
+    rig.advance_and_poll(FLOOR + 1, run.as_mut());
+    assert_eq!(rig.source.calls(), 1);
+
+    assert_eq!(rig.select(&keys, "k2"), Err(Rejection::UnknownKid));
+    assert_eq!(rig.wakes.0.load(Ordering::SeqCst), 1, "driver is woken");
+    rig.poll(run.as_mut());
+    assert_eq!(rig.source.calls(), 2);
+    assert_eq!(rig.select(&keys, "k2"), Ok(()));
+}
+
+#[test]
 fn unfit_use_or_kty_triggers_a_refetch() {
     for (use_sig, kty_matches) in [(false, true), (true, false)] {
         let rig = Rig::new(keys_reply(&["k1"]));
