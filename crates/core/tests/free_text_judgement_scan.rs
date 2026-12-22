@@ -1965,7 +1965,13 @@ const CARRIER_CLASSES: [(&str, &str, &str); 62] = [
     ),
 ];
 // 生の文字列・バイト列の引数（`(関数, 引数名, 分類, 理由)`。関数単位で許可する。D-2026-12-12-14）。
-const RAW_ARG_NAMES: [(&str, &str, &str, &str); 25] = [
+const RAW_ARG_NAMES: [(&str, &str, &str, &str); 26] = [
+    (
+        "check_response",
+        "observed",
+        "SECRET",
+        "応答ヘッダの名前と値の組（`Set-Cookie` が混ざりうる）。要求値との一致だけを見て、外へ出さない",
+    ),
     (
         "from_registered_sector",
         "value",
