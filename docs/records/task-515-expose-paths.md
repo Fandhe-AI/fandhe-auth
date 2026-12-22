@@ -152,6 +152,11 @@ doc コメントの中の例も数に含む（`crates/secret` の本番の 3 件
 
 - 発見的な走査で、人のレビュー（`TASK-83`）の代わりにならない。
 - 外部マクロの展開、名前が `expose`／`reveal` で始まらない取り出しメソッド、別名での再公開の先は見えない。
+  名前が始まらず一覧に出ない取り出し口が、現にある（気づいた例で、網羅していない）。これらを呼ぶ箇所を足しても `make secret-expose` は通る。
+  内部の `expose` の呼び出しは一覧に載る。
+  - `crates/rp-stub/src/assertion.rs` の `AssertionRequest::params`・`AssertionRequest::param`（`pub`。値を `&str` で返す）
+  - `crates/adapter-pg/src/flow_state.rs` の `PgFlowKey::db_bytes`・`PgFlowPayload::db_bytes`（非公開。復号した生バイトを返す）
+  - `crates/it-harness/src/secret_scan/needle.rs` の `Needle::bytes`（`pub(super)`。生バイトを返す）
 - 名前で数えるため、秘密値の型でない同名のメソッド・識別子も 1 件になる。
 - 同じ項目の中で件数を変えずに取り出す対象だけを差し替えた変更は、一覧に出ない。
 - PR が一覧と走査の script を同時に書き換えることは防げない。
@@ -161,6 +166,7 @@ doc コメントの中の例も数に含む（`crates/secret` の本番の 3 件
 
 - 合否の範囲（試験の呼び出しを参考にとどめるか、harness・stub の `src/` を含めるか）。
 - 一覧の置き場・欄の形と、ターゲット名 `secret-expose`。
+- 「限界」に挙げた、名前が `expose`／`reveal` で始まらない取り出し口の扱い（名前を揃える・走査の対象に足す・対象外とする）。
 
 ### 後段へ渡す点
 

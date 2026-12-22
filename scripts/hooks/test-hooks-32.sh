@@ -84,6 +84,23 @@ sx_list
 printf 'pub fn f() {}\n' > "${lib}"
 sx_expect "SX9 sentinel missing -> 2 (cannot inspect)" 2 "sentinel:"
 
+# ---- 合否と fail-closed の経路 ----
+sx_lib "s.${sx_m}();"
+sx_list
+sx_expect "SX10 baseline before path cases -> 0" 0 "total calls=1"
+build="${sx}/crates/secret/build.rs"
+printf 'fn main() { s.%s(); }\n' "${sx_m}" > "${build}"
+sx_expect "SX11 build.rs call counts for the verdict -> 1 (unlisted)" 1 "unlisted: crates/secret/build.rs"
+rm "${build}"
+mkdir "${sx}/crates/extra"
+printf '[package]\nname = "e"\n' > "${sx}/crates/extra/Cargo.toml"
+sx_expect "SX12 crate outside workspace.members -> 2 (cannot inspect)" 2 "crates/extra: not-a-workspace-member"
+rm "${sx}/crates/extra/Cargo.toml"
+printf 'pub fn f() {}\n' > "${sx}/crates/extra/a.rs"
+sx_expect "SX13 source file outside members -> 2 (cannot inspect)" 2 "crates/extra/a.rs: outside-members"
+rm "${sx}/crates/extra/a.rs"
+rmdir "${sx}/crates/extra"
+
 # ---- 結線: check.sh が secret-expose を呼び、その失敗が check.sh の失敗になる ----
 # shellcheck disable=SC2016 # check.sh の行をそのまま（展開せず）探す
 if grep -Fxq '"${DIR}/check-secret-expose.sh"' "${HOOKS_DIR}/../check.sh"; then
