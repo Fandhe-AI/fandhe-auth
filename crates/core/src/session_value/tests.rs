@@ -391,6 +391,8 @@ mod authenticate {
     use std::sync::Mutex;
     use std::task::{Context, Poll, Waker};
 
+    use fandhe_auth_secret::SecretString;
+
     use super::{RingSha, issue_session_value};
     use crate::db_contract::{
         AuthenticatedSession, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded,
@@ -406,18 +408,20 @@ mod authenticate {
     fn block_on<F: Future>(f: F) -> F::Output {
         let mut f = std::pin::pin!(f);
         let mut cx = Context::from_waker(Waker::noop());
-        loop {
+        // 模擬は即時に完了するので、上限を超えたら試験の失敗にする（無限待ちにしない）。
+        for _ in 0..1_000 {
             if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
                 return v;
             }
         }
+        panic!("future stayed pending");
     }
 
     /// 照会の回数・引数を記録する模擬（〔モック〕。契約の充足の根拠にしない）。尽きたら `Unknown`。
     struct QueryFake {
         replies: Mutex<VecDeque<Reply>>,
         calls: Mutex<Vec<(bool, i64)>>,
-        expected: String,
+        expected: SecretString,
     }
 
     impl QueryFake {
@@ -425,7 +429,7 @@ mod authenticate {
             Self {
                 replies: Mutex::new(replies.into()),
                 calls: Mutex::new(Vec::new()),
-                expected: expected.secret().expose().to_owned(),
+                expected: SecretString::new(expected.secret().expose()),
             }
         }
         fn count(&self) -> usize {
@@ -446,7 +450,7 @@ mod authenticate {
             p: &PresentedSession,
             now_ms: i64,
         ) -> impl Future<Output = Reply> + Send {
-            let same = p.secret().expose() == self.expected;
+            let same = p.secret().expose() == self.expected.expose();
             self.calls.lock().unwrap().push((same, now_ms));
             let r = self
                 .replies
@@ -628,6 +632,10 @@ mod authenticate {
             .filter(|l| !l.trim_start().starts_with("//"))
             .collect::<Vec<_>>()
             .join("\n");
+        assert!(
+            prod.contains("fn authenticate_presented_session"),
+            "entry point is in the scanned range"
+        );
         for w in [
             "static ",
             "OnceLock",
