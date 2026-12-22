@@ -3,10 +3,11 @@
 //! `state`・`nonce`・PKCE の `code_verifier` は認可要求ごとにここで作り、呼び出し側から受ける口は置かない
 //! （`OCL-59` の (a) の開始側）。HTTP・乱数・SHA-256 は trait で受け、依存は足さない（`LIB-16`・`DPOL-4`）。
 //! 本番の `https` だけを扱う。名前は仮称で、満たしたとは言わない（`ACPT-7`）。
-// TODO(TASK-320): コールバックの照合（state・nonce・PKCE・iss・at_hash）と ID トークンの検証の組み込み。
+// TODO(TASK-320): コールバックの `iss`・`at_hash` の照合と、ID トークンの検証の本体の組み込み。
 // TODO(TASK-321): `state` の一度だけの使用。
 // TODO(TASK-538): 開始した値の保存と、ブラウザへの結び付け（Cookie）。
 
+mod callback;
 mod provider_metadata;
 mod request_values;
 
@@ -88,6 +89,7 @@ pub(crate) enum StartRejected {
     MetadataUnavailable,
     IssuerMismatch,
     AuthorizationEndpointInvalid,
+    TokenEndpointInvalid,
     S256NotSupported,
     RandomUnavailable,
 }
@@ -116,6 +118,7 @@ pub(crate) struct PendingAuthorization {
     issuer: ExpectedIssuer,
     client_id: String,
     redirect_uri: String,
+    token_endpoint: String,
 }
 
 impl fmt::Debug for PendingAuthorization {
@@ -186,6 +189,7 @@ impl AuthorizationStarter {
                 issuer: self.settings.issuer.clone(),
                 client_id: self.settings.client_id.clone(),
                 redirect_uri: self.settings.redirect_uri.clone(),
+                token_endpoint: self.metadata.token_endpoint().to_owned(),
             },
         })
     }

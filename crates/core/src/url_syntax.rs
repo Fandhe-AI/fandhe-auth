@@ -1,5 +1,11 @@
 //! URL の最小限の構文検査の共有部品（`dpop::htu`・`client_registry::backchannel_logout`・`provider_profile` が使う）。
 //! 名前解決も接続もしない（`HOST-7`）。
+//!
+//! `char_ok`・`host_ok`・`percent_encoding_ok`・`port_ok` の写しが client の `url_syntax` にある（`LIB-16`）。
+//! 変えるときは、両方の実装と対照表（`shared_cases.txt`）を同じ変更でそろえる。
+
+#[cfg(test)]
+mod shared_cases_tests;
 
 /// URL に現れてよい文字（ASCII の可視文字から URL で使えない記号を除く）。
 pub(crate) fn char_ok(b: u8) -> bool {

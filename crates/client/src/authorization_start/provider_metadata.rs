@@ -5,7 +5,8 @@
 use std::future::Future;
 
 use super::StartRejected;
-use crate::thin_verifier::{ExpectedIssuer, port_ok};
+use crate::thin_verifier::ExpectedIssuer;
+use crate::url_syntax::{char_ok, host_ok, percent_encoding_ok, port_ok};
 
 /// 取得の失敗。値は運ばない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,6 +17,7 @@ pub(crate) struct MetadataFetchFailed;
 pub(crate) struct ProviderMetadata {
     pub(crate) issuer: String,
     pub(crate) authorization_endpoint: String,
+    pub(crate) token_endpoint: String,
     /// `code_challenge_methods_supported`。欄が無ければ空。
     pub(crate) code_challenge_methods: Vec<String>,
 }
@@ -41,11 +43,17 @@ pub(crate) trait ProviderMetadataSource {
 #[derive(Debug)]
 pub(crate) struct VerifiedMetadata {
     authorization_endpoint: String,
+    token_endpoint: String,
 }
 
 impl VerifiedMetadata {
     pub(crate) fn authorization_endpoint(&self) -> &str {
         &self.authorization_endpoint
+    }
+
+    /// 認可コードと `code_verifier` の送り先。
+    pub(crate) fn token_endpoint(&self) -> &str {
+        &self.token_endpoint
     }
 }
 
@@ -64,11 +72,16 @@ impl ProviderMetadata {
         if !is_https_url(&endpoint) || endpoint.contains(['?', '#']) {
             return Err(StartRejected::AuthorizationEndpointInvalid);
         }
+        let token_endpoint = self.token_endpoint;
+        if !is_https_url(&token_endpoint) || token_endpoint.contains(['?', '#']) {
+            return Err(StartRejected::TokenEndpointInvalid);
+        }
         if !self.code_challenge_methods.iter().any(|m| m == "S256") {
             return Err(StartRejected::S256NotSupported);
         }
         Ok(VerifiedMetadata {
             authorization_endpoint: endpoint,
+            token_endpoint,
         })
     }
 }
@@ -88,36 +101,4 @@ pub(super) fn is_https_url(url: &str) -> bool {
         None => (authority, None),
     };
     host_ok(host) && port.is_none_or(port_ok)
-}
-
-/// URL に現れてよい文字。`\` はブラウザが `/` と読み、authority の区切りがずれる。
-/// 写しの元は core の `url_syntax::char_ok`（client は core に依存できない。`LIB-16`）。
-fn char_ok(b: u8) -> bool {
-    b.is_ascii_graphic()
-        && !matches!(
-            b,
-            b'\\' | b'"' | b'<' | b'>' | b'^' | b'`' | b'{' | b'|' | b'}'
-        )
-}
-
-/// 全ての `%` の後に 2 桁の 16 進数が続く（RFC 3986 の 2.1）。
-/// 写しの元は core の `url_syntax::percent_encoding_ok`（`LIB-16`）。
-fn percent_encoding_ok(s: &str) -> bool {
-    let b = s.as_bytes();
-    b.iter().enumerate().all(|(i, &c)| {
-        c != b'%'
-            || b.get(i + 1..i + 3)
-                .is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit))
-    })
-}
-
-/// ドット区切りの各ラベルが、英数字とハイフンだけで空でない。
-/// 写しの元は core の `url_syntax::host_ok`（client は core に依存できない。`LIB-16`）。
-fn host_ok(host: &str) -> bool {
-    host.split('.').all(|label| {
-        !label.is_empty()
-            && label
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    })
 }
