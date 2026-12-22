@@ -149,6 +149,9 @@ impl JwksKeys {
 
     /// [`select_key`] を呼び、`unknown_kid` なら取り直しを促して同じ拒否をすぐ返す（`SIGN-45`）。
     /// `use`・`kty` の不適合も `unknown_kid` なので契機になる（取得は下限で抑える）。
+    ///
+    /// 呼び出し側の前提: `snapshot` には直前に同じ時計の [`snapshot`](Self::snapshot) で取った集合を渡し、
+    /// 保持して使い回さない。`max_stale` の拒否は `snapshot` の中だけで効く（`SIGN-47`）。
     pub(crate) fn select<'a>(
         &self,
         header: HeaderChecked,
