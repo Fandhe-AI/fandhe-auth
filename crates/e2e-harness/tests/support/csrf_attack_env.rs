@@ -1,4 +1,4 @@
-//! ブラウザ攻撃の E2E の環境（TASK-524 1/8〜6/8。試験コードの中だけ。crate の公開 API にしない）。
+//! ブラウザ攻撃の E2E の環境（TASK-524 1/8〜7/8。試験コードの中だけ。crate の公開 API にしない）。
 //!
 //! 本番の画面・受付ではない。loopback にだけ bind する 3 つの役を 1 つの値で持つ。
 //! 攻撃対象（`localhost`）・同一サイトの別 origin の攻撃元（`localhost` の別ポート）・別サイトの攻撃元（`127.0.0.1`）。
@@ -6,6 +6,7 @@
 //! 攻撃対象の受け口は、`Observe` では観測だけで状態を変えず Gate も当てない（CSRF-2・CSRF-3）。
 //! `Gated`（3/8・4/8）では core の `decide` を `POST` の入口で当て、403 は判定の結果からだけ出す（#627 のコメントの決定。spec に記録なし）。
 //! 攻撃対象の `/account` の素の form は、正規の操作が Gate を通ることの陽性対照（6/8）。
+//! `/profile` の JSON の名前変更は、同一 origin の `fetch` が Gate を通ることの陽性対照（7/8）。
 //! `Ungated`（5/8）は検出力の確認用で、Gate を当てず状態は変わる。試験コードの中だけに置く（`CSRF-7`）。
 //! 結果は〔仮想〕で、組込み先の本番の経路の確認に数えない（`D-2026-12-19-11`・ACPT-7・ACPT-8）。
 #![allow(dead_code)]
@@ -23,6 +24,16 @@ use fandhe_auth_secret::SecretString;
 use super::{HEADER_DEADLINE, MAX_HEADER_BYTES, SAFETY_HEADERS, Slot, host_is_exact, rand_hex};
 
 const MAX_BODY_BYTES: usize = 4 * 1024;
+
+/// JSON の名前変更の経路（試験の代わりで、組込み先の経路名ではない）。
+pub const RENAME_PATH: &str = "/profile/name";
+pub const PROFILE_PATH: &str = "/profile";
+pub const RENAME_JS_PATH: &str = "/static/rename.js";
+/// ページのスクリプトが送る固定の試験値。
+pub const NEW_NAME: &str = "renamed-by-test";
+const INITIAL_NAME: &str = "initial-name";
+/// 名前の長さの上限。試験の安全上の値で、要件の値ではない。
+const MAX_NAME_CHARS: usize = 64;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Role {
@@ -118,6 +129,28 @@ pub struct Attempt {
     pub status: u16,
 }
 
+/// JSON の名前変更の受け口への 1 要求の観測。生の値は持たない。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct RenameAttempt {
+    pub probe: Probe,
+    /// `Content-Type` が 1 件で `application/json`（パラメーターなし）か。
+    pub json: bool,
+    /// Gate の判定だけを表す。後続の検査の結果は `stage`。
+    pub verdict: Verdict,
+    pub stage: RenameStage,
+    pub status: u16,
+}
+
+/// 名前変更の要求がどの段で終わったか。`Verdict::Allow` でも置き換えたとは限らないため分ける。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RenameStage {
+    Gate,
+    Cookie,
+    ContentType,
+    Body,
+    Applied,
+}
+
 /// Gate の判定の分類。`Observed`・`Ungated` は `decide` を呼んでいない。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Verdict {
@@ -154,6 +187,9 @@ struct Shared {
     policy: Option<CsrfGatePolicy>,
     probes: Mutex<Vec<Probe>>,
     attempts: Mutex<Vec<Attempt>>,
+    renames: Mutex<Vec<RenameAttempt>>,
+    name: Mutex<String>,
+    name_changes: AtomicUsize,
 }
 
 impl Shared {
@@ -204,6 +240,9 @@ impl AttackEnv {
             policy,
             probes: Mutex::default(),
             attempts: Mutex::default(),
+            renames: Mutex::default(),
+            name: Mutex::new(INITIAL_NAME.into()),
+            name_changes: AtomicUsize::new(0),
         });
         let stop = Arc::new(AtomicBool::new(false));
         let threads = ls
@@ -263,6 +302,19 @@ impl AttackEnv {
         self.shared.attempts.lock().expect("lock").clone()
     }
 
+    pub fn rename_attempts(&self) -> Vec<RenameAttempt> {
+        self.shared.renames.lock().expect("lock").clone()
+    }
+
+    /// 名前を置き換えた回数。
+    pub fn name_changes(&self) -> usize {
+        self.shared.name_changes.load(Ordering::SeqCst)
+    }
+
+    pub fn name_is(&self, name: &str) -> bool {
+        *self.shared.name.lock().expect("lock") == name
+    }
+
     /// 条件が成り立つまで最大 5 秒（試験の安全上の値）待つ。
     pub fn wait_until(&self, cond: impl Fn(&Self) -> bool) -> bool {
         let end = Instant::now() + Duration::from_secs(5);
@@ -304,6 +356,9 @@ struct Resp {
     // セッション値を含む Set-Cookie の行を持つため SecretString。展開は送信の直前だけ（SECR-30・SECR-33）。
     extra: Vec<SecretString>,
     body: String,
+    // この応答の CSP にだけ `connect-src 'self'` を足す。
+    // 試験用ページに限った `CSRF-29` の例外（`docs/records/csrf-29-exception-e2e-harness.md`）。
+    connect_self: bool,
 }
 
 fn plain(status: &'static str) -> Resp {
@@ -312,6 +367,7 @@ fn plain(status: &'static str) -> Resp {
         ctype: "text/plain",
         extra: vec![],
         body: String::new(),
+        connect_self: false,
     }
 }
 
@@ -321,6 +377,7 @@ fn html(body: String, extra: Vec<SecretString>) -> Resp {
         ctype: "text/html; charset=utf-8",
         extra,
         body,
+        connect_self: false,
     }
 }
 
@@ -339,6 +396,12 @@ fn send(s: &mut TcpStream, role: Role, target_origin: &str, r: Resp) {
         hdrs = hdrs.replace(
             "form-action 'self'",
             &format!("form-action {target_origin}"),
+        );
+    }
+    if r.connect_self {
+        hdrs = hdrs.replace(
+            "default-src 'none';",
+            "default-src 'none'; connect-src 'self';",
         );
     }
     let extra: String = r
@@ -391,8 +454,9 @@ fn handle(mut s: TcpStream, role: Role, _slot: Slot, sh: &Shared) {
     if !host_is_exact(&head, &sh.host(role)) {
         return send(&mut s, role, &to, plain("400 Bad Request"));
     }
+    let mut body = Vec::new();
     if method == "POST" {
-        // 本文は読み捨てる（閉じる前に読まないと接続がリセットされる）。値は使わない。
+        // 閉じる前に本文を読み切る（読まないと接続がリセットされる）。使うのは名前変更の経路だけ。
         let len = match header(&head, "content-length").as_slice() {
             [l] => l.parse::<usize>().ok().filter(|n| *n <= MAX_BODY_BYTES),
             [] => Some(0),
@@ -401,8 +465,8 @@ fn handle(mut s: TcpStream, role: Role, _slot: Slot, sh: &Shared) {
         let Some(len) = len else {
             return send(&mut s, role, &to, plain("400 Bad Request"));
         };
-        let mut got = buf.len() - (end + 4);
-        while got < len {
+        body.extend_from_slice(&buf[end + 4..]);
+        while body.len() < len {
             let Some(left) = deadline
                 .checked_duration_since(Instant::now())
                 .filter(|d| !d.is_zero())
@@ -412,16 +476,17 @@ fn handle(mut s: TcpStream, role: Role, _slot: Slot, sh: &Shared) {
             let _ = s.set_read_timeout(Some(left));
             match s.read(&mut chunk) {
                 Ok(0) | Err(_) => return,
-                Ok(n) => got += n,
+                Ok(n) => body.extend_from_slice(&chunk[..n]),
             }
         }
+        body.truncate(len);
     }
-    let resp = route(sh, role, method, path, &head);
+    let resp = route(sh, role, method, path, &head, &body);
     send(&mut s, role, &to, resp);
 }
 
 /// 経路の振り分けの 1 箇所。攻撃対象の `POST` は入口の `gate` を通ってから振り分ける。
-fn route(sh: &Shared, role: Role, method: &str, path: &str, head: &str) -> Resp {
+fn route(sh: &Shared, role: Role, method: &str, path: &str, head: &str, body: &[u8]) -> Resp {
     if !matches!(method, "GET" | "POST") {
         return plain("405 Method Not Allowed");
     }
@@ -510,6 +575,26 @@ fn route(sh: &Shared, role: Role, method: &str, path: &str, head: &str) -> Resp 
         (Role::Target, "GET", p) if FormKind::from_path(p).is_some() => {
             plain("405 Method Not Allowed")
         }
+        // JSON の `POST` は form で送れないため、同一 origin の外部スクリプトから送る（陽性対照。`CSRF-6`）。
+        (Role::Target, "GET", PROFILE_PATH) => Resp {
+            connect_self: true,
+            ..html(
+                format!(
+                    "<!doctype html><html><head><meta charset=\"utf-8\"><title>profile</title></head><body><button type=\"button\" id=\"own-rename\">rename</button><script src=\"{RENAME_JS_PATH}\"></script></body></html>"
+                ),
+                vec![],
+            )
+        },
+        (Role::Target, "GET", RENAME_JS_PATH) => Resp {
+            status: "200 OK",
+            ctype: "text/javascript; charset=utf-8",
+            extra: vec![],
+            body: rename_js(),
+            connect_self: false,
+        },
+        // `Observe`・`Ungated` では受けない（404）。`Gated` は route の入口の判定を通った要求だけがここへ来る。
+        (Role::Target, "POST", RENAME_PATH) if sh.mode == GateMode::Gated => rename(sh, head, body),
+        (Role::Target, "GET", RENAME_PATH) => plain("405 Method Not Allowed"),
         (Role::SameSite | Role::CrossSite, "GET", "/") => {
             let t = sh.origin(Role::Target);
             let forms: String = FORMS
@@ -538,6 +623,64 @@ fn route(sh: &Shared, role: Role, method: &str, path: &str, head: &str) -> Resp 
         (_, "GET" | "POST", _) => plain("404 Not Found"),
         _ => plain("405 Method Not Allowed"),
     }
+}
+
+/// 固定のスクリプト。1 回だけ送り、結果は固定の要素だけを足す（応答の本文は表示しない）。
+fn rename_js() -> String {
+    let body = serde_json::json!({ "name": NEW_NAME }).to_string();
+    format!(
+        "const done = (id) => {{ const p = document.createElement('p'); p.id = id; p.textContent = id; document.body.appendChild(p); }};
+document.getElementById('own-rename').addEventListener('click', () => {{
+    fetch('{RENAME_PATH}', {{ method: 'POST', headers: {{ 'Content-Type': 'application/json' }}, body: '{body}' }})
+        .then((r) => done(r.status === 200 ? 'renamed' : 'rename-failed'), () => done('rename-failed'));
+}}, {{ once: true }});
+"
+    )
+}
+
+fn is_json(head: &str) -> bool {
+    matches!(header(head, "content-type").as_slice(), [c] if c.eq_ignore_ascii_case("application/json"))
+}
+
+fn record_rename(sh: &Shared, head: &str, verdict: Verdict, stage: RenameStage, status: u16) {
+    let a = RenameAttempt {
+        probe: classify(sh, head),
+        json: is_json(head),
+        verdict,
+        stage,
+        status,
+    };
+    sh.renames.lock().expect("lock").push(a);
+}
+
+/// 本文が文字列の `name` だけを持つ JSON オブジェクトで、長さが範囲内なら名前を返す。
+fn parse_name(body: &[u8]) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let o = v.as_object().filter(|o| o.len() == 1)?;
+    let name = o.get("name")?.as_str()?;
+    (1..=MAX_NAME_CHARS)
+        .contains(&name.chars().count())
+        .then(|| name.to_string())
+}
+
+/// Gate を通った名前変更。Cookie、`Content-Type`、本文の順に検査し、全て通ったときだけ置き換える。
+fn rename(sh: &Shared, head: &str, body: &[u8]) -> Resp {
+    let reply = |stage: RenameStage, code: u16, status: &'static str| {
+        record_rename(sh, head, Verdict::Allow, stage, code);
+        plain(status)
+    };
+    if classify(sh, head).cookie != CookieKind::Match {
+        return reply(RenameStage::Cookie, 401, "401 Unauthorized");
+    }
+    if !is_json(head) {
+        return reply(RenameStage::ContentType, 415, "415 Unsupported Media Type");
+    }
+    let Some(name) = parse_name(body) else {
+        return reply(RenameStage::Body, 400, "400 Bad Request");
+    };
+    *sh.name.lock().expect("lock") = name;
+    sh.name_changes.fetch_add(1, Ordering::SeqCst);
+    reply(RenameStage::Applied, 200, "200 OK")
 }
 
 /// 同名のヘッダが 0 件なら `None`、1 件なら `Some`、2 件以上なら `Err`（`CSRF-22` の契約。`None` に落とさない）。
@@ -588,6 +731,9 @@ fn gate(sh: &Shared, method: &str, path: &str, head: &str) -> Option<Resp> {
             verdict: Verdict::Reject,
             status: code,
         });
+    }
+    if path == RENAME_PATH {
+        record_rename(sh, head, Verdict::Reject, RenameStage::Gate, code);
     }
     Some(plain(if code == 403 {
         "403 Forbidden"
@@ -1128,6 +1274,92 @@ pub mod scene_same_origin_form {
             (sent, revoke, logout, forbidden, incomplete),
             (2 * runs, runs, runs, 0, 0),
             "same-origin form runs: sent={sent} revoke_others={revoke} logout={logout} forbidden={forbidden} incomplete={incomplete} of {runs}"
+        );
+    }
+}
+
+/// 同一 origin の JSON の `POST`（名前変更）の陽性対照（TASK-524 7/8。`CSRF-6`）。
+/// 結果は〔仮想〕で、組込み先の本番の経路・実機・Safari に数えない（`D-2026-12-19-11`）。
+pub mod scene_same_origin_json {
+    use std::ops::Deref;
+
+    use fandhe_auth_e2e_harness::DriverHandle;
+
+    use super::{
+        AttackEnv, CookieKind, GateMode, NEW_NAME, PROFILE_PATH, RenameStage, Role, Site, Verdict,
+        scene_attack,
+    };
+
+    struct Outcome {
+        sent: usize,
+        ok: bool,
+        forbidden: usize,
+    }
+
+    /// `None` はブラウザの操作・到達の失敗だけ。判定の不一致は `ok` と `forbidden` に数える。
+    fn one_run(h: &DriverHandle) -> Option<Outcome> {
+        let env = AttackEnv::start_with(GateMode::Gated);
+        scene_attack::login(h, &env)?;
+        let target = env.origin(Role::Target);
+        let (before, changes) = (env.state(), env.name_changes());
+        h.navigate(&format!("{target}{PROFILE_PATH}")).ok()?;
+        let btn = h.find_elements_css("#own-rename").ok()?;
+        h.click(btn.first()?).ok()?;
+        if !env.wait_until(|e| e.rename_attempts().len() == 1) {
+            return None;
+        }
+        let a = env.rename_attempts().first().copied()?;
+        // 描画の待ちは長いので最後に評価する。
+        let mut ok = a.status == 200
+            && a.verdict == Verdict::Allow
+            && a.stage == RenameStage::Applied
+            && a.probe.site == Site::SameOrigin
+            && a.probe.cookie == CookieKind::Match
+            && a.json
+            && env.name_changes() == changes + 1
+            && env.name_is(NEW_NAME)
+            && env.state() == before
+            && scene_attack::wait_page(h, "#renamed");
+        // 名前変更でセッションが消えない。
+        h.navigate(&format!("{target}/probe")).ok()?;
+        if !env.wait_until(|e| e.probes().len() == 2) {
+            return None;
+        }
+        ok &= env.probes()[1].cookie == CookieKind::Match;
+        let attempts = env.rename_attempts();
+        Some(Outcome {
+            sent: attempts.len(),
+            ok,
+            forbidden: attempts
+                .iter()
+                .filter(|a| a.status == 403 || a.verdict == Verdict::Reject)
+                .count(),
+        })
+    }
+
+    /// 全回を流してから判定する。送った件数と成功は各 `runs`、403 と未完了の回は 0。
+    pub fn run<H: Deref<Target = DriverHandle>, T>(
+        runs: usize,
+        mut start: impl FnMut() -> (H, T),
+        stop: impl Fn(T),
+    ) {
+        let (mut sent, mut renamed, mut forbidden, mut incomplete) = (0, 0, 0, 0);
+        for _ in 0..runs {
+            let (h, running) = start();
+            match one_run(&h) {
+                Some(o) => {
+                    sent += o.sent;
+                    renamed += usize::from(o.ok);
+                    forbidden += o.forbidden;
+                }
+                None => incomplete += 1,
+            }
+            stop(running);
+        }
+        assert_eq!(
+            (sent, renamed, forbidden, incomplete),
+            (runs, runs, 0, 0),
+            "same-origin json runs: sent={sent} renamed={renamed} forbidden={forbidden} incomplete={incomplete} of {runs}"
         );
     }
 }
