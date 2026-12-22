@@ -175,9 +175,10 @@ async fn session_dump_has_no_issued_value() {
         "{}",
         checked.summary()
     );
-    for form in [Form::Raw, Form::Base64, Form::Hex] {
+    // 16 進は hexed の列と raw の列で 1 件ずつ。2 以上にして raw の列だけの欠けも落とす。
+    for (form, least) in [(Form::Raw, 1), (Form::Base64, 1), (Form::Hex, 2)] {
         assert!(
-            checked.main.count_by_form(form) >= 1,
+            checked.main.count_by_form(form) >= least,
             "{}",
             checked.summary()
         );
@@ -188,12 +189,19 @@ async fn session_dump_has_no_issued_value() {
     running.stop().expect("stops");
 }
 
-/// Docker なしで、値の 3 通りの形（と復号した 32 バイトの 16 進）を 1 形ずつ検出し、ハッシュだけでは検出しない。
+/// Docker なしで、値そのもの・base64・16 進（と復号した 32 バイトの標準 base64・16 進）を 1 形ずつ検出し、
+/// ハッシュだけでは検出しない。
 #[test]
 fn session_value_reading_detects_plain_forms_only() {
     let stage = StageLabel::new(STAGE).expect("stage");
-    let mut registry = ValueRegistry::new();
-    let (value, raw_hex) = new_registered_value(&mut registry, &stage);
+    // 標準 base64 と base64url が分かれる値（`-`・`_` を含む）が出るまで作り直す。
+    let (registry, value, raw_hex) = loop {
+        let mut registry = ValueRegistry::new();
+        let (value, raw_hex) = new_registered_value(&mut registry, &stage);
+        if value.expose().contains(['-', '_']) {
+            break (registry, value, raw_hex);
+        }
+    };
     let v = value.expose();
     assert!(
         v.len() == 43
@@ -207,14 +215,16 @@ fn session_value_reading_detects_plain_forms_only() {
         assert!(c.controls.passed() && c.main.unscannable_total() == 0);
         read_only_kind(&c, RegistryKind::SessionValue).kind_matches
     };
-    let url = base64url(v.as_bytes());
-    let std = url.replace('-', "+").replace('_', "/");
+    // 値の文字列の base64。値は ASCII の英数字と `-`・`_` だけなので、標準と url で同じになる。
+    let encoded = base64url(v.as_bytes());
+    // 復号した 32 バイトの標準 base64（パディングなし）。
+    let raw_std = v.replace('-', "+").replace('_', "/");
     let lower = hex(v.as_bytes());
     let upper = lower.to_ascii_uppercase();
     for (name, form) in [
         ("plain", v),
-        ("base64", &std),
-        ("base64url", &url),
+        ("base64", &encoded),
+        ("decoded bytes base64", &raw_std),
         ("hex lower", &lower),
         ("hex upper", &upper),
         ("decoded bytes hex", raw_hex.expose()),
