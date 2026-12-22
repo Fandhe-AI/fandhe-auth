@@ -147,7 +147,7 @@ impl Verifiers<'_> {
 
 fn payload_text(checked: &ClaimsChecked<'_>) -> String {
     let bytes = base64url::decode(checked.payload_part().as_bytes()).expect("payload b64");
-    String::from_utf8(bytes).expect("utf-8")
+    std::str::from_utf8(&bytes).expect("utf-8").to_owned()
 }
 
 fn member<'a>(payload: &'a str, name: &str) -> &'a str {
