@@ -13,10 +13,17 @@ use crate::jws_issue::test_support::{
     RingEs256, SyntheticRs256, header_fields, registered, test_jwks,
 };
 use crate::jws_issue::{IssueKey, IssueKeys, issue_compact};
-use crate::logout_token::{LogoutTokenClaimParts, LogoutTokenClaims, issue_logout_token};
+use crate::logout_token::{
+    LogoutTokenClaimParts, LogoutTokenClaims, LogoutTokenLifetime, issue_logout_token,
+};
 use crate::rs256_sign::accept_rs256_key;
 
 const NOW_MS: i64 = 1_700_000_000_000;
+
+/// 合成の期限の長さ。要求値でも既定値でもない。
+fn lifetime() -> LogoutTokenLifetime {
+    LogoutTokenLifetime::from_secs(120).expect("non zero")
+}
 
 /// 禁止の名前（`RVPG-7`）。集合の欠けを検出するため、検証部の定数を参照しない。
 pub(super) const FORBIDDEN: [&str; 4] = ["nonce", "scope", "at_hash", "client_id"];
@@ -54,17 +61,18 @@ fn es256_only() -> VerifierConfig {
 }
 
 /// ES256 だけの検証部の全段を通す。RS256 の口は何も受け付けない。
-fn verify_es256_only<'t>(
+pub(super) fn verify_es256_only<'t>(
     compact: &'t str,
     set: &VerifyKeySet,
     es256: &RingEs256Verify,
     rs256: &ExactRs256Verify,
+    now_ms: i64,
 ) -> Result<ClaimsChecked<'t>, VerifyRejection> {
     let cfg = es256_only();
     let ports = VerifyPorts { es256, rs256 };
     cfg.allowlist()
         .verify_compact(compact, set, &ports)
-        .and_then(|c| cfg.check_claims(c, NOW_MS))
+        .and_then(|c| cfg.check_claims(c, now_ms))
 }
 
 /// 検証を通ったペイロードの最上位の名前（昇順）。
@@ -82,8 +90,6 @@ fn claims() -> LogoutTokenClaims {
         iss: "https://issuer.example",
         sub: "user-1",
         aud: "svc-a",
-        iat: 1_700_000_000,
-        exp: 1_700_000_120,
         jti: "jti-1",
         sid: "sid-1",
     })
@@ -100,7 +106,8 @@ fn issued_logout_token_passes_every_verify_stage() {
             (Some(SigningAlg::Es256), SigningAlg::Es256),
             (Some(SigningAlg::Rs256), SigningAlg::Rs256),
         ] {
-            let token = issue_logout_token(&claims(), registered_alg, keys).expect("issue");
+            let token = issue_logout_token(&claims(), NOW_MS, lifetime(), registered_alg, keys)
+                .expect("issue");
             let compact = token.expose();
             let h = header_fields(compact).expect("header");
             assert_eq!(h.typ, "logout+jwt");
@@ -142,9 +149,11 @@ fn issued_logout_token_passes_every_verify_stage() {
 fn issued_logout_token_has_no_forbidden_claim() {
     with_keys(|keys, _, set| {
         for registered_alg in [None, Some(SigningAlg::Es256)] {
-            let issued = issue_logout_token(&claims(), registered_alg, keys).expect("issue");
+            let issued = issue_logout_token(&claims(), NOW_MS, lifetime(), registered_alg, keys)
+                .expect("issue");
             let (es, rs) = (RingEs256Verify::new(), ExactRs256Verify::new(vec![]));
-            let checked = verify_es256_only(issued.expose(), set, &es, &rs).expect("accepted");
+            let checked =
+                verify_es256_only(issued.expose(), set, &es, &rs, NOW_MS).expect("accepted");
             let names = top_level_names(&checked);
             let found = FORBIDDEN
                 .iter()
@@ -160,9 +169,11 @@ fn issued_logout_token_has_no_forbidden_claim() {
 #[test]
 fn rs256_logout_token_is_rejected_by_es256_only() {
     with_keys(|keys, _, set| {
-        let issued = issue_logout_token(&claims(), Some(SigningAlg::Rs256), keys).expect("issue");
+        let issued =
+            issue_logout_token(&claims(), NOW_MS, lifetime(), Some(SigningAlg::Rs256), keys)
+                .expect("issue");
         let (es, rs) = (RingEs256Verify::new(), ExactRs256Verify::new(vec![]));
-        let res = verify_es256_only(issued.expose(), set, &es, &rs);
+        let res = verify_es256_only(issued.expose(), set, &es, &rs, NOW_MS);
         assert!(matches!(res, Err(VerifyRejection::AlgNotAllowed)));
         assert_eq!((es.calls.get(), rs.calls.get()), (0, 0));
     });
@@ -172,7 +183,9 @@ fn rs256_logout_token_is_rejected_by_es256_only() {
 #[test]
 fn issued_shape_with_forbidden_claim_is_rejected() {
     with_keys(|_, es_key, set| {
-        let base = claims().to_json_payload();
+        let base = claims()
+            .to_json_payload(NOW_MS, lifetime())
+            .expect("payload");
         let head = base.expose().strip_suffix('}').expect("object");
         for name in FORBIDDEN {
             for (label, value) in [("string", "\"x\""), ("null", "null")] {
@@ -180,7 +193,7 @@ fn issued_shape_with_forbidden_claim_is_rejected() {
                 let issued =
                     issue_compact(TokenKind::Logout, es_key, payload.as_bytes()).expect("sign");
                 let (es, rs) = (RingEs256Verify::new(), ExactRs256Verify::new(vec![]));
-                let res = verify_es256_only(issued.expose(), set, &es, &rs);
+                let res = verify_es256_only(issued.expose(), set, &es, &rs, NOW_MS);
                 assert!(
                     matches!(res, Err(VerifyRejection::ForbiddenClaim)),
                     "{name} ({label})"
@@ -199,16 +212,14 @@ fn claim_values_cannot_inject_forbidden_claim() {
         iss: "https://issuer.example",
         sub: injected,
         aud: "svc-a",
-        iat: 1_700_000_000,
-        exp: 1_700_000_120,
         jti: "jti-1",
         sid: injected,
     })
     .unwrap();
     with_keys(|keys, _, set| {
-        let issued = issue_logout_token(&claims, None, keys).expect("issue");
+        let issued = issue_logout_token(&claims, NOW_MS, lifetime(), None, keys).expect("issue");
         let (es, rs) = (RingEs256Verify::new(), ExactRs256Verify::new(vec![]));
-        let checked = verify_es256_only(issued.expose(), set, &es, &rs).expect("accepted");
+        let checked = verify_es256_only(issued.expose(), set, &es, &rs, NOW_MS).expect("accepted");
         let names = top_level_names(&checked);
         assert!(names == ISSUED_NAMES, "claim names: {}", names.len());
     });
