@@ -85,6 +85,7 @@ impl SecurityHeaders {
     /// - 名前は ASCII の大文字小文字を区別せず、値は `required_headers` と完全一致で比べる
     ///   （CSP の値はこの値の指令の並び順にも依る）。
     /// - 要るヘッダ以外は無視する。
+    /// - `Cache-Control`・`Vary`（`CSRF-24`・`UISF-36`）は検査しない。`Ok` は `UISF-36` のヘッダの要求を全て満たすことを意味しない。
     ///
     /// # Errors
     ///
