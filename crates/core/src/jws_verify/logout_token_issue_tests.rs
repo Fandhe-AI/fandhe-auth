@@ -90,60 +90,49 @@ fn claims() -> LogoutTokenClaims {
 
 #[test]
 fn issued_logout_token_passes_every_verify_stage() {
-    let (es, rs) = (RingEs256::new(), SyntheticRs256::new());
-    let rs_key = accept_rs256_key(&rs).expect("3072 bit");
-    let (es_reg, rs_reg) = (
-        registered("es-test-key.1", SigningAlg::Es256),
-        registered("rs-test-key.1", SigningAlg::Rs256),
-    );
-    let keys = IssueKeys::new(
-        IssueKey::es256(&es_reg, &es).expect("es"),
-        IssueKey::rs256(&rs_reg, &rs_key).expect("rs"),
-    )
-    .expect("keys");
-    let jwks = test_jwks(&es, es_reg.kid(), rs_reg.kid());
-    let set = key_set_from(&jwks);
-    let es_verify = RingEs256Verify::new();
+    with_keys(|keys, _, set| {
+        let es_verify = RingEs256Verify::new();
 
-    for (registered_alg, alg) in [
-        (None, SigningAlg::Es256),
-        (Some(SigningAlg::Es256), SigningAlg::Es256),
-        (Some(SigningAlg::Rs256), SigningAlg::Rs256),
-    ] {
-        let token = issue_logout_token(&claims(), registered_alg, &keys).expect("issue");
-        let compact = token.expose();
-        let h = header_fields(compact).expect("header");
-        assert_eq!(h.typ, "logout+jwt");
-        assert_eq!(h.alg, alg.header_name());
+        for (registered_alg, alg) in [
+            (None, SigningAlg::Es256),
+            (Some(SigningAlg::Es256), SigningAlg::Es256),
+            (Some(SigningAlg::Rs256), SigningAlg::Rs256),
+        ] {
+            let token = issue_logout_token(&claims(), registered_alg, keys).expect("issue");
+            let compact = token.expose();
+            let h = header_fields(compact).expect("header");
+            assert_eq!(h.typ, "logout+jwt");
+            assert_eq!(h.alg, alg.header_name());
 
-        let cfg = VerifierConfig::new(
-            VerifyIssuer::new("https://issuer.example").unwrap(),
-            VerifyAudience::new("svc-a").unwrap(),
-            TokenKind::Logout,
-            alg,
-        );
-        let rs_verify = match alg {
-            SigningAlg::Es256 => ExactRs256Verify::new(vec![]),
-            SigningAlg::Rs256 => {
-                let (input, sig) = compact.rsplit_once('.').expect("3 parts");
-                let sig = base64url::decode(sig.as_bytes()).expect("sig b64");
-                ExactRs256Verify::new(vec![(
-                    SyntheticRs256::modulus(),
-                    input.as_bytes().to_vec(),
-                    sig,
-                )])
-            }
-        };
-        let ports = VerifyPorts {
-            es256: &es_verify,
-            rs256: &rs_verify,
-        };
-        let res = cfg
-            .allowlist()
-            .verify_compact(compact, &set, &ports)
-            .and_then(|c| cfg.check_claims(c, NOW_MS));
-        assert!(res.is_ok(), "alg {} rejected", h.alg);
-    }
+            let cfg = VerifierConfig::new(
+                VerifyIssuer::new("https://issuer.example").unwrap(),
+                VerifyAudience::new("svc-a").unwrap(),
+                TokenKind::Logout,
+                alg,
+            );
+            let rs_verify = match alg {
+                SigningAlg::Es256 => ExactRs256Verify::new(vec![]),
+                SigningAlg::Rs256 => {
+                    let (input, sig) = compact.rsplit_once('.').expect("3 parts");
+                    let sig = base64url::decode(sig.as_bytes()).expect("sig b64");
+                    ExactRs256Verify::new(vec![(
+                        SyntheticRs256::modulus(),
+                        input.as_bytes().to_vec(),
+                        sig,
+                    )])
+                }
+            };
+            let ports = VerifyPorts {
+                es256: &es_verify,
+                rs256: &rs_verify,
+            };
+            let res = cfg
+                .allowlist()
+                .verify_compact(compact, set, &ports)
+                .and_then(|c| cfg.check_claims(c, NOW_MS));
+            assert!(res.is_ok(), "alg {} rejected", h.alg);
+        }
+    });
 }
 
 /// `RVPG-7`: 発行した形は禁止クレームを持たず、ES256 だけの検証部を通る。〔モック〕
