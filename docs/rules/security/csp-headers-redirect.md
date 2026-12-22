@@ -19,6 +19,7 @@
 - CSP: `script-src 'self'`・`form-action 'self'`・`frame-ancestors 'none'` を全画面に（CSRF-28・CSRF-51）。
   `default-src 'none'`・`base-uri 'none'` も付ける（CSRF-32）。
 - wasm を読む画面だけ `'wasm-unsafe-eval'` と `connect-src 'self'` を足す。他の画面に足さない（CSRF-29）。
+  （2026-12-22 追記: `crates/e2e-harness/tests/support/` の 4 ファイルの試験用のページに限った、`connect-src 'self'` の期限つきの例外は `../../records/csrf-29-exception-e2e-harness.md`。要求値は変えない。）
 - インラインスクリプトを書かない。`style-src 'unsafe-inline'` は builder の提供までの暫定で、外す方針（CSRF-30）。
 - `X-Frame-Options: DENY`（CSRF-31）、`X-Content-Type-Options: nosniff`・`Referrer-Policy: no-referrer`（CSRF-32）。
 - HSTS（CSRF-53）と、認可エンドポイントで CORS をサポートしないこと（CSRF-54）も core の要求値で、付与・拒否の実行は組込み先（`D-2026-12-05-3`。検討中）。

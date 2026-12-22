@@ -159,6 +159,20 @@ async fn insert_session_is_reachable_by_existing_operations() {
             .is_empty()
     );
 
+    // 渡した系譜 ID はそのまま行に残る（TASK-213 の行の項目。CLM-14 の前提。CLM-14 の期待は見ない）。
+    // 行は本人から引く（系譜で引くと比較が自明になる）。値は `new_row` の固定のバイト列。
+    for (owner, expected) in [(&who, [1u8, 0x11]), (&other, [2u8, 0x11])] {
+        let stored: Option<Vec<u8>> = sqlx::query_scalar(
+            "SELECT s.session_lineage_id FROM auth_sessions s \
+            JOIN session_principals p ON p.session_row_id = s.row_id WHERE p.principal_id = $1",
+        )
+        .bind(owner.as_bytes())
+        .fetch_one(&pool)
+        .await
+        .expect("lineage");
+        assert!(stored.as_deref() == Some(expected.as_slice()), "lineage");
+    }
+
     // 提示値そのものは保存されない。
     for (p, _) in [(&presented, ()), (&presented2, ())] {
         let hits: i64 = sqlx::query_scalar(
