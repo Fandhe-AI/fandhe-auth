@@ -73,3 +73,52 @@ violation: Q1 crates/adapter-pg/src/lib.rs:188 [AssertSqlSafe]
 - この記録は `AUDB-43` を確定にせず、参照実装の合格を組込み先の合格に数えない（ACPT-7）。DB を使う試験は流していない。
 
 判定: （人が記入）
+
+## 3/6 AssertSqlSafe の一覧（#915）
+
+基準の commit: `904d76bb`。実行日: 2026-12-22。
+
+### 一覧
+
+`AssertSqlSafe` で包む箇所は、値を含まない構造（識別子の選択など）に限り、箇所ごとに理由を書く。
+
+| 場所（パス:行） | 包む構造 | `$n` で渡せない理由 | 断片の出どころ | 値を含まない根拠 |
+| --- | --- | --- | --- | --- |
+| 該当なし（0 件） | — | — | — | — |
+
+包む箇所が無いという事実の記録で、箇所を審査して合格とした記録ではない。
+
+### 確かめ
+
+| コマンド | 終了コード |
+| --- | --- |
+| `git grep -nE 'AssertSqlSafe\|SqlSafeStr\|SqlStr' -- crates` | 1（当たり 0 件。コメントと文字列も含めて数える） |
+| `make sql-embed` | 0（`scan: Q1=0 Q2=0 Q3=0 Q4=0`） |
+
+### 足すときの条件（Claude の案で、人の確認を待つ）
+
+- 包めるのは、コードの中の定数から選ぶ識別子などの構造だけ。値と、外から受けた文字列は包まず `$n` で渡す。
+- 先に、`&'static str` の定数の選択で書けないかを見る。
+- 足すと Q1 で `make check` が失敗する。扱いは人が決め、同じ PR でこの一覧に理由を書く。走査を緩めて通さない（AUDB-6）。
+
+### 補足: ラッパー無しで構造を選ぶ `src` の箇所（合否に使わない）
+
+目で読んだ参考で、規則ではない。パスは `crates/adapter-pg/src/` から。
+
+| 場所 | 選ぶ定数 | 値の渡し方 |
+| --- | --- | --- |
+| `auth_code.rs:498`（引数 `sql: &'static str`） | `INSERT_ISSUANCE_RECORD`・`INSERT_REVOCATION_RECORD` | `bind` |
+| `revocation.rs:317`（引数 `owner_sql: &'static str`） | `SEED_LINEAGE_OWNER_SESSION`・`SEED_LINEAGE_OWNER_AGENT` | `bind` |
+| `credential.rs:73`・`invitation.rs:129`・`principal.rs:60`・`revocation.rs:197`・`token.rs:128`（`for ddl in [..]`） | 表を作る定数（別モジュールの定数を含む） | 値を取らない |
+| `invitation.rs:531`・`invitation.rs:593`・`recovery_flow.rs:264` | `credential::INSERT`（別モジュールの定数の再利用） | `bind` |
+
+試験コードの箇所は列挙せず、個々には読んでいない。`AssertSqlSafe`・`SqlStr` が 0 件なので、型の上で渡せるのは `&'static str`（定数・引数・束縛・`concat!` など）に限られる。
+`EXECUTE format` の 4 件は 2/6 の補足を参照し、ここでは判定し直さない。
+
+### 限界と未決
+
+- 走査は発見的で、人のレビュー（`TASK-83`）の代わりにならない（CG-2）。範囲と見ないものは 2/6 の節と `scripts/check-sql-embed.sh` の冒頭による。
+- この記録は `AUDB-43` を確定にせず、参照実装の結果を組込み先の合格に数えない（ACPT-7）。DB を使う試験、`make lint`・`make test` は流していない。
+- この一覧を許可リストとして走査に組み込むかは人が決める。今の走査は一覧を読まず、Q1 が 1 件でもあれば失敗する。
+
+判定: （人が記入）
