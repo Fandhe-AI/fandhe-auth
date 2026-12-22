@@ -6,9 +6,10 @@
 use fandhe_auth_adapter_pg::{
     install_audit_schema, install_auth_code_schema, install_device_request_schema,
     install_flow_state_schema, install_invitation_schema, install_issuance_schema,
-    install_pending_authz_schema, install_principal_schema, install_recovery_code_schema,
-    install_revocation_schema, install_schema, install_session_schema, install_signing_key_schema,
-    install_token_schema, install_webauthn_state_schema,
+    install_pairwise_id_schema, install_pending_authz_schema, install_principal_schema,
+    install_recovery_code_schema, install_revocation_schema, install_schema,
+    install_session_schema, install_signing_key_schema, install_token_schema,
+    install_webauthn_state_schema,
 };
 use fandhe_auth_core::db_contract::StoreError;
 use fandhe_auth_db_tests::contract::type_roundtrip::{
@@ -267,6 +268,9 @@ async fn time_columns_are_bigint_and_no_timestamp_types() {
         .await
         .expect("pending_authz");
     install_flow_state_schema(&pool).await.expect("flow_state");
+    install_pairwise_id_schema(&pool)
+        .await
+        .expect("pairwise_id");
 
     let rows = sqlx::query(
         "SELECT table_name::text, column_name::text, data_type::text FROM information_schema.columns \
@@ -317,6 +321,8 @@ async fn time_columns_are_bigint_and_no_timestamp_types() {
         ("webauthn_states", "expires_at_ms"),
         ("pending_authz_requests", "expires_at_ms"),
         ("flow_states", "expires_at_ms"),
+        ("pairwise_subs", "stored_at_ms"),
+        ("pairwise_sids", "stored_at_ms"),
     ];
     let irregular = [
         ("device_requests", "expires_at"),
