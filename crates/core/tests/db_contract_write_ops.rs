@@ -408,7 +408,8 @@ fn audb_scan_is_not_vacuous() {
         .map(|(_, s)| s.matches("pub trait ").count())
         .sum();
     // 14 の領域（TASK-584）に ExternalStore（TASK-800 2/6）・PendingAuthzStore（TASK-609 3/8）・RecoveryFlowStore（TASK-621 2/6）・IdentityLinkStore（TASK-751 4/8）・EnrollmentStore（TASK-758 1/6）・PairwiseIdStore（TASK-707 1/8）を足して 20。
-    assert_eq!(traits, 20, "pub trait の数が 20 ではない");
+    // 領域の trait ではない受け口 AuditCopyReconciler（TASK-499 3/6）を 1 個足して 21。
+    assert_eq!(traits, 21, "pub trait の数が 21 ではない");
 }
 
 #[test]
