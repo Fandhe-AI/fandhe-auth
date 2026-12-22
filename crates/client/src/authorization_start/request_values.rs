@@ -39,11 +39,25 @@ fn random_hex<const N: usize>(random: &dyn RandomSource) -> Result<SecretString,
     Ok(SecretString::new(hex))
 }
 
+/// 長さと SHA-256 が一致した後で値を比べる。値の直接の比較に進むのはダイジェストが一致したときだけで、
+/// 結果の正しさは `sha256` の実装に頼らない。定数時間比較は自作せず（`DPOL-47`）、時間差は測っていない。
+fn digest_eq(expected: &SecretString, presented: &SecretString, sha256: &dyn Sha256Port) -> bool {
+    let (expected, presented) = (expected.expose(), presented.expose());
+    expected.len() == presented.len()
+        && sha256.digest(expected.as_bytes()) == sha256.digest(presented.as_bytes())
+        && expected == presented
+}
+
 pub(crate) struct RequestState(SecretString);
 
 impl RequestState {
     pub(super) fn generate(random: &dyn RandomSource) -> Result<Self, RandomFailed> {
         random_hex::<STATE_BYTES>(random).map(Self)
+    }
+
+    /// 提示された値がこの要求の値と同じか。
+    pub(super) fn matches(&self, presented: &SecretString, sha256: &dyn Sha256Port) -> bool {
+        digest_eq(&self.0, presented, sha256)
     }
 
     pub(super) fn expose(&self) -> &str {
@@ -62,6 +76,11 @@ pub(crate) struct Nonce(SecretString);
 impl Nonce {
     pub(super) fn generate(random: &dyn RandomSource) -> Result<Self, RandomFailed> {
         random_hex::<NONCE_BYTES>(random).map(Self)
+    }
+
+    /// 提示された値がこの要求の値と同じか。
+    pub(super) fn matches(&self, presented: &SecretString, sha256: &dyn Sha256Port) -> bool {
+        digest_eq(&self.0, presented, sha256)
     }
 
     pub(super) fn expose(&self) -> &str {
