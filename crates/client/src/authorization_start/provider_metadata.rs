@@ -5,7 +5,8 @@
 use std::future::Future;
 
 use super::StartRejected;
-use crate::thin_verifier::{ExpectedIssuer, port_ok};
+use crate::thin_verifier::ExpectedIssuer;
+use crate::url_syntax::{char_ok, host_ok, percent_encoding_ok, port_ok};
 
 /// 取得の失敗。値は運ばない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,36 +89,4 @@ pub(super) fn is_https_url(url: &str) -> bool {
         None => (authority, None),
     };
     host_ok(host) && port.is_none_or(port_ok)
-}
-
-/// URL に現れてよい文字。`\` はブラウザが `/` と読み、authority の区切りがずれる。
-/// 写しの元は core の `url_syntax::char_ok`（client は core に依存できない。`LIB-16`）。
-fn char_ok(b: u8) -> bool {
-    b.is_ascii_graphic()
-        && !matches!(
-            b,
-            b'\\' | b'"' | b'<' | b'>' | b'^' | b'`' | b'{' | b'|' | b'}'
-        )
-}
-
-/// 全ての `%` の後に 2 桁の 16 進数が続く（RFC 3986 の 2.1）。
-/// 写しの元は core の `url_syntax::percent_encoding_ok`（`LIB-16`）。
-fn percent_encoding_ok(s: &str) -> bool {
-    let b = s.as_bytes();
-    b.iter().enumerate().all(|(i, &c)| {
-        c != b'%'
-            || b.get(i + 1..i + 3)
-                .is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit))
-    })
-}
-
-/// ドット区切りの各ラベルが、英数字とハイフンだけで空でない。
-/// 写しの元は core の `url_syntax::host_ok`（client は core に依存できない。`LIB-16`）。
-fn host_ok(host: &str) -> bool {
-    host.split('.').all(|label| {
-        !label.is_empty()
-            && label
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    })
 }
