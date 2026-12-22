@@ -78,7 +78,7 @@ description: >
 - ログ・誤りの応答・監査の記録・DB のダンプ・バックアップ・結果のファイル・stub の記録・console のコーパス（SECR-23・SECR-24・SECR-26・SECR-27・AAUD-30）
 - 前段のリバースプロキシのアクセスログ・URL のクエリ・転送先のログ・エラーページ（SECR-25。移管済みで、本体の規則から外れた。
   本体は URL のクエリに秘密値を載せる設計を作らない〔`POST`・ヘッダ・一度だけの短期限の経路を使う〕）
-  - 例外（利用者の 2026-12-22 の判断）: 「URL のクエリに秘密値を載せる設計を作らない」に対する例外で、ログ・エラーページには及ばない。`crates/client` の開始の処理が作る認可要求の URL の `state`・`nonce` だけ。条件と範囲は `docs/records/authz-request-url-state-nonce-exception.md`。
+  - 例外（利用者の 2026-12-22 の判断。どの規則への例外かと、エラーページに及ばないことは記録者の読み）: 「URL のクエリに秘密値を載せる設計を作らない」に対する例外で、ログ・エラーページには及ばない。`crates/client` の開始の処理が作る認可要求の URL の `state`・`nonce` だけ。条件と範囲は `docs/records/authz-request-url-state-nonce-exception.md`。
 
 走査は生・base64・base64url・16 進の形でも一致を探す（AAUD-30）。
 
