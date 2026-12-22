@@ -377,6 +377,10 @@ mod logout_token_issue_tests;
 #[cfg(test)]
 mod logout_token_length_tests;
 #[cfg(test)]
+mod logout_token_resend_tests;
+#[cfg(test)]
+mod logout_token_revocation_tests;
+#[cfg(test)]
 mod non_utf8_encoding_tests;
 mod org_id_policy;
 #[cfg(test)]

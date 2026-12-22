@@ -10,12 +10,12 @@ use fandhe_auth_adapter_pg::{
 };
 use fandhe_auth_core::db_contract::{
     ChangeKind, PresentedSession, PrincipalId, PrincipalSessionsRevocation, Recorded, Rejection,
-    RevocationStore, SessionLineageId, SessionRecord, SessionRevocation, SessionStore,
-    SessionValueHash, StoreError,
+    RevocationStore, SessionLineageId, SessionReauthentication, SessionRecord, SessionRevocation,
+    SessionStore, SessionValueHash, StoreError,
 };
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::runner::run_cases;
-use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
+use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
 use fandhe_auth_secret::SecretString;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
@@ -58,9 +58,8 @@ async fn count(pool: &PgPool, table: &str) -> i64 {
         .expect("count")
 }
 
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires docker (dev/postgres); run via make it-db"]
-async fn insert_session_is_reachable_by_existing_operations() {
+/// 試験用の DB を起動して接続する。
+async fn start_database() -> (RunningHarness, PgPool) {
     let db = Database::new(DatabaseConfig::new());
     let handle = db.endpoint_handle();
     let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
@@ -77,6 +76,13 @@ async fn insert_session_is_reachable_by_existing_operations() {
         .connect_with(opts)
         .await
         .expect("connect");
+    (running, pool)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn insert_session_is_reachable_by_existing_operations() {
+    let (running, pool) = start_database().await;
     install_revocation_schema(&pool).await.expect("schema");
     install_session_schema(&pool).await.expect("schema");
     let store = PgSessionStore::new(pool.clone());
@@ -214,6 +220,74 @@ async fn insert_session_is_reachable_by_existing_operations() {
     )
     .await;
     assert_eq!((report.executed(), report.failed()), (5, 0));
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 再認証の前後で比べる行。順に作成・認証・最終操作・期限・失効の時刻、スコープ、系譜、値のハッシュ。
+type SessionRow = (
+    i64,
+    i64,
+    i64,
+    i64,
+    Option<i64>,
+    Option<String>,
+    Option<Vec<u8>>,
+    Vec<u8>,
+);
+
+async fn read_row(pool: &PgPool) -> SessionRow {
+    sqlx::query_as(
+        "SELECT created_at_ms, auth_time_ms, last_active_at_ms, expires_at_ms, revoked_at_ms, \
+        scope, session_lineage_id, session_id_sha256 FROM auth_sessions",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("row")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn reauthentication_updates_only_auth_time() {
+    const REAUTHENTICATED: i64 = 50_000;
+    let (running, pool) = start_database().await;
+    install_revocation_schema(&pool).await.expect("schema");
+    install_session_schema(&pool).await.expect("schema");
+    let store = PgSessionStore::new(pool.clone());
+
+    let (presented, row) = new_row(&pid(1), 1);
+    assert_eq!(store.insert_session(row).await, Ok(()));
+    let auth = store
+        .authenticate_session(&presented, CREATED + 1)
+        .await
+        .expect("authenticate")
+        .expect("created row is found");
+    let before = read_row(&pool).await;
+    let records_before = count(&pool, "session_change_records").await;
+
+    let reauth = Recorded::new(
+        SessionReauthentication::new(auth.session().clone(), REAUTHENTICATED),
+        ChangeKind::Issuance,
+    );
+    assert_eq!(store.record_session_reauthentication(reauth).await, Ok(()));
+    let after = read_row(&pool).await;
+
+    // SESS-13: 変わるのは認証時刻だけ。
+    assert_eq!(before.1, CREATED);
+    assert_eq!(after.1, REAUTHENTICATED);
+    assert_eq!(after.0, before.0, "created_at");
+    assert_eq!(after.2, before.2, "last_active_at");
+    assert_eq!(after.3, before.3, "expires_at");
+    assert_eq!(after.4, before.4, "revoked_at");
+    assert_eq!(after.5, before.5, "scope");
+    assert!(after.6 == before.6, "lineage");
+    assert!(after.7 == before.7, "value hash");
+    assert_eq!(count(&pool, "auth_sessions").await, 1);
+    assert_eq!(
+        count(&pool, "session_change_records").await,
+        records_before + 1
+    );
 
     pool.close().await;
     running.stop().expect("stops");

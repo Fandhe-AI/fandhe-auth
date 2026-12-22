@@ -164,7 +164,7 @@ pub(crate) fn derive_sub(
 }
 
 #[cfg(test)]
-mod issuance_tests;
+pub(crate) mod issuance_tests;
 #[cfg(test)]
 mod stability_tests;
 #[cfg(test)]

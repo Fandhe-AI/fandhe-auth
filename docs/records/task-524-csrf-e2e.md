@@ -85,3 +85,21 @@ spec・issue の本文は写さず ID で引く（`CSRF-2`・`CSRF-3`・`D-2026-
 - Firefox は geckodriver と Firefox が作業環境に無く未検証（`make e2e-firefox` で流す）。
 - Gate 無しの構成での別サイトからのブラウザ試行は流していない。
 - 結果は〔仮想〕。実機・Safari・組込み先の本番の経路の確認に数えず、`CSRF-2`・`CSRF-3` を満たしたとは書かない（ACPT-7・ACPT-8・`D-2026-12-19-11`）。
+
+## 6/8 素の form POST の陽性対照（#630）
+
+- 目的: Gate が正規の操作まで止めていないことの対照（`CSRF-6` に対応する。spec では移管済みで、実行は組込み先）。
+- 形: 攻撃対象に `GET /account` を足し、失効とログアウトの素の `<form method="post">`（相対の `action`・スクリプトなし）を置いた。経路名は試験の代わりで、組込み先の経路名ではない。
+  Gate の位置・判定・状態の変更は 3/8 のまま（`Gated`）。新しい `GateMode`・除外のパスは足していない（`CSRF-7`）。
+- 送る順は、他の全セッションの失効・ログアウト。ログアウトを先にすると自分のセッションが消え、後の失効が 401 になるため。
+- 合格条件: 10 回の各回は新しい環境と新しいブラウザのセッション。1 件ごとに、200・`Allow`・`same-origin`・Cookie 一致・状態の差・結果のページの描画を照合し、
+  その後の `/probe` は失効の後が一致、ログアウトの後が不一致。403 か `Reject` は受け口の全観測から数えて 0、未完了の回 0。`Origin` は合否に使わない。
+- 生の TCP の試験（`make test`）: `/account` の形（攻撃元の役は 404）と、`same-site` は 403・状態不変、`same-origin` は失効・ログアウトとも 200。
+  `cargo test -p fandhe-auth-e2e-harness --locked --test csrf_attack_env` は 21 件成功。
+- ブラウザ: `make e2e-chrome` が終了コード 0（`chrome_csrf_attack_env` は 5 件成功。陽性対照は失効 10/10・ログアウト 10/10、403 は 0 件。ChromeDriver・Chromium 159.0.8154.58）。
+- 検出力の一時確認（コミットしていない）: 送信元を同一サイトの別 origin の form に替えて流すと失敗した（送信 20 件・失効 0 件・ログアウト 0 件・403 が 20 件）。
+- 流した他のもの: `make lint`・`make build`・`make test`・`make check`（いずれも終了コード 0）。
+- Firefox は geckodriver と Firefox が作業環境に無く未検証（`make e2e-firefox` で流す）。
+- 「JS なし」はページと form にスクリプトが無いと読んだ（2/8 と同じ読み）。JavaScript を無効にしたブラウザに Gate を当てる組み合わせは流していない
+  （JavaScript 無効の確認は TASK-771 の試験で、そこでは Gate を当てていない）。
+- 結果は〔仮想〕。実機・Safari・組込み先の本番の経路の確認に数えず、`CSRF-6` を満たしたとは書かない（ACPT-7・ACPT-8・`D-2026-12-19-11`）。

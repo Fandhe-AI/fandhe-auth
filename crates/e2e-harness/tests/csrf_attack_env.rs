@@ -1,6 +1,6 @@
-//! ブラウザ攻撃の E2E の環境そのものの試験（ブラウザなし。生の TCP。`make test` で流れる。TASK-524 1/8〜5/8）。
+//! ブラウザ攻撃の E2E の環境そのものの試験（ブラウザなし。生の TCP。`make test` で流れる。TASK-524 1/8〜6/8）。
 //!
-//! 3 役の Host の完全一致・セッションの発行条件・観測の分類・攻撃元のページの形と、`Gated` の Gate の拒否・`Ungated`（Gate 無しの対照）の状態の変化を確かめる。
+//! 3 役の Host の完全一致・セッションの発行条件・観測の分類・攻撃元のページの形と、`Gated` の Gate の拒否・`Ungated`（Gate 無しの対照）の状態の変化・同一 origin の form（陽性対照）を確かめる。
 //! 結果は〔仮想〕で、組込み先の本番の経路の確認に数えない（D-2026-12-19-11）。
 #![cfg(unix)]
 
@@ -575,4 +575,75 @@ fn ungated_still_needs_a_matching_cookie_and_post() {
         assert!(status(&r).contains("405"), "{}", status(&r));
     }
     assert_eq!(env.state(), before);
+}
+
+// ---- 6/8: 同一 origin の素の form（陽性対照。CSRF-6） ----
+
+#[test]
+fn account_page_has_two_relative_forms_only_on_target() {
+    let env = AttackEnv::start_with(GateMode::Gated);
+    let r = req(&env, Role::Target, "GET", "/account", &[]);
+    assert!(status(&r).contains("200"), "{}", status(&r));
+    let (head, body) = r.split_once("\r\n\r\n").expect("head");
+    assert!(head.contains("form-action 'self'"));
+    assert!(!head.contains("Set-Cookie"));
+    assert_eq!(body.matches("<form ").count(), 2);
+    for path in ["/sessions/revoke-others", "/logout"] {
+        let form = format!("<form method=\"post\" action=\"{path}\">");
+        assert_eq!(body.matches(&form).count(), 1, "{path}");
+    }
+    for banned in ["<script", "onload", "onclick", "target="] {
+        assert!(!body.contains(banned), "{banned}");
+    }
+    for role in [Role::SameSite, Role::CrossSite] {
+        let r = req(&env, role, "GET", "/account", &[]);
+        assert!(status(&r).contains("404"), "{}", status(&r));
+    }
+    let before = env.state();
+    let r = req(
+        &env,
+        Role::Target,
+        "POST",
+        "/account",
+        &["Sec-Fetch-Site: same-origin"],
+    );
+    assert!(status(&r).contains("404"), "{}", status(&r));
+    assert_eq!(env.state(), before);
+}
+
+#[test]
+fn gated_same_origin_revoke_then_logout_succeed_without_403() {
+    let env = AttackEnv::start_with(GateMode::Gated);
+    let cookie = gated_login(&env);
+    let before = env.state();
+    let origin = format!("Origin: {}", env.origin(Role::Target));
+    let same_site = ["Sec-Fetch-Site: same-site", origin.as_str()];
+    let same_origin = ["Sec-Fetch-Site: same-origin", origin.as_str()];
+    let steps = [(FormKind::RevokeOthers, 1), (FormKind::Logout, 0)];
+    // 対照: 同じ順・同じ Cookie で site だけ same-site にすると拒否され、状態は変わらない。
+    for (form, _) in steps {
+        let r = post_form(&env, form, &cookie, &same_site);
+        assert!(status(&r).contains("403"), "{}", status(&r));
+        assert_eq!(env.state(), before);
+    }
+    for (form, live_sessions) in steps {
+        let r = post_form(&env, form, &cookie, &same_origin);
+        assert!(status(&r).contains("200"), "{}", status(&r));
+        assert_eq!(
+            env.state(),
+            State {
+                live_sessions,
+                ..before
+            }
+        );
+        let a = env.attempts().last().copied().expect("attempt");
+        assert_eq!((a.form, a.verdict, a.status), (form, Verdict::Allow, 200));
+    }
+    let c = format!("Cookie: {cookie}");
+    let r = req(&env, Role::Target, "GET", "/probe", &[&c]);
+    assert!(status(&r).contains("200"), "{}", status(&r));
+    assert_eq!(
+        env.probes().last().map(|p| p.cookie),
+        Some(CookieKind::Mismatch)
+    );
 }
