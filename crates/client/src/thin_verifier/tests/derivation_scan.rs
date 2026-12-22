@@ -279,6 +279,47 @@ fn ocl53_d5_positive_controls() {
     assert_eq!(production_lines(&gated).len(), 1);
 }
 
+/// D6（`TASK-320`）: 認可の開始の本番ファイルが、許可リストと鍵の型・署名方式の欄に触れない。
+/// D1 の語を使わずにメタデータから方式を導く形を数える（`OCL-54`・`SIGN-6`）。
+fn d6(lines: &[(usize, String)]) -> Vec<usize> {
+    const WORDS: [&str; 5] = [
+        "AllowedAlg",
+        "VerifierPolicy",
+        "JwkEntry",
+        "_alg",
+        "alg_values",
+    ];
+    lines
+        .iter()
+        .filter(|(_, l)| WORDS.iter().any(|w| l.contains(w)))
+        .map(|(n, _)| *n)
+        .collect()
+}
+
+#[test]
+fn ocl54_d6_authorization_start_does_not_touch_the_allowlist() {
+    let mut seen = 0;
+    for (rel, lines) in scan_all() {
+        if rel.starts_with("authorization_start") || rel == Path::new("authorization_start.rs") {
+            seen += 1;
+            assert!(!lines.is_empty());
+            let hits = d6(&lines);
+            assert!(hits.is_empty(), "D6 {} lines={hits:?}", rel.display());
+        }
+    }
+    assert_eq!(seen, 3, "D6 target files");
+}
+
+#[test]
+fn ocl54_d6_positive_controls() {
+    assert_eq!(d6(&numbered("let a: AllowedAlg;")).len(), 1);
+    assert_eq!(d6(&numbered("p: VerifierPolicy,")).len(), 1);
+    assert_eq!(d6(&numbered("keys: Vec<JwkEntry>,")).len(), 1);
+    assert_eq!(d6(&numbered("id_token_signing_alg: String,")).len(), 1);
+    assert_eq!(d6(&numbered("meta.alg_values")).len(), 1);
+    assert_eq!(d6(&numbered("// AllowedAlg")).len(), 0);
+}
+
 fn numbered(src: &str) -> Vec<(usize, String)> {
     production_lines(src)
 }
