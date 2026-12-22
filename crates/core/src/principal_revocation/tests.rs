@@ -234,6 +234,7 @@ fn repeated_or_empty_revocation_succeeds_without_changes() {
     let state = store.state();
     let counts = store.counts();
     let again = block_on(revoke_all_of_principal(&store, pid(1), 20));
+    // pid(3) は対象が 0 件の既知の本人を表す。模擬は未知の本人と区別しない（契約では未知の本人は `Rejected`）。
     let none = block_on(revoke_all_of_principal(&store, pid(3), 30));
     assert!(
         first == Ok(()) && again == Ok(()) && none == Ok(()),
