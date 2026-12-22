@@ -25,6 +25,9 @@ pub(crate) struct ProviderMetadata {
 /// 実装の義務（型では保証できない）:
 /// - 渡された発行者の `/.well-known/openid-configuration` だけを取る
 /// - TLS を検証し、リダイレクトを追わず、有限の時間で返す
+/// - 信頼する CA は設定で渡されたものだけにし、OS の信頼ストアは使わない
+///   （`HOST-7` の (1)・`DPOL-46`。どちらもこの口を名指ししていないので、同じ条件を当てる読み）
+/// - 応答の大きさの上限は未決
 /// - 必須の欄の欠けと JSON の重複キーは失敗にする
 // TODO(TASK-685): 本番の実装と JSON の解析の置き場。
 pub(crate) trait ProviderMetadataSource {
@@ -70,11 +73,10 @@ impl ProviderMetadata {
     }
 }
 
-/// 開始で使う `https` の絶対 URL か。全体に空白・制御文字・非 ASCII・`\` が無く、
+/// 開始で使う `https` の絶対 URL か。全体が [`char_ok`] の文字だけで `%XX` の構文が正しく、
 /// authority は host と省略可の port だけ（userinfo・IP リテラルの角括弧は受けない）。
-/// `\` はブラウザが `/` と読み、authority の区切りがずれる。
 pub(super) fn is_https_url(url: &str) -> bool {
-    if !url.bytes().all(|b| b.is_ascii_graphic() && b != b'\\') {
+    if !url.bytes().all(char_ok) || !percent_encoding_ok(url) {
         return false;
     }
     let Some(rest) = url.strip_prefix("https://") else {
@@ -86,6 +88,27 @@ pub(super) fn is_https_url(url: &str) -> bool {
         None => (authority, None),
     };
     host_ok(host) && port.is_none_or(port_ok)
+}
+
+/// URL に現れてよい文字。`\` はブラウザが `/` と読み、authority の区切りがずれる。
+/// 写しの元は core の `url_syntax::char_ok`（client は core に依存できない。`LIB-16`）。
+fn char_ok(b: u8) -> bool {
+    b.is_ascii_graphic()
+        && !matches!(
+            b,
+            b'\\' | b'"' | b'<' | b'>' | b'^' | b'`' | b'{' | b'|' | b'}'
+        )
+}
+
+/// 全ての `%` の後に 2 桁の 16 進数が続く（RFC 3986 の 2.1）。
+/// 写しの元は core の `url_syntax::percent_encoding_ok`（`LIB-16`）。
+fn percent_encoding_ok(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.iter().enumerate().all(|(i, &c)| {
+        c != b'%'
+            || b.get(i + 1..i + 3)
+                .is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit))
+    })
 }
 
 /// ドット区切りの各ラベルが、英数字とハイフンだけで空でない。

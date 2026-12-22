@@ -13,6 +13,8 @@ spec の本文は写さず ID で引く。型・module・関数の名前は仮�
 - `OCL-59` の (a) の土台: 3 つの値は crate が作り、呼び出し側から受ける引数は置かない。照合は 2/8 以降。
 - `OCL-54`・`SIGN-6`: メタデータの型に署名方式の欄を置かない。
 - HTTP・乱数・SHA-256 は crate 内の口（trait）で受け、依存は足さない。本番の実装は無い。
+- 開始の URL の検査のため、`thin_verifier` の `port_ok` だけを本番の経路でも使う形に移した（開始の処理自体は呼び出し元が未結線）。
+  localhost の判定と開発の入口は `cfg(test)` のままで、`DPOL-32` の例外 (iii) の範囲は変わらない。
 
 ### 足した試験（`authorization_start/tests.rs`。全て偽の口〔モック〕）
 
@@ -21,6 +23,8 @@ spec の本文は写さず ID で引く。型・module・関数の名前は仮�
 - 乱数の 1〜3 回目のどの失敗でも何も返さない。
 - URL の引数が各 1 回で、`code_verifier` が載らず、値に区切り文字があっても引数が増えない。
 - 発行者・`redirect_uri`・authorization endpoint の host と port の形の拒否と、port の付いた値の陽性対照。
+- 開発の入口で作った `http://localhost` の発行者は、開始の設定が受けない。
+- 同じ 3 つの path と `redirect_uri` の query の、URL で使えない文字と壊れた `%XX` の拒否と、正しい `%XX`・使える記号の陽性対照。
 - base64url の符号化（手で導ける値）、設定の拒否と陽性対照、`Debug` に値が出ないこと。
 - 走査 D6（`thin_verifier/tests/derivation_scan.rs`）: 開始の本番ファイルが許可リスト・鍵の型・署名方式の欄に触れない。D1〜D5 の期待は変えていない。
 
@@ -30,7 +34,7 @@ spec の本文は写さず ID で引く。型・module・関数の名前は仮�
   （RFC の固定値を試験に置く例外は `.claude/rules/secret-values.md` の範囲に限られる）。
 - 取得の口の義務（発行者の well-known だけ・TLS・リダイレクトを追わない・時間の上限・重複キー）は型では保証できない。
 - D6 は語の走査で、別の名前を使う導出は見つけない。人のレビュー（`TASK-83`）の代わりにならない。
-- `security-auditor` の監査はこの段の実装では流していない（実装の担当の自己確認だけ）。
+- 2026-12-22 に AI の一次監査（`security-auditor`）を流した。高 0・中 0・低 4。
 
 ### 範囲外
 
@@ -44,6 +48,9 @@ spec の本文は写さず ID で引く。型・module・関数の名前は仮�
 - 値の量（`state` 16・`nonce` 16・`code_verifier` 32 バイト。仮の値）。
 - authorization endpoint の query を拒むことと、`S256` の広告を必須にすること（どちらも安全側の読みで、行に明記は無い）。
 - URL の host は英数字とハイフンのラベルだけ、port は 1〜65535 だけを受けること（IP リテラルの角括弧・`_`・末尾のドット・空の port を拒む。RFC より狭い読み）。
+- path と query の文字と `%XX` の構文は core の `url_syntax` と同じ基準にしたこと（行に明記は無い。写しのため、片方を変えるときは両方をそろえる）。
+- 受け入れる側の読み（拒んでいない形。行に明記は無い）: ドット区切りの IPv4 の host、`https` の `localhost`、
+  path の `.`・`..` の区切り、発行者の末尾の `/`、発行者と違う host の authorization endpoint。
 - D1 の期待を変えずに D6 を足した扱い。well-known の URL を crate 側で組み立てる形にする場合は D1 の表の見直しが要る。
 - `state`・`nonce` は認可要求の URL の query に載る（プロトコル上の必要。URL は秘密値の型で持つ）。`SECR-25` との関係の読み。
 - RFC 7636 付録 B の固定値の試験を足してよいか。

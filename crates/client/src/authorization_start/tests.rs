@@ -412,6 +412,16 @@ fn invalid_settings_are_rejected() {
     assert!(settings_with("a", "https://rp.example/cb@x?to=a@b", openid).is_ok());
 }
 
+// DPOL-32 の例外 (iii): 開発の入口で作った発行者でも、開始は `http` を受けない。
+#[test]
+fn development_issuer_cannot_start_authorization() {
+    let issuer = ExpectedIssuer::new_development("http://localhost").unwrap();
+    assert_eq!(
+        AuthorizationSettings::new(issuer, "a", CALLBACK, scopes(&["openid"])).unwrap_err(),
+        SettingsRejected::Issuer
+    );
+}
+
 // 読み: 取得の宛先になる発行者は、設定の時点で使えない形を拒む。
 #[test]
 fn unusable_issuers_are_rejected() {
@@ -441,6 +451,80 @@ fn unusable_issuers_are_rejected() {
     for issuer in [ISSUER, "https://issuer.example:8443/tenant/a"] {
         assert!(build(issuer).is_ok(), "{issuer}");
     }
+}
+
+/// URL で使えない文字と、壊れた `%XX`。
+const BAD_URL_PARTS: &[&str] = &[
+    "\"", "<", ">", "^", "`", "{", "|", "}", "\\", "%", "%2", "%zz", "%2g", "%%20",
+];
+
+// 読み: path と query は URL で使える文字と正しい `%XX` だけ（RFC 3986 の 2.1）。host と port は正しい値にする。
+#[test]
+fn unsafe_characters_and_broken_percent_encoding_are_rejected() {
+    for bad in BAD_URL_PARTS {
+        let endpoint = format!("{ISSUER}/a{bad}");
+        let reply = ProviderMetadata {
+            authorization_endpoint: endpoint.clone(),
+            ..metadata()
+        };
+        assert_eq!(
+            starter_from(Ok(reply)).unwrap_err(),
+            StartRejected::AuthorizationEndpointInvalid,
+            "{endpoint:?}"
+        );
+        for redirect in [format!("{CALLBACK}/a{bad}"), format!("{CALLBACK}?a={bad}")] {
+            assert_eq!(
+                settings_with("a", &redirect, &["openid"]).unwrap_err(),
+                SettingsRejected::RedirectUri,
+                "{redirect:?}"
+            );
+        }
+        // 発行者の query は、文字の検査によらず query の拒否でも落ちる。
+        for issuer in [format!("{ISSUER}/a{bad}"), format!("{ISSUER}?a={bad}")] {
+            let expected = ExpectedIssuer::new(issuer.clone()).unwrap();
+            assert_eq!(
+                AuthorizationSettings::new(expected, "a", CALLBACK, scopes(&["openid"]))
+                    .unwrap_err(),
+                SettingsRejected::Issuer,
+                "{issuer:?}"
+            );
+        }
+    }
+}
+
+// 読み: 正しい `%XX` と、URL で使える記号は受ける（拒否の陽性対照）。endpoint は書き換えずに載る。
+#[test]
+fn valid_percent_encoding_and_url_punctuation_are_accepted() {
+    const PATH: &str = "/a%20%2F%e3%81%82-._~:@!$&'()*+,;=[]";
+    let issuer = format!("{ISSUER}{PATH}");
+    let endpoint = format!("{ENDPOINT}{PATH}");
+    let redirect = format!("{CALLBACK}{PATH}?q=%2F%e3%81%82&r=/?");
+    let settings = AuthorizationSettings::new(
+        ExpectedIssuer::new(issuer.clone()).unwrap(),
+        "a",
+        redirect,
+        scopes(&["openid"]),
+    )
+    .unwrap();
+    let reply = ProviderMetadata {
+        issuer,
+        authorization_endpoint: endpoint.clone(),
+        ..metadata()
+    };
+    let starter = ready(AuthorizationStarter::from_metadata_source(
+        settings,
+        &source(Ok(reply)),
+    ))
+    .unwrap();
+    let started = starter
+        .start(&CountingRandom::default(), &FakeSha::default())
+        .unwrap();
+    assert!(
+        started
+            .redirect
+            .expose()
+            .starts_with(&format!("{endpoint}?response_type=code&"))
+    );
 }
 
 // SECR-11: 整形の出力に値を出さない。
