@@ -1,6 +1,6 @@
-//! ブラウザ攻撃の E2E の環境そのものの試験（ブラウザなし。生の TCP。`make test` で流れる。TASK-524 1/8〜4/8）。
+//! ブラウザ攻撃の E2E の環境そのものの試験（ブラウザなし。生の TCP。`make test` で流れる。TASK-524 1/8〜5/8）。
 //!
-//! 3 役の Host の完全一致・セッションの発行条件・観測の分類・攻撃元のページの形と、`Gated` の Gate の拒否を確かめる。
+//! 3 役の Host の完全一致・セッションの発行条件・観測の分類・攻撃元のページの形と、`Gated` の Gate の拒否・`Ungated`（Gate 無しの対照）の状態の変化を確かめる。
 //! 結果は〔仮想〕で、組込み先の本番の経路の確認に数えない（D-2026-12-19-11）。
 #![cfg(unix)]
 
@@ -499,4 +499,80 @@ fn observe_mode_does_not_change_state() {
     assert!(status(&r).contains("200"));
     assert_eq!(env.state(), before);
     assert_eq!(env.attempts()[0].verdict, Verdict::Observed);
+}
+
+// ---- 5/8: Ungated（Gate 無しの対照。CSRF-2 の検出力・CSRF-7） ----
+
+const ATTACK_HEADERS: [&str; 2] = ["Sec-Fetch-Site: same-site", "Origin: null"];
+
+#[test]
+fn same_request_is_rejected_when_gated_and_changes_state_when_ungated() {
+    for form in FORMS {
+        let gated = AttackEnv::start_with(GateMode::Gated);
+        let cookie = gated_login(&gated);
+        let before = gated.state();
+        let r = post_form(&gated, form, &cookie, &ATTACK_HEADERS);
+        assert!(status(&r).contains("403"), "{}", status(&r));
+        assert_eq!(gated.state(), before);
+
+        let env = AttackEnv::start_with(GateMode::Ungated);
+        let cookie = gated_login(&env);
+        assert_eq!(env.state(), before);
+        let r = post_form(&env, form, &cookie, &ATTACK_HEADERS);
+        assert!(status(&r).contains("200"), "{}", status(&r));
+        let after = match form {
+            FormKind::Memo => State {
+                memo_changes: 1,
+                live_sessions: 2,
+            },
+            FormKind::Logout | FormKind::RevokeOthers => State {
+                memo_changes: 0,
+                live_sessions: 1,
+            },
+        };
+        assert_eq!(env.state(), after);
+        let a: Attempt = env.attempts()[0];
+        assert_eq!((a.form, a.verdict, a.status), (form, Verdict::Ungated, 200));
+        assert_eq!(a.probe.site, Site::SameSiteRel);
+        assert_eq!(a.probe.cookie, CookieKind::Match);
+    }
+}
+
+#[test]
+fn ungated_three_attacks_in_order_all_change_state() {
+    let env = AttackEnv::start_with(GateMode::Ungated);
+    let cookie = gated_login(&env);
+    for (form, memo_changes, live_sessions) in [
+        (FormKind::Memo, 1, 2),
+        (FormKind::RevokeOthers, 1, 1),
+        (FormKind::Logout, 1, 0),
+    ] {
+        let r = post_form(&env, form, &cookie, &ATTACK_HEADERS);
+        assert!(status(&r).contains("200"), "{}", status(&r));
+        assert_eq!(
+            env.state(),
+            State {
+                memo_changes,
+                live_sessions
+            }
+        );
+    }
+}
+
+#[test]
+fn ungated_still_needs_a_matching_cookie_and_post() {
+    let env = AttackEnv::start_with(GateMode::Ungated);
+    let cookie = gated_login(&env);
+    let before = env.state();
+    let fake = "__Host-sid=not-a-session";
+    for form in FORMS {
+        let r = post_form(&env, form, fake, &ATTACK_HEADERS);
+        assert!(status(&r).contains("401"), "{}", status(&r));
+        let r = req(&env, Role::Target, "POST", form.path(), &ATTACK_HEADERS);
+        assert!(status(&r).contains("401"), "{}", status(&r));
+        let c = format!("Cookie: {cookie}");
+        let r = req(&env, Role::Target, "GET", form.path(), &[&c]);
+        assert!(status(&r).contains("405"), "{}", status(&r));
+    }
+    assert_eq!(env.state(), before);
 }
