@@ -334,7 +334,7 @@ PostgreSQL の 12 件は、今回の実行で各試験が合格した（試験�
 | --- | --- | --- | --- |
 | credential ID の列の型 | `bytea`（`credentials`・`registration_attempts`・`credential_revocations`） | 正規の base64url の `TEXT`（`D-2026-10-17-56` の (1)(2)。未実装） | 契約の型 `CredentialId` は不透明なバイト列で列の型を決めない。一意性は `AUDB-8` |
 | ユーザーコードの HMAC の一意性の制約 | 部分一意索引 `device_requests_user_code_hmac_active`。違反は `Rejection::Collision`（要求 ID の重複は `AlreadyRegistered`） | 制約の書き方を DB ごとに書き分ける（`D-2026-10-17-64` の (1)）。形はここに書かない。未実装 | 操作 `insert_unique_user_code` と契約テストの本体 `user_code_cases`（`DGRT-23`） |
-| 予約の `id` 列と自然キー（`AUDB-37`。移管済み） | 予約の列に合わせた形ではなく、自然キーを `PRIMARY KEY` にする表がある（上の UPSERT の表） | 予約の `id` 列を置いて別に採番し、自然キーは別の列に `UNIQUE` を付ける（`A-2026-10-16-10`。`fandhe-db:TASK-241` の完了まで。未実装） | 契約 trait の操作（`AUDB-44`） |
+| 予約の `id` 列と自然キー（`AUDB-37`。移管済み） | `principal_enrollments`・`flow_states`・`credential_revocations` は自然キーが `PRIMARY KEY`（上の UPSERT の表）。採番の列を `PRIMARY KEY` にする表もあり、全ての表は数えていない | 予約の `id` 列を置いて別に採番し、自然キーは別の列に `UNIQUE` を付ける（`A-2026-10-16-10`。`fandhe-db:TASK-241` の完了まで。未実装） | 契約 trait の操作（`AUDB-44`） |
 
 PostgreSQL の outbox の貸出は `FOR UPDATE SKIP LOCKED`、有効な署名鍵は部分一意索引 `signing_keys_active_alg_key` のまま（`D-2026-10-17-45` の (1)）。`fandhe-db` 向けは、貸出を 1 文の条件付き更新と `RETURNING` にして writer の粒度の `SKIP LOCKED` を使わず、署名鍵は `alg` に `UNIQUE` を付けた別の表にする（`A-2026-10-16-10`。未実装）。PostgreSQL の側は形を寄せていないので、PoC-1 の確かめ直しの条件には当たらないと読んだ（Claude の読み）。
 
