@@ -1,6 +1,6 @@
-//! ブラウザ攻撃の E2E の環境そのものの試験（ブラウザなし。生の TCP。`make test` で流れる。TASK-524 1/8・2/8）。
+//! ブラウザ攻撃の E2E の環境そのものの試験（ブラウザなし。生の TCP。`make test` で流れる。TASK-524 1/8〜4/8）。
 //!
-//! 3 役の Host の完全一致・セッションの発行条件・観測の分類・攻撃元のページの形を確かめる。Gate の判定は当てない。
+//! 3 役の Host の完全一致・セッションの発行条件・観測の分類・攻撃元のページの形と、`Gated` の Gate の拒否を確かめる。
 //! 結果は〔仮想〕で、組込み先の本番の経路の確認に数えない（D-2026-12-19-11）。
 #![cfg(unix)]
 
@@ -364,6 +364,48 @@ fn gated_rejects_same_site_post_with_matching_cookie_and_keeps_state() {
         assert_eq!(a.status, 403);
         assert_eq!(a.probe.site, Site::SameSiteRel);
         assert_eq!(a.probe.cookie, CookieKind::Match);
+    }
+}
+
+// ブラウザは別サイトの POST に Cookie を付けないため、付いた場合も Gate が拒否することは生の要求で確かめる（CSRF-3）。
+#[test]
+fn gated_rejects_cross_site_post_even_with_matching_cookie() {
+    for form in FORMS {
+        let env = AttackEnv::start_with(GateMode::Gated);
+        let cookie = gated_login(&env);
+        let before = env.state();
+        let r = post_form(&env, form, &cookie, &["Sec-Fetch-Site: cross-site"]);
+        assert!(status(&r).contains("403"), "{}", status(&r));
+        assert_eq!(env.state(), before);
+        let a: Attempt = env.attempts()[0];
+        assert_eq!(a.verdict, Verdict::Reject);
+        assert_eq!(a.status, 403);
+        assert_eq!(a.probe.site, Site::CrossSiteRel);
+        assert_eq!(a.probe.cookie, CookieKind::Match);
+    }
+}
+
+#[test]
+fn gated_rejects_cross_site_post_without_cookie_before_session_check() {
+    for form in FORMS {
+        let env = AttackEnv::start_with(GateMode::Gated);
+        let _ = gated_login(&env);
+        let before = env.state();
+        let r = req(
+            &env,
+            Role::Target,
+            "POST",
+            form.path(),
+            &["Sec-Fetch-Site: cross-site"],
+        );
+        // 401（セッションの確認）ではなく、その前の Gate の 403。
+        assert!(status(&r).contains("403"), "{}", status(&r));
+        assert_eq!(env.state(), before);
+        let a: Attempt = env.attempts()[0];
+        assert_eq!(a.verdict, Verdict::Reject);
+        assert_eq!(a.status, 403);
+        assert_eq!(a.probe.site, Site::CrossSiteRel);
+        assert_eq!(a.probe.cookie, CookieKind::Absent);
     }
 }
 
