@@ -28,6 +28,13 @@ fn debug_of_every_stage_hides_values() {
     let shaped = check_shape(&p, PresentedToken::new(SecretString::new("MARKVALUE.b.c"))).unwrap();
     assert_clean("ShapeChecked", format!("{shaped:?}"));
     assert_clean("DecodedJws", format!("{:?}", marked_jws()));
+    let segments = DecodedSegments {
+        alg: MARK.to_owned(),
+        typ: Some(MARK.to_owned()),
+        kid: Some(MARK.to_owned()),
+        claims: ClaimSet::new(marked_claims()).unwrap(),
+    };
+    assert_clean("DecodedSegments", format!("{segments:?}"));
     assert_clean(
         "ClaimSet",
         format!("{:?}", ClaimSet::new(marked_claims()).unwrap()),
