@@ -220,6 +220,7 @@ ubuntu の `test-hooks`（check 名 `hook script tests (ubuntu-latest)`）は `r
 （job 単位の `if:` は `matrix` を参照できず、skip した matrix のジョブは check 名の式が展開されないため）。3 つの check 名は ruleset の必須チェックに登録済みで変えない。
 新しいジョブは `ci-complete` の `needs` に入れ、PR の検査のジョブは必須チェックにも個別に登録する（「必須チェックと集約ジョブ」の節）。上限は
 macOS の 2 ジョブとも 15 分のまま。
+（→ 2026-12-22: macOS の 2 ジョブの上限は 25 分にした（利用者の決定。「推奨で」。#7366）。通ったジョブでも 11.4〜14.9 分かかり、15 分では取り消しが続いたため。上の文は記録した時点のもので、書き換えない）
 
 - PR での起動の条件（2026-12-08。利用者の決定「PR の CI は全 repo で ubuntu だけにし、ubuntu 以外は main への push ごとに実行する」。
   理由は public repo で macOS の待ちによりマージできない PR が多数出たため）: macOS の 2 ジョブは、PR（base を問わない）では job 単位の `if:` で起動せず、

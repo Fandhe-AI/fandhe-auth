@@ -143,7 +143,7 @@ jobs:
   # secret-scan の /dev/tcp 風のパスの試験（part 8）も python3 を要する。
   # CI では前提が足りなければ試験が失敗する（ローカルでは skip）。
   # ubuntu は全イベントで必ず流す。macOS（BSD 系の挙動・Homebrew の bash）は test-hooks-macos、
-  # macOS 標準の bash 3.2 は test-hooks-bash32 で、main への push でだけ流す（同じ試験を 2 回続けると 15 分の上限に届く日があるため分けた。#6149）。
+  # macOS 標準の bash 3.2 は test-hooks-bash32 で、main への push でだけ流す（同じ試験を 2 回続けると当時の上限 15 分に届く日があるため分けた。#6149。今の上限は 25 分。#7366）。
   # 3 つの check 名は ruleset の必須チェックに登録されているため変えない。matrix にしないのは、job 単位の if: が matrix を
   # 参照できず、skip した matrix のジョブは check 名の式が展開されないため（.claude/rules/github-actions.md の例外 1）。
   test-hooks:
@@ -163,13 +163,13 @@ jobs:
   # 開発者の多くは macOS でフックを実行するため、BSD 系の挙動でも検証する（Homebrew の bash で 1 回）。
   # PR では起動せず、main への push で起動する（利用者の決定 2026-12-08。PR の macOS の待ちでマージが止まるため。
   # 落ちれば main-red-notify.yml が Issue にする。always() は ci-complete の 1 か所だけ）。
-  # 通る実行でも 5〜10 分かかることがあり、runner の混雑で上限を超えて取り消された実行があるため 15 分（TASK-6・#6149）。
+  # 上限は 25 分。2026-12-22 の main の直近 30 回では、通ったジョブでも 11.4〜14.9 分かかり、15 分では取り消しが続いた（TASK-6・#7366）。
   test-hooks-macos:
     name: "hook script tests (macos-latest)"
     needs: check
     if: ${{ !cancelled() && github.event_name != 'pull_request' }}
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -181,14 +181,14 @@ jobs:
         run: make test-hooks
 
   # macOS 標準の bash 3.2 での回帰テスト（lefthook は PATH 上の bash で起動するため、古い bash でも検証する）。
-  # test-hooks-macos と同じ試験を、別の runner で 1 回だけ流す（時間の上限は同じ 15 分。#6149）。
+  # test-hooks-macos と同じ試験を、別の runner で 1 回だけ流す（時間の上限は同じ 25 分。#7366）。
   # ジョブ ID は変えず、ci-complete の needs から外さない。起動の条件は test-hooks-macos と同じ形に限る。continue-on-error は付けない。
   test-hooks-bash32:
     name: "hook script tests (macOS bash 3.2)"
     needs: check
     if: ${{ !cancelled() && github.event_name != 'pull_request' }}
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
