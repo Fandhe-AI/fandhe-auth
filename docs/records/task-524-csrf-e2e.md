@@ -123,3 +123,53 @@ spec・issue の本文は写さず ID で引く（`CSRF-2`・`CSRF-3`・`D-2026-
 - 流した他のもの: `make lint`・`make build`・`make test`・`make check`（いずれも終了コード 0）。
 - Firefox は geckodriver と Firefox が作業環境に無く未検証（`make e2e-firefox` で流す）。
 - 結果は〔仮想〕。実機・Safari・組込み先の本番の経路の確認に数えず、`CSRF-6` を満たしたとは書かない（ACPT-7・ACPT-8・`D-2026-12-19-11`）。
+
+## 8/8 全体の実行（#632）
+
+1/8〜7/8 でそろった試験を新規に通しで流した記録。試験コード・期待・スクリプト・CI は変えていない。
+全体の実行で通ったと言えるのは Chrome の範囲だけで、Firefox は未実行（未検証）。判定は人が行う。
+1/8 の「未決」（core の判定の当て方）は、3/8 の追記に答えがある。
+
+環境:
+
+| 項目 | 内容 |
+| --- | --- |
+| 確認日 | 2026-12-22 |
+| source | `c2a69b3a` |
+| OS | Linux |
+| Chrome 系 | Chromium・ChromeDriver とも 159.0.8154.58 |
+| Firefox 系 | Firefox・geckodriver とも PATH に無い |
+
+コマンドと出力の要約（各 1 回。流し直し・捨てた起動は 0）:
+
+| コマンド | 終了コード | 要約 |
+| --- | --- | --- |
+| `cargo test -p fandhe-auth-e2e-harness --locked --test csrf_attack_env` | 0 | 25 passed・0 failed・0 ignored |
+| `make e2e-chrome` | 0 | 7 target の合計 14 passed・0 failed・0 ignored（下の内訳） |
+| `make e2e-firefox` | 2 | 試験は流れていない。`geckodriver` が PATH に無いと出て停止 |
+| `make lint` | 0 | 失敗なし |
+| `make build` | 0 | 失敗なし |
+| `make test` | 0 | 全 `test result:` 行の合計で 4984 passed・0 failed・238 ignored |
+| `make check` | 0 | 失敗なし |
+
+`make e2e-chrome` の target ごとの passed は、`chrome_registration` 1・`chrome_authentication` 2・`chrome_conformance_login` 2・
+`chrome_invite_start` 1・`chrome_sso_sub_sid` 1・`chrome_csrf_attack_env` 6・`chrome_nojs` 1。
+`chrome_csrf_attack_env` の `successes:` の一覧には、下の表の 6 本が完全な名前で並んだ。
+
+項目ごとの結果（名前の末尾は Chrome が `_chrome`、Firefox が `_firefox`。回数と件数は試験が照合する条件で、成功時の出力には出ない）:
+
+| 項目 | 試験 | 試験が照合する条件 | Chrome | Firefox |
+| --- | --- | --- | --- | --- |
+| 環境の自己確認 | `csrf_attack_env_cookie_attached_three_runs` | 3 回 | 通った | 未実行（未検証） |
+| 同一サイトの別 origin（`CSRF-2`） | `csrf_same_site_attack_rejected_fifty_runs` | 3 form × 50 回が全て 403・状態の変化 0 | 通った | 未実行（未検証） |
+| 別サイト（`CSRF-3`） | `csrf_cross_site_attack_rejected_fifty_runs` | 3 form × 50 回が全て 403・状態の変化 0 | 通った | 未実行（未検証） |
+| 検出力（Gate 無し） | `csrf_same_site_attack_succeeds_ungated_ten_runs` | form ごとに 10/10 で状態が変わる | 通った | 未実行（未検証） |
+| 陽性対照（素の form。`CSRF-6`） | `csrf_same_origin_form_succeeds_ten_runs` | 失効・ログアウトが各 10 回成功・403 は 0 | 通った | 未実行（未検証） |
+| 陽性対照（JSON。`CSRF-6`） | `csrf_same_origin_json_succeeds_ten_runs` | 名前変更が 10 回成功・403 は 0 | 通った | 未実行（未検証） |
+
+残り:
+
+- Firefox の実行は人の作業（動作の記録がある組み合わせは `scripts/e2e-firefox.sh` の冒頭）。
+- Gate 無しの構成での別サイトからのブラウザ試行は流していない（5/8 から引き継ぎ）。
+- 結果は〔仮想〕。実機・Safari・組込み先の本番の経路・Gate の登録の確認に数えない。`CSRF-2`・`CSRF-3`・`CSRF-6` を満たした・確定とは書かない
+  （ACPT-7・ACPT-8・`D-2026-12-19-11`）。
