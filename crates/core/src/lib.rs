@@ -225,7 +225,7 @@ pub mod security_headers;
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; callers land in #1099"
+        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; no production caller yet"
     )
 )]
 mod session_cookie;
