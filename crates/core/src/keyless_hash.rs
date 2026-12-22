@@ -1,6 +1,7 @@
 //! 高エントロピーの値（128 ビット以上）を鍵なしの SHA-256 で保存する形（`SECR-1`・`SECR-34`）。
 //!
-//! 対象は refresh・認可コード・招待トークン（`docs/records/task-504-storage-forms.md` の #2・#3・#5）。
+//! 対象は認証セッションの値（#1）・refresh・認可コード・招待トークンと復旧コードの秘密部（`docs/records/task-504-storage-forms.md` の #1・#2・#3・#5・#6。
+//! #6 は秘密部だけで識別部を含まない。`SECR-2`・`SECR-4`・`TASK-505`）。
 //! 低エントロピーの値の種類は置かない（HMAC は別の型。TASK-504 3/8）。
 //! 値の全体を 1 回だけ SHA-256 にかけた 32 バイトで、参照実装の列（`bytea` 32 バイト）と同じ（`D-2026-10-17-80`）。
 //! SHA-256 は口で受け、暗号を自作しない（`DPOL-47`・`LIB-21`）。SQL・通信は持たない。
@@ -18,9 +19,13 @@ use crate::dpop::thumbprint::Sha256Port;
 /// 鍵なしの SHA-256 で保存してよい高エントロピーの値の種類。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HighEntropyKind {
+    /// 認証セッションの値（`docs/records/task-504-storage-forms.md` の #1。`SECR-1`・`SECR-34`・`TASK-213`）。名前は仮称で人の確認待ち（`LIB-15`）。
+    Session,
     Refresh,
     Authorization,
     Invitation,
+    /// 復旧コードの秘密部（128 ビット。`D-2026-12-19-5` の (3)(a)）。名前は仮称で人の確認待ち（`LIB-15`）。
+    RecoveryCodeSecret,
 }
 
 /// 値の全体の SHA-256（32 バイト）。生のバイト列からは作れない。

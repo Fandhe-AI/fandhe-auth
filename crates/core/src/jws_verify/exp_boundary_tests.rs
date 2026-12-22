@@ -70,8 +70,9 @@ fn exp_equal_to_now_is_rejected_at_every_millisecond_of_that_second() {
         2_147_483_648,
         i64::MAX / 1000 - 1,
     ] {
+        let fill = super::claim_sets::kind_fill(TokenKind::ALL[0]);
         let payload =
-            format!("{{\"iss\":\"https://issuer.example\",\"aud\":\"svc-a\",\"exp\":{exp}}}");
+            format!("{{\"iss\":\"https://issuer.example\",\"aud\":\"svc-a\",\"exp\":{exp}{fill}}}");
         let token = issue_compact(TokenKind::ALL[0], &key, payload.as_bytes())
             .expect("issue")
             .expose()
@@ -105,13 +106,14 @@ fn exp_equal_to_now_is_rejected_at_every_millisecond_of_that_second() {
 #[test]
 fn exp_equal_to_now_matrix_is_all_rejected() {
     const ISS: &str = "https://issuer.example";
-    let eq_now = |_: TokenKind, n: usize| {
+    let eq_now = |kind: TokenKind, n: usize| {
         let aud = if n.is_multiple_of(2) {
             "\"svc-a\""
         } else {
             "[\"other\",\"svc-a\"]"
         };
-        format!("{{\"iss\":\"{ISS}\",\"aud\":{aud},\"exp\":{NOW_S}}}")
+        let fill = super::claim_sets::kind_fill(kind);
+        format!("{{\"iss\":\"{ISS}\",\"aud\":{aud},\"exp\":{NOW_S}{fill}}}")
     };
     let (jwks, _, _, sets) = issue_matrix_payloads(PER_CELL, &[&eq_now]);
     let keys = key_set_from(&jwks);

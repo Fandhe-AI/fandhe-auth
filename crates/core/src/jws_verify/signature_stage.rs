@@ -4,7 +4,7 @@
 //! 署名の長さを見て、口へ検証を渡す。鍵は組込み先が型付きで渡す [`VerifyKeySet`] だけから引く
 //! （ヘッダの `jwk`・`jku`・`x5u`・`x5c` から鍵を取る口は置かない。SIGN-16）。鍵の方式は列挙子だけで決まる（SIGN-6）。
 //! 暗号は自作せず口で受ける（DPOL-47・LIB-21）。本番の口の実装は TODO(#436)。
-//! 範囲外: JWKS の JSON の解析・`typ` の照合（SIGN-10）。`iss`・`aud`・`exp` はクレームの段（`claims_stage`）。
+//! `typ` は `alg` の直後、`kid` を引く前に照合する（SIGN-10・SIGN-14・SIGN-15）。範囲外: JWKS の JSON の解析。`iss`・`aud`・`exp` はクレームの段（`claims_stage`）。
 //! [`SignatureChecked`] は署名の段を通ったことだけを表し、受理ではない（ACPT-7）。
 //! 置き場と名前は提案で、人の確認待ち（`LIB-15`・`D-2026-12-03-20`）。
 
@@ -15,6 +15,7 @@ use crate::db_contract::SigningKeyId;
 use crate::dpop::base64url;
 use crate::dpop::{Es256VerifyPort, SignatureRejected, UNCOMPRESSED_POINT_LEN};
 use crate::es256_sign::ES256_SIGNATURE_LEN;
+use crate::jws_issue::TokenKind;
 use crate::rs256_sign::{RS256_MIN_MODULUS_BITS, bit_len};
 use crate::signing_alg::SigningAlg;
 
@@ -157,12 +158,18 @@ pub(crate) struct VerifyPorts<'a> {
 /// 署名の段を通った印。受理ではない（ACPT-7）。作れるのは [`AlgAllowlist::verify_compact`] だけ。
 pub(crate) struct SignatureChecked<'t> {
     alg: SigningAlg,
+    kind: TokenKind,
     payload: &'t str,
 }
 
 impl<'t> SignatureChecked<'t> {
     pub(crate) fn alg(&self) -> SigningAlg {
         self.alg
+    }
+
+    /// 照合に使った設定の種別。別の種別の設定への流用を拒むために持つ（SIGN-10）。
+    pub(crate) fn kind(&self) -> TokenKind {
+        self.kind
     }
 
     /// 署名の部が確かめた、未解析のペイロードの部（base64url）。
@@ -176,6 +183,7 @@ impl fmt::Debug for SignatureChecked<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SignatureChecked")
             .field("alg", &self.alg)
+            .field("kind", &self.kind)
             .finish_non_exhaustive()
     }
 }
@@ -191,6 +199,14 @@ impl AlgAllowlist {
     ) -> Result<SignatureChecked<'t>, VerifyRejection> {
         let header = parse_header(token)?;
         let alg = self.check(header.alg.as_deref().unwrap_or(""))?;
+        // SIGN-10・SIGN-14・SIGN-15: 期待値は種別から引き、バイト列の完全一致だけを通す。欠落・文字列でない値も拒む。
+        if header.typ.as_deref() != Some(self.kind.typ()) {
+            return Err(VerifyRejection::TypMismatch);
+        }
+        // SIGN-16: 禁止のヘッダ項目は鍵を引く前に拒み、鍵の集合も口も使わない。
+        if header.forbidden {
+            return Err(VerifyRejection::ForbiddenHeader);
+        }
         let key = header
             .kid
             .as_deref()
@@ -226,6 +242,10 @@ impl AlgAllowlist {
             }
         };
         verdict.map_err(|_| VerifyRejection::BadSignature)?;
-        Ok(SignatureChecked { alg, payload })
+        Ok(SignatureChecked {
+            alg,
+            kind: self.kind,
+            payload,
+        })
     }
 }

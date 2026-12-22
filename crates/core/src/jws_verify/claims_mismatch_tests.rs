@@ -50,8 +50,9 @@ fn aud_ok(n: usize) -> String {
     }
 }
 
-fn payload(iss: &str, aud: &str, exp: i64) -> String {
-    format!("{{\"iss\":\"{iss}\",\"aud\":{aud},\"exp\":{exp}}}")
+fn payload(kind: TokenKind, iss: &str, aud: &str, exp: i64) -> String {
+    let fill = super::claim_sets::kind_fill(kind);
+    format!("{{\"iss\":\"{iss}\",\"aud\":{aud},\"exp\":{exp}{fill}}}")
 }
 
 fn parts(token: &str) -> (String, String, String) {
@@ -63,8 +64,9 @@ fn parts(token: &str) -> (String, String, String) {
 #[test]
 fn f3_iss_aud_expired_matrix_is_all_rejected_with_distinct_reasons() {
     const GOOD_ISS: &str = "https://issuer.example";
-    let good = |_: TokenKind, n: usize| payload(GOOD_ISS, &aud_ok(n), NOW_S + 600 + n as i64);
-    let bad_iss = |_: TokenKind, n: usize| {
+    let good =
+        |kind: TokenKind, n: usize| payload(kind, GOOD_ISS, &aud_ok(n), NOW_S + 600 + n as i64);
+    let bad_iss = |kind: TokenKind, n: usize| {
         let iss = [
             "https://issuer.example/",
             "https://ISSUER.example",
@@ -72,13 +74,14 @@ fn f3_iss_aud_expired_matrix_is_all_rejected_with_distinct_reasons() {
             "https://issuer.example.evil",
             "https://other.example",
         ][n % 5];
-        payload(iss, &aud_ok(n), NOW_S + 600 + n as i64)
+        payload(kind, iss, &aud_ok(n), NOW_S + 600 + n as i64)
     };
-    let bad_aud = |_: TokenKind, n: usize| {
+    let bad_aud = |kind: TokenKind, n: usize| {
         let aud = ["\"svc-b\"", "[\"svc-b\"]", "[]", "\"svc-a2\"", "\"xsvc-a\""][n % 5];
-        payload(GOOD_ISS, aud, NOW_S + 600 + n as i64)
+        payload(kind, GOOD_ISS, aud, NOW_S + 600 + n as i64)
     };
-    let expired = |_: TokenKind, n: usize| payload(GOOD_ISS, &aud_ok(n), NOW_S - 1 - n as i64);
+    let expired =
+        |kind: TokenKind, n: usize| payload(kind, GOOD_ISS, &aud_ok(n), NOW_S - 1 - n as i64);
     let (jwks, _, _, sets) =
         issue_matrix_payloads(PER_CELL, &[&good, &bad_iss, &bad_aud, &expired]);
     let keys = key_set_from(&jwks);

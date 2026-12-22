@@ -22,6 +22,7 @@
 //! - `provider_profile`: 開発プロファイルの選択と localhost の判定（`OPRV-73`・`DPOL-32`）。crate 内にとどめる。
 //! - `csrf_gate`: CSRF の Gate の判定（`CSRF-1`）の入出力の型・判定（パス除外の完全一致を含む）・判定表。置き場が core であることは `D-2026-12-19-4` の (3)(a) で決まった。module 名は仮称で、名前の確定は人が行う（TASK-523）。2026-12-21 の追記: 公開に変えた（`TASK-524` 3/8。#627 のコメントの決定で、spec に記録なし）。
 //! - `unicode_text`: 表示名の検査に使う Unicode 18.0.0 の判定（拒否する符号位置・前後の空白・NFC）。crate 内にとどめる。
+//! - `logout_token`: Logout Token のクレームの組み立てと署名への接続（`RVPG-7`。TASK-379 1/8。置き場は core で、本体で先に作り送出の実行は組込み先とする `D-2026-12-19-4`）。crate 内にとどめ、`LIB-15` の判定は未記録。
 //!
 
 //! ログイン・ログアウトの戻り先 `return_to` の検査は [`return_to`] に置く（置き場は core の module とする案で、2026-12-02 に利用者が選んだ主エージェントの案。決定ではなく spec に記録なし。`D-2026-11-20-3` で未決。CSRF-33〜35）。
@@ -35,6 +36,7 @@
 //! 本人トークンの 9 クレームの型は `access_claims` に置く（仮称・crate 内・人の確認待ち。TASK-327 1/8）。
 //! 自社 API Key／PAT の値の形式（接頭辞・乱数部・チェックサムの生成と解析。`AMTH-15`）と、平文を発行の戻り値で 1 回だけ返す形（`AMTH-16`）・保存用の鍵なし SHA-256 のハッシュ（`AMTH-17`）・保存の契約（`AUDB-77`）・ハッシュで引く定数時間の照合（`AMTH-17`・`AMTH-18`）・拒否の外向きの 1 種類化（`AMTH-18`）は `api_key` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-766）。
 //! メール・SMS で届けるコードの生成部は `delivered_code` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-764 1/10）。
+//! 認証セッションの値の生成と保存用ハッシュは `session_value` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-213 2/8）。
 //! 高エントロピーの値を鍵なしの SHA-256 で保存する形は `keyless_hash` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-504 2/8）。
 //! 低エントロピーの値を HMAC-SHA-256 で保存する形は `low_entropy_hmac` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-504 3/8）。
 
@@ -165,6 +167,14 @@ mod keyless_hash;
     not(test),
     expect(
         dead_code,
+        reason = "crate-private until placement (LIB-15) is decided by a human; callers land in later TASK-379 steps"
+    )
+)]
+mod logout_token;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
         reason = "crate-private until placement (LIB-15) and publicity are decided by a human; callers land in later TASK-504 steps and the owning TASKs"
     )
 )]
@@ -210,6 +220,14 @@ mod rs256_sign;
 pub mod screen_access;
 pub mod secret_provider;
 pub mod security_headers;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; callers land in later TASK-213 steps (#761)"
+    )
+)]
+mod session_value;
 pub mod signing_alg;
 #[cfg_attr(
     not(test),

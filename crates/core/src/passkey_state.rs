@@ -13,6 +13,8 @@ mod consume_count_tests;
 mod consume_tests;
 mod finish;
 #[cfg(test)]
+mod finish_count_tests;
+#[cfg(test)]
 mod finish_tests;
 mod issue;
 #[cfg(test)]

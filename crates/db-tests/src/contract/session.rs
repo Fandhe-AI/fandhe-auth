@@ -7,10 +7,12 @@
 //! 失敗の理由は段の名前と件数だけで、接続 ID・本人・セッション ID を出さない（SECR-23〜27）。
 
 mod authenticate;
+mod insert;
 mod race;
 mod reauth;
 
 pub use authenticate::{SessionPresentedSeed, revoked_authentication_cases};
+pub use insert::insertion_cases;
 pub use race::{SessionExpirySeed, SessionPausedTouch, TouchPause, revocation_race_cases};
 pub use reauth::reauthentication_cases;
 

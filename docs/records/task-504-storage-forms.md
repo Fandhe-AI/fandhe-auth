@@ -20,7 +20,7 @@
 | 3 | 認可コード | 128 ビット以上 | 鍵なし SHA-256 | なし | `SECR-1`・`SECR-34` | `auth_codes.code_sha256` | `TASK-504` の後続の段 |
 | 4 | デバイスコード | 128 ビット以上 | 鍵なし SHA-256 | なし | `SECR-1`・`SECR-7`・`SECR-34` | 無い（`request_id` だけ） | `TASK-508` |
 | 5 | 招待トークン | 128 ビット以上 | 鍵なし SHA-256 | なし | `SECR-1`・`SECR-34` | `invitations.secret_sha256`・`reinvitations.secret_sha256`・`registration_attempts.invitation_sha256` | `TASK-504` の後続の段 |
-| 6 | 復旧コードの秘密部 | 128 ビット | 鍵なし SHA-256 | なし | `SECR-2`・`SECR-4`・`SECR-34`（`SECR-1` の対象に数えない） | `recovery_code.rs` の `secret_sha256` | `TASK-505` |
+| 6 | 復旧コードの秘密部 | 128 ビット | 鍵なし SHA-256 | なし | `SECR-2`・`SECR-4`・`SECR-34`・`D-2026-12-19-5` の (3)(a)（`SECR-1` の対象に数えない） | `recovery_codes.secret_sha256`（`recovery_code.rs`。参照実装） | `TASK-505`（#737〜#742） |
 | 7 | ユーザーコード | 低エントロピー | HMAC | `SECR-9` の保管先 | `SECR-7`・`SECR-34`・`DGRT-23` | `device_requests.user_code_hmac`（仮置き） | `TASK-508`（一意性は #690） |
 | 8 | 確認コード | 低エントロピー | HMAC | `SECR-9` の保管先 | `SECR-34` | 無い | #691 |
 
@@ -48,6 +48,7 @@ client secret（`SECR-8`・`TASK-507`）、署名鍵（`SECR-5`・`TASK-506`）�
 
 - セッション値と `SessionId` の関係（`TASK-213`。決める人は利用者）。参照実装は提示値の SHA-256 の 16 進を `SessionId` とし、列にさらにその SHA-256 を置く二重のハッシュで、仮置きである。
 - 復旧コードと NIST SP 800-63B-4 の保存の形の関係（`D-2026-12-18-6` の (5)(a)。伺う時期は `TASK-505` の着手前）。
+  （→ `D-2026-12-19-5` で今の形のまま進める利用者の決定が記録された。人が NIST の原文を確かめた記録ではなく、同 (5)(a) は残る。）
 - HMAC の鍵を受ける口が core に無い（範囲が未決。3/8 の #689 に関わる）。（→ 3/8 で用途を絞った口を置いた。下の節）
 - `SECR-34` は種類の記録を spec の行の中に求めると読める。この文書では代えられず、spec への反映は利用者の指示を待つ。
 - 走査（各種 1,000 件）・変異 M25-1・照会の試験は #691〜#694 で、この段では未実施。
@@ -134,3 +135,14 @@ client secret（`SECR-8`・`TASK-507`）、署名鍵（`SECR-5`・`TASK-506`）�
 - refresh が不透明な値で JWT でないこと（`D-2026-10-17-80`）: 平文が見える変異のダンプでも、駆動の refresh の JWT の形は 0 件。同じ DB に実行時に組んだ JWT の形を入れると 1 件以上数えられ、0 件が検出器の不調でないことを示す（`AAUD-31` と同じ考え方）。
 - 範囲外と追跡先: refresh の発行の実装がまだ無く、その値が不透明であることは発行の TASK で確かめる。署名鍵の M25-2（`TASK-506`）、復旧コードの M4-2（`TASK-505`）、デバイスコード（`TASK-508`）、`fandhe-db` での実測（`CG-7`）、`registration_attempts.binding_sha256` の分類（人の確認待ち）。
 - この合格は〔仮想〕の参照実装での確かめで、`SECR-1`・`SECR-34` を満たしたことにはならない（`ACPT-7`・`CG-2`）。親 #686 を閉じるか、成果物が spec とそろうかの判定は人が行う。値・ハッシュの実例は載せない。
+
+## TASK-213 2/8（#760）セッション値の保存の形（分母 8 は変えない）
+
+- 足したもの: `HighEntropyKind::Session`（名前は仮称で人の確認待ち。`LIB-15`）と、crate 内の `session_value`（`issue_session_value`・`session_value_hash`・`IssuedSessionValue`）。対応表の #1 の行は書き換えない。
+- 保存の形は値の全体の SHA-256 の 32 バイトで、`SessionValueHash` に移す（`SECR-1`・`SECR-34`）。発行も提示の照会も同じ `session_value_hash` を通す。平文は発行の戻り値から 1 回だけ move で渡す。乱数が失敗したら値もハッシュも作らない（`HOST-2`）。
+- 長さは 32 バイト（256 ビット）で、仮の値。spec が定めるのは 128 ビット以上までで、決める人は利用者（`ACPT-7`）。const assert で 128 ビットを下回らないことだけ縛る。
+- 未決: 長さ・`SessionId` と系譜 ID との関係・ハッシュ化の置き場（`SESS-2` の追記は本体、`PresentedSession` の doc は実装側）・`SessionValueHash::new` が公開で任意のバイト列から作れること（口を狭めるのは公開 API の変更で、#761・#762 の設計と人の確認に回す）。
+- 範囲外と追跡先: 作成・保存の操作と `SessionStore` は #761、照会は #762、全表のダンプ走査は #765・#766。
+- この合格は単体試験での確かめで、`SESS-2`・`SECR-1`・`SECR-34` を満たしたことにはならない（`ACPT-7`・`CG-2`）。
+
+TASK-505 の節（1/6〜）は `recovery-code-storage.md` へ移した。

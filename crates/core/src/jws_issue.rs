@@ -4,8 +4,10 @@
 //! `alg` は鍵の列挙子だけから決め、入力の文字列から導かない（SIGN-6）。出す `alg` は ES256・RS256 の 2 つだけ（SIGN-8）。
 //! 登録の方式と鍵の方式の対応（SIGN-4・SIGN-6。TASK-347 の 5/8）は [`IssueKeys`]・[`issue_for_client`] が持つ。
 //! 食い違いは口を呼ぶ前に拒み、1 本の `kid` を 2 方式で使わない。
-//! 範囲外: クレームの中身（TASK-327 ほか）・`kid` の採番（SIGN-27）・JWKS の公開（TASK-356）・`typ` の集計（SIGN-9）・
+//! 範囲外: クレームの中身（TASK-327 ほか）・`kid` の採番（SIGN-27）・JWKS の公開（TASK-356）・
 //! 本番の口の実装と置き場（DPOL-1・`LIB-15`・`D-2026-12-17-5` の (5)(c) が未決）。
+//! `typ` の綴りは [`TokenKind::typ`] の 1 か所だけで、置き場とヘッダの組み立て箇所の数は試験（`typ_single_site_tests`。SIGN-9）が固定する。
+//! 発行の出力の `typ` の種別ごとの集計は試験（`typ_tally_tests`。〔モック〕）にある（TASK-351 の 2/6）。
 //! 発行したヘッダ `(kid, alg)` と JWKS の照合は試験（`header_jwks_tests`。〔モック〕）にある（6/8）。
 //! 許可外の `alg` の件数は試験（`alg_allowlist_tests`。〔モック〕）にある（7/8）。
 //! TODO(#436): 本番の口の実装と、RS256 の実鍵での検証（TASK-347 の親）。
@@ -21,7 +23,8 @@ use crate::es256_sign::{Es256SignPort, sign_es256};
 use crate::rs256_sign::{Rs256SigningKey, sign_rs256};
 use crate::signing_alg::SigningAlg;
 
-/// 発行するトークンの種別。`typ` との対応はここだけに置く。
+/// 発行するトークンの種別。`typ` との対応はここだけに置く（SIGN-9。RFC 9068 2.1）。
+/// 綴りを足す・変えるときは走査の試験（`typ_single_site_tests`）も直す。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum TokenKind {
     Id,
@@ -229,3 +232,7 @@ mod key_binding_tests;
 pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod typ_single_site_tests;
+#[cfg(test)]
+mod typ_tally_tests;

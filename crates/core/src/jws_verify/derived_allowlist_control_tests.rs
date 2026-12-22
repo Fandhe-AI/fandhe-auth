@@ -77,15 +77,16 @@ fn run(
 
 #[test]
 fn g1_fixed_allowlist_accepts_none_derived_accepts_all() {
-    let good = |_: TokenKind, n: usize| {
+    let good = |kind: TokenKind, n: usize| {
         let aud = if n.is_multiple_of(2) {
             "\"svc-a\"".to_owned()
         } else {
             "[\"other\",\"svc-a\"]".to_owned()
         };
         format!(
-            "{{\"iss\":\"https://issuer.example\",\"aud\":{aud},\"exp\":{}}}",
-            NOW_S + 600 + n as i64
+            "{{\"iss\":\"https://issuer.example\",\"aud\":{aud},\"exp\":{}{}}}",
+            NOW_S + 600 + n as i64,
+            super::claim_sets::kind_fill(kind)
         )
     };
     let (jwks, _, _, sets) = issue_matrix_payloads(PER_CELL, &[&good]);

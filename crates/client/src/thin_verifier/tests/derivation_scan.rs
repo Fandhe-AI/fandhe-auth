@@ -1,0 +1,313 @@
+//! 許可リストの導出経路の走査（`TASK-322` 3/6。`OCL-50`・`OCL-59` の (b)・`SIGN-6`）。
+//! client crate の本番ファイルに、許可リストを discovery から導く経路と、外から方針を作る口が無いことを数える。
+//! 発見的な走査で、通っても `OCL-50`・`OCL-59` を満たしたことにならない（`ACPT-7`・`CG-2`）。
+//! 人のレビュー（`TASK-83`）の代わりにならない。失敗の表示は規則 ID・パス・行番号・件数だけにする。
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// 試験のファイルか（名前が `tests.rs`・`_tests.rs` 終わり、またはパスに `tests` を含む）。
+fn is_test_path(rel: &Path) -> bool {
+    let name = rel.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    name == "tests.rs"
+        || name.ends_with("_tests.rs")
+        || rel.components().any(|c| c.as_os_str() == "tests")
+}
+
+fn collect(dir: &Path, root: &Path, out: &mut Vec<PathBuf>) {
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    entries.sort();
+    for p in entries {
+        if p.is_dir() {
+            collect(&p, root, out);
+        } else if p.extension().is_some_and(|e| e == "rs") {
+            let rel = p.strip_prefix(root).unwrap().to_path_buf();
+            if !is_test_path(&rel) {
+                out.push(rel);
+            }
+        }
+    }
+}
+
+/// 本番の行を (行番号, 行) で返す。`#[cfg(test)]` の次の項目とコメント行を除き、後ろは打ち切らない。
+fn production_lines(src: &str) -> Vec<(usize, String)> {
+    let lines: Vec<&str> = src.lines().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let t = lines[i].trim();
+        if t.starts_with("#[cfg(test)]") {
+            i += 1;
+            while i < lines.len() && lines[i].trim().starts_with("#[") {
+                i += 1;
+            }
+            let mut depth: i32 = 0;
+            let mut seen = false;
+            while i < lines.len() {
+                let l = lines[i];
+                depth += l.matches('{').count() as i32 - l.matches('}').count() as i32;
+                seen |= l.contains('{');
+                i += 1;
+                if (!seen && l.trim_end().ends_with(';')) || (seen && depth <= 0) {
+                    break;
+                }
+            }
+            continue;
+        }
+        if !t.starts_with("//") {
+            out.push((i + 1, lines[i].to_string()));
+        }
+        i += 1;
+    }
+    out
+}
+
+/// D1: discovery のメタデータの名指し。
+fn d1(lines: &[(usize, String)]) -> Vec<usize> {
+    const WORDS: [&str; 4] = [
+        "_alg_values_supported",
+        "openid-configuration",
+        "oauth-authorization-server",
+        "discovery",
+    ];
+    lines
+        .iter()
+        .filter(|(_, l)| {
+            let l = l.to_lowercase();
+            WORDS.iter().any(|w| l.contains(w))
+        })
+        .map(|(n, _)| *n)
+        .collect()
+}
+
+/// D2: 文字列から `AllowedAlg` を作る呼び出し（定義の行は数えない）。
+fn d2(lines: &[(usize, String)]) -> Vec<usize> {
+    lines
+        .iter()
+        .filter(|(_, l)| l.contains("AllowedAlg::from_exact_name"))
+        .map(|(n, _)| *n)
+        .collect()
+}
+
+/// D3: 許可リスト・方針を外から作る trait の実装と derive。
+fn d3(lines: &[(usize, String)]) -> Vec<usize> {
+    const TRAITS: [&str; 7] = [
+        "Default",
+        "FromStr",
+        "From<",
+        "TryFrom<",
+        "FromIterator<",
+        "Deserialize",
+        "Extend<",
+    ];
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(i, (_, l))| {
+            let imp = l.contains("impl")
+                && (l.contains("for AllowedAlg") || l.contains("for VerifierPolicy"))
+                && TRAITS.iter().any(|t| l.contains(t));
+            let der = l.contains("#[derive(")
+                && (l.contains("Deserialize") || l.contains("Default"))
+                && derive_target_is(&lines[*i..], &["AllowedAlg", "VerifierPolicy"]);
+            imp || der
+        })
+        .map(|(_, (n, _))| *n)
+        .collect()
+}
+
+/// D4（`TASK-322` 5/6。`OCL-53`）: `ExpectedIssuer` を `new` の外から作る口。
+/// 型の定義の行は数えず、構築の式・外から作る trait の実装・derive を数える。
+/// 検出するのは型名を書いた構築式（`ExpectedIssuer(` 等）に限る。`impl ExpectedIssuer` 内の
+/// `Self(` による構築は走査しない限界で、`new` 以外の口は人のレビュー（TASK-83）で確かめる。
+fn d4(lines: &[(usize, String)]) -> Vec<usize> {
+    const TRAITS: [&str; 6] = [
+        "Default",
+        "FromStr",
+        "From<",
+        "TryFrom<",
+        "FromIterator<",
+        "Deserialize",
+    ];
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(i, (_, l))| {
+            let ctor = l.contains("ExpectedIssuer(") && !l.contains("struct ExpectedIssuer");
+            let imp = l.contains("impl")
+                && l.contains("for ExpectedIssuer")
+                && TRAITS.iter().any(|t| l.contains(t));
+            let der = l.contains("#[derive(")
+                && (l.contains("Deserialize") || l.contains("Default"))
+                && derive_target_is(&lines[*i..], &["ExpectedIssuer"]);
+            ctor || imp || der
+        })
+        .map(|(_, (n, _))| *n)
+        .collect()
+}
+
+/// derive の直後の型定義が `targets` のいずれかかを見る（対象外の型は拒否しない）。
+fn derive_target_is(rest: &[(usize, String)], targets: &[&str]) -> bool {
+    for (_, l) in rest {
+        let t = l.trim_start();
+        if let Some(pos) = t.find("struct ").or_else(|| t.find("enum ")) {
+            let name = t[pos..].split_whitespace().nth(1).unwrap_or("");
+            let name = name.split(['<', '(', '{', ';']).next().unwrap_or("");
+            return targets.contains(&name);
+        }
+    }
+    false
+}
+
+fn scan_all() -> Vec<(PathBuf, Vec<(usize, String)>)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    collect(&root, &root, &mut files);
+    files
+        .into_iter()
+        .map(|rel| {
+            let src = fs::read_to_string(root.join(&rel)).unwrap();
+            let lines = production_lines(&src);
+            (rel, lines)
+        })
+        .collect()
+}
+
+#[test]
+fn coverage_guard_sees_the_production_files() {
+    let all = scan_all();
+    let names: Vec<String> = all.iter().map(|(p, _)| p.display().to_string()).collect();
+    assert!(
+        names.iter().any(|n| n == "thin_verifier.rs"),
+        "files={}",
+        names.len()
+    );
+    assert!(names.iter().any(|n| n == "lib.rs"), "files={}", names.len());
+    assert!(
+        !names.iter().any(|n| n.contains("tests")),
+        "test file scanned"
+    );
+}
+
+#[test]
+fn ocl50_d1_no_discovery_metadata_in_production() {
+    for (rel, lines) in scan_all() {
+        let hits = d1(&lines);
+        assert!(hits.is_empty(), "D1 {} lines={hits:?}", rel.display());
+    }
+}
+
+/// 期待の表: 呼び出しは `thin_verifier.rs` の 1 件（ヘッダの `alg` の解釈。許可リストを作る経路ではない）。
+/// 増えたら人のレビューでこの表を直すまで失敗する（`TASK-324` が登録の設定を読む経路を足すときなど）。
+#[test]
+fn ocl50_d2_from_exact_name_call_sites_match_the_expected_table() {
+    let mut found = Vec::new();
+    for (rel, lines) in scan_all() {
+        for n in d2(&lines) {
+            found.push((rel.display().to_string(), n));
+        }
+    }
+    let files: Vec<&str> = found.iter().map(|(f, _)| f.as_str()).collect();
+    assert_eq!(files, ["thin_verifier.rs"], "D2 sites={found:?}");
+}
+
+#[test]
+fn ocl50_d3_no_external_constructors_for_allowlist_or_policy() {
+    for (rel, lines) in scan_all() {
+        let hits = d3(&lines);
+        assert!(hits.is_empty(), "D3 {} lines={hits:?}", rel.display());
+    }
+}
+
+#[test]
+fn ocl53_d4_expected_issuer_has_no_constructor_outside_new() {
+    for (rel, lines) in scan_all() {
+        let hits = d4(&lines);
+        assert!(hits.is_empty(), "D4 {} lines={hits:?}", rel.display());
+    }
+}
+
+#[test]
+fn ocl53_d4_positive_controls() {
+    assert_eq!(d4(&numbered("let i = ExpectedIssuer(v);")).len(), 1);
+    assert_eq!(
+        d4(&numbered("pub(crate) struct ExpectedIssuer(String);")).len(),
+        0
+    );
+    assert_eq!(d4(&numbered("impl FromStr for ExpectedIssuer {")).len(), 1);
+    assert_eq!(d4(&numbered("impl ExpectedIssuer {")).len(), 0);
+    assert_eq!(
+        d4(&numbered(
+            "#[derive(Default)]\npub struct ExpectedIssuer(String);"
+        ))
+        .len(),
+        1
+    );
+    assert_eq!(
+        d4(&numbered("#[derive(Default)]\npub struct Other(String);")).len(),
+        0
+    );
+}
+
+fn numbered(src: &str) -> Vec<(usize, String)> {
+    production_lines(src)
+}
+
+#[test]
+fn detectors_flag_positive_controls() {
+    assert_eq!(
+        d1(&numbered(
+            "let a = meta.id_token_signing_alg_values_supported;"
+        ))
+        .len(),
+        1
+    );
+    assert_eq!(d1(&numbered("// discovery")).len(), 0);
+    assert_eq!(
+        d2(&numbered("AllowedAlg::from_exact_name(&doc.alg)")).len(),
+        1
+    );
+    assert_eq!(d2(&numbered("fn from_exact_name(name: &str)")).len(), 0);
+    // 関数値渡し・改行を挟む呼び出しも検出する
+    assert_eq!(
+        d2(&numbered("xs.filter_map(AllowedAlg::from_exact_name)")).len(),
+        1
+    );
+    assert_eq!(d2(&numbered("AllowedAlg::from_exact_name\n(&x)")).len(), 1);
+    assert_eq!(d3(&numbered("impl FromStr for AllowedAlg {")).len(), 1);
+    assert_eq!(d3(&numbered("impl AllowedAlg {")).len(), 0);
+    assert_eq!(
+        d3(&numbered(
+            "#[derive(Debug, Deserialize)]\npub struct AllowedAlg;"
+        ))
+        .len(),
+        1
+    );
+    assert_eq!(
+        d3(&numbered(
+            "#[derive(Default)]\n#[non_exhaustive]\npub struct VerifierPolicy {"
+        ))
+        .len(),
+        1
+    );
+    // 対象外の型の derive は拒否しない
+    assert_eq!(
+        d3(&numbered(
+            "#[derive(Default, Deserialize)]\npub struct Other;"
+        ))
+        .len(),
+        0
+    );
+}
+
+#[test]
+fn cfg_test_exclusion_does_not_truncate_the_rest() {
+    let src = "#[cfg(test)]\nmod t;\nfn real() { AllowedAlg::from_exact_name(&x) }\n";
+    assert_eq!(d2(&production_lines(src)).len(), 1);
+    let blk = "#[cfg(test)]\n#[allow(dead_code)]\nfn t() {\n    AllowedAlg::from_exact_name(&x);\n}\nfn r() {}\n";
+    assert_eq!(d2(&production_lines(blk)).len(), 0);
+    assert_eq!(production_lines(blk).len(), 1);
+}

@@ -15,7 +15,7 @@ use crate::session::kind_name;
 
 const PRIMARY_KEY: &str = "recovery_codes_code_id_key";
 
-/// 1 コード 1 行（SECR-3）。平文・可逆な形の列と時刻の列は持たない（SECR-4・AUDB-16）。
+/// 1 コード 1 行（SECR-3）。形は `D-2026-12-19-5` の (3)(a)（TASK-505）。平文・可逆な形の列と時刻の列は持たない（SECR-4・AUDB-16）。
 /// `revoked` は再発行・失効で立てる（AUDB-49）。時刻は記録の表に書く。
 pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS recovery_codes (\
     code_id bytea NOT NULL CHECK (octet_length(code_id) > 0), \
@@ -490,5 +490,72 @@ mod tests {
         assert_eq!(h.len(), 32);
         assert_eq!(h, secret_sha256(&code(&s)));
         assert_ne!(h, secret_sha256(&code(&rand_secret())));
+    }
+
+    /// SCHEMA の列定義（CONSTRAINT の句を除く）から (列名, 残りの定義) を取り出す。
+    fn schema_columns() -> Vec<(String, String)> {
+        let body = SCHEMA
+            .split_once("recovery_codes (")
+            .expect("table header")
+            .1;
+        body.split(", ")
+            .filter(|d| !d.trim_start().starts_with("CONSTRAINT"))
+            .map(|d| {
+                let (name, rest) = d.trim().split_once(' ').expect("column definition");
+                (name.to_owned(), rest.to_owned())
+            })
+            .collect()
+    }
+
+    /// SECR-4・TASK-505: 保存の列は許可の集合と完全一致で、秘密部の列は鍵なし SHA-256 の 1 つだけ。
+    /// argon2・HMAC・salt・平文の列を足すと許可の集合から外れて落ちる。
+    #[test]
+    fn schema_columns_are_exactly_the_allowed_set() {
+        let cols = schema_columns();
+        assert!(!cols.is_empty(), "column extraction must see columns");
+        let mut names: Vec<&str> = cols.iter().map(|(n, _)| n.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            [
+                "code_id",
+                "consumed",
+                "principal_id",
+                "revoked",
+                "secret_sha256"
+            ],
+            "recovery_codes columns must match the allowed set"
+        );
+        let secret = cols
+            .iter()
+            .find(|(n, _)| n == "secret_sha256")
+            .expect("secret column");
+        assert!(secret.1.starts_with("bytea"), "secret column is bytea");
+        assert!(
+            secret.1.contains("octet_length(secret_sha256) = 32"),
+            "secret column is 32 bytes"
+        );
+    }
+
+    /// SECR-4・TASK-505: 入力は秘密部のバイト列だけで、鍵・salt・識別部を混ぜない。
+    /// 同じ ring を使うため SHA-256 の実装の証明ではなく、入力の範囲だけを示す。
+    #[test]
+    fn hash_input_is_the_secret_only() {
+        let s = rand_secret();
+        let direct = ring::digest::digest(&ring::digest::SHA256, s.as_bytes());
+        assert!(
+            secret_sha256(&code(&s))[..] == *direct.as_ref(),
+            "hash input differs from the secret-only digest"
+        );
+        let other = PresentedRecoveryCode::new(
+            PrincipalId::new(vec![9; 16]).expect("principal"),
+            RecoveryCodeId::new(vec![8; 16]).expect("id"),
+            SecretString::new(s.clone()),
+        )
+        .expect("code");
+        assert!(
+            secret_sha256(&other) == secret_sha256(&code(&s)),
+            "hash depends on non-secret input"
+        );
     }
 }

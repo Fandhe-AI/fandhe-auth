@@ -170,8 +170,14 @@ fn run(alg: SigningAlg, token: &str, f: &Fakes) -> Result<SigningAlg, VerifyReje
         .map(|c| c.alg())
 }
 
+/// ヘッダの JSON に、設定の種別の `typ` を `alg` の直前へ足す（SIGN-10。`typ` の照合の試験は `typ_match_tests`）。
+fn with_typ(header_json: &str) -> String {
+    let typ = TokenKind::ALL[0].typ();
+    header_json.replacen("\"alg\"", &format!("\"typ\":\"{typ}\",\"alg\""), 1)
+}
+
 fn rs_header(kid: &str) -> String {
-    format!("{{\"alg\":\"RS256\",\"kid\":\"{kid}\"}}")
+    with_typ(&format!("{{\"alg\":\"RS256\",\"kid\":\"{kid}\"}}"))
 }
 
 #[test]
@@ -186,7 +192,7 @@ fn kid_missing_or_invalid_is_unknown_kid() {
         "{\"alg\":\"RS256\",\"kid\":\" rs-1\"}",
         "{\"alg\":\"RS256\",\"kid\":\"rs-1 \"}",
     ] {
-        let t = token_with(h, "{}", &[0x5a; 384]);
+        let t = token_with(&with_typ(h), "{}", &[0x5a; 384]);
         assert_eq!(
             run(SigningAlg::Rs256, &t, &f),
             Err(VerifyRejection::UnknownKid)
@@ -199,7 +205,7 @@ fn kid_missing_or_invalid_is_unknown_kid() {
 fn duplicate_kid_member_is_malformed() {
     let f = Fakes::new(vec![]);
     let t = token_with(
-        "{\"alg\":\"RS256\",\"kid\":\"rs-1\",\"kid\":\"rs-1\"}",
+        &with_typ("{\"alg\":\"RS256\",\"kid\":\"rs-1\",\"kid\":\"rs-1\"}"),
         "{}",
         &[0x5a; 384],
     );
@@ -232,7 +238,7 @@ fn signature_part_shape() {
 #[test]
 fn wrong_signature_length_never_reaches_port() {
     let f = Fakes::new(vec![]);
-    let es_h = "{\"alg\":\"ES256\",\"kid\":\"es-1\"}";
+    let es_h = &with_typ("{\"alg\":\"ES256\",\"kid\":\"es-1\"}");
     for n in [0usize, 63, 65] {
         let t = token_with(es_h, "{}", &vec![7; n]);
         assert_eq!(
