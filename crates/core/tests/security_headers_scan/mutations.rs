@@ -147,6 +147,32 @@ fn hs7_one_script_outside_approval_files() {
     detects(rules::hs7, "HS7", &s);
 }
 
+// HS7(b): 一覧に無いファイルが承認の型を使うと落ちる
+#[test]
+fn hs7_approval_type_used_outside_listed_files() {
+    let s = appended(OTHER, "fn f(_: &ApprovalSummary) {}");
+    let found = rules::hs7(&s);
+    assert!(
+        found
+            .iter()
+            .any(|v| v.rule == "HS7" && v.what == "承認のファイルの一覧が違う"),
+        "一覧の違いを検出しない"
+    );
+}
+
+// HS7(b): 承認のファイルがマークアップの口を使うと落ちる
+#[test]
+fn hs7_markup_entry_in_approval_file() {
+    let s = appended(SUMMARY, r#"fn f() { let _ = html_literal!("<p>"); }"#);
+    let found = rules::hs7(&s);
+    assert!(
+        found
+            .iter()
+            .any(|v| v.rule == "HS7" && v.path == SUMMARY && v.what == "html_literal"),
+        "マークアップの口を検出しない"
+    );
+}
+
 #[test]
 fn comments_test_modules_and_identifiers_are_not_violations() {
     for added in [
