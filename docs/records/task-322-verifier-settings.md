@@ -148,6 +148,7 @@
 - `thin_verifier/tests/derivation_scan.rs` に D5: `new_development` が本番の行に 0 件（陽性対照つき）。結線で `cfg(test)` を外すと落ち、人が許可リスト（`DPOL-32`）を記録して表を直すまで通らない。
 - 同じ試験に、不正な署名（偽の口が拒む文字列）で `Rejection::BadSignature` になる確かめを足した。
 - 手元の確かめ（コミットしていない）: 判定を「`localhost` を含む」に緩めると新しい試験 3 件が落ちる。実行は `cargo test -p fandhe-auth-client thin_verifier::tests::issuer_development`（緩めた版で失敗・戻した版で終了コード 0）。
+  → 2026-12-22 の注（上の文は記録した時点のもので、書き換えない）: #7468 で core の試験の値を足し、開発だけが受ける値は 13 件、両方が拒む値は 35 件になった。写しの元の関数名は client の rustdoc に書いた。判定の規則と `#[cfg(test)]` は変えておらず、2 つの実装の自動の突き合わせは無いままである。
 
 ### 3. 限界・範囲外
 

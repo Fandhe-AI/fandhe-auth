@@ -1,6 +1,7 @@
 //! 開発の構成で localhost の http の発行者だけを受ける試験（`TASK-322` 6/6。`OCL-53` の開発側）。
 //! 〔モック〕の水準で、通っても `OCL-53` を満たしたことにならない（`ACPT-7`・`CG-2`）。
-//! 判定の値は core の `oprv73_*`・`dpol32_*` の試験の値にそろえる（自動の突き合わせは無い）。
+//! 値は core の `provider_profile` の `oprv73_*`・`dpol32_development_*` と `url_syntax` の
+//! `dpol32_port_ok_boundaries` にそろえる（自動の突き合わせは無い）。
 
 use super::*;
 
@@ -28,17 +29,24 @@ fn dev(v: &str) -> Out {
 }
 
 /// 開発の入口だけが受ける（本番の入口は http を拒む）。
-const DEV_ONLY: [&str; 6] = [
+const DEV_ONLY: [&str; 13] = [
     "http://localhost",
     "http://a.localhost:3000",
     "HTTP://LOCALHOST",
     "http://LocalHost:18201/realm?x=1",
     "http://localhost:65535",
     "http://localhost:0443",
+    "http://localhost?x",
+    "http://localhost#f",
+    "http://localhost/a@b",
+    "http://a.localhost:3000/path",
+    "http://A.B.LOCALHOST",
+    "http://localhost:1",
+    "http://localhost:0065535",
 ];
 
 /// 両方の入口が拒む（開発の入口でも localhost と判定しない）。
-const BOTH_REJECT: [&str; 23] = [
+const BOTH_REJECT: [&str; 35] = [
     "http://127.0.0.1",
     "http://[::1]",
     "http://[::1]:80",
@@ -62,6 +70,18 @@ const BOTH_REJECT: [&str; 23] = [
     "ftp://localhost",
     "localhost",
     "http://",
+    "http://localhost:000",
+    "http://localhost:065536",
+    "",
+    "http://::1",
+    "http://local%68ost",
+    "http://\u{ff4c}ocalhost",
+    "http://\u{212a}localhost",
+    "http://localhost:65536",
+    "http://localhost:+80",
+    "http://localhost:8a",
+    "http://localhost: 80",
+    "http://localhost:123456",
 ];
 
 fn non_loopback_http() -> Vec<&'static str> {
@@ -98,7 +118,7 @@ fn build_policy(i: ExpectedIssuer) -> VerifierPolicy {
 #[test]
 fn ocl53_switch_table_differs_only_in_http_for_localhost() {
     for v in DEV_ONLY {
-        assert_eq!((prod(v), dev(v)), (Out::NotHttps, Out::Ok), "value={v}");
+        assert_eq!((prod(v), dev(v)), (Out::NotHttps, Out::Ok), "value={v:?}");
     }
     assert_eq!(
         (
@@ -115,8 +135,8 @@ fn ocl53_switch_table_differs_only_in_http_for_localhost() {
         (Out::Ok, Out::NotLocalhost)
     );
     for v in BOTH_REJECT {
-        assert_eq!(dev(v), Out::NotLocalhost, "value={v}");
-        assert_eq!(prod(v), Out::NotHttps, "value={v}");
+        assert_eq!(dev(v), Out::NotLocalhost, "value={v:?}");
+        assert_eq!(prod(v), Out::NotHttps, "value={v:?}");
     }
 }
 

@@ -124,7 +124,10 @@ impl ExpectedIssuer {
 }
 
 /// 発行者の URL が、scheme `http`/`https`・userinfo 無し・正しい port の localhost か。
-/// core の同名の判定と同じ規則の写し（client は core に依存できない。`LIB-16`）。
+///
+/// 写しの元は core の `provider_profile::issuer_host_is_localhost`（URL の分解は `url_syntax`。`DPOL-32`・`OPRV-73`）。
+/// client は core に依存できない（`LIB-16`）。
+/// どちらかを変えるときは、もう一方と両方の試験の値も同じ変更でそろえる。
 #[cfg(test)]
 fn issuer_host_is_localhost(iss: &str) -> bool {
     let Some((scheme, rest)) = iss.split_once("://") else {
@@ -162,6 +165,7 @@ fn issuer_host_is_localhost(iss: &str) -> bool {
 }
 
 /// port。数字だけで 1〜65535（先頭ゼロは認める）。
+/// 写しの元は core の `url_syntax::port_ok`（`DPOL-32`）。
 #[cfg(test)]
 fn port_ok(s: &str) -> bool {
     !s.is_empty()
@@ -172,6 +176,7 @@ fn port_ok(s: &str) -> bool {
 
 /// 生の host が localhost か。`localhost` か `.localhost` で終わる完全なラベルで、ASCII のみ。
 /// 末尾のドット・IP リテラル・名前の一部の一致は拒む（`OPRV-73`）。
+/// 写しの元は core の `provider_profile::is_localhost_host`（ラベルの検査は `url_syntax::host_ok`）。
 #[cfg(test)]
 fn is_localhost_host(host: &str) -> bool {
     let labels_ok = !host.is_empty()
