@@ -145,3 +145,61 @@ spec の本文は転記せず ID で引く。
 - 対照が成立しないときに失敗させる仕組みと、黙って流れなくなる形（`#[ignore]`・試験の削除・`#![cfg(unix)]`）の検知は #636。
 - 契機・周期・実行時間は #637。専用のジョブ・`make` の入口・必須チェックの登録を足すか。
 - 判定: （人が記入）
+
+## 3/4 対照が成立しないときの失敗（#636）
+
+### 1. 目的と範囲
+
+- Gate 無しの対照の攻撃が成功しなければ試験が失敗すること、対照が黙って流れなくなる形を検知することを試験にする（`CSRF-8`。関連: `CSRF-7`）。
+- 変えたのは `crates/e2e-harness/tests/` と `crates/core/tests/csrf_gate_switch_scan/` だけ。`.github/`・`Makefile`・`scripts/`・`Cargo.toml`・`Cargo.lock`・`crates/*/src/` は変えていない。`GateMode`・feature・環境変数は足していない。
+
+### 2. 基準
+
+- base: `origin/main` の `1ad6caa7`。`docs/spec` の pin: `503b0ee7826cea8a3341ec5391b6b693cd381ced`。
+
+### 3. 仕組み
+
+- 対照の照合を関数にし（応答 200・状態の変化・`Ungated` の記録の 1 件）、3 種の form で成功することと、攻撃が成功しない形（`Gated`・`Observe`・偽の Cookie）で失敗を返すことを常設の試験にした。
+- ブラウザの対照の集計を純粋な関数に切り出し、`runs = 0` と件数の欠けを失敗にした。ブラウザ無しの試験で確かめる。
+- 走査 K6（`control.rs`）: 必須の試験 6 件が `#[test]` だけの属性で最上位に 1 件ずつあり、`assert` を持ち `return` を持たないこと、内側の属性が `cfg(unix)` だけであること、ハーネスが workspace と試験の対象から外れないことを固定する。読めないときは失敗する。K6 の名前は提案で、人の確認待ち。
+
+### 4. 実行の結果（手元）
+
+| コマンド | 終了コード | 結果 |
+| --- | --- | --- |
+| `cargo test -p fandhe-auth-e2e-harness --locked --test csrf_attack_env` | 0 | 28 passed・0 failed・0 ignored（base は 25） |
+| `cargo test -p fandhe-auth-core --locked --test csrf_gate_switch_scan` | 0 | 20 passed・0 failed・0 ignored（base は 17） |
+| `make lint`・`make build`・`make check` | 0 | — |
+| `make test` | 0 | 5079 passed・0 failed・246 ignored |
+| `cargo test -p fandhe-auth-e2e-harness --locked --test chrome_csrf_attack_env -- --ignored --test-threads=1 csrf_same_site_attack_succeeds_ungated` | 0 | 1 passed（Chrome の Gate 無しの対照 10 回） |
+
+- ブラウザの試験はほかを流していない。Firefox は未検証。
+- この記録を含む PR 自身の CI は未検証。
+
+### 5. 陽性対照（〔仮想〕）
+
+手元の一時の変更で流し、各ケースの後に戻した。コミットしていない。
+
+| 一時の変更 | 流した試験 | 終了コード | 結果 |
+| --- | --- | --- | --- |
+| `Ungated` で状態を変える処理を呼ばない | `csrf_attack_env` | 101 | `same_request_is_rejected_when_gated_and_changes_state_when_ungated`・`ungated_control_succeeds_for_every_form`・`ungated_three_attacks_in_order_all_change_state` が失敗 |
+| 照合の関数が常に成功を返す | `csrf_attack_env` | 101 | `control_check_reports_failure_when_the_attack_does_not_succeed` が失敗 |
+| 対照の 1 件に `#[ignore]` | 走査 | 101 | K6 が失敗 |
+| 同上 | `csrf_attack_env` | 0 | 27 成功・1 ignored |
+| 対照の 1 件を消す | 走査 | 101 | K6 が失敗 |
+| `#![cfg(unix)]` を `#![cfg(windows)]` にする | 走査 | 101 | K6 が失敗 |
+| 同上 | `csrf_attack_env` | 0 | 0 件で成功 |
+| `csrf_attack_env.rs` を消す | 走査 | 101 | K6 が読めないとして失敗 |
+
+### 6. 受け入れ条件との対応（事実だけ）
+
+- Gate 無しの構成への攻撃が成功しない変更では、試験が失敗した（5 節の 1 行目）。
+- 対照が流れない形のうち、`#[ignore]`・削除・`cfg` の変更・ファイルの削除は走査が失敗した（5 節）。
+
+### 7. 限界と未決（人が決める）
+
+- 結果は〔仮想〕。組込み先の本番の経路・実機の確認に数えず、走査は人のレビュー（`TASK-83`）の代わりにならない（`CG-2`）。
+- 走査で捕まらない形: `Makefile`・`ci.yml` で試験を絞る変更（`--exclude`・`--skip` など）、走査自身の削除、名前と `assert` を残した中身の骨抜き、Unix 以外の環境。
+- 1/4 の 6 節の 3 形（core の Gate の単体試験の削除・`#[ignore]`・`#[test]` の欠け）は今回の範囲に入れていない。足すかは人が決める。
+- ブラウザの対照を CI に載せるか、契機・周期・実行時間は #637。専用のジョブ・必須チェックの登録を足すか。
+- 判定: （人が記入）

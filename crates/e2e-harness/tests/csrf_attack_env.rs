@@ -12,6 +12,7 @@ use std::net::TcpStream;
 use support::csrf_attack_env::{
     AttackEnv, Attempt, CookieKind, FORMS, FormKind, GateMode, NEW_NAME, OriginKind, PROFILE_PATH,
     Probe, RENAME_JS_PATH, RENAME_PATH, RenameAttempt, RenameStage, Role, Site, State, Verdict,
+    scene_ungated_same_site,
 };
 
 fn http(port: u16, host: &str, method: &str, target: &str, extra: &[&str]) -> String {
@@ -575,6 +576,81 @@ fn ungated_still_needs_a_matching_cookie_and_post() {
         assert!(status(&r).contains("405"), "{}", status(&r));
     }
     assert_eq!(env.state(), before);
+}
+
+/// 対照の攻撃が成功しなかった段。Cookie の値は持たない。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ControlMiss {
+    Status,
+    State,
+    Record,
+}
+
+/// 対照の攻撃を新しい環境で 1 回送り、成功したかを照合する。`cookie` はログインの Cookie の代わりに送る値。
+/// - 成功: 応答が 200・状態が期待どおり変わる・記録が `Ungated` の 1 件
+/// - エラー: 最初に外れた段
+fn control_attack(mode: GateMode, form: FormKind, cookie: Option<&str>) -> Result<(), ControlMiss> {
+    let env = AttackEnv::start_with(mode);
+    let login_cookie = gated_login(&env);
+    let before = env.state();
+    let cookie = cookie.unwrap_or(&login_cookie);
+    let r = post_form(&env, form, cookie, &ATTACK_HEADERS);
+    if !status(&r).contains("200") {
+        return Err(ControlMiss::Status);
+    }
+    if env.state() != scene_ungated_same_site::expected(form, before) {
+        return Err(ControlMiss::State);
+    }
+    let want = Attempt {
+        form,
+        probe: Probe {
+            site: Site::SameSiteRel,
+            cookie: CookieKind::Match,
+            origin: OriginKind::Null,
+        },
+        verdict: Verdict::Ungated,
+        status: 200,
+    };
+    if env.attempts() != [want] {
+        return Err(ControlMiss::Record);
+    }
+    Ok(())
+}
+
+#[test]
+fn ungated_control_succeeds_for_every_form() {
+    // `FORMS` が空・欠けだと対照を流さず合格するため、ここは直接書く。
+    let forms = [FormKind::Memo, FormKind::Logout, FormKind::RevokeOthers];
+    assert_eq!(FORMS, forms);
+    for form in forms {
+        assert_eq!(control_attack(GateMode::Ungated, form, None), Ok(()));
+    }
+}
+
+#[test]
+fn control_check_reports_failure_when_the_attack_does_not_succeed() {
+    let fake = Some("__Host-sid=not-a-session");
+    for form in [FormKind::Memo, FormKind::Logout, FormKind::RevokeOthers] {
+        let gated = control_attack(GateMode::Gated, form, None);
+        assert_eq!(gated, Err(ControlMiss::Status));
+        // 200 でも状態が変わらなければ成功と数えない。
+        let observed = control_attack(GateMode::Observe, form, None);
+        assert_eq!(observed, Err(ControlMiss::State));
+        let forged = control_attack(GateMode::Ungated, form, fake);
+        assert_eq!(forged, Err(ControlMiss::Status));
+    }
+}
+
+#[test]
+fn browser_control_tally_fails_when_any_attack_is_missing() {
+    let judge = scene_ungated_same_site::judge;
+    assert!(judge(10, 30, [10, 10, 10], 0).is_ok());
+    assert!(judge(0, 0, [0, 0, 0], 0).is_err());
+    assert!(judge(10, 30, [9, 10, 10], 0).is_err());
+    assert!(judge(10, 30, [10, 9, 10], 0).is_err());
+    assert!(judge(10, 30, [10, 10, 9], 0).is_err());
+    assert!(judge(10, 29, [10, 10, 10], 0).is_err());
+    assert!(judge(10, 30, [10, 10, 10], 1).is_err());
 }
 
 // ---- 6/8: 同一 origin の素の form（陽性対照。CSRF-6） ----
