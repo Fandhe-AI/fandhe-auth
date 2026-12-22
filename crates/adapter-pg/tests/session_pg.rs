@@ -86,7 +86,8 @@ async fn session_touch_and_revoke() {
             "revoked_at_ms",
             "row_id",
             "scope",
-            "session_id_sha256"
+            "session_id_sha256",
+            "session_lineage_id"
         ]
     );
     let s = rand_id();
