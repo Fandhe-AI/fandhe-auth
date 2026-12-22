@@ -31,17 +31,17 @@ pub mod refresh_coalesce;
 )]
 mod thin_verifier;
 
-// 認可コードフローの開始（TASK-320 1/8。OCL-47）。呼び出し元が付くまでは未使用。
+// 認可コードフローの開始とコールバックの照合（TASK-320。OCL-47）。呼び出し元が付くまでは未使用。
 #[cfg_attr(
     not(test),
     expect(
         dead_code,
-        reason = "wired by the callback handling and the public API (TASK-320)"
+        reason = "wired by the public API and the production ports (TASK-320, TASK-685)"
     )
 )]
 mod authorization_start;
 
-// TODO(TASK-320): コールバックの照合（state・nonce・PKCE・iss・at_hash）を実装する。
+// TODO(TASK-320): コールバックの `iss`・`at_hash` の照合と、ID トークンの検証の本体を置く。
 // TODO(TASK-538): state に結び付ける Cookie の扱いを決めて置く。
 // TODO(TASK-714): 本体のサーバー側へ依存しないことの検査を置く（LIB-16）。
 // TODO(TASK-685): compact JWS の base64url・JSON の読み取りの置き場を決めて置く。

@@ -27,14 +27,16 @@
 //! どの画面が wasm を読むか（範囲は `D-2026-12-11-1` の (3)(問1)。`CSRF-29` の前提の 3 種。`UISF-36` の行にこの答えの追記は無く、その行は今のまま効く）は本体は知らず、
 //! 画面と `ScreenScripting` の対応を選ぶのは組込み先。組込み先が選ぶ対応は `CSRF-29`（wasm を読む画面だけに足す）と
 //! `D-2026-12-11-1` の (3)(問1) を満たさなければならない（本体は対応を検査しない）。承認画面に `LoadsWebAuthnWasm` を当てない。承認画面は wasm も `fetch` も使わない（同項）。
-//! スクリプトを置くかは同 (5)(k) で未決で、置くなら `UISF-23` の期待のまま。
+//! 承認画面にはスクリプトを置かない（0 個が規則。同 (5)(k) の `TASK-772` の分への 2026-12-22 の利用者の決定。記録は #5803 の
+//! コメントで、spec への記録は未確認）。`UISF-23` の期待と CSP の要求値は変えない。組込み先が描く画面は本体から見えず、
+//! `check_response` はスクリプトの数を検査しない。TODO(#5808): 承認画面のスクリプト 0 個の検査と負の試験。
 //! `UISF-23` の承認画面にも `CSRF-29` をそのまま当てる（wasm を読む画面だけに `connect-src` を足す。
 //! `D-2026-11-29-1` の (3)(c)）。`UISF-23` の CSP の例の `connect-src 'self'` は
 //! PoC のパラメータと読む（`D-2026-11-29-1` の (3)(c)。この repo は `docs/spec` を編集しない）。
-//! フレーム・補助ヘッダの規則・欠けの検査は #5807 で足す。`frame-ancestors 'none'` を必須にしても、`UISF-22` の期待
+//! フレーム・補助ヘッダの規則・欠けの検査は `required_headers`・`check_response` が持つ。`frame-ancestors 'none'` を必須にしても、`UISF-22` の期待
 //! （ブラウザで埋め込めないこと）を満たしたことにはならない（実機の試験の追跡先は `CSRF-12`。付与の実行は組込み先）。
 //! `CSRF-24` のキャッシュのヘッダは、spec では仮称 `ResponsePolicy`（`CSRF-24` の 2026-10-30 の追記）が持つ。
-//! `SecurityHeaders` に入れるかは #5807 で人が決める。
+//! `SecurityHeaders` に入れるかは未決で人が決める（`TASK-530`）。
 //!
 //! # 型の制約の確認
 //!
@@ -190,6 +192,10 @@
 //! use fandhe_auth_core::security_headers::{ContentSecurityPolicy, SecurityHeaders, StyleSrcMode};
 //! let _ = SecurityHeaders::new(ContentSecurityPolicy::standard(StyleSrcMode::SelfOnly));
 //! ```
+
+mod response_check;
+
+pub use response_check::{HeaderRuleError, ScreenHeader};
 
 /// 画面がブラウザ側の WebAuthn の wasm を読むか。
 ///
@@ -534,7 +540,7 @@ impl ReferrerPolicy {
 /// 認証の画面の応答が満たすヘッダの要求値（仮称）。
 ///
 /// フィールドは private。作る経路は、検査済みの `ContentSecurityPolicy` を受ける `new` だけ。
-/// 他のヘッダの規則・欠けの検査は #5807 で足す。wasm の画面の例外は `ContentSecurityPolicy::for_screen` が持つ（#5806）。付与の実行は組込み先。
+/// 応答の検査は `check_response`。wasm の画面の例外は `ContentSecurityPolicy::for_screen` が持つ。付与の実行は組込み先。
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SecurityHeaders {
@@ -581,4 +587,4 @@ impl SecurityHeaders {
     }
 }
 
-// TODO(#5807): フレームのヘッダとその他のヘッダの規則（UISF-36）。
+// TODO(TASK-530): Cache-Control・Vary（CSRF-24・UISF-36）をどの型が持つかは人が決める。
