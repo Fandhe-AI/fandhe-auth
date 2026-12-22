@@ -1013,7 +1013,7 @@ const STRUCTURAL: [&str; 62] = [
 ];
 
 // 外部 crate・std の名前の分類（`(名前, 運ぶか, 理由)`）。中身が見えない型は理由に書く。
-const EXTERNAL: [(&str, bool, &str); 40] = [
+const EXTERNAL: [(&str, bool, &str); 41] = [
     (
         "AdminOperationEffect",
         false,
@@ -1086,6 +1086,11 @@ const EXTERNAL: [(&str, bool, &str); 40] = [
     ),
     (
         "HostAuthorizer",
+        false,
+        "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
+    ),
+    (
+        "IdTokenVerifyPort",
         false,
         "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
     ),
