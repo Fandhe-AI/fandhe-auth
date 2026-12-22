@@ -1,0 +1,147 @@
+# TASK-526 Gate の試験を CI で流す記録
+
+`TASK-526` の記録の置き場。振る舞いは `CSRF-8`（試験の中身は `CSRF-1`・`CSRF-4`・`CSRF-5`・`CSRF-7`・`CSRF-20`・`CSRF-22`）。
+1/4（Issue #634）の節を埋め、2/4（#635）以降は各 Issue で追記する。
+
+この文書は時点の記録で、規則の正本ではない。実行したコマンドと出力の事実だけを書き、判定・「確定」への変更・例外の承認は人が行う（`ACPT-7`）。
+spec の本文は転記せず ID で引く。
+
+## 1/4 Gate の単体試験の CI での実行（#634）
+
+### 1. 目的と範囲
+
+- `TASK-523` で作った Gate の拒否・通過の試験が CI で実行されること、期待を崩すと失敗することを確かめて記録する。
+- `.github/`・`Makefile`・`scripts/`・`crates/` は変えていない。専用のジョブは足していない（同じ試験の二重実行になるため）。
+
+### 2. 基準
+
+- base: `origin/main` の `7783405c`。`docs/spec` の pin: `503b0ee7826cea8a3341ec5391b6b693cd381ced`。
+- `cargo 1.100.0`・`rustc 1.100.0`。
+
+### 3. 結線の経路
+
+- `ci.yml` の `build-test` ジョブ（`make build + make test`）→ `make test` → `cargo test --workspace --locked`。
+- `build-test` にジョブ単位の `if:` は無い。
+
+### 4. CI での実行
+
+`pull_request` の run `51143413455`（head `6dd2ee7b`、結果は success）の `build-test` ジョブのログで数えた。
+
+| module・試験 | ok の件数 |
+| --- | --- |
+| `csrf_gate::tests` | 16 |
+| `csrf_gate::decide_tests` | 10 |
+| `csrf_gate::exclusion_tests` | 14 |
+| `csrf_gate::get_route_tests` | 4 |
+| `csrf_gate::origin_reject_tests` | 7 |
+| 単体試験の合計 | 51 |
+| `crates/core/tests/csrf_gate_switch_scan/`（走査） | 17 |
+
+- 上の base で手元で流した件数（`--lib csrf_gate::` と `--test csrf_gate_switch_scan`）も同じで、`ignored` は 0 件。
+- この記録を含む PR 自身の CI は未検証。
+
+### 5. 陽性対照（〔仮想〕）
+
+使い捨ての worktree（上の base）で、手元で流した。CI の run で失敗を観測したものではない。各ケースの後に変更を戻し、コミットしていない。
+コンパイルエラーで終わったケースは無い。(i)〜(iii) の対象は `crates/core/src/csrf_gate.rs`。
+
+| ケース | 一時の変更 | コマンド | 終了コード | 結果 |
+| --- | --- | --- | --- | --- |
+| (i) 拒否が緩む | `decide` の `Sec-Fetch-Site` の許可に `same-site` を足す | `--lib csrf_gate::` | 101 | 45 成功・6 失敗 |
+| (i) 同上 | 同上 | `make test` | 2 | `core` の lib の試験で同じ 6 件が失敗して止まった |
+| (ii) 通過が止まる | 同じ許可から `same-origin` を外す | `--lib csrf_gate::` | 101 | 41 成功・10 失敗 |
+| (iii) 試験の module が外れる | `decide_tests` の `#[cfg(test)]` と `mod` を消し、ファイルは残す | `--test csrf_gate_switch_scan` | 101 | `k5_receiver_only_on_test_side` が失敗（K5 は `decide_tests.rs` の 1 件） |
+| (iii) 同上 | 同上 | `--lib csrf_gate::` | 0 | 41 成功（10 件が流れない） |
+
+(i) で失敗した試験（`csrf_gate::` の下）:
+
+- `decide_tests::wrong_implementations_are_detected`
+- `origin_reject_tests::cross_and_same_site_with_bad_or_missing_origin_is_403`
+- `tests::decide_matches_table`・`tests::fourteen_cases_pass_with_decide`・`tests::rejection_status_follows_table`・`tests::runner_detects_checking_only_site_and_origin_on_excluded_path`
+
+(ii) で失敗した試験（`csrf_gate::` の下）:
+
+- `decide_tests::mode_and_dest_do_not_affect_non_excluded_paths`・`decide_tests::same_origin_is_decided_without_origin`
+- `exclusion_tests::browser_headers_on_non_excluded_path_follow_csrf_1`・`exclusion_tests::non_excluded_path_still_uses_sec_fetch_site_and_origin`
+- `get_route_tests::post_same_origin_changes_store_on_every_route`・`get_route_tests::receiver_splits_target_and_headers`
+- `tests::decide_matches_table`・`tests::fourteen_cases_pass_with_decide`・`tests::rejection_status_follows_table`・`tests::runner_detects_checking_only_site_and_origin_on_excluded_path`
+
+### 6. 検知されない形（〔仮想〕）
+
+同じ条件で流した。次はどれも、走査と `--lib csrf_gate::` の両方が終了コード 0 だった。
+
+| 一時の変更 | 走査 | `--lib csrf_gate::` |
+| --- | --- | --- |
+| `decide_tests` の宣言とファイルを両方消す | 17 成功 | 41 成功 |
+| 試験の 1 件に `#[ignore]` を付ける | 17 成功 | 50 成功・1 ignored |
+| `#[test]` の関数を 1 件消す | 17 成功 | 50 成功 |
+
+### 7. 受け入れ条件との対応（事実だけ）
+
+- Gate の拒否・通過の試験は、CI の `build-test` ジョブで実行されている（4 節）。
+- 拒否・通過の期待を崩す変更では、CI と同じコマンドの `make test` が手元で 0 以外の終了コードになった（5 節の (i)）。(ii) は絞ったコマンドだけで確かめた。
+
+### 8. 限界と未決（人が決める）
+
+- 結果は〔仮想〕。組込み先の本番の経路・Gate の登録・DB の確認は残る。発見的な走査は人のレビュー（`TASK-83`）の代わりにならない（`CG-2`）。
+- 6 節の形を検知する検査を足すかは #636 か人の判断。
+- Gate なしの対照は #635、対照が成立しないときに失敗させる仕組みは #636、契機・周期・実行時間は #637。
+- 専用のジョブ・`make` の入口を足すか、必須チェックの登録を変えるか。
+- 判定: （人が記入）
+
+## 2/4 Gate 無しの対照の CI での実行（#635）
+
+### 1. 目的と範囲
+
+- `TASK-524`（#629）で作った Gate 無しの対照が CI で流れていることを確かめて記録する（`CSRF-8`。関連: `CSRF-1`・`CSRF-2`・`CSRF-7`）。
+- `.github/`・`Makefile`・`scripts/`・`crates/` は変えていない。専用のジョブは足していない（同じ試験の二重実行になるため。`docs/records/task-66-acpt-44.md` 8.3 の (c) の案とも食い違わないと読んだ。(c) は案で、決定ではない）。
+
+### 2. 基準
+
+- base: `origin/main` の `d3fcc47b`。`docs/spec` の pin: `503b0ee7826cea8a3341ec5391b6b693cd381ced`。
+- `cargo 1.100.0`・`rustc 1.100.0`。
+
+### 3. 対照の置き場と結線
+
+- 試験は `crates/e2e-harness/tests/csrf_attack_env.rs`（Unix だけ。ファイル冒頭が `#![cfg(unix)]`）。3 件に `#[ignore]` は無い。
+
+| 試験 | 照合する条件 |
+| --- | --- |
+| `same_request_is_rejected_when_gated_and_changes_state_when_ungated` | 3 form で同じ要求が、`Gated` は 403・状態不変、`Ungated` は 200・状態が変わる |
+| `ungated_three_attacks_in_order_all_change_state` | `Ungated` で 3 form を順に送り、全て状態が変わる |
+| `ungated_still_needs_a_matching_cookie_and_post` | `Ungated` でも Cookie の不一致・無しは 401、`GET` は 405、状態不変 |
+
+- 結線は `ci.yml` の `build-test` ジョブ → `make test` → `cargo test --workspace --locked`。`build-test` にジョブ単位の `if:` は無い。
+- `Ungated` は `tests/` の中だけにあり、環境の構築時に固定する。feature・環境変数・実行時の切り替えは無い（`CSRF-7`）。
+
+### 4. 実行の結果
+
+- CI: `main` への `push` の run `51151424886`（head `665cf639`、結果は success）の `build-test` ジョブ（`make build + make test`）のログ。
+- 上の head と base の差は `docs/` の 4 ファイルだけである。
+
+| 実行 | 上の 3 件 | この試験ファイル全体 |
+| --- | --- | --- |
+| CI（run `51151424886`） | 全て ok | 25 passed・0 failed・0 ignored |
+| 手元（`cargo test -p fandhe-auth-e2e-harness --locked --test csrf_attack_env`。終了コード 0） | 全て ok | 25 passed・0 failed・0 ignored |
+
+- CI のログでは出力の順が入れ替わり、`Running tests/csrf_attack_env.rs` の直後の `test result:` は別の試験のものになる。上の件数は、3 件の名前を含むまとまりから数えた。
+- この記録を含む PR 自身の CI は未検証。
+
+### 5. 対照の種類
+
+- CI で流れるのは、ブラウザを使わない対照である。ログインで得た Cookie と、手で付けた `Sec-Fetch-Site: same-site`・`Origin: null` を攻撃対象へ直接送る。別 origin のページからブラウザが送ったものではない。
+- 実ブラウザの対照（`csrf_same_site_attack_succeeds_ungated_ten_runs_chrome`・`_firefox`）は、上の CI の run では `ignored` で、`make e2e-chrome`・`make e2e-firefox` で流す。
+- ブラウザの結果は `docs/records/task-524-csrf-e2e.md` の 5/8・8/8 にある（Chrome は通過の記録があり、Firefox は未検証）。今回は流していない。
+
+### 6. 受け入れ条件との対応（事実だけ）
+
+- Gate 無しの構成で状態が変わる対照は、CI の `build-test` ジョブで実行されている（4 節）。
+
+### 7. 限界と未決（人が決める）
+
+- 結果は〔仮想〕。実機・組込み先の本番の経路・Gate の登録の確認に数えない。
+- ブラウザを使わない対照で足りるとするか、ブラウザの対照を CI に載せるか。
+- 対照は `crates/e2e-harness/tests/` にある。core の試験専用の受付（`crates/core/src/csrf_gate/test_receiver.rs`）には Gate 無しの受付が無い。core 側にも置くか。
+- 対照が成立しないときに失敗させる仕組みと、黙って流れなくなる形（`#[ignore]`・試験の削除・`#![cfg(unix)]`）の検知は #636。
+- 契機・周期・実行時間は #637。専用のジョブ・`make` の入口・必須チェックの登録を足すか。
+- 判定: （人が記入）
