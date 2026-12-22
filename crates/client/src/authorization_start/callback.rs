@@ -116,6 +116,8 @@ pub(crate) enum CodeExchangeFailed {
 ///
 /// 実装の義務（型では保証できない）: `token_endpoint` だけへ POST の本文で送る（URL に載せない）・
 /// TLS を検証しリダイレクトを追わない・有限の時間で返す・値を保持も記録もしない。
+/// 信頼する CA は設定で渡されたものだけにし、OS の信頼ストアは使わない
+/// （`HOST-7` の (1)・`DPOL-46`。どちらもこの口を名指ししていないので、同じ条件を当てる読み）。
 // TODO(TASK-685): 本番の実装。クライアント認証は TASK-323。
 pub(crate) trait CodeExchangePort {
     fn exchange(
