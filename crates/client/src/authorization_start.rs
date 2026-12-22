@@ -18,12 +18,13 @@ use std::fmt;
 use fandhe_auth_secret::SecretString;
 
 use crate::thin_verifier::ExpectedIssuer;
-use provider_metadata::{ProviderMetadataSource, VerifiedMetadata, https_authority};
+use provider_metadata::{ProviderMetadataSource, VerifiedMetadata, is_https_url};
 use request_values::{CodeVerifier, Nonce, RandomSource, RequestState, Sha256Port, code_challenge};
 
 /// 設定の不正。値は運ばない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SettingsRejected {
+    Issuer,
     ClientId,
     RedirectUri,
     Scopes,
@@ -39,9 +40,9 @@ pub(crate) struct AuthorizationSettings {
 }
 
 impl AuthorizationSettings {
+    /// - `issuer`: [`is_https_url`] を満たし、query・fragment なし（取得の宛先になる）
     /// - `client_id`: 非空で制御文字なし
-    /// - `redirect_uri`: `https` の絶対 URL。userinfo・fragment・空白・非 ASCII なし
-    ///   （userinfo は認可要求の URL の query に載り、紛らわしい host にもなる）
+    /// - `redirect_uri`: [`is_https_url`] を満たし、fragment なし
     /// - `scopes`: `openid` を含み、重複なしの RFC 6749 の scope-token
     pub(crate) fn new(
         issuer: ExpectedIssuer,
@@ -49,13 +50,15 @@ impl AuthorizationSettings {
         redirect_uri: impl Into<String>,
         scopes: Vec<String>,
     ) -> Result<Self, SettingsRejected> {
+        if !is_https_url(issuer.as_str()) || issuer.as_str().contains(['?', '#']) {
+            return Err(SettingsRejected::Issuer);
+        }
         let client_id = client_id.into();
         if client_id.is_empty() || client_id.chars().any(char::is_control) {
             return Err(SettingsRejected::ClientId);
         }
         let redirect_uri = redirect_uri.into();
-        let plain_authority = https_authority(&redirect_uri).is_some_and(|a| !a.contains('@'));
-        if !plain_authority || redirect_uri.contains('#') {
+        if !is_https_url(&redirect_uri) || redirect_uri.contains('#') {
             return Err(SettingsRejected::RedirectUri);
         }
         let token = |s: &String| {

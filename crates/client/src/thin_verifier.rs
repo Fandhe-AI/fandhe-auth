@@ -170,9 +170,8 @@ fn issuer_host_is_localhost(iss: &str) -> bool {
 }
 
 /// port。数字だけで 1〜65535（先頭ゼロは認める）。
-/// 写しの元は core の `url_syntax::port_ok`（`DPOL-32`）。
-#[cfg(test)]
-fn port_ok(s: &str) -> bool {
+/// 写しの元は core の `url_syntax::port_ok`（`DPOL-32`）。開始の URL の検査も使う。
+pub(crate) fn port_ok(s: &str) -> bool {
     !s.is_empty()
         && s.bytes().all(|b| b.is_ascii_digit())
         && s.trim_start_matches('0').len() <= 5

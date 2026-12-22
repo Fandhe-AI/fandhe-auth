@@ -202,6 +202,13 @@ fn unsafe_authorization_endpoints_are_rejected() {
         "https://issuer.example\\@other.example/authorize",
         "https://issuér.example/authorize",
         "/authorize",
+        "https://issuer.example:99999/authorize",
+        "https://issuer.example:0/authorize",
+        "https://issuer.example:/authorize",
+        "https://issuer.example:abc/authorize",
+        "https://a\"b<c>/authorize",
+        "https://[/authorize",
+        "https://[::1]/authorize",
     ] {
         let reply = ProviderMetadata {
             authorization_endpoint: endpoint.to_owned(),
@@ -213,6 +220,16 @@ fn unsafe_authorization_endpoints_are_rejected() {
             "{endpoint:?}"
         );
     }
+}
+
+// 読み: port の付いた endpoint は受ける（拒否の陽性対照）。
+#[test]
+fn authorization_endpoint_with_a_port_is_accepted() {
+    let reply = ProviderMetadata {
+        authorization_endpoint: "https://issuer.example:8443/authorize".to_owned(),
+        ..metadata()
+    };
+    assert!(starter_from(Ok(reply)).is_ok());
 }
 
 // OCL-47: PKCE を使う。`S256` の広告を必須にするのは読み。
@@ -360,6 +377,13 @@ fn invalid_settings_are_rejected() {
         "https://rp.example\\callback",
         "https://user@rp.example/callback",
         "https://rp.example@other.example/callback",
+        "https://rp.example:99999/callback",
+        "https://rp.example:0/callback",
+        "https://rp.example:/callback",
+        "https://rp.example:abc/callback",
+        "https://a\"b<c>/callback",
+        "https://[/callback",
+        "https://[::1]/callback",
     ] {
         assert_eq!(
             settings_with("a", redirect, openid).unwrap_err(),
@@ -383,8 +407,40 @@ fn invalid_settings_are_rejected() {
         );
     }
     assert!(settings_with("a", CALLBACK, openid).is_ok());
+    assert!(settings_with("a", "https://rp.example:8443/callback", openid).is_ok());
     // `@` は authority だけで見る。
     assert!(settings_with("a", "https://rp.example/cb@x?to=a@b", openid).is_ok());
+}
+
+// 読み: 取得の宛先になる発行者は、設定の時点で使えない形を拒む。
+#[test]
+fn unusable_issuers_are_rejected() {
+    let build = |value: &str| {
+        let issuer = ExpectedIssuer::new(value).unwrap();
+        AuthorizationSettings::new(issuer, "a", CALLBACK, scopes(&["openid"]))
+    };
+    for issuer in [
+        "https://user@issuer.example",
+        "https://issuer.example?x=1",
+        "https://issuer.example#f",
+        "https://issuer.example/a b",
+        "https://issuér.example",
+        "https://issuer.example\\@other.example",
+        "https://issuer.example:99999",
+        "https://issuer.example:abc",
+        "https://a\"b<c>",
+        "https://[",
+        "https:///path",
+    ] {
+        assert_eq!(
+            build(issuer).unwrap_err(),
+            SettingsRejected::Issuer,
+            "{issuer:?}"
+        );
+    }
+    for issuer in [ISSUER, "https://issuer.example:8443/tenant/a"] {
+        assert!(build(issuer).is_ok(), "{issuer}");
+    }
 }
 
 // SECR-11: 整形の出力に値を出さない。
