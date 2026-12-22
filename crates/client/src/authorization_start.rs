@@ -40,7 +40,8 @@ pub(crate) struct AuthorizationSettings {
 
 impl AuthorizationSettings {
     /// - `client_id`: 非空で制御文字なし
-    /// - `redirect_uri`: `https` の絶対 URL。fragment・空白・非 ASCII なし
+    /// - `redirect_uri`: `https` の絶対 URL。userinfo・fragment・空白・非 ASCII なし
+    ///   （userinfo は認可要求の URL の query に載り、紛らわしい host にもなる）
     /// - `scopes`: `openid` を含み、重複なしの RFC 6749 の scope-token
     pub(crate) fn new(
         issuer: ExpectedIssuer,
@@ -53,7 +54,8 @@ impl AuthorizationSettings {
             return Err(SettingsRejected::ClientId);
         }
         let redirect_uri = redirect_uri.into();
-        if https_authority(&redirect_uri).is_none() || redirect_uri.contains('#') {
+        let plain_authority = https_authority(&redirect_uri).is_some_and(|a| !a.contains('@'));
+        if !plain_authority || redirect_uri.contains('#') {
             return Err(SettingsRejected::RedirectUri);
         }
         let token = |s: &String| {

@@ -1,3 +1,6 @@
+//! 認可の開始の試験（`OCL-47` の開始側・`OCL-59` の (a) の土台）。全て偽の口〔モック〕。
+//! ID の無いコメントの「読み」は、行に明記が無い安全側の扱い。通っても満たしたことにならない（`ACPT-7`・`CG-2`）。
+
 use std::collections::HashSet;
 use std::future::Future;
 use std::pin::pin;
@@ -140,6 +143,7 @@ fn query(url: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+// OCL-47: RP は discovery から始める。
 #[test]
 fn metadata_is_fetched_for_the_configured_issuer() {
     let source = source(Ok(metadata()));
@@ -151,6 +155,7 @@ fn metadata_is_fetched_for_the_configured_issuer() {
     assert_eq!(*source.asked.lock().unwrap(), [ISSUER]);
 }
 
+// OCL-47: discovery が取れなければ開始しない（読み）。
 #[test]
 fn fetch_failure_makes_no_starter() {
     assert_eq!(
@@ -159,6 +164,7 @@ fn fetch_failure_makes_no_starter() {
     );
 }
 
+// OCL-47: discovery の発行者の一致。正規化しないのは読み。
 #[test]
 fn issuer_must_match_byte_for_byte() {
     for issuer in [
@@ -180,6 +186,7 @@ fn issuer_must_match_byte_for_byte() {
     }
 }
 
+// 読み: endpoint は userinfo・query・fragment の無い `https` だけ。
 #[test]
 fn unsafe_authorization_endpoints_are_rejected() {
     for endpoint in [
@@ -208,6 +215,7 @@ fn unsafe_authorization_endpoints_are_rejected() {
     }
 }
 
+// OCL-47: PKCE を使う。`S256` の広告を必須にするのは読み。
 #[test]
 fn s256_must_be_advertised() {
     for methods in [&[][..], &["plain"][..], &["s256"][..]] {
@@ -223,6 +231,7 @@ fn s256_must_be_advertised() {
     }
 }
 
+// OCL-47・OCL-59 の (a): 認可要求ごとに crate が 3 つの値を新しく作る。
 #[test]
 fn every_request_gets_new_values() {
     const N: usize = 100;
@@ -243,6 +252,7 @@ fn every_request_gets_new_values() {
     assert_eq!(random.calls.load(Ordering::SeqCst), 3 * N);
 }
 
+// OCL-47: 新しい値を作れなければ認可要求を返さない（読み）。
 #[test]
 fn random_failure_at_any_value_returns_nothing() {
     for fail_at in 1..=3 {
@@ -260,6 +270,7 @@ fn random_failure_at_any_value_returns_nothing() {
     }
 }
 
+// OCL-47: 認可要求に載る値と、照合用に残す値が同じ。
 #[test]
 fn url_carries_each_parameter_once_and_matches_the_pending_values() {
     let sha = FakeSha::default();
@@ -290,6 +301,7 @@ fn url_carries_each_parameter_once_and_matches_the_pending_values() {
     assert_eq!(sha.calls.load(Ordering::SeqCst), 1);
 }
 
+// 読み: 設定の値で認可要求の引数を増やせない。
 #[test]
 fn configured_values_cannot_add_parameters() {
     let client_id = "a&state=x %=#+é";
@@ -311,6 +323,7 @@ fn configured_values_cannot_add_parameters() {
     assert_eq!(params[4].1, started.pending.state.expose());
 }
 
+// OCL-47: PKCE の `code_challenge` の符号化。
 #[test]
 fn base64url_has_no_padding_and_uses_the_url_alphabet() {
     assert_eq!(base64url(&[0; 32]), "A".repeat(43));
@@ -318,8 +331,13 @@ fn base64url_has_no_padding_and_uses_the_url_alphabet() {
     assert_eq!(base64url(&[0xfb]), "-w");
     assert_eq!(base64url(&[0, 0]), "AAA");
     assert_eq!(base64url(&[0, 0, 0]), "AAAA");
+    // バイトの順と区切りを、値が混ざる入力で確かめる。
+    assert_eq!(base64url(&[1, 2]), "AQI");
+    assert_eq!(base64url(&[1, 2, 3, 4]), "AQIDBA");
+    assert_eq!(base64url(&[1, 2, 3, 4, 5, 6]), "AQIDBAUG");
 }
 
+// 読み: 使えない・紛らわしい登録の設定は受けない。
 #[test]
 fn invalid_settings_are_rejected() {
     use SettingsRejected::{ClientId, RedirectUri, Scopes};
@@ -340,6 +358,8 @@ fn invalid_settings_are_rejected() {
         "https://rp.example/call back",
         "https://rp.example/callbáck",
         "https://rp.example\\callback",
+        "https://user@rp.example/callback",
+        "https://rp.example@other.example/callback",
     ] {
         assert_eq!(
             settings_with("a", redirect, openid).unwrap_err(),
@@ -363,8 +383,11 @@ fn invalid_settings_are_rejected() {
         );
     }
     assert!(settings_with("a", CALLBACK, openid).is_ok());
+    // `@` は authority だけで見る。
+    assert!(settings_with("a", "https://rp.example/cb@x?to=a@b", openid).is_ok());
 }
 
+// SECR-11・SECR-12: 整形の出力に値を出さない。
 #[test]
 fn debug_output_has_no_values() {
     let started = starter()
