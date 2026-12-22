@@ -85,6 +85,20 @@ fn aaud_29_rewrite_after_transfer_is_mismatch() {
 }
 
 #[test]
+fn aaud_29_column_only_rewrite_is_mismatch() {
+    // 転送の後と前の両方。前でも、転送待ちのバイト列が元のままなら見つかる。
+    for transfer_first in [true, false] {
+        let (s, n) = seeded();
+        if transfer_first {
+            s.transfer();
+        }
+        s.admin_rewrite_columns(1, &rewritten(1));
+        s.transfer();
+        assert_eq!(summary(&s), (n, 0, vec![(1, Mismatch)]));
+    }
+}
+
+#[test]
 fn aaud_29_removal_after_transfer_is_missing_in_store() {
     for key_from_end in [3, 1] {
         let (s, n) = seeded();

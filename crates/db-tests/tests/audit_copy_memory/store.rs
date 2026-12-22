@@ -142,6 +142,11 @@ impl MemoryAuditCopy {
         *self.state().rows.get_mut(&key).expect("row") = Row::of(entry);
     }
 
+    /// 行の欄だけを差し替え、転送待ちのバイト列は変えない。
+    pub fn admin_rewrite_columns(&self, key: u64, entry: &NewAuditEntry) {
+        self.state().rows.get_mut(&key).expect("row").columns = Row::of(entry).columns;
+    }
+
     pub fn admin_corrupt(&self, key: u64) {
         self.state().rows.get_mut(&key).expect("row").columns = Columns::Unreadable;
     }
