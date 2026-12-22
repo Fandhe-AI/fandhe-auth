@@ -175,7 +175,7 @@ git grep -nE '\$[0-9]+(::[a-z]+)? *[<>]|[<>]=? *\$[0-9]' -- crates/adapter-pg/sr
 | `auth_code.rs` | `EXCHANGE` | AUDB-10・AUDB-11・AUDB-48・AUDB-16・OPRV-32 | ADB-3・ADB-8 |
 | `credential.rs` | `UPDATE_SIGN_COUNT` | AUDB-54・PKEY-31 | AUDB-45（ADB の行なし） |
 | `device_request.rs` | `RELEASE_EXPIRED`・`TRANSITION` | — | ADB-5・ADB-8 |
-| `flow_state.rs` | `CONSUME` | SECR-30・SECR-33 | AUDB-73（ADB の行なし） |
+| `flow_state.rs` | `CONSUME` | AUDB-2・SECR-30・SECR-33 | AUDB-73（ADB の行なし） |
 | `invitation.rs` | `CONSUME`・`CONSUME_REINVITATION` | AUDB-2・AUDB-15・LIFE-18・IDLK-26・LIFE-5 | ADB-6・ADB-8 |
 | `pending_authz.rs` | `INSERT_IF_ROOM`・`RESUME`・`PURGE` | — | AUDB-48（ADB の行なし） |
 | `recovery_flow.rs` | `MARK_USED` | AUDB-2・AUDB-15・AUDB-16 | AUDB-54（ADB の行なし） |
@@ -184,7 +184,7 @@ git grep -nE '\$[0-9]+(::[a-z]+)? *[<>]|[<>]=? *\$[0-9]' -- crates/adapter-pg/sr
 | `token.rs` | `CONSUME` | AUDB-2・AUDB-16・AUDB-19・AUDB-33・AUDB-48・AUDB-55 | ADB-9・ADB-11 |
 | `webauthn_state.rs` | `CONSUME` | — | ADB-2・ADB-8 |
 
-- 相手側で使えない位置に当たるかの分類はしていない（人が決める）。`count(*)` の比較・`<>`・符号カウンタの比較も混ざる。
+- 相手側で使えない位置に当たるかの分類はしていない（人が決める）。`count(*)` の比較・`<>`・署名カウンタの比較も混ざる。
 - ADB の行に出ない契約（AUDB-45・AUDB-48・AUDB-54・AUDB-73）にも同じ書き方がある。これらも満たしたとは書かない。上の該当の表に加えるかは人が決める。
 - ADB-4 は、復旧コードの参照実装（`recovery_code.rs`）に当たりが無いが、spec の表に従って該当の表に残す。当たりが無いことを充足の根拠にしない。
 - 見ないもの: 試験コードの SQL、`GREATEST` などの関数の引数、`SET`・`VALUES`・等価の `$n`。
@@ -194,7 +194,7 @@ git grep -nE '\$[0-9]+(::[a-z]+)? *[<>]|[<>]=? *\$[0-9]' -- crates/adapter-pg/sr
 | 確かめること | コマンド | 終了コードと結果 |
 | --- | --- | --- |
 | 値を埋め込む回避策 | `make sql-embed` | 0（`Q1=0 Q2=0 Q3=0 Q4=0`） |
-| 満たしたことにした記述 | `git grep -n -i 'fandhe-db' -- . ':!docs/spec' ':!.agents' ':!.claude/skills'` | 0（82 行。`fandhe-db` で契約を満たしたと書いた箇所は 0 件） |
+| 満たしたことにした記述 | `git grep -n -i 'fandhe-db' -- . ':!docs/spec' ':!.agents' ':!.claude/skills'` | 0（83 行。`fandhe-db` で契約を満たしたと書いた箇所は 0 件） |
 | 相手側の ID の接頭辞 | `git grep -n 'fandhe-db:TASK-' -- . ':!docs/spec' ':!.agents' ':!.claude/skills'` | 0（28 行） |
 | 同上（番号からの拾い） | `git grep -n -E 'TASK-3(3[3-9]\|4[01])\b' -- docs/records/task-632-sql-embed.md` | 0（当たる行はすべて `fandhe-db:` 付き） |
 | 判定表が未記入のまま | `git diff --stat origin/main -- docs/records/task-628-relax-check.md` | 0（出力は空） |
@@ -207,6 +207,7 @@ git grep -nE '\$[0-9]+(::[a-z]+)? *[<>]|[<>]=? *\$[0-9]' -- crates/adapter-pg/sr
 - `fandhe-db` 向けの実装の枠は作らず（`D-2026-12-19-2` の (3)(b)(iv)）、実行は組込み先の担当。`fandhe-db` での実測は無い。
 - `TASK-628` を前提に持つタスク（`TASK-632` を含む）の扱いは未決（`D-2026-12-19-2` の (5)(c)。決める人は利用者）。
 - spec の中の食い違い: `01-brainstorm.md` の外部依存の表の `$n` の行は ADB-10 を含み ADB-11 を含まないが、行ごとの表では ADB-11 が ADB-2 と同じ待ちを持つ。上の表は行ごとの表に従った（Claude の読み）。どちらに揃えるかは人が決める。
+- この記録は `AUDB-44`・`AUDB-6` を満たした・確定したとするものではなく、PostgreSQL の参照実装の合格を `fandhe-db` が契約を満たす根拠にしない（ACPT-7・`AUDB-6`）。
 - 節の形と「扱い」の語の使い方は Claude の案で、採否は人が決める。DB を使う試験、`make lint`・`make test` は流していない。
 
 判定: （人が記入）
