@@ -14,6 +14,7 @@ use super::*;
 
 const ISSUER: &str = "https://issuer.example";
 const ENDPOINT: &str = "https://issuer.example/authorize";
+const TOKEN_ENDPOINT: &str = "https://issuer.example/token";
 const CALLBACK: &str = "https://rp.example/callback";
 
 /// 待たない future だけを駆動する。
@@ -80,6 +81,7 @@ fn metadata() -> ProviderMetadata {
     ProviderMetadata {
         issuer: ISSUER.to_owned(),
         authorization_endpoint: ENDPOINT.to_owned(),
+        token_endpoint: TOKEN_ENDPOINT.to_owned(),
         code_challenge_methods: vec!["plain".to_owned(), "S256".to_owned()],
     }
 }
@@ -222,6 +224,30 @@ fn unsafe_authorization_endpoints_are_rejected() {
     }
 }
 
+// 読み: コードと `code_verifier` の送り先も同じ基準で検査する。
+#[test]
+fn unsafe_token_endpoints_are_rejected() {
+    for endpoint in [
+        "",
+        "http://issuer.example/token",
+        "https://user@issuer.example/token",
+        "https://issuer.example/token?a=b",
+        "https://issuer.example/token#f",
+        "https://issuer.example\\@other.example/token",
+        "https://issuer.example:0/token",
+    ] {
+        let reply = ProviderMetadata {
+            token_endpoint: endpoint.to_owned(),
+            ..metadata()
+        };
+        assert_eq!(
+            starter_from(Ok(reply)).unwrap_err(),
+            StartRejected::TokenEndpointInvalid,
+            "{endpoint:?}"
+        );
+    }
+}
+
 // 読み: port の付いた endpoint は受ける（拒否の陽性対照）。
 #[test]
 fn authorization_endpoint_with_a_port_is_accepted() {
@@ -314,6 +340,7 @@ fn url_carries_each_parameter_once_and_matches_the_pending_values() {
     assert_eq!(pending.issuer.as_str(), ISSUER);
     assert_eq!(pending.client_id, "client-a");
     assert_eq!(pending.redirect_uri, CALLBACK);
+    assert_eq!(pending.token_endpoint, TOKEN_ENDPOINT);
     assert!(!url.contains(pending.code_verifier.expose()));
     assert_eq!(sha.calls.load(Ordering::SeqCst), 1);
 }
@@ -352,6 +379,28 @@ fn base64url_has_no_padding_and_uses_the_url_alphabet() {
     assert_eq!(base64url(&[1, 2]), "AQI");
     assert_eq!(base64url(&[1, 2, 3, 4]), "AQIDBA");
     assert_eq!(base64url(&[1, 2, 3, 4, 5, 6]), "AQIDBAUG");
+}
+
+// core と同一の対照表（`base64url_cases.txt`）と突き合わせる。表の同一性は core の結合試験が確かめる。
+#[test]
+fn base64url_matches_the_shared_table() {
+    let mut rows = 0;
+    for line in include_str!("base64url_cases.txt").lines() {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (hex, want) = line
+            .split_once(' ')
+            .unwrap_or_else(|| panic!("bad row: {line}"));
+        assert!(hex.len().is_multiple_of(2), "odd hex: {line}");
+        let input: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("hex"))
+            .collect();
+        assert_eq!(base64url(&input), want, "{line}");
+        rows += 1;
+    }
+    assert_eq!(rows, 9);
 }
 
 // 読み: 使えない・紛らわしい登録の設定は受けない。
