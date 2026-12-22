@@ -164,7 +164,7 @@ fn fetch_failure_makes_no_starter() {
     );
 }
 
-// OCL-47: discovery の発行者の一致。正規化しないのは読み。
+// 読み: discovery の発行者は設定とバイト列で一致させる（正規化しない）。
 #[test]
 fn issuer_must_match_byte_for_byte() {
     for issuer in [
@@ -270,7 +270,7 @@ fn random_failure_at_any_value_returns_nothing() {
     }
 }
 
-// OCL-47: 認可要求に載る値と、照合用に残す値が同じ。
+// 読み: 認可要求に載る値と、照合用に残す値が同じ。
 #[test]
 fn url_carries_each_parameter_once_and_matches_the_pending_values() {
     let sha = FakeSha::default();
@@ -323,7 +323,7 @@ fn configured_values_cannot_add_parameters() {
     assert_eq!(params[4].1, started.pending.state.expose());
 }
 
-// OCL-47: PKCE の `code_challenge` の符号化。
+// PKCE の `code_challenge` の符号化（RFC 7636 の 4.2）。
 #[test]
 fn base64url_has_no_padding_and_uses_the_url_alphabet() {
     assert_eq!(base64url(&[0; 32]), "A".repeat(43));
@@ -387,7 +387,7 @@ fn invalid_settings_are_rejected() {
     assert!(settings_with("a", "https://rp.example/cb@x?to=a@b", openid).is_ok());
 }
 
-// SECR-11・SECR-12: 整形の出力に値を出さない。
+// SECR-11: 整形の出力に値を出さない。
 #[test]
 fn debug_output_has_no_values() {
     let started = starter()
