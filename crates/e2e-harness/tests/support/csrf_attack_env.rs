@@ -135,8 +135,20 @@ pub struct RenameAttempt {
     pub probe: Probe,
     /// `Content-Type` が 1 件で `application/json`（パラメーターなし）か。
     pub json: bool,
+    /// Gate の判定だけを表す。後続の検査の結果は `stage`。
     pub verdict: Verdict,
+    pub stage: RenameStage,
     pub status: u16,
+}
+
+/// 名前変更の要求がどの段で終わったか。`Verdict::Allow` でも置き換えたとは限らないため分ける。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RenameStage {
+    Gate,
+    Cookie,
+    ContentType,
+    Body,
+    Applied,
 }
 
 /// Gate の判定の分類。`Observed`・`Ungated` は `decide` を呼んでいない。
@@ -345,6 +357,7 @@ struct Resp {
     extra: Vec<SecretString>,
     body: String,
     // この応答の CSP にだけ `connect-src 'self'` を足す。
+    // 試験用ページに限った `CSRF-29` の例外（`docs/records/csrf-29-exception-e2e-harness.md`）。
     connect_self: bool,
 }
 
@@ -629,11 +642,12 @@ fn is_json(head: &str) -> bool {
     matches!(header(head, "content-type").as_slice(), [c] if c.eq_ignore_ascii_case("application/json"))
 }
 
-fn record_rename(sh: &Shared, head: &str, verdict: Verdict, status: u16) {
+fn record_rename(sh: &Shared, head: &str, verdict: Verdict, stage: RenameStage, status: u16) {
     let a = RenameAttempt {
         probe: classify(sh, head),
         json: is_json(head),
         verdict,
+        stage,
         status,
     };
     sh.renames.lock().expect("lock").push(a);
@@ -651,22 +665,22 @@ fn parse_name(body: &[u8]) -> Option<String> {
 
 /// Gate を通った名前変更。Cookie、`Content-Type`、本文の順に検査し、全て通ったときだけ置き換える。
 fn rename(sh: &Shared, head: &str, body: &[u8]) -> Resp {
-    let reply = |code: u16, status: &'static str| {
-        record_rename(sh, head, Verdict::Allow, code);
+    let reply = |stage: RenameStage, code: u16, status: &'static str| {
+        record_rename(sh, head, Verdict::Allow, stage, code);
         plain(status)
     };
     if classify(sh, head).cookie != CookieKind::Match {
-        return reply(401, "401 Unauthorized");
+        return reply(RenameStage::Cookie, 401, "401 Unauthorized");
     }
     if !is_json(head) {
-        return reply(415, "415 Unsupported Media Type");
+        return reply(RenameStage::ContentType, 415, "415 Unsupported Media Type");
     }
     let Some(name) = parse_name(body) else {
-        return reply(400, "400 Bad Request");
+        return reply(RenameStage::Body, 400, "400 Bad Request");
     };
     *sh.name.lock().expect("lock") = name;
     sh.name_changes.fetch_add(1, Ordering::SeqCst);
-    reply(200, "200 OK")
+    reply(RenameStage::Applied, 200, "200 OK")
 }
 
 /// 同名のヘッダが 0 件なら `None`、1 件なら `Some`、2 件以上なら `Err`（`CSRF-22` の契約。`None` に落とさない）。
@@ -719,7 +733,7 @@ fn gate(sh: &Shared, method: &str, path: &str, head: &str) -> Option<Resp> {
         });
     }
     if path == RENAME_PATH {
-        record_rename(sh, head, Verdict::Reject, code);
+        record_rename(sh, head, Verdict::Reject, RenameStage::Gate, code);
     }
     Some(plain(if code == 403 {
         "403 Forbidden"
@@ -1272,7 +1286,8 @@ pub mod scene_same_origin_json {
     use fandhe_auth_e2e_harness::DriverHandle;
 
     use super::{
-        AttackEnv, CookieKind, GateMode, NEW_NAME, PROFILE_PATH, Role, Site, Verdict, scene_attack,
+        AttackEnv, CookieKind, GateMode, NEW_NAME, PROFILE_PATH, RenameStage, Role, Site, Verdict,
+        scene_attack,
     };
 
     struct Outcome {
@@ -1297,6 +1312,7 @@ pub mod scene_same_origin_json {
         // 描画の待ちは長いので最後に評価する。
         let mut ok = a.status == 200
             && a.verdict == Verdict::Allow
+            && a.stage == RenameStage::Applied
             && a.probe.site == Site::SameOrigin
             && a.probe.cookie == CookieKind::Match
             && a.json

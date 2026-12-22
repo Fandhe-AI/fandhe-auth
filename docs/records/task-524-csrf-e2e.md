@@ -109,11 +109,12 @@ spec・issue の本文は写さず ID で引く（`CSRF-2`・`CSRF-3`・`D-2026-
 - 目的: Gate が同一 origin の JSON の操作まで止めていないことの対照（`CSRF-6` に対応する。spec では移管済みで、実行は組込み先）。
 - 形: 攻撃対象に `GET /profile`・`GET /static/rename.js`・`POST /profile/name` を足した。form は `application/json` を送れないため、同一 origin の外部スクリプトの `fetch` で送る。
   経路名は試験の代わりで、組込み先の経路名ではない。Gate の位置・判定は変えず、拒否の記録だけを新しい経路に広げた。`POST /profile/name` は `Gated` だけが受ける（ほかは 404）。新しい `GateMode`・除外のパスは足していない（`CSRF-7`）。
-- `/profile` の応答の CSP にだけ `connect-src 'self'` を足した。`CSRF-29` はこれを wasm を読む画面に限っている。このページは wasm を読まないが `fetch` に要る。
-  試験用ページについての実装側の読みで決定ではなく、本番の画面の要求値を緩める根拠にしない。
-- 合格条件: 10 回の各回は新しい環境と新しいブラウザのセッション。1 件ごとに、200・`Allow`・`same-origin`・Cookie 一致・`application/json`・名前の置き換え 1 回・状態の不変・結果の描画と、
+- `/profile` の応答の CSP にだけ `connect-src 'self'` を足した。`CSRF-29` の要求は変えない。足せるのは、利用者が 2026-12-22 に認めた試験用のページの例外による（`docs/records/csrf-29-exception-e2e-harness.md`）。
+  期限は WebAuthn の wasm が repo に入る時か 2027-06-20 の早い方。本番の画面の要求値を緩める根拠にしない。
+  このページは wasm を読まず、`fetch` に要る。例外は記録にある 4 ファイルの試験用ページの `connect-src 'self'` だけで、`'wasm-unsafe-eval'` は含まない。人が安全を確認した記録ではない。
+- 合格条件: 10 回の各回は新しい環境と新しいブラウザのセッション。1 件ごとに、200・`Allow`・適用の段（`Applied`）・`same-origin`・Cookie 一致・`application/json`・名前の置き換え 1 回・状態の不変・結果の描画と、
   その後の `/probe` の一致を照合する。403 か `Reject` は 0、未完了の回 0。`Origin` は合否に使わない。
-- 生の TCP の試験（`make test`）: ページの形と CSP の範囲、`same-site`・`cross-site` は 403 で `Reject` が記録され状態不変、`same-origin` は 200、Cookie は 401・`Content-Type` は 415・本文は 400、Gate がそれらより先に効くこと。
+- 生の TCP の試験（`make test`）: ページの形と CSP の範囲、`same-site`・`cross-site` は 403 で `Reject` が記録され状態不変、`same-origin` は 200、Cookie は 401・`Content-Type` は 415・本文は 400、Gate がそれらより先に効くこと。401・415・400 は Gate を通るため判定は `Allow` で、終わった段（`RenameStage`）で適用と分けて記録する。
   `cargo test -p fandhe-auth-e2e-harness --locked --test csrf_attack_env` は 25 件成功。
 - ブラウザ: `make e2e-chrome` が終了コード 0（`chrome_csrf_attack_env` は 6 件成功。名前変更は 10/10、403 は 0 件、未完了 0。ChromeDriver・Chromium 159.0.8154.58）。
 - 検出力の一時確認（コミットしていない）:

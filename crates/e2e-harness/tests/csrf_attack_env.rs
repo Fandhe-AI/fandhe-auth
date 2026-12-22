@@ -11,7 +11,7 @@ use std::net::TcpStream;
 
 use support::csrf_attack_env::{
     AttackEnv, Attempt, CookieKind, FORMS, FormKind, GateMode, NEW_NAME, OriginKind, PROFILE_PATH,
-    Probe, RENAME_JS_PATH, RENAME_PATH, RenameAttempt, Role, Site, State, Verdict,
+    Probe, RENAME_JS_PATH, RENAME_PATH, RenameAttempt, RenameStage, Role, Site, State, Verdict,
 };
 
 fn http(port: u16, host: &str, method: &str, target: &str, extra: &[&str]) -> String {
@@ -695,6 +695,7 @@ fn profile_page_loads_one_external_script_and_only_it_allows_connect() {
     assert!(status(&js).contains("200"), "{}", status(&js));
     assert!(js.contains("Content-Type: text/javascript; charset=utf-8\r\n"));
     assert!(!js.contains("innerHTML"));
+    assert!(!js.contains("connect-src"), "{RENAME_JS_PATH}");
     // ほかのページには `connect-src` を足さない。
     for (role, path) in [
         (Role::Target, "/"),
@@ -734,8 +735,8 @@ fn gated_rename_succeeds_only_from_same_origin() {
         let got = env.rename_attempts();
         assert_eq!(got.len(), n);
         assert_eq!(
-            (got[n - 1].verdict, got[n - 1].status),
-            (Verdict::Reject, 403)
+            (got[n - 1].verdict, got[n - 1].stage, got[n - 1].status),
+            (Verdict::Reject, RenameStage::Gate, 403)
         );
         assert_eq!((env.name_changes(), env.state()), (0, before));
         assert!(!env.name_is(NEW_NAME));
@@ -753,6 +754,7 @@ fn gated_rename_succeeds_only_from_same_origin() {
             },
             json: true,
             verdict: Verdict::Allow,
+            stage: RenameStage::Applied,
             status: 200
         })
     );
@@ -792,9 +794,19 @@ fn gated_rename_checks_cookie_type_and_body_after_the_gate() {
     ];
     for (body, mut headers, code) in cases {
         headers.push(SAME_ORIGIN);
+        let recorded = env.rename_attempts().len();
         let r = post_rename(&env, body, &headers);
         assert!(status(&r).contains(code), "{code}: {}", status(&r));
         assert_eq!((env.name_changes(), env.state()), (0, before));
+        // Gate は通るが置き換えていないことを、記録の段で区別する。
+        let stage = match code {
+            "401" => RenameStage::Cookie,
+            "415" => RenameStage::ContentType,
+            _ => RenameStage::Body,
+        };
+        assert_eq!(env.rename_attempts().len(), recorded + 1);
+        let a = env.rename_attempts().last().copied().expect("記録");
+        assert_eq!((a.verdict, a.stage), (Verdict::Allow, stage));
     }
     // Gate は `Content-Type` と本文の検査より先に効く。
     let r = post_rename(
