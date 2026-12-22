@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use fandhe_auth_secret::SecretString;
 
-use super::id_token_fakes::{FLOOR, MAX_STALE, NOW, Rig, Setup, Val};
+use super::id_token_fakes::{FLOOR, MAX_STALE, NOW, Rig, Setup, TOKEN, Val};
 use crate::authorization_start::IdTokenVerifyPort;
 use crate::thin_verifier::{
     AcceptedClaims, AllowedAlg, ExpectedIssuer, PolicyRejected, PresentedToken, Rejection,
@@ -16,7 +16,6 @@ use crate::thin_verifier::{
 const ISS: &str = "https://issuer.example";
 const AUD: &str = "svc";
 const ALGS: [AllowedAlg; 2] = [AllowedAlg::Es256, AllowedAlg::Rs256];
-const TOKEN: &str = "head.load.sig";
 
 fn setup() -> Setup {
     Setup::new(ISS, AUD, AllowedAlg::Es256)
@@ -70,15 +69,15 @@ fn a_correct_token_is_accepted_for_both_algorithms() {
 fn the_signature_port_receives_the_presented_token_parts() {
     let rig = setup().build().unwrap();
     verify(&rig).unwrap();
-    assert_eq!(*rig.decoded.lock().unwrap(), [["head", "load"]]);
-    assert_eq!(*rig.signed.lock().unwrap(), [["head.load", "sig"]]);
+    assert_eq!(*rig.decoded.lock().unwrap(), [true]);
+    assert_eq!(*rig.signed.lock().unwrap(), [true]);
 }
 
 /// 組み立ての変更と、期待する理由・署名の口の呼び出し回数。
 type Case = (Change, Rejection, usize);
 
 fn text(v: &str) -> Option<Val> {
-    Some(Val::Str(v.to_owned()))
+    Some(Val::Str(SecretString::new(v)))
 }
 
 // OCL-55: 不正は項目ごとの理由で拒み、署名より前の拒否は署名の口を呼ばない。
@@ -109,7 +108,10 @@ fn each_defect_is_rejected_with_its_reason() {
         ),
         (|s| s.segments.set("aud", text("other")), R::AudMismatch, 1),
         (
-            |s| s.segments.set("aud", Some(Val::Arr(vec!["other".into()]))),
+            |s| {
+                s.segments
+                    .set("aud", Some(Val::Arr(vec![SecretString::new("other")])))
+            },
             R::AudMismatch,
             1,
         ),
@@ -165,6 +167,7 @@ fn an_unknown_time_is_treated_as_expired() {
     let rig = setup().build().unwrap();
     *rig.clock.unix.lock().unwrap() = None;
     assert_eq!(verify(&rig).unwrap_err(), Rejection::Expired);
+    assert_eq!(rig.signed.lock().unwrap().len(), 1);
 }
 
 // SIGN-45: 知らない `kid` だけが、周期を待たない取り直しを促す。

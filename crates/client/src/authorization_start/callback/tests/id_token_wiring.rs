@@ -9,8 +9,8 @@ const ALGS: [AllowedAlg; 2] = [AllowedAlg::Es256, AllowedAlg::Rs256];
 /// 開始した要求に対して全て正しい組。
 fn setup_for(started: &StartedAuthorization, alg: AllowedAlg) -> Setup {
     let mut setup = Setup::new(ISSUER, CLIENT, alg);
-    let nonce = Val::Str(param(started, "nonce"));
-    let at_hash = Val::Str(left_half(&runtime_value("access")));
+    let nonce = Val::Str(SecretString::new(param(started, "nonce")));
+    let at_hash = Val::Str(SecretString::new(left_half(&runtime_value("access"))));
     setup.segments.set("nonce", Some(nonce));
     setup.segments.set("at_hash", Some(at_hash));
     setup
@@ -43,7 +43,7 @@ fn a_correct_callback_passes_through_the_real_verifier() {
             let (got, rig) = run(alg, |s| {
                 if array {
                     s.segments
-                        .set("aud", Some(Val::Arr(vec![CLIENT.to_owned()])));
+                        .set("aud", Some(Val::Arr(vec![SecretString::new(CLIENT)])));
                 }
             });
             assert!(got.unwrap().claims().claims().get("sub").is_some());
@@ -56,7 +56,7 @@ type Change<'a> = &'a dyn Fn(&mut Setup);
 
 #[test]
 fn verifier_rejections_keep_their_reason() {
-    let other = || Some(Val::Str("https://other.example".to_owned()));
+    let other = || Some(Val::Str(SecretString::new("https://other.example")));
     let cases: [(Change<'_>, Rejection); 4] = [
         (&|s| s.signature_accepts = false, Rejection::BadSignature),
         (&|s| s.segments.set("iss", other()), Rejection::IssMismatch),
@@ -75,7 +75,7 @@ fn verifier_rejections_keep_their_reason() {
 // OCL-47: 検証を通っても `nonce` が合わなければ拒む。
 #[test]
 fn nonce_is_checked_after_verification() {
-    for nonce in [Some(Val::Str("other".to_owned())), None] {
+    for nonce in [Some(Val::Str(SecretString::new("other"))), None] {
         let (got, rig) = run(AllowedAlg::Es256, |s| s.segments.set("nonce", nonce));
         assert_eq!(got.unwrap_err(), CallbackRejected::NonceMismatch);
         assert_eq!(rig.signed.lock().unwrap().len(), 1);

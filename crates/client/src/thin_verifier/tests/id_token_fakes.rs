@@ -22,14 +22,16 @@ use crate::thin_verifier::{
 
 pub(crate) const NOW: i64 = 1_000;
 pub(crate) const KID: &str = "k1";
+/// 単体の試験が提示する偽のトークン。偽の口は、渡された値がこの切り出しと一致するかだけを残す。
+pub(crate) const TOKEN: &str = "head.load.sig";
 pub(crate) const FLOOR: Duration = Duration::from_secs(10);
 pub(crate) const MAX_STALE: Duration = Duration::from_secs(300);
 
 /// クレームの値の指定。
 #[derive(Clone)]
 pub(crate) enum Val {
-    Str(String),
-    Arr(Vec<String>),
+    Str(SecretString),
+    Arr(Vec<SecretString>),
     Int(i64),
 }
 
@@ -60,8 +62,8 @@ pub(crate) fn alg_name(alg: AllowedAlg) -> &'static str {
     }
 }
 
-/// 呼び出しごとの引数の 2 つ組。回数は長さで数える。
-pub(crate) type Calls = Arc<Mutex<Vec<[String; 2]>>>;
+/// 呼び出しごとの、引数が [`TOKEN`] の切り出しと一致したか。回数は長さで数える。値は残さない。
+pub(crate) type Calls = Arc<Mutex<Vec<bool>>>;
 
 struct Decoder(Segments, Calls);
 
@@ -71,16 +73,15 @@ impl JwsDecodePort for Decoder {
         header: &SecretString,
         payload: &SecretString,
     ) -> Result<DecodedSegments, DecodeFailed> {
-        let call = [header.expose().to_owned(), payload.expose().to_owned()];
-        self.1.lock().unwrap().push(call);
+        let matches = header.expose() == "head" && payload.expose() == "load";
+        self.1.lock().unwrap().push(matches);
         if self.0.fails {
             return Err(DecodeFailed);
         }
-        let text = |v: &String| SecretString::new(v.as_str());
         let claims = self.0.claims.iter().map(|(name, value)| {
             let value = match value {
-                Val::Str(v) => ClaimValue::Str(text(v)),
-                Val::Arr(v) => ClaimValue::StrArray(v.iter().map(text).collect()),
+                Val::Str(v) => ClaimValue::Str(v.clone()),
+                Val::Arr(v) => ClaimValue::StrArray(v.clone()),
                 Val::Int(v) => ClaimValue::Int(*v),
             };
             (name.clone(), value)
@@ -111,11 +112,8 @@ impl ThinJwsVerifyPort for Signature {
         signing_input: &SecretString,
         signature: &SecretString,
     ) -> Result<(), SignatureRejected> {
-        let call = [
-            signing_input.expose().to_owned(),
-            signature.expose().to_owned(),
-        ];
-        self.calls.lock().unwrap().push(call);
+        let matches = signing_input.expose() == "head.load" && signature.expose() == "sig";
+        self.calls.lock().unwrap().push(matches);
         self.accepts.then_some(()).ok_or(SignatureRejected)
     }
 }
@@ -188,7 +186,7 @@ pub(crate) struct Setup {
 
 impl Setup {
     pub(crate) fn new(issuer: &str, client_id: &str, alg: AllowedAlg) -> Self {
-        let text = |v: &str| Val::Str(v.to_owned());
+        let text = |v: &str| Val::Str(SecretString::new(v));
         let claims = [
             ("iss", text(issuer)),
             ("sub", text("subject")),
