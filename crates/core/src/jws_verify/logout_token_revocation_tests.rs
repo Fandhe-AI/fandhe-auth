@@ -1,11 +1,14 @@
 //! 250 人 × 4 クライアントの失効で作る Logout Token の受理と、`sid`・`sub` の照合（TASK-379 の 3/8。`RVPG-7`）。〔モック〕
 //! 照合の相手は、同じクライアントのアクセストークンと ID トークンの検証を通ったペイロードから読み戻した値。
 //! ID トークンは試験の中で作る最小の形で、本番の発行の経路（TASK-284）ではない。失効は試験の中の状態の遷移で表す。
-//! 範囲外: `jti` の一意性（TASK-380。ここの `jti` は合成値）・期限の長さ・送出。
-//! 保存した `sid`・`sub` を引く経路（`CLM-41`。結線は TASK-708）も範囲外で、通知の側は同じ鍵から導き直す。
+//! `jti` は失効の時点で通知ごとに乱数 16 バイトで採番し、検証後に読み戻した値の重複を数える。
+//! この採番と文字列への写しは試験の中だけのもの。本番の採番・事象への固定・再送での不変は TASK-380。
+//! 範囲外: 期限の長さ・送出・保存した `sid`・`sub` を引く経路（`CLM-41`。通知の側は同じ鍵から導き直す）。
 //! 合格しても `RVPG-7` を満たしたことにはならない（ACPT-7）。失敗の表示は件数と固定のラベルだけ（SECR-23）。
 
 use std::collections::{BTreeMap, HashSet};
+
+use ring::rand::{SecureRandom, SystemRandom};
 
 use super::claims_stage::ClaimsChecked;
 use super::logout_token_issue_tests::{FORBIDDEN, ISSUED_NAMES, top_level_names, with_keys};
@@ -19,7 +22,7 @@ use crate::access_claims::sid::constancy_tests::{KeyMaterial, RingSidMac};
 use crate::access_claims::sid::{SidLineageId, derive_sid};
 use crate::access_claims::sub::issuance_tests::RingSubMac;
 use crate::access_claims::sub::{SubjectSector, derive_sub};
-use crate::db_contract::PrincipalId;
+use crate::db_contract::{OutboxJti, PrincipalId};
 use crate::dpop::base64url;
 use crate::dpop::json_shape::{decode_string, top_level_members};
 use crate::jws_issue::test_support::header_fields;
@@ -45,8 +48,25 @@ struct Session {
     lineage: SidLineageId,
 }
 
-/// 失効済みのセッション。通知はこの型からだけ作る。
-struct RevokedSession(Session);
+/// `jti` の出どころ。`Random` 以外は重複の数え上げの対照。
+#[derive(Clone, Copy)]
+enum JtiSource {
+    Random,
+    Constant,
+    PerSession,
+}
+
+fn random_jti(rng: &SystemRandom) -> OutboxJti {
+    let mut bytes = [0u8; 16];
+    rng.fill(&mut bytes).expect("rng");
+    OutboxJti::new(bytes.to_vec()).expect("jti")
+}
+
+/// 失効済みのセッション。通知はこの型からだけ作る。`jtis` は宛先の順で、失効の時点で固定する。
+struct RevokedSession {
+    session: Session,
+    jtis: [OutboxJti; CLIENTS.len()],
+}
 
 impl Session {
     fn nth(i: usize) -> Self {
@@ -57,8 +77,23 @@ impl Session {
         }
     }
 
-    fn revoke(self) -> RevokedSession {
-        RevokedSession(self)
+    fn revoke(self, source: JtiSource) -> RevokedSession {
+        let rng = SystemRandom::new();
+        let jtis = match source {
+            JtiSource::Random => std::array::from_fn(|_| random_jti(&rng)),
+            JtiSource::Constant => {
+                let jti = OutboxJti::new(vec![0x5a; 16]).expect("jti");
+                std::array::from_fn(|_| jti.clone())
+            }
+            JtiSource::PerSession => {
+                let jti = random_jti(&rng);
+                std::array::from_fn(|_| jti.clone())
+            }
+        };
+        RevokedSession {
+            session: self,
+            jtis,
+        }
     }
 }
 
@@ -79,6 +114,7 @@ struct NoticeSide {
     sub_port: RingSubMac,
     value_shift: usize,
     verifier_shift: usize,
+    jti_source: JtiSource,
 }
 
 /// 件数と固定の理由の綴りだけを持つ。
@@ -98,6 +134,8 @@ struct Tally {
     sub_vs_id: usize,
     distinct_sid: usize,
     distinct_sub: usize,
+    jti_mismatch: usize,
+    distinct_jti: usize,
     es256_calls: usize,
     rs256_calls: usize,
 }
@@ -226,22 +264,23 @@ fn issue_tokens(
 }
 
 /// 失効済みのセッション 1 つ × 宛先 1 つの Logout Token を発行し、検証して数える。
+/// 戻り値は検証を通ったペイロードの `jti`（拒否なら `None`）。
 fn notify(
     revoked: &RevokedSession,
-    (principal_index, client_index): (usize, usize),
+    client_index: usize,
     keys: &IssueKeys<'_>,
     side: &NoticeSide,
     verifiers: &Verifiers<'_>,
     tokens: &ClientTokens,
     tally: &mut Tally,
-) {
-    let RevokedSession(session) = revoked;
+) -> Option<String> {
+    let RevokedSession { session, jtis } = revoked;
     let aud = CLIENTS[client_index];
     let value_client = CLIENTS[(client_index + side.value_shift) % CLIENTS.len()];
     let sid = derive_sid(&session.lineage, value_client, &side.sid_port).expect("sid");
     let sector = SubjectSector::ClientIdDeemed(value_client);
     let sub = derive_sub(&session.principal, &sector, &side.sub_port).expect("sub");
-    let jti = format!("logout-{principal_index:03}-{client_index}");
+    let jti = base64url::encode(jtis[client_index].as_bytes());
     let claims = LogoutTokenClaims::new(LogoutTokenClaimParts {
         iss: ISS,
         sub: sub.as_str(),
@@ -264,7 +303,7 @@ fn notify(
             Ok(checked) => checked,
             Err(e) => {
                 *tally.rejected.entry(e.reason()).or_default() += 1;
-                return;
+                return None;
             }
         };
     tally.accepted += 1;
@@ -281,6 +320,10 @@ fn notify(
     tally.sid_vs_id += usize::from(notice.sid != tokens.id.sid);
     tally.sub_vs_access += usize::from(notice.sub != tokens.access.sub);
     tally.sub_vs_id += usize::from(notice.sub != tokens.id.sub);
+
+    let read_jti = decode_string(member(&payload, "jti")).expect("jti");
+    tally.jti_mismatch += usize::from(read_jti != jti);
+    Some(read_jti)
 }
 
 /// 発行 → 失効 → 通知の順に `principals` 人 × 4 クライアントを流す。通知の側の条件は `side` が作る。
@@ -311,13 +354,18 @@ fn run(principals: usize, side: impl FnOnce(&KeyMaterial, &RingSubMac) -> Notice
         tally.distinct_sid = all().map(|t| &t.access.sid).collect::<HashSet<_>>().len();
         tally.distinct_sub = all().map(|t| &t.access.sub).collect::<HashSet<_>>().len();
 
-        let revoked: Vec<RevokedSession> = sessions.into_iter().map(Session::revoke).collect();
-        for (p, (session, per_client)) in revoked.iter().zip(&tokens).enumerate() {
+        let revoked: Vec<RevokedSession> = sessions
+            .into_iter()
+            .map(|s| s.revoke(side.jti_source))
+            .collect();
+        let mut jtis = HashSet::new();
+        for (session, per_client) in revoked.iter().zip(&tokens) {
             // 発行と逆の順にたどり、値が導出の順に依らないことも通す。
             for (c, t) in per_client.iter().enumerate().rev() {
-                notify(session, (p, c), keys, &side, &verifiers, t, &mut tally);
+                jtis.extend(notify(session, c, keys, &side, &verifiers, t, &mut tally));
             }
         }
+        tally.distinct_jti = jtis.len();
         tally.es256_calls = verifiers.es256.calls.get();
         tally.rs256_calls = verifiers.rs256.calls.get();
     });
@@ -331,6 +379,7 @@ fn same_keys(material: &KeyMaterial, sub_port: &RingSubMac) -> NoticeSide {
         sub_port: sub_port.clone(),
         value_shift: 0,
         verifier_shift: 0,
+        jti_source: JtiSource::Random,
     }
 }
 
@@ -352,6 +401,8 @@ fn rvpg7_250_principals_by_4_clients_all_verified_and_matched() {
     assert_eq!(t.mismatches(), [0; 4], "sid/sub mismatches");
     assert_eq!(t.distinct_sid, TOTAL, "distinct sid");
     assert_eq!(t.distinct_sub, TOTAL, "distinct sub");
+    assert_eq!(t.jti_mismatch, 0, "jti round trip");
+    assert_eq!(t.distinct_jti, TOTAL, "distinct jti");
     // アクセス・ID・Logout の全件が署名の段に届き、RS256 の口は使わない。
     assert_eq!(t.es256_calls, 3 * TOTAL, "es256 verify calls");
     assert_eq!(t.rs256_calls, 0, "rs256 verify calls");
@@ -400,4 +451,26 @@ fn rvpg7_logout_token_for_another_client_is_rejected() {
         t.rejected,
         BTreeMap::from([("aud_mismatch", CONTROL_TOTAL)])
     );
+}
+
+#[test]
+fn rvpg7_counter_detects_constant_jti() {
+    let t = run(CONTROL_PRINCIPALS, |material, sub_port| NoticeSide {
+        jti_source: JtiSource::Constant,
+        ..same_keys(material, sub_port)
+    });
+    assert_eq!(t.accepted, CONTROL_TOTAL);
+    assert_eq!(t.mismatches(), [0; 4]);
+    assert_eq!(t.distinct_jti, 1);
+}
+
+#[test]
+fn rvpg7_counter_detects_jti_shared_within_session() {
+    let t = run(CONTROL_PRINCIPALS, |material, sub_port| NoticeSide {
+        jti_source: JtiSource::PerSession,
+        ..same_keys(material, sub_port)
+    });
+    assert_eq!(t.accepted, CONTROL_TOTAL);
+    assert_eq!(t.mismatches(), [0; 4]);
+    assert_eq!(t.distinct_jti, CONTROL_PRINCIPALS);
 }
