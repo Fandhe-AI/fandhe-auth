@@ -88,3 +88,60 @@ spec の本文は転記せず ID で引く。
 - Gate なしの対照は #635、対照が成立しないときに失敗させる仕組みは #636、契機・周期・実行時間は #637。
 - 専用のジョブ・`make` の入口を足すか、必須チェックの登録を変えるか。
 - 判定: （人が記入）
+
+## 2/4 Gate 無しの対照の CI での実行（#635）
+
+### 1. 目的と範囲
+
+- `TASK-524`（#629）で作った Gate 無しの対照が CI で流れていることを確かめて記録する（`CSRF-8`。関連: `CSRF-1`・`CSRF-2`・`CSRF-7`）。
+- `.github/`・`Makefile`・`scripts/`・`crates/` は変えていない。専用のジョブは足していない（同じ試験の二重実行になるため。`docs/records/task-66-acpt-44.md` 8.3 の (c) の案とも食い違わないと読んだ。(c) は案で、決定ではない）。
+
+### 2. 基準
+
+- base: `origin/main` の `d3fcc47b`。`docs/spec` の pin: `503b0ee7826cea8a3341ec5391b6b693cd381ced`。
+- `cargo 1.100.0`・`rustc 1.100.0`。
+
+### 3. 対照の置き場と結線
+
+- 試験は `crates/e2e-harness/tests/csrf_attack_env.rs`（Unix だけ。ファイル冒頭が `#![cfg(unix)]`）。3 件に `#[ignore]` は無い。
+
+| 試験 | 照合する条件 |
+| --- | --- |
+| `same_request_is_rejected_when_gated_and_changes_state_when_ungated` | 3 form で同じ要求が、`Gated` は 403・状態不変、`Ungated` は 200・状態が変わる |
+| `ungated_three_attacks_in_order_all_change_state` | `Ungated` で 3 form を順に送り、全て状態が変わる |
+| `ungated_still_needs_a_matching_cookie_and_post` | `Ungated` でも Cookie の不一致・無しは 401、`GET` は 405、状態不変 |
+
+- 結線は `ci.yml` の `build-test` ジョブ → `make test` → `cargo test --workspace --locked`。`build-test` にジョブ単位の `if:` は無い。
+- `Ungated` は `tests/` の中だけにあり、環境の構築時に固定する。feature・環境変数・実行時の切り替えは無い（`CSRF-7`）。
+
+### 4. 実行の結果
+
+- CI: `main` への `push` の run `51151424886`（head `665cf639`、結果は success）の `build-test` ジョブ（`make build + make test`）のログ。
+- 上の head と base の差は `docs/` の 4 ファイルだけである。
+
+| 実行 | 上の 3 件 | この試験ファイル全体 |
+| --- | --- | --- |
+| CI（run `51151424886`） | 全て ok | 25 passed・0 failed・0 ignored |
+| 手元（`cargo test -p fandhe-auth-e2e-harness --locked --test csrf_attack_env`。終了コード 0） | 全て ok | 25 passed・0 failed・0 ignored |
+
+- CI のログでは出力の順が入れ替わり、`Running tests/csrf_attack_env.rs` の直後の `test result:` は別の試験のものになる。上の件数は、3 件の名前を含むまとまりから数えた。
+- この記録を含む PR 自身の CI は未検証。
+
+### 5. 対照の種類
+
+- CI で流れるのは、ブラウザを使わない対照である。ログインで得た Cookie と、手で付けた `Sec-Fetch-Site: same-site`・`Origin: null` を攻撃対象へ直接送る。別 origin のページからブラウザが送ったものではない。
+- 実ブラウザの対照（`csrf_same_site_attack_succeeds_ungated_ten_runs_chrome`・`_firefox`）は、上の CI の run では `ignored` で、`make e2e-chrome`・`make e2e-firefox` で流す。
+- ブラウザの結果は `docs/records/task-524-csrf-e2e.md` の 5/8・8/8 にある（Chrome は通過の記録があり、Firefox は未検証）。今回は流していない。
+
+### 6. 受け入れ条件との対応（事実だけ）
+
+- Gate 無しの構成で状態が変わる対照は、CI の `build-test` ジョブで実行されている（4 節）。
+
+### 7. 限界と未決（人が決める）
+
+- 結果は〔仮想〕。実機・組込み先の本番の経路・Gate の登録の確認に数えない。
+- ブラウザを使わない対照で足りるとするか、ブラウザの対照を CI に載せるか。
+- 対照は `crates/e2e-harness/tests/` にある。core の試験専用の受付（`crates/core/src/csrf_gate/test_receiver.rs`）には Gate 無しの受付が無い。core 側にも置くか。
+- 対照が成立しないときに失敗させる仕組みと、黙って流れなくなる形（`#[ignore]`・試験の削除・`#![cfg(unix)]`）の検知は #636。
+- 契機・周期・実行時間は #637。専用のジョブ・`make` の入口・必須チェックの登録を足すか。
+- 判定: （人が記入）
