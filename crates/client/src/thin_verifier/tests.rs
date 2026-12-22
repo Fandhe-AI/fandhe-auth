@@ -11,6 +11,7 @@ mod derivation_scan;
 mod discovery_control;
 mod issuer_development;
 mod issuer_production;
+mod jwks_refresh;
 mod logout_token_length;
 mod redaction;
 mod rejection_matrix;

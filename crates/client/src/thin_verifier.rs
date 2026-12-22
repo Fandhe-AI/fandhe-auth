@@ -13,6 +13,7 @@ use fandhe_auth_secret::SecretString;
 
 mod claims;
 pub(crate) use claims::{ClaimSet, ClaimValue};
+mod jwks_refresh;
 
 #[cfg(test)]
 mod tests;

@@ -183,3 +183,36 @@ spec の本文・他所有者（`fandhe-backend`）の値と本文は写さず�
 `SIGN-49`・`SIGN-50` を満たしたとは言わない（`ACPT-7`・`CG-2`）。規則 1 の確認の記録（`D-2026-12-03-20` の (4)(c)(i)）と `LIB-15` の判定には当たらない。
 
 判定者・日付・結果: （空。人が記入する）
+
+## 5/8 JWKS の取り直しの暫定版（#1223）
+
+基準: 実装の base（`1f5a0ca0`）。名前は全て仮称。
+
+### 1. 所在
+
+- `crates/client/src/thin_verifier/jwks_refresh.rs`。要求側の `JwksKeys`（取得を待たない）と、背景の `JwksRefreshDriver::run`（終わらない future）に分ける。
+- 取得（`JwksSource`）と時刻・待ち（`RefreshTimer`）は trait で受ける。依存は足していない。周期・下限・保持の上限は必須の引数で、既定値は無い。
+- 差し替え先は `TASK-372`（`jwks-refresh`）で、箇所は `TODO(TASK-372)`。feature・環境変数・設定の切替は置かない。
+
+### 2. 受け入れ条件と試験の対応
+
+| 条件 | 試験（`thin_verifier/tests/jwks_refresh.rs`） |
+| --- | --- |
+| 定期の取得（AC1） | `fetches_at_start_then_every_period`・`max_age_shortens_the_wait_but_not_below_the_floor` |
+| 知らない `kid` を契機にした背景の取り直し（AC1） | `unknown_kid_is_rejected_at_once_and_refetched_after_the_floor`・`other_rejections_do_not_trigger_a_refetch`・`unknown_kid_flood_is_bounded_by_the_floor`・`notification_during_a_fetch_is_not_lost` |
+| 差し替え箇所の印（AC2） | 試験なし。`git grep -n 'TODO(TASK-372)' -- crates/client` で確かめる |
+
+ほかに、取得の失敗・壊れた集合・保持の上限・中断・0 の設定値・`Debug` の秘匿を同じファイルで固定した。
+
+### 3. 未決・限界
+
+- 本番の取得関数・HTTP・CA の限定は `TASK-372`、JSON の解析は `TASK-685`。それまで本物の JWKS は取れない。
+- 指針の値・関係式・受け入れの場面の試験は `TASK-369`。試験の秒の値は仮で、洪水の試験は偽の口によるため `SIGN-45` の再試験ではない。
+- 背景で流すのは組込み先（client はランタイムを持たない）とした。書き手の読みで、決定ではない。
+- 0 本・`kid` の重複を失敗扱いにするのは、`OCL-35` を下流に当てた書き手の案。
+- 鍵は `JwkEntry` の解析済みの欄だけで、署名の鍵材料の扱いは本番の口に残る。
+- `Instant` は OS の休止中に進まない環境があり、その分は保持の上限が延びうる。応答の `Age` は扱わない。
+
+`SIGN-45`・`SIGN-46`・`SIGN-47`・`SIGN-49` を満たしたとは言わない（`ACPT-7`・`CG-2`）。規則 1 の確認の記録と `LIB-15` の判定には当たらない。
+
+判定者・日付・結果: （空。人が記入する）
