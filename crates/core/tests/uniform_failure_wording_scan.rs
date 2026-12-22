@@ -39,8 +39,8 @@ const MIN_FORBIDDEN_PHRASES: usize = 20;
 const MIN_LITERALS: usize = 20;
 const MIN_DEBUG_IMPLS: usize = 7;
 const EXTRA_GUARDED: [&str; 2] = ["UniformFailure", "FailureMessageKey"];
-// `UISF-4` が名指す内部の理由の形（語の並び）。
-const FIXED_PHRASES: [&str; 2] = ["invalid rp origin", "login start"];
+// `UISF-4` が名指す内部の理由の形と、`PKEY-14` の監査の語（語の並び）。
+const FIXED_PHRASES: [&str; 3] = ["invalid rp origin", "login start", "state kind"];
 
 struct Lit {
     pos: usize,
@@ -930,6 +930,13 @@ fn w1_synthetic_reason_words_are_detected() {
     // 語境界の陰性対照: `rejected` と `reject` は別の語。
     assert!(hit("InviteRejectReason").is_empty());
     assert!(hit("login_failed").is_empty());
+}
+
+// PKEY-14: 列挙子名に無い監査の語 `state_kind` は固定の語の並びで拾う。
+#[test]
+fn w1_synthetic_state_kind_word_is_detected() {
+    let src = "enum XFailureReason { CodeRejected }\nfn f() -> u8 { g(\"state_kind\") }";
+    assert_eq!(rules(&synthetic(src)), ["W1"]);
 }
 
 #[test]

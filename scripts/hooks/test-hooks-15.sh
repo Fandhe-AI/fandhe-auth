@@ -5,6 +5,7 @@
 # API は PATH の先頭に置いた偽の gh で返し、REST は GET だけ・GraphQL は照会だけを使うことを確かめる。
 # 取得の失敗・形の誤りが必ず 0 以外（fail-closed）になることを確かめる。期待は緩めない（AUDB-6）。part の間で状態は引き継がない。
 set -euo pipefail
+# grep -q を pipe で受けると、先に終わった grep により書き手が SIGPIPE になり、pipefail で「一致なし」に化けるため、プロセス置換で渡す（#7505）。
 # shellcheck source=./test-hooks-core.sh
 source "$(dirname "${BASH_SOURCE[0]}")/test-hooks-core.sh"
 
@@ -258,7 +259,10 @@ pb_run "GitHub Actions gets an error annotation" 1 "::error::pr-base-check:" tl-
 pb_run "call log: run" 0 "" tl-changed.json runs-after.json
 pb_calls="$(cat "${pb_log}")"
 pb_rest="$(printf '%s\n' "${pb_calls}" | awk 'BEGIN{c=""} /^--$/{print c; c=""; next} {c=c" "$0}' | grep -v ' api graphql ' || true)"
-if [ -n "${pb_rest}" ] && ! printf '%s\n' "${pb_rest}" | grep -Eq '(^| )(-f|-F|-X|--method|--input|--field|--raw-field)( |=|$)'; then
+# 以下の「含まれない」の合格は grep の終了コードが 1（一致なし）のときだけ（2 以上の失敗を合格にしない）
+pb_grc=0
+grep -Eq '(^| )(-f|-F|-X|--method|--input|--field|--raw-field)( |=|$)' < <(printf '%s\n' "${pb_rest}") || pb_grc=$?
+if [ -n "${pb_rest}" ] && [ "${pb_grc}" -eq 1 ]; then
   pass "pr-base-check: REST calls are GET only"
 else
   fail "pr-base-check: REST calls are GET only" "${pb_rest}"
@@ -268,10 +272,12 @@ case "${pb_rest}" in
     pass "pr-base-check: runs are filtered by head and event" ;;
   *) fail "pr-base-check: runs are filtered by head and event" "${pb_rest}" ;;
 esac
-if printf '%s\n' "${pb_calls}" | grep -qi 'mutation'; then
-  fail "pr-base-check: GraphQL is a query only" "mutation found"
-else
+pb_grc=0
+grep -qi 'mutation' < <(printf '%s\n' "${pb_calls}") || pb_grc=$?
+if [ "${pb_grc}" -eq 1 ]; then
   pass "pr-base-check: GraphQL is a query only"
+else
+  fail "pr-base-check: GraphQL is a query only" "mutation found or grep failed (grep exit ${pb_grc})"
 fi
 case "${pb_calls}" in
   *"BASE_REF_CHANGED_EVENT"*"AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT"*) pass "pr-base-check: both base change event types are queried" ;;
@@ -280,10 +286,12 @@ esac
 
 # (9) API の文字列（名前・タイトル・ブランチ名）を出力に出さない
 pb_run "no API strings: run" 1 "" tl-changed.json runs-neartitle.json
-if printf '%s' "${pb_out}" | grep -q 'MARK-'; then
-  fail "pr-base-check: output excludes names, titles and branches" "${pb_out}"
-else
+pb_grc=0
+grep -q 'MARK-' < <(printf '%s' "${pb_out}") || pb_grc=$?
+if [ "${pb_grc}" -eq 1 ]; then
   pass "pr-base-check: output excludes names, titles and branches"
+else
+  fail "pr-base-check: output excludes names, titles and branches" "grep exit ${pb_grc}" "${pb_out}"
 fi
 
 finish "part 15"

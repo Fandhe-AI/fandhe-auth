@@ -23,6 +23,12 @@ HOOK_BASH="${BASH}"
 # テストハーネス自身の文字列比較はバイト単位で行う。フックは test-hooks-lib.sh の UTF-8 ロケールで起動する。
 export LC_ALL=C
 
+# 入口の中断（test-hooks.sh が part へ TERM を送る）で EXIT トラップの後始末が必ず流れるようにする。信号を trap しないと、
+# 受けた時点によっては bash が EXIT トラップを流さずに終わり、repo の target/ の下の作業場所が残った（#7505）。
+# trap した信号は、part が起動する子では既定の扱いに戻る。
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 work_dir="$(mktemp -d "${TMPDIR:-/tmp}/test-hooks.XXXXXX")"
 # 権限を落とした試験用ディレクトリ（chmod 000）がシグナルで止まった後も残らないよう、消す前に権限を戻す。
 trap 'chmod -R u+rwx "${work_dir}" 2> /dev/null; rm -rf "${work_dir}"' EXIT
