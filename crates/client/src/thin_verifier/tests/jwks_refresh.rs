@@ -317,6 +317,44 @@ fn keys_are_dropped_after_max_stale() {
 }
 
 #[test]
+fn successful_refreshes_restart_max_stale() {
+    let rig = Rig::new(keys_reply(&["k1"]));
+    let (keys, mut driver) = jwks_refresh(intervals());
+    let mut run = pin!(driver.run(&rig.source, &rig.timer));
+    rig.poll(run.as_mut());
+    // 合計 400 秒で、初回の取得からは MAX_STALE を超える。
+    for _ in 0..4 {
+        rig.advance_and_poll(PERIOD, run.as_mut());
+    }
+    assert_eq!(rig.source.calls(), 5);
+    assert_eq!(rig.kids(&keys), ["k1"]);
+}
+
+#[test]
+fn unfit_use_or_kty_triggers_a_refetch() {
+    for (use_sig, kty_matches) in [(false, true), (true, false)] {
+        let rig = Rig::new(keys_reply(&["k1"]));
+        let (keys, mut driver) = jwks_refresh(intervals());
+        let mut run = pin!(driver.run(&rig.source, &rig.timer));
+        rig.poll(run.as_mut());
+
+        let unfit = [JwkEntry {
+            use_sig,
+            kty_matches,
+            ..key_for("k1", AllowedAlg::Es256)
+        }];
+        assert_eq!(
+            keys.select(header("k1"), &unfit).map(|_| ()),
+            Err(Rejection::UnknownKid)
+        );
+        rig.advance_and_poll(FLOOR - 1, run.as_mut());
+        assert_eq!(rig.source.calls(), 1);
+        rig.advance_and_poll(1, run.as_mut());
+        assert_eq!(rig.source.calls(), 2);
+    }
+}
+
+#[test]
 fn dropping_run_mid_fetch_keeps_the_floor_and_the_notification() {
     let rig = Rig::new(keys_reply(&["k1"]));
     let (keys, mut driver) = jwks_refresh(intervals());
