@@ -368,7 +368,7 @@ fn wasm_duplicate_directive_fails() {
 // Standard の画面にはこの形を当てられない。承認画面は wasm も fetch も使わない（D-2026-12-11-1 の (3)(問1)）。
 // 画面と ScreenScripting の対応を選ぶのは組込み先。組込み先が選ぶ対応は CSRF-29 と D-2026-12-11-1 の (3)(問1) を満たさなければならない
 // （本体は対応を検査しない）。承認画面に LoadsWebAuthnWasm を当てない。付与の実行は組込み先。
-// スクリプトを置くかは同 (5)(k) で未決で、置くなら UISF-23 の期待のまま。
+// 承認画面にはスクリプトを置かない（2026-12-22 の利用者の決定。#5803 のコメント）。この試験はその検査ではない（TODO(#5808)）。
 #[test]
 fn standard_rejects_poc9_csp_shape() {
     let poc9: Pairs = vec![
