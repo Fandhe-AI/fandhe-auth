@@ -20,7 +20,7 @@
 //!   不明な値の扱い（設定の文字列の読み込みを組込み先に任せる）は 2026-12-01 の利用者の決定で、spec に記録なし。
 //! - `client_registry`: 登録済みクライアントの登録の項目の型・項目名の一覧・静的な設定からの読み込み、表示名の検査（`OCL-63`）。crate 内にとどめる。
 //! - `provider_profile`: 開発プロファイルの選択と localhost の判定（`OPRV-73`・`DPOL-32`）。crate 内にとどめる。
-//! - `csrf_gate`: CSRF の Gate の判定（`CSRF-1`）の入出力の型・判定（パス除外の完全一致を含む）・判定表。置き場が core であることは `D-2026-12-19-4` の (3)(a) で決まった。module 名は仮称で、crate 内にとどめる（TASK-523）。
+//! - `csrf_gate`: CSRF の Gate の判定（`CSRF-1`）の入出力の型・判定（パス除外の完全一致を含む）・判定表。置き場が core であることは `D-2026-12-19-4` の (3)(a) で決まった。module 名は仮称で、名前の確定は人が行う（TASK-523）。2026-12-21 の追記: 公開に変えた（`TASK-524` 3/8。#627 のコメントの決定で、spec に記録なし）。
 //! - `unicode_text`: 表示名の検査に使う Unicode 18.0.0 の判定（拒否する符号位置・前後の空白・NFC）。crate 内にとどめる。
 //! - `logout_token`: Logout Token のクレームの組み立てと署名への接続（`RVPG-7`。TASK-379 1/8。置き場は core で、本体で先に作り送出の実行は組込み先とする `D-2026-12-19-4`）。crate 内にとどめ、`LIB-15` の判定は未記録。
 //!
@@ -93,14 +93,7 @@ pub mod auth_event_sink;
     )
 )]
 mod client_registry;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "crate-private until the module name and publicity are confirmed by a human; the decision lands in TASK-523 2/8 and 3/8"
-    )
-)]
-mod csrf_gate;
+pub mod csrf_gate;
 pub mod db_contract;
 #[cfg_attr(
     not(test),

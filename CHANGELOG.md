@@ -9,6 +9,7 @@
 
 ### Added
 
+- `fandhe-auth-core` に `csrf_gate`（`decide`・`CsrfGatePolicy`・`CsrfGatePolicyError`・`CsrfGateRequest`・`CsrfGateDecision`）を公開した（`TASK-524` 3/8・`CSRF-1`。#627 のコメントの決定で、spec に記録なし）。名前は仮称で人の確認待ち。互換を保つ追加で、破壊的変更ではない。`CsrfGateDecision`・`CsrfGatePolicyError` は `non_exhaustive`。
 - **破壊的変更**: `fandhe-auth-core` の `DeviceRequestStore` に `insert_unique_user_code`（必須のメソッド。既定の実装は置かない）、運び手の型 `UserCodeHmac`、拒否の種類 `Rejection::Collision` を追加した（`TASK-504` 4/8・`DGRT-23`・`SECR-34`・`AUDB-44`。名前は仮称で人の確認待ち）。
   `DeviceRequestStore` を実装する側は `insert_unique_user_code` の実装が要る（権限を緩める既定の実装を置かない。`HOST-23`）。有効な要求の間の HMAC の一意性を DB の制約で守り、違反を `Collision` に分類して返す。
   `fandhe-auth-db-tests` に `contract::device_request::user_code_cases`（4 件）を追加した。既存の表は変えず、`suite` に結線しない。契約テストの追加は印を付ける側に倒した（`LIB-12`）。`Rejection` は `non_exhaustive` で、外の crate の `match` は変更不要。

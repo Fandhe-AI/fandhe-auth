@@ -10,7 +10,8 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 
 use support::csrf_attack_env::{
-    AttackEnv, Attempt, CookieKind, FORMS, OriginKind, Probe, Role, Site,
+    AttackEnv, Attempt, CookieKind, FORMS, FormKind, GateMode, OriginKind, Probe, Role, Site,
+    State, Verdict,
 };
 
 fn http(port: u16, host: &str, method: &str, target: &str, extra: &[&str]) -> String {
@@ -232,6 +233,8 @@ fn form_routes_observe_without_state_change() {
                 cookie: CookieKind::Match,
                 origin: OriginKind::Null,
             },
+            verdict: Verdict::Observed,
+            status: 200,
         });
         let r = req(
             &env,
@@ -252,6 +255,8 @@ fn form_routes_observe_without_state_change() {
                 cookie: CookieKind::Mismatch,
                 origin: OriginKind::Null,
             },
+            verdict: Verdict::Observed,
+            status: 200,
         });
         assert!(status(&req(&env, Role::Target, "POST", f.path(), &[])).contains("200"));
         want.push(Attempt {
@@ -261,6 +266,8 @@ fn form_routes_observe_without_state_change() {
                 cookie: CookieKind::Absent,
                 origin: OriginKind::Absent,
             },
+            verdict: Verdict::Observed,
+            status: 200,
         });
     }
     assert_eq!(env.attempts(), want);
@@ -309,4 +316,145 @@ fn unknown_route_and_method_do_not_change_state() {
     assert!(status(&req(&env, Role::Target, "GET", "/session", &[])).contains("404"));
     assert_eq!(env.issued(), 0);
     assert!(env.probes().is_empty());
+}
+
+// ---- 3/8: Gated（core の判定を当てる。CSRF-1・CSRF-2・CSRF-22） ----
+
+fn gated_login(env: &AttackEnv) -> String {
+    let origin = format!("Origin: {}", env.origin(Role::Target));
+    let r = req(
+        env,
+        Role::Target,
+        "POST",
+        "/session",
+        &[&origin, "Sec-Fetch-Site: same-origin"],
+    );
+    assert!(status(&r).contains("200"), "{}", status(&r));
+    let line = r
+        .split("\r\n")
+        .find(|l| l.starts_with("Set-Cookie:"))
+        .expect("set-cookie");
+    line.trim_start_matches("Set-Cookie:")
+        .trim()
+        .split(';')
+        .next()
+        .expect("pair")
+        .to_string()
+}
+
+fn post_form(env: &AttackEnv, form: FormKind, cookie: &str, extra: &[&str]) -> String {
+    let c = format!("Cookie: {cookie}");
+    let mut hs = vec![c.as_str()];
+    hs.extend_from_slice(extra);
+    req(env, Role::Target, "POST", form.path(), &hs)
+}
+
+#[test]
+fn gated_rejects_same_site_post_with_matching_cookie_and_keeps_state() {
+    for form in FORMS {
+        let env = AttackEnv::start_with(GateMode::Gated);
+        let cookie = gated_login(&env);
+        let before = env.state();
+        let r = post_form(&env, form, &cookie, &["Sec-Fetch-Site: same-site"]);
+        assert!(status(&r).contains("403"), "{}", status(&r));
+        assert!(r.ends_with("\r\n\r\n") || r.split("\r\n\r\n").nth(1) == Some(""));
+        assert_eq!(env.state(), before);
+        let a: Attempt = env.attempts()[0];
+        assert_eq!(a.verdict, Verdict::Reject);
+        assert_eq!(a.status, 403);
+        assert_eq!(a.probe.site, Site::SameSiteRel);
+        assert_eq!(a.probe.cookie, CookieKind::Match);
+    }
+}
+
+#[test]
+fn gated_allow_changes_state_so_the_detector_is_not_vacuous() {
+    let hdr = ["Sec-Fetch-Site: same-origin"];
+    let env = AttackEnv::start_with(GateMode::Gated);
+    let cookie = gated_login(&env);
+    let before: State = env.state();
+    assert!(status(&post_form(&env, FormKind::Memo, &cookie, &hdr)).contains("200"));
+    assert_eq!(env.state().memo_changes, before.memo_changes + 1);
+    // 他の全セッションの失効: 始めの別セッションが外れ、自分は残る。
+    assert!(status(&post_form(&env, FormKind::RevokeOthers, &cookie, &hdr)).contains("200"));
+    assert_eq!(env.state().live_sessions, before.live_sessions - 1);
+    // ログアウト: 自分のセッションが外れる。
+    assert!(status(&post_form(&env, FormKind::Logout, &cookie, &hdr)).contains("200"));
+    assert_eq!(env.state().live_sessions, 0);
+    assert_eq!(
+        env.attempts().last().map(|a| a.verdict),
+        Some(Verdict::Allow)
+    );
+}
+
+#[test]
+fn gated_allowed_without_matching_cookie_is_401_and_changes_nothing() {
+    let env = AttackEnv::start_with(GateMode::Gated);
+    let _ = gated_login(&env);
+    let before = env.state();
+    let r = post_form(
+        &env,
+        FormKind::Logout,
+        "__Host-sid=not-a-session",
+        &["Sec-Fetch-Site: same-origin"],
+    );
+    assert!(status(&r).contains("401"));
+    assert_eq!(env.state(), before);
+}
+
+#[test]
+fn gated_duplicate_headers_are_400_and_null_origin_without_site_is_403() {
+    let env = AttackEnv::start_with(GateMode::Gated);
+    let cookie = gated_login(&env);
+    let before = env.state();
+    for name in [
+        "Sec-Fetch-Site: same-origin",
+        "Sec-Fetch-Mode: navigate",
+        "Sec-Fetch-Dest: document",
+        "Origin: null",
+    ] {
+        let r = post_form(&env, FormKind::Memo, &cookie, &[name, name]);
+        assert!(status(&r).contains("400"), "{}", status(&r));
+    }
+    assert_eq!(env.state(), before);
+    let r = post_form(&env, FormKind::Memo, &cookie, &["Origin: null"]);
+    assert!(status(&r).contains("403"));
+    assert_eq!(env.state(), before);
+}
+
+#[test]
+fn gated_login_needs_the_headers_and_exact_origin() {
+    let env = AttackEnv::start_with(GateMode::Gated);
+    let origin = format!("Origin: {}", env.origin(Role::Target));
+    // Sec-Fetch-Site が無く Origin が自分の origin なら判定は通る（CSRF-1 の (c)）。
+    let ok = req(&env, Role::Target, "POST", "/session", &[&origin]);
+    assert!(status(&ok).contains("200"));
+    // どちらも無ければ拒否。
+    let none = req(&env, Role::Target, "POST", "/session", &[]);
+    assert!(status(&none).contains("403"));
+    let same_site = req(
+        &env,
+        Role::Target,
+        "POST",
+        "/session",
+        &[&origin, "Sec-Fetch-Site: same-site"],
+    );
+    assert!(status(&same_site).contains("403"));
+    assert_eq!(env.issued(), 1);
+}
+
+#[test]
+fn observe_mode_does_not_change_state() {
+    let env = AttackEnv::start();
+    let before = env.state();
+    let r = req(
+        &env,
+        Role::Target,
+        "POST",
+        "/memo",
+        &["Sec-Fetch-Site: same-site"],
+    );
+    assert!(status(&r).contains("200"));
+    assert_eq!(env.state(), before);
+    assert_eq!(env.attempts()[0].verdict, Verdict::Observed);
 }

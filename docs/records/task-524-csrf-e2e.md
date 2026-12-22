@@ -40,3 +40,20 @@ spec・issue の本文は写さず ID で引く（`CSRF-2`・`CSRF-3`・`D-2026-
 - ブラウザの自己確認（scene）を拡張: 攻撃元 2 役 × 3 form を押し、受け口に届くことを待つ。届かなければ失敗（送信が止まって素通りで合格になるのを防ぐ）。
   期待は、同一サイトの別 origin からは Cookie 一致、別サイトからは Cookie なし。ブラウザでの実行は作業環境にブラウザが無く未検証。
 - 結果は〔仮想〕。`CSRF-2`・`CSRF-3` を満たしたとは書かない。core の判定の当て方は 1/8 から引き継いで未決（#627 の前に利用者に伺う）。
+
+## 3/8 同一サイトの別 origin からの攻撃（#627）
+
+2026-12-21 の追記。core の判定の当て方（上の「未決」の「#627 の前に伺う」）は、#627 のコメントの利用者の決定（案 A。spec に記録なし）に従った。
+
+- 公開の範囲: core の `csrf_gate` を公開にした（`decide`・`CsrfGatePolicy`・`CsrfGatePolicyError`・`CsrfGateRequest`・`CsrfGateDecision`）。
+  検査を外す口は足していない。列挙の 2 つは `non_exhaustive`。名前は仮称のまま（人の確認待ち）。走査（`CSRF-7`）は緩めていない。
+- 辺: `e2e-harness → core` は dev-dependencies だけ（許可表は `dev_only_deps`）。本番の依存は変えない。
+- Gate の位置と 403 の出所: 環境の `route` の入口で、攻撃対象の全ての `POST`（`/session` を含む）に `decide` を当てる。許可 origin は攻撃対象の 1 件、除外のパスは無し。
+  403 は判定の結果（`rejection_status`）からだけ作る。`Allow` 以外は全て拒否（fail-closed）。
+- ヘッダの重複: 対象の 4 ヘッダのどれかが 2 件以上なら判定の前に 400（`CSRF-22` の契約。`None` に落とさない）。
+- 状態の模型（`Gated` のときだけ）: 始めに別のセッションを 1 件入れ、メモの変更回数・生きているセッションの数を数える。値は持たない。
+- `Origin: null`: 攻撃元は `no-referrer` のため `Origin` は `null` の見込みだが、`Sec-Fetch-Site` があれば `decide` は `Origin` を見ない（`CSRF-1`）。観測だけで、合否に使わない。
+- 試験: 生の TCP の試験（`make test`）で、same-site の `POST` が 403・状態不変、`same-origin` では通って状態が変わる対照（0/50 が自明に成り立たないこと）、重複ヘッダ 400 などを確かめた。
+- ブラウザ: `make e2e-chrome` を流し、50 回の試験（3 form で計 150 件）が通った（Chromium 159.0.8154.58）。
+  Firefox は geckodriver が作業環境に無く未検証（`make e2e-firefox` で流す）。
+- 結果は〔仮想〕。実機・Safari・組込み先の本番の経路の確認に数えず、`CSRF-2` を満たしたとは書かない（ACPT-7・ACPT-8・`D-2026-12-19-11`）。

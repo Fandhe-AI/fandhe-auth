@@ -7,6 +7,7 @@ core|.|screen|-|LIB-1,UISF-2 html_literal（要確認）
 core|approval_summary|type-judgment|a,b|LIB-1,HAPR-3
 core|auth_config|operation|h|LIB-1
 core|auth_event_sink|event-audit|g|LIB-1（要確認）
+core|csrf_gate|type-judgment|a,b|LIB-1,CSRF-1
 core|db_contract|state|d|LIB-1,AUDB-6
 core|external_assertion|type-judgment|a,b|LIB-1
 core|external_login|extension|f|LIB-1,PLG-26
