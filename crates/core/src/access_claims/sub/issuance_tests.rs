@@ -26,6 +26,7 @@ const AMR: [&str; 1] = ["amr-value-q9"];
 const TEST_ONLY_LIMIT: usize = 255;
 
 /// 本物の HMAC-SHA-256 を持つ試験専用の口。鍵は実行時の乱数で、`Debug` は鍵を出さない（SECR-30）。
+#[derive(Clone)]
 pub(crate) struct RingSubMac(hmac::Key);
 
 impl RingSubMac {
