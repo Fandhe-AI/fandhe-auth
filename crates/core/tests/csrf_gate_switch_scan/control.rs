@@ -63,30 +63,76 @@ fn strip_toml_comments(src: &str) -> String {
     out
 }
 
+/// 引用符の中身を同じ長さの空白にする（文字列内の括弧を構造と数えないため）。閉じない文字列・複数行文字列は失敗。
+fn blank_strings(toml: &str) -> Result<String, String> {
+    if toml.contains("\"\"\"") || toml.contains("'''") {
+        return Err("multi-line string".to_owned());
+    }
+    let (mut out, mut quote, mut escaped) = (String::new(), None, false);
+    for c in toml.chars() {
+        match quote {
+            Some(_) if c == '\n' => return Err("unterminated string".to_owned()),
+            Some(q) if c == q && !escaped => {
+                quote = None;
+                out.push(c);
+            }
+            Some(q) => {
+                escaped = q == '"' && c == '\\' && !escaped;
+                out.extend(std::iter::repeat_n(' ', c.len_utf8()));
+            }
+            None => {
+                if c == '"' || c == '\'' {
+                    quote = Some(c);
+                }
+                out.push(c);
+            }
+        }
+    }
+    quote.map_or(Ok(out), |_| Err("unterminated string".to_owned()))
+}
+
 /// `[workspace]` の `key = [..]` の中身の要素と、キーの位置。キーが無ければ `None`。
+/// 見出しは括弧の深さ 0 の行だけで判定する（値の中の `[..]` の行を見出しと誤認しない）。
 fn workspace_array(toml: &str, key: &str) -> Result<Option<(Vec<String>, usize)>, String> {
-    let (mut in_workspace, mut off) = (false, 0);
-    for line in toml.split_inclusive('\n') {
+    let shape = blank_strings(toml)?;
+    let (mut in_workspace, mut off, mut depth) = (false, 0, 0usize);
+    for line in shape.split_inclusive('\n') {
+        let original = &toml[off..off + line.len()];
         let t = line.trim();
-        if t.starts_with('[') && t.ends_with(']') && !t.contains(['"', ',']) {
-            in_workspace = t == "[workspace]";
-        } else if in_workspace
-            && let Some((name, _)) = t.split_once('=')
-            && name.trim() == key
+        if depth == 0 && t.starts_with('[') && t.ends_with(']') {
+            in_workspace = original.trim() == "[workspace]";
+        } else if depth == 0
+            && in_workspace
+            && let Some(eq) = line.find('=')
+            && original[..eq].trim().trim_matches(['"', '\'']) == key
         {
-            let open = off + line.find('=').ok_or("no value")? + 1;
-            let rest = toml[open..].trim_start();
-            let open = toml.len() - rest.len();
-            let close = match_close(toml, open).filter(|_| rest.starts_with('['));
+            let rest = shape[off + eq + 1..].trim_start();
+            let open = shape.len() - rest.len();
+            let close = match_close(&shape, open).filter(|_| rest.starts_with('['));
             let close = close.ok_or_else(|| format!("unreadable array: {key}"))?;
-            let items = toml[open + 1..close]
+            let mut start = open + 1;
+            let items = shape[open + 1..close]
                 .split(',')
-                .map(|s| compact(s).replace('\'', "\""))
+                .map(|s| {
+                    let item = compact(&toml[start..start + s.len()]).replace('\'', "\"");
+                    start += s.len() + 1;
+                    item
+                })
                 .filter(|s| !s.is_empty())
                 .collect();
             return Ok(Some((items, off)));
         }
+        for c in line.chars() {
+            match c {
+                '[' | '{' => depth += 1,
+                ']' | '}' => depth = depth.checked_sub(1).ok_or("unbalanced bracket")?,
+                _ => {}
+            }
+        }
         off += line.len();
+    }
+    if depth != 0 {
+        return Err("unbalanced bracket".to_owned());
     }
     Ok(None)
 }
@@ -166,6 +212,11 @@ fn scan_control(
     }
     if let Some((exclude, at)) = workspace_array(&root, "exclude")?
         && exclude.iter().any(|m| m == HARNESS)
+    {
+        out.push(k6(ROOT_MANIFEST, &root, at));
+    }
+    if let Some((default, at)) = workspace_array(&root, "default-members")?
+        && !default.iter().any(|m| m == HARNESS)
     {
         out.push(k6(ROOT_MANIFEST, &root, at));
     }
@@ -265,10 +316,26 @@ fn k6_detects_each_way_of_not_running_the_control() {
             "  # \"crates/e2e-harness\",\n",
         ),
         GOOD_ROOT.replace("fuzz\"]", "fuzz\", \"crates/e2e-harness\"]"),
+        GOOD_ROOT.replace("fuzz\"]", "fuzz\",\n  \"crates/e2e-harness\",\n]"),
+        GOOD_ROOT.replace("fuzz\"]", "a]b\", \"crates/e2e-harness\"]"),
+        GOOD_ROOT.replace(
+            "exclude = [\"crates/trial-deps/fuzz\"]",
+            "x = [\n[1]\n]\nexclude = [\"crates/e2e-harness\"]",
+        ),
+        GOOD_ROOT.replace(
+            "exclude = [\"crates/trial-deps/fuzz\"]",
+            "\"exclude\" = [\"crates/e2e-harness\"]",
+        ),
+        format!("{GOOD_ROOT}default-members = [\"crates/core\"]\n"),
     ] {
         assert!(hits(&good, GOOD_HARNESS, &bad) > 0);
     }
-    for unreadable in ["[workspace]\n", "[workspace]\nmembers = \"x\"\n"] {
+    for unreadable in [
+        "[workspace]\n",
+        "[workspace]\nmembers = \"x\"\n",
+        "[workspace]\nx = [\n",
+        "[workspace]\nx = \"\"\"\n",
+    ] {
         assert!(scan_control(&good, GOOD_HARNESS, unreadable).is_err());
     }
 }
