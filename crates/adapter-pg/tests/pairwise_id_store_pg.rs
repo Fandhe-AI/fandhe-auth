@@ -8,7 +8,7 @@ use fandhe_auth_adapter_pg::{PgPairwiseIdStore, install_pairwise_id_schema};
 use fandhe_auth_core::db_contract::{
     AgentRegistrationId, ObtainOutcome, ObtainedSid, ObtainedSub, PairwiseIdStore, PairwiseSector,
     PairwiseSid, PairwiseSidKey, PairwiseSub, PairwiseSubKey, PrincipalId, SessionLineageId,
-    SidClientId, SidLineage,
+    SidClientId, SidLineage, StoreError,
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
 use sqlx::PgPool;
@@ -260,4 +260,100 @@ async fn waits_for_the_uncommitted_sid() {
         assert_eq!(got, Ok(want), "commit={commit}");
     }
     assert_rows(&pool, SID_ROWS, &[("loser-false", 2), ("winner-true", 1)]).await;
+}
+
+/// 型の制約を通らない保存値は、読み取りでも書き込みでも成功にしない。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn invalid_stored_value_is_unknown() {
+    let (_running, pool, _probe) = start().await;
+    let store = PgPairwiseIdStore::new(pool.clone());
+    // 表の CHECK は長さだけなので、空白を含む値は直接なら入る。
+    for insert in [
+        concat!(
+            "INSERT INTO pairwise_subs (principal_id, sector_kind, sector, sub, stored_at_ms) ",
+            "VALUES ($1, 'registered', 'sector.example', 'bad value', 1)",
+        ),
+        concat!(
+            "INSERT INTO pairwise_sids (lineage_kind, lineage_id, client_id, sid, stored_at_ms) ",
+            "VALUES ('session', $1, 'client-a', 'bad value', 1)",
+        ),
+    ] {
+        sqlx::query(insert)
+            .bind(vec![1_u8; 16])
+            .execute(&pool)
+            .await
+            .map(|_| ())
+            .map_err(|_| "direct insert failed")
+            .expect("direct insert");
+    }
+
+    let key = sub_key(registered("sector.example"));
+    assert_eq!(
+        store.find_pairwise_sub(&key).await,
+        Err(StoreError::Unknown)
+    );
+    let got = store.obtain_pairwise_sub(&key, &sub("sub-a"), 2).await;
+    assert_eq!(got, Err(StoreError::Unknown));
+
+    let key = sid_key(session(1));
+    assert_eq!(
+        store.find_pairwise_sid(&key).await,
+        Err(StoreError::Unknown)
+    );
+    let got = store.obtain_pairwise_sid(&key, &sid("sid-a"), 2).await;
+    assert_eq!(got, Err(StoreError::Unknown));
+}
+
+/// 読み取りが DB の誤りになったときは、未保存と読まない（AUDB-28）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn find_does_not_report_a_read_error_as_absent() {
+    let (_running, pool, _probe) = start().await;
+    let store = PgPairwiseIdStore::new(pool.clone());
+    for drop in ["DROP TABLE pairwise_subs", "DROP TABLE pairwise_sids"] {
+        sqlx::query(drop).execute(&pool).await.expect("drop");
+    }
+
+    let key = sub_key(registered("sector.example"));
+    assert_eq!(
+        store.find_pairwise_sub(&key).await,
+        Err(StoreError::Unknown)
+    );
+    let key = sid_key(session(1));
+    assert_eq!(
+        store.find_pairwise_sid(&key).await,
+        Err(StoreError::Unknown)
+    );
+}
+
+/// 書き込みも読み返しも 0 行なら、候補を返さない（AUDB-28）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn obtain_without_a_stored_row_is_unknown() {
+    let (_running, pool, _probe) = start().await;
+    let store = PgPairwiseIdStore::new(pool.clone());
+    // BEFORE INSERT のトリガが NULL を返すと、行は誤りなく捨てられる。
+    for statement in [
+        concat!(
+            "CREATE FUNCTION skip_row() RETURNS trigger LANGUAGE plpgsql ",
+            "AS 'BEGIN RETURN NULL; END'",
+        ),
+        "CREATE TRIGGER skip_sub BEFORE INSERT ON pairwise_subs FOR EACH ROW EXECUTE FUNCTION skip_row()",
+        "CREATE TRIGGER skip_sid BEFORE INSERT ON pairwise_sids FOR EACH ROW EXECUTE FUNCTION skip_row()",
+    ] {
+        sqlx::query(statement)
+            .execute(&pool)
+            .await
+            .expect("trigger");
+    }
+
+    let key = sub_key(registered("sector.example"));
+    let got = store.obtain_pairwise_sub(&key, &sub("sub-a"), 1).await;
+    assert_eq!(got, Err(StoreError::Unknown));
+    let key = sid_key(session(1));
+    let got = store.obtain_pairwise_sid(&key, &sid("sid-a"), 1).await;
+    assert_eq!(got, Err(StoreError::Unknown));
+    assert_rows(&pool, SUB_ROWS, &[]).await;
+    assert_rows(&pool, SID_ROWS, &[]).await;
 }
