@@ -34,7 +34,9 @@ spec の本文は写さず ID で引く。型・module・関数の名前は仮�
   （RFC の固定値を試験に置く例外は `.claude/rules/secret-values.md` の範囲に限られる）。
 - 取得の口の義務（発行者の well-known だけ・TLS・リダイレクトを追わない・時間の上限・重複キー）は型では保証できない。
 - D6 は語の走査で、別の名前を使う導出は見つけない。人のレビュー（`TASK-83`）の代わりにならない。
-- 2026-12-22 に AI の一次監査（`security-auditor`）を流した。高 0・中 0・低 4。
+- 2026-12-22 に AI の一次監査（`security-auditor`）を 2 回流した。1 回目は高 0・中 0・低 4 で、低 3 件を直し、1 件は #7492 に切り出した。
+  2 回目（`e05b9c2b` の差分全体）は、受容の記録の範囲内が高 1・低 4、範囲の外が低 3 と要確認 1。高 1 は query に載る `state`・`nonce` で、
+  `authz-request-url-state-nonce-exception.md` の条件を満たすことを照合した。安全の確定ではない（`CG-2`）。
 
 ### 範囲外
 
@@ -52,7 +54,10 @@ spec の本文は写さず ID で引く。型・module・関数の名前は仮�
 - 受け入れる側の読み（拒んでいない形。行に明記は無い）: ドット区切りの IPv4 の host、`https` の `localhost`、
   path の `.`・`..` の区切り、発行者の末尾の `/`、発行者と違う host の authorization endpoint。
 - D1 の期待を変えずに D6 を足した扱い。well-known の URL を crate 側で組み立てる形にする場合は D1 の表の見直しが要る。
-- `state`・`nonce` は認可要求の URL の query に載る（プロトコル上の必要。URL は秘密値の型で持つ）。`SECR-25` との関係の読み。
+- `state`・`nonce` が認可要求の URL の query に載ることは、利用者が 2026-12-22 に範囲を限った例外として承認した
+  （`D-2026-12-22-3`・`D-2026-12-22-4` の (3)(a)。記録は `authz-request-url-state-nonce-exception.md`）。受け側の前段のログとの関係（`SECR-25`）は未決
+  （`D-2026-12-22-3` の (5)(c)）。
+- `code_challenge` も query に載る。RFC 7636 が認可要求の項目と定める値で、`code_verifier` の SHA-256 なので秘密値に当たらないと読んだ（Claude の読み）。
 - RFC 7636 付録 B の固定値の試験を足してよいか。
 
 判定者:
