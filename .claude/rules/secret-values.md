@@ -48,7 +48,7 @@ description: >
 - 暗黙の型変換・`Deref`・`AsRef<str>`・`From<Secret> for String`・公開フィールドで取り出せる経路を作らない（SECR-16）。
 - 呼び出し箇所の一覧を CI で作り、一覧の変更には人のレビューの承認を要する（SECR-16。検討中。メソッド名と形は実装の段階で決める）。
   一覧は `scripts/secret-expose-list.txt` で、`make check`（`make secret-expose`）が本番の `src/` と `build.rs` の呼び出しを照合する（試験の範囲は対象外。TASK-515 3/4）。
-  呼び出しを足す・消す変更は一覧も同じ PR で直す。承認の様式は未定（#595）。
+  呼び出しを足す・消す変更は一覧も同じ PR で直す。承認は人が行い、様式は `docs/records/task-515-expose-paths.md` の 4/4（暫定）。
   取り出しは、ハッシュ化・署名・外への送信の直前に限る（spec の ID が無い推奨。SECR-16 はこれらの用途で取り出す箇所を前提にする）。
 - 消去は Could（SECR-22、検討中）。共有の型の `Drop` が持つ（標準ライブラリだけの最善努力）。別の型や別の場所に消去を作らない。`zeroize` の採否は未定（決める人は利用者）。
 
