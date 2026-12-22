@@ -8,7 +8,8 @@
 #       cargo のロック待ちの通知（`Blocking waiting for file lock on package cache` の 1 行）だけは判定に使わない。
 #   C1  deny.toml の形: [bans] deny に crate が版なしの `rsa` の要素がちょうど 1 つで、キーは crate・reason だけ（wrappers 等で緩めない）。
 #       [graph] は all-features = true だけ（exclude・targets 等の絞り込みなし）。
-# bans の rsa 以外の error・warning は参考の件数だけ出し、合否に入れない。bans に別の error が残る間は DPOL-18 を満たしたとは言わない。
+#   RB  RP 向け crate（RP_PKGS）を根にした bans の error（全 code）が 1 件以上なら違反。場所が解決できなければ 2（TASK-370 6/8・DPOL-21・DPOL-18）。
+# workspace 全体の bans の rsa 以外の error・warning は参考の件数だけ出し、合否に入れない。別の error が残る間は DPOL-18 を満たしたとは言わない。
 # 毎回、先に偽 crate（実在の rsa は取得しない）と合成の出力の自己試験を流し、検出器が常に 0 を返す状態を防ぐ。
 # 出力は件数・規則名・code・crate 名・版だけ（cargo・cargo-deny の生の出力は絶対パスを含むため出さない）。
 # 限界: 組込み先の最終バイナリ・名前を変えた fork は対象外。発見的な検査で TASK-83 の代わりにならない。
@@ -107,6 +108,37 @@ NOMATCH_MSG='error: package ID specification `rsa` did not match any packages'
 # judge_bans <cargo-deny の終了コード> <stderr のファイル>: BANNED/INFO の行を出す。読めなければ 2。
 judge_bans() {
   "${PY}" -I -c "${BANS_PY}" "$1" <"$2" 2>/dev/null
+}
+
+# 読み手: argv[1] = package 名、stdin = cargo metadata --no-deps の出力。完全一致が 1 件ならそのディレクトリ、それ以外は 2。
+DIR_PY='
+import json, os, sys
+try:
+    m = [p["manifest_path"] for p in json.load(sys.stdin)["packages"] if p["name"] == sys.argv[1]]
+except Exception:
+    sys.exit(2)
+if len(m) != 1:
+    sys.exit(2)
+print(os.path.dirname(m[0]))
+'
+
+# pkg_dir <workspace の dir> <package 名>: member のディレクトリを出す。解決できなければ 2。
+pkg_dir() {
+  local meta
+  meta="$(cd "$1" && cargo metadata --no-deps --locked --format-version 1 2>/dev/null)" || return 2
+  printf '%s' "${meta}" | "${PY}" -I -c "${DIR_PY}" "$2" 2>/dev/null || return 2
+}
+
+# rb_check <根にする crate の dir> <errfile>: judge_bans の行を出す。0 合格 / 1 違反（banned か error が 1 件以上）/ 2 読めない。
+rb_check() {
+  local out b
+  run_bans "$1" "$2"
+  out="$(judge_bans "${RC}" "$2")" || return 2
+  b="$(printf '%s\n' "${out}" | sed -n 's/^BANNED //p')"
+  case "${b}" in '' | *[!0-9]*) return 2 ;; esac
+  printf '%s\n' "${out}"
+  [ "${b}" -eq 0 ] || return 1
+  if printf '%s\n' "${out}" | grep -q '^INFO [^ ]* error '; then return 1; fi
 }
 
 # classify_tree <終了コード> <stdout のファイル> <stderr のファイル>: HIT / ABSENT / NONE を出す。それ以外は 2。
@@ -316,6 +348,57 @@ selftest() {
   log "selftest ok (F1-F7, C1, T1, T2, B1)"
 }
 
+# rb_fixture <id> <RP の Cargo.toml の追加本文> <other の追加本文>: 偽 workspace（RP と other）を ws に作る。偽の rsa・mid は workspace の外。失敗は 2。
+# shellcheck disable=SC2031 # RP_PKGS を書き換えるのは rp_selftest の部分シェルだけ。
+rb_fixture() {
+  local f="${WORK}/rbfx/$1" rp="${RP_PKGS[0]}"
+  mkpkg "${f}/rsa" "rsa" ""
+  mkpkg "${f}/mid" "mid" $'[dependencies]\nrsa = { path = "../rsa", version = "0.1.0" }'
+  rp_mkws "${f}/ws" "${rp}" other
+  if ! printf '[workspace]\nmembers = ["%s", "other"]\nresolver = "3"\n' "${rp}" 2>/dev/null >"${f}/ws/Cargo.toml" ||
+    ! printf '%s\n' "$2" 2>/dev/null >>"${f}/ws/${rp}/Cargo.toml" ||
+    ! printf '%s\n' "$3" 2>/dev/null >>"${f}/ws/other/Cargo.toml" ||
+    ! (cd "${f}/ws" && cargo generate-lockfile --offline) >/dev/null 2>&1; then
+    log "error: cannot write fixture for $1; cannot inspect"
+    exit 2
+  fi
+}
+
+# rb_expect <id> <根の dir> <期待の終了コード> <期待の banned の件数> [期待の行]
+rb_expect() {
+  local got rc=0
+  got="$(rb_check "$2" "${WORK}/rb.err")" || rc=$?
+  if [ "${rc}" -ne "$3" ] || ! printf '%s\n' "${got}" | grep -qx "BANNED $4" ||
+    { [ -n "${5-}" ] && ! printf '%s\n' "${got}" | grep -qx "$5"; }; then
+    log "FAIL selftest $1: rc=${rc} (expected rc=$3 banned=$4)"
+    exit 1
+  fi
+}
+
+# RB の自己試験: 範囲が RP だけであること（RB1）・rsa の検出（RB2-RB4）・banned 以外の error の検出（RB5）・解決の失敗（RB6）。
+# shellcheck disable=SC2031 # RP_PKGS を書き換えるのは rp_selftest の部分シェルだけ。
+rb_selftest() {
+  local rp="${RP_PKGS[0]}" f="${WORK}/rbfx" r='rsa = { path = "../../rsa", version = "0.1.0" }' d rc=0
+  rb_fixture RB1 "" $'[dependencies]\n'"${r}"
+  d="$(pkg_dir "${f}/RB1/ws" "${rp}")" || { log "FAIL selftest RB1: package dir not resolved"; exit 1; }
+  rb_expect RB1 "${d}" 0 0
+  rb_expect RB1ws "${f}/RB1/ws" 1 1
+  rb_fixture RB2 $'[dependencies]\n'"${r}" ""
+  rb_expect RB2 "${f}/RB2/ws/${rp}" 1 1
+  rb_fixture RB3 $'[dependencies]\nmid = { path = "../../mid", version = "0.1.0" }' ""
+  rb_expect RB3 "${f}/RB3/ws/${rp}" 1 1
+  rb_fixture RB4 $'[dependencies]\nrsa = { path = "../../rsa", version = "0.1.0", optional = true }' ""
+  rb_expect RB4 "${f}/RB4/ws/${rp}" 1 1
+  rb_fixture RB5 $'[dependencies]\nother = { path = "../other" }' ""
+  rb_expect RB5 "${f}/RB5/ws/${rp}" 1 0 "INFO wildcard error 1"
+  pkg_dir "${f}/RB1/ws" no-such-crate >/dev/null || rc=$?
+  if [ "${rc}" -ne 2 ]; then
+    log "FAIL selftest RB6: rc=${rc} (expected 2)"
+    exit 1
+  fi
+  log "selftest ok (RB1-RB6)"
+}
+
 cleanup() { chmod -R u+rwx "${WORK}" 2>/dev/null || true; rm -rf "${WORK}" 2>/dev/null || true; }
 
 # lock_count <Cargo.lock>: package `rsa` の件数（参考。有効にならない optional の依存が残り得るため合否に入れない）。
@@ -326,7 +409,7 @@ lock_count() {
 main() {
   reject_args "$(basename "$0")" "$@"
   local c
-  for c in cargo cargo-deny mktemp mkdir rm grep sed sort dirname basename python3 chmod; do
+  for c in cargo cargo-deny mktemp mkdir rm grep sed sort dirname basename python3 chmod awk; do
     require_cmd "${c}" || exit 2
   done
   if ! python3 -I -c 'import tomllib' >/dev/null 2>&1; then
@@ -363,6 +446,7 @@ main() {
   fi
   selftest
   rp_selftest
+  rb_selftest
   check_member_classification
   build_feature_args "${PROD_FEATURES:-}"
   check_rp_scope
@@ -397,6 +481,35 @@ main() {
       bad=1
     fi
   fi
+  # RB
+  local p d n_err
+  # shellcheck disable=SC2031
+  for p in "${RP_PKGS[@]}"; do
+    if ! d="$(pkg_dir "${ROOT_DIR}" "${p}")"; then
+      log "error: cannot resolve RP crate directory (${p}); cannot inspect"
+      unfit=1
+      continue
+    fi
+    rc=0
+    b_out="$(rb_check "${d}" "${WORK}/rb.real")" || rc=$?
+    if [ "${rc}" -ne 0 ] && [ "${rc}" -ne 1 ]; then
+      log "error: cannot read cargo-deny bans output for ${p}; cannot inspect"
+      unfit=1
+      continue
+    fi
+    n_err="$(printf '%s\n' "${b_out}" | awk '$1 == "INFO" && $3 == "error" { n += $4 } END { print n + 0 }')"
+    log "RB ${p} bans errors: ${n_err}"
+    if [ "${rc}" -eq 1 ]; then
+      printf '%s\n' "${b_out}" | while read -r kind code sev n; do
+        if [ "${kind}" = BANNED ] && [ "${code}" -ne 0 ]; then
+          log "violation: RB ${p} rsa is banned (${code})"
+        elif [ "${sev}" = error ]; then
+          log "violation: RB ${p} bans ${code} error ${n}"
+        fi
+      done
+      bad=1
+    fi
+  done
   # T1
   t_cls=""
   if run_tree_rsa "${ROOT_DIR}" "${WORK}/t.real" "${WORK}/t.realerr" --workspace "${EXCLUDE_ARGS[@]}" ${FA[@]+"${FA[@]}"}; then
@@ -420,7 +533,7 @@ main() {
   log "info (not gated): Cargo.lock rsa packages: $(lock_count "${ROOT_DIR}/Cargo.lock"), fuzz lock: $(lock_count "${ROOT_DIR}/crates/trial-deps/fuzz/Cargo.lock")"
 
   if [ "${bad}" -ne 0 ]; then
-    log "FAIL: rsa is not absent (DPOL-18)"
+    log "FAIL: rsa is not absent or an RP crate has bans errors (DPOL-18, DPOL-21)"
     exit 1
   fi
   if [ "${unfit}" -ne 0 ]; then
