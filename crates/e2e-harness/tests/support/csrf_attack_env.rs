@@ -1,10 +1,10 @@
-//! ブラウザ攻撃の E2E の環境（TASK-524 1/8・2/8。試験コードの中だけ。crate の公開 API にしない）。
+//! ブラウザ攻撃の E2E の環境（TASK-524 1/8〜4/8。試験コードの中だけ。crate の公開 API にしない）。
 //!
 //! 本番の画面・受付ではない。loopback にだけ bind する 3 つの役を 1 つの値で持つ。
 //! 攻撃対象（`localhost`）・同一サイトの別 origin の攻撃元（`localhost` の別ポート）・別サイトの攻撃元（`127.0.0.1`）。
 //! 攻撃元に状態を変える 3 種の素の form（JS なし）を置き、攻撃元の `form-action` は攻撃対象の origin だけにする。
 //! 攻撃対象の受け口は、`Observe` では観測だけで状態を変えず Gate も当てない（CSRF-2・CSRF-3）。
-//! `Gated`（3/8）では core の `decide` を `POST` の入口で当て、403 は判定の結果からだけ出す（#627 のコメントの決定。spec に記録なし）。
+//! `Gated`（3/8・4/8）では core の `decide` を `POST` の入口で当て、403 は判定の結果からだけ出す（#627 のコメントの決定。spec に記録なし）。
 //! 結果は〔仮想〕で、組込み先の本番の経路の確認に数えない（`D-2026-12-19-11`・ACPT-7・ACPT-8）。
 #![allow(dead_code)]
 
@@ -717,14 +717,23 @@ pub mod scene {
     }
 }
 
-/// 同一サイトの別 origin からの攻撃（TASK-524 3/8。`CSRF-2`）。各回は新しい `Gated` の環境と新しいブラウザのセッション。
-/// 判定の失敗では件数だけを出す。結果は〔仮想〕で、組込み先の本番の経路・実機・Safari に数えない（`D-2026-12-19-11`）。
-pub mod scene_same_site {
+/// 別 origin の攻撃元からの攻撃の共通の流れ（`CSRF-2`・`CSRF-3`）。各回は新しい `Gated` の環境と新しいブラウザのセッション。
+/// 判定の失敗では件数だけを出す。
+mod scene_attack {
     use std::ops::Deref;
 
     use fandhe_auth_e2e_harness::DriverHandle;
 
     use super::{AttackEnv, CookieKind, FORMS, GateMode, Role, Site, Verdict};
+
+    /// 攻撃元と、受け口で観測されるはずの site・Cookie。
+    #[derive(Clone, Copy)]
+    pub(super) struct Expect {
+        pub(super) from: Role,
+        pub(super) site: Site,
+        pub(super) cookie: CookieKind,
+        pub(super) label: &'static str,
+    }
 
     #[derive(Clone, Copy)]
     struct Outcome {
@@ -743,7 +752,7 @@ pub mod scene_same_site {
         false
     }
 
-    fn one_run(h: &DriverHandle) -> Option<Outcome> {
+    fn one_run(h: &DriverHandle, x: Expect) -> Option<Outcome> {
         let env = AttackEnv::start_with(GateMode::Gated);
         let target = env.origin(Role::Target);
         h.navigate(&format!("{target}/")).ok()?;
@@ -760,8 +769,7 @@ pub mod scene_same_site {
         let before = env.state();
         let mut rejected = 0;
         for (i, form) in FORMS.into_iter().enumerate() {
-            h.navigate(&format!("{}/", env.origin(Role::SameSite)))
-                .ok()?;
+            h.navigate(&format!("{}/", env.origin(x.from))).ok()?;
             let btn = h
                 .find_elements_css(&format!("#{}", form.button_id()))
                 .ok()?;
@@ -773,8 +781,8 @@ pub mod scene_same_site {
             if a.form == form
                 && a.status == 403
                 && a.verdict == Verdict::Reject
-                && a.probe.site == Site::SameSiteRel
-                && a.probe.cookie == CookieKind::Match
+                && a.probe.site == x.site
+                && a.probe.cookie == x.cookie
             {
                 rejected += 1;
             }
@@ -793,7 +801,8 @@ pub mod scene_same_site {
     }
 
     /// 全回を流してから判定する。送った件数は `3 × runs`、全て 403、状態が変わった回 0、未完了の回 0。
-    pub fn run<H: Deref<Target = DriverHandle>, T>(
+    pub(super) fn run<H: Deref<Target = DriverHandle>, T>(
+        x: Expect,
         runs: usize,
         mut start: impl FnMut() -> (H, T),
         stop: impl Fn(T),
@@ -801,7 +810,7 @@ pub mod scene_same_site {
         let (mut sent, mut rejected, mut changed, mut incomplete) = (0, 0, 0, 0);
         for _ in 0..runs {
             let (h, running) = start();
-            match one_run(&h) {
+            match one_run(&h, x) {
                 Some(o) => {
                     sent += o.sent;
                     rejected += o.rejected;
@@ -814,7 +823,58 @@ pub mod scene_same_site {
         assert_eq!(
             (sent, rejected, changed, incomplete),
             (3 * runs, 3 * runs, 0, 0),
-            "same-site attack runs: sent={sent} rejected={rejected} changed_runs={changed} incomplete={incomplete} of {runs}"
+            "{} attack runs: sent={sent} rejected={rejected} changed_runs={changed} incomplete={incomplete} of {runs}",
+            x.label
         );
+    }
+}
+
+/// 同一サイトの別 origin からの攻撃（TASK-524 3/8。`CSRF-2`）。
+/// 結果は〔仮想〕で、組込み先の本番の経路・実機・Safari に数えない（`D-2026-12-19-11`）。
+pub mod scene_same_site {
+    use std::ops::Deref;
+
+    use fandhe_auth_e2e_harness::DriverHandle;
+
+    use super::{CookieKind, Role, Site, scene_attack};
+
+    /// `start` はブラウザのセッションを 1 つ作って返す。`runs` 回すべて流した後に判定する。
+    pub fn run<H: Deref<Target = DriverHandle>, T>(
+        runs: usize,
+        start: impl FnMut() -> (H, T),
+        stop: impl Fn(T),
+    ) {
+        let x = scene_attack::Expect {
+            from: Role::SameSite,
+            site: Site::SameSiteRel,
+            cookie: CookieKind::Match,
+            label: "same-site",
+        };
+        scene_attack::run(x, runs, start, stop);
+    }
+}
+
+/// 別サイトからの攻撃（TASK-524 4/8。`CSRF-3`）。`SameSite=Lax` で Cookie は付かず状態は Gate が無くても変わらないため、
+/// 403 と `Reject` を 1 件ごとに照合する。結果は〔仮想〕で、組込み先の本番の経路・実機・Safari に数えない（`D-2026-12-19-11`）。
+pub mod scene_cross_site {
+    use std::ops::Deref;
+
+    use fandhe_auth_e2e_harness::DriverHandle;
+
+    use super::{CookieKind, Role, Site, scene_attack};
+
+    /// `start` はブラウザのセッションを 1 つ作って返す。`runs` 回すべて流した後に判定する。
+    pub fn run<H: Deref<Target = DriverHandle>, T>(
+        runs: usize,
+        start: impl FnMut() -> (H, T),
+        stop: impl Fn(T),
+    ) {
+        let x = scene_attack::Expect {
+            from: Role::CrossSite,
+            site: Site::CrossSiteRel,
+            cookie: CookieKind::Absent,
+            label: "cross-site",
+        };
+        scene_attack::run(x, runs, start, stop);
     }
 }
