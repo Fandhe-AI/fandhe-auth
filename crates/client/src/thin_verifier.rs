@@ -88,6 +88,7 @@ impl AllowedAlg {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PolicyRejected {
     IssuerNotHttps,
+    IssuerNotLocalhost,
     AudienceEmpty,
     NoAllowedAlg,
     MaxLenZero,
@@ -105,6 +106,83 @@ impl ExpectedIssuer {
             _ => Err(PolicyRejected::IssuerNotHttps),
         }
     }
+
+    /// 開発の構成の入口。発行者の host が localhost のときだけ `http`・`https` を受ける（`OCL-53`・`OPRV-73`）。
+    /// 署名・`iss`・`aud` 等の検査は外れない。127.0.0.1・[::1]・localhost でない名前は拒む。
+    /// 選択は入口の違いだけで、設定の値・feature からは選べない（`DPOL-32`・`D-2026-12-12-16`）。
+    // TODO(TASK-320): 起動の口へ結線するとき `cfg(test)` を外す。`DPOL-32` の許可リストへの掲載は人の記録の後（#3570・TASK-273）。
+    #[cfg(test)]
+    pub(crate) fn new_development(value: impl Into<String>) -> Result<Self, PolicyRejected> {
+        let v = value.into();
+        if issuer_host_is_localhost(&v) {
+            Ok(Self(v))
+        } else {
+            Err(PolicyRejected::IssuerNotLocalhost)
+        }
+    }
+}
+
+/// 発行者の URL が、scheme `http`/`https`・userinfo 無し・正しい port の localhost か。
+/// core の同名の判定と同じ規則の写し（client は core に依存できない。`LIB-16`）。
+#[cfg(test)]
+fn issuer_host_is_localhost(iss: &str) -> bool {
+    let Some((scheme, rest)) = iss.split_once("://") else {
+        return false;
+    };
+    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) {
+        return false;
+    }
+    if !iss.bytes().all(|b| {
+        b.is_ascii_graphic()
+            && !matches!(
+                b,
+                b'\\' | b'"' | b'<' | b'>' | b'^' | b'`' | b'{' | b'|' | b'}'
+            )
+    }) {
+        return false;
+    }
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    let tb = tail.as_bytes();
+    let pct_ok = tb.iter().enumerate().all(|(i, &c)| {
+        c != b'%'
+            || tb
+                .get(i + 1..i + 3)
+                .is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit))
+    });
+    if !pct_ok || authority.contains('@') || authority.starts_with('[') {
+        return false;
+    }
+    let (host, port) = match authority.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
+    };
+    port.is_none_or(port_ok) && is_localhost_host(host)
+}
+
+/// port。数字だけで 1〜65535（先頭ゼロは認める）。
+#[cfg(test)]
+fn port_ok(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes().all(|b| b.is_ascii_digit())
+        && s.trim_start_matches('0').len() <= 5
+        && s.parse::<u16>().is_ok_and(|p| p != 0)
+}
+
+/// 生の host が localhost か。`localhost` か `.localhost` で終わる完全なラベルで、ASCII のみ。
+/// 末尾のドット・IP リテラル・名前の一部の一致は拒む（`OPRV-73`）。
+#[cfg(test)]
+fn is_localhost_host(host: &str) -> bool {
+    let labels_ok = !host.is_empty()
+        && host.is_ascii()
+        && host
+            .split('.')
+            .all(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
+    if !labels_ok {
+        return false;
+    }
+    let lower = host.to_ascii_lowercase();
+    lower == "localhost" || lower.ends_with(".localhost")
 }
 
 /// 期待する `aud`。空でない値だけ（`SIGN-50`。値はサービスごと）。
