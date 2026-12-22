@@ -216,7 +216,8 @@ spec の本文は転記せず ID で引く。
 
 - base: `origin/main` の `46aeb0f1`。`docs/spec` の pin: `503b0ee7826cea8a3341ec5391b6b693cd381ced`。
 - 決定は `docs/records/task-66-ci-budget.md` の 9 節から引く。
-- spec の `D-2026-12-22-7`（(3)(a)。残る論点は (5)(g)）は上の pin に無い。計画の作成者が spec の main で確かめた。実装者は原文を開いていない。
+- 9 節の決定（CI の時間の予算と周期）を spec に記録したのが `D-2026-12-22-7` の (3)(a) で、残る論点は同 (5)(g) にある。
+- `D-2026-12-22-7` は上の pin に無い。spec の main の `01-brainstorm.md` で確かめた。
 
 ### 3. 決定と今の設定の対応
 
@@ -243,7 +244,12 @@ CI の run のログ（`make build + make test` ジョブ）で数えた。`fini
 
 - どちらの run も結果は success。`csrf_gate::` の単体試験は core の lib の試験の一部で、所要時間は個別には測っていない。
 
-`ci.yml` 全体の時間（Gate の試験だけの時間ではなく、増減の原因も分けていない）。取得は 2026-12-22T22:47Z、`gh` 2.107.0・`jq` 1.8.1、`scripts/ci-timing.sh fetch --workflow ci.yml … --limit 30 | scripts/ci-timing.sh summary`。単位は秒。
+`ci.yml` 全体の時間（Gate の試験だけの時間ではなく、増減の原因も分けていない）。取得は 2026-12-22T22:47Z、`gh` 2.107.0・`jq` 1.8.1。単位は秒。実行したコマンドは系統ごとに次のとおり。
+
+```bash
+scripts/ci-timing.sh fetch --workflow ci.yml --event pull_request --limit 30 | scripts/ci-timing.sh summary
+scripts/ci-timing.sh fetch --workflow ci.yml --event push --branch main --limit 30 | scripts/ci-timing.sh summary
+```
 
 | 系統 | 件数 | 量 | 中央値 / p90 / 最大 | 予算 |
 | --- | --- | --- | --- | --- |
