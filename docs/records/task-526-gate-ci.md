@@ -159,7 +159,7 @@ spec の本文は転記せず ID で引く。
 
 ### 3. 仕組み
 
-- 対照の照合を関数にし（応答 200・状態の変化・`Ungated` の記録の 1 件）、3 種の form で成功することと、攻撃が成功しない形（`Gated`・`Observe`・偽の Cookie）で失敗を返すことを常設の試験にした。
+- 対照の照合を関数にし（応答 200・状態の変化・`Ungated` の記録の 1 件）、3 種の form で成功することと、攻撃が成功しない形（`Gated`・`Observe`・偽の Cookie・想定と違う `Sec-Fetch-Site` で記録が一致しない形）で失敗を返すことを常設の試験にした。
 - ブラウザの対照の集計を純粋な関数に切り出し、`runs = 0` と件数の欠けを失敗にした。ブラウザ無しの試験で確かめる。
 - 走査 K6（`control.rs`）: 必須の試験 6 件が `#[test]` だけの属性で最上位に 1 件ずつあり、`assert` を持ち `return` を持たないこと、内側の属性が `cfg(unix)` だけであること、ハーネスが workspace と試験の対象から外れないことを固定する。読めないときは失敗する。K6 の名前は提案で、人の確認待ち。
 
@@ -184,6 +184,7 @@ spec の本文は転記せず ID で引く。
 | --- | --- | --- | --- |
 | `Ungated` で状態を変える処理を呼ばない | `csrf_attack_env` | 101 | `same_request_is_rejected_when_gated_and_changes_state_when_ungated`・`ungated_control_succeeds_for_every_form`・`ungated_three_attacks_in_order_all_change_state` が失敗 |
 | 照合の関数が常に成功を返す | `csrf_attack_env` | 101 | `control_check_reports_failure_when_the_attack_does_not_succeed` が失敗 |
+| 照合の関数の記録の照合を外す | `csrf_attack_env` | 101 | `control_check_reports_failure_when_the_attack_does_not_succeed` が失敗 |
 | 対照の 1 件に `#[ignore]` | 走査 | 101 | K6 が失敗 |
 | 同上 | `csrf_attack_env` | 0 | 27 成功・1 ignored |
 | 対照の 1 件を消す | 走査 | 101 | K6 が失敗 |

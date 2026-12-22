@@ -586,15 +586,20 @@ enum ControlMiss {
     Record,
 }
 
-/// 対照の攻撃を新しい環境で 1 回送り、成功したかを照合する。`cookie` はログインの Cookie の代わりに送る値。
+/// 対照の攻撃を新しい環境で 1 回送り、成功したかを照合する。`cookie` はログインの Cookie の代わりに送る値、`headers` は攻撃に付けるヘッダ。
 /// - 成功: 応答が 200・状態が期待どおり変わる・記録が `Ungated` の 1 件
 /// - エラー: 最初に外れた段
-fn control_attack(mode: GateMode, form: FormKind, cookie: Option<&str>) -> Result<(), ControlMiss> {
+fn control_attack(
+    mode: GateMode,
+    form: FormKind,
+    cookie: Option<&str>,
+    headers: &[&str],
+) -> Result<(), ControlMiss> {
     let env = AttackEnv::start_with(mode);
     let login_cookie = gated_login(&env);
     let before = env.state();
     let cookie = cookie.unwrap_or(&login_cookie);
-    let r = post_form(&env, form, cookie, &ATTACK_HEADERS);
+    let r = post_form(&env, form, cookie, headers);
     if !status(&r).contains("200") {
         return Err(ControlMiss::Status);
     }
@@ -623,7 +628,8 @@ fn ungated_control_succeeds_for_every_form() {
     let forms = [FormKind::Memo, FormKind::Logout, FormKind::RevokeOthers];
     assert_eq!(FORMS, forms);
     for form in forms {
-        assert_eq!(control_attack(GateMode::Ungated, form, None), Ok(()));
+        let ungated = control_attack(GateMode::Ungated, form, None, &ATTACK_HEADERS);
+        assert_eq!(ungated, Ok(()));
     }
 }
 
@@ -631,13 +637,17 @@ fn ungated_control_succeeds_for_every_form() {
 fn control_check_reports_failure_when_the_attack_does_not_succeed() {
     let fake = Some("__Host-sid=not-a-session");
     for form in [FormKind::Memo, FormKind::Logout, FormKind::RevokeOthers] {
-        let gated = control_attack(GateMode::Gated, form, None);
+        let gated = control_attack(GateMode::Gated, form, None, &ATTACK_HEADERS);
         assert_eq!(gated, Err(ControlMiss::Status));
         // 200 でも状態が変わらなければ成功と数えない。
-        let observed = control_attack(GateMode::Observe, form, None);
+        let observed = control_attack(GateMode::Observe, form, None, &ATTACK_HEADERS);
         assert_eq!(observed, Err(ControlMiss::State));
-        let forged = control_attack(GateMode::Ungated, form, fake);
+        let forged = control_attack(GateMode::Ungated, form, fake, &ATTACK_HEADERS);
         assert_eq!(forged, Err(ControlMiss::Status));
+        // 200 で状態が変わっても、記録が想定の攻撃と違えば成功と数えない。
+        let other = ["Sec-Fetch-Site: cross-site", "Origin: null"];
+        let mismatched = control_attack(GateMode::Ungated, form, None, &other);
+        assert_eq!(mismatched, Err(ControlMiss::Record));
     }
 }
 
