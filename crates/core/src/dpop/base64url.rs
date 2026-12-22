@@ -54,6 +54,9 @@ fn sextet(b: u8) -> Option<u8> {
 }
 
 #[cfg(test)]
+mod shared_cases_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{decode, encode};
     use crate::dpop::test_support::enc;

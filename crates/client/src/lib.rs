@@ -20,6 +20,7 @@
 #![forbid(unsafe_code)]
 
 pub mod refresh_coalesce;
+mod url_syntax;
 
 // 薄い検証部の骨格（TASK-672 2/6。DPOL-21・OCL-54・OCL-55）。呼び出し元が付くまでは未使用。
 #[cfg_attr(

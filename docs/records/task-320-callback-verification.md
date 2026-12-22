@@ -51,6 +51,7 @@ spec の本文は写さず ID で引く。型・module・関数の名前は仮�
 - authorization endpoint の query を拒むことと、`S256` の広告を必須にすること（どちらも安全側の読みで、行に明記は無い）。
 - URL の host は英数字とハイフンのラベルだけ、port は 1〜65535 だけを受けること（IP リテラルの角括弧・`_`・末尾のドット・空の port を拒む。RFC より狭い読み）。
 - path と query の文字と `%XX` の構文は core の `url_syntax` と同じ基準にしたこと（行に明記は無い。写しのため、片方を変えるときは両方をそろえる）。
+  → 2026-12-22 の注（#7492。上の文は記録した時点のもので、書き換えない）: client の写しは `crates/client/src/url_syntax.rs` の 1 か所にし、core と同一の対照表の試験で判定の一致を確かめる。判定の中身は変えていない。
 - 受け入れる側の読み（拒んでいない形。行に明記は無い）: ドット区切りの IPv4 の host、`https` の `localhost`、
   path の `.`・`..` の区切り、発行者の末尾の `/`、発行者と違う host の authorization endpoint。
 - D1 の期待を変えずに D6 を足した扱い。well-known の URL を crate 側で組み立てる形にする場合は D1 の表の見直しが要る。
