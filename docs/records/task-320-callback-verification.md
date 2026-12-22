@@ -97,13 +97,16 @@ spec の本文は写さず ID で引く。型・module・関数の名前は仮�
 - `nonce` の比較を外すと `nonce_mismatch_is_rejected` が落ちた。
 - `code_verifier` を固定値にすると `code_verifier_of_another_request_is_rejected_by_the_provider` と開始の試験 3 件が落ちた。
 - 値の直接の比較を外すと `a_broken_sha256_port_does_not_make_values_match` が落ちた。
+- 検証の口に渡す `client_id` を `redirect_uri` に取り違えると、`matching_callback_passes_and_calls_each_port_once` ほか 4 件が落ちた
+  （偽の検証部は、クレームを固定の設定値、期待値を渡された引数にする）。
 - `CallbackParams` を `pub` にすると D7 が落ちた。口の trait を `pub` にする変異は、非公開の型を含むためコンパイルできなかった（試験は実行されていない）。
 
 ### 限界
 
 - 本物の SHA-256・署名・Provider との相互運用は確かめていない。口の義務（POST の本文・TLS・期待値の使い方・種別）は型では保証できない。
 - D7・D8 は語と呼び出しの形の走査で、別の書き方は見つけない。人のレビュー（`TASK-83`）の代わりにならない。
-- この段の専用の監査エージェントによる監査は実行していない（実装者による自己点検だけ）。
+- この段の専用の監査エージェント（`security-auditor`）による監査は実行していない（実装者による自己点検だけ）。
+  PR を作る前に流して、結果をここに反映する。
 
 ### 範囲外
 

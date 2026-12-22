@@ -112,7 +112,8 @@ fn runtime_value(label: &str) -> String {
 struct Exchange {
     challenge: String,
     failure: Option<CodeExchangeFailed>,
-    calls: Mutex<Vec<[String; 4]>>,
+    /// 送り先・`client_id`・`redirect_uri` と認可コード。
+    calls: Mutex<Vec<([String; 3], SecretString)>>,
 }
 
 impl Exchange {
@@ -134,15 +135,16 @@ impl CodeExchangePort for Exchange {
         &self,
         request: CodeExchangeRequest<'_>,
     ) -> impl Future<Output = Result<ExchangedTokens, CodeExchangeFailed>> + Send {
-        self.calls.lock().unwrap().push(
-            [
-                request.token_endpoint(),
-                request.client_id(),
-                request.redirect_uri(),
-                request.code().expose(),
-            ]
-            .map(str::to_owned),
-        );
+        let target = [
+            request.token_endpoint(),
+            request.client_id(),
+            request.redirect_uri(),
+        ]
+        .map(str::to_owned);
+        self.calls
+            .lock()
+            .unwrap()
+            .push((target, request.code().clone()));
         let digest = FakeSha.digest(request.expose_code_verifier().as_bytes());
         let reply = match self.failure {
             Some(failure) => Err(failure),
@@ -158,7 +160,7 @@ impl CodeExchangePort for Exchange {
 
 /// ID トークンの `nonce` のクレームの形。
 enum NonceClaim {
-    Str(String),
+    Str(SecretString),
     Int,
     Absent,
 }
@@ -180,6 +182,7 @@ impl ThinJwsVerifyPort for AcceptAll {
 }
 
 /// 偽の検証部。署名と解析だけを偽り、段の鎖は本物を通して [`AcceptedClaims`] を作る。
+/// クレームは固定の設定値、期待値は渡された引数にするので、結線の取り違えは拒否になる。
 struct Verifier {
     nonce: NonceClaim,
     exp: i64,
@@ -196,7 +199,7 @@ impl Verifier {
     }
 
     fn for_request(started: &StartedAuthorization) -> Self {
-        Self::with(NonceClaim::Str(param(started, "nonce")))
+        Self::with(NonceClaim::Str(SecretString::new(param(started, "nonce"))))
     }
 
     fn count(&self) -> usize {
@@ -210,15 +213,15 @@ impl Verifier {
     ) -> Result<AcceptedClaims, Rejection> {
         let text = |v: &str| ClaimValue::Str(SecretString::new(v));
         let mut claims = vec![
-            ("iss".to_owned(), text(issuer.as_str())),
+            ("iss".to_owned(), text(ISSUER)),
             ("sub".to_owned(), text("subject")),
-            ("aud".to_owned(), text(client_id)),
+            ("aud".to_owned(), text(CLIENT)),
             ("exp".to_owned(), ClaimValue::Int(self.exp)),
             ("iat".to_owned(), ClaimValue::Int(NOW - 10)),
             ("sid".to_owned(), text("session")),
         ];
         match &self.nonce {
-            NonceClaim::Str(v) => claims.push(("nonce".to_owned(), text(v))),
+            NonceClaim::Str(v) => claims.push(("nonce".to_owned(), text(v.expose()))),
             NonceClaim::Int => claims.push(("nonce".to_owned(), ClaimValue::Int(1))),
             NonceClaim::Absent => {}
         }
@@ -287,10 +290,10 @@ fn matching_callback_passes_and_calls_each_port_once() {
     .unwrap();
     assert_eq!(matched.access_token().expose(), runtime_value("access"));
     assert!(matched.claims().claims().get("sub").is_some());
-    assert_eq!(
-        *exchange.calls.lock().unwrap(),
-        [[TOKEN_ENDPOINT, CLIENT, REDIRECT, code.as_str()].map(str::to_owned)]
-    );
+    let calls = exchange.calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, [TOKEN_ENDPOINT, CLIENT, REDIRECT]);
+    assert!(calls[0].1.expose() == code, "code differs");
     assert_eq!(verifier.count(), 1);
 }
 
@@ -441,9 +444,9 @@ fn nonce_mismatch_is_rejected() {
         let [started, other] = start();
         let exchange = Exchange::for_request(&started);
         let claim = match case {
-            0 => NonceClaim::Str(param(&other, "nonce")),
-            1 => NonceClaim::Str(String::new()),
-            2 => NonceClaim::Str(format!("{}0", param(&started, "nonce"))),
+            0 => NonceClaim::Str(SecretString::new(param(&other, "nonce"))),
+            1 => NonceClaim::Str(SecretString::new("")),
+            2 => NonceClaim::Str(SecretString::new(format!("{}0", param(&started, "nonce")))),
             3 => NonceClaim::Int,
             _ => NonceClaim::Absent,
         };
