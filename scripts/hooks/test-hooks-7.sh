@@ -3,6 +3,7 @@
 # 入口は test-hooks.sh（`make test-hooks`・CI の test-hooks ジョブ）。単体でも実行できる。
 # 準備・helper・例示値は test-hooks-lib.sh が持つ。part の間で状態は引き継がない。
 set -euo pipefail
+# grep -q を pipe で受けると、先に終わった grep により書き手が SIGPIPE になり、pipefail で「一致なし」に化けるため、プロセス置換で渡す（#7505）。
 # shellcheck source=./test-hooks-lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/test-hooks-lib.sh"
 
@@ -971,7 +972,10 @@ cdpath_case() { # name expected-text env-and-command...
   local name="$1" want="$2" rc=0 out
   shift 2
   out="$(cd "${cdpath_root}" && env CDPATH=. "$@" 2>&1)" || rc=$?
-  if [ "${rc}" -eq 2 ] && printf '%s' "${out}" | grep -qF -- "${want}" && ! printf '%s' "${out}" | grep -q 'No such file or directory'; then
+  # 「含まれない」は grep の終了コードが 1 のときだけ（2 以上の読み取りの失敗を合格にしない）
+  local nf_rc=0
+  grep -q 'No such file or directory' < <(printf '%s' "${out}") || nf_rc=$?
+  if [ "${rc}" -eq 2 ] && grep -qF -- "${want}" < <(printf '%s' "${out}") && [ "${nf_rc}" -eq 1 ]; then
     pass "cdpath: ${name} resolves DIR under CDPATH=."
   else
     fail "cdpath: ${name} resolves DIR under CDPATH=." "expected exit 2 with '${want}' and no source failure, got ${rc}" "output: ${out}"
@@ -1001,7 +1005,7 @@ cp "${cdpath_src}/scripts/lib.sh" "${work_dir}/cdpath-old/scripts/lib.sh"
 sed '/^unset CDPATH$/d' "${cdpath_src}/scripts/help.sh" > "${work_dir}/cdpath-old/scripts/help.sh"
 cdpath_rc=0
 cdpath_out="$(cd "${work_dir}/cdpath-old" && CDPATH=. "${HOOK_BASH}" scripts/help.sh --cdpath-probe 2>&1)" || cdpath_rc=$?
-if [ "${cdpath_rc}" -eq 1 ] && printf '%s' "${cdpath_out}" | grep -q 'No such file or directory'; then
+if [ "${cdpath_rc}" -eq 1 ] && grep -q 'No such file or directory' < <(printf '%s' "${cdpath_out}"); then
   pass "cdpath: negative control (without unset CDPATH the source fails)"
 else
   fail "cdpath: negative control (without unset CDPATH the source fails)" "expected exit 1 with a source failure, got ${cdpath_rc}" "output: ${cdpath_out}"

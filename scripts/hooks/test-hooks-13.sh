@@ -4,6 +4,7 @@
 # fetch は PATH の先頭に置いた偽の gh で流し、GET だけを使うこと（-f・-F・-X・--method・--input を渡さない）を確かめる。
 # 期待は緩めない（AUDB-6）。part の間で状態は引き継がない。
 set -euo pipefail
+# grep -q を pipe で受けると、先に終わった grep により書き手が SIGPIPE になり、pipefail で「一致なし」に化けるため、プロセス置換で渡す（#7505）。
 # shellcheck source=./test-hooks-core.sh
 source "$(dirname "${BASH_SOURCE[0]}")/test-hooks-core.sh"
 
@@ -69,10 +70,13 @@ case "${ct_rows}" in
   *"pending"*"-"*"-"*"-"*) pass "ci-timing: rows marks missing times" ;;
   *) fail "ci-timing: rows marks missing times" "${ct_rows}" ;;
 esac
-if printf '%s' "${ct_rows}" | grep -q 'MARK-'; then
-  fail "ci-timing: rows excludes runner, label, step and url" "marker leaked"
-else
+# 合格は grep の終了コードが 1（一致なし）のときだけ（2 以上の失敗を合格にしない）
+ct_grc=0
+grep -q 'MARK-' < <(printf '%s' "${ct_rows}") || ct_grc=$?
+if [ "${ct_grc}" -eq 1 ]; then
   pass "ci-timing: rows excludes runner, label, step and url"
+else
+  fail "ci-timing: rows excludes runner, label, step and url" "marker leaked or grep failed (grep exit ${ct_grc})"
 fi
 
 # (2) summary: 既知の値から分位を確かめる
@@ -228,7 +232,7 @@ fi
 # 値をくっつけた形（-XPOST 等）も検出する正規表現であること
 ct_missed=0
 for ct_s in 'repo view --json nameWithOwner' 'api graphql' 'api x -HX-HTTP-Method-Override:POST' 'api x --header=x-http-method-override:POST' 'api x -XPOST' 'api x --method=POST' 'api x -Fk=v' 'api x -fk=v' 'api x -H X-HTTP-Method-Override:POST'; do
-  printf '%s\n' "${ct_s}" | grep -Eiq "${ct_re}" || ct_missed=$((ct_missed + 1))
+  grep -Eiq "${ct_re}" < <(printf '%s\n' "${ct_s}") || ct_missed=$((ct_missed + 1))
 done
 if [ "${ct_missed}" = "0" ]; then
   pass "ci-timing: non-GET detector catches attached forms"

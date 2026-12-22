@@ -5,6 +5,7 @@
 # 発見的な走査の試験で、人のレビュー（TASK-83）の代わりにならず、DPOL-28・DPOL-30・DPOL-32 を確定にしない（ACPT-7）。
 # script は自分の位置から木を決めるため複製して流す。期待は緩めない（AUDB-6）。part の間で状態は引き継がない。
 set -euo pipefail
+# grep -q を pipe で受けると、先に終わった grep により書き手が SIGPIPE になり、pipefail で「一致なし」に化けるため、プロセス置換で渡す（#7505）。
 # shellcheck source=./test-hooks-core.sh
 source "$(dirname "${BASH_SOURCE[0]}")/test-hooks-core.sh"
 
@@ -40,7 +41,7 @@ tp_run() {
   out="$("${HOOK_BASH}" "${root}/scripts/check-test-paths.sh" 2>&1 < /dev/null)" || rc=$?
   if [ "${rc}" -ne "${want}" ]; then ok=0; fi
   for line in ${@+"$@"}; do
-    if ! printf '%s\n' "${out}" | grep -qxF -- "${line}"; then ok=0; fi
+    if ! grep -qxF -- "${line}" < <(printf '%s\n' "${out}"); then ok=0; fi
   done
   if [ "${ok}" -eq 1 ]; then
     pass "test-paths: ${label}"

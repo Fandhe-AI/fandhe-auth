@@ -5,6 +5,7 @@
 # 作業場所は repo の target/ の下（共有の /tmp の親の .cargo/config.toml を別の利用者に置かれて任意のコードが走るのを防ぐ。part 12 と同じ理由）。
 # 期待は緩めない（AUDB-6）。part の間で状態は引き継がない。
 set -euo pipefail
+# grep -q を pipe で受けると、先に終わった grep により書き手が SIGPIPE になり、pipefail で「一致なし」に化けるため、プロセス置換で渡す（#7505）。
 # shellcheck source=./test-hooks-core.sh
 source "$(dirname "${BASH_SOURCE[0]}")/test-hooks-core.sh"
 
@@ -66,7 +67,7 @@ nx_run() {
   out="$(cd "${nx_fx}" && export HOME="${real_home}" && cargo generate-lockfile --offline > /dev/null 2>&1 && "${HOOK_BASH}" scripts/check-non-exhaustive.sh 2>&1)" || rc=$?
   got="$(printf '%s\n' "${out}" | grep -c '^NE1 ' || true)"
   for frag in "$@"; do
-    printf '%s\n' "${out}" | grep -Fxq -- "${frag}" || miss="${miss} [${frag}]"
+    grep -Fxq -- "${frag}" < <(printf '%s\n' "${out}") || miss="${miss} [${frag}]"
   done
   if [ "${rc}" -eq "${want}" ] && [ "${got}" -eq "${nviol}" ] && [ -z "${miss}" ]; then
     pass "non-exhaustive: ${name}"

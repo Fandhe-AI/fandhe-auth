@@ -5,6 +5,7 @@
 # script は自分の位置から木を決めるため複製して流す。本走査は git ls-files を使うので、木ごとに git init と add が要る。
 # 期待は緩めない（AUDB-6）。part の間で状態は引き継がない。
 set -euo pipefail
+# grep -q を pipe で受けると、先に終わった grep により書き手が SIGPIPE になり、pipefail で「一致なし」に化けるため、プロセス置換で渡す（#7505）。
 # shellcheck source=./test-hooks-core.sh
 source "$(dirname "${BASH_SOURCE[0]}")/test-hooks-core.sh"
 
@@ -51,7 +52,7 @@ ai_run() {
   out="$("${HOOK_BASH}" "${root}/scripts/check-audit-ids.sh" 2>&1 < /dev/null)" || rc=$?
   if [ "${rc}" -ne "${want}" ]; then ok=0; fi
   for line in ${@+"$@"}; do
-    if ! printf '%s\n' "${out}" | grep -qxF -- "${line}"; then ok=0; fi
+    if ! grep -qxF -- "${line}" < <(printf '%s\n' "${out}"); then ok=0; fi
   done
   if [ "${ok}" -eq 1 ]; then
     pass "audit-ids: ${label}"
