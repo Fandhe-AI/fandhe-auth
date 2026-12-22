@@ -52,7 +52,7 @@ fmt: ## rustfmt で整形を適用する（ソースを書き換える）。直�
 	@cargo fmt --all
 
 # CI の lint ジョブがこれを呼ぶ（TASK-6）。clippy の警告・整形の差分は非 0 で失敗する。
-lint: ## rustfmt の差分検査 + clippy -D warnings + crate 間の依存の向き + vendored 検査 + 本体の禁止の依存の検査 + DB 実装への依存の検査（db-deps）+ openssl の根・直接宣言・JWT の backend・JWT の feature の検査（ssl-roots・ssl-direct・jwt-backend・jwt-features。rsa-absent は cargo-deny が要るため CI の別 step）+ LGPL の例外の前提の検査（license-exceptions）+ 認証コアの禁止の依存の検査（core-deps。ソースは変更しない）。直接: scripts/lint.sh
+lint: ## rustfmt の差分検査 + clippy -D warnings + crate 間の依存の向き + vendored 検査 + 本体の禁止の依存の検査 + DB 実装への依存の検査（db-deps）+ openssl の根・直接宣言・JWT の backend・JWT の feature の検査（ssl-roots・ssl-direct・jwt-backend・jwt-features。rsa-absent は cargo-deny が要るため CI の別 step）+ ライセンスの例外 2 件（r-efi・libfuzzer-sys）の前提の検査（license-exceptions）+ 認証コアの禁止の依存の検査（core-deps。ソースは変更しない）。直接: scripts/lint.sh
 	@scripts/lint.sh
 
 crate-deps: ## crate 間の依存の向きの検査（許可表との照合）。直接: scripts/check-crate-deps.sh
@@ -108,7 +108,7 @@ jwt-features: ## jsonwebtoken の暗号 backend の feature が aws_lc_rs だけ
 	@scripts/check-jwt-features.sh
 
 # license-exceptions は暫定の名前（人が確定する）。TASK-673 (3/6)・DPOL-22・DPOL-24。`lint` の末尾から呼ばれる。
-license-exceptions: ## deny.toml の LGPL の例外（r-efi@=6.0.0）の前提の検査（cargo metadata と Cargo.lock で r-efi が crates.io 由来・6.0.0・三重の式であること、deny.toml の例外が 1 件だけであること、[licenses] の節の形と allow への追加。自己試験つき。検査のみ）。直接: scripts/check-license-exceptions.sh
+license-exceptions: ## deny.toml の例外（r-efi の LGPL・libfuzzer-sys の NCSA）の前提の検査（cargo metadata と Cargo.lock で出所・版・式の一致、libfuzzer-sys が fuzz の workspace の外に無いこと、例外がこの 2 件だけであること、[licenses] の節の形と allow への追加。自己試験つき。検査のみ）。直接: scripts/check-license-exceptions.sh
 	@scripts/check-license-exceptions.sh
 
 # rsa-absent は暫定の名前（人が確定する）。TASK-669 (2/4)・DPOL-18。`lint` には入れず（cargo-deny が要る）、CI の lint ジョブの別 step で呼ぶ（4/4）。
@@ -131,7 +131,7 @@ audit-fetch: ## advisory DB の取得を 1 回に固定する入口（git で 1 
 audit-run: ## 取得なしの依存の監査の実行の入口（cargo-deny 4 検査と cargo-audit を 2 つの lockfile で流す。cargo-deny は --locked --disable-fetch、cargo-audit は --no-fetch。例外の期限の確認も含む。0 全て合格・1 検出あり・2 検査不能）。直接: scripts/run-dependency-audit.sh
 	@scripts/run-dependency-audit.sh
 
-# deny-expiry は暫定の名前（人が確定する）。DPOL-20・TASK-671 2/4・4/4（承認の根拠の行の検査 A1〜A3）。audit-run からも呼ばれる。make lint・CI へは結線しない（TASK-680）。
+# deny-expiry は暫定の名前（人が確定する）。DPOL-20・TASK-671 2/4・4/4（承認の根拠の行の検査 A1〜A3）。audit-run からも呼ばれる。make lint へは結線しない。CI では audit-run 経由で deps-audit ジョブから走る（TASK-680 2/6）。
 deny-expiry: ## deny.toml の例外の期限切れ・期限の欠け・承認の根拠の行の欠けの検査（例外ごとの `# 期限: YYYY-MM-DD` を UTC の今日と比べ、`# 承認の根拠:` の行の形を見る。自己試験つき。0 合格・1 違反・2 検査不能。検査のみ）。直接: scripts/check-deny-expiry.sh
 	@scripts/check-deny-expiry.sh
 

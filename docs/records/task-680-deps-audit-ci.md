@@ -15,7 +15,7 @@
 | sources | `deny.toml` の `[sources]` | `allow-git = []`・`allow-org` なし |
 | cargo-audit | (i) `scripts/check-audit-config.sh` が承認済みの設定ファイルは無しを検査 (ii) `scripts/run-dependency-audit.sh` の固定の argv (iii) `--ignore`・`--stale`・`--no-yanked`・`--db`・`-D` を外から渡す口が無い | `audit.toml` なし |
 
-「例外を含まない」と `r-efi` の 1 件の関係は人が判定する（未判定）。
+「例外を含まない」と `r-efi` の 1 件の関係は人が判定する（未判定）。（→ 2026-12-22: 利用者が条件付きで認めた。下の「2026-12-22 の決定」の節。上の文は記録した時点のもので、書き換えない）
 
 ### 変えたこと
 
@@ -55,3 +55,26 @@
 ### 範囲外
 
 3/6 以降（成功の条件の確認・失敗する変更の作成・マージ拒否の確認・定期の実行との境界）。この記録は `DPOL-34` を満たした・確定したとは述べない。
+
+### 2026-12-22 の決定（NCSA・信頼の形・`DPOL-34` との関係）
+
+上の「人の判断が要る点」の (a)・(b) への答え。決めた人は利用者で、伺ったのは Claude（選択肢への回答。記録は #1040 のコメント issuecomment-7931516054。spec の `D-2026-12-22-1` の (3)(a)(b)）。上の文は記録した時点のもの。
+
+| 項目 | 決定 | 範囲 | 期限 |
+| --- | --- | --- | --- |
+| NCSA（(a)） | crate を限った例外にする | `deny.toml` の `[[licenses.exceptions]]` に `libfuzzer-sys@=0.4.13` の `NCSA` だけ。`[licenses] allow` には足さない | 2027-06-12（`r-efi` の例外と同じ） |
+| 信頼の形（(b)） | 監査の入口と `deny.toml` は PR の head の版で動かす。緩める変更は許可リストの検査とレビューで見つける | ジョブの `permissions: {}` は保つ | 定めなし |
+
+ジョブの名前の変更と required の context の差し替え（(c)）は、この決定に含まれない。
+
+反映（Claude の案で、決定ではない）:
+
+- `scripts/check-license-exceptions.sh` は、例外がこの 2 件だけであること、`libfuzzer-sys` の出所・版・式の一致、`crates/trial-deps/fuzz` の外に現れないこと（M1）を確かめる。
+- 例外の追加で、1 章の「例外の棚卸し」の licenses は 2 件になる。
+- main の取り込みで入った `crates/e2e-harness` の version の無い path 依存 1 行が bans の `wildcard` になったため、1/6 と同じく `version = "=0.0.1"` を書いた（`Cargo.lock` は変わらない）。
+
+決定は spec の `D-2026-12-22-1` に記録され、`deny.toml` の libfuzzer-sys の `# 承認の根拠:` の行は同 (3)(a) を指す形に直した。
+
+`DPOL-34` の「例外を含まない厳格版の設定」と、crate を限った licenses の例外（`r-efi`・`libfuzzer-sys`）の関係（`D-2026-12-22-1` の (5)(c)）は、利用者が 2026-12-22 に「条件付きで認める」と答えた（#1040 の issuecomment-7946554927。spec の `D-2026-12-22-4` の (3)(c)）。例外 2 件を持つ `deny.toml` のまま監査してよい。条件は、本番の依存で例外が 1 件も効いていないことを CI の検査で確かめ続けること（`libfuzzer-sys` が fuzz の workspace の外に現れたら落ち、`r-efi` の式が変わったら落ちる）。
+
+条件の検査は `make lint` の中の `license-exceptions` で、CI の `lint` ジョブで走る。検査が見るのは出所・版・式・置き場で、例外を抜いた監査を流し直すものではない。結果を `DPOL-34` の確かめに使えるのは、条件の 2 つの検査が CI で動き、両方に合格している間に限る（同 (4)(c)。記録者の読み）。`DPOL-35`（定期の実行）と `DPOL-19` に及ぶかは未決（同 (5)(b)）。これは `DPOL-34` を満たした・確定したという記録ではない（ACPT-7）。

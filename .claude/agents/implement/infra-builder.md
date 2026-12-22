@@ -48,7 +48,7 @@ tools:
 
 - **決定済みの値**: MSRV は 1.100、edition は 2024（`D-2026-11-20-12`）。fuzz の nightly は日付で固定せず最新を追う（`D-2026-11-20-9`）。
   ログの口は `tracing`、計測の口は `metrics`、`tracing-subscriber` は dev-dependencies だけ（`D-2026-11-20-8`）。
-  ログ・誤り応答の文言は英語（`D-2026-11-20-13`）。許可リストへ NCSA を足す（`D-2026-11-20-9`。`DPOL-22`）
+  ログ・誤り応答の文言は英語（`D-2026-11-20-13`）。NCSA は `libfuzzer-sys@=0.4.13` に限る例外（`D-2026-12-22-1` の (3)(a)。`DPOL-22`）
 - **未定の値を決めない**: formatter / lint の設定、ビルド手順は TASK-3（原文）で決める。toolchain の固定（`rust-toolchain.toml`）は未定（決める TASK は未定）。
   `deny.toml` の中身（TASK-668）・CI の時間予算（`ci.yml` の 2 分は目安。`../../rules/github-actions.md`）・依存の版の固定の手順も未定。
   決まっていない値は置かずに報告する（仮に置く場合は「未定（TASK-n で決める）」とコメントする）
