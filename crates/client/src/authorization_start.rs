@@ -1,0 +1,221 @@
+//! 認可コードフローの開始（`OCL-47`）。Provider のメタデータを検査し、認可要求を作る。
+//!
+//! `state`・`nonce`・PKCE の `code_verifier` は認可要求ごとにここで作り、呼び出し側から受ける口は置かない
+//! （`OCL-59` の (a) の開始側）。HTTP・乱数・SHA-256 は trait で受け、依存は足さない（`LIB-16`・`DPOL-4`）。
+//! 本番の `https` だけを扱う。名前は仮称で、満たしたとは言わない（`ACPT-7`）。
+// TODO(TASK-320): コールバックの照合（state・nonce・PKCE・iss・at_hash）と ID トークンの検証の組み込み。
+// TODO(TASK-321): `state` の一度だけの使用。
+// TODO(TASK-538): 開始した値の保存と、ブラウザへの結び付け（Cookie）。
+
+mod provider_metadata;
+mod request_values;
+
+#[cfg(test)]
+mod tests;
+
+use std::fmt;
+
+use fandhe_auth_secret::SecretString;
+
+use crate::thin_verifier::ExpectedIssuer;
+use provider_metadata::{ProviderMetadataSource, VerifiedMetadata, is_https_url};
+use request_values::{CodeVerifier, Nonce, RandomSource, RequestState, Sha256Port, code_challenge};
+
+/// 設定の不正。値は運ばない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingsRejected {
+    Issuer,
+    ClientId,
+    RedirectUri,
+    Scopes,
+}
+
+/// RP の登録の設定。全て必須で、既定値は持たない。
+#[derive(Debug, Clone)]
+pub(crate) struct AuthorizationSettings {
+    issuer: ExpectedIssuer,
+    client_id: String,
+    redirect_uri: String,
+    scopes: Vec<String>,
+}
+
+impl AuthorizationSettings {
+    /// - `issuer`: [`is_https_url`] を満たし、query・fragment なし（取得の宛先になる）
+    /// - `client_id`: 非空で制御文字なし
+    /// - `redirect_uri`: [`is_https_url`] を満たし、fragment なし
+    /// - `scopes`: `openid` を含み、重複なしの RFC 6749 の scope-token
+    pub(crate) fn new(
+        issuer: ExpectedIssuer,
+        client_id: impl Into<String>,
+        redirect_uri: impl Into<String>,
+        scopes: Vec<String>,
+    ) -> Result<Self, SettingsRejected> {
+        if !is_https_url(issuer.as_str()) || issuer.as_str().contains(['?', '#']) {
+            return Err(SettingsRejected::Issuer);
+        }
+        let client_id = client_id.into();
+        if client_id.is_empty() || client_id.chars().any(char::is_control) {
+            return Err(SettingsRejected::ClientId);
+        }
+        let redirect_uri = redirect_uri.into();
+        if !is_https_url(&redirect_uri) || redirect_uri.contains('#') {
+            return Err(SettingsRejected::RedirectUri);
+        }
+        let token = |s: &String| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_graphic() && !b"\"\\".contains(&b))
+        };
+        let unique = scopes
+            .iter()
+            .enumerate()
+            .all(|(i, s)| !scopes[..i].contains(s));
+        if !scopes.iter().any(|s| s == "openid") || !unique || !scopes.iter().all(token) {
+            return Err(SettingsRejected::Scopes);
+        }
+        Ok(Self {
+            issuer,
+            client_id,
+            redirect_uri,
+            scopes,
+        })
+    }
+}
+
+/// 開始できない理由。区分だけで、値と URL は持たない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StartRejected {
+    MetadataUnavailable,
+    IssuerMismatch,
+    AuthorizationEndpointInvalid,
+    S256NotSupported,
+    RandomUnavailable,
+}
+
+/// 認可要求の URL。`state`・`nonce` を含むので秘密値の型で持つ。
+pub(crate) struct AuthorizationRedirect(SecretString);
+
+impl AuthorizationRedirect {
+    /// リダイレクトの直前だけで呼び、ログ・記録に渡さない。
+    pub(crate) fn expose(&self) -> &str {
+        self.0.expose()
+    }
+}
+
+impl fmt::Debug for AuthorizationRedirect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AuthorizationRedirect(<redacted>)")
+    }
+}
+
+/// コールバックの照合に使う値。値を返す口と `Clone` は置かず、照合が値ごと消費する形にする。
+pub(crate) struct PendingAuthorization {
+    state: RequestState,
+    nonce: Nonce,
+    code_verifier: CodeVerifier,
+    issuer: ExpectedIssuer,
+    client_id: String,
+    redirect_uri: String,
+}
+
+impl fmt::Debug for PendingAuthorization {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PendingAuthorization(<redacted>)")
+    }
+}
+
+/// 1 回の認可要求。
+#[derive(Debug)]
+pub(crate) struct StartedAuthorization {
+    pub(crate) redirect: AuthorizationRedirect,
+    pub(crate) pending: PendingAuthorization,
+}
+
+/// 検査を通ったメタデータを持つ開始の口。[`Self::from_metadata_source`] だけで作る。
+#[derive(Debug)]
+pub(crate) struct AuthorizationStarter {
+    settings: AuthorizationSettings,
+    metadata: VerifiedMetadata,
+}
+
+impl AuthorizationStarter {
+    /// 設定した発行者のメタデータを取得して検査する。通らなければ開始の口は作れない。
+    pub(crate) async fn from_metadata_source<S: ProviderMetadataSource>(
+        settings: AuthorizationSettings,
+        source: &S,
+    ) -> Result<Self, StartRejected> {
+        let fetched = source
+            .fetch(&settings.issuer)
+            .await
+            .map_err(|_| StartRejected::MetadataUnavailable)?;
+        let metadata = fetched.verify(&settings.issuer)?;
+        Ok(Self { settings, metadata })
+    }
+
+    /// 認可要求を 1 つ作る。呼ぶたびに 3 つの値を新しく作り、`self` には残さない。
+    pub(crate) fn start(
+        &self,
+        random: &dyn RandomSource,
+        sha256: &dyn Sha256Port,
+    ) -> Result<StartedAuthorization, StartRejected> {
+        let unavailable = |_| StartRejected::RandomUnavailable;
+        let state = RequestState::generate(random).map_err(unavailable)?;
+        let nonce = Nonce::generate(random).map_err(unavailable)?;
+        let code_verifier = CodeVerifier::generate(random).map_err(unavailable)?;
+        let challenge = code_challenge(&code_verifier, sha256);
+        let scope = self.settings.scopes.join(" ");
+        let url = authorization_url(
+            self.metadata.authorization_endpoint(),
+            &[
+                ("response_type", "code"),
+                ("client_id", &self.settings.client_id),
+                ("redirect_uri", &self.settings.redirect_uri),
+                ("scope", &scope),
+                ("state", state.expose()),
+                ("nonce", nonce.expose()),
+                ("code_challenge", &challenge),
+                ("code_challenge_method", "S256"),
+            ],
+        );
+        Ok(StartedAuthorization {
+            redirect: AuthorizationRedirect(url),
+            pending: PendingAuthorization {
+                state,
+                nonce,
+                code_verifier,
+                issuer: self.settings.issuer.clone(),
+                client_id: self.settings.client_id.clone(),
+                redirect_uri: self.settings.redirect_uri.clone(),
+            },
+        })
+    }
+}
+
+/// 引数を付けた URL を作る。`endpoint` は query・fragment を持たない検査済みの値。
+fn authorization_url(endpoint: &str, params: &[(&str, &str)]) -> SecretString {
+    // 再確保で途中の写しを残さないよう、上限の長さを先に取る。
+    let cap: usize = params.iter().map(|(k, v)| k.len() + 3 * v.len() + 2).sum();
+    let mut url = String::with_capacity(endpoint.len() + cap);
+    url.push_str(endpoint);
+    for (i, (key, value)) in params.iter().enumerate() {
+        url.push(if i == 0 { '?' } else { '&' });
+        url.push_str(key);
+        url.push('=');
+        percent_encode_into(&mut url, value);
+    }
+    SecretString::new(url)
+}
+
+/// RFC 3986 の unreserved 以外を全て `%XX` にする（空白は `%20`）。
+fn percent_encode_into(out: &mut String, value: &str) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    for b in value.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            out.push('%');
+            out.push(char::from(HEX[usize::from(b >> 4)]));
+            out.push(char::from(HEX[usize::from(b & 0x0f)]));
+        }
+    }
+}
