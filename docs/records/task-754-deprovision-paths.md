@@ -4,6 +4,7 @@
 1/6（Issue #5538）の節を埋めた。2/6〜6/6 は未記入。
 2026-12-22 の追記: 2/6 に利用者の決定を足した。
 2026-12-22 の追記: 3/6（Issue #5540）の節を足した。4/6〜6/6 は未記入。
+2026-12-22 の追記: 4/6（Issue #5541）の節を足した。5/6〜6/6 は未記入。
 
 この文書は設計の整理であり、判定・選択・値の決定・「確定」への変更は人が行う（`ACPT-7`）。
 `IDLK-10`・`IDLK-11` のステータスは検討中のまま変えない。文書があることを両行を満たしたことと読まない（CG-2）。
@@ -172,6 +173,62 @@ spec の本文は逐語で写さず、ID と仮称で引く。組込み先の名
 
 module 名・関数名・置き場を core にすること・crate 内にとどめることは仮のもので、人の確認待ち（`LIB-15`）。
 
-## 4/6〜6/6
+## 4/6 本人の停止に伴う失効の入口（#5541）
 
-未記入（#5541〜#5543 で埋める）。
+### 作ったもの
+
+`crates/core/src/principal_revocation.rs` の `revoke_all_of_principal`（crate 内）。本人の ID と時刻を受け、`Revocation` の記録 1 件を付けて
+`RevocationStore::revoke_principal_with_notice` を 1 回呼ぶ。失敗はそのまま返し、再試行しない。本人の状態は読まず変えない。
+自由文の走査（`crates/core/tests/free_text_judgement_scan.rs`）の外部の型の表に、port の trait として `RevocationStore` の行を足した
+（計画は表を変えず名前か形を直すとしていたが、名前を変えると関数が走査の対象から外れうるので、既存の port の trait と同じ分類を足した）。
+
+### 既存を使った部分
+
+契約の操作と対象の型（`TASK-602`・`TASK-608`）、契約テスト（`principal_notice`・`principal_scope`）は作り直していない。
+
+### 呼び出し側の義務
+
+- 本人を停止した状態を確定させた後に呼ぶ。先に呼ぶと、その間に確立したセッションが残る。
+- 停止の操作は、先に人の承認の関門（`AdminOperation::Suspend`。`HAPR-20`・`LIFE-49`）を通す。この入口は権限も承認も判定しない。
+- `Err` を失効済みと扱わない。未知の本人の拒否は外向きに区別しない（`THRT-25`）。
+
+### 2 つの口の対応
+
+| 口 | 使う場面 | 契約の操作 | 失効の範囲 | 通知の記録 |
+| --- | --- | --- | --- | --- |
+| `revoke_established_by_connection` | ログイン元ごと止める | `revoke_sessions_by_connection` | その接続で確立したセッションと系譜（系譜は実装側の義務） | 無い |
+| `revoke_all_of_principal` | 1 人を止める | `revoke_principal_with_notice` | 本人の全セッション・エージェントの登録・系列 | ある（`AUDB-62`） |
+
+### 受け入れ条件との対応
+
+| 条件 | 確かめ |
+| --- | --- |
+| 選ばれた経路の実装がある | 上の 2 つの入口 |
+| 試験が通る | 下のコマンド。`principal_revocation::tests` は模擬の store（〔モック〕） |
+| 選ばれなかった経路を実装していない | `git grep -niE 'scim|deprovision' -- crates` は 0 件。失効の 2 操作と 2 つの入口を `core`・`plugin-oidc`・`client`・`backend` の `src` で検索し、本番部の呼び出しは 2 つの入口の module だけ（ほかは契約の宣言・doc・試験）。`external_login/` には無い |
+
+### 実行したコマンドと結果
+
+- `cargo test -p fandhe-auth-core --locked`: 終了コード 0、失敗 0
+- `cargo test -p fandhe-auth-db-tests --locked --test principal_scope_fake --test session_memory`: 終了コード 0、失敗 0
+- `make lint`・`make build`・`make test`・`make check`・`bash scripts/check-test-paths.sh`: 終了コード 0
+- PostgreSQL の `--ignored` の試験: 未検証（`adapter-pg` は変えていない）
+- セキュリティの確認は実装した担当の自己確認だけで、`security-auditor` の監査は受けていない
+
+### 残り
+
+- 停止した本人の外部ログインの成功 0 件（1/6 の R2）は未充足・未検証。`TASK-266`・`TASK-267`。負の試験は 5/6（#5542）。
+- 無効化・停止と完了が競合したときに残りうるセッションは、5/6（#5542）で確かめる。
+- 台帳への先の記録と、復元の後に分けて返す契約（`D-2026-12-12-17`）は `TASK-560` の後。受け持つ段は未定。
+- 接続 ID での失効の PostgreSQL の参照実装は `TASK-788`、系譜の失効は `TASK-594`。使い方の文書は 6/6（#5543）。
+- 2/6 は SCIM や通知を受けた組込み先も同じ口を呼ぶとするが、`LIFE-49` の停止の操作者は人である。自動処理を契機にした停止の扱いは、ここで解釈せず人の判断を待つ。
+- 1/6 の 5 節の未解決の点（文言と状態の食い違い）と、2/6 の決定の `D-` が無いことは変わらない。
+
+### Claude の案（決定ではない）
+
+module 名・関数名・置き場を core にすること・crate 内にとどめることは仮のもので、人の確認待ち（`LIB-15`）。公開するまで、組込み先が直接呼べるのは公開済みの契約の操作だけ。
+`IDLK-10`・`IDLK-11` は検討中のまま（`ACPT-7`）。
+
+## 5/6〜6/6
+
+未記入（#5542・#5543 で埋める）。
