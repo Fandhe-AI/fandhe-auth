@@ -658,7 +658,9 @@ mod authenticate {
 }
 
 mod reauthenticate {
+    use std::collections::hash_map::RandomState;
     use std::future::Future;
+    use std::hash::{BuildHasher, Hasher};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::task::{Context, Poll, Waker};
@@ -771,13 +773,14 @@ mod reauthenticate {
         }
     }
 
-    const ID: &str = "reauth-target";
+    /// 実行時に作る試験専用の識別子（値をコミットしない。`SECR-23`）。
+    fn runtime_id() -> SessionId {
+        let n = RandomState::new().build_hasher().finish();
+        SessionId::new(format!("{n:016x}")).expect("id")
+    }
 
-    fn run(store: &ReauthFake, at_ms: i64) -> Result<(), SessionReauthError> {
-        let session = AuthenticatedSession::new(
-            SessionId::new(ID.to_owned()).expect("id"),
-            PrincipalId::new(vec![1, 2]).unwrap(),
-        );
+    fn run(store: &ReauthFake, id: &SessionId, at_ms: i64) -> Result<(), SessionReauthError> {
+        let session = AuthenticatedSession::new(id.clone(), PrincipalId::new(vec![1, 2]).unwrap());
         block_on(record_passkey_reauthentication(store, &session, at_ms))
     }
 
@@ -785,11 +788,12 @@ mod reauthenticate {
     #[test]
     fn calls_only_the_reauthentication_operation_once() {
         let store = ReauthFake::new(Ok(()));
-        assert!(run(&store, 4_242) == Ok(()), "recorded");
+        let id = runtime_id();
+        assert!(run(&store, &id, 4_242) == Ok(()), "recorded");
         let seen = store.seen.lock().unwrap();
         assert!(seen.len() == 1, "exactly one call");
         let (row, kinds) = &seen[0];
-        assert!(row.id().expose() == ID, "same id");
+        assert!(row.id().expose() == id.expose(), "same id");
         assert!(row.at_ms() == 4_242, "time passed through");
         assert!(kinds == &[ChangeKind::Issuance], "one record");
         assert!(
@@ -803,7 +807,7 @@ mod reauthenticate {
     fn expired_rejection_is_invalid() {
         let store = ReauthFake::new(Err(StoreError::Rejected(Rejection::Expired)));
         assert!(
-            run(&store, 1) == Err(SessionReauthError::Invalid),
+            run(&store, &runtime_id(), 1) == Err(SessionReauthError::Invalid),
             "invalid"
         );
         assert!(store.seen.lock().unwrap().len() == 1, "no retry");
@@ -819,7 +823,7 @@ mod reauthenticate {
         ] {
             let store = ReauthFake::new(Err(e));
             assert!(
-                run(&store, 1) == Err(SessionReauthError::Store(e)),
+                run(&store, &runtime_id(), 1) == Err(SessionReauthError::Store(e)),
                 "failed"
             );
             assert!(store.seen.lock().unwrap().len() == 1, "no retry");
@@ -837,7 +841,7 @@ mod reauthenticate {
             (StoreError::Rejected(Rejection::Expired), "Err(Invalid)"),
             (StoreError::Unknown, "Err(Store(Unknown))"),
         ] {
-            let r = format!("{:?}", run(&ReauthFake::new(Err(e)), 1));
+            let r = format!("{:?}", run(&ReauthFake::new(Err(e)), &runtime_id(), 1));
             assert!(r == want, "fixed debug");
         }
     }
