@@ -1,8 +1,8 @@
-//! コールバックの `state`・`nonce`・PKCE の照合（`OCL-47`・`OCL-59` の (a)）。
+//! コールバックの `state`・`iss`・`nonce`・`at_hash`・PKCE の照合（`OCL-47`・`OCL-48`・`OCL-59` の (a)）。
 //!
-//! 3 つの値は [`PendingAuthorization`] からだけ読み、照合を利用側の口や引数に委ねない。
+//! 期待値は [`PendingAuthorization`] と交換の結果からだけ読み、照合を利用側の口や引数に委ねない。
 //! `code_verifier` は RP では比べられないので交換の要求に結び付け、比較は Provider が行う。
-//! HTTP と ID トークンの検証は trait で受ける。`iss` パラメータと `at_hash` は未照合。名前は仮称。
+//! HTTP と ID トークンの検証は trait で受ける。名前は仮称。
 
 use std::fmt;
 use std::future::Future;
@@ -10,7 +10,7 @@ use std::future::Future;
 use fandhe_auth_secret::SecretString;
 
 use super::PendingAuthorization;
-use super::request_values::{CodeVerifier, Sha256Port};
+use super::request_values::{CodeVerifier, Sha256Port, at_hash};
 use crate::thin_verifier::{AcceptedClaims, ClaimValue, ExpectedIssuer, PresentedToken, Rejection};
 
 #[cfg(test)]
@@ -19,12 +19,18 @@ mod tests;
 /// コールバックの、復号済みの値。重複したパラメータと `error` 応答はここでは扱わない。
 pub(crate) struct CallbackParams {
     state: Option<SecretString>,
+    /// RFC 9207 の `iss`。秘密値ではないが、未検証の値なので表示しない型で持つ。
+    iss: Option<SecretString>,
     code: Option<SecretString>,
 }
 
 impl CallbackParams {
-    pub(crate) fn new(state: Option<SecretString>, code: Option<SecretString>) -> Self {
-        Self { state, code }
+    pub(crate) fn new(
+        state: Option<SecretString>,
+        iss: Option<SecretString>,
+        code: Option<SecretString>,
+    ) -> Self {
+        Self { state, iss, code }
     }
 }
 
@@ -38,12 +44,20 @@ impl fmt::Debug for CallbackParams {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CallbackRejected {
     StateMismatch,
+    /// 認可応答の `iss` パラメータが無い。
+    IssParamMissing,
+    /// 認可応答の `iss` パラメータが開始時の発行者と違う。
+    IssParamMismatch,
     CodeMissing,
     /// Provider が交換を拒んだ（`code_verifier` の不一致を含む。原因はここでは区別しない）。
     CodeExchangeRejected,
     CodeExchangeUnavailable,
     IdToken(Rejection),
     NonceMismatch,
+    /// ID トークンに `at_hash` が無い。
+    AtHashMissing,
+    /// ID トークンの `at_hash` がアクセストークンと合わない。
+    AtHashMismatch,
 }
 
 /// コードの交換の要求。[`PendingAuthorization::complete`] だけが作る。
@@ -139,8 +153,8 @@ pub(crate) trait IdTokenVerifyPort {
     ) -> impl Future<Output = Result<AcceptedClaims, Rejection>> + Send;
 }
 
-/// `state`・PKCE・`nonce` だけを照合した結果。
-/// `iss` パラメータと `at_hash` は未照合で、セッションの発行の根拠にしない。
+/// コールバックの照合を通った結果。ID トークンの検証の本体は未結線のため、
+/// セッションの発行の根拠にしない。
 pub(crate) struct PartiallyMatched {
     claims: AcceptedClaims,
     access_token: SecretString,
@@ -164,7 +178,8 @@ impl fmt::Debug for PartiallyMatched {
 
 impl PendingAuthorization {
     /// コールバックを照合する。成否によらず `self` を消費する。
-    /// `state` が合わなければ、交換も ID トークンの検証も呼ばない。
+    /// `state` か `iss` が合わなければ、交換も ID トークンの検証も呼ばない。
+    /// `iss` と `at_hash` は欠落も拒否する。
     pub(crate) async fn complete<E: CodeExchangePort, V: IdTokenVerifyPort>(
         self,
         params: CallbackParams,
@@ -178,7 +193,11 @@ impl PendingAuthorization {
         if !state_matches {
             return Err(CallbackRejected::StateMismatch);
         }
-        // TODO(TASK-320): `iss` パラメータの照合は、コードと `code_verifier` を送る前のここに置く。
+        // RFC 9207: コードと `code_verifier` を送る前に、応答の発行者を完全一致で確かめる。
+        let iss = params.iss.ok_or(CallbackRejected::IssParamMissing)?;
+        if iss.expose() != self.issuer.as_str() {
+            return Err(CallbackRejected::IssParamMismatch);
+        }
         let code = params
             .code
             .filter(|code| !code.expose().is_empty())
@@ -205,7 +224,12 @@ impl PendingAuthorization {
         if !nonce_matches {
             return Err(CallbackRejected::NonceMismatch);
         }
-        // TODO(TASK-320): `at_hash` の照合。
+        let expected = at_hash(&tokens.access_token, sha256);
+        match claims.claims().get("at_hash") {
+            None => return Err(CallbackRejected::AtHashMissing),
+            Some(ClaimValue::Str(presented)) if presented.expose() == expected => {}
+            Some(_) => return Err(CallbackRejected::AtHashMismatch),
+        }
         Ok(PartiallyMatched {
             claims,
             access_token: tokens.access_token,
