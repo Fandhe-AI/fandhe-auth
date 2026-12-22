@@ -6,8 +6,8 @@
 # 規則: T1 5 つの表名の SQL の参照（*.rs・*.sql）/ N1 stub の名前（同）/ N2 同じ語が Cargo.toml のキー・値 /
 #   D1 直接の依存 / D2 normal・build の推移の依存 / D3 起点だけ dev も含む推移（REFERENCE は参考）。
 # 終了コード: 0 合格 / 1 違反か自己試験の失敗 / 2 検査不能。出力は行の中身と絶対パスを出さない。
-# 限界: 実行時に組み立てる SQL・マクロが作るコード・`FROM a, b` の 2 つ目以降は見ない。起動中の DB は照会しない。
-#   実物の console との照合は TASK-88。
+# 限界: 実行時に組み立てる SQL・マクロが作るコード・カンマ区切りの 2 つ目以降の表（どの語でも）は見ない。
+#   コメントや英文も当たる（厳しい側）。起動中の DB は照会しない。詳細は docs/rules/makefile/console-iso-contract.md。
 set -euo pipefail
 unset CDPATH
 export LC_ALL=C
@@ -21,7 +21,7 @@ for c in python3 git; do
 done
 
 rc=0
-python3 -I - "${ROOT_DIR}" <<'PY' || rc=$?
+python3 -I - "${ROOT_DIR}" "$(basename "$0")" <<'PY' || rc=$?
 import bisect
 import os
 import posixpath
@@ -31,14 +31,20 @@ import subprocess
 import sys
 import tempfile
 
+
+def say(msg):
+    """進捗・結果は lib.sh の log と同じ接頭辞で stderr に出す。"""
+    print("[%s] %s" % (sys.argv[2], msg), file=sys.stderr)
+
+
 try:
     import tomllib
 except ImportError:
-    print("error: python3 3.11 or later (tomllib) is required; cannot inspect", file=sys.stderr)
+    say("error: python3 3.11 or later (tomllib) is required; cannot inspect")
     sys.exit(2)
 
 EXCLUDED = {"crates/" + n for n in ("console-stub", "rp-stub", "it-harness", "e2e-harness", "load-harness", "trial-deps")}
-REFERENCE = {"crates/adapter-pg", "crates/minimal-host"}
+REFERENCE = {"crates/adapter-pg"}
 REQUIRED = {"crates/" + n for n in ("core", "secret", "db-tests", "client", "plugin-oidc", "backend",
     "adapter-pg", "console-stub", "it-harness")}
 STUB = "crates/console-stub"
@@ -52,7 +58,7 @@ QUOTE = r'(?:\\?")?'
 IDENT = QUOTE + r"[A-Za-z_][A-Za-z0-9_]*" + QUOTE
 EXISTS = r"(?:IF" + SEP + r"+(?:NOT" + SEP + r"+)?EXISTS" + SEP + r"+)?"
 T1 = re.compile(
-    r"(?<![A-Za-z0-9_])(?:FROM|JOIN|INTO|UPDATE|TABLE|REFERENCES|ONLY|TRUNCATE|COPY|ON)"
+    r"(?<![A-Za-z0-9_])(?:FROM|JOIN|INTO|UPDATE|TABLE|REFERENCES|ONLY|TRUNCATE|COPY|ON|USING|LOCK)"
     + SEP + r"+" + EXISTS + r"(?:ONLY" + SEP + r"+)?"
     + r"(?:" + IDENT + r"\." + r")?" + QUOTE + r"(" + TABLES + r")(?![A-Za-z0-9_])",
     re.I | re.S)
@@ -149,6 +155,29 @@ def toml_strings(value):
         yield value
 
 
+def unlisted_manifest(root, rel, stub):
+    """members に無い Cargo.toml の直接依存と N2 の違反の行。別 workspace の継承は検査不能。"""
+    manifest = read_toml(root, rel)
+    bad = []
+    for kind, key, spec in dep_tables(manifest):
+        if not isinstance(spec, (str, dict)) or (isinstance(spec, dict) and "workspace" in spec):
+            raise Cannot("unresolved dependency form in " + rel)
+        name, path = key, None
+        if isinstance(spec, dict):
+            name, path = spec.get("package", key), spec.get("path")
+        if not isinstance(name, str) or not isinstance(path, (str, type(None))):
+            raise Cannot("unexpected dependency form in " + rel)
+        to_stub = path is not None and posixpath.normpath(posixpath.join(posixpath.dirname(rel), path)) == STUB
+        if name == stub or N1.search(name) or to_stub:
+            bad.append("D1 %s [%s: %s]" % (rel, kind, name))
+    return bad + n2_hits(rel, manifest)
+
+
+def n2_hits(where, manifest):
+    words = sorted({x.group(0) for v in toml_strings(manifest) for x in N1.finditer(v)})
+    return ["N2 %s [%s]" % (where, w) for w in words]
+
+
 def route(start, edges, stub):
     """start（package 名の列）から normal・build の辺をたどり stub に届く最短の経路を返す。"""
     queue = [[n] for n in start]
@@ -243,8 +272,13 @@ def inspect(root, files, excluded=EXCLUDED, reference=REFERENCE):
         if found and len(found) > 1:
             text = "D3 %s [%s -(dev)-> %s]" % (where, names[m], " -> ".join(found))
             (ref if m in reference else bad).append(text)
-        for s in sorted({x.group(0) for v in toml_strings(manifests[m]) for x in N1.finditer(v)}):
-            bad.append("N2 %s [%s]" % (where, s))
+        bad += n2_hits(where, manifests[m])
+
+    listed = {m + "/Cargo.toml" for m in members}
+    for p in files:
+        if (p.startswith("crates/") and posixpath.basename(p) == "Cargo.toml" and p not in listed
+                and not any(p.startswith(x + "/") for x in excluded)):
+            bad += unlisted_manifest(root, p, stub)
 
     counts = {"rs": 0, "sql": 0, "create": 0, "create_home": 0}
     ref_hits = {}
@@ -311,7 +345,7 @@ def expect(label, files, want, rule=None, links=()):
     rc, bad, ref = run(files, links)
     got = bad if want == 1 else ref
     if rc != want or (rule and not any(x.startswith(rule + " ") for x in got)):
-        print("FAIL selftest %s: expected %d %s, got %d" % (label, want, rule, rc), file=sys.stderr)
+        say("FAIL selftest %s: expected %d %s, got %d" % (label, want, rule, rc))
         sys.exit(1)
 
 
@@ -342,6 +376,20 @@ def selftest():
             ("concat-space", 'concat!("SELECT * FROM", " memberships");'),
             ("create", 'q("CREATE TABLE IF NOT EXISTS memberships (a int)");'),
             ("references", 'q("a text REFERENCES questions(id)");'),
+            # 語ごとに、その語だけで当たる形（語を落とすと自己試験が失敗する）。
+            ("word-join", 'q("JOIN answers a");'),
+            ("word-update", 'q("UPDATE answers SET a = 1");'),
+            ("word-only", 'q("x ONLY answers");'),
+            ("word-truncate", 'q("TRUNCATE answers");'),
+            ("word-copy", 'q("COPY answers FROM stdin");'),
+            ("word-on", 'q("CREATE INDEX i ON answers (id)");'),
+            ("word-using", 'q("DELETE FROM a USING answers");'),
+            ("word-lock", 'q("LOCK answers IN SHARE MODE");'),
+            # コメントや英文も当たるのは厳しい側の期待（除外しない）。
+            ("prose-on", "// limit on attempts"),
+            ("prose-from", "// read from answers"),
+            ("prose-update", "// update memberships later"),
+            ("prose-join", "// join questions"),
             ("comment-sep", 'q("SELECT * FROM /* x */ answers");')):
         expect("T1 " + label, src(body), 1, "T1")
     expect("T1 sql file", dict(fixture(), **{"db/x.sql": "insert into answers values (1);\n"}), 1, "T1")
@@ -371,6 +419,20 @@ def selftest():
     expect("neg registration_attempts", src('q("SELECT * FROM registration_attempts");'), 0)
     expect("neg identifiers", src("let attempts = x.attempts(); stable answers;"), 0)
     expect("neg format", src('format!("attempts={n}");'), 0)
+    expect("neg using columns", src('q("SELECT * FROM a JOIN b USING (attempts)");'), 0)
+    expect("neg word boundary", src("// unlock attempts, block answers"), 0)
+    for label, path, want, rule in (("unlisted manifest", "crates/core/fuzz/Cargo.toml", 1, "D1"),
+                                    ("unlisted out-of-scope", "crates/it-harness/fuzz/Cargo.toml", 0, None)):
+        f = fixture()
+        f[path] = '[dependencies]\nx = { package = "console-stub", path = "../../console-stub" }\n'
+        expect(label, f, want, rule)
+    f = fixture()
+    f["crates/core/fuzz/Cargo.toml"] = '[dependencies]\nx = { path = "../../console-stub" }\n'
+    expect("unlisted path only", f, 1, "D1")
+    f["crates/core/fuzz/Cargo.toml"] = '[features]\nx = ["a-console-stub"]\n'
+    expect("unlisted N2", f, 1, "N2")
+    f["crates/core/fuzz/Cargo.toml"] = "[dependencies]\nx = { workspace = true }\n"
+    expect("unlisted workspace inherit", f, 2)
     expect("neg toml comment", add("core", "# console-stub\n"), 0)
     expect("broken toml", add("core", "[\n"), 2)
     f = fixture()
@@ -391,33 +453,32 @@ def main(root):
     control, _, _ = inspect(root, files, excluded=EXCLUDED - {"crates/it-harness"})
     for rule in ("D1", "N1"):
         if not any(x.startswith(rule + " crates/it-harness/") for x in control):
-            print("FAIL positive control: %s not detected in it-harness" % rule, file=sys.stderr)
+            say("FAIL positive control: %s not detected in it-harness" % rule)
             return 1
-    print("selftest ok (T1, N1, N2, D1-D3, negatives, cannot-inspect, positive control)", file=sys.stderr)
+    say("selftest ok (T1, N1, N2, D1-D3, negatives, cannot-inspect, positive control)")
     bad, ref, counts = inspect(root, files)
     for x in ref:
-        print("reference: " + x, file=sys.stderr)
+        say("reference: " + x)
     for x in bad:
-        print("violation: " + x, file=sys.stderr)
-    print("scanned: rs=%(rs)d sql=%(sql)d; CREATE TABLE statements=%(create)d (adapter-pg/src=%(create_home)d)"
-          % counts, file=sys.stderr)
-    print("scan: " + " ".join("%s=%d" % (r, sum(1 for x in bad if x.startswith(r + " ")))
-                              for r in ("T1", "N1", "N2", "D1", "D2", "D3")), file=sys.stderr)
+        say("violation: " + x)
+    say("scanned: rs=%(rs)d sql=%(sql)d; CREATE TABLE statements=%(create)d (adapter-pg/src=%(create_home)d)"
+        % counts)
+    say("scan: " + " ".join("%s=%d" % (r, sum(1 for x in bad if x.startswith(r + " ")))
+                            for r in ("T1", "N1", "N2", "D1", "D2", "D3")))
     if bad:
-        print("FAIL: console-specific table or stub dependency (SESS-41)", file=sys.stderr)
+        say("FAIL: console-specific table or stub dependency (SESS-41)")
         return 1
-    print("ok: no console-specific table or stub dependency (heuristic scan, not a confirmation of SESS-41)",
-          file=sys.stderr)
+    say("ok: no console-specific table or stub dependency (heuristic scan, not a confirmation of SESS-41)")
     return 0
 
 
 try:
     sys.exit(main(sys.argv[1]))
 except Cannot as e:
-    print("error: %s; cannot inspect" % e, file=sys.stderr)
+    say("error: %s; cannot inspect" % e)
     sys.exit(2)
 except Exception as e:  # 想定外の失敗は違反ではなく検査不能にする。
-    print("error: unexpected %s; cannot inspect" % type(e).__name__, file=sys.stderr)
+    say("error: unexpected %s; cannot inspect" % type(e).__name__)
     sys.exit(2)
 PY
 

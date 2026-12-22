@@ -8,17 +8,21 @@
 
 | ID | 内容 |
 | --- | --- |
-| T1 | SQL の語（`FROM`・`JOIN`・`INTO`・`UPDATE`・`TABLE`・`REFERENCES`・`ONLY`・`TRUNCATE`・`COPY`・`ON`）の直後の表名が `questions`・`answers`・`attempts`・`delegations`・`memberships`（`*.rs`・`*.sql`） |
+| T1 | SQL の語（`FROM`・`JOIN`・`INTO`・`UPDATE`・`TABLE`・`REFERENCES`・`ONLY`・`TRUNCATE`・`COPY`・`ON`・`USING`・`LOCK`）の直後の表名が `questions`・`answers`・`attempts`・`delegations`・`memberships`（`*.rs`・`*.sql`。コメントや英文も当たる） |
 | N1 | `console[-_]?stub`（大文字小文字を区別しない。`*.rs`・`*.sql` の全文） |
 | N2 | 同じ語が検査対象の `Cargo.toml` のキー・値にある（コメントは除く） |
 | D1 | console の stub への直接の依存の宣言（normal・build・dev・`target` 別） |
 | D2 | workspace 内の normal・build の辺をたどった推移の依存 |
 | D3 | 起点だけ dev の辺も含む推移の依存 |
 
+`crates/` の下で members に無い `Cargo.toml`（対象外の member の下を除く）にも N2 と D1 を当てる。依存が `workspace = true` なら検査不能。
+
+受け入れ条件の「DB 名」は、N1・N2 が stub の名前（`console[-_]?stub`）を含むものだけ受け持つ。
+
 ## 対象の区分（Claude の案。人が決める）
 
 - 対象外（参考の件数だけ）: `console-stub`・`rp-stub`・`it-harness`・`e2e-harness`・`load-harness`・`trial-deps`
-- `adapter-pg`・`minimal-host`: D3 だけ参考（経路を毎回出す）。他の規則は合否
+- `adapter-pg`: D3 だけ参考（経路を毎回出す）。他の規則は合否
 - ほかの member は全て合否。表に無い新しい member も合否に入る
 - crate の外の `*.rs`・`*.sql` は `.agents/`・`.claude/`・`docs/spec/` を除いて T1・N1 を当てる
 
@@ -28,7 +32,10 @@
 
 ## 限界
 
-- 実行時に組み立てる SQL、マクロが作るコード、`FROM a, b` の 2 つ目以降の表は見ない
+- 実行時に組み立てる SQL、マクロが作るコード、カンマ区切りの 2 つ目以降の表（`FROM a, b`・`DROP TABLE x, answers` など、どの語でも）は見ない
+- T1 は SQL かどうかを区別せず、コメントや英文（`// read from answers` など）も違反にする（厳しい側。自己試験で固定）。当たったら文を書き換える
+- stub の名前を含まない DB 名と、`*.rs`・`*.sql`・`Cargo.toml` の外のファイルに書いた DB 名は見ない（stub は現状 DB を持たない）
+- members に無い `Cargo.toml` は推移の依存（D2・D3）をたどらない
 - 起動中の DB の表の一覧は照会しない（認証 DB の実行時の確認は組込み先に分かれている）
 - 実物の console との照合は `TASK-88`
 - `CREATE TABLE` の件数は文の数で、実際の DB の表の数ではない
