@@ -8,8 +8,8 @@ use std::future::Future;
 use std::net::IpAddr;
 
 use super::{
-    AuditActor, AuditConfirmation, AuditConfirmationMethod, AuditIssuance, AuditSource,
-    AuditTarget, NewAuditEntry,
+    AuditActor, AuditAuthnEventPair, AuditConfirmation, AuditConfirmationMethod, AuditIssuance,
+    AuditSource, AuditTarget, NewAuditEntry,
 };
 
 /// 正規のバイト列の版。項目の意味を変えるときは上げ、版 1 の作り方も残す（既存の写しと照合するため）。
@@ -154,12 +154,9 @@ impl<'a> AuditRecordFields<'a> {
         {
             push_field(&mut out, TAG_CLIENT_ID, client.as_bytes());
             push_field(&mut out, TAG_SID, sid.as_bytes());
-            push_field(
-                &mut out,
-                TAG_AUTHN_INTERNAL,
-                auth_event.internal().as_bytes(),
-            );
-            push_field(&mut out, TAG_AUTHN_SECTOR, auth_event.sector().as_bytes());
+            let AuditAuthnEventPair { internal, sector } = auth_event;
+            push_field(&mut out, TAG_AUTHN_INTERNAL, internal.as_bytes());
+            push_field(&mut out, TAG_AUTHN_SECTOR, sector.as_bytes());
         }
         if let Some(AuditConfirmation {
             confirmed,
