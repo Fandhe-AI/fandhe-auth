@@ -30,7 +30,7 @@ const C2: &[&str] = &[
 ];
 
 /// 既定の実装が未対応を返すための補助（`StoreError::unsupported`）の許す形。(`db_contract/` からの相対パス, 行の全体〔前後の空白を除く〕, 最大の件数)。
-/// 定義は `pub(super)`（契約側の module の中に限る）で、呼び出しは `EnrollmentStore` の既定の実装の 3 件だけ。
+/// 定義は `pub(super)`（契約側の module の中に限る）で、呼び出しは `EnrollmentStore` の既定の実装の 3 件と `SessionStore::insert_session` の既定の実装の 1 件（TASK-213 3/8）だけ。
 /// 可視性を `pub(crate)` 以上に戻した定義の行・別のファイル（サブディレクトリの同名のファイルを含む）・別の形・件数の超過は C2 の当たりになる。
 const UNSUPPORTED_ALLOWED: &[(&str, &str, usize)] = &[
     (
@@ -39,6 +39,7 @@ const UNSUPPORTED_ALLOWED: &[(&str, &str, usize)] = &[
         1,
     ),
     ("enrollment.rs", "Err(StoreError::unsupported())", 3),
+    ("session.rs", "Err(StoreError::unsupported())", 1),
 ];
 /// `StoreError`・`Rejection` の定義のファイル（`db_contract/` からの相対パス）。ここでだけ型への `impl` を持てる。
 const ERROR_TYPES_FILE: &str = "store_error.rs";
@@ -519,9 +520,15 @@ fn unsupported_allowed_forms_pass_and_other_forms_are_caught() {
     // 件数の超過（4 件目）
     let four = "Err(StoreError::unsupported())\n".repeat(4);
     assert_eq!(c2_words("enrollment.rs", &four), ["unsupported"]);
+    // session.rs は 1 件まで（2 件目は超過）
+    assert!(c2_words("session.rs", "Err(StoreError::unsupported())\n").is_empty());
+    assert_eq!(
+        c2_words("session.rs", &"Err(StoreError::unsupported())\n".repeat(2)),
+        ["unsupported"]
+    );
     // 別のファイル（契約側の他の module。可視性は module の中に限るだけで、ファイルは走査が縛る）
     assert_eq!(
-        c2_words("session.rs", "Err(StoreError::unsupported())\n"),
+        c2_words("token.rs", "Err(StoreError::unsupported())\n"),
         ["unsupported"]
     );
     // 別の形（束縛・関数の参照・別名・空白・行末のコメント）
@@ -657,7 +664,7 @@ fn real_files_mutations_are_caught() {
     assert_eq!(c2_words("enrollment.rs", &extra), ["unsupported"]);
 
     // 別のファイルへ同じ行を移す（サブディレクトリの同名のファイルを含む）
-    for other in ["session.rs", "sub/enrollment.rs"] {
+    for other in ["token.rs", "sub/enrollment.rs"] {
         assert_eq!(
             c2_words(other, &enrollment).len(),
             3,

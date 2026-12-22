@@ -17,7 +17,13 @@
 //! 検証部の間の一致（TASK-353 の 8/8。`cross_verifier_agreement_tests`）: client と同一の対照表で 78 組の判定を確かめる。下流の接続は TASK-371・ACPT-45。
 //! `typ` の取り違えの行列は `typ_confusion_tests`（SIGN-10。TASK-351 の 4/6）。外部の綴りの拒否の件数は `external_typ_tests`（SIGN-15。5/6）。
 //! 発行した 3 種類 × 2 方式の全件受理は `issued_typ_acceptance_tests`（SIGN-14。6/6）。
-//! アクセストークンの必須・禁止クレームの集合（TASK-352 の 1/8。`claim_sets`）: `claims_stage` が `iss` の前に禁止 → 必須の順で照合する（`forbidden_claim`・`missing_claim`。SIGN-11）。
+//! 禁止のヘッダ項目（TASK-355 の 1/6。SIGN-16）: `verify_compact` が `typ` の次・`kid` を引く前に `crit`・`jku`・`x5u`・`jwk`・`x5c` を `forbidden_header` で拒む。`check_compact` は見ない。
+//! アクセストークン・ID トークン・Logout Token の必須・禁止クレームの集合（TASK-352 の 1/8〜3/8。`claim_sets`。取り違えの件数は `claim_shape_confusion_tests`〔4/8〕、欠け・追加の件数は `claim_presence_matrix_tests`〔5/8〕。Logout の持ち主は `RVPG-7`・`RVPG-14`）: `claims_stage` が `iss` の前に禁止 → 必須の順で照合する（`forbidden_claim`・`missing_claim`。SIGN-11・SIGN-12〔検討中。ID は案〕）。
+//! 符号化・`nbf`・署名長の負の入力（TASK-355 の 2/6。SIGN-16。`encoding_negative_tests`）: `nbf` が未来のトークンは `claims_stage` が `not_yet_valid` で拒む。
+//! UTF-8 以外の符号化（TASK-355 の 3/6。SIGN-60。`non_utf8_encoding_tests`）: ヘッダ・ペイロードの UTF-16・UTF-32・不正な UTF-8 は `invalid_encoding`。
+//! `org_id` のポリシー（TASK-352 の 6/8。SIGN-13。`org_id_policy`・`org_id_policy_tests`。7/8 の必須の対照も同じ試験）: 本人トークンの経路は `org_id` を要求しない。
+//! 解析の panic 0 件と UTF-8 の対照（TASK-355 の 4/6。SIGN-60。`parse_panic_tests`）。
+//! `logout_token` の長さ（TASK-355 の 5/6。`SIGN-16` の関連・`RVPG-16`。`logout_token_length_tests`）: 本体の検証部は長さの上限を置かず、最悪の形の N_max 件の組を載せた Logout Token が通る。
 //! 置き場と名前は提案で、人の確認待ち（`LIB-15`・`D-2026-12-03-20`）。この型があっても
 //! SIGN-5・SIGN-6・SIGN-17 を満たしたことにはならない（ACPT-7）。
 
@@ -160,6 +166,14 @@ pub(crate) enum VerifyRejection {
     MissingClaim,
     /// 種別の禁止クレームがある（SIGN-11）。値は問わない。綴り `forbidden_claim` は同じく〔提案〕。
     ForbiddenClaim,
+    /// ヘッダに `crit`・`jku`・`x5u`・`jwk`・`x5c` のいずれかがある（SIGN-16。値は問わない）。
+    /// `x5c` の拒否と綴り `forbidden_header` は〔提案〕で、人の確認待ち。
+    ForbiddenHeader,
+    /// `nbf` が未来（`now < nbf`。許容 0。SIGN-16）。綴り `not_yet_valid`・許容 0・置き場は〔提案〕で、人の確認待ち（`LIB-15`・ACPT-7）。
+    NotYetValid,
+    /// ヘッダかペイロードの JSON が UTF-8 でない（UTF-16・UTF-32・不正なバイト列。SIGN-60・RFC 8725 3.7）。
+    /// 綴り `invalid_encoding`・生の NUL と UTF-8 の BOM をこの区分に数える判定・置き場は〔提案〕で、人の確認待ち（`LIB-15`・ACPT-7）。
+    InvalidEncoding,
 }
 
 impl VerifyRejection {
@@ -177,6 +191,9 @@ impl VerifyRejection {
             Self::TypMismatch => "typ_mismatch",
             Self::MissingClaim => "missing_claim",
             Self::ForbiddenClaim => "forbidden_claim",
+            Self::ForbiddenHeader => "forbidden_header",
+            Self::NotYetValid => "not_yet_valid",
+            Self::InvalidEncoding => "invalid_encoding",
         }
     }
 }
@@ -195,6 +212,9 @@ impl fmt::Debug for VerifyRejection {
             Self::TypMismatch => "TypMismatch",
             Self::MissingClaim => "MissingClaim",
             Self::ForbiddenClaim => "ForbiddenClaim",
+            Self::ForbiddenHeader => "ForbiddenHeader",
+            Self::NotYetValid => "NotYetValid",
+            Self::InvalidEncoding => "InvalidEncoding",
         })
     }
 }
@@ -227,7 +247,7 @@ impl AlgAllowlist {
     }
 }
 
-/// ヘッダの最上位の `alg`（エスケープを解いた文字列）。欠落・文字列でない値は `AlgNotAllowed`、形の崩れは `Malformed`。
+/// ヘッダの最上位の `alg`（エスケープを解いた文字列）。欠落・文字列でない値は `AlgNotAllowed`、形の崩れは `Malformed`、UTF-8 でない符号化は `InvalidEncoding`。
 /// 署名の部は空でもここでは見ない（`none` を `alg_not_allowed` に落とす）。
 fn header_alg(token: &str) -> Result<String, VerifyRejection> {
     parse_header(token)?
@@ -235,11 +255,29 @@ fn header_alg(token: &str) -> Result<String, VerifyRejection> {
         .ok_or(VerifyRejection::AlgNotAllowed)
 }
 
-/// ヘッダの `alg`・`typ`・`kid`（エスケープを解いた文字列。欠落・文字列でない値は `None`）。
+/// 最上位にあれば値によらず拒むヘッダのメンバー名（SIGN-16）。`crit` は理解する拡張を持たないため（RFC 7515 4.1.11）。
+/// `x5c` は安全側の追加〔提案〕。
+const FORBIDDEN_HEADER_MEMBERS: [&str; 5] = ["crit", "jku", "x5u", "jwk", "x5c"];
+
+/// ヘッダの `alg`・`typ`・`kid`（エスケープを解いた文字列。欠落・文字列でない値は `None`）と、禁止のメンバーの有無。
 struct ParsedHeader {
     alg: Option<String>,
     typ: Option<String>,
     kid: Option<String>,
+    forbidden: bool,
+}
+
+/// 復号したヘッダ・ペイロードのバイト列を JSON のテキストとして読む（SIGN-60）。UTF-8 の BOM・不正な UTF-8・生の NUL
+/// （BOM なしの UTF-16・UTF-32 は必ず含む）は `InvalidEncoding`。文法の誤りは呼び出し側が `Malformed` で拒む。
+fn json_text(bytes: &[u8]) -> Result<&str, VerifyRejection> {
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        return Err(VerifyRejection::InvalidEncoding);
+    }
+    let text = core::str::from_utf8(bytes).map_err(|_| VerifyRejection::InvalidEncoding)?;
+    if text.contains('\0') {
+        return Err(VerifyRejection::InvalidEncoding);
+    }
+    Ok(text)
 }
 
 /// 部が 3 つちょうどのトークンのヘッダを 1 回の走査で解析する。形の崩れは `Malformed`。
@@ -251,7 +289,7 @@ fn parse_header(token: &str) -> Result<ParsedHeader, VerifyRejection> {
         return Err(VerifyRejection::Malformed);
     };
     let bytes = crate::dpop::base64url::decode(h.as_bytes()).ok_or(VerifyRejection::Malformed)?;
-    let text = core::str::from_utf8(&bytes).map_err(|_| VerifyRejection::Malformed)?;
+    let text = json_text(&bytes)?;
     let members =
         crate::dpop::json_shape::top_level_members(text).ok_or(VerifyRejection::Malformed)?;
     let get = |name: &str| {
@@ -264,6 +302,9 @@ fn parse_header(token: &str) -> Result<ParsedHeader, VerifyRejection> {
         alg: get("alg"),
         typ: get("typ"),
         kid: get("kid"),
+        forbidden: members
+            .iter()
+            .any(|m| FORBIDDEN_HEADER_MEMBERS.contains(&&*m.key)),
     })
 }
 
@@ -293,9 +334,13 @@ macro_rules! assert_not_impl {
 
 #[cfg(test)]
 mod allowlist_tests;
+#[cfg(test)]
+mod claim_presence_matrix_tests;
 mod claim_sets;
 #[cfg(test)]
 mod claim_sets_tests;
+#[cfg(test)]
+mod claim_shape_confusion_tests;
 #[cfg(test)]
 mod claims_mismatch_tests;
 mod claims_stage;
@@ -308,17 +353,36 @@ mod cross_verifier_agreement_tests;
 #[cfg(test)]
 mod derived_allowlist_control_tests;
 #[cfg(test)]
+mod encoding_negative_tests;
+#[cfg(test)]
 mod exp_boundary_tests;
 #[cfg(test)]
 mod external_typ_tests;
+#[cfg(test)]
+mod forbidden_header_tests;
 #[cfg(test)]
 mod forged_alg_tests;
 #[cfg(test)]
 mod header_stage_tests;
 #[cfg(test)]
+mod id_nonce_at_hash_tests;
+#[cfg(test)]
 mod issued_typ_acceptance_tests;
 #[cfg(test)]
 mod key_mixup_tests;
+#[cfg(test)]
+mod logout_claim_set_tests;
+#[cfg(test)]
+mod logout_token_issue_tests;
+#[cfg(test)]
+mod logout_token_length_tests;
+#[cfg(test)]
+mod non_utf8_encoding_tests;
+mod org_id_policy;
+#[cfg(test)]
+mod org_id_policy_tests;
+#[cfg(test)]
+mod parse_panic_tests;
 mod signature_stage;
 #[cfg(test)]
 mod signature_stage_tests;

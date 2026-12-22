@@ -1,8 +1,8 @@
-//! アクセストークンの必須・禁止クレームの集合の試験（SIGN-11。TASK-352 の 1/8。〔モック〕）。
-//! ES256 は試験専用 `ring` の実署名で、署名の段を通したトークンだけを入力にする。件数の行列は #1206・#1207。
-//! 通っても SIGN-11 を満たしたことにはならない（ACPT-7）。失敗の表示に値を出さない（SECR-23）。
+//! アクセストークン・ID トークンの必須・禁止クレームの集合の試験（SIGN-11・SIGN-12。TASK-352 の 1/8・2/8。〔モック〕）。
+//! ES256 は試験専用 `ring` の実署名で、署名の段を通したトークンだけを入力にする。件数の行列は `claim_presence_matrix_tests`。
+//! 通っても SIGN-11・SIGN-12（検討中）を満たしたことにはならない（ACPT-7）。失敗の表示に値を出さない（SECR-23）。
 
-use super::claim_sets::{ClaimNameSets, access_fill};
+use super::claim_sets::{ClaimNameSets, ID_FILL, LOGOUT_FILL, kind_fill};
 use super::signature_stage::*;
 use super::signature_stage_tests::{ExactRs256Verify, RingEs256Verify, key_set_from};
 use super::*;
@@ -89,7 +89,7 @@ fn run_access(members: &[(&str, String)]) -> Result<(), VerifyRejection> {
 
 #[test]
 fn sets_are_the_literal_sign11_values() {
-    let sets = config(TokenKind::Access).claim_sets().expect("access");
+    let sets = config(TokenKind::Access).claim_sets();
     assert_eq!(sets.names(), (&REQUIRED[..], &FORBIDDEN[..]));
 }
 
@@ -108,10 +108,27 @@ fn required_and_forbidden_do_not_overlap() {
 }
 
 #[test]
-fn only_access_has_sets() {
-    assert!(config(TokenKind::Access).claim_sets().is_some());
-    assert!(config(TokenKind::Id).claim_sets().is_none());
-    assert!(config(TokenKind::Logout).claim_sets().is_none());
+fn every_kind_has_sets_and_logout_uses_the_logout_definition() {
+    // RVPG-7・RVPG-14: Logout の集合は `logout` の定義と同じ。
+    for kind in TokenKind::ALL {
+        let (required, forbidden) = config(kind).claim_sets().names();
+        assert!(required.iter().all(|n| !forbidden.contains(n)));
+    }
+    let sets = config(TokenKind::Logout).claim_sets();
+    assert_eq!(
+        sets.names(),
+        (
+            &["iss", "aud", "exp", "iat", "jti", "events"][..],
+            &["nonce", "scope", "at_hash", "client_id"][..]
+        )
+    );
+    assert_eq!(
+        sets.extra_names(),
+        (
+            &["sub", "sid"][..],
+            Some("http://schemas.openid.net/event/backchannel-logout")
+        )
+    );
 }
 
 #[test]
@@ -209,15 +226,104 @@ fn names_are_matched_exactly_case_sensitive() {
 }
 
 #[test]
-fn id_and_logout_are_not_checked_against_sets() {
-    // 禁止名があっても今の振る舞いのまま（TODO(TASK-352): #1204・#1205）。
+fn logout_with_forbidden_claim_is_forbidden_and_fill_is_logout_fill() {
     let base = format!(
-        "{{\"iss\":\"https://issuer.example\",\"aud\":\"svc-a\",\"exp\":{},\"nonce\":\"x\"}}",
+        "{{\"iss\":\"https://issuer.example\",\"aud\":\"svc-a\",\"exp\":{}{LOGOUT_FILL},\"nonce\":\"x\"}}",
         NOW_MS / 1000 + 600
     );
-    assert_eq!(run(TokenKind::Id, &base), Ok(()));
-    assert_eq!(run(TokenKind::Logout, &base), Ok(()));
-    assert_eq!(access_fill(TokenKind::Id), "");
+    assert_eq!(
+        run(TokenKind::Logout, &base),
+        Err(VerifyRejection::ForbiddenClaim)
+    );
+    assert_eq!(kind_fill(TokenKind::Logout), LOGOUT_FILL);
+    assert_eq!(kind_fill(TokenKind::Id), ID_FILL);
+}
+
+const ID_REQUIRED: [&str; 6] = ["iss", "sub", "aud", "exp", "iat", "sid"];
+const ID_FORBIDDEN: [&str; 4] = ["events", "scope", "client_id", "jti"];
+
+fn id_members() -> Vec<(&'static str, String)> {
+    full_members()
+        .into_iter()
+        .filter(|(k, _)| ID_REQUIRED.contains(k))
+        .collect()
+}
+
+fn run_id(members: &[(&str, String)]) -> Result<(), VerifyRejection> {
+    run(TokenKind::Id, &json(members))
+}
+
+#[test]
+fn id_sets_are_the_literal_sign12_proposal() {
+    // SIGN-12 の PoC の集合を出発点にした〔案〕。人の確認待ち（ACPT-7）。
+    let sets = config(TokenKind::Id).claim_sets();
+    assert_eq!(sets.names(), (&ID_REQUIRED[..], &ID_FORBIDDEN[..]));
+    assert!(ID_REQUIRED.iter().all(|n| !ID_FORBIDDEN.contains(n)));
+}
+
+#[test]
+fn full_id_token_passes() {
+    assert_eq!(run_id(&id_members()), Ok(()));
+}
+
+#[test]
+fn id_each_missing_required_claim_is_missing_claim() {
+    for name in ID_REQUIRED {
+        let m: Vec<_> = id_members()
+            .into_iter()
+            .filter(|(k, _)| *k != name)
+            .collect();
+        assert_eq!(run_id(&m), Err(VerifyRejection::MissingClaim), "{name}");
+    }
+}
+
+#[test]
+fn id_each_forbidden_claim_is_forbidden_claim() {
+    for name in ID_FORBIDDEN {
+        let mut m = id_members();
+        m.push((name, "\"x\"".into()));
+        assert_eq!(run_id(&m), Err(VerifyRejection::ForbiddenClaim), "{name}");
+    }
+}
+
+#[test]
+fn id_nonce_and_at_hash_are_allowed() {
+    // OPRV-38: ID トークンの `nonce`・`at_hash` は禁止にしない。件数の確かめは `id_nonce_at_hash_tests`、値の照合は TASK-284・TASK-320。
+    let mut m = id_members();
+    m.push(("nonce", "\"x\"".into()));
+    m.push(("at_hash", "\"x\"".into()));
+    assert_eq!(run_id(&m), Ok(()));
+}
+
+#[test]
+fn id_required_claim_types_are_malformed() {
+    let bad = [
+        ("sub", "null"),
+        ("sub", "\"\""),
+        ("sub", "1"),
+        ("sid", "null"),
+        ("sid", "\"\""),
+        ("sid", "7"),
+        ("iat", "\"1\""),
+        ("iat", "null"),
+    ];
+    for (name, value) in bad {
+        let m: Vec<_> = id_members()
+            .into_iter()
+            .map(|(k, v)| {
+                if k == name {
+                    (k, value.to_owned())
+                } else {
+                    (k, v)
+                }
+            })
+            .collect();
+        assert_eq!(
+            run_id(&m),
+            Err(VerifyRejection::Malformed),
+            "{name}={value}"
+        );
+    }
 }
 
 #[test]

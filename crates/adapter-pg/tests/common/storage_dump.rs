@@ -6,17 +6,18 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+use super::storage_dump_recovery::{RecoveryOutcomes, recovery_codes};
 use super::{rand_secret, sha256};
 use fandhe_auth_adapter_pg::{
-    PgAuthCodeStore, PgDeviceRequestStore, PgInvitationStore, PgSessionStore,
+    PgAuthCodeStore, PgDeviceRequestStore, PgInvitationStore, PgRecoveryCodeStore, PgSessionStore,
     install_auth_code_schema, install_device_request_schema, install_invitation_schema,
-    install_session_schema, install_token_schema,
+    install_recovery_code_schema, install_session_schema, install_token_schema,
 };
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeBinding, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, ChangeKind,
     Contact, CredentialId, DeviceRequestId, DeviceRequestStore, InvitationRedemption,
     InvitationStore, IssuedTokenSet, NewAuthCode, NewDeviceRequest, NewRefresh,
-    PresentedInvitation, PresentedRefresh, PrincipalId, Recorded, RefreshJti,
+    PresentedInvitation, PresentedRefresh, PrincipalId, Recorded, RecoveryCodeStore, RefreshJti,
     RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome, RegistrationBinding,
     Rejection, SessionId, SessionRevocation, SessionStore, StoreError, TokenStore, UserCodeHmac,
     WebauthnStateId,
@@ -36,11 +37,13 @@ pub const PER_KIND: usize = 1_000;
 pub const GROUP: usize = 200;
 pub const STAGE: &str = "task504-storage-run";
 /// 期限より前の時刻と、後の時刻。
-const BEFORE: i64 = 100;
+pub const BEFORE: i64 = 100;
+/// 失効・再発行の時刻。
+pub const REVOKE_AT: i64 = 600;
 const AFTER: i64 = 90_000;
 const EXPIRY: i64 = 50_000;
 
-type Issued = Vec<(RegistryKind, SecretString)>;
+pub type Issued = Vec<(RegistryKind, SecretString)>;
 
 /// 群ごとの操作の結果の数（値は持たない）。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -57,13 +60,17 @@ pub struct Outcomes {
 pub struct IssuedRun {
     pub registry: ValueRegistry,
     pub outcomes: BTreeMap<&'static str, Outcomes>,
+    /// 復旧コードの操作の数（期限が無いので `outcomes` には混ぜない。TASK-505 4/6）。
+    pub recovery: RecoveryOutcomes,
+    /// 復旧コードの手つかずの 1 本の秘密部。陽性対照の期待値の計算だけに使い、出さない。
+    pub recovery_probe: SecretString,
 }
 
 fn is_expired<T>(r: &Result<T, StoreError>) -> bool {
     matches!(r, Err(StoreError::Rejected(Rejection::Expired)))
 }
 
-fn id16(tag: u8, i: usize) -> Vec<u8> {
+pub(super) fn id16(tag: u8, i: usize) -> Vec<u8> {
     let mut v = vec![tag; 8];
     v.extend_from_slice(&(i as u64).to_be_bytes());
     v
@@ -375,7 +382,7 @@ async fn device_requests(pool: &PgPool) -> (Issued, Outcomes) {
     (issued, o)
 }
 
-/// 5 種の表を入れる。
+/// 6 種の表を入れる。
 pub async fn install_schemas(pool: &PgPool) {
     install_session_schema(pool).await.expect("session schema");
     install_token_schema(pool).await.expect("token schema");
@@ -384,6 +391,9 @@ pub async fn install_schemas(pool: &PgPool) {
     install_device_request_schema(pool)
         .await
         .expect("device schema");
+    install_recovery_code_schema(pool)
+        .await
+        .expect("recovery schema");
 }
 
 /// 表を入れて全種類を流す（参照実装の store）。
@@ -394,12 +404,23 @@ pub async fn run_all(pool: &PgPool) -> IssuedRun {
 
 /// 全種類を流す。refresh だけ渡された store で流す。種類の中は順に、種類どうしは並行に流す。
 pub async fn run_with<S: TokenStore + RefreshSeed>(pool: &PgPool, tokens: &S) -> IssuedRun {
-    let (s, r, c, i, d) = tokio::join!(
+    let recovery_store = PgRecoveryCodeStore::new(pool.clone());
+    run_with_stores(pool, tokens, &recovery_store).await
+}
+
+/// 全種類を流す。refresh と復旧コードを渡された store で流す（変異の試験用。TASK-505 5/6）。
+pub async fn run_with_stores<S: TokenStore + RefreshSeed, R: RecoveryCodeStore>(
+    pool: &PgPool,
+    tokens: &S,
+    recovery: &R,
+) -> IssuedRun {
+    let (s, r, c, i, d, (rv_issued, recovery, recovery_probe)) = tokio::join!(
         sessions(pool),
         refreshes(tokens),
         auth_codes(pool),
         invitations(pool),
         device_requests(pool),
+        recovery_codes(recovery),
     );
     let stage = StageLabel::new(STAGE).expect("stage");
     let mut registry = ValueRegistry::new();
@@ -416,7 +437,15 @@ pub async fn run_with<S: TokenStore + RefreshSeed>(pool: &PgPool, tokens: &S) ->
         }
         outcomes.insert(name, o);
     }
-    IssuedRun { registry, outcomes }
+    for (kind, v) in rv_issued {
+        registry.record_value(kind, &stage, &v).expect("record");
+    }
+    IssuedRun {
+        registry,
+        outcomes,
+        recovery,
+        recovery_probe,
+    }
 }
 
 /// プレーンのダンプの `COPY public.<名前> (` の行から表の名前だけを取る（行の中身は返さない）。
@@ -481,5 +510,42 @@ pub fn read_m25_1(c: &CheckedScan) -> M25Reading {
         refresh_matches: sum(true),
         other_matches: sum(false),
         jwt: c.main.jwt_matches(),
+    }
+}
+
+/// 1 種類だけの一致を見る判定の読み（件数だけ。値は持たない。SECR-23）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KindReading {
+    pub controls_passed: bool,
+    pub unscannable: usize,
+    pub kind_matches: usize,
+    pub other_matches: usize,
+}
+
+impl KindReading {
+    /// 対象の種類だけに一致があり、対照が通り、検査不能が無いときだけ検知とみなす。
+    pub fn detected(&self) -> bool {
+        self.controls_passed
+            && self.unscannable == 0
+            && self.kind_matches > 0
+            && self.other_matches == 0
+    }
+}
+
+/// 走査の結果から、`kind` だけを対象にした判定を読む。
+pub fn read_only_kind(c: &CheckedScan, kind: RegistryKind) -> KindReading {
+    let sum = |is_kind: bool| -> usize {
+        c.main
+            .detections
+            .iter()
+            .filter(|d| (d.secret_kind == kind) == is_kind)
+            .map(|d| d.matches)
+            .sum()
+    };
+    KindReading {
+        controls_passed: c.controls.passed(),
+        unscannable: c.main.unscannable_total(),
+        kind_matches: sum(true),
+        other_matches: sum(false),
     }
 }

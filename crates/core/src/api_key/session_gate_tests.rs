@@ -54,6 +54,12 @@ impl FakeSessions {
 
 #[cfg(test)]
 impl SessionStore for FakeSessions {
+    fn insert_session(
+        &self,
+        _record: crate::db_contract::Recorded<crate::db_contract::SessionRecord>,
+    ) -> impl std::future::Future<Output = Result<(), crate::db_contract::StoreError>> + Send {
+        std::future::ready(Err(crate::db_contract::StoreError::Unknown))
+    }
     async fn authenticate_session(
         &self,
         _: &PresentedSession,

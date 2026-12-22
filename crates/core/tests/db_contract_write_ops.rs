@@ -407,8 +407,8 @@ fn audb_scan_is_not_vacuous() {
         .iter()
         .map(|(_, s)| s.matches("pub trait ").count())
         .sum();
-    // 14 の領域（TASK-584）に ExternalStore（TASK-800 2/6）・PendingAuthzStore（TASK-609 3/8）・RecoveryFlowStore（TASK-621 2/6）・IdentityLinkStore（TASK-751 4/8）・EnrollmentStore（TASK-758 1/6）を足して 19。
-    assert_eq!(traits, 19, "pub trait の数が 19 ではない");
+    // 14 の領域（TASK-584）に ExternalStore（TASK-800 2/6）・PendingAuthzStore（TASK-609 3/8）・RecoveryFlowStore（TASK-621 2/6）・IdentityLinkStore（TASK-751 4/8）・EnrollmentStore（TASK-758 1/6）・PairwiseIdStore（TASK-707 1/8）を足して 20。
+    assert_eq!(traits, 20, "pub trait の数が 20 ではない");
 }
 
 #[test]

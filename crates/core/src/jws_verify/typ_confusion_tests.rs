@@ -50,7 +50,7 @@ fn good(kind: TokenKind, n: usize) -> String {
     format!(
         "{{\"iss\":\"https://issuer.example\",\"aud\":{aud},\"exp\":{}{}}}",
         NOW_S + 600 + n as i64,
-        super::claim_sets::access_fill(kind)
+        super::claim_sets::kind_fill(kind)
     )
 }
 
