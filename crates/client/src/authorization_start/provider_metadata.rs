@@ -17,6 +17,7 @@ pub(crate) struct MetadataFetchFailed;
 pub(crate) struct ProviderMetadata {
     pub(crate) issuer: String,
     pub(crate) authorization_endpoint: String,
+    pub(crate) token_endpoint: String,
     /// `code_challenge_methods_supported`。欄が無ければ空。
     pub(crate) code_challenge_methods: Vec<String>,
 }
@@ -42,11 +43,17 @@ pub(crate) trait ProviderMetadataSource {
 #[derive(Debug)]
 pub(crate) struct VerifiedMetadata {
     authorization_endpoint: String,
+    token_endpoint: String,
 }
 
 impl VerifiedMetadata {
     pub(crate) fn authorization_endpoint(&self) -> &str {
         &self.authorization_endpoint
+    }
+
+    /// 認可コードと `code_verifier` の送り先。
+    pub(crate) fn token_endpoint(&self) -> &str {
+        &self.token_endpoint
     }
 }
 
@@ -65,11 +72,16 @@ impl ProviderMetadata {
         if !is_https_url(&endpoint) || endpoint.contains(['?', '#']) {
             return Err(StartRejected::AuthorizationEndpointInvalid);
         }
+        let token_endpoint = self.token_endpoint;
+        if !is_https_url(&token_endpoint) || token_endpoint.contains(['?', '#']) {
+            return Err(StartRejected::TokenEndpointInvalid);
+        }
         if !self.code_challenge_methods.iter().any(|m| m == "S256") {
             return Err(StartRejected::S256NotSupported);
         }
         Ok(VerifiedMetadata {
             authorization_endpoint: endpoint,
+            token_endpoint,
         })
     }
 }
