@@ -384,3 +384,271 @@ mod create {
         assert!(format!("{r:?}") == "Err(Store(Unknown))", "fixed debug");
     }
 }
+
+mod authenticate {
+    use std::collections::VecDeque;
+    use std::future::Future;
+    use std::sync::Mutex;
+    use std::task::{Context, Poll, Waker};
+
+    use fandhe_auth_secret::SecretString;
+
+    use super::{RingSha, issue_session_value};
+    use crate::db_contract::{
+        AuthenticatedSession, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded,
+        Rejection, SessionAuthentication, SessionId, SessionOriginRevocation,
+        SessionReauthentication, SessionRecord, SessionRevocation, SessionScopeAssignment,
+        SessionStore, StoreError,
+    };
+    use crate::ports::fixed::FixedRng;
+    use crate::session_value::{SessionAuthError, authenticate_presented_session};
+
+    type Reply = Result<Option<AuthenticatedSession>, StoreError>;
+
+    fn block_on<F: Future>(f: F) -> F::Output {
+        let mut f = std::pin::pin!(f);
+        let mut cx = Context::from_waker(Waker::noop());
+        // 模擬は即時に完了するので、上限を超えたら試験の失敗にする（無限待ちにしない）。
+        for _ in 0..1_000 {
+            if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+                return v;
+            }
+        }
+        panic!("future stayed pending");
+    }
+
+    /// 照会の回数・引数を記録する模擬（〔モック〕。契約の充足の根拠にしない）。尽きたら `Unknown`。
+    struct QueryFake {
+        replies: Mutex<VecDeque<Reply>>,
+        calls: Mutex<Vec<(bool, i64)>>,
+        expected: SecretString,
+    }
+
+    impl QueryFake {
+        fn new(expected: &PresentedSession, replies: Vec<Reply>) -> Self {
+            Self {
+                replies: Mutex::new(replies.into()),
+                calls: Mutex::new(Vec::new()),
+                expected: SecretString::new(expected.secret().expose()),
+            }
+        }
+        fn count(&self) -> usize {
+            self.calls.lock().unwrap().len()
+        }
+    }
+
+    #[cfg(test)]
+    impl SessionStore for QueryFake {
+        fn insert_session(
+            &self,
+            _: Recorded<SessionRecord>,
+        ) -> impl Future<Output = Result<(), StoreError>> + Send {
+            std::future::ready(Err(StoreError::Unknown))
+        }
+        fn authenticate_session(
+            &self,
+            p: &PresentedSession,
+            now_ms: i64,
+        ) -> impl Future<Output = Reply> + Send {
+            let same = p.secret().expose() == self.expected.expose();
+            self.calls.lock().unwrap().push((same, now_ms));
+            let r = self
+                .replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(Err(StoreError::Unknown));
+            std::future::ready(r)
+        }
+        fn touch_session(
+            &self,
+            _: &SessionId,
+            _: i64,
+        ) -> impl Future<Output = Result<(), StoreError>> + Send {
+            std::future::ready(Err(StoreError::Unknown))
+        }
+        fn revoke_session(
+            &self,
+            _: Recorded<SessionRevocation>,
+        ) -> impl Future<Output = Result<(), StoreError>> + Send {
+            std::future::ready(Err(StoreError::Unknown))
+        }
+        fn revoke_sessions_by_connection(
+            &self,
+            _: Recorded<SessionOriginRevocation>,
+        ) -> impl Future<Output = Result<(), StoreError>> + Send {
+            std::future::ready(Err(StoreError::Unknown))
+        }
+        fn record_session_reauthentication(
+            &self,
+            _: Recorded<SessionReauthentication>,
+        ) -> impl Future<Output = Result<(), StoreError>> + Send {
+            std::future::ready(Err(StoreError::Unknown))
+        }
+        fn session_authentication(
+            &self,
+            _: &SessionId,
+            _: i64,
+        ) -> impl Future<Output = Result<Option<SessionAuthentication>, StoreError>> + Send
+        {
+            std::future::ready(Err(StoreError::Unknown))
+        }
+        fn assign_session_scope(
+            &self,
+            _: Recorded<SessionScopeAssignment>,
+        ) -> impl Future<Output = Result<(), StoreError>> + Send {
+            std::future::ready(Err(StoreError::Unknown))
+        }
+        fn list_principal_sessions(
+            &self,
+            _: &PrincipalId,
+            _: Option<&SessionId>,
+            _: i64,
+        ) -> impl Future<Output = Result<Vec<PrincipalSessionSummary>, StoreError>> + Send {
+            std::future::ready(Err(StoreError::Unknown))
+        }
+    }
+
+    /// 実行時に発行した本物の形の値を提示値にする。
+    fn presented() -> PresentedSession {
+        let mut issued = issue_session_value(&FixedRng::new(21), &RingSha).expect("issued");
+        PresentedSession::new(issued.take_plaintext().expect("plaintext")).expect("non-empty")
+    }
+
+    fn found() -> Reply {
+        Ok(Some(AuthenticatedSession::new(
+            SessionId::new("s".repeat(8)).expect("id"),
+            PrincipalId::new(vec![1, 2]).unwrap(),
+        )))
+    }
+
+    fn run(
+        store: &QueryFake,
+        p: Option<&PresentedSession>,
+        now: i64,
+    ) -> Result<AuthenticatedSession, SessionAuthError> {
+        block_on(authenticate_presented_session(store, p, now))
+    }
+
+    // SESS-9: 呼ぶたびにストアを引き、now_ms をそのまま渡す（AUDB-16）。
+    #[test]
+    fn each_call_queries_the_store() {
+        let p = presented();
+        let store = QueryFake::new(&p, (0..5).map(|_| found()).collect());
+        for i in 0..5 {
+            assert!(run(&store, Some(&p), 100 + i).is_ok(), "found");
+        }
+        let calls = store.calls.lock().unwrap();
+        assert!(calls.len() == 5, "one query per call");
+        assert!(
+            calls.iter().enumerate().all(|(i, c)| c.1 == 100 + i as i64),
+            "now passed through"
+        );
+    }
+
+    // SESS-9: 間の失効は次の呼び出しで効く。
+    #[test]
+    fn revocation_between_calls_takes_effect_on_next_call() {
+        let p = presented();
+        let store = QueryFake::new(&p, vec![found(), Ok(None)]);
+        assert!(run(&store, Some(&p), 1).is_ok(), "first");
+        assert!(
+            run(&store, Some(&p), 2).err() == Some(SessionAuthError::Invalid),
+            "second denied"
+        );
+    }
+
+    // SESS-2・SESS-9: 本物の形の値でも、行が無ければ通らない。
+    #[test]
+    fn well_formed_value_alone_is_not_accepted() {
+        let p = presented();
+        let store = QueryFake::new(&p, vec![Ok(None)]);
+        assert!(
+            run(&store, Some(&p), 1).err() == Some(SessionAuthError::Invalid),
+            "invalid"
+        );
+        assert!(store.count() == 1, "store consulted");
+    }
+
+    // AUDB-28・AUDB-30: ストアの失敗は拒否で、再試行しない。
+    #[test]
+    fn store_errors_deny_without_retry() {
+        for e in [
+            StoreError::Unknown,
+            StoreError::Retryable,
+            StoreError::Rejected(Rejection::AlreadyRegistered),
+        ] {
+            let p = presented();
+            let store = QueryFake::new(&p, vec![Err(e), found()]);
+            assert!(
+                run(&store, Some(&p), 1).err() == Some(SessionAuthError::Store(e)),
+                "denied"
+            );
+            assert!(store.count() == 1, "no retry");
+        }
+    }
+
+    #[test]
+    fn missing_value_does_not_reach_store() {
+        let p = presented();
+        let store = QueryFake::new(&p, vec![found()]);
+        assert!(
+            run(&store, None, 1).err() == Some(SessionAuthError::Missing),
+            "missing"
+        );
+        assert!(store.count() == 0, "store untouched");
+    }
+
+    #[test]
+    fn presented_value_is_passed_through() {
+        let p = presented();
+        let store = QueryFake::new(&p, vec![found()]);
+        let _ = run(&store, Some(&p), 7);
+        assert!(
+            store.calls.lock().unwrap()[0] == (true, 7),
+            "same value and now"
+        );
+    }
+
+    // SECR-11・SECR-23: 誤りと結果の Debug に値を出さない。
+    #[test]
+    fn error_debug_has_no_value() {
+        let p = presented();
+        let store = QueryFake::new(&p, vec![found(), Ok(None)]);
+        let ok = format!("{:?}", run(&store, Some(&p), 1));
+        let err = format!("{:?}", run(&store, Some(&p), 2));
+        let v = p.secret().expose();
+        assert!(!ok.contains(v) && !err.contains(v), "no value");
+        assert!(err == "Err(Invalid)", "fixed debug");
+    }
+
+    // 発見的な字句の走査〔仮想〕。SESS-9 の根拠でも確定でもない。
+    #[test]
+    fn entry_point_holds_no_state() {
+        let src = include_str!("../session_value.rs");
+        let prod = src.split("#[cfg(test)]").next().unwrap();
+        let prod: String = prod
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            prod.contains("fn authenticate_presented_session"),
+            "entry point is in the scanned range"
+        );
+        for w in [
+            "static ",
+            "OnceLock",
+            "LazyLock",
+            "thread_local",
+            "Mutex",
+            "RwLock",
+            "RefCell",
+            "Cell<",
+            "HashMap",
+            "BTreeMap",
+        ] {
+            assert!(!prod.contains(w), "stateful item in production part: {w}");
+        }
+    }
+}

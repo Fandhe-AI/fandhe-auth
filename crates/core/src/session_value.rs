@@ -3,6 +3,7 @@
 //! 保存に回すのは `SessionValueHash` だけで、平文は発行の戻り値から 1 回だけ move で渡す。
 //! 乱数は `Rng`、SHA-256 は口で受け、暗号を自作しない（`DPOL-47`・`LIB-21`・`HOST-2`）。
 //! 未決: 値・`SessionId`・系譜 ID の関係（`TASK-213`）、ハッシュ化の置き場の食い違い（`SESS-2` の追記は本体）。
+//! 要求ごとの照会の入口は `authenticate_presented_session`（TASK-213 4/8。`SESS-9`）。
 //! 名前・置き場は仮称で人の確認待ち（`LIB-15`）。型を置いただけで `SESS-2`・`SECR-34` を満たしたことにはならない（`ACPT-7`）。
 
 use core::fmt;
@@ -10,8 +11,8 @@ use core::fmt;
 use fandhe_auth_secret::SecretString;
 
 use crate::db_contract::{
-    ChangeKind, PrincipalId, Recorded, SessionLineageId, SessionRecord, SessionStore,
-    SessionValueHash, StoreError,
+    AuthenticatedSession, ChangeKind, PresentedSession, PrincipalId, Recorded, SessionLineageId,
+    SessionRecord, SessionStore, SessionValueHash, StoreError,
 };
 use crate::dpop::base64url;
 use crate::dpop::thumbprint::Sha256Port;
@@ -140,6 +141,40 @@ pub(crate) async fn create_login_session<S: SessionStore>(
         .await
         .map_err(SessionCreateError::Store)?;
     Ok(plaintext)
+}
+
+/// 要求ごとのセッション認証の失敗。値を持たない（`SECR-23`）。外向きの拒否は 1 種類に畳むのが呼び出し側の義務（`THRT-25`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SessionAuthError {
+    /// 値が提示されていない。ストアは呼ばない。
+    Missing,
+    /// 未知・失効済み・期限切れ・本人なし（区別しない。`THRT-25`）。
+    Invalid,
+    /// ストアの失敗。認証済みとして扱わず、再試行しない（`AUDB-28`・`AUDB-30`）。
+    Store(StoreError),
+}
+
+/// 提示された値で、要求ごとに DB の行を引いて認証する（`SESS-2`・`SESS-9`・`AUDB-59`）。
+///
+/// - 前提: 呼び出し側は要求ごとに呼び、結果をキャッシュしない。値の形だけで有効と判断しない。
+/// - 戻り値: 行が引けたときだけ `Ok`。スコープは保証しないので、重要な操作は `session_authentication` で確かめる（`LIFE-29`）。
+/// - 未決: ハッシュ化の置き場、値と `SessionId` の関係（TASK-213・TASK-504）、名前と置き場（`LIB-15`）。
+///   置いただけで `SESS-2`・`SESS-9` を満たしたことにはならない（`ACPT-7`）。
+///
+/// # Errors
+///
+/// 未提示・該当なし・ストアの失敗。
+pub(crate) async fn authenticate_presented_session<S: SessionStore>(
+    store: &S,
+    presented: Option<&PresentedSession>,
+    now_ms: i64,
+) -> Result<AuthenticatedSession, SessionAuthError> {
+    let presented = presented.ok_or(SessionAuthError::Missing)?;
+    match store.authenticate_session(presented, now_ms).await {
+        Ok(Some(s)) => Ok(s),
+        Ok(None) => Err(SessionAuthError::Invalid),
+        Err(e) => Err(SessionAuthError::Store(e)),
+    }
 }
 
 #[cfg(test)]
