@@ -1744,7 +1744,7 @@ const CLASSES: [&str; 8] = [
     "ID", "SECRET", "PUBLIC", "STRUCT", "DISPLAY", "ATTEST", "TOKEN", "OPAQUE",
 ];
 // 文字列を運ぶ葉を直接持つ型（`(型, 分類, 理由)`）。分類は主題の目安で、Claude の案。
-const CARRIER_CLASSES: [(&str, &str, &str); 61] = [
+const CARRIER_CLASSES: [(&str, &str, &str); 62] = [
     ("AccessTokenJti", "ID", "失効の対象を引く不透明な識別子"),
     (
         "ActorId",
@@ -1870,6 +1870,11 @@ const CARRIER_CLASSES: [(&str, &str, &str); 61] = [
         "公開鍵の集合。`Debug` は中身を出さない",
     ),
     (
+        "LogoutTokenClaims",
+        "TOKEN",
+        "Logout Token のクレームの組。7 つの欄を持ち、署名の対象のバイト列に直列化するだけで、自由文を判定に使わない。`Debug` は値を出さない",
+    ),
+    (
         "Material",
         "PUBLIC",
         "検証用の公開鍵の材料（点・modulus・exponent）。判定は方式の列挙子で行い、文字列の中身では行わない",
@@ -1960,7 +1965,19 @@ const CARRIER_CLASSES: [(&str, &str, &str); 61] = [
     ),
 ];
 // 生の文字列・バイト列の引数（`(関数, 引数名, 分類, 理由)`。関数単位で許可する。D-2026-12-12-14）。
-const RAW_ARG_NAMES: [(&str, &str, &str, &str); 23] = [
+const RAW_ARG_NAMES: [(&str, &str, &str, &str); 25] = [
+    (
+        "from_registered_sector",
+        "value",
+        "ID",
+        "pairwise の sector の鍵（TASK-707 1/8）。空だけ拒み、保存の鍵になる",
+    ),
+    (
+        "client_id_deemed",
+        "value",
+        "ID",
+        "`client_id` を sector とみなす鍵（TASK-707 1/8）。空だけ拒み、保存の鍵になる",
+    ),
     (
         "verify_compact",
         "token",

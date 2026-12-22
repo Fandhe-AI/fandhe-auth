@@ -1,5 +1,5 @@
 //! アクセストークン・ID トークンの必須・禁止クレームの集合の試験（SIGN-11・SIGN-12。TASK-352 の 1/8・2/8。〔モック〕）。
-//! ES256 は試験専用 `ring` の実署名で、署名の段を通したトークンだけを入力にする。件数の行列は #1207。
+//! ES256 は試験専用 `ring` の実署名で、署名の段を通したトークンだけを入力にする。件数の行列は `claim_presence_matrix_tests`。
 //! 通っても SIGN-11・SIGN-12（検討中）を満たしたことにはならない（ACPT-7）。失敗の表示に値を出さない（SECR-23）。
 
 use super::claim_sets::{ClaimNameSets, ID_FILL, LOGOUT_FILL, kind_fill};
@@ -288,7 +288,7 @@ fn id_each_forbidden_claim_is_forbidden_claim() {
 
 #[test]
 fn id_nonce_and_at_hash_are_allowed() {
-    // OPRV-38: ID トークンの `nonce`・`at_hash` は禁止にしない。関係の照合は #1210。
+    // OPRV-38: ID トークンの `nonce`・`at_hash` は禁止にしない。件数の確かめは `id_nonce_at_hash_tests`、値の照合は TASK-284・TASK-320。
     let mut m = id_members();
     m.push(("nonce", "\"x\"".into()));
     m.push(("at_hash", "\"x\"".into()));

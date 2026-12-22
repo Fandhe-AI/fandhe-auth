@@ -117,7 +117,7 @@ fn a5_rejection_debug_does_not_echo_input() {
     assert!(!dbg.contains("leak-marker"));
 }
 
-fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(super) fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for e in fs::read_dir(dir).unwrap() {
         let p = e.unwrap().path();
         if p.is_dir() {
@@ -130,7 +130,7 @@ fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
 
 #[test]
 fn s2_module_has_no_unscanned_production_file() {
-    // 期待: jws_verify/ の本番のファイルは signature_stage.rs・claims_stage.rs・claim_sets.rs・claim_sets/logout.rs だけ（s3 が src 全体を走査する。増えたら足すまで失敗する）。
+    // 期待: jws_verify/ の本番のファイルは signature_stage.rs・claims_stage.rs・claim_sets.rs・claim_sets/logout.rs・org_id_policy.rs だけ（s3 が src 全体を走査する。増えたら足すまで失敗する）。
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/jws_verify");
     let mut files = Vec::new();
     rs_files(&dir, &mut files);
@@ -152,6 +152,7 @@ fn s2_module_has_no_unscanned_production_file() {
                         | "claims_stage.rs"
                         | "claim_sets.rs"
                         | "claim_sets/logout.rs"
+                        | "org_id_policy.rs"
                 )
         })
         .collect();
@@ -173,7 +174,7 @@ fn arm_lines(src: &str) -> usize {
         .count()
 }
 
-fn is_test_file(p: &Path) -> bool {
+pub(super) fn is_test_file(p: &Path) -> bool {
     let n = p.file_name().unwrap().to_string_lossy();
     n.ends_with("_tests.rs")
         || n == "tests.rs"
