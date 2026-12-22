@@ -27,7 +27,9 @@ use crate::dpop::base64url;
 use crate::dpop::json_shape::{decode_string, top_level_members};
 use crate::jws_issue::test_support::header_fields;
 use crate::jws_issue::{IssueKeys, issue_for_client};
-use crate::logout_token::{LogoutTokenClaimParts, LogoutTokenClaims, issue_logout_token};
+use crate::logout_token::{
+    LogoutTokenClaimParts, LogoutTokenClaims, LogoutTokenLifetime, issue_logout_token,
+};
 
 const ISS: &str = "https://issuer.example";
 const RS_AUD: &str = "https://rs.example";
@@ -39,7 +41,7 @@ const ISSUED_AT: u64 = 1_700_000_000;
 const REVOKED_AT: u64 = ISSUED_AT + 60;
 /// 合成の期限の長さ。要求値ではない。
 const TOKEN_LIFETIME: u64 = 600;
-const LOGOUT_LIFETIME: u64 = 100;
+const LOGOUT_LIFETIME: u32 = 100;
 /// 検証側・発行側の定数と共有しない期待値。
 const EXPECTED_EVENTS: &str = "{\"http://schemas.openid.net/event/backchannel-logout\":{}}";
 
@@ -285,13 +287,13 @@ fn notify(
         iss: ISS,
         sub: sub.as_str(),
         aud,
-        iat: REVOKED_AT,
-        exp: REVOKED_AT + LOGOUT_LIFETIME,
         jti: &jti,
         sid: sid.as_str(),
     })
     .expect("logout claims");
-    let token = issue_logout_token(&claims, None, keys).expect("issue");
+    let now_ms = i64::try_from(REVOKED_AT * 1000).expect("now");
+    let lifetime = LogoutTokenLifetime::from_secs(LOGOUT_LIFETIME).expect("non zero");
+    let token = issue_logout_token(&claims, now_ms, lifetime, None, keys).expect("issue");
     tally.issued += 1;
 
     let header = header_fields(token.expose()).expect("header");

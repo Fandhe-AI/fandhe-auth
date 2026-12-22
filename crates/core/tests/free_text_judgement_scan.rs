@@ -1872,7 +1872,7 @@ const CARRIER_CLASSES: [(&str, &str, &str); 62] = [
     (
         "LogoutTokenClaims",
         "TOKEN",
-        "Logout Token のクレームの組。7 つの欄を持ち、署名の対象のバイト列に直列化するだけで、自由文を判定に使わない。`Debug` は値を出さない",
+        "Logout Token のクレームの組。5 つの欄を持ち、署名の対象のバイト列に直列化するだけで、自由文を判定に使わない。`Debug` は値を出さない",
     ),
     (
         "Material",
