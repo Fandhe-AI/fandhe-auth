@@ -2,7 +2,6 @@
 //! 受け口は模擬で、pull は同じ関数を呼ぶ 1 回の送出として表す。実際の送出はしない。
 //! 合格しても確定にしない（ACPT-7）。失敗の表示は件数と固定のラベルだけ（SECR-23）。
 
-use std::cell::Cell;
 use std::collections::HashSet;
 
 use super::logout_token_issue_tests::{verify_es256_only, with_keys};
@@ -48,19 +47,6 @@ fn send(claims: &LogoutTokenClaims, now_ms: i64, keys: &crate::jws_issue::IssueK
         .to_owned()
 }
 
-/// 受け口の模擬。1 回目は失敗を返す。
-#[derive(Default)]
-struct Receiver {
-    received: Cell<usize>,
-}
-
-impl Receiver {
-    fn accept(&self) -> bool {
-        self.received.set(self.received.get() + 1);
-        self.received.get() > 1
-    }
-}
-
 /// 検証を通ったトークンから読み戻した値。`Debug` は付けない（SECR-23）。
 struct Read {
     iat: i64,
@@ -88,34 +74,53 @@ fn verify(compact: &str, set: &VerifyKeySet, now_ms: i64) -> Result<Read, Verify
     })
 }
 
+/// 受け口の模擬。受け取ったトークンを受け取った時刻で検証し、結果を数える。
+#[derive(Default)]
+struct Receiver {
+    accepted: usize,
+    expired: usize,
+    bad_iat: usize,
+    bad_exp: usize,
+    bad_jti: usize,
+    windows: HashSet<(i64, i64)>,
+}
+
+impl Receiver {
+    fn accept(&mut self, compact: &str, set: &VerifyKeySet, now_ms: i64) {
+        match verify(compact, set, now_ms) {
+            Ok(read) => {
+                self.accepted += 1;
+                self.bad_iat += usize::from(read.iat != now_ms / 1000);
+                self.bad_exp += usize::from(read.exp * 1000 <= now_ms);
+                self.bad_jti += usize::from(read.jti != "jti-1");
+                self.windows.insert((read.iat, read.exp));
+            }
+            Err(VerifyRejection::Expired) => self.expired += 1,
+            Err(_) => {}
+        }
+    }
+}
+
 #[test]
 fn rvpg9_every_send_takes_new_iat_and_exp_and_none_is_expired() {
     with_keys(|keys, _, set| {
         let claims = claims();
-        let receiver = Receiver::default();
-        let (mut delivered, mut accepted, mut expired) = (0, 0, 0);
-        let (mut bad_iat, mut bad_exp, mut bad_jti) = (0, 0, 0);
-        let mut windows = HashSet::new();
+        let mut receiver = Receiver::default();
         for now_ms in SEND_TIMES_MS {
-            let token = send(&claims, now_ms, keys);
-            delivered += usize::from(receiver.accept());
-            match verify(&token, set, now_ms) {
-                Ok(read) => {
-                    accepted += 1;
-                    bad_iat += usize::from(read.iat != now_ms / 1000);
-                    bad_exp += usize::from(read.exp * 1000 <= now_ms);
-                    bad_jti += usize::from(read.jti != "jti-1");
-                    windows.insert((read.iat, read.exp));
-                }
-                Err(VerifyRejection::Expired) => expired += 1,
-                Err(_) => {}
-            }
+            receiver.accept(&send(&claims, now_ms, keys), set, now_ms);
         }
         let sends = SEND_TIMES_MS.len();
-        assert_eq!((receiver.received.get(), delivered), (sends, sends - 1));
-        assert_eq!((accepted, expired), (sends, 0), "accepted, expired");
-        assert_eq!((bad_iat, bad_exp, bad_jti), (0, 0, 0), "iat, exp, jti");
-        assert_eq!(windows.len(), sends, "distinct iat/exp pairs");
+        assert_eq!(
+            (receiver.accepted, receiver.expired),
+            (sends, 0),
+            "accepted, expired"
+        );
+        assert_eq!(
+            (receiver.bad_iat, receiver.bad_exp, receiver.bad_jti),
+            (0, 0, 0),
+            "iat, exp, jti"
+        );
+        assert_eq!(receiver.windows.len(), sends, "distinct iat/exp pairs");
     });
 }
 
@@ -124,15 +129,15 @@ fn rvpg9_every_send_takes_new_iat_and_exp_and_none_is_expired() {
 fn rvpg9_counter_detects_reused_first_token() {
     with_keys(|keys, _, set| {
         let token = send(&claims(), FIRST_SEND_MS, keys);
-        let (mut accepted, mut expired) = (0, 0);
+        let mut receiver = Receiver::default();
         for now_ms in SEND_TIMES_MS {
-            match verify(&token, set, now_ms) {
-                Ok(_) => accepted += 1,
-                Err(VerifyRejection::Expired) => expired += 1,
-                Err(_) => {}
-            }
+            receiver.accept(&token, set, now_ms);
         }
-        assert_eq!((accepted, expired), (2, 2), "accepted, expired");
+        assert_eq!(
+            (receiver.accepted, receiver.expired),
+            (2, 2),
+            "accepted, expired"
+        );
     });
 }
 
