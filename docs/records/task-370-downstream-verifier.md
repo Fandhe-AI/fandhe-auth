@@ -216,3 +216,38 @@ spec の本文・他所有者（`fandhe-backend`）の値と本文は写さず�
 `SIGN-45`・`SIGN-46`・`SIGN-47`・`SIGN-49` を満たしたとは言わない（`ACPT-7`・`CG-2`）。規則 1 の確認の記録と `LIB-15` の判定には当たらない。
 
 判定者・日付・結果: （空。人が記入する）
+
+## 6/8 RP 向け crate の bans の違反と `rsa` の混入の常設の検査（#1224）
+
+基準: 実装の base（`1604a545`。`deny.toml` の blob は `b2da6e62`）。cargo-deny 0.19.8、実行日 2026-12-22。名前は全て仮称。
+
+### 1. 所在
+
+| 仕組み | 所在 |
+| --- | --- |
+| `rsa` の deny（`wrappers`・例外なし） | `deny.toml` の `[bans]`（TASK-668） |
+| workspace の `banned`（B1）・本番の木の逆引き（T1）・`deny.toml` の形（C1） | `scripts/check-rsa-absent.sh`（TASK-669 2/4） |
+| RP 向け crate が走査の根から外れたら終了コード 2 | `scripts/check-openssl-vendored.sh` の `check_rp_scope`（TASK-669 3/4） |
+| CI の実行 | `lint` ジョブの step `make rsa-absent`（TASK-669 4/4） |
+| この段で足した規則 RB: RP 向け crate を根にした bans の error（全 code）0 件 | `scripts/check-rsa-absent.sh` |
+
+RB は crate の場所を `cargo metadata --no-deps` で解決し、そのディレクトリを根にして同じ `deny.toml` で bans を流す（dev を含む辺）。
+自己試験 RB1〜RB6 を毎回流す（範囲が RP だけであること、直接・推移・optional の `rsa`、`rsa` 以外の error、解決の失敗）。規則の形は書き手の案〔提案〕で、決定ではない。
+
+### 2. 受け入れ条件と結果
+
+| 条件 | 結果（この段の 1 回の実行） |
+| --- | --- |
+| bans で `rsa` の混入が止まる | 一時の写しで client に偽の path の `rsa` を足すと終了コード 1（B1・RB・T1 の違反）。実物の `rsa` での対照は `task-672-thin-verifier.md` の 5/6 |
+| RP 向け crate の `DPOL-21` の検査 | `make rsa-absent` が終了コード 0（`RB fandhe-auth-client bans errors: 0`）。逆引きは T1 の範囲に client が入る |
+| `rsa` 以外の違反も止まる | 一時の写しで client の path 依存の `version` を外すと終了コード 1（`wildcard`）。判定を `banned` だけにした写しは自己試験 RB5 で落ちる |
+
+### 3. 限界
+
+- client の本番の依存は `fandhe-auth-secret` だけで、暗号 crate は未採用（`TODO(TASK-672)`）。採用するときに結果が変わり得る。
+- 名前で当てる検査で、名前を変えた fork は見えない。組込み先の最終のバイナリは範囲外。発見的な検査で、人のレビュー（`TASK-83`）の代わりにならない。
+- workspace 全体の bans には `wildcard` の error が 1 件残る（試験専用の crate の path 依存）。残る間は `DPOL-18` を満たしたと言わない。
+
+`DPOL-18`・`DPOL-21` を満たしたとは言わない（`ACPT-7`・`CG-2`）。規則 1 の確認の記録と `LIB-15` の判定には当たらない。
+
+判定者・日付・結果: （空。人が記入する）
