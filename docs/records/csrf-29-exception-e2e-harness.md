@@ -19,6 +19,8 @@
 - `crates/e2e-harness/tests/support/invite_host.rs`
 - core の CSP の判定: `crates/core/src/security_headers.rs`
 
+同じ指令の値を確かめる試験の assert の変更は、この例外の範囲に含めない。従来の区分で扱う（範囲を狭く読む側の Claude の案で、利用者の決定ではない）。
+
 ## 期限（利用者の決定）
 
 WebAuthn の wasm が repo に入る時か、2027-06-20 の早い方。
@@ -55,7 +57,6 @@ WebAuthn の wasm が repo に入る時か、2027-06-20 の早い方。
 
 - 期限が来たらこの受け入れは効かず、続けるには人が改めて判断する。
 - 何をもって「wasm が repo に入る」とするかは定めていない。当たるか迷う変更が出たら利用者に伺う。
-- 同じ指令の値を確かめる試験の assert（`crates/e2e-harness/tests/` 直下の同名のファイルなど）は、緩和に当たらない。
 - main の 3 ファイル（`nojs_host.rs`・`sso_host.rs`・`invite_host.rs`）は今、受付の全ての応答に付けていて、範囲はその形を含む。
 
 ## 期限の追跡（Claude の案）
