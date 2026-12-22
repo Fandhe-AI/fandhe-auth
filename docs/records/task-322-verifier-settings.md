@@ -140,6 +140,7 @@
 - 「loopback」は `OCL-53` の追記（`D-2026-12-12-16`）に従い localhost に狭めて読む。127.0.0.1・[::1] は開発の構成でも拒む。
 - 開発の入口 `ExpectedIssuer::new_development` は、localhost でない https の発行者も拒むと読む。`OCL-53` の行に明記は無く、`DPOL-32` の (2)(4) と core の `development_for_issuer` の「開発は発行者が localhost のときだけ選べる」にそろえた。
 - 起動の口が無い（`TASK-320`・`TASK-324`）ので、開発の入口と判定の補助関数は `cfg(test)` に置き、本番の経路から作れない形にした（core の `ProviderProfile` と同じ形）。結線のときに外す。
+  → 2026-12-22 の注（上の文は記録した時点のもので、書き換えない）: `TASK-320` 1/8（#1166）で、`port_ok` だけを本番の経路でも使う形に移した。localhost の判定と開発の入口は `cfg(test)` のままで、例外 (iii) の範囲は変わらない。
 - 本番の入口 `new` は緩めていない。選べるのは入口の違い（呼ぶ関数）だけで、bool・feature・環境変数は置かない。署名・`alg`・`typ`・`iss`・`aud`・`exp` の検査と https の検証は外れない。
 
 ### 2. 足した試験

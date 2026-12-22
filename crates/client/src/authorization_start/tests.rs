@@ -1,0 +1,545 @@
+//! 認可の開始の試験（`OCL-47` の開始側・`OCL-59` の (a) の土台）。全て偽の口〔モック〕。
+//! ID の無いコメントの「読み」は、行に明記が無い安全側の扱い。通っても満たしたことにならない（`ACPT-7`・`CG-2`）。
+
+use std::collections::HashSet;
+use std::future::Future;
+use std::pin::pin;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::{Context, Poll, Waker};
+
+use super::provider_metadata::{MetadataFetchFailed, ProviderMetadata};
+use super::request_values::{RandomFailed, base64url};
+use super::*;
+
+const ISSUER: &str = "https://issuer.example";
+const ENDPOINT: &str = "https://issuer.example/authorize";
+const CALLBACK: &str = "https://rp.example/callback";
+
+/// 待たない future だけを駆動する。
+fn ready<F: Future>(future: F) -> F::Output {
+    match pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(out) => out,
+        Poll::Pending => panic!("pending"),
+    }
+}
+
+struct FakeSource {
+    reply: Result<ProviderMetadata, MetadataFetchFailed>,
+    asked: Mutex<Vec<String>>,
+}
+
+impl ProviderMetadataSource for FakeSource {
+    fn fetch(
+        &self,
+        issuer: &ExpectedIssuer,
+    ) -> impl Future<Output = Result<ProviderMetadata, MetadataFetchFailed>> + Send {
+        self.asked.lock().unwrap().push(issuer.as_str().to_owned());
+        std::future::ready(self.reply.clone())
+    }
+}
+
+/// 呼び出しごとに違う値を返す偽の乱数。`fail_at` 回目（1 始まり）で失敗する。
+#[derive(Default)]
+struct CountingRandom {
+    calls: AtomicUsize,
+    fail_at: usize,
+}
+
+impl RandomSource for CountingRandom {
+    fn fill(&self, buf: &mut [u8]) -> Result<(), RandomFailed> {
+        let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        if n == self.fail_at {
+            return Err(RandomFailed);
+        }
+        buf.fill(0);
+        buf[..8].copy_from_slice(&(n as u64).to_be_bytes());
+        Ok(())
+    }
+}
+
+/// 偽の SHA-256。64 文字の 16 進の入力を復号して返し、入力は保持しない。
+#[derive(Default)]
+struct FakeSha {
+    calls: AtomicUsize,
+}
+
+impl Sha256Port for FakeSha {
+    fn digest(&self, input: &[u8]) -> [u8; 32] {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(input.len(), 64);
+        let mut out = [0; 32];
+        for (byte, pair) in out.iter_mut().zip(input.chunks(2)) {
+            *byte = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
+        }
+        out
+    }
+}
+
+fn metadata() -> ProviderMetadata {
+    ProviderMetadata {
+        issuer: ISSUER.to_owned(),
+        authorization_endpoint: ENDPOINT.to_owned(),
+        code_challenge_methods: vec!["plain".to_owned(), "S256".to_owned()],
+    }
+}
+
+fn scopes(values: &[&str]) -> Vec<String> {
+    values.iter().map(|s| (*s).to_owned()).collect()
+}
+
+fn settings_with(
+    client_id: &str,
+    redirect_uri: &str,
+    scope: &[&str],
+) -> Result<AuthorizationSettings, SettingsRejected> {
+    let issuer = ExpectedIssuer::new(ISSUER).unwrap();
+    AuthorizationSettings::new(issuer, client_id, redirect_uri, scopes(scope))
+}
+
+fn source(reply: Result<ProviderMetadata, MetadataFetchFailed>) -> FakeSource {
+    FakeSource {
+        reply,
+        asked: Mutex::default(),
+    }
+}
+
+fn starter_from(
+    reply: Result<ProviderMetadata, MetadataFetchFailed>,
+) -> Result<AuthorizationStarter, StartRejected> {
+    let settings = settings_with("client-a", CALLBACK, &["openid", "profile"]).unwrap();
+    ready(AuthorizationStarter::from_metadata_source(
+        settings,
+        &source(reply),
+    ))
+}
+
+fn starter() -> AuthorizationStarter {
+    starter_from(Ok(metadata())).unwrap()
+}
+
+fn decode_percent(value: &str) -> String {
+    let mut bytes = value.bytes();
+    let mut out = Vec::new();
+    while let Some(b) = bytes.next() {
+        if b == b'%' {
+            let hex = [bytes.next().unwrap(), bytes.next().unwrap()];
+            out.push(u8::from_str_radix(std::str::from_utf8(&hex).unwrap(), 16).unwrap());
+        } else {
+            out.push(b);
+        }
+    }
+    String::from_utf8(out).unwrap()
+}
+
+fn query(url: &str) -> Vec<(String, String)> {
+    let (_, query) = url.split_once('?').unwrap();
+    query
+        .split('&')
+        .map(|pair| {
+            let (k, v) = pair.split_once('=').unwrap();
+            (k.to_owned(), decode_percent(v))
+        })
+        .collect()
+}
+
+// OCL-47: RP は discovery から始める。
+#[test]
+fn metadata_is_fetched_for_the_configured_issuer() {
+    let source = source(Ok(metadata()));
+    let settings = settings_with("client-a", CALLBACK, &["openid"]).unwrap();
+    ready(AuthorizationStarter::from_metadata_source(
+        settings, &source,
+    ))
+    .unwrap();
+    assert_eq!(*source.asked.lock().unwrap(), [ISSUER]);
+}
+
+// OCL-47: discovery が取れなければ開始しない（読み）。
+#[test]
+fn fetch_failure_makes_no_starter() {
+    assert_eq!(
+        starter_from(Err(MetadataFetchFailed)).unwrap_err(),
+        StartRejected::MetadataUnavailable
+    );
+}
+
+// 読み: discovery の発行者は設定とバイト列で一致させる（正規化しない）。
+#[test]
+fn issuer_must_match_byte_for_byte() {
+    for issuer in [
+        "https://issuer.example/",
+        "https://Issuer.example",
+        "https://other.example",
+        "http://issuer.example",
+        "",
+    ] {
+        let reply = ProviderMetadata {
+            issuer: issuer.to_owned(),
+            ..metadata()
+        };
+        assert_eq!(
+            starter_from(Ok(reply)).unwrap_err(),
+            StartRejected::IssuerMismatch,
+            "{issuer}"
+        );
+    }
+}
+
+// 読み: endpoint は userinfo・query・fragment の無い `https` だけ。
+#[test]
+fn unsafe_authorization_endpoints_are_rejected() {
+    for endpoint in [
+        "http://issuer.example/authorize",
+        "https://",
+        "https:///authorize",
+        "https://:443/authorize",
+        "https://user@issuer.example/authorize",
+        "https://issuer.example/authorize?a=b",
+        "https://issuer.example/authorize#f",
+        "https://issuer.example/a b",
+        "https://issuer.example/a\r\nb",
+        "https://issuer.example\\@other.example/authorize",
+        "https://issuér.example/authorize",
+        "/authorize",
+        "https://issuer.example:99999/authorize",
+        "https://issuer.example:0/authorize",
+        "https://issuer.example:/authorize",
+        "https://issuer.example:abc/authorize",
+        "https://a\"b<c>/authorize",
+        "https://[/authorize",
+        "https://[::1]/authorize",
+    ] {
+        let reply = ProviderMetadata {
+            authorization_endpoint: endpoint.to_owned(),
+            ..metadata()
+        };
+        assert_eq!(
+            starter_from(Ok(reply)).unwrap_err(),
+            StartRejected::AuthorizationEndpointInvalid,
+            "{endpoint:?}"
+        );
+    }
+}
+
+// 読み: port の付いた endpoint は受ける（拒否の陽性対照）。
+#[test]
+fn authorization_endpoint_with_a_port_is_accepted() {
+    let reply = ProviderMetadata {
+        authorization_endpoint: "https://issuer.example:8443/authorize".to_owned(),
+        ..metadata()
+    };
+    assert!(starter_from(Ok(reply)).is_ok());
+}
+
+// OCL-47: PKCE を使う。`S256` の広告を必須にするのは読み。
+#[test]
+fn s256_must_be_advertised() {
+    for methods in [&[][..], &["plain"][..], &["s256"][..]] {
+        let reply = ProviderMetadata {
+            code_challenge_methods: scopes(methods),
+            ..metadata()
+        };
+        assert_eq!(
+            starter_from(Ok(reply)).unwrap_err(),
+            StartRejected::S256NotSupported,
+            "{methods:?}"
+        );
+    }
+}
+
+// OCL-47・OCL-59 の (a): 認可要求ごとに crate が 3 つの値を新しく作る。
+#[test]
+fn every_request_gets_new_values() {
+    const N: usize = 100;
+    let starter = starter();
+    let random = CountingRandom::default();
+    let sha = FakeSha::default();
+    let mut seen = HashSet::new();
+    for _ in 0..N {
+        let pending = starter.start(&random, &sha).unwrap().pending;
+        assert!(seen.insert(pending.state.expose().to_owned()));
+        assert!(seen.insert(pending.nonce.expose().to_owned()));
+        assert!(seen.insert(pending.code_verifier.expose().to_owned()));
+        assert_eq!(pending.state.expose().len(), 32);
+        assert_eq!(pending.nonce.expose().len(), 32);
+        assert_eq!(pending.code_verifier.expose().len(), 64);
+    }
+    assert_eq!(seen.len(), 3 * N);
+    assert_eq!(random.calls.load(Ordering::SeqCst), 3 * N);
+}
+
+// OCL-47: 新しい値を作れなければ認可要求を返さない（読み）。
+#[test]
+fn random_failure_at_any_value_returns_nothing() {
+    for fail_at in 1..=3 {
+        let random = CountingRandom {
+            fail_at,
+            ..CountingRandom::default()
+        };
+        let sha = FakeSha::default();
+        assert_eq!(
+            starter().start(&random, &sha).unwrap_err(),
+            StartRejected::RandomUnavailable,
+            "{fail_at}"
+        );
+        assert_eq!(sha.calls.load(Ordering::SeqCst), 0);
+    }
+}
+
+// 読み: 認可要求に載る値と、照合用に残す値が同じ。
+#[test]
+fn url_carries_each_parameter_once_and_matches_the_pending_values() {
+    let sha = FakeSha::default();
+    let started = starter().start(&CountingRandom::default(), &sha).unwrap();
+    let (url, pending) = (started.redirect.expose(), &started.pending);
+    assert!(url.starts_with(&format!("{ENDPOINT}?")));
+    assert!(url.contains("&scope=openid%20profile&"));
+    // 3 回目の乱数（`code_verifier`）のバイト列。偽の SHA-256 がそのまま返せば一致する。
+    let mut third = [0; 32];
+    third[7] = 3;
+    let challenge = base64url(&third);
+    let expected = [
+        ("response_type", "code"),
+        ("client_id", "client-a"),
+        ("redirect_uri", CALLBACK),
+        ("scope", "openid profile"),
+        ("state", pending.state.expose()),
+        ("nonce", pending.nonce.expose()),
+        ("code_challenge", challenge.as_str()),
+        ("code_challenge_method", "S256"),
+    ]
+    .map(|(k, v)| (k.to_owned(), v.to_owned()));
+    assert_eq!(query(url), expected);
+    assert_eq!(pending.issuer.as_str(), ISSUER);
+    assert_eq!(pending.client_id, "client-a");
+    assert_eq!(pending.redirect_uri, CALLBACK);
+    assert!(!url.contains(pending.code_verifier.expose()));
+    assert_eq!(sha.calls.load(Ordering::SeqCst), 1);
+}
+
+// 読み: 設定の値で認可要求の引数を増やせない。
+#[test]
+fn configured_values_cannot_add_parameters() {
+    let client_id = "a&state=x %=#+é";
+    let redirect = "https://rp.example/cb?next=1&state=x%20";
+    let settings = settings_with(client_id, redirect, &["openid", "a&b=c"]).unwrap();
+    let starter = ready(AuthorizationStarter::from_metadata_source(
+        settings,
+        &source(Ok(metadata())),
+    ))
+    .unwrap();
+    let started = starter
+        .start(&CountingRandom::default(), &FakeSha::default())
+        .unwrap();
+    let params = query(started.redirect.expose());
+    assert_eq!(params.len(), 8);
+    assert_eq!(params[1].1, client_id);
+    assert_eq!(params[2].1, redirect);
+    assert_eq!(params[3].1, "openid a&b=c");
+    assert_eq!(params[4].1, started.pending.state.expose());
+}
+
+// PKCE の `code_challenge` の符号化（RFC 7636 の 4.2）。
+#[test]
+fn base64url_has_no_padding_and_uses_the_url_alphabet() {
+    assert_eq!(base64url(&[0; 32]), "A".repeat(43));
+    assert_eq!(base64url(&[0xff; 32]), format!("{}8", "_".repeat(42)));
+    assert_eq!(base64url(&[0xfb]), "-w");
+    assert_eq!(base64url(&[0, 0]), "AAA");
+    assert_eq!(base64url(&[0, 0, 0]), "AAAA");
+    // バイトの順と区切りを、値が混ざる入力で確かめる。
+    assert_eq!(base64url(&[1, 2]), "AQI");
+    assert_eq!(base64url(&[1, 2, 3, 4]), "AQIDBA");
+    assert_eq!(base64url(&[1, 2, 3, 4, 5, 6]), "AQIDBAUG");
+}
+
+// 読み: 使えない・紛らわしい登録の設定は受けない。
+#[test]
+fn invalid_settings_are_rejected() {
+    use SettingsRejected::{ClientId, RedirectUri, Scopes};
+    let openid: &[&str] = &["openid"];
+    for client_id in ["", "a\nb"] {
+        assert_eq!(
+            settings_with(client_id, CALLBACK, openid).unwrap_err(),
+            ClientId
+        );
+    }
+    for redirect in [
+        "",
+        "http://rp.example/callback",
+        "https://",
+        "https:///callback",
+        "https://?a=b",
+        "https://rp.example/callback#f",
+        "https://rp.example/call back",
+        "https://rp.example/callbáck",
+        "https://rp.example\\callback",
+        "https://user@rp.example/callback",
+        "https://rp.example@other.example/callback",
+        "https://rp.example:99999/callback",
+        "https://rp.example:0/callback",
+        "https://rp.example:/callback",
+        "https://rp.example:abc/callback",
+        "https://a\"b<c>/callback",
+        "https://[/callback",
+        "https://[::1]/callback",
+    ] {
+        assert_eq!(
+            settings_with("a", redirect, openid).unwrap_err(),
+            RedirectUri,
+            "{redirect:?}"
+        );
+    }
+    for scope in [
+        &[][..],
+        &["profile"][..],
+        &["openid", "openid"][..],
+        &["openid", ""][..],
+        &["openid", "a b"][..],
+        &["openid", "a\"b"][..],
+        &["openid", "a\\b"][..],
+    ] {
+        assert_eq!(
+            settings_with("a", CALLBACK, scope).unwrap_err(),
+            Scopes,
+            "{scope:?}"
+        );
+    }
+    assert!(settings_with("a", CALLBACK, openid).is_ok());
+    assert!(settings_with("a", "https://rp.example:8443/callback", openid).is_ok());
+    // `@` は authority だけで見る。
+    assert!(settings_with("a", "https://rp.example/cb@x?to=a@b", openid).is_ok());
+}
+
+// DPOL-32 の例外 (iii): 開発の入口で作った発行者でも、開始は `http` を受けない。
+#[test]
+fn development_issuer_cannot_start_authorization() {
+    let issuer = ExpectedIssuer::new_development("http://localhost").unwrap();
+    assert_eq!(
+        AuthorizationSettings::new(issuer, "a", CALLBACK, scopes(&["openid"])).unwrap_err(),
+        SettingsRejected::Issuer
+    );
+}
+
+// 読み: 取得の宛先になる発行者は、設定の時点で使えない形を拒む。
+#[test]
+fn unusable_issuers_are_rejected() {
+    let build = |value: &str| {
+        let issuer = ExpectedIssuer::new(value).unwrap();
+        AuthorizationSettings::new(issuer, "a", CALLBACK, scopes(&["openid"]))
+    };
+    for issuer in [
+        "https://user@issuer.example",
+        "https://issuer.example?x=1",
+        "https://issuer.example#f",
+        "https://issuer.example/a b",
+        "https://issuér.example",
+        "https://issuer.example\\@other.example",
+        "https://issuer.example:99999",
+        "https://issuer.example:abc",
+        "https://a\"b<c>",
+        "https://[",
+        "https:///path",
+    ] {
+        assert_eq!(
+            build(issuer).unwrap_err(),
+            SettingsRejected::Issuer,
+            "{issuer:?}"
+        );
+    }
+    for issuer in [ISSUER, "https://issuer.example:8443/tenant/a"] {
+        assert!(build(issuer).is_ok(), "{issuer}");
+    }
+}
+
+/// URL で使えない文字と、壊れた `%XX`。
+const BAD_URL_PARTS: &[&str] = &[
+    "\"", "<", ">", "^", "`", "{", "|", "}", "\\", "%", "%2", "%zz", "%2g", "%%20",
+];
+
+// 読み: path と query は URL で使える文字と正しい `%XX` だけ（RFC 3986 の 2.1）。host と port は正しい値にする。
+#[test]
+fn unsafe_characters_and_broken_percent_encoding_are_rejected() {
+    for bad in BAD_URL_PARTS {
+        let endpoint = format!("{ISSUER}/a{bad}");
+        let reply = ProviderMetadata {
+            authorization_endpoint: endpoint.clone(),
+            ..metadata()
+        };
+        assert_eq!(
+            starter_from(Ok(reply)).unwrap_err(),
+            StartRejected::AuthorizationEndpointInvalid,
+            "{endpoint:?}"
+        );
+        for redirect in [format!("{CALLBACK}/a{bad}"), format!("{CALLBACK}?a={bad}")] {
+            assert_eq!(
+                settings_with("a", &redirect, &["openid"]).unwrap_err(),
+                SettingsRejected::RedirectUri,
+                "{redirect:?}"
+            );
+        }
+        // 発行者の query は、文字の検査によらず query の拒否でも落ちる。
+        for issuer in [format!("{ISSUER}/a{bad}"), format!("{ISSUER}?a={bad}")] {
+            let expected = ExpectedIssuer::new(issuer.clone()).unwrap();
+            assert_eq!(
+                AuthorizationSettings::new(expected, "a", CALLBACK, scopes(&["openid"]))
+                    .unwrap_err(),
+                SettingsRejected::Issuer,
+                "{issuer:?}"
+            );
+        }
+    }
+}
+
+// 読み: 正しい `%XX` と、URL で使える記号は受ける（拒否の陽性対照）。endpoint は書き換えずに載る。
+#[test]
+fn valid_percent_encoding_and_url_punctuation_are_accepted() {
+    const PATH: &str = "/a%20%2F%e3%81%82-._~:@!$&'()*+,;=[]";
+    let issuer = format!("{ISSUER}{PATH}");
+    let endpoint = format!("{ENDPOINT}{PATH}");
+    let redirect = format!("{CALLBACK}{PATH}?q=%2F%e3%81%82&r=/?");
+    let settings = AuthorizationSettings::new(
+        ExpectedIssuer::new(issuer.clone()).unwrap(),
+        "a",
+        redirect,
+        scopes(&["openid"]),
+    )
+    .unwrap();
+    let reply = ProviderMetadata {
+        issuer,
+        authorization_endpoint: endpoint.clone(),
+        ..metadata()
+    };
+    let starter = ready(AuthorizationStarter::from_metadata_source(
+        settings,
+        &source(Ok(reply)),
+    ))
+    .unwrap();
+    let started = starter
+        .start(&CountingRandom::default(), &FakeSha::default())
+        .unwrap();
+    assert!(
+        started
+            .redirect
+            .expose()
+            .starts_with(&format!("{endpoint}?response_type=code&"))
+    );
+}
+
+// SECR-11: 整形の出力に値を出さない。
+#[test]
+fn debug_output_has_no_values() {
+    let started = starter()
+        .start(&CountingRandom::default(), &FakeSha::default())
+        .unwrap();
+    let p = &started.pending;
+    let shown = format!(
+        "{started:?}{started:#?}{:?}{:?}{:?}{:?}{:?}",
+        started.redirect, p, p.state, p.nonce, p.code_verifier
+    );
+    for value in [p.state.expose(), p.nonce.expose(), p.code_verifier.expose()] {
+        assert!(!shown.contains(value));
+    }
+    assert!(!shown.contains("https://"));
+}

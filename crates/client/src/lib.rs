@@ -31,6 +31,16 @@ pub mod refresh_coalesce;
 )]
 mod thin_verifier;
 
+// 認可コードフローの開始（TASK-320 1/8。OCL-47）。呼び出し元が付くまでは未使用。
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "wired by the callback handling and the public API (TASK-320)"
+    )
+)]
+mod authorization_start;
+
 // TODO(TASK-320): コールバックの照合（state・nonce・PKCE・iss・at_hash）を実装する。
 // TODO(TASK-538): state に結び付ける Cookie の扱いを決めて置く。
 // TODO(TASK-714): 本体のサーバー側へ依存しないことの検査を置く（LIB-16）。
