@@ -1,0 +1,114 @@
+//! 認可要求ごとの値（`state`・`nonce`・PKCE の `code_verifier`）の生成と `code_challenge`（`OCL-47`）。
+//!
+//! 乱数と SHA-256 は trait で受け、暗号の処理は自作しない（`DPOL-4`・`DPOL-47`）。値の量は仮の値。
+
+use std::fmt::{self, Write as _};
+
+use fandhe_auth_secret::SecretString;
+
+const STATE_BYTES: usize = 16;
+const NONCE_BYTES: usize = 16;
+const CODE_VERIFIER_BYTES: usize = 32;
+
+// 128 ビット以上と、RFC 7636 の `code_verifier` の 43〜128 文字（16 進で 2 倍）。
+const _: () = assert!(STATE_BYTES >= 16 && NONCE_BYTES >= 16 && CODE_VERIFIER_BYTES >= 16);
+const _: () = assert!(CODE_VERIFIER_BYTES * 2 >= 43 && CODE_VERIFIER_BYTES * 2 <= 128);
+
+/// 乱数の失敗。値は運ばない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RandomFailed;
+
+/// 乱数の口。実装は暗号論的な乱数で `buf` 全体を埋め、できなければ失敗を返す（`HOST-2`）。
+pub(crate) trait RandomSource: Send + Sync {
+    fn fill(&self, buf: &mut [u8]) -> Result<(), RandomFailed>;
+}
+
+/// SHA-256 の口。実装は既存の crate で計算する（`DPOL-4`）。
+pub(crate) trait Sha256Port {
+    fn digest(&self, input: &[u8]) -> [u8; 32];
+}
+
+/// `N` バイトの乱数を小文字の 16 進にする。
+fn random_hex<const N: usize>(random: &dyn RandomSource) -> Result<SecretString, RandomFailed> {
+    let mut bytes = [0u8; N];
+    random.fill(&mut bytes)?;
+    let mut hex = String::with_capacity(N * 2);
+    for b in bytes {
+        write!(hex, "{b:02x}").map_err(|_| RandomFailed)?;
+    }
+    Ok(SecretString::new(hex))
+}
+
+pub(crate) struct RequestState(SecretString);
+
+impl RequestState {
+    pub(super) fn generate(random: &dyn RandomSource) -> Result<Self, RandomFailed> {
+        random_hex::<STATE_BYTES>(random).map(Self)
+    }
+
+    pub(super) fn expose(&self) -> &str {
+        self.0.expose()
+    }
+}
+
+impl fmt::Debug for RequestState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RequestState(<redacted>)")
+    }
+}
+
+pub(crate) struct Nonce(SecretString);
+
+impl Nonce {
+    pub(super) fn generate(random: &dyn RandomSource) -> Result<Self, RandomFailed> {
+        random_hex::<NONCE_BYTES>(random).map(Self)
+    }
+
+    pub(super) fn expose(&self) -> &str {
+        self.0.expose()
+    }
+}
+
+impl fmt::Debug for Nonce {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Nonce(<redacted>)")
+    }
+}
+
+pub(crate) struct CodeVerifier(SecretString);
+
+impl CodeVerifier {
+    pub(super) fn generate(random: &dyn RandomSource) -> Result<Self, RandomFailed> {
+        random_hex::<CODE_VERIFIER_BYTES>(random).map(Self)
+    }
+
+    pub(super) fn expose(&self) -> &str {
+        self.0.expose()
+    }
+}
+
+impl fmt::Debug for CodeVerifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CodeVerifier(<redacted>)")
+    }
+}
+
+/// `S256` の `code_challenge`（RFC 7636 の 4.2）。
+pub(super) fn code_challenge(verifier: &CodeVerifier, sha256: &dyn Sha256Port) -> String {
+    base64url(&sha256.digest(verifier.expose().as_bytes()))
+}
+
+/// パディングなし・URL safe の符号化。写しの元は core の `dpop::base64url::encode`
+/// （client は core に依存できない。`LIB-16`）。復号は置かない（`TASK-685`）。
+pub(super) fn base64url(data: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity(data.len() / 3 * 4 + 3);
+    for chunk in data.chunks(3) {
+        let n = chunk.iter().fold(0u32, |a, b| (a << 8) | u32::from(*b)) << (8 * (3 - chunk.len()));
+        for k in 0..=chunk.len() {
+            let idx = usize::try_from((n >> (18 - 6 * k)) & 63).unwrap_or(0);
+            out.push(char::from(ALPHABET[idx]));
+        }
+    }
+    out
+}

@@ -1,0 +1,386 @@
+use std::collections::HashSet;
+use std::future::Future;
+use std::pin::pin;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::{Context, Poll, Waker};
+
+use super::provider_metadata::{MetadataFetchFailed, ProviderMetadata};
+use super::request_values::{RandomFailed, base64url};
+use super::*;
+
+const ISSUER: &str = "https://issuer.example";
+const ENDPOINT: &str = "https://issuer.example/authorize";
+const CALLBACK: &str = "https://rp.example/callback";
+
+/// 待たない future だけを駆動する。
+fn ready<F: Future>(future: F) -> F::Output {
+    match pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(out) => out,
+        Poll::Pending => panic!("pending"),
+    }
+}
+
+struct FakeSource {
+    reply: Result<ProviderMetadata, MetadataFetchFailed>,
+    asked: Mutex<Vec<String>>,
+}
+
+impl ProviderMetadataSource for FakeSource {
+    fn fetch(
+        &self,
+        issuer: &ExpectedIssuer,
+    ) -> impl Future<Output = Result<ProviderMetadata, MetadataFetchFailed>> + Send {
+        self.asked.lock().unwrap().push(issuer.as_str().to_owned());
+        std::future::ready(self.reply.clone())
+    }
+}
+
+/// 呼び出しごとに違う値を返す偽の乱数。`fail_at` 回目（1 始まり）で失敗する。
+#[derive(Default)]
+struct CountingRandom {
+    calls: AtomicUsize,
+    fail_at: usize,
+}
+
+impl RandomSource for CountingRandom {
+    fn fill(&self, buf: &mut [u8]) -> Result<(), RandomFailed> {
+        let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        if n == self.fail_at {
+            return Err(RandomFailed);
+        }
+        buf.fill(0);
+        buf[..8].copy_from_slice(&(n as u64).to_be_bytes());
+        Ok(())
+    }
+}
+
+/// 固定の値を返し、入力を控える偽の SHA-256。
+struct FakeSha {
+    out: [u8; 32],
+    inputs: Mutex<Vec<Vec<u8>>>,
+}
+
+impl FakeSha {
+    fn new(out: [u8; 32]) -> Self {
+        Self {
+            out,
+            inputs: Mutex::default(),
+        }
+    }
+}
+
+impl Sha256Port for FakeSha {
+    fn digest(&self, input: &[u8]) -> [u8; 32] {
+        self.inputs.lock().unwrap().push(input.to_vec());
+        self.out
+    }
+}
+
+fn metadata() -> ProviderMetadata {
+    ProviderMetadata {
+        issuer: ISSUER.to_owned(),
+        authorization_endpoint: ENDPOINT.to_owned(),
+        code_challenge_methods: vec!["plain".to_owned(), "S256".to_owned()],
+    }
+}
+
+fn scopes(values: &[&str]) -> Vec<String> {
+    values.iter().map(|s| (*s).to_owned()).collect()
+}
+
+fn settings_with(
+    client_id: &str,
+    redirect_uri: &str,
+    scope: &[&str],
+) -> Result<AuthorizationSettings, SettingsRejected> {
+    let issuer = ExpectedIssuer::new(ISSUER).unwrap();
+    AuthorizationSettings::new(issuer, client_id, redirect_uri, scopes(scope))
+}
+
+fn source(reply: Result<ProviderMetadata, MetadataFetchFailed>) -> FakeSource {
+    FakeSource {
+        reply,
+        asked: Mutex::default(),
+    }
+}
+
+fn starter_from(
+    reply: Result<ProviderMetadata, MetadataFetchFailed>,
+) -> Result<AuthorizationStarter, StartRejected> {
+    let settings = settings_with("client-a", CALLBACK, &["openid", "profile"]).unwrap();
+    ready(AuthorizationStarter::from_metadata_source(
+        settings,
+        &source(reply),
+    ))
+}
+
+fn starter() -> AuthorizationStarter {
+    starter_from(Ok(metadata())).unwrap()
+}
+
+fn decode_percent(value: &str) -> String {
+    let mut bytes = value.bytes();
+    let mut out = Vec::new();
+    while let Some(b) = bytes.next() {
+        if b == b'%' {
+            let hex = [bytes.next().unwrap(), bytes.next().unwrap()];
+            out.push(u8::from_str_radix(std::str::from_utf8(&hex).unwrap(), 16).unwrap());
+        } else {
+            out.push(b);
+        }
+    }
+    String::from_utf8(out).unwrap()
+}
+
+fn query(url: &str) -> Vec<(String, String)> {
+    let (_, query) = url.split_once('?').unwrap();
+    query
+        .split('&')
+        .map(|pair| {
+            let (k, v) = pair.split_once('=').unwrap();
+            (k.to_owned(), decode_percent(v))
+        })
+        .collect()
+}
+
+#[test]
+fn metadata_is_fetched_for_the_configured_issuer() {
+    let source = source(Ok(metadata()));
+    let settings = settings_with("client-a", CALLBACK, &["openid"]).unwrap();
+    ready(AuthorizationStarter::from_metadata_source(
+        settings, &source,
+    ))
+    .unwrap();
+    assert_eq!(*source.asked.lock().unwrap(), [ISSUER]);
+}
+
+#[test]
+fn fetch_failure_makes_no_starter() {
+    assert_eq!(
+        starter_from(Err(MetadataFetchFailed)).unwrap_err(),
+        StartRejected::MetadataUnavailable
+    );
+}
+
+#[test]
+fn issuer_must_match_byte_for_byte() {
+    for issuer in [
+        "https://issuer.example/",
+        "https://Issuer.example",
+        "https://other.example",
+        "http://issuer.example",
+        "",
+    ] {
+        let reply = ProviderMetadata {
+            issuer: issuer.to_owned(),
+            ..metadata()
+        };
+        assert_eq!(
+            starter_from(Ok(reply)).unwrap_err(),
+            StartRejected::IssuerMismatch,
+            "{issuer}"
+        );
+    }
+}
+
+#[test]
+fn unsafe_authorization_endpoints_are_rejected() {
+    for endpoint in [
+        "http://issuer.example/authorize",
+        "https://",
+        "https:///authorize",
+        "https://:443/authorize",
+        "https://user@issuer.example/authorize",
+        "https://issuer.example/authorize?a=b",
+        "https://issuer.example/authorize#f",
+        "https://issuer.example/a b",
+        "https://issuer.example/a\r\nb",
+        "https://issuer.example\\@other.example/authorize",
+        "https://issuér.example/authorize",
+        "/authorize",
+    ] {
+        let reply = ProviderMetadata {
+            authorization_endpoint: endpoint.to_owned(),
+            ..metadata()
+        };
+        assert_eq!(
+            starter_from(Ok(reply)).unwrap_err(),
+            StartRejected::AuthorizationEndpointInvalid,
+            "{endpoint:?}"
+        );
+    }
+}
+
+#[test]
+fn s256_must_be_advertised() {
+    for methods in [&[][..], &["plain"][..], &["s256"][..]] {
+        let reply = ProviderMetadata {
+            code_challenge_methods: scopes(methods),
+            ..metadata()
+        };
+        assert_eq!(
+            starter_from(Ok(reply)).unwrap_err(),
+            StartRejected::S256NotSupported,
+            "{methods:?}"
+        );
+    }
+}
+
+#[test]
+fn every_request_gets_new_values() {
+    const N: usize = 100;
+    let starter = starter();
+    let random = CountingRandom::default();
+    let sha = FakeSha::new([7; 32]);
+    let mut seen = HashSet::new();
+    for _ in 0..N {
+        let pending = starter.start(&random, &sha).unwrap().pending;
+        assert!(seen.insert(pending.state.expose().to_owned()));
+        assert!(seen.insert(pending.nonce.expose().to_owned()));
+        assert!(seen.insert(pending.code_verifier.expose().to_owned()));
+        assert_eq!(pending.state.expose().len(), 32);
+        assert_eq!(pending.nonce.expose().len(), 32);
+        assert_eq!(pending.code_verifier.expose().len(), 64);
+    }
+    assert_eq!(seen.len(), 3 * N);
+    assert_eq!(random.calls.load(Ordering::SeqCst), 3 * N);
+}
+
+#[test]
+fn random_failure_at_any_value_returns_nothing() {
+    for fail_at in 1..=3 {
+        let random = CountingRandom {
+            fail_at,
+            ..CountingRandom::default()
+        };
+        let sha = FakeSha::new([0; 32]);
+        assert_eq!(
+            starter().start(&random, &sha).unwrap_err(),
+            StartRejected::RandomUnavailable,
+            "{fail_at}"
+        );
+        assert!(sha.inputs.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn url_carries_each_parameter_once_and_matches_the_pending_values() {
+    let sha = FakeSha::new([0; 32]);
+    let started = starter().start(&CountingRandom::default(), &sha).unwrap();
+    let (url, pending) = (started.redirect.expose(), &started.pending);
+    assert!(url.starts_with(&format!("{ENDPOINT}?")));
+    assert!(url.contains("&scope=openid%20profile&"));
+    let challenge = "A".repeat(43);
+    let expected = [
+        ("response_type", "code"),
+        ("client_id", "client-a"),
+        ("redirect_uri", CALLBACK),
+        ("scope", "openid profile"),
+        ("state", pending.state.expose()),
+        ("nonce", pending.nonce.expose()),
+        ("code_challenge", challenge.as_str()),
+        ("code_challenge_method", "S256"),
+    ]
+    .map(|(k, v)| (k.to_owned(), v.to_owned()));
+    assert_eq!(query(url), expected);
+    assert_eq!(pending.issuer.as_str(), ISSUER);
+    assert_eq!(pending.client_id, "client-a");
+    assert_eq!(pending.redirect_uri, CALLBACK);
+    assert!(!url.contains(pending.code_verifier.expose()));
+    assert_eq!(
+        *sha.inputs.lock().unwrap(),
+        [pending.code_verifier.expose().as_bytes().to_vec()]
+    );
+}
+
+#[test]
+fn configured_values_cannot_add_parameters() {
+    let client_id = "a&state=x %=#+é";
+    let redirect = "https://rp.example/cb?next=1&state=x%20";
+    let settings = settings_with(client_id, redirect, &["openid", "a&b=c"]).unwrap();
+    let starter = ready(AuthorizationStarter::from_metadata_source(
+        settings,
+        &source(Ok(metadata())),
+    ))
+    .unwrap();
+    let started = starter
+        .start(&CountingRandom::default(), &FakeSha::new([0; 32]))
+        .unwrap();
+    let params = query(started.redirect.expose());
+    assert_eq!(params.len(), 8);
+    assert_eq!(params[1].1, client_id);
+    assert_eq!(params[2].1, redirect);
+    assert_eq!(params[3].1, "openid a&b=c");
+    assert_eq!(params[4].1, started.pending.state.expose());
+}
+
+#[test]
+fn base64url_has_no_padding_and_uses_the_url_alphabet() {
+    assert_eq!(base64url(&[0; 32]), "A".repeat(43));
+    assert_eq!(base64url(&[0xff; 32]), format!("{}8", "_".repeat(42)));
+    assert_eq!(base64url(&[0xfb]), "-w");
+    assert_eq!(base64url(&[0, 0]), "AAA");
+    assert_eq!(base64url(&[0, 0, 0]), "AAAA");
+}
+
+#[test]
+fn invalid_settings_are_rejected() {
+    use SettingsRejected::{ClientId, RedirectUri, Scopes};
+    let openid: &[&str] = &["openid"];
+    for client_id in ["", "a\nb"] {
+        assert_eq!(
+            settings_with(client_id, CALLBACK, openid).unwrap_err(),
+            ClientId
+        );
+    }
+    for redirect in [
+        "",
+        "http://rp.example/callback",
+        "https://",
+        "https:///callback",
+        "https://?a=b",
+        "https://rp.example/callback#f",
+        "https://rp.example/call back",
+        "https://rp.example/callbáck",
+        "https://rp.example\\callback",
+    ] {
+        assert_eq!(
+            settings_with("a", redirect, openid).unwrap_err(),
+            RedirectUri,
+            "{redirect:?}"
+        );
+    }
+    for scope in [
+        &[][..],
+        &["profile"][..],
+        &["openid", "openid"][..],
+        &["openid", ""][..],
+        &["openid", "a b"][..],
+        &["openid", "a\"b"][..],
+        &["openid", "a\\b"][..],
+    ] {
+        assert_eq!(
+            settings_with("a", CALLBACK, scope).unwrap_err(),
+            Scopes,
+            "{scope:?}"
+        );
+    }
+    assert!(settings_with("a", CALLBACK, openid).is_ok());
+}
+
+#[test]
+fn debug_output_has_no_values() {
+    let started = starter()
+        .start(&CountingRandom::default(), &FakeSha::new([0; 32]))
+        .unwrap();
+    let p = &started.pending;
+    let shown = format!(
+        "{started:?}{started:#?}{:?}{:?}{:?}{:?}{:?}",
+        started.redirect, p, p.state, p.nonce, p.code_verifier
+    );
+    for value in [p.state.expose(), p.nonce.expose(), p.code_verifier.expose()] {
+        assert!(!shown.contains(value));
+    }
+    assert!(!shown.contains("https://"));
+}

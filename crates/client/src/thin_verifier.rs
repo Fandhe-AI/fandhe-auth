@@ -108,6 +108,11 @@ impl ExpectedIssuer {
         }
     }
 
+    /// 照合と取得の宛先に使う読み取り。
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+
     /// 開発の構成の入口。発行者の host が localhost のときだけ `http`・`https` を受ける（`OCL-53`・`OPRV-73`）。
     /// 署名・`iss`・`aud` 等の検査は外れない。127.0.0.1・[::1]・localhost でない名前は拒む。
     /// 選択は入口の違いだけで、設定の値・feature からは選べない（`DPOL-32`・`D-2026-12-12-16`）。
