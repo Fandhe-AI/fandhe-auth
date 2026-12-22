@@ -1,6 +1,6 @@
 //! 監査の写しの照合の試験用のメモリ実装が、想定どおりに動くことの試験（TASK-499 4/6。AAUD-29）。
 //! 〔モック〕の確認で、AAUD-29 の充足・確定の根拠にしない（ACPT-7）。
-//! `before_transfer` の試験は、転送の前の改ざんが見つからないという限界を示す。
+//! `before_transfer_is_not_found` の試験は、転送の前の改ざんが見つからないという限界を示す。
 
 mod store;
 
@@ -128,6 +128,34 @@ fn aaud_29_unreadable_row_after_transfer_is_mismatch() {
     s.transfer();
     s.admin_corrupt(2);
     assert_eq!(summary(&s), (n, 0, vec![(2, Mismatch)]));
+}
+
+#[test]
+fn aaud_29_row_appended_after_transfer_is_uncopied() {
+    let (s, n) = seeded();
+    s.transfer();
+    append(&s, &samples()[0]);
+    assert_eq!(summary(&s), (n, 1, vec![]));
+    assert_eq!(s.transfer(), 1);
+    assert_eq!(summary(&s), (n + 1, 0, vec![]));
+}
+
+#[test]
+fn aaud_29_unreadable_row_before_transfer_is_uncopied_until_transfer() {
+    // 写しが空の場合と、写しの後の末尾の行の場合。
+    let (s, n) = seeded();
+    s.admin_corrupt(2);
+    assert_eq!(summary(&s), (0, n, vec![]));
+    s.transfer();
+    assert_eq!(summary(&s), (n, 0, vec![(2, Mismatch)]));
+
+    let (s, n) = seeded();
+    s.transfer();
+    append(&s, &samples()[0]);
+    s.admin_corrupt(n);
+    assert_eq!(summary(&s), (n, 1, vec![]));
+    s.transfer();
+    assert_eq!(summary(&s), (n + 1, 0, vec![(n, Mismatch)]));
 }
 
 #[test]
