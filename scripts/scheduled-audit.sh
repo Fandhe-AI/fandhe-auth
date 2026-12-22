@@ -133,13 +133,18 @@ fi
 target="$(git -C "${ROOT_DIR}" rev-parse HEAD 2> /dev/null)" || target=""
 deny_version="$(cargo-deny --version 2> /dev/null)" || deny_version=""
 audit_version="$(cargo-audit audit --version 2> /dev/null)" || audit_version=""
+# 手動の起動は main 以外の ref も選べるので、main の監査と取り違えないよう記録に残す。ref の名前は信頼できない値なので出さず、固定の語だけにする。
+case "${GITHUB_REF:-}" in
+  refs/heads/main) ref_kind="main" ;;
+  *) ref_kind="other" ;;
+esac
 
 rc=0
 python3 -I - "${mode}" "${fetch_rc}" "${run_rc}" "${tmp_dir}/fetch.log" "${tmp_dir}/run.log" "${target}" \
-  "${deny_version}" "${audit_version}" "${DRILL_ADVISORY}" "${ROOT_DIR}/deny.toml" "${GITHUB_OUTPUT:-}" "${GITHUB_STEP_SUMMARY:-}" << 'PY' || rc=$?
+  "${deny_version}" "${audit_version}" "${DRILL_ADVISORY}" "${ROOT_DIR}/deny.toml" "${GITHUB_OUTPUT:-}" "${GITHUB_STEP_SUMMARY:-}" "${ref_kind}" << 'PY' || rc=$?
 import datetime, re, sys, tomllib
 
-(mode, fetch_rc, run_rc, fetch_log, run_log, target, deny_v, audit_v, drill_id, deny_toml, out_path, sum_path) = sys.argv[1:]
+(mode, fetch_rc, run_rc, fetch_log, run_log, target, deny_v, audit_v, drill_id, deny_toml, out_path, sum_path, ref_kind) = sys.argv[1:]
 HEX40 = r"[0-9a-f]{40}"
 STAMP = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
 ID = re.compile(r"RUSTSEC-[0-9]{4}-[0-9]{4}")
@@ -255,6 +260,7 @@ versions = "%s・%s" % (
 )
 table = [
     ("実行の種類", "訓練（repo の lockfile の監査ではない）" if mode == "drill" else "定期の監査"),
+    ("起動した ref", "main" if ref_kind == "main" else "main 以外（main の監査ではない）"),
     ("記入日（UTC）", datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")),
     ("対象の repo の commit", target or none),
     ("取得の段の DB の commit", db_commit or none),
@@ -286,6 +292,7 @@ try:
 except OSError:
     print("error: cannot write the record", file=sys.stderr)
     sys.exit(2)
+print("scheduled-audit: ref: %s" % ("main" if ref_kind == "main" else "not main (not an audit of main)"))
 print("scheduled-audit: target commit: %s" % (target or "unrecorded"))
 print("scheduled-audit: advisory DB commit: %s" % (db_commit or "unrecorded"))
 print("scheduled-audit: advisory DB fetched at (UTC): %s" % (fetched_at or "unrecorded"))

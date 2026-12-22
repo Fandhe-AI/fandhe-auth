@@ -27,6 +27,7 @@
 | `scripts/scheduled-audit.sh` | PR の監査と同じ `fetch-advisory-db.sh`・`run-dependency-audit.sh`・`deny.toml`・2 つの lockfile を使い、結果の行を記録と出力に写す。`make` を通さないのは、終了コードの 1（検出あり）と 2（検査不能）を分けるため |
 
 - 監査の対象は、起動した ref の先端の commit。`schedule` は既定ブランチの最新の commit で動く（GitHub の公式の文書の「Events that trigger workflows」）。
+- 手動の起動は `main` 以外の ref も選べる。job summary とログに、起動した ref が `main` か `main` 以外かを固定の語で残す（ref の名前は出さない。`GITHUB_REF` が無い手元の実行は「main 以外」になる）。合否と出力は変えない。
 - `ci-complete` の `needs` と必須チェックには入れない（PR で起動しない）。マージは止めない。
 - 合格（0）になるのは、10 個の検査の行・結果の行・例外の期限の確認・実行の前後の不変・2 つの DB の commit の一致・取得日時が揃うときだけで、欠ければ検査不能（2）にする。`advisories.ignore` が空でないときは、ほかが揃っても検出あり（1）にする。
 

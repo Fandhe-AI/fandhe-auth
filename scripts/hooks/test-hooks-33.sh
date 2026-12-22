@@ -329,7 +329,7 @@ FAKE
 sa_run() { # <名前> <期待の終了コード> <引数（- は無し）> [env...]
   local name="$1" want="$2" arg="$3" rc=0
   shift 3
-  set -- env -u CARGO_HOME PATH="${sa_root}/bin:${PATH}" HOME="${sa_home}" GITHUB_OUTPUT="${sa_go}" GITHUB_STEP_SUMMARY="${sa_sum}" \
+  set -- env -u CARGO_HOME -u GITHUB_REF PATH="${sa_root}/bin:${PATH}" HOME="${sa_home}" GITHUB_OUTPUT="${sa_go}" GITHUB_STEP_SUMMARY="${sa_sum}" \
     TMPDIR="${work_dir}" ${@+"$@"} "${HOOK_BASH}" "${sa_root}/scripts/scheduled-audit.sh"
   [ "${arg}" = "-" ] || set -- "$@" "${arg}"
   "$@" > "${sa_out}" 2>&1 || rc=$?
@@ -346,6 +346,29 @@ has "clean: the summary has the DB commit" "| 取得の段の DB の commit | ${
 has "clean: the summary has the fetch date" "| 取得日 | $(get fetched_at | cut -c1-10) |" "${sa_sum}"
 ok "clean: all 10 checks ran" test "$(grep -c . "${sa_log}")" = "10"
 lacks "clean: no absolute path in the summary" "${work_dir}" "${sa_sum}"
+
+# 起動した ref が main かを固定の語で残す。ref の名前は出さず、合否と出力の形は変えない
+sa_ref() { # <名前> <期待（main・other）> [env...]
+  local name="ref: $1" want="$2" row="| 起動した ref | main |" line="scheduled-audit: ref: main"
+  shift 2
+  if [ "${want}" = "other" ]; then
+    row="| 起動した ref | main 以外（main の監査ではない） |"
+    line="scheduled-audit: ref: not main (not an audit of main)"
+  fi
+  sa_fx
+  sa_run "${name}" 0 - ${@+"$@"}
+  ok "${name}: the summary row" test "$(grep -F '| 起動した ref |' "${sa_sum}")" = "${row}"
+  ok "${name}: the log line" test "$(grep '^scheduled-audit: ref:' "${sa_out}")" = "${line}"
+  ok "${name}: the outputs keep their keys" test "$(cut -d= -f1 "${sa_go}" | tr '\n' ' ')" = "status stage target_commit db_commit fetched_at checks "
+  ok "${name}: the ref name is not printed" test -z "$(cat "${sa_out}" "${sa_sum}" "${sa_go}" | grep -F -e refs/ -e evil-name || true)"
+}
+sa_ref "main" main GITHUB_REF=refs/heads/main
+sa_ref "another branch" other GITHUB_REF=refs/heads/evil-name
+sa_ref "a branch whose name starts with main" other GITHUB_REF=refs/heads/main-evil-name
+sa_ref "a branch whose name ends with main" other GITHUB_REF=refs/heads/evil-name/main
+sa_ref "a tag named main" other GITHUB_REF=refs/tags/main
+sa_ref "an empty value" other GITHUB_REF=
+sa_ref "an unset variable" other
 
 sa_fx
 sa_run "a finding" 1 - FAKE_DENY_FAIL=bans
