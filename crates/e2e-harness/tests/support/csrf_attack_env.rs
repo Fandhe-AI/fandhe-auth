@@ -1,10 +1,11 @@
-//! ブラウザ攻撃の E2E の環境（TASK-524 1/8〜5/8。試験コードの中だけ。crate の公開 API にしない）。
+//! ブラウザ攻撃の E2E の環境（TASK-524 1/8〜6/8。試験コードの中だけ。crate の公開 API にしない）。
 //!
 //! 本番の画面・受付ではない。loopback にだけ bind する 3 つの役を 1 つの値で持つ。
 //! 攻撃対象（`localhost`）・同一サイトの別 origin の攻撃元（`localhost` の別ポート）・別サイトの攻撃元（`127.0.0.1`）。
 //! 攻撃元に状態を変える 3 種の素の form（JS なし）を置き、攻撃元の `form-action` は攻撃対象の origin だけにする。
 //! 攻撃対象の受け口は、`Observe` では観測だけで状態を変えず Gate も当てない（CSRF-2・CSRF-3）。
 //! `Gated`（3/8・4/8）では core の `decide` を `POST` の入口で当て、403 は判定の結果からだけ出す（#627 のコメントの決定。spec に記録なし）。
+//! 攻撃対象の `/account` の素の form は、正規の操作が Gate を通ることの陽性対照（6/8）。
 //! `Ungated`（5/8）は検出力の確認用で、Gate を当てず状態は変わる。試験コードの中だけに置く（`CSRF-7`）。
 //! 結果は〔仮想〕で、組込み先の本番の経路の確認に数えない（`D-2026-12-19-11`・ACPT-7・ACPT-8）。
 #![allow(dead_code)]
@@ -91,6 +92,14 @@ impl FormKind {
             Self::Memo => "attack-memo",
             Self::Logout => "attack-logout",
             Self::RevokeOthers => "attack-revoke-others",
+        }
+    }
+    /// 同一 origin のページ（`/account`）のボタン。攻撃元の id と分ける。
+    pub fn own_button_id(self) -> &'static str {
+        match self {
+            Self::Memo => "own-memo",
+            Self::Logout => "own-logout",
+            Self::RevokeOthers => "own-revoke-others",
         }
     }
     /// パスの完全一致だけ（前方一致にしない）。
@@ -444,6 +453,26 @@ fn route(sh: &Shared, role: Role, method: &str, path: &str, head: &str) -> Resp 
                 vec![cookie],
             )
         }
+        // 同一 origin の素の form（陽性対照。`CSRF-6`）。固定の本文で、要求の値を反映せず Cookie も出さない。
+        (Role::Target, "GET", "/account") => {
+            let forms: String = [FormKind::RevokeOthers, FormKind::Logout]
+                .into_iter()
+                .map(|f| {
+                    format!(
+                        "<form method=\"post\" action=\"{}\"><button id=\"{}\" type=\"submit\">{}</button></form>",
+                        f.path(),
+                        f.own_button_id(),
+                        f.own_button_id()
+                    )
+                })
+                .collect();
+            html(
+                format!(
+                    "<!doctype html><html><head><meta charset=\"utf-8\"><title>account</title></head><body>{forms}</body></html>"
+                ),
+                vec![],
+            )
+        }
         (Role::Target, "GET", "/probe") => {
             let p = classify(sh, head);
             sh.probes.lock().expect("lock").push(p);
@@ -760,7 +789,7 @@ mod scene_attack {
         changed: bool,
     }
 
-    fn wait_page(h: &DriverHandle, css: &str) -> bool {
+    pub(super) fn wait_page(h: &DriverHandle, css: &str) -> bool {
         for _ in 0..100 {
             if h.find_elements_css(css).is_ok_and(|v| !v.is_empty()) {
                 return true;
@@ -795,10 +824,20 @@ mod scene_attack {
         form: FormKind,
         n: usize,
     ) -> Option<Attempt> {
-        h.navigate(&format!("{}/", env.origin(from))).ok()?;
-        let btn = h
-            .find_elements_css(&format!("#{}", form.button_id()))
-            .ok()?;
+        let url = format!("{}/", env.origin(from));
+        submit(h, env, &url, &format!("#{}", form.button_id()), n)
+    }
+
+    /// `url` を開いて `css` のボタンを押し、受け口の `n` 件目の観測を返す。届かなければ `None`。
+    pub(super) fn submit(
+        h: &DriverHandle,
+        env: &AttackEnv,
+        url: &str,
+        css: &str,
+        n: usize,
+    ) -> Option<Attempt> {
+        h.navigate(url).ok()?;
+        let btn = h.find_elements_css(css).ok()?;
         h.click(btn.first()?).ok()?;
         if !env.wait_until(|e| e.attempts().len() == n) {
             return None;
@@ -992,6 +1031,103 @@ pub mod scene_ungated_same_site {
             (sent, memo, revoke, logout, incomplete),
             (3 * runs, runs, runs, runs, 0),
             "ungated same-site attack runs: sent={sent} memo={memo} revoke_others={revoke} logout={logout} incomplete={incomplete} of {runs}"
+        );
+    }
+}
+
+/// 同一 origin の素の form POST の陽性対照（TASK-524 6/8。`CSRF-6`）。`Gated` の環境で失効とログアウトが通ることを数える。
+/// 結果は〔仮想〕で、組込み先の本番の経路・実機・Safari に数えない（`D-2026-12-19-11`）。
+pub mod scene_same_origin_form {
+    use std::ops::Deref;
+
+    use fandhe_auth_e2e_harness::DriverHandle;
+
+    use super::{
+        AttackEnv, CookieKind, FormKind, GateMode, Role, Site, State, Verdict, scene_attack,
+    };
+
+    /// `Logout` は自分のセッションを外すため最後に送る。
+    const ORDER: [FormKind; 2] = [FormKind::RevokeOthers, FormKind::Logout];
+
+    struct Outcome {
+        sent: usize,
+        /// `ORDER` の順の成否。
+        ok: [bool; 2],
+        forbidden: usize,
+    }
+
+    /// `None` はブラウザの操作・到達の失敗だけ。判定の不一致は `ok` と `forbidden` に数える。
+    fn one_run(h: &DriverHandle) -> Option<Outcome> {
+        let env = AttackEnv::start_with(GateMode::Gated);
+        scene_attack::login(h, &env)?;
+        let target = env.origin(Role::Target);
+        let mut ok = [false; 2];
+        for (i, form) in ORDER.into_iter().enumerate() {
+            let before = env.state();
+            let url = format!("{target}/account");
+            let css = format!("#{}", form.own_button_id());
+            let a = scene_attack::submit(h, &env, &url, &css, i + 1)?;
+            // 別セッション 1 件と自分の 1 件から、どちらの操作も 1 件ずつ減る。
+            let after = State {
+                live_sessions: before.live_sessions.saturating_sub(1),
+                ..before
+            };
+            ok[i] = a.form == form
+                && a.status == 200
+                && a.verdict == Verdict::Allow
+                && a.probe.site == Site::SameOrigin
+                && a.probe.cookie == CookieKind::Match
+                && env.state() == after
+                && scene_attack::wait_page(h, "#received");
+            // 失効の後は自分のセッションが残り、ログアウトの後は一致しない。
+            let expected = match form {
+                FormKind::Logout => CookieKind::Mismatch,
+                _ => CookieKind::Match,
+            };
+            h.navigate(&format!("{target}/probe")).ok()?;
+            if !env.wait_until(|e| e.probes().len() == i + 2) {
+                return None;
+            }
+            ok[i] &= env.probes()[i + 1].cookie == expected;
+        }
+        let attempts = env.attempts();
+        Some(Outcome {
+            sent: attempts.len(),
+            ok,
+            forbidden: attempts
+                .iter()
+                .filter(|a| a.status == 403 || a.verdict == Verdict::Reject)
+                .count(),
+        })
+    }
+
+    /// 全回を流してから判定する。送った件数は `2 × runs`、操作ごとの成功は各 `runs`、403 と未完了の回は 0。
+    pub fn run<H: Deref<Target = DriverHandle>, T>(
+        runs: usize,
+        mut start: impl FnMut() -> (H, T),
+        stop: impl Fn(T),
+    ) {
+        let (mut sent, mut forbidden, mut incomplete) = (0, 0, 0);
+        let mut ok = [0; 2];
+        for _ in 0..runs {
+            let (h, running) = start();
+            match one_run(&h) {
+                Some(o) => {
+                    sent += o.sent;
+                    forbidden += o.forbidden;
+                    for (total, one) in ok.iter_mut().zip(o.ok) {
+                        *total += usize::from(one);
+                    }
+                }
+                None => incomplete += 1,
+            }
+            stop(running);
+        }
+        let [revoke, logout] = ok;
+        assert_eq!(
+            (sent, revoke, logout, forbidden, incomplete),
+            (2 * runs, runs, runs, 0, 0),
+            "same-origin form runs: sent={sent} revoke_others={revoke} logout={logout} forbidden={forbidden} incomplete={incomplete} of {runs}"
         );
     }
 }
