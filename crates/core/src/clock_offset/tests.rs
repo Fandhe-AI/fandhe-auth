@@ -234,7 +234,7 @@ fn avlb31_sequence_is_never_reused() {
 }
 
 #[test]
-fn secr23_debug_output_has_no_offset_or_time() {
+fn avlb31_debug_output_has_no_offset_or_time() {
     let world = World::new(1_234_567, 7_654);
     let recorder = recorder(&world, 1);
     let text = format!("{:?}", run(recorder.sample()));
