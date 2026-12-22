@@ -142,6 +142,37 @@ fn each_defect_is_rejected_with_its_reason() {
     }
 }
 
+fn strs(values: &[&str]) -> Option<Val> {
+    Some(Val::Arr(
+        values.iter().map(|v| SecretString::new(*v)).collect(),
+    ))
+}
+
+// OIDC Core 3.1.3.7: 他の `aud` と、`client_id` でない `azp` を持つ ID トークンは拒む。
+#[test]
+fn untrusted_audiences_and_authorized_parties_are_rejected() {
+    let cases: [(Option<Val>, Option<Val>, bool); 10] = [
+        (strs(&[AUD]), None, true),
+        (text(AUD), text(AUD), true),
+        (strs(&[AUD, AUD]), text(AUD), true),
+        (strs(&[AUD, AUD]), None, false),
+        (strs(&[AUD, "other"]), None, false),
+        (strs(&[AUD, "other"]), text(AUD), false),
+        (strs(&["other", AUD]), text("other"), false),
+        (text(AUD), text("other"), false),
+        (text(AUD), Some(Val::Int(1)), false),
+        (strs(&[]), text(AUD), false),
+    ];
+    for (case, (aud, azp, accepted)) in cases.into_iter().enumerate() {
+        let mut s = setup();
+        s.segments.set("aud", aud);
+        s.segments.set("azp", azp);
+        let got = verify(&s.build().unwrap());
+        let expected = (!accepted).then_some(Rejection::AudMismatch);
+        assert_eq!(got.err(), expected, "{case}");
+    }
+}
+
 #[test]
 fn a_token_without_three_parts_is_not_decoded() {
     for token in ["a.b", "a.b.c.d", "a..c"] {

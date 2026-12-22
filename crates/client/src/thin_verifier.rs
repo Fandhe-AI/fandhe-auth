@@ -586,8 +586,8 @@ impl fmt::Debug for AcceptedClaims {
 }
 
 /// 段 5: クレーム。方針は段 2 で結び付いたものだけを使う。`now` は UNIX 秒で、時計は直接読まない。`exp <= now` は拒否し許容は置かない（`SIGN-17`）。
-// TODO(TASK-672): ID トークンの `aud` が複数要素のときの `azp` の検査（OIDC Core 3.1.3.7）。3/6 以降で実装する。
-// TODO(TASK-672): 未来の `iat` の拒否（許容幅の扱いを決めてから 3/6 以降で実装する）。
+/// ID トークンは、他の `aud` と、`client_id` でない `azp` も拒否する（OIDC Core 3.1.3.7。信頼する追加の `aud` は無い）。
+// TODO(TASK-320): 未来の `iat` の拒否（許容幅の扱いが未決）。
 pub(crate) fn check_claims(
     accepted: SignatureAccepted,
     now: i64,
@@ -619,6 +619,9 @@ pub(crate) fn check_claims(
         Some(ClaimValue::Str(_) | ClaimValue::StrArray(_)) => return Err(Rejection::AudMismatch),
         _ => return Err(Rejection::Malformed),
     }
+    if kind == TokenKind::Id {
+        check_sole_audience(&claims, &policy.audience.0)?;
+    }
     match claims.get("exp") {
         Some(ClaimValue::Int(exp)) if *exp > now => {}
         Some(ClaimValue::Int(_)) => return Err(Rejection::Expired),
@@ -648,4 +651,24 @@ pub(crate) fn check_claims(
         }
     }
     Ok(AcceptedClaims { claims })
+}
+
+/// ID トークンの `aud` と `azp`。`aud` に `client_id` が含まれることは呼び出し元が確かめる。
+/// - `aud`: `client_id` 以外の要素があれば拒否
+/// - `azp`: あれば `client_id` と完全一致。`aud` が複数要素なら必須
+fn check_sole_audience(claims: &ClaimSet, client_id: &str) -> Result<(), Rejection> {
+    let multiple = match claims.get("aud") {
+        Some(ClaimValue::StrArray(v)) => {
+            if v.iter().any(|a| a.expose() != client_id) {
+                return Err(Rejection::AudMismatch);
+            }
+            v.len() > 1
+        }
+        _ => false,
+    };
+    match claims.get("azp") {
+        Some(ClaimValue::Str(s)) if s.expose() == client_id => Ok(()),
+        None if !multiple => Ok(()),
+        _ => Err(Rejection::AudMismatch),
+    }
 }
