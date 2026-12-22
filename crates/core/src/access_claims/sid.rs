@@ -137,7 +137,7 @@ pub(crate) fn derive_sid(
 }
 
 #[cfg(test)]
-mod constancy_tests;
+pub(crate) mod constancy_tests;
 #[cfg(test)]
 mod matrix_tests;
 #[cfg(test)]

@@ -1,6 +1,7 @@
 //! 発行した Logout Token を core の検証部の全段へ通す往復（TASK-379 の 1/8。`RVPG-7`・`SIGN-1`）。〔モック〕
 //! 禁止クレームを持たないことと、Logout の種別・ES256 だけの許可での検証も見る（2/8。`SIGN-5`・`SIGN-12`）。
-//! 合格しても確定にしない（ACPT-7）。1,000 件の集計と `sid`・`sub` の照合は #1253。失敗の表示にトークンを出さない（SECR-23）。
+//! 合格しても確定にしない（ACPT-7）。1,000 件の集計と `sid`・`sub` の照合は `logout_token_revocation_tests`。
+//! 失敗の表示にトークンを出さない（SECR-23）。
 
 use super::claims_stage::ClaimsChecked;
 use super::signature_stage::*;
@@ -18,13 +19,14 @@ use crate::rs256_sign::accept_rs256_key;
 const NOW_MS: i64 = 1_700_000_000_000;
 
 /// 禁止の名前（`RVPG-7`）。集合の欠けを検出するため、検証部の定数を参照しない。
-const FORBIDDEN: [&str; 4] = ["nonce", "scope", "at_hash", "client_id"];
+pub(super) const FORBIDDEN: [&str; 4] = ["nonce", "scope", "at_hash", "client_id"];
 
 /// 発行する Logout Token の最上位の名前（昇順）。
-const ISSUED_NAMES: [&str; 8] = ["aud", "events", "exp", "iat", "iss", "jti", "sid", "sub"];
+pub(super) const ISSUED_NAMES: [&str; 8] =
+    ["aud", "events", "exp", "iat", "iss", "jti", "sid", "sub"];
 
 /// 試験専用に生成した ES256・RS256 の鍵と、その公開鍵の集合を渡す。
-fn with_keys(f: impl FnOnce(&IssueKeys<'_>, &IssueKey<'_>, &VerifyKeySet)) {
+pub(super) fn with_keys(f: impl FnOnce(&IssueKeys<'_>, &IssueKey<'_>, &VerifyKeySet)) {
     let (es, rs) = (RingEs256::new(), SyntheticRs256::new());
     let rs_key = accept_rs256_key(&rs).expect("3072 bit");
     let (es_reg, rs_reg) = (
@@ -66,7 +68,7 @@ fn verify_es256_only<'t>(
 }
 
 /// 検証を通ったペイロードの最上位の名前（昇順）。
-fn top_level_names(checked: &ClaimsChecked<'_>) -> Vec<String> {
+pub(super) fn top_level_names(checked: &ClaimsChecked<'_>) -> Vec<String> {
     let bytes = base64url::decode(checked.payload_part().as_bytes()).expect("payload b64");
     let text = std::str::from_utf8(&bytes).expect("utf-8");
     let members = top_level_members(text).expect("object");
