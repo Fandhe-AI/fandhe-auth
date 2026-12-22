@@ -1,7 +1,7 @@
 # TASK-668 の厳格版。今は [graph]・[advisories]・[licenses]・[bans]・[sources] を持つ。
 # [sources] は TASK-673 (5/6) で足した。
-# TASK-680 1/6 で設定を整えた。CI への結線は TASK-680 2/6。結線までの cargo-deny の結果は参考結果である。
-# 例外は licenses の exceptions の r-efi の 1 件だけで、advisories の ignore・bans の skip／skip-tree は入れない（DPOL-20）。
+# TASK-680 1/6 で設定を整えた。CI への結線は TASK-680 2/6（deps-audit ジョブ）。
+# 例外は licenses の exceptions の 2 件（r-efi の LGPL と libfuzzer-sys の NCSA）だけで、advisories の ignore・bans の skip／skip-tree は入れない（DPOL-20）。
 # やむを得ず足すときは、理由・期限・対象の範囲を同じ場所に書き、人が承認・記録する。様式は docs/dependency-audit/exception-form.md。
 # 期限切れは make deny-expiry（make audit-run からも呼ぶ。TASK-671 2/4）が検出する。
 
@@ -24,8 +24,7 @@ ignore = []
 # 許可リスト方式（DPOL-22・TASK-673）。ここに無いライセンスは拒否する。
 # 各項目は DPOL-22 の許可リスト（TASK-673）の列挙で、下の項目は例外ではない。根拠 ID は DPOL-22・TASK-673・DPOL-24。
 # 今の依存で使われない項目も外さない（DPOL-24）。MPL-2.0 の許可の根拠も DPOL-22 で、fandhe-backend の許可リストへは足さない（DPOL-45）。
-# NCSA は入れていない。libfuzzer-sys のために全体許可にするか crate 限りの例外（[[licenses.exceptions]]）にするかは
-# TASK-668 の未決で、人が許可の範囲を記録するまで足さない（DPOL-20・DPOL-22 の 2026-11-20 追記・D-2026-11-20-9）。
+# NCSA はここに入れない。全体の許可にはせず、下の libfuzzer-sys の版を限った例外にする（利用者の決定 2026-12-22。#1040）。
 # LGPL はここに入れない。crate を限った例外は下の [[licenses.exceptions]] に置く。
 # 項目を足すときは、人の承認・記録と同じ PR で scripts/check-license-exceptions.sh の KNOWN_ALLOW も直す（足すだけで D8 になる）。
 allow = [
@@ -52,7 +51,7 @@ confidence-threshold = 0.8
 # 期限: 2027-06-12 期限が来たら利用者が見直す。期限切れは make deny-expiry と make audit-run が検出する（TASK-671 2/4）。
 # 承認の根拠: 利用者の決定（2026-12-19。D-2026-12-19-12 の (3)(a)）。
 # 検査: scripts/check-license-exceptions.sh（make license-exceptions。make lint から呼ぶ）が cargo metadata --locked --all-features と Cargo.lock で、
-#       r-efi が crates.io 由来・6.0.0・MIT OR Apache-2.0 OR LGPL-2.1-or-later の三重の式であることと、この例外が上の 1 件だけであることを確かめる。
+#       r-efi が crates.io 由来・6.0.0・MIT OR Apache-2.0 OR LGPL-2.1-or-later の三重の式であることと、例外がこの r-efi と下の libfuzzer-sys の 2 件だけであることを確かめる。
 #       差し替え（git・path・[patch]）・単独 LGPL・版違い・例外の追加（別の例外のファイル deny.exceptions.toml 等の存在を含む）・[licenses] の節の想定外の行・allow への未知の項目の追加を検知する（自己試験と使い捨ての構成で確認）。r-efi の版が上がると L1 で止まり、見直しになる。
 #       根拠: 利用者の決定（2026-12-19。AI レビューの P1 への対応の伺い。spec の D-2026-12-19-14 の (3) に記録済み）。
 # 限界: cargo deny 単独の実行では、この例外は名前と版だけを見て効く（出所・式・ビルドメタデータは見ない）。上の検査は make lint で並べて見る。
@@ -62,6 +61,20 @@ confidence-threshold = 0.8
 [[licenses.exceptions]]
 crate = "r-efi@=6.0.0"
 allow = ["LGPL-2.1-or-later"]
+
+# 例外: licenses.exceptions の libfuzzer-sys の NCSA。全体の許可（上の allow）には入れない。
+# 理由: fuzz の道具の crate の式が (MIT OR Apache-2.0) AND NCSA で、AND の全ての項が許可されないと通らない（DPOL-23）。
+#       fuzz の道具は D-2026-11-20-9 で選んだもので、置き場は本番と別の workspace の crates/trial-deps/fuzz だけである。
+# 対象: libfuzzer-sys@=0.4.13（版の完全一致）。足すのは NCSA だけ。版が上がると例外は効かない。
+# 期限: 2027-06-12 期限が来たら利用者が見直す。
+# 承認の根拠: 利用者の決定（2026-12-22。D-2026-12-22-1 の (3)(a)）。
+#       記録は #1040 のコメント issuecomment-7931516054。この行は利用者の決定を Claude が書き写したもの。
+# 検査: scripts/check-license-exceptions.sh が、crates.io 由来・0.4.13・(MIT OR Apache-2.0) AND NCSA の式の一致と、
+#       crates/trial-deps/fuzz の外（ルートの workspace の metadata と Cargo.lock）に現れないことを確かめる。
+# 限界: cargo deny 単独の実行では名前と版だけを見て効く。上の r-efi の限界と同じ。
+[[licenses.exceptions]]
+crate = "libfuzzer-sys@=0.4.13"
+allow = ["NCSA"]
 
 [bans]
 # 複数版は warn（暫定。参考結果の間は止めない。TASK-680 1/6 では warn のまま置く。Claude の案で、決定ではない。deny に上げると skip の例外が要るため、上げるかは人が決める）。DPOL-20 は例外を入れない規則で、skip 系は足さない。

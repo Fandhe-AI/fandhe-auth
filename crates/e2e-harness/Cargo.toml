@@ -25,4 +25,4 @@ fandhe-auth-secret = { path = "../secret", version = "=0.0.1" }
 serde_json = "1"
 
 [dev-dependencies]
-fandhe-auth-core = { path = "../core" }
+fandhe-auth-core = { path = "../core", version = "=0.0.1" }

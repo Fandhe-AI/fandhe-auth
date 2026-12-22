@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # MSRV（scripts/msrv.sh が読む版）の toolchain を rustup で入れ、既定にし、後続のステップにも使わせる。
 # 使い方: scripts/install-msrv.sh [COMPONENT...]（rustfmt・clippy 等。必要なものを呼び出し側が渡す）。
-# 呼び出し元: CI の build-test・lint・it-db-ci・api-diff ジョブ（.github/workflows/ci.yml。Make のターゲットは無い）。
+# 呼び出し元: CI の build-test・lint・it-db-ci・api-diff・deps-audit ジョブ（.github/workflows/ci.yml。Make のターゲットは無い）。
 # CI を MSRV で流すのは利用者の指示（2026-11-20）。版は D-2026-11-20-12。入れるのは minimal profile と
 # 指定の component だけ。rust-version の `X.Y` は最低版の `X.Y.0` を意味するため、2 部分なら `X.Y.0` に補って
 # パッチ版まで指定する（`1.100` を渡すと rustup はパッチ版が出た後に新しい版を選ぶ）。`X.Y.Z` はそのまま使う。

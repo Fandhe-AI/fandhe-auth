@@ -15,7 +15,7 @@
 | sources | `deny.toml` の `[sources]` | `allow-git = []`・`allow-org` なし |
 | cargo-audit | (i) `scripts/check-audit-config.sh` が承認済みの設定ファイルは無しを検査 (ii) `scripts/run-dependency-audit.sh` の固定の argv (iii) `--ignore`・`--stale`・`--no-yanked`・`--db`・`-D` を外から渡す口が無い | `audit.toml` なし |
 
-「例外を含まない」と `r-efi` の 1 件の関係は人が判定する（未判定）。
+「例外を含まない」と `r-efi` の 1 件の関係は人が判定する（未判定）。（→ 2026-12-22: 利用者が条件付きで認めた。下の「2026-12-22 の決定」の節。上の文は記録した時点のもので、書き換えない）
 
 ### 変えたこと
 
@@ -31,3 +31,75 @@
 - (e) `.claude/rules/dependency-policy.md` に NCSA が許可リストにあるという古い文が残る。予算超過のファイルなので縮める作業と一緒に直す。
 - (f) 例外が空であることの機械の検査を足すか。
 - (g) workspace の version を上げるときは `=0.0.1` の全箇所を直す。
+
+## 2/6 CI への結線（#1040）
+
+### 結線の形
+
+- `ci.yml` の `deps-audit` に、`scripts/install-msrv.sh`・`make audit-fetch`・`make audit-run` の 3 step を既存の 3 step の後ろへ足した。ジョブ ID・名前（required の context）・`needs`・`permissions: {}` は変えず、`if:`・`continue-on-error` は付けない。
+- `check-ci-complete.sh` の許可リスト（step のキー・env・uses）は広げていない。
+- 契約の記述は `docs/rules/github-actions/deps-audit.md` へ移した（元は `.claude/rules/github-actions.md`）。
+
+### 実測（2026-12-21、main の写し、`--disable-fetch`）
+
+- root の bans・licenses・sources は rc=0。fuzz の bans・sources は rc=0。fuzz の licenses は rc=4（`libfuzzer-sys` の NCSA）。
+- advisories と cargo-audit は PR の実際の run の行を正とする（ローカルでは未検証）。
+
+### 人の判断が要る点（マージを止める）
+
+- (a) NCSA の許可の範囲。決まるまで `deps-audit` は赤になり、`ci-complete` も赤になる。許可・例外は足していない（DPOL-20）。
+- (b) 信頼の形。入口と `deny.toml` は PR の head の版で走り、PR が書き換えられる。trusted にするには入口の改修が要る。
+- (c) 名前の「frame」と required の context の差し替え（利用者の指示待ち。ruleset は触らない）。
+- (d) `CARGO_HOME` が runner で設定されていると入口は 2 で止まる。実際の run で確かめる。
+
+### 範囲外
+
+3/6 以降（成功の条件の確認・失敗する変更の作成・マージ拒否の確認・定期の実行との境界）。この記録は `DPOL-34` を満たした・確定したとは述べない。
+
+### 2026-12-22 の決定（NCSA・信頼の形・`DPOL-34` との関係）
+
+上の「人の判断が要る点」の (a)・(b) への答え。決めた人は利用者で、伺ったのは Claude（選択肢への回答。記録は #1040 のコメント issuecomment-7931516054。spec の `D-2026-12-22-1` の (3)(a)(b)）。信頼の形の範囲と期限は、伺い直しへの回答（issuecomment-7947872524 の 1 と、説明を訂正した確かめ直しの issuecomment-7949323178）による（spec には未記録）。上の文は記録した時点のもの。
+
+| 項目 | 決定 | 範囲 | 期限 |
+| --- | --- | --- | --- |
+| NCSA（(a)） | crate を限った例外にする | `deny.toml` の `[[licenses.exceptions]]` に `libfuzzer-sys@=0.4.13` の `NCSA` だけ。`[licenses] allow` には足さない | 2027-06-12（`r-efi` の例外と同じ） |
+| 信頼の形（(b)） | 監査の入口と `deny.toml` は PR の head の版で動かす。main（Claude）の説明: 緩める変更のうち検査で止まるのは一部だけで、残りはレビューで見つける（検査を足すのは #7500） | 対象は `deps-audit` ジョブだけ。ジョブの `permissions: {}` を保ち、秘密値を渡さず、`pull_request_target` を使わない | 2027-06-12 か定期の監査（`TASK-681`）を結線する時の早い方。過ぎたら失効し、改めて伺う。範囲・期限・残る危険の正は `docs/records/deps-audit-trust-shape.md` |
+
+ジョブの名前の変更と required の context の差し替え（(c)）は、この決定に含まれない。
+
+反映（Claude の案で、決定ではない）:
+
+- `scripts/check-license-exceptions.sh` は、例外がこの 2 件だけであること、`libfuzzer-sys` の出所・版・式の一致、`crates/trial-deps/fuzz` の外に現れないこと（M1）を確かめる。
+- 例外の追加で、1 章の「例外の棚卸し」の licenses は 2 件になる。
+- main の取り込みで入った `crates/e2e-harness` の version の無い path 依存 1 行が bans の `wildcard` になったため、1/6 と同じく `version = "=0.0.1"` を書いた（`Cargo.lock` は変わらない）。
+
+決定は spec の `D-2026-12-22-1` に記録され、`deny.toml` の libfuzzer-sys の `# 承認の根拠:` の行は同 (3)(a) を指す形に直した。
+
+`DPOL-34` の「例外を含まない厳格版の設定」と、crate を限った licenses の例外（`r-efi`・`libfuzzer-sys`）の関係（`D-2026-12-22-1` の (5)(c)）は、利用者が 2026-12-22 に「条件付きで認める」と答えた（#1040 の issuecomment-7946554927。spec の `D-2026-12-22-4` の (3)(c)）。例外 2 件を持つ `deny.toml` のまま監査してよい。条件は、本番の依存で例外が 1 件も効いていないことを CI の検査で確かめ続けること（`libfuzzer-sys` が fuzz の workspace の外に現れたら落ち、`r-efi` の式が変わったら落ちる）。
+
+条件の検査は `make lint` の中の `license-exceptions` で、CI の `lint` ジョブで走る。検査が見るのは出所・版・式・置き場で、例外を抜いた監査を流し直すものではない。結果を `DPOL-34` の確かめに使えるのは、条件の 2 つの検査が CI で動き、両方に合格している間に限る（同 (4)(c)。記録者の読み）。`DPOL-35`（定期の実行）と `DPOL-19` に及ぶかは未決（同 (5)(b)）。これは `DPOL-34` を満たした・確定したという記録ではない（ACPT-7）。
+
+#### 例外の追加と承認の行の書き写し（2026-12-22 の決定）
+
+`docs/dependency-audit/exception-form.md` は、Claude Code が `deny.toml` に例外を足すことと、`# 承認の根拠:` の行を埋めることを禁じていた。この扱いを、次の範囲で変える。
+
+| 項目 | 内容 |
+| --- | --- |
+| 決めた人・日付 | 利用者、2026-12-22。どちらも選択肢への回答で、伺ったのは Claude、問いと説明の文も Claude が書いた。spec には未記録 |
+| 行の書き写し | 「書き写しは認める (推奨)」（#1040 の issuecomment-7947872524 の 2） |
+| 例外を足す作業 | 「条件付きで認める (推奨)」（#1040 の issuecomment-7950376446 の 1） |
+| 条件（両方に共通） | 利用者の明示の決定が spec に決定 ID つきで記録されていること。行には、その ID と項を書き写す。例外は、決定の対象と期限のとおりに足す |
+| 承認する人と書き手 | 承認するのは利用者、変更を出して行を書くのは Claude と分ける |
+| 期限 | 2027-06-12（同 issuecomment-7950376446 の 2）。過ぎたら失効し、続けるかを利用者に伺う |
+| 認めないもの | implement-issue-tree のランのエージェントが行うこと、決定の無い例外を足すこと、Claude が承認者になること |
+| 回答に明示が無い点 | 空の表の承認の欄は対象に含めず、ほかの自動処理（workflow・依存の自動更新）の禁止も変わらず、ランのエージェントに認めないことは行の書き写しだけの場合にも及ぶと読む（Claude の読み） |
+
+この PR で当たるのは `libfuzzer-sys` の例外の 1 件と、その承認の行の 1 行だけである。順序は次のとおりで、作業を認める回答は、作業の後に得た。
+
+1. 利用者が例外を決めた（#1040 の issuecomment-7931516054。選ばれた選択肢の題「この crate だけ例外 (推奨)」は `D-2026-12-22-1` の (3)(a) による）。
+2. 決定を spec に記録した（`D-2026-12-22-1` の (3)(a)。2026-12-22 09:53 UTC）。
+3. Claude が例外と承認の行を PR #7455 に足した（同日 10:39 UTC のコミット）。この時点では、様式の禁止に反していた。
+4. 利用者が行の書き写しを認めた（同日 10:51 UTC に記録）。伺いの文は、既に書き写していることを述べていた（main が会話の伺いの文と照らした。コメントには残っていない）。
+5. 利用者が例外を足す作業を認めた（issuecomment-7950376446。同日 12:12 UTC に記録）。既に足した 1 件を含む。
+
+main（Claude）は、`deny.toml` の行の日付・決定 ID・項と、対象・期限を、spec の main（`7bf6de4`）の `D-2026-12-22-1` の (3)(a) と照合し、一致していた。人の確認ではない。spec は private なので、public の側からは決定 ID の実在を確かめられない（`exception-form.md` の限界と同じ）。これで `DPOL-20`・`ACPT-41` を満たした・確定したとは言えない（ACPT-7）。

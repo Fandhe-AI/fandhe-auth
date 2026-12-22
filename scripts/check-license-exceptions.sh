@@ -1,23 +1,25 @@
 #!/usr/bin/env bash
-# deny.toml の LGPL の例外（r-efi@=6.0.0）が効く前提を `cargo metadata --locked --all-features` と Cargo.lock で確かめる（TASK-673 (3/6)・DPOL-22・DPOL-24）。
+# deny.toml の例外（r-efi@=6.0.0 の LGPL と libfuzzer-sys@=0.4.13 の NCSA）が効く前提を `cargo metadata --locked --all-features` と Cargo.lock で確かめる（TASK-673 (3/6)・TASK-680 2/6・DPOL-22・DPOL-24）。
 # 呼び出し元: `make license-exceptions`。CI へは scripts/lint.sh（`make lint`・lint ジョブ）から呼ばれる。検査を外す引数・環境変数は作らない（DPOL-30〜32）。
 # 根拠: 利用者の決定（2026-12-19。AI レビューの P1 への対応の伺い。spec の D-2026-12-19-14 の (3) に記録済み）。cargo-deny の例外は名前と版だけを見るため、
 #       出所の差し替え（git・path・[patch]）や式の変化（単独 LGPL）を cargo deny 単独では止められない。ここで補う。
 #
-# 規則（Claude の読み・案で〔提案〕・暫定。決めるのは人。ACPT-7）。対象は deny.toml の例外の対象の package（名前 r-efi）を全部:
-#   L1 版が例外の版（6.0.0）と一致しない（ビルドメタデータ付き 6.0.0+x も不一致）。
+# 規則（Claude の読み・案で〔提案〕・暫定。決めるのは人。ACPT-7）。対象は deny.toml の例外の対象の package（名前 r-efi・libfuzzer-sys）を全部:
+#   L1 版が例外の版（6.0.0・0.4.13）と一致しない（ビルドメタデータ付き 6.0.0+x も不一致）。
 #   L2 source が crates.io の registry でない（git・path・[patch] での差し替えは source が変わる）。
-#   L3 license が `MIT OR Apache-2.0 OR LGPL-2.1-or-later` の 3 項だけの OR でない（順序の違いは許す。AND・別の項・欠落・license_file だけ・括弧は違反）。
+#   L3 license が r-efi では `MIT OR Apache-2.0 OR LGPL-2.1-or-later` の 3 項だけの OR でない（順序の違いは許す。AND・別の項・欠落・license_file だけ・括弧は違反）。
+#      libfuzzer-sys では `(MIT OR Apache-2.0) AND NCSA` との完全一致でない。
+#   M1 libfuzzer-sys が crates/trial-deps/fuzz 以外の検査する workspace（metadata か Cargo.lock）にある（例外の理由は fuzz の道具に限る）。
 #   K1〜K3 Cargo.lock の同じ package で、版・source・checksum（64 桁の 16 進）が合わない。
-#   D1〜D6 deny.toml の例外が r-efi@=6.0.0・LGPL-2.1-or-later だけの 1 件でない（増えた・形が変わった・allow や clarify に LGPL が入った・
-#          コメント以外の行にバックスラッシュがある。"\u004cGPL…" の形の逃げを塞ぐ）。
+#   D1〜D6・D9 deny.toml の例外が r-efi@=6.0.0・LGPL-2.1-or-later と libfuzzer-sys@=0.4.13・NCSA の 2 件だけでない（増えた・減った・形が変わった・
+#          allow や clarify に LGPL〔D4〕・NCSA〔D9〕が入った・コメント以外の行にバックスラッシュがある。"\u004cGPL…" の形の逃げを塞ぐ）。
 #   D7・D8 deny.toml の [licenses] の節の想定外の行（allow の複数行の形・confidence-threshold 以外のキー・別の licenses の見出し・節の外の licenses の語）が D7、
 #          allow に既知の一覧（KNOWN_ALLOW）に無い項目があれば D8、allow の配列が閉じない形・配列中の見出しは ID を出さず 2 で止まる。allow の行が無い・2 つ以上ある形も D7。削除・並べ替えと confidence-threshold の値は見ない。
 #          [bans] の skip 系・[advisories] の ignore はこの検査の対象外（期限は make deny-expiry）。
 #   E1 cargo-deny が自動で読む別の例外のファイル（deny.exceptions.toml・.deny.exceptions.toml・.cargo/deny.exceptions.toml）がある。検査する workspace のディレクトリから
 #      リポジトリのルートまでの各ディレクトリで、存在だけで違反にする（未追跡・シンボリックリンク・ディレクトリも含む）。cargo-deny 0.19.8 は --config を渡しても、
 #      manifest のディレクトリとその上位の全てのディレクトリにあるこの 3 つの名前を読む（実行で確かめた。リポジトリの外の上位は見ない）。
-# r-efi が依存に 1 つも無いときは合格（例外は使われないだけで、緩みにならない。無いことは情報として出す）。
+# 例外の対象が依存に 1 つも無いときは合格（例外は使われないだけで、緩みにならない。無いことは情報として出す）。
 # 範囲: ルートの workspace と crates/trial-deps/fuzz（別 workspace）。git が追跡する Cargo.lock（.agents/ の見本を除く）がこの 2 つ以外にあれば検査不能（2）。
 # 毎回、先に自己試験を流す。出力は規則名・crate 名・版・件数だけ（license・source・パスは出さない。ただし E1 は固定の 3 つの名前の相対パスを出す）。
 # 限界: `cargo deny` 単独の実行では例外がそのまま効く（この検査は make lint の中で並べて見る）。.cargo/config の source 置換（vendoring 等）の出所の置換は metadata に出ず見えない（式が変われば
@@ -38,6 +40,13 @@ EXC_REGISTRY='registry+https://github.com/rust-lang/crates.io-index'
 EXC_LIC_A="MIT"
 EXC_LIC_B="Apache-2.0"
 EXC_LIC_C="LGPL-2.1-or-later"
+# 2 件目の例外（NCSA）。式は完全一致で、この package は EXC2_WS 以外の workspace に現れてはならない。
+EXC2_NAME="libfuzzer-sys"
+EXC2_VER="0.4.13"
+EXC2_CRATE_LINE='crate = "libfuzzer-sys@=0.4.13"'
+EXC2_ALLOW_LINE='allow = ["NCSA"]'
+EXC2_LICENSE="(MIT OR Apache-2.0) AND NCSA"
+EXC2_WS="crates/trial-deps/fuzz"
 # [licenses] allow の既知の項目（DPOL-22 の許可リスト。| 区切り）。足すときは人の承認・記録（DPOL-20・DPOL-22）と同じ PR で直す。
 KNOWN_ALLOW="MIT|Apache-2.0|Apache-2.0 WITH LLVM-exception|Unicode-3.0|BSD-3-Clause|ISC|BSD-2-Clause|MPL-2.0|BSL-1.0|CDLA-Permissive-2.0|Zlib"
 # 検査する workspace（ルートからの相対）。Cargo.lock の一覧と合わなければ 2。
@@ -55,15 +64,18 @@ pipe_ok() {
 # judge_meta <metadata.json>: 違反を 1 行ずつ（L1〜L3 <name> <version>）出す。JSON が壊れている・package が 0 件なら 2。
 judge_meta() {
   jq -r --arg name "${EXC_NAME}" --arg v "${EXC_VER}" --arg src "${EXC_REGISTRY}" \
-    --arg a "${EXC_LIC_A}" --arg b "${EXC_LIC_B}" --arg c "${EXC_LIC_C}" '
+    --arg a "${EXC_LIC_A}" --arg b "${EXC_LIC_B}" --arg c "${EXC_LIC_C}" \
+    --arg name2 "${EXC2_NAME}" --arg v2 "${EXC2_VER}" --arg lic2 "${EXC2_LICENSE}" '
     def ver: (.version | tostring | gsub("[^A-Za-z0-9.+-]"; "?"));
     if ((.packages | type) != "array") or ((.packages | length) == 0) then error("no packages") else . end
-    | .packages[] | select(.name == $name)
-    | (if .version != $v then "L1 \(.name) \(ver)" else empty end),
+    | .packages[] | select(.name == $name or .name == $name2)
+    | (if .version != (if .name == $name then $v else $v2 end) then "L1 \(.name) \(ver)" else empty end),
       (if .source != $src then "L2 \(.name) \(ver)" else empty end),
-      (if ((.license | type) == "string")
-          and (.license | test("^[A-Za-z0-9.+-]+ OR [A-Za-z0-9.+-]+ OR [A-Za-z0-9.+-]+$"))
-          and (((.license | split(" ")) | [.[0], .[2], .[4]] | sort) == ([$a, $b, $c] | sort))
+      (if (if .name == $name
+          then ((.license | type) == "string")
+            and (.license | test("^[A-Za-z0-9.+-]+ OR [A-Za-z0-9.+-]+ OR [A-Za-z0-9.+-]+$"))
+            and (((.license | split(" ")) | [.[0], .[2], .[4]] | sort) == ([$a, $b, $c] | sort))
+          else .license == $lic2 end)
       then empty else "L3 \(.name) \(ver)" end)' "$1" 2>/dev/null | sort -u
   local -a ps=("${PIPESTATUS[@]}")
   pipe_ok "${ps[@]}" || return 2
@@ -71,14 +83,14 @@ judge_meta() {
 
 # judge_lock <Cargo.lock>: 違反を 1 行ずつ（K1〜K3 <name> <version>）出す。package が 1 つも読めなければ 2。
 judge_lock() {
-  awk -v name="${EXC_NAME}" -v ver="${EXC_VER}" -v src="${EXC_REGISTRY}" '
+  awk -v name="${EXC_NAME}" -v ver="${EXC_VER}" -v name2="${EXC2_NAME}" -v ver2="${EXC2_VER}" -v src="${EXC_REGISTRY}" '
     function san(s) { gsub(/[^A-Za-z0-9.+-]/, "?", s); return s }
     function val(s) { sub(/^[a-z]+ = "/, "", s); sub(/"[ \t]*$/, "", s); return s }
     function flush() {
       if (inpkg && nm != "") {
         total++
-        if (nm == name) {
-          if (vr != ver) print "K1 " nm " " san(vr)
+        if (nm == name || nm == name2) {
+          if (vr != (nm == name ? ver : ver2)) print "K1 " nm " " san(vr)
           if (sr != src) print "K2 " nm " " san(vr)
           if (length(ck) != 64 || ck !~ /^[0-9a-f]+$/) print "K3 " nm " " san(vr)
         }
@@ -95,29 +107,53 @@ judge_lock() {
   pipe_ok "${ps[@]}" || return 2
 }
 
-# judge_deny <deny.toml>: 違反を 1 行ずつ（D1〜D6）出す。コメント行・空行は読まない。読めなければ 2。
+# judge_deny <deny.toml>: 違反を 1 行ずつ（D1〜D6・D9）出す。コメント行・空行は読まない。読めなければ 2。
+# 例外の塊は「crate の行・allow の行」の 2 行が既知の 2 件のどちらかと完全一致し、各 1 回だけ現れることを求める（順序は問わない）。
 judge_deny() {
   [ -r "$1" ] || return 2
-  awk -v crate="${EXC_CRATE_LINE}" -v allow="${EXC_ALLOW_LINE}" '
+  awk -v crate1="${EXC_CRATE_LINE}" -v allow1="${EXC_ALLOW_LINE}" -v crate2="${EXC2_CRATE_LINE}" -v allow2="${EXC2_ALLOW_LINE}" '
+    function flush() {
+      if (!inblk) return
+      if (nb == 2 && b[1] == crate1 && b[2] == allow1) seen1++
+      else if (nb == 2 && b[1] == crate2 && b[2] == allow2) seen2++
+      else other++
+      inblk = 0
+    }
     /^[ \t]*#/ || /^[ \t]*$/ { next }
     {
       line = $0
       gsub(/^[ \t]+/, "", line); gsub(/[ \t]+$/, "", line)
       if (line ~ /LGPL/) lgpl++
+      if (line ~ /NCSA/) ncsa++
       if (line ~ /clarify/) print "D5"
       if (index(line, "\\") > 0) print "D6"
-      if (line == "[[licenses.exceptions]]") { hdr++; inblk = 1; nb = 0; next }
+      if (line == "[[licenses.exceptions]]") { flush(); hdr++; inblk = 1; nb = 0; next }
       if (line ~ /exceptions/) print "D2"
-      if (line ~ /^\[/) { inblk = 0; next }
+      if (line ~ /^\[/) { flush(); next }
       if (inblk) b[++nb] = line
     }
     END {
-      if (hdr != 1) print "D1"
-      if (hdr == 1 && (nb != 2 || b[1] != crate || b[2] != allow)) print "D3"
+      flush()
+      if (hdr != 2) print "D1"
+      if (other > 0 || seen1 != 1 || seen2 != 1) print "D3"
       if (lgpl != 1) print "D4"
+      if (ncsa != 1) print "D9"
     }' "$1" | sort -u
   local -a ps=("${PIPESTATUS[@]}")
   pipe_ok "${ps[@]}" || return 2
+}
+
+# judge_scope <workspace> <metadata.json> <Cargo.lock>: EXC2_WS 以外の workspace に EXC2_NAME があれば M1 を出す。読めなければ 2。
+judge_scope() {
+  local n m
+  [ "$1" != "${EXC2_WS}" ] || return 0
+  n="$(jq -r --arg name "${EXC2_NAME}" '[.packages[] | select(.name == $name)] | length' "$2" 2>/dev/null)" || return 2
+  m="$(awk -v line="name = \"${EXC2_NAME}\"" '$0 == line { n++ } END { print n + 0 }' "$3" 2>/dev/null)" || return 2
+  case "${n}:${m}" in
+    0:0) ;;
+    *[!0-9:]* | :* | *:) return 2 ;;
+    *) printf 'M1 %s\n' "${EXC2_NAME}" ;;
+  esac
 }
 
 # judge_licenses <deny.toml>: [licenses] の節の想定外の行（D7）と allow の既知でない項目（D8）を出す。拒否を既定にし、認める形だけを列挙する。
@@ -262,6 +298,17 @@ selftest() {
   rc=0
   judge_meta "${WORK}/m.json" >/dev/null || rc=$?
   expect S19 2 "" "${rc}" ""
+  # judge_meta（2 件目の例外）: 版・出所・式の一致
+  local N="${EXC2_LICENSE}"
+  mexpect S71 0 "" "$(pkj libfuzzer-sys 0.4.13 "${T}" "${N}")"
+  mexpect S72 0 "L1 libfuzzer-sys 0.4.14" "$(pkj libfuzzer-sys 0.4.14 "${T}" "${N}")"
+  mexpect S73 0 "L1 libfuzzer-sys 0.4.13+x" "$(pkj libfuzzer-sys "0.4.13+x" "${T}" "${N}")"
+  mexpect S74 0 "L2 libfuzzer-sys 0.4.13" "$(pkj libfuzzer-sys 0.4.13 "git+https://example.invalid/x#abc" "${N}")"
+  mexpect S75 0 "L2 libfuzzer-sys 0.4.13" "$(pkj libfuzzer-sys 0.4.13 "null" "${N}")"
+  mexpect S76 0 "L3 libfuzzer-sys 0.4.13" "$(pkj libfuzzer-sys 0.4.13 "${T}" "NCSA")"
+  mexpect S77 0 "L3 libfuzzer-sys 0.4.13" "$(pkj libfuzzer-sys 0.4.13 "${T}" "(MIT OR Apache-2.0) AND NCSA AND GPL-3.0-only")"
+  mexpect S78 0 "L3 libfuzzer-sys 0.4.13" "$(pkj libfuzzer-sys 0.4.13 "${T}" "MIT OR Apache-2.0 OR NCSA")"
+  mexpect S79 0 "L3 libfuzzer-sys 0.4.13" "$(pkj libfuzzer-sys 0.4.13 "${T}" "null")"
   # judge_lock（K）
   lexpect S20 0 "" "$(lockpkg r-efi 6.0.0 "${T}" "${CK}")"
   lexpect S21 0 "K2 r-efi 6.0.0" "$(lockpkg r-efi 6.0.0 "git+https://example.invalid/x#abc" "${CK}")"
@@ -270,19 +317,67 @@ selftest() {
   lexpect S24 0 "K1 r-efi 6.0.1" "$(lockpkg r-efi 6.0.1 "${T}" "${CK}")"
   lexpect S25 0 "" "$(lockpkg serde 1.0.0 "${T}" "${CK}")"
   lexpect S26 2 "" ""
-  # judge_deny（D）: 正しい形・増えた例外・形の変化・allow や clarify への LGPL
-  base=$'[licenses]\nallow = [\n    "MIT",\n]\n\n# note\n[[licenses.exceptions]]\ncrate = "r-efi@=6.0.0"\nallow = ["LGPL-2.1-or-later"]\n\n[bans]\nwildcards = "deny"'
+  lexpect S80 0 "" "$(lockpkg libfuzzer-sys 0.4.13 "${T}" "${CK}")"
+  lexpect S81 0 "K1 libfuzzer-sys 0.4.14" "$(lockpkg libfuzzer-sys 0.4.14 "${T}" "${CK}")"
+  lexpect S82 0 $'K2 libfuzzer-sys 0.4.13\nK3 libfuzzer-sys 0.4.13' "$(lockpkg libfuzzer-sys 0.4.13 - -)"
+  # judge_deny（D）: 正しい形・増えた／減った例外・形の変化・allow や clarify への LGPL・NCSA
+  local b1 b2 bh bt
+  bh=$'[licenses]\nallow = [\n    "MIT",\n]\n\n# note'
+  b1=$'[[licenses.exceptions]]\ncrate = "r-efi@=6.0.0"\nallow = ["LGPL-2.1-or-later"]'
+  b2=$'[[licenses.exceptions]]\ncrate = "libfuzzer-sys@=0.4.13"\nallow = ["NCSA"]'
+  bt=$'[bans]\nwildcards = "deny"'
+  base="${bh}"$'\n'"${b1}"$'\n\n'"${b2}"$'\n\n'"${bt}"
   dexpect S27 0 "" "${base}"
-  dexpect S28 0 $'D1\nD4' "${base}"$'\n\n[[licenses.exceptions]]\ncrate = "other"\nallow = ["LGPL-2.1-or-later"]'
-  dexpect S29 0 "D1" "${base}"$'\n[[licenses.exceptions]]\ncrate = "x"\nallow = ["MIT"]'
+  dexpect S28 0 $'D1\nD3\nD4' "${base}"$'\n\n[[licenses.exceptions]]\ncrate = "other"\nallow = ["LGPL-2.1-or-later"]'
+  dexpect S29 0 $'D1\nD3' "${base}"$'\n[[licenses.exceptions]]\ncrate = "x"\nallow = ["MIT"]'
   dexpect S30 0 "D3" "${base/@=6.0.0/@6.0.0}"
   dexpect S31 0 "D3" "${base/@=6.0.0/}"
   dexpect S32 0 "D3" "${base/'allow = ["LGPL-2.1-or-later"]'/'allow = ["LGPL-2.1-or-later", "GPL-3.0-only"]'}"
   dexpect S33 0 "D4" "${base/'    "MIT",'/'    "MIT",
     "LGPL-2.1-or-later",'}"
-  dexpect S34 0 "D1" "${base/'[[licenses.exceptions]]'/'# [[licenses.exceptions]]'}"
+  dexpect S34 0 $'D1\nD3' "${base/'[[licenses.exceptions]]'/'# [[licenses.exceptions]]'}"
   dexpect S35 0 $'D2\nD5' "${base}"$'\n[[licenses.clarify]]\ncrate = "r-efi"\nexpression = "MIT"\n[licenses.exceptions]'
   dexpect S36 0 "D2" "${base}"$'\n[licenses]\nexceptions = []'
+  dexpect S83 0 "" "${bh}"$'\n'"${b2}"$'\n\n'"${b1}"$'\n\n'"${bt}"
+  dexpect S84 0 $'D1\nD3\nD9' "${bh}"$'\n'"${b1}"$'\n\n'"${bt}"
+  dexpect S85 0 $'D1\nD3\nD4' "${bh}"$'\n'"${b2}"$'\n\n'"${bt}"
+  dexpect S86 0 $'D3\nD4\nD9' "${bh}"$'\n'"${b1}"$'\n\n'"${b1}"
+  dexpect S87 0 "D3" "${base/@=0.4.13/@0.4.13}"
+  dexpect S88 0 "D3" "${base/@=0.4.13/}"
+  dexpect S89 0 "D3" "${base/'allow = ["NCSA"]'/'allow = ["NCSA", "GPL-3.0-only"]'}"
+  dexpect S90 0 "D9" "${base/'    "MIT",'/'    "MIT",
+    "NCSA",'}"
+  dexpect S91 0 $'D1\nD3\nD9' "${base}"$'\n\n'"${b2}"
+  # crate 行と allow 行の組の取り違えは、数が全部合うので D3 だけが止める
+  local x1 x2
+  x1=$'[[licenses.exceptions]]\ncrate = "r-efi@=6.0.0"\nallow = ["NCSA"]'
+  x2=$'[[licenses.exceptions]]\ncrate = "libfuzzer-sys@=0.4.13"\nallow = ["LGPL-2.1-or-later"]'
+  dexpect S96 0 "D3" "${bh}"$'\n'"${x1}"$'\n\n'"${x2}"$'\n\n'"${bt}"
+  # judge_scope（M1）: fuzz の workspace の外に現れたら違反
+  local sm="${WORK}/s.json" sl="${WORK}/s.lock" sempty="${WORK}/s0.json" slempty="${WORK}/s0.lock" sws swant sj sk got grc
+  printf '%s\n' "$(pkj libfuzzer-sys 0.4.13 "${T}" "${N}")" | jq -cs '{packages: .}' >"${sm}"
+  printf '%s\n' "$(pkj serde 1.0.0 "${T}" "MIT")" | jq -cs '{packages: .}' >"${sempty}"
+  lockpkg libfuzzer-sys 0.4.13 "${T}" "${CK}" >"${sl}"
+  lockpkg serde 1.0.0 "${T}" "${CK}" >"${slempty}"
+  for sws in . "${EXC2_WS}"; do
+    swant="M1 libfuzzer-sys"
+    [ "${sws}" = "." ] || swant=""
+    for sj in "${sm}:${sl}" "${sm}:${slempty}" "${sempty}:${sl}"; do
+      sk="${sj#*:}"
+      grc=0
+      got="$(judge_scope "${sws}" "${sj%:*}" "${sk}")" || grc=$?
+      expect "S92-${sws}" 0 "${swant}" "${grc}" "${got}"
+    done
+    grc=0
+    got="$(judge_scope "${sws}" "${sempty}" "${slempty}")" || grc=$?
+    expect "S93-${sws}" 0 "" "${grc}" "${got}"
+  done
+  grc=0
+  judge_scope . "${WORK}/no-such-file" "${slempty}" >/dev/null || grc=$?
+  expect S94 2 "" "${grc}" ""
+  grc=0
+  judge_scope . "${sempty}" "${WORK}/no-such-file" >/dev/null || grc=$?
+  expect S95 2 "" "${grc}" ""
   rc=0
   judge_deny "${WORK}/no-such-file" >/dev/null || rc=$?
   expect S37 2 "" "${rc}" ""
@@ -449,7 +544,7 @@ licenses = 1'}"
       done
     done
   done
-  log "selftest ok (S1-S70, E1 x 72)"
+  log "selftest ok (S1-S96, E1 x 72)"
 }
 
 cleanup() { rm -rf "${WORK}" 2>/dev/null || true; }
@@ -514,7 +609,7 @@ main() {
 
   selftest
 
-  local viol="" out ws locks want have n found=0
+  local viol="" out ws locks want have n found=0 found2=0
   # deny.toml の例外の形
   out="$(judge_deny "${ROOT_DIR}/deny.toml")" || {
     log "error: cannot read deny.toml; cannot inspect"
@@ -562,25 +657,41 @@ main() {
       exit 2
     }
     found=$((found + n))
+    log "scan ${ws}: ${EXC_NAME} packages: ${n}"
+    n="$(jq -r --arg name "${EXC2_NAME}" '[.packages[] | select(.name == $name)] | length' "${WORK}/meta.json")" || {
+      log "error: cannot count ${EXC2_NAME} packages (${ws}); cannot inspect"
+      exit 2
+    }
+    found2=$((found2 + n))
+    log "scan ${ws}: ${EXC2_NAME} packages: ${n}"
+    out="$(judge_scope "${ws}" "${WORK}/meta.json" "${have}/Cargo.lock")" || {
+      log "error: cannot check where ${EXC2_NAME} appears (${ws}); cannot inspect"
+      exit 2
+    }
+    [ -z "${out}" ] || viol="${viol}[${ws}] ${out//$'\n'/ }"$'\n'
     out="$(judge_lock "${have}/Cargo.lock")" || {
       log "error: cannot read Cargo.lock (${ws}); cannot inspect"
       exit 2
     }
     [ -z "${out}" ] || viol="${viol}[${ws}] ${out//$'\n'/ }"$'\n'
-    log "scan ${ws}: ${EXC_NAME} packages: ${n}"
   done
 
   if [ -n "${viol}" ]; then
     printf '%s' "${viol}" | while read -r line; do
       log "violation: ${line}"
     done
-    log "FAIL: the LGPL exception for ${EXC_NAME}@=${EXC_VER} has no safe basis (DPOL-22, DPOL-24)"
+    log "FAIL: a license exception (${EXC_NAME}@=${EXC_VER} or ${EXC2_NAME}@=${EXC2_VER}) has no safe basis (DPOL-22, DPOL-24)"
     exit 1
   fi
   if [ "${found}" -eq 0 ]; then
     log "ok: ${EXC_NAME} is not in the dependency graph; the exception is unused (DPOL-22)"
   else
     log "ok: ${EXC_NAME} is ${EXC_VER} from crates.io with the three-way license expression (DPOL-22, DPOL-24)"
+  fi
+  if [ "${found2}" -eq 0 ]; then
+    log "ok: ${EXC2_NAME} is not in the dependency graph; the exception is unused (DPOL-22)"
+  else
+    log "ok: ${EXC2_NAME} is ${EXC2_VER} from crates.io, only in ${EXC2_WS} (DPOL-22)"
   fi
 }
 

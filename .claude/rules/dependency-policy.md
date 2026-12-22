@@ -63,13 +63,14 @@ description: >
   作るまで下の基準を手元の確認に使う。MPL-2.0 を `fandhe-backend` の許可リストに足さない条件は緩めない（DPOL-45。移管済み）。
   2026-12-19 の追記（#322。上の文は記録した時点のもので、書き換えない）: `deny.toml` は TASK-668 (1/6) で置いた。範囲は `[graph]` の `all-features = true` と `[bans]` の `rsa` の deny だけで、`[advisories]`・`[licenses]`・`[sources]` は未（例外は無い。DPOL-20）。
 - advisories・bans・licenses・sources の 4 検査と `cargo-audit` の 5 つが全て成功しない変更はマージしない（DPOL-34）。
-  CI の枠は `ci.yml` の `deps-audit`（道具の導入だけ。TASK-6 6/10）で、検査の結線は TASK-680。契約は `./github-actions.md` の「依存の検査の拡張点」。
+  CI の枠は `ci.yml` の `deps-audit`（道具の導入と 5 つの検査の実行。TASK-680 2/6 で結線）。契約は `./github-actions.md` の「依存の検査の拡張点」（移した先を指す）。
 - 依存の変更のたびと、変更が無い期間も 1 日 1 回流す。1 日 1 回は初期値で、本番の開始から 3 か月の後に見直す。新しい advisory が
   見つかったら運用の監視の警報の経路（DPOL-34 の改訂では組込み先が持つ）で運用担当（人）へ知らせる（DPOL-35）。
 - advisory DB は実行の前に 1 回だけ取得し、全ての実行に `--disable-fetch`（cargo deny）・`--no-fetch`（cargo audit）を付ける。
   `Cargo.lock` は書き換えない（DPOL-33）。使った DB の commit と取得日は、今は記録していない（下の記録の項）。
 - licenses の許可リスト: MIT・Apache-2.0・Apache-2.0 WITH LLVM-exception・Unicode-3.0・BSD-3-Clause・ISC・BSD-2-Clause・
   MPL-2.0・BSL-1.0・CDLA-Permissive-2.0・Zlib・NCSA。NCSA は `libfuzzer-sys`（`(MIT OR Apache-2.0) AND NCSA`）のために足した（許可リスト全体に足す選択〔main の読み〕。確定の範囲（QP-2 の 18 ワークスペース）は広げない。crate 限りの例外（`[[licenses.exceptions]]`）にするかは、`deny.toml`（TASK-668）を作るときに決める未定。DPOL-22 の 2026-11-20 追記・`D-2026-11-20-9`。足した後の厳格版の通過は本番の依存解決では未確認）。LGPL-2.1-or-later は `r-efi` に限った例外で、単独の LGPL は通さない（DPOL-22・DPOL-24）。
+  （→ 2026-12-22: NCSA は許可リストに足さず、`libfuzzer-sys@=0.4.13` に限った例外にする〔利用者の決定。`docs/records/task-680-deps-audit-ci.md`〕。上の文は記録した時点のもので、書き換えない）
 - 自身の crate は `license = "MIT OR Apache-2.0"` を宣言する（DPOL-26・`D-2026-10-23-8`）。
 - sources は crates.io だけ。git 依存・他の registry 0 件（DPOL-25）。
 - 例外（`ignore`・`skip`・許可の追加）には理由・期限・対象 crate の範囲を同じ場所に書く（DPOL-20）。
