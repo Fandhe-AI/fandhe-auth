@@ -211,3 +211,85 @@ git grep -nE '\$[0-9]+(::[a-z]+)? *[<>]|[<>]=? *\$[0-9]' -- crates/adapter-pg/sr
 - 節の形と「扱い」の語の使い方は Claude の案で、採否は人が決める。DB を使う試験、`make lint`・`make test` は流していない。
 
 判定: （人が記入）
+
+## 5/6 契約と変異の分担（#917）
+
+基準の commit: `c410db0d`。実行日: 2026-12-22。対象は `TASK-632`・`AUDB-44`。関連は `AUDB-4`・`AUDB-6`。
+spec は pin（`503b0ee`）を読んだ。受け入れ条件の 2 つ目の「変異が DB ごとの実装に用意され全て検知される」は**未充足**のまま残す。
+
+### 分担
+
+| もの | 置き場 |
+| --- | --- |
+| 契約 trait | `crates/core/src/db_contract/` |
+| 契約テストの本体 | `crates/db-tests/src/` |
+| 変異の枠と模擬〔モック〕の変異 | `crates/db-tests/tests/`（主に `mutation/`） |
+| PostgreSQL の実装に当てる変異 | `crates/adapter-pg/tests/` |
+| PostgreSQL の全数の実行と CI の常設 | `TASK-627`（未実施） |
+| `fandhe-db` 側の実装と実行 | 実行は組込み先（`AUDB-6` の 2026-10-30 の追記。`D-2026-10-30-1`）。`AUDB-44` の分は置き場の予定（表の下） |
+
+`AUDB-44` の 2026-12-03 の追記（`D-2026-12-03-20`）では、DB ごとの書き分けと両 DB での実行を組込み先へ移すのは置き場の予定で、受け先の確認が記録されるまで今の行の要求値は有効である。`D-2026-12-19-2` の (3)(b)(iv) が決めたのは `fandhe-db` 向けの実装の枠を作らないことで、担当の移管ではない。
+
+変異は試験の中で選び、feature・環境変数で切り替える口は置かない（`DPOL-30`〜`DPOL-32`）。
+
+### 契約と本体
+
+- 公開の `*Store` trait は 20。`crates/adapter-pg/src` に実装があるのは 16。無いのは `ExternalStore`・`IdentityLinkStore`・`PairwiseIdStore`・`RateLimitStore`。
+- `fandhe-auth-db-tests` の通常の依存は core と secret で、DB のドライバは無い。
+- `crates/db-tests/src` と `db_contract` に、feature・環境変数・DB の種別で分かれる箇所は見つからなかった。当たりは `cfg(test)` と、`dead_code` の扱いの `cfg_attr` 3 箇所だけである。
+- `run_cases` の実装名の引数は、報告に載せる名前である。
+- 同じ表の関数（`webauthn_state::cases`・`credential::cases`・`invitation::cases`・`signing_key::cases` など）を、PostgreSQL の試験と模擬の変異の両方が呼ぶ。
+- 例外: `flow_state_contract_pg.rs` は自前のケース表を使い、core の試験と手で揃えている（機械では縛っていない）。共通の本体を通る例に数えない。
+
+### 変異の置き場と検知
+
+番号と総数（38）は `02-poc-plan.md` の一覧による。区分の分け方は Claude の読みである。
+
+| 区分 | 変異 | 件数 |
+| --- | --- | --- |
+| PostgreSQL に当てた試験がある | M4-1・M4-2・M6-1・M7-1・M8-1・M11-1・M15-1・M16-1・M21-2・M22-1（相当）・M22-2（相当）・M25-1 | 12 |
+| 模擬だけ（PostgreSQL は `TASK-627`） | M1-1・M2-1・M2-2・M3-1・M3-2・M3-3・M5-1・M9-1・M10-1・M12-1・M13-1・M14-1・M14-2・M17-1・M17-2・M23-1 | 16 |
+| 番号で引ける試験が無い | M18-1・M19-1・M20-1・M20-2・M20-3・M21-1・M21-3・M24-1・M25-2・M26-1 | 10 |
+
+PostgreSQL の 12 件は、今回の実行で各試験が合格した（試験は、変異が不合格・検知になることを assert する）。判定の通り道は次のとおり。
+
+| 通り道 | 変異と試験（`crates/adapter-pg/tests/` の `*.rs`） |
+| --- | --- |
+| 共通の表を `run_cases` で流す | M4-1 `recovery_code_contract_pg`、M6-1 `invitation_contract_pg`、M21-2 `type_roundtrip_pg`、M22-1・M22-2 相当 `audit_contract_pg` |
+| `db-tests` の共通の実行・判定の関数 | M7-1 `consume_once_multiprocess_pg`、M8-1 `expiry_boundary_pg`、M11-1 `refresh_concurrent_m11_1_pg` |
+| `adapter-pg` の試験の側の判定 | M15-1 `issuance_disconnect_pg`、M16-1 `serialization_rollback_pg` |
+| 全表のダンプの走査 | M4-2 `storage_dump_m4_2_pg`、M25-1 `storage_dump_m25_1_pg` |
+
+番号の無い変異もある。`flow_state_contract_pg` の 2 操作に分けた消費も、今回の実行で合格した。
+
+### 確かめ
+
+| コマンド | 終了コードと結果 |
+| --- | --- |
+| `make db-contract` | 0（W1・G1〜G3 が 0 件） |
+| `make crate-deps`・`make lib-deps` | どちらも 0 |
+| `cargo tree -p fandhe-auth-db-tests -e normal --locked` | DB のドライバの名前の行が 0 |
+| `cargo test -p fandhe-auth-db-tests --locked --test mutation` | 0（200 passed・0 failed） |
+| `cargo test -p fandhe-auth-db-tests --locked --test audit_append_only_fake` | 0（3 passed・0 failed） |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test <上の表と flow_state> -- --ignored <試験名>` | 12 回とも 0（各 1 passed・0 failed。Docker の PostgreSQL） |
+
+流した試験名: `m4_1_is_caught_by_the_delayed_cases`・`m4_2_plain_recovery_secret_is_detected`・`m6_1_is_caught_by_the_injection_case`・
+`m7_1_state_is_detected_only_across_processes`・`m8_1_state_is_detected`・`split_read_then_write_is_detected_and_fixed_store_passes`・
+`m15_1_is_detected_by_commit_then_cut`・`audb29_rolled_back_read_is_not_success_and_m16_1_is_detected`・`m21_2_is_detected`・
+`audit_append_only_case_rejects_update_and_delete_from_app_role`・`m25_1_plain_refresh_is_detected`・
+`flow_state_contract_cases_and_split_consume_mutation_on_postgres`
+
+### 受け入れ条件との対応
+
+- 契約 trait と契約テストの本体が DB に依らず同じ: 上の走査と突き合わせの範囲では、食い違いは見つからなかった。流せた DB は PostgreSQL と模擬だけである。
+- 変異が DB ごとの実装に用意され全て検知される（`AUDB-44`）: **未充足**。PostgreSQL は模擬だけの 16 件と番号で引ける試験が無い 10 件が残り（`TASK-627`）、`fandhe-db` 側の実測は無い（実行は `AUDB-6` の 2026-10-30 の追記で組込み先。`AUDB-44` の分は置き場の予定で、今の行の要求値は有効）。
+
+### 限界と未決
+
+- 参照実装と模擬の検知は、組込み先の合格にも `AUDB-44`・`AUDB-4` の確定にも数えない（ACPT-7）。PostgreSQL の合格を `fandhe-db` が契約を満たす根拠にしない（`AUDB-6`）。
+- 走査は発見的で、人のレビュー（`TASK-83`）の代わりにならない（CG-2）。PoC-1 の 38/38 は旧構成の結果で、今の構成の実測と読まない。
+- 「番号で引ける試験が無い」は番号の検索の結果で、同じ性質を別の試験が見ている可能性は残る。
+- `TASK-628` を前提に持つタスクの扱いは未決（`D-2026-12-19-2` の (5)(c)。決める人は利用者）。
+- `make lint`・`make test` の全体は流していない。
+
+判定: （人が記入）
