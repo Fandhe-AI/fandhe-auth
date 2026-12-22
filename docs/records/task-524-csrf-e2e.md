@@ -70,3 +70,18 @@ spec・issue の本文は写さず ID で引く（`CSRF-2`・`CSRF-3`・`D-2026-
 - Firefox は geckodriver と Firefox が作業環境に無く未検証（`make e2e-firefox` で流す）。
 - 結果は〔仮想〕。実機・Safari・組込み先の本番の経路の確認に数えず、`CSRF-3` を満たしたとは書かない（ACPT-7・ACPT-8・`D-2026-12-19-11`）。
   Gate の無い構成での確認は #629 以降が担当する。
+
+## 5/8 Gate 無しサーバーと検出力（#629）
+
+- 形: 環境に `Ungated` を足した（構築時に固定。実行時の切り替え・feature・環境変数は無い）。`tests/` の中だけに置き、本番のビルド・公開 API に入れない（`CSRF-7`・`D-2026-12-19-11`）。
+- `Gated` との差は Gate の有無だけ。攻撃元のページ・Cookie の属性と照合・状態の変更は同じコードを通る。受け口の記録の分類は `Allow` と分けて `Ungated` にした。
+- 送る順は、メモの変更・他の全セッションの失効・ログアウト。ログアウトを先にすると自分のセッションが消え、後の失効が 401 になるため。
+- 合格条件: 10 回の各回は新しい環境と新しいブラウザのセッション。1 件ごとに、200・`Ungated`・`same-site`・Cookie 一致と状態の変化を照合し、form ごとに数える。
+  ログアウトは、その後の `/probe` で Cookie が一致しないことも条件にする。
+- 生の TCP の試験（`make test`）: 同じ要求が `Gated` で 403・状態不変、`Ungated` で 200・状態が変わること。`Ungated` でも Cookie なし・偽の Cookie は 401、`GET` は 405。
+  `cargo test -p fandhe-auth-e2e-harness --locked --test csrf_attack_env` は 19 件成功。
+- ブラウザ: `make e2e-chrome` が終了コード 0（`chrome_csrf_attack_env` は 4 件成功。対照は 3 form で計 30 件、各 form 10/10。ChromeDriver・Chromium 159.0.8154.58）。
+- 検出力の一時確認（コミットしていない）: 対照の環境を `Gated` に替えて流すと失敗した（送信 30 件・状態の変化は各 form 0 件）。
+- Firefox は geckodriver と Firefox が作業環境に無く未検証（`make e2e-firefox` で流す）。
+- Gate 無しの構成での別サイトからのブラウザ試行は流していない。
+- 結果は〔仮想〕。実機・Safari・組込み先の本番の経路の確認に数えず、`CSRF-2`・`CSRF-3` を満たしたとは書かない（ACPT-7・ACPT-8・`D-2026-12-19-11`）。

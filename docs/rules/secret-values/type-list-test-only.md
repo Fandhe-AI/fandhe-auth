@@ -86,6 +86,7 @@
 - `crates/it-harness/tests/secret_scan_collect_store.rs` の `FixedBody`（試験の非公開の型。固定の本文のバイト列を 16 進にして `SecretString` で持ち、`expose` は本文を返す直前だけ。`Debug` は実装しない。TASK-518 5/6・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
 - `crates/e2e-harness/tests/support/csrf_attack_env.rs` の `Shared`・`Resp`（試験の非公開の型。`Shared` は発行したセッション値を `SecretString` で `sessions` に持ち、`Resp` はセッション値を含む Set-Cookie の行を `SecretString` で `extra` に持つ。展開（`expose`）は送信の直前だけで、`Debug` は実装しない。TASK-524 1/8・SECR-10・SECR-29・SECR-30・SECR-32・SECR-33。試験専用の入れ物）
   2026-12-21 の追記（TASK-524 3/8）: `Gated` の環境では、始めに入れる別のセッション値も `SecretString` で `sessions` に持つ。
+  2026-12-22 の追記（TASK-524 5/8）: Gate 無しの対照の環境でも、始めの別セッション値は同じ `sessions` に `SecretString` で持つ。
 - `crates/client/src/thin_verifier/tests/confidential_hs.rs` の `ConfidentialRp`・`SharedKeyPort`（試験 module 内の非公開の型。`ConfidentialRp` は client secret を `SecretString` で持ち、`SharedKeyPort` は secret から作った照合用の接頭辞を `SecretString` で持つ。`expose` は印の組み立てと照合の直前だけ。`Debug` は実装しない。値は実行時に作るダミー。TASK-322 4/6・SECR-10・SECR-29・SECR-30・SECR-32・SECR-33。試験専用の入れ物）
 - `crates/core/src/session_value/tests.rs` の `RecordingSha`（`SecretString` で受けた入力を保持する試験専用の代替の口。試験 module 内の非公開の型。`Debug` は実装しない。TASK-213 2/8・SECR-10・SECR-29・SECR-30・SECR-33）
 - `crates/core/src/session_value/tests.rs` の `create::Fake`（`SessionRecord`〔値のハッシュだけを持ち平文の値は入らない〕を `seen` に保持する試験専用の模擬の保存先。試験 module 内の非公開の型。`Debug` は実装しない。TASK-213 3/8・SECR-10・SECR-29・SECR-32）
