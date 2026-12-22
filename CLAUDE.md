@@ -35,7 +35,7 @@ passkey・TOTP／コード／API Key は任意の別 crate、試行の制限は�
   人が判定を記録するまで足さない。既存の crate を線引きを理由に消す・移す・名前を変えるかは利用者が決める。詳細は `.claude/rules/coding-rust.md`・`.claude/rules/library-boundary.md`
 - `crates/backend` は TASK-9 の暫定の置き場（`D-2026-11-20-1`）。`interim` に最初の中身を足す前、または `fandhe-backend` への依存を足す前の
   早い方で、人が `LIB-15` の判定を記録する（`D-2026-11-20-3`）。記録するまでは、`crates/backend` のどこにも（`interim` の外も含めて）中身を足さない。最初のリリースから除く仕組みは未決（`Q-2026-11-20-1`）
-  （→ 2026-12-09: `Q-2026-11-20-1` は、spec の `D-2026-12-09-2` の (3)(P-20) に答えが出た。選ばれた選択肢は「除く。段階 1 以外のメンバーは各 Cargo.toml に publish = false を直接書く」（利用者の一括の答え「全て推奨で」（個々の問いへの答えではない。範囲は選ばれた選択肢の題と説明文まで。同 (4)(a)。記録者の読み））。この repo の各 `Cargo.toml` への反映と、`LIB-14` の操作・`TASK-714` の検査への当て方は別の作業で、この追記では行わない。上の文は記録した時点のもので、書き換えない。どの行の要求値も変わらず、規則 1 の確認の記録に当たらない（同 (4)(d)））
+  （→ 2026-12-09: `Q-2026-11-20-1` は答えが出た。追記の全文は `docs/claude-md-details.md`）
 - 判定・値の決定・例外の承認・「確定」への変更は人が行う。Claude Code は手順・仕組み・試験を作って流すところまで（ACPT-7）
 
 開発基盤（Makefile・lefthook・CI・ツール導入）の説明は [README.md](README.md) を参照する。
@@ -77,3 +77,5 @@ main の役割は **対話・計画・委譲・報告** に徹する。token を
 - `_/` は git 管理外の作業領域（計画・`.claude/` の一時作成）
 - 外部取得のスキル（`.agents/skills/`・`.claude/skills/`）は `skills-lock.json` で管理し、編集しない。改修は `contribute-skill` で upstream へ
 - `.claude/workflows/implement-issue-tree.js` は `../skills/implement-issue-tree/scripts/implement-issue-tree.js` への symlink であり、実体を直接編集しない（更新は skills-lock の追従で入る）
+- `.claude/rules/worktree.md`: worktree を作成・削除・棚卸しする前に必ず読む（`paths:` 付き。置き場は `_/worktrees/`、操作は `manage-worktrees`）
+- 開発原則: 設計・実装・レビュー・デバッグで判断に迷ったら、`dev-principles` の索引から場面に合う原則を選び、`references/<群>.md` の該当節だけを読む（本書と rules の規約が優先）

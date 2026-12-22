@@ -18,6 +18,11 @@ workspace = true
 # Cargo.lock に既存で package は増えない（rp-stub・console-stub と同じ宣言）。版の固定方針と deny.toml は TASK-668。
 # WebDriver のクライアントは std の自前（loopback 限定・同期）。HTTP クライアント・非同期ランタイムは足さない。
 # it-harness・minimal-host（TASK-716）への辺が要るときは、辺を足す段で scripts/check-crate-deps.sh の許可表を人に確かめる。
+# 2026-12-21 の追記: dev-dependencies に core を足した（tests の中だけで csrf_gate::decide を当てる。TASK-524 3/8。
+# #627 のコメントの決定で spec に記録なし。本番の依存は変えない。D-2026-12-19-11）。
 [dependencies]
 fandhe-auth-secret = { path = "../secret", version = "=0.0.1" }
 serde_json = "1"
+
+[dev-dependencies]
+fandhe-auth-core = { path = "../core" }

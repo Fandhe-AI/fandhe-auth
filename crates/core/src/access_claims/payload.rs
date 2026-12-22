@@ -6,7 +6,7 @@ use fandhe_auth_secret::SecretString;
 use std::fmt::Write as _;
 
 /// RFC 8259 の 7 節の規則で文字列を引用符つきで書く。名前と値の両方に使う（注入の防止）。
-fn write_json_string(out: &mut String, s: &str) {
+pub(crate) fn write_json_string(out: &mut String, s: &str) {
     out.push('"');
     for c in s.chars() {
         match c {

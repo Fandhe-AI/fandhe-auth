@@ -145,4 +145,15 @@ client secret（`SECR-8`・`TASK-507`）、署名鍵（`SECR-5`・`TASK-506`）�
 - 範囲外と追跡先: 作成・保存の操作と `SessionStore` は #761、照会は #762、全表のダンプ走査は #765・#766。
 - この合格は単体試験での確かめで、`SESS-2`・`SECR-1`・`SECR-34` を満たしたことにはならない（`ACPT-7`・`CG-2`）。
 
+## TASK-213 8/8（#766）認証セッションの全表ダンプの走査の実行と結果（分母 8 は変えない）
+
+- 置き場: `crates/adapter-pg/tests/session_dump_scan_pg.rs` と駆動 `tests/common/storage_dump_session.rs`（7/8。`#[ignore]` で CI の外）。
+- 実行: 2026-12-22、対象のコミット `c00b40a4`。`cargo test -p fandhe-auth-adapter-pg --locked --test session_dump_scan_pg -- --include-ignored --nocapture`。終了コード 0、`2 passed; 0 failed; 0 ignored`。
+- 要約（この実行の値）: `exit: 0`。対照 `passed=true raw=1/1 variants=3/3 negatives=2/2`。`stages=1 needles=23246 bytes=229159`（ダンプの全バイト）、面は `db-dump` 1 件。形の一致は Raw 0・Base64 0・Base64Url 0・Hex 0。`detail=0 wrapped=0 jwt=0 unscannable=0`。
+- 流した範囲: 発行 1,000 件を 200 件ずつの 5 群（使用と再認証・失効・期限切れ・本人単位の失効・手つかず）。1 件につき提示値と復号前の 32 バイトの 2 つを登録する。
+- 空振りでないことの根拠（試験の assert の通過）: ダンプの表の集合がカタログと一致し、手つかずの 1 件の行の鍵がダンプにある。走査の後に平文・base64・16 進・生のバイトを入れた表を足した 2 回目の走査は、その値を検出して終了コード 1 になる（2 回目の要約は印字されない）。
+- 限界: 値は core の発行と同じ形を試験側で作り、core の発行関数は通らない。期限切れは `now_ms` で起こす。組込み先のストレージの走査の代わりにならない。値と `SessionId` の関係は未決のまま（決める人は利用者）。
+- 未検証: `make it-db` 全体は流していない。
+- この合格は〔仮想〕の参照実装での確かめで、`SESS-2`・`SECR-1`・`SECR-34` を満たした・確定にしたことにはならない。親 #758 の成果物が spec とそろうかの判定は人が行う（`ACPT-7`・`CG-2`）。
+
 TASK-505 の節（1/6〜）は `recovery-code-storage.md` へ移した。

@@ -252,6 +252,33 @@ fn ocl53_d4_positive_controls() {
     );
 }
 
+/// D5（`TASK-322` 6/6。`OCL-53`）: 開発の構成の入口 `new_development` が本番の行に出る数。
+/// 起動の口へ結線して `cfg(test)` を外すと落ちる。外すのは人が許可リスト（`DPOL-32`）を記録した後で、表を直す。
+fn d5(lines: &[(usize, String)]) -> Vec<usize> {
+    lines
+        .iter()
+        .filter(|(_, l)| l.contains("new_development"))
+        .map(|(n, _)| *n)
+        .collect()
+}
+
+#[test]
+fn ocl53_d5_development_entry_is_not_in_production_lines() {
+    for (rel, lines) in scan_all() {
+        let hits = d5(&lines);
+        assert!(hits.is_empty(), "D5 {} lines={hits:?}", rel.display());
+    }
+}
+
+#[test]
+fn ocl53_d5_positive_controls() {
+    let open = "pub(crate) fn new_development(v: String) -> Self {\n    Self(v)\n}\n";
+    assert_eq!(d5(&production_lines(open)).len(), 1);
+    let gated = format!("#[cfg(test)]\n{open}fn real() {{}}\n");
+    assert_eq!(d5(&production_lines(&gated)).len(), 0);
+    assert_eq!(production_lines(&gated).len(), 1);
+}
+
 fn numbered(src: &str) -> Vec<(usize, String)> {
     production_lines(src)
 }

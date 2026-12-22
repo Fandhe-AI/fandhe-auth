@@ -6,12 +6,15 @@ use fandhe_auth_adapter_pg::{
     PgRevocationStore, PgSessionStore, install_revocation_schema, install_session_schema,
 };
 use fandhe_auth_core::db_contract::{
-    Recorded, Rejection, SessionId, SessionOriginRevocation, SessionRevocation, SessionStore,
-    StoreError,
+    Recorded, Rejection, SessionId, SessionOriginRevocation, SessionRecord, SessionRevocation,
+    SessionStore, SessionValueHash, StoreError,
 };
 use fandhe_auth_db_tests::contract::{
     self,
-    session::{SessionExpirySeed, SessionPausedTouch, SessionPresentedSeed, TouchPause},
+    session::{
+        SessionExpirySeed, SessionPausedTouch, SessionPresentedSeed, SessionValueHashSource,
+        TouchPause,
+    },
 };
 use fandhe_auth_db_tests::runner::run_cases;
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
@@ -75,15 +78,28 @@ impl SessionPresentedSeed for Store {
     }
 }
 
+impl SessionValueHashSource for Store {
+    fn session_value_hash(
+        &self,
+        presented: &fandhe_auth_core::db_contract::PresentedSession,
+    ) -> SessionValueHash {
+        // SECR-16: expose はハッシュ化の直前だけ。参照実装の `authenticate_session` が引ける形（値の SHA-256）。
+        let digest = ring::digest::digest(
+            &ring::digest::SHA256,
+            presented.secret().expose().as_bytes(),
+        );
+        let mut out = [0u8; 32];
+        out.copy_from_slice(digest.as_ref());
+        SessionValueHash::new(out)
+    }
+}
+
 impl SessionStore for Store {
     fn insert_session(
         &self,
-        _record: fandhe_auth_core::db_contract::Recorded<
-            fandhe_auth_core::db_contract::SessionRecord,
-        >,
-    ) -> impl std::future::Future<Output = Result<(), fandhe_auth_core::db_contract::StoreError>> + Send
-    {
-        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+        record: Recorded<SessionRecord>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.insert_session(record)
     }
     fn authenticate_session(
         &self,
@@ -99,16 +115,14 @@ impl SessionStore for Store {
     }
     fn list_principal_sessions(
         &self,
-        _: &fandhe_auth_core::db_contract::PrincipalId,
-        _: Option<&fandhe_auth_core::db_contract::SessionId>,
-        _: i64,
-    ) -> impl std::future::Future<
-        Output = Result<
-            Vec<fandhe_auth_core::db_contract::PrincipalSessionSummary>,
-            fandhe_auth_core::db_contract::StoreError,
-        >,
+        principal: &fandhe_auth_core::db_contract::PrincipalId,
+        current: Option<&SessionId>,
+        now_ms: i64,
+    ) -> impl Future<
+        Output = Result<Vec<fandhe_auth_core::db_contract::PrincipalSessionSummary>, StoreError>,
     > + Send {
-        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+        self.inner
+            .list_principal_sessions(principal, current, now_ms)
     }
     fn touch_session(
         &self,
@@ -316,6 +330,43 @@ async fn revoked_authentication_cases_pass_on_reference_impl() {
             .await
             .expect("live count");
     assert_eq!(live, 200);
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 4 つの時刻の契約ケース（SESS-13。TASK-213 6/8）を流す。参照実装の合格で、組込み先の合格に数えない（ACPT-7）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn session_times_cases_pass_on_reference_impl() {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
+        .max_connections(4)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_session_schema(&pool).await.expect("schema");
+    install_revocation_schema(&pool).await.expect("schema");
+
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::session::session_times_cases(),
+    )
+    .await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (2, 0));
 
     pool.close().await;
     running.stop().expect("stops");

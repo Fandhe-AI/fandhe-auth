@@ -1,4 +1,4 @@
-//! TASK-584 2/8: 14 の領域の trait（と TASK-800 2/6 の `ExternalStore`、TASK-609 3/8 の `PendingAuthzStore`、TASK-751 4/8 の `IdentityLinkStore`、TASK-758 1/6 の `EnrollmentStore`）が crate の外から使える（AUDB-1）。
+//! TASK-584 2/8: 14 の領域の trait（と TASK-800 2/6 の `ExternalStore`、TASK-609 3/8 の `PendingAuthzStore`、TASK-751 4/8 の `IdentityLinkStore`、TASK-758 1/6 の `EnrollmentStore`、TASK-707 1/8 の `PairwiseIdStore`）が crate の外から使える（AUDB-1）。
 
 use fandhe_auth_core::db_contract::*;
 use fandhe_auth_core::signing_alg::SigningAlg;
@@ -535,6 +535,37 @@ impl PendingAuthzStore for Unit {
     }
 }
 
+impl PairwiseIdStore for Unit {
+    fn obtain_pairwise_sub(
+        &self,
+        _: &PairwiseSubKey,
+        _: &PairwiseSub,
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<ObtainedSub, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn find_pairwise_sub(
+        &self,
+        _: &PairwiseSubKey,
+    ) -> impl std::future::Future<Output = Result<Option<PairwiseSub>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn obtain_pairwise_sid(
+        &self,
+        _: &PairwiseSidKey,
+        _: &PairwiseSid,
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<ObtainedSid, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn find_pairwise_sid(
+        &self,
+        _: &PairwiseSidKey,
+    ) -> impl std::future::Future<Output = Result<Option<PairwiseSid>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
 fn assert_all<
     T: PrincipalStore
         + CredentialStore
@@ -554,6 +585,7 @@ fn assert_all<
         + PendingAuthzStore
         + IdentityLinkStore
         + EnrollmentStore
+        + PairwiseIdStore
         + RecoveryFlowStore,
 >() {
 }

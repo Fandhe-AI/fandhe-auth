@@ -23,6 +23,7 @@
 //! UTF-8 以外の符号化（TASK-355 の 3/6。SIGN-60。`non_utf8_encoding_tests`）: ヘッダ・ペイロードの UTF-16・UTF-32・不正な UTF-8 は `invalid_encoding`。
 //! `org_id` のポリシー（TASK-352 の 6/8。SIGN-13。`org_id_policy`・`org_id_policy_tests`。7/8 の必須の対照も同じ試験）: 本人トークンの経路は `org_id` を要求しない。
 //! 解析の panic 0 件と UTF-8 の対照（TASK-355 の 4/6。SIGN-60。`parse_panic_tests`）。
+//! `logout_token` の長さ（TASK-355 の 5/6。`SIGN-16` の関連・`RVPG-16`。`logout_token_length_tests`）: 本体の検証部は長さの上限を置かず、最悪の形の N_max 件の組を載せた Logout Token が通る。
 //! 置き場と名前は提案で、人の確認待ち（`LIB-15`・`D-2026-12-03-20`）。この型があっても
 //! SIGN-5・SIGN-6・SIGN-17 を満たしたことにはならない（ACPT-7）。
 
@@ -364,11 +365,21 @@ mod forged_alg_tests;
 #[cfg(test)]
 mod header_stage_tests;
 #[cfg(test)]
+mod id_nonce_at_hash_tests;
+#[cfg(test)]
 mod issued_typ_acceptance_tests;
 #[cfg(test)]
 mod key_mixup_tests;
 #[cfg(test)]
 mod logout_claim_set_tests;
+#[cfg(test)]
+mod logout_token_issue_tests;
+#[cfg(test)]
+mod logout_token_length_tests;
+#[cfg(test)]
+mod logout_token_resend_tests;
+#[cfg(test)]
+mod logout_token_revocation_tests;
 #[cfg(test)]
 mod non_utf8_encoding_tests;
 mod org_id_policy;

@@ -40,7 +40,7 @@ TASK-3・TASK-5 の追随は「推奨で決めた置き方」と書かれてい�
 | 試験専用 | `fandhe-auth-rp-stub`（`crates/rp-stub`） | 登録済みの自社クライアント（RP）の検証用 stub（仮称・TASK-7。本体・Plugin からは依存しない。試験専用の it-harness と、試験〔dev〕だけの load-harness が依存する。TASK-10 (3/6)・TASK-12 (5/10)。許可表の行は人の確認待ち） | 段階 1 のリリースに含めない |
 | 試験専用 | `fandhe-auth-console-stub`（`crates/console-stub`） | console の検証用 stub（仮称・TASK-8。本体・Plugin からは依存しない。試験専用の it-harness だけが依存する。TASK-10 (4/6)。許可表の行は人の確認待ち） | 同上 |
 | 試験専用 | `fandhe-auth-it-harness`（`crates/it-harness`） | 結合試験のハーネスの枠（仮称・TASK-10。本体・Plugin からは依存しない。試験専用の load-harness だけが試験〔dev〕で依存する。TASK-12 (5/10)。許可表の行は人の確認待ち） | 同上 |
-| 試験専用 | `fandhe-auth-e2e-harness`（`crates/e2e-harness`） | passkey の E2E のハーネスの枠（仮称・TASK-11。依存先は secret のみ〔セッション ID を秘密値の型で持つ。利用者の承認 2026-11-20〕。どの crate からも依存されない） | 同上 |
+| 試験専用 | `fandhe-auth-e2e-harness`（`crates/e2e-harness`） | passkey の E2E のハーネスの枠（仮称・TASK-11。依存先は secret のみ〔セッション ID を秘密値の型で持つ。利用者の承認 2026-11-20〕。2026-12-21 の追記: dev だけで core にも依存する〔TASK-524 3/8。#627 のコメントの決定で spec に記録なし〕。どの crate からも依存されない） | 同上 |
 | 試験専用 | `fandhe-auth-load-harness`（`crates/load-harness`） | 計測・集計・負荷の生成の部品（仮称・TASK-12。どの crate からも依存されない。試験〔dev〕だけ it-harness・rp-stub・secret に依存する。許可表の行は人の確認待ち） | 同上 |
 | 試験専用 | `fandhe-auth-trial-deps`（`crates/trial-deps`） | TASK-4 の依存選定の試し実装（仮称・#35。`publish = false`。どの crate からも依存しない） | 同上 |
 | 試験専用 | `fandhe-auth-adapter-pg`（`crates/adapter-pg`） | credential 登録の PostgreSQL 参照実装（仮称・TASK-587 2/4・#714 のコメントの記録による。`publish = false`。通常の依存は core と sqlx、試験で it-harness。本番の crate からは依存されず、本番の DB 実装・migration ではない〔DPOL-37・DPOL-38〕。許可表の行は人の確認待ち。2026-12-14 の追記: TASK-590 2/4・#733 で復旧コードの参照実装を足し、通常の依存に `ring`、試験の依存に secret が加わった。この 2 つは利用者の承認済み〔2026-12-14。PR #6741 のコメント〕） | 同上 |

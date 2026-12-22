@@ -3,6 +3,8 @@
 //! 保存に回すのは `SessionValueHash` だけで、平文は発行の戻り値から 1 回だけ move で渡す。
 //! 乱数は `Rng`、SHA-256 は口で受け、暗号を自作しない（`DPOL-47`・`LIB-21`・`HOST-2`）。
 //! 未決: 値・`SessionId`・系譜 ID の関係（`TASK-213`）、ハッシュ化の置き場の食い違い（`SESS-2` の追記は本体）。
+//! 要求ごとの照会の入口は `authenticate_presented_session`（TASK-213 4/8。`SESS-9`）。
+//! 再認証の時刻の記録の入口は `record_passkey_reauthentication`（TASK-213 5/8。`SESS-13`）。
 //! 名前・置き場は仮称で人の確認待ち（`LIB-15`）。型を置いただけで `SESS-2`・`SECR-34` を満たしたことにはならない（`ACPT-7`）。
 
 use core::fmt;
@@ -10,8 +12,9 @@ use core::fmt;
 use fandhe_auth_secret::SecretString;
 
 use crate::db_contract::{
-    ChangeKind, PrincipalId, Recorded, SessionLineageId, SessionRecord, SessionStore,
-    SessionValueHash, StoreError,
+    AuthenticatedSession, ChangeKind, PresentedSession, PrincipalId, Recorded, Rejection,
+    SessionLineageId, SessionReauthentication, SessionRecord, SessionStore, SessionValueHash,
+    StoreError,
 };
 use crate::dpop::base64url;
 use crate::dpop::thumbprint::Sha256Port;
@@ -140,6 +143,76 @@ pub(crate) async fn create_login_session<S: SessionStore>(
         .await
         .map_err(SessionCreateError::Store)?;
     Ok(plaintext)
+}
+
+/// 要求ごとのセッション認証の失敗。値を持たない（`SECR-23`）。外向きの拒否は 1 種類に畳むのが呼び出し側の義務（`THRT-25`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SessionAuthError {
+    /// 値が提示されていない。ストアは呼ばない。
+    Missing,
+    /// 未知・失効済み・期限切れ・本人なし（区別しない。`THRT-25`）。
+    Invalid,
+    /// ストアの失敗。認証済みとして扱わず、再試行しない（`AUDB-28`・`AUDB-30`）。
+    Store(StoreError),
+}
+
+/// 提示された値で、要求ごとに DB の行を引いて認証する（`SESS-2`・`SESS-9`・`AUDB-59`）。
+///
+/// - 前提: 呼び出し側は要求ごとに呼び、結果をキャッシュしない。値の形だけで有効と判断しない。
+/// - 戻り値: 行が引けたときだけ `Ok`。スコープは保証しないので、重要な操作は `session_authentication` で確かめる（`LIFE-29`）。
+/// - 未決: ハッシュ化の置き場、値と `SessionId` の関係（TASK-213・TASK-504）、名前と置き場（`LIB-15`）。
+///   置いただけで `SESS-2`・`SESS-9` を満たしたことにはならない（`ACPT-7`）。
+///
+/// # Errors
+///
+/// 未提示・該当なし・ストアの失敗。
+pub(crate) async fn authenticate_presented_session<S: SessionStore>(
+    store: &S,
+    presented: Option<&PresentedSession>,
+    now_ms: i64,
+) -> Result<AuthenticatedSession, SessionAuthError> {
+    let presented = presented.ok_or(SessionAuthError::Missing)?;
+    match store.authenticate_session(presented, now_ms).await {
+        Ok(Some(s)) => Ok(s),
+        Ok(None) => Err(SessionAuthError::Invalid),
+        Err(e) => Err(SessionAuthError::Store(e)),
+    }
+}
+
+/// 再認証の失敗。値を持たない（`SECR-23`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SessionReauthError {
+    /// 未知・失効済み・期限切れ（区別しない。`THRT-25`）。
+    Invalid,
+    /// ストアの失敗。更新済みと読まず、再試行しない（`AUDB-28`・`AUDB-30`）。
+    Store(StoreError),
+}
+
+/// 再認証の完了時刻を記録し、`auth_time` だけを新しくする。作成時刻と絶対期限は変えない（`SESS-13`・`SESS-18`）。
+///
+/// - 前提: UV を伴う assertion の検証の後にだけ、その完了時刻を渡して呼ぶ（`PKEY-7`）。AI・自動処理が呼ぶ経路を作らない（`HAPR-1`・`HAPR-3`）。
+///   検証した credential の本人が `session` の本人（`session.principal()`）と一致することは呼び出し側が確かめる（この関数は確かめない。`TASK-194`）。
+/// - 呼ばない場面: 最初の passkey の登録（`PKEY-42`・`IDLK-24`）と外部ログインの step-up（`IDLK-5`・`IDLK-17`）。
+/// - 不変: 成功しても復旧セッションは通常のセッションに広がらない（`LIFE-29`）。
+/// - 未決: 記録の種別（`Issuance` は仮置き）、名前と置き場（`LIB-15`）。置いただけで `SESS-13` を満たしたことにはならない（`ACPT-7`）。
+///
+/// # Errors
+///
+/// 該当なし・ストアの失敗。
+pub(crate) async fn record_passkey_reauthentication<S: SessionStore>(
+    store: &S,
+    session: &AuthenticatedSession,
+    verified_at_ms: i64,
+) -> Result<(), SessionReauthError> {
+    let reauth = SessionReauthentication::new(session.session().clone(), verified_at_ms);
+    match store
+        .record_session_reauthentication(Recorded::new(reauth, ChangeKind::Issuance))
+        .await
+    {
+        Ok(()) => Ok(()),
+        Err(StoreError::Rejected(Rejection::Expired)) => Err(SessionReauthError::Invalid),
+        Err(e) => Err(SessionReauthError::Store(e)),
+    }
 }
 
 #[cfg(test)]

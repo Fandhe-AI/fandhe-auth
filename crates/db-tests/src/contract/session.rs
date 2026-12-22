@@ -10,11 +10,13 @@ mod authenticate;
 mod insert;
 mod race;
 mod reauth;
+mod times;
 
 pub use authenticate::{SessionPresentedSeed, revoked_authentication_cases};
 pub use insert::insertion_cases;
 pub use race::{SessionExpirySeed, SessionPausedTouch, TouchPause, revocation_race_cases};
 pub use reauth::reauthentication_cases;
+pub use times::{SessionValueHashSource, session_times_cases};
 
 use super::{StoreFuture, join_all};
 use crate::runner::{Case, CaseFuture};
