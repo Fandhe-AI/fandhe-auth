@@ -164,7 +164,7 @@ spec・issue の本文は写さず ID で引く（`CSRF-2`・`CSRF-3`・`D-2026-
 | 同一サイトの別 origin（`CSRF-2`） | `csrf_same_site_attack_rejected_fifty_runs` | 3 form × 50 回が全て 403・状態の変化 0 | 通った | 未実行（未検証） |
 | 別サイト（`CSRF-3`） | `csrf_cross_site_attack_rejected_fifty_runs` | 3 form × 50 回が全て 403・状態の変化 0 | 通った | 未実行（未検証） |
 | 検出力（Gate 無し） | `csrf_same_site_attack_succeeds_ungated_ten_runs` | form ごとに 10/10 で状態が変わる | 通った | 未実行（未検証） |
-| 陽性対照（素の form） | `csrf_same_origin_form_succeeds_ten_runs` | 失効・ログアウトが各 10 回成功・403 は 0 | 通った | 未実行（未検証） |
+| 陽性対照（素の form。`CSRF-6`） | `csrf_same_origin_form_succeeds_ten_runs` | 失効・ログアウトが各 10 回成功・403 は 0 | 通った | 未実行（未検証） |
 | 陽性対照（JSON。`CSRF-6`） | `csrf_same_origin_json_succeeds_ten_runs` | 名前変更が 10 回成功・403 は 0 | 通った | 未実行（未検証） |
 
 残り:
