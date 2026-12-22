@@ -1,0 +1,5 @@
+# `test-hooks` の契約（`.claude/rules/makefile.md` の「ターゲットの契約」の表から移した原文）
+
+移し元: `.claude/rules/makefile.md` の「ターゲットの契約」の表の `test-hooks` の行の 3 列目（context 予算）。要約・言い換えはしていない。
+
+一時 git リポジトリで検証し作業ツリーを変更しない。依存は bash + git が基本で、part 7（crate-deps）と part 12（lib-deps）と part 22（db-deps）と part 21（non-exhaustive。clippy も要る）だけ cargo、part 13（ci-timing）と part 15（pr-base-check）だけ jq が要り（part 7 の crate-deps の試験と part 12・13・15・21・22 は、無ければローカルは TAP の `# SKIP`、CI では失敗。part 12 と part 22 の作業場所は repo の `target/` の下）、part 16（ci-needs）は script 本体が bash・awk・sort・comm・uniq・grep・cut・head・tr・wc・od・dirname・basename を使う（試験の準備は sed・cp・ln・chmod 等も使う）（part 16 に skip の経路は無く、道具が無ければ script が 2 を返す）。CI の `test-hooks` ジョブと同一
