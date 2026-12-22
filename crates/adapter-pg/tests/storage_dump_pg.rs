@@ -8,7 +8,7 @@ mod common;
 
 use common::storage_dump::{PER_KIND, dump_tables, run_all, scan_dump};
 use common::storage_dump_recovery::TOTAL_CODES;
-use common::{rand_secret, sha256};
+use common::{base64url, rand_secret, sha256};
 use fandhe_auth_it_harness::scan_registry::RegistryKind;
 use fandhe_auth_it_harness::secret_scan::Form;
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
@@ -267,19 +267,6 @@ async fn full_dump_after_use_consume_revoke_expire() {
 
     pool.close().await;
     running.stop().expect("stops");
-}
-
-/// 依存を足さないための最小の base64url（パディングなし）。
-fn base64url(input: &[u8]) -> String {
-    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = String::new();
-    for chunk in input.chunks(3) {
-        let n = chunk.iter().fold(0u32, |a, b| (a << 8) | u32::from(*b)) << (8 * (3 - chunk.len()));
-        for i in 0..=chunk.len() {
-            out.push(char::from(A[((n >> (18 - 6 * i)) & 63) as usize]));
-        }
-    }
-    out
 }
 
 /// Docker なしで、復旧コードの秘密部・全体・base64url の形を検出し、SHA-256 の 16 進と識別部だけでは検出しない（TASK-505 4/6）。

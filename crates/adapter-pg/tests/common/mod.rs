@@ -17,6 +17,7 @@ pub mod refresh;
 pub mod serializable;
 pub mod storage_dump;
 pub mod storage_dump_recovery;
+pub mod storage_dump_session;
 pub mod transfer_source;
 
 use std::collections::hash_map::RandomState;
@@ -34,4 +35,17 @@ pub fn sha256(value: &str) -> Vec<u8> {
     ring::digest::digest(&ring::digest::SHA256, value.as_bytes())
         .as_ref()
         .to_vec()
+}
+
+/// 依存を足さないための最小の base64url（パディングなし）。
+pub fn base64url(input: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::new();
+    for chunk in input.chunks(3) {
+        let n = chunk.iter().fold(0u32, |a, b| (a << 8) | u32::from(*b)) << (8 * (3 - chunk.len()));
+        for i in 0..=chunk.len() {
+            out.push(char::from(A[((n >> (18 - 6 * i)) & 63) as usize]));
+        }
+    }
+    out
 }

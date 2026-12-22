@@ -9,6 +9,9 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::session_times_cases`（2 件）と試験の準備専用の `SessionValueHashSource` を追加した（`TASK-213` 6/8・`SESS-13`・`LIB-12`）。
+  既存の表と trait は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
+  移行: 認証セッションの保存を実装する側は、新しい表を流すなら `SessionValueHashSource` を実装する（既定の実装は無い）。流さなければ変更は不要。
 - `fandhe-auth-core` に `csrf_gate`（`decide`・`CsrfGatePolicy`・`CsrfGatePolicyError`・`CsrfGateRequest`・`CsrfGateDecision`）を公開した（`TASK-524` 3/8・`CSRF-1`。#627 のコメントの決定で、spec に記録なし）。名前は仮称で人の確認待ち。互換を保つ追加で、破壊的変更ではない。`CsrfGateDecision`・`CsrfGatePolicyError` は `non_exhaustive`。
 - **破壊的変更**: `fandhe-auth-core` の `DeviceRequestStore` に `insert_unique_user_code`（必須のメソッド。既定の実装は置かない）、運び手の型 `UserCodeHmac`、拒否の種類 `Rejection::Collision` を追加した（`TASK-504` 4/8・`DGRT-23`・`SECR-34`・`AUDB-44`。名前は仮称で人の確認待ち）。
   `DeviceRequestStore` を実装する側は `insert_unique_user_code` の実装が要る（権限を緩める既定の実装を置かない。`HOST-23`）。有効な要求の間の HMAC の一意性を DB の制約で守り、違反を `Collision` に分類して返す。
