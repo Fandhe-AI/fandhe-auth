@@ -11,7 +11,7 @@
 
 - **破壊的変更**: `fandhe-auth-db-tests` に `contract::audit::copy`（`copy_cases`〔3 件〕と、試験の確認専用の `AuditCopyTamperProbe`・`AuditCopyRewriteScope`）を追加した（`TASK-499` 5/6・`AAUD-29`・`LIB-12`）。
   既存の表と trait は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
-  移行: 監査の写しの照合を実装する側は、新しい表を流すなら `AuditCopyTamperProbe` を実装する（既定の実装は無い）。流さなければ変更は不要。
+  移行: 監査の写しの照合を実装する側は、新しい表を流すなら `AuditCopyTamperProbe` を実装する（既定の実装は無い）。factory はケースごとに、監査の行も写しも空の保存先を返す。流さなければ変更は不要。
 - **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::session_times_cases`（2 件）と試験の準備専用の `SessionValueHashSource` を追加した（`TASK-213` 6/8・`SESS-13`・`LIB-12`）。
   既存の表と trait は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
   移行: 認証セッションの保存を実装する側は、新しい表を流すなら `SessionValueHashSource` を実装する（既定の実装は無い）。流さなければ変更は不要。

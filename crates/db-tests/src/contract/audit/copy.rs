@@ -44,6 +44,9 @@ pub trait AuditCopyTamperProbe: Send + Sync {
 
 /// 照合の受け口のケース表。[0] 書き換えなし [1] 行の欄だけの書き換え [2] 補助の値も含む書き換え。
 /// 0 件の照合を合格にしない（AUDB-6）。
+///
+/// 前提: factory はケースごとに、監査の行も写しも空の保存先を返す。3 件は同じ `(kind, at_ms)` の行を追記するため、
+/// 保存先を共有して前のケースの行が残ると、件数が合わず、書き換える行も 1 行に決まらない。
 pub fn copy_cases<S: AuditStore + AuditCopyReconciler + AuditCopyTamperProbe>() -> Vec<Case<S>> {
     vec![
         Case {
