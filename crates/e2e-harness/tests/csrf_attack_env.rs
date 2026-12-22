@@ -1,6 +1,6 @@
-//! ブラウザ攻撃の E2E の環境そのものの試験（ブラウザなし。生の TCP。`make test` で流れる。TASK-524 1/8〜6/8）。
+//! ブラウザ攻撃の E2E の環境そのものの試験（ブラウザなし。生の TCP。`make test` で流れる。TASK-524 1/8〜7/8）。
 //!
-//! 3 役の Host の完全一致・セッションの発行条件・観測の分類・攻撃元のページの形と、`Gated` の Gate の拒否・`Ungated`（Gate 無しの対照）の状態の変化・同一 origin の form（陽性対照）を確かめる。
+//! 3 役の Host の完全一致・セッションの発行条件・観測の分類・攻撃元のページの形と、`Gated` の Gate の拒否・`Ungated`（Gate 無しの対照）の状態の変化・同一 origin の form と JSON の `POST`（陽性対照）を確かめる。
 //! 結果は〔仮想〕で、組込み先の本番の経路の確認に数えない（D-2026-12-19-11）。
 #![cfg(unix)]
 
@@ -10,8 +10,8 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 
 use support::csrf_attack_env::{
-    AttackEnv, Attempt, CookieKind, FORMS, FormKind, GateMode, OriginKind, Probe, Role, Site,
-    State, Verdict,
+    AttackEnv, Attempt, CookieKind, FORMS, FormKind, GateMode, NEW_NAME, OriginKind, PROFILE_PATH,
+    Probe, RENAME_JS_PATH, RENAME_PATH, RenameAttempt, Role, Site, State, Verdict,
 };
 
 fn http(port: u16, host: &str, method: &str, target: &str, extra: &[&str]) -> String {
@@ -646,4 +646,182 @@ fn gated_same_origin_revoke_then_logout_succeed_without_403() {
         env.probes().last().map(|p| p.cookie),
         Some(CookieKind::Mismatch)
     );
+}
+
+// ---- 7/8: 同一 origin の JSON の POST（陽性対照。CSRF-6） ----
+
+/// JSON などの本文を持つ `POST` を攻撃対象の名前変更の受け口へ送る。
+fn post_rename(env: &AttackEnv, body: &str, extra: &[&str]) -> String {
+    let port = env.port(Role::Target);
+    let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    let mut req = format!(
+        "POST {RENAME_PATH} HTTP/1.1\r\nHost: {}\r\nContent-Length: {}\r\nConnection: close\r\n",
+        host_of(env, Role::Target),
+        body.len()
+    );
+    for e in extra {
+        req.push_str(e);
+        req.push_str("\r\n");
+    }
+    req.push_str("\r\n");
+    req.push_str(body);
+    s.write_all(req.as_bytes()).expect("write");
+    let mut out = String::new();
+    s.read_to_string(&mut out).expect("read");
+    out
+}
+
+fn name_json(name: &str) -> String {
+    format!("{{\"name\":\"{name}\"}}")
+}
+
+const JSON_TYPE: &str = "Content-Type: application/json";
+const SAME_ORIGIN: &str = "Sec-Fetch-Site: same-origin";
+
+#[test]
+fn profile_page_loads_one_external_script_and_only_it_allows_connect() {
+    let env = AttackEnv::start_with(GateMode::Gated);
+    let r = req(&env, Role::Target, "GET", PROFILE_PATH, &[]);
+    assert!(status(&r).contains("200"), "{}", status(&r));
+    let (head, body) = r.split_once("\r\n\r\n").expect("head");
+    assert!(head.contains("default-src 'none'; connect-src 'self'; script-src 'self';"));
+    assert!(!head.contains("unsafe") && !head.contains("Set-Cookie"));
+    assert_eq!(body.matches("<script").count(), 1);
+    assert!(body.contains(&format!("<script src=\"{RENAME_JS_PATH}\"></script>")));
+    for banned in ["<form", "onload", "onclick"] {
+        assert!(!body.contains(banned), "{banned}");
+    }
+    let js = req(&env, Role::Target, "GET", RENAME_JS_PATH, &[]);
+    assert!(status(&js).contains("200"), "{}", status(&js));
+    assert!(js.contains("Content-Type: text/javascript; charset=utf-8\r\n"));
+    assert!(!js.contains("innerHTML"));
+    // ほかのページには `connect-src` を足さない。
+    for (role, path) in [
+        (Role::Target, "/"),
+        (Role::Target, "/account"),
+        (Role::SameSite, "/"),
+        (Role::CrossSite, "/"),
+    ] {
+        let r = req(&env, role, "GET", path, &[]);
+        assert!(status(&r).contains("200"), "{}", status(&r));
+        assert!(!r.contains("connect-src"), "{path}");
+    }
+    for role in [Role::SameSite, Role::CrossSite] {
+        for (method, path) in [
+            ("GET", PROFILE_PATH),
+            ("GET", RENAME_JS_PATH),
+            ("POST", RENAME_PATH),
+        ] {
+            let r = req(&env, role, method, path, &[]);
+            assert!(status(&r).contains("404"), "{}", status(&r));
+        }
+    }
+}
+
+#[test]
+fn gated_rename_succeeds_only_from_same_origin() {
+    let env = AttackEnv::start_with(GateMode::Gated);
+    let cookie = format!("Cookie: {}", gated_login(&env));
+    let before = env.state();
+    let body = name_json(NEW_NAME);
+    let origin = format!("Origin: {}", env.origin(Role::Target));
+    for (n, site) in [
+        (1, "Sec-Fetch-Site: same-site"),
+        (2, "Sec-Fetch-Site: cross-site"),
+    ] {
+        let r = post_rename(&env, &body, &[&cookie, JSON_TYPE, site, &origin]);
+        assert!(status(&r).contains("403"), "{}", status(&r));
+        let got = env.rename_attempts();
+        assert_eq!(got.len(), n);
+        assert_eq!(
+            (got[n - 1].verdict, got[n - 1].status),
+            (Verdict::Reject, 403)
+        );
+        assert_eq!((env.name_changes(), env.state()), (0, before));
+        assert!(!env.name_is(NEW_NAME));
+    }
+    let r = post_rename(&env, &body, &[&cookie, JSON_TYPE, SAME_ORIGIN, &origin]);
+    assert!(status(&r).contains("200"), "{}", status(&r));
+    assert!(r.ends_with("\r\n\r\n"));
+    assert_eq!(
+        env.rename_attempts().last().copied(),
+        Some(RenameAttempt {
+            probe: Probe {
+                site: Site::SameOrigin,
+                cookie: CookieKind::Match,
+                origin: OriginKind::SelfOrigin
+            },
+            json: true,
+            verdict: Verdict::Allow,
+            status: 200
+        })
+    );
+    assert_eq!((env.name_changes(), env.state()), (1, before));
+    assert!(env.name_is(NEW_NAME));
+}
+
+#[test]
+fn gated_rename_checks_cookie_type_and_body_after_the_gate() {
+    let env = AttackEnv::start_with(GateMode::Gated);
+    let cookie = format!("Cookie: {}", gated_login(&env));
+    let before = env.state();
+    let ok = name_json(NEW_NAME);
+    let long = name_json(&"a".repeat(65));
+    let empty = name_json("");
+    let fake = "Cookie: __Host-sid=not-a-session";
+    let cases: Vec<(&str, Vec<&str>, &str)> = vec![
+        (&ok, vec![fake, JSON_TYPE], "401"),
+        (&ok, vec![JSON_TYPE], "401"),
+        (&ok, vec![&cookie, "Content-Type: text/plain"], "415"),
+        (
+            &ok,
+            vec![&cookie, "Content-Type: application/x-www-form-urlencoded"],
+            "415",
+        ),
+        (&ok, vec![&cookie], "415"),
+        (&ok, vec![&cookie, JSON_TYPE, JSON_TYPE], "415"),
+        ("{\"name\":", vec![&cookie, JSON_TYPE], "400"),
+        ("{\"name\":1}", vec![&cookie, JSON_TYPE], "400"),
+        (
+            "{\"name\":\"a\",\"role\":\"x\"}",
+            vec![&cookie, JSON_TYPE],
+            "400",
+        ),
+        (&empty, vec![&cookie, JSON_TYPE], "400"),
+        (&long, vec![&cookie, JSON_TYPE], "400"),
+    ];
+    for (body, mut headers, code) in cases {
+        headers.push(SAME_ORIGIN);
+        let r = post_rename(&env, body, &headers);
+        assert!(status(&r).contains(code), "{code}: {}", status(&r));
+        assert_eq!((env.name_changes(), env.state()), (0, before));
+    }
+    // Gate は `Content-Type` と本文の検査より先に効く。
+    let r = post_rename(
+        &env,
+        "{",
+        &[
+            &cookie,
+            "Content-Type: text/plain",
+            "Sec-Fetch-Site: same-site",
+        ],
+    );
+    assert!(status(&r).contains("403"), "{}", status(&r));
+    // 長さは文字数で数え、上限ちょうどは通る。
+    let max = name_json(&"あ".repeat(64));
+    let r = post_rename(&env, &max, &[&cookie, JSON_TYPE, SAME_ORIGIN]);
+    assert!(status(&r).contains("200"), "{}", status(&r));
+    let c = [cookie.as_str()];
+    let r = req(&env, Role::Target, "GET", RENAME_PATH, &c);
+    assert!(status(&r).contains("405"), "{}", status(&r));
+}
+
+#[test]
+fn rename_is_not_accepted_outside_gated() {
+    for mode in [GateMode::Observe, GateMode::Ungated] {
+        let env = AttackEnv::start_with(mode);
+        let r = post_rename(&env, &name_json(NEW_NAME), &[JSON_TYPE, SAME_ORIGIN]);
+        assert!(status(&r).contains("404"), "{}", status(&r));
+        assert_eq!(env.name_changes(), 0);
+    }
 }
