@@ -111,6 +111,7 @@ mod ddl_time_columns {
         device_request::USER_CODE_COLUMN_SCHEMA,
         device_request::USER_CODE_INDEX_SCHEMA,
         enrollment::SCHEMA,
+        flow_state::SCHEMA,
         invitation::REINVITATIONS_SCHEMA,
         invitation::ATTEMPTS_SCHEMA,
         invitation::INVITATIONS_SCHEMA,
@@ -156,6 +157,52 @@ mod ddl_time_columns {
 
     fn is_time_column(name: &str) -> bool {
         name.ends_with("_ms") || name.ends_with("_at") || name.contains("_at_")
+    }
+
+    // `ALL_DDL` への足し忘れを落とす（AUDB-36）。
+    // `src/` 直下で数えるのは、名前に `SCHEMA` を含み、1 行の中に `const`・`static`（`pub`・`pub(..)` 付きも）と
+    // `&str`・`&'static str` の型を書いた宣言。型が次の行に折れた宣言・`static mut`・他の型・マクロが作る定数は数えない。
+    #[test]
+    fn all_ddl_lists_every_schema_const() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut declared = 0;
+        for entry in std::fs::read_dir(src).expect("read src") {
+            let path = entry.expect("entry").path();
+            // 下の階層ができたら、走査を広げるまで落とす。
+            let text = std::fs::read_to_string(path).expect("read source file");
+            declared += text.lines().filter(|l| declares_schema(l)).count();
+        }
+        // 件数が合っても中身が入れ替わっていないように、各要素が DDL であることを見る。
+        for ddl in ALL_DDL {
+            assert!(
+                ddl.starts_with("CREATE ") || ddl.starts_with("ALTER "),
+                "not a DDL in ALL_DDL"
+            );
+        }
+        let distinct: std::collections::HashSet<_> = ALL_DDL.iter().collect();
+        assert_eq!(distinct.len(), ALL_DDL.len(), "duplicate in ALL_DDL");
+        assert_eq!(
+            declared,
+            ALL_DDL.len(),
+            "schema consts missing from ALL_DDL"
+        );
+    }
+
+    fn declares_schema(line: &str) -> bool {
+        let mut decl = line.trim_start();
+        if let Some(rest) = decl.strip_prefix("pub") {
+            decl = match rest.strip_prefix('(') {
+                Some(r) => r.split_once(") ").map_or("", |(_, d)| d),
+                None => rest.trim_start(),
+            };
+        }
+        decl.strip_prefix("const ")
+            .or_else(|| decl.strip_prefix("static "))
+            .and_then(|d| d.split_once(": "))
+            .is_some_and(|(name, ty)| {
+                name.contains("SCHEMA")
+                    && (ty.starts_with("&str") || ty.starts_with("&'static str"))
+            })
     }
 
     #[test]

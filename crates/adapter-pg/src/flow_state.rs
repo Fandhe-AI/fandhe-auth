@@ -11,7 +11,7 @@ use sqlx::{PgPool, Row};
 
 /// 表の定義。期限は UTC ミリ秒の整数で、時刻の関数は使わない（AUDB-16・AUDB-36）。
 /// 消費の後は本体を残さず印だけを残すことを CHECK でも縛る。
-const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS flow_states (\
+pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS flow_states (\
     state_key bytea NOT NULL CHECK (octet_length(state_key) > 0), \
     expires_at_ms bigint NOT NULL, \
     payload bytea NULL, \
