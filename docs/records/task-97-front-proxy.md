@@ -89,11 +89,13 @@ V で使う製品の候補（検証用の選択で、本番の製品の決定で
 | Caddy | 同上 | 既定で受けた値を捨てて自分で設定する。信頼する範囲は `trusted_proxies` で指定 [S6] | 安全側の既定だが、負荷分散の並びを模すには上書きが要る |
 | Envoy | 同上 | `use_remote_address` と `xff_num_trusted_hops` の組み合わせで決まる [S7] | 地域型の負荷分散に近いが、設定が大きい |
 
-nginx を使う場合に明示して直すこと（事実は [S5]・[S8]）:
+nginx を使う場合に明示して直すこと（事実は [S5]・[S8]・[S12]）:
 
 - `Host` は既定で上流の名前（`$proxy_host`）に置き換わる。元の `Host` を渡す設定が要る。
 - 既定のログ形式 `combined` は要求行（クエリを含む）と `Referer` を書く。専用の形式に差し替える。
 - `error_log` は `access_log` と違い、書式を自由に指定できない（[S10]）。上流の失敗などの行には、クエリを含む要求行や `Referer` が書かれる（一般知識によるもので、未確認）。専用のアクセスログ形式だけでは「クエリを残さない」を満たすとは言えない。レベルと出力先は 2/8 で決め、出力は 7/8 で走査して確かめる（案）。
+- `proxy_redirect` の既定は `default` で、上流の応答の `Location`・`Refresh` が `proxy_pass` の URL に合うと書き換える（[S5]）。下の表の「`Location` を書き換えない」を満たすため、`proxy_redirect off` を明示する。
+- `add_header` は `always` が無いと、200・201・204・206・301・302・303・304・307・308 の応答にだけヘッダを付ける（[S12]）。HSTS（3 章）と、前段が自分で返す誤りの `no-store` には `always` を明示する。現在の階層に `add_header` があると、既定では外側の階層の指定は引き継がれない（[S12]）。
 - `proxy_ssl_verify` の既定は off。上流を https にするなら有効にする。
 - `keepalive_timeout` の既定は 75 秒、`keepalive_requests` の既定は 1,000。
 
@@ -210,3 +212,4 @@ X-Forwarded-For: <受けた値>,<クライアント>,<負荷分散>,<GFE>      �
 - [S9] [要求の分散と待ち時間](https://docs.cloud.google.com/load-balancing/docs/https/request-distribution)
 - [S10] [nginx の core の機能（error_log）](https://nginx.org/en/docs/ngx_core_module.html)
 - [S11] [外部アプリケーション負荷分散のログと監視](https://docs.cloud.google.com/load-balancing/docs/https/https-logging-monitoring)
+- [S12] [nginx の headers モジュール](https://nginx.org/en/docs/http/ngx_http_headers_module.html)
