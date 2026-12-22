@@ -124,8 +124,8 @@ impl ExpectedIssuer {
 
 /// 発行者の URL が、scheme `http`/`https`・userinfo 無し・正しい port の localhost か。
 ///
-/// 写しの元は core の `provider_profile::issuer_host_is_localhost`（URL の分解は `url_syntax`）。
-/// client は core に依存できない（`DPOL-32`・`OPRV-73`・`LIB-16`）。
+/// 写しの元は core の `provider_profile::issuer_host_is_localhost`（URL の分解は `url_syntax`。`DPOL-32`・`OPRV-73`）。
+/// client は core に依存できない（`LIB-16`）。
 /// どちらかを変えるときは、もう一方と両方の試験の値も同じ変更でそろえる。
 #[cfg(test)]
 fn issuer_host_is_localhost(iss: &str) -> bool {
