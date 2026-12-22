@@ -85,7 +85,8 @@ impl SecurityHeaders {
     /// - 名前は ASCII の大文字小文字を区別せず、値は `required_headers` と完全一致で比べる
     ///   （CSP の値はこの値の指令の並び順にも依る）。
     /// - 要るヘッダ以外は無視する。
-    /// - `Cache-Control`・`Vary`（`CSRF-24`・`UISF-36`）は検査しない。`Ok` は `UISF-36` のヘッダの要求を全て満たすことを意味しない。
+    /// - 対象外: `Cache-Control`・`Vary`（`CSRF-24`・`UISF-36`）、HSTS（`CSRF-53`）と CORS の非サポート（`CSRF-54`。どちらも `TASK-813`）、
+    ///   承認画面のスクリプト 0 個。`Ok` はこれらを満たすことを意味しない。
     ///
     /// # Errors
     ///

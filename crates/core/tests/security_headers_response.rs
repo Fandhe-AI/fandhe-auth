@@ -114,7 +114,7 @@ fn report_only_csp_does_not_count() {
     );
 }
 
-// 値が同じでも重複は拒否する。違反が複数あるときは宣言順で最初のものを返す
+// 値が同じでも違っても、名前の大文字小文字が違っても重複は拒否する。違反が複数あるときは宣言順で最初のものを返す
 #[test]
 fn duplicate_headers_fail_and_first_violation_wins() {
     let h = rules(ScreenScripting::Standard);
@@ -123,6 +123,19 @@ fn duplicate_headers_fail_and_first_violation_wins() {
         let again = observed.iter().copied().find(|(n, _)| *n == name);
         observed.extend(again);
         assert_eq!(h.check_response(&observed), Err(E::DuplicateHeader(kind)));
+
+        let lower = name.to_ascii_lowercase();
+        let mut observed = response(STD_CSP);
+        let want = observed.iter().find(|(n, _)| *n == name).map(|(_, v)| *v);
+        observed.extend(want.map(|v| (lower.as_str(), v)));
+        assert_eq!(h.check_response(&observed), Err(E::DuplicateHeader(kind)));
+
+        // 別の値を後ろ・前のどちらに足しても重複として拒否する
+        for at in [0, response(STD_CSP).len()] {
+            let mut observed = response(STD_CSP);
+            observed.insert(at, (name, "other"));
+            assert_eq!(h.check_response(&observed), Err(E::DuplicateHeader(kind)));
+        }
     }
     let mut observed = response(STD_CSP);
     observed.remove(0);
