@@ -18,6 +18,8 @@ use std::collections::HashSet;
 use std::future::Future;
 
 /// 管理者役の書き換えが届く範囲。
+///
+/// 範囲を足したとき、実装する側が網羅の誤りで気付けるよう `non_exhaustive` にしない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuditCopyRewriteScope {
     /// 行の欄だけ。
@@ -81,7 +83,6 @@ const DETAIL_REWRITTEN: AuditDetail = match AuditDetail::new("adb_detail_rewritt
 struct Rewrite {
     label: &'static str,
     original: NewAuditEntry,
-    original_kind: AuditKind,
     rewritten: NewAuditEntry,
 }
 
@@ -185,7 +186,6 @@ fn rewrites() -> Vec<Rewrite> {
         change(&mut rewritten);
         out.push(Rewrite {
             label,
-            original_kind: original.kind,
             original: original.entry(),
             rewritten: rewritten.entry(),
         });
@@ -193,7 +193,6 @@ fn rewrites() -> Vec<Rewrite> {
     }
     out.push(Rewrite {
         label: "cleared",
-        original_kind: COPY_KIND,
         original: Parts::base(at_ms).entry(),
         rewritten: NewAuditEntry::new(COPY_KIND, at_ms),
     });
@@ -201,7 +200,6 @@ fn rewrites() -> Vec<Rewrite> {
     // 見本の確認の値を使い、ほかの組と違う中身で空の行を埋める。
     out.push(Rewrite {
         label: "filled",
-        original_kind: COPY_KIND,
         original: NewAuditEntry::new(COPY_KIND, at_ms),
         rewritten: Parts::base(at_ms)
             .entry()
@@ -304,7 +302,12 @@ async fn rewrite_run<S: AuditStore + AuditCopyReconciler + AuditCopyTamperProbe>
     let mut keys = Vec::with_capacity(targets.len());
     for r in &targets {
         let key = store
-            .rewrite_audit_entry_as_admin(r.original_kind, r.original.at_ms(), &r.rewritten, scope)
+            .rewrite_audit_entry_as_admin(
+                r.original.kind(),
+                r.original.at_ms(),
+                &r.rewritten,
+                scope,
+            )
             .await
             .map_err(|_| format!("rewrite {} failed", r.label))?;
         keys.push(key);
