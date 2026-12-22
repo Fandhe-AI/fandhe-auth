@@ -55,25 +55,21 @@ impl RandomSource for CountingRandom {
     }
 }
 
-/// 固定の値を返し、入力を控える偽の SHA-256。
+/// 偽の SHA-256。64 文字の 16 進の入力を復号して返し、入力は保持しない。
+#[derive(Default)]
 struct FakeSha {
-    out: [u8; 32],
-    inputs: Mutex<Vec<Vec<u8>>>,
-}
-
-impl FakeSha {
-    fn new(out: [u8; 32]) -> Self {
-        Self {
-            out,
-            inputs: Mutex::default(),
-        }
-    }
+    calls: AtomicUsize,
 }
 
 impl Sha256Port for FakeSha {
     fn digest(&self, input: &[u8]) -> [u8; 32] {
-        self.inputs.lock().unwrap().push(input.to_vec());
-        self.out
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(input.len(), 64);
+        let mut out = [0; 32];
+        for (byte, pair) in out.iter_mut().zip(input.chunks(2)) {
+            *byte = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
+        }
+        out
     }
 }
 
@@ -232,7 +228,7 @@ fn every_request_gets_new_values() {
     const N: usize = 100;
     let starter = starter();
     let random = CountingRandom::default();
-    let sha = FakeSha::new([7; 32]);
+    let sha = FakeSha::default();
     let mut seen = HashSet::new();
     for _ in 0..N {
         let pending = starter.start(&random, &sha).unwrap().pending;
@@ -254,24 +250,27 @@ fn random_failure_at_any_value_returns_nothing() {
             fail_at,
             ..CountingRandom::default()
         };
-        let sha = FakeSha::new([0; 32]);
+        let sha = FakeSha::default();
         assert_eq!(
             starter().start(&random, &sha).unwrap_err(),
             StartRejected::RandomUnavailable,
             "{fail_at}"
         );
-        assert!(sha.inputs.lock().unwrap().is_empty());
+        assert_eq!(sha.calls.load(Ordering::SeqCst), 0);
     }
 }
 
 #[test]
 fn url_carries_each_parameter_once_and_matches_the_pending_values() {
-    let sha = FakeSha::new([0; 32]);
+    let sha = FakeSha::default();
     let started = starter().start(&CountingRandom::default(), &sha).unwrap();
     let (url, pending) = (started.redirect.expose(), &started.pending);
     assert!(url.starts_with(&format!("{ENDPOINT}?")));
     assert!(url.contains("&scope=openid%20profile&"));
-    let challenge = "A".repeat(43);
+    // 3 回目の乱数（`code_verifier`）のバイト列。偽の SHA-256 がそのまま返せば一致する。
+    let mut third = [0; 32];
+    third[7] = 3;
+    let challenge = base64url(&third);
     let expected = [
         ("response_type", "code"),
         ("client_id", "client-a"),
@@ -288,10 +287,7 @@ fn url_carries_each_parameter_once_and_matches_the_pending_values() {
     assert_eq!(pending.client_id, "client-a");
     assert_eq!(pending.redirect_uri, CALLBACK);
     assert!(!url.contains(pending.code_verifier.expose()));
-    assert_eq!(
-        *sha.inputs.lock().unwrap(),
-        [pending.code_verifier.expose().as_bytes().to_vec()]
-    );
+    assert_eq!(sha.calls.load(Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -305,7 +301,7 @@ fn configured_values_cannot_add_parameters() {
     ))
     .unwrap();
     let started = starter
-        .start(&CountingRandom::default(), &FakeSha::new([0; 32]))
+        .start(&CountingRandom::default(), &FakeSha::default())
         .unwrap();
     let params = query(started.redirect.expose());
     assert_eq!(params.len(), 8);
@@ -372,7 +368,7 @@ fn invalid_settings_are_rejected() {
 #[test]
 fn debug_output_has_no_values() {
     let started = starter()
-        .start(&CountingRandom::default(), &FakeSha::new([0; 32]))
+        .start(&CountingRandom::default(), &FakeSha::default())
         .unwrap();
     let p = &started.pending;
     let shown = format!(
