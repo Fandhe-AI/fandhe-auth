@@ -1,9 +1,10 @@
-//! Logout Token のクレームの組み立てと署名への接続（TASK-379 の 1/8。`RVPG-7`・`SIGN-1`・`SIGN-9`・`D-2026-12-19-4`）。
+//! Logout Token のクレームの組み立てと署名への接続（TASK-379 の 1/8・5/8。`RVPG-7`・`SIGN-1`・`SIGN-9`・`D-2026-12-19-4`）。
 //!
 //! 固定の 5 つ（`iss`・`sub`・`aud`・`jti`・`sid`）と固定の `events` だけを持つ閉じた型で、禁止クレームを載せる口は無い。
 //! `iat`・`exp` は送出ごとに現在時刻から作る（`RVPG-9`）。
 //! 発行と検証をつなぐ試験は `jws_verify/logout_token_issue_tests.rs`、250 人 × 4 クライアントの照合は `logout_token_revocation_tests.rs`。
 //! `jti` の重複の集計も後者の試験にある。
+//! 初回・再送・pull の送出ごとの `iat`・`exp` の試験は `jws_verify/logout_token_resend_tests.rs`。
 //! 範囲外: `jti` の本番の採番・事象への固定・`OutboxJti` からの写し（TASK-380・#1260）、
 //! 期限の長さの検査（#1256）、配送の形（#1257）。時計と乱数は読まない（DPOL-3）。
 //! この部品があっても `RVPG-7`・`RVPG-9` を満たしたことにはならない（期限の長さの既定と検査は #1256 に残る。ACPT-7）。
