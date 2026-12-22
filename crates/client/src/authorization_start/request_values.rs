@@ -117,6 +117,12 @@ pub(super) fn code_challenge(verifier: &CodeVerifier, sha256: &dyn Sha256Port) -
     base64url(&sha256.digest(verifier.expose().as_bytes()))
 }
 
+/// ID トークンの `at_hash` の期待値。SHA-256 の左半分で、許可する署名方式はどちらも SHA-256 を使う。
+/// 結果の正しさは `sha256` の実装に頼る。
+pub(super) fn at_hash(access_token: &SecretString, sha256: &dyn Sha256Port) -> String {
+    base64url(&sha256.digest(access_token.expose().as_bytes())[..16])
+}
+
 /// パディングなし・URL safe の符号化。写しの元は core の `dpop::base64url::encode`
 /// （client は core に依存できない。`LIB-16`）。復号は置かない（`TASK-685`）。
 pub(super) fn base64url(data: &[u8]) -> String {
