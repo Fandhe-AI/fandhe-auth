@@ -43,6 +43,22 @@ fn hs1_header_literal_in_another_file() {
     detects(rules::hs1, "HS1", &s);
 }
 
+// 同じ規則の別の分岐で通らないよう、what まで確かめる
+#[track_caller]
+fn detects_what(rule: Rule, what: &str, path: &str, sources: &[Source]) {
+    let found = rule(sources);
+    assert!(
+        found.iter().any(|v| v.what == what && v.path == path),
+        "{what} を検出しない"
+    );
+}
+
+#[test]
+fn hs1_deny_literal_in_another_file() {
+    let s = appended(OTHER, r#"const D: &str = "DENY";"#);
+    detects_what(rules::hs1, "DENY", OTHER, &s);
+}
+
 #[test]
 fn hs2_frame_options_loosened() {
     let s = replaced(HOME, r#"=> "DENY","#, r#"=> "SAMEORIGIN","#);
@@ -109,6 +125,24 @@ fn hs5_new_entry_points() {
 
     let outside = "impl Default for SecurityHeaders { fn default() -> Self { todo!() } }";
     detects(rules::hs5, "HS5", &appended(OTHER, outside));
+}
+
+#[test]
+fn hs5_mut_self_in_definition_file() {
+    let s = appended(HOME, "trait T { fn f(&mut self); }");
+    detects_what(rules::hs5, "mut self", HOME, &s);
+}
+
+#[test]
+fn hs5_impl_added_in_definition_file() {
+    let added = "impl Default for FrameOptions { fn default() -> Self { Self::Deny } }";
+    detects_what(rules::hs5, "impl", HOME, &appended(HOME, added));
+}
+
+#[test]
+fn hs6_path_attribute() {
+    let s = appended(HOME, "#[path = \"x.rs\"]\nmod other;");
+    detects_what(rules::hs6, "path", HOME, &s);
 }
 
 #[test]
