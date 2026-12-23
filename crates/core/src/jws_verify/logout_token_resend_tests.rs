@@ -3,19 +3,21 @@
 //! 合格しても確定にしない（ACPT-7）。失敗の表示は件数と固定のラベルだけ（SECR-23）。
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use super::logout_token_issue_tests::{verify_es256_only, with_keys};
 use super::signature_stage::*;
 use super::signature_stage_tests::{ExactRs256Verify, RingEs256Verify};
 use super::*;
+use crate::auth_config::AuthConfig;
 use crate::dpop::base64url;
 use crate::dpop::json_shape::{decode_string, top_level_members};
 use crate::logout_token::{
     LogoutTokenClaimParts, LogoutTokenClaims, LogoutTokenLifetime, issue_logout_token,
 };
 
-/// 合成の期限の長さ。要求値でも既定値でもない。
-const LIFETIME_SECS: u32 = 120;
+/// 既定の `exp − iat` の期待値。本体の定数とは共有しない（`RVPG-9`）。
+const EXPECTED_SPAN_SECS: i64 = 120;
 /// 初回の送出の時刻。秒の端数を持たせる。
 const FIRST_SEND_MS: i64 = 1_700_000_000_750;
 /// 最初のトークンの `exp`（秒の切り捨て + 期限の長さ）のミリ秒。
@@ -39,12 +41,22 @@ fn claims() -> LogoutTokenClaims {
     .expect("claims")
 }
 
-fn send(claims: &LogoutTokenClaims, now_ms: i64, keys: &crate::jws_issue::IssueKeys<'_>) -> String {
-    let lifetime = LogoutTokenLifetime::from_secs(LIFETIME_SECS).expect("non zero");
+fn send_with(
+    config: &AuthConfig,
+    claims: &LogoutTokenClaims,
+    now_ms: i64,
+    keys: &crate::jws_issue::IssueKeys<'_>,
+) -> String {
+    let lifetime = LogoutTokenLifetime::from_config(config).expect("accepted");
     issue_logout_token(claims, now_ms, lifetime, None, keys)
         .expect("issue")
         .expose()
         .to_owned()
+}
+
+/// 既定の設定で 1 回送る。
+fn send(claims: &LogoutTokenClaims, now_ms: i64, keys: &crate::jws_issue::IssueKeys<'_>) -> String {
+    send_with(&AuthConfig::new(), claims, now_ms, keys)
 }
 
 /// 検証を通ったトークンから読み戻した値。`Debug` は付けない（SECR-23）。
@@ -82,6 +94,7 @@ struct Receiver {
     bad_iat: usize,
     bad_exp: usize,
     bad_jti: usize,
+    bad_span: usize,
     windows: HashSet<(i64, i64)>,
 }
 
@@ -93,6 +106,7 @@ impl Receiver {
                 self.bad_iat += usize::from(read.iat != now_ms / 1000);
                 self.bad_exp += usize::from(read.exp * 1000 <= now_ms);
                 self.bad_jti += usize::from(read.jti != "jti-1");
+                self.bad_span += usize::from(read.exp - read.iat != EXPECTED_SPAN_SECS);
                 self.windows.insert((read.iat, read.exp));
             }
             Err(VerifyRejection::Expired) => self.expired += 1,
@@ -121,6 +135,26 @@ fn rvpg9_every_send_takes_new_iat_and_exp_and_none_is_expired() {
             "iat, exp, jti"
         );
         assert_eq!(receiver.windows.len(), sends, "distinct iat/exp pairs");
+        assert_eq!(receiver.bad_span, 0, "exp - iat");
+    });
+}
+
+/// 対照: 期限を 10 秒に設定すると、全ての送出の差が既定の期待値と違う。
+#[test]
+fn rvpg9_counter_detects_configured_span() {
+    with_keys(|keys, _, set| {
+        let config = AuthConfig::new().with_logout_token_lifetime(Duration::from_secs(10));
+        let claims = claims();
+        let mut receiver = Receiver::default();
+        for now_ms in SEND_TIMES_MS {
+            receiver.accept(&send_with(&config, &claims, now_ms, keys), set, now_ms);
+        }
+        let sends = SEND_TIMES_MS.len();
+        assert_eq!(
+            (receiver.accepted, receiver.bad_span),
+            (sends, sends),
+            "accepted, exp - iat"
+        );
     });
 }
 
