@@ -55,7 +55,7 @@ enum Mode {
     InclusiveExpiry,
     KeepsLineage,
     DropsIssuance,
-    IssuanceAfterCommit,
+    IssuanceBeforeCommit,
 }
 
 fn mark_of(bytes: &[u8]) -> u64 {
@@ -129,7 +129,7 @@ impl State {
             lineage_revoked: None,
             has_target: false,
         });
-        if !matches!(mode, Mode::DropsIssuance | Mode::IssuanceAfterCommit) {
+        if !matches!(mode, Mode::DropsIssuance | Mode::IssuanceBeforeCommit) {
             self.issuances.push(record.created_at_ms());
         }
         Ok(())
@@ -240,7 +240,12 @@ impl Rotations {
                     stop_at(stop, AfterNotice)
                 })
             }
-            Mode::IssuanceAfterCommit => {
+            Mode::IssuanceBeforeCommit => {
+                self.tx(|s| {
+                    s.issuances.push(at_ms);
+                    Ok(())
+                })?;
+                yield_once().await;
                 self.tx(|s| {
                     let found = s.live(old, at_ms, mode);
                     if let Some(i) = found {
@@ -251,11 +256,7 @@ impl Rotations {
                         s.notify(i);
                     }
                     stop_at(stop, AfterNotice)?;
-                    s.save(&record, new, mode)
-                })?;
-                yield_once().await;
-                self.tx(|s| {
-                    s.issuances.push(at_ms);
+                    s.save(&record, new, mode)?;
                     stop_at(stop, AfterSave)
                 })
             }
@@ -555,11 +556,11 @@ const SPECS: [Spec; 8] = [
         &[C0, C1, C3, C4]
     ),
     spec!(
-        "rotate-issuance-after-commit",
+        "rotate-issuance-before-commit",
         SeparateAutocommit,
-        IssuanceAfterCommit,
-        &[C3],
-        &[C3]
+        IssuanceBeforeCommit,
+        &[C2, C3],
+        &[C2, C3, C4]
     ),
 ];
 
