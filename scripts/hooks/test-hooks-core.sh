@@ -64,6 +64,13 @@ fail() {
   done
 }
 
+# grep_absent <grep の引数... ファイル>: 一致が無いときだけ成功する。読み取りの失敗（2 以上）は「無い」と読まない。
+grep_absent() {
+  local rc=0
+  grep -q "$@" || rc=$?
+  [ "${rc}" -eq 1 ]
+}
+
 # finish <part の名前>: part の計数を出し、入口へ渡す。失敗があれば 1 で終わる。
 # 入口は TEST_HOOKS_COUNTS_FILE に計数が書かれていない part を失敗として扱う（途中で止まった part を成功にしない）。
 finish() {

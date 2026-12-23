@@ -259,10 +259,9 @@ pb_run "GitHub Actions gets an error annotation" 1 "::error::pr-base-check:" tl-
 pb_run "call log: run" 0 "" tl-changed.json runs-after.json
 pb_calls="$(cat "${pb_log}")"
 pb_rest="$(printf '%s\n' "${pb_calls}" | awk 'BEGIN{c=""} /^--$/{print c; c=""; next} {c=c" "$0}' | grep -v ' api graphql ' || true)"
-# 以下の「含まれない」の合格は grep の終了コードが 1（一致なし）のときだけ（2 以上の失敗を合格にしない）
-pb_grc=0
-grep -Eq '(^| )(-f|-F|-X|--method|--input|--field|--raw-field)( |=|$)' < <(printf '%s\n' "${pb_rest}") || pb_grc=$?
-if [ -n "${pb_rest}" ] && [ "${pb_grc}" -eq 1 ]; then
+# 「含まれない」はファイルを読んで判定する（入力のリダイレクトの失敗を「一致なし」と読まない）
+if [ -n "${pb_rest}" ] && printf '%s\n' "${pb_rest}" > "${work_dir}/pb-rest" \
+  && grep_absent -E '(^| )(-f|-F|-X|--method|--input|--field|--raw-field)( |=|$)' "${work_dir}/pb-rest"; then
   pass "pr-base-check: REST calls are GET only"
 else
   fail "pr-base-check: REST calls are GET only" "${pb_rest}"
@@ -272,12 +271,10 @@ case "${pb_rest}" in
     pass "pr-base-check: runs are filtered by head and event" ;;
   *) fail "pr-base-check: runs are filtered by head and event" "${pb_rest}" ;;
 esac
-pb_grc=0
-grep -qi 'mutation' < <(printf '%s\n' "${pb_calls}") || pb_grc=$?
-if [ "${pb_grc}" -eq 1 ]; then
+if grep_absent -i 'mutation' "${pb_log}"; then
   pass "pr-base-check: GraphQL is a query only"
 else
-  fail "pr-base-check: GraphQL is a query only" "mutation found or grep failed (grep exit ${pb_grc})"
+  fail "pr-base-check: GraphQL is a query only" "mutation found or the call log could not be read"
 fi
 case "${pb_calls}" in
   *"BASE_REF_CHANGED_EVENT"*"AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT"*) pass "pr-base-check: both base change event types are queried" ;;
@@ -286,12 +283,9 @@ esac
 
 # (9) API の文字列（名前・タイトル・ブランチ名）を出力に出さない
 pb_run "no API strings: run" 1 "" tl-changed.json runs-neartitle.json
-pb_grc=0
-grep -q 'MARK-' < <(printf '%s' "${pb_out}") || pb_grc=$?
-if [ "${pb_grc}" -eq 1 ]; then
-  pass "pr-base-check: output excludes names, titles and branches"
-else
-  fail "pr-base-check: output excludes names, titles and branches" "grep exit ${pb_grc}" "${pb_out}"
-fi
+case "${pb_out}" in
+  *"MARK-"*) fail "pr-base-check: output excludes names, titles and branches" "${pb_out}" ;;
+  *) pass "pr-base-check: output excludes names, titles and branches" ;;
+esac
 
 finish "part 15"
