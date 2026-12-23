@@ -193,3 +193,58 @@
 
 - 読んだ spec の版: この repo の pin（`e28b49f`）の `SIGN-50`・`OCL-54`・`OCL-59` の行と、`05-tasks.md` の `TASK-324` の項。`D-2026-10-17-61` の決定の本文は読んでいない。
 - 判定者・日付・結果: （空。人が記入する）
+
+## 5/6 自前の署名検証の走査（#1232）
+
+### 1. 読み
+
+`OCL-54` の 2026-12-12 追記（`D-2026-12-12-13` の (3)(b)）と `05-tasks.md` の `TASK-324` の扱いにより、「検証を自前で実装する件数が 0 件」は、署名の検証（暗号の処理）を crate の中で自作しないことと読む。薄い検証部（`thin_verifier.rs`）があること自体は違反に数えない。
+
+### 2. 規則と期待の表
+
+試験は `crates/client/src/thin_verifier/tests/signature_scan.rs`。対象は client crate の本番の行。
+
+| 規則 | 数えるもの | 期待 | 試験 |
+| --- | --- | --- | --- |
+| 錨 | 口の trait・`verify_signature`・2 つの成功の型の定義 | `thin_verifier.rs` に各 1 件 | `ocl54_signature_scan_anchors_are_present` |
+| D14 | `ThinJwsVerifyPort` の実装と別名の取り込み | 0 件 | `ocl54_d14_signature_port_has_no_production_impl` |
+| D15 | `SignatureAccepted`・`AcceptedClaims` の構築、別名、`SignatureAccepted` の inherent impl | 構築は各型 `thin_verifier.rs` の 1 件。ほかは 0 件 | `ocl54_d15_accepted_marks_are_built_in_one_place` |
+| D16 | `port.verify(`・`signature.expose`・`signing_input.expose` | `thin_verifier.rs` の 1 件・1 件・0 件 | `ocl54_d16_signature_value_stays_behind_the_port` |
+| D17 | 検証を組み立てる演算の語（語の表は試験の `ARITHMETIC_WORDS`） | 0 件 | `dpol4_d17_no_verification_arithmetic_in_production` |
+
+対照は `ocl54_d14_controls`・`ocl54_d15_controls`・`ocl54_d16_controls`・`dpol4_d17_controls`。
+
+CI の経路は `ci.yml` の `build-test` ジョブ → `make test`。暗号の基本処理の自作は別の層（`check` ジョブ → `make crypto-scan`）が見る。
+
+`TASK-672` で既存の crate に委ねる実装を足すと D14 が失敗する。計算を任せていることを人が確かめてから、期待の表をファイル名と件数で直す。
+
+### 3. 陰性の確かめ（手元で変えて戻した。コミットしていない）
+
+`thin_verifier.rs` の末尾に足して流した。どれも対応する規則の試験だけが失敗した（8 件成功・1 件失敗）。
+
+| 足したもの | 失敗の表示 |
+| --- | --- |
+| 口の実装 | D14 が 1 件 |
+| 口を呼ばずに `SignatureAccepted` を返す関数 | D15 の構築が 3 件（期待 1。値で返す戻り値の型の行も数える） |
+| `signing_input.expose()` を読む関数 | D16 の署名の対象が 1 件 |
+| `modpow` という名前の関数 | D17 の `modpow` が 1 件 |
+
+### 4. 限界
+
+- 字句の発見的な走査で、名前を変えた実装・マクロで生成したコード・型の別名（`type`）を経た構築・構築子を経ない演算は見落としうる。
+- 行の途中のコメントをはさんだ綴りは、空白を除いても一致しない。
+- `impl AcceptedClaims` の中の `Self { .. }` による構築は数えない。
+- 対象は client crate の `.rs` だけで、`plugin-oidc` と `core` は含まない。
+- 合格は安全の確定ではなく、人のレビュー（`TASK-83`）の代わりにならない。`OCL-54` を満たしたとは言わない（`ACPT-7`・`CG-2`）。
+- 試験は実装の担当が自分で書いた。
+- この段で `security-auditor` の監査は流していない（未実施）。OWASP Top 10 の観点の確かめは実装の担当が自分で行った。
+
+### 5. 申し送り
+
+- 6/6: 口の呼び出しや成功の型の構築が増えたら、理由を確かめてから D15・D16 の表を直す。
+- `TASK-672`: 口の本番の実装を足す PR で D14 の表を直す。
+
+### 6. 判定
+
+- 読んだ spec の版: この作業ツリーの submodule は未取得。メインの作業コピーの `docs/spec`（HEAD `9d9f12c`）の `OCL-54` の行と `05-tasks.md` の `TASK-324` の項を読んだ。この repo の pin（`e28b49f`）の版は読み直していない。
+- 判定者・日付・結果: （空。人が記入する）
