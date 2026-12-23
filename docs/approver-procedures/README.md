@@ -41,4 +41,6 @@
 | [operator.md](operator.md) | 署名鍵の定期の切替 | 5/8（#2518） | 下書き |
 | [operator.md](operator.md) | 署名鍵の緊急の切替 | 5/8（#2518） | 下書き |
 | [operator.md](operator.md) | 緊急の切替の直後に発行を止めるかの判断 | 5/8（#2518） | 下書き |
-| 未定 | 警報後の判断とクライアント | 6/8（#2519） | 未作成 |
+| [operator-alerts-runbook.md](operator-alerts-runbook.md) | 運用の監視の警報を受けた後の判断 | 6/8（#2519） | 下書き |
+| [operator-alerts-runbook.md](operator-alerts-runbook.md) | クライアントの登録・変更・無効化 | 6/8（#2519） | 下書き |
+| [operator-alerts-runbook.md](operator-alerts-runbook.md) | Runbook の実行 | 6/8（#2519） | 下書き |
