@@ -220,13 +220,14 @@ mod tests {
             AdminAction::RevokeApiKey,
             AdminAction::Resume,
             AdminAction::Delete,
+            AdminAction::DelegateApiKeyScope,
         ];
         for x in actions {
             let _ = run(h.authorize(&a, x, &r));
         }
-        assert_eq!(h.calls(), 7);
+        assert_eq!(h.calls(), 8);
         let got = h.requests();
-        assert_eq!(got.len(), 7);
+        assert_eq!(got.len(), 8);
         for (g, x) in got.iter().zip(actions) {
             assert_eq!(g, &(a.clone(), x, r.clone()));
         }
