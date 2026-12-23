@@ -4,6 +4,7 @@
 //! 値は架空。通っても行の要求を満たしたことにならない（`ACPT-7`・`CG-2`）。
 
 use super::*;
+use crate::authorization_start::VerifiedIssuer;
 use crate::policy_values::{PolicyValues, RegisteredAlgs};
 
 const ADVERTISED: [&[&str]; 5] = [
@@ -14,11 +15,10 @@ const ADVERTISED: [&[&str]; 5] = [
     &["none", "HS256"],
 ];
 
-fn build(kind: TokenKind, algs: Vec<AllowedAlg>) -> Result<PolicyValues, PolicyRejected> {
+fn build(algs: Vec<AllowedAlg>) -> Result<PolicyValues, PolicyRejected> {
     PolicyValues::from_registration(
-        ExpectedIssuer::new(ISS).unwrap(),
+        VerifiedIssuer::for_test(&ExpectedIssuer::new(ISS).unwrap()),
         ExpectedAudience::new(AUD).unwrap(),
-        kind,
         RegisteredAlgs::new(algs),
     )
 }
@@ -28,17 +28,15 @@ fn ocl54_sign6_control_advertised_algs_would_follow_the_advertisement() {
     use AllowedAlg::{Es256, Rs256};
     let expected: [&[AllowedAlg]; 5] = [&[], &[Es256], &[Rs256], &[Es256, Rs256], &[]];
     for (advertised, expected) in ADVERTISED.into_iter().zip(expected) {
-        for kind in KINDS {
-            let r = build(kind, allowed_from_discovery(advertised));
-            if expected.is_empty() {
-                assert_eq!(
-                    r.err(),
-                    Some(PolicyRejected::NoAllowedAlg),
-                    "{advertised:?}"
-                );
-            } else {
-                assert_eq!(r.unwrap().allowed(), expected, "{kind:?} {advertised:?}");
-            }
+        let r = build(allowed_from_discovery(advertised));
+        if expected.is_empty() {
+            assert_eq!(
+                r.err(),
+                Some(PolicyRejected::NoAllowedAlg),
+                "{advertised:?}"
+            );
+        } else {
+            assert_eq!(r.unwrap().allowed(), expected, "{advertised:?}");
         }
     }
 }
