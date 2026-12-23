@@ -34,7 +34,7 @@ const MIN_FILES: usize = 100;
 
 /// `(ファイル, 語, 件数)`。宣言・定義・実装と、入口の中の呼び出し。
 /// `api_key/memory_store.rs` は試験専用の module だが、ファイル名が試験の形でないので走査して固定する。
-const EXPECTED: [(&str, &str, usize); 28] = [
+const EXPECTED: [(&str, &str, usize); 29] = [
     (
         "adapter-pg/src/recovery_code.rs",
         "revoke_unused_recovery_codes",
@@ -139,6 +139,8 @@ const EXPECTED: [(&str, &str, usize); 28] = [
         "revoke_principal_with_notice",
         1,
     ),
+    // ログインの完了で、提示された旧いセッションを終わらせる（外部の状態の変化は見ない。`SESS-10`）。
+    ("core/src/session_value.rs", "revoke_session_with_notice", 1),
 ];
 
 fn crates_dir() -> PathBuf {

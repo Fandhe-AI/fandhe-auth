@@ -3,6 +3,7 @@
 //! 保存に回すのは `SessionValueHash` だけで、平文は発行の戻り値から 1 回だけ move で渡す。
 //! 乱数は `Rng`、SHA-256 は口で受け、暗号を自作しない（`DPOL-47`・`LIB-21`・`HOST-2`）。
 //! 未決: 値・`SessionId`・系譜 ID の関係（`TASK-213`）、ハッシュ化の置き場の食い違い（`SESS-2` の追記は本体）。
+//! 完了で旧い値を終わらせて新しい値を渡す入口は `complete_login_session`（TASK-218 1/6。`SESS-10`）。
 //! 要求ごとの照会の入口は `authenticate_presented_session`（TASK-213 4/8。`SESS-9`）。
 //! 再認証の時刻の記録の入口は `record_passkey_reauthentication`（TASK-213 5/8。`SESS-13`）。
 //! 名前・置き場は仮称で人の確認待ち（`LIB-15`）。型を置いただけで `SESS-2`・`SECR-34` を満たしたことにはならない（`ACPT-7`）。
@@ -13,8 +14,8 @@ use fandhe_auth_secret::SecretString;
 
 use crate::db_contract::{
     AuthenticatedSession, ChangeKind, PresentedSession, PrincipalId, Recorded, Rejection,
-    SessionLineageId, SessionReauthentication, SessionRecord, SessionStore, SessionValueHash,
-    StoreError,
+    RevocationStore, SessionLineageId, SessionReauthentication, SessionRecord, SessionRevocation,
+    SessionStore, SessionValueHash, StoreError,
 };
 use crate::dpop::base64url;
 use crate::dpop::thumbprint::Sha256Port;
@@ -102,28 +103,27 @@ pub(crate) enum SessionCreateError {
     Window,
     /// 乱数の失敗。ストアは呼ばない（`HOST-2`）。
     Random(RngError),
-    /// ストアの拒否・失敗。再試行しない（`AUDB-30`）。
+    /// 提示された旧いセッションを終わらせたと確かめられない。何も発行しない。再試行しない（`AUDB-28`・`AUDB-30`）。
+    Previous(StoreError),
+    /// 新しい行の保存の拒否・失敗。再試行しない（`AUDB-30`）。
     Store(StoreError),
 }
 
-/// 値を発行し、ハッシュだけを `insert_session` で保存し、成功したときだけ平文を返す（`SESS-2`・`SESS-13`・`HOST-11`）。
-///
-/// - 戻り値: Cookie に載せる平文。ストアが失敗したら返さず捨てる。成否不明（`Unknown`）で行が残っても、値を誰も持たず使えない。
-/// - 記録の種別は `Issuance`。スコープは保存しない（`assign_session_scope` の範囲）。
-///
-/// # Errors
-///
-/// 期限の逆転・乱数の失敗・ストアの失敗。
-pub(crate) async fn create_login_session<S: SessionStore>(
-    store: &S,
+/// セッションを確立する完了 1 件の入力。時刻は UTC ミリ秒で、呼び出し側が渡す（`AUDB-16`）。
+pub(crate) struct CompletedLogin {
+    pub(crate) lineage: SessionLineageId,
+    pub(crate) principal: PrincipalId,
+    pub(crate) completed_at_ms: i64,
+    pub(crate) expires_at_ms: i64,
+}
+
+/// 保存する行と、保存に成功したときだけ渡す平文を作る。ストアは呼ばない。
+fn prepare_session(
     rng: &dyn Rng,
     sha: &dyn Sha256Port,
-    lineage: SessionLineageId,
-    principal: PrincipalId,
-    created_at_ms: i64,
-    expires_at_ms: i64,
-) -> Result<SecretString, SessionCreateError> {
-    if expires_at_ms <= created_at_ms {
+    login: CompletedLogin,
+) -> Result<(SessionRecord, SecretString), SessionCreateError> {
+    if login.expires_at_ms <= login.completed_at_ms {
         return Err(SessionCreateError::Window);
     }
     let mut issued = issue_session_value(rng, sha).map_err(SessionCreateError::Random)?;
@@ -132,16 +132,95 @@ pub(crate) async fn create_login_session<S: SessionStore>(
         .take_plaintext()
         .ok_or(SessionCreateError::Random(RngError::Unavailable))?;
     let record = SessionRecord::at_login(
-        lineage,
-        principal,
+        login.lineage,
+        login.principal,
         issued.into_hash(),
-        created_at_ms,
-        expires_at_ms,
+        login.completed_at_ms,
+        login.expires_at_ms,
     );
+    Ok((record, plaintext))
+}
+
+/// 行を `Issuance` の記録とともに保存する。
+async fn store_session<S: SessionStore>(
+    store: &S,
+    record: SessionRecord,
+) -> Result<(), SessionCreateError> {
     store
         .insert_session(Recorded::new(record, ChangeKind::Issuance))
         .await
-        .map_err(SessionCreateError::Store)?;
+        .map_err(SessionCreateError::Store)
+}
+
+/// 値を発行し、ハッシュだけを `insert_session` で保存し、成功したときだけ平文を返す（`SESS-2`・`SESS-13`・`HOST-11`）。
+///
+/// - 提示された旧い値を終わらせないので、この module の外には出さない。完了の入口は `complete_login_session`。
+/// - 戻り値: Cookie に載せる平文。ストアが失敗したら返さず捨てる。成否不明（`Unknown`）で行が残っても、値を誰も持たず使えない。
+/// - 記録の種別は `Issuance`。スコープは保存しない（`assign_session_scope` の範囲）。
+///
+/// # Errors
+///
+/// 期限の逆転・乱数の失敗・ストアの失敗。
+async fn create_login_session<S: SessionStore>(
+    store: &S,
+    rng: &dyn Rng,
+    sha: &dyn Sha256Port,
+    lineage: SessionLineageId,
+    principal: PrincipalId,
+    created_at_ms: i64,
+    expires_at_ms: i64,
+) -> Result<SecretString, SessionCreateError> {
+    let login = CompletedLogin {
+        lineage,
+        principal,
+        completed_at_ms: created_at_ms,
+        expires_at_ms,
+    };
+    let (record, plaintext) = prepare_session(rng, sha, login)?;
+    store_session(store, record).await?;
+    Ok(plaintext)
+}
+
+/// 提示された旧いセッションを終わらせてから、新しいセッション値を渡す（`SESS-10`・`SESS-11`）。
+///
+/// - 前提: セッションを確立する完了だけで呼ぶ。招待の登録と再招待の完了は作らない（`IRUI-6`・`LIFE-60`）。再認証には使わない（`SESS-12`）。
+/// - 順序: 新旧が同時に有効にならないよう、旧い行の失効を確かめてから保存する。旧い行の本人が違っても失効させる。
+/// - 戻り値: 新しい平文。提示値からは作らない。保存に失敗すると旧い値も使えず、ログインし直しになる。
+/// - エラー: 失敗の区別は内部用で、外向きの理由を分けない（`THRT-25`）。
+/// - 未決: 失効と保存の原子性、名前と置き場（`LIB-15`）。置いただけで `SESS-10` を満たしたことにはならない（`ACPT-7`）。
+///
+/// # Errors
+///
+/// 期限の逆転・乱数の失敗・旧いセッションの照会か失効の失敗・保存の失敗。
+pub(crate) async fn complete_login_session<S: SessionStore, R: RevocationStore>(
+    sessions: &S,
+    revocations: &R,
+    rng: &dyn Rng,
+    sha: &dyn Sha256Port,
+    presented: Option<&PresentedSession>,
+    login: CompletedLogin,
+) -> Result<SecretString, SessionCreateError> {
+    let now_ms = login.completed_at_ms;
+    // 乱数と期限の失敗では旧いセッションを残すため、ストアより先に作る。
+    let (record, plaintext) = prepare_session(rng, sha, login)?;
+    if let Some(presented) = presented {
+        let previous = sessions
+            .authenticate_session(presented, now_ms)
+            .await
+            .map_err(SessionCreateError::Previous)?;
+        if let Some(previous) = previous {
+            let revocation = SessionRevocation::new(previous.session().clone(), now_ms);
+            match revocations
+                .revoke_session_with_notice(Recorded::new(revocation, ChangeKind::Revocation))
+                .await
+            {
+                // 並行して先に失効していた場合も、旧い行は残らない。
+                Ok(()) | Err(StoreError::Rejected(Rejection::AlreadyConsumed)) => {}
+                Err(e) => return Err(SessionCreateError::Previous(e)),
+            }
+        }
+    }
+    store_session(sessions, record).await?;
     Ok(plaintext)
 }
 
@@ -217,3 +296,6 @@ pub(crate) async fn record_passkey_reauthentication<S: SessionStore>(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod completion_tests;
