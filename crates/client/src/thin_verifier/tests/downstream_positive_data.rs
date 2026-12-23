@@ -19,7 +19,7 @@ fn text(value: impl Into<String>) -> Val {
 }
 
 /// 種別ごとの正常なクレーム。ID の形は〔案〕（`SIGN-12` は検討中）で、`nonce` は偶数の `n` だけに載せる。
-fn positive_claims(kind: TokenKind, n: usize) -> Claims {
+pub(super) fn positive_claims(kind: TokenKind, n: usize) -> Claims {
     let step = i64::try_from(n).unwrap();
     let iat = NOW - 1 - step % 60;
     // ID トークンは他の `aud` を持てないので、配列の形も 1 要素にする。
@@ -73,7 +73,7 @@ pub(super) fn positive(kind: TokenKind, alg: AllowedAlg, n: usize) -> Input {
 }
 
 /// 6 区画（種別 × 方式）。
-fn cells() -> impl Iterator<Item = (TokenKind, AllowedAlg)> {
+pub(super) fn cells() -> impl Iterator<Item = (TokenKind, AllowedAlg)> {
     KINDS
         .into_iter()
         .flat_map(|kind| ALGS.map(|alg| (kind, alg)))
