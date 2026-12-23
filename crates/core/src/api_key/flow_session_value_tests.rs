@@ -1,5 +1,5 @@
-//! 完了の後に、旧い値と攻撃者が決めた値で状態を変える要求が 1 件も成功しないことの試験
-//! （`SESS-10`・`SESS-11`・`THRT-25`・`AMTH-24`）。保存先は〔モック〕で、合格を充足や確定の根拠にしない（`ACPT-7`）。
+//! 旧い値・攻撃者が決めた値・復旧セッションの値で、状態を変える要求が 1 件も成功しないことの試験
+//! （`SESS-10`・`SESS-11`・`LIFE-29`・`THRT-25`・`AMTH-24`）。保存先は〔モック〕で、合格を充足や確定の根拠にしない（`ACPT-7`）。
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -25,6 +25,9 @@ use crate::host_authorizer::fake::{FakeHostAuthorizer, Injected as HostInjected}
 use crate::ports::fixed::FixedRng;
 use crate::ports::{Rng, RngError};
 use crate::session_value::completion_tests::{Model, grant_standard, person, presented};
+use crate::session_value::recovery_rejection_tests::{
+    ALL_PATHS, EndingPath, complete_if_on_path, login_on_path, prepare_recovery,
+};
 use crate::session_value::rejection_tests::{ALL_SENT, Sent, complete_presenting, prepare};
 
 /// 要求の時刻。完了（100）から窓の内に置き、鮮度の拒否と混ぜない。
@@ -132,6 +135,37 @@ impl Fixture {
         out
     }
 
+    /// `value` の操作がセッションの門で拒否され、副作用が無いことを確かめ、外向きの表示を返す。
+    /// - 前提: 口を一度も呼んでいない `Fixture` に使う
+    fn assert_session_refused(
+        &self,
+        op: Op,
+        sessions: &Model,
+        value: &SecretString,
+        label: &str,
+    ) -> (String, String) {
+        // 乱数の口は常に失敗させる。門を越えて乱数を引けば理由が変わる。
+        let rng = FailingRng(RngError::Unavailable);
+        let err = self
+            .call(op, sessions, value, &rng)
+            .expect_err("must be refused");
+        assert!(
+            matches!(err.reason(), OpFailure::Gate(GateRefusal::SessionInvalid)),
+            "{label}: reason"
+        );
+        assert_eq!(self.host.calls(), 0, "{label}: host");
+        assert_eq!(self.key_count(1), 1, "{label}: keys");
+        assert_eq!(self.key_count(2), 0, "{label}: keys");
+        assert!(self.target_is_live(), "{label}: target");
+        let events = self.sink.received();
+        assert!(
+            matches!(&events[..], [AuthEvent::ApiKeyRejected { detail }]
+                if detail.reason_code() == Some("session_invalid")),
+            "{label}: one event"
+        );
+        (err.to_string(), format!("{err:?}"))
+    }
+
     /// 操作の成功が保存先に現れたか（`owner` は操作者の本人）。
     fn took_effect(&self, op: Op, owner: u8) -> bool {
         match op {
@@ -169,26 +203,8 @@ fn stale_and_attacker_chosen_values_change_nothing() {
             let (sessions, keys) = (Model::default(), Fixture::new());
             let sent = prepare(&sessions, kind, 0);
             let current = complete_presenting(&sessions, &sent, 0);
-            // 乱数の口は常に失敗させる。門を越えて乱数を引けば理由が変わる。
-            let rng = FailingRng(RngError::Unavailable);
-            let err = keys
-                .call(op, &sessions, &sent, &rng)
-                .expect_err("must be refused");
-            assert!(
-                matches!(err.reason(), OpFailure::Gate(GateRefusal::SessionInvalid)),
-                "{kind:?} {op:?}: reason"
-            );
-            outward.insert((err.to_string(), format!("{err:?}")));
-            assert_eq!(keys.host.calls(), 0, "{kind:?} {op:?}: host");
-            assert_eq!(keys.key_count(1), 1, "{kind:?} {op:?}: keys");
-            assert_eq!(keys.key_count(2), 0, "{kind:?} {op:?}: keys");
-            assert!(keys.target_is_live(), "{kind:?} {op:?}: target");
-            let events = keys.sink.received();
-            assert!(
-                matches!(&events[..], [AuthEvent::ApiKeyRejected { detail }]
-                    if detail.reason_code() == Some("session_invalid")),
-                "{kind:?} {op:?}: one event"
-            );
+            let label = format!("{kind:?} {op:?}");
+            outward.insert(keys.assert_session_refused(op, &sessions, &sent, &label));
 
             grant_standard(&sessions, &current, NOW);
             let out = keys.call(op, &sessions, &current, &FixedRng::new(11));
@@ -210,5 +226,54 @@ fn ignored_revocation_lets_the_old_value_change_state() {
         let out = keys.call(op, &sessions, &sent, &FixedRng::new(11));
         assert!(out.is_ok(), "{op:?}");
         assert!(keys.took_effect(op, 1), "{op:?}: effect");
+    }
+}
+
+// LIFE-29・AMTH-24・SESS-10: 復旧の値の操作は、有効な間も終わった後も成功せず、副作用は 0 件。
+// 失効の無視だけではスコープの拒否が残るので、使用済み化の証拠は `recovery_rejection_tests` が持つ。
+#[test]
+fn a_recovery_value_changes_nothing() {
+    let mut outward = BTreeSet::new();
+    for op in ALL_OPS {
+        let (sessions, keys) = (Model::default(), Fixture::new());
+        let sent = prepare_recovery(&sessions, 0);
+        let label = format!("live {op:?}");
+        outward.insert(keys.assert_session_refused(op, &sessions, &sent, &label));
+
+        for path in ALL_PATHS {
+            let (sessions, keys) = (Model::default(), Fixture::new());
+            let sent = prepare_recovery(&sessions, 0);
+            complete_if_on_path(&sessions, path, &sent);
+            let current = login_on_path(&sessions, path, &sent, 0);
+            let label = format!("{path:?} {op:?}");
+            outward.insert(keys.assert_session_refused(op, &sessions, &sent, &label));
+
+            grant_standard(&sessions, &current, NOW);
+            let out = keys.call(op, &sessions, &current, &FixedRng::new(11));
+            assert!(out.is_ok(), "{label}: current value");
+            assert!(keys.took_effect(op, 1), "{label}: effect");
+        }
+    }
+    assert_eq!(outward.len(), 1, "THRT-25");
+}
+
+// 陰性対照: 復旧のスコープを通常と読む保存先では、復旧の値の操作が成功する。
+// 失効の無視を重ねると、復旧の完了の後も成功する。
+#[test]
+fn a_store_widening_recovery_sessions_is_detected() {
+    for op in ALL_OPS {
+        let (sessions, keys) = (Model::reading_recovery_as_standard(), Fixture::new());
+        let sent = prepare_recovery(&sessions, 0);
+        let out = keys.call(op, &sessions, &sent, &FixedRng::new(11));
+        assert!(out.is_ok(), "live {op:?}");
+        assert!(keys.took_effect(op, 1), "live {op:?}: effect");
+
+        let sessions = Model::reading_recovery_as_standard().also_ignoring_revocation();
+        let keys = Fixture::new();
+        let sent = prepare_recovery(&sessions, 0);
+        complete_if_on_path(&sessions, EndingPath::Completed, &sent);
+        let out = keys.call(op, &sessions, &sent, &FixedRng::new(11));
+        assert!(out.is_ok(), "completed {op:?}");
+        assert!(keys.took_effect(op, 1), "completed {op:?}: effect");
     }
 }

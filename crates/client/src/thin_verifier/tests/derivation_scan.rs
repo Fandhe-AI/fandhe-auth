@@ -603,7 +603,7 @@ fn secr11_d10_positive_controls() {
 
 /// D11（`TASK-324` 3/6。`OCL-54`・`SIGN-6`・`SIGN-50`）: 許可する方式・方針と照合済みの発行者を作る入口。
 /// (語, その定義の行の語)。
-const ENTRY_WORDS: [(&str, Option<&str>); 7] = [
+const ENTRY_WORDS: [(&str, Option<&str>); 8] = [
     ("RegisteredAlgs::new", None),
     ("RegisteredAlgs(", Some("struct RegisteredAlgs")),
     ("from_registration", Some("fn from_registration")),
@@ -611,6 +611,7 @@ const ENTRY_WORDS: [(&str, Option<&str>); 7] = [
     ("IdTokenVerifier::new", None),
     ("VerifierPolicy::new", None),
     ("VerifiedIssuer(", Some("struct VerifiedIssuer")),
+    ("into_verifier_policy", Some("fn into_verifier_policy")),
 ];
 
 /// D11: 定義の行を除き、語を含む行の数。
@@ -632,7 +633,8 @@ pub(super) fn counts(
         .collect()
 }
 
-/// 期待の表: 方針を作る本番の呼び出しは、登録の方式 1 つを引数で受ける `id_token.rs` の 1 件だけ。
+/// 期待の表: 方針を作る本番の呼び出しは 2 件。登録の方式 1 つを引数で受ける `id_token.rs` と、
+/// `from_registration` が作った値だけを渡す `policy_values.rs`（`into_verifier_policy`）。
 /// `VerifiedIssuer(` の構築は、発行者を照合する `provider_metadata.rs` の 1 件だけ。
 /// 増えたら、渡す値の出どころが登録の設定かを人のレビューで確かめて表を直すまで失敗する。
 #[test]
@@ -641,7 +643,7 @@ fn ocl54_sign6_d11_allowlist_entry_points_match_the_expected_table() {
     for (word, definition) in ENTRY_WORDS {
         let found = counts(&all, |lines| d11(lines, word, definition));
         let expected: &[(&str, usize)] = match word {
-            "VerifierPolicy::new" => &[("thin_verifier/id_token.rs", 1)],
+            "VerifierPolicy::new" => &[("policy_values.rs", 1), ("thin_verifier/id_token.rs", 1)],
             "VerifiedIssuer(" => &[("authorization_start/provider_metadata.rs", 1)],
             _ => &[],
         };
