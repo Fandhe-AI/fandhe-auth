@@ -2,6 +2,7 @@
 //! 通っても行の要求を満たしたことにならない（`ACPT-7`・`CG-2`）。
 
 use super::*;
+use crate::authorization_start::VerifiedIssuer;
 
 fn issuer() -> ExpectedIssuer {
     ExpectedIssuer::new("https://issuer.example").unwrap()
@@ -19,8 +20,7 @@ fn ocl54_sign50_the_four_values_are_read_back_as_given() {
         vec![AllowedAlg::Es256, AllowedAlg::Rs256],
     ];
     for allowed in lists {
-        let v =
-            PolicyValues::new(issuer(), audience(), TokenKind::Access, allowed.clone()).unwrap();
+        let v = PolicyValues::new(issuer(), audience(), allowed.clone()).unwrap();
         assert_eq!(v.issuer(), &issuer());
         assert_eq!(v.audience(), &audience());
         assert_eq!(v.typ(), "at+jwt");
@@ -29,27 +29,18 @@ fn ocl54_sign50_the_four_values_are_read_back_as_given() {
 }
 
 #[test]
-fn ocl59_empty_allowlist_is_rejected_for_every_kind() {
-    for kind in [TokenKind::Id, TokenKind::Access, TokenKind::Logout] {
-        let r = PolicyValues::new(issuer(), audience(), kind, Vec::new());
-        assert_eq!(r.err(), Some(PolicyRejected::NoAllowedAlg), "{kind:?}");
-    }
+fn ocl59_empty_allowlist_is_rejected() {
+    let r = PolicyValues::new(issuer(), audience(), Vec::new());
+    assert_eq!(r.err(), Some(PolicyRejected::NoAllowedAlg));
 }
 
-#[test]
-fn sign50_typ_is_fixed_by_the_token_kind() {
-    let table = [
-        (TokenKind::Id, "JWT"),
-        (TokenKind::Access, "at+jwt"),
-        (TokenKind::Logout, "logout+jwt"),
-    ];
-    for (kind, typ) in table {
-        let v = PolicyValues::new(issuer(), audience(), kind, vec![AllowedAlg::Es256]).unwrap();
-        assert_eq!(v.typ(), typ, "{kind:?}");
-    }
+fn registered(algs: &[AllowedAlg]) -> Result<PolicyValues, PolicyRejected> {
+    PolicyValues::from_registration(
+        VerifiedIssuer::for_test(&issuer()),
+        audience(),
+        RegisteredAlgs::new(algs.to_vec()),
+    )
 }
-
-const KINDS: [TokenKind; 3] = [TokenKind::Id, TokenKind::Access, TokenKind::Logout];
 
 #[test]
 fn ocl54_sign6_allowed_algs_are_exactly_the_registered_ones() {
@@ -59,44 +50,50 @@ fn ocl54_sign6_allowed_algs_are_exactly_the_registered_ones() {
         (&[Rs256], &[Es256]),
         (&[Es256, Rs256], &[]),
     ];
-    for kind in KINDS {
-        for (registered, absent) in table {
-            let v = PolicyValues::from_registration(
-                issuer(),
-                audience(),
-                kind,
-                RegisteredAlgs::new(registered.to_vec()),
-            )
-            .unwrap();
-            assert_eq!(v.allowed(), registered, "{kind:?}");
-            assert!(absent.iter().all(|a| !v.allowed().contains(a)), "{kind:?}");
-        }
+    for (algs, absent) in table {
+        let v = registered(algs).unwrap();
+        assert_eq!(v.allowed(), algs);
+        assert!(absent.iter().all(|a| !v.allowed().contains(a)));
     }
 }
 
 #[test]
 fn ocl59_unset_registration_is_rejected_without_a_default() {
-    for kind in KINDS {
-        let r = PolicyValues::from_registration(
-            issuer(),
-            audience(),
-            kind,
-            RegisteredAlgs::new(Vec::new()),
-        );
-        assert_eq!(r.err(), Some(PolicyRejected::NoAllowedAlg), "{kind:?}");
-    }
+    assert_eq!(registered(&[]).err(), Some(PolicyRejected::NoAllowedAlg));
+}
+
+// SIGN-50: `aud` は検証するサービスごとの値。
+#[test]
+fn sign50_each_service_keeps_only_its_own_audience() {
+    let build = |aud: &str| {
+        PolicyValues::from_registration(
+            VerifiedIssuer::for_test(&issuer()),
+            ExpectedAudience::new(aud).unwrap(),
+            RegisteredAlgs::new(vec![AllowedAlg::Es256]),
+        )
+        .unwrap()
+    };
+    let a = build("https://a.example");
+    let b = build("https://b.example");
+    assert_eq!(
+        a.audience(),
+        &ExpectedAudience::new("https://a.example").unwrap()
+    );
+    assert_eq!(
+        b.audience(),
+        &ExpectedAudience::new("https://b.example").unwrap()
+    );
+    assert_ne!(a.audience(), b.audience());
+    assert_eq!(a.issuer(), b.issuer());
 }
 
 #[test]
-fn sign50_from_registration_keeps_iss_aud_typ() {
-    let v = PolicyValues::from_registration(
-        issuer(),
-        audience(),
-        TokenKind::Access,
-        RegisteredAlgs::new(vec![AllowedAlg::Es256]),
-    )
-    .unwrap();
-    assert_eq!(v.issuer(), &issuer());
-    assert_eq!(v.audience(), &audience());
-    assert_eq!(v.typ(), "at+jwt");
+fn sign50_iss_aud_typ_do_not_depend_on_the_registered_algs() {
+    use AllowedAlg::{Es256, Rs256};
+    for algs in [&[Es256][..], &[Rs256][..], &[Es256, Rs256][..]] {
+        let v = registered(algs).unwrap();
+        assert_eq!(v.issuer(), &issuer(), "{algs:?}");
+        assert_eq!(v.audience(), &audience(), "{algs:?}");
+        assert_eq!(v.typ(), "at+jwt", "{algs:?}");
+    }
 }

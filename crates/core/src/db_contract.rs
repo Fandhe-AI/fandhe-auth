@@ -301,7 +301,7 @@
 //! ```
 
 // 独立 crate へ切り出すかの判定の記録は人が行う（LIB-15・DPOL-38）。LIB-15 の 4 基準を満たすと人が記録したときだけ切り出す。
-// TODO(TASK-684): DPOL-37・DPOL-38 の依存の検査の対象に含める（中身は TASK-684 を正とする）。
+// DPOL-37 の検査: `scripts/check-db-contract.sh` の W2（SQL・ロック・誤りコード）と `make lib-deps`・`make core-deps`（依存）。
 
 mod audit;
 mod audit_copy;

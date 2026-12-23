@@ -279,6 +279,7 @@ mod tests {
     use super::*;
     use crate::api_key::expiry_tests::expiry;
     use crate::api_key::format_tests::Recording;
+    use crate::api_key::scope_tests::granted;
     use crate::api_key::{ApiKeyPrefix, issue};
     use crate::ports::fixed::FixedRng;
 
@@ -311,9 +312,8 @@ mod tests {
         let new = NewApiKey::new(
             &k,
             id,
-            owner,
+            granted(owner, ApiKeyScope::new(["read".to_owned()]).unwrap()),
             ApiKeyName::new("poison").unwrap(),
-            ApiKeyScope::new(["read".to_owned()]).unwrap(),
             expiry(0, 10),
         );
         assert_eq!(s.issue(new.into_recorded()), Err(StoreError::Unknown));

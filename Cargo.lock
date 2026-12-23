@@ -366,6 +366,10 @@ dependencies = [
 [[package]]
 name = "fandhe-auth-minimal-host"
 version = "0.0.1"
+dependencies = [
+ "fandhe-auth-core",
+ "fandhe-auth-secret",
+]
 
 [[package]]
 name = "fandhe-auth-plugin-oidc"

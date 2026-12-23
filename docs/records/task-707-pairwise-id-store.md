@@ -1,0 +1,117 @@
+# TASK-707: 導いた `sub`・`sid` を保存する契約の操作（記録）
+
+親は `TASK-707`（#1080・MS-2）、対象は `AUDB-72`（検討中）。関連は `AUDB-44`・`AUDB-6`・`CLM-41`。
+AI の作業の記録で、人のレビュー（`TASK-83`）の代わりにならない（CG-2）。後の段は、このファイルに節を足す。
+
+## 4/8 fandhe-db 向けの扱い（#1084）
+
+基準の commit: `028f6926`。実行日: 2026-12-23。spec は pin（`e28b49f`）の `AUDB-72` の行、`TASK-707`、
+`D-2026-12-19-2`・`D-2026-12-22-5`・`D-2026-10-17-45`・`D-2026-10-16-19` の該当の項を読んだ。
+
+### 扱い
+
+- `fandhe-db` 向けの実装も枠も、この repo では作らない。根拠は `D-2026-12-19-2` の (3)(b)(iv)（枠を作らない。#879 は not planned）と
+  `LIB-14`・`DPOL-38`（組込み先の担当）。(3)(b)(iv) を `TASK-707` のこの段に当てるのは Claude の読み。`TASK-684` の同種の分も `D-2026-12-22-5` の (3)(c) で組込み先の担当になった。
+- `TASK-707` は `fandhe-db` 向けの実行を外部待ちとする。`fandhe-db` 向けは **未充足** のまま残し、満たしたと書かない。
+- これは扱いの記録で、実測の判定ではない（未実測）。`docs/records/task-628-relax-check.md` の 5/8 は、版を記した実測の記録が無い行に
+  3 値を書かないと定める。同ファイルの判定表には何も書かない。
+- PostgreSQL の参照実装の合格を、`fandhe-db` が契約を満たす根拠にしない（`AUDB-6`）。
+- 相手側が提供しても自動では充足にしない。対象の版を記した実測の記録を基に人が判定する（CG-7・ACPT-7）。
+
+### 受け入れ条件との対応
+
+- 条件 1（`fandhe-db` 向けに同じ操作がある）: **未充足**。契約 trait が DB に依らない形であることは、この条件を満たす根拠にしない。
+- 条件 2（未提供の部分を未充足として記録している）: 次の表に記録した。
+
+### 未提供の部分
+
+| 項目 | この repo にあるもの | `fandhe-db` 側 |
+| --- | --- | --- |
+| `obtain_pairwise_sub`・`obtain_pairwise_sid`（引いて、無ければ入れて返す） | 契約 trait `PairwiseIdStore` と PostgreSQL の参照実装 | 実装が無い。未充足・未実測 |
+| `find_pairwise_sub`・`find_pairwise_sid`（引く） | 同上 | 同上 |
+| 組ごとに一意の表。鍵は `sub` が `(principal_id, sector_kind, sector)`、`sid` が `(lineage_kind, lineage_id, client_id)` | PostgreSQL の試験用の DDL と、表の制約の試験 | 同上 |
+| 契約テスト (a)〜(f) の 6 通り | 5/8（#1085）の範囲。`crates/db-tests` には未作成。`crates/adapter-pg/tests/` の 2 ファイルは表と参照実装の確認で、この 6 通りではない | 流していない。未充足 |
+| 変異の検知（DB ごと） | 7/8（#1087）の範囲で未作成 | 用意が無い。未充足 |
+
+### PostgreSQL の参照実装に固有の書き方（参考。合否に使わない）
+
+対象は `crates/adapter-pg/src/pairwise_id.rs`。
+
+- 衝突対象を列でなく制約名で指す（`ON CONFLICT ON CONSTRAINT … DO NOTHING RETURNING`）。対象の `pairwise_subs_principal_sector_key`・
+  `pairwise_sids_lineage_client_key` は `UNIQUE` 制約で、`task-632-sql-embed.md` の 6/6 の表の `issuance.rs` の行と同じ形である。
+  2026-12-22 の対象外の扱い（4 文に限る）は、この 2 文に当てない。衝突対象の規約は、書き分けでなく両方の DB でそろえる側にある
+  （`D-2026-10-17-45` の (1)）。
+- 本人 ID・系譜 ID の列は `bytea`。
+- 2 つの表は `PRIMARY KEY` も採番の列も置かず、一意は表ごとの `UNIQUE` 制約 1 つで守る。
+- 保存済みのときは別の文で読み返す。競合の勝者の行が見えることは、既定の分離レベル（READ COMMITTED）に依る。
+- 列の型などの書き分けは DB ごとの実装が持つ（`D-2026-10-17-45` の (1)・`AUDB-44`）。`fandhe-db` 向けの規約は `A-2026-10-16-10` を ID で引くだけにし、
+  形・誤りコード・振る舞いは書かない（他所有者の値。未確認）。
+- `AUDB-72` の根拠欄は新しい能力を求めない見込みとするが、書き手の読みで未確認である。提供済み・充足の根拠にしない。
+
+### 確かめ
+
+| コマンド | 終了コードと結果 |
+| --- | --- |
+| `make check` | 0 |
+| `make db-contract` | 0（G1・G2・G3 が 0 件。検査不能 0 件） |
+| `git grep -il pairwise -- crates/db-tests` | 1（該当 0 件） |
+
+`make lint`・`make test`・DB を使う試験は流していない（Rust のコードは変えていない）。
+
+### 限界と未決
+
+- `TASK-628` を前提に持つタスク（`TASK-707` を含む）の扱いは未決（`D-2026-12-19-2` の (5)(c)。決める人は利用者）。この記録は (5)(c) への答えではない。
+- `AUDB-72` の行は、新しい ADB の番号を付けないとする（行が引くのは `D-2026-10-16-19` の (5)）。ADB-1〜26 の表に行を足さない。`fandhe-db` の実測を持つ `TASK-91`（#4914）・
+  `TASK-94`（#4939）・`TASK-96`（#4951）の対象ビヘイビアに `AUDB-72` は無く、`fandhe-db` 側の実行の追跡先は決まっていない可能性がある。
+- `AUDB-72`・`AUDB-44`・`AUDB-6` を満たした・確定したとはしない（ACPT-7）。
+- この節の形と「扱い」の語の使い方は Claude の案で、採否は人が決める。
+
+判定: （人が記入）
+
+## 5/8 6 通りの契約テスト（#1085）
+
+基準の commit: `fb143878`。実行日: 2026-12-23。spec は pin の `AUDB-72` の行と `TASK-707` を引いた。
+上の 4/8 の表の「5/8（#1085）の範囲。`crates/db-tests` には未作成」は 4/8 の時点の記録で、書き換えない。
+`fandhe-db` 向けは流しておらず、**未充足** のまま。
+
+### ケースと対応
+
+対象の種類は 4 つ（`sub` の登録の sector・`client_id` のみなし、`sid` の認証セッションの系譜・エージェントの登録の系譜）。
+
+| 通り | ケース id・枠 | 参照実装に流す試験 |
+| --- | --- | --- |
+| (a) 同時の初回 | `AUDB-72/concurrent-first` | `pairwise_id_contract_pg.rs`（1 インスタンス × 64 並列と、別プールの 2 インスタンス × 32） |
+| (b) 2 プロセス × 32 接続 | `pairwise_id::race`（ケース表でなく枠と判定） | `pairwise_id_multiprocess_pg.rs`（種類ごとに 10 試行） |
+| (c) 保存と使用の間・後の失敗 | `AUDB-72/saved-before-use` | `pairwise_id_contract_pg.rs` |
+| (d) 保存済みに別の候補 | `AUDB-72/keeps-first-value` | 同上 |
+| (e) 別の組は別の行 | `AUDB-72/distinct-keys` | 同上 |
+| (f) 更新・削除の拒否 | `AUDB-72/change-refused` | 同上（`SET ROLE` したアプリ用ロール。広い権限のロールと管理の主体は不合格になる対照。`TRUNCATE` の拒否も見る） |
+
+受け入れ条件との対応は次のとおり。
+
+- 両方の系譜: (a)・(b)・(c)・(d)・(e)・(f) の全てで 2 種の系譜を通す。
+- 同時の保存で全員に先の値: (a)・(b) は、返った値が保存値と違う件数 0 と、保存した呼び出し元の候補が保存値であることを見る。
+
+### 確かめ
+
+| コマンド | 終了コードと結果 |
+| --- | --- |
+| `cargo test -p fandhe-auth-db-tests --locked` | 0（偽の実装の `pairwise_id_fake` 5 件を含む） |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test pairwise_id_contract_pg -- --ignored` | 0（3 件） |
+| 同じ形の `pairwise_id_multiprocess_pg` | 0（2 件。子の入口の 1 件を含む） |
+| 同じ形の既存の `pairwise_id_pg`・`pairwise_id_store_pg` | 0（1 件・7 件） |
+| `make check`・`make lint`・`make build`・`make test`・`make crate-deps` | 0 |
+| `make non-exhaustive` | script は 1（違反 59 件。make の終了コードは 2）。`pairwise` を含む行は 0 件 |
+| `make lib-api` | 未検証（`cargo-public-api` が無く、実行できない） |
+
+main（`2678f547`）を取り込んだ後の HEAD（`88a852ec`）で、2026-12-23 に `make lib-api` を除く上の行を流し直し、終了コードと件数は同じ（`cargo test -p fandhe-auth-db-tests` は `make test` にも含まれる）。
+
+### 限界と未決
+
+- DB の試験は CI では流れない（`#[ignore]`）。合格は参照実装の結果で、組込み先の合格に数えず、`AUDB-72` を満たした・確定したとはしない（AUDB-6・ACPT-7）。
+- (c) の「値を使う処理」は試験の中の台帳で代えた。実際の発行・通知との結線は `TASK-708`。
+- 壊した実装（変異）の検知は 7/8（#1087）。照会の口・更新と削除の操作の走査は 6/8（#1086）。結果のまとめは 8/8（#1088）。
+- 行数だけを返す `PairwiseIdReadBack`（`db-tests` の公開の trait）、ケース id・型・関数の名前、(b) の試行数と (f) の試行回数は Claude の案で、採否は人が決める。
+- 鍵に区分を含める読み、「保存済み」の返し方（この段は `Ok(AlreadyStored)`）、`D-2026-12-19-2` の (5)(c) は未決のまま。
+
+判定: （人が記入）

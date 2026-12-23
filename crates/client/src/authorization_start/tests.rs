@@ -12,6 +12,8 @@ use std::task::{Context, Poll, Waker};
 use super::provider_metadata::{MetadataFetchFailed, ProviderMetadata};
 use super::request_values::{RandomFailed, base64url};
 use super::*;
+use crate::policy_values::{PolicyValues, RegisteredAlgs};
+use crate::thin_verifier::{AllowedAlg, ExpectedAudience};
 
 const ISSUER: &str = "https://issuer.example";
 const ENDPOINT: &str = "https://issuer.example/authorize";
@@ -171,6 +173,25 @@ fn metadata_is_fetched_for_the_configured_issuer() {
     ))
     .unwrap();
     assert_eq!(*source.asked.lock().unwrap(), [ISSUER]);
+}
+
+// SIGN-50・OCL-54: 照合を通った発行者から、ポリシーの値を組み立てる。
+#[test]
+fn sign50_policy_values_are_built_from_the_verified_issuer() {
+    let starter = starter();
+    let values = PolicyValues::from_registration(
+        starter.metadata.issuer().clone(),
+        ExpectedAudience::new("https://service.example").unwrap(),
+        RegisteredAlgs::new(vec![AllowedAlg::Es256]),
+    )
+    .unwrap();
+    assert_eq!(values.issuer(), &ExpectedIssuer::new(ISSUER).unwrap());
+    assert_eq!(
+        values.audience(),
+        &ExpectedAudience::new("https://service.example").unwrap()
+    );
+    assert_eq!(values.typ(), "at+jwt");
+    assert_eq!(values.allowed(), [AllowedAlg::Es256]);
 }
 
 // OCL-47: discovery が取れなければ開始しない（読み）。

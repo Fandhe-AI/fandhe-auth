@@ -7,6 +7,8 @@
 use super::{ClockOffset, UnknownReason};
 
 /// T_skew の初期値（ミリ秒。`CLM-20`）。緩める上端は無いので、受け付ける値の上限でもある。
+///
+/// 初期値で、要件の値として確かめたものではない。本番の開始から 3 か月の後に見直す（`D-2026-10-17-19`）。
 const INITIAL_T_SKEW_MS: i64 = 5_000;
 
 const _: () = assert!(INITIAL_T_SKEW_MS > 0);

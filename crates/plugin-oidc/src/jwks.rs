@@ -6,8 +6,9 @@
 //!
 //! 満たさない部分: 取得先が許可リスト（`HOST-8`）の中にあることの検査は #5264（保留中）が受け持ち、
 //! この段では満たさない。この口は本番の経路に結線されておらず、結線の前に #5264 の検査と `TASK-743` の
-//! 検査済みの接続の型が要る（`RVPG-24`・`RVPG-26`・`RVPG-27`）。取得の実装は `TASK-739`、署名の検証と `kid` での選択は `signature`（2/10）。
-//! 未知の `kid` は拒否する方針で、取り直すかは `TASK-739`・`TASK-740`（未決）。
+//! 検査済みの接続の型が要る（`RVPG-24`・`RVPG-26`・`RVPG-27`）。外向き通信の口を使う取得は
+//! [`OutboundJwksFetch`]、署名の検証と `kid` での選択は `signature`。
+//! 未知の `kid` は拒否する。取り直し（`D-2026-12-23-3`）の実装は #5715。
 //! 型があることは `PLG-8` を満たしたことを意味しない（`ACPT-7`）。
 //!
 //! ```
@@ -58,8 +59,11 @@ use core::fmt;
 use core::future::Future;
 
 use fandhe_auth_core::external_login::{ConnectionId, PluginError};
+use fandhe_auth_core::outbound_http::OutboundHttp;
 
 use crate::https_url::is_plain_https_url;
+use crate::outbound::get_once;
+use crate::signature::ensure_key_set;
 
 /// `JwksUri` の検査の設定。長さの上限（バイト）は未決の値で、本番のコードには置かず、
 /// 組込み先（検査済みの接続の設定。`TASK-743`）が渡す（`DPOL-32`）。既定の値は持たない。
@@ -143,7 +147,7 @@ impl fmt::Debug for ConnectionKeySource {
     }
 }
 
-/// 取得した JWKS の本文。外部の応答で、信頼しない入力として扱う（`PLG-30`）。この段では解析しない。
+/// 取得した JWKS の本文。外部の応答で、信頼しない入力として扱う（`PLG-30`）。この型は本文を解析しない。
 /// `Display`・`Serialize` は実装せず、`Debug` は中身も長さも出さない（`HOST-13`）。
 pub struct JwksDocument {
     body: String,
@@ -229,13 +233,74 @@ impl fmt::Debug for ConnectionJwks {
 ///    [`PluginError::IdpUnavailable`]、受けられない形の応答は [`PluginError::InvalidResponse`]（`PLG-31`・`PLG-38`）。
 ///
 /// トークンのヘッダの `jku`・`jwk`・`x5u`・`x5c` を取得先や鍵に使う口は置かない。
-// TODO(TASK-739): 外向き通信の口を使う実装。`dyn` での持ち方は `TASK-714` で未決。
+// `dyn` での持ち方は `TASK-714` で未決。
 pub trait JwksFetch: Send + Sync {
     /// `uri` から JWKS を取得する。
     fn fetch(
         &self,
         uri: &JwksUri,
     ) -> impl Future<Output = Result<JwksDocument, PluginError>> + Send;
+}
+
+/// JWKS の取得の設定。応答の本文の上限（バイト）は未決の値で、呼び出し元が渡す。既定値は無い。
+///
+/// ```
+/// use fandhe_auth_plugin_oidc::jwks::JwksFetchLimits;
+/// let _ = JwksFetchLimits::new(1024);
+/// ```
+///
+/// ```compile_fail
+/// use fandhe_auth_plugin_oidc::jwks::JwksFetchLimits;
+/// let _ = JwksFetchLimits::default();
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JwksFetchLimits {
+    max_body_len: usize,
+}
+
+impl JwksFetchLimits {
+    /// 本文の上限（バイト）を指定して作る。
+    pub const fn new(max_body_len: usize) -> Self {
+        Self { max_body_len }
+    }
+}
+
+/// 外向き通信の口で JWKS を取得する [`JwksFetch`] の実装。GET を 1 回だけ送り、再試行もキャッシュもしない。
+///
+/// - 前提: `http` は接続ごとの許可リストで絞った口（`HOST-8`）で、打ち切り時間と受信中の上限を持つ。
+/// - 戻り値: 200 で上限内の、鍵が 1 件以上ある JWKS の形の本文。
+/// - エラー: 通信の失敗と 5xx は `IdpUnavailable`。ほかの状態・大きさの超過・形の誤り・`kid` の重複は `InvalidResponse`。
+// TODO(#5264): 許可リストの検査（HOST-8）。
+// TODO(#5265): 接続ごとに絞った口を渡す（HOST-9・PLG-22）。
+pub struct OutboundJwksFetch<'a, H: ?Sized> {
+    http: &'a H,
+    limits: JwksFetchLimits,
+}
+
+impl<'a, H: OutboundHttp + ?Sized> OutboundJwksFetch<'a, H> {
+    /// 外向き通信の口と上限を指定して作る。
+    pub fn new(http: &'a H, limits: JwksFetchLimits) -> Self {
+        Self { http, limits }
+    }
+}
+
+impl<H: ?Sized> fmt::Debug for OutboundJwksFetch<'_, H> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OutboundJwksFetch")
+            .field("limits", &self.limits)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<H: OutboundHttp + ?Sized> JwksFetch for OutboundJwksFetch<'_, H> {
+    async fn fetch(&self, uri: &JwksUri) -> Result<JwksDocument, PluginError> {
+        let url = uri.as_str().to_owned();
+        let response = get_once(self.http, url, self.limits.max_body_len).await?;
+        let text = response.body().expose();
+        // 壊れた応答や空の集まりを成功として返さない。
+        ensure_key_set(text)?;
+        Ok(JwksDocument::new(text.to_owned()))
+    }
 }
 
 /// 登録した `jwks_uri` から 1 回だけ取得し、結果を `source` の接続に結ぶ。`Err` はそのまま返す。
@@ -249,3 +314,6 @@ pub async fn fetch_connection_jwks<F: JwksFetch + ?Sized>(
         document,
     })
 }
+
+#[cfg(test)]
+mod tests;

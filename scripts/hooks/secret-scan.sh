@@ -196,6 +196,70 @@ rule_pats=(
 nocase_from=5
 rule_count="${#rule_ids[@]}"
 
+# 前段: どの規則にも当たり得ない追加行を、bash の照合の前に外す（判定は classify_line だけが行う）。
+# awk は固定文字列の index()・tolower() だけを使い、正規表現の実装差を持ち込まない。条件は各規則に一致する行が必ず満たすもの:
+#   vendor-token = 6 つの接頭辞のどれか / private-key = "PRIVATE KEY" / jwt = ".eyJ" / jwk-private = 引用符付きの d
+#   credential-url = "://" と "@" / assignment = 引用符・代入の記号（: か =）・語（key・secret・token・pass・recovery）のすべて
+# 規則を足す・変えるときは、下の写し・条件・自己テストの例を一緒に直す。
+#   - 写し（gate_rule_*）は条件が前提にしている規則で、規則と違えば 2。気付くのは規則を変えたことまで。
+#   - 条件が正しいかは自己テストの例が見る（例の無い枝の直し忘れ・誤りは分からない）。
+# 出力は「行番号の行・本文の行」の組（追加行の候補と diff --git・@@・+++ の行）と、末尾の「E 入力の行数 入力のバイト数 組数 組の本文のバイト数」。
+gate_rule_ids=(vendor-token private-key jwt jwk-private credential-url assignment)
+gate_rule_pats=(
+  'sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}'
+  'BEGIN (RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY'
+  'eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.'
+  '"d"[[:space:]]*:[[:space:]]*"[A-Za-z0-9_-]{40,}"'
+  '[a-zA-Z][a-zA-Z0-9+.-]*:''//[^[:space:]/@:]+:[^[:space:]/@]+@'
+  '(api[_-]?key|secret|token|password|passphrase|recovery[_-]?codes?)["'"'"']?[[:space:]]*[:=][[:space:]]*["'"'"'][A-Za-z0-9_+/=-]{16,}'
+)
+gate_nocase_from=5
+gate_stale() {
+  echo "secret-scan: line prefilter is out of date with the rules; aborting" >&4
+  exit 2
+}
+if [ "${#rule_ids[@]}" -ne "${#gate_rule_ids[@]}" ] || [ "${#rule_pats[@]}" -ne "${#gate_rule_pats[@]}" ] \
+  || [ "${nocase_from}" != "${gate_nocase_from}" ]; then
+  gate_stale
+fi
+for ((i = 0; i < rule_count; i++)); do
+  if [ "${rule_ids[i]}" != "${gate_rule_ids[i]}" ] || [ "${rule_pats[i]}" != "${gate_rule_pats[i]}" ]; then
+    gate_stale
+  fi
+done
+# shellcheck disable=SC2016 # awk のプログラム（シェルは展開しない）
+gate_prog='
+{
+  bytes += length($0) + 1
+  keep = 0
+  if (substr($0, 1, 1) == "+") {
+    if (substr($0, 1, 4) == "+++ ") keep = 1
+    else if (index($0, "sk-") || index($0, "ghp_") || index($0, "github_pat_") || index($0, "AKIA") || index($0, "xox") || index($0, "AIza")) keep = 1
+    else if (index($0, "PRIVATE KEY") || index($0, ".eyJ") || index($0, "\"d\"")) keep = 1
+    else if (index($0, "://") && index($0, "@")) keep = 1
+    else if ((index($0, "\"") || index($0, "\047")) && (index($0, "=") || index($0, ":"))) {
+      low = tolower($0)
+      if (index(low, "key") || index(low, "secret") || index(low, "token") || index(low, "pass") || index(low, "recovery")) keep = 1
+    }
+  } else if (substr($0, 1, 11) == "diff --git " || substr($0, 1, 2) == "@@") keep = 1
+  if (keep) {
+    print NR
+    print
+    records++
+    kept += length($0) + 1
+  }
+}
+END { print "E", NR + 0, bytes + 0, records + 0, kept + 0 }
+'
+gate_fail() {
+  echo "secret-scan: line prefilter failed; aborting" >&4
+  exit 2
+}
+# run_gate <入力> <出力>
+run_gate() {
+  LC_ALL=C awk "${gate_prog}" < "$1" > "$2" || gate_fail
+}
+
 # classify_line <line>: 一致した最初の規則の添字を hit に入れて 0・どれにも一致しなければ 1。
 # 判定は bash の [[ =~ ]]（POSIX ERE）で行い、grep の実装差による fail-open 経路を持たない。
 # [[ =~ ]] の 2（正規表現のコンパイル失敗）を「一致なし」と同一視すると検査できないまま
@@ -226,16 +290,20 @@ classify_line() {
 
 # 自己テスト: 正規表現が実装差・ロケールで機能しない環境では検査結果を信用できないため止める。
 # 一致させたい例示値は実行時に組み立て、本ファイル自体のコミットが検知されないようにする。
-q='"' at='@' dash='-----' hi=$'\xe9'
+q='"' sq="'" at='@' dash='-----' hi=$'\xe9'
 jwk_d="Abcdefghij""Abcdefghij""Abcdefghij""Abcdefghij""Abcdefghij"
 selftest_fail() {
   echo "secret-scan: self-test failed (regex engine / locale mismatch?); aborting" >&4
   exit 2
 }
-# expect_rule <規則 ID> <行>: その規則に分類されること
+# expect_rule <規則 ID> <行>: その規則に分類されること。行は前段の自己テスト（tmp_dir の作成後）にも通す。
+selftest_lines=()
+selftest_rules=" "
 expect_rule() {
   classify_line "$2" || selftest_fail
   [ "${rule_ids[hit]}" = "$1" ] || selftest_fail
+  selftest_lines+=("$2")
+  selftest_rules="${selftest_rules}$1 "
 }
 # expect_none <行>: どの規則にも一致しないこと
 expect_none() {
@@ -243,6 +311,10 @@ expect_none() {
 }
 expect_rule vendor-token "+caf${hi} gh""p_abcdefghijklmnopqrstuvwx"
 expect_rule vendor-token "+k=s""k-abcdefghijklmnopqrstuvwx"
+expect_rule vendor-token "+github""_pat_abcdefghijklmnopqrstuvwx"
+expect_rule vendor-token "+AK""IAABCDEFGHIJKLMNOP"
+expect_rule vendor-token "+xo""xb-abcdefghij"
+expect_rule vendor-token "+AI""zaabcdefghijklmnopqrstuvwxyz123456789"
 expect_rule private-key "+${dash}BEGIN OPENSSH PRIVATE"" KEY${dash}"
 expect_rule private-key "+${dash}BEGIN ENCRYPTED PRIVATE"" KEY${dash}"
 expect_rule jwt "+x = eyJ""hbGciOiJFUzI1NiJ9.eyJ""zdWIiOiJ1c2VyMSJ9.abc"
@@ -252,6 +324,33 @@ expect_rule assignment "+password = ${q}Hunter2Hunter2Hunter2${q}"
 expect_rule assignment "+API_KEY: ${q}abcdefghijklmnop1234${q}"
 expect_rule assignment "+recovery_codes = ${q}Abcd1234-Efgh5678-Ijkl${q}"
 expect_rule assignment "+${q}passphrase${q}: ${q}abc_DEF+ghi/JKL=mno-pqr${q}"
+expect_rule assignment "+Client_Secret: ${sq}abcdefghijklmnop1234${sq}"
+expect_rule assignment "+AUTH_TOKEN=${q}abcdefghijklmnop1234${q}"
+# 以下は前段の条件を狭める誤り（語・接頭辞・区切り・空白の絞り過ぎ、小文字化の欠け）を捕まえる例
+expect_rule vendor-token "+xo""xa-abcdefghij"
+expect_rule vendor-token "+xo""xp-abcdefghij"
+expect_rule vendor-token "+xo""xr-abcdefghij"
+expect_rule vendor-token "+xo""xs-abcdefghij"
+expect_rule private-key "+BEGIN PRIVATE"" KEY"
+expect_rule private-key "+BEGIN RSA PRIVATE"" KEY"
+expect_rule private-key "+BEGIN EC PRIVATE"" KEY"
+expect_rule private-key "+BEGIN DSA PRIVATE"" KEY"
+expect_rule private-key "+BEGIN PGP PRIVATE"" KEY BLOCK"
+expect_rule jwk-private "+{${q}d${q} : ${q}${jwk_d}${q}}"
+expect_rule assignment "+api-key: ${q}abcdefghijklmnop1234${q}"
+expect_rule assignment "+apikey=${sq}abcdefghijklmnop1234${sq}"
+expect_rule assignment "+recoverycode = ${q}abcdefghijklmnop1234${q}"
+expect_rule assignment "+recovery-code: ${q}abcdefghijklmnop1234${q}"
+expect_rule assignment "+caf${hi} PassWord = ${q}abcdefghijklmnop1234${q}"
+expect_rule assignment "+${hi}ReCoVeRy_CoDeS${hi} ApI_KeY: ${q}abcdefghijklmnop1234${q}"
+expect_rule assignment "+secret = ${q}abcdefghijklmnop1234${q}"
+expect_rule assignment "+token: ${q}abcdefghijklmnop1234${q}"
+expect_rule vendor-token "+s""k-abcdefghijklmnopqrstuvwx"
+expect_rule vendor-token "+AK""IA0123456789ABCDEF"
+expect_rule jwt "+eyJ""hbGciOiJFUzI1NiJ9.eyJ""pc3MiOiJ4In0.abc"
+for ((i = 0; i < rule_count; i++)); do
+  [[ "${selftest_rules}" == *" ${rule_ids[i]} "* ]] || selftest_fail
+done
 # shellcheck disable=SC2016 # ${DB_PASSWORD} は展開させない例示値
 expect_none '+password = "${DB_PASSWORD}"'
 expect_none '+token = "<placeholder-value-here>"'
@@ -287,6 +386,23 @@ cleanup_tmp() {
   rm -rf "${tmp_dir}"
 }
 trap cleanup_tmp EXIT
+
+# 前段の自己テスト: 上の陽性の例が 1 行も欠けず、そのまま出ること（awk が壊れている環境で見逃さない）。
+printf '%s\n' "${selftest_lines[@]}" > "${tmp_dir}/gate-in"
+run_gate "${tmp_dir}/gate-in" "${tmp_dir}/gate-out"
+{
+  i=0
+  for selftest_line in "${selftest_lines[@]}"; do
+    i=$((i + 1))
+    { IFS= read -r num && IFS= read -r line; } || gate_fail
+    [ "${num}" = "${i}" ] && [ "${line}" = "${selftest_line}" ] || gate_fail
+  done
+  IFS= read -r num || gate_fail
+  case "${num}" in
+    "E ${i} "*" ${i} "*) ;;
+    *) gate_fail ;;
+  esac
+} < "${tmp_dir}/gate-out"
 
 # index を 1 回だけ複写して固定し、以降の登録の確認・パス一覧・本文の走査はすべてその複写（GIT_INDEX_FILE）に対して行う。
 # 別々に index を開くと、間に index が書き換わったとき、登録の確認とパス一覧・本文が別の内容を見る（#6000）。
@@ -1608,10 +1724,24 @@ rm -f -- "${tmp_dir}/diff.dropped" "${tmp_dir}/nul-count"
 # 再走査が要る（NUL がある）ときだけ、1 回目に検出した行番号を seen に記録する（bash 3.2 の添字配列）。
 seen=()
 record_seen=0
+# 照合するのは前段（run_gate）が残した行だけ。末尾の行が、入力の行数・バイト数と、読んだ組数・本文のバイト数に
+# 一致しなければ 2（前段が行を切る・出力が途中で欠ける場合を合格にしない）。
 scan_pass() {
-  local in_header=0 current_file="" line lineno=0
-  while IFS= read -r line || [ -n "${line}" ]; do
-    lineno=$((lineno + 1))
+  local input="$1" in_header=0 current_file="" line lineno records=0 kept=0 trailer="" size lines
+  run_gate "${input}" "${tmp_dir}/gate-out"
+  size="$(wc -c < "${input}")" || gate_fail
+  lines="$(wc -l < "${input}")" || gate_fail
+  while IFS= read -r lineno; do
+    case "${lineno}" in
+      'E '*)
+        trailer="${lineno}"
+        break
+        ;;
+      '' | *[!0-9]*) gate_fail ;;
+    esac
+    IFS= read -r line || gate_fail
+    records=$((records + 1))
+    kept=$((kept + ${#line} + 1))
     case "${line}" in
       'diff --git '*)
         in_header=1
@@ -1652,7 +1782,8 @@ scan_pass() {
         fi
         ;;
     esac
-  done < "$1"
+  done < "${tmp_dir}/gate-out"
+  [ "${trailer}" = "E ${lines//[[:space:]]/} ${size//[[:space:]]/} ${records} ${kept}" ] || gate_fail
 }
 # cmp の終了状態は 0 = 同じ（NUL なし）/ 1 = 違う（NUL あり）/ 2 以上 = エラー。後者は検査不能として止める。
 case "${cmp_rc}" in

@@ -48,12 +48,13 @@
 //!     async fn authorize(
 //!         &self,
 //!         actor: &ActorId,
-//!         _: AdminAction,
+//!         action: AdminAction,
 //!         _: &ResourceId,
 //!     ) -> Result<Decision, AuthorizeError> {
-//!         match actor.as_str() {
-//!             "actor-1" => Ok(Decision::Allow),
-//!             "actor-2" => Ok(Decision::Deny),
+//!         match (actor.as_str(), action) {
+//!             ("actor-1", AdminAction::Invite) => Ok(Decision::Allow),
+//!             // 許可を決めていない操作（後から足される操作を含む）は拒否する。
+//!             ("actor-1" | "actor-2", _) => Ok(Decision::Deny),
 //!             _ => Err(AuthorizeError::Unavailable),
 //!         }
 //!     }
@@ -71,6 +72,7 @@
 //! let ok = ActorId::new("actor-1").unwrap();
 //! let mark = run(authorize_admin_action(&MyAuthorizer, &ok, AdminAction::Invite, &res)).unwrap();
 //! assert_eq!(mark.actor().as_str(), "actor-1");
+//! assert!(run(authorize_admin_action(&MyAuthorizer, &ok, AdminAction::Delete, &res)).is_err());
 //! for other in ["actor-2", "actor-3"] {
 //!     let a = ActorId::new(other).unwrap();
 //!     assert!(run(authorize_admin_action(&MyAuthorizer, &a, AdminAction::Invite, &res)).is_err());
@@ -203,7 +205,7 @@ impl ActorId {
 
 /// 操作の対象の不透明な識別子。作り方は [`ActorId`] と同じ（LIB-3）。
 ///
-/// 内部 ID に限る。メールアドレスなどを渡さない（HOST-13）。
+/// 内部 ID に限る。メールアドレスなどを渡さない（HOST-13）。例外は [`AdminAction::DelegateApiKeyScope`] の scope の文字列。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ResourceId(String);
 
@@ -223,7 +225,7 @@ impl ResourceId {
     }
 }
 
-/// 認可を問う管理操作。HOST-14 の操作の欄が名指す 4 つ、`HAPR-20` の再開・削除、`AMTH-24` の他の本人のキーの失効（集合は〔提案〕）。
+/// 認可を問う操作。HOST-14 の操作の欄が名指す 4 つ、`HAPR-20` の再開・削除、`AMTH-24` の他の本人のキーの失効、`AMTH-19` の scope（集合は〔提案〕）。
 ///
 /// 値の文字列表現（監査のラベル等）は未定のため持たない。
 // TODO(TASK-263): 復旧の承認などの追加と発行の規則。
@@ -245,6 +247,10 @@ pub enum AdminAction {
     Resume,
     /// 削除。
     Delete,
+    /// `actor` が、`resource`（API Key の scope の要素の文字列。内部 ID ではない）の権限を今持つか（`AMTH-19`）。
+    ///
+    /// 発行時だけでなくキーの使用のたびに問う。`actor` はキーの持ち主で、その時点で操作している本人とは限らない。
+    DelegateApiKeyScope,
 }
 
 /// 認可の判定。2 値に閉じる。
@@ -297,6 +303,7 @@ impl std::error::Error for AuthorizeError {}
 /// - 判定できないときは `Ok(Decision::Allow)` を返さず `Err` を返す。
 /// - 期限を自分で持ち、超えたら [`AuthorizeError::Timeout`] を返す。
 /// - `Send + Sync` を満たす（HOST-25）。
+/// - 知らない操作には `Ok(Decision::Allow)` を返さない。
 ///
 /// 本体側の扱い: `Ok(Allow)` だけが次の判定に進める。`Deny` と `Err` は拒否（HOST-14・HOST-15）。
 pub trait HostAuthorizer: Send + Sync {

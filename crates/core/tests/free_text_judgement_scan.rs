@@ -1013,7 +1013,7 @@ const STRUCTURAL: [&str; 62] = [
 ];
 
 // 外部 crate・std の名前の分類（`(名前, 運ぶか, 理由)`）。中身が見えない型は理由に書く。
-const EXTERNAL: [(&str, bool, &str); 43] = [
+const EXTERNAL: [(&str, bool, &str); 45] = [
     (
         "AdminOperationEffect",
         false,
@@ -1036,6 +1036,11 @@ const EXTERNAL: [(&str, bool, &str); 43] = [
     ),
     (
         "BrowserBindingPort",
+        false,
+        "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
+    ),
+    (
+        "Clock",
         false,
         "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
     ),
@@ -1137,7 +1142,7 @@ const EXTERNAL: [(&str, bool, &str); 43] = [
     (
         "RevocationStore",
         false,
-        "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
+        "port の trait。失効の記録を引数で受けるが、自由文は運ばない。実装は組込み先・別 crate が持つ",
     ),
     (
         "Rs256SignPort",
@@ -1146,6 +1151,11 @@ const EXTERNAL: [(&str, bool, &str); 43] = [
     ),
     (
         "Rs256VerifyPort",
+        false,
+        "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
+    ),
+    (
+        "SecretProvider",
         false,
         "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
     ),

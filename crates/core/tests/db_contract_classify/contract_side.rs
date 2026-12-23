@@ -30,7 +30,7 @@ const C2: &[&str] = &[
 ];
 
 /// 既定の実装が未対応を返すための補助（`StoreError::unsupported`）の許す形。(`db_contract/` からの相対パス, 行の全体〔前後の空白を除く〕, 最大の件数)。
-/// 定義は `pub(super)`（契約側の module の中に限る）で、呼び出しは `EnrollmentStore` の既定の実装の 3 件と `SessionStore::insert_session` の既定の実装の 1 件（TASK-213 3/8）だけ。
+/// 定義は `pub(super)`（契約側の module の中に限る）で、呼び出しは `EnrollmentStore` の既定の実装の 3 件と `SessionStore` の既定の実装の 2 件（`insert_session`〔TASK-213 3/8〕・`rotate_session_with_notice`〔TASK-218 1/6〕）だけ。
 /// 可視性を `pub(crate)` 以上に戻した定義の行・別のファイル（サブディレクトリの同名のファイルを含む）・別の形・件数の超過は C2 の当たりになる。
 const UNSUPPORTED_ALLOWED: &[(&str, &str, usize)] = &[
     (
@@ -39,7 +39,7 @@ const UNSUPPORTED_ALLOWED: &[(&str, &str, usize)] = &[
         1,
     ),
     ("enrollment.rs", "Err(StoreError::unsupported())", 3),
-    ("session.rs", "Err(StoreError::unsupported())", 1),
+    ("session.rs", "Err(StoreError::unsupported())", 2),
 ];
 /// `StoreError`・`Rejection` の定義のファイル（`db_contract/` からの相対パス）。ここでだけ型への `impl` を持てる。
 const ERROR_TYPES_FILE: &str = "store_error.rs";
@@ -520,10 +520,11 @@ fn unsupported_allowed_forms_pass_and_other_forms_are_caught() {
     // 件数の超過（4 件目）
     let four = "Err(StoreError::unsupported())\n".repeat(4);
     assert_eq!(c2_words("enrollment.rs", &four), ["unsupported"]);
-    // session.rs は 1 件まで（2 件目は超過）
-    assert!(c2_words("session.rs", "Err(StoreError::unsupported())\n").is_empty());
+    // session.rs は 2 件まで（3 件目は超過）
+    let two = "Err(StoreError::unsupported())\n".repeat(2);
+    assert!(c2_words("session.rs", &two).is_empty());
     assert_eq!(
-        c2_words("session.rs", &"Err(StoreError::unsupported())\n".repeat(2)),
+        c2_words("session.rs", &"Err(StoreError::unsupported())\n".repeat(3)),
         ["unsupported"]
     );
     // 別のファイル（契約側の他の module。可視性は module の中に限るだけで、ファイルは走査が縛る）
