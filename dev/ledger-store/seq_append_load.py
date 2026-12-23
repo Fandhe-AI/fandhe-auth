@@ -135,6 +135,17 @@ def gap_count(rows):
     return max(seqs) - len(seqs) if seqs else 0
 
 
+def late_insert_count(seen_count, below_count):
+    """前回の総数より、前回の最大の番号以下の件数が増えた分。"""
+    return max(0, below_count - seen_count)
+
+
+def count_is_unexplained(records, failed, lost):
+    """件数の過不足が、失敗・0 行の追記と消えた記録で説明できないか。"""
+    short = TOTAL - records
+    return not 0 <= short <= failed + lost
+
+
 def self_test():
     rows = [("a", 1, "p"), ("b", 2, "p"), ("c", 3, "p")]
     good = [("A", 0, 0.0, 1.0, 1), ("A", 0, 2.0, 3.0, 2), ("B", 0, 0.5, 3.5, 3)]
@@ -150,6 +161,12 @@ def self_test():
         ("compare missing", compare(rows, rows[1:]), (0, 1)),
         ("gap none", gap_count(rows), 0),
         ("gap", gap_count([("a", 1), ("c", 3)]), 1),
+        ("late insert none", late_insert_count(2, 2), 0),
+        ("late insert", late_insert_count(2, 3), 1),
+        ("count full", count_is_unexplained(TOTAL, 0, 0), False),
+        ("count short explained", count_is_unexplained(TOTAL - 2, 1, 1), False),
+        ("count short unexplained", count_is_unexplained(TOTAL - 2, 1, 0), True),
+        ("count surplus", count_is_unexplained(TOTAL + 1, 1, 1), True),
     ]
     failed = [name for name, got, want in checks if got != want]
     print(f"self-test: checks={len(checks)} failed={len(failed)} {','.join(failed)}".rstrip())
@@ -354,7 +371,6 @@ class Run:
         self.report = report
         self.instances = instances
         self.admin = connect(args.port, "postgres", ADMIN_VAR, "seq-admin")
-        self.deadline = now() + RUN_LIMIT
         self.seen = (0, 0)
         self.observed_at = 0.0
         self.observations = 0
@@ -378,13 +394,11 @@ class Run:
             "SELECT count(*) FILTER (WHERE seq <= %s), count(*), coalesce(max(seq), 0) FROM store.seq_records",
             (peak,),
         )
-        self.late_inserts += max(0, below - total)
+        self.late_inserts += late_insert_count(total, below)
         self.seen = (top, count)
         self.observations += 1
 
     def tick(self, observe=True):
-        if now() > self.deadline:
-            raise ToolError(f"run exceeded {RUN_LIMIT:.0f}s")
         for instance in self.instances:
             instance.read()
         if observe:
@@ -461,6 +475,7 @@ class Run:
         return killed_at, snapshot, pending, held
 
     def failures(self):
+        """誤りと 0 行を判定に数え、その合計を返す（接続の失敗は判定不能で、合計に入れない）。"""
         errors, zero, broken = {}, 0, 0
         for instance in self.instances:
             for r in instance.records:
@@ -476,6 +491,7 @@ class Run:
         self.report.out("errors: " + (",".join(f"{k}:{v}" for k, v in sorted(errors.items())) or "0"))
         self.report.expect_zero("failed-appends", sum(errors.values()))
         self.report.expect_zero("zero-row-appends", zero)
+        return sum(errors.values()) + zero
 
     def refused(self, label, sql):
         with connect(self.args.port, "ledger_appender", LEDGER_VAR, "seq-probe") as conn:
@@ -512,8 +528,6 @@ class Run:
         top = max((row[1] for row in final), default=0)
 
         self.report.out(f"total: records={len(final)} responses={len(responses)} last_seq={last_seq} max_seq={top}")
-        if len(final) != TOTAL:
-            self.report.unknown(f"records={len(final)} expected={TOTAL}")
         spans = []
         for name in ("A", "B"):
             times = [t for event_id, t in sent.items() if event_id.startswith(name + "-")]
@@ -523,7 +537,7 @@ class Run:
         if overlap <= 0:
             self.report.unknown("A and B did not append at the same time")
 
-        self.failures()
+        failed = self.failures()
         self.report.expect_zero("duplicate-seq", duplicate_seqs(final))
         self.report.expect_zero("order-violations-same-connection", connection_order_violations(first_five))
         self.report.expect_zero("order-violations-real-time", real_time_violations(first_five))
@@ -539,6 +553,9 @@ class Run:
             self.report.out(f"snapshot-at-stop: records={len(snapshot)}")
             self.report.expect_zero("snapshot-changed", changed)
             self.report.expect_zero("snapshot-missing", missing)
+        lost = {row[0] for row in acked + (snapshot or []) if row[0] not in by_id}
+        if count_is_unexplained(len(final), failed, len(lost)):
+            self.report.unknown(f"records={len(final)} expected={TOTAL}")
         slow = sum(1 for r in responses if r[3] - r[2] > LIMIT)
         self.report.expect_zero(f"appends-over-{LIMIT:.0f}s", slow)
         if killed_at is None:
@@ -603,9 +620,15 @@ def parent_main(args):
     def interrupted(*_):
         raise ToolError("interrupted by a signal")
 
+    def expired(*_):
+        raise ToolError(f"run exceeded {RUN_LIMIT:.0f}s")
+
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
+    signal.signal(signal.SIGALRM, expired)
     try:
+        # statement_timeout は同期の複製の待ちに効かないので、親の側で全体を打ち切る。
+        signal.alarm(int(RUN_LIMIT))
         report.out(
             f"env: python={platform.python_version()} psycopg={psycopg.__version__} libpq={psycopg.pq.version()}"
         )
@@ -623,6 +646,7 @@ def parent_main(args):
         # libpq の文はアドレスを含みうるので、型名と SQLSTATE だけを出す。
         report.unknown(f"run aborted: {type(exc).__name__} sqlstate={getattr(exc, 'sqlstate', None)}")
     finally:
+        signal.alarm(0)
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         for instance in instances:

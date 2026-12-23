@@ -25,8 +25,9 @@ require_cmd python3 || exit 2
 require_cmd awk || exit 2
 cd "${ROOT_DIR}" || exit 2
 load=dev/ledger-store/seq_append_load.py
-# psycopg が使えないときはコンテナを起動しない。
+# psycopg が使えないとき、集計の部品が自己試験を通らないときはコンテナを起動しない。
 python3 -B "${load}" --check || exit 2
+python3 -B "${load}" --self-test || exit 2
 
 # shellcheck source=lib.sh
 source "${DIR}/lib.sh"
