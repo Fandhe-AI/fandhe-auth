@@ -43,8 +43,6 @@ use crate::jose::json;
 use crate::jwks::ConnectionKeySource;
 use crate::outbound::get_once;
 
-// TODO(#5264): 許可リストの検査（HOST-8）。
-// TODO(#5265): 接続ごとに絞った口を渡す（HOST-9・PLG-22）。
 /// discovery の取得の設定。応答の本文の上限（バイト）は未決の値で、呼び出し元が渡す。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DiscoveryLimits {
@@ -84,6 +82,8 @@ impl fmt::Debug for DiscoveryVerified {
 /// - 送信しない拒否（`Issuer`）: 接続 ID の取り違え、issuer が素の `https` の URL でない。
 /// - `Issuer`: 応答の `issuer` の欠落・型違い・不一致。`InvalidResponse`: `jwks_uri` の同じ失敗、
 ///   200 と 5xx 以外の状態、大きさの超過、JSON の不正・重複キー。`IdpUnavailable`: 通信の失敗と 5xx。
+// TODO(#5264): 許可リストの検査（HOST-8）。
+// TODO(#5265): 接続ごとに絞った口を渡す（HOST-9・PLG-22）。
 pub async fn verify_connection_discovery<H: OutboundHttp + ?Sized>(
     issuer: &ConnectionIssuer,
     key_source: &ConnectionKeySource,

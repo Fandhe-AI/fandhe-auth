@@ -1110,6 +1110,11 @@ const EXTERNAL: [(&str, bool, &str); 43] = [
         "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
     ),
     (
+        "OutboundHttp",
+        false,
+        "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
+    ),
+    (
         "RefreshReuseReadBack",
         false,
         "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
@@ -1126,11 +1131,6 @@ const EXTERNAL: [(&str, bool, &str); 43] = [
     ),
     (
         "Rng",
-        false,
-        "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
-    ),
-    (
-        "OutboundHttp",
         false,
         "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
     ),
@@ -1880,14 +1880,14 @@ const CARRIER_CLASSES: [(&str, &str, &str); 63] = [
         "型付きの公開鍵の識別と属性。kid・alg・use・kty の適合だけを持つ",
     ),
     (
-        "JwksUri",
-        "PUBLIC",
-        "接続の登録の `jwks_uri`。https の URL の形だけを受け、完全一致の比較に使う。`Debug` は値を出さない",
-    ),
-    (
         "JwksDocument",
         "PUBLIC",
         "公開鍵の集合。`Debug` は中身を出さない",
+    ),
+    (
+        "JwksUri",
+        "PUBLIC",
+        "接続の登録の `jwks_uri`。https の URL の形だけを受け、完全一致の比較に使う。`Debug` は値を出さない",
     ),
     (
         "LogoutTokenClaims",
