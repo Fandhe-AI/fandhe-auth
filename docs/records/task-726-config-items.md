@@ -94,7 +94,7 @@ A5〜A8 の既存の検査が境界のどこまでを見るかは、各段で負
 3. #5297 の「一覧の全項目に検査がある」は、置き場が未決の項目まで `AuthConfig` に足す意味にも読める。範囲は人の確認が要る。
 4. passkey の state を 1 時間より長くした構成は、`IDLK-22` の上限と C9 を同時に満たせない（`IDLK-22` の追記の記録者の読み）。
 5. C8 の W は自社 RP の受理側の値で、本体の設定の検査にどう渡すかの形が決まっていない。
-6. 次の型は境界の検査が無いか一部だけである。`LogoutTokenLifetime`（0 の拒否だけ。`RVPG-9` の上限と C11 は未実装）、`ProofLengthLimits`（値を検査しない）、`DiscoveryLimits`・`JwksFetchLimits`・`JwksUriLimits`（値が未決）。
+6. 次の型は境界の検査が無いか一部だけである。`LogoutTokenLifetime`（0 の拒否だけ。`RVPG-9` の上限と C11 は未実装）、`ProofLengthLimits`（値を検査しない）、`DiscoveryLimits`・`JwksFetchLimits`・`JwksUriLimits`（値が未決）、`RefreshIntervals`（0 の拒否だけ。`SIGN-47` の上限と C12 は未実装）。
 7. 表 B で「向き未決」とした行は、締める側・緩める側の決定が行に無い。厳しい側（短く・少なくする側だけ受ける）で実装するかは、各 TASK の着手前に人に伺う。
 8. 試行の制限の行は組込み先の前段へ移る予定で、受け先の確認の記録が行に無いものは今の要求値が効く（`D-2026-12-03-20` の (4)(c)(i)）。#5296 は着手の時点の移管の状態を行ごとに確かめる。
 9. `THRT-26` の (c) を本体に残すかは未決（`D-2026-12-10-4` の (5)(b)）。
@@ -112,7 +112,8 @@ spec から一覧へ:
 コードから一覧へ:
 
 - `AuthConfig` の 10 欄は表 A に全て載せた。
-- `crates/core`・`plugin-oidc` の設定の型と境界の定数（`TSkew`・`ApiKeyLifetimePolicy`・`DpopLimits`・`ProofLengthLimits`・`LogoutTokenLifetime`・`CommonLifetimeMax`・`FirstPartyRpLifetimeMax`・`StatelessExceptionLifetimeMax`・`ClockSkewTolerance`・`PendingAuthzCapacity`・`DiscoveryLimits`・`JwksFetchLimits`・`JwksUriLimits`・`RpConfig`・`RS256_MIN_MODULUS_BITS`・表示名の長さの定数）は表 B に対応させた。
+- `crates/core`・`plugin-oidc`・`client` の設定の型と境界の定数（`TSkew`・`ApiKeyLifetimePolicy`・`DpopLimits`・`ProofLengthLimits`・`LogoutTokenLifetime`・`CommonLifetimeMax`・`FirstPartyRpLifetimeMax`・`StatelessExceptionLifetimeMax`・`ClockSkewTolerance`・`PendingAuthzCapacity`・`JtiRetention`・`DiscoveryLimits`・`JwksFetchLimits`・`JwksUriLimits`・`RpConfig`・`RS256_MIN_MODULUS_BITS`・表示名の長さの定数・`RefreshIntervals`）は表 B に対応させた。
+- `client` の `VerifierPolicy` の `max_token_len`（0 の拒否だけ）は、境界の数値を持つ行を確かめていないため、表 B に行を足していない。
 - `adapter-pg` と試験用の crate の定数は、本体の設定の型ではないので対象外にした。
 
 検索は語に依存する発見的なもので、漏れが 0 件である証明ではない。
