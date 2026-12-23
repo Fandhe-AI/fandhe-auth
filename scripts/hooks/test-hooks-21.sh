@@ -2,6 +2,7 @@
 # scripts/hooks/ のフックスクリプト自体の回帰テストの part 21（TASK-717 (7/8)・LIB-22・#5219）。check-non-exhaustive.sh を使い捨ての workspace で通しで流す負の試験。
 # 入口は test-hooks.sh（`make test-hooks`・CI の test-hooks ジョブ）。cargo・clippy・python3 が要る。無ければ CI（CI か GITHUB_ACTIONS が設定）では失敗、ローカルでは TAP の `# SKIP`（合格に数えない）。
 # 本体の自己試験が通らない経路（4 crate・real モードのパス・crate ごとの計数・終了コード）を外から確かめる。終了コード 1 は違反と自己試験の異常の両方なので、NE1 の行と件数も必ず照合する。
+# ほかに、check-plugin-args.sh の照合の関数の試験（#7537。cargo 不要）を持つ。
 # 作業場所は repo の target/ の下（共有の /tmp の親の .cargo/config.toml を別の利用者に置かれて任意のコードが走るのを防ぐ。part 12 と同じ理由）。
 # 期待は緩めない（AUDB-6）。part の間で状態は引き継がない。
 set -euo pipefail
@@ -21,6 +22,22 @@ if [ "${nx_rc}" -eq 2 ]; then
 else
   fail "non-exhaustive: X0 an argument is rejected (2)" "got ${nx_rc}"
 fi
+
+# check-plugin-args.sh の自己試験の照合の関数 expect（#7537）: 出力がパイプの容量を大きく超え、探す規則が先頭にあっても見つける。関数だけを取り出して流す。
+# パイプで grep -q に流すと書き手が Broken pipe になり、一致が「なし」に化ける。
+# bp_pa_run <名前> <探す規則> <期待の FAILS>
+bp_pa_run() {
+  local rc=0 out
+  # shellcheck disable=SC2016 # 別のシェルの中で展開させるため単引用符のままにする
+  out="$("${HOOK_BASH}" -c 'set -euo pipefail; eval "$(awk "index(\$0, \"expect() {\") == 1 {p = 1} p {print} p && \$0 == \"}\" {p = 0}" "$1")"; FAILS=0; log() { :; }; scan() { printf "P1 x.rs:1\n"; awk "BEGIN { for (i = 0; i < 40000; i++) print \"pad 000000000000000000000000000000000000000\" }"; }; expect t 0 "$2" d; [ "${FAILS}" -eq "$3" ]' _ "${nx_repo}/scripts/check-plugin-args.sh" "$2" "$3" 2>&1)" || rc=$?
+  if [ "${rc}" -eq 0 ]; then
+    pass "$1"
+  else
+    fail "$1" "got ${rc}: ${out:0:400}"
+  fi
+}
+bp_pa_run "plugin-args: expect finds an early rule in a long output" P1 0
+bp_pa_run "plugin-args: expect still counts a missing rule" P2 1
 
 if ! command -v cargo > /dev/null 2>&1 || ! HOME="${real_home}" cargo clippy --version > /dev/null 2>&1 || ! command -v python3 > /dev/null 2>&1; then
   if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then

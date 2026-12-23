@@ -97,4 +97,20 @@ la_run "F5 empty list" 2 "${la_dir}/empty.txt" "${la_dir}/classes.txt"
 printf 'pub struct fandhe_auth_core::alpha::Thing\n' >"${la_dir}/noroot.txt"
 la_run "F11 list without the crate root module" 2 "${la_dir}/noroot.txt" "${la_dir}/classes.txt"
 
+# check-lib-api.sh の自己試験の照合（#7537）: 出力がパイプの容量を大きく超え、探す断片が先頭にあっても合格と判定する。関数 self_case だけを取り出して流す（本体は cargo-public-api が要る）。
+# パイプで grep -q に流すと書き手が Broken pipe になり、一致が「なし」に化ける。
+# bp_la_run <名前> <期待の終了コード> <探す断片>
+bp_la_run() {
+  local rc=0 out
+  # shellcheck disable=SC2016 # 別のシェルの中で展開させるため単引用符のままにする
+  out="$("${HOOK_BASH}" -c 'set -euo pipefail; eval "$(awk "index(\$0, \"self_case() {\") == 1 {p = 1} p {print} p && \$0 == \"}\" {p = 0}" "$1")"; TMP="$2/bp"; mkdir -p "${TMP}"; log() { :; }; die2() { exit 2; }; fixture_src() { :; }; list_for() { echo x; }; libapi_judge() { :; }; libapi_verdict() { printf "needle here\n"; awk "BEGIN { for (i = 0; i < 40000; i++) print \"pad 000000000000000000000000000000000000000\" }"; }; self_case t base "" 0 "$3"' _ "${HOOKS_DIR}/../check-lib-api.sh" "${work_dir}" "$3" 2>&1)" || rc=$?
+  if [ "${rc}" -eq "$2" ]; then
+    pass "$1"
+  else
+    fail "$1" "want exit $2, got ${rc}: ${out:0:400}"
+  fi
+}
+bp_la_run "lib-api: self_case finds an early fragment in a long output" 0 "needle here"
+bp_la_run "lib-api: self_case still fails on a missing fragment" 1 "no such text"
+
 finish "part 17"

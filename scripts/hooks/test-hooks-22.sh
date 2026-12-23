@@ -72,6 +72,12 @@ dp_crate "${dw}" unlisted ""
 dp_expect "db-writes: DW5 crate missing from the class table -> 2 (cannot inspect)" "${dw}" check-db-writes.sh 2 "cannot inspect"
 dw_members ""
 
+# DW6（#7537）: 契約の trait の一覧がパイプの容量を大きく超え、必須の名前が先頭の側に並んでも、検査不能（2）にならない（パイプで grep -q に流すと書き手が Broken pipe になる）。
+cp "${dw}/crates/core/src/db_contract.rs" "${dp_root}/db_contract.orig"
+awk 'BEGIN { for (i = 0; i < 40000; i++) printf "pub trait Zz%05dAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa {}\n", i }' >> "${dw}/crates/core/src/db_contract.rs"
+dp_expect "db-writes: DW6 a very long trait list with the required names first -> 0" "${dw}" check-db-writes.sh 0 "scan fandhe-auth-client: 0"
+cp "${dp_root}/db_contract.orig" "${dw}/crates/core/src/db_contract.rs"
+
 # ---- (C) 結線の試験（cargo 不要）。check.sh が db-writes を呼び、その失敗が check.sh の失敗になる ----
 # shellcheck disable=SC2016 # check.sh の行をそのまま（展開せず）探す
 if grep -Fxq '"${DIR}/check-db-writes.sh"' "${HOOKS_DIR}/../check.sh"; then
