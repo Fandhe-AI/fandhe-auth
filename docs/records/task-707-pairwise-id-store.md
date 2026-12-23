@@ -104,6 +104,8 @@ AI の作業の記録で、人のレビュー（`TASK-83`）の代わりにな�
 | `make non-exhaustive` | script は 1（違反 59 件。make の終了コードは 2）。`pairwise` を含む行は 0 件 |
 | `make lib-api` | 未検証（`cargo-public-api` が無く、実行できない） |
 
+main（`2678f547`）を取り込んだ後の HEAD（`88a852ec`）で、2026-12-23 に `make lib-api` を除く上の行を流し直し、終了コードと件数は同じ（`cargo test -p fandhe-auth-db-tests` は `make test` にも含まれる）。
+
 ### 限界と未決
 
 - DB の試験は CI では流れない（`#[ignore]`）。合格は参照実装の結果で、組込み先の合格に数えず、`AUDB-72` を満たした・確定したとはしない（AUDB-6・ACPT-7）。
