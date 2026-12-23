@@ -37,8 +37,9 @@ impl Fake {
 }
 
 impl JwksFetch for Fake {
-    async fn fetch(&self, uri: &JwksUri) -> Result<JwksDocument, PluginError> {
-        self.calls.lock().unwrap().push(uri.as_str().to_owned());
+    async fn fetch(&self, source: &ConnectionKeySource) -> Result<JwksDocument, PluginError> {
+        let uri = source.jwks_uri().as_str().to_owned();
+        self.calls.lock().unwrap().push(uri);
         self.result
             .map(|()| JwksDocument::new("{\"keys\":[]}".to_owned()))
     }

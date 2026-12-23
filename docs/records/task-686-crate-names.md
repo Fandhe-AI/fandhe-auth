@@ -1,7 +1,7 @@
 # TASK-686 crate の置き場所と名前の記録
 
 `TASK-686`（親 Issue #1064）の記録の置き場。対象のビヘイビアは `DPOL-41`（検討中）。
-1/6（Issue #1065）と 2/6（Issue #1066）の節を持ち、後続の段は節を足す。
+1/6（Issue #1065）・2/6（Issue #1066）・3/6（Issue #1067）の節を持ち、4/6（Issue #1068）は別ファイルへの索引を持つ。後続の段は節を足す。
 
 この文書は時点の記録で、規則の正本ではない。実行したコマンドと出力の事実を書き、判定・「確定」への変更・例外の承認は人が行う（`ACPT-7`）。
 「検証済み」とは書かない。判定の欄は空けてある。`LIB-15` の判定の記録にも、置き場の移し替えの確認（`D-2026-12-03-20` の (4)(c)(i)）の記録にも当たらない。
@@ -222,3 +222,65 @@ workspace の 14 件は、表 1 の 6 件（`core`・`secret`・`db-tests`・`cl
 - 2 節の走査で一致して 3 節に挙げていないのは、次の種類の行。Provider・passkey・鍵・store の契約だけの行、API Key と配信コードの置き場の行（`crates/core/src/lib.rs` の doc・`expect` の理由など）、任意の別 crate へ置く向きや規則の掛かり方だけを書いて名前・段階・判定の未決を書かない行、TOTP の語はあるが置き場や未決を述べない行、日付付きの記録の `review-1-d-2026-12-07-6.md` の 38 行（`TASK-764` の置き場）。
 - `library-boundary.md` の 43・184 行は、節の見出しが `D-2026-12-03-20` を持つ。行そのものに「書き換えない」の注は無い（184 行と同じ節の (5)(e) の追記には「上の文は…書き換えない」がある）。日付付きの記録として扱うか（追記で直すか）は決めていない。
 - 3 節に挙げた規約・文書の記述は、この段では直していない。直すかと直し方は利用者に伺う。
+
+## 3/6 秘密値の型の crate の依存と参照（#1067）
+
+### 1. 目的・範囲・基準
+
+- 秘密値の型の実装が 1 つでその crate の依存が小さなものに限られるか、各層が同じ crate を参照するかを確かめる（`DPOL-41`、関連 `SECR-15`・`SECR-31`・`DPOL-1`）。
+- 足した検査は `make secret-deps`（`scripts/check-secret-deps.sh`。名前は暫定）。`make lint` の末尾でも流れる。`crates/` と manifest は変えていない。
+- 基準: base `8fd1da8f`、spec の pin `e28b49f`、`cargo 1.100.0`。
+
+### 2. 測り方
+
+| コマンド | 終了コードと結果 |
+|---|---|
+| `make secret-deps` | 0。表に無い依存 0、禁止の依存 0、同名の package 1 件（`crates/secret`） |
+| 同じ検査で許可の表から `serde` を一時的に外す | 1（陰性の確かめ。戻した） |
+| `make secret-impl` | 0。S1=1（`crates/secret`）、S2=0。参考の R1=23・R2=3 |
+| `make lib-deps` | 0。`fandhe-auth-secret` は 0 件（全 feature の参考の走査も 0 件） |
+| `make crate-deps` | 0 |
+
+### 3. `fandhe-auth-secret` の依存（normal・build・推移）
+
+| 条件 | 件数と名前 |
+|---|---|
+| 既定の feature（host と `--target all`） | 0 件 |
+| 全 feature（host と `wasm32-unknown-unknown`） | 2 件: `serde`・`serde_core` |
+| 全 feature・`--target all` | 7 件: 上と `serde_derive`・`proc-macro2`・`quote`・`syn`・`unicode-ident` |
+
+後ろの 5 件は、`serde_core` の manifest の常に偽の `cfg(any())` の下の依存で木に出るだけで、ビルドされない。検査の許可の表はこの 7 件（〔提案〕・暫定）。
+
+表の名前だけを見ると、後ろの 5 件が実際にビルドされる形で足されても区別できない。このため検査は `cargo metadata` で、`crates/secret` の直接の normal・build の宣言が `serde`（`default-features = false` で、`features` に挙げるのは `alloc` だけ）に限られることと、`[features]` が依存の feature を有効にしないことも見る。
+
+### 4. workspace のメンバーから `fandhe-auth-secret` への辺
+
+| 辺 | メンバー（接頭辞 `fandhe-auth-` を除く） |
+|---|---|
+| normal | `core`・`client`・`db-tests`・`plugin-oidc`・`minimal-host`・`rp-stub`・`it-harness`・`e2e-harness`・`trial-deps` |
+| dev だけ | `adapter-pg`・`load-harness`（ほかに `secret` 自身の試験用の辺） |
+| 無し | `backend`・`console-stub` |
+
+### 5. 満たしていない点と読みが分かれる点
+
+- `fandhe-auth-backend` は枠だけで `secret` への辺が無い。受け入れ条件の「backend が同じ crate を参照」は満たしていない。辺と中身は `LIB-15` の判定の記録（`D-2026-11-20-3`）の後の TASK が足す。検査は合否に入れない。
+- `fandhe-auth-db` という crate は無い。DB の層を `core` の `db_contract` と `db-tests` と読めば辺はある。`adapter-pg` は試験専用で dev の辺だけ。DB の実装は組込み先の担当で、この repo では確かめられない。
+- `secret-impl` の R1・R2（秘密値を扱いうる型の参考の数え）を「別の実装」とみなすかは決めていない。一覧は `make secret-impl` の出力。
+
+### 6. 判定の欄（人が記入）
+
+| 項目 | 判定 | 記入者 | 日付 |
+|---|---|---|---|
+| 依存が「小さなもの」に当たる（許可の表の 7 件） | | | |
+| backend・RP 向け・DB の層が同じ crate を参照する（5 節の読みを含む） | | | |
+| 別の実装を持つ crate が 0 件 | | | |
+
+### 7. 限界
+
+- `serde`・`serde_core` の新しい版が、許可の表の名前を実際にビルドする形に変わった場合は見つけない。
+- dev の依存（`serde_json` など）、別 workspace の `crates/trial-deps/fuzz`、組込み先の最終バイナリは対象外。
+- 検査の合格は `DPOL-41`・`SECR-31` の確定の根拠にせず、人のレビュー（`TASK-83`）の代わりにしない。
+
+## 4/6 切り出しの判断の材料（#1068）
+
+本体は `task-686-client-split.md`（RP 向け crate を切り出すときの論点と、伺う時期・相手）。このファイルの大きさの上限のため分けた。
