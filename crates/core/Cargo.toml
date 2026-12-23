@@ -36,7 +36,8 @@ proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 # （D-2026-12-14-1 の (3)(c) の常設の承認。期限 2027-06-14）。
 serde = { version = "1.0.230", default-features = false }
 # 試験専用: 戻り先の負の試験（UISF-6・CSRF-35）で、受け付けた値を WHATWG の URL として解決し、別の origin を指さないことを確かめる
-# （解決を試験側で自作しない）。既に Cargo.lock にある版。範囲は fandhe-auth-core の dev-dependencies だけで、本番の依存の木に入れない
+# （解決を試験側で自作しない）。宛先の許可リストの対照（HOST-8）でも使い、受け付けた host・port・path の読みが食い違わないことを確かめる。
+# 既に Cargo.lock にある版。範囲は fandhe-auth-core の dev-dependencies だけで、本番の依存の木に入れない
 # （D-2026-12-14-1 の (3)(c) の常設の承認。期限 2027-06-14）。
 url = { version = "2.5.9", default-features = false }
 
