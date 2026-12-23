@@ -9,7 +9,7 @@ use std::task::{Context, Poll, Waker};
 use fandhe_auth_core::auth_event_sink::{AuthEvent, AuthEventSink, RefusedOutcome, record_attempt};
 use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_core::host_authorizer::{
-    ActorId, AdminAction, AuthorizeError, Decision, HostAuthorizer, ResourceId,
+    ActorId, AdminAction, AdminActionDenied, AuthorizeError, Decision, HostAuthorizer, ResourceId,
     authorize_admin_action,
 };
 use fandhe_auth_core::invitation::{
@@ -133,7 +133,6 @@ fn lib7_host3_secrets_only_for_registered_connection() {
 }
 
 // `AuthEvent` は core の外で作れないため、型として渡せることの確認まで。
-#[allow(dead_code)]
 async fn sink_is_accepted_by_record_attempt<R: RefusedOutcome + Send>(
     sink: &MemorySink,
     ev: AuthEvent,
@@ -154,5 +153,6 @@ fn lib5_host25_substitutes_satisfy_core_ports() {
     secrets::<StubSecrets>();
     sink::<MemorySink>();
     authorizer::<FixedAuthorizer>();
+    let _ = sink_is_accepted_by_record_attempt::<AdminActionDenied>;
     assert!(host(0, 1, Ok(Decision::Deny)).ports().sink().is_empty());
 }
