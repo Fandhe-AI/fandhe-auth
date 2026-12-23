@@ -72,11 +72,19 @@ fn refresh_effects(store: &MemoryStore, plains: &[&str]) -> RefreshReuseEffects 
     run(store.count_refresh_effects(&jtis, NOW)).unwrap()
 }
 
-fn tally(stored: usize, active: usize, revoked_records: usize) -> RefreshReuseEffects {
+fn tally(
+    stored: usize,
+    active: usize,
+    revoked_records: usize,
+    issued_records: usize,
+    notices: usize,
+) -> RefreshReuseEffects {
     RefreshReuseEffects {
         stored,
         active,
         revoked_records,
+        issued_records,
+        notices,
     }
 }
 
@@ -284,10 +292,19 @@ fn audb_17_interrupted_rotation_leaves_the_old_value() {
             Err(StoreError::Unknown),
             "{at:?}"
         );
-        assert_eq!(refresh_effects(&store, &[&next]), tally(0, 0, 0), "{at:?}");
+        assert_eq!(
+            refresh_effects(&store, &[&next]),
+            tally(0, 0, 0, 0, 0),
+            "{at:?}"
+        );
         assert_eq!(
             run(store.rotate_refresh(rotation(&first, &next, NOW))),
             Ok(RefreshRotationOutcome::Rotated)
+        );
+        assert_eq!(
+            refresh_effects(&store, &[&next]),
+            tally(1, 1, 0, 1, 0),
+            "{at:?}"
         );
     }
 }
@@ -299,19 +316,85 @@ fn audb_18_reuse_revokes_the_whole_lineage() {
     run(store.seed_refresh(&new_refresh(&first))).unwrap();
     run(store.rotate_refresh(rotation(&first, &second, NOW))).unwrap();
     let all = [first.as_str(), second.as_str()];
-    assert_eq!(refresh_effects(&store, &all), tally(2, 1, 0));
+    assert_eq!(refresh_effects(&store, &all), tally(2, 1, 0, 1, 0));
     for _ in 0..2 {
         assert_eq!(
             run(store.rotate_refresh(rotation(&first, &third, NOW))),
             Ok(RefreshRotationOutcome::ReuseDetected)
         );
-        assert_eq!(refresh_effects(&store, &all), tally(2, 0, 2));
+        assert_eq!(refresh_effects(&store, &all), tally(2, 0, 2, 1, 1));
     }
     assert_eq!(
         run(store.rotate_refresh(rotation(&second, &third, NOW))),
         rejected(Rejection::Expired)
     );
-    assert_eq!(refresh_effects(&store, &[&third]), tally(0, 0, 0));
+    assert_eq!(refresh_effects(&store, &[&third]), tally(0, 0, 0, 0, 0));
+}
+
+// AUDB-18・HOST-11: 再利用の経路の途中の失敗は、系列の失効も記録も通知も残さない。
+#[test]
+fn audb_18_interrupted_reuse_leaves_nothing() {
+    use RotateInjection as P;
+    for at in [
+        P::AfterLineageRevoke,
+        P::AfterRevocationRecords,
+        P::BeforeReuseCommit,
+    ] {
+        let store = MemoryStore::new();
+        let (first, second, third) = (plain(), plain(), plain());
+        run(store.seed_refresh(&new_refresh(&first))).unwrap();
+        run(store.rotate_refresh(rotation(&first, &second, NOW))).unwrap();
+        let all = [first.as_str(), second.as_str()];
+        assert_eq!(
+            run(store.rotate_refresh_interrupted(rotation(&first, &third, NOW), at)),
+            Err(StoreError::Unknown),
+            "{at:?}"
+        );
+        assert_eq!(
+            refresh_effects(&store, &all),
+            tally(2, 1, 0, 1, 0),
+            "{at:?}"
+        );
+        assert_eq!(
+            run(store.rotate_refresh(rotation(&first, &third, NOW))),
+            Ok(RefreshRotationOutcome::ReuseDetected)
+        );
+        assert_eq!(
+            refresh_effects(&store, &all),
+            tally(2, 0, 2, 1, 1),
+            "{at:?}"
+        );
+    }
+}
+
+// 未知の認可コードの提示は、発行済みのコードにも記録にも触れない。
+#[test]
+fn audb_10_unknown_code_changes_nothing() {
+    let store = MemoryStore::new();
+    let code = plain();
+    issue_code(&store, &code);
+    let unknown = plain();
+    assert_eq!(
+        exchange(&store, &unknown, 1, NOW).map(|_| ()),
+        rejected(Rejection::AlreadyConsumed)
+    );
+    assert_eq!(issued(&store, &unknown), (NOT_ISSUED, records(0, 0)));
+    assert_eq!(issued(&store, &code), (NOT_ISSUED, records(0, 0)));
+    exchange(&store, &code, 1, NOW).expect("still unused");
+}
+
+// 未知の WebAuthn state ID の提示は `None` を返し、何も作らず、保存済みの state も消費しない。
+#[test]
+fn audb_9_unknown_webauthn_state_changes_nothing() {
+    let store = MemoryStore::new();
+    run(store.issue_webauthn_state(&webauthn_state(1))).unwrap();
+    let unknown = run(store.consume_webauthn_state(&state_id(2), NOW));
+    assert!(matches!(unknown, Ok(None)));
+    run(store.issue_webauthn_state(&webauthn_state(2))).expect("not created by presentation");
+    for n in [1, 2] {
+        let taken = run(store.consume_webauthn_state(&state_id(n), NOW));
+        assert!(matches!(taken, Ok(Some(_))));
+    }
 }
 
 // HOST-11・HOST-12: 種別が欠ける入力は、状態に触れずに失敗する。
@@ -340,7 +423,10 @@ fn host_11_missing_kinds_change_nothing() {
         run(store.rotate_refresh(Recorded::new(change, ChangeKind::Issuance))),
         Err(StoreError::Unknown)
     );
-    assert_eq!(refresh_effects(&store, &[&first, &next]), tally(1, 1, 0));
+    assert_eq!(
+        refresh_effects(&store, &[&first, &next]),
+        tally(1, 1, 0, 0, 0)
+    );
 
     let old = plain();
     run(store.reissue_recovery_codes(reissue(1, &[(1, &old)]))).unwrap();

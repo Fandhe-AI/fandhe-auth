@@ -88,7 +88,9 @@ fn audb_48_rotation_requires_a_valid_owner() {
             Ok(RefreshReuseEffects {
                 stored: 1,
                 active: 1,
-                revoked_records: 0
+                revoked_records: 0,
+                issued_records: 0,
+                notices: 0
             })
         );
     }

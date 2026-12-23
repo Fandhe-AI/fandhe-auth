@@ -6,8 +6,13 @@
 //! - 書き込みは全て `atomically` を通し、状態の変更と記録を 1 単位で確定する（`AUDB-2`・`HOST-11`）。
 //! - 秘密値は SHA-256 で持つ（`SECR-34`）。応答で返す `state`・`nonce`・WebAuthn の本体と、ユーザーコードの HMAC は core の型のまま持つ。
 //! - 未実装の必須の操作は `Err(StoreError::Unknown)` を返す（fail-closed）。
-//! - 一度だけの消費・原子性の操作のうち未実装のもの: 復旧の完了（失効と通知を含む。#5207）、最初の passkey の許可の
-//!   発行・消費・照会（trait の既定の実装のまま）、監査の追記、refresh の系列の開始。
+//! - 一度だけの消費・原子性の操作のうち未実装のもの:
+//!   - #5207: 復旧の完了（失効と通知を含む）、refresh の系列 1 本の失効（`revoke_refresh_lineage`）。
+//!   - TASK-796: 最初の passkey の許可の発行・消費・照会（trait の既定の実装のまま）。
+//!   - `TASK-716`（#5201。担当の段は未定）: 外部の本人の連結（`link_external_identity`）、本人のロールと連絡先の登録
+//!     （`assign_principal_role`・`register_principal_contact`）、pairwise の `sub`・`sid` の確定
+//!     （`obtain_pairwise_sub`・`obtain_pairwise_sid`）、セッションの再認証とスコープの記録
+//!     （`record_session_reauthentication`・`assign_session_scope`）、監査の追記、refresh の系列の開始。
 //! - trait の既定の実装は上書きしない（解除は `Ok(Unsupported)`＝何も解除していない）。
 //! - `Debug` は中身を出さない（`SECR-23`）。
 //! - `seed_*`・`count_*`・`*_interrupted` は試験の準備・読み返し・失敗の注入の口で、契約の操作ではない。
@@ -131,19 +136,20 @@ impl ExternalStore for MemoryStore {
         &self,
         registration: &ExternalRegistration,
     ) -> Result<(), StoreError> {
-        let mut state = self.lock()?;
-        let existing = state
-            .connections
-            .iter()
-            .find(|r| r.connection_id() == registration.connection_id());
-        match existing {
-            Some(r) if r == registration => Ok(()),
-            Some(_) => Err(StoreError::Rejected(Rejection::AlreadyRegistered)),
-            None => {
-                state.connections.push(registration.clone());
-                Ok(())
+        self.atomically(|state| {
+            let existing = state
+                .connections
+                .iter()
+                .find(|r| r.connection_id() == registration.connection_id());
+            match existing {
+                Some(r) if r == registration => Ok(()),
+                Some(_) => Err(rejected(Rejection::AlreadyRegistered)),
+                None => {
+                    state.connections.push(registration.clone());
+                    Ok(())
+                }
             }
-        }
+        })
     }
 
     async fn list_connection_registrations(&self) -> Result<Vec<ExternalRegistration>, StoreError> {

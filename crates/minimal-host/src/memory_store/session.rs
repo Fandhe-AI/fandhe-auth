@@ -16,6 +16,7 @@ use fandhe_auth_core::db_contract::{
 use super::MemoryStore;
 
 // TODO(#5207): 認証・延長・失効と、失効の即時の可視性を入れる。
+// TODO(#5201): 再認証とスコープの記録（状態と記録の同じ単位）を入れる。担当の段は未定。
 impl SessionStore for MemoryStore {
     async fn authenticate_session(
         &self,
@@ -72,6 +73,7 @@ impl SessionStore for MemoryStore {
     }
 }
 
+// TODO(#5207): 系列 1 本の失効を入れる。
 impl TokenStore for MemoryStore {
     async fn rotate_refresh(
         &self,

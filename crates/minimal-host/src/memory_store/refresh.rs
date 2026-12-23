@@ -38,6 +38,12 @@ pub enum RotateInjection {
     AfterIssue,
     /// 全部を書いた後、確定の直前。
     BeforeCommit,
+    /// 再利用の経路: 系列を失効させた後。
+    AfterLineageRevoke,
+    /// 再利用の経路: 失効の記録の後。
+    AfterRevocationRecords,
+    /// 再利用の経路: 通知の記録の後、確定の直前。
+    BeforeReuseCommit,
 }
 
 /// refresh の件数（試験の読み返し。jti・値は持たない）。
@@ -47,12 +53,21 @@ pub struct RefreshReuseEffects {
     pub stored: usize,
     /// そのうち有効なもの（未消費・系列が未失効・期限内）の件数。
     pub active: usize,
-    /// 渡した jti のうち失効の記録がある jti の件数。
+    /// 渡した jti の失効の記録の件数（重複も数える）。
     pub revoked_records: usize,
+    /// 渡した jti の発行の記録の件数（重複も数える）。
+    pub issued_records: usize,
+    /// 保存されている渡した jti の系列に対する通知の記録の件数（重複も数える）。
+    pub notices: usize,
 }
 
 /// 系列を失効させ、全 jti の失効の記録と通知の記録を残す。失効済みなら何もしない。
-fn end_lineage(state: &mut State, lineage: u64, at_ms: i64) -> Result<(), StoreError> {
+fn end_lineage(
+    state: &mut State,
+    lineage: u64,
+    at_ms: i64,
+    stop: Option<RotateInjection>,
+) -> Result<(), StoreError> {
     let row = state
         .lineages
         .get_mut(&lineage)
@@ -61,6 +76,7 @@ fn end_lineage(state: &mut State, lineage: u64, at_ms: i64) -> Result<(), StoreE
         return Ok(());
     }
     row.revoked = true;
+    fail_at(stop, RotateInjection::AfterLineageRevoke)?;
     for token in state.refreshes.values().filter(|r| r.lineage == lineage) {
         state.changes.push(ChangeEntry {
             target: Target::RefreshJti(token.jti.clone()),
@@ -68,7 +84,9 @@ fn end_lineage(state: &mut State, lineage: u64, at_ms: i64) -> Result<(), StoreE
             at_ms,
         });
     }
+    fail_at(stop, RotateInjection::AfterRevocationRecords)?;
     state.notices.push(lineage);
+    fail_at(stop, RotateInjection::BeforeReuseCommit)?;
     Ok(())
 }
 
@@ -97,7 +115,7 @@ impl MemoryStore {
             let lineage = row.lineage;
             // 消費済みの提示は、セッションや期限によらず再利用（AUDB-18）。
             if row.consumed {
-                end_lineage(s, lineage, now_ms)?;
+                end_lineage(s, lineage, now_ms, stop)?;
                 return Ok(RefreshRotationOutcome::ReuseDetected);
             }
             let owner = s.lineages.get(&lineage).ok_or(StoreError::Unknown)?;
@@ -189,7 +207,7 @@ impl MemoryStore {
         })
     }
 
-    /// 試験専用: `at` で失敗させる回転。注入は回転の成立の経路だけに掛かる。
+    /// 試験専用: `at` で失敗させる回転。注入点は、成立の経路と再利用の経路のそれぞれで通る点だけに掛かる。
     ///
     /// # Errors
     /// 注入点で [`StoreError::Unknown`]。それより前の拒否は契約の操作と同じ。
@@ -201,7 +219,7 @@ impl MemoryStore {
         self.rotate(rotation, Some(at))
     }
 
-    /// 試験の読み返し: 渡した jti の保存・有効・失効の記録の件数。
+    /// 試験の読み返し: 渡した jti の保存・有効の件数と、失効・発行の記録と通知の件数。
     ///
     /// # Errors
     /// ロックが毒されていれば `Unknown`。
@@ -225,19 +243,26 @@ impl MemoryStore {
                     && state.lineages.get(&r.lineage).is_some_and(|l| !l.revoked)
             })
             .count();
-        let revoked: HashSet<&RefreshJti> = state
-            .changes
+        let records = |kind: ChangeKind| {
+            state
+                .changes
+                .iter()
+                .filter(|c| c.kind == kind)
+                .filter(|c| matches!(&c.target, Target::RefreshJti(j) if wanted.contains(j)))
+                .count()
+        };
+        let lineages: HashSet<u64> = rows.iter().map(|r| r.lineage).collect();
+        let notices = state
+            .notices
             .iter()
-            .filter_map(|c| match &c.target {
-                Target::RefreshJti(j) if c.kind == ChangeKind::Revocation => Some(j),
-                _ => None,
-            })
-            .filter(|j| wanted.contains(*j))
-            .collect();
+            .filter(|l| lineages.contains(l))
+            .count();
         Ok(RefreshReuseEffects {
             stored: rows.len(),
             active,
-            revoked_records: revoked.len(),
+            revoked_records: records(ChangeKind::Revocation),
+            issued_records: records(ChangeKind::Issuance),
+            notices,
         })
     }
 }
