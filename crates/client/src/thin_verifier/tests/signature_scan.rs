@@ -117,8 +117,21 @@ fn d15_derives(lines: &[(usize, String)], ty: &str) -> usize {
 }
 
 /// D16: 口の呼び出し、署名の値の取り出し、署名の対象の取り出し。
+/// 呼び出しは受け手 `port`・欄 `signature`・trait 名で書く 3 つの綴りを足して数える。
 fn d16(lines: &[(usize, String)]) -> [usize; 3] {
-    ["port.verify(", "signature.expose", "signing_input.expose"].map(|w| occurrences(lines, w))
+    let calls = [
+        "port.verify(",
+        "signature.verify(",
+        "ThinJwsVerifyPort::verify(",
+    ]
+    .iter()
+    .map(|w| occurrences(lines, w))
+    .sum();
+    [
+        calls,
+        occurrences(lines, "signature.expose"),
+        occurrences(lines, "signing_input.expose"),
+    ]
 }
 
 /// D17: 検証を組み立てる演算の語が出る行の数。
@@ -289,6 +302,21 @@ fn ocl54_d16_controls() {
     let split = numbered("port\n    .verify(k, i, s);\nsignature\n    .expose();");
     assert_eq!(d16(&split), [1, 1, 0]);
     assert_eq!(d16(&numbered("jws.signing_input.expose();")), [0, 0, 1]);
+    for src in [
+        "self.ports.signature.verify(k, i, s)",
+        "self.ports\n    .signature\n    .verify(k, i, s)",
+        "ThinJwsVerifyPort::verify(&*self.ports.signature, k, i, s)",
+    ] {
+        assert_eq!(d16(&numbered(src)), [1, 0, 0], "D16 positive");
+    }
+    for src in [
+        "verify_signature(selected, &*self.ports.signature)",
+        "ports.signature.alg()",
+        "// self.ports.signature.verify(k, i, s)",
+        "#[cfg(test)]\nfn t() {\n    ThinJwsVerifyPort::verify(p, k, i, s);\n}\n",
+    ] {
+        assert_eq!(d16(&numbered(src)), [0, 0, 0], "D16 negative");
+    }
     assert_eq!(
         d16(&numbered(
             "// port.verify(\n#[cfg(test)]\nfn t() {\n    signature.expose();\n}\n"
