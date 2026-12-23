@@ -15,8 +15,8 @@
 | D2 | workspace 内の normal・build の辺をたどった推移の依存 |
 | D3 | 起点だけ dev の辺も含む推移の依存 |
 | C1 | 会話 session の語（大文字小文字を区別しない。区切りは `-`・`_`・空白・なし）: `conversation` / `chat`・`dialog`・`dialogue` + `session`・`thread`・`id` / `ai`・`llm`・`assistant`・`agent`・`console` + `session`・`chat`・`thread`（`ai` は前の境界が要る） / `thread_id`・`thread-id`・`threadId`（std の `ThreadId` は当てない）。`*.rs`・`*.sql`（コメント・試験も含む）・`crates/` の `*.json`・`Cargo.toml` のキー・値（範囲は N2 と同じ）。日本語の語は見ない |
-| C2 | 1 語の文字列（通常・raw・バイト・`\"…\"`）が `sid`、または `session(s)`（+ `id`・`ref`・`key`・`token`・`value`・`handle`・`state`・`index`・`uuid`）で終わり、`sid` でない（外に出る名前。クレーム名・form の引数名・JSON のキー）。member の `src/` の `*.rs`・`*.json` |
-| C3 | 欄・引数の名前に `sid`・`session`・`sessions` の区切りがあり、型が `String`・`str`・`SecretString`・`Vec<u8>`・`[u8]`・`Cow`・`Box<str>`・`Arc<str>`・`impl Into<…>`・`impl AsRef<…>`（`Option`・参照・スライス・`Vec`・`VecDeque`・`HashSet`・`BTreeSet`・`Box`・`Arc`・`Rc` で包んだ形を含む）で、名前が `sid`・`session_value` でない。member の `src/` の `*.rs` |
+| C2 | 1 語の文字列（通常・raw・バイト・`\"…\"`）が `sid`・`sids`、または `session(s)`（+ `id`・`ref`・`key`・`token`・`value`・`handle`・`state`・`index`・`uuid` と、その末尾に `s` を足した形）で終わり、`sid` でない（外に出る名前。クレーム名・form の引数名・JSON のキー）。member の `src/` の `*.rs`・`*.json` |
+| C3 | 欄・引数の名前に `sid`・`sids`・`session`・`sessions` の区切りがあり、型が `String`・`str`・`SecretString`・`Vec<u8>`・`[u8]`・`Cow`・`Box<str>`・`Arc<str>`・`impl Into<…>`・`impl AsRef<…>`（`Option`・参照・スライス・`Vec`・`VecDeque`・`HashSet`・`BTreeSet`・`Box`・`Arc`・`Rc` で包んだ形を含む）で、名前が `sid`・`session_value` でない。member の `src/` の `*.rs` |
 
 C1〜C3 の語・期待する名前・試験のファイルの判定は Claude の案で、人が決める。
 

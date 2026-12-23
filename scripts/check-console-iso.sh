@@ -90,8 +90,8 @@ C1 = re.compile(
 # C2: 引用符の直後から引用符（`\"` を含む）までが 1 語の文字列と、その末尾がセッションの識別子の名前か。
 LITERAL = re.compile(r'(?<=")[A-Za-z0-9_.:/-]+(?=\\?")')
 ID_NAME = re.compile(
-    r"(?:(?:^|[-_.:/])sid|(?-i:(?<=[a-z0-9])Sid)"
-    + r"|(?:(?<![A-Za-z])|(?-i:(?<=[a-z0-9])(?=S)))sessions?(?:[-_.]?(?:id|ref|key|token|value|handle|state|index|uuid))?)$",
+    r"(?:(?:^|[-_.:/])sids?|(?-i:(?<=[a-z0-9])Sid)s?"
+    + r"|(?:(?<![A-Za-z])|(?-i:(?<=[a-z0-9])(?=S)))sessions?(?:[-_.]?(?:id|ref|key|token|value|handle|state|index|uuid)s?)?)$",
     re.I)
 # C3: 小文字で始まる欄・引数の名前と生の型（大文字の定数名は当てない）。包む型は何段でも飛ばす。
 # 包みの各分岐は先頭の語が別で、切り分け方が 1 通り。
@@ -102,7 +102,7 @@ RAW_TYPE = (r"(?:(?:String|str|SecretString)(?![A-Za-z0-9_])|Vec\s*<\s*u8\s*>|\[
             + r"|impl\s+" + QUALIFIER + r"(?:Into|AsRef)\s*<)")
 RAW_FIELD = re.compile(
     r"(?<![A-Za-z0-9_])([a-z_][A-Za-z0-9_]*)\s*:(?!:)\s*" + WRAPPER + "*" + QUALIFIER + RAW_TYPE)
-ID_SEGMENTS = {"sid", "session", "sessions"}
+ID_SEGMENTS = {"sid", "sids", "session", "sessions"}
 C2_ALLOWED = frozenset({"sid"})
 C3_ALLOWED = frozenset({"sid", "session_value"})
 TEST_FILE = re.compile(r"(?:^|/)(?:tests/|tests\.rs$|test_[^/]*$)|_tests?\.rs$|_test_support\.rs$")
@@ -618,7 +618,9 @@ def selftest_ids():
             ("escaped", 'h("{\\"session_id\\":1}");'), ("camel", 'h("authSessionId");'),
             ("other-sid", 'h("op_sid");'), ("upper", 'h("SID");'), ("bytes", 'h(b"session_id");'),
             ("token", 'h("session_token");'), ("value", 'h("session_value");'), ("handle", 'h("session_handle");'),
-            ("state", 'h("session_state");'), ("index", 'h("session_index");'), ("uuid", 'h("session_uuid");')):
+            ("state", 'h("session_state");'), ("index", 'h("session_index");'), ("uuid", 'h("session_uuid");'),
+            ("plural", 'h("session_ids");'), ("plural-camel", 'h("sessionIds");'), ("sids", 'h("sids");'),
+            ("sids-camel", 'h("opSids");')):
         expect("C2 " + label, src(body), 1, "C2")
     expect("C2 json", dict(fixture(), **{"crates/core/src/x.json": '{"session_key": 1}\n'}), 1, "C2")
     for label, body in (
@@ -630,6 +632,9 @@ def selftest_ids():
             ("arc", "struct S { session_id: std::sync::Arc<str> }"), ("list", "struct S { session_ids: Vec<String> }"),
             ("slice", "fn f(sessions: &[&str]) {}"), ("ref-option", "fn f(session_id: &Option<String>) {}"),
             ("set", "struct S { sessions: HashSet<String> }"),
+            ("sids", "struct S { sids: Vec<String> }"), ("rc", "struct S { session_id: Rc<str> }"),
+            ("vec-deque", "struct S { session_ids: VecDeque<String> }"),
+            ("btree-set", "struct S { session_ids: BTreeSet<String> }"),
             ("into-path", "fn f(session_id: impl std::convert::Into<String>) {}"),
             ("as-ref-path", "fn f(session_id: impl core::convert::AsRef<str>) {}"),
             ("into-root-path", "fn f(session_id: impl ::std::convert::Into<String>) {}")):
