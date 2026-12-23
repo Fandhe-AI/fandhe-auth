@@ -10,6 +10,7 @@
 # （`cargo metadata` は解決を見るだけでビルドしない）。
 # deny.toml の設定の値の検査（check-deny-settings.sh。DPOL-20）もその後で流す。
 # 認証コアの DPOL-1 の禁止の依存の検査（check-core-deps.sh。DPOL-1・TASK-659 5/8）も末尾で流す（`cargo tree` は解決を見るだけでビルドしない）。
+# 署名鍵の部品の HTTP の枠組みへの依存の検査（check-sign-deps.sh。SIGN-62・TASK-792 1/6）も末尾で流す（`cargo tree --all-features` は解決を見るだけでビルドしない）。
 # --all-features は使わない（DPOL-31。`cargo metadata` での読み取りは除く。TASK-673 の記録 §3）。CI の lint ジョブが `make lint` 経由で呼ぶ（TASK-6）。
 # 呼び出し元: `make lint`。
 set -euo pipefail
@@ -43,3 +44,4 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 "${DIR}/check-license-exceptions.sh"
 "${DIR}/check-deny-settings.sh"
 "${DIR}/check-core-deps.sh"
+"${DIR}/check-sign-deps.sh"

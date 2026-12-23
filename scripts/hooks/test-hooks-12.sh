@@ -63,7 +63,7 @@ ld_expect db sqlx-zz-synthetic
 ld_expect runtime tokio-zz-synthetic
 ld_expect host fandhe-zz-synthetic
 ld_expect "" aws-sdkx google faceboo twitte xaws-sdk-a xgoogle-a xfacebook xtwitter xazure_a xfandhe-auth-plugin-a xfandhe-backend-a xsqlx-a xtokio-a
-# lint.sh の実行の試験（#5164）: cargo と各検査（check-crate-deps.sh・check-openssl-vendored.sh・check-lib-deps.sh・check-db-deps.sh・check-openssl-roots.sh・check-openssl-direct.sh・check-jwt-backend.sh・check-jwt-features.sh・check-license-exceptions.sh・check-deny-settings.sh・check-core-deps.sh）をスタブにし、
+# lint.sh の実行の試験（#5164）: cargo と各検査（check-crate-deps.sh・check-openssl-vendored.sh・check-lib-deps.sh・check-db-deps.sh・check-openssl-roots.sh・check-openssl-direct.sh・check-jwt-backend.sh・check-jwt-features.sh・check-license-exceptions.sh・check-deny-settings.sh・check-core-deps.sh・check-sign-deps.sh）をスタブにし、
 # どれも 0 なら lint.sh も 0、どれか 1 つが 1・2 を返すと lint.sh も失敗する。
 # 呼び出しが消える・`if false`・直前の `exit 0`・ヒアドキュメントで囲まれた形・`|| true` で効かなくなる変更を検出する。
 # `set +e` は検出しない（呼び出しが lint.sh の最後の行のとき、終了コードがそのまま返り挙動が変わらないため）。
@@ -71,7 +71,7 @@ ld_lint="${work_dir}/lint-fx"
 mkdir -p "${ld_lint}/scripts" "${ld_lint}/bin"
 cp "${HOOKS_DIR}/../lint.sh" "${HOOKS_DIR}/../lib.sh" "${ld_lint}/scripts/"
 # スタブは STUB_TARGET が自分の名前のときだけ STUB_RC で終わり、それ以外は 0 で終わる。
-for ld_s in check-crate-deps check-openssl-vendored check-lib-deps check-db-deps check-openssl-roots check-openssl-direct check-jwt-backend check-jwt-features check-license-exceptions check-deny-settings check-core-deps; do
+for ld_s in check-crate-deps check-openssl-vendored check-lib-deps check-db-deps check-openssl-roots check-openssl-direct check-jwt-backend check-jwt-features check-license-exceptions check-deny-settings check-core-deps check-sign-deps; do
   # shellcheck disable=SC2016 # スタブ内で展開させるため単引用符のままにする
   printf '#!/usr/bin/env bash\n[ "${STUB_TARGET:-}" = "%s" ] && exit "${STUB_RC:-0}"\nexit 0\n' "${ld_s}" > "${ld_lint}/scripts/${ld_s}.sh"
 done
@@ -86,7 +86,7 @@ if [ "${ld_got}" -eq 0 ]; then
 else
   fail "lint.sh: all checks exit 0 -> lint.sh exit 0" "got ${ld_got}"
 fi
-for ld_s in check-crate-deps check-openssl-vendored check-lib-deps check-db-deps check-openssl-roots check-openssl-direct check-jwt-backend check-jwt-features check-license-exceptions check-deny-settings check-core-deps; do
+for ld_s in check-crate-deps check-openssl-vendored check-lib-deps check-db-deps check-openssl-roots check-openssl-direct check-jwt-backend check-jwt-features check-license-exceptions check-deny-settings check-core-deps check-sign-deps; do
   for ld_rc in 1 2; do
     ld_got=0
     PATH="${ld_lint}/bin:${PATH}" STUB_TARGET="${ld_s}" STUB_RC="${ld_rc}" "${HOOK_BASH}" "${ld_lint}/scripts/lint.sh" > /dev/null 2>&1 || ld_got=$?
