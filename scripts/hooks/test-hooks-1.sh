@@ -12,6 +12,17 @@ print_header
 new_repo; stage src/app.txt "x = ${token}"
 check_scan "vendor token in new file" 1 src/app.txt
 
+# TMPDIR が未設定でも走査する。未定義の変数で落ちた 1 と区別するため、対象ファイル名の報告も見る
+new_repo; stage src/app.txt "x = ${token}"
+tu_rc=0
+env -u TMPDIR LC_ALL="${utf8_locale}" "${HOOK_BASH}" "${SECRET_SCAN}" > "${work_dir}/out" 2>&1 || tu_rc=$?
+tu_out="$(cat "${work_dir}/out")"
+if [ "${tu_rc}" -eq 1 ] && [[ "${tu_out}" == *"src/app.txt"* ]] && [[ "${tu_out}" != *"${token}"* ]]; then
+  pass "secret-scan: an unset TMPDIR still detects and does not print the value"
+else
+  fail "secret-scan: an unset TMPDIR still detects and does not print the value" "exit ${tu_rc}"
+fi
+
 # sk- の検出の強さを固定する（TASK-6・#6293）。前に付く文字が違っても当たること
 new_repo; stage src/app.txt "OPENAI_API_KEY=${sk_value}"
 check_scan "sk- token after equals" 1 src/app.txt

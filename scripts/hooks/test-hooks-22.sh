@@ -76,6 +76,10 @@ dw_members ""
 cp "${dw}/crates/core/src/db_contract.rs" "${dp_root}/db_contract.orig"
 awk 'BEGIN { for (i = 0; i < 40000; i++) printf "pub trait Zz%05dAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa {}\n", i }' >> "${dw}/crates/core/src/db_contract.rs"
 dp_expect "db-writes: DW6 a very long trait list with the required names first -> 0" "${dw}" check-db-writes.sh 0 "scan fandhe-auth-client: 0"
+# 対照: 同じ長い一覧で必須の名前が 1 つ欠ければ 2
+sed 's/^pub trait SessionStore/pub trait SessionKtore/' "${dp_root}/db_contract.orig" > "${dw}/crates/core/src/db_contract.rs"
+awk 'BEGIN { for (i = 0; i < 40000; i++) printf "pub trait Zz%05dAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa {}\n", i }' >> "${dw}/crates/core/src/db_contract.rs"
+dp_expect "db-writes: DW6 a very long trait list without a required name -> 2" "${dw}" check-db-writes.sh 2 "cannot inspect"
 cp "${dp_root}/db_contract.orig" "${dw}/crates/core/src/db_contract.rs"
 
 # ---- (C) 結線の試験（cargo 不要）。check.sh が db-writes を呼び、その失敗が check.sh の失敗になる ----

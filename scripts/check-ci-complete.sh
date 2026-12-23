@@ -733,7 +733,7 @@ rc=0
 # 有無の判定は case で行う（パイプで grep -q に流すと、書き手が Broken pipe になったとき一致を見落とす。#7537。here-string は一時ファイルに失敗すると見落とす側に倒れるため使わない）。
 nl=$'\n'
 if case "${nl}${parsed}" in *"${nl}E "*) true ;; *) false ;; esac; then
-  cannot "$(printf '%s\n' "${parsed}" | grep '^E ' | head -n 1 | cut -c3-)"
+  cannot "$(printf '%s\n' "${parsed}" | awk '/^E / && !f { f = 1; print substr($0, 3) }')"
 fi
 
 if case "${nl}${parsed}${nl}" in *"${nl}M${nl}"*) true ;; *) false ;; esac; then
@@ -1052,7 +1052,7 @@ for f in "${wfdir}"/* "${wfdir}"/.[!.]* "${wfdir}"/..?*; do
   scan_file "${f}"
   oparsed="$(awk "${yaml_fn}${other_awk}" < "${f}")" || cannot "cannot parse another workflow file"
   if case "${nl}${oparsed}" in *"${nl}E "*) true ;; *) false ;; esac; then
-    cannot "$(printf '%s\n' "${oparsed}" | grep '^E ' | head -n 1 | cut -c3-) in another workflow file"
+    cannot "$(printf '%s\n' "${oparsed}" | awk '/^E / && !f { f = 1; print substr($0, 3) }') in another workflow file"
   fi
   while IFS= read -r line; do
     case "${line}" in
