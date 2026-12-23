@@ -441,7 +441,7 @@ impl SessionStore for PgSessionStore {
         presented: &PresentedSession,
         record: Recorded<SessionRecord>,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
-        self.rotate_with(presented, record, RotationStop::default())
+        self.rotate_with(presented, record, Default::default())
     }
 
     fn authenticate_session(
