@@ -153,7 +153,7 @@ workspace の 14 件は、表 1 の 6 件（`core`・`secret`・`db-tests`・`cl
 | `git log origin/main --reverse -G'fandhe-auth-<名前>([^a-z0-9-]\|$)' -- scripts deny.toml Makefile lefthook.yml .github` | 表 1 の名前ごとの最初の commit。前後の比べに要る分を 4 節に載せた |
 | `git log 815a6f37 --reverse -G'fandhe(-auth-<名前>\|_auth_<下線形>)([^A-Za-z0-9_-]\|$)' -- 'crates/*.rs'` を表 1 の名前と試験専用の 8 件ごとに | 0。今あるメンバー 14 件は、`.rs` の最初の commit が 4 節の manifest の時点より前のものは 0 件。未作成の名前で現れるのは `db-contract` の 1 件（4 節） |
 | `make crate-deps` | 0 |
-| `LC_ALL=C.UTF-8 git grep -n -E 'TOTP\|crate-amth\|任意の別 ?crate\|fandhe-auth-totp\|D-2026-12-22-11' -- . ':!docs/spec' ':!docs/records' ':!.agents'`（3 節の TOTP の候補を探した走査） | 0。53 行。`fandhe-auth-totp`・`D-2026-12-22-11` は 0 行。一致した行を読み、名前・段階・`LIB-15` の判定が未決、または TOTP の置き場を `crate-amth` とする記載を 3 節に挙げた |
+| `LC_ALL=C.UTF-8 git grep -n -E 'TOTP\|crate-amth\|任意の別 ?crate\|fandhe-auth-totp\|D-2026-12-22-11' -- . ':!docs/spec' ':!docs/records' ':!.agents'`（3 節の TOTP の候補を探した走査） | 0。53 行。`fandhe-auth-totp`・`D-2026-12-22-11` は 0 行。一致した行のうち、TOTP を含みうる別 crate の名前・段階・`LIB-15` の判定を未決（または記録の後）とする記載と、TOTP の置き場を `crate-amth` とする記載を 3 節に挙げた。挙げていない行の種類は 8 節 |
 
 数え方: 「名前が入った」は、git で追跡する `Cargo.toml` の package 名・`members`、`Cargo.lock`、検査スクリプトの表、`crates/` の Rust ソース（`*.rs`。コメント・文字列を含む）に現れること。
 自己試験の合成の名前と、一時ファイル・記録の接頭辞は crate 名に数えない。
@@ -166,11 +166,11 @@ workspace の 14 件は、表 1 の 6 件（`core`・`secret`・`db-tests`・`cl
 | 所在 | 事実 |
 |---|---|
 | `.claude/rules/coding-rust.md` の「予定（未作成）」の行 | TOTP を名前・段階が未決の群に含む。`D-2026-12-22-11` の (3)(b) で名前・置き場所・段階は決まっている |
-| `CLAUDE.md` の crate の項目（34 行） | 方式の任意の別 crate の名前・段階と `LIB-15` の判定を未決と書く。TOTP の分は `D-2026-12-22-11` の (3)(a)(b) と食い違う |
-| `.claude/rules/library-boundary.md` の 184 行（「未決」の (5)(d)） | `crate-amth`（TOTP を含む仮の呼び名）の名前・段階と `LIB-15` の判定を未決の扱いにする。TOTP の分は (3)(a)(b) で答えがある |
+| `CLAUDE.md` の crate の項目（34 行） | 方式の任意の別 crate の名前・段階と `LIB-15` の判定を未決と書く。`D-2026-12-22-11` の (3)(a) に TOTP の `LIB-15` の判定の記録があり、(3)(b) で名前・置き場所・段階は決まっている（(5)(c) は未決） |
+| `.claude/rules/library-boundary.md` の 184 行（「未決」の (5)(d)） | `crate-amth`（TOTP を含む仮の呼び名）の名前・段階と `LIB-15` の判定を未決の扱いにする。TOTP は `D-2026-12-22-11` の (3)(a) に判定の記録があり、(3)(b) で名前・置き場所・段階は決まっている（(5)(c) は未決） |
 | `.claude/agents/implement/infra-builder.md` の 31 行 | TOTP を挙げて、名前と段階を未決と書く |
 | `.claude/rules/library-boundary.md` の 43・202 行、`docs/agents/core-builder/candidate-crates-table.md` の 7 行 | TOTP の検証の置き場を仮の呼び名 `crate-amth` で書く。(3)(b) の置き場所は `crates/totp` |
-| TOTP を名指ししない総称の記載: `.claude/agents/implement/` の `core-builder.md` の 42 行・`db-builder.md` の 30 行・`frontend-builder.md` の 42 行、`.claude/rules/` の `delegation-impl.md` の 29 行・`library-boundary.md` の 263 行、`docs/rules/conventional-commits/scope-candidates.md` の 10 行 | 任意の別 crate の名前・段階・`LIB-15` の判定のいずれかが未決、または記録の後とする。TOTP の分を含むと読むかで扱いが分かれる |
+| TOTP を名指ししない総称の記載: `.claude/agents/implement/` の `core-builder.md` の 42 行・`db-builder.md` の 30 行・`frontend-builder.md` の 42 行、`.claude/rules/` の `delegation-impl.md` の 29 行・`library-boundary.md` の 174・263 行、`docs/rules/conventional-commits/scope-candidates.md` の 10 行 | 任意の別 crate の名前・段階・`LIB-15` の判定のいずれかが未決、または記録の後とする。TOTP の分を含むと読むかで扱いが分かれる |
 | `docs/interim/README.md` | 契約 trait の置き場を未定と書く。今の所在は core の `db_contract`。1/6 の表 1 では独立の crate にするかの位置が未定 |
 | `scripts/check-lib-deps.sh`・`scripts/check-db-deps.sh` の禁止の表 | `fandhe-auth-db` の行がある。名前の表に無いが `DPOL-41` の期待が DB の層を指して使う語。crate は無く、禁止側の表 |
 | 1/6 の表 2 の「仮称」と `D-2026-12-22-7` の (3)(m) | (3)(m) は今ある crate の `fandhe-auth-` で始まる名前を最終とする。試験専用 8 件を含むと読むかで扱いが分かれる（6 節） |
@@ -219,5 +219,6 @@ workspace の 14 件は、表 1 の 6 件（`core`・`secret`・`db-tests`・`cl
 - squash merge のため、PR の中の途中の名前替えは見えない。決定の日付は決定 ID によるもので、spec への記録の commit 時刻ではない。spec の全ての決定は走査していない。
 - `.rs` の走査は `fandhe-auth-<名前>` と `fandhe_auth_<下線形>` の形だけで、接頭辞の無い呼び方は数えていない。
 - 2 節の TOTP の走査は、挙げた語を含む行だけを見る。語を含まない言い換えの記載は拾わない。3 節の `docs/interim/README.md`・禁止の表・「仮称」の行は、この走査とは別に挙げた。
+- 2 節の走査で一致して 3 節に挙げていないのは、次の種類の行。Provider・passkey・鍵・store の契約だけの行、API Key と配信コードの置き場の行（`crates/core/src/lib.rs` の doc・`expect` の理由など）、任意の別 crate へ置く向きや規則の掛かり方だけを書いて名前・段階・判定の未決を書かない行、TOTP の語はあるが置き場や未決を述べない行、日付付きの記録の `review-1-d-2026-12-07-6.md` の 38 行（`TASK-764` の置き場）。
 - `library-boundary.md` の 43・184 行は、節の見出しが `D-2026-12-03-20` を持つ。行そのものに「書き換えない」の注は無い（184 行と同じ節の (5)(e) の追記には「上の文は…書き換えない」がある）。日付付きの記録として扱うか（追記で直すか）は決めていない。
 - 3 節に挙げた規約・文書の記述は、この段では直していない。直すかと直し方は利用者に伺う。
