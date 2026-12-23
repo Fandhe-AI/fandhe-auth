@@ -435,10 +435,7 @@ fn every_completion_renews_the_value_and_ends_the_old_one() {
 // 陰性対照: 失効を無視する保存先では上の検査が違反になる。
 #[test]
 fn ignored_revocation_is_detected() {
-    let model = Model {
-        ignores_revocation: true,
-        ..Model::default()
-    };
+    let model = Model::ignoring_revocation();
     assert!(!each_completion_renews(&model), "must be detected");
 }
 
