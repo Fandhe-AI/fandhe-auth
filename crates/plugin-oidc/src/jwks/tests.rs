@@ -96,6 +96,8 @@ fn plg_8_token_header_keys_are_not_used() {
         r#"{{"alg":"ES256","kid":"k1","jku":"https://other.example/jwks","x5u":"https://other.example/cert","x5c":["AAAA"],"jwk":{}}}"#,
         attacker.jwk("k1", "")
     );
+    // 陽性対照: 同じヘッダでも登録側の鍵の署名は通る（下の拒否はヘッダの形によるものではない）。
+    check("a", registered.sign(&header, PAYLOAD), &jwks).unwrap();
     let token = attacker.sign(&header, PAYLOAD);
     assert_eq!(
         check("a", token, &jwks).unwrap_err(),
