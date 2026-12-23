@@ -14,8 +14,8 @@ pub(super) const DONE: i64 = 100;
 pub(super) const LATER: i64 = 9_000;
 /// 送る値の seed の始まり。完了の seed と重ねない。
 const SENT_SEED: u64 = 10_000;
-/// 1 分類あたりの試行回数。
-const TRIALS: u64 = 4;
+/// 1 分類あたりの試行回数。復旧・固定化・状態を変える要求の試験も同じ件数で流す。
+pub(crate) const TRIALS: u64 = 100;
 
 /// 送る値の分類。失敗の表示にはこの名前だけを出し、値は出さない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,9 +75,11 @@ pub(crate) fn prepare(model: &Model, kind: Sent, trial: u64) -> SecretString {
             v
         }
         Sent::UnregisteredShape => foreign_value(SENT_SEED + trial),
+        // 2 文字目に `trial` の上の桁を置き、長さ 2 以上は試行ごとに異なる値にする（長さ 1 は 26 通りまで）。
         Sent::Arbitrary(len) => SecretString::new(
             (0..len as u64)
-                .map(|i| char::from(b'a' + ((i + trial) % 26) as u8))
+                .map(|i| if i == 1 { trial / 26 } else { i + trial })
+                .map(|n| char::from(b'a' + (n % 26) as u8))
                 .collect::<String>(),
         ),
         Sent::AttackerSession => {
@@ -185,13 +187,13 @@ fn a_rejected_value_presented_again_revives_nothing() {
 fn broken_stores_are_detected() {
     for kind in [Sent::Previous, Sent::AttackerSession] {
         assert!(
-            tally(kind, TRIALS, Model::ignoring_revocation).sent_succeeded > 0,
+            tally(kind, TRIALS, Model::ignoring_revocation).sent_succeeded == TRIALS,
             "{kind:?}"
         );
     }
     for kind in [Sent::UnregisteredShape, Sent::Arbitrary(43)] {
         assert!(
-            tally(kind, TRIALS, Model::adopting_presented).sent_succeeded > 0,
+            tally(kind, TRIALS, Model::adopting_presented).sent_succeeded == TRIALS,
             "{kind:?}"
         );
     }
