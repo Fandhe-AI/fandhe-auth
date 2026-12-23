@@ -99,7 +99,7 @@ QUALIFIER = r"(?:::\s*)?(?:[A-Za-z_][A-Za-z0-9_]*\s*::\s*)*"
 WRAPPER = (r"(?:&\s*(?:'[a-z_]+\s+)?(?:mut\s+)?|\[\s*|" + QUALIFIER
     + r"(?:Option|Vec|VecDeque|Box|Arc|Rc|HashSet|BTreeSet)\s*<\s*)")
 RAW_TYPE = (r"(?:(?:String|str|SecretString)(?![A-Za-z0-9_])|Vec\s*<\s*u8\s*>|\[\s*u8(?![A-Za-z0-9_])|Cow\s*<"
-            + r"|impl\s+(?:Into|AsRef)\s*<)")
+            + r"|impl\s+" + QUALIFIER + r"(?:Into|AsRef)\s*<)")
 RAW_FIELD = re.compile(
     r"(?<![A-Za-z0-9_])([a-z_][A-Za-z0-9_]*)\s*:(?!:)\s*" + WRAPPER + "*" + QUALIFIER + RAW_TYPE)
 ID_SEGMENTS = {"sid", "session", "sessions"}
@@ -364,28 +364,28 @@ def inspect(root, files, excluded=EXCLUDED, reference=REFERENCE, allowed=(C2_ALL
         text = read_text(root, p)
         # *.json は C1・C2 だけ。T1・N1 と件数は *.rs・*.sql のもの。
         hits = c1_hits(text) if is_json else text_hits(text)
-        names = []
+        id_names = []
         inner = p[len(owner) + 1:] if owner else ""
         if ext != "sql" and inner.startswith("src/") and not TEST_FILE.search(inner):
-            names = id_hits(text, ext == "rs")
+            id_names = id_hits(text, ext == "rs")
             if owner == "crates/core":
-                for rule, _, word in names:
+                for rule, _, word in id_names:
                     seen.add((rule, word))
                 if ext == "rs":
                     for kind, name in ANCHORS:
                         if re.search(r"(?m)^\s*(?:pub(?:\([^)\n]*\))?\s+)?" + kind + r"\s+" + name + r"\b", text):
                             seen.add((kind, name))
         expected = {"C2": allowed[0], "C3": allowed[1]}
-        names = [h for h in names if h[2] not in expected[h[0]]]
+        id_names = [h for h in id_names if h[2] not in expected[h[0]]]
         if owner in excluded:
-            for rule, _, _ in list(hits) + names:
+            for rule, _, _ in list(hits) + id_names:
                 ref_hits[(owner, rule)] = ref_hits.get((owner, rule), 0) + 1
             continue
         if owner in NAME_REFERENCE:
-            for rule, _, _ in names:
+            for rule, _, _ in id_names:
                 ref_hits[(owner, rule)] = ref_hits.get((owner, rule), 0) + 1
-            names = []
-        for rule, line, word in sorted(list(hits) + names, key=lambda h: (h[1], h[0], h[2])):
+            id_names = []
+        for rule, line, word in sorted(list(hits) + id_names, key=lambda h: (h[1], h[0], h[2])):
             bad.append("%s %s:%d [%s]" % (rule, p, line, word))
         if is_json:
             continue
@@ -629,7 +629,10 @@ def selftest_ids():
             ("as-ref", "fn f(session: impl AsRef<str>) {}"), ("boxed", "struct S { session_id: Box<str> }"),
             ("arc", "struct S { session_id: std::sync::Arc<str> }"), ("list", "struct S { session_ids: Vec<String> }"),
             ("slice", "fn f(sessions: &[&str]) {}"), ("ref-option", "fn f(session_id: &Option<String>) {}"),
-            ("set", "struct S { sessions: HashSet<String> }")):
+            ("set", "struct S { sessions: HashSet<String> }"),
+            ("into-path", "fn f(session_id: impl std::convert::Into<String>) {}"),
+            ("as-ref-path", "fn f(session_id: impl core::convert::AsRef<str>) {}"),
+            ("into-root-path", "fn f(session_id: impl ::std::convert::Into<String>) {}")):
         expect("C3 " + label, src(body), 1, "C3")
     for label, body in (
             ("sid", 'h("sid"); fn f(sid: Option<&str>, session_value: &SecretString) {}'),
@@ -650,6 +653,11 @@ def selftest_ids():
     for member in ("adapter-pg", "db-tests", "rp-stub"):
         files = dict(fixture(), **{"crates/%s/src/x.rs" % member: bad + "\n"})
         expect("reference " + member, files, 0, "out-of-scope" if member == "rp-stub" else "reference-only")
+    for member in ("adapter-pg", "db-tests"):
+        expect("C1 " + member, src("let conversation_id = 1;", "crates/%s/src/x.rs" % member), 1, "C1")
+    f = fixture()
+    f["crates/core/fuzz/Cargo.toml"] = '[features]\nx = ["chat-session"]\n'
+    expect("C1 unlisted manifest", f, 1, "C1")
     for n, line in enumerate(ANCHOR_LINES):
         f = fixture()
         f[ANCHOR_FILE] = "".join(x + "\n" for i, x in enumerate(ANCHOR_LINES) if i != n)
@@ -658,6 +666,7 @@ def selftest_ids():
             ("words", "chat " * 200 + "ai " * 200), ("refs", "session_id: " + "& " * 200 + "x"),
             ("options", "session_id: " + "Option<" * 200 + "x"),
             ("slices", "session_id: " + "[" * 200 + "x"), ("wrappers", "session_id: " + "a::Vec<" * 200 + "x"), ("paths", "session_id: " + "a::" * 200 + "x"),
+            ("impl-paths", "session_id: impl ::" + "a::" * 200 + "x"),
             ("literal", 'h("' + "session-" * 200 + 'x");')):
         expect("neg long " + label, src(body), 0)
 
