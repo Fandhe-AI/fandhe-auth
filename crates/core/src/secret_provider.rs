@@ -9,10 +9,11 @@
 //! 状態: 置き場・module 名・型名は提案で、人の確認待ち（`ACPT-7`）。この module があることは `HOST-3`・`HOST-4` を
 //! 満たしたことを意味しない。`ports` module への統合は人が決める。
 //!
-//! 範囲は接続の秘密の口（`connection_secrets`）だけである。鍵の材料（署名鍵・`sub` の導出の鍵・HMAC の鍵・KEK）の口は、
-//! 範囲が未決（G6。`D-2026-11-21-12`）のため置かない。
+//! 範囲は接続の秘密の口（`connection_secrets`）だけである。鍵の材料（署名鍵・`sub` の導出の鍵・HMAC の鍵・KEK）は、
+//! 用途ごとに処理を頼む口に分け、鍵そのものを返す汎用の口は作らない（`D-2026-12-19-6`）。
+//! 名前・引数・用途の一覧は未決のため、ここには置かない。
 //!
-//! 扱わないもの（兄弟の段で扱う）: 誤りの残りの種類（`TASK-722` 2/8）、失敗の扱い（`HOST-5`。3/8）、代替アダプター（4/8）、
+//! 扱わないもの（兄弟の段で扱う）: 失敗の扱い（`HOST-5`。`TASK-722` 3/8）、代替アダプター（4/8）、
 //! 回転（`HOST-6`。5/8）、ログ・記録の走査（6/8）、契約テスト（`HOST-24`・`HOST-25`。7/8）、文書（8/8）。
 //!
 //! 使い方の例（同期の模擬実装。ランタイムなしで poll する）:
@@ -79,7 +80,14 @@
 //! ```
 //! ```compile_fail
 //! use fandhe_auth_core::secret_provider::SecretError;
-//! fn f(e: SecretError) -> u8 { match e { SecretError::Missing => 1 } }
+//! fn f(e: SecretError) -> u8 {
+//!     match e {
+//!         SecretError::Missing => 1,
+//!         SecretError::Unavailable => 2,
+//!         SecretError::Timeout => 3,
+//!         SecretError::PermissionDenied => 4,
+//!     }
+//! }
 //! ```
 
 use std::fmt;
@@ -97,6 +105,7 @@ use crate::external_login::ConnectionId;
 /// 実装側の義務:
 /// - 当該の接続の秘密だけを返す。
 /// - 存在しない・無効化された接続 ID には `Err` を返し、空の秘密で `Ok` を返さない。
+/// - 期限を自分で持ち、超えたら [`SecretError::Timeout`] を返す（`HOST-5` の追記）。
 /// - panic で失敗を表さない。
 ///
 /// 既定の実装つきのメソッドは置かない（`HOST-23` の追記に沿い、安全側の既定も置かない。この repo の選択）。
@@ -148,19 +157,30 @@ impl fmt::Debug for ConnectionSecrets {
 
 /// 秘密の提供の誤り。種別だけを持ち、文字列・接続 ID・原因・値を持たない（`HOST-5` の追記・`SECR-23`）。
 ///
-/// 種別は最小の 1 つで、残りは `TASK-722` 2/8 で足す。
+/// 種別は内部の診断用で、利用者への応答に区別を出さず、外向きは他の失敗と同じ形にする（`HOST-5`・`THRT-25`）。
+/// 種別の名前と集合は仮称で、人の確認待ち。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SecretError {
-    /// 欠落。〔提案〕存在しない・無効化された接続 ID をこの種別に写すか別の種別にするかは 2/8 で決め、人が確かめる。
+    /// 欠落。〔提案〕存在しない・無効化された接続 ID もここに写す（人の確認待ち）。
     Missing,
+    /// 接続障害。保管先に接続できない・途中で切れた。
+    Unavailable,
+    /// 組込み先が持つ期限の内に得られなかった。期限の値は組込み先の設定で、本体は数値を持たない。
+    /// 保管庫の応答なしもここに含める（分けるかは未決。`D-2026-12-19-6`）。
+    Timeout,
+    /// 保管先が権限なしとして拒んだ。
+    PermissionDenied,
 }
 
 impl fmt::Display for SecretError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Missing => f.write_str("connection secret missing"),
-        }
+        f.write_str(match self {
+            Self::Missing => "connection secret missing",
+            Self::Unavailable => "connection secret store unavailable",
+            Self::Timeout => "connection secret request timed out",
+            Self::PermissionDenied => "connection secret access denied",
+        })
     }
 }
 
@@ -256,15 +276,100 @@ mod tests {
         assert!(!h.contains(p.a.expose()));
     }
 
+    const ALL: [SecretError; 4] = [
+        SecretError::Missing,
+        SecretError::Unavailable,
+        SecretError::Timeout,
+        SecretError::PermissionDenied,
+    ];
+
+    // wildcard なしの match。種別を足すとここがコンパイルで落ち、ALL と試験の見直しを強いる。
+    fn index(e: SecretError) -> usize {
+        match e {
+            SecretError::Missing => 0,
+            SecretError::Unavailable => 1,
+            SecretError::Timeout => 2,
+            SecretError::PermissionDenied => 3,
+        }
+    }
+
+    macro_rules! assert_not_impl {
+        ($t:ty: $($bound:tt)+) => {
+            const _: fn() = || {
+                trait AmbiguousIfImpl<A> {
+                    fn some_item() {}
+                }
+                impl<T: ?Sized> AmbiguousIfImpl<()> for T {}
+                impl<T: ?Sized + $($bound)+> AmbiguousIfImpl<u8> for T {}
+                let _ = <$t as AmbiguousIfImpl<_>>::some_item;
+            };
+        };
+    }
+
+    // HOST-5・SECR-23: 外部の文字列・原因から作れない。
+    assert_not_impl!(SecretError: Default);
+    assert_not_impl!(SecretError: std::str::FromStr);
+    assert_not_impl!(SecretError: From<String>);
+    assert_not_impl!(SecretError: From<&'static str>);
+    assert_not_impl!(SecretError: From<std::io::Error>);
+
     #[test]
-    fn host5_secret_error_kind_only() {
-        fn assert_error<T: std::error::Error + Send + Sync + 'static>() {}
+    fn host5_secret_error_lists_each_kind_once() {
+        let mut seen = [false; ALL.len()];
+        for e in ALL {
+            let i = index(e);
+            assert!(!seen[i], "duplicate kind");
+            seen[i] = true;
+        }
+        assert!(seen.iter().all(|s| *s));
+    }
+
+    #[test]
+    fn host5_secret_error_display_and_debug_are_fixed() {
+        let expected = [
+            ("connection secret missing", "Missing"),
+            ("connection secret store unavailable", "Unavailable"),
+            ("connection secret request timed out", "Timeout"),
+            ("connection secret access denied", "PermissionDenied"),
+        ];
+        for (e, (display, debug)) in ALL.into_iter().zip(expected) {
+            assert_eq!(e.to_string(), display);
+            assert_eq!(format!("{e:?}"), debug);
+            assert_eq!(format!("{e:#?}"), debug);
+        }
+    }
+
+    #[test]
+    fn host5_secret_error_carries_no_value_or_source() {
+        fn assert_error<T: std::error::Error + Copy + Send + Sync + 'static>() {}
         assert_error::<SecretError>();
-        assert_eq!(
-            SecretError::Missing.to_string(),
-            "connection secret missing"
-        );
-        assert_eq!(format!("{:?}", SecretError::Missing), "Missing");
+        assert_eq!(std::mem::size_of::<SecretError>(), 1);
+        for e in ALL {
+            assert!(std::error::Error::source(&e).is_none());
+        }
+    }
+
+    struct Failing(SecretError);
+
+    impl SecretProvider for Failing {
+        fn connection_secrets(
+            &self,
+            _conn: &ConnectionId,
+        ) -> impl Future<Output = Result<ConnectionSecrets, SecretError>> + Send {
+            std::future::ready(Err(self.0))
+        }
+    }
+
+    #[test]
+    fn host5_secret_error_kind_reaches_caller() {
+        let a = ConnectionId::new("a").unwrap();
+        for e in ALL {
+            let got = poll_now(Failing(e).connection_secrets(&a));
+            assert!(
+                matches!(got, Err(k) if k == e),
+                "caller received a different result"
+            );
+        }
     }
 
     #[test]
