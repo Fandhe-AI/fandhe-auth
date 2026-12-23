@@ -750,11 +750,19 @@ fn amth24_issue_passes_when_allowed_and_asks_with_the_session_principal() {
     assert!(out.is_ok() && rec.is_ok());
     assert_eq!(rig.keys.writes(), 1);
     // 4 → base64url（パディングなし）の "BA"。actor と resource は本人の同じ写像。
-    let reqs = host.requests();
-    assert_eq!(reqs.len(), 1);
-    assert_eq!(reqs[0].0.as_str(), "BA");
-    assert_eq!(reqs[0].1, AdminAction::IssueApiKey);
-    assert_eq!(reqs[0].2.as_str(), "BA");
+    let reqs: Vec<_> = host
+        .requests()
+        .into_iter()
+        .map(|(a, act, r)| (a.as_str().to_owned(), act, r.as_str().to_owned()))
+        .collect();
+    let ask = |act, res: &str| ("BA".to_owned(), act, res.to_owned());
+    assert_eq!(
+        reqs,
+        vec![
+            ask(AdminAction::IssueApiKey, "BA"),
+            ask(AdminAction::DelegateApiKeyScope, "read"),
+        ]
+    );
 }
 
 #[test]

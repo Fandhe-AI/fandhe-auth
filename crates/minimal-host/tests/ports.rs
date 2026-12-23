@@ -1,0 +1,158 @@
+//! 渡したポートで本体の公開の判定が動くことの試験（`LIB-5`・`LIB-7`。〔仮想〕で、確定に数えない）。
+
+mod common;
+
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+
+use fandhe_auth_core::auth_event_sink::{AuthEvent, AuthEventSink, RefusedOutcome, record_attempt};
+use fandhe_auth_core::external_login::ConnectionId;
+use fandhe_auth_core::host_authorizer::{
+    ActorId, AdminAction, AdminActionDenied, AuthorizeError, Decision, HostAuthorizer, ResourceId,
+    authorize_admin_action,
+};
+use fandhe_auth_core::invitation::{
+    InviteRecord, InviteRecordView, InviteUseState, InviteValueFormat, check_invite_value,
+    decide_invite_start,
+};
+use fandhe_auth_core::outbound_http::{
+    OutboundError, OutboundHttp, OutboundMethod, OutboundRequest,
+};
+use fandhe_auth_core::ports::{Rng, RngError};
+use fandhe_auth_core::secret_provider::{SecretError, SecretProvider};
+use fandhe_auth_minimal_host::{
+    FixedAuthorizer, FixedHttp, FixedRng, MemorySink, MinimalHost, StubSecrets,
+};
+use fandhe_auth_secret::SecretString;
+
+const EXPIRES_AT_MS: i64 = 1_000_000;
+
+fn run<T>(f: impl Future<Output = T>) -> T {
+    let mut f = pin!(f);
+    let mut cx = Context::from_waker(Waker::noop());
+    match f.as_mut().poll(&mut cx) {
+        Poll::Ready(v) => v,
+        Poll::Pending => panic!("not ready"),
+    }
+}
+
+fn host(now_ms: i64, seed: u64, authz: Result<Decision, AuthorizeError>) -> MinimalHost {
+    MinimalHost::new(common::ports(now_ms, seed, authz))
+}
+
+fn admin_allowed(host: &MinimalHost) -> bool {
+    let actor = ActorId::new("actor-1").unwrap();
+    let resource = ResourceId::new("res-1").unwrap();
+    run(authorize_admin_action(
+        host.ports().authorizer(),
+        &actor,
+        AdminAction::Invite,
+        &resource,
+    ))
+    .is_ok()
+}
+
+fn invite_starts(host: &MinimalHost) -> bool {
+    let format = InviteValueFormat::new(1, 64).unwrap();
+    let presented = SecretString::new(format!("v{}", 6 * 7));
+    let checked = check_invite_value(Some(&presented), &format).unwrap();
+    let record = InviteRecord::Found(InviteRecordView::new(EXPIRES_AT_MS, InviteUseState::Unused));
+    decide_invite_start(checked, &record, host.ports().clock().now_ms()).is_ok()
+}
+
+fn random(host: &MinimalHost) -> [u8; 16] {
+    let mut buf = [0u8; 16];
+    host.ports().rng().fill(&mut buf).unwrap();
+    buf
+}
+
+#[test]
+fn lib5_host14_host15_admin_action_follows_passed_authorizer() {
+    assert!(admin_allowed(&host(0, 1, Ok(Decision::Allow))));
+    for refused in [
+        Ok(Decision::Deny),
+        Err(AuthorizeError::Unavailable),
+        Err(AuthorizeError::Timeout),
+        Err(AuthorizeError::Failed),
+    ] {
+        assert!(!admin_allowed(&host(0, 1, refused)), "{refused:?}");
+    }
+}
+
+#[test]
+fn lib5_audb16_invite_start_follows_passed_clock() {
+    let at = |now| invite_starts(&host(now, 1, Ok(Decision::Deny)));
+    assert!(at(EXPIRES_AT_MS - 1));
+    assert!(!at(EXPIRES_AT_MS));
+    assert!(!at(EXPIRES_AT_MS + 1));
+}
+
+#[test]
+fn lib7_dpol3_same_clock_and_seed_reproduce() {
+    let a = host(EXPIRES_AT_MS - 1, 7, Ok(Decision::Deny));
+    let b = host(EXPIRES_AT_MS - 1, 7, Ok(Decision::Deny));
+    let first = random(&a);
+    assert_eq!(first, random(&b));
+    let second = random(&a);
+    assert_eq!(second, random(&b));
+    assert_ne!(first, second);
+    assert_eq!(invite_starts(&a), invite_starts(&b));
+}
+
+#[test]
+fn lib7_host2_rng_failure_is_injected() {
+    for failure in [RngError::Unavailable, RngError::Timeout] {
+        let mut buf = [0u8; 16];
+        assert_eq!(FixedRng::failing(failure).fill(&mut buf), Err(failure));
+        assert_eq!(FixedRng::failing(failure).fill(&mut []), Ok(()));
+    }
+}
+
+#[test]
+fn lib7_host7_http_result_is_injected() {
+    let request = || OutboundRequest::new(OutboundMethod::Get, "https://idp.example/");
+    let h = host(0, 1, Ok(Decision::Deny));
+    let ok = run(h.ports().http().send(request())).unwrap();
+    assert_eq!(ok.status(), 200);
+    for failure in [OutboundError::Timeout, OutboundError::Tls] {
+        let got = run(FixedHttp::new(Err(failure)).send(request()));
+        assert_eq!(got.unwrap_err(), failure);
+    }
+}
+
+#[test]
+fn lib7_host3_secrets_only_for_registered_connection() {
+    let h = host(0, 1, Ok(Decision::Deny));
+    let known = ConnectionId::new("registered").unwrap();
+    let got = run(h.ports().secrets().connection_secrets(&known)).unwrap();
+    assert_eq!(got.connection_id(), &known);
+    let unknown = ConnectionId::new("unknown").unwrap();
+    let err = run(h.ports().secrets().connection_secrets(&unknown)).unwrap_err();
+    assert_eq!(err, SecretError::Missing);
+}
+
+// `AuthEvent` は core の外で作れないため、型として渡せることの確認まで。
+async fn sink_is_accepted_by_record_attempt<R: RefusedOutcome + Send>(
+    sink: &MemorySink,
+    ev: AuthEvent,
+    refused: R,
+) {
+    let _ = record_attempt(sink, ev, refused).await;
+}
+
+#[test]
+fn lib5_substitutes_satisfy_core_ports() {
+    fn rng<T: Rng>() {}
+    fn http<T: OutboundHttp>() {}
+    fn secrets<T: SecretProvider>() {}
+    fn sink<T: AuthEventSink>() {}
+    fn authorizer<T: HostAuthorizer>() {}
+    rng::<FixedRng>();
+    http::<FixedHttp>();
+    secrets::<StubSecrets>();
+    sink::<MemorySink>();
+    authorizer::<FixedAuthorizer>();
+    let _ = sink_is_accepted_by_record_attempt::<AdminActionDenied>;
+    assert!(host(0, 1, Ok(Decision::Deny)).ports().sink().is_empty());
+}

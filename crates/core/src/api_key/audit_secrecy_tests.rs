@@ -10,16 +10,16 @@ use fandhe_auth_secret::SecretString;
 
 use super::audit::{
     ApiKeyEventDetail, IssueFailure, issue_failure_event, revoke_failure_event, revoke_gate_event,
-    verify_api_key_recorded,
 };
 use super::expiry_tests::expiry;
 use super::format_tests::Recording;
 use super::memory_store::MemoryApiKeyStore;
 use super::plaintext_scan::{Form, MIN_NEEDLE, contains, hex, needles, random_bytes, std_b64};
+use super::scope_tests::{granted, verify_allowing};
 use super::session_gate::GateRefusal;
 use super::store::*;
 use super::store_contract_tests::run;
-use super::verify_tests::{EXP, Failing, mint, prefix};
+use super::verify_tests::{EXP, Failing, mint};
 use crate::auth_event_sink::AuthEvent;
 use crate::auth_event_sink::fake::{FakeAuthEventSink, Injected};
 use crate::db_contract::{ChangeKind, PrincipalId, Rejection, StoreError};
@@ -138,9 +138,8 @@ fn put_key(
         let new = NewApiKey::new(
             &k,
             ApiKeyId::from_bytes([id; 16]),
-            owner(),
+            granted(owner(), ApiKeyScope::new(["read".to_owned()]).unwrap()),
             ApiKeyName::new("ci").unwrap(),
-            ApiKeyScope::new(["read".to_owned()]).unwrap(),
             expiry(0, EXP),
         );
         let rec = new.into_recorded();
@@ -266,14 +265,7 @@ fn flow() -> Flow {
         ("not-a-key", 5),
     ];
     for (raw, now) in cases {
-        let (res, rec) = run(verify_api_key_recorded(
-            &store,
-            &sink,
-            raw,
-            &prefix(),
-            &sha,
-            now,
-        ));
+        let (res, rec) = verify_allowing(&store, &sink, raw, &sha, now);
         rec.unwrap();
         surface.push(format!("{res:?}").into_bytes());
         if let Err(e) = &res {
@@ -284,14 +276,7 @@ fn flow() -> Flow {
     // ストア失敗と送出の失敗。
     let sink_f =
         FakeAuthEventSink::always(Injected::Fail(crate::auth_event_sink::SinkError::Unknown));
-    let (res, rec) = run(verify_api_key_recorded(
-        &Failing,
-        &sink_f,
-        &ok.plain,
-        &prefix(),
-        &sha,
-        5,
-    ));
+    let (res, rec) = verify_allowing(&Failing, &sink_f, &ok.plain, &sha, 5);
     surface.push(format!("{res:?}").into_bytes());
     surface.push(format!("{:?}", rec.unwrap_err()).into_bytes());
     for ev in sink.received().iter().chain(sink_f.received().iter()) {

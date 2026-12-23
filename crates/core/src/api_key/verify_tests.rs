@@ -8,6 +8,7 @@ use super::ct::ct_eq;
 use super::expiry_tests::expiry;
 use super::format_tests::Recording;
 use super::memory_store::{Flaw, MemoryApiKeyStore};
+use super::scope_tests::granted;
 use super::store::*;
 use super::store_contract_tests::run;
 use super::verify::{ApiKeyVerifyError, verify_api_key};
@@ -38,9 +39,8 @@ pub(super) fn put<S: ApiKeyStore>(s: &S, k: &IssuedApiKey, id: u8) {
     let new = NewApiKey::new(
         k,
         ApiKeyId::from_bytes([id; 16]),
-        owner(),
+        granted(owner(), ApiKeyScope::new(["read".to_owned()]).unwrap()),
         ApiKeyName::new("ci").unwrap(),
-        ApiKeyScope::new(["read".to_owned()]).unwrap(),
         expiry(0, EXP),
     );
     run(s.issue_api_key(new.into_recorded())).unwrap();

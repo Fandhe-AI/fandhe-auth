@@ -3,7 +3,7 @@
 //! 保存・引き当てはハッシュだけで行い、平文を受ける引数は持たない（`AMTH-17`・`SECR-34`）。
 //! 発行と失効は `Recorded` で記録と同じ単位にする（`HOST-11`）。時刻は引数、乱数は `Rng` で受ける（`DPOL-1`・`DPOL-3`）。
 //! 原子性・単調な失効・期限の境界は型では縛れず、契約テスト（`store_contract_tests`）に頼る。
-//! 台帳を先に書く失効と scope の共通範囲は `TASK-767`（期限の上限は `expiry`）。この契約を置いても `AUDB-77`・`AMTH-*` を満たしたことにはならない。
+//! 期限の上限は `expiry`、scope と付与者の権限は `scope`。台帳を先に書く失効は `TASK-767`。この契約を置いても `AUDB-77`・`AMTH-*` を満たしたことにはならない。
 
 use core::fmt;
 use std::collections::BTreeSet;
@@ -13,6 +13,7 @@ use super::ApiKeyHash;
 use super::IssuedApiKey;
 use super::ct::ct_eq;
 use super::expiry::ApiKeyExpiry;
+use super::scope::GrantedScope;
 use crate::db_contract::{ChangeKind, PrincipalId, Recorded, StoreError};
 use crate::ports::{Rng, RngError};
 
@@ -73,7 +74,7 @@ impl fmt::Debug for ApiKeyName {
     }
 }
 
-/// scope の集合。空の集合・空の要素は作れない。付与者の権限との共通範囲の検査は `TASK-767`（`AMTH-19`）。
+/// scope の集合。空の集合・空の要素は作れない。付与者の権限との照合は `scope`（`AMTH-19`）。
 pub(crate) struct ApiKeyScope(BTreeSet<String>);
 
 impl ApiKeyScope {
@@ -106,15 +107,15 @@ pub(crate) struct NewApiKey<'a> {
 }
 
 impl<'a> NewApiKey<'a> {
-    /// 期限は検査済みの [`ApiKeyExpiry`] だけを受ける（期限なし・上限超の発行を作らない。`AMTH-19`）。
+    /// 検査済みの [`GrantedScope`] と [`ApiKeyExpiry`] だけを受ける（`AMTH-19`）。持ち主は scope の付与者。
     pub(crate) fn new(
         issued: &'a IssuedApiKey,
         id: ApiKeyId,
-        owner: PrincipalId,
+        granted: GrantedScope,
         name: ApiKeyName,
-        scope: ApiKeyScope,
         expiry: ApiKeyExpiry,
     ) -> Self {
+        let (owner, scope) = granted.into_parts();
         Self {
             id,
             owner,
@@ -230,9 +231,9 @@ impl ApiKeyRecord {
         self.revoked
     }
 
-    /// 認証結果の型（`principal`）を作るためだけの分解。ほかの用途に使わない。
-    pub(super) fn into_parts(self) -> (ApiKeyId, PrincipalId, ApiKeyScope) {
-        (self.id, self.owner, self.scope)
+    /// 認証結果の型（`principal`）を作る分解と、再判定の拒否を記録する内部 ID の取り出しだけに使う。
+    pub(super) fn into_parts(self) -> (ApiKeyId, PrincipalId) {
+        (self.id, self.owner)
     }
 }
 
