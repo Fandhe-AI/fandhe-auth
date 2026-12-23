@@ -1,4 +1,4 @@
-//! OIDC 共通部品の Plugin の入口が返す記述子の試験（`TASK-739` 1/10。参照: `PLG-15`・`PLG-21`・`PLG-24`・`PLG-25`・`PLG-37`）。
+//! OIDC 共通部品の Plugin の入口が返す記述子の試験（`TASK-739` 1/10。参照: `PLG-15`・`PLG-21`・`PLG-24`・`PLG-37`）。
 //! 登録の確認は `src/plugin.rs` の doctest に置く。
 
 use fandhe_auth_core::external_login::PluginId;
@@ -20,7 +20,7 @@ fn plg15_plg24_descriptor_is_oidc_sub_without_capabilities() {
 }
 
 #[test]
-fn plg25_id_is_the_only_field_that_depends_on_the_caller() {
+fn plg24_id_is_the_only_field_that_depends_on_the_caller() {
     let (a, b) = (plugin("a"), plugin("b"));
     let (da, db) = (a.descriptor(), b.descriptor());
     assert_eq!(a.plugin_id().as_str(), "a");
