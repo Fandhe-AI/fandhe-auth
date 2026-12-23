@@ -1,19 +1,24 @@
-//! `session_list_display` の試験（`UISF-9`・`SESS-37`・`AUDB-47`）。
+//! `session_list_display` の試験（`UISF-9`・`SESS-37`・`AUDB-47`・`LIFE-29`）。
 //! 模擬の store は〔モック〕で、契約の充足の根拠にしない（契約の確かめは `db-tests`）。
 
 use std::future::Future;
 use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
-use super::{SessionListDisplay, SessionListRow, SessionListView, decide, session_list_display};
+use super::{
+    SessionListDisplay, SessionListRow, SessionListView, decide, require_standard_scope,
+    session_list_display,
+};
 use crate::db_contract::{
     AuthenticatedSession, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded,
     Rejection, SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
-    SessionRevocation, SessionScopeAssignment, SessionStore, StoreError,
+    SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, StoreError,
 };
 
 type Listed = Result<Vec<PrincipalSessionSummary>, StoreError>;
 type Decide = fn(Listed, i64) -> SessionListDisplay;
+type Scope = Result<Option<SessionAuthentication>, StoreError>;
+type Gate = fn(Scope) -> Result<(), SessionListDisplay>;
 
 const NOW: i64 = 1_000;
 
@@ -72,20 +77,25 @@ const ROWS: [Row; 5] = [
 
 struct Call {
     principal: PrincipalId,
-    current: Option<String>,
+    /// 渡されたセッションが期待どおりか。値は持たない。
+    current_is_expected: bool,
     now_ms: i64,
 }
 
 #[derive(Default)]
 struct Fake {
     calls: Mutex<Vec<Call>>,
+    /// 一覧の照会で期待するセッション ID。
+    expected_current: &'static str,
+    /// スコープの読み出しの結果。`None` は通常のスコープ。
+    scope: Option<Scope>,
 }
 
 impl Fake {
     fn list(&self, who: &PrincipalId, current: Option<&SessionId>, now_ms: i64) -> Listed {
         self.calls.lock().unwrap().push(Call {
             principal: who.clone(),
-            current: current.map(|c| c.expose().to_owned()),
+            current_is_expected: current.is_some_and(|c| c.expose() == self.expected_current),
             now_ms,
         });
         Ok(ROWS
@@ -153,7 +163,8 @@ impl SessionStore for Fake {
         _id: &SessionId,
         _now_ms: i64,
     ) -> impl Future<Output = Result<Option<SessionAuthentication>, StoreError>> + Send {
-        std::future::ready(Err(StoreError::Unknown))
+        let standard = SessionAuthentication::new(0, Some(SessionScope::Standard));
+        std::future::ready(self.scope.unwrap_or(Ok(Some(standard))))
     }
 
     fn assign_session_scope(
@@ -198,15 +209,15 @@ fn shows_only_valid_rows_of_the_viewer() {
 
 #[test]
 fn queries_once_with_the_viewer_and_the_given_time() {
-    let store = Fake::default();
+    let store = Fake {
+        expected_current: "p1-a",
+        ..Fake::default()
+    };
     let _ = block_on(session_list_display(&store, &viewer("p1-a", 1), 77));
     let calls = store.calls.lock().unwrap();
     assert!(calls.len() == 1, "one call");
     assert!(calls[0].principal == principal(1), "viewer principal");
-    assert!(
-        calls[0].current.as_deref() == Some("p1-a"),
-        "viewer session"
-    );
+    assert!(calls[0].current_is_expected, "viewer session");
     assert!(calls[0].now_ms == 77, "time as given");
 }
 
@@ -215,6 +226,87 @@ fn session_of_another_principal_shows_nothing() {
     let store = Fake::default();
     let got = block_on(session_list_display(&store, &viewer("p2-a", 1), NOW));
     assert!(got == SessionListDisplay::Invalid, "mismatched pair");
+}
+
+/// 表の行: 名前・スコープの読み出しの結果・期待。
+fn scope_cases() -> Vec<(&'static str, Scope, Result<(), SessionListDisplay>)> {
+    use SessionListDisplay::{Invalid, Unavailable};
+    let with = |scope| Ok(Some(SessionAuthentication::new(0, scope)));
+    vec![
+        ("standard", with(Some(SessionScope::Standard)), Ok(())),
+        (
+            "recovery",
+            with(Some(SessionScope::RecoveryPasskeyRegistration)),
+            Err(Invalid),
+        ),
+        ("unsaved scope", with(None), Err(Invalid)),
+        ("no session", Ok(None), Err(Invalid)),
+        ("retryable", Err(StoreError::Retryable), Err(Unavailable)),
+        ("unknown", Err(StoreError::Unknown), Err(Unavailable)),
+        (
+            "rejected",
+            Err(StoreError::Rejected(Rejection::Expired)),
+            Err(Unavailable),
+        ),
+    ]
+}
+
+fn scope_violations(f: Gate) -> Vec<&'static str> {
+    scope_cases()
+        .into_iter()
+        .filter_map(|(name, scope, expected)| (f(scope) != expected).then_some(name))
+        .collect()
+}
+
+// LIFE-29: 通常のスコープでなければ一覧を照会せず、行を出さない。
+#[test]
+fn only_standard_scope_reaches_the_list() {
+    for (name, scope, expected) in scope_cases() {
+        let store = Fake {
+            scope: Some(scope),
+            ..Fake::default()
+        };
+        let got = block_on(session_list_display(&store, &viewer("p1-a", 1), NOW));
+        let calls = store.calls.lock().unwrap().len();
+        match expected {
+            Ok(()) => {
+                assert!(matches!(got, SessionListDisplay::Shown(_)), "{name}");
+                assert!(calls == 1, "{name}");
+            }
+            Err(refused) => {
+                assert!(got == refused, "{name}");
+                assert!(calls == 0, "{name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn scope_table_holds() {
+    assert_eq!(scope_violations(require_standard_scope), [""; 0]);
+}
+
+// 陰性対照: 緩めたスコープの判定を表の検査が違反にする。
+#[test]
+fn loosened_scope_gates_are_detected() {
+    fn ignores_scope(_scope: Scope) -> Result<(), SessionListDisplay> {
+        Ok(())
+    }
+    fn unsaved_as_standard(scope: Scope) -> Result<(), SessionListDisplay> {
+        match scope {
+            Ok(Some(a)) if a.scope().is_none() => Ok(()),
+            other => require_standard_scope(other),
+        }
+    }
+    fn failure_passes(scope: Scope) -> Result<(), SessionListDisplay> {
+        match scope {
+            Err(_) => Ok(()),
+            other => require_standard_scope(other),
+        }
+    }
+    assert!(scope_violations(ignores_scope).contains(&"recovery"));
+    assert!(scope_violations(unsaved_as_standard).contains(&"unsaved scope"));
+    assert!(scope_violations(failure_passes).contains(&"unknown"));
 }
 
 /// 表示する行の作成時刻か、表示しない結果。
@@ -314,7 +406,7 @@ fn loosened_implementations_are_detected() {
     assert!(violations(ignores_current_count).contains(&"two current"));
 }
 
-// UISF-9: 行の欄を固定する。欄を足すとこの分解がコンパイルできなくなる。
+// UISF-9: いま持つ行の欄を固定する（識別子・ブラウザと OS・国は未決の残り）。欄を足すとこの分解がコンパイルできなくなる。
 #[test]
 fn row_carries_only_the_listed_items() {
     let view = shown(decide(Ok(vec![summary(5, NOW + 1, true)]), NOW));
