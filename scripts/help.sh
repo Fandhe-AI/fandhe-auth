@@ -76,8 +76,8 @@ CI 向けに直接実行するコマンド:
 
   scripts/install-msrv.sh [COMPONENT...]  CI 向け。Cargo.toml の MSRV（scripts/msrv.sh が読む。終了コード 2 = 読めない）の toolchain を rustup で入れて既定にし、後続のステップへ RUSTUP_TOOLCHAIN で渡す（配布元の変数が設定済みなら 2。component は引数で渡す）
   scripts/install-api-diff-tools.sh     CI 向け（api-diff ジョブ）。cargo-semver-checks だけを版と SHA256 を検証して入れ、PATH に足す（env の宣言が要る。0 以外の失敗は全て 2）
-  scripts/install-cargo-deny.sh         CI 向け（lint ジョブ。make rsa-absent が使う）。cargo-deny を版と SHA256 を検証して入れ、PATH に足す（env の宣言が要る。0 以外の失敗は全て 2）
-  scripts/install-audit-tools.sh        CI 向け（scheduled.yml の audit ジョブ）。cargo-deny・cargo-audit を、ci.yml の env の版と SHA256 で検証して入れ、PATH に足す（0 以外の失敗は全て 2）
+  scripts/install-cargo-deny.sh         CI 向け（lint ジョブの make rsa-absent と install-audit-tools.sh が使う）。cargo-deny を版と SHA256 を検証して入れ、PATH に足す（env の宣言が要る。0 以外の失敗は全て 2）
+  scripts/install-audit-tools.sh        CI 向け（ci.yml の deps-audit ジョブと scheduled.yml の audit ジョブ）。cargo-deny・cargo-audit を、ci.yml の env の版と SHA256 で検証して入れ、PATH に足す（0 以外の失敗は全て 2）
   scripts/scheduled-audit.sh [--drill]  CI 向け（scheduled.yml の audit ジョブ）。audit-fetch と audit-run の実体を続けて流し、advisory DB の commit と取得日時をログ・job summary・出力に写す（--drill は一時の lockfile での訓練。0 = 合格、1 = 検出あり、2 = 検査不能）
   scripts/notify-scheduled-audit.sh [--dry-run]  CI 向け（scheduled.yml の notify ジョブ）。定期の監査の状態が変わったときだけ issue で知らせる（gh が要る。入力は環境変数。--dry-run と main 以外の ref では書き込まない。0 = 済んだか不要、2 = 失敗）
   scripts/secret-scan-ci.sh [PATH]      CI 向けの入口（PATH は走査対象のリポジトリのルート）。HEAD の tree から作った一時 index を --summary（件数のみ公開）で走査し、続けて陰性対照を実行。作業中の index は読まない。終了コード 0 = 検出なし / 1 = 検出、または陰性対照の失敗（検出器の異常）/ 2 = 検査不能

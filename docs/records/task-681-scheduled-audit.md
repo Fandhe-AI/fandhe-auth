@@ -23,7 +23,7 @@
 | --- | --- |
 | `.github/workflows/scheduled.yml` の `audit` | 道具の導入 → toolchain → `scripts/scheduled-audit.sh`。権限は `contents: read` だけ。runner は `ci.yml` の `deps-audit` と同じ `ubuntu-latest`。キャッシュは使わない |
 | 同 `notify` | `scripts/notify-scheduled-audit.sh`。`audit` の結果によらず動く（`if: always()`）。権限は `contents: read` と `issues: write`。トークンは通知の step の `env` だけに渡す |
-| `scripts/install-audit-tools.sh` | 版と SHA256 を同じ checkout の `ci.yml` の `env` から読む（宣言は 1 か所のまま）。cargo-deny は既存の `install-cargo-deny.sh`、cargo-audit は `ci.yml` の手順の写し |
+| `scripts/install-audit-tools.sh` | 版と SHA256 を同じ checkout の `ci.yml` の `env` から読む（宣言は 1 か所のまま）。cargo-deny は既存の `install-cargo-deny.sh`、cargo-audit は `ci.yml` の手順の写し（→ 2026-12-23: 写しではなくなった。下の「写しと、ずれたときの検出」の追記） |
 | `scripts/scheduled-audit.sh` | PR の監査と同じ `fetch-advisory-db.sh`・`run-dependency-audit.sh`・`deny.toml`・2 つの lockfile を使い、結果の行を記録と出力に写す。`make` を通さないのは、終了コードの 1（検出あり）と 2（検査不能）を分けるため |
 
 - 監査の対象は、起動した ref の先端の commit。`schedule` は既定ブランチの最新の commit で動く（GitHub の公式の文書の「Events that trigger workflows」）。
@@ -43,6 +43,8 @@
 
 版と SHA256 は写していない。導入した実物が違えば、SHA256 の検証と、監査の入口の版の照合でも止まる。
 検出できないもの: `ci.yml` の step の `env:` の追加と、curl の再試行の指定などの違い。
+
+2026-12-23 の追記（#7550。上の文と表は記録した時点のもので、書き換えない）: 利用者の決定（2026-12-22。#1040 の issuecomment-7973764160）で、`ci.yml` の `deps-audit` の導入の 1 手順を `scripts/install-audit-tools.sh` の呼び出しに替えた。cargo-audit の導入の写しは無くなり、上の表の 1 行目の照合は、2 つの workflow が同じスクリプトを呼び、独自の導入手順を持たないことの照合に替えた。step の並び・toolchain・runner・`actions/checkout` の照合は残した。導入の step の `env:` の追加と curl の指定の違いも、導入についてはこの照合で落ちる。
 
 ## 頻度と見直し
 
