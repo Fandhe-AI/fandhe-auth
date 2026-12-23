@@ -1,28 +1,77 @@
-//! ストレージ契約（`fandhe_auth_core::db_contract`）のメモリ実装の骨組み（`LIB-6`・`TASK-716`）。
+//! ストレージ契約（`fandhe_auth_core::db_contract`）のメモリ実装（`LIB-6`・`TASK-716`）。
 //!
 //! 役割: 組込み先の DB を使わずに本体を試験で動かすための代替アダプター。呼び出し元は試験だけ。
 //! 領域ごとの trait を 1 つの型 [`MemoryStore`] が実装し、状態は 1 つのロックで守る。
 //!
-//! - 中身があるのは `ExternalStore` だけ。ほかの必須の操作は `Err(StoreError::Unknown)` を返す（fail-closed）。
+//! - 書き込みは全て `atomically` を通し、状態の変更と記録を 1 単位で確定する（`AUDB-2`・`HOST-11`）。
+//! - 秘密値は SHA-256 で持つ（`SECR-34`）。応答で返す `state`・`nonce`・WebAuthn の本体と、ユーザーコードの HMAC は core の型のまま持つ。
+//! - 未実装の必須の操作は `Err(StoreError::Unknown)` を返す（fail-closed）。
+//! - 一度だけの消費・原子性の操作のうち未実装のもの:
+//!   - #5207: 復旧の完了（失効と通知を含む）、refresh の系列 1 本の失効（`revoke_refresh_lineage`）。
+//!   - TASK-796: 最初の passkey の許可の発行・消費・照会（trait の既定の実装のまま）。
+//!   - `TASK-716`（#5201。担当の段は未定）: 外部の本人の連結（`link_external_identity`）、本人のロールと連絡先の登録
+//!     （`assign_principal_role`・`register_principal_contact`）、pairwise の `sub`・`sid` の確定
+//!     （`obtain_pairwise_sub`・`obtain_pairwise_sid`）、セッションの再認証とスコープの記録
+//!     （`record_session_reauthentication`・`assign_session_scope`）、監査の追記、refresh の系列の開始。
 //! - trait の既定の実装は上書きしない（解除は `Ok(Unsupported)`＝何も解除していない）。
 //! - `Debug` は中身を出さない（`SECR-23`）。
+//! - `seed_*`・`count_*`・`*_interrupted` は試験の準備・読み返し・失敗の注入の口で、契約の操作ではない。
 //!
-//! 契約テストは未実施。名前と module の分け方は仮称で、人が確定する（`ACPT-7`）。
+//! 同じプロセスのロックで守るだけで、プロセスをまたぐ原子性の証拠にならない。契約テストは未実施。
+//! 名前と module の分け方は仮称で、人が確定する（`ACPT-7`）。
 
+pub(crate) mod auth_code;
+mod device;
+mod digest;
 mod flow;
 mod identity;
+pub(crate) mod issuance;
 mod ops;
+mod pending;
+pub(crate) mod records;
+pub(crate) mod recovery;
+pub(crate) mod redemption;
+pub(crate) mod refresh;
+pub(crate) mod reinvitation;
 mod session;
+pub(crate) mod signing;
+mod webauthn;
 
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::{Mutex, MutexGuard};
 
-use fandhe_auth_core::db_contract::{ExternalRegistration, ExternalStore, Rejection, StoreError};
+use fandhe_auth_core::db_contract::{
+    DeviceRequestId, ExternalRegistration, ExternalStore, HeldPendingAuthz, IssuanceRequestId,
+    IssuedClientId, PrincipalId, RecoveryCodeId, Rejection, StoreError, WebauthnStateId,
+};
 
-/// ロックで守る状態。
-#[derive(Default)]
+use digest::Digest;
+
+/// ロックで守る状態。書き込みは写しに対して行うので `Clone`。
+#[derive(Clone, Default)]
 struct State {
     connections: Vec<ExternalRegistration>,
+    webauthn: HashMap<WebauthnStateId, webauthn::WebauthnRow>,
+    devices: HashMap<DeviceRequestId, device::DeviceRow>,
+    pending: HashMap<Digest, HeldPendingAuthz>,
+    recovery: HashMap<RecoveryCodeId, recovery::RecoveryRow>,
+    sessions: HashMap<Digest, auth_code::SessionRow>,
+    auth_codes: HashMap<Digest, auth_code::AuthCodeRow>,
+    invitations: HashMap<Digest, redemption::InvitationRow>,
+    principals: HashMap<PrincipalId, redemption::PrincipalRow>,
+    attempts: HashMap<WebauthnStateId, redemption::AttemptRow>,
+    reinvitations: HashMap<Digest, reinvitation::ReinvitationRow>,
+    recovery_sessions: HashMap<Digest, recovery::RecoverySessionRow>,
+    issuance_requests: HashSet<IssuanceRequestId>,
+    issued_clients: HashSet<(PrincipalId, IssuedClientId)>,
+    signing_keys: Vec<signing::SigningKeyRow>,
+    lineages: HashMap<u64, refresh::LineageRow>,
+    refreshes: HashMap<Digest, refresh::RefreshRow>,
+    /// 失効の通知の記録（系列の番号）。貸出は未実装。
+    // TODO(#5207): outbox の貸出で読む。
+    notices: Vec<u64>,
+    changes: Vec<records::ChangeEntry>,
 }
 
 /// ストレージ契約のメモリ実装（試験専用）。
@@ -42,6 +91,34 @@ impl MemoryStore {
     fn lock(&self) -> Result<MutexGuard<'_, State>, StoreError> {
         self.state.lock().map_err(|_| StoreError::Unknown)
     }
+
+    /// 1 回のロックの中で写しを書き換え、`Ok` のときだけ差し替える。`Err` は何も残さない。
+    ///
+    /// 拒否を返しつつ書き込みを確定する経路は、`f` が `Ok` で返して呼び出し側が戻り値へ写す。
+    fn atomically<T>(
+        &self,
+        f: impl FnOnce(&mut State) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let mut guard = self.lock()?;
+        let mut staged = guard.clone();
+        let out = f(&mut staged)?;
+        *guard = staged;
+        Ok(out)
+    }
+}
+
+/// 契約の結果としての拒否。
+fn rejected(kind: Rejection) -> StoreError {
+    StoreError::Rejected(kind)
+}
+
+/// 指定の点で失敗させる（試験の注入）。契約の操作は `None` を渡す。
+fn fail_at<P: PartialEq>(stop: Option<P>, here: P) -> Result<(), StoreError> {
+    if stop == Some(here) {
+        Err(StoreError::Unknown)
+    } else {
+        Ok(())
+    }
 }
 
 impl fmt::Debug for MemoryStore {
@@ -59,19 +136,20 @@ impl ExternalStore for MemoryStore {
         &self,
         registration: &ExternalRegistration,
     ) -> Result<(), StoreError> {
-        let mut state = self.lock()?;
-        let existing = state
-            .connections
-            .iter()
-            .find(|r| r.connection_id() == registration.connection_id());
-        match existing {
-            Some(r) if r == registration => Ok(()),
-            Some(_) => Err(StoreError::Rejected(Rejection::AlreadyRegistered)),
-            None => {
-                state.connections.push(registration.clone());
-                Ok(())
+        self.atomically(|state| {
+            let existing = state
+                .connections
+                .iter()
+                .find(|r| r.connection_id() == registration.connection_id());
+            match existing {
+                Some(r) if r == registration => Ok(()),
+                Some(_) => Err(rejected(Rejection::AlreadyRegistered)),
+                None => {
+                    state.connections.push(registration.clone());
+                    Ok(())
+                }
             }
-        }
+        })
     }
 
     async fn list_connection_registrations(&self) -> Result<Vec<ExternalRegistration>, StoreError> {
@@ -93,6 +171,27 @@ mod tests {
             Poll::Ready(v) => v,
             Poll::Pending => panic!("not ready"),
         }
+    }
+
+    // AUDB-2: 途中の失敗は何も残さず、成功は全部を反映する。
+    #[test]
+    fn atomically_commits_only_on_ok() {
+        let store = MemoryStore::new();
+        let failed: Result<(), StoreError> = store.atomically(|s| {
+            s.notices.push(1);
+            s.notices.push(2);
+            Err(StoreError::Unknown)
+        });
+        assert_eq!(failed, Err(StoreError::Unknown));
+        assert!(store.lock().unwrap().notices.is_empty());
+        store
+            .atomically(|s| {
+                s.notices.push(1);
+                s.notices.push(2);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(store.lock().unwrap().notices, [1, 2]);
     }
 
     // AUDB-5: 毒されたロックは成功と読まない。
