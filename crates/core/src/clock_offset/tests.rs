@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
 
-use super::threshold::{AlertReason, ThresholdJudgment, judge};
+use super::threshold::{AlertReason, TSkew, ThresholdJudgment, judge};
 use super::*;
 use crate::ports::fixed::FixedRng;
 
@@ -255,7 +255,19 @@ fn avlb31_sample_future_is_send() {
 }
 
 fn judged(recorder: &Recorder) -> ThresholdJudgment {
-    judge(record(recorder).offset())
+    judge(TSkew::INITIAL, record(recorder).offset())
+}
+
+#[test]
+fn avlb31_tightened_t_skew_alerts_the_recorded_skew() {
+    let world = World::new(10_000, 1_001);
+    let offset = record(&recorder(&world, 1)).offset();
+    let tightened = TSkew::new(2_000).expect("範囲内の値");
+    assert_eq!(judge(TSkew::INITIAL, offset), ThresholdJudgment::Within);
+    assert_eq!(
+        judge(tightened, offset),
+        ThresholdJudgment::Alert(AlertReason::Exceeded)
+    );
 }
 
 #[test]

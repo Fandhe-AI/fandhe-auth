@@ -8,15 +8,49 @@ const MAY_EXCEED: ThresholdJudgment = ThresholdJudgment::Alert(AlertReason::MayE
 
 fn check(cases: &[(i64, i64, ThresholdJudgment)]) {
     for &(min_ms, max_ms, expected) in cases {
-        let actual = judge(ClockOffset::Known { min_ms, max_ms });
+        let actual = judge(TSkew::INITIAL, ClockOffset::Known { min_ms, max_ms });
         assert_eq!(actual, expected, "幅 ({min_ms}, {max_ms})");
     }
 }
 
 #[test]
 fn avlb31_threshold_is_half_of_t_skew() {
-    assert_eq!(T_SKEW_MS, 5_000);
-    assert_eq!(ALERT_THRESHOLD_MS, 2_500);
+    assert_eq!(TSkew::INITIAL.0, 5_000);
+    assert_eq!(TSkew::INITIAL.alert_threshold_ms(), 2_500);
+    assert_eq!(TSkew::new(5_000), Some(TSkew::INITIAL));
+}
+
+#[test]
+fn clm20_t_skew_rejects_looser_and_non_positive_values() {
+    for ms in [5_001, 10_000, i64::MAX, 0, -1, i64::MIN] {
+        assert_eq!(TSkew::new(ms), None, "{ms}");
+    }
+    for ms in [1, 4_999, 5_000] {
+        assert!(TSkew::new(ms).is_some(), "{ms}");
+    }
+}
+
+#[test]
+fn avlb31_tightened_t_skew_moves_the_threshold() {
+    // (T_skew, 超えない最大の差)。奇数は半分を超える最小の整数の手前。
+    for (t_skew_ms, within_ms) in [(2_000, 1_000), (2_001, 1_000), (4_999, 2_499), (1, 0)] {
+        let t_skew = TSkew::new(t_skew_ms).expect("範囲内の値");
+        for sign in [1, -1] {
+            let inside = sign * within_ms;
+            let outside = sign * (within_ms + 1);
+            for (offset_ms, expected) in [(inside, WITHIN), (outside, EXCEEDED)] {
+                let offset = ClockOffset::Known {
+                    min_ms: offset_ms,
+                    max_ms: offset_ms,
+                };
+                assert_eq!(
+                    judge(t_skew, offset),
+                    expected,
+                    "T_skew {t_skew_ms}, 差 {offset_ms}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -62,7 +96,7 @@ fn avlb31_unknown_is_neither_within_nor_alert() {
         UnknownReason::ClockWentBack,
     ] {
         assert_eq!(
-            judge(ClockOffset::Unknown(reason)),
+            judge(TSkew::INITIAL, ClockOffset::Unknown(reason)),
             ThresholdJudgment::Unknown(reason)
         );
     }
@@ -71,15 +105,22 @@ fn avlb31_unknown_is_neither_within_nor_alert() {
 #[test]
 fn avlb31_out_of_range_alerts() {
     assert_eq!(
-        judge(ClockOffset::Unknown(UnknownReason::OutOfRange)),
+        judge(
+            TSkew::INITIAL,
+            ClockOffset::Unknown(UnknownReason::OutOfRange)
+        ),
         MAY_EXCEED
     );
 }
 
 #[test]
 fn avlb31_judgment_debug_has_no_value() {
+    assert_eq!(format!("{:?}", TSkew::INITIAL), "TSkew");
     for (min_ms, max_ms) in [(0, 0), (7_654, 7_654), (-7_654, 7_654)] {
-        let text = format!("{:?}", judge(ClockOffset::Known { min_ms, max_ms }));
+        let text = format!(
+            "{:?}",
+            judge(TSkew::INITIAL, ClockOffset::Known { min_ms, max_ms })
+        );
         assert!(
             !text.chars().any(|c| c.is_ascii_digit()),
             "数字が出た: {text}"
