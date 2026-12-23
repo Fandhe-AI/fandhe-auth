@@ -98,6 +98,17 @@ else
   fail "shellcheck-staged: a missing TMPDIR exits 2" "exit ${sc_rc}" "output: $(cat "${work_dir}/out")"
 fi
 
+# TMPDIR が未設定なら /tmp を使い、指摘なしで 0
+sc_reset
+sc_rc=0
+env -u TMPDIR SC_SYNC_DIR="" SC_BARRIER="" SC_GETCONF_RC="" SC_LOG="${sc_log}" PATH="${sc_shim_dir}:${PATH}" "${HOOK_BASH}" "${SC_STAGED}" a.sh > "${work_dir}/out" 2>&1 || sc_rc=$?
+sc_collect
+if [ "${sc_rc}" -eq 0 ] && [ "$(sc_ncalls)" = "1" ]; then
+  pass "shellcheck-staged: an unset TMPDIR runs shellcheck and exits 0"
+else
+  fail "shellcheck-staged: an unset TMPDIR runs shellcheck and exits 0" "exit ${sc_rc}" "output: $(cat "${work_dir}/out")"
+fi
+
 # 件数が並列数の上限を超えても、shellcheck の起動はバッチ数（上限）以下で、全件がちょうど 1 回ずつ渡る（起動の回数をファイル数に比例させない）
 sc_many=()
 for sc_i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
