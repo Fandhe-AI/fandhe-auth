@@ -91,6 +91,17 @@ fn metadata() -> ProviderMetadata {
     }
 }
 
+/// 欄を足すと下の分解がコンパイルできなくなる。署名方式の欄は足さない（`OCL-54`・`SIGN-6`）。
+#[test]
+fn ocl54_sign6_metadata_has_no_signing_alg_field() {
+    let ProviderMetadata {
+        issuer: _,
+        authorization_endpoint: _,
+        token_endpoint: _,
+        code_challenge_methods: _,
+    } = metadata();
+}
+
 fn scopes(values: &[&str]) -> Vec<String> {
     values.iter().map(|s| (*s).to_owned()).collect()
 }
